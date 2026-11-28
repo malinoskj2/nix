@@ -102,26 +102,29 @@ def local_addresses():
     return found
 
 
-def gateway_addresses():
-    """The host's default gateways: the router, whose admin pages and services no sandbox may reach."""
+def gateway_addresses(route="/proc/self/net/route", ipv6_route="/proc/self/net/ipv6_route"):
+    """The host's default gateways: the router, whose admin pages and services no sandbox may reach.
+    None when the IPv4 routing table can't be read; a missing IPv6 table means IPv6 is off."""
     found = set()
     try:
-        with open("/proc/self/net/route") as f:
+        with open(route) as f:
             next(f)
             for line in f:
                 fields = line.split()
                 if len(fields) > 7 and fields[1] == "00000000" and fields[7] == "00000000":
                     found.add(str(ipaddress.IPv4Address(struct.unpack("=I", bytes.fromhex(fields[2]))[0])))
-    except (OSError, ValueError, StopIteration):
-        pass
+    except (OSError, ValueError, StopIteration, struct.error):
+        return None
     try:
-        with open("/proc/self/net/ipv6_route") as f:
+        with open(ipv6_route) as f:
             for line in f:
                 fields = line.split()
                 if len(fields) > 4 and fields[0] == "0" * 32 and fields[1] == "00" and fields[4] != "0" * 32:
                     found.add(str(ipaddress.IPv6Address(int(fields[4], 16))))
-    except (OSError, ValueError):
+    except FileNotFoundError:
         pass
+    except (OSError, ValueError):
+        return None
     found.discard("0.0.0.0")
     return found
 
@@ -256,6 +259,28 @@ class Policy:
                 return True
         return False
 
+    def private_ranges(self, port):
+        """The allowPrivate address and range entries that cover this port."""
+        found = []
+        for entry in self.config.get("allowPrivate", []):
+            pattern, _ = split_target(entry)
+            try:
+                network = ipaddress.ip_network(pattern.strip("[]"), strict=False)
+            except ValueError:
+                continue
+            if private_allowed(entry, "", network.network_address, port):
+                found.append(entry)
+        return found
+
+    def private_range_covers(self, ip, port):
+        """Whether a resolved address is private and inside an allowPrivate address or range for port."""
+        address = parse_ip(ip)
+        return (
+            address is not None
+            and private_address(address)
+            and any(private_allowed(e, "", address, port) for e in self.private_ranges(port))
+        )
+
     def networks(self, sandbox):
         found = []
         for text in (self.peers.get(sandbox) or {}).get("networks") or []:
@@ -309,7 +334,7 @@ class Broker:
         self.check_owner = os.environ.get("AGENT_EGRESS_CHECK_OWNER", "1") == "1"
         self.allow_internal = os.environ.get("AGENT_EGRESS_ALLOW_INTERNAL") == "1"
         self.local_checked, self.local_cache = float("-inf"), set()
-        self.gateway_checked, self.gateway_cache = float("-inf"), set()
+        self.route_tables = ("/proc/self/net/route", "/proc/self/net/ipv6_route")
         self.policy.refresh(self.emit)
 
     def emit(self, record):
@@ -340,18 +365,38 @@ class Broker:
             return "allow", True
         if self.policy.mode == "log":
             return "would-deny", True
+        if literal_ip(host) is None and self.policy.private_ranges(port):
+            return "pending-private", True
         return "deny", False
+
+    async def admit(self, client, sandbox, host, port):
+        """decide, then settle a name an allowPrivate range may cover on its resolved addresses, which
+        are pinned so server_connect checks and connects to the same ones."""
+        decision, ok = self.decide(sandbox, host, port)
+        if decision != "pending-private":
+            return decision, ok
+        try:
+            addresses = await self.resolve(host, port)
+        except OSError:
+            return "deny", False
+        if not addresses or not all(self.policy.private_range_covers(a, port) for a in addresses):
+            return "deny", False
+        resolved = getattr(client, "agent_resolved", None)
+        if resolved is None:
+            resolved = client.agent_resolved = {}
+        resolved[(host, port)] = sorted(addresses, key=lambda a: ":" in a)
+        return "allow-private", True
 
     def deny(self, flow, code, decision, message):
         flow.metadata["agent"]["decision"] = decision
         flow.response = http.Response.make(code, b"agent-broker: " + message + b"\n")
 
-    def http_connect(self, flow: http.HTTPFlow):
+    async def http_connect(self, flow: http.HTTPFlow):
         self.policy.refresh(self.emit)
         client = flow.client_conn
         sandbox = self.identify(client)
         host, port = norm_host(flow.request.host), flow.request.port
-        decision, ok = self.decide(sandbox, host, port)
+        decision, ok = await self.admit(client, sandbox, host, port)
         client.agent_target = (host, port)
         client.agent_decision = decision
         self.emit({"sandbox": sandbox, "host": host, "port": port, "method": "CONNECT", "decision": decision})
@@ -365,10 +410,8 @@ class Broker:
         return self.local_cache
 
     def gateways(self):
-        now = time.monotonic()
-        if now - self.gateway_checked > 30:
-            self.gateway_checked, self.gateway_cache = now, gateway_addresses()
-        return self.gateway_cache
+        """Read on every check, so a changed default route takes effect at once."""
+        return gateway_addresses(*self.route_tables)
 
     def refused(self, sandbox, host, ip, port):
         """deny-internal or deny-private when the sandbox may not reach this address, else None."""
@@ -380,7 +423,11 @@ class Broker:
             if self.policy.is_preview(sandbox, address, port):
                 return None
             return "deny-internal"
-        if forms(address) & {a for text in self.gateways() if (p := parse_ip(text)) for a in forms(p)}:
+        gateways = self.gateways()
+        if gateways is None:
+            # Without the routing table the router can't be told apart, so no private address opens.
+            return "deny-internal" if private_address(address) else None
+        if forms(address) & {a for text in gateways if (p := parse_ip(text)) for a in forms(p)}:
             return "deny-internal"
         if not private_address(address):
             return None
@@ -400,8 +447,11 @@ class Broker:
         host, port = data.server.address
         sandbox = getattr(data.client, "agent_sandbox", None)
         literal = literal_ip(host)
+        pinned = (getattr(data.client, "agent_resolved", None) or {}).get((norm_host(host), port))
         if literal is not None:
             addresses = [str(literal)]
+        elif pinned:
+            addresses = list(pinned)
         else:
             try:
                 addresses = await self.resolve(host, port)
@@ -468,7 +518,7 @@ class Broker:
             data.ssl_conn = SSL.Connection(SSL.Context(SSL.TLS_SERVER_METHOD))
             data.ssl_conn.set_accept_state()
 
-    def requestheaders(self, flow: http.HTTPFlow):
+    async def requestheaders(self, flow: http.HTTPFlow):
         if flow.request.method == "CONNECT":
             return
         self.policy.refresh(self.emit)
@@ -487,7 +537,7 @@ class Broker:
             if named != host or (named_port is not None and named_port != port):
                 self.deny(flow, 421, "deny-misdirected", b"the Host header doesn't match the connection's target")
                 return
-        decision, ok = self.decide(sandbox, host, port)
+        decision, ok = await self.admit(client, sandbox, host, port)
         flow.metadata["agent"]["decision"] = decision
         if not ok:
             self.deny(flow, 403, decision, b"egress to this host is not allowed")

@@ -5,6 +5,7 @@ import json
 import os
 import pwd
 import secrets
+import shutil
 import socket
 import socketserver
 import ssl
@@ -491,12 +492,12 @@ def load_addon():
 
 
 class Internal(unittest.TestCase):
-    def connect(self, broker, host, port=443, sandbox="s"):
+    def connect(self, broker, host, port=443, sandbox="s", resolved=None):
         from types import SimpleNamespace
 
         data = SimpleNamespace(
             server=SimpleNamespace(address=(host, port), sni=None, error=None),
-            client=SimpleNamespace(agent_sandbox=sandbox),
+            client=SimpleNamespace(agent_sandbox=sandbox, agent_resolved=resolved),
         )
         import asyncio
 
@@ -676,6 +677,86 @@ class Internal(unittest.TestCase):
             self.assertEqual(broker.decisions, ["deny-internal"], host)
         broker = self.broker([], allow_private=allow, gateways={"192.168.1.1"})
         self.assertIsNone(self.connect(broker, "192.168.1.200", 2222).error)
+
+    def test_enforce_admits_a_name_only_an_allow_private_range_covers(self):
+        import asyncio
+        from types import SimpleNamespace
+
+        def enforcing(answers, allow=("192.168.1.0/24:*",)):
+            broker = self.broker(answers, local={"192.168.1.10"}, allow_private=allow, gateways={"192.168.1.1"})
+            broker.policy.config["mode"] = "enforce"
+            return broker
+
+        def admit(broker, host, port):
+            client = SimpleNamespace(agent_resolved=None)
+            return asyncio.run(broker.admit(client, "s", host, port)), client.agent_resolved
+
+        broker = enforcing([["192.168.1.200"]])
+        self.assertEqual(admit(broker, "192.168.1.200", 8080), (("allow", True), None))
+        verdict, resolved = admit(broker, "media.lan", 8080)
+        self.assertEqual(verdict, ("allow-private", True))
+        server = self.connect(broker, "media.lan", 8080, resolved=resolved)
+        self.assertIsNone(server.error, "connects to the pinned answer without resolving again")
+        self.assertEqual(server.address, ("192.168.1.200", 8080))
+        for answer in (["140.82.112.3"], ["192.168.1.200", "140.82.112.3"], ["10.0.0.5"], []):
+            self.assertEqual(admit(enforcing([answer]), "media.lan", 8080), (("deny", False), None), answer)
+        for answer in (["192.168.1.1"], ["192.168.1.10"]):
+            broker = enforcing([answer])
+            verdict, resolved = admit(broker, "media.lan", 8080)
+            self.assertEqual(verdict, ("allow-private", True), answer)
+            self.assertIsNotNone(self.connect(broker, "media.lan", 8080, resolved=resolved).error, answer)
+            self.assertEqual(broker.decisions, ["deny-internal"], answer)
+        broker = enforcing([], allow=("192.168.1.0/24:2222", "nas.lan:8080"))
+        self.assertEqual(admit(broker, "media.lan", 8080), (("deny", False), None))
+        broker.policy.config["mode"] = "log"
+        self.assertEqual(admit(broker, "media.lan", 8080), (("would-deny", True), None))
+
+    def route_table(self, gateway_hex):
+        path = os.path.join(self.tmp, "route")
+        with open(path, "w") as f:
+            f.write("Iface\tDestination\tGateway\tFlags\tRefCnt\tUse\tMetric\tMask\tMTU\tWindow\tIRTT\n")
+            f.write(f"eth0\t00000000\t{gateway_hex}\t0003\t0\t0\t100\t00000000\t0\t0\t0\n")
+            f.write("eth0\t0001A8C0\t00000000\t0001\t0\t0\t100\t00FFFFFF\t0\t0\t0\n")
+        return path
+
+    def routed_broker(self, route):
+        broker = self.broker([], allow_private=["192.168.1.0/24:*"])
+        del broker.gateways
+        broker.route_tables = (route, os.path.join(self.tmp, "no-ipv6_route"))
+        return broker
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.tmp)
+
+    def test_a_changed_default_route_is_refused_at_once(self):
+        route = self.route_table("0101A8C0")
+        broker = self.routed_broker(route)
+        self.assertEqual(broker.gateways(), {"192.168.1.1"})
+        self.assertIsNotNone(self.connect(broker, "192.168.1.1", 80).error)
+        self.assertIsNone(self.connect(broker, "192.168.1.254", 80).error)
+        self.route_table("FE01A8C0")
+        self.assertIsNotNone(self.connect(broker, "192.168.1.254", 80).error)
+        self.assertIsNone(self.connect(broker, "192.168.1.1", 80).error)
+        self.assertEqual(broker.decisions, ["deny-internal", "deny-internal"])
+
+    def test_an_unreadable_route_table_closes_private_addresses(self):
+        broker = self.routed_broker(os.path.join(self.tmp, "missing-route"))
+        self.assertIsNone(broker.gateways())
+        server = self.connect(broker, "192.168.1.200", 80)
+        self.assertIn("router", server.error or "")
+        self.assertEqual(broker.decisions, ["deny-internal"])
+        self.assertIsNone(self.connect(broker, "140.82.112.3", 80).error)
+        garbled = os.path.join(self.tmp, "garbled")
+        with open(garbled, "w") as f:
+            f.write("header\neth0 00000000 zz 0003 0 0 0 00000000\n")
+        self.assertIsNone(load_addon().gateway_addresses(garbled, garbled))
+        ipv6 = os.path.join(self.tmp, "ipv6_route")
+        with open(ipv6, "w") as f:
+            f.write(
+                f"{'0' * 32} 00 {'0' * 32} 00 fe800000000000000000000000000001 00000400 00000000 00000000 00000003 eth0\n"
+            )
+        self.assertEqual(load_addon().gateway_addresses(self.route_table("0101A8C0"), ipv6), {"192.168.1.1", "fe80::1"})
 
     def test_a_sandbox_reaches_its_own_docker_networks(self):
         nets = ["172.19.0.0/16"]

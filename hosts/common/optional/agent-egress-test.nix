@@ -50,10 +50,15 @@ in
 
   nodes.outside = {
     networking.firewall.enable = false;
-    # The machine's default gateway, which stays refused although allowPrivate lists it.
+    # The machine's default gateway, which stays refused although allowPrivate lists it, and a
+    # public address behind it.
     networking.interfaces.eth1.ipv4.addresses = [
       {
         address = "192.168.1.3";
+        prefixLength = 24;
+      }
+      {
+        address = "11.0.0.2";
         prefixLength = 24;
       }
     ];
@@ -121,9 +126,10 @@ in
       };
 
       networking.hosts = {
+        "11.0.0.2" = [ "unlisted.test" ];
         "192.168.1.2" = [
           "allowed.test"
-          "unlisted.test"
+          "range.test"
           "lan.test"
           "api.test"
         ];
@@ -275,12 +281,16 @@ in
         report = machine.succeed("agent-egress report --nix --since '1 hour ago'")
         assert '"unlisted.test:8000"' in report and "allowed.test" not in report, report
 
-    with subtest("enforce mode denies unlisted hosts after a runtime allow expires"):
+    with subtest("enforce mode denies unlisted hosts after a runtime allow expires, and admits names an allowPrivate address covers"):
         original = machine.succeed("readlink /etc/agent-broker/egress.json").strip()
         machine.succeed("jq '.mode = \"enforce\"' /etc/agent-broker/egress.json > /var/lib/egress-enforce.json")
         machine.succeed("ln -sfn /var/lib/egress-enforce.json /etc/agent-broker/egress.json")
         machine.wait_until_succeeds(via_sandbox + "http://unlisted.test:8000/hostname | grep -qx 403")
         assert machine.succeed(via_sandbox + "http://allowed.test:8000/hostname") == "200"
+        assert machine.succeed(via_sandbox + "http://range.test:8000/hostname") == "200"
+        assert machine.succeed(via_sandbox + "http://range.test:8001/hostname") == "403"
+        decisions = {(r.get("sandbox"), r.get("host"), r.get("port"), r.get("decision")) for r in records()}
+        assert ("sbx-test", "range.test", 8000, "allow-private") in decisions, decisions
         machine.succeed("agent-egress allow unlisted.test:8000 --for 1h")
         assert machine.succeed(via_sandbox + "http://unlisted.test:8000/hostname") == "200"
         machine.succeed("agent-egress revoke unlisted.test:8000")

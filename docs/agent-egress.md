@@ -202,9 +202,10 @@ resolves to a LAN address is refused like the address itself. IPv6 forms
 that carry an IPv4 address (mapped, compatible, 6to4, NAT64 `64:ff9b::/96`
 and Teredo) are judged by that address. The host's own addresses, loopback
 link-local (`169.254.0.0/16`, including the cloud metadata address, and
-`fe80::/10`) and the host's default gateways, read from its routing table,
-are refused outright and can't be listed: the router's admin pages, DNS and
-UPnP are no sandbox's business. Refusals return `502` and log `deny-private`
+`fe80::/10`) and the host's default gateways, read from its routing table
+on every connection, are refused outright and can't be listed: the router's
+admin pages, DNS and UPnP are no sandbox's business. If the routing table
+can't be read, every private address is refused until it can. Refusals return `502` and log `deny-private`
 or `deny-internal`.
 
 The host's own addresses open only for previews: every registered sandbox
@@ -234,7 +235,11 @@ Two things open another private address:
   | `192.168.1.5` | no port: 80 and 443 |
 
   A listed destination also counts as allowed in `enforce` mode, since the
-  allowlist takes no ranges.
+  allowlist takes no ranges. A name that an address or range entry covers
+  only through what it resolves to is resolved once when the request
+  arrives, admitted when every answer is private and covered, and connected
+  to on those same answers, which still face the host, router and
+  link-local refusals.
 
 None of Phase 3's own paths needs an entry: a sandbox's preview URL is the
 host's address, which the proxy allows for every running sandbox's preview
