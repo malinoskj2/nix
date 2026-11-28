@@ -65,6 +65,20 @@
                 touch "$out"
               '';
           gpu-scheduler = self'.packages.gpu-scheduler.tests.scheduler;
+          gpu-undervolt =
+            let
+              src = lib.fileset.toSource {
+                root = ../hosts/home;
+                fileset = lib.fileset.unions [
+                  ../hosts/home/gpu-undervolt.py
+                  ../hosts/home/test_gpu_undervolt.py
+                ];
+              };
+            in
+            pkgs.runCommand "gpu-undervolt-test" { } ''
+              ${lib.getExe pkgs.python3} -I ${src}/test_gpu_undervolt.py
+              touch "$out"
+            '';
           agent-egress = self'.packages.agent-egress.tests.egress;
           agent-push = self'.packages.agent-push.tests.push;
           cargo-preferences = self'.packages.cargo-preferences;

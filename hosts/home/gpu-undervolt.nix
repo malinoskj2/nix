@@ -52,6 +52,44 @@ let
       }
     ) factoryCurve
   );
+
+  lockedClocks = {
+    min = 180;
+    max = cfg.coreClock;
+  };
+  memoryOffsets = lib.optionalAttrs (cfg.memoryOffset != 0) (
+    lib.genAttrs (map toString cfg.memoryOffsetPstates) (_: cfg.memoryOffset)
+  );
+  sleepTargets = [
+    "suspend.target"
+    "hibernate.target"
+    "hybrid-sleep.target"
+    "suspend-then-hibernate.target"
+  ];
+
+  expected = pkgs.writeText "gpu-undervolt-expected.json" (
+    builtins.toJSON {
+      cap_voltage = cfg.capVoltage;
+      power_limit_mw = builtins.floor (cfg.powerLimit * 1000);
+      core_offsets = { };
+      memory_offsets = memoryOffsets;
+      locked_clocks = [
+        lockedClocks.min
+        lockedClocks.max
+      ];
+      curve = lib.mapAttrs (_: p: {
+        inherit (p) voltage;
+        offset = p.clockspeed_offset;
+      }) curve;
+    }
+  );
+
+  tool = pkgs.writers.writePython3Bin "gpu-undervolt" {
+    flakeIgnore = [
+      "E203"
+      "E501"
+    ];
+  } (builtins.readFile ./gpu-undervolt.py);
 in
 {
   options.gpuUndervolt = {
@@ -66,7 +104,12 @@ in
     capVoltage = lib.mkOption {
       type = lib.types.int;
       default = 900;
-      description = "Curve point in mV where the clock stops rising; the card never runs above it.";
+      description = ''
+        Curve point in mV meant to be the operating point under load: it and every point
+        above it are set to coreClock, and the clock is locked at coreClock, so the driver
+        picks this point for that clock. It isn't an enforced voltage ceiling; check the
+        real voltage under load.
+      '';
     };
 
     coreClock = lib.mkOption {
@@ -83,10 +126,10 @@ in
 
     memoryOffset = lib.mkOption {
       type = lib.types.int;
-      default = 6000;
+      default = 0;
       description = ''
-        NVML memory clock offset in MHz, twice Afterburner's value: NVML's range on this
-        card is -2000 to +6000, where Afterburner's tops out at +3000.
+        NVML memory clock offset in MHz. NVML's scale against Afterburner's isn't confirmed
+        on this card yet; work it out as in docs/gpu-undervolt.md before raising this.
       '';
     };
 
@@ -104,14 +147,7 @@ in
   };
 
   config = lib.mkIf cfg.enable {
-    environment.systemPackages = [
-      (pkgs.writers.writePython3Bin "gpu-vf-curve" {
-        flakeIgnore = [
-          "E203"
-          "E501"
-        ];
-      } (builtins.readFile ./gpu-vf-curve.py))
-    ];
+    environment.systemPackages = [ tool ];
 
     assertions = [
       {
@@ -149,14 +185,50 @@ in
           # LACT then only hands the fans back to the driver's automatic control.
           fan_control_enabled = false;
           power_cap = cfg.powerLimit;
-          # LACT locks the clocks before writing the curve and stops if that fails, so
-          # the offsets never run without the cap. The lock also holds if a cold card's
-          # curve rises past coreClock above the cap voltage.
-          min_core_clock = 180;
-          max_core_clock = cfg.coreClock;
-          mem_clock_offsets = lib.genAttrs (map toString cfg.memoryOffsetPstates) (_: cfg.memoryOffset);
+          min_core_clock = lockedClocks.min;
+          max_core_clock = lockedClocks.max;
+          mem_clock_offsets = memoryOffsets;
           nvidia_gpu_vf_curve = curve;
         };
+      };
+    };
+
+    # lactd logs a failed apply and keeps running with whatever it wrote before the
+    # failure, such as the lock and memory offset without the curve.
+    systemd.services.gpu-undervolt-verify = {
+      description = "Check the RTX 5090 undervolt lactd applied, else reset the card to stock";
+      wants = [ "lactd.service" ];
+      after = [ "lactd.service" ];
+      wantedBy = [ "multi-user.target" ];
+      restartTriggers = [
+        config.environment.etc."lact/config.yaml".source
+        expected
+      ];
+      serviceConfig = {
+        Type = "oneshot";
+        RemainAfterExit = true;
+        ExecStart = lib.escapeShellArgs [
+          (lib.getExe tool)
+          "--gpu-id"
+          cfg.gpuId
+          "--systemctl"
+          (lib.getExe' config.systemd.package "systemctl")
+          "verify"
+          "--expected"
+          expected
+        ];
+        TimeoutStartSec = "5min";
+      };
+    };
+
+    # lactd reapplies after resume; a check that already failed stays failed until boot.
+    systemd.services.gpu-undervolt-resume = {
+      description = "Recheck the RTX 5090 undervolt after resume";
+      after = sleepTargets;
+      wantedBy = sleepTargets;
+      serviceConfig = {
+        Type = "oneshot";
+        ExecStart = "${lib.getExe' config.systemd.package "systemctl"} try-restart gpu-undervolt-verify.service";
       };
     };
   };
