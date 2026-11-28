@@ -18,6 +18,8 @@
       other.isNormalUser = true;
     };
 
+    secrets.appEnv.owner = "jesse";
+
     secrets.host = {
       user-token = {
         owner = "jesse";
@@ -225,12 +227,67 @@
         machine.wait_for_unit("agent-broker-echo.service")
         machine.wait_until_succeeds(as_user("jesse", connect) + " | grep -qx 'ok 12'")
 
+    secret = "/run/current-system/sw/bin/secret"
+
+    with subtest("import stores a dotenv file as app env secrets"):
+        machine.succeed("printf '%s\\n' '# comment' 'export DATABASE_URL=postgres://u@h/db # note' \"API_TOKEN='fake tok \\$X'\" 'MSG=\"two\\nlines\"' >/root/app.env")
+        machine.succeed("secret import social-hub dev /root/app.env 2>/root/import.err")
+        machine.fail("grep -F fake /root/import.err")
+        machine.succeed("grep -F 'social-hub-dev-database-url' /root/import.err")
+        assert machine.succeed("secret show social-hub-dev-api-token") == "fake tok $X"
+        assert machine.succeed("secret show social-hub-dev-msg") == "two\nlines"
+        machine.succeed("printf 'API_TOKEN=fake-prod\\n' | secret import social-hub prod -")
+        status, out = machine.execute("secret import social-hub dev /root/app.env 2>&1")
+        assert status != 0 and "--replace" in out and "fake" not in out, out
+        machine.succeed("printf 'lower=fake\\n' >/root/bad.env")
+        status, out = machine.execute("secret import social-hub dev /root/bad.env 2>&1")
+        assert status != 0 and "UPPER_SNAKE_CASE" in out and "fake" not in out, out
+        machine.fail("secret show social-hub-dev-lower")
+        machine.fail("printf 'X=1\\n' | secret import social-hub-dev x -")
+        machine.fail("printf fake | secret add social-hub-dev-2fa")
+
+    with subtest("app env variables deploy to their owner only"):
+        machine.fail(as_user("jesse", f"{secret} env social-hub dev"))
+        machine.succeed("secret apply")
+        base = "/run/secrets/app-env/social-hub/dev"
+        machine.succeed(f"test \"$(stat -Lc '%U %G %a' {base}/DATABASE_URL)\" = 'jesse root 400'")
+        machine.succeed(f"test \"$(stat -Lc '%U %a' {base})\" = 'jesse 500'")
+        machine.fail(as_user("jesse", "ls /run/secrets/app-env"))
+        machine.fail(as_user("other", f"ls {base}"))
+        machine.fail(as_user("other", f"cat {base}/DATABASE_URL"))
+        machine.succeed("secret list | grep -E '^social-hub-dev-database-url +env +yes +yes'")
+        listing = machine.succeed("secret list")
+        assert "fake" not in listing and "app-env " not in listing, listing
+
+    with subtest("env prints dotenv and run adds what isn't set"):
+        out = machine.succeed(as_user("jesse", f"{secret} env social-hub dev"))
+        assert out == "API_TOKEN='fake tok $X'\nDATABASE_URL=postgres://u@h/db\nMSG='two\nlines'\n", repr(out)
+        machine.succeed("install -d -o jesse /tmp/app")
+        out = machine.succeed(as_user("jesse", f"cd /tmp/app && API_TOKEN=mine {secret} run social-hub dev -- printenv DATABASE_URL API_TOKEN MSG"))
+        assert out == "postgres://u@h/db\nmine\ntwo\nlines\n", repr(out)
+        machine.succeed(as_user("jesse", "echo X=1 >/tmp/app/.env"))
+        out = machine.succeed(as_user("jesse", f"cd /tmp/app && {secret} run social-hub dev -- sh -c 'printenv DATABASE_URL || true' 2>/tmp/app/err"))
+        assert out == "", repr(out)
+        machine.succeed("grep -F './.env exists' /tmp/app/err")
+        machine.succeed(as_user("jesse", f"cd /tmp/app && {secret} run --quiet social-hub dev -- true 2>/tmp/app/err"))
+        machine.succeed("test ! -s /tmp/app/err")
+        machine.fail(as_user("jesse", f"cd / && {secret} env social-hub staging"))
+
+    with subtest("a removed app env variable is withdrawn from every generation"):
+        machine.succeed("secret remove social-hub-dev-msg")
+        machine.succeed("secret apply")
+        machine.fail("ls /run/secrets.d/*/app-env/social-hub/dev/MSG")
+        assert "MSG" not in machine.succeed(as_user("jesse", f"{secret} env social-hub dev"))
+
     def assert_all_withdrawn():
         machine.wait_until_fails("systemctl is-active agent-broker-echo.service")
         machine.wait_until_fails("systemctl is-active host-consumer.service")
         machine.fail("systemctl is-failed sops-install-secrets.service")
         for name in ["test-token", "later-token", "user-token", "user-config"]:
             gone(name)
+        machine.fail("ls /run/secrets.d/*/app-env")
+        status, out = machine.execute(as_user("jesse", f"{secret} env social-hub dev 2>&1"))
+        assert status != 0 and "locked" in out, out
         machine.fail(as_user("jesse", connect))
         machine.succeed("journalctl -u sops-install-secrets -o cat | grep -F 'every secret is withdrawn'")
 

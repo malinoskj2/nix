@@ -64,6 +64,7 @@ in
     secrets.venice-api-key-agent.inject.hosts = [ "api.venice.ai" ];
   };
   secrets.host.venice-api-key.owner = "jesse";
+  secrets.appEnv.owner = "jesse";
   gdrive = {
     enable = true;
     user = "jesse";
