@@ -16,6 +16,12 @@
       ref = "release-26.05";
       inputs.nixpkgs.follows = "nixpkgs";
     };
+    catppuccin-palette = {
+      type = "github";
+      owner = "catppuccin";
+      repo = "palette";
+      flake = false;
+    };
     flake-parts = {
       type = "github";
       owner = "hercules-ci";
