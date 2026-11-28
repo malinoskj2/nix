@@ -123,7 +123,6 @@ All under `gpuUndervolt`, enabled in `hosts/home/nvidia.nix`:
 | `capVoltage` | 900 | mV, the intended operating point; must be a point on the stored curve |
 | `coreOffset` | 390 | MHz for the points below `capVoltage` |
 | `memoryOffset` | 0 | NVML MHz; see [Memory offset](#memory-offset) |
-| `memoryOffsetPstates` | `[ 0 ]` | |
 | `powerLimit` | 575.0 | W |
 
 Fallbacks, if a game crashes, shows artifacts or the kernel logs an Xid:
@@ -145,15 +144,20 @@ for good, set `gpuUndervolt.enable = false;`.
 NVML's memory offset range on this card is −2000 to +6000 MHz, where Afterburner's
 stops at +3000, which suggests NVML counts twice Afterburner's units. That isn't
 measured, so the offset starts at 0 and is set in supervised steps, each a commit that
-Tohru lands:
+Tohru lands.
+
+LACT writes the offset to P0 only. Driver 615.78.08 then reports it in every P-state
+(P0, P1, P3, P5 and P8 all read +500 after the first step), so the check expects it in
+all of them. Whether the memory clock really rises outside P0 is what step 3 measures.
+
 
 1. Set `gpuUndervolt.memoryOffset = 500;`.
 2. After the switch, check `systemctl status gpu-undervolt-verify` passed and
-   `gpu-undervolt show | sed -n 3p` reads `P0 +500`.
+   `gpu-undervolt show | sed -n 3p` reads +500 in every P-state.
 3. Run a load that reaches P0 and read the memory clock:
    `nvidia-smi --query-gpu=pstate,clocks.mem --format=csv -lms 500`. Stock P0 is 14001 MHz.
-   Note the increase Δ. If the load only reaches P1 (13801 MHz stock), the offset doesn't
-   apply there; add `1` to `memoryOffsetPstates` and repeat.
+   Note the increase Δ. If the load only reaches P1 (13801 MHz stock), note whether its
+   clock rose too.
 4. Δ = 250 MHz means NVML counts twice Afterburner's units; Δ = 500 means the same units.
    The value matching Afterburner's +3000 is `500 × 3000 / Δ`: 6000 or 3000.
 5. Set that value, confirm the P0 clock is 14001 + 3000 = 17001 MHz under load, then run

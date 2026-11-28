@@ -343,12 +343,13 @@ def problems(gpu, state, expected):
     power = gpu.power_limit_mw()
     if power != expected["power_limit_mw"]:
         found.append(f"power limit {power} mW, expected {expected['power_limit_mw']} mW")
-    for clock in CLOCKS:
-        wanted = {int(p): o for p, o in expected[f"{clock}_offsets"].items()}
-        for pstate in gpu.pstates():
+    core = {int(p): o for p, o in expected["core_offsets"].items()}
+    for pstate in gpu.pstates():
+        # LACT writes the memory offset to P0, and the driver reports it for every P-state.
+        for clock, wanted in (("core", core.get(pstate, 0)), ("memory", expected["memory_offset"])):
             offset = gpu.clock_offset(clock, pstate)
-            if offset != wanted.get(pstate, 0):
-                found.append(f"{clock} offset P{pstate} is {offset:+}, expected {wanted.get(pstate, 0):+}")
+            if offset != wanted:
+                found.append(f"{clock} offset P{pstate} is {offset:+}, expected {wanted:+}")
     locked = state.locked_clocks()
     if locked != expected["locked_clocks"]:
         found.append(f"recorded clock lock {locked}, expected {expected['locked_clocks']}")

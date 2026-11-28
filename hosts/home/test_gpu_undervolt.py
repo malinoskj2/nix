@@ -18,7 +18,7 @@ EXPECTED = {
     "cap_voltage": 900,
     "power_limit_mw": 575000,
     "core_offsets": {},
-    "memory_offsets": {"0": 500},
+    "memory_offset": 500,
     "locked_clocks": [180, 2895],
     "curve": {
         "0": {"voltage": 880, "offset": 390},
@@ -40,6 +40,11 @@ class Card:
         self.curve = [0] * len(VOLTAGES)
         self.failing = set()
         self.writes = []
+
+    def set_offset(self, clock, pstate, offset):
+        """Like driver 615.78.08 on the 5090: a memory offset reads back in every P-state."""
+        for key in [(clock, p) for p in PSTATES] if clock == MEMORY else [(clock, pstate)]:
+            self.offsets[key] = offset
 
     def stock(self):
         return all(o == 0 for o in self.offsets.values()) and self.locked is None and self.curve == [0] * 4
@@ -93,7 +98,7 @@ class FakeNvml:
         if (info.type, info.pstate) not in self.card.offsets:
             return 2
         self.card.writes.append(f"offset {info.type} P{info.pstate}")
-        self.card.offsets[(info.type, info.pstate)] = info.offset
+        self.card.set_offset(info.type, info.pstate, info.offset)
         return 0
 
     def _nvmlDeviceSetGpuLockedClocks(self, device, low, high):
@@ -174,7 +179,7 @@ class Systemd:
         self.card.power = 575000
         if self.lact_owns_lock:
             self.card.locked = [180, 2895]
-        self.card.offsets[(MEMORY, 0)] = 500
+        self.card.set_offset(MEMORY, 0, 500)
         if self.fail_after_memory and self.fail_after_memory.pop(0):
             return
         if self.card.locked is None:
@@ -322,6 +327,26 @@ class VerifyTest(Case):
         self.assertEqual(status, 1)
         self.assertTrue(any("curve point 2 is at 900 mV, expected 905 mV" in line for line in lines))
         self.assertTrue(system.card.stock())
+
+
+class MemoryOffsetTest(Case):
+    def test_offset_reported_in_every_pstate_passes(self):
+        system = self.boot()
+        self.assertEqual([system.gpu.clock_offset("memory", p) for p in PSTATES], [500] * 5)
+        self.assertEqual(system.verifier, "active")
+        self.assertNotIn(["restart", "lactd.service"], system.calls)
+
+    def test_offset_missing_from_a_pstate_fails(self):
+        system = Systemd(Card(), self.run_dir)
+        system.start_lactd()
+        system.card.offsets[(MEMORY, 3)] = 0
+        self.assertIn("memory offset P3 is +0, expected +500", uv.problems(system.gpu, system.state, EXPECTED))
+
+    def test_core_offsets_still_checked_per_pstate(self):
+        system = Systemd(Card(), self.run_dir)
+        system.start_lactd()
+        system.card.offsets[(CORE, 1)] = 15
+        self.assertEqual(uv.problems(system.gpu, system.state, EXPECTED), ["core offset P1 is +15, expected +0"])
 
 
 class ManualResetTest(Case):

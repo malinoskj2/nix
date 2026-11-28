@@ -57,9 +57,7 @@ let
     min = 180;
     max = cfg.coreClock;
   };
-  memoryOffsets = lib.optionalAttrs (cfg.memoryOffset != 0) (
-    lib.genAttrs (map toString cfg.memoryOffsetPstates) (_: cfg.memoryOffset)
-  );
+  memoryOffsets = lib.optionalAttrs (cfg.memoryOffset != 0) { "0" = cfg.memoryOffset; };
   runDir = "/run/gpu-undervolt";
   manualReset = "${runDir}/manual-reset";
   sleepTargets = [
@@ -74,7 +72,7 @@ let
       cap_voltage = cfg.capVoltage;
       power_limit_mw = builtins.floor (cfg.powerLimit * 1000);
       core_offsets = { };
-      memory_offsets = memoryOffsets;
+      memory_offset = cfg.memoryOffset;
       locked_clocks = [
         lockedClocks.min
         lockedClocks.max
@@ -137,15 +135,10 @@ in
       type = lib.types.int;
       default = 0;
       description = ''
-        NVML memory clock offset in MHz. NVML's scale against Afterburner's isn't confirmed
-        on this card yet; work it out as in docs/gpu-undervolt.md before raising this.
+        NVML memory clock offset in MHz, written to P0; the driver reports it for every
+        P-state. NVML's scale against Afterburner's isn't confirmed on this card yet; work it
+        out as in docs/gpu-undervolt.md before raising this.
       '';
-    };
-
-    memoryOffsetPstates = lib.mkOption {
-      type = lib.types.listOf lib.types.int;
-      default = [ 0 ];
-      description = "P-states that get the memory offset. Afterburner's applies to P0.";
     };
 
     powerLimit = lib.mkOption {
