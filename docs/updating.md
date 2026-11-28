@@ -345,10 +345,10 @@ Treat a bump as a hardware change and test it on the device.
   treats the plugins in `approvedPlugins` as consented. Rebase
   [`bot-roles.patch`](../pkgs/orca-ade/bot-roles.patch), which adds a bot's
   role (Manager, Reviewer, Quality Assurance, Operations or Researcher), chosen
-  in the bot's settings and shown in dim italics after its name in the Bots
-  list and the bot panel's header. It is saved as `role` on the bot in Orca's
-  profile and in the home's `bot.json`; a missing or unknown role reads as
-  none. An upstream build drops the field when it next saves the bot, so
+  in the bot's settings and shown in smaller, dim italics after its name on
+  the Bots sidebar's cards and search results and in the bot panel's header.
+  It is saved as `role` on the bot in Orca's profile and in the home's
+  `bot.json`; a missing or unknown role reads as none. An upstream build drops the field when it next saves the bot, so
   check the roles survive an upgrade. Rebase
   [`host-git-guard.patch`](../pkgs/orca-ade/host-git-guard.patch), which sends
   Orca's `git`, `gh` and `glab` through the

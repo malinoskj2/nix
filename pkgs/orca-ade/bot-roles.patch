@@ -1,5 +1,5 @@
 diff --git a/src/main/bots/bot-home.ts b/src/main/bots/bot-home.ts
-index b8b9c17b..bb9409ca 100644
+index b8b9c17b5..bb9409cac 100644
 --- a/src/main/bots/bot-home.ts
 +++ b/src/main/bots/bot-home.ts
 @@ -169,6 +169,7 @@ export function generatedBotHomeFiles(bot: Bot): BotHomeFile[] {
@@ -12,7 +12,7 @@ index b8b9c17b..bb9409ca 100644
          null,
 diff --git a/src/main/bots/nix-bot-role.test.ts b/src/main/bots/nix-bot-role.test.ts
 new file mode 100644
-index 00000000..617cf373
+index 000000000..617cf373f
 --- /dev/null
 +++ b/src/main/bots/nix-bot-role.test.ts
 @@ -0,0 +1,49 @@
@@ -66,7 +66,7 @@ index 00000000..617cf373
 +  })
 +})
 diff --git a/src/renderer/src/components/bots/BotPanelHeader.tsx b/src/renderer/src/components/bots/BotPanelHeader.tsx
-index e97e6d82..235a91dd 100644
+index e97e6d82e..235a91ddd 100644
 --- a/src/renderer/src/components/bots/BotPanelHeader.tsx
 +++ b/src/renderer/src/components/bots/BotPanelHeader.tsx
 @@ -33,6 +33,7 @@ import { formatWaitTime } from './bot-wait-copy'
@@ -90,7 +90,7 @@ index e97e6d82..235a91dd 100644
            {home ? <BotNowLine bot={bot} home={home} quiet={quiet} needsYou={now.needsYou} /> : null}
          </div>
 diff --git a/src/renderer/src/components/bots/BotRow.tsx b/src/renderer/src/components/bots/BotRow.tsx
-index 26022876..2a0a2adb 100644
+index 260228760..2c77148ad 100644
 --- a/src/renderer/src/components/bots/BotRow.tsx
 +++ b/src/renderer/src/components/bots/BotRow.tsx
 @@ -28,6 +28,7 @@ import { revealBotUpNext } from './bot-up-next-reveal'
@@ -105,12 +105,50 @@ index 26022876..2a0a2adb 100644
      <BotSidebarRow
        avatar={<BotAvatar bot={bot} className="size-9 rounded-md text-sm" />}
        name={bot.name}
-+      role={<BotRoleLabel role={bot.role} className="text-[13px] leading-5" />}
++      role={<BotRoleLabel role={bot.role} className="text-[11px] leading-5" />}
        workspaceId={workspaceId}
        hostId={bot.hostId}
        status={offline ? null : status}
+diff --git a/src/renderer/src/components/bots/BotSearchResultRow.tsx b/src/renderer/src/components/bots/BotSearchResultRow.tsx
+index 701e74488..66704a702 100644
+--- a/src/renderer/src/components/bots/BotSearchResultRow.tsx
++++ b/src/renderer/src/components/bots/BotSearchResultRow.tsx
+@@ -24,6 +24,7 @@ import {
+ } from './bot-avatar-status-badge'
+ import { BotAvatar } from './BotAvatar'
+ import { BotGroupFaces } from './BotGroupFaces'
++import { BotRoleLabel } from './bot-role'
+ 
+ export type BotSearchEntry =
+   | { kind: 'bot'; id: string; bot: Bot; home: FolderWorkspace }
+@@ -124,13 +125,18 @@ export const BotSearchResultRow = memo(function BotSearchResultRow({
+       )}
+       <span className="flex min-w-0 flex-1 flex-col">
+         {/* Paused reads in words and a muted color, not opacity, so its marks keep full contrast. */}
+-        <span
+-          className={cn(
+-            'truncate text-[13px] leading-5',
+-            paused ? 'text-muted-foreground' : 'text-foreground'
+-          )}
+-        >
+-          <Marked text={name} ranges={nameRanges} />
++        <span className="flex min-w-0 items-baseline gap-1.5">
++          <span
++            className={cn(
++              'truncate text-[13px] leading-5',
++              paused ? 'text-muted-foreground' : 'text-foreground'
++            )}
++          >
++            <Marked text={name} ranges={nameRanges} />
++          </span>
++          {entry.kind === 'bot' ? (
++            <BotRoleLabel role={entry.bot.role} className="text-[11px] leading-5" />
++          ) : null}
+         </span>
+         {paused || detail ? (
+           <span className="truncate text-xs leading-4 text-muted-foreground">
 diff --git a/src/renderer/src/components/bots/BotSidebarRow.tsx b/src/renderer/src/components/bots/BotSidebarRow.tsx
-index 262d0929..5bb9e9aa 100644
+index 262d09291..5bb9e9aae 100644
 --- a/src/renderer/src/components/bots/BotSidebarRow.tsx
 +++ b/src/renderer/src/components/bots/BotSidebarRow.tsx
 @@ -26,6 +26,8 @@ export type BotSidebarRowProps = {
@@ -140,7 +178,7 @@ index 262d0929..5bb9e9aa 100644
                          {age}
 diff --git a/src/renderer/src/components/bots/bot-role.tsx b/src/renderer/src/components/bots/bot-role.tsx
 new file mode 100644
-index 00000000..fe633973
+index 000000000..b81c5c6a1
 --- /dev/null
 +++ b/src/renderer/src/components/bots/bot-role.tsx
 @@ -0,0 +1,42 @@
@@ -178,7 +216,7 @@ index 00000000..fe633973
 +    <span
 +      data-slot="bot-role"
 +      className={cn(
-+        'min-w-0 flex-1 basis-0 truncate pr-0.5 font-normal italic opacity-60',
++        'min-w-5 flex-1 basis-0 truncate pr-0.5 text-xs font-normal italic opacity-60',
 +        className
 +      )}
 +    >
@@ -188,17 +226,17 @@ index 00000000..fe633973
 +}
 diff --git a/src/renderer/src/components/bots/nix-bot-role.test.tsx b/src/renderer/src/components/bots/nix-bot-role.test.tsx
 new file mode 100644
-index 00000000..d31014c2
+index 000000000..b807d2bb4
 --- /dev/null
 +++ b/src/renderer/src/components/bots/nix-bot-role.test.tsx
-@@ -0,0 +1,20 @@
+@@ -0,0 +1,21 @@
 +import { describe, expect, it } from 'vitest'
 +import { renderToStaticMarkup } from 'react-dom/server'
 +import { BOT_ROLES } from '../../../../shared/bots/bot-role'
 +import { BotRoleLabel } from './bot-role'
 +
 +describe('BotRoleLabel', () => {
-+  it('shows each role in dim italics and nothing without one', () => {
++  it('shows each role smaller, in dim italics, and nothing without one', () => {
 +    const labels = BOT_ROLES.map((role) => renderToStaticMarkup(<BotRoleLabel role={role} />))
 +    expect(labels.map((html) => html.replace(/<[^>]+>/g, ''))).toEqual([
 +      'Manager',
@@ -209,12 +247,13 @@ index 00000000..d31014c2
 +    ])
 +    expect(labels[0]).toContain('italic')
 +    expect(labels[0]).toContain('opacity-60')
++    expect(labels[0]).toContain('text-xs')
 +    expect(renderToStaticMarkup(<BotRoleLabel role={undefined} />)).toBe('')
 +  })
 +})
 diff --git a/src/renderer/src/components/bots/settings-view/BotRoleSettingsRow.tsx b/src/renderer/src/components/bots/settings-view/BotRoleSettingsRow.tsx
 new file mode 100644
-index 00000000..a7b579a4
+index 000000000..a7b579a49
 --- /dev/null
 +++ b/src/renderer/src/components/bots/settings-view/BotRoleSettingsRow.tsx
 @@ -0,0 +1,57 @@
@@ -276,7 +315,7 @@ index 00000000..a7b579a4
 +  )
 +}
 diff --git a/src/renderer/src/components/bots/settings-view/BotSettingsRoot.tsx b/src/renderer/src/components/bots/settings-view/BotSettingsRoot.tsx
-index 9030c269..03452361 100644
+index 9030c2699..034523616 100644
 --- a/src/renderer/src/components/bots/settings-view/BotSettingsRoot.tsx
 +++ b/src/renderer/src/components/bots/settings-view/BotSettingsRoot.tsx
 @@ -60,6 +60,7 @@ import { useBotComputerName } from './BotComputerPage'
@@ -296,7 +335,7 @@ index 9030c269..03452361 100644
            icon={<BotIcon />}
            title={t('bots.settingsView.agent', 'Agent and model')}
 diff --git a/src/shared/bot-types.ts b/src/shared/bot-types.ts
-index d1f73eb0..4e164ed2 100644
+index d1f73eb01..4e164ed2c 100644
 --- a/src/shared/bot-types.ts
 +++ b/src/shared/bot-types.ts
 @@ -1,4 +1,5 @@
@@ -317,7 +356,7 @@ index d1f73eb0..4e164ed2 100644
    createdAt: z.number(),
 diff --git a/src/shared/bots/bot-role.ts b/src/shared/bots/bot-role.ts
 new file mode 100644
-index 00000000..6319631c
+index 000000000..6319631c0
 --- /dev/null
 +++ b/src/shared/bots/bot-role.ts
 @@ -0,0 +1,24 @@
@@ -346,7 +385,7 @@ index 00000000..6319631c
 +  return (role === null ? rest : { ...rest, role }) as T
 +}
 diff --git a/src/shared/rpc-contract/bots-params.ts b/src/shared/rpc-contract/bots-params.ts
-index a95a1940..f4e3b35f 100644
+index a95a19409..f4e3b35f0 100644
 --- a/src/shared/rpc-contract/bots-params.ts
 +++ b/src/shared/rpc-contract/bots-params.ts
 @@ -30,6 +30,7 @@ import { BotProposalSchema, BotProposalSeedSchema } from '../bots/bot-proposal'
