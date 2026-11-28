@@ -10,6 +10,7 @@
     ../features/dev.nix
     ../features/local-models.nix
     ../features/native.nix
+    ../features/personal.nix
     ../features/rust
     ../features/rust/mold.nix
 

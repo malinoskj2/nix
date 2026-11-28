@@ -265,6 +265,37 @@ class LauncherMounts(unittest.TestCase):
         argv, _ = self.launched(env=env)
         return [value.split("=", 1)[1] for value in argv if value.startswith("AGENT_PREVIEW_URL_")]
 
+    def test_home_variant_gets_the_gpu_and_model_root(self):
+        argv, volumes = self.launched()
+        self.assertIn("nvidia.com/gpu=all", argv)
+        self.assertTrue(any(value.startswith("MODEL_ROOT=") for value in argv))
+        self.assertIn(str(self.home / ".local/share/unreal-engine"), volumes)
+        runner = (self.log / "runner").read_text().splitlines()
+        self.assertIn("--gpu-lease-dir", runner)
+        self.assertNotIn("--no-gpu", runner)
+
+    def test_work_variant_leaves_out_the_gpu_steam_and_models(self):
+        argv, volumes = self.launched(env={"AGENT_SANDBOX_VARIANT": "work"})
+        self.assertNotIn("nvidia.com/gpu=all", argv)
+        self.assertFalse(any(value.startswith(("MODEL_ROOT=", "HF_HUB_CACHE=", "CUDA_")) for value in argv))
+        for path in (".local/share/unreal-engine", ".cache/img2char3d", ".local/share/Steam/steamapps/common"):
+            self.assertNotIn(str(self.home / path), volumes)
+        for path in ("projects", "Downloads", "orca/workspaces", ".orca/bots", ".claude/projects"):
+            self.assertIn(str(self.home / path), volumes)
+        self.assertEqual(volumes[str(self.nix)], (str(self.nix), True))
+        runner = (self.log / "runner").read_text().splitlines()
+        self.assertIn("--no-gpu", runner)
+        self.assertIn("--no-steam", runner)
+        self.assertNotIn("--gpu-lease-dir", runner)
+
+    def test_work_variant_runs_only_claude_and_codex(self):
+        work = {"AGENT_SANDBOX_VARIANT": "work"}
+        for args in (("--opencode",), ("--antigravity",), ("--steam", "--claude")):
+            result = self.launch(*args, env=work)
+            self.assertEqual(result.returncode, 2, args)
+            self.assertFalse((self.log / "create").exists(), args)
+        self.launched("--codex", env=work)
+
     def test_preview_ports_stay_with_the_identity(self):
         first = self.preview_urls("bot:elma")
         ports = [int(url.rsplit(":", 1)[1]) for url in first]

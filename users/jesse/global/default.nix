@@ -5,7 +5,6 @@
     ../codex
     ../fastfetch
     ../starship.nix
-    ../zed.nix
     ../zsh.nix
 
     ./palette.nix

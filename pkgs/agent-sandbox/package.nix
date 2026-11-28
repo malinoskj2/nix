@@ -172,9 +172,22 @@
   zip,
   zoxide,
   zsh,
+  # "home" is the desktop's sandbox. "work" is the work Mac VM's: Claude and Codex only, without
+  # the GPU, Steam, Unreal, local models, 3D and research tooling, and buildable on aarch64.
+  variant ? "home",
 }:
 
+assert lib.assertOneOf "agent-sandbox variant" variant [
+  "home"
+  "work"
+];
+
 let
+  full = variant == "home";
+  inherit (stdenv.hostPlatform) isx86_64;
+  dynamicLinker = baseNameOf stdenv.cc.bintools.dynamicLinker;
+  # Where an FHS distribution keeps the loader prebuilt binaries name.
+  fhsLoader = if isx86_64 then "lib64/${dynamicLinker}" else "lib/${dynamicLinker}";
   unreal = callPackage ./unreal.nix { };
   unrealMcp = import ./unreal-mcp.nix;
   ghidraMcp = import ./ghidra-mcp.nix;
@@ -276,6 +289,8 @@ let
                 "/tmp/playwright-mcp"
               ];
             };
+          }
+          // lib.optionalAttrs full {
             unreal-mcp = {
               type = "http";
               inherit (unrealMcp) url;
@@ -351,11 +366,13 @@ let
 
   # The sandbox seeds its own writable Codex config once, so project trust persists but later host
   # changes never reach it. MCP servers go in as -c overrides, which apply on every launch.
-  codexMcpOverrides = lib.concatLists (
-    lib.mapAttrsToList (name: value: [
-      "-c"
-      "mcp_servers.ghidra.${name}=${builtins.toJSON value}"
-    ]) (ghidraMcp // { command = lib.getExe pyghidra-mcp; })
+  codexMcpOverrides = lib.optionals full (
+    lib.concatLists (
+      lib.mapAttrsToList (name: value: [
+        "-c"
+        "mcp_servers.ghidra.${name}=${builtins.toJSON value}"
+      ]) (ghidraMcp // { command = lib.getExe pyghidra-mcp; })
+    )
   );
 
   codex' = writeShellApplication {
@@ -479,6 +496,8 @@ let
       xz
       zlib
     ]
+    # The Unreal editor's set is general GUI libraries (Mesa, Vulkan, X11, Wayland), so the work
+    # variant keeps it without the editor.
     + ":${unreal.libraryPath}";
   sandboxSteam = pythonScript "sandbox-steam" (python3.withPackages (ps: [
     ps.vdf
@@ -535,7 +554,6 @@ let
     # Match the host's development and inspection tools so agents can use PATH
     # instead of searching the shared store. Keep GCC as the default C compiler.
     paths = [
-      antigravity-cli
       at-spi2-core
       bacon
       bashInteractive
@@ -545,7 +563,6 @@ let
       betterleaks-push-gate.betterleaks
       betterleaks-push-gate.gh
       betterleaks-push-gate.git
-      blender'
       btop
       cargo
       cargo-audit
@@ -571,10 +588,8 @@ let
       file
       findutils
       foot
-      frame-interpolation
       gawk
       (lib.hiPrio gcc)
-      ghidra
       git-open-branch
       glib
       glibc.bin
@@ -583,8 +598,6 @@ let
       gnupg
       gnused
       gnutar
-      gpu-scheduler
-      host-switch
       grim
       gzip
       htop-vim-navigation
@@ -596,8 +609,6 @@ let
       jq
       killall
       ktx-tools
-      last30days
-      tiktok-search
       less
       libva-utils
       lldb
@@ -606,8 +617,6 @@ let
       man-db
       markdown-to-pdf
       media-gallery
-      media-transcribe
-      qwen-prompt
       council
       mediainfo
       mold
@@ -620,7 +629,6 @@ let
       nixfmt
       nmap
       nodejs
-      opencode
       novnc
       nssTools
       openssh
@@ -634,12 +642,15 @@ let
       procps
       pipewire
       pulseaudio
-      (python3.withPackages (ps: [
-        hy3dgen
-        ps.av
-        ps.pygobject3
-        ps.tomli-w
-      ]))
+      (python3.withPackages (
+        ps:
+        [
+          ps.av
+          ps.pygobject3
+          ps.tomli-w
+        ]
+        ++ lib.optional full hy3dgen
+      ))
       redis
       ripgrep
       agent-mail.client
@@ -652,11 +663,9 @@ let
       sandboxDisplay
       nvdecCheck
       sandboxSmoke
-      sandboxSteam
       sccache
       socat
       sops
-      source2viewer-cli
       ssh-to-age
       sway
       swaybg
@@ -666,7 +675,6 @@ let
       tree
       ts-lints
       unrar
-      unreal.tools
       unzip
       usbutils
       utilLinuxTools
@@ -684,10 +692,26 @@ let
       wtype
       xwayland
       xz
-      yt-dlp
       zip
       zoxide
       zsh
+    ]
+    ++ lib.optionals full [
+      antigravity-cli
+      blender'
+      frame-interpolation
+      ghidra
+      gpu-scheduler
+      host-switch
+      last30days
+      media-transcribe
+      opencode
+      qwen-prompt
+      sandboxSteam
+      source2viewer-cli
+      tiktok-search
+      unreal.tools
+      yt-dlp
     ];
   };
 
@@ -714,10 +738,25 @@ let
     }
   );
 
+  # The work variant drops the sections about what it doesn't have, then says what else differs.
+  workDroppedSections = [
+    "Unreal Engine"
+    "Local model storage"
+  ];
+  sandboxInstructions =
+    let
+      sections = lib.splitString "\n## " (builtins.readFile ./CLAUDE.md);
+      kept = lib.filter (
+        section: !lib.any (title: lib.hasPrefix "${title}\n" section) workDroppedSections
+      ) sections;
+    in
+    if full then
+      builtins.readFile ./CLAUDE.md
+    else
+      lib.concatStringsSep "\n## " kept + "\n" + builtins.readFile ./work.md;
   instructions = writeText "agent-sandbox-instructions.md" (
-    builtins.readFile ./CLAUDE.md
-    + "\n"
-    + builtins.readFile ../../users/jesse/claude/rules/gpu.md
+    sandboxInstructions
+    + lib.optionalString full ("\n" + builtins.readFile ../../users/jesse/claude/rules/gpu.md)
     + "\n"
     + builtins.readFile ../../users/jesse/claude/rules/host-switch.md
   );
@@ -737,7 +776,7 @@ let
     name = "agent-sandbox";
     includeStorePaths = false;
     extraCommands = ''
-      mkdir -p bin usr/bin lib64 etc/nix etc/claude-code etc/opencode etc/sway etc/fonts etc/ssl/certs tmp \
+      mkdir -p bin usr/bin ${dirOf fhsLoader} etc/nix etc/claude-code etc/opencode etc/sway etc/fonts etc/ssl/certs tmp \
         etc/pipewire/pipewire.conf.d etc/wireplumber/wireplumber.conf.d
       # WebKit's media buffer writes to the hardcoded /var/tmp, which joins the on-disk /tmp.
       mkdir var
@@ -750,7 +789,7 @@ let
       mkdir -p usr/libexec/docker/cli-plugins
       ln -s ${docker-compose}/libexec/docker/cli-plugins/docker-compose usr/libexec/docker/cli-plugins/docker-compose
       # For prebuilt binaries uploaded over SSH.
-      ln -s ${nix-ld}/libexec/nix-ld lib64/ld-linux-x86-64.so.2
+      ln -s ${nix-ld}/libexec/nix-ld ${fhsLoader}
       ln -s ${nixConf} etc/nix/nix.conf
       ln -s ${fontconfig.out}/etc/fonts/conf.d etc/fonts/conf.d
       ln -s ${tzdata}/share/zoneinfo etc/zoneinfo
@@ -765,7 +804,11 @@ let
       ln -s ${./wireplumber.conf} etc/wireplumber/wireplumber.conf.d/50-agent-sandbox.conf
       ln -s ${instructions} etc/claude-code/CLAUDE.md
       ln -s ${claudeManagedSettings} etc/claude-code/managed-settings.json
+    ''
+    + lib.optionalString full ''
       ln -s ${opencodeSystemConfig} etc/opencode/opencode.json
+    ''
+    + ''
       echo 'hosts: files dns' > etc/nsswitch.conf
     '';
     config = {
@@ -774,62 +817,67 @@ let
         "claude"
         "--dangerously-skip-permissions"
       ];
-      Env = lib.mapAttrsToList (name: value: "${name}=${value}") {
-        PATH = "${env}/bin:/usr/bin";
-        LANG = "C.UTF-8";
-        CLAUDE_CODE_SANDBOXED = "1";
-        # Claude Code reads these only from its launch environment. They drop the rm prompts it
-        # can skip; removing the working directory, its parents or $HOME still prompts.
-        CLAUDE_CODE_DISABLE_SUBSTITUTION_RM_PROMPT = "1";
-        CLAUDE_CODE_DISABLE_INLINE_SHELL_RM_PROMPT = "1";
-        CLAUDE_CODE_DISABLE_MOUNTED_DRIVE_RM_PROMPT = "1";
-        ORCA_CLI_COMMAND = "orca-ide";
-        GI_TYPELIB_PATH = lib.makeSearchPath "lib/girepository-1.0" [
-          at-spi2-core
-          gobject-introspection
-        ];
-        LOCALE_ARCHIVE = "${glibcLocales}/lib/locale/locale-archive";
-        # As on NixOS: the host's /etc/localtime is mounted, and a TZ that names a zone resolves
-        # through TZDIR for glibc and /etc/zoneinfo for readers that ignore TZDIR, such as chrono.
-        TZDIR = "/etc/zoneinfo";
-        SSL_CERT_FILE = caBundle;
-        NIX_SSL_CERT_FILE = caBundle;
-        FONTCONFIG_FILE = "${makeFontsConf {
-          fontDirectories = [
-            dejavu_fonts
-            liberation_ttf
+      Env = lib.mapAttrsToList (name: value: "${name}=${value}") (
+        {
+          PATH = "${env}/bin:/usr/bin";
+          LANG = "C.UTF-8";
+          CLAUDE_CODE_SANDBOXED = "1";
+          # Claude Code reads these only from its launch environment. They drop the rm prompts it
+          # can skip; removing the working directory, its parents or $HOME still prompts.
+          CLAUDE_CODE_DISABLE_SUBSTITUTION_RM_PROMPT = "1";
+          CLAUDE_CODE_DISABLE_INLINE_SHELL_RM_PROMPT = "1";
+          CLAUDE_CODE_DISABLE_MOUNTED_DRIVE_RM_PROMPT = "1";
+          ORCA_CLI_COMMAND = "orca-ide";
+          GI_TYPELIB_PATH = lib.makeSearchPath "lib/girepository-1.0" [
+            at-spi2-core
+            gobject-introspection
           ];
-        }}";
-        NIX_REMOTE = "daemon";
-        NIX_LD = "${glibc}/lib/ld-linux-x86-64.so.2";
-        NIX_LD_LIBRARY_PATH = nixLdLibraryPath;
-        NIX_PATH = "nixpkgs=${path}";
-        # python-build-standalone runs through nix-ld, so its wheels load; a Nix Python's venv
-        # cannot find libstdc++.
-        UV_PYTHON_PREFERENCE = "only-managed";
-        UNREAL_MCP_URL = unrealMcp.url;
-        DISABLE_AUTOUPDATER = "1";
-        DBUS_SESSION_BUS_CONFIG = "${dbus}/share/dbus-1/session.conf";
-        WLR_BACKENDS = "headless";
-        WLR_HEADLESS_OUTPUTS = "1";
-        WLR_LIBINPUT_NO_DEVICES = "1";
-        XDG_SESSION_TYPE = "wayland";
-        WAYLAND_DISPLAY = "wayland-1";
-        MOZ_ENABLE_WAYLAND = "1";
-        NIXOS_OZONE_WL = "1";
-        PLAYWRIGHT_BROWSERS_PATH = "${playwright-browsers}";
-        PLAYWRIGHT_SKIP_VALIDATE_HOST_REQUIREMENTS = "true";
-        NODE_PATH = playwrightNodePath;
-        GST_PLUGIN_SYSTEM_PATH_1_0 = gstPluginSystemPath;
-        CARGO_PROFILE_DEV_DEBUG = "line-tables-only";
-        CARGO_PROFILE_TEST_DEBUG = "line-tables-only";
-        CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS = "-C link-arg=-fuse-ld=mold";
-        # The cache lands in the sandboxes' shared home, never the host's: a sandbox must not
-        # write objects the host links. Each container runs its own server, so each enforces
-        # the size cap on its own.
-        RUSTC_WRAPPER = "sccache";
-        SCCACHE_CACHE_SIZE = "30G";
-      };
+          LOCALE_ARCHIVE = "${glibcLocales}/lib/locale/locale-archive";
+          # As on NixOS: the host's /etc/localtime is mounted, and a TZ that names a zone resolves
+          # through TZDIR for glibc and /etc/zoneinfo for readers that ignore TZDIR, such as chrono.
+          TZDIR = "/etc/zoneinfo";
+          SSL_CERT_FILE = caBundle;
+          NIX_SSL_CERT_FILE = caBundle;
+          FONTCONFIG_FILE = "${makeFontsConf {
+            fontDirectories = [
+              dejavu_fonts
+              liberation_ttf
+            ];
+          }}";
+          NIX_REMOTE = "daemon";
+          NIX_LD = "${glibc}/lib/${dynamicLinker}";
+          NIX_LD_LIBRARY_PATH = nixLdLibraryPath;
+          NIX_PATH = "nixpkgs=${path}";
+          # python-build-standalone runs through nix-ld, so its wheels load; a Nix Python's venv
+          # cannot find libstdc++.
+          UV_PYTHON_PREFERENCE = "only-managed";
+          DISABLE_AUTOUPDATER = "1";
+          DBUS_SESSION_BUS_CONFIG = "${dbus}/share/dbus-1/session.conf";
+          WLR_BACKENDS = "headless";
+          WLR_HEADLESS_OUTPUTS = "1";
+          WLR_LIBINPUT_NO_DEVICES = "1";
+          XDG_SESSION_TYPE = "wayland";
+          WAYLAND_DISPLAY = "wayland-1";
+          MOZ_ENABLE_WAYLAND = "1";
+          NIXOS_OZONE_WL = "1";
+          PLAYWRIGHT_BROWSERS_PATH = "${playwright-browsers}";
+          PLAYWRIGHT_SKIP_VALIDATE_HOST_REQUIREMENTS = "true";
+          NODE_PATH = playwrightNodePath;
+          GST_PLUGIN_SYSTEM_PATH_1_0 = gstPluginSystemPath;
+          CARGO_PROFILE_DEV_DEBUG = "line-tables-only";
+          CARGO_PROFILE_TEST_DEBUG = "line-tables-only";
+          "CARGO_TARGET_${stdenv.hostPlatform.rust.cargoEnvVarTarget}_RUSTFLAGS" =
+            "-C link-arg=-fuse-ld=mold";
+          # The cache lands in the sandboxes' shared home, never the host's: a sandbox must not
+          # write objects the host links. Each container runs its own server, so each enforces
+          # the size cap on its own.
+          RUSTC_WRAPPER = "sccache";
+          SCCACHE_CACHE_SIZE = "30G";
+        }
+        // lib.optionalAttrs full {
+          UNREAL_MCP_URL = unrealMcp.url;
+        }
+      );
     };
   };
 
@@ -876,6 +924,7 @@ let
       AGENT_SANDBOX_PREVIEW_PORTS_TOOL = lib.getExe previewPorts;
       AGENT_SANDBOX_RUNNER = lib.getExe runner;
       AGENT_SANDBOX_SECCOMP = "${seccompProfile}";
+      AGENT_SANDBOX_VARIANT = variant;
     };
     text = builtins.readFile ./agent-sandbox.sh;
   };
@@ -965,6 +1014,7 @@ in
 symlinkJoin {
   name = "agent-sandbox";
   passthru = {
+    inherit variant;
     imageRef = "agent-sandbox:${image.imageTag}";
     inherit image previewPorts seccompProfile;
     smoke = sandboxSmoke;
@@ -1128,14 +1178,14 @@ symlinkJoin {
     codexServer
     execAgent
     resumeAgent
-    unreal.installer
     clean
     killAll
     sshProxy
-  ];
+  ]
+  ++ lib.optional full unreal.installer;
   meta = {
     description = "Run Claude Code, Codex, Antigravity or OpenCode in a Docker sandbox with the GPU and a headless Wayland session";
     mainProgram = "agent-sandbox";
-    platforms = [ "x86_64-linux" ];
+    platforms = if full then [ "x86_64-linux" ] else lib.platforms.linux;
   };
 }

@@ -7,6 +7,7 @@
     ../features/desktop.nix
     ../features/dev.nix
     ../features/native.nix
+    ../features/personal.nix
     ../features/rust
 
     ../datagrip

@@ -35,7 +35,7 @@ key, is ever tracked. It recognises only those encodings: a plaintext token or
 another encrypted format gets past it, and the Betterleaks scan on push
 ([git-push-gate.md](git-push-gate.md)) is the check for those.
 
-`home` uses it today. Another host opts in by importing
+`home` and `mac-vm` use it today. Another host opts in by importing
 [`hosts/common/optional/secret-store.nix`](../hosts/common/optional/secret-store.nix)
 for host secrets, or
 [`agent-broker.nix`](../hosts/common/optional/agent-broker.nix), which adds

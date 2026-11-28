@@ -1,0 +1,51 @@
+{ lib, pkgs, ... }:
+let
+  ghidraMcp = import ../../../pkgs/agent-sandbox/ghidra-mcp.nix;
+in
+{
+  # jesse's own machines (home and katana) only, never the work Mac's VM: the Discord bridge,
+  # Zed, Antigravity and Unreal MCP, 3D, research, reverse-engineering and home-LAN tools.
+  imports = [
+    ../antigravity
+    ../arrpc
+    ../zed.nix
+    ./unreal-mcp.nix
+  ];
+
+  orca.discordPresence.enable = true;
+
+  home.shellAliases = {
+    ata-devs = ''find /sys/block -name 'sd*' | sort | xargs -r readlink | awk 'match($0, /^\.\.\/devices(\/.+)\/host[0-9]+\/target([0-9]+):([0-9]+):([0-9]+)\/[0-9:]+\/block\/([^\/]+)$/, m) { if (m[1] ~ /\/usb[0-9]*\//) { print "(Device " m[5] " is not an ATA device, but a USB device [e. g. a pen drive])"; next } id = ""; f = "/sys/devices" m[1] "/host" m[2] "/scsi_host/host" m[2] "/unique_id"; getline id < f; close(f); print m[5] ": ata" id "." m[3] m[4] }' '';
+    battery = "cat /sys/class/power_supply/BAT0/{capacity,status}";
+    find-plex = "nmap --open -p 32400 192.168.1.0/24 | awk '/scan report/ { print $5 }'";
+    find-qbittorrent = "nmap --open -p 8080 192.168.1.0/24 | awk '/scan report/ { print $5 }'";
+  };
+
+  home.packages = with pkgs; [
+    blender
+    ghidra
+    ktx-tools
+    last30days
+    media-transcribe
+    mold
+    tiktok-search
+    vulkan-tools
+    yt-dlp
+
+    media-web
+    smartmontools
+  ];
+
+  programs.codex.settings.mcp_servers.ghidra = ghidraMcp // {
+    command = lib.getExe pkgs.pyghidra-mcp;
+  };
+  programs.opencode.settings.mcp.servers.ghidra = {
+    type = "local";
+    command = [ (lib.getExe pkgs.pyghidra-mcp) ];
+    disabled = !ghidraMcp.enabled;
+    timeout = {
+      startup = ghidraMcp.startup_timeout_sec * 1000;
+      execution = ghidraMcp.tool_timeout_sec * 1000;
+    };
+  };
+}

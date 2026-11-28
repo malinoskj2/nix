@@ -6,8 +6,8 @@ This flake builds five NixOS hosts:
 
 - `home`: primary desktop, with Hyprland, NVIDIA and Home Manager.
 - `katana`: ThinkPad, with Hyprland and Home Manager.
-- `mac-vm`: aarch64 VMware Fusion guest on the work Mac, with `home`'s Hyprland
-  desktop and Home Manager. Tohru only builds for x86_64-linux, so it has no shell.
+- `mac-vm`: aarch64 VMware Fusion guest on the work Mac, with Home Manager, the
+  work agent sandbox and, until Tohru builds for aarch64, a minimal GNOME.
 - `pi`: aarch64 server with its own `pi` user and no Home Manager.
 - `media`: media server with Docker and NVIDIA transcoding.
 
@@ -43,7 +43,7 @@ plus host facts. Shared modules are imported explicitly by relative path from
   `users/jesse/profiles/<hostName>.nix` as his profile.
 - `optional/`: one concern per file: `agent-broker` (broker secrets and
   services, on top of `secret-store`), `docker`, `fail2ban`, `fonts`, `gvisor`, `hyprland`,
-  `nh`, `openssh-hardening`, `pipewire`, `server-tools`,
+  `memory-notifications`, `nh`, `openssh-hardening`, `pipewire`, `server-tools`,
   `secret-store` (the host's sops-nix secrets, `docs/secrets.md`),
   `sysctl-hardening`, `systemd-boot`, `workstation`.
 
@@ -60,13 +60,15 @@ The Home Manager hosts (`home`, `katana`, `mac-vm`) each have a profile at
 `users/jesse/profiles/<name>.nix`. It declares that host's `home.stateVersion`
 and imports `users/jesse/global/` (palette, session and the core program
 modules) plus opt-in `users/jesse/features/`: `admin`, `cli`, `desktop`, `dev`,
-`native` and `rust`. Only the `home` profile adds `features/rust/mold.nix`
+`native`, `personal` and `rust`. `personal` holds what only jesse's own machines
+(`home` and `katana`) get, never the work VM: the Discord bridge, Zed, Antigravity,
+Unreal MCP, 3D, research, reverse-engineering and home-LAN tools. Only the `home` profile adds `features/rust/mold.nix`
 (mold linker). Single
 programs are flat modules at `users/jesse/<program>.nix` or
 `users/jesse/<program>/`, imported by `global/`, a feature or a profile.
 Identity comes from the NixOS account. `users/jesse/hyprland-desktop/` is the
-Hyprland and Tohru desktop, with hyprlock, hypridle, hyprpolkitagent and the video wallpapers, imported by the `home` and `mac-vm` profiles, which
-set their outputs in `desktop.monitors`.
+Hyprland and Tohru desktop, with hyprlock, hypridle, hyprpolkitagent and the video wallpapers, imported by the `home` profile, which
+sets its outputs in `desktop.monitors`.
 
 ### Packages, overlays and patches
 

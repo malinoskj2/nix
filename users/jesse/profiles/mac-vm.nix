@@ -1,4 +1,6 @@
+{ config, pkgs, ... }:
 {
+  # The work Mac's VM: work tools only, without features/personal.nix.
   imports = [
     ../global
 
@@ -9,22 +11,23 @@
     ../features/native.nix
     ../features/rust
 
-    ../datagrip
+    ../agent-sandbox.nix
     ../git.nix
-    ../hyprland-desktop
   ];
 
-  # Fusion's "Use All Displays in Full Screen" gives each Mac display a Virtual-N output.
-  desktop.monitors = {
-    main = {
-      output = "Virtual-1";
-      position = "0x0";
+  agentSandbox.package = pkgs.agent-sandbox.override { variant = "work"; };
+  home.packages = [ config.agentSandbox.package ];
+
+  # GNOME stands in for the Hyprland desktop until Tohru builds for aarch64.
+  dconf.settings."org/gnome/desktop/background" =
+    let
+      wallpaper = "file://${../hyprland-desktop/wallpapers/mojave-evening.jpg}";
+    in
+    {
+      picture-uri = wallpaper;
+      picture-uri-dark = wallpaper;
+      picture-options = "zoom";
     };
-    side = {
-      output = "Virtual-2";
-      position = "auto-right";
-    };
-  };
 
   home.stateVersion = "26.05";
 }
