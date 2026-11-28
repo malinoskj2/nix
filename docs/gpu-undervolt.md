@@ -174,8 +174,13 @@ gpu-undervolt show | head -5
 gpu-undervolt show | awk '$2==895 || $2==900 || $2==1000 || $2==1240'
 ```
 
-Expected: power limit 575 W, core lock `[180, 2895]`, the 895 mV point at 2310 MHz
-(+390), 900 mV at 2895 (+893), and every point above at 2895 MHz while the card is cool.
+Expected: power limit 575 W, core lock `[180, 2895]`, and the offsets as configured:
++390 at 895 mV, +893 at 900 mV and `coreClock` − factory above. The MHz column is the
+clock the driver derives from them, not factory plus offset. On driver 615.78.08 it reads
+2497 MHz at 895 mV, where 1920 + 390 would be 2310: the driver raises that point to
+390 MHz under its neighbour, apparently limiting the step between adjacent points. 900
+and 910 mV read 2887, a bin under 2895, and the points from 915 mV up 2895. The check
+compares the offsets, which read back exactly.
 
 The voltage has to be checked under load, with a game or the benchmark below running:
 

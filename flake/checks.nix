@@ -108,6 +108,9 @@
           crash-core-vm = pkgs.testers.runNixOSTest (
             import ../hosts/home/crash-core-test.nix { inherit pkgs; }
           );
+          gpu-undervolt-units-vm = pkgs.testers.runNixOSTest (
+            import ../hosts/home/gpu-undervolt-units-test.nix { inherit pkgs; }
+          );
           gpu-undervolt-sleep-vm = pkgs.testers.runNixOSTest (
             import ../hosts/home/gpu-undervolt-sleep-test.nix {
               inherit pkgs;
