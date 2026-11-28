@@ -19,7 +19,8 @@ and a card 4–5 °C cooler.
 [`hosts/home/gpu-undervolt.nix`](../hosts/home/gpu-undervolt.nix) configures
 [LACT](https://github.com/ilya-zlobintsev/LACT) through nixpkgs' `services.lact`
 module, with `pkgs.unstable.lact` (0.10.1). Its root daemon, `lactd`, applies the
-settings at boot and after every resume, and resets the card to stock when it stops.
+settings at boot and after every resume (see [Sleep](#sleep)), and resets the card to
+stock when it stops.
 LACT edits the same NvAPI V/F curve Afterburner edits on Windows, so the curve is
 reproduced point for point:
 
@@ -91,8 +92,18 @@ its journal lists each mismatch, after resetting the card to stock:
 
 Every `systemctl` call it makes is bounded at 45 seconds, and lactd stops within 30,
 so the worst case stays inside the unit's 5-minute timeout. After the verifier's reset
-the card stays stock until the next boot or switch. `gpu-undervolt-resume.service`
-sets the lock again after resume, then reruns the check unless it already failed.
+the card stays stock until the next boot or switch.
+
+### Sleep
+
+lactd's own resume handler reapplies the settings about 2 seconds after resume, without
+waiting for anything else, and the driver may drop the clock lock over sleep. So
+`gpu-undervolt-suspend.service` stops lactd before sleep, which resets the card to stock
+under the lock, and forgets the recorded lock. After resume,
+`gpu-undervolt-resume.service` restarts the check, which starts lactd through its usual
+lock-gated startup. If the lock can't be set, lactd doesn't start, and the check resets
+the card to stock and fails. A check that already failed, or a manual reset, keeps lactd
+stopped until the next boot or switch.
 
 ### Fans
 

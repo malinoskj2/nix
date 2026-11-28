@@ -168,14 +168,26 @@ class Systemd:
         if not uv.lock(self.gpu, self.state, EXPECTED, self.lines.append):
             return
         self.lactd = True
+        self.lactd_apply()
+
+    def lactd_apply(self):
         self.card.power = 575000
         if self.lact_owns_lock:
             self.card.locked = [180, 2895]
         self.card.offsets[(MEMORY, 0)] = 500
         if self.fail_after_memory and self.fail_after_memory.pop(0):
             return
+        if self.card.locked is None:
+            self.card.writes.append("uncapped curve")
+        self.card.writes.append("lactd curve")
         self.card.curve = [EXPECTED["curve"][str(i)]["offset"] for i in range(len(VOLTAGES))]
         self.curve_written = True
+
+    def lactd_resume_callback(self):
+        """LACT 0.10.1's PrepareForSleep(false) handler: reload_gpus about 2 s after resume."""
+        if self.lactd:
+            self.lactd_reset_clocks()
+            self.lactd_apply()
 
     def lactd_reset_clocks(self):
         """LACT 0.10.1's reset_clocks: offsets, then its own lock, then the curve, stopping at an error."""
@@ -229,7 +241,15 @@ class Systemd:
     def manual_reset(self):
         return uv.manual_reset(self.gpu, self.lact, self.state, EXPECTED, self.lines.append)
 
-    def resume(self):
+    def sleep(self, lock_lost=True, relock_fails=False):
+        """gpu-undervolt-suspend before sleep, the driver dropping the lock, LACT's resume
+        handler firing before gpu-undervolt-resume, then gpu-undervolt-resume."""
+        self.suspend_status = uv.suspend(self.lact, self.state, self.lines.append)
+        if lock_lost:
+            self.card.locked = None
+        if relock_fails:
+            self.card.failing.add("nvmlDeviceSetGpuLockedClocks")
+        self.lactd_resume_callback()
         if not self.state.manual_reset() and self.verifier == "active":
             self.start_verifier()
 
@@ -307,7 +327,7 @@ class ManualResetTest(Case):
         self.assertEqual(system.verifier, "active")
         self.assertEqual(system.manual_reset(), 0)
         self.assertTrue(system.card.stock())
-        system.resume()
+        system.sleep()
         self.assertFalse(system.lactd)
         self.assertTrue(system.card.stock())
 
@@ -373,6 +393,46 @@ class LactdCleanupTest(Case):
         self.assertEqual(system.verifier, "failed")
         self.assertFalse(system.curve_written)
         self.assertEqual(card.curve, [0] * 4)
+
+
+class SleepTest(Case):
+    def test_lock_is_back_before_lactd_applies_after_resume(self):
+        system = self.boot()
+        system.card.writes.clear()
+        system.sleep()
+        self.assertEqual(system.suspend_status, 0)
+        self.assertEqual(system.verifier, "active")
+        self.assertTrue(system.lactd)
+        self.assertEqual(system.card.locked, [180, 2895])
+        self.assertNotIn("uncapped curve", system.card.writes)
+        self.assertLess(system.card.writes.index("lock"), system.card.writes.index("lactd curve"))
+
+    def test_failed_relock_after_resume_resets_to_stock_and_fails(self):
+        system = self.boot()
+        system.sleep(relock_fails=True)
+        self.assertEqual(system.verifier, "failed")
+        self.assertFalse(system.lactd)
+        self.assertFalse(system.curve_written)
+        self.assertNotIn("uncapped curve", system.card.writes)
+        self.assertTrue(system.card.stock())
+        self.assertTrue(any("could not lock the core clock" in line for line in system.lines))
+        self.assertTrue(any("recorded clock lock None, expected [180, 2895]" in line for line in system.lines))
+
+    def test_suspend_forgets_the_lock(self):
+        system = self.boot()
+        system.lactd_resume_callback = lambda: None
+        system.verifier = "failed"
+        system.sleep(lock_lost=False)
+        self.assertIsNone(system.state.locked_clocks())
+
+    def test_lactd_stop_failure_before_sleep_fails(self):
+        system = self.boot()
+        system.stop_works = False
+        system.lactd_resume_callback = lambda: None
+        system.verifier = "failed"
+        system.sleep()
+        self.assertEqual(system.suspend_status, 1)
+        self.assertTrue(any("may reapply the curve uncapped" in line for line in system.lines))
 
 
 class ResetToStockTest(Case):

@@ -226,19 +226,43 @@ in
       };
     };
 
-    # lactd reapplies after resume; the lock goes back first in case the driver dropped
-    # it. A check that already failed stays failed until boot.
+    # lactd's own resume handler reapplies the curve about 2 s after resume, unsynchronised
+    # with anything here, and the driver may drop the lock over sleep. So lactd is stopped
+    # before sleep and only started again through its lock-gated startup.
+    systemd.services.gpu-undervolt-suspend = {
+      description = "Stop lactd before sleep";
+      before = [ "sleep.target" ];
+      wantedBy = [ "sleep.target" ];
+      serviceConfig = {
+        Type = "oneshot";
+        ExecStart = lib.escapeShellArgs [
+          (lib.getExe tool)
+          "--systemctl"
+          (lib.getExe' config.systemd.package "systemctl")
+          "--run-dir"
+          runDir
+          "suspend"
+        ];
+        TimeoutStartSec = "2min";
+      };
+    };
+
+    # Restarting the verifier starts lactd through its Wants=, so a failed relock fails
+    # lactd and the verifier resets to stock and fails. A check that already failed, or a
+    # manual reset, keeps lactd stopped until boot.
     systemd.services.gpu-undervolt-resume = {
-      description = "Recheck the RTX 5090 undervolt after resume";
+      description = "Start lactd and recheck the RTX 5090 undervolt after resume";
       after = sleepTargets;
       wantedBy = sleepTargets;
       unitConfig.ConditionPathExists = "!${manualReset}";
       serviceConfig = {
         Type = "oneshot";
-        ExecStart = [
-          "-${lib.getExe tool} --run-dir ${runDir} lock"
-          "${lib.getExe' config.systemd.package "systemctl"} try-restart gpu-undervolt-verify.service"
-        ];
+        ExecStart = pkgs.writeShellScript "gpu-undervolt-resume" ''
+          systemctl=${lib.getExe' config.systemd.package "systemctl"}
+          "$systemctl" is-active --quiet gpu-undervolt-verify.service || exit 0
+          exec "$systemctl" restart gpu-undervolt-verify.service
+        '';
+        TimeoutStartSec = "6min";
       };
     };
 
