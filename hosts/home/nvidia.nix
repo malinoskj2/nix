@@ -32,7 +32,7 @@
 
   gpuUndervolt = {
     enable = true;
-    memoryOffset = 500;
+    memoryOffset = 6000;
   };
 
   # The nvidia module keys off this even without an X server.

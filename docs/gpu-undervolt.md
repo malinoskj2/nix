@@ -8,8 +8,8 @@ MSI Afterburner 4.6.6 (driver 621.40, 2026-11-28, Afterburner profile 5):
 - curve points below 900 mV at +390 MHz;
 - power limit 575 W (100%) and automatic fans.
 
-The profile also ran memory at Afterburner's +3000. Linux starts without a memory
-offset until its scale is measured; see [Memory offset](#memory-offset).
+The profile also ran memory at Afterburner's +3000, which is NVML's +6000 on Linux;
+see [Memory offset](#memory-offset).
 
 On Windows the profile gave stock performance within about 2%, with 70–80 W less power
 and a card 4–5 °C cooler.
@@ -141,27 +141,19 @@ for good, set `gpuUndervolt.enable = false;`.
 
 ## Memory offset
 
-NVML's memory offset range on this card is −2000 to +6000 MHz, where Afterburner's
-stops at +3000, which suggests NVML counts twice Afterburner's units. That isn't
-measured, so the offset starts at 0 and is set in supervised steps, each a commit that
-Tohru lands.
+NVML counts the memory offset in twice Afterburner's units. On driver 615.78.08, NVML
++500 raised P0's memory clock under memtest_vulkan from 14001 to 14251 MHz, so `home`
+sets `gpuUndervolt.memoryOffset = 6000`, Afterburner's +3000. That is also the top of
+NVML's −2000 to +6000 range on this card. Under load P0 should read 14001 + 3000 =
+17001 MHz. Afterburner's fallback +2500 is `memoryOffset = 5000`.
 
-LACT writes the offset to P0 only. Driver 615.78.08 then reports it in every P-state
-(P0, P1, P3, P5 and P8 all read +500 after the first step), so the check expects it in
-all of them. Whether the memory clock really rises outside P0 is what step 3 measures.
+LACT writes the offset to P0 only. The driver then reports it in every P-state (P0, P1,
+P3, P5 and P8 all read the same value), so the check expects it in all of them.
 
-
-1. Set `gpuUndervolt.memoryOffset = 500;`.
-2. After the switch, check `systemctl status gpu-undervolt-verify` passed and
-   `gpu-undervolt show | sed -n 3p` reads +500 in every P-state.
-3. Run a load that reaches P0 and read the memory clock:
-   `nvidia-smi --query-gpu=pstate,clocks.mem --format=csv -lms 500`. Stock P0 is 14001 MHz.
-   Note the increase Δ. If the load only reaches P1 (13801 MHz stock), note whether its
-   clock rose too.
-4. Δ = 250 MHz means NVML counts twice Afterburner's units; Δ = 500 means the same units.
-   The value matching Afterburner's +3000 is `500 × 3000 / Δ`: 6000 or 3000.
-5. Set that value, confirm the P0 clock is 14001 + 3000 = 17001 MHz under load, then run
-   memtest_vulkan (below). Afterburner's fallback +2500 is `500 × 2500 / Δ`.
+After a driver change, measure the scale again before trusting it: set 500, read P0's
+memory clock under load with
+`nvidia-smi --query-gpu=pstate,clocks.mem --format=csv -lms 500` (stock P0 is
+14001 MHz), and check the increase is still 250 MHz.
 
 ## Checking it
 
@@ -211,9 +203,9 @@ nothing else on the GPU, and afterwards check `journalctl -k -b | grep -i xid`:
    2%, 70–80 W less power and 4–5 °C less.
 3. Games: play the games that stress the card for an hour each, with `gpu-game` when
    launched from a sandbox. A driver reset, a crash or artifacts means the next fallback.
-4. Memory, once it has an offset:
+4. Memory:
    `gpu-run --exclusive --name "memtest_vulkan undervolt" -- nix run 'nixpkgs#memtest_vulkan'`
-   for 10 minutes, watching `clocks.mem`. Expect 0 errors.
+   for 10 minutes, watching `clocks.mem`. Expect 0 errors and P0 at 17001 MHz.
 
 ## After a driver or VBIOS change
 

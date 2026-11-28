@@ -136,8 +136,8 @@ in
       default = 0;
       description = ''
         NVML memory clock offset in MHz, written to P0; the driver reports it for every
-        P-state. NVML's scale against Afterburner's isn't confirmed on this card yet; work it
-        out as in docs/gpu-undervolt.md before raising this.
+        P-state. NVML counts twice Afterburner's units on driver 615.78.08: +500 raised P0's
+        memory clock by 250 MHz.
       '';
     };
 
