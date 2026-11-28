@@ -346,7 +346,10 @@ Treat a bump as a hardware change and test it on the device.
   [`bot-roles.patch`](../pkgs/orca-ade/bot-roles.patch), which adds a bot's
   role (Manager, Reviewer, Quality Assurance, Operations or Researcher), chosen
   in the bot's settings and shown in smaller, dim italics after its name on
-  the Bots sidebar's cards and search results and in the bot panel's header.
+  the Bots sidebar's cards and search results, the bot panel's header and the
+  settings card. A role that doesn't fit whole is hidden, never truncated, and
+  moves to the name's tooltip. Unfolded bot rows also drop the fold strip's
+  width at rest at every width, as upstream does only below 15rem.
   It is saved as `role` on the bot in Orca's profile and in the home's
   `bot.json`; a missing or unknown role reads as none. An upstream build drops the field when it next saves the bot, so
   check the roles survive an upgrade. Rebase

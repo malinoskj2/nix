@@ -12,19 +12,23 @@ index b8b9c17b5..bb9409cac 100644
          null,
 diff --git a/src/main/bots/nix-bot-role.test.ts b/src/main/bots/nix-bot-role.test.ts
 new file mode 100644
-index 000000000..617cf373f
+index 000000000..f65eb67b3
 --- /dev/null
 +++ b/src/main/bots/nix-bot-role.test.ts
-@@ -0,0 +1,49 @@
+@@ -0,0 +1,53 @@
 +import { describe, expect, it } from 'vitest'
++import * as z from 'zod'
++import { BotRoleSchema } from '../../shared/bots/bot-role'
 +import { normalizePersistedBots } from '../../shared/bot-types'
 +import { applyBotUpdates, BotUpdate } from '../../shared/rpc-contract/bots-params'
 +import { generatedBotHomeFiles } from './bot-home'
 +import { makeTestBot } from './bot.test-fixture'
 +
-+function botJson(bot: ReturnType<typeof makeTestBot>): Record<string, unknown> {
++const BotJsonRole = z.object({ role: BotRoleSchema.optional() })
++
++function botJson(bot: ReturnType<typeof makeTestBot>): z.infer<typeof BotJsonRole> {
 +  const file = generatedBotHomeFiles(bot).find((entry) => entry.path === 'bot.json')
-+  return JSON.parse(file?.text ?? '{}') as Record<string, unknown>
++  return BotJsonRole.parse(JSON.parse(file?.text ?? '{}'))
 +}
 +
 +describe('a bot role', () => {
@@ -66,62 +70,66 @@ index 000000000..617cf373f
 +  })
 +})
 diff --git a/src/renderer/src/components/bots/BotPanelHeader.tsx b/src/renderer/src/components/bots/BotPanelHeader.tsx
-index e97e6d82e..235a91ddd 100644
+index e97e6d82e..a94d3e213 100644
 --- a/src/renderer/src/components/bots/BotPanelHeader.tsx
 +++ b/src/renderer/src/components/bots/BotPanelHeader.tsx
 @@ -33,6 +33,7 @@ import { formatWaitTime } from './bot-wait-copy'
  import { useBotWorkerWorkspaces } from './use-bot-worker-statuses'
  import { useBotUsageLimitStops } from './use-bot-usage-limit-stops'
  import { UsageLimitStopMark } from './BotUsageLimitMark'
-+import { BotRoleLabel } from './bot-role'
++import { BotNameWithRole } from './bot-role'
  import { folderWorkspaceKey } from '../../../../shared/workspace/identity/workspace-scope'
  
  type BotNowCounts = Pick<BotNow, 'needsYou' | 'working'>
-@@ -194,7 +195,10 @@ export function BotPanelHeader({
+@@ -194,7 +195,9 @@ export function BotPanelHeader({
          </BotPictureButton>
        </fieldset>
        <div className="min-w-0 flex-1">
 -        <div className="truncate text-sm font-semibold leading-5">{bot.name}</div>
-+        <div className="flex min-w-0 items-baseline gap-1.5 text-sm font-semibold leading-5">
-+          <span className="truncate">{bot.name}</span>
-+          <BotRoleLabel role={bot.role} />
-+        </div>
++        <BotNameWithRole role={bot.role} className="text-sm font-semibold leading-5">
++          <span className="min-w-0 truncate">{bot.name}</span>
++        </BotNameWithRole>
          <div className="truncate text-xs leading-4 text-muted-foreground">
            {home ? <BotNowLine bot={bot} home={home} quiet={quiet} needsYou={now.needsYou} /> : null}
          </div>
 diff --git a/src/renderer/src/components/bots/BotRow.tsx b/src/renderer/src/components/bots/BotRow.tsx
-index 260228760..2c77148ad 100644
+index 260228760..cf8038d3e 100644
 --- a/src/renderer/src/components/bots/BotRow.tsx
 +++ b/src/renderer/src/components/bots/BotRow.tsx
-@@ -28,6 +28,7 @@ import { revealBotUpNext } from './bot-up-next-reveal'
- import { useDeleteBot } from './use-delete-bot'
- import { setBotPurpose } from './bot-purpose-cache'
- import { botSidebarEntryKey } from './bot-sidebar-entry-keys'
-+import { BotRoleLabel } from './bot-role'
- 
- type BotRowFold = {
-   folded: boolean
-@@ -83,6 +84,7 @@ export function BotRow({
+@@ -83,6 +83,7 @@ export function BotRow({
      <BotSidebarRow
        avatar={<BotAvatar bot={bot} className="size-9 rounded-md text-sm" />}
        name={bot.name}
-+      role={<BotRoleLabel role={bot.role} className="text-[11px] leading-5" />}
++      role={bot.role}
        workspaceId={workspaceId}
        hostId={bot.hostId}
        status={offline ? null : status}
+@@ -235,6 +236,12 @@ function BotRowFoldToggle({
+         'can-hover:pointer-fine:@max-[15rem]/bot-row:mr-0 can-hover:pointer-fine:@max-[15rem]/bot-row:min-w-0 can-hover:pointer-fine:@max-[15rem]/bot-row:px-0',
+         'can-hover:pointer-fine:@max-[15rem]/bot-row:group-hover/bot-row:-mr-1.5 can-hover:pointer-fine:@max-[15rem]/bot-row:group-hover/bot-row:min-w-10 can-hover:pointer-fine:@max-[15rem]/bot-row:group-hover/bot-row:px-1.5',
+         'can-hover:pointer-fine:@max-[15rem]/bot-row:focus-visible:-mr-1.5 can-hover:pointer-fine:@max-[15rem]/bot-row:focus-visible:min-w-10 can-hover:pointer-fine:@max-[15rem]/bot-row:focus-visible:px-1.5',
++        // Unfolded, the strip shows nothing at rest at any width, so the name line runs to the edge.
++        !folded && [
++          'can-hover:pointer-fine:-ml-1 can-hover:pointer-fine:mr-0 can-hover:pointer-fine:w-0 can-hover:pointer-fine:min-w-0 can-hover:pointer-fine:overflow-hidden can-hover:pointer-fine:px-0',
++          'can-hover:pointer-fine:group-hover/bot-row:ml-0 can-hover:pointer-fine:group-hover/bot-row:-mr-1.5 can-hover:pointer-fine:group-hover/bot-row:w-auto can-hover:pointer-fine:group-hover/bot-row:min-w-10 can-hover:pointer-fine:group-hover/bot-row:px-1.5',
++          'can-hover:pointer-fine:focus-visible:ml-0 can-hover:pointer-fine:focus-visible:-mr-1.5 can-hover:pointer-fine:focus-visible:w-auto can-hover:pointer-fine:focus-visible:min-w-10 can-hover:pointer-fine:focus-visible:px-1.5'
++        ],
+         !folded &&
+           'can-hover:pointer-fine:@max-[15rem]/bot-row:-ml-1 can-hover:pointer-fine:@max-[15rem]/bot-row:w-0 can-hover:pointer-fine:@max-[15rem]/bot-row:overflow-hidden can-hover:pointer-fine:@max-[15rem]/bot-row:group-hover/bot-row:ml-0 can-hover:pointer-fine:@max-[15rem]/bot-row:group-hover/bot-row:w-auto can-hover:pointer-fine:@max-[15rem]/bot-row:focus-visible:ml-0 can-hover:pointer-fine:@max-[15rem]/bot-row:focus-visible:w-auto'
+       )}
 diff --git a/src/renderer/src/components/bots/BotSearchResultRow.tsx b/src/renderer/src/components/bots/BotSearchResultRow.tsx
-index 701e74488..66704a702 100644
+index 701e74488..76658ddb1 100644
 --- a/src/renderer/src/components/bots/BotSearchResultRow.tsx
 +++ b/src/renderer/src/components/bots/BotSearchResultRow.tsx
 @@ -24,6 +24,7 @@ import {
  } from './bot-avatar-status-badge'
  import { BotAvatar } from './BotAvatar'
  import { BotGroupFaces } from './BotGroupFaces'
-+import { BotRoleLabel } from './bot-role'
++import { BotNameWithRole } from './bot-role'
  
  export type BotSearchEntry =
    | { kind: 'bot'; id: string; bot: Bot; home: FolderWorkspace }
-@@ -124,13 +125,18 @@ export const BotSearchResultRow = memo(function BotSearchResultRow({
+@@ -124,14 +125,15 @@ export const BotSearchResultRow = memo(function BotSearchResultRow({
        )}
        <span className="flex min-w-0 flex-1 flex-col">
          {/* Paused reads in words and a muted color, not opacity, so its marks keep full contrast. */}
@@ -130,58 +138,94 @@ index 701e74488..66704a702 100644
 -            'truncate text-[13px] leading-5',
 -            paused ? 'text-muted-foreground' : 'text-foreground'
 -          )}
--        >
++        <BotNameWithRole
++          role={entry.kind === 'bot' ? entry.bot.role : undefined}
++          roleClassName="text-[11px] leading-5"
++          className={paused ? 'text-muted-foreground' : 'text-foreground'}
+         >
 -          <Marked text={name} ranges={nameRanges} />
-+        <span className="flex min-w-0 items-baseline gap-1.5">
-+          <span
-+            className={cn(
-+              'truncate text-[13px] leading-5',
-+              paused ? 'text-muted-foreground' : 'text-foreground'
-+            )}
-+          >
+-        </span>
++          <span className="min-w-0 truncate text-[13px] leading-5">
 +            <Marked text={name} ranges={nameRanges} />
 +          </span>
-+          {entry.kind === 'bot' ? (
-+            <BotRoleLabel role={entry.bot.role} className="text-[11px] leading-5" />
-+          ) : null}
-         </span>
++        </BotNameWithRole>
          {paused || detail ? (
            <span className="truncate text-xs leading-4 text-muted-foreground">
+             {paused ? t('bots.row.paused', 'Paused') : null}
 diff --git a/src/renderer/src/components/bots/BotSidebarRow.tsx b/src/renderer/src/components/bots/BotSidebarRow.tsx
-index 262d09291..5bb9e9aae 100644
+index 262d09291..89cd97c78 100644
 --- a/src/renderer/src/components/bots/BotSidebarRow.tsx
 +++ b/src/renderer/src/components/bots/BotSidebarRow.tsx
-@@ -26,6 +26,8 @@ export type BotSidebarRowProps = {
+@@ -14,18 +14,21 @@ import type { WorktreeStatus } from '../../../../shared/worktree/row-display/wor
+ import { useTranslate } from '@/i18n/use-translate'
+ import { cn } from '@/lib/class-names'
+ import { useAppStore } from '@/store'
++import type { BotRole } from '../../../../shared/bots/bot-role'
+ import type { ExecutionHostId } from '../../../../shared/execution-host/execution-host'
+ import {
+   BotAvatarStatusBadge,
+   botAvatarBadgeCutout,
+   useBotAvatarBadgeSleeping
+ } from './bot-avatar-status-badge'
++import { BotNameWithRole } from './bot-role'
+ 
+ /** One row of the Bots section, a bot's or a group's: picture, name and time, then its newest line. */
+ export type BotSidebarRowProps = {
    /** The row's picture: a bot's avatar, or a group's member faces. */
    avatar: React.ReactNode
    name: string
-+  /** Shown beside the name, dimmer and in italics. */
-+  role?: React.ReactNode
++  role?: BotRole
    /** Its home's key: the status and unread mark are the home's. */
    workspaceId: string
    hostId: ExecutionHostId
-@@ -60,6 +62,7 @@ export type BotSidebarRowProps = {
+@@ -60,6 +63,7 @@ export type BotSidebarRowProps = {
  export function BotSidebarRow({
    avatar,
    name,
-+  role = null,
++  role,
    workspaceId,
    hostId,
    status,
-@@ -149,6 +152,7 @@ export function BotSidebarRow({
-                       beginEditing={renameRequested}
-                       onBeginEditingConsumed={() => setRenameRequested(false)}
-                     />
-+                    {role}
+@@ -137,18 +141,20 @@ export function BotSidebarRow({
+               <div className="flex min-w-0 flex-1 gap-1 self-stretch">
+                 <div className="flex min-w-0 flex-1 flex-col justify-center">
+                   <div className="flex min-w-0 items-center gap-1.5">
+-                    <WorktreeTitleInlineRename
+-                      displayName={name}
+-                      showUnreadEmphasis={isUnread}
+-                      dimReadTitle
+-                      className="text-[13px] leading-5"
+-                      editingClassName="flex-1"
+-                      onRename={onRename}
+-                      // The hover card already shows the full name.
+-                      titleWrapper={(title) => title}
+-                      beginEditing={renameRequested}
+-                      onBeginEditingConsumed={() => setRenameRequested(false)}
+-                    />
++                    <BotNameWithRole role={role} roleClassName="text-[11px] leading-5">
++                      <WorktreeTitleInlineRename
++                        displayName={name}
++                        showUnreadEmphasis={isUnread}
++                        dimReadTitle
++                        className="text-[13px] leading-5"
++                        editingClassName="flex-1"
++                        onRename={onRename}
++                        // The hover card already shows the full name.
++                        titleWrapper={(title) => title}
++                        beginEditing={renameRequested}
++                        onBeginEditingConsumed={() => setRenameRequested(false)}
++                      />
++                    </BotNameWithRole>
                      {age ? (
                        <span className="ml-auto shrink-0 text-xs leading-4 text-muted-foreground tabular-nums">
                          {age}
 diff --git a/src/renderer/src/components/bots/bot-role.tsx b/src/renderer/src/components/bots/bot-role.tsx
 new file mode 100644
-index 000000000..b81c5c6a1
+index 000000000..d0832a1a4
 --- /dev/null
 +++ b/src/renderer/src/components/bots/bot-role.tsx
-@@ -0,0 +1,42 @@
+@@ -0,0 +1,80 @@
++import { useLayoutEffect, useRef, useState } from 'react'
 +import { useTranslate } from '@/i18n/use-translate'
 +import { cn } from '@/lib/class-names'
 +import type { BotRole } from '../../../../shared/bots/bot-role'
@@ -201,54 +245,103 @@ index 000000000..b81c5c6a1
 +  }
 +}
 +
-+export function BotRoleLabel({
++/** The name, then the role only where it fits whole: a role that doesn't wraps onto a clipped
++ *  second line, so it never takes width from the name, and moves into the tooltip. */
++export function BotNameWithRole({
 +  role,
-+  className
++  roleClassName,
++  className,
++  children
 +}: {
 +  role: BotRole | undefined
++  roleClassName?: string
 +  className?: string
-+}): React.JSX.Element | null {
++  children: React.ReactNode
++}): React.JSX.Element {
 +  const t = useTranslate()
-+  if (!role) {
-+    return null
-+  }
++  const frameRef = useRef<HTMLSpanElement>(null)
++  const roleRef = useRef<HTMLSpanElement>(null)
++  const [hidden, setHidden] = useState(false)
++  useLayoutEffect(() => {
++    const frame = frameRef.current
++    const label = roleRef.current
++    if (!frame || !label) {
++      return
++    }
++    const measure = (): void =>
++      setHidden(label.getBoundingClientRect().top >= frame.getBoundingClientRect().bottom)
++    measure()
++    if (typeof ResizeObserver === 'undefined') {
++      return
++    }
++    const observer = new ResizeObserver(measure)
++    observer.observe(frame)
++    return () => observer.disconnect()
++  })
++  const label = role ? botRoleLabel(role, t) : null
 +  return (
 +    <span
-+      data-slot="bot-role"
++      ref={frameRef}
++      title={label && hidden ? label : undefined}
 +      className={cn(
-+        'min-w-5 flex-1 basis-0 truncate pr-0.5 text-xs font-normal italic opacity-60',
++        'flex h-5 min-w-0 flex-wrap items-baseline gap-x-1.5 gap-y-4 overflow-x-visible overflow-y-clip [overflow-clip-margin:4px]',
 +        className
 +      )}
 +    >
-+      {botRoleLabel(role, t)}
++      {children}
++      {label ? (
++        <span
++          ref={roleRef}
++          data-slot="bot-role"
++          aria-hidden={hidden || undefined}
++          className={cn(
++            'shrink-0 whitespace-nowrap text-xs font-normal italic opacity-60',
++            roleClassName
++          )}
++        >
++          {label}
++        </span>
++      ) : null}
 +    </span>
 +  )
 +}
 diff --git a/src/renderer/src/components/bots/nix-bot-role.test.tsx b/src/renderer/src/components/bots/nix-bot-role.test.tsx
 new file mode 100644
-index 000000000..b807d2bb4
+index 000000000..f6b02728c
 --- /dev/null
 +++ b/src/renderer/src/components/bots/nix-bot-role.test.tsx
-@@ -0,0 +1,21 @@
+@@ -0,0 +1,33 @@
 +import { describe, expect, it } from 'vitest'
 +import { renderToStaticMarkup } from 'react-dom/server'
 +import { BOT_ROLES } from '../../../../shared/bots/bot-role'
-+import { BotRoleLabel } from './bot-role'
++import { BotNameWithRole } from './bot-role'
 +
-+describe('BotRoleLabel', () => {
-+  it('shows each role smaller, in dim italics, and nothing without one', () => {
-+    const labels = BOT_ROLES.map((role) => renderToStaticMarkup(<BotRoleLabel role={role} />))
-+    expect(labels.map((html) => html.replace(/<[^>]+>/g, ''))).toEqual([
-+      'Manager',
-+      'Reviewer',
-+      'Quality Assurance',
-+      'Operations',
-+      'Researcher'
++const render = (role: (typeof BOT_ROLES)[number] | undefined): string =>
++  renderToStaticMarkup(
++    <BotNameWithRole role={role}>
++      <span>Kanna</span>
++    </BotNameWithRole>
++  )
++
++describe('BotNameWithRole', () => {
++  it('follows the name with each role, smaller, in dim italics and never truncated', () => {
++    const labels = BOT_ROLES.map((role) => render(role))
++    expect(labels.map((html) => html.replaceAll(/<[^>]+>/g, ''))).toEqual([
++      'KannaManager',
++      'KannaReviewer',
++      'KannaQuality Assurance',
++      'KannaOperations',
++      'KannaResearcher'
 +    ])
 +    expect(labels[0]).toContain('italic')
 +    expect(labels[0]).toContain('opacity-60')
 +    expect(labels[0]).toContain('text-xs')
-+    expect(renderToStaticMarkup(<BotRoleLabel role={undefined} />)).toBe('')
++    expect(labels[0]).toContain('whitespace-nowrap')
++    expect(labels[0]).not.toContain('truncate')
++  })
++
++  it('shows only the name without a role', () => {
++    expect(render(undefined)).not.toContain('data-slot="bot-role"')
 +  })
 +})
 diff --git a/src/renderer/src/components/bots/settings-view/BotRoleSettingsRow.tsx b/src/renderer/src/components/bots/settings-view/BotRoleSettingsRow.tsx
@@ -315,10 +408,18 @@ index 000000000..a7b579a49
 +  )
 +}
 diff --git a/src/renderer/src/components/bots/settings-view/BotSettingsRoot.tsx b/src/renderer/src/components/bots/settings-view/BotSettingsRoot.tsx
-index 9030c2699..034523616 100644
+index 9030c2699..7b019f784 100644
 --- a/src/renderer/src/components/bots/settings-view/BotSettingsRoot.tsx
 +++ b/src/renderer/src/components/bots/settings-view/BotSettingsRoot.tsx
-@@ -60,6 +60,7 @@ import { useBotComputerName } from './BotComputerPage'
+@@ -37,6 +37,7 @@ import { useBotMemoryTopicCount } from '../../settings/bots/use-bot-memory-topic
+ import { useBotNotificationToggles } from '../../settings/bots/use-bot-notification-toggles'
+ import { useBotPictureSetting } from '../../settings/bots/use-bot-picture-setting'
+ import { BotNameInlineEdit } from '../BotNameInlineEdit'
++import { BotNameWithRole } from '../bot-role'
+ import { BotPictureButton } from '../BotPictureButton'
+ import { ACCOUNT_CONNECTORS, useBotConnectorState } from '../bot-connectors'
+ import { botAgentLabel, botFolderDisplay } from '../bot-presentation'
+@@ -60,6 +61,7 @@ import { useBotComputerName } from './BotComputerPage'
  import type { BotSettingsPage } from './bot-settings-place'
  import { SettingsControlsOffContext, SettingsInsetGroup, SettingsInsetRow } from './BotSettingsRows'
  import { BotItemsSettingsGroup } from './BotItemsSettingsGroup'
@@ -326,7 +427,30 @@ index 9030c2699..034523616 100644
  
  type Update = (updates: BotUpdateParams['updates']) => Promise<Bot | null>
  
-@@ -338,6 +339,7 @@ export function BotSettingsRoot({
+@@ -311,13 +313,15 @@ export function BotSettingsRoot({
+             />
+           </fieldset>
+           <div className="min-w-0 flex-1">
+-            <fieldset disabled={controlsOff} className="contents">
+-              <BotNameInlineEdit
+-                bot={bot}
+-                update={update}
+-                className="text-sm font-semibold leading-5"
+-              />
+-            </fieldset>
++            <BotNameWithRole role={bot.role} className="text-sm font-semibold leading-5">
++              <fieldset disabled={controlsOff} className="contents">
++                <BotNameInlineEdit
++                  bot={bot}
++                  update={update}
++                  className="text-sm font-semibold leading-5"
++                />
++              </fieldset>
++            </BotNameWithRole>
+             <span className="block truncate text-xs leading-4 text-muted-foreground">
+               {[botAgentLabel(bot.agent), state, computer].join(' · ')}
+             </span>
+@@ -338,6 +342,7 @@ export function BotSettingsRoot({
          </div>
        </div>
        <SettingsInsetGroup title={t('settings.bots.agent', 'Agent')}>
@@ -335,7 +459,7 @@ index 9030c2699..034523616 100644
            icon={<BotIcon />}
            title={t('bots.settingsView.agent', 'Agent and model')}
 diff --git a/src/shared/bot-types.ts b/src/shared/bot-types.ts
-index d1f73eb01..4e164ed2c 100644
+index d1f73eb01..1cac3e2de 100644
 --- a/src/shared/bot-types.ts
 +++ b/src/shared/bot-types.ts
 @@ -1,4 +1,5 @@
@@ -344,25 +468,22 @@ index d1f73eb01..4e164ed2c 100644
  import { BotImportedFromSchema } from './bots/bot-import'
  import { BotSharedFromSchema } from './bots/bot-shared-from'
  import { AGENT_CHAT_PERMISSION_MODES } from './agent-launch/permissions/agent-chat-permission-mode'
-@@ -198,6 +199,9 @@ export const BotSchema = z.object({
+@@ -198,6 +199,7 @@ export const BotSchema = z.object({
    importedFrom: BotImportedFromSchema.optional().catch(undefined),
    /** The shared link it was made from. */
    sharedFrom: BotSharedFromSchema.optional().catch(undefined),
-+  /** Its role on the team; absent is none. Upstream hosts drop it. */
-+  // An unknown role reads as none rather than losing the whole bot.
 +  role: BotRoleSchema.optional().catch(undefined),
    /** The built-in template it was made from. */
    templateId: z.string().max(64).optional().catch(undefined),
    createdAt: z.number(),
 diff --git a/src/shared/bots/bot-role.ts b/src/shared/bots/bot-role.ts
 new file mode 100644
-index 000000000..6319631c0
+index 000000000..b1691e22e
 --- /dev/null
 +++ b/src/shared/bots/bot-role.ts
-@@ -0,0 +1,24 @@
+@@ -0,0 +1,11 @@
 +import * as z from 'zod'
 +
-+/** What a bot does on its team, shown beside its name; absent is none. */
 +export const BOT_ROLES = [
 +  'manager',
 +  'reviewer',
@@ -372,27 +493,15 @@ index 000000000..6319631c0
 +] as const
 +export const BotRoleSchema = z.enum(BOT_ROLES)
 +export type BotRole = z.infer<typeof BotRoleSchema>
-+
-+/** An update's role: null clears it, absent keeps the saved one. */
-+export function withBotRole<T extends { role?: BotRole }>(
-+  bot: T,
-+  role: BotRole | null | undefined
-+): T {
-+  if (role === undefined) {
-+    return bot
-+  }
-+  const { role: _saved, ...rest } = bot
-+  return (role === null ? rest : { ...rest, role }) as T
-+}
 diff --git a/src/shared/rpc-contract/bots-params.ts b/src/shared/rpc-contract/bots-params.ts
-index a95a19409..f4e3b35f0 100644
+index a95a19409..56347143a 100644
 --- a/src/shared/rpc-contract/bots-params.ts
 +++ b/src/shared/rpc-contract/bots-params.ts
 @@ -30,6 +30,7 @@ import { BotProposalSchema, BotProposalSeedSchema } from '../bots/bot-proposal'
  import { BotTakeOverSchema } from '../bots/bot-take-over'
  import { BotLookAroundSchema, botLookAround, patchLookAround } from '../bots/bot-look-around'
  import { BotLaunchSchema } from '../bots/bot-launch'
-+import { BotRoleSchema, withBotRole } from '../bots/bot-role'
++import { BotRoleSchema } from '../bots/bot-role'
  import {
    BOT_OFFER_ALREADY_ANSWERED,
    BotOfferAnswerUpdateSchema,
@@ -404,15 +513,23 @@ index a95a19409..f4e3b35f0 100644
        slackMirror: z.boolean().optional()
      })
      // Strict so a phone's unknown key fails the phone gate instead of being dropped.
-@@ -340,9 +342,10 @@ export function applyBotUpdates(bot: Bot, updates: BotHostUpdates): Bot {
+@@ -340,6 +342,7 @@ export function applyBotUpdates(bot: Bot, updates: BotHostUpdates): Bot {
      tidyUp,
      offerAnswer,
      cancelledWait,
 +    role,
      ...rest
    } = updates
--  const next: Bot = { ...bot, ...rest }
-+  const next: Bot = withBotRole({ ...bot, ...rest }, role)
-   if (offerAnswer) {
-     next.offerAnswers = withBotOfferAnswer(bot.offerAnswers, offerAnswer)
+   const next: Bot = { ...bot, ...rest }
+@@ -389,6 +392,11 @@ export function applyBotUpdates(bot: Bot, updates: BotHostUpdates): Bot {
+   } else if (permissionMode !== undefined) {
+     next.permissionMode = permissionMode
    }
++  if (role === null) {
++    delete next.role
++  } else if (role !== undefined) {
++    next.role = role
++  }
+   if (launch) {
+     next.launch = launch
+   } else if (launch === null || (rest.agent !== undefined && rest.agent !== bot.agent)) {
