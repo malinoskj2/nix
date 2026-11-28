@@ -6,16 +6,20 @@ Usage: secret <command> [args]
   init <recovery-recipient>  Create the host key and .sops.yaml for this host
   list                       Show each name, its consumer kind, and whether it's
                              in the file and deployed
-  add <name> [--file PATH]   Add a secret, read from PATH, stdin or a prompt
+  add <name> [--file PATH] [--env <app> <profile>]
+                             Add a secret, read from PATH, stdin or a prompt;
+                             --env makes <app>-<profile>-<var> one of the app
+                             profile's variables
   rotate <name> [--file PATH]
                              Replace an existing secret's value
   remove <name>              Delete a secret from the file
   show <name>                Print one secret's value (shows the value)
   edit                       Open the decrypted file in $EDITOR (shows values)
-  import <app> <profile> <file|-> [--replace]
+  import <app> <profile> <file|-> [--replace] [--var-prefix PREFIX_]
                              Add each NAME=value of a dotenv file as the secret
                              <app>-<profile>-<name>, kebab-case, and register the
-                             app profile for env
+                             app profile for env; --var-prefix drops PREFIX_
+                             from names that start with it, and env restores it
   env <app> <profile>        Print the app profile's deployed variables as dotenv
                              (shows values)
   run [--quiet] <app> <profile> -- <command...>
@@ -98,11 +102,10 @@ dotenv_line() {
     printf '%s=%s\n' "$name" "$value"
   elif [[ $value != *"'"* ]]; then
     printf "%s='%s'\n" "$name" "$value"
-  else
-    value=${value//\\/\\\\}
-    value=${value//\"/\\\"}
-    value=${value//$'\n'/\\n}
+  elif [[ $value != *[\"\\\$]* && $value != *$'\n'* ]]; then
     printf '%s="%s"\n' "$name" "$value"
+  else
+    die "$name's value holds ' together with \", \\, \$ or a newline, which no dotenv quoting keeps literal for Node's dotenv, python-dotenv and Docker Compose alike; nothing was printed. Use secret run, or secret show"
   fi
 }
 
@@ -112,13 +115,16 @@ case ${1-} in
     need_app_profile "${2-}" "${3-}"
     (($# == 3)) || die "usage: secret env <app> <profile>"
     load_env_files "$2" "$3"
+    out=
+    for f in "${env_files[@]}"; do
+      IFS= read -r -d '' value <"$f" || true
+      line=$(dotenv_line "${f##*/}" "$value")
+      out+=$line$'\n'
+    done
     if [[ -t 1 ]]; then
       echo "secret: values shown; they may stay in your scrollback" >&2
     fi
-    for f in "${env_files[@]}"; do
-      IFS= read -r -d '' value <"$f" || true
-      dotenv_line "${f##*/}" "$value"
-    done
+    printf '%s' "$out"
     exit 0
     ;;
   run)
@@ -272,6 +278,22 @@ present_json() {
   fi
 }
 
+# Refuses members {rest: VAR} that would make the registry ambiguous; reads $registry.
+check_registry() {
+  local overlap clash
+  overlap=$(printf '%s' "$registry" | jq -r --arg app "$1" --arg profile "$2" -L "$jq_lib" \
+    'include "app-env"; overlaps($app; $profile)[]')
+  [[ -z $overlap ]] || die "$1-$2- overlaps the registered app profile '$overlap', so names would be ambiguous; nothing was added"
+  clash=$(printf '%s' "$registry" | jq -r --arg app "$1" --arg profile "$2" --argjson add "$3" -L "$jq_lib" \
+    'include "app-env"; clashes($app; $profile; $add) | join(" ")')
+  [[ -z $clash ]] || die "$1 $2 already gives $clash under another name; remove that one first. Nothing was added"
+}
+
+save_registry() {
+  printf '%s' "$registry" | jq -c --arg app "$1" --arg profile "$2" --argjson add "$3" --argjson drop "$4" -L "$jq_lib" \
+    'include "app-env"; register($app; $profile; $add; $drop)' | jq -Rs 'rtrimstr("\n")' | store_json app-env
+}
+
 # Prints the app env classification of the given names, as JSON lines.
 classify() {
   local present registry declared
@@ -279,12 +301,14 @@ classify() {
   registry=$(registry_json)
   declared=$(declared_json)
   jq -nc -L "$jq_lib" --argjson present "$present" --argjson registry "$registry" --argjson declared "$declared" \
-    'include "app-env"; app_env($present; $registry; $declared)[]'
+    'include "app-env"; app_env($present; $registry; $declared)'
 }
 
 parse_source() {
   source=
   identity=
+  env_app=
+  env_profile=
   while (($#)); do
     case $1 in
       --file)
@@ -294,6 +318,11 @@ parse_source() {
       --identity)
         identity=${2:?--identity needs a path}
         shift 2
+        ;;
+      --env)
+        env_app=${2:?--env needs an app and a profile}
+        env_profile=${3:?--env needs an app and a profile}
+        shift 3
         ;;
       *) die "unknown argument $1" ;;
     esac
@@ -404,10 +433,25 @@ case $cmd in
     valid_name "$name"
     parse_source "$@"
     has_key "$name" && die "$name exists; use rotate"
-    skip=$(classify "[\"$name\"]" | jq -r '.skip // empty')
-    [[ -z $skip ]] || die "$name is under a registered app profile, but $skip"
+    if [[ -n $env_app ]]; then
+      need_app_profile "$env_app" "$env_profile"
+      rest=${name#"$env_app-$env_profile-"}
+      [[ $rest != "$name" ]] || die "$name doesn't start with $env_app-$env_profile-"
+      [[ $rest =~ ^[a-z][a-z0-9]*(-[a-z0-9]+)*$ ]] ||
+        die "'$rest' isn't lowercase kebab-case starting with a letter, so it has no env name"
+      var=${rest^^}
+      var=${var//-/_}
+      add=$(jq -nc --arg rest "$rest" --arg var "$var" '{($rest): $var}')
+      registry=$(registry_json)
+      check_registry "$env_app" "$env_profile" "$add"
+    fi
     set_value "$name" "$source"
-    echo "Added $name to $file" >&2
+    if [[ -n $env_app ]]; then
+      save_registry "$env_app" "$env_profile" "$add" '[]'
+      echo "Added $name to $file as $env_app $env_profile's $var" >&2
+    else
+      echo "Added $name to $file" >&2
+    fi
     remind_apply
     ;;
   rotate)
@@ -428,6 +472,11 @@ case $cmd in
     has_key "$name" || die "$name isn't in $file"
     need_rules
     run_sops unset "$file" "[\"$name\"]"
+    registry=$(registry_json)
+    if printf '%s' "$registry" | jq -e --arg n "$name" -L "$jq_lib" \
+      'include "app-env"; [.[] | prefix_of as $p | (.vars // {} | keys[]) | $p + .] | index($n)' >/dev/null; then
+      save_registry - - '{}' "[\"$name\"]"
+    fi
     echo "Removed $name. Remove its declaration from the flake too, or its services stay stopped." >&2
     remind_apply
     ;;
@@ -447,16 +496,27 @@ case $cmd in
   import)
     need_unlocked
     need_rules
-    (($# >= 3)) || die "usage: secret import <app> <profile> <file|-> [--replace]"
+    (($# >= 3)) || die "usage: secret import <app> <profile> <file|-> [--replace] [--var-prefix PREFIX_]"
     app=$1 profile=$2 src=$3
     shift 3
     need_app_profile "$app" "$profile"
     replace=false
-    case ${1-} in
-      --replace) replace=true ;;
-      '') ;;
-      *) die "unknown argument $1" ;;
-    esac
+    var_prefix=
+    while (($#)); do
+      case $1 in
+        --replace)
+          replace=true
+          shift
+          ;;
+        --var-prefix)
+          var_prefix=${2:?--var-prefix needs a prefix, such as SOCIAL_HUB_}
+          shift 2
+          ;;
+        *) die "unknown argument $1" ;;
+      esac
+    done
+    [[ -z $var_prefix || $var_prefix =~ ^[A-Z][A-Z0-9]*(_[A-Z0-9]+)*_$ ]] ||
+      die "invalid --var-prefix '$var_prefix': use UPPER_SNAKE_CASE ending in _, such as SOCIAL_HUB_"
     [[ $src == - || -r $src ]] || die "can't read $src"
     if [[ $src == - ]]; then
       parsed=$(jq -Rs -c -L "$jq_lib" 'include "app-env"; try {vars: dotenv} catch {error: .}')
@@ -465,19 +525,22 @@ case $cmd in
     fi
     err=$(printf '%s' "$parsed" | jq -r '.error // empty')
     [[ -z $err ]] || die "$src: $err; nothing was imported"
-    mapfile -t pairs < <(printf '%s' "$parsed" | jq -r --arg app "$app" --arg profile "$profile" -L "$jq_lib" \
-      'include "app-env"; .vars | keys_unsorted[] | "\(.) \(name_of($app; $profile; .))"')
+    # Each line: the variable and the rest of its secret name after <app>-<profile>-.
+    mapfile -t pairs < <(printf '%s' "$parsed" | jq -r --arg p "$var_prefix" '.vars | keys_unsorted[]
+      | (if $p != "" and startswith($p) and length > ($p | length) then .[($p | length):] else . end) as $s
+      | "\(.) \($s | ascii_downcase | gsub("_"; "-"))"')
     ((${#pairs[@]})) || die "$src has no variables"
+    dupes=$(printf '%s\n' "${pairs[@]}" | cut -d' ' -f2 | sort | uniq -d | tr '\n' ' ')
+    [[ -z $dupes ]] || die "two variables would share the secret $app-$profile-${dupes% }; nothing was imported"
+    add=$(printf '%s\n' "${pairs[@]}" | jq -Rsc 'split("\n") | map(select(. != "") | split(" ") | {key: .[1], value: .[0]}) | from_entries')
     registry=$(registry_json)
-    overlap=$(printf '%s' "$registry" | jq -r --arg app "$app" --arg profile "$profile" -L "$jq_lib" \
-      'include "app-env"; ({$app, $profile} | prefix_of) as $p
-       | .[] | prefix_of as $q | select($p != $q and (($p | startswith($q)) or ($q | startswith($p)))) | "\(.app) \(.profile)"')
-    [[ -z $overlap ]] || die "$app-$profile- overlaps the registered app profile '$overlap', so names would be ambiguous"
+    check_registry "$app" "$profile" "$add"
     declared_names=$(declared_json)
     names=()
     existing=()
     for pair in "${pairs[@]}"; do
-      read -r var name <<<"$pair"
+      read -r var rest <<<"$pair"
+      name=$app-$profile-$rest
       if printf '%s' "$declared_names" | jq -e --arg n "$name" 'index($n)' >/dev/null; then
         die "$var would be $name, which is declared as a host or broker secret; nothing was imported"
       fi
@@ -488,11 +551,10 @@ case $cmd in
       die "already in the file: ${existing[*]}; pass --replace to overwrite them. Nothing was imported"
     fi
     for pair in "${pairs[@]}"; do
-      read -r var name <<<"$pair"
-      printf '%s' "$parsed" | jq --arg k "$var" '.vars[$k]' | store_json "$name"
+      read -r var rest <<<"$pair"
+      printf '%s' "$parsed" | jq --arg k "$var" '.vars[$k]' | store_json "$app-$profile-$rest"
     done
-    printf '%s' "$registry" | jq -c --arg app "$app" --arg profile "$profile" \
-      'if any(.[]; . == {$app, $profile}) then . else . + [{$app, $profile}] end' | jq -Rs 'rtrimstr("\n")' | store_json app-env
+    save_registry "$app" "$profile" "$add" '[]'
     echo "Imported ${#names[@]} variables for $app $profile: ${names[*]}" >&2
     if [[ $src != - ]]; then
       echo "Once 'secret run $app $profile' works, delete $src: while a .env sits in the working directory, secret run adds nothing." >&2

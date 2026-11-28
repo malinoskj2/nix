@@ -5,28 +5,45 @@ def name_of($app; $profile; $var): "\($app)-\($profile)-\($var | ascii_downcase 
 
 def prefix_of: "\(.app)-\(.profile)-";
 
-# Sorts the file's top-level names under a registered app profile into env variables and
-# names that can't be one. Declared secrets keep their own kind.
+# The deployable app env variables: each registered member that is in the file. Only names
+# import or add --env registered are members, and declared secrets keep their own kind.
 def app_env($present; $registry; $declared):
   [
-    $present[] as $name
-    | [$registry[] | select(prefix_of as $p | $name | startswith($p))] as $owners
-    | select($owners != [])
+    $registry[] as $r
+    | ($r.vars // {}) | to_entries[]
+    | (($r | prefix_of) + .key) as $name
+    | select($present | index($name))
     | if $declared | index($name) then
         {name: $name, declared: true, skip: "it is declared as a host or broker secret"}
-      elif ($owners | length) > 1 then
-        {name: $name, skip: "it matches more than one app profile"}
+      elif .value | test("^[A-Z][A-Z0-9_]*$") | not then
+        {name: $name, skip: "its env name '\(.value)' isn't valid"}
       else
-        $owners[0] as $r
-        | $name[($r | prefix_of | length):] as $rest
-        | var_of($rest) as $var
-        | if $var then
-            {name: $name, app: $r.app, profile: $r.profile, var: $var}
-          else
-            {name: $name, skip: "'\($rest)' isn't lowercase kebab-case starting with a letter, so it has no env name"}
-          end
+        {name: $name, app: $r.app, profile: $r.profile, var: .value}
       end
-  ];
+  ]
+  | group_by(.name)
+  | map(if length > 1 then .[0] | {name, skip: "more than one app profile claims it"} else .[0] end)
+  | group_by(if .skip then [.name] else [.app, .profile, .var] end)
+  | map(if length > 1 then (length - 1) as $n | .[] | {name, skip: "it and \($n) other name(s) give \(.var)"} else .[0] end)
+  | .[];
+
+# Whether a new app profile's prefix would make names ambiguous with a registered one.
+def overlaps($app; $profile):
+  ({$app, $profile} | prefix_of) as $p
+  | [.[] | select((.app != $app or .profile != $profile) and (prefix_of as $q | ($p | startswith($q)) or ($q | startswith($p))))
+    | "\(.app) \(.profile)"];
+
+# Adds members {rest: VAR} to one app profile and drops the full names in $drop from every profile.
+def register($app; $profile; $add; $drop):
+  (if $add == {} or any(.[]; .app == $app and .profile == $profile) then . else . + [{$app, $profile, vars: {}}] end)
+  | map(prefix_of as $p
+    | .vars = ((.vars // {}) | with_entries(select(($p + .key) as $n | $drop | index($n) | not)))
+    | if .app == $app and .profile == $profile then .vars += $add else . end);
+
+# Env names this app profile already gives under rests other than $add's.
+def clashes($app; $profile; $add):
+  [.[] | select(.app == $app and .profile == $profile) | (.vars // {}) | to_entries[]
+    | select((.key as $k | $add | has($k) | not) and (.value as $v | $add | any(.[]; . == $v))) | .value];
 
 def unescape_double:
   gsub("\\\\(?<c>.)"; if .c == "n" then "\n" elif .c == "r" then "\r" elif .c == "t" then "\t"

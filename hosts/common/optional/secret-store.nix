@@ -101,7 +101,7 @@ let
         registry=$(SOPS_AGE_KEY_FILE=${lib.escapeShellArg cfg.keyFile} sops decrypt --extract '["app-env"]' "$file") ||
           { echo "secrets: couldn't decrypt the app env registry; no app env variables are deployed" >&2; registry='[]'; }
         classified=$(jq -c -L ${pkgs.secret.jqLib} --argjson registry "$registry" --slurpfile manifest "$manifest" \
-          'include "app-env"; app_env(.; $registry; [$manifest[0].secrets[] | .key, .name])' <<<"$present")
+          'include "app-env"; [app_env(.; $registry; [$manifest[0].secrets[] | .key, .name])]' <<<"$present")
         jq -r '.[] | select(.skip) | "secrets: \(.name) is not deployed as an app env variable: \(.skip)"' <<<"$classified" >&2
         entries=$(jq -c --arg file "$file" --arg owner "$owner" '[.[] | select(.skip | not)
           | ("app-env/\(.app)/\(.profile)/\(.var)") as $name

@@ -360,19 +360,20 @@ declaration is gone too.
 An app repository with no `.env` of its own can take its development and
 production variables from the secrets file. Each variable is a secret named
 `<app>-<profile>-<var>` in lowercase kebab-case, such as
-`social-hub-dev-database-url` or `social-hub-prod-api-token`. The profile's
-variables are every secret starting with `<app>-<profile>-`, and the rest of
+`social-hub-dev-database-url` or `social-hub-prod-api-token`, and the rest of
 the name becomes the variable's name in `UPPER_SNAKE_CASE`: `database-url` is
 `DATABASE_URL`. App and profile names use lowercase letters, digits and single
-hyphens.
+hyphens. Two app profiles whose prefixes overlap, such as `foo-bar dev` and
+`foo bar-dev`, can't both be registered.
 
-They deploy only on hosts that set `secrets.appEnv.owner` (`"jesse"` on
-`home`), and only for app profiles that `secret import` has registered. The
-registry is the reserved `app-env` key in the encrypted file, so backups carry
-it. A new app needs no configuration change or switch, and a secret that only
-looks like an app variable, such as a broker secret you haven't declared yet,
-is never deployed to jesse because of its name. A declared host or broker
-secret always keeps its own kind.
+A secret is one of a profile's variables only if `secret import` or
+`secret add --env` made it one: they record each member, and its variable
+name, in the reserved `app-env` key of the encrypted file, so backups carry
+it. A name that merely looks like an app variable, such as a broker secret
+you haven't declared yet, is never deployed to jesse. A declared host or
+broker secret always keeps its own kind. Members deploy only on hosts that
+set `secrets.appEnv.owner` (`"jesse"` on `home`). A new app needs no
+configuration change or switch.
 
 ### Moving an app's `.env` in
 
@@ -388,19 +389,33 @@ secret backup /mnt/media3/backups/secrets
 single- or double-quoted values (double quotes understand `\n`, `\t`, `\"`
 and `\\`). `${VAR}` references are stored literally. Every name must be
 `UPPER_SNAKE_CASE` starting with a letter, so that it maps to one secret name and
-back. A bad line, a repeated name, a multi-line value or a name that is
+back.
+
+If an app's variables repeat its own name, such as social-hub's
+`SOCIAL_HUB_ENCRYPTION_KEY`, `--var-prefix SOCIAL_HUB_` stores those as
+`social-hub-prod-encryption-key` rather than
+`social-hub-prod-social-hub-encryption-key`. The registry remembers the full
+name, so `env` and `run` give `SOCIAL_HUB_ENCRYPTION_KEY` back, while variables
+without the prefix, such as `DATABASE_URL`, are stored and given as usual.
+Without the flag nothing is stripped. A variable that would share its secret
+name or its env name with another in the profile is refused. A bad line, a repeated name, a multi-line value or a name that is
 already in the file stops the import before anything is written; errors name
 the line and variable, never the value. `--replace` overwrites names already
 in the file, and `-` reads the file from stdin. Add a multi-line value on its
 own with `secret add social-hub-dev-<var> --file PATH`.
 
-To add or change one variable later, use the flat name with the ordinary
-commands: `secret add social-hub-dev-stripe-key`, `secret rotate …`,
-`secret remove …`, then `secret apply`. Under a registered profile, `add`
-refuses a name that has no valid variable name, such as
-`social-hub-dev-2fa-key`. A name added with `secret edit` that can't be a
-variable is left undeployed, logged in `journalctl -u sops-install-secrets`
-and listed as `invalid` by `secret list`.
+To add one variable later, prompting for its value without echo:
+
+```sh
+secret add social-hub-dev-stripe-key --env social-hub dev   # STRIPE_KEY
+secret apply
+```
+
+`--env` refuses a rest that has no env name, such as `2fa-key`. Change a
+member with `secret rotate <name>`, and `secret remove <name>` also drops it
+from the registry. A plain `secret add` or `secret edit` never makes a
+variable. `secret list` shows members as kind `env`, and a member it can't
+deploy as `invalid`, with the reason in `journalctl -u sops-install-secrets`.
 
 Once `secret run` works, delete the repository's `.env` files and make sure
 they were never committed. While `./.env` exists, `secret run` adds nothing.
@@ -423,11 +438,14 @@ fails and says which.
 ### Shipping a production env file
 
 `secret env social-hub prod` prints the profile's variables as dotenv on
-stdout and nothing else, ready for a file or a pipe. Values made only of
-letters, digits and `_./:@%+,=-` print bare; others are single-quoted, and a
-value holding a single quote is double-quoted with `\\`, `\"` and `\n`
-escapes, which Docker Compose and python-dotenv read back (Node's
-`dotenv` keeps the backslashes). A deploy script streams it to the server, so
+stdout and nothing else, ready for a file or a pipe. Every value is printed
+so that Node's `dotenv`, python-dotenv and Docker Compose's `env_file` all
+read it back byte for byte: made only of letters, digits and
+`_./:@%+,=-`, it prints bare; otherwise it is single-quoted, which all three
+read literally, `$` and newlines included; a value holding a single quote is
+double-quoted, as long as it has no `"`, `\\`, `$` or newline. A value that
+fits none of these has no quoting all three agree on, so `env` fails, naming
+the variable and printing nothing. `secret run` passes any value unchanged. A deploy script streams it to the server, so
 the plaintext exists only in the script's memory, the pipe and the server's
 file, never in git or a local file:
 
