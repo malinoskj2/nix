@@ -1,10 +1,4 @@
 { lib, pkgs, ... }:
-let
-  monitor = pkgs.writers.writePython3Bin "memory-notifications" {
-    # Ruff formats this repository at 120 columns; retain the other checks.
-    flakeIgnore = [ "E501" ];
-  } (builtins.readFile ./memory-notifications.py);
-in
 {
   # The kernel reports both global OOMs and container memory-limit kills to the host
   # journal, which jesse's systemd-journal membership lets this user service read.
@@ -16,7 +10,8 @@ in
     };
     Service = {
       ExecStart = lib.escapeShellArgs [
-        (lib.getExe monitor)
+        (lib.getExe pkgs.nodejs-slim)
+        "${./memory-notifications.ts}"
         "--journalctl"
         (lib.getExe' pkgs.systemd "journalctl")
         "--notify-send"

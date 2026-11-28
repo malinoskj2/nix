@@ -132,6 +132,14 @@
               suspend = self.nixosConfigurations.home.config.systemd.services.gpu-undervolt-suspend;
             }
           );
+          memory-notifications =
+            pkgs.runCommand "memory-notifications-tests" { nativeBuildInputs = [ pkgs.nodejs-slim ]; }
+              ''
+                cp ${../hosts/home/memory-notifications.ts} memory-notifications.ts
+                cp ${../hosts/home/memory-notifications.test.ts} memory-notifications.test.ts
+                node --test memory-notifications.test.ts
+                touch "$out"
+              '';
           tohru-greeter-vm = pkgs.testers.runNixOSTest (
             import ../hosts/home/greeter-test.nix {
               inherit (inputs) tohru;
