@@ -60,6 +60,7 @@ let
   memoryOffsets = lib.optionalAttrs (cfg.memoryOffset != 0) (
     lib.genAttrs (map toString cfg.memoryOffsetPstates) (_: cfg.memoryOffset)
   );
+  manualReset = "/run/gpu-undervolt/manual-reset";
   sleepTargets = [
     "suspend.target"
     "hibernate.target"
@@ -213,6 +214,8 @@ in
           cfg.gpuId
           "--systemctl"
           (lib.getExe' config.systemd.package "systemctl")
+          "--marker"
+          manualReset
           "verify"
           "--expected"
           expected
@@ -226,10 +229,19 @@ in
       description = "Recheck the RTX 5090 undervolt after resume";
       after = sleepTargets;
       wantedBy = sleepTargets;
+      unitConfig.ConditionPathExists = "!${manualReset}";
       serviceConfig = {
         Type = "oneshot";
         ExecStart = "${lib.getExe' config.systemd.package "systemctl"} try-restart gpu-undervolt-verify.service";
       };
     };
+
+    # `gpu-undervolt reset` leaves this marker so nothing restarts lactd until the next
+    # boot or switch; the verifier's Wants= would otherwise start it again.
+    systemd.services.lactd = {
+      unitConfig.ConditionPathExists = "!${manualReset}";
+      serviceConfig.TimeoutStopSec = 30;
+    };
+    system.activationScripts.gpu-undervolt-manual-reset = "rm -f ${manualReset}";
   };
 }

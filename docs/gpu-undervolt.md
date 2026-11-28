@@ -67,12 +67,24 @@ and memory offsets in every P-state, the clock lock and every curve point's volt
 offset. NVML has no getter for the clock lock, so the lock is lactd's own record of the
 lock it applied without an NVML error.
 
-It waits up to a minute for a match. On a mismatch it restarts `lactd` once and waits
-again. If that fails too, it stops `lactd`, resets the offsets, the lock, the curve and
-the power limit to stock itself, confirms the offsets and curve read back as stock, and
-exits failed, so it shows in `systemctl --failed` and its journal lists each mismatch.
-After a reset the card stays stock until the next boot or switch.
-`gpu-undervolt-resume.service` reruns the check after resume, unless it already failed.
+It waits up to 45 seconds for a match. On a mismatch it restarts `lactd` once and
+waits again. If that fails too, it exits failed, so it shows in `systemctl --failed` and
+its journal lists each mismatch, after resetting the card to stock:
+
+1. It stops `lactd` and confirms with `systemctl is-active` that it is inactive. If it
+   isn't, it writes nothing to the GPU, since lactd could still be writing it.
+2. It zeroes the core and memory offsets in every P-state, the curve and the power
+   limit, trying each step even when an earlier one fails, and every P-state 0–15 if
+   NVML can't list them.
+3. It reads the core offsets and curve back, and releases the 2895 MHz clock lock only
+   when they read as stock, so a failed reset never leaves them running uncapped.
+4. It logs "back at stock" only when every step succeeded and read back; otherwise it
+   lists what failed and says the GPU isn't confirmed stock.
+
+Every `systemctl` call it makes is bounded at 45 seconds, and lactd stops within 30,
+so the worst case stays inside the unit's 5-minute timeout. After the verifier's reset
+the card stays stock until the next boot or switch. `gpu-undervolt-resume.service`
+reruns the check after resume, unless it already failed.
 
 ### Fans
 
@@ -100,8 +112,12 @@ Fallbacks, if a game crashes, shows artifacts or the kernel logs an Xid:
 
 At 900 mV, 2925 MHz passed on Windows and 2970 MHz reset the driver.
 
-To return to stock until the next boot: `sudo gpu-undervolt reset`, which stops lactd
-and resets the card. To turn it off, set `gpuUndervolt.enable = false;`.
+To return to stock: `sudo gpu-undervolt reset`. It leaves the marker
+`/run/gpu-undervolt/manual-reset`, stops the verifier and lactd and resets the card as
+above. While the marker exists, lactd and the resume check don't start, so the card stays
+stock through suspend until the next boot or switch, which clears it. `sudo gpu-undervolt
+reapply` removes the marker and restarts lactd and the check. To turn the undervolt off
+for good, set `gpuUndervolt.enable = false;`.
 
 ## Memory offset
 
@@ -161,7 +177,7 @@ nothing else on the GPU, and afterwards check `journalctl -k -b | grep -i xid`:
    on a display (`sandbox-display up` first in a sandbox), 4K Optimized, looped for
    20 minutes, watching the voltage as above.
 2. Compare with stock: `sudo gpu-undervolt reset`, run the same benchmark, then
-   `sudo systemctl restart lactd gpu-undervolt-verify`. Expect the score within about
+   `sudo gpu-undervolt reapply`. Expect the score within about
    2%, 70–80 W less power and 4–5 °C less.
 3. Games: play the games that stress the card for an hour each, with `gpu-game` when
    launched from a sandbox. A driver reset, a crash or artifacts means the next fallback.
