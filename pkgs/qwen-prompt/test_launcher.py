@@ -5,7 +5,6 @@ import signal
 import subprocess
 import sys
 import tempfile
-import threading
 import time
 import unittest
 from pathlib import Path
@@ -83,7 +82,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
         self.end_headers()
         return False
     def do_GET(self):
-        if self.authorized():
+        # Like llama-server and strata-server, health answers without the key.
+        if self.path == '/health' or self.authorized():
             body = json.dumps({'status': 'ok', 'loaded': True}).encode()
             self.send_response(200)
             self.send_header('Content-Length', str(len(body)))
@@ -171,7 +171,7 @@ assert sorted(m['id'] for m in json.loads(call('/models'))['data']) == sorted(mo
 assert 'acquire' not in events(), 'listing models must not load Qwen'
 if scenario == 'cycle':
     body = chat('hello idle world')
-    assert ': waiting for a GPU reservation' in body, body
+    assert 'reasoning' in body, 'llama-swap reports loading while the reservation is queued: ' + body
     assert 'HELLO' in body and 'WORLD' in body and '[DONE]' in body, body
     wait_for(lambda: events().count('release') == 1)
     assert json.loads(chat('again', stream=False))['choices'][0]['message']['content'] == 'AGAIN'
@@ -321,7 +321,6 @@ class LauncherTest(unittest.TestCase):
         self.assert_released()
         self.assertEqual((self.root / "bookings").read_text().split(), ["13GiB", "23GiB"])
         self.assertEqual((self.root / "contexts").read_text().split(), ["131072", "1650", "262144", "5200"])
-        self.assertNotIn("errors were logged", stderr)
 
     def test_a_client_resetting_its_connection_prints_nothing(self):
         process = self.launch("reset")
@@ -417,100 +416,6 @@ class LauncherTest(unittest.TestCase):
         self.assertIn("Already inside a GPU reservation", stderr)
 
 
-class LogTest(unittest.TestCase):
-    def test_a_handler_failure_is_logged_not_printed_and_the_log_rotates(self):
-        from opencode import Log, Proxy
-
-        with tempfile.TemporaryDirectory() as directory:
-            log = Log(Path(directory) / "proxy.log", limit=256)
-            proxy = Proxy(("127.0.0.1", 0), None, log)
-            try:
-                try:
-                    raise ConnectionResetError(104, "Connection reset by peer")
-                except ConnectionResetError:
-                    proxy.handle_error(None, ("127.0.0.1", 1))
-                self.assertFalse(log.failed)
-                try:
-                    raise ValueError("boom")
-                except ValueError:
-                    proxy.handle_error(None, ("127.0.0.1", 1))
-            finally:
-                proxy.server_close()
-            self.assertTrue(log.failed)
-            self.assertIn("ValueError: boom", Path(log.name).read_text())
-            for _ in range(20):
-                log.line("x" * 64)
-            log.close()
-            self.assertLess(Path(log.name).stat().st_size, 512)
-            self.assertTrue(Path(log.name + ".1").exists())
-
-
-class BoundedLogTest(unittest.TestCase):
-    def test_a_line_longer_than_the_limit_is_split_across_the_backup(self):
-        from opencode import Log
-
-        with tempfile.TemporaryDirectory() as directory:
-            path = Path(directory) / "large.log"
-            log = Log(path, limit=256)
-            log.write("x" * 4096 + "\n")
-            log.close()
-            self.assertEqual(path.stat().st_size, 1)
-            self.assertEqual(Path(f"{path}.1").stat().st_size, 256)
-
-    def test_child_output_without_newlines_is_copied_in_bounded_chunks(self):
-        import opencode
-
-        with tempfile.TemporaryDirectory() as directory:
-            path = Path(directory) / "progress.log"
-            log = opencode.Log(path, limit=1024)
-            reader, writer = os.pipe()
-            sizes = []
-            original = log.write_bytes
-            log.write_bytes = lambda data: (sizes.append(len(data)), original(data))
-            log.follow(os.fdopen(reader, "rb"))
-            progress = "".join(f"\rloading λ {n}%" for n in range(100)).encode() * 100
-            os.write(writer, progress)
-            os.close(writer)
-            for thread in log.readers:
-                thread.join(5)
-            log.close()
-            self.assertTrue(sizes and max(sizes) <= opencode.READ_CHUNK, sizes[:5])
-            self.assertTrue(progress.endswith(path.read_bytes()))
-
-
-class LogShutdownTest(unittest.TestCase):
-    def test_close_waits_for_the_last_output_of_a_slow_reader(self):
-        from opencode import Log
-
-        with tempfile.TemporaryDirectory() as directory:
-            log = Log(Path(directory) / "tail.log")
-            reader, writer = os.pipe()
-            os.write(writer, b"FINAL ERROR\n")
-            os.close(writer)
-            log.lock.acquire()
-            log.follow(os.fdopen(reader, "rb"))
-            threading.Timer(0.3, log.lock.release).start()
-            log.close()
-            self.assertEqual(Path(log.name).read_text(), "FINAL ERROR\n")
-
-    def test_close_gives_up_on_a_pipe_a_descendant_keeps_open(self):
-        from opencode import Log
-
-        with tempfile.TemporaryDirectory() as directory:
-            log = Log(Path(directory) / "held.log")
-            reader, writer = os.pipe()
-            os.write(writer, b"before\n")
-            log.follow(os.fdopen(reader, "rb"))
-            started = time.monotonic()
-            log.close(timeout=0.5)
-            self.assertLess(time.monotonic() - started, 3)
-            os.write(writer, b"after\n")
-            os.close(writer)
-            log.readers[0].join(5)
-            self.assertFalse(log.readers[0].is_alive())
-            self.assertEqual(Path(log.name).read_text(), "before\n")
-
-
 class SessionLogTest(unittest.TestCase):
     def old_sessions(self, state, count):
         sessions = []
@@ -539,22 +444,19 @@ class SessionLogTest(unittest.TestCase):
             self.assertEqual(len(list(state.glob("qwen-opencode-regular-2*.log.1"))), 3)
             self.assertTrue(other.exists())
 
-    def test_a_running_session_keeps_its_log_however_old_and_can_still_rotate(self):
-        from opencode import Log, session_log
+    def test_a_running_session_keeps_its_log_however_old(self):
+        from opencode import session_log
 
         with tempfile.TemporaryDirectory() as directory:
             state = Path(directory)
             path, lock = session_log(state, "qwen-opencode-regular")
-            running = Log(path, limit=64, session_lock=lock)
             os.utime(path, (0, 0))
             for _ in range(12):
                 _, newer = session_log(state, "qwen-opencode-regular", kept=4)
                 os.close(newer)
             self.assertTrue(path.exists())
             self.assertEqual(len(list(state.glob("qwen-opencode-regular-*.log"))), 5)
-            running.write("x" * 200)
-            running.close()
-            self.assertEqual(path.stat().st_size, 200 - 3 * 64)
+            os.close(lock)
             for _ in range(4):
                 _, newer = session_log(state, "qwen-opencode-regular", kept=4)
                 os.close(newer)
@@ -593,29 +495,6 @@ class SessionLogTest(unittest.TestCase):
                 path, lock = opencode.session_log(state, "qwen-opencode-regular", kept=2)
             os.close(lock)
             self.assertEqual(sorted(state.glob("qwen-opencode-regular-*.log")), sorted([sessions[5], path]))
-
-
-class QueueTest(unittest.TestCase):
-    def test_the_small_model_follows_a_pending_switch(self):
-        from opencode import Backend
-
-        with tempfile.TemporaryDirectory() as directory, open(Path(directory) / "log", "w") as log:
-            backend = Backend(Path(directory) / "model", "test", 60, log, directory, "moe")
-            backend.profile, backend.ready = "flash-next-12g", True
-            selected, ready, _ = backend.acquire("flash-next-20g", 0)
-            self.assertFalse(ready)
-            title, ready, _ = backend.acquire("qwen", 0)
-            self.assertFalse(ready, "a title must not jump ahead of the pending switch")
-            self.assertEqual([backend.wants(0), backend.wants(1)], ["flash-next-20g", "flash-next-20g"])
-            backend.profile = "flash-next-20g"
-            self.assertEqual(backend.wait(selected, 0), (True, None))
-            self.assertEqual(backend.wait(title, 0), (True, None))
-            self.assertEqual(backend.waiting, [])
-            later, ready, _ = backend.acquire("qwen", 0)
-            self.assertTrue(ready)
-            for ticket in (selected, title, later):
-                backend.release(ticket)
-            self.assertEqual(backend.serving, 0)
 
 
 if __name__ == "__main__":

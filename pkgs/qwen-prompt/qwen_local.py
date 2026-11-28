@@ -1,12 +1,14 @@
-"""Model table, readiness, OpenCode configuration and llama.cpp and Strata handling shared by the Qwen launchers."""
+"""Model table, readiness, OpenCode and llama-swap configuration and llama.cpp and Strata handling shared by the Qwen launchers."""
 
 import ctypes
 import fcntl
 import json
 import os
 import re
+import shlex
 import shutil
 import signal
+import socket
 import subprocess
 import sys
 import tempfile
@@ -303,14 +305,15 @@ def strata_share():
     return Path(shutil.which("strata") or "strata").resolve().parent.parent / "share" / "strata" / "terminal"
 
 
-def strata_command(model, port, key, context, directory, profile=MOE_PROFILES[MOE_DEFAULT]):
+def strata_command(model, port, key, context, directory, profile=MOE_PROFILES[MOE_DEFAULT], name="strata"):
     """Strata's server for Flash-Next: one slot, MTP drafts, an int8 KV cache in VRAM and the resident low-RAM mode.
 
-    The n-gram table (shard 2) stays on disk and is read a few rows per token.
+    The n-gram table (shard 2) stays on disk and is read a few rows per token. Its run config and engine log
+    are named after name, so each profile of a session has its own.
     """
     pack = strata_pack(model)
     share = strata_share()
-    config = Path(directory) / "strata.json"
+    config = Path(directory) / f"{name}.json"
     config.write_text(
         json.dumps(
             {
@@ -319,7 +322,7 @@ def strata_command(model, port, key, context, directory, profile=MOE_PROFILES[MO
                 "cwd": str(share),
                 "model_name": "qwen",
                 "tokenizer": str(pack / "tokenizer"),
-                "log": str(Path(directory) / "strata-engine.log"),
+                "log": str(Path(directory) / f"{name}-engine.log"),
                 "args": [
                     "--pack",
                     str(pack),
@@ -370,36 +373,86 @@ def strata_command(model, port, key, context, directory, profile=MOE_PROFILES[MO
     ]
 
 
-def server_command(model, port, key, context, mode, directory, profile=MOE_PROFILES[MOE_DEFAULT]):
+def server_command(model, port, key, context, mode, directory, profile=MOE_PROFILES[MOE_DEFAULT], name="strata"):
     if mode == "moe":
-        return strata_command(model, port, key, context, directory, profile)
+        return strata_command(model, port, key, context, directory, profile, name)
     return llama_command(model, port, key, context)
 
 
-def healthy(port, key):
-    request = urllib.request.Request(f"http://127.0.0.1:{port}/health", headers={"Authorization": f"Bearer {key}"})
+def free_port():
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        return probe.getsockname()[1]
+
+
+# How long llama-swap's unload waits for a server, and so its gpu-run, to exit before killing it.
+UNLOAD_SECONDS = 30
+SWAP_START_SECONDS = 30
+
+
+def swap_model(command, port, title, ttl=0):
+    """A llama-swap model entry for a server listening on port; ttl unloads it after that many idle seconds."""
+    return {
+        "name": title,
+        "cmd": shlex.join(command),
+        "proxy": f"http://127.0.0.1:{port}",
+        # llama-server answers 503 while it loads; strata-server binds its port only once its engine is ready.
+        "checkEndpoint": "/health",
+        "ttl": ttl,
+        "unloadTimeout": UNLOAD_SECONDS,
+    }
+
+
+def swap_config(models, key, load_timeout, loading_state, selectors=None):
+    """llama-swap's configuration: one model loaded at a time, behind the session's key.
+
+    Clients send the key that every server was also started with, which llama-swap passes through.
+    """
+    config = {
+        "apiKeys": [key],
+        "healthCheckTimeout": max(15, int(load_timeout)),
+        "sendLoadingState": loading_state,
+        "logToStdout": "proxy,upstream,http",
+        "models": models,
+    }
+    if selectors:
+        config["selectors"] = selectors
+    return config
+
+
+def swap_ready(port):
     try:
-        with urllib.request.urlopen(request, timeout=2) as response:
-            if response.status != 200:
-                return False
-            # Strata answers while its engine is still loading and says so.
-            body = response.read()
+        with urllib.request.urlopen(f"http://127.0.0.1:{port}/health", timeout=2) as response:
+            return response.status == 200
     except (urllib.error.URLError, TimeoutError, ConnectionError):
         return False
-    try:
-        return json.loads(body or b"{}").get("loaded") is not False
-    except (ValueError, AttributeError):
-        return True
 
 
-def wait_healthy(server, port, key, timeout):
-    deadline = time.monotonic() + timeout
-    while not healthy(port, key):
-        if server.poll() is not None:
-            raise RuntimeError(f"the Qwen server exited with code {server.returncode}")
+def start_swap(config, directory, port, output):
+    """Run llama-swap on port in its own session, writing its log to output, and wait until it answers."""
+    path = Path(directory) / "llama-swap.json"
+    path.write_text(json.dumps(config))
+    process = subprocess.Popen(
+        guarded("llama-swap", "-config", str(path), "-listen", f"127.0.0.1:{port}"),
+        stdin=subprocess.DEVNULL,
+        stdout=output,
+        stderr=output,
+        start_new_session=True,
+    )
+    deadline = time.monotonic() + SWAP_START_SECONDS
+    while not swap_ready(port):
+        if process.poll() is not None:
+            raise RuntimeError(f"llama-swap exited with code {process.returncode}")
         if time.monotonic() >= deadline:
-            raise RuntimeError("Timed out loading Qwen")
-        time.sleep(0.5)
+            stop(process)
+            raise RuntimeError("Timed out starting llama-swap")
+        time.sleep(0.1)
+    return process
+
+
+def stop_swap(process):
+    """Stop llama-swap, which unloads its server first; past its own shutdown budget, kill what is left."""
+    stop(process, grace=UNLOAD_SECONDS + 10)
 
 
 def die_with_parent():
@@ -415,7 +468,7 @@ def guard(argv):
     """Exec argv so that it receives SIGTERM when this process's parent exits.
 
     A program can ask for this itself after exec, unlike from a preexec hook in a
-    threaded parent. llama-server additionally must run inside a reservation.
+    threaded parent. The servers additionally must run inside a reservation.
     A leading --strata-lock first waits for and holds hold_strata_lock's lock.
     """
     if argv[0] in ("llama-server", "strata-server") and not os.environ.get("GPU_LEASE_ID"):

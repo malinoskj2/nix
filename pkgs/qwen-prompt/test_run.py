@@ -1,17 +1,15 @@
 import concurrent.futures
-import http.server
 import json
 import os
 import subprocess
 import sys
 import tempfile
-import threading
 import unittest
 import unittest.mock
 from pathlib import Path
 
 import qwen_local
-from qwen_local import MOE_MODELS, healthy, resolve_model, strata_command, strata_pack
+from qwen_local import MOE_MODELS, resolve_model, strata_command, strata_pack
 
 RUNNER = Path(__file__).with_name("run.py")
 PACKER = """import os, sys
@@ -189,29 +187,6 @@ class BookingTest(unittest.TestCase):
                 self.assertEqual(argv[: len(booking)], booking)
                 self.assertEqual("--moe" in argv, mode == "moe")
                 self.assertEqual((root / "cache" / "qwen-prompt" / "strata" / filename).is_dir(), mode == "moe")
-
-
-class HealthTest(unittest.TestCase):
-    def test_strata_loading_is_not_healthy(self):
-        for body, expected in ((b'{"status": "ok", "loaded": false}', False), (b'{"loaded": true}', True), (b"", True)):
-            with self.subTest(body=body):
-
-                class Handler(http.server.BaseHTTPRequestHandler):
-                    def do_GET(self, body=body):
-                        self.send_response(200)
-                        self.send_header("Content-Length", str(len(body)))
-                        self.end_headers()
-                        self.wfile.write(body)
-
-                    def log_message(self, *args):
-                        pass
-
-                server = http.server.HTTPServer(("127.0.0.1", 0), Handler)
-                threading.Thread(target=server.handle_request, daemon=True).start()
-                try:
-                    self.assertIs(healthy(server.server_port, "key"), expected)
-                finally:
-                    server.server_close()
 
 
 class ReadinessTest(unittest.TestCase):

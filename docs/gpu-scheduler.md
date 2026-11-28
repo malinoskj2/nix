@@ -109,24 +109,25 @@ OpenCode TUI (`opencode --standalone`) on the same pinned Qwen GGUFs as the
 fails before anything starts, with no download or fallback. Arguments after its
 own leading options go to OpenCode unchanged.
 
-OpenCode talks to a small proxy on a loopback port that stays fixed for the
-session. The model loads on the first request: the proxy starts
+OpenCode talks to [llama-swap](https://github.com/mostlygeek/llama-swap) on a
+loopback port that stays fixed for the session, behind a key of the session's
+own. The model loads on the first request: llama-swap starts
 `gpu-run --vram 26GiB -- llama-server ...` and holds requests until it is
 healthy, queueing normally behind games or other work. A streaming request
-that waits gets SSE comments every 15 seconds so OpenCode's header timeout never
-fires. Listing models doesn't load anything. After `--idle-minutes` (default 5,
-or `QWEN_OPENCODE_IDLE_MINUTES`) without a request in flight, it stops
-llama-server, which frees the VRAM and ends the reservation; OpenCode stays
-open and the next request books the GPU again. Quitting OpenCode, a signal or
-a crash of either process stops llama-server and releases the reservation:
-gpu-run and OpenCode are started with a parent-death signal, and llama-server
-gets one from gpu-run. Nothing but the opening line reaches OpenCode's
-terminal: server output, the proxy's access log and its errors go to
-a log of the session's own under `~/.local/state/qwen-prompt/`, such as
-`qwen-opencode-regular-moe-<date>-<time>-<random>.log`, which moves to a
-single `.1` backup at 8 MiB. Each launcher keeps its 10 newest session logs,
-plus any older one a running session still holds. A client closing its connection logs nothing. When something failed,
-one line naming the log is printed after OpenCode exits.
+that waits gets llama-swap's loading messages in the reasoning stream, so
+OpenCode's header timeout never fires. Listing models doesn't load anything.
+After `--idle-minutes` (default 5, or `QWEN_OPENCODE_IDLE_MINUTES`, rounded up
+to whole seconds) without a request, llama-swap stops gpu-run, which stops
+llama-server, frees the VRAM and ends the reservation; OpenCode stays open and
+the next request books the GPU again. Quitting OpenCode, a signal or a crash of
+either process stops llama-server and releases the reservation: llama-swap,
+gpu-run and OpenCode are started with a parent-death signal, llama-server gets
+one from gpu-run, and llama-swap gives a server 30 seconds to exit before
+killing it. Nothing but the opening line, which names the session's log,
+reaches OpenCode's terminal: llama-swap's own log, its access log and the
+servers' output go to that log under `~/.local/state/qwen-prompt/`, such as
+`qwen-opencode-regular-moe-<date>-<time>-<random>.log`. Each launcher keeps its
+10 newest session logs, plus any older one a running session still holds.
 
 The context is 64k tokens with an f16 KV cache, one slot and full offload.
 Qwen3.8 27B is hybrid: only 16 of its 65 layers use attention, with 4 KV heads
@@ -169,13 +170,14 @@ the sandboxes' 64 GiB of RAM. An expert budget short of what the GPU doesn't
 hold reads the rest from the SSD and swaps the host, so the budgets aren't
 trimmed further. `qwen-prompt --moe` uses the default profile at 16k.
 
-The proxy reads the model ID from each request. Picking another profile in
-OpenCode waits for any request still being served, unloads Strata and starts it
-again under the new profile's booking; requests for the new profile queue
-behind the reload, which takes about 20-30 seconds plus any wait for the GPU.
-The `qwen` model, which OpenCode uses as its small model for titles, takes
-whichever profile is loaded (the default when none is) and has the smallest
-context, so it never triggers a reload. Only one Flash-Next runs at a time
+Each profile is a llama-swap model with its own gpu-run booking, and llama-swap
+runs one at a time. Picking another profile in OpenCode unloads Strata and
+starts it again under the new profile's booking; requests for the new profile
+queue behind the reload, which takes about 20-30 seconds plus any wait for the
+GPU. The `qwen` model, which OpenCode uses as its small model for titles, is a
+llama-swap `warm` selector: it takes whichever profile is loaded or loading
+(the default when none is) and has the smallest context, so it never triggers
+a reload. Only one Flash-Next runs at a time
 across all sandboxes, since two would not fit in RAM: each `--moe` server
 holds `~/.cache/qwen-prompt/strata/serve.lock`, and another one waits for it
 before booking the GPU, which is up to `--idle-minutes` after the other one
@@ -242,6 +244,7 @@ nix build .#nixosConfigurations.home.config.system.build.toplevel
 Tests use a fake NVIDIA memory probe and real processes and file locks. They
 cover concurrent grants, exclusive barriers, game priority, cancellation,
 telemetry failure, descendant lifetime and command exit status without loading
-models or allocating GPU memory. `qwen-opencode`'s tests use fake gpu-run,
-llama-server and OpenCode to cover idle unload, reacquisition, a queued request
-cancelled at exit, and cleanup after quitting, SIGTERM, SIGHUP and SIGKILL.
+models or allocating GPU memory. `qwen-opencode`'s tests run the real llama-swap
+with fake gpu-run, llama-server and OpenCode to cover idle unload,
+reacquisition, profile switches, a queued request cancelled at exit, and
+cleanup after quitting, SIGTERM, SIGHUP and SIGKILL.

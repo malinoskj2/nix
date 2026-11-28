@@ -31,6 +31,7 @@ let
     writeShellApplication {
       inherit name;
       runtimeInputs = [
+        unstable.llama-swap
         python3
         unstable.opencode
         llama-cpp
@@ -51,7 +52,10 @@ symlinkJoin {
   passthru.tests.launchers =
     runCommand "qwen-prompt-tests"
       {
-        nativeBuildInputs = [ python3 ];
+        nativeBuildInputs = [
+          unstable.llama-swap
+          python3
+        ];
       }
       ''
         cp ${source}/*.py .

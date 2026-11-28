@@ -1,13 +1,14 @@
-"""One scheduled, foreground OpenCode task with a private llama.cpp or Strata server."""
+"""One scheduled, foreground OpenCode task with a private llama.cpp or Strata server behind llama-swap."""
 
 import argparse
 import os
 import secrets
 import signal
-import socket
 import subprocess
 import sys
 import tempfile
+import urllib.error
+import urllib.request
 from pathlib import Path
 
 from qwen_local import (
@@ -16,6 +17,8 @@ from qwen_local import (
     MOE_PROFILES,
     checked_opencode_major,
     configuration,
+    free_port,
+    guarded,
     hold_strata_lock,
     mode_of,
     moe_booking,
@@ -25,12 +28,28 @@ from qwen_local import (
     resolve_model,
     server_binary,
     server_command,
+    start_swap,
     stop,
+    stop_swap,
     strata_pack,
-    wait_healthy,
+    swap_config,
+    swap_model,
 )
 
 CONTEXT = 16384
+
+
+def load(port, key, timeout):
+    """Have llama-swap start the server and wait until it is ready, so a failed load never reaches OpenCode."""
+    request = urllib.request.Request(
+        f"http://127.0.0.1:{port}/upstream/qwen/health", headers={"Authorization": f"Bearer {key}"}
+    )
+    try:
+        with urllib.request.urlopen(request, timeout=timeout + 15) as response:
+            response.read()
+    except urllib.error.HTTPError as error:
+        detail = error.read().decode("utf-8", "replace").strip()
+        raise RuntimeError(f"Loading Qwen failed with HTTP {error.code}: {detail}") from None
 
 
 def main():
@@ -52,7 +71,7 @@ def main():
     if not prompt.strip() or "\0" in prompt:
         parser.error("prompt must be nonempty UTF-8 and contain no NUL")
     mode = mode_of(args)
-    require("opencode", server_binary(mode), "gpu-run")
+    require("opencode", server_binary(mode), "gpu-run", "llama-swap")
     model = resolve_model(args.model, mode)
     if not args.allocated:
         refuse_nesting()
@@ -84,7 +103,7 @@ def main():
         raise RuntimeError("--allocated requires a GPU reservation")
     # Validate the harness before starting the GPU process.
     major = checked_opencode_major()
-    server = harness = None
+    swap = harness = None
 
     def interrupted(signum, _frame):
         raise KeyboardInterrupt
@@ -93,20 +112,16 @@ def main():
     signal.signal(signal.SIGINT, interrupted)
     try:
         with tempfile.TemporaryDirectory(prefix="qwen-prompt-") as directory:
-            with socket.socket() as probe:
-                probe.bind(("127.0.0.1", 0))
-                port = probe.getsockname()[1]
+            port, server_port = free_port(), free_port()
             key = secrets.token_hex(24)
             env = opencode_environment(configuration(port, major), key, directory)
+            load_timeout = min(args.timeout, 300)
+            server = guarded(*server_command(model, server_port, key, CONTEXT, mode, directory))
+            models = {"qwen": swap_model(server, server_port, "Local Qwen")}
+            swap = start_swap(swap_config(models, key, load_timeout, False), directory, port, sys.stderr)
+            load(port, key, load_timeout)
             # --auto makes the requested task unattended; OpenCode still honors
             # explicit deny rules from the project and managed configuration.
-            server = subprocess.Popen(
-                server_command(model, port, key, CONTEXT, mode, directory),
-                stdout=sys.stderr,
-                stderr=sys.stderr,
-                start_new_session=True,
-            )
-            wait_healthy(server, port, key, min(args.timeout, 300))
             harness = subprocess.Popen(
                 [
                     "opencode",
@@ -126,7 +141,7 @@ def main():
             return harness.returncode
     finally:
         stop(harness)
-        stop(server)
+        stop_swap(swap)
 
 
 if __name__ == "__main__":
