@@ -30,6 +30,8 @@
     };
   };
 
+  gpuUndervolt.enable = true;
+
   # The nvidia module keys off this even without an X server.
   services.xserver.videoDrivers = [ "nvidia" ];
 
