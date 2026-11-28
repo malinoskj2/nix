@@ -60,7 +60,8 @@ let
   memoryOffsets = lib.optionalAttrs (cfg.memoryOffset != 0) (
     lib.genAttrs (map toString cfg.memoryOffsetPstates) (_: cfg.memoryOffset)
   );
-  manualReset = "/run/gpu-undervolt/manual-reset";
+  runDir = "/run/gpu-undervolt";
+  manualReset = "${runDir}/manual-reset";
   sleepTargets = [
     "suspend.target"
     "hibernate.target"
@@ -85,12 +86,19 @@ let
     }
   );
 
-  tool = pkgs.writers.writePython3Bin "gpu-undervolt" {
-    flakeIgnore = [
-      "E203"
-      "E501"
-    ];
-  } (builtins.readFile ./gpu-undervolt.py);
+  tool =
+    pkgs.writers.writePython3Bin "gpu-undervolt"
+      {
+        flakeIgnore = [
+          "E203"
+          "E501"
+        ];
+      }
+      (
+        lib.replaceStrings [ "EXPECTED = None" ] [ ''EXPECTED = "${expected}"'' ] (
+          builtins.readFile ./gpu-undervolt.py
+        )
+      );
 in
 {
   options.gpuUndervolt = {
@@ -186,8 +194,6 @@ in
           # LACT then only hands the fans back to the driver's automatic control.
           fan_control_enabled = false;
           power_cap = cfg.powerLimit;
-          min_core_clock = lockedClocks.min;
-          max_core_clock = lockedClocks.max;
           mem_clock_offsets = memoryOffsets;
           nvidia_gpu_vf_curve = curve;
         };
@@ -210,21 +216,18 @@ in
         RemainAfterExit = true;
         ExecStart = lib.escapeShellArgs [
           (lib.getExe tool)
-          "--gpu-id"
-          cfg.gpuId
           "--systemctl"
           (lib.getExe' config.systemd.package "systemctl")
-          "--marker"
-          manualReset
+          "--run-dir"
+          runDir
           "verify"
-          "--expected"
-          expected
         ];
         TimeoutStartSec = "5min";
       };
     };
 
-    # lactd reapplies after resume; a check that already failed stays failed until boot.
+    # lactd reapplies after resume; the lock goes back first in case the driver dropped
+    # it. A check that already failed stays failed until boot.
     systemd.services.gpu-undervolt-resume = {
       description = "Recheck the RTX 5090 undervolt after resume";
       after = sleepTargets;
@@ -232,15 +235,25 @@ in
       unitConfig.ConditionPathExists = "!${manualReset}";
       serviceConfig = {
         Type = "oneshot";
-        ExecStart = "${lib.getExe' config.systemd.package "systemctl"} try-restart gpu-undervolt-verify.service";
+        ExecStart = [
+          "-${lib.getExe tool} --run-dir ${runDir} lock"
+          "${lib.getExe' config.systemd.package "systemctl"} try-restart gpu-undervolt-verify.service"
+        ];
       };
     };
 
     # `gpu-undervolt reset` leaves this marker so nothing restarts lactd until the next
     # boot or switch; the verifier's Wants= would otherwise start it again.
+    #
+    # The helper, not LACT, owns the core clock lock. LACT's cleanup and every reapply
+    # release a lock LACT set before resetting the curve, and carry on if that reset
+    # fails; a lock set outside LACT survives both, so lactd only starts once it holds.
     systemd.services.lactd = {
       unitConfig.ConditionPathExists = "!${manualReset}";
-      serviceConfig.TimeoutStopSec = 30;
+      serviceConfig = {
+        ExecStartPre = "${lib.getExe tool} --run-dir ${runDir} lock";
+        TimeoutStopSec = 30;
+      };
     };
     system.activationScripts.gpu-undervolt-manual-reset = "rm -f ${manualReset}";
   };

@@ -33,10 +33,14 @@ The 5090's factory curve climbs steeply below 940 mV: its 900 mV point is 2002 M
 so a flat +390 offset would only reach 2895 MHz at about 940 mV. That is why a plain
 offset with a clock lock isn't used.
 
-LACT applies in this order: power limit, reset, core clock lock (180–2895 MHz), NVML
-clock offsets, then the curve, and stops at the first error. The flat +390 offset
-without a cap reset the driver at 3300 MHz on Windows, so the curve never runs without
-the lock.
+The flat +390 offset without a cap reset the driver at 3300 MHz on Windows, so the
+curve never runs without the core clock lock (180–2895 MHz). `gpu-undervolt`, not
+LACT, sets that lock: lactd's `ExecStartPre` runs `gpu-undervolt lock`, and lactd
+doesn't start if it fails. LACT 0.10.1 releases a lock it set itself before resetting
+the curve, both when it stops and on every reapply, and carries on if that reset fails,
+which can leave a modified curve uncapped. A lock set outside LACT survives both, so the
+curve stays capped whatever LACT's cleanup does. LACT then applies the power limit, NVML
+clock offsets and the curve, stopping at the first error.
 
 ### 900 mV is an operating point, not a ceiling
 
@@ -64,8 +68,8 @@ lactd logs a failed apply and keeps running with whatever it wrote before the fa
 `gpu-undervolt-verify.service`, a oneshot after `lactd`, reads back what the card is
 running and compares it with what the module configured: the power limit, NVML's core
 and memory offsets in every P-state, the clock lock and every curve point's voltage and
-offset. NVML has no getter for the clock lock, so the lock is lactd's own record of the
-lock it applied without an NVML error.
+offset. NVML has no getter for the clock lock, so the lock is the helper's own record,
+`/run/gpu-undervolt/lock`, of the lock it set without an NVML error.
 
 It waits up to 45 seconds for a match. On a mismatch it restarts `lactd` once and
 waits again. If that fails too, it exits failed, so it shows in `systemctl --failed` and
@@ -73,18 +77,22 @@ its journal lists each mismatch, after resetting the card to stock:
 
 1. It stops `lactd` and confirms with `systemctl is-active` that it is inactive. If it
    isn't, it writes nothing to the GPU, since lactd could still be writing it.
-2. It zeroes the core and memory offsets in every P-state, the curve and the power
+2. It sets the 2895 MHz clock lock again before any reset step, in case lactd's own
+   cleanup released it.
+3. It zeroes the core and memory offsets in every P-state, the curve and the power
    limit, trying each step even when an earlier one fails, and every P-state 0–15 if
    NVML can't list them.
-3. It reads the core offsets and curve back, and releases the 2895 MHz clock lock only
-   when they read as stock, so a failed reset never leaves them running uncapped.
-4. It logs "back at stock" only when every step succeeded and read back; otherwise it
+4. It reads the core offsets and curve back, and releases the lock only when they read
+   as stock, so a failed reset never leaves them running uncapped. If they aren't stock,
+   the journal says either that it kept the lock, which is in place, or, when setting the
+   lock failed, that it issued no unlock but no lock is known to be in place.
+5. It logs "back at stock" only when every step succeeded and read back; otherwise it
    lists what failed and says the GPU isn't confirmed stock.
 
 Every `systemctl` call it makes is bounded at 45 seconds, and lactd stops within 30,
 so the worst case stays inside the unit's 5-minute timeout. After the verifier's reset
 the card stays stock until the next boot or switch. `gpu-undervolt-resume.service`
-reruns the check after resume, unless it already failed.
+sets the lock again after resume, then reruns the check unless it already failed.
 
 ### Fans
 
@@ -141,7 +149,7 @@ Tohru lands:
 ## Checking it
 
 Reading needs no root, except `reset`. `gpu-undervolt show` prints the power limit,
-NVML's core and memory offsets per P-state, lactd's clock lock, the live core voltage and
+NVML's core and memory offsets per P-state, the helper's recorded clock lock, the live core voltage and
 every curve point with its factory clock and offset.
 
 After a switch or boot:

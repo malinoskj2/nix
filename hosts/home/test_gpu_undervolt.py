@@ -96,6 +96,11 @@ class FakeNvml:
         self.card.offsets[(info.type, info.pstate)] = info.offset
         return 0
 
+    def _nvmlDeviceSetGpuLockedClocks(self, device, low, high):
+        self.card.writes.append("lock")
+        self.card.locked = [low, high]
+        return 0
+
     def _nvmlDeviceResetGpuLockedClocks(self, device):
         self.card.writes.append("unlock")
         self.card.locked = None
@@ -140,29 +145,55 @@ class FakeNvapi:
 
 
 class Systemd:
-    """lactd, gpu-undervolt-verify and gpu-undervolt-resume as gpu-undervolt.nix declares them."""
+    """lactd, gpu-undervolt-verify and gpu-undervolt-resume as gpu-undervolt.nix declares them,
+    with lactd modelled on LACT 0.10.1."""
 
-    def __init__(self, card, marker, fail_after_memory=(), stop_works=True):
-        self.card, self.marker = card, marker
+    def __init__(self, card, run_dir, fail_after_memory=(), stop_works=True, lact_owns_lock=False):
+        self.card = card
+        self.state = uv.State(run_dir)
         self.fail_after_memory = list(fail_after_memory)
         self.stop_works = stop_works
+        self.lact_owns_lock = lact_owns_lock
         self.lactd = False
+        self.curve_written = False
         self.verifier = None
         self.calls = []
         self.lines = []
         self.gpu = uv.Gpu(FakeNvml(card), FakeNvapi(card))
-        self.lact = FakeLact(self)
+        self.lact = uv.Lact(self.run)
 
     def start_lactd(self):
-        if self.lactd or os.path.exists(self.marker):
+        if self.lactd or self.state.manual_reset():
+            return
+        if not uv.lock(self.gpu, self.state, EXPECTED, self.lines.append):
             return
         self.lactd = True
         self.card.power = 575000
-        self.card.locked = [180, 2895]
+        if self.lact_owns_lock:
+            self.card.locked = [180, 2895]
         self.card.offsets[(MEMORY, 0)] = 500
         if self.fail_after_memory and self.fail_after_memory.pop(0):
             return
         self.card.curve = [EXPECTED["curve"][str(i)]["offset"] for i in range(len(VOLTAGES))]
+        self.curve_written = True
+
+    def lactd_reset_clocks(self):
+        """LACT 0.10.1's reset_clocks: offsets, then its own lock, then the curve, stopping at an error."""
+        for key in self.card.offsets:
+            self.card.offsets[key] = 0
+        if self.lact_owns_lock:
+            self.card.writes.append("lactd unlock")
+            self.card.locked = None
+        if self.curve_written:
+            if "set_control" in self.card.failing:
+                return
+            self.card.curve = [0] * len(VOLTAGES)
+            self.curve_written = False
+
+    def stop_lactd(self):
+        self.lactd_reset_clocks()
+        self.lactd_reset_clocks()
+        self.lactd = False
 
     def run(self, args, timeout):
         self.calls.append(args)
@@ -170,13 +201,15 @@ class Systemd:
         action, unit = args
         if unit == "lactd.service":
             if action == "restart":
-                self.lactd = False
+                if self.lactd:
+                    self.stop_lactd()
                 self.start_lactd()
                 return 0, ""
             if action == "stop":
                 if not self.stop_works:
                     return None, ""
-                self.lactd = False
+                if self.lactd:
+                    self.stop_lactd()
                 return 0, ""
             if action == "is-active":
                 return (0, "active") if self.lactd else (3, "inactive")
@@ -189,22 +222,16 @@ class Systemd:
         self.start_lactd()
         clock = Clock()
         status = uv.verify(
-            self.gpu, self.lact, EXPECTED, self.lines.append, marker=self.marker, sleep=clock.sleep, now=clock.now
+            self.gpu, self.lact, self.state, EXPECTED, self.lines.append, sleep=clock.sleep, now=clock.now
         )
         self.verifier = "active" if status == 0 else "failed"
 
+    def manual_reset(self):
+        return uv.manual_reset(self.gpu, self.lact, self.state, EXPECTED, self.lines.append)
+
     def resume(self):
-        if not os.path.exists(self.marker) and self.verifier == "active":
+        if not self.state.manual_reset() and self.verifier == "active":
             self.start_verifier()
-
-
-class FakeLact(uv.Lact):
-    def __init__(self, systemd):
-        super().__init__("gpu", systemd.run)
-        self.systemd = systemd
-
-    def locked_clocks(self):
-        return self.systemd.card.locked if self.systemd.lactd else None
 
 
 class Clock:
@@ -221,13 +248,14 @@ class Clock:
 class Case(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
-        self.marker = os.path.join(self.tmp.name, "gpu-undervolt", "manual-reset")
+        self.run_dir = os.path.join(self.tmp.name, "gpu-undervolt")
+        self.marker = os.path.join(self.run_dir, "manual-reset")
 
     def tearDown(self):
         self.tmp.cleanup()
 
     def boot(self, **kwargs):
-        system = Systemd(Card(), self.marker, **kwargs)
+        system = Systemd(Card(), self.run_dir, **kwargs)
         system.start_verifier()
         return system
 
@@ -253,23 +281,21 @@ class VerifyTest(Case):
         self.assertEqual(system.lines[-1], "the GPU is back at stock clocks, offsets, curve and power limit")
 
     def test_stop_failure_starts_no_reset(self):
-        system = Systemd(Card(), self.marker, fail_after_memory=[True, True], stop_works=False)
+        system = Systemd(Card(), self.run_dir, fail_after_memory=[True, True], stop_works=False)
         system.card.writes.clear()
         system.start_verifier()
         self.assertEqual(system.verifier, "failed")
         self.assertTrue(system.lactd)
-        self.assertEqual(system.card.writes, [])
+        self.assertEqual([w for w in system.card.writes if w != "lock"], [], "only lactd's ExecStartPre locks")
         self.assertTrue(any("not resetting the GPU while lactd may still write it" in line for line in system.lines))
 
     def test_voltage_moved(self):
-        system = Systemd(Card(), self.marker)
+        system = Systemd(Card(), self.run_dir)
         system.start_lactd()
         moved = dict(EXPECTED, curve=dict(EXPECTED["curve"], **{"2": {"voltage": 905, "offset": 893}}))
         clock = Clock()
         lines = []
-        status = uv.verify(
-            system.gpu, system.lact, moved, lines.append, marker=self.marker, sleep=clock.sleep, now=clock.now
-        )
+        status = uv.verify(system.gpu, system.lact, system.state, moved, lines.append, sleep=clock.sleep, now=clock.now)
         self.assertEqual(status, 1)
         self.assertTrue(any("curve point 2 is at 900 mV, expected 905 mV" in line for line in lines))
         self.assertTrue(system.card.stock())
@@ -279,7 +305,7 @@ class ManualResetTest(Case):
     def test_survives_resume(self):
         system = self.boot()
         self.assertEqual(system.verifier, "active")
-        self.assertEqual(uv.manual_reset(system.gpu, system.lact, system.lines.append, marker=self.marker), 0)
+        self.assertEqual(system.manual_reset(), 0)
         self.assertTrue(system.card.stock())
         system.resume()
         self.assertFalse(system.lactd)
@@ -287,7 +313,7 @@ class ManualResetTest(Case):
 
     def test_verifier_honours_marker(self):
         system = self.boot()
-        uv.manual_reset(system.gpu, system.lact, system.lines.append, marker=self.marker)
+        system.manual_reset()
         system.calls.clear()
         system.card.writes.clear()
         system.start_verifier()
@@ -300,22 +326,66 @@ class ManualResetTest(Case):
         system = self.boot()
         system.stop_works = False
         system.card.writes.clear()
-        self.assertEqual(uv.manual_reset(system.gpu, system.lact, system.lines.append, marker=self.marker), 1)
+        self.assertEqual(system.manual_reset(), 1)
         self.assertTrue(os.path.exists(self.marker))
         self.assertEqual(system.card.writes, [])
 
 
+class LactdCleanupTest(Case):
+    def test_failing_curve_reset_keeps_the_helpers_lock(self):
+        system = self.boot()
+        system.card.failing.add("set_control")
+        self.assertEqual(system.manual_reset(), 1)
+        self.assertEqual(system.card.locked, [180, 2895])
+        self.assertNotIn("lactd unlock", system.card.writes)
+        self.assertNotIn("unlock", system.card.writes)
+        self.assertIn(
+            "  reset: kept the core clock lock, which is in place, because the core offsets or curve aren't stock",
+            system.lines,
+        )
+
+    def test_lock_is_set_again_before_any_reset_step(self):
+        system = self.boot(lact_owns_lock=True)
+        system.card.failing.add("set_control")
+        system.card.writes.clear()
+        self.assertEqual(system.manual_reset(), 1)
+        writes = system.card.writes
+        self.assertIn("lactd unlock", writes)
+        last_cleanup = len(writes) - 1 - writes[::-1].index("lactd unlock")
+        self.assertEqual(writes[last_cleanup + 1], "lock")
+        self.assertEqual(system.card.locked, [180, 2895])
+        self.assertNotIn("unlock", writes)
+
+    def test_failed_relock_is_not_reported_as_kept(self):
+        system = self.boot(lact_owns_lock=True)
+        system.card.failing |= {"set_control", "nvmlDeviceSetGpuLockedClocks"}
+        self.assertEqual(system.manual_reset(), 1)
+        self.assertIsNone(system.card.locked)
+        self.assertNotIn("unlock", system.card.writes)
+        self.assertTrue(any("didn't issue an unlock, but no core clock lock is known" in line for line in system.lines))
+        self.assertFalse(any("kept the core clock lock" in line for line in system.lines))
+
+    def test_lactd_does_not_start_without_the_lock(self):
+        card = Card()
+        card.failing.add("nvmlDeviceSetGpuLockedClocks")
+        system = Systemd(card, self.run_dir)
+        system.start_verifier()
+        self.assertEqual(system.verifier, "failed")
+        self.assertFalse(system.curve_written)
+        self.assertEqual(card.curve, [0] * 4)
+
+
 class ResetToStockTest(Case):
     def applied(self):
-        system = Systemd(Card(), self.marker)
+        system = Systemd(Card(), self.run_dir)
         system.start_lactd()
-        system.lactd = False
+        system.lactd = system.curve_written = False
         system.card.writes.clear()
         return system
 
     def test_clean_reset_unlocks_last(self):
         system = self.applied()
-        self.assertEqual(system.gpu.reset_to_stock(), [])
+        self.assertEqual(system.gpu.reset_to_stock(True), ([], True))
         self.assertTrue(system.card.stock())
         self.assertEqual(system.card.writes[-1], "unlock")
 
@@ -323,7 +393,7 @@ class ResetToStockTest(Case):
         system = self.applied()
         system.card.power = 400000
         system.card.failing.add("nvmlDeviceGetSupportedPerformanceStates")
-        errors = system.gpu.reset_to_stock()
+        errors, _ = system.gpu.reset_to_stock(True)
         self.assertTrue(errors)
         self.assertEqual(system.card.curve, [0] * 4)
         self.assertEqual(system.card.power, 575000)
@@ -332,8 +402,10 @@ class ResetToStockTest(Case):
     def test_curve_failure_keeps_lock(self):
         system = self.applied()
         system.card.failing.add("set_control")
-        errors = system.gpu.reset_to_stock()
-        self.assertIn("kept the core clock lock, because the core offsets or curve aren't stock", errors)
+        errors, _ = system.gpu.reset_to_stock(True)
+        self.assertIn(
+            "kept the core clock lock, which is in place, because the core offsets or curve aren't stock", errors
+        )
         self.assertEqual(system.card.locked, [180, 2895])
         self.assertNotIn("unlock", system.card.writes)
 
@@ -341,13 +413,13 @@ class ResetToStockTest(Case):
         system = self.applied()
         system.card.offsets[(CORE, 0)] = 100
         system.card.failing.add("nvmlDeviceSetClockOffsets")
-        errors = system.gpu.reset_to_stock()
+        errors, _ = system.gpu.reset_to_stock(True)
         self.assertTrue(any("core offset P0 reads +100" in e for e in errors))
         self.assertEqual(system.card.locked, [180, 2895])
         self.assertEqual(system.card.curve, [0] * 4)
 
     def test_partial_reset_is_not_reported_stock(self):
-        system = Systemd(Card(), self.marker, fail_after_memory=[True, True])
+        system = Systemd(Card(), self.run_dir, fail_after_memory=[True, True])
         system.card.failing.add("set_control")
         system.start_verifier()
         self.assertEqual(system.verifier, "failed")

@@ -2,7 +2,6 @@ import argparse
 import ctypes as C
 import json
 import os
-import socket
 import subprocess
 import sys
 import time
@@ -11,8 +10,8 @@ U32, U8, S32 = C.c_uint32, C.c_uint8, C.c_int32
 
 NVML = "/run/opengl-driver/lib/libnvidia-ml.so.1"
 NVAPI = "/run/opengl-driver/lib/libnvidia-api.so.1"
-LACT_SOCKET = "/run/lactd.sock"
-MANUAL_RESET = "/run/gpu-undervolt/manual-reset"
+RUN_DIR = "/run/gpu-undervolt"
+EXPECTED = None
 SYSTEMCTL_TIMEOUT = 45
 VERIFY_TIMEOUT = 240
 
@@ -198,13 +197,22 @@ class Gpu:
             self.nvml.nvmlDeviceSetPowerManagementLimit(self.device, default), "nvmlDeviceSetPowerManagementLimit"
         )
 
-    def reset_to_stock(self):
-        """Every step is attempted; returns the errors, empty only once stock is read back.
+    def lock(self, bounds):
+        self.nvml_check(
+            self.nvml.nvmlDeviceSetGpuLockedClocks(self.device, bounds[0], bounds[1]), "nvmlDeviceSetGpuLockedClocks"
+        )
 
-        The core clock lock goes last, and only once the core offsets and curve read back
-        as stock, so a failed reset never leaves them running without the cap.
+    def unlock(self):
+        self.nvml_check(self.nvml.nvmlDeviceResetGpuLockedClocks(self.device), "nvmlDeviceResetGpuLockedClocks")
+
+    def reset_to_stock(self, locked):
+        """Every step is attempted; returns the errors, empty only once stock is read back,
+        and whether the lock was released.
+
+        locked says whether the core clock lock is known to be in place. It is released
+        last, and only once the core offsets and curve read back as stock.
         """
-        errors = []
+        errors, unlocked = [], False
         try:
             pstates = self.pstates()
         except RuntimeError as err:
@@ -225,15 +233,21 @@ class Gpu:
 
         capped = self.readback(["core"], pstates, curve=True)
         errors += capped
-        if capped:
-            errors.append("kept the core clock lock, because the core offsets or curve aren't stock")
+        if capped and locked:
+            errors.append("kept the core clock lock, which is in place, because the core offsets or curve aren't stock")
+        elif capped:
+            errors.append(
+                "didn't issue an unlock, but no core clock lock is known to be in place, "
+                "and the core offsets or curve aren't stock"
+            )
         else:
             try:
-                self.nvml_check(self.nvml.nvmlDeviceResetGpuLockedClocks(self.device), "nvmlDeviceResetGpuLockedClocks")
+                self.unlock()
+                unlocked = True
             except RuntimeError as err:
                 errors.append(f"clock lock: {err}")
         errors += self.readback(["memory"], pstates, curve=False)
-        return errors
+        return errors, unlocked
 
     def readback(self, clocks, pstates, curve):
         found = []
@@ -268,25 +282,8 @@ def run_systemctl(systemctl):
 
 
 class Lact:
-    def __init__(self, gpu_id, run, path=LACT_SOCKET):
-        self.gpu_id, self.run, self.path = gpu_id, run, path
-
-    def locked_clocks(self):
-        """The core lock lactd last applied without an NVML error; NVML has no getter for it."""
-        try:
-            with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as sock:
-                sock.settimeout(5)
-                sock.connect(self.path)
-                request = {"command": "device_clocks_info", "args": {"id": self.gpu_id}}
-                sock.sendall(json.dumps(request).encode() + b"\n")
-                reply = sock.makefile().readline()
-            response = json.loads(reply)
-        except (OSError, ValueError):
-            return None
-        if response.get("status") != "ok":
-            return None
-        locked = (response["data"].get("table") or {}).get("value", {}).get("gpu_locked_clocks")
-        return list(locked) if locked else None
+    def __init__(self, run):
+        self.run = run
 
     def restart(self):
         status, _ = self.run(["restart", "lactd.service"], SYSTEMCTL_TIMEOUT)
@@ -303,7 +300,45 @@ class Lact:
         self.run(["stop", "gpu-undervolt-verify.service"], SYSTEMCTL_TIMEOUT)
 
 
-def problems(gpu, lact, expected):
+class State:
+    def __init__(self, run_dir=RUN_DIR):
+        self.dir = run_dir
+        self.marker = os.path.join(run_dir, "manual-reset")
+        self.lock_record = os.path.join(run_dir, "lock")
+
+    def manual_reset(self):
+        return os.path.exists(self.marker)
+
+    def locked_clocks(self):
+        """The lock lock() last set without an NVML error; NVML has no getter for it."""
+        try:
+            with open(self.lock_record) as f:
+                return json.load(f)
+        except (OSError, ValueError):
+            return None
+
+    def record_lock(self, bounds):
+        os.makedirs(self.dir, exist_ok=True)
+        with open(self.lock_record, "w") as f:
+            json.dump(bounds, f)
+
+    def forget_lock(self):
+        if os.path.exists(self.lock_record):
+            os.remove(self.lock_record)
+
+
+def lock(gpu, state, expected, log):
+    try:
+        gpu.lock(expected["locked_clocks"])
+    except RuntimeError as err:
+        state.forget_lock()
+        log(f"could not lock the core clock to {expected['locked_clocks']} MHz: {err}")
+        return False
+    state.record_lock(expected["locked_clocks"])
+    return True
+
+
+def problems(gpu, state, expected):
     found = []
     power = gpu.power_limit_mw()
     if power != expected["power_limit_mw"]:
@@ -314,9 +349,9 @@ def problems(gpu, lact, expected):
             offset = gpu.clock_offset(clock, pstate)
             if offset != wanted.get(pstate, 0):
                 found.append(f"{clock} offset P{pstate} is {offset:+}, expected {wanted.get(pstate, 0):+}")
-    locked = lact.locked_clocks()
+    locked = state.locked_clocks()
     if locked != expected["locked_clocks"]:
-        found.append(f"lactd reports clock lock {locked}, expected {expected['locked_clocks']}")
+        found.append(f"recorded clock lock {locked}, expected {expected['locked_clocks']}")
     curve = gpu.curve()
     for index, point in expected["curve"].items():
         actual = curve.get(int(index))
@@ -329,11 +364,11 @@ def problems(gpu, lact, expected):
     return found
 
 
-def wait_for_match(gpu, lact, expected, timeout, interval, sleep, now):
+def wait_for_match(gpu, state, expected, timeout, interval, sleep, now):
     deadline = now() + timeout
     while True:
         try:
-            found = problems(gpu, lact, expected)
+            found = problems(gpu, state, expected)
         except RuntimeError as err:
             found = [str(err)]
         if not found or now() >= deadline:
@@ -341,13 +376,17 @@ def wait_for_match(gpu, lact, expected, timeout, interval, sleep, now):
         sleep(interval)
 
 
-def stop_and_reset(gpu, lact, log):
+def stop_and_reset(gpu, lact, state, expected, log):
+    """Stops lactd, re-locks the core clock before touching anything else, then resets."""
     try:
         lact.stop()
     except LactdStillRunning as err:
         log(f"not resetting the GPU while lactd may still write it: {err}")
         return False
-    errors = gpu.reset_to_stock()
+    locked = lock(gpu, state, expected, log)
+    errors, unlocked = gpu.reset_to_stock(locked)
+    if unlocked:
+        state.forget_lock()
     for error in errors:
         log(f"  reset: {error}")
     if errors:
@@ -357,20 +396,9 @@ def stop_and_reset(gpu, lact, log):
     return True
 
 
-def verify(
-    gpu,
-    lact,
-    expected,
-    log,
-    marker=MANUAL_RESET,
-    settle=5,
-    timeout=45,
-    interval=2,
-    sleep=time.sleep,
-    now=time.monotonic,
-):
-    if os.path.exists(marker):
-        log(f"{marker} exists: a manual reset holds the GPU at stock until the next boot or switch")
+def verify(gpu, lact, state, expected, log, settle=5, timeout=45, interval=2, sleep=time.sleep, now=time.monotonic):
+    if state.manual_reset():
+        log(f"{state.marker} exists: a manual reset holds the GPU at stock until the next boot or switch")
         try:
             lact.stop()
         except LactdStillRunning as err:
@@ -379,9 +407,9 @@ def verify(
         return 0
     sleep(settle)
     for attempt in (1, 2):
-        found = wait_for_match(gpu, lact, expected, timeout, interval, sleep, now)
+        found = wait_for_match(gpu, state, expected, timeout, interval, sleep, now)
         if not found:
-            log(f"undervolt applied: {summary(gpu, lact, expected)}")
+            log(f"undervolt applied: {summary(gpu, state, expected)}")
             return 0
         log(f"attempt {attempt}: the GPU doesn't match the undervolt:")
         for problem in found:
@@ -392,21 +420,21 @@ def verify(
                 log("systemctl restart lactd failed or timed out")
             sleep(settle)
     log("stopping lactd and resetting the GPU to stock")
-    stop_and_reset(gpu, lact, log)
+    stop_and_reset(gpu, lact, state, expected, log)
     return 1
 
 
-def manual_reset(gpu, lact, log, marker=MANUAL_RESET):
-    os.makedirs(os.path.dirname(marker), exist_ok=True)
-    with open(marker, "w"):
+def manual_reset(gpu, lact, state, expected, log):
+    os.makedirs(state.dir, exist_ok=True)
+    with open(state.marker, "w"):
         pass
     lact.stop_verifier()
-    return 0 if stop_and_reset(gpu, lact, log) else 1
+    return 0 if stop_and_reset(gpu, lact, state, expected, log) else 1
 
 
-def reapply(lact, log, marker=MANUAL_RESET):
-    if os.path.exists(marker):
-        os.remove(marker)
+def reapply(lact, state, log):
+    if state.manual_reset():
+        os.remove(state.marker)
     ok = lact.restart()
     status, _ = lact.run(["restart", "gpu-undervolt-verify.service"], VERIFY_TIMEOUT)
     if not ok or status != 0:
@@ -415,22 +443,22 @@ def reapply(lact, log, marker=MANUAL_RESET):
     return 0
 
 
-def summary(gpu, lact, expected):
+def summary(gpu, state, expected):
     cap = next(i for i, p in expected["curve"].items() if p["voltage"] == expected["cap_voltage"])
     point = gpu.curve()[int(cap)]
     memory = gpu.clock_offset("memory", 0)
     return (
-        f"lock {lact.locked_clocks()} MHz, {point[0]} mV point {point[1]} MHz ({point[3]:+}), "
+        f"lock {state.locked_clocks()} MHz, {point[0]} mV point {point[1]} MHz ({point[3]:+}), "
         f"memory P0 {memory:+}, power limit {gpu.power_limit_mw() // 1000} W"
     )
 
 
-def show(gpu, lact):
+def show(gpu, state):
     print(f"power limit {gpu.power_limit_mw() / 1000:.0f} W")
     for clock in CLOCKS:
         offsets = ", ".join(f"P{p} {gpu.clock_offset(clock, p):+}" for p in gpu.pstates())
         print(f"{clock} offsets {offsets}")
-    print(f"core lock (as lactd applied it) {lact.locked_clocks()}")
+    print(f"core lock (as last set) {state.locked_clocks()}")
     print(f"core voltage {gpu.voltage_mv()} mV")
     print("point     mV    MHz  factory  offset")
     for i, (mv, freq, base, offset) in gpu.curve().items():
@@ -445,14 +473,14 @@ def factory(gpu):
 
 def main():
     parser = argparse.ArgumentParser(description="Read, check or reset the RTX 5090 undervolt.")
-    parser.add_argument("--gpu-id", default="10DE:2B85-10DE:2057-0000:01:00.0")
     parser.add_argument("--systemctl", default="systemctl")
-    parser.add_argument("--marker", default=MANUAL_RESET)
+    parser.add_argument("--run-dir", default=RUN_DIR)
+    parser.add_argument("--expected", default=EXPECTED, required=EXPECTED is None)
     commands = parser.add_subparsers(dest="command", required=True)
     commands.add_parser("show", help="print power limit, offsets, lock, core voltage and the V/F curve")
     commands.add_parser("factory", help="print the factory curve as gpu-undervolt.nix stores it")
-    check = commands.add_parser("verify", help="check lactd applied the undervolt, else reset to stock and fail")
-    check.add_argument("--expected", required=True)
+    commands.add_parser("lock", help="lock the core clock; lactd runs this before it starts")
+    commands.add_parser("verify", help="check lactd applied the undervolt, else reset to stock and fail")
     commands.add_parser("reset", help="stop lactd and hold the GPU at stock until the next boot, switch or reapply")
     commands.add_parser("reapply", help="undo a manual reset: restart lactd and the check")
     args = parser.parse_args()
@@ -460,20 +488,23 @@ def main():
     def log(line):
         print(line, flush=True)
 
-    lact = Lact(args.gpu_id, run_systemctl(args.systemctl))
+    with open(args.expected) as f:
+        expected = json.load(f)
+    state = State(args.run_dir)
+    lact = Lact(run_systemctl(args.systemctl))
     if args.command == "reapply":
-        sys.exit(reapply(lact, log, args.marker))
+        sys.exit(reapply(lact, state, log))
     gpu = Gpu()
     if args.command == "show":
-        show(gpu, lact)
+        show(gpu, state)
     elif args.command == "factory":
         factory(gpu)
+    elif args.command == "lock":
+        sys.exit(0 if lock(gpu, state, expected, log) else 1)
     elif args.command == "verify":
-        with open(args.expected) as f:
-            expected = json.load(f)
-        sys.exit(verify(gpu, lact, expected, log, args.marker))
+        sys.exit(verify(gpu, lact, state, expected, log))
     else:
-        sys.exit(manual_reset(gpu, lact, log, args.marker))
+        sys.exit(manual_reset(gpu, lact, state, expected, log))
 
 
 if __name__ == "__main__":
