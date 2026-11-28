@@ -202,11 +202,14 @@ in
 
     # lactd logs a failed apply and keeps running with whatever it wrote before the
     # failure, such as the lock and memory offset without the curve.
+    #
+    # lactd's upstream unit is After=multi-user.target, so a verifier wanted by that target,
+    # which then orders after it, forms a cycle and systemd drops the verifier's job. lactd
+    # wants it instead, which also starts it whenever a switch restarts lactd.
     systemd.services.gpu-undervolt-verify = {
       description = "Check the RTX 5090 undervolt lactd applied, else reset the card to stock";
       wants = [ "lactd.service" ];
       after = [ "lactd.service" ];
-      wantedBy = [ "multi-user.target" ];
       restartTriggers = [
         config.environment.etc."lact/config.yaml".source
         expected
@@ -275,6 +278,7 @@ in
     # release a lock LACT set before resetting the curve, and carry on if that reset
     # fails; a lock set outside LACT survives both, so lactd only starts once it holds.
     systemd.services.lactd = {
+      wants = [ "gpu-undervolt-verify.service" ];
       unitConfig.ConditionPathExists = "!${manualReset}";
       serviceConfig = {
         ExecStartPre = "${lib.getExe tool} --run-dir ${runDir} lock";
