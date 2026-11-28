@@ -31,9 +31,10 @@ bridge and published ports, as before.
   proxy resolves each name once and connects to the address it checked. It
   refuses every address of the host itself (loopback, its LAN addresses,
   Docker bridge gateways, in any IPv4 or IPv6 spelling, including
-  IPv4-mapped, IPv4-compatible, NAT64 and 6to4 forms) and link-local
-  addresses such as cloud metadata in every mode, except a sandbox's own
-  preview ports.
+  IPv4-mapped, IPv4-compatible, NAT64 and 6to4 forms), the host's default
+  gateway and link-local addresses such as cloud metadata in every mode,
+  except running sandboxes' preview ports and `hostPorts` on the host's LAN
+  address.
 - **Gate.** `agent-broker-egress-gate` gives each sandbox its own Unix socket,
   `/run/agent-broker/egress-gate/sandbox/<name>/proxy.sock`, mounted in the
   sandbox at `/run/agent-egress`. The gate forwards each socket to the proxy
@@ -71,9 +72,14 @@ bridge and published ports, as before.
   launcher listens on the same host ports itself (VNC and noVNC on
   `127.0.0.1`, previews on every interface) and forwards each connection to a
   Unix socket the sandbox's entrypoint serves in `/run/agent-ingress`. VNC and
-  preview URLs are unchanged. A sandbox reaching its own preview URL, or that
-  of a disposable sandbox it started, goes through the proxy, which allows a
-  sandbox those preview ports and no others on the host's addresses.
+  preview URLs are unchanged. A sandbox reaching any running sandbox's
+  preview URL, its own included, goes through the proxy, which allows every
+  registered sandbox those preview ports and the ports in
+  `agentBroker.egress.hostPorts` on the address preview URLs use, and no
+  others on the host's addresses. Tests a sandbox runs against its own
+  server should use `http://127.0.0.1:<sandbox port>` instead: clients that
+  ignore the proxy variables, such as Playwright's test runner, fail with
+  `ENETUNREACH` on the LAN address.
 - **Browsers.** `sandbox-playwright` and the Playwright MCP pass the proxy to
   Chromium explicitly.
 - **Media galleries.** `media-gallery` trusts the host hub's `hub.json` while
@@ -195,11 +201,19 @@ address in the answer, and connects to the one it checked, so a name that
 resolves to a LAN address is refused like the address itself. IPv6 forms
 that carry an IPv4 address (mapped, compatible, 6to4, NAT64 `64:ff9b::/96`
 and Teredo) are judged by that address. The host's own addresses, loopback
-and link-local (`169.254.0.0/16`, including the cloud metadata address, and
-`fe80::/10`) are refused outright and can't be listed. Refusals return `502`
-and log `deny-private` or `deny-internal`.
+link-local (`169.254.0.0/16`, including the cloud metadata address, and
+`fe80::/10`) and the host's default gateways, read from its routing table,
+are refused outright and can't be listed: the router's admin pages, DNS and
+UPnP are no sandbox's business. Refusals return `502` and log `deny-private`
+or `deny-internal`.
 
-Two things open a private address:
+The host's own addresses open only for previews: every registered sandbox
+may reach every running sandbox's preview ports, and the ports in
+`agentBroker.egress.hostPorts` (`home` lists the gallery hub's `8070`), on
+the address the launchers register for preview URLs. Other ports there, and
+every other host address such as the Docker bridge gateways, stay refused.
+
+Two things open another private address:
 
 - **The sandbox's own networks.** The launcher and `sandbox-runner` register
   the subnets of the Docker network a sandbox is on, and `sandbox-runner`
@@ -208,7 +222,8 @@ Two things open a private address:
   sandbox reach them. It could reach them directly anyway; this only covers
   clients that send them to the proxy despite `NO_PROXY`. Another sandbox's
   networks stay refused.
-- **`agentBroker.egress.allowPrivate`**, which starts empty:
+- **`agentBroker.egress.allowPrivate`**, which starts empty, and on `home`
+  is `192.168.1.0/24:*`, the LAN:
 
   | Entry | Matches |
   | --- | --- |
@@ -218,10 +233,12 @@ Two things open a private address:
   | `[fd00::/8]:*` | an IPv6 range in brackets, every port |
   | `192.168.1.5` | no port: 80 and 443 |
 
-  A listed destination is still subject to the allowlist and `mode`.
+  A listed destination also counts as allowed in `enforce` mode, since the
+  allowlist takes no ranges.
 
 None of Phase 3's own paths needs an entry: a sandbox's preview URL is the
-host's address, which the proxy allows a sandbox for its own preview ports;
+host's address, which the proxy allows for every running sandbox's preview
+ports;
 ingress, VNC and the Orca relay come in through the launcher's sockets;
 `media-gallery` reads the hub's `hub.json` instead of calling it; siblings
 are on the sandbox's own network, and stacks on networks registered for it.

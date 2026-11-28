@@ -19,6 +19,7 @@ let
       mode
       allow
       allowPrivate
+      hostPorts
       inspect
       ;
     inject = lib.mapAttrsToList (name: secret: {
@@ -87,7 +88,17 @@ in
       description = ''
         Private, LAN and CGNAT destinations sandboxes may reach through the proxy, in every mode: a
         hostname or `*.domain`, an IP address or a CIDR range (IPv6 in brackets), each with `:port`,
-        `:*` or no port for 80 and 443. Link-local addresses stay refused.
+        `:*` or no port for 80 and 443. An entry also allows the destination in `enforce` mode.
+        Link-local addresses and the host's default gateway stay refused.
+      '';
+    };
+    hostPorts = lib.mkOption {
+      type = lib.types.listOf lib.types.port;
+      default = [ ];
+      example = [ 8070 ];
+      description = ''
+        Ports on the host's LAN address, the one preview links use, that every sandbox may reach
+        through the proxy, besides every running sandbox's preview ports.
       '';
     };
     inspect = lib.mkOption {

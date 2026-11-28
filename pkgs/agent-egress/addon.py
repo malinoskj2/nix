@@ -102,6 +102,30 @@ def local_addresses():
     return found
 
 
+def gateway_addresses():
+    """The host's default gateways: the router, whose admin pages and services no sandbox may reach."""
+    found = set()
+    try:
+        with open("/proc/self/net/route") as f:
+            next(f)
+            for line in f:
+                fields = line.split()
+                if len(fields) > 7 and fields[1] == "00000000" and fields[7] == "00000000":
+                    found.add(str(ipaddress.IPv4Address(struct.unpack("=I", bytes.fromhex(fields[2]))[0])))
+    except (OSError, ValueError, StopIteration):
+        pass
+    try:
+        with open("/proc/self/net/ipv6_route") as f:
+            for line in f:
+                fields = line.split()
+                if len(fields) > 4 and fields[0] == "0" * 32 and fields[1] == "00" and fields[4] != "0" * 32:
+                    found.add(str(ipaddress.IPv6Address(int(fields[4], 16))))
+    except (OSError, ValueError):
+        pass
+    found.discard("0.0.0.0")
+    return found
+
+
 NAT64 = ipaddress.ip_network("64:ff9b::/96")
 PRIVATE = [
     ipaddress.ip_network(n)
@@ -154,7 +178,7 @@ def private_allowed(entry, host, address, port):
         network = ipaddress.ip_network(pattern.strip("[]"), strict=False)
     except ValueError:
         return host_matches(host, pattern)
-    return any(a in network for a in forms(address) if a.version == network.version)
+    return address is not None and any(a in network for a in forms(address) if a.version == network.version)
 
 
 def socket_owner(peer, local):
@@ -210,20 +234,25 @@ class Policy:
             entry_matches(p, host, port) for p in self.config.get("inspect", [])
         )
 
-    def previews(self, sandbox):
-        """Its own preview address and ports, then those of the siblings it started."""
+    def previews(self):
+        """Every registered sandbox's preview address and ports."""
         found = []
-        for name, peer in self.peers.items():
-            if name == sandbox or (peer.get("owner") == sandbox and sandbox in self.peers):
-                preview = peer.get("preview") or {}
-                if isinstance(preview.get("address"), str):
-                    found.append((preview["address"], preview.get("ports") or []))
+        for peer in self.peers.values():
+            preview = peer.get("preview") or {}
+            if isinstance(preview.get("address"), str):
+                found.append((preview["address"], preview.get("ports") or []))
         return found
 
     def is_preview(self, sandbox, address, port):
-        """Whether address (a str or ip_address) and port are a preview this sandbox may reach."""
-        for own, ports in self.previews(sandbox):
-            if port in ports and (address == own if isinstance(address, str) else address == parse_ip(own)):
+        """Whether address (a str or ip_address) and port are a sandbox's preview or a listed hostPorts
+        port on a preview address, which every registered sandbox may reach."""
+        if sandbox not in self.peers:
+            return False
+        host_ports = self.config.get("hostPorts", [])
+        for own, ports in self.previews():
+            if (port in ports or port in host_ports) and (
+                address == own if isinstance(address, str) else address == parse_ip(own)
+            ):
                 return True
         return False
 
@@ -245,6 +274,9 @@ class Policy:
         for e in self.runtime:
             if (e.get("expires") is None or e["expires"] > now) and entry_matches(e["pattern"], host, port):
                 return True
+        address = literal_ip(host)
+        if any(private_allowed(e, host, address, port) for e in self.config.get("allowPrivate", [])):
+            return True
         return self.is_preview(sandbox, host, port)
 
     def secret(self, binding):
@@ -277,6 +309,7 @@ class Broker:
         self.check_owner = os.environ.get("AGENT_EGRESS_CHECK_OWNER", "1") == "1"
         self.allow_internal = os.environ.get("AGENT_EGRESS_ALLOW_INTERNAL") == "1"
         self.local_checked, self.local_cache = float("-inf"), set()
+        self.gateway_checked, self.gateway_cache = float("-inf"), set()
         self.policy.refresh(self.emit)
 
     def emit(self, record):
@@ -331,6 +364,12 @@ class Broker:
             self.local_checked, self.local_cache = now, local_addresses()
         return self.local_cache
 
+    def gateways(self):
+        now = time.monotonic()
+        if now - self.gateway_checked > 30:
+            self.gateway_checked, self.gateway_cache = now, gateway_addresses()
+        return self.gateway_cache
+
     def refused(self, sandbox, host, ip, port):
         """deny-internal or deny-private when the sandbox may not reach this address, else None."""
         address = parse_ip(ip)
@@ -340,6 +379,8 @@ class Broker:
         if forms(address) & local:
             if self.policy.is_preview(sandbox, address, port):
                 return None
+            return "deny-internal"
+        if forms(address) & {a for text in self.gateways() if (p := parse_ip(text)) for a in forms(p)}:
             return "deny-internal"
         if not private_address(address):
             return None
@@ -374,7 +415,9 @@ class Broker:
         refusals = [] if self.allow_internal else [r for a in addresses if (r := self.refused(sandbox, host, a, port))]
         if refusals:
             if "deny-internal" in refusals:
-                data.server.error = "agent-broker: the host's own and link-local addresses are not reachable"
+                data.server.error = (
+                    "agent-broker: the host's own, the router's and link-local addresses are not reachable"
+                )
             else:
                 data.server.error = (
                     "agent-broker: private and LAN addresses are only reachable when listed in "

@@ -50,6 +50,13 @@ in
 
   nodes.outside = {
     networking.firewall.enable = false;
+    # The machine's default gateway, which stays refused although allowPrivate lists it.
+    networking.interfaces.eth1.ipv4.addresses = [
+      {
+        address = "192.168.1.3";
+        prefixLength = 24;
+      }
+    ];
     systemd.services.web = {
       wantedBy = [ "multi-user.target" ];
       script = "exec ${pkgs.python3}/bin/python3 -m http.server 8000 --bind 0.0.0.0 --directory /etc";
@@ -99,11 +106,18 @@ in
           allow = [ "allowed.test:8000" ];
           allowPrivate = [
             "192.168.1.2:8000"
+            "192.168.1.3:8000"
             "lan.test:8001"
             "api.test:8443"
           ];
+          hostPorts = [ 8002 ];
         };
         services.egress-proxy.environment.AGENT_EGRESS_UPSTREAM_CA = lib.mkForce "${tls}/bundle.pem";
+      };
+
+      networking.defaultGateway = {
+        address = "192.168.1.3";
+        interface = "eth1";
       };
 
       networking.hosts = {
@@ -171,7 +185,9 @@ in
         gateway = network["IPAM"]["Config"][0]["Gateway"]
 
     machine.succeed("python3 -m http.server 8000 --bind 0.0.0.0 --directory /etc >/dev/null 2>&1 &")
+    machine.succeed("python3 -m http.server 8002 --bind 0.0.0.0 --directory /etc >/dev/null 2>&1 &")
     machine.wait_for_open_port(8000)
+    machine.wait_for_open_port(8002)
     machine.succeed("sleep infinity >/dev/null 2>&1 & echo $! > /tmp/launcher.pid")
     pid = int(machine.succeed("cat /tmp/launcher.pid"))
 
@@ -215,7 +231,13 @@ in
         assert ("sbx-test", "10.20.30.40", "deny-private") in decisions, decisions
         assert ("sbx-test", "169.254.169.254", "deny-internal") in decisions, decisions
 
-    with subtest("a sandbox reaches its own and its siblings' preview ports on the host, and no other sandbox's"):
+    with subtest("the host's default gateway is refused although allowPrivate lists it"):
+        assert machine.succeed(via_sandbox + "http://192.168.1.2:8000/hostname") == "200"
+        assert machine.succeed(via_sandbox + "http://192.168.1.3:8000/hostname") == "502"
+        assert ("sbx-test", "192.168.1.3", "deny-internal") in {(r.get("sandbox"), r.get("host"), r.get("decision")) for r in records()}
+
+    with subtest("every sandbox reaches every sandbox's preview ports and the listed host ports, and no other host port"):
+        assert machine.succeed(via_sandbox + "http://192.168.1.1:8002/hostname") == "502"
         machine.succeed("sleep infinity >/dev/null 2>&1 & echo $! > /tmp/preview-launcher.pid")
         reply = control("jesse", {"op": "register", "name": "sbx-preview", "pid": int(machine.succeed("cat /tmp/preview-launcher.pid")), "preview": {"address": "192.168.1.1", "ports": [8000]}})
         assert reply["ok"], reply
@@ -224,14 +246,18 @@ in
         own = "curl -s -o /dev/null -w '%{http_code}' -x http://127.0.0.1:13129 "
         assert machine.succeed(own + "http://192.168.1.1:8000/hostname") == "200"
         assert machine.succeed(own + "http://[::ffff:192.168.1.1]:8000/hostname") == "502"
-        assert machine.succeed(via_sandbox + "http://192.168.1.1:8000/hostname") == "502"
+        assert machine.succeed(via_sandbox + "http://192.168.1.1:8000/hostname") == "200"
+        assert machine.succeed(via_sandbox + "http://192.168.1.1:8002/hostname") == "200"
+        assert machine.succeed(via_sandbox + "http://192.168.1.1:8001/hostname") == "502"
+        assert ("sbx-test", "192.168.1.1", 8001, "deny-internal") in {(r.get("sandbox"), r.get("host"), r.get("port"), r.get("decision")) for r in records()}
+        assert machine.succeed(via_sandbox + f"http://{gateway}:8002/hostname") == "502"
         control("jesse", {"op": "unregister", "name": "sbx-preview"})
         child = {"op": "register", "name": "sbx-child", "pid": pid, "owner": "sbx-test", "preview": {"address": "192.168.1.1", "ports": [8000]}}
         assert control("jesse", child)["ok"]
         assert machine.succeed(via_sandbox + "http://192.168.1.1:8000/hostname") == "200"
-        assert machine.succeed(via_sandbox + "http://192.168.1.1:8001/hostname") == "502"
         control("jesse", {"op": "unregister", "name": "sbx-child"})
         assert machine.succeed(via_sandbox + "http://192.168.1.1:8000/hostname") == "502"
+        assert machine.succeed(via_sandbox + "http://192.168.1.1:8002/hostname") == "502"
 
     with subtest("the Host header can't redirect a request past the allowlist"):
         assert machine.succeed(via_sandbox + "-H 'Host: allowed.test:8000' http://unlisted.test:8000/hostname") == "421"

@@ -503,12 +503,13 @@ class Internal(unittest.TestCase):
         asyncio.run(broker.server_connect(data))
         return data.server
 
-    def broker(self, answers, local=(), allow_private=(), networks=()):
+    def broker(self, answers, local=(), allow_private=(), networks=(), host_ports=(), gateways=()):
         addon = load_addon()
         broker = addon.addons[0]
         broker.allow_internal = False
         broker.emit = lambda record: None
         broker.local = lambda: set(local)
+        broker.gateways = lambda: set(gateways)
 
         async def resolve(host, port):
             return list(answers.pop(0))
@@ -520,7 +521,11 @@ class Internal(unittest.TestCase):
             "orphan": {"preview": {"address": "192.168.1.10", "ports": [18091]}, "owner": "gone"},
             "other": {"preview": {}},
         }
-        broker.policy.config = {**broker.policy.config, "allowPrivate": list(allow_private)}
+        broker.policy.config = {
+            **broker.policy.config,
+            "allowPrivate": list(allow_private),
+            "hostPorts": list(host_ports),
+        }
         decisions = broker.decisions = []
         broker.emit = lambda record: decisions.append(record.get("decision"))
         return broker
@@ -544,26 +549,39 @@ class Internal(unittest.TestCase):
         server = self.connect(self.broker([["140.82.112.3", "127.0.0.1"]]), "rebind.example")
         self.assertIn("not reachable", server.error)
 
-    def test_host_interface_addresses_are_refused_except_own_preview(self):
+    def test_host_interface_addresses_are_refused_except_previews_and_host_ports(self):
         local = {"192.168.1.10", "172.18.0.1"}
         for host, port, sandbox, refused in (
             ("192.168.1.10", 22, "s", True),
             ("172.18.0.1", 80, "s", True),
             ("192.168.1.10", 18080, "s", False),
-            ("192.168.1.10", 18080, "other", True),
+            ("192.168.1.10", 18080, "other", False),
             ("192.168.1.10", 18090, "s", False),
             ("192.168.1.10", 18090, "sib", False),
-            ("192.168.1.10", 18080, "sib", True),
-            ("192.168.1.10", 18090, "other", True),
-            ("192.168.1.10", 18091, "s", True),
+            ("192.168.1.10", 18080, "sib", False),
+            ("192.168.1.10", 18091, "other", False),
+            ("192.168.1.10", 18080, "unregistered", True),
+            ("192.168.1.10", 18092, "s", True),
+            ("192.168.1.10", 8070, "other", False),
+            ("192.168.1.10", 8070, "unregistered", True),
+            ("172.18.0.1", 8070, "s", True),
+            ("172.18.0.1", 18080, "s", True),
             ("[::ffff:192.168.1.10]", 18090, "s", True),
             ("lan.example", 18081, "s", True),
             ("192.168.1.20", 80, "s", True),
             ("140.82.112.3", 80, "s", False),
         ):
-            broker = self.broker([["192.168.1.10"]], local)
+            broker = self.broker([["192.168.1.10"]], local, host_ports=[8070])
             server = self.connect(broker, host, port, sandbox)
             self.assertEqual(server.error is not None, refused, (host, port, sandbox))
+
+    def test_previews_and_host_ports_are_allowed_in_enforce_mode(self):
+        broker = self.broker([], host_ports=[8070])
+        policy = broker.policy
+        self.assertTrue(policy.allowed("other", "192.168.1.10", 18080))
+        self.assertTrue(policy.allowed("s", "192.168.1.10", 8070))
+        self.assertFalse(policy.allowed("s", "192.168.1.10", 22))
+        self.assertFalse(policy.allowed("unregistered", "192.168.1.10", 18080))
 
     def test_ipv6_forms_of_host_addresses_are_refused(self):
         local = {"192.168.1.10", "172.17.0.23"}
@@ -642,6 +660,23 @@ class Internal(unittest.TestCase):
             server = self.connect(self.broker(answers, allow_private=allow), host, port)
             self.assertEqual(server.error is None, allowed, (host, port))
 
+    def test_allow_private_entries_are_allowed_in_enforce_mode(self):
+        policy = self.broker([], allow_private=["192.168.1.0/24:*", "media.lan:8080"]).policy
+        self.assertTrue(policy.allowed("s", "192.168.1.200", 2222))
+        self.assertTrue(policy.allowed("s", "media.lan", 8080))
+        self.assertFalse(policy.allowed("s", "media.lan", 22))
+        self.assertFalse(policy.allowed("s", "10.0.0.1", 80))
+
+    def test_the_default_gateway_is_refused_even_when_listed(self):
+        allow = ["192.168.1.0/24:*"]
+        for host, answers in (("192.168.1.1", []), ("::ffff:192.168.1.1", []), ("router.lan", [["192.168.1.1"]])):
+            broker = self.broker(answers, allow_private=allow, gateways={"192.168.1.1"})
+            server = self.connect(broker, host, 80)
+            self.assertIn("router", server.error or "", host)
+            self.assertEqual(broker.decisions, ["deny-internal"], host)
+        broker = self.broker([], allow_private=allow, gateways={"192.168.1.1"})
+        self.assertIsNone(self.connect(broker, "192.168.1.200", 2222).error)
+
     def test_a_sandbox_reaches_its_own_docker_networks(self):
         nets = ["172.19.0.0/16"]
         self.assertIsNone(self.connect(self.broker([], networks=nets), "172.19.0.8", 8080).error)
@@ -652,6 +687,10 @@ class Internal(unittest.TestCase):
     def test_local_addresses_reads_this_host(self):
         local = load_addon().local_addresses()
         self.assertIn("127.0.0.1", local)
+
+    def test_gateway_addresses_reads_this_host(self):
+        gateways = load_addon().gateway_addresses()
+        self.assertTrue(all(load_addon().parse_ip(g) for g in gateways), gateways)
 
 
 class Report(unittest.TestCase):

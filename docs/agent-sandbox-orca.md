@@ -87,7 +87,9 @@ the server to `0.0.0.0`. `AGENT_PREVIEW_URL_8080` through
 `AGENT_PREVIEW_URL_8084` give the corresponding URLs on the host's LAN address,
 found from its default route when the sandbox starts, or on `127.0.0.1` when
 there is none. The same URLs open in a host browser, Orca's host-side browser,
-the sandbox's browser and on other devices. For the loopback fallback, the
+other sandboxes (through their egress proxy) and on other devices. Tests a
+sandbox runs against its own server use `http://127.0.0.1:<sandbox port>`,
+since clients that ignore the proxy variables can't reach the LAN address. For the loopback fallback, the
 entrypoint forwards each host port to its sandbox port on the container's
 loopback with `socat`. These links work only
 while the preview server and its container are running. After rebuilding the
