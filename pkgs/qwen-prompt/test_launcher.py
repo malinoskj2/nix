@@ -49,7 +49,7 @@ with log.open('a') as f:
 sys.exit(code)
 """
 
-LLAMA_SERVER = """import http.server, json, os, sys
+LLAMA_SERVER = """import http.server, json, os, sys, time
 from pathlib import Path
 import signal
 assert os.environ.get('GPU_LEASE_ID')
@@ -100,6 +100,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return
         request = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
         text = request['messages'][-1]['content'].upper()
+        if text == 'BLOCK':
+            Path(os.environ['BLOCKED']).write_text('')
+            time.sleep(120)
         self.send_response(200)
         if request.get('stream'):
             self.send_header('Content-Type', 'text/event-stream')
@@ -132,7 +135,7 @@ for name in ('vocab.json', 'tokenizer.json'):
 (out / 'native_experts.txt').write_text('0\\n')
 """
 
-OPENCODE = """import json, os, socket, struct, sys, time, urllib.error, urllib.parse, urllib.request
+OPENCODE = """import json, os, signal, socket, struct, sys, threading, time, urllib.error, urllib.parse, urllib.request
 from pathlib import Path
 if '--version' in sys.argv:
     print('opencode v2.3.0')
@@ -151,10 +154,10 @@ log = Path(os.environ['GPU_LOG'])
 def events():
     return log.read_text().split() if log.exists() else []
 
-def call(path, payload=None):
+def call(path, payload=None, timeout=30):
     data = None if payload is None else json.dumps(payload).encode()
     request = urllib.request.Request(base + path, data=data, headers={'Authorization': f'Bearer {key}', 'Content-Type': 'application/json'})
-    with urllib.request.urlopen(request, timeout=30) as response:
+    with urllib.request.urlopen(request, timeout=timeout) as response:
         return response.read().decode()
 
 def chat(text, stream=True, model=default):
@@ -215,6 +218,20 @@ if scenario == 'unload':
         assert time.monotonic() < deadline, 'the stubborn server outlived its unload'
         time.sleep(0.1)
     sys.exit(0)
+if scenario == 'active':
+    # Keeps its request open while the launcher stops llama-swap.
+    signal.signal(signal.SIGTERM, signal.SIG_IGN)
+    chat('load')
+    def block():
+        try:
+            call('/chat/completions', {'model': default, 'messages': [{'role': 'user', 'content': 'block'}]}, timeout=120)
+        except OSError:
+            pass
+    threading.Thread(target=block, daemon=True).start()
+    wait_for(lambda: Path(os.environ['BLOCKED']).exists())
+    Path(os.environ['READY']).write_text('')
+    time.sleep(120)
+    sys.exit(0)
 chat('hold the model')
 Path(os.environ['READY']).write_text('')
 time.sleep(60)
@@ -266,6 +283,12 @@ class LauncherTest(unittest.TestCase):
         }
 
     def tearDown(self):
+        servers = self.root / "servers"
+        for pid in servers.read_text().split() if servers.exists() else []:
+            try:
+                os.kill(int(pid), signal.SIGKILL)
+            except ProcessLookupError:
+                pass
         self.tmp.cleanup()
 
     def launch(self, scenario, mode="dense", **env):
@@ -428,35 +451,52 @@ class LauncherTest(unittest.TestCase):
         self.assertIn("not ready; no download or fallback attempted", stderr)
         self.assertFalse((self.root / "gpu.log").exists())
 
-    @unittest.skipUnless(os.environ.get("QWEN_TEST_GPU_SCHEDULER"), "Set QWEN_TEST_GPU_SCHEDULER to gpu_scheduler.py")
-    def test_an_unload_reaps_a_server_that_ignores_sigterm_before_releasing(self):
-        scheduler = self.root / "scheduler"
+    def launch_stubborn(self, scenario):
+        """Launch with the real gpu-run and a server that ignores SIGTERM."""
         nvidia_smi = self.root / "bin" / "nvidia-smi"
         nvidia_smi.write_text("#!/bin/sh\ncase \"$*\" in *query-compute-apps*) ;; *) echo '32768, 1000' ;; esac\n")
         nvidia_smi.chmod(0o700)
         gpu_run = self.root / "bin" / "gpu-run"
-        script = os.environ["QWEN_TEST_GPU_SCHEDULER"]
-        gpu_run.write_text(f'#!/bin/sh\nexec {sys.executable} {script} run "$@"\n')
+        gpu_run.write_text(f'#!/bin/sh\nexec {sys.executable} {os.environ["QWEN_TEST_GPU_SCHEDULER"]} run "$@"\n')
         gpu_run.chmod(0o700)
         self.env.pop("AGENT_SANDBOX_INSTANCE", None)
-        stubborn = self.root / "stubborn"
-        process = self.launch(
-            "unload",
-            GPU_SCHEDULER_DIR=str(scheduler),
+        self.env["GPU_SCHEDULER_DIR"] = str(self.root / "scheduler")
+        return self.launch(
+            scenario,
             QWEN_SERVER_STOP_SECONDS="1",
-            STUBBORN=str(stubborn),
+            STUBBORN=str(self.root / "stubborn"),
+            BLOCKED=str(self.root / "blocked"),
         )
-        _, stderr = process.communicate(timeout=120)
-        self.assertEqual(process.returncode, 0, stderr)
-        self.assertIn("ignored", stubborn.read_text())
+
+    def assert_reaped(self):
+        self.assertIn("ignored", (self.root / "stubborn").read_text())
+        for pid in (self.root / "servers").read_text().split():
+            with self.assertRaises(ProcessLookupError, msg="the stubborn server survived"):
+                os.kill(int(pid), 0)
         status = subprocess.run(
-            [sys.executable, script, "status", "--json"],
-            env=self.env | {"GPU_SCHEDULER_DIR": str(scheduler)},
+            [sys.executable, os.environ["QWEN_TEST_GPU_SCHEDULER"], "status", "--json"],
+            env=self.env,
             check=True,
             capture_output=True,
             text=True,
         )
         self.assertEqual(json.loads(status.stdout)["jobs"], [], "the lease outlived its workload")
+
+    @unittest.skipUnless(os.environ.get("QWEN_TEST_GPU_SCHEDULER"), "Set QWEN_TEST_GPU_SCHEDULER to gpu_scheduler.py")
+    def test_an_unload_reaps_a_server_that_ignores_sigterm_before_releasing(self):
+        process = self.launch_stubborn("unload")
+        _, stderr = process.communicate(timeout=120)
+        self.assertEqual(process.returncode, 0, stderr)
+        self.assert_reaped()
+
+    @unittest.skipUnless(os.environ.get("QWEN_TEST_GPU_SCHEDULER"), "Set QWEN_TEST_GPU_SCHEDULER to gpu_scheduler.py")
+    def test_exit_with_a_request_open_reaps_a_server_that_ignores_sigterm(self):
+        process = self.launch_stubborn("active")
+        self.wait_ready(process)
+        process.terminate()
+        _, stderr = process.communicate(timeout=120)
+        self.assertNotEqual(process.returncode, 0, stderr)
+        self.assert_reaped()
 
     def test_refuses_to_nest_in_a_reservation(self):
         self.env["GPU_LEASE_ID"] = "outer"

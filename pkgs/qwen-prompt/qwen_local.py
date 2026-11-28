@@ -431,6 +431,13 @@ def swap_ready(port):
         return False
 
 
+@dataclass
+class Swap:
+    process: subprocess.Popen
+    port: int
+    key: str
+
+
 def start_swap(config, directory, port, output, follow=None):
     """Run llama-swap on port in its own session, writing its log to output, and wait until it answers.
 
@@ -455,12 +462,33 @@ def start_swap(config, directory, port, output, follow=None):
             stop(process)
             raise RuntimeError("Timed out starting llama-swap")
         time.sleep(0.1)
-    return process
+    return Swap(process, port, config["apiKeys"][0])
 
 
-def stop_swap(process):
-    """Stop llama-swap, which unloads its server first; past its own shutdown budget, kill what is left."""
-    stop(process, grace=UNLOAD_SECONDS + 10)
+def unload_swap(swap):
+    """Unload every model, which waits until each one's gpu-run has exited.
+
+    llama-swap's own shutdown spends its 30-second budget draining open requests first, then kills what is left.
+    """
+    request = urllib.request.Request(
+        f"http://127.0.0.1:{swap.port}/api/models/unload",
+        method="POST",
+        headers={"Authorization": f"Bearer {swap.key}"},
+    )
+    try:
+        with urllib.request.urlopen(request, timeout=UNLOAD_SECONDS + 10):
+            pass
+    except (urllib.error.URLError, TimeoutError, ConnectionError) as error:
+        print(f"Unloading llama-swap's models failed: {error}", file=sys.stderr, flush=True)
+
+
+def stop_swap(swap):
+    """Unload llama-swap's models, then stop it."""
+    if swap is None:
+        return
+    if swap.process.poll() is None:
+        unload_swap(swap)
+    stop(swap.process, grace=UNLOAD_SECONDS + 10)
 
 
 def die_with_parent():

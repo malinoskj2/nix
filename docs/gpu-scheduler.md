@@ -125,7 +125,9 @@ gpu-run and OpenCode are started with a parent-death signal and llama-server
 gets one from gpu-run. Each server runs under `gpu-run --kill-after 20`, so a
 server still running 20 seconds after it was asked to stop is killed, with
 every process it started, before gpu-run releases the reservation; llama-swap
-waits 40 seconds before killing gpu-run itself. Nothing but the opening line,
+waits 40 seconds before killing gpu-run itself. On exit the launcher unloads
+every model and waits for its gpu-run to finish before stopping llama-swap,
+whose own shutdown would first spend its 30 seconds on open requests. Nothing but the opening line,
 which names the session's log, reaches OpenCode's terminal: llama-swap's own
 log, its access log and the servers' output go to that log under
 `~/.local/state/qwen-prompt/`, such as
@@ -252,4 +254,5 @@ models or allocating GPU memory. `qwen-opencode`'s tests run the real llama-swap
 with fake gpu-run, llama-server and OpenCode to cover idle unload,
 reacquisition, profile switches, a queued request cancelled at exit, and
 cleanup after quitting, SIGTERM, SIGHUP and SIGKILL, plus the real gpu-run
-reaping a server that ignores SIGTERM before it releases the reservation.
+reaping a server that ignores SIGTERM before it releases the reservation, after
+an idle unload and at exit with a request still open.
