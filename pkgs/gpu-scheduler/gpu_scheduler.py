@@ -502,15 +502,37 @@ def run(scheduler, args):
                 raise TimeoutError("Timed out waiting for a GPU reservation")
             time.sleep(0.5)
         print(f"gpu-run: granted {mode} reservation for {label}", file=sys.stderr, flush=True)
-        return supervise(command, fd, job["id"])
+        return supervise(command, fd, job["id"], args.kill_after)
     finally:
         os.close(fd)
         # Never unlink a live lease; stale records are reaped under the global mutex.
 
 
-def supervise(command, fd, lease_id):
+def descendants(pid):
+    """Every live descendant of pid, read from /proc, which as a subreaper includes adopted orphans."""
+    found, pending = [], [pid]
+    while pending:
+        parent = pending.pop()
+        try:
+            tasks = os.listdir(f"/proc/{parent}/task")
+        except FileNotFoundError:
+            continue
+        for task in tasks:
+            try:
+                children = Path(f"/proc/{parent}/task/{task}/children").read_text().split()
+            except FileNotFoundError:
+                continue
+            for child in map(int, children):
+                found.append(child)
+                pending.append(child)
+    return found
+
+
+def supervise(command, fd, lease_id, kill_after=None):
     # Steam/Proton and model servers may detach workers or close inherited FDs.
     # Adopt descendants and hold the lease until the last child has exited.
+    # With kill_after, a stop signal escalates to SIGKILL for the whole workload,
+    # including descendants in other sessions, once that many seconds pass.
     libc = ctypes.CDLL(None, use_errno=True)
     if libc.prctl(36, 1, 0, 0, 0) != 0:  # PR_SET_CHILD_SUBREAPER
         raise OSError(ctypes.get_errno(), "Cannot supervise GPU workload descendants")
@@ -521,11 +543,23 @@ def supervise(command, fd, lease_id):
         env={**os.environ, "GPU_LEASE_ID": lease_id},
     )
 
+    escalation = None
+
+    def kill_workload():
+        for pid in descendants(os.getpid()):
+            with contextlib.suppress(ProcessLookupError):
+                os.kill(pid, signal.SIGKILL)
+
     def forward(signum, _frame):
+        nonlocal escalation
         try:
             os.killpg(process.pid, signum)
         except ProcessLookupError:
             pass
+        if kill_after is not None and escalation is None:
+            escalation = threading.Timer(kill_after, kill_workload)
+            escalation.daemon = True
+            escalation.start()
 
     previous = {sig: signal.signal(sig, forward) for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)}
     result = 0
@@ -539,6 +573,8 @@ def supervise(command, fd, lease_id):
                 process.returncode = os.waitstatus_to_exitcode(child_status)
                 result = process.returncode
     finally:
+        if escalation is not None:
+            escalation.cancel()
         for sig, handler in previous.items():
             signal.signal(sig, handler)
     return result if result >= 0 else 128 - result
@@ -605,6 +641,11 @@ def main():
         action.set_defaults(vram=None)
         action.add_argument("--name", help="Human-readable workload name")
         action.add_argument("--timeout", type=float, help="Maximum queue wait in seconds")
+        action.add_argument(
+            "--kill-after",
+            type=float,
+            help="After a stop signal, SIGKILL the whole workload, wherever its processes moved, once this many seconds pass",
+        )
         action.add_argument(
             "--background",
             action="store_true",

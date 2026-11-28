@@ -282,6 +282,30 @@ class IntegrationTests(unittest.TestCase):
         process.communicate(timeout=5)
         self.assertEqual(process.returncode, 128 + signal.SIGTERM)
 
+    def test_kill_after_reaps_a_workload_that_ignores_sigterm_in_another_session(self):
+        pids = self.root / "pids"
+        stubborn = "import os, signal, time\nsignal.signal(signal.SIGTERM, signal.SIG_IGN)\n"
+        child = stubborn + f"open({str(pids)!r}, 'a').write(f'{{os.getpid()}}\\n')\ntime.sleep(60)\n"
+        parent = (
+            stubborn
+            + "import subprocess, sys\n"
+            + f"subprocess.Popen([sys.executable, '-c', {child!r}], start_new_session=True)\n"
+            + f"open({str(pids)!r}, 'a').write(f'{{os.getpid()}}\\n')\ntime.sleep(60)\n"
+        )
+        process = self.start("stubborn", "--exclusive", "--kill-after", "1.5", code=parent)
+        self.wait_for(lambda jobs: pids.exists() and len(pids.read_text().split()) == 2)
+        started = time.monotonic()
+        process.terminate()
+        time.sleep(0.5)
+        self.assertIsNone(process.poll(), "the lease must outlive its workload")
+        self.assertEqual(self.jobs()[0]["state"], "running")
+        process.communicate(timeout=10)
+        self.assertGreaterEqual(time.monotonic() - started, 1.5)
+        for pid in map(int, pids.read_text().split()):
+            with self.assertRaises(ProcessLookupError):
+                os.kill(pid, 0)
+        self.assertEqual(self.jobs(), [])
+
     def test_detached_worker_keeps_reservation_after_launcher_exits(self):
         ready = self.root / "ready"
         release = self.root / "release"
