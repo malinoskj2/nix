@@ -39,6 +39,7 @@ in
     ./corecycler.nix
     ./crash-core.nix
     ./gaming.nix
+    ./gpu-undervolt.nix
     ./greeter.nix
     ./host-switch.nix
     ./external-ssd.nix
