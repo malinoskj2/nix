@@ -6,7 +6,6 @@
     cargo-audit
     cargo-deny
     cargo-nextest
-    cargo-preferences
     clippy
     rust-analyzer
     rust-lints

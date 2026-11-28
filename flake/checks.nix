@@ -81,7 +81,22 @@
             '';
           agent-egress = self'.packages.agent-egress.tests.egress;
           agent-push = self'.packages.agent-push.tests.push;
-          cargo-preferences = self'.packages.cargo-preferences;
+          rust-deny-template =
+            pkgs.runCommand "rust-deny-template"
+              {
+                nativeBuildInputs = [
+                  pkgs.cargo
+                  pkgs.cargo-deny
+                ];
+              }
+              ''
+                export HOME=$TMPDIR CARGO_HOME=$TMPDIR/cargo
+                cargo new --quiet --vcs none $TMPDIR/fixture
+                cd $TMPDIR/fixture
+                cargo generate-lockfile --offline
+                cargo deny --offline check --config ${../users/jesse/claude/skills/rust-build-jesse/deny.toml} bans
+                touch "$out"
+              '';
           rust-lints-library = self'.packages.rust-lints.lintLibrary;
           rust-lints-fixture = self'.packages.rust-lints.tests.fixture;
           ts-lints = self'.packages.ts-lints;

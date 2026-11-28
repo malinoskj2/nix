@@ -124,7 +124,6 @@
           "pi"
         ];
         exportedPackages = [
-          "cargo-preferences"
           "corecycler"
           "council"
           "agent-sandbox"

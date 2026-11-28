@@ -18,7 +18,6 @@
   cargo-audit,
   cargo-deny,
   cargo-nextest,
-  cargo-preferences,
   chromium,
   clang,
   claude-code,
@@ -545,7 +544,6 @@ let
       cargo-audit
       cargo-deny
       cargo-nextest
-      cargo-preferences
       chromium'
       (lib.lowPrio clang)
       claude

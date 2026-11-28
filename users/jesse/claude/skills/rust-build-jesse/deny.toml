@@ -1,0 +1,41 @@
+# Crate policy for `cargo deny check bans`. Copy to the workspace root and tailor it.
+#
+# Bans apply to the whole dependency graph. When a dependency legitimately pulls in a
+# banned crate, list that dependency in the entry's `wrappers` rather than dropping the
+# ban. Crates that maintained libraries commonly depend on (libc, nix, chrono, nom,
+# getopts, dirs, directories) are review preferences, not bans.
+
+[bans]
+deny = [
+  { crate = "structopt", use-instead = "clap", reason = "Merged into clap's derive API." },
+  { crate = "argh", use-instead = "clap", reason = "Application CLIs use clap's derive API." },
+  { crate = "gumdrop", use-instead = "clap", reason = "Application CLIs use clap's derive API." },
+  { crate = "pico-args", use-instead = "clap", reason = "Application CLIs use clap's derive API." },
+  { crate = "lexopt", use-instead = "clap", reason = "Application CLIs use clap's derive API." },
+
+  { crate = "config", use-instead = "confique", reason = "Typed, layered configuration uses confique." },
+  { crate = "figment", use-instead = "confique", reason = "Typed, layered configuration uses confique." },
+
+  { crate = "rustc-serialize", use-instead = "serde", reason = "Deprecated; serialization uses serde." },
+
+  { crate = "combine", use-instead = "winnow", reason = "Parser combinators use winnow." },
+  { crate = "chumsky", use-instead = "winnow", reason = "Parser combinators use winnow." },
+  { crate = "pest", use-instead = "winnow", reason = "Structured text parsing uses winnow." },
+
+  { crate = "eyre", use-instead = "anyhow", reason = "Report-only error boundaries use anyhow." },
+  { crate = "color-eyre", use-instead = "anyhow", reason = "Report-only error boundaries use anyhow." },
+  { crate = "error-chain", use-instead = "thiserror", reason = "Unmaintained; typed errors use thiserror." },
+  { crate = "failure", use-instead = "thiserror", reason = "Unmaintained; typed errors use thiserror." },
+  { crate = "snafu", use-instead = "thiserror", reason = "Typed errors use thiserror." },
+  { crate = "quick-error", use-instead = "thiserror", reason = "Typed errors use thiserror." },
+
+  { crate = "jiff", use-instead = "time", reason = "Dates and timestamps use time." },
+
+  { crate = "ctrlc", use-instead = "signal-hook", reason = "Signal handling uses signal-hook." },
+
+  { crate = "dirs-next", use-instead = "xdg", reason = "Unmaintained; XDG directories use xdg." },
+  { crate = "directories-next", use-instead = "xdg", reason = "Unmaintained; XDG directories use xdg." },
+
+  # Project boundaries go here too. `wrappers` names the only crates allowed to depend on it:
+  # { crate = "anyhow", wrappers = ["app"], reason = "Only the application boundary reports errors." },
+]

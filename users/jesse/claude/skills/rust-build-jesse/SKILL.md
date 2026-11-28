@@ -139,28 +139,30 @@ string replacement or lazy allocation solely to centralize fixed text.
 
 ## Dependency choices
 
-The shared `cargo-preferences` tool owns the crate preference catalogue. Run
-`cargo preferences list` before choosing a dependency; run `cargo preferences
-check` against the workspace when adding or changing dependencies. It checks
-explicit alternatives among direct dependencies, including renamed, optional,
-target-specific, build and dev dependencies, without judging transitives. Unknown
-crates and handwritten replacements still need suitability review.
+Crate policy lives in cargo-deny's bans. The template is `deny.toml` next to
+this skill's `SKILL.md`, with `use-instead` naming the preferred crate for each
+ban. Run `cargo deny check bans` against the workspace when adding or changing
+dependencies; a project without a `deny.toml` starts from that template. Its
+bans cover the whole graph, so allow a legitimate transitive use through the
+entry's `wrappers`, never by deleting the ban, and record project boundaries
+the same way (e.g. `anyhow` only in the application crate). Use Clippy's
+`disallowed-methods` and `disallowed-types` for API-level rules.
 
-When establishing project policy, read `cargo preferences guide`. Use a reviewed
-baseline to preserve suitable existing choices, and exact per-member exceptions
-with reasons for justified alternatives. Never refresh a baseline to hide new
-findings. Use project policy to require dependencies/features for actual roles
-(e.g. `clap` with `derive` for an application CLI) and forbid dependencies at
-explicit boundaries (e.g. `anyhow` in a domain-only crate). Do not require unused
-crates. A mixed library/binary package still needs source-level boundary review.
+These preferences are review guidance where a ban would catch transitives:
+`rustix` over `nix` or raw `libc` for Unix system calls, `time` over `chrono`,
+`winnow` over `nom`, `clap` over `getopts`, and `xdg` over `dirs` or
+`directories`. Unknown crates and handwritten replacements still need
+suitability review, and so do preferred crates: check upstream maintenance,
+MSRV, features and platform support before choosing any dependency.
 
-Adopted projects run `cargo preferences check --deny-warnings` in CI alongside
-Clippy and tests. Before adoption, warnings identify choices to assess, not a
-mandate to migrate unrelated existing dependencies. Use Clippy's configured
-API bans where applicable, and cargo-deny only for actual graph-wide bans, not
-ordinary crate preferences. Do not modify policy during a review-only task.
-If the tool is unavailable, report that verification gap and follow established
-project policy; do not claim a pass or apply host configuration changes.
+Adopted projects run `cargo deny check bans` in CI alongside Clippy and tests.
+When adopting the template in an existing project, a failing ban identifies a
+choice to assess, not a mandate to migrate unrelated existing dependencies:
+keep a suitable existing choice by removing that entry from the project's
+`deny.toml` with a comment giving the reason. Do not modify policy during a
+review-only task. If cargo-deny is unavailable, report that verification gap
+and follow established project policy; do not claim a pass or apply host
+configuration changes.
 
 Before writing code for a problem that is not specific to the project, such as
 a standard format, protocol, algorithm, data structure or platform API, look for
