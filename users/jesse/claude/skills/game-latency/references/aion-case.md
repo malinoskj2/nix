@@ -124,9 +124,8 @@ were gone. The config repeats primary selection at Hyprland startup, config
 reload and monitor layout changes, using the declared `xrandr` executable.
 It does not change the output layout or game's resolution setting.
 
-For explicit session exit requests, `pkgs/hyprland-quit/package.nix` wraps
-`hyprctl eval 'hl.dispatch(hl.dsp.exit())'` and requires the current session's
-instance signature. The old `hyprctl dispatch exit` syntax failed on this Lua
+For explicit session exit requests, the `hyprland-quit` shell alias runs
+`hyprctl eval 'hl.dispatch(hl.dsp.exit())'` against the current session. The old `hyprctl dispatch exit` syntax failed on this Lua
 build. Exiting/restarting a session is not part of a read-only latency check.
 
 ## Remaining work and limits

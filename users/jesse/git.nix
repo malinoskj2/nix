@@ -19,6 +19,7 @@
       };
       alias = {
         cloners = "clone --recurse-submodules";
+        commitu = "-c commit.gpgsign=false commit";
         lg = "log --color --graph --pretty=format:'%Cred%h%Creset -%C(yellow)%d%Creset %s %Cgreen(%cr) %C(bold blue)<%an>%Creset' --abbrev-commit";
         pom = "push origin master";
         ruop = "remote update origin --prune";

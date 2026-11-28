@@ -48,7 +48,6 @@
   ghidra,
   getent,
   git,
-  git-commitu,
   git-open-branch,
   glib,
   glibc,
@@ -571,7 +570,6 @@ let
       gawk
       (lib.hiPrio gcc)
       ghidra
-      git-commitu
       git-open-branch
       glib
       glibc.bin

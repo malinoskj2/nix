@@ -73,7 +73,7 @@ in
   };
 
   config = {
-    home.packages = [ pkgs.hyprland-quit ];
+    home.shellAliases.hyprland-quit = "hyprctl eval 'hl.dispatch(hl.dsp.exit())'";
 
     assertions = [
       {

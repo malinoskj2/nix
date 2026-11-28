@@ -14,7 +14,10 @@
     ./hardware-configuration.nix
   ];
 
-  networking.hostName = "katana";
+  networking = {
+    hostName = "katana";
+    networkmanager.enable = true;
+  };
 
   hardware.graphics.extraPackages = with pkgs; [
     libva-vdpau-driver
