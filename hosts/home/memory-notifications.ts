@@ -91,7 +91,8 @@ export class OomAlerts {
     const pid = fields.get("pid");
     if (!pid) return;
     if (this.contexts.size >= MAX_CONTEXTS && !this.contexts.has(pid)) {
-      this.contexts.delete(this.contexts.keys().next().value!);
+      const oldest = this.contexts.keys().next();
+      if (!oldest.done) this.contexts.delete(oldest.value);
     }
     this.contexts.delete(pid);
     this.contexts.set(pid, { seen: now, fields });
@@ -123,11 +124,11 @@ const MARKUP_ENTITIES: Record<string, string> = {
 };
 
 export function escapeMarkup(text: string): string {
-  return text.replace(/[&<>"']/g, (c) => MARKUP_ENTITIES[c]);
+  return text.replaceAll(/[&<>"']/g, (c) => MARKUP_ENTITIES[c]);
 }
 
 export function sendNotification(command: string, title: string, body: string, expireMs: number): boolean {
-  console.log(`${title}: ${body}`);
+  process.stdout.write(`${title}: ${body}\n`);
   const result = spawnSync(
     command,
     [
@@ -142,7 +143,7 @@ export function sendNotification(command: string, title: string, body: string, e
     { stdio: "inherit", timeout: 5000 },
   );
   if (result.error || result.status !== 0) {
-    console.error(`Notification failed: ${result.error?.message ?? `exit ${result.status ?? result.signal}`}`);
+    process.stderr.write(`Notification failed: ${result.error?.message ?? `exit ${result.status ?? result.signal}`}\n`);
     return false;
   }
   return true;
@@ -158,7 +159,7 @@ function main(): void {
   const journalctl = values.journalctl;
   const notifySend = values["notify-send"];
   if (!journalctl || !notifySend) {
-    console.error("usage: memory-notifications --journalctl PATH --notify-send PATH");
+    process.stderr.write("usage: memory-notifications --journalctl PATH --notify-send PATH\n");
     process.exit(2);
   }
   const notify: Notify = (title, body, expireMs) => sendNotification(notifySend, title, body, expireMs);
@@ -197,7 +198,8 @@ function main(): void {
     let entry: unknown;
     try {
       entry = JSON.parse(line);
-    } catch {
+    } catch (error) {
+      process.stderr.write(`Skipping unreadable journal line: ${String(error)}\n`);
       return;
     }
     if (typeof entry !== "object" || entry === null || Array.isArray(entry)) return;
@@ -207,7 +209,7 @@ function main(): void {
 
   journal.on("exit", () => {
     stop();
-    console.error("Host journal follower stopped");
+    process.stderr.write("Host journal follower stopped\n");
     process.exit(1);
   });
 }
