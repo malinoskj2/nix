@@ -11,6 +11,13 @@ user=$(id -un)
 group=$(id -gn)
 runtime=/run/user/$uid
 
+# The work variant (the work Mac's VM) has no GPU, Steam, Unreal or local models, and runs only
+# Claude and Codex.
+work=
+if [[ ${AGENT_SANDBOX_VARIANT:-home} == work ]]; then
+  work=1
+fi
+
 # --display brings up the headless displays at startup; without it, agents start them with
 # sandbox-display. --steam (or AGENT_SANDBOX_STEAM=1) loosens seccomp and /proc for Steam and
 # Proton. Without an agent flag, the arguments are the container's command, Claude by default.
@@ -32,12 +39,20 @@ while [[ $# -gt 0 ]]; do
       ;;
     --claude | --codex | --antigravity | --opencode)
       agent=${1#--}
+      if [[ -n $work && $agent != claude && $agent != codex ]]; then
+        echo "agent-sandbox: this host's sandbox runs only Claude and Codex" >&2
+        exit 2
+      fi
       shift
       break
       ;;
     *) break ;;
   esac
 done
+if [[ -n $work && -n $steam ]]; then
+  echo "agent-sandbox: this host's sandbox has no Steam support" >&2
+  exit 2
+fi
 
 data=${XDG_DATA_HOME:-$HOME/.local/share}/agent-sandbox
 sandbox_home=$data/home
@@ -60,10 +75,14 @@ shared=(
   "$HOME/Downloads"
   "$HOME/orca/workspaces"
   "$HOME/.orca/bots"
-  "$HOME/.cache/img2char3d"
-  "$steam_common"
-  "$HOME/.local/share/unreal-engine"
 )
+if [[ -z $work ]]; then
+  shared+=(
+    "$HOME/.cache/img2char3d"
+    "$steam_common"
+    "$HOME/.local/share/unreal-engine"
+  )
+fi
 # Only Tohru merges to main and switches hosts, and her home holds her instructions and memory.
 nix_repo=$HOME/nix
 tohru_home=$HOME/.orca/bots/tohru
@@ -359,8 +378,12 @@ for dir in "${shared[@]}" "$nix_repo"; do
   mkdir -p "$dir" "$sandbox_home${dir#"$HOME"}"
 done
 mkdir -p "$media"
-mkdir -p "$model_root" 2>/dev/null || true
-mount_readonly "$model_root"
+if [[ -n $work ]]; then
+  model_stores=()
+else
+  mkdir -p "$model_root" 2>/dev/null || true
+  mount_readonly "$model_root"
+fi
 # Entering a store triggers its automount. A store that must be a mount is bound only while
 # a filesystem other than autofs is mounted on it, never the directory beneath.
 store_mounted() {
@@ -418,9 +441,11 @@ fi
 mount_readonly "$HOME/.agents/skills"
 configure_claude
 configure_codex
-configure_antigravity
-configure_opencode
-configure_steam
+if [[ -z $work ]]; then
+  configure_antigravity
+  configure_opencode
+  configure_steam
+fi
 
 sandbox_instance=${AGENT_SANDBOX_NAME:-agent-sandbox-$(basename "$workdir")-$$}
 
@@ -449,10 +474,15 @@ for dir in "$HOME/projects" "$HOME/projects-archive" "$HOME/orca/workspaces" "$H
   runner_roots+=(--root "$dir")
 done
 runner_roots+=(--deny "$tohru_home")
+if [[ -n $work ]]; then
+  runner_host_args=(--no-gpu --no-steam)
+else
+  runner_host_args=(--gpu-lease-dir "$gpu_lease_dir")
+fi
 "$AGENT_SANDBOX_RUNNER" --owner "$sandbox_instance" --socket "$runner_dir/runner.sock" \
   --state-dir "$data/runner/$(sha256sum <<<"$sandbox_instance" | cut -c1-16)" \
   --image "$image_ref" "${runner_roots[@]}" --passwd "$data/passwd" --group "$data/group" \
-  --ports-lock "$runtime/agent-sandbox-ports.lock" --gpu-lease-dir "$gpu_lease_dir" \
+  --ports-lock "$runtime/agent-sandbox-ports.lock" "${runner_host_args[@]}" \
   --seccomp-profile "$AGENT_SANDBOX_SECCOMP" \
   --preview-address "$preview_address" "${egress_runner_args[@]}" \
   --docker-socket "$docker_socket" >"$runner_dir/runner.log" 2>&1 &
@@ -514,10 +544,8 @@ args=(
   # Under host-wide OOM, kill sandbox processes before the desktop's.
   --oom-score-adj 500
   --shm-size 2g
-  --device nvidia.com/gpu=all
   --volume "$container_tmp:/tmp"
   --tmpfs "$runtime:mode=0700,uid=$uid,gid=$gid"
-  --mount "type=bind,src=$gpu_lease_dir,dst=$gpu_lease_dir"
   --mount "type=bind,src=$gallery_registry,dst=$gallery_registry"
   --volume /nix/store:/nix/store:ro
   --volume /nix/var/nix/daemon-socket:/nix/var/nix/daemon-socket
@@ -527,11 +555,6 @@ args=(
   --volume "$sandbox_home:$HOME"
   --workdir "$workdir"
   --env HOME
-  --env MODEL_ROOT="$model_root"
-  --env HF_HUB_CACHE="$model_root/huggingface"
-  --env IMG2VIDEO_MODELS="$model_root/by-name/img2video"
-  --env SAM="$model_root/by-name/sam2.1"
-  --env CUDA_CACHE_MAXSIZE=4294967296
   --env USER="$user"
   --env TERM
   --env COLORTERM
@@ -546,6 +569,21 @@ args=(
   --env DBUS_SESSION_BUS_ADDRESS="unix:path=$runtime/bus"
   --env SWAYSOCK="$runtime/sway.sock"
 )
+if [[ -z $work ]]; then
+  args+=(
+    --device nvidia.com/gpu=all
+    --mount "type=bind,src=$gpu_lease_dir,dst=$gpu_lease_dir"
+    --env MODEL_ROOT="$model_root"
+    --env HF_HUB_CACHE="$model_root/huggingface"
+    --env IMG2VIDEO_MODELS="$model_root/by-name/img2video"
+    --env SAM="$model_root/by-name/sam2.1"
+    --env CUDA_CACHE_MAXSIZE=4294967296
+  )
+elif [[ -e /dev/dri/renderD128 ]]; then
+  # The VM's virtual GPU, which the display and browsers render on; its node belongs to the
+  # render group, which the container's user otherwise lacks.
+  args+=(--device /dev/dri --group-add "$(stat -c %g /dev/dri/renderD128)")
+fi
 if [[ -n $steam ]]; then
   # Steam's FHS wrapper and Proton's pressure-vessel run bubblewrap, which needs
   # unprivileged user namespaces and an unmasked /proc to mount a fresh one.
@@ -598,7 +636,7 @@ for dir in "${shared[@]}"; do
 done
 for dir in "$steam_common"/*/; do
   dir=${dir%/}
-  if is_steam_tool "${dir##*/}"; then
+  if [[ -z $work ]] && is_steam_tool "${dir##*/}"; then
     mkdir -p "$data/steam-tools/${dir##*/}"
     args+=(--volume "$data/steam-tools/${dir##*/}:$dir")
   fi
@@ -618,10 +656,10 @@ args+=(
 )
 # The media host's NFS share is automounted, and binding a directory inside it
 # keeps it mounted while the sandbox runs. Skip it when the host is unreachable.
-if timeout 15 test -d "$media_share"; then
+if [[ -z $work ]] && timeout 15 test -d "$media_share"; then
   args+=(--volume "$media_share:$media_share")
 fi
-if timeout 15 test -d /mnt/media3 &&
+if [[ -z $work ]] && timeout 15 test -d /mnt/media3 &&
   findmnt -rn -T /mnt/media3 -t nfs,nfs4 >/dev/null &&
   timeout 15 mkdir -p "$asset_archive"; then
   args+=(--mount "type=bind,src=$asset_archive,dst=$asset_archive")

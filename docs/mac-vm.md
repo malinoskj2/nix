@@ -1,9 +1,22 @@
 # Installing `mac-vm`
 
-`mac-vm` is an aarch64 NixOS guest in VMware Fusion on the work Mac, with
-`home`'s Hyprland desktop. Tohru only builds for x86_64-linux, so the VM runs
-it without a shell. Before installing anything on the Mac,
-check that its management allows Fusion.
+`mac-vm` is an aarch64 NixOS guest in VMware Fusion on the work Mac. It has
+work tools only: its profile leaves out
+[`features/personal.nix`](../users/jesse/features/personal.nix), which holds what
+only jesse's own machines get. Tohru only builds for x86_64-linux, so until it
+builds for aarch64 the VM runs a minimal GNOME (the shell and its settings, none
+of GNOME's apps) instead of `home`'s Hyprland desktop.
+
+It runs the agent sandbox's `work` variant
+(`pkgs.agent-sandbox.override { variant = "work"; }`): Claude Code and Codex
+only, behind the egress proxy, with the runner and Compose stacks under gVisor,
+the sandbox display and Orca's integration, and none of `home`'s GPU, Steam,
+Unreal, local models, 3D or research tooling. It mounts `~/projects`,
+`~/orca/workspaces`, `~/nix` (read-only), the Orca bot homes, `~/Downloads` and
+`~/.claude/projects`, and uses the VM's virtual GPU at `/dev/dri` for its
+display. `pkgs/agent-sandbox/work.md` tells the agents what differs.
+
+Before installing anything on the Mac, check that its management allows Fusion.
 
 ## 1. On `home`: publish the flake
 
@@ -79,16 +92,9 @@ no binary cache has them for aarch64.
 
 ## 5. First login
 
-Log in as jesse on the console and start the desktop:
-
-```sh
-start-hyprland
-```
-
-For two monitors, choose View → Use All Displays in Full Screen and then
-View → Full Screen. Fusion names the outputs `Virtual-1`, `Virtual-2` and on.
-`desktop.monitors` in [`profiles/mac-vm.nix`](../users/jesse/profiles/mac-vm.nix)
-makes `Virtual-1` the main monitor and puts `Virtual-2` to its right.
+Log in as jesse at GDM. For two monitors, choose View → Use All Displays in
+Full Screen and then View → Full Screen, and arrange them in GNOME's Displays
+settings.
 
 Check that the desktop renders on the GPU. The renderer should be SVGA3D, not
 llvmpipe:
@@ -97,8 +103,7 @@ llvmpipe:
 nix shell nixpkgs#mesa-demos -c glxinfo -B | grep -i renderer
 ```
 
-Fusion has no hardware video decoding, so mpv and the video wallpapers decode
-on the CPU.
+Fusion has no hardware video decoding, so mpv decodes on the CPU.
 
 Commit the generated hardware configuration:
 
@@ -107,3 +112,18 @@ git -C ~/nix commit -m "Add mac-vm's hardware configuration"
 ```
 
 From then on, `nh os switch` applies the flake as on the other hosts.
+
+## 6. Secrets and the sandbox
+
+The VM declares no secrets yet, so the broker's egress proxy and the sandboxes
+work before its secret store exists; the proxy starts in `log` mode. Set the
+store up as in [One-time setup on a host](secrets.md#one-time-setup-on-a-host)
+before adding a work token; it then unlocks when jesse logs in at GDM. Check a
+sandbox:
+
+```sh
+sandbox claude
+sandbox-smoke    # inside it; the GPU checks are skipped
+```
+
+Sandboxes and Nix builds share an 11G slice, with 9G for the sandboxes.

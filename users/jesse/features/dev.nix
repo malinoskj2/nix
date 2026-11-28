@@ -12,11 +12,6 @@ let
   ];
 in
 {
-  imports = [
-    ./unreal-mcp.nix
-    ../antigravity
-  ];
-
   home.packages = with pkgs; [
     betterleaks-push-gate.gh
     council

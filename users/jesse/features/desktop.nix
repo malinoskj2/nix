@@ -62,8 +62,7 @@ let
       ] sandboxAgentCommand;
     };
     telemetryOptedIn = false;
-    approvedPlugins = [
-      "chron0.discord-presence"
+    approvedPlugins = lib.optional config.orca.discordPresence.enable "chron0.discord-presence" ++ [
       "etherll.usage-insights"
     ];
     # Generic keeps workspace, branch and machine names out of the activity.
@@ -73,11 +72,13 @@ let
   orcaSetup = pkgs.writeText "orca-declarative-setup.json" (
     builtins.toJSON {
       cli = "${orca-ade}/bin/orca-ide";
-      plugins = lib.genAttrs [
-        "chron0.discord-presence"
-        "etherll.usage-insights"
-        "local.catppuccin-mocha"
-      ] (key: "${orca-ade}/share/orca-ade/plugins/${key}");
+      plugins = lib.genAttrs (
+        lib.optional config.orca.discordPresence.enable "chron0.discord-presence"
+        ++ [
+          "etherll.usage-insights"
+          "local.catppuccin-mocha"
+        ]
+      ) (key: "${orca-ade}/share/orca-ade/plugins/${key}");
       baseRefs = config.orca.localBaseRefs;
     }
   );
@@ -101,11 +102,13 @@ let
 in
 {
   imports = [
-    ../arrpc
     ../firefox.nix
     ../mpv.nix
     ../pointer-cursor.nix
   ];
+
+  # features/personal.nix turns it on, with the arRPC bridge it talks to.
+  options.orca.discordPresence.enable = lib.mkEnableOption "Orca's Discord Rich Presence plugin";
 
   options.orca.agentResumeWrapper = lib.mkOption {
     type = lib.types.nullOr lib.types.str;
@@ -135,17 +138,14 @@ in
 
   config = {
     home.packages = with pkgs; [
-      blender
       chromium
       ffmpeg
       glib
       google-chrome
       imagemagick
-      ktx-tools
       mediainfo
       orca-ade
       pwvucontrol
-      vulkan-tools
       wl-clipboard
       worktree-closeout
     ];

@@ -28,6 +28,7 @@ in
     ../common/optional/gdrive.nix
     ../common/optional/gvisor.nix
     ../common/optional/hyprland.nix
+    ../common/optional/memory-notifications.nix
     ../common/optional/nh.nix
     ../common/optional/pipewire.nix
     ../common/optional/workstation.nix
@@ -43,7 +44,6 @@ in
     ./host-switch.nix
     ./external-ssd.nix
     ./media-share.nix
-    ./memory-notifications.nix
     ./nvidia.nix
     ./obs.nix
     ./scheduler.nix

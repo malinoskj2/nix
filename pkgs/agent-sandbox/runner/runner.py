@@ -953,6 +953,8 @@ class Runner:
         return name
 
     def sandbox_launch(self, request, emit):
+        if request.get("steam") and getattr(self.args, "no_steam", False):
+            refuse("this host's sandboxes have no Steam support")
         if request.get("steam") and self.egress is not None:
             refuse(
                 "a sandbox behind the egress proxy can't start a Steam sandbox, which would have no proxy; "
@@ -1281,7 +1283,7 @@ class Runner:
             "AGENT_PREVIEW_PORTS=8080 8081 8082 8083 8084",
             "--interactive",
         ]
-        if request.get("gpu", True):
+        if request.get("gpu", True) and not getattr(self.args, "no_gpu", False):
             args += ["--device", "nvidia.com/gpu=all"]
             if self.args.gpu_lease_dir and os.path.isdir(self.args.gpu_lease_dir):
                 args += ["--mount", f"type=bind,src={self.args.gpu_lease_dir},dst={self.args.gpu_lease_dir}"]
@@ -1893,6 +1895,8 @@ def parse_args(argv):
     parser.add_argument("--ports-lock", required=True)
     parser.add_argument("--preview-address", default="127.0.0.1")
     parser.add_argument("--gpu-lease-dir")
+    parser.add_argument("--no-gpu", action="store_true", help="the host has no GPU to give disposable sandboxes")
+    parser.add_argument("--no-steam", action="store_true", help="refuse Steam sandboxes")
     parser.add_argument("--seccomp-profile", help="the seccomp profile for disposable sandboxes that don't run Steam")
     parser.add_argument("--docker", default="docker")
     parser.add_argument("--compose", default="docker-compose")
