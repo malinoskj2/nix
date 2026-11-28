@@ -228,11 +228,13 @@ in
 
     # lactd's own resume handler reapplies the curve about 2 s after resume, unsynchronised
     # with anything here, and the driver may drop the lock over sleep. So lactd is stopped
-    # before sleep and only started again through its lock-gated startup.
+    # before sleep, after resetting the card to stock under the lock, and only started again
+    # through its lock-gated startup. systemd-suspend.service requires and follows
+    # sleep.target, so if this fails the sleep doesn't happen.
     systemd.services.gpu-undervolt-suspend = {
-      description = "Stop lactd before sleep";
+      description = "Stop lactd and reset the RTX 5090 to stock before sleep";
       before = [ "sleep.target" ];
-      wantedBy = [ "sleep.target" ];
+      requiredBy = [ "sleep.target" ];
       serviceConfig = {
         Type = "oneshot";
         ExecStart = lib.escapeShellArgs [
@@ -243,7 +245,7 @@ in
           runDir
           "suspend"
         ];
-        TimeoutStartSec = "2min";
+        TimeoutStartSec = "3min";
       };
     };
 

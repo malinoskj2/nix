@@ -98,9 +98,11 @@ the card stays stock until the next boot or switch.
 
 lactd's own resume handler reapplies the settings about 2 seconds after resume, without
 waiting for anything else, and the driver may drop the clock lock over sleep. So
-`gpu-undervolt-suspend.service` stops lactd before sleep, which resets the card to stock
-under the lock, and forgets the recorded lock. After resume,
-`gpu-undervolt-resume.service` restarts the check, which starts lactd through its usual
+`gpu-undervolt-suspend.service` stops lactd before sleep and resets the card to stock as
+the check does, releasing the lock only once stock reads back. `sleep.target` requires
+it, so if lactd doesn't stop or the reset doesn't read back stock, the sleep doesn't
+happen and the unit shows in `systemctl --failed`, with the card as the reset left it.
+After resume, `gpu-undervolt-resume.service` restarts the check, which starts lactd through its usual
 lock-gated startup. If the lock can't be set, lactd doesn't start, and the check resets
 the card to stock and fails. A check that already failed, or a manual reset, keeps lactd
 stopped until the next boot or switch.

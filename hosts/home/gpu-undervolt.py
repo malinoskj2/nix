@@ -432,16 +432,14 @@ def manual_reset(gpu, lact, state, expected, log):
     return 0 if stop_and_reset(gpu, lact, state, expected, log) else 1
 
 
-def suspend(lact, state, log):
+def suspend(gpu, lact, state, expected, log):
     """Before sleep: stop lactd, whose own resume handler would reapply the curve before the
-    lock is back, and forget the lock, which the driver may drop over sleep."""
-    state.forget_lock()
-    try:
-        lact.stop()
-    except LactdStillRunning as err:
-        log(f"lactd is still running into sleep and may reapply the curve uncapped after resume: {err}")
-        return 1
-    return 0
+    lock is back, and reset to stock, so nothing depends on a lock the driver may drop. A
+    failure fails the unit, which sleep.target requires, so the sleep doesn't happen."""
+    if stop_and_reset(gpu, lact, state, expected, log):
+        return 0
+    log("not sleeping: the GPU isn't confirmed stock")
+    return 1
 
 
 def reapply(lact, state, log):
@@ -493,7 +491,7 @@ def main():
     commands.add_parser("factory", help="print the factory curve as gpu-undervolt.nix stores it")
     commands.add_parser("lock", help="lock the core clock; lactd runs this before it starts")
     commands.add_parser("verify", help="check lactd applied the undervolt, else reset to stock and fail")
-    commands.add_parser("suspend", help="stop lactd before sleep; the resume check starts it again")
+    commands.add_parser("suspend", help="stop lactd and reset to stock before sleep; the resume check starts it again")
     commands.add_parser("reset", help="stop lactd and hold the GPU at stock until the next boot, switch or reapply")
     commands.add_parser("reapply", help="undo a manual reset: restart lactd and the check")
     args = parser.parse_args()
@@ -507,8 +505,6 @@ def main():
     lact = Lact(run_systemctl(args.systemctl))
     if args.command == "reapply":
         sys.exit(reapply(lact, state, log))
-    if args.command == "suspend":
-        sys.exit(suspend(lact, state, log))
     gpu = Gpu()
     if args.command == "show":
         show(gpu, state)
@@ -516,6 +512,8 @@ def main():
         factory(gpu)
     elif args.command == "lock":
         sys.exit(0 if lock(gpu, state, expected, log) else 1)
+    elif args.command == "suspend":
+        sys.exit(suspend(gpu, lact, state, expected, log))
     elif args.command == "verify":
         sys.exit(verify(gpu, lact, state, expected, log))
     else:

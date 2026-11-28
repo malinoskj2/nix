@@ -242,15 +242,18 @@ class Systemd:
         return uv.manual_reset(self.gpu, self.lact, self.state, EXPECTED, self.lines.append)
 
     def sleep(self, lock_lost=True, relock_fails=False):
-        """gpu-undervolt-suspend before sleep, the driver dropping the lock, LACT's resume
-        handler firing before gpu-undervolt-resume, then gpu-undervolt-resume."""
-        self.suspend_status = uv.suspend(self.lact, self.state, self.lines.append)
-        if lock_lost:
+        """gpu-undervolt-suspend, which sleep.target requires, so a failure aborts the sleep;
+        the driver dropping the lock; logind's PrepareForSleep(false), sent whether or not the
+        sleep happened, firing LACT's reload before gpu-undervolt-resume; then
+        gpu-undervolt-resume, which sleep.target's failure skips too."""
+        self.suspend_status = uv.suspend(self.gpu, self.lact, self.state, EXPECTED, self.lines.append)
+        self.slept = self.suspend_status == 0
+        if self.slept and lock_lost:
             self.card.locked = None
         if relock_fails:
             self.card.failing.add("nvmlDeviceSetGpuLockedClocks")
         self.lactd_resume_callback()
-        if not self.state.manual_reset() and self.verifier == "active":
+        if self.slept and not self.state.manual_reset() and self.verifier == "active":
             self.start_verifier()
 
 
@@ -418,21 +421,39 @@ class SleepTest(Case):
         self.assertTrue(any("could not lock the core clock" in line for line in system.lines))
         self.assertTrue(any("recorded clock lock None, expected [180, 2895]" in line for line in system.lines))
 
-    def test_suspend_forgets_the_lock(self):
+    def test_suspend_resets_to_stock_before_forgetting_the_lock(self):
         system = self.boot()
-        system.lactd_resume_callback = lambda: None
-        system.verifier = "failed"
+        system.start_verifier = lambda: None
         system.sleep(lock_lost=False)
+        self.assertTrue(system.slept)
+        self.assertTrue(system.card.stock())
         self.assertIsNone(system.state.locked_clocks())
+        self.assertEqual(system.lines[-1], "the GPU is back at stock clocks, offsets, curve and power limit")
 
-    def test_lactd_stop_failure_before_sleep_fails(self):
+    def test_failing_curve_reset_aborts_the_sleep_with_the_lock_held(self):
         system = self.boot()
-        system.stop_works = False
-        system.lactd_resume_callback = lambda: None
-        system.verifier = "failed"
+        system.card.failing.add("set_control")
         system.sleep()
         self.assertEqual(system.suspend_status, 1)
-        self.assertTrue(any("may reapply the curve uncapped" in line for line in system.lines))
+        self.assertFalse(system.slept)
+        self.assertEqual(system.card.locked, [180, 2895])
+        self.assertEqual(system.state.locked_clocks(), [180, 2895])
+        self.assertNotIn("unlock", system.card.writes)
+        self.assertNotIn("uncapped curve", system.card.writes)
+        self.assertIn("not sleeping: the GPU isn't confirmed stock", system.lines)
+
+    def test_lactd_stop_failure_aborts_the_sleep(self):
+        system = self.boot()
+        system.stop_works = False
+        system.card.writes.clear()
+        system.sleep()
+        self.assertEqual(system.suspend_status, 1)
+        self.assertFalse(system.slept)
+        self.assertTrue(system.lactd)
+        self.assertEqual(system.card.locked, [180, 2895])
+        self.assertIn("lactd curve", system.card.writes, "LACT's resume reload ran")
+        self.assertNotIn("uncapped curve", system.card.writes)
+        self.assertTrue(any("not resetting the GPU while lactd may still write it" in line for line in system.lines))
 
 
 class ResetToStockTest(Case):

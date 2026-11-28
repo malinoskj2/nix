@@ -108,6 +108,12 @@
           crash-core-vm = pkgs.testers.runNixOSTest (
             import ../hosts/home/crash-core-test.nix { inherit pkgs; }
           );
+          gpu-undervolt-sleep-vm = pkgs.testers.runNixOSTest (
+            import ../hosts/home/gpu-undervolt-sleep-test.nix {
+              inherit pkgs;
+              suspend = self.nixosConfigurations.home.config.systemd.services.gpu-undervolt-suspend;
+            }
+          );
           tohru-greeter-vm = pkgs.testers.runNixOSTest (
             import ../hosts/home/greeter-test.nix {
               inherit (inputs) tohru;
