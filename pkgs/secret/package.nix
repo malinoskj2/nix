@@ -3,6 +3,7 @@
   coreutils,
   gnugrep,
   jq,
+  linkFarm,
   python3Packages,
   sops,
   symlinkJoin,
@@ -14,6 +15,12 @@
 }:
 
 let
+  jqLib = linkFarm "secret-jq" [
+    {
+      name = "app-env.jq";
+      path = ./app-env.jq;
+    }
+  ];
   unlock = writers.writePython3Bin "secret-unlock" {
     libraries = [ python3Packages.cryptography ];
     flakeIgnore = [
@@ -34,7 +41,7 @@ let
       util-linux
       yq-go
     ];
-    text = builtins.readFile ./secret.sh;
+    text = builtins.replaceStrings [ "@jqLib@" ] [ "${jqLib}" ] (builtins.readFile ./secret.sh);
   };
 in
 symlinkJoin {
@@ -43,6 +50,7 @@ symlinkJoin {
     cli
     unlock
   ];
+  passthru = { inherit jqLib; };
   meta = {
     description = "Manage the host's sops-encrypted secrets";
     mainProgram = "secret";

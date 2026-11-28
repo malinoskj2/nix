@@ -46,6 +46,10 @@ let
       done
     }
 
+    withdraw_app_env() {
+      rm -rf -- /run/secrets.d/*/app-env
+    }
+
     store_names() {
       jq -r --arg file "$file" '.secrets[] | select(.sopsFile == $file) | .name' "$manifest"
     }
@@ -69,6 +73,7 @@ let
         echo "secrets: $problem; every secret is withdrawn and its consumers stopped" >&2
         mapfile -t names < <(store_names)
         withdraw "''${names[@]}"
+        withdraw_app_env
         exit 1
       fi
     '';
@@ -80,13 +85,30 @@ let
     name = "secrets-install";
     runtimeInputs = [
       pkgs.coreutils
+      pkgs.findutils
       pkgs.jq
+      pkgs.sops
       pkgs.yq-go
       config.systemd.package
     ];
     text = ''
       ${withdrawLib}
+      owner=${lib.escapeShellArg (if cfg.appEnv.owner == null then "" else cfg.appEnv.owner)}
       present=$(yq -o json 'keys' "$file")
+      entries='[]'
+      if [[ -n $owner ]] && jq -e 'index("app-env")' <<<"$present" >/dev/null; then
+        # The registry only lists app profiles, so this decrypts no value.
+        registry=$(SOPS_AGE_KEY_FILE=${lib.escapeShellArg cfg.keyFile} sops decrypt --extract '["app-env"]' "$file") ||
+          { echo "secrets: couldn't decrypt the app env registry; no app env variables are deployed" >&2; registry='[]'; }
+        classified=$(jq -c -L ${pkgs.secret.jqLib} --argjson registry "$registry" --slurpfile manifest "$manifest" \
+          'include "app-env"; [app_env(.; $registry; [$manifest[0].secrets[] | .key, .name])]' <<<"$present")
+        jq -r '.[] | select(.skip) | "secrets: \(.name) is not deployed as an app env variable: \(.skip)"' <<<"$classified" >&2
+        entries=$(jq -c --arg file "$file" --arg owner "$owner" '[.[] | select(.skip | not)
+          | ("app-env/\(.app)/\(.profile)/\(.var)") as $name
+          | {name: $name, key: .name, path: "/run/secrets/\($name)", owner: $owner, uid: 0, group: "root", gid: 0,
+             mode: "0400", format: "yaml", sopsFile: $file, sopsFileHash: "", restartUnits: [], reloadUnits: [],
+             neededForUsers: false}]' <<<"$classified")
+      fi
       mapfile -t missing < <(jq -r --arg file "$file" --argjson present "$present" \
         '.secrets[] | select(.sopsFile == $file and (.key as $k | $present | index($k) | not)) | .name' "$manifest")
       if ((''${#missing[@]})); then
@@ -95,10 +117,19 @@ let
       fi
       dir=$(mktemp -d /run/secrets-manifest.XXXXXX)
       trap 'rm -rf "$dir"' EXIT
-      jq --arg file "$file" --argjson present "$present" \
-        '.secrets |= map(select(.sopsFile != $file or (.key as $k | $present | index($k))))' \
+      jq --arg file "$file" --argjson present "$present" --argjson entries "$entries" \
+        '.secrets |= map(select(.sopsFile != $file or (.key as $k | $present | index($k)))) + $entries' \
         "$manifest" >"$dir/manifest.json"
       ${config.sops.package}/bin/sops-install-secrets "$dir/manifest.json"
+      current=$(readlink -f /run/secrets)
+      # Earlier generations would keep variables removed since.
+      for generation in /run/secrets.d/*; do
+        [[ $generation == "$current" ]] || rm -rf -- "$generation/app-env"
+      done
+      # sops-install-secrets makes parent directories root:keys 0751, which the owner can't list.
+      if [[ -d $current/app-env ]]; then
+        find "$current/app-env" -mindepth 2 -maxdepth 2 -type d -exec chown "$owner:root" {} + -exec chmod 0500 {} +
+      fi
     '';
   };
 
@@ -178,6 +209,16 @@ in
         description = "Login services whose password unlocks the key. Screen lockers, sudo and SSH stay out.";
       };
     };
+    appEnv.owner = lib.mkOption {
+      type = lib.types.nullOr lib.types.str;
+      default = null;
+      example = "jesse";
+      description = ''
+        User who gets the app env variables, the secrets named `<app>-<profile>-<var>` under an app
+        profile `secret import` registered, decrypted to `/run/secrets/app-env/<app>/<profile>/<VAR>`
+        with mode 0400 for `secret env` and `secret run`. Null deploys none.
+      '';
+    };
     host = lib.mkOption {
       type = lib.types.attrsOf hostSecretType;
       default = { };
@@ -213,6 +254,14 @@ in
         {
           assertion = noncanonical == [ ];
           message = "secrets in ${cfg.file} must keep their declared name and /run/secrets/<name> path; overridden: ${lib.concatStringsSep ", " noncanonical}";
+        }
+        {
+          assertion = !(storeSecrets ? app-env);
+          message = "secrets: app-env is reserved for the app env registry";
+        }
+        {
+          assertion = cfg.appEnv.owner != "agent-broker";
+          message = "secrets.appEnv.owner can't be agent-broker";
         }
         {
           assertion = lib.allUnique keys;

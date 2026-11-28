@@ -6,12 +6,25 @@ Usage: secret <command> [args]
   init <recovery-recipient>  Create the host key and .sops.yaml for this host
   list                       Show each name, its consumer kind, and whether it's
                              in the file and deployed
-  add <name> [--file PATH]   Add a secret, read from PATH, stdin or a prompt
+  add <name> [--file PATH] [--env <app> <profile>]
+                             Add a secret, read from PATH, stdin or a prompt;
+                             --env makes <app>-<profile>-<var> one of the app
+                             profile's variables
   rotate <name> [--file PATH]
                              Replace an existing secret's value
   remove <name>              Delete a secret from the file
   show <name>                Print one secret's value (shows the value)
   edit                       Open the decrypted file in $EDITOR (shows values)
+  import <app> <profile> <file|-> [--replace] [--var-prefix PREFIX_]
+                             Add each NAME=value of a dotenv file as the secret
+                             <app>-<profile>-<name>, kebab-case, and register the
+                             app profile for env; --var-prefix drops PREFIX_
+                             from names that start with it, and env restores it
+  env <app> <profile>        Print the app profile's deployed variables as dotenv
+                             (shows values)
+  run [--quiet] <app> <profile> -- <command...>
+                             Run a command with the app profile's variables added,
+                             unless ./.env exists; variables already set win
   recipients                 Print the public keys the file is encrypted to
   recipient-add <recipient>  Add an age public key, then re-encrypt
   rekey [--identity PATH]    Re-encrypt to the recipients in .sops.yaml
@@ -28,7 +41,7 @@ Usage: secret <command> [args]
                              Install a backed-up encrypted file and re-encrypt it
                              for this host
 
-Values are never printed, except by show and edit.
+Values are never printed, except by show, edit and env.
 EOF
 }
 
@@ -59,6 +72,103 @@ dir=$(dirname "$file")
 rules=$dir/.sops.yaml
 legacy=/var/lib/sops-nix/key.txt
 
+app_env_dir=/run/secrets/app-env
+jq_lib=@jqLib@
+app_pattern='^[a-z0-9]+(-[a-z0-9]+)*$'
+
+need_app_profile() {
+  [[ ${1-} =~ $app_pattern ]] || die "invalid app '${1-}': use lowercase letters, digits and single hyphens"
+  [[ ${2-} =~ $app_pattern ]] || die "invalid profile '${2-}': use lowercase letters, digits and single hyphens"
+}
+
+# Sets env_files to the deployed variables of one app profile.
+load_env_files() {
+  local app=$1 profile=$2 d=$app_env_dir/$1/$2
+  if [[ ! -d $d ]]; then
+    systemctl is-active --quiet sops-install-secrets.service ||
+      die "the secrets are locked; log in, or run 'secret unlock'"
+    die "no variables for $app $profile are deployed; add them with 'secret import $app $profile FILE', then 'secret apply'"
+  fi
+  [[ -r $d && -x $d ]] || die "can't read $d: it belongs to secrets.appEnv.owner"
+  shopt -s nullglob
+  env_files=("$d"/*)
+  shopt -u nullglob
+  ((${#env_files[@]})) || die "no variables for $app $profile are deployed"
+}
+
+dotenv_line() {
+  local name=$1 value=$2
+  if [[ $value =~ ^[A-Za-z0-9_./:@%+,=-]*$ ]]; then
+    printf '%s=%s\n' "$name" "$value"
+  elif [[ $value == *\\* ]]; then
+    # Compose and python-dotenv treat backslashes as escapes even in single quotes.
+    die "$name's value holds a backslash, which no dotenv quoting keeps literal for Node's dotenv, python-dotenv and Docker Compose alike; nothing was printed. Use secret run, or secret show"
+  elif [[ $value != *"'"* ]]; then
+    printf "%s='%s'\n" "$name" "$value"
+  elif [[ $value != *[\"\$]* && $value != *$'\n'* ]]; then
+    printf '%s="%s"\n' "$name" "$value"
+  else
+    die "$name's value holds ' together with \", \$ or a newline, which no dotenv quoting keeps literal for Node's dotenv, python-dotenv and Docker Compose alike; nothing was printed. Use secret run, or secret show"
+  fi
+}
+
+# env and run read the deployed files as their owner, without sudo.
+case ${1-} in
+  env)
+    need_app_profile "${2-}" "${3-}"
+    (($# == 3)) || die "usage: secret env <app> <profile>"
+    load_env_files "$2" "$3"
+    out=
+    for f in "${env_files[@]}"; do
+      IFS= read -r -d '' value <"$f" || true
+      line=$(dotenv_line "${f##*/}" "$value")
+      out+=$line$'\n'
+    done
+    if [[ -t 1 ]]; then
+      echo "secret: values shown; they may stay in your scrollback" >&2
+    fi
+    printf '%s' "$out"
+    exit 0
+    ;;
+  run)
+    shift
+    quiet=false
+    positional=()
+    while (($#)); do
+      case $1 in
+        -q | --quiet)
+          quiet=true
+          shift
+          ;;
+        --)
+          shift
+          break
+          ;;
+        -*) die "unknown argument $1" ;;
+        *)
+          positional+=("$1")
+          shift
+          ;;
+      esac
+    done
+    ((${#positional[@]} == 2 && $# > 0)) || die "usage: secret run [--quiet] <app> <profile> -- <command...>"
+    need_app_profile "${positional[@]}"
+    if [[ -e .env ]]; then
+      $quiet || echo "secret: ./.env exists, so nothing from ${positional[0]} ${positional[1]} is added" >&2
+      exec "$@"
+    fi
+    load_env_files "${positional[@]}"
+    for f in "${env_files[@]}"; do
+      name=${f##*/}
+      [[ $name =~ ^[A-Z][A-Z0-9_]*$ ]] || continue
+      [[ -n ${!name+set} ]] && continue
+      IFS= read -r -d '' value <"$f" || true
+      export "$name=$value"
+    done
+    exec "$@"
+    ;;
+esac
+
 if ((EUID != 0)) && [[ ! -w $dir ]]; then
   exec sudo -- "$(readlink -f "$0")" "$@"
 fi
@@ -68,6 +178,7 @@ recipient_pattern='^age1[02-9ac-hj-np-z]{58}$'
 
 valid_name() {
   [[ $1 =~ ^[A-Za-z0-9_-]+$ && $1 != sops ]] || die "invalid name '$1': use letters, digits, - and _"
+  [[ $1 != app-env ]] || die "app-env is reserved for the app env registry"
 }
 
 has_key() {
@@ -122,15 +233,15 @@ read_value() {
   fi
 }
 
-set_value() {
-  local name=$1 source=$2 json tmp
+# Stores the JSON string on stdin as the value of one top-level name.
+store_json() {
+  local name=$1 tmp
   need_rules
-  json=$(read_value "$name" "$source")
   if [[ -s $file ]]; then
-    printf '%s' "$json" | run_sops set --value-stdin "$file" "[\"$name\"]"
+    run_sops set --value-stdin "$file" "[\"$name\"]"
   else
     tmp=$(mktemp "$dir/.secrets.XXXXXX")
-    if ! printf '%s' "$json" | jq --arg name "$name" '{($name): .}' |
+    if ! jq --arg name "$name" '{($name): .}' |
       run_sops encrypt --filename-override "$file" --input-type json --output-type yaml /dev/stdin >"$tmp"; then
       rm -f "$tmp"
       die "encryption failed"
@@ -139,9 +250,68 @@ set_value() {
   fi
 }
 
+set_value() {
+  local json
+  json=$(read_value "$1" "$2")
+  printf '%s' "$json" | store_json "$1"
+}
+
+# The registered app profiles, as a JSON array of {app, profile}; empty while locked.
+registry_json() {
+  if [[ -s $key ]] && has_key app-env; then
+    sops decrypt --extract '["app-env"]' "$file" || die "couldn't decrypt the app env registry"
+  else
+    echo '[]'
+  fi
+}
+
+declared_json() {
+  if [[ -r $config ]]; then
+    jq -c '[.secrets[].key]' "$config"
+  else
+    echo '[]'
+  fi
+}
+
+present_json() {
+  if [[ -s $file ]]; then
+    yq -o json -I0 '[keys | .[] | select(. != "sops" and . != "app-env")]' "$file"
+  else
+    echo '[]'
+  fi
+}
+
+# Refuses members {rest: VAR} that would make the registry ambiguous; reads $registry.
+check_registry() {
+  local overlap clash
+  overlap=$(printf '%s' "$registry" | jq -r --arg app "$1" --arg profile "$2" -L "$jq_lib" \
+    'include "app-env"; overlaps($app; $profile)[]')
+  [[ -z $overlap ]] || die "$1-$2- overlaps the registered app profile '$overlap', so names would be ambiguous; nothing was added"
+  clash=$(printf '%s' "$registry" | jq -r --arg app "$1" --arg profile "$2" --argjson add "$3" -L "$jq_lib" \
+    'include "app-env"; clashes($app; $profile; $add) | join(" ")')
+  [[ -z $clash ]] || die "$1 $2 already gives $clash under another name; remove that one first. Nothing was added"
+}
+
+save_registry() {
+  printf '%s' "$registry" | jq -c --arg app "$1" --arg profile "$2" --argjson add "$3" --argjson drop "$4" -L "$jq_lib" \
+    'include "app-env"; register($app; $profile; $add; $drop)' | jq -Rs 'rtrimstr("\n")' | store_json app-env
+}
+
+# Prints the app env classification of the given names, as JSON lines.
+classify() {
+  local present registry declared
+  present=$1
+  registry=$(registry_json)
+  declared=$(declared_json)
+  jq -nc -L "$jq_lib" --argjson present "$present" --argjson registry "$registry" --argjson declared "$declared" \
+    'include "app-env"; app_env($present; $registry; $declared)'
+}
+
 parse_source() {
   source=
   identity=
+  env_app=
+  env_profile=
   while (($#)); do
     case $1 in
       --file)
@@ -151,6 +321,11 @@ parse_source() {
       --identity)
         identity=${2:?--identity needs a path}
         shift 2
+        ;;
+      --env)
+        env_app=${2:?--env needs an app and a profile}
+        env_profile=${3:?--env needs an app and a profile}
+        shift 3
         ;;
       *) die "unknown argument $1" ;;
     esac
@@ -228,12 +403,21 @@ case $cmd in
     fi
     present=()
     if [[ -s $file ]]; then
-      mapfile -t present < <(yq -r 'keys | .[] | select(. != "sops")' "$file")
+      mapfile -t present < <(yq -r 'keys | .[] | select(. != "sops" and . != "app-env")' "$file")
     fi
     printf '%-32s %-7s %-8s %s\n' NAME KIND IN-FILE DEPLOYED
     declare -A seen=()
+    while read -r name app profile var; do
+      seen[$name]=1
+      deployed=no
+      [[ $app != - && -e $app_env_dir/$app/$profile/$var ]] && deployed=yes
+      kind="env"
+      [[ $app == - ]] && kind=invalid
+      printf '%-32s %-7s %-8s %s\n' "$name" "$kind" yes "$deployed"
+    done < <(classify "$(present_json)" | jq -r 'select(.declared | not) | select(.skip | not) // {name, app: "-", profile: "-", var: "-"} | "\(.name) \(.app) \(.profile) \(.var)"')
     for entry in "${declared[@]}"; do
       read -r name kind path <<<"$entry"
+      [[ -n ${seen[$name]-} ]] && continue
       seen[$name]=1
       in_file=no
       has_key "$name" && in_file=yes
@@ -252,8 +436,25 @@ case $cmd in
     valid_name "$name"
     parse_source "$@"
     has_key "$name" && die "$name exists; use rotate"
+    if [[ -n $env_app ]]; then
+      need_app_profile "$env_app" "$env_profile"
+      rest=${name#"$env_app-$env_profile-"}
+      [[ $rest != "$name" ]] || die "$name doesn't start with $env_app-$env_profile-"
+      [[ $rest =~ ^[a-z][a-z0-9]*(-[a-z0-9]+)*$ ]] ||
+        die "'$rest' isn't lowercase kebab-case starting with a letter, so it has no env name"
+      var=${rest^^}
+      var=${var//-/_}
+      add=$(jq -nc --arg rest "$rest" --arg var "$var" '{($rest): $var}')
+      registry=$(registry_json)
+      check_registry "$env_app" "$env_profile" "$add"
+    fi
     set_value "$name" "$source"
-    echo "Added $name to $file" >&2
+    if [[ -n $env_app ]]; then
+      save_registry "$env_app" "$env_profile" "$add" '[]'
+      echo "Added $name to $file as $env_app $env_profile's $var" >&2
+    else
+      echo "Added $name to $file" >&2
+    fi
     remind_apply
     ;;
   rotate)
@@ -274,6 +475,11 @@ case $cmd in
     has_key "$name" || die "$name isn't in $file"
     need_rules
     run_sops unset "$file" "[\"$name\"]"
+    registry=$(registry_json)
+    if printf '%s' "$registry" | jq -e --arg n "$name" -L "$jq_lib" \
+      'include "app-env"; [.[] | prefix_of as $p | (.vars // {} | keys[]) | $p + .] | index($n)' >/dev/null; then
+      save_registry - - '{}' "[\"$name\"]"
+    fi
     echo "Removed $name. Remove its declaration from the flake too, or its services stay stopped." >&2
     remind_apply
     ;;
@@ -289,6 +495,74 @@ case $cmd in
     if [[ -t 1 ]]; then
       echo
     fi
+    ;;
+  import)
+    need_unlocked
+    need_rules
+    (($# >= 3)) || die "usage: secret import <app> <profile> <file|-> [--replace] [--var-prefix PREFIX_]"
+    app=$1 profile=$2 src=$3
+    shift 3
+    need_app_profile "$app" "$profile"
+    replace=false
+    var_prefix=
+    while (($#)); do
+      case $1 in
+        --replace)
+          replace=true
+          shift
+          ;;
+        --var-prefix)
+          var_prefix=${2:?--var-prefix needs a prefix, such as SOCIAL_HUB_}
+          shift 2
+          ;;
+        *) die "unknown argument $1" ;;
+      esac
+    done
+    [[ -z $var_prefix || $var_prefix =~ ^[A-Z][A-Z0-9]*(_[A-Z0-9]+)*_$ ]] ||
+      die "invalid --var-prefix '$var_prefix': use UPPER_SNAKE_CASE ending in _, such as SOCIAL_HUB_"
+    [[ $src == - || -r $src ]] || die "can't read $src"
+    if [[ $src == - ]]; then
+      parsed=$(jq -Rs -c -L "$jq_lib" 'include "app-env"; try {vars: dotenv} catch {error: .}')
+    else
+      parsed=$(jq -Rs -c -L "$jq_lib" 'include "app-env"; try {vars: dotenv} catch {error: .}' <"$src")
+    fi
+    err=$(printf '%s' "$parsed" | jq -r '.error // empty')
+    [[ -z $err ]] || die "$src: $err; nothing was imported"
+    # Each line: the variable and the rest of its secret name after <app>-<profile>-.
+    mapfile -t pairs < <(printf '%s' "$parsed" | jq -r --arg p "$var_prefix" '.vars | keys_unsorted[]
+      | (if $p != "" and startswith($p) and length > ($p | length) then .[($p | length):] else . end) as $s
+      | "\(.) \($s | ascii_downcase | gsub("_"; "-"))"')
+    ((${#pairs[@]})) || die "$src has no variables"
+    dupes=$(printf '%s\n' "${pairs[@]}" | cut -d' ' -f2 | sort | uniq -d | tr '\n' ' ')
+    [[ -z $dupes ]] || die "two variables would share the secret $app-$profile-${dupes% }; nothing was imported"
+    add=$(printf '%s\n' "${pairs[@]}" | jq -Rsc 'split("\n") | map(select(. != "") | split(" ") | {key: .[1], value: .[0]}) | from_entries')
+    registry=$(registry_json)
+    check_registry "$app" "$profile" "$add"
+    declared_names=$(declared_json)
+    names=()
+    existing=()
+    for pair in "${pairs[@]}"; do
+      read -r var rest <<<"$pair"
+      name=$app-$profile-$rest
+      if printf '%s' "$declared_names" | jq -e --arg n "$name" 'index($n)' >/dev/null; then
+        die "$var would be $name, which is declared as a host or broker secret; nothing was imported"
+      fi
+      has_key "$name" && existing+=("$name")
+      names+=("$name")
+    done
+    if ((${#existing[@]})) && ! $replace; then
+      die "already in the file: ${existing[*]}; pass --replace to overwrite them. Nothing was imported"
+    fi
+    for pair in "${pairs[@]}"; do
+      read -r var rest <<<"$pair"
+      printf '%s' "$parsed" | jq --arg k "$var" '.vars[$k]' | store_json "$app-$profile-$rest"
+    done
+    save_registry "$app" "$profile" "$add" '[]'
+    echo "Imported ${#names[@]} variables for $app $profile: ${names[*]}" >&2
+    if [[ $src != - ]]; then
+      echo "Once 'secret run $app $profile' works, delete $src: while a .env sits in the working directory, secret run adds nothing." >&2
+    fi
+    remind_apply
     ;;
   edit)
     need_unlocked

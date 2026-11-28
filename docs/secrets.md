@@ -16,6 +16,10 @@ secret has exactly one kind of consumer:
   gateway ([agent-egress.md](agent-egress.md)). This is the only way agents
   ever get to use a secret; it is never mounted or readable in a sandbox.
 
+App environment variables, `secret import`'s `<app>-<profile>-<var>`
+secrets, are a third, host-only case, covered in
+[App environment variables](#app-environment-variables).
+
 A secret can't be both. Evaluation fails if one name is declared as both
 kinds, if two secrets share a key in the file, if a broker secret's owner,
 group or mode is changed from `agent-broker:agent-broker 0400`, if a host
@@ -46,6 +50,7 @@ broker secrets and services on top.
 | Host decryption key, wrapped | `/var/lib/sops-nix/key.sealed` | root, `0600`, directory `0700` |
 | Host decryption key, while unlocked | `/run/secrets-key/key.txt` (ramfs) | root, `0600`, directory `0700` |
 | Decrypted values | `/run/secrets/<name>` (ramfs, never on disk) | broker: `agent-broker`, `0400`; host: as declared |
+| App environment variables | `/run/secrets/app-env/<app>/<profile>/<VAR>` | `secrets.appEnv.owner` (jesse on `home`), `0400`, directory `0500` |
 | Broker sockets | `/run/agent-broker/<service>/` | `agent-broker:agent-broker-clients`, `2750` |
 | Your recovery key | offline, in your password manager | you |
 
@@ -211,8 +216,9 @@ sudo rm /run/secrets-key/recovery.txt
 
 Every `secret` command elevates with `sudo`, and those that read or change
 values need the secrets unlocked. None of them prints a
-value except `show`, which prints one, and `edit`, which opens the decrypted
-file in `$EDITOR`.
+value except `show`, which prints one, `edit`, which opens the decrypted
+file in `$EDITOR`, and `env`, which prints an app profile's variables.
+`env` and `run` don't use `sudo`: they read the deployed files as their owner.
 
 ```sh
 secret list                            # names, kinds, in the file, deployed
@@ -227,6 +233,9 @@ secret apply                           # deploy the file's current values now
 secret unlock                          # unlock without logging in again
 secret lock                            # withdraw everything until the next unlock
 secret rewrap                          # rewrap the host key with a new login password
+secret import social-hub dev .env      # an app profile's variables, from a dotenv file
+secret env social-hub prod             # print them as dotenv
+secret run social-hub dev -- npm run dev
 ```
 
 Editing the encrypted file doesn't change the system configuration, so a
@@ -346,6 +355,126 @@ Removing it from the file first also works: it is withdrawn on the next
 apply, and `secret list` shows it as declared but not in the file until the
 declaration is gone too.
 
+## App environment variables
+
+An app repository with no `.env` of its own can take its development and
+production variables from the secrets file. Each variable is a secret named
+`<app>-<profile>-<var>` in lowercase kebab-case, such as
+`social-hub-dev-database-url` or `social-hub-prod-api-token`, and the rest of
+the name becomes the variable's name in `UPPER_SNAKE_CASE`: `database-url` is
+`DATABASE_URL`. App and profile names use lowercase letters, digits and single
+hyphens. Two app profiles whose prefixes overlap, such as `foo-bar dev` and
+`foo bar-dev`, can't both be registered.
+
+A secret is one of a profile's variables only if `secret import` or
+`secret add --env` made it one: they record each member, and its variable
+name, in the reserved `app-env` key of the encrypted file, so backups carry
+it. A name that merely looks like an app variable, such as a broker secret
+you haven't declared yet, is never deployed to jesse. A declared host or
+broker secret always keeps its own kind. Members deploy only on hosts that
+set `secrets.appEnv.owner` (`"jesse"` on `home`). A new app needs no
+configuration change or switch.
+
+### Moving an app's `.env` in
+
+```sh
+cd ~/projects/social-hub
+secret import social-hub dev .env
+secret import social-hub prod .env.production
+secret apply
+secret backup /mnt/media3/backups/secrets
+```
+
+`import` reads `NAME=value` lines, with optional `export`, `#` comments, and
+single- or double-quoted values (double quotes understand `\n`, `\t`, `\"`
+and `\\`). `${VAR}` references are stored literally. Every name must be
+`UPPER_SNAKE_CASE` starting with a letter, so that it maps to one secret name and
+back.
+
+If an app's variables repeat its own name, such as social-hub's
+`SOCIAL_HUB_ENCRYPTION_KEY`, `--var-prefix SOCIAL_HUB_` stores those as
+`social-hub-prod-encryption-key` rather than
+`social-hub-prod-social-hub-encryption-key`. The registry remembers the full
+name, so `env` and `run` give `SOCIAL_HUB_ENCRYPTION_KEY` back, while variables
+without the prefix, such as `DATABASE_URL`, are stored and given as usual.
+Without the flag nothing is stripped. A variable that would share its secret
+name or its env name with another in the profile is refused. A bad line, a repeated name, a multi-line value or a name that is
+already in the file stops the import before anything is written; errors name
+the line and variable, never the value. `--replace` overwrites names already
+in the file, and `-` reads the file from stdin. Add a multi-line value on its
+own with `secret add social-hub-dev-<var> --file PATH`.
+
+To add one variable later, prompting for its value without echo:
+
+```sh
+secret add social-hub-dev-stripe-key --env social-hub dev   # STRIPE_KEY
+secret apply
+```
+
+`--env` refuses a rest that has no env name, such as `2fa-key`. Change a
+member with `secret rotate <name>`, and `secret remove <name>` also drops it
+from the registry. A plain `secret add` or `secret edit` never makes a
+variable. `secret list` shows members as kind `env`, and a member it can't
+deploy as `invalid`, with the reason in `journalctl -u sops-install-secrets`.
+
+Once `secret run` works, delete the repository's `.env` files and make sure
+they were never committed. While `./.env` exists, `secret run` adds nothing.
+
+### Running the app
+
+```sh
+secret run social-hub dev -- npm run dev
+```
+
+`run` adds the profile's variables to the command's environment and `exec`s
+it. Variables already set in your environment win, so
+`PORT=4000 secret run social-hub dev -- npm run dev` overrides one for a run.
+If the working directory has a `.env`, `run` adds nothing and says so on
+stderr (`--quiet` silences that), so a repository with its own `.env` behaves
+as it does without `secret`. Values travel through the environment, never the
+command line. With the secrets locked, or nothing deployed for the profile, it
+fails and says which.
+
+### Shipping a production env file
+
+`secret env social-hub prod` prints the profile's variables as dotenv on
+stdout and nothing else, ready for a file or a pipe. Every value is printed
+so that Node's `dotenv`, python-dotenv and Docker Compose's `env_file` all
+read it back byte for byte: made only of letters, digits and
+`_./:@%+,=-`, it prints bare; otherwise it is single-quoted, which all three
+read literally, `$` and newlines included; a value holding a single quote is
+double-quoted, as long as it has no `"`, `$` or newline. A value holding a
+backslash, which Compose and python-dotenv read as an escape even in single
+quotes, or one that fits none of these, has no quoting all three agree on, so
+`env` fails, naming the variable and printing nothing. The VM test reads the
+output back with Compose and python-dotenv. `secret run` passes any value unchanged. A deploy script streams it to the server, so
+the plaintext exists only in the script's memory, the pipe and the server's
+file, never in git or a local file:
+
+```sh
+prod_env=$(secret env social-hub prod) || exit 1
+printf '%s\n' "$prod_env" |
+  ssh deploy@server 'umask 077 && cat >/srv/social-hub/.env.new && mv /srv/social-hub/.env.new /srv/social-hub/.env'
+```
+
+`secret env` fails, printing nothing, while the secrets are locked, so the
+script reads it first rather than piping it straight to `ssh`, which would
+install an empty file. The `umask` makes the remote file `0600`, and the `mv`
+replaces the old one in one step, so a failed copy never leaves half a file
+in use. Since `env` runs as jesse without `sudo`, it works from any script you
+run; it needs a logged-in, unlocked session on the host.
+
+### Who can read them
+
+The files belong to `secrets.appEnv.owner` with mode `0400`, in a `0500`
+directory only it can list. The directories above it are `root:keys` `0751`,
+so other users can't list which apps exist. Like every host secret, anything
+running as jesse on the host can read them, including an agent run outside
+the sandbox. Sandboxed agents can't: the sandbox never mounts `/run/secrets`
+(enforced by the `agent-sandbox-no-secret-mounts` check), so neither the files
+nor `secret env` reach them there. Locking, or losing the file or key,
+withdraws them with every other secret.
+
 ## Backup and restore
 
 The encrypted file is useless without the host key or your recovery key, so
@@ -454,7 +583,8 @@ agentBroker.services.proxy = {
 
 ## What agents can and can't see
 
-**Sandboxed agents** see none of these values, of either kind. The launcher
+**Sandboxed agents** see none of these values, of either kind, nor any app
+environment variable. The launcher
 never mounts `/run/secrets`, `/var/lib/secrets` or `/var/lib/sops-nix`, and the
 `agent-sandbox-no-secret-mounts` flake check fails if its source ever names
 those paths or binds all of `/run` or `/var`. That check reads the launcher's
