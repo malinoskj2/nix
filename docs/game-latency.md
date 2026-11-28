@@ -141,25 +141,14 @@ verification. These checks did not establish zero added input latency.
 ## Workspace 5 game audio
 
 Muting Steam games while workspace 5 is hidden was a j2bar feature. Tohru does not
-have it, so games on a hidden workspace 5 stay audible. The retired standalone
-worker is still under `pkgs/game-workspace-audio`.
+have it, so games on a hidden workspace 5 stay audible.
 
 ## Background frame limit
 
 The background limiter was also j2bar's (`j2bar game-run -- %command%`) and went
 with it; games run uncapped in the background. Remove any `j2bar game-run`
 launch options left in Steam. The GameMode automatic client remains
-independently installed and preserves the existing privileged CPU policy. The
-retired standalone engine is still under `pkgs/game-background-engine` and
-`pkgs/game-background-limit`.
-
-### Historical standalone measurements
-
-The retired standalone engine was checked in AION on 1 October: read-only
-XPresent samples counted 72–112 FPS while focused and approximately 10 FPS in
-the background; a separate five-second background sample counted 50 frames.
-Those observations established the old background cap, not focused overhead,
-frame times, tearing or direct scanout.
+independently installed and preserves the existing privileged CPU policy.
 
 ### Steam launched from a development shell
 
