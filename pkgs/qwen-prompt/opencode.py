@@ -15,11 +15,13 @@ import signal
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 from dataclasses import dataclass
 from pathlib import Path
 
 from qwen_local import (
+    SERVER_STOP_SECONDS,
     MOE_DEFAULT,
     MOE_PROFILES,
     checked_opencode_major,
@@ -52,6 +54,10 @@ BOOKING = ("--vram", "26GiB")
 # reload Strata, and lists the smallest context, since it can land on any of them.
 ANY_PROFILE = "qwen"
 LOGS_KEPT = 10
+LOG_LIMIT = 8 * 1024 * 1024
+READ_CHUNK = 65536
+# How long closing waits for llama-swap's last output; a leftover descendant can hold the pipe open.
+DRAIN_TIMEOUT = 5
 # A request may wait behind other GPU work for as long as the scheduler takes.
 LOAD_TIMEOUT = 24 * 60 * 60
 
@@ -92,6 +98,8 @@ def swap_models(model, mode, label, idle_seconds, key, directory):
         command = guarded(
             *(() if mode == "dense" else ("--strata-lock",)),
             "gpu-run",
+            "--kill-after",
+            f"{SERVER_STOP_SECONDS:g}",
             *profile.booking,
             "--name",
             title,
@@ -109,6 +117,52 @@ def swap_models(model, mode, label, idle_seconds, key, directory):
             }
         }
     return models, selectors, served, default
+
+
+class BoundedLog:
+    """The session's log, fed from llama-swap's output, which moves to a single .1 backup at limit bytes.
+
+    Neither file grows past the limit, so a session never holds more than twice it.
+    """
+
+    def __init__(self, path, limit=LOG_LIMIT):
+        self.path = str(path)
+        self.limit = limit
+        self.lock = threading.Lock()
+        self.closed = False
+        self.reader = None
+        self.file = open(path, "ab", buffering=0)
+        self.size = self.file.seek(0, os.SEEK_END)
+
+    def write(self, data):
+        with self.lock:
+            while data and not self.closed:
+                if self.size >= self.limit:
+                    self.file.close()
+                    os.replace(self.path, self.path + ".1")
+                    self.file = open(self.path, "ab", buffering=0)
+                    self.size = 0
+                piece = data[: self.limit - self.size]
+                self.file.write(piece)
+                self.size += len(piece)
+                data = data[len(piece) :]
+
+    def follow(self, stream):
+        def copy():
+            with stream:
+                while data := stream.read1(READ_CHUNK):
+                    self.write(data)
+
+        self.reader = threading.Thread(target=copy, daemon=True)
+        self.reader.start()
+
+    def close(self, timeout=DRAIN_TIMEOUT):
+        """Wait up to timeout for the output to end, then close; anything later is dropped."""
+        if self.reader is not None:
+            self.reader.join(timeout)
+        with self.lock:
+            self.closed = True
+            self.file.close()
 
 
 def held(lock):
@@ -229,12 +283,15 @@ def main():
         flush=True,
     )
     swap = None
-    with tempfile.TemporaryDirectory(prefix="qwen-opencode-") as directory, open(path, "ab", buffering=0) as log:
+    log = BoundedLog(path)
+    with tempfile.TemporaryDirectory(prefix="qwen-opencode-") as directory:
         label = f"Qwen OpenCode ({name}{'' if mode == 'dense' else ', ' + mode})"
         models, selectors, served, default = swap_models(model, mode, label, args.idle_minutes * 60, key, directory)
         try:
             port = free_port()
-            swap = start_swap(swap_config(models, key, LOAD_TIMEOUT, True, selectors), directory, port, log)
+            swap = start_swap(
+                swap_config(models, key, LOAD_TIMEOUT, True, selectors), directory, port, subprocess.PIPE, log.follow
+            )
             config = configuration(port, major, listed_models(served), default)
             harness = subprocess.Popen(
                 guarded("opencode", "--standalone", *opencode_args), env=opencode_environment(config, key, directory)
@@ -249,6 +306,7 @@ def main():
                 except subprocess.TimeoutExpired:
                     harness.kill()
                     harness.wait()
+            log.close()
             os.close(session_lock)
 
 

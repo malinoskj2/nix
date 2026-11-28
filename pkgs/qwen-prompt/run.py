@@ -12,6 +12,7 @@ import urllib.request
 from pathlib import Path
 
 from qwen_local import (
+    SERVER_STOP_SECONDS,
     MODELS,
     MOE_DEFAULT,
     MOE_PROFILES,
@@ -83,6 +84,8 @@ def main():
         # profile books its 256k peak.
         command = [
             "gpu-run",
+            "--kill-after",
+            f"{SERVER_STOP_SECONDS:g}",
             *(moe_booking(MOE_PROFILES[MOE_DEFAULT]) if mode == "moe" else ("--vram", "26GiB")),
             "--name",
             f"Qwen prompt ({args.model}{'' if mode == 'dense' else ', ' + mode})",

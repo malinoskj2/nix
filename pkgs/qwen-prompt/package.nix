@@ -59,6 +59,7 @@ symlinkJoin {
       }
       ''
         cp ${source}/*.py .
+        export QWEN_TEST_GPU_SCHEDULER=${../gpu-scheduler/gpu_scheduler.py}
         python -m unittest -v test_run test_launcher test_opencode
         touch "$out"
       '';

@@ -121,13 +121,17 @@ to whole seconds) without a request, llama-swap stops gpu-run, which stops
 llama-server, frees the VRAM and ends the reservation; OpenCode stays open and
 the next request books the GPU again. Quitting OpenCode, a signal or a crash of
 either process stops llama-server and releases the reservation: llama-swap,
-gpu-run and OpenCode are started with a parent-death signal, llama-server gets
-one from gpu-run, and llama-swap gives a server 30 seconds to exit before
-killing it. Nothing but the opening line, which names the session's log,
-reaches OpenCode's terminal: llama-swap's own log, its access log and the
-servers' output go to that log under `~/.local/state/qwen-prompt/`, such as
-`qwen-opencode-regular-moe-<date>-<time>-<random>.log`. Each launcher keeps its
-10 newest session logs, plus any older one a running session still holds.
+gpu-run and OpenCode are started with a parent-death signal and llama-server
+gets one from gpu-run. Each server runs under `gpu-run --kill-after 20`, so a
+server still running 20 seconds after it was asked to stop is killed, with
+every process it started, before gpu-run releases the reservation; llama-swap
+waits 40 seconds before killing gpu-run itself. Nothing but the opening line,
+which names the session's log, reaches OpenCode's terminal: llama-swap's own
+log, its access log and the servers' output go to that log under
+`~/.local/state/qwen-prompt/`, such as
+`qwen-opencode-regular-moe-<date>-<time>-<random>.log`, which moves to a single
+`.1` backup at 8 MiB. Each launcher keeps its 10 newest session logs, plus any
+older one a running session still holds.
 
 The context is 64k tokens with an f16 KV cache, one slot and full offload.
 Qwen3.8 27B is hybrid: only 16 of its 65 layers use attention, with 4 KV heads
@@ -247,4 +251,5 @@ telemetry failure, descendant lifetime and command exit status without loading
 models or allocating GPU memory. `qwen-opencode`'s tests run the real llama-swap
 with fake gpu-run, llama-server and OpenCode to cover idle unload,
 reacquisition, profile switches, a queued request cancelled at exit, and
-cleanup after quitting, SIGTERM, SIGHUP and SIGKILL.
+cleanup after quitting, SIGTERM, SIGHUP and SIGKILL, plus the real gpu-run
+reaping a server that ignores SIGTERM before it releases the reservation.

@@ -51,8 +51,14 @@ sys.exit(code)
 
 LLAMA_SERVER = """import http.server, json, os, sys
 from pathlib import Path
-assert os.environ.get('GPU_LEASE_ID') == 'fake'
+import signal
+assert os.environ.get('GPU_LEASE_ID')
 argv = sys.argv
+if os.environ.get('STUBBORN'):
+    def ignore(_signum, _frame):
+        with Path(os.environ['STUBBORN']).open('a') as f:
+            f.write('ignored\\n')
+    signal.signal(signal.SIGTERM, ignore)
 if 'strata' in argv[0]:
     config = json.loads(Path(argv[argv.index('--config') + 1]).read_text())
     args = config['args']
@@ -194,6 +200,20 @@ if scenario == 'switch':
     assert 'BACK' in chat('back', stream=False)
     assert 'SMALL' in chat('small', model='qwen')
     assert events().count('acquire') == 2 and events().count('release') == 1, events()
+    sys.exit(0)
+if scenario == 'unload':
+    chat('load')
+    server = int(Path(os.environ['SERVER_PIDS']).read_text().split()[0])
+    def gone():
+        try:
+            os.kill(server, 0)
+            return False
+        except ProcessLookupError:
+            return True
+    deadline = time.monotonic() + 60
+    while not gone():
+        assert time.monotonic() < deadline, 'the stubborn server outlived its unload'
+        time.sleep(0.1)
     sys.exit(0)
 chat('hold the model')
 Path(os.environ['READY']).write_text('')
@@ -408,12 +428,61 @@ class LauncherTest(unittest.TestCase):
         self.assertIn("not ready; no download or fallback attempted", stderr)
         self.assertFalse((self.root / "gpu.log").exists())
 
+    @unittest.skipUnless(os.environ.get("QWEN_TEST_GPU_SCHEDULER"), "Set QWEN_TEST_GPU_SCHEDULER to gpu_scheduler.py")
+    def test_an_unload_reaps_a_server_that_ignores_sigterm_before_releasing(self):
+        scheduler = self.root / "scheduler"
+        nvidia_smi = self.root / "bin" / "nvidia-smi"
+        nvidia_smi.write_text("#!/bin/sh\ncase \"$*\" in *query-compute-apps*) ;; *) echo '32768, 1000' ;; esac\n")
+        nvidia_smi.chmod(0o700)
+        gpu_run = self.root / "bin" / "gpu-run"
+        script = os.environ["QWEN_TEST_GPU_SCHEDULER"]
+        gpu_run.write_text(f'#!/bin/sh\nexec {sys.executable} {script} run "$@"\n')
+        gpu_run.chmod(0o700)
+        self.env.pop("AGENT_SANDBOX_INSTANCE", None)
+        stubborn = self.root / "stubborn"
+        process = self.launch(
+            "unload",
+            GPU_SCHEDULER_DIR=str(scheduler),
+            QWEN_SERVER_STOP_SECONDS="1",
+            STUBBORN=str(stubborn),
+        )
+        _, stderr = process.communicate(timeout=120)
+        self.assertEqual(process.returncode, 0, stderr)
+        self.assertIn("ignored", stubborn.read_text())
+        status = subprocess.run(
+            [sys.executable, script, "status", "--json"],
+            env=self.env | {"GPU_SCHEDULER_DIR": str(scheduler)},
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(json.loads(status.stdout)["jobs"], [], "the lease outlived its workload")
+
     def test_refuses_to_nest_in_a_reservation(self):
         self.env["GPU_LEASE_ID"] = "outer"
         process = self.launch("cycle")
         _, stderr = process.communicate(timeout=30)
         self.assertEqual(process.returncode, 1)
         self.assertIn("Already inside a GPU reservation", stderr)
+
+
+class BoundedLogTest(unittest.TestCase):
+    def test_a_stream_past_the_limit_moves_to_one_backup(self):
+        from opencode import BoundedLog
+
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "session.log"
+            log = BoundedLog(path, limit=64)
+            child = subprocess.Popen(
+                [sys.executable, "-c", "import sys; sys.stdout.write('x' * 1000)"], stdout=subprocess.PIPE
+            )
+            log.follow(child.stdout)
+            child.wait()
+            log.close()
+            self.assertEqual(path.stat().st_size, 1000 % 64)
+            self.assertEqual(Path(f"{path}.1").stat().st_size, 64)
+            log.write(b"after close is dropped")
+            self.assertEqual(path.stat().st_size, 1000 % 64)
 
 
 class SessionLogTest(unittest.TestCase):

@@ -184,7 +184,8 @@ class BookingTest(unittest.TestCase):
                 )
                 self.assertEqual(result.returncode, 0, result.stderr)
                 argv = json.loads((root / "capture").read_text())
-                self.assertEqual(argv[: len(booking)], booking)
+                self.assertEqual(argv[argv.index("--vram") : argv.index("--vram") + 2], booking)
+                self.assertEqual(argv[argv.index("--kill-after") + 1], "20")
                 self.assertEqual("--moe" in argv, mode == "moe")
                 self.assertEqual((root / "cache" / "qwen-prompt" / "strata" / filename).is_dir(), mode == "moe")
 

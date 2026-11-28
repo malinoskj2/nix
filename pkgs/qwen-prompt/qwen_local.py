@@ -3,6 +3,7 @@
 import ctypes
 import fcntl
 import json
+import math
 import os
 import re
 import shlex
@@ -385,8 +386,10 @@ def free_port():
         return probe.getsockname()[1]
 
 
-# How long llama-swap's unload waits for a server, and so its gpu-run, to exit before killing it.
-UNLOAD_SECONDS = 30
+# How long a server gets to exit after a stop signal before gpu-run kills it and the rest of its workload.
+SERVER_STOP_SECONDS = float(os.environ.get("QWEN_SERVER_STOP_SECONDS", "20"))
+# llama-swap kills gpu-run itself only after that, so gpu-run always reaps the server before releasing the lease.
+UNLOAD_SECONDS = math.ceil(SERVER_STOP_SECONDS) + 20
 SWAP_START_SECONDS = 30
 
 
@@ -428,8 +431,11 @@ def swap_ready(port):
         return False
 
 
-def start_swap(config, directory, port, output):
-    """Run llama-swap on port in its own session, writing its log to output, and wait until it answers."""
+def start_swap(config, directory, port, output, follow=None):
+    """Run llama-swap on port in its own session, writing its log to output, and wait until it answers.
+
+    With output subprocess.PIPE, follow receives the pipe as soon as llama-swap starts.
+    """
     path = Path(directory) / "llama-swap.json"
     path.write_text(json.dumps(config))
     process = subprocess.Popen(
@@ -439,6 +445,8 @@ def start_swap(config, directory, port, output):
         stderr=output,
         start_new_session=True,
     )
+    if follow is not None:
+        follow(process.stdout)
     deadline = time.monotonic() + SWAP_START_SECONDS
     while not swap_ready(port):
         if process.poll() is not None:
