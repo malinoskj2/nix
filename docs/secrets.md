@@ -322,6 +322,33 @@ but the secret missing, the proxy answers them itself with a missing-secret
 error. Local Qwen through `qwen-opencode` and everything else keeps working
 either way.
 
+### The Fastmail API tokens
+
+`home` declares two Fastmail API tokens, split like Venice's keys so each can
+be rotated and revoked on its own:
+
+- `secrets.host.fastmail-token`, owned by jesse at `/run/secrets/fastmail-token`,
+  for host programs such as Tohru, which send it as
+  `Authorization: Bearer <token>`.
+- `agentBroker.secrets.fastmail-token-agent`, which sandboxes never see. The
+  egress proxy adds it as `Authorization: Bearer <token>` to every HTTPS
+  request to `api.fastmail.com`: the JMAP session at
+  `https://api.fastmail.com/jmap/session` and the API, upload and download URLs
+  it returns. Fastmail doesn't echo request headers. A sandboxed client sends
+  no credential, or any placeholder it insists on.
+
+Create each token in Fastmail's settings with only the scopes it needs, then:
+
+```sh
+secret add fastmail-token         # or rotate; prompts without echo
+secret add fastmail-token-agent
+secret apply
+```
+
+`agent-egress status` on the host shows whether the agents' value is deployed.
+Until it is, sandboxed requests to `api.fastmail.com` get `503` with
+`{"error":"credential_unavailable"}`.
+
 ### Google Drive
 
 `home` mounts Google Drive at `/mnt/gdrive` from three host secrets owned by

@@ -60,10 +60,14 @@ in
       # The media-gallery hub.
       hostPorts = [ 8070 ];
     };
-    # Sandboxed OpenCode holds a placeholder; the egress proxy adds this one for Venice.
-    secrets.venice-api-key-agent.inject.hosts = [ "api.venice.ai" ];
+    secrets = {
+      # Sandboxed OpenCode holds a placeholder; the egress proxy adds this one for Venice.
+      venice-api-key-agent.inject.hosts = [ "api.venice.ai" ];
+      fastmail-token-agent.inject.hosts = [ "api.fastmail.com" ];
+    };
   };
   secrets.host.venice-api-key.owner = "jesse";
+  secrets.host.fastmail-token.owner = "jesse";
   secrets.appEnv.owner = "jesse";
   gdrive = {
     enable = true;
