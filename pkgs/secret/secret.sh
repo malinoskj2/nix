@@ -100,12 +100,15 @@ dotenv_line() {
   local name=$1 value=$2
   if [[ $value =~ ^[A-Za-z0-9_./:@%+,=-]*$ ]]; then
     printf '%s=%s\n' "$name" "$value"
+  elif [[ $value == *\\* ]]; then
+    # Compose and python-dotenv treat backslashes as escapes even in single quotes.
+    die "$name's value holds a backslash, which no dotenv quoting keeps literal for Node's dotenv, python-dotenv and Docker Compose alike; nothing was printed. Use secret run, or secret show"
   elif [[ $value != *"'"* ]]; then
     printf "%s='%s'\n" "$name" "$value"
-  elif [[ $value != *[\"\\\$]* && $value != *$'\n'* ]]; then
+  elif [[ $value != *[\"\$]* && $value != *$'\n'* ]]; then
     printf '%s="%s"\n' "$name" "$value"
   else
-    die "$name's value holds ' together with \", \\, \$ or a newline, which no dotenv quoting keeps literal for Node's dotenv, python-dotenv and Docker Compose alike; nothing was printed. Use secret run, or secret show"
+    die "$name's value holds ' together with \", \$ or a newline, which no dotenv quoting keeps literal for Node's dotenv, python-dotenv and Docker Compose alike; nothing was printed. Use secret run, or secret show"
   fi
 }
 

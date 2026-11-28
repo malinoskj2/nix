@@ -443,9 +443,11 @@ so that Node's `dotenv`, python-dotenv and Docker Compose's `env_file` all
 read it back byte for byte: made only of letters, digits and
 `_./:@%+,=-`, it prints bare; otherwise it is single-quoted, which all three
 read literally, `$` and newlines included; a value holding a single quote is
-double-quoted, as long as it has no `"`, `\\`, `$` or newline. A value that
-fits none of these has no quoting all three agree on, so `env` fails, naming
-the variable and printing nothing. `secret run` passes any value unchanged. A deploy script streams it to the server, so
+double-quoted, as long as it has no `"`, `$` or newline. A value holding a
+backslash, which Compose and python-dotenv read as an escape even in single
+quotes, or one that fits none of these, has no quoting all three agree on, so
+`env` fails, naming the variable and printing nothing. The VM test reads the
+output back with Compose and python-dotenv. `secret run` passes any value unchanged. A deploy script streams it to the server, so
 the plaintext exists only in the script's memory, the pipe and the server's
 file, never in git or a local file:
 

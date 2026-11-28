@@ -9,7 +9,8 @@
 
     environment.systemPackages = [
       pkgs.age
-      pkgs.python3
+      pkgs.docker-compose
+      (pkgs.python3.withPackages (ps: [ ps.python-dotenv ]))
       pkgs.sops
     ];
 
@@ -68,6 +69,7 @@
   };
 
   testScript = ''
+    import json
     import shlex
 
     connect = "python3 -c 'import socket; s = socket.socket(socket.AF_UNIX); s.connect(\"/run/agent-broker/echo/echo.sock\"); print(s.recv(64).decode().strip())'"
@@ -272,10 +274,21 @@
     with subtest("env prints dotenv and run adds what isn't set"):
         out = machine.succeed(as_user("jesse", f"{secret} env social-hub dev"))
         assert out == "API_TOKEN='fake tok $X'\nDATABASE_URL=postgres://u@h/db\nMSG='two\nlines'\nQUOTE=\"it's fake\"\n", repr(out)
+        machine.succeed("install -d -o jesse /tmp/app")
+        machine.succeed(as_user("jesse", f"{secret} env social-hub dev >/tmp/app/dev.env"))
+        machine.succeed("printf 'services:\\n  s:\\n    image: busybox\\n    env_file: dev.env\\n' >/tmp/app/compose.yml")
+        expected = {"API_TOKEN": "fake tok $X", "DATABASE_URL": "postgres://u@h/db", "MSG": "two\nlines", "QUOTE": "it's fake"}
+        compose = json.loads(machine.succeed("cd /tmp/app && X=boom docker-compose -f compose.yml config --format json"))
+        got = {k: v.replace("$$", "$") for k, v in compose["services"]["s"]["environment"].items()}
+        assert got == expected, got
+        parsed = json.loads(machine.succeed("python3 -c 'import json, dotenv; print(json.dumps(dotenv.dotenv_values(\"/tmp/app/dev.env\", interpolate=False)))'"))
+        assert parsed == expected, parsed
         status, out = machine.execute(as_user("jesse", f"{secret} env social-hub prod 2>/dev/null"))
         assert status != 0 and out == "", (status, out)
+        machine.succeed("printf 'end\\\\' >/root/slash.txt && secret add social-hub-ci-token --file /root/slash.txt --env social-hub ci && secret apply")
+        status, out = machine.execute(as_user("jesse", f"{secret} env social-hub ci 2>&1 >/dev/null"))
+        assert status != 0 and "backslash" in out, (status, out)
         assert "QUOTE=it's $fake\n" in machine.succeed(as_user("jesse", f"cd / && {secret} run social-hub prod -- printenv"))
-        machine.succeed("install -d -o jesse /tmp/app")
         out = machine.succeed(as_user("jesse", f"cd /tmp/app && API_TOKEN=mine {secret} run social-hub dev -- printenv DATABASE_URL API_TOKEN MSG"))
         assert out == "postgres://u@h/db\nmine\ntwo\nlines\n", repr(out)
         machine.succeed(as_user("jesse", "echo X=1 >/tmp/app/.env"))
