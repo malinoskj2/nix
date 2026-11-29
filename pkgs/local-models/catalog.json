@@ -1,6 +1,204 @@
 {
   "schemaVersion": 1,
   "entries": {
+    "haru-4b": {
+      "enabled": true,
+      "kind": "checkpoint",
+      "files": [
+        {
+          "repository": "hyperakrep/Haru-4B",
+          "revision": "0c8dd89529c33e70a43eef2e7cffa176050d533c",
+          "path": "README.md",
+          "target": "README.md",
+          "size": 4113,
+          "gitSha1": "3dd000f4dbb27682aa99ece1076521c15a16cfc8",
+          "imports": []
+        },
+        {
+          "repository": "hyperakrep/Haru-4B",
+          "revision": "0c8dd89529c33e70a43eef2e7cffa176050d533c",
+          "path": "assets/architecture.svg",
+          "target": "assets/architecture.svg",
+          "size": 78410,
+          "gitSha1": "b7f9d8e95531e577162159690bce4a40f428c989",
+          "imports": []
+        },
+        {
+          "repository": "hyperakrep/Haru-4B",
+          "revision": "0c8dd89529c33e70a43eef2e7cffa176050d533c",
+          "path": "config.json",
+          "target": "config.json",
+          "size": 2735,
+          "gitSha1": "cb2815b7faddf150c93045ad3e76d6da8e22885c",
+          "imports": []
+        },
+        {
+          "repository": "hyperakrep/Haru-4B",
+          "revision": "0c8dd89529c33e70a43eef2e7cffa176050d533c",
+          "path": "model.safetensors",
+          "target": "model.safetensors",
+          "size": 10540113510,
+          "sha256": "ad2c3534ef6bd88525e22e5da3ac4fb739368406bf3b1c852cbafbade647c0fa",
+          "imports": []
+        },
+        {
+          "repository": "hyperakrep/Haru-4B",
+          "revision": "0c8dd89529c33e70a43eef2e7cffa176050d533c",
+          "path": "tokenizer.json",
+          "target": "tokenizer.json",
+          "size": 19989325,
+          "sha256": "06b9509352d2af50381ab2247e083b80d32d5c0aba91c272ca9ff729b6a0e523",
+          "imports": []
+        },
+        {
+          "repository": "hyperakrep/Haru-4B",
+          "revision": "0c8dd89529c33e70a43eef2e7cffa176050d533c",
+          "path": "tokenizer_config.json",
+          "target": "tokenizer_config.json",
+          "size": 496,
+          "gitSha1": "edca4d87e923f0500ec8d21999aec0ae3221f201",
+          "imports": []
+        }
+      ],
+      "dependencies": [],
+      "compatibility": "unverified",
+      "loader": "Haru PyTorch: haru-server --model \"$MODEL_ROOT/by-name/haru-4b\" or HaruModel.from_pretrained with the same local directory",
+      "notes": [
+        "Public Apache-2.0 research release for full-duplex spoken dialogue. BF16 safetensors bundle Qwen3.5-4B, the MeanFlow head and VibeVoice acoustic codec.",
+        "Upstream also documents MLX for Apple silicon and a vLLM-Omni plugin. Runtime compatibility on home is unverified."
+      ]
+    },
+    "haru-4b-gguf": {
+      "enabled": true,
+      "kind": "checkpoint",
+      "files": [
+        {
+          "repository": "sakasegawa/Haru-4B-GGUF",
+          "revision": "fc026182f7bbfaa0400b2d44358a5e9e327b957f",
+          "path": "Haru-4B-F16.gguf",
+          "target": "Haru-4B-F16.gguf",
+          "size": 10561406688,
+          "sha256": "ea6caae8deccbf58f9b87dd11f893b13dfb96510357393994be94ce4258cc489",
+          "imports": []
+        },
+        {
+          "repository": "sakasegawa/Haru-4B-GGUF",
+          "revision": "fc026182f7bbfaa0400b2d44358a5e9e327b957f",
+          "path": "Haru-4B-F16.gguf.json",
+          "target": "Haru-4B-F16.gguf.json",
+          "size": 2172,
+          "gitSha1": "c9a50b3d6b45c12b1d3b9304a67566886471b444",
+          "imports": []
+        },
+        {
+          "repository": "sakasegawa/Haru-4B-GGUF",
+          "revision": "fc026182f7bbfaa0400b2d44358a5e9e327b957f",
+          "path": "Haru-4B-Q4_K.gguf",
+          "target": "Haru-4B-Q4_K.gguf",
+          "size": 4522673920,
+          "sha256": "e0e5fdd049b41c0510cac04f30468795565ec7f532aeb4552730d75406be19df",
+          "imports": []
+        },
+        {
+          "repository": "sakasegawa/Haru-4B-GGUF",
+          "revision": "fc026182f7bbfaa0400b2d44358a5e9e327b957f",
+          "path": "Haru-4B-Q4_K.gguf.json",
+          "target": "Haru-4B-Q4_K.gguf.json",
+          "size": 2171,
+          "gitSha1": "5d5e88a6b424a25074b72b9002d87a5fabeef088",
+          "imports": []
+        },
+        {
+          "repository": "sakasegawa/Haru-4B-GGUF",
+          "revision": "fc026182f7bbfaa0400b2d44358a5e9e327b957f",
+          "path": "Haru-4B-Q5_K.gguf",
+          "target": "Haru-4B-Q5_K.gguf",
+          "size": 5047781120,
+          "sha256": "9b0f703a03c764d14a8e66ff8af1fa20a444d3cf2510c145288a5accf7d935ce",
+          "imports": []
+        },
+        {
+          "repository": "sakasegawa/Haru-4B-GGUF",
+          "revision": "fc026182f7bbfaa0400b2d44358a5e9e327b957f",
+          "path": "Haru-4B-Q5_K.gguf.json",
+          "target": "Haru-4B-Q5_K.gguf.json",
+          "size": 2171,
+          "gitSha1": "9135e3c622b2ae02b90100712b7f4bf785e4836a",
+          "imports": []
+        },
+        {
+          "repository": "sakasegawa/Haru-4B-GGUF",
+          "revision": "fc026182f7bbfaa0400b2d44358a5e9e327b957f",
+          "path": "Haru-4B-Q6_K.gguf",
+          "target": "Haru-4B-Q6_K.gguf",
+          "size": 5605707520,
+          "sha256": "8db05e86acca046bc183d4e30fbda22ac775ba4767ae5a10bcd0d48f8d7db793",
+          "imports": []
+        },
+        {
+          "repository": "sakasegawa/Haru-4B-GGUF",
+          "revision": "fc026182f7bbfaa0400b2d44358a5e9e327b957f",
+          "path": "Haru-4B-Q6_K.gguf.json",
+          "target": "Haru-4B-Q6_K.gguf.json",
+          "size": 2171,
+          "gitSha1": "ef2b83507be70dfa9fe4119973917893badc6d58",
+          "imports": []
+        },
+        {
+          "repository": "sakasegawa/Haru-4B-GGUF",
+          "revision": "fc026182f7bbfaa0400b2d44358a5e9e327b957f",
+          "path": "Haru-4B-Q8_0.gguf",
+          "target": "Haru-4B-Q8_0.gguf",
+          "size": 6623102720,
+          "sha256": "c372a527e63ca4251429a48863535b8bca03ebd6f414bbf31f28a9d175349934",
+          "imports": []
+        },
+        {
+          "repository": "sakasegawa/Haru-4B-GGUF",
+          "revision": "fc026182f7bbfaa0400b2d44358a5e9e327b957f",
+          "path": "Haru-4B-Q8_0.gguf.json",
+          "target": "Haru-4B-Q8_0.gguf.json",
+          "size": 2171,
+          "gitSha1": "e9bc26394d444b583e067c6fa2b628731bdb3a98",
+          "imports": []
+        },
+        {
+          "repository": "sakasegawa/Haru-4B-GGUF",
+          "revision": "fc026182f7bbfaa0400b2d44358a5e9e327b957f",
+          "path": "LICENSE-APACHE-2.0",
+          "target": "LICENSE-APACHE-2.0",
+          "size": 11357,
+          "gitSha1": "261eeb9e9f8b2b4b0d119366dda99c6fd7d35c64",
+          "imports": []
+        },
+        {
+          "repository": "sakasegawa/Haru-4B-GGUF",
+          "revision": "fc026182f7bbfaa0400b2d44358a5e9e327b957f",
+          "path": "LICENSE-MIT",
+          "target": "LICENSE-MIT",
+          "size": 1066,
+          "gitSha1": "269a8973689dbb250d355f516f8a30c1cc66b8e4",
+          "imports": []
+        },
+        {
+          "repository": "sakasegawa/Haru-4B-GGUF",
+          "revision": "fc026182f7bbfaa0400b2d44358a5e9e327b957f",
+          "path": "README.md",
+          "target": "README.md",
+          "size": 8531,
+          "gitSha1": "19f8c9e0cea4107dcecb44fc33480aafd41ed13e",
+          "imports": []
+        }
+      ],
+      "dependencies": [],
+      "compatibility": "unverified",
+      "loader": "speech.cpp 0.11.0 or newer: speech talk \"$MODEL_ROOT/by-name/haru-4b-gguf/Haru-4B-Q8_0.gguf\" --live",
+      "notes": [
+        "Public speech.cpp conversion with F16, Q8_0, Q6_K, Q5_K and Q4_K, each with its matching speech info JSON sidecar.",
+        "The Haru model uses Apache-2.0 and the VibeVoice acoustic tokenizer uses MIT. Both license texts are included.",
+        "These GGUF files require speech.cpp and are incompatible with llama.cpp, Ollama and LM Studio. Runtime compatibility on home is unverified."
+      ]
+    },
     "ternary-bonsai-2.5-27b": {
       "enabled": true,
       "kind": "checkpoint",
