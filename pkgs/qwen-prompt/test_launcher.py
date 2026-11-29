@@ -74,6 +74,7 @@ if 'strata' in argv[0]:
 else:
     assert argv[argv.index('--ctx-size') + 1] == os.environ['EXPECT_CONTEXT']
     assert argv[argv.index('--model') + 1].endswith(os.environ['EXPECT_MODEL']), argv
+    assert argv[argv.index('--alias') + 1] == os.environ['EXPECT_DEFAULT'], argv
 key = argv[argv.index('--api-key') + 1]
 with Path(os.environ['SERVER_PIDS']).open('a') as f:
     f.write(f'{os.getpid()}\\n')
@@ -144,7 +145,10 @@ assert sys.argv[1:] == ['--standalone', 'project-dir', '--prompt', '-h', '--unce
 config = json.loads(os.environ['OPENCODE_CONFIG_CONTENT'])
 default = os.environ['EXPECT_DEFAULT']
 models = config['providers']['local-qwen']['models']
-assert config['model'] == f'local-qwen/{default}' and config['small_model'] == 'local-qwen/qwen', config
+small = os.environ.get('EXPECT_SMALL', 'qwen')
+assert config['model'] == f'local-qwen/{default}' and config['small_model'] == f'local-qwen/{small}', config
+if 'EXPECT_OUTPUT' in os.environ:
+    assert models[default]['limit']['output'] == int(os.environ['EXPECT_OUTPUT']), models
 if os.environ['EXPECT_CONTEXT'] != 'any':
     assert models[default]['limit']['context'] == int(os.environ['EXPECT_CONTEXT']), models
 base = config['providers']['local-qwen']['settings']['baseURL']
@@ -242,7 +246,7 @@ class LauncherTest(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.root = Path(self.tmp.name)
-        models = [MODELS["uncensored"], MOE_MODELS["uncensored"]]
+        models = [MODELS["uncensored"], MODELS["bonsai"], MOE_MODELS["uncensored"]]
         for alias, filename in models:
             (self.root / "by-name" / alias).mkdir(parents=True)
             (self.root / "by-name" / alias / filename).write_bytes(b"fake")
@@ -292,7 +296,11 @@ class LauncherTest(unittest.TestCase):
         self.tmp.cleanup()
 
     def launch(self, scenario, mode="dense", **env):
-        own = ["--uncensored", "--idle-minutes", "0.02", *(f"--{flag}" for flag in mode.split() if flag != "dense")]
+        own = ["--idle-minutes", "0.02"]
+        if mode == "bonsai":
+            own.append("--bonsai")
+        else:
+            own.extend(["--uncensored", *(f"--{flag}" for flag in mode.split() if flag != "dense")])
         return subprocess.Popen(
             [sys.executable, str(LAUNCHER), *own, "project-dir", "--prompt", "-h", "--uncensored", "--moe"],
             env=self.env | {"SCENARIO": scenario} | env,
@@ -364,6 +372,24 @@ class LauncherTest(unittest.TestCase):
         self.assert_released()
         self.assertEqual((self.root / "bookings").read_text().split(), ["13GiB", "23GiB"])
         self.assertEqual((self.root / "contexts").read_text().split(), ["131072", "1650", "262144", "5200"])
+
+    def test_bonsai_profile_loads_through_llama_cpp_and_releases_its_booking(self):
+        alias, filename = MODELS["bonsai"]
+        process = self.launch(
+            "cycle",
+            "bonsai",
+            EXIT_CODE="0",
+            GPU_QUEUE="0.5",
+            EXPECT_VRAM="15GiB",
+            EXPECT_MODEL=filename,
+            EXPECT_DEFAULT=alias,
+            EXPECT_SMALL=alias,
+            EXPECT_OUTPUT="16384",
+        )
+        _, stderr = process.communicate(timeout=60)
+        self.assertEqual(process.returncode, 0, stderr)
+        self.assertEqual(self.assert_released().count("acquire"), 2)
+        self.assertFalse((self.root / "pack.log").exists())
 
     def test_a_client_resetting_its_connection_prints_nothing(self):
         process = self.launch("reset")

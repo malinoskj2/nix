@@ -1,6 +1,24 @@
 {
   "schemaVersion": 1,
   "entries": {
+    "ternary-bonsai-2.5-27b": {
+      "enabled": true,
+      "kind": "checkpoint",
+      "files": [
+        {
+          "repository": "prism-ml/Ternary-Bonsai-2.5-27B-GGUF",
+          "revision": "28a7093cc25bc151cc2b284c5570f12ce343fdcf",
+          "path": "Ternary-Bonsai-2.5-27B-Q2_0.gguf",
+          "target": "Ternary-Bonsai-2.5-27B-Q2_0.gguf",
+          "size": 7673194848,
+          "sha256": "84496171ca79d4d33fb45612a2afd8303ec494baf916281023b7dc9cb3b3b9fa",
+          "imports": []
+        }
+      ],
+      "dependencies": [],
+      "compatibility": "validated",
+      "loader": "llama.cpp b11556 or newer with Hadamard activation transforms for the Q2_0 GGUF"
+    },
     "qwen3.8-27b": {
       "enabled": true,
       "kind": "checkpoint",

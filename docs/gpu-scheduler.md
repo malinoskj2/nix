@@ -103,11 +103,11 @@ holds a reservation only while it is in use.
 
 ## Interactive Qwen in OpenCode
 
-`qwen-opencode [--uncensored] [--moe] [--idle-minutes N] [opencode args...]` opens the
-OpenCode TUI (`opencode --standalone`) on the same pinned Qwen GGUFs as the
-`qwen-prompt` skills, with the same readiness checks: a model that isn't ready
-fails before anything starts, with no download or fallback. Arguments after its
-own leading options go to OpenCode unchanged.
+`qwen-opencode [--bonsai | [--uncensored] [--moe]] [--idle-minutes N] [opencode args...]`
+opens the OpenCode TUI (`opencode --standalone`) with a pinned GGUF from the
+shared model catalog. The launcher checks readiness before it starts. Sync
+missing files through the host's [local model service](local-models.md).
+Arguments after the launcher's leading options go to OpenCode unchanged.
 
 OpenCode talks to [llama-swap](https://github.com/mostlygeek/llama-swap) on a
 loopback port that stays fixed for the session, behind a key of the session's
@@ -142,6 +142,14 @@ prompt the regular model peaked at about 24.2 GiB (26,083 MiB on the GPU
 against a 1,902 MiB desktop baseline); the uncensored weights are 1.3 GB
 smaller. 26 GiB leaves about 2 GiB of margin and still fits the 28.5 GiB
 the scheduler allows a shared request.
+
+`qwen-opencode --bonsai` opens OpenCode with `local-qwen/ternary-bonsai-2.5-27b`.
+It uses the text-only Q2_0 GGUF with full GPU offload, one slot, a 64k context,
+and a 16k output limit. In one RTX 5090 run with a 46,850-token prompt, it
+used 11.84 GiB of VRAM at peak, processed the prompt at about 3,212 tokens/s,
+and generated at 96 tokens/s. The shared 15 GiB booking leaves about 3 GiB of
+headroom. The model loads on the first request and releases the booking when
+idle.
 
 `--moe` (on `qwen-opencode` and `qwen-prompt`, with or without `--uncensored`)
 swaps the dense 27B for Qwen3.8-Flash-Next, a 512-expert mixture-of-experts

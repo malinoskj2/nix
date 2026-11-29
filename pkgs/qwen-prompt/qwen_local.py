@@ -22,6 +22,7 @@ from pathlib import Path
 MODELS = {
     "regular": ("qwen3.8-27b", "Qwen3.8-27B-Q5_K_M.gguf"),
     "uncensored": ("qwen3.8-27b-uncensored", "Qwen3.8-27B-Uncensored-Q5_K_M.gguf"),
+    "bonsai": ("ternary-bonsai-2.5-27b", "Ternary-Bonsai-2.5-27B-Q2_0.gguf"),
 }
 
 MOE_MODELS = {
@@ -116,7 +117,7 @@ def resolve_model(name, mode="dense"):
     catalog = json.loads((root / "catalog.json").read_text())
     readiness = json.loads((root / "readiness.json").read_text())
     model = root / "by-name" / alias / filename
-    if alias not in catalog["entries"] or readiness["entries"][alias]["status"] != "ready":
+    if alias not in catalog["entries"] or readiness["entries"].get(alias, {}).get("status") != "ready":
         raise RuntimeError(f"Local model {alias} is not ready; no download or fallback attempted")
     for file in catalog["entries"][alias]["files"]:
         path = model.parent / file["target"]
@@ -150,13 +151,14 @@ def stop(process, grace=10):
 
 
 def configuration(port, major, models=None, default="qwen"):
-    """OpenCode's configuration for the local provider; models maps each model ID to its title and context."""
-    models = models or {"qwen": ("Local Qwen", 16384)}
+    """Configure each local model's title, context, and output limit in OpenCode."""
+    models = models or {"qwen": ("Local Qwen", 16384, 4096)}
+    small = "qwen" if "qwen" in models else default
     if major == 2:
         return {
             "$schema": "https://opencode.ai/config.json",
             "model": f"local-qwen/{default}",
-            "small_model": "local-qwen/qwen",
+            "small_model": f"local-qwen/{small}",
             "enabled_providers": ["local-qwen"],
             "update": "disable",
             "share": "disabled",
@@ -168,8 +170,8 @@ def configuration(port, major, models=None, default="qwen"):
                     "env": ["QWEN_LOCAL_API_KEY"],
                     "settings": {"baseURL": f"http://127.0.0.1:{port}/v1"},
                     "models": {
-                        name: {"name": title, "limit": {"context": context, "output": 4096}}
-                        for name, (title, context) in models.items()
+                        name: {"name": title, "limit": {"context": context, "output": output}}
+                        for name, (title, context, output) in models.items()
                     },
                 }
             },
@@ -188,14 +190,14 @@ def opencode_environment(config, key, directory):
     return env
 
 
-def llama_command(model, port, key, context=16384):
+def llama_command(model, port, key, context=16384, alias="qwen"):
     """One slot with full GPU offload; callers' VRAM budgets assume exactly these settings."""
     return [
         "llama-server",
         "--model",
         str(model),
         "--alias",
-        "qwen",
+        alias,
         "--host",
         "127.0.0.1",
         "--port",
@@ -374,10 +376,12 @@ def strata_command(model, port, key, context, directory, profile=MOE_PROFILES[MO
     ]
 
 
-def server_command(model, port, key, context, mode, directory, profile=MOE_PROFILES[MOE_DEFAULT], name="strata"):
+def server_command(
+    model, port, key, context, mode, directory, profile=MOE_PROFILES[MOE_DEFAULT], name="strata", *, alias="qwen"
+):
     if mode == "moe":
         return strata_command(model, port, key, context, directory, profile, name)
-    return llama_command(model, port, key, context)
+    return llama_command(model, port, key, context, alias)
 
 
 def free_port():

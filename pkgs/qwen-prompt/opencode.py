@@ -1,4 +1,4 @@
-"""Interactive OpenCode on local Qwen, loading the model on demand and unloading it when idle.
+"""Interactive OpenCode on local models, loading on demand and unloading when idle.
 
 llama-swap serves OpenCode. It starts a model's server under its own gpu-run when a request needs it,
 switches profiles by stopping one before starting the next, and stops the server, and so releases the
@@ -68,10 +68,15 @@ class Profile:
     context: int
     booking: tuple
     moe: object = None
+    output: int = 4096
 
 
-def profiles(mode):
+def profiles(mode, variant):
     """The models llama-swap serves, by OpenCode model ID, and the default one."""
+    if variant == "bonsai":
+        # 7.15 GiB of weights, 4 GiB of f16 KV cache, plus CUDA and model buffers.
+        alias = model_alias(variant)
+        return {alias: Profile("Ternary Bonsai 2.5 27B, 64k", CONTEXT, ("--vram", "15GiB"), output=16384)}, alias
     if mode == "dense":
         return {ANY_PROFILE: Profile("Local Qwen", CONTEXT, BOOKING)}, ANY_PROFILE
     return {
@@ -80,21 +85,29 @@ def profiles(mode):
     }, MOE_DEFAULT
 
 
-def listed_models(served):
-    models = {name: (profile.title, profile.context) for name, profile in served.items()}
-    if ANY_PROFILE not in served:
-        models[ANY_PROFILE] = ("Flash-Next, loaded profile", min(profile.context for profile in served.values()))
+def listed_models(served, selectors):
+    models = {name: (profile.title, profile.context, profile.output) for name, profile in served.items()}
+    if selectors:
+        models[ANY_PROFILE] = (
+            selectors[ANY_PROFILE]["name"],
+            min(profile.context for profile in served.values()),
+            min(profile.output for profile in served.values()),
+        )
     return models
 
 
-def swap_models(model, mode, label, idle_seconds, key, directory):
+def swap_models(model, mode, variant, label, idle_seconds, key, directory):
     """llama-swap's models and selectors: each profile's server under its own gpu-run booking."""
-    served, default = profiles(mode)
+    served, default = profiles(mode, variant)
     models = {}
     for name, profile in served.items():
         port = free_port()
         title = label if mode == "dense" else f"{label}, {profile.title}"
-        server = server_command(model, port, key, profile.context, mode, directory, profile.moe, f"strata-{name}")
+        server = server_command(
+            model, port, key, profile.context, mode, directory, profile.moe, f"strata-{name}", alias=name
+        )
+        if variant == "bonsai":
+            server += ["--temp", "1.0", "--top-p", "0.95", "--top-k", "20", "--min-p", "0"]
         command = guarded(
             *(() if mode == "dense" else ("--strata-lock",)),
             "gpu-run",
@@ -108,12 +121,12 @@ def swap_models(model, mode, label, idle_seconds, key, directory):
         )
         models[name] = swap_model(command, port, title, math.ceil(idle_seconds))
     selectors = None
-    if ANY_PROFILE not in served:
+    if mode == "moe":
         selectors = {
             ANY_PROFILE: {
                 "strategy": "warm",
                 "targets": [default, *(name for name in served if name != default)],
-                "name": listed_models(served)[ANY_PROFILE][0],
+                "name": "Flash-Next, loaded profile",
             }
         }
     return models, selectors, served, default
@@ -218,9 +231,12 @@ def session_log(state, launcher, kept=LOGS_KEPT):
 
 def main():
     parser = argparse.ArgumentParser(
-        description=__doc__, allow_abbrev=False, usage="%(prog)s [--uncensored] [--moe] [opencode args...]"
+        description=__doc__,
+        allow_abbrev=False,
+        usage="%(prog)s [--bonsai | [--uncensored] [--moe]] [--idle-minutes N] [opencode args...]",
     )
     parser.add_argument("--uncensored", action="store_true", help="Use the uncensored Qwen variant")
+    parser.add_argument("--bonsai", action="store_true", help="Serve Ternary Bonsai 2.5 27B at 64k through llama.cpp")
     parser.add_argument(
         "--moe",
         action="store_true",
@@ -232,7 +248,7 @@ def main():
         "--idle-minutes",
         type=float,
         default=float(os.environ.get("QWEN_OPENCODE_IDLE_MINUTES", "5")),
-        help="Unload Qwen and release the GPU after this long without requests (default 5)",
+        help="Unload the model and release the GPU after this long without requests (default 5)",
     )
     # Only leading options are this launcher's; everything from the first other
     # argument on, such as a prompt Orca passes, goes to OpenCode untouched.
@@ -241,7 +257,9 @@ def main():
     while own < len(argv):
         if argv[own] == "--strata":
             parser.error("--strata is gone: --moe now serves Qwen3.8-Flash-Next through Strata")
-        if argv[own] in ("--uncensored", "--moe", "-h", "--help") or argv[own].startswith("--idle-minutes="):
+        if argv[own] in ("--uncensored", "--moe", "--bonsai", "-h", "--help") or argv[own].startswith(
+            "--idle-minutes="
+        ):
             own += 1
         elif argv[own] == "--idle-minutes":
             own += 2
@@ -251,7 +269,9 @@ def main():
     opencode_args = argv[own:]
     if args.idle_minutes <= 0:
         parser.error("--idle-minutes must be positive")
-    name = "uncensored" if args.uncensored else "regular"
+    if args.bonsai and (args.moe or args.uncensored):
+        parser.error("--bonsai cannot be combined with --moe or --uncensored")
+    name = "bonsai" if args.bonsai else ("uncensored" if args.uncensored else "regular")
     mode = mode_of(args)
     require("opencode", server_binary(mode), "gpu-run", "llama-swap")
     model = resolve_model(name, mode)
@@ -285,14 +305,20 @@ def main():
     swap = None
     log = BoundedLog(path)
     with tempfile.TemporaryDirectory(prefix="qwen-opencode-") as directory:
-        label = f"Qwen OpenCode ({name}{'' if mode == 'dense' else ', ' + mode})"
-        models, selectors, served, default = swap_models(model, mode, label, args.idle_minutes * 60, key, directory)
+        label = (
+            "Ternary Bonsai 2.5 27B OpenCode"
+            if args.bonsai
+            else f"Qwen OpenCode ({name}{'' if mode == 'dense' else ', ' + mode})"
+        )
+        models, selectors, served, default = swap_models(
+            model, mode, name, label, args.idle_minutes * 60, key, directory
+        )
         try:
             port = free_port()
             swap = start_swap(
                 swap_config(models, key, LOAD_TIMEOUT, True, selectors), directory, port, subprocess.PIPE, log.follow
             )
-            config = configuration(port, major, listed_models(served), default)
+            config = configuration(port, major, listed_models(served, selectors), default)
             harness = subprocess.Popen(
                 guarded("opencode", "--standalone", *opencode_args), env=opencode_environment(config, key, directory)
             )
