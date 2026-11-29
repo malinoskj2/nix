@@ -158,6 +158,7 @@ stdenv.mkDerivation (finalAttrs: {
     ./desktop-voice-completion-observability.patch
     ./desktop-voice-quick.patch
     ./desktop-bot-auto-steer.patch
+    ./bot-roles.patch
     ./host-git-guard.patch
   ];
 
@@ -345,6 +346,8 @@ stdenv.mkDerivation (finalAttrs: {
       src/main/native-chat/nix-native-migration.test.ts \
       src/main/runtime/rpc/methods/nix-desktop-bot.test.ts \
       src/main/bots/desktop-bot-auto-steer.test.ts \
+      src/main/bots/nix-bot-role.test.ts \
+      src/renderer/src/components/bots/nix-bot-role.test.tsx \
       src/main/bots/desktop-voice-side.test.ts \
       src/main/runtime/rpc/methods/bots-voice-side.test.ts \
       src/main/bots/bot-chat-session.test.ts \

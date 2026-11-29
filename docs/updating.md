@@ -343,6 +343,20 @@ Treat a bump as a hardware change and test it on the device.
   instead of above it,
   and [`approved-plugins.patch`](../pkgs/orca-ade/approved-plugins.patch), which
   treats the plugins in `approvedPlugins` as consented. Rebase
+  [`bot-roles.patch`](../pkgs/orca-ade/bot-roles.patch), which adds a bot's
+  role (Manager, Reviewer, Quality Assurance, Operations or Researcher), chosen
+  in the bot's settings and shown in smaller, dim italics after its name on
+  the Bots sidebar's cards and search results, the bot panel's header and the
+  settings card. A role that doesn't fit whole is hidden, never truncated, and
+  moves to the name's tooltip. Unfolded bot rows also drop the fold strip's
+  width at rest at every width, as upstream does only below 15rem; the role's
+  fit counts the strip's hover width (`foldStripReserve` in `BotRow.tsx`), so
+  check a role neither appears nor hides on hover when Orca changes that strip.
+  The patch also moves `applyBotMemberUpdates` into `bot-member-capacity.ts`
+  to keep `bots-params.ts` under upstream's line limit.
+  It is saved as `role` on the bot in Orca's profile and in the home's
+  `bot.json`; a missing or unknown role reads as none. An upstream build drops the field when it next saves the bot, so
+  check the roles survive an upgrade. Rebase
   [`host-git-guard.patch`](../pkgs/orca-ade/host-git-guard.patch), which sends
   Orca's `git`, `gh` and `glab` through the
   [host Git wrapper](agent-sandbox-orca.md#orcas-own-git-on-the-host), and check
