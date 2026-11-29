@@ -7,6 +7,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 import unittest
 
 import broker
@@ -52,6 +53,8 @@ class FakeJmap:
         self.identity_sets = 0
         self.submissions = []
         self.unauthorized = 0
+        self.drop_submission_reply = 0
+        self.refuse_submission = False
         self.lock = threading.Lock()
         fake = self
 
@@ -89,7 +92,14 @@ class FakeJmap:
                     return
                 request = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
                 with fake.lock:
-                    self.send_json({"methodResponses": fake.run(request["methodCalls"])})
+                    responses = fake.run(request["methodCalls"])
+                    if fake.drop_submission_reply and any(
+                        c[0] == "EmailSubmission/set" for c in request["methodCalls"]
+                    ):
+                        fake.drop_submission_reply -= 1
+                        self.close_connection = True
+                        return
+                    self.send_json({"methodResponses": responses})
 
         self.httpd = http.server.ThreadingHTTPServer(("127.0.0.1", 0), H)
         self.port = self.httpd.server_address[1]
@@ -176,6 +186,8 @@ class FakeJmap:
             }
             self.last_created = eid
             created[key] = {"id": eid}
+        for eid in args.get("destroy", []):
+            self.emails.pop(eid, None)
         for eid, patch in args.get("update", {}).items():
             for path, value in patch.items():
                 kind, key = path.split("/", 1)
@@ -186,6 +198,8 @@ class FakeJmap:
         return {"created": created}
 
     def EmailSubmission_set(self, args):
+        if self.refuse_submission:
+            return {"notCreated": {k: {"type": "forbiddenToSend"} for k in args["create"]}}
         created = {}
         for key, value in args["create"].items():
             self.submissions.append(value)
@@ -450,7 +464,7 @@ class MailTest(unittest.TestCase):
 
     def test_missing_secrets_fail_closed(self):
         os.unlink(self.config["domainFile"])
-        self.refused("kanna", {"op": "list"}, "agent-mail-domain")
+        self.refused("kanna", {"op": "list"}, "fastmail-domain-agent")
         with open(self.config["domainFile"], "w") as f:
             f.write("example.com")
         os.unlink(self.config["tokenFile"])
@@ -479,6 +493,127 @@ class MailTest(unittest.TestCase):
             env=full,
             cwd=cwd,
         )
+
+    def grant_one(self):
+        return self.ok(
+            None, {"op": "grant", "agent": "kanna", "to": ["bob@gmail.test"], "purpose": "once", "maxSends": 1}
+        )["grant"]
+
+    def test_lost_reply_keeps_the_reservation_and_reconciles(self):
+        grant = self.grant_one()
+        message = {"op": "send", "to": ["bob@gmail.test"], "subject": "s", "text": "t", "grant": grant["id"]}
+        self.fake.drop_submission_reply = 1
+        self.refused("kanna", message, "outcome is unknown")
+        self.assertEqual(len(self.fake.submissions), 1)
+        for _ in range(3):
+            self.refused("kanna", message, "used all 1 sends")
+        self.assertEqual(len(self.fake.submissions), 1)
+        sends = self.ok("kanna", {"op": "sent"})["sends"]
+        self.assertEqual([r["status"] for r in sends], ["sent"])
+        self.assertEqual(len(self.fake.submissions), 1)
+        self.assertEqual(self.records("reconcile")[-1]["result"], "sent")
+
+    def test_lost_reply_counts_against_rate_limits(self):
+        message = {"op": "send", "to": ["jesse@example.com"], "subject": "s", "text": "t"}
+        self.fake.drop_submission_reply = 3
+        for _ in range(3):
+            self.refused("kanna", message, "outcome is unknown")
+        self.refused("kanna", message, "in the last hour")
+        self.assertEqual(len(self.fake.submissions), 3)
+
+    def test_crash_mid_send_survives_restart(self):
+        grant = self.grant_one()
+        mail = broker.Mail(self.config, self.jmap, broker.State(self.state_path))
+
+        class Crash(BaseException):
+            pass
+
+        def crash(*a, **k):
+            raise Crash()
+
+        mail.submit = crash
+        with self.assertRaises(Crash):
+            mail.send("kanna", {"to": ["bob@gmail.test"], "subject": "s", "text": "t", "grant": grant["id"]})
+        restarted = broker.State(self.state_path)
+        self.assertEqual([r["status"] for r in restarted.sends], ["uncertain"])
+        self.assertEqual(restarted.grants[grant["id"]]["sends"], 1)
+        self.assertEqual(len(restarted.grants[grant["id"]]["messageIds"]), 1)
+        again = broker.Mail(self.config, self.jmap, restarted)
+        with self.assertRaises(broker.Refused):
+            again.send("kanna", {"to": ["bob@gmail.test"], "subject": "s", "text": "t", "grant": grant["id"]})
+        self.assertEqual(self.fake.submissions, [])
+        self.assertEqual([r["status"] for r in again.sent("kanna")["sends"]], ["uncertain"])
+
+    def test_definite_refusal_releases_the_reservation(self):
+        grant = self.grant_one()
+        message = {"op": "send", "to": ["bob@gmail.test"], "subject": "s", "text": "t", "grant": grant["id"]}
+        self.fake.refuse_submission = True
+        self.refused("kanna", message, "forbiddenToSend")
+        self.assertEqual(broker.State(self.state_path).sends, [])
+        self.assertFalse([e for e in self.fake.emails.values() if "drafts" in e["mailboxIds"]])
+        self.fake.refuse_submission = False
+        self.ok("kanna", message)
+
+    def test_client_finds_only_exact_bot_homes(self):
+        bots = os.path.join(self.tmp.name, "home", ".orca", "bots")
+        os.makedirs(os.path.join(bots, "kanna", "workspaces", "x"))
+        os.symlink(os.path.join(bots, "kanna"), os.path.join(self.tmp.name, "link"))
+        env = {"HOME": os.path.join(self.tmp.name, "home")}
+        self.assertIn("mailbox kanna@example.com", self.client("list", env=env, cwd=os.path.join(bots, "kanna")).stdout)
+        for cwd in (os.path.join(bots, "kanna", "workspaces", "x"), os.path.join(self.tmp.name, "link"), bots):
+            result = self.client("list", env={**env, "PWD": cwd}, cwd=cwd)
+            self.assertIn("workers have none", result.stderr, (cwd, result.stdout))
+
+    def test_one_agent_cannot_starve_others_or_control(self):
+        broker.READ_DEADLINE = 1
+        hogs = []
+        try:
+            for _ in range(20):
+                c = socket.socket(socket.AF_UNIX)
+                c.connect(self.sock("kanna"))
+                c.sendall(b"{")
+                hogs.append(c)
+            time.sleep(0.2)
+            self.ok("tohru", {"op": "identity-status"})
+            self.ok(None, {"op": "grants"})
+            started = time.monotonic()
+            hogs[0].settimeout(5)
+            reply = b""
+            while not reply.endswith(b"\n"):
+                chunk = hogs[0].recv(4096)
+                if not chunk:
+                    break
+                reply += chunk
+            self.assertLess(time.monotonic() - started, 3)
+            self.assertIn(b"not received in time", reply)
+            trickle = socket.socket(socket.AF_UNIX)
+            trickle.connect(self.sock("tohru"))
+            hogs.append(trickle)
+            started = time.monotonic()
+            trickle.settimeout(5)
+            data = b""
+            for _ in range(8):
+                try:
+                    trickle.sendall(b" ")
+                except OSError:
+                    break
+                time.sleep(0.25)
+                trickle.setblocking(False)
+                try:
+                    data += trickle.recv(4096)
+                except BlockingIOError:
+                    pass
+                trickle.setblocking(True)
+                if data:
+                    break
+            self.assertIn(b"not received in time", data)
+            self.assertLess(time.monotonic() - started, 2.5)
+            time.sleep(1.2)
+            self.ok("kanna", {"op": "identity-status"})
+        finally:
+            broker.READ_DEADLINE = 10
+            for c in hogs:
+                c.close()
 
     def test_client(self):
         result = self.client("--agent", "kanna", "identity", "status")

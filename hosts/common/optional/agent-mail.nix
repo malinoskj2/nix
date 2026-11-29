@@ -60,21 +60,21 @@ in
 
     agentBroker.secrets = {
       fastmail-token-agent = { };
-      agent-mail-domain = { };
+      fastmail-domain-agent = { };
     };
 
     environment.etc."agent-broker/mail.json".text = builtins.toJSON {
       inherit (cfg) agents;
       inherit (cfg) ownerLocalParts ownerAddresses limits;
       tokenFile = broker.secrets.fastmail-token-agent.path;
-      domainFile = broker.secrets.agent-mail-domain.path;
+      domainFile = broker.secrets.fastmail-domain-agent.path;
     };
 
     agentBroker.services.mail = {
       description = "Agent mail broker";
       secrets = [
         "fastmail-token-agent"
-        "agent-mail-domain"
+        "fastmail-domain-agent"
       ];
       path = [ pkgs.agent-mail ];
       script = "exec agent-mail-broker --config /etc/agent-broker/mail.json";

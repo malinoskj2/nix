@@ -53,6 +53,8 @@ agent-mail send --to <addr> --subject "..." --text-file reply.txt --reply-to <id
   without his OK, and never email other agents to coordinate; use Orca.
 - `--grant` uses that grant's send allowance and makes replies in that thread
   `expected`. `agent-mail grants` lists your live grants.
+- If a send reports its outcome is unknown, don't send it again: it still counts.
+  `agent-mail sent` lists your sends of the last day and checks unknown ones.
 - Plain text, To and Cc only, at most 10 recipients. Sends are rate-limited; every send
   and read is logged (who, when, counterpart, subject).
 

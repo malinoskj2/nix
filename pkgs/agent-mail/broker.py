@@ -21,7 +21,8 @@ MAX_SUBJECT = 300
 MAX_RECIPIENTS = 10
 MAX_LIST = 50
 MAX_TTL = 7 * 86400
-MAX_REQUESTS = 8
+MAX_REQUESTS = 4
+READ_DEADLINE = 10
 IDLE_TIMEOUT = 60
 SESSION_TTL = 600
 FASTMAIL_AUTHSERV = ".messagingengine.com"
@@ -206,6 +207,10 @@ class State:
             data = {}
         self.grants = data.get("grants", {})
         self.sends = data.get("sends", [])
+        # A send still pending at load was cut off mid-submission: it may have gone out.
+        for record in self.sends:
+            if record.get("status") == "pending":
+                record["status"] = "uncertain"
 
     def save(self):
         now = time.time()
@@ -214,7 +219,14 @@ class State:
         tmp = self.path + ".tmp"
         with open(tmp, "w") as f:
             json.dump({"grants": self.grants, "sends": self.sends}, f)
+            f.flush()
+            os.fsync(f.fileno())
         os.replace(tmp, self.path)
+        directory = os.open(os.path.dirname(os.path.abspath(self.path)), os.O_RDONLY)
+        try:
+            os.fsync(directory)
+        finally:
+            os.close(directory)
 
     def live(self, agent, now=None):
         now = now or time.time()
@@ -236,7 +248,9 @@ class Mail:
         except OSError:
             domain = ""
         if not DOMAIN.match(domain):
-            raise Refused("the mail broker has no mail domain yet; the owner adds agent-mail-domain with `secret add`")
+            raise Refused(
+                "the mail broker has no mail domain yet; the owner adds fastmail-domain-agent with `secret add`"
+            )
         return domain
 
     def me(self, agent):
@@ -492,32 +506,53 @@ class Mail:
                     email["inReplyTo"] = pmid[:1]
                     email["references"] = (prefs + pmid[:1])[-20:]
             roles = self.jmap.roles()
-            reply = self.jmap.call(
-                ("Email/set", {"create": {"e": email}}, "e"),
-                (
-                    "EmailSubmission/set",
-                    {
-                        "create": {
-                            "s": {
-                                "identityId": identity["id"],
-                                "emailId": "#e",
-                                "envelope": {"mailFrom": {"email": me}, "rcptTo": [{"email": a} for a in recipients]},
-                            }
-                        },
-                        "onSuccessUpdateEmail": {
-                            "#s": {
-                                f"mailboxIds/{roles['drafts']}": None,
-                                f"mailboxIds/{roles['sent']}": True,
-                                "keywords/$draft": None,
-                            }
-                        },
-                    },
-                    "s",
-                ),
-            )
+            # Reserve the allowance and the Message-ID durably before submitting, so a lost reply
+            # or a crash can't let a retry send past the limits.
+            record = {
+                "agent": agent,
+                "ts": time.time(),
+                "messageId": mid,
+                "grant": grant and grant["id"],
+                "status": "pending",
+                "to": recipients,
+                "subject": clip(subject),
+            }
+            self.state.sends.append(record)
+            if grant:
+                grant["sends"] = grant.get("sends", 0) + 1
+                grant.setdefault("messageIds", []).append(mid)
+            self.state.save()
+            try:
+                reply = self.submit(email, identity, me, recipients, roles)
+            except Exception as error:  # noqa: BLE001
+                record["status"] = "uncertain"
+                self.state.save()
+                log(
+                    event="send",
+                    agent=agent,
+                    result="uncertain",
+                    to=recipients,
+                    subject=clip(subject),
+                    error=clip(error),
+                )
+                raise Refused(
+                    f"the send's outcome is unknown ({clip(error, 120)}). It still counts against your limits; don't send "
+                    "it again. `agent-mail sent` checks Fastmail for it by Message-ID."
+                ) from None
             created = (reply["e"].get("created") or {}).get("e")
             submitted = (reply["s"].get("created") or {}).get("s")
             if not created or not submitted:
+                # Fastmail answered that nothing was submitted, so the reservation is released.
+                self.state.sends.remove(record)
+                if grant:
+                    grant["sends"] -= 1
+                    grant["messageIds"].remove(mid)
+                self.state.save()
+                if created:
+                    try:
+                        self.jmap.call(("Email/set", {"destroy": [created["id"]]}, "d"))
+                    except Refused:
+                        pass
                 error = (
                     (reply["e"].get("notCreated") or {}).get("e") or (reply["s"].get("notCreated") or {}).get("s") or {}
                 )
@@ -530,10 +565,8 @@ class Mail:
                     error=clip(error.get("type")),
                 )
                 raise Refused(f"Fastmail didn't send it: {error.get('type')} {clip(error.get('description'))}")
-            self.state.sends.append({"agent": agent, "ts": time.time()})
-            if grant:
-                grant["sends"] = grant.get("sends", 0) + 1
-                grant.setdefault("messageIds", []).append(mid)
+            record["status"] = "sent"
+            record["emailId"] = created.get("id")
             self.state.save()
         log(
             event="send",
@@ -552,6 +585,73 @@ class Mail:
             "to": recipients,
             "grant": grant and grant["id"],
         }
+
+    def submit(self, email, identity, me, recipients, roles):
+        return self.jmap.call(
+            ("Email/set", {"create": {"e": email}}, "e"),
+            (
+                "EmailSubmission/set",
+                {
+                    "create": {
+                        "s": {
+                            "identityId": identity["id"],
+                            "emailId": "#e",
+                            "envelope": {"mailFrom": {"email": me}, "rcptTo": [{"email": a} for a in recipients]},
+                        }
+                    },
+                    "onSuccessUpdateEmail": {
+                        "#s": {
+                            f"mailboxIds/{roles['drafts']}": None,
+                            f"mailboxIds/{roles['sent']}": True,
+                            "keywords/$draft": None,
+                        }
+                    },
+                },
+                "s",
+            ),
+        )
+
+    def sent(self, agent):
+        """This agent's sends of the last day, reconciling uncertain ones by Message-ID; never resubmits."""
+        with self.state.lock:
+            records = [r for r in self.state.sends if r["agent"] == agent]
+            changed = False
+            for record in records:
+                if record.get("status") not in ("uncertain", "pending") or not record.get("messageId"):
+                    continue
+                found = self.jmap.call(
+                    (
+                        "Email/query",
+                        {"filter": {"header": ["Message-ID", f"<{record['messageId']}>"]}, "limit": 5},
+                        "q",
+                    ),
+                    (
+                        "Email/get",
+                        {
+                            "#ids": {"resultOf": "q", "name": "Email/query", "path": "/ids"},
+                            "properties": ["mailboxIds", "keywords", "headers"],
+                        },
+                        "g",
+                    ),
+                )["g"].get("list", [])
+                found = [
+                    e for e in found if record["messageId"] in message_ids(" ".join(header_values(e, "Message-ID")))
+                ]
+                sent_box = self.jmap.roles()["sent"]
+                if any(
+                    sent_box in (e.get("mailboxIds") or {}) and "$draft" not in (e.get("keywords") or {}) for e in found
+                ):
+                    record["status"] = "sent"
+                    changed = True
+                    log(event="reconcile", agent=agent, messageId=record["messageId"], result="sent")
+            if changed:
+                self.state.save()
+            return {
+                "ok": True,
+                "sends": [
+                    {k: r.get(k) for k in ("ts", "messageId", "status", "to", "subject", "grant")} for r in records
+                ],
+            }
 
     def grants(self, agent):
         return {"ok": True, "grants": [self.public(g) for g in self.state.live(agent)]}
@@ -574,6 +674,8 @@ class Mail:
             return self.send(agent, request)
         if op == "grants":
             return self.grants(agent)
+        if op == "sent":
+            return self.sent(agent)
         raise Refused(f"unknown op {op!r}")
 
     def control_op(self, request):
@@ -641,10 +743,7 @@ class Handler(socketserver.StreamRequestHandler):
             return
         request = {}
         try:
-            line = self.rfile.readline(MAX_LINE + 1)
-            if len(line) > MAX_LINE:
-                raise Refused("request too long")
-            request = json.loads(line or b"{}")
+            request = json.loads(self.read_request() or b"{}")
             if not isinstance(request, dict):
                 raise Refused("bad request: expected a JSON object")
             if self.server.agent is None:
@@ -667,6 +766,27 @@ class Handler(socketserver.StreamRequestHandler):
                 error=clip(reply["error"], 300),
             )
         self.reply(reply)
+
+    def read_request(self):
+        """One request line, within an absolute deadline however slowly it trickles in."""
+        deadline = time.monotonic() + READ_DEADLINE
+        data = b""
+        while b"\n" not in data:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise Refused("request not received in time")
+            self.connection.settimeout(remaining)
+            try:
+                chunk = self.connection.recv(65536)
+            except TimeoutError:
+                raise Refused("request not received in time") from None
+            if not chunk:
+                break
+            data += chunk
+            if len(data) > MAX_LINE:
+                raise Refused("request too long")
+        self.connection.settimeout(IDLE_TIMEOUT)
+        return data.split(b"\n", 1)[0]
 
     def reply(self, reply):
         try:
@@ -692,14 +812,16 @@ class Server(socketserver.ThreadingMixIn, socketserver.UnixStreamServer):
 
 def serve(root, config, jmap, state):
     mail = Mail(config, jmap, state)
-    slots = threading.BoundedSemaphore(MAX_REQUESTS)
-    servers = [Server(os.path.join(root, "control.sock"), mail, None, slots)]
+    # Each socket admits its own few requests, so one agent can't starve another or the control socket.
+    servers = [Server(os.path.join(root, "control.sock"), mail, None, threading.BoundedSemaphore(MAX_REQUESTS))]
     for agent in config["agents"]:
         if not AGENT.match(agent):
             raise SystemExit(f"bad agent name {agent!r}")
         directory = os.path.join(root, "agent", agent)
         os.makedirs(directory, exist_ok=True)
-        servers.append(Server(os.path.join(directory, "mail.sock"), mail, agent, slots))
+        servers.append(
+            Server(os.path.join(directory, "mail.sock"), mail, agent, threading.BoundedSemaphore(MAX_REQUESTS))
+        )
     threads = [threading.Thread(target=s.serve_forever, daemon=True) for s in servers]
     for t in threads:
         t.start()

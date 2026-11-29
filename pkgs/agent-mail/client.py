@@ -18,6 +18,17 @@ def in_sandbox():
     return bool(os.environ.get("AGENT_MAIL_SOCKET"))
 
 
+def bot_home(cwd):
+    """The bot whose home is exactly cwd, with no symlink in the way; workers under a bot home get none."""
+    bots = os.path.realpath(BOTS)
+    parent, name = os.path.split(os.path.normpath(cwd))
+    if os.path.realpath(parent) != bots or os.path.islink(os.path.join(bots, name)):
+        return None
+    if os.path.realpath(cwd) != os.path.join(bots, name) or not re.match(r"^[a-z][a-z0-9-]{0,31}$", name):
+        return None
+    return name
+
+
 def agent_socket(agent):
     if in_sandbox():
         if agent:
@@ -29,10 +40,9 @@ def agent_socket(agent):
             )
         return path
     if not agent:
-        here = os.path.realpath(os.getcwd())
-        bots = os.path.realpath(BOTS)
-        if here.startswith(bots + os.sep):
-            agent = here[len(bots) + 1 :].split(os.sep, 1)[0]
+        here = os.getcwd()
+        logical = os.environ.get("PWD")
+        agent = bot_home(logical if logical and os.path.realpath(logical) == here else here)
     if not agent:
         fail(
             "no mailbox for this session: only bots have one, found from a bot home (~/.orca/bots/<name>); workers have none"
@@ -152,6 +162,8 @@ def main(argv=None):
     send.add_argument("--reply-to", help="message id this answers, for threading")
     send.add_argument("--grant", help="grant id Jesse recorded for these recipients")
 
+    sub.add_parser("sent", help="your sends of the last day, with uncertain ones checked against Fastmail")
+
     grants = sub.add_parser("grants", help="list live grants (yours; --all on the host for every agent)")
     grants.add_argument("--all", action="store_true")
 
@@ -207,6 +219,14 @@ def main(argv=None):
         reply = call(agent_socket(args.agent), request)
         if not args.json:
             print(f"sent {reply['id']} from {reply['from']} to {', '.join(reply['to'])}")
+            return
+    elif args.cmd == "sent":
+        reply = call(agent_socket(args.agent), {"op": "sent"})
+        if not args.json:
+            for r in reply["sends"]:
+                print(f"{r['status']:<9}  {r['messageId']}  to={','.join(r.get('to') or [])}  {r.get('subject') or ''}")
+            if not reply["sends"]:
+                print("(no sends in the last day)")
             return
     elif args.cmd == "grants":
         if args.all:

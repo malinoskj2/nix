@@ -1013,6 +1013,8 @@ symlinkJoin {
           cp ${./agent-sandbox-preview-ports.sh} agent-sandbox-preview-ports.sh
           cp ${./test-launcher-mounts.py} test-launcher-mounts.py
           python3 -B test-launcher-mounts.py -v
+          cp ${./test-mail-mount.py} test-mail-mount.py
+          python3 -B test-mail-mount.py -v
           touch $out
         '';
     previewPortsTests =

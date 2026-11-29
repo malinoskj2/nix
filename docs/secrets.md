@@ -333,7 +333,7 @@ be rotated and revoked on its own:
   [mail broker](agent-mail.md) reads. The egress proxy doesn't inject it:
   a raw token in a sandbox could read the whole account and send as anyone.
 
-The broker also reads `agentBroker.secrets.agent-mail-domain`, the agents' mail
+The broker also reads `agentBroker.secrets.fastmail-domain-agent`, the agents' mail
 domain on one line, which stays out of the public repository.
 
 Create each token in Fastmail's settings with only the scopes it needs (the
@@ -342,7 +342,7 @@ agents' token needs mail and submission), then:
 ```sh
 secret add fastmail-token         # or rotate; prompts without echo
 secret add fastmail-token-agent
-secret add agent-mail-domain      # the bare domain, such as example.com
+secret add fastmail-domain-agent  # the bare domain, such as example.com
 secret apply
 ```
 

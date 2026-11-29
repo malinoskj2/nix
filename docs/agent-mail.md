@@ -4,7 +4,7 @@ Each Orca bot has its own mailbox: an address named for it, such as
 `kanna@example.com`, on a domain whose catch-all delivers every address to one
 Fastmail account. Agents read and send through `agent-broker-mail`, a host
 broker that holds the Fastmail token (`fastmail-token-agent`) and the domain
-(`agent-mail-domain`) as [broker secrets](secrets.md#the-fastmail-api-tokens).
+(`fastmail-domain-agent`) as [broker secrets](secrets.md#the-fastmail-api-tokens).
 The `agent-mail` command is the client; the `agent-mail` skill and shared rule
 tell agents how to use it.
 
@@ -14,8 +14,9 @@ tell agents how to use it.
 serves one socket per bot at `/run/agent-broker/mail/agent/<bot>/mail.sock`,
 and the socket a request arrives on is the caller's identity. The sandbox
 launcher mounts only the bot's own directory, at `/run/agent-mail`, into a
-sandbox started from that bot's home (`~/.orca/bots/<bot>`, judged on resolved
-paths). Worker sandboxes get none, so workers have no mailbox.
+sandbox started in exactly that bot's home (`~/.orca/bots/<bot>`, with no
+symlink in the path). Worker sandboxes get none, including workers a bot starts
+in workspaces under its home, so workers have no mailbox.
 
 Tohru and Chad run on the host as jesse, who can already read
 `/run/secrets/fastmail-token`, so on the host the client picks the socket from
@@ -35,6 +36,15 @@ convention there, not a boundary.
   `ownerAddresses`) need nothing. Any other recipient must be in the `--to` list
   of a live grant passed with `--grant`. Plain text, To and Cc only, at most 10
   recipients.
+- **Reservations.** Before submitting, the broker durably records the send, its
+  Message-ID and its share of the grant and rate limits. If Fastmail's answer is
+  lost, or the broker stops mid-send, the send stays counted as `uncertain`, and
+  replies to its Message-ID still match the grant. `agent-mail sent` checks
+  Fastmail for uncertain sends by Message-ID and never resubmits. Only a clear
+  refusal from Fastmail releases the reservation.
+- **Admission.** Each agent's socket and the control socket admit 4 requests at
+  a time of their own, and a request must arrive in full within 10 seconds, so
+  one agent can't stall another or the control socket.
 - **Rate limits.** `agentBroker.mail.limits`: 10 sends an hour and 40 a day per
   agent, 100 a day in all, by default.
 - **Logging.** Every list, read, send, identity creation, grant and refusal goes

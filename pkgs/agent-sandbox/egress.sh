@@ -23,16 +23,18 @@ egress_control() {
   printf '%s\n' "$reply"
 }
 
-# The bot whose home holds the workdir, on resolved paths. Workers get no mailbox.
+# The bot whose home is exactly the workdir, with no symlink in the way. Workers, including the
+# ones bots start in workspaces under their homes, get no mailbox.
 mail_bot() {
-  local here bots rel
-  here=$(cd "$workdir" 2>/dev/null && pwd -P) || return 1
+  local bots name dir
   bots=$(cd "$HOME/.orca/bots" 2>/dev/null && pwd -P) || return 1
-  [[ $here == "$bots"/?* ]] || return 1
-  rel=${here#"$bots"/}
-  rel=${rel%%/*}
-  [[ $rel =~ ^[a-z][a-z0-9-]{0,31}$ ]] || return 1
-  printf '%s\n' "$rel"
+  dir=${workdir%/}
+  [[ ${dir%/*} == "$HOME/.orca/bots" || ${dir%/*} == "$bots" ]] || return 1
+  name=${dir##*/}
+  [[ $name =~ ^[a-z][a-z0-9-]{0,31}$ ]] || return 1
+  [[ ! -L $bots/$name && -d $bots/$name ]] || return 1
+  [[ $(cd "$dir" 2>/dev/null && pwd -P) == "$bots/$name" ]] || return 1
+  printf '%s\n' "$name"
 }
 
 egress_init() {
