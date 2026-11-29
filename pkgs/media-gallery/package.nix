@@ -64,7 +64,7 @@ stdenvNoCC.mkDerivation {
   installPhase = ''
     runHook preInstall
     mkdir -p fonts $out/lib/media-gallery/fonts
-    install -m644 *.ts package.json gallery.html $out/lib/media-gallery/
+    install -m644 *.ts *.js *.html *.css package.json $out/lib/media-gallery/
     for tarball in ${lib.escapeShellArgs fonts}; do
       tar -xzf "$tarball" -C fonts --strip-components=2 package/files
     done

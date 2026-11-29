@@ -3,7 +3,8 @@ import type { HelpPage } from './help.ts';
 import { statuses } from './manifest.ts';
 import type { Status } from './manifest.ts';
 
-const commands = ['init', 'batch', 'add', 'mark', 'edit', 'remove', 'section', 'list', 'serve', 'url', 'stop', 'hub', '_run'] as const;
+const commands = ['init', 'batch', 'add', 'mark', 'edit', 'remove', 'section', 'list', 'serve', 'url', 'stop', 'hub',
+  'review-submit', 'review-result', 'review-access', '_run', '_review-notify'] as const;
 type Command = typeof commands[number];
 type Scope = 'main' | Command;
 type Option = 'caption' | 'note' | 'ask' | 'section' | Status | 'dir' | 'title' | 'section-note' | 'all' | 'local' | 'port' | 'bind' | 'url' | 'discover';
@@ -58,6 +59,11 @@ const specs: Record<Scope, Spec> = {
   stop: { summary: 'unpublish the gallery and stop any local server' },
   hub: { options: [value('port'), value('bind'), value('url', 'public base URL (default: http://<LAN address>:<port>)'),
     value('discover', 'register galleries found under these roots')], summary: 'serve every registered gallery (the long-running host service)' },
+  'review-submit': { positional: { name: 'file', min: 0, max: 1, text: 'JSON submission (default: stdin)' },
+    summary: 'publish a durable review round and print its receipt' },
+  'review-result': { positional: { name: 'receipt', min: 1, max: 1 }, summary: 'read the decision for a review round' },
+  'review-access': { summary: 'print the reviewer access link on the host' },
+  '_review-notify': { positional: { name: 'receipt dispatch reference', min: 3, max: 3 } },
   _run: { options: [{ ...value('port'), required: true }] },
 };
 

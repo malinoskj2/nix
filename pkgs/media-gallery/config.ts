@@ -1,6 +1,9 @@
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 
+const homeState = join(homedir(), '.local/state');
+const reviewState = nonEmpty(process.env['MEDIA_GALLERY_REVIEW_STATE']) ?? join(homeState, 'media-gallery-reviews');
+
 export class GalleryError extends Error {
   override readonly name = 'GalleryError';
 }
@@ -16,7 +19,11 @@ function columns(): number {
 }
 
 export const config = {
-  registry: nonEmpty(process.env['MEDIA_GALLERY_REGISTRY']) ?? join(homedir(), '.local/state/media-gallery'),
+  registry: nonEmpty(process.env['MEDIA_GALLERY_REGISTRY']) ?? join(homeState, 'media-gallery'),
+  reviewState,
+  orca: nonEmpty(process.env['ORCA_CLI_COMMAND']),
+  orcaSession: nonEmpty(process.env['ORCA_AGENT_SESSION_ID']),
+  orcaTerminal: nonEmpty(process.env['ORCA_TERMINAL_HANDLE']),
   directory: nonEmpty(process.env['MEDIA_GALLERY_DIR']),
   template: process.env['MEDIA_GALLERY_TEMPLATE'] ?? join(import.meta.dirname, 'gallery.html'),
   fonts: process.env['MEDIA_GALLERY_FONTS'] ?? join(import.meta.dirname, 'fonts'),

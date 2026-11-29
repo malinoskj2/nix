@@ -14,6 +14,7 @@ import { config, GalleryError } from './config.ts';
 import { galleryServer } from './http.ts';
 import { json } from './json.ts';
 import { expandUser, hasCode, isFile, isRecord, isSystemError, readJson, registerIfPossible, resolvedPath, Gallery } from './manifest.ts';
+import { publishReviewCredential } from './review-access.ts';
 
 interface HubInfo {
   url: string;
@@ -383,6 +384,7 @@ interface HubOptions {
 }
 
 export async function runHub(options: HubOptions): Promise<void> {
+  publishReviewCredential();
   discover(options.roots);
   const server = galleryServer();
   const port = await listen(server, options.bind, options.port);
@@ -394,7 +396,8 @@ export async function runHub(options: HubOptions): Promise<void> {
   });
   async function publish(): Promise<void> {
     try {
-      const url = options.url === undefined || options.url === '' ? `http://${await lanAddress()}:${port}` : options.url;
+      const address = options.bind === '' || options.bind === '0.0.0.0' ? await lanAddress() : options.bind;
+      const url = options.url === undefined || options.url === '' ? `http://${address}:${port}` : options.url;
       if (!closed) publishHub(url, port);
     } catch (error) {
       process.stderr.write(`media-gallery: ${String(error)}\n`);

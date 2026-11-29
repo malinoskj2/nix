@@ -19,6 +19,8 @@
       ];
       Restart = "always";
       RestartSec = 5;
+      StateDirectory = "media-gallery-reviews";
+      StateDirectoryMode = "0700";
     };
     Install.WantedBy = [ "default.target" ];
   };

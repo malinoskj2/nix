@@ -34,6 +34,10 @@ export async function fixture(test: TestContext): Promise<Fixture> {
     COLUMNS: '80',
     MEDIA_GALLERY_DIR: dir,
     MEDIA_GALLERY_REGISTRY: registry,
+    MEDIA_GALLERY_REVIEW_STATE: join(root, 'review-state'),
+    ORCA_CLI_COMMAND: undefined,
+    ORCA_AGENT_SESSION_ID: undefined,
+    ORCA_TERMINAL_HANDLE: undefined,
     MEDIA_GALLERY_TEMPLATE: join(import.meta.dirname, '../gallery.html'),
     MEDIA_GALLERY_FONTS: join(root, 'fonts'),
   };

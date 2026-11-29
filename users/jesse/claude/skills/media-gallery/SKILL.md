@@ -9,6 +9,51 @@ description: Present images and videos to the human in a live, mobile-friendly g
 
 ## Workflow
 
+Use a project review when the human needs to record a decision, compare
+revisions, or keep links after a worktree is removed.
+
+### Submit a project review
+
+1. Save the media under the worktree's `.tmp/` directory. Use an identifier for
+   the repository and one for the change. Keep both identifiers across revisions.
+2. Pass a JSON spec to `media-gallery review-submit` on stdin or as a filename.
+   Asset paths are relative to the command's working directory.
+
+   ```json
+   {
+     "repo": "dragon",
+     "change": "idle-framing",
+     "title": "Idle animation framing",
+     "text": "Choose the framing that leaves room for the tail on mobile.",
+     "options": [
+       {"id": "tight", "label": "Tight crop", "assets": [".tmp/tight.mp4"]},
+       {"id": "wide", "label": "Wide crop", "text": "Adds room on the left.", "assets": [".tmp/wide.mp4"]}
+     ]
+   }
+   ```
+
+3. Give the human the printed review URL. Keep the printed receipt.
+   The hub copies the assets into its own storage. While the submitting
+   sandbox is running, Orca sends the decision to its dispatch. Use
+   `media-gallery review-result REPO/CHANGE/ROUND` to retrieve the decision
+   later, including after the submitting sandbox exits.
+4. If the human requests changes, add `"previous": "ROUND"` to the next
+   submission. Use the round ID from the receipt or decision link. The next
+   round appears on the same page alongside the earlier round and decision.
+
+On the host, run `media-gallery review-access` and open the link in the browser
+where you want to review. The access link grants permission to save decisions and
+frame notes. Share the ordinary review URL to show a round without granting that
+permission. The hub is available on the LAN.
+
+Open **Needs review** for all pending rounds, or choose a repository to see its
+changes. Select an option to approve it. To request changes, enter feedback and
+select a preferred starting option if you have one. Use **Next review** to
+advance. Open **Compare media or annotate a clip** to compare stills at the same
+zoom, play clips together, or save a link to a paused frame.
+
+### Publish a gallery for chat feedback
+
 1. Save the media under the repo's `.tmp/` as usual. In the sandbox, keep it in a shared directory (a repository under `~/projects`, `~/orca/workspaces` or `~/nix`), since the hub on the host reads the files from the same paths.
 2. For a new task, start a fresh gallery: `media-gallery init --title "<the task>"`. Skip this for follow-up batches in the same task.
 3. Publish each batch you show the human with one `batch` command and a JSON spec on stdin. Every item is checked before anything changes, so a missing file or unknown key fails the whole batch.
