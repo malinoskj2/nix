@@ -1,0 +1,129 @@
+import { replaceProcess, requireCommands } from './processes.ts'
+import { BONSAI, DENSE_BOOKING, MOE_PROFILES, moeBooking, preparedPack, resolveModel } from './models.ts'
+import { additionalConfiguration, checkedOpenCode } from './open-code.ts'
+import type { ListedModel } from './open-code.ts'
+import { serveOpenCode } from './interactive.ts'
+import type { Entry } from './interactive.ts'
+import type { Settings } from './settings.ts'
+
+const CONTEXT = 65536
+const CHAT_COMMANDS = new Set(['run', 'serve', 'web'])
+const INFO_FLAGS = new Set(['-h', '--help', '-v', '--version'])
+
+const DENSE = [
+  ['qwen3.8-27b', 'Qwen3.8-27B-Q5_K_M.gguf', 'Qwen3.8 27B'],
+  ['qwen3.8-27b-uncensored', 'Qwen3.8-27B-Uncensored-Q5_K_M.gguf', 'Qwen3.8 27B Uncensored'],
+] as const
+
+const MOE = [
+  ['qwen3.8-flash-next', 'Qwen3.8-Flash-Next-GSQ-RCO-IQ3_XXS-00001-of-00002.gguf', 'Flash-Next'],
+  ['qwen3.8-flash-next-uncensored', 'Qwen3.8-Flash-Next-GSQ-RCO-abliterated-IQ3_XXS-00001-of-00002.gguf', 'Flash-Next Uncensored'],
+] as const
+
+class UnbuiltPack extends Error {}
+
+export function needsLocalModels(argv: readonly string[]): boolean {
+  if (argv.some(arg => INFO_FLAGS.has(arg))) return false
+  const [first] = argv
+  return first === undefined || first.startsWith('-') || first.includes('/') || first === '.' || CHAT_COMMANDS.has(first)
+}
+
+export function localEntries(config: Settings): { entries: Record<string, Entry>; skipped: string[]; unbuilt: string[] } {
+  const entries: Record<string, Entry> = {}
+  const skipped: string[] = []
+  const unbuilt: string[] = []
+  const attempt = (name: string, add: () => void) => {
+    try {
+      add()
+    } catch (error) {
+      if (error instanceof UnbuiltPack) unbuilt.push(name)
+      else skipped.push(name)
+    }
+  }
+  const dense = (alias: string, filename: string, short: string, title: string, booking: readonly string[], output: number) =>
+    attempt(short, () => {
+      entries[alias] = {
+        profile: { title: short, context: CONTEXT, output, booking, backend: { mode: 'dense' } },
+        model: resolveModel(config, [alias, filename]), title, bonsai: alias === BONSAI[0], moe: false,
+      }
+    })
+
+  for (const [alias, filename, short] of DENSE) dense(alias, filename, short, `OpenCode · ${short}`, DENSE_BOOKING, 4096)
+  dense(BONSAI[0], BONSAI[1], 'Ternary Bonsai 2.5 27B', 'OpenCode · Ternary Bonsai 2.5 27B', ['--vram', '15GiB'], 16384)
+
+  for (const [alias, filename, short] of MOE) {
+    attempt(short, () => {
+      const model = resolveModel(config, [alias, filename])
+      const pack = preparedPack(config, model)
+      if (!pack) throw new UnbuiltPack()
+      for (const [name, profile] of Object.entries(MOE_PROFILES)) {
+        const label = `${short} ${profile.title.replace(/^Flash-Next /u, '')}`
+        entries[`${alias}-${name}`] = {
+          profile: {
+            title: label, context: profile.context, output: 4096, booking: moeBooking(profile),
+            backend: { mode: 'moe', profile, pack, env: config.env, name: `strata-${alias}-${name}` },
+          },
+          model, title: `OpenCode · ${label}`, bonsai: false, moe: true,
+        }
+      }
+    })
+  }
+  return { entries, skipped, unbuilt }
+}
+
+function interactiveTerminal(config: Settings): boolean {
+  const forced = config.env['OPENCODE_LOCAL_MODELS']
+  if (forced === '0' || forced === '1') return forced === '1'
+  return Boolean(process.stdin.isTTY && process.stdout.isTTY)
+}
+
+function standalone(argv: readonly string[]): string[] {
+  if (argv.includes('--standalone') || argv.some(arg => arg === '--server' || arg.startsWith('--server='))) return [...argv]
+  const [first, ...rest] = argv
+  if (first === 'serve') return [...argv]
+  return first === 'run' || first === 'web' ? [first, '--standalone', ...rest] : ['--standalone', ...argv]
+}
+
+function merged(existing: string | undefined, added: { $schema: string; providers: object }): object {
+  if (!existing) return added
+  const parsed: unknown = JSON.parse(existing)
+  if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) throw new TypeError('OPENCODE_CONFIG_CONTENT is not a JSON object')
+  const current = parsed as { providers?: object }
+  return { ...added, ...current, providers: { ...current.providers, ...added.providers } }
+}
+
+export async function runLocalModels(config: Settings, argv: readonly string[]): Promise<number> {
+  const opencode = config.env['QWEN_LOCAL_OPENCODE'] ?? 'opencode'
+  const plain = (): never => replaceProcess([opencode, ...argv])
+  if (!needsLocalModels(argv) || config.lease || !interactiveTerminal(config)) return plain()
+
+  const userPath = config.env['PATH']
+  const tools = config.env['QWEN_LOCAL_TOOLS']
+  const internal: Settings = { ...config, env: { ...config.env, PATH: [tools, userPath].filter(Boolean).join(':') } }
+  let setup
+  try {
+    requireCommands(internal.env, 'llama-server', 'strata-server', 'gpu-run', 'llama-swap')
+    const major = checkedOpenCode(internal.env, opencode)
+    const found = localEntries(internal)
+    if (Object.keys(found.entries).length === 0) throw new Error('no local model is ready')
+    const listed: Record<string, ListedModel> = Object.fromEntries(Object.entries(found.entries).map(([alias, entry]) => [alias, entry.profile]))
+    const existing = config.env['OPENCODE_CONFIG_CONTENT']
+    const configure = (port: number) => merged(existing, additionalConfiguration(port, major, listed))
+    configure(0)
+    setup = { ...found, configure }
+  } catch (error) {
+    process.stderr.write(`opencode: local models unavailable: ${error instanceof Error ? error.message : String(error)}\n`)
+    return plain()
+  }
+  if (setup.skipped.length) process.stderr.write(`opencode: local models skipped: ${setup.skipped.join(', ')}\n`)
+  return serveOpenCode(internal, {
+    entries: setup.entries,
+    idleMinutes: Number(config.idleMinutes),
+    logName: 'opencode-local',
+    harness: standalone(argv),
+    opencode,
+    harnessEnv: userPath === undefined ? {} : { PATH: userPath },
+    ownConfigFile: false,
+    configure: setup.configure,
+  })
+}

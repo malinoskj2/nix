@@ -64,6 +64,7 @@ let
       (command "qwen-prompt" "prompt" [ ])
       (command "qwen-opencode" "interactive" [ ])
       (command "qwen-guard" "guard" [ ])
+      (command "opencode-local" "local" [ ])
     ];
   };
 in
@@ -73,6 +74,14 @@ symlinkJoin {
     (command "qwen-prompt" "prompt" runtimeInputs)
     (command "qwen-opencode" "interactive" runtimeInputs)
   ];
+  passthru.opencode = writeShellApplication {
+    name = "opencode";
+    text = ''
+      export QWEN_LOCAL_TOOLS=${lib.makeBinPath runtimeInputs}
+      export QWEN_LOCAL_OPENCODE=${lib.getExe unstable.opencode}
+      exec ${lib.getExe nodejs-slim_24} ${runtime}/main.mjs local "$@"
+    '';
+  };
   passthru.fixtureLaunchers = testCommands;
   passthru.tests.launchers =
     runCommand "qwen-prompt-tests"

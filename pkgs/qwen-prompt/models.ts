@@ -153,6 +153,11 @@ async function buildPack(config: Settings, model: string, source: PackSource, si
   }
 }
 
+export function preparedPack(config: Settings, model: string): string | undefined {
+  const final = join(config.cache, basename(model))
+  return packComplete(final, packSource(config, model)) ? final : undefined
+}
+
 export async function strataPack(config: Settings, model: string, signal?: AbortSignal): Promise<string> {
   signal?.throwIfAborted()
   const source = packSource(config, model)

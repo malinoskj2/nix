@@ -11,17 +11,17 @@ let
   };
   veniceKey = osConfig.secrets.host.venice-api-key.path;
   model = name: context: output: {
-    inherit name;
+    name = "Venice · ${name}";
     limit = { inherit context output; };
   };
 in
 {
   programs.opencode = {
     enable = true;
-    package = pkgs.unstable.opencode;
+    package = pkgs.qwen-prompt.opencode;
     inherit (shared) context skills;
 
-    # OpenCode merges this under qwen-opencode's own config, whose enabled_providers hides Venice there.
+    # The package starts llama-swap per session and adds the local provider; qwen-opencode's own config hides Venice.
     settings = {
       update = "disable";
       providers.venice = {
