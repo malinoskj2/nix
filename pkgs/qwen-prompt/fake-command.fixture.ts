@@ -296,8 +296,25 @@ async function fakeInteractive(): Promise<number> {
 async function fakeOpenCode(): Promise<number> {
   if (argv.includes('--version')) {
     process.stdout.write(`${env['OPENCODE_VERSION'] ?? 'opencode v2.3.0'}\n`)
-  } else if (argv[0] === 'debug' && argv[1] === 'agents' && env['SCENARIO'] === 'local') {
-    process.stdout.write(JSON.stringify([{ id: 'custom', mode: 'primary' }]))
+  } else if (argv[0] === 'serve' && env['SCENARIO'] === 'local') {
+    let polls = 0
+    const build = { id: 'build', mode: 'primary' }
+    const custom = { id: 'custom', mode: 'primary' }
+    const server = createServer((request, response) => {
+      const data = request.url?.startsWith('/api/plugin')
+        ? (++polls === 1 ? [] : [{ id: 'config' }])
+        : (polls > 1 ? [custom, build] : [build])
+      response.end(JSON.stringify({
+        location: { directory: process.cwd() },
+        data,
+      }))
+    })
+    server.listen(0, '127.0.0.1')
+    await once(server, 'listening')
+    const address = server.address()
+    assert(address && typeof address !== 'string')
+    process.stdout.write(`server listening on http://127.0.0.1:${String(address.port)}\n`)
+    await once(server, 'close')
   } else if (env['SCENARIO'] === 'local') {
     marker('local.capture', JSON.stringify({ argv, path: env['PATH'], config: env['OPENCODE_CONFIG'] ?? null,
       content: env['OPENCODE_CONFIG_CONTENT'] ?? null }))

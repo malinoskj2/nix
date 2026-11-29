@@ -1,6 +1,6 @@
 import { replaceProcess, requireCommands } from './processes.ts'
 import { BONSAI, DENSE_BOOKING, MOE_PROFILES, moeBooking, preparedPack, resolveModel } from './models.ts'
-import { additionalConfiguration, checkedOpenCode, withStartupModel } from './open-code.ts'
+import { additionalConfiguration, checkedOpenCode, openCodeStartupAgent, withStartupModel } from './open-code.ts'
 import type { ListedModel } from './open-code.ts'
 import { serveOpenCode } from './interactive.ts'
 import type { Entry } from './interactive.ts'
@@ -78,7 +78,11 @@ function interactiveTerminal(config: Settings): boolean {
 }
 
 function hasServer(argv: readonly string[]): boolean {
-  return argv.some(arg => arg === '--server' || arg.startsWith('--server='))
+  for (const arg of argv) {
+    if (arg === '--') return false
+    if (arg === '--server' || arg.startsWith('--server=')) return true
+  }
+  return false
 }
 
 function standalone(argv: readonly string[]): string[] {
@@ -102,13 +106,19 @@ export async function runLocalModels(config: Settings, argv: readonly string[]):
   const opencode = config.env['QWEN_LOCAL_OPENCODE'] ?? 'opencode'
   const model = config.env['QWEN_OPENCODE_STARTUP_MODEL']
   delete process.env['QWEN_OPENCODE_STARTUP_MODEL']
-  const plain = (): never => {
-    if (model) process.env['OPENCODE_CONFIG_CONTENT'] = JSON.stringify(withStartupModel(opencode, config.env, model))
+  if (hasServer(argv)) {
+    if (model) throw new Error('Select the model in OpenCode when connecting with --server')
     return replaceProcess([opencode, ...argv])
+  }
+  const plain = async (): Promise<never> => {
+    if (!model) return replaceProcess([opencode, ...argv])
+    const primary = await openCodeStartupAgent(opencode, config.env)
+    process.env['OPENCODE_CONFIG_CONTENT'] = JSON.stringify(withStartupModel(config.env['OPENCODE_CONFIG_CONTENT'], primary, model))
+    return replaceProcess([opencode, ...standalone(argv)])
   }
   const listing = argv[0] === 'models' && !argv.some(arg => INFO_FLAGS.has(arg))
   const acp = argv[0] === 'acp'
-  if ((!listing && !needsLocalModels(argv)) || config.lease || hasServer(argv)
+  if ((!listing && !needsLocalModels(argv)) || config.lease
     || config.env['OPENCODE_LOCAL_MODELS'] === '0'
     || (!listing && !acp && !interactiveTerminal(config))) return plain()
 
@@ -137,6 +147,11 @@ export async function runLocalModels(config: Settings, argv: readonly string[]):
     process.env['QWEN_LOCAL_API_KEY'] = 'catalog-only'
     return replaceProcess([opencode, ...standalone(argv)])
   }
+  const primary = model ? await openCodeStartupAgent(opencode, {
+    ...config.env,
+    OPENCODE_CONFIG_CONTENT: JSON.stringify(setup.configure(0)),
+    QWEN_LOCAL_API_KEY: 'catalog-only',
+  }) : undefined
   return serveOpenCode(internal, {
     entries: setup.entries,
     idleMinutes: Number(config.idleMinutes),
@@ -147,8 +162,8 @@ export async function runLocalModels(config: Settings, argv: readonly string[]):
     ownConfigFile: false,
     configure: (port) => {
       const content = setup.configure(port)
-      return model
-        ? withStartupModel(opencode, { ...config.env, OPENCODE_CONFIG_CONTENT: JSON.stringify(content) }, model)
+      return model && primary
+        ? withStartupModel(JSON.stringify(content), primary, model)
         : content
     },
   })

@@ -145,14 +145,29 @@ test('CLI listing and piped ACP use the same configured local models', { timeout
 test('a terminal selection overrides the configured primary agent and preserves its other settings', { timeout }, async t => {
   const f = fixture(t)
   const model = `local/${modelFixtures.dense.regular[0]}`
-  const result = await f.run('opencode-local', ['--standalone'], {
+  const result = await f.run('opencode-local', ['--standalone', '--log-level', 'debug'], {
     ...local,
     QWEN_OPENCODE_STARTUP_MODEL: model,
     OPENCODE_CONFIG_CONTENT: JSON.stringify({ agents: { custom: { model: 'venice/existing', temperature: 0.5 } } }),
   }).result
   assert.equal(result.code, 5, result.stderr)
   const seen = captured(f)
+  assert.deepEqual(seen.argv, ['--standalone', '--log-level', 'debug'])
   assert(seen.content?.includes(JSON.stringify({ custom: { model, temperature: 0.5 } })))
   assert(seen.content?.endsWith(`,"model":${JSON.stringify(model)}}`))
   assert.deepEqual(f.events(), [])
+})
+
+test('an explicit server keeps the saved arguments and owns its own model selection', { timeout }, async t => {
+  const f = fixture(t)
+  const args = ['--server=https://opencode.example', '--log-level', 'debug']
+  const result = await f.run('opencode-local', args, local).result
+  assert.equal(result.code, 5, result.stderr)
+  assert.deepEqual(captured(f).argv, args)
+  assert.equal(captured(f).content, null)
+  const selected = await f.run('opencode-local', args, {
+    ...local, QWEN_OPENCODE_STARTUP_MODEL: 'local/qwen3.8-27b',
+  }).result
+  assert.equal(selected.code, 1)
+  assert.match(selected.stderr, /Select the model in OpenCode when connecting with --server/u)
 })
