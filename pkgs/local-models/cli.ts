@@ -11,19 +11,21 @@ import { launch } from './launch.ts'
 import { checkPackDestination, publishPack } from './media-write.ts'
 import { atomicJson, errorName, hasCode, readJson, statIfPresent, withLock } from './storage.ts'
 import { Sync } from './sync.ts'
-import { probeModels, streamModels } from './tier-cache.ts'
+import { cacheModel, cacheTierName, probeModels, streamModels } from './tier-cache.ts'
 import { stalledExit, Watch } from './transfer.ts'
 
-const usage = `Usage: local-models {sync,import-only,request,status,validate,prune,split,run,probe,publish-pack}
+const usage = `Usage: local-models {sync,import-only,request,status,validate,prune,split,run,probe,publish-pack,cache}
   --root DIRECTORY       Model root (defaults to MODEL_ROOT)
   --catalog FILE         Override the deployed catalog
   --retained FILE        Override the retained entries
   --dry-run              List prune candidates without deleting them
   import-only            Import verified local files without downloads or pruning
   run ALIAS... -- CMD    Select and lease model paths under MODEL_LOAD_ROOT
+  cache ALIAS --tier external|install
+                         Copy a ready model into the requested host cache and print its path
   split SOURCE OUTPUT    Generate consumer and retained catalogs`
 
-const commandSchema = z.enum(['sync', 'import-only', 'request', 'status', 'validate', 'prune', 'split', 'run', 'probe', 'publish-pack'])
+const commandSchema = z.enum(['sync', 'import-only', 'request', 'status', 'validate', 'prune', 'split', 'run', 'probe', 'publish-pack', 'cache'])
 const readinessSchema = z.object({
   catalogFingerprint: z.string().optional(),
   complete: z.boolean(),
@@ -214,6 +216,33 @@ async function registryCommand(options: RegistryCommand): Promise<number> {
   return 0
 }
 
+async function cacheCommand(options: {
+  readonly root: string
+  readonly catalogPath: string
+  readonly operands: readonly string[]
+  readonly tier: string | undefined
+  readonly extraArguments: boolean
+}): Promise<number> {
+  const [alias] = options.operands
+  const tier = cacheTierName.safeParse(options.tier)
+  if (alias === undefined || options.operands.length !== 1 || !tier.success || options.extraArguments) {
+    throw new Error('Usage: local-models cache ALIAS --tier external|install')
+  }
+  if (env['LOCAL_MODELS_READ_ONLY'] === '1') throw new Error('cache requires a writable host')
+  const catalog = catalogSchema.parse(await readJson(options.catalogPath))
+  print(await cacheModel(options.root, catalog, alias, tier.data))
+  return 0
+}
+
+function checkCommandOptions(command: z.infer<typeof commandSchema>, options: {
+  readonly 'dry-run'?: boolean
+  readonly tier?: string
+}): void {
+  if (options['dry-run'] && command !== 'prune' && command !== 'publish-pack')
+    throw new Error('--dry-run is supported by prune and publish-pack')
+  if (options.tier !== undefined && command !== 'cache') throw new Error('--tier is supported by cache')
+}
+
 async function main(): Promise<number> {
   const argv = process.argv.slice(2)
   const separator = argv.indexOf('--')
@@ -226,6 +255,7 @@ async function main(): Promise<number> {
       retained: { type: 'string' },
       'dry-run': { type: 'boolean' },
       generated: { type: 'string' },
+      tier: { type: 'string' },
       help: { type: 'boolean', short: 'h' },
     },
   })
@@ -235,14 +265,19 @@ async function main(): Promise<number> {
   }
   const [commandArg, ...operands] = positionals
   const command = commandSchema.parse(commandArg)
-  if (values['dry-run'] && command !== 'prune' && command !== 'publish-pack')
-    throw new Error('--dry-run is supported by prune and publish-pack')
+  checkCommandOptions(command, values)
   if (command === 'split') return splitCatalog(operands)
   const root = resolve(values.root ?? env['MODEL_ROOT'] ?? join(homedir(), '.local/share/models'))
   const state = join(root, '.state')
   const requestLock = join(state, 'request.lock')
   const pending = join(state, 'pending')
   const catalogPath = values.catalog ?? join(root, 'catalog.json')
+  if (command === 'cache') {
+    return cacheCommand({
+      root, catalogPath, operands, tier: values.tier,
+      extraArguments: separator !== -1 || values.generated !== undefined || values.retained !== undefined,
+    })
+  }
   if (command === 'probe' || command === 'publish-pack' || command === 'run') {
     return registryCommand({
       action: command, operands, root, catalogPath, dryRun: values['dry-run'] ?? false,
@@ -274,7 +309,7 @@ async function main(): Promise<number> {
 try {
   process.exitCode = await main()
 } catch (error) {
-  const detail = ['run', 'probe', 'publish-pack'].some(command => process.argv.includes(command))
+  const detail = ['run', 'probe', 'publish-pack', 'cache'].some(command => process.argv.includes(command))
     && error instanceof Error ? error.message : errorName(error)
   log(`local-models: ${detail}`)
   process.exitCode = 2

@@ -65,6 +65,24 @@ tier's external backing copy stays reserved so demotion leaves a usable
 external copy. Set `"cachePinned": true` in a catalog entry to protect its
 cache copies. Eviction also checks for leases, open files, and mappings.
 
+To copy a ready catalog model into a specific cache on the host, run
+`local-models cache ALIAS --tier external|install`. For example:
+
+```sh
+local-models cache qwen3.8-27b --tier external
+local-models cache qwen3.8-27b --tier install
+```
+
+The command prints the requested tier's usable path on success, including
+when the copy is already complete. Install placement keeps or creates the
+external backing copy. Manual placement does not count as a load or pin the
+model. It can evict eligible copies in usage order even for a model that has
+never run. Size limits, capacity, and eviction protections still apply. If
+install placement fails after external placement succeeds, the external copy
+remains available and the command exits with an error. The command does not
+start inference, reserve a GPU, download models, or write to media. Use
+`local-models run` to hold a lease during a load.
+
 Copies are staged with rsync, checked, and renamed after a successful
 transfer. When a complete copy cannot fit in temporary free space, the
 launcher uses the existing slower tier. If media is unavailable, a load

@@ -27,11 +27,13 @@ async function tiers(t: TestContext, options: { external?: number; install?: num
     beta: sample('beta'),
     pinned: sample('pinned', { cachePinned: true, cacheTier: 'external' }),
     giant: entry([file('giant.bin', Buffer.alloc(100))]),
+    bundle: entry([], { dependencies: ['alpha', 'beta'], views: { a: 'alpha', b: 'beta' } }),
     retained: entry([retained], { enabled: false }),
   }, {
     stores: { ...stores, legacy },
     defaultStore: 'media',
     mountedStores: ['media'],
+    storeMounts: { media: { source: 'fixture:/models', types: ['nfs4'] } },
     cacheTiers: {
       external: { ...copyOptions, store: 'external', maxBytes: options.external ?? 100 },
       install: { ...copyOptions, store: 'install', maxBytes: options.install ?? 100, modelBelowBytes: 50 },
@@ -73,6 +75,123 @@ async function tiers(t: TestContext, options: { external?: number; install?: num
     unmountAfter: (checks: number): void => { checksUntilOffline = checks },
   }
 }
+
+async function manualCommand(f: Awaited<ReturnType<typeof fixture>>, media: string) {
+  const preload = f.sibling('fixture-mount.cjs')
+  // Only the mount identity and optional transfer fault are simulated. The CLI, leases and copies are real.
+  await writeFile(preload, `
+const fs = require('node:fs/promises')
+const child = require('node:child_process')
+const { syncBuiltinESMExports } = require('node:module')
+const readFile = fs.readFile
+fs.readFile = async (path, ...options) => {
+  const contents = await readFile(path, ...options)
+  if (path !== '/proc/self/mountinfo') return contents
+  const media = ${JSON.stringify(media)}
+  const handle = await fs.open(media)
+  try {
+    const info = await readFile('/proc/self/fdinfo/' + handle.fd, 'utf8')
+    const id = info.match(/mnt_id:\\s+(\\d+)/)[1]
+    return contents + id + ' 1 0:1 / ' + media + ' rw - nfs4 fixture:/models rw\\n'
+  } finally {
+    await handle.close()
+  }
+}
+const spawn = child.spawn
+child.spawn = (program, args, options) => {
+  if (program !== 'rsync' || process.env.FAIL_RSYNC !== '1') return spawn(program, args, options)
+  return spawn(process.execPath, ['-e', 'console.log("transfer output"); process.exit(23)'], options)
+}
+syncBuiltinESMExports()
+`)
+  const executable = process.env['LOCAL_MODELS_TEST_EXECUTABLE']
+  const options = executable === undefined ? {} : { executable }
+  return async (alias: string, tier: string, env: Record<string, string> = {}) =>
+    cli(f, ['cache', alias, '--tier', tier], { NODE_OPTIONS: `--require=${preload}`, ...env }, options)
+}
+
+void test('manual cache places complete models on either tier without a load or media writes', async t => {
+  const { f, stores } = await tiers(t)
+  const cache = await manualCommand(f, stores.media)
+  const requests = f.requests.length
+  const initialAlias = await readlink(join(f.root, 'by-name', 'bundle'))
+  const external = await cache('bundle', 'external')
+  assert.equal(external.code, 0, external.err)
+  const warm = external.out.trim()
+  assert(warm.startsWith(join(stores.external, 'tier-cache')))
+  assert.deepEqual(await readFile(join(warm, 'a', 'alpha.bin')), model)
+  assert.deepEqual(await readFile(join(warm, 'b', 'beta.bin')), model)
+  const install = await cache('beta', 'install')
+  assert.equal(install.code, 0, install.err)
+  const fast = install.out.trim()
+  assert(fast.startsWith(join(stores.install, 'tier-cache')))
+  assert.deepEqual(await readFile(join(fast, 'beta.bin')), model)
+  const backing = await cache('beta', 'external')
+  assert.equal(backing.code, 0, backing.err)
+  assert.deepEqual(await readFile(join(backing.out.trim(), 'beta.bin')), model)
+  assert.equal(await readlink(join(f.root, 'by-name', 'bundle')), initialAlias)
+  await assert.rejects(stat(join(f.root, '.state', 'tier-usage.json')), { code: 'ENOENT' })
+  await rename(stores.media, f.sibling('offline-media'))
+  assert.deepEqual(await cache('beta', 'install', { FAIL_RSYNC: '1' }), { code: 0, out: install.out, err: '' })
+  assert.deepEqual(await cache('bundle', 'external', { FAIL_RSYNC: '1' }), { code: 0, out: external.out, err: '' })
+  assert.equal(f.requests.length, requests)
+})
+
+void test('manual cache fails clearly and preserves a currently leased copy', async t => {
+  const { f, stores, acquire } = await tiers(t, { external: 10, install: 1 })
+  const cache = await manualCommand(f, stores.media)
+  const failed = await cache('alpha', 'external', { FAIL_RSYNC: '1' })
+  assert.equal(failed.code, 2)
+  assert.equal(failed.out, '')
+  assert.match(failed.err, /transfer output[\s\S]*rsync exited with status 23/u)
+  assert.deepEqual(await readdir(join(stores.external, 'tier-cache')), [])
+  const restricted = await cache('pinned', 'install')
+  assert.equal(restricted.code, 2)
+  assert.equal(restricted.out, '')
+  assert.match(restricted.err, /restricted to the external cache/u)
+  const giant = await cache('giant', 'external')
+  assert.equal(giant.code, 2)
+  assert.equal(giant.out, '')
+  assert.match(giant.err, /models must be under .*100 bytes/u)
+  const selection = await acquire('alpha')
+  try {
+    const protectedCopy = selection.paths.get('alpha')
+    assert(protectedCopy?.startsWith(stores.external))
+    const refusal = await cache('beta', 'external')
+    assert.equal(refusal.code, 2)
+    assert.equal(refusal.out, '')
+    assert.match(refusal.err, /insufficient cache capacity .*protected copies/u)
+    assert(protectedCopy !== undefined)
+    assert.deepEqual(await readFile(join(protectedCopy, 'alpha.bin')), model)
+  } finally {
+    for (const lease of selection.leases) await lease.close()
+  }
+  const replacement = await cache('beta', 'external')
+  assert.equal(replacement.code, 0, replacement.err)
+  assert.deepEqual(await readFile(join(replacement.out.trim(), 'beta.bin')), model)
+  await rename(stores.media, f.sibling('offline-media'))
+  const unavailable = await cache('alpha', 'external')
+  assert.equal(unavailable.code, 2)
+  assert.equal(unavailable.out, '')
+  assert.match(unavailable.err, /Media store .* is unavailable for alpha/u)
+})
+
+void test('an explicit install failure retains the external backing and returns no fallback path', async t => {
+  const { f, stores } = await tiers(t)
+  const cache = await manualCommand(f, stores.media)
+  const backing = await cache('alpha', 'external')
+  assert.equal(backing.code, 0, backing.err)
+  await rename(stores.media, f.sibling('offline-media'))
+  const failed = await cache('alpha', 'install', { FAIL_RSYNC: '1' })
+  assert.equal(failed.code, 2)
+  assert.equal(failed.out, '')
+  assert.match(failed.err, /Cannot cache alpha on install: rsync exited with status 23/u)
+  assert.deepEqual(await readdir(join(stores.install, 'tier-cache')), [])
+  assert.deepEqual(await readFile(join(backing.out.trim(), 'alpha.bin')), model)
+  const retry = await cache('alpha', 'install')
+  assert.equal(retry.code, 0, retry.err)
+  assert.deepEqual(await readFile(join(retry.out.trim(), 'alpha.bin')), model)
+})
 
 for (const aliases of [['alpha', 'beta'], ['beta', 'alpha']]) {
   void test(`one request protects all its models in order ${aliases.join(',')}`, async t => {

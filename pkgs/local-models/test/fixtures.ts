@@ -196,7 +196,7 @@ export async function cli(
   f: Fixture,
   args: readonly string[],
   env: Record<string, string> = {},
-  options: { onStderr?: (output: string) => void; signal?: AbortSignal } = {},
+  options: { executable?: string; onStderr?: (output: string) => void; signal?: AbortSignal } = {},
 ): Promise<{
   code: number | null
   out: string
@@ -204,7 +204,8 @@ export async function cli(
 }> {
   const script = fileURLToPath(new URL('../local-models.js', import.meta.url))
   return new Promise((accept, reject) => {
-    const child = spawn(process.execPath, [script, '--root', f.root, ...args], {
+    const launcher = options.executable === undefined ? [script] : []
+    const child = spawn(options.executable ?? process.execPath, [...launcher, '--root', f.root, ...args], {
       env: { PATH: process.env['PATH'], HF_ENDPOINT: f.endpoint.href, ...env },
       ...(options.signal ? { signal: options.signal } : {}),
       stdio: ['ignore', 'pipe', 'pipe'],

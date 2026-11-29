@@ -28,8 +28,10 @@ type IdentifyMount = typeof mountIdentity
 interface Copy extends Manifest {
   readonly path: string
 }
+export const cacheTierName = z.enum(['external', 'install'])
+type CacheTierName = z.infer<typeof cacheTierName>
 interface Tier extends TierConfig {
-  readonly name: 'external' | 'install'
+  readonly name: CacheTierName
   readonly directory: string
   readonly storePath: string
   readonly mountId: string | undefined
@@ -207,9 +209,9 @@ async function inventory(path: string, base = path): Promise<Record<string, numb
   return Object.fromEntries(files)
 }
 
-async function command(program: string, argv: readonly string[], fd: number, capture: 'output' | 'inherit'): Promise<string> {
+async function command(program: string, argv: readonly string[], fd: number, capture: 'output' | 'diagnostic'): Promise<string> {
   return new Promise((accept, reject) => {
-    const child = spawn(program, argv, { stdio: ['ignore', capture === 'output' ? 'pipe' : 'inherit', 'inherit', fd] })
+    const child = spawn(program, argv, { stdio: ['ignore', capture === 'output' ? 'pipe' : 2, 'inherit', fd] })
     let output = ''
     child.stdout?.setEncoding('utf8').on('data', (data: string) => { output += data })
     child.once('error', reject)
@@ -240,12 +242,15 @@ interface Admission {
   readonly verifySource: () => Promise<void>
 }
 
+type AdmissionResult = { readonly copy: Copy } | { readonly refusal: string }
+
 interface Context extends Lookup {
   readonly fd: number
   readonly views: ReadonlyMap<string, View>
   readonly usage: ReadonlyMap<string, Usage[string]>
   readonly now: number
   readonly requested: ReadonlySet<string>
+  readonly manual: boolean
 }
 
 function evictionOrder(tier: Tier, model: Admission, context: Context): Copy[] {
@@ -257,7 +262,7 @@ function evictionOrder(tier: Tier, model: Admission, context: Context): Copy[] {
     if (pinned) return false
     if (tier.name === 'external' && context.install?.copies.has(copyName(copy))) return false
     const superseded = current === undefined ? !copy.generated : current.key !== copy.key
-    return superseded || compare(model.view.alias, copy.alias) > 0
+    return context.manual || superseded || compare(model.view.alias, copy.alias) > 0
   })
 }
 
@@ -306,11 +311,21 @@ async function prepareCacheDirectory(tier: Tier): Promise<PinnedDirectory> {
   return tier.cacheDir
 }
 
-async function admit(tier: Tier, model: Admission, context: Context): Promise<Copy | undefined> {
-  if (!tier.canAdmit || model.bytes >= tier.modelBelowBytes) return undefined
+function admissionLimit(tier: Tier, bytes: number): string | undefined {
+  if (!tier.canAdmit) return 'inspect the cache directory for entries with invalid manifests'
+  if (bytes >= tier.modelBelowBytes)
+    return `models must be under ${human(tier.modelBelowBytes)} (${tier.modelBelowBytes} bytes), this model is ${human(bytes)} (${bytes} bytes)`
+  if (bytes > tier.maxBytes) return `the model exceeds the ${human(tier.maxBytes)} tier capacity`
+  return undefined
+}
+
+async function admit(tier: Tier, model: Admission, context: Context): Promise<AdmissionResult> {
+  const limit = admissionLimit(tier, model.bytes)
+  if (limit !== undefined) return { refusal: limit }
   const directory = await prepareCacheDirectory(tier)
   const { bavail, bsize } = await statfs(directory.path, { bigint: true })
-  if (bavail * bsize < BigInt(model.bytes + tier.freeBytes)) return undefined
+  if (bavail * bsize < BigInt(model.bytes + tier.freeBytes))
+    return { refusal: `insufficient free disk space to stage ${human(model.bytes)} and preserve the ${human(tier.freeBytes)} reserve` }
   let needed = await requiredEviction(tier, { model, directory, fd: context.fd })
   const victims: Copy[] = []
   const leases = new Map<string, FileHandle>()
@@ -325,8 +340,9 @@ async function admit(tier: Tier, model: Admission, context: Context): Promise<Co
       victims.push(copy)
       needed -= copy.bytes
     }
-    if (needed > 0) return undefined
-    return await stage(tier, model, context, { directory, victims })
+    if (needed > 0) return { refusal: 'insufficient cache capacity after accounting for staging residue and protected copies' }
+    const copy = await stage(tier, model, context, { directory, victims })
+    return copy === undefined ? { refusal: 'an eviction candidate is still mapped or open' } : { copy }
   } finally {
     for (const lease of leases.values()) await lease.close()
   }
@@ -341,7 +357,7 @@ async function stage(tier: Tier, model: Admission, context: Context, options: {
   const staging = await mkdtemp(join(directory.path, '.stage-'))
   try {
     process.stderr.write(`local-models: caching ${view.alias} on ${tier.name} (${human(bytes)})\n`)
-    await command('rsync', ['-aL', '--partial', '--fsync', '--timeout=120', '--', `${from}/`, join(staging, 'model')], context.fd, 'inherit')
+    await command('rsync', ['-aL', '--partial', '--fsync', '--timeout=120', '--', `${from}/`, join(staging, 'model')], context.fd, 'diagnostic')
     const files = await inventory(join(staging, 'model'))
     if (Object.values(files).reduce((total, size) => total + size, 0) !== bytes)
       throw new Error(`Incomplete staging copy for ${view.alias}`)
@@ -460,11 +476,16 @@ async function cacheHit(tier: Tier | undefined, view: View): Promise<Copy | unde
 
 async function optionalAdmission(tier: Tier, input: Admission, context: Context): Promise<Copy | undefined> {
   try {
-    return await admit(tier, input, context)
+    const result = await admit(tier, input, context)
+    return 'copy' in result ? result.copy : undefined
   } catch (error) {
     cacheDiagnostic(tier.name, error)
     return undefined
   }
+}
+
+function cachedSource(view: View, copy: Copy, tier: Tier): Admission {
+  return { view, bytes: copy.bytes, from: modelPath(copy), verifySource: async () => verifyTier(tier) }
 }
 
 type AvailableModel = { readonly kind: 'install'; readonly copy: Copy }
@@ -500,7 +521,7 @@ async function selectPath(view: View, resolved: AvailableModel, context: Context
     const eligible = view.kind === 'catalog' && view.entry.cacheTier !== 'external'
       && scoreAt(context.usage.get(view.alias), context.now) >= 1.5
     const promoted = eligible && install !== undefined && external !== undefined
-      ? await optionalAdmission(install, { view, from: modelPath(warm), bytes: warm.bytes, verifySource: async () => verifyTier(external) }, context)
+      ? await optionalAdmission(install, cachedSource(view, warm, external), context)
       : undefined
     if (promoted !== undefined) return modelPath(promoted)
     if (await cacheHit(external, view)) return modelPath(warm)
@@ -544,13 +565,7 @@ function selectViews(root: string, catalog: Catalog, selection: RequestedModels)
 } {
   const current = viewOrder(root, validate(catalog))
   const views = new Map<string, View>(current)
-  const requested: View[] = selection.aliases.map(alias => {
-    const view = current.get(alias)
-    if (view === undefined || (view.entry.unresolved ?? '') !== '') {
-      throw new Error(`Model ${alias} has no usable catalog entry`)
-    }
-    return view
-  })
+  const requested: View[] = selection.aliases.map(alias => catalogView(current, alias))
   if (selection.generated !== undefined) {
     const generated = generateView(catalog, selection.generated)
     if (views.has(generated.alias)) throw new Error(`Already a catalog alias: ${generated.alias}`)
@@ -558,6 +573,61 @@ function selectViews(root: string, catalog: Catalog, selection: RequestedModels)
     requested.push(generated)
   }
   return { views, requested }
+}
+
+function catalogView(views: ReadonlyMap<string, CatalogView>, alias: string): CatalogView {
+  const view = views.get(alias)
+  if (view === undefined || (view.entry.unresolved ?? '') !== '') {
+    throw new Error(`Model ${alias} has no usable catalog entry`)
+  }
+  return view
+}
+
+function requireTier(lookup: Lookup, name: CacheTierName): Tier {
+  const tier = lookup[name]
+  if (tier === undefined) {
+    const config = lookup.catalog.cacheTiers?.[name]
+    const path = config === undefined ? undefined : config.mount ?? lookup.catalog.stores?.[config.store]
+    throw new Error(`the ${name} cache is unavailable${path === undefined ? '' : `, check ${path}`}`)
+  }
+  return tier
+}
+
+async function requireAdmission(tier: Tier, input: Admission, context: Context): Promise<Copy> {
+  const result = await admit(tier, input, context)
+  if ('refusal' in result) throw new Error(`${tier.name} cache refused placement, ${result.refusal}`)
+  return result.copy
+}
+
+export async function cacheModel(root: string, catalog: Catalog, alias: string, name: CacheTierName): Promise<string> {
+  const views = viewOrder(root, validate(catalog))
+  const view = catalogView(views, alias)
+  if (name === 'install' && view.entry.cacheTier === 'external') {
+    throw new Error(`Model ${alias} is restricted to the external cache. Use local-models cache ${alias} --tier external.`)
+  }
+  try {
+    return await withLock(tierLock(root), async fd => withLookup({ root, catalog, identifyMount: mountIdentity }, async lookup => {
+      const target = requireTier(lookup, name)
+      const hit = await cacheHit(target, view)
+      if (hit !== undefined) return modelPath(hit)
+
+      // Install copies retain a complete external backing copy for demotion.
+      const external = requireTier(lookup, 'external')
+      const warm = name === 'install' ? await cacheHit(external, view) : undefined
+      const input = warm === undefined ? await source(view, root, catalog, mountIdentity) : cachedSource(view, warm, external)
+      const limit = admissionLimit(target, input.bytes)
+      if (limit !== undefined) throw new Error(`${target.name} cache refused placement, ${limit}`)
+      const usage = await readUsage(join(root, '.state', 'tier-usage.json'))
+      const context = { ...lookup, fd, views, usage, now: Date.now(), requested: new Set([alias]), manual: true }
+      const backing = warm ?? await requireAdmission(external, input, context)
+      if (name === 'external') return modelPath(backing)
+      const copy = await requireAdmission(target, cachedSource(view, backing, external), context)
+      return modelPath(copy)
+    }))
+  } catch (cause) {
+    const detail = cause instanceof Error ? cause.message : String(cause)
+    throw new Error(`Cannot cache ${alias} on ${name}: ${detail}`, { cause })
+  }
 }
 
 export async function selectModels(
@@ -577,7 +647,7 @@ export async function selectModels(
       const usagePath = join(root, '.state', 'tier-usage.json')
       const usage = await readUsage(usagePath)
       const now = Date.now()
-      const context = { ...lookup, fd, views, usage, now, requested: new Set(requested.map(view => view.alias)) }
+      const context = { ...lookup, fd, views, usage, now, manual: false, requested: new Set(requested.map(view => view.alias)) }
       const selected = new Map<string, string>()
       for (const [view, input] of inputs) {
         usage.set(view.alias, { score: scoreAt(usage.get(view.alias), now) + 1, lastLoad: now })
