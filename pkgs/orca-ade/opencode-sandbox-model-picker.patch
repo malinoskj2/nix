@@ -1,0 +1,45 @@
+diff --git a/src/main/acp/discovery/acp-model-catalog-probe.ts b/src/main/acp/discovery/acp-model-catalog-probe.ts
+index c5c15b0..ef41d2f 100644
+--- a/src/main/acp/discovery/acp-model-catalog-probe.ts
++++ b/src/main/acp/discovery/acp-model-catalog-probe.ts
+@@ -78,8 +78,8 @@ export function createAcpModelCatalogProbe(
+     if (discovery.kind === 'unavailable') {
+       throw new Error(discovery.reason)
+     }
+-    // Start in home; only explicit chat-folder discovery reads project config.
+-    const cwd = deps.homePath ?? homedir()
++    // The OpenCode sandbox command needs a checkout even for its version probe.
++    const cwd = (spec.agent === 'opencode' && workspace) || deps.homePath || homedir()
+     const { command, prefixArgs, env, envToDelete, antigravityChatAuth } =
+       await resolveAcpLaunchInvocation(spec, accountHome, {
+         ...deps,
+diff --git a/src/main/opencode/model-launch/opencode-model-startup-plan.ts b/src/main/opencode/model-launch/opencode-model-startup-plan.ts
+index 618e646..2a31ad9 100644
+--- a/src/main/opencode/model-launch/opencode-model-startup-plan.ts
++++ b/src/main/opencode/model-launch/opencode-model-startup-plan.ts
+@@ -93,6 +93,25 @@ export async function prepareOpenCodeModelStartupInputs(
+   ) {
+     refuseModel()
+   }
++  const sandboxCommand = inputs.cmdOverrides.opencode
++  if (
++    inputs.platform === 'linux' &&
++    sandboxCommand === '~/.orca/nix/bin/orca-sandbox-launch orca-sandbox opencode'
++  ) {
++    return {
++      inputs: {
++        ...inputs,
++        agentArgs: ['--standalone', inputs.agentArgs].filter(Boolean).join(' '),
++        agentEnv: { ...inputs.agentEnv, ORCA_OPENCODE_STARTUP_MODEL: model },
++        sessionOptions: undefined
++      },
++      launchConfig: buildSleepingAgentLaunchConfig({
++        agentCommand: sandboxCommand,
++        agentArgs: inputs.agentArgs,
++        agentEnv: inputs.agentEnv
++      })
++    }
++  }
+   const { command, env, legacy } = await resolveOpenCodeModelLaunchRoute(options)
+   if (legacy) {
+     return { inputs }

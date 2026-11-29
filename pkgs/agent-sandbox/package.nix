@@ -103,7 +103,6 @@
   nodejs,
   novnc,
   nssTools,
-  opencode,
   openssh,
   openssl,
   orca-ade,
@@ -718,7 +717,7 @@ let
       host-switch
       last30days
       media-transcribe
-      opencode
+      qwen-prompt.opencode
       qwen-prompt
       sandboxSteam
       source2viewer-cli

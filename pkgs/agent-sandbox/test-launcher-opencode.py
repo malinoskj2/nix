@@ -110,6 +110,17 @@ class LauncherOpenCode(unittest.TestCase):
         self.assertNotIn(str(self.config), volumes)
         self.assertNotIn(str(self.home / ".local/share/opencode"), volumes)
 
+    def test_passes_only_the_selected_model_and_shares_prepared_packs_read_only(self):
+        packs = self.home / ".cache/qwen-prompt/strata"
+        packs.mkdir(parents=True)
+        self.env["ORCA_OPENCODE_STARTUP_MODEL"] = "local/qwen3.8-27b"
+        self.env["OPENCODE_CONFIG_CONTENT"] = '{"host":"private"}'
+        argv, volumes = self.launched("--opencode", "--standalone")
+        self.assertIn("QWEN_OPENCODE_STARTUP_MODEL=local/qwen3.8-27b", argv)
+        self.assertIn("QWEN_SHARED_STRATA_PACKS=/run/host/qwen-strata-packs", argv)
+        self.assertEqual(volumes.get("/run/host/qwen-strata-packs"), (str(packs), True))
+        self.assertFalse(any("OPENCODE_CONFIG_CONTENT" in arg for arg in argv))
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -10,6 +10,40 @@ export interface ListedModel {
   strata?: boolean
 }
 
+function configObject(value: unknown): Record<string, unknown> {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+    throw new TypeError('Expected an OpenCode configuration object')
+  }
+  return { ...value }
+}
+
+export function parseConfigContent(content: string | undefined): Record<string, unknown> {
+  return content?.trim() ? configObject(JSON.parse(content)) : {}
+}
+
+export function withStartupModel(binary: string, env: NodeJS.ProcessEnv, model: string): Record<string, unknown> {
+  const config = parseConfigContent(env['OPENCODE_CONFIG_CONTENT'])
+  // An explicit model on the primary agent takes precedence over the root model.
+  let primary: string | undefined
+  try {
+    const output = execFileSync(binary, ['debug', 'agents', '--standalone'], {
+      env, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 5000, maxBuffer: 1024 * 1024,
+    })
+    const agents: unknown = JSON.parse(output)
+    if (Array.isArray(agents)) {
+      const agent = agents.map(configObject).find(row => row['mode'] !== 'subagent' && row['hidden'] !== true)
+      if (typeof agent?.['id'] === 'string') primary = agent['id']
+    }
+  } catch {
+    // A missing metadata probe still leaves OpenCode's root model override.
+  }
+  const agents = configObject(config['agents'] ?? {})
+  return {
+    ...config, model,
+    ...(primary ? { agents: { ...agents, [primary]: { ...configObject(agents[primary] ?? {}), model } } } : {}),
+  }
+}
+
 export interface OpenCodeConfiguration {
   $schema: string
   model: string

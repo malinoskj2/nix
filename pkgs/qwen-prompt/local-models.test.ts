@@ -10,7 +10,7 @@ const timeout = 60000
 const local = { SCENARIO: 'local', OPENCODE_LOCAL_MODELS: '1', EXIT_CODE: '5' }
 
 test('only chat-shaped invocations start the local models', () => {
-  for (const argv of [[], ['--continue'], ['.'], ['/work/project'], ['run', 'hello'], ['serve'], ['web']]) {
+  for (const argv of [[], ['--continue'], ['.'], ['/work/project'], ['run', 'hello'], ['serve'], ['web'], ['acp']]) {
     assert(needsLocalModels(argv), argv.join(' '))
   }
   for (const argv of [['--version'], ['run', '--help'], ['auth', 'login'], ['models'], ['mcp', 'list'], ['upgrade']]) {
@@ -124,4 +124,35 @@ test('local models merge into the existing config, keep the user PATH and run st
   assert.equal(content.model, 'venice/x')
   assert.deepEqual(Object.keys(content.providers).sort(), ['local', 'venice'])
   assert(Object.values(content.providers['local']?.models ?? {}).every(model => model.name.startsWith('Local · ')))
+})
+
+test('CLI listing and piped ACP use the same configured local models', { timeout }, async t => {
+  const f = fixture(t)
+  const overrides = { ...local, OPENCODE_LOCAL_MODELS: undefined }
+  const listing = await f.run('opencode-local', ['models'], overrides).result
+  assert.equal(listing.code, 5, listing.stderr)
+  const listed = captured(f)
+  assert.deepEqual(listed.argv, ['models', '--standalone'])
+  assert.match(listed.content ?? '', /"baseURL":"http:\/\/127\.0\.0\.1:0\/v1"/u)
+  const acp = await f.run('opencode-local', ['acp'], overrides).result
+  assert.equal(acp.code, 5, acp.stderr)
+  const opened = captured(f)
+  assert.deepEqual(opened.argv, ['acp'])
+  assert.deepEqual(opened.content?.replace(/127\.0\.0\.1:\d+/u, '127.0.0.1:0'), listed.content)
+  assert.deepEqual(f.events(), [])
+})
+
+test('a terminal selection overrides the configured primary agent and preserves its other settings', { timeout }, async t => {
+  const f = fixture(t)
+  const model = `local/${modelFixtures.dense.regular[0]}`
+  const result = await f.run('opencode-local', ['--standalone'], {
+    ...local,
+    QWEN_OPENCODE_STARTUP_MODEL: model,
+    OPENCODE_CONFIG_CONTENT: JSON.stringify({ agents: { custom: { model: 'venice/existing', temperature: 0.5 } } }),
+  }).result
+  assert.equal(result.code, 5, result.stderr)
+  const seen = captured(f)
+  assert(seen.content?.includes(JSON.stringify({ custom: { model, temperature: 0.5 } })))
+  assert(seen.content?.endsWith(`,"model":${JSON.stringify(model)}}`))
+  assert.deepEqual(f.events(), [])
 })

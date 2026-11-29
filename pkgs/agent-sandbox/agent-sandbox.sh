@@ -379,11 +379,17 @@ for dir in "${shared[@]}" "$nix_repo"; do
   mkdir -p "$dir" "$sandbox_home${dir#"$HOME"}"
 done
 mkdir -p "$media"
+strata_packs_mount=
 if [[ -n $work ]]; then
   model_stores=()
 else
   mkdir -p "$model_root" 2>/dev/null || true
   mount_readonly "$model_root"
+  strata_packs=${XDG_CACHE_HOME:-$HOME/.cache}/qwen-prompt/strata
+  if [[ $strata_packs == "$HOME/"* ]] && plain_dir "$strata_packs" && ! protected_path "$strata_packs"; then
+    strata_packs_mount=/run/host/qwen-strata-packs
+    mount_readonly "$strata_packs" "$strata_packs_mount"
+  fi
 fi
 # Entering a store triggers its automount. A store that must be a mount is bound only while
 # a filesystem other than autofs is mounted on it, never the directory beneath.
@@ -582,6 +588,9 @@ if [[ -z $work ]]; then
     --env SAM="$model_root/by-name/sam2.1"
     --env CUDA_CACHE_MAXSIZE=4294967296
   )
+  if [[ -n $strata_packs_mount ]]; then
+    args+=(--env "QWEN_SHARED_STRATA_PACKS=$strata_packs_mount")
+  fi
 elif [[ -e /dev/dri/renderD128 ]]; then
   # The VM's virtual GPU, which the display and browsers render on; its node belongs to the
   # render group, which the container's user otherwise lacks.
@@ -694,6 +703,14 @@ case $agent in
   codex) account_variable=CODEX_HOME ;;
   claude) account_variable=CLAUDE_CONFIG_DIR ;;
 esac
+if [[ $agent == opencode && -n ${ORCA_OPENCODE_STARTUP_MODEL:-} ]]; then
+  model=$ORCA_OPENCODE_STARTUP_MODEL
+  if [[ $model != ?*/?* || $model == *[[:space:][:cntrl:]]* || ${#model} -gt 1024 ]]; then
+    echo 'agent-sandbox: invalid OpenCode startup model ID' >&2
+    exit 2
+  fi
+  args+=(--env "QWEN_OPENCODE_STARTUP_MODEL=$model")
+fi
 if [[ -n $account_variable && -n ${!account_variable:-} ]]; then
   account_home=${!account_variable}
   if [[ $account_home != /* || ! -d $account_home || $account_home == *:* ]] || protected_path "$account_home"; then

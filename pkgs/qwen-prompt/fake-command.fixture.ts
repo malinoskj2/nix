@@ -296,6 +296,8 @@ async function fakeInteractive(): Promise<number> {
 async function fakeOpenCode(): Promise<number> {
   if (argv.includes('--version')) {
     process.stdout.write(`${env['OPENCODE_VERSION'] ?? 'opencode v2.3.0'}\n`)
+  } else if (argv[0] === 'debug' && argv[1] === 'agents' && env['SCENARIO'] === 'local') {
+    process.stdout.write(JSON.stringify([{ id: 'custom', mode: 'primary' }]))
   } else if (env['SCENARIO'] === 'local') {
     marker('local.capture', JSON.stringify({ argv, path: env['PATH'], config: env['OPENCODE_CONFIG'] ?? null,
       content: env['OPENCODE_CONFIG_CONTENT'] ?? null }))
