@@ -22,10 +22,10 @@ const CHAT_HELP = `${CHAT_USAGE}\n\n` +
   `after the idle time.\n\n` +
   `options:\n  -h, --help            show this help message and exit\n` +
   `  --uncensored          Use the uncensored Qwen variant\n` +
-  `  --bonsai              Serve Ternary Bonsai 2.5 27B at 64k through llama.cpp\n` +
+  `  --bonsai              Serve Ternary Bonsai 2.5 27B at 256k through llama.cpp\n` +
   `  --moe                 Serve Qwen3.8-Flash-Next through Strata, with the\n` +
   `                        experts the GPU doesn't hold in system RAM, instead of\n` +
-  `                        the dense 27B at 64k. OpenCode's model list picks a\n` +
+  `                        the dense 27B at 256k. OpenCode's model list picks a\n` +
   `                        VRAM profile: 20G at 256k (the default), 16G at 256k,\n` +
   `                        12G at 128k or 8G at 64k; picking another one reloads\n` +
   `                        Strata\n` +

@@ -128,7 +128,7 @@ for (const [filename, inputTimeout, expectedTimeout] of [
     await writeFile(f.path(filename), prompt)
     const result = await f.run('qwen-prompt', [
       '--model', 'uncensored', '--prompt-file', filename, '--timeout', inputTimeout,
-    ], { SCENARIO: 'one-shot', EXIT_CODE: '7' }).result
+    ], { SCENARIO: 'one-shot', EXIT_CODE: '7', EXPECT_VRAM: '26GiB' }).result
     assert.equal(result.code, 7, result.stderr)
     assert.equal(f.read('prompt.capture'), prompt)
     const booking = JSON.parse(f.read('booking.json'))
@@ -264,12 +264,12 @@ test('Bonsai uses llama.cpp, releases its booking and keeps its larger output li
   const f = fixture(t)
   const [alias, filename] = modelFixtures.bonsai
   const result = await f.startInteractive('cycle', ['--bonsai'], {
-    GPU_QUEUE_MS: '500', EXPECT_VRAM: '15GiB', EXPECT_MODEL: filename,
+    GPU_QUEUE_MS: '500', EXPECT_VRAM: '20GiB', EXPECT_MODEL: filename,
     EXPECT_DEFAULT: alias, EXPECT_SMALL: alias, EXPECT_OUTPUT: '16384',
   }).result
   assert.equal(result.code, 0, result.stderr)
   assert(f.released())
-  assert.deepEqual(f.tokens('bookings'), ['15GiB', '15GiB'])
+  assert.deepEqual(f.tokens('bookings'), ['20GiB', '20GiB'])
   assert(!(await present(f.path('pack.log'))))
 })
 

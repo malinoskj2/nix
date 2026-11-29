@@ -1,12 +1,11 @@
 import { replaceProcess, requireCommands } from './processes.ts'
-import { BONSAI, DENSE_BOOKING, MOE_PROFILES, moeBooking, preparedPack, resolveModel } from './models.ts'
+import { BONSAI, BONSAI_LONG, DENSE_LONG, MOE_PROFILES, moeBooking, preparedPack, resolveModel } from './models.ts'
 import { additionalConfiguration, checkedOpenCode, verifyOpenCodeStartupModel, withStartupModel } from './open-code.ts'
 import type { ListedModel } from './open-code.ts'
 import { serveOpenCode } from './interactive.ts'
 import type { Entry } from './interactive.ts'
 import type { Settings } from './settings.ts'
 
-const CONTEXT = 65536
 const CHAT_COMMANDS = new Set(['acp', 'mini', 'run', 'serve', 'web'])
 const INFO_FLAGS = new Set(['-h', '--help', '-v', '--version'])
 
@@ -40,16 +39,16 @@ export function localEntries(config: Settings): { entries: Record<string, Entry>
       else skipped.push(name)
     }
   }
-  const dense = (alias: string, filename: string, short: string, title: string, booking: readonly string[], output: number) =>
+  const dense = ([alias, filename]: readonly [string, string], short: string, profile: typeof DENSE_LONG | typeof BONSAI_LONG) =>
     attempt(short, () => {
       entries[alias] = {
-        profile: { title: short, context: CONTEXT, output, booking, backend: { mode: 'dense' } },
-        model: resolveModel(config, [alias, filename]), title, bonsai: alias === BONSAI[0], moe: false,
+        profile: { ...profile, title: short },
+        model: resolveModel(config, [alias, filename]), title: `OpenCode · ${short}`, bonsai: alias === BONSAI[0], moe: false,
       }
     })
 
-  for (const [alias, filename, short] of DENSE) dense(alias, filename, short, `OpenCode · ${short}`, DENSE_BOOKING, 4096)
-  dense(BONSAI[0], BONSAI[1], 'Ternary Bonsai 2.5 27B', 'OpenCode · Ternary Bonsai 2.5 27B', ['--vram', '15GiB'], 16384)
+  for (const [alias, filename, short] of DENSE) dense([alias, filename], short, DENSE_LONG)
+  dense(BONSAI, 'Ternary Bonsai 2.5 27B', BONSAI_LONG)
 
   for (const [alias, filename, short] of MOE) {
     attempt(short, () => {
