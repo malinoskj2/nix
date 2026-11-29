@@ -1,0 +1,24 @@
+{
+  "version": 1,
+  "title": "Before batches",
+  "created": 1.0,
+  "updated": 2.0,
+  "next_id": 2,
+  "published": true,
+  "batch": "old",
+  "sections": [
+    {"name": "Media", "note": ""}
+  ],
+  "items": [
+    {
+      "id": "1",
+      "path": "<media>",
+      "kind": "image",
+      "status": "new",
+      "section": "Media",
+      "caption": "",
+      "note": "",
+      "added": 1.0
+    }
+  ]
+}

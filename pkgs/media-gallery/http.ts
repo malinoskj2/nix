@@ -1,0 +1,245 @@
+import { createReadStream } from 'node:fs';
+import { readFile, stat } from 'node:fs/promises';
+import { createServer } from 'node:http';
+import type { IncomingMessage, Server, ServerResponse } from 'node:http';
+import { basename, join } from 'node:path';
+import { pipeline } from 'node:stream/promises';
+import { config } from './config.ts';
+import { errorHtml, installRequestRejection, unsupportedBody, unsupportedMessage } from './http-rejection.ts';
+import { json } from './json.ts';
+import { hasCode, isFile, registered, registeredGalleries, sha1 } from './manifest.ts';
+import type { Gallery } from './manifest.ts';
+import { contentType, Thumbnails } from './media.ts';
+
+export function parseRange(header: string | undefined, size: number): [number, number] | undefined {
+  if (header === undefined) return undefined;
+  const [, first = '', endText = ''] = /^\s*bytes=(\d*)-(\d*)\s*$/u.exec(header) ?? [];
+  if (first === '' && endText === '') return undefined;
+  const last = size - 1;
+  const start = first === '' ? Math.max(0, size - Number(endText)) : Number(first);
+  const end = first !== '' && endText !== '' ? Math.min(Number(endText), last) : last;
+  if (!size || start >= size || start > end) throw new RangeError('unsatisfiable range');
+  return [start, end];
+}
+
+function escapeHtml(text: string): string {
+  return text.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;')
+    .replaceAll('"', '&quot;').replaceAll("'", '&#x27;');
+}
+
+function localTime(timestamp: number): string {
+  const date = new Date(timestamp * 1000);
+  const digits = (part: number): string => String(part).padStart(2, '0');
+  return `${date.getFullYear()}-${digits(date.getMonth() + 1)}-${digits(date.getDate())} ${digits(date.getHours())}:${digits(date.getMinutes())}`;
+}
+
+function safeLog(text: string): string {
+  return Array.from(text, character => {
+    const code = character.charCodeAt(0);
+    return code < 32 || code === 127 ? `\\x${code.toString(16).padStart(2, '0')}` : character;
+  }).join('');
+}
+
+function hubIndex(): string {
+  const rows = registeredGalleries().map(({ gallery, data }) => {
+    const review = data.items.filter(item => item.status === 'review').length;
+    const counts = `${data.items.length} items${review ? `, ${review} to review` : ''}`;
+    return `<li><a href="g/${escapeHtml(gallery.slug)}/">${escapeHtml(data.title || gallery.slug)}</a><span>${counts} · ${localTime(data.updated)}</span><small>${escapeHtml(gallery.root)}</small></li>`;
+  });
+  const body = rows.join('') || '<li>No galleries yet.</li>';
+  return `<!doctype html><html><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1"><title>Galleries</title>
+<style>:root{color-scheme:light dark}body{font:16px system-ui,sans-serif;max-width:48rem;margin:0 auto;padding:1.5rem 1rem}
+ul{list-style:none;padding:0}li{padding:.75rem 0;border-bottom:1px solid #8884}a{font-weight:600;font-size:1.1rem}
+span,small{display:block;opacity:.7}small{font-family:ui-monospace,monospace;font-size:.75rem;overflow-wrap:anywhere}</style>
+</head><body><h1>Galleries</h1><ul>${body}</ul></body></html>`;
+}
+
+const html = 'text/html; charset=utf-8';
+
+class Response {
+  readonly #req: IncomingMessage;
+  readonly #res: ServerResponse;
+
+  constructor(req: IncomingMessage, res: ServerResponse) {
+    this.#req = req;
+    this.#res = res;
+    const connection = req.headers.connection?.toLowerCase();
+    res.shouldKeepAlive = connection === 'keep-alive' || (connection !== 'close' && req.httpVersion === '1.1');
+    res.removeHeader('Connection');
+    res.setHeader('Server', config.serverVersion);
+    res.setHeader('Date', new Date().toUTCString());
+    res.on('finish', () => {
+      if (res.statusCode < 400) return;
+      const date = new Date().toLocaleString('en-GB', {
+        year: 'numeric', month: 'short', day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit',
+      }).replace(/(\d+) (\w+) (\d+), /u, '$1/$2/$3 ');
+      const line = safeLog(`${req.method ?? ''} ${req.url ?? ''} HTTP/${req.httpVersion}`);
+      process.stderr.write(`${req.socket.remoteAddress} - - [${date}] "${line}" ${res.statusCode} -\n`);
+    });
+  }
+
+  empty(status: number, headers: Record<string, string> = {}): void {
+    this.#res.writeHead(status, { ...headers, 'Content-Length': '0' }).end();
+  }
+
+  bytes(payload: string | Buffer, type: string, options: { status?: number; cache?: string; etag?: string } = {}): void {
+    const headers: Record<string, string | number> = { 'Content-Type': type, 'Content-Length': Buffer.byteLength(payload) };
+    if (options.cache !== undefined) headers['Cache-Control'] = options.cache;
+    if (options.etag !== undefined) headers['ETag'] = options.etag;
+    this.#res.writeHead(options.status ?? 200, headers);
+    this.#res.end(this.#req.method === 'HEAD' ? undefined : payload);
+  }
+
+  error(status: number, message: string): void {
+    this.bytes(json({ error: message }), 'application/json', { status, cache: 'no-cache' });
+  }
+
+  unsupported(): void {
+    this.#res.setHeader('Connection', 'close');
+    const message = unsupportedMessage(this.#req.method ?? '');
+    this.#res.statusMessage = message;
+    this.bytes(unsupportedBody(message), errorHtml, { status: 501 });
+  }
+
+  async file(path: string, options: { type?: string; attachment?: boolean } = {}): Promise<void> {
+    const file = await stat(path);
+    if (!file.isFile()) {
+      this.error(404, 'not found');
+      return;
+    }
+    const { size } = file;
+    let range: [number, number] | undefined;
+    try {
+      range = parseRange(this.#req.headers.range, size);
+    } catch {
+      this.empty(416, { 'Content-Range': `bytes */${size}` });
+      return;
+    }
+    const [start, end] = range ?? [0, size - 1];
+    const length = Math.max(0, end - start + 1);
+    const headers: Record<string, string | number> = {
+      'Content-Type': options.type ?? contentType(path),
+      'Content-Length': length,
+      'Accept-Ranges': 'bytes',
+      'Cache-Control': 'private, max-age=86400',
+    };
+    if (options.attachment) {
+      const name = encodeURIComponent(basename(path)).replaceAll(/[!'()*]/gu, character =>
+        `%${character.charCodeAt(0).toString(16).toUpperCase()}`);
+      headers['Content-Disposition'] = `attachment; filename*=UTF-8''${name}`;
+    }
+    if (range) headers['Content-Range'] = `bytes ${start}-${end}/${size}`;
+    this.#res.writeHead(range ? 206 : 200, headers);
+    if (this.#req.method === 'HEAD' || !length) {
+      this.#res.end();
+      return;
+    }
+    await pipeline(createReadStream(path, { start, end, highWaterMark: 1 << 20 }), this.#res);
+  }
+}
+
+function requestTarget(raw: string): { path: string; query: URLSearchParams } {
+  const target = raw.replace(/^\/{2,}/u, '/').replace(/^[a-z][a-z0-9+.-]*:\/\/[^/?#]*/iu, '');
+  const [path = '', query = ''] = (target.split('#', 1)[0] ?? '').split(/\?(.*)/su, 2);
+  return { path, query: new URLSearchParams(query) };
+}
+
+interface Request {
+  readonly parts: string[];
+  readonly query: URLSearchParams;
+  readonly match: string | undefined;
+  readonly response: Response;
+}
+
+async function sendItem(gallery: Gallery, target: { id: string; kind: 'media' | 'thumb' }, request: Request, thumbs: Thumbnails): Promise<void> {
+  const { response, query } = request;
+  const item = gallery.read().items.find(entry => entry.id === target.id);
+  if (!item || !isFile(item.path)) {
+    response.error(404, 'not found');
+    return;
+  }
+  if (target.kind === 'media') {
+    await response.file(item.path, { attachment: query.getAll('dl').some(value => value.length > 0) });
+    return;
+  }
+  const thumb = await thumbs.get(gallery, item);
+  if (thumb !== undefined) await response.file(thumb, { type: 'image/jpeg' });
+  else response.error(404, 'no thumbnail');
+}
+
+async function galleryRoute(gallery: Gallery, request: Request, thumbs: Thumbnails): Promise<void> {
+  const { parts, match, response } = request;
+  const [kind, id] = parts;
+  if (parts.length === 0 || (parts.length === 1 && kind === 'index.html')) {
+    response.bytes(await readFile(config.template), html, { cache: 'no-cache' });
+    return;
+  }
+  if (parts.length === 1 && kind === 'favicon.ico') {
+    response.bytes('', 'image/x-icon');
+    return;
+  }
+  if (parts.length !== 2 || id === undefined) {
+    response.error(404, 'not found');
+    return;
+  }
+  if (kind === 'api' && id === 'gallery') {
+    const payload = json(gallery.view());
+    const etag = `"${sha1(payload)}"`;
+    if (match === etag) response.empty(304, { ETag: etag });
+    else response.bytes(payload, 'application/json', { cache: 'no-cache', etag });
+    return;
+  }
+  if (kind === 'media' || kind === 'thumb') {
+    await sendItem(gallery, { id, kind }, request, thumbs);
+    return;
+  }
+  if (kind === 'fonts' && /^[a-z0-9-]+\.woff2$/u.test(id)) {
+    await response.file(join(config.fonts, id), { type: 'font/woff2' });
+    return;
+  }
+  response.error(404, 'not found');
+}
+
+async function route(req: IncomingMessage, response: Response, thumbs: Thumbnails, gallery?: Gallery): Promise<void> {
+  if (req.method !== 'GET' && req.method !== 'HEAD') {
+    response.unsupported();
+    return;
+  }
+  const { path, query } = requestTarget(req.url ?? '');
+  const parts = path.split('/').filter(Boolean);
+  const match = req.headers['if-none-match'];
+  if (gallery) {
+    await galleryRoute(gallery, { parts, query, match, response }, thumbs);
+    return;
+  }
+  if (!parts.length) {
+    response.bytes(hubIndex(), html, { cache: 'no-cache' });
+    return;
+  }
+  const [kind, slug, ...rest] = parts;
+  const found = kind === 'g' && slug !== undefined ? registered(slug) : undefined;
+  if (found) {
+    if (!rest.length && !path.endsWith('/')) response.empty(301, { Location: `/g/${slug}/` });
+    else await galleryRoute(found, { parts: rest, query, match, response }, thumbs);
+  } else if (kind === 'favicon.ico' && parts.length === 1) response.bytes('', 'image/x-icon');
+  else response.error(404, 'not found');
+}
+
+export function galleryServer(gallery?: Gallery): Server {
+  const thumbs = new Thumbnails();
+  const server = createServer({ keepAliveTimeout: 0 }, (req, res) => {
+    const response = new Response(req, res);
+    void route(req, response, thumbs, gallery).catch((error: unknown) => {
+      if (res.destroyed || hasCode(error, 'EPIPE') || hasCode(error, 'ECONNRESET')) return;
+      if (hasCode(error, 'ENOENT') && !res.headersSent) response.error(404, 'not found');
+      else {
+        process.stderr.write(`${String(error)}\n`);
+        res.destroy();
+      }
+    });
+  });
+  installRequestRejection(server);
+  server.once('close', () => thumbs.close());
+  return server;
+}

@@ -1,0 +1,30 @@
+{
+  "version": 1,
+  "title": "Caf\u00e9 \ud83c\udfac",
+  "created": 1.0,
+  "updated": 2.0,
+  "next_id": 2,
+  "batches": [
+    {"id": 1, "title": "Original", "created": 1.0}
+  ],
+  "sections": [
+    {"name": "10", "note": "ten"},
+    {"name": "2", "note": "two"}
+  ],
+  "items": [
+    {
+      "id": "1",
+      "path": "<media>",
+      "kind": "video",
+      "status": "review",
+      "section": "10",
+      "caption": "Caf\u00e9",
+      "note": "Compare",
+      "ask": "Which?",
+      "added": 1.0,
+      "batch": 1,
+      "history": [],
+      "duration": 1.0
+    }
+  ]
+}

@@ -27,8 +27,9 @@ Optional zsh variables (set before or after loading the plugin):
 - `ZSH_CLAUDE_COMMAND_PROMPT_EXTEND`: append instructions to both providers' prompt.
 
 Run the offline widget and provider-invocation tests with
-`python3 pkgs/zsh-claude-command/tests/test_plugin.py` (requires zsh and jq), or
-build `checks.x86_64-linux.zsh-claude-command`. The tests use fake CLIs and make no
-model/API requests; authenticated provider availability remains a runtime concern.
+`node --test pkgs/zsh-claude-command/tests/plugin.test.ts` (requires Node.js 24,
+zsh, jq and coreutils), or build `checks.x86_64-linux.zsh-claude-command`.
+The tests run offline with fake CLIs.
+
 Codex flags and settings follow the installed CLI's help and the
 [official configuration reference](https://learn.chatgpt.com/docs/config-file/config-reference).

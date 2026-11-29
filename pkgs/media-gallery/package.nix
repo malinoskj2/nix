@@ -2,10 +2,13 @@
   fetchurl,
   ffmpeg-headless,
   git,
+  glibc,
   lib,
+  mailcap,
   makeWrapper,
-  python3,
+  nodejs_24,
   stdenvNoCC,
+  util-linux,
 }:
 let
   fontsource =
@@ -32,40 +35,53 @@ let
     "ibm-plex-mono-latin-400-normal.woff2"
     "ibm-plex-mono-latin-500-normal.woff2"
   ];
+  runtimePath = lib.makeBinPath [
+    ffmpeg-headless
+    git
+    glibc.bin
+    util-linux
+  ];
+  mimeTypes = "${mailcap}/etc/mime.types";
+  serverVersion = "media-gallery Python/3.13.17";
 in
 stdenvNoCC.mkDerivation {
   pname = "media-gallery";
   version = "1";
   src = ./.;
   nativeBuildInputs = [ makeWrapper ];
-  nativeCheckInputs = [ python3 ];
+  nativeCheckInputs = [ nodejs_24 ];
   dontBuild = true;
   doCheck = true;
+  doInstallCheck = true;
   checkPhase = ''
     runHook preCheck
-    python -m unittest discover -s tests -v
+    export PATH="${runtimePath}:$PATH"
+    export MEDIA_GALLERY_MIME_TYPES=${mimeTypes}
+    export MEDIA_GALLERY_SERVER_VERSION=${lib.escapeShellArg serverVersion}
+    node --test tests/*.test.ts
     runHook postCheck
   '';
   installPhase = ''
     runHook preInstall
-    install -Dm644 media_gallery.py $out/lib/media-gallery/media_gallery.py
-    install -Dm644 gallery.html $out/lib/media-gallery/gallery.html
     mkdir -p fonts $out/lib/media-gallery/fonts
+    install -m644 *.ts package.json gallery.html $out/lib/media-gallery/
     for tarball in ${lib.escapeShellArgs fonts}; do
       tar -xzf "$tarball" -C fonts --strip-components=2 package/files
     done
     for font in ${lib.escapeShellArgs fontFiles}; do
       install -Dm644 "fonts/$font" "$out/lib/media-gallery/fonts/$font"
     done
-    makeWrapper ${lib.getExe python3} $out/bin/media-gallery \
-      --add-flags $out/lib/media-gallery/media_gallery.py \
-      --prefix PATH : ${
-        lib.makeBinPath [
-          ffmpeg-headless
-          git
-        ]
-      }
+    makeWrapper ${lib.getExe nodejs_24} $out/bin/media-gallery \
+      --add-flags $out/lib/media-gallery/cli.ts \
+      --set MEDIA_GALLERY_MIME_TYPES ${mimeTypes} \
+      --set MEDIA_GALLERY_SERVER_VERSION ${lib.escapeShellArg serverVersion} \
+      --prefix PATH : ${runtimePath}
     runHook postInstall
+  '';
+  installCheckPhase = ''
+    runHook preInstallCheck
+    MEDIA_GALLERY_TEST_BINARY=$out/bin/media-gallery node --test tests/packaged.ts
+    runHook postInstallCheck
   '';
   meta = {
     description = "Live, mobile-friendly gallery for reviewing images and videos an agent produced";

@@ -1,5 +1,6 @@
 {
   agent-sandbox,
+  bash,
   coreutils,
   docker,
   gnugrep,
@@ -7,7 +8,7 @@
   iproute2,
   jq,
   lib,
-  python3,
+  nodejs-slim,
   runCommand,
   util-linux,
   writeShellApplication,
@@ -32,16 +33,21 @@ writeShellApplication {
     runCommand "bot-sandbox-refresh-tests"
       {
         nativeBuildInputs = [
+          bash
           coreutils
           gnugrep
           gnused
           jq
-          python3
+          nodejs-slim
           util-linux
         ];
       }
       ''
-        python3 -B ${./test.py} ${./bot-sandbox-refresh.sh} ${../agent-sandbox/agent-sandbox-preview-ports.sh} -v
+        mkdir bot-sandbox-refresh agent-sandbox
+        cp ${./bot-sandbox-refresh.test.ts} bot-sandbox-refresh/bot-sandbox-refresh.test.ts
+        cp ${./bot-sandbox-refresh.sh} bot-sandbox-refresh/bot-sandbox-refresh.sh
+        cp ${../agent-sandbox/agent-sandbox-preview-ports.sh} agent-sandbox/agent-sandbox-preview-ports.sh
+        node --test bot-sandbox-refresh/bot-sandbox-refresh.test.ts
         touch "$out"
       '';
   meta = {

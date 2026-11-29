@@ -1,4 +1,5 @@
 {
+  buildNpmPackage,
   cargo,
   clippy,
   fetchCrate,
@@ -8,9 +9,9 @@
   libgit2,
   makeRustPlatform,
   makeWrapper,
+  nodejs_24,
   openssl,
   pkg-config,
-  python3,
   runCommand,
   rust-bin,
   stdenv,
@@ -141,47 +142,49 @@ let
       runHook postInstall
     '';
   };
-
-  python = python3.withPackages (ps: [ ps.tomli-w ]);
 in
-stdenv.mkDerivation (finalAttrs: {
+buildNpmPackage (finalAttrs: {
   pname = "rust-lints";
   version = "1";
   src = lib.fileset.toSource {
     root = ./.;
     fileset = lib.fileset.unions [
       ./clippy.toml
-      ./clippy_groups.py
       ./lints.toml
       ./lints/src
+      ./package-lock.json
+      ./package.json
       ./rust-lints-rustc-wrapper.sh
-      ./rust_lints.py
-      ./tests
+      ./src
+      ./tests/rust-lints.test.ts
+      ./tsconfig.json
     ];
   };
+  nodejs = nodejs_24;
+  npmDepsHash = "sha256-1774XB28c8Al/tZWg1LvMW6YUXUryA5r6VxH77xSSCg=";
   nativeBuildInputs = [ makeWrapper ];
-  nativeCheckInputs = [ python ];
-  dontBuild = true;
   doCheck = true;
   checkPhase = ''
     runHook preCheck
-    RUST_LINTS_DATA=$PWD python -m unittest discover -s tests -v
+    npm test
     runHook postCheck
   '';
   installPhase = ''
     runHook preInstall
     share=$out/share/rust-lints
-    install -Dm644 -t $share lints.toml clippy.toml rust_lints.py
+    install -Dm644 -t $share lints.toml clippy.toml package.json
+    npm prune --omit=dev --no-save
+    cp -r src node_modules "$share/"
     install -Dm755 rust-lints-rustc-wrapper.sh $share/rust-lints-rustc-wrapper
     mkdir -p $share/lib $share/dylint
     ln -s ${lintLibrary}/lib/* $share/lib/
     cp -r lints/src $share/dylint/src
     grep -hE '^    pub [A-Z_]+,$' lints/src/*.rs | sed 's/ *pub //; s/,//' | tr A-Z a-z | sort \
       > $share/dylint-lints.txt
-    ${clippy}/bin/clippy-driver rustc -W help | ${python.interpreter} clippy_groups.py \
+    ${clippy}/bin/clippy-driver rustc -W help | node src/clippy-groups.ts \
       > $share/clippy-groups.json
-    makeWrapper ${python.interpreter} $out/bin/rust-lints \
-      --add-flags $share/rust_lints.py \
+    makeWrapper ${lib.getExe nodejs_24} $out/bin/rust-lints \
+      --add-flags $share/src/rust-lints.ts \
       --set RUST_LINTS_DATA $share \
       --set RUST_LINTS_CARGO_DYLINT $out/bin/cargo-dylint
     makeWrapper ${cargo-dylint-unwrapped}/bin/cargo-dylint $out/bin/cargo-dylint \
@@ -216,6 +219,15 @@ stdenv.mkDerivation (finalAttrs: {
           done
           case " $lints " in *" clippy::unwrap_used "*) echo "project allow was overridden"; exit 1 ;; esac
           jq -e '.project_overrides[] | select(.lint == "clippy::unwrap_used" and .project == "allow")' report.json
+
+          printf '%s\n' 'disallowed-macros = [{ path = 7 }]' > fixture/clippy.toml
+          status=0
+          ${finalAttrs.finalPackage}/bin/rust-lints --offline --json --manifest-path fixture/Cargo.toml > config-error.json || status=$?
+          test "$status" = 2
+          jq -e '.status == "failed"
+            and (.errors | any(contains("DisallowedPathEnum")))
+            and (.passes.clippy > 0 and .passes.dylint == 0)
+            and (.findings | any(.tool == "dylint"))' config-error.json
 
           cp -r ${./tests/dependency-fixture} dependency
           chmod -R u+w dependency

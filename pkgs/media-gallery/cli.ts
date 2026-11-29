@@ -1,0 +1,78 @@
+import { join } from 'node:path';
+import { parseArguments, UsageError } from './arguments.ts';
+import { add, batch, edit, init, list, mark, remove, section } from './commands.ts';
+import { config, GalleryError } from './config.ts';
+import { Gallery, repoRoot } from './manifest.ts';
+import { hintUrl, printUrl, runHub, runLocal, serve, stop } from './publishing.ts';
+
+async function main(): Promise<void> {
+  const parsed = parseArguments(process.argv.slice(2));
+  if (parsed.kind === 'help') {
+    process.stdout.write(parsed.text);
+    return;
+  }
+  const { command, directory, values, flags, positionals, port, status, discover } = parsed.args;
+  if (command === 'hub') {
+    await runHub({ bind: values.bind ?? '0.0.0.0', port: port ?? 8070, url: values.url, roots: discover });
+    return;
+  }
+  const gallery = new Gallery(directory ?? config.directory ?? join(repoRoot(), '.tmp', 'gallery'));
+  const [first = ''] = positionals;
+  switch (command) {
+    case 'init':
+      init(gallery, values.title);
+      break;
+    case 'add':
+      add(gallery, positionals, { ...values, status, sectionNote: values['section-note'] });
+      await hintUrl(gallery);
+      break;
+    case 'batch':
+      batch(gallery, positionals[0]);
+      await hintUrl(gallery);
+      break;
+    case 'mark':
+      mark(gallery, flags.has('all') ? 'all' : positionals, status);
+      break;
+    case 'edit':
+      edit(gallery, first, values);
+      break;
+    case 'remove':
+      remove(gallery, positionals);
+      break;
+    case 'section':
+      section(gallery, first, values.note);
+      break;
+    case 'list':
+      list(gallery);
+      await hintUrl(gallery);
+      break;
+    case 'serve':
+      await serve(gallery, { local: flags.has('local'), port });
+      break;
+    case 'stop':
+      await stop(gallery);
+      break;
+    case 'url':
+      await printUrl(gallery);
+      break;
+    case '_run':
+      if (port === undefined) throw new Error('missing port');
+      await runLocal(gallery, port);
+      break;
+  }
+}
+
+try {
+  await main();
+} catch (error) {
+  if (error instanceof UsageError) {
+    process.stderr.write(`${error.message}\n`);
+    process.exitCode = 2;
+  } else if (error instanceof GalleryError) {
+    process.stderr.write(`media-gallery: ${error.message}\n`);
+    process.exitCode = 1;
+  } else {
+    process.stderr.write(`${error instanceof Error ? error.stack : String(error)}\n`);
+    process.exitCode = 1;
+  }
+}

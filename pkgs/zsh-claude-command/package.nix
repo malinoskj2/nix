@@ -4,7 +4,7 @@
   coreutils,
   jq,
   lib,
-  python3,
+  nodejs-slim,
   replaceVarsWith,
   runCommand,
   zsh,
@@ -26,13 +26,16 @@ replaceVarsWith {
         nativeBuildInputs = [
           coreutils
           jq
-          python3
+          nodejs-slim
           zsh
         ];
         PLUGIN_TEMPLATE = ./zsh-claude-command.plugin.zsh;
       }
       ''
-        python ${./tests/test_plugin.py}
+        cp ${./tests/plugin.test.ts} plugin.test.ts
+        cp ${./tests/provider-fixture.ts} provider-fixture.ts
+        cp ${./tests/widget-fixture.ts} widget-fixture.ts
+        node --test plugin.test.ts
         touch "$out"
       '';
   meta.description = "Turn natural-language requests into zsh commands with Claude Code or Codex";

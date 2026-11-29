@@ -1,0 +1,354 @@
+import { execFileSync, spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import {
+  closeSync, mkdirSync, openSync, readdirSync, readFileSync, readlinkSync, realpathSync,
+  renameSync, rmSync, statSync, writeFileSync,
+} from 'node:fs';
+import { homedir } from 'node:os';
+import { basename, dirname, isAbsolute, join, resolve } from 'node:path';
+import { config } from './config.ts';
+import { copyNumbers, json, parseJson, setFloat } from './json.ts';
+
+export const statuses = ['review', 'new', 'done'] as const;
+export const defaultSection = 'Media';
+export const annotations = ['caption', 'note', 'ask'] as const;
+export type Status = typeof statuses[number];
+export type Kind = 'image' | 'video';
+export type Annotations = Partial<Record<typeof annotations[number], string>>;
+
+interface Batch {
+  id: number;
+  title: string;
+  created: number;
+}
+
+interface Section {
+  name: string;
+  note: string;
+}
+
+export interface MediaInfo {
+  width?: number;
+  height?: number;
+  duration?: number;
+}
+
+export interface Item extends Annotations, MediaInfo {
+  id: string;
+  path: string;
+  history: number[];
+  kind: Kind;
+  status: Status;
+  added: number;
+  batch: number;
+  section?: string;
+}
+
+export interface Manifest {
+  version: number;
+  title: string;
+  created: number;
+  updated: number;
+  next_id: number;
+  batches: Batch[];
+  sections: Section[];
+  items: Item[];
+}
+
+type ItemView = Omit<Item, 'path' | keyof Annotations | 'section' | keyof MediaInfo> & Record<keyof Required<Annotations> | 'section', string | null> & {
+  width: number | undefined;
+  height: number | undefined;
+  duration: number | undefined;
+  name: string;
+  size: number | null;
+  v: bigint | 0;
+  missing: boolean;
+};
+
+interface GalleryView extends Pick<Manifest, 'title' | 'batches' | 'created' | 'updated' | 'sections'> {
+  items: ItemView[];
+}
+
+export function isRecord(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+
+export function isStatus(value: unknown): value is Status {
+  return statuses.some(status => status === value);
+}
+
+export function readJson(path: string): unknown {
+  return parseJson(readFileSync(path, 'utf8'));
+}
+
+export function hasCode(error: unknown, code: string): boolean {
+  return error instanceof Error && 'code' in error && error.code === code;
+}
+
+export function isSystemError(error: unknown): boolean {
+  return error instanceof Error && 'code' in error;
+}
+
+export function isFile(path: string): boolean {
+  try {
+    return statSync(path).isFile();
+  } catch (error) {
+    if (isSystemError(error)) return false;
+    throw error;
+  }
+}
+
+export function expandUser(path: string): string {
+  if (path === '~') return homedir();
+  if (path.startsWith('~/')) return `${homedir()}/${path.slice(2)}`;
+  if (!path.startsWith('~')) return path;
+  const slash = path.indexOf('/');
+  const username = path.slice(1, slash === -1 ? undefined : slash);
+  try {
+    const entry = execFileSync('getent', ['--', 'passwd', username], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] });
+    const home = entry.split(':')[5];
+    if (home !== undefined && home !== '') return slash === -1 ? home : home + path.slice(slash);
+  } catch {
+    // Match pathlib's failure when the user's home cannot be resolved.
+  }
+  throw new Error('Could not determine home directory.');
+}
+
+export function resolvedPath(path: string): string {
+  const absolute = isAbsolute(path) ? path : `${process.cwd()}/${path}`;
+  try {
+    return realpathSync.native(absolute);
+  } catch (error) {
+    if (hasCode(error, 'ELOOP')) throw error;
+    return resolveMissing(absolute, new Set());
+  }
+}
+
+function resolveMissing(path: string, links: Set<string>): string {
+  const parent = dirname(path);
+  if (parent === path) return resolve(path);
+  const directory = resolveMissing(parent, links);
+  const name = basename(path);
+  const candidate = resolve(directory, name);
+  if (name === '..' || name === '.') return candidate;
+  let target: string;
+  try {
+    target = readlinkSync(candidate);
+  } catch (error) {
+    if (!isSystemError(error)) throw error;
+    return candidate;
+  }
+  if (links.has(candidate)) throw new Error(`Symlink loop from '${candidate}'`);
+  links.add(candidate);
+  try {
+    return resolveMissing(isAbsolute(target) ? target : `${directory}/${target}`, links);
+  } finally {
+    links.delete(candidate);
+  }
+}
+
+export function repoRoot(cwd = process.cwd()): string {
+  try {
+    return execFileSync('git', ['rev-parse', '--show-toplevel'], { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim();
+  } catch {
+    return resolvedPath(cwd);
+  }
+}
+
+export function now(): number {
+  return (performance.timeOrigin + performance.now()) / 1000;
+}
+
+export function sha1(value: string): string {
+  return createHash('sha1').update(value).digest('hex');
+}
+
+export function emptyManifest(title: string): Manifest {
+  const timestamp = now();
+  const data = { version: 1, title, created: timestamp, updated: timestamp, next_id: 1, batches: [], sections: [], items: [] };
+  setFloat(data, 'created');
+  setFloat(data, 'updated');
+  return data;
+}
+
+function isBatch(value: unknown): value is Batch {
+  return isRecord(value) && typeof value['id'] === 'number' && typeof value['title'] === 'string' && typeof value['created'] === 'number';
+}
+
+function isSection(value: unknown): value is Section {
+  return isRecord(value) && typeof value['name'] === 'string' && typeof value['note'] === 'string';
+}
+
+function isItem(value: unknown): value is Item {
+  if (!isRecord(value)) return false;
+  value['batch'] ??= 1;
+  value['history'] ??= [];
+  return typeof value['id'] === 'string' && typeof value['path'] === 'string' &&
+    (value['kind'] === 'image' || value['kind'] === 'video') && isStatus(value['status']) &&
+    typeof value['added'] === 'number' && typeof value['batch'] === 'number' &&
+    (value['section'] === undefined || typeof value['section'] === 'string') &&
+    annotations.every(key => value[key] === undefined || typeof value[key] === 'string') &&
+    ['width', 'height', 'duration'].every(key => value[key] === undefined || typeof value[key] === 'number') &&
+    Array.isArray(value['history']) && value['history'].every((id: unknown) => typeof id === 'number');
+}
+
+function isManifest(value: unknown): value is Manifest {
+  if (!isRecord(value) || typeof value['created'] !== 'number' || !Array.isArray(value['items'])) return false;
+  delete value['published'];
+  delete value['batch'];
+  if (!Object.hasOwn(value, 'batches')) {
+    const legacy = { id: 1, title: '', created: value['created'] };
+    copyNumbers(value, legacy);
+    value['batches'] = value['items'].length ? [legacy] : [];
+  }
+  return typeof value['version'] === 'number' && typeof value['title'] === 'string' &&
+    typeof value['updated'] === 'number' && typeof value['next_id'] === 'number' &&
+    Array.isArray(value['batches']) && value['batches'].every(isBatch) &&
+    Array.isArray(value['sections']) && value['sections'].every(isSection) && value['items'].every(isItem);
+}
+
+export class Gallery {
+  readonly root: string;
+  readonly manifest: string;
+  readonly serverFile: string;
+  readonly lockFile: string;
+  readonly thumbs: string;
+
+  constructor(root: string) {
+    this.root = resolvedPath(root);
+    this.manifest = join(this.root, 'gallery.json');
+    this.serverFile = join(this.root, 'server.json');
+    this.lockFile = join(this.root, '.lock');
+    this.thumbs = join(this.root, '.thumbs');
+  }
+
+  get slug(): string {
+    const parent = dirname(this.root);
+    const named = basename(this.root) === 'gallery' && basename(parent) === '.tmp' ? dirname(parent) : this.root;
+    const name = basename(named).replaceAll(/[^\w.-]+/gu, '-').replaceAll(/^[-.]+|[-.]+$/gu, '');
+    return `${name || 'gallery'}-${sha1(this.root).slice(0, 6)}`;
+  }
+
+  register(): void {
+    const entry = registryEntry(this.slug);
+    const content = `${json({ dir: this.root })  }\n`;
+    try {
+      if (readFileSync(entry, 'utf8') === content) return;
+    } catch (error) {
+      if (!hasCode(error, 'ENOENT')) throw error;
+    }
+    mkdirSync(dirname(entry), { recursive: true });
+    const temp = join(dirname(entry), `.${basename(entry)}.${process.pid}.tmp`);
+    writeFileSync(temp, content);
+    renameSync(temp, entry);
+  }
+
+  unregister(): void {
+    rmSync(registryEntry(this.slug), { force: true });
+  }
+
+  read(): Manifest {
+    let data: unknown;
+    try {
+      data = readJson(this.manifest);
+    } catch (error) {
+      if (hasCode(error, 'ENOENT')) return emptyManifest(`${basename(repoRoot(dirname(this.root)))} gallery`);
+      throw error;
+    }
+    if (!isManifest(data)) throw new Error(`invalid gallery manifest: ${this.manifest}`);
+    return data;
+  }
+
+  // eslint-disable-next-line @typescript-eslint/no-invalid-void-type -- Edits normally mutate in place, while reset supplies a replacement manifest.
+  edit(change: (data: Manifest) => Manifest | void): void {
+    mkdirSync(this.root, { recursive: true });
+    const fd = openSync(this.lockFile, 'w');
+    try {
+      // flock locks the inherited open file description, so the parent retains the lock after the helper exits.
+      const lock = spawnSync('flock', ['-x', '3'], { stdio: ['ignore', 'ignore', 'inherit', fd] });
+      if (lock.status !== 0) throw new Error('could not lock gallery', { cause: lock.error });
+      const previous = this.read();
+      const data = change(previous) ?? previous;
+      data.updated = now();
+      setFloat(data, 'updated');
+      const temp = `${this.manifest}.tmp`;
+      writeFileSync(temp, `${json(data, 2)}\n`);
+      renameSync(temp, this.manifest);
+    } finally {
+      closeSync(fd);
+    }
+    registerIfPossible(this);
+  }
+
+  view(): GalleryView {
+    const data = this.read();
+    const { title, batches, created, updated, sections, items } = data;
+    const view = { title, batches, created, updated, sections, items: items.map(viewItem) };
+    copyNumbers(data, view);
+    return view;
+  }
+}
+
+function viewItem(item: Item): ItemView {
+  const { id, kind, section, status, caption, note, ask, added, batch, history, width, height, duration } = item;
+  const name = basename(item.path);
+  const entry = { id, kind, section: section ?? null, status, caption: caption ?? null, note: note ?? null,
+    ask: ask ?? null, added, batch, history, width, height, duration };
+  let view: ItemView;
+  try {
+    const stat = statSync(item.path, { bigint: true });
+    view = { ...entry, name, size: Number(stat.size), v: stat.mtimeNs, missing: false };
+  } catch {
+    view = { ...entry, name, size: null, v: 0, missing: true };
+  }
+  copyNumbers(item, view);
+  return view;
+}
+
+function registryEntry(slug: string): string {
+  return join(config.registry, 'galleries', `${slug}.json`);
+}
+
+export function registerIfPossible(gallery: Gallery): void {
+  try {
+    gallery.register();
+  } catch (error) {
+    // Local edits also work when the shared registry is unavailable.
+    if (!isSystemError(error)) throw error;
+  }
+}
+
+export function registered(slug: string): Gallery | undefined {
+  if (!/^[\w.-]+$/u.test(slug)) return undefined;
+  try {
+    const entry = readJson(registryEntry(slug));
+    if (!isRecord(entry) || typeof entry['dir'] !== 'string') return undefined;
+    const gallery = new Gallery(entry['dir']);
+    if (gallery.slug === slug && isFile(gallery.manifest)) return gallery;
+  } catch (error) {
+    if (!isSystemError(error) && !(error instanceof SyntaxError)) throw error;
+  }
+  return undefined;
+}
+
+export function registeredGalleries(): { gallery: Gallery; data: Manifest }[] {
+  let files: string[];
+  try {
+    files = readdirSync(join(config.registry, 'galleries')).sort();
+  } catch (error) {
+    if (isSystemError(error)) return [];
+    throw error;
+  }
+  const found = [];
+  for (const file of files) {
+    if (!file.endsWith('.json') || file.startsWith('.')) continue;
+    const gallery = registered(basename(file, '.json'));
+    if (!gallery) continue;
+    try {
+      found.push({ gallery, data: gallery.read() });
+    } catch {
+      // Ignore invalid or concurrently removed entries.
+    }
+  }
+  return found.sort((a, b) => b.data.updated - a.data.updated);
+}

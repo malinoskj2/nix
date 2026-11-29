@@ -1,0 +1,193 @@
+import { execFile, execFileSync } from 'node:child_process';
+import { readFileSync } from 'node:fs';
+import { mkdir, rename, rm, stat } from 'node:fs/promises';
+import { basename, extname, join } from 'node:path';
+import { config, GalleryError } from './config.ts';
+import { expandUser, isFile, isRecord, isSystemError, resolvedPath, sha1 } from './manifest.ts';
+import type { Gallery, Item, Kind, MediaInfo } from './manifest.ts';
+
+async function runThumbnail(args: string[], signal: AbortSignal): Promise<void> {
+  return new Promise((done, fail) => {
+    execFile('ffmpeg', args, { signal, timeout: 60_000, killSignal: 'SIGKILL' }, error => {
+      if (error) fail(new Error('ffmpeg thumbnail generation failed', { cause: error }));
+      else done();
+    });
+  });
+}
+
+const explicitTypes = new Map([
+  ['.webp', 'image/webp'], ['.avif', 'image/avif'], ['.heic', 'image/heic'], ['.svg', 'image/svg+xml'],
+  ['.mp4', 'video/mp4'], ['.m4v', 'video/mp4'], ['.mov', 'video/quicktime'], ['.webm', 'video/webm'],
+  ['.mkv', 'video/x-matroska'], ['.ogv', 'video/ogg'],
+]);
+
+const builtinTypes = [
+  ['image/png', 'png'], ['image/jpeg', 'jpg jpeg jpe'], ['image/gif', 'gif'], ['image/bmp', 'bmp'],
+  ['image/tiff', 'tif tiff'], ['image/heif', 'heif'], ['image/ief', 'ief'],
+  ['image/vnd.microsoft.icon', 'ico'], ['image/x-cmu-raster', 'ras'], ['image/x-portable-anymap', 'pnm'],
+  ['image/x-portable-bitmap', 'pbm'], ['image/x-portable-graymap', 'pgm'], ['image/x-portable-pixmap', 'ppm'],
+  ['image/x-rgb', 'rgb'], ['image/x-xbitmap', 'xbm'], ['image/x-xpixmap', 'xpm'], ['image/x-xwindowdump', 'xwd'],
+  ['video/x-msvideo', 'avi'], ['video/mpeg', 'mpeg m1v mpa mpe mpg'], ['video/quicktime', 'qt'], ['video/x-sgi-movie', 'movie'],
+  ['image/vnd.mozilla.apng', 'apng'], ['image/jxl', 'jxl'], ['image/jp2', 'jp2'], ['video/3gpp', '3gp'],
+];
+
+function loadMimeTypes(): Map<string, string> {
+  const types = new Map<string, string>(explicitTypes);
+  function add(type: string, suffixes: string[]): void {
+    for (const suffix of suffixes) types.set(`.${suffix}`, type);
+  }
+
+  for (const [type, suffixes] of builtinTypes) {
+    if (type !== undefined && suffixes !== undefined) add(type, suffixes.split(' '));
+  }
+  const systemFiles = ['/etc/mime.types', '/etc/httpd/mime.types', '/etc/httpd/conf/mime.types', '/etc/apache/mime.types',
+    '/etc/apache2/mime.types', '/usr/local/etc/httpd/conf/mime.types', '/usr/local/lib/netscape/mime.types',
+    '/usr/local/etc/mime.types'];
+  for (const file of config.mimeTypes === undefined ? systemFiles : [config.mimeTypes]) {
+    try {
+      const content = readFileSync(file, 'utf8');
+      for (const line of content.split('\n')) {
+        const [type, ...suffixes] = (line.split('#', 1)[0] ?? '').trim().split(/\s+/u);
+        if (type !== undefined && type !== '') add(type, suffixes);
+      }
+    } catch {
+      // The system MIME tables are optional.
+    }
+  }
+  return types;
+}
+
+const mimeTypes = loadMimeTypes();
+const compressed = new Set(['.gz', '.bz2', '.xz', '.Z', '.br']);
+
+export function contentType(path: string): string {
+  const suffix = extname(path);
+  const match = explicitTypes.get(suffix.toLowerCase());
+  if (match !== undefined) return match;
+  const underlying = suffix.toLowerCase() === '.svgz' ? '.svg'
+    : compressed.has(suffix) ? extname(basename(path, suffix)) : suffix;
+  return mimeTypes.get(underlying) ?? mimeTypes.get(underlying.toLowerCase()) ?? 'application/octet-stream';
+}
+
+const explicitImages = new Set(['.png', '.jpg', '.jpeg', '.gif', '.webp', '.avif', '.bmp', '.svg', '.heic', '.tif', '.tiff']);
+const explicitVideos = new Set(['.mp4', '.m4v', '.mov', '.webm', '.mkv', '.ogv', '.avi']);
+
+function probe(path: string): MediaInfo {
+  try {
+    const output = execFileSync('ffprobe', [
+      '-v', 'error', '-select_streams', 'v:0', '-show_entries', 'stream=width,height:format=duration', '-of', 'json', path,
+    ], { encoding: 'utf8', timeout: 20_000, stdio: ['ignore', 'pipe', 'pipe'] });
+    return probeInfo(JSON.parse(output));
+  } catch (error) {
+    if (isSystemError(error) || error instanceof SyntaxError || (error instanceof Error && 'status' in error)) return {};
+    throw error;
+  }
+}
+
+function probeInfo(value: unknown): MediaInfo {
+  if (!isRecord(value)) return {};
+  const result: MediaInfo = {};
+  const stream: unknown = Array.isArray(value['streams']) ? value['streams'][0] : undefined;
+  if (isRecord(stream)) {
+    for (const key of ['width', 'height'] as const) {
+      const dimension = stream[key];
+      if (typeof dimension === 'number' && Number.isInteger(dimension)) result[key] = dimension;
+    }
+  }
+  const format = value['format'];
+  const duration = isRecord(format) ? Number(format['duration']) : 0;
+  if (duration > 0 && Number.isFinite(duration)) {
+    const lower = Number(duration.toFixed(2));
+    // Exact halfway values must round to the nearest even hundredth.
+    result.duration = duration * 8 % 2 === 1 && Math.round(lower * 100) % 2 === 1 ? lower - 0.01 : lower;
+    result.duration = Number(result.duration.toFixed(2));
+  }
+  return result;
+}
+
+export interface Media {
+  path: string;
+  kind: Kind;
+  info: MediaInfo;
+}
+
+export function mediaFile(name: string): Media {
+  const path = resolvedPath(expandUser(name));
+  if (!isFile(path)) throw new GalleryError(`not a file: ${name}`);
+  const type = contentType(path);
+  const suffix = extname(path).toLowerCase();
+  const kind = explicitImages.has(suffix) ? 'image' : explicitVideos.has(suffix) ? 'video'
+    : type.startsWith('image/') ? 'image' : type.startsWith('video/') ? 'video' : undefined;
+  if (!kind) throw new GalleryError(`not an image or video: ${name}`);
+  return { path, kind, info: probe(path) };
+}
+
+export class Thumbnails {
+  readonly #pending = new Map<string, Promise<string | undefined>>();
+  readonly #waiting: (() => void)[] = [];
+  readonly #shutdown = new AbortController();
+  #active = 0;
+
+  close(): void {
+    this.#shutdown.abort();
+  }
+
+  async get(gallery: Gallery, item: Item): Promise<string | undefined> {
+    const file = await stat(item.path, { bigint: true });
+    const key = sha1(`${item.path}\0${file.mtimeNs}\0${file.size}`);
+    const target = join(gallery.thumbs, `${key}.jpg`);
+    const pending = this.#pending.get(target);
+    if (pending) return pending;
+    const job = this.#generate(gallery, item, target, key);
+    this.#pending.set(target, job);
+    try {
+      return await job;
+    } finally {
+      this.#pending.delete(target);
+    }
+  }
+
+  async #generate(gallery: Gallery, item: Item, target: string, key: string): Promise<string | undefined> {
+    if (await fileSize(target) !== undefined) return target;
+    if (this.#active < 3) this.#active += 1;
+    else await new Promise<void>(ready => { this.#waiting.push(ready); });
+
+    const part = join(gallery.thumbs, `${key}.${process.pid}.part.jpg`);
+    const { signal } = this.#shutdown;
+    try {
+      if (await fileSize(target) !== undefined) return target;
+      await mkdir(gallery.thumbs, { recursive: true });
+      const seeks = item.kind === 'video' ? [['-ss', '1'], []] : [[]];
+      for (const seek of seeks) {
+        if (signal.aborted) return undefined;
+        try {
+          await runThumbnail([
+            '-nostdin', '-v', 'error', '-y', '-threads', '2', ...seek, '-i', item.path, '-frames:v', '1',
+            '-vf', "scale='min(640,iw)':-2", '-q:v', '5', part,
+          ], signal);
+        } catch {
+          continue;
+        }
+        if ((await fileSize(part) ?? 0) > 0) {
+          await rename(part, target);
+          return target;
+        }
+      }
+      return undefined;
+    } finally {
+      const ready = this.#waiting.shift();
+      if (ready) ready();
+      else this.#active -= 1;
+      await rm(part, { force: true });
+    }
+  }
+}
+
+async function fileSize(path: string): Promise<number | undefined> {
+  try {
+    return (await stat(path)).size;
+  } catch (error) {
+    if (isSystemError(error)) return undefined;
+    throw error;
+  }
+}
