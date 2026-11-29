@@ -413,14 +413,18 @@ The Nix sandbox mounts `refs/heads/malinoskj2/` read-only. Run
 `git switch --detach` before committing in a worktree on one of those
 branches. Give Tohru the worktree path and the committed SHA.
 
-On the host, check the commit with `nix-land --dry-run --from-worktree PATH`.
-The landing takes a snapshot of the worktree's committed HEAD and creates its
-branch in a temporary clone. The worktree's uncommitted files are ignored.
+On the host, check the reviewed commit with
+`nix-land --dry-run --from-worktree PATH --expect SHA`. Pass the same full
+reviewed SHA on the actual landing command. Both commands stop if the
+worktree's committed HEAD has changed.
 
 From the bot chat that owns an item, run `item-close NUMBER` outside its
 worker worktrees. The command marks the item done, then runs
-`worktree-closeout` on the linked, settled worker worktrees. Read the
-command's output for any worktree that needs attention.
+`worktree-closeout` on the linked, settled worker worktrees. Cleanup keeps
+worktrees with open Orca agents, live terminals, active dispatches, or
+incomplete ownership information. Read its output for worktrees left open.
+If Orca scopes the worker inventory to a single Run, retry from a chat owned
+by the same bot without a bound Run.
 
 Use `orca-json` in place of the Orca CLI for JSON output without startup log
 lines. Use `orca-json --text` for the human-readable format.
@@ -434,8 +438,8 @@ latest 100 log lines and the lines with recognizable warning or error prefixes.
 
 The media host publishes a snapshot about once a minute. A new sandbox mounts
 the snapshot directory read-only when the media share is available. Every
-result includes its capture time, and `media-inspect` refuses snapshots older
-than five minutes.
+result includes its capture time. `media-inspect` refuses snapshots older
+than five minutes or more than thirty seconds ahead of the client clock.
 
 ## Prompt cache in child worktrees
 

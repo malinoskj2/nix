@@ -22,6 +22,6 @@ writeShellApplication {
     jq
     orca-json
   ];
-  text = builtins.readFile ./worktree-closeout.sh;
+  text = builtins.readFile ./idle.sh + builtins.readFile ./worktree-closeout.sh;
   meta.description = "Preserve a merged Orca worktree's .tmp and untracked files, then remove it";
 }

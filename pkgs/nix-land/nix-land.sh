@@ -1,7 +1,7 @@
 # shellcheck shell=bash
 usage() {
   cat <<'USAGE'
-Usage: nix-land [--dry-run] [--no-switch] [--no-refresh] <branch|--from-worktree PATH>
+Usage: nix-land [--dry-run] [--no-switch] [--no-refresh] <branch|--from-worktree PATH --expect SHA>
 
 Merge <branch> into main of the nix repository in a temporary clone, run
 `nix flake check` and rust-lints on any Rust the branch changes, push main
@@ -13,6 +13,7 @@ must pass git-repo-guard; git runs without the repository's hooks or fsmonitor.
   --no-switch   stop after pushing and moving main
   --no-refresh  skip restarting idle bots' sandboxes after the switch
   --from-worktree PATH  land the committed HEAD of a linked nix worktree, including a detached HEAD
+  --expect SHA         require the full reviewed commit ID for worktree landings
 
 The last line of output is LANDED <sha>, CHECKED <sha> after a dry run, or
 FAILED <stage> <reason>. Every failure exits nonzero. The full log goes to
@@ -23,7 +24,7 @@ USAGE
 }
 
 repo=${NIX_LAND_REPO:-/home/jesse/nix}
-dry_run='' switch=1 refresh=1 branch='' source_worktree=''
+dry_run='' switch=1 refresh=1 branch='' source_worktree='' expected_sha=''
 while (($#)); do
   case $1 in
     --dry-run) dry_run=1 ;;
@@ -35,6 +36,14 @@ while (($#)); do
         exit 2
       fi
       source_worktree=$2
+      shift
+      ;;
+    --expect)
+      if (($# < 2)) || [[ -n $expected_sha || ! $2 =~ ^([0-9a-f]{40}|[0-9a-f]{64})$ ]]; then
+        echo 'FAILED usage --expect needs one full commit ID'
+        exit 2
+      fi
+      expected_sha=$2
       shift
       ;;
     -h | --help)
@@ -60,6 +69,10 @@ done
 if [[ -z $branch && -z $source_worktree ]]; then
   usage >&2
   echo 'FAILED usage give a branch or --from-worktree PATH'
+  exit 2
+fi
+if [[ -n $source_worktree && -z $expected_sha || -n $branch && -n $expected_sha ]]; then
+  echo 'FAILED usage --from-worktree and --expect SHA must be given together'
   exit 2
 fi
 
@@ -130,6 +143,9 @@ if [[ -n $source_worktree ]]; then
 fi
 branch_sha=$(git -C "$repo" rev-parse --verify --quiet "$source_ref^{commit}") ||
   fail preflight "cannot resolve $source_ref to a commit"
+if [[ -n $expected_sha && $branch_sha != "$expected_sha" ]]; then
+  fail preflight "expected reviewed commit $expected_sha, found $branch_sha in $source_worktree"
+fi
 log=$log_dir/$(date +%Y%m%dT%H%M%S)-${branch//\//_}.log
 : >"$log"
 main_old=$(git -C "$repo" rev-parse --verify --quiet 'refs/heads/main^{commit}') ||

@@ -23,8 +23,12 @@ for step in "${steps[@]}"; do
   frozen=$step-frozen-$stamp.sh
   {
     printf '%s\n' '#!/usr/bin/env bash' 'set +x'
-    for var in APP_CUTOVER_GATE APP_CUTOVER_EXPOSURE APP_CUTOVER_PLATFORM; do
+    for dependency in 'APP_CUTOVER_GATE:22-app-pulumi-gate' 'APP_CUTOVER_EXPOSURE:exposure' 'APP_CUTOVER_PLATFORM:30-social-hub-platform'; do
+      var=${dependency%%:*}
+      expected=$here/${dependency#*:}-frozen-$stamp.sh
       printf ': "%s{%s:?source frozen-env.sh or use run.sh}"\n' '$' "$var"
+      printf 'if [[ "$%s" != %q ]]; then\n' "$var" "$expected"
+      printf '  echo "%s does not match this freeze" >&2\n  exit 1\nfi\n' "$var"
     done
     # The source scripts already carry their own shebang and shell options.
     cat -- "$here/$step.sh"
@@ -38,9 +42,9 @@ done
   printf 'export APP_CUTOVER_GATE=%q\n' "$here/22-app-pulumi-gate-frozen-$stamp.sh"
   printf 'export APP_CUTOVER_EXPOSURE=%q\n' "$here/exposure-frozen-$stamp.sh"
   printf 'export APP_CUTOVER_PLATFORM=%q\n' "$here/30-social-hub-platform-frozen-$stamp.sh"
-  printf 'export APP_CUTOVER_APP=%q\n' "$here/20-app-cutover-frozen-$stamp.sh"
-  printf 'export APP_CUTOVER_ROLLBACK=%q\n' "$here/21-app-rollback-frozen-$stamp.sh"
-  printf 'export APP_CUTOVER_VERIFY=%q\n' "$here/25-social-hub-verify-frozen-$stamp.sh"
+  printf 'FROZEN_APP_ENTRY=%q\n' "$here/20-app-cutover-frozen-$stamp.sh"
+  printf 'FROZEN_ROLLBACK_ENTRY=%q\n' "$here/21-app-rollback-frozen-$stamp.sh"
+  printf 'FROZEN_VERIFY_ENTRY=%q\n' "$here/25-social-hub-verify-frozen-$stamp.sh"
 } >"$stage/frozen-env.sh"
 install -m 755 -- "$FROZEN_RUNNER" "$stage/run.sh"
 bash -n "$stage/run.sh"

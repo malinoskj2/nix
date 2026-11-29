@@ -148,7 +148,7 @@ git -C nix worktree add --quiet --detach '../detached worker' main
 git -C 'detached worker' commit --quiet --allow-empty -m 'detached worker'
 worker_sha=$(git -C 'detached worker' rev-parse HEAD)
 old_main=$(git -C nix rev-parse main)
-out=$(land --dry-run --from-worktree "$root/detached worker")
+out=$(land --dry-run --from-worktree "$root/detached worker" --expect "$worker_sha")
 [[ $out == "CHECKED $worker_sha" ]]
 [[ $(git -C nix rev-parse main) == "$old_main" ]]
 [[ $(git -C origin.git rev-parse main) == "$old_main" ]]
@@ -156,10 +156,23 @@ out=$(land --dry-run --from-worktree "$root/detached worker")
 [[ -z $(git -C nix for-each-ref --format='%(refname)' refs/heads/worktree) ]]
 
 git init --quiet unrelated
-out=$(land --dry-run --from-worktree "$root/unrelated") && exit 1
+out=$(land --dry-run --from-worktree "$root/unrelated" --expect "$worker_sha") && exit 1
 [[ $out == 'FAILED preflight '* ]]
 
-out=$(land --no-switch --from-worktree "$root/detached worker")
-[[ $out == "LANDED $worker_sha" ]]
-[[ $(git -C origin.git rev-parse main) == "$worker_sha" ]]
+out=$(land --dry-run --from-worktree "$root/detached worker") && exit 1
+[[ $out == 'FAILED usage '* ]]
+
+git -C 'detached worker' commit --quiet --allow-empty -m 'unreviewed advance'
+advanced=$(git -C 'detached worker' rev-parse HEAD)
+out=$(land --no-switch --from-worktree "$root/detached worker" --expect "$worker_sha") && exit 1
+[[ $out == "FAILED preflight expected reviewed commit $worker_sha, found $advanced"* ]]
+[[ $(git -C origin.git rev-parse main) == "$old_main" ]]
+if ! git -C nix show-ref --verify --quiet refs/remotes/origin/gone; then
+  echo 'SHA mismatch fetched origin before refusing the landing' >&2
+  exit 1
+fi
+
+out=$(land --no-switch --from-worktree "$root/detached worker" --expect "$advanced")
+[[ $out == "LANDED $advanced" ]]
+[[ $(git -C origin.git rev-parse main) == "$advanced" ]]
 [[ ! -e switched ]]

@@ -1,7 +1,7 @@
 # shellcheck shell=bash
 usage() {
   cat <<'USAGE'
-Usage: worktree-closeout [--into <ref>] [--delete-branch] [--dry-run] <worktree>
+Usage: worktree-closeout [--into <ref>] [--delete-branch] [--require-idle] [--dry-run] <worktree>
 
 Close out a finished Orca worktree. <worktree> is an Orca selector (path:, name:,
 branch:, id:...) or a path. Its HEAD must be merged into <ref>, by default its
@@ -12,6 +12,8 @@ untracked/), except build outputs (directories with a valid CACHEDIR.TAG such
 as Cargo targets, virtualenvs, node_modules, bytecode-only __pycache__), which
 are deleted. Then the worktree is
 removed with orca worktree rm, forced only when untracked files would block it.
+--require-idle checks local worker ownership, open agents, and live terminals
+before automatically removing a worker worktree.
 USAGE
 }
 
@@ -20,7 +22,7 @@ die() {
   exit 1
 }
 
-into='' delete_branch='' dry_run='' selector=''
+into='' delete_branch='' dry_run='' checked='' selector=''
 while (($#)); do
   case $1 in
     --into)
@@ -34,6 +36,10 @@ while (($#)); do
       ;;
     --dry-run)
       dry_run=1
+      shift
+      ;;
+    --require-idle)
+      checked=1
       shift
       ;;
     -h | --help)
@@ -57,10 +63,19 @@ if [[ $selector != *:* ]]; then
 fi
 
 show() {
-  orca-json worktree show --worktree "$1" | jq -e '.result.worktree'
+  local -a args=(worktree show --worktree "$1")
+  [[ -z $checked ]] || args+=(--environment local)
+  orca-json "${args[@]}" | jq -e '.result.worktree'
 }
 info=$(show "$selector") || die "Orca doesn't know worktree $selector"
 id=$(jq -r .id <<<"$info")
+remove_selector=id:$id
+if [[ -n $checked ]]; then
+  remove_selector=$(jq -er '
+    select(.hostId == "local" and .environment.id == "local")
+    | .address.worktree | select(type == "string" and startswith("identity:"))
+  ' <<<"$info") || die "cannot verify a local workspace identity for $id"
+fi
 path=$(jq -r .path <<<"$info")
 name=$(jq -r '.displayName // empty' <<<"$info")
 name=${name:-${path##*/}}
@@ -187,13 +202,18 @@ for i in "${!sources[@]}"; do
   preserve "${sources[i]}" "${targets[i]}"
 done
 ((${#sources[@]} == 0)) || echo "copied ${#sources[@]} file(s) to $dest/"
-for dir in "${build_dirs[@]}"; do
-  [[ -d $dir ]] || continue
-  size=$(du -sh -- "$dir" | cut -f1)
-  rm -rf -- "$dir" && echo "deleted build output $dir ($size)"
-done
+if [[ -n $checked ]]; then
+  require_idle "$id" "$remove_selector"
+else
+  for dir in "${build_dirs[@]}"; do
+    [[ -d $dir ]] || continue
+    size=$(du -sh -- "$dir" | cut -f1)
+    rm -rf -- "$dir" && echo "deleted build output $dir ($size)"
+  done
+fi
 
-rm_args=(worktree rm --worktree "id:$id")
+rm_args=(worktree rm --worktree "$remove_selector")
+[[ -z $checked ]] || rm_args+=(--environment local)
 ((${#untracked[@]})) && rm_args+=(--force)
 [[ -n $delete_branch ]] && rm_args+=(--delete-branch)
 orca-json "${rm_args[@]}" >/dev/null || die "orca worktree rm failed; the copies in $dest remain"

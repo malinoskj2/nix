@@ -35,7 +35,10 @@ snapshot=/run/media-inspect/status.json
 
 jq -e --arg verb "$verb" --arg name "$name" '
   .capturedAt as $at
-  | if (now - ($at | fromdateiso8601)) > 300 then
+  | (now - ($at | fromdateiso8601)) as $age
+  | if $age < -30 then
+      error("media snapshot is more than thirty seconds ahead of this clock")
+    elif $age > 300 then
       error("media snapshot is older than five minutes")
     elif $verb == "ps" then
       {capturedAt: $at, containers: [.containers[] | {name, state: .inspect.state}]}
