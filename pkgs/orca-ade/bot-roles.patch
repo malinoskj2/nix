@@ -12,17 +12,19 @@ index 5993538d75cb3631ee19a16f2ed36b78e28ce0b1..4a603ad331975aca1cb5a4114d1f91d2
          null,
 diff --git a/src/main/bots/nix-bot-role.test.ts b/src/main/bots/nix-bot-role.test.ts
 new file mode 100644
-index 0000000000000000000000000000000000000000..bbce65cfa0303c1b8e2bd2b8569f35c68bb2e94d
+index 0000000000000000000000000000000000000000..19e3a1507793259cbcf7ee2f5609689b910cf661
 --- /dev/null
 +++ b/src/main/bots/nix-bot-role.test.ts
-@@ -0,0 +1,53 @@
+@@ -0,0 +1,73 @@
 +import { describe, expect, it } from 'vitest'
 +import * as z from 'zod'
++import { botRosterFields } from '../../shared/bot-roster'
 +import { BotRoleSchema } from '../../shared/bots/bot-role'
 +import { normalizePersistedBots } from '../../shared/bot-types'
 +import { applyBotUpdates, BotUpdate } from '../../shared/rpc-contract/bots-params'
 +import { generatedBotHomeFiles } from './bot-home'
 +import { makeTestBot } from './bot.test-fixture'
++import { readPairedBotRosters } from './paired-bot-rosters'
 +
 +const BotJsonRole = z.object({ role: BotRoleSchema.optional() })
 +
@@ -67,6 +69,24 @@ index 0000000000000000000000000000000000000000..bbce65cfa0303c1b8e2bd2b8569f35c6
 +  it('is written to bot.json only when set', () => {
 +    expect(botJson(makeTestBot({ role: 'manager' })).role).toBe('manager')
 +    expect('role' in botJson(makeTestBot())).toBe(false)
++  })
++
++  it('includes assigned roles in the local and paired server rosters', async () => {
++    const local = botRosterFields(makeTestBot({ role: 'manager', paused: true }))
++    const unassigned = botRosterFields(makeTestBot({ id: 'plain' }))
++    expect(local).toMatchObject({ role: 'manager', paused: true })
++    expect(unassigned).not.toHaveProperty('role')
++
++    const paired = await readPairedBotRosters({
++      listOrchestrationWorkerServers: async () => [{ environmentId: 'remote', name: 'Remote' }],
++      callOrchestrationWorkerServer: async () => ({
++        bots: [
++          { ...local, specialty: null },
++          { ...unassigned, specialty: null }
++        ]
++      })
++    })
++    expect(paired).toMatchObject([{ bots: [{ role: 'manager', paused: true }, { id: 'plain' }] }])
 +  })
 +})
 diff --git a/src/renderer/src/components/bots/BotNameInlineEdit.tsx b/src/renderer/src/components/bots/BotNameInlineEdit.tsx
@@ -549,3 +569,73 @@ index 5b895e21..9abd68bd 100644
    if (launch) {
      next.launch = launch
    } else if (launch === null || (rest.agent !== undefined && rest.agent !== bot.agent)) {
+diff --git a/src/shared/bot-roster.ts b/src/shared/bot-roster.ts
+index 8b62bb5..c2b2e90 100644
+--- a/src/shared/bot-roster.ts
++++ b/src/shared/bot-roster.ts
+@@ -2,6 +2,7 @@
+ // address that mails it.
+ import { botLinearWorkspaces, botSlackApps, type Bot, type BotAgent } from './bot-types'
+ import { soulDescription } from './bot-soul'
++import type { BotRole } from './bots/bot-role'
+
+ /** `--to bot:<name>` or `--to bot:<id>` mails that bot. */
+ export const BOT_ADDRESS_PREFIX = 'bot:'
+@@ -13,6 +14,7 @@ export type BotRosterEntry = {
+   name: string
+   agent: BotAgent
+   paused: boolean
++  role?: BotRole
+   /** SOUL.md's first paragraph, cut to about 120 characters; null until the bot is set up. */
+   specialty: string | null
+   /** The places its connectors are linked to; linked is not proof the app is installed there. */
+@@ -87,6 +89,7 @@ export function botRosterFields(
+     | 'name'
+     | 'agent'
+     | 'paused'
++    | 'role'
+     | 'slack'
+     | 'slackApps'
+     | 'linear'
+@@ -99,6 +102,7 @@ export function botRosterFields(
+     name: bot.name,
+     agent: bot.agent,
+     paused: bot.paused,
++    ...(bot.role ? { role: bot.role } : {}),
+     linked: botLinkedPlaces(bot)
+   }
+ }
+@@ -138,7 +142,12 @@ function chatsLine(entry: BotRosterEntry): string | null {
+ }
+
+ export function formatBotRosterEntry(entry: BotRosterEntry): string {
+-  const state = [entry.agent, ...(entry.paused ? ['paused'] : []), ...(entry.self ? ['you'] : [])]
++  const state = [
++    entry.agent,
++    ...(entry.role ? [entry.role] : []),
++    ...(entry.paused ? ['paused'] : []),
++    ...(entry.self ? ['you'] : [])
++  ]
+   const head = `${botAddressArgument(entry.name)} (${state.join(', ')})  id address: ${BOT_ADDRESS_PREFIX}${entry.id}`
+   return [
+     entry.server
+diff --git a/src/main/bots/paired-bot-rosters.ts b/src/main/bots/paired-bot-rosters.ts
+index 2fa4cc9..c1a2d28 100644
+--- a/src/main/bots/paired-bot-rosters.ts
++++ b/src/main/bots/paired-bot-rosters.ts
+@@ -1,6 +1,7 @@
+ // The bots on this host's paired servers, as `bot list` and an `@` pick of one read them: each
+ // server's own roster, read from it, with the `--on` that reaches it.
+ import { z } from 'zod'
++import { BotRoleSchema } from '../../shared/bots/bot-role'
+ import { lazyZodSchema } from '../../shared/schema/lazy-zod-schema'
+ import type { BotRosterEntry, BotRosterServer } from '../../shared/bot-roster'
+ import { BotAgentReadSchema } from '../../shared/bot-types'
+@@ -13,6 +14,7 @@ const PairedRosterEntry = lazyZodSchema(() =>
+     name: z.string().min(1),
+     agent: BotAgentReadSchema,
+     paused: z.boolean(),
++    role: BotRoleSchema.optional().catch(undefined),
+     specialty: z.string().nullable(),
+     linked: z.array(z.string())
+   })

@@ -5,7 +5,7 @@ Usage: worktree-closeout [--into <ref>] [--delete-branch] [--dry-run] <worktree>
 
 Close out a finished Orca worktree. <worktree> is an Orca selector (path:, name:,
 branch:, id:...) or a path. Its HEAD must be merged into <ref>, by default its
-parent worktree's branch or else the main checkout's branch, and it must have no
+parent worktree's HEAD or the main checkout's branch, and it must have no
 tracked changes. Its .tmp/ and untracked files are copied, never overwriting,
 into the main checkout's .tmp/<worktree-name>/ (untracked files under
 untracked/), except build outputs (directories with a valid CACHEDIR.TAG such
@@ -20,7 +20,6 @@ die() {
   exit 1
 }
 
-orca=${ORCA_CLI_COMMAND:-orca-ide}
 into='' delete_branch='' dry_run='' selector=''
 while (($#)); do
   case $1 in
@@ -58,7 +57,7 @@ if [[ $selector != *:* ]]; then
 fi
 
 show() {
-  "$orca" worktree show --worktree "$1" --json | jq -e '.result.worktree'
+  orca-json worktree show --worktree "$1" | jq -e '.result.worktree'
 }
 info=$(show "$selector") || die "Orca doesn't know worktree $selector"
 id=$(jq -r .id <<<"$info")
@@ -76,20 +75,34 @@ common=$(git -C "$path" rev-parse --path-format=absolute --git-common-dir)
 main=$(git -C "$path" worktree list --porcelain | sed -n '1s/^worktree //p')
 [[ -n $main && $common == "$main/.git" ]] || die "can't find the main checkout for $path"
 
-if [[ -z $into ]]; then
-  if [[ -n $parent_id ]]; then
-    into=$(show "id:$parent_id" | jq -r '.branch // empty') || die "can't read parent worktree $parent_id"
+# Rebased or cherry-picked merges leave equivalent patches rather than the same commits.
+merged_into() {
+  local ref=$1 status patches merges
+  if git -C "$path" merge-base --is-ancestor HEAD "$ref"; then
+    return 0
   else
-    into=$(git -C "$main" symbolic-ref -q HEAD) || die "main checkout $main has a detached HEAD; pass --into"
+    status=$?
+  fi
+  [[ $status == 1 ]] || die "can't compare history in $path with $ref"
+  patches=$(git -C "$path" cherry "$ref" HEAD) || die "can't compare patches in $path with $ref"
+  merges=$(git -C "$path" rev-list --merges -n 1 "$ref..HEAD") || die "can't compare merges in $path with $ref"
+  [[ -z $merges && $patches != '+ '* && $patches != *$'\n+ '* ]]
+}
+
+if [[ -z $into && -n $parent_id ]]; then
+  if parent_path=$(show "id:$parent_id" | jq -er '.path' 2>/dev/null) &&
+    [[ $(git -C "$parent_path" rev-parse --path-format=absolute --git-common-dir) == "$common" ]] &&
+    parent_head=$(git -C "$parent_path" rev-parse -q --verify 'HEAD^{commit}') &&
+    merged_into "$parent_head"; then
+    into=$parent_head
   fi
 fi
-into=${into#refs/heads/}
+if [[ -z $into ]]; then
+  into=$(git -C "$main" symbolic-ref -q HEAD) || die "main checkout $main has a detached HEAD; pass --into"
+fi
 git -C "$path" rev-parse -q --verify "$into^{commit}" >/dev/null || die "no such ref $into"
-
-# Rebased or cherry-picked merges leave equivalent patches rather than the same commits.
-if ! git -C "$path" merge-base --is-ancestor HEAD "$into" &&
-  git -C "$path" cherry "$into" HEAD | grep -q '^+'; then
-  die "$path has commits that aren't in $into:"$'\n'"$(git -C "$path" log --oneline "$into..HEAD" | head -20)"
+if ! merged_into "$into"; then
+  die "$path has commits that aren't in $into:"$'\n'"$(git -C "$path" log --oneline -n 20 "$into..HEAD")"
 fi
 dirty=$(git -C "$path" status --porcelain --untracked-files=no)
 [[ -z $dirty ]] || die "$path has uncommitted changes:"$'\n'"$dirty"
@@ -180,8 +193,8 @@ for dir in "${build_dirs[@]}"; do
   rm -rf -- "$dir" && echo "deleted build output $dir ($size)"
 done
 
-rm_args=(worktree rm --worktree "id:$id" --json)
+rm_args=(worktree rm --worktree "id:$id")
 ((${#untracked[@]})) && rm_args+=(--force)
 [[ -n $delete_branch ]] && rm_args+=(--delete-branch)
-"$orca" "${rm_args[@]}" >/dev/null || die "orca worktree rm failed; the copies in $dest remain"
+orca-json "${rm_args[@]}" >/dev/null || die "orca worktree rm failed; the copies in $dest remain"
 echo "removed $path"

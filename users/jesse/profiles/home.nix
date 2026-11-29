@@ -4,6 +4,7 @@
     ../global
 
     ../features/admin.nix
+    ../features/artcraft.nix
     ../features/cli.nix
     ../features/desktop.nix
     ../features/discord-context.nix

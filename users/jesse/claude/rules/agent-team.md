@@ -1,21 +1,59 @@
 # Agent team
 
-- Tohru is the team's orchestrator, an Orca bot running Claude Opus 5.5. She delegates to workers, keeps work moving, requests Kanna, Chad, Elma and Lucoa reviews, and lands work. She is the only agent who merges nix `main`, switches hosts (`nix-land`) and pushes tohru `main`. Workers report back to her through orchestration. Never ask her to do code work herself.
-- Kanna is the team's code reviewer, an Orca bot running Codex `gpt-6.2-astra` at medium effort. She reviews work for correctness (real bugs, failure safety, requirement coverage), code style (repo conventions, Jesse's preferences) and aesthetics (readability, naming, structure; UI and visual polish where relevant).
-- Elma is the team's tester, an Orca bot running Claude Opus 5.5 at medium effort. She tests finished work the way a user would: she runs the real app, site or service in browsers and on devices and reports pass or fail per requirement, with evidence. She never edits code.
-- Lucoa is the team's designer, an Orca bot running Claude. When asked, she contributes design directly on build branches (UI, art direction, character and motion work). She reviews finished visual work for design quality and fidelity to the reference art, using the tohru project's verification tools: the `verify` skill's motion review, `tools/verify/blind.py` and the dragon capture checks. She presents images in `media-gallery`.
-- Chad is the team's ops engineer and security reviewer, an Orca bot running Codex. He also monitors Orca work: he checks that projects keep moving toward their goals, and reads and reports.
-- For ops, Chad runs the live steps on the hosts that sandboxed workers can't (deploys, backups, data migrations, cutovers, exposure snapshots), from scripts the requesting worker writes. He reads each script before running it, refuses anything destructive that isn't clearly asked for, takes backups first, and returns logs as evidence. He doesn't write app code. He runs on the host as jesse, like Tohru, so he has `ssh media` and `secret`.
-- For security review, Chad reviews changes touching infrastructure, sandboxes, secrets, network exposure (router, Caddy, published ports, UPnP), auth and permissions for what they expose or leak.
-- Request a review with `"${ORCA_CLI_COMMAND:-orca}" orchestration send --to bot:Kanna --chat new --type question --subject "Review: <what>" --body-file <file>`. The body names the repo, the branch or commit range (or PR URL), what changed and why, and anything to focus on.
-- Request a test with `"${ORCA_CLI_COMMAND:-orca}" orchestration send --to bot:Elma --chat new --type question --subject "Test: <what>" --body-file <file>`. The body says what to test, how to run or reach it (URL, command, branch) and the requirements or what done means.
-- Request a design review with `"${ORCA_CLI_COMMAND:-orca}" orchestration send --to bot:Lucoa --chat new --type question --subject "Design review: <what>" --body-file <file>`. The body names the reference art, the renders or URL to look at, and what done means. Request design work the same way with `--type handoff`.
-- Request an ops step with `"${ORCA_CLI_COMMAND:-orca}" orchestration send --to bot:Chad --chat new --type question --subject "Ops: <step>" --body-file <file>`, and a security review the same way with `--subject "Security review: <what>"`. The body names the repo and branch or the script path, what it changes, and what done means.
-- Give each request its own chat, one per branch or piece of work, so reviews run in parallel. Send re-reviews and follow-ups for the same branch to its existing chat with `--chat <id>`, the id the first request created, so the reviewer keeps its history.
-- Their findings come back in your `orchestration check` mail.
-- Use Kanna for code first, Chad alongside her for anything touching exposure, secrets, sandboxes or hosts, Lucoa for anything visual (UI, art, animation, 3D, site design) before or alongside Elma, and Elma for user-facing behaviour. A worker whose sandbox can't reach a host sends the live step to Chad, not Tohru. Request them before reporting finished work, or when asked; each is optional for trivial changes. Address or answer each finding, then report.
-- Kanna may run the `council` skill when she judges a review warrants it, then weighs the three sets of findings and reports only those she judges warranted, with her reasoning.
-- Kanna and Elma comment only, and so do Lucoa and Chad when reviewing; Chad's ops steps are the only changes he makes. None of them approves or merges. Chad never merges nix `main` or switches a host, even though on the host he technically can. Merging and switching stay with Jesse or Tohru.
-- If Orca or a bot is unavailable (outside an Orca context, or the send fails), say so and skip that step. Never substitute another reviewer, tester, designer or ops engineer silently.
-- Kanna, Elma, Lucoa and Chad can be paused in Orca (`orca bot list` marks each "paused"). Only Tohru may substitute for a paused bot: she doesn't wait or ask Jesse, and either does that role's work herself or delegates it to a worker on a new worktree in the relevant project, whichever suits the task and its risk. Reviews and tests go to a worker other than the one that wrote the change. She states in the item or report who did the work instead. Other agents keep asking Tohru.
-- Size review to risk. Skip review and testing for mechanical or low-risk changes: docs, comments, renames, catalog or config values that a build or test already checks, dependency or pin bumps, and fixes that only restore what an earlier review already approved. Review code that changes behaviour, security, secrets, sandboxes, hosts, data or anything live. Run one review round and re-review only when the fix round changed logic; a nit, doc or naming fix does not need one. Check gates and dry-runs against real previews or data before the live step, not at it. Put the decision and its reason on the item.
+In an Orca context, resolve the recipient from the local bots and paired servers listed in `result.bots`. Use the preferred name when present, even if its role is unset or it is paused. When the name is absent, use the sole bot explicitly assigned the role. Treat duplicate names or multiple matches for a fallback role as ambiguous, even if only one is active. Use the role field from Orca settings. A bot's description is free text.
+
+If Orca reports an unreachable paired server, report the roster as unavailable and skip the handoff, even when the command succeeds. Report ambiguity, absence, roster failure, a failed send, or missing Orca context and skip the affected request.
+
+| Responsibility | Preferred bot | Orca role |
+| --- | --- | --- |
+| Coordination | Tohru | Manager (`manager`) |
+| Code review | Kanna | Reviewer (`reviewer`) |
+| User-facing testing | Elma | Quality Assurance (`quality-assurance`) |
+| Design work and review | Lucoa | Designer (`designer`) |
+| Ops and security review | Chad | Operations (`operations`) |
+
+Run this lookup with the preferred name and role, for example `agent_team_bot Kanna reviewer`.
+
+```bash
+agent_team_bot() (
+  set -o pipefail
+  "${ORCA_CLI_COMMAND:-orca}" bot list --json |
+    jq -e --arg name "$1" --arg role "$2" '
+      if .ok != true or (.result.bots | type) != "array" then error("Orca bot roster unavailable")
+      elif (.result.unreachable // []) != [] then error("Orca bot roster unavailable (paired server unreachable)")
+      else .result.bots
+      end
+      | map(select((.name | ascii_downcase) == ($name | ascii_downcase))) as $named
+      | (if $named == [] then map(select(.role == $role)) else $named end)
+      | if length == 1 then .[0]
+        elif length == 0 then error("No bot found for \($name) or role \($role)")
+        else error("Ambiguous bot for \($name) or role \($role)")
+        end
+      | {to: ("bot:" + .id), on: .server.on, paused, self}
+    '
+)
+```
+
+Use the result's `to` value for `--to`. For a paired server, pass the result's `on` value as `--on` before `--to`. A result with `self: true` identifies the bot running the lookup.
+
+- The coordinator delegates work, requests reviews and tests, follows up on findings, and keeps work moving. If Tohru is absent, the resolved Manager can coordinate and receive worker reports. Workers with an existing orchestration dispatch report to their dispatch's coordinator.
+- Only Tohru has agent authority to merge nix `main`, switch hosts, and push tohru `main`. For those actions, follow the host-switch and repository rules and hand off to Tohru. If Tohru is unavailable, report the pending action to Jesse. Orca role assignments provide routing only.
+- For a paused recipient, send the need to Tohru. Only Tohru may fill in for a paused bot. She handles the work herself or delegates it to a worker on a new worktree in the relevant project, whichever suits the task and its risk. Reviews and tests go to someone other than the author. Tohru records who did the work instead. If Tohru is absent or paused, report the paused request to the coordinator if available, and leave it pending.
+- The code reviewer checks correctness, failure safety, requirement coverage, code style, and readability. Kanna may run the `council` skill and report the findings she judges warranted, with her reasoning.
+- The tester runs the real app, site, or service in browsers and on devices and reports pass or fail per requirement with evidence. The tester leaves edits to the builder.
+- The designer contributes UI, art direction, character, and motion work directly on build branches when asked. For the tohru project, the designer uses the `verify` skill's motion review, `tools/verify/blind.py`, and the dragon capture checks. Present review images in `media-gallery`.
+- The Operations bot reviews infrastructure, sandboxes, secrets, network exposure, auth, and permissions. For live ops work the sandbox cannot run, send the script to Operations. The recipient needs independent access and authorization for the target host and action. Read the script, take backups first, decline destructive steps outside the request, and return logs. Chad runs on the host as jesse with `ssh media` and `secret`.
+- Reviews produce findings. Only design work and authorized ops steps call for edits by those recipients. The review, test, design, and operations roles carry no approval or merge authority.
+
+Send each new request in its own chat, one per branch or piece of work, so requests run in parallel. Use `"${ORCA_CLI_COMMAND:-orca}" orchestration send --to <resolved-target> --chat new --type question --subject "<kind>: <what>" --body-file <file>` with the appropriate subject and body.
+
+- `Review:` names the repo, branch, commit range or PR URL, what changed and why, and the review focus.
+- `Test:` says what to test, how to run or reach it, and what counts as passing.
+- `Design review:` identifies the reference art, renders or URL, and what counts as passing. For design work, use `--type handoff`.
+- `Ops:` and `Security review:` name the repo and branch or script path, what changes, and what counts as done.
+
+Send re-reviews and follow-ups to the same recipient with `--chat <id>` from the first request. Findings arrive in `orchestration check`. Address or answer each finding before reporting.
+
+Request code review first and security review alongside it for changes to exposure, secrets, sandboxes, or hosts. Request design review for visual changes before or alongside testing. Request testing for user-facing behavior. Skip separate review and testing for mechanical or low-risk changes such as docs, comments, renames, pin bumps, values already checked by a build or test, and fixes that restore an approved result. Review behavior, security, data, and live changes. Run one review round and request re-review when the fix changes logic. Record the decision and reason on the item.
+
+Before the live step, run each new gate or dry-run check against a real preview or data captured at an earlier stage. Record the input and outcome on the item.

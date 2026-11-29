@@ -4,6 +4,7 @@ import { add, batch, edit, init, list, mark, remove, section } from './commands.
 import { config, GalleryError } from './config.ts';
 import { Gallery, repoRoot } from './manifest.ts';
 import { hintUrl, printUrl, runHub, runLocal, serve, stop } from './publishing.ts';
+import { printPublisherTicket, printReviewAccess, printReviewResult, submitCommand } from './review-cli.ts';
 
 async function main(): Promise<void> {
   const parsed = parseArguments(process.argv.slice(2));
@@ -14,6 +15,23 @@ async function main(): Promise<void> {
   const { command, directory, values, flags, positionals, port, status, discover } = parsed.args;
   if (command === 'hub') {
     await runHub({ bind: values.bind ?? '0.0.0.0', port: port ?? 8070, url: values.url, roots: discover });
+    return;
+  }
+  if (command === 'review-submit') {
+    await submitCommand(positionals[0]);
+    return;
+  }
+  if (command === 'review-access') {
+    printReviewAccess();
+    return;
+  }
+  if (command === 'review-result') {
+    await printReviewResult(positionals[0] ?? '');
+    return;
+  }
+  if (command === 'review-ticket') {
+    const [scope = '', dispatch = ''] = positionals;
+    await printPublisherTicket(scope, dispatch);
     return;
   }
   const gallery = new Gallery(directory ?? config.directory ?? join(repoRoot(), '.tmp', 'gallery'));

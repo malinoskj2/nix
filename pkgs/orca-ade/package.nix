@@ -144,6 +144,7 @@ stdenv.mkDerivation (finalAttrs: {
     ./legacy-plugin-migration.patch
     ./approved-plugins.patch
     ./sandbox-wrapper-deployment.patch
+    ./opencode-sandbox-model-picker.patch
     ./agent-resume-wrapper.patch
     ./sandbox-codex-history.patch
     ./terminal-container-indicators.patch

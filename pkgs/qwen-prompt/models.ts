@@ -243,7 +243,13 @@ async function buildPack(config: Settings, options: PackBuild): Promise<void> {
 export function preparedPack(config: Settings, model: string): string | undefined {
   const source = packSource(config, model)
   const paths = packDestination(config, model, source)
-  return existingPack(config, paths, source) ? paths.final : undefined
+  if (paths.media !== undefined) return existingPack(config, paths, source) ? paths.final : undefined
+  if (packComplete(paths.legacy, source)) return paths.legacy
+
+  const shared = config.env['QWEN_SHARED_STRATA_PACKS']
+  if (shared === undefined || shared === '') return undefined
+  const pack = join(shared, basename(model))
+  return packComplete(pack, source) ? pack : undefined
 }
 
 export async function strataPack(config: Settings, model: string, signal?: AbortSignal): Promise<string> {
