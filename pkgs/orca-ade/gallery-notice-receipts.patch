@@ -69,7 +69,15 @@
        .prepare(
 --- a/src/main/runtime/rpc/orchestration/mutations/orchestration-timeout-retry-receipt.test.ts
 +++ b/src/main/runtime/rpc/orchestration/mutations/orchestration-timeout-retry-receipt.test.ts
-@@ -12,7 +12,7 @@
+@@ -1,4 +1,7 @@
+ import { afterEach, describe, expect, it, vi } from 'vitest'
++import { mkdtempSync, rmSync } from 'node:fs'
++import { tmpdir } from 'node:os'
++import { join } from 'node:path'
+
+ import {
+   ORCHESTRATION_CONTRACT_VERSION,
+@@ -12,7 +15,7 @@
  import '../../../orchestration/db/messages/mailbox-routing-page'
  import '../../../orchestration/db/dispatch-row-writer'
  import '../../../orchestration/db/attempt-outcome-projection'
@@ -78,7 +86,18 @@
 
  import type { RpcRequest, RpcResponse } from '../../core'
 
-@@ -132,6 +132,44 @@
+@@ -71,8 +74,8 @@
+     harness.cleanup()
+   })
+
+-  function setupWorker() {
+-    const { db, runtime, activeRunId } = harness.setup()
++  function setupWorker(path?: string) {
++    const { db, runtime, activeRunId } = harness.setup(true, null, path)
+     if (!activeRunId) {
+       throw new Error('expected a bound coordinator run')
+     }
+@@ -132,6 +135,129 @@
      }
    }
 
@@ -120,6 +139,91 @@
 +    expect(workerMessages().map(message => message.id)).toEqual([id])
 +  })
 +
++  it('recovers only unexpired scoped reservations on a fresh executor and persistent database', async () => {
++    const root = mkdtempSync(join(tmpdir(), 'orca-gallery-restart-'))
++    const path = join(root, 'orchestration.db')
++    function reopenWorker() {
++      harness.cleanup()
++      const { db, runtime } = harness.setup(false, null, path)
++      vi.mocked(runtime.getTerminalPaneKey).mockImplementation((handle) =>
++        handle === 'term_worker' ? WORKER_PANE_KEY : null
++      )
++      return { db, dispatcher: new RpcDispatcher({ runtime, methods: ORCHESTRATION_METHODS }) }
++    }
++
++    try {
++      const { db, dispatchId, workerDone, dispatcher, workerMessages } = setupWorker(path)
++      const caller = db.getOrCreateLocalMutationCallerFingerprint()
++      const now = Date.now()
++      const deadline = (offset: number) => Math.floor((now + offset) / 1000).toString(16)
++      const params = {
++        from: 'term_worker',
++        to: 'dispatch:' + dispatchId,
++        type: 'question',
++        subject: 'Gallery review',
++        body: "Keep the framing.",
++        payload: JSON.stringify({ galleryReceiptLedger: galleryReceiptLedger(caller) })
++      }
++      const notice = {
++        ...workerDone,
++        params,
++        orchestrationRequestId: deadline(60 * 60_000) + '-6d67-fabc-8def-123456789012'
++      }
++      const expired = { ...notice, orchestrationRequestId: deadline(10 * 60_000) + '-6d67-fabc-8def-123456789013' }
++      const ordinary = {
++        ...notice,
++        params: { ...params, payload: undefined },
++        orchestrationRequestId: 'unscoped-question'
++      }
++      const reserve = db.beginMutationReceipt.bind(db)
++      vi.spyOn(db, 'beginMutationReceipt').mockImplementation((...args) => {
++        reserve(...args)
++        // The production executor has stored its reservation and has yet to invoke the handler.
++        throw new Error('test interruption after durable reservation')
++      })
++      for (const request of [notice, expired, ordinary]) {
++        expect(await dispatcher.dispatch(request)).toMatchObject({ ok: false })
++        expect(db.getMutationReceipt(caller, request.orchestrationRequestId)).toMatchObject({
++          state: 'pending', receipt: null
++        })
++      }
++      expect(workerMessages()).toHaveLength(0)
++      const restarted = reopenWorker()
++      const clock = vi.spyOn(Date, 'now').mockReturnValue(now + 20 * 60_000)
++      try {
++        expect(await restarted.dispatcher.dispatch(expired)).toMatchObject({
++          ok: false, error: { code: 'gallery_notice_outside_window' }
++        })
++        expect(await restarted.dispatcher.dispatch(ordinary)).toMatchObject({
++          ok: false, error: { code: 'operation_unknown' }
++        })
++        expect(await restarted.dispatcher.dispatch({ ...notice, params: { ...params, body: 'Changed' } })).toMatchObject({
++          ok: false, error: { code: 'request_mismatch' }
++        })
++        expect(await restarted.dispatcher.dispatch({ ...notice, params: { ...params, payload: '{}' } }))
++          .toMatchObject({ ok: false, error: { code: 'gallery_notice_ledger_mismatch' } })
++        expect(await restarted.dispatcher.dispatch({ ...notice, params: { ...params, onClient: 'paired' } }))
++          .toMatchObject({ ok: false, error: { code: 'gallery_notice_dispatch_scope' } })
++        expect(restarted.db.getInbox(10)).toHaveLength(0)
++
++        const messageId = sentMessageId(await restarted.dispatcher.dispatch(notice))
++        expect(restarted.db.getMutationReceipt(caller, notice.orchestrationRequestId)?.state)
++          .toBe('completed')
++        clock.mockReturnValue(now + 120 * 60_000)
++        const replay = reopenWorker()
++        expect(sentMessageId(await replay.dispatcher.dispatch(notice))).toBe(messageId)
++        expect(replay.db.getInbox(10)).toMatchObject([
++          { id: messageId, to_handle: params.to, body: params.body }
++        ])
++      } finally {
++        clock.mockRestore()
++      }
++    } finally {
++      harness.cleanup()
++      rmSync(root, { recursive: true, force: true })
++    }
++  })
++
    it('replays the original report when the receipt is still retained', async () => {
      const { db, taskId, dispatchId, workerDone, dispatcher, workerMessages } = setupWorker()
 
@@ -129,16 +233,24 @@
  import type { OrcaRuntimeService } from '../../../orca-runtime'
  import type { OrchestrationEntryCaller } from '../../../orchestration/addressing/orchestration-caller-identity'
  import { OrchestrationError } from '../../../orchestration/orchestration-error'
-+import { galleryNoticeDeadline, galleryReceiptLedger } from '../../../orchestration/db/mutation-receipts/mutation-receipt-capacity'
++import { admitGalleryNotice, galleryNoticeDeadline, galleryReceiptLedger } from '../../../orchestration/db/mutation-receipts/mutation-receipt-capacity'
  import {
    isReplayOnlyRequest,
    retryNotReplayable
-@@ -75,6 +76,12 @@
+@@ -75,6 +76,20 @@
      }
      const callerFingerprint =
        callerFingerprintOverride ?? this.getLocalAuthenticatedCallerFingerprint()
-+    if (request.method === 'orchestration.send' && galleryNoticeDeadline(requestId) !== undefined) {
-+      const payload = (params as { payload?: unknown }).payload
++    const galleryNotice =
++      request.method === 'orchestration.send' && galleryNoticeDeadline(requestId) !== undefined
++    if (galleryNotice) {
++      const { payload, type, to, on, onClient } = params as {
++        payload?: string; type?: string; to?: string; on?: string; onClient?: string
++      }
++      if (type !== 'question' || !to || !/^dispatch:ctx_[a-z0-9]+$/.test(to)
++        || on !== undefined || onClient !== undefined) {
++        throw new OrchestrationError('gallery_notice_dispatch_scope', 'Gallery notices require the submitting worker’s own active local Dispatch.')
++      }
 +      if (payload !== JSON.stringify({ galleryReceiptLedger: galleryReceiptLedger(callerFingerprint) })) {
 +        throw new OrchestrationError('gallery_notice_ledger_mismatch', 'Gallery notice grant belongs to a different Orca ledger.')
 +      }
@@ -146,6 +258,31 @@
      const stableParams = replayStableCallerParams(this.runtime, params, caller, request.method)
      const basePayloadHash = hashCanonical({ method: request.method, params: stableParams })
      const key = `${callerFingerprint}:${requestId}`
+@@ -158,9 +173,13 @@
+     const resumedPendingWorkerDone =
+       begun.disposition === 'pending' &&
+       isResumablePendingWorkerDone(request.method, params, begun.row.receipt)
++    // The scoped send commits its mailbox message and receipt in one transaction.
++    // A bare reservation therefore has no message to duplicate after a restart.
++    const resumedPendingGalleryNotice =
++      begun.disposition === 'pending' && galleryNotice && begun.row.receipt === null
+     const resumedPendingMutation =
+       begun.disposition === 'pending' &&
+-      (RESUMABLE_PENDING_METHODS.has(request.method) || resumedPendingWorkerDone)
++      (RESUMABLE_PENDING_METHODS.has(request.method) || resumedPendingWorkerDone || resumedPendingGalleryNotice)
+
+     if (begun.disposition === 'completed') {
+       const active = this.inFlight.get(key)
+@@ -217,6 +236,9 @@
+           { requestId }
+         )
+       }
++      if (resumedPendingGalleryNotice) {
++        admitGalleryNotice(requestId)
++      }
+       if (!resumedPendingMutation) {
+         const recovery = getPendingWorkerStartRecovery(request.method, begun.row.receipt)
+         throw new OrchestrationError(
 --- a/src/main/runtime/rpc/methods/orchestration/messaging/send-methods.ts
 +++ b/src/main/runtime/rpc/methods/orchestration/messaging/send-methods.ts
 @@ -1,5 +1,7 @@
