@@ -4,7 +4,7 @@ import { add, batch, edit, init, list, mark, remove, section } from './commands.
 import { config, GalleryError } from './config.ts';
 import { Gallery, repoRoot } from './manifest.ts';
 import { hintUrl, printUrl, runHub, runLocal, serve, stop } from './publishing.ts';
-import { printPublisherTicket, printReviewAccess, printReviewResult, submitCommand } from './review-cli.ts';
+import { notifyCommand, printPublisherTicket, printReviewAccess, printReviewResult, submitCommand } from './review-cli.ts';
 
 async function main(): Promise<void> {
   const parsed = parseArguments(process.argv.slice(2));
@@ -27,6 +27,10 @@ async function main(): Promise<void> {
   }
   if (command === 'review-result') {
     await printReviewResult(positionals[0] ?? '');
+    return;
+  }
+  if (command === 'review-notify') {
+    await notifyCommand(positionals[0] ?? '');
     return;
   }
   if (command === 'review-ticket') {

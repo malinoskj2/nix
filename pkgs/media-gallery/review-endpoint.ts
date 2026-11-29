@@ -12,15 +12,12 @@ export function httpsOrigin(value: unknown): string {
   return url.origin;
 }
 
-export function reviewEndpoint(): { origin: string; sender: string } | undefined {
+export function reviewEndpoint(): { origin: string } | undefined {
   const file = join(config.reviewState, 'https.json');
   try {
     const data: unknown = JSON.parse(readFileSync(file, 'utf8'));
-    if (!isRecord(data) || typeof data['sender'] !== 'string'
-      || !/^orca_session_id:[0-9a-f-]{36}$/u.test(data['sender'])) {
-      throw new GalleryError('Set sender to the designated Orca coordinator session in the review HTTPS configuration.');
-    }
-    return { origin: httpsOrigin(data['origin']), sender: data['sender'] };
+    if (!isRecord(data)) throw new GalleryError('Expected the host review HTTPS configuration.');
+    return { origin: httpsOrigin(data['origin']) };
   } catch (error) {
     if (hasCode(error, 'ENOENT')) return undefined;
     throw error;

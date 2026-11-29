@@ -31,7 +31,7 @@ type Decision = Choice & { at: string };
 
 export interface ReviewRecipient {
   dispatch: string;
-  sender: string;
+  sender?: string;
   origin: string;
 }
 
@@ -87,7 +87,7 @@ export const dispatchId = /^ctx_[a-z0-9]+$/u;
 
 export function recipientRecord(value: unknown): value is ReviewRecipient {
   return isRecord(value) && typeof value['dispatch'] === 'string' && dispatchId.test(value['dispatch'])
-    && typeof value['sender'] === 'string' && /^orca_session_id:[0-9a-f-]{36}$/u.test(value['sender'])
+    && (value['sender'] === undefined || (typeof value['sender'] === 'string' && /^orca_session_id:[0-9a-f-]{36}$/u.test(value['sender'])))
     && typeof value['origin'] === 'string' && value['origin'].startsWith('https://');
 }
 
@@ -409,13 +409,9 @@ export async function addFrameNote(key: ChangeKey, id: string, value: unknown): 
 export interface ReviewNotice {
   key: ChangeKey;
   round: string;
-  recipient: ReviewRecipient;
-  decision: Decision;
-  label: string | undefined;
   attempts: number;
   mayHaveSent: boolean;
   expired: boolean;
-  mailType: NoticeMailType;
 }
 
 const deliveryWindow = 24 * 60 * 60_000;
@@ -425,24 +421,22 @@ export function claimNotice(now: number): ReviewNotice | undefined {
     const key = { repo: review.repo, change: review.change };
     for (const round of review.rounds) {
       const { recipient, decision, delivery } = round;
-      if (recipient === undefined || decision === null || delivery?.state !== 'pending' || delivery.next > now) continue;
+      if (recipient?.sender === undefined || decision === null || delivery?.state !== 'pending' || delivery.next > now) continue;
       const expired = now - Date.parse(decision.at) >= deliveryWindow;
       // Older pending records counted claims before invoking Orca, so a previous claim might have invoked the send.
       const mayHaveSent = delivery.mayHaveSent ?? delivery.attempts > 0;
-      const mailType = delivery.mailType ?? (mayHaveSent ? 'escalation' : 'question');
       const attempts = delivery.attempts + 1;
       const backoff = Math.min(60_000, 1000 * 2 ** Math.min(attempts, 6));
-      round.delivery = { ...delivery, attempts, next: now + backoff, mayHaveSent, mailType };
+      round.delivery = { ...delivery, attempts, next: now + backoff, mayHaveSent };
       writeReview(key, review);
-      return { key, round: round.id, recipient, decision, label: roundResult(round).label, attempts, mayHaveSent, expired, mailType };
+      return { key, round: round.id, attempts, mayHaveSent, expired };
     }
   }
   return undefined;
 }
 
 export type NoticeOutcome = { kind: 'delivered'; message: string }
-  | { kind: 'retry'; code: string; unsent?: true }
-  | { kind: 'undeliverable' | 'unknown'; code: string };
+  | { kind: 'retry' | 'undeliverable' | 'unknown'; code: string };
 
 function updateNotice(notice: ReviewNotice, update: (delivery: Extract<Delivery, { state: 'pending' }>) => Delivery): void {
   const review = readReview(notice.key);
@@ -452,15 +446,76 @@ function updateNotice(notice: ReviewNotice, update: (delivery: Extract<Delivery,
   writeReview(notice.key, review);
 }
 
-export function markNoticeSending(notice: ReviewNotice): void {
-  updateNotice(notice, delivery => ({ ...delivery, mayHaveSent: true }));
-}
 
 export function recordNotice(notice: ReviewNotice, outcome: NoticeOutcome): void {
   updateNotice(notice, delivery => {
     const { attempts } = delivery;
     if (outcome.kind === 'delivered') return { state: 'delivered', attempts, message: outcome.message };
     if (outcome.kind !== 'retry') return { state: outcome.kind, attempts, error: outcome.code };
-    return { ...delivery, ...(outcome.unsent === true ? { mayHaveSent: false } : {}), error: outcome.code };
+    return { ...delivery, error: outcome.code };
   });
+}
+
+function workerRound(key: ChangeKey, id: string, dispatch: string): { review: Review; round: Round } {
+  const review = readReview(key);
+  const round = review?.rounds.find(entry => entry.id === id);
+  if (!review || !round || round.recipient?.dispatch !== dispatch) throw new ReviewError('The ticket does not cover this round.', 403);
+  if (round.recipient.sender !== undefined) throw new ReviewError('Historical notice is lookup-only. Use review-result.', 409);
+  return { review, round };
+}
+
+function workerMessage(key: ChangeKey, round: Round, decision: Decision): { subject: string; body: string } {
+  const approved = decision.kind === 'approved';
+  const label = roundResult(round).label;
+  const selected = label === undefined ? '' : `\n${approved ? 'Approved option' : 'Preferred starting option'}: ${label}`;
+  const feedback = decision.feedback === '' ? '' : `\nFeedback: ${decision.feedback}`;
+  return {
+    subject: approved ? 'Gallery review approved' : 'Gallery changes requested',
+    body: `Review: ${round.recipient?.origin ?? ''}${reviewPath(key, round.id)}${selected}${feedback}`,
+  };
+}
+
+export function claimWorkerNotice(key: ChangeKey, id: string, dispatch: string): object {
+  const { review, round } = workerRound(key, id, dispatch);
+  const { delivery, decision } = round;
+  if (decision === null) return { state: 'waiting' };
+  if (delivery?.state !== 'pending') return { state: 'closed', delivery };
+  const now = Date.now();
+  const expired = now - Date.parse(decision.at) >= deliveryWindow;
+  if (delivery.mayHaveSent === true) {
+    return { state: 'recover', attempts: delivery.attempts, expired, ...workerMessage(key, round, decision) };
+  }
+  if (expired) {
+    round.delivery = { state: 'undeliverable', attempts: delivery.attempts, error: 'delivery_window_expired' };
+    writeReview(key, review);
+    return { state: 'closed', delivery: round.delivery };
+  }
+  const attempts = delivery.attempts + 1;
+  round.delivery = { ...delivery, attempts, mayHaveSent: true };
+  writeReview(key, review);
+  return { state: 'send', attempts, expired, ...workerMessage(key, round, decision) };
+}
+
+export function recordWorkerNotice(key: ChangeKey, id: string, dispatch: string, value: Record<string, unknown>): object {
+  const { review, round } = workerRound(key, id, dispatch);
+  const current = round.delivery;
+  if (current?.state !== 'pending' || current.attempts !== value['attempts'] || current.mayHaveSent !== true) {
+    return { state: 'closed', delivery: current };
+  }
+  const { attempts } = current;
+  const outcome = value['state'];
+  const code = value['error'];
+  if (outcome === 'delivered' && typeof value['message'] === 'string' && /^msg_[\w-]{1,128}$/u.test(value['message'])) {
+    round.delivery = { state: 'delivered', attempts, message: value['message'] };
+  } else if (typeof code === 'string' && /^[a-z_]{1,80}$/u.test(code) &&
+    (outcome === 'undeliverable' || outcome === 'unknown' || outcome === 'retry')) {
+    round.delivery = outcome === 'retry'
+      ? { ...current, mayHaveSent: value['unsent'] === true ? false : current.mayHaveSent, error: code }
+      : { state: outcome, attempts, error: code };
+  } else throw new ReviewError('Invalid notification outcome.');
+  writeReview(key, review);
+  if (round.delivery.state !== 'delivered') {
+    process.stderr.write(`media-gallery: worker notice ${id}, attempt ${attempts}: ${round.delivery.error ?? 'pending'}\n`);
+  }
+  return { state: 'recorded' };
 }

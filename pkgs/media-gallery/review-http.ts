@@ -2,9 +2,11 @@ import { readFile } from 'node:fs/promises';
 import type { IncomingMessage } from 'node:http';
 import { join } from 'node:path';
 import type { Response } from './http.ts';
-import { authorizeReviewer } from './review-access.ts';
+import { authorizePublisher, authorizeReviewer } from './review-access.ts';
+import { requirePublishingDispatch } from './review-delivery.ts';
 import { receiveReview } from './review-upload.ts';
-import { addFrameNote, decideReview, publicReview, readReview, ReviewError, reviewAsset, reviewIndex, reviewKey, reviewResult } from './reviews.ts';
+import { addFrameNote, claimWorkerNotice, decideReview, publicReview, readReview, recordWorkerNotice, ReviewError, reviewAsset, reviewIndex, reviewKey, reviewResult } from './reviews.ts';
+import { isRecord } from './manifest.ts';
 
 const limits = { body: 65_536 };
 const json = 'application/json; charset=utf-8';
@@ -39,6 +41,10 @@ async function body(req: IncomingMessage): Promise<unknown> {
 
 async function mutate(req: IncomingMessage, res: Response, parts: string[]): Promise<void> {
   const [repo, change, round, action] = parts;
+  if (parts.length === 4 && round !== undefined && action === 'notice') {
+    await workerNotice(req, res, reviewKey(repo, change), round);
+    return;
+  }
   if (parts.length !== 4 || round === undefined || (action !== 'decision' && action !== 'notes')) {
     res.error(404, 'Review action not found.');
     return;
@@ -50,6 +56,22 @@ async function mutate(req: IncomingMessage, res: Response, parts: string[]): Pro
   const value = await body(req);
   const saved = action === 'decision' ? decideReview(key, round, value) : await addFrameNote(key, round, value);
   res.bytes(JSON.stringify(saved), json, { ...fresh, status: 201 });
+}
+
+async function workerNotice(req: IncomingMessage, res: Response, key: ReturnType<typeof reviewKey>, round: string): Promise<void> {
+  const publisher = authorizePublisher(req.headers.authorization);
+  if (publisher?.key.repo !== key.repo || publisher.key.change !== key.change) {
+    throw new ReviewError('Notice access denied.', 403);
+  }
+  const value = await body(req);
+  const dispatch = publisher.recipient.dispatch;
+  if (!isRecord(value) || value['dispatch'] !== dispatch) throw new ReviewError('Notice access denied.', 403);
+  if (value['action'] === 'claim') {
+    await requirePublishingDispatch(dispatch);
+    res.bytes(JSON.stringify(claimWorkerNotice(key, round, dispatch)), json, fresh);
+  } else if (value['action'] === 'record') {
+    res.bytes(JSON.stringify(recordWorkerNotice(key, round, dispatch, value)), json, fresh);
+  } else throw new ReviewError('Invalid notice action.');
 }
 
 async function api(req: IncomingMessage, res: Response, parts: string[]): Promise<void> {
