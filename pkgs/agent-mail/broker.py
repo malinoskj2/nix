@@ -119,6 +119,14 @@ def sender_matches(sender, patterns):
     return False
 
 
+class Replies(dict):
+    """Responses by call id, each the response of the method called; implicit ones go in extra."""
+
+    def __init__(self):
+        super().__init__()
+        self.extra = []
+
+
 class Jmap:
     def __init__(self, session_url, token_file, timeout=30):
         self.session_url = session_url
@@ -177,11 +185,21 @@ class Jmap:
         session = self.ensure()
         method_calls = [[name, {"accountId": session["account"], **args}, tag] for name, args, tag in calls]
         reply = self.http(session["api"], {"using": USING, "methodCalls": method_calls})
-        results = {}
+        expected = {tag: name for name, _, tag in calls}
+        results = Replies()
         for name, args, tag in reply.get("methodResponses") or []:
-            if name == "error":
-                raise Refused(f"Fastmail refused a request: {args.get('type')}")
-            results[tag] = args
+            if tag in expected and tag not in results:
+                # A call's own response comes first; implicit ones (RFC 8621 7.5) share its id and follow.
+                if name == "error":
+                    raise Refused(f"Fastmail refused a request: {args.get('type')}")
+                if name != expected[tag]:
+                    raise Refused(f"Fastmail answered {expected[tag]} with {name}")
+                results[tag] = args
+            else:
+                results.extra.append((name, args, tag))
+        missing = [tag for tag in expected if tag not in results]
+        if missing:
+            raise Refused(f"Fastmail's reply is missing {', '.join(expected[t] for t in missing)}")
         return results
 
     def roles(self):
@@ -541,7 +559,8 @@ class Mail:
                 ) from None
             created = (reply["e"].get("created") or {}).get("e")
             submitted = (reply["s"].get("created") or {}).get("s")
-            if not created or not submitted:
+            refused = (reply["s"].get("notCreated") or {}).get("s")
+            if not submitted and refused:
                 # Fastmail answered that nothing was submitted, so the reservation is released.
                 self.state.sends.remove(record)
                 if grant:
@@ -553,9 +572,7 @@ class Mail:
                         self.jmap.call(("Email/set", {"destroy": [created["id"]]}, "d"))
                     except Refused:
                         pass
-                error = (
-                    (reply["e"].get("notCreated") or {}).get("e") or (reply["s"].get("notCreated") or {}).get("s") or {}
-                )
+                error = (reply["e"].get("notCreated") or {}).get("e") or refused
                 log(
                     event="send",
                     agent=agent,
@@ -565,6 +582,18 @@ class Mail:
                     error=clip(error.get("type")),
                 )
                 raise Refused(f"Fastmail didn't send it: {error.get('type')} {clip(error.get('description'))}")
+            if not submitted:
+                record["status"] = "uncertain"
+                self.state.save()
+                log(event="send", agent=agent, result="uncertain", to=recipients, subject=clip(subject))
+                raise Refused(
+                    "Fastmail's answer neither confirmed nor refused the submission. It still counts against your "
+                    "limits; don't send it again. `agent-mail sent` checks Fastmail for it by Message-ID."
+                )
+            moved = [a for n, a, t in reply.extra if n == "Email/set" and t == "s"]
+            if not moved or not (moved[0].get("updated") or {}) or moved[0].get("notUpdated"):
+                # The mail went out; only filing it in Sent didn't.
+                log(event="send-filing", agent=agent, result="failed", messageId=mid)
             record["status"] = "sent"
             record["emailId"] = created.get("id")
             self.state.save()

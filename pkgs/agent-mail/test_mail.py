@@ -55,6 +55,8 @@ class FakeJmap:
         self.unauthorized = 0
         self.drop_submission_reply = 0
         self.refuse_submission = False
+        self.fail_filing = False
+        self.implicit = []
         self.lock = threading.Lock()
         fake = self
 
@@ -111,9 +113,11 @@ class FakeJmap:
             if "#ids" in args:
                 ref = args.pop("#ids")
                 args["ids"] = results[ref["resultOf"]][ref["path"].strip("/")]
+            self.implicit = []
             reply = getattr(self, name.replace("/", "_"))(args)
             results[tag] = reply
             out.append([name, reply, tag])
+            out.extend([implicit_name, implicit, tag] for implicit_name, implicit in self.implicit)
         return out
 
     def Mailbox_get(self, args):
@@ -200,17 +204,23 @@ class FakeJmap:
     def EmailSubmission_set(self, args):
         if self.refuse_submission:
             return {"notCreated": {k: {"type": "forbiddenToSend"} for k in args["create"]}}
-        created = {}
+        created, updated, not_updated = {}, {}, {}
         for key, value in args["create"].items():
             self.submissions.append(value)
             eid = self.last_created
+            created[key] = {"id": f"sub{len(self.submissions)}"}
+            if self.fail_filing:
+                not_updated[eid] = {"type": "serverFail"}
+                continue
             for path, v in args["onSuccessUpdateEmail"]["#" + key].items():
                 kind, k = path.split("/", 1)
                 if v is None:
                     self.emails[eid][kind].pop(k, None)
                 else:
                     self.emails[eid][kind][k] = v
-            created[key] = {"id": f"sub{len(self.submissions)}"}
+            updated[eid] = None
+        # RFC 8621 7.5: the implicit Email/set follows, under the same call id.
+        self.implicit.append(("Email/set", {"updated": updated or None, "notUpdated": not_updated or None}))
         return {"created": created}
 
 
@@ -614,6 +624,36 @@ class MailTest(unittest.TestCase):
             broker.READ_DEADLINE = 10
             for c in hogs:
                 c.close()
+
+    def test_successful_send_with_implicit_update_keeps_the_reservation(self):
+        grant = self.grant_one()
+        message = {"op": "send", "to": ["bob@gmail.test"], "subject": "s", "text": "t", "grant": grant["id"]}
+        reply = self.ok("kanna", message)
+        for _ in range(3):
+            self.refused("kanna", message, "used all 1 sends")
+        self.assertEqual(len(self.fake.submissions), 1)
+        self.assertEqual(self.fake.emails[reply["id"]]["mailboxIds"], {"sent": True})
+        state = broker.State(self.state_path)
+        self.assertEqual([r["status"] for r in state.sends], ["sent"])
+        self.assertEqual(state.grants[grant["id"]]["sends"], 1)
+        self.assertEqual(state.grants[grant["id"]]["messageIds"], [reply["messageId"]])
+        self.assertEqual(self.records("send")[-1]["result"], "sent")
+
+    def test_failed_filing_still_counts_as_sent(self):
+        grant = self.grant_one()
+        self.fake.fail_filing = True
+        message = {"op": "send", "to": ["bob@gmail.test"], "subject": "s", "text": "t", "grant": grant["id"]}
+        reply = self.ok("kanna", message)
+        self.refused("kanna", message, "used all 1 sends")
+        self.assertEqual(len(self.fake.submissions), 1)
+        self.assertIn(reply["id"], self.fake.emails)
+        self.assertEqual(self.records("send-filing")[-1]["result"], "failed")
+        self.assertEqual([r["status"] for r in self.ok("kanna", {"op": "sent"})["sends"]], ["sent"])
+
+    def test_replies_are_matched_by_method_and_call_id(self):
+        replies = self.jmap.call(("Mailbox/get", {}, "m"), ("Identity/get", {}, "i"))
+        self.assertIn("list", replies["m"])
+        self.assertEqual(replies.extra, [])
 
     def test_client(self):
         result = self.client("--agent", "kanna", "identity", "status")
