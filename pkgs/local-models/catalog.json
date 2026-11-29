@@ -3043,6 +3043,2007 @@
       "compatibility": "unverified",
       "loader": "ComfyUI MiniMaxH3ImageToVideo FL2VA; reuse the shared Qwen3VL encoder and VAEs; NVFP4 requires Blackwell"
     },
+    "open-h3-regenerate-2k": {
+      "enabled": true,
+      "kind": "pipeline",
+      "store": "media",
+      "files": [
+        {
+          "repository": "Efficient-Large-Model/Open-H3-Regenerate-2K",
+          "revision": "50c09cf1df5f9262b9279868c1c666bd5fe3476b",
+          "path": "LICENSE-Qwen.txt",
+          "target": "LICENSE-Qwen.txt",
+          "size": 11358,
+          "gitSha1": "d645695673349e3947e8e5ae42332d0ac3164cd7",
+          "imports": []
+        },
+        {
+          "repository": "Efficient-Large-Model/Open-H3-Regenerate-2K",
+          "revision": "50c09cf1df5f9262b9279868c1c666bd5fe3476b",
+          "path": "NOTICE",
+          "target": "NOTICE",
+          "size": 121,
+          "gitSha1": "65d507740b0ae63baacdcc501b35ee1ffa5d1226",
+          "imports": []
+        },
+        {
+          "repository": "Efficient-Large-Model/Open-H3-Regenerate-2K",
+          "revision": "50c09cf1df5f9262b9279868c1c666bd5fe3476b",
+          "path": "base_model/LICENSE",
+          "target": "base_model/LICENSE",
+          "size": 17604,
+          "gitSha1": "c389b45855337ccec8ddeb389f4fe902abcd0b19",
+          "imports": []
+        },
+        {
+          "repository": "Efficient-Large-Model/Open-H3-Regenerate-2K",
+          "revision": "50c09cf1df5f9262b9279868c1c666bd5fe3476b",
+          "path": "base_model/audio_scheduler/scheduler_config.json",
+          "target": "base_model/audio_scheduler/scheduler_config.json",
+          "size": 96,
+          "gitSha1": "28a3d4ed602d925031c7e5d6eeb07df8958ff0f1",
+          "imports": []
+        },
+        {
+          "repository": "Efficient-Large-Model/Open-H3-Regenerate-2K",
+          "revision": "50c09cf1df5f9262b9279868c1c666bd5fe3476b",
+          "path": "base_model/audio_vae/config.json",
+          "target": "base_model/audio_vae/config.json",
+          "size": 2271,
+          "gitSha1": "15df6fe0b288b260dca0f2aebf1cd81334d77e96",
+          "imports": []
+        },
+        {
+          "repository": "Efficient-Large-Model/Open-H3-Regenerate-2K",
+          "revision": "50c09cf1df5f9262b9279868c1c666bd5fe3476b",
+          "path": "base_model/audio_vae/diffusion_pytorch_model.safetensors",
+          "target": "base_model/audio_vae/diffusion_pytorch_model.safetensors",
+          "size": 605429340,
+          "sha256": "52c59e67ba8de5477c81bfbced0327aabf500f1bfdeefd5ee754529241cb26cb",
+          "imports": []
+        },
+        {
+          "repository": "Efficient-Large-Model/Open-H3-Regenerate-2K",
+          "revision": "50c09cf1df5f9262b9279868c1c666bd5fe3476b",
+          "path": "base_model/model_index.json",
+          "target": "base_model/model_index.json",
+          "size": 2936,
+          "gitSha1": "454be19164878173a962c39c81633e4377880fca",
+          "imports": []
+        },
+        {
+          "repository": "Efficient-Large-Model/Open-H3-Regenerate-2K",
+          "revision": "50c09cf1df5f9262b9279868c1c666bd5fe3476b",
+          "path": "base_model/modular_model_index.json",
+          "target": "base_model/modular_model_index.json",
+          "size": 2935,
+          "gitSha1": "5b69f1e801bd0a7e9733c48704c732339f2002fe",
+          "imports": []
+        },
+        {
+          "repository": "Efficient-Large-Model/Open-H3-Regenerate-2K",
+          "revision": "50c09cf1df5f9262b9279868c1c666bd5fe3476b",
+          "path": "base_model/processor/chat_template.json",
+          "target": "base_model/processor/chat_template.json",
+          "size": 5499,
+          "gitSha1": "1081bacf1af7c7c6de4a585ce02cd0fd34e382da",
+          "imports": []
+        },
+        {
+          "repository": "Efficient-Large-Model/Open-H3-Regenerate-2K",
+          "revision": "50c09cf1df5f9262b9279868c1c666bd5fe3476b",
+          "path": "base_model/processor/merges.txt",
+          "target": "base_model/processor/merges.txt",
+          "size": 1671839,
+          "gitSha1": "20024bfe7c83998e9aeaf98a0cd6a2ce6306c2f0",
+          "imports": []
+        },
+        {
+          "repository": "Efficient-Large-Model/Open-H3-Regenerate-2K",
+          "revision": "50c09cf1df5f9262b9279868c1c666bd5fe3476b",
+          "path": "base_model/processor/preprocessor_config.json",
+          "target": "base_model/processor/preprocessor_config.json",
+          "size": 390,
+          "gitSha1": "2ea84a437d448ff71b08df68fdd949d5cc4ebb64",
+          "imports": []
+        },
+        {
+          "repository": "Efficient-Large-Model/Open-H3-Regenerate-2K",
+          "revision": "50c09cf1df5f9262b9279868c1c666bd5fe3476b",
+          "path": "base_model/processor/tokenizer.json",
+          "target": "base_model/processor/tokenizer.json",
+          "size": 7032403,
+          "gitSha1": "c6cc1014128b19d1fc46b1d30a23e3b1d35db421",
+          "imports": []
+        },
+        {
+          "repository": "Efficient-Large-Model/Open-H3-Regenerate-2K",
+          "revision": "50c09cf1df5f9262b9279868c1c666bd5fe3476b",
+          "path": "base_model/processor/tokenizer_config.json",
+          "target": "base_model/processor/tokenizer_config.json",
+          "size": 11003,
+          "gitSha1": "204d76f78dac6dedc820418c30bf01145de78a21",
+          "imports": []
+        },
+        {
+          "repository": "Efficient-Large-Model/Open-H3-Regenerate-2K",
+          "revision": "50c09cf1df5f9262b9279868c1c666bd5fe3476b",
+          "path": "base_model/processor/video_preprocessor_config.json",
+          "target": "base_model/processor/video_preprocessor_config.json",
+          "size": 385,
+          "gitSha1": "3ba673a5ad7d4d13f54155ecd38b2a94a6dac8fe",
+          "imports": []
+        },
+        {
+          "repository": "Efficient-Large-Model/Open-H3-Regenerate-2K",
+          "revision": "50c09cf1df5f9262b9279868c1c666bd5fe3476b",
+          "path": "base_model/processor/vocab.json",
+          "target": "base_model/processor/vocab.json",
+          "size": 2776833,
+          "gitSha1": "4783fe10ac3adce15ac8f358ef5462739852c569",
+          "imports": []
+        },
+        {
+          "repository": "Efficient-Large-Model/Open-H3-Regenerate-2K",
+          "revision": "50c09cf1df5f9262b9279868c1c666bd5fe3476b",
+          "path": "base_model/scheduler/scheduler_config.json",
+          "target": "base_model/scheduler/scheduler_config.json",
+          "size": 97,
+          "gitSha1": "1d44f95b955a648ad4fab455e4fe11053888c30b",
+          "imports": []
+        },
+        {
+          "repository": "Efficient-Large-Model/Open-H3-Regenerate-2K",
+          "revision": "50c09cf1df5f9262b9279868c1c666bd5fe3476b",
+          "path": "base_model/text_encoder/chat_template.json",
+          "target": "base_model/text_encoder/chat_template.json",
+          "size": 5499,
+          "gitSha1": "1081bacf1af7c7c6de4a585ce02cd0fd34e382da",
+          "imports": []
+        },
+        {
+          "repository": "Efficient-Large-Model/Open-H3-Regenerate-2K",
+          "revision": "50c09cf1df5f9262b9279868c1c666bd5fe3476b",
+          "path": "base_model/text_encoder/config.json",
+          "target": "base_model/text_encoder/config.json",
+          "size": 1474,
+          "gitSha1": "29e925092dee9f14278c53e7e7d876cea8a997bc",
+          "imports": []
+        },
+        {
+          "repository": "Efficient-Large-Model/Open-H3-Regenerate-2K",
+          "revision": "50c09cf1df5f9262b9279868c1c666bd5fe3476b",
+          "path": "base_model/text_encoder/merges.txt",
+          "target": "base_model/text_encoder/merges.txt",
+          "size": 1671839,
+          "gitSha1": "20024bfe7c83998e9aeaf98a0cd6a2ce6306c2f0",
+          "imports": []
+        },
+        {
+          "repository": "Efficient-Large-Model/Open-H3-Regenerate-2K",
+          "revision": "50c09cf1df5f9262b9279868c1c666bd5fe3476b",
+          "path": "base_model/text_encoder/model-00001-of-00014.safetensors",
+          "target": "base_model/text_encoder/model-00001-of-00014.safetensors",
+          "size": 4932328944,
+          "sha256": "6b9dfbc930e505402ae9d7e5091a9d7d656cda5f34614f01cfe70bfb0cca27cb",
+          "imports": []
+        },
+        {
+          "repository": "Efficient-Large-Model/Open-H3-Regenerate-2K",
+          "revision": "50c09cf1df5f9262b9279868c1c666bd5fe3476b",
+          "path": "base_model/text_encoder/model-00002-of-00014.safetensors",
+          "target": "base_model/text_encoder/model-00002-of-00014.safetensors",
+          "size": 4875990528,
+          "sha256": "d8bb44b4ff303fe76fe9e894022fb3dc71b15a2e716592790fe0e3c3e60478fa",
+          "imports": []
+        },
+        {
+          "repository": "Efficient-Large-Model/Open-H3-Regenerate-2K",
+          "revision": "50c09cf1df5f9262b9279868c1c666bd5fe3476b",
+          "path": "base_model/text_encoder/model-00003-of-00014.safetensors",
+          "target": "base_model/text_encoder/model-00003-of-00014.safetensors",
+          "size": 4875990552,
+          "sha256": "54f22e8b3168f8dc962fac0d313607ebf52a12b433d4cf3098a0d82d9f042940",
+          "imports": []
+        },
+        {
+          "repository": "Efficient-Large-Model/Open-H3-Regenerate-2K",
+          "revision": "50c09cf1df5f9262b9279868c1c666bd5fe3476b",
+          "path": "base_model/text_encoder/model-00004-of-00014.safetensors",
+          "target": "base_model/text_encoder/model-00004-of-00014.safetensors",
+          "size": 4875990584,
+          "sha256": "ad09c74d3c13ee29b5d0d84548fd8a3424a651564eaccd519946c296e59c557f",
+          "imports": []
+        },
+        {
+          "repository": "Efficient-Large-Model/Open-H3-Regenerate-2K",
+          "revision": "50c09cf1df5f9262b9279868c1c666bd5fe3476b",
+          "path": "base_model/text_encoder/model-00005-of-00014.safetensors",
+          "target": "base_model/text_encoder/model-00005-of-00014.safetensors",
+          "size": 4875990584,
+          "sha256": "fc993c8a0e2a5b0570f383e1a95dc3a1281d1b224b6f3ee908f4827941e1dfc2",
+          "imports": []
+        },
+        {
+          "repository": "Efficient-Large-Model/Open-H3-Regenerate-2K",
+          "revision": "50c09cf1df5f9262b9279868c1c666bd5fe3476b",
+          "path": "base_model/text_encoder/model-00006-of-00014.safetensors",
+          "target": "base_model/text_encoder/model-00006-of-00014.safetensors",
+          "size": 4875990584,
+          "sha256": "82f05620d1f718a90c362b221d6a184ff1a0f53301d706882d3df49695fa1974",
+          "imports": []
+        },
+        {
+          "repository": "Efficient-Large-Model/Open-H3-Regenerate-2K",
+          "revision": "50c09cf1df5f9262b9279868c1c666bd5fe3476b",
+          "path": "base_model/text_encoder/model-00007-of-00014.safetensors",
+          "target": "base_model/text_encoder/model-00007-of-00014.safetensors",
+          "size": 4875990584,
+          "sha256": "fb91da8cb01ff4de3eef0eab1c3e769a734b3a1aafc61734068638a0d6c86934",
+          "imports": []
+        },
+        {
+          "repository": "Efficient-Large-Model/Open-H3-Regenerate-2K",
+          "revision": "50c09cf1df5f9262b9279868c1c666bd5fe3476b",
+          "path": "base_model/text_encoder/model-00008-of-00014.safetensors",
+          "target": "base_model/text_encoder/model-00008-of-00014.safetensors",
+          "size": 4875990584,
+          "sha256": "431ca56535c8781944ce3801f5eb61c45531e853ecc5846d936ebaf4761b764f",
+          "imports": []
+        },
+        {
+          "repository": "Efficient-Large-Model/Open-H3-Regenerate-2K",
+          "revision": "50c09cf1df5f9262b9279868c1c666bd5fe3476b",
+          "path": "base_model/text_encoder/model-00009-of-00014.safetensors",
+          "target": "base_model/text_encoder/model-00009-of-00014.safetensors",
+          "size": 4875990584,
+          "sha256": "3825e3f4302f4d2f7d76aa7430d2ce0864fde6b9e540a5806bf0d8e38e4d9f47",
+          "imports": []
+        },
+        {
+          "repository": "Efficient-Large-Model/Open-H3-Regenerate-2K",
+          "revision": "50c09cf1df5f9262b9279868c1c666bd5fe3476b",
+          "path": "base_model/text_encoder/model-00010-of-00014.safetensors",
+          "target": "base_model/text_encoder/model-00010-of-00014.safetensors",
+          "size": 4875990584,
+          "sha256": "aded5a4d1d5e22dbd8b6f79266b6eb88c840411b09527c53917a1419ace22e2f",
+          "imports": []
+        },
+        {
+          "repository": "Efficient-Large-Model/Open-H3-Regenerate-2K",
+          "revision": "50c09cf1df5f9262b9279868c1c666bd5fe3476b",
+          "path": "base_model/text_encoder/model-00011-of-00014.safetensors",
+          "target": "base_model/text_encoder/model-00011-of-00014.safetensors",
+          "size": 4875990584,
+          "sha256": "3820ffe8d8d6477f6fe8d614ef3c87abb264ee39accebf43a1507b970d80946f",
+          "imports": []
+        },
+        {
+          "repository": "Efficient-Large-Model/Open-H3-Regenerate-2K",
+          "revision": "50c09cf1df5f9262b9279868c1c666bd5fe3476b",
+          "path": "base_model/text_encoder/model-00012-of-00014.safetensors",
+          "target": "base_model/text_encoder/model-00012-of-00014.safetensors",
+          "size": 4875990584,
+          "sha256": "05ad2d08ce71963121c9b03f1d9ec5d7641052f4b23c6c12b80d71065eb8e98e",
+          "imports": []
+        },
+        {
+          "repository": "Efficient-Large-Model/Open-H3-Regenerate-2K",
+          "revision": "50c09cf1df5f9262b9279868c1c666bd5fe3476b",
+          "path": "base_model/text_encoder/model-00013-of-00014.safetensors",
+          "target": "base_model/text_encoder/model-00013-of-00014.safetensors",
+          "size": 4875990584,
+          "sha256": "b64f2289871261fdd1abbd3b78bcd66011b341de3dc8eeb2ed1a473ee7c8d95c",
+          "imports": []
+        },
+        {
+          "repository": "Efficient-Large-Model/Open-H3-Regenerate-2K",
+          "revision": "50c09cf1df5f9262b9279868c1c666bd5fe3476b",
+          "path": "base_model/text_encoder/model-00014-of-00014.safetensors",
+          "target": "base_model/text_encoder/model-00014-of-00014.safetensors",
+          "size": 3270697008,
+          "sha256": "e45b6c9998c77ee5a6577f9f47bc76416c1d4d387169e50c4c9d3134ea51b13b",
+          "imports": []
+        },
+        {
+          "repository": "Efficient-Large-Model/Open-H3-Regenerate-2K",
+          "revision": "50c09cf1df5f9262b9279868c1c666bd5fe3476b",
+          "path": "base_model/text_encoder/model.safetensors.index.json",
+          "target": "base_model/text_encoder/model.safetensors.index.json",
+          "size": 97831,
+          "gitSha1": "b7f68f12031a25c81d72d46a284fe9e1daa448b8",
+          "imports": []
+        },
+        {
+          "repository": "Efficient-Large-Model/Open-H3-Regenerate-2K",
+          "revision": "50c09cf1df5f9262b9279868c1c666bd5fe3476b",
+          "path": "base_model/text_encoder/preprocessor_config.json",
+          "target": "base_model/text_encoder/preprocessor_config.json",
+          "size": 390,
+          "gitSha1": "2ea84a437d448ff71b08df68fdd949d5cc4ebb64",
+          "imports": []
+        },
+        {
+          "repository": "Efficient-Large-Model/Open-H3-Regenerate-2K",
+          "revision": "50c09cf1df5f9262b9279868c1c666bd5fe3476b",
+          "path": "base_model/text_encoder/tokenizer.json",
+          "target": "base_model/text_encoder/tokenizer.json",
+          "size": 7032403,
+          "gitSha1": "c6cc1014128b19d1fc46b1d30a23e3b1d35db421",
+          "imports": []
+        },
+        {
+          "repository": "Efficient-Large-Model/Open-H3-Regenerate-2K",
+          "revision": "50c09cf1df5f9262b9279868c1c666bd5fe3476b",
+          "path": "base_model/text_encoder/tokenizer_config.json",
+          "target": "base_model/text_encoder/tokenizer_config.json",
+          "size": 11003,
+          "gitSha1": "204d76f78dac6dedc820418c30bf01145de78a21",
+          "imports": []
+        },
+        {
+          "repository": "Efficient-Large-Model/Open-H3-Regenerate-2K",
+          "revision": "50c09cf1df5f9262b9279868c1c666bd5fe3476b",
+          "path": "base_model/text_encoder/video_preprocessor_config.json",
+          "target": "base_model/text_encoder/video_preprocessor_config.json",
+          "size": 385,
+          "gitSha1": "3ba673a5ad7d4d13f54155ecd38b2a94a6dac8fe",
+          "imports": []
+        },
+        {
+          "repository": "Efficient-Large-Model/Open-H3-Regenerate-2K",
+          "revision": "50c09cf1df5f9262b9279868c1c666bd5fe3476b",
+          "path": "base_model/text_encoder/vocab.json",
+          "target": "base_model/text_encoder/vocab.json",
+          "size": 2776833,
+          "gitSha1": "4783fe10ac3adce15ac8f358ef5462739852c569",
+          "imports": []
+        },
+        {
+          "repository": "Efficient-Large-Model/Open-H3-Regenerate-2K",
+          "revision": "50c09cf1df5f9262b9279868c1c666bd5fe3476b",
+          "path": "base_model/tokenizer/merges.txt",
+          "target": "base_model/tokenizer/merges.txt",
+          "size": 1671839,
+          "gitSha1": "20024bfe7c83998e9aeaf98a0cd6a2ce6306c2f0",
+          "imports": []
+        },
+        {
+          "repository": "Efficient-Large-Model/Open-H3-Regenerate-2K",
+          "revision": "50c09cf1df5f9262b9279868c1c666bd5fe3476b",
+          "path": "base_model/tokenizer/tokenizer.json",
+          "target": "base_model/tokenizer/tokenizer.json",
+          "size": 7032403,
+          "gitSha1": "c6cc1014128b19d1fc46b1d30a23e3b1d35db421",
+          "imports": []
+        },
+        {
+          "repository": "Efficient-Large-Model/Open-H3-Regenerate-2K",
+          "revision": "50c09cf1df5f9262b9279868c1c666bd5fe3476b",
+          "path": "base_model/tokenizer/tokenizer_config.json",
+          "target": "base_model/tokenizer/tokenizer_config.json",
+          "size": 11003,
+          "gitSha1": "204d76f78dac6dedc820418c30bf01145de78a21",
+          "imports": []
+        },
+        {
+          "repository": "Efficient-Large-Model/Open-H3-Regenerate-2K",
+          "revision": "50c09cf1df5f9262b9279868c1c666bd5fe3476b",
+          "path": "base_model/tokenizer/vocab.json",
+          "target": "base_model/tokenizer/vocab.json",
+          "size": 2776833,
+          "gitSha1": "4783fe10ac3adce15ac8f358ef5462739852c569",
+          "imports": []
+        },
+        {
+          "repository": "Efficient-Large-Model/Open-H3-Regenerate-2K",
+          "revision": "50c09cf1df5f9262b9279868c1c666bd5fe3476b",
+          "path": "base_model/transformer/config.json",
+          "target": "base_model/transformer/config.json",
+          "size": 546,
+          "gitSha1": "c251a4133c81852a150c6668a570e142dc776b6e",
+          "imports": []
+        },
+        {
+          "repository": "Efficient-Large-Model/Open-H3-Regenerate-2K",
+          "revision": "50c09cf1df5f9262b9279868c1c666bd5fe3476b",
+          "path": "base_model/transformer/diffusion_pytorch_model-00001-of-00014.safetensors",
+          "target": "base_model/transformer/diffusion_pytorch_model-00001-of-00014.safetensors",
+          "size": 4825958704,
+          "sha256": "2d847200c45c09dd7f973c1b096663068408ef851ee0b3711d059b6dc5dcd028",
+          "imports": []
+        },
+        {
+          "repository": "Efficient-Large-Model/Open-H3-Regenerate-2K",
+          "revision": "50c09cf1df5f9262b9279868c1c666bd5fe3476b",
+          "path": "base_model/transformer/diffusion_pytorch_model-00002-of-00014.safetensors",
+          "target": "base_model/transformer/diffusion_pytorch_model-00002-of-00014.safetensors",
+          "size": 4702158032,
+          "sha256": "2c4d362eddd2802180ac9c744849eb9ba8d9c8b984bdf9822cb02ed004b29184",
+          "imports": []
+        },
+        {
+          "repository": "Efficient-Large-Model/Open-H3-Regenerate-2K",
+          "revision": "50c09cf1df5f9262b9279868c1c666bd5fe3476b",
+          "path": "base_model/transformer/diffusion_pytorch_model-00003-of-00014.safetensors",
+          "target": "base_model/transformer/diffusion_pytorch_model-00003-of-00014.safetensors",
+          "size": 4933368192,
+          "sha256": "949c5aafbbfa5654da730a6a7fafd75adb164d0857b095a30e8bb6d390887d69",
+          "imports": []
+        },
+        {
+          "repository": "Efficient-Large-Model/Open-H3-Regenerate-2K",
+          "revision": "50c09cf1df5f9262b9279868c1c666bd5fe3476b",
+          "path": "base_model/transformer/diffusion_pytorch_model-00004-of-00014.safetensors",
+          "target": "base_model/transformer/diffusion_pytorch_model-00004-of-00014.safetensors",
+          "size": 4567069608,
+          "sha256": "eef7616790105ee839766bb2027203bf2c0d87c6aa038dca84145a8675f5ce28",
+          "imports": []
+        },
+        {
+          "repository": "Efficient-Large-Model/Open-H3-Regenerate-2K",
+          "revision": "50c09cf1df5f9262b9279868c1c666bd5fe3476b",
+          "path": "base_model/transformer/diffusion_pytorch_model-00005-of-00014.safetensors",
+          "target": "base_model/transformer/diffusion_pytorch_model-00005-of-00014.safetensors",
+          "size": 4702158080,
+          "sha256": "43fdf42d638e8bc6745f713fae80c93bb301807a1a5ae7249344ce28e202a494",
+          "imports": []
+        },
+        {
+          "repository": "Efficient-Large-Model/Open-H3-Regenerate-2K",
+          "revision": "50c09cf1df5f9262b9279868c1c666bd5fe3476b",
+          "path": "base_model/transformer/diffusion_pytorch_model-00006-of-00014.safetensors",
+          "target": "base_model/transformer/diffusion_pytorch_model-00006-of-00014.safetensors",
+          "size": 4933368232,
+          "sha256": "6442510b34d173653f0cce5c964b935395a8f7accf0b9cc0aa31aec59805239d",
+          "imports": []
+        },
+        {
+          "repository": "Efficient-Large-Model/Open-H3-Regenerate-2K",
+          "revision": "50c09cf1df5f9262b9279868c1c666bd5fe3476b",
+          "path": "base_model/transformer/diffusion_pytorch_model-00007-of-00014.safetensors",
+          "target": "base_model/transformer/diffusion_pytorch_model-00007-of-00014.safetensors",
+          "size": 4567069608,
+          "sha256": "29f48f535c91dac76496ca821eeb16ca24bc4caf3f0cae8b920a89b1f966da6d",
+          "imports": []
+        },
+        {
+          "repository": "Efficient-Large-Model/Open-H3-Regenerate-2K",
+          "revision": "50c09cf1df5f9262b9279868c1c666bd5fe3476b",
+          "path": "base_model/transformer/diffusion_pytorch_model-00008-of-00014.safetensors",
+          "target": "base_model/transformer/diffusion_pytorch_model-00008-of-00014.safetensors",
+          "size": 4702158080,
+          "sha256": "c711b096c764bd60f0b8b6ad49518bfab6d614fb788c725add8741c0674a4cd8",
+          "imports": []
+        },
+        {
+          "repository": "Efficient-Large-Model/Open-H3-Regenerate-2K",
+          "revision": "50c09cf1df5f9262b9279868c1c666bd5fe3476b",
+          "path": "base_model/transformer/diffusion_pytorch_model-00009-of-00014.safetensors",
+          "target": "base_model/transformer/diffusion_pytorch_model-00009-of-00014.safetensors",
+          "size": 4933368232,
+          "sha256": "44428defe3976cbb87635ad200b958199e739986697cd29fdf27aeb7294b5944",
+          "imports": []
+        },
+        {
+          "repository": "Efficient-Large-Model/Open-H3-Regenerate-2K",
+          "revision": "50c09cf1df5f9262b9279868c1c666bd5fe3476b",
+          "path": "base_model/transformer/diffusion_pytorch_model-00010-of-00014.safetensors",
+          "target": "base_model/transformer/diffusion_pytorch_model-00010-of-00014.safetensors",
+          "size": 4567069608,
+          "sha256": "3d44939c374c9da382e9c6877e1946adf7b84e08c7a881c068f228d6849411c9",
+          "imports": []
+        },
+        {
+          "repository": "Efficient-Large-Model/Open-H3-Regenerate-2K",
+          "revision": "50c09cf1df5f9262b9279868c1c666bd5fe3476b",
+          "path": "base_model/transformer/diffusion_pytorch_model-00011-of-00014.safetensors",
+          "target": "base_model/transformer/diffusion_pytorch_model-00011-of-00014.safetensors",
+          "size": 4702158080,
+          "sha256": "224d24430b58127a5577721084e0e704a0e74ec96dd7c35bc6fc0994ebd87c33",
+          "imports": []
+        },
+        {
+          "repository": "Efficient-Large-Model/Open-H3-Regenerate-2K",
+          "revision": "50c09cf1df5f9262b9279868c1c666bd5fe3476b",
+          "path": "base_model/transformer/diffusion_pytorch_model-00012-of-00014.safetensors",
+          "target": "base_model/transformer/diffusion_pytorch_model-00012-of-00014.safetensors",
+          "size": 4933368232,
+          "sha256": "48fa2bd8fe134eef565ab2464f1c2589a6657cba0d14283dfc06b532f8961f3c",
+          "imports": []
+        },
+        {
+          "repository": "Efficient-Large-Model/Open-H3-Regenerate-2K",
+          "revision": "50c09cf1df5f9262b9279868c1c666bd5fe3476b",
+          "path": "base_model/transformer/diffusion_pytorch_model-00013-of-00014.safetensors",
+          "target": "base_model/transformer/diffusion_pytorch_model-00013-of-00014.safetensors",
+          "size": 4567069608,
+          "sha256": "be5b4b1809f9d546ffd4b3fcf41e5c1e02b819125caa6bc105c109b04c051bd3",
+          "imports": []
+        },
+        {
+          "repository": "Efficient-Large-Model/Open-H3-Regenerate-2K",
+          "revision": "50c09cf1df5f9262b9279868c1c666bd5fe3476b",
+          "path": "base_model/transformer/diffusion_pytorch_model-00014-of-00014.safetensors",
+          "target": "base_model/transformer/diffusion_pytorch_model-00014-of-00014.safetensors",
+          "size": 4644161920,
+          "sha256": "8fbd5e6c1fb1df7ce988ca90f3d59e7610e465c7517e4b344eda4a214ba4b97d",
+          "imports": []
+        },
+        {
+          "repository": "Efficient-Large-Model/Open-H3-Regenerate-2K",
+          "revision": "50c09cf1df5f9262b9279868c1c666bd5fe3476b",
+          "path": "base_model/transformer/diffusion_pytorch_model.safetensors.index.json",
+          "target": "base_model/transformer/diffusion_pytorch_model.safetensors.index.json",
+          "size": 64488,
+          "gitSha1": "da038def25abb5a5e4be509816ee55a0b7105e09",
+          "imports": []
+        },
+        {
+          "repository": "Efficient-Large-Model/Open-H3-Regenerate-2K",
+          "revision": "50c09cf1df5f9262b9279868c1c666bd5fe3476b",
+          "path": "base_model/vae/config.json",
+          "target": "base_model/vae/config.json",
+          "size": 2011,
+          "gitSha1": "ed4874a5886972f4029fcd99cbbe72de0177b2c9",
+          "imports": []
+        },
+        {
+          "repository": "Efficient-Large-Model/Open-H3-Regenerate-2K",
+          "revision": "50c09cf1df5f9262b9279868c1c666bd5fe3476b",
+          "path": "base_model/vae/diffusion_pytorch_model-00001-of-00003.safetensors",
+          "target": "base_model/vae/diffusion_pytorch_model-00001-of-00003.safetensors",
+          "size": 5061033024,
+          "sha256": "72f4c6be84ac0674f27398cde991dd9d719762f3952c4921aa66b2ce542f6374",
+          "imports": []
+        },
+        {
+          "repository": "Efficient-Large-Model/Open-H3-Regenerate-2K",
+          "revision": "50c09cf1df5f9262b9279868c1c666bd5fe3476b",
+          "path": "base_model/vae/diffusion_pytorch_model-00002-of-00003.safetensors",
+          "target": "base_model/vae/diffusion_pytorch_model-00002-of-00003.safetensors",
+          "size": 4955986528,
+          "sha256": "2e05e8bc23fa4071043e17fd242be8acd0685e781a43987432b2eae925be4198",
+          "imports": []
+        },
+        {
+          "repository": "Efficient-Large-Model/Open-H3-Regenerate-2K",
+          "revision": "50c09cf1df5f9262b9279868c1c666bd5fe3476b",
+          "path": "base_model/vae/diffusion_pytorch_model-00003-of-00003.safetensors",
+          "target": "base_model/vae/diffusion_pytorch_model-00003-of-00003.safetensors",
+          "size": 398539336,
+          "sha256": "c05d6ac4b1a33de372799d708531da6320f6a3ce6d1ce6d895e770988e004a39",
+          "imports": []
+        },
+        {
+          "repository": "Efficient-Large-Model/Open-H3-Regenerate-2K",
+          "revision": "50c09cf1df5f9262b9279868c1c666bd5fe3476b",
+          "path": "base_model/vae/diffusion_pytorch_model.safetensors.index.json",
+          "target": "base_model/vae/diffusion_pytorch_model.safetensors.index.json",
+          "size": 74228,
+          "gitSha1": "05dfb255c44daa4f1ac487f57f18210fa5c19439",
+          "imports": []
+        },
+        {
+          "repository": "Efficient-Large-Model/Open-H3-Regenerate-2K",
+          "revision": "50c09cf1df5f9262b9279868c1c666bd5fe3476b",
+          "path": "config.json",
+          "target": "config.json",
+          "size": 989,
+          "gitSha1": "472fb6a0111bbd5080741b683c140261670536a9",
+          "imports": []
+        },
+        {
+          "repository": "Efficient-Large-Model/Open-H3-Regenerate-2K",
+          "revision": "50c09cf1df5f9262b9279868c1c666bd5fe3476b",
+          "path": "latent_upsampler/LICENSE",
+          "target": "latent_upsampler/LICENSE",
+          "size": 11358,
+          "gitSha1": "d645695673349e3947e8e5ae42332d0ac3164cd7",
+          "imports": []
+        },
+        {
+          "repository": "Efficient-Large-Model/Open-H3-Regenerate-2K",
+          "revision": "50c09cf1df5f9262b9279868c1c666bd5fe3476b",
+          "path": "latent_upsampler/minimax_h3_latent_upscaler_3d_conv_v1_bf16.safetensors",
+          "target": "latent_upsampler/minimax_h3_latent_upscaler_3d_conv_v1_bf16.safetensors",
+          "size": 690592992,
+          "sha256": "4f57821f5837f32f7142b67d815606dbd7550f194e5c769f7d6c3f83b146a5e6",
+          "imports": []
+        },
+        {
+          "repository": "Efficient-Large-Model/Open-H3-Regenerate-2K",
+          "revision": "50c09cf1df5f9262b9279868c1c666bd5fe3476b",
+          "path": "lora/lora_config.json",
+          "target": "lora/lora_config.json",
+          "size": 2107,
+          "gitSha1": "39c7b333278042a5ad5f50f90dc9d517e1e19757",
+          "imports": []
+        },
+        {
+          "repository": "Efficient-Large-Model/Open-H3-Regenerate-2K",
+          "revision": "50c09cf1df5f9262b9279868c1c666bd5fe3476b",
+          "path": "lora/module_ranks.json",
+          "target": "lora/module_ranks.json",
+          "size": 39414,
+          "gitSha1": "be79d3fad68df96bc4fe697eab716b705de64625",
+          "imports": []
+        },
+        {
+          "repository": "Efficient-Large-Model/Open-H3-Regenerate-2K",
+          "revision": "50c09cf1df5f9262b9279868c1c666bd5fe3476b",
+          "path": "lora/open_h3_regenerate_2k_lora.safetensors",
+          "target": "lora/open_h3_regenerate_2k_lora.safetensors",
+          "size": 12452449080,
+          "sha256": "8e36a0912ab72f7f3b00f41e3c7c97c7dfdec21e66c88ab22f08b9b0c681bb04",
+          "imports": []
+        },
+        {
+          "repository": "Efficient-Large-Model/Open-H3-Regenerate-2K",
+          "revision": "50c09cf1df5f9262b9279868c1c666bd5fe3476b",
+          "path": "lora/sharp_curve_branches.safetensors",
+          "target": "lora/sharp_curve_branches.safetensors",
+          "size": 1238746768,
+          "sha256": "26ff1c4ea50fc5b0cea252912b67ec308a65d534cef026ef56f415ae92102e4e",
+          "imports": []
+        },
+        {
+          "repository": "Efficient-Large-Model/Open-H3-Regenerate-2K",
+          "revision": "50c09cf1df5f9262b9279868c1c666bd5fe3476b",
+          "path": "vae_fast/fast_h3_vae_noncausal_24l.safetensors",
+          "target": "vae_fast/fast_h3_vae_noncausal_24l.safetensors",
+          "size": 6471256328,
+          "sha256": "8658f1e85b5997c4ba716406a2f148bfa36cf97d4d5fcd402c7bd341f54e77a1",
+          "imports": []
+        },
+        {
+          "repository": "Efficient-Large-Model/Open-H3-Regenerate-2K-IC",
+          "revision": "54a7104b204fb46486cf85c2f600942118186d57",
+          "path": "lora/minimax_h3_hyperflow_8step_v1.0.safetensors",
+          "target": "hyperflow/minimax_h3_hyperflow_8step_v1.0.safetensors",
+          "size": 2795328008,
+          "sha256": "9297f4505bfdef59c3014d11274411809c19b0abfe26161cab2b425a696df447",
+          "imports": []
+        }
+      ],
+      "dependencies": [],
+      "compatibility": "unverified",
+      "loader": "NVlabs/Sana Open-H3-Regenerate-2K infer.py --weights PROJECT_WEIGHTS; link to $MODEL_ROOT/by-name/open-h3-regenerate-2k and prepare the local text-encoder index and Sharp curve as described in docs/local-models.md"
+    },
+    "open-h3-regenerate-2k-ic": {
+      "enabled": true,
+      "kind": "pipeline",
+      "store": "media",
+      "files": [
+        {
+          "repository": "Efficient-Large-Model/Open-H3-Regenerate-2K-IC",
+          "revision": "54a7104b204fb46486cf85c2f600942118186d57",
+          "path": "LICENSE",
+          "target": "LICENSE",
+          "size": 17604,
+          "gitSha1": "c389b45855337ccec8ddeb389f4fe902abcd0b19",
+          "imports": []
+        },
+        {
+          "repository": "Efficient-Large-Model/Open-H3-Regenerate-2K-IC",
+          "revision": "54a7104b204fb46486cf85c2f600942118186d57",
+          "path": "LICENSE-Qwen.txt",
+          "target": "LICENSE-Qwen.txt",
+          "size": 11358,
+          "gitSha1": "d645695673349e3947e8e5ae42332d0ac3164cd7",
+          "imports": []
+        },
+        {
+          "repository": "Efficient-Large-Model/Open-H3-Regenerate-2K-IC",
+          "revision": "54a7104b204fb46486cf85c2f600942118186d57",
+          "path": "NOTICE",
+          "target": "NOTICE",
+          "size": 2259,
+          "gitSha1": "f46d1a18420d1648b957735af16108fe9ca6da07",
+          "imports": []
+        },
+        {
+          "repository": "Efficient-Large-Model/Open-H3-Regenerate-2K-IC",
+          "revision": "54a7104b204fb46486cf85c2f600942118186d57",
+          "path": "assets/silence_audio_124f.safetensors",
+          "target": "assets/silence_audio_124f.safetensors",
+          "size": 26768,
+          "sha256": "dc90d8b8505f7160110b4122fb78348b232877e2928f7049c6833dcebde3f18c",
+          "imports": []
+        },
+        {
+          "repository": "Efficient-Large-Model/Open-H3-Regenerate-2K-IC",
+          "revision": "54a7104b204fb46486cf85c2f600942118186d57",
+          "path": "base_model/LICENSE",
+          "target": "base_model/LICENSE",
+          "size": 17604,
+          "gitSha1": "c389b45855337ccec8ddeb389f4fe902abcd0b19",
+          "imports": []
+        },
+        {
+          "repository": "Efficient-Large-Model/Open-H3-Regenerate-2K-IC",
+          "revision": "54a7104b204fb46486cf85c2f600942118186d57",
+          "path": "base_model/model_index.json",
+          "target": "base_model/model_index.json",
+          "size": 2936,
+          "gitSha1": "454be19164878173a962c39c81633e4377880fca",
+          "imports": []
+        },
+        {
+          "repository": "Efficient-Large-Model/Open-H3-Regenerate-2K-IC",
+          "revision": "54a7104b204fb46486cf85c2f600942118186d57",
+          "path": "base_model/modular_model_index.json",
+          "target": "base_model/modular_model_index.json",
+          "size": 2935,
+          "gitSha1": "5b69f1e801bd0a7e9733c48704c732339f2002fe",
+          "imports": []
+        },
+        {
+          "repository": "Efficient-Large-Model/Open-H3-Regenerate-2K-IC",
+          "revision": "54a7104b204fb46486cf85c2f600942118186d57",
+          "path": "base_model/processor/chat_template.json",
+          "target": "base_model/processor/chat_template.json",
+          "size": 5499,
+          "gitSha1": "1081bacf1af7c7c6de4a585ce02cd0fd34e382da",
+          "imports": []
+        },
+        {
+          "repository": "Efficient-Large-Model/Open-H3-Regenerate-2K-IC",
+          "revision": "54a7104b204fb46486cf85c2f600942118186d57",
+          "path": "base_model/processor/merges.txt",
+          "target": "base_model/processor/merges.txt",
+          "size": 1671839,
+          "gitSha1": "20024bfe7c83998e9aeaf98a0cd6a2ce6306c2f0",
+          "imports": []
+        },
+        {
+          "repository": "Efficient-Large-Model/Open-H3-Regenerate-2K-IC",
+          "revision": "54a7104b204fb46486cf85c2f600942118186d57",
+          "path": "base_model/processor/preprocessor_config.json",
+          "target": "base_model/processor/preprocessor_config.json",
+          "size": 390,
+          "gitSha1": "2ea84a437d448ff71b08df68fdd949d5cc4ebb64",
+          "imports": []
+        },
+        {
+          "repository": "Efficient-Large-Model/Open-H3-Regenerate-2K-IC",
+          "revision": "54a7104b204fb46486cf85c2f600942118186d57",
+          "path": "base_model/processor/tokenizer.json",
+          "target": "base_model/processor/tokenizer.json",
+          "size": 7032403,
+          "gitSha1": "c6cc1014128b19d1fc46b1d30a23e3b1d35db421",
+          "imports": []
+        },
+        {
+          "repository": "Efficient-Large-Model/Open-H3-Regenerate-2K-IC",
+          "revision": "54a7104b204fb46486cf85c2f600942118186d57",
+          "path": "base_model/processor/tokenizer_config.json",
+          "target": "base_model/processor/tokenizer_config.json",
+          "size": 11003,
+          "gitSha1": "204d76f78dac6dedc820418c30bf01145de78a21",
+          "imports": []
+        },
+        {
+          "repository": "Efficient-Large-Model/Open-H3-Regenerate-2K-IC",
+          "revision": "54a7104b204fb46486cf85c2f600942118186d57",
+          "path": "base_model/processor/video_preprocessor_config.json",
+          "target": "base_model/processor/video_preprocessor_config.json",
+          "size": 385,
+          "gitSha1": "3ba673a5ad7d4d13f54155ecd38b2a94a6dac8fe",
+          "imports": []
+        },
+        {
+          "repository": "Efficient-Large-Model/Open-H3-Regenerate-2K-IC",
+          "revision": "54a7104b204fb46486cf85c2f600942118186d57",
+          "path": "base_model/processor/vocab.json",
+          "target": "base_model/processor/vocab.json",
+          "size": 2776833,
+          "gitSha1": "4783fe10ac3adce15ac8f358ef5462739852c569",
+          "imports": []
+        },
+        {
+          "repository": "Efficient-Large-Model/Open-H3-Regenerate-2K-IC",
+          "revision": "54a7104b204fb46486cf85c2f600942118186d57",
+          "path": "base_model/scheduler/scheduler_config.json",
+          "target": "base_model/scheduler/scheduler_config.json",
+          "size": 97,
+          "gitSha1": "1d44f95b955a648ad4fab455e4fe11053888c30b",
+          "imports": []
+        },
+        {
+          "repository": "Efficient-Large-Model/Open-H3-Regenerate-2K-IC",
+          "revision": "54a7104b204fb46486cf85c2f600942118186d57",
+          "path": "base_model/text_encoder/chat_template.json",
+          "target": "base_model/text_encoder/chat_template.json",
+          "size": 5499,
+          "gitSha1": "1081bacf1af7c7c6de4a585ce02cd0fd34e382da",
+          "imports": []
+        },
+        {
+          "repository": "Efficient-Large-Model/Open-H3-Regenerate-2K-IC",
+          "revision": "54a7104b204fb46486cf85c2f600942118186d57",
+          "path": "base_model/text_encoder/config.json",
+          "target": "base_model/text_encoder/config.json",
+          "size": 1474,
+          "gitSha1": "29e925092dee9f14278c53e7e7d876cea8a997bc",
+          "imports": []
+        },
+        {
+          "repository": "Efficient-Large-Model/Open-H3-Regenerate-2K-IC",
+          "revision": "54a7104b204fb46486cf85c2f600942118186d57",
+          "path": "base_model/text_encoder/merges.txt",
+          "target": "base_model/text_encoder/merges.txt",
+          "size": 1671839,
+          "gitSha1": "20024bfe7c83998e9aeaf98a0cd6a2ce6306c2f0",
+          "imports": []
+        },
+        {
+          "repository": "Efficient-Large-Model/Open-H3-Regenerate-2K",
+          "revision": "50c09cf1df5f9262b9279868c1c666bd5fe3476b",
+          "path": "base_model/text_encoder/model-00001-of-00014.safetensors",
+          "target": "base_model/text_encoder/model-00001-of-00014.safetensors",
+          "size": 4932328944,
+          "sha256": "6b9dfbc930e505402ae9d7e5091a9d7d656cda5f34614f01cfe70bfb0cca27cb",
+          "imports": []
+        },
+        {
+          "repository": "Efficient-Large-Model/Open-H3-Regenerate-2K",
+          "revision": "50c09cf1df5f9262b9279868c1c666bd5fe3476b",
+          "path": "base_model/text_encoder/model-00002-of-00014.safetensors",
+          "target": "base_model/text_encoder/model-00002-of-00014.safetensors",
+          "size": 4875990528,
+          "sha256": "d8bb44b4ff303fe76fe9e894022fb3dc71b15a2e716592790fe0e3c3e60478fa",
+          "imports": []
+        },
+        {
+          "repository": "Efficient-Large-Model/Open-H3-Regenerate-2K",
+          "revision": "50c09cf1df5f9262b9279868c1c666bd5fe3476b",
+          "path": "base_model/text_encoder/model-00003-of-00014.safetensors",
+          "target": "base_model/text_encoder/model-00003-of-00014.safetensors",
+          "size": 4875990552,
+          "sha256": "54f22e8b3168f8dc962fac0d313607ebf52a12b433d4cf3098a0d82d9f042940",
+          "imports": []
+        },
+        {
+          "repository": "Efficient-Large-Model/Open-H3-Regenerate-2K",
+          "revision": "50c09cf1df5f9262b9279868c1c666bd5fe3476b",
+          "path": "base_model/text_encoder/model-00004-of-00014.safetensors",
+          "target": "base_model/text_encoder/model-00004-of-00014.safetensors",
+          "size": 4875990584,
+          "sha256": "ad09c74d3c13ee29b5d0d84548fd8a3424a651564eaccd519946c296e59c557f",
+          "imports": []
+        },
+        {
+          "repository": "Efficient-Large-Model/Open-H3-Regenerate-2K",
+          "revision": "50c09cf1df5f9262b9279868c1c666bd5fe3476b",
+          "path": "base_model/text_encoder/model-00005-of-00014.safetensors",
+          "target": "base_model/text_encoder/model-00005-of-00014.safetensors",
+          "size": 4875990584,
+          "sha256": "fc993c8a0e2a5b0570f383e1a95dc3a1281d1b224b6f3ee908f4827941e1dfc2",
+          "imports": []
+        },
+        {
+          "repository": "Efficient-Large-Model/Open-H3-Regenerate-2K",
+          "revision": "50c09cf1df5f9262b9279868c1c666bd5fe3476b",
+          "path": "base_model/text_encoder/model-00006-of-00014.safetensors",
+          "target": "base_model/text_encoder/model-00006-of-00014.safetensors",
+          "size": 4875990584,
+          "sha256": "82f05620d1f718a90c362b221d6a184ff1a0f53301d706882d3df49695fa1974",
+          "imports": []
+        },
+        {
+          "repository": "Efficient-Large-Model/Open-H3-Regenerate-2K",
+          "revision": "50c09cf1df5f9262b9279868c1c666bd5fe3476b",
+          "path": "base_model/text_encoder/model-00007-of-00014.safetensors",
+          "target": "base_model/text_encoder/model-00007-of-00014.safetensors",
+          "size": 4875990584,
+          "sha256": "fb91da8cb01ff4de3eef0eab1c3e769a734b3a1aafc61734068638a0d6c86934",
+          "imports": []
+        },
+        {
+          "repository": "Efficient-Large-Model/Open-H3-Regenerate-2K",
+          "revision": "50c09cf1df5f9262b9279868c1c666bd5fe3476b",
+          "path": "base_model/text_encoder/model-00008-of-00014.safetensors",
+          "target": "base_model/text_encoder/model-00008-of-00014.safetensors",
+          "size": 4875990584,
+          "sha256": "431ca56535c8781944ce3801f5eb61c45531e853ecc5846d936ebaf4761b764f",
+          "imports": []
+        },
+        {
+          "repository": "Efficient-Large-Model/Open-H3-Regenerate-2K",
+          "revision": "50c09cf1df5f9262b9279868c1c666bd5fe3476b",
+          "path": "base_model/text_encoder/model-00009-of-00014.safetensors",
+          "target": "base_model/text_encoder/model-00009-of-00014.safetensors",
+          "size": 4875990584,
+          "sha256": "3825e3f4302f4d2f7d76aa7430d2ce0864fde6b9e540a5806bf0d8e38e4d9f47",
+          "imports": []
+        },
+        {
+          "repository": "Efficient-Large-Model/Open-H3-Regenerate-2K",
+          "revision": "50c09cf1df5f9262b9279868c1c666bd5fe3476b",
+          "path": "base_model/text_encoder/model-00010-of-00014.safetensors",
+          "target": "base_model/text_encoder/model-00010-of-00014.safetensors",
+          "size": 4875990584,
+          "sha256": "aded5a4d1d5e22dbd8b6f79266b6eb88c840411b09527c53917a1419ace22e2f",
+          "imports": []
+        },
+        {
+          "repository": "Efficient-Large-Model/Open-H3-Regenerate-2K",
+          "revision": "50c09cf1df5f9262b9279868c1c666bd5fe3476b",
+          "path": "base_model/text_encoder/model-00011-of-00014.safetensors",
+          "target": "base_model/text_encoder/model-00011-of-00014.safetensors",
+          "size": 4875990584,
+          "sha256": "3820ffe8d8d6477f6fe8d614ef3c87abb264ee39accebf43a1507b970d80946f",
+          "imports": []
+        },
+        {
+          "repository": "Efficient-Large-Model/Open-H3-Regenerate-2K",
+          "revision": "50c09cf1df5f9262b9279868c1c666bd5fe3476b",
+          "path": "base_model/text_encoder/model-00012-of-00014.safetensors",
+          "target": "base_model/text_encoder/model-00012-of-00014.safetensors",
+          "size": 4875990584,
+          "sha256": "05ad2d08ce71963121c9b03f1d9ec5d7641052f4b23c6c12b80d71065eb8e98e",
+          "imports": []
+        },
+        {
+          "repository": "Efficient-Large-Model/Open-H3-Regenerate-2K",
+          "revision": "50c09cf1df5f9262b9279868c1c666bd5fe3476b",
+          "path": "base_model/text_encoder/model-00013-of-00014.safetensors",
+          "target": "base_model/text_encoder/model-00013-of-00014.safetensors",
+          "size": 4875990584,
+          "sha256": "b64f2289871261fdd1abbd3b78bcd66011b341de3dc8eeb2ed1a473ee7c8d95c",
+          "imports": []
+        },
+        {
+          "repository": "Efficient-Large-Model/Open-H3-Regenerate-2K",
+          "revision": "50c09cf1df5f9262b9279868c1c666bd5fe3476b",
+          "path": "base_model/text_encoder/model-00014-of-00014.safetensors",
+          "target": "base_model/text_encoder/model-00014-of-00014.safetensors",
+          "size": 3270697008,
+          "sha256": "e45b6c9998c77ee5a6577f9f47bc76416c1d4d387169e50c4c9d3134ea51b13b",
+          "imports": []
+        },
+        {
+          "repository": "Efficient-Large-Model/Open-H3-Regenerate-2K-IC",
+          "revision": "54a7104b204fb46486cf85c2f600942118186d57",
+          "path": "base_model/text_encoder/model.safetensors.index.json",
+          "target": "base_model/text_encoder/model.safetensors.index.json",
+          "size": 97831,
+          "gitSha1": "b7f68f12031a25c81d72d46a284fe9e1daa448b8",
+          "imports": []
+        },
+        {
+          "repository": "Efficient-Large-Model/Open-H3-Regenerate-2K-IC",
+          "revision": "54a7104b204fb46486cf85c2f600942118186d57",
+          "path": "base_model/text_encoder/preprocessor_config.json",
+          "target": "base_model/text_encoder/preprocessor_config.json",
+          "size": 390,
+          "gitSha1": "2ea84a437d448ff71b08df68fdd949d5cc4ebb64",
+          "imports": []
+        },
+        {
+          "repository": "Efficient-Large-Model/Open-H3-Regenerate-2K-IC",
+          "revision": "54a7104b204fb46486cf85c2f600942118186d57",
+          "path": "base_model/text_encoder/tokenizer.json",
+          "target": "base_model/text_encoder/tokenizer.json",
+          "size": 7032403,
+          "gitSha1": "c6cc1014128b19d1fc46b1d30a23e3b1d35db421",
+          "imports": []
+        },
+        {
+          "repository": "Efficient-Large-Model/Open-H3-Regenerate-2K-IC",
+          "revision": "54a7104b204fb46486cf85c2f600942118186d57",
+          "path": "base_model/text_encoder/tokenizer_config.json",
+          "target": "base_model/text_encoder/tokenizer_config.json",
+          "size": 11003,
+          "gitSha1": "204d76f78dac6dedc820418c30bf01145de78a21",
+          "imports": []
+        },
+        {
+          "repository": "Efficient-Large-Model/Open-H3-Regenerate-2K-IC",
+          "revision": "54a7104b204fb46486cf85c2f600942118186d57",
+          "path": "base_model/text_encoder/video_preprocessor_config.json",
+          "target": "base_model/text_encoder/video_preprocessor_config.json",
+          "size": 385,
+          "gitSha1": "3ba673a5ad7d4d13f54155ecd38b2a94a6dac8fe",
+          "imports": []
+        },
+        {
+          "repository": "Efficient-Large-Model/Open-H3-Regenerate-2K-IC",
+          "revision": "54a7104b204fb46486cf85c2f600942118186d57",
+          "path": "base_model/text_encoder/vocab.json",
+          "target": "base_model/text_encoder/vocab.json",
+          "size": 2776833,
+          "gitSha1": "4783fe10ac3adce15ac8f358ef5462739852c569",
+          "imports": []
+        },
+        {
+          "repository": "Efficient-Large-Model/Open-H3-Regenerate-2K-IC",
+          "revision": "54a7104b204fb46486cf85c2f600942118186d57",
+          "path": "base_model/tokenizer/merges.txt",
+          "target": "base_model/tokenizer/merges.txt",
+          "size": 1671839,
+          "gitSha1": "20024bfe7c83998e9aeaf98a0cd6a2ce6306c2f0",
+          "imports": []
+        },
+        {
+          "repository": "Efficient-Large-Model/Open-H3-Regenerate-2K-IC",
+          "revision": "54a7104b204fb46486cf85c2f600942118186d57",
+          "path": "base_model/tokenizer/tokenizer.json",
+          "target": "base_model/tokenizer/tokenizer.json",
+          "size": 7032403,
+          "gitSha1": "c6cc1014128b19d1fc46b1d30a23e3b1d35db421",
+          "imports": []
+        },
+        {
+          "repository": "Efficient-Large-Model/Open-H3-Regenerate-2K-IC",
+          "revision": "54a7104b204fb46486cf85c2f600942118186d57",
+          "path": "base_model/tokenizer/tokenizer_config.json",
+          "target": "base_model/tokenizer/tokenizer_config.json",
+          "size": 11003,
+          "gitSha1": "204d76f78dac6dedc820418c30bf01145de78a21",
+          "imports": []
+        },
+        {
+          "repository": "Efficient-Large-Model/Open-H3-Regenerate-2K-IC",
+          "revision": "54a7104b204fb46486cf85c2f600942118186d57",
+          "path": "base_model/tokenizer/vocab.json",
+          "target": "base_model/tokenizer/vocab.json",
+          "size": 2776833,
+          "gitSha1": "4783fe10ac3adce15ac8f358ef5462739852c569",
+          "imports": []
+        },
+        {
+          "repository": "Efficient-Large-Model/Open-H3-Regenerate-2K-IC",
+          "revision": "54a7104b204fb46486cf85c2f600942118186d57",
+          "path": "base_model/transformer_ref/config.json",
+          "target": "base_model/transformer_ref/config.json",
+          "size": 546,
+          "gitSha1": "c251a4133c81852a150c6668a570e142dc776b6e",
+          "imports": []
+        },
+        {
+          "repository": "Efficient-Large-Model/Open-H3-Regenerate-2K-IC",
+          "revision": "54a7104b204fb46486cf85c2f600942118186d57",
+          "path": "base_model/transformer_ref/diffusion_pytorch_model-00001-of-00014.safetensors",
+          "target": "base_model/transformer_ref/diffusion_pytorch_model-00001-of-00014.safetensors",
+          "size": 4825958704,
+          "sha256": "7a3fcad885f51560e550b2e84c9a8d8b35e62996cfd9076937e992bd23478df9",
+          "imports": []
+        },
+        {
+          "repository": "Efficient-Large-Model/Open-H3-Regenerate-2K-IC",
+          "revision": "54a7104b204fb46486cf85c2f600942118186d57",
+          "path": "base_model/transformer_ref/diffusion_pytorch_model-00002-of-00014.safetensors",
+          "target": "base_model/transformer_ref/diffusion_pytorch_model-00002-of-00014.safetensors",
+          "size": 4702158032,
+          "sha256": "1638ae1dc8ae26c4ba43ad28a6d851ad8983847324bb2b468719c7c81f219706",
+          "imports": []
+        },
+        {
+          "repository": "Efficient-Large-Model/Open-H3-Regenerate-2K-IC",
+          "revision": "54a7104b204fb46486cf85c2f600942118186d57",
+          "path": "base_model/transformer_ref/diffusion_pytorch_model-00003-of-00014.safetensors",
+          "target": "base_model/transformer_ref/diffusion_pytorch_model-00003-of-00014.safetensors",
+          "size": 4933368192,
+          "sha256": "1ef3c4954ffe5a664c2e3028e2a3241190d9c159dce6ba1136002c6af1db5353",
+          "imports": []
+        },
+        {
+          "repository": "Efficient-Large-Model/Open-H3-Regenerate-2K-IC",
+          "revision": "54a7104b204fb46486cf85c2f600942118186d57",
+          "path": "base_model/transformer_ref/diffusion_pytorch_model-00004-of-00014.safetensors",
+          "target": "base_model/transformer_ref/diffusion_pytorch_model-00004-of-00014.safetensors",
+          "size": 4567069608,
+          "sha256": "12d92f2975cfd5c5b786126385c52e5bf64884d4b4d6e60c3ef5d857c3f7469f",
+          "imports": []
+        },
+        {
+          "repository": "Efficient-Large-Model/Open-H3-Regenerate-2K-IC",
+          "revision": "54a7104b204fb46486cf85c2f600942118186d57",
+          "path": "base_model/transformer_ref/diffusion_pytorch_model-00005-of-00014.safetensors",
+          "target": "base_model/transformer_ref/diffusion_pytorch_model-00005-of-00014.safetensors",
+          "size": 4702158080,
+          "sha256": "304d41ce03d59ac94bceb055935bf4e034df0badf8b0df4ded327c08a288a4cc",
+          "imports": []
+        },
+        {
+          "repository": "Efficient-Large-Model/Open-H3-Regenerate-2K-IC",
+          "revision": "54a7104b204fb46486cf85c2f600942118186d57",
+          "path": "base_model/transformer_ref/diffusion_pytorch_model-00006-of-00014.safetensors",
+          "target": "base_model/transformer_ref/diffusion_pytorch_model-00006-of-00014.safetensors",
+          "size": 4933368232,
+          "sha256": "12a134b7c76d86edbe8fa2dc315f6cdaf4e1aca1b6ea4dfe4cad92df03d42eeb",
+          "imports": []
+        },
+        {
+          "repository": "Efficient-Large-Model/Open-H3-Regenerate-2K-IC",
+          "revision": "54a7104b204fb46486cf85c2f600942118186d57",
+          "path": "base_model/transformer_ref/diffusion_pytorch_model-00007-of-00014.safetensors",
+          "target": "base_model/transformer_ref/diffusion_pytorch_model-00007-of-00014.safetensors",
+          "size": 4567069608,
+          "sha256": "b96395261359937c00fb42f4eb29306dc59b1a3368eeba52af4fb66e3e142c69",
+          "imports": []
+        },
+        {
+          "repository": "Efficient-Large-Model/Open-H3-Regenerate-2K-IC",
+          "revision": "54a7104b204fb46486cf85c2f600942118186d57",
+          "path": "base_model/transformer_ref/diffusion_pytorch_model-00008-of-00014.safetensors",
+          "target": "base_model/transformer_ref/diffusion_pytorch_model-00008-of-00014.safetensors",
+          "size": 4702158080,
+          "sha256": "1897a6bf3b4fc834bb82d73ca02a7afc7d38c07f50ec5382cd54cd2f91b604d1",
+          "imports": []
+        },
+        {
+          "repository": "Efficient-Large-Model/Open-H3-Regenerate-2K-IC",
+          "revision": "54a7104b204fb46486cf85c2f600942118186d57",
+          "path": "base_model/transformer_ref/diffusion_pytorch_model-00009-of-00014.safetensors",
+          "target": "base_model/transformer_ref/diffusion_pytorch_model-00009-of-00014.safetensors",
+          "size": 4933368232,
+          "sha256": "edfb38235adc96b99f55a401849befce59075a745e99c2d8c63ff358dd36443d",
+          "imports": []
+        },
+        {
+          "repository": "Efficient-Large-Model/Open-H3-Regenerate-2K-IC",
+          "revision": "54a7104b204fb46486cf85c2f600942118186d57",
+          "path": "base_model/transformer_ref/diffusion_pytorch_model-00010-of-00014.safetensors",
+          "target": "base_model/transformer_ref/diffusion_pytorch_model-00010-of-00014.safetensors",
+          "size": 4567069608,
+          "sha256": "f8710775cf3413670edd7e23861b650a3431a71a6cc14cb1080623ab6b052385",
+          "imports": []
+        },
+        {
+          "repository": "Efficient-Large-Model/Open-H3-Regenerate-2K-IC",
+          "revision": "54a7104b204fb46486cf85c2f600942118186d57",
+          "path": "base_model/transformer_ref/diffusion_pytorch_model-00011-of-00014.safetensors",
+          "target": "base_model/transformer_ref/diffusion_pytorch_model-00011-of-00014.safetensors",
+          "size": 4702158080,
+          "sha256": "9e18acc09f84edb5b34df9628efa15cfcab8bb76e8e20c1c2e979a107a0f7215",
+          "imports": []
+        },
+        {
+          "repository": "Efficient-Large-Model/Open-H3-Regenerate-2K-IC",
+          "revision": "54a7104b204fb46486cf85c2f600942118186d57",
+          "path": "base_model/transformer_ref/diffusion_pytorch_model-00012-of-00014.safetensors",
+          "target": "base_model/transformer_ref/diffusion_pytorch_model-00012-of-00014.safetensors",
+          "size": 4933368232,
+          "sha256": "ea2e18228f8bdba1a4e0f32b155e4586df055997c45356213d05b971ba13e2f4",
+          "imports": []
+        },
+        {
+          "repository": "Efficient-Large-Model/Open-H3-Regenerate-2K-IC",
+          "revision": "54a7104b204fb46486cf85c2f600942118186d57",
+          "path": "base_model/transformer_ref/diffusion_pytorch_model-00013-of-00014.safetensors",
+          "target": "base_model/transformer_ref/diffusion_pytorch_model-00013-of-00014.safetensors",
+          "size": 4567069608,
+          "sha256": "1e12083b1875678f7414ff55b09cd8bb1c30b861243f9bb7ff1e75b6ad3f1bdc",
+          "imports": []
+        },
+        {
+          "repository": "Efficient-Large-Model/Open-H3-Regenerate-2K-IC",
+          "revision": "54a7104b204fb46486cf85c2f600942118186d57",
+          "path": "base_model/transformer_ref/diffusion_pytorch_model-00014-of-00014.safetensors",
+          "target": "base_model/transformer_ref/diffusion_pytorch_model-00014-of-00014.safetensors",
+          "size": 4644161920,
+          "sha256": "b340f44b5690cc745d48ae399381ec15b26a4fe25d483f677ccb4960dadb50d4",
+          "imports": []
+        },
+        {
+          "repository": "Efficient-Large-Model/Open-H3-Regenerate-2K-IC",
+          "revision": "54a7104b204fb46486cf85c2f600942118186d57",
+          "path": "base_model/transformer_ref/diffusion_pytorch_model.safetensors.index.json",
+          "target": "base_model/transformer_ref/diffusion_pytorch_model.safetensors.index.json",
+          "size": 64488,
+          "gitSha1": "da038def25abb5a5e4be509816ee55a0b7105e09",
+          "imports": []
+        },
+        {
+          "repository": "Efficient-Large-Model/Open-H3-Regenerate-2K-IC",
+          "revision": "54a7104b204fb46486cf85c2f600942118186d57",
+          "path": "base_model/vae/config.json",
+          "target": "base_model/vae/config.json",
+          "size": 2011,
+          "gitSha1": "ed4874a5886972f4029fcd99cbbe72de0177b2c9",
+          "imports": []
+        },
+        {
+          "repository": "Efficient-Large-Model/Open-H3-Regenerate-2K",
+          "revision": "50c09cf1df5f9262b9279868c1c666bd5fe3476b",
+          "path": "base_model/vae/diffusion_pytorch_model-00001-of-00003.safetensors",
+          "target": "base_model/vae/diffusion_pytorch_model-00001-of-00003.safetensors",
+          "size": 5061033024,
+          "sha256": "72f4c6be84ac0674f27398cde991dd9d719762f3952c4921aa66b2ce542f6374",
+          "imports": []
+        },
+        {
+          "repository": "Efficient-Large-Model/Open-H3-Regenerate-2K",
+          "revision": "50c09cf1df5f9262b9279868c1c666bd5fe3476b",
+          "path": "base_model/vae/diffusion_pytorch_model-00002-of-00003.safetensors",
+          "target": "base_model/vae/diffusion_pytorch_model-00002-of-00003.safetensors",
+          "size": 4955986528,
+          "sha256": "2e05e8bc23fa4071043e17fd242be8acd0685e781a43987432b2eae925be4198",
+          "imports": []
+        },
+        {
+          "repository": "Efficient-Large-Model/Open-H3-Regenerate-2K",
+          "revision": "50c09cf1df5f9262b9279868c1c666bd5fe3476b",
+          "path": "base_model/vae/diffusion_pytorch_model-00003-of-00003.safetensors",
+          "target": "base_model/vae/diffusion_pytorch_model-00003-of-00003.safetensors",
+          "size": 398539336,
+          "sha256": "c05d6ac4b1a33de372799d708531da6320f6a3ce6d1ce6d895e770988e004a39",
+          "imports": []
+        },
+        {
+          "repository": "Efficient-Large-Model/Open-H3-Regenerate-2K-IC",
+          "revision": "54a7104b204fb46486cf85c2f600942118186d57",
+          "path": "base_model/vae/diffusion_pytorch_model.safetensors.index.json",
+          "target": "base_model/vae/diffusion_pytorch_model.safetensors.index.json",
+          "size": 74228,
+          "gitSha1": "05dfb255c44daa4f1ac487f57f18210fa5c19439",
+          "imports": []
+        },
+        {
+          "repository": "Efficient-Large-Model/Open-H3-Regenerate-2K-IC",
+          "revision": "54a7104b204fb46486cf85c2f600942118186d57",
+          "path": "config.json",
+          "target": "config.json",
+          "size": 3050,
+          "gitSha1": "f7c8d278ec43fd02ae34783ef35be732e755a096",
+          "imports": []
+        },
+        {
+          "repository": "Efficient-Large-Model/Open-H3-Regenerate-2K-IC",
+          "revision": "54a7104b204fb46486cf85c2f600942118186d57",
+          "path": "latent_upsampler/LICENSE",
+          "target": "latent_upsampler/LICENSE",
+          "size": 11358,
+          "gitSha1": "d645695673349e3947e8e5ae42332d0ac3164cd7",
+          "imports": []
+        },
+        {
+          "repository": "Efficient-Large-Model/Open-H3-Regenerate-2K",
+          "revision": "50c09cf1df5f9262b9279868c1c666bd5fe3476b",
+          "path": "latent_upsampler/minimax_h3_latent_upscaler_3d_conv_v1_bf16.safetensors",
+          "target": "latent_upsampler/minimax_h3_latent_upscaler_3d_conv_v1_bf16.safetensors",
+          "size": 690592992,
+          "sha256": "4f57821f5837f32f7142b67d815606dbd7550f194e5c769f7d6c3f83b146a5e6",
+          "imports": []
+        },
+        {
+          "repository": "Efficient-Large-Model/Open-H3-Regenerate-2K-IC",
+          "revision": "54a7104b204fb46486cf85c2f600942118186d57",
+          "path": "lora/lora_config.json",
+          "target": "lora/lora_config.json",
+          "size": 482,
+          "gitSha1": "3fbe2b32dd709e5e9af5a56f124f2875d6878404",
+          "imports": []
+        },
+        {
+          "repository": "Efficient-Large-Model/Open-H3-Regenerate-2K-IC",
+          "revision": "54a7104b204fb46486cf85c2f600942118186d57",
+          "path": "lora/minimax_h3_hyperflow_8step_v1.0.safetensors",
+          "target": "lora/minimax_h3_hyperflow_8step_v1.0.safetensors",
+          "size": 2795328008,
+          "sha256": "9297f4505bfdef59c3014d11274411809c19b0abfe26161cab2b425a696df447",
+          "imports": []
+        },
+        {
+          "repository": "Efficient-Large-Model/Open-H3-Regenerate-2K-IC",
+          "revision": "54a7104b204fb46486cf85c2f600942118186d57",
+          "path": "lora/minimax_h3_lms_v1.0_r64.safetensors",
+          "target": "lora/minimax_h3_lms_v1.0_r64.safetensors",
+          "size": 1239664536,
+          "sha256": "16f3195bc6bffa431c0598dc2031e520ba058b4fcbc9f104db9e3fdfdeacf60c",
+          "imports": []
+        },
+        {
+          "repository": "Efficient-Large-Model/Open-H3-Regenerate-2K-IC",
+          "revision": "54a7104b204fb46486cf85c2f600942118186d57",
+          "path": "lora/open_h3_regenerate_2k_ic_lora.safetensors",
+          "target": "lora/open_h3_regenerate_2k_ic_lora.safetensors",
+          "size": 8301660800,
+          "sha256": "1b657ce3ddfdf5bfa4dd9728bf0a694793adcb90fba245b7c4b9d0bd05c52251",
+          "imports": []
+        },
+        {
+          "repository": "Efficient-Large-Model/Open-H3-Regenerate-2K-IC",
+          "revision": "54a7104b204fb46486cf85c2f600942118186d57",
+          "path": "vae_fast/fast_h3_vae_v2_24l.safetensors",
+          "target": "vae_fast/fast_h3_vae_v2_24l.safetensors",
+          "size": 6471256328,
+          "sha256": "b7527bf0dbac4b4ffc37e106478e5caabc96894f29cd1ebfe38cea0b44982eb0",
+          "imports": []
+        }
+      ],
+      "dependencies": [],
+      "compatibility": "unverified",
+      "loader": "NVlabs/Sana Open-H3-Regenerate-2K/IC infer.py --weights PROJECT_WEIGHTS; link to $MODEL_ROOT/by-name/open-h3-regenerate-2k-ic and prepare sharp/lms_curve.bin as described in docs/local-models.md"
+    },
+    "lyra-2.0": {
+      "enabled": true,
+      "kind": "pipeline",
+      "store": "media",
+      "files": [
+        {
+          "repository": "nvidia/Lyra-2.0",
+          "revision": "c178c3fcf12b63cf98f6749999e6ecb63901669f",
+          "path": "checkpoints/image_encoder/model.pth",
+          "target": "checkpoints/image_encoder/model.pth",
+          "size": 2386355366,
+          "sha256": "13dbd062012cb6275b1e396569ee41f4fdf8d4335ac93d50ca2a3a8e9da60f1a",
+          "imports": []
+        },
+        {
+          "repository": "nvidia/Lyra-2.0",
+          "revision": "c178c3fcf12b63cf98f6749999e6ecb63901669f",
+          "path": "checkpoints/lora/detail_enhancer.safetensors",
+          "target": "checkpoints/lora/detail_enhancer.safetensors",
+          "size": 306847400,
+          "sha256": "9ab17e3520fd2b8f97ea25f987017766ec8e76939b3445caa994882966e6d47e",
+          "imports": []
+        },
+        {
+          "repository": "nvidia/Lyra-2.0",
+          "revision": "c178c3fcf12b63cf98f6749999e6ecb63901669f",
+          "path": "checkpoints/lora/dmd_distillation.safetensors",
+          "target": "checkpoints/lora/dmd_distillation.safetensors",
+          "size": 462926168,
+          "sha256": "a38d4677c88196d6ced88792f4d3fab5763b875199e18e21c20d16890044b4dd",
+          "imports": []
+        },
+        {
+          "repository": "nvidia/Lyra-2.0",
+          "revision": "c178c3fcf12b63cf98f6749999e6ecb63901669f",
+          "path": "checkpoints/lora/realism_boost.safetensors",
+          "target": "checkpoints/lora/realism_boost.safetensors",
+          "size": 306848616,
+          "sha256": "1cd2217d7df8f2e4de76f8a890174cced33d551cffb58d42f6d6f7f7a6d1c654",
+          "imports": []
+        },
+        {
+          "repository": "nvidia/Lyra-2.0",
+          "revision": "c178c3fcf12b63cf98f6749999e6ecb63901669f",
+          "path": "checkpoints/model/model/.metadata",
+          "target": "checkpoints/model/model/.metadata",
+          "size": 7189694,
+          "sha256": "634397a1847aef4d553244b8e47a7b3788319cc39fbc45fdc06b0c5cbda23d66",
+          "imports": []
+        },
+        {
+          "repository": "nvidia/Lyra-2.0",
+          "revision": "c178c3fcf12b63cf98f6749999e6ecb63901669f",
+          "path": "checkpoints/model/model/__0_0.distcp",
+          "target": "checkpoints/model/model/__0_0.distcp",
+          "size": 2139054201,
+          "sha256": "3769d293b42a17b48cb1a1eb24be5ec9aebb74de34799ee9b02fb5706ee6c831",
+          "imports": []
+        },
+        {
+          "repository": "nvidia/Lyra-2.0",
+          "revision": "c178c3fcf12b63cf98f6749999e6ecb63901669f",
+          "path": "checkpoints/model/model/__10_0.distcp",
+          "target": "checkpoints/model/model/__10_0.distcp",
+          "size": 2133870836,
+          "sha256": "8300c496c1a52a14be403b6e5e3396050748d230a256754a1553c463fd382cb0",
+          "imports": []
+        },
+        {
+          "repository": "nvidia/Lyra-2.0",
+          "revision": "c178c3fcf12b63cf98f6749999e6ecb63901669f",
+          "path": "checkpoints/model/model/__11_0.distcp",
+          "target": "checkpoints/model/model/__11_0.distcp",
+          "size": 2133870836,
+          "sha256": "729916f74d3891ab1433fcd0bd92bab4ad7ed04a41fabe3c173856bf8a85f4bf",
+          "imports": []
+        },
+        {
+          "repository": "nvidia/Lyra-2.0",
+          "revision": "c178c3fcf12b63cf98f6749999e6ecb63901669f",
+          "path": "checkpoints/model/model/__12_0.distcp",
+          "target": "checkpoints/model/model/__12_0.distcp",
+          "size": 2133870836,
+          "sha256": "48bad42e521de470e80b7c34f4a4241ef41fb40d0816485d36e487f2b8ffc9fc",
+          "imports": []
+        },
+        {
+          "repository": "nvidia/Lyra-2.0",
+          "revision": "c178c3fcf12b63cf98f6749999e6ecb63901669f",
+          "path": "checkpoints/model/model/__13_0.distcp",
+          "target": "checkpoints/model/model/__13_0.distcp",
+          "size": 2133870836,
+          "sha256": "b2521bf5bcddee5b43cf7df0819c8abd184446f64d3a5895cd8c5235f9bc5e53",
+          "imports": []
+        },
+        {
+          "repository": "nvidia/Lyra-2.0",
+          "revision": "c178c3fcf12b63cf98f6749999e6ecb63901669f",
+          "path": "checkpoints/model/model/__14_0.distcp",
+          "target": "checkpoints/model/model/__14_0.distcp",
+          "size": 2133870836,
+          "sha256": "1427e6ce3357cf8b0bc90e07a8f2f254436d7118bb553a35387a9e4e49575c1e",
+          "imports": []
+        },
+        {
+          "repository": "nvidia/Lyra-2.0",
+          "revision": "c178c3fcf12b63cf98f6749999e6ecb63901669f",
+          "path": "checkpoints/model/model/__15_0.distcp",
+          "target": "checkpoints/model/model/__15_0.distcp",
+          "size": 2133870836,
+          "sha256": "76f60370ce7ea9001f7da1d50c8a92b40e3846204fa3648829cd2eb1e3ac6de1",
+          "imports": []
+        },
+        {
+          "repository": "nvidia/Lyra-2.0",
+          "revision": "c178c3fcf12b63cf98f6749999e6ecb63901669f",
+          "path": "checkpoints/model/model/__16_0.distcp",
+          "target": "checkpoints/model/model/__16_0.distcp",
+          "size": 2133870836,
+          "sha256": "269e11073bd86f12b0b79c910aacbe24d62d43ac086d5e9c4f07e37e0bed2007",
+          "imports": []
+        },
+        {
+          "repository": "nvidia/Lyra-2.0",
+          "revision": "c178c3fcf12b63cf98f6749999e6ecb63901669f",
+          "path": "checkpoints/model/model/__17_0.distcp",
+          "target": "checkpoints/model/model/__17_0.distcp",
+          "size": 2133870836,
+          "sha256": "34f72692174ca6af24b8cb6e58e61f3cd3d9bfdf41a9c25aaea65670025fd39b",
+          "imports": []
+        },
+        {
+          "repository": "nvidia/Lyra-2.0",
+          "revision": "c178c3fcf12b63cf98f6749999e6ecb63901669f",
+          "path": "checkpoints/model/model/__18_0.distcp",
+          "target": "checkpoints/model/model/__18_0.distcp",
+          "size": 2133870836,
+          "sha256": "02cf772f036b31441cfc67aefd02233a1c7aa28be23029a0967a81f258d89c53",
+          "imports": []
+        },
+        {
+          "repository": "nvidia/Lyra-2.0",
+          "revision": "c178c3fcf12b63cf98f6749999e6ecb63901669f",
+          "path": "checkpoints/model/model/__19_0.distcp",
+          "target": "checkpoints/model/model/__19_0.distcp",
+          "size": 2133870836,
+          "sha256": "acd91ab58783170a0fd3207263fb39b7d3ef9feb8f3e8024a9a14bbb81d1cde1",
+          "imports": []
+        },
+        {
+          "repository": "nvidia/Lyra-2.0",
+          "revision": "c178c3fcf12b63cf98f6749999e6ecb63901669f",
+          "path": "checkpoints/model/model/__1_0.distcp",
+          "target": "checkpoints/model/model/__1_0.distcp",
+          "size": 2133924669,
+          "sha256": "f15fc4ab4d220ea323e0cf0b4290dfb1e7251e20e3ef4c6b614595da9f607c76",
+          "imports": []
+        },
+        {
+          "repository": "nvidia/Lyra-2.0",
+          "revision": "c178c3fcf12b63cf98f6749999e6ecb63901669f",
+          "path": "checkpoints/model/model/__20_0.distcp",
+          "target": "checkpoints/model/model/__20_0.distcp",
+          "size": 2133870836,
+          "sha256": "2abbd327c0096e41ff4acb626667567fe3662660b38c2f760e99a1af502019a7",
+          "imports": []
+        },
+        {
+          "repository": "nvidia/Lyra-2.0",
+          "revision": "c178c3fcf12b63cf98f6749999e6ecb63901669f",
+          "path": "checkpoints/model/model/__21_0.distcp",
+          "target": "checkpoints/model/model/__21_0.distcp",
+          "size": 2133870836,
+          "sha256": "18a0c8fc5555c45fcb650022a6a51e365e6880f2289088c27af34cef78c06ea7",
+          "imports": []
+        },
+        {
+          "repository": "nvidia/Lyra-2.0",
+          "revision": "c178c3fcf12b63cf98f6749999e6ecb63901669f",
+          "path": "checkpoints/model/model/__22_0.distcp",
+          "target": "checkpoints/model/model/__22_0.distcp",
+          "size": 2133870836,
+          "sha256": "a075b87bc8fcb5e83e3377b5317a7083a122e1da516beede55c873a5752095ac",
+          "imports": []
+        },
+        {
+          "repository": "nvidia/Lyra-2.0",
+          "revision": "c178c3fcf12b63cf98f6749999e6ecb63901669f",
+          "path": "checkpoints/model/model/__23_0.distcp",
+          "target": "checkpoints/model/model/__23_0.distcp",
+          "size": 2133870836,
+          "sha256": "6f0a4134b4a175867eee483fdbfc51a29852f79f523b51d0d54421e6d3d8a75f",
+          "imports": []
+        },
+        {
+          "repository": "nvidia/Lyra-2.0",
+          "revision": "c178c3fcf12b63cf98f6749999e6ecb63901669f",
+          "path": "checkpoints/model/model/__24_0.distcp",
+          "target": "checkpoints/model/model/__24_0.distcp",
+          "size": 2133870836,
+          "sha256": "89498b8834c121b489e015c42ad2b4c1aaeb367eebb342febbfe38ce2a848c7d",
+          "imports": []
+        },
+        {
+          "repository": "nvidia/Lyra-2.0",
+          "revision": "c178c3fcf12b63cf98f6749999e6ecb63901669f",
+          "path": "checkpoints/model/model/__25_0.distcp",
+          "target": "checkpoints/model/model/__25_0.distcp",
+          "size": 2133870836,
+          "sha256": "de4534e42c9ba088543539e9b790957faebd3be2886146da6774b7af12b41781",
+          "imports": []
+        },
+        {
+          "repository": "nvidia/Lyra-2.0",
+          "revision": "c178c3fcf12b63cf98f6749999e6ecb63901669f",
+          "path": "checkpoints/model/model/__26_0.distcp",
+          "target": "checkpoints/model/model/__26_0.distcp",
+          "size": 2133870836,
+          "sha256": "5d93a079dad5da928671056fcde45183de204a3dc0cda91bfa095d2d4991de36",
+          "imports": []
+        },
+        {
+          "repository": "nvidia/Lyra-2.0",
+          "revision": "c178c3fcf12b63cf98f6749999e6ecb63901669f",
+          "path": "checkpoints/model/model/__27_0.distcp",
+          "target": "checkpoints/model/model/__27_0.distcp",
+          "size": 2133870836,
+          "sha256": "49e1ddc123c793e7f4e3b90b216c760408806a5699d9c7952294a0949f80094c",
+          "imports": []
+        },
+        {
+          "repository": "nvidia/Lyra-2.0",
+          "revision": "c178c3fcf12b63cf98f6749999e6ecb63901669f",
+          "path": "checkpoints/model/model/__28_0.distcp",
+          "target": "checkpoints/model/model/__28_0.distcp",
+          "size": 2133870836,
+          "sha256": "c2625bfa2323758eb1e929e046445e2768786d70a8079294364d341d2312030c",
+          "imports": []
+        },
+        {
+          "repository": "nvidia/Lyra-2.0",
+          "revision": "c178c3fcf12b63cf98f6749999e6ecb63901669f",
+          "path": "checkpoints/model/model/__29_0.distcp",
+          "target": "checkpoints/model/model/__29_0.distcp",
+          "size": 2133870836,
+          "sha256": "701aa289fbe4721f967dd890b577178d9d330b1fc6d091ade5104713a78b882a",
+          "imports": []
+        },
+        {
+          "repository": "nvidia/Lyra-2.0",
+          "revision": "c178c3fcf12b63cf98f6749999e6ecb63901669f",
+          "path": "checkpoints/model/model/__2_0.distcp",
+          "target": "checkpoints/model/model/__2_0.distcp",
+          "size": 2133870836,
+          "sha256": "4b6103fee197a1efa8fc2dd06efdf3b6486b99b3357c84e0a09663e119e0845d",
+          "imports": []
+        },
+        {
+          "repository": "nvidia/Lyra-2.0",
+          "revision": "c178c3fcf12b63cf98f6749999e6ecb63901669f",
+          "path": "checkpoints/model/model/__30_0.distcp",
+          "target": "checkpoints/model/model/__30_0.distcp",
+          "size": 2133870836,
+          "sha256": "98ba9c620daf8d17da602202525a27f231fb8739654e1287c259666d521072a7",
+          "imports": []
+        },
+        {
+          "repository": "nvidia/Lyra-2.0",
+          "revision": "c178c3fcf12b63cf98f6749999e6ecb63901669f",
+          "path": "checkpoints/model/model/__31_0.distcp",
+          "target": "checkpoints/model/model/__31_0.distcp",
+          "size": 2133870836,
+          "sha256": "12854413bd624007e469375cca3a9da5950b55fa7855a27b1f101d23db09a5b5",
+          "imports": []
+        },
+        {
+          "repository": "nvidia/Lyra-2.0",
+          "revision": "c178c3fcf12b63cf98f6749999e6ecb63901669f",
+          "path": "checkpoints/model/model/__32_0.distcp",
+          "target": "checkpoints/model/model/__32_0.distcp",
+          "size": 0,
+          "gitSha1": "e69de29bb2d1d6434b8b29ae775ad8c2e48c5391",
+          "imports": []
+        },
+        {
+          "repository": "nvidia/Lyra-2.0",
+          "revision": "c178c3fcf12b63cf98f6749999e6ecb63901669f",
+          "path": "checkpoints/model/model/__33_0.distcp",
+          "target": "checkpoints/model/model/__33_0.distcp",
+          "size": 0,
+          "gitSha1": "e69de29bb2d1d6434b8b29ae775ad8c2e48c5391",
+          "imports": []
+        },
+        {
+          "repository": "nvidia/Lyra-2.0",
+          "revision": "c178c3fcf12b63cf98f6749999e6ecb63901669f",
+          "path": "checkpoints/model/model/__34_0.distcp",
+          "target": "checkpoints/model/model/__34_0.distcp",
+          "size": 0,
+          "gitSha1": "e69de29bb2d1d6434b8b29ae775ad8c2e48c5391",
+          "imports": []
+        },
+        {
+          "repository": "nvidia/Lyra-2.0",
+          "revision": "c178c3fcf12b63cf98f6749999e6ecb63901669f",
+          "path": "checkpoints/model/model/__35_0.distcp",
+          "target": "checkpoints/model/model/__35_0.distcp",
+          "size": 0,
+          "gitSha1": "e69de29bb2d1d6434b8b29ae775ad8c2e48c5391",
+          "imports": []
+        },
+        {
+          "repository": "nvidia/Lyra-2.0",
+          "revision": "c178c3fcf12b63cf98f6749999e6ecb63901669f",
+          "path": "checkpoints/model/model/__36_0.distcp",
+          "target": "checkpoints/model/model/__36_0.distcp",
+          "size": 0,
+          "gitSha1": "e69de29bb2d1d6434b8b29ae775ad8c2e48c5391",
+          "imports": []
+        },
+        {
+          "repository": "nvidia/Lyra-2.0",
+          "revision": "c178c3fcf12b63cf98f6749999e6ecb63901669f",
+          "path": "checkpoints/model/model/__37_0.distcp",
+          "target": "checkpoints/model/model/__37_0.distcp",
+          "size": 0,
+          "gitSha1": "e69de29bb2d1d6434b8b29ae775ad8c2e48c5391",
+          "imports": []
+        },
+        {
+          "repository": "nvidia/Lyra-2.0",
+          "revision": "c178c3fcf12b63cf98f6749999e6ecb63901669f",
+          "path": "checkpoints/model/model/__38_0.distcp",
+          "target": "checkpoints/model/model/__38_0.distcp",
+          "size": 0,
+          "gitSha1": "e69de29bb2d1d6434b8b29ae775ad8c2e48c5391",
+          "imports": []
+        },
+        {
+          "repository": "nvidia/Lyra-2.0",
+          "revision": "c178c3fcf12b63cf98f6749999e6ecb63901669f",
+          "path": "checkpoints/model/model/__39_0.distcp",
+          "target": "checkpoints/model/model/__39_0.distcp",
+          "size": 0,
+          "gitSha1": "e69de29bb2d1d6434b8b29ae775ad8c2e48c5391",
+          "imports": []
+        },
+        {
+          "repository": "nvidia/Lyra-2.0",
+          "revision": "c178c3fcf12b63cf98f6749999e6ecb63901669f",
+          "path": "checkpoints/model/model/__3_0.distcp",
+          "target": "checkpoints/model/model/__3_0.distcp",
+          "size": 2133870836,
+          "sha256": "5bfaf5ac34d53badceb5e12e27be558458885bbb6adbb594574c23eb0f5ba2e8",
+          "imports": []
+        },
+        {
+          "repository": "nvidia/Lyra-2.0",
+          "revision": "c178c3fcf12b63cf98f6749999e6ecb63901669f",
+          "path": "checkpoints/model/model/__40_0.distcp",
+          "target": "checkpoints/model/model/__40_0.distcp",
+          "size": 0,
+          "gitSha1": "e69de29bb2d1d6434b8b29ae775ad8c2e48c5391",
+          "imports": []
+        },
+        {
+          "repository": "nvidia/Lyra-2.0",
+          "revision": "c178c3fcf12b63cf98f6749999e6ecb63901669f",
+          "path": "checkpoints/model/model/__41_0.distcp",
+          "target": "checkpoints/model/model/__41_0.distcp",
+          "size": 0,
+          "gitSha1": "e69de29bb2d1d6434b8b29ae775ad8c2e48c5391",
+          "imports": []
+        },
+        {
+          "repository": "nvidia/Lyra-2.0",
+          "revision": "c178c3fcf12b63cf98f6749999e6ecb63901669f",
+          "path": "checkpoints/model/model/__42_0.distcp",
+          "target": "checkpoints/model/model/__42_0.distcp",
+          "size": 0,
+          "gitSha1": "e69de29bb2d1d6434b8b29ae775ad8c2e48c5391",
+          "imports": []
+        },
+        {
+          "repository": "nvidia/Lyra-2.0",
+          "revision": "c178c3fcf12b63cf98f6749999e6ecb63901669f",
+          "path": "checkpoints/model/model/__43_0.distcp",
+          "target": "checkpoints/model/model/__43_0.distcp",
+          "size": 0,
+          "gitSha1": "e69de29bb2d1d6434b8b29ae775ad8c2e48c5391",
+          "imports": []
+        },
+        {
+          "repository": "nvidia/Lyra-2.0",
+          "revision": "c178c3fcf12b63cf98f6749999e6ecb63901669f",
+          "path": "checkpoints/model/model/__44_0.distcp",
+          "target": "checkpoints/model/model/__44_0.distcp",
+          "size": 0,
+          "gitSha1": "e69de29bb2d1d6434b8b29ae775ad8c2e48c5391",
+          "imports": []
+        },
+        {
+          "repository": "nvidia/Lyra-2.0",
+          "revision": "c178c3fcf12b63cf98f6749999e6ecb63901669f",
+          "path": "checkpoints/model/model/__45_0.distcp",
+          "target": "checkpoints/model/model/__45_0.distcp",
+          "size": 0,
+          "gitSha1": "e69de29bb2d1d6434b8b29ae775ad8c2e48c5391",
+          "imports": []
+        },
+        {
+          "repository": "nvidia/Lyra-2.0",
+          "revision": "c178c3fcf12b63cf98f6749999e6ecb63901669f",
+          "path": "checkpoints/model/model/__46_0.distcp",
+          "target": "checkpoints/model/model/__46_0.distcp",
+          "size": 0,
+          "gitSha1": "e69de29bb2d1d6434b8b29ae775ad8c2e48c5391",
+          "imports": []
+        },
+        {
+          "repository": "nvidia/Lyra-2.0",
+          "revision": "c178c3fcf12b63cf98f6749999e6ecb63901669f",
+          "path": "checkpoints/model/model/__47_0.distcp",
+          "target": "checkpoints/model/model/__47_0.distcp",
+          "size": 0,
+          "gitSha1": "e69de29bb2d1d6434b8b29ae775ad8c2e48c5391",
+          "imports": []
+        },
+        {
+          "repository": "nvidia/Lyra-2.0",
+          "revision": "c178c3fcf12b63cf98f6749999e6ecb63901669f",
+          "path": "checkpoints/model/model/__48_0.distcp",
+          "target": "checkpoints/model/model/__48_0.distcp",
+          "size": 0,
+          "gitSha1": "e69de29bb2d1d6434b8b29ae775ad8c2e48c5391",
+          "imports": []
+        },
+        {
+          "repository": "nvidia/Lyra-2.0",
+          "revision": "c178c3fcf12b63cf98f6749999e6ecb63901669f",
+          "path": "checkpoints/model/model/__49_0.distcp",
+          "target": "checkpoints/model/model/__49_0.distcp",
+          "size": 0,
+          "gitSha1": "e69de29bb2d1d6434b8b29ae775ad8c2e48c5391",
+          "imports": []
+        },
+        {
+          "repository": "nvidia/Lyra-2.0",
+          "revision": "c178c3fcf12b63cf98f6749999e6ecb63901669f",
+          "path": "checkpoints/model/model/__4_0.distcp",
+          "target": "checkpoints/model/model/__4_0.distcp",
+          "size": 2133870836,
+          "sha256": "5a2b79b15251d4b6eedac1fce216866313cdf72ba0f422e2f604eb97a22d9cd0",
+          "imports": []
+        },
+        {
+          "repository": "nvidia/Lyra-2.0",
+          "revision": "c178c3fcf12b63cf98f6749999e6ecb63901669f",
+          "path": "checkpoints/model/model/__50_0.distcp",
+          "target": "checkpoints/model/model/__50_0.distcp",
+          "size": 0,
+          "gitSha1": "e69de29bb2d1d6434b8b29ae775ad8c2e48c5391",
+          "imports": []
+        },
+        {
+          "repository": "nvidia/Lyra-2.0",
+          "revision": "c178c3fcf12b63cf98f6749999e6ecb63901669f",
+          "path": "checkpoints/model/model/__51_0.distcp",
+          "target": "checkpoints/model/model/__51_0.distcp",
+          "size": 0,
+          "gitSha1": "e69de29bb2d1d6434b8b29ae775ad8c2e48c5391",
+          "imports": []
+        },
+        {
+          "repository": "nvidia/Lyra-2.0",
+          "revision": "c178c3fcf12b63cf98f6749999e6ecb63901669f",
+          "path": "checkpoints/model/model/__52_0.distcp",
+          "target": "checkpoints/model/model/__52_0.distcp",
+          "size": 0,
+          "gitSha1": "e69de29bb2d1d6434b8b29ae775ad8c2e48c5391",
+          "imports": []
+        },
+        {
+          "repository": "nvidia/Lyra-2.0",
+          "revision": "c178c3fcf12b63cf98f6749999e6ecb63901669f",
+          "path": "checkpoints/model/model/__53_0.distcp",
+          "target": "checkpoints/model/model/__53_0.distcp",
+          "size": 0,
+          "gitSha1": "e69de29bb2d1d6434b8b29ae775ad8c2e48c5391",
+          "imports": []
+        },
+        {
+          "repository": "nvidia/Lyra-2.0",
+          "revision": "c178c3fcf12b63cf98f6749999e6ecb63901669f",
+          "path": "checkpoints/model/model/__54_0.distcp",
+          "target": "checkpoints/model/model/__54_0.distcp",
+          "size": 0,
+          "gitSha1": "e69de29bb2d1d6434b8b29ae775ad8c2e48c5391",
+          "imports": []
+        },
+        {
+          "repository": "nvidia/Lyra-2.0",
+          "revision": "c178c3fcf12b63cf98f6749999e6ecb63901669f",
+          "path": "checkpoints/model/model/__55_0.distcp",
+          "target": "checkpoints/model/model/__55_0.distcp",
+          "size": 0,
+          "gitSha1": "e69de29bb2d1d6434b8b29ae775ad8c2e48c5391",
+          "imports": []
+        },
+        {
+          "repository": "nvidia/Lyra-2.0",
+          "revision": "c178c3fcf12b63cf98f6749999e6ecb63901669f",
+          "path": "checkpoints/model/model/__56_0.distcp",
+          "target": "checkpoints/model/model/__56_0.distcp",
+          "size": 0,
+          "gitSha1": "e69de29bb2d1d6434b8b29ae775ad8c2e48c5391",
+          "imports": []
+        },
+        {
+          "repository": "nvidia/Lyra-2.0",
+          "revision": "c178c3fcf12b63cf98f6749999e6ecb63901669f",
+          "path": "checkpoints/model/model/__57_0.distcp",
+          "target": "checkpoints/model/model/__57_0.distcp",
+          "size": 0,
+          "gitSha1": "e69de29bb2d1d6434b8b29ae775ad8c2e48c5391",
+          "imports": []
+        },
+        {
+          "repository": "nvidia/Lyra-2.0",
+          "revision": "c178c3fcf12b63cf98f6749999e6ecb63901669f",
+          "path": "checkpoints/model/model/__58_0.distcp",
+          "target": "checkpoints/model/model/__58_0.distcp",
+          "size": 0,
+          "gitSha1": "e69de29bb2d1d6434b8b29ae775ad8c2e48c5391",
+          "imports": []
+        },
+        {
+          "repository": "nvidia/Lyra-2.0",
+          "revision": "c178c3fcf12b63cf98f6749999e6ecb63901669f",
+          "path": "checkpoints/model/model/__59_0.distcp",
+          "target": "checkpoints/model/model/__59_0.distcp",
+          "size": 0,
+          "gitSha1": "e69de29bb2d1d6434b8b29ae775ad8c2e48c5391",
+          "imports": []
+        },
+        {
+          "repository": "nvidia/Lyra-2.0",
+          "revision": "c178c3fcf12b63cf98f6749999e6ecb63901669f",
+          "path": "checkpoints/model/model/__5_0.distcp",
+          "target": "checkpoints/model/model/__5_0.distcp",
+          "size": 2133870836,
+          "sha256": "558eb24a90e41c8c4897e1ce8a27320e7a4759cd12976919237718187bcb8c04",
+          "imports": []
+        },
+        {
+          "repository": "nvidia/Lyra-2.0",
+          "revision": "c178c3fcf12b63cf98f6749999e6ecb63901669f",
+          "path": "checkpoints/model/model/__60_0.distcp",
+          "target": "checkpoints/model/model/__60_0.distcp",
+          "size": 0,
+          "gitSha1": "e69de29bb2d1d6434b8b29ae775ad8c2e48c5391",
+          "imports": []
+        },
+        {
+          "repository": "nvidia/Lyra-2.0",
+          "revision": "c178c3fcf12b63cf98f6749999e6ecb63901669f",
+          "path": "checkpoints/model/model/__61_0.distcp",
+          "target": "checkpoints/model/model/__61_0.distcp",
+          "size": 0,
+          "gitSha1": "e69de29bb2d1d6434b8b29ae775ad8c2e48c5391",
+          "imports": []
+        },
+        {
+          "repository": "nvidia/Lyra-2.0",
+          "revision": "c178c3fcf12b63cf98f6749999e6ecb63901669f",
+          "path": "checkpoints/model/model/__62_0.distcp",
+          "target": "checkpoints/model/model/__62_0.distcp",
+          "size": 0,
+          "gitSha1": "e69de29bb2d1d6434b8b29ae775ad8c2e48c5391",
+          "imports": []
+        },
+        {
+          "repository": "nvidia/Lyra-2.0",
+          "revision": "c178c3fcf12b63cf98f6749999e6ecb63901669f",
+          "path": "checkpoints/model/model/__63_0.distcp",
+          "target": "checkpoints/model/model/__63_0.distcp",
+          "size": 0,
+          "gitSha1": "e69de29bb2d1d6434b8b29ae775ad8c2e48c5391",
+          "imports": []
+        },
+        {
+          "repository": "nvidia/Lyra-2.0",
+          "revision": "c178c3fcf12b63cf98f6749999e6ecb63901669f",
+          "path": "checkpoints/model/model/__6_0.distcp",
+          "target": "checkpoints/model/model/__6_0.distcp",
+          "size": 2133870836,
+          "sha256": "5e658dd394595965ce5ad43d7d1de7e3ec88f8a6f58d55feb9e8a3f2290ad096",
+          "imports": []
+        },
+        {
+          "repository": "nvidia/Lyra-2.0",
+          "revision": "c178c3fcf12b63cf98f6749999e6ecb63901669f",
+          "path": "checkpoints/model/model/__7_0.distcp",
+          "target": "checkpoints/model/model/__7_0.distcp",
+          "size": 2133870836,
+          "sha256": "aceb3ddc3ab469d1293e8f5af48e5d73aa0783a6da2ab901626e3bd78876edea",
+          "imports": []
+        },
+        {
+          "repository": "nvidia/Lyra-2.0",
+          "revision": "c178c3fcf12b63cf98f6749999e6ecb63901669f",
+          "path": "checkpoints/model/model/__8_0.distcp",
+          "target": "checkpoints/model/model/__8_0.distcp",
+          "size": 2133870836,
+          "sha256": "84bbbc1e1bf501bf8d84ef2e7ffe4446561972a4fc221bfc906beb24c96f19ab",
+          "imports": []
+        },
+        {
+          "repository": "nvidia/Lyra-2.0",
+          "revision": "c178c3fcf12b63cf98f6749999e6ecb63901669f",
+          "path": "checkpoints/model/model/__9_0.distcp",
+          "target": "checkpoints/model/model/__9_0.distcp",
+          "size": 2133870836,
+          "sha256": "c2a9831afa6198b07a1c392852be740865ff36d5da1ac2747a1e74f78a02367a",
+          "imports": []
+        },
+        {
+          "repository": "nvidia/Lyra-2.0",
+          "revision": "c178c3fcf12b63cf98f6749999e6ecb63901669f",
+          "path": "checkpoints/recon/model.pt",
+          "target": "checkpoints/recon/model.pt",
+          "size": 13377386031,
+          "sha256": "d26380a2d2ecceb6c7ed8ccdb6c53d2664259132ddc946c6c189cf29151c8042",
+          "imports": []
+        },
+        {
+          "repository": "nvidia/Lyra-2.0",
+          "revision": "c178c3fcf12b63cf98f6749999e6ecb63901669f",
+          "path": "checkpoints/text_encoder/encoder.pth",
+          "target": "checkpoints/text_encoder/encoder.pth",
+          "size": 11361920418,
+          "sha256": "7cace0da2b446bbbbc57d031ab6cf163a3d59b366da94e5afe36745b746fd81d",
+          "imports": []
+        },
+        {
+          "repository": "nvidia/Lyra-2.0",
+          "revision": "c178c3fcf12b63cf98f6749999e6ecb63901669f",
+          "path": "checkpoints/text_encoder/negative_prompt.pt",
+          "target": "checkpoints/text_encoder/negative_prompt.pt",
+          "size": 4195751,
+          "sha256": "2636f19a6c4d6fc8293b6f74549ad075f907be096f1eaa0ad86cfddbba0174f9",
+          "imports": []
+        },
+        {
+          "repository": "nvidia/Lyra-2.0",
+          "revision": "c178c3fcf12b63cf98f6749999e6ecb63901669f",
+          "path": "checkpoints/vae/images_mean_std.pt",
+          "target": "checkpoints/vae/images_mean_std.pt",
+          "size": 1608,
+          "sha256": "e58963fc7d739a8f73e11cfc46916aa4b04899a9513c3f39e317b4c7b561f098",
+          "imports": []
+        },
+        {
+          "repository": "nvidia/Lyra-2.0",
+          "revision": "c178c3fcf12b63cf98f6749999e6ecb63901669f",
+          "path": "checkpoints/vae/vae.pth",
+          "target": "checkpoints/vae/vae.pth",
+          "size": 507609880,
+          "sha256": "38071ab59bd94681c686fa51d75a1968f64e470262043be31f7a094e442fd981",
+          "imports": []
+        },
+        {
+          "repository": "nvidia/Lyra-2.0",
+          "revision": "c178c3fcf12b63cf98f6749999e6ecb63901669f",
+          "path": "checkpoints/vae/video_mean_std.pt",
+          "target": "checkpoints/vae/video_mean_std.pt",
+          "size": 5570,
+          "sha256": "3fbb1d51677758b098f59c45db734f016153dcb606b37ca88ee4e847be063fc3",
+          "imports": []
+        }
+      ],
+      "dependencies": [],
+      "compatibility": "unverified",
+      "loader": "nv-tlabs/lyra Lyra-2 inference; link the runtime checkpoints/ to $MODEL_ROOT/by-name/lyra-2.0/checkpoints and pass --checkpoint_dir checkpoints/model. The UMT5 tokenizer, DA3 base model, MoGe, and VIPE runtime dependencies are separate."
+    },
     "whisper-tiny.en": {
       "enabled": true,
       "kind": "checkpoint",
@@ -5760,6 +7761,8 @@
     "VAST-AI-Research/SkinTokens": "273b691d35989d71cd17ff2895fdc735097b92d1",
     "VAST-AI-Research/UniRig": "6793c6640ff01c8fb389f3993434124bb43d2933",
     "niladridutt/Diffusion-3D-Features": "5bda6874f04495cd7d32d29f5f5e9f39e24fee5c",
-    "Tencent/Hunyuan3D-2": "f8db63096c8282cb27354314d896feba5ba6ff8a"
+    "Tencent/Hunyuan3D-2": "f8db63096c8282cb27354314d896feba5ba6ff8a",
+    "NVlabs/Sana": "1006b6a219b48e5798eec89478e7d12c101de661",
+    "nv-tlabs/lyra": "9fffc9adc37004091ecf26ef03abfb3abdf4d59a"
   }
 }
