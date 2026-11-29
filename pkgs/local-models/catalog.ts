@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto'
-import { isAbsolute, normalize } from 'node:path'
+import { basename, dirname, isAbsolute, join, normalize } from 'node:path'
 import { z } from 'zod'
 
 const aliasPattern = /^[A-Za-z0-9][\w.-]*$/u
@@ -83,12 +83,17 @@ const entry = z
   })
   .loose()
 const entries = z.record(aliasName, entry)
+const mountSpec = z.object({
+  types: z.array(z.string()).min(1),
+  source: z.string().min(1),
+})
 const cacheTier = z.object({
   store: aliasName,
   maxBytes: z.number().int().positive(),
   modelBelowBytes: z.number().int().positive(),
   freeBytes: z.number().int().nonnegative(),
   mount: storePath.optional(),
+  mountSpec: mountSpec.optional(),
   legacyPaths: z.array(storePath).optional(),
 })
 export const catalogSchema = z
@@ -100,6 +105,7 @@ export const catalogSchema = z
       .record(aliasName, z.union([z.number().int().nonnegative(), z.bigint().nonnegative()]))
       .optional(),
     mountedStores: z.array(aliasName).optional(),
+    storeMounts: z.record(aliasName, mountSpec).optional(),
     importCaches: z.array(z.string()).optional(),
     generation: z.string().optional(),
     cacheTiers: z.object({ external: cacheTier, install: cacheTier }).optional(),
@@ -115,6 +121,17 @@ export type RemoteFile = z.infer<typeof hub> | z.infer<typeof standalone>
 export type HubFile = z.infer<typeof hub>
 export type TierConfig = z.infer<typeof cacheTier>
 export type ReferenceSpec = z.infer<typeof reference>
+
+export function generatedPackAlias(catalog: Catalog, path: string): string {
+  const media = catalog.stores?.[catalog.defaultStore ?? '']
+  const alias = aliasName.parse(basename(dirname(path)))
+  const key = sha256.parse(basename(path))
+  if (media === undefined || path !== join(media, 'generated', 'strata', alias, key) ||
+      catalog.entries[alias]?.cacheTier !== 'external') {
+    throw new Error('Expected a versioned Strata pack in the media model store')
+  }
+  return `strata-pack-${alias}`
+}
 
 export function isPackaged(file: ModelFile): file is z.infer<typeof packaged> {
   return typeof file.storePath === 'string'
@@ -173,7 +190,7 @@ export function validate(catalog: Catalog): ReadonlyMap<string, Entry> {
   ) {
     throw new Error('defaultStore must name a declared store')
   }
-  for (const name of [...(catalog.mountedStores ?? []), ...Object.keys(catalog.storeReserves ?? {})]) {
+  for (const name of [...(catalog.mountedStores ?? []), ...Object.keys(catalog.storeReserves ?? {}), ...Object.keys(catalog.storeMounts ?? {})]) {
     if (!Object.hasOwn(stores, name)) throw new Error(`Unknown store: ${name}`)
   }
   if (catalog.cacheTiers !== undefined) {

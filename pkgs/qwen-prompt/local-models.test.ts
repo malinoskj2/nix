@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { rmSync, writeFileSync } from 'node:fs'
 import test from 'node:test'
 
 import { fixture, modelFixtures } from './launcher.fixture.ts'
@@ -68,6 +69,24 @@ test('a model that is not ready is skipped by name', t => {
   const { entries, skipped } = localEntries(settings(f.env))
   assert.deepEqual(Object.keys(entries), [])
   assert.equal(skipped.length, 5)
+})
+
+test('tiered OpenCode discovery asks the tier probe even with missing readiness and by-name paths', t => {
+  const f = fixture(t)
+  const [alias, filename] = modelFixtures.dense.regular
+  f.json('catalog.json', { cacheTiers: {}, entries: { [alias]: { files: [{ target: filename, size: 4 }] } } })
+  f.json('readiness.json', { entries: {} })
+  rmSync(f.path(`by-name/${alias}`), { recursive: true })
+  const command = `#!${process.execPath}
+const [, , verb, rootFlag, root, alias] = process.argv
+if (verb !== 'probe' || rootFlag !== '--root' || root !== process.env.FIXTURE || alias !== ${JSON.stringify(alias)}) {
+  process.exitCode = 1
+} else {
+  process.stdout.write(root + '/warm/model\\n')
+}
+`
+  writeFileSync(f.path('bin/local-models'), command, { mode: 0o755 })
+  assert.equal(localEntries(settings(f.env)).entries[alias]?.model, f.path(`by-name/${alias}/${filename}`))
 })
 
 function captured(f: ReturnType<typeof fixture>) {

@@ -18,6 +18,7 @@ buildNpmPackage {
       ./cli.ts
       ./launch.ts
       ./local-models.js
+      ./media-write.ts
       ./prune.ts
       ./reference.ts
       ./storage.ts

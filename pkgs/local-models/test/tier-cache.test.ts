@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { mkdir, open, readFile, readdir, readlink, rm, stat } from 'node:fs/promises'
+import { mkdir, open, readFile, readdir, readlink, rm, stat, symlink, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import type { TestContext } from 'node:test'
@@ -66,12 +66,79 @@ async function tiers(t: TestContext, options: { external?: number; install?: num
   }
   return {
     f, stores, acquire, load,
+    acquireMany: async (aliases: readonly string[]) => selectModels(f.root, value, { aliases }, identifyMount),
     acquireGenerated: async (path: string) =>
       selectModels(f.root, value, { aliases: [], generated: path }, identifyMount),
     unmount: (): void => { mediaMounted = false },
     unmountAfter: (checks: number): void => { checksUntilOffline = checks },
   }
 }
+
+for (const aliases of [['alpha', 'beta'], ['beta', 'alpha']]) {
+  void test(`one request protects all its models in order ${aliases.join(',')}`, async t => {
+    const { f, stores, load, acquireMany } = await tiers(t, { external: 10, install: 1 })
+    await load('beta')
+    const selection = await acquireMany(aliases)
+    try {
+      const alpha = selection.paths.get('alpha')
+      const beta = selection.paths.get('beta')
+      assert(alpha?.startsWith(join(f.root, 'views')) === true)
+      assert(beta?.startsWith(stores.external) === true)
+      assert.equal(await readFile(join(beta, 'beta.bin'), 'utf8'), model.toString())
+    } finally {
+      for (const lease of selection.leases) await lease.close()
+    }
+  })
+}
+
+void test('a failing install copy and an unrelated malformed manifest leave the external hit usable', async t => {
+  const { f, stores, load } = await tiers(t)
+  const external = await load('alpha')
+  const bin = f.sibling('bin')
+  await mkdir(bin)
+  await writeFile(join(bin, 'rsync'), `#!${process.execPath}\nprocess.exitCode = 23\n`, { mode: 0o755 })
+  const path = process.env['PATH']
+  process.env['PATH'] = `${bin}:${path ?? ''}`
+  try {
+    assert.equal(await load('alpha'), external)
+  } finally {
+    if (path === undefined) delete process.env['PATH']
+    else process.env['PATH'] = path
+  }
+  await write(join(stores.install, 'tier-cache', 'unrelated', 'manifest.json'), '{')
+  assert.equal(await load('alpha'), external)
+})
+
+void test('missing cached bytes and a redirected cache directory fall back to media', async t => {
+  const { f, load, stores } = await tiers(t)
+  const external = await load('alpha')
+  await rm(join(external, 'alpha.bin'))
+  const source = await load('alpha')
+  assert(source.startsWith(join(f.root, 'views')))
+  assert.equal(await readFile(join(source, 'alpha.bin'), 'utf8'), model.toString())
+  const outside = f.sibling('elsewhere')
+  await mkdir(outside)
+  const cache = join(stores.external, 'tier-cache')
+  await rm(cache, { recursive: true })
+  await symlink(outside, cache)
+  assert((await load('beta')).startsWith(join(f.root, 'views')))
+  assert.deepEqual(await readdir(outside), [])
+})
+
+void test('read-only discovery finds a warm alias with a broken mutable alias and leaves state untouched', async t => {
+  const { f, load } = await tiers(t)
+  const external = await load('alpha')
+  const alias = join(f.root, 'by-name', 'alpha')
+  await rm(alias)
+  await symlink(f.sibling('unavailable'), alias)
+  const usage = join(f.root, '.state', 'tier-usage.json')
+  const previous = await readFile(usage, 'utf8')
+  const found = await cli(f, ['probe', 'alpha'])
+  assert.equal(found.code, 0, found.err)
+  assert.equal(found.out.trim(), external)
+  assert.equal(await readFile(usage, 'utf8'), previous)
+  assert.equal(await readlink(alias), f.sibling('unavailable'))
+})
 
 void test('first load fills external, reuse promotes, and the cached CLI works with media offline', async t => {
   const { f, stores, load, unmount } = await tiers(t)

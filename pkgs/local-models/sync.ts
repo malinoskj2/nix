@@ -1,16 +1,17 @@
 import { mkdir, readlink, realpath } from 'node:fs/promises'
 import { join } from 'node:path'
 
-import { Cache, destination, mediaDestination } from './cache.ts'
+import { Cache, destination, mediaDestination, MissingImportError } from './cache.ts'
+import { withMedia } from './media-write.ts'
 import { fingerprint, isPackaged, isStandalone, validate, viewIdentity, wantedAliases } from './catalog.ts'
 import type { Catalog, Entry, ModelFile, Retained } from './catalog.ts'
 import { prune } from './prune.ts'
 import { prepareReference } from './reference.ts'
-import { atomicJson, errorName, link, lockFile, readJson, statIfPresent, stampsSchema, Stores, withLock } from './storage.ts'
-import type { mountIdentity } from './storage.ts'
+import { atomicJson, errorName, link, mountIdentity, readJson, statIfPresent, stampsSchema, Stores, within } from './storage.ts'
+import type { Signature } from './storage.ts'
 import { HttpTransferError } from './transfer.ts'
 import type { HubSettings, Watch } from './transfer.ts'
-import { publishTierAlias, sourceAliases, sourceUseLock, tierLock } from './tier-cache.ts'
+import { publishTierAlias, sourceAliases } from './tier-cache.ts'
 
 type FileReport = { readonly target: string } & (
   | { readonly status: 'ready'; readonly path: string }
@@ -35,6 +36,29 @@ type Result = Item &
     | (Failure & { readonly consumerReady: false })
   )
 
+function unavailableFiles(files: readonly FileReport[]): Failure | undefined {
+  if (files.some(file => file.status === 'blocked'))
+    return { status: 'blocked', reason: 'Check host credential and repository access' }
+  if (files.some(file => file.status === 'missing'))
+    return { status: 'missing', reason: 'Required files missing or failed verification; inspect service logs' }
+  return undefined
+}
+
+function reportFailures(report: ReadonlyMap<string, Result>, log: (message: string) => void): {
+  readonly complete: boolean
+  readonly failures: readonly string[]
+} {
+  const failures: string[] = []
+  let complete = true
+  for (const [alias, result] of report) {
+    if (result.status === 'ready') continue
+    complete = false
+    log(`${alias}: ${result.status}: ${result.reason}`)
+    if (result.status !== 'unresolved') failures.push(alias)
+  }
+  return { complete, failures }
+}
+
 export interface SyncSettings {
   readonly root: string
   readonly hub: HubSettings
@@ -42,6 +66,33 @@ export interface SyncSettings {
   readonly log: (message: string) => void
   readonly mountIdentity?: typeof mountIdentity
   readonly beforeRemoval?: () => Promise<void>
+}
+
+async function legacyMediaStamps(catalog: Catalog, settings: SyncSettings): Promise<Record<string, Signature>> {
+  const external = catalog.cacheTiers?.external
+  if (external === undefined) return {}
+  const path = catalog.stores?.[external.store]
+  const source = catalog.stores?.[catalog.defaultStore ?? '']
+  if (path === undefined || source === undefined) return {}
+  try {
+    if (external.mount !== undefined) {
+      const identify = settings.mountIdentity ?? mountIdentity
+      if (await identify(external.mount, external.mountSpec) === undefined) return {}
+    }
+    const metadata = join(path, '.state', 'verified.json')
+    if (!(await statIfPresent(metadata))?.isFile()) return {}
+    const prior = stampsSchema.parse(await readJson(metadata))
+    const applicable = new Map<string, Signature>()
+    for (const [name, stamp] of Object.entries(prior)) {
+      if (!within(name, source) || !within(stamp[0], source)) continue
+      applicable.set(name, stamp)
+      applicable.set(stamp[0], stamp)
+    }
+    return Object.fromEntries(applicable)
+  } catch (error) {
+    settings.log(`Previous verification metadata unavailable (${errorName(error)})`)
+    return {}
+  }
 }
 
 function logField(value: string): string {
@@ -59,6 +110,7 @@ export class Sync {
   readonly #settings: SyncSettings
   readonly #fingerprint: string
   readonly #tiered: boolean
+  readonly #catalog: Catalog
 
   private constructor(
     catalog: Catalog,
@@ -71,13 +123,18 @@ export class Sync {
     this.#settings = settings
     this.#fingerprint = fingerprint(catalog)
     this.#tiered = catalog.cacheTiers !== undefined
+    this.#catalog = catalog
     this.stores = new Stores(
       catalog.stores ?? { root: settings.root },
       catalog.defaultStore ?? 'root',
       catalog.mountedStores ?? [],
       {
         reserves: catalog.storeReserves ?? {},
-        ...(settings.mountIdentity ? { mountIdentity: settings.mountIdentity } : {}),
+        mountIdentity: async path => {
+          const name = Object.entries(catalog.stores ?? {}).find(([, store]) => store === path)?.[0]
+          const identify = settings.mountIdentity ?? mountIdentity
+          return identify(path, name === undefined ? undefined : catalog.storeMounts?.[name])
+        },
       },
     )
     this.cache = new Cache(join(settings.root, '.state', 'verified.json'), stamps, {
@@ -101,14 +158,15 @@ export class Sync {
     const order = validate({ ...catalog, entries: { ...catalog.entries, ...Object.fromEntries(disabled) } })
     const path = join(settings.root, '.state', 'verified.json')
     const stamps = (await statIfPresent(path)) ? stampsSchema.parse(await readJson(path)) : {}
-    return new Sync(catalog, order, settings, stamps)
+    return new Sync(catalog, order, settings, { ...(await legacyMediaStamps(catalog, settings)), ...stamps })
   }
 
   #fileFailure(file: ModelFile, error: unknown, gated: boolean, label: string): FileReport {
     const name = errorName(error)
     if (!(error instanceof HttpTransferError) || isPackaged(file)) {
-      this.#settings.log(`${label}: missing (${name})`)
-      return { target: file.target, status: 'missing', error: name }
+      const detail = this.#tiered && error instanceof Error ? logField(error.message) : name
+      this.#settings.log(`${label}: missing (${detail})`)
+      return { target: file.target, status: 'missing', error: detail }
     }
 
     const hubFile = isStandalone(file) ? undefined : file
@@ -119,12 +177,20 @@ export class Sync {
     return { target: file.target, status, error: name }
   }
 
-  async #files(alias: string, entry: Entry, store: string): Promise<FileReport[]> {
+  async #mediaFile(file: ModelFile, label: string, mode: 'sync' | 'import-only'): Promise<string> {
+    return withMedia({
+      root: this.#settings.root,
+      catalog: this.#catalog,
+      ...(this.#settings.mountIdentity === undefined ? {} : { identifyMount: this.#settings.mountIdentity }),
+    }, async writer => this.cache.obtainMedia(file, writer, { label, mode }))
+  }
+
+  async #files(alias: string, entry: Entry, store: string, mode: 'sync' | 'import-only'): Promise<FileReport[]> {
     const files: FileReport[] = []
     for (const file of entry.files) {
       const label = `${alias}: ${file.target}`
       try {
-        const path = await (this.#tiered ? this.cache.materializePackaged(file, store, label) : this.cache.obtain(file, store, label))
+        const path = await (this.#tiered ? this.#mediaFile(file, label, mode) : this.cache.obtain(file, store, label))
         await this.cache.save()
         files.push({ target: file.target, path, status: 'ready' })
       } catch (error) {
@@ -175,11 +241,12 @@ export class Sync {
     return undefined
   }
 
-  async #entry(alias: string, entry: Entry, report: ReadonlyMap<string, Result>): Promise<Result> {
+  async #entry(alias: string, entry: Entry, report: ReadonlyMap<string, Result>, mode: 'sync' | 'import-only'): Promise<Result> {
     const { root, log } = this.#settings
     const storeName = entry.store ?? this.stores.defaultName
+    const aliases = this.#tiered ? sourceAliases(root) : join(root, 'by-name')
     const item: Item = {
-      path: join(this.#tiered ? sourceAliases(root) : join(root, 'by-name'), alias),
+      path: join(aliases, alias),
       store: storeName,
       kind: entry.kind,
       compatibility: entry.compatibility ?? 'unverified',
@@ -198,24 +265,9 @@ export class Sync {
         consumerReady: false,
       }
     }
-    const files = await this.#files(alias, entry, store)
-    if (files.some((file) => file.status !== 'ready')) {
-      return files.some((file) => file.status === 'blocked')
-        ? {
-            ...item,
-            files,
-            status: 'blocked',
-            reason: 'Check host credential and repository access',
-            consumerReady: false,
-          }
-        : {
-            ...item,
-            files,
-            status: 'missing',
-            reason: 'Required files missing or failed verification; inspect service logs',
-            consumerReady: false,
-          }
-    }
+    const files = await this.#files(alias, entry, store, mode)
+    const missing = unavailableFiles(files)
+    if (missing !== undefined) return { ...item, files, ...missing, consumerReady: false }
     const deps = entry.dependencies ?? []
     if (deps.some((dep) => report.get(dep)?.status !== 'ready')) {
       return {
@@ -227,7 +279,6 @@ export class Sync {
       }
     }
     const dependencyViews: [string, string][] = []
-    const aliases = this.#tiered ? sourceAliases(root) : join(root, 'by-name')
     const resolveAlias = this.#tiered ? readlink : realpath
     for (const [name, dep] of Object.entries(entry.views ?? {})) {
       dependencyViews.push([name, await resolveAlias(join(aliases, dep))])
@@ -242,11 +293,11 @@ export class Sync {
     }
   }
 
-  async reconcile(options: { readonly pruneAfter: boolean }): Promise<boolean> {
+  async reconcile(options: { readonly pruneAfter: boolean; readonly mode?: 'sync' | 'import-only' }): Promise<boolean> {
     const { root, log } = this.#settings
+    const mode = options.mode ?? 'sync'
+    if (mode === 'import-only' && !this.#tiered) throw new Error('Import-only requires a tiered deployment')
     const report = new Map<string, Result>()
-    const failures: string[] = []
-    let complete = true
     const save = async ({ complete }: { complete: boolean }): Promise<void> =>
       atomicJson(join(root, 'readiness.json'), {
         catalogFingerprint: this.#fingerprint,
@@ -259,36 +310,31 @@ export class Sync {
     await save({ complete: false })
     for (const [alias, entry] of this.#order) {
       if (!this.#wanted.has(alias)) continue
-      const result = await this.#entry(alias, entry, report)
+      const result = await this.#entry(alias, entry, report, mode)
       report.set(alias, result)
       await save({ complete: false })
-      if (result.status !== 'ready') {
-        complete = false
-        if (result.status !== 'unresolved') failures.push(alias)
-      }
     }
-    for (const [alias, result] of report) {
-      if (result.status !== 'ready') log(`${alias}: ${result.status}: ${result.reason}`)
-    }
+    const { complete, failures } = reportFailures(report, log)
     if (this.#tiered) await this.#importRetained()
     if (failures.length) log(`Sync failed for ${failures.length} entries: ${failures.join(', ')}`)
     await this.cache.save()
     await save({ complete })
-    const pruned = options.pruneAfter ? await this.prune('apply', log) : true
+    const pruned = options.pruneAfter && !this.#tiered ? await this.prune('apply', log) : true
     return !failures.length && pruned
   }
 
   async #importRetained(): Promise<void> {
     const store = this.stores.path(this.stores.defaultName)
     if (!(await this.stores.available(store))) return
-    for (const [alias, entry] of this.#order) {
-      if (this.#wanted.has(alias)) continue
-      for (const file of entry.files) {
-        if (isPackaged(file)) continue
+    const retained = [...this.#order].filter(([alias]) => !this.#wanted.has(alias))
+    for (const [alias, entry] of retained) {
+      for (const file of entry.files.filter(file => !isPackaged(file))) {
         try {
-          if (await this.cache.importAvailable(file, store, `${alias}: ${file.target}`)) await this.cache.save()
+          await this.#mediaFile(file, `${alias}: ${file.target}`, 'import-only')
+          await this.cache.save()
         } catch (error) {
-          this.#settings.log(`${alias}: retained import failed (${errorName(error)})`)
+          if (!(error instanceof MissingImportError))
+            this.#settings.log(`${alias}: retained import failed (${errorName(error)})`)
         }
       }
     }
@@ -309,18 +355,10 @@ export class Sync {
       },
       mode,
     )
-    if (!this.#tiered || mode === 'dry-run') return run()
-    return withLock(tierLock(root), async () => {
-      const lease = await lockFile(sourceUseLock(root), 'try-exclusive')
-      if (lease === undefined) {
-        log('prune: deferred while a model launcher holds a lease')
-        return true
-      }
-      try {
-        return await run()
-      } finally {
-        await lease.close()
-      }
-    })
+    if (this.#tiered && mode === 'apply') {
+      log('Media pruning is disabled. Use --dry-run to prepare a reviewed maintenance window.')
+      return false
+    }
+    return run()
   }
 }

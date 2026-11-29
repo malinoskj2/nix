@@ -5,7 +5,6 @@
   local-models,
   nodejs-slim_24,
   python3,
-  rsync,
   runCommand,
   strata,
   symlinkJoin,
@@ -47,7 +46,6 @@ let
     local-models
     unstable.llama-swap
     python3
-    rsync
     unstable.opencode
     llama-cpp
     strata

@@ -8,19 +8,22 @@ import { z } from 'zod'
 import { catalogSchema, fingerprint, retainedSchema, split } from './catalog.ts'
 import type { Catalog, Retained } from './catalog.ts'
 import { launch } from './launch.ts'
+import { checkPackDestination, publishPack } from './media-write.ts'
 import { atomicJson, errorName, hasCode, readJson, statIfPresent, withLock } from './storage.ts'
 import { Sync } from './sync.ts'
+import { probeModels, streamModels } from './tier-cache.ts'
 import { stalledExit, Watch } from './transfer.ts'
 
-const usage = `Usage: local-models {sync,request,status,validate,prune,split,run}
+const usage = `Usage: local-models {sync,import-only,request,status,validate,prune,split,run,probe,publish-pack}
   --root DIRECTORY       Model root (defaults to MODEL_ROOT)
   --catalog FILE         Override the deployed catalog
   --retained FILE        Override the retained entries
   --dry-run              List prune candidates without deleting them
+  import-only            Import verified local files without downloads or pruning
   run ALIAS... -- CMD    Select and lease model paths under MODEL_LOAD_ROOT
   split SOURCE OUTPUT    Generate consumer and retained catalogs`
 
-const commandSchema = z.enum(['sync', 'request', 'status', 'validate', 'prune', 'split', 'run'])
+const commandSchema = z.enum(['sync', 'import-only', 'request', 'status', 'validate', 'prune', 'split', 'run', 'probe', 'publish-pack'])
 const readinessSchema = z.object({
   catalogFingerprint: z.string().optional(),
   complete: z.boolean(),
@@ -144,11 +147,21 @@ async function splitCatalog(args: string[]): Promise<number> {
 }
 
 async function reconcileCommand(
-  deployment: Deployment, command: 'validate' | 'sync' | 'prune', mode: 'dry-run' | 'apply',
+  deployment: Deployment, command: 'validate' | 'sync' | 'prune' | 'import-only', mode: 'dry-run' | 'apply',
 ): Promise<number> {
   const initial = await readDeployment(deployment, { readCredential: false })
   if (!initial) return 2
   if (command === 'validate') return 0
+  if (command === 'import-only') {
+    return withLock(join(deployment.root, '.state', 'sync.lock'), async () => {
+      const active = await readDeployment(deployment, { readCredential: false })
+      if (!active?.canPrune) {
+        log('Import-only requires matching catalog and retained entries')
+        return 2
+      }
+      return (await active.sync.reconcile({ pruneAfter: false, mode: 'import-only' })) ? 0 : 1
+    })
+  }
   if (command === 'prune' && mode === 'dry-run') {
     if (!initial.canPrune) print('Retained entries are not deployed; a real run would refuse to prune')
     return (await initial.sync.prune('dry-run', print)) ? 0 : 1
@@ -162,6 +175,43 @@ async function reconcileCommand(
     if (command === 'prune') return active.canPrune && (await active.sync.prune('apply', log)) ? 0 : 1
     return (await active.sync.reconcile({ pruneAfter: active.canPrune })) ? 0 : 1
   })
+}
+
+interface RegistryCommand {
+  readonly action: 'probe' | 'publish-pack' | 'run'
+  readonly root: string
+  readonly catalogPath: string
+  readonly operands: readonly string[]
+  readonly command: readonly string[]
+  readonly dryRun: boolean
+  readonly generated?: string
+}
+
+async function registryCommand(options: RegistryCommand): Promise<number> {
+  const { action, root, catalogPath, operands, generated, dryRun, command } = options
+  const catalog = catalogSchema.parse(await readJson(catalogPath))
+  const readOnly = env['LOCAL_MODELS_READ_ONLY'] === '1'
+  const selection = { aliases: operands, ...(generated === undefined ? {} : { generated }) }
+  if (action === 'run') {
+    return launch({ ...selection, root, catalog, command, access: readOnly ? 'stream' : 'cache' })
+  }
+  if (action === 'probe') {
+    const paths = readOnly
+      ? (await streamModels(root, catalog, selection)).paths
+      : await probeModels(root, catalog, selection)
+    for (const path of paths.values()) print(path)
+    return 0
+  }
+  const [input, output] = operands
+  if (readOnly || input === undefined) throw new Error('publish-pack requires a writable host')
+  if (dryRun && operands.length === 1) {
+    await checkPackDestination({ root, catalog }, input)
+  } else if (!dryRun && output !== undefined && operands.length === 2) {
+    await publishPack({ root, catalog }, input, output)
+  } else {
+    throw new Error('publish-pack needs INPUT and OUTPUT, or --dry-run OUTPUT')
+  }
+  return 0
 }
 
 async function main(): Promise<number> {
@@ -185,19 +235,19 @@ async function main(): Promise<number> {
   }
   const [commandArg, ...operands] = positionals
   const command = commandSchema.parse(commandArg)
+  if (values['dry-run'] && command !== 'prune' && command !== 'publish-pack')
+    throw new Error('--dry-run is supported by prune and publish-pack')
   if (command === 'split') return splitCatalog(operands)
   const root = resolve(values.root ?? env['MODEL_ROOT'] ?? join(homedir(), '.local/share/models'))
   const state = join(root, '.state')
   const requestLock = join(state, 'request.lock')
   const pending = join(state, 'pending')
   const catalogPath = values.catalog ?? join(root, 'catalog.json')
-  if (command === 'run') {
-    return launch({
-      aliases: operands, root,
+  if (command === 'probe' || command === 'publish-pack' || command === 'run') {
+    return registryCommand({
+      action: command, operands, root, catalogPath, dryRun: values['dry-run'] ?? false,
       ...(values.generated === undefined ? {} : { generated: values.generated }),
       command: separator === -1 ? [] : argv.slice(separator + 1),
-      catalog: catalogSchema.parse(await readJson(catalogPath)),
-      access: env['LOCAL_MODELS_READ_ONLY'] === '1' ? 'stream' : 'cache',
     })
   }
   if (operands.length > 0 || separator !== -1 || values.generated !== undefined) throw new Error('Unexpected positional arguments')
@@ -224,7 +274,8 @@ async function main(): Promise<number> {
 try {
   process.exitCode = await main()
 } catch (error) {
-  const detail = process.argv.includes('run') && error instanceof Error ? error.message : errorName(error)
+  const detail = ['run', 'probe', 'publish-pack'].some(command => process.argv.includes(command))
+    && error instanceof Error ? error.message : errorName(error)
   log(`local-models: ${detail}`)
   process.exitCode = 2
 }

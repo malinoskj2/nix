@@ -229,25 +229,119 @@ export async function acquireHubLock(path: string, options: HubLockWait): Promis
   }
 }
 
-export async function mountIdentity(path: string): Promise<string | undefined> {
+export interface ExpectedMount {
+  readonly types: readonly string[]
+  readonly source: string
+}
+
+const unescapeMount = (value: string): string => value.replaceAll(
+  /\\([0-7]{3})/gu, (_escape, octal: string) => String.fromCharCode(Number.parseInt(octal, 8)),
+)
+
+export async function mountIdentity(path: string, expected?: ExpectedMount): Promise<string | undefined> {
   // Access a child so a systemd automount resolves before reading mountinfo.
   const info = await statIfPresent(`${path}/.`)
-  if (!info?.isDirectory()) return undefined
-  const mountPath = await realpath(path)
+  if (!info?.isDirectory() || await realpath(path) !== path) return undefined
   const mounts = await readFile('/proc/self/mountinfo', 'utf8')
-  const matching = mounts
-    .split('\n')
-    .filter(
-      (line) =>
-        !line.split(' - ')[1]?.startsWith('autofs ') &&
-        line
-          .split(' ')[4]
-          ?.replaceAll(/\\([0-7]{3})/gu, (_escape, octal: string) =>
-            String.fromCharCode(Number.parseInt(octal, 8)),
-          ) === mountPath,
-    )
-  if (!matching.length) return undefined
-  return `${info.dev}:${info.ino}:${matching.map((line) => line.split(' ')[0]).join(',')}`
+  const matching = mounts.split('\n').findLast(line => {
+    const [target, fs] = line.split(' - ')
+    const mount = target?.split(' ')[4]
+    return fs !== undefined && !fs.startsWith('autofs ') && mount !== undefined && unescapeMount(mount) === path
+  })
+  const fs = matching?.split(' - ')[1]?.split(' ')
+  const type = fs?.[0]
+  const source = fs?.[1]
+  if (matching === undefined || type === undefined || source === undefined) return undefined
+  if (expected !== undefined) {
+    if (!expected.types.includes(type)) return undefined
+    const actual = unescapeMount(source)
+    if (actual !== expected.source &&
+      (!expected.source.startsWith('/dev/') || await realpath(expected.source) !== await realpath(actual))) return undefined
+  }
+  return `${info.dev}:${info.ino}:${matching.split(' ')[0]}`
+}
+
+async function mountOf(handle: FileHandle): Promise<string> {
+  const info = await readFile(`/proc/self/fdinfo/${handle.fd}`, 'utf8')
+  const id = /^mnt_id:\s*(\d+)$/mu.exec(info)?.[1]
+  if (id === undefined) throw new Error('Cannot identify the opened directory mount')
+  return id
+}
+
+export class PinnedDirectory {
+  readonly #handle: FileHandle
+  readonly #mount: string
+  readonly path: string
+
+  private constructor(handle: FileHandle, mount: string) {
+    this.#handle = handle
+    this.#mount = mount
+    this.path = `/proc/${process.pid}/fd/${handle.fd}`
+  }
+
+  static async open(path: string): Promise<PinnedDirectory> {
+    const handle = await open(path, constants.O_DIRECTORY | constants.O_NOFOLLOW | constants.O_RDONLY)
+    try {
+      return new PinnedDirectory(handle, await mountOf(handle))
+    } catch (error) {
+      await handle.close()
+      throw error
+    }
+  }
+
+  async directory(suffix: string, mode: 'read' | 'create'): Promise<PinnedDirectory> {
+    const components = suffix.split('/').filter(Boolean)
+    if (isAbsolute(suffix) || components.some(part => part === '..' || part === '.'))
+      throw new Error('Unsafe storage directory')
+    let current: PinnedDirectory | undefined
+    try {
+      for (const part of components) {
+        const next = join((current ?? this).path, part)
+        if (mode === 'create') {
+          await mkdir(next).catch((error: unknown) => {
+            if (!hasCode(error, 'EEXIST')) throw error
+          })
+        }
+        const opened = await PinnedDirectory.open(next)
+        if (opened.#mount !== this.#mount) {
+          await opened.close()
+          throw new Error(`Storage directory crosses a mount at ${part}`)
+        }
+        await current?.close()
+        current = opened
+      }
+      if (current === undefined) throw new Error('Expected a storage subdirectory')
+      return current
+    } catch (error) {
+      await current?.close()
+      throw error
+    }
+  }
+
+  async close(): Promise<void> {
+    await this.#handle.close()
+  }
+
+  matchesIdentity(identity: string): boolean {
+    return identity.endsWith(`:${this.#mount}`)
+  }
+}
+
+export async function pinMount(path: string, identify: typeof mountIdentity, expected?: ExpectedMount): Promise<PinnedDirectory> {
+  const identity = await identify(path, expected)
+  if (identity === undefined) throw new Error(`Storage mount unavailable at ${path}`)
+  const directory = await PinnedDirectory.open(path)
+  try {
+    const current = await identify(path, expected)
+    const [opened, named] = await Promise.all([stat(directory.path, { bigint: true }), stat(path, { bigint: true })])
+    const expectedId = identify !== mountIdentity || directory.matchesIdentity(identity)
+    if (current !== identity || !expectedId || opened.dev !== named.dev || opened.ino !== named.ino)
+      throw new Error(`Storage mount changed at ${path}`)
+    return directory
+  } catch (error) {
+    await directory.close()
+    throw error
+  }
 }
 
 interface StoreOptions {

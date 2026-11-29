@@ -110,9 +110,11 @@ let
       source
       // {
         inherit stores;
-        inherit (cfg) defaultStore mountedStores;
+        inherit (cfg) defaultStore mountedStores storeMounts;
       }
-      // lib.optionalAttrs (cfg.cacheTiers != null) { inherit (cfg) cacheTiers; }
+      // lib.optionalAttrs (cfg.cacheTiers != null) {
+        cacheTiers = lib.mapAttrs (_: tier: lib.filterAttrs (_: value: value != null) tier) cfg.cacheTiers;
+      }
       // {
         storeReserves = lib.mapAttrs (_: gib: gib * 1024 * 1024 * 1024) cfg.storeReserves;
         importCaches = [
@@ -167,6 +169,17 @@ in
               modelBelowBytes = lib.mkOption { type = lib.types.ints.positive; };
               freeBytes = lib.mkOption { type = lib.types.ints.unsigned; };
               mount = lib.mkOption { type = lib.types.str; };
+              mountSpec = lib.mkOption {
+                type = lib.types.nullOr (
+                  lib.types.submodule {
+                    options = {
+                      types = lib.mkOption { type = lib.types.listOf lib.types.str; };
+                      source = lib.mkOption { type = lib.types.str; };
+                    };
+                  }
+                );
+                default = null;
+              };
               legacyPaths = lib.mkOption {
                 type = lib.types.listOf lib.types.str;
                 default = [ ];
@@ -182,6 +195,18 @@ in
       type = lib.types.listOf lib.types.str;
       default = [ ];
       description = "Stores that are mount points of another filesystem, such as an NFS share. Sync never creates them and treats them as unavailable unless that filesystem is mounted.";
+    };
+    storeMounts = lib.mkOption {
+      type = lib.types.attrsOf (
+        lib.types.submodule {
+          options = {
+            types = lib.mkOption { type = lib.types.listOf lib.types.str; };
+            source = lib.mkOption { type = lib.types.str; };
+          };
+        }
+      );
+      default = { };
+      description = "Expected filesystem types and sources for mounted model stores.";
     };
     storeReserves = lib.mkOption {
       type = lib.types.attrsOf lib.types.ints.unsigned;
@@ -215,8 +240,16 @@ in
         message = "services.local-models.stores must be absolute paths";
       }
       {
-        assertion = lib.all (name: stores ? ${name}) (cfg.mountedStores ++ lib.attrNames cfg.storeReserves);
+        assertion = lib.all (name: stores ? ${name}) (
+          cfg.mountedStores ++ lib.attrNames cfg.storeReserves ++ lib.attrNames cfg.storeMounts
+        );
         message = "services.local-models.mountedStores and storeReserves must name stores";
+      }
+      {
+        assertion =
+          cfg.cacheTiers == null
+          || (cfg.storeMounts ? ${cfg.defaultStore} && cfg.cacheTiers.external.mountSpec != null);
+        message = "Model tiers require expected media and external mount identities";
       }
       {
         assertion = !lib.elem root mountedPaths;

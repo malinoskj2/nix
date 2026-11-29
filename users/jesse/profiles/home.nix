@@ -47,12 +47,23 @@
     };
     defaultStore = "media";
     mountedStores = [ "media" ];
+    storeMounts.media = {
+      types = [
+        "nfs"
+        "nfs4"
+      ];
+      source = "192.168.1.200:/media/models";
+    };
     # The media host's drive also takes its media downloads.
     storeReserves.media = 1024;
     cacheTiers = {
       external = {
         store = "external";
         mount = "/mnt/ext-ssd";
+        mountSpec = {
+          types = [ "ext4" ];
+          source = "/dev/disk/by-label/ext-ssd";
+        };
         maxBytes = 860000000000;
         modelBelowBytes = 200000000000;
         freeBytes = 10000000000;

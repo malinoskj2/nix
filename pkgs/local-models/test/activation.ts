@@ -59,6 +59,11 @@ try {
     assert.equal(deployed['defaultStore'], 'media')
     assert(Object.values(consumer).every((entry) => (object(entry)['store'] ?? 'media') === 'media'))
     const tiers = object(deployed['cacheTiers'])
+    assert.deepEqual(object(object(deployed['storeMounts'])['media']), {
+      source: '192.168.1.200:/media/models',
+      types: ['nfs', 'nfs4'],
+    })
+    assert.equal(object(object(tiers['external'])['mountSpec'])['source'], '/dev/disk/by-label/ext-ssd')
     assert.equal(object(tiers['install'])['maxBytes'], 200_000_000_000)
     assert.equal(object(tiers['install'])['modelBelowBytes'], 50_000_000_000)
     assert.equal(object(tiers['external'])['modelBelowBytes'], 200_000_000_000)

@@ -15,19 +15,20 @@ systemctl --user start local-models-sync.service
 journalctl --user -u local-models-sync.service -f
 ```
 
-Hub downloads stream from the HTTP endpoint for the pinned revision without a
-50 GB per-file limit. Cache repairs
-hold the Hub's per-blob lock through verification and snapshot publication.
-While waiting for that lock, the sync checks whether the peer's partial file
-is growing and applies the same stall deadline.
-Downloads and verification of files of 1 GiB or more log progress every 5 minutes
-(`LOCAL_MODELS_PROGRESS_SECONDS`). After 15 minutes without progress
-(`LOCAL_MODELS_STALL_SECONDS`), the sync logs the stalled file and exits with
-status 75. Systemd restarts the sync a minute later. Other failures wait for
-the next request. A restart resumes partial Hub `.incomplete` blobs and
-standalone `.part` files and skips files already verified.
-When a standalone server ignores a resume request and sends the whole file,
-the sync keeps the existing partial until the new download passes verification.
+Online sync downloads a missing file into a local spool. It resumes partial
+files and verifies the pinned digest before publishing to media. A stopped
+transfer can leave a partial file in `$MODEL_ROOT/.state/download-spool`.
+Leave room on the install filesystem for the largest missing file.
+
+Transfers and local verification of files of 1 GiB or more log progress
+every 5 minutes. Set `LOCAL_MODELS_PROGRESS_SECONDS` to change the interval.
+After 15 minutes without progress, sync exits with status 75 and systemd
+retries after a minute. Set `LOCAL_MODELS_STALL_SECONDS` to change the deadline.
+
+`local-models import-only` imports verified local files and uses the matching
+catalog and retained manifests. It leaves pending service requests, existing
+media files, and legacy copies in place. Missing input is reported without
+accessing download endpoints or pruning. Use this command for cutover staging.
 
 ## Stores
 
@@ -68,8 +69,9 @@ Copies are staged with rsync, checked, and renamed after a successful
 transfer. When a complete copy cannot fit in temporary free space, the
 launcher uses the existing slower tier. If media is unavailable, a load
 that needs it fails before the command starts or any cached copy is evicted.
-Already cached models can still load. A failed copy leaves prior cache
-entries in place.
+Already cached models can still load. When a cache operation fails, the
+launcher uses a readable, verified slower tier. A failed copy leaves prior
+cache entries in place.
 
 ### The media host's store
 
@@ -79,25 +81,17 @@ root of its 14 TB drive and exports it over NFS to `home` only, like
 (`hosts/home/media-share.nix`); the mount is soft, so a lost connection
 returns I/O errors instead of hanging, and boot never waits for it.
 
-`services.local-models.mountedStores` lists `media` as a mount point of
-another filesystem. Sync and activation never create it, and an entry in it
-reads `missing` ("Store media at /mnt/media-models is unavailable") unless
-the share is mounted,
-so nothing is ever written into the empty mount point on the system drive.
-Sync pins the filesystem it found there and checks it again before and after
-each download, before publishing an alias and before each removal; if the
-path now leads to another directory, that work fails instead. Pruning skips
-the store while unmounted. Import candidates in other stores that can't be
-read, such as an unreachable share, are skipped and the file is downloaded
-into its own store; errors in that store still fail the file. Sandboxes bind
-the store only while a filesystem other than autofs is mounted on it. `services.local-models.storeReserves.media`
-keeps 1 TiB free on that drive for the media host's own downloads: a file
-that would leave less is reported missing instead of downloaded.
+The host requires the expected NFS export at the exact media mount point and
+the labeled ext4 device at the external SSD mount point. Writers open the
+verified directory and use that handle throughout staging and publication.
+The synchronizer and Strata publisher share a lock and keep 1 TiB free on
+media for the media host's own downloads.
 
-Weights in this store travel the network twice: from the Hub to `home`, then
-to the media host over NFS, and verification reads each file back once after
-it lands. An interrupted transfer resumes from its partial file on the next
-sync, and a soft-mount I/O error marks only that file missing.
+The first copy from a legacy store is checked against its pinned digest
+locally. The publisher uses rsync transfer verification and records the
+published file's metadata. Subsequent syncs use that metadata, including
+matching records from the previous deployment. Existing media files without
+matching verification metadata are reported for review and preserved.
 
 The DeepSeek V4.1 Flash entries live here as storage only, with `"status":
 "storage-only"`: no runtime or OpenCode profile uses them, and none fits
@@ -147,24 +141,14 @@ and standard `huggingface/blobs` and revision snapshot layout. Standalone files
 require HTTPS URLs and SHA-256. No wildcard or floating revision is used at run
 time. `runtimeSources` records implementation commits; it does not install code.
 
-Complete files are verified locally before any network request. Verification
-stamps are keyed by content identity and filesystem identity, size, mtime and
-ctime; changed files are hashed again. Alias, formatting and executable changes
-do not invalidate weights. Missing/damaged files are repaired individually.
-Damaged copies of wanted files are kept for inspection until their repository
-is pruned.
-New aliases publish only after all required files and dependencies are ready;
-a failed update retains the previous working alias but reports the new entry's
-failure. Views contain links, not duplicated checkpoints.
+Before downloading, the synchronizer checks the declared import paths,
+legacy stores, and Hub caches. It verifies local inputs and copies approved
+bytes to media. It never changes legacy weights. Existing consumers continue
+to work until explicitly migrated.
 
-Before downloading, the synchronizer verifies declared existing project files,
-the host/sandbox HF caches and reusable shared blobs. Project imports use a
-reflink where supported, otherwise a copy. They never hardlink mutable project
-weights or alter existing consumers. Budget for a copy on filesystems without
-reflinks. H3's flat `.models` layout is imported this way; its manifests stay
-intact. Existing consumers continue to work until explicitly migrated. At least
-the next file's full size plus 2 GiB must be free before a transfer; interrupted
-Hub files remain resumable. Check disk headroom before enabling the full catalog.
+New aliases publish only after required files and dependencies are ready.
+A failed update preserves the previous canonical alias and its files while
+reporting the new entry's failure. Views contain links to published data.
 
 Every successful deployment creates `.state/pending` and starts the path watcher
 and service without waiting for transfers. Neither unit is attached to a boot
@@ -179,44 +163,17 @@ to reach the user manager do not fail deployment; pending is retained.
 
 ## Pruning
 
-After syncing, the pruner checks media for files that no enabled or retained entry references and removes stale aliases and views.
+The tiered deployment preserves canonical files and previous views. Sync
+does not delete them, and `local-models prune` refuses to apply removals.
+This protects direct readers, including sandboxes and voice processes that
+can resolve a path before they open its files.
 
-- entries removed from the catalog: their Hub snapshots and blobs, standalone
-  `files/<digest>/` folders, views and `by-name` aliases;
-- old revisions after the new revision publishes. While the new revision
-  downloads or has failed, the previous canonical alias and its files stay;
-- views no alias reaches any more, and aliases of disabled entries.
-
-Live files are found by following each enabled entry's canonical alias, every enabled and
-retained entry's declared files, and the views of disabled entries. A blob
-shared with anything still live survives. A Hub blob with a digest pinned by
-the catalog also survives, even without a snapshot link.
-Pruning works inside media's `huggingface/` and `files/` and the root's
-`views/`, `source-by-name/`, and `by-name/`, and
-within `huggingface/` only in repository folders the store has managed
-(`.state/managed.json`, seeded from the catalog and the verification stamps), so
-other tools' downloads into `HF_HUB_CACHE` are left alone. Inside a managed
-repository folder, though, the store owns every snapshot. A store that is
-absent is skipped. The legacy external and install files remain available
-for offline import until the host migration is verified. The cache manager
-evicts its own `tier-cache/` copies.
-
-A file some process holds open or maps, such as a model loaded under a GPU
-reservation, is deferred to the next run. Only processes the service can
-inspect count, which on the host includes sandboxed agents running as Jesse.
-Every removal and deferral is logged with its path, size and reason:
-
-```sh
-journalctl --user -u local-models-sync.service | grep prune:
-local-models prune --dry-run   # what would go and how much space it frees
-local-models prune             # prune now, without syncing
-```
-
-Pruning fails closed. A catalog that is missing, truncated, invalid or empty
-stops the run before anything is synchronized or deleted. While
-`.state/retained.json` is absent or malformed, or comes from another deployment
-than `catalog.json` (both carry the build's `generation`, and activation links
-them one after the other), nothing is pruned.
+Use `local-models prune --dry-run` for a read-only preview. It lists stale
+aliases, views, and unreferenced media paths known to the catalog. Keep all
+candidates until the rollback window is closed and a maintenance operation
+has reviewed the exact paths, inventoried sole copies, verified a backup,
+and stopped direct readers. The SSD cache independently evicts its own
+complete copies while honoring leases and pins.
 
 See [systemd.path](https://www.freedesktop.org/software/systemd/man/latest/systemd.path.html)
 for its post-exit check and
