@@ -1,8 +1,8 @@
 # Agent team
 
-In an Orca context, resolve the recipient from the current roster before sending team work. Use the preferred name when present, even if its role is unset or it is paused. When the name is absent, use the sole bot explicitly assigned the role. Treat duplicate names or multiple matches for a fallback role as ambiguous, even if only one is active. Use the role field from Orca settings. A bot's description is free text.
+In an Orca context, resolve the recipient from the local bots and paired servers listed in `result.bots`. Use the preferred name when present, even if its role is unset or it is paused. When the name is absent, use the sole bot explicitly assigned the role. Treat duplicate names or multiple matches for a fallback role as ambiguous, even if only one is active. Use the role field from Orca settings. A bot's description is free text.
 
-Report ambiguity, absence, roster failure, a failed send, or missing Orca context and skip the affected request.
+If Orca reports an unreachable paired server, report the roster as unavailable and skip the handoff, even when the command succeeds. Report ambiguity, absence, roster failure, a failed send, or missing Orca context and skip the affected request.
 
 | Responsibility | Preferred bot | Orca role |
 | --- | --- | --- |
@@ -19,8 +19,9 @@ agent_team_bot() (
   set -o pipefail
   "${ORCA_CLI_COMMAND:-orca}" bot list --json |
     jq -e --arg name "$1" --arg role "$2" '
-      if .ok == true and (.result.bots | type) == "array" then .result.bots
-      else error("Orca bot roster unavailable")
+      if .ok != true or (.result.bots | type) != "array" then error("Orca bot roster unavailable")
+      elif (.result.unreachable // []) != [] then error("Orca bot roster unavailable (paired server unreachable)")
+      else .result.bots
       end
       | map(select((.name | ascii_downcase) == ($name | ascii_downcase))) as $named
       | (if $named == [] then map(select(.role == $role)) else $named end)
