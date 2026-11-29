@@ -3,7 +3,7 @@ import { randomBytes } from 'node:crypto'
 import { writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
-import { inspect } from 'node:util'
+import { inspect, stripVTControlCharacters } from 'node:util'
 import { guarded, start, stop } from './processes.ts'
 
 export interface ListedModel {
@@ -137,7 +137,7 @@ export interface OpenCodeConfiguration {
 export const REASONING_EFFORTS = ['xhigh', 'medium', 'low'] as const
 
 export function opencodeMajor(version: string): number {
-  const major = /^(?:opencode\s+)?v?(\d+)\./u.exec(version.trim())?.[1]
+  const major = /^(?:opencode\s+)?v?(\d+)\./u.exec(stripVTControlCharacters(version).trim())?.[1]
   if (!major) throw new Error(`Unrecognized OpenCode version: ${inspect(version)}`)
   return Number(major)
 }

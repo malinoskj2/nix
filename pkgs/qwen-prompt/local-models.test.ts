@@ -10,7 +10,7 @@ const timeout = 60000
 const local = { SCENARIO: 'local', OPENCODE_LOCAL_MODELS: '1', EXIT_CODE: '5' }
 
 test('only chat-shaped invocations start the local models', () => {
-  for (const argv of [[], ['--continue'], ['.'], ['/work/project'], ['run', 'hello'], ['serve'], ['web'], ['acp']]) {
+  for (const argv of [[], ['--continue'], ['.'], ['/work/project'], ['run', 'hello'], ['mini'], ['serve'], ['web'], ['acp']]) {
     assert(needsLocalModels(argv), argv.join(' '))
   }
   for (const argv of [['--version'], ['run', '--help'], ['auth', 'login'], ['models'], ['mcp', 'list'], ['upgrade']]) {
@@ -193,4 +193,38 @@ test('an explicit server keeps the saved arguments and owns its own model select
   }).result
   assert.equal(selected.code, 1)
   assert.match(selected.stderr, /Select the model in OpenCode when connecting with --server/u)
+})
+
+test('a conflicting CLI model stops before OpenCode starts or books GPU time', { timeout }, async t => {
+  const f = fixture(t)
+  const pick = { ...local, QWEN_OPENCODE_STARTUP_MODEL: 'local/qwen3.8-27b' }
+  for (const args of [
+    ['run', '--model', 'venice/qwen3.8-27b'],
+    ['run', '--model=venice/qwen3.8-27b'],
+    ['mini', '-m', 'venice/qwen3.8-27b'],
+    ['mini', '-m=venice/qwen3.8-27b'],
+    ['run', '-cm=venice/qwen3.8-27b'],
+    ['run', '--model'],
+  ]) {
+    const result = await f.run('opencode-local', args, pick).result
+    assert.equal(result.code, 1, args.join(' '))
+    assert.match(result.stderr, /model option conflicts with the Orca selection/u)
+  }
+  assert.equal(f.maybeRead('local.capture'), '')
+  assert.deepEqual(f.events(), [])
+})
+
+test('model flags preserve CLI intent without a pick and allow a matching pick or literal prompt', { timeout }, async t => {
+  const f = fixture(t)
+  for (const noPick of [['run', '-m=venice/qwen3.8-27b', 'prompt'], ['mini', '-m=venice/qwen3.8-27b', '--prompt', 'prompt']]) {
+    const unchanged = await f.run('opencode-local', noPick, { ...local, OPENCODE_LOCAL_MODELS: undefined }).result
+    assert.equal(unchanged.code, 5, unchanged.stderr)
+    assert.deepEqual(captured(f).argv, noPick)
+  }
+  const model = 'local/qwen3.8-27b'
+  for (const args of [['run', `--model=${model}#high`], ['run', '--', '--model=venice/qwen3.8-27b']]) {
+    const result = await f.run('opencode-local', args, { ...local, QWEN_OPENCODE_STARTUP_MODEL: model }).result
+    assert.equal(result.code, 5, result.stderr)
+    assert.deepEqual(captured(f).argv, ['run', '--standalone', ...args.slice(1)])
+  }
 })
