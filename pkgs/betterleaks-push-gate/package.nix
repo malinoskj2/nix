@@ -1,4 +1,5 @@
 {
+  callPackage,
   coreutils,
   gh,
   git,
@@ -11,6 +12,7 @@
 
 let
   inherit (unstable) betterleaks;
+  config = ./betterleaks.toml;
 
   wrap =
     {
@@ -52,10 +54,11 @@ writeShellApplication {
     coreutils
     git
   ];
-  text = builtins.readFile ./pre-push.sh;
+  text = lib.replaceString "@config@" "${config}" (builtins.readFile ./pre-push.sh);
 
   passthru = {
-    inherit betterleaks;
+    inherit betterleaks config;
+    tests.allowlist = callPackage ./tests.nix { inherit betterleaks config; };
     git = wrap {
       package = git;
       bin = "git";

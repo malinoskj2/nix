@@ -273,8 +273,9 @@ export class Push {
 
   private async scan(gitDir: string, range: string): Promise<void> {
     // Compare each merge to its parents and ignore contributor-controlled allow comments.
+    const config = process.env["AGENT_PUSH_BETTERLEAKS_CONFIG"];
     const result = await command("betterleaks", [
-      "git", "--no-banner", "--redact", "--verbose", "--ignore-gitleaks-allow",
+      "git", "--no-banner", ...(config === undefined ? [] : ["--config", config]), "--redact", "--verbose", "--ignore-gitleaks-allow",
       "--log-level", "warn", `--log-opts=-m ${range}`, ".",
     ], gitDir, gitEnvironment(gitDir));
     if (!result.ok) {

@@ -50,7 +50,7 @@ for update in "${updates[@]}"; do
   ((count)) || continue
 
   printf 'betterleaks pre-push: scanning %s commit(s) for %s -> %s\n' "$count" "$local_ref" "$remote_ref" >&2
-  betterleaks git --no-banner --redact --verbose --log-level warn --log-opts="${range[*]}" . >&2 ||
+  betterleaks git --no-banner --config @config@ --redact --verbose --log-level warn --log-opts="${range[*]}" . >&2 ||
     refuse "betterleaks found secrets or failed in $local_ref -> $remote_ref (status $?)"
   scanned=$((scanned + count))
 done

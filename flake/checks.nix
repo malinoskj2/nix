@@ -71,6 +71,7 @@
           agent-egress = self'.packages.agent-egress.tests.egress;
           agent-mail = self'.packages.agent-mail.tests.mail;
           agent-push = self'.packages.agent-push.tests.push;
+          betterleaks-allowlist = self'.packages.betterleaks-push-gate.tests.allowlist;
           rust-deny-template =
             pkgs.runCommand "rust-deny-template"
               {

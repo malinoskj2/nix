@@ -1,4 +1,5 @@
 {
+  betterleaks-push-gate,
   esbuild,
   git,
   lib,
@@ -41,6 +42,7 @@ let
     ];
     text = ''
       unset NODE_OPTIONS NODE_PATH NODE_COMPILE_CACHE NODE_V8_COVERAGE NODE_CHANNEL_FD NODE_CHANNEL_SERIALIZATION_MODE NODE_REDIRECT_WARNINGS NODE_USE_ENV_PROXY
+      export AGENT_PUSH_BETTERLEAKS_CONFIG=${betterleaks-push-gate.config}
       exec ${lib.getExe nodejs-slim} --jitless --use-openssl-ca ${scripts}/gateway.mjs "$@"
     '';
   };
@@ -77,6 +79,8 @@ symlinkJoin {
         ''
           cc ${./mdwe-exec.c} -o mdwe-exec
           export PATH="$PWD:$PATH"
+          grep -qF 'AGENT_PUSH_BETTERLEAKS_CONFIG=${betterleaks-push-gate.config}' ${server}/bin/agent-push
+          grep -qF '"--config"' ${scripts}/gateway.mjs
           cp ${./push.test.ts} push.test.ts
           HOME=$TMPDIR node --test push.test.ts
           touch "$out"

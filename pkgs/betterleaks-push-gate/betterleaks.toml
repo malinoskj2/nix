@@ -1,0 +1,12 @@
+title = "push gate"
+
+[extend]
+useDefault = true
+
+[[allowlists]]
+description = "secret-unlock identifiers, not secrets"
+condition = "AND"
+targetRules = ["generic-password"]
+paths = ['''^pkgs/secret/secret-unlock[^/]*\.mts$''']
+regexTarget = "match"
+regexes = ['''^password(: Buffer,?| = this\.#newPassword\(\))$''']
