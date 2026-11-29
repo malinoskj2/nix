@@ -3,9 +3,17 @@ import { rm, symlink } from 'node:fs/promises'
 import test from 'node:test'
 
 import { forwardingReply, isCompactionRequest } from './canned-open-code.fixture.ts'
-import { fixture, generatedPrompt, modelFixtures } from './launcher.fixture.ts'
+import { fixture, generatedPrompt, modelFixtures, until } from './launcher.fixture.ts'
+import { localEntries } from './local-models.ts'
+import { opencodeMajor } from './open-code.ts'
+import { settings } from './settings.ts'
 
 const opencode = process.env['QWEN_TEST_OPENCODE']
+const script = process.env['QWEN_TEST_SCRIPT']
+
+test('accepts the OpenCode version banner when the terminal enables color', () => {
+  assert.equal(opencodeMajor('\u001b[1mopencode\u001b[0m \u001b[2mv\u001b[0m\u001b[1m2.3.0\u001b[0m\n'), 2)
+})
 
 test('installed qwen-prompt forwards generated stdin and tools through OpenCode 2 at 16k', {
   timeout: 35000, skip: !opencode && 'Set QWEN_TEST_OPENCODE to the installed OpenCode 2.x binary',
@@ -48,5 +56,42 @@ test('installed qwen-prompt forwards generated stdin and tools through OpenCode 
   assert(requests.some(request => !isCompactionRequest(request.messages) &&
     Array.isArray(request.tools) && request.tools.length),
     'OpenCode must send coding tools to the backend')
+  assert(f.released())
+})
+
+test('installed OpenCode mini sends a matching picker selection to its local backend and releases the reservation', {
+  timeout: 60000, skip: (!opencode || !script) && 'Set QWEN_TEST_OPENCODE and QWEN_TEST_SCRIPT',
+}, async t => {
+  assert(opencode && script && process.env['QWEN_TEST_BIN'])
+  const f = fixture(t)
+  const [alias, filename] = modelFixtures.bonsai
+  const model = `local/${alias}`
+  const context = localEntries(settings(f.env)).entries[alias]?.profile.context
+  assert(context)
+  const prompt = 'Reply with the local fixture answer.'
+  const launcher = f.run(script, ['-qec',
+    'stty cols 120 rows 35 && printf "%s" "$$" > "$FIXTURE/mini.pid" && exec "$QWEN_TEST_BIN/opencode-local" mini --model "$QWEN_OPENCODE_STARTUP_MODEL" --prompt "$MINI_FIXTURE_PROMPT"',
+    '/dev/null',
+  ], {
+    SCENARIO: 'forwarding', HOME: f.root, TERM: 'xterm-256color',
+    MINI_FIXTURE_PROMPT: prompt,
+    QWEN_LOCAL_OPENCODE: opencode, QWEN_OPENCODE_STARTUP_MODEL: model, QWEN_SERVER_STOP_SECONDS: '1',
+    OPENCODE_LOCAL_MODELS: '1', OPENCODE_DISABLE_MODELS_FETCH: 'true',
+    OPENCODE_CONFIG_CONTENT: JSON.stringify({ enabled_providers: ['local'], small_model: model, warming: false }),
+    HTTP_PROXY: 'http://127.0.0.1:1', HTTPS_PROXY: 'http://127.0.0.1:1', ALL_PROXY: 'http://127.0.0.1:1', NO_PROXY: '127.0.0.1',
+    EXPECT_CONTEXT: String(context), EXPECT_MODEL: filename, EXPECT_DEFAULT: alias, EXPECT_VRAM: 'any',
+  }, 'pipe')
+  let transcript = ''
+  launcher.child.stdout?.on('data', (text: string) => { transcript = (transcript + text).slice(-4000) })
+  await until(() => transcript.includes(forwardingReply) || launcher.child.exitCode !== null, () => transcript + launcher.stderr())
+  assert(transcript.includes(forwardingReply), transcript + launcher.stderr())
+  const first: unknown = JSON.parse(f.read('api.ndjson').split('\n', 1)[0] ?? '')
+  assert(first && typeof first === 'object' && 'model' in first)
+  assert.equal(first.model, alias)
+  assert.deepEqual(f.events(), ['queued', 'acquire'])
+  process.kill(Number(f.read('mini.pid')), 'SIGTERM')
+  const result = await launcher.result
+  assert.equal(result.code, 130, result.stdout + result.stderr)
+  assert.deepEqual(f.events(), ['queued', 'acquire', 'release'])
   assert(f.released())
 })

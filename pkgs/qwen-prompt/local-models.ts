@@ -7,7 +7,7 @@ import type { Entry } from './interactive.ts'
 import type { Settings } from './settings.ts'
 
 const CONTEXT = 65536
-const CHAT_COMMANDS = new Set(['acp', 'run', 'serve', 'web'])
+const CHAT_COMMANDS = new Set(['acp', 'mini', 'run', 'serve', 'web'])
 const INFO_FLAGS = new Set(['-h', '--help', '-v', '--version'])
 
 const DENSE = [
@@ -104,7 +104,7 @@ function standalone(argv: readonly string[]): string[] {
   if (argv.includes('--standalone') || hasServer(argv)) return [...argv]
   const [first, ...rest] = argv
   if (first === 'acp' || first === 'serve') return [...argv]
-  return first === 'run' || first === 'web' || first === 'models'
+  return first === 'mini' || first === 'run' || first === 'web' || first === 'models'
     ? [first, '--standalone', ...rest]
     : ['--standalone', ...argv]
 }

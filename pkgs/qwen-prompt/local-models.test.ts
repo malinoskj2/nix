@@ -10,7 +10,7 @@ const timeout = 60000
 const local = { SCENARIO: 'local', OPENCODE_LOCAL_MODELS: '1', EXIT_CODE: '5' }
 
 test('only chat-shaped invocations start the local models', () => {
-  for (const argv of [[], ['--continue'], ['.'], ['/work/project'], ['run', 'hello'], ['serve'], ['web'], ['acp']]) {
+  for (const argv of [[], ['--continue'], ['.'], ['/work/project'], ['run', 'hello'], ['mini'], ['serve'], ['web'], ['acp']]) {
     assert(needsLocalModels(argv), argv.join(' '))
   }
   for (const argv of [['--version'], ['run', '--help'], ['auth', 'login'], ['models'], ['mcp', 'list'], ['upgrade']]) {
@@ -208,10 +208,11 @@ test('a conflicting CLI model stops before OpenCode starts or books GPU time', {
 
 test('model flags preserve CLI intent without a pick and allow a matching pick or literal prompt', { timeout }, async t => {
   const f = fixture(t)
-  const noPick = ['run', '-m=venice/qwen3.8-27b', 'prompt']
-  const unchanged = await f.run('opencode-local', noPick, { ...local, OPENCODE_LOCAL_MODELS: '0' }).result
-  assert.equal(unchanged.code, 5, unchanged.stderr)
-  assert.deepEqual(captured(f).argv, noPick)
+  for (const noPick of [['run', '-m=venice/qwen3.8-27b', 'prompt'], ['mini', '-m=venice/qwen3.8-27b', '--prompt', 'prompt']]) {
+    const unchanged = await f.run('opencode-local', noPick, { ...local, OPENCODE_LOCAL_MODELS: undefined }).result
+    assert.equal(unchanged.code, 5, unchanged.stderr)
+    assert.deepEqual(captured(f).argv, noPick)
+  }
   const model = 'local/qwen3.8-27b'
   for (const args of [['run', `--model=${model}#high`], ['run', '--', '--model=venice/qwen3.8-27b']]) {
     const result = await f.run('opencode-local', args, { ...local, QWEN_OPENCODE_STARTUP_MODEL: model }).result
