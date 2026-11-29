@@ -128,6 +128,7 @@
           "council"
           "agent-sandbox"
           "agent-egress"
+          "agent-mail"
           "agent-push"
           "secret"
           "ai-usage"

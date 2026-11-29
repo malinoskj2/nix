@@ -328,26 +328,26 @@ either way.
 be rotated and revoked on its own:
 
 - `secrets.host.fastmail-token`, owned by jesse at `/run/secrets/fastmail-token`,
-  for host programs such as Tohru, which send it as
-  `Authorization: Bearer <token>`.
-- `agentBroker.secrets.fastmail-token-agent`, which sandboxes never see. The
-  egress proxy adds it as `Authorization: Bearer <token>` to every HTTPS
-  request to `api.fastmail.com`: the JMAP session at
-  `https://api.fastmail.com/jmap/session` and the API, upload and download URLs
-  it returns. Fastmail doesn't echo request headers. A sandboxed client sends
-  no credential, or any placeholder it insists on.
+  for host programs, which send it as `Authorization: Bearer <token>`.
+- `agentBroker.secrets.fastmail-token-agent`, which only the
+  [mail broker](agent-mail.md) reads. The egress proxy doesn't inject it:
+  a raw token in a sandbox could read the whole account and send as anyone.
 
-Create each token in Fastmail's settings with only the scopes it needs, then:
+The broker also reads `agentBroker.secrets.agent-mail-domain`, the agents' mail
+domain on one line, which stays out of the public repository.
+
+Create each token in Fastmail's settings with only the scopes it needs (the
+agents' token needs mail and submission), then:
 
 ```sh
 secret add fastmail-token         # or rotate; prompts without echo
 secret add fastmail-token-agent
+secret add agent-mail-domain      # the bare domain, such as example.com
 secret apply
 ```
 
-`agent-egress status` on the host shows whether the agents' value is deployed.
-Until it is, sandboxed requests to `api.fastmail.com` get `503` with
-`{"error":"credential_unavailable"}`.
+Until both broker secrets are deployed, `agent-broker-mail` stays stopped and
+`agent-mail` reports that the broker isn't running.
 
 ### Google Drive
 

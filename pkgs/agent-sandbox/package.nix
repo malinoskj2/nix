@@ -1,4 +1,5 @@
 {
+  agent-mail,
   agent-push,
   antigravity-cli,
   at-spi2-core,
@@ -416,6 +417,7 @@ let
           NODE_USE_ENV_PROXY = "1";
           AGENT_SANDBOX_EGRESS = "1";
           AGENT_PUSH_SOCKET = "/run/agent-push/push.sock";
+          AGENT_MAIL_SOCKET = "/run/agent-mail/mail.sock";
         }
       )
     )
@@ -634,6 +636,7 @@ let
       ]))
       redis
       ripgrep
+      agent-mail.client
       agent-push.client
       runnerClient
       rust-analyzer

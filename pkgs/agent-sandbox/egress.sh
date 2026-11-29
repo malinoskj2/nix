@@ -23,6 +23,18 @@ egress_control() {
   printf '%s\n' "$reply"
 }
 
+# The bot whose home holds the workdir, on resolved paths. Workers get no mailbox.
+mail_bot() {
+  local here bots rel
+  here=$(cd "$workdir" 2>/dev/null && pwd -P) || return 1
+  bots=$(cd "$HOME/.orca/bots" 2>/dev/null && pwd -P) || return 1
+  [[ $here == "$bots"/?* ]] || return 1
+  rel=${here#"$bots"/}
+  rel=${rel%%/*}
+  [[ $rel =~ ^[a-z][a-z0-9-]{0,31}$ ]] || return 1
+  printf '%s\n' "$rel"
+}
+
 egress_init() {
   local network group gid
   if [[ ! -r $egress_config ]]; then
@@ -62,6 +74,11 @@ egress_init() {
   push=$(jq -r '.sandbox.push // empty' "$egress_config")
   if [[ -n $push && -d $push ]]; then
     egress_args+=(--volume "$push:/run/agent-push:ro")
+  fi
+  local mail bot
+  mail=$(jq -r '.sandbox.mail // empty' "$egress_config")
+  if [[ -n $mail ]] && bot=$(mail_bot) && [[ -d $mail/$bot ]]; then
+    egress_args+=(--volume "$mail/$bot:/run/agent-mail:ro")
   fi
   egress_runner_args=(--egress-config "$egress_config" --egress-env "$AGENT_SANDBOX_EGRESS_ENV")
 }
