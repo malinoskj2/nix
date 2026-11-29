@@ -14,7 +14,7 @@ import time
 import unittest
 from unittest.mock import patch
 
-from local_models import Sync, locked, main, validate, prepare_reference, split
+from local_models import STALLED, Sync, Watch, locked, main, validate, prepare_reference, split
 
 
 def file_spec(name="model.bin", content=b"model", revision="a" * 40, repository="fixture/model"):
@@ -290,6 +290,93 @@ class Synchronization(unittest.TestCase):
         self.assertEqual(partial.read_bytes(), b"mo")
         self.assertTrue(self.sync())
         self.assertEqual(partial.read_bytes(), b"mo")
+
+    def test_watch_logs_progress_and_reports_a_stall(self):
+        moved, stalled = [0], threading.Event()
+
+        def measure():
+            moved[0] += 1 if moved[0] < 3 else 0
+            return moved[0]
+
+        output = io.StringIO()
+        with patch("local_models.sys.stderr", output):
+            with Watch("fixture", 10, measure, interval=1, stall=1.5, on_stall=stalled.set):
+                self.assertTrue(stalled.wait(30))
+        self.assertRegex(output.getvalue(), r"fixture: \d B of 10 B, \d B/s")
+        self.assertIn("fixture: no progress at 3 B of 10 B", output.getvalue())
+
+    def test_watch_ends_quietly_when_the_transfer_finishes(self):
+        stalled = threading.Event()
+        with Watch("fixture", 10, lambda: 0, interval=1, stall=1, on_stall=stalled.set):
+            pass
+        self.assertFalse(stalled.is_set())
+
+    def test_watch_deadline_holds_while_measure_hangs(self):
+        hung, stalled = threading.Event(), threading.Event()
+
+        def measure():
+            hung.wait()
+            return 0
+
+        try:
+            begun = time.monotonic()
+            with Watch("fixture", 10, measure, interval=1, stall=1, on_stall=stalled.set):
+                self.assertTrue(stalled.wait(30))
+            self.assertLess(time.monotonic() - begun, 15)
+        finally:
+            hung.set()
+
+    def test_slow_verification_after_a_direct_download_is_not_a_stall(self):
+        content = os.urandom(4 * 8 * 1024**2)
+        spec = {
+            "url": "https://example.invalid/file.bin",
+            "path": "file.bin",
+            "target": "file.bin",
+            "size": len(content),
+            "sha256": hashlib.sha256(content).hexdigest(),
+        }
+        self.catalog = {"entries": {"base": entry([spec])}}
+        real, stalls = hashlib.sha256, []
+
+        class Slow:
+            def __init__(self, data=b""):
+                self.digest = real(data)
+
+            def update(self, block):
+                time.sleep(0.6)
+                self.digest.update(block)
+
+            def hexdigest(self):
+                return self.digest.hexdigest()
+
+        def curl(command, check):
+            Path(command[command.index("--output") + 1]).write_bytes(content)
+
+        settings = {"LOCAL_MODELS_STALL_SECONDS": "1", "LOCAL_MODELS_PROGRESS_SECONDS": "1"}
+        output = io.StringIO()
+        with (
+            patch.dict(os.environ, settings),
+            patch.object(Watch, "exit", staticmethod(lambda: stalls.append(True))),
+            patch("local_models.WATCHED_HASH", 0),
+            patch("local_models.subprocess.run", curl),
+            patch("local_models.hashlib.sha256", Slow),
+            patch("local_models.sys.stderr", output),
+        ):
+            sync = Sync(self.root, self.catalog)
+            self.assertTrue(sync.reconcile())
+        self.assertEqual(stalls, [], output.getvalue())
+        self.assertIn("base: file.bin: verifying:", output.getvalue())
+
+    def test_transferred_counts_incomplete_hub_blobs(self):
+        sync = Sync(self.root, self.catalog)
+        file = self.catalog["entries"]["base"]["files"][0]
+        store = sync.store({})
+        self.assertEqual(sync.transferred(file, store), 0)
+        blobs = store / "huggingface/models--fixture--model/blobs"
+        blobs.mkdir(parents=True)
+        (blobs / "done").write_bytes(b"complete")
+        (blobs / "next.incomplete").write_bytes(b"mod")
+        self.assertEqual(sync.transferred(file, store), 3)
 
     def test_requests_survive_transfer_and_request_at_exit(self):
         catalog = self.root / "catalog.json"
@@ -933,6 +1020,95 @@ class HubIntegration(unittest.TestCase):
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertTrue(requests)
                 self.assertEqual({request[1] for request in requests}, {"second.bin"})
+            finally:
+                server.shutdown()
+                server.server_close()
+                thread.join()
+
+    def test_stalled_hub_download_exits_for_restart_and_resumes(self):
+        content = os.urandom(12 * 1024**2)
+        sent = 11 * 1024**2
+        hang = threading.Event()
+        requests = []
+
+        class Handler(BaseHTTPRequestHandler):
+            def do_HEAD(self):
+                self.respond(False)
+
+            def do_GET(self):
+                self.respond(True)
+
+            def respond(self, body):
+                offset = int(self.headers.get("Range", "bytes=0-").split("=")[1].split("-")[0])
+                requests.append((self.command, offset))
+                self.send_response(206 if offset else 200)
+                self.send_header("Content-Length", str(len(content) - offset))
+                self.send_header("ETag", hashlib.sha256(content).hexdigest())
+                self.send_header("X-Repo-Commit", "a" * 40)
+                if offset:
+                    self.send_header("Content-Range", f"bytes {offset}-{len(content) - 1}/{len(content)}")
+                self.end_headers()
+                if not body:
+                    return
+                if hang.is_set():
+                    self.wfile.write(content[offset:sent])
+                    self.wfile.flush()
+                    time.sleep(30)
+                else:
+                    self.wfile.write(content[offset:])
+
+            def log_message(self, *_):
+                pass
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "catalog.json").write_text(
+                json.dumps({"entries": {"fixture": entry([file_spec(content=content)])}})
+            )
+            server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+            server.daemon_threads = True
+            thread = threading.Thread(target=server.serve_forever, daemon=True)
+            thread.start()
+            try:
+                import certifi
+
+                environment = {
+                    **os.environ,
+                    "HF_ENDPOINT": f"http://127.0.0.1:{server.server_port}",
+                    "HF_HUB_DISABLE_XET": "1",
+                    "HF_HUB_DISABLE_TELEMETRY": "1",
+                    "HF_HUB_DOWNLOAD_TIMEOUT": "60",
+                    "LOCAL_MODELS_STALL_SECONDS": "2",
+                    "SSL_CERT_FILE": certifi.where(),
+                }
+                environment.pop("CREDENTIALS_DIRECTORY", None)
+                command = [
+                    sys.executable,
+                    "-B",
+                    str(Path(__file__).with_name("local_models.py")),
+                    "sync",
+                    "--root",
+                    str(root),
+                ]
+                hang.set()
+                result = subprocess.run(command, env=environment, capture_output=True, text=True, timeout=60)
+                self.assertEqual(result.returncode, STALLED, result.stderr)
+                # The Hub writes in 10 MiB chunks.
+                self.assertIn("fixture: model.bin: downloading: no progress at 10.0 MiB of 12.0 MiB", result.stderr)
+                self.assertIn("in http_get", result.stderr)
+                blobs = root / "huggingface/models--fixture--model/blobs"
+                self.assertEqual([p.read_bytes() for p in blobs.glob("*.incomplete")], [content[: 10 * 1024**2]])
+                hang.clear()
+                requests.clear()
+                result = subprocess.run(command, env=environment, capture_output=True, text=True, timeout=60)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertIn(("GET", 10 * 1024**2), requests)
+                self.assertEqual(
+                    Sync(root, json.loads((root / "catalog.json").read_text()))
+                    .destination(file_spec(content=content))
+                    .read_bytes(),
+                    content,
+                )
             finally:
                 server.shutdown()
                 server.server_close()

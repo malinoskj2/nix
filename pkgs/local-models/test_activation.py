@@ -16,6 +16,7 @@ for unit in [service, path]:
 assert service["Service"]["Type"] == "oneshot"
 assert not service["Service"].get("RemainAfterExit", False)
 assert not service["Service"].get("Restart")
+assert service["Service"]["RestartForceExitStatus"] == 75
 assert service["Service"]["SetCredential"] == "hf-token:unconfigured"
 
 with tempfile.TemporaryDirectory() as directory:
