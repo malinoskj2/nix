@@ -1,4 +1,9 @@
-{ lib, pkgs, ... }:
+{
+  config,
+  lib,
+  pkgs,
+  ...
+}:
 {
   home.packages = [ pkgs.media-gallery ];
 
@@ -21,6 +26,7 @@
       RestartSec = 5;
       StateDirectory = "media-gallery-reviews";
       StateDirectoryMode = "0700";
+      Environment = "MEDIA_GALLERY_REVIEW_ORCA=${config.home.profileDirectory}/bin/orca-ide";
     };
     Install.WantedBy = [ "default.target" ];
   };

@@ -7,6 +7,7 @@
   mailcap,
   makeWrapper,
   nodejs_24,
+  openssl,
   stdenvNoCC,
   util-linux,
 }:
@@ -49,7 +50,10 @@ stdenvNoCC.mkDerivation {
   version = "1";
   src = ./.;
   nativeBuildInputs = [ makeWrapper ];
-  nativeCheckInputs = [ nodejs_24 ];
+  nativeCheckInputs = [
+    nodejs_24
+    openssl
+  ];
   dontBuild = true;
   doCheck = true;
   doInstallCheck = true;

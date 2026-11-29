@@ -1,12 +1,12 @@
 import { createReadStream, createWriteStream } from 'node:fs';
-import { readFile, stat } from 'node:fs/promises';
+import { stat } from 'node:fs/promises';
 import { setGlobalProxyFromEnv } from 'node:http';
 import type { IncomingMessage } from 'node:http';
 import { basename } from 'node:path';
 import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { isRecord } from './manifest.ts';
-import { sharedPublisherFile } from './review-access.ts';
+import { authorizePublisher } from './review-access.ts';
 import { parseSubmission, ReviewError, storeReview, uploadedAsset } from './reviews.ts';
 import type { IncomingAsset } from './reviews.ts';
 
@@ -59,7 +59,7 @@ async function* fileBytes(paths: string[]): AsyncGenerator<Buffer> {
   }
 }
 
-export async function uploadReview(base: string, data: Buffer): Promise<string> {
+export async function uploadReview(ticket: { origin: string; token: string }, data: Buffer): Promise<string> {
   const { key, options, ...draft } = parseSubmission(parseJson(data), localPath);
   const paths: string[] = [];
   const serialized = [];
@@ -85,11 +85,10 @@ export async function uploadReview(base: string, data: Buffer): Promise<string> 
     yield metadata;
     yield* fileBytes(paths);
   }
-  const publisher = (await readFile(sharedPublisherFile, 'utf8')).trim();
   const init: RequestInit & { duplex: 'half' } = {
     method: 'POST',
     headers: {
-      Authorization: `Bearer ${publisher}`,
+      Authorization: `Bearer ${ticket.token}`,
       'Content-Type': contentType,
       'Content-Length': String(length.length + metadata.length + bytes),
     },
@@ -98,7 +97,7 @@ export async function uploadReview(base: string, data: Buffer): Promise<string> 
     redirect: 'error',
     signal: AbortSignal.timeout(uploadTimeout),
   };
-  const reply = await fetch(`${base}/api/review-submissions`, init);
+  const reply = await fetch(`${ticket.origin}/api/review-submissions`, init);
   const result: unknown = await reply.json();
   if (reply.ok && isRecord(result) && typeof result['receipt'] === 'string') return result['receipt'];
   const error = isRecord(result) && typeof result['error'] === 'string' ? result['error'] : 'The hub refused the submission.';
@@ -141,6 +140,8 @@ class UploadStream {
 }
 
 export async function receiveReview(req: IncomingMessage, signal: AbortSignal): Promise<string> {
+  const publisher = authorizePublisher(req.headers.authorization);
+  if (publisher === undefined) throw new ReviewError('Submission access denied.', 403);
   const payloadSize = Number(req.headers['content-length']);
   if (req.headers['content-type'] !== contentType) throw new ReviewError('Expected a media gallery upload.', 415);
   if (!Number.isSafeInteger(payloadSize) || payloadSize < 4) throw new ReviewError('An upload requires Content-Length.', 411);
@@ -150,11 +151,15 @@ export async function receiveReview(req: IncomingMessage, signal: AbortSignal): 
   const metadataSize = (await stream.bytesOf(4)).readUInt32BE();
   if (metadataSize === 0 || metadataSize > metadataLimit) throw new ReviewError('Invalid review metadata length.');
   const draft = parseSubmission(parseJson(await stream.bytesOf(metadataSize)), assetDescription);
+  if (draft.key.repo !== publisher.key.repo || draft.key.change !== publisher.key.change) {
+    throw new ReviewError('The publisher ticket does not cover this repository and change.', 403);
+  }
   const mediaBytes = totalBytes(draft.options.flatMap(option => option.assets));
   if (stream.bytes + mediaBytes !== payloadSize) throw new ReviewError('Incorrect upload length.');
 
   const { key, round } = await storeReview({
     draft,
+    recipient: publisher.recipient,
     save: async (path, size) => {
       await pipeline(Readable.from(stream.take(size)), createWriteStream(path, { flags: 'wx' }), { signal });
     },

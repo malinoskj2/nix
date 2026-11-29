@@ -2,9 +2,9 @@ import { readFile } from 'node:fs/promises';
 import type { IncomingMessage } from 'node:http';
 import { join } from 'node:path';
 import type { Response } from './http.ts';
-import { authorizeReview } from './review-access.ts';
+import { authorizeReviewer } from './review-access.ts';
 import { receiveReview } from './review-upload.ts';
-import { addFrameNote, decideReview, readReview, ReviewError, reviewAsset, reviewIndex, reviewKey, reviewResult } from './reviews.ts';
+import { addFrameNote, decideReview, publicReview, readReview, ReviewError, reviewAsset, reviewIndex, reviewKey, reviewResult } from './reviews.ts';
 
 const limits = { body: 65_536 };
 const json = 'application/json; charset=utf-8';
@@ -43,12 +43,12 @@ async function mutate(req: IncomingMessage, res: Response, parts: string[]): Pro
     res.error(404, 'Review action not found.');
     return;
   }
-  if (!authorizeReview(req.headers.authorization, 'reviewer')) {
+  if (!authorizeReviewer(req.headers.authorization)) {
     throw new ReviewError('Open the reviewer access link to save decisions and notes.', 403);
   }
   const key = reviewKey(repo, change);
   const value = await body(req);
-  const saved = action === 'decision' ? decideReview(key, round, value) : addFrameNote(key, round, value);
+  const saved = action === 'decision' ? decideReview(key, round, value) : await addFrameNote(key, round, value);
   res.bytes(JSON.stringify(saved), json, { ...fresh, status: 201 });
 }
 
@@ -68,7 +68,7 @@ async function api(req: IncomingMessage, res: Response, parts: string[]): Promis
 
 function detail(parts: string[]): unknown {
   const [repo, change, id] = parts;
-  if (parts.length === 2) return readReview(reviewKey(repo, change));
+  if (parts.length === 2) return publicReview(reviewKey(repo, change));
   if (parts.length === 3 && id !== undefined) return reviewResult(reviewKey(repo, change), id);
   return undefined;
 }
@@ -99,7 +99,6 @@ export class ReviewRoutes {
       res.unsupported();
       return;
     }
-    if (!authorizeReview(req.headers.authorization, 'publisher')) throw new ReviewError('Submission access denied.', 403);
     if (this.#uploads >= 4) throw new ReviewError('The gallery is busy receiving reviews.', 503);
     this.#uploads += 1;
     try {

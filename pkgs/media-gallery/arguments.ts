@@ -4,7 +4,7 @@ import { statuses } from './manifest.ts';
 import type { Status } from './manifest.ts';
 
 const commands = ['init', 'batch', 'add', 'mark', 'edit', 'remove', 'section', 'list', 'serve', 'url', 'stop', 'hub',
-  'review-submit', 'review-result', 'review-access', '_run', '_review-notify'] as const;
+  'review-submit', 'review-result', 'review-access', '_run', 'review-ticket'] as const;
 type Command = typeof commands[number];
 type Scope = 'main' | Command;
 type Option = 'caption' | 'note' | 'ask' | 'section' | Status | 'dir' | 'title' | 'section-note' | 'all' | 'local' | 'port' | 'bind' | 'url' | 'discover';
@@ -63,7 +63,7 @@ const specs: Record<Scope, Spec> = {
     summary: 'publish a durable review round and print its receipt' },
   'review-result': { positional: { name: 'receipt', min: 1, max: 1 }, summary: 'read the decision for a review round' },
   'review-access': { summary: 'print the reviewer access link on the host' },
-  '_review-notify': { positional: { name: 'receipt dispatch reference', min: 3, max: 3 } },
+  'review-ticket': { positional: { name: 'repo/change dispatch', min: 2, max: 2 }, summary: 'issue a scoped publisher ticket on the host' },
   _run: { options: [{ ...value('port'), required: true }] },
 };
 

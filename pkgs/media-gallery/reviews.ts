@@ -4,10 +4,10 @@ import { mkdir, mkdtemp, rm } from 'node:fs/promises';
 import { extname, join } from 'node:path';
 import { config, GalleryError } from './config.ts';
 import { hasCode, isRecord } from './manifest.ts';
-import { contentType } from './media.ts';
+import { clipTimeline, contentType } from './media.ts';
 import type { Kind } from './manifest.ts';
 
-interface ChangeKey {
+export interface ChangeKey {
   repo: string;
   change: string;
 }
@@ -29,6 +29,16 @@ type Choice = { kind: 'approved'; option: string; feedback: string }
   | { kind: 'changes'; preferred: string | null; feedback: string };
 type Decision = Choice & { at: string };
 
+export interface ReviewRecipient {
+  dispatch: string;
+  sender: string;
+  origin: string;
+}
+
+type Delivery = { state: 'pending'; attempts: number; next: number; error?: string }
+  | { state: 'delivered'; attempts: number; message: string }
+  | { state: 'undeliverable'; attempts: number; error: string };
+
 interface FrameNote {
   id: string;
   option: string;
@@ -45,6 +55,8 @@ interface Round {
   options: ReviewOption[];
   decision: Decision | null;
   notes: FrameNote[];
+  recipient?: ReviewRecipient;
+  delivery?: Delivery;
 }
 
 export interface Review extends ChangeKey {
@@ -70,6 +82,23 @@ export class ReviewError extends GalleryError {
 const identifier = /^[a-z0-9][a-z0-9-]{0,63}$/u;
 const roundId = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/u;
 const assetFile = /^\d+-\d+\.[a-z0-9]{1,8}$/u;
+export const dispatchId = /^ctx_[a-z0-9]+$/u;
+
+export function recipientRecord(value: unknown): value is ReviewRecipient {
+  return isRecord(value) && typeof value['dispatch'] === 'string' && dispatchId.test(value['dispatch'])
+    && typeof value['sender'] === 'string' && /^orca_session_id:[0-9a-f-]{36}$/u.test(value['sender'])
+    && typeof value['origin'] === 'string' && value['origin'].startsWith('https://');
+}
+
+function deliveryRecord(value: unknown): value is Delivery {
+  if (!isRecord(value) || typeof value['attempts'] !== 'number' || !Number.isSafeInteger(value['attempts'])) return false;
+  if (value['state'] === 'pending') {
+    return typeof value['next'] === 'number' && Number.isFinite(value['next'])
+      && (value['error'] === undefined || typeof value['error'] === 'string');
+  }
+  return (value['state'] === 'delivered' && typeof value['message'] === 'string')
+    || (value['state'] === 'undeliverable' && typeof value['error'] === 'string');
+}
 
 export function reviewKey(repo: unknown, change: unknown): ChangeKey {
   if (!validId(repo) || !validId(change)) throw new ReviewError('Use lowercase letters, digits and hyphens for repo and change.');
@@ -162,6 +191,8 @@ function roundRecord(value: unknown): value is Round {
     && typeof value['title'] === 'string' && typeof value['text'] === 'string' && typeof value['submitted'] === 'string'
     && Array.isArray(value['options']) && value['options'].length > 0 && value['options'].every(reviewOptionRecord)
     && (value['decision'] === null || decisionRecord(value['decision']))
+    && (value['recipient'] === undefined || recipientRecord(value['recipient']))
+    && (value['delivery'] === undefined || deliveryRecord(value['delivery']))
     && Array.isArray(value['notes']) && value['notes'].every(frameNoteRecord);
 }
 
@@ -183,14 +214,23 @@ export function readReview(key: ChangeKey): Review | undefined {
   }
 }
 
-export function reviewResult(key: ChangeKey, id: string): { title: string; decision: Decision | null; label: string | undefined } | undefined {
-  const round = readReview(key)?.rounds.find(entry => entry.id === id);
-  if (!round) return undefined;
+function roundResult(round: Round) {
   const choice = round.decision;
   const selected = choice?.kind === 'approved' ? choice.option : choice?.preferred;
-  return { title: round.title, decision: choice, label: round.options.find(option => option.id === selected)?.label };
+  return { title: round.title, decision: choice, label: round.options.find(option => option.id === selected)?.label,
+    delivery: round.delivery ?? (round.recipient === undefined ? { state: 'unregistered' } : { state: 'waiting' }) };
 }
 
+export function reviewResult(key: ChangeKey, id: string): ReturnType<typeof roundResult> | undefined {
+  const round = readReview(key)?.rounds.find(entry => entry.id === id);
+  return round === undefined ? undefined : roundResult(round);
+}
+
+export function publicReview(key: ChangeKey): object | undefined {
+  const review = readReview(key);
+  if (review === undefined) return undefined;
+  return { ...review, rounds: review.rounds.map(({ recipient: _recipient, delivery: _delivery, ...round }) => round) };
+}
 function writeReview(key: ChangeKey, review: Review): void {
   const file = manifestFile(key);
   const pending = `${file}.tmp`;
@@ -213,6 +253,7 @@ export interface IncomingAsset {
 
 interface Upload {
   draft: Submission<IncomingAsset>;
+  recipient: ReviewRecipient;
   save: (path: string, size: number) => Promise<void>;
   finish: () => Promise<void>;
 }
@@ -242,12 +283,12 @@ function publish(draft: Upload['draft'], round: Round, stage: string): void {
   }
 }
 
-export async function storeReview({ draft, save, finish }: Upload): Promise<{ key: ChangeKey; round: string }> {
+export async function storeReview({ draft, recipient, save, finish }: Upload): Promise<{ key: ChangeKey; round: string }> {
   nextRound(draft);
   await mkdir(state(), { recursive: true, mode: 0o700 });
   const stage = await mkdtemp(join(state(), '.submit-'));
   const { key, title, text, options } = draft;
-  const round: Round = { id: randomUUID(), title, text, submitted: '', options: [], decision: null, notes: [] };
+  const round: Round = { id: randomUUID(), title, text, submitted: '', options: [], decision: null, notes: [], recipient };
   try {
     for (const [index, { assets, ...option }] of options.entries()) {
       const captured: ReviewAsset[] = [];
@@ -276,17 +317,24 @@ function directories(path: string): string[] {
   }
 }
 
-export function reviewIndex(): ReviewSummary[] {
-  const changes: ReviewSummary[] = [];
+function* storedReviews(): Generator<Review> {
   for (const repo of directories(state())) {
     for (const change of directories(join(state(), repo))) {
-      const latest = readReview({ repo, change })?.rounds.at(-1);
-      if (!latest) continue;
-      changes.push({
-        repo, change, title: latest.title, round: latest.id, submitted: latest.submitted,
-        status: latest.decision?.kind ?? 'pending',
-      });
+      const review = readReview({ repo, change });
+      if (review !== undefined) yield review;
     }
+  }
+}
+
+export function reviewIndex(): ReviewSummary[] {
+  const changes: ReviewSummary[] = [];
+  for (const { repo, change, rounds } of storedReviews()) {
+    const latest = rounds.at(-1);
+    if (!latest) continue;
+    changes.push({
+      repo, change, title: latest.title, round: latest.id, submitted: latest.submitted,
+      status: latest.decision?.kind ?? 'pending',
+    });
   }
   return changes.sort((first, second) => first.submitted.localeCompare(second.submitted));
 }
@@ -319,6 +367,7 @@ export function decideReview(key: ChangeKey, id: string, value: unknown): Decisi
   if (!review || !round) throw new ReviewError('Review not found.', 404);
   if (round.id !== id || round.decision) throw new ReviewError('This round has already been reviewed or replaced.', 409);
   round.decision = { ...parseChoice(value, round), at: new Date().toISOString() };
+  if (round.recipient !== undefined) round.delivery = { state: 'pending', attempts: 0, next: Date.now() };
   writeReview(key, review);
   return round.decision;
 }
@@ -330,19 +379,71 @@ export function reviewAsset(key: ChangeKey, id: string, file: string): { path: s
   return asset && { path: join(changeDir(key), id, file), asset };
 }
 
-export function addFrameNote(key: ChangeKey, id: string, value: unknown): FrameNote {
+export async function addFrameNote(key: ChangeKey, id: string, value: unknown): Promise<FrameNote> {
   if (!isRecord(value)) throw new ReviewError('Expected a frame note.');
   const time = value['time'];
   if (typeof time !== 'number' || !Number.isFinite(time) || time < 0) throw new ReviewError('Invalid frame time.');
   const text = string(value['text'], 'frame note', 8000);
-  const review = readReview(key);
-  const round = review?.rounds.find(entry => entry.id === id);
-  if (!review || !round) throw new ReviewError('Round not found.', 404);
+  const round = readReview(key)?.rounds.find(entry => entry.id === id);
+  if (!round) throw new ReviewError('Round not found.', 404);
   const option = currentOption(round, value['option']);
   const asset = option.assets.find(entry => entry.file === value['asset']);
   if (asset?.kind !== 'video') throw new ReviewError('Select a frame from this option’s clip.');
+  const timeline = await clipTimeline(join(changeDir(key), id, asset.file));
+  if (timeline === undefined || time < timeline.start || time >= timeline.end) {
+    throw new ReviewError('Frame time must fall within the clip’s video timeline.');
+  }
+
+  const review = readReview(key);
+  const current = review?.rounds.find(entry => entry.id === id);
+  if (!review || !current) throw new ReviewError('Round not found.', 404);
   const note = { id: randomUUID(), option: option.id, asset: asset.file, time, text };
-  round.notes.push(note);
+  current.notes.push(note);
   writeReview(key, review);
   return note;
+}
+
+export interface ReviewNotice {
+  key: ChangeKey;
+  round: string;
+  recipient: ReviewRecipient;
+  decision: Decision;
+  label: string | undefined;
+  attempts: number;
+}
+
+const deliveryWindow = 24 * 60 * 60_000;
+
+export function claimNotice(now: number): ReviewNotice | undefined {
+  for (const review of storedReviews()) {
+    const key = { repo: review.repo, change: review.change };
+    for (const round of review.rounds) {
+      const { recipient, decision, delivery } = round;
+      if (recipient === undefined || decision === null || delivery?.state !== 'pending' || delivery.next > now) continue;
+      if (now - Date.parse(decision.at) >= deliveryWindow) {
+        round.delivery = { state: 'undeliverable', attempts: delivery.attempts, error: 'delivery_window_expired' };
+        writeReview(key, review);
+        continue;
+      }
+      const attempts = delivery.attempts + 1;
+      const backoff = Math.min(60_000, 1000 * 2 ** Math.min(attempts, 6));
+      round.delivery = { ...delivery, attempts, next: now + backoff };
+      writeReview(key, review);
+      return { key, round: round.id, recipient, decision, label: roundResult(round).label, attempts };
+    }
+  }
+  return undefined;
+}
+
+export type NoticeOutcome = { kind: 'delivered'; message: string } | { kind: 'retry' | 'undeliverable'; code: string };
+
+export function recordNotice(notice: ReviewNotice, outcome: NoticeOutcome): void {
+  const review = readReview(notice.key);
+  const round = review?.rounds.find(entry => entry.id === notice.round);
+  if (!review || !round || round.delivery?.state !== 'pending' || round.delivery.attempts !== notice.attempts) return;
+  const { attempts } = notice;
+  if (outcome.kind === 'delivered') round.delivery = { state: 'delivered', attempts, message: outcome.message };
+  else if (outcome.kind === 'undeliverable') round.delivery = { state: 'undeliverable', attempts, error: outcome.code };
+  else round.delivery.error = outcome.code;
+  writeReview(notice.key, review);
 }

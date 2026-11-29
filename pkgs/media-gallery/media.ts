@@ -105,6 +105,32 @@ function probeInfo(value: unknown): MediaInfo {
   return result;
 }
 
+function numberField(record: Record<string, unknown>, field: string): number | undefined {
+  const value = record[field];
+  const number = typeof value === 'string' || typeof value === 'number' ? Number(value) : Number.NaN;
+  return Number.isFinite(number) ? number : undefined;
+}
+
+export async function clipTimeline(path: string): Promise<{ start: number; end: number } | undefined> {
+  const recording = await new Promise<string | undefined>(resolve => {
+    execFile('ffprobe', ['-v', 'error', '-protocol_whitelist', 'file', '-format_whitelist',
+      'mov,matroska,webm,ogg,avi,mpeg,mpegts,flv', '-threads', '1',
+      '-select_streams', 'v:0', '-show_entries', 'stream=start_time,duration:format=start_time,duration', '-of', 'json', path],
+    { timeout: 5000, maxBuffer: 8192, killSignal: 'SIGKILL' }, (error, stdout) => { resolve(error === null ? stdout : undefined); });
+  });
+  if (recording === undefined) return undefined;
+  const result: unknown = JSON.parse(recording);
+  if (!isRecord(result)) return undefined;
+  const streams = result['streams'];
+  const format = result['format'];
+  if (!Array.isArray(streams) || !isRecord(streams[0]) || !isRecord(format)) return undefined;
+  const video = streams[0];
+  const start = Math.max(0, (numberField(video, 'start_time') ?? 0) - (numberField(format, 'start_time') ?? 0));
+  const duration = numberField(video, 'duration');
+  const end = duration === undefined ? numberField(format, 'duration') : start + duration;
+  return end !== undefined && end > start ? { start, end } : undefined;
+}
+
 export interface Media {
   path: string;
   kind: Kind;

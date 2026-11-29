@@ -2,7 +2,9 @@ import { constants } from 'node:fs';
 import { open, readFile, realpath } from 'node:fs/promises';
 import type { FileHandle } from 'node:fs/promises';
 import { createServer } from 'node:http';
-import type { IncomingMessage, Server, ServerResponse } from 'node:http';
+import type { IncomingMessage, RequestListener, Server, ServerResponse } from 'node:http';
+import { createServer as createTlsServer } from 'node:https';
+import type { Server as TlsServer, ServerOptions } from 'node:https';
 import { basename, join } from 'node:path';
 import { pipeline } from 'node:stream/promises';
 import { config } from './config.ts';
@@ -44,8 +46,8 @@ function safeLog(text: string): string {
   }).join('');
 }
 
-function hubIndex(): string {
-  const pending = reviewIndex().filter(review => review.status === 'pending').length;
+function hubIndex(reviewOrigin: string | undefined): string {
+  const reviews = reviewOrigin === undefined ? '' : `<p><a href="${escapeHtml(reviewOrigin)}/reviews/">Needs review (${reviewIndex().filter(review => review.status === 'pending').length})</a></p>`;
   const rows = registeredGalleries().map(({ gallery, data }) => {
     const review = data.items.filter(item => item.status === 'review').length;
     const counts = `${data.items.length} items${review ? `, ${review} to review` : ''}`;
@@ -57,7 +59,7 @@ function hubIndex(): string {
 <style>:root{color-scheme:light dark}body{font:16px system-ui,sans-serif;max-width:48rem;margin:0 auto;padding:1.5rem 1rem}
 ul{list-style:none;padding:0}li{padding:.75rem 0;border-bottom:1px solid #8884}a{font-weight:600;font-size:1.1rem}
 span,small{display:block;opacity:.7}small{font-family:ui-monospace,monospace;font-size:.75rem;overflow-wrap:anywhere}</style>
-</head><body><h1>Galleries</h1><p><a href="/reviews/">Needs review (${pending})</a></p><ul>${body}</ul></body></html>`;
+</head><body><h1>Galleries</h1>${reviews}<ul>${body}</ul></body></html>`;
 }
 
 const html = 'text/html; charset=utf-8';
@@ -235,14 +237,19 @@ async function galleryRoute(gallery: Gallery, request: Request, thumbs: Thumbnai
 
 interface ServerGalleries {
   thumbs: Thumbnails;
-  reviews: ReviewRoutes | undefined;
   local: Gallery | undefined;
+  reviewOrigin: string | undefined;
 }
 
-async function route(req: IncomingMessage, response: Response, { thumbs, reviews, local }: ServerGalleries): Promise<void> {
+function redirectReview(response: Response, path: string, kind: string | undefined, origin: string | undefined): boolean {
+  if (origin === undefined || (kind !== 'reviews' && kind !== 'review-media')) return false;
+  response.empty(308, { Location: new URL(path, origin).href });
+  return true;
+}
+
+async function route(req: IncomingMessage, response: Response, { thumbs, local, reviewOrigin }: ServerGalleries): Promise<void> {
   const { path, query } = requestTarget(req.url ?? '');
   const parts = path.split('/').filter(Boolean);
-  if (await reviews?.handle(req, response, parts) === true) return;
   if (req.method !== 'GET' && req.method !== 'HEAD') {
     response.unsupported();
     return;
@@ -253,10 +260,11 @@ async function route(req: IncomingMessage, response: Response, { thumbs, reviews
     return;
   }
   if (!parts.length) {
-    response.bytes(hubIndex(), html, { cache: 'no-cache' });
+    response.bytes(hubIndex(reviewOrigin), html, { cache: 'no-cache' });
     return;
   }
   const [kind, slug, ...rest] = parts;
+  if (redirectReview(response, path, kind, reviewOrigin)) return;
   const found = kind === 'g' && slug !== undefined ? registered(slug) : undefined;
   if (found) {
     if (!rest.length && !path.endsWith('/')) response.empty(301, { Location: `/g/${slug}/` });
@@ -265,12 +273,10 @@ async function route(req: IncomingMessage, response: Response, { thumbs, reviews
   else response.error(404, 'not found');
 }
 
-export function galleryServer(gallery?: Gallery): Server {
-  const thumbs = new Thumbnails();
-  const galleries = { thumbs, reviews: gallery === undefined ? new ReviewRoutes() : undefined, local: gallery };
-  const server = createServer({ keepAliveTimeout: 0 }, (req, res) => {
+function listener(handle: (req: IncomingMessage, response: Response) => Promise<void>): RequestListener {
+  return (req, res) => {
     const response = new Response(req, res);
-    void route(req, response, galleries).catch((error: unknown) => {
+    void handle(req, response).catch((error: unknown) => {
       if (res.destroyed || hasCode(error, 'EPIPE') || hasCode(error, 'ECONNRESET')) return;
       if (hasCode(error, 'ENOENT') && !res.headersSent) response.error(404, 'not found');
       else {
@@ -278,8 +284,28 @@ export function galleryServer(gallery?: Gallery): Server {
         res.destroy();
       }
     });
-  });
+  };
+}
+
+export function galleryServer(gallery?: Gallery, reviewOrigin?: string): Server {
+  const thumbs = new Thumbnails();
+  const server = createServer({ keepAliveTimeout: 0 }, listener(async (req, res) => {
+    await route(req, res, { thumbs, local: gallery, reviewOrigin });
+  }));
   installRequestRejection(server);
   server.once('close', () => thumbs.close());
   return server;
+}
+
+export function reviewServer(tls: ServerOptions): TlsServer {
+  const reviews = new ReviewRoutes();
+  return createTlsServer({ ...tls, minVersion: 'TLSv1.2', keepAliveTimeout: 0 }, listener(async (req, res) => {
+    const { path } = requestTarget(req.url ?? '');
+    const parts = path.split('/').filter(Boolean);
+    if (parts.length === 0 && (req.method === 'GET' || req.method === 'HEAD')) {
+      res.empty(302, { Location: '/reviews/' });
+      return;
+    }
+    if (!await reviews.handle(req, res, parts)) res.error(404, 'not found');
+  }));
 }

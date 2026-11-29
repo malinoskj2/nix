@@ -11,10 +11,11 @@ import type { Server as TcpServer } from 'node:net';
 import { basename, join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { config, GalleryError } from './config.ts';
-import { galleryServer } from './http.ts';
+import { galleryServer, reviewServer } from './http.ts';
 import { json } from './json.ts';
 import { expandUser, hasCode, isFile, isRecord, isSystemError, readJson, registerIfPossible, resolvedPath, Gallery } from './manifest.ts';
-import { publishReviewCredential } from './review-access.ts';
+import { startDelivery } from './review-delivery.ts';
+import { reviewEndpoint } from './review-endpoint.ts';
 
 interface HubInfo {
   url: string;
@@ -368,7 +369,7 @@ export function publishHub(url: string, port: number): void {
   process.stdout.write(`media-gallery hub on ${url}\n`);
 }
 
-function shutdown(server: Server, cleanup: () => void): void {
+function shutdown(server: Pick<Server, 'close' | 'closeAllConnections'>, cleanup: () => void): void {
   process.once('SIGTERM', () => {
     cleanup();
     server.close();
@@ -384,9 +385,18 @@ interface HubOptions {
 }
 
 export async function runHub(options: HubOptions): Promise<void> {
-  publishReviewCredential();
+  const review = reviewEndpoint();
+  if (review !== undefined) {
+    const [cert, key] = await Promise.all([
+      readFile(join(config.reviewState, 'https-cert.pem')),
+      readFile(join(config.reviewState, 'https-key.pem')),
+    ]);
+    const secure = reviewServer({ cert, key });
+    await listen(secure, options.bind, Number(new URL(review.origin).port || 443));
+    shutdown(secure, startDelivery());
+  }
   discover(options.roots);
-  const server = galleryServer();
+  const server = galleryServer(undefined, review?.origin);
   const port = await listen(server, options.bind, options.port);
   let timer: NodeJS.Timeout | undefined;
   let closed = false;

@@ -21,9 +21,9 @@ function columns(): number {
 export const config = {
   registry: nonEmpty(process.env['MEDIA_GALLERY_REGISTRY']) ?? join(homeState, 'media-gallery'),
   reviewState,
-  orca: nonEmpty(process.env['ORCA_CLI_COMMAND']),
-  orcaSession: nonEmpty(process.env['ORCA_AGENT_SESSION_ID']),
-  orcaTerminal: nonEmpty(process.env['ORCA_TERMINAL_HANDLE']),
+  reviewOrca: nonEmpty(process.env['MEDIA_GALLERY_REVIEW_ORCA']) ?? 'orca-ide',
+  reviewTicket: nonEmpty(process.env['MEDIA_GALLERY_REVIEW_TICKET']),
+  reviewOrigin: nonEmpty(process.env['MEDIA_GALLERY_REVIEW_ORIGIN']),
   directory: nonEmpty(process.env['MEDIA_GALLERY_DIR']),
   template: process.env['MEDIA_GALLERY_TEMPLATE'] ?? join(import.meta.dirname, 'gallery.html'),
   fonts: process.env['MEDIA_GALLERY_FONTS'] ?? join(import.meta.dirname, 'fonts'),

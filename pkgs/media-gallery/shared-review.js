@@ -138,7 +138,7 @@ function decisionForm(review, round) {
   return append(box, append(form, fields, append(node('div', '', { className: 'actions' }), approve, changes), error));
 }
 
-function decisionCard(round) {
+function decisionCard(round, navigation) {
   const choice = round.decision;
   const selected = round.options.find(entry => entry.id === (choice.option ?? choice.preferred));
   const headline = choice.kind === 'approved' ? `Approved · ${selected.label}` : 'Changes requested';
@@ -146,10 +146,11 @@ function decisionCard(round) {
     append(node('div', '', { className: 'split' }), node('strong', headline), node('small', timestamp(choice.at))));
   if (choice.kind === 'changes' && selected) box.append(node('p', `Preferred starting option · ${selected.label}`));
   if (choice.feedback) box.append(copy(choice.feedback));
+  if (navigation) box.append(append(node('div', '', { className: 'actions' }), navigation));
   return box;
 }
 
-function roundCard(review, round, number) {
+function roundCard(review, round, number, navigation) {
   const box = section('round');
   box.id = `round-${round.id}`;
   const details = append(node('div'), node('p', `Round ${number} · ${timestamp(round.submitted)}`, { className: 'eyebrow' }),
@@ -157,7 +158,7 @@ function roundCard(review, round, number) {
   box.append(append(node('header', '', { className: 'split' }), details, badge(status(round))));
   if (round.text) box.append(copy(round.text));
   box.append(append(node('div', '', { className: 'options' }), ...round.options.map(option => optionCard(review, round, option))));
-  box.append(round.decision ? decisionCard(round) : decisionForm(review, round));
+  box.append(round.decision ? decisionCard(round, navigation) : decisionForm(review, round));
   if (round.notes.length) {
     const list = node('ul');
     for (const note of round.notes) {
@@ -178,9 +179,11 @@ function renderReview(review, index) {
   const latest = review.rounds.at(-1);
   document.title = `${latest.title} · Gallery reviews`;
   const next = nextReview(index, review);
+  const nextAction = () => next ? link('Next review', reviewUrl(next), 'button primary')
+    : link('Back to Needs review', '/reviews/', 'button');
   const header = intro(latest.title, '', link(review.repo, repoUrl(review.repo), 'eyebrow'));
   header.append(append(node('div', '', { className: 'actions' }),
-    next ? link('Next review', reviewUrl(next), 'button primary') : link('Back to Needs review', '/reviews/', 'button')));
+    latest.decision ? link('Needs review', '/reviews/', 'button') : nextAction()));
   workspace = compare(review, {
     editable: Boolean(sessionStorage.getItem(keySlot)),
     save: async (round, payload) => {
@@ -189,7 +192,8 @@ function renderReview(review, index) {
       await refresh(true);
     },
   });
-  const rounds = review.rounds.map((round, index) => roundCard(review, round, index + 1)).reverse();
+  const rounds = review.rounds.map((round, index) =>
+    roundCard(review, round, index + 1, round === latest && round.decision ? nextAction() : undefined)).reverse();
   main.replaceChildren(header, workspace.element, ...rounds);
   followHash();
 }

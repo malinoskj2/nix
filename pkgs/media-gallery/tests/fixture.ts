@@ -142,14 +142,19 @@ export function spawnCli(fixture: Fixture, args: string[]): ChildProcess {
 }
 
 export async function startHub(test: TestContext, fixture: Fixture, roots: string[] = []): Promise<string> {
+  return (await launchHub(test, fixture, roots)).base;
+}
+
+export async function launchHub(test: TestContext, fixture: Fixture, roots: string[] = []): Promise<{ base: string; stop: () => Promise<void> }> {
   const child = spawnCli(fixture, ['hub', '--bind', '127.0.0.1', '--port', '0', '--discover', ...roots]);
-  test.after(async () => {
+  async function stop(): Promise<void> {
     if (child.exitCode !== null || child.signalCode !== null) return;
     await new Promise<void>(done => {
       child.once('exit', () => done());
       child.kill();
     });
-  });
+  }
+  test.after(stop);
   return new Promise((done, fail) => {
     const timeout = setTimeout(() => fail(new Error('hub did not start')), 5_000);
     child.once('error', fail);
@@ -164,7 +169,7 @@ export async function startHub(test: TestContext, fixture: Fixture, roots: strin
       clearTimeout(timeout);
       const published = /^media-gallery hub on (.*)$/mu.exec(stdout)?.[1];
       if (published === undefined) fail(new Error(`unexpected hub output: ${stdout}`));
-      else done(`http://127.0.0.1:${new URL(published).port}`);
+      else done({ base: `http://127.0.0.1:${new URL(published).port}`, stop });
     });
   });
 }
