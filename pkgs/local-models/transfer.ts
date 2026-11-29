@@ -1,5 +1,6 @@
 import { constants } from 'node:fs'
 import { mkdir, open, rename, rm } from 'node:fs/promises'
+import { STATUS_CODES } from 'node:http'
 import { dirname } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 
@@ -91,6 +92,31 @@ class RetryableTransfer extends Error {
   override readonly name = 'RetryableTransfer'
 }
 
+export class HttpTransferError extends Error {
+  override readonly name = 'HttpTransferError'
+  readonly status: number
+  readonly #hubCode: 'GatedRepo' | 'RepoNotFound' | undefined
+
+  constructor(response: Response) {
+    super(`HTTP ${response.status} ${STATUS_CODES[response.status] ?? 'Unknown status'}`)
+    this.status = response.status
+    const code = response.headers.get('x-error-code')
+    this.#hubCode = code === 'GatedRepo' || code === 'RepoNotFound' ? code : undefined
+  }
+
+  get retryable(): boolean {
+    return this.status === 408 || this.status === 429 || this.status >= 500
+  }
+
+  requiresHubAccess(gated: boolean): boolean {
+    return (
+      this.#hubCode === 'GatedRepo' ||
+      (this.status === 401 && (gated || this.#hubCode !== 'RepoNotFound')) ||
+      (this.status === 403 && gated)
+    )
+  }
+}
+
 function usableUrl(url: URL): boolean {
   const loopback = ['127.0.0.1', '[::1]', 'localhost'].includes(url.hostname)
   return !url.username && !url.password && (url.protocol === 'https:' || (url.protocol === 'http:' && loopback))
@@ -128,13 +154,10 @@ async function get(url: URL, options: { offset: number; token: string | undefine
 }
 
 function startOffset(response: Response, offset: number, size: number): number {
-  if (response.status === 408 || response.status === 429 || response.status >= 500) {
-    throw new RetryableTransfer(`HTTP ${response.status}`)
-  }
   if (response.status === 200) return 0
-  if (response.status !== 206 || !offset) throw new Error(`HTTP ${response.status}`)
+  if (response.status !== 206) throw new HttpTransferError(response)
   const range = response.headers.get('content-range')
-  if (range !== `bytes ${offset}-${size - 1}/${size}`) {
+  if (!offset || range !== `bytes ${offset}-${size - 1}/${size}`) {
     throw new Error('File response did not honor the requested byte range')
   }
   return offset
@@ -227,7 +250,8 @@ export async function transferFile(transfer: Transfer, progress: Progress): Prom
       }
       return
     } catch (error) {
-      if (!(error instanceof RetryableTransfer) || attempt === 3) throw error
+      const retryable = error instanceof RetryableTransfer || (error instanceof HttpTransferError && error.retryable)
+      if (!retryable || attempt === 3) throw error
       await delay(250 * 2 ** attempt)
     }
   }

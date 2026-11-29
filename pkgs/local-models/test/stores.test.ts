@@ -166,12 +166,17 @@ void test('store reserve checks happen before transfer', async (t) => {
   const install = f.sibling('install')
   const { value, voice } = layout(f.root, install, { reserve: 1n << 60n })
   f.files.set(voice.path, Buffer.from('voice'))
-  assert.equal(await reconcile(f, value), false)
+  const gated = { ...value, entries: { ...value.entries, voice: entry([voice], { store: 'install', gated: true }) } }
+  const partial = `${blob(f, voice, install)}.incomplete`
+  await write(partial, 'voi')
+  assert.equal(await reconcile(f, gated), false)
   assert.deepEqual(
     f.requests.map((request) => request.key),
     ['model.bin'],
   )
   assert.equal((await report(f)).entries['voice']?.status, 'missing')
+  assert.doesNotMatch(f.logs.join('\n'), /Check host credential/u)
+  assert.equal(await readFile(partial, 'utf8'), 'voi')
   assert.deepEqual(await readFile(blob(f)), model)
 })
 

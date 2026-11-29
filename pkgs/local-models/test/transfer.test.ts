@@ -1,13 +1,13 @@
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
-import { readFile, readdir, truncate } from 'node:fs/promises'
+import { open, readFile, readdir, stat, truncate } from 'node:fs/promises'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import { setTimeout as delay } from 'node:timers/promises'
 
 import { Cache, destination } from '../cache.ts'
 import type { ModelFile } from '../catalog.ts'
-import { Watch } from '../transfer.ts'
+import { HttpTransferError, remoteUrl, transferFile, Watch } from '../transfer.ts'
 import {
   blob,
   catalog,
@@ -74,6 +74,61 @@ void test('transient disconnect resumes without losing bytes already written', a
     [0, 4],
   )
   assert.deepEqual(await readFile(blob(f)), model)
+})
+
+void test('HTTP streams a 103 GiB shard and resumes its sparse partial at a large offset', async (t) => {
+  const size = 110_595_290_592
+  const prefix = Buffer.from('GGUF')
+  const tail = Buffer.from('end of shard')
+  const resumeAt = size - tail.length
+  let disconnect = (): void => assert.fail('The initial response did not start')
+  const f = await fixture(t, ({ response, offset }) => {
+    if (offset === 0) {
+      response.writeHead(200, { 'Content-Length': size })
+      response.write(prefix)
+      disconnect = () => {
+        response.destroy()
+      }
+    } else if (offset === resumeAt) {
+      response.writeHead(206, {
+        'Content-Length': tail.length,
+        'Content-Range': `bytes ${resumeAt}-${size - 1}/${size}`,
+      }).end(tail)
+    } else {
+      response.writeHead(403).end()
+    }
+    return true
+  })
+  const shard = file('large.gguf', prefix, { size })
+  const partial = `${blob(f, shard)}.incomplete`
+  const transfer = {
+    url: remoteUrl(shard, f.endpoint),
+    partial,
+    size,
+    verifyStore: async () => {
+      assert((await stat(f.root)).isDirectory())
+    },
+  }
+  await assert.rejects(
+    transferFile(transfer, (bytes) => {
+      if (f.requests.length === 1 && bytes === prefix.length) disconnect()
+    }),
+    { name: HttpTransferError.name, status: 403 },
+  )
+  assert.deepEqual(await readFile(partial), prefix)
+
+  await truncate(partial, resumeAt)
+  await transferFile(transfer, () => undefined)
+  await transferFile(transfer, () => undefined)
+  assert.deepEqual(
+    f.requests.map(({ offset }) => offset),
+    [0, prefix.length, resumeAt],
+  )
+
+  await using handle = await open(partial)
+  assert.equal((await handle.stat()).size, size)
+  assert.deepEqual((await handle.read(Buffer.alloc(prefix.length), 0, prefix.length, 0)).buffer, prefix)
+  assert.deepEqual((await handle.read(Buffer.alloc(tail.length), 0, tail.length, resumeAt)).buffer, tail)
 })
 
 void test('ignored Range truncates deliberately, while a malformed partial response preserves bytes', async (t) => {

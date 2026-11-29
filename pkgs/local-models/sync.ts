@@ -2,12 +2,13 @@ import { mkdir, realpath } from 'node:fs/promises'
 import { join } from 'node:path'
 
 import { Cache, destination } from './cache.ts'
-import { fingerprint, isPackaged, validate, viewIdentity, wantedAliases } from './catalog.ts'
-import type { Catalog, Entry, Retained } from './catalog.ts'
+import { fingerprint, isPackaged, isStandalone, validate, viewIdentity, wantedAliases } from './catalog.ts'
+import type { Catalog, Entry, ModelFile, Retained } from './catalog.ts'
 import { prune } from './prune.ts'
 import { prepareReference } from './reference.ts'
 import { atomicJson, errorName, link, readJson, statIfPresent, stampsSchema, Stores } from './storage.ts'
 import type { mountIdentity } from './storage.ts'
+import { HttpTransferError } from './transfer.ts'
 import type { HubSettings, Watch } from './transfer.ts'
 
 type FileReport = { readonly target: string } & (
@@ -40,6 +41,13 @@ export interface SyncSettings {
   readonly log: (message: string) => void
   readonly mountIdentity?: typeof mountIdentity
   readonly beforeRemoval?: () => Promise<void>
+}
+
+function logField(value: string): string {
+  return value
+    .replaceAll(/https?:\/\/\S+|hf_[a-z0-9]+/giu, '[redacted]')
+    .replaceAll(/[\p{C}\p{Zl}\p{Zp}]/gu, '?')
+    .slice(0, 256)
 }
 
 export class Sync {
@@ -93,19 +101,31 @@ export class Sync {
     return new Sync(catalog, order, settings, stamps)
   }
 
+  #fileFailure(file: ModelFile, error: unknown, gated: boolean, label: string): FileReport {
+    const name = errorName(error)
+    if (!(error instanceof HttpTransferError) || isPackaged(file)) {
+      this.#settings.log(`${label}: missing (${name})`)
+      return { target: file.target, status: 'missing', error: name }
+    }
+
+    const hubFile = isStandalone(file) ? undefined : file
+    const status = hubFile && error.requiresHubAccess(gated) ? 'blocked' : 'missing'
+    const path = logField(file.path)
+    const source = hubFile ? `${logField(hubFile.repository)}/${path}` : path
+    this.#settings.log(`${name}: ${error.message} for ${source}`)
+    return { target: file.target, status, error: name }
+  }
+
   async #files(alias: string, entry: Entry, store: string): Promise<FileReport[]> {
     const files: FileReport[] = []
     for (const file of entry.files) {
+      const label = `${alias}: ${file.target}`
       try {
-        const path = await this.cache.obtain(file, store, `${alias}: ${file.target}`)
+        const path = await this.cache.obtain(file, store, label)
         await this.cache.save()
         files.push({ target: file.target, path, status: 'ready' })
       } catch (error) {
-        const status = entry.gated ? 'blocked' : 'missing'
-        const name = errorName(error)
-        files.push({ target: file.target, status, error: name })
-        // A request error may contain signed URLs or credentials in its cause.
-        this.#settings.log(`${alias}: ${file.target}: ${status} (${name})`)
+        files.push(this.#fileFailure(file, error, entry.gated ?? false, label))
       }
     }
     return files
@@ -173,7 +193,7 @@ export class Sync {
     }
     const files = await this.#files(alias, entry, store)
     if (files.some((file) => file.status !== 'ready')) {
-      return entry.gated
+      return files.some((file) => file.status === 'blocked')
         ? {
             ...item,
             files,

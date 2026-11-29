@@ -19,7 +19,8 @@ systemctl --user start local-models-sync.service
 journalctl --user -u local-models-sync.service -f
 ```
 
-Hub downloads use the HTTP endpoint for the pinned revision. Cache repairs
+Hub downloads stream from the HTTP endpoint for the pinned revision without a
+50 GB per-file limit. Cache repairs
 hold the Hub's per-blob lock through verification and snapshot publication.
 While waiting for that lock, the sync checks whether the peer's partial file
 is growing and applies the same stall deadline.
@@ -222,12 +223,14 @@ the Nix store or model storage. Accept access to:
 The user unit uses `LoadCredential` with a non-secret `SetCredential=hf-token:unconfigured` fallback. This
 makes an absent source nonfatal, as documented by
 [systemd.exec](https://www.freedesktop.org/software/systemd/man/latest/systemd.exec.html#Credentials).
-The process uses the supplied credential only, removes inherited `HF_TOKEN`, and
-passes `token=False` without a valid supplied token. Public entries continue if
-gated entries fail. For HTTP errors, the service logs the exception type,
-the HTTP status and its standard reason, and the catalog file. For local
-`ValueError` failures, it also logs the message and traceback tail with Hub
-tokens and HTTP URLs redacted.
+The process reads only the supplied credential and makes unauthenticated requests
+when it is absent or invalid. Public entries continue if gated entries fail.
+Gated Hub responses with HTTP 401 or 403 report the credential and repository
+access hint. Other failures, such as a missing file or an interrupted transfer,
+report that the required files are missing. For HTTP errors, the service logs
+the exception type, the HTTP status and its standard reason, and the catalog
+repository and file. Upstream response bodies, tokens, and request URLs stay
+out of these diagnostics.
 Rotate by replacing the host file and starting a new sync invocation.
 
 ## Consumer integration

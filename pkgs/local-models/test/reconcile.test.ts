@@ -104,7 +104,11 @@ void test('imports verify, preserve their sources and reuse across aliases', asy
 })
 
 void test('verifies Git object framing and keeps progress when gated files fail', async (t) => {
-  const f = await fixture(t)
+  const f = await fixture(t, ({ response, key }) => {
+    if (key !== 'gated.bin') return false
+    response.writeHead(403, { 'X-Error-Code': 'GatedRepo' }).end('private detail')
+    return true
+  })
   const spec = file()
   delete spec.sha256
   spec.gitSha1 = createHash('sha1').update(`blob ${model.length}\0`).update(model).digest('hex')
@@ -121,6 +125,43 @@ void test('verifies Git object framing and keeps progress when gated files fail'
   assert.match(f.logs.join('\n'), /Sync failed for 2 entries: gated, missing/u)
   assert.doesNotMatch(f.logs.join('\n'), /private detail/u)
   assert.equal(await realpath(destination(spec, f.root)), blob(f, spec))
+})
+
+void test('Hub authentication failures report credential hints and bounded HTTP details', async (t) => {
+  const token = 'hf_FixtureCredential'
+  for (const { code, reason, hubCode, gated, status } of [
+    { code: 401, reason: 'Unauthorized', hubCode: 'RepoNotFound', gated: true, status: 'blocked' },
+    { code: 403, reason: 'Forbidden', hubCode: undefined, gated: true, status: 'blocked' },
+    { code: 401, reason: 'Unauthorized', hubCode: 'RepoNotFound', gated: false, status: 'missing' },
+    { code: 403, reason: 'Forbidden', hubCode: 'GatedRepo', gated: false, status: 'blocked' },
+    { code: 404, reason: 'Not Found', hubCode: 'EntryNotFound', gated: true, status: 'missing' },
+  ]) {
+    await t.test(`${code} ${hubCode ?? 'fine-grained token'}, ${gated ? 'gated' : 'public'}`, async (subtest) => {
+      const f = await fixture(subtest, ({ response, key }) => {
+        if (key === 'model.bin') return false
+        if (key === 'private.bin') {
+          response.writeHead(302, { Location: '/signature-must-stay-private/redirected.bin' }).end()
+          return true
+        }
+        response
+          .writeHead(code, 'upstream reason', hubCode === undefined ? {} : { 'X-Error-Code': hubCode })
+          .end(`upstream body ${token}`)
+        return true
+      })
+      const value = catalog({ private: entry([file('private.bin')], { gated }), public: entry([file()]) })
+      assert.equal(await reconcile(f, value, { hub: { ...f.settings.hub, token } }), false)
+      const { entries } = await report(f)
+      assert.equal(entries['public']?.status, 'ready')
+      assert.equal(entries['private']?.status, status)
+      assert.equal(entries['private'].reason?.includes('Check host credential'), status === 'blocked')
+
+      assert(f.logs.includes(`HttpTransferError: HTTP ${code} ${reason} for fixture/model/private.bin`))
+      assert.doesNotMatch(
+        f.logs.join('\n'),
+        /upstream|hf_FixtureCredential|127\.0\.0\.1|signature-must-stay-private/u,
+      )
+    })
+  }
 })
 
 void test('only a valid systemd credential authenticates HTTP requests', async (t) => {

@@ -284,7 +284,7 @@ void test('failed repair is checkpointed before a later stalled transfer exits 7
   }
   const result = await run
   assert.equal(result.code, 75, result.err)
-  assert.match(result.err, /lost: lost.bin: missing/u)
+  assert.match(result.err, /HTTP 404 Not Found for fixture\/model\/lost\.bin/u)
   await assert.rejects(stat(destination(lost, f.root)), { code: 'ENOENT' })
   const readiness = await report(f)
   assert.equal(readiness.complete, false)
