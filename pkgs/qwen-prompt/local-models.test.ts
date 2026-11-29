@@ -10,7 +10,7 @@ const timeout = 60000
 const local = { SCENARIO: 'local', OPENCODE_LOCAL_MODELS: '1', EXIT_CODE: '5' }
 
 test('only chat-shaped invocations start the local models', () => {
-  for (const argv of [[], ['--continue'], ['.'], ['/work/project'], ['run', 'hello'], ['serve'], ['web']]) {
+  for (const argv of [[], ['--continue'], ['.'], ['/work/project'], ['run', 'hello'], ['serve'], ['web'], ['acp']]) {
     assert(needsLocalModels(argv), argv.join(' '))
   }
   for (const argv of [['--version'], ['run', '--help'], ['auth', 'login'], ['models'], ['mcp', 'list'], ['upgrade']]) {
@@ -124,4 +124,65 @@ test('local models merge into the existing config, keep the user PATH and run st
   assert.equal(content.model, 'venice/x')
   assert.deepEqual(Object.keys(content.providers).sort(), ['local', 'venice'])
   assert(Object.values(content.providers['local']?.models ?? {}).every(model => model.name.startsWith('Local · ')))
+})
+
+test('CLI listing and piped ACP use the same configured local models', { timeout }, async t => {
+  const f = fixture(t)
+  const overrides = { ...local, OPENCODE_LOCAL_MODELS: undefined }
+  const listing = await f.run('opencode-local', ['models'], overrides).result
+  assert.equal(listing.code, 5, listing.stderr)
+  const listed = captured(f)
+  assert.deepEqual(listed.argv, ['models', '--standalone'])
+  assert.match(listed.content ?? '', /"baseURL":"http:\/\/127\.0\.0\.1:0\/v1"/u)
+  const acp = await f.run('opencode-local', ['acp'], overrides).result
+  assert.equal(acp.code, 5, acp.stderr)
+  const opened = captured(f)
+  assert.deepEqual(opened.argv, ['acp'])
+  assert.deepEqual(opened.content?.replace(/127\.0\.0\.1:\d+/u, '127.0.0.1:0'), listed.content)
+  assert.deepEqual(f.events(), [])
+})
+
+test('a terminal selection overrides the configured primary agent and preserves its other settings', { timeout }, async t => {
+  const f = fixture(t)
+  const model = `local/${modelFixtures.dense.regular[0]}`
+  const result = await f.run('opencode-local', ['--standalone', '--log-level', 'debug'], {
+    ...local,
+    QWEN_OPENCODE_STARTUP_MODEL: model,
+    OPENCODE_CONFIG_CONTENT: JSON.stringify({ agents: { custom: { model: 'venice/existing', temperature: 0.5 } } }),
+  }).result
+  assert.equal(result.code, 5, result.stderr)
+  const seen = captured(f)
+  assert.deepEqual(seen.argv, ['--standalone', '--log-level', 'debug'])
+  assert(seen.content?.includes(JSON.stringify({ custom: { model, temperature: 0.5 } })))
+  assert(seen.content?.endsWith(`,"model":${JSON.stringify(model)}}`))
+  assert.deepEqual(f.events(), [])
+})
+
+for (const ready of [false, true]) {
+  test(`a missing picker model is refused when ${ready ? 'other local models are ready' : 'only cloud is ready'}`, { timeout }, async t => {
+    const f = fixture(t)
+    if (!ready) f.json('readiness.json', { entries: {} })
+    const missing = ready ? 'local-strata/qwen3.8-27b' : 'local/qwen3.8-27b'
+    const result = await f.run('opencode-local', ['--prompt', 'Keep this prompt private'], {
+      ...local, QWEN_OPENCODE_STARTUP_MODEL: missing,
+    }).result
+    assert.equal(result.code, 1)
+    assert(result.stderr.includes(`Selected OpenCode model ${missing} is no longer available. Reselect`))
+    assert.equal(f.maybeRead('local.capture'), '')
+    assert.deepEqual(f.events(), [])
+  })
+}
+
+test('an explicit server keeps the saved arguments and owns its own model selection', { timeout }, async t => {
+  const f = fixture(t)
+  const args = ['--server=https://opencode.example', '--log-level', 'debug']
+  const result = await f.run('opencode-local', args, local).result
+  assert.equal(result.code, 5, result.stderr)
+  assert.deepEqual(captured(f).argv, args)
+  assert.equal(captured(f).content, null)
+  const selected = await f.run('opencode-local', args, {
+    ...local, QWEN_OPENCODE_STARTUP_MODEL: 'local/qwen3.8-27b',
+  }).result
+  assert.equal(selected.code, 1)
+  assert.match(selected.stderr, /Select the model in OpenCode when connecting with --server/u)
 })
