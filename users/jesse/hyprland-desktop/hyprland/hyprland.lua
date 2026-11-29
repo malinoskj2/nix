@@ -6,7 +6,6 @@ local MAIN_MOD = "SUPER"
 local BROWSER = "firefox"
 local CHROME = "google-chrome-stable"
 local DB_CLIENT = "datagrip"
-local EDITOR = "zeditor"
 local TERMINAL = "alacritty"
 
 -- Chrome's Vulkan WebGPU backend needs X11, so this profile runs under XWayland.
@@ -84,7 +83,9 @@ hl.bind(MAIN_MOD .. " + F", hl.dsp.exec_cmd(BROWSER))
 hl.bind(MAIN_MOD .. " + C", hl.dsp.exec_cmd(CHROME))
 hl.bind(MAIN_MOD .. " + SHIFT + C", hl.dsp.exec_cmd(CHROME_WEBGPU))
 hl.bind(MAIN_MOD .. " + D", hl.dsp.exec_cmd(DB_CLIENT))
-hl.bind(MAIN_MOD .. " + E", hl.dsp.exec_cmd(EDITOR))
+if nix.editor then
+  hl.bind(MAIN_MOD .. " + E", hl.dsp.exec_cmd(nix.editor))
+end
 
 hl.bind(MAIN_MOD .. " + Q", actions.close_and_quit({ [FILE_CHOOSER_APP] = true }))
 hl.bind(MAIN_MOD .. " + V", actions.toggle_floating)

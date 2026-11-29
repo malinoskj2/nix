@@ -45,6 +45,7 @@ let
       if config.programs.tohru.enable then lib.getExe' config.programs.tohru.package "tohru" else null;
     tohruPlugin = "${config.programs.tohru.hyprlandPlugin.package}/lib/libtohru-hyprland.so";
     tohruFunctionHooks = pkgs.stdenv.hostPlatform.isx86_64;
+    inherit (config.desktop) editor;
     screenshot = "env XDG_SCREENSHOTS_DIR=${config.home.sessionVariables.XDG_SCREENSHOTS_DIR} ${lib.getExe pkgs.grimblast} --notify --freeze copysave area";
     workspaces = {
       first = 1;
@@ -62,6 +63,12 @@ let
   '';
 in
 {
+  options.desktop.editor = lib.mkOption {
+    type = lib.types.nullOr lib.types.str;
+    default = "zeditor";
+    description = "The command Super+E starts; null leaves the key unbound.";
+  };
+
   options.desktop.monitors = {
     main = lib.mkOption {
       type = monitorOption;

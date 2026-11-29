@@ -25,6 +25,9 @@
     side.output = "Virtual-2";
   };
 
+  # Zed comes with features/personal.nix, which the work VM leaves out.
+  desktop.editor = null;
+
   # Fusion has no video decoding and no Vulkan driver, so a still image replaces the videos.
   wallpaper.still = ../hyprland-desktop/wallpapers/mojave-evening.jpg;
 
@@ -38,6 +41,7 @@
     voice.enable = false;
     # The VM's Orca has no Tohru bot, so chats run locally through the signed-in Claude CLI.
     orcaBot.enable = false;
+    persona.enable = false;
   };
 
   home.stateVersion = "26.05";
