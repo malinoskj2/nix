@@ -55,8 +55,9 @@ interface Result {
 }
 
 export async function cli(fixture: Fixture, args: string[], options: { stdin?: string; binary?: string } = {}): Promise<Result> {
-  const bin = options.binary ?? process.execPath;
-  const argv = options.binary === undefined ? [cliScript, ...args] : args;
+  const binary = options.binary ?? process.env['MEDIA_GALLERY_TEST_BINARY'];
+  const bin = binary ?? process.execPath;
+  const argv = binary === undefined ? [cliScript, ...args] : args;
   return new Promise((done, fail) => {
     const child = execFile(bin, argv, { env: fixture.env, cwd: fixture.root, timeout: 12_000 }, (error, stdout, stderr) => {
       if (!error) done({ code: 0, stdout, stderr });
@@ -138,7 +139,8 @@ export async function rawResponses(base: string, requests: RawRequest[]): Promis
 }
 
 export function spawnCli(fixture: Fixture, args: string[]): ChildProcess {
-  return spawn(process.execPath, [cliScript, ...args], { env: fixture.env, cwd: fixture.root, stdio: ['ignore', 'pipe', 'pipe'] });
+  const binary = process.env['MEDIA_GALLERY_TEST_BINARY'];
+  return spawn(binary ?? process.execPath, binary === undefined ? [cliScript, ...args] : args, { env: fixture.env, cwd: fixture.root, stdio: ['ignore', 'pipe', 'pipe'] });
 }
 
 export async function startHub(test: TestContext, fixture: Fixture, roots: string[] = []): Promise<string> {

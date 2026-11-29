@@ -1,3 +1,4 @@
+import { spawn } from 'node:child_process';
 import { readFile } from 'node:fs/promises';
 import { config } from './config.ts';
 import { isRecord } from './manifest.ts';
@@ -5,6 +6,7 @@ import { grantPublisher, reviewerKey } from './review-access.ts';
 import { requireDispatch } from './review-delivery.ts';
 import { httpsOrigin, requireReviewEndpoint } from './review-endpoint.ts';
 import { enableWorkerProxy, uploadReview } from './review-upload.ts';
+import { workerNotifier } from './review-worker.ts';
 import { ReviewError, reviewKey, reviewPath } from './reviews.ts';
 
 function receipt(value: string) {
@@ -36,6 +38,31 @@ export async function submitCommand(path: string | undefined): Promise<void> {
   const value = await uploadReview(credentials, input);
   const { key, round } = receipt(value);
   process.stdout.write(`Review: ${credentials.origin}${reviewPath(key, round)}\nReceipt: ${value}\n`);
+  if (config.workerOrca !== undefined) await watchDecision(value);
+}
+
+async function watchDecision(value: string): Promise<void> {
+  const script = process.argv[1];
+  if (script === undefined) return;
+  const child = spawn(process.execPath, [...process.execArgv, script, 'review-notify', value], { detached: true, stdio: 'ignore' });
+  await new Promise<void>(resolve => {
+    child.once('error', () => {
+      process.stderr.write(`Could not start the Orca watcher. Run media-gallery review-notify ${value} in the submitting dispatch.\n`);
+      resolve();
+    });
+    child.once('spawn', () => {
+      child.unref();
+      process.stdout.write(`To resume the decision watcher, run media-gallery review-notify ${value} in this dispatch.\n`);
+      resolve();
+    });
+  });
+}
+
+export async function notifyCommand(value: string): Promise<void> {
+  if (config.reviewTicket === undefined) throw new ReviewError('Set MEDIA_GALLERY_REVIEW_TICKET to the publisher ticket file.');
+  const { origin, token } = await ticket(config.reviewTicket);
+  const { key, round } = receipt(value);
+  await workerNotifier({ token, endpoint: `${origin}/api/reviews/${key.repo}/${key.change}/${round}/notice` });
 }
 
 async function stdin(): Promise<Buffer> {
@@ -55,9 +82,9 @@ export async function printPublisherTicket(value: string, dispatch: string): Pro
   const [repo, change, extra] = value.split('/');
   if (extra !== undefined) throw new ReviewError('Expected a publisher scope in repo/change form.');
   const key = reviewKey(repo, change);
-  const { origin, sender } = requireReviewEndpoint();
+  const { origin } = requireReviewEndpoint();
   await requireDispatch(dispatch);
-  const token = grantPublisher({ key, recipient: { dispatch, sender, origin } });
+  const token = grantPublisher({ key, recipient: { dispatch, origin } });
   process.stdout.write(`${JSON.stringify({ origin, token })}\n`);
 }
 

@@ -162,6 +162,7 @@ stdenv.mkDerivation (finalAttrs: {
     ./bot-roles.patch
     ./host-git-guard.patch
     ./release-test-fixtures.patch
+    ./gallery-notice-receipts.patch
   ];
 
   postPatch = ''
@@ -361,6 +362,7 @@ stdenv.mkDerivation (finalAttrs: {
       src/main/runtime/rpc/methods/orchestration/worker/start/readiness/worker-start-background-readiness.test.ts \
       src/cli/arguments/args.test.ts \
       src/cli/orchestration/agent-view.test.ts \
+      src/main/runtime/rpc/orchestration/mutations/orchestration-timeout-retry-receipt.test.ts \
       src/main/runtime/rpc/orchestration/callers/orchestration-session-voice-caller.test.ts \
       src/main/native-chat/agent-session-wire/structured-agent-session-turn-scope.test.ts \
       src/main/native-chat/agent-session-wire/publication/history/agent-read-journal-page.test.ts \

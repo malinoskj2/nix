@@ -22,6 +22,7 @@ export const config = {
   registry: nonEmpty(process.env['MEDIA_GALLERY_REGISTRY']) ?? join(homeState, 'media-gallery'),
   reviewState,
   reviewOrca: nonEmpty(process.env['MEDIA_GALLERY_REVIEW_ORCA']) ?? 'orca-ide',
+  workerOrca: nonEmpty(process.env['ORCA_CLI_COMMAND']),
   reviewTicket: nonEmpty(process.env['MEDIA_GALLERY_REVIEW_TICKET']),
   reviewOrigin: nonEmpty(process.env['MEDIA_GALLERY_REVIEW_ORIGIN']),
   directory: nonEmpty(process.env['MEDIA_GALLERY_DIR']),
