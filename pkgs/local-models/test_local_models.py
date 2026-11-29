@@ -14,6 +14,11 @@ import time
 import unittest
 from unittest.mock import patch
 
+import certifi
+import httpx
+from huggingface_hub import constants
+from huggingface_hub.errors import GatedRepoError, HfHubHTTPError, LocalEntryNotFoundError, RepositoryNotFoundError
+
 from local_models import STALLED, Sync, Watch, locked, main, validate, prepare_reference, split
 
 
@@ -97,12 +102,13 @@ class Synchronization(unittest.TestCase):
         updated = copy.deepcopy(self.catalog)
         updated["entries"]["base"]["files"][0]["revision"] = "b" * 40
 
-        def fail(_):
+        def fail(_file, _store):
             raise ConnectionError("offline")
 
         self.assertFalse(self.sync(updated, fail))
         self.assertEqual((self.root / "by-name/base").resolve(), old)
         self.assertEqual(self.report()["base"]["status"], "missing")
+        self.assertEqual(self.report()["base"]["files"][0]["error"], "ConnectionError")
 
     def test_import_verifies_and_preserves_original_and_reuses(self):
         source = self.root / "project/model"
@@ -141,14 +147,121 @@ class Synchronization(unittest.TestCase):
 
         def download(file, store):
             if file["path"] == "gated":
-                raise PermissionError("secret-token-must-not-be-logged")
+                response = httpx.Response(403, request=httpx.Request("HEAD", "https://huggingface.co/fixture/model"))
+                token = "hf_" + "FixtureToken" * 3
+                raise GatedRepoError(f"Accept the repository terms ({token})", response=response)
             return self.downloader(file, store)
 
-        with patch("sys.stderr") as stderr:
+        stderr = io.StringIO()
+        with patch("sys.stderr", stderr):
             self.assertFalse(self.sync(downloader=download))
-            self.assertNotIn("secret-token", str(stderr.mock_calls))
+        self.assertIn("GatedRepoError: HTTP 403 Forbidden for fixture/model/gated", stderr.getvalue())
+        self.assertNotIn("Accept the repository terms", stderr.getvalue())
+        self.assertNotIn("FixtureToken", stderr.getvalue())
         self.assertEqual(self.report()["base"]["status"], "ready")
         self.assertEqual(self.report()["gated"]["status"], "blocked")
+        self.assertIn("Check host credential", self.report()["gated"]["reason"])
+
+    def test_gated_hub_auth_failures_keep_credential_hint_and_log_only_safe_fields(self):
+        self.catalog["entries"]["gated"] = entry([file_spec("gated")], gated=True)
+
+        for code, reason, kind in (
+            (401, "Unauthorized", RepositoryNotFoundError),
+            (403, "Forbidden", HfHubHTTPError),
+        ):
+            with self.subTest(code=code):
+
+                def download(file, store):
+                    if file["path"] != "gated":
+                        return self.downloader(file, store)
+                    response = httpx.Response(
+                        code,
+                        request=httpx.Request("HEAD", "https://hub.example.invalid/signed"),
+                        content=b"upstream response body",
+                        extensions={"reason_phrase": b"untrusted reason phrase"},
+                    )
+                    error = kind(response.text, response=response)
+                    if code == 403:
+                        raise LocalEntryNotFoundError("Hub metadata unavailable") from error
+                    raise error
+
+                stderr = io.StringIO()
+                with patch("sys.stderr", stderr):
+                    self.assertFalse(self.sync(downloader=download))
+                item = self.report()["gated"]
+                log = stderr.getvalue()
+                self.assertEqual(item["status"], "blocked")
+                self.assertIn("Check host credential", item["reason"])
+                self.assertIn(f"HTTP {code} {reason} for fixture/model/gated", log)
+                for unsafe in ("upstream response body", "untrusted reason phrase", "hub.example.invalid", "Traceback"):
+                    self.assertNotIn(unsafe, log)
+
+    def test_gated_entry_reports_non_auth_download_error_with_traceback(self):
+        self.catalog["entries"]["gated"] = entry([file_spec("gated")], gated=True)
+
+        def download(file, store):
+            if file["path"] == "gated":
+                url = "https://cdn.example.invalid/file?Signature=" + "fixture-signature"
+                raise ValueError(f"Regular HTTP download size limit exceeded for {url}")
+            return self.downloader(file, store)
+
+        stderr = io.StringIO()
+        with patch("sys.stderr", stderr):
+            self.assertFalse(self.sync(downloader=download))
+        log = stderr.getvalue()
+        self.assertIn("ValueError: Regular HTTP download size limit exceeded", log)
+        self.assertIn("Traceback (most recent call last)", log)
+        self.assertIn("in download", log)
+        self.assertNotIn("fixture-signature", log)
+        self.assertNotIn("Check host credential", log)
+        self.assertEqual(self.report()["gated"]["files"][0]["error"], "ValueError")
+        self.assertEqual(self.report()["gated"]["status"], "missing")
+
+    def test_hub_download_above_regular_http_size_limit(self):
+        content = b"large shard"
+        spec = file_spec(content=content)
+
+        class HubHandler(BaseHTTPRequestHandler):
+            def log_message(self, *_):
+                pass
+
+            def respond(self):
+                self.send_response(200)
+                self.send_header("X-Repo-Commit", spec["revision"])
+                self.send_header("ETag", f'"{spec["sha256"]}"')
+                self.send_header("Content-Length", str(len(content)))
+                self.end_headers()
+
+            def do_HEAD(self):
+                self.respond()
+
+            def do_GET(self):
+                self.respond()
+                self.wfile.write(content)
+
+        catalog = {"entries": {"base": entry([spec])}}
+        with ThreadingHTTPServer(("127.0.0.1", 0), HubHandler) as server:
+            worker = threading.Thread(target=server.serve_forever)
+            worker.start()
+            try:
+                with (
+                    patch.dict(os.environ, {"SSL_CERT_FILE": certifi.where()}),
+                    patch.object(
+                        constants,
+                        "HUGGINGFACE_CO_URL_TEMPLATE",
+                        f"http://127.0.0.1:{server.server_port}/{{repo_id}}/resolve/{{revision}}/{{filename}}",
+                    ),
+                    patch.object(constants, "HF_HUB_DISABLE_XET", True),
+                    patch.object(constants, "MAX_HTTP_DOWNLOAD_SIZE", 5),
+                ):
+                    stderr = io.StringIO()
+                    with patch("sys.stderr", stderr):
+                        self.assertTrue(Sync(self.root, catalog).reconcile(), stderr.getvalue())
+                    self.assertEqual(constants.MAX_HTTP_DOWNLOAD_SIZE, 5)
+            finally:
+                server.shutdown()
+                worker.join()
+        self.assertEqual((self.root / "by-name/base/model.bin").read_bytes(), content)
 
     def test_missing_invalid_and_empty_credentials_allow_public_downloads(self):
         credentials = self.root / "credentials"

@@ -7,6 +7,7 @@ import errno
 import faulthandler
 import fcntl
 import hashlib
+from http import HTTPStatus
 import json
 import os
 from pathlib import Path
@@ -17,6 +18,7 @@ import sys
 import tempfile
 import threading
 import time
+import traceback
 
 DIGEST = re.compile(r"[0-9a-f]{40}|[0-9a-f]{64}")
 STALLED = 75
@@ -521,18 +523,24 @@ class Sync:
                 raise ValueError("Standalone checksum mismatch")
             partial.replace(destination)
             return destination
-        from huggingface_hub import hf_hub_download
+        from huggingface_hub import constants, hf_hub_download
 
         with self.watch(file, store):
-            return Path(
-                hf_hub_download(
-                    repo_id=file["repository"],
-                    revision=file["revision"],
-                    filename=file["path"],
-                    cache_dir=str(store / "huggingface"),
-                    token=self.token,
+            # Hub 1.16 rejects fresh HTTP downloads above 50 GB before requesting the body.
+            limit = constants.MAX_HTTP_DOWNLOAD_SIZE
+            constants.MAX_HTTP_DOWNLOAD_SIZE = max(limit, file["size"])
+            try:
+                return Path(
+                    hf_hub_download(
+                        repo_id=file["repository"],
+                        revision=file["revision"],
+                        filename=file["path"],
+                        cache_dir=str(store / "huggingface"),
+                        token=self.token,
+                    )
                 )
-            )
+            finally:
+                constants.MAX_HTTP_DOWNLOAD_SIZE = limit
 
     def obtain(self, file, store):
         self.verify(store)
@@ -564,6 +572,45 @@ class Sync:
         if downloaded != destination:
             link(downloaded, destination)
         return destination
+
+    def file_failure(self, file, error, gated):
+        from httpx import HTTPStatusError
+        from huggingface_hub.errors import (
+            GatedRepoError,
+            HfHubHTTPError,
+            LocalTokenNotFoundError,
+            RepositoryNotFoundError,
+        )
+
+        kind = type(error).__name__
+        detail = kind
+        blocked = isinstance(error, LocalTokenNotFoundError)
+        http_types = (HfHubHTTPError, HTTPStatusError)
+        http_error = error if isinstance(error, http_types) else error.__cause__
+        if isinstance(http_error, http_types):
+            code = http_error.response.status_code
+            reason = HTTPStatus(code).phrase if code in HTTPStatus else "Unknown status"
+            source = f"{file['repository']}/{file['path']}" if "repository" in file else file["path"]
+            detail = f"{kind}: HTTP {code} {reason} for {source}"
+            blocked = (
+                blocked
+                or isinstance(http_error, GatedRepoError)
+                or (
+                    isinstance(http_error, HfHubHTTPError)
+                    and (
+                        (gated and code in (401, 403))
+                        or (code == 401 and not isinstance(http_error, RepositoryNotFoundError))
+                    )
+                )
+            )
+        elif type(error) is ValueError:
+            detail = "".join(traceback.format_exception(error, limit=-4, chain=False)).rstrip()
+            if self.token:
+                detail = detail.replace(self.token, "[redacted]")
+            detail = re.sub(r"""https?://[^\s'"<>]+|hf_[A-Za-z0-9]{20,}""", "[redacted]", detail, flags=re.I)
+        status = "blocked" if blocked else "missing"
+        print(f"{self.label}: {status}\n{detail}", file=sys.stderr, flush=True)
+        return {"target": file["target"], "status": status, "error": kind}
 
     def reconcile(self):
         report = {}
@@ -598,16 +645,14 @@ class Sync:
                         atomic_json(self.stamps_path, self.stamps)
                         self.unsaved = False
                 except Exception as error:
-                    # Never log exception bodies/URLs: Hub errors may contain request details.
-                    status = "blocked" if entry.get("gated") else "missing"
-                    item["files"].append({"target": file["target"], "status": status, "error": type(error).__name__})
-                    print(f"{alias}: {file['target']}: {status} ({type(error).__name__})", file=sys.stderr, flush=True)
+                    item["files"].append(self.file_failure(file, error, entry.get("gated", False)))
             failed = [f for f in item["files"] if f["status"] != "ready"]
             if failed:
-                item["status"] = "blocked" if entry.get("gated") else "missing"
+                blocked = any(f["status"] == "blocked" for f in failed)
+                item["status"] = "blocked" if blocked else "missing"
                 item["reason"] = (
                     "Check host credential and repository access"
-                    if entry.get("gated")
+                    if blocked
                     else "Required files missing or failed verification; inspect service logs"
                 )
             elif any(report[d]["status"] != "ready" for d in entry.get("dependencies", [])):
