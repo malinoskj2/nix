@@ -218,6 +218,64 @@ void test('standalone resume, verification and quarantine use the same staged tr
   assert.equal(await exists(`${target}.part`), false)
 })
 
+void test('standalone keeps its partial until a full response to a Range request is verified', async (t) => {
+  const content = Buffer.from('standalone data that takes more than one response to download')
+  const prefix = content.subarray(0, 36)
+  let mode: 'interrupt' | 'corrupt' | 'valid' = 'interrupt'
+  const f = await fixture(t, ({ response }) => {
+    if (mode === 'interrupt' && f.requests.length > 1) {
+      response.writeHead(403).end()
+      return true
+    }
+    response.writeHead(200, { 'Content-Length': content.length })
+    if (mode === 'interrupt') {
+      response.write(Buffer.from('other'))
+      const timer = setTimeout(() => {
+        response.destroy()
+      }, 125)
+      response.once('close', () => {
+        clearTimeout(timer)
+      })
+    } else {
+      response.end(mode === 'valid' ? content : Buffer.alloc(content.length))
+    }
+    return true
+  })
+  const standalone = {
+    url: 'https://fixture.invalid/model.bin',
+    path: 'model.bin',
+    target: 'model.bin',
+    size: content.length,
+    sha256: digest(content),
+  }
+  const realFetch = globalThis.fetch
+  t.mock.method(globalThis, 'fetch', async (url: URL, options: RequestInit) =>
+    realFetch(new URL(url.pathname, f.endpoint), options),
+  )
+  const target = destination(standalone, f.root)
+  const partial = `${target}.part`
+  const value = catalog({ base: entry([standalone]) })
+  await write(partial, prefix)
+
+  assert.equal(await reconcile(f, value), false)
+  assert.deepEqual(await readFile(partial), prefix)
+  assert.equal(await exists(target), false)
+
+  mode = 'corrupt'
+  assert.equal(await reconcile(f, value), false)
+  assert.deepEqual(await readFile(partial), prefix)
+  assert.equal(await exists(target), false)
+
+  mode = 'valid'
+  assert(await reconcile(f, value))
+  assert.deepEqual(await readFile(target), content)
+  assert.equal(await exists(partial), false)
+  assert.deepEqual(
+    f.requests.map(({ offset }) => offset),
+    [36, 36, 36, 36],
+  )
+})
+
 void test('watch logs progress, expires during a hung measurement, and stops on completion', async () => {
   const logs: string[] = []
   const log = (message: string): void => {

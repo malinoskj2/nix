@@ -36,7 +36,8 @@ void test('entries use their selected store and can move offline', async (t) => 
   assert(await reconcile(f, moved, { hub: { ...f.settings.hub, offline: true } }))
   assert.deepEqual(await readFile(join(f.root, 'by-name/voice/voice.bin')), Buffer.from('voice'))
   assert.notEqual(await realpath(join(f.root, 'by-name/voice/voice.bin')), blob(f, voice, install))
-  assert.equal(await exists(blob(f, voice, install)), false)
+  assert.equal(await exists(destination(voice, install)), false)
+  assert.deepEqual(await readFile(blob(f, voice, install)), Buffer.from('voice'))
   assert.equal(f.requests.length, 0)
 })
 

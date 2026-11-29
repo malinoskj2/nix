@@ -92,16 +92,34 @@ class RetryableTransfer extends Error {
   override readonly name = 'RetryableTransfer'
 }
 
+const hubRepositoryUrl = /^https?:\/\/[^/]+\/(?:api\/(?:models|datasets|spaces)\/.+|.+\/resolve\/.+)/u
+
+function hubFailure(response: Response): 'gated' | 'missing-repo' | 'other' {
+  const code = response.headers.get('x-error-code')
+  if (code === 'GatedRepo') return 'gated'
+  if (code === 'RevisionNotFound' || code === 'EntryNotFound') return 'other'
+  const message = response.headers.get('x-error-message')
+  if (message === 'Access to this resource is disabled.') return 'other'
+  if (code === 'RepoNotFound') return 'missing-repo'
+  if (
+    response.status === 401 &&
+    message !== 'Invalid credentials in Authorization header' &&
+    hubRepositoryUrl.test(response.url)
+  ) {
+    return 'missing-repo'
+  }
+  return 'other'
+}
+
 export class HttpTransferError extends Error {
   override readonly name = 'HttpTransferError'
   readonly status: number
-  readonly #hubCode: 'GatedRepo' | 'RepoNotFound' | undefined
+  readonly #hubFailure: ReturnType<typeof hubFailure>
 
   constructor(response: Response) {
     super(`HTTP ${response.status} ${STATUS_CODES[response.status] ?? 'Unknown status'}`)
     this.status = response.status
-    const code = response.headers.get('x-error-code')
-    this.#hubCode = code === 'GatedRepo' || code === 'RepoNotFound' ? code : undefined
+    this.#hubFailure = hubFailure(response)
   }
 
   get retryable(): boolean {
@@ -110,8 +128,8 @@ export class HttpTransferError extends Error {
 
   requiresHubAccess(gated: boolean): boolean {
     return (
-      this.#hubCode === 'GatedRepo' ||
-      (this.status === 401 && (gated || this.#hubCode !== 'RepoNotFound')) ||
+      this.#hubFailure === 'gated' ||
+      (this.status === 401 && (gated || this.#hubFailure !== 'missing-repo')) ||
       (this.status === 403 && gated)
     )
   }
@@ -167,6 +185,7 @@ interface Transfer {
   readonly url: URL
   readonly size: number
   readonly partial: string
+  readonly restart?: string
   readonly token?: string
   readonly verifyStore: () => Promise<void>
 }
@@ -231,28 +250,29 @@ async function resumeOffset(partial: string, size: number): Promise<number> {
   return 0
 }
 
-export async function transferFile(transfer: Transfer, progress: Progress): Promise<void> {
+export async function transferFile(transfer: Transfer, progress: Progress): Promise<string> {
   const { partial, size, url, verifyStore } = transfer
   await verifyStore()
   await mkdir(dirname(partial), { recursive: true })
-  for (let attempt = 0; attempt < 4; attempt++) {
+  for (let attempt = 1; ; attempt++) {
     await verifyStore()
     const offset = await resumeOffset(partial, size)
     progress(offset)
-    if (offset > 0 && offset === size) return
+    if (offset > 0 && offset === size) return partial
     try {
       const response = await get(url, { offset, token: transfer.token })
       try {
-        await writeResponse(response, transfer, offset, progress)
+        const path = (offset > 0 && response.status === 200 ? transfer.restart : undefined) ?? partial
+        await writeResponse(response, { ...transfer, partial: path }, offset, progress)
+        return path
       } finally {
         // An errored stream rejects cancel with its original network error.
         await response.body?.cancel().catch(() => undefined)
       }
-      return
     } catch (error) {
       const retryable = error instanceof RetryableTransfer || (error instanceof HttpTransferError && error.retryable)
-      if (!retryable || attempt === 3) throw error
-      await delay(250 * 2 ** attempt)
+      if (!retryable || attempt === 4) throw error
+      await delay(250 * 2 ** (attempt - 1))
     }
   }
 }

@@ -46,6 +46,27 @@ void test('removed aliases are pruned and disabled entries re-enable offline', a
   assert.equal(await exists(disabledView), false)
 })
 
+void test('sync and prune preserve a pinned Hub blob without a snapshot link', async (t) => {
+  const f = await fixture(t)
+  const stored = file('storage-only.gguf', Buffer.from('pinned storage-only weights'))
+  const unpinned = file('obsolete.gguf', Buffer.from('obsolete weights'))
+  await write(blob(f, stored), 'pinned storage-only weights')
+  await write(blob(f, unpinned), 'obsolete weights')
+  await deploy(f.root, catalog({ base: entry([file()]), stored: entry([stored], { unresolved: 'Storage only' }) }))
+
+  const sync = await cli(f, ['sync'])
+  assert.equal(sync.code, 0, sync.err)
+  assert.equal(await exists(destination(stored, f.root)), false)
+  assert.equal(await readFile(blob(f, stored), 'utf8'), 'pinned storage-only weights')
+  assert.equal(await exists(blob(f, unpinned)), false)
+  assert.equal((await cli(f, ['prune'])).code, 0)
+  assert.equal(await readFile(blob(f, stored), 'utf8'), 'pinned storage-only weights')
+
+  await deploy(f.root, catalog())
+  assert.equal((await cli(f, ['prune'])).code, 0)
+  assert.equal(await exists(blob(f, stored)), false)
+})
+
 void test('prune defers in-use files and retries after their holders close', async (t) => {
   const f = await fixture(t)
   assert(await reconcile(f))

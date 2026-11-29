@@ -201,6 +201,11 @@ export class Cache {
     const { stores } = this.#settings
     const target = destination(file, store)
     if (!(await this.#import(file, target, store, label))) {
+      const restart = isStandalone(file) ? `${target}.part.restarting` : undefined
+      if (restart !== undefined) {
+        await stores.verify(store)
+        await rm(restart, { force: true })
+      }
       await stores.requireSpace(store, file.size)
       await stores.verify(store)
       if (await statIfPresent(target)) {
@@ -210,13 +215,23 @@ export class Cache {
           await quarantine(damaged)
         await rm(target, { force: true })
       }
-      await this.#download(file, store, label)
+      try {
+        await this.#download(file, { store, label, restart })
+      } finally {
+        if (restart !== undefined) {
+          await stores.verify(store)
+          await rm(restart, { force: true })
+        }
+      }
     }
     await stores.verify(store, target)
     return target
   }
 
-  async #download(file: RemoteFile, store: string, label: string): Promise<void> {
+  async #download(
+    file: RemoteFile,
+    { store, label, restart }: { store: string; label: string; restart: string | undefined },
+  ): Promise<void> {
     const { stores, hub, watch, log } = this.#settings
     const standalone = isStandalone(file)
     const blob = blobPath(file, store)
@@ -231,30 +246,48 @@ export class Cache {
       await verifyStore()
       await quarantine(partial)
     }
+    let downloaded = partial
     if (!verified) {
       if (!standalone && hub.offline) throw new Error('Hub is offline')
       log(`${label}: downloading ${human(file.size)}`)
-      await watch.run(`${label}: downloading`, file.size, async (progress) =>
+      downloaded = await watch.run(`${label}: downloading`, file.size, async (progress) =>
         transferFile(
           {
             url: remoteUrl(file, hub.endpoint),
             size: file.size,
             partial,
             verifyStore,
+            ...(restart !== undefined ? { restart } : {}),
             ...(!standalone && hub.token !== undefined ? { token: hub.token } : {}),
           },
           progress,
         ),
       )
     }
-    await stores.verify(store, partial)
-    if (!(await this.valid(partial, file, label))) {
-      await verifyStore()
-      await quarantine(partial)
+    await this.#publishDownload(file, { store, label, blob, partial, downloaded })
+  }
+
+  async #publishDownload(
+    file: RemoteFile,
+    { store, label, blob, partial, downloaded }: {
+      store: string
+      label: string
+      blob: string
+      partial: string
+      downloaded: string
+    },
+  ): Promise<void> {
+    const { stores } = this.#settings
+    const standalone = isStandalone(file)
+    await stores.verify(store, downloaded)
+    if (!(await this.valid(downloaded, file, label))) {
+      await stores.verify(store)
+      if (downloaded === partial) await quarantine(partial)
       throw new Error('Downloaded file failed size/hash verification')
     }
-    await verifyStore()
+    await stores.verify(store)
     if (!standalone && (await statIfPresent(blob, { follow: false }))) await quarantine(blob)
+    if (downloaded !== partial) await rename(downloaded, partial)
     await rename(partial, blob)
     if (!standalone) {
       const target = destination(file, store)
@@ -263,8 +296,8 @@ export class Cache {
     // Record the published inode and timestamps after rename updated ctime.
     const target = destination(file, store)
     const signature = await this.signature(target, file)
-    const verifiedSignature = this.stamps.get(partial)
-    this.stamps.delete(partial)
+    const verifiedSignature = this.stamps.get(downloaded)
+    this.stamps.delete(downloaded)
     if (
       !signature ||
       signature[1] !== verifiedSignature?.[1] ||

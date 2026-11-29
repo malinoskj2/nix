@@ -164,6 +164,27 @@ void test('Hub authentication failures report credential hints and bounded HTTP 
   }
 })
 
+void test('ungated repository 401 without an error code needs an explicit invalid-credential message', async (t) => {
+  for (const [errorMessage, blocked] of [
+    [undefined, false],
+    ['Repository not found hf_UpstreamSecret', false],
+    ['Invalid credentials in Authorization header', true],
+  ] as const) {
+    const f = await fixture(t, ({ response }) => {
+      response
+        .writeHead(401, errorMessage === undefined ? {} : { 'X-Error-Message': errorMessage })
+        .end('untrusted upstream body')
+      return true
+    })
+    assert.equal(await reconcile(f), false)
+    const { entries } = await report(f)
+    assert.equal(entries['base']?.status, blocked ? 'blocked' : 'missing')
+    assert.equal(entries['base'].reason?.includes('Check host credential'), blocked)
+    assert(f.logs.includes('HttpTransferError: HTTP 401 Unauthorized for fixture/model/model.bin'))
+    assert.doesNotMatch(f.logs.join('\n'), /upstream|hf_UpstreamSecret|Invalid credentials in Authorization header/u)
+  }
+})
+
 void test('only a valid systemd credential authenticates HTTP requests', async (t) => {
   for (const token of [undefined, '', 'unconfigured', 'HF_TOKEN=fixture', 'hf_SharedFixture']) {
     const f = await fixture(t)

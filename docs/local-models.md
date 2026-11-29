@@ -30,6 +30,8 @@ Downloads and verification of files of 1 GiB or more log progress every 5 minute
 status 75. Systemd restarts the sync a minute later. Other failures wait for
 the next request. A restart resumes partial Hub `.incomplete` blobs and
 standalone `.part` files and skips files already verified.
+When a standalone server ignores a resume request and sends the whole file,
+the sync keeps the existing partial until the new download passes verification.
 
 ## Stores
 
@@ -169,14 +171,16 @@ Every sync ends by pruning what no enabled or retained entry references:
 
 - entries removed from the catalog: their Hub snapshots and blobs, standalone
   `files/<digest>/` folders, views and `by-name` aliases;
-- old revisions and old store copies, but only once the entry has published
+- old revisions and unpinned store copies, but only once the entry has published
   its new revision or store; while the new one is downloading or has failed,
   the previous working alias and everything it links to stay;
 - views no alias reaches any more, and aliases of disabled entries.
 
 Live files are found by following each enabled entry's alias, every enabled and
 retained entry's declared files, and the views of disabled entries. A blob
-shared with anything still live survives. Pruning works only inside each
+shared with anything still live survives. A Hub blob with a digest pinned by
+the catalog also survives in any managed store, even without a snapshot link.
+Pruning works only inside each
 store's `huggingface/` and `files/` and the root's `views/` and `by-name/`, and
 within `huggingface/` only in repository folders the store has managed
 (`.state/managed.json`, seeded from the catalog and the verification stamps), so
@@ -226,7 +230,9 @@ makes an absent source nonfatal, as documented by
 The process reads only the supplied credential and makes unauthenticated requests
 when it is absent or invalid. Public entries continue if gated entries fail.
 Gated Hub responses with HTTP 401 or 403 report the credential and repository
-access hint. Other failures, such as a missing file or an interrupted transfer,
+access hint. An ungated repository's bare HTTP 401 reports the repository as
+missing unless the Hub identifies an authentication failure.
+Other failures, such as a missing file or an interrupted transfer,
 report that the required files are missing. For HTTP errors, the service logs
 the exception type, the HTTP status and its standard reason, and the catalog
 repository and file. Upstream response bodies, tokens, and request URLs stay

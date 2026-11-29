@@ -1,7 +1,7 @@
 import { createReadStream } from 'node:fs'
 import type { Dirent } from 'node:fs'
 import { readlink, rmdir, rm } from 'node:fs/promises'
-import { basename, dirname, join, resolve } from 'node:path'
+import { basename, dirname, join, relative, resolve } from 'node:path'
 import { createInterface } from 'node:readline'
 import { z } from 'zod'
 
@@ -196,6 +196,11 @@ async function indexEntry(
   }
 }
 
+function isPinnedHubBlob(path: string, store: string, digests: ReadonlySet<string>): boolean {
+  const name = /^models--[^/]+\/blobs\/([^/]+)$/u.exec(relative(join(store, 'huggingface'), path))?.[1]
+  return name !== undefined && digests.has(name)
+}
+
 async function prunePlan(
   options: Pruning,
   managed: Set<string>,
@@ -223,17 +228,16 @@ async function prunePlan(
     await markLive(join(wanted.has(alias) ? byName : views, alias), live, areas)
     await indexEntry(entry, { stores, storeCatalog, live, areas, managed })
   }
+  const pinnedDigests = new Set([...storeCatalog.values()].flatMap(({ digests }) => [...digests]))
 
   const items: PruneItem[] = []
-  for await (const item of staleViews(byName, views, options)) {
-    if (!live.has(item.path)) items.push(item)
-  }
+  for await (const item of staleViews(byName, views, options)) items.push(item)
   for (const path of paths.keys()) {
     for await (const item of staleModels(path, storeCatalog, paths, managed)) {
-      if (!live.has(item.path)) items.push(item)
+      if (!isPinnedHubBlob(item.path, path, pinnedDigests)) items.push(item)
     }
   }
-  return { areas, paths, storeCatalog, items }
+  return { areas, paths, storeCatalog, items: items.filter((item) => !live.has(item.path)) }
 }
 
 interface Removal {
