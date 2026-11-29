@@ -1,7 +1,10 @@
-import { createReadStream } from 'node:fs';
-import { readFile, stat } from 'node:fs/promises';
+import { constants } from 'node:fs';
+import { open, readFile, realpath } from 'node:fs/promises';
+import type { FileHandle } from 'node:fs/promises';
 import { createServer } from 'node:http';
-import type { IncomingMessage, Server, ServerResponse } from 'node:http';
+import type { IncomingMessage, RequestListener, Server, ServerResponse } from 'node:http';
+import { createServer as createTlsServer } from 'node:https';
+import type { Server as TlsServer, ServerOptions } from 'node:https';
 import { basename, join } from 'node:path';
 import { pipeline } from 'node:stream/promises';
 import { config } from './config.ts';
@@ -10,6 +13,9 @@ import { json } from './json.ts';
 import { hasCode, isFile, registered, registeredGalleries, sha1 } from './manifest.ts';
 import type { Gallery } from './manifest.ts';
 import { contentType, Thumbnails } from './media.ts';
+import { isPrivateReviewPath } from './review-access.ts';
+import { ReviewRoutes } from './review-http.ts';
+import { reviewIndex } from './reviews.ts';
 
 export function parseRange(header: string | undefined, size: number): [number, number] | undefined {
   if (header === undefined) return undefined;
@@ -40,7 +46,8 @@ function safeLog(text: string): string {
   }).join('');
 }
 
-function hubIndex(): string {
+function hubIndex(reviewOrigin: string | undefined): string {
+  const reviews = reviewOrigin === undefined ? '' : `<p><a href="${escapeHtml(reviewOrigin)}/reviews/">Needs review (${reviewIndex().filter(review => review.status === 'pending').length})</a></p>`;
   const rows = registeredGalleries().map(({ gallery, data }) => {
     const review = data.items.filter(item => item.status === 'review').length;
     const counts = `${data.items.length} items${review ? `, ${review} to review` : ''}`;
@@ -52,12 +59,18 @@ function hubIndex(): string {
 <style>:root{color-scheme:light dark}body{font:16px system-ui,sans-serif;max-width:48rem;margin:0 auto;padding:1.5rem 1rem}
 ul{list-style:none;padding:0}li{padding:.75rem 0;border-bottom:1px solid #8884}a{font-weight:600;font-size:1.1rem}
 span,small{display:block;opacity:.7}small{font-family:ui-monospace,monospace;font-size:.75rem;overflow-wrap:anywhere}</style>
-</head><body><h1>Galleries</h1><ul>${body}</ul></body></html>`;
+</head><body><h1>Galleries</h1>${reviews}<ul>${body}</ul></body></html>`;
 }
 
 const html = 'text/html; charset=utf-8';
 
-class Response {
+interface FileOptions {
+  type?: string;
+  attachment?: boolean;
+  visibility?: 'legacy' | 'review';
+}
+
+export class Response {
   readonly #req: IncomingMessage;
   readonly #res: ServerResponse;
 
@@ -83,6 +96,10 @@ class Response {
     this.#res.writeHead(status, { ...headers, 'Content-Length': '0' }).end();
   }
 
+  header(name: string, value: string): void {
+    this.#res.setHeader(name, value);
+  }
+
   bytes(payload: string | Buffer, type: string, options: { status?: number; cache?: string; etag?: string } = {}): void {
     const headers: Record<string, string | number> = { 'Content-Type': type, 'Content-Length': Buffer.byteLength(payload) };
     if (options.cache !== undefined) headers['Cache-Control'] = options.cache;
@@ -102,13 +119,21 @@ class Response {
     this.bytes(unsupportedBody(message), errorHtml, { status: 501 });
   }
 
-  async file(path: string, options: { type?: string; attachment?: boolean } = {}): Promise<void> {
-    const file = await stat(path);
-    if (!file.isFile()) {
-      this.error(404, 'not found');
-      return;
+  async file(path: string, options: FileOptions = {}): Promise<void> {
+    const handle = await open(path, constants.O_RDONLY | constants.O_NONBLOCK);
+    try {
+      const file = await handle.stat();
+      if (!file.isFile() || (options.visibility === 'legacy' && isPrivateReviewPath(await realpath(`/proc/self/fd/${handle.fd}`)))) {
+        this.error(404, 'not found');
+        return;
+      }
+      await this.#sendFile({ handle, path, size: file.size, options });
+    } finally {
+      await handle.close();
     }
-    const { size } = file;
+  }
+
+  async #sendFile({ handle, path, size, options }: { handle: FileHandle; path: string; size: number; options: FileOptions }): Promise<void> {
     let range: [number, number] | undefined;
     try {
       range = parseRange(this.#req.headers.range, size);
@@ -124,6 +149,10 @@ class Response {
       'Accept-Ranges': 'bytes',
       'Cache-Control': 'private, max-age=86400',
     };
+    if (options.visibility !== undefined) {
+      headers['Content-Security-Policy'] = "sandbox; default-src 'none'";
+      headers['X-Content-Type-Options'] = 'nosniff';
+    }
     if (options.attachment) {
       const name = encodeURIComponent(basename(path)).replaceAll(/[!'()*]/gu, character =>
         `%${character.charCodeAt(0).toString(16).toUpperCase()}`);
@@ -135,7 +164,7 @@ class Response {
       this.#res.end();
       return;
     }
-    await pipeline(createReadStream(path, { start, end, highWaterMark: 1 << 20 }), this.#res);
+    await pipeline(handle.createReadStream({ start, end, highWaterMark: 1 << 20, autoClose: false }), this.#res);
   }
 }
 
@@ -159,12 +188,17 @@ async function sendItem(gallery: Gallery, target: { id: string; kind: 'media' | 
     response.error(404, 'not found');
     return;
   }
-  if (target.kind === 'media') {
-    await response.file(item.path, { attachment: query.getAll('dl').some(value => value.length > 0) });
+  const path = await realpath(item.path);
+  if (isPrivateReviewPath(path)) {
+    response.error(404, 'not found');
     return;
   }
-  const thumb = await thumbs.get(gallery, item);
-  if (thumb !== undefined) await response.file(thumb, { type: 'image/jpeg' });
+  if (target.kind === 'media') {
+    await response.file(path, { attachment: query.getAll('dl').some(value => value.length > 0), visibility: 'legacy' });
+    return;
+  }
+  const thumb = await thumbs.get(gallery, { ...item, path });
+  if (thumb !== undefined) await response.file(thumb, { type: 'image/jpeg', visibility: 'legacy' });
   else response.error(404, 'no thumbnail');
 }
 
@@ -201,23 +235,36 @@ async function galleryRoute(gallery: Gallery, request: Request, thumbs: Thumbnai
   response.error(404, 'not found');
 }
 
-async function route(req: IncomingMessage, response: Response, thumbs: Thumbnails, gallery?: Gallery): Promise<void> {
+interface ServerGalleries {
+  thumbs: Thumbnails;
+  local: Gallery | undefined;
+  reviewOrigin: string | undefined;
+}
+
+function redirectReview(response: Response, path: string, kind: string | undefined, origin: string | undefined): boolean {
+  if (origin === undefined || (kind !== 'reviews' && kind !== 'review-media')) return false;
+  response.empty(308, { Location: new URL(path, origin).href });
+  return true;
+}
+
+async function route(req: IncomingMessage, response: Response, { thumbs, local, reviewOrigin }: ServerGalleries): Promise<void> {
+  const { path, query } = requestTarget(req.url ?? '');
+  const parts = path.split('/').filter(Boolean);
   if (req.method !== 'GET' && req.method !== 'HEAD') {
     response.unsupported();
     return;
   }
-  const { path, query } = requestTarget(req.url ?? '');
-  const parts = path.split('/').filter(Boolean);
   const match = req.headers['if-none-match'];
-  if (gallery) {
-    await galleryRoute(gallery, { parts, query, match, response }, thumbs);
+  if (local) {
+    await galleryRoute(local, { parts, query, match, response }, thumbs);
     return;
   }
   if (!parts.length) {
-    response.bytes(hubIndex(), html, { cache: 'no-cache' });
+    response.bytes(hubIndex(reviewOrigin), html, { cache: 'no-cache' });
     return;
   }
   const [kind, slug, ...rest] = parts;
+  if (redirectReview(response, path, kind, reviewOrigin)) return;
   const found = kind === 'g' && slug !== undefined ? registered(slug) : undefined;
   if (found) {
     if (!rest.length && !path.endsWith('/')) response.empty(301, { Location: `/g/${slug}/` });
@@ -226,11 +273,10 @@ async function route(req: IncomingMessage, response: Response, thumbs: Thumbnail
   else response.error(404, 'not found');
 }
 
-export function galleryServer(gallery?: Gallery): Server {
-  const thumbs = new Thumbnails();
-  const server = createServer({ keepAliveTimeout: 0 }, (req, res) => {
+function listener(handle: (req: IncomingMessage, response: Response) => Promise<void>): RequestListener {
+  return (req, res) => {
     const response = new Response(req, res);
-    void route(req, response, thumbs, gallery).catch((error: unknown) => {
+    void handle(req, response).catch((error: unknown) => {
       if (res.destroyed || hasCode(error, 'EPIPE') || hasCode(error, 'ECONNRESET')) return;
       if (hasCode(error, 'ENOENT') && !res.headersSent) response.error(404, 'not found');
       else {
@@ -238,8 +284,28 @@ export function galleryServer(gallery?: Gallery): Server {
         res.destroy();
       }
     });
-  });
+  };
+}
+
+export function galleryServer(gallery?: Gallery, reviewOrigin?: () => string | undefined): Server {
+  const thumbs = new Thumbnails();
+  const server = createServer({ keepAliveTimeout: 0 }, listener(async (req, res) => {
+    await route(req, res, { thumbs, local: gallery, reviewOrigin: reviewOrigin?.() });
+  }));
   installRequestRejection(server);
   server.once('close', () => thumbs.close());
   return server;
+}
+
+export function reviewServer(tls: ServerOptions): TlsServer {
+  const reviews = new ReviewRoutes();
+  return createTlsServer({ ...tls, minVersion: 'TLSv1.2', keepAliveTimeout: 0 }, listener(async (req, res) => {
+    const { path } = requestTarget(req.url ?? '');
+    const parts = path.split('/').filter(Boolean);
+    if (parts.length === 0 && (req.method === 'GET' || req.method === 'HEAD')) {
+      res.empty(302, { Location: '/reviews/' });
+      return;
+    }
+    if (!await reviews.handle(req, res, parts)) res.error(404, 'not found');
+  }));
 }

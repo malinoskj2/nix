@@ -9,6 +9,79 @@ description: Present images and videos to the human in a live, mobile-friendly g
 
 ## Workflow
 
+Use a project review when the human needs to record a decision, compare
+revisions, or keep links after a worktree is removed.
+
+### Submit a project review
+
+1. Ask the host coordinator for a publisher ticket for your repository,
+   change, and Orca dispatch. Keep the ticket in a private file and set
+   `MEDIA_GALLERY_REVIEW_TICKET` to its path. For a private certificate
+   authority, set `NODE_EXTRA_CA_CERTS` to the trusted CA certificate.
+2. Save the media under the worktree's `.tmp/` directory. Use an identifier for
+   the repository and one for the change. Keep both identifiers across revisions.
+3. Pass a JSON spec to `media-gallery review-submit` on stdin or as a filename.
+   Asset paths are relative to the command's working directory.
+
+   ```json
+   {
+     "repo": "dragon",
+     "change": "idle-framing",
+     "title": "Idle animation framing",
+     "text": "Choose the framing that leaves room for the tail on mobile.",
+     "options": [
+       {"id": "tight", "label": "Tight crop", "assets": [".tmp/tight.mp4"]},
+       {"id": "wide", "label": "Wide crop", "text": "Adds room on the left.", "assets": [".tmp/wide.mp4"]}
+     ]
+   }
+   ```
+
+4. Give the human the printed review URL. Keep the printed receipt.
+   The hub copies the assets into its own storage and sends the decision
+   to the ticket's Orca dispatch. The hub retries transient delivery
+   errors. Use `media-gallery review-result REPO/CHANGE/ROUND` to read the
+   saved decision and delivery state. If the ticket is unavailable, set
+   `MEDIA_GALLERY_REVIEW_ORIGIN` to the trusted HTTPS origin first.
+   An `unknown` delivery state means the hub could not confirm Orca's
+   receipt. The decision remains available.
+5. If the human requests changes, add `"previous": "ROUND"` to the next
+   submission. Use the round ID from the receipt or decision link. The next
+   round appears on the same page alongside the earlier round and decision.
+   A ticket lasts for its active dispatch. If a new dispatch handles the
+   revision, ask the host coordinator for a new ticket.
+
+On the host, run `media-gallery review-access` and open the link in the browser
+where you want to review. The access link grants permission to save decisions and
+frame notes. Share the ordinary review URL to show a round without granting that
+permission. Anyone who can reach the HTTPS service can read review media,
+text, frame notes, and decisions. Only a publisher ticket can add rounds
+for its assigned change. Only the reviewer link grants decision and note
+permissions.
+
+Open **Needs review** for all pending rounds, or choose a repository to see its
+changes. Select an option to approve it. To request changes, enter feedback and
+select a preferred starting option if you have one. Use **Next review** to
+advance. Open **Compare media or annotate a clip** to compare stills at the same
+zoom, play clips together, or save a link to a paused frame.
+
+### Configure project reviews on the host
+
+1. Install the LAN hostname's certificate chain and private key as
+   `https-cert.pem` and `https-key.pem` in
+   `~/.local/state/media-gallery-reviews/`. Set the key's mode to `0600`.
+2. Add `https.json` in that directory with `origin` set to the HTTPS
+   origin on port 8071 and `sender` set to the stable host coordinator
+   address in `orca_session_id:UUID` form. The host service uses that
+   address to send review decisions through the local Orca CLI.
+3. Trust the certificate's issuing authority on each review device. For
+   a private CA, give workers the CA certificate so their CLI can verify
+   the host.
+4. From the host, issue each active worker its ticket with
+   `media-gallery review-ticket REPO/CHANGE DISPATCH`. Give the ticket
+   only to the worker assigned to that change.
+
+### Publish a gallery for chat feedback
+
 1. Save the media under the repo's `.tmp/` as usual. In the sandbox, keep it in a shared directory (a repository under `~/projects`, `~/orca/workspaces` or `~/nix`), since the hub on the host reads the files from the same paths.
 2. For a new task, start a fresh gallery: `media-gallery init --title "<the task>"`. Skip this for follow-up batches in the same task.
 3. Publish each batch you show the human with one `batch` command and a JSON spec on stdin. Every item is checked before anything changes, so a missing file or unknown key fails the whole batch.
