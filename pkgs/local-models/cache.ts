@@ -1,9 +1,9 @@
 import { createHash } from 'node:crypto'
 import { constants, createReadStream } from 'node:fs'
 import { copyFile, mkdir, realpath, rename, rm } from 'node:fs/promises'
-import { dirname, join, relative } from 'node:path'
+import { basename, dirname, join, relative } from 'node:path'
 
-import { digestOf, isPackaged, isStandalone, repoFolder } from './catalog.ts'
+import { digestOf, fingerprint, isPackaged, isStandalone, repoFolder } from './catalog.ts'
 import type { ModelFile, RemoteFile } from './catalog.ts'
 import { acquireHubLock, atomicJson, link, statIfPresent, within } from './storage.ts'
 import type { Signature, Stores } from './storage.ts'
@@ -16,6 +16,11 @@ export function destination(file: ModelFile, store: string): string {
   if (isPackaged(file)) return file.storePath
   if (isStandalone(file)) return join(store, 'files', file.sha256, file.path)
   return join(store, 'huggingface', repoFolder(file), 'snapshots', file.revision, file.path)
+}
+
+export function mediaDestination(file: ModelFile, store: string): string {
+  if (!isPackaged(file)) return destination(file, store)
+  return join(store, 'files', fingerprint(file.storePath), basename(file.storePath))
 }
 
 function blobPath(file: RemoteFile, store: string): string {
@@ -195,6 +200,34 @@ export class Cache {
     } finally {
       await handle.close()
     }
+  }
+
+  async importAvailable(file: RemoteFile, store: string, label: string): Promise<boolean> {
+    const target = destination(file, store)
+    await this.#settings.stores.verify(store)
+    const ready = await this.valid(target, file, label) || await this.#import(file, target, store, label)
+    if (ready) await this.#settings.stores.verify(store, target)
+    return ready
+  }
+
+  async materializePackaged(file: ModelFile, store: string, label: string): Promise<string> {
+    if (!isPackaged(file)) return this.obtain(file, store, label)
+    const { stores } = this.#settings
+    await stores.verify(store)
+    const source = await statIfPresent(file.storePath)
+    if (!source?.isFile()) throw new Error('Packaged asset missing')
+    const target = mediaDestination(file, store)
+    const existing = await statIfPresent(target)
+    if (!existing?.isFile() || existing.size !== source.size) {
+      await stores.requireSpace(store, Number(source.size))
+      await mkdir(dirname(target), { recursive: true })
+      const staged = `${target}.importing`
+      await copyFile(file.storePath, staged)
+      await stores.verify(store, staged)
+      await rename(staged, target)
+    }
+    await stores.verify(store, target)
+    return target
   }
 
   async #repair(file: RemoteFile, store: string, label: string): Promise<string> {

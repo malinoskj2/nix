@@ -134,10 +134,10 @@ export async function norm(path: string): Promise<string> {
   return join(await realpathAllowMissing(dirname(path)), basename(path))
 }
 
-async function flock(fd: number, flags: readonly string[] = [], signal?: AbortSignal): Promise<number | null> {
+async function flock(fd: number, flags: readonly string[], signal?: AbortSignal): Promise<number | null> {
   // The child locks the open file description shared with the parent.
   return new Promise<number | null>((accept, reject) => {
-    const child = spawn('flock', [...flags, '-x', '3'], {
+    const child = spawn('flock', [...flags, '3'], {
       stdio: ['ignore', 'ignore', 'inherit', fd],
       ...(signal ? { signal } : {}),
     })
@@ -146,16 +146,27 @@ async function flock(fd: number, flags: readonly string[] = [], signal?: AbortSi
   })
 }
 
-async function acquireLock(fd: number): Promise<void> {
-  if ((await flock(fd)) !== 0) throw new Error('Cannot acquire lock')
-}
-
-export async function withLock<T>(path: string, operation: () => Promise<T>): Promise<T> {
+export async function lockFile(path: string, mode: 'shared' | 'try-exclusive' | 'exclusive'): Promise<FileHandle | undefined> {
   await mkdir(dirname(path), { recursive: true })
   const handle = await open(path, 'a')
   try {
-    await acquireLock(handle.fd)
-    return await operation()
+    const flags = mode === 'shared' ? ['-s'] : mode === 'try-exclusive' ? ['-x', '-n'] : ['-x']
+    const result = await flock(handle.fd, flags)
+    if (result === 0) return handle
+    if (result !== 1 || mode !== 'try-exclusive') throw new Error(`Cannot acquire ${path}`)
+  } catch (error) {
+    await handle.close()
+    throw error
+  }
+  await handle.close()
+  return undefined
+}
+
+export async function withLock<T>(path: string, operation: (fd: number) => Promise<T>): Promise<T> {
+  const handle = await lockFile(path, 'exclusive')
+  if (handle === undefined) throw new Error(`Cannot acquire ${path}`)
+  try {
+    return await operation(handle.fd)
   } finally {
     await handle.close()
   }
@@ -186,7 +197,7 @@ async function pollHubLock(fd: number, { signal, onWait, sampleProgress }: HubLo
   const contended = 75
   for (let waiting = false; ; waiting = true) {
     signal.throwIfAborted()
-    const result = await flock(fd, ['-n', '-E', String(contended)], signal)
+    const result = await flock(fd, ['-x', '-n', '-E', String(contended)], signal)
     if (result === 0) return
     if (result !== contended) throw new Error('Cannot acquire Hub blob lock')
     if (!waiting) onWait()
@@ -219,7 +230,8 @@ export async function acquireHubLock(path: string, options: HubLockWait): Promis
 }
 
 export async function mountIdentity(path: string): Promise<string | undefined> {
-  const info = await statIfPresent(path, { follow: false })
+  // Access a child so a systemd automount resolves before reading mountinfo.
+  const info = await statIfPresent(`${path}/.`)
   if (!info?.isDirectory()) return undefined
   const mountPath = await realpath(path)
   const mounts = await readFile('/proc/self/mountinfo', 'utf8')
@@ -227,6 +239,7 @@ export async function mountIdentity(path: string): Promise<string | undefined> {
     .split('\n')
     .filter(
       (line) =>
+        !line.split(' - ')[1]?.startsWith('autofs ') &&
         line
           .split(' ')[4]
           ?.replaceAll(/\\([0-7]{3})/gu, (_escape, octal: string) =>

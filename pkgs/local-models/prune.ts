@@ -5,7 +5,7 @@ import { basename, dirname, join, relative, resolve } from 'node:path'
 import { createInterface } from 'node:readline'
 import { z } from 'zod'
 
-import { destination } from './cache.ts'
+import { destination, mediaDestination } from './cache.ts'
 import type { Cache } from './cache.ts'
 import { digestOf, isPackaged, isStandalone, repoFolder } from './catalog.ts'
 import type { Entry } from './catalog.ts'
@@ -19,6 +19,7 @@ type Log = (message: string) => void
 
 interface Pruning {
   readonly root: string
+  readonly sourceAliases?: string
   readonly entries: ReadonlyMap<string, Entry>
   readonly wanted: ReadonlySet<string>
   readonly stores: Stores
@@ -142,16 +143,19 @@ async function* staleModels(
   }
 }
 
-async function* staleViews(byName: string, views: string, options: Pruning): AsyncGenerator<PruneItem> {
-  const unusedAliases = (await managedChildren(byName)).filter(
-    (alias) => alias.isSymbolicLink() && !options.wanted.has(alias.name),
-  )
-  for (const alias of unusedAliases) {
-    yield {
-      path: join(byName, alias.name),
-      reason: options.entries.has(alias.name) ? 'alias disabled' : 'alias no longer in catalog',
+async function* staleAliases(aliases: readonly string[], options: Pruning): AsyncGenerator<PruneItem> {
+  for (const directory of aliases) {
+    for (const alias of await managedChildren(directory)) {
+      if (!alias.isSymbolicLink() || options.wanted.has(alias.name)) continue
+      yield {
+        path: join(directory, alias.name),
+        reason: options.entries.has(alias.name) ? 'alias disabled' : 'alias no longer in catalog',
+      }
     }
   }
+}
+
+async function* staleViews(views: string, options: Pruning): AsyncGenerator<PruneItem> {
   for (const alias of await managedChildren(views)) {
     const enabled = options.wanted.has(alias.name)
     if (!alias.isDirectory() || (!enabled && options.entries.has(alias.name))) continue
@@ -164,17 +168,28 @@ async function* staleViews(byName: string, views: string, options: Pruning): Asy
   }
 }
 
+async function mountedPruneStores({ stores, sourceAliases }: Pruning): Promise<Map<string, string>> {
+  const paths = new Map<string, string>()
+  for (const [name, path] of stores.paths) {
+    // The previous local stores remain import sources until the media cutover is audited.
+    if (sourceAliases !== undefined && name !== stores.defaultName) continue
+    if (await stores.present(path)) paths.set(await norm(path), name)
+  }
+  return paths
+}
+
 interface StoreIndex {
   readonly stores: Stores
   readonly storeCatalog: Map<string, StoreCatalog>
   readonly live: Set<string>
   readonly areas: readonly string[]
   readonly managed: Set<string>
+  readonly tiered: boolean
 }
 
 async function indexEntry(
   entry: Entry,
-  { stores, storeCatalog, live, areas, managed }: StoreIndex,
+  { stores, storeCatalog, live, areas, managed, tiered }: StoreIndex,
 ): Promise<void> {
   const store = stores.path(entry.store ?? stores.defaultName)
   const normalized = await norm(store)
@@ -184,7 +199,10 @@ async function indexEntry(
     storeCatalog.set(normalized, index)
   }
   for (const file of entry.files) {
-    if (isPackaged(file)) continue
+    if (isPackaged(file)) {
+      if (tiered) await markLive(mediaDestination(file, store), live, areas)
+      continue
+    }
     index.digests.add(digestOf(file))
     await markLive(destination(file, store), live, areas)
     if (isStandalone(file)) continue
@@ -211,27 +229,27 @@ async function prunePlan(
   readonly items: readonly PruneItem[]
 }> {
   const { root, stores, entries, wanted } = options
-  const paths = new Map<string, string>()
+  const paths = await mountedPruneStores(options)
   const storeCatalog = new Map<string, StoreCatalog>()
-  for (const [name, path] of stores.paths) {
-    if (await stores.present(path)) paths.set(await norm(path), name)
-  }
   const byName = await norm(join(root, 'by-name'))
+  const sourceByName = options.sourceAliases === undefined ? byName : await norm(options.sourceAliases)
+  const aliases = [...new Set([byName, sourceByName])]
   const views = await norm(join(root, 'views'))
   const areas = [
-    byName,
+    ...aliases,
     views,
     ...[...paths.keys()].flatMap((path) => [join(path, 'huggingface'), join(path, 'files')]),
   ]
   const live = new Set<string>()
   for (const [alias, entry] of entries) {
-    await markLive(join(wanted.has(alias) ? byName : views, alias), live, areas)
-    await indexEntry(entry, { stores, storeCatalog, live, areas, managed })
+    await markLive(join(wanted.has(alias) ? sourceByName : views, alias), live, areas)
+    await indexEntry(entry, { stores, storeCatalog, live, areas, managed, tiered: options.sourceAliases !== undefined })
   }
   const pinnedDigests = new Set([...storeCatalog.values()].flatMap(({ digests }) => [...digests]))
 
   const items: PruneItem[] = []
-  for await (const item of staleViews(byName, views, options)) items.push(item)
+  for await (const item of staleAliases(aliases, options)) items.push(item)
+  for await (const item of staleViews(views, options)) items.push(item)
   for (const path of paths.keys()) {
     for await (const item of staleModels(path, storeCatalog, paths, managed)) {
       if (!isPinnedHubBlob(item.path, path, pinnedDigests)) items.push(item)
@@ -302,6 +320,12 @@ async function holders(removals: readonly Removal[]): Promise<Map<string, string
     }
   }
   return matches
+}
+
+export async function cacheFilesInUse(paths: readonly string[]): Promise<boolean> {
+  const removals: Removal[] = []
+  for (const path of paths) removals.push(await describe({ path, reason: 'cache eviction' }))
+  return (await holders(removals)).size > 0
 }
 
 async function remove(path: string, areas: readonly string[], stores: Stores): Promise<void> {
@@ -394,13 +418,13 @@ async function savePruneState(
     readonly failed: boolean
     readonly paths: ReadonlyMap<string, string>
     readonly storeCatalog: ReadonlyMap<string, StoreCatalog>
-    readonly stores: Stores
+    readonly storeCount: number
     readonly cache: Cache
     readonly removed: ReadonlySet<string>
   },
 ): Promise<void> {
-  const { failed, paths, storeCatalog, stores, cache, removed } = options
-  if (paths.size === new Set(stores.paths.values()).size && !failed) {
+  const { failed, paths, storeCatalog, storeCount, cache, removed } = options
+  if (paths.size === storeCount && !failed) {
     for (const repo of managed) {
       if (!(await repoInUse(repo, paths, storeCatalog))) managed.delete(repo)
     }
@@ -441,7 +465,8 @@ export async function prune(options: Pruning, mode: 'dry-run' | 'apply'): Promis
     log,
   })
 
-  if (apply) await savePruneState(state, managed, { failed, paths, storeCatalog, stores, cache, removed })
+  const storeCount = options.sourceAliases === undefined ? new Set(stores.paths.values()).size : 1
+  if (apply) await savePruneState(state, managed, { failed, paths, storeCatalog, storeCount, cache, removed })
   log(
     `prune: ${count} paths ${verb}, ${apply ? 'freed' : 'would free'} ${human(freed)} (${freed} bytes); ${deferred} deferred`,
   )

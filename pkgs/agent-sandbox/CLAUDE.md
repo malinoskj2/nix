@@ -190,12 +190,13 @@ Agents here run without permission prompts, but Claude Code still asks before an
 
 ## Local model storage
 
-New sandboxes mount the host's model root (`$MODEL_ROOT`, on `home`
-`/mnt/ext-ssd/models`) and every other weight store it links into (on `home`
-`/home/jesse/.local/share/model-stores/install` and the media host's NFS
-store `/mnt/media-models`, which is missing when the media server was
-unreachable at startup) read-only at the same paths. `MODEL_ROOT`,
-`HF_HUB_CACHE`, `IMG2VIDEO_MODELS` and `SAM` are passed explicitly; runtime/compilation caches remain writable outside this mount.
+New sandboxes on `home` mount `$MODEL_ROOT` at
+`/home/jesse/.local/share/models` and the media host's NFS store at
+`/mnt/media-models` read-only. The media share is omitted if it is unreachable
+at startup. Sandbox aliases and `local-models run` stream from media. The
+local caches stay on the host. `MODEL_ROOT`, `HF_HUB_CACHE`,
+`IMG2VIDEO_MODELS`, and `SAM` are set explicitly. Put runtime and compilation
+caches outside the model mounts.
 Read `$MODEL_ROOT/catalog.json`, `readiness.json` and `README.md` before use.
 Host synchronization is asynchronous; catalog membership is not installation.
 Existing containers must be recreated to receive this mount. If the catalog is

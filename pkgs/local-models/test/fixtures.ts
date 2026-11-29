@@ -204,7 +204,7 @@ export async function cli(
 }> {
   const script = fileURLToPath(new URL('../local-models.js', import.meta.url))
   return new Promise((accept, reject) => {
-    const child = spawn(process.execPath, [script, ...args, '--root', f.root], {
+    const child = spawn(process.execPath, [script, '--root', f.root, ...args], {
       env: { PATH: process.env['PATH'], HF_ENDPOINT: f.endpoint.href, ...env },
       ...(options.signal ? { signal: options.signal } : {}),
       stdio: ['ignore', 'pipe', 'pipe'],

@@ -3,7 +3,7 @@ import { isAbsolute, normalize } from 'node:path'
 import { z } from 'zod'
 
 const aliasPattern = /^[A-Za-z0-9][\w.-]*$/u
-const aliasName = z.string().regex(aliasPattern)
+export const aliasName = z.string().regex(aliasPattern)
 const sha256 = z.string().regex(/^[a-f0-9]{64}$/u)
 const gitSha1 = z.string().regex(/^[a-f0-9]{40}$/u)
 const relativePath = z
@@ -73,6 +73,8 @@ const entry = z
     unresolved: z.string().optional(),
     dependencies: z.array(aliasName).optional(),
     store: aliasName.optional(),
+    cachePinned: z.boolean().optional(),
+    cacheTier: z.literal('external').optional(),
     base: aliasName.optional(),
     loader: z.string().optional(),
     baseSources: z.array(source.loose()).optional(),
@@ -81,6 +83,14 @@ const entry = z
   })
   .loose()
 const entries = z.record(aliasName, entry)
+const cacheTier = z.object({
+  store: aliasName,
+  maxBytes: z.number().int().positive(),
+  modelBelowBytes: z.number().int().positive(),
+  freeBytes: z.number().int().nonnegative(),
+  mount: storePath.optional(),
+  legacyPaths: z.array(storePath).optional(),
+})
 export const catalogSchema = z
   .object({
     entries,
@@ -92,6 +102,7 @@ export const catalogSchema = z
     mountedStores: z.array(aliasName).optional(),
     importCaches: z.array(z.string()).optional(),
     generation: z.string().optional(),
+    cacheTiers: z.object({ external: cacheTier, install: cacheTier }).optional(),
   })
   .loose()
 export const retainedSchema = z.object({ entries, generation: z.string().optional() }).loose()
@@ -102,6 +113,7 @@ export type Entry = z.infer<typeof entry>
 export type ModelFile = z.infer<typeof fileSpec>
 export type RemoteFile = z.infer<typeof hub> | z.infer<typeof standalone>
 export type HubFile = z.infer<typeof hub>
+export type TierConfig = z.infer<typeof cacheTier>
 export type ReferenceSpec = z.infer<typeof reference>
 
 export function isPackaged(file: ModelFile): file is z.infer<typeof packaged> {
@@ -163,6 +175,20 @@ export function validate(catalog: Catalog): ReadonlyMap<string, Entry> {
   }
   for (const name of [...(catalog.mountedStores ?? []), ...Object.keys(catalog.storeReserves ?? {})]) {
     if (!Object.hasOwn(stores, name)) throw new Error(`Unknown store: ${name}`)
+  }
+  if (catalog.cacheTiers !== undefined) {
+    const { external, install } = catalog.cacheTiers
+    if (!Object.hasOwn(stores, external.store) || !Object.hasOwn(stores, install.store) ||
+        external.store === install.store || external.store === catalog.defaultStore ||
+        install.store === catalog.defaultStore || catalog.defaultStore === undefined ||
+        !catalog.mountedStores?.includes(catalog.defaultStore)) {
+      throw new Error('Cache tiers need distinct stores and a mounted default source store')
+    }
+    if (new Set([stores[external.store], stores[install.store], stores[catalog.defaultStore]]).size !== 3) {
+      throw new Error('Cache tier paths and media path must be distinct')
+    }
+    if (Object.values(catalog.entries).some((model) => model.store !== undefined && model.store !== catalog.defaultStore))
+      throw new Error('Cache-enabled catalogs must place every model in the default source store')
   }
 
   const entries = new Map(Object.entries(catalog.entries))

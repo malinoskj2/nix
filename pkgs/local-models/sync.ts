@@ -1,15 +1,16 @@
-import { mkdir, realpath } from 'node:fs/promises'
+import { mkdir, readlink, realpath } from 'node:fs/promises'
 import { join } from 'node:path'
 
-import { Cache, destination } from './cache.ts'
+import { Cache, destination, mediaDestination } from './cache.ts'
 import { fingerprint, isPackaged, isStandalone, validate, viewIdentity, wantedAliases } from './catalog.ts'
 import type { Catalog, Entry, ModelFile, Retained } from './catalog.ts'
 import { prune } from './prune.ts'
 import { prepareReference } from './reference.ts'
-import { atomicJson, errorName, link, readJson, statIfPresent, stampsSchema, Stores } from './storage.ts'
+import { atomicJson, errorName, link, lockFile, readJson, statIfPresent, stampsSchema, Stores, withLock } from './storage.ts'
 import type { mountIdentity } from './storage.ts'
 import { HttpTransferError } from './transfer.ts'
 import type { HubSettings, Watch } from './transfer.ts'
+import { publishTierAlias, sourceAliases, sourceUseLock, tierLock } from './tier-cache.ts'
 
 type FileReport = { readonly target: string } & (
   | { readonly status: 'ready'; readonly path: string }
@@ -57,6 +58,7 @@ export class Sync {
   readonly #wanted: ReadonlySet<string>
   readonly #settings: SyncSettings
   readonly #fingerprint: string
+  readonly #tiered: boolean
 
   private constructor(
     catalog: Catalog,
@@ -68,6 +70,7 @@ export class Sync {
     this.#wanted = wantedAliases(order)
     this.#settings = settings
     this.#fingerprint = fingerprint(catalog)
+    this.#tiered = catalog.cacheTiers !== undefined
     this.stores = new Stores(
       catalog.stores ?? { root: settings.root },
       catalog.defaultStore ?? 'root',
@@ -121,7 +124,7 @@ export class Sync {
     for (const file of entry.files) {
       const label = `${alias}: ${file.target}`
       try {
-        const path = await this.cache.obtain(file, store, label)
+        const path = await (this.#tiered ? this.cache.materializePackaged(file, store, label) : this.cache.obtain(file, store, label))
         await this.cache.save()
         files.push({ target: file.target, path, status: 'ready' })
       } catch (error) {
@@ -137,18 +140,21 @@ export class Sync {
     store: string,
     dependencyViews: Record<string, string>,
   ): Promise<Failure | undefined> {
-    for (const file of entry.files) {
-      if (isPackaged(file)) continue
-      try {
-        await this.stores.verify(store, destination(file, store))
-      } catch (error) {
-        return { status: 'missing', reason: `Store changed before publication: ${errorName(error)}` }
-      }
+    const files = entry.files.map(file => ({
+      target: file.target,
+      source: this.#tiered ? mediaDestination(file, store) : destination(file, store),
+      managed: this.#tiered || !isPackaged(file),
+    }))
+    try {
+      for (const file of files.filter(file => file.managed)) await this.stores.verify(store, file.source)
+    } catch (error) {
+      return { status: 'missing', reason: `Store changed before publication: ${errorName(error)}` }
     }
     const root = this.#settings.root
-    const view = join(root, 'views', alias, viewIdentity(entry, dependencyViews))
+    const key = viewIdentity(entry, dependencyViews)
+    const view = join(root, 'views', alias, key)
     await mkdir(view, { recursive: true })
-    for (const file of entry.files) await link(destination(file, store), join(view, file.target))
+    for (const file of files) await link(file.source, join(view, file.target))
     if (entry.referencePreparation) {
       try {
         await prepareReference(view, entry.referencePreparation)
@@ -157,14 +163,15 @@ export class Sync {
       }
     }
     for (const [name, path] of Object.entries(dependencyViews)) await link(path, join(view, name))
-    if (entry.files.some((file) => !isPackaged(file))) {
+    if (files.some(file => file.managed)) {
       try {
         await this.stores.verify(store)
       } catch (error) {
         return { status: 'missing', reason: `Store changed before publication: ${errorName(error)}` }
       }
     }
-    await link(view, join(root, 'by-name', alias))
+    if (this.#tiered) await publishTierAlias(root, view, alias, key)
+    else await link(view, join(root, 'by-name', alias))
     return undefined
   }
 
@@ -172,7 +179,7 @@ export class Sync {
     const { root, log } = this.#settings
     const storeName = entry.store ?? this.stores.defaultName
     const item: Item = {
-      path: join(root, 'by-name', alias),
+      path: join(this.#tiered ? sourceAliases(root) : join(root, 'by-name'), alias),
       store: storeName,
       kind: entry.kind,
       compatibility: entry.compatibility ?? 'unverified',
@@ -182,7 +189,7 @@ export class Sync {
       return { ...item, status: 'unresolved', reason: entry.unresolved, consumerReady: false }
     }
     const store = this.stores.path(storeName)
-    if (entry.files.some((file) => !isPackaged(file)) && !(await this.stores.available(store))) {
+    if ((this.#tiered || entry.files.some((file) => !isPackaged(file))) && !(await this.stores.available(store))) {
       log(`${alias}: store ${storeName} unavailable`)
       return {
         ...item,
@@ -220,8 +227,10 @@ export class Sync {
       }
     }
     const dependencyViews: [string, string][] = []
+    const aliases = this.#tiered ? sourceAliases(root) : join(root, 'by-name')
+    const resolveAlias = this.#tiered ? readlink : realpath
     for (const [name, dep] of Object.entries(entry.views ?? {})) {
-      dependencyViews.push([name, await realpath(join(root, 'by-name', dep))])
+      dependencyViews.push([name, await resolveAlias(join(aliases, dep))])
     }
     const failure = await this.#publish(alias, entry, store, Object.fromEntries(dependencyViews))
     if (failure) return { ...item, files, ...failure, consumerReady: false }
@@ -261,6 +270,7 @@ export class Sync {
     for (const [alias, result] of report) {
       if (result.status !== 'ready') log(`${alias}: ${result.status}: ${result.reason}`)
     }
+    if (this.#tiered) await this.#importRetained()
     if (failures.length) log(`Sync failed for ${failures.length} entries: ${failures.join(', ')}`)
     await this.cache.save()
     await save({ complete })
@@ -268,10 +278,28 @@ export class Sync {
     return !failures.length && pruned
   }
 
+  async #importRetained(): Promise<void> {
+    const store = this.stores.path(this.stores.defaultName)
+    if (!(await this.stores.available(store))) return
+    for (const [alias, entry] of this.#order) {
+      if (this.#wanted.has(alias)) continue
+      for (const file of entry.files) {
+        if (isPackaged(file)) continue
+        try {
+          if (await this.cache.importAvailable(file, store, `${alias}: ${file.target}`)) await this.cache.save()
+        } catch (error) {
+          this.#settings.log(`${alias}: retained import failed (${errorName(error)})`)
+        }
+      }
+    }
+  }
+
   async prune(mode: 'dry-run' | 'apply', log: (message: string) => void): Promise<boolean> {
-    return prune(
+    const { root } = this.#settings
+    const run = async (): Promise<boolean> => prune(
       {
-        root: this.#settings.root,
+        root,
+        ...(this.#tiered ? { sourceAliases: sourceAliases(root) } : {}),
         entries: this.#order,
         wanted: this.#wanted,
         cache: this.cache,
@@ -281,5 +309,18 @@ export class Sync {
       },
       mode,
     )
+    if (!this.#tiered || mode === 'dry-run') return run()
+    return withLock(tierLock(root), async () => {
+      const lease = await lockFile(sourceUseLock(root), 'try-exclusive')
+      if (lease === undefined) {
+        log('prune: deferred while a model launcher holds a lease')
+        return true
+      }
+      try {
+        return await run()
+      } finally {
+        await lease.close()
+      }
+    })
   }
 }

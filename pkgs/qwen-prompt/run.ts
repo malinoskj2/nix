@@ -5,7 +5,8 @@ import { join } from 'node:path'
 
 import { Interrupted, UsageError } from './arguments.ts'
 import type { promptArguments } from './arguments.ts'
-import { DENSE_BOOKING, MOE_DEFAULT, MOE_PROFILES, modelEntry, moeBooking, resolveModel, serverBinary, serverCommand, strataPack } from './models.ts'
+import { hasModelTiers, DENSE_BOOKING, MOE_DEFAULT, MOE_PROFILES, modelEntry, moeBooking, resolveModel, serverBinary, serverCommand, strataPack } from './models.ts'
+import { tierCommand } from './model-tiers.ts'
 import { checkedOpenCode, configuration, opencodeEnvironment } from './open-code.ts'
 import { cli, deadline, guarded, hasCode, holdStrataLock, launcher, replaceProcess, requireCommands, start, stop, waitFor } from './processes.ts'
 import type { Command, Workload } from './processes.ts'
@@ -95,7 +96,7 @@ async function allocated(config: Settings, args: Arguments, model: string, promp
   }
 }
 
-export async function runPrompt(config: Settings, args: Arguments): Promise<number> {
+export async function runPrompt(config: Settings, args: Arguments, argv: readonly string[]): Promise<number> {
   const file = args.promptFile
   const prompt = await readFile(file)
   const text = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(prompt)
@@ -104,13 +105,20 @@ export async function runPrompt(config: Settings, args: Arguments): Promise<numb
   }
   const { mode } = args.selection
   requireCommands(config.env, 'opencode', serverBinary(mode), 'gpu-run', 'llama-swap')
-  const model = resolveModel(config, modelEntry(args.selection))
+  const selected = modelEntry(args.selection)
+  if (!args.allocated) refuseNesting(config)
+  if (config.env['MODEL_LOAD_ROOT'] === undefined && hasModelTiers(config)) {
+    return replaceProcess(tierCommand(config, { alias: selected[0] }, [launcher, cli, 'prompt', ...argv]))
+  }
+  const model = resolveModel(config, selected)
   if (args.allocated) return allocated(config, args, model, prompt)
 
-  refuseNesting(config)
   const command = schedulerCommand(args, config.stopSeconds, await realpath(file))
   if (mode === 'dense') return replaceProcess(command)
-  await strataPack(config, model)
+  const pack = await strataPack(config, model)
+  if (config.env['MODEL_GENERATED_PATH'] === undefined && hasModelTiers(config)) {
+    return replaceProcess(tierCommand(config, { pack }, [launcher, cli, 'prompt', ...argv]))
+  }
   const reservation = await holdStrataLock(config)
   try {
     return replaceProcess(command, [reservation.fd])

@@ -45,7 +45,7 @@ max_use_pct=${NIX_HEALTH_MAX_USE_PCT:-90}
 stale_days=${NIX_HEALTH_STALE_DAYS:-3}
 stuck_hours=${NIX_HEALTH_STUCK_HOURS:-24}
 long_lived=${NIX_HEALTH_LONG_LIVED:-}
-model_root=${MODEL_ROOT:-/mnt/ext-ssd/models}
+model_root=${MODEL_ROOT:-$HOME/.local/share/models}
 model_stores=${NIX_HEALTH_MODEL_STORES:-$HOME/.local/share/model-stores/install}
 
 problems=0

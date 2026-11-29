@@ -4,6 +4,7 @@
   lib,
   makeWrapper,
   nodejs_24,
+  rsync,
   util-linux,
 }:
 buildNpmPackage {
@@ -15,11 +16,14 @@ buildNpmPackage {
       ./cache.ts
       ./catalog.ts
       ./cli.ts
+      ./launch.ts
       ./local-models.js
       ./prune.ts
       ./reference.ts
       ./storage.ts
       ./sync.ts
+      ./tier-cache.ts
+      ./tier-policy.ts
       ./transfer.ts
       ./test
       ./package.json
@@ -33,6 +37,7 @@ buildNpmPackage {
   nativeBuildInputs = [
     coreutils
     makeWrapper
+    rsync
     util-linux
   ];
   doCheck = true;
@@ -43,7 +48,13 @@ buildNpmPackage {
     runHook postCheck
   '';
   postInstall = ''
-    wrapProgram "$out/bin/local-models" --prefix PATH : "${lib.makeBinPath [ util-linux ]}"
+    wrapProgram "$out/bin/local-models" --prefix PATH : "${
+      lib.makeBinPath [
+        coreutils
+        rsync
+        util-linux
+      ]
+    }"
   '';
   meta = {
     description = "Pinned host model storage, synchronization and readiness";

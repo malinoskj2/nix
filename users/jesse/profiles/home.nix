@@ -40,16 +40,32 @@
   wallpaper.launcher.enable = true;
 
   services.local-models = {
-    root = "/mnt/ext-ssd/models";
     stores = {
       external = "/mnt/ext-ssd/models";
       install = "${config.xdg.dataHome}/model-stores/install";
       media = "/mnt/media-models";
     };
-    defaultStore = "external";
+    defaultStore = "media";
     mountedStores = [ "media" ];
     # The media host's drive also takes its media downloads.
     storeReserves.media = 1024;
+    cacheTiers = {
+      external = {
+        store = "external";
+        mount = "/mnt/ext-ssd";
+        maxBytes = 860000000000;
+        modelBelowBytes = 200000000000;
+        freeBytes = 10000000000;
+      };
+      install = {
+        store = "install";
+        mount = "/";
+        maxBytes = 200000000000;
+        modelBelowBytes = 50000000000;
+        freeBytes = 10000000000;
+        legacyPaths = [ "${config.xdg.cacheHome}/qwen-prompt/strata" ];
+      };
+    };
   };
 
   services.discord-context.excludedGuilds = [

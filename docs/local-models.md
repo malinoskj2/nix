@@ -2,14 +2,10 @@
 
 The `home` Home Manager profile declares the catalog in
 `pkgs/local-models/catalog.json`, plus Real-ESRGAN files supplied by Nix.
-Large weights live in `services.local-models.root`, outside the Nix store. It
-defaults to `~/.local/share/models`; `home` puts it on the external USB SSD at
-`/mnt/ext-ssd/models` (`hosts/home/external-ssd.nix`). Activation links the
-catalog and this README into the root, and skips synchronization while the
-drive is absent.
-
-This change does not deploy itself, download the bulk catalog during a build,
-install model runtimes, or claim that available files have passed inference tests.
+`MODEL_ROOT` is `~/.local/share/models` on the install drive. It holds the
+deployed catalog, readiness report, usage history, and model aliases. The
+media host holds the canonical weights. The two local drives hold copies
+selected by use.
 
 After an authorized `nh os switch`, activation queues a background oneshot:
 
@@ -35,29 +31,45 @@ the sync keeps the existing partial until the new download passes verification.
 
 ## Stores
 
-Weights can live in several stores, each a directory holding its own
-`huggingface/` cache and `files/` blobs. `services.local-models.stores` names
-them and `defaultStore` picks the one for entries without a `store` field; Nix
-writes both into the deployed catalog. `home` has three:
-
-| Store | Path | Holds |
+| Tier | Path | Limit |
 | --- | --- | --- |
-| `external` (default) | `/mnt/ext-ssd/models`, the root itself | every entry without `store` |
-| `install` | `~/.local/share/model-stores/install` on the NVMe system drive | entries with `"store": "install"` |
-| `media` | `/mnt/media-models`, the media host's `/media/models` over NFS | entries with `"store": "media"` |
+| Install drive | `~/.local/share/model-stores/install/tier-cache` | Models smaller than 50 GB. The 200 GB total includes the legacy install store and existing Strata packs on that filesystem. |
+| External SSD | `/mnt/ext-ssd/models/tier-cache` | Models smaller than 200 GB. Cached copies and legacy model files share an 860 GB budget. |
+| Media | `/mnt/media-models`, the media host's `/media/models` over NFS | Canonical storage for every catalog entry. Models that cannot be cached stream from this tier. |
 
-Consumers still see one root: `catalog.json`, `readiness.json`, `views/` and
-`by-name/` stay in `services.local-models.root`, and each view's absolute links
-point into its entry's store. Sync downloads, imports and repairs each entry in
-its own store, and readiness verifies that store's files and records it as the
-entry's `store`. Moving an entry to another store copies its verified files
-there, offline; pruning removes the old copy once the entry is published from
-the new store. An entry whose store can't be
-created or written reports `missing` without affecting other stores.
-Activation creates every store directory. `HF_HUB_CACHE` points only at the
-root's cache, so reach entries in other stores through `by-name`.
-The root stays on the external drive, so while it is unplugged the aliases
-for `install` and `media` entries are unreachable too, though their weights remain.
+Limits use decimal GB. The cache keeps 10 GB free on each local filesystem
+after staging a copy. A composite alias counts the full size of its files
+and nested views. DeepSeek exceeds the external limit. Flash-Next weights
+and generated Strata packs are eligible for the external SSD only.
+
+Use `local-models run ALIAS -- COMMAND` for host loads. It chooses the fastest
+available copy and holds a lease until the command exits. Open
+`$MODEL_LOAD_ROOT/ALIAS` inside the command to use the exact leased copy.
+Keep the command in the foreground for the lifetime of the loader.
+
+```sh
+local-models run img2video -- ./run-video-workflow
+```
+
+The command sets `IMG2VIDEO_MODELS` or `SAM` to the selected path when you
+request the corresponding alias. Use `$MODEL_ROOT/source-by-name` for
+direct media access. The familiar `$MODEL_ROOT/by-name` points to a
+complete cached copy when selected and to the canonical view otherwise.
+
+The first load can fill the external cache. Each launch adds one to the
+model's usage score, which halves every seven days without use. An external
+hit can promote after the score reaches 1.5. When a tier is full, it evicts
+lower-scoring copies in order, with oldest use breaking a tie. The install
+tier's external backing copy stays reserved so demotion leaves a usable
+external copy. Set `"cachePinned": true` in a catalog entry to protect its
+cache copies. Eviction also checks for leases, open files, and mappings.
+
+Copies are staged with rsync, checked, and renamed after a successful
+transfer. When a complete copy cannot fit in temporary free space, the
+launcher uses the existing slower tier. If media is unavailable, a load
+that needs it fails before the command starts or any cached copy is evicted.
+Already cached models can still load. A failed copy leaves prior cache
+entries in place.
 
 ### The media host's store
 
@@ -167,26 +179,27 @@ to reach the user manager do not fail deployment; pending is retained.
 
 ## Pruning
 
-Every sync ends by pruning what no enabled or retained entry references:
+After syncing, the pruner checks media for files that no enabled or retained entry references and removes stale aliases and views.
 
 - entries removed from the catalog: their Hub snapshots and blobs, standalone
   `files/<digest>/` folders, views and `by-name` aliases;
-- old revisions and unpinned store copies, but only once the entry has published
-  its new revision or store; while the new one is downloading or has failed,
-  the previous working alias and everything it links to stay;
+- old revisions after the new revision publishes. While the new revision
+  downloads or has failed, the previous canonical alias and its files stay;
 - views no alias reaches any more, and aliases of disabled entries.
 
-Live files are found by following each enabled entry's alias, every enabled and
+Live files are found by following each enabled entry's canonical alias, every enabled and
 retained entry's declared files, and the views of disabled entries. A blob
 shared with anything still live survives. A Hub blob with a digest pinned by
-the catalog also survives in any managed store, even without a snapshot link.
-Pruning works only inside each
-store's `huggingface/` and `files/` and the root's `views/` and `by-name/`, and
+the catalog also survives, even without a snapshot link.
+Pruning works inside media's `huggingface/` and `files/` and the root's
+`views/`, `source-by-name/`, and `by-name/`, and
 within `huggingface/` only in repository folders the store has managed
 (`.state/managed.json`, seeded from the catalog and the verification stamps), so
 other tools' downloads into `HF_HUB_CACHE` are left alone. Inside a managed
 repository folder, though, the store owns every snapshot. A store that is
-absent is skipped.
+absent is skipped. The legacy external and install files remain available
+for offline import until the host migration is verified. The cache manager
+evicts its own `tier-cache/` copies.
 
 A file some process holds open or maps, such as a model loaded under a GPU
 reservation, is deferred to the next run. Only processes the service can
@@ -241,30 +254,27 @@ Rotate by replacing the host file and starting a new sync invocation.
 
 ## Consumer integration
 
-New agent sandboxes get the complete root and every other store
-(`~/.config/local-models/stores`) read-only at the same absolute paths,
-leaving out a store that can't be reached within 15 seconds, such as an
-unmounted NFS share,
-with `MODEL_ROOT`, `HF_HUB_CACHE`, `IMG2VIDEO_MODELS` and `SAM` explicitly set.
-Recreate existing containers after deployment. Compilation and runtime caches
-must stay elsewhere. View and snapshot links resolve inside the mounted root and stores; packaged
-Real-ESRGAN links resolve through the existing `/nix/store` mount. The HF token
-source and systemd credentials are outside sandbox mounts. Host and sandbox
-Claude rules and Codex context share the same discovery/readiness policy.
+New agent sandboxes mount the root and reachable stores read-only at their
+host paths. They expose canonical views under `by-name`. In sandbox runs,
+`local-models run` streams from media. Host cache leases and eviction stay
+on the host. Recreate existing containers after deployment to get the new
+root and mounts. The host synchronizer imports the Real-ESRGAN files
+supplied by Nix into media storage. The Hub token and systemd credentials
+remain outside sandbox mounts.
 
 | Consumer | Configured path / next step |
 | --- | --- |
-| img2video | `IMG2VIDEO_MODELS=$MODEL_ROOT/by-name/img2video`; Qwen directory and exact LTX/LoRA filenames are assembled there. Existing Python environments remain required. |
+| img2video | Run the workflow under `local-models run img2video -- COMMAND`. It sets `IMG2VIDEO_MODELS` to the selected Qwen, LTX, and LoRA layout. Keep the existing Python environment. |
 | Site SAM 2.1 scripts | `SAM=$MODEL_ROOT/by-name/sam2.1`; Transformers offline local directory. No automatic replacement by SAM 3. |
 | H3 | Run `scripts/run-h3.py --models "$MODEL_ROOT/by-name/h3"`; flat selected Ref2VA NVFP4/AWQ/VAE/upscaler layout. The separate `h3-fl2va` alias supplies the pinned FL2VA NVFP4 checkpoint with shared encoder/VAEs for native ComfyUI first/last-frame conditioning. NVFP4 requires Blackwell; runners and the ComfyUI environment remain in their projects. |
 | Speech research | `WhisperModel("$MODEL_ROOT/by-name/whisper-tiny.en", local_files_only=True)` using an expanded environment path. |
 | Transcription | `media-transcribe` loads `$MODEL_ROOT/by-name/whisper-large-v3-turbo` with `local_files_only=True` by default. It is dropbox-dash's (formerly mobiuslabsgmbh) CTranslate2 conversion, which faster-whisper's `large-v3-turbo` name resolves to. While the alias isn't ready, the command says so and falls back to downloading into `~/.cache/faster-whisper`. |
-| Voice service | Add `-f ~/.config/local-models/voice-compose.yaml` to local voice Compose commands. It mounts `/models`, the complete root and every other store at their same absolute paths so snapshot/view links resolve. Existing remote `deploy.sh` exports its own model store; production deployment remains unchanged. |
-| ComfyUI | Pass `--extra-model-paths-config ~/.config/local-models/comfyui.yaml`; shared H3 and LTX adapter paths are declared. Runtime/plugins are separate. |
+| Voice service | Run `voice-compose-local COMPOSE_FILE` with any existing GPU reservation and Compose `up` options. It mounts the leased `voices` view read-only and holds its lease for the attached session. |
+| ComfyUI | Put `comfyui-local` before your usual foreground ComfyUI command. It leases H3, the LTX upscaler, and the voice adapter and supplies a config using the selected paths. |
 | Qwen3.8 coding/chat | `by-name/qwen3.8-27b/Qwen3.8-27B-Q5_K_M.gguf`; llama.cpp from the locked nixpkgs is the candidate runtime. `qwen-prompt` runs it one-shot at 16k; `qwen-opencode` serves it on demand at 64k and unloads it when idle ([GPU reservations](gpu-scheduler.md#interactive-qwen-in-opencode)). On `home`, plain `opencode` is the same launcher: for chat-shaped invocations it starts its own llama-swap and lists every ready local profile as "Local · ..." beside Venice; each still loads under its own `gpu-run`. Flash-Next appears once `qwen-opencode --moe` has built its pack. |
 | Ternary Bonsai 2.5 27B | `by-name/ternary-bonsai-2.5-27b/Ternary-Bonsai-2.5-27B-Q2_0.gguf`. Launch `qwen-opencode --bonsai` for the 64k text profile. The public Apache 2.0 release uses stock llama.cpp b11556 or newer for Q2_0. The separate PTQ1_0 and PQ2_0 packings use Prism ML's fork. [Prism ML release](https://huggingface.co/prism-ml/Ternary-Bonsai-2.5-27B-GGUF) |
 | Qwen3.8 uncensored | `by-name/qwen3.8-27b-uncensored/Qwen3.8-27B-Uncensored-Q5_K_M.gguf`; the same alias includes `mmproj-Qwen3.8-27B-Uncensored-f16.gguf` for vision. Gated Hub access is required; llama.cpp loading, tools and peak VRAM remain unverified. |
-| Qwen3.8-Flash-Next (Strata) | `by-name/qwen3.8-flash-next/`: ISTA-DASLab's GSQ-RCO IQ3_XXS in two shards, the weights and the 28.8 GB n-gram table, plus `mtp/` (the MTP draft pack from SC117's repository, since the GSQ-RCO files carry no MTP head). `by-name/qwen3.8-flash-next-uncensored/` is SC117's abliteration of the same file, sharing the n-gram blob and the draft pack. Both are in the `media` store, on the media host over NFS. Strata only: `qwen-prompt --moe` and `qwen-opencode --moe` serve them in its resident low-RAM mode, from a pack built once with `iq_pack.py --experts-bin`. |
+| Qwen3.8-Flash-Next (Strata) | `by-name/qwen3.8-flash-next/`: ISTA-DASLab's GSQ-RCO IQ3_XXS in two shards, the weights and the 28.8 GB n-gram table, plus `mtp/` (the MTP draft pack from SC117's repository, since the GSQ-RCO files carry no MTP head). `by-name/qwen3.8-flash-next-uncensored/` is SC117's abliteration of the same file, sharing the n-gram blob and the draft pack. Both are stored on media and can be cached on the external SSD. Strata only: `qwen-prompt --moe` and `qwen-opencode --moe` serve them in its resident low-RAM mode, from a versioned pack built on media with `iq_pack.py --experts-bin` or imported from a matching legacy pack. |
 | SAM 3 / SAM 3.1 | Pass the selected `.pt` file explicitly to the separately pinned Meta implementation; preserve its bundled BPE. Do not use a Transformers safetensors loader on these files. Video/object-count memory checks remain required. |
 | BiRefNet | Snapshot includes pinned custom code/configuration. Review that code in a separate runtime; verify offline loading does not fetch a pretrained backbone. No automatic requirements installation. |
 | SkinTokens / UniRig / Diff3F | Catalog files are available through aliases; configure upstream local paths and validate separate Python/CUDA/Blender environments. SkinTokens preserves `models/Qwen3-0.6B/`; UniRig includes OPT-350m configuration only, with `llm.pretrained_model_name_or_path` pointing at its `opt-350m/` view. Diff3F remains unresolved until DINOv2's published artifact is verified. |
