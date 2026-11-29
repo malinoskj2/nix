@@ -13,21 +13,32 @@
 
     ../agent-sandbox.nix
     ../git.nix
+    ../hyprland-desktop
   ];
 
   agentSandbox.package = pkgs.agent-sandbox.override { variant = "work"; };
   home.packages = [ config.agentSandbox.package ];
 
-  # GNOME stands in for the Hyprland desktop until Tohru builds for aarch64.
-  dconf.settings."org/gnome/desktop/background" =
-    let
-      wallpaper = "file://${../hyprland-desktop/wallpapers/mojave-evening.jpg}";
-    in
-    {
-      picture-uri = wallpaper;
-      picture-uri-dark = wallpaper;
-      picture-options = "zoom";
-    };
+  # Fusion names its displays Virtual-1 onwards, in the order View → Use All Displays brings them up.
+  desktop.monitors = {
+    main.output = "Virtual-1";
+    side.output = "Virtual-2";
+  };
+
+  # Fusion has no video decoding and no Vulkan driver, so a still image replaces the videos.
+  wallpaper.still = ../hyprland-desktop/wallpapers/mojave-evening.jpg;
+
+  # Fusion's virtual GPU draws no hardware cursor planes.
+  wayland.windowManager.hyprland.extraConfig = ''
+    hl.config({ cursor = { no_hardware_cursors = true } })
+  '';
+
+  programs.tohru.assistant = {
+    # No wake word, microphone, speech models or voice services on the work machine.
+    voice.enable = false;
+    # The VM's Orca has no Tohru bot, so chats run locally through the signed-in Claude CLI.
+    orcaBot.enable = false;
+  };
 
   home.stateVersion = "26.05";
 }

@@ -7,7 +7,7 @@ This flake builds five NixOS hosts:
 - `home`: primary desktop, with Hyprland, NVIDIA and Home Manager.
 - `katana`: ThinkPad, with Hyprland and Home Manager.
 - `mac-vm`: aarch64 VMware Fusion guest on the work Mac, with Home Manager, the
-  work agent sandbox and, until Tohru builds for aarch64, a minimal GNOME.
+  work agent sandbox and `home`'s Hyprland and Tohru desktop without Tohru's voice.
 - `pi`: aarch64 server with its own `pi` user and no Home Manager.
 - `media`: media server with Docker and NVIDIA transcoding.
 

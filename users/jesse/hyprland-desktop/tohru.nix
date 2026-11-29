@@ -7,9 +7,11 @@
 }:
 let
   inherit (pkgs.stdenv.hostPlatform) system;
-  # Tohru is only built and tested for x86_64-linux; other hosts run Hyprland without a shell.
+  cfg = config.programs.tohru;
+  voice = cfg.assistant.voice.enable;
   upstreamPackage = inputs.tohru.packages.${system}.default or null;
-  package = upstreamPackage;
+  # Without voice the package leaves out the voice service and its speech dependencies.
+  package = if upstreamPackage == null then null else upstreamPackage.override { withVoice = voice; };
   voiceCudaCache = "${config.xdg.cacheHome}/tohru/cuda-cache";
   voicePython = pkgs.writeShellScript "tohru-voice-python" ''
     export CUDA_CACHE_PATH=${lib.escapeShellArg voiceCudaCache}
@@ -26,43 +28,48 @@ in
     polkit.enable = true;
     lock.style = "flooded-monolith";
     settings.bar.preferred_output = config.desktop.monitors.main.output;
-    assistant =
-      let
-        models = "${config.services.local-models.root}/by-name";
-      in
+    assistant = lib.mkMerge [
       {
+        voice.enable = lib.mkDefault true;
         orcaBot = {
-          enable = true;
+          enable = lib.mkDefault true;
           bot = "Tohru";
-          voiceChat = "quick";
-          quickVoice = {
-            transport = "api";
+        };
+      }
+      (lib.mkIf voice (
+        let
+          models = "${config.services.local-models.root}/by-name";
+        in
+        {
+          orcaBot = {
+            voiceChat = "quick";
+            quickVoice.transport = "api";
           };
-        };
-        voice = {
-          enable = true;
-          vadModel = "${models}/silero-vad/silero-vad-v6.2.3.onnx";
-          asrModel = "${models}/voice-asr";
-          turnModel = "${models}/voice-turn/smart-turn-v3.2-cpu.onnx";
-        };
-        tts.model = "${models}/voice-kokoro";
-        voiceProfiles = lib.mkIf (package != null) {
-          # The user units may not see MODEL_ROOT from the session variables.
-          modelRoot = config.services.local-models.root;
-          high = {
-            enable = true;
-            python = "${voicePython}";
-            ttsModel = "voice-tomoko";
-            ttsSpeaker = "kuroki_tomoko";
+          voice = {
+            vadModel = "${models}/silero-vad/silero-vad-v6.2.3.onnx";
+            asrModel = "${models}/voice-asr";
+            turnModel = "${models}/voice-turn/smart-turn-v3.2-cpu.onnx";
           };
-        };
-      };
+          tts.model = "${models}/voice-kokoro";
+          voiceProfiles = lib.mkIf (package != null) {
+            # The user units may not see MODEL_ROOT from the session variables.
+            modelRoot = config.services.local-models.root;
+            high = {
+              enable = true;
+              python = "${voicePython}";
+              ttsModel = "voice-tomoko";
+              ttsSpeaker = "kuroki_tomoko";
+            };
+          };
+        }
+      ))
+    ];
   };
 
   home.packages = [ pkgs.grimblast ];
   home.sessionVariables.XDG_SCREENSHOTS_DIR = "${config.home.homeDirectory}/Pictures/Screenshots";
   systemd.user.tmpfiles.rules = [
     "d %h/Pictures/Screenshots - - - -"
-    "d ${voiceCudaCache} - - - -"
-  ];
+  ]
+  ++ lib.optional voice "d ${voiceCudaCache} - - - -";
 }

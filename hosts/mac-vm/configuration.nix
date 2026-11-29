@@ -9,6 +9,7 @@
     ../common/optional/docker.nix
     ../common/optional/fonts.nix
     ../common/optional/gvisor.nix
+    ../common/optional/hyprland.nix
     ../common/optional/memory-notifications.nix
     ../common/optional/nh.nix
     ../common/optional/pipewire.nix
@@ -25,32 +26,11 @@
     networkmanager.enable = true;
   };
 
-  # GNOME stands in until Tohru builds for aarch64; then the VM moves back to home's Hyprland
-  # desktop. Only the shell and its settings, none of GNOME's core apps.
-  services = {
-    displayManager.gdm.enable = true;
-    desktopManager.gnome.enable = true;
-    gnome = {
-      core-apps.enable = false;
-      # workstation.nix's ssh-agent, as on the other hosts.
-      gcr-ssh-agent.enable = false;
-      gnome-browser-connector.enable = false;
-      gnome-initial-setup.enable = false;
-      gnome-remote-desktop.enable = false;
-      gnome-user-share.enable = false;
-      localsearch.enable = false;
-      rygel.enable = false;
-      tinysparql.enable = false;
-    };
-    # The screen reader and its speech server.
-    orca.enable = false;
-    speechd.enable = false;
+  # GDM logs into home's Hyprland and Tohru desktop; Tohru needs layer-shell, which GNOME lacks.
+  services.displayManager = {
+    gdm.enable = true;
+    defaultSession = "hyprland";
   };
-  environment.gnome.excludePackages = with pkgs; [
-    gnome-tour
-    gnome-user-docs
-  ];
-  environment.sessionVariables.NIXOS_OZONE_WL = "1";
 
   agentBroker = {
     clients = [ "jesse" ];
@@ -63,7 +43,7 @@
     pamServices = [ "login" ];
   };
 
-  # Sandboxes and Nix builds share most of the VM's 16 GB, leaving the rest for GNOME, Orca and
+  # Sandboxes and Nix builds share most of the VM's 16 GB, leaving the rest for the desktop, Orca and
   # the browsers. The launcher mounts both slices into each sandbox for its memory checks.
   systemd.slices.agent.sliceConfig.MemoryMax = "11G";
   systemd.slices.agent-sandbox = {

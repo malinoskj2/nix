@@ -3,9 +3,20 @@
 `mac-vm` is an aarch64 NixOS guest in VMware Fusion on the work Mac. It has
 work tools only: its profile leaves out
 [`features/personal.nix`](../users/jesse/features/personal.nix), which holds what
-only jesse's own machines get. Tohru only builds for x86_64-linux, so until it
-builds for aarch64 the VM runs a minimal GNOME (the shell and its settings, none
-of GNOME's apps) instead of `home`'s Hyprland desktop.
+only jesse's own machines get. GDM logs into `home`'s Hyprland and Tohru desktop,
+with these differences:
+
+- Tohru's voice is off (`programs.tohru.assistant.voice.enable = false`): the
+  package has no voice service, so nothing opens the microphone, loads a speech
+  model or reserves a GPU. The bar, launcher, panels, lock screen,
+  notifications and the assistant's text popup run as on `home`.
+- The assistant answers locally through the signed-in Claude CLI, with Orca
+  context, instead of through an Orca bot, since the VM's Orca has no Tohru bot.
+- The plugin's focus dips and file-chooser sheet need function hooks, which
+  Hyprland only has on x86_64; the title bars and the launcher's recession work.
+- A still wallpaper replaces the videos, since Fusion has no video decoding or
+  Vulkan driver, and Hyprland draws a software cursor.
+- GDM stays the login screen rather than Tohru's greeter.
 
 It runs the agent sandbox's `work` variant
 (`pkgs.agent-sandbox.override { variant = "work"; }`): Claude Code and Codex
@@ -92,9 +103,11 @@ no binary cache has them for aarch64.
 
 ## 5. First login
 
-Log in as jesse at GDM. For two monitors, choose View → Use All Displays in
-Full Screen and then View → Full Screen, and arrange them in GNOME's Displays
-settings.
+Log in as jesse at GDM, which starts Hyprland. For two monitors, choose View →
+Use All Displays in Full Screen and then View → Full Screen. Fusion names them
+`Virtual-1` (the main monitor, with the bar and numbered workspaces) and
+`Virtual-2`; set their modes and positions in `desktop.monitors` in
+[`profiles/mac-vm.nix`](../users/jesse/profiles/mac-vm.nix).
 
 Check that the desktop renders on the GPU. The renderer should be SVGA3D, not
 llvmpipe:
@@ -103,7 +116,24 @@ llvmpipe:
 nix shell nixpkgs#mesa-demos -c glxinfo -B | grep -i renderer
 ```
 
-Fusion has no hardware video decoding, so mpv decodes on the CPU.
+Fusion has no hardware video decoding, so mpv decodes on the CPU. Pleamar draws
+the Tohru shell through Vulkan, which Fusion lacks, so it runs on Lavapipe on the
+CPU; if the bar doesn't appear, check `journalctl --user -u tohru-bar` and try
+`PLEAMAR_SWAPCHAIN=1` (`systemctl --user set-environment PLEAMAR_SWAPCHAIN=1`,
+then `systemctl --user restart tohru-bar`).
+
+Check the desktop:
+
+```sh
+systemctl --user status tohru-bar tohru-launcher tohru-session tohru-notifications tohru-polkit wallpaper-still
+hyprctl desktop-effects-capabilities   # lists title-bars and recession
+tohru doctor --json | jq '.assistant'
+command -v tohru-voice || echo "no voice service"
+```
+
+Then press Super+Space for the launcher, Super+Escape for the session menu, and
+open the assistant popup from the bar's dragon. Sign in to Claude (`claude`)
+first, since the popup answers through it.
 
 Commit the generated hardware configuration:
 

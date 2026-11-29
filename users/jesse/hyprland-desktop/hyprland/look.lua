@@ -78,42 +78,45 @@ hl.plugin.load(nix.tohruPlugin)
 -- faded out, so a tiled app keeps its layout and never re-lays out for a size it only appears at.
 -- While the launcher is open, the recession leans the windows on its monitor back, shades them from
 -- the top and blurs them, the way Liquid34 pushes the window behind a modal back.
-hl.config({
-  plugin = {
-    hyprfocus = {
-      keyboard_focus_animation = "shrink",
-      mouse_focus_animation = "shrink",
-      shrink_percentage = 0.99,
-      class = "^(?!xdg-desktop-portal-gtk$).*$",
-    },
-    hyprbars = {
-      bar_blur = false,
-      bar_color = rgba(nix.palette.crust, nix.alpha.chrome),
-      bar_height = 12,
-      bar_part_of_window = true,
-      bar_precedence_over_border = true,
-      bar_title_enabled = false,
-      -- The plugin toggles maximize itself.
-      on_double_click = "tohru:maximize",
-    },
-    hyprsheet = {
-      class = "^(xdg-desktop-portal-gtk)$",
-      -- The chooser takes this share of the app that opened it, but stays usable over small ones.
-      parent_share = 0.75,
-      min_size = { 700, 450 },
-      -- The focus dip's shrink_percentage.
-      dip = 0.99,
-    },
-    hyprrecede = {
-      namespace = "^tohru-launcher-backdrop$",
-      angle = 16,
-      scale = 0.86,
-      perspective = 1400,
-      shade = 0.62,
-      blur = 1,
-    },
+local plugin = {
+  hyprbars = {
+    bar_blur = false,
+    bar_color = rgba(nix.palette.crust, nix.alpha.chrome),
+    bar_height = 12,
+    bar_part_of_window = true,
+    bar_precedence_over_border = true,
+    bar_title_enabled = false,
+    -- The plugin toggles maximize itself.
+    on_double_click = "tohru:maximize",
   },
-})
+  hyprrecede = {
+    namespace = "^tohru-launcher-backdrop$",
+    angle = 16,
+    scale = 0.86,
+    perspective = 1400,
+    shade = 0.62,
+    blur = 1,
+  },
+}
+-- The focus dip and the sheet need Hyprland function hooks, which only work on x86_64, so the
+-- plugin registers neither elsewhere.
+if nix.tohruFunctionHooks then
+  plugin.hyprfocus = {
+    keyboard_focus_animation = "shrink",
+    mouse_focus_animation = "shrink",
+    shrink_percentage = 0.99,
+    class = "^(?!xdg-desktop-portal-gtk$).*$",
+  }
+  plugin.hyprsheet = {
+    class = "^(xdg-desktop-portal-gtk)$",
+    -- The chooser takes this share of the app that opened it, but stays usable over small ones.
+    parent_share = 0.75,
+    min_size = { 700, 450 },
+    -- The focus dip's shrink_percentage.
+    dip = 0.99,
+  }
+end
+hl.config({ plugin = plugin })
 
 -- Compositor rules use RE2, so the whitelist is a negative match.
 hl.window_rule({
@@ -137,10 +140,12 @@ hl.curve("settle", { type = "bezier", points = { { 0.3, 1.25 }, { 0.4, 1 } } })
 hl.curve("ease", { type = "bezier", points = { { 0.25, 0.1 }, { 0.25, 1 } } })
 
 local function plugin_animations()
-  hl.animation({ leaf = "hyprfocusIn", enabled = true, speed = 1.5, bezier = "hyprfocusDip" })
-  hl.animation({ leaf = "hyprfocusOut", enabled = true, speed = 4, bezier = "hyprfocusDip" })
-  hl.animation({ leaf = "hyprsheetIn", enabled = true, speed = 7, spring = "land" })
-  hl.animation({ leaf = "hyprsheetOut", enabled = true, speed = 7, spring = "land" })
+  if nix.tohruFunctionHooks then
+    hl.animation({ leaf = "hyprfocusIn", enabled = true, speed = 1.5, bezier = "hyprfocusDip" })
+    hl.animation({ leaf = "hyprfocusOut", enabled = true, speed = 4, bezier = "hyprfocusDip" })
+    hl.animation({ leaf = "hyprsheetIn", enabled = true, speed = 7, spring = "land" })
+    hl.animation({ leaf = "hyprsheetOut", enabled = true, speed = 7, spring = "land" })
+  end
   hl.animation({ leaf = "hyprrecedeTilt", enabled = true, speed = 6.2, bezier = "settle" })
   hl.animation({ leaf = "hyprrecedeShade", enabled = true, speed = 5, bezier = "ease" })
   hl.animation({ leaf = "hyprrecedeBlur", enabled = true, speed = 2.4, bezier = "ease" })

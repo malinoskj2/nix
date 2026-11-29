@@ -83,8 +83,11 @@ Manager module and the compositor plugin. `users/jesse/hyprland-desktop/tohru.ni
 enables it with its systemd user services (bar, session menu, launcher and the
 only notification daemon) and sets `bar.preferred_output` to the main monitor.
 The flake's own package is used, so its pinned nixpkgs keeps the Pleamar build
-cached; it only exports x86_64-linux, and other hosts run without a shell. Update
-with `nix flake update tohru`, then build `home`.
+cached. It exports x86_64-linux and aarch64-linux; `mac-vm` builds it without
+the voice service (`programs.tohru.assistant.voice.enable = false`), and the
+plugin leaves out its focus dips and chooser sheet off x86_64, where Hyprland
+can't hook functions, so `look.lua` only configures them on x86_64. Update with
+`nix flake update tohru`, then build `home`, and `mac-vm` on aarch64.
 
 Effect settings live in `hyprland/look.lua`. The plugin registers its animation
 leaves only once it is loaded, which at startup is after the configuration has
