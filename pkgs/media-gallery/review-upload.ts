@@ -7,6 +7,7 @@ import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { isRecord } from './manifest.ts';
 import { authorizePublisher } from './review-access.ts';
+import { requirePublishingDispatch } from './review-delivery.ts';
 import { parseSubmission, ReviewError, storeReview, uploadedAsset } from './reviews.ts';
 import type { IncomingAsset } from './reviews.ts';
 
@@ -154,6 +155,7 @@ export async function receiveReview(req: IncomingMessage, signal: AbortSignal): 
   if (draft.key.repo !== publisher.key.repo || draft.key.change !== publisher.key.change) {
     throw new ReviewError('The publisher ticket does not cover this repository and change.', 403);
   }
+  await requirePublishingDispatch(publisher.recipient.dispatch);
   const mediaBytes = totalBytes(draft.options.flatMap(option => option.assets));
   if (stream.bytes + mediaBytes !== payloadSize) throw new ReviewError('Incorrect upload length.');
 
@@ -165,6 +167,7 @@ export async function receiveReview(req: IncomingMessage, signal: AbortSignal): 
     },
     finish: async () => {
       await stream.finish();
+      await requirePublishingDispatch(publisher.recipient.dispatch);
       signal.throwIfAborted();
     },
   });

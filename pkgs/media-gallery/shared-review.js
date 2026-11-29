@@ -125,7 +125,8 @@ function decisionForm(review, round) {
     try {
       await request(apiUrl(review, `/${round.id}/decision`), payload);
       await refresh(true);
-      document.querySelector(`#round-${round.id} .decision`)?.focus();
+      const decision = document.querySelector(`#round-${round.id} .decision`);
+      (decision?.querySelector('.actions a') ?? decision)?.focus();
     } catch (failure) {
       error.textContent = failure.message;
       approve.disabled = changes.disabled = false;
@@ -145,8 +146,8 @@ function decisionCard(round, navigation) {
   const box = append(node('div', '', { className: 'decision', tabIndex: -1 }),
     append(node('div', '', { className: 'split' }), node('strong', headline), node('small', timestamp(choice.at))));
   if (choice.kind === 'changes' && selected) box.append(node('p', `Preferred starting option · ${selected.label}`));
-  if (choice.feedback) box.append(copy(choice.feedback));
   if (navigation) box.append(append(node('div', '', { className: 'actions' }), navigation));
+  if (choice.feedback) box.append(copy(choice.feedback));
   return box;
 }
 

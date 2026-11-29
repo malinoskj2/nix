@@ -287,10 +287,10 @@ function listener(handle: (req: IncomingMessage, response: Response) => Promise<
   };
 }
 
-export function galleryServer(gallery?: Gallery, reviewOrigin?: string): Server {
+export function galleryServer(gallery?: Gallery, reviewOrigin?: () => string | undefined): Server {
   const thumbs = new Thumbnails();
   const server = createServer({ keepAliveTimeout: 0 }, listener(async (req, res) => {
-    await route(req, res, { thumbs, local: gallery, reviewOrigin });
+    await route(req, res, { thumbs, local: gallery, reviewOrigin: reviewOrigin?.() });
   }));
   installRequestRejection(server);
   server.once('close', () => thumbs.close());

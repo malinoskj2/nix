@@ -35,9 +35,10 @@ export interface ReviewRecipient {
   origin: string;
 }
 
-type Delivery = { state: 'pending'; attempts: number; next: number; error?: string }
+type NoticeMailType = 'question' | 'escalation';
+type Delivery = { state: 'pending'; attempts: number; next: number; mayHaveSent?: boolean; mailType?: NoticeMailType; error?: string }
   | { state: 'delivered'; attempts: number; message: string }
-  | { state: 'undeliverable'; attempts: number; error: string };
+  | { state: 'undeliverable' | 'unknown'; attempts: number; error: string };
 
 interface FrameNote {
   id: string;
@@ -94,10 +95,12 @@ function deliveryRecord(value: unknown): value is Delivery {
   if (!isRecord(value) || typeof value['attempts'] !== 'number' || !Number.isSafeInteger(value['attempts'])) return false;
   if (value['state'] === 'pending') {
     return typeof value['next'] === 'number' && Number.isFinite(value['next'])
+      && (value['mayHaveSent'] === undefined || typeof value['mayHaveSent'] === 'boolean')
+      && (value['mailType'] === undefined || value['mailType'] === 'question' || value['mailType'] === 'escalation')
       && (value['error'] === undefined || typeof value['error'] === 'string');
   }
   return (value['state'] === 'delivered' && typeof value['message'] === 'string')
-    || (value['state'] === 'undeliverable' && typeof value['error'] === 'string');
+    || ((value['state'] === 'undeliverable' || value['state'] === 'unknown') && typeof value['error'] === 'string');
 }
 
 export function reviewKey(repo: unknown, change: unknown): ChangeKey {
@@ -367,7 +370,7 @@ export function decideReview(key: ChangeKey, id: string, value: unknown): Decisi
   if (!review || !round) throw new ReviewError('Review not found.', 404);
   if (round.id !== id || round.decision) throw new ReviewError('This round has already been reviewed or replaced.', 409);
   round.decision = { ...parseChoice(value, round), at: new Date().toISOString() };
-  if (round.recipient !== undefined) round.delivery = { state: 'pending', attempts: 0, next: Date.now() };
+  if (round.recipient !== undefined) round.delivery = { state: 'pending', attempts: 0, next: Date.now(), mayHaveSent: false };
   writeReview(key, review);
   return round.decision;
 }
@@ -410,6 +413,9 @@ export interface ReviewNotice {
   decision: Decision;
   label: string | undefined;
   attempts: number;
+  mayHaveSent: boolean;
+  expired: boolean;
+  mailType: NoticeMailType;
 }
 
 const deliveryWindow = 24 * 60 * 60_000;
@@ -420,30 +426,41 @@ export function claimNotice(now: number): ReviewNotice | undefined {
     for (const round of review.rounds) {
       const { recipient, decision, delivery } = round;
       if (recipient === undefined || decision === null || delivery?.state !== 'pending' || delivery.next > now) continue;
-      if (now - Date.parse(decision.at) >= deliveryWindow) {
-        round.delivery = { state: 'undeliverable', attempts: delivery.attempts, error: 'delivery_window_expired' };
-        writeReview(key, review);
-        continue;
-      }
+      const expired = now - Date.parse(decision.at) >= deliveryWindow;
+      // Older pending records counted claims before invoking Orca, so a previous claim might have invoked the send.
+      const mayHaveSent = delivery.mayHaveSent ?? delivery.attempts > 0;
+      const mailType = delivery.mailType ?? (mayHaveSent ? 'escalation' : 'question');
       const attempts = delivery.attempts + 1;
       const backoff = Math.min(60_000, 1000 * 2 ** Math.min(attempts, 6));
-      round.delivery = { ...delivery, attempts, next: now + backoff };
+      round.delivery = { ...delivery, attempts, next: now + backoff, mayHaveSent, mailType };
       writeReview(key, review);
-      return { key, round: round.id, recipient, decision, label: roundResult(round).label, attempts };
+      return { key, round: round.id, recipient, decision, label: roundResult(round).label, attempts, mayHaveSent, expired, mailType };
     }
   }
   return undefined;
 }
 
-export type NoticeOutcome = { kind: 'delivered'; message: string } | { kind: 'retry' | 'undeliverable'; code: string };
+export type NoticeOutcome = { kind: 'delivered'; message: string }
+  | { kind: 'retry'; code: string; unsent?: true }
+  | { kind: 'undeliverable' | 'unknown'; code: string };
 
-export function recordNotice(notice: ReviewNotice, outcome: NoticeOutcome): void {
+function updateNotice(notice: ReviewNotice, update: (delivery: Extract<Delivery, { state: 'pending' }>) => Delivery): void {
   const review = readReview(notice.key);
   const round = review?.rounds.find(entry => entry.id === notice.round);
   if (!review || !round || round.delivery?.state !== 'pending' || round.delivery.attempts !== notice.attempts) return;
-  const { attempts } = notice;
-  if (outcome.kind === 'delivered') round.delivery = { state: 'delivered', attempts, message: outcome.message };
-  else if (outcome.kind === 'undeliverable') round.delivery = { state: 'undeliverable', attempts, error: outcome.code };
-  else round.delivery.error = outcome.code;
+  round.delivery = update(round.delivery);
   writeReview(notice.key, review);
+}
+
+export function markNoticeSending(notice: ReviewNotice): void {
+  updateNotice(notice, delivery => ({ ...delivery, mayHaveSent: true }));
+}
+
+export function recordNotice(notice: ReviewNotice, outcome: NoticeOutcome): void {
+  updateNotice(notice, delivery => {
+    const { attempts } = delivery;
+    if (outcome.kind === 'delivered') return { state: 'delivered', attempts, message: outcome.message };
+    if (outcome.kind !== 'retry') return { state: outcome.kind, attempts, error: outcome.code };
+    return { ...delivery, ...(outcome.unsent === true ? { mayHaveSent: false } : {}), error: outcome.code };
+  });
 }

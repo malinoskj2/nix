@@ -42,9 +42,13 @@ revisions, or keep links after a worktree is removed.
    errors. Use `media-gallery review-result REPO/CHANGE/ROUND` to read the
    saved decision and delivery state. If the ticket is unavailable, set
    `MEDIA_GALLERY_REVIEW_ORIGIN` to the trusted HTTPS origin first.
+   An `unknown` delivery state means the hub could not confirm Orca's
+   receipt. The decision remains available.
 5. If the human requests changes, add `"previous": "ROUND"` to the next
    submission. Use the round ID from the receipt or decision link. The next
    round appears on the same page alongside the earlier round and decision.
+   A ticket lasts for its active dispatch. If a new dispatch handles the
+   revision, ask the host coordinator for a new ticket.
 
 On the host, run `media-gallery review-access` and open the link in the browser
 where you want to review. The access link grants permission to save decisions and

@@ -1,7 +1,7 @@
 import { execFile } from 'node:child_process';
 import { config, GalleryError } from './config.ts';
 import { isRecord } from './manifest.ts';
-import { claimNotice, dispatchId, recordNotice, reviewPath } from './reviews.ts';
+import { claimNotice, dispatchId, markNoticeSending, recordNotice, ReviewError, reviewPath } from './reviews.ts';
 import type { NoticeOutcome, ReviewNotice } from './reviews.ts';
 
 async function hostOrca(args: string[], body?: string): Promise<{ stdout: string; stderr: string; ok: boolean }> {
@@ -41,9 +41,11 @@ export async function requireDispatch(dispatch: string): Promise<void> {
   }
 }
 
-const terminalRefusals = new Set(['dispatch_inactive', 'dispatch_not_found', 'terminal_gone', 'worker_not_live',
-  'orchestration_caller_not_live', 'capability_unsupported', 'orchestration_contract_unsupported',
-  'orchestration_request_conflict', 'mutation_request_conflict']);
+export async function requirePublishingDispatch(dispatch: string): Promise<void> {
+  const state = await dispatchState(dispatch);
+  if (state === 'inactive') throw new ReviewError('This publisher ticket’s dispatch has settled. Use a ticket for the active dispatch.', 403);
+  if (state === 'unknown') throw new ReviewError('Orca could not verify the publisher dispatch. Try again.', 503);
+}
 
 function noticeBody(notice: ReviewNotice): string {
   const approved = notice.decision.kind === 'approved';
@@ -52,26 +54,71 @@ function noticeBody(notice: ReviewNotice): string {
   return `Review: ${notice.recipient.origin}${reviewPath(notice.key, notice.round)}${selected}${feedback}`;
 }
 
-async function deliver(notice: ReviewNotice): Promise<NoticeOutcome> {
+function messageId(value: unknown): string | undefined {
+  const message = isRecord(value) ? value['message'] : undefined;
+  return isRecord(message) && typeof message['id'] === 'string' ? message['id'] : undefined;
+}
+
+type Receipt = { state: 'accepted'; message: string } | { state: 'rejected'; code: string }
+  | { state: 'pending' | 'absent' | 'unconfirmed' };
+
+async function lookupNotice(id: string): Promise<Receipt> {
+  const reply = await hostOrca(['request-show', '--request', id, '--json', '--full']);
+  const result = decoded(reply.stdout)?.['result'];
+  if (!reply.ok || !isRecord(result) || result['requestId'] !== id) return { state: 'unconfirmed' };
+  if (result['state'] === 'absent') return { state: 'absent' };
+  if (result['method'] !== 'orchestration.send') return { state: 'unconfirmed' };
+  if (result['state'] === 'pending') return { state: 'pending' };
+  if (result['state'] !== 'completed') return { state: 'unconfirmed' };
+  const receipt = result['receipt'];
+  const lifecycle = isRecord(receipt) ? receipt['lifecycle'] : undefined;
+  if (isRecord(lifecycle) && lifecycle['action'] === 'rejected') {
+    return { state: 'rejected', code: errorCode(lifecycle['code'], 'orca_rejected_notice') };
+  }
+  const message = messageId(receipt);
+  return message === undefined ? { state: 'unconfirmed' } : { state: 'accepted', message };
+}
+
+function errorCode(value: unknown, fallback: string): string {
+  return typeof value === 'string' && /^[a-z_]{1,80}$/u.test(value) ? value : fallback;
+}
+
+async function sendNotice(notice: ReviewNotice): Promise<NoticeOutcome> {
   const { dispatch, sender } = notice.recipient;
-  const worker = await dispatchState(dispatch);
-  if (worker === 'inactive') return { kind: 'undeliverable', code: 'dispatch_inactive' };
-  if (worker === 'unknown') return { kind: 'retry', code: 'orca_unavailable' };
-  // Status mail can start a follow-up when a worker settles between the check and send.
+  markNoticeSending(notice);
+  // Question mail wakes an active worker without the relaunch or lifecycle authority of other mail types.
   const reply = await hostOrca([
-    'send', '--from', sender, '--to', `dispatch:${dispatch}`, '--type', 'escalation',
+    'send', '--from', sender, '--to', `dispatch:${dispatch}`, '--type', notice.mailType,
     '--subject', notice.decision.kind === 'approved' ? 'Gallery review approved' : 'Gallery changes requested',
     '--body-file', '-', '--retry-request', notice.round, '--json', '--full',
   ], noticeBody(notice));
   const response = decoded(reply.stdout);
-  const result = response?.['result'];
-  const message = isRecord(result) ? result['message'] : undefined;
-  if (reply.ok && isRecord(message) && typeof message['id'] === 'string') return { kind: 'delivered', message: message['id'] };
+  const message = messageId(response?.['result']);
+  if (reply.ok && message !== undefined) return { kind: 'delivered', message };
 
   const error = response?.['error'] ?? decoded(reply.stderr)?.['error'];
   const raw = isRecord(error) ? error['code'] : /^(?:error: )?([a-z_]+):/mu.exec(reply.stderr)?.[1];
-  const code = typeof raw === 'string' && /^[a-z_]{1,80}$/u.test(raw) ? raw : 'orca_unavailable';
-  return { kind: terminalRefusals.has(code) ? 'undeliverable' : 'retry', code };
+  const code = errorCode(raw, 'orca_unavailable');
+  const detail = isRecord(error) ? error['data'] : undefined;
+  if (!notice.mayHaveSent && isRecord(detail) && detail['requestSent'] === false) return { kind: 'retry', code, unsent: true };
+  return { kind: 'retry', code };
+}
+
+async function deliver(notice: ReviewNotice): Promise<NoticeOutcome> {
+  if (notice.mayHaveSent) {
+    const receipt = await lookupNotice(notice.round);
+    if (receipt.state === 'accepted') return { kind: 'delivered', message: receipt.message };
+    if (receipt.state === 'rejected') return { kind: 'undeliverable', code: receipt.code };
+    if (notice.expired) return { kind: 'unknown', code: 'acceptance_unconfirmed' };
+    if (receipt.state !== 'pending') return { kind: 'retry', code: 'acceptance_unconfirmed' };
+  } else if (notice.expired) {
+    return { kind: 'undeliverable', code: 'delivery_window_expired' };
+  }
+
+  const worker = await dispatchState(notice.recipient.dispatch);
+  if (worker === 'active') return sendNotice(notice);
+  if (worker === 'inactive' && !notice.mayHaveSent) return { kind: 'undeliverable', code: 'dispatch_inactive' };
+  return { kind: 'retry', code: notice.mayHaveSent ? 'acceptance_unconfirmed' : 'orca_unavailable' };
 }
 
 export function startDelivery(): () => void {

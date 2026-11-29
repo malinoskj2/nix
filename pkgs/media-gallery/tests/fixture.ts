@@ -145,7 +145,7 @@ export async function startHub(test: TestContext, fixture: Fixture, roots: strin
   return (await launchHub(test, fixture, roots)).base;
 }
 
-export async function launchHub(test: TestContext, fixture: Fixture, roots: string[] = []): Promise<{ base: string; stop: () => Promise<void> }> {
+export async function launchHub(test: TestContext, fixture: Fixture, roots: string[] = []): Promise<{ base: string; stop: () => Promise<void>; logs: () => string }> {
   const child = spawnCli(fixture, ['hub', '--bind', '127.0.0.1', '--port', '0', '--discover', ...roots]);
   async function stop(): Promise<void> {
     if (child.exitCode !== null || child.signalCode !== null) return;
@@ -155,6 +155,8 @@ export async function launchHub(test: TestContext, fixture: Fixture, roots: stri
     });
   }
   test.after(stop);
+  let stderr = '';
+  child.stderr?.on('data', (chunk: Buffer) => { stderr = (stderr + chunk.toString()).slice(-8192); });
   return new Promise((done, fail) => {
     const timeout = setTimeout(() => fail(new Error('hub did not start')), 5_000);
     child.once('error', fail);
@@ -169,7 +171,7 @@ export async function launchHub(test: TestContext, fixture: Fixture, roots: stri
       clearTimeout(timeout);
       const published = /^media-gallery hub on (.*)$/mu.exec(stdout)?.[1];
       if (published === undefined) fail(new Error(`unexpected hub output: ${stdout}`));
-      else done({ base: `http://127.0.0.1:${new URL(published).port}`, stop });
+      else done({ base: `http://127.0.0.1:${new URL(published).port}`, stop, logs: () => stderr });
     });
   });
 }

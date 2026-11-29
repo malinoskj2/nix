@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { mkdir, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import { request } from 'node:https';
+import { createServer } from 'node:net';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -93,9 +94,20 @@ const fs = require('node:fs');
 const args = process.argv.slice(2);
 const root = process.env.FAKE_ORCA_ROOT;
 const dispatch = args[args.indexOf('--dispatch') + 1];
+const output = result => process.stdout.write(JSON.stringify({result}));
 if (args[1] === 'worker-show') {
   const status = fs.existsSync(root + '/' + dispatch + '-settled') ? 'completed' : 'dispatched';
-  process.stdout.write(JSON.stringify({result:{dispatch:{id:dispatch,status}}}));
+  output({dispatch:{id:dispatch,status}});
+} else if (args[1] === 'request-show') {
+  const id = args[args.indexOf('--request') + 1];
+  if (fs.existsSync(root + '/rejected-' + id)) {
+    output({requestId:id,state:'completed',method:'orchestration.send',
+      receipt:{message:{id:'msg_rejection'},lifecycle:{action:'rejected',code:'sender_not_assignee'}}});
+  } else if (fs.existsSync(root + '/accepted-' + id)) {
+    output({requestId:id,state:'completed',method:'orchestration.send',receipt:{message:{id:'msg_'+id}}});
+  } else if (fs.existsSync(root + '/pending-' + id)) {
+    output({requestId:id,state:'pending',method:'orchestration.send'});
+  } else output({requestId:id,state:'absent'});
 } else if (args[1] === 'send') {
   const id = args[args.indexOf('--retry-request') + 1];
   const to = args[args.indexOf('--to') + 1];
@@ -103,7 +115,20 @@ if (args[1] === 'worker-show') {
   const log = root + '/attempts.jsonl';
   const prior = fs.existsSync(log) ? fs.readFileSync(log, 'utf8').trim().split('\\n').map(JSON.parse) : [];
   fs.appendFileSync(log, JSON.stringify({id,to,body,args}) + '\\n');
-  if (to === 'dispatch:ctx_first' && !prior.some(attempt => attempt.id === id)) process.exit(75);
+  const first = !prior.some(attempt => attempt.id === id);
+  if (to === 'dispatch:ctx_first' && first) {
+    process.stderr.write(JSON.stringify({error:{code:'runtime_unavailable',data:{requestSent:false}}}));
+    process.exit(75);
+  }
+  if (to === 'dispatch:ctx_second' && first) {
+    fs.writeFileSync(root + '/pending-' + id, '');
+    process.exit(75);
+  }
+  if (to === 'dispatch:ctx_uncertain') process.exit(75);
+  if (to === 'dispatch:ctx_rejected') {
+    fs.writeFileSync(root + '/rejected-' + id, '');
+    process.exit(75);
+  }
   const receipt = root + '/accepted-' + id;
   if (!fs.existsSync(receipt)) {
     fs.writeFileSync(receipt, JSON.stringify({to,body}), {flag:'wx'});
@@ -113,7 +138,7 @@ if (args[1] === 'worker-show') {
     process.stderr.write('mutation_request_conflict: mismatched request');
     process.exit(2);
   }
-  process.stdout.write(JSON.stringify({result:{message:{id:'msg_'+id}}}));
+  output({message:{id:'msg_'+id}});
 } else process.exit(2);
 `, { mode: 0o700 });
   return { delivery, attempts };
@@ -170,10 +195,13 @@ void test('HTTPS review notices remain scoped and recover after failures and res
 
   await waitFor(async () => (await lines(runtime.delivery)).some(event => event['id'] === first.round));
   await legacy.stop();
+  await writeFile(join(f.root, 'ctx_first-settled'), '');
   legacy = await launchHub(t, f);
   assert.equal((await secure.get(endpoint, { payload: changes, token: key })).status, 409);
   const approved = { kind: 'approved', option: 'a' };
   assert.equal((await secure.get(`${second.api}/${second.round}/decision`, { payload: approved, token: key })).status, 201);
+  const settledTicket = await cli(dragon, ['review-submit'], { stdin: JSON.stringify(spec(f, 'dragon', first.round)) });
+  assert.match(settledTicket.stderr, /dispatch has settled/u);
   const revision = await worker(expired, 'dragon', first.round);
   const page = object((await secure.get(first.api)).body);
   const rounds = entries(page['rounds']);
@@ -192,12 +220,19 @@ void test('HTTPS review notices remain scoped and recover after failures and res
     return object(JSON.stringify(delivery))['state'] === 'undeliverable';
   });
   await waitFor(async () => {
-    const delivery = object((await secure.get(`${first.api}/${first.round}`)).body)['delivery'];
-    return object(JSON.stringify(delivery))['state'] === 'delivered';
+    const delivery = await deliveryStatus(secure.get, first);
+    return delivery['state'] === 'delivered' && delivery['message'] === `msg_${first.round}`;
   });
+  await waitFor(async () => (await deliveryStatus(secure.get, second))['state'] === 'delivered');
 
   const attempts = await lines(runtime.attempts);
-  assert.equal(attempts.filter(event => event['id'] === first.round).length, 3);
+  assert.equal(attempts.filter(event => event['id'] === first.round).length, 2);
+  assert.equal(attempts.filter(event => event['id'] === second.round).length, 2);
+  for (const event of attempts) {
+    const args = event['args'];
+    if (!Array.isArray(args)) assert.fail('No relay arguments');
+    assert.equal(args[args.indexOf('--type') + 1], 'question');
+  }
   assert.equal(attempts.some(event => event['to'] === 'dispatch:ctx_settled' || event['to'] === 'dispatch:ctx_spoofed'), false);
   const delivered = await lines(runtime.delivery);
   assert.equal(delivered.length, 2);
@@ -227,4 +262,87 @@ void test('HTTPS review notices remain scoped and recover after failures and res
   const legacyPath = new URL(published.stdout.trim()).pathname;
   assert.equal((await get(legacy.base, `${legacyPath}media/1`)).status, 404);
   assert.equal((await get(legacy.base, `${legacyPath}thumb/1`)).status, 404);
+});
+
+async function deliveryStatus(
+  request: ReturnType<typeof client>,
+  review: { api: string; round: string },
+): Promise<Record<string, unknown>> {
+  const result = object((await request(`${review.api}/${review.round}`)).body);
+  return object(JSON.stringify(result['delivery']));
+}
+
+void test('an absent receipt after an ambiguous send stays uncertain and never sends again', async t => {
+  const f = await fixture(t);
+  const secure = await secureFixture(f);
+  const runtime = await fakeRuntime(f);
+  const hub = await launchHub(t, f);
+  const key = await access(f);
+  const publisher = await subscriber(f, 'dragon', 'uncertain');
+  const round = await worker(publisher, 'dragon');
+  const decision = `${round.api}/${round.round}/decision`;
+  assert.equal((await secure.get(decision, { payload: { kind: 'approved', option: 'a' }, token: key })).status, 201);
+  await waitFor(async () => (await lines(runtime.attempts)).length === 1);
+  await hub.stop();
+
+  const manifest = join(f.root, 'review-state', 'reviews', 'dragon', scope, 'review.json');
+  const review = object(await readFile(manifest));
+  const [saved] = entries(review['rounds']);
+  assert.ok(saved);
+  const value = object(JSON.stringify(saved['decision']));
+  value['at'] = new Date(Date.now() - 25 * 60 * 60_000).toISOString();
+  saved['decision'] = value;
+  await writeFile(manifest, JSON.stringify(review));
+  await launchHub(t, f);
+  await waitFor(async () => (await deliveryStatus(secure.get, round))['state'] === 'unknown');
+  assert.equal((await lines(runtime.attempts)).length, 1);
+  assert.equal((await lines(runtime.delivery)).length, 0);
+});
+
+void test('a durable Orca rejection is distinguishable from accepted feedback', async t => {
+  const f = await fixture(t);
+  const secure = await secureFixture(f);
+  const runtime = await fakeRuntime(f);
+  await launchHub(t, f);
+  const key = await access(f);
+  const round = await worker(await subscriber(f, 'dragon', 'rejected'), 'dragon');
+  const decision = `${round.api}/${round.round}/decision`;
+  assert.equal((await secure.get(decision, { payload: { kind: 'approved', option: 'a' }, token: key })).status, 201);
+  await waitFor(async () => (await deliveryStatus(secure.get, round))['state'] === 'undeliverable');
+  assert.equal((await deliveryStatus(secure.get, round))['error'], 'sender_not_assignee');
+  assert.equal((await lines(runtime.attempts)).length, 1);
+  assert.equal((await lines(runtime.delivery)).length, 0);
+});
+
+void test('missing and invalid TLS material and a busy TLS port leave legacy HTTP available', async t => {
+  const f = await fixture(t);
+  const secure = await secureFixture(f);
+  const certPath = join(f.root, 'review-state', 'https-cert.pem');
+  const cert = await readFile(certPath);
+  await rm(certPath);
+  const missing = await launchHub(t, f);
+  assert.equal((await get(missing.base, '/')).status, 200);
+  assert.equal((await get(missing.base, '/reviews/')).status, 404);
+  assert.equal((await get(missing.base, '/api/review-submissions', {}, 'POST')).status, 501);
+  assert.match(missing.logs(), /review HTTPS unavailable/u);
+  await missing.stop();
+
+  await writeFile(certPath, 'Invalid PEM');
+  const invalid = await launchHub(t, f);
+  assert.equal((await get(invalid.base, '/')).status, 200);
+  assert.equal((await get(invalid.base, '/reviews/')).status, 404);
+  assert.match(invalid.logs(), /review HTTPS unavailable/u);
+  await invalid.stop();
+
+  await writeFile(certPath, cert);
+  const occupied = createServer();
+  await new Promise<void>((ready, reject) => {
+    occupied.once('error', reject);
+    occupied.listen(Number(new URL(secure.origin).port), '127.0.0.1', ready);
+  });
+  t.after(() => { occupied.close(); });
+  const busy = await launchHub(t, f);
+  assert.equal((await get(busy.base, '/')).status, 200);
+  assert.equal((await get(busy.base, '/reviews/')).status, 404);
+  assert.match(busy.logs(), /review HTTPS unavailable.*EADDRINUSE/u);
 });

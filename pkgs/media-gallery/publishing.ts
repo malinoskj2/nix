@@ -384,35 +384,51 @@ interface HubOptions {
   roots: string[];
 }
 
-export async function runHub(options: HubOptions): Promise<void> {
-  const review = reviewEndpoint();
-  if (review !== undefined) {
+async function startReviewListener(bind: string, stopping: AbortSignal): Promise<string | undefined> {
+  try {
+    const review = reviewEndpoint();
+    if (review === undefined) return undefined;
     const [cert, key] = await Promise.all([
       readFile(join(config.reviewState, 'https-cert.pem')),
       readFile(join(config.reviewState, 'https-key.pem')),
     ]);
     const secure = reviewServer({ cert, key });
-    await listen(secure, options.bind, Number(new URL(review.origin).port || 443));
+    await listen(secure, bind, Number(new URL(review.origin).port || 443));
+    if (stopping.aborted) {
+      secure.close();
+      secure.closeAllConnections();
+      return undefined;
+    }
     shutdown(secure, startDelivery());
+    return review.origin;
+  } catch (error) {
+    process.stderr.write(`media-gallery: review HTTPS unavailable: ${String(error)}\n`);
+    return undefined;
   }
+}
+
+export async function runHub(options: HubOptions): Promise<void> {
   discover(options.roots);
-  const server = galleryServer(undefined, review?.origin);
+  const review: { origin: string | undefined } = { origin: undefined };
+  const server = galleryServer(undefined, () => review.origin);
   const port = await listen(server, options.bind, options.port);
   let timer: NodeJS.Timeout | undefined;
-  let closed = false;
+  const stopping = new AbortController();
   shutdown(server, () => {
-    closed = true;
+    stopping.abort();
     clearTimeout(timer);
   });
+  review.origin = await startReviewListener(options.bind, stopping.signal);
+  if (stopping.signal.aborted) return;
   async function publish(): Promise<void> {
     try {
       const address = options.bind === '' || options.bind === '0.0.0.0' ? await lanAddress() : options.bind;
       const url = options.url === undefined || options.url === '' ? `http://${address}:${port}` : options.url;
-      if (!closed) publishHub(url, port);
+      if (!stopping.signal.aborted) publishHub(url, port);
     } catch (error) {
       process.stderr.write(`media-gallery: ${String(error)}\n`);
     }
-    if (!closed) timer = setTimeout(() => void publish(), 30_000);
+    if (!stopping.signal.aborted) timer = setTimeout(() => void publish(), 30_000);
   }
   await publish();
 }
