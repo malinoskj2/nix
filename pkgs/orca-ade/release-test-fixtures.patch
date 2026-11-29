@@ -1,0 +1,1944 @@
+diff --git a/src/cli/orchestration/orchestration-handler-test-context.ts b/src/cli/orchestration/orchestration-handler-test-context.ts
+new file mode 100644
+index 00000000..72b16bd6
+--- /dev/null
++++ b/src/cli/orchestration/orchestration-handler-test-context.ts
+@@ -0,0 +1,15 @@
++import { vi, type Mock } from 'vitest'
++import type { HandlerContext } from '../dispatch/dispatch'
++import { RuntimeClient } from '../runtime/client'
++
++/** A handler context whose runtime calls go to `call`, to drive one command in a unit test. */
++export function orchestrationTestContext(
++  call: Mock,
++  flags: Map<string, string | boolean>,
++  json: boolean,
++  cwd = '/tmp/repo'
++): HandlerContext {
++  const client = new RuntimeClient('/tmp/orca-orchestration-test', 60_000, null, null)
++  vi.spyOn(client, 'call').mockImplementation(call)
++  return { flags, client, cwd, json }
++}
+diff --git a/src/main/codex/structured/journal/codex-turn-lifecycle-fake.ts b/src/main/codex/structured/journal/codex-turn-lifecycle-fake.ts
+new file mode 100644
+index 00000000..3d2632fe
+--- /dev/null
++++ b/src/main/codex/structured/journal/codex-turn-lifecycle-fake.ts
+@@ -0,0 +1,178 @@
++// Models Codex 0.157 turn_processor.rs and bespoke_event_handling.rs ordering, with pre-0.148 reply mode.
++
++import { CodexAppServerRequestError } from '../../app-server/codex-app-server-request-error'
++
++type Notify = (method: string, params: unknown) => void
++
++export type CodexTurnLifecycleFake = {
++  routes: {
++    'turn/start': () => unknown
++    'turn/steer': (params: Record<string, unknown> | undefined) => unknown
++    'turn/interrupt': (params: Record<string, unknown> | undefined) => unknown
++  }
++  holdNextAnswer: () => () => void
++  start: () => void
++  /** Enable interruption before turn/started is read; that frame then precedes the reply. */
++  run: () => void
++  /** Clear active state at interrupt receipt; end() sends completion later. */
++  takeInterrupt: () => string
++  end: (status: 'completed' | 'interrupted' | 'failed', errorMessage?: string) => void
++  /** Pre-0.148 unopened failures report an error without turn/completed. */
++  failUnopened: (message: string) => void
++  echo: (clientId: string) => void
++  readonly turnId: string | null
++}
++
++function refusal(method: string, message: string): CodexAppServerRequestError {
++  return new CodexAppServerRequestError(
++    method,
++    -32600,
++    `codex app-server ${method} failed: ${message}`,
++    message
++  )
++}
++
++export function codexTurnLifecycleFake(
++  threadId: string,
++  notify: () => Notify,
++  options: { legacyStartAnswers?: boolean } = {}
++): CodexTurnLifecycleFake {
++  let minted = 0
++  let echoes = 0
++  let picked: string | null = null
++  let active: string | null = null
++  let lastTurn: string | null = null
++  let held: Promise<void> | null = null
++  let pickedRuns = false
++  let aborting: string | null = null
++  const finish = (turnId: string, status: string, errorMessage?: string): void => {
++    // Completing an aborted turn must preserve any replacement turn.
++    if (aborting === turnId) {
++      aborting = null
++    } else {
++      picked = null
++      active = null
++      pickedRuns = false
++    }
++    // Codex reports idle before turn completion.
++    notify()('thread/status/changed', { threadId, status: { type: 'idle' } })
++    notify()('turn/completed', {
++      threadId,
++      turn: { id: turnId, status, ...(errorMessage ? { error: { message: errorMessage } } : {}) }
++    })
++  }
++
++  const takeInterrupt = (): string => {
++    if (!active) {
++      throw new Error('no running turn to interrupt')
++    }
++    aborting = active
++    active = null
++    picked = null
++    return aborting
++  }
++  const open = (): void => {
++    if (!picked) {
++      throw new Error('no picked turn to start')
++    }
++    active = picked
++    pickedRuns = false
++    notify()('turn/started', { threadId, turn: { id: active, status: 'inProgress' } })
++  }
++  return {
++    routes: {
++      'turn/start': () => {
++        const running = active ?? picked
++        const turnId = running ?? `turn-${++minted}`
++        picked ??= active ? null : turnId
++        lastTurn = turnId
++        // Pre-0.148 steered starts return a submission ID that never becomes a turn.
++        const answeredId = options.legacyStartAnswers && running ? `turn-${++minted}` : turnId
++        const answer = { turn: { id: answeredId, status: 'inProgress' } }
++        const wait = held
++        held = null
++        return wait ? wait.then(() => answer) : answer
++      },
++      'turn/steer': (params) => {
++        const running = options.legacyStartAnswers ? active : (active ?? picked)
++        if (!running) {
++          throw refusal('turn/steer', 'no active turn to steer')
++        }
++        if (params?.expectedTurnId !== running) {
++          throw refusal(
++            'turn/steer',
++            `expected active turn id \`${String(params?.expectedTurnId)}\` but found \`${running}\``
++          )
++        }
++        lastTurn = running
++        return { turnId: running }
++      },
++      'turn/interrupt': (params) => {
++        const turnId = params?.turnId
++        if (!active && pickedRuns && picked === turnId) {
++          open()
++        }
++        if (!active) {
++          throw refusal('turn/interrupt', 'no active turn to interrupt')
++        }
++        if (active !== turnId) {
++          throw refusal(
++            'turn/interrupt',
++            `expected active turn id ${String(turnId)} but found ${active}`
++          )
++        }
++        const aborted = takeInterrupt()
++        // Completion follows the interrupt reply on a later read unless already delivered.
++        setTimeout(() => {
++          if (aborting === aborted) {
++            finish(aborted, 'interrupted')
++          }
++        }, 0)
++        return {}
++      }
++    },
++    holdNextAnswer: () => {
++      let release!: () => void
++      held = new Promise<void>((resolve) => {
++        release = resolve
++      })
++      return () => release()
++    },
++    start: () => open(),
++    takeInterrupt,
++    run: () => {
++      if (!picked || active) {
++        throw new Error('no picked turn to run')
++      }
++      pickedRuns = true
++    },
++    end: (status, errorMessage) => {
++      // An interrupted turn completes before its replacement.
++      const turnId = aborting ?? active ?? picked
++      if (!turnId) {
++        throw new Error('no turn to end')
++      }
++      finish(turnId, status, errorMessage)
++    },
++    failUnopened: (message) => {
++      if (!picked || active) {
++        throw new Error('no unopened turn to fail')
++      }
++      const turnId = picked
++      picked = null
++      notify()('error', { threadId, turnId, error: { message }, willRetry: false })
++      notify()('thread/status/changed', { threadId, status: { type: 'systemError' } })
++    },
++    echo: (clientId) => {
++      const turnId = active ?? picked ?? lastTurn
++      notify()('item/completed', {
++        threadId,
++        turn: { id: turnId },
++        item: { type: 'userMessage', id: `item-user-${++echoes}`, clientId, content: [] }
++      })
++    },
++    get turnId() {
++      return active ?? picked
++    }
++  }
++}
+diff --git a/src/main/codex/structured/session-lifecycle/codex-structured-session-adapter-fixture.ts b/src/main/codex/structured/session-lifecycle/codex-structured-session-adapter-fixture.ts
+new file mode 100644
+index 00000000..f995d284
+--- /dev/null
++++ b/src/main/codex/structured/session-lifecycle/codex-structured-session-adapter-fixture.ts
+@@ -0,0 +1,238 @@
++import type {
++  StructuredAgentSessionAcquireInput,
++  StructuredAgentSessionOptionsReportedEvent
++} from '../../../native-chat/agent-session-wire/providers/structured-agent-session-adapter'
++import type { StructuredAgentSessionProviderOpenResult } from '../../../native-chat/agent-session-wire/startup/structured-agent-session-provider-open-contract'
++import type { AgentJournalMessageItem } from '../../../../shared/agent-session/journal/agent-session-journal-types'
++import type { AgentSessionJournalIdentity } from '../../../../shared/agent-session/journal/agent-session-journal-identity'
++import type {
++  CodexAppServerConnection,
++  CodexAppServerConnectionHandlers
++} from '../../app-server/codex-app-server-connection-types'
++import type {
++  CodexAppServerLaunch,
++  openCodexAppServerConnection
++} from '../../app-server/codex-app-server-connection'
++import { CodexStructuredSessionAdapter } from './codex-structured-session-adapter'
++import type {
++  CodexStructuredLaunch,
++  CodexStructuredSessionEvent,
++  CodexStructuredSessionAdapterDeps
++} from './codex-structured-session-state'
++
++import { codexProviderHandle } from '../../../../shared/agent-session/lifecycle/provider-handles/agent-session-provider-handle-encoding'
++import { withObservedProviderExit } from '../../../native-chat/agent-session-wire/startup/structured-agent-session-failure-text'
++
++const startLinks = new WeakMap<
++  CodexStructuredSessionAdapter,
++  Map<string, NonNullable<StructuredAgentSessionProviderOpenResult['link']>>
++>()
++const startReports = new WeakMap<
++  CodexStructuredSessionAdapter,
++  Map<string, StructuredAgentSessionProviderOpenResult | StructuredAgentSessionOptionsReportedEvent>
++>()
++
++export function codexStartReport(adapter: CodexStructuredSessionAdapter, sessionId = 'session-1') {
++  const report = startReports.get(adapter)?.get(sessionId)
++  if (!report) {
++    throw new Error(`Codex has not started ${sessionId}`)
++  }
++  return report
++}
++
++export function codexStartedLink(adapter: CodexStructuredSessionAdapter, sessionId = 'session-1') {
++  return startLinks.get(adapter)?.get(sessionId)
++}
++
++export async function acquireReadyCodexForTest(
++  adapter: CodexStructuredSessionAdapter,
++  input: StructuredAgentSessionAcquireInput
++) {
++  const acquired = await adapter.acquire(input)
++  const result = await adapter.open({
++    sessionId: input.identity.sessionId,
++    fence: input.fence,
++    acquisitionGeneration: acquired.acquisitionGeneration,
++    signal: new AbortController().signal
++  })
++  startReports.get(adapter)?.set(input.identity.sessionId, result)
++  if (result.link) {
++    startLinks.get(adapter)?.set(input.identity.sessionId, result.link)
++  }
++  return acquired
++}
++
++export const THREAD_ID = 'thread-abc'
++
++export function identityFor(sessionId: string): AgentSessionJournalIdentity {
++  return {
++    sessionId,
++    workspaceId: 'ws-1',
++    hostId: 'host-1',
++    agent: 'codex',
++    providerHandle: codexProviderHandle(THREAD_ID)
++  }
++}
++
++export const USER_MESSAGE: AgentJournalMessageItem = {
++  kind: 'message',
++  role: 'user',
++  blocks: [{ type: 'text', text: 'ship it' }]
++}
++
++export type Route = (params: Record<string, unknown> | undefined) => unknown
++
++type FakeConnection = Omit<CodexAppServerConnection, 'closed'> & {
++  closed: boolean
++  launch: CodexAppServerLaunch
++  handlers: CodexAppServerConnectionHandlers
++  calls: { method: string; params?: Record<string, unknown> }[]
++  replies: { id: number | string; result?: unknown; code?: number; message?: string }[]
++  closeCount: number
++}
++
++const STARTUP_METHODS = new Set(['thread/start', 'thread/resume', 'thread/read'])
++
++export function fakeCodex(routes: Record<string, Route> = {}): {
++  connections: FakeConnection[]
++  openConnection: typeof openCodexAppServerConnection
++  routes: Record<string, Route>
++} {
++  const connections: FakeConnection[] = []
++  const openConnection: typeof openCodexAppServerConnection = async (
++    launch,
++    adapterHandlers = {}
++  ) => {
++    // As the real connection: a spontaneous exit also fails the start's calls still waiting.
++    const waiting = new Set<(error: Error) => void>()
++    const handlers: CodexAppServerConnectionHandlers = {
++      ...adapterHandlers,
++      onExit: (error, exit) => {
++        // The real connection's own exit error reads as the agent's exit, never a refusal.
++        adapterHandlers.onExit?.(exit?.expected ? error : withObservedProviderExit(error), exit)
++        if (exit?.expected) {
++          return
++        }
++        for (const fail of waiting) {
++          fail(error)
++        }
++        waiting.clear()
++      }
++    }
++    const connection: FakeConnection = {
++      launch,
++      handlers,
++      calls: [],
++      replies: [],
++      closeCount: 0,
++      pid: 4321,
++      closed: false,
++      request: async (method, params) => {
++        connection.calls.push({ method, params })
++        const route = routes[method]
++        const answer = route ? route(params) : {}
++        // Turn calls keep the answers their tests script; a start's calls end with the child.
++        if (!(answer instanceof Promise) || !STARTUP_METHODS.has(method)) {
++          return answer
++        }
++        const exited = new Promise<never>((_resolve, reject) => waiting.add(reject))
++        void exited.catch(() => {})
++        return Promise.race([answer, exited])
++      },
++      notify: () => {},
++      respond: (id, result) => connection.replies.push({ id, result }),
++      respondWithError: (id, code, message) => connection.replies.push({ id, code, message }),
++      // Match the real connection's synchronous exit report during close.
++      close: async () => {
++        connection.closeCount += 1
++        if (!connection.closed) {
++          connection.closed = true
++          handlers.onExit?.(new Error('codex app-server connection ended: killed'), {
++            expected: true
++          })
++        }
++        return true
++      }
++    }
++    connections.push(connection)
++    await handlers.onSpawned?.(connection.pid ?? 0)
++    return connection
++  }
++  routes['thread/start'] ??= () => ({
++    thread: { id: THREAD_ID, path: '/rollouts/abc.jsonl' },
++    model: 'gpt-live',
++    reasoningEffort: 'medium'
++  })
++  routes['thread/resume'] ??= (params) => ({
++    thread: { id: (params as { threadId: string }).threadId },
++    model: 'gpt-live',
++    reasoningEffort: 'medium'
++  })
++  return { connections, openConnection, routes }
++}
++
++export function answerWithOpenedTurn(
++  codex: Pick<ReturnType<typeof fakeCodex>, 'connections'>,
++  turnId: string
++): Route {
++  return () => {
++    codex.connections
++      .at(-1)
++      ?.handlers.onNotification?.('turn/started', { threadId: THREAD_ID, turn: { id: turnId } })
++    return { turn: { id: turnId } }
++  }
++}
++
++export function adapterFor(
++  codex: ReturnType<typeof fakeCodex>,
++  launch: Partial<CodexStructuredLaunch> = {},
++  events: CodexStructuredSessionEvent[] = [],
++  deps: Partial<CodexStructuredSessionAdapterDeps> = {}
++): CodexStructuredSessionAdapter {
++  let acquisitionGeneration = 0
++  const links = new Map<string, NonNullable<StructuredAgentSessionProviderOpenResult['link']>>()
++  const reports = new Map<
++    string,
++    StructuredAgentSessionProviderOpenResult | StructuredAgentSessionOptionsReportedEvent
++  >()
++  const adapter = new CodexStructuredSessionAdapter({
++    resolveLaunch: async () => ({
++      command: 'codex',
++      args: ['app-server'],
++      cwd: '/work/repo',
++      codexHome: null,
++      resumeThreadId: null,
++      ...launch
++    }),
++    openConnection: codex.openConnection,
++    readProcessStartTime: async () => 1_700_000_000_000,
++    now: () => 1_700_000_000_500,
++    mintAcquisitionGeneration: () => `generation-${++acquisitionGeneration}`,
++    ...deps,
++    onEvent: (event) => {
++      if (event.type === 'options-reported') {
++        reports.set(event.sessionId, event)
++      } else {
++        events.push(event)
++      }
++      deps.onEvent?.(event)
++    }
++  })
++  startReports.set(adapter, reports)
++  startLinks.set(adapter, links)
++  return adapter
++}
++
++export async function acquired(
++  codex: ReturnType<typeof fakeCodex>,
++  launch: Partial<CodexStructuredLaunch> = {},
++  events: CodexStructuredSessionEvent[] = []
++): Promise<CodexStructuredSessionAdapter> {
++  const adapter = adapterFor(codex, launch, events)
++  await acquireReadyCodexForTest(adapter, {
++    identity: identityFor('session-1'),
++    fence: 7,
++    spawnToken: 'spawn-9'
++  })
++  return adapter
++}
+diff --git a/src/main/codex/structured/turns/codex-structured-dispatch-test-support.ts b/src/main/codex/structured/turns/codex-structured-dispatch-test-support.ts
+new file mode 100644
+index 00000000..0ce5ae8c
+--- /dev/null
++++ b/src/main/codex/structured/turns/codex-structured-dispatch-test-support.ts
+@@ -0,0 +1,199 @@
++import { acquireReadyCodexForTest } from '../session-lifecycle/codex-structured-session-adapter-fixture'
++import { expect, vi } from 'vitest'
++import type { AgentChatPermissionChoice } from '../../../../shared/agent-launch/permissions/agent-chat-permission-mode'
++import type { AgentJournalMessageItem } from '../../../../shared/agent-session/journal/agent-session-journal-types'
++import type { AgentSessionJournalIdentity } from '../../../../shared/agent-session/journal/agent-session-journal-identity'
++import type {
++  CodexAppServerConnection,
++  CodexAppServerConnectionHandlers
++} from '../../app-server/codex-app-server-connection-types'
++import type {
++  CodexAppServerLaunch,
++  openCodexAppServerConnection
++} from '../../app-server/codex-app-server-connection'
++import { CodexAppServerUnsupportedError } from '../../app-server/codex-app-server-session'
++import type { StructuredAgentSessionEventSink } from '../../../native-chat/agent-session-wire/journal-ingress/structured-agent-session-event-sink'
++import { CodexStructuredSessionAdapter } from '../session-lifecycle/codex-structured-session-adapter'
++import { codexTurnLifecycleFake } from '../journal/codex-turn-lifecycle-fake'
++import type { CodexStructuredSessionAdapterDeps } from '../session-lifecycle/codex-structured-session-state'
++import { codexProviderHandle } from '../../../../shared/agent-session/lifecycle/provider-handles/agent-session-provider-handle-encoding'
++
++export const CODEX_TEST_THREAD_ID = 'thread-abc'
++
++export const CODEX_TEST_USER_MESSAGE: AgentJournalMessageItem = {
++  kind: 'message',
++  role: 'user',
++  blocks: [{ type: 'text', text: 'ship it' }]
++}
++
++export type CodexTestRoute = (params: Record<string, unknown> | undefined) => unknown
++
++type FakeConnection = Omit<CodexAppServerConnection, 'closed'> & {
++  closed: boolean
++  launch: CodexAppServerLaunch
++  handlers: CodexAppServerConnectionHandlers
++  calls: { method: string; params?: Record<string, unknown> }[]
++}
++
++export type LateSettlement = Parameters<
++  NonNullable<CodexStructuredSessionAdapterDeps['onDispatchSettledLate']>
++>[0]
++
++export const refuseUnroutedSteer: CodexTestRoute = () => {
++  throw new CodexAppServerUnsupportedError(
++    'codex app-server does not support turn/steer: method not found'
++  )
++}
++
++export function fakeCodexAppServer(routes: Record<string, CodexTestRoute> = {}): {
++  connections: FakeConnection[]
++  openConnection: typeof openCodexAppServerConnection
++  routes: Record<string, CodexTestRoute>
++} {
++  const connections: FakeConnection[] = []
++  const openConnection: typeof openCodexAppServerConnection = async (launch, handlers = {}) => {
++    const connection: FakeConnection = {
++      launch,
++      handlers,
++      calls: [],
++      pid: 4321,
++      closed: false,
++      request: async (method, params, options) => {
++        connection.calls.push({ method, params })
++        const route = routes[method] ?? (method === 'turn/steer' ? refuseUnroutedSteer : undefined)
++        const routed = route?.(params) ?? {}
++        const result = routed instanceof Promise ? await routed : routed
++        // The real dispatcher runs onReply at receipt, before the caller's continuation.
++        options?.onReply?.(result)
++        return result
++      },
++      notify: () => {},
++      respond: () => {},
++      respondWithError: () => {},
++      close: async () => {
++        connection.closed = true
++        return true
++      }
++    }
++    connections.push(connection)
++    return connection
++  }
++  routes['thread/start'] ??= () => ({
++    thread: { id: CODEX_TEST_THREAD_ID, path: '/rollouts/abc.jsonl' }
++  })
++  return { connections, openConnection, routes }
++}
++
++/** A sink is required to activate translation and mint late-settlement identities. */
++export function recordingSink(): StructuredAgentSessionEventSink {
++  return {
++    appendItem: () => {},
++    appendTombstone: () => {},
++    publish: () => {}
++  }
++}
++
++export async function acquiredCodexAdapter(input: {
++  codex: ReturnType<typeof fakeCodexAppServer>
++  settlements: LateSettlement[]
++  sink?: StructuredAgentSessionEventSink
++  requestTimeoutMs?: number
++  permissionMode?: AgentChatPermissionChoice
++  onHeldSendsChanged?: CodexStructuredSessionAdapterDeps['onHeldSendsChanged']
++}): Promise<CodexStructuredSessionAdapter> {
++  const adapter = new CodexStructuredSessionAdapter({
++    resolveLaunch: async () => ({
++      command: 'codex',
++      args: ['app-server'],
++      cwd: '/work/repo',
++      codexHome: null,
++      resumeThreadId: null
++    }),
++    openConnection: input.codex.openConnection,
++    readProcessStartTime: async () => 1_700_000_000_000,
++    now: () => 1_700_000_000_500,
++    onDispatchSettledLate: (settlement) => {
++      input.settlements.push(settlement)
++    },
++    ...(input.onHeldSendsChanged ? { onHeldSendsChanged: input.onHeldSendsChanged } : {}),
++    ...(input.requestTimeoutMs === undefined ? {} : { requestTimeoutMs: input.requestTimeoutMs })
++  })
++  const identity: AgentSessionJournalIdentity = {
++    sessionId: 'session-1',
++    workspaceId: 'ws-1',
++    hostId: 'host-1',
++    agent: 'codex',
++    providerHandle: codexProviderHandle(CODEX_TEST_THREAD_ID)
++  }
++  await acquireReadyCodexForTest(adapter, {
++    identity,
++    fence: 7,
++    spawnToken: 'spawn-9',
++    ...(input.permissionMode ? { permissionMode: input.permissionMode } : {}),
++    events: input.sink ?? recordingSink()
++  })
++  return adapter
++}
++
++export function echoUserMessage(
++  connection: FakeConnection,
++  input: { turnId: string; itemId: string; clientId?: string; threadId?: string }
++): void {
++  connection.handlers.onNotification?.('item/started', {
++    threadId: input.threadId ?? CODEX_TEST_THREAD_ID,
++    turn: { id: input.turnId },
++    item: {
++      type: 'userMessage',
++      id: input.itemId,
++      ...(input.clientId ? { clientId: input.clientId } : {})
++    }
++  })
++}
++
++export function startTurn(connection: Pick<FakeConnection, 'handlers'>, turnId: string): void {
++  connection.handlers.onNotification?.('turn/started', {
++    threadId: CODEX_TEST_THREAD_ID,
++    turn: { id: turnId }
++  })
++}
++
++export async function openAfterTurnStarts(
++  connection: Pick<FakeConnection, 'calls'>,
++  count: number,
++  open: () => void
++): Promise<void> {
++  await vi.waitFor(() =>
++    expect(connection.calls.filter((call) => call.method === 'turn/start')).toHaveLength(count)
++  )
++  open()
++}
++
++export async function codexTurnLifecycleRig(
++  options: { requestTimeoutMs?: number; legacyStartAnswers?: boolean } = {}
++) {
++  const { legacyStartAnswers, ...adapterOptions } = options
++  const codex = fakeCodexAppServer()
++  const notify = (method: string, params: unknown): void =>
++    codex.connections.at(-1)?.handlers.onNotification?.(method, params)
++  const turns = codexTurnLifecycleFake(CODEX_TEST_THREAD_ID, () => notify, { legacyStartAnswers })
++  Object.assign(codex.routes, turns.routes)
++  const settlements: LateSettlement[] = []
++  const adapter = await acquiredCodexAdapter({ codex, settlements, ...adapterOptions })
++  const send = (clientMessageId: string) =>
++    adapter.dispatch({
++      sessionId: 'session-1',
++      clientMessageId,
++      body: CODEX_TEST_USER_MESSAGE,
++      fence: 7
++    })
++  const interrupts = () =>
++    codex.connections[0]!.calls.filter((call) => call.method === 'turn/interrupt')
++  return { codex, turns, adapter, send, settlements, notify, interrupts }
++}
++
++export function settledWithin<T>(promise: Promise<T>, withinMs = 50): Promise<T | 'held'> {
++  return Promise.race([
++    promise,
++    new Promise<'held'>((resolve) => setTimeout(() => resolve('held'), withinMs))
++  ])
++}
+diff --git a/src/main/managed-server/install/orcad-remote-launch-file-modes.test.ts b/src/main/managed-server/install/orcad-remote-launch-file-modes.test.ts
+new file mode 100644
+index 00000000..65572fa5
+--- /dev/null
++++ b/src/main/managed-server/install/orcad-remote-launch-file-modes.test.ts
+@@ -0,0 +1,64 @@
++import { chmodSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
++import { tmpdir } from 'node:os'
++import { join } from 'node:path'
++import { afterEach, beforeEach, describe, expect, it } from 'vitest'
++import { runProcess } from '@orca/process-host'
++import { ORCAD_LOG_FILENAME, ORCAD_READINESS_FILENAME } from './orcad-remote-host-support'
++import { orcadLaunchCommand } from './orcad-remote-launch'
++import { getRemoteHostPlatform } from '../../ssh/remote-host/ssh-remote-platform'
++import { quotePosixShell } from '../../../shared/shell/launch/shell-argument-quoting'
++
++// Pairing tokens in readiness require owner-only launch artifacts even under login umask 022.
++
++const posix = getRemoteHostPlatform('linux-x64')
++const READY_LINE = '{"type":"orca_server_ready","pairing":{"url":"orca://pair#token"}}'
++
++let home: string
++let baseDir: string
++let slotDir: string
++
++function writeEntry(dir: string, before = ''): void {
++  writeFileSync(join(dir, 'orcad.js'), `${before}console.log(${JSON.stringify(READY_LINE)})\n`)
++}
++
++describe.skipIf(process.platform === 'win32')('orcad launch file modes', () => {
++  beforeEach(() => {
++    home = mkdtempSync(join(tmpdir(), 'orcad-launch-modes-'))
++    baseDir = join(home, '.orca-remote')
++    slotDir = join(baseDir, 'orcad-0.2.0+bb01')
++    mkdirSync(slotDir, { recursive: true, mode: 0o755 })
++    chmodSync(baseDir, 0o755)
++    chmodSync(slotDir, 0o755)
++    writeEntry(slotDir)
++  })
++
++  afterEach(() => {
++    rmSync(home, { recursive: true, force: true })
++  })
++
++  // Daemon children create user files and must retain login umask (#31125).
++
++  // Artifact paths are relative to the slot, so a failed cd must not launch from the login cwd.
++  it('creates nothing in the login directory when the slot is missing', async () => {
++    rmSync(slotDir, { recursive: true, force: true })
++    const command = orcadLaunchCommand(posix, {
++      remoteInstallDir: slotDir,
++      nodePath: process.execPath,
++      fullVersion: '0.2.0+bb01',
++      userDataDir: join(home, '.orca'),
++      bindHost: '127.0.0.1',
++      port: 7777,
++      activationRoot: join(baseDir, '.orcad-activation-transaction')
++    })
++
++    const result = await runProcess({
++      program: '/bin/sh',
++      args: ['-c', `cd ${quotePosixShell(home)}; ${command}`],
++      timeoutMs: 10_000
++    })
++
++    expect(result.code).not.toBe(0)
++    expect(existsSync(join(home, ORCAD_READINESS_FILENAME))).toBe(false)
++    expect(existsSync(join(home, ORCAD_LOG_FILENAME))).toBe(false)
++  })
++})
+diff --git a/src/main/native-chat/agent-session-journal/journal-domain-lifecycle.test-fixture.ts b/src/main/native-chat/agent-session-journal/journal-domain-lifecycle.test-fixture.ts
+new file mode 100644
+index 00000000..8a9ec662
+--- /dev/null
++++ b/src/main/native-chat/agent-session-journal/journal-domain-lifecycle.test-fixture.ts
+@@ -0,0 +1,76 @@
++import { mkdtempSync, rmSync } from 'node:fs'
++import { tmpdir } from 'node:os'
++import { join } from 'node:path'
++import Database from '../../sqlite/sync-database'
++import type { AgentJournalRenderItem } from '../../../shared/agent-session/journal/agent-session-journal-types'
++import type { JournalWriterCommand, JournalWriterOperation } from './journal-writer-command'
++import type { JournalWriterHostFacts } from './journal-writer-host-facts'
++import { codexProviderHandle } from '../../../shared/agent-session/lifecycle/provider-handles/agent-session-provider-handle-encoding'
++import { migrateJournalDomainSchema } from './journal-domain-schema'
++import { JOURNAL_ENDED_TURN_COUNTS_SCHEMA } from './database/journal-ended-turn-counts'
++import { JournalSqlCommand } from './journal-sql-command'
++import { JournalSqlBatch } from './journal-sql-batch'
++
++export const lifecycleTarget = { sessionId: 'chat', epoch: 'epoch', ownerToken: 'owner' }
++export const lifecycleOptions = { fence: 1, turnScope: { kind: 'thread' as const } }
++export const lifecycleFacts: JournalWriterHostFacts = {
++  identity: {
++    sessionId: 'chat',
++    workspaceId: 'workspace',
++    hostId: 'host',
++    agent: 'codex',
++    providerHandle: codexProviderHandle('thread')
++  }
++}
++export const lifecycleIdentity = (clientMessageId: string) => ({
++  provider: 'orca' as const,
++  clientMessageId
++})
++
++export function domainLifecycleFixture(cleanups: (() => void)[], sessionId = 'chat') {
++  const target = { ...lifecycleTarget, sessionId }
++  const defaultFacts = { ...lifecycleFacts, identity: { ...lifecycleFacts.identity, sessionId } }
++  const directory = mkdtempSync(join(tmpdir(), 'orca-domain-lifecycle-'))
++  const filename = join(directory, 'journal.sqlite')
++  let db = new Database(filename)
++  migrateJournalDomainSchema(db)
++  // As the journal SQL worker opens it.
++  db.exec(JOURNAL_ENDED_TURN_COUNTS_SCHEMA)
++  db.prepare(
++    `INSERT INTO journal_chat_state(session_id,workspace_id,epoch,highest_fence) VALUES(?,'workspace','epoch',1)`
++  ).run(sessionId)
++  cleanups.push(() => {
++    db.close()
++    rmSync(directory, { recursive: true, force: true })
++  })
++  return {
++    directory,
++    get db() {
++      return db
++    },
++    reopen() {
++      db.close()
++      db = new Database(filename)
++    },
++    item(key: string): AgentJournalRenderItem | undefined {
++      const row = db.prepare(`SELECT payload_json FROM journal_items WHERE item_id=?`).get(key)
++      return row ? JSON.parse(String(row.payload_json)) : undefined
++    },
++    async run(
++      operation: JournalWriterOperation,
++      facts: JournalWriterHostFacts = defaultFacts,
++      effects?: JournalWriterCommand['effects']
++    ) {
++      const command = { target, operation, facts, ...(effects ? { effects } : {}) }
++      const answer = (
++        await new JournalSqlBatch(db).run([command], (command) =>
++          new JournalSqlCommand(db, directory).apply(command, 100)
++        )
++      ).outcomes[0]!
++      if (!answer.committed) {
++        throw answer.error
++      }
++      return answer.value
++    }
++  }
++}
+diff --git a/src/main/native-chat/agent-session-journal/journal-snapshot-read.test-fixture.ts b/src/main/native-chat/agent-session-journal/journal-snapshot-read.test-fixture.ts
+new file mode 100644
+index 00000000..d6e477be
+--- /dev/null
++++ b/src/main/native-chat/agent-session-journal/journal-snapshot-read.test-fixture.ts
+@@ -0,0 +1,37 @@
++import type { AgentJournalSnapshot } from '../../../shared/agent-session/journal/agent-session-journal-types'
++import { agentJournalSubmissionKey } from '../../../shared/agent-session/journal/agent-session-journal-item-key'
++import { messageFixture, target } from './journal-sql-message.test-fixture'
++import { JournalSqlScope } from './journal-sql-scope'
++
++export function withJournalSnapshotRead<T>(
++  snapshot: AgentJournalSnapshot,
++  read: (scope: JournalSqlScope) => T
++): T {
++  const f = messageFixture()
++  try {
++    for (const item of snapshot.items) {
++      f.seedItem(item)
++    }
++    for (const [ordinal, send] of snapshot.submissions.entries()) {
++      f.db
++        .prepare(`INSERT INTO journal_submission_attempts
++        (session_id,epoch,message_id,attempt_sequence,attempt_index,current,item_id,ordinal,
++          submitted_at,fingerprint,dispatch_state,payload_json)
++        VALUES(?,?,?,0,0,1,?,?,?,?,?,?)`)
++        .run(
++          target.sessionId,
++          target.epoch,
++          send.clientMessageId,
++          agentJournalSubmissionKey(send.clientMessageId),
++          ordinal,
++          send.submittedAt,
++          send.payloadFingerprint,
++          send.dispatchState,
++          JSON.stringify(send)
++        )
++    }
++    return read(new JournalSqlScope(f.db, target.sessionId, target.epoch))
++  } finally {
++    f.db.close()
++  }
++}
+diff --git a/src/main/native-chat/agent-session-wire/host/testing/structured-agent-session-queued-rig-turn.test-fixture.ts b/src/main/native-chat/agent-session-wire/host/testing/structured-agent-session-queued-rig-turn.test-fixture.ts
+new file mode 100644
+index 00000000..07a3401f
+--- /dev/null
++++ b/src/main/native-chat/agent-session-wire/host/testing/structured-agent-session-queued-rig-turn.test-fixture.ts
+@@ -0,0 +1,47 @@
++import { agentSessionFailureFact } from '../../../../../shared/agent-session/failures/agent-session-failure'
++import { agentSessionFailureWords } from '../../../../../shared/agent-session/failures/agent-session-failure-words'
++import { agentJournalSubmissionKey } from '../../../../../shared/agent-session/journal/agent-session-journal-item-key'
++import { AGENT_JOURNAL_THREAD_SCOPE } from '../../../../../shared/agent-session/journal/agent-session-journal-types'
++import {
++  HOST_TEST_SESSION as SESSION,
++  HOST_TEST_THREAD as THREAD
++} from './structured-agent-session-host-test-data.test-fixture'
++import type { QueuedMessageTestRig } from './structured-agent-session-queued-message-rig.test-fixture'
++import type { AgentJournalTurnOutcome } from '../../../../../shared/agent-status/lifecycle/agent-turn-outcome'
++
++/** Open the send’s turn; repeat with interrupted to end it. */
++export async function openRigTurnFor(
++  rig: QueuedMessageTestRig,
++  id: string,
++  state: 'running' | 'interrupted' | 'completed' = 'running',
++  outcome?: AgentJournalTurnOutcome
++): Promise<void> {
++  const journal = rig.host.collaboratorsForTests().sessions.get(SESSION)?.journal
++  if (!journal) {
++    throw new Error('expected the conversation open')
++  }
++  await journal.appendItem(
++    { provider: 'codex', threadId: THREAD, turnId: `turn-of-${id}`, ordinal: 0 },
++    {
++      kind: 'turn',
++      turnId: `turn-of-${id}`,
++      startedAt: Date.now(),
++      userItemId: agentJournalSubmissionKey(id),
++      ...(outcome ? { outcome } : {}),
++      ...(state === 'running' ? { state } : { state, completedAt: Date.now() })
++    },
++    {
++      fence: rig.store.getRecord(SESSION)?.lease.runtimeFence ?? 1,
++      turnScope: AGENT_JOURNAL_THREAD_SCOPE
++    }
++  )
++}
++
++export async function withdrawnByStop(rig: QueuedMessageTestRig, id: string): Promise<void> {
++  await rig.host.settleLateDispatch({
++    sessionId: SESSION,
++    clientMessageId: id,
++    state: 'rejected',
++    ...agentSessionFailureWords(agentSessionFailureFact('cancelled'), { surface: 'rejection' })
++  })
++}
+diff --git a/src/main/native-chat/agent-session-wire/structured-agent-session-host-status.test-fixture.ts b/src/main/native-chat/agent-session-wire/structured-agent-session-host-status.test-fixture.ts
+new file mode 100644
+index 00000000..d5decd0e
+--- /dev/null
++++ b/src/main/native-chat/agent-session-wire/structured-agent-session-host-status.test-fixture.ts
+@@ -0,0 +1,44 @@
++import type {
++  AgentJournalRenderItem,
++  AgentJournalSubmission
++} from '../../../shared/agent-session/journal/agent-session-journal-types'
++import { withJournalSnapshotRead } from '../agent-session-journal/journal-snapshot-read.test-fixture'
++import {
++  JOURNAL_DOMAIN_SUBMISSION_COLUMNS,
++  journalDomainSubmissionColumns
++} from '../agent-session-journal/journal-domain-submission-columns'
++import { JournalSqlStatusContext } from '../agent-session-journal/journal-sql-status-context'
++import { readJournalSqlStatusState } from '../agent-session-journal/journal-sql-status-state'
++import {
++  withHostTurnEnd,
++  type StructuredAgentSessionStatusState
++} from './observations/structured-agent-session-status-journal-projection'
++
++/** The host's status read of these rows: the SQL reader, then a bot host's quiet turn-end policy. */
++export function readHostStatusState(
++  items: AgentJournalRenderItem[],
++  submissions: AgentJournalSubmission[] = [],
++  quietEnd?: (outcome: 'success' | 'failure') => boolean
++): StructuredAgentSessionStatusState {
++  const state = withJournalSnapshotRead(
++    { sessionId: 'chat', cursor: { epoch: 'epoch', sequence: 0 }, items, submissions },
++    (scope) => {
++      // The snapshot seeds only payloads; the reader selects sends by their saved columns.
++      for (const send of submissions) {
++        scope.db
++          .prepare(
++            `UPDATE journal_submission_attempts SET ${JOURNAL_DOMAIN_SUBMISSION_COLUMNS.map((column) => `${column}=?`).join(',')}
++            WHERE session_id=? AND epoch=? AND message_id=?`
++          )
++          .run(...journalDomainSubmissionColumns(send, []), ...scope.prefix, send.clientMessageId)
++      }
++      return readJournalSqlStatusState(
++        new JournalSqlStatusContext(scope),
++        undefined,
++        undefined,
++        true
++      )
++    }
++  )
++  return withHostTurnEnd(state, quietEnd)
++}
+diff --git a/src/main/runtime/agent-session/testing/scripted-codex-transport.test-fixture.ts b/src/main/runtime/agent-session/testing/scripted-codex-transport.test-fixture.ts
+new file mode 100644
+index 00000000..ea61e86c
+--- /dev/null
++++ b/src/main/runtime/agent-session/testing/scripted-codex-transport.test-fixture.ts
+@@ -0,0 +1,17 @@
++import { CODEX_MINIMUM_SUPPORTED_VERSION } from '../../../../shared/agent-launch/startup/codex-cli-installation'
++import type { StructuredAgentSessionRuntimeDeps } from '../installation/structured-agent-session-runtime-contract'
++
++/** Runtime deps that put a scripted Codex child where the real app-server would spawn. It speaks
++ *  the supported protocol, so it reports that version; its fake pid has a fixed start time. */
++export function scriptedCodexTransport(
++  openConnection: NonNullable<StructuredAgentSessionRuntimeDeps['openCodexConnection']>
++): Pick<
++  StructuredAgentSessionRuntimeDeps,
++  'openCodexConnection' | 'readCodexInstallation' | 'readProcessStartTime'
++> {
++  return {
++    openCodexConnection: openConnection,
++    readCodexInstallation: async () => ({ version: CODEX_MINIMUM_SUPPORTED_VERSION }),
++    readProcessStartTime: async () => 1_700_000_000_000
++  }
++}
+diff --git a/src/main/runtime/orchestration/terminal-authority/structured-sessions/structured-chat-coordinator-journal.test-fixture.ts b/src/main/runtime/orchestration/terminal-authority/structured-sessions/structured-chat-coordinator-journal.test-fixture.ts
+new file mode 100644
+index 00000000..555d3aa7
+--- /dev/null
++++ b/src/main/runtime/orchestration/terminal-authority/structured-sessions/structured-chat-coordinator-journal.test-fixture.ts
+@@ -0,0 +1,20 @@
++import { COORDINATOR, host } from './structured-chat-coordinator-mail-rig.test-fixture'
++
++export async function queuedCardTexts(sessionId = COORDINATOR): Promise<string[]> {
++  const page = await host.history({ sessionId, direction: 'tail' })
++  if (!page.ok) {
++    throw new Error('history refused')
++  }
++  return (page.page.queuedMessages ?? []).flatMap((card) =>
++    card.body.blocks.map((block) => (block.type === 'text' ? block.text : ''))
++  )
++}
++
++export function journalOf(sessionId: string) {
++  const session = host.collaboratorsForTests().sessions.get(sessionId)
++  if (!session) {
++    throw new Error('Conversation was not opened')
++  }
++  return session.journal
++}
++export const queuedRows = (sessionId: string) => journalOf(sessionId).queuedMessages.list()
+diff --git a/src/main/runtime/orchestration/terminal-authority/structured-sessions/structured-chat-coordinator-observation-clock.test-fixture.ts b/src/main/runtime/orchestration/terminal-authority/structured-sessions/structured-chat-coordinator-observation-clock.test-fixture.ts
+new file mode 100644
+index 00000000..0300d523
+--- /dev/null
++++ b/src/main/runtime/orchestration/terminal-authority/structured-sessions/structured-chat-coordinator-observation-clock.test-fixture.ts
+@@ -0,0 +1,130 @@
++import { vi } from 'vitest'
++import type { StructuredAgentSessionHost } from '../../../../native-chat/agent-session-wire/host/structured-agent-session-host'
++import { OrchestrationStructuredMailboxPointerDelivery } from '../../mailbox/structured-pointer/structured-mailbox-pointer-delivery'
++import { StructuredAgentSessionStatusFeed } from '../../../../native-chat/agent-session-wire/observations/structured-agent-session-status-feed'
++import type { OrcaRuntimeService } from '../../../orca-runtime'
++import { waitForStructuredAgentSessionRecovery } from '../../../agent-session/installation/structured-agent-session-runtime'
++import { createAwakeClock, type AwakeClock } from '../../../../power/awake-clock'
++import type * as AwakeClockModule from '../../../../power/awake-clock'
++
++type MailDeliveryOwner = Pick<
++  typeof OrchestrationStructuredMailboxPointerDelivery.prototype,
++  'deliverForHandle'
++>
++
++function hasDeliveryCompletion(value: MailDeliveryOwner): value is MailDeliveryOwner & {
++  deliver(mailbox: string, types?: ReadonlySet<string>): Promise<void>
++} {
++  return 'deliver' in value && typeof value.deliver === 'function'
++}
++
++// Isolate startup clock reads from the process-wide clock during fake observation windows.
++const fakeTimeAwakeClock = vi.hoisted((): { clock: AwakeClock | null } => ({
++  clock: null
++}))
++
++vi.mock('../../../../power/awake-clock', async (importOriginal) => {
++  const actual = await importOriginal<typeof AwakeClockModule>()
++  return {
++    ...actual,
++    awakeNow: vi.fn(() => fakeTimeAwakeClock.clock?.now() ?? Date.now())
++  }
++})
++
++function startFakeTimeAwakeClock(): void {
++  fakeTimeAwakeClock.clock = createAwakeClock({
++    wallNow: () => Date.now(),
++    monotonicNow: () => globalThis.performance.now(),
++    after: (beat, ms) => {
++      setTimeout(beat, ms).unref()
++    }
++  })
++}
++
++export function createCoordinatorMailObservationClock(
++  getHost: () => StructuredAgentSessionHost,
++  sessionId: string
++) {
++  let active = false
++  const pending = new Set<Promise<unknown>>()
++  const track = <T>(work: Promise<T>): Promise<T> => {
++    pending.add(work)
++    void work.then(
++      () => pending.delete(work),
++      () => pending.delete(work)
++    )
++    return work
++  }
++  const drain = async () => {
++    while (pending.size) {
++      await Promise.allSettled(pending)
++    }
++  }
++  return {
++    install(): void {
++      pending.clear()
++      const publish = StructuredAgentSessionStatusFeed.prototype.publish
++      vi.spyOn(StructuredAgentSessionStatusFeed.prototype, 'publish').mockImplementation(function (
++        this: StructuredAgentSessionStatusFeed,
++        ...args
++      ) {
++        const result = publish.apply(this, args)
++        return result instanceof Promise ? track(result) : result
++      })
++      // The existing private delivery promise spans sends and recursive reruns after settlement.
++      const deliveryPrototype: MailDeliveryOwner =
++        OrchestrationStructuredMailboxPointerDelivery.prototype
++      if (!hasDeliveryCompletion(deliveryPrototype)) {
++        throw new Error('structured mailbox delivery has no completion method')
++      }
++      const deliver = deliveryPrototype.deliver
++      vi.spyOn(deliveryPrototype, 'deliver').mockImplementation(function (
++        this: typeof deliveryPrototype,
++        ...args
++      ) {
++        return track(deliver.apply(this, args))
++      })
++    },
++    drain,
++    start(): void {
++      vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] })
++      startFakeTimeAwakeClock()
++      active = true
++    },
++    async observe(ms: number): Promise<void> {
++      if (!active) {
++        await new Promise((resolve) => setTimeout(resolve, ms))
++        return
++      }
++      await vi.advanceTimersByTimeAsync(ms)
++      await waitForStructuredAgentSessionRecovery()
++      await getHost().flushStreamedEvents(sessionId)
++      await drain()
++    },
++    async edgesAnswered(
++      runtime: Pick<OrcaRuntimeService, 'onStructuredSessionStatusForMail'>,
++      _wait: { timeout: number }
++    ): Promise<void> {
++      runtime.onStructuredSessionStatusForMail({ sessionId, status: null })
++      runtime.onStructuredSessionStatusForMail({ sessionId, status: 'idle' })
++      await drain()
++    },
++    async drainClosedDatabaseRepair(): Promise<void> {
++      if (!active) {
++        return
++      }
++      // The runtime's orphan mailbox repair must still run against the closed database.
++      await vi.advanceTimersByTimeAsync(2_000)
++      await waitForStructuredAgentSessionRecovery()
++      await drain()
++    },
++    restore(): void {
++      if (active) {
++        vi.useRealTimers()
++      }
++      // useRealTimers dropped this clock's pending heartbeat along with the other fake timers.
++      fakeTimeAwakeClock.clock = null
++      active = false
++    }
++  }
++}
+diff --git a/src/main/runtime/orchestration/terminal-authority/structured-sessions/structured-chat-worker-reuse.test.ts b/src/main/runtime/orchestration/terminal-authority/structured-sessions/structured-chat-worker-reuse.test.ts
+new file mode 100644
+index 00000000..81dc4dfc
+--- /dev/null
++++ b/src/main/runtime/orchestration/terminal-authority/structured-sessions/structured-chat-worker-reuse.test.ts
+@@ -0,0 +1,453 @@
++import { queuedCardTexts } from './structured-chat-coordinator-journal.test-fixture'
++import { readTestHostJournal } from '../../../../native-chat/agent-session-journal/journal-observation.test-support'
++// A finished structured worker takes follow-up work in its own chat through worker-start --terminal <handle>, or a send to its Dispatch.
++
++import { beforeEach, describe, expect, it, vi } from 'vitest'
++import '../../../../../shared/agent-session/identity/orca-session-address'
++import { testOrcaSessionId } from '../../../../../shared/agent-session/identity/orca-session-address-test-fixture'
++import { idOf } from '../../../rpc/orchestration/callers/session.test-fixture'
++import {
++  COORDINATOR,
++  WAIT,
++  call,
++  connectionFor,
++  coordinatorRunAndTask,
++  db,
++  dispatcher,
++  host,
++  isWholeMail,
++  openChat,
++  request,
++  runtime,
++  sendUserMessage,
++  settleTurn,
++  turnText
++} from './structured-chat-coordinator-mail-rig.test-fixture'
++import { getFollowUpDispatch } from '../../db/dispatch-context/worker-follow-up-lineage'
++import { structuredWorkerIdentities } from './structured-worker-identity'
++import { readSessionWorkers } from '../../../rpc/methods/orchestration/worker/session-workers-method'
++import { createStructuredWorkerSession } from '../../../rpc/methods/orchestration/structured-workers/orchestration-structured-worker-session'
++import type { placeWorkerAgent } from '../../../rpc/methods/orchestration/worker/start/placement/worker-start-agent-placement'
++
++// The worker's chat is created in the rig's real session host, as the production create would.
++vi.mock(
++  '../../../rpc/methods/structured-sessions/creation/structured-agent-session-create',
++  () => ({
++    createStructuredAgentSessionForWorktree: async (args: {
++      caller: { callerKey: string }
++      envelope: { sessionId: string }
++    }) => {
++      const rig = await import('./structured-chat-coordinator-mail-rig.test-fixture')
++      const { attachParams } = await import('./structured-chat-coordinator-fake-codex-fixture')
++      const attached = await rig.host.attach(
++        args.caller,
++        attachParams(args.envelope.sessionId, rig.root)
++      )
++      await rig.host.setSessionTabVisibility(args.envelope.sessionId, true)
++      rig.threadBySession.set(args.envelope.sessionId, rig.codex.connections.at(-1)!.threadId!)
++      return attached
++    }
++  })
++)
++
++type WorkspaceLookup = {
++  showManagedTerminalWorkspace: (
++    ...args: Parameters<typeof runtime.showManagedTerminalWorkspace>
++  ) => Promise<Awaited<ReturnType<typeof placeWorkerAgent>>['worktree']>
++}
++
++const LOCAL = JSON.stringify({ kind: 'local', hostId: 'local' })
++
++beforeEach(() => {
++  structuredWorkerIdentities.clear()
++  // The rig stubs these for its PTY workers; a structured worker's come from its registered identity.
++  vi.mocked(runtime.getTerminalPaneKey).mockImplementation(
++    (handle) => structuredWorkerIdentities.get(handle)?.paneKey ?? null
++  )
++  vi.mocked(runtime.getTerminalProcessIncarnation).mockImplementation(
++    (handle) => structuredWorkerIdentities.get(handle)?.processIncarnation ?? null
++  )
++  vi.spyOn<WorkspaceLookup, 'showManagedTerminalWorkspace'>(
++    runtime,
++    'showManagedTerminalWorkspace'
++  ).mockImplementation(async (selector) => ({
++    id: selector.replace(/^id:/, ''),
++    repoId: 'repo'
++  }))
++})
++
++function reportDone(sessionId: string, taskId: string, dispatchId: string) {
++  return dispatcher.dispatch(
++    request(
++      'orchestration.send',
++      {
++        subject: 'Done',
++        type: 'worker_done',
++        payload: JSON.stringify({ taskId, dispatchId, outcome: 'succeeded' })
++      },
++      { sessionId }
++    )
++  )
++}
++
++/** A worker created as worker-start creates one, after its first Dispatch reported done. */
++async function finishedStructuredWorker(
++  taskId: string,
++  settle: 'done' | 'abandon' | 'none' = 'done',
++  turnSource?: 'connector'
++) {
++  // Each release of the worker's binding frees its handle.
++  const forget = vi.spyOn(structuredWorkerIdentities, 'forget')
++  const started = db.createStartingWorkerDispatch({
++    creator: {
++      kind: 'session',
++      orcaSessionId: testOrcaSessionId(COORDINATOR),
++      ...(turnSource ? { turnSource } : {})
++    },
++    maxDepth: 9,
++    taskId,
++    startOptions: { agent: 'codex' }
++  })
++  const { identity } = await createStructuredWorkerSession({
++    runtime,
++    worktreeId: host.deps.store.getConversation(COORDINATOR)!.location.workspaceId,
++    agent: 'codex',
++    dispatchId: started.dispatch.id
++  })
++  db.prepareStartingWorkerAuthority({
++    dispatchId: started.dispatch.id,
++    handle: identity.handle,
++    paneKey: identity.paneKey,
++    processIncarnation: identity.processIncarnation,
++    hostScope: LOCAL,
++    worktreeId: identity.worktreeId,
++    effects: [],
++    setupState: 'not_applicable',
++    terminalOwnership: 'created'
++  })
++  db.markWorkerDispatchReady(started.dispatch.id)
++  if (settle === 'abandon') {
++    await call(
++      'orchestration.workerAbandon',
++      { dispatch: started.dispatch.id },
++      { sessionId: COORDINATOR }
++    )
++  } else if (settle === 'done') {
++    expect(await reportDone(identity.sessionId, taskId, started.dispatch.id)).toMatchObject({
++      ok: true,
++      result: { lifecycle: { action: 'completed' } }
++    })
++  }
++  const released = () => forget.mock.calls.filter(([handle]) => handle === identity.handle).length
++  return { identity, released, firstDispatchId: started.dispatch.id }
++}
++
++async function followUpTask(): Promise<string> {
++  const task = await call(
++    'orchestration.taskCreate',
++    { spec: 'and the docs' },
++    { sessionId: COORDINATOR }
++  )
++  return idOf(task.task)
++}
++
++describe('a finished structured worker', () => {
++  it('kept open by the user takes follow-up work and stays kept', async () => {
++    await openChat(COORDINATOR)
++    const { taskId } = await coordinatorRunAndTask()
++    const { identity, firstDispatchId } = await finishedStructuredWorker(taskId)
++    const worker = connectionFor(identity.sessionId)
++    expect(db.keepWorkerTerminalOpen(identity.paneKey)).toBe(1)
++
++    const followUp = await followUpTask()
++    const started = call(
++      'orchestration.workerStart',
++      { task: followUp, terminal: identity.handle },
++      { sessionId: COORDINATOR }
++    )
++    await vi.waitFor(() => expect(worker.turns).toHaveLength(1), WAIT)
++    await settleTurn(identity.sessionId, 0)
++    const dispatchId = String((await started).dispatchId)
++    expect(await reportDone(identity.sessionId, followUp, dispatchId)).toMatchObject({ ok: true })
++
++    expect(db.getWorkerTerminalResourceByOwner(dispatchId)).toMatchObject({
++      prior_owner_dispatch_ids: JSON.stringify([firstDispatchId]),
++      release_state: 'retained',
++      retained_reason: 'user_kept',
++      auto_release_at: null
++    })
++  })
++
++  it("is not handed a Dispatch that would leave it in the finished one's custody", async () => {
++    await openChat(COORDINATOR)
++    const { taskId } = await coordinatorRunAndTask()
++    const { identity, firstDispatchId } = await finishedStructuredWorker(taskId)
++    const worker = connectionFor(identity.sessionId)
++    const followUp = await followUpTask()
++    const dispatch = () =>
++      dispatcher.dispatch(
++        request(
++          'orchestration.dispatch',
++          { task: followUp, to: identity.handle, inject: true },
++          { sessionId: COORDINATOR }
++        )
++      )
++
++    expect(await dispatch()).toMatchObject({
++      ok: false,
++      error: {
++        message: expect.stringContaining(
++          `worker-start --task ${followUp} --terminal ${identity.handle}`
++        )
++      }
++    })
++    db.keepWorkerTerminalOpen(identity.paneKey)
++    expect(await dispatch()).toMatchObject({ ok: false, error: { code: 'invalid_argument' } })
++    expect(worker.turns).toHaveLength(0)
++    expect(db.getWorkerTerminalResourceByOwner(firstDispatchId)).toBeDefined()
++  })
++})
++
++function sendTo(dispatchId: string, body: string) {
++  return call(
++    'orchestration.send',
++    { to: `dispatch:${dispatchId}`, subject: 'Follow-up', body },
++    { sessionId: COORDINATOR }
++  )
++}
++
++describe("a chat's workers, as its connector conversation reads them", () => {
++  it('are only those a turn its conversation woke started', async () => {
++    await openChat(COORDINATOR)
++    const { taskId } = await coordinatorRunAndTask()
++    const asked = await finishedStructuredWorker(taskId, 'none', 'connector')
++    const typed = await finishedStructuredWorker(await followUpTask(), 'none')
++    const ids = (workers: { dispatchId: string }[]) => workers.map((row) => row.dispatchId).sort()
++
++    expect(ids(await readSessionWorkers(runtime, COORDINATOR))).toEqual(
++      [asked.firstDispatchId, typed.firstDispatchId].sort()
++    )
++    expect(ids(await readSessionWorkers(runtime, COORDINATOR, { connectorOnly: true }))).toEqual([
++      asked.firstDispatchId
++    ])
++  })
++})
++
++describe('a send to a finished structured worker', () => {
++  it('keeps the recorded provider across restart and consecutive kept-open follow-ups', async () => {
++    await openChat(COORDINATOR)
++    const { taskId } = await coordinatorRunAndTask()
++    const { identity, firstDispatchId } = await finishedStructuredWorker(taskId)
++    expect(db.keepWorkerTerminalOpen(identity.paneKey)).toBe(1)
++    const worker = connectionFor(identity.sessionId)
++    structuredWorkerIdentities.clear()
++
++    let previous = firstDispatchId
++    for (let turn = 0; turn < 2; turn += 1) {
++      const pending = sendTo(firstDispatchId, `follow-up ${turn + 1}`)
++      await vi.waitFor(() => expect(worker.turns).toHaveLength(turn + 1), WAIT)
++      await settleTurn(identity.sessionId, turn)
++      const receipt = await pending
++      const dispatchId = String(receipt.dispatchId)
++      expect(receipt).toMatchObject({ delivery: 'follow_up', followUpOf: previous })
++      expect(JSON.parse(db.getWorkerDispatch(dispatchId)!.start_options)).toMatchObject({
++        agent: null
++      })
++      const projected = await readSessionWorkers(runtime, COORDINATOR)
++      expect(projected.find((row) => row.dispatchId === dispatchId)).toMatchObject({
++        agent: 'codex',
++        state: 'working',
++        liveness: 'live',
++        chatSessionId: identity.sessionId
++      })
++      expect(projected.filter((row) => row.state === 'working')).toHaveLength(1)
++      const read = host.deps.store.getConversation
++      const unreadable = vi
++        .spyOn(host.deps.store, 'getConversation')
++        .mockImplementation((id) => (id === identity.sessionId ? null : read(id)))
++      try {
++        expect(
++          (await readSessionWorkers(runtime, COORDINATOR)).find(
++            (row) => row.dispatchId === dispatchId
++          )
++        ).toMatchObject({ agent: null, state: 'unverifiable' })
++      } finally {
++        unreadable.mockRestore()
++      }
++      expect(
++        await reportDone(identity.sessionId, String(receipt.taskId), dispatchId)
++      ).toMatchObject({
++        ok: true
++      })
++      expect(
++        (await readSessionWorkers(runtime, COORDINATOR)).every((row) => row.state === 'completed')
++      ).toBe(true)
++      expect(db.getWorkerTerminalResourceByOwner(dispatchId)).toMatchObject({
++        retained_reason: 'user_kept',
++        auto_release_at: null
++      })
++      previous = dispatchId
++      structuredWorkerIdentities.clear()
++    }
++    expect(await sendUserMessage(identity.sessionId, 'an ordinary user turn')).toMatchObject({
++      ok: true
++    })
++    await vi.waitFor(() => expect(worker.turns).toHaveLength(3), WAIT)
++    await settleTurn(identity.sessionId, 2)
++    expect(
++      (await readSessionWorkers(runtime, COORDINATOR)).every((row) => row.state === 'completed')
++    ).toBe(true)
++  })
++
++  it('becomes one follow-up on that worker; a racing send steers it', async () => {
++    await openChat(COORDINATOR)
++    const { taskId } = await coordinatorRunAndTask()
++    const { identity, firstDispatchId } = await finishedStructuredWorker(taskId)
++    const worker = connectionFor(identity.sessionId)
++
++    const first = sendTo(firstDispatchId, 'and the docs')
++    const second = sendTo(firstDispatchId, 'also the changelog')
++    await vi.waitFor(() => expect(worker.turns).toHaveLength(1), WAIT)
++    await settleTurn(identity.sessionId, 0)
++    const [followUp, steered] = await Promise.all([first, second])
++
++    expect(followUp).toMatchObject({
++      delivery: 'follow_up',
++      followUpOf: firstDispatchId,
++      effects: expect.arrayContaining([
++        expect.objectContaining({ role: 'agent', id: identity.handle })
++      ]),
++      state: 'ready'
++    })
++    expect(turnText(worker.turns[0]!)).toContain('and the docs')
++    expect(steered).toMatchObject({
++      message: { to_handle: `dispatch:${String(followUp.dispatchId)}` }
++    })
++    expect(db.getDispatchContextById(String(followUp.dispatchId))).toMatchObject({
++      follow_up_of_dispatch_id: firstDispatchId,
++      assignee_orca_session_id: identity.sessionId
++    })
++  })
++
++  it('queued behind the turn the worker reported from is accepted, not unknown', async () => {
++    await openChat(COORDINATOR)
++    const { taskId } = await coordinatorRunAndTask()
++    const { identity, firstDispatchId } = await finishedStructuredWorker(taskId, 'none')
++    const worker = connectionFor(identity.sessionId)
++    expect(await sendUserMessage(identity.sessionId, 'go')).toMatchObject({ ok: true })
++    await vi.waitFor(() => expect(worker.turns).toHaveLength(1), WAIT)
++    // The worker reports from inside that turn, which is still running.
++    worker.handlers.onNotification?.('turn/started', { turn: { id: 'turn-1' } })
++    await host.flushStreamedEvents(identity.sessionId)
++    expect(await reportDone(identity.sessionId, taskId, firstDispatchId)).toMatchObject({
++      ok: true
++    })
++
++    expect(await sendTo(firstDispatchId, 'and the docs')).toMatchObject({
++      delivery: 'follow_up',
++      state: 'ready',
++      turnStart: 'queued'
++    })
++    worker.handlers.onNotification?.('turn/completed', { turn: { id: 'turn-1' } })
++    await host.flushStreamedEvents(identity.sessionId)
++    await vi.waitFor(() => expect(worker.turns.length).toBeGreaterThan(1), WAIT)
++    expect(worker.turns.map(turnText).join('\n')).toContain('and the docs')
++  })
++
++  it('after it was closed, reopens its chat in the same conversation', async () => {
++    await openChat(COORDINATOR)
++    const { taskId } = await coordinatorRunAndTask()
++    const { identity, firstDispatchId } = await finishedStructuredWorker(taskId)
++    // The rig has no settings store; reopening validates the worker's agent against it.
++    vi.spyOn(runtime, 'validateOrchestrationAgentLauncher').mockImplementation(() => {})
++    await call(
++      'orchestration.workerRelease',
++      { dispatch: firstDispatchId },
++      { sessionId: COORDINATOR }
++    )
++    expect(host.isSessionTabVisible(identity.sessionId)).toBe(false)
++
++    const followUp = sendTo(firstDispatchId, 'and the docs')
++    await vi.waitFor(() => expect(connectionFor(identity.sessionId).turns).toHaveLength(1), WAIT)
++    await settleTurn(identity.sessionId, 0)
++
++    expect(await followUp).toMatchObject({ delivery: 'reopened', state: 'ready' })
++    expect(host.isSessionTabVisible(identity.sessionId)).toBe(true)
++    // The coordinator's chat shows the reopen, never a newly started worker.
++    await vi.waitFor(async () => {
++      const cards = (await readTestHostJournal(host, COORDINATOR)).items.flatMap(({ body }) =>
++        body?.kind === 'agent-start' ? [body] : []
++      )
++      expect(cards).toEqual([
++        expect.objectContaining({ followUp: { of: firstDispatchId, reopened: true } })
++      ])
++    }, WAIT)
++    expect(db.getWorkerTerminalResourceByOwner(String((await followUp).dispatchId))).toMatchObject({
++      terminal_handle: identity.handle,
++      ownership_state: 'owned'
++    })
++  })
++
++  it('that it never read before reporting becomes its follow-up', async () => {
++    // At cap 1 the brief has no sub-dispatch section, whose helper-mail line names `check`.
++    vi.spyOn(runtime, 'getNestedWorkerMaxDepth').mockReturnValue(1)
++    await openChat(COORDINATOR)
++    const { taskId } = await coordinatorRunAndTask()
++    const { identity, firstDispatchId } = await finishedStructuredWorker(taskId, 'none')
++    const worker = connectionFor(identity.sessionId)
++    const reply = Promise.withResolvers<void>()
++    const request = worker.request
++    worker.request = async (...args) => {
++      const response = await request(...args)
++      if (args[0] === 'turn/start') {
++        await reply.promise
++      }
++      return response
++    }
++    try {
++      expect(await sendUserMessage(identity.sessionId, 'go')).toMatchObject({ ok: true })
++      await vi.waitFor(() => expect(worker.turns).toHaveLength(1), WAIT)
++      worker.handlers.onNotification?.('turn/started', { turn: { id: 'turn-1' } })
++      await host.flushStreamedEvents(identity.sessionId)
++      await sendTo(firstDispatchId, 'and the docs')
++      // The mail waits as a card behind the running turn; the worker reports before it is handed over.
++      await vi.waitFor(
++        async () => expect(await queuedCardTexts(identity.sessionId)).toHaveLength(1),
++        WAIT
++      )
++      expect(worker.steers).toEqual([])
++
++      expect(await reportDone(identity.sessionId, taskId, firstDispatchId)).toMatchObject({
++        ok: true
++      })
++      // The follow-up took the mail: the old card is gone, its Task waits first, then the mail itself.
++      await vi.waitFor(async () => {
++        const cards = await queuedCardTexts(identity.sessionId)
++        expect(cards).toHaveLength(2)
++        expect(cards[0]).toContain('arrive next, one at a time')
++        expect(isWholeMail(cards[1]!)).toBe(true)
++        expect(cards[1]).toContain('and the docs')
++      }, WAIT)
++      expect((await queuedCardTexts(identity.sessionId)).join('\n')).not.toContain('`check`')
++      reply.resolve()
++      worker.handlers.onNotification?.('turn/completed', { turn: { id: 'turn-1' } })
++      await host.flushStreamedEvents(identity.sessionId)
++      await vi.waitFor(() => expect(worker.turns).toHaveLength(2), WAIT)
++      expect(turnText(worker.turns[1]!)).toContain('arrive next, one at a time')
++      await settleTurn(identity.sessionId, 1)
++      await vi.waitFor(() => expect(worker.turns).toHaveLength(3), WAIT)
++      expect(isWholeMail(turnText(worker.turns[2]!))).toBe(true)
++      expect(turnText(worker.turns[2]!)).toContain('and the docs')
++      await settleTurn(identity.sessionId, 2)
++
++      const followUp = getFollowUpDispatch(db, firstDispatchId)!
++      await vi.waitFor(
++        () => expect(db.getUnreadMessages(`dispatch:${followUp.id}`)).toEqual([]),
++        WAIT
++      )
++      expect(db.getUnreadMessages(`dispatch:${firstDispatchId}`)).toEqual([])
++    } finally {
++      reply.resolve()
++    }
++  })
++})
+diff --git a/src/main/runtime/orchestration/terminal-authority/structured-sessions/structured-chat-worker-start-unknown.test.ts b/src/main/runtime/orchestration/terminal-authority/structured-sessions/structured-chat-worker-start-unknown.test.ts
+new file mode 100644
+index 0000000..22242c8
+--- /dev/null
++++ b/src/main/runtime/orchestration/terminal-authority/structured-sessions/structured-chat-worker-start-unknown.test.ts
+@@ -0,0 +1,206 @@
++import { writeFile, readFile } from 'node:fs/promises'
++import { join } from 'node:path'
++import { readTestHostJournal } from '../../../../native-chat/agent-session-journal/journal-observation.test-support'
++import { EVERY_AGENT_CHAT } from '../../../../../shared/native-chat/every-agent-chat.test-fixture'
++import { expect, it, vi } from 'vitest'
++import { desktopVoiceOrigin } from '../../../../bots/desktop-voice-continuations'
++import { RpcDispatcher } from '../../../rpc/dispatcher'
++import { LOCAL_CLI_RPC_CALLER } from '../../../rpc/callers/rpc-caller-identity'
++import { BOT_VOICE_METHODS } from '../../../rpc/methods/bots-voice'
++import * as placement from '../../../rpc/methods/orchestration/worker/start/placement/worker-start-agent-placement'
++import * as sessionCreate from '../../../rpc/methods/structured-sessions/creation/structured-agent-session-create'
++import { attachParams, providerFaults } from './structured-chat-coordinator-fake-codex-fixture'
++import {
++  COORDINATOR,
++  call,
++  codex,
++  coordinatorRunAndTask,
++  db,
++  host,
++  openChat,
++  root,
++  runtime,
++  registerVoiceBot,
++  request,
++  sendUserMessage,
++  settleTurn,
++  WAIT
++} from './structured-chat-coordinator-mail-rig.test-fixture'
++
++function enableScriptedWorkerCreation() {
++  vi.spyOn(runtime, 'validateOrchestrationAgentLauncher').mockImplementation(() => {})
++  vi.spyOn(runtime, 'getStructuredAgentSessionCreateSupport').mockResolvedValue({ supported: true })
++  // oxlint-disable-next-line typescript/consistent-type-assertions -- SAFETY: placement reads only the workspace identity in this rig.
++  vi.spyOn(runtime, 'showManagedTerminalWorkspace').mockResolvedValue({
++    id: 'workspace-1',
++    repoId: 'repo'
++  } as never)
++  // oxlint-disable-next-line typescript/consistent-type-assertions -- SAFETY: launch-mode selection reads only getSettings on this store double.
++  vi.spyOn(runtime, 'requireStore').mockReturnValue({
++    getSettings: () => ({
++      nativeChatProviders: EVERY_AGENT_CHAT,
++      agentCmdOverrides: {},
++      agentDefaultArgs: {},
++      agentDefaultEnv: {}
++    })
++  } as never)
++  vi.spyOn(sessionCreate, 'createStructuredAgentSessionForWorktree').mockImplementation(
++    async (args) => {
++      const attached = await host.attach(args.caller, attachParams(args.envelope.sessionId, root))
++      if (!attached.ok) {
++        throw new Error('scripted worker attach refused')
++      }
++      return {
++        ...attached,
++        value: { ...attached.value, sessionId: args.envelope.sessionId, fence: attached.fence }
++      }
++    }
++  )
++}
++
++it('keeps a minted worker start unknown after one preamble handover without an echo', async () => {
++  await openChat(COORDINATOR)
++  const { taskId } = await coordinatorRunAndTask()
++  enableScriptedWorkerCreation()
++  providerFaults.dieBeforeEveryEcho = true
++  const receipt = await call(
++    'orchestration.workerStart',
++    {
++      task: taskId,
++      agent: 'codex',
++      worktree: 'current'
++    },
++    { sessionId: COORDINATOR }
++  )
++
++  expect(receipt).toMatchObject({
++    state: 'outcome_unknown',
++    lastError: expect.stringMatching(/not acknowledged/)
++  })
++  expect(JSON.stringify(receipt.nextCommands)).toContain('worker-show')
++  expect(JSON.stringify(receipt.nextCommands)).toContain('worker-abandon')
++  const dispatchId = String(receipt.dispatchId)
++  expect(db.getWorkerDispatch(dispatchId)?.state).toBe('start_unknown')
++  const worker = codex.connections.at(-1)!
++  const sessionId = db.getDispatchContextById(dispatchId)?.assignee_orca_session_id
++  if (!sessionId) {
++    throw new Error('minted worker session missing')
++  }
++  const snapshot = await readTestHostJournal(host, sessionId)
++  expect(snapshot.submissions).toHaveLength(1)
++  expect(snapshot.submissions[0]).toMatchObject({ dispatchState: 'unknown' })
++  expect(worker.turns).toHaveLength(1)
++  expect(providerFaults.turnStarts).toBe(1)
++})
++
++it.each([
++  {
++    exitCode: 0,
++    state: 'ready',
++    speech: 'The background worker is ready and has received the task.'
++  },
++  {
++    exitCode: 1,
++    state: 'failed',
++    speech: 'The background worker could not start. The task record has the details.'
++  }
++])(
++  'reports a background worker that becomes $state after the initial readiness wait',
++  async ({ exitCode, state, speech }) => {
++    const home = await openChat(COORDINATOR)
++    registerVoiceBot()
++    const { taskId } = await coordinatorRunAndTask()
++    enableScriptedWorkerCreation()
++
++    const setup = Promise.withResolvers<{ exitCode: number }>()
++    vi.spyOn(runtime, 'waitForSetupTerminalCompletion').mockReturnValue(setup.promise)
++    const place = placement.placeWorkerAgent
++    vi.spyOn(placement, 'placeWorkerAgent').mockImplementation(async (args) => {
++      const worker = await place(args)
++      const setupEffect = args.effects.findIndex((effect) => effect.kind === 'setup')
++      expect(setupEffect).toBeGreaterThanOrEqual(0)
++      args.effects[setupEffect] = {
++        kind: 'setup',
++        action: 'run',
++        state: 'running',
++        terminalId: 'term_setup'
++      }
++      return {
++        ...worker,
++        setupReceipt: {
++          requested: 'run',
++          effective: 'run',
++          source: 'repo',
++          hookFound: true,
++          startupPolicy: 'wait-for-setup',
++          state: 'running'
++        }
++      }
++    })
++
++    const command = join(root, 'late-desktop-assistant')
++    const output = join(root, 'late-desktop-ipc.jsonl')
++    await writeFile(
++      command,
++      `#!${process.execPath}
++require('node:fs').appendFileSync(${JSON.stringify(output)}, JSON.stringify(process.argv.slice(2)) + '\\n')
++`,
++      { mode: 0o700 }
++    )
++    vi.stubEnv('ORCA_DESKTOP_ASSISTANT_COMMAND', command)
++    try {
++      expect(
++        await sendUserMessage(COORDINATOR, '[tohru-desktop:voice]\nStart that work')
++      ).toMatchObject({
++        ok: true
++      })
++      await vi.waitFor(() => expect(home.turns).toHaveLength(1), WAIT)
++      const origin = await desktopVoiceOrigin(runtime, COORDINATOR)
++      if (!origin) throw new Error('owner voice origin missing')
++      const voice = new RpcDispatcher({ runtime, methods: BOT_VOICE_METHODS })
++      expect(
++        await voice.dispatch(request('bots.voice.ready', origin), { caller: LOCAL_CLI_RPC_CALLER })
++      ).toMatchObject({ ok: true, result: { registered: true } })
++
++      const accepted = await call(
++        'orchestration.workerStart',
++        { task: taskId, agent: 'codex', worktree: 'current', background: true, timeoutMs: 750 },
++        { sessionId: COORDINATOR }
++      )
++      expect(accepted.state).toBe('accepted')
++      const dispatchId = String(accepted.dispatchId)
++      await vi.waitFor(
++        () =>
++          expect(db.getWorkerDispatch(dispatchId)).toMatchObject({
++            state: 'starting',
++            stage: 'awaiting_agent'
++          }),
++        WAIT
++      )
++      expect(await readFile(output, 'utf8')).toContain('accepted that work')
++
++      setup.resolve({ exitCode })
++      if (state === 'ready') {
++        await vi.waitFor(() => expect(codex.connections.at(-1)).not.toBe(home), WAIT)
++        const worker = codex.connections.at(-1)!
++        await vi.waitFor(() => expect(worker.turns).toHaveLength(1), WAIT)
++        const sessionId = db.getDispatchContextById(dispatchId)?.assignee_orca_session_id
++        if (!sessionId) throw new Error('worker session missing')
++        await settleTurn(sessionId, 0)
++      }
++      await vi.waitFor(() => expect(db.getWorkerDispatch(dispatchId)?.state).toBe(state), WAIT)
++      await vi.waitFor(async () => {
++        const events = (await readFile(output, 'utf8'))
++          .trim()
++          .split('\n')
++          .map((line) => JSON.parse(line))
++        expect(events).toHaveLength(2)
++        expect(events[1]).toContain(speech)
++        expect(events[1]).toContain('dispatch:' + dispatchId)
++      }, WAIT)
++    } finally {
++      setup.resolve({ exitCode })
++      vi.unstubAllEnvs()
++    }
++  }
++)
+diff --git a/src/shared/agent-launch/startup/tui-agent-launch-command-override.test.ts b/src/shared/agent-launch/startup/tui-agent-launch-command-override.test.ts
+new file mode 100644
+index 00000000..3f33e2d4
+--- /dev/null
++++ b/src/shared/agent-launch/startup/tui-agent-launch-command-override.test.ts
+@@ -0,0 +1,80 @@
++import { planAgentBinary } from './agent-command-plan'
++import { describe, expect, it } from 'vitest'
++import { structuredAgentCommandPlan } from './tui-agent-launch-command-override'
++
++describe('structured agent command tokens', () => {
++  it.each([
++    ['claude-nightly', 'claude-nightly'],
++    ['/opt/tools/claude', '/opt/tools/claude'],
++    ['"/opt/my tools/claude"', '/opt/my tools/claude'],
++    [String.raw`/opt/my\ tools/claude`, '/opt/my tools/claude'],
++    [
++      String.raw`"C:\Program Files\Claude\claude.exe"`,
++      String.raw`C:\Program Files\Claude\claude.exe`
++    ],
++    ['~/bin/codex', '~/bin/codex']
++  ])('accepts one literal executable %s', (input, token) => {
++    expect(structuredAgentCommandPlan(input)).toEqual({ program: token, prefixArgs: [] })
++  })
++
++  it.each([
++    'FOO=1 claude',
++    'env claude | cat',
++    'env --config=$SECRET claude',
++    'env `command` claude',
++    'env claude # comment',
++    'env * claude',
++    'claude;codex',
++    '$CLI',
++    '"$HOME/bin/claude"',
++    '`which claude`',
++    'claude | cat',
++    'claude\ncodex',
++    '"unfinished'
++  ])('rejects shell syntax %s', (command) => {
++    expect(structuredAgentCommandPlan(command)).toBeNull()
++  })
++})
++
++it('shares literal prefix splitting while commit messages retain their environment and shell-character acceptance', () => {
++  expect(
++    structuredAgentCommandPlan('op run --env-file="work env" -- codex --profile work')
++  ).toEqual({
++    program: 'op',
++    prefixArgs: ['run', '--env-file=work env', '--', 'codex', '--profile', 'work']
++  })
++  expect(planAgentBinary('codex', 'FOO=1 launcher "$HOME" "*"')).toEqual({
++    ok: true,
++    binary: 'launcher',
++    prefixArgs: ['$HOME', '*'],
++    env: { FOO: '1' }
++  })
++})
++
++it.each([String.raw`"C:\Tools\op.exe"`, String.raw`"\\server\tools\op.exe"`])(
++  'preserves Windows prefix paths independently of the executable spelling %s',
++  (program) => {
++    expect(
++      structuredAgentCommandPlan(
++        `${program} run --env-file="C:\\Users\\dev\\work env.env" -- node C:\\Tools\\launcher.mjs codex`,
++        'win32'
++      )?.prefixArgs
++    ).toEqual([
++      'run',
++      String.raw`--env-file=C:\Users\dev\work env.env`,
++      '--',
++      'node',
++      String.raw`C:\Tools\launcher.mjs`,
++      'codex'
++    ])
++  }
++)
++
++it('keeps POSIX escaping on a POSIX execution host', () => {
++  expect(
++    structuredAgentCommandPlan(String.raw`op run --env-file=work\ env -- codex`, 'linux')
++  ).toEqual({
++    program: 'op',
++    prefixArgs: ['run', '--env-file=work env', '--', 'codex']
++  })
++})
+diff --git a/src/main/runtime/orchestration/terminal-authority/structured-sessions/structured-chat-worker-start.test.ts b/src/main/runtime/orchestration/terminal-authority/structured-sessions/structured-chat-worker-start.test.ts
+index e81f511d..89010f03 100644
+--- a/src/main/runtime/orchestration/terminal-authority/structured-sessions/structured-chat-worker-start.test.ts
++++ b/src/main/runtime/orchestration/terminal-authority/structured-sessions/structured-chat-worker-start.test.ts
+@@ -22,6 +22,7 @@ import {
+   coordinatorRunAndTask,
+   db,
+   dispatcher,
++  finishWorker,
+   host,
+   openChat,
+   request,
+@@ -440,6 +441,37 @@ describe('worker-start --background durable admission', () => {
+     }
+   })
+ 
++  it.each([true, false])('includes the question-link verdict at admission (linked=%s)', async (linked) => {
++    await openChat(COORDINATOR)
++    const worker = await openChat(PEER_CHAT)
++    const { runId, taskId } = await coordinatorRunAndTask()
++    let question = 'msg_missing'
++    if (linked) {
++      const askingTask = db.createTask({ runId, spec: 'ask a question' })
++      const dispatchId = await finishWorker(askingTask.id)
++      question = db.createQuestion({
++        runId,
++        dispatchId,
++        askerHandle: 'term_worker',
++        question: 'Which changes should I review?'
++      }).message.id
++    }
++    const accepted = await startWorker({ task: taskId, background: true, forQuestion: question })
++    const dispatchId = String(accepted.dispatchId)
++    await vi.waitFor(() => expect(worker.turns).toHaveLength(1), WAIT)
++    await settleTurn(PEER_CHAT, 0)
++    await vi.waitFor(() => expect(db.getWorkerDispatch(dispatchId)?.state).toBe('ready'), WAIT)
++    expect(accepted).toMatchObject({
++      state: 'accepted',
++      forQuestion: {
++        question,
++        linked,
++        ...(linked ? {} : { why: 'msg_missing is not a question this Orca holds' })
++      }
++    })
++    expect(db.getDispatchContextById(String(accepted.dispatchId))?.for_message_id).toBe(linked ? question : null)
++  })
++
+   it('returns accepted before native worker readiness and replays one durable dispatch', async () => {
+     const home = await openChat(COORDINATOR)
+     const worker = await openChat(PEER_CHAT)

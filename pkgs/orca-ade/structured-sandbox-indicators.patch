@@ -1,5 +1,5 @@
 diff --git a/src/main/native-chat/agent-session-wire/observations/structured-agent-session-saved-status.ts b/src/main/native-chat/agent-session-wire/observations/structured-agent-session-saved-status.ts
-index 667b6378..f7e15bfe 100644
+index 667b63784a2d99516ad119bddb652f9cf6b1cf78..f7e15bfea96032e4cf724c286715201c53d83b4a 100644
 --- a/src/main/native-chat/agent-session-wire/observations/structured-agent-session-saved-status.ts
 +++ b/src/main/native-chat/agent-session-wire/observations/structured-agent-session-saved-status.ts
 @@ -54,6 +54,7 @@ export function savedStructuredAgentSessionStatus(
@@ -11,7 +11,7 @@ index 667b6378..f7e15bfe 100644
      ...structuredSummaryHostProgram(record),
      ...structuredSummaryConversationNaming(record, undefined),
 diff --git a/src/main/native-chat/agent-session-wire/observations/structured-agent-session-status-summary-equality.ts b/src/main/native-chat/agent-session-wire/observations/structured-agent-session-status-summary-equality.ts
-index fb7d3097..f729c777 100644
+index dc99777d656bc94d31b650376fddf7a950a5e4b4..fb0d3f3550c11c62966b374ab6f472b5d6426b89 100644
 --- a/src/main/native-chat/agent-session-wire/observations/structured-agent-session-status-summary-equality.ts
 +++ b/src/main/native-chat/agent-session-wire/observations/structured-agent-session-status-summary-equality.ts
 @@ -12,6 +12,7 @@ export function structuredStatusSummariesEqual(
@@ -23,7 +23,7 @@ index fb7d3097..f729c777 100644
      a.usageLimitContinue?.resetsAt === b.usageLimitContinue?.resetsAt &&
      a.usageLimitContinue?.state === b.usageLimitContinue?.state &&
 diff --git a/src/main/native-chat/agent-session-wire/observations/structured-agent-session-status-summary.ts b/src/main/native-chat/agent-session-wire/observations/structured-agent-session-status-summary.ts
-index 2963c390..ce1eca1f 100644
+index 53dde1268a14af3734e8ada426397b5d6d1ce244..45f6beb0811c64ea74a225f94c0d019885cacf95 100644
 --- a/src/main/native-chat/agent-session-wire/observations/structured-agent-session-status-summary.ts
 +++ b/src/main/native-chat/agent-session-wire/observations/structured-agent-session-status-summary.ts
 @@ -77,6 +77,7 @@ export function structuredAgentSessionStatusSummary({
@@ -36,7 +36,7 @@ index 2963c390..ce1eca1f 100644
      agent: session.params.provider,
 diff --git a/src/main/native-chat/nix-sandbox-launch-environment.test.ts b/src/main/native-chat/nix-sandbox-launch-environment.test.ts
 new file mode 100644
-index 00000000..b1eb52b4
+index 0000000000000000000000000000000000000000..b1eb52b43df545d575cf335745ebcf04a1689499
 --- /dev/null
 +++ b/src/main/native-chat/nix-sandbox-launch-environment.test.ts
 @@ -0,0 +1,22 @@
@@ -64,7 +64,7 @@ index 00000000..b1eb52b4
 +})
 diff --git a/src/main/native-chat/nix-sandbox-launch-environment.ts b/src/main/native-chat/nix-sandbox-launch-environment.ts
 new file mode 100644
-index 00000000..67b46ac2
+index 0000000000000000000000000000000000000000..67b46ac2fbdec797380cbac4b103069d96bf633e
 --- /dev/null
 +++ b/src/main/native-chat/nix-sandbox-launch-environment.ts
 @@ -0,0 +1,18 @@
@@ -88,7 +88,7 @@ index 00000000..67b46ac2
 +}
 diff --git a/src/main/runtime/agent-session/installation/nix-sandbox-launch-integration.test.ts b/src/main/runtime/agent-session/installation/nix-sandbox-launch-integration.test.ts
 new file mode 100644
-index 00000000..32929217
+index 0000000000000000000000000000000000000000..48009a902c3b61e9aeef2a62de2f61e87c50ae51
 --- /dev/null
 +++ b/src/main/runtime/agent-session/installation/nix-sandbox-launch-integration.test.ts
 @@ -0,0 +1,28 @@
@@ -121,7 +121,7 @@ index 00000000..32929217
 +  })
 +})
 diff --git a/src/main/runtime/agent-session/installation/runtime-structured-agent-host.ts b/src/main/runtime/agent-session/installation/runtime-structured-agent-host.ts
-index 028c9820..0846afaa 100644
+index 028c9820a646926975d1b74d68f85e9064076192..0846afaa4705144527f36469c537ac8975520874 100644
 --- a/src/main/runtime/agent-session/installation/runtime-structured-agent-host.ts
 +++ b/src/main/runtime/agent-session/installation/runtime-structured-agent-host.ts
 @@ -1,3 +1,6 @@
@@ -149,10 +149,10 @@ index 028c9820..0846afaa 100644
  
    protected structuredAgentCatalogDependencies(): StructuredAgentModelCatalogDeps {
 diff --git a/src/main/runtime/agent-session/installation/structured-agent-session-host-assembly.ts b/src/main/runtime/agent-session/installation/structured-agent-session-host-assembly.ts
-index f333e578..edd5d5e9 100644
+index d1c898a405670095840ef3dfd99633faeb1c06b1..dbf63c55cf6126e6baf6777c6b42f5924f447bf8 100644
 --- a/src/main/runtime/agent-session/installation/structured-agent-session-host-assembly.ts
 +++ b/src/main/runtime/agent-session/installation/structured-agent-session-host-assembly.ts
-@@ -86,6 +86,7 @@ export async function installOnJournal(
+@@ -87,6 +87,7 @@ export async function installOnJournal(
      probeOwner: createStructuredAgentSessionOwnerProbe(deps.hostId),
      probeOwners: createStructuredAgentSessionOwnerProbes(deps.hostId),
      resolveWorkspacePath: deps.resolveWorkspacePath,
@@ -161,7 +161,7 @@ index f333e578..edd5d5e9 100644
      ...(deps.onRequestFailure ? { onRequestFailure: deps.onRequestFailure } : {}),
      ...(deps.onIdleProviderDeath ? { onIdleProviderDeath: deps.onIdleProviderDeath } : {}),
 diff --git a/src/main/runtime/agent-session/launch/structured-agent-launch-support.ts b/src/main/runtime/agent-session/launch/structured-agent-launch-support.ts
-index 9d2dc5bc..957bd09d 100644
+index 4f711ab23f37aeb2aa95c52e4dc756169e3cadd1..8032ea1489d2c59548bbde5fd94927057ba5d681 100644
 --- a/src/main/runtime/agent-session/launch/structured-agent-launch-support.ts
 +++ b/src/main/runtime/agent-session/launch/structured-agent-launch-support.ts
 @@ -1,3 +1,4 @@
@@ -169,7 +169,7 @@ index 9d2dc5bc..957bd09d 100644
  import type { AgentSessionExecutionLocation } from '../../../../shared/agent-session/lifecycle/agent-session-record'
  import type { StructuredAgentId } from '../../../../shared/agent-session/lifecycle/provider-handles/agent-session-provider-handle'
  import type { GlobalSettings } from '../../../../shared/settings/global-settings-types'
-@@ -132,7 +133,11 @@ export async function resolveHostStructuredAgentLaunchEnvironment(
+@@ -144,7 +145,11 @@ export async function resolveHostStructuredAgentLaunchEnvironment(
  ): Promise<Record<string, string>> {
    return overlayEnvironmentVariables(
      await resolveHostAgentBaseEnvironment(settings),
@@ -183,21 +183,199 @@ index 9d2dc5bc..957bd09d 100644
    )
  }
 diff --git a/src/main/runtime/agent-session/ownership/agent-session-reservation-admission.test.ts b/src/main/runtime/agent-session/ownership/agent-session-reservation-admission.test.ts
-index 954e97a8..b8150946 100644
---- a/src/main/runtime/agent-session/ownership/agent-session-reservation-admission.test.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..b815094663d693e3a77fd347e3efe7ad0e18bd65
+--- /dev/null
 +++ b/src/main/runtime/agent-session/ownership/agent-session-reservation-admission.test.ts
-@@ -11,6 +11,7 @@ import type { AgentSessionOwnerProbe } from '../../../../shared/agent-session/li
- import type { AgentSessionProviderHandleLink } from '../../../../shared/agent-session/lifecycle/provider-handles/agent-session-provider-handle'
- import {
-   applyAgentSessionReservation,
+@@ -0,0 +1,259 @@
++import { describe, expect, it } from 'vitest'
++import {
++  agentSessionLeaseFixture,
++  agentSessionRecordFixture
++} from '../../../../shared/agent-session/lifecycle/records/agent-session-record.test-fixture'
++import type {
++  AgentSessionExecutionLocation,
++  AgentSessionRecord
++} from '../../../../shared/agent-session/lifecycle/agent-session-record'
++import type { AgentSessionOwnerProbe } from '../../../../shared/agent-session/lifecycle/leases/agent-session-lease-adjudication'
++import type { AgentSessionProviderHandleLink } from '../../../../shared/agent-session/lifecycle/provider-handles/agent-session-provider-handle'
++import {
++  applyAgentSessionReservation,
 +  commitAgentSessionReservation,
-   type AgentSessionReserveRequest
- } from './agent-session-reservation-admission'
- import type { AgentSessionStoreState } from '../records/agent-session-store-state'
-@@ -185,3 +186,74 @@ describe('re-create over a failed create', () => {
-     }
-   })
- })
++  type AgentSessionReserveRequest
++} from './agent-session-reservation-admission'
++import type { AgentSessionStoreState } from '../records/agent-session-store-state'
++import { claudeProviderHandle } from '../../../../shared/agent-session/lifecycle/provider-handles/agent-session-provider-handle-encoding'
++
++const NOW = 1_800_000_000_000
++const LEASE_TTL_MS = 60_000
++
++const LOCATION: AgentSessionExecutionLocation = {
++  executionHostId: 'local',
++  wslDistro: null,
++  workspaceId: 'workspace-1',
++  workspaceKind: 'git-worktree'
++}
++const INDETERMINATE: AgentSessionOwnerProbe = { outcome: 'indeterminate', reason: 'no answer' }
++
++function adoptedLink(
++  overrides: Partial<AgentSessionProviderHandleLink> = {}
++): AgentSessionProviderHandleLink {
++  return {
++    linkId: 'claude-1-provider-session-alpha-1-empty',
++    handle: claudeProviderHandle('provider-session-alpha-1', null),
++    origin: 'adopted',
++    mintedAtFence: 1,
++    observedAt: NOW,
++    ...overrides
++  }
++}
++
++function reserveRequest(
++  overrides: Partial<AgentSessionReserveRequest> = {}
++): AgentSessionReserveRequest {
++  return {
++    sessionId: 'session-adopting',
++    location: LOCATION,
++    provider: 'claude',
++    accountHome: { variable: 'CLAUDE_CONFIG_DIR', path: '/home/dev/.claude' },
++    expectedFence: null,
++    spawnToken: 'spawn-a',
++    claimKeyId: 'key-1',
++    handoffOperationId: null,
++    probe: INDETERMINATE,
++    operation: { callerKey: 'client-1', operationId: 'op-1', fingerprint: 'fp-1' },
++    now: NOW,
++    ...overrides
++  }
++}
++
++function storeState(records: readonly AgentSessionRecord[] = []): AgentSessionStoreState {
++  return {
++    records: new Map(records.map((record) => [record.sessionId, record])),
++    operations: new Map(),
++    retiredClaimKeys: [],
++    unreadableRecords: new Map(),
++    sessionTabs: null
++  }
++}
++
++describe('adopted conversation ownership', () => {
++  it('refuses when another record already holds the same conversation root', () => {
++    // Compare conversation roots, not exact leaves, or branches could admit two writers onto one conversation.
++    const holder = agentSessionRecordFixture()
++
++    expect(() =>
++      applyAgentSessionReservation(
++        storeState([holder]),
++        reserveRequest({ adoptedHandleLink: adoptedLink() }),
++        LEASE_TTL_MS
++      )
++    ).toThrow('agent_session_conflict')
++  })
++
++  it('admits an adoption of a conversation no record holds', () => {
++    const holder = agentSessionRecordFixture()
++
++    expect(() =>
++      applyAgentSessionReservation(
++        storeState([holder]),
++        reserveRequest({
++          adoptedHandleLink: adoptedLink({
++            handle: claudeProviderHandle('provider-session-other', null)
++          })
++        }),
++        LEASE_TTL_MS
++      )
++    ).not.toThrow()
++  })
++
++  // OpenCode variants share one conversation namespace; serialized adoption must reject the second writer.
++  it.each([
++    ['opencode', 'opencode2', true],
++    ['opencode2', 'opencode', true],
++    ['grok', 'omp', false]
++  ] as const)(
++    'an %s adoption, then an %s one of the same id: refused %s',
++    (first, second, refused) => {
++      const OPENCODE_HOME = { kind: 'opencode', locator: { kind: 'unmanaged' } } as const
++      const adoptAs = (agent: typeof first | typeof second, sessionId: string) =>
++        reserveRequest({
++          sessionId,
++          provider: agent,
++          accountHome: OPENCODE_HOME,
++          adoptedHandleLink: adoptedLink({
++            linkId: `${agent}-1-ses_same`,
++            handle: { transport: 'acp', agent, nativeId: 'ses_same' }
++          })
++        })
++      const { record } = applyAgentSessionReservation(
++        storeState(),
++        adoptAs(first, 'session-first'),
++        LEASE_TTL_MS
++      )
++      const adoptSecond = () =>
++        applyAgentSessionReservation(
++          storeState([record]),
++          adoptAs(second, 'session-second'),
++          LEASE_TTL_MS
++        )
++      if (refused) {
++        expect(adoptSecond).toThrow('agent_session_conflict')
++      } else {
++        expect(adoptSecond).not.toThrow()
++      }
++    }
++  )
++})
++
++describe('re-create over a failed create', () => {
++  const EXITED = agentSessionLeaseFixture({
++    sessionId: 'session-adopting',
++    runtimeKind: 'native',
++    runtimeFence: 2,
++    provenHandleLinkId: null,
++    ownerProcess: null,
++    reservedSpawnToken: null,
++    claimStatus: 'released',
++    deathEvidence: { kind: 'exit-observed', detail: 'the create failed', observedAt: 1 }
++  })
++  function failedCreate(overrides: Partial<AgentSessionRecord> = {}): AgentSessionRecord {
++    return {
++      ...agentSessionRecordFixture(EXITED),
++      location: LOCATION,
++      accountHome: { variable: 'CLAUDE_CONFIG_DIR', path: '/home/dev/.claude' },
++      providerHandleChain: [],
++      ...overrides
++    }
++  }
++
++  it('reserves a record that never bound a conversation and whose attempt is proven gone', () => {
++    const { record, disposition } = applyAgentSessionReservation(
++      storeState([failedCreate()]),
++      reserveRequest(),
++      LEASE_TTL_MS
++    )
++
++    expect(disposition).toBe('reserved')
++    expect(record.lease).toMatchObject({ claimStatus: 'reserved', runtimeFence: 3 })
++  })
++
++  it('refuses when the record bound a conversation, or its attempt may still run', () => {
++    const bound = failedCreate({ providerHandleChain: [adoptedLink()] })
++    const unproven = failedCreate({
++      lease: { ...EXITED, claimStatus: 'reserved', handoffStage: 'recovering' }
++    })
++    // Release alone does not prove the old attempt gone.
++    const releasedUnproven = failedCreate({ lease: { ...EXITED, deathEvidence: null } })
++
++    for (const record of [bound, unproven, releasedUnproven]) {
++      expect(() =>
++        applyAgentSessionReservation(storeState([record]), reserveRequest(), LEASE_TTL_MS)
++      ).toThrow('agent_session_conflict')
++    }
++  })
++})
 +
 +describe('sandbox launch provenance', () => {
 +  it.each(['1', '0', undefined])('pins launch provenance %s on the reserved session', (marker) => {
@@ -270,7 +448,7 @@ index 954e97a8..b8150946 100644
 +  expect(resumed.record.sandboxLaunch).toBe(false)
 +})
 diff --git a/src/main/runtime/agent-session/ownership/agent-session-reservation-admission.ts b/src/main/runtime/agent-session/ownership/agent-session-reservation-admission.ts
-index 41e7c2ac..1fbde299 100644
+index 41e7c2acf98f1aa75b16017556025ea8df1a7786..1fbde299d0ece574c8909f1b47df9bd848d21952 100644
 --- a/src/main/runtime/agent-session/ownership/agent-session-reservation-admission.ts
 +++ b/src/main/runtime/agent-session/ownership/agent-session-reservation-admission.ts
 @@ -324,6 +324,13 @@ function reserveWithOperationRow(
@@ -288,31 +466,311 @@ index 41e7c2ac..1fbde299 100644
    state.records.set(result.record.sessionId, result.record)
    return { ...result, operationRow: row }
 diff --git a/src/main/runtime/rpc/methods/structured-sessions/structured-codex-session-rpc-test-harness.ts b/src/main/runtime/rpc/methods/structured-sessions/structured-codex-session-rpc-test-harness.ts
-index 79618bee..3fa7b520 100644
---- a/src/main/runtime/rpc/methods/structured-sessions/structured-codex-session-rpc-test-harness.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..3fa7b5200b739c668f6a0e93075a956df864f82d
+--- /dev/null
 +++ b/src/main/runtime/rpc/methods/structured-sessions/structured-codex-session-rpc-test-harness.ts
-@@ -190,7 +190,8 @@ export type StructuredCodexRpcHarness = {
- export async function openStructuredCodexRpcHarness(
-   clientCapabilities: readonly RuntimeCapability[] = DEFAULT_CLIENT_CAPABILITIES,
-   /** What the transport stamps, as a paired device's authenticated socket does. */
--  transport: { clientId?: string; pairedDeviceId?: string } = {}
+@@ -0,0 +1,297 @@
++// Drive shipped RPC/schemas/stores/lease/adapter with fake Codex JSON-RPC; tests inject notifications, blocking requests and exit through its handlers.
++
++import { mkdtemp, rm } from 'node:fs/promises'
++import { tmpdir } from 'node:os'
++import { join } from 'node:path'
++import { expect, vi } from 'vitest'
++import type {
++  CodexAppServerConnection,
++  CodexAppServerConnectionHandlers
++} from '../../../../codex/app-server/codex-app-server-connection-types'
++import type { openCodexAppServerConnection } from '../../../../codex/app-server/codex-app-server-connection'
++import { refuseUnroutedSteer } from '../../../../codex/structured/turns/codex-structured-dispatch-test-support'
++import { computeAgentSessionPayloadFingerprint } from '../../../../../shared/agent-session/lifecycle/operations/agent-session-mutation-envelope'
++import {
++  AGENT_SESSION_PENDING_SEND_RESULT_RUNTIME_CAPABILITY,
++  STRUCTURED_AGENT_SESSION_RUNTIME_CAPABILITY
++} from '../../../../../shared/agent-session/capabilities/agent-session-runtime-capabilities'
++import type { RuntimeCapability } from '../../../../../shared/remote-runtime/protocol/protocol-version'
++import { attachFingerprintFields } from '../../../../native-chat/agent-session-wire/acquisition/structured-agent-session-attach'
++import type { OrcaRuntimeService } from '../../../orca-runtime'
++import type { RpcRequest, RpcResponse } from '../../core'
++import { RpcDispatcher } from '../../dispatcher'
++import { STRUCTURED_AGENT_SESSION_METHODS } from './structured-agent-session'
++import { stopStructuredAgentSessionRuntime } from '../../../agent-session/installation/structured-agent-session-runtime'
++import { ensureTestStructuredAgentSessionHost as ensureStructuredAgentSessionHost } from '../../../agent-session/records/agent-session-record-store-test-harness'
++import { createStructuredAgentSessionLogger } from '../../../../native-chat/agent-session-wire/host/structured-agent-session-logger'
++import { scriptedCodexTransport } from '../../../agent-session/testing/scripted-codex-transport.test-fixture'
++
++export const SESSION = 'session-integration-1'
++export const THREAD = 'thread-integration'
++export const TURN = 'turn-1'
++const WORKSPACE = 'workspace-1'
++// Older clients without pending-send support wait for settlement; these suites model pending bubbles.
++const DEFAULT_CLIENT_CAPABILITIES: readonly RuntimeCapability[] = [
++  AGENT_SESSION_PENDING_SEND_RESULT_RUNTIME_CAPABILITY,
++  STRUCTURED_AGENT_SESSION_RUNTIME_CAPABILITY
++]
++
++// `closed` is readonly on the real connection; the fake flips it so a test can
++// see a takeover reap the previous child.
++export type FakeCodexConnection = Omit<CodexAppServerConnection, 'closed'> & {
++  closed: boolean
++  handlers: CodexAppServerConnectionHandlers
++  calls: { method: string; params?: Record<string, unknown> }[]
++  replies: { id: number | string; result?: unknown; code?: number }[]
++  resumedThreadId: string | null
++  launch: Parameters<typeof openCodexAppServerConnection>[0]
++}
++
++export type FakeCodex = {
++  connections: FakeCodexConnection[]
++  openConnection: typeof openCodexAppServerConnection
++  live: () => FakeCodexConnection
++  /** Resolves with the child that next receives `method`. */
++  nextRequest: (method: string) => Promise<FakeCodexConnection>
++  notify: (method: string, params: unknown) => void
++  ask: (id: number, method: string, params: unknown) => void
++}
++
++function fakeCodex(): FakeCodex {
++  const connections: FakeCodexConnection[] = []
++  const requestWaiters = new Map<string, ((connection: FakeCodexConnection) => void)[]>()
++  const openConnection: typeof openCodexAppServerConnection = async (launch, handlers = {}) => {
++    const connection: FakeCodexConnection = {
++      launch,
++      handlers,
++      calls: [],
++      replies: [],
++      resumedThreadId: null,
++      pid: 4321,
++      closed: false,
++      request: async (method, params) => {
++        connection.calls.push({ method, params })
++        requestWaiters
++          .get(method)
++          ?.splice(0)
++          .forEach((resolve) => resolve(connection))
++        if (method === 'thread/start') {
++          return { thread: { id: THREAD, path: '/rollouts/integration.jsonl' } }
++        }
++        if (method === 'thread/resume') {
++          connection.resumedThreadId = (params as { threadId: string }).threadId
++          return { thread: { id: connection.resumedThreadId } }
++        }
++        if (method === 'turn/start') {
++          return { turn: { id: TURN } }
++        }
++        if (method === 'model/list') {
++          return {
++            data: [
++              {
++                model: 'gpt-live',
++                displayName: 'GPT Live',
++                hidden: false,
++                supportedReasoningEfforts: [
++                  { reasoningEffort: 'medium', description: 'Balanced' },
++                  { reasoningEffort: 'high', description: 'Deep reasoning' }
++                ],
++                defaultReasoningEffort: 'medium',
++                isDefault: true
++              }
++            ],
++            nextCursor: null
++          }
++        }
++        if (method === 'turn/steer') {
++          return refuseUnroutedSteer(undefined)
++        }
++        return {}
++      },
++      notify: () => {},
++      respond: (id, result) => connection.replies.push({ id, result }),
++      respondWithError: (id, code) => connection.replies.push({ id, code }),
++      close: async () => {
++        connection.closed = true
++        return true
++      }
++    }
++    connections.push(connection)
++    return connection
++  }
++  const live = (): FakeCodexConnection => {
++    const connection = connections.at(-1)
++    if (!connection) {
++      throw new Error('no codex app-server has been opened')
++    }
++    return connection
++  }
++  return {
++    connections,
++    openConnection,
++    live,
++    nextRequest: (method) =>
++      new Promise((resolve) => {
++        requestWaiters.set(method, [...(requestWaiters.get(method) ?? []), resolve])
++      }),
++    notify: (method, params) => live().handlers.onNotification?.(method, params),
++    ask: (id, method, params) => live().handlers.onServerRequest?.({ id, method, params })
++  }
++}
++
++function attachParams(operationId: () => string, fence: number | null) {
++  const params = {
++    location: {
++      executionHostId: 'local',
++      wslDistro: null,
++      workspaceId: WORKSPACE,
++      workspaceKind: 'git-worktree' as const
++    },
++    provider: 'codex' as const,
++    agent: 'codex',
++    accountHome: { variable: 'CODEX_HOME' as const, path: '/home/dev/.codex' },
++    runtimeKind: 'native' as const,
++    providerHandle: { kind: 'codex' as const, threadId: THREAD }
++  }
++  const envelope = {
++    sessionId: SESSION,
++    clientOperationId: operationId(),
++    expectedRuntimeFence: fence,
++    payloadFingerprint: ''
++  }
++  return {
++    ...params,
++    envelope: {
++      ...envelope,
++      payloadFingerprint: computeAgentSessionPayloadFingerprint({
++        method: 'agentSession.attach',
++        sessionId: SESSION,
++        fields: attachFingerprintFields({ ...params, envelope } as never)
++      })
++    }
++  }
++}
++
++export type StructuredCodexRpcHarness = {
++  codex: FakeCodex
++  root: string
++  hostConfig: () => Parameters<typeof ensureStructuredAgentSessionHost>[0]
++  envelope: (
++    method: string,
++    fields: Record<string, unknown>,
++    fence: number | null
++  ) => { sessionId: string; clientOperationId: string; expectedRuntimeFence: number | null }
++  createIntentParams: () => Record<string, unknown>
++  call: (method: string, params: unknown) => Promise<RpcResponse>
++  ok: <T>(method: string, params: unknown) => Promise<T>
++  dispose: () => Promise<void>
++}
++
++export async function openStructuredCodexRpcHarness(
++  clientCapabilities: readonly RuntimeCapability[] = DEFAULT_CLIENT_CAPABILITIES,
++  /** What the transport stamps, as a paired device's authenticated socket does. */
 +  transport: { clientId?: string; pairedDeviceId?: string } = {},
 +  codexLaunchEnv: () => Record<string, string> = () => ({ CODEX_PROFILE: 'configured' })
- ): Promise<StructuredCodexRpcHarness> {
-   const client = {
-     clientId: 'device-a',
-@@ -231,7 +232,7 @@ export async function openStructuredCodexRpcHarness(
-       CODEX_HOME: '/shell/home'
-     }),
-     resolveAgentLaunchEnv: (agent): Record<string, string> =>
--      agent === 'codex' ? { CODEX_PROFILE: 'configured' } : {},
++): Promise<StructuredCodexRpcHarness> {
++  const client = {
++    clientId: 'device-a',
++    clientKind: 'runtime' as const,
++    clientCapabilities,
++    ...transport
++  }
++  let operations = 0
++  const root = await mkdtemp(join(tmpdir(), 'orca-structured-integration-'))
++  const codex = fakeCodex()
++  // Use ledger-shaped ids with its clock; future-dated ids are refused.
++  const operationId = (): string => {
++    operations += 1
++    return `${Date.now()}-${operations.toString(16).padStart(32, '0')}`
++  }
++  const envelope: StructuredCodexRpcHarness['envelope'] = (method, fields, fence) => ({
++    sessionId: SESSION,
++    clientOperationId: operationId(),
++    expectedRuntimeFence: fence,
++    payloadFingerprint: computeAgentSessionPayloadFingerprint({
++      method,
++      sessionId: SESSION,
++      fields
++    })
++  })
++  const hostConfig = (): Parameters<typeof ensureStructuredAgentSessionHost>[0] => ({
++    logger: createStructuredAgentSessionLogger(),
++    stateDirectory: root,
++    hostId: 'local',
++    claimKeyId: 'key-1',
++    resolveWorkspacePath: async (workspaceId) => `/repos/${workspaceId}`,
++    resolveCodexCommand: () => ({ command: '/usr/local/bin/codex', prefixArgs: [] }),
++    resolveLaunchArgs: () => [],
++    resolveClaudeAuthPolicy: () => ({ account: 'managed' }),
++    resolveEnvironment: async () => ({
++      PATH: '/shell/bin:/usr/bin',
++      EXAMPLE_GATEWAY_TOKEN: 'shell-exported',
++      CODEX_HOME: '/shell/home'
++    }),
++    resolveAgentLaunchEnv: (agent): Record<string, string> =>
 +      agent === 'codex' ? codexLaunchEnv() : {},
-     ...scriptedCodexTransport(codex.openConnection)
-   })
-   const runtime = {
++    ...scriptedCodexTransport(codex.openConnection)
++  })
++  const runtime = {
++    getRuntimeId: () => 'runtime-1',
++    getClientSettings: () => ({ experimentalStructuredNativeChat: true }),
++    getStructuredAgentSessionCreateSupport: async () => ({ supported: true }),
++    structuredAgentSessionLaunchSeedOptions: () => undefined,
++    resolveStructuredAgentSessionCreateIntent: async () => {
++      const {
++        envelope: _envelope,
++        providerHandle: _providerHandle,
++        ...resolved
++      } = attachParams(operationId, null)
++      return resolved
++    },
++    publishStructuredAgentSessionTab: () => {},
++    ensureStructuredAgentSessionHost: () =>
++      ensureStructuredAgentSessionHost(hostConfig()).then(() => undefined),
++    registerOwnedSubscriptionCleanup: vi.fn((_id: string, dispose: () => void) => ({
++      releaseIfCurrent: dispose
++    }))
++  }
++  const dispatcher = new RpcDispatcher({
++    runtime: runtime as unknown as OrcaRuntimeService,
++    methods: STRUCTURED_AGENT_SESSION_METHODS
++  })
++  const call: StructuredCodexRpcHarness['call'] = async (method, params) => {
++    const replies: RpcResponse[] = []
++    const request: RpcRequest = { id: `req-${operations}`, authToken: 'token', method, params }
++    await dispatcher.dispatchStreaming(request, (raw) => replies.push(JSON.parse(raw)), client)
++    const first = replies[0]
++    if (!first) {
++      throw new Error(`no reply for ${method}`)
++    }
++    return first
++  }
++  return {
++    codex,
++    root,
++    hostConfig,
++    envelope,
++    createIntentParams: () => {
++      const worktree = `id:${WORKSPACE}`
++      const fields = { worktree, agent: 'codex' }
++      return { envelope: envelope('agentSession.create', fields, null), ...fields }
++    },
++    call,
++    ok: async <T>(method: string, params: unknown): Promise<T> => {
++      const response = await call(method, params)
++      expect(response, `${method} failed: ${JSON.stringify(response)}`).toMatchObject({ ok: true })
++      const result = (response as { result: { ok: boolean; value?: T; refusal?: unknown } }).result
++      expect(result, `${method} refused: ${JSON.stringify(result.refusal)}`).toMatchObject({
++        ok: true
++      })
++      return result.value as T
++    },
++    dispose: async () => {
++      await stopStructuredAgentSessionRuntime()
++      await rm(root, { recursive: true, force: true })
++    }
++  }
++}
 diff --git a/src/renderer/src/components/StructuredSessionSandboxBadge.test.tsx b/src/renderer/src/components/StructuredSessionSandboxBadge.test.tsx
 new file mode 100644
-index 00000000..07e81031
+index 0000000000000000000000000000000000000000..07e81031f27fa68a8a40ae5b9b78aa122bf466fa
 --- /dev/null
 +++ b/src/renderer/src/components/StructuredSessionSandboxBadge.test.tsx
 @@ -0,0 +1,58 @@
@@ -376,7 +834,7 @@ index 00000000..07e81031
 +})
 diff --git a/src/renderer/src/components/StructuredSessionSandboxBadge.tsx b/src/renderer/src/components/StructuredSessionSandboxBadge.tsx
 new file mode 100644
-index 00000000..78020580
+index 0000000000000000000000000000000000000000..78020580418a51d45015a59b10089fb059998cad
 --- /dev/null
 +++ b/src/renderer/src/components/StructuredSessionSandboxBadge.tsx
 @@ -0,0 +1,50 @@
@@ -431,7 +889,7 @@ index 00000000..78020580
 +  )
 +}
 diff --git a/src/renderer/src/components/dashboard/DashboardAgentRow.tsx b/src/renderer/src/components/dashboard/DashboardAgentRow.tsx
-index e0a4ee1d..bf91559d 100644
+index ebf95052eee1c3e3b0c211909576baa6fef96503..93dca697a2f921d74d7cb1e6431db1d68b0d4d6e 100644
 --- a/src/renderer/src/components/dashboard/DashboardAgentRow.tsx
 +++ b/src/renderer/src/components/dashboard/DashboardAgentRow.tsx
 @@ -1,3 +1,4 @@
@@ -439,7 +897,7 @@ index e0a4ee1d..bf91559d 100644
  import { PaneContainerBadge } from '@/components/TerminalContainerBadge'
  import React, { useState, useCallback } from 'react'
  import { cn } from '@/lib/class-names'
-@@ -332,7 +333,12 @@ const DashboardAgentRow = React.memo(function DashboardAgentRow({
+@@ -336,7 +337,12 @@ const DashboardAgentRow = React.memo(function DashboardAgentRow({
              <AgentTypeIcon agentType={agent.agentType} size={14} />
            </span>
          )}
@@ -450,19 +908,19 @@ index e0a4ee1d..bf91559d 100644
 +            <StructuredSessionSandboxBadge worktreeId={agent.tab.worktreeId} tabId={agent.tab.id} />
 +          </>
 +        )}
-         {/* Why: interpolate-size:allow-keywords is the only way to animate height to/from auto without measuring in JS; falls back to an instant swap where unsupported. */}
-         <span
-           className={cn(
+         {showModel && model ? (
+           // Why: title and chip split only what the fixed controls leave, so neither can push out the Send button.
+           <span className="flex min-w-0 flex-1 items-center gap-1.5">
 diff --git a/src/renderer/src/components/sidebar/workspace-card/activity/worktree-card-compact-agent-row.tsx b/src/renderer/src/components/sidebar/workspace-card/activity/worktree-card-compact-agent-row.tsx
-index d417572d..5da27a8b 100644
+index 665a8fc5549d4e6da5adc99a7d6faca86989ae0e..b3743cd6f22f2a1b9d023ec1f4dd59239604cb3a 100644
 --- a/src/renderer/src/components/sidebar/workspace-card/activity/worktree-card-compact-agent-row.tsx
 +++ b/src/renderer/src/components/sidebar/workspace-card/activity/worktree-card-compact-agent-row.tsx
 @@ -1,3 +1,4 @@
 +import { StructuredSessionSandboxBadge } from '@/components/StructuredSessionSandboxBadge'
  import { PaneContainerBadge } from '@/components/TerminalContainerBadge'
- import React, { useCallback, useEffect, useRef } from 'react'
+ import React, { useCallback, useState } from 'react'
  import { DashboardAgentChildDisclosure } from '@/components/dashboard/rows/DashboardAgentChildDisclosure'
-@@ -244,7 +245,15 @@ export const CompactAgentRow = React.memo(function CompactAgentRow({
+@@ -259,7 +260,15 @@ export const CompactAgentRow = React.memo(function CompactAgentRow({
              progress={presentation.progress}
              unread={isUnvisited}
            />
@@ -480,40 +938,40 @@ index d417572d..5da27a8b 100644
              <span className="inline-flex shrink-0" title={formatAgentTypeLabel(agent.agentType)}>
                <AgentTypeIcon agentType={agent.agentType} size={13} />
 diff --git a/src/renderer/src/components/tab-bar/terminal-tabs/SortableTab.tsx b/src/renderer/src/components/tab-bar/terminal-tabs/SortableTab.tsx
-index 160402e9..32c9e2fe 100644
+index 5aa33b582d10e67b1811371e9c125e40d4cef295..c468dad1cc34d3d4cc5655ed83e78f2dceeebfa3 100644
 --- a/src/renderer/src/components/tab-bar/terminal-tabs/SortableTab.tsx
 +++ b/src/renderer/src/components/tab-bar/terminal-tabs/SortableTab.tsx
 @@ -1,3 +1,4 @@
 +import { StructuredSessionSandboxBadge } from '@/components/StructuredSessionSandboxBadge'
  import { ContextMenu, ContextMenuTrigger } from '@/components/ui/context-menu'
  import { structuredAgentSessionAddressTabId } from '../../../../../shared/agent-session/view/structured-agent-session-projection'
- import { useCallback, useEffect } from 'react'
-@@ -247,6 +248,7 @@ export default function SortableTab({
+ import React, { useCallback, useEffect } from 'react'
+@@ -250,6 +251,7 @@ export default function SortableTab({
          progress={programProgress}
          identity={identityIcon}
        />
 +      {nativeChat && <StructuredSessionSandboxBadge worktreeId={tab.worktreeId} tabId={tab.id} />}
-       {isPinned && !isEditing && (
-         <Pin className="mr-1 size-3 shrink-0 text-muted-foreground" aria-hidden />
-       )}
+       {isEditing ? (
+         <Input
+           ref={setRenameInputElement}
 diff --git a/src/shared/agent-session/agent-session-wire.ts b/src/shared/agent-session/agent-session-wire.ts
-index d1ceea23..4d1065d2 100644
+index 72bbe5a489eee0b88fef170eb00964f26bfcc34f..52aff394e8989199ec96246f0ade98584671f69e 100644
 --- a/src/shared/agent-session/agent-session-wire.ts
 +++ b/src/shared/agent-session/agent-session-wire.ts
-@@ -272,6 +272,8 @@ export type AgentSessionStatusSummary = {
-   /** The chat runs a program the host already has, so it needs no Orca-installed runtime.
-    *  Absent from older hosts. */
-   hostProgram?: true
+@@ -287,6 +287,8 @@ export type AgentSessionStatusSummary = {
+   /** The chat runs on the host program's own login, which the sign-in method saved in Orca
+    *  doesn't change (an Antigravity chat on agy's own home). Absent from older hosts. */
+   ownLogin?: true
 +  /** Provenance of the most recent reserved launch; absent on older hosts. */
 +  sandboxLaunch?: boolean
    /** Host-path directory the session is held to regardless of its workspace's current directory
     *  (a floating chat's pinned folder). Absent means resolve the workspace id; older hosts omit it. */
    launchDirectory?: string
 diff --git a/src/shared/agent-session/lifecycle/agent-session-record.ts b/src/shared/agent-session/lifecycle/agent-session-record.ts
-index e41ea1f7..eeeba4ce 100644
+index e4736e1aaaf8d6dbcb3a8c64475f8c9b720eb118..1ce6dc90d4574ce94c5f75f13e2df2f2999d4ddb 100644
 --- a/src/shared/agent-session/lifecycle/agent-session-record.ts
 +++ b/src/shared/agent-session/lifecycle/agent-session-record.ts
-@@ -119,6 +119,8 @@ export type AgentSessionRecord = {
+@@ -124,6 +124,8 @@ export type AgentSessionRecord = {
    /** Optional host-written construction observation; checked independently of record readability. */
    acquiredAccount?: unknown
    /** Initial launch directory in host path syntax. Floating sessions resume here; worktree/folder IDs resolve their durable location. */
@@ -522,7 +980,7 @@ index e41ea1f7..eeeba4ce 100644
    launchDirectory?: string
    /** Provider options the user chose, replayed whenever a new owner starts the session. */
    options?: Record<string, string>
-@@ -328,6 +330,7 @@ export function isPersistedAgentSessionObservationRecord(
+@@ -334,6 +336,7 @@ export function isPersistedAgentSessionObservationRecord(
        (record.conversationName === undefined ||
          isAgentSessionConversationName(record.conversationName)) &&
        (record.conversationNameSource === undefined || record.conversationNameSource === 'user') &&

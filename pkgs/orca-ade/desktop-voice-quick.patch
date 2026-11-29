@@ -1,5 +1,5 @@
 diff --git a/src/cli/bots/bot-handler-groups.ts b/src/cli/bots/bot-handler-groups.ts
-index 34df3c16..f74bcc27 100644
+index b7b7e3447ae5884aca181cf8b8c71909232c128b..23bdd5dfee7d2843dca0b4fc6bbbd01e3386c1ef 100644
 --- a/src/cli/bots/bot-handler-groups.ts
 +++ b/src/cli/bots/bot-handler-groups.ts
 @@ -8,6 +8,7 @@ export const BOT_HANDLER_GROUPS: HandlerGroup[] = [
@@ -11,10 +11,10 @@ index 34df3c16..f74bcc27 100644
        'bot new-chat',
        'bot memory forget'
 diff --git a/src/cli/bots/bot.ts b/src/cli/bots/bot.ts
-index 96acc7ff..f73916c0 100644
+index bc26e2c396d6bdf7d5fd3d892f06eb060775c582..ef92d92661a466565d99157df94b234b0250e8fa 100644
 --- a/src/cli/bots/bot.ts
 +++ b/src/cli/bots/bot.ts
-@@ -75,6 +75,19 @@ export async function findBot(
+@@ -84,6 +84,19 @@ export async function findBot(
  }
  
  export const BOT_HANDLERS: Record<string, CommandHandler> = {
@@ -35,10 +35,10 @@ index 96acc7ff..f73916c0 100644
      const result = await callBots(client, 'bots.voice.ready', {
        chat: getOptionalStringFlag(flags, 'chat'),
 diff --git a/src/cli/specs/bot.ts b/src/cli/specs/bot.ts
-index fad6cbff..3fe03f68 100644
+index 1c791cb66da5b46d3afc6de57cb885057bff9d57..5612fd21b3fa87930fbcc5ec6de19d08602bcb3f 100644
 --- a/src/cli/specs/bot.ts
 +++ b/src/cli/specs/bot.ts
-@@ -6,6 +6,10 @@ import { SLACK_MARKDOWN, SLACK_MENTION, TEXT_FILE } from './slack'
+@@ -10,6 +10,10 @@ import { SLACK_MARKDOWN, SLACK_MENTION, TEXT_FILE } from './slack'
  const BOT_NOTES = ['A bot lives on the computer that runs the command, in ~/.orca/bots/<name>.']
  
  export const BOT_COMMAND_SPECS: CommandSpec[] = [
@@ -50,21 +50,97 @@ index fad6cbff..3fe03f68 100644
      path: ['bot', 'voice-ready'],
      hidden: true,
 diff --git a/src/main/bots/desktop-voice-continuations.ts b/src/main/bots/desktop-voice-continuations.ts
-index c6fa481d..822e34b2 100644
+index c6fa481..b0e0c42 100644
 --- a/src/main/bots/desktop-voice-continuations.ts
 +++ b/src/main/bots/desktop-voice-continuations.ts
-@@ -20,7 +20,7 @@ import type { JournalSqlReads } from '../native-chat/agent-session-journal/journ
+@@ -14,13 +14,16 @@ import { requireStructuredHost } from './bot-chat-session'
+ import { readAgentJournalTurnOutcome } from '../../shared/agent-session/lifecycle/records/agent-session-turn-record'
+ import { isQuietBotResult } from '../../shared/bot-quiet-result'
+ import { desktopVoiceTasks, runDesktopAssistant } from './desktop-voice-task-delivery'
++import { SETUP_WAIT_GATE_MAX_MS } from '../../shared/agent-launch/startup/setup-wait-output-gate'
+ import { agentJournalSubmissionKey } from '../../shared/agent-session/journal/agent-session-journal-item-key'
+ import type { JournalSqlReads } from '../native-chat/agent-session-journal/journal-sql-reads'
+ 
  type Origin = { chat: string; request: string }
  const MAX_LINKS = 512
  const MAX_AGE = 24 * 60 * 60 * 1000
 -function trace(stage: string, fields: Record<string, string | boolean | null>): void {
++// Allow a full Setup gate, the terminal readiness window, and time for placement and handover.
++const WORKER_LAUNCH_VOICE_WINDOW_MS = SETUP_WAIT_GATE_MAX_MS + 20 * 60_000
 +function trace(stage: string, fields: Record<string, string | number | boolean | null>): void {
    console.info('[desktop-voice]', JSON.stringify({ stage, wall_ms: Date.now(), ...fields }))
  }
  
+@@ -225,35 +228,43 @@ export async function rememberDesktopVoiceDispatch(
+ /** Fixed truthful lifecycle updates run outside the Home model turn. No worker mail is read aloud. */
+ export async function announceDesktopVoiceWorkerLaunch(
+   dispatch: string,
+-  state: 'accepted' | 'ready' | 'failed' | 'cancelled' | 'unknown'
++  state: 'accepted' | 'ready' | 'failed' | 'cancelled' | 'unknown',
++  isCurrent: () => boolean
+ ): Promise<void> {
+   const origin = continuations.dispatchOrigin(dispatch)
+   if (!origin) return
+   const task = `dispatch:${dispatch}`
+   if (state !== 'accepted' && !desktopVoiceTasks.hasTask(origin, task)) return
+   try {
+-    await desktopVoiceTasks.publish(origin, {
+-      task,
+-      sequence: state === 'accepted' ? 1 : 2,
+-      kind:
+-        state === 'accepted'
+-          ? 'ack'
+-          : state === 'cancelled'
+-            ? 'cancelled'
+-            : state === 'failed'
+-              ? 'failed'
+-              : 'progress',
+-      text:
+-        state === 'accepted'
+-          ? 'I have accepted that work. It is being set up, and we can keep talking.'
+-          : state === 'ready'
+-            ? 'The background worker is ready and has received the task.'
+-            : state === 'unknown'
+-              ? 'The launch is not confirmed yet. I have kept its task record for inspection.'
+-              : state === 'cancelled'
+-                ? 'The background launch was cancelled.'
+-                : 'The background worker could not start. The task record has the details.'
+-    })
++    await desktopVoiceTasks.publish(
++      origin,
++      {
++        task,
++        sequence: state === 'accepted' ? 1 : 2,
++        kind:
++          state === 'accepted'
++            ? 'ack'
++            : state === 'cancelled'
++              ? 'cancelled'
++              : state === 'failed'
++                ? 'failed'
++                : 'progress',
++        text:
++          state === 'accepted'
++            ? 'I have accepted that work. It is being set up, and we can keep talking.'
++            : state === 'ready'
++              ? 'The background worker is ready and has received the task.'
++              : state === 'unknown'
++                ? 'The launch is not confirmed yet. I have kept its task record for inspection.'
++                : state === 'cancelled'
++                  ? 'The background launch was cancelled.'
++                  : 'The background worker could not start. The task record has the details.'
++      },
++      {
++        retainRequestForMs: state === 'accepted' ? WORKER_LAUNCH_VOICE_WINDOW_MS : undefined,
++        isCurrent: state === 'cancelled' ? undefined : isCurrent
++      }
++    )
+   } catch {
+     // Speech failure never changes the durable task result or retries an uncertain IPC write.
+     trace('launch_speech_dropped', { dispatch, state })
 diff --git a/src/main/bots/desktop-voice-side.test.ts b/src/main/bots/desktop-voice-side.test.ts
 new file mode 100644
-index 00000000..b94fbbbc
+index 0000000000000000000000000000000000000000..b94fbbbc1efaa3584d997668f2d58a25f15f4a22
 --- /dev/null
 +++ b/src/main/bots/desktop-voice-side.test.ts
 @@ -0,0 +1,208 @@
@@ -278,7 +354,7 @@ index 00000000..b94fbbbc
 +})
 diff --git a/src/main/bots/desktop-voice-side.ts b/src/main/bots/desktop-voice-side.ts
 new file mode 100644
-index 00000000..4d06c7cd
+index 0000000000000000000000000000000000000000..4d06c7cd9bf60c4432181304c3dacacc0f141879
 --- /dev/null
 +++ b/src/main/bots/desktop-voice-side.ts
 @@ -0,0 +1,172 @@
@@ -455,7 +531,7 @@ index 00000000..4d06c7cd
 +
 +export const desktopVoiceSide = new DesktopVoiceSide()
 diff --git a/src/main/native-chat/agent-session-wire/publication/history/agent-read-journal-page.test.ts b/src/main/native-chat/agent-session-wire/publication/history/agent-read-journal-page.test.ts
-index c5164b2e..8fdeea17 100644
+index c5164b2e42f93fda2d9a5cb2e9980835925ccdf9..8fdeea171e754749d51092b07f0186b014f2928c 100644
 --- a/src/main/native-chat/agent-session-wire/publication/history/agent-read-journal-page.test.ts
 +++ b/src/main/native-chat/agent-session-wire/publication/history/agent-read-journal-page.test.ts
 @@ -371,6 +371,35 @@ function reply(sequence: number, text: string): AgentJournalRenderItem {
@@ -495,7 +571,7 @@ index c5164b2e..8fdeea17 100644
    const f = fixture()
    f.seedItem({
 diff --git a/src/main/native-chat/agent-session-wire/publication/history/agent-read-journal-page.ts b/src/main/native-chat/agent-session-wire/publication/history/agent-read-journal-page.ts
-index 493d5281..a6d872a4 100644
+index 493d52816e7dd145cd12c6cf16af4f9b4836cfc3..a6d872a48f041b962dc83291929f08c4e885043f 100644
 --- a/src/main/native-chat/agent-session-wire/publication/history/agent-read-journal-page.ts
 +++ b/src/main/native-chat/agent-session-wire/publication/history/agent-read-journal-page.ts
 @@ -51,7 +51,9 @@ export async function readAgentJournalPage(
@@ -511,7 +587,7 @@ index 493d5281..a6d872a4 100644
            : { kind: 'internal' }
 diff --git a/src/main/runtime/rpc/methods/bots-voice-side.test.ts b/src/main/runtime/rpc/methods/bots-voice-side.test.ts
 new file mode 100644
-index 00000000..d9963425
+index 0000000000000000000000000000000000000000..d9963425edcf2d4a928a37913df6b96905e32f39
 --- /dev/null
 +++ b/src/main/runtime/rpc/methods/bots-voice-side.test.ts
 @@ -0,0 +1,46 @@
@@ -563,7 +639,7 @@ index 00000000..d9963425
 +})
 diff --git a/src/main/runtime/rpc/methods/bots-voice-side.ts b/src/main/runtime/rpc/methods/bots-voice-side.ts
 new file mode 100644
-index 00000000..47ce583c
+index 0000000000000000000000000000000000000000..47ce583cfcb626ec21e2eca0aaf919f3628ae40b
 --- /dev/null
 +++ b/src/main/runtime/rpc/methods/bots-voice-side.ts
 @@ -0,0 +1,55 @@
@@ -623,7 +699,7 @@ index 00000000..47ce583c
 +  }
 +})
 diff --git a/src/main/runtime/rpc/methods/bots.ts b/src/main/runtime/rpc/methods/bots.ts
-index 115e3965..f742d486 100644
+index 6a87b8cdc3ad745a009b5a4cf4e4994471e17db3..01136ff150932479049ab888ac8afbe9bda7c9c5 100644
 --- a/src/main/runtime/rpc/methods/bots.ts
 +++ b/src/main/runtime/rpc/methods/bots.ts
 @@ -1,3 +1,4 @@
@@ -631,7 +707,7 @@ index 115e3965..f742d486 100644
  import { BOT_DESKTOP_CHAT_METHOD } from './bots-desktop-chat'
  import {
    BotActivityRead,
-@@ -114,6 +115,7 @@ async function ownerTypedLatest(runtime: RpcContext['runtime'], sessionId: strin
+@@ -107,6 +108,7 @@ async function newHomeChat(params: BotChatResetParams, context: RpcContext) {
  export const BOT_METHODS = [
    ...BOT_VOICE_METHODS,
    BOT_DESKTOP_CHAT_METHOD,
@@ -640,7 +716,7 @@ index 115e3965..f742d486 100644
      name: 'bots.list',
      permission: 'workspace',
 diff --git a/src/main/runtime/rpc/orchestration/callers/orchestration-session-voice-caller.test.ts b/src/main/runtime/rpc/orchestration/callers/orchestration-session-voice-caller.test.ts
-index 3eca2ddc..a96b4993 100644
+index 3eca2ddc37d98d188d029708ec12295eeeffa430..a96b499341726d0329499060d859d78e56d7242d 100644
 --- a/src/main/runtime/rpc/orchestration/callers/orchestration-session-voice-caller.test.ts
 +++ b/src/main/runtime/rpc/orchestration/callers/orchestration-session-voice-caller.test.ts
 @@ -1,7 +1,7 @@
@@ -653,13 +729,137 @@ index 3eca2ddc..a96b4993 100644
    (method) => {
      const request = {
 diff --git a/src/shared/agent-session/view/structured-agent-session-queued-cards.test.ts b/src/shared/agent-session/view/structured-agent-session-queued-cards.test.ts
-index 0eb63d31..8d48efa5 100644
---- a/src/shared/agent-session/view/structured-agent-session-queued-cards.test.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..8d48efa5ac904d79e4b3d918a3e32975beed2c51
+--- /dev/null
 +++ b/src/shared/agent-session/view/structured-agent-session-queued-cards.test.ts
-@@ -124,6 +124,28 @@ describe('queued message cards', () => {
-     )
-     expect(headSteerableQueuedMessageCard(waitingOnly)?.messageId).toBe('typed')
-   })
+@@ -0,0 +1,164 @@
++import { describe, expect, it } from 'vitest'
++import type { AgentJournalSubmission } from '../journal/agent-session-journal-types'
++import {
++  QUEUED_MESSAGE_PAUSED_SEND_FAILED,
++  type AgentSessionQueuedMessage
++} from '../requests/agent-session-queued-message-wire'
++import {
++  headSteerableQueuedMessageCard,
++  projectQueuedMessageCards
++} from './structured-agent-session-queued-cards'
++
++function draft(
++  id: string,
++  position: number,
++  overrides: Partial<AgentSessionQueuedMessage> = {}
++): AgentSessionQueuedMessage {
++  return {
++    messageId: id,
++    position,
++    body: { kind: 'message', role: 'user', blocks: [{ type: 'text', text: `text of ${id}` }] },
++    state: 'waiting',
++    ...overrides
++  }
++}
++
++function submission(
++  clientMessageId: string,
++  dispatchState: AgentJournalSubmission['dispatchState'] = 'pending',
++  queuedMessageId?: string
++): AgentJournalSubmission {
++  return {
++    clientMessageId,
++    fence: 1,
++    payloadFingerprint: 'fingerprint',
++    dispatchState,
++    providerItemId: null,
++    reason: null,
++    submittedAt: 1,
++    resolvedAt: null,
++    ...(queuedMessageId !== undefined ? { queuedMessageId } : {})
++  }
++}
++
++function handOff(
++  draftId: string,
++  dispatchState: AgentJournalSubmission['dispatchState'] = 'pending',
++  id = `${draftId}-hand-off`
++): AgentJournalSubmission {
++  return submission(id, dispatchState, draftId)
++}
++
++const IDLE = {}
++
++describe('queued message cards', () => {
++  it('requeued and drained again under a fresh id, the card and the bubble never show together', () => {
++    // A multi-page catch-up: the new hand-off's bubble arrives before the list that drops the card.
++    const cards = projectQueuedMessageCards(
++      [draft('requeued', 1)],
++      [handOff('requeued', 'rejected', 'first'), handOff('requeued', 'pending', 'second')],
++      IDLE
++    )
++    expect(cards).toEqual([])
++  })
++
++  it('hides a waiting card only by the link, never by a submission id that equals the draft id', () => {
++    const cards = projectQueuedMessageCards(
++      [
++        draft('consumed', 1),
++        draft('kept', 2),
++        draft('refused', 3, { state: 'returned', returnedReason: null })
++      ],
++      [handOff('consumed'), submission('kept'), handOff('refused', 'rejected')],
++      IDLE
++    )
++    expect(cards.map((card) => card.messageId)).toEqual(['kept', 'refused'])
++  })
++
++  it('marks a command card, which the chord never steers', () => {
++    const compact: AgentSessionQueuedMessage = {
++      ...draft('c', 2),
++      body: {
++        kind: 'message',
++        role: 'user',
++        blocks: [{ type: 'text', text: '/compact' }],
++        command: { name: 'compact' }
++      }
++    }
++    const cards = projectQueuedMessageCards([draft('a', 1), compact], [], IDLE)
++    expect(cards.map((card) => [card.text, card.command ?? false])).toEqual([
++      ['text of a', false],
++      ['/compact', true]
++    ])
++    // A command at the head steers nothing, and the chord never reaches past it.
++    expect(headSteerableQueuedMessageCard([cards[1]!, cards[0]!])).toBeNull()
++    // While the agent works it offers no send; a message card is unaffected.
++    const working = projectQueuedMessageCards([draft('a', 1), compact], [], {
++      ...IDLE,
++      agentWorking: true
++    })
++    expect(working.map((card) => card.waitsForAgent ?? false)).toEqual([false, true])
++    expect(cards[1]).not.toHaveProperty('waitsForAgent')
++  })
++
++  it("Orca's own waiting sends stay out of the queue; a returned one and the person's behind it show", () => {
++    const orcaSend = (id: string, position: number, origin: 'card-answer' | 'bot-created') =>
++      draft(id, position, {
++        body: { ...draft(id, position).body, origin }
++      })
++    const cards = projectQueuedMessageCards(
++      [
++        orcaSend('answer', 1, 'card-answer'),
++        orcaSend('first-turn', 2, 'bot-created'),
++        { ...orcaSend('refused', 3, 'card-answer'), state: 'returned', returnedReason: null },
++        draft('typed', 4)
++      ],
++      [],
++      IDLE
++    )
++    expect(cards.map((card) => card.messageId)).toEqual(['refused', 'typed'])
++    const waitingOnly = projectQueuedMessageCards(
++      [orcaSend('answer', 1, 'card-answer'), draft('typed', 2)],
++      [],
++      IDLE
++    )
++    expect(headSteerableQueuedMessageCard(waitingOnly)?.messageId).toBe('typed')
++  })
 +  it('keeps a waiting quick voice context note out of the queue and offers no Steer for it', () => {
 +    const note = (overrides: Partial<AgentSessionQueuedMessage> = {}) =>
 +      draft('note', 1, {
@@ -682,14 +882,27 @@ index 0eb63d31..8d48efa5 100644
 +    )
 +    expect(held.map((card) => [card.messageId, card.hold])).toEqual([['note', 'paused']])
 +  })
-   it("shows Orca's own send while it is held, so Send or Resume can still reach it", () => {
-     const answer = (overrides: Partial<AgentSessionQueuedMessage> = {}) =>
-       draft('answer', 1, {
++  it("shows Orca's own send while it is held, so Send or Resume can still reach it", () => {
++    const answer = (overrides: Partial<AgentSessionQueuedMessage> = {}) =>
++      draft('answer', 1, {
++        body: { ...draft('answer', 1).body, origin: 'card-answer' },
++        ...overrides
++      })
++    const sendFailed = projectQueuedMessageCards(
++      [answer({ paused: true, pausedReason: QUEUED_MESSAGE_PAUSED_SEND_FAILED })],
++      [],
++      IDLE
++    )
++    expect(sendFailed.map((card) => [card.messageId, card.hold])).toEqual([['answer', 'paused']])
++    const stopped = projectQueuedMessageCards([answer()], [], { queuePaused: true })
++    expect(stopped.map((card) => [card.messageId, card.hold])).toEqual([['answer', 'queue-paused']])
++  })
++})
 diff --git a/src/shared/agent-session/view/structured-agent-session-queued-cards.ts b/src/shared/agent-session/view/structured-agent-session-queued-cards.ts
-index a4a9779d..02d8ce8a 100644
+index 4363b7f8e33418a371b41aa2dd3296a960e2c52b..769f3d39287fb1b740c9864f931732a56d602060 100644
 --- a/src/shared/agent-session/view/structured-agent-session-queued-cards.ts
 +++ b/src/shared/agent-session/view/structured-agent-session-queued-cards.ts
-@@ -35,6 +35,7 @@ import {
+@@ -36,6 +36,7 @@ import {
    nativeChatImageLabel,
    type NativeChatImageLabelCopy
  } from '../../native-chat/attachments/native-chat-image-label'
@@ -697,7 +910,7 @@ index a4a9779d..02d8ce8a 100644
  
  export type QueuedMessageCardHold =
    /** Plainly queued, also behind an open question: the question already says the agent waits. */
-@@ -180,7 +181,12 @@ export function projectQueuedMessageCards(
+@@ -181,7 +182,12 @@ export function projectQueuedMessageCards(
  
  function isOrcaNoticeSend(body: AgentSessionQueuedMessage['body']): boolean {
    return (
@@ -712,7 +925,7 @@ index a4a9779d..02d8ce8a 100644
  }
  
 diff --git a/src/shared/bots/bot-voice-methods.ts b/src/shared/bots/bot-voice-methods.ts
-index 1d8b5912..6c74d730 100644
+index 1d8b591281120fd67594cb0a9e575a5e70191e43..6c74d73040b90be7db539e2c1ddb5a938549a00f 100644
 --- a/src/shared/bots/bot-voice-methods.ts
 +++ b/src/shared/bots/bot-voice-methods.ts
 @@ -1,2 +1,5 @@
@@ -724,7 +937,7 @@ index 1d8b5912..6c74d730 100644
 +export const SIDE_VOICE_SOURCE = 'Tohru quick voice'
 diff --git a/src/shared/rpc-contract/bot-voice-side-params.ts b/src/shared/rpc-contract/bot-voice-side-params.ts
 new file mode 100644
-index 00000000..39951310
+index 0000000000000000000000000000000000000000..399513106ac7cd7acf5b92a5e21198109aeecdde
 --- /dev/null
 +++ b/src/shared/rpc-contract/bot-voice-side-params.ts
 @@ -0,0 +1,20 @@
@@ -749,18 +962,18 @@ index 00000000..39951310
 +  })
 +])
 diff --git a/src/shared/rpc-contract/rpc-params-catalog.generated.ts b/src/shared/rpc-contract/rpc-params-catalog.generated.ts
-index 24bce809..6dab3416 100644
+index 8ce98a1ceb3f93ac11d8b57328f682eb5dd6e6d1..9eb72b4ffeb32579c6c8c18334f5273d1974ec1a 100644
 --- a/src/shared/rpc-contract/rpc-params-catalog.generated.ts
 +++ b/src/shared/rpc-contract/rpc-params-catalog.generated.ts
-@@ -125,6 +125,7 @@ import {
+@@ -143,6 +143,7 @@ import {
    AutomationUpdate
  } from './automations/automation-params'
  import { BotVoiceReady, BotVoiceTask } from './bot-voice-params'
 +import { BotVoiceSide } from './bot-voice-side-params'
  import {
-   ComposioApp,
-   ComposioApps,
-@@ -1322,6 +1323,7 @@ export const RPC_PARAMS_BY_METHOD = {
+   BotAvatarRead,
+   BotAvatarUpload,
+@@ -1435,6 +1436,7 @@ export const RPC_PARAMS_BY_METHOD = {
    'bots.upNext.unseen': null,
    'bots.update': BotUpdate,
    'bots.voice.ready': BotVoiceReady,

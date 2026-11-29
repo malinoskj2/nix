@@ -1,5 +1,5 @@
 diff --git a/src/main/claude/structured/launch/claude-structured-child-env.ts b/src/main/claude/structured/launch/claude-structured-child-env.ts
-index 515493f5..64218360 100644
+index 515493f572749a26e755fea778e3e72577e43efd..642183605b5429b8b8f9c5abba99601053f7b88f 100644
 --- a/src/main/claude/structured/launch/claude-structured-child-env.ts
 +++ b/src/main/claude/structured/launch/claude-structured-child-env.ts
 @@ -13,6 +13,7 @@ import { withCliRuntimeOnPath } from '../../../../shared/shell/command-resolutio
@@ -31,10 +31,10 @@ index 515493f5..64218360 100644
    const invocation = deps.resolveCommand
      ? deps.resolveCommand(options)
 diff --git a/src/main/claude/structured/launch/claude-structured-launch-resolution.ts b/src/main/claude/structured/launch/claude-structured-launch-resolution.ts
-index 7a929109..a244c42a 100644
+index ced2437f63d8c44adc2e8b9a4a1777a3b70a806c..ac4d7bd8e52b3b91c1836450cd73211f034795a8 100644
 --- a/src/main/claude/structured/launch/claude-structured-launch-resolution.ts
 +++ b/src/main/claude/structured/launch/claude-structured-launch-resolution.ts
-@@ -179,6 +179,7 @@ export function claudeStructuredLaunchPart(
+@@ -189,6 +189,7 @@ export function claudeStructuredLaunchPart(
      const cwd = await basis.launchDirectory()
      const envDeps: ClaudeEnvDeps & Pick<ClaudeStructuredLaunchPartDeps, 'resolveAuthPolicy'> = {
        ...(deps.resolveCommand ? { resolveCommand: deps.resolveCommand } : {}),
@@ -43,10 +43,10 @@ index 7a929109..a244c42a 100644
        resolveInheritedEnv: basis.baseEnvironment,
        refreshEnvironmentAfterMiss: basis.refreshAfterMissingProgram,
 diff --git a/src/main/codex/structured/launch/codex-structured-launch-resolution.ts b/src/main/codex/structured/launch/codex-structured-launch-resolution.ts
-index 41fdf3c4..530a1b55 100644
+index db17924707a5b3cc9dfe27fa9f621be2036c7056..d6e0acf76ac648b0b143e3bbba88f8c557509747 100644
 --- a/src/main/codex/structured/launch/codex-structured-launch-resolution.ts
 +++ b/src/main/codex/structured/launch/codex-structured-launch-resolution.ts
-@@ -54,6 +54,7 @@ export type CodexStructuredLaunchPartDeps = {
+@@ -55,6 +55,7 @@ export type CodexStructuredLaunchPartDeps = {
      launchDirectory: string
    ) => Promise<AgentSessionAccountHome | null>
    resolveCommand?: (options?: {
@@ -54,7 +54,7 @@ index 41fdf3c4..530a1b55 100644
      pathEnv?: string | null
      homePath?: string
    }) => StructuredAgentCommand
-@@ -63,6 +64,7 @@ export type CodexStructuredInvocationDeps = Pick<
+@@ -64,6 +65,7 @@ export type CodexStructuredInvocationDeps = Pick<
    CodexStructuredLaunchPartDeps,
    'resolveCommand'
  > & {
@@ -72,14 +72,14 @@ index 41fdf3c4..530a1b55 100644
    const invocation = deps.resolveCommand
 @@ -140,6 +143,7 @@ export function codexStructuredLaunchPart(
      const recordHome = requireLegacyAgentSessionAccountHome(record.accountHome)
-     const { command, prefixArgs } = await resolveCodexStructuredInvocation({
+     const { command, prefixArgs, configuredProgram } = await resolveCodexStructuredInvocation({
        ...(deps.resolveCommand ? { resolveCommand: deps.resolveCommand } : {}),
 +      location: record.location,
        refreshEnvironmentAfterMiss: basis.refreshAfterMissingProgram,
        resolveWorkingDirectory: basis.launchDirectory,
        resolveEnvironment: basis.environment
 diff --git a/src/main/native-chat/agent-session-wire/acquisition/structured-agent-session-launch-env.ts b/src/main/native-chat/agent-session-wire/acquisition/structured-agent-session-launch-env.ts
-index 81b284c2..7079a53d 100644
+index 81b284c27dbcb42906a8d0ff2e40d1efedf19a9b..7079a53db4413d67c87edf1ae6cf9d318f0d6018 100644
 --- a/src/main/native-chat/agent-session-wire/acquisition/structured-agent-session-launch-env.ts
 +++ b/src/main/native-chat/agent-session-wire/acquisition/structured-agent-session-launch-env.ts
 @@ -3,7 +3,8 @@ import type { AgentSessionAttachParams } from './structured-agent-session-attach
@@ -102,10 +102,10 @@ index 81b284c2..7079a53d 100644
          ? { [params.accountHome.variable]: params.accountHome.path }
          : {})
 diff --git a/src/main/native-chat/agent-session-wire/host/structured-agent-session-host-types.ts b/src/main/native-chat/agent-session-wire/host/structured-agent-session-host-types.ts
-index e40cf70d..5d23543d 100644
+index 25aa21a7d8b231b5188b58c6feb56026dd034188..cd064dda882b1d3dfcb9378012b4be2060ccd1a4 100644
 --- a/src/main/native-chat/agent-session-wire/host/structured-agent-session-host-types.ts
 +++ b/src/main/native-chat/agent-session-wire/host/structured-agent-session-host-types.ts
-@@ -187,7 +187,8 @@ export type StructuredAgentSessionHostDeps = {
+@@ -192,7 +192,8 @@ export type StructuredAgentSessionHostDeps = {
      provider: AgentSessionRecord['provider']
    ) => Promise<string[] | undefined> | string[] | undefined
    resolveLaunchEnv?: (
@@ -116,7 +116,7 @@ index e40cf70d..5d23543d 100644
    /** Execution-host path for a new floating session. */
    resolveWorkspacePath?: (workspaceId: string) => Promise<string>
 diff --git a/src/main/native-chat/agent-session-wire/recovery/structured-agent-session-recovery-read.ts b/src/main/native-chat/agent-session-wire/recovery/structured-agent-session-recovery-read.ts
-index 38db8dcc..66b86f32 100644
+index 38db8dcc0ef1701df5a4ef2607a683fa25f02846..66b86f32695fce3fc3866b61950e6b92ab954d6d 100644
 --- a/src/main/native-chat/agent-session-wire/recovery/structured-agent-session-recovery-read.ts
 +++ b/src/main/native-chat/agent-session-wire/recovery/structured-agent-session-recovery-read.ts
 @@ -59,7 +59,7 @@ export async function readStructuredSessionRecovery(
@@ -130,7 +130,7 @@ index 38db8dcc..66b86f32 100644
          ? withoutInheritedClaudeConfigDir(process.env)
 diff --git a/src/main/native-chat/nix-bot-command-settings.test.ts b/src/main/native-chat/nix-bot-command-settings.test.ts
 new file mode 100644
-index 00000000..b846dd91
+index 0000000000000000000000000000000000000000..b846dd914ea1a4aa8056b0ec956763944911e102
 --- /dev/null
 +++ b/src/main/native-chat/nix-bot-command-settings.test.ts
 @@ -0,0 +1,60 @@
@@ -196,7 +196,7 @@ index 00000000..b846dd91
 +})
 diff --git a/src/main/native-chat/nix-bot-command-settings.ts b/src/main/native-chat/nix-bot-command-settings.ts
 new file mode 100644
-index 00000000..b978fb73
+index 0000000000000000000000000000000000000000..b978fb73e9f1af577fad29009f3a7815c9469642
 --- /dev/null
 +++ b/src/main/native-chat/nix-bot-command-settings.ts
 @@ -0,0 +1,33 @@
@@ -234,7 +234,7 @@ index 00000000..b978fb73
 +    : settings
 +}
 diff --git a/src/main/runtime/agent-session/installation/runtime-structured-agent-host.ts b/src/main/runtime/agent-session/installation/runtime-structured-agent-host.ts
-index 0846afaa..b83cea7d 100644
+index 0846afaa4705144527f36469c537ac8975520874..b83cea7d375c80a8d758b9d2119f1914e7e229e5 100644
 --- a/src/main/runtime/agent-session/installation/runtime-structured-agent-host.ts
 +++ b/src/main/runtime/agent-session/installation/runtime-structured-agent-host.ts
 @@ -1,3 +1,5 @@
@@ -302,10 +302,10 @@ index 0846afaa..b83cea7d 100644
        resolveAgentCommandSettings: () => this.requireStore().getSettings(),
        resolveCodexAccountKind: (home) =>
 diff --git a/src/main/runtime/agent-session/installation/structured-agent-session-runtime-contract.ts b/src/main/runtime/agent-session/installation/structured-agent-session-runtime-contract.ts
-index b705e18b..c252f411 100644
+index 76df3cf669a2fcbc7f73bd6529caeb8078562b57..42bf9d6dba96bbfcd6825af670e21ae97fc57dbc 100644
 --- a/src/main/runtime/agent-session/installation/structured-agent-session-runtime-contract.ts
 +++ b/src/main/runtime/agent-session/installation/structured-agent-session-runtime-contract.ts
-@@ -30,10 +30,12 @@ export type StructuredAgentSessionRuntimeDeps = StructuredAgentSessionTransportO
+@@ -31,10 +31,12 @@ export type StructuredAgentSessionRuntimeDeps = StructuredAgentSessionTransportO
    claimKeyId: string
    resolveWorkspacePath: (workspaceId: string) => Promise<string>
    resolveCodexCommand?: (options?: {
@@ -318,7 +318,7 @@ index b705e18b..c252f411 100644
      pathEnv?: string | null
      homePath?: string
    }) => StructuredAgentCommand
-@@ -60,7 +62,10 @@ export type StructuredAgentSessionRuntimeDeps = StructuredAgentSessionTransportO
+@@ -63,7 +65,10 @@ export type StructuredAgentSessionRuntimeDeps = StructuredAgentSessionTransportO
    /** What a chat saved before its agent had modes ran with; fills that chat's mode once. */
    resolveAgentFullAccess?: (agent: string) => boolean
    /** The user's per-agent environment overlay from settings, laid over every agent's base env. */
@@ -332,7 +332,7 @@ index b705e18b..c252f411 100644
    /** See `StructuredAgentLaunchSources.resolveInstructions`. */
 diff --git a/src/main/runtime/agent-session/launch/nix-bot-host-launch.test.ts b/src/main/runtime/agent-session/launch/nix-bot-host-launch.test.ts
 new file mode 100644
-index 00000000..a1b2b925
+index 0000000000000000000000000000000000000000..a1b2b92565b1d86bd75f1f2817fb1988f40565d7
 --- /dev/null
 +++ b/src/main/runtime/agent-session/launch/nix-bot-host-launch.test.ts
 @@ -0,0 +1,123 @@
@@ -460,7 +460,7 @@ index 00000000..a1b2b925
 +  expect(sources.prefixArgs).toEqual([])
 +})
 diff --git a/src/main/runtime/agent-session/launch/structured-agent-launch-composition.test-support.ts b/src/main/runtime/agent-session/launch/structured-agent-launch-composition.test-support.ts
-index 7975c1a6..284066f7 100644
+index 7975c1a6fe9f2f275ea1b4871e9aff031ca179ab..284066f78da91263df7680818ea7a70011568a69 100644
 --- a/src/main/runtime/agent-session/launch/structured-agent-launch-composition.test-support.ts
 +++ b/src/main/runtime/agent-session/launch/structured-agent-launch-composition.test-support.ts
 @@ -45,7 +45,7 @@ export type LaunchTestSources = {
@@ -473,7 +473,7 @@ index 7975c1a6..284066f7 100644
    prepareVisuals?: PrepareNativeChatVisuals
    resolveInstructions?: StructuredAgentLaunchSources['resolveInstructions']
 diff --git a/src/main/runtime/agent-session/launch/structured-agent-launch-composition.ts b/src/main/runtime/agent-session/launch/structured-agent-launch-composition.ts
-index 1c650448..f6c9f84a 100644
+index d20a655e18f991d98c07c7f2bc5f3d6e739405ba..0474e2382db1e326403c4177f3091428efd58b36 100644
 --- a/src/main/runtime/agent-session/launch/structured-agent-launch-composition.ts
 +++ b/src/main/runtime/agent-session/launch/structured-agent-launch-composition.ts
 @@ -34,7 +34,10 @@ export type StructuredAgentLaunchSources = {
@@ -488,7 +488,7 @@ index 1c650448..f6c9f84a 100644
    resolveCommandSettings?: () => StructuredAgentCommandSettings
    prepareVisuals?: PrepareNativeChatVisuals
    /** Standing instructions the agent's own system prompt carries for this session; null adds none. */
-@@ -179,11 +182,16 @@ async function composedPart<L>(
+@@ -184,11 +187,16 @@ async function composedPart<L>(
    permissionMode?: AgentChatPermissionChoice
  ): Promise<StructuredAgentLaunchPart<L> & { cwd: string }> {
    const record = admittedRecord(definition, sources.store, identity.sessionId)
@@ -507,3 +507,133 @@ index 1c650448..f6c9f84a 100644
    })
    let environments = readEnvironments()
    const refresh = sources.refreshAfterMissingProgram
+diff --git a/src/main/runtime/agent-session/launch/nix-generated-host-bot-launch.test.ts b/src/main/runtime/agent-session/launch/nix-generated-host-bot-launch.test.ts
+new file mode 100644
+index 0000000..c9f47b2
+--- /dev/null
++++ b/src/main/runtime/agent-session/launch/nix-generated-host-bot-launch.test.ts
+@@ -0,0 +1,124 @@
++import { expect, it, vi } from 'vitest'
++import { nixHostBotCommands } from '../../../../shared/nix-host-bots'
++import { nixGlobalSettings } from '../../../../shared/nix-global-settings'
++import type { GlobalSettings } from '../../../../shared/settings/global-settings-types'
++import { agentSessionRecordFixture } from '../../../../shared/agent-session/lifecycle/records/agent-session-record.test-fixture'
++import type { AgentSessionRecord } from '../../../../shared/agent-session/lifecycle/agent-session-record'
++import { nixBotCommandSettings } from '../../../native-chat/nix-bot-command-settings'
++import { nixSandboxLaunchEnvironment } from '../../../native-chat/nix-sandbox-launch-environment'
++import { resolveStructuredAgentCommand } from '../../../native-chat/agent-launch/structured-agent-command-resolution'
++import { claudeConfigDirEnvPatch } from '../../../claude/structured/launch/claude-config-dir-pin'
++import { identityFor } from '../../../codex/structured/session-lifecycle/codex-structured-session-adapter-fixture'
++import {
++  createClaudeStructuredLaunchResolver,
++  createCodexStructuredLaunchResolver,
++  TEST_SPAWN_TOKEN
++} from './structured-agent-launch-composition.test-support'
++
++const bots = [
++  {
++    id: '3001d2e5-f2ec-4efc-965d-7be4b9e99e02',
++    name: 'tohru',
++    folderWorkspaceId: 'tohru-home',
++    hostId: 'local'
++  },
++  {
++    id: '06b5b987-4d09-4eaf-949b-b2df028cc53b',
++    name: 'chad',
++    folderWorkspaceId: 'chad-home',
++    hostId: 'local'
++  }
++] as const
++const agents = ['claude', 'codex'] as const
++const settings: Partial<Pick<GlobalSettings, 'agentCmdOverrides'>> = nixGlobalSettings
++
++// The package only selects this suite when it embeds the Linux host bot commands.
++it('generates the host launch entries for exactly Tohru and Chad', () => {
++  expect(Object.keys(nixHostBotCommands).sort()).toEqual(bots.map(({ id }) => id).sort())
++  for (const bot of bots) {
++    expect(Object.keys(nixHostBotCommands[bot.id]).sort()).toEqual([...agents])
++  }
++})
++
++it.each(bots.flatMap((bot) => agents.map((agent) => ({ bot, agent }))))(
++  'composes an unsandboxed $agent launch and relaunch for $bot.name',
++  async ({ bot, agent }) => {
++    const cwd = '/tmp/orca-test-profile/.orca/bots/' + bot.name
++    const accountHome = '/tmp/orca-test-profile/accounts/' + agent
++    const record: AgentSessionRecord = {
++      ...agentSessionRecordFixture(),
++      location: {
++        executionHostId: 'local',
++        wslDistro: null,
++        workspaceId: 'folder:' + bot.folderWorkspaceId,
++        workspaceKind: 'folder'
++      },
++      provider: agent,
++      providerHandleChain: [],
++      accountHome: {
++        variable: agent === 'claude' ? 'CLAUDE_CONFIG_DIR' : 'CODEX_HOME',
++        path: accountHome
++      }
++    }
++    const selectSettings = (location?: AgentSessionRecord['location']) =>
++      nixBotCommandSettings(agent, location, bots, settings)
++    const resolveLaunchEnv = (_agent: string, location?: AgentSessionRecord['location']) =>
++      nixSandboxLaunchEnvironment(agent, selectSettings(location))
++    const deps = {
++      store: { getRecord: () => record, pinLaunchDirectory: vi.fn() },
++      resolveWorkspacePath: async () => cwd,
++      resolveCommand: (options?: {
++        location?: AgentSessionRecord['location']
++        pathEnv?: string | null
++        homePath?: string
++      }) => resolveStructuredAgentCommand(agent, selectSettings(options?.location), options),
++      resolveLaunchArgs: () => []
++    }
++    const inherited = {
++      HOME: '/tmp/orca-test-profile',
++      PATH: '/bin',
++      ORCA_SANDBOX_LAUNCH: '1',
++      CLAUDE_CONFIG_DIR: '/tmp/unrelated-claude',
++      CODEX_HOME: '/tmp/unrelated-codex'
++    }
++    const resolve =
++      agent === 'claude'
++        ? createClaudeStructuredLaunchResolver({
++            ...deps,
++            resolveInheritedEnv: async () => inherited,
++            resolveEnv: () => resolveLaunchEnv(agent, record.location),
++            resolveAuthPolicy: () => ({ account: 'system' }),
++            hasTranscript: async () => false
++          })
++        : createCodexStructuredLaunchResolver({
++            ...deps,
++            resolveEnvironment: async () => inherited,
++            resolveLaunchEnv
++          })
++    const command = nixHostBotCommands[bot.id][agent]
++    expect(command).toMatch(/^\/nix\/store\//)
++    for (let attempt = 0; attempt < 2; attempt++) {
++      const launch = await resolve({
++        identity: identityFor(record.sessionId),
++        spawnToken: TEST_SPAWN_TOKEN
++      })
++      const env =
++        'claudeConfigDir' in launch
++          ? {
++              ...launch.env,
++              ...claudeConfigDirEnvPatch(launch.claudeConfigDir, { env: launch.env })
++            }
++          : launch.env
++      expect(launch).toMatchObject({
++        [agent === 'claude' ? 'pathToClaudeCodeExecutable' : 'command']: command,
++        prefixArgs: [],
++        cwd
++      })
++      expect(env).toMatchObject({
++        ORCA_SANDBOX_LAUNCH: '0',
++        [agent === 'claude' ? 'CLAUDE_CONFIG_DIR' : 'CODEX_HOME']: accountHome,
++        ORCA_AGENT_SESSION_ID: record.sessionId
++      })
++    }
++  }
++)

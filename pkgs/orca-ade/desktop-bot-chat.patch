@@ -1,16 +1,43 @@
+diff --git a/src/cli/agents/agent-conversations.ts b/src/cli/agents/agent-conversations.ts
+index 48a2d3acb37f7717105d2144d176b070bf158205..ce313b08f60ffffe587b5a2175114f4dc0942449 100644
+--- a/src/cli/agents/agent-conversations.ts
++++ b/src/cli/agents/agent-conversations.ts
+@@ -72,6 +72,7 @@ export const AGENT_CONVERSATION_HANDLERS: Record<string, CommandHandler> = {
+     }
+     const result = await callAgentMethod<AgentReadResult>(client, 'agent.read', {
+       id: getRequiredStringFlag(flags, 'id'),
++      ...(flags.has('ids') ? { includeIds: true } : {}),
+       ...(limit !== undefined ? { limit } : {})
+     })
+     printResult(result, json, formatAgentRead)
+diff --git a/src/cli/bots/bot-handler-groups.ts b/src/cli/bots/bot-handler-groups.ts
+index 767cee1db9ea3273005c288f5a96e8488bbfece1..85929c303280c623c520d8e3f497cb5ba4d1ccdc 100644
+--- a/src/cli/bots/bot-handler-groups.ts
++++ b/src/cli/bots/bot-handler-groups.ts
+@@ -3,7 +3,7 @@ import type { HandlerGroup } from '../dispatch/handler-group-manifest'
+ export const BOT_HANDLER_GROUPS: HandlerGroup[] = [
+   {
+     name: 'bot',
+-    keys: ['bot list', 'bot chats', 'bot new-chat', 'bot memory forget'],
++    keys: ['bot list', 'bot chats', 'bot send', 'bot new-chat', 'bot memory forget'],
+     load: async () => (await import('./bot.js')).BOT_HANDLERS
+   },
+   {
+diff --git a/src/cli/bots/bot.ts b/src/cli/bots/bot.ts
+index 68f6d1a8ceb6a561616519471a04059dbaa03494..b3e97cee76ef8f38309b386942f24936a9f966f8 100644
 --- a/src/cli/bots/bot.ts
 +++ b/src/cli/bots/bot.ts
-@@ -13,6 +13,7 @@
+@@ -15,6 +15,7 @@ import { RuntimeClientError } from '../runtime/connection/types'
  import { callerChat } from '../automations/automation-caller-chat'
  import { formatBotChats, type BotChatsResult } from './bot-chats-format'
  import { orcaCloudNeedsSignIn } from '../../shared/bots/host-orca-sign-in'
 +import { readMessageText } from '../slack/slack-action-args'
-
+ 
  export function formatBot(bot: Bot): string {
    return `${bot.name} (${bot.agent}${bot.paused ? ', paused' : ''})  id: ${bot.id}`
-@@ -74,6 +75,19 @@
+@@ -83,6 +84,19 @@ export async function findBot(
  }
-
+ 
  export const BOT_HANDLERS: Record<string, CommandHandler> = {
 +  'bot send': async ({ flags, client, json, cwd }) => {
 +    const selector = getOptionalStringFlag(flags, 'bot')
@@ -28,334 +55,11 @@
    'bot new-chat': async ({ flags, client, json }) => {
      const selector = getOptionalStringFlag(flags, 'bot')
      const botId = selector ? (await findBot(client, selector)).id : undefined
---- a/src/cli/bots/bot-handler-groups.ts
-+++ b/src/cli/bots/bot-handler-groups.ts
-@@ -3,7 +3,7 @@
- export const BOT_HANDLER_GROUPS: HandlerGroup[] = [
-   {
-     name: 'bot',
--    keys: ['bot list', 'bot chats', 'bot new-chat', 'bot memory forget'],
-+    keys: ['bot list', 'bot chats', 'bot send', 'bot new-chat', 'bot memory forget'],
-     load: async () => (await import('./bot.js')).BOT_HANDLERS
-   },
-   {
---- a/src/cli/specs/bot.ts
-+++ b/src/cli/specs/bot.ts
-@@ -7,6 +7,13 @@
-
- export const BOT_COMMAND_SPECS: CommandSpec[] = [
-   {
-+    path: ['bot', 'send'],
-+    summary: 'Send your own message directly into a bot chat',
-+    usage: 'orca bot send --bot <name> --text-file <path> [--chat <id|new>] --request-id <id> [--json]',
-+    allowedFlags: [...GLOBAL_FLAGS, 'bot', 'text', 'text-file', 'chat', 'request-id'],
-+    notes: ['Owner only. Continues the Home Chat by default; replies stay in the shared chat history. Reuse --request-id only when retrying the same send.']
-+  },
-+  {
-     path: ['bot', 'create'],
-     summary:
-       'Propose a new bot to your owner as a card in your chat; it is created only when they accept',
---- a/src/main/bots/bot-chat-session.ts
-+++ b/src/main/bots/bot-chat-session.ts
-@@ -160,7 +160,8 @@
-     sessionId: string,
-     text: string,
-     from?: BotChatSender,
--    run?: BotRunFields
-+    run?: BotRunFields,
-+    operationId?: string
-   ): Promise<Delivered> => {
-     const sender =
-       from === 'bot-created' || from === 'card-answer'
-@@ -179,7 +180,7 @@
-       turn: {
-         body,
-         ...(from ? {} : { personsMessage: true }),
--        operationId: mintAgentSessionOperationId(Date.now()),
-+        operationId: operationId ?? mintAgentSessionOperationId(Date.now()),
-         expectedRuntimeFence: host.deps.store.requireWritableRecord(sessionId).lease.runtimeFence,
-         delivery: 'queue'
-       }
-@@ -216,10 +217,11 @@
-     botId: string,
-     text: string,
-     from?: BotChatSender,
--    run?: BotRunFields
-+    run?: BotRunFields,
-+    operationId?: string
-   ): Promise<Delivered> =>
-     deliverUnderLock(botId, async (host, bot, admitting) =>
--      deliver(host, admitting, botId, await open(host, bot), text, from, run)
-+      deliver(host, admitting, botId, await open(host, bot), text, from, run, operationId)
-     )
-
-   /** As `sendToChat`, into another of the bot's chats the caller already checked takes mail. */
-@@ -228,10 +230,11 @@
-     sessionId: string,
-     text: string,
-     run?: BotRunFields,
--    from?: BotChatSender
-+    from?: BotChatSender,
-+    operationId?: string
-   ): Promise<Delivered> =>
-     deliverUnderLock(botId, async (host, _bot, admitting) =>
--      deliver(host, admitting, botId, sessionId, text, from, run)
-+      deliver(host, admitting, botId, sessionId, text, from, run, operationId)
-     )
-
-   return { ensure, reset, withChat, sendToChat: send, sendToSession }
---- a/src/main/bots/bot-chat-session.test.ts
-+++ b/src/main/bots/bot-chat-session.test.ts
-@@ -120,6 +120,20 @@
-   }
- }
-
-+it('keeps a desktop retry on the same operation and sends it as a person', async () => {
-+  const { chats, host } = setup()
-+  const operationId = '1795400000000-0123456789abcdef0123456789abcdef'
-+  await chats.sendToChat('bot-1', 'Hello', undefined, undefined, operationId)
-+  await chats.sendToChat('bot-1', 'Hello', undefined, undefined, operationId)
-+  const requests = host.send.mock.calls
-+  expect(requests).toHaveLength(2)
-+  for (const [, request] of requests) {
-+    expect(request).toMatchObject({ envelope: { clientOperationId: operationId } })
-+    expect(request).toMatchObject({ personsMessage: true, body: { role: 'user' } })
-+    expect(request.body).not.toHaveProperty('from')
-+  }
-+})
-+
- describe('bot Chat', () => {
-   it('creates the Chat once, names it, and keeps it on the bot', async () => {
-     const { chats, host, createChat, bot } = setup()
---- a/src/main/runtime/rpc/methods/bots.ts
-+++ b/src/main/runtime/rpc/methods/bots.ts
-@@ -3,6 +3,7 @@
-   BotAvatarRead,
-   BotAvatarUpload,
-   BotChatReset,
-+  BotChatSend,
-   BotDelete,
-   BotRoster,
-   BotSessionStart,
-@@ -40,6 +41,10 @@
- import { listedBotsFacts } from './bots-list-facts'
- import { normalizeBotSidebarView } from '../../../../shared/bots/bot-sidebar-view'
- import { orcaSignInServer } from '../../../bots/orca-sign-in-server'
-+import { chatThatTookIt } from '../../../bots/bot-automation-sessions'
-+import { botChatTakingMail } from './bots-chats'
-+import { OWNER_ACTS_FOR } from '../../../../shared/bots/bot-acts-for'
-+import { agentJournalSubmissionKey } from '../../../../shared/agent-session/journal/agent-session-journal-item-key'
-
- async function updateBot(params: BotUpdateParams, context: RpcContext) {
-   if (params.updates.slackMirror !== undefined) {
-@@ -111,6 +116,44 @@
- // Off, nothing creates a bot or opens its Chat; listing, editing and deleting stay.
- export const BOT_METHODS = [
-   defineMethod({
-+    name: 'bots.chat.send',
-+    permission: 'workspace',
-+    params: BotChatSend,
-+    handler: async ({ botId, text, chat, operationId }, context) => {
-+      // The desktop assistant uses the local owner-token socket without an
-+      // agent session. Agent-originated requests keep using orchestration mail.
-+      if (context.orchestrationCaller) throw new InvalidArgumentError('Agent messages use orchestration mail')
-+      if (context.caller?.kind !== 'local-cli') {
-+        ownerOnly(context, 'Only the owner can send direct bot messages.')
-+      }
-+      const { runtime } = context
-+      runtime.bots.assertEnabled()
-+      const bot = runtime.bots.list().find((entry) => entry.id === botId)
-+      if (!bot || bot.paused) throw new InvalidArgumentError('Bot is missing or paused')
-+      const chats = runtimeBotChats(runtime)
-+      const receipt = (sent: ReturnType<typeof chatThatTookIt>) => ({
-+        ...sent, promptItemId: agentJournalSubmissionKey(sent.clientMessageId)
-+      })
-+      if (!chat) {
-+        return receipt(chatThatTookIt(await chats.sendToChat(bot.id, text, undefined, undefined, operationId)))
-+      }
-+      let sessionId = chat
-+      if (chat === 'new') {
-+        // A retried request addresses the same new chat and the same admission ledger.
-+        const hex = operationId.slice(14)
-+        sessionId = `${hex.slice(0, 8)}-${hex.slice(8, 12)}-4${hex.slice(13, 16)}-8${hex.slice(17, 20)}-${hex.slice(20)}`
-+        if (!(await botChatTakingMail(runtime, bot, sessionId))) {
-+          await startBotSession(runtime, bot, { sessionId, actsFor: { actsFor: [...OWNER_ACTS_FOR] } })
-+        }
-+      } else {
-+        const target = await botChatTakingMail(runtime, bot, chat)
-+        if (!target) throw new InvalidArgumentError('Chat is closed or does not belong to this bot')
-+        sessionId = target.sessionId
-+      }
-+      return receipt(chatThatTookIt(await chats.sendToSession(bot.id, sessionId, text, undefined, undefined, operationId)))
-+    }
-+  }),
-+  defineMethod({
-     name: 'bots.list',
-     permission: 'workspace',
-     params: null,
---- a/src/main/runtime/rpc/methods/nix-desktop-bot.test.ts
-+++ b/src/main/runtime/rpc/methods/nix-desktop-bot.test.ts
-@@ -0,0 +1,35 @@
-+import '../dispatch/testing/unused-default-rpc-methods.test-fixture'
-+import { expect, it, vi } from 'vitest'
-+import { BOT_METHODS } from './bots'
-+import { RpcDispatcher } from '../dispatcher'
-+import { LOCAL_CLI_RPC_CALLER } from '../callers/rpc-caller-identity'
-+import { makeTestBot } from '../../../bots/bot.test-fixture'
-+import type { OrcaRuntimeService } from '../../orca-runtime'
-+
-+const { send } = vi.hoisted(() => ({
-+  send: vi.fn(async () => ({
-+    sessionId: 'shared-home', fingerprint: 'body',
-+    outcome: { kind: 'sent', clientMessageId: 'prompt-id' }
-+  }))
-+}))
-+vi.mock('../../../bots/bot-chat-session', async (original) => ({
-+  ...(await original<object>()),
-+  runtimeBotChats: () => ({ sendToChat: send })
-+}))
-+
-+it('delivers unscoped desktop text as an owner turn in the shared Home Chat without a reply mailbox', async () => {
-+  const bot = makeTestBot({ id: 'tohru', name: 'Tohru' })
-+  // This path reads only the bot roster; no orchestration database or mailbox exists.
-+  const runtime = {
-+    getRuntimeId: () => 'runtime',
-+    bots: { assertEnabled: () => {}, list: () => [bot] }
-+  } as unknown as OrcaRuntimeService
-+  const dispatcher = new RpcDispatcher({ runtime, methods: BOT_METHODS })
-+  const operationId = '1795400000000-0123456789abcdef0123456789abcdef'
-+  const result = await dispatcher.dispatch({
-+    id: 'request', authToken: 'owner', method: 'bots.chat.send',
-+    params: { botId: bot.id, text: '[tohru-desktop:voice]\nHello', operationId }
-+  }, { caller: LOCAL_CLI_RPC_CALLER })
-+  expect(result).toMatchObject({ ok: true, result: { sessionId: 'shared-home', clientMessageId: 'prompt-id' } })
-+  expect(send).toHaveBeenCalledWith(bot.id, '[tohru-desktop:voice]\nHello', undefined, undefined, operationId)
-+})
---- a/src/shared/rpc-contract/bots-params.ts
-+++ b/src/shared/rpc-contract/bots-params.ts
-@@ -234,6 +234,13 @@
- /** The bot's Chat: open it (created on first use), or reset it to a new conversation. */
- export const BotChat = z.object({ botId: requiredString('Missing bot id') })
-
-+export const BotChatSend = z.object({
-+  botId: z.string().min(1),
-+  text: z.string().trim().min(1).max(1000000),
-+  chat: z.union([z.literal('new'), z.uuid()]).optional(),
-+  operationId: z.string().regex(/^\d{13}-[a-f0-9]{32}$/)
-+})
-+
- /** New Home Chat. `orca bot new-chat` from a bot's own chat names it by that chat instead. */
- export const BotChatReset = z.object({
-   botId: OptionalString,
---- a/src/shared/rpc-contract/rpc-params-catalog.generated.ts
-+++ b/src/shared/rpc-contract/rpc-params-catalog.generated.ts
-@@ -1,6 +1,7 @@
- // GENERATED by config/scripts/generate-rpc-params-catalog.mjs. Do not edit;
- // run `pnpm run generate:rpc-params-catalog`.
- import type { z } from 'zod'
-+import { BotChatSend } from './bots-params'
- import { AntigravityChatAuthConfigSchema } from '../agent-accounts/antigravity/antigravity-chat-auth-config'
- import { HostAccountLaunchEnvParams } from '../agent-launch/startup/host-account-launch-env'
- import {
-@@ -1191,6 +1192,7 @@
-   'bots.avatar.upload': BotAvatarUpload,
-   'bots.chat.open': BotChat,
-   'bots.chat.reset': BotChatReset,
-+  'bots.chat.send': BotChatSend,
-   'bots.chatTree': BotChatTreeRead,
-   'bots.chats': BotChats,
-   'bots.chats.own': BotChatsOwn,
---- a/src/shared/agent-conversations/agent-conversation-contracts.ts
-+++ b/src/shared/agent-conversations/agent-conversation-contracts.ts
-@@ -39,7 +39,7 @@
- export type AgentReadTool = { name: string; state?: string }
-
- /** Every entry may say `shortened`: its text was cut to fit one reply; the app keeps it whole. */
--export type AgentReadEntry = AgentReadEntryBody & { shortened?: true }
-+export type AgentReadEntry = AgentReadEntryBody & { shortened?: true; itemId?: string }
-
- type AgentReadEntryBody =
-   /** `tools`: the tool calls a transcript message made, folded into its one entry. */
---- a/src/main/native-chat/agent-session-wire/publication/history/agent-read-journal-page.ts
-+++ b/src/main/native-chat/agent-session-wire/publication/history/agent-read-journal-page.ts
-@@ -25,7 +25,7 @@
-  *  divider; sparse non-entry rows spend the window too, so they cannot cause an unbounded walk. */
- export async function readAgentJournalPage(
-   journal: SqlAgentSessionJournal,
--  request: { sessionId: string; limit: number },
-+  request: { sessionId: string; limit: number; includeIds?: boolean },
-   waiting: (itemId: string) => boolean
- ): Promise<AgentReadJournalPage> {
-   const frame = await readAgentSessionHistoryFrame(
-@@ -38,7 +38,7 @@
-     { scope: 'own-agent', acceptedUnopened: true }
-   )
-   const { page } = frame.result
--  const shown = pageEntries(page.items, page.hasOlder, request.limit, waiting)
-+  const shown = pageEntries(page.items, page.hasOlder, request.limit, waiting, request.includeIds === true)
-   const state = journalTurnState(
-     page.latestTurn,
-     frame.acceptedUnopened === true,
-@@ -58,7 +58,8 @@
-   items: readonly AgentJournalRenderItem[],
-   hasOlder: boolean,
-   limit: number,
--  waiting: (itemId: string) => boolean
-+  waiting: (itemId: string) => boolean,
-+  includeIds: boolean
- ): ShownEntries {
-   const page = new PageBudget(limit)
-   const newestFirst: AgentReadEntry[] = []
-@@ -70,7 +71,7 @@
-     ...(newest ? { newest } : {})
-   })
-   for (const item of items.toReversed()) {
--    const entry = entryOf(item, waiting)
-+    const entry = entryOf(item, waiting, includeIds)
-     if (entry) {
-       if (!page.admit(entry)) {
-         return shown(true)
-@@ -117,7 +118,8 @@
-  *  too-large marker, said by Orca rather than the agent. */
- function entryOf(
-   item: AgentJournalRenderItem,
--  waiting: (itemId: string) => boolean
-+  waiting: (itemId: string) => boolean,
-+  includeIds: boolean
- ): AgentReadEntry | null {
-   const entry: AgentReadEntry | null =
-     item.body.kind === 'status' && item.body.presentation === 'history-item-too-large'
-@@ -126,7 +128,7 @@
-   if (!entry) {
-     return null
-   }
--  const shown: AgentReadEntry = item.shortened ? { ...entry, shortened: true } : entry
-+  const shown: AgentReadEntry = { ...entry, ...(includeIds ? { itemId: item.itemId } : {}), ...(item.shortened ? { shortened: true } : {}) }
-   if (entryBytes(shown) <= HISTORY_PAGE_CONTENT_BUDGET_BYTES) {
-     return shown
-   }
---- a/src/shared/rpc-contract/agent-conversation-params.ts
-+++ b/src/shared/rpc-contract/agent-conversation-params.ts
-@@ -15,5 +15,6 @@
-
- export const AgentReadParams = z.object({
-   id: requiredString('Missing agent ID'),
-+  includeIds: z.boolean().optional(),
-   limit: z.number().int().positive().max(AGENT_READ_MAX_LIMIT).optional()
- })
---- a/src/cli/agents/agent-conversations.ts
-+++ b/src/cli/agents/agent-conversations.ts
-@@ -72,6 +72,7 @@
-     }
-     const result = await callAgentMethod<AgentReadResult>(client, 'agent.read', {
-       id: getRequiredStringFlag(flags, 'id'),
-+      ...(flags.has('ids') ? { includeIds: true } : {}),
-       ...(limit !== undefined ? { limit } : {})
-     })
-     printResult(result, json, formatAgentRead)
+diff --git a/src/cli/specs/agent-conversations.ts b/src/cli/specs/agent-conversations.ts
+index 93e249b8d9ba447434bdc9dcbc1571ad53b98276..1dc4d1fbe169f6fc42f58cf2a8aa08a9fd80dee3 100644
 --- a/src/cli/specs/agent-conversations.ts
 +++ b/src/cli/specs/agent-conversations.ts
-@@ -32,12 +32,13 @@
+@@ -32,12 +32,13 @@ export const AGENT_CONVERSATION_COMMAND_SPECS: CommandSpec[] = [
    {
      path: ['agent', 'read'],
      summary: 'Read what an agent said, by its Orca session ID',
@@ -371,98 +75,537 @@
        'The output can start with a state for the latest turn this history records: `working` means it shows an unfinished turn, so its reply may not be there yet. A terminal agent that exited mid-turn may keep reading `working`; check `orca agent show`. No state means unknown, never done. `orca agent list` and `show` report the last state known to Orca, which may differ.',
        'A terminal agent can be read while Orca knows where its transcript is: while it is open, or asleep in a workspace. On Windows, a sleeping agent that ran in WSL can be read once its tab is reopened.'
      ],
---- a/src/main/runtime/agent-conversations/agent-conversation-read.ts
-+++ b/src/main/runtime/agent-conversations/agent-conversation-read.ts
-@@ -29,7 +29,7 @@
- import type { ResolvedAgentConversation } from './agent-conversation-address'
- import { AgentConversationRefusal } from './agent-conversation-refusal'
-
--type ReadRequest = { limit?: number }
-+type ReadRequest = { limit?: number; includeIds?: boolean }
-
- /** One page of what an agent said, by its conversation, never by a pane: a chat's own history,
-  *  or a terminal agent's transcript. Reading needs no running agent and never starts one.
-@@ -45,14 +45,15 @@
- ): Promise<AgentReadResult> {
-   const limit = request.limit ?? AGENT_READ_DEFAULT_LIMIT
-   return resolved.kind === 'chat'
--    ? readChat(ctx, resolved, limit)
-+    ? readChat(ctx, resolved, limit, request.includeIds)
-     : readTerminalTranscript(ctx, resolved.orcaSessionId, limit)
- }
-
- async function readChat(
-   ctx: RpcContext,
-   resolved: Extract<ResolvedAgentConversation, { kind: 'chat' }>,
--  limit: number
-+  limit: number,
-+  includeIds?: boolean
- ): Promise<AgentReadResult> {
-   const { record, store, orcaSessionId } = resolved
-   requireStructuredAgentAudience(ctx, record.provider)
-@@ -72,7 +73,7 @@
-   }
-   const sessionId = running.sessionId
-   const host = await requireInstalledStructuredHost(ctx, sessionId)
--  const page = await host.reads.agentReadPage(sessionId, limit)
-+  const page = await host.reads.agentReadPage(sessionId, limit, includeIds)
-   return {
-     orcaSessionId,
-     kind: 'chat',
---- a/src/main/native-chat/agent-session-wire/host/structured-agent-session-conversation-reads.ts
-+++ b/src/main/native-chat/agent-session-wire/host/structured-agent-session-conversation-reads.ts
-@@ -81,7 +81,7 @@
-     automationRun: async (sessionId: string, messageId: string, inputIds: readonly string[]) =>
-       (await journalOf(sessionId)).reads.automationRun(messageId, inputIds),
-     /** Opened at rest; pending prompts wait only while the conversation can answer them. */
--    agentReadPage: async (sessionId: string, limit: number): Promise<AgentReadJournalPage> => {
-+    agentReadPage: async (sessionId: string, limit: number, includeIds = false): Promise<AgentReadJournalPage> => {
-       const journal = await journalOf(sessionId)
-       const { deps, sessions } = context()
-       const work = await hostStructuredAgentSessionCurrentWork(
-@@ -91,7 +91,7 @@
-       const actionable = work ? new Set(work.actionablePromptIds()) : null
-       const page = await readAgentJournalPage(
-         journal,
--        { sessionId, limit },
-+        { sessionId, limit, includeIds },
-         (itemId) => actionable?.has(itemId) ?? true
-       )
-       const record = deps.store.getRecord(sessionId)
---- a/src/main/native-chat/agent-session-wire/publication/history/agent-read-journal-page.test.ts
-+++ b/src/main/native-chat/agent-session-wire/publication/history/agent-read-journal-page.test.ts
-@@ -47,11 +47,11 @@
-     },
-     head: (sequence: number) =>
-       f.db.prepare('UPDATE journal_chat_state SET last_sequence=?').run(sequence),
--    read: (limit = 20, waiting = () => true) =>
-+    read: (limit = 20, waiting = () => true, includeIds = false) =>
-       readAgentJournalPage(
-         // oxlint-disable-next-line typescript/consistent-type-assertions -- SAFETY: the adapter uses only these real SQLite-backed reads.
-         journal as SqlAgentSessionJournal,
--        { sessionId: 'chat', limit },
-+        { sessionId: 'chat', limit, includeIds },
-         waiting
-       )
-   }
-@@ -69,6 +69,16 @@
-   }
- }
-
-+it('returns stable IDs on repeated opt-in reads while preserving the default entry shape', async () => {
-+  const f = fixture()
-+  f.seedItem(message(1, 'same text'))
-+  f.head(1)
-+  expect((await f.read()).entries[0]).not.toHaveProperty('itemId')
-+  const first = await f.read(20, () => true, true)
-+  expect(first.entries[0]).toMatchObject({ itemId: 'orca:1', text: 'same text' })
-+  expect(await f.read(20, () => true, true)).toEqual(first)
+diff --git a/src/cli/specs/bot.ts b/src/cli/specs/bot.ts
+index a7cd0c9a546ec98e49f3da134cc13d3bb46e8986..c865f4d567a081df7f4f5f8e9fc178b50526474e 100644
+--- a/src/cli/specs/bot.ts
++++ b/src/cli/specs/bot.ts
+@@ -10,6 +10,13 @@ import { SLACK_MARKDOWN, SLACK_MENTION, TEXT_FILE } from './slack'
+ const BOT_NOTES = ['A bot lives on the computer that runs the command, in ~/.orca/bots/<name>.']
+ 
+ export const BOT_COMMAND_SPECS: CommandSpec[] = [
++  {
++    path: ['bot', 'send'],
++    summary: 'Send your own message directly into a bot chat',
++    usage: 'orca bot send --bot <name> --text-file <path> [--chat <id|new>] --request-id <id> [--json]',
++    allowedFlags: [...GLOBAL_FLAGS, 'bot', 'text', 'text-file', 'chat', 'request-id'],
++    notes: ['Owner only. Continues the Home Chat by default; replies stay in the shared chat history. Reuse --request-id only when retrying the same send.']
++  },
+   {
+     path: ['bot', 'create'],
+     summary:
+diff --git a/src/main/bots/bot-chat-session.test.ts b/src/main/bots/bot-chat-session.test.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..14a5498f6a35b17499d2b52d486aa6ab09e6cee9
+--- /dev/null
++++ b/src/main/bots/bot-chat-session.test.ts
+@@ -0,0 +1,334 @@
++import { describe, expect, it, vi } from 'vitest'
++import type { Bot } from '../../shared/bot-types'
++import {
++  folderWorkspaceKey,
++  parseWorkspaceKey
++} from '../../shared/workspace/identity/workspace-scope'
++import {
++  BOT_CREATED_KICKOFF,
++  botMessageBody,
++  botChatSessions,
++  botWorkspaceSelector,
++  type BotChatHost
++} from './bot-chat-session'
++import { BOT_CHAT_NAME, releaseReplacedHomes, type BotHomeHost } from './bot-home-chat-name'
++
++function makeBot(overrides: Partial<Bot> = {}): Bot {
++  return {
++    id: 'bot-1',
++    name: 'Reviewer',
++    hostId: 'local',
++    folder: 'reviewer',
++    folderWorkspaceId: 'fw-1',
++    agent: 'claude',
++    avatar: null,
++    paused: false,
++    permissionMode: 'ask',
++    notifications: { needsPermission: true, taskComplete: true, couldNotFinish: true },
++    members: [],
++    slack: null,
++    chatSessionId: null,
++    linear: null,
++    github: null,
++    createdAt: 1,
++    updatedAt: 1,
++    ...overrides
++  }
++}
++
++type FakeChat = {
++  sessionId: string
++  provider: Bot['agent']
++  location: { workspaceId: string }
++  conversationName?: string
++  conversationNameSource?: 'user'
++  /** What naming would call it from its first message. */
++  content?: string
++  visible: boolean
++}
++
++function setup(initial: Bot = makeBot()) {
++  let bot = initial
++  // Chats the host knows, by session id: the provider each runs, its name, and whether its tab shows.
++  const records = new Map<string, FakeChat>()
++  const host = {
++    send: vi.fn(async () => ({
++      ok: true as const,
++      value: { clientMessageId: 'm1', queued: { position: 1 } }
++    })),
++    waitForSendSettlement: vi.fn(),
++    // As naming does: 'release' drops the name, and the chat is named again from its content.
++    setUserConversationName: vi.fn(async (sessionId: string, name: string, write: string) => {
++      const chat = records.get(sessionId)!
++      if (write !== 'release') {
++        Object.assign(chat, { conversationName: name, conversationNameSource: 'user' })
++      } else if (chat.conversationName === name && chat.conversationNameSource === 'user') {
++        Object.assign(chat, { conversationName: chat.content, conversationNameSource: undefined })
++      }
++      return null
++    }),
++    isSessionTabVisible: (sessionId: string) => records.get(sessionId)?.visible ?? false,
++    setSessionTabVisibility: vi.fn(async (sessionId: string, visible: boolean) => {
++      records.get(sessionId)!.visible = visible
++    }),
++    deps: {
++      store: {
++        getConversation: (sessionId: string) => records.get(sessionId) ?? null,
++        listConversations: () => [...records.values()],
++        lineageRevision: () => records,
++        requireWritableRecord: () => ({ lease: { runtimeFence: 7 } })
++      }
++    }
++  }
++  const createChat = vi.fn(async (forBot: Bot, sessionId: string) => {
++    records.set(sessionId, {
++      sessionId,
++      provider: forBot.agent,
++      location: { workspaceId: folderWorkspaceKey(forBot.folderWorkspaceId) },
++      visible: true
++    })
++  })
++  const closeChat = vi.fn(
++    async (_sessionId: string): Promise<{ stopped: boolean; reason?: string }> => ({
++      stopped: true
++    })
++  )
++  const showTab = vi.fn(async () => undefined)
++  const chats = botChatSessions({
++    bots: {
++      list: () => [bot],
++      setChatSession: vi.fn(async (_botId: string, chatSessionId: string) => {
++        bot = { ...bot, chatSessionId }
++        return bot
++      })
++    },
++    // oxlint-disable-next-line typescript/consistent-type-assertions -- SAFETY: the fake implements every host member the Chat reads; record reads return only the fields it uses.
++    host: async () => host as unknown as BotChatHost,
++    createChat,
++    showTab,
++    closeChat
++  })
++  return {
++    chats,
++    host,
++    createChat,
++    showTab,
++    closeChat,
++    records,
++    bot: () => bot,
++    setBot: (next: Bot) => (bot = next)
++  }
++}
++
++it('keeps a desktop retry on the same operation and sends it as a person', async () => {
++  const { chats, host } = setup()
++  const operationId = '1795400000000-0123456789abcdef0123456789abcdef'
++  await chats.sendToChat('bot-1', 'Hello', undefined, undefined, operationId)
++  await chats.sendToChat('bot-1', 'Hello', undefined, undefined, operationId)
++  const requests = host.send.mock.calls
++  expect(requests).toHaveLength(2)
++  for (const [, request] of requests) {
++    expect(request).toMatchObject({ envelope: { clientOperationId: operationId } })
++    expect(request).toMatchObject({ personsMessage: true, body: { role: 'user' } })
++    expect(request.body).not.toHaveProperty('from')
++  }
 +})
 +
- function clear(f: ReturnType<typeof fixture>) {
-   f.seedItem({
-     ...message(2, ''),
---- a/src/main/bots/desktop-voice-continuations.ts
++describe('bot Chat', () => {
++  it('creates the Chat once, names it, and keeps it on the bot', async () => {
++    const { chats, host, createChat, bot } = setup()
++
++    const [first, second] = await Promise.all([chats.ensure('bot-1'), chats.ensure('bot-1')])
++
++    expect(second).toBe(first)
++    expect(createChat).toHaveBeenCalledTimes(1)
++    expect(createChat).toHaveBeenCalledWith(expect.objectContaining({ id: 'bot-1' }), first)
++    expect(host.setUserConversationName).toHaveBeenCalledWith(first, BOT_CHAT_NAME, 'rename')
++    expect(bot().chatSessionId).toBe(first)
++  })
++
++  it('resumes the saved Chat after a restart', async () => {
++    const { chats, createChat, showTab, records } = setup(makeBot({ chatSessionId: 'saved-chat' }))
++    records.set('saved-chat', {
++      sessionId: 'saved-chat',
++      provider: 'claude',
++      location: { workspaceId: folderWorkspaceKey('fw-1') },
++      visible: true
++    })
++
++    expect(await chats.ensure('bot-1')).toBe('saved-chat')
++    expect(createChat).not.toHaveBeenCalled()
++    expect(showTab).toHaveBeenCalledWith(expect.objectContaining({ id: 'bot-1' }), 'saved-chat')
++  })
++
++  it('starts a new Chat when the saved one is gone or runs another agent', async () => {
++    const { chats, closeChat, setBot, bot } = setup(makeBot({ chatSessionId: 'gone' }))
++    const replaced = await chats.ensure('bot-1')
++    expect(replaced).not.toBe('gone')
++
++    expect(closeChat).not.toHaveBeenCalled()
++
++    setBot({ ...bot(), agent: 'codex' })
++    expect(await chats.ensure('bot-1')).not.toBe(replaced)
++    expect(closeChat).toHaveBeenCalledWith(replaced)
++  })
++
++  it('keeps one Home across two agent switches; each replaced one becomes an ordinary closed chat', async () => {
++    const { chats, records, setBot, bot } = setup()
++    const first = await chats.ensure('bot-1')
++    records.get(first)!.content = 'Why does the app beachball?'
++
++    setBot({ ...bot(), agent: 'codex' })
++    const second = await chats.ensure('bot-1')
++    records.get(second)!.content = 'Set up the stall monitor'
++    // The stop won, but its tab bookkeeping lost a race: restore would reopen a still-listed tab.
++    records.get(second)!.visible = true
++    setBot({ ...bot(), agent: 'claude' })
++    const third = await chats.ensure('bot-1')
++
++    const homes = [...records.values()].filter((chat) => chat.conversationName === BOT_CHAT_NAME)
++    expect(homes.map((chat) => chat.sessionId)).toEqual([third])
++    expect(records.get(first)).toMatchObject({
++      conversationName: 'Why does the app beachball?',
++      visible: false
++    })
++    expect(records.get(second)).toMatchObject({
++      conversationName: 'Set up the stall monitor',
++      visible: false
++    })
++  })
++
++  it('renames a Home replaced before replaced Homes were renamed, but never the Chat', async () => {
++    const { host, records, bot } = setup(makeBot({ chatSessionId: 'current' }))
++    const home = { workspaceId: folderWorkspaceKey('fw-1') }
++    const named = { conversationName: BOT_CHAT_NAME, conversationNameSource: 'user' as const }
++    records.set('current', {
++      sessionId: 'current',
++      provider: 'claude',
++      location: home,
++      visible: true,
++      ...named
++    })
++    records.set('earlier', {
++      sessionId: 'earlier',
++      provider: 'claude',
++      location: home,
++      visible: true,
++      content: 'Memory crunch',
++      ...named
++    })
++
++    // oxlint-disable-next-line typescript/consistent-type-assertions -- SAFETY: the fake implements every host member the renaming reads.
++    await releaseReplacedHomes(host as unknown as BotHomeHost, bot())
++
++    expect(records.get('current')?.conversationName).toBe(BOT_CHAT_NAME)
++    expect(records.get('earlier')?.conversationName).toBe('Memory crunch')
++  })
++
++  it('keeps the old Chat when it cannot be shown stopped, so a retry still finds it', async () => {
++    const { chats, closeChat, createChat, bot } = setup()
++    const before = await chats.ensure('bot-1')
++    closeChat.mockResolvedValueOnce({ stopped: false, reason: 'still attached' })
++
++    await expect(chats.reset('bot-1')).rejects.toThrow('still attached')
++
++    expect(createChat).toHaveBeenCalledTimes(1)
++    expect(bot().chatSessionId).toBe(before)
++  })
++
++  it('reset starts a new Chat and closes the old one, keeping its history', async () => {
++    const { chats, closeChat, showTab } = setup()
++    const before = await chats.ensure('bot-1')
++
++    const after = await chats.reset('bot-1')
++
++    expect(after).not.toBe(before)
++    expect(closeChat).toHaveBeenCalledWith(before)
++    expect(showTab).toHaveBeenLastCalledWith(expect.objectContaining({ id: 'bot-1' }), after)
++    expect(await chats.ensure('bot-1')).toBe(after)
++  })
++
++  it('sends to the Chat that is current when the send is admitted, never one a reset retired', async () => {
++    const { chats, host } = setup()
++    const before = await chats.ensure('bot-1')
++
++    const [after] = await Promise.all([chats.reset('bot-1'), chats.sendToChat('bot-1', 'hi')])
++
++    expect(after).not.toBe(before)
++    expect(host.send).toHaveBeenCalledWith(
++      expect.anything(),
++      expect.objectContaining({ envelope: expect.objectContaining({ sessionId: after }) })
++    )
++  })
++
++  it('sends into the Chat, queued behind a running turn', async () => {
++    const { chats, host } = setup()
++
++    const { sessionId, outcome } = await chats.sendToChat('bot-1', 'hello')
++
++    expect(sessionId).toBe(await chats.ensure('bot-1'))
++    expect(outcome.kind).toBe('queued')
++    expect(host.send).toHaveBeenCalledWith(
++      { callerKey: 'bot-chat:bot-1' },
++      expect.objectContaining({
++        envelope: expect.objectContaining({ sessionId, expectedRuntimeFence: 7 }),
++        delivery: 'queue-if-active',
++        personsMessage: true,
++        body: { kind: 'message', role: 'user', blocks: [{ type: 'text', text: 'hello' }] }
++      })
++    )
++  })
++
++  it("marks Orca's first turn to a new bot as its own, not the person's", async () => {
++    const { chats, host } = setup()
++
++    await chats.sendToChat('bot-1', BOT_CREATED_KICKOFF, 'bot-created')
++
++    expect(host.send).toHaveBeenLastCalledWith(
++      expect.anything(),
++      expect.not.objectContaining({ personsMessage: expect.anything() })
++    )
++    expect(host.send).toHaveBeenLastCalledWith(
++      expect.anything(),
++      expect.objectContaining({
++        body: { ...botMessageBody(BOT_CREATED_KICKOFF), origin: 'bot-created' }
++      })
++    )
++  })
++
++  it("opens the Chat while a new bot's first turn waits for its agent to start", async () => {
++    const { chats, host } = setup()
++    let started = (): void => {}
++    host.send.mockResolvedValueOnce({
++      ok: true as const,
++      // oxlint-disable-next-line typescript/consistent-type-assertions -- SAFETY: the Chat reads only the answer's submission state.
++      value: {
++        clientMessageId: 'm1',
++        submission: { clientMessageId: 'm1', dispatchState: 'pending' }
++      } as never
++    })
++    host.waitForSendSettlement.mockImplementationOnce(
++      () => new Promise((resolve) => (started = () => resolve(undefined)))
++    )
++
++    const kickoff = chats.sendToChat('bot-1', BOT_CREATED_KICKOFF, 'bot-created')
++    const opened = await chats.ensure('bot-1')
++
++    expect(host.waitForSendSettlement).toHaveBeenCalledTimes(1)
++    started()
++    expect((await kickoff).sessionId).toBe(opened)
++  })
++
++  it('refuses an unknown bot', async () => {
++    await expect(setup().chats.ensure('nope')).rejects.toThrow('bot_not_found')
++  })
++
++  it('addresses the home the way native chat resolves a folder workspace', () => {
++    const selector = botWorkspaceSelector(makeBot({ folderWorkspaceId: 'fw-9' }))
++    expect(selector.startsWith('id:')).toBe(true)
++    expect(parseWorkspaceKey(selector.slice('id:'.length))).toEqual({
++      type: 'folder',
++      folderWorkspaceId: 'fw-9'
++    })
++  })
++})
+diff --git a/src/main/bots/bot-chat-session.ts b/src/main/bots/bot-chat-session.ts
+index 725bfa578ca55aa3f00cc6517f60f3d1301cfad4..ac63136d955b0e58bd45d1b4a5823d9257e4c304 100644
+--- a/src/main/bots/bot-chat-session.ts
++++ b/src/main/bots/bot-chat-session.ts
+@@ -162,7 +162,8 @@ export function botChatSessions(deps: BotChatDependencies) {
+     sessionId: string,
+     text: string,
+     from?: BotChatSender,
+-    run?: BotRunFields
++    run?: BotRunFields,
++    operationId?: string
+   ): Promise<Delivered> => {
+     const sender =
+       from === 'bot-created' || from === 'card-answer'
+@@ -181,7 +182,7 @@ export function botChatSessions(deps: BotChatDependencies) {
+       turn: {
+         body,
+         ...(from ? {} : { personsMessage: true }),
+-        operationId: run?.messageId ?? mintAgentSessionOperationId(Date.now()),
++        operationId: operationId ?? run?.messageId ?? mintAgentSessionOperationId(Date.now()),
+         expectedRuntimeFence: host.deps.store.requireWritableRecord(sessionId).lease.runtimeFence,
+         delivery: 'queue'
+       }
+@@ -218,10 +219,11 @@ export function botChatSessions(deps: BotChatDependencies) {
+     botId: string,
+     text: string,
+     from?: BotChatSender,
+-    run?: BotRunFields
++    run?: BotRunFields,
++    operationId?: string
+   ): Promise<Delivered> =>
+     deliverUnderLock(botId, async (host, bot, admitting) =>
+-      deliver(host, admitting, botId, await open(host, bot), text, from, run)
++      deliver(host, admitting, botId, await open(host, bot), text, from, run, operationId)
+     )
+ 
+   /** As `sendToChat`, into another of the bot's chats the caller already checked takes mail. */
+@@ -230,10 +232,11 @@ export function botChatSessions(deps: BotChatDependencies) {
+     sessionId: string,
+     text: string,
+     run?: BotRunFields,
+-    from?: BotChatSender
++    from?: BotChatSender,
++    operationId?: string
+   ): Promise<Delivered> =>
+     deliverUnderLock(botId, async (host, _bot, admitting) =>
+-      deliver(host, admitting, botId, sessionId, text, from, run)
++      deliver(host, admitting, botId, sessionId, text, from, run, operationId)
+     )
+ 
+   return { ensure, reset, withChat, sendToChat: send, sendToSession }
+diff --git a/src/main/bots/bot-structured-session-wiring.ts b/src/main/bots/bot-structured-session-wiring.ts
+index e36199da1a182943fb51a1de10cc630143a0bcbe..609e78d19423e629a2c453e77e3fb743e5775b49 100644
+--- a/src/main/bots/bot-structured-session-wiring.ts
++++ b/src/main/bots/bot-structured-session-wiring.ts
+@@ -4,6 +4,7 @@ import { BoundedMap } from '../../shared/collections/bounded-map'
+ import type { KnownPairedBotRoster } from './paired-bot-rosters'
+ import type { StructuredAgentSessionRuntimeDeps } from '../runtime/agent-session/installation/structured-agent-session-runtime-contract'
+ import { botHomeFolder, localBotHomeFilesystem } from './bot-home'
++import { desktopVoiceOwnerTurn } from './desktop-voice-continuations'
+ import type { BotChatRow } from '../../shared/bots/bot-chat-row'
+ import { createBotLookupIndex } from '../../shared/bots/bot-lookup-index'
+ import type { BotLookAroundStore } from './bot-look-around-store'
+@@ -16,7 +17,7 @@ import {
+ } from '../mcp-servers/session-mcp-launch'
+ import { sessionHostMcpDelivered } from '../mcp-servers/session-host-mcp-delivery'
+ import { createBotTurnContext } from './bot-turn-context'
+-import type { TurnEndedVerdict } from '../native-chat/agent-session-wire/structured-agent-session-turn-context'
++import type { TurnEndedVerdict, StructuredAgentSessionTurnContext } from '../native-chat/agent-session-wire/structured-agent-session-turn-context'
+ import type { BotChatJournal } from './bot-turn-rows'
+ import type { BotRecentChatsSection } from './bot-recent-chats'
+ import { BOT_FIRST_RUN_RULES } from './bot-preamble'
+@@ -56,6 +57,7 @@ export function botStructuredSessionWiring(deps: {
+   lookAround: Pick<BotLookAroundStore, 'botOfLook' | 'botOfTidyUp' | 'lookTurnIsQuiet'>
+   /** A turn ended: one that worked on another bot's request and left it unanswered tells that bot. */
+   requestTurnEnded?: (sessionId: string, turnId: string, ended?: TurnEndedVerdict) => void
++  answerEnded?: StructuredAgentSessionTurnContext['answerEnded']
+   /** The bots the host holds when this is installed; none when it has no store yet. */
+   botsAtInstall?: readonly Bot[]
+   /** What the bot's other chats did lately, as a turn of this chat may hear of it. */
+@@ -246,9 +248,11 @@ export function botStructuredSessionWiring(deps: {
+       ...turnContext,
+       mentions,
+       handedOver: (sessionId, message) => {
++        if (!message.from && !message.origin && !message.memorySource) desktopVoiceOwnerTurn(sessionId)
+         deps.work.handedOver(sessionId, message)
+         turnContext.handedOver?.(sessionId, message)
+       },
++      answerEnded: deps.answerEnded,
+       turnEnded: (sessionId, turnId, readItems, writeNote, ended) => {
+         deps.work.turnEnded(sessionId)
+         deps.requestTurnEnded?.(sessionId, turnId, ended)
+diff --git a/src/main/bots/desktop-voice-continuations.test.ts b/src/main/bots/desktop-voice-continuations.test.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..3997a6daf51f9ad99b93191baad21c937d70c7a2
+--- /dev/null
++++ b/src/main/bots/desktop-voice-continuations.test.ts
+@@ -0,0 +1,71 @@
++import { describe, expect, it } from 'vitest'
++import type { AgentJournalRenderItem } from '../../shared/agent-session/journal/agent-session-journal-types'
++import { DesktopVoiceContinuations, desktopVoiceSummary } from './desktop-voice-continuations'
++import type { TurnEndedRows } from '../native-chat/agent-session-wire/structured-agent-session-turn-context'
++
++function prompt(text: string, request = 'request'): AgentJournalRenderItem {
++  return { itemId: request, sequence: 1, revision: 1, observedAt: 1, turnScope: { kind: 'thread' },
++    body: { kind: 'message', role: 'user', blocks: [{ type: 'text', text }] } }
++}
++function mail(...messages: string[]): AgentJournalRenderItem {
++  return { ...prompt('raw worker report'), body: { kind: 'message', role: 'user', blocks: [{ type: 'text', text: 'raw worker report' }],
++    from: { kind: 'agent', senders: [], orchestration: { message: 'mail-notice', mailbox: 'chat', dispatchId: null,
++      messages: messages.map((messageId) => ({ messageId, runId: 'run', from: 'dispatch:worker' })) } } } }
++}
++
++describe('voice continuation provenance', () => {
++  it('links worker completion and further delegation to the exact spoken request', () => {
++    const links = new DesktopVoiceContinuations()
++    const origin = links.origin('chat', prompt('[tohru-desktop:voice]\nAnalyze this'), () => null)
++    links.remember('worker', origin)
++    const inherited = links.origin('chat', mail('done'), () => 'worker')
++    expect(inherited).toEqual({ chat: 'chat', request: 'request' })
++    links.remember('next-worker', inherited)
++    expect(links.origin('chat', mail('next-done'), () => 'next-worker')).toEqual(origin)
++  })
++  it('does not link text, unrelated or cross-chat mail, or mixed origins', () => {
++    const links = new DesktopVoiceContinuations()
++    expect(links.origin('chat', prompt('[tohru-desktop]\nAnalyze this'), () => null)).toBeNull()
++    links.remember('a', { chat: 'chat', request: 'voice-a' })
++    links.remember('b', { chat: 'chat', request: 'voice-b' })
++    expect(links.origin('other-chat', mail('a'), () => 'a')).toBeNull()
++    expect(links.origin('chat', mail('unknown'), () => null)).toBeNull()
++    expect(links.origin('chat', mail('a', 'b'), (id) => id)).toBeNull()
++  })
++  it('retires old speech eligibility when another owner turn starts', () => {
++    const links = new DesktopVoiceContinuations()
++    links.remember('worker', { chat: 'chat', request: 'voice-a' })
++    links.ownerTurn('chat')
++    expect(links.origin('chat', mail('done'), () => 'worker')).toBeNull()
++    links.remember('worker', { chat: 'chat', request: 'new-spoken-request' })
++    expect(links.origin('chat', mail('done'), () => 'worker')).toEqual({ chat: 'chat', request: 'new-spoken-request' })
++  })
++  it('claims a completed summary once and bounds dispatch storage', () => {
++    const links = new DesktopVoiceContinuations()
++    expect(links.claim('final')).toBe(true)
++    expect(links.claim('final')).toBe(false)
++    for (let i = 0; i < 513; i++) links.remember(String(i), { chat: 'chat', request: String(i) })
++    expect(links.origin('chat', mail('old'), () => '0')).toBeNull()
++    expect(links.origin('chat', mail('new'), () => '512')).toEqual({ chat: 'chat', request: '512' })
++  })
++  it('returns only the successful coordinating turn final, never raw mail or commentary', () => {
++    const links = new DesktopVoiceContinuations()
++    links.remember('worker', { chat: 'chat', request: 'spoken-request' })
++    const response = (text: string, turnItemId = 'turn'): AgentJournalRenderItem => ({
++      ...prompt(text), itemId: text, turnScope: { kind: 'turn', turnItemId },
++      body: { kind: 'message', role: 'assistant', blocks: [{ type: 'text', text }] }
++    })
++    const turn: AgentJournalRenderItem = { ...prompt(''), itemId: 'turn',
++      body: { kind: 'turn', turnId: 'provider-turn', userItemId: 'request', state: 'completed', outcome: 'success' } }
++    const rows: TurnEndedRows = { items: [mail('done'), turn, response('Checking the worker report'), response('My analyzed answer'), response('Another turn', 'other')], openerIds: new Map() }
++    expect(desktopVoiceSummary(links, 'chat', 'provider-turn', rows, () => 'worker')).toEqual({
++      origin: { chat: 'chat', request: 'spoken-request' }, completion: 'turn', text: 'My analyzed answer'
++    })
++    expect(desktopVoiceSummary(links, 'other-chat', 'provider-turn', rows, () => 'worker')).toBeNull()
++    const failed: TurnEndedRows = { ...rows, items: [mail('done'), { ...turn, body: { kind: 'turn', turnId: 'provider-turn', userItemId: 'request', state: 'completed', outcome: 'failure' } }, response('Failed output')] }
++    expect(desktopVoiceSummary(links, 'chat', 'provider-turn', failed, () => 'worker')).toBeNull()
++    expect(desktopVoiceSummary(links, 'chat', 'provider-turn', { ...rows, items: [mail('done'), turn, response('NO_REPLY')] }, () => 'worker')).toBeNull()
++    const direct = { ...rows, items: [prompt('[tohru-desktop:voice]\nQuestion'), turn, response('Direct answer')] }
++    expect(desktopVoiceSummary(links, 'chat', 'provider-turn', direct, () => 'worker')).toBeNull()
++  })
++})
+diff --git a/src/main/bots/desktop-voice-continuations.ts b/src/main/bots/desktop-voice-continuations.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..71eea150d58ecdf2b46931bf2a5ca84fb8f9e3a6
+--- /dev/null
 +++ b/src/main/bots/desktop-voice-continuations.ts
 @@ -0,0 +1,142 @@
 +import { execFile } from 'node:child_process'
@@ -607,174 +750,33 @@
 +  await run(process.env.ORCA_DESKTOP_ASSISTANT_COMMAND ?? 'tohru', ['assistant', 'voice-result', '--chat', summary.origin.chat, '--request', summary.origin.request, '--completion', summary.completion, '--', summary.text.replace(/[\r\n\t]+/g, ' ')], { timeout: 5000, maxBuffer: 4096 })
 +  trace('desktop_sent', { chat, request: summary.origin.request, completion: summary.completion })
 +}
---- a/src/main/bots/desktop-voice-continuations.test.ts
-+++ b/src/main/bots/desktop-voice-continuations.test.ts
-@@ -0,0 +1,71 @@
-+import { describe, expect, it } from 'vitest'
-+import type { AgentJournalRenderItem } from '../../shared/agent-session/journal/agent-session-journal-types'
-+import { DesktopVoiceContinuations, desktopVoiceSummary } from './desktop-voice-continuations'
-+import type { TurnEndedRows } from '../native-chat/agent-session-wire/structured-agent-session-turn-context'
-+
-+function prompt(text: string, request = 'request'): AgentJournalRenderItem {
-+  return { itemId: request, sequence: 1, revision: 1, observedAt: 1, turnScope: { kind: 'thread' },
-+    body: { kind: 'message', role: 'user', blocks: [{ type: 'text', text }] } }
-+}
-+function mail(...messages: string[]): AgentJournalRenderItem {
-+  return { ...prompt('raw worker report'), body: { kind: 'message', role: 'user', blocks: [{ type: 'text', text: 'raw worker report' }],
-+    from: { kind: 'agent', senders: [], orchestration: { message: 'mail-notice', mailbox: 'chat', dispatchId: null,
-+      messages: messages.map((messageId) => ({ messageId, runId: 'run', from: 'dispatch:worker' })) } } } }
-+}
-+
-+describe('voice continuation provenance', () => {
-+  it('links worker completion and further delegation to the exact spoken request', () => {
-+    const links = new DesktopVoiceContinuations()
-+    const origin = links.origin('chat', prompt('[tohru-desktop:voice]\nAnalyze this'), () => null)
-+    links.remember('worker', origin)
-+    const inherited = links.origin('chat', mail('done'), () => 'worker')
-+    expect(inherited).toEqual({ chat: 'chat', request: 'request' })
-+    links.remember('next-worker', inherited)
-+    expect(links.origin('chat', mail('next-done'), () => 'next-worker')).toEqual(origin)
-+  })
-+  it('does not link text, unrelated or cross-chat mail, or mixed origins', () => {
-+    const links = new DesktopVoiceContinuations()
-+    expect(links.origin('chat', prompt('[tohru-desktop]\nAnalyze this'), () => null)).toBeNull()
-+    links.remember('a', { chat: 'chat', request: 'voice-a' })
-+    links.remember('b', { chat: 'chat', request: 'voice-b' })
-+    expect(links.origin('other-chat', mail('a'), () => 'a')).toBeNull()
-+    expect(links.origin('chat', mail('unknown'), () => null)).toBeNull()
-+    expect(links.origin('chat', mail('a', 'b'), (id) => id)).toBeNull()
-+  })
-+  it('retires old speech eligibility when another owner turn starts', () => {
-+    const links = new DesktopVoiceContinuations()
-+    links.remember('worker', { chat: 'chat', request: 'voice-a' })
-+    links.ownerTurn('chat')
-+    expect(links.origin('chat', mail('done'), () => 'worker')).toBeNull()
-+    links.remember('worker', { chat: 'chat', request: 'new-spoken-request' })
-+    expect(links.origin('chat', mail('done'), () => 'worker')).toEqual({ chat: 'chat', request: 'new-spoken-request' })
-+  })
-+  it('claims a completed summary once and bounds dispatch storage', () => {
-+    const links = new DesktopVoiceContinuations()
-+    expect(links.claim('final')).toBe(true)
-+    expect(links.claim('final')).toBe(false)
-+    for (let i = 0; i < 513; i++) links.remember(String(i), { chat: 'chat', request: String(i) })
-+    expect(links.origin('chat', mail('old'), () => '0')).toBeNull()
-+    expect(links.origin('chat', mail('new'), () => '512')).toEqual({ chat: 'chat', request: '512' })
-+  })
-+  it('returns only the successful coordinating turn final, never raw mail or commentary', () => {
-+    const links = new DesktopVoiceContinuations()
-+    links.remember('worker', { chat: 'chat', request: 'spoken-request' })
-+    const response = (text: string, turnItemId = 'turn'): AgentJournalRenderItem => ({
-+      ...prompt(text), itemId: text, turnScope: { kind: 'turn', turnItemId },
-+      body: { kind: 'message', role: 'assistant', blocks: [{ type: 'text', text }] }
-+    })
-+    const turn: AgentJournalRenderItem = { ...prompt(''), itemId: 'turn',
-+      body: { kind: 'turn', turnId: 'provider-turn', userItemId: 'request', state: 'completed', outcome: 'success' } }
-+    const rows: TurnEndedRows = { items: [mail('done'), turn, response('Checking the worker report'), response('My analyzed answer'), response('Another turn', 'other')], openerIds: new Map() }
-+    expect(desktopVoiceSummary(links, 'chat', 'provider-turn', rows, () => 'worker')).toEqual({
-+      origin: { chat: 'chat', request: 'spoken-request' }, completion: 'turn', text: 'My analyzed answer'
-+    })
-+    expect(desktopVoiceSummary(links, 'other-chat', 'provider-turn', rows, () => 'worker')).toBeNull()
-+    const failed: TurnEndedRows = { ...rows, items: [mail('done'), { ...turn, body: { kind: 'turn', turnId: 'provider-turn', userItemId: 'request', state: 'completed', outcome: 'failure' } }, response('Failed output')] }
-+    expect(desktopVoiceSummary(links, 'chat', 'provider-turn', failed, () => 'worker')).toBeNull()
-+    expect(desktopVoiceSummary(links, 'chat', 'provider-turn', { ...rows, items: [mail('done'), turn, response('NO_REPLY')] }, () => 'worker')).toBeNull()
-+    const direct = { ...rows, items: [prompt('[tohru-desktop:voice]\nQuestion'), turn, response('Direct answer')] }
-+    expect(desktopVoiceSummary(links, 'chat', 'provider-turn', direct, () => 'worker')).toBeNull()
-+  })
-+})
---- a/src/main/bots/bot-structured-session-wiring.ts
-+++ b/src/main/bots/bot-structured-session-wiring.ts
-@@ -5,6 +5,7 @@
- import type { StructuredAgentSessionRuntimeDeps } from '../runtime/agent-session/installation/structured-agent-session-runtime-contract'
- import { join } from 'node:path'
- import { botHomeFolder, localBotHomeFilesystem } from './bot-home'
-+import { desktopVoiceOwnerTurn } from './desktop-voice-continuations'
- import { messageWords } from '../../shared/agent-session/lifecycle/stopping/agent-session-stopped-history'
- import {
-   botMentionContext,
-@@ -19,7 +20,7 @@
- import { botToolsEpoch, type BotLaunchedTools } from './bot-tools-revision'
- import { botOfHomeWorkspace } from '../../shared/bots/bot-homes'
- import { createBotTurnContext } from './bot-turn-context'
--import type { TurnEndedVerdict } from '../native-chat/agent-session-wire/structured-agent-session-turn-context'
-+import type { TurnEndedVerdict, StructuredAgentSessionTurnContext } from '../native-chat/agent-session-wire/structured-agent-session-turn-context'
- import type { BotChatJournal } from './bot-turn-rows'
- import type { BotRecentChatsSection } from './bot-recent-chats'
- import { BOT_FIRST_RUN_RULES } from './bot-preamble'
-@@ -57,6 +58,7 @@
-   lookAround: Pick<BotLookAroundStore, 'botOfLook' | 'botOfTidyUp' | 'lookTurnIsQuiet'>
-   /** A turn ended: one that worked on another bot's request and left it unanswered tells that bot. */
-   requestTurnEnded?: (sessionId: string, ended?: TurnEndedVerdict) => void
-+  answerEnded?: StructuredAgentSessionTurnContext['answerEnded']
-   /** The bots the host holds when this is installed; none when it has no store yet. */
-   botsAtInstall?: readonly Bot[]
-   /** What the bot's other chats did lately, as a turn of this chat may hear of it. */
-@@ -291,9 +293,11 @@
-         ])
-       },
-       handedOver: (sessionId, message) => {
-+        if (!message.from && !message.origin && !message.memorySource) desktopVoiceOwnerTurn(sessionId)
-         deps.work.handedOver(sessionId, message)
-         turnContext.handedOver?.(sessionId, message)
-       },
-+      answerEnded: deps.answerEnded,
-       turnEnded: (sessionId, turnId, readItems, writeNote, ended) => {
-         deps.work.turnEnded(sessionId)
-         deps.requestTurnEnded?.(sessionId, ended)
---- a/src/main/runtime/orca-runtime-bots.ts
-+++ b/src/main/runtime/orca-runtime-bots.ts
-@@ -1,4 +1,5 @@
- import type { BotSessionHooks } from '../bots/bot-turn-ended'
-+import { desktopVoiceAnswerContext } from '../bots/desktop-voice-continuations'
- import { join } from 'node:path'
- import type { Worktree } from '../../shared/worktree/types'
- import type { Bot } from '../../shared/bot-types'
-@@ -276,6 +277,7 @@
-         work: this.botWork,
-         lookAround: this.lookAround,
-         requestTurnEnded: (sessionId, ended) => this.botSessions.turnEnded(sessionId, ended),
-+        answerEnded: desktopVoiceAnswerContext(this),
-         recentChats: (botId, sessionId, message) =>
-           this.botSessions.recentChats(botId, sessionId, message),
-         unansweredQuestionNote: (sessionId) => this.botSessions.unansweredQuestionNote(sessionId),
---- a/src/main/runtime/rpc/methods/orchestration/worker/start/local-worker-start.ts
-+++ b/src/main/runtime/rpc/methods/orchestration/worker/start/local-worker-start.ts
-@@ -1,4 +1,5 @@
- import { createLocalWorkerStartDispatch } from './local-worker-start-dispatch'
-+import { rememberDesktopVoiceDispatch } from '../../../../../../bots/desktop-voice-continuations'
- import { refuseClaimedWorkerTerminal } from '../../../../../orchestration/db/worker-dispatch/worker-terminal-claim'
- import { probeWorkerOpenCodeModelLaunchSupport } from './launch/worker-opencode-model-preflight'
- import { resolveWorkerConfiguredAgentParams } from './launch/worker-configured-agent-preflight'
-@@ -144,6 +145,7 @@
-     agent,
-     launchReceipt: launch.receipt
-   })
-+  await rememberDesktopVoiceDispatch(runtime, started.dispatch.id).catch((error: unknown) => console.warn('[desktop-voice] could not correlate worker origin', error))
-   releaseRetriedWorkerTerminal(runtime, db, params)
-   const effects: WorkerEffect[] = []
-   const task = started.task
---- a/src/main/runtime/rpc/methods/orchestration/messaging/send-methods.ts
-+++ b/src/main/runtime/rpc/methods/orchestration/messaging/send-methods.ts
-@@ -1,4 +1,5 @@
- import { defineOrchestrationMethod } from '../access/orchestration-method-access'
-+import { rememberDesktopVoiceDispatch } from '../../../../../bots/desktop-voice-continuations'
- import { OrchestrationError } from '../../../../orchestration/orchestration-error'
- import { isGroupAddress } from '../../../../orchestration/addressing/groups/group-addressing'
- import {
-@@ -274,6 +275,11 @@
-           withSendWarnings: (sent) =>
-             finished?.receipt(withSendWarnings(sent)) ?? withSendWarnings(sent)
-         })
-+        if (addressedDispatchId && sender.orcaSessionId) {
-+          await rememberDesktopVoiceDispatch(runtime, addressedDispatchId, sender.orcaSessionId).catch((error: unknown) =>
-+            console.warn('[desktop-voice] could not correlate worker continuation', error)
-+          )
-+        }
-         followThroughWorkerReport(
-           runtime,
-           db,
+diff --git a/src/main/native-chat/agent-session-wire/host/structured-agent-session-conversation-reads.ts b/src/main/native-chat/agent-session-wire/host/structured-agent-session-conversation-reads.ts
+index 48c9e0142cf3904bd71cf9543df42aed0717023c..fdbd8ce59ea9a8a6f0d9267ff108b1e7adb83ef1 100644
+--- a/src/main/native-chat/agent-session-wire/host/structured-agent-session-conversation-reads.ts
++++ b/src/main/native-chat/agent-session-wire/host/structured-agent-session-conversation-reads.ts
+@@ -83,7 +83,7 @@ export function createStructuredAgentSessionConversationReads(context: () => Rea
+     automationRun: async (sessionId: string, messageId: string, inputIds: readonly string[]) =>
+       (await journalOf(sessionId)).reads.automationRun(messageId, inputIds),
+     /** Opened at rest; pending prompts wait only while the conversation can answer them. */
+-    agentReadPage: async (sessionId: string, limit: number): Promise<AgentReadJournalPage> => {
++    agentReadPage: async (sessionId: string, limit: number, includeIds = false): Promise<AgentReadJournalPage> => {
+       const journal = await journalOf(sessionId)
+       const { deps, sessions } = context()
+       const work = await hostStructuredAgentSessionCurrentWork(
+@@ -93,7 +93,7 @@ export function createStructuredAgentSessionConversationReads(context: () => Rea
+       const actionable = work ? new Set(work.actionablePromptIds()) : null
+       const page = await readAgentJournalPage(
+         journal,
+-        { sessionId, limit },
++        { sessionId, limit, includeIds },
+         (itemId) => actionable?.has(itemId) ?? true
+       )
+       const record = deps.store.getRecord(sessionId)
+diff --git a/src/main/native-chat/agent-session-wire/observations/structured-agent-session-turn-completion-feed.ts b/src/main/native-chat/agent-session-wire/observations/structured-agent-session-turn-completion-feed.ts
+index 9b4dbf68..1aa6de29 100644
 --- a/src/main/native-chat/agent-session-wire/observations/structured-agent-session-turn-completion-feed.ts
 +++ b/src/main/native-chat/agent-session-wire/observations/structured-agent-session-turn-completion-feed.ts
-@@ -29,6 +29,8 @@
+@@ -27,6 +27,8 @@ import type {
  export type StructuredAgentSessionTurnCompletionSubscriber = {
    id: string
    emit: (event: AgentSessionTurnCompletionEvent) => void
@@ -782,16 +784,16 @@
 +  completionScope?: 'turn'
    /** Older clients misread prompt arms, so delivery requires opt-in. */
    includePrompts?: boolean
-   /** In-process reconciliation on restore and prompt removal. */
-@@ -72,6 +74,7 @@
+   /** Also hears an end live work holds, when it ends, and not again when it is announced. */
+@@ -80,6 +82,7 @@ function settledMark(request: StructuredAgentSessionLatestRequest | null): Reque
  export class StructuredAgentSessionTurnCompletionFeed {
    private readonly subscribers = new Map<string, StructuredAgentSessionTurnCompletionSubscriber>()
    private readonly baselines = new Map<string, SessionBaseline>()
 +  private readonly turnBaselines = new Map<string, SessionBaseline>()
-
+ 
    constructor(private readonly deps: StructuredAgentSessionTurnCompletionFeedDeps) {}
-
-@@ -96,6 +99,7 @@
+ 
+@@ -107,6 +110,7 @@ export class StructuredAgentSessionTurnCompletionFeed {
    /** A closed session: its reattachment baselines silently instead of announcing old work. */
    forget(sessionId: string): void {
      this.baselines.delete(sessionId)
@@ -799,7 +801,7 @@
      for (const subscriber of this.subscribers.values()) {
        try {
          subscriber.onClosed?.(sessionId)
-@@ -139,16 +143,21 @@
+@@ -150,24 +154,29 @@ export class StructuredAgentSessionTurnCompletionFeed {
      session: CompletionFeedSession,
      cursor: CompletionFeedCursor,
      state: StructuredAgentSessionStatusState,
@@ -807,9 +809,23 @@
 +    options?: { historical?: boolean },
 +    completionScope: 'work' | 'turn' = 'work'
    ): void {
+-    const running = chatTurnRunning(state)
+-    for (const subscriber of this.subscribers.values()) {
+-      try {
+-        subscriber.onObserved?.(sessionId, running)
+-      } catch {
+-        // One reader's failure never costs this commit its attention edge.
 +    if (completionScope === 'work') {
++      const running = chatTurnRunning(state)
++      for (const subscriber of this.subscribers.values()) {
++        try {
++          subscriber.onObserved?.(sessionId, running)
++        } catch {
++          // One reader's failure never costs this commit its attention edge.
++        }
+       }
 +      this.observeState(sessionId, session, cursor, state, options, 'turn')
-+    }
+     }
 +    const baselines = completionScope === 'turn' ? this.turnBaselines : this.baselines
      const request = state.latestRequest
      const prompts = new Set(state.pendingPromptIds)
@@ -820,89 +836,490 @@
 +      if (completionScope === 'work') this.publishState(session, sessionId, state.pendingPromptIds)
      }
      if (!baseline || options?.historical) {
--      this.baselines.set(sessionId, { ...cursor, settled: settledMark(request), prompts })
-+      baselines.set(sessionId, { ...cursor, settled: settledMark(request), prompts })
-       return
-     }
-     if (baseline.epoch !== cursor.epoch || cursor.sequence < baseline.sequence) {
-@@ -162,11 +171,11 @@
+-      this.baselines.set(sessionId, {
++      baselines.set(sessionId, {
+         ...cursor,
+         settled: settledMark(request),
+         held: null,
+@@ -187,14 +196,14 @@ export class StructuredAgentSessionTurnCompletionFeed {
      baseline.sequence = cursor.sequence
      const raised = state.pendingPromptIds.find((id) => !baseline.prompts.has(id))
      baseline.prompts = prompts
--    const completion = this.settledCompletion(sessionId, session, state, baseline)
-+    const completion = this.settledCompletion(sessionId, session, state, baseline, completionScope)
-     if (completion) {
+-    const settled = this.settledCompletion(sessionId, session, state, baseline)
++    const settled = this.settledCompletion(sessionId, session, state, baseline, completionScope)
+     if (settled) {
+       const { completion, held, heard } = settled
        completion.journalCursor = cursor
        const restatesPrompt = completion.awaitingUser === true && completion.outcome === 'success'
--      this.broadcast({ type: 'completion', completion }, restatesPrompt ? 'legacy' : 'all')
-+      this.broadcast({ type: 'completion', completion }, restatesPrompt ? 'legacy' : 'all', completionScope)
-       if (!restatesPrompt) {
+       const audience = held ? 'held-aware' : restatesPrompt ? 'legacy' : 'all'
+       // A held end goes only to those who hear held ends, and not to them again once announced.
+-      this.broadcast({ type: 'completion', completion }, audience, held ?? heard)
++      this.broadcast({ type: 'completion', completion }, audience, held ?? heard, completionScope)
+       if (!held && !restatesPrompt) {
          return
        }
-@@ -185,7 +194,8 @@
+@@ -213,7 +222,9 @@ export class StructuredAgentSessionTurnCompletionFeed {
            raisedAt: this.deps.now()
          }
        },
 -      'prompt-aware'
 +      'prompt-aware',
++      undefined,
 +      completionScope
      )
    }
-
-@@ -207,7 +217,8 @@
+ 
+@@ -235,7 +246,8 @@ export class StructuredAgentSessionTurnCompletionFeed {
      sessionId: string,
      session: CompletionFeedSession,
      state: StructuredAgentSessionStatusState,
 -    baseline: SessionBaseline
 +    baseline: SessionBaseline,
 +    completionScope: 'work' | 'turn'
-   ): AgentSessionTurnCompletion | null {
-     const request = state.latestRequest
-     if (request?.turnState === 'running') {
-@@ -221,7 +232,7 @@
-       state.owesWork ||
-       !request ||
-       (baseline.settled?.kind === request.kind && baseline.settled.id === request.id) ||
--      this.heldByLiveWork(sessionId, state, request)
-+      (completionScope === 'work' && this.heldByLiveWork(sessionId, state, request))
-     ) {
+   ): {
+     completion: AgentSessionTurnCompletion
+     held?: Set<string>
+@@ -248,7 +260,7 @@ export class StructuredAgentSessionTurnCompletionFeed {
+       baseline.held = null
        return null
      }
-@@ -274,9 +285,11 @@
-
+-    if (state.owesWork) {
++    if (completionScope === 'work' && state.owesWork) {
+       return null
+     }
+     if (
+@@ -259,7 +271,7 @@ export class StructuredAgentSessionTurnCompletionFeed {
+     }
+     // Live work defers this end. One running workers hold is news now to those who hear held ends:
+     // its words are sent with it. A continuing goal's is not, as its later turns finish the answer.
+-    const hold = structuredAgentSessionTurnHold(
++    const hold = completionScope === 'work' && structuredAgentSessionTurnHold(
+       state,
+       request,
+       () => this.deps.readChildWork(sessionId),
+@@ -310,11 +322,13 @@ export class StructuredAgentSessionTurnCompletionFeed {
    private broadcast(
      event: AgentSessionAttentionEdge,
--    audience: 'all' | 'legacy' | 'prompt-aware'
-+    audience: 'all' | 'legacy' | 'prompt-aware',
+     audience: TurnCompletionAudience,
+-    heard?: Set<string>
++    heard: Set<string> | undefined,
 +    completionScope: 'work' | 'turn'
    ): void {
+     const recording = audience === 'held-aware'
      for (const subscriber of this.subscribers.values()) {
-+      if ((subscriber.completionScope ?? 'work') !== completionScope) continue
-       const promptAware = subscriber.includePrompts === true
-       if ((audience === 'legacy' && promptAware) || (audience === 'prompt-aware' && !promptAware)) {
-         continue
---- a/src/main/runtime/agent-session/installation/structured-agent-session-host-assembly.ts
-+++ b/src/main/runtime/agent-session/installation/structured-agent-session-host-assembly.ts
-@@ -125,11 +125,15 @@
-       onState: delivery.reconcile
-     })
+       if (
++        (subscriber.completionScope ?? 'work') !== completionScope ||
+         !hearsTurnCompletionEdge(subscriber, audience) ||
+         (!recording && heard?.has(subscriber.id))
+       ) {
+diff --git a/src/main/native-chat/agent-session-wire/publication/history/agent-read-journal-page.test.ts b/src/main/native-chat/agent-session-wire/publication/history/agent-read-journal-page.test.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..78adfb96dbe5fc1de03deef0c01e0a9fb0cbdd52
+--- /dev/null
++++ b/src/main/native-chat/agent-session-wire/publication/history/agent-read-journal-page.test.ts
+@@ -0,0 +1,325 @@
++import { afterEach, expect, it } from 'vitest'
++import {
++  messageFixture,
++  target
++} from '../../../agent-session-journal/journal-sql-message.test-fixture'
++import { readJournalDomainHistoryFrame } from '../../../agent-session-journal/journal-domain-history-page'
++import { readJournalDomainItems } from '../../../agent-session-journal/journal-sql-item-reads'
++import type { SqlAgentSessionJournal } from '../../../agent-session-journal/journal-sql-store'
++import type { AgentJournalRenderItem } from '../../../../../shared/agent-session/journal/agent-session-journal-types'
++import { CLIENT_HISTORY_READER } from './agent-session-item-wire-form'
++import { readAgentJournalPage } from './agent-read-journal-page'
++
++const databases: ReturnType<typeof messageFixture>['db'][] = []
++afterEach(() => {
++  for (const db of databases.splice(0)) {
++    db.close()
++  }
++})
++
++function fixture() {
++  const f = messageFixture()
++  databases.push(f.db)
++  let beforeHistory = () => {}
++  const journal: Pick<SqlAgentSessionJournal, 'history'> & {
++    reads: Pick<SqlAgentSessionJournal['reads'], 'contextFloor'>
++  } = {
++    reads: {
++      contextFloor: async () => {
++        const result = readJournalDomainItems(f.db, target, { kind: 'context-floor' })
++        return result.kind === 'context-floor' ? result.floor : null
++      }
++    },
++    history: async (request) => {
++      beforeHistory()
++      return readJournalDomainHistoryFrame(
++        f.db,
++        { ...request, sessionId: target.sessionId },
++        undefined,
++        CLIENT_HISTORY_READER
++      )
++    }
++  }
++  return {
++    ...f,
++    beforeHistory: (run: () => void) => {
++      beforeHistory = run
++    },
++    head: (sequence: number) =>
++      f.db.prepare('UPDATE journal_chat_state SET last_sequence=?').run(sequence),
++    read: (limit = 20, waiting = () => true, includeIds = false) =>
++      readAgentJournalPage(
++        // oxlint-disable-next-line typescript/consistent-type-assertions -- SAFETY: the adapter uses only these real SQLite-backed reads.
++        journal as SqlAgentSessionJournal,
++        { sessionId: 'chat', limit, includeIds },
++        waiting
++      )
++  }
++}
++
++function message(sequence: number, text: string, agentId?: string): AgentJournalRenderItem {
++  return {
++    itemId: `orca:${sequence}`,
++    revision: 1,
++    sequence,
++    observedAt: sequence,
++    body: { kind: 'message', role: 'assistant', blocks: [{ type: 'text', text }] },
++    turnScope: { kind: 'thread' },
++    ...(agentId ? { agentId } : {})
++  }
++}
++
++it('returns stable IDs on repeated opt-in reads while preserving the default entry shape', async () => {
++  const f = fixture()
++  f.seedItem(message(1, 'same text'))
++  f.head(1)
++  expect((await f.read()).entries[0]).not.toHaveProperty('itemId')
++  const first = await f.read(20, () => true, true)
++  expect(first.entries[0]).toMatchObject({ itemId: 'orca:1', text: 'same text' })
++  expect(await f.read(20, () => true, true)).toEqual(first)
++})
++
++function clear(f: ReturnType<typeof fixture>) {
++  f.seedItem({
++    ...message(2, ''),
++    body: {
++      kind: 'status',
++      text: 'Context cleared',
++      contextClear: { operationId: 'clear', afterFence: 1, clearedAt: 2 }
++    }
++  })
++  f.seedItem(message(3, 'new context'))
++  f.db.prepare('UPDATE journal_chat_state SET last_sequence=3, context_boundary=2').run()
++}
++
++it('reads the current root context without including subagent entries', async () => {
++  const f = fixture()
++  f.seedItem(message(1, 'old context'))
++  clear(f)
++  f.seedItem(message(4, 'latest reply'))
++  f.seedItem(message(5, 'child work', 'child'))
++  f.head(5)
++
++  expect(await f.read()).toEqual({
++    entries: [
++      { kind: 'message', role: 'system', text: 'Context cleared' },
++      { kind: 'message', role: 'assistant', text: 'new context' },
++      { kind: 'message', role: 'assistant', text: 'latest reply' }
++    ],
++    limited: false
++  })
++  expect(await f.read(1)).toEqual({
++    entries: [{ kind: 'message', role: 'assistant', text: 'latest reply' }],
++    limited: true
++  })
++})
++
++it('takes the clear boundary from the history snapshot, including a clear just before it', async () => {
++  const f = fixture()
++  f.seedItem(message(1, 'old context'))
++  f.head(1)
++  f.beforeHistory(() => clear(f))
++  expect(await f.read()).toEqual({
++    entries: [
++      { kind: 'message', role: 'system', text: 'Context cleared' },
++      { kind: 'message', role: 'assistant', text: 'new context' }
++    ],
++    limited: false
++  })
++})
++
++it('reports the byte stop and preserves an oversized-item notice as incomplete', async () => {
++  const f = fixture()
++  f.seedItem(message(1, 'a'.repeat(1_200_000)))
++  f.seedItem(message(2, 'b'.repeat(1_200_000)))
++  f.head(2)
++  const page = await f.read()
++  expect(page.entries).toHaveLength(1)
++  expect(page.entries[0]).toEqual({
++    kind: 'message',
++    role: 'assistant',
++    text: 'b'.repeat(1_200_000)
++  })
++  expect(page.limited).toBe(true)
++
++  f.seedItem({
++    ...message(3, ''),
++    body: {
++      kind: 'message',
++      role: 'assistant',
++      blocks: Array.from({ length: 100_000 }, () => ({ type: 'text', text: 'x' }))
++    }
++  })
++  f.head(3)
++  expect(await f.read()).toEqual({
++    entries: [
++      {
++        kind: 'message',
++        role: 'system',
++        text: 'This part of the chat was too large to show.',
++        shortened: true
++      }
++    ],
++    limited: true
++  })
++})
++
++it('finds the requested entries behind non-entry root rows', async () => {
++  const f = fixture()
++  f.seedItem(message(1, 'older reply'))
++  f.seedItem(message(2, 'latest reply'))
++  for (let sequence = 3; sequence <= 12; sequence++) {
++    f.seedItem({ ...message(sequence, ''), body: { kind: 'status', text: 'working' } })
++  }
++  f.head(12)
++  expect(await f.read(1)).toEqual({
++    entries: [{ kind: 'message', role: 'assistant', text: 'latest reply' }],
++    limited: true
++  })
++  expect(await f.read(2)).toEqual({
++    entries: [
++      { kind: 'message', role: 'assistant', text: 'older reply' },
++      { kind: 'message', role: 'assistant', text: 'latest reply' }
++    ],
++    limited: false
++  })
++})
++
++function turn(sequence: number, state: 'running' | 'completed'): AgentJournalRenderItem {
++  return {
++    ...message(sequence, ''),
++    itemId: 'turn-1',
++    body: {
++      kind: 'turn',
++      turnId: 'turn-1',
++      state,
++      ...(state === 'completed' ? { outcome: 'success' } : {})
++    }
++  }
++}
++
++function reply(sequence: number, text: string): AgentJournalRenderItem {
++  return { ...message(sequence, text), turnScope: { kind: 'turn', turnItemId: 'turn-1' } }
++}
++
++it('reads an open turn as working and its ended turn as done with its reply', async () => {
++  const f = fixture()
++  f.seedItem({
++    ...message(1, ''),
++    body: { kind: 'message', role: 'user', blocks: [{ type: 'text', text: 'return FINISHED' }] }
++  })
++  f.seedItem(turn(2, 'running'))
++  f.head(2)
++  expect(await f.read()).toEqual({
++    entries: [{ kind: 'message', role: 'user', text: 'return FINISHED' }],
++    limited: false,
++    state: 'working'
++  })
++  f.seedItem(reply(3, 'FINISHED'))
++  f.db.prepare(`DELETE FROM journal_items WHERE item_id='turn-1'`).run()
++  f.seedItem(turn(4, 'completed'))
++  f.head(4)
++  expect(await f.read()).toEqual({
++    entries: [
++      { kind: 'message', role: 'user', text: 'return FINISHED' },
++      { kind: 'message', role: 'assistant', text: 'FINISHED' }
++    ],
++    limited: false,
++    state: 'done'
++  })
++})
++
++it('never gives a new prompt the previous turn its done', async () => {
++  const f = fixture()
++  f.seedItem(reply(3, 'FINISHED'))
++  f.seedItem(turn(4, 'completed'))
++  f.seedSend()
++  f.head(7)
++  const entries = [
++    { kind: 'message', role: 'assistant', text: 'FINISHED' },
++    { kind: 'message', role: 'user', text: 'original' }
++  ]
++  expect(await f.read()).toEqual({ entries, limited: false })
++  f.db.prepare(`UPDATE journal_submission_attempts SET dispatch_state='accepted'`).run()
++  expect(await f.read()).toEqual({ entries, limited: false, state: 'working' })
++})
++
++it('omits the state of an ended turn whose reply is outside the page', async () => {
++  const f = fixture()
++  f.seedItem(reply(1, 'FINISHED'))
++  for (let sequence = 2; sequence <= 250; sequence++) {
++    f.seedItem({ ...message(sequence, ''), body: { kind: 'status', text: 'working' } })
++  }
++  f.seedItem(turn(251, 'completed'))
++  f.head(251)
++  expect(await f.read(1)).toEqual({ entries: [], limited: true })
++})
++
++it('does not keep a send folded into a completed turn working', async () => {
++  const f = fixture()
++  f.seedItem({
++    ...message(1, ''),
++    body: { kind: 'message', role: 'user', blocks: [{ type: 'text', text: 'first' }] }
++  })
++  f.seedSend()
++  f.db.prepare("UPDATE journal_submission_attempts SET dispatch_state='accepted'").run()
++  f.seedItem({
++    ...turn(8, 'completed'),
++    body: {
++      kind: 'turn',
++      turnId: 'turn-1',
++      state: 'completed',
++      outcome: 'success',
++      userItemId: 'orca:1'
++    }
++  })
++  f.seedItem(reply(9, 'BOTH ANSWERED'))
++  f.head(9)
++  expect(await f.read()).toMatchObject({
++    state: 'done',
++    entries: [
++      { role: 'user', text: 'first' },
++      { role: 'user', text: 'original' },
++      { role: 'assistant', text: 'BOTH ANSWERED' }
++    ]
++  })
++})
++
++it('keeps an accepted send working when the page contains only status rows', async () => {
++  const f = fixture()
++  f.seedSend()
++  f.db.prepare("UPDATE journal_items SET sequence=0 WHERE item_id<>'turn-1'").run()
++  f.db.prepare("UPDATE journal_submission_attempts SET dispatch_state='accepted'").run()
++  f.seedItem({
++    ...turn(1, 'running'),
++    body: { kind: 'turn', turnId: 'turn-1', state: 'running', userItemId: 'orca:send' }
++  })
++  for (let sequence = 8; sequence <= 260; sequence++) {
++    f.seedItem({ ...reply(sequence, ''), body: { kind: 'status', text: 'working' } })
++  }
++  f.head(260)
++  expect(await f.read()).toMatchObject({ state: 'working', entries: [], limited: true })
++})
++
++it.each([false, true])(
++  'omits state for an unresolved snapshot prompt with earlier actionability %s',
++  async (actionable) => {
++    const f = fixture()
++    f.seedItem(turn(1, 'running'))
++    f.seedItem({
++      ...message(2, ''),
++      body: {
++        kind: 'approval',
++        title: 'Run command?',
++        detail: null,
++        options: [{ id: 'yes', label: 'Allow' }],
++        resolution: { state: 'pending', selectedOptionId: null, resolvedBy: null, resolvedAt: null }
++      }
++    })
++    f.head(2)
++    expect(await f.read(20, () => actionable)).toEqual({
++      entries: [{ kind: 'approval', text: 'Run command?', pending: actionable }],
++      limited: false
++    })
++  }
++)
+diff --git a/src/main/native-chat/agent-session-wire/publication/history/agent-read-journal-page.ts b/src/main/native-chat/agent-session-wire/publication/history/agent-read-journal-page.ts
+index 199d6ae14c6faf7c485c30b59ca0c99ab4a34225..b499aecb2bc049369f4c4deabbad326771610190 100644
+--- a/src/main/native-chat/agent-session-wire/publication/history/agent-read-journal-page.ts
++++ b/src/main/native-chat/agent-session-wire/publication/history/agent-read-journal-page.ts
+@@ -25,7 +25,7 @@ export type AgentReadJournalPage = {
+  *  divider; sparse non-entry rows spend the window too, so they cannot cause an unbounded walk. */
+ export async function readAgentJournalPage(
+   journal: SqlAgentSessionJournal,
+-  request: { sessionId: string; limit: number },
++  request: { sessionId: string; limit: number; includeIds?: boolean },
+   waiting: (itemId: string) => boolean
+ ): Promise<AgentReadJournalPage> {
+   const frame = await readAgentSessionHistoryFrame(
+@@ -38,7 +38,7 @@ export async function readAgentJournalPage(
+     { scope: 'own-agent', acceptedUnopened: true }
+   )
+   const { page } = frame.result
+-  const shown = pageEntries(page.items, page.hasOlder, request.limit, waiting)
++  const shown = pageEntries(page.items, page.hasOlder, request.limit, waiting, request.includeIds === true)
+   const state = journalTurnState(
+     page.latestTurn,
+     frame.acceptedUnopened === true,
+@@ -58,7 +58,8 @@ function pageEntries(
+   items: readonly AgentJournalRenderItem[],
+   hasOlder: boolean,
+   limit: number,
+-  waiting: (itemId: string) => boolean
++  waiting: (itemId: string) => boolean,
++  includeIds: boolean
+ ): ShownEntries {
+   const page = new PageBudget(limit)
+   const newestFirst: AgentReadEntry[] = []
+@@ -70,7 +71,7 @@ function pageEntries(
+     ...(newest ? { newest } : {})
+   })
+   for (const item of items.toReversed()) {
+-    const entry = entryOf(item, waiting)
++    const entry = entryOf(item, waiting, includeIds)
+     if (entry) {
+       if (!page.admit(entry)) {
+         return shown(true)
+@@ -117,7 +118,8 @@ function journalTurnState(
+  *  too-large marker, said by Orca rather than the agent. */
+ function entryOf(
+   item: AgentJournalRenderItem,
+-  waiting: (itemId: string) => boolean
++  waiting: (itemId: string) => boolean,
++  includeIds: boolean
+ ): AgentReadEntry | null {
+   const entry: AgentReadEntry | null =
+     item.body.kind === 'status' && item.body.presentation === 'history-item-too-large'
+@@ -126,7 +128,7 @@ function entryOf(
+   if (!entry) {
+     return null
    }
--  const turnEnded = deps.turnContext?.turnEnded
--  if (turnEnded) {
-+  for (const [id, turnEnded, completionScope] of [
-+    ['host-turn-context', deps.turnContext?.turnEnded, undefined],
-+    ['host-answer-context', deps.turnContext?.answerEnded, 'turn']
-+  ] as const) {
-+    if (!turnEnded) continue
-     const installed = host
-     installed.subscribeTurnCompletions({
--      id: 'host-turn-context',
-+      id,
-+      completionScope,
-       emit: (event) => {
-         if (event.type === 'completion') {
-           const { sessionId, turnId, outcome } = event.completion
---- a/src/main/native-chat/agent-session-wire/structured-agent-session-turn-scope.test.ts
+-  const shown: AgentReadEntry = item.shortened ? { ...entry, shortened: true } : entry
++  const shown: AgentReadEntry = { ...entry, ...(includeIds ? { itemId: item.itemId } : {}), ...(item.shortened ? { shortened: true } : {}) }
+   if (entryBytes(shown) <= HISTORY_PAGE_CONTENT_BUDGET_BYTES) {
+     return shown
+   }
+diff --git a/src/main/native-chat/agent-session-wire/structured-agent-session-turn-context.ts b/src/main/native-chat/agent-session-wire/structured-agent-session-turn-context.ts
+index 4e92e2f95a12eb2947798b17015d503543b7a6ae..b74064706be651f1b4d56e6f88cd4074195cd583 100644
+--- a/src/main/native-chat/agent-session-wire/structured-agent-session-turn-context.ts
++++ b/src/main/native-chat/agent-session-wire/structured-agent-session-turn-context.ts
+@@ -48,6 +48,8 @@ export type StructuredAgentSessionTurnContext = {
+   mentions?: (sessionId: string, message: AgentJournalMessageItem) => Promise<string | null>
+   /** A person's message started a turn, whether or not it carries the plan (attachments don't). */
+   handedOver?: (sessionId: string, message: AgentJournalMessageItem) => void
++  /** The agent's own answer completed, independently of other ongoing work in the conversation. */
++  answerEnded?: StructuredAgentSessionTurnContext['turnEnded']
+   /** A turn in this conversation ended, whoever started it; `readItems` reads its journal. */
+   turnEnded?: (
+     sessionId: string,
+diff --git a/src/main/native-chat/agent-session-wire/structured-agent-session-turn-scope.test.ts b/src/main/native-chat/agent-session-wire/structured-agent-session-turn-scope.test.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..5f98b6cc6bee89aa26919c590a532d046f5f887a
+--- /dev/null
 +++ b/src/main/native-chat/agent-session-wire/structured-agent-session-turn-scope.test.ts
 @@ -0,0 +1,49 @@
 +import { describe, expect, it } from 'vitest'
@@ -954,14 +1371,297 @@
 +    expect(work).toHaveLength(1)
 +  })
 +})
---- a/src/main/native-chat/agent-session-wire/structured-agent-session-turn-context.ts
-+++ b/src/main/native-chat/agent-session-wire/structured-agent-session-turn-context.ts
-@@ -47,6 +47,8 @@
-   mentions?: (sessionId: string, message: AgentJournalMessageItem) => Promise<string | null>
-   /** A person's message started a turn, whether or not it carries the plan (attachments don't). */
-   handedOver?: (sessionId: string, message: AgentJournalMessageItem) => void
-+  /** The agent's own answer completed, independently of other ongoing work in the conversation. */
-+  answerEnded?: StructuredAgentSessionTurnContext['turnEnded']
-   /** A turn in this conversation ended, whoever started it; `readItems` reads its journal. */
-   turnEnded?: (
-     sessionId: string,
+diff --git a/src/main/runtime/agent-conversations/agent-conversation-read.ts b/src/main/runtime/agent-conversations/agent-conversation-read.ts
+index 4df475fa3c7cf80f64e58233bf4b77dd9771935b..b9c850a81ac2abbe3804c4296168c6e235a01396 100644
+--- a/src/main/runtime/agent-conversations/agent-conversation-read.ts
++++ b/src/main/runtime/agent-conversations/agent-conversation-read.ts
+@@ -29,7 +29,7 @@ import {
+ import type { ResolvedAgentConversation } from './agent-conversation-address'
+ import { AgentConversationRefusal } from './agent-conversation-refusal'
+ 
+-type ReadRequest = { limit?: number }
++type ReadRequest = { limit?: number; includeIds?: boolean }
+ 
+ /** One page of what an agent said, by its conversation, never by a pane: a chat's own history,
+  *  or a terminal agent's transcript. Reading needs no running agent and never starts one.
+@@ -45,14 +45,15 @@ export async function readAgentConversation(
+ ): Promise<AgentReadResult> {
+   const limit = request.limit ?? AGENT_READ_DEFAULT_LIMIT
+   return resolved.kind === 'chat'
+-    ? readChat(ctx, resolved, limit)
++    ? readChat(ctx, resolved, limit, request.includeIds)
+     : readTerminalTranscript(ctx, resolved.orcaSessionId, limit)
+ }
+ 
+ async function readChat(
+   ctx: RpcContext,
+   resolved: Extract<ResolvedAgentConversation, { kind: 'chat' }>,
+-  limit: number
++  limit: number,
++  includeIds?: boolean
+ ): Promise<AgentReadResult> {
+   const { record, store, orcaSessionId } = resolved
+   requireStructuredAgentAudience(ctx, record.provider)
+@@ -72,7 +73,7 @@ async function readChat(
+   }
+   const sessionId = running.sessionId
+   const host = await requireInstalledStructuredHost(ctx, sessionId)
+-  const page = await host.reads.agentReadPage(sessionId, limit)
++  const page = await host.reads.agentReadPage(sessionId, limit, includeIds)
+   return {
+     orcaSessionId,
+     kind: 'chat',
+diff --git a/src/main/runtime/agent-session/installation/structured-agent-session-host-assembly.ts b/src/main/runtime/agent-session/installation/structured-agent-session-host-assembly.ts
+index dbf63c55cf6126e6baf6777c6b42f5924f447bf8..81a8e28a25997d8a5f8f9ca5cb703c1629ec19ff 100644
+--- a/src/main/runtime/agent-session/installation/structured-agent-session-host-assembly.ts
++++ b/src/main/runtime/agent-session/installation/structured-agent-session-host-assembly.ts
+@@ -133,11 +133,15 @@ export async function installOnJournal(
+       onState: delivery.reconcile
+     })
+   }
+-  const turnEnded = deps.turnContext?.turnEnded
+-  if (turnEnded) {
++  for (const [id, turnEnded, completionScope] of [
++    ['host-turn-context', deps.turnContext?.turnEnded, undefined],
++    ['host-answer-context', deps.turnContext?.answerEnded, 'turn']
++  ] as const) {
++    if (!turnEnded) continue
+     const installed = host
+     installed.subscribeTurnCompletions({
+-      id: 'host-turn-context',
++      id,
++      completionScope,
+       emit: (event) => {
+         if (event.type === 'completion') {
+           const { sessionId, turnId, outcome } = event.completion
+diff --git a/src/main/runtime/orca-runtime-bots.ts b/src/main/runtime/orca-runtime-bots.ts
+index 454be56f9ada1538504ae7316b616242c1065435..3458e4ab7f32dcc42728bd938a9c3e4859701e9d 100644
+--- a/src/main/runtime/orca-runtime-bots.ts
++++ b/src/main/runtime/orca-runtime-bots.ts
+@@ -1,6 +1,7 @@
+ import type { BotSessionHooks } from '../bots/bot-turn-ended'
+ import { UNSET_BOT_SESSION_HOOKS } from '../bots/bot-session-hooks-unset'
+ import { sessionRepliesInSlack } from '../external-conversations/external-conversation-links'
++import { desktopVoiceAnswerContext } from '../bots/desktop-voice-continuations'
+ import { join } from 'node:path'
+ import type { Bot } from '../../shared/bot-types'
+ import type { AgentStatusOrchestrationContext } from '../../shared/agent-status/contracts/agent-status-types'
+@@ -268,6 +269,7 @@ export abstract class OrcaRuntimeWithBots extends OrcaRuntimeWithLinearCommands
+         recentChats: (botId, sessionId) => this.botSessions.recentChats(botId, sessionId),
+         unansweredQuestionNote: (sessionId, botId, clientMessageId) =>
+           this.botSessions.unansweredQuestionNote(sessionId, botId, clientMessageId),
++        answerEnded: desktopVoiceAnswerContext(this),
+         botChats: (bot, sessionId) => this.botSessions.chatsOf(bot, sessionId),
+         pairedBotRosters: this.pairedBotRosters.read,
+         clientName: (installationId) => listeningClients(this, installationId)[0]?.name ?? null,
+diff --git a/src/main/runtime/rpc/methods/bots.ts b/src/main/runtime/rpc/methods/bots.ts
+index a1a696561c9783e94711291ef96c9cd4d0b4d5fe..5e87c9c993376b924bfc7aab96875b1a5415b4c3 100644
+--- a/src/main/runtime/rpc/methods/bots.ts
++++ b/src/main/runtime/rpc/methods/bots.ts
+@@ -3,6 +3,7 @@ import {
+   BotAvatarRead,
+   BotAvatarUpload,
+   BotChatReset,
++  BotChatSend,
+   BotDelete,
+   BotRoster,
+   BotSessionStart,
+@@ -44,6 +45,9 @@ import { normalizeBotSidebarView } from '../../../../shared/bots/bot-sidebar-vie
+ import { OWNER_ACTS_FOR } from '../../../../shared/bots/bot-acts-for'
+ import { orcaSignInServer } from '../../../bots/orca-sign-in-server'
+ import { refuseUnsavedFolderDrafts } from '../../repositories/folder-workspace-deletion'
++import { chatThatTookIt } from '../../../bots/bot-automation-sessions'
++import { botChatTakingMail } from './bots-chats'
++import { agentJournalSubmissionKey } from '../../../../shared/agent-session/journal/agent-session-journal-item-key'
+ 
+ async function updateBot(params: BotUpdateParams, context: RpcContext) {
+   if (params.updates.slackMirror !== undefined) {
+@@ -103,6 +107,44 @@ async function newHomeChat(params: BotChatResetParams, context: RpcContext) {
+ 
+ // Off, nothing creates a bot or opens its Chat; listing, editing and deleting stay.
+ export const BOT_METHODS = [
++  defineMethod({
++    name: 'bots.chat.send',
++    permission: 'workspace',
++    params: BotChatSend,
++    handler: async ({ botId, text, chat, operationId }, context) => {
++      // The desktop assistant uses the local owner-token socket without an
++      // agent session. Agent-originated requests keep using orchestration mail.
++      if (context.orchestrationCaller) throw new InvalidArgumentError('Agent messages use orchestration mail')
++      if (context.caller?.kind !== 'local-cli') {
++        ownerOnly(context, 'Only the owner can send direct bot messages.')
++      }
++      const { runtime } = context
++      runtime.bots.assertEnabled()
++      const bot = runtime.bots.list().find((entry) => entry.id === botId)
++      if (!bot || bot.paused) throw new InvalidArgumentError('Bot is missing or paused')
++      const chats = runtimeBotChats(runtime)
++      const receipt = (sent: ReturnType<typeof chatThatTookIt>) => ({
++        ...sent, promptItemId: agentJournalSubmissionKey(sent.clientMessageId)
++      })
++      if (!chat) {
++        return receipt(chatThatTookIt(await chats.sendToChat(bot.id, text, undefined, undefined, operationId)))
++      }
++      let sessionId = chat
++      if (chat === 'new') {
++        // A retried request addresses the same new chat and the same admission ledger.
++        const hex = operationId.slice(14)
++        sessionId = `${hex.slice(0, 8)}-${hex.slice(8, 12)}-4${hex.slice(13, 16)}-8${hex.slice(17, 20)}-${hex.slice(20)}`
++        if (!(await botChatTakingMail(runtime, bot, sessionId))) {
++          await startBotSession(runtime, bot, { sessionId, actsFor: { actsFor: [...OWNER_ACTS_FOR] } })
++        }
++      } else {
++        const target = await botChatTakingMail(runtime, bot, chat)
++        if (!target) throw new InvalidArgumentError('Chat is closed or does not belong to this bot')
++        sessionId = target.sessionId
++      }
++      return receipt(chatThatTookIt(await chats.sendToSession(bot.id, sessionId, text, undefined, undefined, operationId)))
++    }
++  }),
+   defineMethod({
+     name: 'bots.list',
+     permission: 'workspace',
+diff --git a/src/main/runtime/rpc/methods/nix-desktop-bot.test.ts b/src/main/runtime/rpc/methods/nix-desktop-bot.test.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..ab92aa5c090dcc28aa690424b177362085c62f40
+--- /dev/null
++++ b/src/main/runtime/rpc/methods/nix-desktop-bot.test.ts
+@@ -0,0 +1,35 @@
++import '../dispatch/testing/unused-default-rpc-methods.test-fixture'
++import { expect, it, vi } from 'vitest'
++import { BOT_METHODS } from './bots'
++import { RpcDispatcher } from '../dispatcher'
++import { LOCAL_CLI_RPC_CALLER } from '../callers/rpc-caller-identity'
++import { makeTestBot } from '../../../bots/bot.test-fixture'
++import type { OrcaRuntimeService } from '../../orca-runtime'
++
++const { send } = vi.hoisted(() => ({
++  send: vi.fn(async () => ({
++    sessionId: 'shared-home', fingerprint: 'body',
++    outcome: { kind: 'sent', clientMessageId: 'prompt-id' }
++  }))
++}))
++vi.mock('../../../bots/bot-chat-session', async (original) => ({
++  ...(await original<object>()),
++  runtimeBotChats: () => ({ sendToChat: send })
++}))
++
++it('delivers unscoped desktop text as an owner turn in the shared Home Chat without a reply mailbox', async () => {
++  const bot = makeTestBot({ id: 'tohru', name: 'Tohru' })
++  // This path reads only the bot roster; no orchestration database or mailbox exists.
++  const runtime = {
++    getRuntimeId: () => 'runtime',
++    bots: { assertEnabled: () => {}, list: () => [bot] }
++  } as unknown as OrcaRuntimeService
++  const dispatcher = new RpcDispatcher({ runtime, methods: BOT_METHODS })
++  const operationId = '1795400000000-0123456789abcdef0123456789abcdef'
++  const result = await dispatcher.dispatch({
++    id: 'request', authToken: 'owner', method: 'bots.chat.send',
++    params: { botId: bot.id, text: '[tohru-desktop:voice]\nHello', operationId }
++  }, { caller: LOCAL_CLI_RPC_CALLER })
++  expect(result).toMatchObject({ ok: true, result: { sessionId: 'shared-home', clientMessageId: 'prompt-id' } })
++  expect(send).toHaveBeenCalledWith(bot.id, '[tohru-desktop:voice]\nHello', undefined, undefined, operationId)
++})
+diff --git a/src/main/runtime/rpc/methods/orchestration/messaging/send-methods.ts b/src/main/runtime/rpc/methods/orchestration/messaging/send-methods.ts
+index 0b451b8b1af12325a390cd60485df31b248ab820..892d7cc5ca71616ae5d8d0520066cd24277d0b21 100644
+--- a/src/main/runtime/rpc/methods/orchestration/messaging/send-methods.ts
++++ b/src/main/runtime/rpc/methods/orchestration/messaging/send-methods.ts
+@@ -1,4 +1,5 @@
+ import { defineOrchestrationMethod } from '../access/orchestration-method-access'
++import { rememberDesktopVoiceDispatch } from '../../../../../bots/desktop-voice-continuations'
+ import { OrchestrationError } from '../../../../orchestration/orchestration-error'
+ import { isGroupAddress } from '../../../../orchestration/addressing/groups/group-addressing'
+ import {
+@@ -285,6 +286,11 @@ export const ORCHESTRATION_SEND_METHODS = [
+           withSendWarnings: (sent) =>
+             finished?.receipt(withSendWarnings(sent)) ?? withSendWarnings(sent)
+         })
++        if (addressedDispatchId && sender.orcaSessionId) {
++          await rememberDesktopVoiceDispatch(runtime, addressedDispatchId, sender.orcaSessionId).catch((error: unknown) =>
++            console.warn('[desktop-voice] could not correlate worker continuation', error)
++          )
++        }
+         followThroughWorkerReport(
+           runtime,
+           db,
+diff --git a/src/main/runtime/rpc/methods/orchestration/worker/start/local-worker-start.ts b/src/main/runtime/rpc/methods/orchestration/worker/start/local-worker-start.ts
+index cdc25594225357520f2874f7c2ed32dc946b995a..cd351464397a69a54f13c2027e87348ca1697881 100644
+--- a/src/main/runtime/rpc/methods/orchestration/worker/start/local-worker-start.ts
++++ b/src/main/runtime/rpc/methods/orchestration/worker/start/local-worker-start.ts
+@@ -1,4 +1,5 @@
+ import { createLocalWorkerStartDispatch } from './local-worker-start-dispatch'
++import { rememberDesktopVoiceDispatch } from '../../../../../../bots/desktop-voice-continuations'
+ import { resolveLocalWorkerStartLaunch } from './launch/worker-opencode-model-preflight'
+ import type { OrcaRuntimeService } from '../../../../../orca-runtime'
+ import type { OrchestrationDb } from '../../../../../orchestration/db/orchestration-db'
+@@ -143,6 +144,7 @@ export async function startLocalWorker(args: {
+     agent,
+     launchReceipt: launch.receipt
+   })
++  await rememberDesktopVoiceDispatch(runtime, started.dispatch.id).catch((error: unknown) => console.warn('[desktop-voice] could not correlate worker origin', error))
+   releaseRetriedWorkerTerminal(runtime, db, params)
+   const task = started.task
+   let terminalHandle = params.terminal
+diff --git a/src/shared/agent-conversations/agent-conversation-contracts.ts b/src/shared/agent-conversations/agent-conversation-contracts.ts
+index 19fb87bcc1cdc493ce4d641bde1fbb7038366dc6..3318306eccb1c0c969d62e315bbd6d3207f00ed6 100644
+--- a/src/shared/agent-conversations/agent-conversation-contracts.ts
++++ b/src/shared/agent-conversations/agent-conversation-contracts.ts
+@@ -39,7 +39,7 @@ export type AgentShowResult = {
+ export type AgentReadTool = { name: string; state?: string }
+ 
+ /** Every entry may say `shortened`: its text was cut to fit one reply; the app keeps it whole. */
+-export type AgentReadEntry = AgentReadEntryBody & { shortened?: true }
++export type AgentReadEntry = AgentReadEntryBody & { shortened?: true; itemId?: string }
+ 
+ type AgentReadEntryBody =
+   /** `tools`: the tool calls a transcript message made, folded into its one entry. */
+diff --git a/src/shared/rpc-contract/agent-conversation-params.ts b/src/shared/rpc-contract/agent-conversation-params.ts
+index b836e6a635864a672ae2ab44d75eb8c1f57fb735..be23dd60e06d4b7dae0ea4041c39bbb49cc42366 100644
+--- a/src/shared/rpc-contract/agent-conversation-params.ts
++++ b/src/shared/rpc-contract/agent-conversation-params.ts
+@@ -21,6 +21,7 @@ export const AgentShowParams = lazyZodSchema(() =>
+ export const AgentReadParams = lazyZodSchema(() =>
+   z.object({
+     id: requiredString('Missing agent ID'),
++    includeIds: z.boolean().optional(),
+     limit: z.number().int().positive().max(AGENT_READ_MAX_LIMIT).optional()
+   })
+ )
+diff --git a/src/shared/rpc-contract/bots-params.ts b/src/shared/rpc-contract/bots-params.ts
+index c3fe09c466e474976ba3e6c8d2c191e7af4c50bc..df41671026bb4814b55c7c14408842926dd0b5bc 100644
+--- a/src/shared/rpc-contract/bots-params.ts
++++ b/src/shared/rpc-contract/bots-params.ts
+@@ -63,6 +63,13 @@ export const BotChatsSeen = lazyZodSchema(() =>
+ /** The bot's Chat: open it (created on first use), or reset it to a new conversation. */
+ export const BotChat = lazyZodSchema(() => z.object({ botId: requiredString('Missing bot id') }))
+ 
++export const BotChatSend = z.object({
++  botId: z.string().min(1),
++  text: z.string().trim().min(1).max(1000000),
++  chat: z.union([z.literal('new'), z.uuid()]).optional(),
++  operationId: z.string().regex(/^\d{13}-[a-f0-9]{32}$/)
++})
++
+ /** New Home Chat. `orca bot new-chat` from a bot's own chat names it by that chat instead. */
+ export const BotChatReset = lazyZodSchema(() =>
+   z.object({
+diff --git a/src/shared/rpc-contract/rpc-params-catalog.generated.ts b/src/shared/rpc-contract/rpc-params-catalog.generated.ts
+index 1ab3e109fe252a128c1c5211d03d1129443ea385..12b9771419b3fd52ff3e642e671925a6ec779acd 100644
+--- a/src/shared/rpc-contract/rpc-params-catalog.generated.ts
++++ b/src/shared/rpc-contract/rpc-params-catalog.generated.ts
+@@ -1,6 +1,7 @@
+ // GENERATED by config/scripts/generate-rpc-params-catalog.mjs. Do not edit;
+ // run `pnpm run generate:rpc-params-catalog`.
+ import type { z } from 'zod'
++import { BotChatSend } from './bots-params'
+ import { AntigravityChatAuthConfigSchema } from '../agent-accounts/antigravity/antigravity-chat-auth-config'
+ import { HostAccountLaunchEnvParams } from '../agent-launch/startup/host-account-launch-env'
+ import {
+@@ -1300,6 +1301,7 @@ export const RPC_PARAMS_BY_METHOD = {
+   'bots.avatar.upload': BotAvatarUpload,
+   'bots.chat.open': BotChat,
+   'bots.chat.reset': BotChatReset,
++  'bots.chat.send': BotChatSend,
+   'bots.chatTree': BotChatTreeRead,
+   'bots.chats': BotChats,
+   'bots.chats.own': BotChatsOwn,
