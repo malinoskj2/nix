@@ -50,18 +50,94 @@ index 1c791cb66da5b46d3afc6de57cb885057bff9d57..5612fd21b3fa87930fbcc5ec6de19d08
      path: ['bot', 'voice-ready'],
      hidden: true,
 diff --git a/src/main/bots/desktop-voice-continuations.ts b/src/main/bots/desktop-voice-continuations.ts
-index c6fa481d09cab5662262f9cd694c982d4e3d1d4e..822e34b21f18cc687395f155122713215a4bc470 100644
+index c6fa481..b0e0c42 100644
 --- a/src/main/bots/desktop-voice-continuations.ts
 +++ b/src/main/bots/desktop-voice-continuations.ts
-@@ -20,7 +20,7 @@ import type { JournalSqlReads } from '../native-chat/agent-session-journal/journ
+@@ -14,13 +14,16 @@ import { requireStructuredHost } from './bot-chat-session'
+ import { readAgentJournalTurnOutcome } from '../../shared/agent-session/lifecycle/records/agent-session-turn-record'
+ import { isQuietBotResult } from '../../shared/bot-quiet-result'
+ import { desktopVoiceTasks, runDesktopAssistant } from './desktop-voice-task-delivery'
++import { SETUP_WAIT_GATE_MAX_MS } from '../../shared/agent-launch/startup/setup-wait-output-gate'
+ import { agentJournalSubmissionKey } from '../../shared/agent-session/journal/agent-session-journal-item-key'
+ import type { JournalSqlReads } from '../native-chat/agent-session-journal/journal-sql-reads'
+ 
  type Origin = { chat: string; request: string }
  const MAX_LINKS = 512
  const MAX_AGE = 24 * 60 * 60 * 1000
 -function trace(stage: string, fields: Record<string, string | boolean | null>): void {
++// Allow a full Setup gate, the terminal readiness window, and time for placement and handover.
++const WORKER_LAUNCH_VOICE_WINDOW_MS = SETUP_WAIT_GATE_MAX_MS + 20 * 60_000
 +function trace(stage: string, fields: Record<string, string | number | boolean | null>): void {
    console.info('[desktop-voice]', JSON.stringify({ stage, wall_ms: Date.now(), ...fields }))
  }
  
+@@ -225,35 +228,43 @@ export async function rememberDesktopVoiceDispatch(
+ /** Fixed truthful lifecycle updates run outside the Home model turn. No worker mail is read aloud. */
+ export async function announceDesktopVoiceWorkerLaunch(
+   dispatch: string,
+-  state: 'accepted' | 'ready' | 'failed' | 'cancelled' | 'unknown'
++  state: 'accepted' | 'ready' | 'failed' | 'cancelled' | 'unknown',
++  isCurrent: () => boolean
+ ): Promise<void> {
+   const origin = continuations.dispatchOrigin(dispatch)
+   if (!origin) return
+   const task = `dispatch:${dispatch}`
+   if (state !== 'accepted' && !desktopVoiceTasks.hasTask(origin, task)) return
+   try {
+-    await desktopVoiceTasks.publish(origin, {
+-      task,
+-      sequence: state === 'accepted' ? 1 : 2,
+-      kind:
+-        state === 'accepted'
+-          ? 'ack'
+-          : state === 'cancelled'
+-            ? 'cancelled'
+-            : state === 'failed'
+-              ? 'failed'
+-              : 'progress',
+-      text:
+-        state === 'accepted'
+-          ? 'I have accepted that work. It is being set up, and we can keep talking.'
+-          : state === 'ready'
+-            ? 'The background worker is ready and has received the task.'
+-            : state === 'unknown'
+-              ? 'The launch is not confirmed yet. I have kept its task record for inspection.'
+-              : state === 'cancelled'
+-                ? 'The background launch was cancelled.'
+-                : 'The background worker could not start. The task record has the details.'
+-    })
++    await desktopVoiceTasks.publish(
++      origin,
++      {
++        task,
++        sequence: state === 'accepted' ? 1 : 2,
++        kind:
++          state === 'accepted'
++            ? 'ack'
++            : state === 'cancelled'
++              ? 'cancelled'
++              : state === 'failed'
++                ? 'failed'
++                : 'progress',
++        text:
++          state === 'accepted'
++            ? 'I have accepted that work. It is being set up, and we can keep talking.'
++            : state === 'ready'
++              ? 'The background worker is ready and has received the task.'
++              : state === 'unknown'
++                ? 'The launch is not confirmed yet. I have kept its task record for inspection.'
++                : state === 'cancelled'
++                  ? 'The background launch was cancelled.'
++                  : 'The background worker could not start. The task record has the details.'
++      },
++      {
++        retainRequestForMs: state === 'accepted' ? WORKER_LAUNCH_VOICE_WINDOW_MS : undefined,
++        isCurrent: state === 'cancelled' ? undefined : isCurrent
++      }
++    )
+   } catch {
+     // Speech failure never changes the durable task result or retries an uncertain IPC write.
+     trace('launch_speech_dropped', { dispatch, state })
 diff --git a/src/main/bots/desktop-voice-side.test.ts b/src/main/bots/desktop-voice-side.test.ts
 new file mode 100644
 index 0000000000000000000000000000000000000000..b94fbbbc1efaa3584d997668f2d58a25f15f4a22

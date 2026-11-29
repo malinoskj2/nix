@@ -357,6 +357,7 @@ stdenv.mkDerivation (finalAttrs: {
       src/main/runtime/orchestration/terminal-authority/structured-sessions/structured-chat-worker-start.test.ts \
       src/main/runtime/orchestration/terminal-authority/structured-sessions/structured-chat-worker-start-unknown.test.ts \
       src/main/runtime/orchestration/terminal-authority/structured-sessions/structured-chat-worker-reuse.test.ts \
+      src/main/runtime/rpc/methods/orchestration/worker/start/readiness/worker-start-background-readiness.test.ts \
       src/cli/arguments/args.test.ts \
       src/cli/orchestration/agent-view.test.ts \
       src/main/runtime/rpc/orchestration/callers/orchestration-session-voice-caller.test.ts \

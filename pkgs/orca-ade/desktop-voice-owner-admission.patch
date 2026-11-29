@@ -491,7 +491,7 @@ index b2ad2f315e1ed93a4356c819587cb4ec01a22ab3..a8e59864d5036af5d9dff5aa02b21d30
      trace('completion_duplicate', { chat, completion: summary.completion })
      return
 diff --git a/src/main/bots/desktop-voice-task-queue.test.ts b/src/main/bots/desktop-voice-task-queue.test.ts
-index e2855396f09096d809b383dbfe7aa03719d49665..3a99e9912f59e48fb13200857ced3d0f1df9438e 100644
+index e285539..b479d4f 100644
 --- a/src/main/bots/desktop-voice-task-queue.test.ts
 +++ b/src/main/bots/desktop-voice-task-queue.test.ts
 @@ -69,7 +69,7 @@ it('fences in-flight delivery and readiness when the owner supersedes a request'
@@ -503,11 +503,96 @@ index e2855396f09096d809b383dbfe7aa03719d49665..3a99e9912f59e48fb13200857ced3d0f
    const ready = queue.ready(origin)
    queue.ownerTurn(origin.chat)
    expect(unchanged()).toBe(false)
+@@ -122,3 +122,68 @@ it('validates the authoring boundary before anything enters the speech channel',
+     expect(BotVoiceTask.safeParse({ ...base, ...patch }).success).toBe(false)
+   }
+ })
++
++it('delivers one worker update after the normal request lifetime and a full Setup window', async () => {
++  let now = 0
++  const delivered: string[] = []
++  const queue = new DesktopVoiceTaskQueue(
++    async (_, update) => {
++      delivered.push(update.kind)
++    },
++    () => now
++  )
++  const task = 'dispatch:slow'
++  const setupWindow = 2 * 60 * 60_000
++  await queue.ready(origin)
++  await queue.publish(origin, event('ack', 1, task), { retainRequestForMs: setupWindow + 60_000 })
++
++  // Another request causes the queue to prune expired requests.
++  now = 11 * 60_000
++  await queue.ready({ ...origin, chat: 'other-chat' })
++  now = setupWindow
++  expect(queue.hasTask(origin, task)).toBe(true)
++  const failed = event('failed', 2, task)
++  expect(await queue.publish(origin, failed)).toBe('dispatched')
++  expect(await queue.publish(origin, failed)).toBe('replay')
++  expect(delivered).toEqual(['ack', 'failed'])
++})
++
++it('does not speak a queued worker update after the worker stops', async () => {
++  const delivered: string[] = []
++  const queue = new DesktopVoiceTaskQueue(async (_, update) => {
++    delivered.push(update.kind)
++  })
++  let running = true
++  const task = 'dispatch:stopped'
++  const isCurrent = () => running
++  await queue.publish(origin, event('ack', 1, task), { isCurrent })
++  await queue.publish(origin, event('progress', 2, task), { isCurrent })
++  running = false
++  await queue.ready(origin)
++  expect(delivered).toEqual([])
++})
++
++it('retires a long-running voice request when a new owner turn supersedes it', async () => {
++  let now = 0
++  const delivered: string[] = []
++  const queue = new DesktopVoiceTaskQueue(
++    async (request, update) => {
++      delivered.push(request.request + ':' + update.kind)
++    },
++    () => now
++  )
++  const task = 'dispatch:superseded'
++  await queue.ready(origin)
++  await queue.publish(origin, event('ack', 1, task), { retainRequestForMs: 2 * 60 * 60_000 })
++  now = 11 * 60_000
++  expect(queue.hasTask(origin, task)).toBe(true)
++
++  queue.ownerTurn(origin.chat)
++  expect(queue.hasTask(origin, task)).toBe(false)
++  const newer = { ...origin, request: 'orca:new-voice-request' }
++  await queue.ready(newer)
++  await queue.publish(newer, event('ack', 1, task))
++
++  await expect(queue.publish(origin, event('failed', 2, task))).rejects.toThrow('superseded')
++  expect(delivered).toEqual(['orca:voice-request:ack', 'orca:new-voice-request:ack'])
++})
 diff --git a/src/main/bots/desktop-voice-task-queue.ts b/src/main/bots/desktop-voice-task-queue.ts
-index c7715422e3c5e7fcc3fdf7d61349767007f77b83..d22bb0dc0bed7ccb03c19928a73183c52c4341b3 100644
+index c771542..2e22692 100644
 --- a/src/main/bots/desktop-voice-task-queue.ts
 +++ b/src/main/bots/desktop-voice-task-queue.ts
-@@ -17,7 +17,7 @@ type Request = {
+@@ -3,11 +3,13 @@ import type {
+   DesktopVoiceTask
+ } from '../../shared/rpc-contract/bot-voice-params'
+ 
+-type Pending = { event: DesktopVoiceTask; at: number }
++const REQUEST_LIFETIME_MS = 10 * 60_000
++
++type Pending = { event: DesktopVoiceTask; at: number; isCurrent?: () => boolean }
+ type Task = { sequence: number; terminal: boolean }
+ type Request = {
+   origin: DesktopVoiceOrigin
+-  at: number
++  expiresAt: number
+   ready: boolean
+   taskMode: boolean
+   tasks: Map<string, Task>
+@@ -17,7 +19,7 @@ type Request = {
  
  export class DesktopVoiceTaskQueue {
    private readonly requests = new Map<string, Request>()
@@ -516,7 +601,7 @@ index c7715422e3c5e7fcc3fdf7d61349767007f77b83..d22bb0dc0bed7ccb03c19928a73183c5
  
    constructor(
      private readonly deliver: (
-@@ -28,13 +28,29 @@ export class DesktopVoiceTaskQueue {
+@@ -28,27 +30,45 @@ export class DesktopVoiceTaskQueue {
    ) {}
  
    ownerTurn(chat: string): void {
@@ -542,14 +627,81 @@ index c7715422e3c5e7fcc3fdf7d61349767007f77b83..d22bb0dc0bed7ccb03c19928a73183c5
 +    }
 +    const revision = this.revisions.get(chat)
 +    return () => this.revisions.get(chat) === revision
-+  }
-+
-+  hasTask(origin: DesktopVoiceOrigin, task: string): boolean {
-+    const state = this.requests.get(origin.chat)
-+    return state?.origin.request === origin.request && state.tasks.has(task)
    }
  
-   taskMode(origin: DesktopVoiceOrigin): boolean {
+-  taskMode(origin: DesktopVoiceOrigin): boolean {
++  hasTask(origin: DesktopVoiceOrigin, task: string): boolean {
+     const state = this.requests.get(origin.chat)
+     return (
+       state?.origin.request === origin.request &&
+-      state.taskMode &&
+-      this.clock() - state.at <= 600000
++      this.clock() <= state.expiresAt &&
++      state.tasks.has(task)
++    )
++  }
++
++  taskMode(origin: DesktopVoiceOrigin): boolean {
++    const state = this.requests.get(origin.chat)
++    return (
++      state?.origin.request === origin.request && state.taskMode && this.clock() <= state.expiresAt
+     )
+   }
+ 
+   private state(origin: DesktopVoiceOrigin): Request {
+     for (const [chat, state] of this.requests) {
+-      if (this.clock() - state.at > 600000) {
++      if (this.clock() > state.expiresAt) {
+         this.requests.delete(chat)
+       }
+     }
+@@ -62,7 +82,7 @@ export class DesktopVoiceTaskQueue {
+       }
+       state = {
+         origin,
+-        at: this.clock(),
++        expiresAt: this.clock() + REQUEST_LIFETIME_MS,
+         ready: false,
+         taskMode: false,
+         tasks: new Map(),
+@@ -82,7 +102,8 @@ export class DesktopVoiceTaskQueue {
+ 
+   async publish(
+     origin: DesktopVoiceOrigin,
+-    event: DesktopVoiceTask
++    event: DesktopVoiceTask,
++    options?: { retainRequestForMs?: number; isCurrent?: () => boolean }
+   ): Promise<'pending' | 'dispatched' | 'replay'> {
+     const state = this.state(origin)
+     const task = state.tasks.get(event.task)
+@@ -92,6 +113,9 @@ export class DesktopVoiceTaskQueue {
+     if (!task && (event.kind !== 'ack' || state.tasks.size >= 8)) {
+       throw new Error('A task must start with acknowledgement; at most eight tasks per request')
+     }
++    if (event.kind === 'ack' && options?.retainRequestForMs !== undefined) {
++      state.expiresAt = Math.max(state.expiresAt, this.clock() + options.retainRequestForMs)
++    }
+     state.tasks.set(event.task, {
+       sequence: event.sequence,
+       terminal: event.kind === 'done' || event.kind === 'failed' || event.kind === 'cancelled'
+@@ -99,7 +123,7 @@ export class DesktopVoiceTaskQueue {
+     state.pending = state.pending.filter(
+       ({ event: queued }) => queued.task !== event.task || queued.kind === 'ack'
+     )
+-    state.pending.push({ event, at: this.clock() })
++    state.pending.push({ event, at: this.clock(), isCurrent: options?.isCurrent })
+     if (!state.ready) {
+       return 'pending'
+     }
+@@ -129,7 +153,7 @@ export class DesktopVoiceTaskQueue {
+       if (!next) {
+         return
+       }
+-      if (this.clock() - next.at > 30000) {
++      if (this.clock() - next.at > 30000 || (next.isCurrent && !next.isCurrent())) {
+         continue
+       }
+       // Consume before IPC: a failed process may already have delivered its payload.
 diff --git a/src/main/native-chat/agent-session-journal/journal-domain-consumer-reads.ts b/src/main/native-chat/agent-session-journal/journal-domain-consumer-reads.ts
 index ef1e886505d8d4f794738b4a1026b4404659337d..3849b3fb5660368acf911a594c3e15757a874f97 100644
 --- a/src/main/native-chat/agent-session-journal/journal-domain-consumer-reads.ts
@@ -1710,7 +1862,7 @@ index 7cc66d25f8e6942178b5a05b04cbd8e33d374f7c..522beda9a1152ec387b247aa78bbe294
      resolvedWorktreeId: resolvedWorktreeId ?? null,
      name: params.name ?? null,
 diff --git a/src/main/runtime/rpc/methods/orchestration/worker/start/local-worker-start.ts b/src/main/runtime/rpc/methods/orchestration/worker/start/local-worker-start.ts
-index cd35146..0249134 100644
+index cd35146..ec1d321 100644
 --- a/src/main/runtime/rpc/methods/orchestration/worker/start/local-worker-start.ts
 +++ b/src/main/runtime/rpc/methods/orchestration/worker/start/local-worker-start.ts
 @@ -1,5 +1,9 @@
@@ -1752,7 +1904,7 @@ index cd35146..0249134 100644
  }): Promise<unknown> {
    const { runtime, db, coordinator, callerSession, orchestrationMutation } = args
    const recordStart = prepareWorkerStartCard(runtime, callerSession)
-@@ -144,8 +160,19 @@ export async function startLocalWorker(args: {
+@@ -144,8 +160,25 @@ export async function startLocalWorker(args: {
      agent,
      launchReceipt: launch.receipt
    })
@@ -1770,11 +1922,17 @@ index cd35146..0249134 100644
 +  await rememberDesktopVoiceDispatch(runtime, started.dispatch.id).catch((error: unknown) =>
 +    console.warn('[desktop-voice] could not correlate worker origin', error)
 +  )
-+  if (params.background) await announceDesktopVoiceWorkerLaunch(started.dispatch.id, 'accepted')
++  const voiceLaunchStillCurrent = (): boolean => {
++    const state = db.getWorkerDispatch(started.dispatch.id)?.state
++    return state !== undefined && !['stopping', 'stopped', 'stop_unknown', 'abandoned'].includes(state)
++  }
++  if (params.background) {
++    await announceDesktopVoiceWorkerLaunch(started.dispatch.id, 'accepted', voiceLaunchStillCurrent)
++  }
    const task = started.task
    let terminalHandle = params.terminal
    let placed: Awaited<ReturnType<typeof placeWorkerAgent>> | undefined
-@@ -153,6 +180,11 @@ export async function startLocalWorker(args: {
+@@ -153,6 +186,11 @@ export async function startLocalWorker(args: {
    const onStage = (stage: string) => {
      failedStage = stage
    }
@@ -1786,7 +1944,7 @@ index cd35146..0249134 100644
    let result: unknown
    const failStart = (error: unknown, stage = failedStage): Promise<unknown> =>
      failWorkerStartWithReceipt({
-@@ -169,7 +201,7 @@ export async function startLocalWorker(args: {
+@@ -169,7 +207,7 @@ export async function startLocalWorker(args: {
        mode,
        warning: joinWorkerStartWarnings(retryLaunchWarning, placed?.warning)
      })
@@ -1795,7 +1953,7 @@ index cd35146..0249134 100644
      closeFailedSetupOnceRetryReady(runtime, db, params.retryOf, outcome)
      recordWorkerStartOutcome(recordStart, outcome, {
        reusedTerminal: Boolean(params.terminal),
-@@ -180,8 +212,21 @@ export async function startLocalWorker(args: {
+@@ -180,8 +218,21 @@ export async function startLocalWorker(args: {
        agent: agent ?? null,
        followUp: args.followUp && { of: args.followUp.of, reopened: Boolean(placed?.reopened) }
      })
@@ -1804,11 +1962,11 @@ index cd35146..0249134 100644
 +    }
 +    const { state } = outcome
 +    if (state === 'ready' || state === 'failed') {
-+      await announceDesktopVoiceWorkerLaunch(started.dispatch.id, state)
-+    } else if (state === 'stopped' || state === 'abandoned') {
-+      await announceDesktopVoiceWorkerLaunch(started.dispatch.id, 'cancelled')
-+    } else if (state === 'outcome_unknown' || state === 'stop_unknown') {
-+      await announceDesktopVoiceWorkerLaunch(started.dispatch.id, 'unknown')
++      await announceDesktopVoiceWorkerLaunch(started.dispatch.id, state, voiceLaunchStillCurrent)
++    } else if (state === 'stopped' || state === 'abandoned' || state === 'stop_unknown') {
++      await announceDesktopVoiceWorkerLaunch(started.dispatch.id, 'cancelled', voiceLaunchStillCurrent)
++    } else if (state === 'outcome_unknown') {
++      await announceDesktopVoiceWorkerLaunch(started.dispatch.id, 'unknown', voiceLaunchStillCurrent)
 +    }
    }
    try {
@@ -1817,7 +1975,7 @@ index cd35146..0249134 100644
      placed = await placeWorkerAgent({
        runtime,
        db,
-@@ -200,6 +245,7 @@ export async function startLocalWorker(args: {
+@@ -200,6 +251,7 @@ export async function startLocalWorker(args: {
        followUp:
          retained && followUp && !terminal ? { ...followUp, reopen: retained.publish } : followUp
      })
@@ -1825,7 +1983,7 @@ index cd35146..0249134 100644
      // New worktrees resolve host support after creation, so the final mode receipt may differ from preflight.
      mode = placed.mode
      resolvedWorktree = placed.worktree
-@@ -257,6 +303,7 @@ export async function startLocalWorker(args: {
+@@ -257,6 +309,7 @@ export async function startLocalWorker(args: {
        })
      }
      const handOver = async (deliveryDeadline = readinessDeadline): Promise<unknown> => {
@@ -1833,7 +1991,7 @@ index cd35146..0249134 100644
        bindTerminal()
        if (workerChat) {
          rebindReusedStructuredWorker(handle, db)
-@@ -304,8 +351,49 @@ export async function startLocalWorker(args: {
+@@ -304,8 +357,49 @@ export async function startLocalWorker(args: {
        fail: failStart
      })
    } catch (error) {
@@ -2010,7 +2168,7 @@ index 738ce2c237efe0618157d7f33dd9330ed7d62771..90db569a913d313ef000dfcd1f0ddacc
        /** What the creator started this worker for (`bot-item:<uid>`), checked by its owner before the
         *  start and kept on the Dispatch; opaque to orchestration. */
 diff --git a/src/main/runtime/rpc/methods/orchestration/worker/start/readiness/placed-worker-readiness.ts b/src/main/runtime/rpc/methods/orchestration/worker/start/readiness/placed-worker-readiness.ts
-index 8e61cb5..eefcaae 100644
+index 8e61cb5..2c2efbe 100644
 --- a/src/main/runtime/rpc/methods/orchestration/worker/start/readiness/placed-worker-readiness.ts
 +++ b/src/main/runtime/rpc/methods/orchestration/worker/start/readiness/placed-worker-readiness.ts
 @@ -40,7 +40,7 @@ export async function handOverWhenReady(
@@ -2022,7 +2180,7 @@ index 8e61cb5..eefcaae 100644
      fail: (error: unknown, failedStage?: string) => Promise<unknown>
    }
  ): Promise<unknown> {
-@@ -89,11 +89,11 @@ export async function handOverWhenReady(
+@@ -89,11 +89,12 @@ export async function handOverWhenReady(
          // A fresh budget; a structured agent only starts now, under its host's own startup ceiling.
          return args.handOver(Date.now() + args.timeoutMs)
        })()
@@ -2030,9 +2188,137 @@ index 8e61cb5..eefcaae 100644
 +      await args.onHandedOver(await handedOver.catch((error: unknown) => args.fail(error)))
      },
      bindTerminal: args.bindTerminal,
++    onSettled: args.onHandedOver,
      fail: async (error, failedStage) => {
 -      await args.fail(error, failedStage)
 +      await args.onHandedOver(await args.fail(error, failedStage))
      }
    })
  }
+diff --git a/src/main/runtime/rpc/methods/orchestration/worker/start/readiness/worker-start-background-readiness.ts b/src/main/runtime/rpc/methods/orchestration/worker/start/readiness/worker-start-background-readiness.ts
+index 9c8525d..7c8358d 100644
+--- a/src/main/runtime/rpc/methods/orchestration/worker/start/readiness/worker-start-background-readiness.ts
++++ b/src/main/runtime/rpc/methods/orchestration/worker/start/readiness/worker-start-background-readiness.ts
+@@ -92,6 +92,8 @@ export type AwaitingWorkerStart = {
+   handOver: (ready: RuntimeTerminalWait | Awaited<ReturnType<StructuredSetupWait>>) => Promise<void>
+   /** Records the terminal as this worker's own, as a hand-over does first. */
+   bindTerminal: () => void
++  /** Publishes the outcome after the wait settled a failure and kept its terminal open. */
++  onSettled: (worker: ReturnType<OrchestrationDb['failWorkerStart']>) => void | Promise<void>
+   /** Fails the start as the caller's own failure would. */
+   fail: (error: unknown, failedStage: string) => Promise<void>
+ }
+@@ -142,7 +144,7 @@ async function watch(start: AwaitingWorkerStart, signal: AbortSignal, clock: Rea
+   const expire = async () => {
+     await (clock.setupFailed()
+       ? start.fail(new Error('Setup failed, so its agent never started.'), 'setup_wait')
+-      : failNeverReady(start))
++      : failNeverReady(start, awaiting))
+   }
+   try {
+     let blocked = start.blockedReason
+@@ -290,11 +292,10 @@ function readyClock(setupEnd: SetupEndWatch | null, launchedAt: number): ReadyCl
+ }
+ 
+ /** Ten minutes on, the start fails once with what its screen shows; the terminal stays for a look. */
+-async function failNeverReady(start: AwaitingWorkerStart): Promise<void> {
++async function failNeverReady(start: AwaitingWorkerStart, awaiting: () => boolean): Promise<void> {
+   const { runtime, db, dispatchId, terminalHandle } = start
+   const screen = await readWorkerStartScreen(runtime, terminalHandle)
+-  const worker = db.getWorkerDispatch(dispatchId)
+-  if (worker?.state !== 'starting' || worker.stage !== WORKER_AWAITING_AGENT_STAGE) {
++  if (!awaiting()) {
+     return
+   }
+   // The terminal stays open, so worker-release must find it as this worker's to close it.
+@@ -308,9 +309,13 @@ async function failNeverReady(start: AwaitingWorkerStart): Promise<void> {
+     'agent_readiness',
+     `Its agent wasn't ready within ${deadlineText()}, so Orca never typed its brief.`
+   )
+-  reportNeverReadyWorkerStart(db, failed, screen, (handle, type) =>
+-    runtime.notifyMessageArrived(handle, type)
+-  )
++  try {
++    reportNeverReadyWorkerStart(db, failed, screen, (handle, type) =>
++      runtime.notifyMessageArrived(handle, type)
++    )
++  } finally {
++    await start.onSettled(failed)
++  }
+ }
+ 
+ /** Whether the pane still shows a screen only a person can answer: one tail read, no waiter kept. */
+diff --git a/src/main/runtime/rpc/methods/orchestration/worker/start/readiness/worker-start-background-readiness.test.ts b/src/main/runtime/rpc/methods/orchestration/worker/start/readiness/worker-start-background-readiness.test.ts
+index 64a7e0f..ca8d16f 100644
+--- a/src/main/runtime/rpc/methods/orchestration/worker/start/readiness/worker-start-background-readiness.test.ts
++++ b/src/main/runtime/rpc/methods/orchestration/worker/start/readiness/worker-start-background-readiness.test.ts
+@@ -13,6 +13,8 @@ import {
+   type AwaitingWorkerStart
+ } from './worker-start-background-readiness'
+ 
++import { cancelWorkerStartWait } from './worker-start-waits'
++
+ vi.mock('../../../../../../orchestration/workers/turn-stops/awaiting-worker-start-report', () => ({
+   reportBlockedWorkerStart: vi.fn(async () => {}),
+   reportNeverReadyWorkerStart: vi.fn(),
+@@ -88,7 +90,8 @@ function answeredPromptWorker(answeredAt: number) {
+     blockedReason: 'codex-trust-workspace',
+     handOver,
+     bindTerminal: () => {},
+-    fail: vi.fn(async () => {})
++    fail: vi.fn(async () => {}),
++    onSettled: vi.fn()
+   })
+   return { handOver, db, repaint: pane.repaint }
+ }
+@@ -148,10 +151,11 @@ describe('a worker start waiting on a startup prompt', () => {
+   })
+ 
+   /** Runs a start whose prompt never clears past its 10-minute deadline. */
+-  async function neverReady(liveIncarnation?: string) {
++  async function neverReady(liveIncarnation?: string, stop = false) {
+     vi.useFakeTimers()
+     const started = startingDispatch(liveIncarnation)
+     const { db, dispatchId, identity, bindTerminal } = started
++    const onSettled = vi.fn()
+     awaitWorkerAgentInBackground({
+       runtime: promptPane(() => false).runtime,
+       db,
+@@ -163,19 +167,34 @@ describe('a worker start waiting on a startup prompt', () => {
+       blockedReason: 'codex-trust-workspace',
+       handOver: vi.fn(async () => {}),
+       bindTerminal,
+-      fail: vi.fn(async () => {})
++      fail: vi.fn(async () => {}),
++      onSettled
+     })
++    if (stop) {
++      db.beginWorkerStop(dispatchId, 'test-runtime')
++      cancelWorkerStartWait(dispatchId)
++      db.settleWorkerStop(dispatchId)
++    }
+     await vi.advanceTimersByTimeAsync(11 * 60_000)
+-    return started
++    return { ...started, onSettled }
+   }
+ 
+   it('leaves a start that never got ready releasable: its open terminal is bound as its own', async () => {
+-    const { db, dispatchId, identity } = await neverReady()
++    const { db, dispatchId, identity, onSettled } = await neverReady()
+     expect(db.getWorkerDispatch(dispatchId)).toMatchObject({
+       state: 'failed',
+       agent_terminal_handle: identity.handle
+     })
+     expect(db.isDispatchProcessCurrent({ dispatchId, ...identity })).toBe(true)
++    expect(onSettled).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ state: 'failed' }))
++    await vi.advanceTimersByTimeAsync(2 * 60 * 60_000)
++    expect(onSettled).toHaveBeenCalledTimes(1)
++  })
++
++  it('does not publish a readiness failure after the worker is stopped', async () => {
++    const { db, dispatchId, onSettled } = await neverReady(undefined, true)
++    expect(db.getWorkerDispatch(dispatchId)?.state).toBe('stopped')
++    expect(onSettled).not.toHaveBeenCalled()
+   })
+ 
+   it('never binds a process that replaced the one the start created', async () => {
