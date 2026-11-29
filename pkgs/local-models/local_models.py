@@ -575,7 +575,12 @@ class Sync:
 
     def file_failure(self, file, error, gated):
         from httpx import HTTPStatusError
-        from huggingface_hub.errors import GatedRepoError, HfHubHTTPError, LocalTokenNotFoundError, RepositoryNotFoundError
+        from huggingface_hub.errors import (
+            GatedRepoError,
+            HfHubHTTPError,
+            LocalTokenNotFoundError,
+            RepositoryNotFoundError,
+        )
 
         kind = type(error).__name__
         detail = kind
