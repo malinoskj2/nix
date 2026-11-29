@@ -4397,6 +4397,80 @@
       "compatibility": "unverified",
       "loader": "NVlabs/Sana Open-H3-Regenerate-2K/IC infer.py --weights PROJECT_WEIGHTS; link to $MODEL_ROOT/by-name/open-h3-regenerate-2k-ic and prepare sharp/lms_curve.bin as described in docs/local-models.md"
     },
+    "umt5-xxl-tokenizer": {
+      "enabled": true,
+      "kind": "component",
+      "store": "media",
+      "files": [
+        {
+          "repository": "google/umt5-xxl",
+          "revision": "66cb9e7e85526fe440a945569e42c72fb6cbc0ad",
+          "path": "special_tokens_map.json",
+          "target": "special_tokens_map.json",
+          "size": 6623,
+          "gitSha1": "9b23a4a3e8026c3c6022e1f35ffd117a2f72dd76",
+          "imports": []
+        },
+        {
+          "repository": "google/umt5-xxl",
+          "revision": "66cb9e7e85526fe440a945569e42c72fb6cbc0ad",
+          "path": "spiece.model",
+          "target": "spiece.model",
+          "size": 4548313,
+          "sha256": "e3909a67b780650b35cf529ac782ad2b6b26e6d1f849d3fbb6a872905f452458",
+          "imports": []
+        },
+        {
+          "repository": "google/umt5-xxl",
+          "revision": "66cb9e7e85526fe440a945569e42c72fb6cbc0ad",
+          "path": "tokenizer.json",
+          "target": "tokenizer.json",
+          "size": 16853013,
+          "sha256": "af904105ce1071b1202bba0059a841f4a7b85b48b6ec179c4948e3483476e0dd",
+          "imports": []
+        },
+        {
+          "repository": "google/umt5-xxl",
+          "revision": "66cb9e7e85526fe440a945569e42c72fb6cbc0ad",
+          "path": "tokenizer_config.json",
+          "target": "tokenizer_config.json",
+          "size": 6841,
+          "gitSha1": "c1a696560218c243e01e37c5f9cd5c368db936df",
+          "imports": []
+        }
+      ],
+      "dependencies": [],
+      "compatibility": "unverified",
+      "loader": "Transformers T5 tokenizer directory for LYRA_TOKENIZER; the Lyra 2.0 encoder weights come from the lyra-2.0 alias"
+    },
+    "da3nested-giant-large-1.1": {
+      "enabled": true,
+      "kind": "checkpoint",
+      "store": "media",
+      "files": [
+        {
+          "repository": "depth-anything/DA3NESTED-GIANT-LARGE-1.1",
+          "revision": "b2359bdf726fb44ef62acca04d629dcf158053e7",
+          "path": "config.json",
+          "target": "config.json",
+          "size": 3113,
+          "gitSha1": "0c9ba5b7641a989502f845180f03b09c632f8f09",
+          "imports": []
+        },
+        {
+          "repository": "depth-anything/DA3NESTED-GIANT-LARGE-1.1",
+          "revision": "b2359bdf726fb44ef62acca04d629dcf158053e7",
+          "path": "model.safetensors",
+          "target": "model.safetensors",
+          "size": 6759558100,
+          "sha256": "8ebe871a022ed58d2fc8fdfb2ebdb31d57b60fe39611c849095851a7b7c6020c",
+          "imports": []
+        }
+      ],
+      "dependencies": [],
+      "compatibility": "unverified",
+      "loader": "DepthAnything3.from_pretrained(local_alias); set LYRA_DA3_BASE to this directory for Lyra's offline runner"
+    },
     "lyra-2.0": {
       "enabled": true,
       "kind": "pipeline",
