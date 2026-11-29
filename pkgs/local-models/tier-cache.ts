@@ -261,9 +261,26 @@ function evictionOrder(tier: Tier, model: Admission, context: Context): Copy[] {
   })
 }
 
-async function requiredEviction(tier: Tier, model: Admission, context: Context): Promise<number> {
+async function residualBytes(path: string): Promise<number> {
+  const info = await statIfPresent(path, { follow: false })
+  if (info === undefined) return 0
+  if (!info.isDirectory()) return Number(info.size)
+  let bytes = 0
+  for (const child of await children(path)) bytes += await residualBytes(join(path, child.name))
+  return bytes
+}
+
+async function requiredEviction(tier: Tier, admission: {
+  readonly model: Admission; readonly directory: PinnedDirectory; readonly fd: number
+}): Promise<number> {
+  const { model, directory, fd } = admission
   const used = [...tier.copies.values()].reduce((total, copy) => total + copy.bytes, 0)
-  return used + await legacyBytes(tier, context.fd) + model.bytes - tier.maxBytes
+  let residue = 0
+  // The tier lock also covers the rsync child. Unknown or interrupted stages remain in place and use budget.
+  for (const child of await children(directory.path)) {
+    if (child.name.startsWith('.')) residue += await residualBytes(join(directory.path, child.name))
+  }
+  return used + residue + await legacyBytes(tier, fd) + model.bytes - tier.maxBytes
 }
 
 async function unpublishCopy(tier: Tier, copy: Copy, context: Context): Promise<void> {
@@ -294,7 +311,7 @@ async function admit(tier: Tier, model: Admission, context: Context): Promise<Co
   const directory = await prepareCacheDirectory(tier)
   const { bavail, bsize } = await statfs(directory.path, { bigint: true })
   if (bavail * bsize < BigInt(model.bytes + tier.freeBytes)) return undefined
-  let needed = await requiredEviction(tier, model, context)
+  let needed = await requiredEviction(tier, { model, directory, fd: context.fd })
   const victims: Copy[] = []
   const leases = new Map<string, FileHandle>()
   try {

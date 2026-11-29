@@ -1,21 +1,21 @@
 import { createHash } from 'node:crypto'
 import { constants, createReadStream } from 'node:fs'
-import { copyFile, link as hardlink, mkdir, mkdtemp, realpath, rename, rm, symlink } from 'node:fs/promises'
+import { copyFile, mkdir, mkdtemp, realpath, rename, rm } from 'node:fs/promises'
 import { basename, dirname, join, relative } from 'node:path'
 
 import { digestOf, fingerprint, isPackaged, isStandalone, repoFolder } from './catalog.ts'
 import type { ModelFile, RemoteFile } from './catalog.ts'
+import { fileSignature, publicationPath, recordPublication, recoverPublication, sameMediaSignature } from './media-publication.ts'
+import type { FileProof } from './media-publication.ts'
 import { copyMedia } from './media-write.ts'
 import type { MediaWriter } from './media-write.ts'
-import { acquireHubLock, atomicJson, link, statIfPresent, within } from './storage.ts'
+import { acquireHubLock, atomicJson, link, statIfPresent, syncDirectory, within } from './storage.ts'
 import type { Signature, Stores } from './storage.ts'
 import { human, quarantine, remoteUrl, transferFile } from './transfer.ts'
 import type { HubSettings, Watch } from './transfer.ts'
 
 const hashBlock = 8 * 1024 ** 2
-interface Proof {
-  readonly digest: string
-  readonly size: number
+interface Proof extends FileProof {
   readonly gitBlob?: boolean
 }
 
@@ -56,11 +56,6 @@ function sameSignature(left: Signature | undefined, right: Signature): boolean {
   return Boolean(left && right.every((value, index) => value === left[index]))
 }
 
-function sameMediaSignature(left: Signature | undefined, right: Signature): boolean {
-  // The configured export, resolved path and NFS file ID identify the file across remounts.
-  return Boolean(left && right.every((value, index) => index === 1 || value === left[index]))
-}
-
 export interface CacheSettings {
   readonly stores: Stores
   readonly importCaches: readonly string[]
@@ -73,6 +68,7 @@ export class Cache {
   readonly stamps: Map<string, Signature>
   readonly #stampsPath: string
   readonly #settings: CacheSettings
+  readonly #receipted = new Set<string>()
   #dirty = false
 
   constructor(stampsPath: string, stamps: Readonly<Record<string, Signature>>, settings: CacheSettings) {
@@ -84,6 +80,12 @@ export class Cache {
   async save(): Promise<void> {
     if (!this.#dirty) return
     await atomicJson(this.#stampsPath, Object.fromEntries(this.stamps))
+    if (this.#receipted.size > 0) {
+      // Promote the verified stamp durably before retiring the publication journal.
+      await syncDirectory(dirname(this.#stampsPath))
+      for (const journal of this.#receipted) await rm(journal, { force: true })
+      this.#receipted.clear()
+    }
     this.#dirty = false
   }
 
@@ -99,9 +101,7 @@ export class Cache {
   }
 
   async #signature(path: string, file: Proof): Promise<Signature | undefined> {
-    const stat = await statIfPresent(path)
-    if (!stat?.isFile() || stat.size !== BigInt(file.size)) return undefined
-    return [await realpath(path), stat.dev, stat.ino, stat.size, stat.mtimeNs, stat.ctimeNs, file.digest]
+    return fileSignature(path, file)
   }
 
   async valid(path: string, file: ModelFile, label: string): Promise<boolean> {
@@ -280,6 +280,8 @@ export class Cache {
     const target = mediaDestination(file, writer.store)
     const packaged = isPackaged(file)
     const checked = packaged ? await packagedProof(file.storePath) : proof(file)
+    const journal = publicationPath(this.#stampsPath, target)
+    if (await this.#completePublication(journal, target, checked, writer)) return target
     if (await statIfPresent(target, { follow: false })) {
       if (await this.#trustedMedia(target, checked, writer.store)) return target
       throw new Error(`Existing media file lacks matching verification metadata at ${target}, preserved for review`)
@@ -291,47 +293,64 @@ export class Cache {
       ? await this.#mediaDownload(file, label) : undefined
     const input = source ?? downloaded
     if (input === undefined) throw new MissingImportError(`No verified import input for ${label}`)
-    await this.#publishMedia(target, input, checked, writer)
-    await writer.verify()
-    const stamp = await this.#signature(target, checked)
-    if (stamp === undefined || !within(stamp[0], writer.store)) throw new Error('Media publication changed')
-    this.stamps.set(target, stamp)
-    this.#dirty = true
+    await this.#preparePublication({ journal, target, input, file: checked }, writer)
+    if (!await this.#completePublication(journal, target, checked, writer)) throw new Error('Media publication journal is missing')
     if (downloaded !== undefined) await rm(downloaded, { force: true })
     return target
+  }
+
+  async #completePublication(journal: string, target: string, file: Proof, writer: MediaWriter): Promise<boolean> {
+    const signature = await recoverPublication(journal, target, file, writer)
+    if (signature === undefined) return false
+    this.stamps.set(target, signature)
+    this.#receipted.add(journal)
+    this.#dirty = true
+    return true
   }
 
   async #trustedMedia(path: string, file: Proof, store: string): Promise<boolean> {
     const stamp = await this.#signature(path, file)
     if (stamp === undefined || !within(stamp[0], store)) return false
-    return sameMediaSignature(this.stamps.get(path), stamp) || sameMediaSignature(this.stamps.get(stamp[0]), stamp)
+    const trusted = sameMediaSignature(this.stamps.get(path), stamp) || sameMediaSignature(this.stamps.get(stamp[0]), stamp)
+    if (trusted) this.stamps.set(stamp[0], stamp)
+    return trusted
   }
 
-  async #publishMedia(target: string, input: string, file: Proof, writer: MediaWriter): Promise<void> {
+  async #preparePublication(options: {
+    readonly journal: string; readonly target: string; readonly input: string; readonly file: Proof
+  }, writer: MediaWriter): Promise<void> {
+    const { journal, target, input, file } = options
     const suffix = relative(writer.store, target)
     const directory = await writer.directory.directory(dirname(suffix), 'create')
     try {
-      const output = join(directory.path, basename(target))
       if (within(input, writer.store)) {
-        if (!await this.#trustedMedia(input, file, writer.store)) throw new Error('Media import source changed')
+        const source = await this.#signature(input, file)
+        if (source === undefined || !sameMediaSignature(this.stamps.get(input), source))
+          throw new Error('Media import source changed')
         await writer.verify()
-        await symlink(relative(dirname(target), input), output)
+        await recordPublication(journal, { target, source })
         return
       }
       await writer.requireSpace(file.size)
       const before = await this.#signature(input, file)
       if (before === undefined || (this.stamps.has(input) && !sameSignature(this.stamps.get(input), before)))
         throw new Error('Import source changed before copying')
-      const staging = await mkdtemp(join(directory.path, '.import-'))
+      const staging = await mkdtemp(join(directory.path, '.payload-'))
+      let preserve = false
       try {
         const staged = join(staging, 'data')
         await copyMedia(input, staged, writer.lock)
-        if ((await statIfPresent(staged, { follow: false }))?.size !== BigInt(file.size) ||
-          !sameSignature(await this.#signature(input, file), before)) throw new Error('Import input changed during copy')
+        const source = await this.#signature(staged, file)
+        if (source?.[0] !== join(dirname(target), basename(staging), 'data') ||
+          !sameSignature(await this.#signature(input, file), before)) throw new Error('Import input or destination changed during copy')
         await writer.verify()
-        await hardlink(staged, output)
+        await syncDirectory(staging)
+        await syncDirectory(directory.path)
+        // Keep the verified inode unchanged across publication so recovery can compare its exact metadata.
+        preserve = true
+        await recordPublication(journal, { target, source })
       } finally {
-        await rm(staging, { recursive: true, force: true })
+        if (!preserve) await rm(staging, { recursive: true, force: true })
       }
     } finally {
       await directory.close()

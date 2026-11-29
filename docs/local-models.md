@@ -71,7 +71,8 @@ launcher uses the existing slower tier. If media is unavailable, a load
 that needs it fails before the command starts or any cached copy is evicted.
 Already cached models can still load. When a cache operation fails, the
 launcher uses a readable, verified slower tier. A failed copy leaves prior
-cache entries in place.
+cache entries in place. Files left by an interrupted stage or eviction count
+toward the tier's budget and are preserved for inspection.
 
 ### The media host's store
 
@@ -89,9 +90,12 @@ media for the media host's own downloads.
 
 The first copy from a legacy store is checked against its pinned digest
 locally. The publisher uses rsync transfer verification and records the
-published file's metadata. Subsequent syncs use that metadata, including
-matching records from the previous deployment. Existing media files without
-matching verification metadata are reported for review and preserved.
+published file's metadata. Before creating the canonical link, it records the
+verified payload identity in a local journal. If interrupted, the next sync
+uses that journal to finish publication or record the receipt without reading
+the payload back. Subsequent syncs use saved metadata, including matching
+records from the previous deployment. Existing files without matching
+verification metadata or a matching journal are preserved for review.
 
 The DeepSeek V4.1 Flash entries live here as storage only, with `"status":
 "storage-only"`: no runtime or OpenCode profile uses them, and none fits

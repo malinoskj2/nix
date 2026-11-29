@@ -1,10 +1,11 @@
 import assert from 'node:assert/strict'
-import { mkdir, readFile, readdir, rename, stat, symlink } from 'node:fs/promises'
+import { mkdir, readFile, readdir, rename, rm, stat, symlink } from 'node:fs/promises'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import type { TestContext } from 'node:test'
 
 import { destination, mediaDestination } from '../cache.ts'
+import { publicationPath } from '../media-publication.ts'
 import { publishPack, withMedia } from '../media-write.ts'
 import { atomicJson, mountIdentity } from '../storage.ts'
 import { Sync } from '../sync.ts'
@@ -66,6 +67,41 @@ void test('packaged media files require digest-linked metadata, including after 
   await assert.rejects(withMedia({ root, catalog: value, identifyMount }, async writer =>
     sync.cache.obtainMedia(packaged, writer, { label: 'package', mode: 'import-only' })), /preserved for review/u)
   assert.deepEqual(await readFile(target), Buffer.alloc(model.length, 37))
+})
+
+void test('an uncommitted publication is recovered without recopying and a changed payload is refused', async t => {
+  const { f, root, value, media, external, identifyMount } = await mediaFixture(t)
+  const shard = file()
+  const target = destination(shard, media)
+  const stamps = join(root, '.state', 'verified.json')
+  const journal = publicationPath(stamps, target)
+  const settings = { ...f.settings, mountIdentity: identifyMount }
+  const source = destination(shard, external)
+  await write(source, model)
+  const unsaved = await Sync.create(value, undefined, settings)
+  await withMedia({ root, catalog: value, identifyMount }, async writer =>
+    unsaved.cache.obtainMedia(shard, writer, { label: 'before receipt', mode: 'import-only' }))
+  await assert.rejects(stat(stamps), { code: 'ENOENT' })
+  assert((await stat(journal)).isFile())
+  const inode = (await stat(target)).ino
+  await rm(source)
+  const resumed = await Sync.create(value, undefined, settings)
+  assert(await resumed.reconcile({ mode: 'import-only', pruneAfter: false }), f.logs.join('\n'))
+  assert.equal((await stat(target)).ino, inode)
+  await assert.rejects(stat(journal), { code: 'ENOENT' })
+  assert.deepEqual(await readFile(target), model)
+
+  const second = file('second.bin')
+  const changed = destination(second, media)
+  await write(destination(second, external), model)
+  await withMedia({ root, catalog: value, identifyMount }, async writer =>
+    resumed.cache.obtainMedia(second, writer, { label: 'before receipt', mode: 'import-only' }))
+  const replacement = Buffer.alloc(model.length, 37)
+  await write(changed, replacement)
+  const retry = await Sync.create(value, undefined, settings)
+  await assert.rejects(withMedia({ root, catalog: value, identifyMount }, async writer =>
+    retry.cache.obtainMedia(second, writer, { label: 'retry', mode: 'import-only' })), /input changed/u)
+  assert.deepEqual(await readFile(changed), replacement)
 })
 
 void test('an exact mount spec rejects local root and pinned writes cannot fall through to a replacement', async t => {

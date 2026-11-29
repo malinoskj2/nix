@@ -107,6 +107,15 @@ export async function atomicJson(path: string, value: unknown): Promise<void> {
   )
 }
 
+export async function syncDirectory(path: string): Promise<void> {
+  const handle = await open(path, constants.O_DIRECTORY | constants.O_RDONLY)
+  try {
+    await handle.sync()
+  } finally {
+    await handle.close()
+  }
+}
+
 export async function link(source: string, destination: string): Promise<void> {
   await mkdir(dirname(destination), { recursive: true })
   const temporary = `${destination}.new`
@@ -438,6 +447,6 @@ export class Stores {
 }
 
 const integer = z.union([z.number().int(), z.bigint()]).transform(BigInt)
-const signatureSchema = z.tuple([z.string(), integer, integer, integer, integer, integer, z.string()])
+export const signatureSchema = z.tuple([z.string(), integer, integer, integer, integer, integer, z.string()])
 export type Signature = z.output<typeof signatureSchema>
 export const stampsSchema = z.record(z.string(), signatureSchema)

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
-import { mkdir, open, readFile, readdir, readlink, rm, stat, symlink, writeFile } from 'node:fs/promises'
-import { join } from 'node:path'
+import { mkdir, open, readFile, readdir, readlink, rename, rm, stat, symlink, writeFile } from 'node:fs/promises'
+import { dirname, join } from 'node:path'
 import { test } from 'node:test'
 import type { TestContext } from 'node:test'
 
@@ -123,6 +123,23 @@ void test('missing cached bytes and a redirected cache directory fall back to me
   await symlink(outside, cache)
   assert((await load('beta')).startsWith(join(f.root, 'views')))
   assert.deepEqual(await readdir(outside), [])
+})
+
+void test('abandoned stages and interrupted eviction keep their cache allocation', async t => {
+  const { f, stores, load } = await tiers(t, { external: model.length * 2, install: 1 })
+  const warm = await load('alpha')
+  const cache = join(stores.external, 'tier-cache')
+  const trash = join(cache, '.discard-interrupted')
+  await rename(dirname(warm), trash)
+  const residue = join(cache, '.stage-interrupted', 'model', 'partial.bin')
+  await write(residue, model)
+  assert((await load('beta')).startsWith(join(f.root, 'views')))
+  assert.deepEqual(await readFile(residue), model)
+  assert.deepEqual(await readFile(join(trash, 'model', 'alpha.bin')), model)
+  // Remove only the fixture paths to check that the same request admits after capacity becomes available.
+  await rm(trash, { recursive: true })
+  await rm(dirname(dirname(residue)), { recursive: true })
+  assert((await load('beta')).startsWith(stores.external))
 })
 
 void test('read-only discovery finds a warm alias with a broken mutable alias and leaves state untouched', async t => {
