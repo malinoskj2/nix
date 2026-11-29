@@ -116,6 +116,23 @@ def admission_reason(job, jobs, memory, headroom, allocations=None):
     return None
 
 
+DECODE_MIB = 2048
+
+
+def decode_reason(jobs, memory, headroom, allocations=None):
+    total, used = memory
+    if any(item["mode"] == "exclusive" for item in jobs):
+        return "an exclusive workload or game holds or is queued for the GPU"
+    allocations = allocations or {}
+    active = [item for item in jobs if item["state"] == "running"]
+    managed = sum(allocations.get(item["id"], 0) for item in active)
+    peaks = sum(max(item["vram_mib"], allocations.get(item["id"], 0)) for item in active)
+    free = total - max(headroom, used - managed) - peaks
+    if free < DECODE_MIB:
+        return f"{max(0, free)} MiB outside reservations and headroom; hardware decode needs {DECODE_MIB} MiB"
+    return None
+
+
 def gpu_memory():
     result = subprocess.run(
         ["nvidia-smi", "--id=0", "--query-gpu=memory.total,memory.used", "--format=csv,noheader,nounits"],
@@ -580,6 +597,19 @@ def supervise(command, fd, lease_id, kill_after=None):
     return result if result >= 0 else 128 - result
 
 
+def decode_status(scheduler):
+    with scheduler.locked():
+        jobs = scheduler.jobs()
+        try:
+            (total, used), allocations = gpu_snapshot(scheduler)
+        except (OSError, subprocess.SubprocessError, ValueError) as problem:
+            print(f"Decode on the CPU: GPU telemetry unavailable: {problem}")
+            return 1
+        reason = decode_reason(jobs, (total, used), scheduler.headroom, allocations)
+    print(f"Decode on the CPU: {reason}" if reason else "Hardware decode allowed")
+    return 1 if reason else 0
+
+
 def status(scheduler, as_json):
     with scheduler.locked():
         jobs = scheduler.jobs()
@@ -657,7 +687,12 @@ def main():
         action.add_argument("--orca-from", help=argparse.SUPPRESS)
         action.add_argument("--daemon-ready-fd", type=int, help=argparse.SUPPRESS)
         action.add_argument("command", nargs=argparse.REMAINDER)
-    actions.add_parser("status").add_argument("--json", action="store_true")
+    status_action = actions.add_parser("status")
+    status_format = status_action.add_mutually_exclusive_group()
+    status_format.add_argument("--json", action="store_true")
+    status_format.add_argument(
+        "--decode", action="store_true", help="Exit 0 when unreserved hardware video decode fits beside the leases"
+    )
     actions.add_parser("serve-telemetry")
     args = parser.parse_args()
     if args.action == "serve-telemetry":
@@ -666,6 +701,8 @@ def main():
     # A single deployment setting, never a per-request override that agents can lower.
     directory = os.environ.get("GPU_SCHEDULER_DIR", f"/run/user/{os.getuid()}/gpu-scheduler")
     scheduler = Scheduler(directory)
+    if args.action == "status" and args.decode:
+        return decode_status(scheduler)
     if args.action == "status":
         status(scheduler, args.json)
     else:

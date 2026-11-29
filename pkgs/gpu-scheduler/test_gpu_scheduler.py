@@ -10,7 +10,15 @@ import time
 import unittest
 from unittest.mock import patch
 
-from gpu_scheduler import Scheduler, admission_reason, memory_size, gpu_snapshot, host_gpu_snapshot, validate_snapshot
+from gpu_scheduler import (
+    Scheduler,
+    admission_reason,
+    decode_reason,
+    memory_size,
+    gpu_snapshot,
+    host_gpu_snapshot,
+    validate_snapshot,
+)
 
 
 SCRIPT = str(Path(__file__).with_name("gpu_scheduler.py"))
@@ -84,6 +92,18 @@ class AdmissionTests(unittest.TestCase):
         job = self.job("huge", vram=32000)
         with self.assertRaises(ValueError):
             admission_reason(job, [job], (32768, 1000), 4096)
+
+    def test_decode_fits_beside_leases_and_headroom(self):
+        active = self.job("model", vram=20 * 1024, state="running")
+        self.assertIsNone(decode_reason([active], (32768, 6000), 4096, {"model": 2000}))
+        self.assertIn("outside reservations", decode_reason([active], (32768, 13000), 4096, {"model": 2000}))
+        active["vram_mib"] = 27 * 1024
+        self.assertIn("outside reservations", decode_reason([active], (32768, 6000), 4096, {"model": 2000}))
+
+    def test_decode_yields_to_exclusive_and_games(self):
+        for state in ("running", "waiting"):
+            exclusive = self.job("game", mode="exclusive", vram=None, state=state, game=True)
+            self.assertIn("exclusive", decode_reason([exclusive], (32768, 1000), 4096))
 
     def test_memory_units(self):
         self.assertEqual(memory_size("1.5GiB"), 1536)
