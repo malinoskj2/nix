@@ -1,5 +1,14 @@
 #!/usr/bin/env bash
 
+if [[ -z ${GPU_LEASE_ID:-} ]]; then
+  status=0
+  gpu-decode --name nvdec-check --timeout "${NVDEC_CHECK_WAIT:-120}" -- "$0" "$@" || status=$?
+  if ((status == 75)); then
+    echo "nvdec-check: SKIPPED: the GPU is not available for decoding now; gpu-status shows why"
+  fi
+  exit "$status"
+fi
+
 work=$(mktemp -d)
 trap 'rm -rf -- "$work"' EXIT
 

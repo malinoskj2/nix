@@ -116,20 +116,19 @@ def admission_reason(job, jobs, memory, headroom, allocations=None):
     return None
 
 
-DECODE_MIB = 2048
+# Measured at 0.5-1.4 GiB per NVDEC session up to 4K HEVC 10-bit; heavier sessions are stopped.
+DECODE_SESSION_MIB = 1536
+DECODE_MAX_SESSIONS = 2
+DECODE_UNAVAILABLE = 75
 
 
-def decode_reason(jobs, memory, headroom, allocations=None):
-    total, used = memory
-    if any(item["mode"] == "exclusive" for item in jobs):
-        return "an exclusive workload or game holds or is queued for the GPU"
-    allocations = allocations or {}
-    active = [item for item in jobs if item["state"] == "running"]
-    managed = sum(allocations.get(item["id"], 0) for item in active)
-    peaks = sum(max(item["vram_mib"], allocations.get(item["id"], 0)) for item in active)
-    free = total - max(headroom, used - managed) - peaks
-    if free < DECODE_MIB:
-        return f"{max(0, free)} MiB outside reservations and headroom; hardware decode needs {DECODE_MIB} MiB"
+def decode_stop_reason(job, jobs, allocations):
+    """Games win over running decoders, which hold no more than their budget."""
+    if any(item["game"] for item in jobs if item["id"] != job["id"]):
+        return "a game needs the GPU"
+    used = (allocations or {}).get(job["id"], 0)
+    if used > job["vram_mib"]:
+        return f"the decoders hold {used} MiB, over the {job['vram_mib']} MiB decode budget; use gpu-run --vram instead"
     return None
 
 
@@ -493,36 +492,81 @@ def run(scheduler, args):
     if args.daemon_ready_fd is not None:
         return run_background(scheduler, args, label)
     job, fd = scheduler.enqueue(mode, args.vram, label, args.action == "game")
-    last_reason = None
-    started = time.monotonic()
     try:
-        while True:
-            # Probe inside the admission mutex so a second grant cannot use a snapshot
-            # taken before an earlier grant. It remains advisory against bypassing apps.
-            with scheduler.locked():
-                jobs = scheduler.jobs(job["id"])
-                try:
-                    memory, allocations = gpu_snapshot(scheduler)
-                except (OSError, subprocess.SubprocessError, ValueError) as error:
-                    reason = f"GPU telemetry unavailable: {error}"
-                else:
-                    reason = admission_reason(job, jobs, memory, scheduler.headroom, allocations)
-                if reason is None:
-                    job["state"] = "running"
-                    scheduler.write(fd, job)
-            if reason is None:
-                break
-            if reason != last_reason:
-                print(f"gpu-run: waiting: {reason}", file=sys.stderr, flush=True)
-                last_reason = reason
-            if args.timeout is not None and time.monotonic() - started >= args.timeout:
-                raise TimeoutError("Timed out waiting for a GPU reservation")
-            time.sleep(0.5)
+        try:
+            admit(scheduler, job, fd, args.timeout, "gpu-run")
+        except TimeoutError:
+            raise TimeoutError("Timed out waiting for a GPU reservation") from None
         print(f"gpu-run: granted {mode} reservation for {label}", file=sys.stderr, flush=True)
         return supervise(command, fd, job["id"], args.kill_after)
     finally:
         os.close(fd)
         # Never unlink a live lease; stale records are reaped under the global mutex.
+
+
+def admit(scheduler, job, fd, timeout, prog):
+    """Waits for admission; a timeout raises TimeoutError with the last reason."""
+    last_reason = None
+    started = time.monotonic()
+    while True:
+        # Probe inside the admission mutex so a second grant cannot use a snapshot
+        # taken before an earlier grant. It remains advisory against bypassing apps.
+        with scheduler.locked():
+            jobs = scheduler.jobs(job["id"])
+            try:
+                memory, allocations = gpu_snapshot(scheduler)
+            except (OSError, subprocess.SubprocessError, ValueError) as error:
+                reason = f"GPU telemetry unavailable: {error}"
+            else:
+                reason = admission_reason(job, jobs, memory, scheduler.headroom, allocations)
+            if reason is None:
+                job["state"] = "running"
+                scheduler.write(fd, job)
+        if reason is None:
+            return
+        if reason != last_reason:
+            print(f"{prog}: waiting: {reason}", file=sys.stderr, flush=True)
+            last_reason = reason
+        if timeout is not None and time.monotonic() - started >= timeout:
+            raise TimeoutError(last_reason)
+        time.sleep(0.5)
+
+
+def decode(scheduler, args):
+    command = args.command[1:] if args.command[:1] == ["--"] else args.command
+    if not command:
+        raise ValueError("Supply a foreground command after --")
+    if os.environ.get("GPU_LEASE_ID"):
+        # The enclosing reservation already covers the decoders.
+        os.execvp(command[0], command)
+    if not 1 <= args.sessions <= DECODE_MAX_SESSIONS:
+        raise ValueError(f"--sessions must be 1 to {DECODE_MAX_SESSIONS}; use gpu-run --vram for more")
+    label = args.name or shlex.join(command)[:160]
+    job, fd = scheduler.enqueue("decode", DECODE_SESSION_MIB * args.sessions, label, False)
+    try:
+        try:
+            admit(scheduler, job, fd, args.timeout, "gpu-decode")
+        except TimeoutError as waiting:
+            print(f"gpu-decode: GPU unavailable for decoding ({waiting}); decode on the CPU", file=sys.stderr)
+            return DECODE_UNAVAILABLE
+
+        def watch():
+            with scheduler.locked():
+                jobs = scheduler.jobs(job["id"])
+            try:
+                _, allocations = gpu_snapshot(scheduler)
+            except (OSError, subprocess.SubprocessError, ValueError):
+                allocations = None
+            return decode_stop_reason(job, jobs, allocations)
+
+        stopped = []
+        code = supervise(command, fd, job["id"], kill_after=10, watch=watch, stopped=stopped)
+        if stopped:
+            print(f"gpu-decode: stopped: {stopped[0]}; decode on the CPU or retry later", file=sys.stderr)
+            return DECODE_UNAVAILABLE
+        return code
+    finally:
+        os.close(fd)
 
 
 def descendants(pid):
@@ -545,7 +589,7 @@ def descendants(pid):
     return found
 
 
-def supervise(command, fd, lease_id, kill_after=None):
+def supervise(command, fd, lease_id, kill_after=None, watch=None, stopped=None, interval=2):
     # Steam/Proton and model servers may detach workers or close inherited FDs.
     # Adopt descendants and hold the lease until the last child has exited.
     # With kill_after, a stop signal escalates to SIGKILL for the whole workload,
@@ -579,6 +623,21 @@ def supervise(command, fd, lease_id, kill_after=None):
             escalation.start()
 
     previous = {sig: signal.signal(sig, forward) for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)}
+    done = threading.Event()
+
+    def watcher():
+        while not done.wait(interval):
+            try:
+                reason = watch()
+            except (OSError, subprocess.SubprocessError, ValueError):
+                continue
+            if reason:
+                stopped.append(reason)
+                forward(signal.SIGTERM, None)
+                return
+
+    if watch:
+        threading.Thread(target=watcher, daemon=True).start()
     result = 0
     try:
         while True:
@@ -590,24 +649,12 @@ def supervise(command, fd, lease_id, kill_after=None):
                 process.returncode = os.waitstatus_to_exitcode(child_status)
                 result = process.returncode
     finally:
+        done.set()
         if escalation is not None:
             escalation.cancel()
         for sig, handler in previous.items():
             signal.signal(sig, handler)
     return result if result >= 0 else 128 - result
-
-
-def decode_status(scheduler):
-    with scheduler.locked():
-        jobs = scheduler.jobs()
-        try:
-            (total, used), allocations = gpu_snapshot(scheduler)
-        except (OSError, subprocess.SubprocessError, ValueError) as problem:
-            print(f"Decode on the CPU: GPU telemetry unavailable: {problem}")
-            return 1
-        reason = decode_reason(jobs, (total, used), scheduler.headroom, allocations)
-    print(f"Decode on the CPU: {reason}" if reason else "Hardware decode allowed")
-    return 1 if reason else 0
 
 
 def status(scheduler, as_json):
@@ -648,6 +695,8 @@ def status(scheduler, as_json):
         print(f"GPU telemetry unavailable: {error}")
     for job in sorted(jobs, key=lambda item: (item["state"] != "running", not item["game"], item["created_ns"])):
         budget = "exclusive" if job["mode"] == "exclusive" else f"{job['vram_mib']} MiB"
+        if job["mode"] == "decode":
+            budget = f"decode {budget}"
         print(f"{job['state']:7} {job['id'][:8]} {budget:12} {job['label']} ({job['origin']}, PID {job['pid']})")
         if job.get("allocated_mib"):
             print(f"        {job['allocated_mib']} MiB attributed to this lease")
@@ -687,12 +736,14 @@ def main():
         action.add_argument("--orca-from", help=argparse.SUPPRESS)
         action.add_argument("--daemon-ready-fd", type=int, help=argparse.SUPPRESS)
         action.add_argument("command", nargs=argparse.REMAINDER)
-    status_action = actions.add_parser("status")
-    status_format = status_action.add_mutually_exclusive_group()
-    status_format.add_argument("--json", action="store_true")
-    status_format.add_argument(
-        "--decode", action="store_true", help="Exit 0 when unreserved hardware video decode fits beside the leases"
+    actions.add_parser("status").add_argument("--json", action="store_true")
+    decoding = actions.add_parser("decode")
+    decoding.add_argument("--name", help="Human-readable workload name")
+    decoding.add_argument("--sessions", type=int, default=1, help=f"Concurrent decoders, at most {DECODE_MAX_SESSIONS}")
+    decoding.add_argument(
+        "--timeout", type=float, default=120, help="Seconds to wait for the GPU before exiting 75 (default 120)"
     )
+    decoding.add_argument("command", nargs=argparse.REMAINDER)
     actions.add_parser("serve-telemetry")
     args = parser.parse_args()
     if args.action == "serve-telemetry":
@@ -701,8 +752,8 @@ def main():
     # A single deployment setting, never a per-request override that agents can lower.
     directory = os.environ.get("GPU_SCHEDULER_DIR", f"/run/user/{os.getuid()}/gpu-scheduler")
     scheduler = Scheduler(directory)
-    if args.action == "status" and args.decode:
-        return decode_status(scheduler)
+    if args.action == "decode":
+        return decode(scheduler, args)
     if args.action == "status":
         status(scheduler, args.json)
     else:
