@@ -6,6 +6,7 @@
   gnugrep,
   gnused,
   jq,
+  orca-json,
   writeShellApplication,
 }:
 
@@ -19,6 +20,7 @@ writeShellApplication {
     gnugrep
     gnused
     jq
+    orca-json
   ];
   text = builtins.readFile ./worktree-closeout.sh;
   meta.description = "Preserve a merged Orca worktree's .tmp and untracked files, then remove it";

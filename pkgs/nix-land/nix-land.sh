@@ -1,7 +1,7 @@
 # shellcheck shell=bash
 usage() {
   cat <<'USAGE'
-Usage: nix-land [--dry-run] [--no-switch] [--no-refresh] <branch>
+Usage: nix-land [--dry-run] [--no-switch] [--no-refresh] <branch|--from-worktree PATH --expect SHA>
 
 Merge <branch> into main of the nix repository in a temporary clone, run
 `nix flake check` and rust-lints on any Rust the branch changes, push main
@@ -12,6 +12,8 @@ must pass git-repo-guard; git runs without the repository's hooks or fsmonitor.
   --dry-run     merge and check only; push, main, switch and refresh are skipped
   --no-switch   stop after pushing and moving main
   --no-refresh  skip restarting idle bots' sandboxes after the switch
+  --from-worktree PATH  land the committed HEAD of a linked nix worktree, including a detached HEAD
+  --expect SHA         require the full reviewed commit ID for worktree landings
 
 The last line of output is LANDED <sha>, CHECKED <sha> after a dry run, or
 FAILED <stage> <reason>. Every failure exits nonzero. The full log goes to
@@ -22,12 +24,28 @@ USAGE
 }
 
 repo=${NIX_LAND_REPO:-/home/jesse/nix}
-dry_run='' switch=1 refresh=1 branch=''
+dry_run='' switch=1 refresh=1 branch='' source_worktree='' expected_sha=''
 while (($#)); do
   case $1 in
     --dry-run) dry_run=1 ;;
     --no-switch) switch='' ;;
     --no-refresh) refresh='' ;;
+    --from-worktree)
+      if (($# < 2)) || [[ -z $2 || $2 == -* || -n $branch || -n $source_worktree ]]; then
+        echo 'FAILED usage --from-worktree needs a path and replaces the branch argument'
+        exit 2
+      fi
+      source_worktree=$2
+      shift
+      ;;
+    --expect)
+      if (($# < 2)) || [[ -n $expected_sha || ! $2 =~ ^([0-9a-f]{40}|[0-9a-f]{64})$ ]]; then
+        echo 'FAILED usage --expect needs one full commit ID'
+        exit 2
+      fi
+      expected_sha=$2
+      shift
+      ;;
     -h | --help)
       usage
       exit 0
@@ -38,7 +56,7 @@ while (($#)); do
       exit 2
       ;;
     *)
-      if [[ -n $branch ]]; then
+      if [[ -n $branch || -n $source_worktree ]]; then
         usage >&2
         echo 'FAILED usage only one branch can be landed at a time'
         exit 2
@@ -48,9 +66,13 @@ while (($#)); do
   esac
   shift
 done
-if [[ -z $branch ]]; then
+if [[ -z $branch && -z $source_worktree ]]; then
   usage >&2
-  echo 'FAILED usage no branch given'
+  echo 'FAILED usage give a branch or --from-worktree PATH'
+  exit 2
+fi
+if [[ -n $source_worktree && -z $expected_sha || -n $branch && -n $expected_sha ]]; then
+  echo 'FAILED usage --from-worktree and --expect SHA must be given together'
   exit 2
 fi
 
@@ -92,16 +114,40 @@ guard_out=$(git-repo-guard "$repo" 2>&1) || fail preflight "${guard_out//$'\n'/;
 git -C "$repo" rev-parse --git-dir >/dev/null 2>&1 || fail preflight "$repo is not a git repository"
 log_dir=$repo/.tmp/nix-land
 mkdir -p "$log_dir" || fail preflight "cannot create $log_dir"
-log=$log_dir/$(date +%Y%m%dT%H%M%S)-${branch//\//_}.log
-: >"$log"
 
 # One landing at a time: the lock covers everything from reading main to the switch.
 lock=$(git -C "$repo" rev-parse --path-format=absolute --git-common-dir)/nix-land.lock
 exec 9>"$lock" || fail preflight "cannot open $lock"
 flock -n 9 || fail preflight "another nix-land is running (lock $lock)"
 
-branch_sha=$(git -C "$repo" rev-parse --verify --quiet "refs/heads/$branch^{commit}") ||
-  fail preflight "no local branch $branch"
+source_ref=refs/heads/$branch
+if [[ -n $source_worktree ]]; then
+  source_worktree=$(realpath -e -- "$source_worktree") || fail preflight 'worktree path does not exist'
+  worktree_admin=$(git -C "$repo" rev-parse --path-format=absolute --git-path worktrees)
+  # Read the linked worktree's pointer as data, then resolve HEAD from the guarded
+  # repository. Running Git in the worker directory could load unrelated Git config.
+  gitfile=$source_worktree/.git
+  [[ -f $gitfile && ! -L $gitfile ]] || fail preflight "$source_worktree is not a linked worktree"
+  IFS= read -r pointer <"$gitfile" || fail preflight "cannot read $gitfile"
+  admin=${pointer#gitdir: "$worktree_admin"/}
+  if [[ $admin == "$pointer" || $admin == */* || -z $admin ]] ||
+    ! git check-ref-format "refs/heads/worktree/$admin"; then
+    fail preflight "$source_worktree is not linked to $repo"
+  fi
+  admin_dir=$worktree_admin/$admin
+  [[ -d $admin_dir && ! -L $admin_dir && -f $admin_dir/HEAD && ! -L $admin_dir/HEAD &&
+    -f $admin_dir/gitdir && ! -L $admin_dir/gitdir &&
+    $(<"$admin_dir/gitdir") == "$gitfile" ]] || fail preflight "$source_worktree is not registered in $repo"
+  branch=worktree/$admin
+  source_ref=worktrees/$admin/HEAD
+fi
+branch_sha=$(git -C "$repo" rev-parse --verify --quiet "$source_ref^{commit}") ||
+  fail preflight "cannot resolve $source_ref to a commit"
+if [[ -n $expected_sha && $branch_sha != "$expected_sha" ]]; then
+  fail preflight "expected reviewed commit $expected_sha, found $branch_sha in $source_worktree"
+fi
+log=$log_dir/$(date +%Y%m%dT%H%M%S)-${branch//\//_}.log
+: >"$log"
 main_old=$(git -C "$repo" rev-parse --verify --quiet 'refs/heads/main^{commit}') ||
   fail preflight 'no local main'
 
@@ -124,12 +170,21 @@ say "$branch at ${branch_sha:0:12}, main at ${main_old:0:12}, branch is $behind 
 # A clone outside every sandbox mount: a linked worktree's admin directory would sit in
 # .git/worktrees, which sandboxes write. Fetching also checks every object's hash.
 wt=$(mktemp -d "${TMPDIR:-/tmp}/nix-land.XXXXXX")
+fetch_ref=$source_ref
+if [[ -n $source_worktree ]]; then
+  # The worker needs no writable branch ref. Import the pinned object ID and
+  # create the landing branch solely inside the host-owned temporary clone.
+  fetch_ref=$branch_sha
+fi
 {
   git init --quiet --template= "$wt" &&
-    git -C "$wt" fetch --quiet --no-tags "$repo" "refs/heads/main:refs/land/main" "refs/heads/$branch:refs/land/branch"
+    git -C "$wt" fetch --quiet --no-tags "$repo" "refs/heads/main:refs/land/main" "$fetch_ref:refs/land/branch"
 } >>"$log" 2>&1 || fail preflight 'cannot create the temporary clone'
 [[ $(git -C "$wt" rev-parse refs/land/main) == "$main_old" && $(git -C "$wt" rev-parse refs/land/branch) == "$branch_sha" ]] ||
   fail preflight 'main or the branch moved while cloning; run nix-land again'
+if [[ -n $source_worktree ]]; then
+  git -C "$wt" branch -- "$branch" "$branch_sha" >>"$log" 2>&1 || fail preflight 'cannot create the landing branch'
+fi
 git -C "$wt" switch --quiet --detach "$main_old" >>"$log" 2>&1 || fail preflight 'cannot check out main in the clone'
 cd "$wt" || fail preflight "cannot enter $wt"
 

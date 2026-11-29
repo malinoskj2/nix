@@ -138,13 +138,17 @@ in
 
   config = {
     home.packages = with pkgs; [
+      pkgs."24-freeze"
       chromium
       ffmpeg
       glib
       google-chrome
       imagemagick
+      item-close
       mediainfo
+      media-inspect
       orca-ade
+      orca-json
       pwvucontrol
       wl-clipboard
       worktree-closeout
