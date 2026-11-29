@@ -86,6 +86,8 @@ def admission_reason(job, jobs, memory, headroom, allocations=None):
     requested = capacity if job["mode"] == "exclusive" else job["vram_mib"]
     if requested > capacity or capacity <= 0:
         raise ValueError(f"Reservation exceeds usable VRAM ({max(0, capacity)} MiB after desktop headroom)")
+    if job["mode"] == "decode" and allocations is None:
+        return ATTRIBUTION_UNAVAILABLE
     active = [item for item in jobs if item["state"] == "running"]
     waiting = sorted(
         (item for item in jobs if item["state"] == "waiting"),
@@ -120,13 +122,17 @@ def admission_reason(job, jobs, memory, headroom, allocations=None):
 DECODE_SESSION_MIB = 1536
 DECODE_MAX_SESSIONS = 2
 DECODE_UNAVAILABLE = 75
+ATTRIBUTION_UNAVAILABLE = "per-process GPU attribution is unavailable, so the decode budget cannot be enforced"
 
 
 def decode_stop_reason(job, jobs, allocations):
-    """Games win over running decoders, which hold no more than their budget."""
+    """Games win over running decoders, which hold no more than their budget as last sampled."""
     if any(item["game"] for item in jobs if item["id"] != job["id"]):
         return "a game needs the GPU"
-    used = (allocations or {}).get(job["id"], 0)
+    if allocations is None:
+        return ATTRIBUTION_UNAVAILABLE
+    # A decoder that has not initialised CUDA yet has no entry and holds nothing.
+    used = allocations.get(job["id"], 0)
     if used > job["vram_mib"]:
         return f"the decoders hold {used} MiB, over the {job['vram_mib']} MiB decode budget; use gpu-run --vram instead"
     return None
@@ -524,6 +530,9 @@ def admit(scheduler, job, fd, timeout, prog):
                 scheduler.write(fd, job)
         if reason is None:
             return
+        if reason == ATTRIBUTION_UNAVAILABLE:
+            # Waiting would hold up the queue behind a decoder that cannot be admitted.
+            raise TimeoutError(reason)
         if reason != last_reason:
             print(f"{prog}: waiting: {reason}", file=sys.stderr, flush=True)
             last_reason = reason
@@ -679,7 +688,9 @@ def status(scheduler, as_json):
                 job["allocated_mib"] = allocations.get(job["id"], 0)
             if job["state"] == "waiting" and memory:
                 try:
-                    job["reason"] = admission_reason(job, jobs, (total, used), scheduler.headroom, allocations)
+                    job["reason"] = admission_reason(
+                        job, jobs, (total, used), scheduler.headroom, allocations if attribution_available else None
+                    )
                 except ValueError as problem:
                     job["reason"] = str(problem)
             elif job["state"] == "waiting":

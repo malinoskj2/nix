@@ -13,6 +13,7 @@ from unittest.mock import patch
 from gpu_scheduler import (
     Scheduler,
     admission_reason,
+    ATTRIBUTION_UNAVAILABLE,
     decode_stop_reason,
     memory_size,
     gpu_snapshot,
@@ -96,6 +97,12 @@ class AdmissionTests(unittest.TestCase):
     def test_decoders_yield_to_games_and_their_budget(self):
         decoder = self.job("decoder", mode="decode", vram=1536, state="running")
         self.assertIsNone(decode_stop_reason(decoder, [decoder], {"decoder": 900}))
+        # A valid snapshot without the decoder's process means CUDA is not initialised yet.
+        self.assertIsNone(decode_stop_reason(decoder, [decoder], {}))
+        self.assertEqual(decode_stop_reason(decoder, [decoder], None), ATTRIBUTION_UNAVAILABLE)
+        waiting = self.job("waiting", mode="decode", vram=1536)
+        self.assertEqual(admission_reason(waiting, [waiting], (32768, 1000), 4096), ATTRIBUTION_UNAVAILABLE)
+        self.assertIsNone(admission_reason(waiting, [waiting], (32768, 1000), 4096, {}))
         self.assertIn("decode budget", decode_stop_reason(decoder, [decoder], {"decoder": 2000}))
         game = self.job("game", mode="exclusive", vram=None, game=True)
         self.assertIn("game", decode_stop_reason(decoder, [decoder, game], {}))
@@ -132,6 +139,7 @@ class IntegrationTests(unittest.TestCase):
         self.env.pop("GPU_LEASE_ID", None)
         self.env.pop("AGENT_SANDBOX_INSTANCE", None)
         self.processes = []
+        self.telemetry = None
         self.addCleanup(self.stop_processes)
 
     def stop_processes(self):
@@ -176,6 +184,8 @@ class IntegrationTests(unittest.TestCase):
         self.fail(f"Timed out waiting for expected leases: {jobs}")
 
     def start_telemetry(self):
+        if self.telemetry:
+            return self.telemetry
         self.directory.mkdir(exist_ok=True)
         listener = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
         self.addCleanup(listener.close)
@@ -196,6 +206,7 @@ class IntegrationTests(unittest.TestCase):
             text=True,
         )
         self.processes.append(process)
+        self.telemetry = process
         return process
 
     def test_host_attribution_allows_loaded_models_to_share_across_clients(self):
@@ -289,8 +300,26 @@ class IntegrationTests(unittest.TestCase):
         self.assertFalse(marker.exists())
         self.assertEqual(self.jobs(), [])
 
-    def decoder(self, name, *options, code=None):
+    def decoder(self, name, *options, code=None, telemetry=True):
+        if telemetry:
+            self.start_telemetry()
         return self.start(name, *options, code=code, action="decode")
+
+    def test_decoder_is_refused_without_attribution(self):
+        decoder = self.decoder("decoder", telemetry=False)
+        _, error = decoder.communicate(timeout=5)
+        self.assertEqual(decoder.returncode, 75)
+        self.assertIn("attribution is unavailable", error)
+        self.assertEqual(self.jobs(), [])
+
+    def test_decoder_is_stopped_when_attribution_is_lost(self):
+        decoder = self.decoder("decoder")
+        self.wait_for(lambda jobs: any(j["state"] == "running" for j in jobs))
+        self.compute.write_text("malformed telemetry\n")
+        self.memory.write_text("32768, 32000\n")
+        _, error = decoder.communicate(timeout=10)
+        self.assertEqual(decoder.returncode, 75)
+        self.assertIn("attribution is unavailable", error)
 
     def test_decoders_reserve_the_last_space_atomically(self):
         self.memory.write_text("32768, 30000\n")
