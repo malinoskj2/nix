@@ -19,14 +19,16 @@ systemctl --user start local-models-sync.service
 journalctl --user -u local-models-sync.service -f
 ```
 
-Hub downloads use plain HTTP with Xet off, since `hf-xet` can stall without
-an error and restarts a file from zero. Each download and each verification of
-a file of 1 GiB or more logs its progress every 5 minutes
-(`LOCAL_MODELS_PROGRESS_SECONDS`). A download or verification that makes no
-progress for 15 minutes (`LOCAL_MODELS_STALL_SECONDS`) logs every thread's
-stack and exits with status 75, and systemd restarts the sync a minute later; other failures wait for the next request.
-The restart resumes the partial `.incomplete` blob and skips files already
-verified.
+Hub downloads use the HTTP endpoint for the pinned revision. Cache repairs
+hold the Hub's per-blob lock through verification and snapshot publication.
+While waiting for that lock, the sync checks whether the peer's partial file
+is growing and applies the same stall deadline.
+Downloads and verification of files of 1 GiB or more log progress every 5 minutes
+(`LOCAL_MODELS_PROGRESS_SECONDS`). After 15 minutes without progress
+(`LOCAL_MODELS_STALL_SECONDS`), the sync logs the stalled file and exits with
+status 75. Systemd restarts the sync a minute later. Other failures wait for
+the next request. A restart resumes partial Hub `.incomplete` blobs and
+standalone `.part` files and skips files already verified.
 
 ## Stores
 
@@ -95,6 +97,11 @@ The DeepSeek V4.1 Flash entries live here as storage only, with `"status":
 `catalog.json` is the deployed source of truth. It lists only enabled entries
 and the dependencies they need. `readiness.json` reports each of them as ready,
 missing, blocked or unresolved.
+During a sync, unprocessed entries show as pending. Completed results are saved
+as the sync progresses, including failures.
+The deployed catalog keeps the same fingerprint across the TypeScript migration.
+Custom numeric metadata written as a float, such as `1.0`, can change the
+fingerprint. A sync refreshes readiness for the current catalog.
 `compatibility` and `consumerReady` describe a separate runtime validation state;
 `consumer-evidenced` records an existing loader, not validation after migration.
 An unresolved or missing dependency prevents its pipeline/adapter becoming ready.
@@ -275,28 +282,14 @@ Qwen's generative parallax extraction or establish production alpha matting.
 ## Validation and rollout
 
 `nix build .#checks.x86_64-linux.local-models .#checks.x86_64-linux.local-models-activation`
-runs small fixture tests without
-fetching weights. They cover offline repetition, repairs, imports, partial
-failures, adapters, layouts, request retention, process serialization,
-disabling and re-enabling, and pruning: removed entries, revision bumps,
-shared blobs, open and mapped files, store moves, absent stores and broken
-catalogs.
+builds the Node package and runs fixture tests with generated files and
+loopback HTTP. The package check covers offline reuse, repair, import, resume,
+lock contention and recovery, Parquet reference extraction, and pruning. The
+activation check verifies the rendered systemd units and exercises dry runs,
+first and repeated activation, and nonblocking requests in a temporary home.
 `nix fmt` formats/lints the code. Evaluate/build the affected host before an
 authorized switch. No evaluation/build/test should request the bulk catalog.
 
 Live deployment, systemd execution on the host, fresh sandbox mount checks,
 consumer migration and GPU inference are separate rollout checks. Do not label
 all models installed or runtime-validated based on configuration evaluation.
-
-Implementation verification in the development sandbox: the `home` system and
-Home Manager activation derivations evaluated, the downloader package built,
-and 22 Nix fixture tests passed, including real Hub-library HTTP resume, offline
-reuse with zero requests, selective repair, reference preparation and process
-serialization. The generated units passed systemd 260.5 verification; a rendered
-activation fixture verified dry runs, first/unchanged switches and nonblocking
-requests. Changed-file formatting/lint passed. Repository-wide `nix fmt`
-also found a pre-existing missing-shell-directive error in
-`users/jesse/claude/merge-settings.sh`. No live system switch, bulk synchronization,
-fresh-container mount test or GPU inference was performed. The published DINOv2
-URL returned HTTP 403 during provenance verification; it and its Diff3F pipeline
-remain unresolved, while H3 comparisons remain disabled pending provenance.

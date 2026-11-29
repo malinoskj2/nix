@@ -1,47 +1,53 @@
 {
-  lib,
-  python3,
+  buildNpmPackage,
   coreutils,
-  curl,
-  runCommand,
-  writeShellApplication,
+  lib,
+  makeWrapper,
+  nodejs_24,
+  util-linux,
 }:
-let
-  python = python3.withPackages (ps: [
-    ps.huggingface-hub
-    ps.pyarrow
-  ]);
-  package = writeShellApplication {
-    name = "local-models";
-    runtimeInputs = [
-      coreutils
-      curl
+buildNpmPackage {
+  pname = "local-models";
+  version = "0.1.0";
+  src = lib.fileset.toSource {
+    root = ./.;
+    fileset = lib.fileset.unions [
+      ./cache.ts
+      ./catalog.ts
+      ./cli.ts
+      ./local-models.js
+      ./prune.ts
+      ./reference.ts
+      ./storage.ts
+      ./sync.ts
+      ./transfer.ts
+      ./test
+      ./package.json
+      ./package-lock.json
+      ./tsconfig.json
+      ./tsconfig.build.json
     ];
-    text = ''
-      exec ${lib.getExe python} ${./local_models.py} "$@"
-    '';
-    meta = {
-      description = "Pinned host model storage, synchronization and readiness";
-      mainProgram = "local-models";
-      platforms = lib.platforms.linux;
-    };
   };
-in
-package.overrideAttrs (old: {
-  passthru = (old.passthru or { }) // {
-    tests.sync =
-      runCommand "local-models-tests"
-        {
-          nativeBuildInputs = [
-            python
-            coreutils
-          ];
-        }
-        ''
-          cp ${./local_models.py} local_models.py
-          cp ${./test_local_models.py} test_local_models.py
-          python -B -m unittest -v
-          touch "$out"
-        '';
+  nodejs = nodejs_24;
+  npmDepsHash = "sha256-92WN3QBifXdif8nXc4AdVCwAEovaENY0czKlt/2aghk=";
+  nativeBuildInputs = [
+    coreutils
+    makeWrapper
+    util-linux
+  ];
+  doCheck = true;
+  checkPhase = ''
+    runHook preCheck
+    npm run typecheck
+    npm test
+    runHook postCheck
+  '';
+  postInstall = ''
+    wrapProgram "$out/bin/local-models" --prefix PATH : "${lib.makeBinPath [ util-linux ]}"
+  '';
+  meta = {
+    description = "Pinned host model storage, synchronization and readiness";
+    mainProgram = "local-models";
+    platforms = lib.platforms.linux;
   };
-})
+}

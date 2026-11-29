@@ -84,19 +84,7 @@ let
     }
   );
 
-  tool =
-    pkgs.writers.writePython3Bin "gpu-undervolt"
-      {
-        flakeIgnore = [
-          "E203"
-          "E501"
-        ];
-      }
-      (
-        lib.replaceStrings [ "EXPECTED = None" ] [ ''EXPECTED = "${expected}"'' ] (
-          builtins.readFile ./gpu-undervolt.py
-        )
-      );
+  tool = pkgs.callPackage ./gpu-undervolt/package.nix { inherit expected; };
 in
 {
   options.gpuUndervolt = {

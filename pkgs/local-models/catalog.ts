@@ -1,0 +1,260 @@
+import { createHash } from 'node:crypto'
+import { isAbsolute, normalize } from 'node:path'
+import { z } from 'zod'
+
+const aliasPattern = /^[A-Za-z0-9][\w.-]*$/u
+const aliasName = z.string().regex(aliasPattern)
+const sha256 = z.string().regex(/^[a-f0-9]{64}$/u)
+const gitSha1 = z.string().regex(/^[a-f0-9]{40}$/u)
+const relativePath = z
+  .string()
+  .refine(
+    (path) =>
+      path.length > 0 &&
+      !isAbsolute(path) &&
+      !path.includes('\0') &&
+      !path.split('/').includes('..') &&
+      normalize(path).replace(/\/$/u, '') !== '.',
+    'Unsafe relative path',
+  )
+const storePath = z.string().refine((path) => isAbsolute(path) && !path.includes('\0'))
+const source = z.object({
+  repository: z.string().regex(/^\w[\w.-]*\/\w[\w.-]*$/u),
+  revision: gitSha1,
+})
+const target = z.object({ target: relativePath })
+const downloadable = target.extend({
+  path: relativePath,
+  size: z.number().int().nonnegative(),
+  imports: z.array(z.string()).optional(),
+})
+const packaged = target
+  .extend({
+    storePath: storePath.refine((path) => normalize(path).startsWith('/nix/store/')),
+  })
+  .loose()
+const standalone = downloadable
+  .extend({
+    storePath: z.never().optional(),
+    url: z.url().refine((url) => url.startsWith('https://')),
+    sha256,
+  })
+  .loose()
+const hub = downloadable
+  .extend(source.shape)
+  .extend({
+    storePath: z.never().optional(),
+    url: z.never().optional(),
+    sha256: sha256.optional(),
+    gitSha1: gitSha1.optional(),
+  })
+  .loose()
+  .refine(
+    (file) => Boolean(file.sha256) !== Boolean(file.gitSha1),
+    'Hub files need exactly one SHA-256 or Git blob hash',
+  )
+
+const fileSpec = z.union([packaged, standalone, hub])
+const reference = z
+  .object({
+    file: relativePath,
+    speaker: z.string(),
+    audio: relativePath,
+    textFile: relativePath,
+  })
+  .loose()
+const entry = z
+  .object({
+    kind: z.string(),
+    files: z.array(fileSpec),
+    enabled: z.boolean().optional(),
+    compatibility: z.string().optional(),
+    gated: z.boolean().optional(),
+    unresolved: z.string().optional(),
+    dependencies: z.array(aliasName).optional(),
+    store: aliasName.optional(),
+    base: aliasName.optional(),
+    loader: z.string().optional(),
+    baseSources: z.array(source.loose()).optional(),
+    views: z.record(relativePath, aliasName).optional(),
+    referencePreparation: reference.optional(),
+  })
+  .loose()
+const entries = z.record(aliasName, entry)
+export const catalogSchema = z
+  .object({
+    entries,
+    stores: z.record(aliasName, storePath).optional(),
+    defaultStore: aliasName.optional(),
+    storeReserves: z
+      .record(aliasName, z.union([z.number().int().nonnegative(), z.bigint().nonnegative()]))
+      .optional(),
+    mountedStores: z.array(aliasName).optional(),
+    importCaches: z.array(z.string()).optional(),
+    generation: z.string().optional(),
+  })
+  .loose()
+export const retainedSchema = z.object({ entries, generation: z.string().optional() }).loose()
+
+export type Catalog = z.infer<typeof catalogSchema>
+export type Retained = z.infer<typeof retainedSchema>
+export type Entry = z.infer<typeof entry>
+export type ModelFile = z.infer<typeof fileSpec>
+export type RemoteFile = z.infer<typeof hub> | z.infer<typeof standalone>
+export type HubFile = z.infer<typeof hub>
+export type ReferenceSpec = z.infer<typeof reference>
+
+export function isPackaged(file: ModelFile): file is z.infer<typeof packaged> {
+  return typeof file.storePath === 'string'
+}
+
+export function isStandalone(file: RemoteFile): file is z.infer<typeof standalone> {
+  return typeof file.url === 'string'
+}
+
+export function digestOf(file: RemoteFile): string {
+  const digest = file.sha256 ?? file.gitSha1
+  if (typeof digest !== 'string') throw new TypeError('File digest is missing')
+  return digest
+}
+
+export function repoFolder(file: HubFile): string {
+  return `models--${file.repository.replace('/', '--')}`
+}
+
+function validateEntry(alias: string, entry: Entry, stores: NonNullable<Catalog['stores']>): void {
+  const dependencies = entry.dependencies ?? []
+  if (entry.store !== undefined && !Object.hasOwn(stores, entry.store))
+    throw new Error(`Unknown store for ${alias}`)
+  if (entry.kind === 'adapter' && (entry.unresolved ?? '') === '') {
+    if (entry.base === undefined || !dependencies.includes(entry.base)) {
+      throw new Error(`Adapter needs an explicit base dependency: ${alias}`)
+    }
+    if ((entry.loader ?? '') === '') throw new Error(`Adapter needs loader instructions: ${alias}`)
+  }
+  if (Object.values(entry.views ?? {}).some((dep) => !dependencies.includes(dep))) {
+    throw new Error(`Views must declare dependencies: ${alias}`)
+  }
+
+  const preparation = entry.referencePreparation
+  const outputs = preparation ? [preparation.audio, preparation.textFile] : []
+  const paths = [...entry.files.map((file) => file.target), ...Object.keys(entry.views ?? {}), ...outputs].map(
+    (path) => normalize(path).replace(/\/$/u, ''),
+  )
+  const targets = new Set(paths)
+  if (
+    targets.size !== paths.length ||
+    paths.some((path) =>
+      path.split('/').some((_part, index, parts) => index > 0 && targets.has(parts.slice(0, index).join('/'))),
+    )
+  ) {
+    throw new Error(`Conflicting targets in ${alias}`)
+  }
+}
+
+export function validate(catalog: Catalog): ReadonlyMap<string, Entry> {
+  const stores = catalog.stores ?? {}
+  if (
+    catalog.stores
+      ? catalog.defaultStore === undefined || !Object.hasOwn(stores, catalog.defaultStore)
+      : catalog.defaultStore !== undefined && catalog.defaultStore !== 'root'
+  ) {
+    throw new Error('defaultStore must name a declared store')
+  }
+  for (const name of [...(catalog.mountedStores ?? []), ...Object.keys(catalog.storeReserves ?? {})]) {
+    if (!Object.hasOwn(stores, name)) throw new Error(`Unknown store: ${name}`)
+  }
+
+  const entries = new Map(Object.entries(catalog.entries))
+  const order = new Map<string, Entry>()
+  const visiting = new Set<string>()
+  function visit(alias: string): void {
+    if (visiting.has(alias)) throw new Error(`Dependency cycle: ${alias}`)
+    if (order.has(alias)) return
+    const entry = entries.get(alias)
+    if (!entry) throw new Error(`Missing dependency: ${alias}`)
+    visiting.add(alias)
+    validateEntry(alias, entry, stores)
+    for (const dependency of entry.dependencies ?? []) visit(dependency)
+    if (entry.baseSources && entry.baseSources.length > 0) {
+      const actual = new Set(
+        entries.get(entry.base ?? '')?.files.map((f) => `${String(f.repository)}@${String(f.revision)}`),
+      )
+      const expected = new Set(entry.baseSources.map((f) => `${f.repository}@${f.revision}`))
+      if (actual.size !== expected.size || [...expected].some((key) => !actual.has(key))) {
+        throw new Error(`Adapter base revision differs from its verified selection: ${alias}`)
+      }
+    }
+    visiting.delete(alias)
+    order.set(alias, entry)
+  }
+  for (const alias of entries.keys()) visit(alias)
+  return order
+}
+
+export function wantedAliases(order: ReadonlyMap<string, Entry>): ReadonlySet<string> {
+  const wanted = new Set<string>()
+  for (const [alias, entry] of [...order].reverse()) {
+    if (entry.enabled !== false || wanted.has(alias)) {
+      wanted.add(alias)
+      for (const dep of entry.dependencies ?? []) wanted.add(dep)
+    }
+  }
+  return wanted
+}
+
+function quote(value: string): string {
+  return JSON.stringify(value).replaceAll(
+    /[\u007f-\uffff]/g,
+    (char) => `\\u${char.charCodeAt(0).toString(16).padStart(4, '0')}`,
+  )
+}
+
+// Match the legacy sorted JSON encoding so deployed generations and view names remain valid.
+function fingerprintJson(value: unknown): string {
+  if (typeof value === 'string') return quote(value)
+  if (typeof value === 'bigint') return value.toString()
+  if (Array.isArray(value)) return `[${value.map(fingerprintJson).join(', ')}]`
+  if (value !== null && typeof value === 'object') {
+    return `{${Object.entries(value)
+      .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
+      .map(([key, child]) => `${quote(key)}: ${fingerprintJson(child)}`)
+      .join(', ')}}`
+  }
+  return JSON.stringify(value)
+}
+
+export function fingerprint(value: unknown): string {
+  return createHash('sha256').update(fingerprintJson(value)).digest('hex')
+}
+
+export function viewIdentity(entry: Entry, dependencyViews: Readonly<Record<string, string>>): string {
+  const files = entry.files.map((f) => [
+    f.target,
+    f.sha256 ?? null,
+    f.gitSha1 ?? null,
+    f.revision ?? null,
+    f.storePath ?? null,
+  ])
+  return createHash('sha256')
+    .update(fingerprintJson(files))
+    .update(fingerprintJson(entry.referencePreparation ?? null))
+    .update(fingerprintJson(dependencyViews))
+    .digest('hex')
+}
+
+export function split(catalog: Catalog): { consumer: Catalog; retained: Retained } {
+  const wanted = wantedAliases(validate(catalog))
+  const generation = fingerprint(catalog)
+  const consumerEntries: [string, Entry][] = []
+  const retainedEntries: [string, Entry][] = []
+  for (const [alias, entry] of Object.entries(catalog.entries)) {
+    const enabled = wanted.has(alias)
+    const target = enabled ? consumerEntries : retainedEntries
+    target.push([alias, { ...entry, enabled }])
+  }
+  return {
+    consumer: { ...catalog, generation, entries: Object.fromEntries(consumerEntries) },
+    retained: { generation, entries: Object.fromEntries(retainedEntries) },
+  }
+}

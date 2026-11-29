@@ -1,0 +1,31 @@
+{
+  "name": "local-models",
+  "version": "0.1.0",
+  "scripts": {
+    "test": "node --test test/*.test.ts",
+    "typecheck": "tsc",
+    "build": "tsc -p tsconfig.build.json"
+  },
+  "type": "module",
+  "bin": {
+    "local-models": "local-models.js"
+  },
+  "private": true,
+  "dependencies": {
+    "hyparquet": "1.33.2",
+    "hyparquet-compressors": "1.1.3",
+    "zod": "4.6.7"
+  },
+  "devDependencies": {
+    "@types/node": "24.19.4",
+    "hyparquet-writer": "0.18.1",
+    "typescript": "5.9.3"
+  },
+  "files": [
+    "dist/*.js",
+    "local-models.js"
+  ],
+  "engines": {
+    "node": ">=24"
+  }
+}

@@ -1,19 +1,37 @@
 {
   lib,
-  python3,
+  esbuild,
+  nodejs-slim,
   runCommand,
   symlinkJoin,
   writeShellApplication,
 }:
 let
+  sources = builtins.path {
+    name = "agent-mail-typescript";
+    path = ./.;
+    filter =
+      path: type: type == "regular" && (lib.hasSuffix ".ts" path || baseNameOf path == "package.json");
+  };
+
+  programs = runCommand "agent-mail-programs" { nativeBuildInputs = [ esbuild ]; } ''
+    esbuild ${sources}/{broker,client}.ts --bundle --platform=node --format=esm --target=node24 --out-extension:.js=.mjs --outdir="$out"
+  '';
+
   server = writeShellApplication {
     name = "agent-mail-broker";
-    text = ''exec ${lib.getExe python3} -I ${./broker.py} "$@"'';
+    text = ''
+      unset NODE_OPTIONS NODE_PATH
+      exec ${lib.getExe nodejs-slim} --jitless ${programs}/broker.mjs "$@"
+    '';
   };
 
   client = writeShellApplication {
     name = "agent-mail";
-    text = ''exec ${lib.getExe python3} -I ${./client.py} "$@"'';
+    text = ''
+      unset NODE_OPTIONS NODE_PATH
+      exec ${lib.getExe nodejs-slim} ${programs}/client.mjs "$@"
+    '';
   };
 in
 symlinkJoin {
@@ -24,11 +42,10 @@ symlinkJoin {
   ];
   passthru = {
     inherit client;
-    tests.mail = runCommand "agent-mail-tests" { nativeBuildInputs = [ python3 ]; } ''
-      cp ${./broker.py} broker.py
-      cp ${./client.py} client.py
-      cp ${./test_mail.py} test_mail.py
-      HOME=$TMPDIR python -B test_mail.py -v
+    tests.mail = runCommand "agent-mail-tests" { nativeBuildInputs = [ nodejs-slim ]; } ''
+      export MAIL_TEST_CLIENT=${lib.getExe client}
+      export MAIL_TEST_BROKER=${lib.getExe server}
+      node --test ${sources}/mail.test.ts
       touch "$out"
     '';
   };

@@ -161,14 +161,7 @@ in
         LoadCredential = "hf-token:%h/.config/local-models/hf-token";
         # A non-secret fallback makes an absent source nonfatal (systemd.exec).
         SetCredential = "hf-token:unconfigured";
-        Environment = [
-          "MODEL_ROOT=${root}"
-          "HF_HUB_DISABLE_TELEMETRY=1"
-          # hf-xet stalls without erroring and can't resume a partial file; plain HTTP times out and resumes.
-          "HF_HUB_DISABLE_XET=1"
-          "HF_HUB_DOWNLOAD_TIMEOUT=60"
-          "HF_HUB_DISABLE_PROGRESS_BARS=1"
-        ];
+        Environment = [ "MODEL_ROOT=${root}" ];
         # Only a stalled transfer (exit 75) restarts; partial files are kept. Other failures wait for a request.
         RestartForceExitStatus = 75;
         RestartSec = 60;

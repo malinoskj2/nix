@@ -30,7 +30,7 @@
           "pkgs/ packages missing from exportedPackages in flake.nix: ${lib.concatStringsSep ", " unexported}";
         hostChecks
         // {
-          local-models = self'.packages.local-models.tests.sync;
+          local-models = self'.packages.local-models;
           media-web = self'.packages.media-web.tests.stubs;
           devshell = self'.devShells.default;
           # Secrets stay on each host; the repository is public, so not even ciphertext goes in.
@@ -65,20 +65,9 @@
                 touch "$out"
               '';
           gpu-scheduler = self'.packages.gpu-scheduler.tests.scheduler;
-          gpu-undervolt =
-            let
-              src = lib.fileset.toSource {
-                root = ../hosts/home;
-                fileset = lib.fileset.unions [
-                  ../hosts/home/gpu-undervolt.py
-                  ../hosts/home/test_gpu_undervolt.py
-                ];
-              };
-            in
-            pkgs.runCommand "gpu-undervolt-test" { } ''
-              ${lib.getExe pkgs.python3} -I ${src}/test_gpu_undervolt.py
-              touch "$out"
-            '';
+          gpu-undervolt = pkgs.callPackage ../hosts/home/gpu-undervolt/package.nix {
+            expected = pkgs.writeText "gpu-undervolt-test-expected.json" "{}";
+          };
           agent-egress = self'.packages.agent-egress.tests.egress;
           agent-mail = self'.packages.agent-mail.tests.mail;
           agent-push = self'.packages.agent-push.tests.push;
@@ -154,7 +143,7 @@
             pkgs.runCommand "local-models-activation-tests"
               {
                 nativeBuildInputs = [
-                  pkgs.python3
+                  pkgs.nodejs_24
                   pkgs.systemd
                 ];
                 ACTIVATION = pkgs.writeText "local-models-activation" home.home.activation.localModels.data;
@@ -185,7 +174,7 @@
                 EOF
                 done
                 SYSTEMD_LOG_TARGET=console SYSTEMD_UNIT_PATH="$PWD/units" systemd-analyze --user verify units/local-models-sync.service units/local-models-sync.path
-                python -B ${../pkgs/local-models/test_activation.py}
+                node ${../pkgs/local-models/test/activation.ts}
                 touch "$out"
               '';
           council = self'.packages.council.tests.council;

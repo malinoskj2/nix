@@ -1,0 +1,286 @@
+import { spawn } from "node:child_process";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { GitHub } from "./github.ts";
+import { Refused, SHA, TimedOut } from "./protocol.ts";
+
+const REPO = /^[\w.-]{1,100}\/[\w.-]{1,100}$/;
+const BRANCH = /^[\w./-]{1,200}$/;
+const COMMAND_TIMEOUT = 900_000;
+const ASKPASS = '#!/bin/sh\ncase "$1" in Username*) echo x-access-token ;; *) printf %s "$AGENT_PUSH_TOKEN" ;; esac\n';
+
+type Log = (record: Record<string, unknown>) => void;
+
+interface Target {
+  readonly repo: string;
+  readonly branch: string;
+}
+
+interface PushTarget extends Target {
+  readonly tip: string;
+}
+
+interface Prepared {
+  readonly ok: true;
+  readonly default: string;
+  readonly heads: Record<string, string>;
+}
+
+interface Pushed {
+  readonly ok: true;
+  readonly message: string;
+}
+
+interface ProcessResult {
+  readonly ok: boolean;
+  readonly stdout: string;
+  readonly stderr: string;
+}
+
+const OUTPUT_TAIL = 16 * 1024;
+
+async function command(executable: string, args: readonly string[], cwd: string, env: NodeJS.ProcessEnv): Promise<ProcessResult> {
+  return new Promise((resolve, reject) => {
+    const child = spawn(executable, args, {
+      cwd, env, stdio: ["ignore", "pipe", "pipe"],
+    });
+    let stdout = "";
+    let stderr = "";
+    child.stdout.setEncoding("utf8").on("data", (chunk: string) => {
+      stdout = (stdout + chunk).slice(-OUTPUT_TAIL);
+    });
+    child.stderr.setEncoding("utf8").on("data", (chunk: string) => {
+      stderr = (stderr + chunk).slice(-OUTPUT_TAIL);
+    });
+    const timeout = setTimeout(() => {
+      child.kill("SIGKILL");
+      child.stdout.destroy();
+      child.stderr.destroy();
+      reject(new TimedOut(`${executable} timed out`));
+    }, COMMAND_TIMEOUT);
+    child.once("error", reject);
+    child.once("close", (code) => {
+      clearTimeout(timeout);
+      resolve({ ok: code === 0, stdout, stderr });
+    });
+  });
+}
+
+function gitEnvironment(directory: string): NodeJS.ProcessEnv {
+  return {
+    PATH: process.env["PATH"],
+    HOME: directory,
+    GIT_CONFIG_NOSYSTEM: "1",
+    GIT_CONFIG_GLOBAL: "/dev/null",
+  };
+}
+
+async function git(
+  directory: string,
+  args: readonly string[],
+  options: { readonly auth?: NodeJS.ProcessEnv; readonly allowFailure?: true } = {},
+): Promise<ProcessResult> {
+  const result = await command("git", [
+    "-c", "protocol.file.allow=user", "-c", "transfer.fsckObjects=true", ...args,
+  ], directory, {
+    ...gitEnvironment(directory),
+    GIT_TERMINAL_PROMPT: "0",
+    LANG: "C.UTF-8",
+    ...options.auth,
+  });
+  if (!result.ok && !options.allowFailure) {
+    throw new Refused(`git ${args[0]} failed: ${result.stderr.trim().slice(-400)}`);
+  }
+  return result;
+}
+
+async function tempDirectory<T>(use: (directory: string) => Promise<T>): Promise<T> {
+  const directory = await mkdtemp(join(tmpdir(), "agent-push-"));
+  try {
+    return await use(directory);
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+}
+
+async function askpass(directory: string, token: string): Promise<NodeJS.ProcessEnv> {
+  const path = join(directory, "askpass");
+  await writeFile(path, ASKPASS, { mode: 0o700 });
+  return { GIT_ASKPASS: path, AGENT_PUSH_TOKEN: token };
+}
+
+async function remoteHeads(
+  directory: string,
+  url: string,
+  auth: NodeJS.ProcessEnv,
+  branches: readonly string[],
+): Promise<Map<string, string>> {
+  const refs = branches.map((branch) => `refs/heads/${branch}`);
+  const { stdout } = await git(directory, ["ls-remote", "--heads", url, ...refs], { auth });
+  const heads = new Map<string, string>();
+  for (const line of stdout.split("\n")) {
+    const [sha, ref] = line.split("\t");
+    if (sha !== undefined && SHA.test(sha) && ref !== undefined && refs.includes(ref)) {
+      heads.set(ref.slice("refs/heads/".length), sha);
+    }
+  }
+  return heads;
+}
+
+function stringList(value: unknown): string[] {
+  if (value === undefined) return [];
+  if (!Array.isArray(value) || !value.every((entry: unknown) => typeof entry === "string")) {
+    throw new Refused("bad request: expected a list of strings in the gateway configuration");
+  }
+  return value;
+}
+
+function optionalString(value: unknown, fallback: string): string {
+  if (value === undefined) return fallback;
+  if (typeof value !== "string") throw new Refused("bad request: invalid gateway configuration");
+  return value;
+}
+
+function validBranch(branch: string): boolean {
+  return BRANCH.test(branch)
+    && !branch.startsWith("refs/")
+    && !branch.includes("..")
+    && !branch.endsWith(".")
+    && branch.split("/").every((part) => part !== "" && !part.startsWith("-")
+      && !part.startsWith(".") && !part.endsWith(".lock"));
+}
+
+export class Push {
+  private readonly repos: ReadonlyMap<string, string>;
+  private readonly protectedBranches: ReadonlySet<string>;
+  private readonly gitBase: string;
+  private readonly github: GitHub;
+  private readonly log: Log;
+
+  constructor(config: Record<string, unknown>, log: Log) {
+    this.repos = new Map(stringList(config["repos"]).map((repo) => [repo.toLowerCase(), repo]));
+    this.protectedBranches = new Set(stringList(config["protectedBranches"]));
+    this.gitBase = optionalString(config["gitBase"], "https://github.com");
+    this.github = new GitHub({
+      appId: config["appId"],
+      installationId: config["installationId"],
+      keyFile: config["keyFile"],
+      api: optionalString(config["api"], "https://api.github.com"),
+    });
+    this.log = log;
+  }
+
+  private check(request: Record<string, unknown>): Target {
+    const repo = request["repo"];
+    const branch = request["branch"];
+    if (typeof repo !== "string" || !REPO.test(repo)) throw new Refused("repo must be owner/name");
+    if (typeof branch !== "string" || !validBranch(branch)) {
+      throw new Refused("branch must be a plain branch name");
+    }
+    const canonical = this.repos.get(repo.toLowerCase());
+    if (canonical === undefined) throw new Refused(`${repo} isn't in agentBroker.push.repos`);
+    if ((canonical.toLowerCase() === "malinoskj2/nix" && branch === "main") || this.protectedBranches.has(branch)) {
+      throw new Refused(`pushing to ${branch} of ${canonical} is refused; push a feature branch and open a pull request`);
+    }
+    return { repo: canonical, branch };
+  }
+
+  async admit(request: Record<string, unknown>): Promise<PushTarget> {
+    const target = this.check(request);
+    const tip = request["tip"];
+    if (typeof tip !== "string" || !SHA.test(tip)) throw new Refused("tip must be a full commit id");
+    await this.github.credentials();
+    return { ...target, tip };
+  }
+
+  async prepare(request: Record<string, unknown>): Promise<Prepared> {
+    const { repo, branch } = this.check(request);
+    return this.withRemote({ repo, branch }, async (directory, auth, defaultBranch) => {
+      const heads = await remoteHeads(directory, this.url(repo), auth, [branch, defaultBranch]);
+      return { ok: true, default: defaultBranch, heads: Object.fromEntries(heads) };
+    });
+  }
+
+  async push(target: PushTarget, bundle: string): Promise<Pushed> {
+    const { repo, branch, tip } = target;
+    return this.withRemote(target, async (directory, auth, defaultBranch) => {
+      const gitDir = join(directory, "repo.git");
+      await mkdir(gitDir);
+      await git(gitDir, ["init", "--bare", "--quiet", "--template="]);
+      await git(gitDir, ["remote", "add", "origin", this.url(repo)]);
+      const heads = await remoteHeads(gitDir, this.url(repo), auth, [branch, defaultBranch]);
+      const refspecs = Array.from(heads.keys(), (name) => `+refs/heads/${name}:refs/remotes/origin/${name}`);
+      if (refspecs.length > 0) {
+        await git(gitDir, ["fetch", "--quiet", "origin", ...refspecs], { auth });
+      }
+      await git(gitDir, ["bundle", "verify", "--quiet", bundle]);
+      await git(gitDir, ["fetch", "--quiet", bundle, `+refs/heads/${branch}:refs/push/tip`]);
+      const { stdout } = await git(gitDir, ["rev-parse", "refs/push/tip"]);
+      const fetched = stdout.trim();
+      if ((await git(gitDir, ["cat-file", "-t", fetched])).stdout.trim() !== "commit") {
+        throw new Refused("the bundle's branch doesn't point at a commit");
+      }
+      if (fetched !== tip) throw new Refused("the bundle's branch doesn't point at the claimed tip");
+
+      const current = heads.get(branch);
+      const shortTip = tip.slice(0, 12);
+      if (current === tip) return { ok: true, message: `${branch} is already at ${shortTip}` };
+      const scan = await this.scanRange({ gitDir, branch, tip, current, hasRemoteHeads: heads.size > 0 });
+      await this.scan(gitDir, scan);
+      await git(gitDir, ["push", "--quiet", "origin", `${tip}:refs/heads/${branch}`], { auth });
+      this.log({ event: "push", repo, branch, tip, scanned: scan });
+      return { ok: true, message: `pushed ${shortTip} to ${repo} ${branch}` };
+    });
+  }
+
+  private url(repo: string): string {
+    return `${this.gitBase}/${repo}.git`;
+  }
+
+  private async withRemote<T>(
+    target: Target,
+    use: (directory: string, auth: NodeJS.ProcessEnv, defaultBranch: string) => Promise<T>,
+  ): Promise<T> {
+    const { repo, branch } = target;
+    const token = await this.github.token(repo, await this.github.credentials());
+    try {
+      const defaultBranch = await this.github.defaultBranch(repo, token);
+      if (branch === defaultBranch) {
+        throw new Refused(`${branch} is ${repo}'s default branch; push a feature branch and open a pull request`);
+      }
+      return await tempDirectory(async (directory) => use(directory, await askpass(directory, token), defaultBranch));
+    } finally {
+      await this.github.revoke(token);
+    }
+  }
+
+  private async scanRange(options: {
+    readonly gitDir: string;
+    readonly branch: string;
+    readonly tip: string;
+    readonly current: string | undefined;
+    readonly hasRemoteHeads: boolean;
+  }): Promise<string> {
+    const { gitDir, branch, tip, current, hasRemoteHeads } = options;
+    if (current === undefined) return hasRemoteHeads ? `${tip} --not --remotes=origin` : tip;
+    const ancestry = await git(gitDir, ["merge-base", "--is-ancestor", current, tip], { allowFailure: true });
+    if (!ancestry.ok) {
+      throw new Refused(`${branch} on GitHub isn't an ancestor of ${tip.slice(0, 12)}; the gateway never force-pushes`);
+    }
+    return `${current}..${tip}`;
+  }
+
+  private async scan(gitDir: string, range: string): Promise<void> {
+    // Compare each merge to its parents and ignore contributor-controlled allow comments.
+    const result = await command("betterleaks", [
+      "git", "--no-banner", "--redact", "--verbose", "--ignore-gitleaks-allow",
+      "--log-level", "warn", `--log-opts=-m ${range}`, ".",
+    ], gitDir, gitEnvironment(gitDir));
+    if (!result.ok) {
+      const findings = (result.stdout + result.stderr).trim().slice(-4000);
+      this.log({ event: "scan-refused", scanned: range });
+      throw new Refused(`Betterleaks found possible secrets; remove them from these commits and push again:\n${findings}`);
+    }
+  }
+}
