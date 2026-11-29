@@ -64,6 +64,7 @@ let
       (command "qwen-prompt" "prompt" [ ])
       (command "qwen-opencode" "interactive" [ ])
       (command "qwen-guard" "guard" [ ])
+      (command "opencode-local" "local" [ ])
     ];
   };
 in
@@ -73,6 +74,7 @@ symlinkJoin {
     (command "qwen-prompt" "prompt" runtimeInputs)
     (command "qwen-opencode" "interactive" runtimeInputs)
   ];
+  passthru.opencode = command "opencode" "local" runtimeInputs;
   passthru.fixtureLaunchers = testCommands;
   passthru.tests.launchers =
     runCommand "qwen-prompt-tests"

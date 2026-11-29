@@ -9,7 +9,7 @@ export interface ListedModel {
   output: number
 }
 
-interface OpenCodeConfiguration {
+export interface OpenCodeConfiguration {
   $schema: string
   model: string
   small_model: string
@@ -55,21 +55,33 @@ export function configuration(port: number, major: number,
     share: 'disabled',
     warming: false,
     providers: {
-      'local-qwen': {
-        package: '@opencode/ai/providers/openai-compatible',
-        name: 'Local Qwen',
-        env: ['QWEN_LOCAL_API_KEY'],
-        settings: { baseURL: `http://127.0.0.1:${String(port)}/v1` },
-        models: Object.fromEntries(Object.entries(models).map(([name, model]) => [name, {
-          name: model.title,
-          limit: { context: model.context, output: model.output },
-        }])),
-      },
+      'local-qwen': localProvider(port, models),
     },
   }
 }
 
-export async function opencodeEnvironment(config: OpenCodeConfiguration,
+export function localProvider(port: number, models: Record<string, ListedModel>, prefix = ''): OpenCodeConfiguration['providers']['local-qwen'] {
+  return {
+    package: '@opencode/ai/providers/openai-compatible',
+    name: 'Local Qwen',
+    env: ['QWEN_LOCAL_API_KEY'],
+    settings: { baseURL: `http://127.0.0.1:${String(port)}/v1` },
+    models: Object.fromEntries(Object.entries(models).map(([name, model]) => [name, {
+      name: `${prefix}${model.title}`,
+      limit: { context: model.context, output: model.output },
+    }])),
+  }
+}
+
+export function additionalConfiguration(port: number, major: number, models: Record<string, ListedModel>) {
+  if (major !== 2) throw new Error(`OpenCode major version ${String(major)} has not been validated by this runner`)
+  return {
+    $schema: 'https://opencode.ai/config.json',
+    providers: { local: { ...localProvider(port, models, 'Local · '), name: 'Local' } },
+  }
+}
+
+export async function opencodeEnvironment(config: object,
   session: { directory: string; key: string; env: NodeJS.ProcessEnv }): Promise<NodeJS.ProcessEnv> {
   const path = join(session.directory, 'opencode.json')
   const content = JSON.stringify(config)

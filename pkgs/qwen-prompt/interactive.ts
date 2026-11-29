@@ -23,9 +23,27 @@ const ANY_PROFILE = 'qwen'
 type Arguments = Extract<ReturnType<typeof interactiveArguments>, { kind: 'run' }>
 type Backend = Parameters<typeof serverCommand>[1]
 
-interface Profile extends ListedModel {
+export interface Profile extends ListedModel {
   booking: readonly string[]
   backend: Backend
+}
+
+export interface Entry {
+  profile: Profile
+  model: string
+  title: string
+  bonsai: boolean
+  moe: boolean
+}
+
+export interface Plan {
+  entries: Record<string, Entry>
+  selectors?: Record<string, Selector> | undefined
+  idleMinutes: number
+  logName: string
+  announce: string
+  harness: string[]
+  configure: (port: number) => object
 }
 
 interface ProfileSelection {
@@ -73,25 +91,31 @@ function listedModels(profiles: Record<string, Profile>, selectors?: Record<stri
   } }
 }
 
-async function swapModels(profiles: Record<string, Profile>, options: {
-  model: string; key: string; directory: string; selection: Selection; idleMinutes: number; config: Settings
+async function swapModels(entries: Record<string, Entry>, options: {
+  key: string; directory: string; idleMinutes: number; config: Settings
 }) {
-  const { model, key, directory, selection, idleMinutes, config } = options
-  const label = selection.variant === 'bonsai' ? 'Ternary Bonsai 2.5 27B OpenCode' :
-    `Qwen OpenCode (${selection.variant}${selection.mode === 'moe' ? ', moe' : ''})`
-  const entries: Record<string, ReturnType<typeof swapModel>> = {}
-  for (const [alias, profile] of Object.entries(profiles)) {
+  const { key, directory, idleMinutes, config } = options
+  const swaps: Record<string, ReturnType<typeof swapModel>> = {}
+  for (const [alias, { profile, model, title, bonsai, moe }] of Object.entries(entries)) {
     const port = await freePort()
-    const title = selection.mode === 'moe' ? `${label}, ${profile.title}` : label
     const command = await serverCommand({ model, port, key, context: profile.context, directory, alias }, profile.backend)
-    const server: Command = selection.variant === 'bonsai' ?
+    const server: Command = bonsai ?
       [...command, '--temp', '1.0', '--top-p', '0.95', '--top-k', '20', '--min-p', '0'] : command
     const scheduled = guarded([
       'gpu-run', '--kill-after', String(config.stopSeconds), ...profile.booking, '--name', title, '--', ...guarded(server),
-    ], { lock: selection.mode === 'moe' })
-    entries[alias] = swapModel(scheduled, { port, title, ttl: Math.ceil(idleMinutes * 60), unloadSeconds: config.unloadSeconds })
+    ], { lock: moe })
+    swaps[alias] = swapModel(scheduled, { port, title, ttl: Math.ceil(idleMinutes * 60), unloadSeconds: config.unloadSeconds })
   }
-  return entries
+  return swaps
+}
+
+function interactiveEntries(picked: ProfileSelection, model: string, selection: Selection): Record<string, Entry> {
+  const label = selection.variant === 'bonsai' ? 'Ternary Bonsai 2.5 27B OpenCode' :
+    `Qwen OpenCode (${selection.variant}${selection.mode === 'moe' ? ', moe' : ''})`
+  return Object.fromEntries(Object.entries(picked.profiles).map(([alias, profile]) => [alias, {
+    profile, model, bonsai: selection.variant === 'bonsai', moe: selection.mode === 'moe',
+    title: selection.mode === 'moe' ? `${label}, ${profile.title}` : label,
+  }]))
 }
 
 export async function runInteractive(config: Settings, args: Arguments): Promise<number> {
@@ -103,7 +127,20 @@ export async function runInteractive(config: Settings, args: Arguments): Promise
   const major = checkedOpenCode(config.env)
   const picked = selection.mode === 'moe' ? await moeProfiles(config, model) : denseProfiles(selection)
   const { selectors } = picked
+  const suffix = selection.mode === 'moe' ? '-moe' : ''
+  return serveOpenCode(config, {
+    entries: interactiveEntries(picked, model, selection),
+    selectors,
+    idleMinutes,
+    logName: `qwen-opencode-${selection.variant}${suffix}`,
+    announce: `qwen-opencode: ${alias}`,
+    harness: ['--standalone', ...args.forward],
+    configure: port => configuration(port, major, listedModels(picked.profiles, selectors), picked.name),
+  })
+}
 
+export async function serveOpenCode(config: Settings, plan: Plan): Promise<number> {
+  const { idleMinutes, selectors } = plan
   const controller = new AbortController()
   let harness: Workload | undefined
   const interrupted = (signal: NodeJS.Signals) => {
@@ -122,22 +159,20 @@ export async function runInteractive(config: Settings, args: Arguments): Promise
   let swap: Awaited<ReturnType<typeof startSwap>> | undefined
   let log: BoundedLog | undefined
   try {
-    const suffix = selection.mode === 'moe' ? '-moe' : ''
-    session = sessionLog(config.state, `qwen-opencode-${selection.variant}${suffix}`)
-    process.stderr.write(`qwen-opencode: ${alias} loads on demand and unloads after ${  String(idleMinutes)
+    session = sessionLog(config.state, plan.logName)
+    process.stderr.write(`${plan.announce} loads on demand and unloads after ${  String(idleMinutes)
        } min idle; log: ${session.path}\n`)
     log = new BoundedLog(session.path)
     directory = await mkdtemp(join(tmpdir(), 'qwen-opencode-'))
     const key = randomBytes(24).toString('hex')
-    const models = await swapModels(picked.profiles, { model, key, directory, selection, idleMinutes, config })
+    const models = await swapModels(plan.entries, { key, directory, idleMinutes, config })
     const port = await freePort()
     const { signal } = controller
     swap = await startSwap(swapConfig(models, { key, loadTimeout: LOAD_TIMEOUT, loadingState: true, selectors }),
       { directory, port, signal, settings: config, follow: log.follow.bind(log) })
-    const content = configuration(port, major, listedModels(picked.profiles, selectors), picked.name)
-    const env = await opencodeEnvironment(content, { directory, key, env: config.env })
+    const env = await opencodeEnvironment(plan.configure(port), { directory, key, env: config.env })
     signal.throwIfAborted()
-    harness = start(guarded(['opencode', '--standalone', ...args.forward], { ownChild: true }), { env, stdio: 'inherit' })
+    harness = start(guarded(['opencode', ...plan.harness], { ownChild: true }), { env, stdio: 'inherit' })
     return await waitFor(harness.result, signal)
   } finally {
     try {
