@@ -1,17 +1,17 @@
 diff --git a/src/main/claude/child-process/claude-agent-sdk-process-spawn.ts b/src/main/claude/child-process/claude-agent-sdk-process-spawn.ts
-index dbe5b64b..1c9264f9 100644
+index 81b8b8977430ffc5f8dd6c82a224a68eff1f1b1d..81775f791720626fd10362b296cd179144c6b594 100644
 --- a/src/main/claude/child-process/claude-agent-sdk-process-spawn.ts
 +++ b/src/main/claude/child-process/claude-agent-sdk-process-spawn.ts
-@@ -8,6 +8,7 @@ import {
-   type ManagedProviderProcess
- } from '../../provider-process/managed-provider-process'
- import { claudeChildClosePolicy, claudeChildCloseProven } from './claude-child-exit-proof-ladder'
+@@ -24,6 +24,7 @@ import {
+   createClaudeChildTreeReaper,
+   type ClaudeChildTreeReaper
+ } from './claude-agent-sdk-exit-proof'
 +import { claudeSessionSettingsArgs } from '../session-settings'
  
  export type ClaudeCodeProcessSpawn = {
    /** SDK spawn hook; Orca retains process ownership. */
-@@ -58,7 +59,7 @@ export function createClaudeCodeProcessSpawn(
-   let managed: ManagedProviderProcess | null = null
+@@ -93,7 +94,7 @@ export function createClaudeCodeProcessSpawn(
+   let bound: Promise<void> = Promise.resolve()
    return {
      spawn: (options) => {
 -      const args = [...options.args]
@@ -20,10 +20,10 @@ index dbe5b64b..1c9264f9 100644
        const script = launch && /\.(?:js|mjs|ts|tsx|jsx)$/.test(launch.pathToClaudeCodeExecutable)
        args.splice(script ? 1 : 0, 0, ...(launch?.prefixArgs ?? []))
 diff --git a/src/main/claude/hook-service.ts b/src/main/claude/hook-service.ts
-index 0bf48c92..11cb36c7 100644
+index cbd159569951696f3509648dc9c1c56c816710d8..940a073c49bef9f08ee9c56341411656d7231359 100644
 --- a/src/main/claude/hook-service.ts
 +++ b/src/main/claude/hook-service.ts
-@@ -21,6 +21,7 @@ import {
+@@ -20,6 +20,7 @@ import {
  import { writeManagedScriptRemote } from '../agent-hooks/installation/scripts/managed-script-write-remote'
  import { refreshManagedScriptIfPresent } from '../agent-hooks/installation/scripts/managed-hook-script-refresh'
  import { getManagedScript } from './hooks/hook-script'
@@ -31,7 +31,7 @@ index 0bf48c92..11cb36c7 100644
  import {
    removeClaudeAgentViewRemote,
    refreshClaudeAgentView,
-@@ -35,8 +36,11 @@ import {
+@@ -34,10 +35,13 @@ import {
  } from './hooks/windows-hook-files'
  
  import { getManagedStatusLineScript } from './hooks/statusline-script'
@@ -43,9 +43,12 @@ index 0bf48c92..11cb36c7 100644
 +  retireClaudeManagedStatusLine
 +} from './hooks/statusline-install'
  import { refuseProfileAtDefaultHome } from './hooks/claude-profile-hook-target'
+-import { publishClaudeHookPlugin, removeClaudeHookPlugin } from './hooks/claude-hook-plugin'
++import { removeClaudeHookPlugin } from './hooks/claude-hook-plugin'
  import {
    applyManagedHooks,
-@@ -106,6 +110,18 @@ export class ClaudeHookService {
+   CLAUDE_HOOK_SETTINGS,
+@@ -105,6 +109,18 @@ export class ClaudeHookService {
      })
    }
  
@@ -64,7 +67,7 @@ index 0bf48c92..11cb36c7 100644
    // Claude version-gates hook events; compatible CLIs use their own fixed plans.
    private managedHookPlan(options: ClaudeHookInstallOptions): ClaudeManagedHookPlan {
      return this.options.agent === 'claude'
-@@ -118,7 +134,7 @@ export class ClaudeHookService {
+@@ -127,7 +143,7 @@ export class ClaudeHookService {
      if (refused) {
        return refused
      }
@@ -73,7 +76,7 @@ index 0bf48c92..11cb36c7 100644
      const scriptPath = getManagedScriptPath(this.options.settings)
      const config = readHooksJson(configPath)
      if (!config) {
-@@ -188,9 +204,11 @@ export class ClaudeHookService {
+@@ -191,9 +207,11 @@ export class ClaudeHookService {
      if (refused) {
        return refused
      }
@@ -85,11 +88,21 @@ index 0bf48c92..11cb36c7 100644
 +    // so Orca's hooks never merge into (or trip over) a user-maintained file.
 +    const config = this.usesSessionSettings ? {} : readHooksJson(configPath)
      if (!config) {
-       return {
-         agent: this.options.agent,
-@@ -219,7 +237,9 @@ export class ClaudeHookService {
+       return this.unparsableSettings(configPath)
+     }
+@@ -215,17 +233,10 @@ export class ClaudeHookService {
+     } else {
        writeManagedScript(scriptPath, payload)
      }
+-    if (options.configDir === undefined) {
+-      const merged = nextConfig.hooks ?? {}
+-      // applyManagedHooks appends Orca's entry last per event; reuse it so a user's async choice carries over.
+-      publishClaudeHookPlugin(this.options.agent, () =>
+-        Object.fromEntries(
+-          plan.install.map(({ eventName }) => [eventName, merged[eventName].slice(-1)])
+-        )
+-      )
+-    }
      // Profiles inherit statusLine from the default-home settings copy.
 -    if (options.configDir === undefined && plan.statusLine === 'install') {
 +    if (this.usesSessionSettings) {
@@ -98,7 +111,7 @@ index 0bf48c92..11cb36c7 100644
        nextConfig = installClaudeManagedStatusLine(nextConfig, this.options.settings)
      } else if (options.configDir === undefined && plan.statusLine === 'retire') {
        nextConfig = retireClaudeManagedStatusLine(nextConfig, this.options.settings)
-@@ -234,11 +254,17 @@ export class ClaudeHookService {
+@@ -240,11 +251,17 @@ export class ClaudeHookService {
      options: ClaudeHookInstallOptions = {}
    ): Promise<AgentHookInstallStatus> {
      // Remote hook installation targets POSIX hosts regardless of the client platform.
@@ -119,7 +132,7 @@ index 0bf48c92..11cb36c7 100644
        if (!config) {
          return {
            agent: this.options.agent,
-@@ -264,7 +290,10 @@ export class ClaudeHookService {
+@@ -269,7 +286,10 @@ export class ClaudeHookService {
        // Remote relays lack the statusline route, and remote account usage cannot be attributed locally.
        await writeHooksJsonRemote(sftp, remoteConfigPath, nextConfig)
        if (this.options.agent === 'claude') {
@@ -131,10 +144,10 @@ index 0bf48c92..11cb36c7 100644
            console.warn('[agent-hooks] Remote Claude agent view migration failed', error)
          })
        }
-@@ -288,6 +317,9 @@ export class ClaudeHookService {
-   }
+@@ -294,6 +314,9 @@ export class ClaudeHookService {
  
    remove(): AgentHookInstallStatus {
+     removeClaudeHookPlugin(this.options.agent)
 +    if (this.usesSessionSettings) {
 +      rmSync(this.getInstallConfigPath(), { force: true })
 +    }
@@ -142,7 +155,7 @@ index 0bf48c92..11cb36c7 100644
      const config = readHooksJson(configPath)
      if (!config) {
 diff --git a/src/main/claude/hooks/statusline-install.ts b/src/main/claude/hooks/statusline-install.ts
-index 890fd719..d138f45a 100644
+index 890fd7198c211b383d3cdb2edb8ce73e518019d6..d138f45a70e329608ffdb709e1d03796a7255b9a 100644
 --- a/src/main/claude/hooks/statusline-install.ts
 +++ b/src/main/claude/hooks/statusline-install.ts
 @@ -1,9 +1,11 @@
@@ -181,7 +194,7 @@ index 890fd719..d138f45a 100644
    config: HooksConfig,
 diff --git a/src/main/claude/session-settings.ts b/src/main/claude/session-settings.ts
 new file mode 100644
-index 00000000..f830ee53
+index 0000000000000000000000000000000000000000..f830ee53f190f5eeaed8b9c22393033722e3af35
 --- /dev/null
 +++ b/src/main/claude/session-settings.ts
 @@ -0,0 +1,52 @@
@@ -239,16 +252,20 @@ index 00000000..f830ee53
 +}
 \ No newline at end of file
 diff --git a/src/main/ipc/pty/host-env/assembly.ts b/src/main/ipc/pty/host-env/assembly.ts
-index 1bbd9f7e..d523c1c0 100644
+index bf3bd3f26490e5da222bef5e4466faca7895f230..7d4bb2766eda937c1cf9537c111d5cc106f5ec42 100644
 --- a/src/main/ipc/pty/host-env/assembly.ts
 +++ b/src/main/ipc/pty/host-env/assembly.ts
 @@ -1,3 +1,5 @@
 +import { delimiter } from 'node:path'
 +import { ensureClaudeSessionShimDir } from '../../../claude/session-settings'
- import { applyClaudeAgentViewEnv } from './claude-agent-view'
+ import { applyClaudeAgentViewEnv, stripInheritedClaudePluginDir } from './claude-agent-view'
  import { resolveSetupAgentSequenceLaunchCommand } from '../../../../shared/agent-launch/startup/setup-agent-sequencing'
  import {
-@@ -36,6 +38,7 @@ import { AGENT_HOOK_RUNTIME_ENV_KEYS } from './spawn-env-keys'
+@@ -34,10 +36,10 @@ import {
+ import { restoreOrStripOverlayEnv } from '../../../../shared/agent-launch/startup/agent-overlay-env'
+ import { AGENT_HOOK_RUNTIME_ENV_KEYS } from './spawn-env-keys'
+ import { CLAUDE_HOOK_PLUGIN_DIR_ENV } from '../../../../shared/agent-hook-listener/providers/claude/claude-hook-plugin'
+-import { getClaudeHookPluginDir } from '../../../claude/hooks/claude-hook-plugin'
  import { applyManagedDataAccountEnvironment } from '../../../managed-data-accounts/launch-environment'
  import { applyOpenCodeStatusPluginEnv, captureOpenCodeSourceConfig } from './opencode-config'
  import { applyRemoteViewerClipboardEnv } from './remote-viewer-clipboard-env'
@@ -256,11 +273,26 @@ index 1bbd9f7e..d523c1c0 100644
  
  /** Mutate host-local PTY environment only for local execution; SSH cannot use these loopback endpoints or filesystem paths. */
  export function buildPtyHostEnv(
-@@ -298,6 +301,14 @@ export function buildPtyHostEnv(
+@@ -125,9 +127,6 @@ export function buildPtyHostEnv(
+   }
+   if (opts.agentStatusHooksEnabled) {
+     Object.assign(baseEnv, agentHookServer.buildPtyEnv())
+-    if (opts.isWsl !== true && isTuiAgentEnabled('claude', opts.disabledTuiAgents)) {
+-      baseEnv[CLAUDE_HOOK_PLUGIN_DIR_ENV] = getClaudeHookPluginDir(opts.userDataPath)
+-    }
+     if (opts.isWsl === true) {
+       // Windows loopback is outside WSL's NAT namespace; use the guest relay endpoint.
+       const distro = opts.wslDistro ?? null
+@@ -304,6 +303,19 @@ export function buildPtyHostEnv(
    })
    appendManagedAgentDirsToChildPath(baseEnv)
  
-+  const claudeShimDir = opts.agentStatusHooksEnabled ? ensureClaudeSessionShimDir() : null
++  const claudeShimDir =
++    opts.agentStatusHooksEnabled &&
++    opts.isWsl !== true &&
++    isTuiAgentEnabled('claude', opts.disabledTuiAgents)
++      ? ensureClaudeSessionShimDir()
++      : null
 +  if (claudeShimDir) {
 +    const inheritedEntries = readInheritedPath(baseEnv)
 +      .split(delimiter)

@@ -1,10 +1,10 @@
 diff --git a/src/main/bots/bot-home.ts b/src/main/bots/bot-home.ts
-index b8b9c17b5..bb9409cac 100644
+index 5993538d75cb3631ee19a16f2ed36b78e28ce0b1..4a603ad331975aca1cb5a4114d1f91d235b7fda3 100644
 --- a/src/main/bots/bot-home.ts
 +++ b/src/main/bots/bot-home.ts
-@@ -169,6 +169,7 @@ export function generatedBotHomeFiles(bot: Bot): BotHomeFile[] {
-           agent: bot.agent,
-           avatar: bot.avatar,
+@@ -182,6 +182,7 @@ export function generatedBotHomeFiles(bot: Bot): BotHomeFile[] {
+           // the two is still at least every revision a write acknowledged.
+           ...(bot.avatarRevision ? { avatarRevision: bot.avatarRevision } : {}),
            members: bot.members,
 +          ...(bot.role ? { role: bot.role } : {}),
            ...(bot.skillProjects?.length ? { skillProjects: bot.skillProjects } : {})
@@ -12,7 +12,7 @@ index b8b9c17b5..bb9409cac 100644
          null,
 diff --git a/src/main/bots/nix-bot-role.test.ts b/src/main/bots/nix-bot-role.test.ts
 new file mode 100644
-index 000000000..f65eb67b3
+index 0000000000000000000000000000000000000000..bbce65cfa0303c1b8e2bd2b8569f35c68bb2e94d
 --- /dev/null
 +++ b/src/main/bots/nix-bot-role.test.ts
 @@ -0,0 +1,53 @@
@@ -70,10 +70,10 @@ index 000000000..f65eb67b3
 +  })
 +})
 diff --git a/src/renderer/src/components/bots/BotNameInlineEdit.tsx b/src/renderer/src/components/bots/BotNameInlineEdit.tsx
-index 66b48dc79..817489f57 100644
+index 523adcc82c59206026980c4078bd055bab07860a..ff01492d0bd61311d3577372765015c651511a27 100644
 --- a/src/renderer/src/components/bots/BotNameInlineEdit.tsx
 +++ b/src/renderer/src/components/bots/BotNameInlineEdit.tsx
-@@ -8,6 +8,7 @@ import { isImeCompositionKeyDown } from '@/lib/text-input/ime/ime-composition-ke
+@@ -9,6 +9,7 @@ import { useBlurSaveOnUnmount } from '@/lib/text-input/focus/use-blur-save-on-un
  import { BOT_NAME_MAX_LENGTH, type Bot } from '../../../../shared/bot-types'
  import type { BotUpdateParams } from '../../../../shared/rpc-contract/bots-params'
  import { BOT_EDIT_HINT } from './bot-edit-hint'
@@ -81,7 +81,7 @@ index 66b48dc79..817489f57 100644
  import { getWorktreeTitleRenameCommit } from '../sidebar/workspace-card/identity/WorktreeTitleInlineRename'
  
  export function BotNameInlineEdit({
-@@ -67,7 +68,9 @@ export function BotNameInlineEdit({
+@@ -69,7 +70,9 @@ export function BotNameInlineEdit({
            className
          )}
        >
@@ -93,10 +93,10 @@ index 66b48dc79..817489f57 100644
            aria-hidden
            className={cn('size-3 shrink-0 text-muted-foreground', BOT_EDIT_HINT)}
 diff --git a/src/renderer/src/components/bots/BotPanelHeader.tsx b/src/renderer/src/components/bots/BotPanelHeader.tsx
-index e97e6d82e..a94d3e213 100644
+index 3d8d1e1e1b46ad3c734cd3e41bb50cb0dd435803..1302bfb48b45c9de2c93249a3c023b5f67ded0fb 100644
 --- a/src/renderer/src/components/bots/BotPanelHeader.tsx
 +++ b/src/renderer/src/components/bots/BotPanelHeader.tsx
-@@ -33,6 +33,7 @@ import { formatWaitTime } from './bot-wait-copy'
+@@ -34,6 +34,7 @@ import { formatWaitTime } from './bot-wait-copy'
  import { useBotWorkerWorkspaces } from './use-bot-worker-statuses'
  import { useBotUsageLimitStops } from './use-bot-usage-limit-stops'
  import { UsageLimitStopMark } from './BotUsageLimitMark'
@@ -104,7 +104,7 @@ index e97e6d82e..a94d3e213 100644
  import { folderWorkspaceKey } from '../../../../shared/workspace/identity/workspace-scope'
  
  type BotNowCounts = Pick<BotNow, 'needsYou' | 'working'>
-@@ -194,7 +195,9 @@ export function BotPanelHeader({
+@@ -209,7 +210,9 @@ export function BotPanelHeader({
          </BotPictureButton>
        </fieldset>
        <div className="min-w-0 flex-1">
@@ -112,65 +112,23 @@ index e97e6d82e..a94d3e213 100644
 +        <BotNameWithRole role={bot.role} className="text-sm font-semibold leading-5">
 +          <span className="min-w-0 truncate">{bot.name}</span>
 +        </BotNameWithRole>
-         <div className="truncate text-xs leading-4 text-muted-foreground">
-           {home ? <BotNowLine bot={bot} home={home} quiet={quiet} needsYou={now.needsYou} /> : null}
-         </div>
+         {home ? (
+           <BotNowLine
+             bot={bot}
 diff --git a/src/renderer/src/components/bots/BotRow.tsx b/src/renderer/src/components/bots/BotRow.tsx
-index 260228760..73ebdba4c 100644
+index eb395efabc85216771e1e80795d65c21b030cfd3..f4e85b645029d3c443ab43262f012c6010f6c3c8 100644
 --- a/src/renderer/src/components/bots/BotRow.tsx
 +++ b/src/renderer/src/components/bots/BotRow.tsx
-@@ -83,6 +83,10 @@ export function BotRow({
+@@ -81,6 +81,7 @@ export function BotRow({
      <BotSidebarRow
-       avatar={<BotAvatar bot={bot} className="size-9 rounded-md text-sm" />}
+       avatar={<BotAvatar bot={bot} className="size-8 rounded-md text-sm" />}
        name={bot.name}
 +      role={bot.role}
-+      roleReserve={
-+        fold ? foldStripReserve(fold.folded, botFoldLiveStatus(fold.counts) !== null) : undefined
-+      }
        workspaceId={workspaceId}
        hostId={bot.hostId}
        status={offline ? null : status}
-@@ -205,6 +209,25 @@ function BotRowHostIcon({ label }: { label: string }): React.JSX.Element {
-   )
- }
- 
-+// What the fold strip below adds on row hover where it is slimmer at rest, so a role fits either
-+// way or neither: unfolded, its full 34px plus the gap; folded in a narrow row, its 18px of padding,
-+// or 6px where a live status already widens it.
-+function foldStripReserve(folded: boolean, live: boolean): string {
-+  const reset = [
-+    'can-hover:pointer-fine:group-hover/bot-row:pr-0 can-hover:pointer-fine:@max-[15rem]/bot-row:group-hover/bot-row:pr-0',
-+    "[[class~='group/bot-row']:has(button[aria-expanded]:focus-visible)_&]:pr-0"
-+  ]
-+  if (!folded) {
-+    return cn('can-hover:pointer-fine:pr-[38px]', reset)
-+  }
-+  return cn(
-+    live
-+      ? 'can-hover:pointer-fine:@max-[15rem]/bot-row:pr-1.5'
-+      : 'can-hover:pointer-fine:@max-[15rem]/bot-row:pr-[18px]',
-+    reset
-+  )
-+}
-+
- function BotRowFoldToggle({
-   botName,
-   fold
-@@ -235,6 +258,12 @@ function BotRowFoldToggle({
-         'can-hover:pointer-fine:@max-[15rem]/bot-row:mr-0 can-hover:pointer-fine:@max-[15rem]/bot-row:min-w-0 can-hover:pointer-fine:@max-[15rem]/bot-row:px-0',
-         'can-hover:pointer-fine:@max-[15rem]/bot-row:group-hover/bot-row:-mr-1.5 can-hover:pointer-fine:@max-[15rem]/bot-row:group-hover/bot-row:min-w-10 can-hover:pointer-fine:@max-[15rem]/bot-row:group-hover/bot-row:px-1.5',
-         'can-hover:pointer-fine:@max-[15rem]/bot-row:focus-visible:-mr-1.5 can-hover:pointer-fine:@max-[15rem]/bot-row:focus-visible:min-w-10 can-hover:pointer-fine:@max-[15rem]/bot-row:focus-visible:px-1.5',
-+        // Unfolded, the strip shows nothing at rest at any width, so the name line runs to the edge.
-+        !folded && [
-+          'can-hover:pointer-fine:-ml-1 can-hover:pointer-fine:mr-0 can-hover:pointer-fine:w-0 can-hover:pointer-fine:min-w-0 can-hover:pointer-fine:overflow-hidden can-hover:pointer-fine:px-0',
-+          'can-hover:pointer-fine:group-hover/bot-row:ml-0 can-hover:pointer-fine:group-hover/bot-row:-mr-1.5 can-hover:pointer-fine:group-hover/bot-row:w-auto can-hover:pointer-fine:group-hover/bot-row:min-w-10 can-hover:pointer-fine:group-hover/bot-row:px-1.5',
-+          'can-hover:pointer-fine:focus-visible:ml-0 can-hover:pointer-fine:focus-visible:-mr-1.5 can-hover:pointer-fine:focus-visible:w-auto can-hover:pointer-fine:focus-visible:min-w-10 can-hover:pointer-fine:focus-visible:px-1.5'
-+        ],
-         !folded &&
-           'can-hover:pointer-fine:@max-[15rem]/bot-row:-ml-1 can-hover:pointer-fine:@max-[15rem]/bot-row:w-0 can-hover:pointer-fine:@max-[15rem]/bot-row:overflow-hidden can-hover:pointer-fine:@max-[15rem]/bot-row:group-hover/bot-row:ml-0 can-hover:pointer-fine:@max-[15rem]/bot-row:group-hover/bot-row:w-auto can-hover:pointer-fine:@max-[15rem]/bot-row:focus-visible:ml-0 can-hover:pointer-fine:@max-[15rem]/bot-row:focus-visible:w-auto'
-       )}
 diff --git a/src/renderer/src/components/bots/BotSearchResultRow.tsx b/src/renderer/src/components/bots/BotSearchResultRow.tsx
-index 701e74488..76658ddb1 100644
+index 18df93e95089117b9e7ae2230739a44ec92054d1..ad12780244941f558586b418291ee705c32c0d3b 100644
 --- a/src/renderer/src/components/bots/BotSearchResultRow.tsx
 +++ b/src/renderer/src/components/bots/BotSearchResultRow.tsx
 @@ -24,6 +24,7 @@ import {
@@ -181,7 +139,7 @@ index 701e74488..76658ddb1 100644
  
  export type BotSearchEntry =
    | { kind: 'bot'; id: string; bot: Bot; home: FolderWorkspace }
-@@ -124,14 +125,15 @@ export const BotSearchResultRow = memo(function BotSearchResultRow({
+@@ -125,14 +126,15 @@ export const BotSearchResultRow = memo(function BotSearchResultRow({
        )}
        <span className="flex min-w-0 flex-1 flex-col">
          {/* Paused reads in words and a muted color, not opacity, so its marks keep full contrast. */}
@@ -205,20 +163,21 @@ index 701e74488..76658ddb1 100644
            <span className="truncate text-xs leading-4 text-muted-foreground">
              {paused ? t('bots.row.paused', 'Paused') : null}
 diff --git a/src/renderer/src/components/bots/BotSidebarRow.tsx b/src/renderer/src/components/bots/BotSidebarRow.tsx
-index 262d09291..b22ac9c89 100644
+index c9946ba81578e3b5422a194514466536ad232ec7..fb5d1f58b211e841c4fe3d312dd7fbdac570f5d0 100644
 --- a/src/renderer/src/components/bots/BotSidebarRow.tsx
 +++ b/src/renderer/src/components/bots/BotSidebarRow.tsx
-@@ -14,18 +14,22 @@ import type { WorktreeStatus } from '../../../../shared/worktree/row-display/wor
- import { useTranslate } from '@/i18n/use-translate'
+@@ -9,6 +9,7 @@ import type { WorktreeStatus } from '../../../../shared/worktree/row-display/wor
  import { cn } from '@/lib/class-names'
- import { useAppStore } from '@/store'
+ import StatusIndicator from '@/components/sidebar/workspace-card/surface/StatusIndicator'
+ import { getWorktreeStatusLabel } from '@/lib/workspace/activity/worktree-status'
 +import type { BotRole } from '../../../../shared/bots/bot-role'
  import type { ExecutionHostId } from '../../../../shared/execution-host/execution-host'
  import {
    BotAvatarStatusBadge,
-   botAvatarBadgeCutout,
+@@ -16,12 +17,14 @@ import {
    useBotAvatarBadgeSleeping
  } from './bot-avatar-status-badge'
+ import { BotSidebarRowMenuContent } from './BotRowContextMenu'
 +import { BotNameWithRole } from './bot-role'
  
  /** One row of the Bots section, a bot's or a group's: picture, name and time, then its newest line. */
@@ -227,21 +186,19 @@ index 262d09291..b22ac9c89 100644
    avatar: React.ReactNode
    name: string
 +  role?: BotRole
-+  roleReserve?: string
    /** Its home's key: the status and unread mark are the home's. */
    workspaceId: string
    hostId: ExecutionHostId
-@@ -60,6 +64,8 @@ export type BotSidebarRowProps = {
+@@ -59,6 +62,7 @@ export type BotSidebarRowProps = {
  export function BotSidebarRow({
    avatar,
    name,
 +  role,
-+  roleReserve,
    workspaceId,
    hostId,
    status,
-@@ -137,18 +143,23 @@ export function BotSidebarRow({
-               <div className="flex min-w-0 flex-1 gap-1 self-stretch">
+@@ -144,27 +148,29 @@ export function BotSidebarRow({
+               >
                  <div className="flex min-w-0 flex-1 flex-col justify-center">
                    <div className="flex min-w-0 items-center gap-1.5">
 -                    <WorktreeTitleInlineRename
@@ -250,35 +207,50 @@ index 262d09291..b22ac9c89 100644
 -                      dimReadTitle
 -                      className="text-[13px] leading-5"
 -                      editingClassName="flex-1"
+-                      onEditingChange={(editing) => {
+-                        setRenaming(editing)
+-                        if (editing) {
+-                          setHoverOpen(false)
+-                        }
+-                      }}
 -                      onRename={onRename}
 -                      // The hover card already shows the full name.
 -                      titleWrapper={(title) => title}
--                      beginEditing={renameRequested}
--                      onBeginEditingConsumed={() => setRenameRequested(false)}
+-                      beginEditing={renameRequested || beginRename}
+-                      onBeginEditingConsumed={() => {
+-                        setRenameRequested(false)
+-                        onBeginRenameConsumed?.()
+-                      }}
 -                    />
-+                    <BotNameWithRole
-+                      role={role}
-+                      roleClassName={cn('text-[11px] leading-5', roleReserve)}
-+                    >
++                    <BotNameWithRole role={role} roleClassName="text-[11px] leading-5">
 +                      <WorktreeTitleInlineRename
 +                        displayName={name}
 +                        showUnreadEmphasis={isUnread}
 +                        dimReadTitle
 +                        className="text-[13px] leading-5"
 +                        editingClassName="flex-1"
++                        onEditingChange={(editing) => {
++                          setRenaming(editing)
++                          if (editing) {
++                            setHoverOpen(false)
++                          }
++                        }}
 +                        onRename={onRename}
 +                        // The hover card already shows the full name.
 +                        titleWrapper={(title) => title}
-+                        beginEditing={renameRequested}
-+                        onBeginEditingConsumed={() => setRenameRequested(false)}
++                        beginEditing={renameRequested || beginRename}
++                        onBeginEditingConsumed={() => {
++                          setRenameRequested(false)
++                          onBeginRenameConsumed?.()
++                        }}
 +                      />
 +                    </BotNameWithRole>
+                     <WorktreeCardNotificationsMutedBadge worktreeId={workspaceId} />
                      {age ? (
-                       <span className="ml-auto shrink-0 text-xs leading-4 text-muted-foreground tabular-nums">
-                         {age}
+                       <span className="ml-auto shrink-0 text-3xs leading-none text-muted-foreground tabular-nums">
 diff --git a/src/renderer/src/components/bots/bot-role.tsx b/src/renderer/src/components/bots/bot-role.tsx
 new file mode 100644
-index 000000000..d0832a1a4
+index 0000000000000000000000000000000000000000..18a0db5270b9adefa29cfcd749f051363e4f8e21
 --- /dev/null
 +++ b/src/renderer/src/components/bots/bot-role.tsx
 @@ -0,0 +1,82 @@
@@ -364,43 +336,9 @@ index 000000000..d0832a1a4
 +    </span>
 +  )
 +}
-diff --git a/src/renderer/src/components/bots/github/use-github-who-can-ask.test.tsx b/src/renderer/src/components/bots/github/use-github-who-can-ask.test.tsx
-index 5e42099f1..1f0bf8c6e 100644
---- a/src/renderer/src/components/bots/github/use-github-who-can-ask.test.tsx
-+++ b/src/renderer/src/components/bots/github/use-github-who-can-ask.test.tsx
-@@ -3,10 +3,8 @@
- import { withBotConnectorRuntime } from '../../../lib/bot-connector-host-calls.test-fixture'
- import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
- import type { ReactElement } from 'react'
--import {
--  applyBotMemberUpdates,
--  type BotUpdateParams
--} from '../../../../../shared/rpc-contract/bots-params'
-+import { applyBotMemberUpdates } from '../../../../../shared/bots/bot-member-capacity'
-+import type { BotUpdateParams } from '../../../../../shared/rpc-contract/bots-params'
- import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
- import { ConfirmationDialogContext } from '@/components/dismiss/confirmation/confirmation-dialog-context'
- import type { Bot, BotMember } from '../../../../../shared/bot-types'
-diff --git a/src/renderer/src/components/bots/linear/use-linear-who-can-ask.test.tsx b/src/renderer/src/components/bots/linear/use-linear-who-can-ask.test.tsx
-index a9506cdd9..1a8fd0f8c 100644
---- a/src/renderer/src/components/bots/linear/use-linear-who-can-ask.test.tsx
-+++ b/src/renderer/src/components/bots/linear/use-linear-who-can-ask.test.tsx
-@@ -3,10 +3,8 @@
- import { withBotConnectorRuntime } from '../../../lib/bot-connector-host-calls.test-fixture'
- import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
- import type { ReactElement } from 'react'
--import {
--  applyBotMemberUpdates,
--  type BotUpdateParams
--} from '../../../../../shared/rpc-contract/bots-params'
-+import { applyBotMemberUpdates } from '../../../../../shared/bots/bot-member-capacity'
-+import type { BotUpdateParams } from '../../../../../shared/rpc-contract/bots-params'
- import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
- import { ConfirmationDialogContext } from '@/components/dismiss/confirmation/confirmation-dialog-context'
- import type { Bot, BotLinear, BotMember } from '../../../../../shared/bot-types'
 diff --git a/src/renderer/src/components/bots/nix-bot-role.test.tsx b/src/renderer/src/components/bots/nix-bot-role.test.tsx
 new file mode 100644
-index 000000000..f6b02728c
+index 0000000000000000000000000000000000000000..b18f9ae9e189c796bd344417b22ff3d9a242e424
 --- /dev/null
 +++ b/src/renderer/src/components/bots/nix-bot-role.test.tsx
 @@ -0,0 +1,34 @@
@@ -440,7 +378,7 @@ index 000000000..f6b02728c
 +})
 diff --git a/src/renderer/src/components/bots/settings-view/BotRoleSettingsRow.tsx b/src/renderer/src/components/bots/settings-view/BotRoleSettingsRow.tsx
 new file mode 100644
-index 000000000..a7b579a49
+index 0000000000000000000000000000000000000000..a7b579a494b97d5724b6a6f24a69a97f4687805a
 --- /dev/null
 +++ b/src/renderer/src/components/bots/settings-view/BotRoleSettingsRow.tsx
 @@ -0,0 +1,57 @@
@@ -502,10 +440,10 @@ index 000000000..a7b579a49
 +  )
 +}
 diff --git a/src/renderer/src/components/bots/settings-view/BotSettingsRoot.tsx b/src/renderer/src/components/bots/settings-view/BotSettingsRoot.tsx
-index 9030c2699..034523616 100644
+index c4d0d14d862c7fcceeff5bd024d0b92ef5898500..a960ed4a9ff4a61fbf9baa11e0c073eb204d5859 100644
 --- a/src/renderer/src/components/bots/settings-view/BotSettingsRoot.tsx
 +++ b/src/renderer/src/components/bots/settings-view/BotSettingsRoot.tsx
-@@ -60,6 +60,7 @@ import { useBotComputerName } from './BotComputerPage'
+@@ -59,6 +59,7 @@ import { useBotComputerName } from './BotComputerPage'
  import type { BotSettingsPage } from './bot-settings-place'
  import { SettingsControlsOffContext, SettingsInsetGroup, SettingsInsetRow } from './BotSettingsRows'
  import { BotItemsSettingsGroup } from './BotItemsSettingsGroup'
@@ -513,124 +451,34 @@ index 9030c2699..034523616 100644
  
  type Update = (updates: BotUpdateParams['updates']) => Promise<Bot | null>
  
-@@ -338,6 +339,7 @@ export function BotSettingsRoot({
+@@ -347,6 +348,7 @@ export function BotSettingsRoot({
          </div>
        </div>
        <SettingsInsetGroup title={t('settings.bots.agent', 'Agent')}>
 +        <BotRoleSettingsRow bot={bot} update={update} />
          <SettingsInsetRow
            icon={<BotIcon />}
-           title={t('bots.settingsView.agent', 'Agent and model')}
-diff --git a/src/renderer/src/components/bots/slack/use-slack-who-can-ask-access-requests.test.tsx b/src/renderer/src/components/bots/slack/use-slack-who-can-ask-access-requests.test.tsx
-index 3c3a187fd..18bebdf80 100644
---- a/src/renderer/src/components/bots/slack/use-slack-who-can-ask-access-requests.test.tsx
-+++ b/src/renderer/src/components/bots/slack/use-slack-who-can-ask-access-requests.test.tsx
-@@ -3,10 +3,8 @@
- import { withBotConnectorRuntime } from '../../../lib/bot-connector-host-calls.test-fixture'
- import '@testing-library/jest-dom/vitest'
- import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
--import {
--  applyBotMemberUpdates,
--  type BotUpdateParams
--} from '../../../../../shared/rpc-contract/bots-params'
-+import { applyBotMemberUpdates } from '../../../../../shared/bots/bot-member-capacity'
-+import type { BotUpdateParams } from '../../../../../shared/rpc-contract/bots-params'
- import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
- import type { Bot, BotMember } from '../../../../../shared/bot-types'
- import type { ConnectorAccessRequest } from '../../../../../shared/connector-bot-access-contract'
-diff --git a/src/renderer/src/components/bots/slack/use-slack-who-can-ask.test.tsx b/src/renderer/src/components/bots/slack/use-slack-who-can-ask.test.tsx
-index 681710685..f13155730 100644
---- a/src/renderer/src/components/bots/slack/use-slack-who-can-ask.test.tsx
-+++ b/src/renderer/src/components/bots/slack/use-slack-who-can-ask.test.tsx
-@@ -4,10 +4,8 @@ import { withBotConnectorRuntime } from '../../../lib/bot-connector-host-calls.t
- import '@testing-library/jest-dom/vitest'
- import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
- import type { ReactElement } from 'react'
--import {
--  applyBotMemberUpdates,
--  type BotUpdateParams
--} from '../../../../../shared/rpc-contract/bots-params'
-+import { applyBotMemberUpdates } from '../../../../../shared/bots/bot-member-capacity'
-+import type { BotUpdateParams } from '../../../../../shared/rpc-contract/bots-params'
- import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
- import type { Bot, BotMember } from '../../../../../shared/bot-types'
- 
-diff --git a/src/shared/bot-types.ts b/src/shared/bot-types.ts
-index d1f73eb01..1cac3e2de 100644
---- a/src/shared/bot-types.ts
-+++ b/src/shared/bot-types.ts
-@@ -1,4 +1,5 @@
+           title={t('settings.bots.agent', 'Agent')}
+diff --git a/src/shared/bots/bot-record-schemas.ts b/src/shared/bots/bot-record-schemas.ts
+index 3c8df5c..319ea69 100644
+--- a/src/shared/bots/bot-record-schemas.ts
++++ b/src/shared/bots/bot-record-schemas.ts
+@@ -1,3 +1,4 @@
++import { BotRoleSchema } from './bot-role'
  import * as z from 'zod'
-+import { BotRoleSchema } from './bots/bot-role'
- import { BotImportedFromSchema } from './bots/bot-import'
- import { BotSharedFromSchema } from './bots/bot-shared-from'
- import { AGENT_CHAT_PERMISSION_MODES } from './agent-launch/permissions/agent-chat-permission-mode'
-@@ -198,6 +199,7 @@ export const BotSchema = z.object({
-   importedFrom: BotImportedFromSchema.optional().catch(undefined),
-   /** The shared link it was made from. */
-   sharedFrom: BotSharedFromSchema.optional().catch(undefined),
-+  role: BotRoleSchema.optional().catch(undefined),
-   /** The built-in template it was made from. */
-   templateId: z.string().max(64).optional().catch(undefined),
-   createdAt: z.number(),
-diff --git a/src/shared/bots/bot-member-capacity.test.ts b/src/shared/bots/bot-member-capacity.test.ts
-index 5f2dbaee5..6ca218232 100644
---- a/src/shared/bots/bot-member-capacity.test.ts
-+++ b/src/shared/bots/bot-member-capacity.test.ts
-@@ -1,6 +1,10 @@
- import { describe, expect, it } from 'vitest'
--import { applyBotMemberUpdates } from '../rpc-contract/bots-params'
--import { botMembersFullError, planBotMemberAdds, readBotMembersFull } from './bot-member-capacity'
-+import {
-+  applyBotMemberUpdates,
-+  botMembersFullError,
-+  planBotMemberAdds,
-+  readBotMembersFull
-+} from './bot-member-capacity'
- 
- const slack = (n: number) =>
-   Array.from({ length: n }, (_, i) => ({ id: `U${i}`, name: `S${i}`, source: 'slack' }))
-diff --git a/src/shared/bots/bot-member-capacity.ts b/src/shared/bots/bot-member-capacity.ts
-index 3c7b868e1..c102cae93 100644
---- a/src/shared/bots/bot-member-capacity.ts
-+++ b/src/shared/bots/bot-member-capacity.ts
-@@ -7,9 +7,11 @@ import {
-   botMemberSource,
-   gitHubMembersOf,
-   linearMembersOf,
-+  withoutBotMember,
-   type BotMember
- } from '../bot-types'
- import { CONNECTOR_CLIENT_LIMITS } from '../connectors/connector-cloud-contract'
-+import type { BotUpdateParams } from '../rpc-contract/bots-params'
- 
- const BotMembersFullSchema = z.object({
-   /** `bot`: the bot's own limit; `workspace`: one Linear workspace's or GitHub installation's. */
-@@ -91,3 +93,21 @@ export function readBotMembersFull(error: unknown): BotMembersFull | null {
-     return null
-   }
- }
-+
-+/** Who can ask after the people an update takes off and adds, applied to the list the host has now.
-+ *  Throws botMembersFullError, saving nothing, when an add would pass a limit. */
-+export function applyBotMemberUpdates(
-+  members: readonly BotMember[],
-+  updates: Pick<BotUpdateParams['updates'], 'removeMember' | 'removeMembers' | 'addMembers'>
-+): BotMember[] {
-+  const { removeMember, removeMembers = [], addMembers = [] } = updates
-+  let next = [...members]
-+  for (const key of [...(removeMember ? [removeMember] : []), ...removeMembers]) {
-+    next = withoutBotMember(next, key)
-+  }
-+  const plan = planBotMemberAdds(next, addMembers)
-+  if (!plan.ok) {
-+    throw botMembersFullError(plan.full)
-+  }
-+  return plan.members
-+}
+ import { BotImportedFromSchema } from './bot-import'
+ import { BotSharedFromSchema } from './bot-shared-from'
+@@ -148,6 +149,7 @@ export const BotSchema = lazyZodSchema(() =>
+     agent: z.enum(BOT_AGENTS),
+     avatar: z.string().nullable(),
+     /** The mascot's tile color; absent or null, its own sky blue. Older hosts drop it. */
++    role: BotRoleSchema.optional().catch(undefined),
+     avatarColor: BotAvatarColorSchema.nullable().optional().catch(undefined),
+     /** What the mascot wears; absent or null, nothing. Kept as stored: one this version doesn't know draws
+      *  as none (wornBotOutfit) but survives a save, for the version that added it. */
 diff --git a/src/shared/bots/bot-role.ts b/src/shared/bots/bot-role.ts
 new file mode 100644
-index 000000000..b1691e22e
+index 0000000000000000000000000000000000000000..70cdfdc709dde98c91d82babacbc205762645455
 --- /dev/null
 +++ b/src/shared/bots/bot-role.ts
 @@ -0,0 +1,12 @@
@@ -646,75 +494,50 @@ index 000000000..b1691e22e
 +] as const
 +export const BotRoleSchema = z.enum(BOT_ROLES)
 +export type BotRole = z.infer<typeof BotRoleSchema>
+diff --git a/src/shared/rpc-contract/bots-lifecycle-params.ts b/src/shared/rpc-contract/bots-lifecycle-params.ts
+index d627f55..0a1a526 100644
+--- a/src/shared/rpc-contract/bots-lifecycle-params.ts
++++ b/src/shared/rpc-contract/bots-lifecycle-params.ts
+@@ -1,3 +1,4 @@
++import { BotRoleSchema } from '../bots/bot-role'
+ import { TIDY_UP_EVERY_CHOICES } from '../bots/bot-tidy-up'
+ import * as z from 'zod'
+ import { lazyZodSchema } from '../schema/lazy-zod-schema'
+@@ -168,6 +169,7 @@ export const BotUpdate = lazyZodSchema(() =>
+         /** One card's answer, merged on the host into what the bot has, so answers on other cards are kept.
+          *  Applied inside the host's update queue, so a claim is a compare-and-set. */
+         offerAnswer: BotOfferAnswerUpdateSchema.optional(),
++        role: BotRoleSchema.nullable().optional(),
+         itemsStale: BotItemsStaleSchema.optional(),
+         slackMirror: z.boolean().optional()
+       })
 diff --git a/src/shared/rpc-contract/bots-params.ts b/src/shared/rpc-contract/bots-params.ts
-index a95a19409..2df10d697 100644
+index 5b895e21..9abd68bd 100644
 --- a/src/shared/rpc-contract/bots-params.ts
 +++ b/src/shared/rpc-contract/bots-params.ts
-@@ -17,19 +17,18 @@ import {
-   BotSlackAppSchema,
+@@ -5,10 +5,10 @@ import {
+   BOT_AGENTS,
    botMemberSource,
    botSlackApps,
 -  withoutBotMember,
    withSlackMembersTagged,
 -  type Bot,
 -  type BotMember
++  withoutBotMember,
++  type BotMember,
 +  type Bot
  } from '../bot-types'
- import { isSettableBotAvatar, MAX_BOT_AVATAR_BYTES } from '../bot-avatar'
- import { BotAvatarColorSchema } from '../bots/bot-avatar-color'
--import { botMembersFullError, planBotMemberAdds } from '../bots/bot-member-capacity'
-+import { applyBotMemberUpdates } from '../bots/bot-member-capacity'
- import { HANDED_WORKSPACES_MAX, HandedWorkspaceSchema } from '../bots/bot-made-for-workspaces'
- import { BotProposalSchema, BotProposalSeedSchema } from '../bots/bot-proposal'
+ import { botMembersFullError, planBotMemberAdds } from '../bots/bot-member-capacity'
  import { BotTakeOverSchema } from '../bots/bot-take-over'
- import { BotLookAroundSchema, botLookAround, patchLookAround } from '../bots/bot-look-around'
- import { BotLaunchSchema } from '../bots/bot-launch'
-+import { BotRoleSchema } from '../bots/bot-role'
- import {
-   BOT_OFFER_ALREADY_ANSWERED,
-   BotOfferAnswerUpdateSchema,
-@@ -160,6 +159,7 @@ export const BotUpdate = z.object({
-        *  Applied inside the host's update queue, so a claim is a compare-and-set. */
-       offerAnswer: BotOfferAnswerUpdateSchema.optional(),
-       itemsStale: BotItemsStaleSchema.optional(),
-+      role: BotRoleSchema.nullable().optional(),
-       slackMirror: z.boolean().optional()
-     })
-     // Strict so a phone's unknown key fails the phone gate instead of being dropped.
-@@ -310,24 +310,6 @@ export const BotRunSendAgainParams = BotChat.extend({
- export type BotTakeOverParams = z.infer<typeof BotTakeOverParams>
- export type BotChatResetParams = z.infer<typeof BotChatReset>
- 
--/** Who can ask after the people an update takes off and adds, applied to the list the host has now.
-- *  Throws botMembersFullError, saving nothing, when an add would pass a limit. */
--export function applyBotMemberUpdates(
--  members: readonly BotMember[],
--  updates: Pick<BotUpdateParams['updates'], 'removeMember' | 'removeMembers' | 'addMembers'>
--): BotMember[] {
--  const { removeMember, removeMembers = [], addMembers = [] } = updates
--  let next = [...members]
--  for (const key of [...(removeMember ? [removeMember] : []), ...removeMembers]) {
--    next = withoutBotMember(next, key)
--  }
--  const plan = planBotMemberAdds(next, addMembers)
--  if (!plan.ok) {
--    throw botMembersFullError(plan.full)
--  }
--  return plan.members
--}
--
- /** A null permission mode clears the override, so the bot's chats follow the native chat default. */
- export function applyBotUpdates(bot: Bot, updates: BotHostUpdates): Bot {
-   const {
-@@ -340,6 +322,7 @@ export function applyBotUpdates(bot: Bot, updates: BotHostUpdates): Bot {
-     tidyUp,
-     offerAnswer,
+@@ -191,6 +191,7 @@ export function applyBotUpdates(bot: Bot, updates: BotHostUpdates): Bot {
      cancelledWait,
+     lookAtRevision,
+     lookAtEpoch,
 +    role,
      ...rest
    } = updates
    const next: Bot = { ...bot, ...rest }
-@@ -389,6 +372,11 @@ export function applyBotUpdates(bot: Bot, updates: BotHostUpdates): Bot {
+@@ -250,6 +251,11 @@ export function applyBotUpdates(bot: Bot, updates: BotHostUpdates): Bot {
    } else if (permissionMode !== undefined) {
      next.permissionMode = permissionMode
    }

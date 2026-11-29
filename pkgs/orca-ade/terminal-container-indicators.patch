@@ -1,5 +1,5 @@
 diff --git a/src/main/daemon/protocol/daemon-stream-events.ts b/src/main/daemon/protocol/daemon-stream-events.ts
-index 7cad2cad..03a74ca0 100644
+index ce96d09dd1600315040527f7fe1f8486da61d420..df8b9da96fdb378d1247c6bd6bc119a6a3a274d2 100644
 --- a/src/main/daemon/protocol/daemon-stream-events.ts
 +++ b/src/main/daemon/protocol/daemon-stream-events.ts
 @@ -55,6 +55,7 @@ export type DataGapEvent = {
@@ -11,7 +11,7 @@ index 7cad2cad..03a74ca0 100644
    | { kind: 'command-finished'; exitCode: number | null }
    | { kind: 'pr-link'; link: TerminalGitHubPRLink }
 diff --git a/src/main/daemon/transport/stream/daemon-background-transient-facts.ts b/src/main/daemon/transport/stream/daemon-background-transient-facts.ts
-index 5917698c..aa07f58f 100644
+index 5917698ca70569e88f5a49321b4ca8b755e30ef7..aa07f58f6825756c4324795655224aeb0065dd33 100644
 --- a/src/main/daemon/transport/stream/daemon-background-transient-facts.ts
 +++ b/src/main/daemon/transport/stream/daemon-background-transient-facts.ts
 @@ -39,6 +39,7 @@ export class BackgroundTransientFactRelay {
@@ -23,7 +23,7 @@ index 5917698c..aa07f58f 100644
            onCommandFinished: (exitCode) =>
              this.emitFact(sessionId, { kind: 'command-finished', exitCode }),
 diff --git a/src/main/providers/pty/events.ts b/src/main/providers/pty/events.ts
-index b918e3fa..50c0686d 100644
+index 5e3f93fcaf871f48667096748e3674d1dafc957a..7e854d8c767714474b639fa87c9ca353f8ecd776 100644
 --- a/src/main/providers/pty/events.ts
 +++ b/src/main/providers/pty/events.ts
 @@ -12,6 +12,7 @@ export type PtyDataEvent = {
@@ -34,17 +34,40 @@ index b918e3fa..50c0686d 100644
    | { kind: 'bell' }
    | { kind: 'command-finished'; exitCode: number | null }
    | { kind: 'pr-link'; link: TerminalGitHubPRLink }
-diff --git a/src/main/runtime/terminal/output/terminal-side-effect-facts-part-02.spec.ts b/src/main/runtime/terminal/output/terminal-side-effect-facts-part-02.spec.ts
-index 536436c6..12e1bcb2 100644
---- a/src/main/runtime/terminal/output/terminal-side-effect-facts-part-02.spec.ts
-+++ b/src/main/runtime/terminal/output/terminal-side-effect-facts-part-02.spec.ts
-@@ -7,6 +7,40 @@ import { syncSinglePty } from '../../construction/test-context/orca-runtime-test
- import { createSideEffectRuntime } from '../../construction/test-context/orca-runtime-test-scenario-builders.spec'
- 
- describe('terminal side-effect fact channel', () => {
-+  it('retains each container report for reattach and clears it after launcher exit', () => {
-+    const { runtime, batches } = createSideEffectRuntime()
-+    syncSinglePty(runtime)
+diff --git a/src/main/runtime/terminal/output/nix-terminal-container-facts.test.ts b/src/main/runtime/terminal/output/nix-terminal-container-facts.test.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..3090be9258981a0b30d58bcd7bf33d03b08b1684
+--- /dev/null
++++ b/src/main/runtime/terminal/output/nix-terminal-container-facts.test.ts
+@@ -0,0 +1,59 @@
++import { afterEach, describe, expect, it } from 'vitest'
++import type { TerminalSideEffectBatch } from '../../../../shared/terminal/output/terminal-side-effect-facts'
++import { OrcaRuntimeService } from '../../orca-runtime'
++
++describe('terminal container facts', () => {
++  const ptyId = 'pty-1'
++  let runtime: OrcaRuntimeService
++  async function createSideEffectRuntime() {
++    const batches: TerminalSideEffectBatch[] = []
++    runtime = new OrcaRuntimeService(null, undefined, {
++      onTerminalSideEffects: (batch) => batches.push(batch)
++    })
++    runtime.attachWindow(1)
++    const tabId = 'tab-1'
++    const leafId = 'pane:1'
++    const worktreeId = 'repo::/tmp/worktree'
++    await runtime.syncWindowGraph(1, {
++      tabs: [{ tabId, worktreeId, activeLeafId: leafId, title: 'Shell', layout: null }],
++      leaves: [{ tabId, worktreeId, leafId, ptyId, paneRuntimeId: 1, paneTitle: null }]
++    })
++    return { batches }
++  }
++  afterEach(async () => {
++    await runtime.onPtyExit(ptyId, 0)
++  })
++
++  it('retains each container report for reattach and clears it after launcher exit', async () => {
++    const { batches } = await createSideEffectRuntime()
 +    runtime.onPtyData('pty-1', '\x1b]777;orca-container;name=nix\x1b\\', 100)
 +    expect(batches.flatMap((batch) => batch.facts)).toContainEqual({
 +      kind: 'container',
@@ -61,9 +84,8 @@ index 536436c6..12e1bcb2 100644
 +    })
 +  })
 +
-+  it('retains daemon container facts when background output is thinned', () => {
-+    const { runtime, batches } = createSideEffectRuntime()
-+    syncSinglePty(runtime)
++  it('retains daemon container facts when background output is thinned', async () => {
++    const { batches } = await createSideEffectRuntime()
 +    runtime.setPtyTransientFactDelegation('pty-1', true)
 +    runtime.emitDaemonPtyTransientFact('pty-1', { kind: 'container', name: 'nix' })
 +    expect(batches.flatMap((batch) => batch.facts)).toContainEqual({
@@ -76,14 +98,12 @@ index 536436c6..12e1bcb2 100644
 +    })
 +  })
 +
-   it('keeps mode transitions that race a provider snapshot response', async () => {
-     const { runtime } = createSideEffectRuntime()
-     let resolveProviderSnapshot:
++})
 diff --git a/src/main/runtime/terminal/output/terminal-title-tracker.ts b/src/main/runtime/terminal/output/terminal-title-tracker.ts
-index 89856393..d738c7ed 100644
+index bb07d564e8d5daffab99ae01696dc4a9688c8247..eef71e671f9acf3eccc3dd7daacc7b9f0b9401df 100644
 --- a/src/main/runtime/terminal/output/terminal-title-tracker.ts
 +++ b/src/main/runtime/terminal/output/terminal-title-tracker.ts
-@@ -74,6 +74,9 @@ export abstract class OrcaRuntimeWithGetUnpersistedTrackedTitleForPty extends Or
+@@ -70,6 +70,9 @@ export abstract class OrcaRuntimeWithGetUnpersistedTrackedTitleForPty extends Or
      }
      const tracker = createTerminalTitleTracker(
        {
@@ -94,10 +114,10 @@ index 89856393..d738c7ed 100644
            const live = this.ptyTitleTrackersByPtyId.get(ptyId)
            const gateKey = this.makeDecorativeTitleGateKey(rawTitle, normalizedTitle)
 diff --git a/src/main/runtime/terminal/output/terminal-transient-facts.ts b/src/main/runtime/terminal/output/terminal-transient-facts.ts
-index 8fd42318..67950309 100644
+index c64edf022deb1b4eb09ce45c0662cf3949a4e24c..f0aaf483a509c63345724c50b80bb7c1cc70cf55 100644
 --- a/src/main/runtime/terminal/output/terminal-transient-facts.ts
 +++ b/src/main/runtime/terminal/output/terminal-transient-facts.ts
-@@ -29,6 +29,15 @@ export abstract class OrcaRuntimeWithEmitDaemonPtyTransientFact extends OrcaRunt
+@@ -93,6 +93,15 @@ export abstract class OrcaRuntimeWithEmitDaemonPtyTransientFact extends OrcaRunt
     *  between chunks, so recordTerminalSideEffectFact emits it immediately. */
    emitDaemonPtyTransientFact(ptyId: string, fact: PtyTransientFact): void {
      switch (fact.kind) {
@@ -113,7 +133,7 @@ index 8fd42318..67950309 100644
        case 'bell':
          this.recordTerminalSideEffectFact(ptyId, { kind: 'bell' })
          return
-@@ -160,7 +169,8 @@ export abstract class OrcaRuntimeWithEmitDaemonPtyTransientFact extends OrcaRunt
+@@ -227,7 +236,8 @@ export abstract class OrcaRuntimeWithEmitDaemonPtyTransientFact extends OrcaRunt
        recordTitle && (normalizedTitle === null || !isCursorNativeAgentTitle(recordTitle))
          ? recordTitle
          : null
@@ -123,7 +143,7 @@ index 8fd42318..67950309 100644
        return null
      }
      return {
-@@ -168,11 +178,18 @@ export abstract class OrcaRuntimeWithEmitDaemonPtyTransientFact extends OrcaRunt
+@@ -235,11 +245,18 @@ export abstract class OrcaRuntimeWithEmitDaemonPtyTransientFact extends OrcaRunt
        seq: this.ptyOutputSequenceById.get(ptyId) ?? 0,
        replay: true,
        facts: [
@@ -149,7 +169,7 @@ index 8fd42318..67950309 100644
      }
 diff --git a/src/renderer/src/components/TerminalContainerBadge.fixture.tsx b/src/renderer/src/components/TerminalContainerBadge.fixture.tsx
 new file mode 100644
-index 00000000..5d3e7c84
+index 0000000000000000000000000000000000000000..5d3e7c8478861c0e00655c8ec062595034df5fd0
 --- /dev/null
 +++ b/src/renderer/src/components/TerminalContainerBadge.fixture.tsx
 @@ -0,0 +1,22 @@
@@ -177,7 +197,7 @@ index 00000000..5d3e7c84
 +})
 diff --git a/src/renderer/src/components/TerminalContainerBadge.test.tsx b/src/renderer/src/components/TerminalContainerBadge.test.tsx
 new file mode 100644
-index 00000000..4dcfc137
+index 0000000000000000000000000000000000000000..4dcfc137299ee5034ad915904700ca2156ecf147
 --- /dev/null
 +++ b/src/renderer/src/components/TerminalContainerBadge.test.tsx
 @@ -0,0 +1,76 @@
@@ -259,7 +279,7 @@ index 00000000..4dcfc137
 +})
 diff --git a/src/renderer/src/components/TerminalContainerBadge.tsx b/src/renderer/src/components/TerminalContainerBadge.tsx
 new file mode 100644
-index 00000000..da48ec3a
+index 0000000000000000000000000000000000000000..da48ec3a04b040dcb1af0bcc29a4663aaa4df94c
 --- /dev/null
 +++ b/src/renderer/src/components/TerminalContainerBadge.tsx
 @@ -0,0 +1,84 @@
@@ -348,7 +368,7 @@ index 00000000..da48ec3a
 +  return <ContainerBadge names={names} />
 +}
 diff --git a/src/renderer/src/components/dashboard/DashboardAgentRow.tsx b/src/renderer/src/components/dashboard/DashboardAgentRow.tsx
-index bc60a840..e0a4ee1d 100644
+index 1bec65d264d3740399e2b237d6cead34a073fa26..ebf95052eee1c3e3b0c211909576baa6fef96503 100644
 --- a/src/renderer/src/components/dashboard/DashboardAgentRow.tsx
 +++ b/src/renderer/src/components/dashboard/DashboardAgentRow.tsx
 @@ -1,3 +1,4 @@
@@ -356,24 +376,24 @@ index bc60a840..e0a4ee1d 100644
  import React, { useState, useCallback } from 'react'
  import { cn } from '@/lib/class-names'
  import {
-@@ -331,6 +332,7 @@ const DashboardAgentRow = React.memo(function DashboardAgentRow({
+@@ -335,6 +336,7 @@ const DashboardAgentRow = React.memo(function DashboardAgentRow({
              <AgentTypeIcon agentType={agent.agentType} size={14} />
            </span>
          )}
 +        {agent.rowSource !== 'subagent' && <PaneContainerBadge paneKey={agent.paneKey} />}
-         {/* Why: interpolate-size:allow-keywords is the only way to animate height to/from auto without measuring in JS; falls back to an instant swap where unsupported. */}
-         <span
-           className={cn(
+         {showModel && model ? (
+           // Why: title and chip split only what the fixed controls leave, so neither can push out the Send button.
+           <span className="flex min-w-0 flex-1 items-center gap-1.5">
 diff --git a/src/renderer/src/components/sidebar/workspace-card/activity/worktree-card-compact-agent-row.tsx b/src/renderer/src/components/sidebar/workspace-card/activity/worktree-card-compact-agent-row.tsx
-index 2a47d109..d417572d 100644
+index 846c634b5d7c0f65faaa971e3586290155603166..665a8fc5549d4e6da5adc99a7d6faca86989ae0e 100644
 --- a/src/renderer/src/components/sidebar/workspace-card/activity/worktree-card-compact-agent-row.tsx
 +++ b/src/renderer/src/components/sidebar/workspace-card/activity/worktree-card-compact-agent-row.tsx
 @@ -1,3 +1,4 @@
 +import { PaneContainerBadge } from '@/components/TerminalContainerBadge'
- import React, { useCallback, useEffect, useRef } from 'react'
+ import React, { useCallback, useState } from 'react'
  import { DashboardAgentChildDisclosure } from '@/components/dashboard/rows/DashboardAgentChildDisclosure'
- import {
-@@ -243,6 +244,7 @@ export const CompactAgentRow = React.memo(function CompactAgentRow({
+ import { AGENT_ROW_TITLE_BESIDE_MODEL_CHIP } from '@/components/dashboard/rows/agent-row-title-floor'
+@@ -258,6 +259,7 @@ export const CompactAgentRow = React.memo(function CompactAgentRow({
              progress={presentation.progress}
              unread={isUnvisited}
            />
@@ -382,7 +402,7 @@ index 2a47d109..d417572d 100644
              <span className="inline-flex shrink-0" title={formatAgentTypeLabel(agent.agentType)}>
                <AgentTypeIcon agentType={agent.agentType} size={13} />
 diff --git a/src/renderer/src/components/tab-bar/terminal-tabs/TerminalSortableTab.tsx b/src/renderer/src/components/tab-bar/terminal-tabs/TerminalSortableTab.tsx
-index 703c0e4a..a2b4815c 100644
+index 703c0e4a7db516d014c4006501887dbe35ec81f9..a2b4815c7cf35f5a42d2e9121d79adb3ee51bdd6 100644
 --- a/src/renderer/src/components/tab-bar/terminal-tabs/TerminalSortableTab.tsx
 +++ b/src/renderer/src/components/tab-bar/terminal-tabs/TerminalSortableTab.tsx
 @@ -1,3 +1,4 @@
@@ -402,7 +422,7 @@ index 703c0e4a..a2b4815c 100644
 +  )
  }
 diff --git a/src/renderer/src/components/tab-bar/terminal-tabs/TerminalTabLeadingIcon.tsx b/src/renderer/src/components/tab-bar/terminal-tabs/TerminalTabLeadingIcon.tsx
-index ff06ba03..31029ef5 100644
+index ff06ba03d11da67630978058259b15e1b294c7ef..31029ef544f015d628b7486c46fc3398f87f0bb9 100644
 --- a/src/renderer/src/components/tab-bar/terminal-tabs/TerminalTabLeadingIcon.tsx
 +++ b/src/renderer/src/components/tab-bar/terminal-tabs/TerminalTabLeadingIcon.tsx
 @@ -1,3 +1,5 @@
@@ -431,7 +451,7 @@ index ff06ba03..31029ef5 100644
    activityStatus,
    shell,
 diff --git a/src/renderer/src/components/terminal-pane/pty-transport/output/terminal-side-effect-facts-handler.ts b/src/renderer/src/components/terminal-pane/pty-transport/output/terminal-side-effect-facts-handler.ts
-index fbaa08c2..920c0eee 100644
+index 3d2d6a5a9d4e1b79d5389358e2834888ae7e4273..4f1866b2ef76a66524048137975684e2df82c274 100644
 --- a/src/renderer/src/components/terminal-pane/pty-transport/output/terminal-side-effect-facts-handler.ts
 +++ b/src/renderer/src/components/terminal-pane/pty-transport/output/terminal-side-effect-facts-handler.ts
 @@ -1,3 +1,4 @@
@@ -439,7 +459,7 @@ index fbaa08c2..920c0eee 100644
  /** One fact consumer per local-main/SSH PTY, mounted or parked. Never-consumed PTYs drop attention facts; recently unregistered consumers alone open a bounded handoff buffer. */
  import type { AgentIdleEdgeMeta } from '../../../../../../shared/terminal/output/terminal-output-side-effects'
  import type { GlobalSettings } from '../../../../../../shared/settings/global-settings-types'
-@@ -223,6 +224,7 @@ function drainHandoffFactBuffer(ptyId: string, entry: ConsumerEntry): void {
+@@ -234,6 +235,7 @@ function drainHandoffFactBuffer(ptyId: string, entry: ConsumerEntry): void {
  }
  
  export function dispatchTerminalSideEffectBatch(batch: TerminalSideEffectBatch): void {
@@ -447,7 +467,7 @@ index fbaa08c2..920c0eee 100644
    const entry = consumersByPtyId.get(batch.ptyId)
    if (!entry) {
      bufferHandoffFactBatch(batch)
-@@ -240,7 +242,16 @@ function ensureSideEffectChannelSubscription(): void {
+@@ -251,7 +253,16 @@ function ensureSideEffectChannelSubscription(): void {
    if (typeof onSideEffect !== 'function') {
      return
    }
@@ -465,7 +485,7 @@ index fbaa08c2..920c0eee 100644
  }
  
  export type TerminalSideEffectFactConsumerOptions = {
-@@ -270,6 +281,7 @@ export function registerTerminalSideEffectFactConsumer(
+@@ -281,6 +292,7 @@ export function registerTerminalSideEffectFactConsumer(
          .then((batch) => {
            // Slow replay applies only while this registration remains current.
            if (batch && consumersByPtyId.get(options.ptyId) === entry) {
@@ -474,7 +494,7 @@ index fbaa08c2..920c0eee 100644
            }
          })
 diff --git a/src/renderer/src/components/terminal-pane/titles/TerminalPaneHeaderOverlay.tsx b/src/renderer/src/components/terminal-pane/titles/TerminalPaneHeaderOverlay.tsx
-index 18b67e5e..a282b7cf 100644
+index 57983c3147219c275f7c9789f7087d4c30e557b5..dfcf331474009ed88d38f1474e5172b8276bd478 100644
 --- a/src/renderer/src/components/terminal-pane/titles/TerminalPaneHeaderOverlay.tsx
 +++ b/src/renderer/src/components/terminal-pane/titles/TerminalPaneHeaderOverlay.tsx
 @@ -1,3 +1,4 @@
@@ -482,7 +502,7 @@ index 18b67e5e..a282b7cf 100644
  import { TerminalPaneRecentImages } from './TerminalRecentImages'
  import { useAppStore } from '@/store'
  import type { PaneTitleOverlayRect } from './pane-title-overlay-rects'
-@@ -195,6 +196,7 @@ export default function TerminalPaneHeaderOverlay({
+@@ -196,6 +197,7 @@ export default function TerminalPaneHeaderOverlay({
                    {title}
                  </button>
                ) : null}
@@ -492,7 +512,7 @@ index 18b67e5e..a282b7cf 100644
                    className="pane-title-drag-handle"
 diff --git a/src/renderer/src/lib/terminal-container-state.test.ts b/src/renderer/src/lib/terminal-container-state.test.ts
 new file mode 100644
-index 00000000..c2fec4f5
+index 0000000000000000000000000000000000000000..c2fec4f541a7dd93c904e80cfe34af046c11bb27
 --- /dev/null
 +++ b/src/renderer/src/lib/terminal-container-state.test.ts
 @@ -0,0 +1,36 @@
@@ -534,7 +554,7 @@ index 00000000..c2fec4f5
 +})
 diff --git a/src/renderer/src/lib/terminal-container-state.ts b/src/renderer/src/lib/terminal-container-state.ts
 new file mode 100644
-index 00000000..836bd5e4
+index 0000000000000000000000000000000000000000..836bd5e4f052d3b55b30001a339f0e7c08ac8d8f
 --- /dev/null
 +++ b/src/renderer/src/lib/terminal-container-state.ts
 @@ -0,0 +1,47 @@
@@ -587,7 +607,7 @@ index 00000000..836bd5e4
 +}
 diff --git a/src/shared/terminal/output/terminal-container-relay.test.ts b/src/shared/terminal/output/terminal-container-relay.test.ts
 new file mode 100644
-index 00000000..41c4b11c
+index 0000000000000000000000000000000000000000..41c4b11cc3a0fd690c963a74c1196776b1d9c4c9
 --- /dev/null
 +++ b/src/shared/terminal/output/terminal-container-relay.test.ts
 @@ -0,0 +1,19 @@
@@ -612,7 +632,7 @@ index 00000000..41c4b11c
 +})
 diff --git a/src/shared/terminal/output/terminal-container-report.test.ts b/src/shared/terminal/output/terminal-container-report.test.ts
 new file mode 100644
-index 00000000..06abfcd1
+index 0000000000000000000000000000000000000000..06abfcd19375e809654c69356f9d73e5f087ef14
 --- /dev/null
 +++ b/src/shared/terminal/output/terminal-container-report.test.ts
 @@ -0,0 +1,68 @@
@@ -686,7 +706,7 @@ index 00000000..06abfcd1
 +})
 diff --git a/src/shared/terminal/output/terminal-container-report.ts b/src/shared/terminal/output/terminal-container-report.ts
 new file mode 100644
-index 00000000..fad421db
+index 0000000000000000000000000000000000000000..fad421dbb3a3708e5115c861e42250eb75a66415
 --- /dev/null
 +++ b/src/shared/terminal/output/terminal-container-report.ts
 @@ -0,0 +1,81 @@
@@ -772,7 +792,7 @@ index 00000000..fad421db
 +  }
 +}
 diff --git a/src/shared/terminal/output/terminal-output-side-effects.ts b/src/shared/terminal/output/terminal-output-side-effects.ts
-index 96204338..7f54f7c0 100644
+index 55234d967ab60f1cde7fc785b7a98daf83dc23f1..0a71ae51d6475f10e8104f1dbedfbd04a6c104d0 100644
 --- a/src/shared/terminal/output/terminal-output-side-effects.ts
 +++ b/src/shared/terminal/output/terminal-output-side-effects.ts
 @@ -16,6 +16,7 @@ import {
@@ -800,7 +820,7 @@ index 96204338..7f54f7c0 100644
    /** Feed one raw PTY chunk; titles are applied synchronously in byte order. */
    handleChunk: (data: string, options?: TerminalTitleTrackerChunkOptions) => void
    /** Parse fabricated spinner title/BEL frames statelessly so they cannot corrupt real cross-chunk escapes. */
-@@ -95,6 +99,15 @@ export function createTerminalTitleTracker(
+@@ -97,6 +101,15 @@ export function createTerminalTitleTracker(
    callbacks: TerminalTitleTrackerCallbacks,
    options: { initialTitle?: string } = {}
  ): TerminalTitleTracker {
@@ -816,7 +836,7 @@ index 96204338..7f54f7c0 100644
    const {
      onTitle,
      onAgentBecameIdle,
-@@ -175,6 +188,9 @@ export function createTerminalTitleTracker(
+@@ -177,6 +190,9 @@ export function createTerminalTitleTracker(
    }
  
    function handleChunk(data: string, options: TerminalTitleTrackerChunkOptions = {}): void {
@@ -826,7 +846,7 @@ index 96204338..7f54f7c0 100644
      const titleScanData = options.titleScanData ?? data
      // Why: hot path — scan for the OSC introducer once and share it with the bell detector's fast-path gate.
      const containsOscIntroducer = data.includes('\x1b]')
-@@ -279,6 +295,8 @@ export function createTerminalTitleTracker(
+@@ -281,6 +297,8 @@ export function createTerminalTitleTracker(
    }
  
    return {
@@ -835,7 +855,7 @@ index 96204338..7f54f7c0 100644
      handleChunk,
      applySyntheticTitleFrame,
      endProgramActivity: () => applyProgramActivity(null),
-@@ -301,6 +319,7 @@ export function createTerminalTitleTracker(
+@@ -306,6 +324,7 @@ export function createTerminalTitleTracker(
          return
        }
        transientFactScanningSuppressed = suppressed
@@ -844,7 +864,7 @@ index 96204338..7f54f7c0 100644
          // Cross-chunk carry predates the gapped span; reset it so stale state can't swallow real bells or mint phantom facts.
          bellDetector?.reset()
 diff --git a/src/shared/terminal/output/terminal-side-effect-facts.ts b/src/shared/terminal/output/terminal-side-effect-facts.ts
-index 87821d1d..89d6adc0 100644
+index 1cf45ead986db54660d9fa55a0943f5e97cf41f1..098d271c15c664eb40558f9e8539f0967b56f4f2 100644
 --- a/src/shared/terminal/output/terminal-side-effect-facts.ts
 +++ b/src/shared/terminal/output/terminal-side-effect-facts.ts
 @@ -8,6 +8,7 @@ import type { TerminalGitHubPRLink } from '../links/terminal-github-pr-link-dete

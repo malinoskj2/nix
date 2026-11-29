@@ -1,5 +1,5 @@
 diff --git a/src/shared/plugins/approval/plugin-consent-state.ts b/src/shared/plugins/approval/plugin-consent-state.ts
-index dec39ff0..3b3a38cd 100644
+index b1fa69bb8dfcf77f020dfd1335ab9b205fc371bc..26d2d3435a6dd6fa88cac388081e61e466c11528 100644
 --- a/src/shared/plugins/approval/plugin-consent-state.ts
 +++ b/src/shared/plugins/approval/plugin-consent-state.ts
 @@ -1,4 +1,5 @@
@@ -8,17 +8,16 @@ index dec39ff0..3b3a38cd 100644
  
  /**
   * Consent + enablement state derivation. Consent is recorded against the
-@@ -23,6 +24,9 @@ export function getPluginActivationState(
-   if (lists.disabledPlugins.includes(qualifiedKey)) {
+@@ -29,7 +30,7 @@ export function getPluginActivationState(
+   ) {
      return 'disabled'
    }
-+  if (nixApprovedPlugins.includes(qualifiedKey)) {
-+    return 'approved'
-+  }
-   return lists.pluginConsents[qualifiedKey] === currentConsentFingerprint ? 'approved' : 'pending'
+-  return approved ? 'approved' : 'pending'
++  return approved || nixApprovedPlugins.includes(qualifiedKey) ? 'approved' : 'pending'
  }
  
-@@ -33,7 +37,11 @@ export function needsReconsent(
+ /** Prior consent with changed capabilities needs reapproval rather than first-install prompting. */
+@@ -39,7 +40,11 @@ export function needsReconsent(
    lists: PluginConsentLists
  ): boolean {
    const recorded = lists.pluginConsents[qualifiedKey]

@@ -42,14 +42,14 @@
 
 let
   inherit (unstable)
-    electron_43
+    electron_45
     fetchPnpmDeps
     nodejs_24
     pnpmConfigHook
-    pnpm_11
+    pnpm_12
     ;
-  electron = electron_43;
-  pnpm = pnpm_11.override { nodejs-slim = nodejs_24; };
+  electron = electron_45;
+  pnpm = pnpm_12.override { nodejs-slim = nodejs_24; };
   # Keep the desktop bridge independent of Python environments on the user's PATH.
   computerUsePython = stdenv.mkDerivation {
     pname = "orca-computer-python";
@@ -121,18 +121,18 @@ let
     ln -s ${lib.getExe hostTool} $out/gh
     ln -s ${lib.getExe hostTool} $out/glab
   '';
-  sourceCommit = "5dc5548b4570b276f231d81fbb51f8f7a066e40d";
+  sourceCommit = "6d1c1d05c733b7ba27685e586c5b0e9927803654";
   arch = stdenv.hostPlatform.node.arch;
 in
 stdenv.mkDerivation (finalAttrs: {
   pname = "orca-ade";
-  version = "1.4.268";
+  version = "1.4.281";
 
   src = fetchFromGitHub {
     owner = "stablyai";
     repo = "orca";
     tag = "v${finalAttrs.version}";
-    hash = "sha256-kMXQ8CMfzSRDM97y6ZdYsooI39RTa9KOXOm9kHoxX6k=";
+    hash = "sha256-Y3ZmwC44qd5bB4gDmN1tqb9ruAKVf/ZEatiqsKPr0jQ=";
   };
 
   patches = [
@@ -160,6 +160,7 @@ stdenv.mkDerivation (finalAttrs: {
     ./desktop-bot-auto-steer.patch
     ./bot-roles.patch
     ./host-git-guard.patch
+    ./release-test-fixtures.patch
   ];
 
   postPatch = ''
@@ -289,7 +290,7 @@ stdenv.mkDerivation (finalAttrs: {
     inherit pnpm;
     inherit (finalAttrs) env;
     fetcherVersion = 4;
-    hash = "sha256-bLn0P+PYX65arwAwqKxHjOGgdys3kuezGEWgi7bB3VU=";
+    hash = "sha256-fhnwb9FpSklRimTkmr6tiYzwGj8OXp5QC8tw84R1fFM=";
   };
 
   mobilePnpmDeps = fetchPnpmDeps {
@@ -298,7 +299,7 @@ stdenv.mkDerivation (finalAttrs: {
     inherit pnpm;
     sourceRoot = "${finalAttrs.src.name}/mobile";
     fetcherVersion = 4;
-    hash = "sha256-cXJzIshOyRPlJjwkzD3Q4g+XzZQpbXnWLS4rcNSCAj8=";
+    hash = "sha256-+Dbe73i7woYIZ5SR4LJcrFK8I3vNiHU7iyFt1l+Etw4=";
   };
 
   nativeBuildInputs = [
@@ -356,16 +357,11 @@ stdenv.mkDerivation (finalAttrs: {
       src/main/runtime/orchestration/terminal-authority/structured-sessions/structured-chat-worker-start.test.ts \
       src/main/runtime/orchestration/terminal-authority/structured-sessions/structured-chat-worker-start-unknown.test.ts \
       src/main/runtime/orchestration/terminal-authority/structured-sessions/structured-chat-worker-reuse.test.ts \
-      src/main/runtime/rpc/methods/orchestration/worker/start/placement/worker-terminal-custody-at-creation.test.ts \
       src/cli/arguments/args.test.ts \
       src/cli/orchestration/agent-view.test.ts \
       src/main/runtime/rpc/orchestration/callers/orchestration-session-voice-caller.test.ts \
       src/main/native-chat/agent-session-wire/structured-agent-session-turn-scope.test.ts \
-      src/main/native-chat/agent-session-wire/structured-agent-session-quiet-turn.test.ts \
-      src/main/native-chat/agent-session-wire/structured-agent-session-turn-completion-failure.test.ts \
-      src/main/bots/bot-structured-session-wiring.test.ts \
       src/main/native-chat/agent-session-wire/publication/history/agent-read-journal-page.test.ts \
-      src/main/native-chat/agent-session-wire/host/structured-agent-session-conversation-reads.test.ts \
       src/shared/agent-launch/startup/tui-agent-launch-command-override.test.ts \
       src/main/managed-server/install/orcad-remote-launch-file-modes.test.ts \
       src/main/native-chat/nix-sandbox-launch-environment.test.ts \
@@ -380,7 +376,8 @@ stdenv.mkDerivation (finalAttrs: {
       src/renderer/src/lib/terminal-container-state.test.ts \
       src/shared/terminal/output/terminal-container-report.test.ts \
       src/shared/terminal/output/terminal-container-relay.test.ts \
-      src/main/runtime/construction/orca-runtime.test.ts
+      src/main/runtime/terminal/output/nix-terminal-container-facts.test.ts \
+      src/shared/agent-session/view/structured-agent-session-queued-cards.test.ts
     pnpm exec tsc -p config/tsconfig.build.cli.json --outDir out --composite false --incremental false
     node config/scripts/cli-build/verify-cli-bin.mjs --fix-executable --fix-package-json
     pnpm run build:electron-vite
@@ -464,7 +461,7 @@ stdenv.mkDerivation (finalAttrs: {
       {
         src = fetchurl {
           url = "https://github.com/stablyai/orca/releases/download/v${finalAttrs.version}/orca-ide_${finalAttrs.version}_amd64.deb";
-          hash = "sha256-zgiqS7BZcu46zIn2yXzmFAyEAUoUsMfnD+bs4bQLKKc=";
+          hash = "sha256-UVViW6kyCQm0MJLnZMXgt/1tLxdbVdG0WFkOW9EWdC0=";
         };
         nativeBuildInputs = [
           dpkg
