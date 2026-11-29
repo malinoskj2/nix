@@ -51,7 +51,7 @@ assert.equal(separator, '--')
 process.execve(executable, [executable, ...args], { ...process.env, MODEL_LOAD_ROOT: join(root, 'selected') })
 `
   await writeFile(f.path('bin/local-models'), stub, { mode: 0o700 })
-  const result = await f.run('qwen-prompt', oneShot, { SCENARIO: 'one-shot' }).result
+  const result = await f.run('qwen-prompt', oneShot, { SCENARIO: 'one-shot', EXPECT_VRAM: '26GiB' }).result
   assert.equal(result.code, 0, result.stderr)
   const { argv } = JSON.parse(f.read('server.json'))
   assert.equal(option(argv, '--model'), model)
