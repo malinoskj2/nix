@@ -34,8 +34,8 @@ export function opencodeMajor(version: string): number {
   return Number(major)
 }
 
-export function checkedOpenCode(env: NodeJS.ProcessEnv): number {
-  const major = opencodeMajor(execFileSync('opencode', ['--version'], {
+export function checkedOpenCode(env: NodeJS.ProcessEnv, binary = 'opencode'): number {
+  const major = opencodeMajor(execFileSync(binary, ['--version'], {
     env, encoding: 'utf8', stdio: ['ignore', 'pipe', 'inherit'],
   }))
   configuration(1, major)
@@ -82,14 +82,14 @@ export function additionalConfiguration(port: number, major: number, models: Rec
 }
 
 export async function opencodeEnvironment(config: object,
-  session: { directory: string; key: string; env: NodeJS.ProcessEnv }): Promise<NodeJS.ProcessEnv> {
+  session: { directory: string; key: string; env: NodeJS.ProcessEnv }, options: { file: boolean } = { file: true }): Promise<NodeJS.ProcessEnv> {
   const path = join(session.directory, 'opencode.json')
   const content = JSON.stringify(config)
-  await writeFile(path, content)
+  if (options.file) await writeFile(path, content)
   return {
     ...session.env,
     OPENCODE_CONFIG_CONTENT: content,
-    OPENCODE_CONFIG: path,
+    ...(options.file ? { OPENCODE_CONFIG: path } : {}),
     QWEN_LOCAL_API_KEY: session.key,
     OPENCODE_DISABLE_AUTOUPDATE: 'true',
   }

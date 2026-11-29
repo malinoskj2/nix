@@ -1,12 +1,13 @@
 import assert from 'node:assert/strict'
-import { mkdirSync, writeFileSync } from 'node:fs'
-import { join } from 'node:path'
 import test from 'node:test'
 
 import { fixture, modelFixtures } from './launcher.fixture.ts'
 import { localEntries, needsLocalModels } from './local-models.ts'
 import { additionalConfiguration } from './open-code.ts'
 import { settings } from './settings.ts'
+
+const timeout = 60000
+const local = { SCENARIO: 'local', OPENCODE_LOCAL_MODELS: '1', EXIT_CODE: '5' }
 
 test('only chat-shaped invocations start the local models', () => {
   for (const argv of [[], ['--continue'], ['.'], ['/work/project'], ['run', 'hello'], ['serve'], ['web']]) {
@@ -25,21 +26,75 @@ test('the local provider prefixes every model name and leaves the rest of the co
   assert.throws(() => additionalConfiguration(1234, 3, {}), /not been validated/u)
 })
 
-test('ready models are listed and a missing Strata pack is skipped with its remedy', t => {
+test('ready models are listed and an unbuilt Strata pack is only noted as unbuilt', t => {
   const f = fixture(t)
-  const { entries, skipped } = localEntries(settings({ ...f.env, MODEL_ROOT: f.root }))
+  const { entries, skipped, unbuilt } = localEntries(settings(f.env))
   assert.deepEqual(Object.keys(entries).sort(), [modelFixtures.dense.regular[0], modelFixtures.dense.uncensored[0], modelFixtures.bonsai[0]].sort())
   assert.equal(entries[modelFixtures.bonsai[0]]?.bonsai, true)
-  assert.equal(skipped.length, 2)
-  assert(skipped.every(note => note.includes('Flash-Next')))
+  assert.deepEqual(skipped, [])
+  assert.equal(unbuilt.length, 2)
 })
 
-test('a model that is not ready is skipped, not listed', t => {
+test('a model that is not ready is skipped by name', t => {
   const f = fixture(t)
-  mkdirSync(join(f.root, 'x'), { recursive: true })
   f.json('readiness.json', { entries: {} })
-  writeFileSync(join(f.root, 'unused'), '')
-  const { entries, skipped } = localEntries(settings({ ...f.env, MODEL_ROOT: f.root }))
+  const { entries, skipped } = localEntries(settings(f.env))
   assert.deepEqual(Object.keys(entries), [])
   assert.equal(skipped.length, 5)
+})
+
+function captured(f: ReturnType<typeof fixture>) {
+  return JSON.parse(f.read('local.capture')) as { argv: string[]; path: string; config: string | null; content: string | null }
+}
+
+for (const [name, env, argv] of [
+  ['inside a GPU reservation', { GPU_LEASE_ID: 'lease' }, ['./project']],
+  ['without a terminal', { OPENCODE_LOCAL_MODELS: undefined }, ['run', 'hi']],
+  ['with local models switched off', { OPENCODE_LOCAL_MODELS: '0' }, ['./project']],
+] as const) {
+  test(`${name} opencode runs untouched and its exit code propagates`, { timeout }, async t => {
+    const f = fixture(t)
+    const result = await f.run('opencode-local', argv, { ...local, ...env }).result
+    assert.equal(result.code, 5, result.stderr)
+    assert.equal(result.stderr, '')
+    const seen = captured(f)
+    assert.deepEqual(seen.argv, argv)
+    assert.equal(seen.content, null)
+  })
+}
+
+test('unavailable local models fall back to plain opencode with one line', { timeout }, async t => {
+  const f = fixture(t)
+  f.json('readiness.json', { entries: {} })
+  const result = await f.run('opencode-local', ['./project'], local).result
+  assert.equal(result.code, 5, result.stderr)
+  assert.match(result.stderr, /^opencode: local models unavailable: no local model is ready\n$/u)
+  assert.deepEqual(captured(f).argv, ['./project'])
+})
+
+test('a broken OPENCODE_CONFIG_CONTENT is not overwritten and falls back', { timeout }, async t => {
+  const f = fixture(t)
+  const result = await f.run('opencode-local', ['./project'], { ...local, OPENCODE_CONFIG_CONTENT: '{' }).result
+  assert.equal(result.code, 5, result.stderr)
+  assert.match(result.stderr, /local models unavailable/u)
+  assert.equal(captured(f).content, '{')
+})
+
+test('local models merge into the existing config, keep the user PATH and run standalone', { timeout }, async t => {
+  const f = fixture(t)
+  const tools = f.path('tools')
+  const result = await f.run('opencode-local', ['run', 'hi'], {
+    ...local, QWEN_LOCAL_TOOLS: tools, OPENCODE_CONFIG: '/user/opencode.json',
+    OPENCODE_CONFIG_CONTENT: JSON.stringify({ model: 'venice/x', providers: { venice: { name: 'V' } } }),
+  }).result
+  assert.equal(result.code, 5, result.stderr)
+  assert.equal(result.stderr, '')
+  const seen = captured(f)
+  assert.deepEqual(seen.argv, ['run', '--standalone', 'hi'])
+  assert.equal(seen.config, '/user/opencode.json')
+  assert(!seen.path.split(':').includes(tools))
+  const content = JSON.parse(seen.content ?? '') as { model: string; providers: Record<string, { models?: Record<string, { name: string }> }> }
+  assert.equal(content.model, 'venice/x')
+  assert.deepEqual(Object.keys(content.providers).sort(), ['local', 'venice'])
+  assert(Object.values(content.providers['local']?.models ?? {}).every(model => model.name.startsWith('Local · ')))
 })

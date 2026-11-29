@@ -41,7 +41,10 @@ export interface Plan {
   selectors?: Record<string, Selector> | undefined
   idleMinutes: number
   logName: string
-  announce: string
+  announce?: string
+  opencode?: string
+  harnessEnv?: NodeJS.ProcessEnv
+  ownConfigFile?: boolean
   harness: string[]
   configure: (port: number) => object
 }
@@ -160,8 +163,10 @@ export async function serveOpenCode(config: Settings, plan: Plan): Promise<numbe
   let log: BoundedLog | undefined
   try {
     session = sessionLog(config.state, plan.logName)
-    process.stderr.write(`${plan.announce} loads on demand and unloads after ${  String(idleMinutes)
-       } min idle; log: ${session.path}\n`)
+    if (plan.announce) {
+      process.stderr.write(`${plan.announce} loads on demand and unloads after ${  String(idleMinutes)
+         } min idle; log: ${session.path}\n`)
+    }
     log = new BoundedLog(session.path)
     directory = await mkdtemp(join(tmpdir(), 'qwen-opencode-'))
     const key = randomBytes(24).toString('hex')
@@ -170,9 +175,12 @@ export async function serveOpenCode(config: Settings, plan: Plan): Promise<numbe
     const { signal } = controller
     swap = await startSwap(swapConfig(models, { key, loadTimeout: LOAD_TIMEOUT, loadingState: true, selectors }),
       { directory, port, signal, settings: config, follow: log.follow.bind(log) })
-    const env = await opencodeEnvironment(plan.configure(port), { directory, key, env: config.env })
+    const env = {
+      ...await opencodeEnvironment(plan.configure(port), { directory, key, env: config.env }, { file: plan.ownConfigFile ?? true }),
+      ...plan.harnessEnv,
+    }
     signal.throwIfAborted()
-    harness = start(guarded(['opencode', ...plan.harness], { ownChild: true }), { env, stdio: 'inherit' })
+    harness = start(guarded([plan.opencode ?? 'opencode', ...plan.harness], { ownChild: true }), { env, stdio: 'inherit' })
     return await waitFor(harness.result, signal)
   } finally {
     try {

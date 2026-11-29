@@ -4,7 +4,6 @@ import { additionalConfiguration, checkedOpenCode } from './open-code.ts'
 import type { ListedModel } from './open-code.ts'
 import { serveOpenCode } from './interactive.ts'
 import type { Entry } from './interactive.ts'
-import { refuseNesting } from './settings.ts'
 import type { Settings } from './settings.ts'
 
 const CONTEXT = 65536
@@ -21,20 +20,24 @@ const MOE = [
   ['qwen3.8-flash-next-uncensored', 'Qwen3.8-Flash-Next-GSQ-RCO-abliterated-IQ3_XXS-00001-of-00002.gguf', 'Flash-Next Uncensored'],
 ] as const
 
+class UnbuiltPack extends Error {}
+
 export function needsLocalModels(argv: readonly string[]): boolean {
   if (argv.some(arg => INFO_FLAGS.has(arg))) return false
   const [first] = argv
   return first === undefined || first.startsWith('-') || first.includes('/') || first === '.' || CHAT_COMMANDS.has(first)
 }
 
-export function localEntries(config: Settings): { entries: Record<string, Entry>; skipped: string[] } {
+export function localEntries(config: Settings): { entries: Record<string, Entry>; skipped: string[]; unbuilt: string[] } {
   const entries: Record<string, Entry> = {}
   const skipped: string[] = []
+  const unbuilt: string[] = []
   const attempt = (name: string, add: () => void) => {
     try {
       add()
     } catch (error) {
-      skipped.push(`${name}: ${error instanceof Error ? error.message : String(error)}`)
+      if (error instanceof UnbuiltPack) unbuilt.push(name)
+      else skipped.push(name)
     }
   }
   const dense = (alias: string, filename: string, short: string, title: string, booking: readonly string[], output: number) =>
@@ -52,7 +55,7 @@ export function localEntries(config: Settings): { entries: Record<string, Entry>
     attempt(short, () => {
       const model = resolveModel(config, [alias, filename])
       const pack = preparedPack(config, model)
-      if (!pack) throw new Error(`no Strata pack yet; run qwen-opencode --moe${alias.endsWith('uncensored') ? ' --uncensored' : ''} once to build it`)
+      if (!pack) throw new UnbuiltPack()
       for (const [name, profile] of Object.entries(MOE_PROFILES)) {
         const label = `${short} ${profile.title.replace(/^Flash-Next /u, '')}`
         entries[`${alias}-${name}`] = {
@@ -65,36 +68,62 @@ export function localEntries(config: Settings): { entries: Record<string, Entry>
       }
     })
   }
-  return { entries, skipped }
+  return { entries, skipped, unbuilt }
 }
 
-function passthrough(argv: readonly string[]): never {
-  return replaceProcess(['opencode', ...argv])
+function interactiveTerminal(config: Settings): boolean {
+  const forced = config.env['OPENCODE_LOCAL_MODELS']
+  if (forced === '0' || forced === '1') return forced === '1'
+  return Boolean(process.stdin.isTTY && process.stdout.isTTY)
+}
+
+function standalone(argv: readonly string[]): string[] {
+  if (argv.includes('--standalone') || argv.some(arg => arg === '--server' || arg.startsWith('--server='))) return [...argv]
+  const [first, ...rest] = argv
+  if (first === 'serve') return [...argv]
+  return first === 'run' || first === 'web' ? [first, '--standalone', ...rest] : ['--standalone', ...argv]
+}
+
+function merged(existing: string | undefined, added: { $schema: string; providers: object }): object {
+  if (!existing) return added
+  const parsed: unknown = JSON.parse(existing)
+  if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) throw new TypeError('OPENCODE_CONFIG_CONTENT is not a JSON object')
+  const current = parsed as { providers?: object }
+  return { ...added, ...current, providers: { ...current.providers, ...added.providers } }
 }
 
 export async function runLocalModels(config: Settings, argv: readonly string[]): Promise<number> {
-  if (!needsLocalModels(argv) || config.lease) return passthrough(argv)
+  const opencode = config.env['QWEN_LOCAL_OPENCODE'] ?? 'opencode'
+  const plain = (): never => replaceProcess([opencode, ...argv])
+  if (!needsLocalModels(argv) || config.lease || !interactiveTerminal(config)) return plain()
+
+  const userPath = config.env['PATH']
+  const tools = config.env['QWEN_LOCAL_TOOLS']
+  const internal: Settings = { ...config, env: { ...config.env, PATH: [tools, userPath].filter(Boolean).join(':') } }
   let setup
   try {
-    requireCommands(config.env, 'opencode', 'llama-server', 'strata-server', 'gpu-run', 'llama-swap')
-    refuseNesting(config)
-    const major = checkedOpenCode(config.env)
-    const { entries, skipped } = localEntries(config)
-    if (Object.keys(entries).length === 0) throw new Error(`no local model is ready (${skipped.join('; ')})`)
-    setup = { major, entries, skipped }
+    requireCommands(internal.env, 'llama-server', 'strata-server', 'gpu-run', 'llama-swap')
+    const major = checkedOpenCode(internal.env, opencode)
+    const found = localEntries(internal)
+    if (Object.keys(found.entries).length === 0) throw new Error('no local model is ready')
+    const listed: Record<string, ListedModel> = Object.fromEntries(Object.entries(found.entries).map(([alias, entry]) => [alias, entry.profile]))
+    const existing = config.env['OPENCODE_CONFIG_CONTENT']
+    const configure = (port: number) => merged(existing, additionalConfiguration(port, major, listed))
+    configure(0)
+    setup = { ...found, configure }
   } catch (error) {
     process.stderr.write(`opencode: local models unavailable: ${error instanceof Error ? error.message : String(error)}\n`)
-    return passthrough(argv)
+    return plain()
   }
-  const { major, entries, skipped } = setup
-  for (const note of skipped) process.stderr.write(`opencode: local model skipped, ${note}\n`)
-  const listed: Record<string, ListedModel> = Object.fromEntries(Object.entries(entries).map(([alias, entry]) => [alias, entry.profile]))
-  return serveOpenCode(config, {
-    entries,
+  if (setup.skipped.length) process.stderr.write(`opencode: local models skipped: ${setup.skipped.join(', ')}\n`)
+  return serveOpenCode(internal, {
+    entries: setup.entries,
     idleMinutes: Number(config.idleMinutes),
     logName: 'opencode-local',
-    announce: 'opencode: local models',
-    harness: [...argv],
-    configure: port => additionalConfiguration(port, major, listed),
+    harness: standalone(argv),
+    opencode,
+    harnessEnv: userPath === undefined ? {} : { PATH: userPath },
+    ownConfigFile: false,
+    configure: setup.configure,
   })
 }
