@@ -377,7 +377,10 @@ stdenv.mkDerivation (finalAttrs: {
       src/shared/terminal/output/terminal-container-report.test.ts \
       src/shared/terminal/output/terminal-container-relay.test.ts \
       src/main/runtime/terminal/output/nix-terminal-container-facts.test.ts \
-      src/shared/agent-session/view/structured-agent-session-queued-cards.test.ts
+      src/shared/agent-session/view/structured-agent-session-queued-cards.test.ts \
+      ${lib.optionalString (
+        hostBotCommands != { }
+      ) "src/main/runtime/agent-session/launch/nix-generated-host-bot-launch.test.ts"}
     pnpm exec tsc -p config/tsconfig.build.cli.json --outDir out --composite false --incremental false
     node config/scripts/cli-build/verify-cli-bin.mjs --fix-executable --fix-package-json
     pnpm run build:electron-vite

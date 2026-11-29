@@ -1596,13 +1596,20 @@ index 00000000..81dc4dfc
 +})
 diff --git a/src/main/runtime/orchestration/terminal-authority/structured-sessions/structured-chat-worker-start-unknown.test.ts b/src/main/runtime/orchestration/terminal-authority/structured-sessions/structured-chat-worker-start-unknown.test.ts
 new file mode 100644
-index 00000000..3c5dc24b
+index 0000000..22242c8
 --- /dev/null
 +++ b/src/main/runtime/orchestration/terminal-authority/structured-sessions/structured-chat-worker-start-unknown.test.ts
-@@ -0,0 +1,78 @@
+@@ -0,0 +1,206 @@
++import { writeFile, readFile } from 'node:fs/promises'
++import { join } from 'node:path'
 +import { readTestHostJournal } from '../../../../native-chat/agent-session-journal/journal-observation.test-support'
 +import { EVERY_AGENT_CHAT } from '../../../../../shared/native-chat/every-agent-chat.test-fixture'
 +import { expect, it, vi } from 'vitest'
++import { desktopVoiceOrigin } from '../../../../bots/desktop-voice-continuations'
++import { RpcDispatcher } from '../../../rpc/dispatcher'
++import { LOCAL_CLI_RPC_CALLER } from '../../../rpc/callers/rpc-caller-identity'
++import { BOT_VOICE_METHODS } from '../../../rpc/methods/bots-voice'
++import * as placement from '../../../rpc/methods/orchestration/worker/start/placement/worker-start-agent-placement'
 +import * as sessionCreate from '../../../rpc/methods/structured-sessions/creation/structured-agent-session-create'
 +import { attachParams, providerFaults } from './structured-chat-coordinator-fake-codex-fixture'
 +import {
@@ -1614,12 +1621,15 @@ index 00000000..3c5dc24b
 +  host,
 +  openChat,
 +  root,
-+  runtime
++  runtime,
++  registerVoiceBot,
++  request,
++  sendUserMessage,
++  settleTurn,
++  WAIT
 +} from './structured-chat-coordinator-mail-rig.test-fixture'
 +
-+it('keeps a minted worker start unknown after one preamble handover without an echo', async () => {
-+  await openChat(COORDINATOR)
-+  const { taskId } = await coordinatorRunAndTask()
++function enableScriptedWorkerCreation() {
 +  vi.spyOn(runtime, 'validateOrchestrationAgentLauncher').mockImplementation(() => {})
 +  vi.spyOn(runtime, 'getStructuredAgentSessionCreateSupport').mockResolvedValue({ supported: true })
 +  // oxlint-disable-next-line typescript/consistent-type-assertions -- SAFETY: placement reads only the workspace identity in this rig.
@@ -1648,6 +1658,12 @@ index 00000000..3c5dc24b
 +      }
 +    }
 +  )
++}
++
++it('keeps a minted worker start unknown after one preamble handover without an echo', async () => {
++  await openChat(COORDINATOR)
++  const { taskId } = await coordinatorRunAndTask()
++  enableScriptedWorkerCreation()
 +  providerFaults.dieBeforeEveryEcho = true
 +  const receipt = await call(
 +    'orchestration.workerStart',
@@ -1678,6 +1694,118 @@ index 00000000..3c5dc24b
 +  expect(worker.turns).toHaveLength(1)
 +  expect(providerFaults.turnStarts).toBe(1)
 +})
++
++it.each([
++  {
++    exitCode: 0,
++    state: 'ready',
++    speech: 'The background worker is ready and has received the task.'
++  },
++  {
++    exitCode: 1,
++    state: 'failed',
++    speech: 'The background worker could not start. The task record has the details.'
++  }
++])(
++  'reports a background worker that becomes $state after the initial readiness wait',
++  async ({ exitCode, state, speech }) => {
++    const home = await openChat(COORDINATOR)
++    registerVoiceBot()
++    const { taskId } = await coordinatorRunAndTask()
++    enableScriptedWorkerCreation()
++
++    const setup = Promise.withResolvers<{ exitCode: number }>()
++    vi.spyOn(runtime, 'waitForSetupTerminalCompletion').mockReturnValue(setup.promise)
++    const place = placement.placeWorkerAgent
++    vi.spyOn(placement, 'placeWorkerAgent').mockImplementation(async (args) => {
++      const worker = await place(args)
++      const setupEffect = args.effects.findIndex((effect) => effect.kind === 'setup')
++      expect(setupEffect).toBeGreaterThanOrEqual(0)
++      args.effects[setupEffect] = {
++        kind: 'setup',
++        action: 'run',
++        state: 'running',
++        terminalId: 'term_setup'
++      }
++      return {
++        ...worker,
++        setupReceipt: {
++          requested: 'run',
++          effective: 'run',
++          source: 'repo',
++          hookFound: true,
++          startupPolicy: 'wait-for-setup',
++          state: 'running'
++        }
++      }
++    })
++
++    const command = join(root, 'late-desktop-assistant')
++    const output = join(root, 'late-desktop-ipc.jsonl')
++    await writeFile(
++      command,
++      `#!${process.execPath}
++require('node:fs').appendFileSync(${JSON.stringify(output)}, JSON.stringify(process.argv.slice(2)) + '\\n')
++`,
++      { mode: 0o700 }
++    )
++    vi.stubEnv('ORCA_DESKTOP_ASSISTANT_COMMAND', command)
++    try {
++      expect(
++        await sendUserMessage(COORDINATOR, '[tohru-desktop:voice]\nStart that work')
++      ).toMatchObject({
++        ok: true
++      })
++      await vi.waitFor(() => expect(home.turns).toHaveLength(1), WAIT)
++      const origin = await desktopVoiceOrigin(runtime, COORDINATOR)
++      if (!origin) throw new Error('owner voice origin missing')
++      const voice = new RpcDispatcher({ runtime, methods: BOT_VOICE_METHODS })
++      expect(
++        await voice.dispatch(request('bots.voice.ready', origin), { caller: LOCAL_CLI_RPC_CALLER })
++      ).toMatchObject({ ok: true, result: { registered: true } })
++
++      const accepted = await call(
++        'orchestration.workerStart',
++        { task: taskId, agent: 'codex', worktree: 'current', background: true, timeoutMs: 750 },
++        { sessionId: COORDINATOR }
++      )
++      expect(accepted.state).toBe('accepted')
++      const dispatchId = String(accepted.dispatchId)
++      await vi.waitFor(
++        () =>
++          expect(db.getWorkerDispatch(dispatchId)).toMatchObject({
++            state: 'starting',
++            stage: 'awaiting_agent'
++          }),
++        WAIT
++      )
++      expect(await readFile(output, 'utf8')).toContain('accepted that work')
++
++      setup.resolve({ exitCode })
++      if (state === 'ready') {
++        await vi.waitFor(() => expect(codex.connections.at(-1)).not.toBe(home), WAIT)
++        const worker = codex.connections.at(-1)!
++        await vi.waitFor(() => expect(worker.turns).toHaveLength(1), WAIT)
++        const sessionId = db.getDispatchContextById(dispatchId)?.assignee_orca_session_id
++        if (!sessionId) throw new Error('worker session missing')
++        await settleTurn(sessionId, 0)
++      }
++      await vi.waitFor(() => expect(db.getWorkerDispatch(dispatchId)?.state).toBe(state), WAIT)
++      await vi.waitFor(async () => {
++        const events = (await readFile(output, 'utf8'))
++          .trim()
++          .split('\n')
++          .map((line) => JSON.parse(line))
++        expect(events).toHaveLength(2)
++        expect(events[1]).toContain(speech)
++        expect(events[1]).toContain('dispatch:' + dispatchId)
++      }, WAIT)
++    } finally {
++      setup.resolve({ exitCode })
++      vi.unstubAllEnvs()
++    }
++  }
++)
 diff --git a/src/shared/agent-launch/startup/tui-agent-launch-command-override.test.ts b/src/shared/agent-launch/startup/tui-agent-launch-command-override.test.ts
 new file mode 100644
 index 00000000..3f33e2d4
@@ -1764,3 +1892,53 @@ index 00000000..3f33e2d4
 +    prefixArgs: ['run', '--env-file=work env', '--', 'codex']
 +  })
 +})
+diff --git a/src/main/runtime/orchestration/terminal-authority/structured-sessions/structured-chat-worker-start.test.ts b/src/main/runtime/orchestration/terminal-authority/structured-sessions/structured-chat-worker-start.test.ts
+index e81f511d..89010f03 100644
+--- a/src/main/runtime/orchestration/terminal-authority/structured-sessions/structured-chat-worker-start.test.ts
++++ b/src/main/runtime/orchestration/terminal-authority/structured-sessions/structured-chat-worker-start.test.ts
+@@ -22,6 +22,7 @@ import {
+   coordinatorRunAndTask,
+   db,
+   dispatcher,
++  finishWorker,
+   host,
+   openChat,
+   request,
+@@ -440,6 +441,37 @@ describe('worker-start --background durable admission', () => {
+     }
+   })
+ 
++  it.each([true, false])('includes the question-link verdict at admission (linked=%s)', async (linked) => {
++    await openChat(COORDINATOR)
++    const worker = await openChat(PEER_CHAT)
++    const { runId, taskId } = await coordinatorRunAndTask()
++    let question = 'msg_missing'
++    if (linked) {
++      const askingTask = db.createTask({ runId, spec: 'ask a question' })
++      const dispatchId = await finishWorker(askingTask.id)
++      question = db.createQuestion({
++        runId,
++        dispatchId,
++        askerHandle: 'term_worker',
++        question: 'Which changes should I review?'
++      }).message.id
++    }
++    const accepted = await startWorker({ task: taskId, background: true, forQuestion: question })
++    const dispatchId = String(accepted.dispatchId)
++    await vi.waitFor(() => expect(worker.turns).toHaveLength(1), WAIT)
++    await settleTurn(PEER_CHAT, 0)
++    await vi.waitFor(() => expect(db.getWorkerDispatch(dispatchId)?.state).toBe('ready'), WAIT)
++    expect(accepted).toMatchObject({
++      state: 'accepted',
++      forQuestion: {
++        question,
++        linked,
++        ...(linked ? {} : { why: 'msg_missing is not a question this Orca holds' })
++      }
++    })
++    expect(db.getDispatchContextById(String(accepted.dispatchId))?.for_message_id).toBe(linked ? question : null)
++  })
++
+   it('returns accepted before native worker readiness and replays one durable dispatch', async () => {
+     const home = await openChat(COORDINATOR)
+     const worker = await openChat(PEER_CHAT)

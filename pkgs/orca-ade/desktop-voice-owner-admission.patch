@@ -1710,7 +1710,7 @@ index 7cc66d25f8e6942178b5a05b04cbd8e33d374f7c..522beda9a1152ec387b247aa78bbe294
      resolvedWorktreeId: resolvedWorktreeId ?? null,
      name: params.name ?? null,
 diff --git a/src/main/runtime/rpc/methods/orchestration/worker/start/local-worker-start.ts b/src/main/runtime/rpc/methods/orchestration/worker/start/local-worker-start.ts
-index cd351464397a69a54f13c2027e87348ca1697881..0e0e7df706093761d76d1a5e9fc97714681bc5fa 100644
+index cd35146..0249134 100644
 --- a/src/main/runtime/rpc/methods/orchestration/worker/start/local-worker-start.ts
 +++ b/src/main/runtime/rpc/methods/orchestration/worker/start/local-worker-start.ts
 @@ -1,5 +1,9 @@
@@ -1786,8 +1786,30 @@ index cd351464397a69a54f13c2027e87348ca1697881..0e0e7df706093761d76d1a5e9fc97714
    let result: unknown
    const failStart = (error: unknown, stage = failedStage): Promise<unknown> =>
      failWorkerStartWithReceipt({
-@@ -182,6 +214,8 @@ export async function startLocalWorker(args: {
+@@ -169,7 +201,7 @@ export async function startLocalWorker(args: {
+       mode,
+       warning: joinWorkerStartWarnings(retryLaunchWarning, placed?.warning)
      })
+-  const recordOutcome = (outcome: unknown): void => {
++  const recordOutcome = async (outcome: unknown): Promise<void> => {
+     closeFailedSetupOnceRetryReady(runtime, db, params.retryOf, outcome)
+     recordWorkerStartOutcome(recordStart, outcome, {
+       reusedTerminal: Boolean(params.terminal),
+@@ -180,8 +212,21 @@ export async function startLocalWorker(args: {
+       agent: agent ?? null,
+       followUp: args.followUp && { of: args.followUp.of, reopened: Boolean(placed?.reopened) }
+     })
++    if (!params.background || !outcome || typeof outcome !== 'object' || !('state' in outcome)) {
++      return
++    }
++    const { state } = outcome
++    if (state === 'ready' || state === 'failed') {
++      await announceDesktopVoiceWorkerLaunch(started.dispatch.id, state)
++    } else if (state === 'stopped' || state === 'abandoned') {
++      await announceDesktopVoiceWorkerLaunch(started.dispatch.id, 'cancelled')
++    } else if (state === 'outcome_unknown' || state === 'stop_unknown') {
++      await announceDesktopVoiceWorkerLaunch(started.dispatch.id, 'unknown')
++    }
    }
    try {
 +    assertLaunchActive()
@@ -1795,7 +1817,7 @@ index cd351464397a69a54f13c2027e87348ca1697881..0e0e7df706093761d76d1a5e9fc97714
      placed = await placeWorkerAgent({
        runtime,
        db,
-@@ -200,6 +234,7 @@ export async function startLocalWorker(args: {
+@@ -200,6 +245,7 @@ export async function startLocalWorker(args: {
        followUp:
          retained && followUp && !terminal ? { ...followUp, reopen: retained.publish } : followUp
      })
@@ -1803,7 +1825,7 @@ index cd351464397a69a54f13c2027e87348ca1697881..0e0e7df706093761d76d1a5e9fc97714
      // New worktrees resolve host support after creation, so the final mode receipt may differ from preflight.
      mode = placed.mode
      resolvedWorktree = placed.worktree
-@@ -257,6 +292,7 @@ export async function startLocalWorker(args: {
+@@ -257,6 +303,7 @@ export async function startLocalWorker(args: {
        })
      }
      const handOver = async (deliveryDeadline = readinessDeadline): Promise<unknown> => {
@@ -1811,7 +1833,7 @@ index cd351464397a69a54f13c2027e87348ca1697881..0e0e7df706093761d76d1a5e9fc97714
        bindTerminal()
        if (workerChat) {
          rebindReusedStructuredWorker(handle, db)
-@@ -304,7 +340,48 @@ export async function startLocalWorker(args: {
+@@ -304,8 +351,49 @@ export async function startLocalWorker(args: {
        fail: failStart
      })
    } catch (error) {
@@ -1859,8 +1881,10 @@ index cd351464397a69a54f13c2027e87348ca1697881..0e0e7df706093761d76d1a5e9fc97714
 +      result = await failStart(error)
 +    }
    }
-   recordOutcome(result)
+-  recordOutcome(result)
++  await recordOutcome(result)
    return result
+ }
 diff --git a/src/main/runtime/rpc/methods/orchestration/worker/stop/single-worker-stop.ts b/src/main/runtime/rpc/methods/orchestration/worker/stop/single-worker-stop.ts
 index b5831e092c28ba277eba7c46a35b2d5958773ad9..4fc8ebc98919e5e00706ed887d7e7c0db9b29b32 100644
 --- a/src/main/runtime/rpc/methods/orchestration/worker/stop/single-worker-stop.ts
@@ -1884,15 +1908,10 @@ index b5831e092c28ba277eba7c46a35b2d5958773ad9..4fc8ebc98919e5e00706ed887d7e7c0d
      return unknownReceipt(
        dispatchId,
 diff --git a/src/main/runtime/rpc/methods/orchestration/worker/worker-start-method.ts b/src/main/runtime/rpc/methods/orchestration/worker/worker-start-method.ts
-index f0d655d74fd426581e56f13559fa97ab3ee9e52d..6486a41e39eaf1f64742ed250aacb12685fbcb3a 100644
+index f0d655d..0f3e72d 100644
 --- a/src/main/runtime/rpc/methods/orchestration/worker/worker-start-method.ts
 +++ b/src/main/runtime/rpc/methods/orchestration/worker/worker-start-method.ts
-@@ -1,3 +1,4 @@
-+import { announceDesktopVoiceWorkerLaunch } from '../../../../../bots/desktop-voice-continuations'
- import { stopHelperAfterStart } from './worker-stop'
- import { OrchestrationError } from '../../../../orchestration/orchestration-error'
- import type { z } from 'zod'
-@@ -62,7 +63,25 @@ export const ORCHESTRATION_WORKER_START_METHODS = [
+@@ -62,7 +62,25 @@ export const ORCHESTRATION_WORKER_START_METHODS = [
      requires: ['accounts'],
      permission: 'workspace',
      params: WorkerStartParams,
@@ -1919,43 +1938,43 @@ index f0d655d74fd426581e56f13559fa97ab3ee9e52d..6486a41e39eaf1f64742ed250aacb126
    })
  ]
  
-@@ -70,7 +89,8 @@ export const ORCHESTRATION_WORKER_START_METHODS = [
+@@ -70,7 +88,8 @@ export const ORCHESTRATION_WORKER_START_METHODS = [
  export async function startWorker(
    startParams: z.infer<typeof WorkerStartParams>,
    ctx: WorkerStartContext,
 -  startFollowUp?: WorkerFollowUp
 +  startFollowUp?: WorkerFollowUp,
-+  onAccepted?: Parameters<typeof startLocalWorker>[0]['onAccepted']
++  onAccepted?: (receipt: unknown) => void
  ): Promise<unknown> {
    const { runtime, orchestrationMutation, orchestrationCaller } = ctx
    if (startParams.origin !== undefined && startParams.on) {
-@@ -135,8 +155,25 @@ export async function startWorker(
+@@ -92,7 +111,7 @@ export async function startWorker(
+   const { params, followUp, coordinator, bindRun, helperCreator, taskDeps, existingTask, withRun } =
+     prepared
+   const db = runtime.getOrchestrationDb()
+-  const questionLink =
++  let questionLink =
+     params.forQuestion !== undefined
+       ? linkWorkerToQuestion(db, params.forQuestion, coordinator, params.on !== undefined)
+       : undefined
+@@ -135,7 +154,16 @@ export async function startWorker(
      mode,
      chatLineage,
      helperCreator,
 -    followUp
 +    followUp,
-+    onAccepted: onAccepted ? (receipt) => onAccepted(withRun(receipt) as typeof receipt) : undefined
++    onAccepted: onAccepted
++      ? (receipt) => {
++          // The accepted Dispatch now exists. Record the take once, before reporting the link.
++          if (questionLink?.linked && questionLink.take) {
++            questionLink = questionLink.take(true)
++          }
++          onAccepted(withLink(withRun(receipt)))
++        }
++      : undefined
    })
-+  if (
-+    params.background &&
-+    receipt &&
-+    typeof receipt === 'object' &&
-+    'dispatchId' in receipt &&
-+    typeof receipt.dispatchId === 'string' &&
-+    'state' in receipt
-+  ) {
-+    if (receipt.state === 'ready' || receipt.state === 'failed') {
-+      await announceDesktopVoiceWorkerLaunch(receipt.dispatchId, receipt.state)
-+    } else if (receipt.state === 'stopped' || receipt.state === 'abandoned') {
-+      await announceDesktopVoiceWorkerLaunch(receipt.dispatchId, 'cancelled')
-+    } else if (receipt.state === 'outcome_unknown' || receipt.state === 'stop_unknown') {
-+      await announceDesktopVoiceWorkerLaunch(receipt.dispatchId, 'unknown')
-+    }
-+  }
    await stopHelperAfterStart(runtime, receipt, orchestrationMutation)
    const note = { itemUid: checked?.itemUid, chatLineage, terminal: params.terminal }
-   void noteTerminalFallbackOnItem(runtime, note, receipt).catch(warnItemNote)
 diff --git a/src/shared/agent-conversations/agent-conversation-contracts.ts b/src/shared/agent-conversations/agent-conversation-contracts.ts
 index 3318306eccb1c0c969d62e315bbd6d3207f00ed6..896cb5d5dab7b08200ed0356db937e49cd941411 100644
 --- a/src/shared/agent-conversations/agent-conversation-contracts.ts
@@ -1990,3 +2009,30 @@ index 738ce2c237efe0618157d7f33dd9330ed7d62771..90db569a913d313ef000dfcd1f0ddacc
        devMode: z.boolean().optional(),
        /** What the creator started this worker for (`bot-item:<uid>`), checked by its owner before the
         *  start and kept on the Dispatch; opaque to orchestration. */
+diff --git a/src/main/runtime/rpc/methods/orchestration/worker/start/readiness/placed-worker-readiness.ts b/src/main/runtime/rpc/methods/orchestration/worker/start/readiness/placed-worker-readiness.ts
+index 8e61cb5..eefcaae 100644
+--- a/src/main/runtime/rpc/methods/orchestration/worker/start/readiness/placed-worker-readiness.ts
++++ b/src/main/runtime/rpc/methods/orchestration/worker/start/readiness/placed-worker-readiness.ts
+@@ -40,7 +40,7 @@ export async function handOverWhenReady(
+     >
+     handOver: (deliveryDeadline?: number) => Promise<unknown>
+     bindTerminal: () => void
+-    onHandedOver: (outcome: unknown) => void
++    onHandedOver: (outcome: unknown) => void | Promise<void>
+     fail: (error: unknown, failedStage?: string) => Promise<unknown>
+   }
+ ): Promise<unknown> {
+@@ -89,11 +89,11 @@ export async function handOverWhenReady(
+         // A fresh budget; a structured agent only starts now, under its host's own startup ceiling.
+         return args.handOver(Date.now() + args.timeoutMs)
+       })()
+-      args.onHandedOver(await handedOver.catch((error: unknown) => args.fail(error)))
++      await args.onHandedOver(await handedOver.catch((error: unknown) => args.fail(error)))
+     },
+     bindTerminal: args.bindTerminal,
+     fail: async (error, failedStage) => {
+-      await args.fail(error, failedStage)
++      await args.onHandedOver(await args.fail(error, failedStage))
+     }
+   })
+ }

@@ -507,3 +507,133 @@ index d20a655e18f991d98c07c7f2bc5f3d6e739405ba..0474e2382db1e326403c4177f3091428
    })
    let environments = readEnvironments()
    const refresh = sources.refreshAfterMissingProgram
+diff --git a/src/main/runtime/agent-session/launch/nix-generated-host-bot-launch.test.ts b/src/main/runtime/agent-session/launch/nix-generated-host-bot-launch.test.ts
+new file mode 100644
+index 0000000..c9f47b2
+--- /dev/null
++++ b/src/main/runtime/agent-session/launch/nix-generated-host-bot-launch.test.ts
+@@ -0,0 +1,124 @@
++import { expect, it, vi } from 'vitest'
++import { nixHostBotCommands } from '../../../../shared/nix-host-bots'
++import { nixGlobalSettings } from '../../../../shared/nix-global-settings'
++import type { GlobalSettings } from '../../../../shared/settings/global-settings-types'
++import { agentSessionRecordFixture } from '../../../../shared/agent-session/lifecycle/records/agent-session-record.test-fixture'
++import type { AgentSessionRecord } from '../../../../shared/agent-session/lifecycle/agent-session-record'
++import { nixBotCommandSettings } from '../../../native-chat/nix-bot-command-settings'
++import { nixSandboxLaunchEnvironment } from '../../../native-chat/nix-sandbox-launch-environment'
++import { resolveStructuredAgentCommand } from '../../../native-chat/agent-launch/structured-agent-command-resolution'
++import { claudeConfigDirEnvPatch } from '../../../claude/structured/launch/claude-config-dir-pin'
++import { identityFor } from '../../../codex/structured/session-lifecycle/codex-structured-session-adapter-fixture'
++import {
++  createClaudeStructuredLaunchResolver,
++  createCodexStructuredLaunchResolver,
++  TEST_SPAWN_TOKEN
++} from './structured-agent-launch-composition.test-support'
++
++const bots = [
++  {
++    id: '3001d2e5-f2ec-4efc-965d-7be4b9e99e02',
++    name: 'tohru',
++    folderWorkspaceId: 'tohru-home',
++    hostId: 'local'
++  },
++  {
++    id: '06b5b987-4d09-4eaf-949b-b2df028cc53b',
++    name: 'chad',
++    folderWorkspaceId: 'chad-home',
++    hostId: 'local'
++  }
++] as const
++const agents = ['claude', 'codex'] as const
++const settings: Partial<Pick<GlobalSettings, 'agentCmdOverrides'>> = nixGlobalSettings
++
++// The package only selects this suite when it embeds the Linux host bot commands.
++it('generates the host launch entries for exactly Tohru and Chad', () => {
++  expect(Object.keys(nixHostBotCommands).sort()).toEqual(bots.map(({ id }) => id).sort())
++  for (const bot of bots) {
++    expect(Object.keys(nixHostBotCommands[bot.id]).sort()).toEqual([...agents])
++  }
++})
++
++it.each(bots.flatMap((bot) => agents.map((agent) => ({ bot, agent }))))(
++  'composes an unsandboxed $agent launch and relaunch for $bot.name',
++  async ({ bot, agent }) => {
++    const cwd = '/tmp/orca-test-profile/.orca/bots/' + bot.name
++    const accountHome = '/tmp/orca-test-profile/accounts/' + agent
++    const record: AgentSessionRecord = {
++      ...agentSessionRecordFixture(),
++      location: {
++        executionHostId: 'local',
++        wslDistro: null,
++        workspaceId: 'folder:' + bot.folderWorkspaceId,
++        workspaceKind: 'folder'
++      },
++      provider: agent,
++      providerHandleChain: [],
++      accountHome: {
++        variable: agent === 'claude' ? 'CLAUDE_CONFIG_DIR' : 'CODEX_HOME',
++        path: accountHome
++      }
++    }
++    const selectSettings = (location?: AgentSessionRecord['location']) =>
++      nixBotCommandSettings(agent, location, bots, settings)
++    const resolveLaunchEnv = (_agent: string, location?: AgentSessionRecord['location']) =>
++      nixSandboxLaunchEnvironment(agent, selectSettings(location))
++    const deps = {
++      store: { getRecord: () => record, pinLaunchDirectory: vi.fn() },
++      resolveWorkspacePath: async () => cwd,
++      resolveCommand: (options?: {
++        location?: AgentSessionRecord['location']
++        pathEnv?: string | null
++        homePath?: string
++      }) => resolveStructuredAgentCommand(agent, selectSettings(options?.location), options),
++      resolveLaunchArgs: () => []
++    }
++    const inherited = {
++      HOME: '/tmp/orca-test-profile',
++      PATH: '/bin',
++      ORCA_SANDBOX_LAUNCH: '1',
++      CLAUDE_CONFIG_DIR: '/tmp/unrelated-claude',
++      CODEX_HOME: '/tmp/unrelated-codex'
++    }
++    const resolve =
++      agent === 'claude'
++        ? createClaudeStructuredLaunchResolver({
++            ...deps,
++            resolveInheritedEnv: async () => inherited,
++            resolveEnv: () => resolveLaunchEnv(agent, record.location),
++            resolveAuthPolicy: () => ({ account: 'system' }),
++            hasTranscript: async () => false
++          })
++        : createCodexStructuredLaunchResolver({
++            ...deps,
++            resolveEnvironment: async () => inherited,
++            resolveLaunchEnv
++          })
++    const command = nixHostBotCommands[bot.id][agent]
++    expect(command).toMatch(/^\/nix\/store\//)
++    for (let attempt = 0; attempt < 2; attempt++) {
++      const launch = await resolve({
++        identity: identityFor(record.sessionId),
++        spawnToken: TEST_SPAWN_TOKEN
++      })
++      const env =
++        'claudeConfigDir' in launch
++          ? {
++              ...launch.env,
++              ...claudeConfigDirEnvPatch(launch.claudeConfigDir, { env: launch.env })
++            }
++          : launch.env
++      expect(launch).toMatchObject({
++        [agent === 'claude' ? 'pathToClaudeCodeExecutable' : 'command']: command,
++        prefixArgs: [],
++        cwd
++      })
++      expect(env).toMatchObject({
++        ORCA_SANDBOX_LAUNCH: '0',
++        [agent === 'claude' ? 'CLAUDE_CONFIG_DIR' : 'CODEX_HOME']: accountHome,
++        ORCA_AGENT_SESSION_ID: record.sessionId
++      })
++    }
++  }
++)
