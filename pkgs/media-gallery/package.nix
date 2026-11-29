@@ -84,7 +84,8 @@ stdenvNoCC.mkDerivation {
   '';
   installCheckPhase = ''
     runHook preInstallCheck
-    MEDIA_GALLERY_TEST_BINARY=$out/bin/media-gallery node --test tests/packaged.ts
+    export PATH="${runtimePath}:$PATH"
+    MEDIA_GALLERY_TEST_BINARY=$out/bin/media-gallery node --test tests/packaged.ts tests/reviews.test.ts
     runHook postInstallCheck
   '';
   meta = {

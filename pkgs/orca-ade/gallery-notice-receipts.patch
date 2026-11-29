@@ -1,0 +1,289 @@
+--- a/src/main/runtime/orchestration/db/mutation-receipts/mutation-receipt-capacity.ts
++++ b/src/main/runtime/orchestration/db/mutation-receipts/mutation-receipt-capacity.ts
+@@ -1,3 +1,4 @@
++import { createHash } from 'node:crypto'
+ import type Database from '../../../../sqlite/sync-database'
+ import { OrchestrationError } from '../../orchestration-error'
+
+@@ -5,6 +6,29 @@
+ const MUTATION_RECEIPT_MAX_AGE_DAYS = 30
+ const MUTATION_RECEIPT_PRUNE_BATCH_SIZE = 64
+
++// Gallery request IDs carry their admission deadline in the first UUID group.
++const GALLERY_NOTICE_GLOB = '????????-6d67-f???-[89ab]???-????????????'
++const GALLERY_NOTICE_ID = /^[0-9a-f]{8}-6d67-f[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/
++const GALLERY_NOTICE_WINDOW_MS = 25 * 60 * 60 * 1000
++
++export function galleryNoticeDeadline(id: string): number | undefined {
++  return GALLERY_NOTICE_ID.test(id) ? Number.parseInt(id.slice(0, 8), 16) * 1000 : undefined
++}
++
++export function galleryReceiptLedger(callerFingerprint: string): string {
++  return createHash('sha256')
++    .update('orca-gallery-receipt-ledger-v1:')
++    .update(callerFingerprint)
++    .digest('hex')
++}
++
++export function admitGalleryNotice(id: string, now = Date.now()): void {
++  const deadline = galleryNoticeDeadline(id)
++  if (deadline !== undefined && (deadline <= now || deadline > now + GALLERY_NOTICE_WINDOW_MS)) {
++    throw new OrchestrationError('gallery_notice_outside_window', 'Gallery notice admission window has closed or is invalid.')
++  }
++}
++
+ export function migrateMutationReceiptCapacity(db: Database.Database): void {
+   // Triggers preserve exact counts across concurrent connections and older binaries.
+   db.exec(`
+@@ -64,6 +88,10 @@
+        WHERE rowid IN (
+          SELECT rowid FROM mutation_receipts
+          WHERE state = 'completed'
++           -- Admission closes after at most 25 hours, including for a delayed client.
++           -- Keep its completed receipt for two days even under capacity pressure.
++           AND (method <> 'orchestration.send' OR request_id NOT GLOB '${GALLERY_NOTICE_GLOB}'
++                OR updated_at < datetime('now', '-2 days'))
+          ORDER BY updated_at ASC, rowid ASC
+          LIMIT ?
+        )`
+--- a/src/main/runtime/orchestration/db/mutation-receipts/mutation-receipt-store.ts
++++ b/src/main/runtime/orchestration/db/mutation-receipts/mutation-receipt-store.ts
+@@ -1,7 +1,7 @@
+ import { randomBytes } from 'node:crypto'
+ import type { MutationReceiptRow } from '../orchestration-records'
+ import { OrchestrationError } from '../../orchestration-error'
+-import { ensureMutationReceiptCapacity } from './mutation-receipt-capacity'
++import { admitGalleryNotice, ensureMutationReceiptCapacity } from './mutation-receipt-capacity'
+ import type { OrchestrationDb } from '../orchestration-db'
+ import { MUTATION_RECEIPT_COLUMN_LIST } from '../row-column-lists'
+ import { retryNotReplayable } from './replay-only-request'
+@@ -64,6 +64,9 @@
+     if (requireExisting) {
+       throw retryNotReplayable(params.requestId, 'receipt_absent')
+     }
++    if (params.method === 'orchestration.send') {
++      admitGalleryNotice(params.requestId)
++    }
+     ensureMutationReceiptCapacity(this.db)
+     this.db
+       .prepare(
+--- a/src/main/runtime/rpc/orchestration/mutations/orchestration-timeout-retry-receipt.test.ts
++++ b/src/main/runtime/rpc/orchestration/mutations/orchestration-timeout-retry-receipt.test.ts
+@@ -12,7 +12,7 @@
+ import '../../../orchestration/db/messages/mailbox-routing-page'
+ import '../../../orchestration/db/dispatch-row-writer'
+ import '../../../orchestration/db/attempt-outcome-projection'
+-import { MUTATION_RECEIPT_MAX_ROWS } from '../../../orchestration/db/mutation-receipts/mutation-receipt-capacity'
++import { galleryReceiptLedger, MUTATION_RECEIPT_MAX_ROWS } from '../../../orchestration/db/mutation-receipts/mutation-receipt-capacity'
+
+ import type { RpcRequest, RpcResponse } from '../../core'
+
+@@ -132,6 +132,44 @@
+     }
+   }
+
++  it('binds gallery sends to the ledger, commits mail with its receipt and keeps it through capacity pressure', async () => {
++    const { db, dispatchId, workerDone, dispatcher, workerMessages } = setupWorker()
++    const caller = db.getOrCreateLocalMutationCallerFingerprint()
++    const ledgerPayload = JSON.stringify({ galleryReceiptLedger: galleryReceiptLedger(caller) })
++    const deadline = Math.floor(Date.now() / 1000 + 3600).toString(16)
++    const requestId = deadline + '-6d67-fabc-8def-123456789012'
++    const params = { from: 'term_worker', to: 'dispatch:' + dispatchId, subject: 'Gallery', type: 'question' }
++    const notice = { ...workerDone, params: { ...params, payload: ledgerPayload }, orchestrationRequestId: requestId }
++    const send = (overrides: Partial<RpcRequest> = {}) => dispatcher.dispatch({ ...notice, ...overrides })
++    expect(await send({ params: { ...params, payload: '{}' } })).toMatchObject({
++      ok: false, error: { code: 'gallery_notice_ledger_mismatch' }
++    })
++    expect(await send({ orchestrationRequestId: '00000000' + requestId.slice(8) })).toMatchObject({
++      ok: false, error: { code: 'gallery_notice_outside_window' }
++    })
++    expect(workerMessages()).toHaveLength(0)
++
++    // A failed receipt write rolls back the mail before an absent key can be reused.
++    db.db.exec(`
++      CREATE TRIGGER fail_gallery_receipt BEFORE UPDATE ON mutation_receipts
++      WHEN NEW.request_id GLOB '*-6d67-f*' AND NEW.state = 'completed'
++      BEGIN SELECT RAISE(ABORT, 'receipt write failed'); END;
++    `)
++    expect(await send()).toMatchObject({ ok: false })
++    expect(workerMessages()).toHaveLength(0)
++    db.db.exec('DROP TRIGGER fail_gallery_receipt')
++
++    fillLedgerToOneFreeSlot(db)
++    const id = sentMessageId(await send())
++    expect(db.getMutationReceipt(caller, requestId)?.state).toBe('completed')
++    expect(() => db.beginMutationReceipt({
++      callerFingerprint: caller, requestId: 'another_key', method: 'orchestration.send', payloadHash: 'another_hash'
++    })).toThrow()
++    expect(db.getMutationReceipt(caller, requestId)?.state).toBe('completed')
++    expect(sentMessageId(await send())).toBe(id)
++    expect(workerMessages().map(message => message.id)).toEqual([id])
++  })
++
+   it('replays the original report when the receipt is still retained', async () => {
+     const { db, taskId, dispatchId, workerDone, dispatcher, workerMessages } = setupWorker()
+
+--- a/src/main/runtime/rpc/orchestration/mutations/orchestration-mutation-executor.ts
++++ b/src/main/runtime/rpc/orchestration/mutations/orchestration-mutation-executor.ts
+@@ -5,6 +5,7 @@
+ import type { OrcaRuntimeService } from '../../../orca-runtime'
+ import type { OrchestrationEntryCaller } from '../../../orchestration/addressing/orchestration-caller-identity'
+ import { OrchestrationError } from '../../../orchestration/orchestration-error'
++import { galleryNoticeDeadline, galleryReceiptLedger } from '../../../orchestration/db/mutation-receipts/mutation-receipt-capacity'
+ import {
+   isReplayOnlyRequest,
+   retryNotReplayable
+@@ -75,6 +76,12 @@
+     }
+     const callerFingerprint =
+       callerFingerprintOverride ?? this.getLocalAuthenticatedCallerFingerprint()
++    if (request.method === 'orchestration.send' && galleryNoticeDeadline(requestId) !== undefined) {
++      const payload = (params as { payload?: unknown }).payload
++      if (payload !== JSON.stringify({ galleryReceiptLedger: galleryReceiptLedger(callerFingerprint) })) {
++        throw new OrchestrationError('gallery_notice_ledger_mismatch', 'Gallery notice grant belongs to a different Orca ledger.')
++      }
++    }
+     const stableParams = replayStableCallerParams(this.runtime, params, caller, request.method)
+     const basePayloadHash = hashCanonical({ method: request.method, params: stableParams })
+     const key = `${callerFingerprint}:${requestId}`
+--- a/src/main/runtime/rpc/methods/orchestration/messaging/send-methods.ts
++++ b/src/main/runtime/rpc/methods/orchestration/messaging/send-methods.ts
+@@ -1,5 +1,7 @@
+ import { defineOrchestrationMethod } from '../access/orchestration-method-access'
+ import { OrchestrationError } from '../../../../orchestration/orchestration-error'
++import { galleryNoticeDeadline } from '../../../../orchestration/db/mutation-receipts/mutation-receipt-capacity'
++import { isDispatchAssignee } from '../../../../orchestration/db/dispatch-context/dispatch-lookup'
+ import { isGroupAddress } from '../../../../orchestration/addressing/groups/group-addressing'
+ import {
+   dispatchReportMailbox,
+@@ -92,10 +94,23 @@
+         })
+       }
+       const processIncarnation = () => reporter.processIncarnation() ?? undefined
++      const galleryNotice = orchestrationMutation !== undefined &&
++        galleryNoticeDeadline(orchestrationMutation.requestId) !== undefined
++      if (galleryNotice) {
++        const dispatchId = params.to?.match(/^dispatch:(ctx_[a-z0-9]+)$/)?.[1]
++        const dispatch = dispatchId ? db.getDispatchContextById(dispatchId) : undefined
++        const isAssignee = dispatch && (dispatch.assignee_orca_session_id
++          ? dispatch.assignee_orca_session_id === orchestrationCaller?.orcaSessionId
++          : isDispatchAssignee(dispatch, from, senderPaneKey))
++        if (!dispatch || !isAssignee || dispatch.status !== 'dispatched' || db.getFederatedDispatch(dispatch.id)
++          || params.type !== 'question' || params.on || params.onClient) {
++          throw new OrchestrationError('gallery_notice_dispatch_scope', 'Gallery notices require the submitting worker’s own active local Dispatch.')
++        }
++      }
+       const remoteAttachment = senderPaneKey
+         ? db.findActiveRemoteAttachmentForPane(senderPaneKey)
+         : undefined
+-      if (remoteAttachment && senderPaneKey) {
++      if (!galleryNotice && remoteAttachment && senderPaneKey) {
+         return sendRemoteMessage({
+           params,
+           runtime,
+@@ -237,7 +252,7 @@
+             to = `dispatch:${addressedDispatchId}`
+           }
+           assertDispatchMailboxDeliverable(runtime, db, addressedDispatchId)
+-          const runBound = resolveRunBoundDispatchRecipient(
++          const runBound = galleryNotice ? undefined : resolveRunBoundDispatchRecipient(
+             runtime,
+             db,
+             addressedDispatchId,
+@@ -282,6 +297,7 @@
+           revalidateLegacyCoordinator,
+           recordMutationReceipt,
+           markWorkerDoneMutationEffectFree,
++          galleryNotice,
+           withSendWarnings: (sent) =>
+             finished?.receipt(withSendWarnings(sent)) ?? withSendWarnings(sent)
+         })
+--- a/src/main/runtime/rpc/methods/orchestration/messaging/send-point-to-point.ts
++++ b/src/main/runtime/rpc/methods/orchestration/messaging/send-point-to-point.ts
+@@ -42,6 +42,7 @@
+   revalidateLegacyCoordinator: (() => string) | undefined
+   recordMutationReceipt: ((receipt: unknown) => void) | undefined
+   markWorkerDoneMutationEffectFree: (() => void) | undefined
++  galleryNotice?: boolean
+   withSendWarnings: SendReceipt
+ }): unknown {
+   const {
+@@ -58,6 +59,7 @@
+     revalidateLegacyCoordinator,
+     recordMutationReceipt,
+     markWorkerDoneMutationEffectFree,
++    galleryNotice,
+     withSendWarnings
+   } = args
+   revalidateLegacyCoordinator?.()
+@@ -191,12 +193,13 @@
+       runtime.notifyMessageArrived(msg.to_handle, msg.type)
+     )
+   }
+-  // Wake the Run only after worker_done mail, settlement and replay receipt commit atomically.
++  // Commit scoped gallery mail with its replay receipt before waking the Dispatch.
++  // Worker settlement uses the same receipt transaction.
+   if (messageType === 'worker_done') {
+     markWorkerDoneMutationEffectFree?.()
+   }
+   const committed =
+-    messageType === 'worker_done'
++    messageType === 'worker_done' || galleryNotice
+       ? db.commitWorkerDoneMessageMutation(commitMessage)
+       : commitMessage()
+   committed.nudge()
+--- a/src/main/runtime/rpc/responses/rpc-response.ts
++++ b/src/main/runtime/rpc/responses/rpc-response.ts
+@@ -136,6 +136,9 @@
+   'worker_cannot_take_over_run',
+   'request_mismatch',
+   'mutation_ledger_full',
++  'gallery_notice_ledger_mismatch',
++  'gallery_notice_outside_window',
++  'gallery_notice_dispatch_scope',
+   // A replay-only retry that could not replay was refused; the CLI reports the original timeout.
+   RETRY_NOT_REPLAYABLE_CODE,
+   'legacy_read_only',
+--- a/src/shared/orchestration/orchestration-mutation-request.ts
++++ b/src/shared/orchestration/orchestration-mutation-request.ts
+@@ -7,6 +7,7 @@
+ export type OrchestrationMutationRequestShowResult = {
+   requestId: string
+   state: OrchestrationMutationRequestState
++  galleryReceiptLedger?: string
+   method?: string
+   createdAt?: string
+   updatedAt?: string
+--- a/src/main/runtime/rpc/methods/orchestration/runs/mutation-request-show.ts
++++ b/src/main/runtime/rpc/methods/orchestration/runs/mutation-request-show.ts
+@@ -5,6 +5,8 @@
+ import { defineOrchestrationMethod } from '../access/orchestration-method-access'
+ import { RequestShowParams } from '../../../../../../shared/rpc-contract/orchestration/orchestration-runs-mutation-request-show-params'
+
++import { galleryNoticeDeadline, galleryReceiptLedger } from '../../../../orchestration/db/mutation-receipts/mutation-receipt-capacity'
++
+ export const ORCHESTRATION_MUTATION_REQUEST_METHODS = [
+   defineOrchestrationMethod({
+     name: 'orchestration.requestShow',
+@@ -20,9 +22,13 @@
+       // Receipt caller keys come from the paired fingerprint or the local mutation identity.
+       const callerFingerprint =
+         authenticatedCallerFingerprint ?? db.getOrCreateLocalMutationCallerFingerprint()
++      const scope = galleryNoticeDeadline(params.request) === undefined ? {} : {
++        galleryReceiptLedger: galleryReceiptLedger(callerFingerprint)
++      }
+       const row = db.getMutationReceipt(callerFingerprint, params.request)
+       if (!row) {
+         return {
++          ...scope,
+           requestId: params.request,
+           state: 'absent',
+           interpretation: describeMutationRequestState({
+@@ -32,6 +38,7 @@
+         }
+       }
+       return {
++        ...scope,
+         requestId: params.request,
+         state: row.state,
+         method: row.method,

@@ -3,9 +3,9 @@ import type { IncomingMessage } from 'node:http';
 import { join } from 'node:path';
 import type { Response } from './http.ts';
 import { authorizePublisher, authorizeReviewer } from './review-access.ts';
-import { requirePublishingDispatch } from './review-delivery.ts';
+import { workerNoticeAction } from './review-delivery.ts';
 import { receiveReview } from './review-upload.ts';
-import { addFrameNote, claimWorkerNotice, decideReview, publicReview, readReview, recordWorkerNotice, ReviewError, reviewAsset, reviewIndex, reviewKey, reviewResult } from './reviews.ts';
+import { addFrameNote, decideReview, publicReview, readReview, ReviewError, reviewAsset, reviewIndex, reviewKey, reviewResult } from './reviews.ts';
 import { isRecord } from './manifest.ts';
 
 const limits = { body: 65_536 };
@@ -66,12 +66,9 @@ async function workerNotice(req: IncomingMessage, res: Response, key: ReturnType
   const value = await body(req);
   const dispatch = publisher.recipient.dispatch;
   if (!isRecord(value) || value['dispatch'] !== dispatch) throw new ReviewError('Notice access denied.', 403);
-  if (value['action'] === 'claim') {
-    await requirePublishingDispatch(dispatch);
-    res.bytes(JSON.stringify(claimWorkerNotice(key, round, dispatch)), json, fresh);
-  } else if (value['action'] === 'record') {
-    res.bytes(JSON.stringify(recordWorkerNotice(key, round, dispatch, value)), json, fresh);
-  } else throw new ReviewError('Invalid notice action.');
+  const action = value['action'];
+  if (action !== 'claim' && action !== 'reconcile') throw new ReviewError('Invalid notice action.');
+  res.bytes(JSON.stringify(await workerNoticeAction(key, round, dispatch, action)), json, fresh);
 }
 
 async function api(req: IncomingMessage, res: Response, parts: string[]): Promise<void> {

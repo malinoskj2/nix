@@ -62,7 +62,7 @@ export async function notifyCommand(value: string): Promise<void> {
   if (config.reviewTicket === undefined) throw new ReviewError('Set MEDIA_GALLERY_REVIEW_TICKET to the publisher ticket file.');
   const { origin, token } = await ticket(config.reviewTicket);
   const { key, round } = receipt(value);
-  await workerNotifier({ receipt: round, token, endpoint: `${origin}/api/reviews/${key.repo}/${key.change}/${round}/notice` });
+  await workerNotifier({ token, endpoint: `${origin}/api/reviews/${key.repo}/${key.change}/${round}/notice` });
 }
 
 async function stdin(): Promise<Buffer> {
