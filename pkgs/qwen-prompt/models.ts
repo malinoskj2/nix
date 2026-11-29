@@ -21,6 +21,11 @@ const MOE = {
 export const BONSAI = ['ternary-bonsai-2.5-27b', 'Ternary-Bonsai-2.5-27B-Q2_0.gguf'] as const
 export const DENSE_BOOKING = ['--vram', '26GiB'] as const
 
+// The 16 attention layers need 16 GiB of f16 KV at the native context size.
+// Q4_0 fits alongside the Q5_K_M weights. Bonsai's smaller weights allow Q8_0.
+export const DENSE_LONG = { context: 262144, output: 4096, booking: ['--vram', '27GiB'], backend: { mode: 'dense', kv: 'q4_0' } } as const
+export const BONSAI_LONG = { context: 262144, output: 16384, booking: ['--vram', '20GiB'], backend: { mode: 'dense', kv: 'q8_0' } } as const
+
 // Strata sizes resident RAM from the host, so budget it explicitly for each
 // offload profile. GPU bookings add a margin to the measured RTX 5090 peaks.
 export const MOE_PROFILES = {
@@ -183,14 +188,15 @@ interface Server {
   alias: string
 }
 
-type Backend = { mode: 'dense' } | { mode: 'moe'; profile: MoeProfile; pack: string; env: NodeJS.ProcessEnv; name?: string }
+type Backend = { mode: 'dense'; kv?: 'q4_0' | 'q8_0' } | { mode: 'moe'; profile: MoeProfile; pack: string; env: NodeJS.ProcessEnv; name?: string }
 
 export async function serverCommand(server: Server, backend: Backend): Promise<Command> {
   const { model, port, key, context, directory, alias } = server
   const listen = ['--host', '127.0.0.1', '--port', String(port), '--api-key', key]
   if (backend.mode === 'dense') {
     return ['llama-server', '--model', model, '--alias', alias, ...listen, '--ctx-size', String(context),
-      '--parallel', '1', '--threads', '4', '--n-gpu-layers', '99', '--jinja']
+      '--parallel', '1', '--threads', '4', '--n-gpu-layers', '99', '--jinja',
+      ...(backend.kv ? ['--flash-attn', 'on', '--cache-type-k', backend.kv, '--cache-type-v', backend.kv] : [])]
   }
 
   const { profile, pack } = backend

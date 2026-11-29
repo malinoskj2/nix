@@ -5,7 +5,7 @@ import { join } from 'node:path'
 
 import { Interrupted } from './arguments.ts'
 import type { interactiveArguments, Selection } from './arguments.ts'
-import { BONSAI, DENSE_BOOKING, MOE_DEFAULT, MOE_PROFILES, modelEntry, moeBooking, resolveModel, serverBinary, serverCommand, strataPack } from './models.ts'
+import { BONSAI, BONSAI_LONG, DENSE_LONG, MOE_DEFAULT, MOE_PROFILES, modelEntry, moeBooking, resolveModel, serverBinary, serverCommand, strataPack } from './models.ts'
 import { checkedOpenCode, configuration, opencodeEnvironment } from './open-code.ts'
 import type { ListedModel } from './open-code.ts'
 import { guarded, requireCommands, send, start, stop, waitFor } from './processes.ts'
@@ -16,7 +16,6 @@ import type { Settings } from './settings.ts'
 import { freePort, startSwap, stopSwap, swapConfig, swapModel } from './swap.ts'
 import type { Selector } from './swap.ts'
 
-const CONTEXT = 65536
 const LOAD_TIMEOUT = 24 * 60 * 60
 const ANY_PROFILE = 'qwen'
 
@@ -59,11 +58,8 @@ function denseProfiles(selection: Selection): ProfileSelection {
   const bonsai = selection.variant === 'bonsai'
   const name = bonsai ? BONSAI[0] : ANY_PROFILE
   const profiles: Record<string, Profile> = { [name]: {
-    title: bonsai ? 'Ternary Bonsai 2.5 27B, 64k' : 'Local Qwen',
-    context: CONTEXT,
-    booking: bonsai ? ['--vram', '15GiB'] : DENSE_BOOKING,
-    backend: { mode: 'dense' },
-    output: bonsai ? 16384 : 4096,
+    ...(bonsai ? BONSAI_LONG : DENSE_LONG),
+    title: bonsai ? 'Ternary Bonsai 2.5 27B, 256k' : 'Local Qwen',
   } }
   return { name, profiles }
 }

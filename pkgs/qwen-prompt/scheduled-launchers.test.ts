@@ -60,7 +60,7 @@ for (const scenario of ['unload', 'active']) {
     const running = await jobs()
     assert.equal(running.length, 1)
     assert.equal(running[0]?.state, 'running')
-    assert.equal(running[0]?.vram_mib, 26 * 1024)
+    assert.equal(running[0]?.vram_mib, 27 * 1024)
 
     if (scenario === 'active') {
       await f.waitReady(launcher)

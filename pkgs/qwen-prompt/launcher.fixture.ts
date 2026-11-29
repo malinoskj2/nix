@@ -113,8 +113,8 @@ export function fixture(t: TestContext): Fixture {
     XDG_STATE_HOME: path('state'),
     XDG_CONFIG_HOME: path('config'),
     XDG_DATA_HOME: path('data'),
-    EXPECT_VRAM: '26GiB',
-    EXPECT_CONTEXT: '65536',
+    EXPECT_VRAM: '27GiB',
+    EXPECT_CONTEXT: '262144',
     EXPECT_MODEL: dense[1],
     EXPECT_DEFAULT: 'qwen',
   })
