@@ -64,9 +64,10 @@ shared=(
   "$steam_common"
   "$HOME/.local/share/unreal-engine"
 )
-# Only Tohru merges to main and switches hosts, and her home holds her instructions and memory.
+# Only Tohru merges to main and switches hosts. She and Chad run on the host, and their homes
+# hold their instructions and memory.
 nix_repo=$HOME/nix
-tohru_home=$HOME/.orca/bots/tohru
+protected_homes=("$HOME/.orca/bots/tohru" "$HOME/.orca/bots/chad")
 media=/tmp/agent-media
 media_share=/mnt/media3/agent-sandbox
 asset_archive=/mnt/media3/agent
@@ -124,7 +125,7 @@ plain_dir() {
 protected_path() {
   local path dir
   path=$(realpath -m -- "$1")
-  for dir in "$nix_repo" "$tohru_home"; do
+  for dir in "$nix_repo" "${protected_homes[@]}"; do
     dir=$(realpath -m -- "$dir")
     if [[ $path == "$dir" || $path == "$dir"/* ]]; then
       return 0
@@ -448,7 +449,9 @@ runner_roots=()
 for dir in "$HOME/projects" "$HOME/projects-archive" "$HOME/orca/workspaces" "$HOME/.orca/bots"; do
   runner_roots+=(--root "$dir")
 done
-runner_roots+=(--deny "$tohru_home")
+for dir in "${protected_homes[@]}"; do
+  runner_roots+=(--deny "$dir")
+done
 "$AGENT_SANDBOX_RUNNER" --owner "$sandbox_instance" --socket "$runner_dir/runner.sock" \
   --state-dir "$data/runner/$(sha256sum <<<"$sandbox_instance" | cut -c1-16)" \
   --image "$image_ref" "${runner_roots[@]}" --passwd "$data/passwd" --group "$data/group" \
@@ -604,12 +607,14 @@ for dir in "$steam_common"/*/; do
   fi
 done
 nix_repo_mounts
-if [[ -L $tohru_home ]] || { [[ -e $tohru_home ]] && ! plain_dir "$tohru_home"; }; then
-  echo "agent-sandbox: refusing to start: $tohru_home is not a plain directory" >&2
-  exit 2
-elif [[ -d $tohru_home ]]; then
-  args+=(--volume "$tohru_home:$tohru_home:ro")
-fi
+for dir in "${protected_homes[@]}"; do
+  if [[ -L $dir ]] || { [[ -e $dir ]] && ! plain_dir "$dir"; }; then
+    echo "agent-sandbox: refusing to start: $dir is not a plain directory" >&2
+    exit 2
+  elif [[ -d $dir ]]; then
+    args+=(--volume "$dir:$dir:ro")
+  fi
+done
 args+=(
   --volume "$media:$media"
   --volume "$codex_socket_dir:/run/agent-sandbox-codex:ro"

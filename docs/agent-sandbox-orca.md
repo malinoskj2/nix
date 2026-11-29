@@ -36,8 +36,9 @@ every agent and probe, with its home writable and the same project mounts as
 any other sandbox. Bot homes are recognized by their resolved path, so a
 symlink into one works and a symlink out of one is refused. Orca's resumes of
 a bot's sessions go back to its sandbox whatever account Orca selected. Only
-the bots listed in `pkgs/agent-sandbox/host-bots.nix`, Tohru, run and resume
-on the host. The Zsh
+the bots listed in `pkgs/agent-sandbox/host-bots.nix`, Tohru and Chad, run and
+resume on the host, and their homes are read-only in every sandbox and refused
+to `sandbox-runner`. The Zsh
 alias also lets you use `sandbox codex`, for example.
 
 Sandboxes start without their headless displays. `agent-sandbox-exec --display

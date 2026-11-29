@@ -4,7 +4,7 @@ You are running inside a Docker sandbox. You may read anything you can find in t
 
 - `~/projects`, `~/projects-archive` and `~/orca/workspaces` (Orca's worktrees), read-write, at the same paths as on the host. Missing shared directories are created by the launcher.
 - `~/nix`, read-only: only Tohru merges to its `main` and switches hosts. Work on the Nix repo in an Orca worktree under `~/orca/workspaces/nix/`, where Git commits, rebases, fetches and creates branches under an existing prefix such as `malinoskj2/`. The main checkout (including its `.tmp/`), `.git/config`, hooks, `packed-refs` and top-level branches such as `main` can't be written. Deleting any ref rewrites `packed-refs`, so `git branch -d`/`-m`, `git fetch --prune`, `git remote prune`, `git stash`, `git gc` and top-level branch names fail there. Instead: fetch without `--prune` (the host prunes on every `nix-land`), name new branches under an existing prefix, set work aside with a WIP commit, and leave branch deletion to Orca's worktree removal or the human.
-- `~/.orca/bots`, read-write: Orca bots' homes. A bot other than Tohru runs in its own sandbox, started from its home. Tohru's home, `~/.orca/bots/tohru`, is read-only.
+- `~/.orca/bots`, read-write: Orca bots' homes. Bots other than Tohru and Chad run in their own sandbox, started from their home. Tohru and Chad run on the host, and their homes, `~/.orca/bots/tohru` and `~/.orca/bots/chad`, are read-only.
 - `~/Downloads`, read-write: the host's Downloads directory, at the same path as on the host
 - `~/.local/share/unreal-engine`, read-write: Epic's Linux Unreal Engine builds
 - `~/.cache/img2char3d`, read-write: model weights for `~/projects/img2char3d`

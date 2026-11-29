@@ -108,6 +108,8 @@ class LauncherMounts(unittest.TestCase):
         self.tohru.mkdir(parents=True)
         (self.tohru / "SOUL.md").write_text("soul\n")
         (self.home / ".orca/bots/elma").mkdir()
+        self.chad = self.home / ".orca/bots/chad"
+        self.chad.mkdir()
 
     def cleanup(self, temporary):
         for path, dirs, _ in os.walk(self.root):
@@ -174,15 +176,24 @@ class LauncherMounts(unittest.TestCase):
         _, volumes = self.launched()
         self.assertFalse(any("evil" in target for target in volumes))
 
-    def test_tohru_is_read_only_and_other_bots_writable(self):
+    def runner_flags(self, name):
+        runner = (self.log / "runner").read_text().splitlines()
+        return [value for flag, value in zip(runner, runner[1:]) if flag == name]
+
+    def test_tohru_and_chad_are_read_only_and_other_bots_writable(self):
         _, volumes = self.launched()
         self.assertEqual(volumes[str(self.tohru)], (str(self.tohru), True))
+        self.assertEqual(volumes[str(self.chad)], (str(self.chad), True))
         self.assertEqual(volumes[str(self.home / ".orca/bots")], (str(self.home / ".orca/bots"), False))
-        runner = (self.log / "runner").read_text().splitlines()
-        roots = [value for flag, value in zip(runner, runner[1:]) if flag == "--root"]
-        denied = [value for flag, value in zip(runner, runner[1:]) if flag == "--deny"]
-        self.assertNotIn(str(self.nix), roots)
-        self.assertEqual(denied, [str(self.tohru)])
+        self.assertNotIn(str(self.nix), self.runner_flags("--root"))
+        self.assertEqual(self.runner_flags("--deny"), [str(self.tohru), str(self.chad)])
+
+    def test_refuses_a_symlinked_chad_home(self):
+        self.chad.rename(self.home / ".orca/bots/real")
+        self.chad.symlink_to("real")
+        result = self.launch()
+        self.assertEqual(result.returncode, 2)
+        self.assertFalse((self.log / "create").exists())
 
     def test_only_this_launchs_hook_bridge_is_mounted(self):
         shared = self.root / "run/agent-sandbox-orca"
@@ -219,7 +230,7 @@ class LauncherMounts(unittest.TestCase):
         self.assertFalse((self.log / "create").exists())
 
     def test_refuses_account_homes_in_protected_directories(self):
-        for directory in (self.tohru, self.nix / ".git"):
+        for directory in (self.tohru, self.chad, self.nix / ".git"):
             with self.subTest(directory=directory):
                 result = self.launch("--codex", env={"CODEX_HOME": str(directory)})
                 self.assertEqual(result.returncode, 2)
