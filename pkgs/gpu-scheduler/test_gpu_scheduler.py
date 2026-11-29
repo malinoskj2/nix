@@ -10,7 +10,16 @@ import time
 import unittest
 from unittest.mock import patch
 
-from gpu_scheduler import Scheduler, admission_reason, memory_size, gpu_snapshot, host_gpu_snapshot, validate_snapshot
+from gpu_scheduler import (
+    Scheduler,
+    admission_reason,
+    ATTRIBUTION_UNAVAILABLE,
+    decode_stop_reason,
+    memory_size,
+    gpu_snapshot,
+    host_gpu_snapshot,
+    validate_snapshot,
+)
 
 
 SCRIPT = str(Path(__file__).with_name("gpu_scheduler.py"))
@@ -85,6 +94,21 @@ class AdmissionTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             admission_reason(job, [job], (32768, 1000), 4096)
 
+    def test_decoders_yield_to_games_and_their_budget(self):
+        decoder = self.job("decoder", mode="decode", vram=1536, state="running")
+        self.assertIsNone(decode_stop_reason(decoder, [decoder], {"decoder": 900}))
+        # A valid snapshot without the decoder's process means CUDA is not initialised yet.
+        self.assertIsNone(decode_stop_reason(decoder, [decoder], {}))
+        self.assertEqual(decode_stop_reason(decoder, [decoder], None), ATTRIBUTION_UNAVAILABLE)
+        waiting = self.job("waiting", mode="decode", vram=1536)
+        self.assertEqual(admission_reason(waiting, [waiting], (32768, 1000), 4096), ATTRIBUTION_UNAVAILABLE)
+        self.assertIsNone(admission_reason(waiting, [waiting], (32768, 1000), 4096, {}))
+        self.assertIn("decode budget", decode_stop_reason(decoder, [decoder], {"decoder": 2000}))
+        game = self.job("game", mode="exclusive", vram=None, game=True)
+        self.assertIn("game", decode_stop_reason(decoder, [decoder, game], {}))
+        video = self.job("video", mode="exclusive", vram=None)
+        self.assertIsNone(decode_stop_reason(decoder, [decoder, video], {}))
+
     def test_memory_units(self):
         self.assertEqual(memory_size("1.5GiB"), 1536)
         self.assertEqual(memory_size("1MiB"), 1)
@@ -115,6 +139,7 @@ class IntegrationTests(unittest.TestCase):
         self.env.pop("GPU_LEASE_ID", None)
         self.env.pop("AGENT_SANDBOX_INSTANCE", None)
         self.processes = []
+        self.telemetry = None
         self.addCleanup(self.stop_processes)
 
     def stop_processes(self):
@@ -159,6 +184,8 @@ class IntegrationTests(unittest.TestCase):
         self.fail(f"Timed out waiting for expected leases: {jobs}")
 
     def start_telemetry(self):
+        if self.telemetry:
+            return self.telemetry
         self.directory.mkdir(exist_ok=True)
         listener = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
         self.addCleanup(listener.close)
@@ -179,6 +206,7 @@ class IntegrationTests(unittest.TestCase):
             text=True,
         )
         self.processes.append(process)
+        self.telemetry = process
         return process
 
     def test_host_attribution_allows_loaded_models_to_share_across_clients(self):
@@ -270,6 +298,125 @@ class IntegrationTests(unittest.TestCase):
         self.assertNotEqual(process.returncode, 0)
         self.assertIn("telemetry unavailable", error)
         self.assertFalse(marker.exists())
+        self.assertEqual(self.jobs(), [])
+
+    def decoder(self, name, *options, code=None, telemetry=True):
+        if telemetry:
+            self.start_telemetry()
+        return self.start(name, *options, code=code, action="decode")
+
+    def test_decoder_is_refused_without_attribution(self):
+        decoder = self.decoder("decoder", telemetry=False)
+        _, error = decoder.communicate(timeout=5)
+        self.assertEqual(decoder.returncode, 75)
+        self.assertIn("attribution is unavailable", error)
+        self.assertEqual(self.jobs(), [])
+
+    def test_decoder_is_stopped_when_attribution_is_lost(self):
+        decoder = self.decoder("decoder")
+        self.wait_for(lambda jobs: any(j["state"] == "running" for j in jobs))
+        self.compute.write_text("malformed telemetry\n")
+        self.memory.write_text("32768, 32000\n")
+        _, error = decoder.communicate(timeout=10)
+        self.assertEqual(decoder.returncode, 75)
+        self.assertIn("attribution is unavailable", error)
+
+    def test_decoders_reserve_the_last_space_atomically(self):
+        self.memory.write_text("32768, 30000\n")
+        first = self.decoder("first")
+        self.wait_for(lambda jobs: any(j["label"] == "first" and j["state"] == "running" for j in jobs))
+        second = self.decoder("second", "--timeout", "0.3")
+        _, error = second.communicate(timeout=5)
+        self.assertEqual(second.returncode, 75)
+        self.assertIn("insufficient", error)
+        self.assertIn("decode on the CPU", error)
+        first.terminate()
+        first.wait(timeout=5)
+        self.assertEqual(self.jobs(), [])
+
+    def test_running_decoders_hold_off_exclusive_admission(self):
+        decoder = self.decoder("decoder")
+        self.wait_for(lambda jobs: any(j["state"] == "running" for j in jobs))
+        video = self.start("video", "--exclusive")
+        jobs = self.wait_for(lambda jobs: len(jobs) == 2)
+        self.assertEqual(next(j for j in jobs if j["label"] == "video")["state"], "waiting")
+        self.assertIn("active shared", next(j for j in jobs if j["label"] == "video")["reason"])
+        later = self.decoder("later", "--timeout", "0.3")
+        _, error = later.communicate(timeout=5)
+        self.assertEqual(later.returncode, 75)
+        self.assertIn("behind video", error)
+        decoder.terminate()
+        decoder.wait(timeout=5)
+        self.wait_for(lambda jobs: len(jobs) == 1 and jobs[0]["label"] == "video" and jobs[0]["state"] == "running")
+        video.terminate()
+        video.wait(timeout=5)
+
+    def test_exclusive_workload_blocks_new_decoders(self):
+        self.start("video", "--exclusive")
+        self.wait_for(lambda jobs: jobs and jobs[0]["state"] == "running")
+        decoder = self.decoder("decoder", "--timeout", "0.3")
+        _, error = decoder.communicate(timeout=5)
+        self.assertEqual(decoder.returncode, 75)
+        self.assertIn("exclusive workload", error)
+
+    def test_waiting_game_preempts_running_decoders(self):
+        marker = self.root / "terminated"
+        decoder = self.decoder(
+            "decoder",
+            code=(
+                "import signal, sys, time\n"
+                f"signal.signal(signal.SIGTERM, lambda *_: (open({str(marker)!r}, 'w').close(), sys.exit(0)))\n"
+                "time.sleep(30)"
+            ),
+        )
+        self.wait_for(lambda jobs: any(j["state"] == "running" for j in jobs))
+        self.start("game", action="game")
+        _, error = decoder.communicate(timeout=10)
+        self.assertEqual(decoder.returncode, 75)
+        self.assertIn("a game needs the GPU", error)
+        self.assertTrue(marker.exists())
+        self.wait_for(lambda jobs: len(jobs) == 1 and jobs[0]["label"] == "game" and jobs[0]["state"] == "running")
+
+    def test_decoder_over_budget_is_stopped(self):
+        self.start_telemetry()
+        marker = self.root / "decoder-pid"
+        decoder = self.decoder(
+            "heavy",
+            code=f"import os, time; from pathlib import Path; Path({str(marker)!r}).write_text(str(os.getpid())); time.sleep(30)",
+        )
+        self.wait_for(lambda jobs: marker.exists())
+        self.memory.write_text("32768, 6000\n")
+        self.compute.write_text(f"GPU-test, {marker.read_text()}, 2000\n")
+        _, error = decoder.communicate(timeout=10)
+        self.assertEqual(decoder.returncode, 75)
+        self.assertIn("over the 1536 MiB decode budget", error)
+
+    def test_decoder_inside_a_lease_runs_directly(self):
+        env = {**self.env, "GPU_LEASE_ID": "0" * 32}
+        result = subprocess.run(
+            [
+                sys.executable,
+                SCRIPT,
+                "decode",
+                "--",
+                sys.executable,
+                "-c",
+                "import os; raise SystemExit(os.environ['GPU_LEASE_ID'] == '0' * 32 and 7)",
+            ],
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=10,
+        )
+        self.assertEqual(result.returncode, 7)
+        self.assertEqual(self.jobs(), [])
+
+    def test_decoder_exit_status_and_lease_are_passed_through(self):
+        process = self.decoder(
+            "exit", code="import os; raise SystemExit(5 if len(os.environ['GPU_LEASE_ID']) == 32 else 1)"
+        )
+        process.communicate(timeout=10)
+        self.assertEqual(process.returncode, 5)
         self.assertEqual(self.jobs(), [])
 
     def test_exit_status_and_signal_are_preserved(self):

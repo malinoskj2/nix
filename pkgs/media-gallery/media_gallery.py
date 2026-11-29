@@ -260,7 +260,20 @@ class Gallery:
             for seek in seeks:
                 try:
                     subprocess.run(
-                        ["ffmpeg", "-nostdin", "-v", "error", "-y", *seek, "-i", str(path), "-frames:v", "1"]
+                        [
+                            "ffmpeg",
+                            "-nostdin",
+                            "-v",
+                            "error",
+                            "-y",
+                            "-threads",
+                            "2",
+                            *seek,
+                            "-i",
+                            str(path),
+                            "-frames:v",
+                            "1",
+                        ]
                         + ["-vf", f"scale='min({THUMB_WIDTH},iw)':-2", "-q:v", "5", str(part)],
                         capture_output=True,
                         timeout=60,
