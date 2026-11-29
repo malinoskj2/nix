@@ -418,13 +418,10 @@ On the host, check the reviewed commit with
 reviewed SHA on the actual landing command. Both commands stop if the
 worktree's committed HEAD has changed.
 
-From the bot chat that owns an item, run `item-close NUMBER` outside its
-worker worktrees. The command marks the item done, then runs
-`worktree-closeout` on the linked, settled worker worktrees. Cleanup keeps
-worktrees with open Orca agents, live terminals, active dispatches, or
-incomplete ownership information. Read its output for worktrees left open.
-If Orca scopes the worker inventory to a single Run, retry from a chat owned
-by the same bot without a bound Run.
+From the bot chat that owns an item, run `item-close NUMBER`. The command
+marks the item done and lists linked worker worktrees for explicit closeout.
+Check that the worktree is idle before running
+`worktree-closeout 'id:<worktree-id>'` from outside that worktree.
 
 Use `orca-json` in place of the Orca CLI for JSON output without startup log
 lines. Use `orca-json --text` for the human-readable format.

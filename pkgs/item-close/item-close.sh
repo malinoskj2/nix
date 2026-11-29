@@ -23,7 +23,6 @@ echo "Item $item marked done"
 
 declare -A worktrees=()
 pending=0
-unknown=0
 while IFS=$'\t' read -r dispatch state; do
   [[ -n $dispatch ]] || continue
   if ! info=$(orca-json orchestration worker-show --dispatch "$dispatch" --full --environment local) ||
@@ -32,7 +31,7 @@ while IFS=$'\t' read -r dispatch state; do
       | .result.worker.worktreeId | select(type == "string" and length > 0)
     ' <<<"$info"); then
     echo "Left open: $dispatch (could not verify its worktree)" >&2
-    unknown=1
+    pending=1
     continue
   fi
   case $state in
@@ -43,18 +42,7 @@ while IFS=$'\t' read -r dispatch state; do
   esac
 done <<<"$workers"
 
-if ((unknown)); then
-  echo "Skipped cleanup because a linked worker's worktree could not be verified" >&2
-  exit 1
-fi
-
 for id in "${!worktrees[@]}"; do
-  if [[ ${worktrees[$id]} == active ]]; then
-    echo "Left open: $id (active or unknown linked worker)" >&2
-    pending=1
-    continue
-  fi
-
   selector=id:$id
   if ! info=$(orca-json worktree show --worktree "$selector" --environment local 2>/dev/null); then
     # A vanished Orca selector alone is not proof that the checkout is gone.
@@ -69,9 +57,15 @@ for id in "${!worktrees[@]}"; do
     pending=1
     continue
   fi
-  if ! worktree-closeout --require-idle "$selector"; then
-    echo "Left open: $id" >&2
+  if ! jq -e --arg id "$id" '.ok == true and .result.worktree.id == $id' <<<"$info" >/dev/null; then
+    echo "Left open: $id (could not verify worktree identity)" >&2
     pending=1
+    continue
+  fi
+  if [[ ${worktrees[$id]} == active ]]; then
+    printf 'Left open: %s (active or unknown linked worker)\n' "$selector"
+  else
+    printf 'Explicit closeout candidate: %s\n' "$selector"
   fi
 done
 exit "$pending"

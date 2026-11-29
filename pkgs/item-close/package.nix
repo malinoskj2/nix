@@ -1,7 +1,6 @@
 {
   jq,
   orca-json,
-  worktree-closeout,
   writeShellApplication,
 }:
 writeShellApplication {
@@ -9,7 +8,6 @@ writeShellApplication {
   runtimeInputs = [
     jq
     orca-json
-    worktree-closeout
   ];
   text = builtins.readFile ./item-close.sh;
 }
