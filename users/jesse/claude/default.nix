@@ -76,6 +76,7 @@ in
       audio-transcribe = ./skills/audio-transcribe;
       qwen-prompt = ./skills/qwen-prompt;
       qwen-uncensored-prompt = ./skills/qwen-uncensored-prompt;
+      youtube-video-summary = ./skills/youtube-video-summary;
     };
     rules = {
       agent-team = ./rules/agent-team.md;
