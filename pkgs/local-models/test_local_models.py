@@ -170,6 +170,7 @@ class Synchronization(unittest.TestCase):
             (403, "Forbidden", HfHubHTTPError),
         ):
             with self.subTest(code=code):
+
                 def download(file, store):
                     if file["path"] != "gated":
                         return self.downloader(file, store)

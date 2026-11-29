@@ -587,11 +587,15 @@ class Sync:
             reason = HTTPStatus(code).phrase if code in HTTPStatus else "Unknown status"
             source = f"{file['repository']}/{file['path']}" if "repository" in file else file["path"]
             detail = f"{kind}: HTTP {code} {reason} for {source}"
-            blocked = blocked or isinstance(http_error, GatedRepoError) or (
-                isinstance(http_error, HfHubHTTPError)
-                and (
-                    (gated and code in (401, 403))
-                    or (code == 401 and not isinstance(http_error, RepositoryNotFoundError))
+            blocked = (
+                blocked
+                or isinstance(http_error, GatedRepoError)
+                or (
+                    isinstance(http_error, HfHubHTTPError)
+                    and (
+                        (gated and code in (401, 403))
+                        or (code == 401 and not isinstance(http_error, RepositoryNotFoundError))
+                    )
                 )
             )
         elif type(error) is ValueError:
