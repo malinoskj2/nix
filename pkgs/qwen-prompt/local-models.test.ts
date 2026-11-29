@@ -139,10 +139,18 @@ test('local models merge into the existing config, keep the user PATH and run st
   assert.deepEqual(seen.argv, ['run', '--standalone', 'hi'])
   assert.equal(seen.config, '/user/opencode.json')
   assert(!seen.path.split(':').includes(tools))
-  const content = JSON.parse(seen.content ?? '') as { model: string; providers: Record<string, { models?: Record<string, { name: string }> }> }
-  assert.equal(content.model, 'venice/x')
-  assert.deepEqual(Object.keys(content.providers).sort(), ['local', 'venice'])
-  assert(Object.values(content.providers['local']?.models ?? {}).every(model => model.name.startsWith('Local · ')))
+  const content: unknown = JSON.parse(seen.content ?? '')
+  assert.partialDeepStrictEqual(content, {
+    model: 'venice/x',
+    providers: {
+      venice: { name: 'V' },
+      local: { models: {
+        [modelFixtures.dense.regular[0]]: { name: 'Local · Qwen3.8 27B', limit: { context: 262144, output: 4096 } },
+        [modelFixtures.dense.uncensored[0]]: { name: 'Local · Qwen3.8 27B Uncensored', limit: { context: 262144, output: 4096 } },
+        [modelFixtures.bonsai[0]]: { name: 'Local · Ternary Bonsai 2.5 27B', limit: { context: 262144, output: 16384 } },
+      } },
+    },
+  })
 })
 
 test('CLI listing and piped ACP use the same configured local models', { timeout }, async t => {
