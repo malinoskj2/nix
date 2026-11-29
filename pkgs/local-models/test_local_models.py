@@ -17,7 +17,7 @@ from unittest.mock import patch
 import certifi
 import httpx
 from huggingface_hub import constants
-from huggingface_hub.errors import GatedRepoError
+from huggingface_hub.errors import GatedRepoError, HfHubHTTPError, LocalEntryNotFoundError, RepositoryNotFoundError
 
 from local_models import STALLED, Sync, Watch, locked, main, validate, prepare_reference, split
 
@@ -102,12 +102,13 @@ class Synchronization(unittest.TestCase):
         updated = copy.deepcopy(self.catalog)
         updated["entries"]["base"]["files"][0]["revision"] = "b" * 40
 
-        def fail(_):
+        def fail(_file, _store):
             raise ConnectionError("offline")
 
         self.assertFalse(self.sync(updated, fail))
         self.assertEqual((self.root / "by-name/base").resolve(), old)
         self.assertEqual(self.report()["base"]["status"], "missing")
+        self.assertEqual(self.report()["base"]["files"][0]["error"], "ConnectionError")
 
     def test_import_verifies_and_preserves_original_and_reuses(self):
         source = self.root / "project/model"
@@ -154,11 +155,45 @@ class Synchronization(unittest.TestCase):
         stderr = io.StringIO()
         with patch("sys.stderr", stderr):
             self.assertFalse(self.sync(downloader=download))
-        self.assertIn("GatedRepoError: Accept the repository terms", stderr.getvalue())
+        self.assertIn("GatedRepoError: HTTP 403 Forbidden for fixture/model/gated", stderr.getvalue())
+        self.assertNotIn("Accept the repository terms", stderr.getvalue())
         self.assertNotIn("FixtureToken", stderr.getvalue())
         self.assertEqual(self.report()["base"]["status"], "ready")
         self.assertEqual(self.report()["gated"]["status"], "blocked")
         self.assertIn("Check host credential", self.report()["gated"]["reason"])
+
+    def test_gated_hub_auth_failures_keep_credential_hint_and_log_only_safe_fields(self):
+        self.catalog["entries"]["gated"] = entry([file_spec("gated")], gated=True)
+
+        for code, reason, kind in (
+            (401, "Unauthorized", RepositoryNotFoundError),
+            (403, "Forbidden", HfHubHTTPError),
+        ):
+            with self.subTest(code=code):
+                def download(file, store):
+                    if file["path"] != "gated":
+                        return self.downloader(file, store)
+                    response = httpx.Response(
+                        code,
+                        request=httpx.Request("HEAD", "https://hub.example.invalid/signed"),
+                        content=b"upstream response body",
+                        extensions={"reason_phrase": b"untrusted reason phrase"},
+                    )
+                    error = kind(response.text, response=response)
+                    if code == 403:
+                        raise LocalEntryNotFoundError("Hub metadata unavailable") from error
+                    raise error
+
+                stderr = io.StringIO()
+                with patch("sys.stderr", stderr):
+                    self.assertFalse(self.sync(downloader=download))
+                item = self.report()["gated"]
+                log = stderr.getvalue()
+                self.assertEqual(item["status"], "blocked")
+                self.assertIn("Check host credential", item["reason"])
+                self.assertIn(f"HTTP {code} {reason} for fixture/model/gated", log)
+                for unsafe in ("upstream response body", "untrusted reason phrase", "hub.example.invalid", "Traceback"):
+                    self.assertNotIn(unsafe, log)
 
     def test_gated_entry_reports_non_auth_download_error_with_traceback(self):
         self.catalog["entries"]["gated"] = entry([file_spec("gated")], gated=True)
