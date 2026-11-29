@@ -106,7 +106,7 @@ export async function runLocalModels(config: Settings, argv: readonly string[]):
     const major = checkedOpenCode(internal.env, opencode)
     const found = localEntries(internal)
     if (Object.keys(found.entries).length === 0) throw new Error('no local model is ready')
-    const listed: Record<string, ListedModel> = Object.fromEntries(Object.entries(found.entries).map(([alias, entry]) => [alias, entry.profile]))
+    const listed: Record<string, ListedModel> = Object.fromEntries(Object.entries(found.entries).map(([alias, entry]) => [alias, { ...entry.profile, strata: entry.moe }]))
     const existing = config.env['OPENCODE_CONFIG_CONTENT']
     const configure = (port: number) => merged(existing, additionalConfiguration(port, major, listed))
     configure(0)

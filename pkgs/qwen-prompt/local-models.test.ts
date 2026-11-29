@@ -26,6 +26,33 @@ test('the local provider prefixes every model name and leaves the rest of the co
   assert.throws(() => additionalConfiguration(1234, 3, {}), /not been validated/u)
 })
 
+test('every local model offers only the efforts the chat templates accept and defaults to xhigh', () => {
+  const config = additionalConfiguration(1, 2, {
+    a: { title: 'A', context: 10, output: 5 },
+    s: { title: 'S', context: 10, output: 5, strata: true },
+  })
+  for (const provider of Object.values(config.providers)) {
+    for (const model of Object.values(provider.models)) {
+      assert.deepEqual(model.capabilities.reasoning.effort, ['low', 'medium', 'xhigh'])
+      assert.equal(model.settings.reasoningEffort, 'xhigh')
+    }
+  }
+})
+
+test('Strata models get their own provider section served by the same port', () => {
+  const config = additionalConfiguration(1234, 2, {
+    a: { title: 'A', context: 10, output: 5 },
+    'f-x': { title: 'Flash-Next 20G, 256k', context: 10, output: 5, strata: true },
+  })
+  assert.deepEqual(Object.keys(config.providers), ['local', 'local-strata'])
+  assert.deepEqual(Object.keys(config.providers.local.models), ['a'])
+  assert.equal(config.providers['local-strata']?.name, 'Local - Strata')
+  assert.deepEqual(Object.keys(config.providers['local-strata']?.models ?? {}), ['f-x'])
+  assert.equal(config.providers['local-strata']?.models['f-x']?.name, 'Local · Strata · Flash-Next 20G, 256k')
+  assert.equal(config.providers['local-strata']?.settings.baseURL, config.providers.local.settings.baseURL)
+  assert.deepEqual(Object.keys(additionalConfiguration(1, 2, { a: { title: 'A', context: 1, output: 1 } }).providers), ['local'])
+})
+
 test('ready models are listed and an unbuilt Strata pack is only noted as unbuilt', t => {
   const f = fixture(t)
   const { entries, skipped, unbuilt } = localEntries(settings(f.env))

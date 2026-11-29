@@ -7,6 +7,7 @@ export interface ListedModel {
   title: string
   context: number
   output: number
+  strata?: boolean
 }
 
 export interface OpenCodeConfiguration {
@@ -23,10 +24,17 @@ export interface OpenCodeConfiguration {
       name: string
       env: string[]
       settings: { baseURL: string }
-      models: Record<string, { name: string; limit: { context: number; output: number } }>
+      models: Record<string, {
+        name: string
+        limit: { context: number; output: number }
+        settings: { reasoningEffort: string }
+        capabilities: { reasoning: { supported: true; effort: string[] } }
+      }>
     }
   }
 }
+
+export const REASONING_EFFORTS = ['xhigh', 'medium', 'low'] as const
 
 export function opencodeMajor(version: string): number {
   const major = /^(?:opencode\s+)?v?(\d+)\./u.exec(version.trim())?.[1]
@@ -69,16 +77,21 @@ export function localProvider(port: number, models: Record<string, ListedModel>,
     models: Object.fromEntries(Object.entries(models).map(([name, model]) => [name, {
       name: `${prefix}${model.title}`,
       limit: { context: model.context, output: model.output },
+      settings: { reasoningEffort: REASONING_EFFORTS[0] },
+      capabilities: { reasoning: { supported: true, effort: [...REASONING_EFFORTS].reverse() } },
     }])),
   }
 }
 
 export function additionalConfiguration(port: number, major: number, models: Record<string, ListedModel>) {
   if (major !== 2) throw new Error(`OpenCode major version ${String(major)} has not been validated by this runner`)
-  return {
-    $schema: 'https://opencode.ai/config.json',
-    providers: { local: { ...localProvider(port, models, 'Local · '), name: 'Local' } },
+  const only = (strata: boolean) => Object.fromEntries(Object.entries(models).filter(([, model]) => Boolean(model.strata) === strata))
+  const providers: Record<string, OpenCodeConfiguration['providers']['local-qwen']> = {
+    local: { ...localProvider(port, only(false), 'Local · '), name: 'Local' },
   }
+  const strata = only(true)
+  if (Object.keys(strata).length) providers['local-strata'] = { ...localProvider(port, strata, 'Local · Strata · '), name: 'Local - Strata' }
+  return { $schema: 'https://opencode.ai/config.json', providers }
 }
 
 export async function opencodeEnvironment(config: object,
