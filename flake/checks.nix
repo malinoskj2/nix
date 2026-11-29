@@ -70,6 +70,7 @@
           };
           agent-egress = self'.packages.agent-egress.tests.egress;
           agent-mail = self'.packages.agent-mail.tests.mail;
+          media-inspect = self'.packages.media-inspect.tests.redaction;
           agent-push = self'.packages.agent-push.tests.push;
           betterleaks-allowlist = self'.packages.betterleaks-push-gate.tests.allowlist;
           rust-deny-template =

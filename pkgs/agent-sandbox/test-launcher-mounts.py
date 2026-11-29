@@ -164,7 +164,6 @@ class LauncherMounts(unittest.TestCase):
             git / "logs",
             git / "objects",
             git / "refs/heads/fix",
-            git / "refs/heads/malinoskj2",
             git / "refs/remotes",
             git / "refs/tags",
             git / "worktrees",
@@ -331,10 +330,11 @@ class LauncherMounts(unittest.TestCase):
             Path(path).chmod(0o555)
         cwd = self.worktree
         (cwd / "file").write_text("change\n")
+        protected_head = self.git("rev-parse", "malinoskj2/feature", cwd=cwd).stdout
         for args in (
+            ("switch", "--detach"),
             ("add", "file"),
             ("commit", "-q", "-m", "change"),
-            ("branch", "malinoskj2/other"),
             ("branch", "fix/other"),
             ("rebase", "-q", "main"),
             ("tag", "worker"),
@@ -347,6 +347,8 @@ class LauncherMounts(unittest.TestCase):
         main = self.git("rev-parse", "main", cwd=cwd).stdout
         for args in (
             ("update-ref", "refs/heads/main", "HEAD"),
+            ("update-ref", "refs/heads/malinoskj2/feature", "HEAD"),
+            ("branch", "malinoskj2/other"),
             ("branch", "toplevel"),
             ("config", "core.fsmonitor", "true"),
             ("config", "hook.x.command", "true"),
@@ -354,6 +356,7 @@ class LauncherMounts(unittest.TestCase):
             with self.subTest(refused=args):
                 self.assertNotEqual(self.git(*args, cwd=cwd, check=False).returncode, 0)
         self.assertEqual(self.git("rev-parse", "main", cwd=cwd).stdout, main)
+        self.assertEqual(self.git("rev-parse", "malinoskj2/feature", cwd=cwd).stdout, protected_head)
         # Pruning deletes refs, and deleting any ref rewrites packed-refs, which stays read-only
         # so main can't be moved through it; the host prunes instead.
         self.git("-C", str(self.origin), "branch", "-D", "gone")

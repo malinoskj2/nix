@@ -407,6 +407,36 @@ Limits:
 - **Git you run yourself.** A `git status` you type on the host, in a
   repository a sandbox can write, gets none of this.
 
+## Land a sandboxed Nix worktree
+
+The Nix sandbox mounts `refs/heads/malinoskj2/` read-only. Run
+`git switch --detach` before committing in a worktree on one of those
+branches. Give Tohru the worktree path and the committed SHA.
+
+On the host, check the commit with `nix-land --dry-run --from-worktree PATH`.
+The landing takes a snapshot of the worktree's committed HEAD and creates its
+branch in a temporary clone. The worktree's uncommitted files are ignored.
+
+From the bot chat that owns an item, run `item-close NUMBER` outside its
+worker worktrees. The command marks the item done, then runs
+`worktree-closeout` on the linked, settled worker worktrees. Read the
+command's output for any worktree that needs attention.
+
+Use `orca-json` in place of the Orca CLI for JSON output without startup log
+lines. Use `orca-json --text` for the human-readable format.
+
+## Read media container diagnostics
+
+Run `media-inspect ps` to list the most recent 128 media containers and their
+states. Run `media-inspect inspect NAME` for the health, restart count, exit
+code, and OOM status of a container. Run `media-inspect logs NAME` to count its
+latest 100 log lines and the lines with recognizable warning or error prefixes.
+
+The media host publishes a snapshot about once a minute. A new sandbox mounts
+the snapshot directory read-only when the media share is available. Every
+result includes its capture time, and `media-inspect` refuses snapshots older
+than five minutes.
+
 ## Prompt cache in child worktrees
 
 Workers in child Orca worktrees are short-lived, so the sandbox's `claude`

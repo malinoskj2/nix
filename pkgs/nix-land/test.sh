@@ -141,3 +141,25 @@ setup
 git -C nix switch --quiet --detach
 git -C nix worktree add --quiet ../elsewhere main
 expect_failure update-main
+
+setup
+git -C nix worktree remove --force ../elsewhere 2>/dev/null || rm -rf elsewhere
+git -C nix worktree add --quiet --detach '../detached worker' main
+git -C 'detached worker' commit --quiet --allow-empty -m 'detached worker'
+worker_sha=$(git -C 'detached worker' rev-parse HEAD)
+old_main=$(git -C nix rev-parse main)
+out=$(land --dry-run --from-worktree "$root/detached worker")
+[[ $out == "CHECKED $worker_sha" ]]
+[[ $(git -C nix rev-parse main) == "$old_main" ]]
+[[ $(git -C origin.git rev-parse main) == "$old_main" ]]
+[[ ! -e switched ]]
+[[ -z $(git -C nix for-each-ref --format='%(refname)' refs/heads/worktree) ]]
+
+git init --quiet unrelated
+out=$(land --dry-run --from-worktree "$root/unrelated") && exit 1
+[[ $out == 'FAILED preflight '* ]]
+
+out=$(land --no-switch --from-worktree "$root/detached worker")
+[[ $out == "LANDED $worker_sha" ]]
+[[ $(git -C origin.git rev-parse main) == "$worker_sha" ]]
+[[ ! -e switched ]]
