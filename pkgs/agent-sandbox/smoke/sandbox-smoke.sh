@@ -126,6 +126,8 @@ display() {
 # the display's long-lived sway and wayvnc must start outside one.
 if [[ -n $gpu ]]; then
   check 'sandbox-display up with wayvnc, grim captures 1280x800 on the GPU renderer' display
+  # Decode-only work needs no reservation.
+  check 'nvdec-check: ffmpeg and PyAV decode on NVDEC' nvdec-check
   ffmpeg -loglevel error -f lavfi -i testsrc=size=320x240:rate=30 -t 3 -c:v libx264 -pix_fmt yuv420p "$work/clip.mp4"
   browsers() {
     node "$SANDBOX_SMOKE_BROWSERS" "$work/clip.mp4"

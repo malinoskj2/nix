@@ -433,6 +433,11 @@ let
     exec ${lib.getExe python3} ${./runner/client.py} "$@"
   '';
 
+  nvdecCheck = writeShellApplication {
+    name = "nvdec-check";
+    text = builtins.readFile ./nvdec-check.sh;
+  };
+
   sandboxSmoke = writeShellApplication {
     name = "sandbox-smoke";
     runtimeEnv = {
@@ -629,6 +634,7 @@ let
       pulseaudio
       (python3.withPackages (ps: [
         hy3dgen
+        ps.av
         ps.pygobject3
         ps.tomli-w
       ]))
@@ -641,6 +647,7 @@ let
       rustc
       rustfmt
       sandboxDisplay
+      nvdecCheck
       sandboxSmoke
       sandboxSteam
       sccache
