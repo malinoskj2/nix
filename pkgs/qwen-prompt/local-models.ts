@@ -1,6 +1,6 @@
 import { replaceProcess, requireCommands } from './processes.ts'
 import { BONSAI, DENSE_BOOKING, MOE_PROFILES, moeBooking, preparedPack, resolveModel } from './models.ts'
-import { additionalConfiguration, checkedOpenCode, openCodeStartupAgent, withStartupModel } from './open-code.ts'
+import { additionalConfiguration, checkedOpenCode, verifyOpenCodeStartupModel, withStartupModel } from './open-code.ts'
 import type { ListedModel } from './open-code.ts'
 import { serveOpenCode } from './interactive.ts'
 import type { Entry } from './interactive.ts'
@@ -112,7 +112,7 @@ export async function runLocalModels(config: Settings, argv: readonly string[]):
   }
   const plain = async (): Promise<never> => {
     if (!model) return replaceProcess([opencode, ...argv])
-    const primary = await openCodeStartupAgent(opencode, config.env)
+    const primary = await verifyOpenCodeStartupModel(opencode, config.env, model)
     process.env['OPENCODE_CONFIG_CONTENT'] = JSON.stringify(withStartupModel(config.env['OPENCODE_CONFIG_CONTENT'], primary, model))
     return replaceProcess([opencode, ...standalone(argv)])
   }
@@ -147,11 +147,11 @@ export async function runLocalModels(config: Settings, argv: readonly string[]):
     process.env['QWEN_LOCAL_API_KEY'] = 'catalog-only'
     return replaceProcess([opencode, ...standalone(argv)])
   }
-  const primary = model ? await openCodeStartupAgent(opencode, {
+  const primary = model ? await verifyOpenCodeStartupModel(opencode, {
     ...config.env,
     OPENCODE_CONFIG_CONTENT: JSON.stringify(setup.configure(0)),
     QWEN_LOCAL_API_KEY: 'catalog-only',
-  }) : undefined
+  }, model) : undefined
   return serveOpenCode(internal, {
     entries: setup.entries,
     idleMinutes: Number(config.idleMinutes),

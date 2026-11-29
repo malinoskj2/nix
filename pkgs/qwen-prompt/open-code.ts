@@ -36,42 +36,59 @@ async function readOpenCodeRows(url: URL, auth: string, signal: AbortSignal): Pr
   let size = 0
   for await (const chunk of response.body) {
     size += chunk.byteLength
-    if (size > 1024 * 1024) throw new Error('OpenCode agent metadata exceeds 1 MiB')
+    if (size > 1024 * 1024) throw new Error('OpenCode catalog metadata exceeds 1 MiB')
     chunks.push(chunk)
   }
   const { location, data } = configObject(JSON.parse(Buffer.concat(chunks).toString('utf8')))
   return configObject(location)['directory'] === cwd && Array.isArray(data) ? data : []
 }
 
-async function readStartupAgent(address: string, auth: string, signal: AbortSignal): Promise<string | undefined> {
+async function readStartupSelection(address: string, auth: string, signal: AbortSignal, model: string): Promise<{
+  agent: string
+  available: boolean
+} | undefined> {
   // A cold server can list `build` before the plugins apply the configured default.
   const plugins = await readOpenCodeRows(new URL('/api/plugin', address), auth, signal)
   if (!plugins.length) return undefined
   const agents = await readOpenCodeRows(new URL('/api/agent', address), auth, signal)
   if (!agents.length) return undefined
   // The API puts the effective default first. `debug agents` sorts its output by ID.
-  const agent = configObject(agents[0])
-  return typeof agent['id'] === 'string' && agent['mode'] !== 'subagent' && agent['hidden'] !== true
-    ? agent['id'] : undefined
+  const { id: agent, mode, hidden } = configObject(agents[0])
+  if (typeof agent !== 'string' || mode === 'subagent' || hidden === true) return undefined
+  const models = await readOpenCodeRows(new URL('/api/model', address), auth, signal)
+  const available = models.some(row => {
+    const { providerID, id } = configObject(row)
+    return typeof providerID === 'string' && typeof id === 'string' && `${providerID}/${id}` === model
+  })
+  return { agent, available }
 }
 
-export async function openCodeStartupAgent(binary: string, env: NodeJS.ProcessEnv): Promise<string> {
+export async function verifyOpenCodeStartupModel(binary: string, env: NodeJS.ProcessEnv, model: string): Promise<string> {
   const password = randomBytes(24).toString('hex')
   const auth = Buffer.from(`opencode:${password}`).toString('base64')
+  const config = parseConfigContent(env['OPENCODE_CONFIG_CONTENT'])
   const work = start(guarded([binary, 'serve', '--hostname', '127.0.0.1', '--port', '0'], { ownChild: true }), {
-    env: { ...env, OPENCODE_SERVER_USERNAME: 'opencode', OPENCODE_SERVER_PASSWORD: password },
+    env: {
+      ...env,
+      OPENCODE_CONFIG_CONTENT: JSON.stringify({ ...config, warming: false }),
+      OPENCODE_SERVER_USERNAME: 'opencode',
+      OPENCODE_SERVER_PASSWORD: password,
+    },
     detached: true,
     stdio: ['ignore', 'pipe', 'ignore'],
   })
   let output = ''
   work.child.stdout?.on('data', (chunk: Buffer) => { output = `${output}${chunk.toString()}`.slice(-4096) })
   const signal = AbortSignal.timeout(5000)
+  let catalogChecked = false
   try {
     while (!work.exited() && !signal.aborted) {
       const address = /^server listening on (http:\/\/127\.0\.0\.1:\d+)\s*$/mu.exec(output)?.[1]
-      if (address) {
-        const agent = await readStartupAgent(address, auth, signal)
-        if (agent) return agent
+      const selection = address ? await readStartupSelection(address, auth, signal, model) : undefined
+      if (selection) {
+        if (selection.available) return selection.agent
+        catalogChecked = true
+        break
       }
       await delay(100, undefined, { signal })
     }
@@ -80,7 +97,8 @@ export async function openCodeStartupAgent(binary: string, env: NodeJS.ProcessEn
   } finally {
     await stop(work, 1, true)
   }
-  throw new Error('Could not resolve the OpenCode default agent for the selected model')
+  const reason = catalogChecked ? 'is no longer available' : 'could not be verified'
+  throw new Error(`Selected OpenCode model ${model} ${reason}. Reselect an available model in Orca.`)
 }
 
 export function withStartupModel(content: string | undefined, primary: string, model: string): Record<string, unknown> {

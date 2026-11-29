@@ -158,6 +158,21 @@ test('a terminal selection overrides the configured primary agent and preserves 
   assert.deepEqual(f.events(), [])
 })
 
+for (const ready of [false, true]) {
+  test(`a missing picker model is refused when ${ready ? 'other local models are ready' : 'only cloud is ready'}`, { timeout }, async t => {
+    const f = fixture(t)
+    if (!ready) f.json('readiness.json', { entries: {} })
+    const missing = ready ? 'local-strata/qwen3.8-27b' : 'local/qwen3.8-27b'
+    const result = await f.run('opencode-local', ['--prompt', 'Keep this prompt private'], {
+      ...local, QWEN_OPENCODE_STARTUP_MODEL: missing,
+    }).result
+    assert.equal(result.code, 1)
+    assert(result.stderr.includes(`Selected OpenCode model ${missing} is no longer available. Reselect`))
+    assert.equal(f.maybeRead('local.capture'), '')
+    assert.deepEqual(f.events(), [])
+  })
+}
+
 test('an explicit server keeps the saved arguments and owns its own model selection', { timeout }, async t => {
   const f = fixture(t)
   const args = ['--server=https://opencode.example', '--log-level', 'debug']

@@ -303,7 +303,14 @@ async function fakeOpenCode(): Promise<number> {
     const server = createServer((request, response) => {
       const data = request.url?.startsWith('/api/plugin')
         ? (++polls === 1 ? [] : [{ id: 'config' }])
-        : (polls > 1 ? [custom, build] : [build])
+        : request.url?.startsWith('/api/model')
+          ? [
+              { providerID: 'venice', id: 'qwen3.8-27b' },
+              ...(env['OPENCODE_CONFIG_CONTENT']?.includes('"local"')
+                ? [{ providerID: 'local', id: 'qwen3.8-27b' }]
+                : []),
+            ]
+          : (polls > 1 ? [custom, build] : [build])
       response.end(JSON.stringify({
         location: { directory: process.cwd() },
         data,
