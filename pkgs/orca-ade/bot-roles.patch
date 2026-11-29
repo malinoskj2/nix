@@ -36,7 +36,7 @@ index 000000000..f65eb67b3
 +    const [kanna, plain, future] = normalizePersistedBots([
 +      { ...makeTestBot({ id: 'b1', name: 'Kanna' }), role: 'reviewer' },
 +      makeTestBot({ id: 'b2', name: 'Elma' }),
-+      { ...makeTestBot({ id: 'b3', name: 'Lucoa' }), role: 'designer' }
++      { ...makeTestBot({ id: 'b3', name: 'Lucoa' }), role: 'astronaut' }
 +    ])
 +    expect(kanna?.role).toBe('reviewer')
 +    expect(plain).toBeDefined()
@@ -61,7 +61,7 @@ index 000000000..f65eb67b3
 +  })
 +
 +  it('refuses a role outside the list', () => {
-+    expect(BotUpdate.safeParse({ botId: 'b1', updates: { role: 'designer' } }).success).toBe(false)
++    expect(BotUpdate.safeParse({ botId: 'b1', updates: { role: 'astronaut' } }).success).toBe(false)
 +  })
 +
 +  it('is written to bot.json only when set', () => {
@@ -281,7 +281,7 @@ new file mode 100644
 index 000000000..d0832a1a4
 --- /dev/null
 +++ b/src/renderer/src/components/bots/bot-role.tsx
-@@ -0,0 +1,80 @@
+@@ -0,0 +1,82 @@
 +import { useLayoutEffect, useRef, useState } from 'react'
 +import { useTranslate } from '@/i18n/use-translate'
 +import { cn } from '@/lib/class-names'
@@ -299,6 +299,8 @@ index 000000000..d0832a1a4
 +      return t('bots.role.operations', 'Operations')
 +    case 'researcher':
 +      return t('bots.role.researcher', 'Researcher')
++    case 'designer':
++      return t('bots.role.designer', 'Designer')
 +  }
 +}
 +
@@ -401,7 +403,7 @@ new file mode 100644
 index 000000000..f6b02728c
 --- /dev/null
 +++ b/src/renderer/src/components/bots/nix-bot-role.test.tsx
-@@ -0,0 +1,33 @@
+@@ -0,0 +1,34 @@
 +import { describe, expect, it } from 'vitest'
 +import { renderToStaticMarkup } from 'react-dom/server'
 +import { BOT_ROLES } from '../../../../shared/bots/bot-role'
@@ -422,7 +424,8 @@ index 000000000..f6b02728c
 +      'KannaReviewer',
 +      'KannaQuality Assurance',
 +      'KannaOperations',
-+      'KannaResearcher'
++      'KannaResearcher',
++      'KannaDesigner'
 +    ])
 +    expect(labels[0]).toContain('italic')
 +    expect(labels[0]).toContain('opacity-60')
@@ -630,7 +633,7 @@ new file mode 100644
 index 000000000..b1691e22e
 --- /dev/null
 +++ b/src/shared/bots/bot-role.ts
-@@ -0,0 +1,11 @@
+@@ -0,0 +1,12 @@
 +import * as z from 'zod'
 +
 +export const BOT_ROLES = [
@@ -638,7 +641,8 @@ index 000000000..b1691e22e
 +  'reviewer',
 +  'quality-assurance',
 +  'operations',
-+  'researcher'
++  'researcher',
++  'designer'
 +] as const
 +export const BotRoleSchema = z.enum(BOT_ROLES)
 +export type BotRole = z.infer<typeof BotRoleSchema>
