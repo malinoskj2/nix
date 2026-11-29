@@ -366,7 +366,7 @@ let
           };
         };
       }
-      // artcraft.opencode;
+      // artcraft.toOpenCode artcraft.stdio;
     }
   );
 

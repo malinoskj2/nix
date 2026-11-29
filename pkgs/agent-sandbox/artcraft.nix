@@ -1,24 +1,24 @@
 { lib, unstable }:
 let
   # These are available together at the existing unstable pin.
-  apps = {
+  unrestricted = {
     filmcraft = [ "mcp" ];
     lightcraft = [
       "mcp"
       "--compact"
     ];
+  };
+  rooted = {
     pdfcraft = [
       "mcp"
       "--compact"
-    ]
-    ++ workspaceRoots;
+    ];
     photocraft = [
       "mcp"
       "--no-gpu"
-    ]
-    ++ workspaceRoots;
-    soundcraft = [ "mcp" ] ++ workspaceRoots;
-    vectorcraft = [ "mcp" ] ++ workspaceRoots;
+    ];
+    soundcraft = [ "mcp" ];
+    vectorcraft = [ "mcp" ];
   };
   workspaceRoots = [
     "--automation-read-root"
@@ -26,16 +26,21 @@ let
     "--automation-write-root"
     "."
   ];
-  stdio = lib.mapAttrs (name: args: {
-    command = lib.getExe' unstable.${name} "${name}-cli";
-    inherit args;
-  }) apps;
+  toStdio = lib.mapAttrs (
+    name: args: {
+      command = lib.getExe' unstable.${name} "${name}-cli";
+      inherit args;
+    }
+  );
 in
 {
-  packages = map (name: unstable.${name}) (builtins.attrNames apps);
-  inherit stdio;
-  opencode = lib.mapAttrs (_: server: {
-    type = "local";
-    command = [ server.command ] ++ server.args;
-  }) stdio;
+  packages = map (name: unstable.${name}) (builtins.attrNames (rooted // unrestricted));
+  rootedStdio = toStdio rooted;
+  stdio = toStdio (unrestricted // lib.mapAttrs (_: args: args ++ workspaceRoots) rooted);
+  toOpenCode = lib.mapAttrs (
+    _: server: {
+      type = "local";
+      command = [ server.command ] ++ (server.args or [ ]);
+    }
+  );
 }
