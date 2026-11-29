@@ -17,6 +17,7 @@ import sys
 import tempfile
 import threading
 import time
+import traceback
 
 DIGEST = re.compile(r"[0-9a-f]{40}|[0-9a-f]{64}")
 STALLED = 75
@@ -521,18 +522,25 @@ class Sync:
                 raise ValueError("Standalone checksum mismatch")
             partial.replace(destination)
             return destination
-        from huggingface_hub import hf_hub_download
+        from huggingface_hub import constants, hf_hub_download
 
         with self.watch(file, store):
-            return Path(
-                hf_hub_download(
-                    repo_id=file["repository"],
-                    revision=file["revision"],
-                    filename=file["path"],
-                    cache_dir=str(store / "huggingface"),
-                    token=self.token,
+            # Hub 1.16 rejects fresh HTTP downloads above 50 GB before requesting the body.
+            # The CDN serves larger files. Allow this pinned size while keeping resumable HTTP.
+            limit = constants.MAX_HTTP_DOWNLOAD_SIZE
+            constants.MAX_HTTP_DOWNLOAD_SIZE = max(limit, file["size"])
+            try:
+                return Path(
+                    hf_hub_download(
+                        repo_id=file["repository"],
+                        revision=file["revision"],
+                        filename=file["path"],
+                        cache_dir=str(store / "huggingface"),
+                        token=self.token,
+                    )
                 )
-            )
+            finally:
+                constants.MAX_HTTP_DOWNLOAD_SIZE = limit
 
     def obtain(self, file, store):
         self.verify(store)
@@ -598,16 +606,32 @@ class Sync:
                         atomic_json(self.stamps_path, self.stamps)
                         self.unsaved = False
                 except Exception as error:
-                    # Never log exception bodies/URLs: Hub errors may contain request details.
-                    status = "blocked" if entry.get("gated") else "missing"
+                    from huggingface_hub.errors import (
+                        GatedRepoError,
+                        HfHubHTTPError,
+                        LocalTokenNotFoundError,
+                        RepositoryNotFoundError,
+                    )
+
+                    access_denied = isinstance(error, (GatedRepoError, LocalTokenNotFoundError)) or (
+                        isinstance(error, HfHubHTTPError)
+                        and not isinstance(error, RepositoryNotFoundError)
+                        and error.response.status_code == 401
+                    )
+                    status = "blocked" if access_denied else "missing"
                     item["files"].append({"target": file["target"], "status": status, "error": type(error).__name__})
-                    print(f"{alias}: {file['target']}: {status} ({type(error).__name__})", file=sys.stderr, flush=True)
+                    detail = "".join(traceback.format_exception(error, limit=-4))
+                    if self.token:
+                        detail = detail.replace(self.token, "[redacted]")
+                    detail = re.sub(r"""https?://[^\s'"<>]+|hf_[A-Za-z0-9]{20,}""", "[redacted]", detail, flags=re.I)
+                    print(f"{self.label}: {status}\n{detail}", end="", file=sys.stderr, flush=True)
             failed = [f for f in item["files"] if f["status"] != "ready"]
             if failed:
-                item["status"] = "blocked" if entry.get("gated") else "missing"
+                blocked = any(f["status"] == "blocked" for f in failed)
+                item["status"] = "blocked" if blocked else "missing"
                 item["reason"] = (
                     "Check host credential and repository access"
-                    if entry.get("gated")
+                    if blocked
                     else "Required files missing or failed verification; inspect service logs"
                 )
             elif any(report[d]["status"] != "ready" for d in entry.get("dependencies", [])):

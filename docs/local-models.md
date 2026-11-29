@@ -217,7 +217,9 @@ makes an absent source nonfatal, as documented by
 [systemd.exec](https://www.freedesktop.org/software/systemd/man/latest/systemd.exec.html#Credentials).
 The process uses the supplied credential only, removes inherited `HF_TOKEN`, and
 passes `token=False` without a valid supplied token. Public entries continue if
-gated entries fail. Credential bodies and Hub error bodies are never logged.
+gated entries fail. If a file fails to sync, the service log includes the
+exception message and the last few traceback frames. The sync redacts Hub
+tokens and HTTP URLs from those diagnostics.
 Rotate by replacing the host file and starting a new sync invocation.
 
 ## Consumer integration
