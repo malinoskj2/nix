@@ -349,7 +349,11 @@ Treat a bump as a hardware change and test it on the device.
   the Bots sidebar's cards and search results, the bot panel's header and the
   settings card. A role that doesn't fit whole is hidden, never truncated, and
   moves to the name's tooltip. Unfolded bot rows also drop the fold strip's
-  width at rest at every width, as upstream does only below 15rem.
+  width at rest at every width, as upstream does only below 15rem; the role's
+  fit counts the strip's hover width (`foldStripReserve` in `BotRow.tsx`), so
+  check a role neither appears nor hides on hover when Orca changes that strip.
+  The patch also moves `applyBotMemberUpdates` into `bot-member-capacity.ts`
+  to keep `bots-params.ts` under upstream's line limit.
   It is saved as `role` on the bot in Orca's profile and in the home's
   `bot.json`; a missing or unknown role reads as none. An upstream build drops the field when it next saves the bot, so
   check the roles survive an upgrade. Rebase
