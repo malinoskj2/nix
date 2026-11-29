@@ -1,7 +1,7 @@
 { lib, unstable }:
 let
   # These are available together at the existing unstable pin.
-  unrestricted = {
+  unrooted = {
     filmcraft = [ "mcp" ];
     lightcraft = [
       "mcp"
@@ -34,9 +34,10 @@ let
   );
 in
 {
-  packages = map (name: unstable.${name}) (builtins.attrNames (rooted // unrestricted));
+  packages = map (name: unstable.${name}) (builtins.attrNames (rooted // unrooted));
   rootedStdio = toStdio rooted;
-  stdio = toStdio (unrestricted // lib.mapAttrs (_: args: args ++ workspaceRoots) rooted);
+  unrootedStdio = toStdio unrooted;
+  stdio = toStdio (unrooted // lib.mapAttrs (_: args: args ++ workspaceRoots) rooted);
   toOpenCode = lib.mapAttrs (
     _: server: {
       type = "local";
