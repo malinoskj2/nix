@@ -153,6 +153,7 @@ in
       Unit = {
         Description = "Reconcile pinned host model files";
         X-SwitchMethod = "keep-old";
+        StartLimitIntervalSec = 0;
       };
       Service = {
         Type = "oneshot";
@@ -163,7 +164,14 @@ in
         Environment = [
           "MODEL_ROOT=${root}"
           "HF_HUB_DISABLE_TELEMETRY=1"
+          # hf-xet stalls without erroring and can't resume a partial file; plain HTTP times out and resumes.
+          "HF_HUB_DISABLE_XET=1"
+          "HF_HUB_DOWNLOAD_TIMEOUT=60"
+          "HF_HUB_DISABLE_PROGRESS_BARS=1"
         ];
+        # Only a stalled transfer (exit 75) restarts; partial files are kept. Other failures wait for a request.
+        RestartForceExitStatus = 75;
+        RestartSec = 60;
         UnsetEnvironment = [
           "HF_TOKEN"
           "HF_TOKEN_PATH"

@@ -19,6 +19,15 @@ systemctl --user start local-models-sync.service
 journalctl --user -u local-models-sync.service -f
 ```
 
+Hub downloads use plain HTTP with Xet off, since `hf-xet` can stall without
+an error and restarts a file from zero. Each download and each verification of
+a file of 1 GiB or more logs its progress every 5 minutes
+(`LOCAL_MODELS_PROGRESS_SECONDS`). A download or verification that makes no
+progress for 15 minutes (`LOCAL_MODELS_STALL_SECONDS`) logs every thread's
+stack and exits with status 75, and systemd restarts the sync a minute later; other failures wait for the next request.
+The restart resumes the partial `.incomplete` blob and skips files already
+verified.
+
 ## Stores
 
 Weights can live in several stores, each a directory holding its own

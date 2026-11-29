@@ -2,8 +2,9 @@
 """Host-only, pinned model reconciliation and pruning. No inference."""
 
 import argparse
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 import errno
+import faulthandler
 import fcntl
 import hashlib
 import json
@@ -14,9 +15,11 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 
 DIGEST = re.compile(r"[0-9a-f]{40}|[0-9a-f]{64}")
+STALLED = 75
 
 
 @contextmanager
@@ -172,8 +175,74 @@ def norm(path):
 def human(size):
     for unit in ["B", "KiB", "MiB", "GiB"]:
         if size < 1024 or unit == "GiB":
-            return f"{size:.1f} {unit}" if unit != "B" else f"{size} B"
+            return f"{size:.1f} {unit}" if unit != "B" else f"{int(size)} B"
         size /= 1024
+
+
+def seconds(name, default):
+    try:
+        return max(1.0, float(os.environ.get(name, default)))
+    except ValueError:
+        return default
+
+
+class Watch:
+    """Logs a transfer's progress, and ends the process once it stops moving so systemd restarts it."""
+
+    def __init__(self, label, total, measure, interval=None, stall=None, on_stall=None):
+        self.label, self.total, self.measure = label, total, measure
+        self.interval = interval or seconds("LOCAL_MODELS_PROGRESS_SECONDS", 300)
+        self.stall = stall or seconds("LOCAL_MODELS_STALL_SECONDS", 900)
+        self.on_stall = on_stall or self.exit
+        self.done = threading.Event()
+        self.thread = threading.Thread(target=self.run, daemon=True)
+
+    def __enter__(self):
+        self.thread.start()
+        return self
+
+    def __exit__(self, *_):
+        self.done.set()
+        self.thread.join()
+
+    def read(self, fallback):
+        try:
+            return self.measure()
+        except OSError:
+            return fallback
+
+    def run(self):
+        start = time.monotonic()
+        value = changed = self.read(0)
+        changed_at = logged_at = start
+        logged = value
+        while not self.done.wait(min(10.0, self.interval, self.stall / 4)):
+            now = time.monotonic()
+            value = self.read(value)
+            if value != changed:
+                changed, changed_at = value, now
+            elif now - changed_at >= self.stall:
+                print(
+                    f"{self.label}: no progress at {human(value)} of {human(self.total)} for {self.stall:.0f}s; exiting for a restart",
+                    file=sys.stderr,
+                    flush=True,
+                )
+                self.on_stall()
+                return
+            if now - logged_at >= self.interval:
+                rate = max(0, value - logged) / (now - logged_at)
+                print(
+                    f"{self.label}: {human(value)} of {human(self.total)}, {human(rate)}/s",
+                    file=sys.stderr,
+                    flush=True,
+                )
+                logged, logged_at = value, now
+
+    @staticmethod
+    def exit():
+        faulthandler.dump_traceback(file=sys.stderr, all_threads=True)
+        sys.stderr.flush()
+        os._exit(STALLED)
 
 
 def open_files():
@@ -227,11 +296,13 @@ class Sync:
         self.mounted = {self.stores[name] for name in catalog.get("mountedStores", [])}
         self.reserves = {self.stores[name]: size for name, size in catalog.get("storeReserves", {}).items()}
         self.pinned = {}
+        self.label = "sync"
         self.state = self.root / ".state"
         if not readonly:
             self.state.mkdir(parents=True, exist_ok=True)
         self.stamps_path = self.state / "verified.json"
         self.stamps = json.loads(self.stamps_path.read_text()) if self.stamps_path.exists() else {}
+        self.unsaved = False
         self.token = False
         credential = os.environ.get("CREDENTIALS_DIRECTORY")
         if credential and (Path(credential) / "hf-token").is_file():
@@ -329,9 +400,12 @@ class Sync:
         digest = hashlib.sha256() if "sha256" in file else hashlib.sha1()
         if "gitSha1" in file:
             digest.update(f"blob {stat.st_size}\0".encode())
-        with path.open("rb") as handle:
+        hashed = [0]
+        watch = Watch(f"{self.label}: verifying", stat.st_size, lambda: hashed[0])
+        with path.open("rb") as handle, watch if stat.st_size >= 1024**3 else nullcontext():
             while block := handle.read(8 * 1024**2):
                 digest.update(block)
+                hashed[0] += len(block)
         after = path.stat()
         unchanged = (stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns) == (
             after.st_dev,
@@ -343,6 +417,7 @@ class Sync:
         if digest.hexdigest() != expected or not unchanged:
             return False
         self.stamps[str(path)] = signature
+        self.unsaved = True
         return True
 
     def import_file(self, file, destination, store):
@@ -391,6 +466,18 @@ class Sync:
             link(blob, destination)
             return True
         return False
+
+    def transferred(self, file, store):
+        """Bytes in this file's partial download: curl's `.part`, or the Hub cache's `.incomplete` blobs."""
+        if file.get("url"):
+            partial = self.destination(file, store)
+            partial = partial.with_suffix(partial.suffix + ".part")
+            return partial.stat().st_size if partial.exists() else 0
+        blobs = store / "huggingface" / ("models--" + file["repository"].replace("/", "--")) / "blobs"
+        if not blobs.is_dir():
+            return 0
+        with os.scandir(blobs) as entries:
+            return sum(e.stat().st_size for e in entries if e.name.endswith(".incomplete"))
 
     def download(self, file, store):
         if file.get("url"):
@@ -455,7 +542,9 @@ class Sync:
                 blob.rename(blob.with_name(blob.name + f".damaged-{time.time_ns()}"))
             destination.unlink(missing_ok=True)
         self.verify(store)
-        downloaded = self.downloader(file, store)
+        print(f"{self.label}: downloading {human(file['size'])}", file=sys.stderr, flush=True)
+        with Watch(f"{self.label}: downloading", file["size"], lambda: self.transferred(file, store)):
+            downloaded = self.downloader(file, store)
         if not self.valid(downloaded, file):
             raise ValueError("Downloaded file failed size/hash verification")
         if downloaded != destination:
@@ -486,9 +575,14 @@ class Sync:
                 print(f"{alias}: store {item['store']} unavailable", file=sys.stderr, flush=True)
                 continue
             for file in entry["files"]:
+                self.label = f"{alias}: {file['target']}"
                 try:
                     destination = self.obtain(file, store)
                     item["files"].append({"target": file["target"], "path": str(destination), "status": "ready"})
+                    if self.unsaved:
+                        # A restart after a stall then rehashes only this file, not the whole alias.
+                        atomic_json(self.stamps_path, self.stamps)
+                        self.unsaved = False
                 except Exception as error:
                     # Never log exception bodies/URLs: Hub errors may contain request details.
                     status = "blocked" if entry.get("gated") else "missing"
