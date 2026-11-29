@@ -85,6 +85,11 @@ if ! unreal-sandbox sync-harnesses; then
     "fix the reported config and run unreal-sandbox sync-harnesses" >&2
 fi
 
+if [[ -n ${AGENT_SANDBOX_ARTCRAFT_MCP:-} ]] &&
+  ! "$ANTIGRAVITY_MERGE_JSON" "$AGENT_SANDBOX_ARTCRAFT_MCP" "$HOME/.gemini/config/mcp_config.json"; then
+  echo "agent-sandbox: ArtCraft MCP config refresh for Antigravity failed" >&2
+fi
+
 # Without --display at launch, agents start the displays with sandbox-display when they need them.
 if [[ -n ${AGENT_SANDBOX_DISPLAY:-} ]]; then
   sandbox-display up --hyprland || true

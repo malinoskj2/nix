@@ -184,6 +184,7 @@ assert lib.assertOneOf "agent-sandbox variant" variant [
 
 let
   full = variant == "home";
+  artcraft = callPackage ./artcraft.nix { };
   inherit (stdenv.hostPlatform) isx86_64;
   dynamicLinker = baseNameOf stdenv.cc.bintools.dynamicLinker;
   # Where an FHS distribution keeps the loader prebuilt binaries name.
@@ -291,12 +292,15 @@ let
               ];
             };
           }
-          // lib.optionalAttrs full {
-            unreal-mcp = {
-              type = "http";
-              inherit (unrealMcp) url;
-            };
-          };
+          // lib.optionalAttrs full (
+            artcraft.stdio
+            // {
+              unreal-mcp = {
+                type = "http";
+                inherit (unrealMcp) url;
+              };
+            }
+          );
         }
       );
     in
@@ -361,7 +365,8 @@ let
             execution = ghidraMcp.tool_timeout_sec * 1000;
           };
         };
-      };
+      }
+      // artcraft.opencode;
     }
   );
 
@@ -369,10 +374,24 @@ let
   # changes never reach it. MCP servers go in as -c overrides, which apply on every launch.
   codexMcpOverrides = lib.optionals full (
     lib.concatLists (
-      lib.mapAttrsToList (name: value: [
-        "-c"
-        "mcp_servers.ghidra.${name}=${builtins.toJSON value}"
-      ]) (ghidraMcp // { command = lib.getExe pyghidra-mcp; })
+      lib.mapAttrsToList
+        (
+          server: settings:
+          lib.concatLists (
+            lib.mapAttrsToList (name: value: [
+              "-c"
+              "mcp_servers.${server}.${name}=${builtins.toJSON value}"
+            ]) settings
+          )
+        )
+        (
+          artcraft.stdio
+          // {
+            ghidra = ghidraMcp // {
+              command = lib.getExe pyghidra-mcp;
+            };
+          }
+        )
     )
   );
 
@@ -725,7 +744,8 @@ let
       tiktok-search
       unreal.tools
       yt-dlp
-    ];
+    ]
+    ++ lib.optionals full artcraft.packages;
   };
 
   sandboxDisplay = writeShellApplication {
@@ -736,6 +756,12 @@ let
 
   entrypoint = writeShellApplication {
     name = "agent-sandbox-entrypoint";
+    runtimeEnv = lib.optionalAttrs full {
+      AGENT_SANDBOX_ARTCRAFT_MCP = writeText "artcraft-antigravity-mcp.json" (
+        builtins.toJSON { mcpServers = artcraft.stdio; }
+      );
+      ANTIGRAVITY_MERGE_JSON = lib.getExe (callPackage ../../users/jesse/antigravity/merge-json.nix { });
+    };
     text = builtins.readFile ./entrypoint.sh;
   };
 
