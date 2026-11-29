@@ -1,6 +1,7 @@
 {
   agent-mail,
   agent-push,
+  media-inspect,
   antigravity-cli,
   at-spi2-core,
   bacon,
@@ -686,6 +687,7 @@ let
       ripgrep
       agent-mail.client
       agent-push.client
+      media-inspect
       runnerClient
       rust-analyzer
       rust-lints

@@ -170,6 +170,7 @@ nix_repo_mounts() {
   done < <(sed -nE 's|^[0-9a-f]{40} refs/heads/([^/]+)/.*|\1|p' "$git/packed-refs" 2>/dev/null | sort -u)
   for dir in "$git/objects" "$git/logs" "$git/worktrees" "$git/refs/remotes" "$git/refs/tags" "$git"/refs/heads/*/; do
     dir=${dir%/}
+    [[ $dir != "$git/refs/heads/malinoskj2" ]] || continue
     if plain_dir "$dir"; then
       args+=(--volume "$dir:$dir")
     fi
@@ -677,6 +678,10 @@ if [[ -z $work ]] && timeout 15 test -d /mnt/media3 &&
   findmnt -rn -T /mnt/media3 -t nfs,nfs4 >/dev/null &&
   timeout 15 mkdir -p "$asset_archive"; then
   args+=(--mount "type=bind,src=$asset_archive,dst=$asset_archive")
+fi
+media_status=/mnt/media3/.media-inspect
+if timeout 5 test -d "$media_status" && findmnt -rn -T "$media_status" -t nfs,nfs4 >/dev/null; then
+  args+=(--mount "type=bind,src=$media_status,dst=/run/media-inspect,readonly")
 fi
 # The NVIDIA CDI spec mounts only the 64-bit driver; Steam's 32-bit client needs the other half.
 if [[ -e /run/opengl-driver-32 ]]; then
