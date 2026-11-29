@@ -8,7 +8,7 @@ import { z } from 'zod'
 
 import { aliasName, generatedPackAlias, isPackaged, validate, viewIdentity } from './catalog.ts'
 import type { Catalog, Entry, TierConfig } from './catalog.ts'
-import { cacheFilesInUse } from './prune.ts'
+import { cachePathsInUse } from './prune.ts'
 import { atomicJson, children, hasCode, link, lockFile, mountIdentity, PinnedDirectory, pinMount, readJson, statIfPresent, withLock, within } from './storage.ts'
 import { byUse, scoreAt, usageSchema } from './tier-policy.ts'
 import type { Usage } from './tier-policy.ts'
@@ -319,29 +319,69 @@ function admissionLimit(tier: Tier, bytes: number): string | undefined {
   return undefined
 }
 
-async function admit(tier: Tier, model: Admission, context: Context): Promise<AdmissionResult> {
+async function requireVacantDestination(tier: Tier, view: ViewIdentity, directory = tier.cacheDir): Promise<void> {
+  const name = copyName(view)
+  if (directory !== undefined && await statIfPresent(join(directory.path, name), { follow: false }))
+    throw new Error(`An existing cache entry requires inspection at ${join(tier.directory, name)}`)
+}
+
+function evictionPath(directory: PinnedDirectory, copy: Copy): string {
+  return join(directory.path, basename(copy.path), 'model')
+}
+
+async function planEviction(tier: Tier, model: Admission, context: Context, options: {
+  readonly directory: PinnedDirectory
+  readonly needed: number
+  readonly leases: Map<string, FileHandle>
+}): Promise<Copy[] | undefined> {
+  const { directory, leases } = options
+  let remaining = options.needed
+  if (remaining <= 0) return []
+  const candidates = evictionOrder(tier, model, context)
+  const active = await cachePathsInUse(candidates.map(copy => evictionPath(directory, copy)))
+  const victims: Copy[] = []
+  for (const copy of candidates) {
+    if (active.has(evictionPath(directory, copy))) continue
+    if (!leases.has(copy.alias)) {
+      const handle = await lockFile(loadLock(context.root, copy.alias), 'try-exclusive')
+      if (handle === undefined) continue
+      leases.set(copy.alias, handle)
+    }
+    victims.push(copy)
+    remaining -= copy.bytes
+    if (remaining <= 0) return victims
+  }
+  return undefined
+}
+
+async function stagingSpace(tier: Tier, directory: PinnedDirectory, bytes: number): Promise<string | undefined> {
+  const { bavail, bsize } = await statfs(directory.path, { bigint: true })
+  if (bavail * bsize >= BigInt(bytes + tier.freeBytes)) return undefined
+  return `insufficient free disk space to stage ${human(bytes)} and preserve the ${human(tier.freeBytes)} reserve`
+}
+
+async function admit(
+  tier: Tier, model: Admission, context: Context, materializeSource?: () => Promise<Admission>,
+): Promise<AdmissionResult> {
+  await requireVacantDestination(tier, model.view)
   const limit = admissionLimit(tier, model.bytes)
   if (limit !== undefined) return { refusal: limit }
   const directory = await prepareCacheDirectory(tier)
-  const { bavail, bsize } = await statfs(directory.path, { bigint: true })
-  if (bavail * bsize < BigInt(model.bytes + tier.freeBytes))
-    return { refusal: `insufficient free disk space to stage ${human(model.bytes)} and preserve the ${human(tier.freeBytes)} reserve` }
-  let needed = await requiredEviction(tier, { model, directory, fd: context.fd })
-  const victims: Copy[] = []
+  const space = await stagingSpace(tier, directory, model.bytes)
+  if (space !== undefined) return { refusal: space }
+  const needed = await requiredEviction(tier, { model, directory, fd: context.fd })
   const leases = new Map<string, FileHandle>()
   try {
-    for (const copy of evictionOrder(tier, model, context)) {
-      if (needed <= 0) break
-      if (!leases.has(copy.alias)) {
-        const handle = await lockFile(loadLock(context.root, copy.alias), 'try-exclusive')
-        if (handle === undefined) continue
-        leases.set(copy.alias, handle)
-      }
-      victims.push(copy)
-      needed -= copy.bytes
+    const victims = await planEviction(tier, model, context, { directory, needed, leases })
+    if (victims === undefined) return { refusal: 'insufficient cache capacity after accounting for staging residue and protected copies' }
+    const input = materializeSource === undefined ? model : await materializeSource()
+    if (materializeSource !== undefined) {
+      await verifyTier(tier)
+      await requireVacantDestination(tier, model.view, directory)
+      const remaining = await stagingSpace(tier, directory, input.bytes)
+      if (remaining !== undefined) return { refusal: remaining }
     }
-    if (needed > 0) return { refusal: 'insufficient cache capacity after accounting for staging residue and protected copies' }
-    const copy = await stage(tier, model, context, { directory, victims })
+    const copy = await stage(tier, input, context, { directory, victims })
     return copy === undefined ? { refusal: 'an eviction candidate is still mapped or open' } : { copy }
   } finally {
     for (const lease of leases.values()) await lease.close()
@@ -371,10 +411,11 @@ async function stage(tier: Tier, model: Admission, context: Context, options: {
     await verifySource()
     await verifyTier(tier)
     if (tier.name === 'install' && context.external !== undefined) await verifyTier(context.external)
-    if (await cacheFilesInUse(victims.map(copy => join(directory.path, basename(copy.path), 'model')))) return undefined
     await verifySource()
     const name = copyName(manifest)
     const path = join(tier.directory, name)
+    if ((await cachePathsInUse(victims.map(copy => evictionPath(directory, copy)))).size > 0) return undefined
+    await requireVacantDestination(tier, view, directory)
     await publishCopy(staging, join(directory.path, name), victims, { tier, directory, context })
     const copy = { ...manifest, path }
     tier.copies.set(name, copy)
@@ -390,7 +431,6 @@ async function publishCopy(staging: string, output: string, victims: readonly Co
   readonly context: Context
 }): Promise<void> {
   const { tier, directory, context } = options
-  if (await statIfPresent(output, { follow: false })) throw new Error('An existing cache entry requires inspection')
   const discarded = new Map<Copy, string>()
   try {
     for (const copy of victims) {
@@ -593,8 +633,10 @@ function requireTier(lookup: Lookup, name: CacheTierName): Tier {
   return tier
 }
 
-async function requireAdmission(tier: Tier, input: Admission, context: Context): Promise<Copy> {
-  const result = await admit(tier, input, context)
+async function requireAdmission(
+  tier: Tier, input: Admission, context: Context, materializeSource?: () => Promise<Admission>,
+): Promise<Copy> {
+  const result = await admit(tier, input, context, materializeSource)
   if ('refusal' in result) throw new Error(`${tier.name} cache refused placement, ${result.refusal}`)
   return result.copy
 }
@@ -610,18 +652,18 @@ export async function cacheModel(root: string, catalog: Catalog, alias: string, 
       const target = requireTier(lookup, name)
       const hit = await cacheHit(target, view)
       if (hit !== undefined) return modelPath(hit)
+      await requireVacantDestination(target, view)
 
       // Install copies retain a complete external backing copy for demotion.
       const external = requireTier(lookup, 'external')
       const warm = name === 'install' ? await cacheHit(external, view) : undefined
       const input = warm === undefined ? await source(view, root, catalog, mountIdentity) : cachedSource(view, warm, external)
-      const limit = admissionLimit(target, input.bytes)
-      if (limit !== undefined) throw new Error(`${target.name} cache refused placement, ${limit}`)
       const usage = await readUsage(join(root, '.state', 'tier-usage.json'))
       const context = { ...lookup, fd, views, usage, now: Date.now(), requested: new Set([alias]), manual: true }
-      const backing = warm ?? await requireAdmission(external, input, context)
-      if (name === 'external') return modelPath(backing)
-      const copy = await requireAdmission(target, cachedSource(view, backing, external), context)
+      // Check install admission before a cold fill can transfer any canonical bytes.
+      const materializeSource = name === 'install' && warm === undefined ? async () =>
+        cachedSource(view, await requireAdmission(external, input, context), external) : undefined
+      const copy = await requireAdmission(target, input, context, materializeSource)
       return modelPath(copy)
     }))
   } catch (cause) {

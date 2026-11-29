@@ -25,6 +25,7 @@ async function tiers(t: TestContext, options: { external?: number; install?: num
   const value = catalog({
     alpha: sample('alpha'),
     beta: sample('beta'),
+    gamma: sample('gamma'),
     pinned: sample('pinned', { cachePinned: true, cacheTier: 'external' }),
     giant: entry([file('giant.bin', Buffer.alloc(100))]),
     bundle: entry([], { dependencies: ['alpha', 'beta'], views: { a: 'alpha', b: 'beta' } }),
@@ -109,6 +110,51 @@ syncBuiltinESMExports()
   return async (alias: string, tier: string, env: Record<string, string> = {}) =>
     cli(f, ['cache', alias, '--tier', tier], { NODE_OPTIONS: `--require=${preload}`, ...env }, options)
 }
+
+void test('manual cache preserves a damaged destination and refuses before transfer', async t => {
+  const { f, stores } = await tiers(t)
+  const cache = await manualCommand(f, stores.media)
+  const installed = await cache('alpha', 'install')
+  assert.equal(installed.code, 0, installed.err)
+  const directory = dirname(installed.out.trim())
+  await rm(join(directory, 'model', 'alpha.bin'))
+  const manifest = await readFile(join(directory, 'manifest.json'))
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    const refused = await cache('alpha', 'install', { FAIL_RSYNC: '1' })
+    assert.equal(refused.code, 2)
+    assert.equal(refused.out, '')
+    assert(refused.err.includes(`requires inspection at ${directory}`), refused.err)
+    assert.doesNotMatch(refused.err, /transfer output/u)
+  }
+  assert.deepEqual(await readFile(join(directory, 'manifest.json')), manifest)
+})
+
+void test('manual install checks for an open victim before populating cold backing', async t => {
+  const { f, stores } = await tiers(t, { external: 20, install: 10 })
+  const cache = await manualCommand(f, stores.media)
+  const alpha = await cache('alpha', 'install')
+  const beta = await cache('beta', 'external')
+  assert.equal(alpha.code, 0, alpha.err)
+  assert.equal(beta.code, 0, beta.err)
+  const active = await open(join(alpha.out.trim(), 'alpha.bin'))
+  try {
+    const refused = await cache('gamma', 'install', { FAIL_RSYNC: '1' })
+    assert.equal(refused.code, 2)
+    assert.equal(refused.out, '')
+    assert.match(refused.err, /insufficient cache capacity .*protected copies/u)
+    assert.doesNotMatch(refused.err, /transfer output/u)
+    assert.deepEqual(await readFile(join(beta.out.trim(), 'beta.bin')), model)
+  } finally {
+    await active.close()
+  }
+  const retry = await cache('gamma', 'install')
+  assert.equal(retry.code, 0, retry.err)
+  assert.deepEqual(await readFile(join(retry.out.trim(), 'gamma.bin')), model)
+  await assert.rejects(stat(beta.out.trim()), { code: 'ENOENT' })
+  const backing = await cache('alpha', 'external', { FAIL_RSYNC: '1' })
+  assert.equal(backing.code, 0, backing.err)
+  assert.deepEqual(await readFile(join(backing.out.trim(), 'alpha.bin')), model)
+})
 
 void test('manual cache places complete models on either tier without a load or media writes', async t => {
   const { f, stores } = await tiers(t)

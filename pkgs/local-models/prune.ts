@@ -1,6 +1,6 @@
 import { createReadStream } from 'node:fs'
 import type { Dirent } from 'node:fs'
-import { readlink, rmdir, rm } from 'node:fs/promises'
+import { readdir, readlink, rmdir, rm } from 'node:fs/promises'
 import { basename, dirname, join, relative, resolve } from 'node:path'
 import { createInterface } from 'node:readline'
 import { z } from 'zod'
@@ -278,12 +278,12 @@ async function describe(item: PruneItem): Promise<Removal> {
 
 async function* openInodes(proc: string): AsyncGenerator<string> {
   try {
-    for (const fd of await children(join(proc, 'fd'))) {
-      const stat = await statIfPresent(join(proc, 'fd', fd.name))
+    for (const fd of await readdir(join(proc, 'fd'))) {
+      const stat = await statIfPresent(join(proc, 'fd', fd))
       if (stat?.isFile()) yield `${stat.dev}:${stat.ino}`
     }
   } catch (error) {
-    if (!hasCode(error, 'EACCES', 'EPERM', 'ESRCH')) throw error
+    if (!hasCode(error, 'ENOENT', 'EACCES', 'EPERM', 'ESRCH')) throw error
   }
 }
 
@@ -308,7 +308,8 @@ async function holders(removals: readonly Removal[]): Promise<Map<string, string
   const inodes = new Set(removals.flatMap((removal) => removal.files.map((file) => file.inode)))
   const matches = new Map<string, string>()
   if (!keys.size) return matches
-  for (const { name: pid } of await children('/proc')) {
+  // Reading names avoids lstat of a process that may exit during enumeration.
+  for (const pid of await readdir('/proc')) {
     if (!/^\d+$/u.test(pid)) continue
     const proc = join('/proc', pid)
     for await (const key of openInodes(proc)) {
@@ -322,10 +323,12 @@ async function holders(removals: readonly Removal[]): Promise<Map<string, string
   return matches
 }
 
-export async function cacheFilesInUse(paths: readonly string[]): Promise<boolean> {
+export async function cachePathsInUse(paths: readonly string[]): Promise<ReadonlySet<string>> {
   const removals: Removal[] = []
   for (const path of paths) removals.push(await describe({ path, reason: 'cache eviction' }))
-  return (await holders(removals)).size > 0
+  const active = await holders(removals)
+  return new Set(removals.filter(({ files }) =>
+    files.some(({ key, inode }) => active.has(key) || active.has(inode))).map(({ item }) => item.path))
 }
 
 async function remove(path: string, areas: readonly string[], stores: Stores): Promise<void> {
