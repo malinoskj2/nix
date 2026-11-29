@@ -34,6 +34,10 @@ export async function fixture(test: TestContext): Promise<Fixture> {
     COLUMNS: '80',
     MEDIA_GALLERY_DIR: dir,
     MEDIA_GALLERY_REGISTRY: registry,
+    MEDIA_GALLERY_REVIEW_STATE: join(root, 'review-state'),
+    ORCA_CLI_COMMAND: undefined,
+    ORCA_AGENT_SESSION_ID: undefined,
+    ORCA_TERMINAL_HANDLE: undefined,
     MEDIA_GALLERY_TEMPLATE: join(import.meta.dirname, '../gallery.html'),
     MEDIA_GALLERY_FONTS: join(root, 'fonts'),
   };
@@ -138,14 +142,21 @@ export function spawnCli(fixture: Fixture, args: string[]): ChildProcess {
 }
 
 export async function startHub(test: TestContext, fixture: Fixture, roots: string[] = []): Promise<string> {
+  return (await launchHub(test, fixture, roots)).base;
+}
+
+export async function launchHub(test: TestContext, fixture: Fixture, roots: string[] = []): Promise<{ base: string; stop: () => Promise<void>; logs: () => string }> {
   const child = spawnCli(fixture, ['hub', '--bind', '127.0.0.1', '--port', '0', '--discover', ...roots]);
-  test.after(async () => {
+  async function stop(): Promise<void> {
     if (child.exitCode !== null || child.signalCode !== null) return;
     await new Promise<void>(done => {
       child.once('exit', () => done());
       child.kill();
     });
-  });
+  }
+  test.after(stop);
+  let stderr = '';
+  child.stderr?.on('data', (chunk: Buffer) => { stderr = (stderr + chunk.toString()).slice(-8192); });
   return new Promise((done, fail) => {
     const timeout = setTimeout(() => fail(new Error('hub did not start')), 5_000);
     child.once('error', fail);
@@ -160,7 +171,7 @@ export async function startHub(test: TestContext, fixture: Fixture, roots: strin
       clearTimeout(timeout);
       const published = /^media-gallery hub on (.*)$/mu.exec(stdout)?.[1];
       if (published === undefined) fail(new Error(`unexpected hub output: ${stdout}`));
-      else done(`http://127.0.0.1:${new URL(published).port}`);
+      else done({ base: `http://127.0.0.1:${new URL(published).port}`, stop, logs: () => stderr });
     });
   });
 }

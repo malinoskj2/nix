@@ -1,12 +1,12 @@
 import { replaceProcess, requireCommands } from './processes.ts'
 import { BONSAI, BONSAI_LONG, DENSE_LONG, MOE_PROFILES, moeBooking, preparedPack, resolveModel } from './models.ts'
-import { additionalConfiguration, checkedOpenCode } from './open-code.ts'
+import { additionalConfiguration, checkedOpenCode, verifyOpenCodeStartupModel, withStartupModel } from './open-code.ts'
 import type { ListedModel } from './open-code.ts'
 import { serveOpenCode } from './interactive.ts'
 import type { Entry } from './interactive.ts'
 import type { Settings } from './settings.ts'
 
-const CHAT_COMMANDS = new Set(['run', 'serve', 'web'])
+const CHAT_COMMANDS = new Set(['acp', 'run', 'serve', 'web'])
 const INFO_FLAGS = new Set(['-h', '--help', '-v', '--version'])
 
 const DENSE = [
@@ -76,11 +76,21 @@ function interactiveTerminal(config: Settings): boolean {
   return Boolean(process.stdin.isTTY && process.stdout.isTTY)
 }
 
+function hasServer(argv: readonly string[]): boolean {
+  for (const arg of argv) {
+    if (arg === '--') return false
+    if (arg === '--server' || arg.startsWith('--server=')) return true
+  }
+  return false
+}
+
 function standalone(argv: readonly string[]): string[] {
-  if (argv.includes('--standalone') || argv.some(arg => arg === '--server' || arg.startsWith('--server='))) return [...argv]
+  if (argv.includes('--standalone') || hasServer(argv)) return [...argv]
   const [first, ...rest] = argv
-  if (first === 'serve') return [...argv]
-  return first === 'run' || first === 'web' ? [first, '--standalone', ...rest] : ['--standalone', ...argv]
+  if (first === 'acp' || first === 'serve') return [...argv]
+  return first === 'run' || first === 'web' || first === 'models'
+    ? [first, '--standalone', ...rest]
+    : ['--standalone', ...argv]
 }
 
 function merged(existing: string | undefined, added: { $schema: string; providers: object }): object {
@@ -93,8 +103,23 @@ function merged(existing: string | undefined, added: { $schema: string; provider
 
 export async function runLocalModels(config: Settings, argv: readonly string[]): Promise<number> {
   const opencode = config.env['QWEN_LOCAL_OPENCODE'] ?? 'opencode'
-  const plain = (): never => replaceProcess([opencode, ...argv])
-  if (!needsLocalModels(argv) || config.lease || !interactiveTerminal(config)) return plain()
+  const model = config.env['QWEN_OPENCODE_STARTUP_MODEL']
+  delete process.env['QWEN_OPENCODE_STARTUP_MODEL']
+  if (hasServer(argv)) {
+    if (model) throw new Error('Select the model in OpenCode when connecting with --server')
+    return replaceProcess([opencode, ...argv])
+  }
+  const plain = async (): Promise<never> => {
+    if (!model) return replaceProcess([opencode, ...argv])
+    const primary = await verifyOpenCodeStartupModel(opencode, config.env, model)
+    process.env['OPENCODE_CONFIG_CONTENT'] = JSON.stringify(withStartupModel(config.env['OPENCODE_CONFIG_CONTENT'], primary, model))
+    return replaceProcess([opencode, ...standalone(argv)])
+  }
+  const listing = argv[0] === 'models' && !argv.some(arg => INFO_FLAGS.has(arg))
+  const acp = argv[0] === 'acp'
+  if ((!listing && !needsLocalModels(argv)) || config.lease
+    || config.env['OPENCODE_LOCAL_MODELS'] === '0'
+    || (!listing && !acp && !interactiveTerminal(config))) return plain()
 
   const userPath = config.env['PATH']
   const tools = config.env['QWEN_LOCAL_TOOLS']
@@ -115,6 +140,17 @@ export async function runLocalModels(config: Settings, argv: readonly string[]):
     return plain()
   }
   if (setup.skipped.length) process.stderr.write(`opencode: local models skipped: ${setup.skipped.join(', ')}\n`)
+  if (listing) {
+    // OpenCode lists configured IDs without contacting the provider. No swap or models start.
+    process.env['OPENCODE_CONFIG_CONTENT'] = JSON.stringify(setup.configure(0))
+    process.env['QWEN_LOCAL_API_KEY'] = 'catalog-only'
+    return replaceProcess([opencode, ...standalone(argv)])
+  }
+  const primary = model ? await verifyOpenCodeStartupModel(opencode, {
+    ...config.env,
+    OPENCODE_CONFIG_CONTENT: JSON.stringify(setup.configure(0)),
+    QWEN_LOCAL_API_KEY: 'catalog-only',
+  }, model) : undefined
   return serveOpenCode(internal, {
     entries: setup.entries,
     idleMinutes: Number(config.idleMinutes),
@@ -123,6 +159,11 @@ export async function runLocalModels(config: Settings, argv: readonly string[]):
     opencode,
     harnessEnv: userPath === undefined ? {} : { PATH: userPath },
     ownConfigFile: false,
-    configure: setup.configure,
+    configure: (port) => {
+      const content = setup.configure(port)
+      return model && primary
+        ? withStartupModel(JSON.stringify(content), primary, model)
+        : content
+    },
   })
 }

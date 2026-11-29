@@ -257,6 +257,8 @@ Claude rules and Codex context share the same discovery/readiness policy.
 | img2video | `IMG2VIDEO_MODELS=$MODEL_ROOT/by-name/img2video`; Qwen directory and exact LTX/LoRA filenames are assembled there. Existing Python environments remain required. |
 | Site SAM 2.1 scripts | `SAM=$MODEL_ROOT/by-name/sam2.1`; Transformers offline local directory. No automatic replacement by SAM 3. |
 | H3 | Run `scripts/run-h3.py --models "$MODEL_ROOT/by-name/h3"`; flat selected Ref2VA NVFP4/AWQ/VAE/upscaler layout. The separate `h3-fl2va` alias supplies the pinned FL2VA NVFP4 checkpoint with shared encoder/VAEs for native ComfyUI first/last-frame conditioning. NVFP4 requires Blackwell; runners and the ComfyUI environment remain in their projects. |
+| Open-H3 Regenerate 2K | Use `by-name/open-h3-regenerate-2k` for FL2VA refinement and `by-name/open-h3-regenerate-2k-ic` for in-context Ref2VA refinement. Each alias mirrors the directory layout expected by its upstream `infer.py --weights` loader. See [Open-H3 refiner preparation](#open-h3-refiner-preparation). |
+| Lyra 2.0 | Link the runtime's `checkpoints/` to `$MODEL_ROOT/by-name/lyra-2.0/checkpoints` and pass `--checkpoint_dir checkpoints/model`. This alias supplies the encoders, VAE, LoRAs, and NVIDIA's fine-tuned DA3 checkpoint. For the offline runner, set `LYRA_TOKENIZER` to `$MODEL_ROOT/by-name/umt5-xxl-tokenizer` and `LYRA_DA3_BASE` to `$MODEL_ROOT/by-name/da3nested-giant-large-1.1`. Install MoGe or VIPE as required by the chosen pipeline. NVIDIA licenses Lyra 2.0 for internal scientific research and development. [Upstream inference guide](https://github.com/nv-tlabs/lyra/blob/9fffc9adc37004091ecf26ef03abfb3abdf4d59a/Lyra-2/README.md) · [Model license](https://huggingface.co/nvidia/Lyra-2.0/blob/c178c3fcf12b63cf98f6749999e6ecb63901669f/README.md#licenseterms-of-use) |
 | Speech research | `WhisperModel("$MODEL_ROOT/by-name/whisper-tiny.en", local_files_only=True)` using an expanded environment path. |
 | Transcription | `media-transcribe` loads `$MODEL_ROOT/by-name/whisper-large-v3-turbo` with `local_files_only=True` by default. It is dropbox-dash's (formerly mobiuslabsgmbh) CTranslate2 conversion, which faster-whisper's `large-v3-turbo` name resolves to. While the alias isn't ready, the command says so and falls back to downloading into `~/.cache/faster-whisper`. |
 | Voice service | Add `-f ~/.config/local-models/voice-compose.yaml` to local voice Compose commands. It mounts `/models`, the complete root and every other store at their same absolute paths so snapshot/view links resolve. Existing remote `deploy.sh` exports its own model store; production deployment remains unchanged. |
@@ -287,6 +289,32 @@ Sharing files does not share dependencies or loaded GPU memory. Acquire a GPU
 reservation before any model load or inference, and retain it through cleanup.
 SAM/BiRefNet masks do not reconstruct hidden content; they do not replace
 Qwen's generative parallax extraction or establish production alpha matting.
+
+### Open-H3 refiner preparation
+
+Both refiners use the `media` store. Their aliases share the byte-identical text
+encoder, VAE, latent upscaler, and HyperFlow weights. Each uses its own MiniMax
+transformer, main LoRA, and fast VAE. [FL2VA release](https://huggingface.co/Efficient-Large-Model/Open-H3-Regenerate-2K/tree/50c09cf1df5f9262b9279868c1c666bd5fe3476b) · [Ref2VA IC release](https://huggingface.co/Efficient-Large-Model/Open-H3-Regenerate-2K-IC/tree/54a7104b204fb46486cf85c2f600942118186d57)
+
+Use a writable project directory that links to the catalog files. For Sharp,
+extract the 32,800-byte `adaln_t_table` with the pinned upstream helper and
+place it at `lora/adaln_t_table.bin` for FL2VA or `sharp/lms_curve.bin` for IC.
+Both paths can point to the same file. Use the FL2VA helper to localize a
+project copy of `base_model/modular_model_index.json` so Diffusers uses the
+shared text encoder. [FL2VA preparation code](https://github.com/NVlabs/Sana/blob/1006b6a219b48e5798eec89478e7d12c101de661/models/Open-H3-Regenerate-2K/download.py) · [IC preparation code](https://huggingface.co/Efficient-Large-Model/Open-H3-Regenerate-2K-IC/blob/54a7104b204fb46486cf85c2f600942118186d57/infer/download.py)
+
+The pinned Olm ComfyUI integration documents the pruned INT8 ConvRot FL2VA and
+Ref2VA models. The `h3-fl2va-int8-convrot` and `h3-ref2va-int8-convrot` aliases
+provide those Comfy-Org conversions of MiniMax H3 from the `media` store.
+The MiniMax H3 Community License applies. [Comfy-Org model card](https://huggingface.co/Comfy-Org/MiniMax-H3/blob/e5eb578a89295337b8ff433a035929ce0279e0b6/README.md)
+
+In Olm, use the Qwen NVFP4 AWQ encoder and FP16 video VAE from `h3`.
+The FL2VA loader also uses the FP32 audio VAE from `h3`. Select the adapters
+and BF16 upscaler from the corresponding official refiner alias. Extract
+FL2VA's Sharp tensor from the local INT8 Ref2VA file with
+`fetch_sharp_table.py --source-model`. Prepare IC's `ic_time.safetensors` from
+the original `base_model/transformer_ref` shards using Olm's helper. Runtime
+compatibility on the 5090 remains unverified. [Pinned Olm setup](https://github.com/o-l-l-i/ComfyUI-Olm-Open-H3-Regenerate-2K/blob/29e5ca9680648797011c4ddc06d38b7f04f1f78d/README.md)
 
 ## Validation and rollout
 

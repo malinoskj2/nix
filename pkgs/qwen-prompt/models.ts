@@ -159,8 +159,10 @@ async function buildPack(config: Settings, model: string, source: PackSource, si
 }
 
 export function preparedPack(config: Settings, model: string): string | undefined {
-  const final = join(config.cache, basename(model))
-  return packComplete(final, packSource(config, model)) ? final : undefined
+  const shared = config.env['QWEN_SHARED_STRATA_PACKS']
+  const source = packSource(config, model)
+  const directories = shared ? [config.cache, shared] : [config.cache]
+  return directories.map(directory => join(directory, basename(model))).find(pack => packComplete(pack, source))
 }
 
 export async function strataPack(config: Settings, model: string, signal?: AbortSignal): Promise<string> {

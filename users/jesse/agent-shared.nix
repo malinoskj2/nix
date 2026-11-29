@@ -5,6 +5,7 @@ let
     "audio-transcribe"
     "qwen-prompt"
     "qwen-uncensored-prompt"
+    "youtube-video-summary"
   ];
 in
 {
