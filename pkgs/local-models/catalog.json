@@ -1,6 +1,78 @@
 {
   "schemaVersion": 1,
   "entries": {
+    "dory-1.0-4b": {
+      "enabled": true,
+      "kind": "checkpoint",
+      "files": [
+        {
+          "repository": "nvidia/NVIDIA-Nemotron-Labs-Dory1.0-4B-BF16",
+          "revision": "ee517dd388a9b348890ae1e00dacc5eb4d0c750d",
+          "path": "model.safetensors",
+          "target": "model.safetensors",
+          "size": 7950515472,
+          "sha256": "207483664dfef54c4c4438863260d3ba423bf3d6009b43fe84264b281e9fda23",
+          "imports": []
+        },
+        {
+          "repository": "nvidia/NVIDIA-Nemotron-Labs-Dory1.0-4B-BF16",
+          "revision": "ee517dd388a9b348890ae1e00dacc5eb4d0c750d",
+          "path": "config.json",
+          "target": "config.json",
+          "size": 2267,
+          "gitSha1": "fdb4ada3c25897196439b4860045ad9b88b7deac",
+          "imports": []
+        },
+        {
+          "repository": "nvidia/NVIDIA-Nemotron-Labs-Dory1.0-4B-BF16",
+          "revision": "ee517dd388a9b348890ae1e00dacc5eb4d0c750d",
+          "path": "generation_config.json",
+          "target": "generation_config.json",
+          "size": 225,
+          "gitSha1": "2404c05960cf2360aeab1da98d083df96b907681",
+          "imports": []
+        },
+        {
+          "repository": "nvidia/NVIDIA-Nemotron-Labs-Dory1.0-4B-BF16",
+          "revision": "ee517dd388a9b348890ae1e00dacc5eb4d0c750d",
+          "path": "tokenizer.json",
+          "target": "tokenizer.json",
+          "size": 17077484,
+          "sha256": "623c34567aebb18582765289fbe23d901c62704d6518d71866e0e58db892b5b7",
+          "imports": []
+        },
+        {
+          "repository": "nvidia/NVIDIA-Nemotron-Labs-Dory1.0-4B-BF16",
+          "revision": "ee517dd388a9b348890ae1e00dacc5eb4d0c750d",
+          "path": "tokenizer_config.json",
+          "target": "tokenizer_config.json",
+          "size": 178205,
+          "gitSha1": "5e4951af124f6cae119b2a88124c930c95c36cfa",
+          "imports": []
+        },
+        {
+          "repository": "nvidia/NVIDIA-Nemotron-Labs-Dory1.0-4B-BF16",
+          "revision": "ee517dd388a9b348890ae1e00dacc5eb4d0c750d",
+          "path": "special_tokens_map.json",
+          "target": "special_tokens_map.json",
+          "size": 563,
+          "gitSha1": "0451f37912edb7f8a4bf04d77eef13f6130f0515",
+          "imports": []
+        },
+        {
+          "repository": "nvidia/NVIDIA-Nemotron-Labs-Dory1.0-4B-BF16",
+          "revision": "ee517dd388a9b348890ae1e00dacc5eb4d0c750d",
+          "path": "chat_template.jinja",
+          "target": "chat_template.jinja",
+          "size": 11059,
+          "gitSha1": "c7aeb82a92082281ff538f00a98380930e88f881",
+          "imports": []
+        }
+      ],
+      "dependencies": [],
+      "compatibility": "unverified",
+      "loader": "Transformers with native DoryForCausalLM support; load model and tokenizer from the local safetensors directory"
+    },
     "ternary-bonsai-2.5-27b": {
       "enabled": true,
       "kind": "checkpoint",
