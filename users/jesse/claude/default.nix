@@ -25,6 +25,9 @@ in
   home.file.".claude/keybindings.json".source = ./keybindings.json;
   home.file.${settingsFile}.enable = false;
 
+  # Prefer the wrapper that loads the declared MCP plugin over a native install in ~/.local/bin.
+  home.sessionPath = lib.mkIf isHome (lib.mkBefore [ "${cfg.finalPackage}/bin" ]);
+
   home.activation.claudeSettings = lib.hm.dag.entryAfter [ "linkGeneration" ] ''
     run mkdir -p ${lib.escapeShellArg cfg.configDir}
     run ${lib.getExe merge-settings} ${settingsSource} ${lib.escapeShellArg settingsFile}
