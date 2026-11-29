@@ -23,6 +23,20 @@ egress_control() {
   printf '%s\n' "$reply"
 }
 
+# The bot whose home is exactly the workdir, with no symlink in the way. Workers, including the
+# ones bots start in workspaces under their homes, get no mailbox.
+mail_bot() {
+  local bots name dir
+  bots=$(cd "$HOME/.orca/bots" 2>/dev/null && pwd -P) || return 1
+  dir=${workdir%/}
+  [[ ${dir%/*} == "$HOME/.orca/bots" || ${dir%/*} == "$bots" ]] || return 1
+  name=${dir##*/}
+  [[ $name =~ ^[a-z][a-z0-9-]{0,31}$ ]] || return 1
+  [[ ! -L $bots/$name && -d $bots/$name ]] || return 1
+  [[ $(cd "$dir" 2>/dev/null && pwd -P) == "$bots/$name" ]] || return 1
+  printf '%s\n' "$name"
+}
+
 egress_init() {
   local network group gid
   if [[ ! -r $egress_config ]]; then
@@ -62,6 +76,11 @@ egress_init() {
   push=$(jq -r '.sandbox.push // empty' "$egress_config")
   if [[ -n $push && -d $push ]]; then
     egress_args+=(--volume "$push:/run/agent-push:ro")
+  fi
+  local mail bot
+  mail=$(jq -r '.sandbox.mail // empty' "$egress_config")
+  if [[ -n $mail ]] && bot=$(mail_bot) && [[ -d $mail/$bot ]]; then
+    egress_args+=(--volume "$mail/$bot:/run/agent-mail:ro")
   fi
   egress_runner_args=(--egress-config "$egress_config" --egress-env "$AGENT_SANDBOX_EGRESS_ENV")
 }

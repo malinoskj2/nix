@@ -1,6 +1,7 @@
 { lib, isHome }:
 let
   homeSkills = [
+    "agent-mail"
     "audio-transcribe"
     "qwen-prompt"
     "qwen-uncensored-prompt"
@@ -10,6 +11,7 @@ in
   context = lib.concatMapStringsSep "\n" builtins.readFile (
     [ ./claude/rules/worktrees.md ]
     ++ lib.optionals isHome [
+      ./claude/rules/agent-mail.md
       ./claude/rules/gpu.md
       ./claude/rules/host-switch.md
     ]

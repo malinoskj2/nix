@@ -72,6 +72,7 @@ in
       youtube-search = ./skills/youtube-search;
     }
     // lib.optionalAttrs isHome {
+      agent-mail = ./skills/agent-mail;
       audio-transcribe = ./skills/audio-transcribe;
       qwen-prompt = ./skills/qwen-prompt;
       qwen-uncensored-prompt = ./skills/qwen-uncensored-prompt;
@@ -91,6 +92,7 @@ in
       worktrees = ./rules/worktrees.md;
     }
     // lib.optionalAttrs isHome {
+      agent-mail = ./rules/agent-mail.md;
       gpu = ./rules/gpu.md;
       host-switch = ./rules/host-switch.md;
     };

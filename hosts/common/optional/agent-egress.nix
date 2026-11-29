@@ -34,6 +34,7 @@ let
       group = broker.socketGroup;
       buildNetwork = if cfg.buildNetwork then "default" else "none";
       push = if broker.push.enable then broker.services.push.socketDir else null;
+      mail = if broker.mail.enable then "${broker.services.mail.socketDir}/agent" else null;
     };
   };
 
@@ -57,7 +58,10 @@ let
   '';
 in
 {
-  imports = [ ./agent-push.nix ];
+  imports = [
+    ./agent-mail.nix
+    ./agent-push.nix
+  ];
 
   options.agentBroker.egress = {
     enable = lib.mkEnableOption "the agent sandboxes' internal network, with egress only through the broker proxy";

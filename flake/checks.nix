@@ -80,6 +80,7 @@
               touch "$out"
             '';
           agent-egress = self'.packages.agent-egress.tests.egress;
+          agent-mail = self'.packages.agent-mail.tests.mail;
           agent-push = self'.packages.agent-push.tests.push;
           rust-deny-template =
             pkgs.runCommand "rust-deny-template"
