@@ -29,9 +29,9 @@ from qwen_local import (
     free_port,
     guarded,
     mode_of,
-    model_alias,
     moe_booking,
     opencode_environment,
+    qwen_model,
     refuse_nesting,
     require,
     resolve_model,
@@ -53,6 +53,7 @@ BOOKING = ("--vram", "26GiB")
 # takes whichever profile is loaded or loading, so titles and summaries never
 # reload Strata, and lists the smallest context, since it can land on any of them.
 ANY_PROFILE = "qwen"
+BONSAI_MODEL = ("ternary-bonsai-2.5-27b", "Ternary-Bonsai-2.5-27B-Q2_0.gguf")
 LOGS_KEPT = 10
 LOG_LIMIT = 8 * 1024 * 1024
 READ_CHUNK = 65536
@@ -75,7 +76,7 @@ def profiles(mode, variant):
     """The models llama-swap serves, by OpenCode model ID, and the default one."""
     if variant == "bonsai":
         # 7.15 GiB of weights, 4 GiB of f16 KV cache, plus CUDA and model buffers.
-        alias = model_alias(variant)
+        alias = BONSAI_MODEL[0]
         return {alias: Profile("Ternary Bonsai 2.5 27B, 64k", CONTEXT, ("--vram", "15GiB"), output=16384)}, alias
     if mode == "dense":
         return {ANY_PROFILE: Profile("Local Qwen", CONTEXT, BOOKING)}, ANY_PROFILE
@@ -274,10 +275,10 @@ def main():
     name = "bonsai" if args.bonsai else ("uncensored" if args.uncensored else "regular")
     mode = mode_of(args)
     require("opencode", server_binary(mode), "gpu-run", "llama-swap")
-    model = resolve_model(name, mode)
+    alias, filename = BONSAI_MODEL if args.bonsai else qwen_model(name, mode)
+    model = resolve_model(alias, filename)
     refuse_nesting()
     major = checked_opencode_major()
-    alias = model_alias(name, mode)
     if mode == "moe":
         strata_pack(model)
     state = Path(os.environ.get("XDG_STATE_HOME", str(Path.home() / ".local/state"))) / "qwen-prompt"

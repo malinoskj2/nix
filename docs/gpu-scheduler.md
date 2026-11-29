@@ -111,9 +111,9 @@ Arguments after the launcher's leading options go to OpenCode unchanged.
 
 OpenCode talks to [llama-swap](https://github.com/mostlygeek/llama-swap) on a
 loopback port that stays fixed for the session, behind a key of the session's
-own. The model loads on the first request: llama-swap starts
-`gpu-run --vram 26GiB -- llama-server ...` and holds requests until it is
-healthy, queueing normally behind games or other work. A streaming request
+own. The model loads on the first request. For dense Qwen, llama-swap starts
+`gpu-run --vram 26GiB -- llama-server ...`. It holds requests until the server
+is healthy, queueing normally behind games or other work. A streaming request
 that waits gets llama-swap's loading messages in the reasoning stream, so
 OpenCode's header timeout never fires. Listing models doesn't load anything.
 After `--idle-minutes` (default 5, or `QWEN_OPENCODE_IDLE_MINUTES`, rounded up

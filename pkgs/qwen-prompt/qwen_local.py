@@ -22,7 +22,6 @@ from pathlib import Path
 MODELS = {
     "regular": ("qwen3.8-27b", "Qwen3.8-27B-Q5_K_M.gguf"),
     "uncensored": ("qwen3.8-27b-uncensored", "Qwen3.8-27B-Uncensored-Q5_K_M.gguf"),
-    "bonsai": ("ternary-bonsai-2.5-27b", "Ternary-Bonsai-2.5-27B-Q2_0.gguf"),
 }
 
 MOE_MODELS = {
@@ -98,8 +97,8 @@ def mode_of(args):
     return "moe" if args.moe else "dense"
 
 
-def model_alias(name, mode="dense"):
-    return (MODELS if mode == "dense" else MOE_MODELS)[name][0]
+def qwen_model(name, mode):
+    return (MOE_MODELS if mode == "moe" else MODELS)[name]
 
 
 def server_binary(mode):
@@ -110,10 +109,9 @@ def model_root():
     return Path(os.environ.get("MODEL_ROOT", str(Path.home() / ".local/share/models")))
 
 
-def resolve_model(name, mode="dense"):
-    """Return the pinned GGUF for a model name, refusing anything not fully ready."""
+def resolve_model(alias, filename):
+    """Return the pinned GGUF for a catalog alias once all of its files are ready."""
     root = model_root()
-    alias, filename = (MODELS if mode == "dense" else MOE_MODELS)[name]
     catalog = json.loads((root / "catalog.json").read_text())
     readiness = json.loads((root / "readiness.json").read_text())
     model = root / "by-name" / alias / filename

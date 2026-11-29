@@ -24,6 +24,7 @@ from qwen_local import (
     mode_of,
     moe_booking,
     opencode_environment,
+    qwen_model,
     refuse_nesting,
     require,
     resolve_model,
@@ -73,7 +74,7 @@ def main():
         parser.error("prompt must be nonempty UTF-8 and contain no NUL")
     mode = mode_of(args)
     require("opencode", server_binary(mode), "gpu-run", "llama-swap")
-    model = resolve_model(args.model, mode)
+    model = resolve_model(*qwen_model(args.model, mode))
     if not args.allocated:
         refuse_nesting()
         if mode == "moe":

@@ -33,6 +33,18 @@ if mode == 'good':
 
 
 class ForwardingTest(unittest.TestCase):
+    def test_bonsai_is_rejected_by_the_one_shot_cli(self):
+        for mode in ([], ["--moe"]):
+            with self.subTest(mode=mode):
+                result = subprocess.run(
+                    [sys.executable, str(RUNNER), "--model", "bonsai", "--prompt-file", "unused", *mode],
+                    capture_output=True,
+                    text=True,
+                    timeout=10,
+                )
+                self.assertEqual(result.returncode, 2, result.stderr)
+                self.assertIn("invalid choice: 'bonsai'", result.stderr)
+
     def test_exact_prompt_and_cleanup_on_success_and_failure(self):
         for model_name, alias, filename, exit_code, mode in (
             ("regular", "qwen3.8-27b", "Qwen3.8-27B-Q5_K_M.gguf", 0, "dense"),
@@ -205,9 +217,9 @@ class ReadinessTest(unittest.TestCase):
             (root / "readiness.json").write_text(json.dumps({"entries": {alias: {"status": "ready"}}}))
             with unittest.mock.patch.dict(os.environ, {"MODEL_ROOT": str(root)}):
                 with self.assertRaisesRegex(RuntimeError, second):
-                    resolve_model("regular", "moe")
+                    resolve_model(alias, filename)
                 (model_dir / second).write_bytes(b"fake")
-                self.assertEqual(resolve_model("regular", "moe"), model_dir / filename)
+                self.assertEqual(resolve_model(alias, filename), model_dir / filename)
 
 
 class PackCacheTest(unittest.TestCase):

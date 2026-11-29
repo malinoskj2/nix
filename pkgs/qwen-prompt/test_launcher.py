@@ -9,6 +9,7 @@ import time
 import unittest
 from pathlib import Path
 
+from opencode import BONSAI_MODEL
 from qwen_local import MODELS, MOE_MODELS
 
 LAUNCHER = Path(__file__).with_name("opencode.py")
@@ -246,7 +247,7 @@ class LauncherTest(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.root = Path(self.tmp.name)
-        models = [MODELS["uncensored"], MODELS["bonsai"], MOE_MODELS["uncensored"]]
+        models = [MODELS["uncensored"], BONSAI_MODEL, MOE_MODELS["uncensored"]]
         for alias, filename in models:
             (self.root / "by-name" / alias).mkdir(parents=True)
             (self.root / "by-name" / alias / filename).write_bytes(b"fake")
@@ -374,7 +375,7 @@ class LauncherTest(unittest.TestCase):
         self.assertEqual((self.root / "contexts").read_text().split(), ["131072", "1650", "262144", "5200"])
 
     def test_bonsai_profile_loads_through_llama_cpp_and_releases_its_booking(self):
-        alias, filename = MODELS["bonsai"]
+        alias, filename = BONSAI_MODEL
         process = self.launch(
             "cycle",
             "bonsai",
