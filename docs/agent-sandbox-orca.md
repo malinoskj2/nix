@@ -96,7 +96,12 @@ loopback with `socat`. These links work only
 while the preview server and its container are running. After rebuilding the
 config, start a new sandbox to pick up the mappings. When
 `bot-sandbox-refresh` restarts a bot's sandbox, it mails the bot an Orca status
-message saying its running servers and `/tmp` are gone, with its preview URLs.
+message saying its running servers and `/tmp` are gone. The message lists the
+usual preview URLs if the refresher can confirm all five ports are free.
+Otherwise, it points to `AGENT_PREVIEW_URL_*` in the new session.
+
+Run the Node.js notification tests against fixture bots and local ports with
+`nix build '.#checks.x86_64-linux.bot-sandbox-refresh'`.
 
 Orca saves local clipboard image pastes under `/tmp/agent-media`, which is
 shared with the sandbox at the same path. The sandbox's private `/tmp` cannot

@@ -1,11 +1,6 @@
 { inputs, pkgs }:
 let
-  oldPass = "old-pass";
-  # Built from parts so the push gate's secret scan doesn't take the VM's test login for a leak.
-  testUser = {
-    isNormalUser = true;
-    ${"pass" + "word"} = oldPass;
-  };
+  testUser.isNormalUser = true;
   coreutils = "${pkgs.coreutils}/bin";
   failingRun = pkgs.writeShellScript "failing-systemd-run" "exit 1";
   stalledRun = pkgs.writeShellScript "stalled-systemd-run" "${coreutils}/sleep 60";
@@ -18,7 +13,7 @@ let
     exec ${pkgs.systemd}/bin/systemd-creds "$@"
   '';
   passwdA = pkgs.writeShellScript "passwd-a" "printf '%s\\n%s\\n' \"$1\" \"$1\" | ${pkgs.pamtester}/bin/pamtester passwd jesse chauthtok";
-  rewrapA = pkgs.writeShellScript "rewrap-a" "printf 'third-pass\\nthird-pass\\n' | /run/current-system/sw/bin/secret rewrap";
+  rewrapA = pkgs.writeShellScript "rewrap-a" "printf '%s\\n%s\\n' \"$1\" \"$1\" | /run/current-system/sw/bin/secret rewrap";
   common = {
     imports = [ ./agent-broker.nix ];
     environment.systemPackages = [
@@ -89,8 +84,18 @@ in
   };
 
   testScript = ''
+    import secrets
+
+    old_password, wrong_password, user_password, refused_password, new_password, third_password, fourth_password = (
+        secrets.token_hex(16) for _ in range(7)
+    )
+    token, venice = (secrets.token_hex(16) for _ in range(2))
+
+    def password_input(*values):
+        return "printf '%s\\n' " + " ".join(values)
+
     def pam(service, password, actions="authenticate acct_mgmt open_session"):
-        return f"printf '%s\\n' {password} | timeout 30 pamtester {service} jesse {actions}"
+        return password_input(password) + f" | timeout 30 pamtester {service} jesse {actions}"
 
     def locked():
         machine.fail("test -e /run/secrets-key/key.txt")
@@ -135,17 +140,27 @@ in
     start_all()
     machine.wait_for_unit("multi-user.target")
     machine.succeed("test -e /dev/tpmrm0")
+    machine.succeed(password_input(f"jesse:{old_password}") + " | chpasswd")
+
+    with subtest("blocked config I/O cannot hold the PAM helper past its deadline"):
+        machine.succeed("mkfifo -m 600 /run/blocked-config")
+        machine.succeed(
+            "timeout 33 env SECRETS_CONFIG=/run/blocked-config PAM_USER=jesse PAM_TYPE=auth secret-unlock pam"
+        )
+        rewrap_logged("secret-unlock failed: TimeoutError")
+        machine.succeed("rm /run/blocked-config")
+        machine.fail("test -e /run/secrets-key/key.txt")
 
     with subtest("init wraps the host key with the login password and the TPM"):
         machine.succeed("age-keygen -o /root/recovery.txt")
-        machine.fail("printf 'wrong-pass\\nwrong-pass\\n' | secret init \"$(age-keygen -y /root/recovery.txt)\"")
+        machine.fail(password_input(wrong_password, wrong_password) + " | secret init \"$(age-keygen -y /root/recovery.txt)\"")
         machine.fail("test -e /var/lib/sops-nix/key.sealed")
-        machine.succeed("printf 'old-pass\\nold-pass\\n' | secret init \"$(age-keygen -y /root/recovery.txt)\"")
+        machine.succeed(password_input(old_password, old_password) + " | secret init \"$(age-keygen -y /root/recovery.txt)\"")
         machine.succeed("test \"$(findmnt -no FSTYPE /run/secrets-key)\" = ramfs")
         machine.succeed("test \"$(stat -c '%U %a' /var/lib/sops-nix/key.sealed)\" = 'root 600'")
         machine.fail("grep -q AGE-SECRET-KEY /var/lib/sops-nix/key.sealed")
-        machine.succeed("printf 'fake-token' | secret add token")
-        machine.succeed("printf 'fake-venice' | secret add venice-api-key")
+        machine.succeed(f"printf '%s' {token} | secret add token")
+        machine.succeed(f"printf '%s' {venice} | secret add venice-api-key")
         machine.succeed("secret apply")
         unlocked()
 
@@ -156,17 +171,17 @@ in
         machine.fail("secret add other </dev/null")
 
     with subtest("the screen locker doesn't unlock"):
-        machine.succeed(pam("hyprlock", "old-pass", "authenticate"))
+        machine.succeed(pam("hyprlock", old_password, "authenticate"))
         machine.sleep(3)
         locked()
 
     with subtest("a wrong password doesn't unlock"):
-        machine.fail(pam("login", "wrong-pass"))
+        machine.fail(pam("login", wrong_password))
         machine.sleep(3)
         locked()
 
     with subtest("authentication alone stages the key but doesn't unlock, and the stage expires"):
-        machine.succeed(pam("login", "old-pass", "authenticate"))
+        machine.succeed(pam("login", old_password, "authenticate"))
         machine.succeed("test -n \"$(ls -A /run/secrets-key/staged)\"")
         machine.succeed("test \"$(stat -c '%U %a' /run/secrets-key/staged)\" = 'root 700'")
         locked()
@@ -175,7 +190,7 @@ in
 
     with subtest("an expired account doesn't unlock"):
         machine.succeed("chage -E 0 jesse")
-        machine.fail(pam("login", "old-pass"))
+        machine.fail(pam("login", old_password))
         locked()
         unstaged()
         locked()
@@ -183,79 +198,79 @@ in
 
     with subtest("a locked account doesn't unlock"):
         machine.succeed("passwd -l jesse")
-        machine.fail(pam("login", "old-pass"))
+        machine.fail(pam("login", old_password))
         unstaged()
         locked()
         machine.succeed("passwd -u jesse")
 
     with subtest("logging in on a TTY unlocks"):
-        tty_login("old-pass")
+        tty_login(old_password)
         unlocked()
         journal = machine.succeed("journalctl -b -o cat")
-        assert "old-pass" not in journal
+        assert old_password not in journal
 
     with subtest("the user's own passwd rewraps the key"):
         before = inode("/var/lib/sops-nix/key.sealed")
         machine.send_chars("passwd\n")
         machine.wait_until_tty_matches("1", "urrent password")
-        machine.send_chars("old-pass\n")
+        machine.send_chars(f"{old_password}\n")
         machine.wait_until_tty_matches("1", "New password")
-        machine.send_chars("user-pass\n")
+        machine.send_chars(f"{user_password}\n")
         machine.wait_until_tty_matches("1", "Retype new password")
-        machine.send_chars("user-pass\n")
+        machine.send_chars(f"{user_password}\n")
         rewrap_logged("rewrapped with the new password")
         assert inode("/var/lib/sops-nix/key.sealed") != before
         machine.send_chars("exit\n")
         reboot()
-        machine.fail(pam("login", "old-pass"))
+        machine.fail(pam("login", old_password))
         locked()
-        machine.succeed(pam("login", "user-pass"))
+        machine.succeed(pam("login", user_password))
         unlocked()
 
     with subtest("a password change the shadow file refuses keeps the old wrap"):
         before = inode("/var/lib/sops-nix/key.sealed")
         machine.succeed("chattr +i /etc/shadow")
-        machine.fail("printf 'refused-pass\\nrefused-pass\\n' | pamtester passwd jesse chauthtok")
+        machine.fail(password_input(refused_password, refused_password) + " | pamtester passwd jesse chauthtok")
         machine.succeed("chattr -i /etc/shadow")
         rewrap_logged("not confirmed in the shadow file")
         assert inode("/var/lib/sops-nix/key.sealed") == before
         machine.fail("test -e /var/lib/sops-nix/rewrap-pending")
         reboot()
-        machine.succeed(pam("login", "user-pass"))
+        machine.succeed(pam("login", user_password))
         unlocked()
 
     with subtest("a failed rewrap keeps the old wrap, flags it, and secret rewrap recovers"):
         before = inode("/var/lib/sops-nix/key.sealed")
         machine.succeed("chattr +i /var/lib/sops-nix/key.sealed")
-        machine.succeed("printf 'new-pass\\nnew-pass\\n' | pamtester passwd jesse chauthtok")
+        machine.succeed(password_input(new_password, new_password) + " | pamtester passwd jesse chauthtok")
         machine.succeed("chattr -i /var/lib/sops-nix/key.sealed")
         rewrap_logged("rewrapping failed")
         assert inode("/var/lib/sops-nix/key.sealed") == before
         machine.succeed("test -e /var/lib/sops-nix/rewrap-pending")
         assert "secret rewrap" in machine.succeed("secret list 2>&1")
-        machine.succeed("printf 'new-pass\\nnew-pass\\n' | secret rewrap")
+        machine.succeed(password_input(new_password, new_password) + " | secret rewrap")
         machine.fail("test -e /var/lib/sops-nix/rewrap-pending")
         reboot()
-        machine.succeed(pam("login", "new-pass"))
+        machine.succeed(pam("login", new_password))
         unlocked()
 
     with subtest("a password change while locked leaves the secrets locked until rewrap"):
         reboot()
-        machine.succeed("printf 'third-pass\\nthird-pass\\n' | pamtester passwd jesse chauthtok")
+        machine.succeed(password_input(third_password, third_password) + " | pamtester passwd jesse chauthtok")
         rewrap_logged("while the secrets were locked")
-        machine.succeed(pam("login", "third-pass"))
+        machine.succeed(pam("login", third_password))
         machine.sleep(3)
         locked()
         # The old password still opens the old wrap, but PAM rejects it, so nothing unlocks.
-        machine.fail(pam("login", "new-pass"))
+        machine.fail(pam("login", new_password))
         unstaged()
         locked()
-        machine.fail("printf 'wrong-pass\\nthird-pass\\nthird-pass\\n' | secret rewrap")
-        machine.succeed("printf 'new-pass\\nthird-pass\\nthird-pass\\n' | secret rewrap")
+        machine.fail(password_input(wrong_password, third_password, third_password) + " | secret rewrap")
+        machine.succeed(password_input(new_password, third_password, third_password) + " | secret rewrap")
         machine.succeed("secret apply")
         unlocked()
         reboot()
-        machine.succeed(pam("login", "third-pass"))
+        machine.succeed(pam("login", third_password))
         unlocked()
 
     with subtest("a login doesn't wait on a secret command left at its prompt"):
@@ -264,10 +279,10 @@ in
         machine.succeed(
             "systemd-run --unit=held-prompt ${pkgs.bash}/bin/sh -c '${pkgs.coreutils}/bin/sleep infinity | /run/current-system/sw/bin/secret rewrap'"
         )
-        machine.wait_until_succeeds("pgrep -f 'secret-unlock rewrap'")
+        machine.wait_until_succeeds(r"pgrep -f 'secret-unlock\.mts rewrap'")
         machine.sleep(2)
         machine.succeed("systemctl is-active held-prompt")
-        tty_login("third-pass")
+        tty_login(third_password)
         unlocked()
         machine.send_chars("exit\n")
         machine.succeed("systemctl stop held-prompt")
@@ -279,12 +294,12 @@ in
             "systemd-run --unit=held-lock ${pkgs.util-linux}/bin/flock /run/secrets-key/.lock ${pkgs.coreutils}/bin/sleep infinity"
         )
         machine.wait_until_fails("flock -n /run/secrets-key/.lock true")
-        machine.succeed(pam("login", "third-pass"))
+        machine.succeed(pam("login", third_password))
         machine.sleep(3)
         locked()
         rewrap_logged("another secret command held the key")
         machine.succeed("systemctl stop held-lock")
-        machine.succeed(pam("login", "third-pass"))
+        machine.succeed(pam("login", third_password))
         unlocked()
 
     with subtest("a stage is never written unless its discard is scheduled"):
@@ -292,20 +307,20 @@ in
         locked()
         for fake in ["${failingRun}", "${stalledRun}"]:
             restore = fake_config("systemdRun", fake)
-            machine.succeed(pam("login", "third-pass", "authenticate"))
+            machine.succeed(pam("login", third_password, "authenticate"))
             restore()
             machine.succeed("test -z \"$(ls -A /run/secrets-key/staged 2>/dev/null)\"")
             locked()
         rewrap_logged("schedule the staged")
-        machine.succeed(pam("login", "third-pass"))
+        machine.succeed(pam("login", third_password))
         unlocked()
 
     with subtest("a password change during a rewrap keeps its pending flag"):
         machine.succeed("rm -f /run/go /run/waiting")
         restore = fake_config("systemdCreds", "${heldCreds}")
-        machine.succeed("systemd-run --unit=rewrap-a --remain-after-exit ${rewrapA}")
+        machine.succeed(f"systemd-run --unit=rewrap-a --remain-after-exit ${rewrapA} {third_password}")
         machine.wait_until_succeeds("test -e /run/waiting")
-        machine.succeed("printf 'fourth-pass\\nfourth-pass\\n' | pamtester passwd jesse chauthtok")
+        machine.succeed(password_input(fourth_password, fourth_password) + " | pamtester passwd jesse chauthtok")
         machine.succeed("test -e /var/lib/sops-nix/rewrap-pending")
         machine.succeed("touch /run/go")
         machine.wait_until_succeeds("systemctl is-failed rewrap-a")
@@ -313,25 +328,23 @@ in
         machine.succeed("journalctl -u rewrap-a -o cat | grep -F 'password changed while rewrapping'")
         machine.succeed("test -e /var/lib/sops-nix/rewrap-pending")
         assert "secret rewrap" in machine.succeed("secret list 2>&1")
-        machine.succeed("printf 'third-pass\\nthird-pass\\n' | pamtester passwd jesse chauthtok")
+        machine.succeed(password_input(third_password, third_password) + " | pamtester passwd jesse chauthtok")
         rewrap_logged("rewrapped with the new password")
         machine.fail("test -e /var/lib/sops-nix/rewrap-pending")
         reboot()
-        machine.succeed(pam("login", "third-pass"))
+        machine.succeed(pam("login", third_password))
         unlocked()
 
     # A PAM rewrap (A) is held mid-seal while passwd (B) commits and flags a pending rewrap;
     # then A's shadow recheck is made to time out (a FIFO) or fail (EIO from a /proc mem file).
-    for case, a, b, error in [
-        ("times out", "fifth-pass", "sixth-pass", "TimeoutError"),
-        ("fails", "seventh-pass", "eighth-pass", "OSError"),
-    ]:
+    for case, error in [("times out", "TimeoutError"), ("fails", "OSError")]:
+        a, b = (secrets.token_hex(16) for _ in range(2))
         with subtest(f"a shadow recheck that {case} keeps a racing change's pending flag"):
             machine.succeed("rm -f /run/go /run/waiting /run/shadow-fifo")
             restore = fake_config("systemdCreds", "${heldCreds}")
-            machine.succeed(f"systemd-run --unit=passwd-a-{a} --remain-after-exit ${passwdA} {a}")
+            machine.succeed(f"systemd-run --unit=passwd-a-{error.lower()} --remain-after-exit ${passwdA} {a}")
             machine.wait_until_succeeds("test -e /run/waiting")
-            machine.succeed(f"printf '{b}\\n{b}\\n' | pamtester passwd jesse chauthtok")
+            machine.succeed(password_input(b, b) + " | pamtester passwd jesse chauthtok")
             machine.succeed("test -e /var/lib/sops-nix/rewrap-pending")
             if error == "TimeoutError":
                 machine.succeed("mkfifo /run/shadow-fifo && mount --bind /run/shadow-fifo /etc/shadow")
@@ -345,31 +358,31 @@ in
             restore()
             machine.succeed("test -e /var/lib/sops-nix/rewrap-pending")
             assert "secret rewrap" in machine.succeed("secret list 2>&1")
-            machine.succeed(f"printf '{b}\\n{b}\\n' | secret rewrap")
+            machine.succeed(password_input(b, b) + " | secret rewrap")
             machine.fail("test -e /var/lib/sops-nix/rewrap-pending")
 
     with subtest("the recovered wrap matches the password"):
-        machine.succeed("printf 'third-pass\\nthird-pass\\n' | pamtester passwd jesse chauthtok")
+        machine.succeed(password_input(third_password, third_password) + " | pamtester passwd jesse chauthtok")
         machine.fail("test -e /var/lib/sops-nix/rewrap-pending")
         reboot()
-        machine.succeed(pam("login", "third-pass"))
+        machine.succeed(pam("login", third_password))
         unlocked()
 
     with subtest("concurrent logins and locks leave a consistent state"):
         machine.succeed(
-            "for i in 1 2 3 4; do (" + pam("login", "third-pass") + " >/dev/null) & secret lock & done; wait"
+            "for i in 1 2 3 4; do (" + pam("login", third_password) + " >/dev/null) & secret lock & done; wait"
         )
         machine.succeed("secret lock")
         locked()
         machine.succeed("test -z \"$(ls -A /run/secrets-key/staged 2>/dev/null)\"")
-        machine.succeed(pam("login", "third-pass"))
+        machine.succeed(pam("login", third_password))
         unlocked()
 
     with subtest("reset-key refuses an identity that can't decrypt the store"):
         before = inode("/var/lib/sops-nix/key.sealed")
         rules = machine.succeed("cat /var/lib/secrets/.sops.yaml")
         machine.succeed("age-keygen -o /root/wrong.txt")
-        machine.fail("printf 'third-pass\\nthird-pass\\n' | secret reset-key --identity /root/wrong.txt")
+        machine.fail(password_input(third_password, third_password) + " | secret reset-key --identity /root/wrong.txt")
         assert inode("/var/lib/sops-nix/key.sealed") == before
         assert machine.succeed("cat /var/lib/secrets/.sops.yaml") == rules
         machine.succeed("test -s /run/secrets-key/key.txt")
@@ -377,7 +390,7 @@ in
 
     with subtest("reset-key replaces the host key with the recovery key"):
         old = machine.succeed("age-keygen -y /run/secrets-key/key.txt").strip()
-        machine.succeed("printf 'third-pass\\nthird-pass\\n' | secret reset-key --identity /root/recovery.txt")
+        machine.succeed(password_input(third_password, third_password) + " | secret reset-key --identity /root/recovery.txt")
         new = machine.succeed("age-keygen -y /run/secrets-key/key.txt").strip()
         assert old != new
         rules = machine.succeed("cat /var/lib/secrets/.sops.yaml")
@@ -385,7 +398,7 @@ in
         machine.fail("ls /var/lib/sops-nix/key.sealed.* /var/lib/secrets/*.new")
         unlocked()
         reboot()
-        machine.succeed(pam("login", "third-pass"))
+        machine.succeed(pam("login", third_password))
         unlocked()
 
     with subtest("the sealed key is useless on a machine with another TPM"):
@@ -396,7 +409,7 @@ in
         copy.succeed("install -D -m 600 /tmp/shared/key.sealed /var/lib/sops-nix/key.sealed")
         copy.succeed("install -D -m 600 /tmp/shared/credential.secret /var/lib/systemd/credential.secret")
         machine.succeed("rm /tmp/shared/key.sealed /tmp/shared/credential.secret")
-        copy.fail("printf 'third-pass\\n' | secret-unlock unlock")
+        copy.fail(password_input(third_password) + " | secret-unlock unlock")
         copy.fail("test -e /run/secrets-key/key.txt")
 
     with subtest("a plain host key from before unlock migrates unchanged"):
@@ -412,12 +425,13 @@ in
 
         switch = "/run/booted-system/specialisation/unlock/bin/switch-to-configuration test"
         legacy.wait_for_unit("multi-user.target")
+        legacy.succeed(password_input(f"jesse:{old_password}") + " | chpasswd")
         legacy.succeed("age-keygen -o /root/recovery.txt")
         legacy.succeed("secret init \"$(age-keygen -y /root/recovery.txt)\"")
         legacy.succeed("test \"$(stat -c '%U %a' /var/lib/sops-nix/key.txt)\" = 'root 600'")
         host = legacy.succeed("age-keygen -y /var/lib/sops-nix/key.txt").strip()
-        legacy.succeed("printf 'fake-token' | secret add token")
-        legacy.succeed("printf 'fake-venice' | secret add venice-api-key")
+        legacy.succeed(f"printf '%s' {token} | secret add token")
+        legacy.succeed(f"printf '%s' {venice} | secret add venice-api-key")
         legacy.succeed("secret apply")
         deployed()
 
@@ -434,12 +448,12 @@ in
             legacy.execute("secret apply")
             withdrawn()
 
-        legacy.fail("printf 'wrong-pass\\nwrong-pass\\n' | secret migrate")
+        legacy.fail(password_input(wrong_password, wrong_password) + " | secret migrate")
         legacy.fail("test -e /var/lib/sops-nix/key.sealed")
         plain_kept()
 
         restore = fake_config("systemdCreds", "${failingRun}", legacy)
-        legacy.fail("printf 'old-pass\\nold-pass\\n' | secret migrate")
+        legacy.fail(password_input(old_password, old_password) + " | secret migrate")
         restore()
         legacy.fail("test -e /var/lib/sops-nix/key.sealed")
         plain_kept()
@@ -447,16 +461,16 @@ in
         # A wrap of some other key never counts as this key's.
         legacy.succeed("age-keygen -o /root/other.txt")
         legacy.succeed(
-            "printf 'old-pass\\nold-pass\\n' | secret-unlock wrap-into /root/other.txt /var/lib/sops-nix/key.sealed"
+            password_input(old_password, old_password) + " | secret-unlock wrap-into /root/other.txt /var/lib/sops-nix/key.sealed"
         )
-        legacy.fail("printf 'old-pass\\n' | secret migrate")
+        legacy.fail(password_input(old_password) + " | secret migrate")
         plain_kept()
         legacy.succeed("rm /var/lib/sops-nix/key.sealed /root/other.txt")
 
         # Interrupted once the wrap is written: the plain key can't be deleted.
         legacy.succeed("chattr +i /var/lib/sops-nix/key.txt")
         legacy.fail(
-            "printf 'old-pass\\nold-pass\\n' | strace -f -y -o /root/migrate.trace"
+            password_input(old_password, old_password) + " | strace -f -y -o /root/migrate.trace"
             + " -e trace=openat,rename,renameat,renameat2,fsync,unlink,unlinkat secret migrate"
         )
         legacy.succeed("chattr -i /var/lib/sops-nix/key.txt")
@@ -476,22 +490,22 @@ in
         destroyed_at = first(-1, '"/var/lib/sops-nix/key.txt"', "O_WRONLY")
         assert synced_at < published_at < destroyed_at, (sealed_at, synced_at, published_at, destroyed_at)
 
-        legacy.fail("printf 'wrong-pass\\n' | secret migrate")
+        legacy.fail(password_input(wrong_password) + " | secret migrate")
         legacy.succeed("test -s /var/lib/sops-nix/key.txt")
 
         # Interrupted after shred overwrites the plain key: an append-only directory makes its rename fail.
         legacy.succeed("chattr +a /var/lib/sops-nix")
-        legacy.fail("printf 'old-pass\\n' | secret migrate")
+        legacy.fail(password_input(old_password) + " | secret migrate")
         legacy.succeed("chattr -a /var/lib/sops-nix")
         legacy.succeed("test -e /var/lib/sops-nix/key.txt")
         legacy.fail("age-keygen -y /var/lib/sops-nix/key.txt")
         legacy.succeed("test -s /var/lib/sops-nix/key.sealed")
         assert "secret migrate" in legacy.succeed("secret list 2>&1")
         legacy.succeed("secret lock")
-        legacy.fail("printf 'wrong-pass\\n' | secret migrate")
+        legacy.fail(password_input(wrong_password) + " | secret migrate")
         legacy.succeed("test -e /var/lib/sops-nix/key.txt")
         legacy.fail("test -e /run/secrets-key/key.txt")
-        legacy.succeed("printf 'old-pass\\n' | secret migrate")
+        legacy.succeed(password_input(old_password) + " | secret migrate")
         legacy.fail("test -e /var/lib/sops-nix/key.txt")
         legacy.succeed("test -z \"$(ls /run/secrets-key | grep migrate)\"")
         assert "secret migrate" not in legacy.succeed("secret list 2>&1")
@@ -504,7 +518,7 @@ in
         legacy.wait_for_unit("multi-user.target")
         legacy.succeed(switch)
         withdrawn()
-        legacy.succeed("printf 'old-pass\\n' | timeout 30 pamtester login jesse authenticate acct_mgmt open_session")
+        legacy.succeed(password_input(old_password) + " | timeout 30 pamtester login jesse authenticate acct_mgmt open_session")
         deployed()
         assert legacy.succeed("age-keygen -y /run/secrets-key/key.txt").strip() == host
   '';
