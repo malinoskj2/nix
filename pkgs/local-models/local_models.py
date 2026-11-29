@@ -20,6 +20,7 @@ import time
 
 DIGEST = re.compile(r"[0-9a-f]{40}|[0-9a-f]{64}")
 STALLED = 75
+WATCHED_HASH = 1024**3
 
 
 @contextmanager
@@ -187,38 +188,46 @@ def seconds(name, default):
 
 
 class Watch:
-    """Logs a transfer's progress, and ends the process once it stops moving so systemd restarts it."""
+    """Logs a transfer's progress, and ends the process once it stops moving so systemd restarts it.
+
+    A sampler thread reads `measure`, which may touch NFS; the deadline thread only reads what it
+    last stored, so a hung stat counts as no progress instead of stopping the deadline."""
 
     def __init__(self, label, total, measure, interval=None, stall=None, on_stall=None):
         self.label, self.total, self.measure = label, total, measure
         self.interval = interval or seconds("LOCAL_MODELS_PROGRESS_SECONDS", 300)
         self.stall = stall or seconds("LOCAL_MODELS_STALL_SECONDS", 900)
         self.on_stall = on_stall or self.exit
+        self.tick = min(10.0, self.interval, self.stall / 4)
+        self.value = 0
         self.done = threading.Event()
-        self.thread = threading.Thread(target=self.run, daemon=True)
+        self.sampler = threading.Thread(target=self.sample, daemon=True)
+        self.deadline = threading.Thread(target=self.run, daemon=True)
 
     def __enter__(self):
-        self.thread.start()
+        self.sampler.start()
+        self.deadline.start()
         return self
 
     def __exit__(self, *_):
         self.done.set()
-        self.thread.join()
+        # The sampler may be stuck in a hung stat; it is a daemon and never joined.
+        self.deadline.join(timeout=5)
 
-    def read(self, fallback):
-        try:
-            return self.measure()
-        except OSError:
-            return fallback
+    def sample(self):
+        while not self.done.is_set():
+            try:
+                self.value = self.measure()
+            except OSError:
+                pass
+            self.done.wait(self.tick)
 
     def run(self):
         start = time.monotonic()
-        value = changed = self.read(0)
-        changed_at = logged_at = start
-        logged = value
-        while not self.done.wait(min(10.0, self.interval, self.stall / 4)):
-            now = time.monotonic()
-            value = self.read(value)
+        changed, changed_at = self.value, start
+        logged, logged_at = self.value, start
+        while not self.done.wait(self.tick):
+            now, value = time.monotonic(), self.value
             if value != changed:
                 changed, changed_at = value, now
             elif now - changed_at >= self.stall:
@@ -402,7 +411,7 @@ class Sync:
             digest.update(f"blob {stat.st_size}\0".encode())
         hashed = [0]
         watch = Watch(f"{self.label}: verifying", stat.st_size, lambda: hashed[0])
-        with path.open("rb") as handle, watch if stat.st_size >= 1024**3 else nullcontext():
+        with path.open("rb") as handle, watch if stat.st_size >= WATCHED_HASH else nullcontext():
             while block := handle.read(8 * 1024**2):
                 digest.update(block)
                 hashed[0] += len(block)
@@ -479,28 +488,34 @@ class Sync:
         with os.scandir(blobs) as entries:
             return sum(e.stat().st_size for e in entries if e.name.endswith(".incomplete"))
 
+    def watch(self, file, store):
+        """Covers only the transfer: hashing and publication have their own progress."""
+        print(f"{self.label}: downloading {human(file['size'])}", file=sys.stderr, flush=True)
+        return Watch(f"{self.label}: downloading", file["size"], lambda: self.transferred(file, store))
+
     def download(self, file, store):
         if file.get("url"):
             destination = self.destination(file, store)
             destination.parent.mkdir(parents=True, exist_ok=True)
             partial = destination.with_suffix(destination.suffix + ".part")
-            subprocess.run(
-                [
-                    "curl",
-                    "--fail",
-                    "--location",
-                    "--retry",
-                    "3",
-                    "--connect-timeout",
-                    "30",
-                    "--continue-at",
-                    "-",
-                    "--output",
-                    str(partial),
-                    file["url"],
-                ],
-                check=True,
-            )
+            with self.watch(file, store):
+                subprocess.run(
+                    [
+                        "curl",
+                        "--fail",
+                        "--location",
+                        "--retry",
+                        "3",
+                        "--connect-timeout",
+                        "30",
+                        "--continue-at",
+                        "-",
+                        "--output",
+                        str(partial),
+                        file["url"],
+                    ],
+                    check=True,
+                )
             if not self.valid(partial, file):
                 partial.rename(partial.with_name(partial.name + f".damaged-{time.time_ns()}"))
                 raise ValueError("Standalone checksum mismatch")
@@ -508,15 +523,16 @@ class Sync:
             return destination
         from huggingface_hub import hf_hub_download
 
-        return Path(
-            hf_hub_download(
-                repo_id=file["repository"],
-                revision=file["revision"],
-                filename=file["path"],
-                cache_dir=str(store / "huggingface"),
-                token=self.token,
+        with self.watch(file, store):
+            return Path(
+                hf_hub_download(
+                    repo_id=file["repository"],
+                    revision=file["revision"],
+                    filename=file["path"],
+                    cache_dir=str(store / "huggingface"),
+                    token=self.token,
+                )
             )
-        )
 
     def obtain(self, file, store):
         self.verify(store)
@@ -542,9 +558,7 @@ class Sync:
                 blob.rename(blob.with_name(blob.name + f".damaged-{time.time_ns()}"))
             destination.unlink(missing_ok=True)
         self.verify(store)
-        print(f"{self.label}: downloading {human(file['size'])}", file=sys.stderr, flush=True)
-        with Watch(f"{self.label}: downloading", file["size"], lambda: self.transferred(file, store)):
-            downloaded = self.downloader(file, store)
+        downloaded = self.downloader(file, store)
         if not self.valid(downloaded, file):
             raise ValueError("Downloaded file failed size/hash verification")
         if downloaded != destination:

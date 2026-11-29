@@ -311,6 +311,62 @@ class Synchronization(unittest.TestCase):
             pass
         self.assertFalse(stalled.is_set())
 
+    def test_watch_deadline_holds_while_measure_hangs(self):
+        hung, stalled = threading.Event(), threading.Event()
+
+        def measure():
+            hung.wait()
+            return 0
+
+        try:
+            begun = time.monotonic()
+            with Watch("fixture", 10, measure, interval=1, stall=1, on_stall=stalled.set):
+                self.assertTrue(stalled.wait(30))
+            self.assertLess(time.monotonic() - begun, 15)
+        finally:
+            hung.set()
+
+    def test_slow_verification_after_a_direct_download_is_not_a_stall(self):
+        content = os.urandom(4 * 8 * 1024**2)
+        spec = {
+            "url": "https://example.invalid/file.bin",
+            "path": "file.bin",
+            "target": "file.bin",
+            "size": len(content),
+            "sha256": hashlib.sha256(content).hexdigest(),
+        }
+        self.catalog = {"entries": {"base": entry([spec])}}
+        real, stalls = hashlib.sha256, []
+
+        class Slow:
+            def __init__(self, data=b""):
+                self.digest = real(data)
+
+            def update(self, block):
+                time.sleep(0.6)
+                self.digest.update(block)
+
+            def hexdigest(self):
+                return self.digest.hexdigest()
+
+        def curl(command, check):
+            Path(command[command.index("--output") + 1]).write_bytes(content)
+
+        settings = {"LOCAL_MODELS_STALL_SECONDS": "1", "LOCAL_MODELS_PROGRESS_SECONDS": "1"}
+        output = io.StringIO()
+        with (
+            patch.dict(os.environ, settings),
+            patch.object(Watch, "exit", staticmethod(lambda: stalls.append(True))),
+            patch("local_models.WATCHED_HASH", 0),
+            patch("local_models.subprocess.run", curl),
+            patch("local_models.hashlib.sha256", Slow),
+            patch("local_models.sys.stderr", output),
+        ):
+            sync = Sync(self.root, self.catalog)
+            self.assertTrue(sync.reconcile())
+        self.assertEqual(stalls, [], output.getvalue())
+        self.assertIn("base: file.bin: verifying:", output.getvalue())
+
     def test_transferred_counts_incomplete_hub_blobs(self):
         sync = Sync(self.root, self.catalog)
         file = self.catalog["entries"]["base"]["files"][0]
