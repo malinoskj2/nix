@@ -20,7 +20,7 @@ Move every credential currently accessible inside `agent-sandbox` containers ont
 This repository already follows host-side boundary isolation for several subsystems:
 - `users/jesse/features/local-models.nix`: keeps `hf-token` strictly on the host via systemd `LoadCredential` (`local-models-sync.service`), never mounted in the sandbox.
 - `users/jesse/features/discord-context.nix`: runs a hardened host systemd user service (`LoadCredential`, `ProtectHome = "tmpfs"`, `NoNewPrivileges = true`) enforcing guild/channel policy on the host.
-- `pkgs/agent-sandbox/hook-proxy.py` & `agent-sandbox-exec.sh`: exposes a private host Unix socket into the container and inspects/rewrites HTTP traffic on the host.
+- `pkgs/agent-sandbox/node/src/hook-proxy.ts` & `agent-sandbox-exec.sh`: exposes a private host Unix socket into the container and inspects/rewrites HTTP traffic on the host.
 
 The auth gateway extends this exact model to every remaining credentialed surface in `agent-sandbox`.
 
@@ -40,7 +40,7 @@ Audited from `pkgs/agent-sandbox/agent-sandbox.sh`, `agent-sandbox-clean.sh`, `a
 | **Git HTTPS & `gh` CLI** | `gh` installed (`package.nix:330`), `git` uses `credential.helper = cache` (`git.nix:23`); any `gh auth login` or git push writes tokens into `$sandbox_home` | **High** — broad GitHub OAuth token if authenticated | Git credential helper + `GH_TOKEN` placeholder + host HTTPS proxy injecting fine-grained PAT / GitHub App token with repo/method policy |
 | **Git SSH & Outbound SSH** | `openssh` installed; `.ssh` kept in `$sandbox_home` (`agent-sandbox-clean.sh:15`); host has SSH access to `media`, `pi`, `katana`, `mac-vm`, GitHub | **High** if keys placed in `$sandbox_home/.ssh`; **Unusable** cleanly without keys | Two-layer SSH: (1) filtered `ssh-agent` proxy with destination constraints + (2) terminating SSH bastion proxy for command/repo policy |
 | **Git Commit Signing** | `git.nix:5-8` sets OpenPGP key `6E46C98F55BE7FF3`; `~/.gnupg` is not mounted | **Low** (currently unavailable in sandbox) | Optional `SSHSIG`-only key in filtered `ssh-agent` proxy (cannot be used for SSH login), or keep sandbox commits unsigned |
-| **Orca Hook & CLI Tokens** | Env vars `ORCA_AGENT_HOOK_TOKEN`, `ORCA_AGENT_LAUNCH_TOKEN`, `ORCA_AGENT_SESSION_SPAWN_TOKEN`, `ORCA_PAIRING_CODE` (`agent-sandbox.sh:388-392`); `mount_readonly ~/.config/orca` (`agent-sandbox.sh:456`) | **Medium** — hook token & any state files in `~/.config/orca` readable in container | Inject `ORCA_AGENT_HOOK_TOKEN` inside host `hook-proxy.py`; narrow `~/.config/orca` mount to runtime socket + non-secret metadata |
+| **Orca Hook & CLI Tokens** | Env vars `ORCA_AGENT_HOOK_TOKEN`, `ORCA_AGENT_LAUNCH_TOKEN`, `ORCA_AGENT_SESSION_SPAWN_TOKEN`, `ORCA_PAIRING_CODE` (`agent-sandbox.sh:388-392`); `mount_readonly ~/.config/orca` (`agent-sandbox.sh:456`) | **Medium** — hook token & any state files in `~/.config/orca` readable in container | Inject `ORCA_AGENT_HOOK_TOKEN` inside host `hook-proxy.ts`; narrow `~/.config/orca` mount to runtime socket + non-secret metadata |
 | **Package Registries (Cargo, npm, PyPI, GHCR)** | Ad-hoc tokens in `$sandbox_home` if ever used; Nix builds already use host `/nix/var/nix/daemon-socket` | **Medium** if logged in; Nix daemon already host-side | Egress proxy injection for private reads (incl. Nix flake GitHub fetches); block/approve publish (`PUT`/`POST`) |
 | **Discord Context MCP** | Already host-side (`127.0.0.1:7781/mcp`, `LoadCredential`) | **None** (not currently bridged into container bridge network) | Bridge host `127.0.0.1:7781` into sandbox via bind-mounted Unix socket |
 | **Local Models (HuggingFace)** | Already host-side (`local-models-sync.service`, `LoadCredential`) | **None** | Keep strictly host-side; no change needed |
@@ -88,7 +88,7 @@ Run a single host-side user daemon (`agent-sandbox-authd`, or modular systemd us
 └──────────────────────────────────────────────────────────────────────────────┘
 ```
 
-### Why per-session Unix sockets (just like `hook-proxy.py`)
+### Why per-session Unix sockets (just like `hook-proxy.ts`)
 
 `agent-sandbox-exec.sh` already creates a private per-launch socket directory under `/run/user/$UID/agent-sandbox-orca/session.XXXXXXXX`. Using the same pattern for `/run/user/$UID/agent-sandbox-auth/<session-id>/` (or registering a session token with a persistent daemon via an admin control socket at launch time):
 - Eliminates any need for a host TCP port (nothing on `127.0.0.1` or LAN for other processes or containers to hit).
@@ -249,9 +249,9 @@ OAuth CLIs typically read a JSON/token file (`~/.claude/.credentials.json`, `~/.
 
 ### 4.5 Orca Desktop Hooks, Orca CLI, and Discord Context MCP
 
-- **Orca hook token (`pkgs/agent-sandbox/hook-proxy.py`):**
-  - Currently `ORCA_AGENT_HOOK_TOKEN` is passed into the container (`agent-sandbox.sh:389`) even though every hook request already passes through host-side `hook-proxy.py`!
-  - Update `agent-sandbox-exec.sh` + `hook-proxy.py` so the container receives `ORCA_AGENT_HOOK_TOKEN=sbx_placeholder_orca_hook`, and `hook-proxy.py` replaces the placeholder in headers/body with the real host token before forwarding to `127.0.0.1:$ORCA_AGENT_HOOK_PORT`.
+- **Orca hook token (`pkgs/agent-sandbox/node/src/hook-proxy.ts`):**
+  - Currently `ORCA_AGENT_HOOK_TOKEN` is passed into the container (`agent-sandbox.sh:389`) even though every hook request already passes through host-side `hook-proxy.ts`!
+  - Update `agent-sandbox-exec.sh` + `hook-proxy.ts` so the container receives `ORCA_AGENT_HOOK_TOKEN=sbx_placeholder_orca_hook`, and `hook-proxy.ts` replaces the placeholder in headers/body with the real host token before forwarding to `127.0.0.1:$ORCA_AGENT_HOOK_PORT`.
   - Audit `ORCA_AGENT_LAUNCH_TOKEN`, `ORCA_AGENT_SESSION_SPAWN_TOKEN`, and `ORCA_PAIRING_CODE` to see which are truly needed inside the container vs. only used by host-side Orca tooling.
 - **Orca runtime directory (`~/.config/orca`):**
   - Audit what files live under `~/.config/orca` (`agent-sandbox.sh:456`). If it contains account tokens or credentials alongside the CLI Unix socket, narrow the mount to only the socket and non-secret runtime metadata (or proxy the CLI socket).
@@ -372,7 +372,7 @@ Policies live declaratively in Nix (`users/jesse/agent-sandbox.nix`), referencin
   - `entrypoint.sh` `socat` loopback bridges + combined CA bundle mount + `SSL_CERT_FILE`/`NODE_EXTRA_CA_CERTS`/`REQUESTS_CA_BUNDLE`.
   - JSONL audit log.
 - Remove `mount_readonly "$HOME/.config/last30days/.env"` and switch to synthetic `.env` + placeholder substitution.
-- Move `ORCA_AGENT_HOOK_TOKEN` injection into host `hook-proxy.py` (placeholder in container).
+- Move `ORCA_AGENT_HOOK_TOKEN` injection into host `hook-proxy.ts` (placeholder in container).
 - Bridge `discord-context` MCP (`127.0.0.1:7781`) through the reverse proxy.
 - **Verify:**
   - `last30days` works end-to-end inside a sandbox.

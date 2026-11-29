@@ -1,0 +1,120 @@
+import { randomBytes } from 'node:crypto'
+import { mkdtemp, readFile, realpath, rm } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+
+import { Interrupted, UsageError } from './arguments.ts'
+import type { promptArguments } from './arguments.ts'
+import { DENSE_BOOKING, MOE_DEFAULT, MOE_PROFILES, modelEntry, moeBooking, resolveModel, serverBinary, serverCommand, strataPack } from './models.ts'
+import { checkedOpenCode, configuration, opencodeEnvironment } from './open-code.ts'
+import { cli, deadline, guarded, hasCode, holdStrataLock, launcher, replaceProcess, requireCommands, start, stop, waitFor } from './processes.ts'
+import type { Command, Workload } from './processes.ts'
+import { refuseNesting } from './settings.ts'
+import type { Settings } from './settings.ts'
+import { freePort, loadModel, startSwap, stopSwap, swapConfig, swapModel } from './swap.ts'
+
+type Arguments = Extract<ReturnType<typeof promptArguments>, { kind: 'run' }>
+
+function hasPromptText(text: string): boolean {
+  for (const char of text) {
+    // Python's str.strip also treats the four ASCII information separators as whitespace.
+    if (!/\p{White_Space}/u.test(char) && (char < '\u001c' || char > '\u001f')) return true
+  }
+  return false
+}
+
+function schedulerCommand(args: Arguments, stopSeconds: number, promptFile: string): Command {
+  const { mode, variant } = args.selection
+  const suffix = mode === 'moe' ? ', moe' : ''
+  return [
+    'gpu-run', '--kill-after', String(stopSeconds),
+    ...(mode === 'moe' ? moeBooking(MOE_PROFILES[MOE_DEFAULT]) : DENSE_BOOKING),
+    '--name', `Qwen prompt (${variant}${suffix})`, '--',
+    launcher, cli, 'prompt', '--model', variant, '--prompt-file', promptFile,
+    '--timeout', String(args.timeout), ...(mode === 'moe' ? ['--moe'] : []), '--allocated',
+  ]
+}
+
+async function allocated(config: Settings, args: Arguments, model: string, prompt: Buffer): Promise<number> {
+  if (!config.lease) throw new Error('--allocated requires a GPU reservation')
+  const major = checkedOpenCode(config.env)
+  const controller = new AbortController()
+  const interrupted = () => controller.abort(new Interrupted())
+  process.on('SIGTERM', interrupted)
+  process.on('SIGINT', interrupted)
+
+  let directory: string | undefined
+  let swap: Awaited<ReturnType<typeof startSwap>> | undefined
+  let harness: Workload | undefined
+  try {
+    directory = await mkdtemp(join(tmpdir(), 'qwen-prompt-'))
+    const key = randomBytes(24).toString('hex')
+    const port = await freePort()
+    const serverPort = await freePort()
+    const env = await opencodeEnvironment(configuration(port, major), { directory, key, env: config.env })
+    const loadTimeout = Math.min(args.timeout, 300)
+    const { signal } = controller
+    const backend = args.selection.mode === 'moe'
+      ? { mode: 'moe', profile: MOE_PROFILES[MOE_DEFAULT], pack: await strataPack(config, model, signal), env: config.env } as const
+      : { mode: 'dense' } as const
+    const server = await serverCommand({ model, port: serverPort, key, context: 16384, directory, alias: 'qwen' }, backend)
+    const entry = swapModel(guarded(server), { port: serverPort, title: 'Local Qwen', unloadSeconds: config.unloadSeconds })
+    swap = await startSwap(swapConfig({ qwen: entry }, { key, loadTimeout, loadingState: false }),
+      { directory, port, signal, settings: config })
+    await loadModel(swap, loadTimeout, signal)
+    signal.throwIfAborted()
+
+    harness = start(['opencode', 'run', '--standalone', '--auto', '--model', 'local-qwen/qwen', '--format', 'json'],
+      { env, stdio: ['pipe', 'inherit', 'inherit'], detached: true })
+    harness.child.stdin?.on('error', error => {
+      if (!hasCode(error, 'EPIPE') && !hasCode(error, 'ERR_STREAM_DESTROYED')) controller.abort(error)
+    }).end(prompt)
+    const timeout = deadline(args.timeout)
+    try {
+      return await waitFor(harness.result, AbortSignal.any([signal, timeout.signal]))
+    } catch (error) {
+      signal.throwIfAborted()
+      if (timeout.signal.aborted) throw new Error(`OpenCode timed out after ${String(args.timeout)} seconds`, { cause: error })
+      throw error
+    } finally {
+      timeout.close()
+    }
+  } finally {
+    try {
+      try {
+        if (harness) await stop(harness, 10, true)
+      } finally {
+        await stopSwap(swap, config.unloadSeconds + 10)
+      }
+    } finally {
+      if (directory) await rm(directory, { recursive: true, force: true })
+      process.off('SIGTERM', interrupted)
+      process.off('SIGINT', interrupted)
+      controller.signal.throwIfAborted()
+    }
+  }
+}
+
+export async function runPrompt(config: Settings, args: Arguments): Promise<number> {
+  const file = args.promptFile
+  const prompt = await readFile(file)
+  const text = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(prompt)
+  if (!hasPromptText(text) || text.includes('\0')) {
+    throw new UsageError('prompt must be nonempty UTF-8 and contain no NUL')
+  }
+  const { mode } = args.selection
+  requireCommands(config.env, 'opencode', serverBinary(mode), 'gpu-run', 'llama-swap')
+  const model = resolveModel(config, modelEntry(args.selection))
+  if (args.allocated) return allocated(config, args, model, prompt)
+
+  refuseNesting(config)
+  const command = schedulerCommand(args, config.stopSeconds, await realpath(file))
+  if (mode === 'dense') return replaceProcess(command)
+  await strataPack(config, model)
+  const reservation = await holdStrataLock(config)
+  try {
+    return replaceProcess(command, [reservation.fd])
+  } finally {
+    await reservation.close()
+  }
+}

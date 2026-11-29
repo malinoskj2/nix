@@ -1,0 +1,84 @@
+import { execFileSync } from 'node:child_process'
+import { writeFile } from 'node:fs/promises'
+import { join } from 'node:path'
+import { inspect } from 'node:util'
+
+export interface ListedModel {
+  title: string
+  context: number
+  output: number
+}
+
+interface OpenCodeConfiguration {
+  $schema: string
+  model: string
+  small_model: string
+  enabled_providers: string[]
+  update: 'disable'
+  share: 'disabled'
+  warming: boolean
+  providers: {
+    'local-qwen': {
+      package: string
+      name: string
+      env: string[]
+      settings: { baseURL: string }
+      models: Record<string, { name: string; limit: { context: number; output: number } }>
+    }
+  }
+}
+
+export function opencodeMajor(version: string): number {
+  const major = /^(?:opencode\s+)?v?(\d+)\./u.exec(version.trim())?.[1]
+  if (!major) throw new Error(`Unrecognized OpenCode version: ${inspect(version)}`)
+  return Number(major)
+}
+
+export function checkedOpenCode(env: NodeJS.ProcessEnv): number {
+  const major = opencodeMajor(execFileSync('opencode', ['--version'], {
+    env, encoding: 'utf8', stdio: ['ignore', 'pipe', 'inherit'],
+  }))
+  configuration(1, major)
+  return major
+}
+
+export function configuration(port: number, major: number,
+  models: Record<string, ListedModel> = { qwen: { title: 'Local Qwen', context: 16384, output: 4096 } },
+  selected = 'qwen'): OpenCodeConfiguration {
+  if (major !== 2) throw new Error(`OpenCode major version ${String(major)} has not been validated by this runner`)
+  return {
+    $schema: 'https://opencode.ai/config.json',
+    model: `local-qwen/${selected}`,
+    small_model: `local-qwen/${Object.hasOwn(models, 'qwen') ? 'qwen' : selected}`,
+    enabled_providers: ['local-qwen'],
+    update: 'disable',
+    share: 'disabled',
+    warming: false,
+    providers: {
+      'local-qwen': {
+        package: '@opencode/ai/providers/openai-compatible',
+        name: 'Local Qwen',
+        env: ['QWEN_LOCAL_API_KEY'],
+        settings: { baseURL: `http://127.0.0.1:${String(port)}/v1` },
+        models: Object.fromEntries(Object.entries(models).map(([name, model]) => [name, {
+          name: model.title,
+          limit: { context: model.context, output: model.output },
+        }])),
+      },
+    },
+  }
+}
+
+export async function opencodeEnvironment(config: OpenCodeConfiguration,
+  session: { directory: string; key: string; env: NodeJS.ProcessEnv }): Promise<NodeJS.ProcessEnv> {
+  const path = join(session.directory, 'opencode.json')
+  const content = JSON.stringify(config)
+  await writeFile(path, content)
+  return {
+    ...session.env,
+    OPENCODE_CONFIG_CONTENT: content,
+    OPENCODE_CONFIG: path,
+    QWEN_LOCAL_API_KEY: session.key,
+    OPENCODE_DISABLE_AUTOUPDATE: 'true',
+  }
+}

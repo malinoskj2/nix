@@ -1,5 +1,8 @@
 {
+  gpu-scheduler,
+  esbuild,
   lib,
+  nodejs-slim_24,
   python3,
   runCommand,
   strata,
@@ -8,10 +11,22 @@
   writeShellApplication,
 }:
 let
-  source = lib.fileset.toSource {
+  runtimeSource = lib.fileset.toSource {
     root = ./.;
-    fileset = lib.fileset.fileFilter (file: file.hasExt "py") ./.;
+    fileset = lib.fileset.fileFilter (
+      file:
+      file.hasExt "ts" && !lib.hasSuffix ".test.ts" file.name && !lib.hasSuffix ".fixture.ts" file.name
+    ) ./.;
   };
+  testSource = lib.fileset.toSource {
+    root = ./.;
+    fileset = lib.fileset.fileFilter (file: file.hasExt "ts") ./.;
+  };
+  runtime = runCommand "qwen-prompt-runtime" { nativeBuildInputs = [ esbuild ]; } ''
+    mkdir -p "$out"
+    esbuild ${runtimeSource}/main.ts --bundle --platform=node --target=node24 --format=esm --outfile="$out/main.mjs"
+    ln -s ${gpu-scheduler.linux} "$out/linux.node"
+  '';
   # This shared-model launcher targets home's RTX 5090. Avoid compiling
   # upstream's ten GPU architectures for a workstation-specific runtime.
   llama-cpp = (unstable.llama-cpp.override { cudaSupport = true; }).overrideAttrs (old: {
@@ -26,41 +41,54 @@ let
       exec ${strata.python.interpreter} ${strata}/share/strata/terminal/tools/iq_pack.py "$@"
     '';
   };
+  runtimeInputs = [
+    unstable.llama-swap
+    python3
+    unstable.opencode
+    llama-cpp
+    strata
+    strata-pack
+  ];
   command =
-    name: script:
+    name: action: inputs:
     writeShellApplication {
       inherit name;
-      runtimeInputs = [
-        unstable.llama-swap
-        python3
-        unstable.opencode
-        llama-cpp
-        strata
-        strata-pack
-      ];
+      runtimeInputs = inputs;
       text = ''
-        exec ${lib.getExe python3} ${source}/${script} "$@"
+        exec ${lib.getExe nodejs-slim_24} ${runtime}/main.mjs ${action} "$@"
       '';
     };
+  testCommands = symlinkJoin {
+    name = "qwen-prompt-fixture-launchers";
+    paths = [
+      (command "qwen-prompt" "prompt" [ ])
+      (command "qwen-opencode" "interactive" [ ])
+      (command "qwen-guard" "guard" [ ])
+    ];
+  };
 in
 symlinkJoin {
   name = "qwen-prompt";
   paths = [
-    (command "qwen-prompt" "run.py")
-    (command "qwen-opencode" "opencode.py")
+    (command "qwen-prompt" "prompt" runtimeInputs)
+    (command "qwen-opencode" "interactive" runtimeInputs)
   ];
+  passthru.fixtureLaunchers = testCommands;
   passthru.tests.launchers =
     runCommand "qwen-prompt-tests"
       {
         nativeBuildInputs = [
           unstable.llama-swap
-          python3
+          nodejs-slim_24
         ];
       }
       ''
-        cp ${source}/*.py .
-        export QWEN_TEST_GPU_SCHEDULER=${../gpu-scheduler/gpu_scheduler.py}
-        python -m unittest -v test_run test_launcher test_opencode
+        cp ${testSource}/*.ts .
+        ln -s ${gpu-scheduler.linux} linux.node
+        export QWEN_TEST_BIN=${testCommands}/bin
+        export QWEN_TEST_OPENCODE=${lib.getExe unstable.opencode}
+        export QWEN_TEST_SCHEDULER_BIN=${gpu-scheduler}/bin
+        node --test *.test.ts
         touch "$out"
       '';
   meta = {

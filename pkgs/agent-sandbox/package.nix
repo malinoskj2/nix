@@ -188,7 +188,8 @@ let
   dynamicLinker = baseNameOf stdenv.cc.bintools.dynamicLinker;
   # Where an FHS distribution keeps the loader prebuilt binaries name.
   fhsLoader = if isx86_64 then "lib64/${dynamicLinker}" else "lib/${dynamicLinker}";
-  unreal = callPackage ./unreal.nix { };
+  nodeTools = callPackage ./node/package.nix { };
+  unreal = callPackage ./unreal.nix { inherit nodeTools; };
   unrealMcp = import ./unreal-mcp.nix;
   ghidraMcp = import ./ghidra-mcp.nix;
   # cudaSupport enables Cycles' CUDA and OptiX devices. Blender compiles CUDA kernels for every
@@ -405,8 +406,12 @@ let
       exec ${lib.getExe python} ${script} "$@"
     '';
 
-  hookProxy = pythonScript "agent-sandbox-hook-proxy" python3 ./hook-proxy.py;
-  orcaRelay = pythonScript "agent-sandbox-orca-relay" python3 ./orca-relay.py;
+  hookProxy = writeShellScriptBin "agent-sandbox-hook-proxy" ''
+    exec ${lib.getExe nodejs} -- ${nodeTools}/lib/agent-sandbox/dist/hook-proxy.js "$@"
+  '';
+  orcaRelay = writeShellScriptBin "agent-sandbox-orca-relay" ''
+    exec ${lib.getExe nodejs} --disable-warning=ExperimentalWarning -- ${nodeTools}/lib/agent-sandbox/dist/orca-relay.js "$@"
+  '';
   prepareOrcaHooks = pythonScript "agent-sandbox-prepare-orca-hooks" python3 ./prepare-orca-hooks.py;
 
   egressProxy = "http://127.0.0.1:3128";
@@ -441,7 +446,15 @@ let
   );
 
   runner = writeShellScriptBin "agent-sandbox-runner" ''
-    exec ${lib.getExe python3} ${./runner/runner.py} \
+    export PATH=${
+      lib.makeBinPath [
+        bzip2
+        coreutils
+        getent
+        xz
+      ]
+    }:"$PATH"
+    exec ${lib.getExe nodejs} -- ${nodeTools}/lib/agent-sandbox/dist/runner.js \
       --docker ${lib.getExe docker-client} \
       --socat ${lib.getExe socat} \
       --compose ${lib.getExe docker-compose} \
@@ -449,7 +462,7 @@ let
   '';
 
   runnerClient = writeShellScriptBin "sandbox-runner" ''
-    exec ${lib.getExe python3} ${./runner/client.py} "$@"
+    exec ${lib.getExe nodejs} -- ${nodeTools.client}/lib/agent-sandbox/runner-client.js "$@"
   '';
 
   nvdecCheck = writeShellApplication {
@@ -1018,40 +1031,6 @@ symlinkJoin {
     imageRef = "agent-sandbox:${image.imageTag}";
     inherit image previewPorts seccompProfile;
     smoke = sandboxSmoke;
-    rootGuardTests =
-      runCommand "agent-sandbox-root-guard-tests"
-        {
-          nativeBuildInputs = [
-            bashInteractive
-            python3
-          ];
-        }
-        ''
-          python3 -B ${./test-root-guard.py} ${./.} -v
-          touch $out
-        '';
-    runnerTests =
-      runCommand "agent-sandbox-runner-tests"
-        {
-          nativeBuildInputs = [
-            bashInteractive
-            git
-            procps
-            python3
-            socat
-          ];
-        }
-        ''
-          mkdir runner
-          cp ${./runner/runner.py} runner/runner.py
-          cp ${./runner/test-runner.py} runner/test-runner.py
-          cp ${./egress.sh} egress.sh
-          cp ${./agent-sandbox-kill.sh} agent-sandbox-kill.sh
-          cp ${./test-ingress.py} test-ingress.py
-          (cd runner && python3 -B test-runner.py -v)
-          python3 -B test-ingress.py -v
-          touch $out
-        '';
     launcherTests =
       runCommand "agent-sandbox-launcher-tests"
         {
@@ -1091,7 +1070,7 @@ symlinkJoin {
           touch $out
         '';
     unrealTools = unreal.tools;
-    unrealTests = unreal.tests;
+    nodeTests = nodeTools;
     displayTests =
       runCommand "sandbox-display-tests"
         {
@@ -1105,20 +1084,6 @@ symlinkJoin {
           cp ${./sandbox-display.sh} sandbox-display.sh
           cp ${./test-sandbox-display.py} test-sandbox-display.py
           python3 -B test-sandbox-display.py -v
-          touch $out
-        '';
-    orcaTests =
-      runCommand "agent-sandbox-orca-tests"
-        {
-          nativeBuildInputs = [ python3 ];
-        }
-        ''
-          cp ${./hook-proxy.py} hook-proxy.py
-          cp ${./orca-relay.py} orca-relay.py
-          cp ${./test-hook-proxy.py} test-hook-proxy.py
-          cp ${./test-orca-relay.py} test-orca-relay.py
-          python3 -B test-hook-proxy.py -v
-          python3 -B test-orca-relay.py -v
           touch $out
         '';
     execTests =

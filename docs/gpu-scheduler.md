@@ -218,6 +218,10 @@ and adopts detached descendants, keeping the reservation until all of them exit.
 The lease descriptor is also inherited by the command. Ordinary interrupts are
 forwarded to the command's process group; its exit status is preserved.
 
+If the allocated one-shot `qwen-prompt` launcher crashes, its detached
+OpenCode process can keep the reservation until that process exits. The
+TypeScript launcher inherits this behavior from the Python launcher.
+
 After a process exits or is killed, records with no surviving lock holders are
 reaped by the next scheduler command. No daemon restart can forget active leases.
 Never remove the directory, admission lock, or lease files while workloads are
@@ -250,17 +254,17 @@ directory. `systemctl --user status gpu-scheduler-telemetry.socket` checks it.
 ## Verification
 
 ```sh
-python3 -m unittest discover -s pkgs/gpu-scheduler -v
-nix build .#gpu-scheduler .#checks.x86_64-linux.gpu-scheduler .#checks.x86_64-linux.qwen-prompt
-nix build .#nixosConfigurations.home.config.system.build.toplevel
+nix build '.#gpu-scheduler' '.#checks.x86_64-linux.gpu-scheduler' '.#checks.x86_64-linux.qwen-prompt'
+nix build '.#nixosConfigurations.home.config.system.build.toplevel'
 ```
 
 Tests use a fake NVIDIA memory probe and real processes and file locks. They
 cover concurrent grants, exclusive barriers, game priority, cancellation,
 telemetry failure, descendant lifetime and command exit status without loading
 models or allocating GPU memory. `qwen-opencode`'s tests run the real llama-swap
-with fake gpu-run, llama-server and OpenCode to cover idle unload,
-reacquisition, profile switches, a queued request cancelled at exit, and
-cleanup after quitting, SIGTERM, SIGHUP and SIGKILL, plus the real gpu-run
-reaping a server that ignores SIGTERM before it releases the reservation, after
-an idle unload and at exit with a request still open.
+with fixture commands to cover idle unload, reacquisition, profile switches,
+queued cancellation, and cleanup on exit and signals. Two tests also run
+the packaged gpu-run with temporary telemetry to verify that it reaps a
+server that ignores SIGTERM before releasing the reservation. They exercise
+both idle unload and shutdown with an open request. The one-shot test runs
+the pinned OpenCode at 16k against a canned loopback API.

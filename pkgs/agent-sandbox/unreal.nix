@@ -3,7 +3,6 @@
   at-spi2-atk,
   at-spi2-core,
   atk,
-  cacert,
   cairo,
   coreutils,
   cups,
@@ -40,26 +39,23 @@
   libxtst,
   mesa,
   ncurses,
+  nodejs,
+  nodeTools,
   nspr,
   nss,
   openssl,
   pango,
-  python3,
-  runCommand,
   stdenv,
   symlinkJoin,
   systemd,
   unzip,
+  util-linux,
   vulkan-loader,
   wayland,
   writeShellScriptBin,
   zlib,
 }:
 let
-  python = python3.withPackages (p: [
-    p.mcp
-    p.tomlkit
-  ]);
   libraries = [
     alsa-lib
     atk
@@ -118,9 +114,10 @@ let
       lib.makeBinPath [
         coreutils
         unzip
+        util-linux
       ]
     }:"$PATH"
-    exec ${lib.getExe python} ${./unreal-sandbox.py} "$@"
+    exec ${lib.getExe nodejs} -- ${nodeTools}/lib/agent-sandbox/dist/unreal-sandbox.js "$@"
   '';
   subcommand =
     name: command:
@@ -131,14 +128,6 @@ in
 {
   inherit libraryPath;
   installer = subcommand "agent-sandbox-install-unreal" "install";
-  tests =
-    runCommand "unreal-sandbox-tests" { SSL_CERT_FILE = "${cacert}/etc/ssl/certs/ca-bundle.crt"; }
-      ''
-        cp ${./unreal-sandbox.py} unreal-sandbox.py
-        cp ${./test-unreal-sandbox.py} test-unreal-sandbox.py
-        ${lib.getExe python} test-unreal-sandbox.py -v
-        touch $out
-      '';
   tools = symlinkJoin {
     name = "unreal-sandbox-tools";
     paths = [

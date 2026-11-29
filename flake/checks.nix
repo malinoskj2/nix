@@ -90,6 +90,7 @@
           rust-lints-library = self'.packages.rust-lints.lintLibrary;
           rust-lints-fixture = self'.packages.rust-lints.tests.fixture;
           ts-lints = self'.packages.ts-lints;
+          secrets-unlock = self'.packages.secret.tests.unlock;
           zsh-claude-command = self'.packages.zsh-claude-command.tests.widget;
         }
         // lib.optionalAttrs (system == "x86_64-linux") {
@@ -179,19 +180,16 @@
               '';
           council = self'.packages.council.tests.council;
           qwen-prompt = self'.packages.qwen-prompt.tests.launchers;
-          unreal-sandbox = self'.packages.agent-sandbox.unrealTests;
+          agent-sandbox-node = self'.packages.agent-sandbox.nodeTests;
           agent-sandbox-exec = self'.packages.agent-sandbox.execTests;
-          agent-sandbox-orca = self'.packages.agent-sandbox.orcaTests;
           agent-sandbox-codex = self'.packages.agent-sandbox.codexTests;
           agent-sandbox-launcher-opencode = self'.packages.agent-sandbox.launcherOpencodeTests;
-          agent-sandbox-runner = self'.packages.agent-sandbox.runnerTests;
           agent-sandbox-launcher = self'.packages.agent-sandbox.launcherTests;
           agent-sandbox-preview-ports = self'.packages.agent-sandbox.previewPortsTests;
           git-repo-guard = self'.packages.git-repo-guard.tests.guard;
           nix-land = self'.packages.nix-land.tests.landing;
           bot-sandbox-refresh = self'.packages.bot-sandbox-refresh.tests.notify;
           orca-host-git = self'.packages.orca-ade.tests.hostGit;
-          agent-sandbox-root-guard = self'.packages.agent-sandbox.rootGuardTests;
           sandbox-display = self'.packages.agent-sandbox.displayTests;
         };
     };
