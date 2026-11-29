@@ -3043,6 +3043,44 @@
       "compatibility": "unverified",
       "loader": "ComfyUI MiniMaxH3ImageToVideo FL2VA; reuse the shared Qwen3VL encoder and VAEs; NVFP4 requires Blackwell"
     },
+    "h3-fl2va-int8-convrot": {
+      "enabled": true,
+      "kind": "checkpoint",
+      "store": "media",
+      "files": [
+        {
+          "repository": "Comfy-Org/MiniMax-H3",
+          "revision": "e5eb578a89295337b8ff433a035929ce0279e0b6",
+          "path": "diffusion_models/minimax_h3_fl2va_pruned_int8_convrot.safetensors",
+          "target": "minimax_h3_fl2va_pruned_int8_convrot.safetensors",
+          "size": 20970379616,
+          "sha256": "e889202c41dafb67b10d67b97f0d8541508036a6090af23425a5c2615d03c47a",
+          "imports": []
+        }
+      ],
+      "dependencies": [],
+      "compatibility": "unverified",
+      "loader": "Olm Open-H3 Refiner Loader (FL2VA): use this pruned INT8 ConvRot checkpoint with the open-h3-regenerate-2k adapter bundle and BF16 upscaler, plus the Qwen AWQ encoder and FP16 video and FP32 audio VAEs from h3"
+    },
+    "h3-ref2va-int8-convrot": {
+      "enabled": true,
+      "kind": "checkpoint",
+      "store": "media",
+      "files": [
+        {
+          "repository": "Comfy-Org/MiniMax-H3",
+          "revision": "e5eb578a89295337b8ff433a035929ce0279e0b6",
+          "path": "diffusion_models/minimax_h3_ref2va_pruned_int8_convrot.safetensors",
+          "target": "minimax_h3_ref2va_pruned_int8_convrot.safetensors",
+          "size": 20970379616,
+          "sha256": "9255f52b6677845ad238f20dfaafa94727053694127ab7f255c048f0f9365779",
+          "imports": []
+        }
+      ],
+      "dependencies": [],
+      "compatibility": "unverified",
+      "loader": "Olm Open-H3 IC Loader (Ref2VA): use this pruned INT8 ConvRot checkpoint with the open-h3-regenerate-2k-ic adapter bundle and BF16 upscaler, plus the Qwen AWQ encoder and FP16 video VAE from h3. Prepare ic_time.safetensors in the runtime project."
+    },
     "open-h3-regenerate-2k": {
       "enabled": true,
       "kind": "pipeline",
@@ -7763,6 +7801,7 @@
     "niladridutt/Diffusion-3D-Features": "5bda6874f04495cd7d32d29f5f5e9f39e24fee5c",
     "Tencent/Hunyuan3D-2": "f8db63096c8282cb27354314d896feba5ba6ff8a",
     "NVlabs/Sana": "1006b6a219b48e5798eec89478e7d12c101de661",
-    "nv-tlabs/lyra": "9fffc9adc37004091ecf26ef03abfb3abdf4d59a"
+    "nv-tlabs/lyra": "9fffc9adc37004091ecf26ef03abfb3abdf4d59a",
+    "o-l-l-i/ComfyUI-Olm-Open-H3-Regenerate-2K": "29e5ca9680648797011c4ddc06d38b7f04f1f78d"
   }
 }

@@ -303,6 +303,19 @@ Both paths can point to the same file. Use the FL2VA helper to localize a
 project copy of `base_model/modular_model_index.json` so Diffusers uses the
 shared text encoder. [FL2VA preparation code](https://github.com/NVlabs/Sana/blob/1006b6a219b48e5798eec89478e7d12c101de661/models/Open-H3-Regenerate-2K/download.py) · [IC preparation code](https://huggingface.co/Efficient-Large-Model/Open-H3-Regenerate-2K-IC/blob/54a7104b204fb46486cf85c2f600942118186d57/infer/download.py)
 
+The pinned Olm ComfyUI integration documents the pruned INT8 ConvRot FL2VA and
+Ref2VA models. The `h3-fl2va-int8-convrot` and `h3-ref2va-int8-convrot` aliases
+provide those Comfy-Org conversions of MiniMax H3 from the `media` store.
+The MiniMax H3 Community License applies. [Comfy-Org model card](https://huggingface.co/Comfy-Org/MiniMax-H3/blob/e5eb578a89295337b8ff433a035929ce0279e0b6/README.md)
+
+In Olm, use the Qwen NVFP4 AWQ encoder and FP16 video VAE from `h3`.
+The FL2VA loader also uses the FP32 audio VAE from `h3`. Select the adapters
+and BF16 upscaler from the corresponding official refiner alias. Extract
+FL2VA's Sharp tensor from the local INT8 Ref2VA file with
+`fetch_sharp_table.py --source-model`. Prepare IC's `ic_time.safetensors` from
+the original `base_model/transformer_ref` shards using Olm's helper. Runtime
+compatibility on the 5090 remains unverified. [Pinned Olm setup](https://github.com/o-l-l-i/ComfyUI-Olm-Open-H3-Regenerate-2K/blob/29e5ca9680648797011c4ddc06d38b7f04f1f78d/README.md)
+
 ## Validation and rollout
 
 `nix build .#checks.x86_64-linux.local-models .#checks.x86_64-linux.local-models-activation`
