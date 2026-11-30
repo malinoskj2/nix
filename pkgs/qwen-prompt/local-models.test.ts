@@ -1,6 +1,9 @@
 import assert from 'node:assert/strict'
+import { mkdirSync, writeFileSync } from 'node:fs'
+import { stat } from 'node:fs/promises'
 import test from 'node:test'
 
+import { DEEPSEEK } from './deepseek.ts'
 import { fixture, modelFixtures } from './launcher.fixture.ts'
 import { localEntries, needsLocalModels } from './local-models.ts'
 import { additionalConfiguration } from './open-code.ts'
@@ -26,10 +29,10 @@ test('the local provider prefixes every model name and leaves the rest of the co
   assert.throws(() => additionalConfiguration(1234, 3, {}), /not been validated/u)
 })
 
-test('every local model offers only the efforts the chat templates accept and defaults to xhigh', () => {
+test('local Qwen models offer only the efforts the chat templates accept and default to xhigh', () => {
   const config = additionalConfiguration(1, 2, {
     a: { title: 'A', context: 10, output: 5 },
-    s: { title: 'S', context: 10, output: 5, strata: true },
+    s: { title: 'S', context: 10, output: 5, provider: 'strata' },
   })
   for (const provider of Object.values(config.providers)) {
     for (const model of Object.values(provider.models)) {
@@ -42,7 +45,7 @@ test('every local model offers only the efforts the chat templates accept and de
 test('Strata models get their own provider section served by the same port', () => {
   const config = additionalConfiguration(1234, 2, {
     a: { title: 'A', context: 10, output: 5 },
-    'f-x': { title: 'Flash-Next 20G, 256k', context: 10, output: 5, strata: true },
+    'f-x': { title: 'Flash-Next 20G, 256k', context: 10, output: 5, provider: 'strata' },
   })
   assert.deepEqual(Object.keys(config.providers), ['local', 'local-strata'])
   assert.deepEqual(Object.keys(config.providers.local.models), ['a'])
@@ -51,6 +54,61 @@ test('Strata models get their own provider section served by the same port', () 
   assert.equal(config.providers['local-strata']?.models['f-x']?.name, 'Local · Strata · Flash-Next 20G, 256k')
   assert.equal(config.providers['local-strata']?.settings.baseURL, config.providers.local.settings.baseURL)
   assert.deepEqual(Object.keys(additionalConfiguration(1, 2, { a: { title: 'A', context: 1, output: 1 } }).providers), ['local'])
+})
+
+const deepseekFiles = [
+  ...[1, 2, 3, 4, 5].map(index => `DeepSeek-V4.1-Flash-1017-GSQ-RCO-IQ2_XS-0000${String(index)}-of-00006.gguf`),
+  'DeepSeek-V4.1-Flash-Engram-IQ4_NL.gguf',
+  'DeepSeek-V4.1-Flash-1017-UD-Q8_K_XL-00001-of-00009.gguf',
+]
+
+function deepseekFixture(f: ReturnType<typeof fixture>, options: { enabled: boolean; status: string; complete: boolean }) {
+  const catalog = JSON.parse(f.read('catalog.json'))
+  const readiness = JSON.parse(f.read('readiness.json'))
+  catalog.entries[DEEPSEEK] = { enabled: options.enabled, files: deepseekFiles.map(target => ({ target, size: 4 })) }
+  readiness.entries[DEEPSEEK] = { status: options.status }
+  f.json('catalog.json', catalog)
+  f.json('readiness.json', readiness)
+  mkdirSync(f.path(`by-name/${DEEPSEEK}`), { recursive: true })
+  for (const file of options.complete ? deepseekFiles : deepseekFiles.slice(0, -1)) {
+    writeFileSync(f.path(`by-name/${DEEPSEEK}/${file}`), 'fake')
+  }
+}
+
+for (const [name, options] of [
+  ['disabled', { enabled: false, status: 'ready', complete: true }],
+  ['pending', { enabled: true, status: 'pending', complete: true }],
+  ['incomplete', { enabled: true, status: 'ready', complete: false }],
+] as const) {
+  test(`${name} IQ2_XS is absent from discovery while Qwen stays available`, t => {
+    const f = fixture(t)
+    deepseekFixture(f, options)
+    const { entries } = localEntries(settings(f.env))
+    assert.equal(entries[DEEPSEEK], undefined)
+    assert(entries[modelFixtures.dense.regular[0]])
+  })
+}
+
+test('OpenCode lists IQ2_XS without loading it and routes the first streaming request under one lease', { timeout }, async t => {
+  const f = fixture(t)
+  deepseekFixture(f, { enabled: true, status: 'ready', complete: true })
+  const overrides = { ...local, EXPECT_VRAM: 'exclusive', LOCAL_CHAT_MODEL: DEEPSEEK }
+  const listing = await f.run('opencode-local', ['models'], overrides).result
+  assert.equal(listing.code, 5, listing.stderr)
+  assert.partialDeepStrictEqual(JSON.parse(captured(f).content ?? ''), { providers: {
+    'local-deepseek': { models: { [DEEPSEEK]: { limit: { context: 8192, output: 1024 } } } },
+    local: { models: { [modelFixtures.dense.regular[0]]: { limit: { context: 262144 } } } },
+  } })
+  assert.deepEqual(f.events(), [])
+  await assert.rejects(stat(f.path('deepseek-pack.json')), { code: 'ENOENT' })
+  const launch = await f.run('opencode-local', ['run', '--model', `local-deepseek/${DEEPSEEK}`, 'deepseek fixture'], overrides).result
+  assert.equal(launch.code, 5, launch.stderr)
+  assert.deepEqual(f.events(), ['queued', 'acquire', 'release'])
+  assert(f.released())
+  assert((await stat(f.path('deepseek-server.json'))).isFile())
+  const pack: unknown = JSON.parse(f.read('deepseek-pack.json'))
+  assert(pack && typeof pack === 'object' && 'pack' in pack && typeof pack.pack === 'string')
+  await assert.rejects(stat(pack.pack), { code: 'ENOENT' })
 })
 
 test('ready models are listed and an unbuilt Strata pack is only noted as unbuilt', t => {

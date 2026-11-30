@@ -1,5 +1,6 @@
 import { replaceProcess, requireCommands } from './processes.ts'
-import { BONSAI, BONSAI_LONG, DENSE_LONG, MOE_PROFILES, moeBooking, preparedPack, resolveModel } from './models.ts'
+import { BONSAI, BONSAI_LONG, DENSE_LONG, MOE_PROFILES, enabledModel, moeBooking, preparedPack, resolveModel } from './models.ts'
+import { DEEPSEEK, DEEPSEEK_CONTEXT, DEEPSEEK_FIRST_SHARD, DEEPSEEK_OUTPUT } from './deepseek.ts'
 import { additionalConfiguration, checkedOpenCode, verifyOpenCodeStartupModel, withStartupModel } from './open-code.ts'
 import type { ListedModel } from './open-code.ts'
 import { serveOpenCode } from './interactive.ts'
@@ -60,6 +61,7 @@ export function localEntries(config: Settings): { entries: Record<string, Entry>
         entries[`${alias}-${name}`] = {
           profile: {
             title: label, context: profile.context, output: 4096, booking: moeBooking(profile),
+            provider: 'strata',
             backend: { mode: 'moe', profile, pack, env: config.env, name: `strata-${alias}-${name}` },
           },
           model, title: `OpenCode · ${label}`, bonsai: false, moe: true,
@@ -67,6 +69,19 @@ export function localEntries(config: Settings): { entries: Record<string, Entry>
       }
     })
   }
+  const deepseekTitle = 'DeepSeek V4.1 Flash IQ2_XS'
+  attempt(deepseekTitle, () => {
+    if (!enabledModel(config, DEEPSEEK)) return
+    const model = resolveModel(config, [DEEPSEEK, DEEPSEEK_FIRST_SHARD])
+    requireCommands(config.env, 'strata-dsv41', 'strata-dsv41-pack', 'strata-dsv41-server')
+    entries[DEEPSEEK] = {
+      profile: {
+        title: deepseekTitle, context: DEEPSEEK_CONTEXT, output: DEEPSEEK_OUTPUT,
+        provider: 'deepseek', booking: ['--exclusive'], backend: { mode: 'deepseek' },
+      },
+      model, title: `OpenCode · ${deepseekTitle}`, bonsai: false, moe: false,
+    }
+  })
   return { entries, skipped, unbuilt }
 }
 
@@ -146,7 +161,7 @@ export async function runLocalModels(config: Settings, argv: readonly string[]):
     const major = checkedOpenCode(internal.env, opencode)
     const found = localEntries(internal)
     if (Object.keys(found.entries).length === 0) throw new Error('no local model is ready')
-    const listed: Record<string, ListedModel> = Object.fromEntries(Object.entries(found.entries).map(([alias, entry]) => [alias, { ...entry.profile, strata: entry.moe }]))
+    const listed: Record<string, ListedModel> = Object.fromEntries(Object.entries(found.entries).map(([alias, entry]) => [alias, entry.profile]))
     const existing = config.env['OPENCODE_CONFIG_CONTENT']
     const configure = (port: number) => merged(existing, additionalConfiguration(port, major, listed))
     configure(0)

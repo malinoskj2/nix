@@ -6,6 +6,7 @@
   python3,
   runCommand,
   strata,
+  strata-dsv41,
   symlinkJoin,
   unstable,
   util-linux,
@@ -78,7 +79,7 @@ symlinkJoin {
   passthru.opencode = writeShellApplication {
     name = "opencode";
     text = ''
-      export QWEN_LOCAL_TOOLS=${lib.makeBinPath runtimeInputs}
+      export QWEN_LOCAL_TOOLS=${lib.makeBinPath (runtimeInputs ++ [ strata-dsv41 ])}
       export QWEN_LOCAL_OPENCODE=${lib.getExe unstable.opencode}
       exec ${lib.getExe nodejs-slim_24} ${runtime}/main.mjs local "$@"
     '';

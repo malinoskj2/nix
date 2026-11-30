@@ -10,7 +10,7 @@ export interface ListedModel {
   title: string
   context: number
   output: number
-  strata?: boolean
+  provider?: 'strata' | 'deepseek'
 }
 
 function configObject(value: unknown): Record<string, unknown> {
@@ -168,7 +168,8 @@ export function configuration(port: number, major: number,
   }
 }
 
-export function localProvider(port: number, models: Record<string, ListedModel>, prefix = ''): OpenCodeConfiguration['providers']['local-qwen'] {
+export function localProvider(port: number, models: Record<string, ListedModel>, prefix = '',
+  efforts: readonly [string, ...string[]] = REASONING_EFFORTS): OpenCodeConfiguration['providers']['local-qwen'] {
   return {
     package: '@opencode/ai/providers/openai-compatible',
     name: 'Local Qwen',
@@ -177,20 +178,27 @@ export function localProvider(port: number, models: Record<string, ListedModel>,
     models: Object.fromEntries(Object.entries(models).map(([name, model]) => [name, {
       name: `${prefix}${model.title}`,
       limit: { context: model.context, output: model.output },
-      settings: { reasoningEffort: REASONING_EFFORTS[0] },
-      capabilities: { reasoning: { supported: true, effort: [...REASONING_EFFORTS].reverse() } },
+      settings: { reasoningEffort: efforts[0] },
+      capabilities: { reasoning: { supported: true, effort: [...efforts].reverse() } },
     }])),
   }
 }
 
-export function additionalConfiguration(port: number, major: number, models: Record<string, ListedModel>) {
+export function additionalConfiguration(port: number, major: number, models: Record<string, ListedModel>): {
+  $schema: string
+  providers: Record<string, OpenCodeConfiguration['providers']['local-qwen']>
+} {
   if (major !== 2) throw new Error(`OpenCode major version ${String(major)} has not been validated by this runner`)
-  const only = (strata: boolean) => Object.fromEntries(Object.entries(models).filter(([, model]) => Boolean(model.strata) === strata))
+  const only = (provider?: ListedModel['provider']) => Object.fromEntries(Object.entries(models).filter(([, model]) => model.provider === provider))
   const providers: Record<string, OpenCodeConfiguration['providers']['local-qwen']> = {
-    local: { ...localProvider(port, only(false), 'Local · '), name: 'Local' },
+    local: { ...localProvider(port, only(), 'Local · '), name: 'Local' },
   }
-  const strata = only(true)
+  const strata = only('strata')
   if (Object.keys(strata).length) providers['local-strata'] = { ...localProvider(port, strata, 'Local · Strata · '), name: 'Local - Strata' }
+  const deepseek = only('deepseek')
+  if (Object.keys(deepseek).length) {
+    providers['local-deepseek'] = { ...localProvider(port, deepseek, 'Local · ', ['medium', 'low']), name: 'Local - DeepSeek' }
+  }
   return { $schema: 'https://opencode.ai/config.json', providers }
 }
 

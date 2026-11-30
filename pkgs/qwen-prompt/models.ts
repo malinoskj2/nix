@@ -4,6 +4,7 @@ import { basename, dirname, join } from 'node:path'
 import { isDeepStrictEqual } from 'node:util'
 
 import type { Selection } from './arguments.ts'
+import { deepseekCommand } from './deepseek.ts'
 import { hasCode, lockFile, start, stop, waitFor, which } from './processes.ts'
 import type { Command } from './processes.ts'
 import type { Settings } from './settings.ts'
@@ -62,6 +63,11 @@ function json(path: string): unknown {
 
 function entries(path: string): Record<string, unknown> {
   return record(record(json(path))['entries'])
+}
+
+export function enabledModel(config: Settings, alias: string): boolean {
+  const entry = entries(join(config.models, 'catalog.json'))[alias]
+  return entry !== undefined && record(entry)['enabled'] === true
 }
 
 function files(entry: unknown) {
@@ -190,7 +196,9 @@ interface Server {
   alias: string
 }
 
-type Backend = { mode: 'dense'; kv?: 'q4_0' | 'q8_0' } | { mode: 'moe'; profile: MoeProfile; pack: string; env: NodeJS.ProcessEnv; name?: string }
+type Backend = { mode: 'dense'; kv?: 'q4_0' | 'q8_0' }
+  | { mode: 'moe'; profile: MoeProfile; pack: string; env: NodeJS.ProcessEnv; name?: string }
+  | { mode: 'deepseek' }
 
 export async function serverCommand(server: Server, backend: Backend): Promise<Command> {
   const { model, port, key, context, directory, alias } = server
@@ -201,6 +209,7 @@ export async function serverCommand(server: Server, backend: Backend): Promise<C
       ...(backend.kv ? ['--flash-attn', 'on', '--cache-type-k', backend.kv, '--cache-type-v', backend.kv] : [])]
   }
 
+  if (backend.mode === 'deepseek') return deepseekCommand(server)
   const { profile, pack } = backend
   const { executable, root } = strataBuild(backend.env)
   const share = join(root, 'share', 'strata', 'terminal')
