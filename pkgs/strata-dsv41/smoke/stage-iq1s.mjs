@@ -28,7 +28,10 @@ if (mode === '--sandbox-plan') {
     'Expected a writable /mnt/scratch ext4 filesystem with the configured UUID')
   assert.equal(mount(['--target', root, '--output', 'UUID']), uuid, 'Model root must be on scratch')
 }
-assert.match(mount(['--target', '/mnt/media-models', '--output', 'TARGET,FSTYPE']), /^\/mnt\/media-models nfs4?$/u)
+const mediaMount = mount([
+  '--target', '/mnt/media-models', '--types', 'nfs,nfs4', '--output', 'TARGET,SOURCE,FSTYPE',
+])
+assert.match(mediaMount, /^\/mnt\/media-models 192\.168\.1\.200:\/media\/models nfs4?$/u)
 
 const entry = JSON.parse(readFileSync(sourceCatalog, 'utf8')).entries[alias]
 const readiness = JSON.parse(readFileSync(join(root, 'readiness.json'), 'utf8')).entries[alias]
