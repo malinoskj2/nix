@@ -41,9 +41,10 @@
   wallpaper.launcher.enable = true;
 
   services.local-models = {
-    root = "/mnt/ext-ssd/models";
+    root = "/mnt/scratch/models";
+    autoSync = false;
     stores = {
-      external = "/mnt/ext-ssd/models";
+      external = config.services.local-models.root;
       install = "${config.xdg.dataHome}/model-stores/install";
       media = "/mnt/media-models";
     };

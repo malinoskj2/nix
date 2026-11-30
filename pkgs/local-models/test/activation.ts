@@ -22,6 +22,7 @@ function readObject(path: string): Record<string, unknown> {
 const activation = readFileSync(value('ACTIVATION'), 'utf8')
 const service = readObject(value('SERVICE'))
 const path = readObject(value('PATH_UNIT'))
+const autoSync = value('AUTO_SYNC') === 'yes'
 for (const unit of [service, path]) {
   const install = unit['Install']
   if (install !== undefined) assert.equal(object(install)['WantedBy'], undefined)
@@ -51,7 +52,7 @@ try {
   assert(!existsSync(root) && !existsSync(store) && !existsSync(log), 'Dry run must not enqueue anything')
   for (let index = 0; index < 2; index++) {
     execFileSync(bash, ['-c', script], { env })
-    assert(existsSync(join(root, '.state/pending')))
+    assert.equal(existsSync(join(root, '.state/pending')), autoSync)
     const consumer = object(readObject(join(root, 'catalog.json'))['entries'])
     const retained = object(readObject(join(root, '.state/retained.json'))['entries'])
     assert(Object.values(consumer).every((entry) => object(entry)['enabled'] === true))
@@ -60,12 +61,16 @@ try {
     assert(existsSync(store))
     assert(!existsSync(join(root, 'readiness.json')), 'Activation must not run downloads inline')
   }
-  const requests = readFileSync(log, 'utf8').trimEnd().split('\n')
-  assert.equal(requests.length, 4, 'Unchanged switches must also enqueue a sync')
-  assert(requests.every((request) => request.includes('--user start --no-block local-models-sync.')))
+  if (autoSync) {
+    const requests = readFileSync(log, 'utf8').trimEnd().split('\n')
+    assert.equal(requests.length, 4, 'Unchanged switches must also enqueue a sync')
+    assert(requests.every((request) => request.includes('--user start --no-block local-models-sync.')))
+  } else {
+    assert(!existsSync(log), 'Paused synchronization must not start either unit')
+  }
 } finally {
   rmSync(home, { recursive: true, force: true })
 }
 process.stdout.write(
-  'Rendered activation passes dry-run, first-switch, unchanged-switch and nonblocking request checks\n',
+  'Rendered activation passes dry-run, first-switch, unchanged-switch and sync policy checks\n',
 )

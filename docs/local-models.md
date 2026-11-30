@@ -3,15 +3,17 @@
 The `home` Home Manager profile declares the catalog in
 `pkgs/local-models/catalog.json`, plus Real-ESRGAN files supplied by Nix.
 Large weights live in `services.local-models.root`, outside the Nix store. It
-defaults to `~/.local/share/models`; `home` puts it on the external USB SSD at
-`/mnt/ext-ssd/models` (`hosts/home/external-ssd.nix`). Activation links the
+defaults to `~/.local/share/models`. The `home` profile uses the internal scratch SSD at
+`/mnt/scratch/models` (`hosts/home/scratch-ssd.nix`). Activation links the
 catalog and this README into the root, and skips synchronization while the
 drive is absent.
 
 This change does not deploy itself, download the bulk catalog during a build,
 install model runtimes, or claim that available files have passed inference tests.
 
-After an authorized `nh os switch`, activation queues a background oneshot:
+Profiles with `services.local-models.autoSync` enabled queue a background job on
+activation. The `home` profile currently leaves that job paused. Check readiness
+with `local-models status`. When you are ready to resume downloads, run:
 
 ```sh
 local-models status
@@ -42,7 +44,7 @@ writes both into the deployed catalog. `home` has three:
 
 | Store | Path | Holds |
 | --- | --- | --- |
-| `external` (default) | `/mnt/ext-ssd/models`, the root itself | every entry without `store` |
+| `external` (default) | `/mnt/scratch/models`, the root itself | every entry without `store` |
 | `install` | `~/.local/share/model-stores/install` on the NVMe system drive | entries with `"store": "install"` |
 | `media` | `/mnt/media-models`, the media host's `/media/models` over NFS | entries with `"store": "media"` |
 
@@ -56,8 +58,8 @@ the new store. An entry whose store can't be
 created or written reports `missing` without affecting other stores.
 Activation creates every store directory. `HF_HUB_CACHE` points only at the
 root's cache, so reach entries in other stores through `by-name`.
-The root stays on the external drive, so while it is unplugged the aliases
-for `install` and `media` entries are unreachable too, though their weights remain.
+If the scratch filesystem is unavailable, the `install` and `media` aliases
+are unreachable. Their weights remain in their respective stores.
 
 ### The media host's store
 
@@ -323,7 +325,7 @@ builds the Node package and runs fixture tests with generated files and
 loopback HTTP. The package check covers offline reuse, repair, import, resume,
 lock contention and recovery, Parquet reference extraction, and pruning. The
 activation check verifies the rendered systemd units and exercises dry runs,
-first and repeated activation, and nonblocking requests in a temporary home.
+first and repeated activation, and the profile's sync policy in a temporary home.
 `nix fmt` formats/lints the code. Evaluate/build the affected host before an
 authorized switch. No evaluation/build/test should request the bulk catalog.
 

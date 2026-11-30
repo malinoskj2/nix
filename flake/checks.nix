@@ -157,6 +157,7 @@
                   builtins.toJSON home.systemd.user.paths.local-models-sync
                 );
                 MODEL_ROOT = home.services.local-models.root;
+                AUTO_SYNC = if home.services.local-models.autoSync then "yes" else "no";
                 INSTALL_STORE = home.services.local-models.stores.install;
                 SYSTEMCTL = "${pkgs.systemd}/bin/systemctl";
                 TEST_BASH = "${pkgs.bash}/bin/bash";

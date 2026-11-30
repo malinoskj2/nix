@@ -64,6 +64,11 @@ in
 {
   options.services.local-models = {
     historical = lib.mkEnableOption "historical TikTok model downloads";
+    autoSync = lib.mkOption {
+      type = lib.types.bool;
+      default = true;
+      description = "Request and start model synchronization on Home Manager activation.";
+    };
     root = lib.mkOption {
       type = lib.types.str;
       default = "${config.xdg.dataHome}/models";
@@ -199,13 +204,15 @@ in
         run ln -sfn ${catalog}/catalog.json ${root}/catalog.json
         run ln -sfn ${catalog}/retained.json ${root}/.state/retained.json
         run ln -sfn ${../../../docs/local-models.md} ${root}/README.md
-        run ${executable} request --root ${root}
-        # Units have been linked and the user manager reloaded. No boot/timer job.
-        if [ -z "''${DRY_RUN_CMD:-}" ]; then
-          ${pkgs.systemd}/bin/systemctl --user start --no-block local-models-sync.path || true
-          ${pkgs.systemd}/bin/systemctl --user start --no-block local-models-sync.service || true
-          echo "Model synchronization requested; run local-models status or journalctl --user -u local-models-sync"
-        fi
+        ${lib.optionalString cfg.autoSync ''
+          run ${executable} request --root ${root}
+          # Units have been linked and the user manager reloaded.
+          if [ -z "''${DRY_RUN_CMD:-}" ]; then
+            ${pkgs.systemd}/bin/systemctl --user start --no-block local-models-sync.path || true
+            ${pkgs.systemd}/bin/systemctl --user start --no-block local-models-sync.service || true
+            echo "Model synchronization requested; run local-models status or journalctl --user -u local-models-sync"
+          fi
+        ''}
       fi
     '';
   };

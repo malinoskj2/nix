@@ -191,7 +191,7 @@ Agents here run without permission prompts, but Claude Code still asks before an
 ## Local model storage
 
 New sandboxes mount the host's model root (`$MODEL_ROOT`, on `home`
-`/mnt/ext-ssd/models`) and every other weight store it links into (on `home`
+`/mnt/scratch/models`) and every other weight store it links into (on `home`
 `/home/jesse/.local/share/model-stores/install` and the media host's NFS
 store `/mnt/media-models`, which is missing when the media server was
 unreachable at startup) read-only at the same paths. `MODEL_ROOT`,
