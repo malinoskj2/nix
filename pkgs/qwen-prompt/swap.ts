@@ -116,7 +116,7 @@ export async function startSwap(config: SwapConfig, options: {
 }): Promise<Swap> {
   const { directory, port, signal, follow } = options
   const path = join(directory, 'llama-swap.json')
-  await writeFile(path, JSON.stringify(config))
+  await writeFile(path, JSON.stringify(config), { flag: 'wx', mode: 0o600 })
   signal.throwIfAborted()
   const command = guarded(['llama-swap', '-config', path, '-listen', `127.0.0.1:${String(port)}`],
     { ownChild: true, mergeOutput: follow !== undefined })

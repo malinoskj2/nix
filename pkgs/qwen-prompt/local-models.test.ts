@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { mkdirSync, writeFileSync } from 'node:fs'
-import { stat } from 'node:fs/promises'
+import { readFile, readdir, stat } from 'node:fs/promises'
+import { join } from 'node:path'
 import test from 'node:test'
 
 import { DEEPSEEK } from './deepseek.ts'
@@ -92,11 +93,11 @@ for (const [name, options] of [
 test('OpenCode lists IQ2_XS without loading it and routes the first streaming request under one lease', { timeout }, async t => {
   const f = fixture(t)
   deepseekFixture(f, { enabled: true, status: 'ready', complete: true })
-  const overrides = { ...local, EXPECT_VRAM: 'exclusive', LOCAL_CHAT_MODEL: DEEPSEEK }
+  const overrides = { ...local, EXPECT_VRAM: 'exclusive', LOCAL_CHAT_MODEL: DEEPSEEK, STRATA_API_KEY: 'conflicting-key' }
   const listing = await f.run('opencode-local', ['models'], overrides).result
   assert.equal(listing.code, 5, listing.stderr)
   assert.partialDeepStrictEqual(JSON.parse(captured(f).content ?? ''), { providers: {
-    'local-deepseek': { models: { [DEEPSEEK]: { limit: { context: 8192, output: 1024 } } } },
+    'local-deepseek': { models: { [DEEPSEEK]: { limit: { context: 65536, output: 1024 } } } },
     local: { models: { [modelFixtures.dense.regular[0]]: { limit: { context: 262144 } } } },
   } })
   assert.deepEqual(f.events(), [])
@@ -106,6 +107,14 @@ test('OpenCode lists IQ2_XS without loading it and routes the first streaming re
   assert.deepEqual(f.events(), ['queued', 'acquire', 'release'])
   assert(f.released())
   assert((await stat(f.path('deepseek-server.json'))).isFile())
+  const key = await readFile(f.path('deepseek-test-key'), 'utf8')
+  assert(!launch.stdout.includes(key) && !launch.stderr.includes(key), 'session key leaked via terminal output')
+  const logs = f.path('state/qwen-prompt')
+  const files = await readdir(logs, { recursive: true })
+  assert(files.some(file => file.endsWith('.log')))
+  for (const file of files.filter(file => file.endsWith('.log'))) {
+    assert(!(await readFile(join(logs, file), 'utf8')).includes(key), 'session key leaked via a log')
+  }
   const pack: unknown = JSON.parse(f.read('deepseek-pack.json'))
   assert(pack && typeof pack === 'object' && 'pack' in pack && typeof pack.pack === 'string')
   await assert.rejects(stat(pack.pack), { code: 'ENOENT' })

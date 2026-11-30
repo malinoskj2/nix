@@ -198,18 +198,20 @@ interface Server {
 
 type Backend = { mode: 'dense'; kv?: 'q4_0' | 'q8_0' }
   | { mode: 'moe'; profile: MoeProfile; pack: string; env: NodeJS.ProcessEnv; name?: string }
-  | { mode: 'deepseek' }
+  | { mode: 'deepseek'; env: NodeJS.ProcessEnv }
 
 export async function serverCommand(server: Server, backend: Backend): Promise<Command> {
   const { model, port, key, context, directory, alias } = server
-  const listen = ['--host', '127.0.0.1', '--port', String(port), '--api-key', key]
+  const listen = ['--host', '127.0.0.1', '--port', String(port)]
   if (backend.mode === 'dense') {
-    return ['llama-server', '--model', model, '--alias', alias, ...listen, '--ctx-size', String(context),
+    const keyFile = join(directory, `${alias}.key`)
+    await writeFile(keyFile, `${key}\n`, { flag: 'wx', mode: 0o600 })
+    return ['llama-server', '--model', model, '--alias', alias, ...listen, '--api-key-file', keyFile, '--ctx-size', String(context),
       '--parallel', '1', '--threads', '4', '--n-gpu-layers', '99', '--jinja',
       ...(backend.kv ? ['--flash-attn', 'on', '--cache-type-k', backend.kv, '--cache-type-v', backend.kv] : [])]
   }
 
-  if (backend.mode === 'deepseek') return deepseekCommand(server)
+  if (backend.mode === 'deepseek') return deepseekCommand(server, backend.env)
   const { profile, pack } = backend
   const { executable, root } = strataBuild(backend.env)
   const share = join(root, 'share', 'strata', 'terminal')
@@ -221,6 +223,7 @@ export async function serverCommand(server: Server, backend: Backend): Promise<C
     exe: executable,
     cwd: share,
     model_name: 'qwen',
+    api_key: key,
     tokenizer: join(pack, 'tokenizer'),
     log: join(directory, `${name}-engine.log`),
     args: [
@@ -230,6 +233,6 @@ export async function serverCommand(server: Server, backend: Backend): Promise<C
       '--resident-experts', '--resident-budget-gib', String(profile.ram), '--conversation-cache-mib',
       String(profile.conversations * 1024), '--ple-io', 'direct',
     ],
-  }))
+  }), { flag: 'wx', mode: 0o600 })
   return ['strata-server', '--engine', 'strata', '--config', path, ...listen, '--offline']
 }

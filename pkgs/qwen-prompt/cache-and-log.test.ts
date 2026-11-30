@@ -117,7 +117,7 @@ test('the dense server quantizes both KV caches only when asked', async t => {
   const f = packFixture(t)
   const server = { model: f.model, key: 'key', port: 1, directory: f.root, context: 262144, alias: 'qwen' }
   const plain = await serverCommand(server, { mode: 'dense' })
-  const quantized = await serverCommand(server, { mode: 'dense', kv: 'q4_0' })
+  const quantized = await serverCommand({ ...server, alias: 'quantized-qwen' }, { mode: 'dense', kv: 'q4_0' })
   assert(!plain.includes('--cache-type-k'))
   assert(!plain.includes('--flash-attn'))
   assert.deepEqual(quantized.slice(-6), ['--flash-attn', 'on', '--cache-type-k', 'q4_0', '--cache-type-v', 'q4_0'])
