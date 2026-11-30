@@ -1,4 +1,8 @@
-{ config, ... }:
+{ config, osConfig, ... }:
+let
+  scratchMount = "/mnt/scratch";
+  scratchFs = osConfig.fileSystems.${scratchMount};
+in
 {
   imports = [
     ../global
@@ -41,8 +45,9 @@
   wallpaper.launcher.enable = true;
 
   services.local-models = {
+    autoSync = false;
     stores = {
-      external = "/mnt/ext-ssd/models";
+      scratch = "${scratchMount}/models";
       install = "${config.xdg.dataHome}/model-stores/install";
       media = "/mnt/media-models";
     };
@@ -58,12 +63,12 @@
     # The media host's drive also takes its media downloads.
     storeReserves.media = 1024;
     cacheTiers = {
-      external = {
-        store = "external";
-        mount = "/mnt/ext-ssd";
+      scratch = {
+        store = "scratch";
+        mount = scratchMount;
         mountSpec = {
-          types = [ "ext4" ];
-          source = "/dev/disk/by-label/ext-ssd";
+          types = [ scratchFs.fsType ];
+          source = scratchFs.device;
         };
         maxBytes = 860000000000;
         modelBelowBytes = 200000000000;

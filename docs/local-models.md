@@ -7,7 +7,9 @@ deployed catalog, readiness report, usage history, and model aliases. The
 media host holds the canonical weights. The two local drives hold copies
 selected by use.
 
-After an authorized `nh os switch`, activation queues a background oneshot:
+Profiles with `services.local-models.autoSync` enabled queue a background job on
+activation. The `home` profile currently leaves that job paused. Check readiness
+with `local-models status`. When you are ready to resume downloads, run:
 
 ```sh
 local-models status
@@ -35,13 +37,13 @@ accessing download endpoints or pruning. Use this command for cutover staging.
 | Tier | Path | Limit |
 | --- | --- | --- |
 | Install drive | `~/.local/share/model-stores/install/tier-cache` | Models smaller than 50 GB. The 200 GB total includes the legacy install store and existing Strata packs on that filesystem. |
-| External SSD | `/mnt/ext-ssd/models/tier-cache` | Models smaller than 200 GB. Cached copies and legacy model files share an 860 GB budget. |
+| Scratch SSD | `/mnt/scratch/models/tier-cache` | Models smaller than 200 GB. Cached copies and legacy model files share an 860 GB budget. |
 | Media | `/mnt/media-models`, the media host's `/media/models` over NFS | Canonical storage for every catalog entry. Models that cannot be cached stream from this tier. |
 
 Limits use decimal GB. The cache keeps 10 GB free on each local filesystem
 after staging a copy. A composite alias counts the full size of its files
-and nested views. DeepSeek exceeds the external limit. Flash-Next weights
-and generated Strata packs are eligible for the external SSD only.
+and nested views. DeepSeek exceeds the scratch limit. Flash-Next weights
+and generated Strata packs are eligible for the scratch SSD only.
 
 Use `local-models run ALIAS -- COMMAND` for host loads. It chooses the fastest
 available copy and holds a lease until the command exits. Open
@@ -57,28 +59,28 @@ request the corresponding alias. Use `$MODEL_ROOT/source-by-name` for
 direct media access. The familiar `$MODEL_ROOT/by-name` points to a
 complete cached copy when selected and to the canonical view otherwise.
 
-The first load can fill the external cache. Each launch adds one to the
-model's usage score, which halves every seven days without use. An external
+The first load can fill the scratch cache. Each launch adds one to the
+model's usage score, which halves every seven days without use. An scratch
 hit can promote after the score reaches 1.5. When a tier is full, it evicts
 lower-scoring copies in order, with oldest use breaking a tie. The install
-tier's external backing copy stays reserved so demotion leaves a usable
-external copy. Set `"cachePinned": true` in a catalog entry to protect its
+tier's scratch backing copy stays reserved so demotion leaves a usable
+scratch copy. Set `"cachePinned": true` in a catalog entry to protect its
 cache copies. Eviction also checks for leases, open files, and mappings.
 
 To copy a ready catalog model into a specific cache on the host, run
-`local-models cache ALIAS --tier external|install`. For example:
+`local-models cache ALIAS --tier scratch|install`. For example:
 
 ```sh
-local-models cache qwen3.8-27b --tier external
+local-models cache qwen3.8-27b --tier scratch
 local-models cache qwen3.8-27b --tier install
 ```
 
 The command prints the requested tier's usable path on success, including
 when the copy is already complete. Install placement keeps or creates the
-external backing copy. Manual placement does not count as a load or pin the
+scratch backing copy. Manual placement does not count as a load or pin the
 model. It can evict eligible copies in usage order even for a model that has
 never run. Size limits, capacity, and eviction protections still apply. If
-install placement fails after external placement succeeds, the external copy
+install placement fails after scratch placement succeeds, the scratch copy
 remains available and the command exits with an error. The command does not
 start inference, reserve a GPU, download models, or write to media. Use
 `local-models run` to hold a lease during a load.
@@ -101,8 +103,11 @@ root of its 14 TB drive and exports it over NFS to `home` only, like
 returns I/O errors instead of hanging, and boot never waits for it.
 
 The host requires the expected NFS export at the exact media mount point and
-the labeled ext4 device at the external SSD mount point. Writers open the
+the ext4 device with UUID `c9a382d4-e7d4-4d91-b4e5-2bf9cb464110` at `/mnt/scratch`. Writers open the
 verified directory and use that handle throughout staging and publication.
+If scratch is missing or another device is mounted there, scratch placement
+fails. Existing install copies and direct media loads remain available when
+their respective stores are readable.
 The synchronizer and Strata publisher share a lock and keep 1 TiB free on
 media for the media host's own downloads.
 
@@ -255,7 +260,7 @@ remain outside sandbox mounts.
 | Qwen3.8 coding/chat | `by-name/qwen3.8-27b/Qwen3.8-27B-Q5_K_M.gguf`; llama.cpp from the locked nixpkgs is the candidate runtime. `qwen-prompt` runs it one-shot at 16k; `qwen-opencode` serves it on demand at 256k (Q4_0 KV cache) and unloads it when idle ([GPU reservations](gpu-scheduler.md#interactive-qwen-in-opencode)). On `home`, plain `opencode` is the same launcher: for chat-shaped invocations it starts its own llama-swap and lists every ready local profile as "Local · ..." beside Venice; each still loads under its own `gpu-run`. Flash-Next appears once `qwen-opencode --moe` has built its pack. |
 | Ternary Bonsai 2.5 27B | `by-name/ternary-bonsai-2.5-27b/Ternary-Bonsai-2.5-27B-Q2_0.gguf`. Launch `qwen-opencode --bonsai` for the 256k text profile (Q8_0 KV cache). The public Apache 2.0 release uses stock llama.cpp b11556 or newer for Q2_0. The separate PTQ1_0 and PQ2_0 packings use Prism ML's fork. [Prism ML release](https://huggingface.co/prism-ml/Ternary-Bonsai-2.5-27B-GGUF) |
 | Qwen3.8 uncensored | `by-name/qwen3.8-27b-uncensored/Qwen3.8-27B-Uncensored-Q5_K_M.gguf`; `qwen-opencode --uncensored` uses the same 256k text profile as regular Qwen. The alias also includes `mmproj-Qwen3.8-27B-Uncensored-f16.gguf` for vision. Gated Hub access is required; llama.cpp loading, tools and peak VRAM remain unverified. |
-| Qwen3.8-Flash-Next (Strata) | `by-name/qwen3.8-flash-next/`: ISTA-DASLab's GSQ-RCO IQ3_XXS in two shards, the weights and the 28.8 GB n-gram table, plus `mtp/` (the MTP draft pack from SC117's repository, since the GSQ-RCO files carry no MTP head). `by-name/qwen3.8-flash-next-uncensored/` is SC117's abliteration of the same file, sharing the n-gram blob and the draft pack. Both are stored on media and can be cached on the external SSD. Strata only: `qwen-prompt --moe` and `qwen-opencode --moe` serve them in its resident low-RAM mode, from a versioned pack built on media with `iq_pack.py --experts-bin` or imported from a matching legacy pack. |
+| Qwen3.8-Flash-Next (Strata) | `by-name/qwen3.8-flash-next/`: ISTA-DASLab's GSQ-RCO IQ3_XXS in two shards, the weights and the 28.8 GB n-gram table, plus `mtp/` (the MTP draft pack from SC117's repository, since the GSQ-RCO files carry no MTP head). `by-name/qwen3.8-flash-next-uncensored/` is SC117's abliteration of the same file, sharing the n-gram blob and the draft pack. Both are stored on media and can be cached on the scratch SSD. Strata only: `qwen-prompt --moe` and `qwen-opencode --moe` serve them in its resident low-RAM mode, from a versioned pack built on media with `iq_pack.py --experts-bin` or imported from a matching legacy pack. |
 | SAM 3 / SAM 3.1 | Pass the selected `.pt` file explicitly to the separately pinned Meta implementation; preserve its bundled BPE. Do not use a Transformers safetensors loader on these files. Video/object-count memory checks remain required. |
 | BiRefNet | Snapshot includes pinned custom code/configuration. Review that code in a separate runtime; verify offline loading does not fetch a pretrained backbone. No automatic requirements installation. |
 | SkinTokens / UniRig / Diff3F | Catalog files are available through aliases; configure upstream local paths and validate separate Python/CUDA/Blender environments. SkinTokens preserves `models/Qwen3-0.6B/`; UniRig includes OPT-350m configuration only, with `llm.pretrained_model_name_or_path` pointing at its `opt-350m/` view. Diff3F remains unresolved until DINOv2's published artifact is verified. |
@@ -312,7 +317,7 @@ builds the Node package and runs fixture tests with generated files and
 loopback HTTP. The package check covers offline reuse, repair, import, resume,
 lock contention and recovery, Parquet reference extraction, and pruning. The
 activation check verifies the rendered systemd units and exercises dry runs,
-first and repeated activation, and nonblocking requests in a temporary home.
+first and repeated activation, and the profile's sync policy in a temporary home.
 `nix fmt` formats/lints the code. Evaluate/build the affected host before an
 authorized switch. No evaluation/build/test should request the bulk catalog.
 

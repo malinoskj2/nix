@@ -21,7 +21,7 @@ const usage = `Usage: local-models {sync,import-only,request,status,validate,pru
   --dry-run              List prune candidates without deleting them
   import-only            Import verified local files without downloads or pruning
   run ALIAS... -- CMD    Select and lease model paths under MODEL_LOAD_ROOT
-  cache ALIAS --tier external|install
+  cache ALIAS --tier scratch|install
                          Copy a ready model into the requested host cache and print its path
   split SOURCE OUTPUT    Generate consumer and retained catalogs`
 
@@ -226,7 +226,7 @@ async function cacheCommand(options: {
   const [alias] = options.operands
   const tier = cacheTierName.safeParse(options.tier)
   if (alias === undefined || options.operands.length !== 1 || !tier.success || options.extraArguments) {
-    throw new Error('Usage: local-models cache ALIAS --tier external|install')
+    throw new Error('Usage: local-models cache ALIAS --tier scratch|install')
   }
   if (env['LOCAL_MODELS_READ_ONLY'] === '1') throw new Error('cache requires a writable host')
   const catalog = catalogSchema.parse(await readJson(options.catalogPath))

@@ -69,15 +69,15 @@ export interface SyncSettings {
 }
 
 async function legacyMediaStamps(catalog: Catalog, settings: SyncSettings): Promise<Record<string, Signature>> {
-  const external = catalog.cacheTiers?.external
-  if (external === undefined) return {}
-  const path = catalog.stores?.[external.store]
+  const scratch = catalog.cacheTiers?.scratch
+  if (scratch === undefined) return {}
+  const path = catalog.stores?.[scratch.store]
   const source = catalog.stores?.[catalog.defaultStore ?? '']
   if (path === undefined || source === undefined) return {}
   try {
-    if (external.mount !== undefined) {
+    if (scratch.mount !== undefined) {
       const identify = settings.mountIdentity ?? mountIdentity
-      if (await identify(external.mount, external.mountSpec) === undefined) return {}
+      if (await identify(scratch.mount, scratch.mountSpec) === undefined) return {}
     }
     const metadata = join(path, '.state', 'verified.json')
     if (!(await statIfPresent(metadata))?.isFile()) return {}

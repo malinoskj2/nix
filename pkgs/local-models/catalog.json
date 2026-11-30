@@ -410,7 +410,7 @@
       "compatibility": "unverified",
       "loader": "Strata 0.2.22 qwen4exp engine: shard 1 through a pack from tools/iq_pack.py (--experts-bin for --resident-experts), shard 2 as --ple-gguf (the n-gram table, read from disk), mtp/rt as --mtp; the GSQ-RCO GGUF has no MTP head, so the draft pack comes from SC117 (Qwen MTP tensors, the same for its abliterated build)",
       "store": "media",
-      "cacheTier": "external"
+      "cacheTier": "scratch"
     },
     "qwen3.8-flash-next-uncensored": {
       "enabled": true,
@@ -484,7 +484,7 @@
       "compatibility": "unverified",
       "loader": "As qwen3.8-flash-next: SC117's abliteration of the same GSQ-RCO IQ3_XXS. Its n-gram shard is byte-identical to ISTA's, so it is taken from ISTA's repository and shares that blob",
       "store": "media",
-      "cacheTier": "external"
+      "cacheTier": "scratch"
     },
     "qwen-image": {
       "enabled": true,

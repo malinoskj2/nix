@@ -161,7 +161,7 @@ export async function receiveReview(req: IncomingMessage, signal: AbortSignal): 
 
   const { key, round } = await storeReview({
     draft,
-    recipient: publisher.recipient,
+    recipient: { dispatch: publisher.recipient.dispatch, origin: publisher.recipient.origin },
     save: async (path, size) => {
       await pipeline(Readable.from(stream.take(size)), createWriteStream(path, { flags: 'wx' }), { signal });
     },

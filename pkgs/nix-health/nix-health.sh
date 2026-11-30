@@ -4,7 +4,7 @@ usage() {
 Usage: nix-health [--precheck]
 
 Check home's health: failed system and user units, free disk on /, /home,
-/mnt/ext-ssd and the model stores, Orca workers stuck or stopped without
+/mnt/scratch and the model stores, Orca workers stuck or stopped without
 worker_done, Orca workspaces with no activity for 3 days, and dirty or
 off-branch main checkouts (main-checkout-report). Prints only problems,
 then the disk, sccache and last target-sweep numbers, then HEALTHY or
@@ -76,7 +76,7 @@ units() {
 
 disks() {
   local path
-  for path in / /home /mnt/ext-ssd "$model_root" "$model_stores"; do
+  for path in / /home /mnt/scratch "$model_root" "$model_stores"; do
     if [[ ! -d $path ]]; then
       echo "$path: missing"
       continue
@@ -152,7 +152,7 @@ stale() {
 
 disk_numbers() {
   local path dir size
-  for path in / /home /mnt/ext-ssd "$model_root" "$model_stores"; do
+  for path in / /home /mnt/scratch "$model_root" "$model_stores"; do
     [[ -d $path ]] || continue
     df -P -B1G "$path" | awk -v p="$path" 'NR == 2 {printf "%s: %s GiB free of %s GiB (%s used)\n", p, $4, $2, $5}'
   done

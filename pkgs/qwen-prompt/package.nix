@@ -9,6 +9,7 @@
   strata,
   symlinkJoin,
   unstable,
+  util-linux,
   writeShellApplication,
 }:
 let
@@ -98,6 +99,7 @@ symlinkJoin {
         ln -s ${gpu-scheduler.linux} linux.node
         export QWEN_TEST_BIN=${testCommands}/bin
         export QWEN_TEST_OPENCODE=${lib.getExe unstable.opencode}
+        export QWEN_TEST_SCRIPT=${lib.getExe' util-linux "script"}
         export QWEN_TEST_SCHEDULER_BIN=${gpu-scheduler}/bin
         node --test *.test.ts
         touch "$out"

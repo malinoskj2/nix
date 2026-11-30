@@ -58,8 +58,13 @@ interface Pipeline {
   stderr: () => string
 }
 
-function pipeline(command: string, args: readonly string[], env: NodeJS.ProcessEnv, cwd: string): Pipeline {
-  const child = spawn(command, args, { env, cwd, stdio: ['ignore', 'pipe', 'pipe'] })
+function pipeline(command: string, args: readonly string[], options: {
+  env: NodeJS.ProcessEnv
+  cwd: string
+  stdin: 'ignore' | 'pipe'
+}): Pipeline {
+  const { env, cwd, stdin } = options
+  const child = spawn(command, args, { env, cwd, stdio: [stdin, 'pipe', 'pipe'] })
   let stdout = ''
   let stderr = ''
   child.stdout.setEncoding('utf8').on('data', (text: string) => { stdout += text })
@@ -82,7 +87,7 @@ interface Fixture {
   env: NodeJS.ProcessEnv
   pids: () => number[]
   events: () => string[]
-  run: (name: string, args: readonly string[], overrides?: NodeJS.ProcessEnv) => Pipeline
+  run: (name: string, args: readonly string[], overrides?: NodeJS.ProcessEnv, stdin?: 'ignore' | 'pipe') => Pipeline
   startInteractive: (scenario: string, flags?: string[], overrides?: NodeJS.ProcessEnv) => Pipeline
   waitReady: (process: Pipeline) => Promise<void>
   released: () => boolean
@@ -155,8 +160,8 @@ export function fixture(t: TestContext): Fixture {
       await rm(root, { recursive: true, force: true })
     }
   })
-  const run = (name: string, args: readonly string[], overrides: NodeJS.ProcessEnv = {}) => {
-    const child = pipeline(resolve(executable, name), args, { ...env, ...overrides }, root)
+  const run: Fixture['run'] = (name, args, overrides = {}, stdin = 'ignore') => {
+    const child = pipeline(resolve(executable, name), args, { env: { ...env, ...overrides }, cwd: root, stdin })
     children.push(child)
     return child
   }

@@ -12,10 +12,8 @@ let
   mountedPaths = map (name: stores.${name}) cfg.mountedStores;
   streamStores = if cfg.cacheTiers == null then extraStores else [ stores.${cfg.defaultStore} ];
   streamAliases = "${root}/${if cfg.cacheTiers == null then "by-name" else "source-by-name"}";
-  externalCacheStore = lib.optional (cfg.cacheTiers != null) stores.${cfg.cacheTiers.external.store};
-  creatableStores = lib.filter (
-    path: !lib.elem path (mountedPaths ++ externalCacheStore)
-  ) extraStores;
+  scratchCacheStore = lib.optional (cfg.cacheTiers != null) stores.${cfg.cacheTiers.scratch.store};
+  creatableStores = lib.filter (path: !lib.elem path (mountedPaths ++ scratchCacheStore)) extraStores;
   executable = lib.getExe pkgs.local-models;
   comfyConfig = ''
     shared_models:
@@ -144,6 +142,11 @@ in
 {
   options.services.local-models = {
     historical = lib.mkEnableOption "historical TikTok model downloads";
+    autoSync = lib.mkOption {
+      type = lib.types.bool;
+      default = true;
+      description = "Request and start model synchronization on Home Manager activation.";
+    };
     root = lib.mkOption {
       type = lib.types.str;
       default = "${config.xdg.dataHome}/models";
@@ -189,7 +192,7 @@ in
         )
       );
       default = null;
-      description = "Optional external and install model cache settings in bytes.";
+      description = "Optional scratch and install model cache settings in bytes.";
     };
     mountedStores = lib.mkOption {
       type = lib.types.listOf lib.types.str;
@@ -248,8 +251,8 @@ in
       {
         assertion =
           cfg.cacheTiers == null
-          || (cfg.storeMounts ? ${cfg.defaultStore} && cfg.cacheTiers.external.mountSpec != null);
-        message = "Model tiers require expected media and external mount identities";
+          || (cfg.storeMounts ? ${cfg.defaultStore} && cfg.cacheTiers.scratch.mountSpec != null);
+        message = "Model tiers require expected media and scratch mount identities";
       }
       {
         assertion = !lib.elem root mountedPaths;
@@ -331,13 +334,15 @@ in
         run ln -sfn ${catalog}/catalog.json ${root}/catalog.json
         run ln -sfn ${catalog}/retained.json ${root}/.state/retained.json
         run ln -sfn ${../../../docs/local-models.md} ${root}/README.md
-        run ${executable} request --root ${root}
-        # Units have been linked and the user manager reloaded. No boot/timer job.
-        if [ -z "''${DRY_RUN_CMD:-}" ]; then
-          ${pkgs.systemd}/bin/systemctl --user start --no-block local-models-sync.path || true
-          ${pkgs.systemd}/bin/systemctl --user start --no-block local-models-sync.service || true
-          echo "Model synchronization requested; run local-models status or journalctl --user -u local-models-sync"
-        fi
+        ${lib.optionalString cfg.autoSync ''
+          run ${executable} request --root ${root}
+          # Units have been linked and the user manager reloaded.
+          if [ -z "''${DRY_RUN_CMD:-}" ]; then
+            ${pkgs.systemd}/bin/systemctl --user start --no-block local-models-sync.path || true
+            ${pkgs.systemd}/bin/systemctl --user start --no-block local-models-sync.service || true
+            echo "Model synchronization requested; run local-models status or journalctl --user -u local-models-sync"
+          fi
+        ''}
       fi
     '';
   };

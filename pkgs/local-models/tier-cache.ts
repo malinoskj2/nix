@@ -28,7 +28,7 @@ type IdentifyMount = typeof mountIdentity
 interface Copy extends Manifest {
   readonly path: string
 }
-export const cacheTierName = z.enum(['external', 'install'])
+export const cacheTierName = z.enum(['scratch', 'install'])
 type CacheTierName = z.infer<typeof cacheTierName>
 interface Tier extends TierConfig {
   readonly name: CacheTierName
@@ -260,7 +260,7 @@ function evictionOrder(tier: Tier, model: Admission, context: Context): Copy[] {
     const current = context.views.get(copy.alias)
     const pinned = current?.kind === 'catalog' ? current.entry.cachePinned === true : copy.pinned
     if (pinned) return false
-    if (tier.name === 'external' && context.install?.copies.has(copyName(copy))) return false
+    if (tier.name === 'scratch' && context.install?.copies.has(copyName(copy))) return false
     const superseded = current === undefined ? !copy.generated : current.key !== copy.key
     return context.manual || superseded || compare(model.view.alias, copy.alias) > 0
   })
@@ -292,7 +292,7 @@ async function unpublishCopy(tier: Tier, copy: Copy, context: Context): Promise<
   const name = copyName(copy)
   const alias = join(context.root, 'by-name', copy.alias)
   if (await symlinkTarget(alias) === modelPath(copy)) {
-    const fallback = tier.name === 'install' ? context.external?.copies.get(name) : undefined
+    const fallback = tier.name === 'install' ? context.scratch?.copies.get(name) : undefined
     const previous = await symlinkTarget(join(sourceAliases(context.root), copy.alias))
     if (fallback !== undefined) {
       await link(modelPath(fallback), alias)
@@ -410,7 +410,7 @@ async function stage(tier: Tier, model: Admission, context: Context, options: {
     await atomicJson(join(staging, 'manifest.json'), manifest)
     await verifySource()
     await verifyTier(tier)
-    if (tier.name === 'install' && context.external !== undefined) await verifyTier(context.external)
+    if (tier.name === 'install' && context.scratch !== undefined) await verifyTier(context.scratch)
     await verifySource()
     const name = copyName(manifest)
     const path = join(tier.directory, name)
@@ -529,14 +529,14 @@ function cachedSource(view: View, copy: Copy, tier: Tier): Admission {
 }
 
 type AvailableModel = { readonly kind: 'install'; readonly copy: Copy }
-  | { readonly kind: 'external'; readonly copy: Copy }
+  | { readonly kind: 'scratch'; readonly copy: Copy }
   | { readonly kind: 'media'; readonly input: Admission }
 
 async function availableModel(view: View, options: Lookup): Promise<AvailableModel> {
   const fast = await cacheHit(options.install, view)
   if (fast !== undefined) return { kind: 'install', copy: fast }
-  const warm = await cacheHit(options.external, view)
-  if (warm !== undefined) return { kind: 'external', copy: warm }
+  const warm = await cacheHit(options.scratch, view)
+  if (warm !== undefined) return { kind: 'scratch', copy: warm }
   return { kind: 'media', input: await source(view, options.root, options.catalog, options.identifyMount) }
 }
 
@@ -544,46 +544,46 @@ interface Lookup {
   readonly root: string
   readonly catalog: Catalog
   readonly identifyMount: IdentifyMount
-  readonly external: Tier | undefined
+  readonly scratch: Tier | undefined
   readonly install: Tier | undefined
 }
 
 async function selectPath(view: View, resolved: AvailableModel, context: Context): Promise<string> {
-  const { external, install } = context
+  const { scratch, install } = context
   if (resolved.kind === 'install') {
     if (await cacheHit(install, view)) return modelPath(resolved.copy)
     const alternate = await availableModel(view, { ...context, install: undefined })
     return selectPath(view, alternate, { ...context, install: undefined })
   }
-  if (resolved.kind === 'external') {
+  if (resolved.kind === 'scratch') {
     const warm = resolved.copy
-    // The external copy backs the install copy and is reserved until demotion.
-    const eligible = view.kind === 'catalog' && view.entry.cacheTier !== 'external'
+    // The scratch copy backs the install copy and is reserved until demotion.
+    const eligible = view.kind === 'catalog' && view.entry.cacheTier !== 'scratch'
       && scoreAt(context.usage.get(view.alias), context.now) >= 1.5
-    const promoted = eligible && install !== undefined && external !== undefined
-      ? await optionalAdmission(install, cachedSource(view, warm, external), context)
+    const promoted = eligible && install !== undefined && scratch !== undefined
+      ? await optionalAdmission(install, cachedSource(view, warm, scratch), context)
       : undefined
     if (promoted !== undefined) return modelPath(promoted)
-    if (await cacheHit(external, view)) return modelPath(warm)
+    if (await cacheHit(scratch, view)) return modelPath(warm)
     return (await source(view, context.root, context.catalog, context.identifyMount)).from
   }
   const { input } = resolved
-  const copy = external === undefined ? undefined : await optionalAdmission(external, input, context)
+  const copy = scratch === undefined ? undefined : await optionalAdmission(scratch, input, context)
   if (copy !== undefined) return modelPath(copy)
   await input.verifySource()
   return input.from
 }
 
-async function withLookup<T>(options: Omit<Lookup, 'external' | 'install'>, operation: (lookup: Lookup) => Promise<T>): Promise<T> {
+async function withLookup<T>(options: Omit<Lookup, 'scratch' | 'install'>, operation: (lookup: Lookup) => Promise<T>): Promise<T> {
   const { catalog, identifyMount } = options
   const configs = catalog.cacheTiers
   if (configs === undefined) throw new Error('No cache tiers configured')
-  const external = await readTier(configs.external, 'external', catalog, identifyMount)
+  const scratch = await readTier(configs.scratch, 'scratch', catalog, identifyMount)
   const install = await readTier(configs.install, 'install', catalog, identifyMount)
   try {
-    return await operation({ ...options, external, install })
+    return await operation({ ...options, scratch, install })
   } finally {
-    for (const tier of [install, external]) {
+    for (const tier of [install, scratch]) {
       await tier?.cacheDir?.close()
       await tier?.pinnedStore.close()
     }
@@ -644,8 +644,8 @@ async function requireAdmission(
 export async function cacheModel(root: string, catalog: Catalog, alias: string, name: CacheTierName): Promise<string> {
   const views = viewOrder(root, validate(catalog))
   const view = catalogView(views, alias)
-  if (name === 'install' && view.entry.cacheTier === 'external') {
-    throw new Error(`Model ${alias} is restricted to the external cache. Use local-models cache ${alias} --tier external.`)
+  if (name === 'install' && view.entry.cacheTier === 'scratch') {
+    throw new Error(`Model ${alias} is restricted to the scratch cache. Use local-models cache ${alias} --tier scratch.`)
   }
   try {
     return await withLock(tierLock(root), async fd => withLookup({ root, catalog, identifyMount: mountIdentity }, async lookup => {
@@ -654,15 +654,15 @@ export async function cacheModel(root: string, catalog: Catalog, alias: string, 
       if (hit !== undefined) return modelPath(hit)
       await requireVacantDestination(target, view)
 
-      // Install copies retain a complete external backing copy for demotion.
-      const external = requireTier(lookup, 'external')
-      const warm = name === 'install' ? await cacheHit(external, view) : undefined
-      const input = warm === undefined ? await source(view, root, catalog, mountIdentity) : cachedSource(view, warm, external)
+      // Install copies retain a complete scratch backing copy for demotion.
+      const scratch = requireTier(lookup, 'scratch')
+      const warm = name === 'install' ? await cacheHit(scratch, view) : undefined
+      const input = warm === undefined ? await source(view, root, catalog, mountIdentity) : cachedSource(view, warm, scratch)
       const usage = await readUsage(join(root, '.state', 'tier-usage.json'))
       const context = { ...lookup, fd, views, usage, now: Date.now(), requested: new Set([alias]), manual: true }
       // Check install admission before a cold fill can transfer any canonical bytes.
       const materializeSource = name === 'install' && warm === undefined ? async () =>
-        cachedSource(view, await requireAdmission(external, input, context), external) : undefined
+        cachedSource(view, await requireAdmission(scratch, input, context), scratch) : undefined
       const copy = await requireAdmission(target, input, context, materializeSource)
       return modelPath(copy)
     }))

@@ -43,7 +43,7 @@ in
     ./gpu-undervolt.nix
     ./greeter.nix
     ./host-switch.nix
-    ./external-ssd.nix
+    ./scratch-ssd.nix
     ./media-share.nix
     ./nvidia.nix
     ./obs.nix

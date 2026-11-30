@@ -399,7 +399,7 @@ async function startReviewListener(bind: string, stopping: AbortSignal): Promise
       secure.closeAllConnections();
       return undefined;
     }
-    shutdown(secure, startDelivery());
+    shutdown(secure, () => undefined);
     return review.origin;
   } catch (error) {
     process.stderr.write(`media-gallery: review HTTPS unavailable: ${String(error)}\n`);
@@ -414,8 +414,10 @@ export async function runHub(options: HubOptions): Promise<void> {
   const port = await listen(server, options.bind, options.port);
   let timer: NodeJS.Timeout | undefined;
   const stopping = new AbortController();
+  const stopDelivery = startDelivery();
   shutdown(server, () => {
     stopping.abort();
+    stopDelivery();
     clearTimeout(timer);
   });
   review.origin = await startReviewListener(options.bind, stopping.signal);

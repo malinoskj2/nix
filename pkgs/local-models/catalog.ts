@@ -74,7 +74,7 @@ const entry = z
     dependencies: z.array(aliasName).optional(),
     store: aliasName.optional(),
     cachePinned: z.boolean().optional(),
-    cacheTier: z.literal('external').optional(),
+    cacheTier: z.literal('scratch').optional(),
     base: aliasName.optional(),
     loader: z.string().optional(),
     baseSources: z.array(source.loose()).optional(),
@@ -108,7 +108,7 @@ export const catalogSchema = z
     storeMounts: z.record(aliasName, mountSpec).optional(),
     importCaches: z.array(z.string()).optional(),
     generation: z.string().optional(),
-    cacheTiers: z.object({ external: cacheTier, install: cacheTier }).optional(),
+    cacheTiers: z.object({ scratch: cacheTier, install: cacheTier }).optional(),
   })
   .loose()
 export const retainedSchema = z.object({ entries, generation: z.string().optional() }).loose()
@@ -127,7 +127,7 @@ export function generatedPackAlias(catalog: Catalog, path: string): string {
   const alias = aliasName.parse(basename(dirname(path)))
   const key = sha256.parse(basename(path))
   if (media === undefined || path !== join(media, 'generated', 'strata', alias, key) ||
-      catalog.entries[alias]?.cacheTier !== 'external') {
+      catalog.entries[alias]?.cacheTier !== 'scratch') {
     throw new Error('Expected a versioned Strata pack in the media model store')
   }
   return `strata-pack-${alias}`
@@ -194,14 +194,14 @@ export function validate(catalog: Catalog): ReadonlyMap<string, Entry> {
     if (!Object.hasOwn(stores, name)) throw new Error(`Unknown store: ${name}`)
   }
   if (catalog.cacheTiers !== undefined) {
-    const { external, install } = catalog.cacheTiers
-    if (!Object.hasOwn(stores, external.store) || !Object.hasOwn(stores, install.store) ||
-        external.store === install.store || external.store === catalog.defaultStore ||
+    const { scratch, install } = catalog.cacheTiers
+    if (!Object.hasOwn(stores, scratch.store) || !Object.hasOwn(stores, install.store) ||
+        scratch.store === install.store || scratch.store === catalog.defaultStore ||
         install.store === catalog.defaultStore || catalog.defaultStore === undefined ||
         !catalog.mountedStores?.includes(catalog.defaultStore)) {
       throw new Error('Cache tiers need distinct stores and a mounted default source store')
     }
-    if (new Set([stores[external.store], stores[install.store], stores[catalog.defaultStore]]).size !== 3) {
+    if (new Set([stores[scratch.store], stores[install.store], stores[catalog.defaultStore]]).size !== 3) {
       throw new Error('Cache tier paths and media path must be distinct')
     }
     if (Object.values(catalog.entries).some((model) => model.store !== undefined && model.store !== catalog.defaultStore))

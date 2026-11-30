@@ -14,23 +14,23 @@ import { catalog, digest, entry, file, fixture, model, write } from './fixtures.
 async function mediaFixture(t: TestContext) {
   const f = await fixture(t)
   const media = f.sibling('media')
-  const external = f.sibling('external')
+  const scratch = f.sibling('scratch')
   const install = f.sibling('install')
-  for (const directory of [media, external, install]) await mkdir(directory)
+  for (const directory of [media, scratch, install]) await mkdir(directory)
   const identifyMount = async (path: string): Promise<string | undefined> =>
     path === media ? String((await stat(path)).ino) : undefined
   const tier = { freeBytes: 0, modelBelowBytes: 100, maxBytes: 1000 }
-  const value = catalog({ alpha: entry([file()], { cacheTier: 'external' }) }, {
-    stores: { media, external, install },
+  const value = catalog({ alpha: entry([file()], { cacheTier: 'scratch' }) }, {
+    stores: { media, scratch, install },
     defaultStore: 'media',
     mountedStores: ['media'],
-    cacheTiers: { external: { ...tier, store: 'external' }, install: { ...tier, store: 'install' } },
+    cacheTiers: { scratch: { ...tier, store: 'scratch' }, install: { ...tier, store: 'install' } },
   })
-  return { f, value, media, external, identifyMount, root: f.root }
+  return { f, value, media, scratch, identifyMount, root: f.root }
 }
 
 void test('import-only preserves sole and conflicting media copies and makes zero network requests', async t => {
-  const { f, value, media, external, identifyMount } = await mediaFixture(t)
+  const { f, value, media, scratch, identifyMount } = await mediaFixture(t)
   const local = file('local.bin')
   const old = file('sole.bin', model, { revision: 'a'.repeat(40) })
   const conflicting = file('different.bin', model, { revision: 'b'.repeat(40) })
@@ -38,7 +38,7 @@ void test('import-only preserves sole and conflicting media copies and makes zer
     sha256: digest(model), url: 'https://invalid.example/missing.onnx' }
   await write(destination(old, media), 'sole canonical copy')
   await write(destination(conflicting, media), Buffer.alloc(model.length, 37))
-  await write(destination(local, external), model)
+  await write(destination(local, scratch), model)
   const network = t.mock.method(globalThis, 'fetch', () => assert.fail('Import-only issued a network request'))
   const spec = { ...value, entries: {
     local: entry([local]), conflicting: entry([conflicting]), standalone: entry([standalone]),
@@ -70,13 +70,13 @@ void test('packaged media files require digest-linked metadata, including after 
 })
 
 void test('an uncommitted publication is recovered without recopying and a changed payload is refused', async t => {
-  const { f, root, value, media, external, identifyMount } = await mediaFixture(t)
+  const { f, root, value, media, scratch, identifyMount } = await mediaFixture(t)
   const shard = file()
   const target = destination(shard, media)
   const stamps = join(root, '.state', 'verified.json')
   const journal = publicationPath(stamps, target)
   const settings = { ...f.settings, mountIdentity: identifyMount }
-  const source = destination(shard, external)
+  const source = destination(shard, scratch)
   await write(source, model)
   const unsaved = await Sync.create(value, undefined, settings)
   await withMedia({ root, catalog: value, identifyMount }, async writer =>
@@ -93,7 +93,7 @@ void test('an uncommitted publication is recovered without recopying and a chang
 
   const second = file('second.bin')
   const changed = destination(second, media)
-  await write(destination(second, external), model)
+  await write(destination(second, scratch), model)
   await withMedia({ root, catalog: value, identifyMount }, async writer =>
     resumed.cache.obtainMedia(second, writer, { label: 'before receipt', mode: 'import-only' }))
   const replacement = Buffer.alloc(model.length, 37)
@@ -145,12 +145,12 @@ void test('Strata pack publication honors the reserve and refuses redirected or 
 })
 
 void test('the previous verified inode can be reused without reading canonical data again', async t => {
-  const { f, value, media, external, identifyMount } = await mediaFixture(t)
+  const { f, value, media, scratch, identifyMount } = await mediaFixture(t)
   const spec = file()
   const path = destination(spec, media)
   await write(path, model)
   const info = await stat(path, { bigint: true })
-  await atomicJson(join(external, '.state', 'verified.json'), {
+  await atomicJson(join(scratch, '.state', 'verified.json'), {
     [path]: [path, info.dev, info.ino, info.size, info.mtimeNs, info.ctimeNs, digest(model)],
   })
   const sync = await Sync.create(value, undefined, { ...f.settings, mountIdentity: identifyMount })

@@ -37,9 +37,12 @@ revisions, or keep links after a worktree is removed.
    ```
 
 4. Give the human the printed review URL. Keep the printed receipt.
-   The hub copies the assets into its own storage and sends the decision
-   to the ticket's Orca dispatch. The hub retries transient delivery
-   errors. Use `media-gallery review-result REPO/CHANGE/ROUND` to read the
+   The hub copies the assets into its own storage. Within an Orca
+   dispatch, the CLI starts a watcher that receives the decision and
+   sends a notice through that dispatch's existing Orca session. If the
+   watcher stops, run `media-gallery review-notify REPO/CHANGE/ROUND` with
+   the original ticket in the submitting dispatch. Use
+   `media-gallery review-result REPO/CHANGE/ROUND` to read the
    saved decision and delivery state. If the ticket is unavailable, set
    `MEDIA_GALLERY_REVIEW_ORIGIN` to the trusted HTTPS origin first.
    An `unknown` delivery state means the hub could not confirm Orca's
@@ -70,9 +73,9 @@ zoom, play clips together, or save a link to a paused frame.
    `https-cert.pem` and `https-key.pem` in
    `~/.local/state/media-gallery-reviews/`. Set the key's mode to `0600`.
 2. Add `https.json` in that directory with `origin` set to the HTTPS
-   origin on port 8071 and `sender` set to the stable host coordinator
-   address in `orca_session_id:UUID` form. The host service uses that
-   address to send review decisions through the local Orca CLI.
+   origin on port 8071. If an older configuration includes `sender`,
+   the service ignores it. Historic notices retain their original
+   request IDs for lookup.
 3. Trust the certificate's issuing authority on each review device. For
    a private CA, give workers the CA certificate so their CLI can verify
    the host.

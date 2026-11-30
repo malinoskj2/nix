@@ -6,7 +6,7 @@ import { serveOpenCode } from './interactive.ts'
 import type { Entry } from './interactive.ts'
 import type { Settings } from './settings.ts'
 
-const CHAT_COMMANDS = new Set(['acp', 'run', 'serve', 'web'])
+const CHAT_COMMANDS = new Set(['acp', 'mini', 'run', 'serve', 'web'])
 const INFO_FLAGS = new Set(['-h', '--help', '-v', '--version'])
 
 const DENSE = [
@@ -84,11 +84,26 @@ function hasServer(argv: readonly string[]): boolean {
   return false
 }
 
+function requireMatchingModelOption(argv: readonly string[], model: string | undefined): void {
+  if (!model) return
+  for (const [index, arg] of argv.entries()) {
+    if (arg === '--') break
+    const equals = arg.indexOf('=')
+    const option = equals === -1 ? arg : arg.slice(0, equals)
+    // OpenCode accepts -m at the end of a short flag group, for example -cm.
+    if (option !== '--model' && !/^-[a-zA-Z]*m$/u.test(option)) continue
+    const value = equals === -1 ? argv[index + 1] : arg.slice(equals + 1)
+    if (value?.split('#', 1)[0] !== model) {
+      throw new Error(`The explicit OpenCode model option conflicts with the Orca selection ${model}. Remove the model option or select the same model in Orca.`)
+    }
+  }
+}
+
 function standalone(argv: readonly string[]): string[] {
   if (argv.includes('--standalone') || hasServer(argv)) return [...argv]
   const [first, ...rest] = argv
   if (first === 'acp' || first === 'serve') return [...argv]
-  return first === 'run' || first === 'web' || first === 'models'
+  return first === 'mini' || first === 'run' || first === 'web' || first === 'models'
     ? [first, '--standalone', ...rest]
     : ['--standalone', ...argv]
 }
@@ -105,6 +120,7 @@ export async function runLocalModels(config: Settings, argv: readonly string[]):
   const opencode = config.env['QWEN_LOCAL_OPENCODE'] ?? 'opencode'
   const model = config.env['QWEN_OPENCODE_STARTUP_MODEL']
   delete process.env['QWEN_OPENCODE_STARTUP_MODEL']
+  requireMatchingModelOption(argv, model)
   if (hasServer(argv)) {
     if (model) throw new Error('Select the model in OpenCode when connecting with --server')
     return replaceProcess([opencode, ...argv])
