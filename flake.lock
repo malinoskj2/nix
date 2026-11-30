@@ -441,17 +441,17 @@
         "nixpkgs": "nixpkgs_2"
       },
       "locked": {
-        "lastModified": 1795901165,
-        "narHash": "sha256-zwE0ifmM2jsyXuGEWPttNEiVGefTmEP9ft0kEVhk1+s=",
+        "lastModified": 1796024675,
+        "narHash": "sha256-cvaVL1HIg1tBlhHwHegv55dsha3EqFDKZVmOctBB1rU=",
         "owner": "malinoskj2",
         "repo": "tohru",
-        "rev": "ed82fe7bba176700304688923cc21d7f536dbe04",
+        "rev": "dddf7675a09f74e71c0139ac4634b62f6ab89231",
         "type": "github"
       },
       "original": {
         "owner": "malinoskj2",
         "repo": "tohru",
-        "rev": "ed82fe7bba176700304688923cc21d7f536dbe04",
+        "rev": "dddf7675a09f74e71c0139ac4634b62f6ab89231",
         "type": "github"
       }
     },
