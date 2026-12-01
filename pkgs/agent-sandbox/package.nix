@@ -82,6 +82,7 @@
   libva-utils,
   lldb,
   lua5_4,
+  local-models,
   lshw,
   makeFontsConf,
   makeWrapper,
@@ -737,6 +738,7 @@ let
       gpu-scheduler
       host-switch
       last30days
+      local-models
       media-transcribe
       qwen-prompt.opencode
       qwen-prompt

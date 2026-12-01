@@ -10,8 +10,81 @@ let
   storePaths = lib.unique (lib.attrValues stores);
   extraStores = lib.filter (path: path != root) storePaths;
   mountedPaths = map (name: stores.${name}) cfg.mountedStores;
-  creatableStores = lib.filter (path: !lib.elem path mountedPaths) extraStores;
+  streamStores = if cfg.cacheTiers == null then extraStores else [ stores.${cfg.defaultStore} ];
+  streamAliases = "${root}/${if cfg.cacheTiers == null then "by-name" else "source-by-name"}";
+  scratchCacheStore = lib.optional (cfg.cacheTiers != null) stores.${cfg.cacheTiers.scratch.store};
+  creatableStores = lib.filter (path: !lib.elem path (mountedPaths ++ scratchCacheStore)) extraStores;
   executable = lib.getExe pkgs.local-models;
+  comfyConfig = ''
+    shared_models:
+      base_path: @model-root@
+      loras: |
+        ltx-pixel-upscaler
+        voice-nefer-adapter/adapter
+      diffusion_models: h3
+      text_encoders: h3
+      vae: h3
+      latent_upscale_models: h3
+  '';
+  comfyLoad = pkgs.writeShellApplication {
+    name = "comfyui-model-load";
+    runtimeInputs = [ pkgs.gnused ];
+    text = ''
+      config=$MODEL_LOAD_ROOT/comfyui.yaml
+      sed "s|@model-root@|$MODEL_LOAD_ROOT|g" ${pkgs.writeText "comfyui-model-paths.yaml" comfyConfig} >"$config"
+      exec "$@" --extra-model-paths-config "$config"
+    '';
+  };
+  comfyLaunch = pkgs.writeShellApplication {
+    name = "comfyui-local";
+    text = ''
+      if [[ $# == 0 ]]; then
+        echo "Usage: comfyui-local COMMAND [ARGS...]" >&2
+        exit 2
+      fi
+      exec ${executable} run --root ${lib.escapeShellArg root} h3 ltx-pixel-upscaler voice-nefer-adapter -- ${lib.getExe comfyLoad} "$@"
+    '';
+  };
+  voiceComposeLoad = pkgs.writeShellApplication {
+    name = "voice-compose-model-load";
+    runtimeInputs = [
+      pkgs.coreutils
+      pkgs.jq
+    ];
+    text = ''
+      compose=$1
+      shift
+      models=$(realpath -- "$MODEL_LOAD_ROOT/voices")
+      binds=("$models" /models)
+      if [[ $models == "$MODEL_ROOT"/views/* ]]; then
+        media=${lib.escapeShellArg stores.${cfg.defaultStore}}
+        binds+=("$MODEL_ROOT" "$MODEL_ROOT" "$media" "$media")
+      fi
+      override=$MODEL_LOAD_ROOT/voice-compose.json
+      jq -n --args '
+        {services:{voice:{volumes:[$ARGS.positional | range(0;length;2) as $i |
+         {type:"bind",source:.[$i],target:.[$i+1],read_only:true,bind:{create_host_path:false}}]}}}
+      ' "''${binds[@]}" >"$override"
+      exec docker compose -f "$compose" -f "$override" up "$@"
+    '';
+  };
+  voiceComposeLaunch = pkgs.writeShellApplication {
+    name = "voice-compose-local";
+    text = ''
+      if [[ $# == 0 ]]; then
+        echo "Usage: voice-compose-local COMPOSE_FILE [UP_ARGS...]" >&2
+        exit 2
+      fi
+      compose=$1
+      shift
+      for arg in "$@"; do
+        case $arg in
+          --detach*|-d|-d?*|--wait|--wait=*) echo "voice-compose-local requires an attached Compose session" >&2; exit 2 ;;
+        esac
+      done
+      exec ${executable} run --root ${lib.escapeShellArg root} voices -- ${lib.getExe voiceComposeLoad} "$compose" "$@"
+    '';
+  };
   source = builtins.fromJSON (builtins.readFile ../../../pkgs/local-models/catalog.json);
   packaged = model: {
     enabled = true;
@@ -35,7 +108,12 @@ let
       source
       // {
         inherit stores;
-        inherit (cfg) defaultStore mountedStores;
+        inherit (cfg) defaultStore mountedStores storeMounts;
+      }
+      // lib.optionalAttrs (cfg.cacheTiers != null) {
+        cacheTiers = lib.mapAttrs (_: tier: lib.filterAttrs (_: value: value != null) tier) cfg.cacheTiers;
+      }
+      // {
         storeReserves = lib.mapAttrs (_: gib: gib * 1024 * 1024 * 1024) cfg.storeReserves;
         importCaches = [
           "${config.home.homeDirectory}/.cache/huggingface/hub"
@@ -84,10 +162,54 @@ in
       default = "main";
       description = "Store for catalog entries without a `store` field.";
     };
+    cacheTiers = lib.mkOption {
+      type = lib.types.nullOr (
+        lib.types.attrsOf (
+          lib.types.submodule {
+            options = {
+              store = lib.mkOption { type = lib.types.str; };
+              maxBytes = lib.mkOption { type = lib.types.ints.positive; };
+              modelBelowBytes = lib.mkOption { type = lib.types.ints.positive; };
+              freeBytes = lib.mkOption { type = lib.types.ints.unsigned; };
+              mount = lib.mkOption { type = lib.types.str; };
+              mountSpec = lib.mkOption {
+                type = lib.types.nullOr (
+                  lib.types.submodule {
+                    options = {
+                      types = lib.mkOption { type = lib.types.listOf lib.types.str; };
+                      source = lib.mkOption { type = lib.types.str; };
+                    };
+                  }
+                );
+                default = null;
+              };
+              legacyPaths = lib.mkOption {
+                type = lib.types.listOf lib.types.str;
+                default = [ ];
+              };
+            };
+          }
+        )
+      );
+      default = null;
+      description = "Optional scratch and install model cache settings in bytes.";
+    };
     mountedStores = lib.mkOption {
       type = lib.types.listOf lib.types.str;
       default = [ ];
       description = "Stores that are mount points of another filesystem, such as an NFS share. Sync never creates them and treats them as unavailable unless that filesystem is mounted.";
+    };
+    storeMounts = lib.mkOption {
+      type = lib.types.attrsOf (
+        lib.types.submodule {
+          options = {
+            types = lib.mkOption { type = lib.types.listOf lib.types.str; };
+            source = lib.mkOption { type = lib.types.str; };
+          };
+        }
+      );
+      default = { };
+      description = "Expected filesystem types and sources for mounted model stores.";
     };
     storeReserves = lib.mkOption {
       type = lib.types.attrsOf lib.types.ints.unsigned;
@@ -99,13 +221,18 @@ in
     home.packages = [
       pkgs.local-models
       pkgs.qwen-prompt
+    ]
+    ++ lib.optionals (cfg.cacheTiers != null) [
+      comfyLaunch
+      voiceComposeLaunch
     ];
     home.sessionVariables = {
       MODEL_ROOT = root;
       HF_HUB_CACHE = "${root}/huggingface";
-      IMG2VIDEO_MODELS = "${root}/by-name/img2video";
-      SAM = "${root}/by-name/sam2.1";
+      IMG2VIDEO_MODELS = "${streamAliases}/img2video";
+      SAM = "${streamAliases}/sam2.1";
     };
+    xdg.configFile."local-models/tiered".text = lib.mkIf (cfg.cacheTiers != null) "1\n";
     assertions = [
       {
         assertion = stores ? ${cfg.defaultStore};
@@ -116,8 +243,16 @@ in
         message = "services.local-models.stores must be absolute paths";
       }
       {
-        assertion = lib.all (name: stores ? ${name}) (cfg.mountedStores ++ lib.attrNames cfg.storeReserves);
+        assertion = lib.all (name: stores ? ${name}) (
+          cfg.mountedStores ++ lib.attrNames cfg.storeReserves ++ lib.attrNames cfg.storeMounts
+        );
         message = "services.local-models.mountedStores and storeReserves must name stores";
+      }
+      {
+        assertion =
+          cfg.cacheTiers == null
+          || (cfg.storeMounts ? ${cfg.defaultStore} && cfg.cacheTiers.scratch.mountSpec != null);
+        message = "Model tiers require expected media and scratch mount identities";
       }
       {
         assertion = !lib.elem root mountedPaths;
@@ -125,7 +260,7 @@ in
       }
     ];
     xdg.configFile."local-models/root".text = root;
-    xdg.configFile."local-models/stores".text = lib.concatMapStrings (path: "${path}\n") extraStores;
+    xdg.configFile."local-models/stores".text = lib.concatMapStrings (path: "${path}\n") streamStores;
     xdg.configFile."local-models/mounted-stores".text = lib.concatMapStrings (
       path: "${path}\n"
     ) mountedPaths;
@@ -139,21 +274,13 @@ in
         };
       in
       builtins.toJSON {
-        services.voice.volumes = map (path: bind path path) ([ root ] ++ extraStores) ++ [
-          (bind "${root}/by-name/voices" "/models")
+        services.voice.volumes = map (path: bind path path) ([ root ] ++ streamStores) ++ [
+          (bind "${streamAliases}/voices" "/models")
         ];
       };
-    home.file.".config/local-models/comfyui.yaml".text = ''
-      shared_models:
-        base_path: ${root}/by-name
-        loras: |
-          ltx-pixel-upscaler
-          voice-nefer-adapter/adapter
-        diffusion_models: h3
-        text_encoders: h3
-        vae: h3
-        latent_upscale_models: h3
-    '';
+    home.file.".config/local-models/comfyui.yaml".text =
+      lib.replaceStrings [ "@model-root@" ] [ streamAliases ]
+        comfyConfig;
     systemd.user.services.local-models-sync = {
       Unit = {
         Description = "Reconcile pinned host model files";
@@ -198,6 +325,9 @@ in
       if ! run mkdir -p ${root}/.state 2>/dev/null; then
         echo "Model root ${root} is unavailable; skipping model synchronization"
       else
+        ${lib.optionalString (cfg.cacheTiers != null) ''
+          run mkdir -p ${root}/by-name ${root}/source-by-name
+        ''}
         for store in ${lib.escapeShellArgs creatableStores}; do
           run mkdir -p "$store" 2>/dev/null || echo "Model store $store is unavailable; its entries stay missing"
         done

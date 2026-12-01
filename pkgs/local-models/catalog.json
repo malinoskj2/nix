@@ -287,7 +287,8 @@
       ],
       "dependencies": [],
       "compatibility": "validated",
-      "loader": "llama.cpp b11556 or newer with Hadamard activation transforms for the Q2_0 GGUF"
+      "loader": "llama.cpp b11556 or newer with Hadamard activation transforms for the Q2_0 GGUF",
+      "store": "media"
     },
     "qwen3.8-27b": {
       "enabled": true,
@@ -305,7 +306,8 @@
       ],
       "dependencies": [],
       "compatibility": "unverified",
-      "loader": "llama.cpp GGUF; chat template and tool use require runtime validation"
+      "loader": "llama.cpp GGUF; chat template and tool use require runtime validation",
+      "store": "media"
     },
     "qwen3.8-27b-uncensored": {
       "enabled": true,
@@ -333,7 +335,8 @@
       ],
       "dependencies": [],
       "compatibility": "unverified",
-      "loader": "llama.cpp GGUF; use the bundled mmproj file for vision; chat template, tool use and peak VRAM require runtime validation"
+      "loader": "llama.cpp GGUF; use the bundled mmproj file for vision; chat template, tool use and peak VRAM require runtime validation",
+      "store": "media"
     },
     "qwen3.8-flash-next": {
       "enabled": true,
@@ -406,7 +409,8 @@
       "dependencies": [],
       "compatibility": "unverified",
       "loader": "Strata 0.2.22 qwen4exp engine: shard 1 through a pack from tools/iq_pack.py (--experts-bin for --resident-experts), shard 2 as --ple-gguf (the n-gram table, read from disk), mtp/rt as --mtp; the GSQ-RCO GGUF has no MTP head, so the draft pack comes from SC117 (Qwen MTP tensors, the same for its abliterated build)",
-      "store": "media"
+      "store": "media",
+      "cacheTier": "scratch"
     },
     "qwen3.8-flash-next-uncensored": {
       "enabled": true,
@@ -479,7 +483,8 @@
       "dependencies": [],
       "compatibility": "unverified",
       "loader": "As qwen3.8-flash-next: SC117's abliteration of the same GSQ-RCO IQ3_XXS. Its n-gram shard is byte-identical to ISTA's, so it is taken from ISTA's repository and shares that blob",
-      "store": "media"
+      "store": "media",
+      "cacheTier": "scratch"
     },
     "qwen-image": {
       "enabled": true,
@@ -763,7 +768,8 @@
       ],
       "dependencies": [],
       "compatibility": "unverified",
-      "loader": "Diffusers QwenImagePipeline.from_pretrained(local_path, local_files_only=True)"
+      "loader": "Diffusers QwenImagePipeline.from_pretrained(local_path, local_files_only=True)",
+      "store": "media"
     },
     "ltx-2.5": {
       "enabled": true,
@@ -850,7 +856,8 @@
       "dependencies": [],
       "compatibility": "unverified",
       "loader": "img2video LTX DFR explicit component paths",
-      "gated": true
+      "gated": true,
+      "store": "media"
     },
     "ltx-pixel-upscaler": {
       "enabled": true,
@@ -880,7 +887,8 @@
           "repository": "Lightricks/LTX-2.5",
           "revision": "49b093a39c19169a8a81721dcc541e07e945232f"
         }
-      ]
+      ],
+      "store": "media"
     },
     "sam2.1": {
       "enabled": true,
@@ -917,7 +925,8 @@
       "dependencies": [],
       "compatibility": "unverified",
       "loader": "Transformers local safetensors",
-      "gated": false
+      "gated": false,
+      "store": "media"
     },
     "sam3": {
       "enabled": true,
@@ -954,7 +963,8 @@
       "dependencies": [],
       "compatibility": "unverified",
       "loader": "Explicit local checkpoint; separately reviewed/pinned implementation required",
-      "gated": true
+      "gated": true,
+      "store": "media"
     },
     "sam3.1": {
       "enabled": true,
@@ -991,7 +1001,8 @@
       "dependencies": [],
       "compatibility": "unverified",
       "loader": "Explicit local checkpoint; separately reviewed/pinned implementation required",
-      "gated": true
+      "gated": true,
+      "store": "media"
     },
     "birefnet": {
       "enabled": true,
@@ -1046,7 +1057,8 @@
       "dependencies": [],
       "compatibility": "unverified",
       "loader": "Explicit local checkpoint; separately reviewed/pinned implementation required",
-      "gated": false
+      "gated": false,
+      "store": "media"
     },
     "voice-tts": {
       "enabled": true,
@@ -1179,7 +1191,8 @@
       "loader": "n33tc0de voices custom_voice",
       "status": "supported",
       "reference": null,
-      "notes": []
+      "notes": [],
+      "store": "media"
     },
     "voice-clone": {
       "enabled": true,
@@ -1312,7 +1325,8 @@
       "loader": "n33tc0de voices base",
       "status": "supported",
       "reference": null,
-      "notes": []
+      "notes": [],
+      "store": "media"
     },
     "voice-asr": {
       "enabled": true,
@@ -1368,7 +1382,8 @@
       "loader": "n33tc0de voices asr",
       "status": "supported",
       "reference": null,
-      "notes": []
+      "notes": [],
+      "store": "media"
     },
     "voice-turn": {
       "enabled": true,
@@ -1393,7 +1408,8 @@
       "reference": null,
       "notes": [
         "CPU only. Acoustic end-of-turn evidence; it never triggers a reply alone."
-      ]
+      ],
+      "store": "media"
     },
     "voice-kokoro": {
       "enabled": true,
@@ -1432,7 +1448,8 @@
       "notes": [
         "Apache-2.0. CPU only, about 670 MB RSS while loaded.",
         "af_heart.bin is the stock fallback voice."
-      ]
+      ],
+      "store": "media"
     },
     "voice-design": {
       "enabled": true,
@@ -1565,7 +1582,8 @@
       "loader": "n33tc0de voices design",
       "status": "tooling",
       "reference": null,
-      "notes": []
+      "notes": [],
+      "store": "media"
     },
     "voice-kurisu": {
       "enabled": true,
@@ -1733,7 +1751,8 @@
       "reference": null,
       "notes": [
         "Not yet measured on the production RTX 3060 Ti 8 GB; English quality requires auditioning."
-      ]
+      ],
+      "store": "media"
     },
     "voice-furina": {
       "enabled": true,
@@ -1868,7 +1887,8 @@
       "reference": null,
       "notes": [
         "Not yet measured on the production RTX 3060 Ti 8 GB; English quality requires auditioning."
-      ]
+      ],
+      "store": "media"
     },
     "voice-bangdream": {
       "enabled": true,
@@ -2003,11 +2023,12 @@
       "reference": null,
       "notes": [
         "Not yet measured on the production RTX 3060 Ti 8 GB; English quality requires auditioning."
-      ]
+      ],
+      "store": "media"
     },
     "voice-tomoko": {
       "enabled": true,
-      "store": "install",
+      "store": "media",
       "kind": "checkpoint",
       "files": [
         {
@@ -2302,7 +2323,8 @@
         "Not yet measured on the production RTX 3060 Ti 8 GB; English quality requires auditioning.",
         "Root checkpoint must be loaded together with the supplied LoRA adapter; no reference audio is required for that route.",
         "Root checkpoint requires voice-nefer-adapter; load with PEFT and merge in memory only."
-      ]
+      ],
+      "store": "media"
     },
     "voice-nefer-adapter": {
       "enabled": true,
@@ -2342,7 +2364,8 @@
           "repository": "rijulpaul/Qwen3-TTS-12Hz-0.6B-Nefer-LoRa-32",
           "revision": "20a56014098385f44a7b62ae874a3b630013aca9"
         }
-      ]
+      ],
+      "store": "media"
     },
     "voice-ellen": {
       "enabled": true,
@@ -2498,7 +2521,8 @@
         "speaker": "ellen",
         "audio": "reference.wav",
         "textFile": "reference.txt"
-      }
+      },
+      "store": "media"
     },
     "voice-jane": {
       "enabled": true,
@@ -2654,7 +2678,8 @@
         "speaker": "jane",
         "audio": "reference.wav",
         "textFile": "reference.txt"
-      }
+      },
+      "store": "media"
     },
     "voice-tricolour": {
       "enabled": true,
@@ -2790,7 +2815,8 @@
       "notes": [
         "Not yet measured on the production RTX 3060 Ti 8 GB; English quality requires auditioning.",
         "In the development audition, moxiaoju's initial English phrase had automatic-transcription errors; other speakers were not auditioned."
-      ]
+      ],
+      "store": "media"
     },
     "voice-elaina": {
       "enabled": true,
@@ -2926,7 +2952,8 @@
       "notes": [
         "Not yet measured on the production RTX 3060 Ti 8 GB; English quality requires auditioning.",
         "Model card calls this an adapter, but the pinned repository contains a full model.safetensors and custom_voice config with elaina speaker. English quality is unverified."
-      ]
+      ],
+      "store": "media"
     },
     "h3": {
       "enabled": true,
@@ -2990,7 +3017,8 @@
       ],
       "dependencies": [],
       "compatibility": "unverified",
-      "loader": "scripts/run-h3.py --models $MODEL_ROOT/by-name/h3; separate ComfyUI environment required"
+      "loader": "scripts/run-h3.py --models $MODEL_ROOT/by-name/h3; separate ComfyUI environment required",
+      "store": "media"
     },
     "h3-fl2va": {
       "enabled": true,
@@ -3041,7 +3069,8 @@
       ],
       "dependencies": [],
       "compatibility": "unverified",
-      "loader": "ComfyUI MiniMaxH3ImageToVideo FL2VA; reuse the shared Qwen3VL encoder and VAEs; NVFP4 requires Blackwell"
+      "loader": "ComfyUI MiniMaxH3ImageToVideo FL2VA; reuse the shared Qwen3VL encoder and VAEs; NVFP4 requires Blackwell",
+      "store": "media"
     },
     "h3-fl2va-int8-convrot": {
       "enabled": true,
@@ -5199,7 +5228,8 @@
       ],
       "dependencies": [],
       "compatibility": "unverified",
-      "loader": "faster_whisper.WhisperModel(local_path, local_files_only=True)"
+      "loader": "faster_whisper.WhisperModel(local_path, local_files_only=True)",
+      "store": "media"
     },
     "whisper-large-v3-turbo": {
       "enabled": true,
@@ -5253,7 +5283,8 @@
       ],
       "dependencies": [],
       "compatibility": "unverified",
-      "loader": "faster_whisper.WhisperModel(local_path, local_files_only=True); media-transcribe's default"
+      "loader": "faster_whisper.WhisperModel(local_path, local_files_only=True); media-transcribe's default",
+      "store": "media"
     },
     "skintokens": {
       "enabled": true,
@@ -5334,7 +5365,8 @@
       ],
       "dependencies": [],
       "compatibility": "unverified",
-      "loader": "See docs/local-models.md; runtime not provisioned by storage"
+      "loader": "See docs/local-models.md; runtime not provisioned by storage",
+      "store": "media"
     },
     "unirig": {
       "enabled": true,
@@ -5370,7 +5402,8 @@
       ],
       "dependencies": [],
       "compatibility": "unverified",
-      "loader": "UniRig pinned runtime; llm.pretrained_model_name_or_path=$MODEL_ROOT/by-name/unirig/opt-350m and explicit local resume_from_checkpoint paths"
+      "loader": "UniRig pinned runtime; llm.pretrained_model_name_or_path=$MODEL_ROOT/by-name/unirig/opt-350m and explicit local resume_from_checkpoint paths",
+      "store": "media"
     },
     "hunyuan3d-2": {
       "enabled": true,
@@ -5691,7 +5724,8 @@
         "VRAM: upstream quotes about 6 GB for shape generation and 16 GB for shape plus texture. On an 8 GB GPU run shape alone, or free the shape pipeline before painting and call Hunyuan3DPaintPipeline.enable_model_cpu_offload(); the paint peak under offload is unmeasured. Reserve gpu-run --vram 8GiB for shape and at least 16GiB for texture until measured.",
         "Paint loads unet/diffusion_pytorch_model.bin through unet/modules.py, so the alias keeps the .bin and omits the duplicate safetensors; the shape pipeline reads model.fp16.safetensors, its default variant.",
         "Images without an alpha channel go through hy3dgen.rembg, whose rembg session downloads u2net on first use; pass RGBA input or a BiRefNet mask to stay offline."
-      ]
+      ],
+      "store": "media"
     },
     "hunyuan3d-2mv": {
       "enabled": true,
@@ -5742,7 +5776,8 @@
         "VRAM: the 1.1B multi-view DiT is the same size as Hunyuan3D-2's shape model, which upstream quotes at about 6 GB, so it fits an 8 GB GPU for shape alone; the multi-view peak is unmeasured. Reserve gpu-run --vram 8GiB until measured. Texture reuses hunyuan3d-2's paint pipeline on the front view and needs that entry's VRAM plan.",
         "Only the base hunyuan3d-dit-v2-mv subfolder is included; the fast and turbo distillations and the duplicate .ckpt are omitted. The pipeline reads model.fp16.safetensors, its default variant, and the DINOv2 conditioner is built from config.yaml without a Hub download.",
         "Images without an alpha channel go through hy3dgen.rembg, whose rembg session downloads u2net on first use; pass RGBA input or a BiRefNet mask to stay offline."
-      ]
+      ],
+      "store": "media"
     },
     "diff3f-sd15": {
       "enabled": true,
@@ -5868,7 +5903,8 @@
       ],
       "dependencies": [],
       "compatibility": "unverified",
-      "loader": "See docs/local-models.md; runtime not provisioned by storage"
+      "loader": "See docs/local-models.md; runtime not provisioned by storage",
+      "store": "media"
     },
     "diff3f-depth": {
       "enabled": true,
@@ -5895,7 +5931,8 @@
       ],
       "dependencies": [],
       "compatibility": "unverified",
-      "loader": "See docs/local-models.md; runtime not provisioned by storage"
+      "loader": "See docs/local-models.md; runtime not provisioned by storage",
+      "store": "media"
     },
     "diff3f-normalbae": {
       "enabled": true,
@@ -5922,7 +5959,8 @@
       ],
       "dependencies": [],
       "compatibility": "unverified",
-      "loader": "See docs/local-models.md; runtime not provisioned by storage"
+      "loader": "See docs/local-models.md; runtime not provisioned by storage",
+      "store": "media"
     },
     "diff3f": {
       "enabled": true,
@@ -5935,7 +5973,8 @@
         "dinov2-vitb14"
       ],
       "compatibility": "unverified",
-      "loader": "Diff3F explicit local Diffusers components; old runtime compatibility unverified"
+      "loader": "Diff3F explicit local Diffusers components; old runtime compatibility unverified",
+      "store": "media"
     },
     "dinov2-vitb14": {
       "enabled": true,
@@ -5945,7 +5984,8 @@
       "compatibility": "unverified",
       "loader": "See docs/local-models.md; runtime not provisioned by storage",
       "unresolved": "Published standalone URL known; verified checksum and pinned DINO implementation still required",
-      "source": "https://dl.fbaipublicfiles.com/dinov2/dinov2_vitb14/dinov2_vitb14_pretrain.pth"
+      "source": "https://dl.fbaipublicfiles.com/dinov2/dinov2_vitb14/dinov2_vitb14_pretrain.pth",
+      "store": "media"
     },
     "silero-vad": {
       "enabled": true,
@@ -5964,7 +6004,8 @@
       ],
       "dependencies": [],
       "compatibility": "unverified",
-      "loader": "See docs/local-models.md; runtime not provisioned by storage"
+      "loader": "See docs/local-models.md; runtime not provisioned by storage",
+      "store": "media"
     },
     "h3-singularity-comparison": {
       "enabled": false,
@@ -5973,7 +6014,8 @@
       "dependencies": [],
       "compatibility": "unverified",
       "loader": "See docs/local-models.md; runtime not provisioned by storage",
-      "unresolved": "Comparison provenance and runtime/base compatibility not established"
+      "unresolved": "Comparison provenance and runtime/base compatibility not established",
+      "store": "media"
     },
     "h3-taomate-lora": {
       "enabled": false,
@@ -5982,7 +6024,8 @@
       "dependencies": [],
       "compatibility": "unverified",
       "loader": "See docs/local-models.md; runtime not provisioned by storage",
-      "unresolved": "Comparison provenance and runtime/base compatibility not established"
+      "unresolved": "Comparison provenance and runtime/base compatibility not established",
+      "store": "media"
     },
     "historical-wan-r1": {
       "enabled": false,
@@ -6008,7 +6051,8 @@
       "dependencies": [],
       "compatibility": "unverified",
       "loader": "See docs/local-models.md; runtime not provisioned by storage",
-      "source": "rzgar/Wan2.2_I2V_R1_base_v2"
+      "source": "rzgar/Wan2.2_I2V_R1_base_v2",
+      "store": "media"
     },
     "historical-wan-vae": {
       "enabled": false,
@@ -6026,7 +6070,8 @@
       "dependencies": [],
       "compatibility": "unverified",
       "loader": "See docs/local-models.md; runtime not provisioned by storage",
-      "source": "Kijai/WanVideo_comfy"
+      "source": "Kijai/WanVideo_comfy",
+      "store": "media"
     },
     "historical-umt5": {
       "enabled": false,
@@ -6044,7 +6089,8 @@
       "dependencies": [],
       "compatibility": "unverified",
       "loader": "See docs/local-models.md; runtime not provisioned by storage",
-      "source": "Comfy-Org/Wan_2.1_ComfyUI_repackaged"
+      "source": "Comfy-Org/Wan_2.1_ComfyUI_repackaged",
+      "store": "media"
     },
     "historical-flux-schnell": {
       "enabled": false,
@@ -6062,7 +6108,8 @@
       "dependencies": [],
       "compatibility": "unverified",
       "loader": "See docs/local-models.md; runtime not provisioned by storage",
-      "source": "Comfy-Org/flux1-schnell"
+      "source": "Comfy-Org/flux1-schnell",
+      "store": "media"
     },
     "img2video-ltx": {
       "enabled": true,
@@ -6155,7 +6202,8 @@
       "gated": true,
       "views": {
         "loras": "ltx-pixel-upscaler"
-      }
+      },
+      "store": "media"
     },
     "img2video": {
       "enabled": true,
@@ -6170,7 +6218,8 @@
         "ltx-2.5": "img2video-ltx"
       },
       "compatibility": "consumer-evidenced",
-      "loader": "IMG2VIDEO_MODELS=$MODEL_ROOT/by-name/img2video img2video run ..."
+      "loader": "IMG2VIDEO_MODELS=$MODEL_ROOT/by-name/img2video img2video run ...",
+      "store": "media"
     },
     "voice-nefer-complete": {
       "enabled": true,
@@ -6332,7 +6381,8 @@
         "Not yet measured on the production RTX 3060 Ti 8 GB; English quality requires auditioning.",
         "Root checkpoint must be loaded together with the supplied LoRA adapter; no reference audio is required for that route.",
         "Root checkpoint requires voice-nefer-adapter; load with PEFT and merge in memory only."
-      ]
+      ],
+      "store": "media"
     },
     "voices": {
       "enabled": true,
@@ -6371,7 +6421,8 @@
         "elaina": "voice-elaina"
       },
       "compatibility": "consumer-evidenced",
-      "loader": "Mount complete MODEL_ROOT at same absolute path plus MODEL_ROOT/by-name/voices at /models; read-only; runtime remains separate"
+      "loader": "Mount complete MODEL_ROOT at same absolute path plus MODEL_ROOT/by-name/voices at /models; read-only; runtime remains separate",
+      "store": "media"
     },
     "rife": {
       "enabled": true,
@@ -6421,7 +6472,8 @@
       ],
       "dependencies": [],
       "compatibility": "unverified",
-      "loader": "frame-interp --model rife49 (ComfyUI-Frame-Interpolation IFNet); rife46.pth is GMFSS union's IFNet"
+      "loader": "frame-interp --model rife49 (ComfyUI-Frame-Interpolation IFNet); rife46.pth is GMFSS union's IFNet",
+      "store": "media"
     },
     "gmfss-fortuna": {
       "enabled": true,
@@ -6468,7 +6520,8 @@
         "rife"
       ],
       "compatibility": "unverified",
-      "loader": "frame-interp --model gmfss-fortuna-union; needs rife46.pth from the rife alias"
+      "loader": "frame-interp --model gmfss-fortuna-union; needs rife46.pth from the rife alias",
+      "store": "media"
     },
     "film": {
       "enabled": true,
@@ -6485,7 +6538,8 @@
       ],
       "dependencies": [],
       "compatibility": "unverified",
-      "loader": "frame-interp --model film (TorchScript, torch.jit.load)"
+      "loader": "frame-interp --model film (TorchScript, torch.jit.load)",
+      "store": "media"
     },
     "frame-interpolation": {
       "enabled": true,
@@ -6502,7 +6556,8 @@
         "rife": "rife",
         "gmfss_fortuna": "gmfss-fortuna",
         "film": "film"
-      }
+      },
+      "store": "media"
     },
     "ema-vfi": {
       "enabled": true,
@@ -6529,7 +6584,8 @@
       ],
       "dependencies": [],
       "compatibility": "unverified",
-      "loader": "frame-interp --model ema-vfi|ema-vfi-small; safetensors conversion of the official ours_t/ours_small_t .pkl"
+      "loader": "frame-interp --model ema-vfi|ema-vfi-small; safetensors conversion of the official ours_t/ours_small_t .pkl",
+      "store": "media"
     },
     "vfimamba": {
       "enabled": true,
@@ -6556,7 +6612,8 @@
       ],
       "dependencies": [],
       "compatibility": "unverified",
-      "loader": "frame-interp --model vfimamba|vfimamba-s"
+      "loader": "frame-interp --model vfimamba|vfimamba-s",
+      "store": "media"
     },
     "openclip-vit-h-14": {
       "enabled": true,
@@ -6583,7 +6640,8 @@
       ],
       "dependencies": [],
       "compatibility": "unverified",
-      "loader": "open_clip.create_model_and_transforms('ViT-H-14', pretrained=<path to open_clip_model.safetensors>)"
+      "loader": "open_clip.create_model_and_transforms('ViT-H-14', pretrained=<path to open_clip_model.safetensors>)",
+      "store": "media"
     },
     "tooncrafter": {
       "enabled": true,
@@ -6603,7 +6661,8 @@
         "openclip-vit-h-14"
       ],
       "compatibility": "unverified",
-      "loader": "tooncrafter --prompt_dir DIR --savedir OUT (512x320, 16 frames)"
+      "loader": "tooncrafter --prompt_dir DIR --savedir OUT (512x320, 16 frames)",
+      "store": "media"
     },
     "wan2.1-flf2v": {
       "enabled": true,
@@ -6963,7 +7022,8 @@
       ],
       "dependencies": [],
       "compatibility": "unverified",
-      "loader": "diffusers WanImageToVideoPipeline(image=first, last_image=last, ...) with prompt embeds from a freed bf16 UMT5 and the transformer streamed to the GPU as fp8 block Linears plus bf16 with layerwise casting; plain from_pretrained in bf16 does not fit 20 GB RAM or 32 GB VRAM"
+      "loader": "diffusers WanImageToVideoPipeline(image=first, last_image=last, ...) with prompt embeds from a freed bf16 UMT5 and the transformer streamed to the GPU as fp8 block Linears plus bf16 with layerwise casting; plain from_pretrained in bf16 does not fit 20 GB RAM or 32 GB VRAM",
+      "store": "media"
     },
     "deepseek-v4.1-flash": {
       "enabled": true,

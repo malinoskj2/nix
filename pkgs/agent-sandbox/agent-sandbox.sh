@@ -68,6 +68,10 @@ mounted_model_stores=()
 if [[ -s $HOME/.config/local-models/mounted-stores ]]; then
   mapfile -t mounted_model_stores <"$HOME/.config/local-models/mounted-stores"
 fi
+tiered_models=0
+if [[ -s $HOME/.config/local-models/tiered ]]; then
+  tiered_models=1
+fi
 steam_common=$HOME/.local/share/Steam/steamapps/common
 shared=(
   "$HOME/projects"
@@ -386,10 +390,14 @@ if [[ -n $work ]]; then
 else
   mkdir -p "$model_root" 2>/dev/null || true
   mount_readonly "$model_root"
-  strata_packs=${XDG_CACHE_HOME:-$HOME/.cache}/qwen-prompt/strata
-  if [[ $strata_packs == "$HOME/"* ]] && plain_dir "$strata_packs" && ! protected_path "$strata_packs"; then
-    strata_packs_mount=/run/host/qwen-strata-packs
-    mount_readonly "$strata_packs" "$strata_packs_mount"
+  if [[ $tiered_models == 1 ]]; then
+    mount_readonly "$model_root/source-by-name" "$model_root/by-name"
+  else
+    strata_packs=${XDG_CACHE_HOME:-$HOME/.cache}/qwen-prompt/strata
+    if [[ $strata_packs == "$HOME/"* ]] && plain_dir "$strata_packs" && ! protected_path "$strata_packs"; then
+      strata_packs_mount=/run/host/qwen-strata-packs
+      mount_readonly "$strata_packs" "$strata_packs_mount"
+    fi
   fi
 fi
 # Entering a store triggers its automount. A store that must be a mount is bound only while
@@ -584,6 +592,7 @@ if [[ -z $work ]]; then
     --device nvidia.com/gpu=all
     --mount "type=bind,src=$gpu_lease_dir,dst=$gpu_lease_dir"
     --env MODEL_ROOT="$model_root"
+    --env LOCAL_MODELS_READ_ONLY=1
     --env HF_HUB_CACHE="$model_root/huggingface"
     --env IMG2VIDEO_MODELS="$model_root/by-name/img2video"
     --env SAM="$model_root/by-name/sam2.1"

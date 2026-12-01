@@ -2,6 +2,7 @@
   gpu-scheduler,
   esbuild,
   lib,
+  local-models,
   nodejs-slim_24,
   python3,
   runCommand,
@@ -43,6 +44,7 @@ let
     '';
   };
   runtimeInputs = [
+    local-models
     unstable.llama-swap
     python3
     unstable.opencode

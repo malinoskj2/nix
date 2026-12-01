@@ -1,12 +1,12 @@
 import assert from 'node:assert/strict'
 import { existsSync, readFileSync, readdirSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs'
-import { mkdir, readFile, stat, writeFile } from 'node:fs/promises'
+import { mkdir, readFile, rename, stat, writeFile } from 'node:fs/promises'
 import { basename, dirname, join } from 'node:path'
 import { Readable } from 'node:stream'
 import test from 'node:test'
 
 import { fixture, modelFixtures, packFixture, temp } from './launcher.fixture.ts'
-import { MOE_DEFAULT, MOE_PROFILES, resolveModel, serverCommand, strataPack } from './models.ts'
+import { MOE_DEFAULT, MOE_PROFILES, preparedPack, resolveModel, serverCommand, strataPack } from './models.ts'
 import { BoundedLog, sessionLog } from './session-log.ts'
 import { settings } from './settings.ts'
 
@@ -35,6 +35,32 @@ function assertOnlyPack(f: Pack, expected: string[]): void {
 function build(f: Pack, mode = 'good'): Promise<string> {
   return strataPack({ ...f.config, env: { ...f.env, PACK_MODE: mode } }, f.model)
 }
+
+test('legacy picker discovers the shared Strata pack while tiered discovery requires the media probe', { timeout }, async t => {
+  const f = packFixture(t)
+  assert.equal(await build(f), f.pack)
+  const shared = f.path('shared')
+  await mkdir(shared)
+  const oldPack = join(shared, basename(f.pack))
+  await rename(f.pack, oldPack)
+  const config = { ...f.config, env: { ...f.env, QWEN_SHARED_STRATA_PACKS: shared } }
+  assert.equal(preparedPack(config, f.model), oldPack)
+
+  const catalog: unknown = JSON.parse(f.read('catalog.json'))
+  assert(catalog !== null && typeof catalog === 'object')
+  const media = f.path('media')
+  f.json('catalog.json', { ...catalog, cacheTiers: {}, defaultStore: 'media', stores: { media } })
+  const probe = f.path('bin/local-models')
+  await writeFile(probe, `#!${process.execPath}\nprocess.exitCode = 1\n`, { mode: 0o755 })
+  assert.equal(preparedPack(config, f.model), undefined)
+  await writeFile(probe, `#!${process.execPath}
+const [, , action, rootFlag, root, packFlag, pack] = process.argv
+if (action !== 'probe' || rootFlag !== '--root' || root !== process.env.FIXTURE ||
+    packFlag !== '--generated' || !pack.startsWith(root + '/media/generated/strata/flash/')) process.exitCode = 1
+else process.stdout.write(${JSON.stringify(oldPack)} + '\\n')
+`)
+  assert.match(preparedPack(config, f.model) ?? '', /\/media\/generated\/strata\/flash\/[a-f0-9]{64}$/u)
+})
 
 test('failed pack builds publish nothing and a retry builds once', { timeout }, async t => {
   const f = packFixture(t)

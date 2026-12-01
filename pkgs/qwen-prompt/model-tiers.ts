@@ -1,0 +1,53 @@
+import { readFile, writeFile } from 'node:fs/promises'
+import { basename, dirname } from 'node:path'
+
+import { hasModelTiers, resolveModel, strataPack } from './models.ts'
+import { cli, launcher, replaceProcess } from './processes.ts'
+import type { Command } from './processes.ts'
+import type { Settings } from './settings.ts'
+
+export function tierCommand(config: Settings, selection: { alias?: string; pack?: string }, command: Command): Command {
+  const { alias, pack } = selection
+  return ['local-models', 'run', '--root', config.models,
+    ...(alias === undefined ? [] : [alias]),
+    ...(pack === undefined ? [] : ['--generated', pack]),
+    '--', ...command]
+}
+
+export function scheduledModel(config: Settings, paths: { model: string; pack?: string }, command: Command): Command {
+  const { model, pack } = paths
+  if (!hasModelTiers(config)) return command
+  const alias = config.env['MODEL_LOAD_ROOT'] === undefined ? basename(dirname(model)) : undefined
+  if (alias === undefined && pack === undefined) return command
+  return tierCommand(config, {
+    ...(alias === undefined ? {} : { alias }),
+    ...(pack === undefined ? {} : { pack }),
+  }, [launcher, cli, 'model-server', model, pack ?? '', ...command])
+}
+
+export async function modelServer(config: Settings, [model, pack, program, ...args]: readonly string[]): Promise<never> {
+  if (model === undefined || pack === undefined || program !== 'gpu-run' || config.env['MODEL_LOAD_ROOT'] === undefined) {
+    throw new Error('Expected a leased model server command')
+  }
+  const selected = resolveModel(config, [basename(dirname(model)), basename(model)])
+  if (args.includes('llama-server')) return replaceProcess([program, ...args.map(arg => arg === model ? selected : arg)])
+
+  const server = args.indexOf('strata-server')
+  const configIndex = args.indexOf('--config', server) + 1
+  const file = args[configIndex]
+  if (server < 0 || configIndex === 0 || file === undefined) throw new Error('No Strata server configuration')
+  const source = dirname(model)
+  const destination = dirname(selected)
+  const active = `${file}.active`
+  const content = await readFile(file, 'utf8')
+  // The configuration was generated for this session. Replace model paths,
+  // leaving the pack, executable and session output paths intact.
+  const quoted = (path: string): string => JSON.stringify(path).slice(0, -1)
+  if (pack === '' || config.env['MODEL_GENERATED_PATH'] === undefined) throw new Error('No leased Strata pack')
+  const selectedPack = await strataPack(config, selected)
+  await writeFile(active, content
+    .replaceAll(quoted(`${source}/`), quoted(`${destination}/`))
+    .replaceAll(quoted(pack), quoted(selectedPack)))
+  args[configIndex] = active
+  return replaceProcess([program, ...args])
+}

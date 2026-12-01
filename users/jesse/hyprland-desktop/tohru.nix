@@ -38,7 +38,9 @@ in
       }
       (lib.mkIf voice (
         let
-          models = "${config.services.local-models.root}/by-name";
+          localModels = config.services.local-models;
+          aliases = if localModels.cacheTiers == null then "by-name" else "source-by-name";
+          models = "${localModels.root}/${aliases}";
         in
         {
           orcaBot = {

@@ -1,3 +1,5 @@
+import { createHash } from 'node:crypto'
+import { execFileSync } from 'node:child_process'
 import { readFileSync, realpathSync, statSync } from 'node:fs'
 import { mkdir, mkdtemp, readdir, rename, rm, writeFile } from 'node:fs/promises'
 import { basename, dirname, join } from 'node:path'
@@ -76,18 +78,34 @@ function files(entry: unknown) {
 
 export function resolveModel(config: Settings, [alias, filename]: readonly [string, string]): string {
   const catalog = entries(join(config.models, 'catalog.json'))
-  const status = entries(join(config.models, 'readiness.json'))[alias]
+  const selected = config.env['MODEL_LOAD_ROOT']
+  if (selected === undefined && hasModelTiers(config)) {
+    probe(config, [alias])
+    // The server command is rewritten to the leased paths immediately before loading.
+    return join(config.models, 'by-name', alias, filename)
+  }
+  const status = selected === undefined ? entries(join(config.models, 'readiness.json'))[alias] : undefined
   const entry = catalog[alias]
-  if (!entry || !status || record(status)['status'] !== 'ready') {
+  const directory = join(selected ?? join(config.models, 'by-name'), alias)
+  if (!entry || (selected === undefined && (!status || record(status)['status'] !== 'ready'))) {
     throw new Error(`Local model ${alias} is not ready; no download or fallback attempted`)
   }
-  const directory = join(config.models, 'by-name', alias)
   for (const file of files(entry)) {
     const path = join(directory, file.target)
     const stat = statSync(path, { throwIfNoEntry: false })
     if (!stat?.isFile() || stat.size !== file.size) throw new Error(`Missing or incomplete model: ${path}`)
   }
   return join(directory, filename)
+}
+
+export function hasModelTiers(config: Settings): boolean {
+  return record(json(join(config.models, 'catalog.json')))['cacheTiers'] !== undefined
+}
+
+function probe(config: Settings, args: readonly string[]): string {
+  return execFileSync('local-models', ['probe', '--root', config.models, ...args], {
+    env: config.env, encoding: 'utf8', timeout: 30_000, stdio: ['ignore', 'pipe', 'pipe'],
+  }).trimEnd()
 }
 
 function strataBuild(env: NodeJS.ProcessEnv) {
@@ -129,29 +147,98 @@ async function packCommand(config: Settings, command: Command, signal?: AbortSig
   }
 }
 
-async function buildPack(config: Settings, model: string, source: PackSource, signal?: AbortSignal): Promise<void> {
+interface PackDestination {
+  readonly final: string
+  readonly legacy: string
+  readonly media?: string
+}
+
+function packDestination(config: Settings, model: string, source: PackSource): PackDestination {
+  const legacy = join(config.cache, basename(model))
+  const catalog = record(json(join(config.models, 'catalog.json')))
+  if (catalog['cacheTiers'] === undefined) return { final: legacy, legacy }
+  const stores = record(catalog['stores'])
+  const mediaName = catalog['defaultStore']
+  const media = typeof mediaName === 'string' ? stores[mediaName] : undefined
+  if (typeof media !== 'string') throw new TypeError('Invalid media store')
+  const alias = basename(dirname(model))
+  const key = createHash('sha256').update(JSON.stringify(source)).digest('hex')
+  return {
+    final: join(media, 'generated', 'strata', alias, key),
+    legacy,
+    media,
+  }
+}
+
+function existingPack(config: Settings, paths: PackDestination, source: PackSource): boolean {
+  if (paths.media === undefined) return packComplete(paths.final, source)
+  try {
+    return packComplete(probe(config, ['--generated', paths.final]), source)
+  } catch (error) {
+    // An unavailable pack is a normal discovery result. Propagate unexpected errors.
+    if (error instanceof Error && ('status' in error || 'code' in error)) return false
+    throw error
+  }
+}
+
+interface PackBuild {
+  readonly model: string
+  readonly paths: PackDestination
+  readonly source: PackSource
+  readonly signal?: AbortSignal | undefined
+}
+
+async function populatePack(config: Settings, { model, source, signal }: Omit<PackBuild, 'paths'>, path: string): Promise<void> {
+  process.stderr.write(`Preparing Strata's pack for ${basename(model)} (once, about 43 GB) ...\n`)
+  const code = await packCommand(config, ['strata-pack', '--gguf', model, '--out', path, '--experts-bin'], signal)
+  if (code !== 0) throw new Error(`strata-pack exited with code ${String(code)}`)
+  await writeFile(join(path, 'source.json'), JSON.stringify(source))
+}
+
+async function publishMediaPack(config: Settings, { paths, source, signal, model }: PackBuild): Promise<void> {
+  if (config.env['LOCAL_MODELS_READ_ONLY'] === '1')
+    throw new Error('Prepare the Strata pack on the host before using it in the sandbox')
+  const publish = async (input: string): Promise<void> => {
+    const code = await packCommand(config, ['local-models', 'publish-pack', '--root', config.models, input, paths.final], signal)
+    if (code !== 0 && !existingPack(config, paths, source))
+      throw new Error(`Strata pack publication exited with code ${String(code)}`)
+  }
+  if (packComplete(paths.legacy, source)) return publish(paths.legacy)
+  const checked = await packCommand(config, ['local-models', 'publish-pack', '--root', config.models, '--dry-run', paths.final], signal)
+  if (checked !== 0) throw new Error('Media is unavailable for Strata pack publication')
+  const staging = await mkdtemp(join(config.cache, '.media-pack-'))
+  try {
+    const built = join(staging, 'pack')
+    await populatePack(config, { source, signal, model }, built)
+    if (!packComplete(built, source)) throw new Error(`Strata's pack for ${basename(model)} is incomplete`)
+    await publish(built)
+  } finally {
+    await rm(staging, { recursive: true, force: true })
+  }
+}
+
+async function buildPack(config: Settings, options: PackBuild): Promise<void> {
+  const { model, paths, source } = options
+  const { final, media } = paths
+  if (media !== undefined) return publishMediaPack(config, options)
   const name = basename(model)
-  const final = join(config.cache, name)
-  const prefix = `.${name}.`
-  for (const leftover of await readdir(config.cache)) {
-    if (leftover.startsWith(prefix)) await rm(join(config.cache, leftover), { recursive: true, force: true })
+  const directory = dirname(final)
+  await mkdir(directory, { recursive: true })
+  const prefix = `.${basename(final)}.`
+  for (const leftover of await readdir(directory)) {
+    if (leftover.startsWith(prefix)) await rm(join(directory, leftover), { recursive: true, force: true })
   }
 
-  const staging = await mkdtemp(join(config.cache, prefix))
+  const staging = await mkdtemp(join(directory, prefix))
   try {
+    const built = join(staging, 'pack')
+    await populatePack(config, options, built)
+    if (!packComplete(built, source)) throw new Error(`Strata's pack for ${name} is incomplete`)
     try {
       await rename(final, join(staging, 'old'))
-      await rm(join(staging, 'old'), { recursive: true })
     } catch (error) {
       if (!hasCode(error, 'ENOENT')) throw error
     }
-    process.stderr.write(`Preparing Strata's pack for ${name} (once, about 43 GB) ...\n`)
-    const built = join(staging, 'pack')
-    const command = ['strata-pack', '--gguf', model, '--out', built, '--experts-bin'] as const
-    const code = await packCommand(config, command, signal)
-    if (code !== 0) throw new Error(`strata-pack exited with code ${String(code)}`)
-    await writeFile(join(built, 'source.json'), JSON.stringify(source))
-    if (!packComplete(built, source)) throw new Error(`Strata's pack for ${name} is incomplete`)
     await rename(built, final)
   } finally {
     await rm(staging, { recursive: true, force: true })
@@ -159,23 +246,33 @@ async function buildPack(config: Settings, model: string, source: PackSource, si
 }
 
 export function preparedPack(config: Settings, model: string): string | undefined {
-  const shared = config.env['QWEN_SHARED_STRATA_PACKS']
   const source = packSource(config, model)
-  const directories = shared ? [config.cache, shared] : [config.cache]
-  return directories.map(directory => join(directory, basename(model))).find(pack => packComplete(pack, source))
+  const paths = packDestination(config, model, source)
+  if (paths.media !== undefined) return existingPack(config, paths, source) ? paths.final : undefined
+  if (packComplete(paths.legacy, source)) return paths.legacy
+
+  const shared = config.env['QWEN_SHARED_STRATA_PACKS']
+  if (shared === undefined || shared === '') return undefined
+  const pack = join(shared, basename(model))
+  return packComplete(pack, source) ? pack : undefined
 }
 
 export async function strataPack(config: Settings, model: string, signal?: AbortSignal): Promise<string> {
   signal?.throwIfAborted()
   const source = packSource(config, model)
-  const final = join(config.cache, basename(model))
-  if (packComplete(final, source)) return final
+  const selected = config.env['MODEL_GENERATED_PATH']
+  if (selected !== undefined) {
+    if (!packComplete(selected, source)) throw new Error(`Incomplete leased Strata pack at ${selected}`)
+    return selected
+  }
+  const paths = packDestination(config, model, source)
+  if (existingPack(config, paths, source)) return paths.final
 
   await mkdir(config.cache, { recursive: true })
-  const lock = await lockFile(`${final}.lock`, { signal })
+  const lock = await lockFile(`${paths.legacy}.lock`, { signal })
   try {
-    if (!packComplete(final, source)) await buildPack(config, model, source, signal)
-    return final
+    if (!existingPack(config, paths, source)) await buildPack(config, { model, paths, source, signal })
+    return paths.final
   } finally {
     await lock.close()
   }

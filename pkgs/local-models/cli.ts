@@ -7,18 +7,25 @@ import { z } from 'zod'
 
 import { catalogSchema, fingerprint, retainedSchema, split } from './catalog.ts'
 import type { Catalog, Retained } from './catalog.ts'
+import { launch } from './launch.ts'
+import { checkPackDestination, publishPack } from './media-write.ts'
 import { atomicJson, errorName, hasCode, readJson, statIfPresent, withLock } from './storage.ts'
 import { Sync } from './sync.ts'
+import { cacheModel, cacheTierName, probeModels, streamModels } from './tier-cache.ts'
 import { stalledExit, Watch } from './transfer.ts'
 
-const usage = `Usage: local-models {sync,request,status,validate,prune,split}
+const usage = `Usage: local-models {sync,import-only,request,status,validate,prune,split,run,probe,publish-pack,cache}
   --root DIRECTORY       Model root (defaults to MODEL_ROOT)
   --catalog FILE         Override the deployed catalog
   --retained FILE        Override the retained entries
   --dry-run              List prune candidates without deleting them
+  import-only            Import verified local files without downloads or pruning
+  run ALIAS... -- CMD    Select and lease model paths under MODEL_LOAD_ROOT
+  cache ALIAS --tier scratch|install
+                         Copy a ready model into the requested host cache and print its path
   split SOURCE OUTPUT    Generate consumer and retained catalogs`
 
-const commandSchema = z.enum(['sync', 'request', 'status', 'validate', 'prune', 'split'])
+const commandSchema = z.enum(['sync', 'import-only', 'request', 'status', 'validate', 'prune', 'split', 'run', 'probe', 'publish-pack', 'cache'])
 const readinessSchema = z.object({
   catalogFingerprint: z.string().optional(),
   complete: z.boolean(),
@@ -91,14 +98,164 @@ async function status(root: string, catalogPath: string): Promise<number> {
   return current && report.complete ? 0 : 1
 }
 
+interface Deployment {
+  readonly root: string
+  readonly catalogPath: string
+  readonly retainedPath: string
+}
+
+async function readDeployment(deployment: Deployment, options: {
+  readonly readCredential: boolean
+}): Promise<{ sync: Sync; canPrune: boolean } | undefined> {
+  const { root, catalogPath, retainedPath } = deployment
+  try {
+    const { catalog, retained } = await load(catalogPath, retainedPath)
+    const sync = await Sync.create(catalog, retained, {
+      root,
+      log,
+      hub: {
+        endpoint: new URL(env['HF_ENDPOINT'] ?? 'https://huggingface.co'),
+        token: options.readCredential ? await credential() : undefined,
+        offline: /^(?:1|on|yes|true)$/iu.test(env['HF_HUB_OFFLINE'] ?? ''),
+      },
+      watch: new Watch({
+        progressMs: milliseconds(env['LOCAL_MODELS_PROGRESS_SECONDS'], 300),
+        stallMs: milliseconds(env['LOCAL_MODELS_STALL_SECONDS'], 900),
+        onStall: () => {
+          process.exit(stalledExit)
+        },
+        log: (message) => {
+          writeSync(2, `${message}\n`)
+        },
+      }),
+    })
+    return { sync, canPrune: retained !== undefined }
+  } catch (error) {
+    const detail = !options.readCredential && error instanceof Error ? `: ${error.message}` : ''
+    log(`Catalog unreadable or invalid (${errorName(error)}${detail}); nothing synchronized or pruned`)
+    return undefined
+  }
+}
+
+async function splitCatalog(args: string[]): Promise<number> {
+  const [source, output, ...rest] = args
+  if (source === undefined || output === undefined || rest.length > 0)
+    throw new Error('split needs SOURCE and OUTPUT')
+  const { consumer, retained } = split(catalogSchema.parse(await readJson(source)))
+  await mkdir(output, { recursive: true })
+  await atomicJson(join(output, 'catalog.json'), consumer)
+  await atomicJson(join(output, 'retained.json'), retained)
+  return 0
+}
+
+async function reconcileCommand(
+  deployment: Deployment, command: 'validate' | 'sync' | 'prune' | 'import-only', mode: 'dry-run' | 'apply',
+): Promise<number> {
+  const initial = await readDeployment(deployment, { readCredential: false })
+  if (!initial) return 2
+  if (command === 'validate') return 0
+  if (command === 'import-only') {
+    return withLock(join(deployment.root, '.state', 'sync.lock'), async () => {
+      const active = await readDeployment(deployment, { readCredential: false })
+      if (!active?.canPrune) {
+        log('Import-only requires matching catalog and retained entries')
+        return 2
+      }
+      return (await active.sync.reconcile({ pruneAfter: false, mode: 'import-only' })) ? 0 : 1
+    })
+  }
+  if (command === 'prune' && mode === 'dry-run') {
+    if (!initial.canPrune) print('Retained entries are not deployed; a real run would refuse to prune')
+    return (await initial.sync.prune('dry-run', print)) ? 0 : 1
+  }
+  return withLock(join(deployment.root, '.state', 'sync.lock'), async () => {
+    const active = await withLock(join(deployment.root, '.state', 'request.lock'), async () => {
+      if (command === 'sync') await rm(join(deployment.root, '.state', 'pending'), { force: true })
+      return readDeployment(deployment, { readCredential: command === 'sync' })
+    })
+    if (!active) return 2
+    if (command === 'prune') return active.canPrune && (await active.sync.prune('apply', log)) ? 0 : 1
+    return (await active.sync.reconcile({ pruneAfter: active.canPrune })) ? 0 : 1
+  })
+}
+
+interface RegistryCommand {
+  readonly action: 'probe' | 'publish-pack' | 'run'
+  readonly root: string
+  readonly catalogPath: string
+  readonly operands: readonly string[]
+  readonly command: readonly string[]
+  readonly dryRun: boolean
+  readonly generated?: string
+}
+
+async function registryCommand(options: RegistryCommand): Promise<number> {
+  const { action, root, catalogPath, operands, generated, dryRun, command } = options
+  const catalog = catalogSchema.parse(await readJson(catalogPath))
+  const readOnly = env['LOCAL_MODELS_READ_ONLY'] === '1'
+  const selection = { aliases: operands, ...(generated === undefined ? {} : { generated }) }
+  if (action === 'run') {
+    return launch({ ...selection, root, catalog, command, access: readOnly ? 'stream' : 'cache' })
+  }
+  if (action === 'probe') {
+    const paths = readOnly
+      ? (await streamModels(root, catalog, selection)).paths
+      : await probeModels(root, catalog, selection)
+    for (const path of paths.values()) print(path)
+    return 0
+  }
+  const [input, output] = operands
+  if (readOnly || input === undefined) throw new Error('publish-pack requires a writable host')
+  if (dryRun && operands.length === 1) {
+    await checkPackDestination({ root, catalog }, input)
+  } else if (!dryRun && output !== undefined && operands.length === 2) {
+    await publishPack({ root, catalog }, input, output)
+  } else {
+    throw new Error('publish-pack needs INPUT and OUTPUT, or --dry-run OUTPUT')
+  }
+  return 0
+}
+
+async function cacheCommand(options: {
+  readonly root: string
+  readonly catalogPath: string
+  readonly operands: readonly string[]
+  readonly tier: string | undefined
+  readonly extraArguments: boolean
+}): Promise<number> {
+  const [alias] = options.operands
+  const tier = cacheTierName.safeParse(options.tier)
+  if (alias === undefined || options.operands.length !== 1 || !tier.success || options.extraArguments) {
+    throw new Error('Usage: local-models cache ALIAS --tier scratch|install')
+  }
+  if (env['LOCAL_MODELS_READ_ONLY'] === '1') throw new Error('cache requires a writable host')
+  const catalog = catalogSchema.parse(await readJson(options.catalogPath))
+  print(await cacheModel(options.root, catalog, alias, tier.data))
+  return 0
+}
+
+function checkCommandOptions(command: z.infer<typeof commandSchema>, options: {
+  readonly 'dry-run'?: boolean
+  readonly tier?: string
+}): void {
+  if (options['dry-run'] && command !== 'prune' && command !== 'publish-pack')
+    throw new Error('--dry-run is supported by prune and publish-pack')
+  if (options.tier !== undefined && command !== 'cache') throw new Error('--tier is supported by cache')
+}
+
 async function main(): Promise<number> {
+  const argv = process.argv.slice(2)
+  const separator = argv.indexOf('--')
   const { positionals, values } = parseArgs({
+    args: separator === -1 ? argv : argv.slice(0, separator),
     allowPositionals: true,
     options: {
       root: { type: 'string' },
       catalog: { type: 'string' },
       retained: { type: 'string' },
       'dry-run': { type: 'boolean' },
+      generated: { type: 'string' },
+      tier: { type: 'string' },
       help: { type: 'boolean', short: 'h' },
     },
   })
@@ -106,22 +263,29 @@ async function main(): Promise<number> {
     print(usage)
     return 0
   }
-  const [commandArg, source, output, ...rest] = positionals
+  const [commandArg, ...operands] = positionals
   const command = commandSchema.parse(commandArg)
-  if (command === 'split') {
-    if (source === undefined || output === undefined || rest.length > 0)
-      throw new Error('split needs SOURCE and OUTPUT')
-    const { consumer, retained } = split(catalogSchema.parse(await readJson(source)))
-    await mkdir(output, { recursive: true })
-    await atomicJson(join(output, 'catalog.json'), consumer)
-    await atomicJson(join(output, 'retained.json'), retained)
-    return 0
-  }
-  if (source !== undefined) throw new Error('Unexpected positional arguments')
+  checkCommandOptions(command, values)
+  if (command === 'split') return splitCatalog(operands)
   const root = resolve(values.root ?? env['MODEL_ROOT'] ?? join(homedir(), '.local/share/models'))
   const state = join(root, '.state')
   const requestLock = join(state, 'request.lock')
   const pending = join(state, 'pending')
+  const catalogPath = values.catalog ?? join(root, 'catalog.json')
+  if (command === 'cache') {
+    return cacheCommand({
+      root, catalogPath, operands, tier: values.tier,
+      extraArguments: separator !== -1 || values.generated !== undefined || values.retained !== undefined,
+    })
+  }
+  if (command === 'probe' || command === 'publish-pack' || command === 'run') {
+    return registryCommand({
+      action: command, operands, root, catalogPath, dryRun: values['dry-run'] ?? false,
+      ...(values.generated === undefined ? {} : { generated: values.generated }),
+      command: separator === -1 ? [] : argv.slice(separator + 1),
+    })
+  }
+  if (operands.length > 0 || separator !== -1 || values.generated !== undefined) throw new Error('Unexpected positional arguments')
   if (command === 'request') {
     await withLock(requestLock, async () => {
       const handle = await open(pending, 'a')
@@ -134,63 +298,19 @@ async function main(): Promise<number> {
     })
     return 0
   }
-  const catalogPath = values.catalog ?? join(root, 'catalog.json')
   const retainedPath = values.retained ?? join(state, 'retained.json')
   if (command === 'status') return status(root, catalogPath)
 
-  async function readDeployment(options: {
-    readonly readCredential: boolean
-  }): Promise<{ sync: Sync; canPrune: boolean } | undefined> {
-    try {
-      const { catalog, retained } = await load(catalogPath, retainedPath)
-      const sync = await Sync.create(catalog, retained, {
-        root,
-        log,
-        hub: {
-          endpoint: new URL(env['HF_ENDPOINT'] ?? 'https://huggingface.co'),
-          token: options.readCredential ? await credential() : undefined,
-          offline: /^(?:1|on|yes|true)$/iu.test(env['HF_HUB_OFFLINE'] ?? ''),
-        },
-        watch: new Watch({
-          progressMs: milliseconds(env['LOCAL_MODELS_PROGRESS_SECONDS'], 300),
-          stallMs: milliseconds(env['LOCAL_MODELS_STALL_SECONDS'], 900),
-          onStall: () => {
-            process.exit(stalledExit)
-          },
-          log: (message) => {
-            writeSync(2, `${message}\n`)
-          },
-        }),
-      })
-      return { sync, canPrune: retained !== undefined }
-    } catch (error) {
-      const detail = !options.readCredential && error instanceof Error ? `: ${error.message}` : ''
-      log(`Catalog unreadable or invalid (${errorName(error)}${detail}); nothing synchronized or pruned`)
-      return undefined
-    }
-  }
+  const deployment = { root, catalogPath, retainedPath }
 
-  const initial = await readDeployment({ readCredential: false })
-  if (!initial) return 2
-  if (command === 'validate') return 0
-  if (command === 'prune' && values['dry-run']) {
-    if (!initial.canPrune) print('Retained entries are not deployed; a real run would refuse to prune')
-    return (await initial.sync.prune('dry-run', print)) ? 0 : 1
-  }
-  return withLock(join(state, 'sync.lock'), async () => {
-    const active = await withLock(requestLock, async () => {
-      if (command === 'sync') await rm(pending, { force: true })
-      return readDeployment({ readCredential: command === 'sync' })
-    })
-    if (!active) return 2
-    if (command === 'prune') return active.canPrune && (await active.sync.prune('apply', log)) ? 0 : 1
-    return (await active.sync.reconcile({ pruneAfter: active.canPrune })) ? 0 : 1
-  })
+  return reconcileCommand(deployment, command, values['dry-run'] ? 'dry-run' : 'apply')
 }
 
 try {
   process.exitCode = await main()
 } catch (error) {
-  log(`local-models: ${errorName(error)}`)
+  const detail = ['run', 'probe', 'publish-pack', 'cache'].some(command => process.argv.includes(command))
+    && error instanceof Error ? error.message : errorName(error)
+  log(`local-models: ${detail}`)
   process.exitCode = 2
 }
