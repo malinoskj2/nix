@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { mkdirSync, rmSync, writeFileSync } from 'node:fs'
-import { readFile, readdir, stat } from 'node:fs/promises'
+import { mkdir, readFile, readdir, rename, stat, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import test from 'node:test'
 
@@ -97,12 +97,30 @@ test('OpenCode lists IQ2_XS without loading it and routes the first streaming re
   const listing = await f.run('opencode-local', ['models'], overrides).result
   assert.equal(listing.code, 5, listing.stderr)
   assert.partialDeepStrictEqual(JSON.parse(captured(f).content ?? ''), { providers: {
-    'local-deepseek': { models: { [DEEPSEEK]: { limit: { context: 65536, output: 1024 } } } },
+    'local-strata': { name: 'Local - Strata', models: { [DEEPSEEK]: {
+      limit: { context: 65536, output: 1024 }, settings: { reasoningEffort: 'medium' },
+      capabilities: { reasoning: { effort: ['low', 'medium'] } },
+    } } },
     local: { models: { [modelFixtures.dense.regular[0]]: { limit: { context: 262144 } } } },
   } })
   assert.deepEqual(f.events(), [])
   await assert.rejects(stat(f.path('deepseek-pack.json')), { code: 'ENOENT' })
-  const launch = await f.run('opencode-local', ['run', '--model', `local-deepseek/${DEEPSEEK}`, 'deepseek fixture'], overrides).result
+  const selected = f.path('media')
+  await mkdir(selected)
+  await rename(f.path(`by-name/${DEEPSEEK}`), join(selected, DEEPSEEK))
+  f.json('catalog.json', { ...JSON.parse(f.read('catalog.json')), cacheTiers: {} })
+  await writeFile(f.path('bin/local-models'), `#!${process.execPath}
+import assert from 'node:assert/strict'
+const [, , verb, rootFlag, root, alias, separator, program, ...args] = process.argv
+assert.equal(rootFlag, '--root')
+assert.equal(root, process.env.FIXTURE)
+if (verb === 'probe') process.exit(alias === ${JSON.stringify(DEEPSEEK)} ? 0 : 1)
+assert.equal(verb, 'run')
+assert.equal(alias, ${JSON.stringify(DEEPSEEK)})
+assert.equal(separator, '--')
+process.execve(program, [program, ...args], { ...process.env, MODEL_LOAD_ROOT: ${JSON.stringify(selected)} })
+`, { mode: 0o755 })
+  const launch = await f.run('opencode-local', ['run', '--model', `local-strata/${DEEPSEEK}`, 'deepseek fixture'], overrides).result
   assert.equal(launch.code, 5, launch.stderr)
   assert.deepEqual(f.events(), ['queued', 'acquire', 'release'])
   assert(f.released())

@@ -10,7 +10,8 @@ export interface ListedModel {
   title: string
   context: number
   output: number
-  provider?: 'strata' | 'deepseek'
+  provider?: 'strata'
+  reasoningEfforts?: readonly [string, ...string[]]
 }
 
 function configObject(value: unknown): Record<string, unknown> {
@@ -168,19 +169,21 @@ export function configuration(port: number, major: number,
   }
 }
 
-export function localProvider(port: number, models: Record<string, ListedModel>, prefix = '',
-  efforts: readonly [string, ...string[]] = REASONING_EFFORTS): OpenCodeConfiguration['providers']['local-qwen'] {
+export function localProvider(port: number, models: Record<string, ListedModel>, prefix = ''): OpenCodeConfiguration['providers']['local-qwen'] {
   return {
     package: '@opencode/ai/providers/openai-compatible',
     name: 'Local Qwen',
     env: ['QWEN_LOCAL_API_KEY'],
     settings: { baseURL: `http://127.0.0.1:${String(port)}/v1` },
-    models: Object.fromEntries(Object.entries(models).map(([name, model]) => [name, {
-      name: `${prefix}${model.title}`,
-      limit: { context: model.context, output: model.output },
-      settings: { reasoningEffort: efforts[0] },
-      capabilities: { reasoning: { supported: true, effort: [...efforts].reverse() } },
-    }])),
+    models: Object.fromEntries(Object.entries(models).map(([name, model]) => {
+      const efforts = model.reasoningEfforts ?? REASONING_EFFORTS
+      return [name, {
+        name: `${prefix}${model.title}`,
+        limit: { context: model.context, output: model.output },
+        settings: { reasoningEffort: efforts[0] },
+        capabilities: { reasoning: { supported: true, effort: [...efforts].reverse() } },
+      }]
+    })),
   }
 }
 
@@ -195,10 +198,6 @@ export function additionalConfiguration(port: number, major: number, models: Rec
   }
   const strata = only('strata')
   if (Object.keys(strata).length) providers['local-strata'] = { ...localProvider(port, strata, 'Local · Strata · '), name: 'Local - Strata' }
-  const deepseek = only('deepseek')
-  if (Object.keys(deepseek).length) {
-    providers['local-deepseek'] = { ...localProvider(port, deepseek, 'Local · ', ['medium', 'low']), name: 'Local - DeepSeek' }
-  }
   return { $schema: 'https://opencode.ai/config.json', providers }
 }
 

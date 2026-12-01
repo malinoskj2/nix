@@ -530,9 +530,11 @@ function cachedSource(view: View, copy: Copy, tier: Tier): Admission {
 
 type AvailableModel = { readonly kind: 'install'; readonly copy: Copy }
   | { readonly kind: 'scratch'; readonly copy: Copy }
-  | { readonly kind: 'media'; readonly input: Admission }
+  | { readonly kind: 'media' | 'stream'; readonly input: Admission }
 
 async function availableModel(view: View, options: Lookup): Promise<AvailableModel> {
+  if (view.kind === 'catalog' && view.entry.cacheTier === 'media')
+    return { kind: 'stream', input: await source(view, options.root, options.catalog, options.identifyMount) }
   const fast = await cacheHit(options.install, view)
   if (fast !== undefined) return { kind: 'install', copy: fast }
   const warm = await cacheHit(options.scratch, view)
@@ -568,7 +570,7 @@ async function selectPath(view: View, resolved: AvailableModel, context: Context
     return (await source(view, context.root, context.catalog, context.identifyMount)).from
   }
   const { input } = resolved
-  const copy = scratch === undefined ? undefined : await optionalAdmission(scratch, input, context)
+  const copy = scratch === undefined || resolved.kind === 'stream' ? undefined : await optionalAdmission(scratch, input, context)
   if (copy !== undefined) return modelPath(copy)
   await input.verifySource()
   return input.from
@@ -644,6 +646,7 @@ async function requireAdmission(
 export async function cacheModel(root: string, catalog: Catalog, alias: string, name: CacheTierName): Promise<string> {
   const views = viewOrder(root, validate(catalog))
   const view = catalogView(views, alias)
+  if (view.entry.cacheTier === 'media') throw new Error(`Model ${alias} loads from media only`)
   if (name === 'install' && view.entry.cacheTier === 'scratch') {
     throw new Error(`Model ${alias} is restricted to the scratch cache. Use local-models cache ${alias} --tier scratch.`)
   }
@@ -735,7 +738,7 @@ export async function probeModels(root: string, catalog: Catalog, selection: Req
     const paths = new Map<string, string>()
     for (const view of requested) {
       const model = await availableModel(view, lookup)
-      paths.set(view.alias, model.kind === 'media' ? model.input.from : modelPath(model.copy))
+      paths.set(view.alias, 'input' in model ? model.input.from : modelPath(model.copy))
     }
     return paths
   })

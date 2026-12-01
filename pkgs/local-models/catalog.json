@@ -7848,13 +7848,14 @@
       ]
     },
     "deepseek-v4.1-flash-gguf-iq2xs": {
-      "enabled": false,
+      "enabled": true,
       "kind": "checkpoint",
-      "store": "external",
+      "store": "media",
+      "cacheTier": "media",
       "compatibility": "unverified",
       "loader": "Strata v0.2.13 DeepSeek engine. Pass five IQ2_XS shards, the separate IQ4_NL Engram, and Unsloth PLE metadata to strata-dsv41-pack.",
       "notes": [
-        "Disabled pending approval to fetch 265.83 GB and run the IQ2_XS inference check. The external store on home is local NVMe."
+        "265.83 GB on media. Strata loads these files directly from the media share."
       ],
       "dependencies": [],
       "files": [

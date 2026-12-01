@@ -77,7 +77,7 @@ export function localEntries(config: Settings): { entries: Record<string, Entry>
     entries[DEEPSEEK] = {
       profile: {
         title: deepseekTitle, context: DEEPSEEK_CONTEXT, output: DEEPSEEK_OUTPUT,
-        provider: 'deepseek', booking: ['--exclusive'], backend: { mode: 'deepseek', env: config.env },
+        provider: 'strata', reasoningEfforts: ['medium', 'low'], booking: ['--exclusive'], backend: { mode: 'deepseek', env: config.env },
       },
       model, title: `OpenCode · ${deepseekTitle}`, bonsai: false, moe: false,
     }

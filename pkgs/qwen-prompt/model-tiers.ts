@@ -1,6 +1,7 @@
 import { readFile, writeFile } from 'node:fs/promises'
 import { basename, dirname } from 'node:path'
 
+import { DEEPSEEK } from './deepseek.ts'
 import { hasModelTiers, resolveModel, strataPack } from './models.ts'
 import { cli, launcher, replaceProcess } from './processes.ts'
 import type { Command } from './processes.ts'
@@ -30,6 +31,9 @@ export async function modelServer(config: Settings, [model, pack, program, ...ar
     throw new Error('Expected a leased model server command')
   }
   const selected = resolveModel(config, [basename(dirname(model)), basename(model)])
+  if (basename(dirname(model)) === DEEPSEEK) {
+    return replaceProcess([program, ...args.map(arg => arg === dirname(model) ? dirname(selected) : arg)])
+  }
   if (args.includes('llama-server')) return replaceProcess([program, ...args.map(arg => arg === model ? selected : arg)])
 
   const server = args.indexOf('strata-server')

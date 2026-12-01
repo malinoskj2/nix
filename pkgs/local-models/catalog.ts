@@ -74,7 +74,7 @@ const entry = z
     dependencies: z.array(aliasName).optional(),
     store: aliasName.optional(),
     cachePinned: z.boolean().optional(),
-    cacheTier: z.literal('scratch').optional(),
+    cacheTier: z.enum(['scratch', 'media']).optional(),
     base: aliasName.optional(),
     loader: z.string().optional(),
     baseSources: z.array(source.loose()).optional(),

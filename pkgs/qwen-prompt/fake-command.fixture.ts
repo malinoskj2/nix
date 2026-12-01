@@ -371,7 +371,7 @@ async function fakeOpenCode(): Promise<number> {
     const chatModel = env['LOCAL_CHAT_MODEL']
     if (chatModel && argv[0] === 'run') {
       const config = JSON.parse(setting('OPENCODE_CONFIG_CONTENT'))
-      const base = config.providers['local-deepseek'].settings.baseURL
+      const base = config.providers['local-strata'].settings.baseURL
       const denied = await fetch(`${base}/models`, { signal: AbortSignal.timeout(5000) })
       assert.equal(denied.status, 401)
       await denied.body?.cancel()
