@@ -70,7 +70,7 @@ in
           types = [ scratchFs.fsType ];
           source = scratchFs.device;
         };
-        maxBytes = 860000000000;
+        maxBytes = 1000000000000;
         modelBelowBytes = 200000000000;
         freeBytes = 10000000000;
       };
