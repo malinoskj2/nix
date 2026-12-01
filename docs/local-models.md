@@ -37,7 +37,7 @@ accessing download endpoints or pruning. Use this command for cutover staging.
 | Tier | Path | Limit |
 | --- | --- | --- |
 | Install drive | `~/.local/share/model-stores/install/tier-cache` | Models smaller than 50 GB. The 200 GB total includes the legacy install store and existing Strata packs on that filesystem. |
-| Scratch SSD | `/mnt/scratch/models/tier-cache` | Models smaller than 200 GB. Cached copies and legacy model files share a 1 TB budget. |
+| Scratch SSD | `/mnt/scratch/models/tier-cache` | Models smaller than 200 GB. Cached copies and legacy model files share a 1.2 TB budget. |
 | Media | `/mnt/media-models`, the media host's `/media/models` over NFS | Canonical storage for every catalog entry. Models that cannot be cached stream from this tier. |
 
 Limits use decimal GB. The cache keeps 10 GB free on each local filesystem
