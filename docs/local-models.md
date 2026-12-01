@@ -42,7 +42,9 @@ accessing download endpoints or pruning. Use this command for cutover staging.
 
 Limits use decimal GB. The cache keeps 10 GB free on each local filesystem
 after staging a copy. A composite alias counts the full size of its files
-and nested views. DeepSeek exceeds the scratch limit. Flash-Next weights
+and nested views. DeepSeek V4.1 Flash IQ2_XS loads directly from media
+on every launch. Its catalog policy excludes it from both host caches,
+including manual placement. Flash-Next weights
 and generated Strata packs are eligible for the scratch SSD only.
 
 Use `local-models run ALIAS -- COMMAND` for host loads. It chooses the fastest

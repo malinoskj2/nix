@@ -1,11 +1,11 @@
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
-import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { appendFileSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
 import { readFile } from 'node:fs/promises'
 import { createServer } from 'node:http'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { connect } from 'node:net'
-import { basename, join } from 'node:path'
+import { basename, dirname, join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import { once } from 'node:events'
 
@@ -69,8 +69,7 @@ async function fakeGPU(): Promise<number> {
     if (env['BOOKING_HOLD']) await delay(30000)
     return 0
   }
-  const vram = argument('--vram')
-  assert(!argv.includes('--exclusive'))
+  const vram = argv.includes('--exclusive') ? 'exclusive' : argument('--vram')
   if (env['EXPECT_VRAM'] !== 'any') assert.equal(vram, env['EXPECT_VRAM'])
   log('bookings', vram)
   const event = (name: string) => log('gpu.log', `${name} ${String(process.pid)}`)
@@ -167,9 +166,35 @@ async function reply(request: IncomingMessage, response: ServerResponse, key: st
 function fakeServer(): void {
   assert(env['GPU_LEASE_ID'])
   if (env['STUBBORN']) process.on('SIGTERM', () => log('stubborn', 'ignored'))
-  const config = command === 'strata-server' ? JSON.parse(readFileSync(argument('--config'), 'utf8')) : null
+  const config = command.startsWith('strata-') ? JSON.parse(readFileSync(argument('--config'), 'utf8')) : null
   if (env['SCENARIO'] === 'one-shot') {
     marker('server.json', JSON.stringify({ argv, config }))
+  } else if (command === 'strata-dsv41-server') {
+    assert.equal(config.arch, 'deepseek41')
+    assert.equal(basename(config.exe), 'strata-dsv41')
+    assert.equal(config.model_name, 'deepseek-v4.1-flash-gguf-iq2xs')
+    assert.equal(argument('--max-context', config.args), '65536')
+    assert.equal(argument('--reserve-mib', config.args), '4096')
+    assert.equal(argument('--ssd-cache', config.args), '16')
+    assert.equal(argument('--dspark', config.args), 'off')
+    assert.equal(readFileSync(join(config.tokenizer, 'vocab.json'), 'utf8'), '{}')
+    assert.equal(argument('--host'), '127.0.0.1')
+    const path = argument('--config')
+    assert.equal(statSync(path).mode & 0o777, 0o600)
+    assert.equal(statSync(dirname(path)).mode & 0o777, 0o700)
+    assert.equal(statSync(join(dirname(path), 'llama-swap.json')).mode & 0o777, 0o600)
+    assert.equal(env['STRATA_API_KEY'], undefined)
+    const key: string = config.api_key
+    assert.match(key, /^[a-f0-9]{48}$/u)
+    assert(!argv.includes('--api-key'))
+    let pid = process.pid
+    while (pid > 1) {
+      assert(!readFileSync(`/proc/${String(pid)}/cmdline`, 'utf8').includes(key), 'session key leaked via process argv')
+      const parent = /^PPid:\s+(\d+)$/mu.exec(readFileSync(`/proc/${String(pid)}/status`, 'utf8'))?.[1]
+      pid = Number(parent ?? '0')
+    }
+    writeFileSync(join(setting('FIXTURE'), 'deepseek-test-key'), key, { mode: 0o600 })
+    marker('deepseek-server.json', JSON.stringify({ port: Number(argument('--port')) }))
   } else if (config) {
     const args: string[] = config.args
     const context = argument('--max-context', args)
@@ -194,13 +219,31 @@ function fakeServer(): void {
     assert(argv.includes('--offline'))
   }
   log('servers', String(process.pid))
-  const key = argument('--api-key')
+  const keyFile = config ? argument('--config') : argument('--api-key-file')
+  assert.equal(statSync(keyFile).mode & 0o777, 0o600)
+  const key: string = config ? config.api_key : readFileSync(keyFile, 'utf8').trim()
+  assert(key && !argv.some(arg => arg.includes(key)), 'session key leaked via backend argv')
   createServer((request, response) => {
     void reply(request, response, key).catch(error => {
       process.stderr.write(`${String(error)}\n`)
       response.destroy()
     })
   }).listen(Number(argument('--port')), '127.0.0.1')
+}
+
+function fakeDeepSeekPack(): void {
+  assert(env['GPU_LEASE_ID'])
+  const pack = argument('--out')
+  const model = argument('--model')
+  const files = argv.slice(argv.indexOf('--shards') + 1, argv.indexOf('--engram'))
+  assert.equal(files.length, 5)
+  for (const file of files) assert.equal(readFileSync(join(model, file), 'utf8'), 'fake')
+  assert.match(argument('--engram'), /Engram-IQ4_NL\.gguf$/u)
+  assert.match(argument('--engram-meta'), /UD-Q8_K_XL-00001-of-00009\.gguf$/u)
+  for (const flag of ['--engram', '--engram-meta']) assert.equal(readFileSync(argument(flag), 'utf8'), 'fake')
+  mkdirSync(join(pack, 'tokenizer'), { recursive: true })
+  writeFileSync(join(pack, 'tokenizer', 'vocab.json'), '{}')
+  marker('deepseek-pack.json', JSON.stringify({ pack }))
 }
 
 async function resetConnections(base: string, key: string): Promise<void> {
@@ -325,6 +368,27 @@ async function fakeOpenCode(): Promise<number> {
   } else if (env['SCENARIO'] === 'local') {
     marker('local.capture', JSON.stringify({ argv, path: env['PATH'], config: env['OPENCODE_CONFIG'] ?? null,
       content: env['OPENCODE_CONFIG_CONTENT'] ?? null }))
+    const chatModel = env['LOCAL_CHAT_MODEL']
+    if (chatModel && argv[0] === 'run') {
+      const config = JSON.parse(setting('OPENCODE_CONFIG_CONTENT'))
+      const base = config.providers['local-strata'].settings.baseURL
+      const denied = await fetch(`${base}/models`, { signal: AbortSignal.timeout(5000) })
+      assert.equal(denied.status, 401)
+      await denied.body?.cancel()
+      const response = await fetch(`${base}/chat/completions`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${setting('QWEN_LOCAL_API_KEY')}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ model: chatModel, stream: true, messages: [{ role: 'user', content: 'deepseek fixture' }] }),
+        signal: AbortSignal.timeout(30000),
+      })
+      const result = await response.text()
+      assert(response.ok, result)
+      assert.match(result, /DEEPSEEK[\s\S]*FIXTURE[\s\S]*\[DONE\]/u)
+      const { port } = JSON.parse(read('deepseek-server.json'))
+      const direct = await fetch(`http://127.0.0.1:${String(port)}/v1/models`, { signal: AbortSignal.timeout(5000) })
+      assert.equal(direct.status, 401)
+      await direct.body?.cancel()
+    }
     return Number(env['EXIT_CODE'] ?? '0')
   } else if (env['SCENARIO'] === 'one-shot') {
     assert.deepEqual(argv, ['run', '--standalone', '--auto', '--model', 'local-qwen/qwen', '--format', 'json'])
@@ -345,7 +409,9 @@ async function fakeOpenCode(): Promise<number> {
 switch (command) {
   case 'gpu-run': process.exitCode = await fakeGPU(); break
   case 'strata-pack': process.exitCode = fakePack(); break
+  case 'strata-dsv41-pack': fakeDeepSeekPack(); break
   case 'opencode': process.exitCode = await fakeOpenCode(); break
   case 'llama-server':
+  case 'strata-dsv41-server':
   case 'strata-server': fakeServer(); break
 }

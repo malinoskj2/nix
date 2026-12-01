@@ -167,6 +167,7 @@
           "rust-lints"
           "ts-lints"
           "strata"
+          "strata-dsv41"
           "switch-and-reset-sandboxes"
           "target-sweep"
           "tiktok-search"

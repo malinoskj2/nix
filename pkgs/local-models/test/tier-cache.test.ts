@@ -30,6 +30,7 @@ async function tiers(t: TestContext, options: { scratch?: number; install?: numb
     gamma: sample('gamma'),
     pinned: sample('pinned', { cachePinned: true, cacheTier: 'scratch' }),
     giant: entry([file('giant.bin', Buffer.alloc(100))]),
+    streamed: sample('streamed', { cacheTier: 'media' }),
     bundle: entry([], { dependencies: ['alpha', 'beta'], views: { a: 'alpha', b: 'beta' } }),
     retained: entry([retained], { enabled: false }),
   }, {
@@ -154,6 +155,22 @@ void test('manual cache rejects an absent or wrong scratch mount without using t
   const obsolete = await cache('alpha', 'external')
   assert.equal(obsolete.code, 2)
   assert.match(obsolete.err, /--tier scratch\|install/u)
+})
+
+void test('media-only models stream on every load and refuse manual placement on either tier', async t => {
+  const { f, stores, load, unmount } = await tiers(t)
+  const canonical = await readlink(join(f.root, 'source-by-name', 'streamed'))
+  assert.equal(await load('streamed'), canonical)
+  assert.equal(await load('streamed'), canonical)
+  const cache = await manualCommand(f, stores.media)
+  for (const name of ['scratch', 'install'] as const) {
+    const result = await cache('streamed', name)
+    assert.equal(result.code, 2)
+    assert.match(result.err, /loads from media only/u)
+    assert.deepEqual(await readdir(stores[name]), [])
+  }
+  unmount()
+  await assert.rejects(load('streamed'), /unavailable/u)
 })
 
 void test('manual cache preserves a damaged destination and refuses before transfer', async t => {

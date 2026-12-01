@@ -96,6 +96,7 @@ export async function guard(config: Settings, args: readonly string[]): Promise<
   if ((program === 'llama-server' || program === 'strata-server') && !config.lease) {
     throw new Error('The Qwen server requires a GPU reservation')
   }
+  if (program === 'strata-server' && argv.includes('--config')) delete process.env['STRATA_API_KEY']
   const parent = flags.indexOf('--parent')
   linux.guardParent(parent < 0 ? 0 : Number(flags[parent + 1]), flags.includes('--merge-output'))
   if (!flags.includes('--strata-lock')) return replaceProcess([program, ...argv])
