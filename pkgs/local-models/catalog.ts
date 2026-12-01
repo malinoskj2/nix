@@ -1,9 +1,9 @@
 import { createHash } from 'node:crypto'
-import { isAbsolute, normalize } from 'node:path'
+import { basename, dirname, isAbsolute, join, normalize } from 'node:path'
 import { z } from 'zod'
 
 const aliasPattern = /^[A-Za-z0-9][\w.-]*$/u
-const aliasName = z.string().regex(aliasPattern)
+export const aliasName = z.string().regex(aliasPattern)
 const sha256 = z.string().regex(/^[a-f0-9]{64}$/u)
 const gitSha1 = z.string().regex(/^[a-f0-9]{40}$/u)
 const relativePath = z
@@ -73,6 +73,8 @@ const entry = z
     unresolved: z.string().optional(),
     dependencies: z.array(aliasName).optional(),
     store: aliasName.optional(),
+    cachePinned: z.boolean().optional(),
+    cacheTier: z.literal('scratch').optional(),
     base: aliasName.optional(),
     loader: z.string().optional(),
     baseSources: z.array(source.loose()).optional(),
@@ -81,6 +83,19 @@ const entry = z
   })
   .loose()
 const entries = z.record(aliasName, entry)
+const mountSpec = z.object({
+  types: z.array(z.string()).min(1),
+  source: z.string().min(1),
+})
+const cacheTier = z.object({
+  store: aliasName,
+  maxBytes: z.number().int().positive(),
+  modelBelowBytes: z.number().int().positive(),
+  freeBytes: z.number().int().nonnegative(),
+  mount: storePath.optional(),
+  mountSpec: mountSpec.optional(),
+  legacyPaths: z.array(storePath).optional(),
+})
 export const catalogSchema = z
   .object({
     entries,
@@ -90,8 +105,10 @@ export const catalogSchema = z
       .record(aliasName, z.union([z.number().int().nonnegative(), z.bigint().nonnegative()]))
       .optional(),
     mountedStores: z.array(aliasName).optional(),
+    storeMounts: z.record(aliasName, mountSpec).optional(),
     importCaches: z.array(z.string()).optional(),
     generation: z.string().optional(),
+    cacheTiers: z.object({ scratch: cacheTier, install: cacheTier }).optional(),
   })
   .loose()
 export const retainedSchema = z.object({ entries, generation: z.string().optional() }).loose()
@@ -102,7 +119,19 @@ export type Entry = z.infer<typeof entry>
 export type ModelFile = z.infer<typeof fileSpec>
 export type RemoteFile = z.infer<typeof hub> | z.infer<typeof standalone>
 export type HubFile = z.infer<typeof hub>
+export type TierConfig = z.infer<typeof cacheTier>
 export type ReferenceSpec = z.infer<typeof reference>
+
+export function generatedPackAlias(catalog: Catalog, path: string): string {
+  const media = catalog.stores?.[catalog.defaultStore ?? '']
+  const alias = aliasName.parse(basename(dirname(path)))
+  const key = sha256.parse(basename(path))
+  if (media === undefined || path !== join(media, 'generated', 'strata', alias, key) ||
+      catalog.entries[alias]?.cacheTier !== 'scratch') {
+    throw new Error('Expected a versioned Strata pack in the media model store')
+  }
+  return `strata-pack-${alias}`
+}
 
 export function isPackaged(file: ModelFile): file is z.infer<typeof packaged> {
   return typeof file.storePath === 'string'
@@ -161,8 +190,22 @@ export function validate(catalog: Catalog): ReadonlyMap<string, Entry> {
   ) {
     throw new Error('defaultStore must name a declared store')
   }
-  for (const name of [...(catalog.mountedStores ?? []), ...Object.keys(catalog.storeReserves ?? {})]) {
+  for (const name of [...(catalog.mountedStores ?? []), ...Object.keys(catalog.storeReserves ?? {}), ...Object.keys(catalog.storeMounts ?? {})]) {
     if (!Object.hasOwn(stores, name)) throw new Error(`Unknown store: ${name}`)
+  }
+  if (catalog.cacheTiers !== undefined) {
+    const { scratch, install } = catalog.cacheTiers
+    if (!Object.hasOwn(stores, scratch.store) || !Object.hasOwn(stores, install.store) ||
+        scratch.store === install.store || scratch.store === catalog.defaultStore ||
+        install.store === catalog.defaultStore || catalog.defaultStore === undefined ||
+        !catalog.mountedStores?.includes(catalog.defaultStore)) {
+      throw new Error('Cache tiers need distinct stores and a mounted default source store')
+    }
+    if (new Set([stores[scratch.store], stores[install.store], stores[catalog.defaultStore]]).size !== 3) {
+      throw new Error('Cache tier paths and media path must be distinct')
+    }
+    if (Object.values(catalog.entries).some((model) => model.store !== undefined && model.store !== catalog.defaultStore))
+      throw new Error('Cache-enabled catalogs must place every model in the default source store')
   }
 
   const entries = new Map(Object.entries(catalog.entries))

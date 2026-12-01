@@ -1,0 +1,462 @@
+import assert from 'node:assert/strict'
+import { mkdir, open, readFile, readdir, readlink, rename, rm, stat, symlink, writeFile } from 'node:fs/promises'
+import { dirname, join } from 'node:path'
+import { test } from 'node:test'
+import type { TestContext } from 'node:test'
+
+import type { Entry } from '../catalog.ts'
+import { selectModels } from '../tier-cache.ts'
+import { blob, catalog, cli, deploy, entry, file, fixture, model, reconcile, write } from './fixtures.ts'
+
+function sample(name: string, overrides: Partial<Entry> = {}): Entry {
+  return entry([file('model.bin', model, { target: `${name}.bin` })], overrides)
+}
+
+async function tiers(t: TestContext, options: { scratch?: number; install?: number; mountScratch?: boolean } = {}) {
+  let mediaMounted = true
+  let checksUntilOffline: number | undefined
+  const f = await fixture(t)
+  const scratchMount = options.mountScratch ? f.sibling('scratch-mount') : undefined
+  const scratch = scratchMount === undefined ? f.sibling('scratch') : join(scratchMount, 'models')
+  const stores = { media: f.sibling('media'), scratch, install: f.sibling('install') }
+  for (const path of Object.values(stores)) await mkdir(path, { recursive: true })
+  const legacy = f.sibling('legacy')
+  const retainedBytes = Buffer.from('retained bytes')
+  const retained = file('retained.bin', retainedBytes)
+  const copyOptions = { freeBytes: 0, modelBelowBytes: 100 }
+  const value = catalog({
+    alpha: sample('alpha'),
+    beta: sample('beta'),
+    gamma: sample('gamma'),
+    pinned: sample('pinned', { cachePinned: true, cacheTier: 'scratch' }),
+    giant: entry([file('giant.bin', Buffer.alloc(100))]),
+    bundle: entry([], { dependencies: ['alpha', 'beta'], views: { a: 'alpha', b: 'beta' } }),
+    retained: entry([retained], { enabled: false }),
+  }, {
+    stores: { ...stores, legacy },
+    defaultStore: 'media',
+    mountedStores: ['media'],
+    storeMounts: { media: { source: 'fixture:/models', types: ['nfs4'] } },
+    cacheTiers: {
+      scratch: {
+        ...copyOptions, store: 'scratch', maxBytes: options.scratch ?? 100,
+        ...(scratchMount === undefined ? {} : {
+          mount: scratchMount, mountSpec: { source: 'fixture-scratch-uuid', types: ['ext4'] },
+        }),
+      },
+      install: { ...copyOptions, store: 'install', maxBytes: options.install ?? 100, modelBelowBytes: 50 },
+    },
+  })
+  f.files.set('giant.bin', Buffer.alloc(100))
+  await write(blob(f, retained, legacy), retainedBytes)
+  const identifyMount = async (path: string): Promise<string | undefined> => {
+    if (path !== stores.media) return undefined
+    if (checksUntilOffline !== undefined) {
+      checksUntilOffline -= 1
+      if (checksUntilOffline <= 0) mediaMounted = false
+    }
+    return mediaMounted ? String((await stat(path)).ino) : undefined
+  }
+  await deploy(f.root, value)
+  assert.equal(await reconcile(f, value, { mountIdentity: identifyMount }), true, f.logs.join('\n'))
+  const retainedMediaPath = join(stores.media, 'huggingface', 'models--fixture--model', 'snapshots',
+    retained.revision, retained.path)
+  assert.equal(await readFile(retainedMediaPath, 'utf8'), retainedBytes.toString())
+
+  const acquire = async (alias: string) => selectModels(f.root, value, { aliases: [alias] }, identifyMount)
+  const load = async (alias: string): Promise<string> => {
+    const selection = await acquire(alias)
+    try {
+      const path = selection.paths.get(alias)
+      assert(path !== undefined)
+      return path
+    } finally {
+      for (const lease of selection.leases) await lease.close()
+    }
+  }
+  return {
+    f, stores, scratchMount, acquire, load,
+    acquireMany: async (aliases: readonly string[]) => selectModels(f.root, value, { aliases }, identifyMount),
+    acquireGenerated: async (path: string) =>
+      selectModels(f.root, value, { aliases: [], generated: path }, identifyMount),
+    unmount: (): void => { mediaMounted = false },
+    unmountAfter: (checks: number): void => { checksUntilOffline = checks },
+  }
+}
+
+async function manualCommand(f: Awaited<ReturnType<typeof fixture>>, media: string, scratchMount?: string) {
+  const preload = f.sibling('fixture-mount.cjs')
+  // Only the mount identity and optional transfer fault are simulated. The CLI, leases and copies are real.
+  await writeFile(preload, `
+const fs = require('node:fs/promises')
+const child = require('node:child_process')
+const { syncBuiltinESMExports } = require('node:module')
+const readFile = fs.readFile
+async function mountRow(mount, type, source) {
+  const handle = await fs.open(mount)
+  try {
+    const info = await readFile('/proc/self/fdinfo/' + handle.fd, 'utf8')
+    const id = info.match(/mnt_id:\\s+(\\d+)/)[1]
+    return id + ' 1 0:1 / ' + mount + ' rw - ' + type + ' ' + source + ' rw\\n'
+  } finally {
+    await handle.close()
+  }
+}
+fs.readFile = async (path, ...options) => {
+  const contents = await readFile(path, ...options)
+  if (path !== '/proc/self/mountinfo') return contents
+  const media = ${JSON.stringify(media)}
+  const scratch = ${JSON.stringify(scratchMount)}
+  const mediaRow = await mountRow(media, 'nfs4', 'fixture:/models')
+  const scratchSource = process.env.SCRATCH_DEVICE ?? 'fixture-scratch-uuid'
+  const scratchRow = scratch === undefined || scratchSource === 'missing'
+    ? '' : await mountRow(scratch, 'ext4', scratchSource)
+  return contents + mediaRow + scratchRow
+}
+const spawn = child.spawn
+child.spawn = (program, args, options) => {
+  if (program !== 'rsync' || process.env.FAIL_RSYNC !== '1') return spawn(program, args, options)
+  return spawn(process.execPath, ['-e', 'console.log("transfer output"); process.exit(23)'], options)
+}
+syncBuiltinESMExports()
+`)
+  const executable = process.env['LOCAL_MODELS_TEST_EXECUTABLE']
+  const options = executable === undefined ? {} : { executable }
+  return async (alias: string, tier: string, env: Record<string, string> = {}) =>
+    cli(f, ['cache', alias, '--tier', tier], { NODE_OPTIONS: `--require=${preload}`, ...env }, options)
+}
+
+void test('manual cache rejects an absent or wrong scratch mount without using the underlying directory', async t => {
+  const { f, stores, scratchMount } = await tiers(t, { mountScratch: true })
+  assert(scratchMount !== undefined)
+  const cache = await manualCommand(f, stores.media, scratchMount)
+  for (const device of ['missing', 'other-device']) {
+    for (const tier of ['scratch', 'install']) {
+      const refused = await cache('alpha', tier, { SCRATCH_DEVICE: device, FAIL_RSYNC: '1' })
+      assert.equal(refused.code, 2)
+      assert.equal(refused.out, '')
+      assert(refused.err.includes(`scratch cache is unavailable, check ${scratchMount}`), refused.err)
+      assert.doesNotMatch(refused.err, /transfer output/u)
+    }
+  }
+  assert.deepEqual(await readdir(stores.scratch), [])
+  assert.deepEqual(await readdir(stores.install), [])
+  const installed = await cache('alpha', 'install')
+  assert.equal(installed.code, 0, installed.err)
+  const backing = await cache('alpha', 'scratch')
+  assert.equal(backing.code, 0, backing.err)
+  assert.deepEqual(await readFile(join(backing.out.trim(), 'alpha.bin')), model)
+  const withoutScratch = { SCRATCH_DEVICE: 'missing', FAIL_RSYNC: '1' }
+  const refused = await cache('alpha', 'scratch', withoutScratch)
+  assert.equal(refused.code, 2)
+  assert.equal(refused.out, '')
+  assert.deepEqual(await cache('alpha', 'install', withoutScratch), { code: 0, out: installed.out, err: '' })
+  const obsolete = await cache('alpha', 'external')
+  assert.equal(obsolete.code, 2)
+  assert.match(obsolete.err, /--tier scratch\|install/u)
+})
+
+void test('manual cache preserves a damaged destination and refuses before transfer', async t => {
+  const { f, stores } = await tiers(t)
+  const cache = await manualCommand(f, stores.media)
+  const installed = await cache('alpha', 'install')
+  assert.equal(installed.code, 0, installed.err)
+  const directory = dirname(installed.out.trim())
+  await rm(join(directory, 'model', 'alpha.bin'))
+  const manifest = await readFile(join(directory, 'manifest.json'))
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    const refused = await cache('alpha', 'install', { FAIL_RSYNC: '1' })
+    assert.equal(refused.code, 2)
+    assert.equal(refused.out, '')
+    assert(refused.err.includes(`requires inspection at ${directory}`), refused.err)
+    assert.doesNotMatch(refused.err, /transfer output/u)
+  }
+  assert.deepEqual(await readFile(join(directory, 'manifest.json')), manifest)
+})
+
+void test('manual install checks for an open victim before populating cold backing', async t => {
+  const { f, stores } = await tiers(t, { scratch: 20, install: 10 })
+  const cache = await manualCommand(f, stores.media)
+  const alpha = await cache('alpha', 'install')
+  const beta = await cache('beta', 'scratch')
+  assert.equal(alpha.code, 0, alpha.err)
+  assert.equal(beta.code, 0, beta.err)
+  const active = await open(join(alpha.out.trim(), 'alpha.bin'))
+  try {
+    const refused = await cache('gamma', 'install', { FAIL_RSYNC: '1' })
+    assert.equal(refused.code, 2)
+    assert.equal(refused.out, '')
+    assert.match(refused.err, /insufficient cache capacity .*protected copies/u)
+    assert.doesNotMatch(refused.err, /transfer output/u)
+    assert.deepEqual(await readFile(join(beta.out.trim(), 'beta.bin')), model)
+  } finally {
+    await active.close()
+  }
+  const retry = await cache('gamma', 'install')
+  assert.equal(retry.code, 0, retry.err)
+  assert.deepEqual(await readFile(join(retry.out.trim(), 'gamma.bin')), model)
+  await assert.rejects(stat(beta.out.trim()), { code: 'ENOENT' })
+  const backing = await cache('alpha', 'scratch', { FAIL_RSYNC: '1' })
+  assert.equal(backing.code, 0, backing.err)
+  assert.deepEqual(await readFile(join(backing.out.trim(), 'alpha.bin')), model)
+})
+
+void test('manual cache places complete models on either tier without a load or media writes', async t => {
+  const { f, stores } = await tiers(t)
+  const cache = await manualCommand(f, stores.media)
+  const requests = f.requests.length
+  const initialAlias = await readlink(join(f.root, 'by-name', 'bundle'))
+  const scratch = await cache('bundle', 'scratch')
+  assert.equal(scratch.code, 0, scratch.err)
+  const warm = scratch.out.trim()
+  assert(warm.startsWith(join(stores.scratch, 'tier-cache')))
+  assert.deepEqual(await readFile(join(warm, 'a', 'alpha.bin')), model)
+  assert.deepEqual(await readFile(join(warm, 'b', 'beta.bin')), model)
+  const install = await cache('beta', 'install')
+  assert.equal(install.code, 0, install.err)
+  const fast = install.out.trim()
+  assert(fast.startsWith(join(stores.install, 'tier-cache')))
+  assert.deepEqual(await readFile(join(fast, 'beta.bin')), model)
+  const backing = await cache('beta', 'scratch')
+  assert.equal(backing.code, 0, backing.err)
+  assert.deepEqual(await readFile(join(backing.out.trim(), 'beta.bin')), model)
+  assert.equal(await readlink(join(f.root, 'by-name', 'bundle')), initialAlias)
+  await assert.rejects(stat(join(f.root, '.state', 'tier-usage.json')), { code: 'ENOENT' })
+  await rename(stores.media, f.sibling('offline-media'))
+  assert.deepEqual(await cache('beta', 'install', { FAIL_RSYNC: '1' }), { code: 0, out: install.out, err: '' })
+  assert.deepEqual(await cache('bundle', 'scratch', { FAIL_RSYNC: '1' }), { code: 0, out: scratch.out, err: '' })
+  assert.equal(f.requests.length, requests)
+})
+
+void test('manual cache fails clearly and preserves a currently leased copy', async t => {
+  const { f, stores, acquire } = await tiers(t, { scratch: 10, install: 1 })
+  const cache = await manualCommand(f, stores.media)
+  const failed = await cache('alpha', 'scratch', { FAIL_RSYNC: '1' })
+  assert.equal(failed.code, 2)
+  assert.equal(failed.out, '')
+  assert.match(failed.err, /transfer output[\s\S]*rsync exited with status 23/u)
+  assert.deepEqual(await readdir(join(stores.scratch, 'tier-cache')), [])
+  const restricted = await cache('pinned', 'install')
+  assert.equal(restricted.code, 2)
+  assert.equal(restricted.out, '')
+  assert.match(restricted.err, /restricted to the scratch cache/u)
+  const giant = await cache('giant', 'scratch')
+  assert.equal(giant.code, 2)
+  assert.equal(giant.out, '')
+  assert.match(giant.err, /models must be under .*100 bytes/u)
+  const selection = await acquire('alpha')
+  try {
+    const protectedCopy = selection.paths.get('alpha')
+    assert(protectedCopy?.startsWith(stores.scratch))
+    const refusal = await cache('beta', 'scratch')
+    assert.equal(refusal.code, 2)
+    assert.equal(refusal.out, '')
+    assert.match(refusal.err, /insufficient cache capacity .*protected copies/u)
+    assert(protectedCopy !== undefined)
+    assert.deepEqual(await readFile(join(protectedCopy, 'alpha.bin')), model)
+  } finally {
+    for (const lease of selection.leases) await lease.close()
+  }
+  const replacement = await cache('beta', 'scratch')
+  assert.equal(replacement.code, 0, replacement.err)
+  assert.deepEqual(await readFile(join(replacement.out.trim(), 'beta.bin')), model)
+  await rename(stores.media, f.sibling('offline-media'))
+  const unavailable = await cache('alpha', 'scratch')
+  assert.equal(unavailable.code, 2)
+  assert.equal(unavailable.out, '')
+  assert.match(unavailable.err, /Media store .* is unavailable for alpha/u)
+})
+
+void test('an explicit install failure retains the scratch backing and returns no fallback path', async t => {
+  const { f, stores } = await tiers(t)
+  const cache = await manualCommand(f, stores.media)
+  const backing = await cache('alpha', 'scratch')
+  assert.equal(backing.code, 0, backing.err)
+  await rename(stores.media, f.sibling('offline-media'))
+  const failed = await cache('alpha', 'install', { FAIL_RSYNC: '1' })
+  assert.equal(failed.code, 2)
+  assert.equal(failed.out, '')
+  assert.match(failed.err, /Cannot cache alpha on install: rsync exited with status 23/u)
+  assert.deepEqual(await readdir(join(stores.install, 'tier-cache')), [])
+  assert.deepEqual(await readFile(join(backing.out.trim(), 'alpha.bin')), model)
+  const retry = await cache('alpha', 'install')
+  assert.equal(retry.code, 0, retry.err)
+  assert.deepEqual(await readFile(join(retry.out.trim(), 'alpha.bin')), model)
+})
+
+for (const aliases of [['alpha', 'beta'], ['beta', 'alpha']]) {
+  void test(`one request protects all its models in order ${aliases.join(',')}`, async t => {
+    const { f, stores, load, acquireMany } = await tiers(t, { scratch: 10, install: 1 })
+    await load('beta')
+    const selection = await acquireMany(aliases)
+    try {
+      const alpha = selection.paths.get('alpha')
+      const beta = selection.paths.get('beta')
+      assert(alpha?.startsWith(join(f.root, 'views')) === true)
+      assert(beta?.startsWith(stores.scratch) === true)
+      assert.equal(await readFile(join(beta, 'beta.bin'), 'utf8'), model.toString())
+    } finally {
+      for (const lease of selection.leases) await lease.close()
+    }
+  })
+}
+
+void test('a failing install copy and an unrelated malformed manifest leave the scratch hit usable', async t => {
+  const { f, stores, load } = await tiers(t)
+  const scratch = await load('alpha')
+  const bin = f.sibling('bin')
+  await mkdir(bin)
+  await writeFile(join(bin, 'rsync'), `#!${process.execPath}\nprocess.exitCode = 23\n`, { mode: 0o755 })
+  const path = process.env['PATH']
+  process.env['PATH'] = `${bin}:${path ?? ''}`
+  try {
+    assert.equal(await load('alpha'), scratch)
+  } finally {
+    if (path === undefined) delete process.env['PATH']
+    else process.env['PATH'] = path
+  }
+  await write(join(stores.install, 'tier-cache', 'unrelated', 'manifest.json'), '{')
+  assert.equal(await load('alpha'), scratch)
+})
+
+void test('missing cached bytes and a redirected cache directory fall back to media', async t => {
+  const { f, load, stores } = await tiers(t)
+  const scratch = await load('alpha')
+  await rm(join(scratch, 'alpha.bin'))
+  const source = await load('alpha')
+  assert(source.startsWith(join(f.root, 'views')))
+  assert.equal(await readFile(join(source, 'alpha.bin'), 'utf8'), model.toString())
+  const outside = f.sibling('elsewhere')
+  await mkdir(outside)
+  const cache = join(stores.scratch, 'tier-cache')
+  await rm(cache, { recursive: true })
+  await symlink(outside, cache)
+  assert((await load('beta')).startsWith(join(f.root, 'views')))
+  assert.deepEqual(await readdir(outside), [])
+})
+
+void test('abandoned stages and interrupted eviction keep their cache allocation', async t => {
+  const { f, stores, load } = await tiers(t, { scratch: model.length * 2, install: 1 })
+  const warm = await load('alpha')
+  const cache = join(stores.scratch, 'tier-cache')
+  const trash = join(cache, '.discard-interrupted')
+  await rename(dirname(warm), trash)
+  const residue = join(cache, '.stage-interrupted', 'model', 'partial.bin')
+  await write(residue, model)
+  assert((await load('beta')).startsWith(join(f.root, 'views')))
+  assert.deepEqual(await readFile(residue), model)
+  assert.deepEqual(await readFile(join(trash, 'model', 'alpha.bin')), model)
+  // Remove only the fixture paths to check that the same request admits after capacity becomes available.
+  await rm(trash, { recursive: true })
+  await rm(dirname(dirname(residue)), { recursive: true })
+  assert((await load('beta')).startsWith(stores.scratch))
+})
+
+void test('read-only discovery finds a warm alias with a broken mutable alias and leaves state untouched', async t => {
+  const { f, load } = await tiers(t)
+  const scratch = await load('alpha')
+  const alias = join(f.root, 'by-name', 'alpha')
+  await rm(alias)
+  await symlink(f.sibling('unavailable'), alias)
+  const usage = join(f.root, '.state', 'tier-usage.json')
+  const previous = await readFile(usage, 'utf8')
+  const found = await cli(f, ['probe', 'alpha'])
+  assert.equal(found.code, 0, found.err)
+  assert.equal(found.out.trim(), scratch)
+  assert.equal(await readFile(usage, 'utf8'), previous)
+  assert.equal(await readlink(alias), f.sibling('unavailable'))
+})
+
+void test('first load fills scratch, reuse promotes, and the cached CLI works with media offline', async t => {
+  const { f, stores, load, unmount } = await tiers(t)
+  assert((await load('alpha')).startsWith(stores.scratch))
+  unmount()
+  assert((await load('alpha')).startsWith(stores.install))
+  assert((await readlink(join(f.root, 'by-name', 'alpha'))).startsWith(stores.install))
+  const result = await cli(f, ['run', 'alpha', '--', process.execPath, '-e',
+    'process.stdout.write(require("node:fs").readFileSync(process.env.MODEL_LOAD_ROOT + "/alpha/alpha.bin"))'])
+  assert.equal(result.code, 0, result.err)
+  assert.equal(result.out, model.toString())
+  const usage = await readFile(join(f.root, '.state', 'tier-usage.json'), 'utf8')
+  const failed = await cli(f, ['run', 'giant', '--', process.execPath, '-e', 'process.stdout.write("unexpected")'])
+  assert.equal(failed.code, 2)
+  assert.match(failed.err, /Media store .* is unavailable for giant/u)
+  assert.equal(failed.out, '')
+  assert.equal(await readFile(join(f.root, '.state', 'tier-usage.json'), 'utf8'), usage)
+})
+
+void test('scratch evicts a colder copy only after its lease ends and preserves pins', async t => {
+  const { f, stores, acquire, load } = await tiers(t, { scratch: 20 })
+  assert((await load('pinned')).startsWith(stores.scratch))
+  const leased = await acquire('alpha')
+  try {
+    assert((await load('beta')).startsWith(join(f.root, 'views')))
+    assert((await load('pinned')).startsWith(stores.scratch))
+  } finally {
+    for (const lease of leased.leases) await lease.close()
+  }
+  assert((await load('beta')).startsWith(stores.scratch))
+  assert((await readlink(join(f.root, 'by-name', 'alpha'))).startsWith(join(f.root, 'views')))
+  assert.equal((await readdir(join(stores.scratch, 'tier-cache'))).length, 2)
+})
+
+void test('install pressure demotes to a complete scratch copy', async t => {
+  const { f, stores, load } = await tiers(t, { install: 10 })
+  await load('alpha')
+  assert((await load('alpha')).startsWith(stores.install))
+  await load('beta')
+  await load('beta')
+  assert((await load('beta')).startsWith(stores.install))
+  const alpha = await readlink(join(f.root, 'by-name', 'alpha'))
+  assert(alpha.startsWith(stores.scratch))
+  assert.equal(await readFile(join(alpha, 'alpha.bin'), 'utf8'), model.toString())
+})
+
+void test('strict size limits, disk headroom and legacy install data count toward admission', async t => {
+  const { f, stores, load } = await tiers(t, { install: 100 })
+  await write(join(stores.install, 'huggingface', 'legacy'), model)
+  assert((await load('giant')).startsWith(join(f.root, 'views')))
+  assert((await load('alpha')).startsWith(stores.scratch))
+  assert((await load('alpha')).startsWith(stores.scratch))
+  await rm(join(stores.install, 'huggingface'), { recursive: true })
+  assert((await load('alpha')).startsWith(stores.install))
+})
+
+void test('a media mount lost during staging preserves the previous cached copy', async t => {
+  const { f, stores, load, unmountAfter } = await tiers(t, { scratch: 10 })
+  const previous = await load('alpha')
+  unmountAfter(3)
+  await assert.rejects(load('beta'), /Media store .* is unavailable for beta/u)
+  assert.equal(await readFile(join(previous, 'alpha.bin'), 'utf8'), model.toString())
+  assert.equal(await readlink(join(f.root, 'by-name', 'alpha')), previous)
+  assert.equal((await readdir(join(stores.scratch, 'tier-cache'))).length, 1)
+})
+
+void test('an open file also protects an existing cache copy', async t => {
+  const { f, stores, load } = await tiers(t, { scratch: 10 })
+  const previous = await load('alpha')
+  const fd = await open(join(previous, 'alpha.bin'))
+  try {
+    assert((await load('beta')).startsWith(join(f.root, 'views')))
+  } finally {
+    await fd.close()
+  }
+  assert((await load('beta')).startsWith(stores.scratch))
+})
+
+void test('generated packs are cached on scratch and launch offline from the scratch copy', async t => {
+  const { f, stores, acquireGenerated, unmount } = await tiers(t)
+  const pack = join(stores.media, 'generated', 'strata', 'pinned', 'a'.repeat(64))
+  await write(join(pack, 'experts.bin'), model)
+  const selected = await acquireGenerated(pack)
+  try {
+    assert(selected.paths.get('strata-pack-pinned')?.startsWith(stores.scratch) === true)
+  } finally {
+    for (const lease of selected.leases) await lease.close()
+  }
+  unmount()
+  const result = await cli(f, ['run', '--generated', pack, '--', process.execPath, '-e',
+    'process.stdout.write(require("node:fs").readFileSync(process.env.MODEL_GENERATED_PATH + "/experts.bin"))'])
+  assert.equal(result.code, 0, result.err)
+  assert.equal(result.out, model.toString())
+})

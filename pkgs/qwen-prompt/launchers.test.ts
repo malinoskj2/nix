@@ -31,6 +31,33 @@ test('the one-shot CLI rejects Bonsai in dense and MoE modes', { timeout }, asyn
   }
 })
 
+test('a tiered Qwen prompt passes the selected model path through the GPU launch', { timeout }, async t => {
+  const f = fixture(t)
+  const [alias, filename] = modelFixtures.dense.regular
+  const model = f.path(`selected/${alias}/${filename}`)
+  await mkdir(f.path(`selected/${alias}`), { recursive: true })
+  await writeFile(model, 'fake')
+  f.json('catalog.json', { cacheTiers: {}, entries: { [alias]: { files: [{ target: filename, size: 4 }] } } })
+  f.json('readiness.json', { entries: { [alias]: { status: 'missing' } } })
+  const stub = `#!${process.execPath}
+import assert from 'node:assert/strict'
+import { join } from 'node:path'
+const [, , action, rootFlag, root, alias, separator, executable, ...args] = process.argv
+assert.equal(action, 'run')
+assert.equal(rootFlag, '--root')
+assert.equal(root, process.env.FIXTURE)
+assert.equal(alias, ${JSON.stringify(alias)})
+assert.equal(separator, '--')
+process.execve(executable, [executable, ...args], { ...process.env, MODEL_LOAD_ROOT: join(root, 'selected') })
+`
+  await writeFile(f.path('bin/local-models'), stub, { mode: 0o700 })
+  const result = await f.run('qwen-prompt', oneShot, { SCENARIO: 'one-shot', EXPECT_VRAM: '26GiB' }).result
+  assert.equal(result.code, 0, result.stderr)
+  const { argv } = JSON.parse(f.read('server.json'))
+  assert.equal(option(argv, '--model'), model)
+  assert(f.released())
+})
+
 function option(args: string[], name: string): string {
   const index = args.indexOf(name)
   const value = args[index + 1]

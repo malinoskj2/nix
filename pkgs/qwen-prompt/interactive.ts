@@ -5,6 +5,7 @@ import { join } from 'node:path'
 
 import { Interrupted } from './arguments.ts'
 import type { interactiveArguments, Selection } from './arguments.ts'
+import { scheduledModel } from './model-tiers.ts'
 import { BONSAI, BONSAI_LONG, DENSE_LONG, MOE_DEFAULT, MOE_PROFILES, modelEntry, moeBooking, resolveModel, serverBinary, serverCommand, strataPack } from './models.ts'
 import { checkedOpenCode, configuration, opencodeEnvironment } from './open-code.ts'
 import type { ListedModel } from './open-code.ts'
@@ -100,9 +101,10 @@ async function swapModels(entries: Record<string, Entry>, options: {
     const command = await serverCommand({ model, port, key, context: profile.context, directory, alias }, profile.backend)
     const server: Command = bonsai ?
       [...command, '--temp', '1.0', '--top-p', '0.95', '--top-k', '20', '--min-p', '0'] : command
-    const scheduled = guarded([
+    const paths = profile.backend.mode === 'moe' ? { model, pack: profile.backend.pack } : { model }
+    const scheduled = guarded(scheduledModel(config, paths, [
       'gpu-run', '--kill-after', String(config.stopSeconds), ...profile.booking, '--name', title, '--', ...guarded(server),
-    ], { lock: moe })
+    ]), { lock: moe })
     swaps[alias] = swapModel(scheduled, { port, title, ttl: Math.ceil(idleMinutes * 60), unloadSeconds: config.unloadSeconds })
   }
   return swaps
