@@ -301,6 +301,55 @@ class LauncherMounts(unittest.TestCase):
             self.assertIn(f"LOCAL_MODELS_SANDBOX_{tier.upper()}={path.stat().st_dev}:{path.stat().st_ino}", argv)
         self.assertFalse(any(str(model_root / "views") in value for value in argv))
 
+    def test_launch_after_clean_prepares_bind_targets_for_the_sandbox_user(self):
+        self.tiered_model_stores()
+        config = self.home / ".config/opencode"
+        config.mkdir()
+        (config / "AGENTS.md").write_text("instructions\n")
+        scratch = self.home / ".chat-artifacts" / "session"
+        scratch.mkdir(parents=True)
+
+        sandbox_home = self.home / ".local/share/agent-sandbox/home"
+        auth = sandbox_home / ".local/share/opencode/auth.json"
+        auth.parent.mkdir(parents=True)
+        auth.write_text("{}\n")
+        old = sandbox_home / ".local/state/old"
+        old.mkdir(parents=True)
+        (old / "upload").write_text("old data\n")
+        old.chmod(0o555)
+        cleaned = subprocess.run(
+            ["bash", "-euo", "pipefail", str(HERE / "agent-sandbox-clean.sh")],
+            env=self.env,
+            capture_output=True,
+            text=True,
+            timeout=10,
+        )
+        self.assertEqual(cleaned.returncode, 0, cleaned.stderr)
+        self.assertEqual(auth.read_text(), "{}\n")
+        self.assertFalse(old.exists())
+        self.assertFalse((sandbox_home / ".local/state").exists())
+
+        argv, volumes = self.launched("--opencode", env={"ORCA_CHAT_SCRATCH_DIR": str(scratch)})
+        bindings = {Path(target): Path(source) for target, (source, _) in volumes.items()}
+        for flag, value in zip(argv, argv[1:]):
+            if flag == "--mount":
+                opts = dict(item.split("=", 1) for item in value.split(",") if "=" in item)
+                bindings[Path(opts["dst"])] = Path(opts["src"])
+        for target, source in bindings.items():
+            if self.home not in target.parents:
+                continue
+            # Nested mounts are created in the closest bind parent's source.
+            parent = next(path for path in target.parents if path in bindings)
+            point = bindings[parent] / target.relative_to(parent)
+            with self.subTest(target=target):
+                self.assertTrue(point.exists(), f"Docker would create {point}")
+                if source.exists():
+                    self.assertEqual(point.is_dir(), source.is_dir())
+                self.assertEqual(point.stat().st_uid, os.getuid())
+
+        (sandbox_home / ".local/state/opencode").mkdir()
+        self.assertFalse([path for path in sandbox_home.rglob("*") if path.lstat().st_uid == 0])
+
     def test_tiered_sandbox_omits_a_scratch_source_replaced_after_discovery(self):
         _, stores = self.tiered_model_stores()
         scratch = stores["scratch"]

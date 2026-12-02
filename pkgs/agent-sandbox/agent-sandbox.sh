@@ -121,21 +121,27 @@ done
 # Keep bind mounts in order: writable child mounts override read-only parents.
 mounts=()
 
+# Prepare nested targets on the host-backed home and /tmp before Docker can
+# create them and their parents as root.
+sandbox_mount_point() {
+  local src=$1 dst=${2:-$1} placeholder
+  case $dst in
+    "$HOME"/*) placeholder=$sandbox_home${dst#"$HOME"} ;;
+    /tmp/*) placeholder=$container_tmp${dst#/tmp} ;;
+    *) return 0 ;;
+  esac
+  if [[ -d $src ]]; then
+    mkdir -p "$placeholder"
+  elif [[ -f $src && ! -f $placeholder ]]; then
+    mkdir -p "${placeholder%/*}"
+    touch "$placeholder"
+  fi
+}
+
 mount_readonly() {
   local src=$1 dst=${2:-$1}
-  if [[ $dst == "$HOME"/* ]]; then
-    local placeholder=$sandbox_home${dst#"$HOME"}
-    if [[ -d $src ]]; then
-      mkdir -p "$placeholder"
-    elif [[ -f $src ]]; then
-      mkdir -p "$(dirname "$placeholder")"
-      touch "$placeholder"
-    else
-      return 0
-    fi
-  elif [[ ! -e $src ]]; then
-    return 0
-  fi
+  [[ -d $src || -f $src ]] || return 0
+  sandbox_mount_point "$src" "$dst"
   mounts+=(--volume "$src:$dst:ro")
 }
 
@@ -206,7 +212,8 @@ configure_claude() {
   done
 
   for name in tasks tasks-archive projects; do
-    mkdir -p "$HOME/.claude/$name" "$sandbox_home/.claude/$name"
+    mkdir -p "$HOME/.claude/$name"
+    sandbox_mount_point "$HOME/.claude/$name"
     mounts+=(--volume "$HOME/.claude/$name:$HOME/.claude/$name")
   done
 
@@ -381,7 +388,8 @@ trap 'exit 143' HUP TERM
 mkdir -p "$sandbox_home/.claude" "$sandbox_home/.codex" "$sandbox_home/.config/git" \
   "$sandbox_home/.gemini/antigravity-cli" "$sandbox_home/.gemini/config"
 for dir in "${shared[@]}" "$nix_repo"; do
-  mkdir -p "$dir" "$sandbox_home${dir#"$HOME"}"
+  mkdir -p "$dir"
+  sandbox_mount_point "$dir"
 done
 mkdir -p "$media"
 strata_packs_mount=
@@ -391,9 +399,12 @@ else
   mkdir -p "$model_root" 2>/dev/null || true
   if [[ $tiered_models == 1 ]]; then
     if [[ -d $model_root ]]; then
+      sandbox_mount_point "$model_root"
       mounts+=(--mount "type=bind,src=$model_root,dst=$model_root,readonly,bind-recursive=disabled")
     fi
     if [[ -d $model_root/source-by-name ]]; then
+      # This child mount lands on the model root, not the shared home.
+      mkdir -p "$model_root/by-name"
       mounts+=(--mount "type=bind,src=$model_root/source-by-name,dst=$model_root/by-name,readonly,bind-recursive=disabled")
     fi
   else
@@ -438,6 +449,7 @@ mkdir -m 700 "$orca_relay" "$orca_relay/data"
 mkdir -p "$gpu_lease_dir"
 chmod 700 "$gpu_lease_dir"
 mkdir -p "$gallery_registry"
+sandbox_mount_point "$gallery_registry"
 mkdir -p "$codex_socket_dir"
 chmod 700 "$codex_socket_dir"
 # A launcher killed before its cleanup leaves its directory behind.
@@ -449,6 +461,7 @@ for dir in "$tmp_root"/*/; do
   fi
 done
 mkdir -p "$container_tmp"
+sandbox_mount_point "$media"
 configure_ssh
 write_accounts
 # The one Codex app-server every sandbox's codex-image shares; a host without the unit has none.
@@ -535,7 +548,10 @@ done
 # Docker can't create a mount point inside the read-only profile, so make each one there first.
 orca_mount_point() {
   local path=$1 rel
-  [[ $path == "$orca_data"/* ]] || return 0
+  if [[ $path != "$orca_data"/* ]]; then
+    sandbox_mount_point "$path"
+    return
+  fi
   rel=${path#"$orca_data"/}
   if [[ -d $path ]]; then
     mkdir -p "$orca_relay/data/$rel"
@@ -822,6 +838,7 @@ cache_args=()
 if [[ -z $work && $tiered_models == 1 ]]; then
   while IFS=$'\t' read -r tier store identity; do
     [[ $(stat -Lc '%d:%i' -- "$store" 2>/dev/null) == "$identity" ]] || continue
+    sandbox_mount_point "$store"
     cache_args+=(
       --mount "type=bind,src=$store,dst=$store,readonly,bind-recursive=disabled"
       --env "LOCAL_MODELS_SANDBOX_${tier^^}=$identity"
