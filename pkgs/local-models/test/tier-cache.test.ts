@@ -4,8 +4,10 @@ import { dirname, join } from 'node:path'
 import { test } from 'node:test'
 import type { TestContext } from 'node:test'
 
+import { catalogSchema } from '../catalog.ts'
 import type { Entry } from '../catalog.ts'
-import { selectModels } from '../tier-cache.ts'
+import { tryLockExisting } from '../storage.ts'
+import { sandboxModels, selectModels } from '../tier-cache.ts'
 import { blob, catalog, cli, deploy, entry, file, fixture, model, reconcile, write } from './fixtures.ts'
 
 function sample(name: string, overrides: Partial<Entry> = {}): Entry {
@@ -85,7 +87,10 @@ async function tiers(t: TestContext, options: { scratch?: number; install?: numb
   }
 }
 
-async function manualCommand(f: Awaited<ReturnType<typeof fixture>>, media: string, scratchMount?: string) {
+async function tierCommand(f: Awaited<ReturnType<typeof fixture>>, media: string, config: {
+  readonly scratchMount?: string | undefined
+  readonly sandboxMounts?: readonly string[]
+} = {}) {
   const preload = f.sibling('fixture-mount.cjs')
   // Only the mount identity and optional transfer fault are simulated. The CLI, leases and copies are real.
   await writeFile(preload, `
@@ -107,12 +112,16 @@ fs.readFile = async (path, ...options) => {
   const contents = await readFile(path, ...options)
   if (path !== '/proc/self/mountinfo') return contents
   const media = ${JSON.stringify(media)}
-  const scratch = ${JSON.stringify(scratchMount)}
+  const scratch = ${JSON.stringify(config.scratchMount)}
   const mediaRow = await mountRow(media, 'nfs4', 'fixture:/models')
   const scratchSource = process.env.SCRATCH_DEVICE ?? 'fixture-scratch-uuid'
   const scratchRow = scratch === undefined || scratchSource === 'missing'
     ? '' : await mountRow(scratch, 'ext4', scratchSource)
-  return contents + mediaRow + scratchRow
+  const sandboxRows = await Promise.all(${JSON.stringify(config.sandboxMounts ?? [])}.map(async mount => {
+    try { return await mountRow(mount, 'ext4', 'fixture-sandbox') }
+    catch (error) { if (error.code === 'ENOENT') return ''; throw error }
+  }))
+  return contents + mediaRow + scratchRow + sandboxRows.join('')
 }
 const spawn = child.spawn
 child.spawn = (program, args, options) => {
@@ -123,8 +132,14 @@ syncBuiltinESMExports()
 `)
   const executable = process.env['LOCAL_MODELS_TEST_EXECUTABLE']
   const options = executable === undefined ? {} : { executable }
-  return async (alias: string, tier: string, env: Record<string, string> = {}) =>
-    cli(f, ['cache', alias, '--tier', tier], { NODE_OPTIONS: `--require=${preload}`, ...env }, options)
+  return async (args: string[], env: Record<string, string> = {}) =>
+    cli(f, args, { NODE_OPTIONS: `--require=${preload}`, ...env }, options)
+}
+
+async function manualCommand(f: Awaited<ReturnType<typeof fixture>>, media: string, scratchMount?: string) {
+  const command = await tierCommand(f, media, { scratchMount })
+  return async (alias: string, tier: string, env?: Record<string, string>) =>
+    command(['cache', alias, '--tier', tier], env)
 }
 
 void test('manual cache rejects an absent or wrong scratch mount without using the underlying directory', async t => {
@@ -147,6 +162,13 @@ void test('manual cache rejects an absent or wrong scratch mount without using t
   const backing = await cache('alpha', 'scratch')
   assert.equal(backing.code, 0, backing.err)
   assert.deepEqual(await readFile(join(backing.out.trim(), 'alpha.bin')), model)
+  const command = await tierCommand(f, stores.media, { scratchMount })
+  const mounts = await command(['sandbox-stores'])
+  assert.equal(mounts.code, 0, mounts.err)
+  assert.deepEqual(mounts.out.trim().split('\n'), [stores.install, join(stores.scratch, 'tier-cache')])
+  const wrongDevice = await command(['sandbox-stores'], { SCRATCH_DEVICE: 'other-device' })
+  assert.equal(wrongDevice.code, 0, wrongDevice.err)
+  assert.equal(wrongDevice.out.trim(), stores.install)
   const withoutScratch = { SCRATCH_DEVICE: 'missing', FAIL_RSYNC: '1' }
   const refused = await cache('alpha', 'scratch', withoutScratch)
   assert.equal(refused.code, 2)
@@ -400,6 +422,98 @@ void test('first load fills scratch, reuse promotes, and the cached CLI works wi
   assert.match(failed.err, /Media store .* is unavailable for giant/u)
   assert.equal(failed.out, '')
   assert.equal(await readFile(join(f.root, '.state', 'tier-usage.json'), 'utf8'), usage)
+})
+
+void test('sandbox launches and direct views prefer complete current install, scratch, then media copies', async t => {
+  const { f, stores, load } = await tiers(t)
+  const alphaScratch = await load('alpha')
+  const alphaInstall = await load('alpha')
+  const betaScratch = await load('beta')
+  const scratch = join(stores.scratch, 'tier-cache')
+  const command = await tierCommand(f, stores.media, { sandboxMounts: [scratch, stores.install] })
+  const readOnly = { LOCAL_MODELS_READ_ONLY: '1' }
+  const alphaView = await readlink(join(f.root, 'source-by-name', 'alpha'))
+  const betaView = await readlink(join(f.root, 'source-by-name', 'beta'))
+  const mediaView = await readlink(join(f.root, 'source-by-name', 'streamed'))
+  // Even if a complete copy exists for a media-only entry, its policy wins.
+  const mediaCopy = join(scratch, `streamed-${mediaView.split('/').at(-1) ?? ''}`)
+  await write(join(mediaCopy, 'model', 'streamed.bin'), model)
+  await write(join(mediaCopy, 'manifest.json'), JSON.stringify({
+    alias: 'streamed', key: mediaView.split('/').at(-1), bytes: model.length, pinned: false,
+  }))
+  const usageFile = join(f.root, '.state', 'tier-usage.json')
+  const usage = await readFile(usageFile, 'utf8')
+  const run = await command(['run', 'alpha', 'beta', 'streamed', '--', 'bash', '-c',
+    'for name in alpha beta streamed; do readlink -f "$MODEL_LOAD_ROOT/$name"; done'], readOnly)
+  assert.equal(run.code, 0, run.err)
+  assert.deepEqual(run.out.trim().split('\n'), [alphaInstall, betaScratch, mediaView])
+  assert.equal(await readFile(usageFile, 'utf8'), usage)
+  const evicting = await tryLockExisting(join(dirname(alphaInstall), 'manifest.json'), 'try-exclusive')
+  assert(evicting !== undefined)
+  try {
+    const fallback = await command(['probe', 'alpha'], readOnly)
+    assert.deepEqual(fallback, { code: 0, out: `${alphaScratch}\n`, err: '' })
+  } finally {
+    await evicting.close()
+  }
+
+  const original = f.sibling('canonical-views')
+  const views = join(f.root, 'views')
+  await write(join(dirname(alphaView), 'historic-version', 'readme'), 'old view')
+  await rename(views, original)
+  await mkdir(views)
+  const projected = await command(['sandbox-views', original, '--', 'bash', '-ec',
+    'readlink -f "$@"; cat "${1%/*}/historic-version/readme"', 'check', alphaView, betaView, mediaView], readOnly)
+  assert.equal(projected.code, 0, projected.err)
+  assert.deepEqual(projected.out.trim().split('\n'), [
+    alphaInstall, betaScratch, mediaView.replace(views, original), 'old view',
+  ])
+  const afterProjection = await command(['probe', 'streamed'], {
+    ...readOnly, LOCAL_MODELS_CANONICAL_VIEWS: original,
+  })
+  assert.deepEqual(afterProjection, { code: 0, out: `${mediaView.replace(views, original)}\n`, err: '' })
+
+  await rm(join(alphaInstall, 'alpha.bin'))
+  const fallback = await command(['probe', 'alpha'], readOnly)
+  assert.deepEqual(fallback, { code: 0, out: `${alphaScratch}\n`, err: '' })
+  await rm(join(alphaScratch, 'alpha.bin'))
+  // A fresh container would populate the projection again with canonical paths.
+  await rm(views, { recursive: true })
+  await rename(original, views)
+  const fromMedia = await command(['probe', 'alpha'], readOnly)
+  assert.deepEqual(fromMedia, { code: 0, out: `${alphaView}\n`, err: '' })
+})
+
+void test('sandbox copy leases prevent eviction until they close', async t => {
+  const { f, stores, load } = await tiers(t, { install: 10, scratch: 20 })
+  const scratch = join(stores.scratch, 'tier-cache')
+  assert((await load('alpha')).startsWith(scratch))
+  const alphaInstall = await load('alpha')
+  assert(alphaInstall.startsWith(stores.install))
+  const catalogValue: unknown = JSON.parse(await readFile(join(f.root, 'catalog.json'), 'utf8'))
+  const identifyMount = async (path: string): Promise<string | undefined> =>
+    [stores.media, stores.install, scratch].includes(path) ? String((await stat(path)).ino) : undefined
+  const sandboxCatalog = catalogSchema.parse(catalogValue)
+  const leased = await sandboxModels(f.root, sandboxCatalog, { aliases: ['alpha'] }, { identifyMount })
+  try {
+    assert.equal(leased.paths.get('alpha'), alphaInstall)
+    const betaScratch = await load('beta')
+    assert(betaScratch.startsWith(scratch))
+    assert.equal(await load('beta'), betaScratch)
+    assert.equal(await readFile(join(alphaInstall, 'alpha.bin'), 'utf8'), model.toString())
+    const scratchLease = await sandboxModels(f.root, sandboxCatalog, { aliases: ['beta'] }, { identifyMount })
+    try {
+      assert.equal(scratchLease.paths.get('beta'), betaScratch)
+      assert((await load('gamma')).startsWith(join(f.root, 'views')))
+      assert.equal(await readFile(join(betaScratch, 'beta.bin'), 'utf8'), model.toString())
+    } finally {
+      for (const handle of scratchLease.leases) await handle.close()
+    }
+  } finally {
+    for (const handle of leased.leases) await handle.close()
+  }
+  assert((await load('beta')).startsWith(stores.install))
+  await assert.rejects(readFile(join(alphaInstall, 'alpha.bin')), { code: 'ENOENT' })
 })
 
 void test('scratch evicts a colder copy only after its lease ends and preserves pins', async t => {

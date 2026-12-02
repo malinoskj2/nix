@@ -251,6 +251,36 @@ class LauncherMounts(unittest.TestCase):
         self.assertEqual(self.model_stores(FINDMNT_TYPES="autofs"), (True, False))
         self.assertEqual(self.model_stores(FINDMNT_TYPES="autofs\\nnfs4"), (True, True))
 
+    def test_tiered_sandbox_mounts_model_caches_read_only_and_projects_views_on_tmpfs(self):
+        model_root = self.home / ".local/share/models"
+        config = self.home / ".config/local-models"
+        config.mkdir(parents=True)
+        (config / "tiered").write_text("1\n")
+        for directory in ("views", "source-by-name"):
+            (model_root / directory).mkdir(parents=True)
+        stores = [
+            self.home / ".local/share/model-stores/install",
+            self.root / "scratch/models/tier-cache",
+        ]
+        tool = self.root / "bin/local-models"
+        tool.write_text(
+            '#!/bin/sh\nprintf \'%s\\n\' "$@" >"$STUB_LOG/local-models"\n'
+            + "".join(f"echo '{path}'\n" for path in stores)
+        )
+        tool.chmod(0o755)
+        argv, volumes = self.launched()
+        self.assertEqual(
+            (self.log / "local-models").read_text().splitlines(),
+            ["sandbox-stores", "--root", str(model_root)],
+        )
+        for path in stores:
+            mount = f"type=bind,src={path},dst={path},readonly,bind-recursive=disabled"
+            self.assertEqual(argv[argv.index(mount) - 1], "--mount")
+        self.assertEqual(volumes["/run/host/model-views"], (str(model_root / "views"), True))
+        self.assertEqual(volumes[str(model_root / "by-name")], (str(model_root / "source-by-name"), True))
+        self.assertTrue(any(value.startswith(f"{model_root}/views:uid=") for value in argv))
+        self.assertIn("AGENT_SANDBOX_MODEL_VIEWS=/run/host/model-views", argv)
+
     def preview_urls(self, identity, **env):
         tool = self.root / "bin/preview-ports"
         tool.write_text(f'#!/bin/sh\nexec bash {HERE / "agent-sandbox-preview-ports.sh"} "$@"\n')

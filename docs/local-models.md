@@ -240,13 +240,19 @@ Rotate by replacing the host file and starting a new sync invocation.
 
 ## Consumer integration
 
-New agent sandboxes mount the root and reachable stores read-only at their
-host paths. They expose canonical views under `by-name`. In sandbox runs,
-`local-models run` streams from media. Host cache leases and eviction stay
-on the host. Recreate existing containers after deployment to get the new
-root and mounts. The host synchronizer imports the Real-ESRGAN files
-supplied by Nix into media storage. The Hub token and systemd credentials
-remain outside sandbox mounts.
+Agent sandboxes mount the model root, the install store, the scratch tier
+cache, and reachable media stores read-only at their host paths. Both
+`local-models run` and the paths under `views` and `by-name` prefer a
+complete, current install copy, then a scratch copy, then media. DeepSeek
+and other media-only entries always use media.
+
+`local-models run` checks the mounted tiers at each launch and leases the
+selected cache copies until its command exits. Direct paths use the cache
+copies selected when the container starts. The container holds these
+leases for its lifetime so eviction cannot interrupt a direct reader.
+Recreate the container to refresh its direct views and pick up newly
+available mounts. Cache placement and eviction run on the host. The Hub
+token and systemd credentials remain outside sandbox mounts.
 
 | Consumer | Configured path / next step |
 | --- | --- |

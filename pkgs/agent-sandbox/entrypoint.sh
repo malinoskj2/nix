@@ -6,6 +6,12 @@ if [[ $(id -u) == 0 ]]; then
   exit 1
 fi
 
+if [[ -n ${AGENT_SANDBOX_MODEL_VIEWS:-} ]]; then
+  canonical_views=$AGENT_SANDBOX_MODEL_VIEWS
+  unset AGENT_SANDBOX_MODEL_VIEWS
+  exec local-models sandbox-views "$canonical_views" -- "$0" "$@"
+fi
+
 log_dir=$XDG_RUNTIME_DIR/logs
 mkdir -p "$log_dir"
 

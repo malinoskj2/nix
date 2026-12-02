@@ -3,18 +3,19 @@ import { randomUUID } from 'node:crypto'
 import { access, mkdtemp, readlink, realpath, rename, rm, stat, statfs } from 'node:fs/promises'
 import { constants } from 'node:fs'
 import type { FileHandle } from 'node:fs/promises'
-import { basename, join, relative } from 'node:path'
+import { basename, dirname, join, relative } from 'node:path'
 import { z } from 'zod'
 
-import { aliasName, generatedPackAlias, isPackaged, validate, viewIdentity } from './catalog.ts'
+import { aliasName, generatedPackAlias, isPackaged, validate, viewIdentity, wantedAliases } from './catalog.ts'
 import type { Catalog, Entry, TierConfig } from './catalog.ts'
 import { cachePathsInUse } from './prune.ts'
-import { atomicJson, children, hasCode, link, lockFile, mountIdentity, PinnedDirectory, pinMount, readJson, statIfPresent, withLock, within } from './storage.ts'
+import { atomicJson, children, hasCode, link, lockFile, mountIdentity, PinnedDirectory, pinMount, readJson, statIfPresent, tryLockExisting, withLock, within } from './storage.ts'
 import { byUse, scoreAt, usageSchema } from './tier-policy.ts'
 import type { Usage } from './tier-policy.ts'
 import { human } from './transfer.ts'
 
 const viewKey = z.string().regex(/^[a-f0-9]{64}$/u)
+const copyMarker = 'manifest.json'
 const copySchema = z.object({
   alias: aliasName,
   key: viewKey,
@@ -155,7 +156,7 @@ async function readCopies(cacheDir: PinnedDirectory, { directory, copies }: Pick
     if (entry.name.startsWith('.')) continue
     const path = join(directory, entry.name)
     try {
-      const manifest = copySchema.parse(await readJson(join(cacheDir.path, entry.name, 'manifest.json')))
+      const manifest = copySchema.parse(await readJson(join(cacheDir.path, entry.name, copyMarker)))
       if (!entry.isDirectory() || entry.name !== copyName(manifest)) throw new Error(`Invalid cache manifest at ${path}`)
       copies.set(entry.name, { ...manifest, path })
     } catch {
@@ -347,6 +348,10 @@ async function planEviction(tier: Tier, model: Admission, context: Context, opti
       if (handle === undefined) continue
       leases.set(copy.alias, handle)
     }
+    const marker = join(directory.path, copyName(copy), copyMarker)
+    const copyLease = await tryLockExisting(marker, 'try-exclusive')
+    if (copyLease === undefined) continue
+    leases.set(marker, copyLease)
     victims.push(copy)
     remaining -= copy.bytes
     if (remaining <= 0) return victims
@@ -407,7 +412,7 @@ async function stage(tier: Tier, model: Admission, context: Context, options: {
       generated: view.kind === 'generated',
       inventory: files,
     }
-    await atomicJson(join(staging, 'manifest.json'), manifest)
+    await atomicJson(join(staging, copyMarker), manifest)
     await verifySource()
     await verifyTier(tier)
     if (tier.name === 'install' && context.scratch !== undefined) await verifyTier(context.scratch)
@@ -449,8 +454,17 @@ async function publishCopy(staging: string, output: string, victims: readonly Co
   }
 }
 
-async function source(view: View, root: string, catalog: Catalog, identifyMount: IdentifyMount): Promise<Admission> {
-  const from = view.path
+interface SourceLookup {
+  readonly root: string
+  readonly catalog: Catalog
+  readonly identifyMount: IdentifyMount
+  readonly canonicalViews?: string | undefined
+}
+
+async function source(view: View, { root, catalog, identifyMount, canonicalViews }: SourceLookup): Promise<Admission> {
+  const from = view.kind === 'catalog' && canonicalViews !== undefined
+    ? join(canonicalViews, view.alias, view.key)
+    : view.path
   const name = (view.kind === 'catalog' ? view.entry.store : undefined) ?? catalog.defaultStore ?? ''
   const store = catalog.stores?.[name]
   const mounted = catalog.mountedStores?.includes(name)
@@ -479,7 +493,7 @@ async function source(view: View, root: string, catalog: Catalog, identifyMount:
     }
     return { view, from, verifySource, bytes: await treeBytes(from) }
   }
-  if (await symlinkTarget(join(sourceAliases(root), view.alias)) !== from) {
+  if (await symlinkTarget(join(sourceAliases(root), view.alias)) !== view.path) {
     throw new Error(`Model ${view.alias} is missing from media. Check local-models status on the host.`)
   }
   for (const file of view.entry.files) {
@@ -492,22 +506,23 @@ async function source(view: View, root: string, catalog: Catalog, identifyMount:
   return { view, from, verifySource, bytes: await treeBytes(from) }
 }
 
+async function completeCopy(copy: Copy, view: View): Promise<boolean> {
+  const path = modelPath(copy)
+  if (!(await statIfPresent(path, { follow: false }))?.isDirectory()) return false
+  const files = await inventory(path)
+  if (copy.inventory !== undefined &&
+    Object.entries(copy.inventory).some(([file, size]) => !Object.hasOwn(files, file) || files[file] !== size)) return false
+  if (Object.values(files).reduce((bytes, size) => bytes + size, 0) !== copy.bytes) return false
+  return view.kind !== 'catalog' || view.entry.files.every(file =>
+    Object.hasOwn(files, file.target) && (isPackaged(file) || files[file.target] === file.size))
+}
+
 async function cacheHit(tier: Tier | undefined, view: View): Promise<Copy | undefined> {
   const copy = tier?.copies.get(copyName(view))
   if (tier === undefined || copy === undefined) return undefined
   try {
     await verifyTier(tier)
-    const path = modelPath(copy)
-    if (!(await statIfPresent(path, { follow: false }))?.isDirectory()) return undefined
-    const files = await inventory(path)
-    if (copy.inventory !== undefined &&
-      Object.entries(copy.inventory).some(([file, size]) => !Object.hasOwn(files, file) || files[file] !== size)) return undefined
-    if (Object.values(files).reduce((bytes, size) => bytes + size, 0) !== copy.bytes) return undefined
-    if (view.kind === 'catalog' && view.entry.files.some(file => {
-      const size = files[file.target]
-      return !Object.hasOwn(files, file.target) || (!isPackaged(file) && size !== file.size)
-    })) return undefined
-    return copy
+    return await completeCopy(copy, view) ? copy : undefined
   } catch (error) {
     cacheDiagnostic(tier.name, error)
     return undefined
@@ -534,18 +549,15 @@ type AvailableModel = { readonly kind: 'install'; readonly copy: Copy }
 
 async function availableModel(view: View, options: Lookup): Promise<AvailableModel> {
   if (view.kind === 'catalog' && view.entry.cacheTier === 'media')
-    return { kind: 'stream', input: await source(view, options.root, options.catalog, options.identifyMount) }
+    return { kind: 'stream', input: await source(view, options) }
   const fast = await cacheHit(options.install, view)
   if (fast !== undefined) return { kind: 'install', copy: fast }
   const warm = await cacheHit(options.scratch, view)
   if (warm !== undefined) return { kind: 'scratch', copy: warm }
-  return { kind: 'media', input: await source(view, options.root, options.catalog, options.identifyMount) }
+  return { kind: 'media', input: await source(view, options) }
 }
 
-interface Lookup {
-  readonly root: string
-  readonly catalog: Catalog
-  readonly identifyMount: IdentifyMount
+interface Lookup extends SourceLookup {
   readonly scratch: Tier | undefined
   readonly install: Tier | undefined
 }
@@ -567,7 +579,7 @@ async function selectPath(view: View, resolved: AvailableModel, context: Context
       : undefined
     if (promoted !== undefined) return modelPath(promoted)
     if (await cacheHit(scratch, view)) return modelPath(warm)
-    return (await source(view, context.root, context.catalog, context.identifyMount)).from
+    return (await source(view, context)).from
   }
   const { input } = resolved
   const copy = scratch === undefined || resolved.kind === 'stream' ? undefined : await optionalAdmission(scratch, input, context)
@@ -660,7 +672,7 @@ export async function cacheModel(root: string, catalog: Catalog, alias: string, 
       // Install copies retain a complete scratch backing copy for demotion.
       const scratch = requireTier(lookup, 'scratch')
       const warm = name === 'install' ? await cacheHit(scratch, view) : undefined
-      const input = warm === undefined ? await source(view, root, catalog, mountIdentity) : cachedSource(view, warm, scratch)
+      const input = warm === undefined ? await source(view, lookup) : cachedSource(view, warm, scratch)
       const usage = await readUsage(join(root, '.state', 'tier-usage.json'))
       const context = { ...lookup, fd, views, usage, now: Date.now(), requested: new Set([alias]), manual: true }
       // Check install admission before a cold fill can transfer any canonical bytes.
@@ -744,9 +756,131 @@ export async function probeModels(root: string, catalog: Catalog, selection: Req
   })
 }
 
-export async function streamModels(root: string, catalog: Catalog, selection: RequestedModels): Promise<Selection> {
-  const { requested } = selectViews(root, catalog, selection)
+const sandboxTierOrder = ['install', 'scratch'] as const
+
+interface SandboxTier {
+  readonly mount: string
+  readonly directory: string
+}
+
+function sandboxTier(catalog: Catalog, name: CacheTierName): SandboxTier | undefined {
+  const config = catalog.cacheTiers?.[name]
+  const store = config === undefined ? undefined : catalog.stores?.[config.store]
+  if (store === undefined) return undefined
+  const directory = join(store, 'tier-cache')
+  return { mount: name === 'scratch' ? directory : store, directory }
+}
+
+export async function sandboxStores(catalog: Catalog): Promise<string[]> {
+  const stores: string[] = []
+  for (const name of sandboxTierOrder) {
+    const config = catalog.cacheTiers?.[name]
+    const tier = sandboxTier(catalog, name)
+    if (tier === undefined || config === undefined) continue
+    const store = name === 'scratch' ? dirname(tier.directory) : tier.mount
+    try {
+      const anchor = await pinTierStore(store, config, mountIdentity)
+      try {
+        if (name === 'scratch') {
+          const directory = await anchor.directory('tier-cache', 'read')
+          await directory.close()
+        }
+        if (await realpath(anchor.path) === store && await realpath(tier.mount) === tier.mount) stores.push(tier.mount)
+      } finally {
+        await anchor.close()
+      }
+    } catch (error) {
+      if (!hasCode(error, 'ENOENT', 'ENOTDIR')) cacheDiagnostic(name, error)
+    }
+  }
+  return stores
+}
+
+async function leaseSandboxCopy(directory: string, view: View): Promise<{ path: string; lease: FileHandle } | undefined> {
+  const path = join(directory, copyName(view))
+  if (!(await statIfPresent(path, { follow: false }))?.isDirectory()) return undefined
+  const marker = join(path, copyMarker)
+  const lease = await tryLockExisting(marker, 'try-shared')
+  if (lease === undefined) return undefined
+  let selected = false
+  try {
+    const held = await lease.stat({ bigint: true })
+    const current = await statIfPresent(marker, { follow: false })
+    // A copy can be removed or replaced between opening its manifest and taking the lock.
+    if (!held.isFile() || current?.ino !== held.ino || current.dev !== held.dev) return undefined
+    const manifest = copySchema.parse(JSON.parse(await lease.readFile('utf8')))
+    if (manifest.key !== view.key || manifest.alias !== view.alias ||
+      manifest.generated !== (view.kind === 'generated')) return undefined
+    const copy = { ...manifest, path }
+    if (!(await completeCopy(copy, view))) return undefined
+    selected = true
+    return { path: modelPath(copy), lease }
+  } finally {
+    if (!selected) await lease.close()
+  }
+}
+
+async function sandboxCopies(catalog: Catalog, requested: readonly View[], identifyMount: IdentifyMount): Promise<Selection> {
+  const tiers = new Map<CacheTierName, SandboxTier>()
+  for (const name of sandboxTierOrder) {
+    const tier = sandboxTier(catalog, name)
+    if (tier === undefined || await identifyMount(tier.mount).catch(() => undefined) === undefined) continue
+    if (await realpath(tier.directory).catch(() => undefined) === tier.directory) tiers.set(name, tier)
+  }
   const paths = new Map<string, string>()
-  for (const view of requested) paths.set(view.alias, (await source(view, root, catalog, mountIdentity)).from)
-  return { paths, leases: [] }
+  const leases: FileHandle[] = []
+  for (const view of requested) {
+    for (const [name, { directory }] of tiers) {
+      if (!sandboxTierAllows(name, view)) continue
+      const selected = await leaseSandboxCopy(directory, view).catch((error: unknown) => {
+        cacheDiagnostic(name, error)
+        return undefined
+      })
+      if (selected === undefined) continue
+      paths.set(view.alias, selected.path)
+      leases.push(selected.lease)
+      break
+    }
+  }
+  return { paths, leases }
+}
+
+function sandboxTierAllows(name: CacheTierName, view: View): boolean {
+  const policy = view.kind === 'catalog' ? view.entry.cacheTier : 'scratch'
+  return policy !== 'media' && (policy !== 'scratch' || name === 'scratch')
+}
+
+export async function sandboxModels(
+  root: string, catalog: Catalog, selection: RequestedModels,
+  options: Pick<SourceLookup, 'canonicalViews'> & { readonly identifyMount?: IdentifyMount } = {},
+): Promise<Selection> {
+  const { identifyMount = mountIdentity, canonicalViews } = options
+  const { requested } = selectViews(root, catalog, selection)
+  const copies = await sandboxCopies(catalog, requested, identifyMount)
+  try {
+    const paths = new Map<string, string>()
+    for (const view of requested) {
+      paths.set(view.alias, copies.paths.get(view.alias) ?? (await source(view, { root, catalog, identifyMount, canonicalViews })).from)
+    }
+    return { paths, leases: copies.leases }
+  } catch (error) {
+    for (const lease of copies.leases) await lease.close()
+    throw error
+  }
+}
+
+export async function sandboxViewCopies(
+  root: string, catalog: Catalog, identifyMount: IdentifyMount = mountIdentity,
+): Promise<Selection> {
+  const entries = validate(catalog)
+  const wanted = wantedAliases(entries)
+  const views = viewOrder(root, entries)
+  const current = [...views.values()].filter(view => wanted.has(view.alias) && (view.entry.unresolved ?? '') === '')
+  const copies = await sandboxCopies(catalog, current, identifyMount)
+  const paths = new Map<string, string>()
+  for (const view of current) {
+    const path = copies.paths.get(view.alias)
+    if (path !== undefined) paths.set(view.path, path)
+  }
+  return { paths, leases: copies.leases }
 }

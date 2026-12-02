@@ -385,6 +385,7 @@ for dir in "${shared[@]}" "$nix_repo"; do
 done
 mkdir -p "$media"
 strata_packs_mount=
+sandbox_model_views=
 if [[ -n $work ]]; then
   model_stores=()
 else
@@ -392,6 +393,16 @@ else
   mount_readonly "$model_root"
   if [[ $tiered_models == 1 ]]; then
     mount_readonly "$model_root/source-by-name" "$model_root/by-name"
+    sandbox_model_stores=()
+    mapfile -t sandbox_model_stores < <(local-models sandbox-stores --root "$model_root")
+    for store in "${sandbox_model_stores[@]}"; do
+      mounts+=(--mount "type=bind,src=$store,dst=$store,readonly,bind-recursive=disabled")
+    done
+    if ((${#sandbox_model_stores[@]})) && [[ -d $model_root/views ]]; then
+      sandbox_model_views=/run/host/model-views
+      mount_readonly "$model_root/views" "$sandbox_model_views"
+      mounts+=(--tmpfs "$model_root/views:uid=$uid,gid=$gid,mode=0700,nosuid,nodev,noexec")
+    fi
   else
     strata_packs=${XDG_CACHE_HOME:-$HOME/.cache}/qwen-prompt/strata
     if [[ $strata_packs == "$HOME/"* ]] && plain_dir "$strata_packs" && ! protected_path "$strata_packs"; then
@@ -600,6 +611,9 @@ if [[ -z $work ]]; then
   )
   if [[ -n $strata_packs_mount ]]; then
     args+=(--env "QWEN_SHARED_STRATA_PACKS=$strata_packs_mount")
+  fi
+  if [[ -n $sandbox_model_views ]]; then
+    args+=(--env "AGENT_SANDBOX_MODEL_VIEWS=$sandbox_model_views")
   fi
 elif [[ -e /dev/dri/renderD128 ]]; then
   # The VM's virtual GPU, which the display and browsers render on; its node belongs to the

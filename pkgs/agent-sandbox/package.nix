@@ -953,7 +953,8 @@ let
       socat
       systemd
       util-linux
-    ];
+    ]
+    ++ lib.optional full local-models;
     runtimeEnv = imageEnv // {
       AGENT_SANDBOX_EGRESS_LIB = "${./egress.sh}";
       AGENT_SANDBOX_EGRESS_ENV = egressEnv;

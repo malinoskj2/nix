@@ -158,11 +158,29 @@ async function flock(fd: number, flags: readonly string[], signal?: AbortSignal)
 export async function lockFile(path: string, mode: 'shared' | 'try-exclusive' | 'exclusive'): Promise<FileHandle | undefined> {
   await mkdir(dirname(path), { recursive: true })
   const handle = await open(path, 'a')
+  return lockHandle(handle, path, mode)
+}
+
+export async function tryLockExisting(path: string, mode: 'try-shared' | 'try-exclusive'): Promise<FileHandle | undefined> {
+  let handle: FileHandle
   try {
-    const flags = mode === 'shared' ? ['-s'] : mode === 'try-exclusive' ? ['-x', '-n'] : ['-x']
+    handle = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK)
+  } catch (error) {
+    if (hasCode(error, 'ENOENT', 'ENOTDIR')) return undefined
+    throw error
+  }
+  return lockHandle(handle, path, mode)
+}
+
+async function lockHandle(
+  handle: FileHandle, path: string, mode: 'shared' | 'try-shared' | 'try-exclusive' | 'exclusive',
+): Promise<FileHandle | undefined> {
+  try {
+    const attempt = mode === 'try-shared' || mode === 'try-exclusive'
+    const flags = [mode === 'shared' || mode === 'try-shared' ? '-s' : '-x', ...(attempt ? ['-n'] : [])]
     const result = await flock(handle.fd, flags)
     if (result === 0) return handle
-    if (result !== 1 || mode !== 'try-exclusive') throw new Error(`Cannot acquire ${path}`)
+    if (result !== 1 || !attempt) throw new Error(`Cannot acquire ${path}`)
   } catch (error) {
     await handle.close()
     throw error
