@@ -47,7 +47,7 @@ on every launch. Its catalog policy excludes it from both host caches,
 including manual placement. Flash-Next weights
 and generated Strata packs are eligible for the scratch SSD only.
 
-Use `local-models run ALIAS -- COMMAND` for host loads. It chooses the fastest
+Use `local-models run ALIAS -- COMMAND` for host and sandbox loads. It chooses the fastest
 available copy and holds a lease until the command exits. Open
 `$MODEL_LOAD_ROOT/ALIAS` inside the command to use the exact leased copy.
 Keep the command in the foreground for the lifetime of the loader.
@@ -241,26 +241,27 @@ Rotate by replacing the host file and starting a new sync invocation.
 ## Consumer integration
 
 Agent sandboxes mount the model root, the install store, the scratch tier
-cache, and reachable media stores read-only at their host paths. Both
-`local-models run` and the paths under `views` and `by-name` prefer a
-complete, current install copy, then a scratch copy, then media. DeepSeek
-and other media-only entries always use media.
+cache, and reachable media stores read-only at their host paths. For GPU
+jobs, use `local-models run ALIAS -- COMMAND` and open
+`$MODEL_LOAD_ROOT/ALIAS` from the command. The launcher checks the mounted
+tiers and leases a complete, current install copy or scratch copy until the
+command exits. If neither is available, the command reads from media.
+DeepSeek and other media-only entries always use media.
 
-`local-models run` checks the mounted tiers at each launch and leases the
-selected cache copies until its command exits. Direct paths use the cache
-copies selected when the container starts. The container holds these
-leases for its lifetime so eviction cannot interrupt a direct reader.
-Recreate the container to refresh its direct views and pick up newly
-available mounts. Cache placement and eviction run on the host. The Hub
-token and systemd credentials remain outside sandbox mounts.
+Direct paths under `$MODEL_ROOT/views` and `$MODEL_ROOT/by-name` follow
+live canonical views on media. Host sync can publish new aliases and
+revisions while a sandbox runs. Idle sandboxes hold no cache leases.
+Recreate a sandbox to pick up newly available mounts. Cache placement and
+eviction run on the host. The Hub token and systemd credentials remain
+outside sandbox mounts.
 
 | Consumer | Configured path / next step |
 | --- | --- |
 | img2video | Run the workflow under `local-models run img2video -- COMMAND`. It sets `IMG2VIDEO_MODELS` to the selected Qwen, LTX, and LoRA layout. Keep the existing Python environment. |
 | Site SAM 2.1 scripts | `SAM=$MODEL_ROOT/by-name/sam2.1`; Transformers offline local directory. No automatic replacement by SAM 3. |
-| H3 | Run `scripts/run-h3.py --models "$MODEL_ROOT/by-name/h3"`; flat selected Ref2VA NVFP4/AWQ/VAE/upscaler layout. The separate `h3-fl2va` alias supplies the pinned FL2VA NVFP4 checkpoint with shared encoder/VAEs for native ComfyUI first/last-frame conditioning. NVFP4 requires Blackwell; runners and the ComfyUI environment remain in their projects. |
+| H3 | Run the job under `local-models run h3 -- COMMAND` and pass `--models "$MODEL_LOAD_ROOT/h3"` to `scripts/run-h3.py` inside the command. The separate `h3-fl2va` alias supplies the pinned FL2VA NVFP4 checkpoint with shared encoder/VAEs for native ComfyUI first/last-frame conditioning. NVFP4 requires Blackwell. Runners and the ComfyUI environment remain in their projects. |
 | Open-H3 Regenerate 2K | Use `by-name/open-h3-regenerate-2k` for FL2VA refinement and `by-name/open-h3-regenerate-2k-ic` for in-context Ref2VA refinement. Each alias mirrors the directory layout expected by its upstream `infer.py --weights` loader. See [Open-H3 refiner preparation](#open-h3-refiner-preparation). |
-| Lyra 2.0 | Link the runtime's `checkpoints/` to `$MODEL_ROOT/by-name/lyra-2.0/checkpoints` and pass `--checkpoint_dir checkpoints/model`. This alias supplies the encoders, VAE, LoRAs, and NVIDIA's fine-tuned DA3 checkpoint. For the offline runner, set `LYRA_TOKENIZER` to `$MODEL_ROOT/by-name/umt5-xxl-tokenizer` and `LYRA_DA3_BASE` to `$MODEL_ROOT/by-name/da3nested-giant-large-1.1`. Install MoGe or VIPE as required by the chosen pipeline. NVIDIA licenses Lyra 2.0 for internal scientific research and development. [Upstream inference guide](https://github.com/nv-tlabs/lyra/blob/9fffc9adc37004091ecf26ef03abfb3abdf4d59a/Lyra-2/README.md) · [Model license](https://huggingface.co/nvidia/Lyra-2.0/blob/c178c3fcf12b63cf98f6749999e6ecb63901669f/README.md#licenseterms-of-use) |
+| Lyra 2.0 | Run the job under `local-models run lyra-2.0 umt5-xxl-tokenizer da3nested-giant-large-1.1 -- COMMAND`. Inside the command, link the runtime's `checkpoints/` to `$MODEL_LOAD_ROOT/lyra-2.0/checkpoints` and pass `--checkpoint_dir checkpoints/model`. Set `LYRA_TOKENIZER` to `$MODEL_LOAD_ROOT/umt5-xxl-tokenizer` and `LYRA_DA3_BASE` to `$MODEL_LOAD_ROOT/da3nested-giant-large-1.1`. Install MoGe or VIPE as required by the chosen pipeline. NVIDIA licenses Lyra 2.0 for internal scientific research and development. [Upstream inference guide](https://github.com/nv-tlabs/lyra/blob/9fffc9adc37004091ecf26ef03abfb3abdf4d59a/Lyra-2/README.md) · [Model license](https://huggingface.co/nvidia/Lyra-2.0/blob/c178c3fcf12b63cf98f6749999e6ecb63901669f/README.md#licenseterms-of-use) |
 | Speech research | `WhisperModel("$MODEL_ROOT/by-name/whisper-tiny.en", local_files_only=True)` using an expanded environment path. |
 | Transcription | `media-transcribe` loads `$MODEL_ROOT/by-name/whisper-large-v3-turbo` with `local_files_only=True` by default. It is dropbox-dash's (formerly mobiuslabsgmbh) CTranslate2 conversion, which faster-whisper's `large-v3-turbo` name resolves to. While the alias isn't ready, the command says so and falls back to downloading into `~/.cache/faster-whisper`. |
 | Voice service | Run `voice-compose-local COMPOSE_FILE` with any existing GPU reservation and Compose `up` options. It mounts the leased `voices` view read-only and holds its lease for the attached session. |

@@ -385,25 +385,19 @@ for dir in "${shared[@]}" "$nix_repo"; do
 done
 mkdir -p "$media"
 strata_packs_mount=
-sandbox_model_views=
 if [[ -n $work ]]; then
   model_stores=()
 else
   mkdir -p "$model_root" 2>/dev/null || true
-  mount_readonly "$model_root"
   if [[ $tiered_models == 1 ]]; then
-    mount_readonly "$model_root/source-by-name" "$model_root/by-name"
-    sandbox_model_stores=()
-    mapfile -t sandbox_model_stores < <(local-models sandbox-stores --root "$model_root")
-    for store in "${sandbox_model_stores[@]}"; do
-      mounts+=(--mount "type=bind,src=$store,dst=$store,readonly,bind-recursive=disabled")
-    done
-    if ((${#sandbox_model_stores[@]})) && [[ -d $model_root/views ]]; then
-      sandbox_model_views=/run/host/model-views
-      mount_readonly "$model_root/views" "$sandbox_model_views"
-      mounts+=(--tmpfs "$model_root/views:uid=$uid,gid=$gid,mode=0700,nosuid,nodev,noexec")
+    if [[ -d $model_root ]]; then
+      mounts+=(--mount "type=bind,src=$model_root,dst=$model_root,readonly,bind-recursive=disabled")
+    fi
+    if [[ -d $model_root/source-by-name ]]; then
+      mounts+=(--mount "type=bind,src=$model_root/source-by-name,dst=$model_root/by-name,readonly,bind-recursive=disabled")
     fi
   else
+    mount_readonly "$model_root"
     strata_packs=${XDG_CACHE_HOME:-$HOME/.cache}/qwen-prompt/strata
     if [[ $strata_packs == "$HOME/"* ]] && plain_dir "$strata_packs" && ! protected_path "$strata_packs"; then
       strata_packs_mount=/run/host/qwen-strata-packs
@@ -611,9 +605,6 @@ if [[ -z $work ]]; then
   )
   if [[ -n $strata_packs_mount ]]; then
     args+=(--env "QWEN_SHARED_STRATA_PACKS=$strata_packs_mount")
-  fi
-  if [[ -n $sandbox_model_views ]]; then
-    args+=(--env "AGENT_SANDBOX_MODEL_VIEWS=$sandbox_model_views")
   fi
 elif [[ -e /dev/dri/renderD128 ]]; then
   # The VM's virtual GPU, which the display and browsers render on; its node belongs to the
@@ -827,6 +818,18 @@ fi
 # probe also skips every port an existing container publishes.
 exec 9>"$runtime/agent-sandbox-ports.lock"
 cid=
+cache_args=()
+start_marker=$container_tmp/.agent-sandbox-started
+rm -f -- "$start_marker"
+if [[ -z $work && $tiered_models == 1 ]]; then
+  while IFS=$'\t' read -r tier store identity; do
+    [[ $(stat -Lc '%d:%i' -- "$store" 2>/dev/null) == "$identity" ]] || continue
+    cache_args+=(
+      --mount "type=bind,src=$store,dst=$store,readonly,bind-recursive=disabled"
+      --env "LOCAL_MODELS_SANDBOX_${tier^^}=$identity"
+    )
+  done < <(local-models sandbox-stores --root "$model_root")
+fi
 for _ in {1..5}; do
   flock 9
   read_reserved_ports
@@ -869,8 +872,12 @@ for _ in {1..5}; do
   if [[ -n $egress ]] && ! egress_publish "${publish_args[@]}"; then
     continue
   fi
-  if cid=$(docker create "${args[@]}" "${publish_args[@]}" "$image_ref" "$@"); then
+  if cid=$(docker create "${args[@]}" "${cache_args[@]}" "${publish_args[@]}" "$image_ref" "$@"); then
     break
+  fi
+  if ((${#cache_args[@]})); then
+    echo "agent-sandbox: retrying container creation without SSD model mounts" >&2
+    cache_args=()
   fi
   cid=
 done
@@ -888,11 +895,22 @@ if [[ -z $display ]]; then
   echo "agent-sandbox: displays start when an agent runs sandbox-display up; launch with --display to start them now" >&2
 fi
 
-# A named sandbox is the long-lived SSH host that agent-sandbox@.service runs;
-# inhibiting idle for its lifetime would keep the machine awake indefinitely.
-if [[ -n ${AGENT_SANDBOX_NAME:-} ]]; then
-  docker start --attach --interactive "$cid"
-else
-  systemd-inhibit --what=idle --who=agent-sandbox --why="agent sandbox running" \
+start_sandbox() {
+  # The named SSH host keeps running while the desktop is idle.
+  if [[ -n ${AGENT_SANDBOX_NAME:-} ]]; then
     docker start --attach --interactive "$cid"
-fi
+  else
+    systemd-inhibit --what=idle --who=agent-sandbox --why="agent sandbox running" \
+      docker start --attach --interactive "$cid"
+  fi
+}
+
+if start_sandbox; then exit 0; else status=$?; fi
+# A source can disappear after docker create. Retry before the command starts.
+if ((${#cache_args[@]} == 0)) || [[ -e $start_marker ]]; then exit "$status"; fi
+echo "agent-sandbox: retrying container startup without SSD model mounts" >&2
+docker rm --force "$cid" >/dev/null 2>&1 || true
+flock 9
+cid=$(docker create "${args[@]}" "${publish_args[@]}" "$image_ref" "$@")
+flock -u 9
+start_sandbox

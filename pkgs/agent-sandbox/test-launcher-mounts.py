@@ -20,7 +20,24 @@ LAUNCHER = HERE / "agent-sandbox.sh"
 STUBS = {
     "docker": """#!/bin/sh
 case "$1" in
-  create) shift; printf '%s\\n' "$@" >"$STUB_LOG/create"; echo cid ;;
+  create)
+    shift
+    printf '%s\\n' "$@" >"$STUB_LOG/create"
+    if grep -q '^LOCAL_MODELS_SANDBOX_SCRATCH=' "$STUB_LOG/create"; then
+      cp "$STUB_LOG/create" "$STUB_LOG/with-scratch"
+      if [ "${SSD_FAILURE:-}" = create ]; then exit 1; fi
+    fi
+    echo cid ;;
+  start)
+    if grep -q '^LOCAL_MODELS_SANDBOX_SCRATCH=' "$STUB_LOG/create"; then
+      case "${SSD_FAILURE:-}" in
+        mount) exit 1 ;;
+        command)
+          sandbox_tmp=$(sed -n 's|:/tmp$||p' "$STUB_LOG/create")
+          touch "$sandbox_tmp/.agent-sandbox-started"
+          exit 17 ;;
+      esac
+    fi ;;
 esac
 exit 0
 """,
@@ -39,7 +56,7 @@ listener.bind(data + "/relay.sock")
 time.sleep(600)
 """,
     "systemctl": "#!/bin/sh\nexit 0\n",
-    "systemd-inhibit": "#!/bin/sh\nexit 0\n",
+    "systemd-inhibit": '#!/bin/sh\nwhile [ "${1#--}" != "$1" ]; do shift; done\nexec "$@"\n',
     "ip": "#!/bin/sh\nexit 0\n",
     "findmnt": """#!/bin/sh
 case " $* " in
@@ -251,35 +268,69 @@ class LauncherMounts(unittest.TestCase):
         self.assertEqual(self.model_stores(FINDMNT_TYPES="autofs"), (True, False))
         self.assertEqual(self.model_stores(FINDMNT_TYPES="autofs\\nnfs4"), (True, True))
 
-    def test_tiered_sandbox_mounts_model_caches_read_only_and_projects_views_on_tmpfs(self):
+    def tiered_model_stores(self):
         model_root = self.home / ".local/share/models"
         config = self.home / ".config/local-models"
         config.mkdir(parents=True)
         (config / "tiered").write_text("1\n")
         for directory in ("views", "source-by-name"):
             (model_root / directory).mkdir(parents=True)
-        stores = [
-            self.home / ".local/share/model-stores/install",
-            self.root / "scratch/models/tier-cache",
-        ]
+        stores = {
+            "install": self.home / ".local/share/model-stores/install",
+            "scratch": self.root / "scratch/models/tier-cache",
+        }
+        for store in stores.values():
+            store.mkdir(parents=True)
         tool = self.root / "bin/local-models"
         tool.write_text(
             '#!/bin/sh\nprintf \'%s\\n\' "$@" >"$STUB_LOG/local-models"\n'
-            + "".join(f"echo '{path}'\n" for path in stores)
+            + "".join(
+                f"printf '%s\\n' '{tier}\t{path}\t{path.stat().st_dev}:{path.stat().st_ino}'\n"
+                for tier, path in stores.items()
+            )
         )
         tool.chmod(0o755)
-        argv, volumes = self.launched()
+        return model_root, stores
+
+    def test_tiered_sandbox_mounts_live_model_paths_read_only_without_submounts(self):
+        model_root, stores = self.tiered_model_stores()
+        argv, _ = self.launched()
         self.assertEqual(
             (self.log / "local-models").read_text().splitlines(),
             ["sandbox-stores", "--root", str(model_root)],
         )
-        for path in stores:
-            mount = f"type=bind,src={path},dst={path},readonly,bind-recursive=disabled"
+        bindings = [(path, path) for path in (*stores.values(), model_root)]
+        bindings.append((model_root / "source-by-name", model_root / "by-name"))
+        for source, target in bindings:
+            mount = f"type=bind,src={source},dst={target},readonly,bind-recursive=disabled"
             self.assertEqual(argv[argv.index(mount) - 1], "--mount")
-        self.assertEqual(volumes["/run/host/model-views"], (str(model_root / "views"), True))
-        self.assertEqual(volumes[str(model_root / "by-name")], (str(model_root / "source-by-name"), True))
-        self.assertTrue(any(value.startswith(f"{model_root}/views:uid=") for value in argv))
-        self.assertIn("AGENT_SANDBOX_MODEL_VIEWS=/run/host/model-views", argv)
+        for tier, path in stores.items():
+            self.assertIn(f"LOCAL_MODELS_SANDBOX_{tier.upper()}={path.stat().st_dev}:{path.stat().st_ino}", argv)
+        self.assertFalse(any(str(model_root / "views") in value for value in argv))
+
+    def test_tiered_sandbox_omits_a_scratch_source_replaced_after_discovery(self):
+        _, stores = self.tiered_model_stores()
+        scratch = stores["scratch"]
+        scratch.rename(scratch.with_name("old-cache"))
+        scratch.mkdir()
+        argv, _ = self.launched()
+        self.assertFalse(any(str(scratch) in value for value in argv))
+        self.assertTrue(any(value.startswith("LOCAL_MODELS_SANDBOX_INSTALL=") for value in argv))
+
+    def test_tiered_sandbox_recovers_from_an_ssd_mount_failure_before_the_command_starts(self):
+        model_root, _ = self.tiered_model_stores()
+        for failure in ("create", "mount"):
+            with self.subTest(failure=failure):
+                argv, _ = self.launched(env={"SSD_FAILURE": failure})
+                self.assertIn("LOCAL_MODELS_SANDBOX_SCRATCH=", (self.log / "with-scratch").read_text())
+                self.assertFalse(any(value.startswith("LOCAL_MODELS_SANDBOX_") for value in argv))
+                self.assertIn(f"type=bind,src={model_root},dst={model_root},readonly,bind-recursive=disabled", argv)
+
+    def test_tiered_sandbox_does_not_rerun_a_command_that_exits_after_startup(self):
+        self.tiered_model_stores()
+        result = self.launch(env={"SSD_FAILURE": "command"})
+        self.assertEqual(result.returncode, 17, result.stderr)
+        self.assertNotIn("retrying container startup", result.stderr)
 
     def preview_urls(self, identity, **env):
         tool = self.root / "bin/preview-ports"

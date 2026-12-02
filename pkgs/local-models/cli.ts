@@ -7,11 +7,12 @@ import { z } from 'zod'
 
 import { catalogSchema, fingerprint, retainedSchema, split } from './catalog.ts'
 import type { Catalog, Retained } from './catalog.ts'
-import { launch, launchSandboxViews } from './launch.ts'
+import { launch } from './launch.ts'
 import { checkPackDestination, publishPack } from './media-write.ts'
 import { atomicJson, errorName, hasCode, readJson, statIfPresent, withLock } from './storage.ts'
 import { Sync } from './sync.ts'
 import { cacheModel, cacheTierName, probeModels, sandboxModels, sandboxStores } from './tier-cache.ts'
+import type { SandboxStoreIdentities } from './tier-cache.ts'
 import { stalledExit, Watch } from './transfer.ts'
 
 const usage = `Usage: local-models {sync,import-only,request,status,validate,prune,split,run,probe,publish-pack,cache}
@@ -27,7 +28,7 @@ const usage = `Usage: local-models {sync,import-only,request,status,validate,pru
 
 const commandSchema = z.enum([
   'sync', 'import-only', 'request', 'status', 'validate', 'prune', 'split', 'run', 'probe', 'publish-pack', 'cache',
-  'sandbox-stores', 'sandbox-views',
+  'sandbox-stores',
 ])
 const readinessSchema = z.object({
   catalogFingerprint: z.string().optional(),
@@ -196,12 +197,15 @@ async function registryCommand(options: RegistryCommand): Promise<number> {
   const { action, root, catalogPath, operands, generated, dryRun, command } = options
   const catalog = catalogSchema.parse(await readJson(catalogPath))
   const readOnly = env['LOCAL_MODELS_READ_ONLY'] === '1'
-  const canonicalViews = env['LOCAL_MODELS_CANONICAL_VIEWS']
+  const stores = readOnly ? {
+    install: env['LOCAL_MODELS_SANDBOX_INSTALL'],
+    scratch: env['LOCAL_MODELS_SANDBOX_SCRATCH'],
+  } : undefined
   const selection = { aliases: operands, ...(generated === undefined ? {} : { generated }) }
   if (action === 'run') {
-    return launch({ ...selection, root, catalog, command, access: readOnly ? 'sandbox' : 'cache', canonicalViews })
+    return launch({ ...selection, root, catalog, command, ...(stores === undefined ? {} : { sandboxStores: stores }) })
   }
-  if (action === 'probe') return printProbe({ root, catalog, selection, readOnly, canonicalViews })
+  if (action === 'probe') return printProbe({ root, catalog, selection, stores })
   const [input, output] = operands
   if (readOnly || input === undefined) throw new Error('publish-pack requires a writable host')
   if (dryRun && operands.length === 1) {
@@ -214,41 +218,21 @@ async function registryCommand(options: RegistryCommand): Promise<number> {
   return 0
 }
 
-async function printProbe({ root, catalog, selection, readOnly, canonicalViews }: {
+async function printProbe({ root, catalog, selection, stores }: {
   readonly root: string
   readonly catalog: Catalog
   readonly selection: Parameters<typeof probeModels>[2]
-  readonly readOnly: boolean
-  readonly canonicalViews: string | undefined
+  readonly stores: SandboxStoreIdentities | undefined
 }): Promise<number> {
-  const result = readOnly
-    ? await sandboxModels(root, catalog, selection, { canonicalViews })
-    : { paths: await probeModels(root, catalog, selection), leases: [] }
+  const result = stores === undefined
+    ? { paths: await probeModels(root, catalog, selection), leases: [] }
+    : await sandboxModels(root, catalog, selection, { stores })
   try {
     for (const path of result.paths.values()) print(path)
     return 0
   } finally {
     for (const lease of result.leases) await lease.close()
   }
-}
-
-async function sandboxCommand({ action, root, catalogPath, operands, command }: {
-  readonly action: 'sandbox-stores' | 'sandbox-views'
-  readonly root: string
-  readonly catalogPath: string
-  readonly operands: readonly string[]
-  readonly command: readonly string[]
-}): Promise<number> {
-  const catalog = catalogSchema.parse(await readJson(catalogPath))
-  if (action === 'sandbox-stores' && operands.length === 0 && command.length === 0) {
-    for (const store of await sandboxStores(catalog)) print(store)
-    return 0
-  }
-  const [canonical] = operands
-  if (action === 'sandbox-views' && canonical !== undefined && operands.length === 1 && command.length > 0) {
-    return launchSandboxViews({ root, catalog, canonical, command })
-  }
-  throw new Error('Invalid sandbox model setup arguments')
 }
 
 async function cacheCommand(options: {
@@ -308,8 +292,10 @@ async function main(): Promise<number> {
   const pending = join(state, 'pending')
   const catalogPath = values.catalog ?? join(root, 'catalog.json')
   const childCommand = separator === -1 ? [] : argv.slice(separator + 1)
-  if (command === 'sandbox-stores' || command === 'sandbox-views') {
-    return sandboxCommand({ action: command, root, catalogPath, operands, command: childCommand })
+  if (command === 'sandbox-stores') {
+    const catalog = catalogSchema.parse(await readJson(catalogPath))
+    for (const { name, path, identity } of await sandboxStores(catalog)) print(`${name}\t${path}\t${identity}`)
+    return 0
   }
   if (command === 'cache') {
     return cacheCommand({
@@ -348,7 +334,7 @@ async function main(): Promise<number> {
 try {
   process.exitCode = await main()
 } catch (error) {
-  const detail = ['run', 'probe', 'publish-pack', 'cache', 'sandbox-stores', 'sandbox-views'].some(command => process.argv.includes(command))
+  const detail = ['run', 'probe', 'publish-pack', 'cache', 'sandbox-stores'].some(command => process.argv.includes(command))
     && error instanceof Error ? error.message : errorName(error)
   log(`local-models: ${detail}`)
   process.exitCode = 2

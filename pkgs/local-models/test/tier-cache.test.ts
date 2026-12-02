@@ -10,6 +10,11 @@ import { tryLockExisting } from '../storage.ts'
 import { sandboxModels, selectModels } from '../tier-cache.ts'
 import { blob, catalog, cli, deploy, entry, file, fixture, model, reconcile, write } from './fixtures.ts'
 
+async function directoryIdentity(path: string): Promise<string> {
+  const { dev, ino } = await stat(path, { bigint: true })
+  return `${dev}:${ino}`
+}
+
 function sample(name: string, overrides: Partial<Entry> = {}): Entry {
   return entry([file('model.bin', model, { target: `${name}.bin` })], overrides)
 }
@@ -79,6 +84,11 @@ async function tiers(t: TestContext, options: { scratch?: number; install?: numb
   }
   return {
     f, stores, scratchMount, acquire, load,
+    publish: async (entries: Record<string, Entry>) => {
+      const next = { ...value, entries: { ...value.entries, ...entries } }
+      await deploy(f.root, next)
+      return reconcile(f, next, { mountIdentity: identifyMount })
+    },
     acquireMany: async (aliases: readonly string[]) => selectModels(f.root, value, { aliases }, identifyMount),
     acquireGenerated: async (path: string) =>
       selectModels(f.root, value, { aliases: [], generated: path }, identifyMount),
@@ -132,8 +142,17 @@ syncBuiltinESMExports()
 `)
   const executable = process.env['LOCAL_MODELS_TEST_EXECUTABLE']
   const options = executable === undefined ? {} : { executable }
-  return async (args: string[], env: Record<string, string> = {}) =>
-    cli(f, args, { NODE_OPTIONS: `--require=${preload}`, ...env }, options)
+  return async (args: string[], env: Record<string, string> = {}, onStderr?: (output: string) => void) =>
+    cli(f, args, { NODE_OPTIONS: `--require=${preload}`, ...env },
+      { ...options, ...(onStderr === undefined ? {} : { onStderr }) })
+}
+
+async function sandboxEnvironment(scratch: string, install: string) {
+  return {
+    LOCAL_MODELS_READ_ONLY: '1',
+    LOCAL_MODELS_SANDBOX_INSTALL: await directoryIdentity(install),
+    LOCAL_MODELS_SANDBOX_SCRATCH: await directoryIdentity(scratch),
+  }
 }
 
 async function manualCommand(f: Awaited<ReturnType<typeof fixture>>, media: string, scratchMount?: string) {
@@ -165,10 +184,12 @@ void test('manual cache rejects an absent or wrong scratch mount without using t
   const command = await tierCommand(f, stores.media, { scratchMount })
   const mounts = await command(['sandbox-stores'])
   assert.equal(mounts.code, 0, mounts.err)
-  assert.deepEqual(mounts.out.trim().split('\n'), [stores.install, join(stores.scratch, 'tier-cache')])
+  const scratch = join(stores.scratch, 'tier-cache')
+  const installRow = `install\t${stores.install}\t${await directoryIdentity(stores.install)}`
+  assert.deepEqual(mounts.out.trim().split('\n'), [installRow, `scratch\t${scratch}\t${await directoryIdentity(scratch)}`])
   const wrongDevice = await command(['sandbox-stores'], { SCRATCH_DEVICE: 'other-device' })
   assert.equal(wrongDevice.code, 0, wrongDevice.err)
-  assert.equal(wrongDevice.out.trim(), stores.install)
+  assert.equal(wrongDevice.out.trim(), installRow)
   const withoutScratch = { SCRATCH_DEVICE: 'missing', FAIL_RSYNC: '1' }
   const refused = await cache('alpha', 'scratch', withoutScratch)
   assert.equal(refused.code, 2)
@@ -424,16 +445,15 @@ void test('first load fills scratch, reuse promotes, and the cached CLI works wi
   assert.equal(await readFile(join(f.root, '.state', 'tier-usage.json'), 'utf8'), usage)
 })
 
-void test('sandbox launches and direct views prefer complete current install, scratch, then media copies', async t => {
+void test('sandbox launches prefer complete current install, scratch, then media copies', async t => {
   const { f, stores, load } = await tiers(t)
   const alphaScratch = await load('alpha')
   const alphaInstall = await load('alpha')
   const betaScratch = await load('beta')
   const scratch = join(stores.scratch, 'tier-cache')
   const command = await tierCommand(f, stores.media, { sandboxMounts: [scratch, stores.install] })
-  const readOnly = { LOCAL_MODELS_READ_ONLY: '1' }
+  const readOnly = await sandboxEnvironment(scratch, stores.install)
   const alphaView = await readlink(join(f.root, 'source-by-name', 'alpha'))
-  const betaView = await readlink(join(f.root, 'source-by-name', 'beta'))
   const mediaView = await readlink(join(f.root, 'source-by-name', 'streamed'))
   // Even if a complete copy exists for a media-only entry, its policy wins.
   const mediaCopy = join(scratch, `streamed-${mediaView.split('/').at(-1) ?? ''}`)
@@ -457,31 +477,67 @@ void test('sandbox launches and direct views prefer complete current install, sc
     await evicting.close()
   }
 
-  const original = f.sibling('canonical-views')
-  const views = join(f.root, 'views')
-  await write(join(dirname(alphaView), 'historic-version', 'readme'), 'old view')
-  await rename(views, original)
-  await mkdir(views)
-  const projected = await command(['sandbox-views', original, '--', 'bash', '-ec',
-    'readlink -f "$@"; cat "${1%/*}/historic-version/readme"', 'check', alphaView, betaView, mediaView], readOnly)
-  assert.equal(projected.code, 0, projected.err)
-  assert.deepEqual(projected.out.trim().split('\n'), [
-    alphaInstall, betaScratch, mediaView.replace(views, original), 'old view',
-  ])
-  const afterProjection = await command(['probe', 'streamed'], {
-    ...readOnly, LOCAL_MODELS_CANONICAL_VIEWS: original,
-  })
-  assert.deepEqual(afterProjection, { code: 0, out: `${mediaView.replace(views, original)}\n`, err: '' })
-
   await rm(join(alphaInstall, 'alpha.bin'))
   const fallback = await command(['probe', 'alpha'], readOnly)
   assert.deepEqual(fallback, { code: 0, out: `${alphaScratch}\n`, err: '' })
   await rm(join(alphaScratch, 'alpha.bin'))
-  // A fresh container would populate the projection again with canonical paths.
-  await rm(views, { recursive: true })
-  await rename(original, views)
   const fromMedia = await command(['probe', 'alpha'], readOnly)
   assert.deepEqual(fromMedia, { code: 0, out: `${alphaView}\n`, err: '' })
+})
+
+void test('sandbox skips a replaced or missing scratch bind even when a complete copy exists on the replacement', async t => {
+  const { f, stores, load } = await tiers(t)
+  const cached = await load('alpha')
+  const scratch = join(stores.scratch, 'tier-cache')
+  const env = await sandboxEnvironment(scratch, stores.install)
+  const command = await tierCommand(f, stores.media, { sandboxMounts: [scratch] })
+  const media = await readlink(join(f.root, 'source-by-name', 'alpha'))
+  const original = f.sibling('original-cache')
+  await rename(scratch, original)
+  const missing = await command(['probe', 'alpha'], env)
+  assert.deepEqual(missing, { code: 0, out: `${media}\n`, err: '' })
+  await mkdir(scratch)
+  const copyName = dirname(cached).split('/').at(-1) ?? ''
+  await rename(join(original, copyName), join(scratch, copyName))
+  assert.notEqual(await directoryIdentity(scratch), env.LOCAL_MODELS_SANDBOX_SCRATCH)
+  assert.deepEqual(await readFile(join(cached, 'alpha.bin')), model)
+  const replacement = await command(['probe', 'alpha'], env)
+  assert.deepEqual(replacement, { code: 0, out: `${media}\n`, err: '' })
+})
+
+void test('a running sandbox reads new canonical aliases and revisions while its command keeps the old cache lease', async t => {
+  const { f, stores, load, publish } = await tiers(t)
+  const warm = await load('alpha')
+  const scratch = join(stores.scratch, 'tier-cache')
+  const command = await tierCommand(f, stores.media, { sandboxMounts: [scratch] })
+  const env = await sandboxEnvironment(scratch, stores.install)
+  // The launcher binds the whole live source-by-name directory at by-name.
+  const byName = f.sibling('sandbox-by-name')
+  await symlink(join(f.root, 'source-by-name'), byName)
+  const proceed = f.sibling('continue')
+  const ready = Promise.withResolvers<true>()
+  const running = command(['run', 'alpha', '--', 'bash', '-ec', `
+    printf 'leased\\n' >&2
+    for _ in {1..400}; do [[ -e $1 ]] && break; sleep 0.05; done
+    test -e "$1"
+    readlink -f "$MODEL_LOAD_ROOT/alpha"
+    cat "$2/alpha/revised.bin" "$2/new-model/new-model.bin"
+  `, 'check', proceed, byName], env, output => {
+    if (output.includes('leased\n')) ready.resolve(true)
+  })
+  try {
+    await Promise.race([ready.promise, running.then(result => assert.fail(result.err || 'Sandbox command exited early'))])
+    assert.equal(await tryLockExisting(join(dirname(warm), 'manifest.json'), 'try-exclusive'), undefined)
+    assert.equal(await publish({ alpha: sample('revised'), 'new-model': sample('new-model') }), true)
+  } finally {
+    await write(proceed, '')
+  }
+  const result = await running
+  assert.equal(result.code, 0, result.err)
+  assert.equal(result.out, `${warm}\n${model.toString()}${model.toString()}`)
+  const idle = await tryLockExisting(join(dirname(warm), 'manifest.json'), 'try-exclusive')
+  assert(idle !== undefined)
+  await idle.close()
 })
 
 void test('sandbox copy leases prevent eviction until they close', async t => {
@@ -492,16 +548,17 @@ void test('sandbox copy leases prevent eviction until they close', async t => {
   assert(alphaInstall.startsWith(stores.install))
   const catalogValue: unknown = JSON.parse(await readFile(join(f.root, 'catalog.json'), 'utf8'))
   const identifyMount = async (path: string): Promise<string | undefined> =>
-    [stores.media, stores.install, scratch].includes(path) ? String((await stat(path)).ino) : undefined
+    [stores.media, stores.install, scratch].includes(path) ? `${await directoryIdentity(path)}:1` : undefined
+  const disks = { install: await directoryIdentity(stores.install), scratch: await directoryIdentity(scratch) }
   const sandboxCatalog = catalogSchema.parse(catalogValue)
-  const leased = await sandboxModels(f.root, sandboxCatalog, { aliases: ['alpha'] }, { identifyMount })
+  const leased = await sandboxModels(f.root, sandboxCatalog, { aliases: ['alpha'] }, { identifyMount, stores: disks })
   try {
     assert.equal(leased.paths.get('alpha'), alphaInstall)
     const betaScratch = await load('beta')
     assert(betaScratch.startsWith(scratch))
     assert.equal(await load('beta'), betaScratch)
     assert.equal(await readFile(join(alphaInstall, 'alpha.bin'), 'utf8'), model.toString())
-    const scratchLease = await sandboxModels(f.root, sandboxCatalog, { aliases: ['beta'] }, { identifyMount })
+    const scratchLease = await sandboxModels(f.root, sandboxCatalog, { aliases: ['beta'] }, { identifyMount, stores: disks })
     try {
       assert.equal(scratchLease.paths.get('beta'), betaScratch)
       assert((await load('gamma')).startsWith(join(f.root, 'views')))

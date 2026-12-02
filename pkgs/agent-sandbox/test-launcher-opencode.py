@@ -133,7 +133,8 @@ class LauncherOpenCode(unittest.TestCase):
         argv, volumes = self.launched("--opencode")
         self.assertIn("LOCAL_MODELS_READ_ONLY=1", argv)
         self.assertIn("QWEN_OPENCODE_STARTUP_MODEL=local/qwen3.8-27b", argv)
-        self.assertEqual(volumes.get(str(root / "by-name")), (str(root / "source-by-name"), True))
+        mount = f"type=bind,src={root}/source-by-name,dst={root}/by-name,readonly,bind-recursive=disabled"
+        self.assertEqual(argv[argv.index(mount) - 1], "--mount")
         self.assertNotIn("/run/host/qwen-strata-packs", volumes)
         self.assertFalse(any(arg.startswith("QWEN_SHARED_STRATA_PACKS=") for arg in argv))
 
