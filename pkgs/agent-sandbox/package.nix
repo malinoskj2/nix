@@ -1128,8 +1128,10 @@ symlinkJoin {
         }
         ''
           cp ${./agent-sandbox-bot-home.sh} agent-sandbox-bot-home.sh
+          cp ${./agent-sandbox-clean.sh} agent-sandbox-clean.sh
           cp ${./agent-sandbox-exec.sh} agent-sandbox-exec.sh
           cp ${./agent-sandbox-resume.sh} agent-sandbox-resume.sh
+          cp ${./prepare-orca-hooks.py} prepare-orca-hooks.py
           cp ${./test-agent-sandbox-exec.py} test-agent-sandbox-exec.py
           python3 -B test-agent-sandbox-exec.py -v
           touch $out

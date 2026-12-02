@@ -5,12 +5,16 @@ import json
 import os
 from pathlib import Path
 import re
+import shlex
 import subprocess
+import sys
 import tempfile
 import unittest
 
 HERE = Path(__file__).parent
+CLEAN = HERE / "agent-sandbox-clean.sh"
 EXEC = HERE / "agent-sandbox-exec.sh"
+PREPARE_HOOKS = HERE / "prepare-orca-hooks.py"
 RESUME = HERE / "agent-sandbox-resume.sh"
 BOT_HOME = HERE / "agent-sandbox-bot-home.sh"
 TOHRU = "3001d2e5-f2ec-4efc-965d-7be4b9e99e02"
@@ -31,7 +35,11 @@ class Harness(unittest.TestCase):
         self.bin = self.home / "bin"
         self.bin.mkdir()
         self.script("agent-sandbox-bot-home", f'exec bash "{BOT_HOME}"')
+        self.prepare_hooks = self.script(
+            "agent-sandbox-prepare-orca-hooks", f'exec {shlex.join([sys.executable, str(PREPARE_HOOKS)])} "$@"'
+        )
         self.launcher = self.script("launcher", 'echo "$AGENT_SANDBOX_NAME $PWD $*"')
+        self.data_home = self.home / "data"
 
     def script(self, name, body):
         path = self.bin / name
@@ -56,7 +64,9 @@ class Harness(unittest.TestCase):
         env.update(
             HOME=str(self.home),
             PWD=str(cwd),
+            XDG_DATA_HOME=str(self.data_home),
             PATH=f"{self.bin}:{env['PATH']}",
+            AGENT_SANDBOX_PREPARE_ORCA_HOOKS=str(self.prepare_hooks),
             AGENT_SANDBOX_LAUNCHER=str(self.launcher),
             **extra,
         )
@@ -69,6 +79,47 @@ class Harness(unittest.TestCase):
             timeout=5,
             check=False,
         )
+
+
+class LaunchHooksTest(Harness):
+    def test_claude_settings_are_restored_after_clean_without_bridge_credentials(self):
+        repo = git_init(self.home / "project")
+        host_hooks = self.home / ".orca/agent-hooks"
+        host_hooks.mkdir(parents=True)
+        settings = host_hooks / "claude-settings.json"
+        settings.write_text('{"hooks":{"SessionStart":[]}}\n')
+        hook = host_hooks / "claude-hook.sh"
+        hook.write_text("#!/bin/sh\n")
+
+        sandbox = self.data_home / "agent-sandbox"
+        sandbox_hooks = sandbox / "home/.orca/agent-hooks"
+        sandbox_hooks.mkdir(parents=True)
+        (sandbox_hooks / settings.name).write_bytes(settings.read_bytes())
+        (sandbox / "tmp").mkdir()
+        self.script("docker", "exit 0")
+        self.script("systemctl", "exit 0")
+        cleaned = self.run_script(CLEAN, repo)
+        self.assertEqual(cleaned.returncode, 0, cleaned.stderr)
+        self.assertFalse(sandbox_hooks.exists())
+
+        self.script(
+            "launcher",
+            "set -eu\n"
+            'test "$1" = --claude\n'
+            'test "$2" = --settings\n'
+            'test -z "${ORCA_AGENT_HOOK_SOCKET:-}"\n'
+            'settings="$XDG_DATA_HOME/agent-sandbox/home${3#"$HOME"}"\n'
+            'if [ ! -f "$settings" ]; then\n'
+            '  printf "Settings file not found: %s\\n" "$3" >&2\n'
+            "  exit 1\n"
+            "fi",
+        )
+        launched = self.run_script(EXEC, repo, "claude", "--settings", str(settings))
+        self.assertEqual(launched.returncode, 0, launched.stderr)
+        self.assertEqual((sandbox_hooks / settings.name).read_bytes(), settings.read_bytes())
+        sandbox_hook = sandbox_hooks / hook.name
+        self.assertEqual(sandbox_hook.read_bytes(), hook.read_bytes())
+        self.assertTrue(os.access(sandbox_hook, os.X_OK))
 
 
 class SandboxAliasTest(Harness):

@@ -90,10 +90,8 @@ stop_hook_bridge() {
 # desktop loopback; the container sees a Unix socket under its bind-mounted
 # runtime directory. Its curl shim uses that socket only for Orca hook URLs.
 start_hook_bridge() {
-  local relay_root container_codex_home host_codex_home sandbox_home
+  local relay_root container_codex_home host_codex_home
   relay_root=/run/user/$(id -u)/agent-sandbox-orca
-  sandbox_home=${XDG_DATA_HOME:-$HOME/.local/share}/agent-sandbox/home
-  "$AGENT_SANDBOX_PREPARE_ORCA_HOOKS" "$HOME" "$sandbox_home"
 
   mkdir -p "$relay_root"
   chmod 700 "$relay_root"
@@ -126,6 +124,10 @@ start_hook_bridge() {
   # Orca curl shim so hook URLs reach the desktop through the relay.
   export ORCA_AGENT_HOOK_SOCKET=$proxy_socket
 }
+
+# Orca may pass a settings file even when the hook bridge is disabled.
+sandbox_home=${XDG_DATA_HOME:-$HOME/.local/share}/agent-sandbox/home
+"$AGENT_SANDBOX_PREPARE_ORCA_HOOKS" "$HOME" "$sandbox_home"
 
 if [[ -n ${ORCA_PANE_KEY:-} && -n ${ORCA_AGENT_HOOK_PORT:-} && -n ${ORCA_AGENT_HOOK_TOKEN:-} ]]; then
   start_hook_bridge

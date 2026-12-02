@@ -20,6 +20,7 @@ class ContainerReportTest(unittest.TestCase):
             launcher.chmod(0o755)
             env = {key: value for key, value in os.environ.items() if not key.startswith("ORCA_")}
             env["AGENT_SANDBOX_LAUNCHER"] = str(launcher)
+            env["AGENT_SANDBOX_PREPARE_ORCA_HOOKS"] = "true"
             if orca:
                 env["ORCA_PANE_KEY"] = "test-pane"
             return subprocess.run(
