@@ -819,8 +819,6 @@ fi
 exec 9>"$runtime/agent-sandbox-ports.lock"
 cid=
 cache_args=()
-start_marker=$container_tmp/.agent-sandbox-started
-rm -f -- "$start_marker"
 if [[ -z $work && $tiered_models == 1 ]]; then
   while IFS=$'\t' read -r tier store identity; do
     [[ $(stat -Lc '%d:%i' -- "$store" 2>/dev/null) == "$identity" ]] || continue
@@ -895,22 +893,11 @@ if [[ -z $display ]]; then
   echo "agent-sandbox: displays start when an agent runs sandbox-display up; launch with --display to start them now" >&2
 fi
 
-start_sandbox() {
-  # The named SSH host keeps running while the desktop is idle.
-  if [[ -n ${AGENT_SANDBOX_NAME:-} ]]; then
+# A named sandbox is the long-lived SSH host that agent-sandbox@.service runs;
+# inhibiting idle for its lifetime would keep the machine awake indefinitely.
+if [[ -n ${AGENT_SANDBOX_NAME:-} ]]; then
+  docker start --attach --interactive "$cid"
+else
+  systemd-inhibit --what=idle --who=agent-sandbox --why="agent sandbox running" \
     docker start --attach --interactive "$cid"
-  else
-    systemd-inhibit --what=idle --who=agent-sandbox --why="agent sandbox running" \
-      docker start --attach --interactive "$cid"
-  fi
-}
-
-if start_sandbox; then exit 0; else status=$?; fi
-# A source can disappear after docker create. Retry before the command starts.
-if ((${#cache_args[@]} == 0)) || [[ -e $start_marker ]]; then exit "$status"; fi
-echo "agent-sandbox: retrying container startup without SSD model mounts" >&2
-docker rm --force "$cid" >/dev/null 2>&1 || true
-flock 9
-cid=$(docker create "${args[@]}" "${publish_args[@]}" "$image_ref" "$@")
-flock -u 9
-start_sandbox
+fi

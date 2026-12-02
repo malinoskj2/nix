@@ -6,10 +6,6 @@ if [[ $(id -u) == 0 ]]; then
   exit 1
 fi
 
-if [[ -n ${LOCAL_MODELS_SANDBOX_INSTALL:-}${LOCAL_MODELS_SANDBOX_SCRATCH:-} ]]; then
-  touch /tmp/.agent-sandbox-started
-fi
-
 log_dir=$XDG_RUNTIME_DIR/logs
 mkdir -p "$log_dir"
 

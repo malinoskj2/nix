@@ -248,6 +248,12 @@ tiers and leases a complete, current install copy or scratch copy until the
 command exits. If neither is available, the command reads from media.
 DeepSeek and other media-only entries always use media.
 
+If an SSD source disappears after container creation, sandbox startup can
+fail. Launch again to revalidate the mounts and fall back to media if
+needed. If Docker binds a replacement directory after validation, it is
+visible through the read-only, non-recursive mount. `local-models run`
+checks the mounted device and inode and skips a mismatch.
+
 Direct paths under `$MODEL_ROOT/views` and `$MODEL_ROOT/by-name` follow
 live canonical views on media. Host sync can publish new aliases and
 revisions while a sandbox runs. Idle sandboxes hold no cache leases.

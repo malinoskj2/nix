@@ -190,13 +190,15 @@ Agents here run without permission prompts, but Claude Code still asks before an
 
 ## Local model storage
 
-New sandboxes on `home` mount `$MODEL_ROOT` at
-`/home/jesse/.local/share/models` and the media host's NFS store at
-`/mnt/media-models` read-only. The media share is omitted if it is unreachable
-at startup. Sandbox aliases and `local-models run` stream from media. The
-local caches stay on the host. `MODEL_ROOT`, `HF_HUB_CACHE`,
-`IMG2VIDEO_MODELS`, and `SAM` are set explicitly. Put runtime and compilation
-caches outside the model mounts.
+Sandboxes on `home` mount `$MODEL_ROOT`, available SSD model stores, and the
+reachable media store read-only. For GPU jobs, use
+`local-models run ALIAS -- COMMAND` and load from `$MODEL_LOAD_ROOT/ALIAS`
+inside the command. The launcher prefers a complete, current copy on the
+install SSD, then on the scratch SSD, and leases that copy until the command
+exits. If neither SSD has a usable copy, the command reads from media.
+Direct `$MODEL_ROOT/by-name` aliases read from media. `MODEL_ROOT`,
+`HF_HUB_CACHE`, `IMG2VIDEO_MODELS`, and `SAM` are set explicitly. Put runtime
+and compilation caches outside the model mounts.
 Read `$MODEL_ROOT/catalog.json`, `readiness.json` and `README.md` before use.
 Host synchronization is asynchronous; catalog membership is not installation.
 Existing containers must be recreated to receive this mount. If the catalog is

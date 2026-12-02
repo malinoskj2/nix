@@ -25,19 +25,12 @@ case "$1" in
     printf '%s\\n' "$@" >"$STUB_LOG/create"
     if grep -q '^LOCAL_MODELS_SANDBOX_SCRATCH=' "$STUB_LOG/create"; then
       cp "$STUB_LOG/create" "$STUB_LOG/with-scratch"
-      if [ "${SSD_FAILURE:-}" = create ]; then exit 1; fi
+      if [ "${FAIL_SSD_CREATE:-}" = 1 ]; then exit 1; fi
     fi
     echo cid ;;
   start)
-    if grep -q '^LOCAL_MODELS_SANDBOX_SCRATCH=' "$STUB_LOG/create"; then
-      case "${SSD_FAILURE:-}" in
-        mount) exit 1 ;;
-        command)
-          sandbox_tmp=$(sed -n 's|:/tmp$||p' "$STUB_LOG/create")
-          touch "$sandbox_tmp/.agent-sandbox-started"
-          exit 17 ;;
-      esac
-    fi ;;
+    printf '%s\n' "$*" >>"$STUB_LOG/start"
+    exit "${DOCKER_START_STATUS:-0}" ;;
 esac
 exit 0
 """,
@@ -317,20 +310,18 @@ class LauncherMounts(unittest.TestCase):
         self.assertFalse(any(str(scratch) in value for value in argv))
         self.assertTrue(any(value.startswith("LOCAL_MODELS_SANDBOX_INSTALL=") for value in argv))
 
-    def test_tiered_sandbox_recovers_from_an_ssd_mount_failure_before_the_command_starts(self):
+    def test_tiered_sandbox_retries_container_creation_without_ssd_mounts(self):
         model_root, _ = self.tiered_model_stores()
-        for failure in ("create", "mount"):
-            with self.subTest(failure=failure):
-                argv, _ = self.launched(env={"SSD_FAILURE": failure})
-                self.assertIn("LOCAL_MODELS_SANDBOX_SCRATCH=", (self.log / "with-scratch").read_text())
-                self.assertFalse(any(value.startswith("LOCAL_MODELS_SANDBOX_") for value in argv))
-                self.assertIn(f"type=bind,src={model_root},dst={model_root},readonly,bind-recursive=disabled", argv)
+        argv, _ = self.launched(env={"FAIL_SSD_CREATE": "1"})
+        self.assertIn("LOCAL_MODELS_SANDBOX_SCRATCH=", (self.log / "with-scratch").read_text())
+        self.assertFalse(any(value.startswith("LOCAL_MODELS_SANDBOX_") for value in argv))
+        self.assertIn(f"type=bind,src={model_root},dst={model_root},readonly,bind-recursive=disabled", argv)
 
-    def test_tiered_sandbox_does_not_rerun_a_command_that_exits_after_startup(self):
+    def test_tiered_sandbox_forwards_command_exit_status_after_one_start(self):
         self.tiered_model_stores()
-        result = self.launch(env={"SSD_FAILURE": "command"})
+        result = self.launch(env={"DOCKER_START_STATUS": "17"})
         self.assertEqual(result.returncode, 17, result.stderr)
-        self.assertNotIn("retrying container startup", result.stderr)
+        self.assertEqual((self.log / "start").read_text().splitlines(), ["start --attach --interactive cid"])
 
     def preview_urls(self, identity, **env):
         tool = self.root / "bin/preview-ports"
