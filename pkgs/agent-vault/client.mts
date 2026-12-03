@@ -127,7 +127,7 @@ try {
     process.stdout.write(`${usage}\n`);
   } else {
     const { message, output } = owner ? ownerCommand(args) : await agentCommand(args);
-    const result = await request(socket, message);
+    const result = await request(socket, message, owner ? 75_000 : 155_000);
     if (output) {
       const screenshot = message['op'] === 'screenshot';
       if (screenshot && typeof result !== 'string') throw new Rejected('invalid screenshot reply');

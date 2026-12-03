@@ -27,6 +27,9 @@ let
         return response.end(qr);
       }
       response.setHeader('Content-Type', 'text/html; charset=utf-8');
+      if (request.url === '/setup') {
+        return response.end('<a id="setup" href="' + uri + '">Set up TOTP</a>');
+      }
       if (request.url === '/account') {
         return response.end(request.headers.cookie === 'fixture=yes' ? account : '<p>Session missing</p>');
       }
@@ -207,6 +210,8 @@ in
         machine.wait_until_succeeds("test -S /run/agent-vault-browser/control.sock")
         machine.succeed(as_bot("kanna", "navigate https://other.example/"))
         machine.fail(as_bot("kanna", "fill test password '#password'"))
+        machine.succeed(as_bot("kanna", "navigate https://other.example/setup"))
+        machine.fail(as_bot("kanna", "capture test '#setup'"))
         machine.succeed(as_bot("kanna", "navigate https://site.example/"))
         machine.succeed(as_bot("kanna", "fill test username '#username' password '#password'"))
         machine.fail(as_bot("kanna", "wait '#password[value]'"))
@@ -229,6 +234,20 @@ in
         machine.wait_until_succeeds("test -S /run/agent-vault-browser/control.sock")
         machine.succeed(as_bot("kanna", "navigate https://site.example/account"))
         machine.succeed(as_bot("kanna", "wait '#signed-in'"))
+
+    with subtest("One bot's failed startup preserves the other bot's browser"):
+        browser_pid = machine.succeed("systemctl show -p MainPID --value agent-vault-browser.service")
+        machine.succeed("mkdir /var/lib/agent-vault-browser/elma.xauth")
+        status, output = machine.execute(as_bot("elma", "navigate https://site.example/account"))
+        assert status != 0 and "browser startup failed" in output
+        journal = machine.succeed("journalctl -o cat -u agent-vault-browser.service")
+        assert journal.count('"op":"browser-startup-failed","bot":"elma"') == 2
+        assert machine.succeed("systemctl show -p MainPID --value agent-vault-browser.service") == browser_pid
+        machine.succeed(as_bot("kanna", "wait '#signed-in'"))
+        machine.succeed("rmdir /var/lib/agent-vault-browser/elma.xauth")
+        machine.succeed(as_bot("elma", "navigate https://site.example/account"))
+        assert "Session missing" in machine.succeed(as_bot("elma", "text"))
+        machine.fail(as_bot("elma", "fill test password '#password'"))
 
     machine.succeed("secret agent-vault audit | grep -q '\"op\":\"use\"'")
     machine.succeed("secret agent-vault audit | grep -q '\"op\":\"create\"'")

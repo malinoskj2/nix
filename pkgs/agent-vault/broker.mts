@@ -82,8 +82,11 @@ async function browser(bot: string, message: JsonObject): Promise<unknown> {
   if (busy.has(bot)) throw new Rejected('browser is busy');
   busy.add(bot);
   try {
-    return await request(browserPath, { ...message, bot }, 45_000);
-  } catch {
+    return await request(browserPath, { ...message, bot }, 140_000);
+  } catch (error) {
+    if (error instanceof Rejected &&
+        ['browser startup failed', 'browser action timed out', 'browser session limit reached'].includes(error.message))
+      throw error;
     throw new Rejected('browser action failed or was refused');
   } finally {
     busy.delete(bot);

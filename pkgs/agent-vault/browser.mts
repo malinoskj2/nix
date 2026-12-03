@@ -1,14 +1,12 @@
-import { execFile, spawn } from 'node:child_process';
-import { randomBytes } from 'node:crypto';
+import { execFile } from 'node:child_process';
 import { chmodSync, chownSync, mkdirSync, rmSync } from 'node:fs';
-import { chmod, rm } from 'node:fs/promises';
 import { join } from 'node:path';
-import { setTimeout } from 'node:timers/promises';
 import { promisify } from 'node:util';
-import { chromium } from 'playwright-core';
+import { chromium, errors } from 'playwright-core';
 import type { BrowserContext, Page } from 'playwright-core';
 import { startBrowserProxy } from './browser-egress.mts';
-import { BrowserSessions } from './browser-sessions.mts';
+import { startDisplay } from './browser-display.mts';
+import { BrowserSessions, BrowserStartError } from './browser-sessions.mts';
 import { listen, name, object, origin, Rejected, string } from './protocol.mts';
 import type { JsonObject } from './protocol.mts';
 
@@ -24,14 +22,14 @@ const qrMask = '[alt*="qr code" i], [aria-label*="qr code" i], [href^="otpauth:"
 const maskSelector = `input[type=password], [data-agent-vault-filled], ${qrMask}`;
 
 interface Browser {
-  context: BrowserContext;
+  alive: () => boolean;
+  close: () => Promise<void>;
   page: Page;
   redactions: Set<string>;
 }
 
-const browsers = new BrowserSessions<Browser>(restart => {
-  process.stderr.write('agent browser startup failed\n');
-  if (restart) process.exit(1);
+const browsers = new BrowserSessions<Browser>((bot, attempt) => {
+  process.stderr.write(`${JSON.stringify({ op: 'browser-startup-failed', bot, attempt })}\n`);
 });
 process.once('SIGTERM', () => {
   void browsers.stop().then(closed => {
@@ -40,9 +38,6 @@ process.once('SIGTERM', () => {
   });
 });
 
-function displayClosed(): void {
-  if (!browsers.stopping) process.exit(1);
-}
 
 function safeOrigin(url: string): string {
   try {
@@ -72,61 +67,19 @@ async function runWithInput(command: string, args: string[], input: string | Buf
   return (await child).stdout;
 }
 
-async function waitForDisplay(env: NodeJS.ProcessEnv): Promise<void> {
-  for (let attempt = 0; attempt < 30; attempt++) {
-    try {
-      await run('xdpyinfo', [], { env, timeout: 200 });
-      return;
-    } catch {
-      await setTimeout(50);
-    }
-  }
-  throw new Error('display did not start');
-}
-
-async function display(bot: string, index: number): Promise<NodeJS.ProcessEnv> {
-  const id = `:${191 + index}`;
-  const auth = join(stateDir, `${bot}.xauth`);
-  await rm(auth, { force: true });
-  await runWithInput('xauth', ['-q', '-f', auth], `add ${id} . ${randomBytes(16).toString('hex')}\n`);
-  await chmod(auth, 0o600);
-  const env: NodeJS.ProcessEnv = { ...process.env, DISPLAY: id, XAUTHORITY: auth, XDG_SESSION_TYPE: 'x11' };
-  delete env['WAYLAND_DISPLAY'];
-  const xvfb = spawn('Xvfb', [id, '-screen', '0', '1280x900x24', '-nolisten', 'tcp', '-auth', auth], { env, stdio: 'ignore' });
-  xvfb.once('error', displayClosed);
-  xvfb.once('exit', displayClosed);
-  await waitForDisplay(env);
-  const path = join(displayDir, `${bot}.vnc`);
-  await rm(path, { force: true });
-  const viewer = spawn('x11vnc', [
-    '-unixsock', path, '-rfbport', '0', '-rfbportv6', '0', '-no6', '-noipv6',
-    '-forever', '-norc', '-nopw', '-nosel', '-quiet',
-  ], { env, stdio: 'ignore' });
-  viewer.once('error', displayClosed);
-  viewer.once('exit', displayClosed);
-  for (let attempt = 0; attempt < 50; attempt++) {
-    try {
-      await chmod(path, 0o660);
-      return env;
-    } catch {
-      await setTimeout(100);
-    }
-  }
-  throw new Error('browser viewer did not start');
-}
-
-async function start(bot: string, index: number): Promise<Browser> {
-  const env = await display(bot, index);
-  const context = await chromium.launchPersistentContext(join(stateDir, bot), {
-    executablePath, env, headless: false, chromiumSandbox: true, handleSIGTERM: false, timeout: 20_000,
+function openContext(bot: string, env: NodeJS.ProcessEnv): Promise<BrowserContext> {
+  return chromium.launchPersistentContext(join(stateDir, bot), {
+    executablePath, env, headless: false, chromiumSandbox: true, handleSIGTERM: false, timeout: 35_000,
     acceptDownloads: false, serviceWorkers: 'block', viewport: { width: 1240, height: 780 },
     proxy: { server: `http://127.0.0.1:${proxy}`, bypass: '<-loopback>' },
     args: ['--disable-gpu', '--disable-quic', '--disable-background-networking',
       '--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1',
       '--force-webrtc-ip-handling-policy=disable_non_proxied_udp', '--disable-features=MediaRouter'],
   });
+}
+
+async function preparePage(bot: string, context: BrowserContext): Promise<Page> {
   context.setDefaultTimeout(settle);
-  context.on('close', displayClosed);
   await context.route(/.*/, route => {
     const request = route.request();
     const site = safeOrigin(request.url());
@@ -150,7 +103,31 @@ async function start(bot: string, index: number): Promise<Browser> {
   context.on('page', popup => {
     void popup.close().catch(() => undefined);
   });
-  return { context, page, redactions: new Set() };
+  return page;
+}
+
+async function start(bot: string, index: number): Promise<Browser> {
+  const display = await startDisplay(bot, index, stateDir, displayDir);
+  let started: BrowserContext | undefined;
+  try {
+    const context = await openContext(bot, display.env);
+    started = context;
+    let open = true;
+    context.on('close', () => { open = false; });
+    const page = await preparePage(bot, context);
+    if (!display.alive() || !open) throw new BrowserStartError();
+    let closing: Promise<void> | undefined;
+    return {
+      page,
+      redactions: new Set(),
+      alive: () => display.alive() && open && !closing,
+      close: () => closing ??= context.close().finally(display.close),
+    };
+  } catch (error) {
+    await display.close();
+    await started?.close().catch(() => undefined);
+    throw error;
+  }
 }
 
 function redact(browser: Browser, value: string): string {
@@ -165,8 +142,8 @@ function recordSecret(browser: Browser, value: string): void {
   browser.redactions.add(value);
   if (browser.redactions.size > 512) {
     // Close the live page before dropping any redaction.
-    displayClosed();
-    throw new Rejected('browser is stopping');
+    void browser.close().catch(() => undefined);
+    throw new Rejected('browser session limit reached');
   }
 }
 
@@ -285,6 +262,10 @@ await listen(socket, 0o600, async message => {
     const browser = await browsers.get(bot, () => start(bot, index));
     if (browsers.stopping) throw new Rejected('browser unavailable');
     return await action(browser, message);
+  } catch (error) {
+    if (error instanceof BrowserStartError) throw new Rejected(error.message);
+    if (error instanceof errors.TimeoutError) throw new Rejected('browser action timed out');
+    throw error;
   } finally {
     active.delete(bot);
   }
