@@ -70,6 +70,10 @@ in
       domainFile = broker.secrets.fastmail-domain-agent.path;
     };
 
+    systemd.services.agent-broker-mail.restartTriggers = [
+      config.environment.etc."agent-broker/mail.json".source
+    ];
+
     agentBroker.services.mail = {
       description = "Agent mail broker";
       secrets = [
