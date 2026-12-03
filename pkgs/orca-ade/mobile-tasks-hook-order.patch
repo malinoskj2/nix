@@ -1,0 +1,140 @@
+diff --git a/mobile/src/tasks/MobileTasksScreen.tsx b/mobile/src/tasks/MobileTasksScreen.tsx
+index ddc0fc37b7..b8b819cbf9 100644
+--- a/mobile/src/tasks/MobileTasksScreen.tsx
++++ b/mobile/src/tasks/MobileTasksScreen.tsx
+@@ -73,5 +73,5 @@ export function MobileTasksScreen() {
+   const stage34 = useMobileTasksPickerProjection(stage33)
+   const stage35 = useMobileTasksProviderViewProjection(stage34)
+   const stage36 = useMobileTasksConnectionPresentation(stage35)
+-  return MobileTasksLegacySurface({ model: stage36 })
++  return <MobileTasksLegacySurface model={stage36} />
+ }
+diff --git a/mobile/scripts/mobile-tasks-web-startup.test.ts b/mobile/scripts/mobile-tasks-web-startup.test.ts
+new file mode 100644
+index 00000000..ec92048b
+--- /dev/null
++++ b/mobile/scripts/mobile-tasks-web-startup.test.ts
+@@ -0,0 +1,123 @@
++// @vitest-environment happy-dom
++import { readFile } from 'node:fs/promises'
++import { registerHooks } from 'node:module'
++import { join } from 'node:path'
++import { pathToFileURL } from 'node:url'
++import { describe, expect, it, vi } from 'vitest'
++import type { OrcaBridgePageChannel } from '../src/mobile-web-shell/bridge/page-lifecycle/orca-bridge-page-channel'
++import {
++  readBridgeClientMessage,
++  type BridgeHostMessage
++} from '../src/mobile-web-shell/bridge/protocol/bridge-envelope'
++
++const bundlePath = process.env.ORCA_MOBILE_WEB_TEST_BUNDLE ?? ''
++
++describe.skipIf(!bundlePath)('compiled mobile Tasks page', () => {
++  it('paints Tasks as the host status read settles', async () => {
++    const html = await readFile(join(bundlePath, 'index.html'), 'utf8')
++    const entry = /<script type="module" src="\/([^"]+)"><\/script>/.exec(html)?.[1]
++    if (!entry) {
++      throw new Error('The built mobile page is missing its entry script')
++    }
++
++    document.body.innerHTML = '<div id="root"></div>'
++    const faults: string[] = []
++    let painted = false
++    const status = { protocolVersion: 3, capabilities: ['mobile.tasks.v1'] }
++    const channel: OrcaBridgePageChannel = {
++      onmessage: null,
++      postMessage(json) {
++        const read = readBridgeClientMessage(json)
++        if (!read.ok) {
++          throw new Error(`Invalid page bridge frame: ${read.refusal}`)
++        }
++        const frame = read.message
++        if (frame.type === 'ready') {
++          send({
++            v: 1,
++            type: 'init',
++            sessionId: 'test',
++            buildId: 'test',
++            route: { pathname: '/h/demo/tasks' },
++            host: {
++              id: 'demo',
++              name: 'Test host',
++              endpoint: 'wss://example.invalid',
++              lastConnected: 1
++            },
++            hostStatus: status,
++            connection: {
++              state: 'connected',
++              reconnectAttempt: 0,
++              lastConnectedAt: 1,
++              lastInboundAt: 1,
++              generation: 1,
++              activePath: undefined,
++              pendingPath: undefined,
++              relayHostReachability: undefined
++            },
++            grants: { rpc: { maxPendingRequests: 128, maxSubscriptions: 128 }, native: ['fault'] }
++          })
++        } else if (frame.type === 'request') {
++          const meta = { runtimeId: 'test' }
++          const result = frame.method === 'status.get' ? status : { repos: [] }
++          send({
++            v: 1,
++            type: 'reply',
++            id: frame.id,
++            payload:
++              frame.method === 'status.get' || frame.method === 'repo.list'
++                ? { id: frame.id, ok: true, result, _meta: meta }
++                : {
++                    id: frame.id,
++                    ok: false,
++                    error: { code: 'not_implemented', message: frame.method },
++                    _meta: meta
++                  }
++          })
++        } else if (frame.type === 'notify' && frame.name === 'fault') {
++          faults.push(frame.error.message)
++        } else if (frame.type === 'notify' && frame.name === 'painted') {
++          painted = true
++        }
++      }
++    }
++    function send(frame: BridgeHostMessage): void {
++      queueMicrotask(() => channel.onmessage?.({ data: JSON.stringify(frame) }))
++    }
++
++    // Resolve the shipped root-relative chunks the same way the phone's document server does.
++    const bundleUrl = pathToFileURL(`${bundlePath}/`).href
++    const hooks = registerHooks({
++      resolve(specifier, context, next) {
++        const fromBundle = context.parentURL?.startsWith(bundleUrl)
++        const url =
++          fromBundle && specifier.startsWith('/assets/')
++            ? new URL(specifier.slice(1), bundleUrl).href
++            : specifier
++        return url.startsWith(bundleUrl)
++          ? { url, format: 'module', shortCircuit: true }
++          : next(url, context)
++      }
++    })
++    vi.stubGlobal('orcaBridge', channel)
++    try {
++      // Let Node load the built chunks without Vite transforming them a second time.
++      const entryUrl = new URL(entry, bundleUrl).href
++      await import(
++        `data:text/javascript,${encodeURIComponent(`import ${JSON.stringify(entryUrl)}`)}`
++      )
++      await vi.waitFor(
++        () => {
++          expect(faults).toEqual([])
++          expect(painted).toBe(true)
++          expect(document.querySelector('#root')?.textContent).toContain('Tasks')
++        },
++        { timeout: 2500 }
++      )
++    } finally {
++      hooks.deregister()
++      vi.unstubAllGlobals()
++    }
++  })
++})
