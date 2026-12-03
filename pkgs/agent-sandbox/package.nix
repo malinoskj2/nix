@@ -586,7 +586,7 @@ let
   env = buildEnv {
     name = "agent-sandbox-env";
     # Match the host's development and inspection tools so agents can use PATH
-    # instead of searching the shared store. Keep GCC as the default C compiler.
+    # instead of searching the shared store. Prefer Clang for cc and c++.
     paths = [
       at-spi2-core
       bacon
@@ -603,7 +603,7 @@ let
       cargo-deny
       cargo-nextest
       chromium'
-      (lib.lowPrio clang)
+      clang
       claude
       clippy
       codex'
@@ -623,7 +623,7 @@ let
       findutils
       foot
       gawk
-      (lib.hiPrio gcc)
+      (lib.setPrio ((clang.meta.priority or lib.meta.defaultPriority) + 1) gcc)
       git-open-branch
       glib
       glibc.bin
