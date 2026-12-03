@@ -238,10 +238,12 @@ in
     with subtest("One bot's failed startup preserves the other bot's browser"):
         browser_pid = machine.succeed("systemctl show -p MainPID --value agent-vault-browser.service")
         machine.succeed("mkdir /var/lib/agent-vault-browser/elma.xauth")
-        status, output = machine.execute(as_bot("elma", "navigate https://site.example/account"))
-        assert status != 0 and "browser startup failed" in output
-        journal = machine.succeed("journalctl -o cat -u agent-vault-browser.service")
-        assert journal.count('"op":"browser-startup-failed","bot":"elma"') == 2
+        status, output = machine.execute(as_bot("elma", "navigate https://site.example/account") + " 2>&1")
+        assert status != 0 and "browser startup failed" in output, (status, output)
+        machine.wait_until_succeeds(
+            "journalctl -o cat -u agent-vault-browser.service "
+            "| grep -Fc '\"op\":\"browser-startup-failed\",\"bot\":\"elma\"' | grep -Fx 2"
+        )
         assert machine.succeed("systemctl show -p MainPID --value agent-vault-browser.service") == browser_pid
         machine.succeed(as_bot("kanna", "wait '#signed-in'"))
         machine.succeed("rmdir /var/lib/agent-vault-browser/elma.xauth")
