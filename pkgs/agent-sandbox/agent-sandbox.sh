@@ -121,20 +121,23 @@ done
 # Keep bind mounts in order: writable child mounts override read-only parents.
 mounts=()
 
+prepare_mount_point() {
+  node -- "$AGENT_SANDBOX_MOUNT_POINT" "$@"
+}
+
 # Prepare nested targets on the host-backed home and /tmp before Docker can
 # create them and their parents as root.
 sandbox_mount_point() {
-  local src=$1 dst=${2:-$1} placeholder
+  local src=$1 dst=${2:-$1} root rel
   case $dst in
-    "$HOME"/*) placeholder=$sandbox_home${dst#"$HOME"} ;;
-    /tmp/*) placeholder=$container_tmp${dst#/tmp} ;;
+    "$HOME"/*) root=$sandbox_home rel=${dst#"$HOME"/} ;;
+    /tmp/*) root=$container_tmp rel=${dst#/tmp/} ;;
     *) return 0 ;;
   esac
   if [[ -d $src ]]; then
-    mkdir -p "$placeholder"
-  elif [[ -f $src && ! -f $placeholder ]]; then
-    mkdir -p "${placeholder%/*}"
-    touch "$placeholder"
+    prepare_mount_point "$root" dir "$rel"
+  elif [[ -f $src ]]; then
+    prepare_mount_point "$root" file "$rel"
   fi
 }
 
@@ -385,8 +388,7 @@ trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' HUP TERM
 
-mkdir -p "$sandbox_home/.claude" "$sandbox_home/.codex" "$sandbox_home/.config/git" \
-  "$sandbox_home/.gemini/antigravity-cli" "$sandbox_home/.gemini/config"
+prepare_mount_point "$sandbox_home" dir .claude .codex .config/git .gemini/antigravity-cli .gemini/config
 for dir in "${shared[@]}" "$nix_repo"; do
   mkdir -p "$dir"
   sandbox_mount_point "$dir"
@@ -404,7 +406,7 @@ else
     fi
     if [[ -d $model_root/source-by-name ]]; then
       # This child mount lands on the model root, not the shared home.
-      mkdir -p "$model_root/by-name"
+      prepare_mount_point "$model_root" dir by-name
       mounts+=(--mount "type=bind,src=$model_root/source-by-name,dst=$model_root/by-name,readonly,bind-recursive=disabled")
     fi
   else
@@ -460,16 +462,9 @@ for dir in "$tmp_root"/*/; do
     remove_tmp "$dir"
   fi
 done
-mkdir -p "$container_tmp"
 sandbox_mount_point "$media"
 configure_ssh
 write_accounts
-# The one Codex app-server every sandbox's codex-image shares; a host without the unit has none.
-systemctl --user start --no-block agent-sandbox-codex-server.service 2>/dev/null || true
-
-if ! docker image inspect "$image_ref" >/dev/null 2>&1; then
-  "$AGENT_SANDBOX_IMAGE" | docker load >/dev/null
-fi
 
 # Codex reads it directly; the Claude and Antigravity skill folders link into it.
 mount_readonly "$HOME/.agents/skills"
@@ -492,7 +487,6 @@ egress_args=()
 egress_runner_args=()
 # shellcheck source=/dev/null
 source "$AGENT_SANDBOX_EGRESS_LIB"
-egress_init
 
 # The runner is this sandbox's only way to the host engine: disposable sibling sandboxes and
 # review Compose stacks, which it labels with this instance and removes when the sandbox goes.
@@ -515,49 +509,14 @@ if [[ -n $work ]]; then
 else
   runner_host_args=(--gpu-lease-dir "$gpu_lease_dir")
 fi
-"$AGENT_SANDBOX_RUNNER" --owner "$sandbox_instance" --socket "$runner_dir/runner.sock" \
-  --state-dir "$data/runner/$(sha256sum <<<"$sandbox_instance" | cut -c1-16)" \
-  --image "$image_ref" "${runner_roots[@]}" --passwd "$data/passwd" --group "$data/group" \
-  --ports-lock "$runtime/agent-sandbox-ports.lock" "${runner_host_args[@]}" \
-  --seccomp-profile "$AGENT_SANDBOX_SECCOMP" \
-  --preview-address "$preview_address" "${egress_runner_args[@]}" \
-  --docker-socket "$docker_socket" >"$runner_dir/runner.log" 2>&1 &
-runner_pid=$!
-
-# Sandboxes reach Orca only through this relay, which holds the desktop's token
-# on the host and forwards the runtime methods agents need. The container sees
-# a profile of its own at Orca's path, naming the relay's socket and no token.
-# It names this sandbox to Orca from the launch's own ORCA_* variables in its environment.
-orca_relay_args=(--agent "$agent")
-if [[ $workdir == "$HOME/.orca/bots"/* ]]; then
-  orca_relay_args+=(--bot)
-fi
-"$AGENT_SANDBOX_ORCA_RELAY" --host-data "$orca_data" --data "$orca_relay/data" --container-data "$orca_data" \
-  --preview-file "$orca_relay/preview-origins" "${orca_relay_args[@]}" >"$orca_relay/relay.log" 2>&1 &
-orca_relay_pid=$!
-for _ in {1..100}; do
-  [[ -S $orca_relay/data/relay.sock ]] && break
-  if ! kill -0 "$orca_relay_pid" 2>/dev/null; then
-    echo "agent-sandbox: Orca relay failed" >&2
-    cat "$orca_relay/relay.log" >&2
-    exit 1
-  fi
-  sleep 0.02
-done
 
 # Docker can't create a mount point inside the read-only profile, so make each one there first.
 orca_mount_point() {
-  local path=$1 rel
-  if [[ $path != "$orca_data"/* ]]; then
-    sandbox_mount_point "$path"
-    return
-  fi
-  rel=${path#"$orca_data"/}
-  if [[ -d $path ]]; then
-    mkdir -p "$orca_relay/data/$rel"
+  local path=$1
+  if [[ $path == "$orca_data"/* ]]; then
+    prepare_mount_point "$orca_relay/data" dir "${path#"$orca_data"/}"
   else
-    mkdir -p "$orca_relay/data/${rel%/*}"
-    touch "$orca_relay/data/$rel"
+    sandbox_mount_point "$path"
   fi
 }
 args=(
@@ -793,7 +752,7 @@ if [[ ${#data_dirs[@]} -gt 0 ]]; then
   args+=(--env "XDG_DATA_DIRS=${joined%:}")
 fi
 
-args+=("${mounts[@]}" "${egress_args[@]}")
+args+=("${mounts[@]}")
 
 args+=(--interactive)
 if [[ -t 0 && -t 1 ]]; then
@@ -845,6 +804,45 @@ if [[ -z $work && $tiered_models == 1 ]]; then
     )
   done < <(local-models sandbox-stores --root "$model_root")
 fi
+
+# Prepare all mount points before starting services that contact Docker.
+# The one Codex app-server every sandbox's codex-image shares; a host without the unit has none.
+systemctl --user start --no-block agent-sandbox-codex-server.service 2>/dev/null || true
+if ! docker image inspect "$image_ref" >/dev/null 2>&1; then
+  "$AGENT_SANDBOX_IMAGE" | docker load >/dev/null
+fi
+egress_init
+args+=("${egress_args[@]}")
+"$AGENT_SANDBOX_RUNNER" --owner "$sandbox_instance" --socket "$runner_dir/runner.sock" \
+  --state-dir "$data/runner/$(sha256sum <<<"$sandbox_instance" | cut -c1-16)" \
+  --image "$image_ref" "${runner_roots[@]}" --passwd "$data/passwd" --group "$data/group" \
+  --ports-lock "$runtime/agent-sandbox-ports.lock" "${runner_host_args[@]}" \
+  --seccomp-profile "$AGENT_SANDBOX_SECCOMP" \
+  --preview-address "$preview_address" "${egress_runner_args[@]}" \
+  --docker-socket "$docker_socket" >"$runner_dir/runner.log" 2>&1 &
+runner_pid=$!
+
+# Sandboxes reach Orca only through this relay, which holds the desktop's token
+# on the host and forwards the runtime methods agents need. The container sees
+# a profile of its own at Orca's path, naming the relay's socket and no token.
+# It names this sandbox to Orca from the launch's own ORCA_* variables in its environment.
+orca_relay_args=(--agent "$agent")
+if [[ $workdir == "$HOME/.orca/bots"/* ]]; then
+  orca_relay_args+=(--bot)
+fi
+"$AGENT_SANDBOX_ORCA_RELAY" --host-data "$orca_data" --data "$orca_relay/data" --container-data "$orca_data" \
+  --preview-file "$orca_relay/preview-origins" "${orca_relay_args[@]}" >"$orca_relay/relay.log" 2>&1 &
+orca_relay_pid=$!
+for _ in {1..100}; do
+  [[ -S $orca_relay/data/relay.sock ]] && break
+  if ! kill -0 "$orca_relay_pid" 2>/dev/null; then
+    echo "agent-sandbox: Orca relay failed" >&2
+    cat "$orca_relay/relay.log" >&2
+    exit 1
+  fi
+  sleep 0.02
+done
+
 for _ in {1..5}; do
   flock 9
   read_reserved_ports

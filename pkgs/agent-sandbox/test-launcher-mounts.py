@@ -19,6 +19,7 @@ LAUNCHER = HERE / "agent-sandbox.sh"
 
 STUBS = {
     "docker": """#!/bin/sh
+printf '%s\\n' "$1" >>"$STUB_LOG/docker"
 case "$1" in
   create)
     shift
@@ -74,6 +75,7 @@ class LauncherMounts(unittest.TestCase):
         self.addCleanup(self.cleanup, temporary)
         self.root = Path(temporary.name).resolve()
         self.home = self.root / "home"
+        self.sandbox_home = self.home / ".local/share/agent-sandbox/home"
         self.log = self.root / "log"
         bin_dir = self.root / "bin"
         for directory in (self.home, self.log, bin_dir, self.root / "run"):
@@ -94,6 +96,7 @@ class LauncherMounts(unittest.TestCase):
             "AGENT_SANDBOX_RUNNER": str(bin_dir / "runner"),
             "AGENT_SANDBOX_SECCOMP": "/dev/null",
             "AGENT_SANDBOX_INSTRUCTIONS": "/dev/null",
+            "AGENT_SANDBOX_MOUNT_POINT": str(HERE / "mount-point.mjs"),
             "AGENT_SANDBOX_ORCA_PATH": "/usr/bin",
             "AGENT_SANDBOX_ORCA_RELAY": str(bin_dir / "orca-relay"),
             "AGENT_SANDBOX_EGRESS_LIB": str(LAUNCHER.with_name("egress.sh")),
@@ -309,7 +312,7 @@ class LauncherMounts(unittest.TestCase):
         scratch = self.home / ".chat-artifacts" / "session"
         scratch.mkdir(parents=True)
 
-        sandbox_home = self.home / ".local/share/agent-sandbox/home"
+        sandbox_home = self.sandbox_home
         auth = sandbox_home / ".local/share/opencode/auth.json"
         auth.parent.mkdir(parents=True)
         auth.write_text("{}\n")
@@ -349,6 +352,91 @@ class LauncherMounts(unittest.TestCase):
 
         (sandbox_home / ".local/state/opencode").mkdir()
         self.assertFalse([path for path in sandbox_home.rglob("*") if path.lstat().st_uid == 0])
+
+    def test_gallery_mount_rejects_a_symlinked_state_directory(self):
+        alias = self.home / "state-alias"
+        state = self.sandbox_home / ".local/state"
+        state.parent.mkdir(parents=True)
+        state.symlink_to(alias, target_is_directory=True)
+        for alias_exists in (False, True):
+            with self.subTest(alias_exists=alias_exists):
+                if alias_exists:
+                    alias.mkdir()
+                result = self.launch()
+                self.assertFalse((alias / "media-gallery").exists())
+                self.assertEqual(alias.exists(), alias_exists)
+                self.assertEqual(result.returncode, 1, result.stderr)
+                self.assertIn(f"refusing symlink {state}", result.stderr)
+                self.assertFalse((self.log / "docker").exists())
+
+    def test_gallery_mount_rejects_a_symlinked_leaf(self):
+        alias = self.home / "gallery-alias"
+        alias.mkdir()
+        leaf = self.sandbox_home / ".local/state/media-gallery"
+        leaf.parent.mkdir(parents=True)
+        leaf.symlink_to(alias, target_is_directory=True)
+        result = self.launch()
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertIn(f"refusing symlink {leaf}", result.stderr)
+        self.assertFalse((self.log / "docker").exists())
+        self.assertEqual(list(alias.iterdir()), [])
+
+    def test_launch_rejects_a_symlinked_sandbox_home(self):
+        alias = self.home / "outside-sandbox"
+        alias.mkdir()
+        self.sandbox_home.parent.mkdir(parents=True)
+        self.sandbox_home.symlink_to(alias, target_is_directory=True)
+        result = self.launch()
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertIn(f"refusing symlink {self.sandbox_home}", result.stderr)
+        self.assertFalse((self.log / "docker").exists())
+        self.assertEqual(list(alias.iterdir()), [])
+
+    def test_opencode_file_mount_rejects_a_symlinked_leaf(self):
+        source = self.home / ".config/opencode/AGENTS.md"
+        source.parent.mkdir(parents=True)
+        source.write_text("instructions\n")
+        alias = self.home / "outside-sandbox"
+        leaf = self.sandbox_home / ".config/opencode/AGENTS.md"
+        leaf.parent.mkdir(parents=True)
+        leaf.symlink_to(alias)
+        result = self.launch("--opencode")
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertIn(f"refusing symlink {leaf}", result.stderr)
+        self.assertFalse((self.log / "docker").exists())
+        self.assertFalse(alias.exists())
+
+    def test_gallery_mount_rejects_a_directory_replaced_during_creation(self):
+        alias = self.home / "state-alias"
+        alias.mkdir()
+        state = self.sandbox_home / ".local/state"
+        race = self.root / "replace-directory.cjs"
+        # Replace the directory between mkdir and the helper's next open.
+        race.write_text("""
+const fs = require('node:fs')
+const mkdir = fs.mkdirSync
+fs.mkdirSync = (entry, ...args) => {
+    const result = mkdir(entry, ...args)
+    if (entry.endsWith('/state') && fs.realpathSync(entry) === process.env.STUB_RACE_STATE) {
+        fs.rmdirSync(entry)
+        fs.symlinkSync(process.env.STUB_RACE_ALIAS, entry)
+    }
+    return result
+}
+require('node:module').syncBuiltinESMExports()
+""")
+        result = self.launch(
+            env={
+                "NODE_OPTIONS": f"--require={race}",
+                "STUB_RACE_STATE": str(state),
+                "STUB_RACE_ALIAS": str(alias),
+            }
+        )
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertEqual(state.readlink(), alias)
+        self.assertIn(f"refusing symlink {state}", result.stderr)
+        self.assertFalse((self.log / "docker").exists())
+        self.assertEqual(list(alias.iterdir()), [])
 
     def test_tiered_sandbox_omits_a_scratch_source_replaced_after_discovery(self):
         _, stores = self.tiered_model_stores()
