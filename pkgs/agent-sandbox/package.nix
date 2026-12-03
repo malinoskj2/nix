@@ -948,6 +948,7 @@ let
       gnused
       iproute2
       jq
+      nodejs
       openssh
       procps
       socat
@@ -963,6 +964,7 @@ let
       AGENT_SANDBOX_ORCA_PATH = "${orcaCurl}/bin:${env}/bin:/usr/bin";
       # Claude reads these from the image; agy reads them as its global AGENTS.md.
       AGENT_SANDBOX_INSTRUCTIONS = "${instructions}";
+      AGENT_SANDBOX_MOUNT_POINT = "${./mount-point.mjs}";
       AGENT_SANDBOX_ORCA_RELAY = lib.getExe orcaRelay;
       AGENT_SANDBOX_PREVIEW_PORTS_TOOL = lib.getExe previewPorts;
       AGENT_SANDBOX_RUNNER = lib.getExe runner;
@@ -1068,6 +1070,7 @@ symlinkJoin {
             bashInteractive
             git
             gnused
+            nodejs
             procps
             python3
             util-linux
@@ -1075,6 +1078,8 @@ symlinkJoin {
         }
         ''
           cp ${./agent-sandbox.sh} agent-sandbox.sh
+          cp ${./agent-sandbox-clean.sh} agent-sandbox-clean.sh
+          cp ${./mount-point.mjs} mount-point.mjs
           cp ${./egress.sh} egress.sh
           cp ${./agent-sandbox-preview-ports.sh} agent-sandbox-preview-ports.sh
           cp ${./test-launcher-mounts.py} test-launcher-mounts.py
@@ -1143,12 +1148,14 @@ symlinkJoin {
             bashInteractive
             coreutils
             jq
+            nodejs
             python3
             util-linux
           ];
         }
         ''
           cp ${./agent-sandbox.sh} agent-sandbox.sh
+          cp ${./mount-point.mjs} mount-point.mjs
           cp ${./egress.sh} egress.sh
           cp ${./test-launcher-opencode.py} test-launcher-opencode.py
           python3 -B test-launcher-opencode.py -v

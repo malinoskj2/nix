@@ -52,6 +52,22 @@ fi
 # The shared Codex server works out of the home; the next launch starts it again.
 systemctl --user stop agent-sandbox-codex-server.service
 
+uid=$(id -u)
+remove_discarded() {
+  local entry=$1
+  if [[ -d $entry && ! -L $entry ]]; then
+    # Orca uploads read-only directories. Docker also left root-owned mount
+    # points that we cannot chmod but can unlink from a writable parent.
+    find "$entry" -type d \( ! -uid "$uid" -prune -o ! -perm -u=w -exec chmod u+w -- {} + \)
+  fi
+  if ! rm -rf -- "$entry"; then
+    if [[ -z $(find "$entry" -uid 0 -print -quit 2>/dev/null) ]]; then
+      return 1
+    fi
+    printf 'agent-sandbox-clean: root-owned leftovers remain under %s\n' "$entry" >&2
+  fi
+}
+
 # Remove everything under $1 except kept paths, descending only into
 # directories that contain one.
 prune() {
@@ -74,17 +90,17 @@ prune() {
     elif [[ -n $descend && -d $entry && ! -L $entry ]]; then
       prune "$entry" "$path"
     else
-      # Orca uploads read-only directories.
-      [[ -d $entry && ! -L $entry ]] && chmod -R u+w -- "$entry"
-      rm -rf -- "$entry"
+      remove_discarded "$entry"
     fi
   done
 }
 
-before=$(du -sb "$home" 2>/dev/null | cut -f1)
+before=$(du -sb "$home" 2>/dev/null | cut -f1 || true)
 [[ -d $home ]] && prune "$home" ''
-chmod -R u+w -- "$data"/tmp
-rm -rf -- "$data"/tmp/*
-after=$(du -sb "$home" 2>/dev/null | cut -f1)
+for entry in "$data"/tmp/*; do
+  remove_discarded "$entry"
+done
+after=$(du -sb "$home" 2>/dev/null | cut -f1 || true)
+mkdir -p "$data"
 touch "$stamp"
 echo "agent-sandbox-clean: freed $(numfmt --to=iec $((${before:-0} - ${after:-0}))), $(numfmt --to=iec "${after:-0}") kept"
