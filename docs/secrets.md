@@ -675,3 +675,60 @@ has been moved yet. Agents use them, so each moves as a broker secret.
 For each, add the value with `secret add`, declare it, switch and
 `apply`, check the consumer works, then delete the old file and rotate the
 credential, since its old value was readable by agents.
+
+## Agent website accounts
+
+Each configured bot has its own entries and a persistent browser profile. The
+broker generates passwords and keeps credential values in
+`/var/lib/agent-broker-vault/agents.yaml`. Only the vault service writes this SOPS
+file. The host age key and a vault-only identity can decrypt it. The host's primary
+SOPS file stays under its existing permissions.
+
+### Authorize an account
+
+Grant one account creation for a bot and an exact HTTPS origin. The following
+grant expires after 900 seconds or one creation, whichever comes first.
+
+```sh
+secret agent-vault grant kanna https://example.com 900 1
+secret agent-vault grant-list
+secret agent-vault grant-revoke kanna https://example.com
+```
+
+The bot uses `agent-vault create` to consume the grant. The entry can be used after
+the grant expires. The browser fills values only in the entry's exact origin.
+A different login subdomain needs its own entry and grant. Browser connections
+use public IPv4 HTTPS on port 443.
+
+### Manage entries and help with a sign-in
+
+```sh
+secret agent-vault list
+secret agent-vault show kanna example
+secret agent-vault export /root/agent-accounts.json
+secret agent-vault remove kanna example
+secret agent-vault audit
+agent-vault-view kanna
+```
+
+`show` prints plaintext to the terminal. `export` writes plaintext to a new
+root-owned file with mode `0600`. Keep the export outside repositories. Removing
+an entry deletes its vault credentials. Close or revoke the website account on
+the website itself.
+
+Run the viewer on the host desktop after the bot opens its browser. The viewer
+connects to a host-only Unix socket and can take over a CAPTCHA in the bot's own
+session. The profile and the display socket stay outside bot sandboxes.
+
+### Access boundaries
+
+Each sandboxed bot can use its own entry names and metadata. Sandboxed workers
+receive no vault socket. The broker API gives sandboxed agents no direct way to
+read credential values, browser cookies, or profile files. Jesse, root, and
+each entry's approved origin are trusted. A website can display a credential it
+receives or a TOTP setup code it generates. The broker masks password inputs and
+known credential fields where possible.
+
+Tohru and Chad run on the host as Jesse and can reach owner commands. For those
+bots the vault provides a common policy and an audit trail. Host privileges
+give them access outside the broker.

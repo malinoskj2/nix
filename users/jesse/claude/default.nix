@@ -76,6 +76,7 @@ in
     }
     // lib.optionalAttrs isHome {
       agent-mail = ./skills/agent-mail;
+      agent-vault = ./skills/agent-vault;
       audio-transcribe = ./skills/audio-transcribe;
       qwen-prompt = ./skills/qwen-prompt;
       qwen-uncensored-prompt = ./skills/qwen-uncensored-prompt;

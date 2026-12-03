@@ -77,10 +77,16 @@ egress_init() {
   if [[ -n $push && -d $push ]]; then
     egress_args+=(--volume "$push:/run/agent-push:ro")
   fi
-  local mail bot
+  local mail vault bot
   mail=$(jq -r '.sandbox.mail // empty' "$egress_config")
-  if [[ -n $mail ]] && bot=$(mail_bot) && [[ -d $mail/$bot ]]; then
-    egress_args+=(--volume "$mail/$bot:/run/agent-mail:ro")
+  vault=$(jq -r '.sandbox.vault // empty' "$egress_config")
+  if bot=$(mail_bot); then
+    if [[ -n $mail && -d $mail/$bot ]]; then
+      egress_args+=(--volume "$mail/$bot:/run/agent-mail:ro")
+    fi
+    if [[ -n $vault && -d $vault/$bot ]]; then
+      egress_args+=(--volume "$vault/$bot:/run/agent-vault:ro")
+    fi
   fi
   egress_runner_args=(--egress-config "$egress_config" --egress-env "$AGENT_SANDBOX_EGRESS_ENV")
 }

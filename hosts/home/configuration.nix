@@ -65,6 +65,10 @@ in
     };
     # Sandboxed OpenCode holds a placeholder; the egress proxy adds this one for Venice.
     secrets.venice-api-key-agent.inject.hosts = [ "api.venice.ai" ];
+    vault = {
+      enable = true;
+      viewers = [ "jesse" ];
+    };
     mail = {
       enable = true;
       ownerAddresses = [ "jesse@malinoskj2.dev" ];

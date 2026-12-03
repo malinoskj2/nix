@@ -113,6 +113,9 @@
           agent-egress-vm = pkgs.testers.runNixOSTest (
             import ../hosts/common/optional/agent-egress-test.nix { inherit inputs pkgs; }
           );
+          agent-vault-vm = pkgs.testers.runNixOSTest (
+            import ../hosts/common/optional/agent-vault-test.nix { inherit inputs pkgs; }
+          );
           crash-core-vm = pkgs.testers.runNixOSTest (
             import ../hosts/home/crash-core-test.nix { inherit pkgs; }
           );

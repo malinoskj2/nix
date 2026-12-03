@@ -2,6 +2,7 @@
 let
   homeSkills = [
     "agent-mail"
+    "agent-vault"
     "audio-transcribe"
     "qwen-prompt"
     "qwen-uncensored-prompt"

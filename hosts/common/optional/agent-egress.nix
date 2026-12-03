@@ -35,6 +35,7 @@ let
       buildNetwork = if cfg.buildNetwork then "default" else "none";
       push = if broker.push.enable then broker.services.push.socketDir else null;
       mail = if broker.mail.enable then "${broker.services.mail.socketDir}/agent" else null;
+      vault = if broker.vault.enable then "${broker.services.vault.socketDir}/agent" else null;
     };
   };
 
@@ -60,6 +61,7 @@ in
 {
   imports = [
     ./agent-mail.nix
+    ./agent-vault.nix
     ./agent-push.nix
   ];
 

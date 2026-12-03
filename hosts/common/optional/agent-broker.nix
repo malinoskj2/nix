@@ -129,6 +129,11 @@ let
           default = "2750";
           description = "Mode of `socketDir`. 2755 lets clients outside the group reach sockets that check the peer themselves.";
         };
+        socketOwner = lib.mkOption {
+          type = lib.types.str;
+          default = user;
+          description = "Host account that owns the service socket directory.";
+        };
       };
     }
   );
@@ -225,7 +230,7 @@ in
         "d ${socketRoot} 0755 root root -"
       ]
       ++ lib.mapAttrsToList (
-        _: svc: "d ${svc.socketDir} ${svc.socketDirMode} ${user} ${socketGroup} -"
+        _: svc: "d ${svc.socketDir} ${svc.socketDirMode} ${svc.socketOwner} ${socketGroup} -"
       ) cfg.services;
 
       sops = {

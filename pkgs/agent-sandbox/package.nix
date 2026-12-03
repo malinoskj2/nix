@@ -1,5 +1,6 @@
 {
   agent-mail,
+  agent-vault,
   agent-push,
   media-inspect,
   antigravity-cli,
@@ -687,6 +688,7 @@ let
       redis
       ripgrep
       agent-mail.client
+      agent-vault
       agent-push.client
       media-inspect
       runnerClient
