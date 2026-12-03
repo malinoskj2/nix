@@ -58,6 +58,7 @@
   gnupg,
   gnused,
   gnutar,
+  goose,
   gobject-introspection,
   grim,
   frame-interpolation,
@@ -631,6 +632,7 @@ let
       gnupg
       gnused
       gnutar
+      goose
       grim
       gzip
       htop-vim-navigation

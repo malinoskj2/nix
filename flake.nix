@@ -141,6 +141,7 @@
           "game-latency-check"
           "git-open-branch"
           "git-repo-guard"
+          "goose"
           "gpu-scheduler"
           "host-switch"
           "htop-vim-navigation"
