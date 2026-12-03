@@ -59,7 +59,7 @@ stdenvNoCC.mkDerivation {
     tar -xzf ${undiciTypes} -C node_modules/undici-types --strip-components=1
     ln -s ${playwright-driver} node_modules/playwright-core
     ${typescript}/bin/tsc -p tsconfig.json
-    ${lib.getExe nodejs-slim_24} --test totp-code.test.mts
+    ${lib.getExe nodejs-slim_24} --test browser-sessions.test.mts totp-code.test.mts
     runHook postCheck
   '';
   installPhase = ''

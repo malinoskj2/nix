@@ -8,6 +8,7 @@ import { promisify } from 'node:util';
 import { chromium } from 'playwright-core';
 import type { BrowserContext, Page } from 'playwright-core';
 import { startBrowserProxy } from './browser-egress.mts';
+import { BrowserSessions } from './browser-sessions.mts';
 import { listen, name, object, origin, Rejected, string } from './protocol.mts';
 import type { JsonObject } from './protocol.mts';
 
@@ -28,16 +29,19 @@ interface Browser {
   redactions: Set<string>;
 }
 
-const browsers = new Map<string, Promise<Browser>>();
-let stopping = false;
+const browsers = new BrowserSessions<Browser>(restart => {
+  process.stderr.write('agent browser startup failed\n');
+  if (restart) process.exit(1);
+});
 process.once('SIGTERM', () => {
-  stopping = true;
-  const close = [...browsers.values()].map(async browser => (await browser).context.close());
-  void Promise.allSettled(close).then(() => process.exit(0));
+  void browsers.stop().then(closed => {
+    if (!closed) process.stderr.write('agent browsers did not close cleanly\n');
+    process.exit(closed ? 0 : 1);
+  });
 });
 
 function displayClosed(): void {
-  if (!stopping) process.exit(1);
+  if (!browsers.stopping) process.exit(1);
 }
 
 function safeOrigin(url: string): string {
@@ -161,7 +165,8 @@ function recordSecret(browser: Browser, value: string): void {
   browser.redactions.add(value);
   if (browser.redactions.size > 512) {
     // Close the live page before dropping any redaction.
-    process.exit(1);
+    displayClosed();
+    throw new Rejected('browser is stopping');
   }
 }
 
@@ -274,19 +279,12 @@ rmSync(socket, { force: true });
 await listen(socket, 0o600, async message => {
   const bot = name(message['bot']);
   const index = bots.indexOf(bot);
-  if (stopping || index < 0 || active.has(bot)) throw new Rejected('browser unavailable');
+  if (browsers.stopping || index < 0 || active.has(bot)) throw new Rejected('browser unavailable');
   active.add(bot);
   try {
-    let started = browsers.get(bot);
-    if (!started) {
-      started = start(bot, index);
-      browsers.set(bot, started);
-      void started.catch(() => {
-        process.stderr.write('agent browser startup failed\n');
-        process.exit(1);
-      });
-    }
-    return await action(await started, message);
+    const browser = await browsers.get(bot, () => start(bot, index));
+    if (browsers.stopping) throw new Rejected('browser unavailable');
+    return await action(browser, message);
   } finally {
     active.delete(bot);
   }
