@@ -67,6 +67,7 @@ in
     secrets.venice-api-key-agent.inject.hosts = [ "api.venice.ai" ];
     mail = {
       enable = true;
+      ownerAddresses = [ "jesse@malinoskj2.dev" ];
       agents = {
         tohru.name = "Tohru";
         kanna.name = "Kanna";
