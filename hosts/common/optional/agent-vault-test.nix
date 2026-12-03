@@ -42,7 +42,7 @@ let
         response.setHeader('Set-Cookie', 'fixture=yes; Path=/; HttpOnly; Secure; Max-Age=3600');
         return response.end(account);
       }
-      response.end('<form method="post"><label>User <input id="username" name="username" style="position:absolute;left:20px;top:20px"></label><label>Pass <input id="password" name="password" type="password" style="position:absolute;left:20px;top:60px"></label><button>Sign in</button></form>');
+      response.end('<form method="post"><label>User <input id="username" name="username" style="position:absolute;left:20px;top:20px"></label><label>Pass <input id="password" name="password" type="password" style="position:absolute;left:20px;top:60px"></label><button style="position:absolute;left:20px;top:110px">Sign in</button></form>');
     }).listen(443, '11.66.0.2');
   '';
 in
@@ -68,7 +68,6 @@ in
       pkgs.nssTools
       pkgs.openssl
       pkgs.sops
-      pkgs.socat
       pkgs.util-linux
     ];
     users.users.jesse.isNormalUser = true;
@@ -155,10 +154,14 @@ in
     machine.fail(as_bot("kanna", "fill test password '#password'"))
     machine.succeed("test -S /run/agent-vault-browser/views/kanna.vnc")
     machine.fail("runuser -u worker -- test -w /run/agent-vault-browser/views/kanna.vnc")
-    machine.succeed(
-        "runuser -u jesse -- timeout 15 socat -u UNIX-CONNECT:/run/agent-vault-browser/views/kanna.vnc STDOUT "
-        "| head -c 3 | grep -Fx RFB"
+    viewer_probe = shlex.quote(
+        "const socket = require('node:net').createConnection(process.argv[1]);"
+        "socket.setTimeout(15000, () => socket.destroy(new Error('viewer timed out')));"
+        "socket.once('data', data => { process.exitCode = data.toString().startsWith('RFB ') ? 0 : 1;"
+        "socket.destroy(); });"
+        "socket.once('end', () => { process.exitCode = 1; });"
     )
+    machine.succeed(f"runuser -u jesse -- node -e {viewer_probe} /run/agent-vault-browser/views/kanna.vnc")
 
     with subtest("Broker fills and captures only on the entry origin"):
         machine.succeed("mkdir -m 0700 /run/vault-test")
