@@ -2,7 +2,6 @@ import { execFile, spawn } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { chmodSync, chownSync, mkdirSync, rmSync } from 'node:fs';
 import { chmod, rm } from 'node:fs/promises';
-import { createServer } from 'node:net';
 import { join } from 'node:path';
 import { setTimeout } from 'node:timers/promises';
 import { promisify } from 'node:util';
@@ -31,10 +30,23 @@ interface Browser {
 
 function safeOrigin(url: string): string {
   try {
-    return origin(new URL(url).origin);
+    const parsed = new URL(url);
+    return parsed.protocol === 'https:' ? origin(parsed.origin) : 'blocked';
   } catch {
     return 'blocked';
   }
+}
+
+function controlSelector(input: unknown): string {
+  const selector = string(input, 512).trim();
+  // Filters on input values or Playwright's text selectors can turn wait into a
+  // yes/no query about a credential. Accept only structural CSS selectors.
+  const structure = selector
+    .replaceAll(/\[(?:id|name|type|role|data-testid)(?:=(?:"[^"\\\n\r]*"|'[^'\\\n\r]*'|[\w-]+))?\]/gi, 'x')
+    .replaceAll(/:(?:first-child|last-child|nth-child\([1-9]\d{0,3}\)|nth-of-type\([1-9]\d{0,3}\))/g, '');
+  if (!structure || !/^[\w#. *,>+~\t-]+$/.test(structure) || selector.includes('>>'))
+    throw new Rejected('use a structural CSS selector');
+  return selector;
 }
 
 async function runWithInput(command: string, args: string[], input: string | Buffer): Promise<string> {
@@ -62,31 +74,28 @@ async function display(bot: string, index: number): Promise<NodeJS.ProcessEnv> {
   await rm(auth, { force: true });
   await runWithInput('xauth', ['-q', '-f', auth], `add ${id} . ${randomBytes(16).toString('hex')}\n`);
   await chmod(auth, 0o600);
-  const env = { ...process.env, DISPLAY: id, XAUTHORITY: auth };
+  const env: NodeJS.ProcessEnv = { ...process.env, DISPLAY: id, XAUTHORITY: auth, XDG_SESSION_TYPE: 'x11' };
+  delete env['WAYLAND_DISPLAY'];
   const xvfb = spawn('Xvfb', [id, '-screen', '0', '1280x900x24', '-nolisten', 'tcp', '-auth', auth], { env, stdio: 'ignore' });
   xvfb.once('error', () => process.exit(1));
   xvfb.once('exit', () => process.exit(1));
   await waitForDisplay(env);
   const path = join(displayDir, `${bot}.vnc`);
   await rm(path, { force: true });
-  const viewers = createServer(socket => {
-    socket.on('error', () => socket.destroy());
-    const child = spawn('x11vnc', ['-inetd', '-no6', '-noipv6', '-norc', '-nopw', '-nosel', '-quiet'], {
-      env, stdio: [socket, socket, 'ignore'],
-    });
-    child.on('error', () => socket.destroy());
-    child.on('exit', () => socket.destroy());
-    socket.on('close', () => child.kill());
-  });
-  viewers.maxConnections = 1;
-  await new Promise<void>((resolve, reject) => {
-    viewers.once('error', reject);
-    viewers.listen(path, () => {
-      chmodSync(path, 0o660);
-      resolve();
-    });
-  });
-  return env;
+  const viewer = spawn('x11vnc', [
+    '-unixsock', path, '-rfbport', '0', '-no6', '-noipv6', '-forever', '-norc', '-nopw', '-nosel', '-quiet',
+  ], { env, stdio: 'ignore' });
+  viewer.once('error', () => process.exit(1));
+  viewer.once('exit', () => process.exit(1));
+  for (let attempt = 0; attempt < 50; attempt++) {
+    try {
+      await chmod(path, 0o660);
+      return env;
+    } catch {
+      await setTimeout(100);
+    }
+  }
+  throw new Error('browser viewer did not start');
 }
 
 async function start(bot: string, index: number): Promise<Browser> {
@@ -95,7 +104,8 @@ async function start(bot: string, index: number): Promise<Browser> {
     executablePath, env, headless: false, chromiumSandbox: true, timeout: 20_000,
     acceptDownloads: false, serviceWorkers: 'block', viewport: { width: 1240, height: 780 },
     proxy: { server: `http://127.0.0.1:${proxy}`, bypass: '<-loopback>' },
-    args: ['--disable-gpu', '--disable-quic', '--disable-background-networking', '--host-resolver-rules=MAP * ~NOTFOUND',
+    args: ['--disable-gpu', '--disable-quic', '--disable-background-networking',
+      '--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1',
       '--force-webrtc-ip-handling-policy=disable_non_proxied_udp', '--disable-features=MediaRouter'],
   });
   context.setDefaultTimeout(settle);
@@ -128,7 +138,8 @@ async function start(bot: string, index: number): Promise<Browser> {
 
 function redact(browser: Browser, value: string): string {
   const uris = 'otpauth://[^\\s"\'<>]+';
-  const values = [...browser.redactions].sort((a, b) => b.length - a.length).map(value => RegExp.escape(value));
+  const values = [...browser.redactions].sort((a, b) => b.length - a.length)
+    .map(value => value.replaceAll(/[.*+?^${}()|[\]\\]/g, '\\$&'));
   const secret = new RegExp([uris, ...values].join('|'), 'gi');
   return value.replaceAll(secret, '[hidden]').slice(0, 65_536);
 }
@@ -149,11 +160,11 @@ async function fill(browser: Browser, message: JsonObject): Promise<void> {
     const row = object(item);
     const kind = row['kind'];
     if (kind !== 'username' && kind !== 'password' && kind !== 'totp') throw new Rejected('invalid fill field');
-    return { kind, selector: string(row['selector'], 512), value: string(row['value']) };
+    return { kind, selector: controlSelector(row['selector']), value: string(row['value']) };
   });
   for (const field of fields) recordSecret(browser, field.value);
   await browser.page.mainFrame().evaluate(({ site, fields }) => {
-    if (window.origin !== site || location.origin !== site || window.top !== window)
+    if (location.protocol !== 'https:' || window.origin !== site || location.origin !== site || window.top !== window)
       throw new Error('credential origin mismatch');
     const inputs = fields.map(field => {
       const nodes = document.querySelectorAll(field.selector);
@@ -178,12 +189,12 @@ async function fill(browser: Browser, message: JsonObject): Promise<void> {
 
 async function capture(browser: Browser, message: JsonObject): Promise<string> {
   const site = origin(message['origin']);
-  const selector = string(message['selector'], 512);
-  const handle = await browser.page.mainFrame().waitForSelector(selector, { strict: true, timeout: settle });
+  const selector = controlSelector(message['selector']);
+  const handle = await browser.page.mainFrame().waitForSelector(`css=${selector}`, { strict: true, timeout: settle });
   if (!handle) throw new Rejected('TOTP setup element missing');
   try {
     const contents = await handle.evaluate((element, site) => {
-      if (window.origin !== site || location.origin !== site || window.top !== window ||
+      if (location.protocol !== 'https:' || window.origin !== site || location.origin !== site || window.top !== window ||
           element.ownerDocument !== document) throw new Error('credential origin mismatch');
       element.setAttribute('data-agent-vault-filled', '');
       const candidates = [element.getAttribute('href'), element.textContent,
@@ -216,14 +227,14 @@ async function action(browser: Browser, message: JsonObject): Promise<unknown> {
       return { origin: safeOrigin(page.url()) };
     }
     case 'click': {
-      await page.locator(`css=${string(message['selector'], 512)}`).click();
+      await page.locator(`css=${controlSelector(message['selector'])}`).click();
       return { origin: safeOrigin(page.url()) };
     }
     case 'type':
-      await page.locator(`css=${string(message['selector'], 512)}`).fill(string(message['text']));
+      await page.locator(`css=${controlSelector(message['selector'])}`).fill(string(message['text']));
       return null;
     case 'wait':
-      await page.locator(`css=${string(message['selector'], 512)}`).waitFor();
+      await page.locator(`css=${controlSelector(message['selector'])}`).waitFor();
       return null;
     case 'text':
       return redact(browser, await page.locator('body').innerText());

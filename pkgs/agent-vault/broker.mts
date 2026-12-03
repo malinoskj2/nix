@@ -1,10 +1,11 @@
-import { createHmac, randomBytes } from 'node:crypto';
+import { randomBytes } from 'node:crypto';
 import { rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { integer, listen, name, object, origin, Rejected, request, string } from './protocol.mts';
 import type { JsonObject } from './protocol.mts';
 import { openVault, recoveryCodes, totp } from './storage.mts';
 import type { Entry, State, Totp } from './storage.mts';
+import { currentCode } from './totp-code.mts';
 
 const [stateDir, socketDir, recipient, ...bots] = process.argv.slice(2);
 if (!stateDir || !socketDir || !recipient) throw new Error('vault configuration is missing');
@@ -42,24 +43,6 @@ function fromUri(value: unknown): Totp {
   }
 }
 
-function currentCode(value: Totp): string {
-  const bytes: number[] = [];
-  let bits = 0;
-  let buffer = 0;
-  for (const character of value.seed) {
-    buffer = (buffer << 5) | 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567'.indexOf(character);
-    bits += 5;
-    if (bits >= 8) {
-      bits -= 8;
-      bytes.push((buffer >> bits) & 255);
-    }
-  }
-  const counter = Buffer.alloc(8);
-  counter.writeBigUInt64BE(BigInt(Math.floor(Date.now() / (1000 * value.period))));
-  const hash = createHmac(value.algorithm, Buffer.from(bytes)).update(counter).digest();
-  const offset = hash.readUInt8(hash.length - 1) & 15;
-  return String((hash.readUInt32BE(offset) & 0x7fffffff) % (10 ** value.digits)).padStart(value.digits, '0');
-}
 
 function createEntry(bot: string, message: JsonObject) {
   const state = vault.read();
@@ -99,7 +82,7 @@ async function browser(bot: string, message: JsonObject): Promise<unknown> {
   if (busy.has(bot)) throw new Rejected('browser is busy');
   busy.add(bot);
   try {
-    return await request(browserPath, { ...message, bot });
+    return await request(browserPath, { ...message, bot }, 45_000);
   } catch {
     throw new Rejected('browser action failed or was refused');
   } finally {
@@ -118,10 +101,22 @@ async function agent(bot: string, message: JsonObject): Promise<unknown> {
     case 'store': {
       const entry = findEntry(state, bot, name(message['name']));
       const updated = { ...entry };
-      if (message['field'] === 'notes') updated.notes = string(message['value']);
-      else if (message['field'] === 'recovery') updated.recovery = recoveryCodes(message['value']);
-      else if (message['field'] === 'totp') updated.totp = fromUri(message['value']);
-      else throw new Rejected('unsupported storage field');
+      const field = message['field'];
+      switch (field) {
+        case 'username':
+        case 'password':
+        case 'notes':
+          updated[field] = string(message['value']);
+          break;
+        case 'recovery':
+          updated.recovery = recoveryCodes(message['value']);
+          break;
+        case 'totp':
+          updated.totp = fromUri(message['value']);
+          break;
+        default:
+          throw new Rejected('unsupported storage field');
+      }
       vault.commit({ ...state, entries: state.entries.map(row => row === entry ? updated : row) });
       audit('store', bot, entry.name, entry.origin);
       return metadata(updated);
@@ -131,7 +126,7 @@ async function agent(bot: string, message: JsonObject): Promise<unknown> {
       let site: string;
       try {
         const parsed = new URL(url);
-        if (parsed.username || parsed.password) throw new Error('URL credentials are forbidden');
+        if (parsed.protocol !== 'https:' || parsed.username || parsed.password) throw new Error('public HTTPS is required');
         site = origin(parsed.origin);
       } catch {
         throw new Rejected('invalid navigation URL');

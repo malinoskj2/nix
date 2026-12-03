@@ -43,7 +43,7 @@ const maxBuffer = 8 * 1024 * 1024;
 
 function command(executable: string, args: string[], input?: string, key?: string): string {
   const result = spawnSync(executable, args, {
-    input, encoding: 'utf8', maxBuffer, timeout: 15_000,
+    input, encoding: 'utf8', maxBuffer, timeout: 60_000,
     env: { PATH: process.env['PATH'], HOME: '/var/empty', SOPS_AGE_KEY_FILE: key },
   });
   if (result.status !== 0 || result.error) {

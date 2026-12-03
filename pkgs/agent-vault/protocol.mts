@@ -4,7 +4,7 @@ import { chmodSync } from 'node:fs';
 
 const requestLimit = 32 * 1024;
 const replyLimit = 8 * 1024 * 1024;
-const timeout = 45_000;
+const requestTimeout = 15_000;
 export type JsonObject = Record<string, unknown>;
 
 export class Rejected extends Error {}
@@ -47,7 +47,7 @@ export function origin(value: unknown): string {
   return url.origin;
 }
 
-function readLine(socket: Socket, limit: number): Promise<JsonObject> {
+function readLine(socket: Socket, limit: number, timeout: number): Promise<JsonObject> {
   return new Promise((resolve, reject) => {
     let bytes = 0;
     const chunks: Buffer[] = [];
@@ -64,6 +64,7 @@ function readLine(socket: Socket, limit: number): Promise<JsonObject> {
       }
       chunks.push(data);
       if (newline < 0) return;
+      socket.setTimeout(0);
       socket.pause();
       try {
         resolve(object(JSON.parse(Buffer.concat(chunks).toString('utf8'))));
@@ -74,11 +75,11 @@ function readLine(socket: Socket, limit: number): Promise<JsonObject> {
   });
 }
 
-export async function request(path: string, message: JsonObject): Promise<unknown> {
+export async function request(path: string, message: JsonObject, timeout = 75_000): Promise<unknown> {
   const socket = createConnection(path);
   try {
     socket.write(`${JSON.stringify(message)}\n`);
-    const reply = await readLine(socket, replyLimit);
+    const reply = await readLine(socket, replyLimit, timeout);
     if (reply['ok'] !== true) throw new Rejected(string(reply['error'], 250));
     return reply['result'];
   } finally {
@@ -89,7 +90,7 @@ export async function request(path: string, message: JsonObject): Promise<unknow
 export function listen(path: string, mode: number, handle: (message: JsonObject) => unknown): Promise<Server> {
   const server = createServer(async socket => {
     try {
-      const message = await readLine(socket, requestLimit);
+      const message = await readLine(socket, requestLimit, requestTimeout);
       const result: unknown = await handle(message);
       socket.end(`${JSON.stringify({ ok: true, result })}\n`);
     } catch (error) {

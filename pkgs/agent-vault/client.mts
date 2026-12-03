@@ -7,7 +7,7 @@ const args = process.argv.slice(2);
 const owner = args[0] === '--owner';
 let socket = process.env['AGENT_VAULT_SOCKET'] ?? '/run/agent-vault/vault.sock';
 const usage = `agent-vault list | create NAME ORIGIN USERNAME
-agent-vault store NAME notes|recovery|totp < FILE
+agent-vault store NAME username|password|notes|recovery|totp < FILE
 agent-vault navigate URL | click SELECTOR | type SELECTOR TEXT | wait SELECTOR
 agent-vault text | tree | screenshot FILE
 agent-vault fill NAME FIELD SELECTOR [FIELD SELECTOR ...] | capture NAME SELECTOR

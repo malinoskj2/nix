@@ -32,7 +32,7 @@ let
     name = "agent-vault-view";
     runtimeInputs = [ pkgs.tigervnc ];
     text = ''
-      if [[ $# != 1 || ! $1 =~ ^[a-z][a-z0-9_-]*$ ]]; then
+      if [[ $# != 1 || ! $1 =~ ^[a-z][a-z0-9-]{0,31}$ ]]; then
         echo 'Usage: agent-vault-view BOT' >&2
         exit 1
       fi
@@ -46,7 +46,7 @@ in
   options.agentBroker.vault = {
     enable = lib.mkEnableOption "the agent credential vault and brokered browsers";
     agents = lib.mkOption {
-      type = lib.types.listOf (lib.types.strMatching "[a-z][a-z0-9_-]{0,31}");
+      type = lib.types.listOf (lib.types.strMatching "[a-z][a-z0-9-]{0,31}");
       default = lib.attrNames (broker.mail.agents or { });
       description = "Bot home names with a vault namespace and browser.";
     };

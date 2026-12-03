@@ -1072,6 +1072,7 @@ symlinkJoin {
             bashInteractive
             git
             gnused
+            jq
             nodejs
             procps
             python3

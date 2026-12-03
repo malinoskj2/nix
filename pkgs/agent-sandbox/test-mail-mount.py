@@ -1,5 +1,6 @@
-"""Check which bot's mailbox the launcher would mount for a workdir."""
+"""Check the per-bot broker sockets the launcher mounts for each workdir."""
 
+import json
 import os
 import pathlib
 import subprocess
@@ -14,7 +15,7 @@ class MailBotTest(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         self.home = pathlib.Path(self.tmp.name)
         self.bots = self.home / ".orca" / "bots"
-        for path in ("kanna/workspaces/x", "elma", "Bad_Name"):
+        for path in ("kanna/workspaces/x", "elma", "qa-2", "Bad_Name"):
             (self.bots / path).mkdir(parents=True)
         (self.home / "orca" / "workspaces" / "nix" / "w").mkdir(parents=True)
         (self.home / "elsewhere").mkdir()
@@ -34,6 +35,37 @@ class MailBotTest(unittest.TestCase):
     def test_exact_bot_home(self):
         self.assertEqual(self.bot(self.bots / "kanna"), "kanna")
         self.assertEqual(self.bot(f"{self.bots / 'elma'}/"), "elma")
+
+    def test_mounts_only_the_current_bots_directories(self):
+        mail = self.home / "mail"
+        vault = self.home / "vault"
+        config = self.home / "egress.json"
+        config.write_text(json.dumps({"sandbox": {"mail": str(mail), "vault": str(vault)}}))
+        for name in ("elma", "qa-2"):
+            for root in (mail, vault):
+                (root / name).mkdir(parents=True)
+
+        def mounts(workdir):
+            result = subprocess.run(
+                ["bash", "-c", f'source "{EGRESS}"; bot_socket_mounts; printf "%s\\n" "${{egress_args[@]}}"'],
+                env={
+                    **os.environ,
+                    "HOME": str(self.home),
+                    "workdir": str(workdir),
+                    "AGENT_SANDBOX_EGRESS_CONFIG": str(config),
+                },
+                check=True,
+                capture_output=True,
+                text=True,
+            )
+            return result.stdout.splitlines()
+
+        self.assertEqual(
+            mounts(self.bots / "qa-2"),
+            ["--volume", f"{mail}/qa-2:/run/agent-mail:ro", "--volume", f"{vault}/qa-2:/run/agent-vault:ro"],
+        )
+        self.assertEqual(mounts(self.bots / "kanna" / "workspaces" / "x"), [""])
+        self.assertEqual(mounts(self.bots / "Bad_Name"), [""])
 
     def test_workers_get_none(self):
         self.assertIsNone(self.bot(self.bots / "kanna" / "workspaces" / "x"))
