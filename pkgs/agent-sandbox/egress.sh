@@ -37,6 +37,19 @@ mail_bot() {
   printf '%s\n' "$name"
 }
 
+bot_socket_mounts() {
+  local mail vault bot
+  bot=$(mail_bot) || return 0
+  mail=$(jq -r '.sandbox.mail // empty' "$egress_config")
+  vault=$(jq -r '.sandbox.vault // empty' "$egress_config")
+  if [[ -n $mail && -d $mail/$bot ]]; then
+    egress_args+=(--volume "$mail/$bot:/run/agent-mail:ro")
+  fi
+  if [[ -n $vault && -d $vault/$bot ]]; then
+    egress_args+=(--volume "$vault/$bot:/run/agent-vault:ro")
+  fi
+}
+
 egress_init() {
   local network group gid
   if [[ ! -r $egress_config ]]; then
@@ -77,11 +90,7 @@ egress_init() {
   if [[ -n $push && -d $push ]]; then
     egress_args+=(--volume "$push:/run/agent-push:ro")
   fi
-  local mail bot
-  mail=$(jq -r '.sandbox.mail // empty' "$egress_config")
-  if [[ -n $mail ]] && bot=$(mail_bot) && [[ -d $mail/$bot ]]; then
-    egress_args+=(--volume "$mail/$bot:/run/agent-mail:ro")
-  fi
+  bot_socket_mounts
   egress_runner_args=(--egress-config "$egress_config" --egress-env "$AGENT_SANDBOX_EGRESS_ENV")
 }
 

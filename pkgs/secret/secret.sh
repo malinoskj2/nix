@@ -3,6 +3,8 @@ usage() {
   cat <<'EOF'
 Usage: secret <command> [args]
 
+  agent-vault --help        Manage agent entries and account grants
+
   init <recovery-recipient>  Create the host key and .sops.yaml for this host
   list                       Show each name, its consumer kind, and whether it's
                              in the file and deployed
@@ -57,11 +59,13 @@ fi
 
 umask 077
 config=${SECRETS_CONFIG:-/etc/secrets/config.json}
+vault_enabled=false
 if [[ -r $config ]]; then
   file=$(jq -r .file "$config")
   key=$(jq -r .keyFile "$config")
   unlock=$(jq -r '.unlock.enable' "$config")
   sealed=$(jq -r '.unlock.sealedKeyFile' "$config")
+  vault_enabled=$(jq -r '.vaultEnabled // false' "$config")
 else
   unlock=false
   sealed=
@@ -368,6 +372,14 @@ remind_apply() {
 cmd=$1
 shift
 case $cmd in
+  agent-vault)
+    ((EUID == 0)) || die "only root can manage the agent vault"
+    if [[ ${1-} == audit ]]; then
+      (($# == 1)) || die "usage: secret agent-vault audit"
+      exec journalctl -o cat -u agent-broker-vault.service -u agent-vault-browser.service
+    fi
+    exec @agentVault@ --owner "$@"
+    ;;
   init)
     recovery=${1:?usage: secret init <recovery-recipient>}
     [[ $recovery =~ $recipient_pattern ]] || die "not an age public key: $recovery"
@@ -605,6 +617,9 @@ case $cmd in
     ;;
   lock)
     [[ $unlock == true ]] || die "this host doesn't wrap its key"
+    if [[ $vault_enabled == true ]]; then
+      systemctl stop agent-broker-vault.service agent-vault-browser.service
+    fi
     secret-unlock lock
     systemctl restart sops-install-secrets.service || true
     echo "Locked: every secret is withdrawn until the next login or 'secret unlock'" >&2
@@ -651,6 +666,9 @@ case $cmd in
     rm -f -- "$sealed.old"
     flock -u 9
     echo "Replaced the host key $old_host with $new_host" >&2
+    if [[ $vault_enabled == true ]]; then
+      systemctl try-restart agent-broker-vault.service
+    fi
     do_apply
     ;;
   migrate)

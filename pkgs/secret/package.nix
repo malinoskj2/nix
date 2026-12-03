@@ -1,5 +1,6 @@
 {
   age,
+  agent-vault,
   coreutils,
   gnugrep,
   jq,
@@ -98,7 +99,9 @@ let
       util-linux
       yq-go
     ];
-    text = builtins.replaceStrings [ "@jqLib@" ] [ "${jqLib}" ] (builtins.readFile ./secret.sh);
+    text =
+      builtins.replaceStrings [ "@jqLib@" "@agentVault@" ] [ "${jqLib}" (lib.getExe agent-vault) ]
+        (builtins.readFile ./secret.sh);
   };
 in
 symlinkJoin {

@@ -130,6 +130,7 @@
           "agent-sandbox"
           "agent-egress"
           "agent-mail"
+          "agent-vault"
           "agent-push"
           "secret"
           "ai-usage"

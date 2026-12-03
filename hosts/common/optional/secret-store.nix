@@ -291,6 +291,7 @@ in
       environment.systemPackages = [ pkgs.secret ];
       environment.etc."secrets/config.json".text = builtins.toJSON {
         inherit (cfg) file keyFile;
+        vaultEnabled = config.agentBroker.vault.enable or false;
         unlock = {
           inherit (cfg.unlock) enable sealedKeyFile helper;
           user = if cfg.unlock.enable then cfg.unlock.user else null;
