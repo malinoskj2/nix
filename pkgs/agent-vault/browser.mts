@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { setTimeout } from 'node:timers/promises';
 import { promisify } from 'node:util';
 import { chromium } from 'playwright-core';
-import type { Page } from 'playwright-core';
+import type { BrowserContext, Page } from 'playwright-core';
 import { startBrowserProxy } from './browser-egress.mts';
 import { listen, name, object, origin, Rejected, string } from './protocol.mts';
 import type { JsonObject } from './protocol.mts';
@@ -21,11 +21,23 @@ const displayDir = join(runtimeDir, 'views');
 const settle = 10_000;
 const qrMask = '[alt*="qr code" i], [aria-label*="qr code" i], [href^="otpauth:" i]';
 const maskSelector = `input[type=password], [data-agent-vault-filled], ${qrMask}`;
-process.once('SIGTERM', () => process.exit(0));
 
 interface Browser {
+  context: BrowserContext;
   page: Page;
   redactions: Set<string>;
+}
+
+const browsers = new Map<string, Promise<Browser>>();
+let stopping = false;
+process.once('SIGTERM', () => {
+  stopping = true;
+  const close = [...browsers.values()].map(async browser => (await browser).context.close());
+  void Promise.allSettled(close).then(() => process.exit(0));
+});
+
+function displayClosed(): void {
+  if (!stopping) process.exit(1);
 }
 
 function safeOrigin(url: string): string {
@@ -77,16 +89,17 @@ async function display(bot: string, index: number): Promise<NodeJS.ProcessEnv> {
   const env: NodeJS.ProcessEnv = { ...process.env, DISPLAY: id, XAUTHORITY: auth, XDG_SESSION_TYPE: 'x11' };
   delete env['WAYLAND_DISPLAY'];
   const xvfb = spawn('Xvfb', [id, '-screen', '0', '1280x900x24', '-nolisten', 'tcp', '-auth', auth], { env, stdio: 'ignore' });
-  xvfb.once('error', () => process.exit(1));
-  xvfb.once('exit', () => process.exit(1));
+  xvfb.once('error', displayClosed);
+  xvfb.once('exit', displayClosed);
   await waitForDisplay(env);
   const path = join(displayDir, `${bot}.vnc`);
   await rm(path, { force: true });
   const viewer = spawn('x11vnc', [
-    '-unixsock', path, '-rfbport', '0', '-no6', '-noipv6', '-forever', '-norc', '-nopw', '-nosel', '-quiet',
+    '-unixsock', path, '-rfbport', '0', '-rfbportv6', '0', '-no6', '-noipv6',
+    '-forever', '-norc', '-nopw', '-nosel', '-quiet',
   ], { env, stdio: 'ignore' });
-  viewer.once('error', () => process.exit(1));
-  viewer.once('exit', () => process.exit(1));
+  viewer.once('error', displayClosed);
+  viewer.once('exit', displayClosed);
   for (let attempt = 0; attempt < 50; attempt++) {
     try {
       await chmod(path, 0o660);
@@ -101,7 +114,7 @@ async function display(bot: string, index: number): Promise<NodeJS.ProcessEnv> {
 async function start(bot: string, index: number): Promise<Browser> {
   const env = await display(bot, index);
   const context = await chromium.launchPersistentContext(join(stateDir, bot), {
-    executablePath, env, headless: false, chromiumSandbox: true, timeout: 20_000,
+    executablePath, env, headless: false, chromiumSandbox: true, handleSIGTERM: false, timeout: 20_000,
     acceptDownloads: false, serviceWorkers: 'block', viewport: { width: 1240, height: 780 },
     proxy: { server: `http://127.0.0.1:${proxy}`, bypass: '<-loopback>' },
     args: ['--disable-gpu', '--disable-quic', '--disable-background-networking',
@@ -109,7 +122,7 @@ async function start(bot: string, index: number): Promise<Browser> {
       '--force-webrtc-ip-handling-policy=disable_non_proxied_udp', '--disable-features=MediaRouter'],
   });
   context.setDefaultTimeout(settle);
-  context.on('close', () => process.exit(1));
+  context.on('close', displayClosed);
   await context.route(/.*/, route => {
     const request = route.request();
     const site = safeOrigin(request.url());
@@ -133,7 +146,7 @@ async function start(bot: string, index: number): Promise<Browser> {
   context.on('page', popup => {
     void popup.close().catch(() => undefined);
   });
-  return { page, redactions: new Set() };
+  return { context, page, redactions: new Set() };
 }
 
 function redact(browser: Browser, value: string): string {
@@ -255,14 +268,13 @@ async function action(browser: Browser, message: JsonObject): Promise<unknown> {
 
 mkdirSync(displayDir, { recursive: true, mode: 0o2750 });
 chmodSync(displayDir, 0o2750);
-const browsers = new Map<string, Promise<Browser>>();
 const active = new Set<string>();
 const socket = join(runtimeDir, 'control.sock');
 rmSync(socket, { force: true });
 await listen(socket, 0o600, async message => {
   const bot = name(message['bot']);
   const index = bots.indexOf(bot);
-  if (index < 0 || active.has(bot)) throw new Rejected('browser unavailable');
+  if (stopping || index < 0 || active.has(bot)) throw new Rejected('browser unavailable');
   active.add(bot);
   try {
     let started = browsers.get(bot);

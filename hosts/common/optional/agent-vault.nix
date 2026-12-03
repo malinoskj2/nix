@@ -150,6 +150,8 @@ in
         ProtectHome = true;
         ProtectSystem = "strict";
         NoNewPrivileges = true;
+        KillMode = "mixed";
+        TimeoutStopSec = 40;
         UMask = "0077";
         Restart = "on-failure";
         RestartSec = 2;

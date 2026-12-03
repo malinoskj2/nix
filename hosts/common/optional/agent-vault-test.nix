@@ -67,6 +67,7 @@ in
       pkgs.nodejs-slim_24
       pkgs.nssTools
       pkgs.openssl
+      pkgs.procps
       pkgs.sops
       pkgs.util-linux
     ];
@@ -162,6 +163,8 @@ in
         "socket.once('end', () => { process.exitCode = 1; });"
     )
     machine.succeed(f"runuser -u jesse -- node -e {viewer_probe} /run/agent-vault-browser/views/kanna.vnc")
+    machine.succeed("pgrep -x x11vnc")
+    assert '"x11vnc"' not in machine.succeed("ss -H -ltnp")
 
     with subtest("Broker fills and captures only on the entry origin"):
         machine.succeed("mkdir -m 0700 /run/vault-test")
