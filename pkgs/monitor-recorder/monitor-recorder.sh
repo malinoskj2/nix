@@ -6,6 +6,7 @@ usage() {
   echo 'Use the terminal picker or pass --monitor to record directly with H.264 and MKV by default.'
   echo 'Press Ctrl+C or close the terminal to finalize the recording.'
   echo 'Recordings default to ~/Videos/recordings and include a mix plus separate desktop and mic tracks.'
+  echo 'Set MONITOR_RECORDER_MIC_GAIN_DB to change the microphone gain in dB (default 20).'
 }
 
 fail() {

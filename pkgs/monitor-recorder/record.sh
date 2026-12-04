@@ -2,6 +2,12 @@
 set -uo pipefail
 
 monitor=$1 desktop=$2 mic=$3 output=$4 codec=$5 container=$6
+mic_gain_db=${MONITOR_RECORDER_MIC_GAIN_DB:-20}
+if [[ ! $mic_gain_db =~ ^[+-]?[0-9]+([.][0-9]+)?$ ]]; then
+  printf 'monitor-recorder: MONITOR_RECORDER_MIC_GAIN_DB must be a number in dB.\n' >&2
+  exit 1
+fi
+
 qp=21
 case $codec in
   h264) encoder=h264_nvenc ;;
@@ -52,9 +58,13 @@ set -m
       -thread_queue_size 64 -analyzeduration 100000 -f nut -i pipe:0 \
       -thread_queue_size 64 -fragment_size 4096 -f pulse -i "$desktop" \
       -thread_queue_size 64 -fragment_size 4096 -f pulse -i "$mic" \
-      -filter_complex '[1:a]aresample=async=1000:first_pts=0,asplit[desktop][desktop_mix];
-                       [2:a]aresample=async=1000:first_pts=0,asplit[mic][mic_mix];
-                       [desktop_mix][mic_mix]amix=inputs=2:weights=0.70 1[mix]' \
+      -filter_complex "[1:a]aresample=async=1000:first_pts=0,asplit[desktop][desktop_mix];
+                       [2:a]aresample=async=1000:first_pts=0:osf=fltp,highpass=f=80,
+                       agate=threshold=0.002:ratio=3:attack=5:release=250,volume=${mic_gain_db}dB,
+                       acompressor=threshold=-24dB:ratio=4:attack=10:release=200:makeup=3,
+                       pan=mono|c0=FL+FR,alimiter=limit=0.89:level=false:latency=true,
+                       pan=stereo|c0=c0|c1=c0,asplit[mic][mic_mix];
+                       [desktop_mix][mic_mix]amix=inputs=2:weights=0.70 1[mix]" \
       -map 0:v:0 -map '[mix]' -map '[desktop]' -map '[mic]' \
       -c:v copy "${video_tag[@]}" -c:a "$audio_codec" -b:a 128k \
       -metadata:s:a:0 "$track_label=Desktop + microphone" -disposition:a:0 default \
