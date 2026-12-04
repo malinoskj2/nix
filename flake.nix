@@ -156,6 +156,7 @@
           "media-inspect"
           "media-web"
           "media-transcribe"
+          "monitor-recorder"
           "mpvpaper-vk"
           "nix-health"
           "nix-land"
