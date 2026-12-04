@@ -1,8 +1,8 @@
 import { readFile, writeFile } from 'node:fs/promises'
-import { basename, dirname } from 'node:path'
+import { basename, dirname, join } from 'node:path'
 
 import { DEEPSEEK } from './deepseek.ts'
-import { hasModelTiers, resolveModel, strataPack } from './models.ts'
+import { QWEN4, QWEN4_MMPROJ, hasModelTiers, resolveModel, strataPack } from './models.ts'
 import { cli, launcher, replaceProcess } from './processes.ts'
 import type { Command } from './processes.ts'
 import type { Settings } from './settings.ts'
@@ -30,11 +30,16 @@ export async function modelServer(config: Settings, [model, pack, program, ...ar
   if (model === undefined || pack === undefined || program !== 'gpu-run' || config.env['MODEL_LOAD_ROOT'] === undefined) {
     throw new Error('Expected a leased model server command')
   }
-  const selected = resolveModel(config, [basename(dirname(model)), basename(model)])
-  if (basename(dirname(model)) === DEEPSEEK) {
+  const alias = basename(dirname(model))
+  const selected = resolveModel(config, [alias, basename(model)])
+  if (alias === DEEPSEEK) {
     return replaceProcess([program, ...args.map(arg => arg === dirname(model) ? dirname(selected) : arg)])
   }
-  if (args.includes('llama-server')) return replaceProcess([program, ...args.map(arg => arg === model ? selected : arg)])
+  if (args.some(arg => basename(arg) === 'llama-server')) {
+    const paths = new Map([[model, selected]])
+    if (alias === QWEN4[0]) paths.set(join(dirname(model), QWEN4_MMPROJ), join(dirname(selected), QWEN4_MMPROJ))
+    return replaceProcess([program, ...args.map(arg => paths.get(arg) ?? arg)])
+  }
 
   const server = args.indexOf('strata-server')
   const configIndex = args.indexOf('--config', server) + 1

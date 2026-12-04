@@ -111,8 +111,8 @@ Arguments after the launcher's leading options go to OpenCode unchanged.
 
 OpenCode talks to [llama-swap](https://github.com/mostlygeek/llama-swap) on a
 loopback port that stays fixed for the session, behind a key of the session's
-own. The model loads on the first request. For dense Qwen, llama-swap starts
-`gpu-run --vram 27GiB -- llama-server ...`. It holds requests until the server
+own. The model loads on the first request. For Qwen 4, llama-swap starts
+`gpu-run --exclusive -- llama-server ...`. It holds requests until the server
 is healthy, queueing normally behind games or other work. A streaming request
 that waits gets llama-swap's loading messages in the reasoning stream, so
 OpenCode's header timeout never fires. Listing models doesn't load anything.
@@ -135,16 +135,20 @@ log, its access log and the servers' output go to that log under
 `.1` backup at 8 MiB. Each launcher keeps its 10 newest session logs, plus any
 older one a running session still holds.
 
-Both dense Qwen3.8 27B variants use their native 256k context (262,144 tokens),
-one slot, full GPU offload, a 4k output limit and Flash Attention. Their 16
-attention layers each have four KV heads of width 256. At 256k, the KV cache
-is 16 GiB in f16, 8.5 GiB in Q8_0 or 4.5 GiB in Q4_0. The regular Q5_K_M file
-is 19.5 GiB and the uncensored file is 18.2 GiB. Q8_0 leaves too little room
-for runtime buffers within the RTX 5090's 27.8 GiB shared reservation limit
-after desktop headroom, so both servers use Q4_0. With a 261,120-token prompt,
-GPU usage peaked 25.1 GiB above baseline for regular Qwen and 23.9 GiB for
-uncensored Qwen in one run each. Both fit the 27 GiB booking. The one-shot
-`qwen-prompt` uses a 16k context, an f16 cache and a 26 GiB booking.
+`qwen-opencode` and `qwen-prompt` default to Qwen 4 35B-A3B at 256k with one
+slot, Flash Attention, Q4_0 caches, and the built-in MTP draft head. llama.cpp
+places the model layers on the GPU and reads the memory-mapped n-gram table
+on demand. Plain `opencode` lists **Local · Qwen 4 35B-A3B** once the host sync
+makes its files ready. The estimated VRAM requirement is about 30 GiB. The
+scheduler allows about 27.8 GiB for a shared reservation after desktop
+headroom, so both launchers use an exclusive reservation pending a host
+measurement.
+
+`qwen-opencode --uncensored` serves Qwen3.8 27B Uncensored with its 256k text
+profile, a 4k output limit, a Q4_0 cache, and a 27 GiB reservation. In one run
+with a 261,120-token prompt, GPU usage peaked 23.9 GiB above baseline. The
+one-shot `qwen-prompt --model uncensored` uses a 16k context, an f16 cache, and
+a 26 GiB reservation.
 
 `qwen-opencode --bonsai` opens OpenCode with `local-qwen/ternary-bonsai-2.5-27b`.
 It uses the text-only Q2_0 GGUF with full GPU offload, one slot, Flash
@@ -156,7 +160,7 @@ baseline. The 20 GiB booking adds about 1.4 GiB of margin and fits beside the
 the booking when idle.
 
 `--moe` (on `qwen-opencode` and `qwen-prompt`, with or without `--uncensored`)
-swaps the dense 27B for Qwen3.8-Flash-Next, a 512-expert mixture-of-experts
+selects Qwen3.8-Flash-Next, a 512-expert mixture-of-experts
 model, served through [Strata](https://github.com/Niko1221/Strata) instead of
 llama.cpp. It uses the GSQ-RCO IQ3_XXS files (`qwen3.8-flash-next`, or SC117's
 abliteration `qwen3.8-flash-next-uncensored` with `--uncensored`).
@@ -273,4 +277,4 @@ queued cancellation, and cleanup on exit and signals. Two tests also run
 the packaged gpu-run with temporary telemetry to verify that it reaps a
 server that ignores SIGTERM before releasing the reservation. They exercise
 both idle unload and shutdown with an open request. The one-shot test runs
-the pinned OpenCode at 16k against a canned loopback API.
+the pinned OpenCode at 256k against a canned loopback API.

@@ -1,5 +1,5 @@
 import { replaceProcess, requireCommands } from './processes.ts'
-import { BONSAI, BONSAI_LONG, DENSE_LONG, MOE_PROFILES, enabledModel, moeBooking, preparedPack, resolveModel } from './models.ts'
+import { BONSAI, BONSAI_LONG, DENSE_LONG, MOE_PROFILES, QWEN4, QWEN4_LONG, QWEN4_TITLE, UNCENSORED, enabledModel, moeBooking, preparedPack, resolveModel } from './models.ts'
 import { DEEPSEEK, DEEPSEEK_CONTEXT, DEEPSEEK_FIRST_SHARD, DEEPSEEK_OUTPUT } from './deepseek.ts'
 import { additionalConfiguration, checkedOpenCode, verifyOpenCodeStartupModel, withStartupModel } from './open-code.ts'
 import type { ListedModel } from './open-code.ts'
@@ -9,11 +9,6 @@ import type { Settings } from './settings.ts'
 
 const CHAT_COMMANDS = new Set(['acp', 'mini', 'run', 'serve', 'web'])
 const INFO_FLAGS = new Set(['-h', '--help', '-v', '--version'])
-
-const DENSE = [
-  ['qwen3.8-27b', 'Qwen3.8-27B-Q5_K_M.gguf', 'Qwen3.8 27B'],
-  ['qwen3.8-27b-uncensored', 'Qwen3.8-27B-Uncensored-Q5_K_M.gguf', 'Qwen3.8 27B Uncensored'],
-] as const
 
 const MOE = [
   ['qwen3.8-flash-next', 'Qwen3.8-Flash-Next-GSQ-RCO-IQ3_XXS-00001-of-00002.gguf', 'Flash-Next'],
@@ -40,7 +35,7 @@ export function localEntries(config: Settings): { entries: Record<string, Entry>
       else skipped.push(name)
     }
   }
-  const dense = ([alias, filename]: readonly [string, string], short: string, profile: typeof DENSE_LONG | typeof BONSAI_LONG) =>
+  const dense = ([alias, filename]: readonly [string, string], short: string, profile: Omit<Entry['profile'], 'title'>) =>
     attempt(short, () => {
       entries[alias] = {
         profile: { ...profile, title: short },
@@ -48,7 +43,8 @@ export function localEntries(config: Settings): { entries: Record<string, Entry>
       }
     })
 
-  for (const [alias, filename, short] of DENSE) dense([alias, filename], short, DENSE_LONG)
+  dense(QWEN4, QWEN4_TITLE, QWEN4_LONG)
+  dense(UNCENSORED, 'Qwen3.8 27B Uncensored', DENSE_LONG)
   dense(BONSAI, 'Ternary Bonsai 2.5 27B', BONSAI_LONG)
 
   for (const [alias, filename, short] of MOE) {

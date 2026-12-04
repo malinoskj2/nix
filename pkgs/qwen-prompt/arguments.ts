@@ -3,16 +3,16 @@ import { inspect } from 'node:util'
 export class UsageError extends Error {}
 export class Interrupted extends Error {}
 
-const RUN_USAGE = 'usage: run.py [-h] --model {regular,uncensored} --prompt-file PROMPT_FILE\n              [--project PROJECT] [--timeout TIMEOUT] [--moe]'
+const RUN_USAGE = 'usage: run.py [-h] [--model {regular,uncensored}] --prompt-file PROMPT_FILE\n              [--project PROJECT] [--timeout TIMEOUT] [--moe]'
 const CHAT_USAGE = 'usage: opencode.py [--bonsai | [--uncensored] [--moe]] [--idle-minutes N] [opencode args...]'
 
 const RUN_HELP = `${RUN_USAGE}\n\n` +
   `One scheduled, foreground OpenCode task with a private llama.cpp or Strata\nserver behind llama-swap.\n\n` +
   `options:\n  -h, --help            show this help message and exit\n` +
-  `  --model {regular,uncensored}\n  --prompt-file PROMPT_FILE\n` +
+  `  --model {regular,uncensored}\n                        regular selects Qwen 4 35B-A3B (default)\n  --prompt-file PROMPT_FILE\n` +
   `  --project PROJECT     Ignored legacy option\n  --timeout TIMEOUT     Execution limit in seconds\n` +
   `  --moe                 Run Qwen3.8-Flash-Next through Strata instead of the\n` +
-  `                        dense 27B, in qwen-opencode's default profile`
+  `                        selected llama.cpp model, in qwen-opencode's default profile`
 
 const CHAT_HELP = `${CHAT_USAGE}\n\n` +
   `Interactive OpenCode on local models, loading on demand and unloading when\n` +
@@ -20,12 +20,13 @@ const CHAT_HELP = `${CHAT_USAGE}\n\n` +
   `gpu-run when a request needs it, switches profiles by stopping one before\n` +
   `starting the next, and stops the server, and so releases the reservation,\n` +
   `after the idle time.\n\n` +
+  `The default model is Qwen 4 35B-A3B.\n\n` +
   `options:\n  -h, --help            show this help message and exit\n` +
-  `  --uncensored          Use the uncensored Qwen variant\n` +
+  `  --uncensored          Use Qwen3.8 27B Uncensored, or uncensored Flash-Next with --moe\n` +
   `  --bonsai              Serve Ternary Bonsai 2.5 27B at 256k through llama.cpp\n` +
   `  --moe                 Serve Qwen3.8-Flash-Next through Strata, with the\n` +
   `                        experts the GPU doesn't hold in system RAM, instead of\n` +
-  `                        the dense 27B at 256k. OpenCode's model list picks a\n` +
+  `                        the default llama.cpp model. OpenCode's model list picks a\n` +
   `                        VRAM profile: 20G at 256k (the default), 16G at 256k,\n` +
   `                        12G at 128k or 8G at 64k; picking another one reloads\n` +
   `                        Strata\n` +
@@ -180,11 +181,10 @@ export function promptArguments(argv: readonly string[]): Help | PromptArguments
   const parsed = parse(argv, runOptions, true)
   if (parsed.kind === 'help') return parsed
   const { values, extras } = parsed
-  const model = values.get('model')
+  const model = values.get('model') ?? 'regular'
   const promptFile = values.get('prompt-file')
-  if (model === undefined || promptFile === undefined) {
-    const missing = [...(model === undefined ? ['--model'] : []), ...(promptFile === undefined ? ['--prompt-file'] : [])]
-    throw new UsageError(`the following arguments are required: ${missing.join(', ')}`)
+  if (promptFile === undefined) {
+    throw new UsageError('the following arguments are required: --prompt-file')
   }
   if (extras.length) throw new UsageError(`unrecognized arguments: ${extras.join(' ')}`)
   const timeout = values.has('timeout') ? numeric(values.get('timeout') ?? '') : 1800

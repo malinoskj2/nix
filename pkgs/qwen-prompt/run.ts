@@ -5,7 +5,7 @@ import { join } from 'node:path'
 
 import { Interrupted, UsageError } from './arguments.ts'
 import type { promptArguments } from './arguments.ts'
-import { hasModelTiers, DENSE_BOOKING, MOE_DEFAULT, MOE_PROFILES, modelEntry, moeBooking, resolveModel, serverBinary, serverCommand, strataPack } from './models.ts'
+import { hasModelTiers, DENSE_BOOKING, MOE_DEFAULT, MOE_PROFILES, QWEN4_LONG, QWEN4_TITLE, modelEntry, moeBooking, resolveModel, serverBinary, serverCommand, strataPack } from './models.ts'
 import { tierCommand } from './model-tiers.ts'
 import { checkedOpenCode, configuration, opencodeEnvironment } from './open-code.ts'
 import { cli, deadline, guarded, hasCode, holdStrataLock, launcher, replaceProcess, requireCommands, start, stop, waitFor } from './processes.ts'
@@ -27,9 +27,11 @@ function hasPromptText(text: string): boolean {
 function schedulerCommand(args: Arguments, stopSeconds: number, promptFile: string): Command {
   const { mode, variant } = args.selection
   const suffix = mode === 'moe' ? ', moe' : ''
+  const booking = mode === 'moe' ? moeBooking(MOE_PROFILES[MOE_DEFAULT]) :
+    variant === 'regular' ? QWEN4_LONG.booking : DENSE_BOOKING
   return [
     'gpu-run', '--kill-after', String(stopSeconds),
-    ...(mode === 'moe' ? moeBooking(MOE_PROFILES[MOE_DEFAULT]) : DENSE_BOOKING),
+    ...booking,
     '--name', `Qwen prompt (${variant}${suffix})`, '--',
     launcher, cli, 'prompt', '--model', variant, '--prompt-file', promptFile,
     '--timeout', String(args.timeout), ...(mode === 'moe' ? ['--moe'] : []), '--allocated',
@@ -52,13 +54,16 @@ async function allocated(config: Settings, args: Arguments, model: string, promp
     const key = randomBytes(24).toString('hex')
     const port = await freePort()
     const serverPort = await freePort()
-    const env = await opencodeEnvironment(configuration(port, major), { directory, key, env: config.env })
+    const qwen4 = args.selection.mode === 'dense' && args.selection.variant === 'regular'
+    const models = qwen4 ? { qwen: { ...QWEN4_LONG, title: QWEN4_TITLE } } : undefined
+    const env = await opencodeEnvironment(configuration(port, major, models), { directory, key, env: config.env })
     const loadTimeout = Math.min(args.timeout, 300)
     const { signal } = controller
     const backend = args.selection.mode === 'moe'
       ? { mode: 'moe', profile: MOE_PROFILES[MOE_DEFAULT], pack: await strataPack(config, model, signal), env: config.env } as const
-      : { mode: 'dense' } as const
-    const server = await serverCommand({ model, port: serverPort, key, context: 16384, directory, alias: 'qwen' }, backend)
+      : qwen4 ? QWEN4_LONG.backend : { mode: 'dense' } as const
+    const context = qwen4 ? QWEN4_LONG.context : 16384
+    const server = await serverCommand({ model, port: serverPort, key, context, directory, alias: 'qwen' }, backend, config.env)
     const entry = swapModel(guarded(server), { port: serverPort, title: 'Local Qwen', unloadSeconds: config.unloadSeconds })
     swap = await startSwap(swapConfig({ qwen: entry }, { key, loadTimeout, loadingState: false }),
       { directory, port, signal, settings: config })

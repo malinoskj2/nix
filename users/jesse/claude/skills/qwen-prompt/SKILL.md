@@ -23,15 +23,14 @@ Run from the intended working repository:
 qwen-prompt --model regular --prompt-file /absolute/path/to/prompt.txt
 ```
 
-The runner submits once through `gpu-run` (`--vram 26GiB`), waits,
-loads the catalog's pinned GGUF with llama.cpp, runs `opencode run`, and stops
+The runner submits once through `gpu-run --exclusive`, waits, loads the
+catalog's pinned Qwen 4 35B-A3B GGUF with llama.cpp, runs `opencode run`, and stops
 the model and harness before releasing its GPU reservation. No warm server remains.
 Do not wrap it in another reservation. If `GPU_LEASE_ID` is already set, report
 that the runner must be invoked outside that reservation instead of nesting one.
 
-The runner currently supports OpenCode 2.x, 16k context, one inference slot,
-and a 30-minute harness limit. It declares 26GiB VRAM (weights, KV cache and
-workspace margin).
+The runner supports OpenCode 2.x, a 256k context, one inference slot, and a
+30-minute harness limit.
 OpenCode uses `--auto` for unattended tool execution while retaining project
 instructions and explicit deny rules. Invocation authorizes the supplied task,
 not overriding denied permissions. Heavy tool commands

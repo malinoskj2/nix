@@ -229,7 +229,7 @@ test('local models merge into the existing config, keep the user PATH and run st
     providers: {
       venice: { name: 'V' },
       local: { models: {
-        [modelFixtures.dense.regular[0]]: { name: 'Local · Qwen3.8 27B', limit: { context: 262144, output: 4096 } },
+        [modelFixtures.dense.regular[0]]: { name: 'Local · Qwen 4 35B-A3B', limit: { context: 262144, output: 4096 } },
         [modelFixtures.dense.uncensored[0]]: { name: 'Local · Qwen3.8 27B Uncensored', limit: { context: 262144, output: 4096 } },
         [modelFixtures.bonsai[0]]: { name: 'Local · Ternary Bonsai 2.5 27B', limit: { context: 262144, output: 16384 } },
       } },
@@ -273,7 +273,7 @@ for (const ready of [false, true]) {
   test(`a missing picker model is refused when ${ready ? 'other local models are ready' : 'only cloud is ready'}`, { timeout }, async t => {
     const f = fixture(t)
     if (!ready) f.json('readiness.json', { entries: {} })
-    const missing = ready ? 'local-strata/qwen3.8-27b' : 'local/qwen3.8-27b'
+    const missing = ready ? 'local-strata/qwen4-35b-a3b' : 'local/qwen4-35b-a3b'
     const result = await f.run('opencode-local', ['--prompt', 'Keep this prompt private'], {
       ...local, QWEN_OPENCODE_STARTUP_MODEL: missing,
     }).result
@@ -292,7 +292,7 @@ test('an explicit server keeps the saved arguments and owns its own model select
   assert.deepEqual(captured(f).argv, args)
   assert.equal(captured(f).content, null)
   const selected = await f.run('opencode-local', args, {
-    ...local, QWEN_OPENCODE_STARTUP_MODEL: 'local/qwen3.8-27b',
+    ...local, QWEN_OPENCODE_STARTUP_MODEL: 'local/qwen4-35b-a3b',
   }).result
   assert.equal(selected.code, 1)
   assert.match(selected.stderr, /Select the model in OpenCode when connecting with --server/u)
@@ -300,7 +300,7 @@ test('an explicit server keeps the saved arguments and owns its own model select
 
 test('a conflicting CLI model stops before OpenCode starts or books GPU time', { timeout }, async t => {
   const f = fixture(t)
-  const pick = { ...local, QWEN_OPENCODE_STARTUP_MODEL: 'local/qwen3.8-27b' }
+  const pick = { ...local, QWEN_OPENCODE_STARTUP_MODEL: 'local/qwen4-35b-a3b' }
   for (const args of [
     ['run', '--model', 'venice/qwen3.8-27b'],
     ['run', '--model=venice/qwen3.8-27b'],
@@ -324,7 +324,7 @@ test('model flags preserve CLI intent without a pick and allow a matching pick o
     assert.equal(unchanged.code, 5, unchanged.stderr)
     assert.deepEqual(captured(f).argv, noPick)
   }
-  const model = 'local/qwen3.8-27b'
+  const model = 'local/qwen4-35b-a3b'
   for (const args of [['run', `--model=${model}#high`], ['run', '--', '--model=venice/qwen3.8-27b']]) {
     const result = await f.run('opencode-local', args, { ...local, QWEN_OPENCODE_STARTUP_MODEL: model }).result
     assert.equal(result.code, 5, result.stderr)

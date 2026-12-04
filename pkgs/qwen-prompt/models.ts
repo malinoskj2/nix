@@ -11,10 +11,10 @@ import { hasCode, lockFile, start, stop, waitFor, which } from './processes.ts'
 import type { Command } from './processes.ts'
 import type { Settings } from './settings.ts'
 
-const DENSE = {
-  regular: ['qwen3.8-27b', 'Qwen3.8-27B-Q5_K_M.gguf'],
-  uncensored: ['qwen3.8-27b-uncensored', 'Qwen3.8-27B-Uncensored-Q5_K_M.gguf'],
-} as const
+export const QWEN4 = ['qwen4-35b-a3b', 'Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf'] as const
+export const QWEN4_TITLE = 'Qwen 4 35B-A3B'
+export const QWEN4_MMPROJ = 'mmproj-BF16.gguf'
+export const UNCENSORED = ['qwen3.8-27b-uncensored', 'Qwen3.8-27B-Uncensored-Q5_K_M.gguf'] as const
 
 const MOE = {
   regular: ['qwen3.8-flash-next', 'Qwen3.8-Flash-Next-GSQ-RCO-IQ3_XXS-00001-of-00002.gguf'],
@@ -28,6 +28,10 @@ export const DENSE_BOOKING = ['--vram', '26GiB'] as const
 // Q4_0 fits alongside the Q5_K_M weights. Bonsai's smaller weights allow Q8_0.
 export const DENSE_LONG = { context: 262144, output: 4096, booking: ['--vram', '27GiB'], backend: { mode: 'dense', kv: 'q4_0' } } as const
 export const BONSAI_LONG = { context: 262144, output: 16384, booking: ['--vram', '20GiB'], backend: { mode: 'dense', kv: 'q8_0' } } as const
+export const QWEN4_LONG = {
+  context: 262144, output: 4096, reasoningEfforts: ['high', 'xhigh', 'low'],
+  booking: ['--exclusive'], backend: { mode: 'qwen4' },
+} as const
 
 // Strata sizes resident RAM from the host, so budget it explicitly for each
 // offload profile. GPU bookings add a margin to the measured RTX 5090 peaks.
@@ -47,7 +51,8 @@ export function moeBooking(profile: MoeProfile): readonly [string, string] {
 
 export function modelEntry(selection: Selection): readonly [string, string] {
   if (selection.mode === 'moe') return MOE[selection.variant]
-  return selection.variant === 'bonsai' ? BONSAI : DENSE[selection.variant]
+  if (selection.variant === 'bonsai') return BONSAI
+  return selection.variant === 'regular' ? QWEN4 : UNCENSORED
 }
 
 export function serverBinary(mode: Selection['mode']): string {
@@ -294,18 +299,30 @@ interface Server {
 }
 
 type Backend = { mode: 'dense'; kv?: 'q4_0' | 'q8_0' }
+  | { mode: 'qwen4' }
   | { mode: 'moe'; profile: MoeProfile; pack: string; env: NodeJS.ProcessEnv; name?: string }
   | { mode: 'deepseek'; env: NodeJS.ProcessEnv }
 
-export async function serverCommand(server: Server, backend: Backend): Promise<Command> {
+export async function serverCommand(server: Server, backend: Backend, env: NodeJS.ProcessEnv = process.env): Promise<Command> {
   const { model, port, key, context, directory, alias } = server
   const listen = ['--host', '127.0.0.1', '--port', String(port)]
-  if (backend.mode === 'dense') {
+  if (backend.mode === 'dense' || backend.mode === 'qwen4') {
     const keyFile = join(directory, `${alias}.key`)
     await writeFile(keyFile, `${key}\n`, { flag: 'wx', mode: 0o600 })
-    return ['llama-server', '--model', model, '--alias', alias, ...listen, '--api-key-file', keyFile, '--ctx-size', String(context),
+    const kv = backend.mode === 'qwen4' ? 'q4_0' : backend.kv
+    const executable = backend.mode === 'qwen4' ? env['QWEN4_LLAMA_SERVER'] ?? 'llama-server' : 'llama-server'
+    return [executable, '--model', model, '--alias', alias, ...listen, '--api-key-file', keyFile, '--ctx-size', String(context),
       '--parallel', '1', '--threads', '4', '--n-gpu-layers', '99', '--jinja',
-      ...(backend.kv ? ['--flash-attn', 'on', '--cache-type-k', backend.kv, '--cache-type-v', backend.kv] : [])]
+      ...(kv ? ['--flash-attn', 'on', '--cache-type-k', kv, '--cache-type-v', kv] : []),
+      ...(backend.mode === 'qwen4' ? [
+        '--fit', 'off', '--mmproj', join(dirname(model), QWEN4_MMPROJ),
+        '--load-mode', 'mmap', '--lazy-mode', 'on', '-ot', 'per_layer_token_embd=CPU',
+        '--spec-type', 'draft-mtp', '--spec-draft-n-max', '2',
+        '--spec-draft-type-k', 'q4_0', '--spec-draft-type-v', 'q4_0',
+        '--temp', '1.0', '--top-p', '0.95', '--top-k', '20', '--min-p', '0.0',
+        '--presence-penalty', '0.0', '--repeat-penalty', '1.0',
+      ] : []),
+    ]
   }
 
   if (backend.mode === 'deepseek') return deepseekCommand(server, backend.env)

@@ -13,7 +13,7 @@ import { settings } from './settings.ts'
 const executable = process.env['QWEN_TEST_BIN']
 export const modelFixtures = {
   dense: {
-    regular: ['qwen3.8-27b', 'Qwen3.8-27B-Q5_K_M.gguf'],
+    regular: ['qwen4-35b-a3b', 'Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf'],
     uncensored: ['qwen3.8-27b-uncensored', 'Qwen3.8-27B-Uncensored-Q5_K_M.gguf'],
   },
   moe: {
@@ -25,6 +25,9 @@ export const modelFixtures = {
 
 export const dense = modelFixtures.dense.uncensored
 export const moe = modelFixtures.moe.uncensored
+export const qwen4Files = [
+  modelFixtures.dense.regular[1], 'Qwen4-35B-A3B-UD-Q4_K_XL-00002-of-00002.gguf', 'mmproj-BF16.gguf',
+]
 const forwarded = ['project-dir', '--prompt', '-h', '--uncensored', '--moe']
 export const generatedPrompt = '  --literal $(touch SHOULD_NOT_EXIST) "\' \u0060echo test\u0060\nQuotes: "hello" λ\r\n\n'
 
@@ -133,11 +136,14 @@ export function fixture(t: TestContext): Fixture {
   const models = [...Object.values(modelFixtures.dense), ...Object.values(modelFixtures.moe), modelFixtures.bonsai]
   for (const [alias, filename] of models) {
     mkdirSync(path(`by-name/${alias}`), { recursive: true })
-    writeFileSync(path(`by-name/${alias}/${filename}`), 'fake')
+    for (const file of alias === modelFixtures.dense.regular[0] ? qwen4Files : [filename]) {
+      writeFileSync(path(`by-name/${alias}/${file}`), 'fake')
+    }
   }
   const json = (name: string, value: unknown) => writeFileSync(path(name), JSON.stringify(value))
   json('catalog.json', { entries: Object.fromEntries(models.map(([alias, filename]) => [alias, {
-    files: [{ target: filename, size: 4, sha256: 'a'.repeat(64) }],
+    files: (alias === modelFixtures.dense.regular[0] ? qwen4Files : [filename])
+      .map(target => ({ target, size: 4, sha256: 'a'.repeat(64) })),
   }])) })
   json('readiness.json', { entries: Object.fromEntries(models.map(([alias]) => [alias, { status: 'ready' }])) })
   writeFileSync(path('prompt.txt'), generatedPrompt)

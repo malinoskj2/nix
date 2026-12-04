@@ -6,7 +6,7 @@ import { join } from 'node:path'
 import { Interrupted } from './arguments.ts'
 import type { interactiveArguments, Selection } from './arguments.ts'
 import { scheduledModel } from './model-tiers.ts'
-import { BONSAI, BONSAI_LONG, DENSE_LONG, MOE_DEFAULT, MOE_PROFILES, modelEntry, moeBooking, resolveModel, serverBinary, serverCommand, strataPack } from './models.ts'
+import { BONSAI, BONSAI_LONG, DENSE_LONG, MOE_DEFAULT, MOE_PROFILES, QWEN4_LONG, QWEN4_TITLE, modelEntry, moeBooking, resolveModel, serverBinary, serverCommand, strataPack } from './models.ts'
 import { checkedOpenCode, configuration, opencodeEnvironment } from './open-code.ts'
 import type { ListedModel } from './open-code.ts'
 import { guarded, requireCommands, send, start, stop, waitFor } from './processes.ts'
@@ -58,9 +58,10 @@ interface ProfileSelection {
 function denseProfiles(selection: Selection): ProfileSelection {
   const bonsai = selection.variant === 'bonsai'
   const name = bonsai ? BONSAI[0] : ANY_PROFILE
+  const regular = selection.variant === 'regular'
   const profiles: Record<string, Profile> = { [name]: {
-    ...(bonsai ? BONSAI_LONG : DENSE_LONG),
-    title: bonsai ? 'Ternary Bonsai 2.5 27B, 256k' : 'Local Qwen',
+    ...(bonsai ? BONSAI_LONG : regular ? QWEN4_LONG : DENSE_LONG),
+    title: bonsai ? 'Ternary Bonsai 2.5 27B, 256k' : regular ? QWEN4_TITLE : 'Local Qwen',
   } }
   return { name, profiles }
 }
@@ -98,7 +99,7 @@ async function swapModels(entries: Record<string, Entry>, options: {
   const swaps: Record<string, ReturnType<typeof swapModel>> = {}
   for (const [alias, { profile, model, title, bonsai, moe }] of Object.entries(entries)) {
     const port = await freePort()
-    const command = await serverCommand({ model, port, key, context: profile.context, directory, alias }, profile.backend)
+    const command = await serverCommand({ model, port, key, context: profile.context, directory, alias }, profile.backend, config.env)
     const server: Command = bonsai ?
       [...command, '--temp', '1.0', '--top-p', '0.95', '--top-k', '20', '--min-p', '0'] : command
     const paths = profile.backend.mode === 'moe' ? { model, pack: profile.backend.pack } : { model }

@@ -37,6 +37,30 @@ let
       builtins.filter (flag: !(lib.hasPrefix "-DCMAKE_CUDA_ARCHITECTURES" flag)) old.cmakeFlags
       ++ [ "-DCMAKE_CUDA_ARCHITECTURES=120" ];
   });
+  llama-qwen4 = llama-cpp.overrideAttrs (old: {
+    version = "1.1.1";
+    src = unstable.fetchFromGitHub {
+      owner = "ggml-org";
+      repo = "llama.cpp";
+      tag = "v1.1.1";
+      hash = "sha256-TbaztJwADE4M3BsdAQ/tz44UuzHWDRU6uWZWInzjgLw=";
+    };
+    # The launcher uses llama-server's API. The embedded web UI is a separate build in 1.1.
+    npmDeps = null;
+    preConfigure = "";
+    buildInputs = old.buildInputs ++ [ (lib.getDev unstable.cudaPackages.cuda_nvml_dev) ];
+    nativeBuildInputs = builtins.filter (
+      input: input != unstable.npmHooks.npmConfigHook && input != unstable.nodejs_latest
+    ) old.nativeBuildInputs;
+    cmakeFlags =
+      builtins.filter (
+        flag: !(lib.hasPrefix "-DLLAMA_BUILD_NUMBER" flag || lib.hasPrefix "-DLLAMA_BUILD_COMMIT" flag)
+      ) old.cmakeFlags
+      ++ [
+        "-DLLAMA_BUILD_UI=OFF"
+        "-DLLAMA_BUILD_COMMIT=1579b02"
+      ];
+  });
   # Strata's preparation tool for Flash-Next's pack; it reads GGUFs with its own reader, so nothing is fetched.
   strata-pack = writeShellApplication {
     name = "strata-pack";
@@ -54,33 +78,39 @@ let
     strata-pack
   ];
   command =
-    name: action: inputs:
+    name: action: inputs: environment:
     writeShellApplication {
       inherit name;
       runtimeInputs = inputs;
       text = ''
+        ${environment}
         exec ${lib.getExe nodejs-slim_24} ${runtime}/main.mjs ${action} "$@"
       '';
     };
   testCommands = symlinkJoin {
     name = "qwen-prompt-fixture-launchers";
     paths = [
-      (command "qwen-prompt" "prompt" [ ])
-      (command "qwen-opencode" "interactive" [ ])
-      (command "qwen-guard" "guard" [ ])
-      (command "opencode-local" "local" [ ])
+      (command "qwen-prompt" "prompt" [ ] "")
+      (command "qwen-opencode" "interactive" [ ] "")
+      (command "qwen-guard" "guard" [ ] "")
+      (command "opencode-local" "local" [ ] "")
     ];
   };
+  qwen4Environment = ''
+    export QWEN4_LLAMA_SERVER=${lib.getExe' llama-qwen4 "llama-server"}
+  '';
 in
 symlinkJoin {
   name = "qwen-prompt";
   paths = [
-    (command "qwen-prompt" "prompt" runtimeInputs)
-    (command "qwen-opencode" "interactive" runtimeInputs)
+    (command "qwen-prompt" "prompt" runtimeInputs qwen4Environment)
+    (command "qwen-opencode" "interactive" runtimeInputs qwen4Environment)
   ];
+  passthru.llama-qwen4 = llama-qwen4;
   passthru.opencode = writeShellApplication {
     name = "opencode";
     text = ''
+      ${qwen4Environment}
       export QWEN_LOCAL_TOOLS=${lib.makeBinPath (runtimeInputs ++ [ strata-dsv41 ])}
       export QWEN_LOCAL_OPENCODE=${lib.getExe unstable.opencode}
       exec ${lib.getExe nodejs-slim_24} ${runtime}/main.mjs local "$@"

@@ -3,7 +3,7 @@ import { mkdir, open, readdir, stat, symlink, writeFile } from 'node:fs/promises
 import { join } from 'node:path'
 import test from 'node:test'
 
-import { dense, fixture, generatedPrompt, modelFixtures, moe, until } from './launcher.fixture.ts'
+import { dense, fixture, generatedPrompt, modelFixtures, moe, qwen4Files, until } from './launcher.fixture.ts'
 import { hasCode, linux } from './processes.ts'
 import { setTimeout as delay } from 'node:timers/promises'
 
@@ -36,8 +36,8 @@ test('a tiered Qwen prompt passes the selected model path through the GPU launch
   const [alias, filename] = modelFixtures.dense.regular
   const model = f.path(`selected/${alias}/${filename}`)
   await mkdir(f.path(`selected/${alias}`), { recursive: true })
-  await writeFile(model, 'fake')
-  f.json('catalog.json', { cacheTiers: {}, entries: { [alias]: { files: [{ target: filename, size: 4 }] } } })
+  for (const file of qwen4Files) await writeFile(f.path(`selected/${alias}/${file}`), 'fake')
+  f.json('catalog.json', { cacheTiers: {}, entries: { [alias]: { files: qwen4Files.map(target => ({ target, size: 4 })) } } })
   f.json('readiness.json', { entries: { [alias]: { status: 'missing' } } })
   const stub = `#!${process.execPath}
 import assert from 'node:assert/strict'
@@ -51,10 +51,19 @@ assert.equal(separator, '--')
 process.execve(executable, [executable, ...args], { ...process.env, MODEL_LOAD_ROOT: join(root, 'selected') })
 `
   await writeFile(f.path('bin/local-models'), stub, { mode: 0o700 })
-  const result = await f.run('qwen-prompt', oneShot, { SCENARIO: 'one-shot', EXPECT_VRAM: '26GiB' }).result
+  const result = await f.run('qwen-prompt', ['--prompt-file', 'prompt.txt'], { SCENARIO: 'one-shot', EXPECT_VRAM: 'exclusive' }).result
   assert.equal(result.code, 0, result.stderr)
   const { argv } = JSON.parse(f.read('server.json'))
   assert.equal(option(argv, '--model'), model)
+  assert.equal(option(argv, '--mmproj'), f.path(`selected/${alias}/mmproj-BF16.gguf`))
+  assert.equal(option(argv, '--ctx-size'), '262144')
+  assert.equal(option(argv, '--cache-type-k'), 'q4_0')
+  assert.equal(option(argv, '--cache-type-v'), 'q4_0')
+  assert.equal(option(argv, '-ot'), 'per_layer_token_embd=CPU')
+  assert.equal(option(argv, '--load-mode'), 'mmap')
+  assert.equal(option(argv, '--lazy-mode'), 'on')
+  assert.equal(option(argv, '--spec-type'), 'draft-mtp')
+  assert.equal(option(argv, '--spec-draft-n-max'), '2')
   assert(f.released())
 })
 
@@ -105,7 +114,7 @@ for (const { mode, variant, exit } of [
       checkStrata(config, file, f.path(`cache/qwen-prompt/strata/${filename}`))
       assert(argv.includes('--offline'))
     } else {
-      assert.equal(option(argv, '--ctx-size'), '16384')
+      assert.equal(option(argv, '--ctx-size'), variant === 'regular' ? '262144' : '16384')
       assert.equal(option(argv, '--model'), file)
       assert.equal(option(argv, '--parallel'), '1')
       assert.equal(option(argv, '--n-gpu-layers'), '99')
@@ -115,14 +124,15 @@ for (const { mode, variant, exit } of [
   })
 }
 
-for (const [mode, booking] of [['dense', '26GiB'], ['moe', '23GiB']] as const) {
+for (const [mode, booking] of [['dense', 'exclusive'], ['moe', '23GiB']] as const) {
   test(`the one-shot launcher books ${booking} for ${mode}`, { timeout }, async t => {
     const f = fixture(t)
     const result = await f.run('qwen-prompt',
       [...oneShot, '--project', '/legacy', ...(mode === 'moe' ? ['--moe'] : [])], { SCENARIO: 'booking' }).result
     assert.equal(result.code, 0, result.stderr)
     const argv: string[] = JSON.parse(f.read('booking.json'))
-    assert.equal(option(argv, '--vram'), booking)
+    if (booking === 'exclusive') assert(argv.includes('--exclusive'))
+    else assert.equal(option(argv, '--vram'), booking)
     assert.equal(option(argv, '--kill-after'), '20')
     assert.equal(option(argv, '--timeout'), '1800')
     assert.equal(option(argv, '--prompt-file'), f.path('prompt.txt'))
@@ -260,6 +270,17 @@ test('interactive idle unload releases and reacquires, returning the harness sta
   assert.equal(result.code, 7, result.stderr)
   assert.deepEqual(f.events(), ['queued', 'acquire', 'release', 'queued', 'acquire', 'release'])
   assert.equal(f.pids().length, 2)
+  assert(f.released())
+})
+
+test('the default interactive launcher uses Qwen 4 under an exclusive reservation', { timeout }, async t => {
+  const f = fixture(t)
+  const result = await f.startInteractive('cycle', [], {
+    EXPECT_VRAM: 'exclusive', EXPECT_MODEL: modelFixtures.dense.regular[1],
+  }).result
+  assert.equal(result.code, 0, result.stderr)
+  assert.match(result.stderr, /qwen4-35b-a3b loads on demand/u)
+  assert.deepEqual(f.tokens('bookings'), ['exclusive', 'exclusive'])
   assert(f.released())
 })
 

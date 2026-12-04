@@ -210,7 +210,7 @@ function fakeServer(): void {
     assert.equal(argument('--ctx-size'), env['EXPECT_CONTEXT'])
     assert(argument('--model').endsWith(setting('EXPECT_MODEL')))
     assert.equal(argument('--alias'), env['EXPECT_DEFAULT'])
-    if (env['EXPECT_DEFAULT'] !== 'qwen') {
+    if (argument('--model').endsWith('Ternary-Bonsai-2.5-27B-Q2_0.gguf')) {
       assert.deepEqual(argv.slice(-8), ['--temp', '1.0', '--top-p', '0.95', '--top-k', '20', '--min-p', '0'])
     }
   }
@@ -350,7 +350,7 @@ async function fakeOpenCode(): Promise<number> {
           ? [
               { providerID: 'venice', id: 'qwen3.8-27b' },
               ...(env['OPENCODE_CONFIG_CONTENT']?.includes('"local"')
-                ? [{ providerID: 'local', id: 'qwen3.8-27b' }]
+                ? [{ providerID: 'local', id: 'qwen4-35b-a3b' }]
                 : []),
             ]
           : (polls > 1 ? [custom, build] : [build])
@@ -395,7 +395,9 @@ async function fakeOpenCode(): Promise<number> {
     const config = JSON.parse(setting('OPENCODE_CONFIG_CONTENT'))
     assert.deepEqual(config, JSON.parse(await readFile(setting('OPENCODE_CONFIG'), 'utf8')))
     assert.equal(config.model, 'local-qwen/qwen')
-    assert.equal(config.providers['local-qwen'].models.qwen.limit.context, 16384)
+    const backend = JSON.parse(read('server.json'))
+    const context = backend.config ? argument('--max-context', backend.config.args) : argument('--ctx-size', backend.argv)
+    assert.equal(config.providers['local-qwen'].models.qwen.limit.context, Number(context))
     marker('prompt.capture', (await body(process.stdin)).toString('utf8'))
     if (env['HARNESS_DELAY']) await delay(Number(env['HARNESS_DELAY']))
     process.stdout.write('{"type":"text","part":{"text":"response"}}\n')

@@ -290,23 +290,41 @@
       "loader": "llama.cpp b11556 or newer with Hadamard activation transforms for the Q2_0 GGUF",
       "store": "media"
     },
-    "qwen3.8-27b": {
+    "qwen4-35b-a3b": {
       "enabled": true,
       "kind": "checkpoint",
       "files": [
         {
-          "repository": "bartowski/Qwen3.8-27B-GGUF",
-          "revision": "87410e7b9a5c21e6ca70c0c9cc5237de909fe621",
-          "path": "Qwen3.8-27B-Q5_K_M.gguf",
-          "target": "Qwen3.8-27B-Q5_K_M.gguf",
-          "size": 20923877088,
-          "sha256": "9f0a899d43b29285a02da149f9b62f007d7b5d5fd59afe9f46dda1b891636b0a",
+          "repository": "unsloth/Qwen4-35B-A3B-GGUF",
+          "revision": "85a51187d937d87d799be9a10fa30732ee31432c",
+          "path": "UD-Q4_K_XL/Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf",
+          "target": "Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf",
+          "size": 24719106144,
+          "sha256": "c70ce391c1a6bb464837e52c5c5648292cb48b7ab38fb01b2238ed0676b97cb8",
+          "imports": []
+        },
+        {
+          "repository": "unsloth/Qwen4-35B-A3B-GGUF",
+          "revision": "85a51187d937d87d799be9a10fa30732ee31432c",
+          "path": "UD-Q4_K_XL/Qwen4-35B-A3B-UD-Q4_K_XL-00002-of-00002.gguf",
+          "target": "Qwen4-35B-A3B-UD-Q4_K_XL-00002-of-00002.gguf",
+          "size": 11520258240,
+          "sha256": "419b93856e79a6f2338160d98d3b6b75042c57786af92c3010405b7b808dc4b4",
+          "imports": []
+        },
+        {
+          "repository": "unsloth/Qwen4-35B-A3B-GGUF",
+          "revision": "85a51187d937d87d799be9a10fa30732ee31432c",
+          "path": "mmproj-BF16.gguf",
+          "target": "mmproj-BF16.gguf",
+          "size": 902822144,
+          "sha256": "db3ccef727493272bd338ca87a3e186caaf5fe442118de1c561f7e07ac15a70e",
           "imports": []
         }
       ],
       "dependencies": [],
       "compatibility": "unverified",
-      "loader": "llama.cpp GGUF; chat template and tool use require runtime validation",
+      "loader": "llama.cpp 1.1.1 CUDA GGUF with two shards, mmap CPU n-gram embeddings and BF16 vision projector",
       "store": "media"
     },
     "qwen3.8-27b-uncensored": {
