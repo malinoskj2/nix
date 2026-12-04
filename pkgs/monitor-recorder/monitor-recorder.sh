@@ -2,8 +2,9 @@
 set -euo pipefail
 
 usage() {
-  echo 'Usage: monitor-recorder [--monitor NAME] [--output-dir DIR]'
-  echo 'Choose a connected Hyprland monitor, then press Ctrl+C to stop recording.'
+  echo 'Usage: monitor-recorder [--monitor NAME] [--codec h264|h265|av1] [--container mkv|mp4] [--output-dir DIR]'
+  echo 'Use the terminal picker or pass --monitor to record directly with H.264 and MKV by default.'
+  echo 'Press Ctrl+C or close the terminal to finalize the recording.'
   echo 'Recordings default to ~/Videos/recordings and include a mix plus separate desktop and mic tracks.'
 }
 
@@ -12,13 +13,38 @@ fail() {
   exit 1
 }
 
+pick() {
+  local PS3=$1 choice
+  shift
+  select choice; do
+    if [[ -n $choice ]]; then
+      printf '%s\n' "$choice"
+      return
+    fi
+    printf 'Select a number from the list.\n' >&2
+  done
+  return 1
+}
+
 monitor=''
+codec=''
+container=''
 output_dir="$HOME/Videos/recordings"
 while (($#)); do
   case $1 in
     --monitor)
       [[ -n ${2:-} && $2 != --* ]] || fail 'Pass a monitor name after --monitor.'
       monitor=$2
+      shift 2
+      ;;
+    --codec)
+      [[ -n ${2:-} && $2 != --* ]] || fail 'Pass h264, h265, or av1 after --codec.'
+      codec=$2
+      shift 2
+      ;;
+    --container)
+      [[ -n ${2:-} && $2 != --* ]] || fail 'Pass mkv or mp4 after --container.'
+      container=$2
       shift 2
       ;;
     --output-dir)
@@ -34,25 +60,32 @@ while (($#)); do
   esac
 done
 
+case $codec in
+  '' | h264 | h265 | hevc | av1) ;;
+  *) fail "Unknown codec '$codec'. Choose h264, h265, or av1." ;;
+esac
+case $container in
+  '' | mkv | mp4) ;;
+  *) fail "Unknown container '$container'. Choose mkv or mp4." ;;
+esac
+
 monitors=$(hyprctl monitors -j) || fail 'Run this command inside a Hyprland session.'
 jq -e 'type == "array" and length > 0' <<<"$monitors" >/dev/null || fail 'No active Hyprland monitors found.'
 
 if [[ -z $monitor ]]; then
   [[ -t 0 ]] || fail 'Use --monitor NAME when running without a terminal.'
   mapfile -t choices < <(jq -r '.[] | "\(.name) — \(.description)"' <<<"$monitors")
-  PS3='Monitor to record (Enter to relist, Ctrl+D to cancel): '
-  select choice in "${choices[@]}"; do
-    if [[ -n $choice ]]; then
-      monitor=${choice%% *}
-      break
-    fi
-    printf 'Select a number from the list.\n' >&2
-  done
-  [[ -n $monitor ]] || exit 0
+  choice=$(pick 'Monitor to record (Ctrl+D to cancel): ' "${choices[@]}") || exit 0
+  monitor=${choice%% *}
+  codec=${codec:-$(pick 'Video codec: ' h264 h265 av1)} || exit 0
+  container=${container:-$(pick 'Container: ' mkv mp4)} || exit 0
 elif ! jq -e --arg monitor "$monitor" 'any(.[]; .name == $monitor)' <<<"$monitors" >/dev/null; then
   names=$(jq -r 'map(.name) | join(", ")' <<<"$monitors")
   fail "Unknown monitor '$monitor'. Active monitors: $names."
 fi
+
+codec=${codec:-h264}
+container=${container:-mkv}
 
 sink=$(pactl get-default-sink) || fail 'Could not resolve the default audio output.'
 desktop=$(pactl --format=json list sinks | jq -er --arg sink "$sink" \
@@ -62,36 +95,11 @@ mic=$(pactl get-default-source) || fail 'Could not resolve the default microphon
 
 mkdir -p -- "$output_dir"
 output_dir=$(realpath -- "$output_dir")
-output="$output_dir/$(date +%Y-%m-%d_%H-%M-%S-%N)-${monitor//\//_}.mkv"
+output="$output_dir/$(date +%Y-%m-%d_%H-%M-%S-%N)-${monitor//\//_}.$container"
 
 reserve=()
 if [[ -z ${GPU_LEASE_ID:-} ]]; then
   reserve=(gpu-run --vram 1GiB --name "Monitor recording ($monitor)" --)
 fi
 
-# Both stages stay in the reserved process group and receive its stop signal.
-# shellcheck disable=SC2016
-exec "${reserve[@]}" "$BASH" -o pipefail -c '
-  monitor=$1 desktop=$2 mic=$3 output=$4
-  trap "exit 130" INT
-  printf "Recording %s to %s\n" "$monitor" "$output" >&2
-  # Screencopy through shared memory works with NVENC without a VA-API device.
-  LD_LIBRARY_PATH="/run/opengl-driver/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" \
-    wf-recorder --output "$monitor" --no-dmabuf --no-damage --framerate 60 \
-      --codec h264_nvenc --pixel-format yuv420p --bframes 0 \
-      -p preset=p4 -p rc=constqp -p qp=21 -p zerolatency=1 \
-      --overwrite --muxer nut --file pipe:1 |
-    ffmpeg -hide_banner -loglevel warning -nostdin -n \
-      -thread_queue_size 64 -analyzeduration 100000 -f nut -i pipe:0 \
-      -thread_queue_size 64 -fragment_size 4096 -f pulse -i "$desktop" \
-      -thread_queue_size 64 -fragment_size 4096 -f pulse -i "$mic" \
-      -filter_complex "[1:a]aresample=async=1000:first_pts=0,asplit[desktop][desktop_mix];
-                       [2:a]aresample=async=1000:first_pts=0,asplit[mic][mic_mix];
-                       [desktop_mix][mic_mix]amix=inputs=2:weights=0.70 1[mix]" \
-      -map 0:v:0 -map "[mix]" -map "[desktop]" -map "[mic]" \
-      -c:v copy -c:a libopus -b:a 128k \
-      -metadata:s:a:0 title="Desktop + microphone" -disposition:a:0 default \
-      -metadata:s:a:1 title=Desktop -disposition:a:1 0 \
-      -metadata:s:a:2 title=Microphone -disposition:a:2 0 \
-      -shortest "$output"
-' monitor-recorder "$monitor" "$desktop" "$mic" "$output"
+exec "${reserve[@]}" "$MONITOR_RECORDER_WORKER" "$monitor" "$desktop" "$mic" "$output" "$codec" "$container"

@@ -8,6 +8,7 @@
   pulseaudio,
   wf-recorder,
   writeShellApplication,
+  writeShellScript,
 }:
 
 let
@@ -30,6 +31,9 @@ writeShellApplication {
     pulseaudio
     hyprlandRecorder
   ];
+  runtimeEnv.MONITOR_RECORDER_WORKER = writeShellScript "monitor-recorder-worker" (
+    builtins.readFile ./record.sh
+  );
   text = builtins.readFile ./monitor-recorder.sh;
   meta = {
     description = "Record a Hyprland monitor with NVIDIA NVENC and desktop and microphone audio";
