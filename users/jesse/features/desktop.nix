@@ -92,6 +92,7 @@ let
   # real `.agents/skills` folder holding exactly its SKILL.md; a store link reads
   # as someone else's skill.
   sharedSkills = "${config.home.homeDirectory}/.agents/skills";
+  managedSkills = "${sharedSkills}/.orca-nix-managed";
   skillsIn =
     directory:
     lib.genAttrs' orcaSkills (
@@ -193,14 +194,19 @@ in
     home.activation.orcaSkills = lib.hm.dag.entryAfter [ "linkGeneration" ] ''
       for skill in ${lib.escapeShellArgs orcaSkills}; do
         target=${lib.escapeShellArg sharedSkills}/$skill
-        if [ -L "$target" ] || { [ -e "$target" ] && [ ! -d "$target" ]; }; then
-          run rm -f "$target"
+        marker=${lib.escapeShellArg managedSkills}/$skill
+        if [ -L "$target" ] || { [ -e "$target" ] && { [ ! -d "$target" ] || [ ! -f "$marker" ]; }; }; then
+          echo "Orca skills: leaving unmanaged path $target untouched" >&2
+          continue
         fi
-        run mkdir -p "$target"
-        run find "$target" -mindepth 1 -maxdepth 1 ! -name SKILL.md -exec rm -rf {} +
-        if ! cmp -s ${orca-ade}/share/orca-ade/skills/$skill/SKILL.md "$target/SKILL.md"; then
-          run rm -f "$target/SKILL.md"
-          run install -m 644 ${orca-ade}/share/orca-ade/skills/$skill/SKILL.md "$target/SKILL.md"
+        if [ ! -d "$target" ]; then
+          run mkdir -p ${lib.escapeShellArg managedSkills}
+          run mkdir "$target"
+          run touch "$marker"
+        fi
+        source=${orca-ade}/share/orca-ade/skills/$skill/SKILL.md
+        if [ -L "$target/SKILL.md" ] || ! cmp -s "$source" "$target/SKILL.md"; then
+          run install -T -m 644 "$source" "$target/SKILL.md"
         fi
       done
     '';
