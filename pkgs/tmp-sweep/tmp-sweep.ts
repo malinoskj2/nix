@@ -7,21 +7,10 @@ import * as path from "node:path";
 const DAY_MS = 24 * 60 * 60 * 1000;
 const MAX_DEPTH = 3;
 const SKIP_WALK = new Set(["node_modules", ".git", "target", ".tmp"]);
-const JUNK_DIRS = new Set([
-  "test-results",
-  "playwright-report",
-  "blob-report",
-  "e2e-results",
-  "__pycache__",
-  ".pytest_cache",
-  ".mypy_cache",
-  ".ruff_cache",
-  ".cache",
-  ".vite",
-  ".turbo",
-  ".parcel-cache",
-]);
-const JUNK_FILE = /(^|\.)trace\.zip$|\.pyc$/;
+const CACHE_NAMES = new Set(["__pycache__", ".pytest_cache", ".mypy_cache", ".ruff_cache"]);
+const CACHEDIR_SIGNATURE = "Signature: 8a477f597d28d172789f06886806bc55";
+const KEEP_MARKER = ".tmp-sweep-keep";
+const HELPER = path.join(import.meta.dirname, "tmp-sweep-fs.py");
 
 const USAGE = `Usage: tmp-sweep [--dry-run] [--root <dir>]... [--archive-root <dir>]
                  [--junk-days <n>] [--archive-days <n>]
@@ -29,18 +18,20 @@ const USAGE = `Usage: tmp-sweep [--dry-run] [--root <dir>]... [--archive-root <d
 Cleans the .tmp/ directory of every Git checkout found up to ${MAX_DEPTH} levels below
 each root (default ~/orca/workspaces and ~/projects):
 
-- deletes regenerable junk (test-results, Playwright reports and traces,
-  __pycache__, tool caches, directories holding a CACHEDIR.TAG) untouched for
-  --junk-days (default 7);
-- archives every other top-level .tmp/ entry untouched for --archive-days
-  (default 30) to <archive-root>/<repo>/tmp-sweep/<checkout>/ (default
-  /mnt/media3/agent) as a .tar.zst with a manifest beside it, then removes the
-  originals. Archiving runs only when the archive root is on a mounted NFS share.
+- deletes caches (__pycache__, .pytest_cache, .mypy_cache, .ruff_cache and
+  directories holding a valid CACHEDIR.TAG) untouched for --junk-days (default 7);
+- archives every other top-level .tmp/ entry untouched (modified or read) for
+  --archive-days (default 30) to <archive-root>/<repo>/tmp-sweep/<checkout>/
+  (default /mnt/media3/agent) as a .tar.zst with a manifest beside it, then
+  removes only the files whose content matches the archive.
 
-Nothing tracked by Git and nothing outside .tmp/ is touched, and symlinks are
-never followed. Each run's actions are appended to
+Never touched: anything tracked by Git or named in a tracked file, nested Git
+checkouts, entries holding a ${KEEP_MARKER} file (one in .tmp/ itself pins the
+whole checkout), and anything outside .tmp/. Nothing is archived from a checkout
+with a live Orca terminal or unfinished agent, when Orca can't be read, or when
+the archive root isn't a mounted NFS share. Each run's actions are appended to
 $XDG_STATE_HOME/tmp-sweep/log (default ~/.local/state/tmp-sweep/log); a dry run
-prints them without changing anything.`;
+prints the same plan without changing anything.`;
 
 export interface Options {
   dryRun: boolean;
@@ -51,19 +42,45 @@ export interface Options {
   logFile: string;
   stagingDir: string;
   requireNfs: boolean;
+  orca: string;
   now: number;
 }
 
-interface Entry {
+interface Planned {
   rel: string;
-  size: number;
-  mtimeMs: number;
-  type: "file" | "dir" | "link";
+  id: string;
+  bytes: number;
+  newest: number;
+}
+
+interface RepoPlan {
+  repo: string;
+  tmp: string;
+  tmpId: string;
+  caches: Planned[];
+  units: Planned[];
+}
+
+interface Scan {
+  newest: number;
+  bytes: number;
+  pinned: string | null;
+  caches: Planned[];
+}
+
+type Target = { ok: true; dev: number } | { ok: false; reason: string };
+
+interface OrcaWorktree {
+  path: string;
+  liveTerminalCount?: number;
+  agents?: { state: string }[];
 }
 
 export class Sweeper {
   readonly lines: string[] = [];
   private readonly opts: Options;
+  private failures = 0;
+
   constructor(opts: Options) {
     this.opts = opts;
   }
@@ -71,22 +88,23 @@ export class Sweeper {
   log(line: string): void {
     const text = `${this.opts.dryRun ? "[dry-run] " : ""}${line}`;
     this.lines.push(text);
-    console.log(text);
+    process.stdout.write(`${text}\n`);
+  }
+
+  fail(line: string): void {
+    this.failures++;
+    this.log(`error ${line}`);
   }
 
   run(): number {
-    let failures = 0;
+    const live = this.liveCheckouts();
     for (const repo of this.repos()) {
-      try {
-        failures += this.sweepRepo(repo);
-      } catch (error) {
-        failures++;
-        this.log(`error ${repo}: ${(error as Error).message}`);
-      }
+      const plan = this.plan(repo, live);
+      if (plan) this.execute(plan);
     }
-    this.log(`done: ${failures} failure(s)`);
+    this.log(`done: ${this.failures} failure(s)`);
     if (!this.opts.dryRun) this.writeLog();
-    return failures === 0 ? 0 : 1;
+    return this.failures === 0 ? 0 : 1;
   }
 
   private writeLog(): void {
@@ -98,12 +116,7 @@ export class Sweeper {
   repos(): string[] {
     const found: string[] = [];
     const walk = (dir: string, depth: number): void => {
-      let entries: fs.Dirent[];
-      try {
-        entries = fs.readdirSync(dir, { withFileTypes: true });
-      } catch {
-        return;
-      }
+      const entries = this.readDir(dir);
       if (entries.some((e) => e.name === ".git")) {
         found.push(dir);
         return;
@@ -114,133 +127,195 @@ export class Sweeper {
       }
     };
     for (const root of this.opts.roots) {
-      const st = lstatOrNull(root);
-      if (st?.isDirectory()) walk(root, 0);
+      if (lstatOrNull(root)?.isDirectory()) walk(root, 0);
     }
     return found.sort();
   }
 
-  private sweepRepo(repo: string): number {
-    const tmp = path.join(repo, ".tmp");
-    const st = lstatOrNull(tmp);
-    if (!st?.isDirectory()) return 0;
-    const tracked = trackedUnderTmp(repo);
-    if (tracked === null) {
-      this.log(`skip ${repo}: git ls-files failed`);
-      return 1;
+  private readDir(dir: string): fs.Dirent[] {
+    try {
+      return fs.readdirSync(dir, { withFileTypes: true });
+    } catch (error) {
+      this.log(`skip unreadable ${dir}: ${(error as Error).message}`);
+      return [];
     }
-    const isProtected = (rel: string): boolean =>
-      tracked.some((t) => t === rel || t.startsWith(`${rel}/`));
-
-    const junkCutoff = this.opts.now - this.opts.junkDays * DAY_MS;
-    const removedJunk = new Set<string>();
-    for (const rel of findJunk(tmp)) {
-      const abs = path.join(tmp, rel);
-      if (newestMtime(abs) > junkCutoff) continue;
-      if (isProtected(rel)) {
-        this.log(`keep ${abs}: tracked by git`);
-        continue;
-      }
-      this.log(`delete junk ${abs} (${formatBytes(totalSize(abs))})`);
-      if (!this.opts.dryRun) removeInside(tmp, abs);
-      removedJunk.add(rel);
-    }
-
-    const archiveCutoff = this.opts.now - this.opts.archiveDays * DAY_MS;
-    const units: string[] = [];
-    for (const name of fs.readdirSync(tmp).sort()) {
-      if (removedJunk.has(name)) continue;
-      const abs = path.join(tmp, name);
-      if (newestMtime(abs) > archiveCutoff) continue;
-      if (isProtected(name)) this.log(`keep ${abs}: holds files tracked by git`);
-      else units.push(name);
-    }
-    if (units.length === 0) return 0;
-    return this.archive(repo, tmp, units);
   }
 
-  private archive(repo: string, tmp: string, units: string[]): number {
-    const repoName = mainRepoName(repo);
-    const checkout = path.basename(repo);
-    const destDir = path.join(this.opts.archiveRoot, repoName, "tmp-sweep", checkout);
-    const snapshot = new Map(units.map((u) => [u, listTree(path.join(tmp, u))]));
-    const bytes = [...snapshot.values()].flat().reduce((n, e) => n + e.size, 0);
-    for (const u of units) this.log(`archive ${path.join(tmp, u)}`);
-    if (this.opts.dryRun) {
-      this.log(`would archive ${units.length} entr(ies), ${formatBytes(bytes)}, to ${destDir}/`);
-      return 0;
+  // Checkouts where Orca shows a live terminal or unfinished agent, or null when Orca can't be read.
+  private liveCheckouts(): Set<string> | null {
+    const r = spawnSync(this.opts.orca, ["worktree", "ps", "--json", "--limit", "1000"], { encoding: "utf8" });
+    let parsed: unknown = null;
+    if (r.status === 0) {
+      try {
+        parsed = JSON.parse(r.stdout);
+      } catch (error) {
+        this.log(`orca output unreadable: ${(error as Error).message}`);
+      }
     }
-    if (!this.archiveRootReady()) {
-      this.log(`skip archiving ${tmp}: ${this.opts.archiveRoot} is not a mounted NFS share`);
-      return 0;
+    const worktrees = orcaWorktrees(parsed);
+    if (!worktrees) {
+      this.log("archiving disabled: cannot read Orca's worktree list");
+      return null;
     }
+    const busy = worktrees.filter(
+      (w) => (w.liveTerminalCount ?? 0) > 0 || (w.agents ?? []).some((a) => a.state !== "done"),
+    );
+    return new Set(busy.map((w) => w.path));
+  }
 
-    const stamp = new Date(this.opts.now).toISOString().replace(/[-:]/g, "").replace(/\..*/, "");
+  plan(repo: string, live: Set<string> | null): RepoPlan | null {
+    const tmp = path.join(repo, ".tmp");
+    const st = lstatOrNull(tmp);
+    if (!st?.isDirectory()) return null;
+    if (lstatOrNull(path.join(tmp, KEEP_MARKER))) {
+      this.log(`keep ${tmp}: pinned by ${KEEP_MARKER}`);
+      return null;
+    }
+    const tracked = trackedUnderTmp(repo);
+    if (tracked === null) {
+      this.fail(`${repo}: git ls-files failed`);
+      return null;
+    }
+    const plan: RepoPlan = { repo, tmp, tmpId: idOf(st), caches: [], units: [] };
+    const junkCutoff = this.opts.now - this.opts.junkDays * DAY_MS;
+    const archiveCutoff = this.opts.now - this.opts.archiveDays * DAY_MS;
+    const archiving = this.archiveBlocker(repo, live);
+    for (const name of fs.readdirSync(tmp).sort()) {
+      const unit = scanEntry(tmp, name);
+      const caches = unit.caches.filter((c) => !isTracked(tracked, c.rel));
+      plan.caches.push(...caches.filter((c) => c.newest <= junkCutoff));
+      if (unit.newest > archiveCutoff || name === KEEP_MARKER) continue;
+      if (caches.some((c) => c.rel === name)) continue;
+      const reason = unit.pinned ?? (isTracked(tracked, name) ? "holds files tracked by git" : null);
+      const blocker = reason ?? archiving ?? (referenced(repo, name) ? "named in a tracked file" : null);
+      if (blocker) this.log(`keep ${path.join(tmp, name)}: ${blocker}`);
+      else plan.units.push({ rel: name, id: idOf(fs.lstatSync(path.join(tmp, name))), bytes: unit.bytes, newest: unit.newest });
+    }
+    return plan;
+  }
+
+  private archiveBlocker(repo: string, live: Set<string> | null): string | null {
+    if (live === null) return "Orca unreadable";
+    return live.has(repo) ? "live Orca terminal or agent" : null;
+  }
+
+  execute(plan: RepoPlan): void {
+    for (const c of plan.caches) this.removeCache(plan, c);
+    if (plan.units.length > 0) this.archive(plan);
+  }
+
+  private removeCache(plan: RepoPlan, cache: Planned): void {
+    const abs = path.join(plan.tmp, cache.rel);
+    this.log(`delete cache ${abs} (${formatBytes(cache.bytes)})`);
+    if (this.opts.dryRun) return;
+    const tracked = trackedUnderTmp(plan.repo);
+    if (tracked === null || isTracked(tracked, cache.rel)) {
+      this.log(`kept ${abs}: tracked by git or index unreadable`);
+      return;
+    }
+    const r = helper(["rm", plan.tmp, plan.tmpId, cache.rel, cache.id]);
+    if (r.status !== 0) this.fail(`${abs}: ${r.stderr.trim()}`);
+  }
+
+  private archive(plan: RepoPlan): void {
+    const repoName = mainRepoName(plan.repo);
+    const relDest = path.join(repoName, "tmp-sweep", path.basename(plan.repo));
+    const destDir = path.join(this.opts.archiveRoot, relDest);
+    const bytes = plan.units.reduce((n, u) => n + u.bytes, 0);
+    for (const u of plan.units) this.log(`archive ${path.join(plan.tmp, u.rel)}`);
+    const target = this.archiveTarget();
+    const eligibility = target.ok ? "eligible" : `not eligible (${target.reason})`;
+    this.log(`archive ${plan.units.length} entr(ies), ${formatBytes(bytes)}, to ${destDir}/: ${eligibility}`);
+    if (this.opts.dryRun || !target.ok) return;
+
     fs.mkdirSync(this.opts.stagingDir, { recursive: true });
-    const staging = fs.mkdtempSync(path.join(this.opts.stagingDir, `${repoName}-${checkout}-`));
+    const staging = fs.mkdtempSync(path.join(this.opts.stagingDir, `${repoName}-`));
     try {
-      const base = uniqueBase(destDir, `${stamp}`);
-      const archive = path.join(staging, `${base}.tar.zst`);
-      const manifest = path.join(staging, `${base}.manifest.tsv`);
-      const members = units.map((u) => path.join(".tmp", u));
-      run("tar", ["-I", "zstd -3 -T4", "-cf", archive, "-C", repo, "--", ...members]);
-      fs.writeFileSync(manifest, this.manifest(repo, tmp, snapshot, archive));
-      fs.mkdirSync(destDir, { recursive: true });
-      run("rsync", ["-a", "--partial", archive, manifest, `${destDir}/`]);
-      this.log(`archived to ${path.join(destDir, `${base}.tar.zst`)}`);
+      this.transfer(plan, staging, relDest, target.dev);
     } catch (error) {
-      this.log(`archive failed for ${tmp}, originals kept: ${(error as Error).message}`);
-      return 1;
+      this.fail(`archiving ${plan.tmp}, originals kept: ${(error as Error).message}`);
     } finally {
       fs.rmSync(staging, { recursive: true, force: true });
     }
-
-    for (const u of units) {
-      const abs = path.join(tmp, u);
-      if (sameTree(snapshot.get(u) ?? [], listTree(abs))) {
-        removeInside(tmp, abs);
-        this.log(`removed ${abs}`);
-      } else {
-        this.log(`kept ${abs}: changed while archiving`);
-      }
-    }
-    return 0;
   }
 
-  private manifest(repo: string, tmp: string, snapshot: Map<string, Entry[]>, archive: string): string {
-    const rows = [
-      `# archive\t${path.basename(archive)}\tsha256=${sha256(archive)}`,
-      `# extraction root\t${repo}`,
-      "# original path\tarchive member\ttype\tsize\tmtime\tsha256",
-    ];
-    for (const [unit, entries] of snapshot) {
-      for (const e of entries) {
-        const abs = path.join(tmp, unit, e.rel);
-        const member = path.join(".tmp", unit, e.rel);
-        const hash = e.type === "file" ? sha256(abs) : "-";
-        rows.push([abs, member, e.type, e.size, new Date(e.mtimeMs).toISOString(), hash].join("\t"));
-      }
+  private transfer(plan: RepoPlan, staging: string, relDest: string, dev: number): void {
+    const base = new Date(this.opts.now).toISOString().replaceAll(/[-:]/g, "").replace(/\..*/, "");
+    const archive = path.join(staging, `${base}.tar.zst`);
+    const manifest = path.join(staging, `${base}.manifest.tsv`);
+    const members = plan.units.map((u) => path.join(".tmp", u.rel));
+    run("tar", ["-I", "zstd -3 -T4", "-cf", archive, "-C", plan.repo, "--", ...members]);
+    const listing = helper(["hash-archive", archive]);
+    if (listing.status !== 0) throw new Error(`hashing the archive: ${listing.stderr.trim()}`);
+    fs.writeFileSync(manifest, manifestText(plan.repo, archive, listing.stdout));
+
+    this.requireSameTarget(dev);
+    const put = helper(["put", this.opts.archiveRoot, String(dev), relDest, archive, manifest]);
+    if (put.status !== 0) throw new Error(`transfer: ${put.stderr.trim()}`);
+    this.log(`archived to ${path.join(this.opts.archiveRoot, relDest, path.basename(archive))}`);
+
+    this.requireSameTarget(dev);
+    const tracked = trackedUnderTmp(plan.repo);
+    if (tracked === null) throw new Error("git ls-files failed before removal");
+    const trackedFile = path.join(staging, "tracked");
+    fs.writeFileSync(trackedFile, tracked.map((t) => `.tmp/${t}\n`).join(""));
+    const units = plan.units.map((u) => `${u.rel}:${u.id}`);
+    const removal = helper(["verify-rm", plan.tmp, plan.tmpId, manifest, trackedFile, ...units]);
+    for (const line of removal.stdout.split("\n").filter((l) => l.startsWith("kept "))) {
+      this.log(`${line} (in ${plan.tmp})`);
     }
-    return `${rows.join("\n")}\n`;
+    if (removal.status !== 0) throw new Error(`removing originals: ${removal.stderr.trim()}`);
+    this.log(`removed archived originals from ${plan.tmp}`);
   }
 
-  private archiveRootReady(): boolean {
-    if (!this.opts.requireNfs) return lstatOrNull(this.opts.archiveRoot)?.isDirectory() ?? false;
+  private requireSameTarget(dev: number): void {
+    const now = this.archiveTarget();
+    if (!now.ok) throw new Error(now.reason);
+    if (now.dev !== dev) throw new Error("archive root changed device");
+  }
+
+  archiveTarget(): Target {
+    const root = this.opts.archiveRoot;
+    let st: fs.Stats;
     try {
-      fs.statSync(this.opts.archiveRoot);
-    } catch {
-      return false;
+      st = fs.statSync(root);
+    } catch (error) {
+      return { ok: false, reason: `${root}: ${(error as Error).message}` };
     }
-    return /^nfs/.test(mountFsType(this.opts.archiveRoot) ?? "");
+    if (!st.isDirectory() || fs.realpathSync(root) !== root) {
+      return { ok: false, reason: `${root} is not a plain directory path` };
+    }
+    if (this.opts.requireNfs && !(mountFsType(root) ?? "").startsWith("nfs")) {
+      return { ok: false, reason: `${root} is not a mounted NFS share` };
+    }
+    return { ok: true, dev: st.dev };
   }
 }
 
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function isOrcaWorktree(value: unknown): value is OrcaWorktree {
+  if (!isRecord(value) || typeof value.path !== "string") return false;
+  if (value.liveTerminalCount !== undefined && typeof value.liveTerminalCount !== "number") return false;
+  const { agents } = value;
+  return agents === undefined || (Array.isArray(agents) && agents.every((a) => isRecord(a) && typeof a.state === "string"));
+}
+
+// The worktree list, or null unless Orca returned a complete, well-formed one.
+function orcaWorktrees(parsed: unknown): OrcaWorktree[] | null {
+  if (!isRecord(parsed) || !isRecord(parsed.result) || parsed.result.truncated === true) return null;
+  const list = parsed.result.worktrees;
+  return Array.isArray(list) && list.every(isOrcaWorktree) ? list : null;
+}
+
 function lstatOrNull(p: string): fs.Stats | null {
-  try {
-    return fs.lstatSync(p);
-  } catch {
-    return null;
-  }
+  return fs.lstatSync(p, { throwIfNoEntry: false }) ?? null;
+}
+
+function idOf(st: fs.Stats): string {
+  return `${st.dev}:${st.ino}`;
 }
 
 function trackedUnderTmp(repo: string): string[] | null {
@@ -252,57 +327,69 @@ function trackedUnderTmp(repo: string): string[] | null {
     .map((p) => p.replace(/^\.tmp\//, ""));
 }
 
-function findJunk(tmp: string): string[] {
-  const junk: string[] = [];
-  const walk = (rel: string): void => {
-    for (const e of fs.readdirSync(path.join(tmp, rel), { withFileTypes: true })) {
-      const child = rel ? path.join(rel, e.name) : e.name;
-      if (e.isDirectory()) {
-        if (JUNK_DIRS.has(e.name) || fs.existsSync(path.join(tmp, child, "CACHEDIR.TAG"))) junk.push(child);
-        else walk(child);
-      } else if (e.isFile() && JUNK_FILE.test(e.name)) {
-        junk.push(child);
-      }
-    }
-  };
-  walk("");
-  return junk;
+function isTracked(tracked: string[], rel: string): boolean {
+  return tracked.some((t) => t === rel || t.startsWith(`${rel}/`));
 }
 
-function listTree(abs: string): Entry[] {
-  const out: Entry[] = [];
-  const visit = (p: string, rel: string): void => {
-    const st = fs.lstatSync(p);
-    const type = st.isSymbolicLink() ? "link" : st.isDirectory() ? "dir" : "file";
-    out.push({ rel, size: type === "file" ? st.size : 0, mtimeMs: st.mtimeMs, type });
-    if (type === "dir") {
-      for (const name of fs.readdirSync(p).sort()) visit(path.join(p, name), rel ? path.join(rel, name) : name);
-    }
-  };
-  visit(abs, "");
-  return out;
+function referenced(repo: string, name: string): boolean {
+  const r = spawnSync("git", ["-C", repo, "grep", "-q", "-I", "-F", "-e", `.tmp/${name}`, "--"]);
+  return r.status !== 1;
 }
 
-function newestMtime(abs: string): number {
-  return listTree(abs).reduce((m, e) => Math.max(m, e.mtimeMs), 0);
+function isValidCacheTag(dir: string): boolean {
+  const tag = path.join(dir, "CACHEDIR.TAG");
+  if (!lstatOrNull(tag)?.isFile()) return false;
+  const fd = fs.openSync(tag, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW);
+  try {
+    const buf = Buffer.alloc(CACHEDIR_SIGNATURE.length);
+    fs.readSync(fd, buf, 0, buf.length, 0);
+    return buf.toString("latin1") === CACHEDIR_SIGNATURE;
+  } finally {
+    fs.closeSync(fd);
+  }
 }
 
-function totalSize(abs: string): number {
-  return listTree(abs).reduce((n, e) => n + e.size, 0);
+// Newest modification or access time of the files below an entry; directory times are left
+// out once a directory has entries, since removing a cache inside one changes them.
+function scanEntry(base: string, rel: string): Scan {
+  const abs = path.join(base, rel);
+  const st = fs.lstatSync(abs);
+  if (!st.isDirectory()) {
+    return { newest: Math.max(st.mtimeMs, st.atimeMs), bytes: st.size, pinned: null, caches: [] };
+  }
+  const names = fs.readdirSync(abs);
+  const scan: Scan = { newest: st.mtimeMs, bytes: 0, pinned: null, caches: [] };
+  if (names.includes(".git")) scan.pinned = "holds a Git checkout";
+  else if (names.includes(KEEP_MARKER)) scan.pinned = `pinned by ${KEEP_MARKER}`;
+  if (scan.pinned) return scan;
+  if (names.length > 0) scan.newest = 0;
+  for (const name of names) {
+    const child = scanEntry(base, path.join(rel, name));
+    scan.newest = Math.max(scan.newest, child.newest);
+    scan.bytes += child.bytes;
+    scan.pinned ??= child.pinned;
+    scan.caches.push(...child.caches);
+  }
+  if (!scan.pinned && (CACHE_NAMES.has(path.basename(rel)) || isValidCacheTag(abs))) {
+    scan.caches = [{ rel, id: idOf(st), bytes: scan.bytes, newest: scan.newest }];
+  }
+  return scan;
 }
 
-function sameTree(a: Entry[], b: Entry[]): boolean {
-  if (a.length !== b.length) return false;
-  return a.every((e, i) => {
-    const o = b[i];
-    return e.rel === o.rel && e.type === o.type && e.size === o.size && e.mtimeMs === o.mtimeMs;
-  });
+function manifestText(repo: string, archive: string, listing: string): string {
+  const rows = [
+    `# archive\t${path.basename(archive)}\tsha256=${sha256(archive)}`,
+    `# extraction root\t${repo}`,
+    "# original path\tarchive member\ttype\tsize\tsha256\tlink target",
+  ];
+  for (const line of listing.split("\n").filter(Boolean)) {
+    rows.push(`${path.join(repo, line.split("\t")[0])}\t${line}`);
+  }
+  return `${rows.join("\n")}\n`;
 }
 
-function removeInside(tmp: string, abs: string): void {
-  const rel = path.relative(tmp, abs);
-  if (!rel || rel.startsWith("..") || path.isAbsolute(rel)) throw new Error(`refusing to remove ${abs}`);
-  fs.rmSync(abs, { recursive: true, force: true });
+function helper(args: string[]): { status: number | null; stdout: string; stderr: string } {
+  return spawnSync("python3", ["-I", HELPER, ...args], { encoding: "utf8" });
 }
 
 function mainRepoName(repo: string): string {
@@ -313,18 +400,12 @@ function mainRepoName(repo: string): string {
   return common ? path.basename(path.dirname(common)) : path.basename(repo);
 }
 
-function uniqueBase(destDir: string, base: string): string {
-  let candidate = base;
-  for (let i = 1; fs.existsSync(path.join(destDir, `${candidate}.tar.zst`)); i++) candidate = `${base}-${i}`;
-  return candidate;
-}
-
 function sha256(file: string): string {
   const hash = createHash("sha256");
   const buf = Buffer.alloc(1 << 20);
   const fd = fs.openSync(file, "r");
   try {
-    for (let n; (n = fs.readSync(fd, buf, 0, buf.length, null)) > 0; ) hash.update(buf.subarray(0, n));
+    for (let n = fs.readSync(fd, buf); n > 0; n = fs.readSync(fd, buf)) hash.update(buf.subarray(0, n));
   } finally {
     fs.closeSync(fd);
   }
@@ -333,18 +414,17 @@ function sha256(file: string): string {
 
 function run(cmd: string, args: string[]): void {
   const r = spawnSync(cmd, args, { encoding: "utf8" });
-  if (r.status !== 0) throw new Error(`${cmd} exited ${r.status}: ${(r.stderr || "").trim().slice(-500)}`);
+  if (r.status !== 0) throw new Error(`${cmd} exited ${r.status}: ${r.stderr.trim().slice(-500)}`);
 }
 
 function mountFsType(target: string): string | null {
-  const real = fs.realpathSync(target);
   let best: { point: string; type: string } | null = null;
   for (const line of fs.readFileSync("/proc/self/mountinfo", "utf8").split("\n")) {
     const fields = line.split(" ");
     const sep = fields.indexOf("-");
     if (sep < 0) continue;
-    const point = fields[4].replace(/\\040/g, " ");
-    const inside = real === point || real.startsWith(point === "/" ? "/" : `${point}/`);
+    const point = fields[4].replaceAll(String.raw`\040`, " ");
+    const inside = target === point || target.startsWith(point === "/" ? "/" : `${point}/`);
     if (inside && (!best || point.length >= best.point.length)) best = { point, type: fields[sep + 1] };
   }
   return best?.type ?? null;
@@ -373,6 +453,7 @@ export function parseArgs(argv: string[], env: NodeJS.ProcessEnv = process.env):
     logFile: path.join(state, "tmp-sweep/log"),
     stagingDir: path.join(cache, "tmp-sweep"),
     requireNfs: env.TMP_SWEEP_REQUIRE_NFS !== "0",
+    orca: env.ORCA_CLI_COMMAND || "orca-ide",
     now: env.TMP_SWEEP_NOW ? Date.parse(env.TMP_SWEEP_NOW) : Date.now(),
   };
   const days = (v: string | undefined): number => {
@@ -394,7 +475,7 @@ export function parseArgs(argv: string[], env: NodeJS.ProcessEnv = process.env):
 
 if (import.meta.main) {
   if (process.argv.includes("-h") || process.argv.includes("--help")) {
-    console.log(USAGE);
+    process.stdout.write(`${USAGE}\n`);
     process.exit(0);
   }
   let opts: Options;

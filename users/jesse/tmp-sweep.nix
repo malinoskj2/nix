@@ -1,9 +1,10 @@
-{ pkgs, ... }:
+{ config, pkgs, ... }:
 {
   systemd.user.services.tmp-sweep = {
     Unit.Description = "Clean and archive stale .tmp files in Orca worktrees and projects";
     Service = {
       Type = "oneshot";
+      Environment = "ORCA_CLI_COMMAND=${config.home.profileDirectory}/bin/orca-ide";
       ExecStart = "${pkgs.tmp-sweep}/bin/tmp-sweep";
       Nice = 10;
       IOSchedulingClass = "idle";

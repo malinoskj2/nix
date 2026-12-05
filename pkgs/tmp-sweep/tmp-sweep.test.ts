@@ -8,15 +8,10 @@ import { parseArgs, Sweeper } from "./tmp-sweep.ts";
 
 const NOW = Date.parse("2026-06-01T00:00:00Z");
 const DAY = 24 * 60 * 60 * 1000;
+const TAG = "Signature: 8a477f597d28d172789f06886806bc55\n";
 
 function git(cwd: string, ...args: string[]): void {
   execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@t", ...args], { cwd, stdio: "ignore" });
-}
-
-function put(file: string, content: string, ageDays: number): void {
-  fs.mkdirSync(path.dirname(file), { recursive: true });
-  fs.writeFileSync(file, content);
-  age(file, ageDays);
 }
 
 function age(p: string, ageDays: number): void {
@@ -29,7 +24,14 @@ function ageTree(p: string, ageDays: number): void {
   age(p, ageDays);
 }
 
-function fixture() {
+function put(file: string, content: string, ageDays: number): string {
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, content);
+  age(file, ageDays);
+  return file;
+}
+
+function fixture(orcaJson = '{"result":{"worktrees":[]}}') {
   const base = fs.mkdtempSync(path.join(os.tmpdir(), "tmp-sweep-"));
   const root = path.join(base, "workspaces");
   const archive = path.join(base, "archive");
@@ -42,107 +44,236 @@ function fixture() {
   git(main, "commit", "-qm", "init");
   const repo = path.join(root, "proj", "wt");
   git(main, "worktree", "add", "-q", "-b", "wt", repo);
-  put(path.join(repo, "outside-old.png"), "keep", 90);
+  const orca = path.join(base, "orca");
+  fs.writeFileSync(path.join(base, "orca.json"), orcaJson.replaceAll("REPO", repo));
+  fs.writeFileSync(orca, `#!/bin/sh\ncat '${path.join(base, "orca.json")}'\n`, { mode: 0o755 });
   const tmp = path.join(repo, ".tmp");
-  put(path.join(tmp, "e2e/test-results/run/trace.zip"), "old junk", 10);
-  put(path.join(tmp, "fresh/test-results/a.txt"), "young junk", 2);
-  put(path.join(tmp, "pkg/__pycache__/m.pyc"), "old pyc", 8);
-  put(path.join(tmp, "cargo/CACHEDIR.TAG"), "Signature: 8a477f597d28d172789f06886806bc55", 9);
-  put(path.join(tmp, "shots/old.png"), "old shot", 45);
-  put(path.join(tmp, "recent.png"), "recent", 3);
-  put(path.join(tmp, "notes/plan.md"), "tracked", 60);
-  put(path.join(tmp, "notes/scratch.md"), "untracked beside tracked", 60);
-  put(path.join(tmp, "old-report.md"), "report", 40);
-  fs.symlinkSync(path.join(repo, "outside-old.png"), path.join(tmp, "link-out"));
-  git(repo, "add", "-f", ".tmp/notes/plan.md");
-  git(repo, "commit", "-qm", "notes");
-  ageTree(path.join(tmp, "e2e"), 10);
-  ageTree(path.join(tmp, "pkg"), 8);
-  ageTree(path.join(tmp, "cargo"), 9);
-  ageTree(path.join(tmp, "shots"), 45);
-  ageTree(path.join(tmp, "notes"), 60);
-  age(path.join(tmp, "link-out"), 50);
-  return { base, root, archive, repo, tmp };
+  fs.mkdirSync(tmp);
+  return { base, root, archive, repo, tmp, orca };
 }
 
-function options(f: ReturnType<typeof fixture>, extra: string[] = []) {
-  const opts = parseArgs(["--root", f.root, "--archive-root", f.archive, ...extra], {
+type Fixture = ReturnType<typeof fixture>;
+
+function options(f: Fixture, extra: string[] = []) {
+  return parseArgs(["--root", f.root, "--archive-root", f.archive, ...extra], {
     HOME: f.base,
     TMP_SWEEP_REQUIRE_NFS: "0",
     TMP_SWEEP_NOW: new Date(NOW).toISOString(),
+    ORCA_CLI_COMMAND: f.orca,
   });
-  return opts;
 }
 
-function snapshot(dir: string): string[] {
-  return (fs.readdirSync(dir, { recursive: true }) as string[]).sort();
+function populate(f: Fixture): void {
+  put(path.join(f.repo, "outside-old.png"), "keep", 90);
+  put(path.join(f.tmp, "pkg/__pycache__/m.pyc"), "old pyc", 8);
+  put(path.join(f.tmp, "pkg/mod.py"), "source", 40);
+  put(path.join(f.tmp, "cargo/CACHEDIR.TAG"), TAG, 9);
+  put(path.join(f.tmp, "cargo/debug/bin"), "binary", 9);
+  put(path.join(f.tmp, "fake/CACHEDIR.TAG"), "not a cache declaration", 40);
+  put(path.join(f.tmp, "fake/valuable.png"), "valuable", 40);
+  put(path.join(f.tmp, "e2e/test-results/run/trace.zip"), "evidence", 40);
+  put(path.join(f.tmp, "fresh/__pycache__/a.pyc"), "young cache", 2);
+  put(path.join(f.tmp, "shots/old.png"), "old shot", 45);
+  put(path.join(f.tmp, "recent.png"), "recent", 3);
+  put(path.join(f.tmp, "notes/plan.md"), "tracked", 60);
+  put(path.join(f.tmp, "notes/scratch.md"), "untracked beside tracked", 60);
+  put(path.join(f.tmp, "pinned/ref.png"), "reference", 60);
+  put(path.join(f.tmp, "pinned/.tmp-sweep-keep"), "", 60);
+  put(path.join(f.tmp, "named.png"), "used by the app", 60);
+  put(path.join(f.repo, "app.txt"), "loads .tmp/named.png", 0);
+  put(path.join(f.tmp, "nested/test-results/source.txt"), "tracked in nested", 60);
+  put(path.join(f.tmp, "nested/__pycache__/x.pyc"), "nested cache", 60);
+  git(path.join(f.tmp, "nested"), "init", "-q");
+  git(path.join(f.tmp, "nested"), "add", "test-results/source.txt");
+  fs.symlinkSync(path.join(f.repo, "outside-old.png"), path.join(f.tmp, "link-out"));
+  git(f.repo, "add", "-f", ".tmp/notes/plan.md", "app.txt");
+  git(f.repo, "commit", "-qm", "notes");
+  for (const [dir, days] of [
+    ["pkg", 40],
+    ["cargo", 9],
+    ["fake", 40],
+    ["e2e", 40],
+    ["shots", 45],
+    ["notes", 60],
+    ["pinned", 60],
+    ["nested", 60],
+  ] as const) {
+    ageTree(path.join(f.tmp, dir), days);
+  }
+  age(path.join(f.tmp, "pkg/__pycache__/m.pyc"), 8);
+  age(path.join(f.tmp, "link-out"), 50);
 }
 
-test("dry run changes nothing and logs nothing", () => {
+function archiveDir(f: Fixture): string {
+  return path.join(f.archive, "proj", "tmp-sweep", "wt");
+}
+
+function members(f: Fixture): string {
+  const dest = archiveDir(f);
+  const tar = fs.readdirSync(dest).find((n) => n.endsWith(".tar.zst"));
+  assert.ok(tar, "archive written");
+  return execFileSync("tar", ["--zstd", "-tf", path.join(dest, tar)], { encoding: "utf8" });
+}
+
+function exists(f: Fixture, rel: string): boolean {
+  return fs.lstatSync(path.join(f.tmp, rel), { throwIfNoEntry: false }) !== undefined;
+}
+
+function strip(lines: string[]): string[] {
+  return lines.map((l) => l.replace(/^\[dry-run\] /, "")).filter((l) => !/^(?:archived|removed|done)/.test(l));
+}
+
+test("dry run changes nothing and plans what the real run does", () => {
   const f = fixture();
-  const before = snapshot(f.repo);
-  const s = new Sweeper(options(f, ["--dry-run"]));
-  assert.equal(s.run(), 0);
-  assert.deepEqual(snapshot(f.repo), before);
+  populate(f);
+  const before = fs.readdirSync(f.repo, { recursive: true }).sort();
+  const dry = new Sweeper(options(f, ["--dry-run"]));
+  assert.equal(dry.run(), 0);
+  assert.deepEqual(fs.readdirSync(f.repo, { recursive: true }).sort(), before);
   assert.deepEqual(fs.readdirSync(f.archive), []);
   assert.ok(!fs.existsSync(path.join(f.base, ".local/state/tmp-sweep/log")));
-  assert.ok(s.lines.some((l) => l.includes("delete junk") && l.includes("e2e/test-results")));
-  assert.ok(s.lines.some((l) => l.includes("would archive")));
+  assert.ok(dry.lines.some((l) => l.includes(": eligible")));
+  const real = new Sweeper(options(f));
+  assert.equal(real.run(), 0);
+  assert.deepEqual(strip(dry.lines), strip(real.lines));
 });
 
-test("deletes old junk, archives stale entries and keeps the rest", () => {
+test("deletes only real caches and archives the rest of what is stale", () => {
   const f = fixture();
-  const s = new Sweeper(options(f));
-  assert.equal(s.run(), 0);
+  populate(f);
+  assert.equal(new Sweeper(options(f)).run(), 0);
 
-  assert.ok(!fs.existsSync(path.join(f.tmp, "e2e/test-results")));
-  assert.ok(!fs.existsSync(path.join(f.tmp, "pkg/__pycache__")));
-  assert.ok(!fs.existsSync(path.join(f.tmp, "cargo")));
-  assert.ok(fs.existsSync(path.join(f.tmp, "fresh/test-results/a.txt")), "young junk kept");
-  assert.ok(fs.existsSync(path.join(f.tmp, "recent.png")), "recent file kept");
-  assert.ok(fs.existsSync(path.join(f.tmp, "notes/plan.md")), "tracked file kept");
-  assert.ok(fs.existsSync(path.join(f.tmp, "notes/scratch.md")), "entry holding tracked files kept");
-  assert.ok(!fs.existsSync(path.join(f.tmp, "shots")), "stale entry archived");
-  assert.ok(!fs.existsSync(path.join(f.tmp, "old-report.md")));
-  assert.ok(!fs.lstatSync(path.join(f.tmp), { throwIfNoEntry: false })?.isSymbolicLink());
+  assert.ok(!exists(f, "pkg/__pycache__"), "old __pycache__ deleted");
+  assert.ok(exists(f, "pkg/mod.py"), "an entry whose cache was used recently stays");
+  assert.ok(!exists(f, "cargo"), "valid CACHEDIR.TAG directory deleted");
+  assert.ok(exists(f, "fresh/__pycache__/a.pyc"), "young cache kept");
+  assert.ok(exists(f, "recent.png"));
+  assert.ok(exists(f, "notes/plan.md") && exists(f, "notes/scratch.md"), "entry holding tracked files kept");
+  assert.ok(exists(f, "pinned/ref.png"), "pinned entry kept");
+  assert.ok(exists(f, "named.png"), "entry named in a tracked file kept");
+  assert.ok(exists(f, "nested/test-results/source.txt"), "nested checkout kept");
+  assert.ok(exists(f, "nested/__pycache__/x.pyc"), "nothing deleted inside a nested checkout");
   assert.ok(fs.existsSync(path.join(f.repo, "outside-old.png")), "files outside .tmp untouched");
-  assert.ok(!fs.existsSync(path.join(f.tmp, "link-out")), "stale symlink archived, not followed");
+  for (const gone of ["shots", "fake", "e2e", "link-out"]) assert.ok(!exists(f, gone), `${gone} archived`);
 
-  const dest = path.join(f.archive, "proj", "tmp-sweep", "wt");
-  const files = fs.readdirSync(dest).sort();
-  assert.equal(files.length, 2);
-  const archive = files.find((n) => n.endsWith(".tar.zst"))!;
-  const manifest = fs.readFileSync(path.join(dest, files.find((n) => n.endsWith(".manifest.tsv"))!), "utf8");
+  const list = members(f);
+  for (const m of [".tmp/shots/old.png", ".tmp/fake/valuable.png", ".tmp/e2e/test-results/run/trace.zip", ".tmp/link-out"]) {
+    assert.match(list, new RegExp(`^${m.replaceAll(".", String.raw`\.`)}$`, "m"));
+  }
+  assert.doesNotMatch(list, /notes|recent|fresh|pinned|named|nested|__pycache__/);
+  const manifestName = fs.readdirSync(archiveDir(f)).find((n) => n.endsWith(".manifest.tsv"));
+  assert.ok(manifestName);
+  const manifest = fs.readFileSync(path.join(archiveDir(f), manifestName), "utf8");
   assert.match(manifest, /sha256=[0-9a-f]{64}/);
-  assert.match(manifest, /\.tmp\/shots\/old\.png\tfile\t8\t/);
-  const members = execFileSync("tar", ["--zstd", "-tf", path.join(dest, archive)], { encoding: "utf8" });
-  assert.match(members, /^\.tmp\/shots\/old\.png$/m);
-  assert.match(members, /^\.tmp\/old-report\.md$/m);
-  assert.match(members, /^\.tmp\/link-out$/m);
-  assert.doesNotMatch(members, /notes|recent|fresh/);
-
+  assert.match(manifest, /\.tmp\/shots\/old\.png\tfile\t8\t[0-9a-f]{64}/);
   const log = fs.readFileSync(path.join(f.base, ".local/state/tmp-sweep/log"), "utf8");
   assert.match(log, /archived to/);
-  assert.match(log, /delete junk/);
+  assert.match(log, /delete cache/);
 });
 
-test("keeps originals when the archive root is not NFS", () => {
+test("a checkout pinned with a marker in .tmp is left alone", () => {
   const f = fixture();
-  const opts = options(f);
-  opts.requireNfs = true;
-  assert.equal(new Sweeper(opts).run(), 0);
-  assert.ok(fs.existsSync(path.join(f.tmp, "shots/old.png")));
-  assert.ok(!fs.existsSync(path.join(f.tmp, "e2e/test-results")), "junk still cleaned");
+  put(path.join(f.tmp, "shots/old.png"), "old", 45);
+  put(path.join(f.tmp, "__pycache__/a.pyc"), "old", 45);
+  put(path.join(f.tmp, ".tmp-sweep-keep"), "", 45);
+  ageTree(f.tmp, 45);
+  assert.equal(new Sweeper(options(f)).run(), 0);
+  assert.ok(exists(f, "shots/old.png") && exists(f, "__pycache__/a.pyc"));
+});
+
+test("archiving waits for a live Orca agent and for a readable Orca", () => {
+  for (const json of ['{"result":{"worktrees":[{"path":"REPO","liveTerminalCount":1}]}}', "not json"]) {
+    const f = fixture(json);
+    put(path.join(f.tmp, "shots/old.png"), "old", 45);
+    ageTree(path.join(f.tmp, "shots"), 45);
+    assert.equal(new Sweeper(options(f)).run(), 0);
+    assert.ok(exists(f, "shots/old.png"));
+    assert.deepEqual(fs.readdirSync(f.archive), []);
+  }
+});
+
+test("keeps originals when the archive root is not NFS or not a plain path", () => {
+  const f = fixture();
+  put(path.join(f.tmp, "shots/old.png"), "old", 45);
+  ageTree(path.join(f.tmp, "shots"), 45);
+  const nfs = options(f);
+  nfs.requireNfs = true;
+  const s = new Sweeper(nfs);
+  assert.equal(s.run(), 0);
+  assert.ok(s.lines.some((l) => l.includes("not eligible")));
+  const linked = options(f);
+  linked.archiveRoot = path.join(f.base, "archive-link");
+  fs.symlinkSync(f.archive, linked.archiveRoot);
+  assert.equal(new Sweeper(linked).run(), 0);
+  assert.ok(exists(f, "shots/old.png"));
   assert.deepEqual(fs.readdirSync(f.archive), []);
+});
+
+test("refuses a destination that leaves the archive root through a symlink", () => {
+  const f = fixture();
+  put(path.join(f.tmp, "shots/old.png"), "old", 45);
+  ageTree(path.join(f.tmp, "shots"), 45);
+  const elsewhere = path.join(f.base, "local");
+  fs.mkdirSync(elsewhere);
+  fs.symlinkSync(elsewhere, path.join(f.archive, "proj"));
+  const s = new Sweeper(options(f));
+  assert.equal(s.run(), 1);
+  assert.ok(exists(f, "shots/old.png"));
+  assert.deepEqual(fs.readdirSync(elsewhere), []);
+});
+
+test("an ancestor swapped for a symlink before removal deletes nothing outside .tmp", () => {
+  const f = fixture();
+  put(path.join(f.tmp, "parent/__pycache__/x.pyc"), "cache", 10);
+  ageTree(path.join(f.tmp, "parent"), 10);
+  const outside = path.join(f.base, "outside");
+  put(path.join(outside, "__pycache__/valuable"), "keep", 0);
+  const s = new Sweeper(options(f));
+  const log = s.log.bind(s);
+  s.log = (line: string): void => {
+    log(line);
+    if (line.startsWith("delete cache ")) {
+      fs.renameSync(path.join(f.tmp, "parent"), path.join(f.tmp, "saved"));
+      fs.symlinkSync(outside, path.join(f.tmp, "parent"));
+    }
+  };
+  assert.equal(s.run(), 1);
+  assert.ok(fs.existsSync(path.join(outside, "__pycache__/valuable")));
+});
+
+test("keeps entries whose content changes or that become tracked during the transfer", () => {
+  const f = fixture();
+  const changed = put(path.join(f.tmp, "a/changed.bin"), "old!", 45);
+  const staged = put(path.join(f.tmp, "a/staged.bin"), "old!", 45);
+  const same = put(path.join(f.tmp, "a/same.bin"), "old!", 45);
+  ageTree(path.join(f.tmp, "a"), 45);
+  const s = new Sweeper(options(f));
+  const log = s.log.bind(s);
+  s.log = (line: string): void => {
+    log(line);
+    if (line.startsWith("archived to ")) {
+      fs.writeFileSync(changed, "NEW!");
+      age(changed, 45);
+      git(f.repo, "add", "-f", ".tmp/a/staged.bin");
+    }
+  };
+  assert.equal(s.run(), 0);
+  assert.equal(fs.readFileSync(changed, "utf8"), "NEW!");
+  assert.ok(fs.existsSync(staged));
+  assert.ok(!fs.existsSync(same));
+  assert.ok(s.lines.some((l) => l.includes("content differs from the archive")));
+  assert.ok(s.lines.some((l) => l.includes("tracked by git")));
 });
 
 test("keeps originals when the transfer fails", () => {
   const f = fixture();
+  put(path.join(f.tmp, "shots/old.png"), "old", 45);
+  ageTree(path.join(f.tmp, "shots"), 45);
   fs.writeFileSync(path.join(f.archive, "proj"), "not a directory");
   const s = new Sweeper(options(f));
   assert.equal(s.run(), 1);
   assert.ok(s.lines.some((l) => l.includes("originals kept")));
-  assert.ok(fs.existsSync(path.join(f.tmp, "shots/old.png")));
+  assert.ok(exists(f, "shots/old.png"));
 });
 
 test("rejects bad arguments", () => {

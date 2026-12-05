@@ -1,6 +1,7 @@
 # GPU
 
 - Reserve through the shared scheduler before models, GPU rendering, GPU-heavy tests or games: `gpu-run --vram <peak> --name "<job>" -- cmd` (or `--exclusive` when the peak is unknown), `gpu-game` for games, `gpu-decode` for NVDEC decoding. Browsers and compositors need none; inside a lease (`GPU_LEASE_ID` set) don't nest one.
+- Keep the reserved command running under its reservation through unloading and GPU cleanup; never detach a server or model process from its lease, since paused or orphaned processes still hold VRAM.
 - As an Orca worker, queue with `gpu-run --background --wake-on-grant` and end your turn; elsewhere run `gpu-run` as a background command.
 - Never bypass the scheduler, touch its leases or stop someone else's job. If it is unavailable, report it and stop GPU work.
 - The `gpu` skill has budgets, decode limits and CPU fallbacks.
