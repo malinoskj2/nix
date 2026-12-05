@@ -4,17 +4,30 @@ import { createServer } from "node:net";
 import type { Server, Socket } from "node:net";
 import { join } from "node:path";
 import { TextDecoder } from "node:util";
-import { clip, isObject, MAX_LINE, Refused } from "./protocol.ts";
+import { clip, isObject, MAX_LINE, Refused, string } from "./protocol.ts";
 import type { JsonObject, Log } from "./protocol.ts";
 
 const MAX_REQUESTS = 4;
+const MAX_CONNECTIONS = 16;
 const READ_DEADLINE = 30_000;
 const IDLE_TIMEOUT = 60_000;
+const MAX_SMALL_REQUEST = 256 * 1024;
+const LARGE_OPS = new Set(["evidence"]);
 
-async function readRequest(socket: Socket, deadline: number): Promise<JsonObject> {
+// Requests are buffered whole, so the bytes held across every socket share one budget.
+const MAX_BUFFERED = 48 * 1024 * 1024;
+let buffered = 0;
+
+interface Received {
+  readonly request: JsonObject;
+  readonly size: number;
+}
+
+async function readRequest(socket: Socket, deadline: number): Promise<Received> {
   return new Promise((resolve, reject) => {
     const chunks: Buffer[] = [];
     let size = 0;
+    let held = 0;
     const expires = performance.now() + deadline;
     const timer = setTimeout(() => finish(new Refused("request not received in time")), deadline);
 
@@ -24,6 +37,8 @@ async function readRequest(socket: Socket, deadline: number): Promise<JsonObject
       socket.off("end", onEnd);
       socket.off("close", onClose);
       socket.pause();
+      buffered -= held;
+      held = 0;
       if (error) {
         reject(error);
         return;
@@ -34,7 +49,7 @@ async function readRequest(socket: Socket, deadline: number): Promise<JsonObject
         const line = newline < 0 ? bytes : bytes.subarray(0, newline);
         const request: unknown = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(line) || "{}");
         if (!isObject(request)) throw new Refused("bad request: expected a JSON object");
-        resolve(request);
+        resolve({ request, size });
       } catch (cause) {
         reject(cause instanceof Refused ? cause : new Refused("bad request: invalid JSON"));
       }
@@ -50,6 +65,12 @@ async function readRequest(socket: Socket, deadline: number): Promise<JsonObject
         finish(new Refused("request too long"));
         return;
       }
+      if (buffered + chunk.length > MAX_BUFFERED) {
+        finish(new Refused("the GitHub broker is busy; try again shortly"));
+        return;
+      }
+      buffered += chunk.length;
+      held += chunk.length;
       chunks.push(chunk);
       if (chunk.includes(10)) finish();
     }
@@ -72,7 +93,7 @@ type Operation = (request: JsonObject) => JsonObject | Promise<JsonObject>;
 
 export function createListener(agent: string, operation: Operation, log: Log, deadline: number): Server {
   let active = 0;
-  return createServer({ allowHalfOpen: true }, (socket) => {
+  const server = createServer({ allowHalfOpen: true }, (socket) => {
     const destroy = () => {
       socket.destroy();
     };
@@ -88,9 +109,10 @@ export function createListener(agent: string, operation: Operation, log: Log, de
 
     active++;
     let request: JsonObject = {};
-    void readRequest(socket, deadline).then(async (parsed) => {
-      request = parsed;
-      return operation(parsed);
+    void readRequest(socket, deadline).then(async (received) => {
+      request = received.request;
+      if (received.size > MAX_SMALL_REQUEST && !LARGE_OPS.has(string(request["op"]))) throw new Refused("request too long");
+      return operation(received.request);
     }).then(respond, (error: unknown) => {
       let reason = "internal error";
       if (error instanceof Refused) reason = error.message;
@@ -102,6 +124,8 @@ export function createListener(agent: string, operation: Operation, log: Log, de
       active--;
     }).catch(destroy);
   });
+  server.maxConnections = MAX_CONNECTIONS;
+  return server;
 }
 
 export async function listen(server: Server, path: string): Promise<void> {

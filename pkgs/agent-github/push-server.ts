@@ -10,6 +10,8 @@ import type { Log } from "./protocol.ts";
 import { listen } from "./socket-server.ts";
 
 const MAX_REQUESTS = 2;
+const MAX_CONNECTIONS = 8;
+const REPLY_TIMEOUT = 60_000;
 
 function pushConfig(config: Config, bot: BotConfig): Record<string, unknown> {
   return {
@@ -23,7 +25,11 @@ function pushConfig(config: Config, bot: BotConfig): Record<string, unknown> {
   };
 }
 
-async function dispatch(push: Push, request: Record<string, unknown>, reader: SocketReader, record: (repo: string, tip: string) => void) {
+export type Pusher = Pick<Push, "prepare" | "admit" | "push">;
+
+// Only a push this broker scanned and made marks the tip as broker-pushed; a branch already at the
+// tip may hold commits that came from anywhere.
+export async function dispatch(push: Pusher, request: Record<string, unknown>, reader: Pick<SocketReader, "bundle">, record: (repo: string, tip: string) => void): Promise<object> {
   const op = request["op"];
   if (op === "prepare") return push.prepare(request);
   if (op !== "push") throw new PushRefused("unknown op");
@@ -42,7 +48,7 @@ async function dispatch(push: Push, request: Record<string, unknown>, reader: So
       await file.close();
     }
     const result = await push.push(target, bundle);
-    record(target.repo, target.tip);
+    if (result.pushed === true) record(target.repo, target.tip);
     return result;
   } finally {
     await rm(directory, { recursive: true, force: true });
@@ -60,7 +66,10 @@ export async function servePush({ root, config, bot, log, record }: {
   let active = 0;
   const server = createServer({ allowHalfOpen: true }, (socket: Socket) => {
     socket.on("error", () => { socket.destroy(); });
-    const reply = (value: object) => { socket.end(`${JSON.stringify(value)}\n`, () => { socket.destroy(); }); };
+    const reply = (value: object) => {
+      socket.setTimeout(REPLY_TIMEOUT, () => { socket.destroy(); });
+      socket.end(`${JSON.stringify(value)}\n`, () => { socket.destroy(); });
+    };
     if (active >= MAX_REQUESTS) {
       reply({ ok: false, error: "the GitHub broker's push is busy; try again shortly" });
       return;
@@ -82,6 +91,7 @@ export async function servePush({ root, config, bot, log, record }: {
       }
     })().finally(() => { active--; });
   });
+  server.maxConnections = MAX_CONNECTIONS;
   await mkdir(join(root, "agent", bot.bot), { recursive: true });
   await listen(server, join(root, "agent", bot.bot, "push.sock"));
   return server;

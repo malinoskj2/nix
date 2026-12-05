@@ -86,9 +86,32 @@ in
       description = "Seconds between the broker's backstop polls of every repository; 0 polls only on demand.";
     };
     requiredChecks = lib.mkOption {
-      type = lib.types.listOf lib.types.str;
+      type = lib.types.listOf (
+        lib.types.either lib.types.str (
+          lib.types.submodule {
+            options = {
+              name = lib.mkOption {
+                type = lib.types.str;
+                description = "Check run name.";
+              };
+              appId = lib.mkOption {
+                type = lib.types.nullOr lib.types.ints.positive;
+                default = null;
+                description = "App whose check run counts, such as 15368 for GitHub Actions; null only for a bot's own check.";
+              };
+            };
+          }
+        )
+      );
       default = [ "kanna/review" ];
-      description = "Checks that must have passed at the approved commit before Tohru's merge.";
+      example = [
+        "kanna/review"
+        {
+          name = "ci";
+          appId = 15368;
+        }
+      ];
+      description = "Checks that must have succeeded at the approved commit before Tohru's merge. A bare name counts only for the bot whose check has that name; any other check needs the App it must come from, or merges fail closed.";
     };
     protectedBranches = lib.mkOption {
       type = lib.types.listOf lib.types.str;
@@ -125,9 +148,11 @@ in
         ownerUserId
         ownerLogin
         pollInterval
-        requiredChecks
         protectedBranches
         ;
+      requiredChecks = map (
+        check: if lib.isString check then check else lib.filterAttrs (_: v: v != null) check
+      ) cfg.requiredChecks;
       evidence = if cfg.evidence.repo == null then null else cfg.evidence;
       bots = lib.mapAttrs (
         name: bot:

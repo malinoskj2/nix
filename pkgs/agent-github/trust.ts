@@ -40,7 +40,7 @@ export function actor(value: unknown): Actor | null {
 // Logins can be renamed and reused, so only numeric IDs decide; viaAppId comes from REST's
 // performed_via_github_app when GitHub reports it.
 export function classify(who: Actor | null, allow: Allowlist, viaAppId?: number): Who {
-  if (who === null || who.id === undefined) return UNTRUSTED;
+  if (who?.id === undefined) return UNTRUSTED;
   if (who.type === "User" && allow.ownerUserId !== undefined && who.id === allow.ownerUserId) return { level: "owner" };
   if (who.type === "Bot") {
     const app = allow.apps.find((entry) => entry.botUserId !== undefined && entry.botUserId === who.id);
@@ -73,18 +73,26 @@ export function judge(content: Content, allow: Allowlist): Who {
   return weakest(author, ...content.editors.map((editor) => classify(editor, allow)));
 }
 
+// A history GitHub cut short, or one with entries it wouldn't show, can't vouch for anything, so it is
+// whole only when pageInfo says there is nothing more and every entry is an object.
+export function history(connection: unknown): JsonObject[] | undefined {
+  if (!isObject(connection) || object(connection["pageInfo"])["hasNextPage"] !== false) return undefined;
+  const nodes = connection["nodes"];
+  if (!Array.isArray(nodes) || !nodes.every(isObject)) return undefined;
+  return nodes;
+}
+
 export function contentOf(node: JsonObject, viaAppId?: number): Content {
-  const editors = objects(object(node["userContentEdits"])["nodes"]).map((edit) => actor(edit["editor"]));
-  if (node["editor"] != null) editors.push(actor(node["editor"]));
+  const edits = history(node["userContentEdits"]);
+  const editors = edits === undefined ? [null] : edits.map((edit) => actor(edit["editor"]));
+  if (node["editor"] !== null && node["editor"] !== undefined) editors.push(actor(node["editor"]));
   return { author: actor(node["author"]), editors, ...(viaAppId === undefined ? {} : { viaAppId }) };
 }
 
-function timeline(node: JsonObject): JsonObject[] {
-  return objects(object(node["timelineItems"])["nodes"]);
-}
-
 export function titleTrusted(node: JsonObject, allow: Allowlist, author: Who): Who {
-  const renames = timeline(node).filter((item) => item["__typename"] === "RenamedTitleEvent");
+  const items = history(node["timelineItems"]);
+  if (items === undefined) return UNTRUSTED;
+  const renames = items.filter((item) => item["__typename"] === "RenamedTitleEvent");
   return weakest(author, ...renames.map((item) => classify(actor(item["actor"]), allow)));
 }
 
@@ -94,9 +102,10 @@ export function labels(node: JsonObject): string[] {
 
 // The owner authorises work on someone else's issue by adding agent:go; a label anyone else adds counts for nothing.
 export function ownerAuthorized(node: JsonObject, allow: Allowlist): boolean {
-  if (!labels(node).includes(GO_LABEL)) return false;
+  const items = history(node["timelineItems"]);
+  if (items === undefined || !labels(node).includes(GO_LABEL)) return false;
   let authorized = false;
-  for (const item of timeline(node)) {
+  for (const item of items) {
     const name = string(object(item["label"])["name"]);
     if (name !== GO_LABEL) continue;
     if (item["__typename"] === "LabeledEvent") authorized = classify(actor(item["actor"]), allow).level === "owner";

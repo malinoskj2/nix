@@ -1,9 +1,9 @@
-export const BOT = /^[a-z][a-z0-9-]{0,31}$/;
-export const REPO = /^[A-Za-z0-9_.-]{1,100}\/[A-Za-z0-9_.-]{1,100}$/;
-export const BRANCH = /^[A-Za-z0-9._/-]{1,100}$/;
+export const BOT = /^[a-z][\da-z-]{0,31}$/;
+export const REPO = /^[\w.-]{1,100}\/[\w.-]{1,100}$/;
+export const BRANCH = /^[\w./-]{1,100}$/;
 export const SHA = /^[0-9a-f]{40}$/;
-export const ITEM = /^[A-Za-z0-9._:-]{1,80}$/;
-export const MAX_LINE = 24 * 1024 * 1024;
+export const ITEM = /^[\w.:-]{1,80}$/;
+export const MAX_LINE = 18 * 1024 * 1024;
 
 export class Refused extends Error {}
 
@@ -39,7 +39,7 @@ export function int(value: unknown): number | undefined {
 }
 
 export function clip(text: unknown, limit = 200): string {
-  const value = text instanceof Error ? text.message : typeof text === "string" ? text : JSON.stringify(text) ?? "";
+  const value = text instanceof Error ? text.message : typeof text === "string" ? text : text === undefined ? "" : JSON.stringify(text);
   return Array.from(value.replaceAll(/[\r\n\t]+/g, " ")).slice(0, limit).join("");
 }
 

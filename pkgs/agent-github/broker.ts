@@ -28,21 +28,33 @@ async function main(): Promise<void> {
   const config = readConfig(values.config);
   const log: Log = (record) => { process.stdout.write(`${JSON.stringify({ ts: Date.now() / 1000, ...record })}\n`); };
   const state = new State(values.state);
-  const github = new GitHub(config.api);
+  const github = new GitHub(config.api, log);
   const inbox = new Inbox(config, github, state, log);
-  const ops = new Operations(config, github, inbox, state, log);
+  const ops = new Operations({ config, github, inbox, state, log });
   const bots = Object.keys(config.bots).sort();
-  await serve({ root: values.root, bots, handle: async (bot, request) => ops.handle(bot, request), log });
+  const servers = await serve({ root: values.root, bots, handle: async (bot, request) => ops.handle(bot, request), log });
   for (const bot of Object.values(config.bots)) {
     if (role(bot.bot)?.ops.includes("push") ?? false) {
-      await servePush({ root: values.root, config, bot, log, record: (repo, tip) => { ops.recordPush(repo, tip); } });
+      servers.push(await servePush({ root: values.root, config, bot, log, record: (repo, tip) => { ops.recordPush(repo, tip); } }));
     }
   }
+  let interval: NodeJS.Timeout | undefined;
   if (config.pollInterval > 0) {
-    const tick = () => { void inbox.pollAll(true).catch(() => undefined); };
+    const tick = () => {
+      inbox.pollAll({ force: true }).catch((error: unknown) => {
+        log({ event: "poll-failed", error: error instanceof Error ? error.message.slice(0, 300) : "error" });
+      });
+    };
     setTimeout(tick, 30_000).unref();
-    setInterval(tick, config.pollInterval * 1000);
+    interval = setInterval(tick, config.pollInterval * 1000);
   }
+  const stop = () => {
+    clearInterval(interval);
+    for (const server of servers) server.close();
+    ops.close().then(() => { process.exit(0); }, () => { process.exit(1); });
+  };
+  process.once("SIGTERM", stop);
+  process.once("SIGINT", stop);
   log({ event: "start", bots, pollInterval: config.pollInterval });
 }
 

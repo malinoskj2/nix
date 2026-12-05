@@ -15,9 +15,13 @@ straight into `secret` and are never written to disk. How the broker then uses t
 
 ## 2. Create the five Apps
 
-1. In a terminal on `home`, run `agent-github-setup`. It serves
-   <http://127.0.0.1:8099/> and records progress in
-   `~/.local/state/agent-github-setup/apps.json`, so you can stop and resume.
+1. In a terminal on `home`, run `sudo -v`, `secret unlock`, then
+   `agent-github-setup --owner-id <your GitHub user ID>` (from
+   `gh api user --jq .id`). It serves <http://127.0.0.1:8099/> and records progress in
+   `~/.local/state/agent-github-setup/apps.json`, so you can stop and resume. It refuses to
+   store a key unless the App GitHub created is private, owned by that user ID, and has
+   exactly its manifest's permissions and no events. A bot whose key is already stored gets
+   no button; restart with `--rotate` to replace its App.
 2. Open that page in Firefox on `home`. For each bot (Tohru, Kanna, Elma, Lucoa, Chad):
    1. Click **Create &lt;bot&gt;-bot**. GitHub shows the new App's form, already filled in
       from its manifest: private, no webhook, only the permissions in the table in
@@ -25,7 +29,8 @@ straight into `secret` and are never written to disk. How the broker then uses t
    2. Click **Create GitHub App for malinoskj2**. If GitHub says the name is taken, stop
       and tell Tohru: the slug lives in `pkgs/agent-github/manifests/` and the Nix config.
    3. GitHub returns to the setup page, which stores the key as `github-app-<bot>-key` and
-      shows an **install it** link.
+      shows an **install it** link. If `secret` fails, the page keeps the key in memory and
+      offers a link to store it again once you've fixed the cause.
    4. Follow **install it**, choose **Only select repositories**, and pick the repositories
       that bot works on (the pilot: `malinoskj2/social-hub`). For **Tohru**, also pick
       `malinoskj2/agent-evidence`: the broker writes evidence with Tohru's App. Click
@@ -80,6 +85,16 @@ ruleset**:
 - **Require status checks to pass**: `kanna/review` with **kanna-bot** as its source;
   `ci` (GitHub Actions) once the repository has that workflow; `elma/test` with
   **elma-bot** for user-facing repositories.
+
+Give the broker the same list, binding every check that isn't a bot's own to the App it must
+come from, or Tohru's merges fail closed:
+
+```nix
+agentBroker.github.requiredChecks = [
+  "kanna/review"
+  { name = "ci"; appId = 15368; } # GitHub Actions
+];
+```
 
 Also in **Settings → Actions → General**: under fork pull request workflows choose
 **Require approval for all external contributors**, and leave **Allow GitHub Actions to

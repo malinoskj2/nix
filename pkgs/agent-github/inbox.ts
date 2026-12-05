@@ -1,7 +1,8 @@
 import { readPermissions } from "./apps.ts";
+import { checkApp } from "./config.ts";
 import type { Config } from "./config.ts";
 import type { GitHub } from "./github.ts";
-import { int, isObject, object, objects, Refused, string } from "./protocol.ts";
+import { array, int, isObject, object, objects, Refused, SHA, string } from "./protocol.ts";
 import type { JsonObject, Log } from "./protocol.ts";
 import type { Event, RepoCursor, State } from "./state.ts";
 import {
@@ -10,16 +11,20 @@ import {
 import type { Allowlist, Who } from "./trust.ts";
 
 const MAX_PAGES = 10;
+const MAX_HISTORY_PAGES = 10;
 const MIN_SYNC_GAP = 60_000;
-const GITHUB_ACTIONS_APP = 15368;
 
+const PAGE = "pageInfo { hasNextPage endCursor }";
 const ACTOR = "__typename login ... on User { databaseId } ... on Bot { databaseId }";
-const EDITS = `author { ${ACTOR} } editor { ${ACTOR} } userContentEdits(first: 50) { nodes { editor { ${ACTOR} } } }`;
-const THREAD = `number title body url state createdAt ${EDITS} labels(first: 50) { nodes { name } }
-  timelineItems(last: 100, itemTypes: [LABELED_EVENT, UNLABELED_EVENT, RENAMED_TITLE_EVENT]) { nodes { __typename
+const EDIT_NODES = `nodes { editor { ${ACTOR} } }`;
+const EDITS = `author { ${ACTOR} } editor { ${ACTOR} } userContentEdits(first: 100) { ${PAGE} ${EDIT_NODES} }`;
+const TIMELINE_TYPES = "itemTypes: [LABELED_EVENT, UNLABELED_EVENT, RENAMED_TITLE_EVENT]";
+const TIMELINE_NODES = `nodes { __typename
     ... on LabeledEvent { actor { ${ACTOR} } label { name } }
     ... on UnlabeledEvent { actor { ${ACTOR} } label { name } }
-    ... on RenamedTitleEvent { actor { ${ACTOR} } } } }`;
+    ... on RenamedTitleEvent { actor { ${ACTOR} } } }`;
+const THREAD = `number title body url state createdAt ${EDITS} labels(first: 100) { ${PAGE} nodes { name } }
+  timelineItems(first: 100, ${TIMELINE_TYPES}) { ${PAGE} ${TIMELINE_NODES} }`;
 const PULL = `merged headRefName headRefOid isCrossRepository headRepository { databaseId } baseRepository { databaseId }`;
 
 const NODES = `query($ids: [ID!]!) { nodes(ids: $ids) { __typename id
@@ -29,12 +34,18 @@ const NODES = `query($ids: [ID!]!) { nodes(ids: $ids) { __typename id
   ... on PullRequestReview { state body url submittedAt commit { oid } ${EDITS} }
   ... on PullRequestReviewComment { body url path line createdAt ${EDITS} } } }`;
 
+const MORE_EDITS = `query($id: ID!, $after: String!) { node(id: $id) {
+  ... on Comment { userContentEdits(first: 100, after: $after) { ${PAGE} ${EDIT_NODES} } } } }`;
+const MORE_TIMELINE = `query($id: ID!, $after: String!) { node(id: $id) {
+  ... on Issue { timelineItems(first: 100, after: $after, ${TIMELINE_TYPES}) { ${PAGE} ${TIMELINE_NODES} } }
+  ... on PullRequest { timelineItems(first: 100, after: $after, ${TIMELINE_TYPES}) { ${PAGE} ${TIMELINE_NODES} } } } }`;
+
 const READ = `query($owner: String!, $name: String!, $number: Int!) { repository(owner: $owner, name: $name) {
-  issueOrPullRequest(number: $number) { __typename
-    ... on Issue { ${THREAD} comments(last: 50) { nodes { body url createdAt ${EDITS} } } }
-    ... on PullRequest { ${THREAD} ${PULL} comments(last: 50) { nodes { body url createdAt ${EDITS} } }
-      reviews(last: 30) { nodes { state body url submittedAt commit { oid } ${EDITS}
-        comments(first: 50) { nodes { body path line url ${EDITS} } } } } } } } }`;
+  issueOrPullRequest(number: $number) { __typename id
+    ... on Issue { ${THREAD} comments(last: 50) { totalCount nodes { id body url createdAt ${EDITS} } } }
+    ... on PullRequest { ${THREAD} ${PULL} comments(last: 50) { totalCount nodes { id body url createdAt ${EDITS} } }
+      reviews(last: 30) { totalCount nodes { id state body url submittedAt commit { oid } ${EDITS}
+        comments(first: 50) { totalCount nodes { id body path line url ${EDITS} } } } } } } } }`;
 
 export function allowlist(config: Config): Allowlist {
   return {
@@ -58,6 +69,23 @@ function viaApp(rest: JsonObject): number | undefined {
 function numberFrom(url: unknown): number | undefined {
   const match = /\/(?:issues|pulls)\/(\d+)$/.exec(string(url));
   return match?.[1] === undefined ? undefined : Number(match[1]);
+}
+
+interface Sync {
+  readonly repo: string;
+  readonly token: string;
+  readonly cursor: RepoCursor;
+  readonly since: string;
+  readonly staged: Map<string, string>;
+}
+
+interface Seen {
+  readonly repo: string;
+  readonly change: Change;
+  readonly node: JsonObject;
+  readonly since: string;
+  readonly who: Who;
+  readonly at: string;
 }
 
 interface Change {
@@ -99,14 +127,14 @@ export class Inbox {
 
   async token(repo: string): Promise<string> {
     const bot = this.reader(repo);
-    return this.github.cachedToken(bot, repo, readPermissions(bot.bot));
+    return this.github.cachedReadToken(bot, repo, readPermissions(bot.bot));
   }
 
-  async pollAll(force = false): Promise<number> {
+  async pollAll(options: { force?: boolean } = {}): Promise<number> {
     let total = 0;
     for (const repo of this.repos()) {
       try {
-        total += await this.poll(repo, force);
+        total += await this.poll(repo, options);
       } catch (error) {
         this.log({ event: "poll-failed", repo, error: error instanceof Error ? error.message.slice(0, 300) : "error" });
       }
@@ -114,10 +142,10 @@ export class Inbox {
     return total;
   }
 
-  async poll(repo: string, force = false): Promise<number> {
+  async poll(repo: string, options: { force?: boolean } = {}): Promise<number> {
     const key = repo.toLowerCase();
     const cursor = this.state.cursor(repo);
-    if (!force && cursor.lastPoll !== undefined && Date.now() - cursor.lastPoll < MIN_SYNC_GAP) return 0;
+    if (options.force !== true && cursor.lastPoll !== undefined && Date.now() - cursor.lastPoll < MIN_SYNC_GAP) return 0;
     const pending = this.running.get(key);
     if (pending !== undefined) return pending;
     const run = this.pollOnce(repo).finally(() => { this.running.delete(key); });
@@ -125,13 +153,12 @@ export class Inbox {
     return run;
   }
 
-  private async list(token: string, cursor: RepoCursor, path: string, etagKey: string): Promise<JsonObject[] | undefined> {
-    const first = await this.github.request("GET", path, {
-      auth: `token ${token}`,
-      ...(cursor.etags[etagKey] === undefined ? {} : { etag: cursor.etags[etagKey] }),
-    });
-    if (first.status === 304) return undefined;
-    if (first.etag !== undefined) cursor.etags[etagKey] = first.etag;
+  private async list(sync: Sync, path: string, etagKey: string): Promise<JsonObject[]> {
+    const { token, cursor, staged } = sync;
+    const etag = cursor.etags[etagKey];
+    const first = await this.github.request("GET", path, { auth: `token ${token}`, ...(etag === undefined ? {} : { etag }) });
+    if (first.status === 304) return [];
+    if (first.etag !== undefined) staged.set(etagKey, first.etag);
     const items = objects(first.body);
     let next = first.next;
     for (let page = 1; next !== undefined && page < MAX_PAGES; page++) {
@@ -142,35 +169,41 @@ export class Inbox {
     return items;
   }
 
+  private async changes(sync: Sync): Promise<Change[]> {
+    const { repo, since } = sync;
+    const query = `since=${encodeURIComponent(since)}&sort=updated&direction=asc&per_page=100`;
+    const listed: [string, string, Change["kind"], string][] = [
+      [`/repos/${repo}/issues?state=all&${query}`, "issues", "thread", "number"],
+      [`/repos/${repo}/issues/comments?${query}`, "comments", "comment", "issue_url"],
+      [`/repos/${repo}/pulls/comments?${query}`, "reviewComments", "review-comment", "pull_request_url"],
+    ];
+    const changes: Change[] = [];
+    for (const [path, etagKey, kind, key] of listed) {
+      for (const rest of await this.list(sync, path, etagKey)) {
+        const number = kind === "thread" ? int(rest[key]) : numberFrom(rest[key]);
+        if (number !== undefined) changes.push({ kind, rest, number });
+      }
+    }
+    const pulls = changes.filter((change) => change.kind === "thread" && isObject(change.rest["pull_request"]));
+    for (const pull of pulls) changes.push(...await this.reviewChanges(sync, pull.number));
+    return changes;
+  }
+
+  private async reviewChanges({ repo, token, since }: Sync, number: number): Promise<Change[]> {
+    const reviews = await this.github.pages(token, `/repos/${repo}/pulls/${number}/reviews?per_page=100`, { maxPages: MAX_PAGES });
+    if (!reviews.complete) this.log({ event: "reviews-truncated", repo, number });
+    return reviews.items.filter((rest) => string(rest["submitted_at"]) >= since).map((rest) => ({ kind: "review", rest, number }));
+  }
+
+  // ETags and the cursor move only after every change was verified and queued, so a failed poll is
+  // retried in full instead of answering 304 for events that were never delivered.
   private async pollOnce(repo: string): Promise<number> {
     const token = await this.token(repo);
     const cursor = this.state.cursor(repo);
     const started = new Date();
     const since = cursor.since ?? new Date(started.getTime() - Math.max(this.config.pollInterval, 3600) * 1000).toISOString();
-    const query = `since=${encodeURIComponent(since)}&sort=updated&direction=asc&per_page=100`;
-    const changes: Change[] = [];
-    const threads = await this.list(token, cursor, `/repos/${repo}/issues?state=all&${query}`, "issues") ?? [];
-    for (const rest of threads) {
-      const number = int(rest["number"]);
-      if (number !== undefined) changes.push({ kind: "thread", rest, number });
-    }
-    for (const rest of await this.list(token, cursor, `/repos/${repo}/issues/comments?${query}`, "comments") ?? []) {
-      const number = numberFrom(rest["issue_url"]);
-      if (number !== undefined) changes.push({ kind: "comment", rest, number });
-    }
-    for (const rest of await this.list(token, cursor, `/repos/${repo}/pulls/comments?${query}`, "reviewComments") ?? []) {
-      const number = numberFrom(rest["pull_request_url"]);
-      if (number !== undefined) changes.push({ kind: "review-comment", rest, number });
-    }
-    const pulls = threads.filter((rest) => isObject(rest["pull_request"]));
-    for (const pull of pulls) {
-      const number = int(pull["number"]) ?? 0;
-      const reviews = objects(await this.github.call(token, "GET", `/repos/${repo}/pulls/${number}/reviews?per_page=100`));
-      for (const rest of reviews) {
-        if (string(rest["submitted_at"]) >= since) changes.push({ kind: "review", rest, number });
-      }
-    }
-
+    const staged = new Map<string, string>();
+    const changes = await this.changes({ repo, token, cursor, since, staged });
     const nodes = await this.verify(token, changes.map((change) => string(change.rest["node_id"])).filter(Boolean));
     let queued = 0;
     for (const change of changes) {
@@ -182,13 +215,38 @@ export class Inbox {
     }
     queued += await this.checks(repo, token);
 
-    const newest = changes.map((change) => string(change.rest["updated_at"]) || string(change.rest["submitted_at"])).sort().at(-1);
-    if (newest !== undefined && newest > since) cursor.since = newest;
-    else cursor.since ??= since;
+    for (const [key, etag] of staged) cursor.etags[key] = etag;
+    const newest = changes.map((change) => string(change.rest["updated_at"]) || string(change.rest["submitted_at"]))
+      .sort((a, b) => a.localeCompare(b)).at(-1);
+    cursor.since = newest !== undefined && newest > since ? newest : since;
     cursor.lastPoll = started.getTime();
     this.state.save();
     this.log({ event: "polled", repo, changes: changes.length, queued });
     return queued;
+  }
+
+  private async extend(token: string, node: JsonObject, field: string, query: string): Promise<void> {
+    const connection = node[field];
+    if (!isObject(connection)) return;
+    const nodes = [...array(connection["nodes"])];
+    let info = object(connection["pageInfo"]);
+    const id = string(node["id"]);
+    for (let page = 0; info["hasNextPage"] === true && id !== "" && page < MAX_HISTORY_PAGES; page++) {
+      const more = object(object((await this.github.graphql(token, query, { id, after: string(info["endCursor"]) }))["node"])[field]);
+      nodes.push(...array(more["nodes"]));
+      info = object(more["pageInfo"]);
+    }
+    node[field] = { ...connection, pageInfo: info, nodes };
+  }
+
+  // Fetches the rest of every edit and timeline history GitHub paged; one still cut short at the
+  // bound stays marked incomplete, and trust.ts treats it as untrusted.
+  private async complete(token: string, node: JsonObject): Promise<void> {
+    await this.extend(token, node, "userContentEdits", MORE_EDITS);
+    await this.extend(token, node, "timelineItems", MORE_TIMELINE);
+    for (const key of ["comments", "reviews"]) {
+      for (const child of objects(object(node[key])["nodes"])) await this.complete(token, child);
+    }
   }
 
   private async verify(token: string, ids: readonly string[]): Promise<Map<string, JsonObject>> {
@@ -196,9 +254,17 @@ export class Inbox {
     const unique = [...new Set(ids)];
     for (let start = 0; start < unique.length; start += 50) {
       const data = await this.github.graphql(token, NODES, { ids: unique.slice(start, start + 50) });
-      for (const node of objects(data["nodes"])) result.set(string(node["id"]), node);
+      for (const node of objects(data["nodes"])) {
+        await this.complete(token, node);
+        result.set(string(node["id"]), node);
+      }
     }
     return result;
+  }
+
+  async trusted(repo: string, ids: readonly string[]): Promise<Map<string, Who>> {
+    const nodes = await this.verify(await this.token(repo), ids);
+    return new Map([...nodes].map(([id, node]) => [id, judge(contentOf(node), this.allow)]));
   }
 
   private route(repo: string, who: Who, text: string): string[] {
@@ -214,48 +280,54 @@ export class Inbox {
   }
 
   private events(repo: string, change: Change, node: JsonObject, since: string): [string[], Event][] {
-    const rest = change.rest;
-    const base = { repo, number: change.number, url: string(node["url"]) };
-    const at = string(rest["updated_at"]) || string(rest["submitted_at"]);
-    const who = judge(contentOf(node, viaApp(rest)), this.allow);
+    const seen: Seen = {
+      repo, change, node, since, who: judge(contentOf(node, viaApp(change.rest)), this.allow),
+      at: string(change.rest["updated_at"]) || string(change.rest["submitted_at"]),
+    };
+    return change.kind === "thread" ? this.threadEvents(seen) : this.itemEvents(seen);
+  }
+
+  private authorizedEvent({ repo, change, node, at }: Seen, pull: boolean): [string[], Event] {
+    const event: Event = {
+      id: `go:${string(node["id"])}`, kind: "authorized", at, repo, number: change.number, url: string(node["url"]), actor: "owner",
+      instruction: `The owner added ${GO_LABEL}; work on this ${pull ? "pull request" : "issue"} is authorised.`,
+      title: string(node["title"]), titleTrust: "untrusted", text: string(node["body"]), textTrust: "untrusted",
+    };
+    return [this.route(repo, { level: "owner" }, ""), event];
+  }
+
+  // Fork pull requests are never work: not even the owner's agent:go queues one.
+  private threadEvents(seen: Seen): [string[], Event][] {
+    const { repo, change, node, since, who, at } = seen;
+    const pull = node["__typename"] === "PullRequest";
+    if (pull && isFork(node)) return [];
+    if (who.level === "untrusted") return ownerAuthorized(node, this.allow) ? [this.authorizedEvent(seen, pull)] : [];
+    const opened = string(node["createdAt"]) >= since;
+    const closed = string(change.rest["closed_at"]) >= since && string(node["state"]) !== "OPEN";
+    if (!opened && !closed) return [];
+    const outcome = opened ? "opened" : node["merged"] === true ? "merged" : "closed";
+    const kind = `${pull ? "pr" : "issue"}-${outcome}`;
+    const text = opened ? string(node["body"]) : "";
+    const head = string(node["headRefOid"]);
+    const event: Event = {
+      id: `${kind}:${string(node["id"])}`, kind, at, repo, number: change.number, url: string(node["url"]), actor: label(who),
+      title: string(node["title"]), titleTrust: label(titleTrusted(node, this.allow, who)),
+      text, textTrust: label(who), labels: labels(node),
+      ...(pull ? { sha: head, branch: string(node["headRefName"]), headVerified: this.state.pushed(repo, head) } : {}),
+    };
+    return [[this.route(repo, who, text), event]];
+  }
+
+  private itemEvents({ repo, change, node, since, who, at }: Seen): [string[], Event][] {
+    if (who.level === "untrusted" || (change.kind === "review-comment" && who.level === "bot")) return [];
     const text = string(node["body"]);
-    if (change.kind === "thread") {
-      const pull = node["__typename"] === "PullRequest";
-      const fork = pull && isFork(node);
-      const out: [string[], Event][] = [];
-      if (ownerAuthorized(node, this.allow) && who.level === "untrusted") {
-        const event: Event = {
-          id: `go:${string(node["id"])}`, kind: "authorized", at, ...base, actor: "owner",
-          instruction: `The owner added ${GO_LABEL}; work on this ${pull ? "pull request" : "issue"} is authorised.`,
-          title: string(node["title"]), titleTrust: "untrusted", text, textTrust: "untrusted", fork,
-        };
-        out.push([this.route(repo, { level: "owner" }, ""), event]);
-      }
-      if (fork || who.level === "untrusted") return out;
-      const opened = string(node["createdAt"]) >= since;
-      const closed = string(rest["closed_at"]) >= since && string(node["state"]) !== "OPEN";
-      if (!opened && !closed) return out;
-      const kind = `${pull ? "pr" : "issue"}-${opened ? "opened" : node["merged"] === true ? "merged" : "closed"}`;
-      const event: Event = {
-        id: `${kind}:${string(node["id"])}`, kind, at, ...base, actor: label(who),
-        title: string(node["title"]), titleTrust: label(titleTrusted(node, this.allow, who)),
-        text: opened ? text : "", textTrust: label(who), labels: labels(node),
-        ...(pull ? {
-          sha: string(node["headRefOid"]), branch: string(node["headRefName"]),
-          headVerified: this.state.pushed(repo, string(node["headRefOid"])),
-        } : {}),
-      };
-      out.push([this.route(repo, who, opened ? text : ""), event]);
-      return out;
-    }
-    if (who.level === "untrusted") return [];
-    if (change.kind === "review-comment" && who.level === "bot") return [];
     const extra: JsonObject = change.kind === "review"
       ? { state: string(node["state"]), sha: string(object(node["commit"])["oid"]) }
       : change.kind === "review-comment" ? { path: string(node["path"]), line: int(node["line"]) ?? null } : {};
     const kind = change.kind === "comment" && string(node["createdAt"]) < since ? "comment-edited" : change.kind;
     const event: Event = {
-      id: `${kind}:${string(node["id"])}:${at}`, kind, at, ...base, actor: label(who), text, textTrust: label(who), ...extra,
+      id: `${kind}:${string(node["id"])}:${at}`, kind, at, repo, number: change.number, url: string(node["url"]),
+      actor: label(who), text, textTrust: label(who), ...extra,
     };
     return [[this.route(repo, who, text), event]];
   }
@@ -263,28 +335,36 @@ export class Inbox {
   // Check runs finishing don't touch a pull request's updated_at, so every open head is read.
   private async checks(repo: string, token: string): Promise<number> {
     let queued = 0;
-    for (const pull of objects(await this.github.call(token, "GET", `/repos/${repo}/pulls?state=open&per_page=100`))) {
+    const pulls = await this.github.pages(token, `/repos/${repo}/pulls?state=open&per_page=100`, { maxPages: MAX_PAGES });
+    for (const pull of pulls.items) {
       queued += await this.headChecks(repo, token, int(pull["number"]) ?? 0, string(object(pull["head"])["sha"]));
     }
     return queued;
   }
 
+  // Only our Apps' checks and required checks from the App bound to them are news; anyone can name a run.
+  private checkSource(run: JsonObject): string | undefined {
+    const appId = int(object(run["app"])["id"]);
+    if (appId === undefined) return undefined;
+    const ours = Object.values(this.config.bots).find((bot) => bot.appId === appId);
+    if (ours !== undefined) return `bot:${ours.bot}`;
+    const name = string(run["name"]);
+    return this.config.requiredChecks.some((check) => check.name === name && checkApp(this.config, check) === appId) ? "ci" : undefined;
+  }
+
   private async headChecks(repo: string, token: string, number: number, sha: string): Promise<number> {
-    if (!/^[0-9a-f]{40}$/.test(sha)) return 0;
-    const runs = objects(object(await this.github.call(token, "GET", `/repos/${repo}/commits/${sha}/check-runs?per_page=100`))["check_runs"]);
+    if (!SHA.test(sha)) return 0;
+    const runs = await this.github.pages(token, `/repos/${repo}/commits/${sha}/check-runs?per_page=100`, { key: "check_runs", maxPages: MAX_PAGES });
     let queued = 0;
-    for (const run of runs) {
-      if (string(run["status"]) !== "completed") continue;
-      const appId = int(object(run["app"])["id"]);
-      const ours = Object.values(this.config.bots).find((bot) => bot.appId !== undefined && bot.appId === appId);
-      const name = string(run["name"]);
-      if (ours === undefined && !(appId === GITHUB_ACTIONS_APP && this.config.requiredChecks.includes(name))) continue;
+    for (const run of runs.items) {
+      const source = this.checkSource(run);
+      if (string(run["status"]) !== "completed" || source === undefined || source === "bot:tohru") continue;
       const event: Event = {
         id: `check:${String(int(run["id"]) ?? 0)}:${string(run["conclusion"])}`, kind: "check",
         at: string(run["completed_at"]), repo, number, url: string(run["html_url"]), sha,
-        actor: ours === undefined ? "ci" : `bot:${ours.bot}`, check: name, conclusion: string(run["conclusion"]),
+        actor: source, check: string(run["name"]), conclusion: string(run["conclusion"]),
       };
-      if (ours?.bot !== "tohru" && this.state.enqueue(["tohru"].filter((bot) => this.config.bots[bot] !== undefined), event)) queued++;
+      if (this.state.enqueue(["tohru"].filter((bot) => this.config.bots[bot] !== undefined), event)) queued++;
     }
     return queued;
   }
@@ -295,9 +375,12 @@ export class Inbox {
     const data = await this.github.graphql(token, READ, { owner, name, number });
     const node = object(object(data["repository"])["issueOrPullRequest"]);
     if (node["__typename"] === undefined) throw new Refused(`${repo}#${number} doesn't exist`);
+    await this.complete(token, node);
     const pull = node["__typename"] === "PullRequest";
+    const fork = pull && isFork(node);
     const who = judge(contentOf(node), this.allow);
-    const authorized = ownerAuthorized(node, this.allow);
+    const authorized = !fork && ownerAuthorized(node, this.allow);
+    const comments = object(node["comments"]);
     const entry = (item: JsonObject, extra: JsonObject = {}) => {
       const trust = label(judge(contentOf(item), this.allow));
       return { actor: trust, login: actor(item["author"])?.login ?? "", url: string(item["url"]), text: string(item["body"]), ...extra };
@@ -308,10 +391,11 @@ export class Inbox {
       title: string(node["title"]), titleTrust: label(titleTrusted(node, this.allow, who)),
       text: string(node["body"]), labels: labels(node), authorized,
       ...(pull ? {
-        fork: isFork(node), sha: string(node["headRefOid"]), branch: string(node["headRefName"]),
+        fork, sha: string(node["headRefOid"]), branch: string(node["headRefName"]),
         headVerified: this.state.pushed(repo, string(node["headRefOid"])),
       } : {}),
-      comments: objects(object(node["comments"])["nodes"]).map((item) => entry(item)),
+      earlierComments: Math.max(0, (int(comments["totalCount"]) ?? 0) - objects(comments["nodes"]).length),
+      comments: objects(comments["nodes"]).map((item) => entry(item)),
       reviews: objects(object(node["reviews"])["nodes"]).map((item) => entry(item, {
         state: string(item["state"]), sha: string(object(item["commit"])["oid"]),
         notes: objects(object(item["comments"])["nodes"]).map((note) => entry(note, { path: string(note["path"]), line: int(note["line"]) ?? null })),

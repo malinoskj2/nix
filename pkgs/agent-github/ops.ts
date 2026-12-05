@@ -1,6 +1,7 @@
 import { granted, readPermissions, role } from "./apps.ts";
-import type { Op, Permissions } from "./apps.ts";
-import { hasRepo } from "./config.ts";
+import type { Permissions } from "./apps.ts";
+import { validBranch } from "../agent-push/push.ts";
+import { checkApp, hasRepo } from "./config.ts";
 import type { BotConfig, Config } from "./config.ts";
 import { fingerprint, HttpError } from "./github.ts";
 import type { GitHub } from "./github.ts";
@@ -14,14 +15,48 @@ import type { JsonObject, Log } from "./protocol.ts";
 import type { State } from "./state.ts";
 
 const READ_TOKEN_LIMIT = 20;
-const VISIBILITY_TTL = 3600_000;
+const READ_TOKEN_TTL = 10 * 60_000;
 const MAX_FILES = 10;
 const MAX_FILE = 8 * 1024 * 1024;
-const EVIDENCE_FILE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,80}\.(png|jpe?g|gif|webp|mp4|webm|txt|log|json)$/;
-const TEXT_FILE = /\.(txt|log|json)$/;
-const IMAGE_FILE = /\.(png|jpe?g|gif|webp)$/;
+const MAX_EVIDENCE = 12 * 1024 * 1024;
+const MAX_PAGES = 30;
+const IMAGE_FILE = /\.(?:png|jpe?g|gif|webp)$/;
+const HOUR = 3600_000;
+const WRITES_PER_HOUR = 120;
+const EVIDENCE_BYTES_PER_HOUR = 64 * 1024 * 1024;
+
 const FAILING = new Set(["failure", "cancelled", "timed_out", "action_required", "startup_failure", "stale"]);
-const PASSING = new Set(["success", "neutral", "skipped"]);
+
+function names(runs: readonly JsonObject[]): string {
+  return [...new Set(runs.map((run) => string(run["name"])))].join(", ");
+}
+
+class RateLimit {
+  private readonly limit: number;
+  private readonly window: number;
+  private readonly spent = new Map<string, { at: number; amount: number }[]>();
+
+  constructor(limit: number, window: number) {
+    this.limit = limit;
+    this.window = window;
+  }
+
+  take(key: string, amount: number, what: string): void {
+    const now = Date.now();
+    const recent = (this.spent.get(key) ?? []).filter((entry) => now - entry.at < this.window);
+    if (recent.reduce((sum, entry) => sum + entry.amount, 0) + amount > this.limit) {
+      throw new Refused(`${key} is over its hourly limit for ${what}; try again later`);
+    }
+    recent.push({ at: now, amount });
+    this.spent.set(key, recent);
+  }
+}
+
+export interface Limits {
+  readonly readTokenTtl?: number;
+  readonly writesPerHour?: number;
+  readonly evidenceBytesPerHour?: number;
+}
 
 export class Operations {
   private readonly config: Config;
@@ -29,15 +64,22 @@ export class Operations {
   private readonly inbox: Inbox;
   private readonly state: State;
   private readonly log: Log;
-  private readonly readTokens = new Map<string, { bot: string; token: string; expires: number }>();
-  private readonly visibility = new Map<string, { private: boolean; defaultBranch: string; id: number; at: number }>();
+  private readonly readTokens = new Map<string, { bot: string; token: string; expires: number; timer: NodeJS.Timeout }>();
+  private readonly readTokenTtl: number;
+  private readonly writes: RateLimit;
+  private readonly evidenceBytes: RateLimit;
 
-  constructor(config: Config, github: GitHub, inbox: Inbox, state: State, log: Log) {
+  constructor({ config, github, inbox, state, log, limits = {} }: {
+    config: Config; github: GitHub; inbox: Inbox; state: State; log: Log; limits?: Limits;
+  }) {
     this.config = config;
     this.github = github;
     this.inbox = inbox;
     this.state = state;
     this.log = log;
+    this.readTokenTtl = limits.readTokenTtl ?? READ_TOKEN_TTL;
+    this.writes = new RateLimit(limits.writesPerHour ?? WRITES_PER_HOUR, HOUR);
+    this.evidenceBytes = new RateLimit(limits.evidenceBytesPerHour ?? EVIDENCE_BYTES_PER_HOUR, HOUR);
   }
 
   async handle(botName: string, request: JsonObject): Promise<JsonObject> {
@@ -74,15 +116,10 @@ export class Operations {
     return canonical;
   }
 
-  private async info(repo: string, token?: string) {
-    const cached = this.visibility.get(repo.toLowerCase());
-    if (cached !== undefined && Date.now() - cached.at < VISIBILITY_TTL) return cached;
+  // Visibility is read live before every write, and only an explicit `private: true` counts as private.
+  private async info(repo: string, token?: string): Promise<{ private: boolean; defaultBranch: string }> {
     const body = object(await this.github.call(token ?? await this.inbox.token(repo), "GET", `/repos/${repo}`));
-    const info = {
-      private: body["private"] !== false, defaultBranch: string(body["default_branch"]) || "main", id: int(body["id"]) ?? 0, at: Date.now(),
-    };
-    this.visibility.set(repo.toLowerCase(), info);
-    return info;
+    return { private: body["private"] === true, defaultBranch: string(body["default_branch"]) || "main" };
   }
 
   private async outgoing(repo: string, texts: readonly string[]): Promise<void> {
@@ -90,41 +127,78 @@ export class Operations {
     await policy.scan(texts);
   }
 
-  private async token(bot: BotConfig, repo: string, permissions: Permissions): Promise<string> {
+  // Write tokens live for one operation: minted here and revoked as soon as it finishes.
+  private async write<T>(bot: BotConfig, repo: string, permissions: Permissions, use: (token: string) => Promise<T>): Promise<T> {
+    return this.writeFor(bot.bot, { bot, repo, permissions }, use);
+  }
+
+  // `requester` is the bot whose hourly budget pays, which differs from the App writing for evidence.
+  private async writeFor<T>(requester: string, target: { bot: BotConfig; repo: string; permissions: Permissions }, use: (token: string) => Promise<T>): Promise<T> {
+    const { bot, repo, permissions } = target;
     for (const [permission, level] of Object.entries(permissions)) {
       if (!granted(bot.bot, permission, level)) throw new Refused(`${bot.slug} has no ${permission}: ${level}`);
     }
-    return this.github.cachedToken(bot, repo, permissions);
+    this.writes.take(requester, 1, "GitHub writes");
+    return this.github.withToken(bot, repo, permissions, use);
   }
 
-  private reader(repo: string): Promise<string> {
+  async close(): Promise<void> {
+    const entries = [...this.readTokens.values()];
+    this.readTokens.clear();
+    for (const entry of entries) clearTimeout(entry.timer);
+    for (const entry of entries) {
+      await this.github.revoke(entry.token).catch((error: unknown) => {
+        this.log({ event: "revoke-failed", bot: entry.bot, error: error instanceof Error ? error.message.slice(0, 200) : "error" });
+      });
+    }
+    await this.github.revokeCached();
+  }
+
+  private async reader(repo: string): Promise<string> {
     return this.inbox.token(repo);
   }
 
-  private done(bot: BotConfig, op: Op | string, fields: JsonObject): JsonObject {
+  private done(bot: BotConfig, op: string, fields: JsonObject): JsonObject {
     this.log({ event: "served", bot: bot.bot, op, ...Object.fromEntries(Object.entries(fields).filter(([key]) => ["repo", "number", "sha"].includes(key))) });
     return { ok: true, ...fields };
   }
 
+  // A read token a client never hands back is revoked by the broker when its time is up anyway.
   private async readToken(bot: BotConfig, request: JsonObject): Promise<JsonObject> {
     const repo = this.repo(bot, request);
-    const now = Date.now();
-    for (const [key, entry] of this.readTokens) if (entry.expires <= now) this.readTokens.delete(key);
     if ([...this.readTokens.values()].filter((entry) => entry.bot === bot.bot).length >= READ_TOKEN_LIMIT) {
       throw new Refused("too many read tokens are outstanding; finish the running ghbot gh commands first");
     }
-    const { token, expires } = await this.github.mint(bot, repo, readPermissions(bot.bot));
-    const expiry = Date.parse(expires);
-    this.readTokens.set(fingerprint(token), { bot: bot.bot, token, expires: Number.isFinite(expiry) ? expiry : now + 3600_000 });
-    return this.done(bot, "read-token", { repo, token, expires });
+    const { token } = await this.github.mint(bot, repo, readPermissions(bot.bot));
+    const key = fingerprint(token);
+    const expires = Date.now() + this.readTokenTtl;
+    const timer = setTimeout(() => {
+      this.expire(key).catch((error: unknown) => {
+        this.log({ event: "revoke-failed", bot: bot.bot, error: error instanceof Error ? error.message.slice(0, 200) : "error" });
+      });
+    }, this.readTokenTtl);
+    timer.unref();
+    this.readTokens.set(key, { bot: bot.bot, token, expires, timer });
+    return this.done(bot, "read-token", { repo, token, expires: new Date(expires).toISOString() });
+  }
+
+  private async expire(key: string): Promise<void> {
+    const entry = this.readTokens.get(key);
+    if (entry === undefined) return;
+    await this.github.revoke(entry.token);
+    clearTimeout(entry.timer);
+    this.readTokens.delete(key);
   }
 
   private async revoke(bot: BotConfig, request: JsonObject): Promise<JsonObject> {
     const key = fingerprint(requireString(request, "token"));
     const entry = this.readTokens.get(key);
-    if (entry === undefined || entry.bot !== bot.bot) throw new Refused("that token wasn't minted for this bot, or has expired");
-    this.readTokens.delete(key);
-    await this.github.revoke(entry.token);
+    if (entry?.bot !== bot.bot) throw new Refused("that token wasn't minted for this bot, or has been revoked");
+    try {
+      await this.expire(key);
+    } catch (error) {
+      throw new Refused("GitHub didn't confirm the revocation; the broker retries when the token's time is up", { cause: error });
+    }
     return { ok: true };
   }
 
@@ -133,7 +207,7 @@ export class Operations {
     return { ok: true, thread: await this.inbox.read(repo, requireNumber(request, "number")) };
   }
 
-  private async inboxOp(bot: BotConfig, request: JsonObject): Promise<JsonObject> {
+  private inboxOp(bot: BotConfig, request: JsonObject): JsonObject {
     const ack = array(request["ack"]).filter((id): id is string => typeof id === "string");
     const removed = ack.length > 0 ? this.state.ack(bot.bot, ack) : 0;
     if (removed > 0) this.state.save();
@@ -163,28 +237,31 @@ export class Operations {
     const marker = `<!-- orca-item: ${item} -->`;
     const known = this.state.issue(repo, item);
     if (known !== undefined) return this.done(bot, "issue-ensure", { repo, number: known, created: false });
-    const reader = await this.reader(repo);
-    for (let page = 1; page <= 10; page++) {
-      const issues = objects(await this.github.call(reader, "GET", `/repos/${repo}/issues?state=all&per_page=100&page=${page}`));
-      const found = issues.find((issue) => string(issue["body"]).includes(marker)
-        && this.inbox.classifyRest(issue["user"]).level === "bot");
-      if (found !== undefined) {
-        const number = int(found["number"]) ?? 0;
-        this.state.setIssue(repo, item, number);
-        this.state.save();
-        return this.done(bot, "issue-ensure", { repo, number, created: false, url: string(found["html_url"]) });
-      }
-      if (issues.length < 100) break;
+    const found = await this.markedIssue(repo, marker);
+    if (found !== undefined) {
+      const number = int(found["number"]) ?? 0;
+      this.state.setIssue(repo, item, number);
+      this.state.save();
+      return this.done(bot, "issue-ensure", { repo, number, created: false, url: string(found["html_url"]) });
     }
     await this.outgoing(repo, [title, text]);
-    const token = await this.token(bot, repo, { issues: "write" });
-    const created = object(await this.github.call(token, "POST", `/repos/${repo}/issues`, {
+    const created = object(await this.write(bot, repo, { issues: "write" }, async (token) => this.github.call(token, "POST", `/repos/${repo}/issues`, {
       title, body: `${text}${policy.footer(role(bot.bot)?.name ?? bot.bot, item)}\n${marker}`, ...(labels.length > 0 ? { labels } : {}),
-    }));
+    })));
     const number = int(created["number"]) ?? 0;
     this.state.setIssue(repo, item, number);
     this.state.save();
     return this.done(bot, "issue-ensure", { repo, number, created: true, url: string(created["html_url"]) });
+  }
+
+  // A marker only binds an issue a bot wrote and nobody weaker has edited since; pull requests never count.
+  private async markedIssue(repo: string, marker: string): Promise<JsonObject | undefined> {
+    const listed = await this.github.pages(await this.reader(repo), `/repos/${repo}/issues?state=all&per_page=100`, { maxPages: MAX_PAGES });
+    const candidates = listed.items.filter((issue) => !isObject(issue["pull_request"]) && string(issue["body"]).includes(marker)
+      && this.inbox.classifyRest(issue["user"]).level === "bot");
+    if (candidates.length === 0) return undefined;
+    const trust = await this.inbox.trusted(repo, candidates.map((issue) => string(issue["node_id"])));
+    return candidates.find((issue) => trust.get(string(issue["node_id"]))?.level === "bot");
   }
 
   private async thread(repo: string, number: number): Promise<JsonObject> {
@@ -206,10 +283,9 @@ export class Operations {
     const permissions: Permissions = pull && !granted(bot.bot, "issues", "write") ? { pull_requests: "write" } : { issues: "write" };
     if (!pull && !granted(bot.bot, "issues", "write")) throw new Refused(`${bot.bot} comments only on pull requests`);
     await this.outgoing(repo, [text]);
-    const token = await this.token(bot, repo, permissions);
-    const created = object(await this.github.call(token, "POST", `/repos/${repo}/issues/${number}/comments`, {
+    const created = object(await this.write(bot, repo, permissions, async (token) => this.github.call(token, "POST", `/repos/${repo}/issues/${number}/comments`, {
       body: `${text}${policy.footer(role(bot.bot)?.name ?? bot.bot, item)}`,
-    }));
+    })));
     return this.done(bot, "comment", { repo, number, url: string(created["html_url"]) });
   }
 
@@ -220,13 +296,14 @@ export class Operations {
     const issue = await this.thread(repo, number);
     if (isObject(issue["pull_request"])) throw new Refused(`#${number} is a pull request; merging closes it`);
     const reason = request["reason"] === "not_planned" ? "not_planned" : "completed";
-    const token = await this.token(bot, repo, { issues: "write" });
-    if (request["body"] !== undefined) {
-      const text = policy.body(request["body"]);
-      await this.outgoing(repo, [text]);
-      await this.github.call(token, "POST", `/repos/${repo}/issues/${number}/comments`, { body: `${text}${policy.footer(role(bot.bot)?.name ?? bot.bot, undefined)}` });
-    }
-    await this.github.call(token, "PATCH", `/repos/${repo}/issues/${number}`, { state: "closed", state_reason: reason });
+    const text = request["body"] === undefined ? undefined : policy.body(request["body"]);
+    if (text !== undefined) await this.outgoing(repo, [text]);
+    await this.write(bot, repo, { issues: "write" }, async (token) => {
+      if (text !== undefined) {
+        await this.github.call(token, "POST", `/repos/${repo}/issues/${number}/comments`, { body: `${text}${policy.footer(role(bot.bot)?.name ?? bot.bot, undefined)}` });
+      }
+      await this.github.call(token, "PATCH", `/repos/${repo}/issues/${number}`, { state: "closed", state_reason: reason });
+    });
     return this.done(bot, "issue-close", { repo, number });
   }
 
@@ -234,12 +311,14 @@ export class Operations {
     policy.allowed(bot.bot, "pr-open");
     const repo = this.repo(bot, request);
     const head = requireString(request, "head", BRANCH, "head (a branch name)");
+    if (!validBranch(head)) throw new Refused("head must be a plain branch name");
     const issue = requireNumber(request, "issue");
     const item = optionalString(request, "item", ITEM);
     const title = policy.title(request["title"]);
     let text = policy.body(request["body"]);
     const { defaultBranch } = await this.info(repo);
     const base = optionalString(request, "base", BRANCH) ?? defaultBranch;
+    if (!validBranch(base)) throw new Refused("base must be a plain branch name");
     if (head === base) throw new Refused("head and base are the same branch");
     const linked = await this.thread(repo, issue);
     if (isObject(linked["pull_request"])) throw new Refused(`#${issue} is a pull request, not an issue`);
@@ -257,10 +336,9 @@ export class Operations {
     }
     if (!new RegExp(`\\b(?:Closes|Fixes|Resolves) #${issue}\\b`, "i").test(text)) text = `${text}\n\nCloses #${issue}`;
     await this.outgoing(repo, [title, text]);
-    const token = await this.token(bot, repo, { pull_requests: "write", contents: "read" });
-    const created = object(await this.github.call(token, "POST", `/repos/${repo}/pulls`, {
+    const created = object(await this.write(bot, repo, { pull_requests: "write", contents: "read" }, async (token) => this.github.call(token, "POST", `/repos/${repo}/pulls`, {
       title, head, base, body: `${text}${policy.footer(role(bot.bot)?.name ?? bot.bot, item)}`, maintainer_can_modify: false,
-    }));
+    })));
     return this.done(bot, "pr-open", { repo, number: int(created["number"]) ?? 0, sha, url: string(created["html_url"]) });
   }
 
@@ -296,11 +374,10 @@ export class Operations {
     if (string(pull["state"]) !== "open") throw new Refused(`#${number} isn't open`);
     if (string(object(pull["head"])["sha"]) !== sha) throw new Refused(`#${number}'s head moved past ${sha.slice(0, 12)}; review the new head`);
     await this.outgoing(repo, [text, ...comments.map((comment) => comment.body)]);
-    const token = await this.token(bot, repo, { pull_requests: "write" });
-    const created = object(await this.github.call(token, "POST", `/repos/${repo}/pulls/${number}/reviews`, {
+    const created = object(await this.write(bot, repo, { pull_requests: "write" }, async (token) => this.github.call(token, "POST", `/repos/${repo}/pulls/${number}/reviews`, {
       commit_id: sha, event, body: text === "" ? text : `${text}${policy.footer(role(bot.bot)?.name ?? bot.bot, undefined)}`,
       ...(comments.length > 0 ? { comments } : {}),
-    }));
+    })));
     return this.done(bot, "review", { repo, number, sha, url: string(created["html_url"]) });
   }
 
@@ -319,10 +396,9 @@ export class Operations {
       && string(object(object(pull["head"])["repo"])["full_name"]).toLowerCase() === repo.toLowerCase());
     if (open === undefined) throw new Refused(`${sha.slice(0, 12)} isn't the head of an open pull request in ${repo}`);
     await this.outgoing(repo, [title, summary]);
-    const token = await this.token(bot, repo, { checks: "write" });
-    const created = object(await this.github.call(token, "POST", `/repos/${repo}/check-runs`, {
+    const created = object(await this.write(bot, repo, { checks: "write" }, async (token) => this.github.call(token, "POST", `/repos/${repo}/check-runs`, {
       name, head_sha: sha, status: "completed", conclusion, output: { title, summary },
-    }));
+    })));
     return this.done(bot, "check", { repo, number: int(open["number"]) ?? 0, sha, check: name, url: string(created["html_url"]) });
   }
 
@@ -336,28 +412,26 @@ export class Operations {
     const number = requireNumber(request, "number");
     const files = objects(request["files"]);
     if (files.length === 0 || files.length > MAX_FILES) throw new Refused(`send between 1 and ${MAX_FILES} files`);
-    const decoded = files.map((file) => {
-      const name = string(file["name"]);
-      if (!EVIDENCE_FILE.test(name)) throw new Refused(`${JSON.stringify(name.slice(0, 80))} isn't an evidence file name (png, jpg, gif, webp, mp4, webm, txt, log or json)`);
-      const data = Buffer.from(string(file["data"]), "base64");
-      if (data.length === 0 || data.length > MAX_FILE) throw new Refused(`${name} must be between 1 byte and ${MAX_FILE >> 20} MiB`);
-      return { name, data };
-    });
-    await policy.scan(decoded.filter((file) => TEXT_FILE.test(file.name)).map((file) => file.data.toString("utf8")));
-    const token = await this.token(writer, target.repo, { contents: "write" });
-    const info = await this.info(target.repo, token);
-    if (!info.private) throw new Refused(`${target.repo} is public; evidence only goes to a private repository`);
+    const decoded = files.map((file) => policy.evidenceFile(string(file["name"]), file["data"], MAX_FILE));
+    const total = decoded.reduce((sum, file) => sum + file.data.length, 0);
+    if (total > MAX_EVIDENCE) throw new Refused(`evidence is over ${MAX_EVIDENCE >> 20} MiB in one request`);
+    await policy.scan(decoded.map((file) => file.text));
+    this.evidenceBytes.take(bot.bot, total, "evidence bytes");
     const stamp = new Date().toISOString().replaceAll(/[-:]/g, "").replace(/\.\d+Z$/, "Z");
-    const links: JsonObject[] = [];
-    for (const file of decoded) {
-      const path = `${repo.replace("/", "-")}/${number}/${bot.bot}/${stamp}-${file.name}`;
-      const reply = object(await this.github.call(token, "PUT", `/repos/${target.repo}/contents/${path}`, {
-        message: `Evidence from ${role(bot.bot)?.name ?? bot.bot} for ${repo}#${number}`, content: file.data.toString("base64"),
-      }));
-      const commit = string(object(reply["commit"])["sha"]);
-      const url = `${this.config.gitBase}/${target.repo}/blob/${commit}/${path}?raw=true`;
-      links.push({ name: file.name, url, markdown: IMAGE_FILE.test(file.name) ? `![${file.name}](${url})` : `[${file.name}](${url})` });
-    }
+    const links = await this.writeFor(bot.bot, { bot: writer, repo: target.repo, permissions: { contents: "write" } }, async (token) => {
+      if (!(await this.info(target.repo, token)).private) throw new Refused(`${target.repo} is public; evidence only goes to a private repository`);
+      const written: JsonObject[] = [];
+      for (const file of decoded) {
+        const path = `${repo.replace("/", "-")}/${number}/${bot.bot}/${stamp}-${file.name}`;
+        const reply = object(await this.github.call(token, "PUT", `/repos/${target.repo}/contents/${path}`, {
+          message: `Evidence from ${role(bot.bot)?.name ?? bot.bot} for ${repo}#${number}`, content: file.data.toString("base64"),
+        }));
+        const commit = string(object(reply["commit"])["sha"]);
+        const url = `${this.config.gitBase}/${target.repo}/blob/${commit}/${path}?raw=true`;
+        written.push({ name: file.name, url, markdown: IMAGE_FILE.test(file.name) ? `![${file.name}](${url})` : `[${file.name}](${url})` });
+      }
+      return written;
+    });
     return this.done(bot, "evidence", { repo, number, files: links });
   }
 
@@ -372,41 +446,64 @@ export class Operations {
     if (string(pull["state"]) !== "open") throw new Refused(`#${number} isn't open`);
     const head = object(pull["head"]);
     if (string(head["sha"]) !== sha) throw new Refused(`#${number}'s head is ${string(head["sha"]).slice(0, 12)}, not ${sha.slice(0, 12)}`);
-    if (int(object(head["repo"])["id"]) !== int(object(object(pull["base"])["repo"])["id"])) throw new Refused("fork pull requests are never merged by a bot");
+    const headRepo = int(object(head["repo"])["id"]);
+    const baseRepo = int(object(object(pull["base"])["repo"])["id"]);
+    if (headRepo === undefined || baseRepo === undefined || headRepo !== baseRepo) throw new Refused("fork pull requests are never merged by a bot");
 
     const reader = await this.reader(repo);
-    const reviews: JsonObject[] = [];
-    for (let page = 1; page <= 10; page++) {
-      const batch = objects(await this.github.call(reader, "GET", `/repos/${repo}/pulls/${number}/reviews?per_page=100&page=${page}`));
-      reviews.push(...batch);
-      if (batch.length < 100) break;
-    }
-    const decisive = reviews.filter((review) => {
+    await this.ownerApproved(reader, { repo, number, sha, owner });
+    await this.checksGreen(reader, repo, sha);
+    const merged = await this.write(bot, repo, { contents: "write", pull_requests: "write" }, async (token) => {
+      try {
+        return object(await this.github.call(token, "PUT", `/repos/${repo}/pulls/${number}/merge`, { sha, merge_method: "rebase" }));
+      } catch (error) {
+        if (error instanceof HttpError && [405, 409, 422].includes(error.status)) throw new Refused(`GitHub refused the merge: ${error.detail || error.status}`);
+        throw error;
+      }
+    });
+    return this.done(bot, "merge", { repo, number, sha, merged: string(merged["sha"]) });
+  }
+
+  // The owner's latest decisive review decides, so every page is read; a list the broker can't finish refuses.
+  private async ownerApproved(reader: string, pull: { repo: string; number: number; sha: string; owner: number }): Promise<void> {
+    const { repo, number, sha, owner } = pull;
+    const reviews = await this.github.pages(reader, `/repos/${repo}/pulls/${number}/reviews?per_page=100`, { maxPages: MAX_PAGES });
+    if (!reviews.complete) throw new Refused(`#${number} has more reviews than the broker reads (${MAX_PAGES * 100}); merge it by hand`);
+    const last = reviews.items.filter((review) => {
       const user = object(review["user"]);
       return int(user["id"]) === owner && string(user["type"]) === "User"
         && ["APPROVED", "CHANGES_REQUESTED", "DISMISSED"].includes(string(review["state"]));
-    });
-    const last = decisive.at(-1);
+    }).at(-1);
     if (last === undefined || string(last["state"]) !== "APPROVED" || string(last["commit_id"]) !== sha) {
       throw new Refused(`the owner hasn't approved #${number} at ${sha.slice(0, 12)}; their latest review decides, and it must be an approval of that exact commit`);
     }
+  }
 
-    const runs = objects(object(await this.github.call(reader, "GET", `/repos/${repo}/commits/${sha}/check-runs?per_page=100`))["check_runs"]);
-    const blocking = runs.filter((run) => FAILING.has(string(run["conclusion"]))).map((run) => string(run["name"]));
-    if (blocking.length > 0) throw new Refused(`checks failed at ${sha.slice(0, 12)}: ${[...new Set(blocking)].join(", ")}`);
-    const missing = this.config.requiredChecks.filter((name) =>
-      !runs.some((run) => string(run["name"]) === name && string(run["status"]) === "completed" && PASSING.has(string(run["conclusion"]))));
-    if (missing.length > 0) throw new Refused(`required checks aren't green at ${sha.slice(0, 12)}: ${missing.join(", ")}`);
-
-    const token = await this.token(bot, repo, { contents: "write", pull_requests: "write" });
-    let merged: JsonObject;
-    try {
-      merged = object(await this.github.call(token, "PUT", `/repos/${repo}/pulls/${number}/merge`, { sha, merge_method: "rebase" }));
-    } catch (error) {
-      if (error instanceof HttpError && [405, 409, 422].includes(error.status)) throw new Refused(`GitHub refused the merge: ${error.detail || error.status}`);
-      throw error;
+  // Each check counts by its newest run from the App bound to it, so a look-alike name from another App,
+  // or an older green run behind a newer one, proves nothing. Required checks must be a plain success.
+  private async checksGreen(reader: string, repo: string, sha: string): Promise<void> {
+    const required = this.config.requiredChecks.map((check) => ({ name: check.name, appId: checkApp(this.config, check) }));
+    const unbound = required.filter((check) => check.appId === undefined).map((check) => check.name);
+    if (unbound.length > 0) throw new Refused(`no App ID is configured for the required checks ${unbound.join(", ")}, so they can't be trusted`);
+    const listed = await this.github.pages(reader, `/repos/${repo}/commits/${sha}/check-runs?per_page=100`, { key: "check_runs", maxPages: MAX_PAGES });
+    if (!listed.complete) throw new Refused(`${sha.slice(0, 12)} has more check runs than the broker reads; merge it by hand`);
+    const latest = new Map<string, JsonObject>();
+    for (const run of listed.items) {
+      const key = `${int(object(run["app"])["id"]) ?? 0}\0${string(run["name"])}`;
+      const known = latest.get(key);
+      if (known === undefined || (int(run["id"]) ?? 0) > (int(known["id"]) ?? 0)) latest.set(key, run);
     }
-    return this.done(bot, "merge", { repo, number, sha, merged: string(merged["sha"]) });
+    const short = sha.slice(0, 12);
+    const runs = [...latest.values()];
+    const failing = runs.filter((run) => string(run["status"]) === "completed" && FAILING.has(string(run["conclusion"])));
+    if (failing.length > 0) throw new Refused(`checks failed at ${short}: ${names(failing)}`);
+    const running = runs.filter((run) => string(run["status"]) !== "completed");
+    if (running.length > 0) throw new Refused(`checks are still running at ${short}: ${names(running)}`);
+    const missing = required.filter((check) => {
+      const run = latest.get(`${String(check.appId)}\0${check.name}`);
+      return run === undefined || string(run["conclusion"]) !== "success";
+    }).map((check) => check.name);
+    if (missing.length > 0) throw new Refused(`required checks aren't green at ${short}: ${missing.join(", ")}`);
   }
 
   recordPush(repo: string, sha: string): void {

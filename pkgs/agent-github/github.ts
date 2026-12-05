@@ -5,13 +5,19 @@ import type { IncomingMessage } from "node:http";
 import { Agent as HttpsAgent, request as httpsRequest } from "node:https";
 import type { BotConfig } from "./config.ts";
 import type { Permissions } from "./apps.ts";
-import { isObject, Refused, string } from "./protocol.ts";
+import { int, isObject, object, objects, Refused, string } from "./protocol.ts";
+import type { JsonObject, Log } from "./protocol.ts";
 
 const MAX_BODY = 16 * 1024 * 1024;
 const TIMEOUT = 30_000;
-const WRITE_TOKEN_TTL = 50 * 60_000;
+const READ_TOKEN_TTL = 50 * 60_000;
 const httpAgent = new HttpAgent({ keepAlive: true });
 const httpsAgent = new HttpsAgent({ keepAlive: true });
+
+export interface Pages {
+  readonly items: JsonObject[];
+  readonly complete: boolean;
+}
 
 export interface Reply {
   readonly status: number;
@@ -62,6 +68,30 @@ async function readBody(response: IncomingMessage): Promise<string> {
   return Buffer.concat(chunks, length).toString("utf8");
 }
 
+// GitHub answers errors from its edge in HTML, so a body that isn't JSON is kept as text.
+function parseBody(text: string): unknown {
+  if (text === "") return {};
+  try {
+    return JSON.parse(text);
+  } catch (error) {
+    if (error instanceof SyntaxError) return text;
+    throw error;
+  }
+}
+
+function replyOf(response: IncomingMessage, status: number, body: unknown): Reply {
+  const etag = response.headers.etag;
+  const next = nextLink(typeof response.headers["link"] === "string" ? response.headers["link"] : undefined);
+  const poll = Number(response.headers["x-poll-interval"]);
+  return {
+    status,
+    body,
+    ...(etag === undefined ? {} : { etag }),
+    ...(next === undefined ? {} : { next }),
+    ...(Number.isFinite(poll) && poll > 0 ? { pollInterval: poll } : {}),
+  };
+}
+
 function nextLink(link: string | undefined): string | undefined {
   for (const part of (link ?? "").split(",")) {
     const match = /<([^>]+)>;\s*rel="next"/.exec(part);
@@ -76,10 +106,13 @@ export function fingerprint(token: string): string {
 
 export class GitHub {
   readonly api: string;
-  private readonly writeTokens = new Map<string, { token: string; expires: number }>();
+  private readonly readTokens = new Map<string, { token: string; expires: number }>();
 
-  constructor(api: string) {
+  private readonly log: Log;
+
+  constructor(api: string, log: Log = () => undefined) {
     this.api = api.replace(/\/+$/, "");
+    this.log = log;
   }
 
   async request(method: string, path: string, options: RequestOptions): Promise<Reply> {
@@ -104,29 +137,10 @@ export class GitHub {
       throw new Refused("GitHub is unreachable", { cause: error });
     }
     const status = response.statusCode ?? 0;
-    let body: unknown = {};
-    if (text) {
-      try {
-        body = JSON.parse(text);
-      } catch {
-        body = text;
-      }
-    }
+    const body = parseBody(text);
     const ok = (status >= 200 && status < 300) || status === 304 || (options.allow ?? []).includes(status);
-    if (!ok) {
-      const detail = isObject(body) ? string(body["message"]).slice(0, 200) : "";
-      throw new HttpError(method, url.pathname, status, detail);
-    }
-    const etag = response.headers.etag;
-    const next = nextLink(typeof response.headers["link"] === "string" ? response.headers["link"] : undefined);
-    const poll = Number(response.headers["x-poll-interval"]);
-    return {
-      status,
-      body,
-      ...(etag === undefined ? {} : { etag }),
-      ...(next === undefined ? {} : { next }),
-      ...(Number.isFinite(poll) && poll > 0 ? { pollInterval: poll } : {}),
-    };
+    if (!ok) throw new HttpError(method, url.pathname, status, isObject(body) ? string(body["message"]).slice(0, 200) : "");
+    return replyOf(response, status, body);
   }
 
   async graphql(token: string, query: string, variables: Record<string, unknown>): Promise<Record<string, unknown>> {
@@ -184,21 +198,55 @@ export class GitHub {
     return { token, expires: string(body["expires_at"]) };
   }
 
-  async cachedToken(bot: BotConfig, repo: string, permissions: Permissions): Promise<string> {
-    const key = `${bot.bot}\0${repo.toLowerCase()}\0${JSON.stringify(Object.entries(permissions).sort())}`;
-    const cached = this.writeTokens.get(key);
+  // Only the broker's own read-only polling reuses tokens; every write mints and revokes its own.
+  async cachedReadToken(bot: BotConfig, repo: string, permissions: Permissions): Promise<string> {
+    if (Object.values(permissions).some((level) => level !== "read")) throw new Refused("only read tokens are cached");
+    const key = `${bot.bot}\0${repo.toLowerCase()}\0${JSON.stringify(Object.entries(permissions).sort(([a], [b]) => a.localeCompare(b)))}`;
+    const cached = this.readTokens.get(key);
     if (cached !== undefined && cached.expires > Date.now()) return cached.token;
     const { token } = await this.mint(bot, repo, permissions);
-    this.writeTokens.set(key, { token, expires: Date.now() + WRITE_TOKEN_TTL });
+    this.readTokens.set(key, { token, expires: Date.now() + READ_TOKEN_TTL });
     return token;
   }
 
-  async revoke(token: string): Promise<void> {
+  async withToken<T>(bot: BotConfig, repo: string, permissions: Permissions, use: (token: string) => Promise<T>): Promise<T> {
+    const { token } = await this.mint(bot, repo, permissions);
     try {
-      await this.request("DELETE", "/installation/token", { auth: `token ${token}`, allow: [401] });
-    } catch (error) {
-      if (!(error instanceof Refused)) throw error;
+      return await use(token);
+    } finally {
+      await this.revoke(token).catch((error: unknown) => {
+        this.log({ event: "revoke-failed", error: error instanceof Error ? error.message.slice(0, 200) : "error" });
+      });
     }
+  }
+
+  // A 401 means the token is already dead; anything else leaves it live, so the caller hears about it.
+  async revoke(token: string): Promise<void> {
+    await this.request("DELETE", "/installation/token", { auth: `token ${token}`, allow: [401] });
+  }
+
+  async revokeCached(): Promise<void> {
+    const tokens = [...this.readTokens.values()].map((entry) => entry.token);
+    this.readTokens.clear();
+    for (const token of tokens) {
+      await this.revoke(token).catch((error: unknown) => {
+        this.log({ event: "revoke-failed", error: error instanceof Error ? error.message.slice(0, 200) : "error" });
+      });
+    }
+  }
+
+  async pages(token: string, path: string, options: { key?: string; maxPages: number }): Promise<Pages> {
+    const items: JsonObject[] = [];
+    let next: string | undefined = path;
+    let total: number | undefined;
+    for (let page = 0; next !== undefined && page < options.maxPages; page++) {
+      const reply = await this.request("GET", next, { auth: `token ${token}` });
+      const body = options.key === undefined ? reply.body : object(reply.body)[options.key];
+      if (options.key !== undefined) total = int(object(reply.body)["total_count"]);
+      items.push(...objects(body));
+      next = reply.next;
+    }
+    return { items, complete: next === undefined && (total === undefined || items.length >= total) };
   }
 
   async call(token: string, method: string, path: string, body?: unknown): Promise<unknown> {

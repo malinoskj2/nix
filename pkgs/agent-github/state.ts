@@ -1,5 +1,5 @@
 import { closeSync, fsyncSync, openSync, readFileSync, renameSync, writeFileSync } from "node:fs";
-import { isObject, object } from "./protocol.ts";
+import { int, isObject, object, objects, string, strings } from "./protocol.ts";
 import type { JsonObject } from "./protocol.ts";
 
 const MAX_SEEN = 20_000;
@@ -27,6 +27,34 @@ interface Data {
   pushed: Record<string, string[]>;
 }
 
+function mapValues<T>(value: unknown, parse: (entry: unknown) => T | undefined): Record<string, T> {
+  const out: Record<string, T> = {};
+  for (const [key, entry] of Object.entries(object(value))) {
+    const parsed = parse(entry);
+    if (parsed !== undefined) out[key] = parsed;
+  }
+  return out;
+}
+
+function cursorOf(value: unknown): RepoCursor {
+  const raw = object(value);
+  const since = string(raw["since"]);
+  const lastPoll = int(raw["lastPoll"]);
+  return {
+    ...(since === "" ? {} : { since }),
+    etags: mapValues(raw["etags"], (etag) => (typeof etag === "string" ? etag : undefined)),
+    ...(lastPoll === undefined ? {} : { lastPoll }),
+  };
+}
+
+function eventOf(raw: JsonObject): Event | undefined {
+  const id = string(raw["id"]);
+  const repo = string(raw["repo"]);
+  const kind = string(raw["kind"]);
+  const at = string(raw["at"]);
+  return id === "" || repo === "" || kind === "" ? undefined : { ...raw, id, repo, kind, at };
+}
+
 function load(path: string): Data {
   let raw: JsonObject = {};
   try {
@@ -36,11 +64,11 @@ function load(path: string): Data {
     if (!(isObject(error) && error["code"] === "ENOENT")) throw error;
   }
   return {
-    repos: object(raw["repos"]) as Record<string, RepoCursor>,
-    queues: object(raw["queues"]) as Record<string, Event[]>,
-    seen: Array.isArray(raw["seen"]) ? raw["seen"].filter((id): id is string => typeof id === "string") : [],
-    issues: object(raw["issues"]) as Record<string, number>,
-    pushed: object(raw["pushed"]) as Record<string, string[]>,
+    repos: mapValues(raw["repos"], cursorOf),
+    queues: mapValues(raw["queues"], (queue) => objects(queue).map(eventOf).filter((event) => event !== undefined)),
+    seen: strings(raw["seen"]),
+    issues: mapValues(raw["issues"], int),
+    pushed: mapValues(raw["pushed"], strings),
   };
 }
 

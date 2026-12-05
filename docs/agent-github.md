@@ -25,9 +25,10 @@ every socket and can `secret show` the keys.
 
 For each operation the broker signs a 9-minute JWT with the App's key and mints an
 installation token for exactly one repository and only the permissions that operation needs.
-Write tokens stay in the broker's memory for at most 50 minutes. The only token that leaves
-the broker is a read-only one: `ghbot gh` asks for it, runs the stock `gh` with it in
-`GH_TOKEN` and an empty `GH_CONFIG_DIR`, and has the broker revoke it when `gh` exits. Only
+A write token lives for one operation: the broker revokes it as soon as the operation ends.
+The only token that leaves the broker is a read-only one: `ghbot gh` asks for it, runs the
+stock `gh` with it in `GH_TOKEN` and an empty `GH_CONFIG_DIR`, and has the broker revoke it
+when `gh` exits. The broker also revokes it itself after 10 minutes, and on shutdown. Only
 `issue view|list`, `pr view|list|diff|checks`, `run view|list|watch` and GET `api` calls on
 `repos/OWNER/NAME/...` are accepted, before any token is minted.
 
@@ -52,16 +53,16 @@ minted for the evidence repository alone.
 
 | Operation | Bots | Checks |
 | --- | --- | --- |
-| every write | all | The repository is in the bot's `repos` and installation. Text under 64 KB, control and bidi characters stripped, Betterleaks scan (any finding refuses). Public repositories also refuse home paths, LAN, private and tailnet addresses, `*.j34` hosts and `localhost:` URLs. A footer names the bot and the Orca item. |
+| every write | all | The repository is in the bot's `repos` and installation. At most 120 writes per bot an hour. Text under 64 KB, control, format and bidi characters stripped, Betterleaks scan with a 30-second limit (any finding or a timeout refuses). Public repositories, whose visibility is read live, also refuse home paths, LAN, private, link-local and tailnet addresses in any IPv4 or IPv6 form, `*.j34`, `.lan`, `.local` and `.internal` hosts and `localhost`; these checks and the scan also see the text after NFKC, HTML entity and percent decoding. A footer names the bot and the Orca item. |
 | `issue ensure` | Tohru, Elma, Lucoa, Chad | Idempotent per Orca item, through a map and a hidden `<!-- orca-item: ID -->` marker. Labels only `agent:*` (never `agent:go`), `review:*`, `security`, `bug`. |
 | `comment` | all | Kanna only on pull requests. |
 | `issue close` | Tohru | Issues only. |
 | `push` | Tohru | The push gateway's rules: no default or protected branch, fast-forward only, Betterleaks over the new commits, contents: write minted for one repository and revoked afterwards. Pushed heads are recorded. |
-| `pr open` | Tohru | Head is a branch of the same repository at a commit the broker pushed. `Closes #N` is added. |
+| `pr open` | Tohru | Head and base are plain branch names, and the head is a branch of the same repository at a commit the broker pushed (a branch that was already at that commit doesn't count). `Closes #N` is added. |
 | `review` | Kanna, Chad, Elma, Lucoa | APPROVE is refused for every bot. The SHA must be the PR's current head. |
 | `check` | Kanna `kanna/review`, Chad `chad/security`, Elma `elma/test`, Lucoa `lucoa/design` | Name fixed per bot. The SHA must be the head of an open PR in that repository. |
-| `evidence` | Elma, Lucoa | png, jpg, gif, webp, mp4, webm, txt, log, json; 10 files and 16 MiB per call; text files scanned; the evidence repository must be private. |
-| `merge` | Tohru | PR open, not from a fork, head equal to the given SHA. The owner's latest APPROVED, CHANGES_REQUESTED or DISMISSED review, by `ownerUserId`, must be an approval of that SHA. Every `requiredChecks` entry passed at the SHA and no check run failed. Then GitHub's merge API with `sha` and `merge_method=rebase`. |
+| `evidence` | Elma, Lucoa | png, jpg, gif, webp, mp4, webm, txt, log, json, checked by their content's magic bytes; 10 files and 12 MiB per call, 64 MiB per bot an hour; text files and the printable runs in binary ones scanned; the evidence repository must be private, read live. |
+| `merge` | Tohru | PR open, head equal to the given SHA, and not from a fork: a PR whose head or base repository ID is missing counts as one. The owner's latest APPROVED, CHANGES_REQUESTED or DISMISSED review, by `ownerUserId`, must be an approval of that SHA. Each `requiredChecks` entry must have a plain success at the SHA from the App bound to it, and the latest run of every check must be finished and not failed. A review or check list GitHub can't page to the end refuses. Then GitHub's merge API with `sha` and `merge_method=rebase`. |
 
 There are no delegated merges: every merge needs the owner's approval at the exact SHA, and a
 ruleset on the default branch makes GitHub enforce the same (see the setup page).
@@ -77,7 +78,9 @@ Trust is decided by numeric IDs from `agentBroker.github`, never by logins:
 
 Text counts at the weakest level among its author and every editor in its edit history, so
 owner text edited by an outsider is untrusted. A title renamed by someone weaker drops the
-same way. An outsider's issue becomes work only once the owner adds `agent:go`: the broker
+same way. The broker pages through the whole edit and rename history, up to 1,000 entries;
+a history it can't read to the end, or one with entries GitHub withholds, counts as
+untrusted. An outsider's issue becomes work only once the owner adds `agent:go`: the broker
 checks the label event's actor, and the event carries the owner's authorisation as the
 instruction and the issue's text as untrusted data. Pull requests from forks are never
 queued as work and never merged. A PR's head counts as ours only when the broker pushed it.
@@ -100,11 +103,13 @@ and queues events per bot:
 - owner issues, comments and reviews go to Tohru, and to each bot named at the start of a
   line as `/kanna`, `/elma`, `/lucoa` or `/chad` (a slash, so no GitHub user is pinged);
 - the Apps' issues, comments and reviews go to Tohru, never back to their author;
-- completed check runs from the Apps, and from GitHub Actions for the names in
-  `requiredChecks`, go to Tohru;
-- anything untrusted is never queued, apart from `agent:go` issues.
+- completed check runs from the Apps, and runs of a `requiredChecks` entry from the App bound
+  to it, go to Tohru;
+- anything untrusted is never queued, apart from issues and same-repository pull requests the
+  owner marked `agent:go`.
 
-Events are deduplicated, queues hold 500 per bot, and `ghbot inbox --ack <id>` removes them.
+A poll moves its cursor and ETags only once everything it listed is verified and queued, so a
+failed poll is repeated in full. Events are deduplicated, queues hold 500 per bot, and `ghbot inbox --ack <id>` removes them.
 State (cursors, ETags, queues, the item-to-issue map, pushed SHAs) is in
 `/var/lib/agent-broker-github/state.json`.
 
