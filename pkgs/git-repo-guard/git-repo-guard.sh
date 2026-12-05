@@ -88,6 +88,16 @@ modules=$git_dir/modules
 if [[ -L $modules ]]; then
   problem "$modules is a symlink"
 elif [[ -d $modules ]]; then
+  # A traversal that fails must never read as an empty, safe modules directory.
+  listing=$(mktemp) || {
+    echo "git-repo-guard: cannot create a temporary file to scan $modules" >&2
+    exit 1
+  }
+  if ! find "$modules" \( -type l -print0 \) -o \( -type f -name config -print0 \) >"$listing"; then
+    rm -f -- "$listing"
+    echo "git-repo-guard: cannot scan $modules" >&2
+    exit 1
+  fi
   while IFS= read -r -d '' entry; do
     if [[ -L $entry ]]; then
       problem "$entry is a symlink"
@@ -97,7 +107,8 @@ elif [[ -d $modules ]]; then
       check_config "$entry" "$module_allowed"
       check_hooks "$dir/hooks"
     fi
-  done < <(find "$modules" \( -type l -print0 \) -o \( -type f -name config -print0 \))
+  done <"$listing"
+  rm -f -- "$listing"
 fi
 
 if ((${#problems[@]})); then

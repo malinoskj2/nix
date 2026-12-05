@@ -234,6 +234,20 @@ expect 'FAILED guard' proj feature --expect "$reviewed"
 grep -q 'symlinks in' stderr
 [[ $(git -C nix rev-parse main) == "$(git -C nix rev-list --max-parents=0 main)" ]]
 
+# Without find, the symlink scan fails, and a failed scan refuses instead of passing.
+setup
+branch feature commit_file b b 'add b'
+mkdir -p no-find
+IFS=: read -ra path_dirs <<<"$PATH"
+for dir in "${path_dirs[@]}"; do
+  for tool in "$dir"/*; do
+    name=${tool##*/}
+    [[ -x $tool && $name != find && ! -e no-find/$name ]] && ln -s "$tool" "no-find/$name"
+  done
+done
+PATH=$root/no-find expect 'FAILED guard' proj feature --expect "$(sha feature)"
+grep -q 'cannot scan' stderr
+
 # The test runs without the caller's secrets.
 setup
 branch feature commit_file b b 'add b'

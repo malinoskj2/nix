@@ -1,6 +1,8 @@
 # shellcheck shell=bash
 set -euo pipefail
 
+script=$1
+
 fresh() {
   rm -rf repo
   git init -q -b main repo
@@ -68,6 +70,32 @@ refuses 'a nested submodule fsmonitor' eval 'submodule; git init -q --bare repo/
 refuses 'a submodule hook' eval 'submodule; printf "#!/bin/sh\n" >repo/.git/modules/sub/hooks/post-checkout'
 refuses 'a symlinked submodule' sh -c 'mkdir -p repo/.git/modules; ln -s /tmp repo/.git/modules/sub'
 refuses 'a symlinked modules dir' sh -c 'ln -s /tmp repo/.git/modules'
+
+# Without find, the modules scan fails, and a failed scan refuses instead of reading as empty.
+mkdir -p no-find
+for tool in bash git tr dirname mktemp rm; do
+  ln -sf "$(command -v "$tool")" "no-find/$tool"
+done
+for setup in 'submodule' 'submodule; git --git-dir=repo/.git/modules/sub config core.sshCommand pwned'; do
+  fresh
+  eval "$setup"
+  if PATH=$PWD/no-find bash "$script" repo 2>err; then
+    echo "accepted .git/modules without being able to scan it ($setup)" >&2
+    exit 1
+  fi
+  grep -q 'cannot scan' err
+done
+# The packaged guard brings its own find, whatever PATH it is started with.
+guard=$(command -v git-repo-guard)
+fresh
+submodule
+PATH=$PWD/no-find "$guard" repo
+git --git-dir=repo/.git/modules/sub config core.sshCommand pwned
+if PATH=$PWD/no-find "$guard" repo 2>err; then
+  echo 'the packaged guard accepted a submodule ssh command with a bare PATH' >&2
+  exit 1
+fi
+grep -q 'modules/sub/config sets core.sshcommand' err
 
 if git-repo-guard 2>/dev/null; then
   echo 'accepted no arguments' >&2

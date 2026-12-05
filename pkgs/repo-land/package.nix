@@ -1,6 +1,7 @@
 {
   bash,
   coreutils,
+  findutils,
   gawk,
   git,
   git-repo-guard,
@@ -16,6 +17,7 @@ writeShellApplication {
   name = "repo-land";
   runtimeInputs = [
     coreutils
+    findutils
     gawk
     git-repo-guard
     gnugrep
@@ -29,6 +31,7 @@ writeShellApplication {
         nativeBuildInputs = [
           bash
           coreutils
+          findutils
           gawk
           git
           git-repo-guard

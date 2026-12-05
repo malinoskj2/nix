@@ -207,9 +207,9 @@ fi
 guard_repo() {
   local out
   out=$(git-repo-guard "$repo" 2>&1) || fail guard "${out//$'\n'/; }"
-  out=$(cd -- "$git_dir" && find . \( -type l -print \) -o \( \( -path './objects/??' -o -path './objects/pack' \) -prune \) | head -n 3) ||
-    fail guard "cannot scan $git_dir"
-  [[ -z $out ]] || fail guard "symlinks in $git_dir: ${out//$'\n'/, }"
+  out=$(cd -- "$git_dir" && find . \( -type l -print \) -o \( \( -path './objects/??' -o -path './objects/pack' \) -prune \)) ||
+    fail guard "cannot scan $git_dir for symlinks"
+  [[ -z $out ]] || fail guard "symlinks in $git_dir: $(head -n 3 <<<"$out" | paste -sd, -)"
 }
 rgit() {
   guard_repo

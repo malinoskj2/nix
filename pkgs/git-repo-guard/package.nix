@@ -1,6 +1,7 @@
 {
   bash,
   coreutils,
+  findutils,
   git,
   lib,
   runCommand,
@@ -12,6 +13,7 @@ let
     name = "git-repo-guard";
     runtimeInputs = [
       coreutils
+      findutils
       git
     ];
     text = builtins.readFile ./git-repo-guard.sh;
@@ -27,7 +29,7 @@ let
         }
         ''
           export HOME=$PWD
-          bash ${./test.sh}
+          bash ${./test.sh} ${./git-repo-guard.sh}
           touch "$out"
         '';
     meta = {
