@@ -82,7 +82,9 @@ def main() -> None:
         sys.exit(1)
     # Without an explicit DISPLAY, the client that Steam's bootstrap restarts after its first update
     # can't reach X.
-    subprocess.run(["sandbox-display", "up"], stdout=subprocess.DEVNULL)
+    if subprocess.run(["sandbox-display", "up"], stdout=subprocess.DEVNULL).returncode != 0:
+        log("sandbox-display up failed, so the human can't reach Steam over VNC; see $XDG_RUNTIME_DIR/logs")
+        sys.exit(1)
     display = sway_xwayland_display()
     if display is None:
         log("can't find sway's Xwayland display; run `sandbox-display up` and check $XDG_RUNTIME_DIR/logs")

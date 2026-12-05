@@ -78,10 +78,11 @@ class LaunchTest(SandboxSteamTest):
         self.module.LOGIN_USERS.write_text('"users"\n{\n\t"7656"\n\t{\n\t\t"RememberPassword"\t\t"1"\n\t}\n}\n')
         self.calls = []
         self.exec_call = None
+        self.display_status = 0
 
         def run(command, **kwargs):
             self.calls.append(command)
-            return subprocess.CompletedProcess(command, 0)
+            return subprocess.CompletedProcess(command, self.display_status)
 
         def execvpe(file, args, env):
             self.exec_call = (file, args, env)
@@ -118,6 +119,17 @@ class LaunchTest(SandboxSteamTest):
         self.assertEqual(env["NIXPKGS_ALLOW_UNFREE"], "1")
         user = self.module.vdf.loads(self.module.LOGIN_USERS.read_text())["users"]["7656"]
         self.assertEqual(user["WantsOfflineMode"], "1")
+
+    def test_refuses_when_display_up_fails(self):
+        self.display(0, SWAY_LOCK, "sway", 739)
+        before = self.module.LOGIN_USERS.read_text()
+        self.display_status = 1
+        with self.assertRaises(SystemExit) as raised:
+            self.main()
+        self.assertEqual(raised.exception.code, 1)
+        self.assertEqual(self.calls, [["sandbox-display", "up"]])
+        self.assertIsNone(self.exec_call)
+        self.assertEqual(self.module.LOGIN_USERS.read_text(), before)
 
     def test_refuses_without_sway_xwayland(self):
         self.display(0, HYPRLAND_LOCK, ".Hyprland-wrapp", 809)
