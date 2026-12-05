@@ -4,15 +4,15 @@ export class UsageError extends Error {}
 export class Interrupted extends Error {}
 
 const RUN_USAGE = 'usage: run.py [-h] [--model {regular,uncensored}] --prompt-file PROMPT_FILE\n              [--project PROJECT] [--timeout TIMEOUT] [--moe]'
-const CHAT_USAGE = 'usage: opencode.py [--bonsai | [--uncensored] [--moe]] [--idle-minutes N] [opencode args...]'
+const CHAT_USAGE = 'usage: opencode.py [--bonsai | --uncensored [--moe]] [--idle-minutes N] [opencode args...]'
 
 const RUN_HELP = `${RUN_USAGE}\n\n` +
   `One scheduled, foreground OpenCode task with a private llama.cpp or Strata\nserver behind llama-swap.\n\n` +
   `options:\n  -h, --help            show this help message and exit\n` +
   `  --model {regular,uncensored}\n                        regular selects Qwen 4 35B-A3B (default)\n  --prompt-file PROMPT_FILE\n` +
   `  --project PROJECT     Ignored legacy option\n  --timeout TIMEOUT     Execution limit in seconds\n` +
-  `  --moe                 Run Qwen3.8-Flash-Next through Strata instead of the\n` +
-  `                        selected llama.cpp model, in qwen-opencode's default profile`
+  `  --moe                 Run Qwen3.8-Flash-Next Uncensored through Strata\n` +
+  `                        with --model uncensored, in qwen-opencode's default profile`
 
 const CHAT_HELP = `${CHAT_USAGE}\n\n` +
   `Interactive OpenCode on local models, loading on demand and unloading when\n` +
@@ -24,9 +24,9 @@ const CHAT_HELP = `${CHAT_USAGE}\n\n` +
   `options:\n  -h, --help            show this help message and exit\n` +
   `  --uncensored          Use Qwen3.8 27B Uncensored, or uncensored Flash-Next with --moe\n` +
   `  --bonsai              Serve Ternary Bonsai 2.5 27B at 256k through llama.cpp\n` +
-  `  --moe                 Serve Qwen3.8-Flash-Next through Strata, with the\n` +
-  `                        experts the GPU doesn't hold in system RAM, instead of\n` +
-  `                        the default llama.cpp model. OpenCode's model list picks a\n` +
+  `  --moe                 Serve Qwen3.8-Flash-Next Uncensored through Strata, with\n` +
+  `                        experts the GPU doesn't hold in system RAM. Requires\n` +
+  `                        --uncensored. OpenCode's model list picks a\n` +
   `                        VRAM profile: 20G at 256k (the default), 16G at 256k,\n` +
   `                        12G at 128k or 8G at 64k; picking another one reloads\n` +
   `                        Strata\n` +
@@ -35,7 +35,8 @@ const CHAT_HELP = `${CHAT_USAGE}\n\n` +
   `                        without requests (default 5)`
 
 export type Variant = 'regular' | 'uncensored'
-export type Selection = { mode: 'dense' | 'moe'; variant: Variant } | { mode: 'dense'; variant: 'bonsai' }
+type PromptSelection = { mode: 'dense'; variant: Variant } | { mode: 'moe'; variant: 'uncensored' }
+export type Selection = PromptSelection | { mode: 'dense'; variant: 'bonsai' }
 export type Launcher = 'prompt' | 'interactive'
 
 export function usage(kind: Launcher, error: UsageError): string {
@@ -171,7 +172,7 @@ interface Help { kind: 'help' }
 
 interface PromptArguments {
   kind: 'run'
-  selection: { mode: 'dense' | 'moe'; variant: Variant }
+  selection: PromptSelection
   promptFile: string
   timeout: number
   allocated: boolean
@@ -189,8 +190,11 @@ export function promptArguments(argv: readonly string[]): Help | PromptArguments
   if (extras.length) throw new UsageError(`unrecognized arguments: ${extras.join(' ')}`)
   const timeout = values.has('timeout') ? numeric(values.get('timeout') ?? '') : 1800
   if (timeout <= 0) throw new UsageError('--timeout must be positive')
-  return { kind: 'run', selection: { mode: values.has('moe') ? 'moe' : 'dense', variant: validateModel(model) },
-    promptFile, timeout, allocated: values.has('allocated') }
+  const variant = validateModel(model)
+  const moe = values.has('moe')
+  if (moe && variant !== 'uncensored') throw new UsageError('--moe requires --model uncensored')
+  const selection: PromptSelection = moe ? { mode: 'moe', variant: 'uncensored' } : { mode: 'dense', variant }
+  return { kind: 'run', selection, promptFile, timeout, allocated: values.has('allocated') }
 }
 
 function interactivePrefix(argv: readonly string[]): number {
@@ -198,7 +202,7 @@ function interactivePrefix(argv: readonly string[]): number {
   for (; own < argv.length; own++) {
     const arg = argv[own]
     if (arg === '--strata') {
-      throw new UsageError('--strata is gone: --moe now serves Qwen3.8-Flash-Next through Strata')
+      throw new UsageError('--strata is gone: use --uncensored --moe for Qwen3.8-Flash-Next through Strata')
     }
     if (arg === '--idle-minutes') own++
     else if (!arg?.startsWith('--idle-minutes=') && !['--uncensored', '--bonsai', '--moe', '-h', '--help'].includes(arg ?? '')) break
@@ -226,7 +230,10 @@ export function interactiveArguments(argv: readonly string[], defaultIdle: strin
   if (values.has('bonsai') && (values.has('moe') || values.has('uncensored'))) {
     throw new UsageError('--bonsai cannot be combined with --moe or --uncensored')
   }
-  const selection: Selection = values.has('bonsai') ? { mode: 'dense', variant: 'bonsai' } :
-    { mode: values.has('moe') ? 'moe' : 'dense', variant: values.has('uncensored') ? 'uncensored' : 'regular' }
+  const moe = values.has('moe')
+  const uncensored = values.has('uncensored')
+  if (moe && !uncensored) throw new UsageError('--moe requires --uncensored')
+  const selection: Selection = moe ? { mode: 'moe', variant: 'uncensored' } :
+    { mode: 'dense', variant: values.has('bonsai') ? 'bonsai' : uncensored ? 'uncensored' : 'regular' }
   return { kind: 'run', selection, idleMinutes, forward: argv.slice(own) }
 }

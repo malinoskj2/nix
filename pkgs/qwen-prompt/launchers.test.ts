@@ -9,6 +9,7 @@ import { setTimeout as delay } from 'node:timers/promises'
 
 const timeout = 75000
 const oneShot = ['--model', 'regular', '--prompt-file', 'prompt.txt']
+const moeOneShot = ['--model', 'uncensored', '--prompt-file', 'prompt.txt', '--moe']
 const moeFlags = ['--uncensored', '--moe']
 const moeEnv = { EXPECT_VRAM: '23GiB', EXPECT_CONTEXT: '262144', EXPECT_MODEL: moe[1], EXPECT_DEFAULT: 'flash-next-20g' }
 
@@ -29,6 +30,17 @@ test('the one-shot CLI rejects Bonsai in dense and MoE modes', { timeout }, asyn
     assert.equal(result.code, 2, result.stderr)
     assert.match(result.stderr, /invalid choice: 'bonsai'/u)
   }
+})
+
+test('both launchers require explicit uncensored selection for MoE', { timeout }, async t => {
+  const f = fixture(t)
+  const prompt = await f.run('qwen-prompt', [...oneShot, '--moe']).result
+  assert.equal(prompt.code, 2, prompt.stderr)
+  assert.match(prompt.stderr, /--moe requires --model uncensored/u)
+  const chat = await f.run('qwen-opencode', ['--moe']).result
+  assert.equal(chat.code, 2, chat.stderr)
+  assert.match(chat.stderr, /--moe requires --uncensored/u)
+  assert.equal(f.pids().length, 0)
 })
 
 test('a tiered Qwen prompt passes the selected model path through the GPU launch', { timeout }, async t => {
@@ -96,12 +108,11 @@ function checkStrata(config: { args: string[]; arch: string }, file: string, cac
 for (const { mode, variant, exit } of [
   { mode: 'dense', variant: 'regular', exit: 0 },
   { mode: 'dense', variant: 'uncensored', exit: 7 },
-  { mode: 'moe', variant: 'regular', exit: 0 },
   { mode: 'moe', variant: 'uncensored', exit: 5 },
 ] as const) {
   test(`one shot preserves stdin, backend arguments, status and cleanup for ${variant} ${mode}`, { timeout }, async t => {
     const f = fixture(t)
-    const [alias, filename] = modelFixtures[mode][variant]
+    const [alias, filename] = mode === 'moe' ? moe : modelFixtures.dense[variant]
     const file = f.path(`by-name/${alias}/${filename}`)
     const result = await f.run('qwen-prompt',
       ['--model', variant, '--prompt-file', 'prompt.txt', '--allocated', ...(mode === 'moe' ? ['--moe'] : [])],
@@ -128,7 +139,7 @@ for (const [mode, booking] of [['dense', 'exclusive'], ['moe', '23GiB']] as cons
   test(`the one-shot launcher books ${booking} for ${mode}`, { timeout }, async t => {
     const f = fixture(t)
     const result = await f.run('qwen-prompt',
-      [...oneShot, '--project', '/legacy', ...(mode === 'moe' ? ['--moe'] : [])], { SCENARIO: 'booking' }).result
+      [...(mode === 'moe' ? moeOneShot : oneShot), '--project', '/legacy'], { SCENARIO: 'booking' }).result
     assert.equal(result.code, 0, result.stderr)
     const argv: string[] = JSON.parse(f.read('booking.json'))
     if (booking === 'exclusive') assert(argv.includes('--exclusive'))
@@ -138,7 +149,7 @@ for (const [mode, booking] of [['dense', 'exclusive'], ['moe', '23GiB']] as cons
     assert.equal(option(argv, '--prompt-file'), f.path('prompt.txt'))
     assert.equal(argv.includes('--moe'), mode === 'moe')
     assert(argv.includes('--allocated'))
-    const filename = modelFixtures[mode].regular[1]
+    const filename = mode === 'moe' ? moe[1] : modelFixtures.dense.regular[1]
     assert.equal((await present(f.path(`cache/qwen-prompt/strata/${filename}`))), mode === 'moe')
   })
 }
@@ -239,7 +250,7 @@ test('an earlier recognized option error takes precedence over help', { timeout 
 
 test('the one-shot Flash-Next serve lock survives exec into gpu-run', { timeout }, async t => {
   const f = fixture(t)
-  const child = f.run('qwen-prompt', [...oneShot, '--moe'], { SCENARIO: 'booking', BOOKING_HOLD: 'yes' })
+  const child = f.run('qwen-prompt', moeOneShot, { SCENARIO: 'booking', BOOKING_HOLD: 'yes' })
   await until(() => Boolean(f.maybeRead('booking.json')), child.stderr)
   const file = await open(f.path('cache/qwen-prompt/strata/serve.lock'), 'r+')
   try {

@@ -230,7 +230,7 @@ in
       MODEL_ROOT = root;
       HF_HUB_CACHE = "${root}/huggingface";
       IMG2VIDEO_MODELS = "${streamAliases}/img2video";
-      SAM = "${streamAliases}/sam2.1";
+      SAM = "${streamAliases}/sam3.1";
     };
     xdg.configFile."local-models/tiered".text = lib.mkIf (cfg.cacheTiers != null) "1\n";
     assertions = [

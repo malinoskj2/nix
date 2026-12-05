@@ -577,7 +577,7 @@ if [[ -z $work ]]; then
     --env LOCAL_MODELS_READ_ONLY=1
     --env HF_HUB_CACHE="$model_root/huggingface"
     --env IMG2VIDEO_MODELS="$model_root/by-name/img2video"
-    --env SAM="$model_root/by-name/sam2.1"
+    --env SAM="$model_root/by-name/sam3.1"
     --env CUDA_CACHE_MAXSIZE=4294967296
   )
   if [[ -n $strata_packs_mount ]]; then

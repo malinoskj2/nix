@@ -15,7 +15,7 @@ const logName = 'qwen-opencode-regular'
 
 test('readiness needs every file of the selected model', t => {
   const f = fixture(t)
-  const entry = modelFixtures.moe.regular
+  const entry = modelFixtures.moe.uncensored
   const [alias, first] = entry
   const second = first.replace('-00001-of-', '-00002-of-')
   f.json('catalog.json', { entries: { [alias]: { files: [first, second].map(target => ({ target, size: 4 })) } } })

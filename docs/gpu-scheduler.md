@@ -103,7 +103,7 @@ holds a reservation only while it is in use.
 
 ## Interactive Qwen in OpenCode
 
-`qwen-opencode [--bonsai | [--uncensored] [--moe]] [--idle-minutes N] [opencode args...]`
+`qwen-opencode [--bonsai | --uncensored [--moe]] [--idle-minutes N] [opencode args...]`
 opens the OpenCode TUI (`opencode --standalone`) with a pinned GGUF from the
 shared model catalog. The launcher checks readiness before it starts. Sync
 missing files through the host's [local model service](local-models.md).
@@ -160,12 +160,10 @@ baseline. The 20 GiB booking adds about 1.4 GiB of margin and fits beside the
 7 GiB voice reservation. The model loads on the first request and releases
 the booking when idle.
 
-`--moe` (on `qwen-opencode` and `qwen-prompt`, with or without `--uncensored`)
-selects Qwen3.8-Flash-Next, a 512-expert mixture-of-experts
-model, served through [Strata](https://github.com/Niko1221/Strata) instead of
-llama.cpp. It uses the GSQ-RCO IQ3_XXS files (`qwen3.8-flash-next`, or SC117's
-abliteration `qwen3.8-flash-next-uncensored` with `--uncensored`).
-Both have a native 256k context and keep an int8 KV cache in VRAM. At 256k the
+`qwen-opencode --uncensored --moe` and `qwen-prompt --model uncensored --moe`
+select SC117’s Qwen3.8-Flash-Next Uncensored GSQ-RCO IQ3_XXS, a 512-expert
+mixture-of-experts model served through [Strata](https://github.com/Niko1221/Strata).
+It has a native 256k context and keeps an int8 KV cache in VRAM. At 256k the
 12 attention layers' keys and values hold 3 GiB of raw int8 data before
 quantization scales and other runtime buffers.
 
@@ -173,7 +171,7 @@ The 42.9 GB (about 40 GiB) of routed experts don't fit the card, so it runs
 Strata's resident low-RAM mode (`--resident-experts`): the GPU caches a fixed
 number of the most-used experts and page-locked system RAM holds the rest. The
 28.8 GB n-gram table stays on disk and is read a few rows per token. Every GiB
-of experts taken off the card goes into RAM, so `qwen-opencode --moe` offers
+of experts taken off the card goes into RAM, so `qwen-opencode --uncensored --moe` offers
 four VRAM profiles as models in OpenCode's model list:
 
 | Model | Context | Booking | Peak VRAM | Pinned RAM | Prompt tok/s | Generation tok/s |
@@ -193,7 +191,7 @@ measured; each booking leaves 1 to 1.4 GiB over its measured peak. Each booking 
 so Flash-Next runs next to other GPU work, but the lower profiles take most of
 the sandboxes' 64 GiB of RAM. An expert budget short of what the GPU doesn't
 hold reads the rest from the SSD and swaps the host, so the budgets aren't
-trimmed further. `qwen-prompt --moe` uses the default profile at 16k.
+trimmed further. `qwen-prompt --model uncensored --moe` uses the default profile at 16k.
 
 Each profile is a llama-swap model with its own gpu-run booking, and llama-swap
 runs one at a time. Picking another profile in OpenCode unloads Strata and

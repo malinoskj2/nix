@@ -11,7 +11,6 @@ const CHAT_COMMANDS = new Set(['acp', 'mini', 'run', 'serve', 'web'])
 const INFO_FLAGS = new Set(['-h', '--help', '-v', '--version'])
 
 const MOE = [
-  ['qwen3.8-flash-next', 'Qwen3.8-Flash-Next-GSQ-RCO-IQ3_XXS-00001-of-00002.gguf', 'Flash-Next'],
   ['qwen3.8-flash-next-uncensored', 'Qwen3.8-Flash-Next-GSQ-RCO-abliterated-IQ3_XXS-00001-of-00002.gguf', 'Flash-Next Uncensored'],
 ] as const
 
