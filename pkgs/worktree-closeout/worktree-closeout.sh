@@ -1,7 +1,7 @@
 # shellcheck shell=bash
 usage() {
   cat <<'USAGE'
-Usage: worktree-closeout [--into <ref>] [--delete-branch] [--dry-run] <worktree>
+Usage: worktree-closeout [--into <ref>] [--delete-branch] [--dry-run] [--skip-idle-check] <worktree>
 
 Close out a finished Orca worktree. <worktree> is an Orca selector (path:, name:,
 branch:, id:...) or a path. Its HEAD must be merged into <ref>, by default its
@@ -10,8 +10,14 @@ tracked changes. Its .tmp/ and untracked files are copied, never overwriting,
 into the main checkout's .tmp/<worktree-name>/ (untracked files under
 untracked/), except build outputs (directories with a valid CACHEDIR.TAG such
 as Cargo targets, virtualenvs, node_modules, bytecode-only __pycache__), which
-are deleted. Then the worktree is
-removed with orca worktree rm, forced only when untracked files would block it.
+are deleted. Attached Orca agents and terminals block closeout unless explicitly
+bypassed. The worktree is moved aside and its copies are verified before Git
+removes the quarantined checkout, forced only when untracked files would block
+removal. The process scan covers only processes the caller can inspect.
+Unreadable entries for the caller's UID block closeout even with
+--skip-idle-check. A refusal before Git removal triggers a restoration attempt.
+SIGKILL can leave the checkout in quarantine, and a partial Git removal can
+leave only the preserved backups and any files Git had yet to delete.
 USAGE
 }
 
@@ -20,7 +26,7 @@ die() {
   exit 1
 }
 
-into='' delete_branch='' dry_run='' selector=''
+into='' delete_branch='' dry_run='' skip_idle_check='' selector=''
 while (($#)); do
   case $1 in
     --into)
@@ -34,6 +40,10 @@ while (($#)); do
       ;;
     --dry-run)
       dry_run=1
+      shift
+      ;;
+    --skip-idle-check)
+      skip_idle_check=1
       shift
       ;;
     -h | --help)
@@ -57,7 +67,7 @@ if [[ $selector != *:* ]]; then
 fi
 
 show() {
-  orca-json worktree show --worktree "$1" | jq -e '.result.worktree'
+  orca-json worktree show --worktree "$1" --environment local | jq -e '.result.worktree'
 }
 info=$(show "$selector") || die "Orca doesn't know worktree $selector"
 id=$(jq -r .id <<<"$info")
@@ -65,11 +75,40 @@ path=$(jq -r .path <<<"$info")
 name=$(jq -r '.displayName // empty' <<<"$info")
 name=${name:-${path##*/}}
 parent_id=$(jq -r '.parentWorktreeId // empty' <<<"$info")
+identity=$(jq -r '.address.worktree // empty' <<<"$info")
 
 [[ $(jq -r .isMainWorktree <<<"$info") != true ]] || die "$path is a main checkout"
 [[ -d $path ]] || die "$path is missing"
 git -C "$path" rev-parse --is-inside-work-tree >/dev/null 2>&1 || die "$path is not a Git worktree"
 case $PWD/ in "$path"/*) die "run this from outside $path; removing it stops its sessions" ;; esac
+original=$path
+
+check_idle() {
+  [[ -z $skip_idle_check ]] || return 0
+  local agent_count
+  [[ $identity == identity:* && $(jq -r '.hostId' <<<"$info") == local ]] ||
+    die "can't verify the local Orca identity for $path"
+  orca-json terminal list --limit 1 --worktree "$identity" --environment local |
+    jq -e '
+      .ok == true and .result.truncated == false and
+      (.result.hostScope.hostIds | index("local")) != null and
+      (.result.hostScope.omittedHostIds | type == "array" and index("local") == null) and
+      (.result.terminals | type == "array" and length == 0)
+    ' >/dev/null || die "attached Orca terminals or unavailable terminal inventory for $path"
+
+  # An empty agent list can also mean Orca omitted the checkout from the scan.
+  agent_count=$(
+    orca-json worktree ps --limit 10000 --environment local |
+      jq -er --arg id "$id" '
+        select(.ok == true and (.result.worktrees | type == "array"))
+        | [.result.worktrees[] | select(.worktreeId == $id and .hostId == "local")]
+        | select(length == 1 and (.[0].agents | type == "array"))
+        | .[0].agents | length
+      '
+  ) || die "can't verify agents for $path because worktree ps didn't return its local agent inventory"
+  [[ $agent_count == 0 ]] || die "attached Orca agents for $path"
+}
+check_idle
 
 common=$(git -C "$path" rev-parse --path-format=absolute --git-common-dir)
 main=$(git -C "$path" worktree list --porcelain | sed -n '1s/^worktree //p')
@@ -101,23 +140,67 @@ if [[ -z $into ]]; then
   into=$(git -C "$main" symbolic-ref -q HEAD) || die "main checkout $main has a detached HEAD; pass --into"
 fi
 git -C "$path" rev-parse -q --verify "$into^{commit}" >/dev/null || die "no such ref $into"
+head=$(git -C "$path" rev-parse --verify HEAD) || die "can't read HEAD in $path"
 if ! merged_into "$into"; then
   die "$path has commits that aren't in $into:"$'\n'"$(git -C "$path" log --oneline -n 20 "$into..HEAD")"
 fi
-dirty=$(git -C "$path" status --porcelain --untracked-files=no)
-[[ -z $dirty ]] || die "$path has uncommitted changes:"$'\n'"$dirty"
+check_tracked() {
+  local dirty
+  dirty=$(git -C "$path" status --porcelain --untracked-files=no) || die "can't check tracked files in $path"
+  [[ -z $dirty ]] || die "$path has uncommitted changes:"$'\n'"$dirty"
+  [[ $(git -C "$path" rev-parse --verify HEAD) == "$head" ]] || die "HEAD changed in $path; run closeout again"
+}
+check_tracked
 
-mapfile -d '' untracked < <(git -C "$path" ls-files -z --others --exclude-standard)
+scratch=$(mktemp -d)
+quarantine=''
+cleanup() {
+  local status=$?
+  if [[ -n $quarantine ]]; then
+    if [[ -d $quarantine/checkout ]]; then
+      if ! mv -T --no-copy --update=none-fail -- "$quarantine/checkout" "$original"; then
+        echo "worktree-closeout: couldn't restore $original; the checkout remains at $quarantine/checkout" >&2
+        status=1
+      elif ! git -C "$main" worktree repair -- "$original"; then
+        echo "worktree-closeout: files restored to $original; Git registration needs repair" >&2
+        status=1
+      fi
+    fi
+    rmdir -- "$quarantine" 2>/dev/null || true
+  fi
+  rm -rf -- "$scratch"
+  exit "$status"
+}
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+
+inventory() {
+  local stage=$1
+  git -C "$path" ls-files -z --others --exclude-standard | sort -z >"$scratch/$stage.untracked" ||
+    die "can't list untracked files in $path"
+  if [[ -d $path/.tmp || -L $path/.tmp ]]; then
+    (cd -- "$path" && find .tmp \( -type f -o -type l \) -print0) | sort -z >"$scratch/$stage.tmp" ||
+      die "can't list files in $path/.tmp"
+  else
+    : >"$scratch/$stage.tmp"
+  fi
+}
+inventory before
+mapfile -d '' untracked <"$scratch/before.untracked"
 dest=$main/.tmp/$name
 
 # Build outputs are deleted with the worktree, never copied: directories with a
 # valid CACHEDIR.TAG (Cargo targets), virtualenvs (pyvenv.cfg beside bin/python),
 # node_modules beside a package.json, and __pycache__ holding only bytecode.
 build_output() {
-  local dir=$1
+  local dir=$1 non_bytecode
   case ${dir##*/} in
     node_modules) [[ -f ${dir%/*}/package.json ]] ;;
-    __pycache__) [[ -z $(find "$dir" -type f ! -name '*.pyc' -print -quit) ]] ;;
+    __pycache__)
+      non_bytecode=$(find "$dir" -type f ! -name '*.pyc' -print -quit) || die "can't inspect $dir"
+      [[ -z $non_bytecode ]]
+      ;;
     *)
       if [[ -f $dir/CACHEDIR.TAG ]]; then
         [[ $(head -c 43 -- "$dir/CACHEDIR.TAG") == 'Signature: 8a477f597d28d172789f06886806bc55' ]]
@@ -128,13 +211,14 @@ build_output() {
   esac
 }
 build_dirs=()
-while IFS= read -r dir; do
+find "$path" -name .git -prune -o \( -name node_modules -o -name __pycache__ \) -type d -prune -print0 -o \
+  -type f \( -name CACHEDIR.TAG -o -name pyvenv.cfg \) -printf '%h\0' | sort -zu >"$scratch/build-dirs" ||
+  die "can't scan for build outputs in $path"
+while IFS= read -r -d '' dir; do
   build_output "$dir" || continue
-  [[ -n $(git -C "$path" ls-files -- "${dir#"$path"/}" | head -n 1) ]] || build_dirs+=("$dir")
-done < <(
-  find "$path" -name .git -prune -o \( -name node_modules -o -name __pycache__ \) -type d -prune -print -o \
-    -type f \( -name CACHEDIR.TAG -o -name pyvenv.cfg \) -printf '%h\n' | sort -u
-)
+  tracked=$(git -C "$path" --literal-pathspecs ls-files -- "${dir#"$path"/}") || die "can't check tracked files in $dir"
+  [[ -n $tracked ]] || build_dirs+=("$dir")
+done <"$scratch/build-dirs"
 in_build_dir() {
   local dir
   for dir in "${build_dirs[@]}"; do
@@ -146,36 +230,39 @@ in_build_dir() {
 sources=() targets=()
 for file in "${untracked[@]}"; do
   if ! in_build_dir "$path/$file"; then
-    sources+=("$path/$file")
+    sources+=("$file")
     targets+=("$dest/untracked/$file")
   fi
 done
-if [[ -d $path/.tmp ]]; then
-  while IFS= read -r -d '' file; do
-    if ! in_build_dir "$file"; then
-      sources+=("$file")
-      targets+=("$dest/${file#"$path"/.tmp/}")
-    fi
-  done < <(find "$path/.tmp" \( -type f -o -type l \) -print0)
-fi
+while IFS= read -r -d '' file; do
+  if ! in_build_dir "$path/$file"; then
+    sources+=("$file")
+    targets+=("$dest/${file#.tmp/}")
+  fi
+done <"$scratch/before.tmp"
 
-# Copy without overwriting, then require the copy to match what is there.
-preserve() {
-  local src=$1 target=$2
-  mkdir -p "$(dirname -- "$target")"
-  cp -a --reflink=auto --update=none -- "$src" "$target"
+# The backup can already exist from an earlier attempt.
+matches_copy() {
+  local src=$1 target=$2 source_value target_value
   if [[ -L $src ]]; then
-    [[ -L $target && $(readlink -- "$src") == $(readlink -- "$target") ]]
+    source_value=$(readlink -- "$src" && printf '.') || return 1
+    target_value=$(readlink -- "$target" && printf '.') || return 1
   else
-    cmp -s -- "$src" "$target"
-  fi || die "$target already exists and differs; nothing was removed"
+    [[ -f $src && -f $target && ! -L $target ]] || return 1
+    source_value=$(stat -c '%s' -- "$src") || return 1
+    target_value=$(stat -c '%s' -- "$target") || return 1
+    [[ $source_value == "$target_value" ]] || return 1
+    source_value=$(sha256sum <"$src") || return 1
+    target_value=$(sha256sum <"$target") || return 1
+  fi
+  [[ $source_value == "$target_value" ]]
 }
 
 if [[ -n $dry_run ]]; then
   echo "worktree: $path ($id)"
   echo "merged into: $into"
   for i in "${!sources[@]}"; do
-    echo "would copy: ${sources[i]} -> ${targets[i]}"
+    echo "would copy: $path/${sources[i]} -> ${targets[i]}"
   done
   for dir in "${build_dirs[@]}"; do
     echo "would delete build output: $dir ($(du -sh -- "$dir" | cut -f1))"
@@ -184,17 +271,46 @@ if [[ -n $dry_run ]]; then
 fi
 
 for i in "${!sources[@]}"; do
-  preserve "${sources[i]}" "${targets[i]}"
-done
-((${#sources[@]} == 0)) || echo "copied ${#sources[@]} file(s) to $dest/"
-for dir in "${build_dirs[@]}"; do
-  [[ -d $dir ]] || continue
-  size=$(du -sh -- "$dir" | cut -f1)
-  rm -rf -- "$dir" && echo "deleted build output $dir ($size)"
+  mkdir -p "$(dirname -- "${targets[i]}")"
+  cp -aT --reflink=auto --update=none -- "$path/${sources[i]}" "${targets[i]}"
 done
 
-rm_args=(worktree rm --worktree "id:$id")
+check_idle
+quarantine=$(mktemp -d -- "$path.closeout.XXXXXXXX")
+git -C "$main" worktree move -- "$path" "$quarantine/checkout" || die "can't quarantine $path"
+path=$quarantine/checkout
+check_processes() {
+  node "$WORKTREE_CLOSEOUT_PROC_SCAN" "$path" "$original" ||
+    die "process scan blocked removal of $original"
+}
+echo "worktree-closeout: process scan covers only processes this caller can inspect"
+check_processes
+check_tracked
+inventory after
+for list in untracked tmp; do
+  cmp -s -- "$scratch/before.$list" "$scratch/after.$list" ||
+    die "file inventory changed in $original; nothing was removed"
+done
+for i in "${!sources[@]}"; do
+  matches_copy "$path/${sources[i]}" "${targets[i]}" ||
+    die "$original/${sources[i]} no longer matches ${targets[i]}; nothing was removed"
+done
+((${#sources[@]} == 0)) || echo "preserved ${#sources[@]} file(s) in $dest/"
+
+branch=''
+if [[ -n $delete_branch ]]; then
+  branch=$(git -C "$path" symbolic-ref --quiet HEAD) || [[ $? == 1 ]] || die "can't read branch in $path"
+fi
+
+# Orca identifies worktrees by path. Its removal cannot act on this renamed
+# checkout, but Git's registration was updated by worktree move.
+rm_args=(worktree remove)
 ((${#untracked[@]})) && rm_args+=(--force)
-[[ -n $delete_branch ]] && rm_args+=(--delete-branch)
-orca-json "${rm_args[@]}" >/dev/null || die "orca worktree rm failed; the copies in $dest remain"
-echo "removed $path"
+check_processes
+git -C "$main" "${rm_args[@]}" -- "$path" ||
+  die "Git removal failed and may have partially removed the checkout. The backups in $dest remain."
+[[ ! -e $path && ! -L $path ]] || die "Git reported removal but $path still exists"
+if [[ -n $branch ]] && ! git -C "$main" branch -d -- "${branch#refs/heads/}"; then
+  echo "worktree-closeout: removed the worktree and kept branch ${branch#refs/heads/}" >&2
+fi
+echo "removed $original"

@@ -294,7 +294,8 @@ in
         # A non-secret fallback makes an absent source nonfatal (systemd.exec).
         SetCredential = "hf-token:unconfigured";
         Environment = [ "MODEL_ROOT=${root}" ];
-        # Only a stalled transfer (exit 75) restarts; partial files are kept. Other failures wait for a request.
+        # A bad deployment is logged as failed after sync consumes its request.
+        # Only a stalled transfer (exit 75) retries without a new request.
         RestartForceExitStatus = 75;
         RestartSec = 60;
         UnsetEnvironment = [

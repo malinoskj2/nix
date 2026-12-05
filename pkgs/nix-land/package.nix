@@ -7,7 +7,6 @@
   gnugrep,
   gnused,
   host-switch,
-  lib,
   path,
   replaceVars,
   runCommand,
@@ -54,6 +53,6 @@ writeShellApplication {
       '';
   meta = {
     description = "Merge a branch into the nix repository's main, check it, push it and switch home";
-    platforms = lib.platforms.linux;
+    platforms = [ "x86_64-linux" ];
   };
 }

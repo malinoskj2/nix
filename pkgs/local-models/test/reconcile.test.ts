@@ -24,6 +24,30 @@ import {
   write,
 } from './fixtures.ts'
 
+void test('a bad catalog consumes its sync request and a corrected deployment can enqueue again', async (t) => {
+  const f = await fixture(t)
+  const marker = join(f.root, '.state/pending')
+  await write(join(f.root, 'catalog.json'), '{')
+  assert.equal((await cli(f, ['request'])).code, 0)
+  assert(await exists(marker))
+
+  const failed = await cli(f, ['sync'])
+  assert.equal(failed.code, 2)
+  assert.match(failed.err, /Catalog unreadable or invalid/u)
+  assert.equal(await exists(marker), false)
+  assert.equal(await exists(join(f.root, 'readiness.json')), false)
+  assert.equal(f.requests.length, 0)
+
+  await deploy(f.root, catalog())
+  await write(blob(f), model)
+  assert.equal((await cli(f, ['request'])).code, 0)
+  assert(await exists(marker))
+  const synced = await cli(f, ['sync'], { HF_HUB_OFFLINE: '1' })
+  assert.equal(synced.code, 0, synced.err)
+  assert.equal(await exists(marker), false)
+  assert((await report(f)).complete)
+})
+
 void test('offline repeats, aliases, old Hub layouts and revisions reuse verified content', async (t) => {
   const f = await fixture(t)
   const first = file()

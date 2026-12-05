@@ -155,9 +155,13 @@ async function splitCatalog(args: string[]): Promise<number> {
 async function reconcileCommand(
   deployment: Deployment, command: 'validate' | 'sync' | 'prune' | 'import-only', mode: 'dry-run' | 'apply',
 ): Promise<number> {
-  const initial = await readDeployment(deployment, { readCredential: false })
-  if (!initial) return 2
-  if (command === 'validate') return 0
+  if (command === 'validate' || (command === 'prune' && mode === 'dry-run')) {
+    const active = await readDeployment(deployment, { readCredential: false })
+    if (!active) return 2
+    if (command === 'validate') return 0
+    if (!active.canPrune) print('Retained entries are not deployed; a real run would refuse to prune')
+    return (await active.sync.prune('dry-run', print)) ? 0 : 1
+  }
   if (command === 'import-only') {
     return withLock(join(deployment.root, '.state', 'sync.lock'), async () => {
       const active = await readDeployment(deployment, { readCredential: false })
@@ -167,10 +171,6 @@ async function reconcileCommand(
       }
       return (await active.sync.reconcile({ pruneAfter: false, mode: 'import-only' })) ? 0 : 1
     })
-  }
-  if (command === 'prune' && mode === 'dry-run') {
-    if (!initial.canPrune) print('Retained entries are not deployed; a real run would refuse to prune')
-    return (await initial.sync.prune('dry-run', print)) ? 0 : 1
   }
   return withLock(join(deployment.root, '.state', 'sync.lock'), async () => {
     const active = await withLock(join(deployment.root, '.state', 'request.lock'), async () => {
