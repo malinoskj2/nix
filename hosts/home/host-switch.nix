@@ -43,6 +43,8 @@ in
     stopIfChanged = false;
     serviceConfig = {
       Type = "oneshot";
+      # The script limits its pre-activation commands. Let activation finish.
+      TimeoutStartSec = "infinity";
       ExecStart = "${switch} ${
         lib.escapeShellArgs [
           dir

@@ -38,7 +38,23 @@ STUB
 cat >"$fixture/stubs/nix" <<'STUB'
 #!/usr/bin/env bash
 [[ $* == "build --no-link --print-out-paths git+file://$TEST_REPO?ref=main&rev=$TEST_COMMIT#nixosConfigurations.home.config.system.build.toplevel" ]] || exit 99
+if [[ ${TEST_BLOCK_BUILD:-} == 1 ]]; then
+  trap '' TERM
+  touch "$TEST_BUILD_STARTED"
+  exec sleep 60
+fi
 printf '%s\n' "$TEST_TOPLEVEL"
+STUB
+export TEST_BUILD_STARTED="$fixture/build-started" TEST_TIMEOUT
+TEST_TIMEOUT=$(command -v timeout)
+cat >"$fixture/stubs/timeout" <<'STUB'
+#!/usr/bin/env bash
+# Exercise the real timeout and kill with a smaller budget for builds in the fixture.
+if [[ $1 == -k && $3 == 45m && $4 == nix ]]; then
+  shift 3
+  exec "$TEST_TIMEOUT" -k 1 2 "$@"
+fi
+exec "$TEST_TIMEOUT" "$@"
 STUB
 cat >"$fixture/stubs/nix-env" <<'STUB'
 #!/usr/bin/env bash
@@ -55,8 +71,19 @@ for stub in "$fixture/stubs/"* "$TEST_TOPLEVEL/bin/switch-to-configuration"; do
 done
 export PATH="$fixture/stubs:$PATH" TEST_REPO="$repo" TEST_COMMIT="$commit"
 serve() {
-  bash "$src/service.sh" "$runtime" "$repo" "$origin" home "$(command -v true)"
+  timeout 12 bash "$src/service.sh" "$runtime" "$repo" "$origin" home "$(command -v true)"
 }
+
+# A blocked Git must release the client lock and leave the inbox empty.
+mkdir "$fixture/blocked-git"
+printf '#!%s\ntrap "" TERM\nexec sleep 60\n' "$BASH" >"$fixture/blocked-git/git"
+chmod +x "$fixture/blocked-git/git"
+client_rc=0
+PATH="$fixture/blocked-git:$PATH" HOST_SWITCH_TIMEOUT=1 timeout -k 1 4 bash "$fixture/client" \
+  >"$fixture/client.log" 2>&1 || client_rc=$?
+[[ $client_rc == 1 && ! -e "$runtime/inbox/request" ]] ||
+  fail "blocked Git returned $client_rc and may have published a request"
+flock -n "$runtime/client.lock" true || fail 'blocked Git left the client lock held'
 
 # A previous success for this commit and a previous failure must both time out
 # when there is no service to answer the current request.
@@ -100,20 +127,20 @@ serve
   fail 'service did not enforce published main'
 git -C "$repo" reset -q --hard "$commit"
 
-wait_for_request() {
+wait_for_file() {
   for ((attempt = 0; attempt < 250; attempt++)); do
-    if [[ -f "$runtime/inbox/request" ]]; then
+    if [[ -f "$1" ]]; then
       return
     fi
     sleep .02
   done
-  fail 'client did not submit a request'
+  fail "timed out waiting for $1"
 }
 
 # Two clients for the same SHA must both receive their own result.
 HOST_SWITCH_TIMEOUT=15 timeout 20 bash "$fixture/client" >"$fixture/first.log" 2>&1 &
 first=$!
-wait_for_request
+wait_for_file "$runtime/inbox/request"
 read -r first_id _ <"$runtime/inbox/request"
 if flock -n "$runtime/client.lock" true; then
   fail 'first client released its lock before receiving a result'
@@ -121,7 +148,7 @@ fi
 HOST_SWITCH_TIMEOUT=15 timeout 20 bash "$fixture/client" --expect "$commit" >"$fixture/second.log" 2>&1 &
 second=$!
 serve
-wait_for_request
+wait_for_file "$runtime/inbox/request"
 read -r second_id _ <"$runtime/inbox/request"
 [[ "$first_id" != "$second_id" ]] || fail 'overlapping clients reused a request ID'
 serve
@@ -130,4 +157,23 @@ wait "$second" || fail "$(cat "$fixture/second.log")"
 for log in "$fixture/first.log" "$fixture/second.log"; do
   grep -Fxq "host-switch: switched to $commit" "$log" || fail "$(cat "$log")"
 done
+
+# A blocked build must fail and let the queued caller complete.
+HOST_SWITCH_TIMEOUT=15 timeout 20 bash "$fixture/client" --expect "$commit" >"$fixture/blocked.log" 2>&1 &
+blocked=$!
+wait_for_file "$runtime/inbox/request"
+TEST_BLOCK_BUILD=1 serve &
+server=$!
+wait_for_file "$TEST_BUILD_STARTED"
+HOST_SWITCH_TIMEOUT=15 timeout 20 bash "$fixture/client" --expect "$commit" >"$fixture/queued.log" 2>&1 &
+queued=$!
+wait "$server" || fail 'service hung on the blocked build'
+if wait "$blocked"; then
+  fail 'client reported success for the blocked build'
+fi
+grep -q '^host-switch: switch failed' "$fixture/blocked.log" || fail "$(cat "$fixture/blocked.log")"
+wait_for_file "$runtime/inbox/request"
+serve
+wait "$queued" || fail "$(cat "$fixture/queued.log")"
+grep -Fxq "host-switch: switched to $commit" "$fixture/queued.log" || fail "$(cat "$fixture/queued.log")"
 echo 'host-switch fixtures passed'

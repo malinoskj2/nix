@@ -210,6 +210,9 @@
         }
         // lib.optionalAttrs (self'.packages ? host-switch) {
           host-switch = self'.packages.host-switch.tests.protocol;
+          host-switch-vm = pkgs.testers.runNixOSTest (
+            import ../hosts/home/host-switch-test.nix { inherit pkgs; }
+          );
         };
     };
 }

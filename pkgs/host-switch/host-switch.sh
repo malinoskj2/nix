@@ -34,12 +34,14 @@ fi
 
 deadline=$((SECONDS + timeout))
 exec 9<"$dir/client.lock"
-if ! flock -x -w "$timeout" 9 || ((SECONDS >= deadline)); then
+if ! flock -x -w "$timeout" 9; then
   echo "host-switch: timed out waiting for the previous client" >&2
   exit 1
 fi
 
-if ! commit=${expect:-$(git -c core.hooksPath=/dev/null -c core.fsmonitor=false -C "$repo" rev-parse refs/heads/main)} ||
+remaining=$((deadline - SECONDS))
+if ((remaining <= 0)) ||
+  ! commit=${expect:-$(timeout -k 1 "$remaining" git -c core.hooksPath=/dev/null -c core.fsmonitor=false -C "$repo" rev-parse refs/heads/main)} ||
   [[ ! "$commit" =~ ^[0-9a-f]{40}$ ]]; then
   echo "host-switch: cannot resolve the head of main in $repo" >&2
   exit 1
@@ -48,6 +50,10 @@ read -r id </proc/sys/kernel/random/uuid
 staged=$(mktemp -- "$dir/inbox/.request.XXXXXXXX")
 trap 'rm -f -- "$staged"' EXIT
 printf '%s %s\n' "$id" "$commit" >"$staged"
+if ((SECONDS >= deadline)); then
+  echo "host-switch: timed out before submitting $commit" >&2
+  exit 1
+fi
 mv -T -- "$staged" "$dir/inbox/request"
 echo "host-switch: requested $commit ($id)"
 
@@ -67,7 +73,7 @@ while ((SECONDS < deadline)); do
         case $code in
           2) echo 'host-switch: refused: the request was not a commit' >&2 ;;
           3) echo "host-switch: refused: $commit is not the head of main" >&2 ;;
-          4) echo "host-switch: refused: $repo's Git config or hooks would run programs" >&2 ;;
+          4) echo "host-switch: refused: could not verify $repo's Git config and hooks. See journalctl -u host-switch.service" >&2 ;;
           5) echo 'host-switch: refused: cannot read main from GitHub' >&2 ;;
           6) echo "host-switch: refused: $commit is not main on GitHub; push it first" >&2 ;;
           *) echo "host-switch: refused (exit $code)" >&2 ;;
