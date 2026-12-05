@@ -4,6 +4,7 @@
   diffutils,
   findutils,
   git,
+  glibc,
   gnugrep,
   gnused,
   jq,
@@ -20,6 +21,7 @@ writeShellApplication {
     diffutils
     findutils
     git
+    glibc.bin
     gnugrep
     gnused
     jq
@@ -37,6 +39,7 @@ writeShellApplication {
           diffutils
           findutils
           git
+          glibc.bin
           gnugrep
           gnused
           jq

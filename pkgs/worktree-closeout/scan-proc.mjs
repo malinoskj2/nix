@@ -1,10 +1,11 @@
 import { readdirSync, readFileSync, readlinkSync } from 'node:fs'
 import { basename } from 'node:path'
 
-const [, , quarantine, original] = process.argv
+const [, , quarantine, original, created, tickRate] = process.argv
 const roots = [quarantine, original]
 const mapRoots = roots.map(path => path.replaceAll('\n', '\\012'))
 const callerUids = new Set([process.getuid(), process.geteuid()])
+const skipped = new Set()
 
 function vanished(error) {
   return error.code === 'ENOENT' || error.code === 'ESRCH'
@@ -35,7 +36,24 @@ function commandName(directory, fallback) {
   }
 }
 
-function readEntry(directory, process, read, { descriptor = false } = {}) {
+function predatesCheckout(directory) {
+  if (!/^[1-9]\d*$/u.test(created) || !/^[1-9]\d*$/u.test(tickRate)) return false
+  try {
+    const boot = /^btime (\d+)$/mu.exec(readFileSync('/proc/stat', 'utf8'))?.[1]
+    const stat = readFileSync(`${directory}/stat`, 'utf8')
+    // The command (field 2) can contain spaces and closing parentheses.
+    const endOfCommand = stat.lastIndexOf(')')
+    const start = endOfCommand < 0 ? undefined : stat.slice(endOfCommand + 1).trim().split(/\s+/u)[19]
+    if (boot === undefined || !/^\d+$/u.test(start)) return false
+    const rate = BigInt(tickRate)
+    // Round the boot second and start tick up before comparing to the checkout's birth second.
+    return (BigInt(boot) + 1n) * rate + BigInt(start) + 1n < BigInt(created) * rate
+  } catch {
+    return false
+  }
+}
+
+function readEntry(directory, process, read, skipUnreadable, { descriptor = false } = {}) {
   try {
     return read()
   } catch (error) {
@@ -45,6 +63,7 @@ function readEntry(directory, process, read, { descriptor = false } = {}) {
       const current = processStatus(directory)
       if (!current || current.exited) return undefined
     }
+    if ((error.code === 'EACCES' || error.code === 'EPERM') && skipUnreadable()) return undefined
     throw error
   }
 }
@@ -53,19 +72,20 @@ function inside(target, boundaries) {
   return boundaries.some(root => target === root || target.startsWith(`${root}/`) || target === `${root} (deleted)`)
 }
 
-function findReference(directory, process) {
+function findReference(directory, process, skipUnreadable) {
+  const read = (operation, options) => readEntry(directory, process, operation, skipUnreadable, options)
   const readLink = (name, options) =>
-    readEntry(directory, process, () => readlinkSync(`${directory}/${name}`), options)
+    read(() => readlinkSync(`${directory}/${name}`), options)
   const cwd = readLink('cwd')
   if (cwd !== undefined && inside(cwd, roots)) return `cwd ${JSON.stringify(cwd)}`
 
-  const descriptors = readEntry(directory, process, () => readdirSync(`${directory}/fd`)) ?? []
+  const descriptors = read(() => readdirSync(`${directory}/fd`)) ?? []
   for (const fd of descriptors) {
     const target = readLink(`fd/${fd}`, { descriptor: true })
     if (target !== undefined && inside(target, roots)) return `fd ${fd} ${JSON.stringify(target)}`
   }
 
-  const maps = readEntry(directory, process, () => readFileSync(`${directory}/maps`, 'utf8')) ?? ''
+  const maps = read(() => readFileSync(`${directory}/maps`, 'utf8')) ?? ''
   for (const line of maps.split('\n')) {
     // Address, permissions, offset, device and inode precede any path, which can contain spaces.
     const path = /^\S+\s+\S+\s+\S+\s+\S+\s+\d+\s+(\/.*)$/u.exec(line)?.[1]
@@ -81,7 +101,12 @@ for (const pid of readdirSync('/proc')) {
     const status = processStatus(directory)
     if (!status || status.exited) continue
     command = status.name
-    const reference = findReference(directory, status)
+    let older
+    const reference = findReference(directory, status, () => {
+      older ??= predatesCheckout(directory)
+      if (older) skipped.add(pid)
+      return older
+    })
     if (reference === undefined) continue
     process.stderr.write(`worktree-closeout: PID ${pid} (${commandName(directory, command)}) holds ${reference}\n`)
     process.exitCode = 1
@@ -90,3 +115,4 @@ for (const pid of readdirSync('/proc')) {
     process.exitCode = 1
   }
 }
+for (const pid of skipped) process.stdout.write(`${pid}\n`)

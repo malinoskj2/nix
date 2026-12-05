@@ -14,8 +14,9 @@ are deleted. Live Orca agents and attached terminals block closeout unless expli
 bypassed. The worktree is moved aside and its copies are verified before Git
 removes the quarantined checkout, forced only when untracked files would block
 removal. The process scan covers only processes the caller can inspect.
-Unreadable entries for the caller's UID block closeout even with
---skip-idle-check. A refusal before Git removal triggers a restoration attempt.
+Unreadable entries for the caller's UID block closeout unless the process
+clearly predates the worktree. This applies even with --skip-idle-check.
+A refusal before Git removal triggers a restoration attempt.
 SIGKILL can leave the checkout in quarantine, and a partial Git removal can
 leave only the preserved backups and any files Git had yet to delete.
 USAGE
@@ -157,18 +158,25 @@ check_tracked
 scratch=$(mktemp -d)
 quarantine=''
 cleanup() {
-  local status=$?
+  local status=$? skipped_pids
   if [[ -n $quarantine ]]; then
     if [[ -d $quarantine/checkout ]]; then
       if ! mv -T --no-copy --update=none-fail -- "$quarantine/checkout" "$original"; then
         echo "worktree-closeout: couldn't restore $original; the checkout remains at $quarantine/checkout" >&2
         status=1
-      elif ! git -C "$main" worktree repair -- "$original"; then
+      elif git -C "$main" worktree repair -- "$original" >"$scratch/repair.log" 2>&1; then
+        # The atomic move restores the files first. Git then fixes the expected stale link.
+        sed '/^repair: gitdir incorrect: /d' "$scratch/repair.log" >&2
+      else
+        cat "$scratch/repair.log" >&2
         echo "worktree-closeout: files restored to $original; Git registration needs repair" >&2
         status=1
       fi
     fi
     rmdir -- "$quarantine" 2>/dev/null || true
+  fi
+  if [[ -s $scratch/skipped-pids ]] && skipped_pids=$(sort -nu "$scratch/skipped-pids" | paste -sd ' ' -); then
+    echo "worktree-closeout: skipped unreadable processes older than the worktree (PIDs): $skipped_pids"
   fi
   rm -rf -- "$scratch"
   exit "$status"
@@ -278,11 +286,13 @@ for i in "${!sources[@]}"; do
 done
 
 check_idle
+worktree_birth=$(stat -c %W -- "$path/.git") || worktree_birth=0
+clock_ticks=$(getconf CLK_TCK) || clock_ticks=''
 quarantine=$(mktemp -d -- "$path.closeout.XXXXXXXX")
 git -C "$main" worktree move -- "$path" "$quarantine/checkout" || die "can't quarantine $path"
 path=$quarantine/checkout
 check_processes() {
-  node "$WORKTREE_CLOSEOUT_PROC_SCAN" "$path" "$original" ||
+  node "$WORKTREE_CLOSEOUT_PROC_SCAN" "$path" "$original" "$worktree_birth" "$clock_ticks" >>"$scratch/skipped-pids" ||
     die "process scan blocked removal of $original"
 }
 echo "worktree-closeout: process scan covers only processes this caller can inspect"
