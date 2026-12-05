@@ -36,6 +36,7 @@ in
     ../common/users/jesse/interactive.nix
 
     ./hardware-configuration.nix
+    ./backup.nix
     ./boot.nix
     ./corecycler.nix
     ./crash-core.nix

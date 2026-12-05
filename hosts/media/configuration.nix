@@ -11,6 +11,7 @@
     ../common/users/jesse
 
     ./hardware-configuration.nix
+    ./backup-target.nix
     ./media-inspect.nix
     ./containers.nix
     ./nfs.nix
