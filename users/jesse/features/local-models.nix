@@ -328,6 +328,8 @@ in
     systemd.user.services.local-models-stage = lib.mkIf (cfg.cacheTiers != null) {
       Unit = {
         Description = "Copy requested models to the scratch SSD and evict idle copies";
+        Requires = [ "local-models-stage.socket" ];
+        After = [ "local-models-stage.socket" ];
         X-SwitchMethod = "keep-old";
       };
       Service = {

@@ -8,9 +8,9 @@ import { aliasName } from './catalog.ts'
 import type { Catalog } from './catalog.ts'
 import { LoadProgress, modelFiles } from './load-progress.ts'
 import type { LoadModel, Residency } from './load-progress.ts'
-import { awaitStage, catalogBytes, hasCopy, progressIntervalMs, requestSocket, sendRequest } from './staging.ts'
+import { awaitStage, hasCopy, progressIntervalMs, requestSocket, sendRequest } from './staging.ts'
 import { link, mountIdentity } from './storage.ts'
-import { leaseCachedModels, sandboxModels, selectModels, tierDirectories, viewKeys } from './tier-cache.ts'
+import { leaseCachedModels, sandboxModels, selectModels, tierDirectories, viewBytes, viewKeys } from './tier-cache.ts'
 import type { SandboxStoreIdentities } from './tier-cache.ts'
 
 interface Launch {
@@ -48,7 +48,7 @@ async function awaitStaging(options: {
   for (const [alias, key] of keys) {
     const policy = catalog.entries[alias]?.cacheTier
     if (policy === 'media' || await hasCopy(directories, alias, key)) continue
-    const appearMs = requested.has(alias) && catalogBytes(catalog, alias) < limit ? stageAppearMs : 0
+    const appearMs = requested.has(alias) && await viewBytes(root, catalog, alias) < limit ? stageAppearMs : 0
     await awaitStage(directories, alias, key, { log, intervalMs, stallMs: stageStallMs, appearMs })
   }
 }

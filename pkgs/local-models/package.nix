@@ -16,6 +16,7 @@ buildNpmPackage {
       ./cache.ts
       ./catalog.ts
       ./cli.ts
+      ./holds.ts
       ./launch.ts
       ./load-progress.ts
       ./local-models.js

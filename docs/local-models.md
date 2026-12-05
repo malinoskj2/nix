@@ -97,10 +97,12 @@ Already cached models can still load. When a cache operation fails, the
 launcher uses a readable, verified slower tier. A failed copy leaves prior
 cache entries in place. Files left by an interrupted copy or eviction, and
 entries with a missing or invalid manifest, are removed before the next
-placement in that tier and by the hourly rebalance. That happens only under the
-cache lock, which every copy's rsync also holds, so nothing removed has a live
-writer. An entry that can't be removed counts toward the budget and blocks
-only a copy of the same name, never other placements.
+placement in that tier, before each host load and by the hourly rebalance.
+That happens only under the cache lock, which every copy's rsync also holds, so
+nothing removed has a live writer. A broken entry gets the checks an eviction
+gets: it stays while a running job leases it or has its files open or mapped.
+An entry that can't be removed counts toward the budget and blocks only a copy
+of the same name, never other placements.
 
 ### SSD staging and load progress
 
@@ -118,32 +120,48 @@ for it, and the caches manage themselves without manual steps.
   writes reaches the host's filesystem. A request is one line of JSON naming a
   kind (`queued` or `load`) and up to 16 aliases, at most 4 KiB, sent within 5
   seconds; anything else is refused. The service identifies the caller from
-  the connection (`SO_PEERCRED`, then the process's container or PID
-  namespace), never from the request, and limits each caller and everyone
-  together:
+  the connection, never from the request: the kernel's peer credentials must
+  name this user, and a pidfd (`SO_PEERPIDFD`) pins the peer while its
+  container or PID namespace is read, so a peer that exits and has its PID
+  reused is refused rather than misattributed. Every connection counts against
+  its caller before anything is read, valid or not, and each caller's refusals
+  are logged at most once a minute. The service limits each caller and
+  everyone together:
 
   | Limit | Per caller | All callers |
   | --- | --- | --- |
   | Open connections | 4 | 16 |
-  | Requests per 10 minutes | 30 | 240 |
+  | Connections per 10 minutes | 30 | 240 |
   | New copies per 24 hours | 600 GiB | 2 TiB |
   | Counted loads of one alias | 1 per hour | |
+  | Models held for queued jobs | 16 | |
   | Copies waiting | | 32 |
 
-  Only `load` requests count a load; a `queued` request copies without
-  counting, so asking can't inflate a model's score. The service copies one
-  model at a time to the scratch SSD with the usual admission rules: size
-  limits, the tier budget and eviction only of colder, unpinned, unleased
-  copies. Media-only models, models over the scratch limit and models that
-  don't fit stay on media; the reply and the journal say why
+  A connection is closed within a second of its reply and never lasts past
+  its deadline, even if the peer keeps its end open. Only `load` requests
+  count a load; a `queued` request copies without counting, so asking can't
+  inflate a model's score. A load reported from a sandbox counts half of a
+  host load. A copy's size is the whole view it materializes: its files,
+  prepared references and every view it links, which is what the copy budget
+  is charged and what the scratch limit is checked against. The service copies
+  one model at a time to the scratch SSD with the usual admission rules: size
+  limits, the tier budget and eviction only of colder, unpinned, unleased,
+  unheld copies. Media-only models, models over the scratch limit and models
+  that don't fit stay on media; the reply and the journal say why
   (`journalctl --user -u local-models-stage`). The service exits after 10
   quiet minutes and systemd starts it again on the next request, which also
-  picks up a new build; it keeps its limits and holds in
-  `.state/stage-limits.json`, so exiting resets nothing.
-- Copies a queued job waits on are held: for 6 hours after a `queued` request,
-  placements and idle eviction leave that model's copies alone, and a copy the
-  service placed isn't evicted by another request-driven copy for 6 hours. A
-  running job's copies are leased and never evicted.
+  picks up a new build; it keeps its limits in
+  `$XDG_STATE_HOME/local-models/stage-limits.json` (mode 0600, outside the
+  model root that sandboxes read), so exiting resets nothing.
+- Copies a queued job waits on are held: for 6 hours after a `queued` request
+  the service accepted, no placement, idle eviction or promotion on the host
+  removes that model's copies, whichever process runs it. Holds live in
+  `.state/stage-holds.json`, written before the reply. An eviction reads them
+  and renames its victims under the same lock, so a hold taken during a long
+  copy either stops that copy's evictions or comes after them; a model evicted
+  before its hold landed is queued for a new copy. A copy the service placed
+  isn't evicted by another request-driven copy for 6 hours. A running job's
+  copies are leased and never evicted.
 - Each copy in progress carries a `staging.json` marker in its `.stage-*`
   directory. When `local-models run` needs a model that is being copied, it
   waits for the copy, printing its progress, instead of reading from media in
@@ -158,14 +176,16 @@ for it, and the caches manage themselves without manual steps.
   rebalance after each batch of copies. It removes leftovers from interrupted
   copies and evictions, evicts copies nobody has loaded for
   `services.local-models.evictIdleDays` (30 on `home`), and promotes models
-  whose score reaches 1.5 from scratch to the install SSD. Promotion evicts
+  whose score reaches 1.5 from scratch to the install SSD, up to a quarter of
+  the install SSD, or one model of its largest size, per 24 hours
+  (`.state/promotions.json`); the rest wait for the budget. Promotion evicts
   lower-scoring install copies when install is full, which demotes them to
   their scratch backing copy. A copy's idle age is its last recorded load, or
   when it was copied. Leased, open, mapped, held and pinned copies stay, and an
   install copy's scratch backing copy stays until the install copy goes.
 - `local-models status` lists, after the readiness report, what each tier holds
-  and why: pinned, open by a running job, backing an install copy, staged for a
-  queued job, its score and last load, whether it promotes at the next
+  and why: pinned, open by a running job, held for a queued job, backing an
+  install copy, staged for a queued job, its score and last load, whether it promotes at the next
   rebalance and when idle eviction would remove it (with `--idle-days N`), and
   any leftovers waiting to be removed.
 

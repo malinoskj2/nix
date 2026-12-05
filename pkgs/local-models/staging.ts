@@ -5,7 +5,6 @@ import { setTimeout as delay } from 'node:timers/promises'
 import { z } from 'zod'
 
 import { aliasName } from './catalog.ts'
-import type { Catalog } from './catalog.ts'
 import { readJson } from './storage.ts'
 import { duration, human } from './transfer.ts'
 
@@ -86,10 +85,6 @@ function parseJson(text: string): unknown {
 function lineProblem(line: string): string {
   const error = z.object({ error: z.string().max(200) }).safeParse(parseJson(line))
   return error.success ? error.data.error : 'malformed reply'
-}
-
-export function catalogBytes(catalog: Catalog, alias: string): number {
-  return catalog.entries[alias]?.files.reduce((total, file) => total + ('size' in file && typeof file.size === 'number' ? file.size : 0), 0) ?? 0
 }
 
 export async function hasCopy(directories: ReadonlyMap<string, string>, alias: string, key: string): Promise<boolean> {

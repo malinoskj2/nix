@@ -77,7 +77,7 @@ export async function readJson(path: string): Promise<unknown> {
   )
 }
 
-export async function atomicWrite(path: string, value: string | Uint8Array): Promise<void> {
+export async function atomicWrite(path: string, value: string | Uint8Array, mode = 0o644): Promise<void> {
   const directory = dirname(path)
   await mkdir(directory, { recursive: true })
   const temporary = join(directory, `.publish-${randomUUID()}`)
@@ -89,14 +89,14 @@ export async function atomicWrite(path: string, value: string | Uint8Array): Pro
     } finally {
       await handle.close()
     }
-    await chmod(temporary, 0o644)
+    await chmod(temporary, mode)
     await rename(temporary, path)
   } finally {
     await rm(temporary, { force: true })
   }
 }
 
-export async function atomicJson(path: string, value: unknown): Promise<void> {
+export async function atomicJson(path: string, value: unknown, mode?: number): Promise<void> {
   await atomicWrite(
     path,
     `${JSON.stringify(
@@ -104,6 +104,7 @@ export async function atomicJson(path: string, value: unknown): Promise<void> {
       (_key, child: unknown) => (typeof child === 'bigint' ? JSON.rawJSON(child.toString()) : child),
       2,
     )}\n`,
+    mode,
   )
 }
 

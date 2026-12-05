@@ -1,15 +1,18 @@
+import { chmod, mkdir } from 'node:fs/promises'
+import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import { z } from 'zod'
 
 import { catalogSchema } from './catalog.ts'
 import type { Catalog } from './catalog.ts'
-import { identifyPeer } from './peer.ts'
+import { addHolds } from './holds.ts'
+import { hostCaller, identifyPeer } from './peer.ts'
 import { limitsStateSchema, stageService } from './stage-service.ts'
 import type { LimitsState, StagePlan } from './stage-service.ts'
-import { catalogBytes, hasCopy, requestSocket, sendRequest } from './staging.ts'
+import { hasCopy, requestSocket, sendRequest } from './staging.ts'
 import { atomicJson, readJson } from './storage.ts'
-import { cacheModel, rebalance, recordLoads, tierDirectories, tierReport, viewKeys } from './tier-cache.ts'
+import { cacheModel, rebalance, recordLoads, tierDirectories, tierReport, viewBytes, viewKeys } from './tier-cache.ts'
 import { human } from './transfer.ts'
 
 const log = (message: string): void => {
@@ -35,21 +38,22 @@ async function loadCatalog(path: string): Promise<Catalog> {
 }
 
 async function planStage(root: string, catalog: Catalog, alias: string): Promise<StagePlan> {
-  const entry = catalog.entries[alias]
-  if (entry === undefined) return { count: false, refusal: 'not in the catalog' }
-  if (entry.cacheTier === 'media') return { copyBytes: 0 }
+  const entry = Object.hasOwn(catalog.entries, alias) ? catalog.entries[alias] : undefined
+  if (entry === undefined) return { action: 'refuse', count: false, reason: 'not in the catalog' }
+  if (entry.cacheTier === 'media') return { action: 'skip', reason: 'loads from media only' }
   let key: string | undefined
+  let bytes: number
   try {
     key = viewKeys(root, catalog, [alias]).get(alias)
+    bytes = await viewBytes(root, catalog, alias)
   } catch (error) {
-    return { count: false, refusal: error instanceof Error ? error.message : 'not ready on this host' }
+    return { action: 'refuse', count: false, reason: error instanceof Error ? error.message : 'not ready on this host' }
   }
-  if (key === undefined) return { count: false, refusal: 'not ready on this host' }
-  if (await hasCopy(tierDirectories(catalog), alias, key)) return { copyBytes: 0 }
-  const bytes = catalogBytes(catalog, alias)
+  if (key === undefined) return { action: 'refuse', count: false, reason: 'not ready on this host' }
+  if (await hasCopy(tierDirectories(catalog), alias, key)) return { action: 'skip', reason: 'already on an SSD' }
   const limit = catalog.cacheTiers?.scratch.modelBelowBytes ?? 0
-  if (bytes >= limit) return { count: true, refusal: 'too large for the scratch SSD' }
-  return { copyBytes: bytes }
+  if (bytes >= limit) return { action: 'refuse', count: true, reason: 'too large for the scratch SSD' }
+  return { action: 'copy', bytes }
 }
 
 // Systemd passes the listening socket as fd 3; a path is for tests and manual runs.
@@ -59,6 +63,14 @@ function listenTarget(env: NodeJS.ProcessEnv, socketPath: string | undefined): {
 }
 
 const idleExitMs = 10 * 60 * 1000
+
+// Who asked for what is the host user's business, so the limits live outside the model root sandboxes read.
+export function stageStateDirectory(env: NodeJS.ProcessEnv = process.env): string {
+  const configured = env['LOCAL_MODELS_STATE_DIR']
+  if (configured !== undefined && configured !== '') return configured
+  const state = env['XDG_STATE_HOME']
+  return join(state !== undefined && state !== '' ? state : join(homedir(), '.local', 'state'), 'local-models')
+}
 
 async function readLimits(path: string): Promise<LimitsState | undefined> {
   const parsed = limitsStateSchema.safeParse(await readJson(path).catch(() => undefined))
@@ -75,12 +87,17 @@ export async function serveStage(options: {
   const { root, catalogPath, idleDays } = options
   const env = options.env ?? process.env
   if (env['LOCAL_MODELS_READ_ONLY'] === '1') throw new Error('stage-service requires a writable host')
-  const limitsPath = join(root, '.state', 'stage-limits.json')
+  const stateDirectory = stageStateDirectory(env)
+  await mkdir(stateDirectory, { recursive: true, mode: 0o700 })
+  await chmod(stateDirectory, 0o700)
+  const limitsPath = join(stateDirectory, 'stage-limits.json')
   const service = stageService({
     identify: identifyPeer,
+    isHost: caller => caller.key === hostCaller,
     log,
     ...await readLimits(limitsPath).then(state => (state === undefined ? {} : { limitsState: state })),
-    saveLimits: async state => { await atomicJson(limitsPath, state) },
+    saveLimits: async state => { await atomicJson(limitsPath, state, 0o600) },
+    hold: async (aliases, until) => { await addHolds(root, aliases, until) },
     plan: async aliases => {
       const catalog = await loadCatalog(catalogPath)
       const plans = new Map<string, StagePlan>()
@@ -95,13 +112,20 @@ export async function serveStage(options: {
   })
   const { server } = service
   const target = listenTarget(env, options.socketPath)
-  await new Promise<void>((resolve, reject) => {
-    server.once('error', reject)
-    server.listen('fd' in target ? { fd: target.fd } : { path: target.path }, () => {
-      server.off('error', reject)
-      resolve()
+  // Systemd creates its socket 0600; a socket this process creates gets the same mode from the start.
+  const umask = 'path' in target ? process.umask(0o177) : undefined
+  try {
+    await new Promise<void>((resolve, reject) => {
+      server.once('error', reject)
+      server.listen('fd' in target ? { fd: target.fd } : { path: target.path }, () => {
+        server.off('error', reject)
+        resolve()
+      })
     })
-  })
+  } finally {
+    if (umask !== undefined) process.umask(umask)
+  }
+  if ('path' in target) await chmod(target.path, 0o600)
   log(`local-models: stage service listening on ${'fd' in target ? 'the systemd socket' : target.path}`)
   // Systemd keeps the socket and starts the service again on the next connection, which also picks up new code.
   if ('fd' in target) {
