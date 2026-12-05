@@ -205,10 +205,6 @@ in
       done
     '';
 
-    home.sessionVariables = {
-      DOWNLOAD = "/media/scratch/download";
-    };
-
     xdg.mimeApps.enable = true;
   };
 }
