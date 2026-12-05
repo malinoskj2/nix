@@ -1079,6 +1079,34 @@ sys.exit(subprocess.run([{shutil.which("touch")!r}, *sys.argv[1:]]).returncode)
         self.assertFalse((self.sandbox_home / ".claude.lock").exists())
         self.assertEqual(list((self.home / ".local/share/agent-sandbox/credential-staging").iterdir()), [])
 
+    def test_claude_login_sync_finishes_releasing_after_a_second_signal(self):
+        _, sandbox = self.sync_case()
+        paused, go = self.root / "paused", self.root / "go"
+        releasing, resume = self.root / "releasing", self.root / "resume"
+        rmdir = f"""#!{sys.executable}
+import os, subprocess, sys, time
+if os.path.basename(sys.argv[-1]) == ".oauth_refresh.lock":
+    open({str(releasing)!r} + ".tmp", "w").write(str(os.getppid()))
+    os.rename({str(releasing)!r} + ".tmp", {str(releasing)!r})
+    while not os.path.exists({str(resume)!r}):
+        time.sleep(0.05)
+sys.exit(subprocess.run([{shutil.which("rmdir")!r}, *sys.argv[1:]]).returncode)
+"""
+        sync = self.start_sync({"dd": self.pause_stub(paused, go), "rmdir": rmdir})
+        self.wait_for(paused)
+        sync.send_signal(signal.SIGTERM)
+        go.touch()
+        self.wait_for(releasing)
+        os.kill(int(releasing.read_text()), signal.SIGTERM)
+        time.sleep(0.5)
+        resume.touch()
+        _, stderr = sync.communicate(timeout=30)
+        self.assertEqual(sync.returncode, 1, stderr)
+        self.assertEqual(self.token(sandbox), "access-sandbox")
+        self.assertFalse((self.sandbox_home / ".claude/.oauth_refresh.lock").exists())
+        self.assertFalse((self.sandbox_home / ".claude.lock").exists())
+        self.assertEqual(list((self.home / ".local/share/agent-sandbox/credential-staging").iterdir()), [])
+
     def test_claude_login_sync_refuses_unsafe_sandbox_files_and_continues(self):
         data = self.home / ".local/share/agent-sandbox"
         steam = data / "steam-workspaces/abc/home/.claude/.credentials.json"

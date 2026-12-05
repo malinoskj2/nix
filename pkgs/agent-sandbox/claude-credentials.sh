@@ -58,7 +58,8 @@ take_claude_lock() {
     mtime=${stale##* }
     (($(date +%s) - ${mtime%.*} > 60)) || return 1
     [[ $(stat -c '%F %i %.9Y' -- "$lock" 2>/dev/null) == "$stale" ]] || return 1
-    rmdir -- "$lock" 2>/dev/null || return 1
+    inode=${stale#directory }
+    remove_claude_lock "$lock" "${inode%% *}" || return 1
     mkdir -- "$lock" 2>/dev/null || return 1
   fi
   inode=$(stat -c '%F %i' -- "$lock" 2>/dev/null) || return 1
@@ -142,6 +143,7 @@ sync_claude_credentials() {
     nonce=$(printf '%09d' $(((RANDOM << 15 | RANDOM) % 1000000000)))
     # shellcheck disable=SC2329
     release() {
+      trap '' HUP INT TERM
       if [[ -n $heartbeat ]]; then
         kill "$heartbeat" 2>/dev/null || true
         wait "$heartbeat" 2>/dev/null || true
@@ -164,12 +166,22 @@ sync_claude_credentials() {
     now=$(($(date +%s) * 1000))
     read -r src_exp src_deadline < <(claude_credentials_times "$snapshot")
     ((src_exp > 0 && src_deadline > now)) || exit 0
+    # A signal while a lock is taken waits until it is recorded for release.
     for lock in .oauth_refresh.lock "$root/.claude.lock"; do
-      if ! inode=$(take_claude_lock "$lock" "$nonce"); then
+      stop=''
+      trap 'stop=1' HUP INT TERM
+      if ! inode=$(
+        trap '' HUP INT TERM
+        take_claude_lock "$lock" "$nonce"
+      ); then
+        trap 'exit 1' HUP INT TERM
+        [[ -z $stop ]] || exit 1
         exit 0
       fi
       locks+=("$lock")
       inodes+=("$inode")
+      trap 'exit 1' HUP INT TERM
+      [[ -z $stop ]] || exit 1
     done
     # Stops with this run, even one killed outright, and never touches a lock it no longer holds
     # or one old enough for someone else to be taking over.
