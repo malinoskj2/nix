@@ -1,10 +1,10 @@
 # shellcheck shell=bash
 usage() {
   cat <<'USAGE'
-Usage: nix-land [--dry-run] [--no-switch] [--no-refresh] <branch|--from-worktree PATH --expect SHA>
+Usage: nix-land [--dry-run] [--no-switch] [--no-refresh] <branch|--from-worktree PATH> --expect SHA
 
-Merge <branch> into main of the nix repository in a temporary clone, run
-`nix flake check` and rust-lints on any Rust the branch changes, push main
+Merge the reviewed commit SHA of <branch> into main of the nix repository in a
+temporary clone, run `nix flake check` and rust-lints on any Rust the branch changes, push main
 (through the Betterleaks push gate), move the local main, run host-switch and
 then bot-sandbox-refresh. It prunes stale remote-tracking refs, which sandboxes can't. Local main must equal origin/main, and the repository
 must pass git-repo-guard; git runs without the repository's hooks or fsmonitor.
@@ -13,7 +13,8 @@ must pass git-repo-guard; git runs without the repository's hooks or fsmonitor.
   --no-switch   stop after pushing and moving main
   --no-refresh  skip restarting idle bots' sandboxes after the switch
   --from-worktree PATH  land the committed HEAD of a linked nix worktree, including a detached HEAD
-  --expect SHA         require the full reviewed commit ID for worktree landings
+  --expect SHA         the full reviewed commit ID; required, and the branch or worktree HEAD
+                       must still point at it
 
 The last line of output is LANDED <sha>, CHECKED <sha> after a dry run, or
 FAILED <stage> <reason>. Every failure exits nonzero. The full log goes to
@@ -71,8 +72,9 @@ if [[ -z $branch && -z $source_worktree ]]; then
   echo 'FAILED usage give a branch or --from-worktree PATH'
   exit 2
 fi
-if [[ -n $source_worktree && -z $expected_sha || -n $branch && -n $expected_sha ]]; then
-  echo 'FAILED usage --from-worktree and --expect SHA must be given together'
+# Sandboxes can move branches, so only the reviewed commit lands.
+if [[ -z $expected_sha ]]; then
+  echo 'FAILED usage --expect SHA is required: pass the full reviewed commit ID'
   exit 2
 fi
 
@@ -143,8 +145,8 @@ if [[ -n $source_worktree ]]; then
 fi
 branch_sha=$(git -C "$repo" rev-parse --verify --quiet "$source_ref^{commit}") ||
   fail preflight "cannot resolve $source_ref to a commit"
-if [[ -n $expected_sha && $branch_sha != "$expected_sha" ]]; then
-  fail preflight "expected reviewed commit $expected_sha, found $branch_sha in $source_worktree"
+if [[ $branch_sha != "$expected_sha" ]]; then
+  fail preflight "expected reviewed commit $expected_sha, found $branch_sha in ${source_worktree:-$source_ref}"
 fi
 log=$log_dir/$(date +%Y%m%dT%H%M%S)-${branch//\//_}.log
 : >"$log"
@@ -170,21 +172,15 @@ say "$branch at ${branch_sha:0:12}, main at ${main_old:0:12}, branch is $behind 
 # A clone outside every sandbox mount: a linked worktree's admin directory would sit in
 # .git/worktrees, which sandboxes write. Fetching also checks every object's hash.
 wt=$(mktemp -d "${TMPDIR:-/tmp}/nix-land.XXXXXX")
-fetch_ref=$source_ref
-if [[ -n $source_worktree ]]; then
-  # The worker needs no writable branch ref. Import the pinned object ID and
-  # create the landing branch solely inside the host-owned temporary clone.
-  fetch_ref=$branch_sha
-fi
+# Import the reviewed object ID, not the ref a sandbox could move meanwhile, and create the
+# landing branch only inside the host-owned temporary clone.
 {
   git init --quiet --template= "$wt" &&
-    git -C "$wt" fetch --quiet --no-tags "$repo" "refs/heads/main:refs/land/main" "$fetch_ref:refs/land/branch"
+    git -C "$wt" fetch --quiet --no-tags "$repo" "refs/heads/main:refs/land/main" "$branch_sha:refs/land/branch"
 } >>"$log" 2>&1 || fail preflight 'cannot create the temporary clone'
 [[ $(git -C "$wt" rev-parse refs/land/main) == "$main_old" && $(git -C "$wt" rev-parse refs/land/branch) == "$branch_sha" ]] ||
   fail preflight 'main or the branch moved while cloning; run nix-land again'
-if [[ -n $source_worktree ]]; then
-  git -C "$wt" branch -- "$branch" "$branch_sha" >>"$log" 2>&1 || fail preflight 'cannot create the landing branch'
-fi
+git -C "$wt" branch -- "$branch" "$branch_sha" >>"$log" 2>&1 || fail preflight 'cannot create the landing branch'
 git -C "$wt" switch --quiet --detach "$main_old" >>"$log" 2>&1 || fail preflight 'cannot check out main in the clone'
 cd "$wt" || fail preflight "cannot enter $wt"
 

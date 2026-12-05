@@ -124,6 +124,7 @@ class LauncherMounts(unittest.TestCase):
         self.git("init", "-q", "-b", "main", str(self.nix))
         self.git("-C", str(self.nix), "commit", "-q", "--allow-empty", "-m", "base")
         self.git("-C", str(self.nix), "branch", "fix/packed")
+        self.git("-C", str(self.nix), "branch", "malinoskj2/packed")
         self.origin = self.root / "origin.git"
         self.git("init", "-q", "--bare", str(self.origin))
         self.git("-C", str(self.nix), "remote", "add", "origin", str(self.origin))
@@ -350,6 +351,7 @@ class LauncherMounts(unittest.TestCase):
             git / "logs",
             git / "objects",
             git / "refs/heads/fix",
+            git / "refs/heads/malinoskj2",
             git / "refs/remotes",
             git / "refs/tags",
             git / "worktrees",
@@ -1270,13 +1272,16 @@ sys.exit(subprocess.run([{shutil.which("rmdir")!r}, *sys.argv[1:]]).returncode)
                 file.chmod(file.stat().st_mode & ~(stat.S_IWUSR | stat.S_IWGRP | stat.S_IWOTH))
             Path(path).chmod(0o555)
         cwd = self.worktree
+        git = self.nix / ".git"
+        packed_refs = (git / "packed-refs").read_bytes()
         (cwd / "file").write_text("change\n")
-        protected_head = self.git("rev-parse", "malinoskj2/feature", cwd=cwd).stdout
         for args in (
-            ("switch", "--detach"),
             ("add", "file"),
             ("commit", "-q", "-m", "change"),
             ("branch", "fix/other"),
+            ("branch", "malinoskj2/other"),
+            ("branch", "malinoskj2/nested/name"),
+            ("update-ref", "refs/heads/malinoskj2/packed", "HEAD"),
             ("rebase", "-q", "main"),
             ("tag", "worker"),
             ("fetch", "-q", "origin"),
@@ -1285,19 +1290,32 @@ sys.exit(subprocess.run([{shutil.which("rmdir")!r}, *sys.argv[1:]]).returncode)
             with self.subTest(allowed=args):
                 result = self.git(*args, cwd=cwd, check=False)
                 self.assertEqual(result.returncode, 0, result.stderr)
+        head = self.git("rev-parse", "HEAD", cwd=cwd).stdout
+        self.assertEqual(self.git("symbolic-ref", "HEAD", cwd=cwd).stdout, "refs/heads/malinoskj2/feature\n")
+        self.assertEqual((git / "refs/heads/malinoskj2/feature").read_text(), head)
+        reflog = self.git("reflog", "--format=%H %gs", "malinoskj2/feature", cwd=cwd).stdout.splitlines()
+        self.assertTrue(reflog[0].startswith(head.strip()), reflog)
+        self.assertEqual((git / "refs/heads/malinoskj2/packed").read_text(), head)
+        self.assertEqual((git / "packed-refs").read_bytes(), packed_refs)
         main = self.git("rev-parse", "main", cwd=cwd).stdout
         for args in (
             ("update-ref", "refs/heads/main", "HEAD"),
-            ("update-ref", "refs/heads/malinoskj2/feature", "HEAD"),
-            ("branch", "malinoskj2/other"),
+            ("branch", "-f", "main", "HEAD"),
             ("branch", "toplevel"),
+            ("branch", "-D", "malinoskj2/packed"),
+            ("pack-refs", "--all"),
             ("config", "core.fsmonitor", "true"),
             ("config", "hook.x.command", "true"),
         ):
             with self.subTest(refused=args):
                 self.assertNotEqual(self.git(*args, cwd=cwd, check=False).returncode, 0)
         self.assertEqual(self.git("rev-parse", "main", cwd=cwd).stdout, main)
-        self.assertEqual(self.git("rev-parse", "malinoskj2/feature", cwd=cwd).stdout, protected_head)
+        self.assertFalse((git / "refs/heads/toplevel").exists())
+        self.assertEqual((git / "packed-refs").read_bytes(), packed_refs)
+        with self.assertRaises(PermissionError):
+            (git / "packed-refs").write_text("")
+        with self.assertRaises(PermissionError):
+            (git / "packed-refs.lock").write_text("")
         # Pruning deletes refs, and deleting any ref rewrites packed-refs, which stays read-only
         # so main can't be moved through it; the host prunes instead.
         self.git("-C", str(self.origin), "branch", "-D", "gone")

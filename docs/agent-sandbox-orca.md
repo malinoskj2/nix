@@ -473,14 +473,17 @@ Limits:
 
 ## Land a sandboxed Nix worktree
 
-The Nix sandbox mounts `refs/heads/malinoskj2/` read-only. Run
-`git switch --detach` before committing in a worktree on one of those
-branches. Give Tohru the worktree path and the committed SHA.
+The Nix sandbox can write branches under an existing prefix, such as the
+worktree's own `malinoskj2/<x>`, but not `main`, other top-level branches or
+`packed-refs`. Commit on the worktree's branch and give Tohru the branch name
+and the committed SHA.
 
-On the host, check the reviewed commit with
-`nix-land --dry-run --from-worktree PATH --expect SHA`. Pass the same full
-reviewed SHA on the actual landing command. Both commands stop if the
-worktree's committed HEAD has changed.
+Any sandbox can move any prefixed branch, so `nix-land` lands only a reviewed
+commit: check it on the host with `nix-land --dry-run BRANCH --expect SHA`, and
+pass the same full reviewed SHA on the actual landing command. Both commands
+stop if the branch no longer points at that SHA, and merge the SHA itself, not
+whatever the branch points at later. A worktree with a detached HEAD lands
+with `--from-worktree PATH --expect SHA` instead.
 
 From the bot chat that owns an item, run `item-close NUMBER`. The command
 marks the item done and lists linked worker worktrees for explicit closeout.

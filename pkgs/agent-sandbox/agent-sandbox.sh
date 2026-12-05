@@ -204,10 +204,12 @@ protected_mount() {
 }
 
 # ~/nix is read-only. A sandbox still commits, branches, rebases and fetches in its own worktree,
-# whose admin directory, objects, reflogs and remote-tracking refs live in ~/nix/.git. The main
-# checkout, .git/config, hooks, info, HEAD, packed-refs and every top-level branch, main among
-# them, stay read-only. Git replaces a file by renaming its lock over it, and a host-side rename
-# detaches a file bind in every other mount namespace, so each writable part is a directory.
+# whose admin directory, objects, reflogs, remote-tracking refs and prefixed branches, such as
+# malinoskj2/<worktree>, live in ~/nix/.git. The main checkout, .git/config, hooks, info, HEAD,
+# packed-refs and every top-level branch, main among them, stay read-only. A sandbox can move
+# another worker's prefixed branch, so nix-land lands only the reviewed commit it is given. Git
+# replaces a file by renaming its lock over it, and a host-side rename detaches a file bind in
+# every other mount namespace, so each writable part is a directory.
 nix_repo_mounts() {
   local git=$nix_repo/.git dir prefix
   args+=(--volume "$nix_repo:$nix_repo:ro")
@@ -220,7 +222,6 @@ nix_repo_mounts() {
   done < <(sed -nE 's|^[0-9a-f]{40} refs/heads/([^/]+)/.*|\1|p' "$git/packed-refs" 2>/dev/null | sort -u)
   for dir in "$git/objects" "$git/logs" "$git/worktrees" "$git/refs/remotes" "$git/refs/tags" "$git"/refs/heads/*/; do
     dir=${dir%/}
-    [[ $dir != "$git/refs/heads/malinoskj2" ]] || continue
     if plain_dir "$dir"; then
       args+=(--volume "$dir:$dir")
     fi
