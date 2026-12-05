@@ -407,6 +407,12 @@ let
     # The container provides isolation. Set this before app-server startup checks, too.
     text = ''
       CODEX=${lib.getExe codex}
+      accountConfig=''${CODEX_HOME:-$HOME/.codex}/config.toml
+      # Orca can mount an explicitly selected host account. Leave its files alone
+      # and clear the unreachable endpoint from Codex's effective config.
+      if [[ -f $accountConfig ]] && ${lib.getExe gnugrep} -Fq 'http://127.0.0.1:7781/mcp' "$accountConfig"; then
+        set -- -c 'mcp_servers.discord-context.enabled=false' -c 'mcp_servers.discord-context.url=""' "$@"
+      fi
       set -- --no-alt-screen \
         -c 'sandbox_mode="danger-full-access"' -c 'approval_policy="never"' \
         ${lib.escapeShellArgs codexMcpOverrides} "$@"
@@ -965,6 +971,7 @@ let
     ]
     ++ lib.optional full local-models;
     runtimeEnv = imageEnv // {
+      AGENT_SANDBOX_CODEX = lib.getExe codex;
       AGENT_SANDBOX_EGRESS_LIB = "${./egress.sh}";
       AGENT_SANDBOX_EGRESS_ENV = egressEnv;
       # The PATH an agent with an Orca hook bridge runs with: the curl shim leads,
@@ -1167,6 +1174,7 @@ symlinkJoin {
         {
           nativeBuildInputs = [
             bashInteractive
+            codex
             coreutils
             jq
             nodejs

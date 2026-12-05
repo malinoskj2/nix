@@ -275,7 +275,17 @@ configure_codex() {
   # follows the newer copy; writable config is seeded once, including empty
   # placeholders left by older launches.
   copy_if_newer "$HOME/.codex/auth.json" "$sandbox_home/.codex/auth.json"
-  seed_if_empty "$HOME/.codex/config.toml" "$sandbox_home/.codex/config.toml"
+  (
+    cd "$sandbox_home/.codex" || exit
+    exec 9<.
+    flock 9
+    seed_if_empty "$HOME/.codex/config.toml" config.toml
+    # The host's loopback Discord service is unreachable here. Clean up both
+    # new copies and the writable config retained by existing sandboxes.
+    if [[ -f config.toml ]] && grep -Fq 'http://127.0.0.1:7781/mcp' config.toml; then
+      CODEX_HOME=$PWD "$AGENT_SANDBOX_CODEX" mcp remove discord-context >/dev/null
+    fi
+  )
 
   local name
   for name in AGENTS.md pstack-models.md rules skills plugins; do
@@ -297,10 +307,17 @@ configure_antigravity() {
 }
 
 configure_opencode() {
-  # The image's /etc/opencode config outranks these, swapping in the sandbox's MCP servers and a
-  # placeholder Venice key that the egress proxy replaces.
+  local config=$HOME/.config/opencode/opencode.json
+  local source=$config
+  # OpenCode merges the image's MCP servers with the user's host-only entries.
+  if [[ -f $config ]] && grep -Fq 'http://127.0.0.1:7781/mcp' "$config"; then
+    source=$orca_relay/opencode.json
+    jq 'del(.mcp.servers["discord-context"])' "$config" >"$source"
+  fi
+  mount_readonly "$source" "$config"
+
   local name
-  for name in opencode.json AGENTS.md skills; do
+  for name in AGENTS.md skills; do
     mount_readonly "$HOME/.config/opencode/$name"
   done
 }

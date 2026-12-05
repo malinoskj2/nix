@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+import json
 import os
 from pathlib import Path
 import subprocess
@@ -12,7 +13,18 @@ LAUNCHER = HERE / "agent-sandbox.sh"
 STUBS = {
     "docker": """#!/bin/sh
 case "$1" in
-  create) shift; printf '%s\\n' "$@" >"$STUB_LOG/create"; echo cid ;;
+  create)
+    shift
+    printf '%s\\n' "$@" >"$STUB_LOG/create"
+    for arg in "$@"; do
+      case "$arg" in
+        *:*/.config/opencode/opencode.json:ro)
+          cp "${arg%%:*}" "$STUB_LOG/opencode.json"
+          ;;
+      esac
+    done
+    echo cid
+    ;;
 esac
 exit 0
 """,
@@ -65,6 +77,7 @@ class LauncherOpenCode(unittest.TestCase):
             "STUB_LOG": str(self.log),
             "AGENT_SANDBOX_TAG": "hash-test",
             "AGENT_SANDBOX_IMAGE": "true",
+            "AGENT_SANDBOX_CODEX": "codex",
             "AGENT_SANDBOX_RUNNER": str(bin_dir / "runner"),
             "AGENT_SANDBOX_SECCOMP": "/dev/null",
             "AGENT_SANDBOX_INSTRUCTIONS": "/dev/null",
@@ -99,12 +112,51 @@ class LauncherOpenCode(unittest.TestCase):
         self.assertEqual(argv[-3:], ["opencode", "--session", "abc"])
         self.assertNotIn("qwen-opencode", argv)
 
-    def test_host_opencode_config_is_mounted_read_only(self):
+    def test_opencode_mounts_filtered_config_read_only(self):
+        host_config = {
+            "mcp": {
+                "servers": {
+                    "discord-context": {"type": "remote", "url": "http://127.0.0.1:7781/mcp"},
+                    "other": {"type": "local", "command": ["other"]},
+                },
+            },
+            "update": "disable",
+        }
+        path = self.config / "opencode.json"
+        path.write_text(json.dumps(host_config))
         _, volumes = self.launched("--opencode")
-        for name in ("opencode.json", "AGENTS.md", "skills"):
+        source, readonly = volumes[str(path)]
+        self.assertNotEqual(source, str(path))
+        self.assertTrue(readonly)
+        self.assertEqual(json.loads(path.read_text()), host_config)
+        del host_config["mcp"]["servers"]["discord-context"]
+        self.assertEqual(json.loads((self.log / "opencode.json").read_text()), host_config)
+        for name in ("AGENTS.md", "skills"):
             with self.subTest(name=name):
                 path = str(self.config / name)
                 self.assertEqual(volumes.get(path), (path, True))
+
+    def test_codex_omits_discord_from_fresh_and_existing_homes(self):
+        host_config = self.home / ".codex/config.toml"
+        host_config.parent.mkdir()
+        original = (
+            'model = "test-model"\n\n'
+            '[mcp_servers.discord-context]\nurl = "http://127.0.0.1:7781/mcp"\n\n'
+            '[mcp_servers.other]\ncommand = "other"\n'
+        )
+        host_config.write_text(original)
+        sandbox_config = self.home / ".local/share/agent-sandbox/home/.codex/config.toml"
+        for existing in (False, True):
+            with self.subTest(existing=existing):
+                if existing:
+                    sandbox_config.write_text(original.replace("test-model", "sandbox-model"))
+                self.launched("--codex")
+                settings = sandbox_config.read_text()
+                self.assertNotIn("discord-context", settings)
+                self.assertNotIn("7781", settings)
+                self.assertIn('command = "other"', settings)
+                self.assertIn("sandbox-model" if existing else "test-model", settings)
+                self.assertEqual(host_config.read_text(), original)
 
     def test_opencode_data_stays_in_the_sandbox_home(self):
         _, volumes = self.launched("--opencode")
