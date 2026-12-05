@@ -23,6 +23,7 @@ fi
 # Proton. Without an agent flag, the arguments are the container's command, Claude by default.
 display=
 steam=
+steam_workspace_arg=
 if [[ ${AGENT_SANDBOX_STEAM:-} == 1 ]]; then
   steam=1
 fi
@@ -36,6 +37,11 @@ while [[ $# -gt 0 ]]; do
     --steam)
       steam=1
       shift
+      ;;
+    --steam-workspace)
+      steam=1
+      steam_workspace_arg=${2:?missing Steam workspace path}
+      shift 2
       ;;
     --claude | --codex | --antigravity | --opencode)
       agent=${1#--}
@@ -56,6 +62,23 @@ fi
 
 data=${XDG_DATA_HOME:-$HOME/.local/share}/agent-sandbox
 sandbox_home=$data/home
+steam_state_root=$data/steam-workspaces
+if [[ -n $steam ]]; then
+  # shellcheck source=/dev/null
+  source "$AGENT_SANDBOX_STEAM_WORKSPACE_LIB"
+  cd -P . || exit 2
+  if [[ -n $steam_workspace_arg ]]; then
+    if ! steam_workspace=$(approved_steam_workspace) || [[ $steam_workspace != "$steam_workspace_arg" ]]; then
+      echo 'agent-sandbox: the physical launch directory is outside the approved Steam workspace' >&2
+      exit 2
+    fi
+  else
+    steam_workspace=$(approved_steam_workspace || realpath -e -- .)
+  fi
+  steam_state=$(steam_state_dir "$steam_workspace")
+  sandbox_home=$steam_state/home
+  steam_tools=$steam_state/tools
+fi
 model_root=$HOME/.local/share/models
 if [[ -s $HOME/.config/local-models/root ]]; then
   model_root=$(<"$HOME/.config/local-models/root")
@@ -83,7 +106,6 @@ shared=(
 if [[ -z $work ]]; then
   shared+=(
     "$HOME/.cache/img2char3d"
-    "$steam_common"
     "$HOME/.local/share/unreal-engine"
   )
 fi
@@ -170,6 +192,14 @@ protected_path() {
   return 1
 }
 
+protected_mount() {
+  local path state
+  path=$(realpath -m -- "$1")
+  state=$(realpath -m -- "$steam_state_root")
+  protected_path "$path" ||
+    [[ $path == / || $path == "$state" || $path == "$state"/* || $state == "$path"/* ]]
+}
+
 # ~/nix is read-only. A sandbox still commits, branches, rebases and fetches in its own worktree,
 # whose admin directory, objects, reflogs and remote-tracking refs live in ~/nix/.git. The main
 # checkout, .git/config, hooks, info, HEAD, packed-refs and every top-level branch, main among
@@ -196,15 +226,23 @@ nix_repo_mounts() {
 
 copy_if_newer() {
   local src=$1 dst=$2
+  if [[ -L $dst ]]; then
+    echo "agent-sandbox: refusing symlink $dst" >&2
+    return 1
+  fi
   if [[ -f $src && (! -f $dst || $src -nt $dst) ]]; then
-    cp "$src" "$dst"
+    cp --remove-destination "$src" "$dst"
   fi
 }
 
 seed_if_empty() {
   local src=$1 dst=$2
+  if [[ -L $dst ]]; then
+    echo "agent-sandbox: refusing symlink $dst" >&2
+    return 1
+  fi
   if [[ -f $src && ! -s $dst ]]; then
-    cp "$src" "$dst"
+    cp --remove-destination "$src" "$dst"
     chmod u+w "$dst"
   fi
 }
@@ -276,18 +314,8 @@ is_steam_tool() {
   esac
 }
 
-steam_running_in_sandbox() {
-  local pid
-  for pid in $(pgrep -x steam); do
-    if grep -q /agent-sandbox.slice/ "/proc/$pid/cgroup" 2>/dev/null; then
-      return 0
-    fi
-  done
-  return 1
-}
-
 seed_steam_tool() (
-  local source=$steam_common/$1 dest=$data/steam-tools/$1 manifest=$2 copy=$3 stage
+  local source=$steam_common/$1 dest=$steam_tools/$1 manifest=$2 copy=$3 stage
   if [[ -e $dest || -L $dest ]] && ! plain_dir "$dest"; then
     echo "agent-sandbox: invalid Steam tool directory: $dest" >&2
     return 1
@@ -295,7 +323,7 @@ seed_steam_tool() (
   if ! plain_dir "$source" || [[ -z $(ls -A -- "$source") || -n $(ls -A -- "$dest" 2>/dev/null) ]]; then
     return 0
   fi
-  stage=$(mktemp -d "$data/steam-tools/.seed.XXXXXXXX")
+  stage=$(mktemp -d "$steam_tools/.seed.XXXXXXXX")
   trap 'rm -rf -- "$stage"' EXIT
   cp -a --reflink=auto -- "$source" "$stage/tool"
   copy_steam_manifest "$manifest" "$copy"
@@ -311,16 +339,13 @@ copy_steam_manifest() (
 )
 
 configure_steam() (
-  flock 9
-  # Steam rewrites manifests while it runs, and every sandbox shares one home.
   local root
   root=$(readlink -f "$HOME/.steam/root" 2>/dev/null) || return 0
-  if [[ ! -d $root/steamapps ]] || steam_running_in_sandbox; then
+  if [[ ! -d $root/steamapps ]]; then
     return 0
   fi
   local dst=$sandbox_home/.local/share/Steam
   prepare_mount_point "$sandbox_home" dir .local/share/Steam/steamapps
-  mkdir -p "$data/steam-tools"
 
   # Keep the sandbox client's manifests independent of the host's and prevent
   # automatic updates of installed games. Private tools keep their own manifests
@@ -331,11 +356,10 @@ configure_steam() (
     installdir=$(sed -nE 's/^\s*"installdir"\s+"([^"/]+)"\s*$/\1/p' "$manifest")
     copy=$dst/steamapps/${manifest##*/}
     if is_steam_tool "$installdir"; then
-      if [[ -n $steam ]] && grep -Eq '^\s*"StateFlags"\s+"4"\s*$' "$manifest"; then
+      if grep -Eq '^\s*"StateFlags"\s+"4"\s*$' "$manifest"; then
         seed_steam_tool "$installdir" "$manifest" "$copy"
       fi
-      # A manifest copied from the host before the tools were split would claim the empty copy is installed.
-      if [[ -z $(ls -A -- "$data/steam-tools/$installdir" 2>/dev/null) ]]; then
+      if [[ -z $(ls -A -- "$steam_tools/$installdir" 2>/dev/null) ]]; then
         rm -f "$copy"
       fi
       continue
@@ -344,8 +368,8 @@ configure_steam() (
       copy_steam_manifest "$manifest" "$copy"
     fi
   done
-  local hotfix=$data/steam-tools/Proton\ Hotfix
-  if [[ -n $steam ]] && plain_dir "$hotfix" && [[ -x $hotfix/proton ]]; then
+  local hotfix=$steam_tools/Proton\ Hotfix
+  if plain_dir "$hotfix" && [[ -x $hotfix/proton ]]; then
     settings=$(mktemp "$hotfix/.user_settings.XXXXXXXX")
     trap 'rm -f -- "$settings"' EXIT
     printf '%s\n' 'user_settings = {' \
@@ -354,7 +378,7 @@ configure_steam() (
       '}' >"$settings"
     mv -T -- "$settings" "$hotfix/user_settings.py"
   fi
-) 9>"$runtime/agent-sandbox-steam.lock"
+)
 
 # Keys for serving SSH sessions from the container. Only the host key and the
 # client's public key go into the container.
@@ -404,6 +428,9 @@ cleanup() {
   if [[ -n ${cid:-} ]]; then
     docker rm --force "$cid" >/dev/null 2>&1 || true
   fi
+  if [[ -n ${steam_network:-} ]]; then
+    docker network rm "$steam_network" >/dev/null 2>&1 || true
+  fi
   if declare -F egress_cleanup >/dev/null; then
     egress_cleanup
   fi
@@ -434,6 +461,15 @@ trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' HUP TERM
 
+if [[ -n $steam ]]; then
+  prepare_steam_home "$steam_state"
+  exec 8>"$steam_state_root/.${steam_state##*/}.lock"
+  if ! flock -n 8; then
+    echo "agent-sandbox: a Steam sandbox is already running for $steam_workspace" >&2
+    exit 2
+  fi
+  prepare_mount_point "$steam_state" dir tools
+fi
 prepare_mount_point "$sandbox_home" dir .claude .codex .config/git .gemini/antigravity-cli .gemini/config
 for dir in "${shared[@]}" "$nix_repo"; do
   mkdir -p "$dir"
@@ -519,6 +555,10 @@ configure_codex
 if [[ -z $work ]]; then
   configure_antigravity
   configure_opencode
+  prepare_mount_point "$HOME" dir .local/share/Steam/steamapps/common
+  sandbox_mount_point "$steam_common"
+fi
+if [[ -n $steam ]]; then
   configure_steam
 fi
 
@@ -547,16 +587,13 @@ runner_roots=()
 for dir in "$HOME/projects" "$HOME/projects-archive" "$HOME/orca/workspaces" "$HOME/.orca/bots"; do
   runner_roots+=(--root "$dir")
 done
-for dir in "${protected_homes[@]}"; do
+for dir in "${protected_homes[@]}" "$steam_state_root"; do
   runner_roots+=(--deny "$dir")
 done
 if [[ -n $work ]]; then
-  runner_host_args=(--no-gpu --no-steam)
+  runner_host_args=(--no-steam --no-gpu)
 else
-  runner_host_args=(--gpu-lease-dir "$gpu_lease_dir")
-  if [[ -n $steam ]]; then
-    runner_host_args+=(--no-steam)
-  fi
+  runner_host_args=(--no-steam --gpu-lease-dir "$gpu_lease_dir")
 fi
 
 # Docker can't create a mount point inside the read-only profile, so make each one there first.
@@ -683,24 +720,23 @@ if [[ -n ${ORCA_AGENT_HOOK_SOCKET:-} ]]; then
 fi
 
 for dir in "${shared[@]}"; do
-  if [[ -n $steam && $dir == "$steam_common" ]]; then
-    args+=(--volume "$dir:$dir:ro")
-  else
-    args+=(--volume "$dir:$dir")
-  fi
+  args+=(--volume "$dir:$dir")
 done
-for dir in "$steam_common"/*/; do
-  dir=${dir%/}
-  if [[ -z $work ]] && is_steam_tool "${dir##*/}"; then
-    tool_dir=$data/steam-tools/${dir##*/}
-    mkdir -p "$tool_dir"
-    if ! plain_dir "$tool_dir"; then
+if [[ -z $work ]]; then
+  args+=(--volume "$steam_common:$steam_common:ro")
+fi
+if [[ -n $steam ]]; then
+  for dir in "$steam_common"/*/; do
+    dir=${dir%/}
+    is_steam_tool "${dir##*/}" || continue
+    tool_dir=$steam_tools/${dir##*/}
+    if ! plain_dir "$dir" || ! prepare_mount_point "$steam_tools" dir "${dir##*/}"; then
       echo "agent-sandbox: invalid Steam tool directory: $tool_dir" >&2
       exit 2
     fi
     args+=(--volume "$tool_dir:$dir")
-  fi
-done
+  done
+fi
 nix_repo_mounts
 for dir in "${protected_homes[@]}"; do
   if [[ -L $dir ]] || { [[ -e $dir ]] && ! plain_dir "$dir"; }; then
@@ -765,7 +801,7 @@ if [[ $agent == opencode && -n ${ORCA_OPENCODE_STARTUP_MODEL:-} ]]; then
 fi
 if [[ -n $account_variable && -n ${!account_variable:-} ]]; then
   account_home=${!account_variable}
-  if [[ $account_home != /* || ! -d $account_home || $account_home == *:* ]] || protected_path "$account_home"; then
+  if [[ $account_home != /* || ! -d $account_home || $account_home == *:* ]] || protected_mount "$account_home"; then
     echo "agent-sandbox: invalid $account_variable directory" >&2
     exit 2
   fi
@@ -779,7 +815,7 @@ fi
 # Inline Chat artifacts have a dedicated per-session directory under Orca state.
 if [[ -n ${ORCA_CHAT_SCRATCH_DIR:-} ]]; then
   if [[ $ORCA_CHAT_SCRATCH_DIR != /* || ! -d $ORCA_CHAT_SCRATCH_DIR || $ORCA_CHAT_SCRATCH_DIR == *:* ]] ||
-    protected_path "$ORCA_CHAT_SCRATCH_DIR"; then
+    protected_mount "$ORCA_CHAT_SCRATCH_DIR"; then
     echo 'agent-sandbox: invalid ORCA_CHAT_SCRATCH_DIR directory' >&2
     exit 2
   fi
@@ -871,6 +907,11 @@ if ! docker image inspect "$image_ref" >/dev/null 2>&1; then
 fi
 egress_init
 args+=("${egress_args[@]}")
+if [[ -n $steam ]]; then
+  steam_network=$(docker network create --driver bridge --opt com.docker.network.bridge.enable_icc=false \
+    --label "agent-sandbox.steam=$sandbox_instance" "$sandbox_instance-steam")
+  args+=(--network "$steam_network")
+fi
 "$AGENT_SANDBOX_RUNNER" --owner "$sandbox_instance" --socket "$runner_dir/runner.sock" \
   --state-dir "$data/runner/$(sha256sum <<<"$sandbox_instance" | cut -c1-16)" \
   --image "$image_ref" "${runner_roots[@]}" --passwd "$data/passwd" --group "$data/group" \

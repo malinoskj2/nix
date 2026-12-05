@@ -21,6 +21,9 @@ STUBS = {
     "docker": """#!/bin/sh
 printf '%s\\n' "$1" >>"$STUB_LOG/docker"
 case "$1" in
+  network)
+    printf '%s\n' "$@" >>"$STUB_LOG/network"
+    if [ "$2" = create ]; then echo steam-test-network; fi ;;
   create)
     shift
     printf '%s\\n' "$@" >"$STUB_LOG/create"
@@ -97,6 +100,7 @@ class LauncherMounts(unittest.TestCase):
             "AGENT_SANDBOX_SECCOMP": "/dev/null",
             "AGENT_SANDBOX_INSTRUCTIONS": "/dev/null",
             "AGENT_SANDBOX_MOUNT_POINT": str(HERE / "mount-point.mjs"),
+            "AGENT_SANDBOX_STEAM_WORKSPACE_LIB": str(HERE / "steam-workspace.sh"),
             "AGENT_SANDBOX_ORCA_PATH": "/usr/bin",
             "AGENT_SANDBOX_ORCA_RELAY": str(bin_dir / "orca-relay"),
             "AGENT_SANDBOX_EGRESS_LIB": str(LAUNCHER.with_name("egress.sh")),
@@ -135,10 +139,10 @@ class LauncherMounts(unittest.TestCase):
             ["git", *args], cwd=cwd, env={**os.environ, **GIT_ENV}, capture_output=True, text=True, check=check
         )
 
-    def launch(self, *args, env=None):
+    def launch(self, *args, env=None, cwd=None):
         result = subprocess.run(
             ["bash", "-o", "errexit", "-o", "nounset", "-o", "pipefail", str(self.script), *args],
-            cwd=self.worktree,
+            cwd=cwd or self.worktree,
             env={**self.env, **(env or {})},
             capture_output=True,
             text=True,
@@ -155,8 +159,8 @@ class LauncherMounts(unittest.TestCase):
                 volumes[target] = (source, mode == ["ro"])
         return argv, volumes
 
-    def launched(self, *args, env=None):
-        result = self.launch(*args, env=env)
+    def launched(self, *args, env=None, cwd=None):
+        result = self.launch(*args, env=env, cwd=cwd)
         self.assertEqual(result.returncode, 0, result.stderr)
         return self.volumes()
 
@@ -170,6 +174,15 @@ class LauncherMounts(unittest.TestCase):
         result = self.launch("--steam", "--codex")
         self.assertEqual(result.returncode, 2, result.stderr)
         self.assertIn("gpu-scheduler-telemetry.socket", result.stderr)
+        self.assertFalse((self.log / "create").exists())
+
+    def test_steam_launcher_revalidates_the_approved_directory(self):
+        config = self.home / ".config/agent-sandbox/steam-worktrees"
+        config.parent.mkdir(parents=True)
+        config.write_text(f"{self.worktree}\n")
+        result = self.launch("--steam-workspace", str(self.worktree), "--codex", cwd=self.nix)
+        self.assertEqual(result.returncode, 2, result.stderr)
+        self.assertIn("outside the approved Steam workspace", result.stderr)
         self.assertFalse((self.log / "create").exists())
 
     def test_steam_launcher_seeds_private_proton_tools_and_keeps_updates(self):
@@ -193,25 +206,42 @@ class LauncherMounts(unittest.TestCase):
                 f'    "installdir" "{name}"\n    "StateFlags" "4"\n    "AutoUpdateBehavior" "0"\n'
             )
 
-        argv, _ = self.launched("--codex")
+        argv, ordinary_mounts = self.launched("--codex")
         self.assertNotIn("seccomp=unconfined", argv)
         self.assertNotIn("systempaths=unconfined", argv)
-        private_tools = self.sandbox_home.parent / "steam-tools"
-        self.assertEqual(list((private_tools / tools[0]).iterdir()), [])
+        self.assertEqual(ordinary_mounts[str(common)], (str(common), True))
+        self.assertTrue(all(str(common / name) not in ordinary_mounts for name in tools))
 
-        argv, volumes = self.launched("--steam", "--codex")
+        config = self.home / ".config/agent-sandbox/steam-worktrees"
+        config.parent.mkdir(parents=True)
+        config.write_text(f"{self.worktree}\n")
+        egress_config = self.root / "egress.json"
+        egress_config.write_text('{"sandbox":{"gate":"/no-such-socket","network":"ordinary-network"}}')
+        argv, first_mounts = self.launched(
+            "--steam-workspace",
+            str(self.worktree),
+            "--codex",
+            env={"AGENT_SANDBOX_EGRESS_CONFIG": str(egress_config), "AGENT_SANDBOX_EGRESS_ENV": "/dev/null"},
+        )
+        private_home = Path(first_mounts[str(self.home)][0])
+        private_tools = private_home.parent / "tools"
         self.assertIn("AGENT_SANDBOX_STEAM=1", argv)
         self.assertIn("seccomp=unconfined", argv)
         self.assertIn("systempaths=unconfined", argv)
         self.assertIn(f"type=bind,src={scheduler},dst={scheduler}", argv)
         self.assertIn("AGENT_SANDBOX_RUNNER_SOCKET=/run/agent-sandbox-runner/runner.sock", argv)
+        self.assertEqual(self.runner_flags("--egress-config"), [str(egress_config)])
         self.assertIn("--no-steam", (self.log / "runner").read_text().splitlines())
-        self.assertEqual(volumes[str(common)], (str(common), True))
+        self.assertEqual(first_mounts[str(common)], (str(common), True))
+        self.assertEqual(argv[argv.index("--network") + 1], "steam-test-network")
+        network = (self.log / "network").read_text().splitlines()
+        self.assertIn("com.docker.network.bridge.enable_icc=false", network)
+        self.assertEqual(network[-2:], ["rm", "steam-test-network"])
         for app, name in enumerate(tools):
             private = private_tools / name
-            self.assertEqual(volumes[str(common / name)], (str(private), False))
+            self.assertEqual(first_mounts[str(common / name)], (str(private), False))
             self.assertEqual((private / "proton").read_text(), "host proton")
-            manifest = self.sandbox_home / f".local/share/Steam/steamapps/appmanifest_{app}.acf"
+            manifest = private_home / f".local/share/Steam/steamapps/appmanifest_{app}.acf"
             self.assertIn('"AutoUpdateBehavior" "1"', manifest.read_text())
 
         hotfix = private_tools / tools[0]
@@ -230,6 +260,41 @@ class LauncherMounts(unittest.TestCase):
         self.assertEqual(host_settings.read_text(), "host settings")
         self.assertEqual((hotfix / "proton").read_text(), "sandbox update")
         self.assertEqual((common / tools[0] / "proton").read_text(), "host proton")
+
+        login = private_home / ".local/share/Steam/config/loginusers.vdf"
+        login.parent.mkdir()
+        login.write_text("first workspace login")
+        second = self.worktree.with_name("second")
+        second.mkdir()
+        _, second_mounts = self.launched("--steam", "--claude", cwd=second)
+        second_home = Path(second_mounts[str(self.home)][0])
+        self.assertFalse((second_home / login.relative_to(private_home)).exists())
+        self.assertNotEqual(second_home, private_home)
+        second_tool = Path(second_mounts[str(common / tools[0])][0])
+        self.assertEqual((second_tool / "proton").read_text(), "host proton")
+        self.assertNotEqual(second_tool, hotfix)
+
+        _, ordinary_mounts = self.launched("--codex")
+        self.assertEqual(ordinary_mounts[str(self.home)][0], str(self.sandbox_home))
+        for mounts, excluded in (
+            (first_mounts, (second_home.parent,)),
+            (second_mounts, (private_home.parent,)),
+            (ordinary_mounts, (private_home.parent, second_home.parent)),
+        ):
+            for source, _ in mounts.values():
+                source_path = Path(source).resolve()
+                for state in excluded:
+                    self.assertFalse(state.is_relative_to(source_path), (state, source))
+                    self.assertFalse(source_path.is_relative_to(state), (state, source))
+        result = self.launch("--codex", env={"CODEX_HOME": str(private_home)})
+        self.assertEqual(result.returncode, 2, result.stderr)
+        self.assertIn("invalid CODEX_HOME directory", result.stderr)
+
+        private_home.rename(private_home.with_name("old-home"))
+        private_home.symlink_to(second_home, target_is_directory=True)
+        result = self.launch("--steam", "--codex")
+        self.assertNotEqual(result.returncode, 0, result.stderr)
+        self.assertIn("refusing symlink", result.stderr)
 
     def test_nix_is_read_only_but_worktree_git_is_writable(self):
         _, volumes = self.launched()
@@ -263,7 +328,10 @@ class LauncherMounts(unittest.TestCase):
         self.assertEqual(volumes[str(self.chad)], (str(self.chad), True))
         self.assertEqual(volumes[str(self.home / ".orca/bots")], (str(self.home / ".orca/bots"), False))
         self.assertNotIn(str(self.nix), self.runner_flags("--root"))
-        self.assertEqual(self.runner_flags("--deny"), [str(self.tohru), str(self.chad)])
+        self.assertEqual(
+            self.runner_flags("--deny"),
+            [str(self.tohru), str(self.chad), str(self.sandbox_home.parent / "steam-workspaces")],
+        )
 
     def test_refuses_a_symlinked_chad_home(self):
         self.chad.rename(self.home / ".orca/bots/real")

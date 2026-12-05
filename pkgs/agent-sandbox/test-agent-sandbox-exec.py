@@ -68,6 +68,8 @@ class Harness(unittest.TestCase):
             PATH=f"{self.bin}:{env['PATH']}",
             AGENT_SANDBOX_PREPARE_ORCA_HOOKS=str(self.prepare_hooks),
             AGENT_SANDBOX_LAUNCHER=str(self.launcher),
+            AGENT_SANDBOX_MOUNT_POINT=str(HERE / "mount-point.mjs"),
+            AGENT_SANDBOX_STEAM_WORKSPACE_LIB=str(HERE / "steam-workspace.sh"),
             **extra,
         )
         return subprocess.run(
@@ -82,6 +84,18 @@ class Harness(unittest.TestCase):
 
 
 class LaunchHooksTest(Harness):
+    def test_hook_setup_rejects_a_link_to_another_sandbox_home(self):
+        repo = git_init(self.home / "project")
+        shared = self.data_home / "agent-sandbox/home"
+        private = self.data_home / "agent-sandbox/steam-workspaces/example/home"
+        private.mkdir(parents=True)
+        shared.mkdir(parents=True)
+        (shared / ".codex").symlink_to(private, target_is_directory=True)
+        result = self.run_script(EXEC, repo, "codex")
+        self.assertNotEqual(result.returncode, 0, result.stderr)
+        self.assertIn("refusing symlink", result.stderr)
+        self.assertEqual(list(private.iterdir()), [])
+
     def test_claude_settings_are_restored_after_clean_without_bridge_credentials(self):
         repo = git_init(self.home / "project")
         host_hooks = self.home / ".orca/agent-hooks"
@@ -123,6 +137,11 @@ class LaunchHooksTest(Harness):
 
 
 class SandboxAliasTest(Harness):
+    def allow_steam(self, path):
+        config = self.home / ".config/agent-sandbox/steam-worktrees"
+        config.parent.mkdir(parents=True, exist_ok=True)
+        config.write_text(f"{path}\n")
+
     def test_steam_opt_in_matches_one_worktree_for_claude_and_codex(self):
         repo = git_init(self.home / "project")
         worktree = self.home / "steam test"
@@ -143,9 +162,7 @@ class SandboxAliasTest(Harness):
             check=True,
         )
         subprocess.run(["git", "-C", str(repo), "worktree", "add", "-q", "--detach", str(worktree)], check=True)
-        config = self.home / ".config/agent-sandbox/steam-worktrees"
-        config.parent.mkdir(parents=True)
-        config.write_text(f"{worktree}\n")
+        self.allow_steam(worktree)
         subdirectory = worktree / "game"
         subdirectory.mkdir()
         for agent in ("claude", "codex"):
@@ -154,8 +171,39 @@ class SandboxAliasTest(Harness):
                 default = self.launch(repo, agent)
                 self.assertEqual(selected.returncode, 0, selected.stderr)
                 self.assertEqual(default.returncode, 0, default.stderr)
-                self.assertTrue(selected.stdout.endswith(f" --steam --{agent} --flag\n"), selected.stdout)
+                self.assertTrue(
+                    selected.stdout.endswith(f" --steam-workspace {worktree} --{agent} --flag\n"), selected.stdout
+                )
                 self.assertTrue(default.stdout.endswith(f" --{agent} --flag\n"), default.stdout)
+
+    def test_git_cannot_authorize_a_steam_launch(self):
+        approved = git_init(self.home / "approved")
+        rogue = git_init(self.home / "rogue")
+        self.allow_steam(approved)
+        subprocess.run(["git", "-C", str(rogue), "config", "core.worktree", str(approved)], check=True)
+        self.assertEqual(
+            subprocess.check_output(["git", "-C", str(rogue), "rev-parse", "--show-toplevel"], text=True).strip(),
+            str(approved),
+        )
+        for env in ({}, {"GIT_DIR": str(approved / ".git"), "GIT_WORK_TREE": str(approved)}):
+            with self.subTest(env=env):
+                launch = self.launch(rogue, "codex", **env)
+                self.assertEqual(launch.returncode, 0, launch.stderr)
+                self.assertNotIn("--steam", launch.stdout)
+
+    def test_symlink_out_of_approved_workspace_does_not_enable_steam(self):
+        approved = git_init(self.home / "approved")
+        outside = git_init(self.home / "outside")
+        self.allow_steam(approved)
+        link = approved / "outside"
+        link.symlink_to(outside, target_is_directory=True)
+        launch = self.launch(link, "codex")
+        self.assertEqual(launch.returncode, 0, launch.stderr)
+        self.assertNotIn("--steam", launch.stdout)
+        self.allow_steam(link)
+        launch = self.launch(outside, "claude")
+        self.assertEqual(launch.returncode, 0, launch.stderr)
+        self.assertNotIn("--steam", launch.stdout)
 
     def launch(self, cwd, agent="claude", **extra):
         if not cwd.exists():

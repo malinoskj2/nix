@@ -979,6 +979,7 @@ let
       AGENT_SANDBOX_PREVIEW_PORTS_TOOL = lib.getExe previewPorts;
       AGENT_SANDBOX_RUNNER = lib.getExe runner;
       AGENT_SANDBOX_SECCOMP = "${seccompProfile}";
+      AGENT_SANDBOX_STEAM_WORKSPACE_LIB = "${./steam-workspace.sh}";
       AGENT_SANDBOX_VARIANT = variant;
     };
     text = builtins.readFile ./agent-sandbox.sh;
@@ -1045,12 +1046,14 @@ let
       botHome
       coreutils
       git
-      gnugrep
+      nodejs
     ];
     runtimeEnv = {
       AGENT_SANDBOX_HOOK_PROXY = lib.getExe hookProxy;
       AGENT_SANDBOX_PREPARE_ORCA_HOOKS = lib.getExe prepareOrcaHooks;
       AGENT_SANDBOX_LAUNCHER = lib.getExe launcher;
+      AGENT_SANDBOX_MOUNT_POINT = "${./mount-point.mjs}";
+      AGENT_SANDBOX_STEAM_WORKSPACE_LIB = "${./steam-workspace.sh}";
     };
     text = builtins.readFile ./agent-sandbox-exec.sh;
   };
@@ -1059,11 +1062,15 @@ let
     name = "agent-sandbox-resume";
     runtimeInputs = [
       botHome
+      coreutils
       execAgent
       git
       jq
     ];
-    runtimeEnv.AGENT_SANDBOX_HOST_BOT_IDS = lib.concatStringsSep " " (import ./host-bots.nix);
+    runtimeEnv = {
+      AGENT_SANDBOX_HOST_BOT_IDS = lib.concatStringsSep " " (import ./host-bots.nix);
+      AGENT_SANDBOX_STEAM_WORKSPACE_LIB = "${./steam-workspace.sh}";
+    };
     text = builtins.readFile ./agent-sandbox-resume.sh;
   };
 in
@@ -1092,6 +1099,7 @@ symlinkJoin {
           cp ${./agent-sandbox.sh} agent-sandbox.sh
           cp ${./agent-sandbox-clean.sh} agent-sandbox-clean.sh
           cp ${./mount-point.mjs} mount-point.mjs
+          cp ${./steam-workspace.sh} steam-workspace.sh
           cp ${./egress.sh} egress.sh
           cp ${./agent-sandbox-preview-ports.sh} agent-sandbox-preview-ports.sh
           cp ${./test-launcher-mounts.py} test-launcher-mounts.py
@@ -1140,6 +1148,7 @@ symlinkJoin {
             bashInteractive
             git
             jq
+            nodejs
             python3
           ];
         }
@@ -1148,6 +1157,8 @@ symlinkJoin {
           cp ${./agent-sandbox-clean.sh} agent-sandbox-clean.sh
           cp ${./agent-sandbox-exec.sh} agent-sandbox-exec.sh
           cp ${./agent-sandbox-resume.sh} agent-sandbox-resume.sh
+          cp ${./mount-point.mjs} mount-point.mjs
+          cp ${./steam-workspace.sh} steam-workspace.sh
           cp ${./prepare-orca-hooks.py} prepare-orca-hooks.py
           cp ${./test-agent-sandbox-exec.py} test-agent-sandbox-exec.py
           python3 -B test-agent-sandbox-exec.py -v

@@ -1,7 +1,11 @@
 #!/usr/bin/env bash
 
 launcher_args=()
+steam=${AGENT_SANDBOX_STEAM:-}
 while [[ ${1:-} == --display || ${1:-} == --steam ]]; do
+  if [[ $1 == --steam ]]; then
+    steam=1
+  fi
   launcher_args+=("$1")
   shift
 done
@@ -31,14 +35,18 @@ elif [[ $bot_status == 0 ]]; then
   cd "${bot_home#*$'\n'}" || exit 2
 fi
 
+# shellcheck source=/dev/null
+source "$AGENT_SANDBOX_STEAM_WORKSPACE_LIB"
+if [[ $bot_status != 0 && ($agent == claude || $agent == codex) ]] &&
+  workspace=$(approved_steam_workspace); then
+  if [[ $steam != 1 ]]; then
+    launcher_args+=(--steam-workspace "$workspace")
+  fi
+  steam=1
+fi
+
 if repo_root=$(git rev-parse --show-toplevel 2>/dev/null); then
   identity=$repo_root
-  # Read the launch policy from the execution host, outside the mounted worktree.
-  steam_worktrees=${XDG_CONFIG_HOME:-$HOME/.config}/agent-sandbox/steam-worktrees
-  if [[ $bot_status != 0 && ($agent == claude || $agent == codex) && -f $steam_worktrees ]] &&
-    grep -Fxq -- "$identity" "$steam_worktrees"; then
-    launcher_args+=(--steam)
-  fi
   # Linked worktrees use the main repository's name, regardless of their directory.
   git_common_dir=$(git rev-parse --path-format=absolute --git-common-dir)
   if [[ $(basename "$git_common_dir") == .git ]]; then
@@ -133,6 +141,13 @@ start_hook_bridge() {
 
 # Orca may pass a settings file even when the hook bridge is disabled.
 sandbox_home=${XDG_DATA_HOME:-$HOME/.local/share}/agent-sandbox/home
+if [[ $steam == 1 ]]; then
+  workspace=${workspace:-$(approved_steam_workspace || realpath -e -- .)}
+  state=$(steam_state_dir "$workspace")
+  prepare_steam_home "$state"
+  sandbox_home=$state/home
+  identity=$workspace
+fi
 "$AGENT_SANDBOX_PREPARE_ORCA_HOOKS" "$HOME" "$sandbox_home"
 
 if [[ -n ${ORCA_PANE_KEY:-} && -n ${ORCA_AGENT_HOOK_PORT:-} && -n ${ORCA_AGENT_HOOK_TOKEN:-} ]]; then

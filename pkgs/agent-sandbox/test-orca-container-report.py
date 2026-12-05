@@ -21,6 +21,7 @@ class ContainerReportTest(unittest.TestCase):
             env = {key: value for key, value in os.environ.items() if not key.startswith("ORCA_")}
             env["AGENT_SANDBOX_LAUNCHER"] = str(launcher)
             env["AGENT_SANDBOX_PREPARE_ORCA_HOOKS"] = "true"
+            env["AGENT_SANDBOX_STEAM_WORKSPACE_LIB"] = str(WRAPPER.with_name("steam-workspace.sh"))
             if orca:
                 env["ORCA_PANE_KEY"] = "test-pane"
             return subprocess.run(

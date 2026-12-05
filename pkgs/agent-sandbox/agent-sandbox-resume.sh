@@ -58,7 +58,17 @@ if [[ $bot_status == 0 ]]; then
   cd "${bot_home#*$'\n'}" || exit 2
 # agent-sandbox-exec names any other sandbox after the Git repository it runs in.
 elif ! started_in_sandbox || ! git rev-parse --show-toplevel >/dev/null 2>&1; then
-  run_on_host "$@"
+  # Steam workspaces keep their sandbox transcripts in their own home.
+  # shellcheck source=/dev/null
+  source "$AGENT_SANDBOX_STEAM_WORKSPACE_LIB"
+  if [[ $agent == codex ]] && workspace=$(approved_steam_workspace); then
+    sandbox_home=$(steam_state_dir "$workspace")/home
+  else
+    run_on_host "$@"
+  fi
+  if ! started_in_sandbox; then
+    run_on_host "$@"
+  fi
 fi
 
 # The launcher adds Codex's bypass flag itself, and Codex refuses it twice.

@@ -137,6 +137,24 @@ def main() -> None:
     host_home, sandbox_home = map(Path, sys.argv[1:])
     host_hooks = host_home / ".orca/agent-hooks"
     sandbox_hooks = sandbox_home / ".orca/agent-hooks"
+    # These files are read and written on the host on behalf of a container.
+    # In particular, a shared-home symlink must not import another home's settings.
+    targets = (
+        sandbox_hooks,
+        sandbox_hooks / ".prepare.lock",
+        sandbox_hooks / "claude-settings.json",
+        sandbox_hooks / "claude-hook.sh",
+        sandbox_hooks / "codex-hook.sh",
+        sandbox_hooks / "claude-statusline.sh",
+        sandbox_hooks / "antigravity-hook.sh",
+        sandbox_home / ".codex/hooks.json",
+        sandbox_home / ".codex/config.toml",
+        sandbox_home / ANTIGRAVITY_HOOKS,
+        sandbox_home / ANTIGRAVITY_SETTINGS,
+    )
+    for target in targets:
+        if target.resolve() != target:
+            sys.exit(f"agent-sandbox: refusing symlink in {target}")
     sandbox_hooks.mkdir(parents=True, exist_ok=True)
     with (sandbox_hooks / ".prepare.lock").open("a+b") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)

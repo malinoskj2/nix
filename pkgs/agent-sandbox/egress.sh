@@ -56,23 +56,24 @@ egress_init() {
     return 0
   fi
   egress_gate=$(jq -r .sandbox.gate "$egress_config")
-  if [[ -n $steam ]]; then
-    echo "agent-sandbox: a Steam sandbox keeps Docker's bridge network, so its traffic bypasses the egress proxy" >&2
-    egress_control "$(jq -nc --arg name "$sandbox_instance" \
-      '{op: "exception", name: $name, reason: "steam sandbox keeps the bridge network"}')" >/dev/null || true
-    return 0
-  fi
   network=$(jq -r .sandbox.network "$egress_config")
-  group=$(jq -r .sandbox.group "$egress_config")
-  if ! gid=$(getent group "$group" | cut -d: -f3) || [[ -z $gid ]]; then
-    echo "agent-sandbox: group $group is missing" >&2
-    exit 1
-  fi
   if ! docker network inspect "$network" >/dev/null 2>&1; then
     docker network create --internal --driver bridge \
       --opt "com.docker.network.bridge.name=$(jq -r .sandbox.bridge "$egress_config")" \
       --label agent-sandbox.egress=1 "$network" >/dev/null 2>&1 ||
       docker network inspect "$network" >/dev/null
+  fi
+  egress_runner_args=(--egress-config "$egress_config" --egress-env "$AGENT_SANDBOX_EGRESS_ENV")
+  if [[ -n $steam ]]; then
+    echo "agent-sandbox: Steam uses a dedicated Docker bridge with direct egress" >&2
+    egress_control "$(jq -nc --arg name "$sandbox_instance" \
+      '{op: "exception", name: $name, reason: "steam sandbox uses a dedicated bridge with direct egress"}')" >/dev/null || true
+    return 0
+  fi
+  group=$(jq -r .sandbox.group "$egress_config")
+  if ! gid=$(getent group "$group" | cut -d: -f3) || [[ -z $gid ]]; then
+    echo "agent-sandbox: group $group is missing" >&2
+    exit 1
   fi
   egress=1
   egress_network=$network
@@ -91,7 +92,6 @@ egress_init() {
     egress_args+=(--volume "$push:/run/agent-push:ro")
   fi
   bot_socket_mounts
-  egress_runner_args=(--egress-config "$egress_config" --egress-env "$AGENT_SANDBOX_EGRESS_ENV")
 }
 
 # Swaps the --publish entries for host-side forwarders into the sandbox's ingress sockets, as
