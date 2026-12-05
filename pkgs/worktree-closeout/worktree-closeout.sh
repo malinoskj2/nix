@@ -10,7 +10,7 @@ tracked changes. Its .tmp/ and untracked files are copied, never overwriting,
 into the main checkout's .tmp/<worktree-name>/ (untracked files under
 untracked/), except build outputs (directories with a valid CACHEDIR.TAG such
 as Cargo targets, virtualenvs, node_modules, bytecode-only __pycache__), which
-are deleted. Attached Orca agents and terminals block closeout unless explicitly
+are deleted. Live Orca agents and attached terminals block closeout unless explicitly
 bypassed. The worktree is moved aside and its copies are verified before Git
 removes the quarantined checkout, forced only when untracked files would block
 removal. The process scan covers only processes the caller can inspect.
@@ -85,7 +85,7 @@ original=$path
 
 check_idle() {
   [[ -z $skip_idle_check ]] || return 0
-  local agent_count
+  local attached_count
   [[ $identity == identity:* && $(jq -r '.hostId' <<<"$info") == local ]] ||
     die "can't verify the local Orca identity for $path"
   orca-json terminal list --limit 1 --worktree "$identity" --environment local |
@@ -97,16 +97,18 @@ check_idle() {
     ' >/dev/null || die "attached Orca terminals or unavailable terminal inventory for $path"
 
   # An empty agent list can also mean Orca omitted the checkout from the scan.
-  agent_count=$(
+  attached_count=$(
     orca-json worktree ps --limit 10000 --environment local |
       jq -er --arg id "$id" '
         select(.ok == true and (.result.worktrees | type == "array"))
         | [.result.worktrees[] | select(.worktreeId == $id and .hostId == "local")]
         | select(length == 1 and (.[0].agents | type == "array"))
-        | .[0].agents | length
+        | .[0].agents
+        | map(select(.state | IN("done", "exited", "failed", "completed", "succeeded", "stopped", "abandoned") | not))
+        | length
       '
   ) || die "can't verify agents for $path because worktree ps didn't return its local agent inventory"
-  [[ $agent_count == 0 ]] || die "attached Orca agents for $path"
+  [[ $attached_count == 0 ]] || die "attached Orca agents for $path"
 }
 check_idle
 
