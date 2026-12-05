@@ -124,7 +124,10 @@ let
         .runtimeSources."facebookresearch/sam3";
       hash = "sha256-PWAcMm1OTfwjzst/+2jFu4DLdmv8o3Us4CB2auVpA4w=";
     };
-    patches = [ ./sam3-session-offload.patch ];
+    patches = [
+      ./sam3-session-offload.patch
+      ./sam3-propagation.patch
+    ];
   };
 
   comfyui-frame-interpolation = fetchFromGitHub {

@@ -1,0 +1,10 @@
+--- a/sam3/model/sam3_multiplex_tracking.py
++++ b/sam3/model/sam3_multiplex_tracking.py
+@@ -1243,6 +1243,3 @@
+     ):
+-        if not frame_idx in inference_state["cached_frame_outputs"]:
+-            return {}
+-
+-        cached_outputs = inference_state["cached_frame_outputs"][frame_idx]
++        cached_outputs = inference_state["cached_frame_outputs"].get(frame_idx, {})
+         obj_id_to_mask = cached_outputs.copy()
