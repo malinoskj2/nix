@@ -101,23 +101,46 @@ if [[ -z $into ]]; then
   into=$(git -C "$main" symbolic-ref -q HEAD) || die "main checkout $main has a detached HEAD; pass --into"
 fi
 git -C "$path" rev-parse -q --verify "$into^{commit}" >/dev/null || die "no such ref $into"
+head=$(git -C "$path" rev-parse --verify HEAD) || die "can't read HEAD in $path"
 if ! merged_into "$into"; then
   die "$path has commits that aren't in $into:"$'\n'"$(git -C "$path" log --oneline -n 20 "$into..HEAD")"
 fi
-dirty=$(git -C "$path" status --porcelain --untracked-files=no)
-[[ -z $dirty ]] || die "$path has uncommitted changes:"$'\n'"$dirty"
+check_tracked() {
+  local dirty
+  dirty=$(git -C "$path" status --porcelain --untracked-files=no) || die "can't check tracked files in $path"
+  [[ -z $dirty ]] || die "$path has uncommitted changes:"$'\n'"$dirty"
+  [[ $(git -C "$path" rev-parse --verify HEAD) == "$head" ]] || die "HEAD changed in $path; run closeout again"
+}
+check_tracked
 
-mapfile -d '' untracked < <(git -C "$path" ls-files -z --others --exclude-standard)
+scratch=$(mktemp -d)
+trap 'rm -rf -- "$scratch"' EXIT
+inventory() {
+  local stage=$1
+  git -C "$path" ls-files -z --others --exclude-standard | sort -z >"$scratch/$stage.untracked" ||
+    die "can't list untracked files in $path"
+  if [[ -d $path/.tmp ]]; then
+    find "$path/.tmp" \( -type f -o -type l \) -print0 | sort -z >"$scratch/$stage.tmp" ||
+      die "can't list files in $path/.tmp"
+  else
+    : >"$scratch/$stage.tmp"
+  fi
+}
+inventory before
+mapfile -d '' untracked <"$scratch/before.untracked"
 dest=$main/.tmp/$name
 
 # Build outputs are deleted with the worktree, never copied: directories with a
 # valid CACHEDIR.TAG (Cargo targets), virtualenvs (pyvenv.cfg beside bin/python),
 # node_modules beside a package.json, and __pycache__ holding only bytecode.
 build_output() {
-  local dir=$1
+  local dir=$1 non_bytecode
   case ${dir##*/} in
     node_modules) [[ -f ${dir%/*}/package.json ]] ;;
-    __pycache__) [[ -z $(find "$dir" -type f ! -name '*.pyc' -print -quit) ]] ;;
+    __pycache__)
+      non_bytecode=$(find "$dir" -type f ! -name '*.pyc' -print -quit) || die "can't inspect $dir"
+      [[ -z $non_bytecode ]]
+      ;;
     *)
       if [[ -f $dir/CACHEDIR.TAG ]]; then
         [[ $(head -c 43 -- "$dir/CACHEDIR.TAG") == 'Signature: 8a477f597d28d172789f06886806bc55' ]]
@@ -128,13 +151,14 @@ build_output() {
   esac
 }
 build_dirs=()
-while IFS= read -r dir; do
+find "$path" -name .git -prune -o \( -name node_modules -o -name __pycache__ \) -type d -prune -print0 -o \
+  -type f \( -name CACHEDIR.TAG -o -name pyvenv.cfg \) -printf '%h\0' | sort -zu >"$scratch/build-dirs" ||
+  die "can't scan for build outputs in $path"
+while IFS= read -r -d '' dir; do
   build_output "$dir" || continue
-  [[ -n $(git -C "$path" ls-files -- "${dir#"$path"/}" | head -n 1) ]] || build_dirs+=("$dir")
-done < <(
-  find "$path" -name .git -prune -o \( -name node_modules -o -name __pycache__ \) -type d -prune -print -o \
-    -type f \( -name CACHEDIR.TAG -o -name pyvenv.cfg \) -printf '%h\n' | sort -u
-)
+  tracked=$(git -C "$path" --literal-pathspecs ls-files -- "${dir#"$path"/}") || die "can't check tracked files in $dir"
+  [[ -n $tracked ]] || build_dirs+=("$dir")
+done <"$scratch/build-dirs"
 in_build_dir() {
   local dir
   for dir in "${build_dirs[@]}"; do
@@ -150,25 +174,23 @@ for file in "${untracked[@]}"; do
     targets+=("$dest/untracked/$file")
   fi
 done
-if [[ -d $path/.tmp ]]; then
-  while IFS= read -r -d '' file; do
-    if ! in_build_dir "$file"; then
-      sources+=("$file")
-      targets+=("$dest/${file#"$path"/.tmp/}")
-    fi
-  done < <(find "$path/.tmp" \( -type f -o -type l \) -print0)
-fi
+while IFS= read -r -d '' file; do
+  if ! in_build_dir "$file"; then
+    sources+=("$file")
+    targets+=("$dest/${file#"$path"/.tmp/}")
+  fi
+done <"$scratch/before.tmp"
 
-# Copy without overwriting, then require the copy to match what is there.
-preserve() {
-  local src=$1 target=$2
-  mkdir -p "$(dirname -- "$target")"
-  cp -a --reflink=auto --update=none -- "$src" "$target"
+# The backup can already exist from an earlier attempt.
+matches_copy() {
+  local src=$1 target=$2 source_link target_link
   if [[ -L $src ]]; then
-    [[ -L $target && $(readlink -- "$src") == $(readlink -- "$target") ]]
+    source_link=$(readlink -- "$src" && printf '.') || return 1
+    target_link=$(readlink -- "$target" && printf '.') || return 1
+    [[ $source_link == "$target_link" ]]
   else
-    cmp -s -- "$src" "$target"
-  fi || die "$target already exists and differs; nothing was removed"
+    [[ -f $src && -f $target && ! -L $target ]] && cmp -s -- "$src" "$target"
+  fi
 }
 
 if [[ -n $dry_run ]]; then
@@ -184,13 +206,20 @@ if [[ -n $dry_run ]]; then
 fi
 
 for i in "${!sources[@]}"; do
-  preserve "${sources[i]}" "${targets[i]}"
+  mkdir -p "$(dirname -- "${targets[i]}")"
+  cp -aT --reflink=auto --update=none -- "${sources[i]}" "${targets[i]}"
 done
-((${#sources[@]} == 0)) || echo "copied ${#sources[@]} file(s) to $dest/"
-for dir in "${build_dirs[@]}"; do
-  [[ -d $dir ]] || continue
-  size=$(du -sh -- "$dir" | cut -f1)
-  rm -rf -- "$dir" && echo "deleted build output $dir ($size)"
+for i in "${!sources[@]}"; do
+  matches_copy "${sources[i]}" "${targets[i]}" ||
+    die "${sources[i]} no longer matches ${targets[i]}; nothing was removed"
+done
+((${#sources[@]} == 0)) || echo "preserved ${#sources[@]} file(s) in $dest/"
+
+check_tracked
+inventory after
+for list in untracked tmp; do
+  cmp -s -- "$scratch/before.$list" "$scratch/after.$list" ||
+    die "file inventory changed in $path; nothing was removed"
 done
 
 rm_args=(worktree rm --worktree "id:$id")
