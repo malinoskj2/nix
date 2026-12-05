@@ -52,6 +52,6 @@ writeShellApplication {
       '';
   meta = {
     description = "Restart idle Orca bots' sandboxes that run an outdated agent-sandbox image";
-    platforms = lib.platforms.linux;
+    platforms = [ "x86_64-linux" ];
   };
 }
