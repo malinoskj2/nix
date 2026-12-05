@@ -113,6 +113,21 @@ in
     }
   ];
 
+  # The swapfile keeps the kernel's automatic priority (-2), so it only takes what zram can't.
+  zramSwap = {
+    enable = true;
+    algorithm = "zstd";
+    memoryPercent = 25;
+    priority = 100;
+  };
+
+  boot.kernel.sysctl = {
+    "vm.swappiness" = 180;
+    "vm.page-cluster" = 0;
+    "vm.watermark_boost_factor" = 0;
+    "vm.watermark_scale_factor" = 125;
+  };
+
   nix.settings = {
     # Peak build memory scales with max-jobs × cores, which nix-daemon's limits bound.
     max-jobs = 4;
