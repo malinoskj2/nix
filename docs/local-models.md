@@ -101,8 +101,8 @@ toward the tier's budget and are preserved for inspection.
 The media host (`hosts/media/`) keeps `/media/models`, owned by Jesse, in the
 root of its 14 TB drive and exports it over NFS to `home` only, like
 `/mnt/media3`. `home` automounts it at `/mnt/media-models` on first access
-(`hosts/home/media-share.nix`); the mount is soft, so a lost connection
-returns I/O errors instead of hanging, and boot never waits for it.
+(`hosts/home/media-share.nix`), so boot never waits for it. The writable mount
+is hard, so ongoing I/O can block until the server returns.
 
 The host requires the expected NFS export at the exact media mount point and
 the ext4 device with UUID `c9a382d4-e7d4-4d91-b4e5-2bf9cb464110` at `/mnt/scratch`. Writers open the

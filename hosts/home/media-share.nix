@@ -1,12 +1,12 @@
 let
-  # Mounted on first access, so boot never waits for the media host. A soft mount returns
-  # errors instead of hanging programs if it goes away while mounted.
+  # Mounted on first access, so boot never waits for the media host.
+  # Both shares accept writes, so mounted clients retry through server outages.
   share = export: {
     device = "192.168.1.200:${export}";
     fsType = "nfs";
     options = [
       "nfsvers=4.2"
-      "soft"
+      "hard"
       "timeo=100"
       "retrans=2"
       "noauto"
