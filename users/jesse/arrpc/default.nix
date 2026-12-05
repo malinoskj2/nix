@@ -33,7 +33,15 @@ let
       '';
 in
 {
-  services.arrpc.enable = true;
+  services.arrpc = {
+    enable = true;
+    package = pkgs.arrpc.overrideAttrs (old: {
+      postPatch = (old.postPatch or "") + ''
+        substituteInPlace src/bridge.js \
+          --replace-fail 'new WebSocketServer({ port })' 'new WebSocketServer({ port, host: "127.0.0.1" })'
+      '';
+    });
+  };
 
   # Discord in Firefox has no IPC socket of its own; arRPC stands in for it, and this AutoConfig
   # feeds arRPC's activity into the discord.com tab the way its bridge mod does from the console.

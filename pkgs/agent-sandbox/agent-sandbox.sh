@@ -432,10 +432,14 @@ read_reserved_ports() {
 
 free_port() {
   local port=$1
-  while [[ $reserved_ports == *" $port "* ]] || (: <"/dev/tcp/127.0.0.1/$port") 2>/dev/null; do
-    port=$((port + 1))
+  local last=${2:-65535}
+  for (( ; port <= last; port++)); do
+    if [[ $reserved_ports != *" $port "* ]] && ! (: <"/dev/tcp/127.0.0.1/$port") 2>/dev/null; then
+      echo "$port"
+      return
+    fi
   done
-  echo "$port"
+  return 1
 }
 
 cleanup() {
@@ -962,9 +966,13 @@ done
 for _ in {1..5}; do
   flock 9
   read_reserved_ports
-  vnc_port=$(free_port 5900)
-  hyprland_vnc_port=$(free_port $((vnc_port + 1)))
-  novnc_port=$(free_port 6080)
+  if ! vnc_port=$(free_port 5900) ||
+    ! hyprland_vnc_port=$(free_port $((vnc_port + 1))) ||
+    ! novnc_port=$(free_port 6080); then
+    echo "agent-sandbox: no free display ports" >&2
+    exit 1
+  fi
+  reserved_ports+=" $vnc_port $hyprland_vnc_port $novnc_port "
   novnc_url="http://127.0.0.1:$novnc_port/vnc.html?autoconnect=1&resize=scale"
   publish_args=(
     --publish "127.0.0.1:$vnc_port:5900"
@@ -987,10 +995,10 @@ for _ in {1..5}; do
   fi
   preview_origins=()
   for preview_port in {8080..8084}; do
-    [[ -n $stable_preview ]] || preview_host_port=$(free_port "$preview_host_port")
-    while [[ -z $stable_preview ]] && [[ $preview_host_port == "$vnc_port" || $preview_host_port == "$hyprland_vnc_port" || $preview_host_port == "$novnc_port" ]]; do
-      preview_host_port=$(free_port $((preview_host_port + 1)))
-    done
+    if [[ -z $stable_preview ]] && ! preview_host_port=$(free_port "$preview_host_port" 20999); then
+      echo "agent-sandbox: no free preview ports in 18080-20999" >&2
+      exit 1
+    fi
     publish_args+=(
       --publish "$preview_host_port:$preview_port"
       --env "AGENT_PREVIEW_URL_$preview_port=http://$preview_address:$preview_host_port"

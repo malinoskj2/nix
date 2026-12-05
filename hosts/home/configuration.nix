@@ -39,6 +39,7 @@ in
     ./boot.nix
     ./corecycler.nix
     ./crash-core.nix
+    ./firewall.nix
     ./gaming.nix
     ./gpu-undervolt.nix
     ./greeter.nix
@@ -103,8 +104,6 @@ in
     # Tohru's network panel talks to NetworkManager over D-Bus, so
     # NetworkManager owns the interfaces and creates the wired DHCP profile.
     networkmanager.enable = true;
-
-    firewall.enable = false;
   };
 
   swapDevices = [
@@ -235,7 +234,7 @@ in
   services.avahi = {
     enable = true;
     nssmdns4 = true;
-    openFirewall = true;
+    openFirewall = false;
   };
 
   environment.systemPackages = with pkgs; [

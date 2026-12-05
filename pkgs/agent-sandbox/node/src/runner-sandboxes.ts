@@ -63,8 +63,8 @@ async function portOpen(port: number): Promise<boolean> {
   });
 }
 
-async function freePort(start: number, taken: Set<number>): Promise<number> {
-  for (let port = start; port <= 65535; port++) {
+async function freePort(start: number, taken: Set<number>, last = 65535): Promise<number> {
+  for (let port = start; port <= last; port++) {
     if (!taken.has(port) && !(await portOpen(port))) {
       taken.add(port);
       return port;
@@ -201,7 +201,7 @@ export class Sandboxes {
     const urls: Record<string, string> = {};
     let hostPort = 18080;
     for (const port of previewPorts) {
-      hostPort = await freePort(hostPort, taken);
+      hostPort = await freePort(hostPort, taken, 20999);
       const url = `http://${this.engine.config.previewAddress}:${hostPort}`;
       urls[port] = url;
       publish.push("--publish", `${hostPort}:${port}`, "--env", `AGENT_PREVIEW_URL_${port}=${url}`);

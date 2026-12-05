@@ -1,3 +1,4 @@
+{ lib, ... }:
 let
   # Mounted on first access, so boot never waits for the media host. A soft mount returns
   # errors instead of hanging programs if it goes away while mounted.
@@ -19,6 +20,9 @@ let
   };
 in
 {
+  # Both mounts use NFSv4.2 over TCP 2049, including locking and callbacks.
+  services.rpcbind.enable = lib.mkForce false;
+
   fileSystems = {
     "/mnt/media3" = share "/mnt/media3";
     "/mnt/media-models" = share "/media/models";
