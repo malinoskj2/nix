@@ -54,8 +54,11 @@ in
     clients = [ "jesse" ];
     egress = {
       enable = true;
-      # OpenCode's model catalogue; api.venice.ai is allowed by its credential binding.
-      allow = [ "models.opencode.ai" ];
+      allow = [
+        "arxiv.org:443"
+        "export.arxiv.org:443"
+        "models.opencode.ai"
+      ];
       allowPrivate = [ "192.168.1.0/24:*" ];
       # The media-gallery hub.
       hostPorts = [
