@@ -1228,6 +1228,15 @@ export async function rebalance(root: string, catalog: Catalog, options: {
   const { idleDays, keep = new Set<string>(), log = (message: string) => { process.stderr.write(`${message}\n`) } } = options
   await tidyTiers(root, catalog)
   if (idleDays !== undefined) await evictIdle(root, catalog, idleDays, { log, keep })
+  // Its own lock, since each promotion takes the tier and holds locks; concurrent rebalances share one budget.
+  await withLock(join(root, '.state', 'promotions.lock'), async () => { await promote(root, catalog, { keep, log }) })
+}
+
+async function promote(root: string, catalog: Catalog, options: {
+  readonly keep: ReadonlySet<string>
+  readonly log: (message: string) => void
+}): Promise<void> {
+  const { keep, log } = options
   const now = Date.now()
   const promotionsPath = join(root, '.state', 'promotions.json')
   const parsed = promotionsSchema.safeParse(await readJson(promotionsPath).catch(() => []))

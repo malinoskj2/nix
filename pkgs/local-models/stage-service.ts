@@ -353,19 +353,25 @@ export function stageService(options: StageServiceOptions): StageService {
   const refusals = new Map<string, { next: number; suppressed: number }>()
   let connections = 0
   let lastConnection = now()
-  let saving: Promise<void> = Promise.resolve()
+  let saving: Promise<void> | undefined
+  let stale = false
 
+  // At most one write runs, and one more follows it with the latest state however many changes came meanwhile.
   function saveLimits(): void {
     const { saveLimits: save } = options
     if (save === undefined) return
-    const state = quota.snapshot(now())
-    saving = saving.then(async () => {
-      try {
-        await save(state)
-      } catch (error) {
-        log(`local-models: stage limits not saved: ${message(error)}`)
+    stale = true
+    saving ??= (async () => {
+      while (stale) {
+        stale = false
+        try {
+          await save(quota.snapshot(now()))
+        } catch (error) {
+          log(`local-models: stage limits not saved: ${message(error)}`)
+        }
       }
-    })
+      saving = undefined
+    })()
   }
 
   // One line per caller per interval, so a flood of bad connections can't flood the journal.
@@ -393,12 +399,12 @@ export function stageService(options: StageServiceOptions): StageService {
   // Every connection counts against its caller before anything is read, and its slot is released when it closes.
   async function handle(socket: Socket, closed: Promise<void>): Promise<void> {
     const { caller, problem } = await identify(socket)
-    const admitted = quota.admitRequest(caller.key, now())
-    saveLimits()
-    if (!admitted) {
+    // A refused connection changes no saved state, so a caller flooding the socket causes no writes.
+    if (!quota.admitRequest(caller.key, now())) {
       refuse(socket, caller, 'too many stage requests; try again later')
       return
     }
+    saveLimits()
     if (problem !== undefined) {
       refuse(socket, caller, problem)
       return

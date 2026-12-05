@@ -32,7 +32,7 @@ static napi_value peer_credentials(napi_env env, napi_callback_info info) {
     }
     if (getsockopt(fd, SOL_SOCKET, SO_PEERPIDFD, &pidfd, &pidfd_length) != 0 ||
         pidfd_length != sizeof(pidfd) || pidfd < 0) {
-        return fail(env, -1, "Cannot pin the Unix socket peer process");
+        return fail(env, pidfd, "Cannot pin the Unix socket peer process");
     }
     if (napi_create_object(env, &result) != napi_ok ||
         napi_create_int32(env, credentials.pid, &pid) != napi_ok ||

@@ -155,6 +155,32 @@ void test('every connection counts toward the rate limit, valid or not, and refu
   assert('reply' in await sendRequest(harness.socket, 'load', ['beta']))
 })
 
+void test('a flood of refused connections writes nothing, and saves coalesce to one running and one pending', { timeout: 10_000 }, async t => {
+  let release: () => void = () => undefined
+  let writes = 0
+  let last: LimitsState | undefined
+  const harness = await serve(t, {
+    limits: { callerRequests: 3 },
+    saveLimits: async state => {
+      writes += 1
+      last = state
+      await new Promise<void>(resolve => { release = resolve })
+    },
+  })
+  const sent = await Promise.all([0, 1, 2].map(async () => sendRequest(harness.socket, 'load', ['alpha'])))
+  for (const result of sent) assert('reply' in result, JSON.stringify(result))
+  for (let index = 0; index < 50; index += 1) assert.match(await raw(harness.socket, 'junk\n'), /too many stage requests/u)
+  // Three admitted requests while the first write is still running: one write, then one more with the latest state.
+  assert.equal(writes, 1)
+  release()
+  await delay(20)
+  assert.equal(writes, 2)
+  release()
+  await harness.idle()
+  assert.equal(writes, 2)
+  assert.equal(last?.requests['sandbox-a']?.length, 3)
+})
+
 void test('a peer that cannot be verified is refused and still counts toward a shared limit', async t => {
   const harness = await serve(t, {
     identify: () => { throw new Error('the peer exited before it could be identified') },
