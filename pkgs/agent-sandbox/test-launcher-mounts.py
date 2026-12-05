@@ -68,6 +68,8 @@ exit 1
 """,
 }
 
+DEPENDENCY_CACHES = (".cargo", ".npm", ".cache/pnpm", ".cache/node/corepack", ".cache/sccache")
+
 GIT_ENV = {
     "GIT_AUTHOR_NAME": "test",
     "GIT_AUTHOR_EMAIL": "test@example.com",
@@ -251,6 +253,12 @@ class LauncherMounts(unittest.TestCase):
         self.assertEqual(first_mounts[str(common)], (str(common), False))
         self.assertEqual(first_mounts[str(workshop)], (str(workshop), False))
         self.assertTrue((private_home / ".local/share/Steam/steamapps/workshop").is_dir())
+        for cache in DEPENDENCY_CACHES:
+            with self.subTest(cache=cache):
+                self.assertEqual(first_mounts[str(self.home / cache)], (str(self.sandbox_home / cache), False))
+                self.assertTrue((self.sandbox_home / cache).is_dir())
+                self.assertTrue((private_home / cache).is_dir())
+                self.assertNotIn(str(self.home / cache), ordinary_mounts)
         self.assertLess(argv.index(f"{common}:{common}"), argv.index(f"{private_tools / tools[0]}:{common / tools[0]}"))
         self.assertEqual(argv[argv.index("--network") + 1], "steam-test-network")
         network = (self.log / "network").read_text().splitlines()
@@ -549,6 +557,18 @@ class LauncherMounts(unittest.TestCase):
         old.mkdir(parents=True)
         (old / "upload").write_text("old data\n")
         old.chmod(0o555)
+        kept = [
+            ".cargo/registry/cache/crate",
+            ".cargo/git/db/repo",
+            ".npm/_cacache/index",
+            ".cache/pnpm/metadata",
+            ".cache/node/corepack/v1/pnpm",
+            ".cache/sccache/object",
+        ]
+        discarded = [".cargo/bin/tool", ".npm/_logs/debug.log", ".cache/other/file"]
+        for name in kept + discarded:
+            (sandbox_home / name).parent.mkdir(parents=True, exist_ok=True)
+            (sandbox_home / name).write_text("cache\n")
         cleaned = subprocess.run(
             ["bash", "-euo", "pipefail", str(HERE / "agent-sandbox-clean.sh")],
             env=self.env,
@@ -559,6 +579,10 @@ class LauncherMounts(unittest.TestCase):
         self.assertEqual(cleaned.returncode, 0, cleaned.stderr)
         self.assertEqual(auth.read_text(), "{}\n")
         self.assertFalse(old.exists())
+        for name in kept:
+            self.assertTrue((sandbox_home / name).is_file(), name)
+        for name in discarded:
+            self.assertFalse((sandbox_home / name).exists(), name)
         self.assertFalse((sandbox_home / ".local/state").exists())
 
         argv, volumes = self.launched("--opencode", env={"ORCA_CHAT_SCRATCH_DIR": str(scratch)})

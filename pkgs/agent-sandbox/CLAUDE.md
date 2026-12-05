@@ -14,7 +14,7 @@ You are running inside a Docker sandbox. You may read anything you can find in t
 - `~/.claude/projects`, read-write: auto-memory and session transcripts, shared with the human's sessions outside the sandbox
 - `/nix/store`, read-only, shared with the host
 
-The rest of the home directory belongs to the sandbox, not the host. Apart from logins, sccache and the Unreal shader cache, the shared ordinary home is wiped about once a week. A Steam workspace has its own persistent home. The NVIDIA GPU is available (`nvidia-smi`).
+The rest of the home directory belongs to the sandbox, not the host. Apart from logins, sccache, the Unreal shader cache and the dependency caches, the shared ordinary home is wiped about once a week. A Steam workspace has its own persistent home. The NVIDIA GPU is available (`nvidia-smi`).
 
 ## Display
 
@@ -120,6 +120,8 @@ All sandboxes share a 64G memory limit, and 74G together with the host's Nix bui
 Read live shared memory stats from `/run/agent-sandbox-cgroup`, a read-only mount of the host's sandbox slice. `/run/agent-cgroup` is the same for its parent, which also holds the host's Nix builds. `memory.max` and `memory.current` give the RAM limit and aggregate usage in bytes across all sandboxes; `memory.swap.max` and `memory.swap.current` give the separate swap limit and usage. `memory.max - memory.current` estimates headroom before the shared limit, but reclaimable cache can be freed and other agents can consume it concurrently. `free` and `/proc/meminfo` report host memory, while `/sys/fs/cgroup` shows only this container and hides the parent limit. Check `memory.stat` for cache and shmem usage, and `memory.events` and `memory.pressure` for reclaim/OOM activity and stalls.
 
 Cargo compiles through sccache, whose cache at `~/.cache/sccache` every sandbox shares, so a new worktree reuses the dependency crates another one already built. Don't delete it as scratch.
+
+Every sandbox, bots' and Steam workspaces' included, runs as the same user and shares one set of dependency caches: Cargo's home (`~/.cargo`, with its registry and Git checkouts), npm's `~/.npm`, pnpm's metadata and Corepack's pnpm releases, kept through the weekly wipe. `pnpm` runs through Corepack at the version the project's `packageManager` names. Its content-addressed store is `.pnpm-store` at the root of the mount the project is on, `~/orca/workspaces/.pnpm-store` or `~/projects/.pnpm-store`, so `pnpm install --frozen-lockfile --prefer-offline` hardlinks packages instead of downloading or copying them. A worktree's `node_modules` and `target/` are usable from any sandbox: run a builder's tests and lints in place rather than reinstalling, and don't delete or rebuild their dependencies while someone may be reviewing them.
 
 ## Disposable sandboxes and Compose stacks
 

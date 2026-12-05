@@ -58,7 +58,7 @@ if [[ -r /run/agent-sandbox-host/image-tag ]]; then
   fi
 fi
 
-for tool in flock setsid lua lua5.4 rust-lints initdb pg_ctl postgres psql redis-server redis-cli \
+for tool in flock setsid lua lua5.4 rust-lints pnpm initdb pg_ctl postgres psql redis-server redis-cli \
   docker docker-compose sandbox-runner uv nix grim sandbox-display gpu-run; do
   check "command $tool" command -v "$tool"
 done

@@ -61,7 +61,11 @@ if [[ -n $work && -n $steam ]]; then
 fi
 
 data=${XDG_DATA_HOME:-$HOME/.local/share}/agent-sandbox
-sandbox_home=$data/home
+shared_home=$data/home
+sandbox_home=$shared_home
+# Dependency caches in the shared home that a Steam workspace's private home borrows, so every
+# sandbox installs from one copy. Cargo's whole home, since its locks sit at the root.
+dependency_caches=(.cargo .npm .cache/pnpm .cache/node/corepack .cache/sccache)
 steam_state_root=$data/steam-workspaces
 if [[ -n $steam ]]; then
   # shellcheck source=/dev/null
@@ -784,6 +788,14 @@ if [[ -n $steam ]]; then
       exit 2
     fi
     args+=(--volume "$tool_dir:$dir")
+  done
+  for dir in "${dependency_caches[@]}"; do
+    if ! prepare_mount_point "$shared_home" dir "$dir"; then
+      echo "agent-sandbox: invalid shared cache: $shared_home/$dir" >&2
+      exit 2
+    fi
+    sandbox_mount_point "$shared_home/$dir" "$HOME/$dir"
+    args+=(--volume "$shared_home/$dir:$HOME/$dir")
   done
 elif [[ -z $work ]]; then
   args+=(--volume "$steam_common:$steam_common:ro")

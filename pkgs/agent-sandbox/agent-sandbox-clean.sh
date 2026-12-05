@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 
 # Logins, Steam (its client, logins, Proton prefixes and saves) and the caches
-# the sandbox docs promise to keep survive; everything else in the shared
-# sandbox home goes.
+# the sandbox docs promise to keep, including the dependency caches reviewers
+# install from, survive; everything else in the shared sandbox home goes.
 keep=(
   .claude.json
   .claude/.credentials.json
@@ -18,6 +18,11 @@ keep=(
   .local/share/Steam
   .cache/sccache
   .cache/unreal-engine
+  .cargo/registry
+  .cargo/git
+  .npm/_cacache
+  .cache/pnpm
+  .cache/node/corepack
 )
 
 usage() {
