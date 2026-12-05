@@ -36,7 +36,6 @@
       };
       init.defaultBranch = "main";
       safe.directory = "${config.home.homeDirectory}/nix";
-      submodule.recurse = true;
     };
 
     # The order reaches git's ignore file, so this list stays unsorted.

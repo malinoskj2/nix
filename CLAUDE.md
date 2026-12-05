@@ -120,6 +120,14 @@ The command waits and prints the result. To see the service log, run
 `journalctl -u host-switch.service` on home. A switch that restarts Docker also restarts the
 sandboxes, including the one that asked.
 
+Other repositories' reviewed branches land through `repo-land` (`pkgs/repo-land/`), which
+queues per repository, copies the reviewed commit out of the sandbox-writable repository
+with plain file reads (Git never runs there), rebases onto `main`, refuses unless
+`git range-diff` shows every reviewed patch unchanged, tests and pushes. It never moves a
+local branch: it writes the landing into the repository as a new pack and
+`refs/repo-land/landed` (compare-and-swap) and prints the `git merge --ff-only` that brings
+`main` up to date. It refuses the nix repository.
+
 ## Desktop design
 
 `docs/design.md` describes the `home` desktop's design language: color roles,
