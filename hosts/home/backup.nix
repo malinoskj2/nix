@@ -208,7 +208,7 @@ let
   '';
 
   # Run as jesse so SQLite never leaves root-owned -wal or -shm files beside Orca's databases. The
-  # dot-command only ever sees a fixed name; the real one is validated and given to mv.
+  # dot-command only ever sees a fixed name.
   snapshotOrcaDbs = pkgs.writeShellScript "restic-home-snapshot-orca-dbs" ''
     set -euo pipefail
     PATH=${
@@ -220,13 +220,9 @@ let
     }
     install -d -o jesse -g users -m 0700 ${orcaSnapshots}
     rm -f ${orcaSnapshots}/*.db ${orcaSnapshots}/.next.db
-    for db in ${home}/.config/orca/*.db; do
+    for name in agent-session-domain.db orchestration.db agent-model-catalog.db mobile-notification-dismissals.db; do
+      db=${home}/.config/orca/$name
       [ -f "$db" ] || continue
-      name=$(basename -- "$db")
-      if [[ ! $name =~ ^[A-Za-z0-9._-]+$ ]]; then
-        echo "restic-home: refusing to snapshot $db: unexpected characters in its name" >&2
-        exit 1
-      fi
       (cd ${orcaSnapshots} &&
         setpriv --reuid=jesse --regid=users --init-groups \
           sqlite3 -init /dev/null -bail -cmd '.timeout 30000' "$db" '.backup .next.db')

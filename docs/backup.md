@@ -21,9 +21,12 @@ are kept for 30 days.
   root-only state in `/var/lib` (the sops file, the agent vault, mail broker
   state, Secure Boot keys). Dependencies, build outputs, caches, sandbox homes,
   Steam, models and `.tmp`/`tmp` scratch are excluded. Orca's SQLite
-  databases are copied with SQLite's online backup first, so the snapshot holds
-  a consistent copy rather than a file caught mid-write. If any of those copies
-  fails, the whole run fails.
+  databases (`agent-session-domain`, `orchestration`, `agent-model-catalog` and
+  `mobile-notification-dismissals`) are copied with SQLite's online backup first,
+  so the snapshot holds a consistent copy rather than a file caught mid-write.
+  A missing one is skipped, but if a copy fails, the whole run fails.
+  `declarative_performance_observer.db` holds only transient performance data,
+  and Orca keeps it locked, so it isn't backed up.
 - After the main job finishes (even if it failed), `restic-backups-home-reports` stores the reports kept from
   `.tmp` and `tmp` scratch directories (everything under `.tmp/docs/`, and
   `.md`, `.html` and `.pdf` files under 16 MiB elsewhere in them) as one tar
