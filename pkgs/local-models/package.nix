@@ -17,6 +17,7 @@ buildNpmPackage {
       ./catalog.ts
       ./cli.ts
       ./launch.ts
+      ./load-progress.ts
       ./local-models.js
       ./media-write.ts
       ./media-publication.ts
@@ -24,6 +25,7 @@ buildNpmPackage {
       ./prune.ts
       ./reference.ts
       ./scan.ts
+      ./staging.ts
       ./storage.ts
       ./sync.ts
       ./tier-cache.ts

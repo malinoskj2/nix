@@ -127,6 +127,7 @@ if [[ $orca_data != /* || $orca_data == *:* ]]; then
 fi
 codex_socket_dir=$runtime/agent-sandbox-codex
 gpu_lease_dir=$runtime/gpu-scheduler
+model_stage_dir=$runtime/local-models-stage
 if [[ -n $steam && ! -S $gpu_lease_dir/telemetry.sock ]]; then
   echo 'agent-sandbox: start gpu-scheduler-telemetry.socket on the host before launching a Steam sandbox' >&2
   exit 2
@@ -557,6 +558,10 @@ rm -rf -- "$orca_relay"
 mkdir -m 700 "$orca_relay" "$orca_relay/data"
 mkdir -p "$gpu_lease_dir"
 chmod 700 "$gpu_lease_dir"
+if [[ $tiered_models == 1 ]]; then
+  mkdir -p "$model_stage_dir"
+  chmod 700 "$model_stage_dir"
+fi
 mkdir -p "$gallery_registry"
 sandbox_mount_point "$gallery_registry"
 mkdir -p "$codex_socket_dir"
@@ -694,6 +699,9 @@ if [[ -z $work ]]; then
   )
   if [[ -n $strata_packs_mount ]]; then
     args+=(--env "QWEN_SHARED_STRATA_PACKS=$strata_packs_mount")
+  fi
+  if [[ $tiered_models == 1 ]]; then
+    args+=(--mount "type=bind,src=$model_stage_dir,dst=$model_stage_dir")
   fi
 elif [[ -e /dev/dri/renderD128 ]]; then
   # The VM's virtual GPU, which the display and browsers render on; its node belongs to the

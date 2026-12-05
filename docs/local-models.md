@@ -48,7 +48,9 @@ including manual placement. Flash-Next weights
 and generated Strata packs are eligible for the scratch SSD only.
 
 Use `local-models run ALIAS -- COMMAND` for host and sandbox loads. It chooses the fastest
-available copy and holds a lease until the command exits. Open
+available copy and holds a lease until the command exits. Name the same aliases
+on the reservation with `gpu-run --model ALIAS` so the host copies them to an
+SSD while the job is queued ([SSD staging](#ssd-staging-and-load-progress)). Open
 `$MODEL_LOAD_ROOT/ALIAS` inside the command to use the exact leased copy.
 Keep the command in the foreground for the lifetime of the loader.
 
@@ -95,6 +97,64 @@ Already cached models can still load. When a cache operation fails, the
 launcher uses a readable, verified slower tier. A failed copy leaves prior
 cache entries in place. Files left by an interrupted stage or eviction count
 toward the tier's budget and are preserved for inspection.
+
+### SSD staging and load progress
+
+The media link reads at about 90–110 MB/s, so loading a 160 GB model straight
+from media takes about 25 minutes, every time. Copies on the SSDs make later
+loads read locally. A sandbox can't write the caches, so the host's
+`local-models-stage` user service places copies for it.
+
+- `local-models stage ALIAS...` and `gpu-run --model ALIAS` queue a copy
+  request while a GPU job waits. `local-models run` in a sandbox sends one for
+  every load, which also records the load in the usage scores that order
+  eviction.
+- Requests are small JSON files in `$XDG_RUNTIME_DIR/local-models-stage`,
+  which sandboxes mount read-write. The `local-models-stage.path` unit starts
+  the service when the directory has files. The service treats every request
+  as untrusted: it reads regular files only, without following links, caps
+  their size and accepts only catalog aliases. It then copies each one to the
+  scratch SSD with the usual admission rules: size limits, the tier budget and
+  eviction only of colder, unpinned, unleased copies. Media-only models,
+  models over the scratch limit and models that don't fit stay on media; the
+  journal says why (`journalctl --user -u local-models-stage`).
+- Each copy in progress carries a `staging.json` marker in its `.stage-*`
+  directory. When `local-models run` needs a model that is being copied, it
+  waits for the copy, printing its progress, instead of reading from media in
+  parallel. After a sandbox sends a request, it waits up to 15 seconds for the
+  copy to start. A copy that makes no progress for 3 minutes, or whose files
+  haven't changed in 3 minutes when found, such as an interrupted stage left
+  for inspection, is abandoned and the command reads from media. Set `LOCAL_MODELS_STAGE_WAIT=0` to never wait.
+- A host load that can't take the cache lock within 10 seconds, because
+  another process holds it for a long copy, doesn't wait for it: it leases a
+  complete SSD copy if one exists, or reads media.
+- With `services.local-models.evictIdleDays` set (30 on `home`), the service
+  removes unpinned copies nobody has loaded in that many days, after each
+  batch of requests and from a daily timer. A copy's age is its last recorded
+  load, or when it was copied. Leased, open, mapped and pinned copies stay, and
+  an install copy's scratch backing copy stays until the install copy goes.
+
+While the command runs, `local-models run` prints progress for models of 1 GiB
+or more on stderr every 30 seconds:
+
+```text
+local-models: loading hy-pano-2.0 from media: 157.0 GiB in 48 files; progress every 30s
+local-models: read 12.4 GiB of 157.0 GiB (8%), 98.1 MiB/s, ETA 25m 10s of hy-pano-2.0 from media
+local-models: no new model reads for 1m 00s; 40.2 GiB of 157.0 GiB of hy-pano-2.0 from media read
+local-models: read all 157.0 GiB of hy-pano-2.0 from media in 27m 31s
+```
+
+It samples every 5 seconds: the model files' pages in the page cache
+(`fincore`) and the read offsets of model files the command's processes have
+open, keeping each file's high-water mark. So it sees `read()` and
+memory-mapped loads alike, and pages evicted after loading still count. Under
+memory pressure, a file bigger than the free page cache that a loader reads and
+closes between samples can count a few GiB short. Idle reports double in interval.
+Loaders that read with `O_DIRECT` aren't visible. A loader that reads only
+some files of an alias, such as one checkpoint of several, never reaches 100%
+and reports idle once it stops. Set `LOCAL_MODELS_LOAD_PROGRESS_SECONDS` to
+change the interval, or 0 to turn it off. Copies print the same kind of
+progress while rsync runs.
 
 ### The media host's store
 
@@ -315,11 +375,13 @@ error or unreadable catalog. `--source-catalog FILE` (or
 ## Consumer integration
 
 Agent sandboxes mount the model root, the install store, the scratch tier
-cache, and reachable media stores read-only at their host paths. For GPU
-jobs, use `local-models run ALIAS -- COMMAND` and open
-`$MODEL_LOAD_ROOT/ALIAS` from the command. The launcher checks the mounted
-tiers and leases a complete, current install copy or scratch copy until the
-command exits. If neither is available, the command reads from media.
+cache, and reachable media stores read-only at their host paths, and the
+stage request directory read-write. For GPU jobs, use
+`local-models run ALIAS -- COMMAND` and open `$MODEL_LOAD_ROOT/ALIAS` from the
+command. The launcher checks the mounted tiers and leases a complete, current
+install copy or scratch copy until the command exits. If neither is available,
+the command reads from media, and the host's stage service copies the model to
+scratch for the next load.
 DeepSeek and other media-only entries always use media.
 
 If an SSD source disappears after container creation, sandbox startup can
@@ -332,7 +394,7 @@ Direct paths under `$MODEL_ROOT/views` and `$MODEL_ROOT/by-name` follow
 live canonical views on media. Host sync can publish new aliases and
 revisions while a sandbox runs. Idle sandboxes hold no cache leases.
 Recreate a sandbox to pick up newly available mounts. Cache placement and
-eviction run on the host. The Hub token and systemd credentials remain
+eviction run on the host; a sandbox only asks for them. The Hub token and systemd credentials remain
 outside sandbox mounts.
 
 | Consumer | Configured path / next step |

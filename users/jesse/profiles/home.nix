@@ -93,6 +93,7 @@ in
         legacyPaths = [ "${config.xdg.cacheHome}/qwen-prompt/strata" ];
       };
     };
+    evictIdleDays = 30;
   };
 
   services.discord-context.excludedGuilds = [

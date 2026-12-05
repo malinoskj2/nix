@@ -206,7 +206,7 @@ export async function cli(
   return new Promise((accept, reject) => {
     const launcher = options.executable === undefined ? [script] : []
     const child = spawn(options.executable ?? process.execPath, [...launcher, '--root', f.root, ...args], {
-      env: { PATH: process.env['PATH'], HF_ENDPOINT: f.endpoint.href, ...env },
+      env: { PATH: process.env['PATH'], HF_ENDPOINT: f.endpoint.href, LOCAL_MODELS_REQUESTS: f.sibling('stage-requests'), ...env },
       ...(options.signal ? { signal: options.signal } : {}),
       stdio: ['ignore', 'pipe', 'pipe'],
     })

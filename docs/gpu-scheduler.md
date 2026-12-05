@@ -101,6 +101,25 @@ to exit. Suspending a process does not free VRAM. Unloading is the workload's
 responsibility; `qwen-opencode` below is the one model server here that
 holds a reservation only while it is in use.
 
+## Local models
+
+A job that loads a catalog model names it with `--model ALIAS` (repeatable, or
+comma-separated) and loads it through `local-models run` inside the
+reservation:
+
+```sh
+gpu-run --exclusive --model hy-pano-2.0 --name "panorama" -- \
+  local-models run hy-pano-2.0 -- python generate.py
+```
+
+Before queueing, `gpu-run` runs `local-models stage ALIAS...`, which asks the
+host's stage service to copy the model from media to the scratch SSD. The copy
+runs while the request waits, so a job that queued long enough loads from the
+SSD, and one granted sooner waits for the copy already under way rather than
+reading the same bytes from media alongside it. `GPU_RUN_MODELS` tells
+`local-models run` the load was already counted. See
+[SSD staging](local-models.md#ssd-staging-and-load-progress).
+
 ## Interactive Qwen in OpenCode
 
 `qwen-opencode [--bonsai | --uncensored [--moe]] [--idle-minutes N] [opencode args...]`

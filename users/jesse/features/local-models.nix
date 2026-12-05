@@ -194,6 +194,11 @@ in
       default = null;
       description = "Optional scratch and install model cache settings in bytes.";
     };
+    evictIdleDays = lib.mkOption {
+      type = lib.types.nullOr lib.types.ints.positive;
+      default = null;
+      description = "Remove unpinned SSD cache copies nobody has loaded for this many days. Null keeps them until space is needed.";
+    };
     mountedStores = lib.mkOption {
       type = lib.types.listOf lib.types.str;
       default = [ ];
@@ -307,6 +312,53 @@ in
         NoNewPrivileges = true;
       };
     };
+    systemd.user.services.local-models-stage = lib.mkIf (cfg.cacheTiers != null) {
+      Unit = {
+        Description = "Copy requested models to the scratch SSD and evict idle copies";
+        X-SwitchMethod = "keep-old";
+        StartLimitIntervalSec = 0;
+      };
+      Service = {
+        Type = "oneshot";
+        ExecStart = lib.escapeShellArgs (
+          [
+            executable
+            "stage-requests"
+            "--root"
+            root
+          ]
+          ++ lib.optionals (cfg.evictIdleDays != null) [
+            "--idle-days"
+            (toString cfg.evictIdleDays)
+          ]
+        );
+        Environment = [ "MODEL_ROOT=${root}" ];
+        TimeoutStartSec = "infinity";
+        UMask = "0022";
+        NoNewPrivileges = true;
+      };
+    };
+    systemd.user.paths.local-models-stage = lib.mkIf (cfg.cacheTiers != null) {
+      Unit.Description = "Watch for model staging requests from gpu-run and sandboxes";
+      Path = {
+        DirectoryNotEmpty = "%t/local-models-stage";
+        MakeDirectory = true;
+        DirectoryMode = "0700";
+        Unit = "local-models-stage.service";
+      };
+      Install.WantedBy = [ "default.target" ];
+    };
+    systemd.user.timers.local-models-stage =
+      lib.mkIf (cfg.cacheTiers != null && cfg.evictIdleDays != null)
+        {
+          Unit.Description = "Evict idle model cache copies daily";
+          Timer = {
+            OnCalendar = "daily";
+            Persistent = true;
+            RandomizedDelaySec = "1h";
+          };
+          Install.WantedBy = [ "timers.target" ];
+        };
     systemd.user.paths.local-models-sync = {
       Unit = {
         Description = "Retain model sync requests made during downloads";

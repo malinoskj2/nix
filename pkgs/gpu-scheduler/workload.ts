@@ -1,3 +1,4 @@
+import { spawn } from 'node:child_process'
 import type { FileHandle } from 'node:fs/promises'
 import { setTimeout as delay } from 'node:timers/promises'
 import {
@@ -76,6 +77,20 @@ async function reserve(scheduler: Scheduler, options: Parameters<Scheduler['enqu
   }
 }
 
+// Staging runs on the host while the request waits; a missing local-models only costs the SSD copy.
+async function requestModels(models: readonly string[]): Promise<void> {
+  if (models.length === 0) return
+  process.env['GPU_RUN_MODELS'] = models.join(',')
+  await new Promise<void>(accept => {
+    const child = spawn('local-models', ['stage', ...models], { stdio: ['ignore', 2, 'inherit'], timeout: 15000 })
+    child.once('error', error => {
+      process.stderr.write(`gpu-run: could not ask for model staging: ${error.message}\n`)
+      accept()
+    })
+    child.once('exit', () => { accept() })
+  })
+}
+
 export async function run(scheduler: Scheduler, args: Reservation, cli: string): Promise<number> {
   if (process.env['GPU_LEASE_ID']) {
     throw new Error('Already inside a GPU reservation; run the workload directly instead of nesting gpu-run')
@@ -85,6 +100,7 @@ export async function run(scheduler: Scheduler, args: Reservation, cli: string):
     return args.background ? launchBackground(args, cli) : runBackground(scheduler, args, cli)
   }
   const mode = args.exclusive ? 'exclusive' : 'shared'
+  await requestModels(args.models)
   const { job, record } = await reserve(scheduler, {
     mode, vram_mib: args.vram, label: args.label, game: args.action === 'game',
   }, args.timeout).catch((error: unknown) => {

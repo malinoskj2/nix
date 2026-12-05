@@ -477,6 +477,9 @@ class LauncherMounts(unittest.TestCase):
         for tier, path in stores.items():
             self.assertIn(f"LOCAL_MODELS_SANDBOX_{tier.upper()}={path.stat().st_dev}:{path.stat().st_ino}", argv)
         self.assertFalse(any(str(model_root / "views") in value for value in argv))
+        requests = self.root / "run/local-models-stage"
+        self.assertTrue(requests.is_dir())
+        self.assertEqual(argv[argv.index(f"type=bind,src={requests},dst={requests}") - 1], "--mount")
 
     def test_launch_after_clean_prepares_bind_targets_for_the_sandbox_user(self):
         self.tiered_model_stores()

@@ -1,14 +1,14 @@
 import assert from 'node:assert/strict'
-import { mkdir, open, readFile, readdir, readlink, rename, rm, stat, symlink, writeFile } from 'node:fs/promises'
+import { mkdir, open, readFile, readdir, readlink, rename, rm, stat, symlink, utimes, writeFile } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import { test } from 'node:test'
 import type { TestContext } from 'node:test'
 
 import { catalogSchema } from '../catalog.ts'
 import type { Entry } from '../catalog.ts'
-import { tryLockExisting } from '../storage.ts'
-import { sandboxModels, selectModels } from '../tier-cache.ts'
-import { blob, catalog, cli, deploy, entry, file, fixture, model, reconcile, write } from './fixtures.ts'
+import { lockFile, tryLockExisting } from '../storage.ts'
+import { evictIdle, leaseCachedModels, sandboxModels, selectModels, tierLock } from '../tier-cache.ts'
+import { blob, catalog, cli, deploy, entry, file, fixture, model, reconcile, until, write } from './fixtures.ts'
 
 async function directoryIdentity(path: string): Promise<string> {
   const { dev, ino } = await stat(path, { bigint: true })
@@ -647,4 +647,127 @@ void test('generated packs are cached on scratch and launch offline from the scr
     'process.stdout.write(require("node:fs").readFileSync(process.env.MODEL_GENERATED_PATH + "/experts.bin"))'])
   assert.equal(result.code, 0, result.err)
   assert.equal(result.out, model.toString())
+})
+
+void test('sandbox loads ask the host to copy and count the model, and the stage service fills scratch', async t => {
+  const { f, stores } = await tiers(t)
+  const scratch = join(stores.scratch, 'tier-cache')
+  await mkdir(scratch, { recursive: true })
+  const requests = f.sibling('stage-requests')
+  await mkdir(requests)
+  const command = await tierCommand(f, stores.media, { sandboxMounts: [scratch, stores.install] })
+  const readOnly = { ...await sandboxEnvironment(scratch, stores.install), LOCAL_MODELS_STAGE_WAIT: '0' }
+  const view = await readlink(join(f.root, 'source-by-name', 'alpha'))
+  const first = await command(['run', 'alpha', '--', 'readlink', '-f', '/dev/null'], readOnly)
+  assert.equal(first.code, 0, first.err)
+  const [request] = await readdir(requests)
+  assert(request !== undefined)
+  assert.deepEqual(JSON.parse(await readFile(join(requests, request), 'utf8')),
+    { version: 1, kind: 'load', aliases: ['alpha'], origin: 'host' })
+  // A load gpu-run --model already requested is not counted twice.
+  const counted = await command(['run', 'alpha', '--', 'true'], { ...readOnly, GPU_LEASE_ID: 'x', GPU_RUN_MODELS: 'alpha' })
+  assert.equal(counted.code, 0, counted.err)
+  assert.equal((await readdir(requests)).length, 1)
+  const queued = await command(['stage', 'beta'], readOnly)
+  assert.equal(queued.code, 0, queued.err)
+  assert.equal(await readFile(join(f.root, '.state', 'tier-usage.json'), 'utf8').catch(() => ''), '')
+
+  const refused = await command(['stage-requests'], readOnly)
+  assert.equal(refused.code, 2)
+  const served = await command(['stage-requests'])
+  assert.equal(served.code, 0, served.err)
+  assert.deepEqual(await readdir(requests), [])
+  const usage = JSON.parse(await readFile(join(f.root, '.state', 'tier-usage.json'), 'utf8')) as Record<string, { score: number }>
+  assert.deepEqual(Object.keys(usage).sort(), ['alpha', 'beta'])
+  assert.equal(Math.round(usage['alpha']?.score ?? 0), 1)
+  const copies = (await readdir(scratch)).sort()
+  assert.deepEqual(copies.map(name => name.split('-')[0]), ['alpha', 'beta'])
+  for (const copy of copies) assert.deepEqual((await readdir(join(scratch, copy))).sort(), ['manifest.json', 'model'])
+  const second = await command(['run', 'alpha', '--', 'bash', '-c', 'readlink -f "$MODEL_LOAD_ROOT/alpha"'], readOnly)
+  assert.equal(second.code, 0, second.err)
+  assert(second.out.trim().startsWith(scratch), second.out)
+  assert.notEqual(second.out.trim(), view)
+})
+
+void test('a sandbox load waits for an in-flight copy instead of reading media alongside it', async t => {
+  const { f, stores } = await tiers(t)
+  const scratch = join(stores.scratch, 'tier-cache')
+  await mkdir(scratch, { recursive: true })
+  const command = await tierCommand(f, stores.media, { sandboxMounts: [scratch, stores.install] })
+  const readOnly = { ...await sandboxEnvironment(scratch, stores.install), LOCAL_MODELS_LOAD_PROGRESS_SECONDS: '1' }
+  const key = (await readlink(join(f.root, 'source-by-name', 'alpha'))).split('/').at(-1) ?? ''
+  const stage = join(scratch, '.stage-fixture')
+  await write(join(stage, 'model', 'alpha.bin'), model.subarray(0, 4))
+  await write(join(stage, 'staging.json'), JSON.stringify({ alias: 'alpha', key, bytes: model.length, started: Date.now() }))
+  let seen = ''
+  const running = command(['run', 'alpha', '--', 'bash', '-c', 'readlink -f "$MODEL_LOAD_ROOT/alpha"'], readOnly,
+    output => { seen = output })
+  await until(() => seen.includes('waiting for alpha'))
+  await write(join(stage, 'model', 'alpha.bin'), model)
+  await write(join(stage, 'manifest.json'), JSON.stringify({
+    alias: 'alpha', key, bytes: model.length, pinned: false, inventory: { 'alpha.bin': model.length },
+  }))
+  await rename(stage, join(scratch, `alpha-${key}`))
+  await rm(join(scratch, `alpha-${key}`, 'staging.json'))
+  const result = await running
+  assert.equal(result.code, 0, result.err)
+  assert.equal(result.out.trim(), join(scratch, `alpha-${key}`, 'model'))
+  assert.match(result.err, /copying alpha ended after/u)
+})
+
+void test('a host load during a long copy leases existing copies instead of waiting for the tier lock', async t => {
+  const { f, stores, load } = await tiers(t)
+  const alpha = await load('alpha')
+  assert(alpha.startsWith(stores.scratch))
+  const command = await tierCommand(f, stores.media)
+  const busy = await lockFile(tierLock(f.root), 'exclusive')
+  assert(busy !== undefined)
+  try {
+    const result = await command(['run', 'alpha', 'gamma', '--', 'bash', '-c',
+      'for name in alpha gamma; do readlink -f "$MODEL_LOAD_ROOT/$name"; done'])
+    assert.equal(result.code, 0, result.err)
+    const [alphaPath, gammaPath] = result.out.trim().split('\n')
+    assert.equal(alphaPath, alpha)
+    assert(gammaPath?.startsWith(join(f.root, 'views')), gammaPath)
+    assert.match(result.err, /the model cache is busy/u)
+  } finally {
+    await busy.close()
+  }
+  const value = catalogSchema.parse(JSON.parse(await readFile(join(f.root, 'catalog.json'), 'utf8')))
+  const leased = await leaseCachedModels(f.root, value, { aliases: ['alpha'] })
+  try {
+    assert.equal(leased.paths.get('alpha'), alpha)
+    assert.equal(leased.leases.length, 1)
+  } finally {
+    for (const lease of leased.leases) await lease.close()
+  }
+})
+
+void test('idle copies are evicted while pinned, leased and recently used copies stay', async t => {
+  const { f, stores, load } = await tiers(t, { scratch: 100 })
+  const scratch = join(stores.scratch, 'tier-cache')
+  for (const alias of ['alpha', 'beta', 'gamma', 'pinned']) assert((await load(alias)).startsWith(scratch))
+  const value = catalogSchema.parse(JSON.parse(await readFile(join(f.root, 'catalog.json'), 'utf8')))
+  const now = Date.now()
+  const old = new Date(now - 40 * 86_400_000)
+  for (const name of await readdir(scratch)) await utimes(join(scratch, name, 'manifest.json'), old, old)
+  const usagePath = join(f.root, '.state', 'tier-usage.json')
+  const usage = JSON.parse(await readFile(usagePath, 'utf8')) as Record<string, { score: number; lastLoad: number }>
+  for (const alias of ['alpha', 'beta', 'pinned']) usage[alias] = { score: 1, lastLoad: old.getTime() }
+  await writeFile(usagePath, JSON.stringify(usage))
+  const identifyMount = async (path: string): Promise<string | undefined> =>
+    path === stores.media ? String((await stat(path)).ino) : undefined
+  const leased = await leaseCachedModels(f.root, value, { aliases: ['beta'] }, identifyMount)
+  const logs: string[] = []
+  try {
+    const evicted = await evictIdle(f.root, value, 30, { now, identifyMount, log: message => logs.push(message) })
+    assert.deepEqual(evicted.map(name => name.split('-')[0]), ['scratch/alpha'])
+  } finally {
+    for (const lease of leased.leases) await lease.close()
+  }
+  assert.match(logs.join('\n'), /evicted alpha from scratch after 40 idle days/u)
+  assert.deepEqual((await readdir(scratch)).map(name => name.split('-')[0]).sort(), ['beta', 'gamma', 'pinned'])
+  assert.equal(await readlink(join(f.root, 'by-name', 'alpha')), await readlink(join(f.root, 'source-by-name', 'alpha')))
+  const later = await evictIdle(f.root, value, 30, { now, identifyMount })
+  assert.deepEqual(later.map(name => name.split('-')[0]), ['scratch/beta'])
 })

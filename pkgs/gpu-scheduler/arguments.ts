@@ -2,7 +2,7 @@ import { DECODE_MAX_SESSIONS } from './admission.ts'
 
 export type Command = [string, ...string[]]
 type Action = 'run' | 'game' | 'decode' | 'status' | 'serve-telemetry'
-type Kind = 'flag' | 'text' | 'float' | 'integer' | 'size'
+type Kind = 'flag' | 'text' | 'list' | 'float' | 'integer' | 'size'
 type Option = readonly [name: string, kind: Kind, help?: string]
 
 const nameOption: Option = ['--name', 'text', 'Human-readable workload name']
@@ -11,6 +11,7 @@ const reservationOptions: readonly Option[] = [
   nameOption,
   ['--timeout', 'float', 'Finite queue deadline in seconds, including admission; zero tries once without waiting for a lock'],
   ['--kill-after', 'float', 'Finite grace period in seconds before SIGKILL; zero escalates immediately after the stop signal'],
+  ['--model', 'list', 'Local model alias the command loads; asks the host to copy it to an SSD while queued (repeatable)'],
   ['--background', 'flag', "Return at once; an Orca worker's idle turn counts as waiting and Orca mails it the result"],
   ['--wake-on-grant', 'flag', 'With --background, also mail when granted'],
   ['--log', 'text', "With --background, where the command's output goes"],
@@ -66,6 +67,7 @@ export interface Reservation extends Work {
   orcaDispatch: string | undefined
   orcaFrom: string | undefined
   daemonReadyFd: number | undefined
+  models: readonly string[]
   optionTokens: readonly string[]
 }
 
@@ -172,6 +174,7 @@ function readOption(token: string, next: string | undefined, action: Action) {
 
 function readOptions(action: Action, rest: string[]) {
   const strings = new Map<string, string>()
+  const lists = new Map<string, string[]>()
   const numbers = new Map<string, number>()
   const flags = new Set<string>()
   const optionTokens: string[] = []
@@ -189,10 +192,11 @@ function readOptions(action: Action, rest: string[]) {
     }
     optionTokens.push(`${name}=${value}`)
     if (kind === 'text') strings.set(name, value)
+    else if (kind === 'list') lists.set(name, [...lists.get(name) ?? [], value])
     else numbers.set(name, kind === 'size' ? memorySize(value) : numeric(value, kind))
   }
 
-  return { strings, numbers, flags, optionTokens, remaining: rest.slice(offset) }
+  return { strings, lists, numbers, flags, optionTokens, remaining: rest.slice(offset) }
 }
 
 function workload(remaining: string[], name: string | undefined, timeout: number | undefined): Work {
@@ -200,6 +204,14 @@ function workload(remaining: string[], name: string | undefined, timeout: number
   if (program === undefined) throw new Error('Supply a foreground command after --')
   const command: Command = [program, ...operands]
   return { command, label: name || Array.from(joinCommand(command)).slice(0, 160).join(''), timeout }
+}
+
+function modelAliases(values: readonly string[]): string[] {
+  const aliases = values.flatMap(value => value.split(',')).filter(alias => alias !== '')
+  for (const alias of aliases) {
+    if (!/^[A-Za-z0-9][A-Za-z0-9._-]*$/u.test(alias)) throw new UsageError(`argument --model: invalid model alias '${alias}'`)
+  }
+  return [...new Set(aliases)]
 }
 
 export function parseArguments(argv: readonly string[]): Parsed {
@@ -210,7 +222,7 @@ export function parseArguments(argv: readonly string[]): Parsed {
 
   const tokens = readOptions(action, rest)
   if (tokens.help !== undefined) return { help: tokens.help }
-  const { strings, numbers, flags, optionTokens, remaining } = tokens
+  const { strings, lists, numbers, flags, optionTokens, remaining } = tokens
   if (action === 'status' || action === 'serve-telemetry') {
     if (remaining.length) throw new UsageError(`unrecognized arguments: ${remaining.join(' ')}`)
     return { args: action === 'status' ? { action, json: flags.has('--json') } : { action } }
@@ -230,6 +242,7 @@ export function parseArguments(argv: readonly string[]): Parsed {
       ...work, action, exclusive, vram, optionTokens,
       killAfter: numbers.get('--kill-after'), daemonReadyFd: numbers.get('--daemon-ready-fd'),
       background: flags.has('--background'), wakeOnGrant: flags.has('--wake-on-grant'),
+      models: modelAliases(lists.get('--model') ?? []),
       log: strings.get('--log'), orcaDispatch: strings.get('--orca-dispatch'), orcaFrom: strings.get('--orca-from'),
     },
   }
