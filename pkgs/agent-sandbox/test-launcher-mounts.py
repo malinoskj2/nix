@@ -384,46 +384,60 @@ class LauncherMounts(unittest.TestCase):
         self.assertEqual((prefix / "feature").read_text(), head)
         self.assertEqual(prefix.stat().st_ino, inode)
 
-    def test_refuses_a_branch_prefix_holding_anything_but_plain_refs(self):
+    def test_skips_a_branch_prefix_holding_anything_but_plain_refs(self):
         heads = self.nix / ".git/refs/heads"
         evil = heads / "malinoskj2/evil"
-        anchor = heads / "malinoskj2/.sandbox-mount"
 
         def nested_symref():
             (heads / "fix/a").mkdir()
             (heads / "fix/a/b").write_text("ref: refs/heads/main\n")
 
-        def symlinked_anchor():
-            if anchor.is_dir():
-                anchor.rmdir()
-            anchor.symlink_to("../..")
-
         planted = {
-            "symlinked ref": lambda: evil.symlink_to("../main"),
-            "symbolic ref": lambda: evil.write_text("ref: refs/heads/main\n"),
-            "nested symbolic ref": nested_symref,
-            "fifo": lambda: os.mkfifo(evil),
-            "symlinked anchor": symlinked_anchor,
+            "symlinked ref": ("malinoskj2", lambda: evil.symlink_to("../main")),
+            "symbolic ref": ("malinoskj2", lambda: evil.write_text("ref: refs/heads/main\n")),
+            "nested symbolic ref": ("fix", nested_symref),
+            "fifo": ("malinoskj2", lambda: os.mkfifo(evil)),
+            "another prefix's symlinked anchor": ("fix", lambda: self.replace_anchor("fix")),
         }
-        for name, plant in planted.items():
+        for name, (prefix, plant) in planted.items():
             with self.subTest(name):
                 plant()
                 result = self.launch()
-                self.assertEqual(result.returncode, 2, result.stderr)
-                self.assertIn("refusing to start", result.stderr)
-                self.assertFalse((self.log / "create").exists())
-                for path in (evil, anchor, heads / "fix/a/b"):
-                    if (
-                        path.is_symlink()
-                        or path.is_file()
-                        or stat.S_ISFIFO(os.lstat(path).st_mode if os.path.lexists(path) else 0)
-                    ):
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertIn(f"not mounting {heads / prefix} writable", result.stderr)
+                _, volumes = self.volumes()
+                self.assertNotIn(str(heads / prefix), volumes)
+                other = heads / ("fix" if prefix == "malinoskj2" else "malinoskj2")
+                self.assertEqual(volumes[str(other)], (str(other), False))
+                for path in (evil, heads / "fix/a/b", heads / "fix/.sandbox-mount"):
+                    if os.path.lexists(path) and not path.is_dir() or path.is_symlink():
                         path.unlink()
                 if (heads / "fix/a").is_dir():
                     (heads / "fix/a").rmdir()
-                result = self.launch()
-                self.assertEqual(result.returncode, 0, result.stderr)
-                (self.log / "create").unlink()
+                _, volumes = self.launched()
+                self.assertEqual(volumes[str(heads / prefix)], (str(heads / prefix), False))
+
+    def replace_anchor(self, prefix):
+        anchor = self.nix / ".git/refs/heads" / prefix / ".sandbox-mount"
+        if anchor.is_dir() and not anchor.is_symlink():
+            anchor.rmdir()
+        anchor.symlink_to("../..")
+
+    def test_refuses_to_start_when_its_own_prefix_anchor_is_replaced(self):
+        self.replace_anchor("malinoskj2")
+        result = self.launch()
+        self.assertEqual(result.returncode, 2, result.stderr)
+        self.assertIn("refusing to start", result.stderr)
+        self.assertFalse((self.log / "create").exists())
+
+    def test_skips_a_replaced_anchor_when_the_branch_is_unknown(self):
+        self.replace_anchor("malinoskj2")
+        projects = self.home / "projects/elsewhere"
+        projects.mkdir(parents=True)
+        result = self.launch(cwd=projects)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        _, volumes = self.volumes()
+        self.assertNotIn(str(self.nix / ".git/refs/heads/malinoskj2"), volumes)
 
     def test_symlinked_ref_prefix_is_not_mounted(self):
         (self.nix / ".git/refs/heads/evil").symlink_to("../..")

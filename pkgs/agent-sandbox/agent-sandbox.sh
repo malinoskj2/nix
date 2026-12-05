@@ -211,7 +211,7 @@ protected_mount() {
 # replaces a file by renaming its lock over it, and a host-side rename detaches a file bind in
 # every other mount namespace, so each writable part is a directory.
 nix_repo_mounts() {
-  local git=$nix_repo/.git dir prefix
+  local git=$nix_repo/.git dir prefix own_prefix
   args+=(--volume "$nix_repo:$nix_repo:ro")
   plain_dir "$git/refs/heads" || return 0
   # Branches under a prefix that only packed-refs holds have no directory to mount yet.
@@ -220,34 +220,61 @@ nix_repo_mounts() {
       mkdir "$git/refs/heads/$prefix"
     fi
   done < <(sed -nE 's|^[0-9a-f]{40} refs/heads/([^/]+)/.*|\1|p' "$git/packed-refs" 2>/dev/null | sort -u)
+  own_prefix=$(own_branch_prefix "$git")
   for dir in "$git/objects" "$git/logs" "$git/worktrees" "$git/refs/remotes" "$git/refs/tags" "$git"/refs/heads/*/; do
     dir=${dir%/}
     plain_dir "$dir" || continue
     if [[ $dir == "$git"/refs/heads/* ]]; then
-      branch_prefix_mount "$dir"
+      branch_prefix_mount "$dir" "$own_prefix"
     else
       args+=(--volume "$dir:$dir")
     fi
   done
 }
 
+# The prefix of the branch the nix worktree containing $workdir has checked out, read as data from
+# its .git file and HEAD; nothing when that isn't known.
+own_branch_prefix() {
+  local git=$1 dir=$workdir pointer head
+  while [[ $dir == "$HOME"/?* ]]; do
+    if [[ -e $dir/.git || -L $dir/.git ]]; then
+      [[ -f $dir/.git && ! -L $dir/.git ]] || return 0
+      IFS= read -r pointer <"$dir/.git" || return 0
+      [[ $pointer == "gitdir: $git/worktrees/"* ]] || return 0
+      head=${pointer#gitdir: }/HEAD
+      [[ -f $head && ! -L $head ]] || return 0
+      IFS= read -r head <"$head" || return 0
+      if [[ $head =~ ^ref:\ refs/heads/([^/]+)/ ]]; then
+        printf '%s\n' "${BASH_REMATCH[1]}"
+      fi
+      return 0
+    fi
+    dir=${dir%/*}
+  done
+}
+
 # Host git reads through a symlinked ref and writes through a symbolic one, so a sandbox could
-# plant either to aim a host-side update elsewhere.
+# plant either to aim a host-side update elsewhere. Such a prefix stays read-only rather than
+# stopping every sandbox's launch.
 branch_prefix_mount() {
-  local dir=$1 keep=$1/.sandbox-mount odd
-  odd=$(find "$dir" -mindepth 1 ! -type f ! -type d -print -quit)
-  [[ -n $odd ]] || odd=$(grep -rlm1 -- '^ref:' "$dir" || true)
-  if [[ -n $odd ]]; then
-    echo "agent-sandbox: refusing to start: ${odd%%$'\n'*} is not a plain ref; remove it on the host" >&2
-    exit 2
-  fi
+  local dir=$1 own_prefix=$2 keep=$1/.sandbox-mount odd
   # pack-refs removes a prefix directory once it packs its last loose ref, leaving running
   # sandboxes on a deleted inode. Git never names or removes a dot directory, and the read-only
   # mount keeps sandboxes from removing it.
   [[ -e $keep || -L $keep ]] || mkdir "$keep"
   if ! plain_dir "$keep"; then
-    echo "agent-sandbox: refusing to start: $keep is not a plain directory" >&2
-    exit 2
+    if [[ -n $own_prefix && ${dir##*/} == "$own_prefix" ]]; then
+      echo "agent-sandbox: refusing to start: $keep is not a plain directory; remove it on the host" >&2
+      exit 2
+    fi
+    echo "agent-sandbox: not mounting $dir writable: $keep is not a plain directory; remove it on the host" >&2
+    return 0
+  fi
+  odd=$(find "$dir" -mindepth 1 ! -type f ! -type d -print -quit)
+  [[ -n $odd ]] || odd=$(grep -rlm1 -- '^ref:' "$dir" || true)
+  if [[ -n $odd ]]; then
+    echo "agent-sandbox: not mounting $dir writable: ${odd%%$'\n'*} is not a plain ref; remove it on the host" >&2
+    return 0
   fi
   args+=(--volume "$dir:$dir" --volume "$keep:$keep:ro")
 }
