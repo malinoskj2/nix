@@ -15,6 +15,9 @@ import type { JsonObject, Log } from "./protocol.ts";
 import type { State } from "./state.ts";
 
 const READ_TOKEN_LIMIT = 20;
+const REVOKE_RETRY = 5000;
+const MAX_REVOKE_BACKOFF = 5 * 60_000;
+const UPSTREAM_TOKEN_LIFETIME = 60 * 60_000;
 const READ_TOKEN_TTL = 10 * 60_000;
 const MAX_FILES = 10;
 const MAX_FILE = 8 * 1024 * 1024;
@@ -52,8 +55,18 @@ class RateLimit {
   }
 }
 
+interface ReadToken {
+  readonly bot: string;
+  readonly token: string;
+  readonly expires: number;
+  readonly upstream: number;
+  timer: NodeJS.Timeout;
+  failures: number;
+}
+
 export interface Limits {
   readonly readTokenTtl?: number;
+  readonly revokeRetry?: number;
   readonly writesPerHour?: number;
   readonly evidenceBytesPerHour?: number;
 }
@@ -64,8 +77,9 @@ export class Operations {
   private readonly inbox: Inbox;
   private readonly state: State;
   private readonly log: Log;
-  private readonly readTokens = new Map<string, { bot: string; token: string; expires: number; timer: NodeJS.Timeout }>();
+  private readonly readTokens = new Map<string, ReadToken>();
   private readonly readTokenTtl: number;
+  private readonly revokeRetry: number;
   private readonly writes: RateLimit;
   private readonly evidenceBytes: RateLimit;
 
@@ -78,6 +92,7 @@ export class Operations {
     this.state = state;
     this.log = log;
     this.readTokenTtl = limits.readTokenTtl ?? READ_TOKEN_TTL;
+    this.revokeRetry = limits.revokeRetry ?? REVOKE_RETRY;
     this.writes = new RateLimit(limits.writesPerHour ?? WRITES_PER_HOUR, HOUR);
     this.evidenceBytes = new RateLimit(limits.evidenceBytesPerHour ?? EVIDENCE_BYTES_PER_HOUR, HOUR);
   }
@@ -163,23 +178,59 @@ export class Operations {
     return { ok: true, ...fields };
   }
 
-  // A read token a client never hands back is revoked by the broker when its time is up anyway.
+  // A read token a client never hands back is revoked by the broker when its time is up anyway, and a
+  // failed revocation is retried until GitHub confirms it or the token has expired there.
   private async readToken(bot: BotConfig, request: JsonObject): Promise<JsonObject> {
     const repo = this.repo(bot, request);
+    this.pruneReadTokens();
     if ([...this.readTokens.values()].filter((entry) => entry.bot === bot.bot).length >= READ_TOKEN_LIMIT) {
       throw new Refused("too many read tokens are outstanding; finish the running ghbot gh commands first");
     }
-    const { token } = await this.github.mint(bot, repo, readPermissions(bot.bot));
-    const key = fingerprint(token);
+    const minted = await this.github.mint(bot, repo, readPermissions(bot.bot));
+    const key = fingerprint(minted.token);
     const expires = Date.now() + this.readTokenTtl;
+    const upstream = Date.parse(minted.expires);
+    this.readTokens.set(key, {
+      bot: bot.bot, token: minted.token, expires, failures: 0,
+      upstream: Number.isFinite(upstream) ? upstream : Date.now() + UPSTREAM_TOKEN_LIFETIME,
+      timer: this.revokeLater(key, this.readTokenTtl),
+    });
+    return this.done(bot, "read-token", { repo, token: minted.token, expires: new Date(expires).toISOString() });
+  }
+
+  private revokeLater(key: string, delay: number): NodeJS.Timeout {
     const timer = setTimeout(() => {
-      this.expire(key).catch((error: unknown) => {
-        this.log({ event: "revoke-failed", bot: bot.bot, error: error instanceof Error ? error.message.slice(0, 200) : "error" });
-      });
-    }, this.readTokenTtl);
+      void this.autoRevoke(key);
+    }, delay);
     timer.unref();
-    this.readTokens.set(key, { bot: bot.bot, token, expires, timer });
-    return this.done(bot, "read-token", { repo, token, expires: new Date(expires).toISOString() });
+    return timer;
+  }
+
+  private async autoRevoke(key: string): Promise<void> {
+    const entry = this.readTokens.get(key);
+    if (entry === undefined) return;
+    if (Date.now() >= entry.upstream) {
+      this.readTokens.delete(key);
+      this.log({ event: "read-token-expired", bot: entry.bot, failures: entry.failures });
+      return;
+    }
+    try {
+      await this.expire(key);
+    } catch (error) {
+      entry.failures++;
+      this.log({ event: "revoke-failed", bot: entry.bot, failures: entry.failures, error: error instanceof Error ? error.message.slice(0, 200) : "error" });
+      const backoff = Math.min(this.revokeRetry * 2 ** (entry.failures - 1), MAX_REVOKE_BACKOFF);
+      entry.timer = this.revokeLater(key, Math.max(0, Math.min(backoff, entry.upstream - Date.now())));
+    }
+  }
+
+  private pruneReadTokens(): void {
+    for (const [key, entry] of this.readTokens) {
+      if (Date.now() >= entry.upstream) {
+        clearTimeout(entry.timer);
+        this.readTokens.delete(key);
+      }
+    }
   }
 
   private async expire(key: string): Promise<void> {

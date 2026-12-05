@@ -28,7 +28,9 @@ installation token for exactly one repository and only the permissions that oper
 A write token lives for one operation: the broker revokes it as soon as the operation ends.
 The only token that leaves the broker is a read-only one: `ghbot gh` asks for it, runs the
 stock `gh` with it in `GH_TOKEN` and an empty `GH_CONFIG_DIR`, and has the broker revoke it
-when `gh` exits. The broker also revokes it itself after 10 minutes, and on shutdown. Only
+when `gh` exits. The broker also revokes it itself after 10 minutes, and on shutdown; a
+revocation GitHub doesn't confirm is retried with backoff until it is, or until the token
+expires on GitHub. Only
 `issue view|list`, `pr view|list|diff|checks`, `run view|list|watch` and GET `api` calls on
 `repos/OWNER/NAME/...` are accepted, before any token is minted.
 
@@ -53,7 +55,7 @@ minted for the evidence repository alone.
 
 | Operation | Bots | Checks |
 | --- | --- | --- |
-| every write | all | The repository is in the bot's `repos` and installation. At most 120 writes per bot an hour. Text under 64 KB, control, format and bidi characters stripped, Betterleaks scan with a 30-second limit (any finding or a timeout refuses). Public repositories, whose visibility is read live, also refuse home paths, LAN, private, link-local and tailnet addresses in any IPv4 or IPv6 form, `*.j34`, `.lan`, `.local` and `.internal` hosts and `localhost`; these checks and the scan also see the text after NFKC, HTML entity and percent decoding. A footer names the bot and the Orca item. |
+| every write | all | The repository is in the bot's `repos` and installation. At most 120 writes per bot an hour. Text under 64 KB, control, format and bidi characters stripped, Betterleaks scan with a 30-second limit (any finding or a timeout refuses). Public repositories, whose visibility is read live, also refuse home paths, LAN, private, link-local and tailnet addresses in any IPv4 or IPv6 form, `*.j34`, `.lan`, `.local` and `.internal` hosts and `localhost`; these checks and the scan also see the text after NFKC, HTML entity and percent decoding, and hosts in links are judged as a browser's URL parser reads them, so `127.1` and `0177.0.0.1` count as loopback. A footer names the bot and the Orca item. |
 | `issue ensure` | Tohru, Elma, Lucoa, Chad | Idempotent per Orca item, through a map and a hidden `<!-- orca-item: ID -->` marker. Labels only `agent:*` (never `agent:go`), `review:*`, `security`, `bug`. |
 | `comment` | all | Kanna only on pull requests. |
 | `issue close` | Tohru | Issues only. |
@@ -61,7 +63,7 @@ minted for the evidence repository alone.
 | `pr open` | Tohru | Head and base are plain branch names, and the head is a branch of the same repository at a commit the broker pushed (a branch that was already at that commit doesn't count). `Closes #N` is added. |
 | `review` | Kanna, Chad, Elma, Lucoa | APPROVE is refused for every bot. The SHA must be the PR's current head. |
 | `check` | Kanna `kanna/review`, Chad `chad/security`, Elma `elma/test`, Lucoa `lucoa/design` | Name fixed per bot. The SHA must be the head of an open PR in that repository. |
-| `evidence` | Elma, Lucoa | png, jpg, gif, webp, mp4, webm, txt, log, json, checked by their content's magic bytes; 10 files and 12 MiB per call, 64 MiB per bot an hour; text files and the printable runs in binary ones scanned; the evidence repository must be private, read live. |
+| `evidence` | Elma, Lucoa | png, jpg, gif, webp, mp4, webm, txt, log, json, checked by their content's magic bytes; 10 files and 12 MiB per call, 64 MiB per bot an hour; text files, which must be UTF-8 or UTF-16 with a byte order mark, and the printable runs in binary ones scanned; the evidence repository must be private, read live. |
 | `merge` | Tohru | PR open, head equal to the given SHA, and not from a fork: a PR whose head or base repository ID is missing counts as one. The owner's latest APPROVED, CHANGES_REQUESTED or DISMISSED review, by `ownerUserId`, must be an approval of that SHA. Each `requiredChecks` entry must have a plain success at the SHA from the App bound to it, and the latest run of every check must be finished and not failed. A review or check list GitHub can't page to the end refuses. Then GitHub's merge API with `sha` and `merge_method=rebase`. |
 
 There are no delegated merges: every merge needs the owner's approval at the exact SHA, and a

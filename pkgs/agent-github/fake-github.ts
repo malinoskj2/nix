@@ -129,6 +129,7 @@ export class FakeGitHub {
   readonly pullPatches = new Map<string, JsonObject>();
   failGraphql = 0;
   failRevoke = 0;
+  tokenLifetime = 3600_000;
   private nextId = 5000;
   private clock = Date.now() - 1800_000;
   private server: Server | undefined;
@@ -381,7 +382,7 @@ export class FakeGitHub {
     const token = `ghs_${randomBytes(18).toString("hex")}`;
     this.tokens.set(token, { app, repositories, permissions });
     this.mints.push({ bot: app.bot, repositories, permissions });
-    return json(201, { token, expires_at: new Date(Date.now() + 3600_000).toISOString() });
+    return json(201, { token, expires_at: new Date(Date.now() + this.tokenLifetime).toISOString() });
   }
 
   private graphql(context: Context): Answer | undefined {

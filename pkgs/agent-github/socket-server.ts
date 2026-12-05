@@ -4,6 +4,7 @@ import { createServer } from "node:net";
 import type { Server, Socket } from "node:net";
 import { join } from "node:path";
 import { TextDecoder } from "node:util";
+import { role } from "./apps.ts";
 import { clip, isObject, MAX_LINE, Refused, string } from "./protocol.ts";
 import type { JsonObject, Log } from "./protocol.ts";
 
@@ -14,16 +15,31 @@ const IDLE_TIMEOUT = 60_000;
 const MAX_SMALL_REQUEST = 256 * 1024;
 const LARGE_OPS = new Set(["evidence"]);
 
-// Requests are buffered whole, so the bytes held across every socket share one budget.
-const MAX_BUFFERED = 48 * 1024 * 1024;
-let buffered = 0;
+// Requests are buffered whole. Each bot holds its own share of the broker's memory for them, so
+// one bot's requests can't starve another's: one maximum-size request for a bot that may send
+// evidence, a few small ones for the rest.
+const LARGE_SHARE = MAX_LINE;
+const SMALL_SHARE = MAX_SMALL_REQUEST * MAX_REQUESTS;
+
+class Share {
+  readonly limit: number;
+  held = 0;
+
+  constructor(limit: number) {
+    this.limit = limit;
+  }
+}
+
+function shareFor(bot: string): Share {
+  return new Share((role(bot)?.ops ?? []).some((op) => LARGE_OPS.has(op)) ? LARGE_SHARE : SMALL_SHARE);
+}
 
 interface Received {
   readonly request: JsonObject;
   readonly size: number;
 }
 
-async function readRequest(socket: Socket, deadline: number): Promise<Received> {
+async function readRequest(socket: Socket, deadline: number, share: Share): Promise<Received> {
   return new Promise((resolve, reject) => {
     const chunks: Buffer[] = [];
     let size = 0;
@@ -37,7 +53,7 @@ async function readRequest(socket: Socket, deadline: number): Promise<Received> 
       socket.off("end", onEnd);
       socket.off("close", onClose);
       socket.pause();
-      buffered -= held;
+      share.held -= held;
       held = 0;
       if (error) {
         reject(error);
@@ -61,15 +77,15 @@ async function readRequest(socket: Socket, deadline: number): Promise<Received> 
         return;
       }
       size += chunk.length;
-      if (size > MAX_LINE) {
+      if (size > Math.min(MAX_LINE, share.limit)) {
         finish(new Refused("request too long"));
         return;
       }
-      if (buffered + chunk.length > MAX_BUFFERED) {
+      if (share.held + chunk.length > share.limit) {
         finish(new Refused("the GitHub broker is busy; try again shortly"));
         return;
       }
-      buffered += chunk.length;
+      share.held += chunk.length;
       held += chunk.length;
       chunks.push(chunk);
       if (chunk.includes(10)) finish();
@@ -92,6 +108,7 @@ async function readRequest(socket: Socket, deadline: number): Promise<Received> 
 type Operation = (request: JsonObject) => JsonObject | Promise<JsonObject>;
 
 export function createListener(agent: string, operation: Operation, log: Log, deadline: number): Server {
+  const share = shareFor(agent);
   let active = 0;
   const server = createServer({ allowHalfOpen: true }, (socket) => {
     const destroy = () => {
@@ -109,7 +126,7 @@ export function createListener(agent: string, operation: Operation, log: Log, de
 
     active++;
     let request: JsonObject = {};
-    void readRequest(socket, deadline).then(async (received) => {
+    void readRequest(socket, deadline, share).then(async (received) => {
       request = received.request;
       if (received.size > MAX_SMALL_REQUEST && !LARGE_OPS.has(string(request["op"]))) throw new Refused("request too long");
       return operation(received.request);

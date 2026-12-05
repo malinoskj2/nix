@@ -1,4 +1,5 @@
 import { spawn } from "node:child_process";
+import { TextDecoder } from "node:util";
 import { role } from "./apps.ts";
 import type { Op } from "./apps.ts";
 import { isObject, Refused, string } from "./protocol.ts";
@@ -19,7 +20,6 @@ const PRIVATE_ON_PUBLIC: readonly [RegExp, string][] = [
   [/\bf[cd][\da-f]{2}(?::[\da-f]{0,4}){2,}/i, "a private IPv6 address"],
   [/\bfe[89ab][\da-f](?::[\da-f]{0,4}){2,}/i, "a link-local IPv6 address"],
   [/::ffff:/i, "an IPv4-mapped address"],
-  [/\bhttps?:\/\/(?:0x[\da-f]{1,8}|\d{8,10})(?![\w.])/i, "a numeric host address"],
   [/\b[\w-]+(?:\.[\w-]+)*\.(?:j34|lan|local|internal|home\.arpa)\b/i, "a home LAN hostname"],
   [/\blocalhost\b/i, "a local address"],
 ];
@@ -75,11 +75,69 @@ export function shadow(text: string): string {
   return value;
 }
 
+const URL_AUTHORITY = /\/\/([^\s/?#"'<>()`\\]+)/g;
+const BARE_ADDRESS = /(?<![\w.:[\]])(?:\[[\da-f:.]+\]|[\da-fx]+(?:\.[\da-fx]+){3}|[\da-f]*(?::[\da-f.]*){2,})(?![\w.:[\]])/gi;
+
+function ipv4Class(host: string): string | undefined {
+  const octets = host.split(".").map(Number);
+  if (octets.length !== 4 || octets.some((octet) => !Number.isInteger(octet))) return undefined;
+  const [a = 0, b = 0] = octets;
+  if (octets.every((octet) => octet === 0)) return "an unspecified address";
+  if (a === 10 || a === 127 || (a === 172 && b >= 16 && b <= 31)) return "a private address";
+  if (a === 192 && b === 168) return "a LAN address";
+  if (a === 100 && b >= 64 && b <= 127) return "a tailnet address";
+  if (a === 169 && b === 254) return "a link-local address";
+  return undefined;
+}
+
+function ipv6Groups(host: string): number[] | undefined {
+  const [head = "", tail, extra] = host.split("::");
+  if (extra !== undefined) return undefined;
+  const part = (text: string) => (text === "" ? [] : text.split(":").map((group) => Number.parseInt(group, 16)));
+  const front = part(head);
+  const back = tail === undefined ? [] : part(tail);
+  if (tail !== undefined && front.length + back.length > 7) return undefined;
+  const groups = tail === undefined ? front : [...front, ...Array.from({ length: 8 - front.length - back.length }, () => 0), ...back];
+  return groups.length === 8 && groups.every((group) => Number.isInteger(group) && group >= 0 && group <= 0xff_ff) ? groups : undefined;
+}
+
+function ipv6Class(host: string): string | undefined {
+  const groups = ipv6Groups(host);
+  if (groups === undefined) return undefined;
+  const [first = 0] = groups;
+  if (groups.slice(0, 7).every((group) => group === 0) && (groups[7] ?? 0) <= 1) return "an IPv6 loopback or unspecified address";
+  if (groups.slice(0, 5).every((group) => group === 0) && groups[5] === 0xff_ff) return "an IPv4-mapped address";
+  if ((first & 0xfe_00) === 0xfc_00) return "a private IPv6 address";
+  if ((first & 0xff_c0) === 0xfe_80) return "a link-local IPv6 address";
+  return undefined;
+}
+
+// Browsers and GitHub's links resolve 127.1, 0177.0.0.1 and [0:0:0:0:0:0:0:1] to the canonical
+// address, so hosts are classified as the WHATWG URL parser reads them, not as they are spelled.
+function hostClass(candidate: string): string | undefined {
+  const url = `http://${candidate}/`;
+  if (!URL.canParse(url)) return undefined;
+  const host = new URL(url).hostname;
+  if (host.startsWith("[")) return ipv6Class(host.slice(1, -1));
+  if (host === "localhost" || host.endsWith(".localhost")) return "a local address";
+  if (/\.(?:j34|lan|local|internal|home\.arpa)$/.test(host)) return "a home LAN hostname";
+  return ipv4Class(host);
+}
+
+function hostCandidates(text: string): string[] {
+  const bare = (text.match(BARE_ADDRESS) ?? []).map((address) => (address.includes(":") && !address.startsWith("[") ? `[${address}]` : address));
+  return [...Array.from(text.matchAll(URL_AUTHORITY), (match) => match[1] ?? ""), ...bare];
+}
+
 export function publicSafe(texts: readonly string[]): void {
   for (const text of texts) {
     const seen = [text, shadow(text)];
     for (const [pattern, what] of PRIVATE_ON_PUBLIC) {
       if (seen.some((value) => pattern.test(value))) throw new Refused(`the text contains ${what}, which never goes to a public repository`);
+    }
+    for (const candidate of seen.flatMap(hostCandidates)) {
+      const what = hostClass(candidate);
+      if (what !== undefined) throw new Refused(`the text contains ${what}, which never goes to a public repository`);
     }
   }
 }
@@ -93,11 +151,29 @@ const MAGIC: readonly [RegExp, (data: Buffer) => boolean][] = [
   [/\.webm$/, (data) => data.subarray(0, 4).equals(Buffer.from([0x1a, 0x45, 0xdf, 0xa3]))],
 ];
 const EVIDENCE_NAME = /^[A-Za-z\d][\w.-]{0,80}\.(?:png|jpe?g|gif|webp|mp4|webm|txt|log|json)$/;
-const BASE64 = /^(?:[\da-z+/]{4})*(?:[\da-z+/]{2}==|[\da-z+/]{3}=)?$/i;
+// A decode and re-encode round trip instead of a regex, which overflows V8's stack on megabytes of input.
+function base64(encoded: unknown, limit: number): Buffer | undefined {
+  if (typeof encoded !== "string" || encoded.length === 0 || encoded.length > Math.ceil(limit / 3) * 4) return undefined;
+  const data = Buffer.from(encoded, "base64");
+  return data.toString("base64") === encoded ? data : undefined;
+}
 
-function decodeText(data: Buffer): string {
-  const utf16 = data.length >= 2 && ((data[0] === 0xff && data[1] === 0xfe) || data.subarray(0, 64).filter((byte) => byte === 0).length > 8);
-  return strip(utf16 ? data.toString("utf16le") : data.toString("utf8"));
+// Text is scanned only as the one reading it unambiguously has: UTF-16 needs its byte order mark,
+// and anything else must be valid UTF-8 without NULs.
+function decodeText(name: string, data: Buffer): string {
+  const utf16 = data[0] === 0xff && data[1] === 0xfe ? "le" : data[0] === 0xfe && data[1] === 0xff ? "be" : undefined;
+  try {
+    if (utf16 !== undefined) {
+      if (data.length % 2 !== 0) throw new RangeError("odd length");
+      const body = Buffer.from(data.subarray(2));
+      if (utf16 === "be") body.swap16();
+      return strip(new TextDecoder("utf-16le", { fatal: true }).decode(body));
+    }
+    if (data.includes(0)) throw new RangeError("NUL");
+    return strip(new TextDecoder("utf-8", { fatal: true }).decode(data));
+  } catch {
+    throw new Refused(`${name} isn't UTF-8, or UTF-16 with a byte order mark`);
+  }
 }
 
 // Readable runs inside a binary file, so a secret hidden after an image header is still scanned.
@@ -113,12 +189,12 @@ export interface EvidenceFile {
 
 export function evidenceFile(name: string, encoded: unknown, limit: number): EvidenceFile {
   if (!EVIDENCE_NAME.test(name)) throw new Refused(`${JSON.stringify(name.slice(0, 80))} isn't an evidence file name (png, jpg, gif, webp, mp4, webm, txt, log or json)`);
-  if (typeof encoded !== "string" || !BASE64.test(encoded)) throw new Refused(`${name} isn't valid base64`);
-  const data = Buffer.from(encoded, "base64");
-  if (data.length === 0 || data.length > limit) throw new Refused(`${name} must be between 1 byte and ${limit >> 20} MiB`);
+  const data = base64(encoded, limit);
+  if (data === undefined) throw new Refused(`${name} isn't valid base64, or is over ${limit >> 20} MiB`);
+  if (data.length > limit) throw new Refused(`${name} must be between 1 byte and ${limit >> 20} MiB`);
   const magic = MAGIC.find(([pattern]) => pattern.test(name));
   if (magic !== undefined && !magic[1](data)) throw new Refused(`${name} isn't the kind of file its name says`);
-  return { name, data, text: magic === undefined ? decodeText(data) : printable(data) };
+  return { name, data, text: magic === undefined ? decodeText(name, data) : printable(data) };
 }
 
 export function validLabels(value: unknown): string[] {

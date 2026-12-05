@@ -2,8 +2,9 @@ import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { createHash, generateKeyPair, randomBytes } from "node:crypto";
 import { once } from "node:events";
-import { chmod, mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { chmod, cp, mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { get as httpGet } from "node:http";
+import { stripTypeScriptTypes } from "node:module";
 import { createConnection } from "node:net";
 import type { Server } from "node:net";
 import { tmpdir } from "node:os";
@@ -953,4 +954,112 @@ void test("L1: pull request branches can't climb out of the branches path", asyn
   t.after(w.close);
   w.fake.addThread(REPO, { number: 74, author: OWNER });
   assert.match(error(await w.ask("tohru", { op: "pr-open", repo: REPO, head: "..", issue: 74, title: "x", body: "y" })), /plain branch name/);
+});
+
+const MAX_FILE = 8 * 1024 * 1024;
+
+function bigPng(size: number): Buffer {
+  return Buffer.concat([PNG, Buffer.alloc(size - PNG.length)]);
+}
+
+void test("R2: UTF-16 evidence is scanned in the byte order its mark names, and unmarked UTF-16 is refused", async (t) => {
+  const secret = `TOKEN=${fakeSecret()}`;
+  const big = Buffer.from(secret, "utf16le").swap16();
+  assert.equal(policy.evidenceFile("be.txt", Buffer.concat([Buffer.from([0xfe, 0xff]), big]).toString("base64"), MAX_FILE).text, secret);
+  assert.throws(() => policy.evidenceFile("bare.txt", Buffer.from(secret, "utf16le").toString("base64"), MAX_FILE), /isn't UTF-8, or UTF-16/);
+  assert.throws(() => policy.evidenceFile("odd.txt", Buffer.from([0xfe, 0xff, 0x00]).toString("base64"), MAX_FILE), /isn't UTF-8, or UTF-16/);
+  assert.throws(() => policy.evidenceFile("bad.log", Buffer.from([0x61, 0xc3, 0x28]).toString("base64"), MAX_FILE), /isn't UTF-8, or UTF-16/);
+  const w = await world();
+  t.after(w.close);
+  const reply = await w.ask("elma", { op: "evidence", repo: REPO, number: 5, files: [{ name: "be.txt", data: Buffer.concat([Buffer.from([0xfe, 0xff]), big]).toString("base64") }] });
+  assert.match(error(reply), /Betterleaks/);
+  assert.equal(w.fake.writes.length, 0);
+});
+
+void test("R2: hosts are classified as the URL parser canonicalises them", () => {
+  for (const leak of ["http://127.1/", "http://0177.0.0.1/", "http://[0:0:0:0:0:0:0:1]/", "see 0177.0.0.1", "0:0:0:0:0:0:0:1", "http://user@2130706433:80/"]) {
+    assert.throws(() => { policy.publicSafe([leak]); }, Refused, leak);
+  }
+  policy.publicSafe(["v0.4.7.1, 1.2.3.4, 10:30:00, dead.beef.cafe.face, https://example.com:8080/a//b"]);
+});
+
+void test("R2: base64 evidence at the maximum size is validated without a regex, also under --jitless", async (t) => {
+  const encoded = bigPng(MAX_FILE).toString("base64");
+  assert.equal(policy.evidenceFile("max.png", encoded, MAX_FILE).data.length, MAX_FILE);
+  assert.throws(() => policy.evidenceFile("over.png", bigPng(MAX_FILE + 3).toString("base64"), MAX_FILE), /8 MiB/);
+  for (const bad of [`${encoded.slice(0, -4)}AA=A`, encoded.replace("A", "-"), ` ${encoded}`, encoded.slice(1)]) {
+    assert.throws(() => policy.evidenceFile("bad.png", bad, MAX_FILE), /isn't valid base64/);
+  }
+  // The broker runs bundled JavaScript under --jitless, where Node can't strip types itself.
+  const dir = await mkdtemp(join(tmpdir(), "agent-github-jitless-"));
+  t.after(async () => rm(dir, { recursive: true, force: true }));
+  for (const module of ["policy", "apps", "protocol"]) {
+    const source = stripTypeScriptTypes(await readFile(join(HERE, `${module}.ts`), "utf8"));
+    await writeFile(join(dir, `${module}.mjs`), source.replaceAll(/(\.\/\w+)\.ts"/g, '$1.mjs"'));
+  }
+  await cp(join(HERE, "manifests"), join(dir, "manifests"), { recursive: true });
+  const script = `import * as policy from ${JSON.stringify(join(dir, "policy.mjs"))};
+const png = Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), Buffer.alloc(${MAX_FILE - 8})]);
+process.stdout.write(String(policy.evidenceFile("max.png", png.toString("base64"), ${MAX_FILE}).data.length));`;
+  const child = spawn(process.execPath, ["--jitless", "--input-type=module", "-e", script], { stdio: ["ignore", "pipe", "pipe"] });
+  let stdout = "";
+  let stderr = "";
+  child.stdout.setEncoding("utf8").on("data", (chunk: string) => { stdout += chunk; });
+  child.stderr.setEncoding("utf8").on("data", (chunk: string) => { stderr += chunk; });
+  const closed: unknown[] = await once(child, "close");
+  assert.equal(closed[0], 0, stderr);
+  assert.equal(stdout, String(MAX_FILE));
+
+  const w = await world();
+  t.after(w.close);
+  const files = [{ name: "a.png", data: encoded }, { name: "b.png", data: bigPng(4 * 1024 * 1024).toString("base64") }];
+  const reply = await w.ask("elma", { op: "evidence", repo: REPO, number: 5, files });
+  assert.equal(reply["ok"], true, string(reply["error"]));
+});
+
+void test("R2: a failed automatic read-token revocation is retried, and expired entries free their quota", async (t) => {
+  const w = await world({ limits: { readTokenTtl: 150, revokeRetry: 40 } });
+  t.after(w.close);
+  const hash = (token: unknown) => createHash("sha256").update(string(token)).digest("hex");
+  const minted = await w.ask("kanna", { op: "read-token", repo: REPO });
+  w.fake.failRevoke = 2;
+  await sleep(700);
+  assert.equal(w.fake.failRevoke, 0, "the deadline's revocation and one retry failed");
+  assert.ok(w.fake.revoked.includes(hash(minted["token"])), "the next retry revoked it");
+
+  w.fake.tokenLifetime = 400;
+  w.fake.failRevoke = 1_000_000;
+  for (let index = 0; index < 20; index++) assert.equal((await w.ask("kanna", { op: "read-token", repo: REPO }))["ok"], true);
+  assert.match(error(await w.ask("kanna", { op: "read-token", repo: REPO })), /too many read tokens/);
+  await sleep(900);
+  w.fake.failRevoke = 0;
+  w.fake.tokenLifetime = 3600_000;
+  assert.equal((await w.ask("kanna", { op: "read-token", repo: REPO }))["ok"], true, "tokens past their upstream expiry no longer count");
+});
+
+void test("R2: each bot buffers requests in its own share", async (t) => {
+  const w = await world();
+  t.after(w.close);
+  const socketPath = (bot: string) => join(w.root, "agent", bot, "gh.sock");
+  const held = createConnection(socketPath("elma"));
+  t.after(() => { held.destroy(); });
+  await once(held, "connect");
+  held.on("error", () => undefined);
+  held.write(`{"op":"evidence","pad":"${"x".repeat(17 * 1024 * 1024)}`);
+  await sleep(300);
+  const raw = async (bot: string, line: string) => {
+    const socket = createConnection(socketPath(bot));
+    await once(socket, "connect");
+    socket.on("error", () => undefined);
+    let replied = "";
+    socket.setEncoding("utf8").on("data", (chunk: string) => { replied += chunk; });
+    const closed = new Promise((resolve) => { socket.once("close", resolve); });
+    socket.end(line);
+    await closed;
+    return replied;
+  };
+  assert.match(await raw("elma", `{"op":"evidence","pad":"${"x".repeat(2 * 1024 * 1024)}"}\n`), /busy/);
+  assert.equal((await w.ask("lucoa", { op: "whoami" }))["ok"], true, "another bot isn't starved");
+  assert.equal((await w.ask("kanna", { op: "whoami" }))["ok"], true);
+  assert.match(await raw("kanna", `{"op":"whoami","pad":"${"x".repeat(2 * 1024 * 1024)}"}\n`), /too long/);
 });
