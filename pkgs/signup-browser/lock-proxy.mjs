@@ -149,14 +149,17 @@ const later = (ms, signal) => {
 };
 
 let killTimer = null;
+let killAt = 0;
 const armKill = (ms) => {
-  // A later signal may bring the deadline forward; the worker whose timer this
-  // replaces is dropped so only the nearest deadline survives.
+  // A later signal may bring the deadline forward but never push it back, so
+  // signals in quick succession cannot postpone SIGKILL indefinitely.
+  if (killAt && killAt <= Date.now() + ms) return;
   if (killTimer) {
     clearTimeout(killTimer);
     const at = timers.indexOf(killTimer);
     if (at >= 0) timers.splice(at, 1);
   }
+  killAt = Date.now() + ms;
   killTimer = setTimeout(() => {
     try {
       child.kill("SIGKILL");

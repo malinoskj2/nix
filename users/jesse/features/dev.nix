@@ -10,8 +10,9 @@ let
     "--output-dir"
     "${config.xdg.cacheHome}/playwright-mcp"
   ];
-  # Sign-ups and logins run in headed real Chrome through Patchright, not the
-  # headless Playwright Chromium below.
+  # Secret-free sign-ins (SSO, magic links, human takeover) run in headed real
+  # Chrome through Patchright, not the headless Playwright Chromium below.
+  # Accounts with a bot-held password or TOTP go through agent-vault.
   signupMcp = pkgs.signup-browser;
 in
 {

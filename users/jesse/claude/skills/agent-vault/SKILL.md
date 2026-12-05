@@ -1,6 +1,6 @@
 ---
 name: agent-vault
-description: Create or use your bot's website accounts through the host agent vault and brokered browser. Use for sign-up, sign-in, and site TOTP setup when the host owner authorizes the website.
+description: Create or use your bot's website accounts through the host agent vault and brokered browser. Use for every sign-up, sign-in and site TOTP setup that involves a password or TOTP the bot would know, after the host owner grants the website. The signup MCP is only for flows with no bot-held secret (SSO, email or magic-link, sessions the owner sets up by human takeover) and for browsing as an existing signed-in profile.
 ---
 
 # Agent vault
@@ -12,6 +12,11 @@ if you need a website account.
 
 Ask Jesse for a grant before creating an entry. Give him your bot name, the exact
 origin, and the purpose. The broker generates the password.
+
+Every account with a password or TOTP the bot would know goes through the vault, never
+the `signup` MCP. That MCP is only for flows with no bot-held secret (SSO, email or
+magic-link sign-ins, sessions Jesse sets up by taking over its display) and for
+browsing as a profile that is already signed in.
 
 ```sh
 agent-vault create example https://example.com your-account-name

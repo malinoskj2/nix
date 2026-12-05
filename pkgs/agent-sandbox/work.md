@@ -13,4 +13,4 @@ This sandbox runs on the work Mac's NixOS VM (`mac-vm`, aarch64), not on `home`.
 
 ### Account sign-ups and logins
 
-In Claude Code, run `sandbox-display up` and open the `signup` MCP. Reuse its Chrome profile and let the human take over on the display when the site asks for verification.
+The `signup` MCP is only for flows with no password or TOTP the agent would know (SSO, email or magic-link sign-ins, sessions the human sets up on the display) and for browsing as a profile that is already signed in. In Claude Code, run `sandbox-display up` and open it. Reuse its Chrome profile and let the human take over on the display when the site asks for verification.
