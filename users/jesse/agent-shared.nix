@@ -5,6 +5,8 @@ let
     "agent-mail"
     "agent-vault"
     "audio-transcribe"
+    "gpu"
+    "nix-land"
     "qwen-prompt"
     "qwen-uncensored-prompt"
     "youtube-video-summary"

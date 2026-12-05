@@ -33,6 +33,7 @@ in
     ../ssh-key-login.nix
     ../hyprland-desktop
     ../target-sweep.nix
+    ../tmp-sweep.nix
     ../youtube-context
   ];
 

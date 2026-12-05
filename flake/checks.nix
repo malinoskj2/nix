@@ -104,6 +104,7 @@
           ts-lints = self'.packages.ts-lints;
           secrets-unlock = self'.packages.secret.tests.unlock;
           worktree-closeout = self'.packages.worktree-closeout.tests.closeout;
+          tmp-sweep = self'.packages.tmp-sweep.tests.sweep;
           zsh-claude-command = self'.packages.zsh-claude-command.tests.widget;
         }
         // lib.optionalAttrs (system == "x86_64-linux") {

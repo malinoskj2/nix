@@ -59,7 +59,9 @@ in
       laravel-build-jesse = ./skills/laravel-build-jesse;
       laravel-orchestrator = ./skills/laravel-orchestrator;
       laravel-review-jesse = ./skills/laravel-review-jesse;
+      local-models = ./skills/local-models;
       media-gallery = ./skills/media-gallery;
+      orca-worktrees = ./skills/orca-worktrees;
       recommit = ./skills/recommit;
       reddit-answers = ./skills/reddit-answers;
       rust-build-jesse = ./skills/rust-build-jesse;
@@ -80,6 +82,8 @@ in
       agent-mail = ./skills/agent-mail;
       agent-vault = ./skills/agent-vault;
       audio-transcribe = ./skills/audio-transcribe;
+      gpu = ./skills/gpu;
+      nix-land = ./skills/nix-land;
       qwen-prompt = ./skills/qwen-prompt;
       qwen-uncensored-prompt = ./skills/qwen-uncensored-prompt;
       youtube-video-summary = ./skills/youtube-video-summary;

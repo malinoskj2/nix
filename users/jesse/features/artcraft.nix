@@ -17,14 +17,24 @@ let
         ];
         text = ''
           cwd=$(pwd -P)
-          if ! home=$(realpath -e -- "$HOME") ||
-            ! workspace=$(git rev-parse --show-toplevel 2>/dev/null) ||
+          home=$(realpath -e -- "$HOME")
+          if ! workspace=$(git rev-parse --show-toplevel 2>/dev/null) ||
             ! workspace=$(realpath -e -- "$workspace") ||
-            [[ $workspace == / || $home == "$workspace" || $home == "$workspace/"* ]] ||
             [[ $cwd != "$workspace" && $cwd != "$workspace/"* ]]; then
-            printf '%s MCP requires a Git project directory (started in %s).\n' \
-              ${lib.escapeShellArg name} "$PWD" >&2
-            exit 1
+            workspace=$cwd
+          fi
+          case "$workspace/" in
+            /dev/* | /nix/* | /proc/* | /run/* | /sys/* | /tmp/) unsafe=1 ;;
+            *) unsafe= ;;
+          esac
+          # Bot homes and other folders outside Git work as they are; $HOME, its ancestors
+          # and system paths get a private scratch workspace instead of the whole tree.
+          if [[ -n $unsafe || $workspace == / || $home == "$workspace" || $home == "$workspace/"* ]]; then
+            workspace=''${XDG_STATE_HOME:-$home/.local/state}/artcraft-mcp/${name}
+            mkdir -p -- "$workspace"
+            workspace=$(realpath -e -- "$workspace")
+            printf '%s MCP: no project directory in %s, using %s\n' \
+              ${lib.escapeShellArg name} "$PWD" "$workspace" >&2
           fi
           cd -- "$workspace"
         ''

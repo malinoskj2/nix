@@ -29,5 +29,5 @@ Use browser cookies only when the user has authorized that access. Do not
 silently switch accounts, downloaders or paid services.
 
 Report each saved file's absolute host path. Use `audio-transcribe` if a
-transcript was requested. Follow the shared asset-storage rule once the files
-are no longer actively used; preserve original media when archiving.
+transcript was requested. Save into the checkout's `.tmp/` unless asked
+otherwise; the weekly `tmp-sweep` archives files there once they go idle.
