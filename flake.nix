@@ -168,6 +168,7 @@
           "pyghidra-mcp"
           "qwen-prompt"
           "qwen3-tts-python"
+          "reddit-answers"
           "rust-lints"
           "ts-lints"
           "strata"

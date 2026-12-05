@@ -76,6 +76,7 @@
   killall,
   ktx-tools,
   last30days,
+  reddit-answers,
   tiktok-search,
   less,
   lib,
@@ -758,6 +759,7 @@ let
       media-transcribe
       qwen-prompt.opencode
       qwen-prompt
+      reddit-answers
       sandboxSteam
       sandboxSteamGame
       source2viewer-cli
