@@ -8,14 +8,17 @@ import { z } from 'zod'
 import { catalogSchema, fingerprint, retainedSchema, split } from './catalog.ts'
 import type { Catalog, Retained } from './catalog.ts'
 import { launch } from './launch.ts'
+import { knownAliases, parseReference, Preflight, preflightPassed, readinessReport, referenceKey, renderText, summary } from './preflight.ts'
+import type { Catalogs, Reference, Report, Source } from './preflight.ts'
 import { checkPackDestination, publishPack } from './media-write.ts'
+import { scanPython } from './scan.ts'
 import { atomicJson, errorName, hasCode, readJson, statIfPresent, withLock } from './storage.ts'
 import { Sync } from './sync.ts'
 import { cacheModel, cacheTierName, probeModels, sandboxModels, sandboxStores } from './tier-cache.ts'
 import type { SandboxStoreIdentities } from './tier-cache.ts'
 import { stalledExit, Watch } from './transfer.ts'
 
-const usage = `Usage: local-models {sync,import-only,request,status,validate,prune,split,run,probe,publish-pack,cache}
+const usage = `Usage: local-models {sync,import-only,request,status,validate,prune,split,run,probe,publish-pack,cache,preflight}
   --root DIRECTORY       Model root (defaults to MODEL_ROOT)
   --catalog FILE         Override the deployed catalog
   --retained FILE        Override the retained entries
@@ -24,11 +27,14 @@ const usage = `Usage: local-models {sync,import-only,request,status,validate,pru
   run ALIAS... -- CMD    Select and lease model paths under MODEL_LOAD_ROOT
   cache ALIAS --tier scratch|install
                          Copy a ready model into the requested host cache and print its path
-  split SOURCE OUTPUT    Generate consumer and retained catalogs`
+  split SOURCE OUTPUT    Generate consumer and retained catalogs
+  preflight [REF...] [--scan PATH]... [--json] [--source-catalog FILE]
+                         Report whether aliases, Hub repositories or files, URLs and
+                         torchvision weights are catalogued and ready`
 
 const commandSchema = z.enum([
   'sync', 'import-only', 'request', 'status', 'validate', 'prune', 'split', 'run', 'probe', 'publish-pack', 'cache',
-  'sandbox-stores',
+  'sandbox-stores', 'preflight',
 ])
 const readinessSchema = z.object({
   catalogFingerprint: z.string().optional(),
@@ -253,13 +259,86 @@ async function cacheCommand(options: {
   return 0
 }
 
+async function printSandboxStores(catalogPath: string): Promise<number> {
+  const catalog = catalogSchema.parse(await readJson(catalogPath))
+  for (const { name, path, identity } of await sandboxStores(catalog)) print(`${name}\t${path}\t${identity}`)
+  return 0
+}
+
+async function readOptional<T>(path: string, parse: (value: unknown) => T): Promise<T | undefined> {
+  return (await statIfPresent(path)) ? parse(await readJson(path)) : undefined
+}
+
+async function preflight(options: {
+  readonly catalogPath: string
+  readonly retainedPath: string
+  readonly root: string
+  readonly sourceCatalog: string | undefined
+  readonly references: readonly string[]
+  readonly scan: readonly string[]
+  readonly json: boolean
+  readonly separator: number
+  readonly generated: string | undefined
+}): Promise<number> {
+  if (options.separator !== -1 || options.generated !== undefined) throw new Error('Unexpected arguments for preflight')
+  if (!options.references.length && !options.scan.length) throw new Error('preflight needs a reference or --scan PATH')
+  const readinessPath = join(options.root, 'readiness.json')
+  const sourcePath = options.sourceCatalog ?? env['LOCAL_MODELS_SOURCE_CATALOG'] ?? join(homedir(), 'nix/pkgs/local-models/catalog.json')
+  const readiness = await readOptional(readinessPath, (value) => readinessReport.parse(value))
+  const retained = await readOptional(options.retainedPath, (value) => retainedSchema.parse(value))
+  const source = await readOptional(sourcePath, (value) => catalogSchema.parse(value))
+  const catalogs: Catalogs = {
+    deployed: catalogSchema.parse(await readJson(options.catalogPath)),
+    ...(readiness === undefined ? {} : { readiness }),
+    ...(retained === undefined ? {} : { retained }),
+    ...(source === undefined ? {} : { source }),
+  }
+  const checker = new Preflight(catalogs)
+  const aliases = knownAliases(catalogs)
+  const wanted = new Map<string, { reference: Reference; sources: Source[] }>()
+  const want = (reference: Reference, source?: Source): void => {
+    const key = referenceKey(reference)
+    const item = wanted.get(key) ?? { reference, sources: [] }
+    if (source !== undefined && !item.sources.some((s) => s.file === source.file && s.line === source.line)) item.sources.push(source)
+    wanted.set(key, item)
+  }
+  for (const text of options.references) want(parseReference(text, aliases))
+  const scan = options.scan.length ? await scanPython(options.scan) : undefined
+  for (const finding of scan?.findings ?? []) want(finding.reference, { file: finding.file, line: finding.line })
+  const report: Report = {
+    readiness: readiness === undefined ? undefined : { current: checker.readinessCurrent, complete: readiness.complete },
+    results: [...wanted.values()].map(({ reference, sources }) => checker.check(reference, sources)),
+    unresolved: scan?.unresolved ?? [],
+  }
+  if (options.json) {
+    print(JSON.stringify({
+      catalog: options.catalogPath,
+      readinessPath,
+      sourceCatalog: source === undefined ? null : sourcePath,
+      ...report,
+      readiness: report.readiness ?? null,
+      scannedFiles: scan?.files ?? 0,
+      summary: { ...summary(report.results), unresolved: report.unresolved.length },
+      ready: preflightPassed(report),
+    }, null, 2))
+  } else {
+    print(renderText(report))
+  }
+  return preflightPassed(report) ? 0 : 1
+}
+
 function checkCommandOptions(command: z.infer<typeof commandSchema>, options: {
   readonly 'dry-run'?: boolean
   readonly tier?: string
+  readonly scan?: string[]
+  readonly json?: boolean
+  readonly 'source-catalog'?: string
 }): void {
   if (options['dry-run'] && command !== 'prune' && command !== 'publish-pack')
     throw new Error('--dry-run is supported by prune and publish-pack')
   if (options.tier !== undefined && command !== 'cache') throw new Error('--tier is supported by cache')
+  if ((options.scan !== undefined || options.json !== undefined || options['source-catalog'] !== undefined) &&
+      command !== 'preflight') throw new Error('--scan, --json and --source-catalog are supported by preflight')
 }
 
 async function main(): Promise<number> {
@@ -275,6 +354,9 @@ async function main(): Promise<number> {
       'dry-run': { type: 'boolean' },
       generated: { type: 'string' },
       tier: { type: 'string' },
+      scan: { type: 'string', multiple: true },
+      json: { type: 'boolean' },
+      'source-catalog': { type: 'string' },
       help: { type: 'boolean', short: 'h' },
     },
   })
@@ -292,11 +374,14 @@ async function main(): Promise<number> {
   const pending = join(state, 'pending')
   const catalogPath = values.catalog ?? join(root, 'catalog.json')
   const childCommand = separator === -1 ? [] : argv.slice(separator + 1)
-  if (command === 'sandbox-stores') {
-    const catalog = catalogSchema.parse(await readJson(catalogPath))
-    for (const { name, path, identity } of await sandboxStores(catalog)) print(`${name}\t${path}\t${identity}`)
-    return 0
+  if (command === 'preflight') {
+    return preflight({
+      separator, generated: values.generated,
+      catalogPath, root, references: operands, scan: values.scan ?? [], json: values.json ?? false,
+      retainedPath: values.retained ?? join(state, 'retained.json'), sourceCatalog: values['source-catalog'],
+    })
   }
+  if (command === 'sandbox-stores') return printSandboxStores(catalogPath)
   if (command === 'cache') {
     return cacheCommand({
       root, catalogPath, operands, tier: values.tier,
@@ -334,7 +419,7 @@ async function main(): Promise<number> {
 try {
   process.exitCode = await main()
 } catch (error) {
-  const detail = ['run', 'probe', 'publish-pack', 'cache', 'sandbox-stores'].some(command => process.argv.includes(command))
+  const detail = ['run', 'probe', 'publish-pack', 'cache', 'sandbox-stores', 'preflight'].some(command => process.argv.includes(command))
     && error instanceof Error ? error.message : errorName(error)
   log(`local-models: ${detail}`)
   process.exitCode = 2
