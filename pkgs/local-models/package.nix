@@ -20,8 +20,10 @@ buildNpmPackage {
       ./local-models.js
       ./media-write.ts
       ./media-publication.ts
+      ./preflight.ts
       ./prune.ts
       ./reference.ts
+      ./scan.ts
       ./storage.ts
       ./sync.ts
       ./tier-cache.ts

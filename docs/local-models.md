@@ -239,6 +239,71 @@ repository and file. Upstream response bodies, tokens, and request URLs stay
 out of these diagnostics.
 Rotate by replacing the host file and starting a new sync invocation.
 
+## Preflight
+
+Run `local-models preflight` before starting a model job, so a missing model
+shows up before the job instead of partway through it. It reads the deployed
+catalog, `readiness.json` and the Nix repository's catalog, and changes
+nothing. It works on the host and in sandboxes.
+
+```sh
+local-models preflight hy-world-2.0 Qwen/Qwen-Image-Edit-2509 VGG16_Weights.IMAGENET1K_V1
+local-models preflight --scan tools --scan .tmp/hyworld-upstream
+local-models preflight --json --scan . > .tmp/preflight.json
+```
+
+It accepts these references, in any mix:
+
+| Reference | Example |
+| --- | --- |
+| Alias | `sam3-transformers` |
+| Hub repository, with an optional `@revision` and path | `Qwen/Qwen-Image-Edit-2509`, `tencent/HY-World-2.0/HY-WorldMirror-2.0`, `org/repo@<commit>/config.json` |
+| Hub URL | `https://huggingface.co/org/repo/resolve/main/model.safetensors` |
+| Other URL | `https://download.pytorch.org/models/vgg16-397923af.pth` |
+| torchvision weights | `VGG16_Weights.IMAGENET1K_V1`, `torchvision:vgg16.IMAGENET1K_V1` |
+
+A Hub reference matches every alias holding files from that repository, at the
+same commit when it names one, and under the path when it gives one. A URL that
+isn't catalogued matches a catalogued file with the same name, with a note to
+check it. torchvision weights match the alias `torchvision-<arch>-<tag>`, the
+naming the catalog uses for them, such as `torchvision-vgg16-imagenet1k-v1`.
+
+`--scan PATH` reads every `.py` file under each path, skipping virtual
+environments, `site-packages`, `node_modules` and `.git`, and adds what it
+finds: `from_pretrained`, `hf_hub_download` and `snapshot_download` calls,
+`pipeline(model=…)`, `torch.hub.load`, `load_state_dict_from_url` and
+`download_url_to_file`, torchvision `*_Weights.TAG` and `pretrained=True`, and
+LPIPS from torchmetrics or `lpips`, which load torchvision backbones. It
+resolves string literals and same-file string constants, along with assignments
+and keyword defaults whose name mentions a repository or model, and skips
+comments, docstrings and paths that exist locally. Calls whose model comes from
+a variable, a config file or an f-string are listed as unresolved, with their
+file and line: check those by hand. The scan reports every branch of the code,
+so drop findings for paths the job doesn't take. Scan the upstream checkout a
+project runs as well as its own scripts.
+
+Each reference gets one status:
+
+| Status | Meaning | Request |
+| --- | --- | --- |
+| `ready` | A catalogued alias holding it is ready. | None |
+| `pending` | Catalogued, but not ready yet: on `main` but not deployed, or deployed and waiting for a host sync | Switch, or `systemctl --user start local-models-sync.service` on the host |
+| `failed` | The last sync reported the alias missing, blocked or unresolved, with its reason | Fix the cause, such as gated access |
+| `disabled` | The catalog entry has `"enabled": false` | Enable it |
+| `missing` | No catalog entry holds it | Add an entry |
+
+When the readiness report predates the deployed catalog, an alias counts as
+ready only if the report recorded every one of its files at the revision or
+digest the catalog now pins and its dependencies are ready too.
+
+The text output ends with one request listing every reference that isn't
+ready, with where the scan found it, ready to send to Tohru as one message.
+`--json` prints the same results with every source location and unresolved
+call. The command exits 0 when everything is ready, 1 when something isn't,
+and 2 on a usage error or unreadable catalog. `--source-catalog FILE` (or
+`LOCAL_MODELS_SOURCE_CATALOG`) replaces the default
+`~/nix/pkgs/local-models/catalog.json`.
+
 ## Consumer integration
 
 Agent sandboxes mount the model root, the install store, the scratch tier
