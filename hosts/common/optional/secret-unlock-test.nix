@@ -40,7 +40,10 @@ in
       inputs.home-manager.nixosModules.home-manager
     ];
     virtualisation.tpm.enable = true;
-    programs.ssh.startAgent = true;
+    programs.ssh = {
+      startAgent = true;
+      agentTimeout = "10s";
+    };
     home-manager = {
       useGlobalPkgs = true;
       useUserPackages = true;
@@ -49,7 +52,8 @@ in
         home.stateVersion = "25.11";
       };
     };
-    secrets.host.github2-passphrase.owner = "jesse";
+    secrets.host.ssh-passphrase-work-key.owner = "jesse";
+    secrets.host.ssh-passphrase-other-key.owner = "jesse";
     secrets.host.venice-api-key.owner = "jesse";
     # Stands in for the screen locker, which must not unlock.
     security.pam.services.hyprlock = { };
@@ -110,11 +114,20 @@ in
     def pam(service, password, actions="authenticate acct_mgmt open_session"):
         return password_input(password) + f" | timeout 30 pamtester {service} jesse {actions}"
 
+    def as_jesse(command):
+        return (
+            "runuser -u jesse -- env XDG_RUNTIME_DIR=/run/user/$(id -u jesse) "
+            "SSH_AUTH_SOCK=/run/user/$(id -u jesse)/ssh-agent " + command
+        )
+
+    def test_identity(name):
+        return as_jesse(f"ssh-add -T /home/jesse/.ssh/{name}.pub")
+
     def locked():
         machine.fail("test -e /run/secrets-key/key.txt")
         machine.fail("test -e /run/secrets/token")
         machine.fail("test -e /run/secrets/venice-api-key")
-        machine.fail("test -e /run/secrets/github2-passphrase")
+        machine.fail("test -e /run/secrets/ssh-passphrase-work-key")
         machine.fail("systemctl is-active agent-broker-echo.service")
 
     def unlocked():
@@ -175,10 +188,13 @@ in
         machine.fail("grep -q AGE-SECRET-KEY /var/lib/sops-nix/key.sealed")
         machine.succeed(f"printf '%s' {token} | secret add token")
         machine.succeed(f"printf '%s' {venice} | secret add venice-api-key")
-        machine.succeed(f"printf '%s' {ssh_passphrase} | secret add github2-passphrase")
+        machine.succeed(f"printf '%s' {wrong_password} | secret add ssh-passphrase-work-key")
         machine.succeed(
             "runuser -u jesse -- mkdir -m 700 /home/jesse/.ssh",
-            f"runuser -u jesse -- ssh-keygen -q -t ed25519 -N {ssh_passphrase} -f /home/jesse/.ssh/github2",
+            as_jesse(f"ssh-keygen -q -t ed25519 -N {ssh_passphrase} -f /home/jesse/.ssh/work-key"),
+            as_jesse(f"ssh-keygen -q -t ed25519 -N {ssh_passphrase} -f /home/jesse/.ssh/other-key"),
+            as_jesse('ssh-keygen -q -t ed25519 -N "" -f /home/jesse/.ssh/plain-key'),
+            as_jesse('ssh-keygen -q -t ed25519 -N "" -f /home/jesse/manual-key'),
         )
         machine.succeed("secret apply")
         unlocked()
@@ -228,14 +244,36 @@ in
         journal = machine.succeed("journalctl -b -o cat")
         assert old_password not in journal
 
-    with subtest("login loads the encrypted GitHub key into the session agent"):
-        machine.succeed("test \"$(stat -c '%U %a' /run/secrets/github2-passphrase)\" = 'jesse 400'")
-        machine.wait_until_succeeds(
-            "runuser -u jesse -- env SSH_AUTH_SOCK=/run/user/$(id -u jesse)/ssh-agent "
-            "ssh-add -T /home/jesse/.ssh/github2.pub"
-        )
-        machine.fail('runuser -u jesse -- ssh-keygen -y -P "" -f /home/jesse/.ssh/github2')
-        assert ssh_passphrase not in machine.succeed("journalctl -b -o cat")
+    with subtest("login loads plain keys and skips encrypted keys without a matching secret"):
+        machine.wait_until_succeeds(test_identity("plain-key"))
+        machine.fail(test_identity("other-key"))
+        machine.fail(test_identity("work-key"))
+        machine.succeed("test \"$(stat -c '%U %a' /run/secrets/ssh-passphrase-work-key)\" = 'jesse 400'")
+        machine.wait_until_succeeds(as_jesse("systemctl --user is-failed ssh-key-login@work-key.path"))
+
+    with subtest("a corrected secret can be applied and the loader rearmed"):
+        machine.succeed(f"printf '%s' {ssh_passphrase} | secret rotate ssh-passphrase-work-key")
+        machine.succeed("secret apply")
+        machine.succeed(as_jesse("systemctl --user reset-failed ssh-key-login@work-key.path ssh-key-login@work-key.service"))
+        machine.succeed(as_jesse("systemctl --user start ssh-key-login@work-key.path"))
+        machine.wait_until_succeeds(test_identity("work-key"))
+        machine.succeed(test_identity("plain-key"))
+        machine.fail(test_identity("other-key"))
+        machine.fail(as_jesse('ssh-keygen -y -P "" -f /home/jesse/.ssh/work-key'))
+        journal = machine.succeed("journalctl -b -o cat")
+        assert ssh_passphrase not in journal and wrong_password not in journal
+
+    with subtest("deploying a new passphrase loads its key in the running session"):
+        machine.succeed(f"printf '%s' {ssh_passphrase} | secret add ssh-passphrase-other-key")
+        machine.succeed("secret apply")
+        machine.wait_until_succeeds(test_identity("other-key"), timeout=25)
+
+    with subtest("auto-loaded identities outlive the agent default"):
+        manual_key = "/home/jesse/manual-key"
+        signed = as_jesse(f"ssh-add -T {manual_key}.pub")
+        machine.succeed(as_jesse(f"ssh-add {manual_key}") + " && " + signed)
+        machine.wait_until_succeeds("! " + signed, timeout=40)
+        machine.succeed(test_identity("work-key"), test_identity("other-key"), test_identity("plain-key"))
 
     with subtest("the user's own passwd rewraps the key"):
         before = inode("/var/lib/sops-nix/key.sealed")

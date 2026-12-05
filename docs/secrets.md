@@ -287,32 +287,50 @@ your scrollback. It needs the secrets unlocked, reads nothing from
    stays undeployed until you add it and apply.
 4. Back the file up.
 
-### The GitHub SSH key
+### SSH keys at login
 
-On `home`, the SSH agent loads `~/.ssh/github2` once login deploys the
-`github2-passphrase` secret. The private key on disk stays passphrase-encrypted.
-The agent keeps the loaded key in memory until it exits or you remove the key.
-`secret lock` withdraws the passphrase. Run `ssh-add -d ~/.ssh/github2` if you
-also want to remove the key from the running agent.
+On `home`, login loads private keys from `~/.ssh` into the SSH agent. Keys
+with a passphrase load when their secret is deployed. Keys without a
+passphrase load at login. Each encrypted private key stays encrypted on disk.
+Auto-loaded keys have a 52-week lifetime, effectively for the session.
+Manually added keys have a 24-hour default lifetime.
 
-After the configuration is active, run these commands on `home` as jesse.
-`secret add` asks for the existing passphrase of `~/.ssh/github2` twice without
-echoing it. If the store is locked, run `secret unlock` first and enter your
-login password.
+Declare each passphrase as `secrets.host.ssh-passphrase-<keyfile>.owner = "jesse"`
+in [`hosts/home/configuration.nix`](../hosts/home/configuration.nix). Use the
+private key's filename, such as `github2`. If the filename starts with `sha256-`
+or contains any character outside `A-Z`, `a-z`, `0-9`, `_`, and `-`, replace the
+filename in the secret name with `sha256-` followed by its SHA-256 hex digest.
+For example, get the digest of `work.key` with `printf '%s' work.key | sha256sum`.
+
+On `home`, run `secret unlock` first if the store is locked. Run `secret add`
+with the declared secret name and enter that key's current passphrase at
+both hidden prompts. After the declaration is active, apply and check the
+agent's keys. The commands for `github2` are below.
 
 ```sh
-secret add github2-passphrase
+secret add ssh-passphrase-github2
 secret apply
 ssh-add -l
 ```
 
-If loading fails, check `journalctl --user -u ssh-key-login.service`. After
-fixing the problem, rearm the watcher to run the loader again.
+If you previously added `github2-passphrase`, enter the same passphrase when
+adding `ssh-passphrase-github2`. After verifying the key loaded, run
+`secret remove github2-passphrase` and `secret apply` to remove the old entry.
+
+If an encrypted key fails to load, check its journal. For `github2`, run
+`journalctl --user -u ssh-key-login@github2.service`. To correct a passphrase,
+run `secret rotate` with its secret name and enter the correct value at the
+hidden prompts. Deploy it and rearm that key's watcher. Use the secret name
+without `ssh-passphrase-` as the unit instance.
 
 ```sh
-systemctl --user reset-failed ssh-key-login.path ssh-key-login.service
-systemctl --user start ssh-key-login.path
+secret apply
+systemctl --user reset-failed ssh-key-login@github2.path ssh-key-login@github2.service
+systemctl --user start ssh-key-login@github2.path
 ```
+
+`secret lock` withdraws the passphrase. Run `ssh-add -d ~/.ssh/github2` if you
+also want to remove that key from the running agent.
 
 ### The Venice API key
 

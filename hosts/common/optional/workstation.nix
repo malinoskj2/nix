@@ -13,6 +13,7 @@
   programs = {
     ssh = {
       startAgent = true;
+      agentTimeout = "24h";
       extraConfig = ''
         AddKeysToAgent yes
       '';
