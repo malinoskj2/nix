@@ -208,13 +208,20 @@ check_obstructions() {
   [[ -n $main_wt ]] || return 0
   while IFS= read -r -d '' path; do
     if [[ -e $main_wt/$path || -L $main_wt/$path ]]; then
+      # A tracked directory the landing replaces with a file goes away cleanly, unless it
+      # also holds untracked or ignored content.
+      if [[ -d $main_wt/$path && ! -L $main_wt/$path ]] &&
+        [[ $(git -C "$repo" --literal-pathspecs ls-tree --full-tree --format='%(objecttype)' "$main_old" -- "$path") == tree ]] &&
+        [[ -z $(git -C "$main_wt" --literal-pathspecs ls-files --others --directory -- "$path/") ]]; then
+        continue
+      fi
       blocked+=("$path")
       continue
     fi
     parent=$(dirname -- "$path")
     while [[ $parent != . ]]; do
       if [[ -L $main_wt/$parent || (-e $main_wt/$parent && ! -d $main_wt/$parent) ]] &&
-        [[ -z $(git -C "$repo" ls-tree --full-tree "$main_old" -- "$parent") ]]; then
+        [[ -z $(git -C "$repo" --literal-pathspecs ls-tree --full-tree "$main_old" -- "$parent") ]]; then
         blocked+=("$parent")
         break
       fi

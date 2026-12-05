@@ -216,6 +216,40 @@ obstructed eval 'echo valuable >proj/d'
 grep -q 'in the way: d;' stderr
 [[ $(<proj/d) == valuable ]]
 
+# A tracked directory replaced by a file, and a tracked file replaced by a directory, land;
+# untracked or ignored content inside the replaced directory still stops the landing.
+replace_paths() {
+  setup
+  mkdir proj/d
+  echo tracked >proj/d/x
+  echo tracked >proj/e
+  echo junk >proj/.gitignore
+  git -C proj add -A
+  git -C proj commit --quiet -m 'add d/x and e'
+  git -C proj push --quiet origin main
+  git -C proj switch --quiet -c feature main
+  git -C proj rm --quiet -r d e
+  echo replacement >proj/d
+  mkdir proj/e
+  echo inside >proj/e/x
+  git -C proj add -A
+  git -C proj commit --quiet -m 'swap d and e'
+  git -C proj switch --quiet main
+  old_main=$(sha main)
+}
+replace_paths
+expect LANDED proj feature --expect "$(sha feature)"
+[[ $(<proj/d) == replacement && $(<proj/e/x) == inside ]]
+[[ -z $(git -C proj status --porcelain) ]]
+for leftover in extra junk; do
+  replace_paths
+  echo valuable >"proj/d/$leftover"
+  expect 'FAILED update-main untracked or ignored files' proj feature --expect "$(sha feature)"
+  grep -q 'in the way: d;' stderr
+  [[ $(<"proj/d/$leftover") == valuable && $(sha main) == "$old_main" ]]
+  [[ $(git -C origin.git rev-parse main) == "$old_main" ]]
+done
+
 # A file that appears after the push stops only the local update; once it is moved aside,
 # a rerun fast-forwards the local main to the pushed landing.
 setup
