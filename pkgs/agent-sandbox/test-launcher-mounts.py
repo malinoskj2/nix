@@ -358,6 +358,73 @@ class LauncherMounts(unittest.TestCase):
         ]
         self.assertEqual(writable, sorted(map(str, expected)))
 
+    def test_branch_prefixes_keep_a_read_only_anchor(self):
+        _, volumes = self.launched()
+        heads = self.nix / ".git/refs/heads"
+        for prefix in ("fix", "malinoskj2"):
+            keep = heads / prefix / ".sandbox-mount"
+            with self.subTest(prefix=prefix):
+                self.assertTrue(keep.is_dir())
+                self.assertEqual(volumes[str(keep)], (str(keep), True))
+        self.assertEqual(self.git("-C", str(self.nix), "refs", "verify").returncode, 0)
+
+    def test_commit_after_the_host_packs_every_loose_branch(self):
+        _, volumes = self.launched()
+        prefix = self.nix / ".git/refs/heads/malinoskj2"
+        inode = prefix.stat().st_ino
+        self.git("-C", str(self.nix), "pack-refs", "--all")
+        self.assertFalse((prefix / "feature").exists())
+        # A running sandbox keeps the mounted inode, so the directory must survive the pack.
+        self.assertEqual(prefix.stat().st_ino, inode)
+        self.apply_nix_mounts(volumes)
+        (self.worktree / "file").write_text("change\n")
+        self.git("add", "file", cwd=self.worktree)
+        self.git("commit", "-q", "-m", "change", cwd=self.worktree)
+        head = self.git("rev-parse", "HEAD", cwd=self.worktree).stdout
+        self.assertEqual((prefix / "feature").read_text(), head)
+        self.assertEqual(prefix.stat().st_ino, inode)
+
+    def test_refuses_a_branch_prefix_holding_anything_but_plain_refs(self):
+        heads = self.nix / ".git/refs/heads"
+        evil = heads / "malinoskj2/evil"
+        anchor = heads / "malinoskj2/.sandbox-mount"
+
+        def nested_symref():
+            (heads / "fix/a").mkdir()
+            (heads / "fix/a/b").write_text("ref: refs/heads/main\n")
+
+        def symlinked_anchor():
+            if anchor.is_dir():
+                anchor.rmdir()
+            anchor.symlink_to("../..")
+
+        planted = {
+            "symlinked ref": lambda: evil.symlink_to("../main"),
+            "symbolic ref": lambda: evil.write_text("ref: refs/heads/main\n"),
+            "nested symbolic ref": nested_symref,
+            "fifo": lambda: os.mkfifo(evil),
+            "symlinked anchor": symlinked_anchor,
+        }
+        for name, plant in planted.items():
+            with self.subTest(name):
+                plant()
+                result = self.launch()
+                self.assertEqual(result.returncode, 2, result.stderr)
+                self.assertIn("refusing to start", result.stderr)
+                self.assertFalse((self.log / "create").exists())
+                for path in (evil, anchor, heads / "fix/a/b"):
+                    if (
+                        path.is_symlink()
+                        or path.is_file()
+                        or stat.S_ISFIFO(os.lstat(path).st_mode if os.path.lexists(path) else 0)
+                    ):
+                        path.unlink()
+                if (heads / "fix/a").is_dir():
+                    (heads / "fix/a").rmdir()
+                result = self.launch()
+                self.assertEqual(result.returncode, 0, result.stderr)
+                (self.log / "create").unlink()
+
     def test_symlinked_ref_prefix_is_not_mounted(self):
         (self.nix / ".git/refs/heads/evil").symlink_to("../..")
         _, volumes = self.launched()
@@ -1257,20 +1324,29 @@ sys.exit(subprocess.run([{shutil.which("rmdir")!r}, *sys.argv[1:]]).returncode)
         self.assertEqual(self.token(steam), "access-steam")
         self.assertEqual(list((data / "credential-staging").iterdir()), [])
 
-    def test_git_within_the_mounts(self):
-        _, volumes = self.launched()
-        writable = {
-            Path(target)
+    def apply_nix_mounts(self, volumes):
+        """Make everything under ~/nix read-only that the innermost mount covering it leaves read-only."""
+        mounts = {
+            Path(target): readonly
             for target, (_, readonly) in volumes.items()
-            if target.startswith(f"{self.nix}/") and not readonly
+            if Path(target) == self.nix or target.startswith(f"{self.nix}/")
         }
+
+        def readonly(path):
+            covering = [target for target in mounts if target == path or target in path.parents]
+            return mounts[max(covering, key=lambda target: len(target.parts))]
+
         for path, dirs, files in os.walk(self.nix):
-            if any(Path(path) == target or target in Path(path).parents for target in writable):
+            if not readonly(Path(path)):
                 continue
             for name in files:
                 file = Path(path, name)
                 file.chmod(file.stat().st_mode & ~(stat.S_IWUSR | stat.S_IWGRP | stat.S_IWOTH))
             Path(path).chmod(0o555)
+
+    def test_git_within_the_mounts(self):
+        _, volumes = self.launched()
+        self.apply_nix_mounts(volumes)
         cwd = self.worktree
         git = self.nix / ".git"
         packed_refs = (git / "packed-refs").read_bytes()

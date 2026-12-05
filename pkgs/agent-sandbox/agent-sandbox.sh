@@ -222,10 +222,34 @@ nix_repo_mounts() {
   done < <(sed -nE 's|^[0-9a-f]{40} refs/heads/([^/]+)/.*|\1|p' "$git/packed-refs" 2>/dev/null | sort -u)
   for dir in "$git/objects" "$git/logs" "$git/worktrees" "$git/refs/remotes" "$git/refs/tags" "$git"/refs/heads/*/; do
     dir=${dir%/}
-    if plain_dir "$dir"; then
+    plain_dir "$dir" || continue
+    if [[ $dir == "$git"/refs/heads/* ]]; then
+      branch_prefix_mount "$dir"
+    else
       args+=(--volume "$dir:$dir")
     fi
   done
+}
+
+# Host git reads through a symlinked ref and writes through a symbolic one, so a sandbox could
+# plant either to aim a host-side update elsewhere.
+branch_prefix_mount() {
+  local dir=$1 keep=$1/.sandbox-mount odd
+  odd=$(find "$dir" -mindepth 1 ! -type f ! -type d -print -quit)
+  [[ -n $odd ]] || odd=$(grep -rlm1 -- '^ref:' "$dir" || true)
+  if [[ -n $odd ]]; then
+    echo "agent-sandbox: refusing to start: ${odd%%$'\n'*} is not a plain ref; remove it on the host" >&2
+    exit 2
+  fi
+  # pack-refs removes a prefix directory once it packs its last loose ref, leaving running
+  # sandboxes on a deleted inode. Git never names or removes a dot directory, and the read-only
+  # mount keeps sandboxes from removing it.
+  [[ -e $keep || -L $keep ]] || mkdir "$keep"
+  if ! plain_dir "$keep"; then
+    echo "agent-sandbox: refusing to start: $keep is not a plain directory" >&2
+    exit 2
+  fi
+  args+=(--volume "$dir:$dir" --volume "$keep:$keep:ro")
 }
 
 copy_if_newer() {
