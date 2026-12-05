@@ -450,6 +450,7 @@ dependencies = [
  "clippy_utils",
  "dylint_linting",
  "dylint_testing",
+ "getopts",
  "thiserror 2.0.21",
 ]
 

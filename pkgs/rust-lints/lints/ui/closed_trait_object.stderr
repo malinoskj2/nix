@@ -1,0 +1,11 @@
+warning: `dyn Shape` dispatches over a closed set of 2 implementations
+  --> $DIR/closed_trait_object.rs:1:7
+   |
+LL | trait Shape {
+   |       ^^^^^
+   |
+   = help: model the set as an enum, or export the trait if callers supply implementations
+   = note: `#[warn(closed_trait_object)]` on by default
+
+warning: 1 warning emitted
+

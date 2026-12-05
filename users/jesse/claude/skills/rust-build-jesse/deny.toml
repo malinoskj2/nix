@@ -2,8 +2,8 @@
 #
 # Bans apply to the whole dependency graph. When a dependency legitimately pulls in a
 # banned crate, list that dependency in the entry's `wrappers` rather than dropping the
-# ban. Crates that maintained libraries commonly depend on (libc, nix, chrono, nom,
-# getopts, dirs, directories) are review preferences, not bans.
+# ban. Preferences over crates that maintained libraries commonly depend on (nix, chrono,
+# nom, getopts, dirs, directories) are rust-lints' `dispreferred_crate` lint instead.
 
 [bans]
 deny = [
