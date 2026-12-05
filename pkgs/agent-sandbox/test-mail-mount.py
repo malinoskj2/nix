@@ -39,10 +39,11 @@ class MailBotTest(unittest.TestCase):
     def test_mounts_only_the_current_bots_directories(self):
         mail = self.home / "mail"
         vault = self.home / "vault"
+        github = self.home / "github"
         config = self.home / "egress.json"
-        config.write_text(json.dumps({"sandbox": {"mail": str(mail), "vault": str(vault)}}))
+        config.write_text(json.dumps({"sandbox": {"mail": str(mail), "vault": str(vault), "github": str(github)}}))
         for name in ("elma", "qa-2"):
-            for root in (mail, vault):
+            for root in (mail, vault, github):
                 (root / name).mkdir(parents=True)
 
         def mounts(workdir):
@@ -62,7 +63,14 @@ class MailBotTest(unittest.TestCase):
 
         self.assertEqual(
             mounts(self.bots / "qa-2"),
-            ["--volume", f"{mail}/qa-2:/run/agent-mail:ro", "--volume", f"{vault}/qa-2:/run/agent-vault:ro"],
+            [
+                "--volume",
+                f"{mail}/qa-2:/run/agent-mail:ro",
+                "--volume",
+                f"{vault}/qa-2:/run/agent-vault:ro",
+                "--volume",
+                f"{github}/qa-2:/run/agent-github:ro",
+            ],
         )
         self.assertEqual(mounts(self.bots / "kanna" / "workspaces" / "x"), [""])
         self.assertEqual(mounts(self.bots / "Bad_Name"), [""])

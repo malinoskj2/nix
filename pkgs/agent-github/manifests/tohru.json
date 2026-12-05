@@ -1,0 +1,19 @@
+{
+  "name": "tohru-bot",
+  "url": "https://github.com/malinoskj2",
+  "description": "Tohru, coordinator in the Orca agent team. Acts only through the owner's host broker.",
+  "public": false,
+  "hook_attributes": {
+    "url": "https://example.invalid/unused",
+    "active": false
+  },
+  "default_events": [],
+  "default_permissions": {
+    "contents": "write",
+    "pull_requests": "write",
+    "issues": "write",
+    "checks": "read",
+    "statuses": "read",
+    "actions": "read"
+  }
+}

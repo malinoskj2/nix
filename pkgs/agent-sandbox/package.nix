@@ -1,5 +1,6 @@
 {
   agent-mail,
+  agent-github,
   agent-vault,
   agent-push,
   media-inspect,
@@ -473,6 +474,7 @@ let
           AGENT_SANDBOX_EGRESS = "1";
           AGENT_PUSH_SOCKET = "/run/agent-push/push.sock";
           AGENT_MAIL_SOCKET = "/run/agent-mail/mail.sock";
+          AGENT_GITHUB_SOCKET = "/run/agent-github/gh.sock";
         }
       )
     )
@@ -702,6 +704,7 @@ let
       redis
       ripgrep
       agent-mail.client
+      agent-github.client
       agent-vault
       agent-push.client
       media-inspect

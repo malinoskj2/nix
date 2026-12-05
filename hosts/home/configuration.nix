@@ -73,6 +73,17 @@ in
       enable = true;
       viewers = [ "jesse" ];
     };
+    github = {
+      enable = true;
+      evidence.repo = "malinoskj2/agent-evidence";
+      bots = {
+        tohru = { };
+        kanna = { };
+        elma = { };
+        lucoa = { };
+        chad = { };
+      };
+    };
     mail = {
       enable = true;
       ownerAddresses = [ "jesse@malinoskj2.dev" ];

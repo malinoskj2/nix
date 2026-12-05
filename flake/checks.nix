@@ -75,6 +75,7 @@
             expected = pkgs.writeText "gpu-undervolt-test-expected.json" "{}";
           };
           agent-egress = self'.packages.agent-egress.tests.egress;
+          agent-github = self'.packages.agent-github.tests.github;
           agent-mail = self'.packages.agent-mail.tests.mail;
           media-inspect = self'.packages.media-inspect.tests.redaction;
           agent-push = self'.packages.agent-push.tests.push;

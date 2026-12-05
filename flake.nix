@@ -130,6 +130,7 @@
           "agent-sandbox"
           "arxiv-mcp-server"
           "agent-egress"
+          "agent-github"
           "agent-mail"
           "agent-vault"
           "agent-push"

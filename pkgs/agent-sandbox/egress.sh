@@ -24,7 +24,7 @@ egress_control() {
 }
 
 # The bot whose home is exactly the workdir, with no symlink in the way. Workers, including the
-# ones bots start in workspaces under their homes, get no mailbox.
+# ones bots start in workspaces under their homes, get no mailbox or GitHub identity.
 mail_bot() {
   local bots name dir
   bots=$(cd "$HOME/.orca/bots" 2>/dev/null && pwd -P) || return 1
@@ -38,15 +38,19 @@ mail_bot() {
 }
 
 bot_socket_mounts() {
-  local mail vault bot
+  local mail vault github bot
   bot=$(mail_bot) || return 0
   mail=$(jq -r '.sandbox.mail // empty' "$egress_config")
   vault=$(jq -r '.sandbox.vault // empty' "$egress_config")
+  github=$(jq -r '.sandbox.github // empty' "$egress_config")
   if [[ -n $mail && -d $mail/$bot ]]; then
     egress_args+=(--volume "$mail/$bot:/run/agent-mail:ro")
   fi
   if [[ -n $vault && -d $vault/$bot ]]; then
     egress_args+=(--volume "$vault/$bot:/run/agent-vault:ro")
+  fi
+  if [[ -n $github && -d $github/$bot ]]; then
+    egress_args+=(--volume "$github/$bot:/run/agent-github:ro")
   fi
 }
 
