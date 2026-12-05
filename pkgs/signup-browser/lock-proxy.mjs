@@ -132,33 +132,72 @@ child.stdout.on("data", (chunk) => {
   });
 });
 
-child.stdout.on("end", () => process.stdout.end());
 
-// The client went away: let the child finish, and release only when it is gone.
-// Release before that and the next chat opens Chrome on a profile still in use.
-process.stdin.on("end", () => {
-  if (closing) return;
+// One bounded shutdown for both ends: EOF asks the child politely, a signal does
+// the same immediately, and either way the child is escalated and the lock is
+// only released once it is actually gone.
+const timers = [];
+
+const later = (ms, signal) => {
+  const timer = setTimeout(() => {
+    try {
+      child.kill(signal);
+    } catch {}
+  }, ms);
+  timer.unref();
+  timers.push(timer);
+};
+
+let killTimer = null;
+const armKill = (ms) => {
+  // A later signal may bring the deadline forward; the worker whose timer this
+  // replaces is dropped so only the nearest deadline survives.
+  if (killTimer) {
+    clearTimeout(killTimer);
+    const at = timers.indexOf(killTimer);
+    if (at >= 0) timers.splice(at, 1);
+  }
+  killTimer = setTimeout(() => {
+    try {
+      child.kill("SIGKILL");
+    } catch {}
+  }, ms);
+  killTimer.unref();
+  timers.push(killTimer);
+};
+
+const shutdown = ({ signal }) => {
+  if (closing) {
+    // A signal after EOF still has to be able to finish a hung child.
+    if (signal) {
+      later(0, signal);
+      armKill(1_000);
+    }
+    return;
+  }
   closing = true;
   try {
     child.stdin.end();
   } catch {}
-});
+  if (signal) {
+    later(0, signal);
+    armKill(killGraceMs);
+  } else {
+    later(killGraceMs, "SIGTERM");
+    armKill(killGraceMs * 2);
+  }
+};
 
-for (const signal of ["SIGTERM", "SIGINT", "SIGHUP"]) {
-  process.on(signal, () => {
-    if (closing) return;
-    closing = true;
-    child.kill("SIGTERM");
-    const escalate = setTimeout(() => {
-      try {
-        child.kill("SIGKILL");
-      } catch {}
-    }, killGraceMs);
-    escalate.unref();
-  });
+process.stdin.on("end", () => shutdown({ signal: null }));
+
+for (const name of ["SIGTERM", "SIGINT", "SIGHUP"]) {
+  process.on(name, () => shutdown({ signal: name }));
 }
 
+child.stdout.on("end", () => process.stdout.end());
+
 child.on("exit", () => {
+  for (const timer of timers) clearTimeout(timer);
   release();
   process.exit(0);
 });
