@@ -93,9 +93,24 @@ branch feature commit_file b b 'add b'
 reviewed=$(sha feature)
 expect "LANDED $reviewed" proj feature --expect "$reviewed"
 
-# Landed already.
-expect 'FAILED preflight' proj feature --expect "$reviewed"
-grep -q 'already in main' stderr
+# A rerun of a finished landing reports it again and changes nothing.
+expect "LANDED $reviewed" proj feature --expect "$reviewed"
+grep -q 'already landed' stderr
+[[ $(sha main) == "$reviewed" ]]
+
+# Content that lives only in a merge commit would be flattened away, so merges are refused.
+setup
+git -C proj switch --quiet -c side main
+commit_file side side 'add side'
+git -C proj switch --quiet -c feature main
+git -C proj merge --quiet --no-ff side -m 'merge side'
+echo 'merge only' >proj/merge-only
+git -C proj add merge-only
+git -C proj commit --quiet --amend --no-edit
+git -C proj switch --quiet main
+old_main=$(sha main)
+expect 'FAILED rebase the reviewed range holds 1 merge commit(s)' proj feature --expect "$(sha feature)"
+[[ $(sha main) == "$old_main" && $(git -C origin.git rev-parse main) == "$old_main" ]]
 
 # The reviewed SHA must match the ref.
 setup
@@ -176,6 +191,52 @@ branch feature commit_file b b 'add b'
 git -C proj switch --quiet --detach
 expect LANDED proj feature --expect "$(sha feature)"
 [[ $(git -C origin.git rev-parse main) == "$(sha main)" ]]
+
+# Untracked or ignored files where the landing puts files are refused before the push and kept.
+obstructed() {
+  setup
+  branch feature eval 'commit_file b b "add b"; mkdir -p proj/d; commit_file d/x x "add d/x"'
+  old_main=$(sha main)
+  "$@"
+  expect 'FAILED update-main untracked or ignored files' proj feature --expect "$(sha feature)"
+  [[ $(sha main) == "$old_main" && $(git -C origin.git rev-parse main) == "$old_main" ]]
+}
+obstructed eval 'echo valuable >proj/b'
+grep -q 'in the way: b;' stderr
+[[ $(<proj/b) == valuable ]]
+ignored_b() {
+  commit_file .gitignore b 'ignore b'
+  git -C proj push --quiet origin main
+  echo valuable >proj/b
+  old_main=$(sha main)
+}
+obstructed ignored_b
+[[ $(<proj/b) == valuable ]]
+obstructed eval 'echo valuable >proj/d'
+grep -q 'in the way: d;' stderr
+[[ $(<proj/d) == valuable ]]
+
+# A file that appears after the push stops only the local update; once it is moved aside,
+# a rerun fast-forwards the local main to the pushed landing.
+setup
+branch feature commit_file b b 'add b'
+reviewed=$(sha feature)
+advance_origin eval 'echo c >other/c; git -C other add c; git -C other commit --quiet -m "add c"'
+old_main=$(sha main)
+git config --global hook.betterleaks-push-gate.command "echo valuable >$root/proj/b; true"
+expect 'FAILED update-main pushed' proj feature --expect "$reviewed"
+git config --global hook.betterleaks-push-gate.command true
+grep -q 'run repo-land again to fast-forward local main' stderr
+pushed=$(git -C origin.git rev-parse main)
+[[ $pushed != "$reviewed" && $(git -C origin.git log -1 --format=%s main) == 'add b' ]]
+[[ $(sha main) == "$old_main" && $(<proj/b) == valuable ]]
+expect "FAILED update-main $pushed is on origin/main, but untracked" proj feature --expect "$reviewed"
+[[ $(<proj/b) == valuable ]]
+mv proj/b saved-b
+expect "LANDED $pushed" proj feature --expect "$reviewed"
+[[ $(sha main) == "$pushed" && $(<proj/b) == b && -f proj/c ]]
+[[ $(git -C origin.git rev-parse main) == "$pushed" ]]
+rm saved-b
 
 # A dirty main checkout is refused before the push.
 setup

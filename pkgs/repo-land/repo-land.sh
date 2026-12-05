@@ -9,7 +9,10 @@ fetches the remote, rebases the commits between main and <ref> onto the
 current main in a temporary clone, refuses unless `git range-diff` shows
 every reviewed patch unchanged, runs the test command in the clone, then
 pushes main (through the Betterleaks push gate) when the repository has the
-remote and fast-forwards the local main.
+remote and fast-forwards the local main. The reviewed range must be linear:
+merge commits are refused. Untracked or ignored files where the landing puts
+files are never overwritten and stop it before the push. When the landing is
+already on the remote main, a rerun only fast-forwards the local main.
 
 <repo> is the main checkout of a repository that passes git-repo-guard. <ref>
 must resolve to <reviewed-sha>, after the fetch. The nix repository lands
@@ -185,7 +188,92 @@ for candidate in "refs/heads/$ref" "$ref"; do
 done
 [[ -n $ref_sha ]] || fail preflight "cannot resolve $ref to a commit"
 [[ $ref_sha == "$expected_sha" ]] || fail preflight "expected reviewed commit $expected_sha, found $ref_sha at $ref"
-git -C "$repo" merge-base --is-ancestor "$expected_sha" "$base" && fail preflight "$ref is already in $onto"
+main_wt=$(git -C "$repo" worktree list --porcelain | awk -v b="branch refs/heads/$onto" '/^worktree /{w=substr($0,10)} $0==b{print w}')
+# pre and post wrap update-main failures once the push has published the landing.
+pre='' post=''
+check_main() {
+  if [[ -n $main_wt && $main_wt != "$repo" ]]; then
+    fail update-main "$pre$onto is checked out in $main_wt, not $repo$post"
+  fi
+  if [[ -n $main_wt && -n $(git -C "$main_wt" status --porcelain --untracked-files=no) ]]; then
+    fail update-main "$pre$onto is checked out with uncommitted changes in $main_wt$post"
+  fi
+  [[ $(git -C "$repo" rev-parse "refs/heads/$onto") == "$main_old" ]] ||
+    fail update-main "${pre}local $onto moved during the landing$post"
+}
+
+# Checking out the target must never overwrite an untracked or ignored file.
+check_obstructions() {
+  local target=$1 path parent out blocked=()
+  [[ -n $main_wt ]] || return 0
+  while IFS= read -r -d '' path; do
+    if [[ -e $main_wt/$path || -L $main_wt/$path ]]; then
+      blocked+=("$path")
+      continue
+    fi
+    parent=$(dirname -- "$path")
+    while [[ $parent != . ]]; do
+      if [[ -L $main_wt/$parent || (-e $main_wt/$parent && ! -d $main_wt/$parent) ]] &&
+        [[ -z $(git -C "$repo" ls-tree --full-tree "$main_old" -- "$parent") ]]; then
+        blocked+=("$parent")
+        break
+      fi
+      parent=$(dirname -- "$parent")
+    done
+  done < <(git -C "$repo" diff -z --name-only --no-renames --diff-filter=A "$main_old" "$target")
+  if ((${#blocked[@]})); then
+    fail update-main "${pre}untracked or ignored files in $main_wt are in the way: $(printf '%s, ' "${blocked[@]:0:10}" | sed 's/, $//'); move them aside$post"
+  fi
+  out=$(git -C "$main_wt" read-tree -n -m -u "$main_old" "$target" 2>&1) ||
+    fail update-main "${pre}$onto cannot be checked out in $main_wt: ${out//$'\n'/; }$post"
+}
+
+fast_forward() {
+  local target=$1
+  check_main
+  check_obstructions "$target"
+  if [[ -n $main_wt ]]; then
+    git -C "$main_wt" merge --ff-only --no-overwrite-ignore --quiet "$target" >>"$log" 2>&1 ||
+      fail update-main "${pre}cannot fast-forward $onto in $main_wt$post"
+  else
+    git -C "$repo" update-ref -m "repo-land: $ref" "refs/heads/$onto" "$target" "$main_old" ||
+      fail update-main "${pre}local $onto moved during the landing$post"
+  fi
+  [[ $(git -C "$repo" rev-parse "refs/heads/$onto") == "$target" ]] ||
+    fail update-main "$onto is not $target after the update; something else moved it"
+}
+
+# A landing already on the remote main, from an earlier run whose local update failed or from
+# no rebase at all: only the local main is left to move.
+record=$log_dir/landed/$expected_sha
+landed_before=''
+if [[ -f $record ]]; then
+  read -r landed_before <"$record" || landed_before=''
+  if ! [[ $landed_before =~ ^([0-9a-f]{40}|[0-9a-f]{64})$ ]] ||
+    ! git -C "$repo" merge-base --is-ancestor "$landed_before" "$base" 2>/dev/null; then
+    landed_before=''
+  fi
+fi
+if [[ -z $landed_before ]] && git -C "$repo" merge-base --is-ancestor "$expected_sha" "$base"; then
+  landed_before=$expected_sha
+fi
+if [[ -n $landed_before ]]; then
+  if git -C "$repo" merge-base --is-ancestor "$landed_before" "$main_old"; then
+    say "$ref already landed as $landed_before"
+    echo "LANDED $landed_before"
+    exit 0
+  fi
+  if [[ -n $dry_run ]]; then
+    say "dry run: $ref already landed on $remote/$onto as $landed_before; local $onto is behind"
+    echo "CHECKED $landed_before"
+    exit 0
+  fi
+  say "$ref already landed on $remote/$onto as $landed_before; fast-forwarding local $onto"
+  pre="$landed_before is on $remote/$onto, but " post="; then run repo-land again to fast-forward local $onto"
+  fast_forward "$landed_before"
+  echo "LANDED $landed_before"
+  exit 0
+fi
 
 # A clone outside the repository: the repository's config, hooks and filters never apply,
 # and fetching checks every object's hash.
@@ -199,7 +287,12 @@ cd "$wt" || fail preflight "cannot enter $wt"
   fail preflight 'the clone does not hold the base and the reviewed commit'
 
 fork=$(git merge-base refs/land/base refs/land/reviewed) || fail rebase "$ref shares no history with $onto"
-reviewed_count=$(git rev-list --count --no-merges "$fork..$expected_sha")
+# Rebase and range-diff both skip merges, so content that lives only in a merge would vanish.
+mapfile -t merges < <(git rev-list --merges "$fork..$expected_sha")
+if ((${#merges[@]})); then
+  fail rebase "the reviewed range holds ${#merges[@]} merge commit(s), such as ${merges[0]:0:12} ($(git log -1 --format=%s "${merges[0]}")); make $ref linear on $onto and review it again"
+fi
+reviewed_count=$(git rev-list --count "$fork..$expected_sha")
 behind=$(git rev-list --count "$fork..$base")
 say "$ref at ${expected_sha:0:12}: $reviewed_count reviewed commit(s), $behind commit(s) behind $onto at ${base:0:12}"
 
@@ -258,18 +351,13 @@ if [[ -n $dry_run ]]; then
   exit 0
 fi
 
-main_wt=$(git -C "$repo" worktree list --porcelain | awk -v b="branch refs/heads/$onto" '/^worktree /{w=substr($0,10)} $0==b{print w}')
-check_main() {
-  if [[ -n $main_wt && $main_wt != "$repo" ]]; then
-    fail update-main "$1$onto is checked out in $main_wt, not $repo"
-  fi
-  if [[ -n $main_wt && -n $(git -C "$main_wt" status --porcelain --untracked-files=no) ]]; then
-    fail update-main "$1$onto is checked out with uncommitted changes in $main_wt"
-  fi
-  [[ $(git -C "$repo" rev-parse "refs/heads/$onto") == "$main_old" ]] ||
-    fail update-main "$1local $onto moved during the landing; run repo-land again"
-}
-check_main ''
+check_main
+{
+  git update-ref "refs/heads/$onto" "$landed" &&
+    git -C "$repo" fetch --quiet --no-tags "$wt" "refs/heads/$onto" &&
+    [[ $(git -C "$repo" rev-parse FETCH_HEAD) == "$landed" ]]
+} >>"$log" 2>&1 || fail update-main "cannot fetch $landed into $repo"
+check_obstructions "$landed"
 
 if [[ -n $remote ]]; then
   git -C "$repo" config --get hook.betterleaks-push-gate.event >/dev/null ||
@@ -283,25 +371,13 @@ if [[ -n $remote ]]; then
       fail push "$remote/$onto moved to $now since the fetch; run repo-land again"
     fail push "git push was refused (Betterleaks or the remote); see the log"
   fi
+  if ! { mkdir -p "$log_dir/landed" && printf '%s\n' "$landed" >"$record"; }; then
+    say "pushed, but could not record the landing in $record"
+  fi
   git -C "$repo" fetch --quiet --no-tags "$remote" "+refs/heads/$onto:refs/remotes/$remote/$onto" >>"$log" 2>&1 ||
     say "pushed, but could not refresh $remote/$onto"
+  pre="pushed $landed, but " post="; then run repo-land again to fast-forward local $onto"
 fi
 
-pushed=${remote:+pushed $landed, but }
-{
-  git update-ref "refs/heads/$onto" "$landed" &&
-    git -C "$repo" fetch --quiet --no-tags "$wt" "refs/heads/$onto" &&
-    [[ $(git -C "$repo" rev-parse FETCH_HEAD) == "$landed" ]]
-} >>"$log" 2>&1 || fail update-main "${pushed}cannot fetch $landed into $repo"
-check_main "$pushed"
-if [[ -n $main_wt ]]; then
-  git -C "$main_wt" merge --ff-only --quiet "$landed" >>"$log" 2>&1 ||
-    fail update-main "${pushed}cannot fast-forward $onto in $main_wt"
-else
-  git -C "$repo" update-ref -m "repo-land: $ref" "refs/heads/$onto" "$landed" "$main_old" ||
-    fail update-main "${pushed}local $onto moved during the landing"
-fi
-[[ $(git -C "$repo" rev-parse "refs/heads/$onto") == "$landed" ]] ||
-  fail update-main "$onto is not $landed after the update; something else moved it"
-
+fast_forward "$landed"
 echo "LANDED $landed"
