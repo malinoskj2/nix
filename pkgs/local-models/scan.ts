@@ -199,16 +199,30 @@ class FileScan {
     return [dirname(this.file), ...this.roots].some((root) => existsSync(join(root, value)))
   }
 
+  #optional(call: Call, arg: Argument | undefined): (string | undefined)[] | undefined {
+    if (arg === undefined || arg.value === 'None') return [undefined]
+    const values = this.#values(arg)
+    if (values === undefined) this.#skip(call, arg)
+    return values
+  }
+
   #hub(call: Call, repositoryArg: Argument | undefined, files: { subfolder?: boolean; filename?: number } = {}): void {
-    const revision = this.#values(argument(call.args, Infinity, 'revision'))?.[0]
-    const subfolder = files.subfolder === true ? this.#values(argument(call.args, Infinity, 'subfolder'))?.[0] : undefined
-    const filenameArg = files.filename === undefined ? undefined : argument(call.args, files.filename, 'filename')
-    const filename = this.#values(filenameArg)?.[0]
-    const path = [subfolder, filename].filter((part) => part !== undefined && part !== '').join('/')
-    const paths = path === '' || (filename === undefined && filenameArg !== undefined) ? [] : [path]
-    for (const repository of this.#resolved(call, repositoryArg)) {
-      if (!looksLikeRepository(repository) || this.#localPath(repository)) continue
-      this.#add({ kind: 'hub', repository, ...(revision === undefined || revision === 'main' ? {} : { revision }), paths }, call.index)
+    const revisions = this.#optional(call, argument(call.args, Infinity, 'revision'))
+    const subfolders = files.subfolder === true ? this.#optional(call, argument(call.args, Infinity, 'subfolder')) : [undefined]
+    const filenames = files.filename === undefined ? [undefined] : this.#optional(call, argument(call.args, files.filename, 'filename'))
+    const repositories = this.#resolved(call, repositoryArg)
+    if (revisions === undefined || subfolders === undefined || filenames === undefined) return
+    const paths = subfolders.flatMap((subfolder) => filenames.map((filename) =>
+      [subfolder, filename].filter((part) => part !== undefined && part !== '').join('/')))
+    const wanted = repositories.filter((repository) => looksLikeRepository(repository) && !this.#localPath(repository))
+    for (const [repository, revision, path] of wanted.flatMap((repository) =>
+      revisions.flatMap((revision) => paths.map((path) => [repository, revision, path] as const)))) {
+      this.#add({
+        kind: 'hub',
+        repository,
+        ...(revision === undefined || revision === 'main' ? {} : { revision }),
+        paths: path === '' ? [] : [path],
+      }, call.index)
     }
   }
 
@@ -258,10 +272,8 @@ class FileScan {
     else if (name === 'load_state_dict_from_url' || name === 'download_url_to_file') this.#url(call)
     else if (name === 'torch.hub.load') this.#torchHub(call)
     else if (name === 'LearnedPerceptualImagePatchSimilarity' || name === 'lpips.LPIPS') this.#lpips(call)
-    else if (name === 'pipeline') {
-      const model = argument(args, Infinity, 'model')
-      if (model !== undefined && literal(model.value) !== undefined) this.#hub(call, model)
-    } else this.#torchvisionModel(call)
+    else if (name === 'pipeline') this.#hub(call, argument(args, 1, 'model'))
+    else this.#torchvisionModel(call)
   }
 
   #calls(): void {

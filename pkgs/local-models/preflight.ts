@@ -1,7 +1,7 @@
-import { basename } from 'node:path'
+import { basename, join } from 'node:path'
 import { z } from 'zod'
 
-import { fingerprint, isPackaged } from './catalog.ts'
+import { fingerprint, isPackaged, isStandalone, repoFolder } from './catalog.ts'
 import type { Catalog, Entry, ModelFile, Retained } from './catalog.ts'
 
 export type Reference =
@@ -141,12 +141,17 @@ export function knownAliases(catalogs: Catalogs): ReadonlySet<string> {
   return new Set(allEntries(catalogs).keys())
 }
 
+function recordedAt(recorded: string, relative: string): boolean {
+  return recorded === relative || recorded.endsWith(`/${relative}`)
+}
+
 function fileCurrent(file: ModelFile, recorded: string | undefined): boolean {
   if (recorded === undefined) return false
-  if (isPackaged(file)) return true
-  if (typeof file.revision === 'string') return recorded.includes(`/snapshots/${file.revision}/`)
-  const digest = file.sha256 ?? file.gitSha1
-  return typeof digest === 'string' && recorded.includes(digest)
+  if (isPackaged(file)) {
+    return recorded === file.storePath || recordedAt(recorded, join('files', fingerprint(file.storePath), basename(file.storePath)))
+  }
+  if (isStandalone(file)) return recordedAt(recorded, join('files', file.sha256, file.path))
+  return recordedAt(recorded, join('huggingface', repoFolder(file), 'snapshots', file.revision, file.path))
 }
 
 export class Preflight {
@@ -239,22 +244,18 @@ export class Preflight {
   #resolveTorchvision(arch: string, tag: string): Resolution {
     const alias = torchvisionAlias(arch, tag)
     if (tag !== 'DEFAULT' && this.#entries.has(alias)) return { aliases: [alias] }
-    const byName = this.#matching((file) => {
+    const candidates = this.#matching((file) => {
       if (typeof file.url !== 'string') return false
       const url = new URL(file.url)
       return url.hostname === 'download.pytorch.org' && basename(url.pathname).startsWith(`${arch}-`)
     })
-    if (byName.length) return { aliases: byName, note: `matched by file name; confirm it holds ${tag}` }
+    const unproven = candidates.length ? `; ${candidates.join(', ')} holds ${arch} weights of an unproven tag` : ''
     return {
       aliases: [],
       note: tag === 'DEFAULT'
-        ? `not in the catalog; name the concrete weights tag, catalogued as ${torchvisionAlias(arch, 'TAG')}`
-        : `not in the catalog; expected alias ${alias}`,
+        ? `DEFAULT depends on the torchvision version; name the concrete tag, catalogued as ${torchvisionAlias(arch, 'TAG')}${unproven}`
+        : `not in the catalog; expected alias ${alias}${unproven}`,
     }
-  }
-
-  #files(alias: string, predicate: (file: ModelFile) => boolean): ModelFile[] {
-    return (this.#entries.get(alias)?.files ?? []).filter(predicate)
   }
 
   #resolveHub(reference: Extract<Reference, { kind: 'hub' }>): Resolution {
@@ -264,21 +265,23 @@ export class Preflight {
     const repositoryAliases = this.#matching(sameRepository)
     if (!repositoryAliases.length) return { aliases: [], note: 'repository not in the catalog' }
     const { revision } = reference
-    const pinned = revision === undefined || !commitPattern.test(revision)
-      ? repositoryAliases
-      : this.#matching((file) => sameRepository(file) && file.revision === revision)
-    if (!pinned.length) {
-      const revisions = new Set(repositoryAliases.flatMap((alias) =>
-        this.#files(alias, sameRepository).map((file) => String(file.revision))))
-      return { aliases: [], note: `repository catalogued at ${[...revisions].join(', ')}, not ${String(revision)}` }
+    if (revision !== undefined && !commitPattern.test(revision)) {
+      return { aliases: [], note: `revision ${revision} is not a commit; the catalog pins commits, so name one` }
     }
-    if (!reference.paths.length) return { aliases: pinned }
-    const covers = (alias: string, path: string): boolean => this.#files(alias, sameRepository).some((file) =>
-      typeof file.path === 'string' && (file.path === path || file.path.startsWith(`${path}/`)))
-    const covered = pinned.filter((alias) => reference.paths.every((path) => covers(alias, path)))
-    return covered.length
-      ? { aliases: covered }
-      : { aliases: [], note: `repository catalogued as ${pinned.join(', ')}, without ${reference.paths.join(', ')}` }
+    const matches = (file: ModelFile, path: string | undefined): boolean => sameRepository(file) &&
+      (revision === undefined || file.revision === revision) &&
+      (path === undefined || (typeof file.path === 'string' && (file.path === path || file.path.startsWith(`${path}/`))))
+    const paths = reference.paths.length ? reference.paths : [undefined]
+    const covered = repositoryAliases.filter((alias) =>
+      paths.every((path) => this.#entries.get(alias)?.files.some((file) => matches(file, path)) ?? false))
+    if (covered.length) return { aliases: covered }
+    const wanted = [revision === undefined ? '' : `revision ${revision}`, reference.paths.join(', ')].filter(Boolean).join(' with ')
+    const revisions = new Set(repositoryAliases.flatMap((alias) =>
+      (this.#entries.get(alias)?.files ?? []).filter(sameRepository).map((file) => String(file.revision))))
+    return {
+      aliases: [],
+      note: `repository catalogued as ${repositoryAliases.join(', ')} at ${[...revisions].join(', ')}, without ${wanted}`,
+    }
   }
 
   check(reference: Reference, sources: readonly Source[] = []): Result {
@@ -331,27 +334,44 @@ function request(result: Result): string {
   }
 }
 
+export function preflightPassed(report: Report): boolean {
+  return report.unresolved.length === 0 && report.results.every((result) => result.status === 'ready')
+}
+
+function renderResult(result: Result): string[] {
+  const aliases = result.aliases.map((a) => a.status === result.status ? a.alias : `${a.alias} (${a.status})`).join(', ')
+  const reason = result.aliases[0]?.status === result.status ? result.aliases[0].reason : undefined
+  const detail = [aliases, reason, result.note].filter((part) => part !== undefined && part !== '').join(' — ')
+  return [
+    `${result.status.toUpperCase().padEnd(9)}${result.reference.padEnd(56)} ${detail}`.trimEnd(),
+    ...result.sources.slice(0, 3).map((source) => `         used at ${source.file}:${source.line}`),
+    ...(result.sources.length > 3 ? [`         and ${result.sources.length - 3} more`] : []),
+  ]
+}
+
+function renderUnresolved(unresolved: readonly Unresolved[], limit: number): string[] {
+  if (!unresolved.length) return []
+  return [
+    '',
+    `Model loads the scan could not resolve (${unresolved.length}); check them by hand:`,
+    ...unresolved.slice(0, limit).map((item) => `  ${item.file}:${item.line}  ${item.call}`),
+    ...(unresolved.length > limit ? [`  and ${unresolved.length - limit} more (see --json)`] : []),
+  ]
+}
+
 export function renderText(report: Report, unresolvedLimit = 20): string {
   const lines: string[] = []
   if (report.readiness === undefined) lines.push('No readiness report yet; nothing catalogued counts as ready.')
   else if (!report.readiness.current) lines.push('Catalog changed since the last host sync; aliases whose files are unchanged still count as ready.')
   const sorted = [...report.results].sort((a, b) =>
     statusOrder.indexOf(a.status) - statusOrder.indexOf(b.status) || a.reference.localeCompare(b.reference))
-  for (const result of sorted) {
-    const aliases = result.aliases.map((a) => a.status === result.status ? a.alias : `${a.alias} (${a.status})`).join(', ')
-    const reason = result.aliases[0]?.status === result.status ? result.aliases[0].reason : undefined
-    const detail = [aliases, reason, result.note].filter((part) => part !== undefined && part !== '').join(' — ')
-    lines.push(`${result.status.toUpperCase().padEnd(9)}${result.reference.padEnd(56)} ${detail}`.trimEnd())
-    for (const source of result.sources.slice(0, 3)) lines.push(`         used at ${source.file}:${source.line}`)
-    if (result.sources.length > 3) lines.push(`         and ${result.sources.length - 3} more`)
-  }
-  if (report.unresolved.length) {
-    lines.push('', `Model loads the scan could not resolve (${report.unresolved.length}); check them by hand:`)
-    for (const item of report.unresolved.slice(0, unresolvedLimit)) lines.push(`  ${item.file}:${item.line}  ${item.call}`)
-    if (report.unresolved.length > unresolvedLimit) lines.push(`  and ${report.unresolved.length - unresolvedLimit} more (see --json)`)
-  }
+  lines.push(...sorted.flatMap(renderResult), ...renderUnresolved(report.unresolved, unresolvedLimit))
   const counts = summary(report.results)
-  lines.push('', statusOrder.toReversed().map((status) => `${counts[status]} ${status}`).join(', '))
+  const totals = [...statusOrder.toReversed().map((status) => `${counts[status]} ${status}`), `${report.unresolved.length} unresolved`]
+  lines.push('', totals.join(', '))
+  if (report.unresolved.length) {
+    lines.push('Not ready while loads are unresolved: check each by hand, then rerun with what it loads as references.')
+  }
   const needed = sorted.filter((result) => result.status !== 'ready')
   if (needed.length) lines.push('', 'Ask Tohru in one request:', ...needed.map(request))
   return lines.join('\n')

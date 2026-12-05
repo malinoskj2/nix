@@ -86,7 +86,7 @@ void test('reports ready, failed, pending and missing against the deployed readi
   assert.equal(check(catalogs, vggUrl).status, 'ready')
   assert.equal(check(catalogs, 'https://example.org/weights/vgg16-397923af.pth').note, 'matched by file name; check the catalogued URL')
   assert.equal(check(catalogs, 'VGG16_Weights.IMAGENET1K_V1').status, 'ready')
-  assert.equal(check(catalogs, 'torchvision:vgg16').status, 'ready')
+  assert.equal(check(catalogs, 'torchvision:vgg16').status, 'missing')
 
   const broken = check(catalogs, 'broken')
   assert.equal(broken.status, 'failed')
@@ -95,8 +95,8 @@ void test('reports ready, failed, pending and missing against the deployed readi
 
   const missingPath = check(catalogs, 'fixture/model/other')
   assert.equal(missingPath.status, 'missing')
-  assert.match(missingPath.note ?? '', /catalogued as base, without other/u)
-  assert.match(check(catalogs, `fixture/model@${nextRevision}`).note ?? '', new RegExp(`catalogued at ${revision}`, 'u'))
+  assert.match(missingPath.note ?? '', new RegExp(`catalogued as base at ${revision}, without other$`, 'u'))
+  assert.match(check(catalogs, `fixture/model@${nextRevision}`).note ?? '', new RegExp(`at ${revision}, without revision ${nextRevision}$`, 'u'))
   assert.equal(check(catalogs, `fixture/model@${revision}`).status, 'ready')
   assert.equal(check(catalogs, 'org/unknown').status, 'missing')
   assert.equal(check(catalogs, 'AlexNet_Weights.IMAGENET1K_V1').note, 'not in the catalog; expected alias torchvision-alexnet-imagenet1k-v1')
@@ -204,6 +204,95 @@ void test('scans Python for Hub, URL, torch.hub and torchvision loads', async (t
   ])
 })
 
+void test('a different or DEFAULT torchvision tag is never ready on a file-name match', () => {
+  const resnetV1 = { ...vgg, url: 'https://download.pytorch.org/models/resnet50-0676ba61.pth', path: 'resnet50-0676ba61.pth', target: 'r.pth' }
+  const of = catalog({ ...deployed().entries, 'torchvision-resnet50-imagenet1k-v1': entry([resnetV1]) })
+  const ready = { status: 'ready', files: [{ target: 'r.pth', path: `/m/files/${vgg.sha256}/resnet50-0676ba61.pth` }] }
+  const report = readiness(of)
+  const catalogs = { deployed: of, readiness: { ...report, entries: { ...report.entries, 'torchvision-resnet50-imagenet1k-v1': ready } } }
+  assert.equal(check(catalogs, 'ResNet50_Weights.IMAGENET1K_V1').status, 'ready')
+  const v2 = check(catalogs, 'ResNet50_Weights.IMAGENET1K_V2')
+  assert.equal(v2.status, 'missing')
+  assert.deepEqual(v2.aliases, [])
+  assert.match(v2.note ?? '', /expected alias torchvision-resnet50-imagenet1k-v2; torchvision-resnet50-imagenet1k-v1 holds resnet50 weights of an unproven tag/u)
+  const fallback = check(catalogs, 'ResNet50_Weights.DEFAULT')
+  assert.equal(fallback.status, 'missing')
+  assert.match(fallback.note ?? '', /^DEFAULT depends on the torchvision version/u)
+})
+
+void test('a stale report counts only files recorded at their full current identity', () => {
+  const packaged = { target: 'p.bin', storePath: '/nix/store/new-p.bin' }
+  const of = catalog({
+    packed: entry([packaged]),
+    tiered: entry([{ ...packaged, target: 't.bin' }]),
+    moved: entry([file('model.bin', undefined, { repository: 'org/moved' })]),
+    renamed: entry([file('new.bin')]),
+  })
+  const hubPath = (repo: string, path: string): string => `/m/huggingface/models--${repo}/snapshots/${revision}/${path}`
+  const catalogs = {
+    deployed: of,
+    readiness: {
+      catalogFingerprint: 'old',
+      complete: true,
+      entries: {
+        packed: { status: 'ready', files: [{ target: 'p.bin', path: '/nix/store/old-p.bin' }] },
+        tiered: { status: 'ready', files: [{ target: 't.bin', path: `/m/files/${fingerprint('/nix/store/new-p.bin')}/new-p.bin` }] },
+        moved: { status: 'ready', files: [{ target: 'model.bin', path: hubPath('org--other', 'model.bin') }] },
+        renamed: { status: 'ready', files: [{ target: 'new.bin', path: hubPath('fixture--model', 'old.bin') }] },
+      },
+    },
+  }
+  assert.equal(check(catalogs, 'packed').status, 'pending')
+  assert.equal(check(catalogs, 'tiered').status, 'ready')
+  assert.equal(check(catalogs, 'moved').status, 'pending')
+  assert.equal(check(catalogs, 'renamed').status, 'pending')
+  const current = { ...catalogs, readiness: { ...catalogs.readiness, entries: {
+    ...catalogs.readiness.entries,
+    packed: { status: 'ready', files: [{ target: 'p.bin', path: '/nix/store/new-p.bin' }] },
+  } } }
+  assert.equal(check(current, 'packed').status, 'ready')
+})
+
+void test('revision and path must hold for the same catalogued file', () => {
+  const of = catalog({
+    mixed: entry([file('config.json', undefined, { revision: nextRevision }), file('model.bin')]),
+  })
+  const catalogs = { deployed: of, readiness: { catalogFingerprint: fingerprint(of), complete: true, entries: { mixed: { status: 'ready' } } } }
+  assert.equal(check(catalogs, `fixture/model@${revision}/model.bin`).status, 'ready')
+  assert.equal(check(catalogs, `fixture/model@${nextRevision}/config.json`).status, 'ready')
+  const crossed = check(catalogs, `fixture/model@${nextRevision}/model.bin`)
+  assert.equal(crossed.status, 'missing')
+  assert.match(crossed.note ?? '', new RegExp(`without revision ${nextRevision} with model.bin`, 'u'))
+  assert.equal(check(catalogs, 'fixture/model@v1.0/model.bin').status, 'missing')
+})
+
+void test('dynamic model, filename, revision and subfolder arguments are unresolved, never broadened', async (t) => {
+  const root = await mkdtemp(join(tmpdir(), 'preflight-dynamic-'))
+  t.after(async () => {
+    await rm(root, { recursive: true, force: true })
+  })
+  await writeFile(join(root, 'dynamic.py'), [
+    'pipeline("text-generation", model=config.model)',
+    'pipeline("text-generation", model="org/text")',
+    'hf_hub_download("org/model", filename=config.filename)',
+    'hf_hub_download("org/model", "weights.bin", revision=config.revision)',
+    'AutoModel.from_pretrained("org/model", subfolder=config.subfolder)',
+    'AutoModel.from_pretrained("org/model", subfolder=None, revision=None)',
+    '',
+  ].join('\n'))
+  const { findings, unresolved } = await scanPython([root], root)
+  assert.deepEqual(findings.map((finding) => `${referenceKey(finding.reference)} ${finding.line}`), [
+    'hf:org/text 2',
+    'hf:org/model 6',
+  ])
+  assert.deepEqual(unresolved.map((item) => `${item.line} ${item.call}`), [
+    '1 pipeline(model=config.model, …)',
+    '3 hf_hub_download(filename=config.filename, …)',
+    '4 hf_hub_download(revision=config.revision, …)',
+    '5 from_pretrained(subfolder=config.subfolder, …)',
+  ])
+})
+
 const cliOutput = z.object({
   summary: z.record(z.string(), z.number()),
   sourceCatalog: z.string().nullable(),
@@ -233,11 +322,42 @@ void test('the CLI prints JSON and exits 1 until every reference is ready', asyn
   const ready = await preflight('base', '--json')
   assert.equal(ready.code, 0)
   const parsed = cliOutput.parse(JSON.parse(ready.stdout))
-  assert.deepEqual(parsed.summary, { ready: 1, pending: 0, failed: 0, disabled: 0, missing: 0 })
+  assert.deepEqual(parsed.summary, { ready: 1, pending: 0, failed: 0, disabled: 0, missing: 0, unresolved: 0 })
   assert.equal(parsed.sourceCatalog, null)
   const missing = await preflight('base', 'org/nope')
   assert.equal(missing.code, 1)
   assert.match(missing.stdout, /^MISSING {2}hf:org\/nope/mu)
   assert.equal((await preflight()).code, 2)
   assert.equal((await runCli('status', '--json')).code, 2)
+})
+
+void test('the CLI fails while scanned loads are unresolved even when every reference is ready', async (t) => {
+  const root = await mkdtemp(join(tmpdir(), 'preflight-unresolved-'))
+  t.after(async () => {
+    await rm(root, { recursive: true, force: true })
+  })
+  const of = deployed()
+  await writeFile(join(root, 'catalog.json'), JSON.stringify(of))
+  await writeFile(join(root, 'readiness.json'), JSON.stringify(readiness(of)))
+  await mkdir(join(root, 'src'))
+  await writeFile(join(root, 'src', 'load.py'), 'AutoModel.from_pretrained(config.model)\n')
+  const common = ['preflight', '--root', root, '--source-catalog', join(root, 'absent.json'), '--scan', join(root, 'src')]
+  const json = await runCli(...common, '--json')
+  assert.equal(json.code, 1)
+  const parsed = z.object({
+    ready: z.boolean(),
+    results: z.array(z.unknown()),
+    unresolved: z.array(z.object({ line: z.number(), call: z.string() })),
+    summary: z.object({ unresolved: z.number() }),
+  }).parse(JSON.parse(json.stdout))
+  assert.equal(parsed.ready, false)
+  assert.deepEqual(parsed.results, [])
+  assert.deepEqual(parsed.unresolved.map((item) => item.call), ['from_pretrained(config.model)'])
+  assert.equal(parsed.summary.unresolved, 1)
+  const text = await runCli(...common)
+  assert.equal(text.code, 1)
+  assert.match(text.stdout, /load\.py:1 {2}from_pretrained\(config\.model\)/u)
+  assert.match(text.stdout, /^0 ready, 0 pending, 0 failed, 0 disabled, 0 missing, 1 unresolved$/mu)
+  const withReady = await runCli(...common, 'base')
+  assert.equal(withReady.code, 1)
 })

@@ -8,7 +8,7 @@ import { z } from 'zod'
 import { catalogSchema, fingerprint, retainedSchema, split } from './catalog.ts'
 import type { Catalog, Retained } from './catalog.ts'
 import { launch } from './launch.ts'
-import { knownAliases, parseReference, Preflight, readinessReport, referenceKey, renderText, summary } from './preflight.ts'
+import { knownAliases, parseReference, Preflight, preflightPassed, readinessReport, referenceKey, renderText, summary } from './preflight.ts'
 import type { Catalogs, Reference, Report, Source } from './preflight.ts'
 import { checkPackDestination, publishPack } from './media-write.ts'
 import { scanPython } from './scan.ts'
@@ -318,12 +318,13 @@ async function preflight(options: {
       ...report,
       readiness: report.readiness ?? null,
       scannedFiles: scan?.files ?? 0,
-      summary: summary(report.results),
+      summary: { ...summary(report.results), unresolved: report.unresolved.length },
+      ready: preflightPassed(report),
     }, null, 2))
   } else {
     print(renderText(report))
   }
-  return report.results.every((result) => result.status === 'ready') ? 0 : 1
+  return preflightPassed(report) ? 0 : 1
 }
 
 function checkCommandOptions(command: z.infer<typeof commandSchema>, options: {

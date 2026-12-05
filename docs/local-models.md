@@ -262,11 +262,15 @@ It accepts these references, in any mix:
 | Other URL | `https://download.pytorch.org/models/vgg16-397923af.pth` |
 | torchvision weights | `VGG16_Weights.IMAGENET1K_V1`, `torchvision:vgg16.IMAGENET1K_V1` |
 
-A Hub reference matches every alias holding files from that repository, at the
-same commit when it names one, and under the path when it gives one. A URL that
-isn't catalogued matches a catalogued file with the same name, with a note to
-check it. torchvision weights match the alias `torchvision-<arch>-<tag>`, the
-naming the catalog uses for them, such as `torchvision-vgg16-imagenet1k-v1`.
+A Hub reference matches every alias holding a file from that repository that
+is at the named commit and under the given path, both on the same file. A
+revision that isn't a commit never matches, since the catalog pins commits. A
+URL that isn't catalogued matches a catalogued file with the same name, with a
+note to check it. torchvision weights match only the alias
+`torchvision-<arch>-<tag>`, the naming the catalog uses for them, such as
+`torchvision-vgg16-imagenet1k-v1`. Another tag of the same architecture is
+named in the note but never counts, and `DEFAULT` never matches, since its
+meaning depends on the torchvision version: name the concrete tag.
 
 `--scan PATH` reads every `.py` file under each path, skipping virtual
 environments, `site-packages`, `node_modules` and `.git`, and adds what it
@@ -276,9 +280,11 @@ finds: `from_pretrained`, `hf_hub_download` and `snapshot_download` calls,
 LPIPS from torchmetrics or `lpips`, which load torchvision backbones. It
 resolves string literals and same-file string constants, along with assignments
 and keyword defaults whose name mentions a repository or model, and skips
-comments, docstrings and paths that exist locally. Calls whose model comes from
-a variable, a config file or an f-string are listed as unresolved, with their
-file and line: check those by hand. The scan reports every branch of the code,
+comments, docstrings and paths that exist locally. Calls whose model, filename,
+revision or subfolder comes from a variable, a config file or an f-string are
+listed as unresolved, with their file and line, and add no reference: check
+those by hand, then pass what they load as references in a run without that
+scan. The scan reports every branch of the code,
 so drop findings for paths the job doesn't take. Scan the upstream checkout a
 project runs as well as its own scripts.
 
@@ -293,14 +299,16 @@ Each reference gets one status:
 | `missing` | No catalog entry holds it | Add an entry |
 
 When the readiness report predates the deployed catalog, an alias counts as
-ready only if the report recorded every one of its files at the revision or
-digest the catalog now pins and its dependencies are ready too.
+ready only if the report recorded every one of its files where the catalog now
+places it: the same Nix store path, the same repository, revision and file
+path, or the same URL digest and file name. Its dependencies must be ready too.
 
 The text output ends with one request listing every reference that isn't
 ready, with where the scan found it, ready to send to Tohru as one message.
 `--json` prints the same results with every source location and unresolved
-call. The command exits 0 when everything is ready, 1 when something isn't,
-and 2 on a usage error or unreadable catalog. `--source-catalog FILE` (or
+call, and `ready` for the overall verdict. The command exits 0 only when every
+reference is ready and no load is unresolved, 1 otherwise, and 2 on a usage
+error or unreadable catalog. `--source-catalog FILE` (or
 `LOCAL_MODELS_SOURCE_CATALOG`) replaces the default
 `~/nix/pkgs/local-models/catalog.json`.
 
