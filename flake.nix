@@ -137,6 +137,7 @@
           "secret"
           "ai-usage"
           "antigravity-cli"
+          "dev-bin"
           "betterleaks-push-gate"
           "bot-sandbox-refresh"
           "discord-context"

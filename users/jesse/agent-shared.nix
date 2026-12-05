@@ -21,6 +21,7 @@ in
     ]
     ++ [
       ./claude/rules/agent-team.md
+      ./claude/rules/dev-bin.md
       ./claude/rules/documentation.md
       ./claude/rules/git-push.md
       ./claude/rules/languages.md

@@ -95,6 +95,11 @@ if [[ -n ${AGENT_SANDBOX_DISPLAY:-} ]]; then
   sandbox-display up --hyprland || true
 fi
 
+# After the image's tools, so a packaged command always wins over an installed dev- one.
+if [[ -n ${DEV_BIN:-} && -d $DEV_BIN ]]; then
+  export PATH="$PATH:$DEV_BIN"
+fi
+
 # Written last so that SSH sessions, which wait for it, find any display up.
 write_sshd_config
 
