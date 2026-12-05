@@ -1,7 +1,9 @@
 {
   chrome ? google-chrome,
+  coreutils,
   google-chrome,
   lib,
+  nodejs,
   patchright-mcp,
   writeShellApplication,
   writeText,
@@ -11,11 +13,17 @@
 #
 # Sign-in state has to survive, so the profile is persistent. Two MCP clients
 # (Claude and OpenCode, or two chats of one bot) cannot hold one profile at a
-# time, because Chromium's own lock refuses the second, so access is serialized
-# on a lock file. The browser closes with the client that owns it; the cookies
-# stay on disk for the next one.
+# time, because Chromium's own lock refuses the second. lock-proxy.mjs takes a
+# lock just before the first browser tool call and frees it on browser_close,
+# so sessions that never sign up hold nothing. The browser closes with its
+# client; the cookies stay on disk for the next one.
 writeShellApplication {
   name = "signup-mcp";
+  runtimeInputs = [
+    coreutils
+    nodejs
+    patchright-mcp
+  ];
   runtimeEnv.SIGNUP_BROWSER_CONFIG = writeText "signup-browser.json" (
     builtins.toJSON { browser.launchOptions.headless = false; }
   );
@@ -35,12 +43,8 @@ writeShellApplication {
     if [[ -n ''${HTTPS_PROXY:-} ]]; then
       args+=(--proxy-server "$HTTPS_PROXY" --proxy-bypass "''${NO_PROXY:-}")
     fi
-    exec 9> "$profile/.lock"
-    if ! flock --wait "''${SIGNUP_LOCK_WAIT:-90}" 9; then
-      echo "signup: the sign-up browser is busy in another chat; retry in a moment" >&2
-      exit 1
-    fi
-    exec ${lib.getExe patchright-mcp} "''${args[@]}" "$@"
+    exec node ${./lock-proxy.mjs} "$profile/.lock" "''${SIGNUP_LOCK_WAIT:-90000}" \
+      ${lib.getExe patchright-mcp} "''${args[@]}" "$@"
   '';
   meta = {
     description = "Headed Google Chrome and Patchright MCP for account sign-ups";
