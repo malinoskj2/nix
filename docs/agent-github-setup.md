@@ -42,6 +42,23 @@ straight into `secret` and are never written to disk. How the broker then uses t
 3. Open <http://127.0.0.1:8099/nix>. It shows the Nix with your user ID and every App's
    IDs. Stop the helper with Ctrl-C.
 
+### Adopting an App you created by hand
+
+If you created a bot's App on github.com yourself instead of with the button, the helper can
+adopt it:
+
+1. On the App's settings page, note the **App ID** and click **Generate a private key**.
+2. Run `agent-github-setup --owner-id <your user ID> --import <bot> --app-id <App ID> --key-file <downloaded .pem>`.
+   It checks the App with that key the same way as a created one: private, owned by you,
+   exactly the bot's manifest permissions and no events. If anything differs it stores
+   nothing and lists what to change on the settings page; change it and run the command
+   again. An App whose name differs from the manifest's is fine: its real slug goes into
+   `apps.json` and the Nix.
+3. On success the key is stored as `github-app-<bot>-key`. Delete the downloaded `.pem`.
+   If the App is already installed on your account, the installation is recorded at
+   once. Otherwise open <http://127.0.0.1:8099/>, follow **install it**, then **record
+   the installation**. Pass `--rotate` if that bot's key is already stored.
+
 ## 3. Configure and land
 
 1. Paste the snippet over `agentBroker.github` in `hosts/home/configuration.nix`, keeping

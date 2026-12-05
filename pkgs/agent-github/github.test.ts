@@ -843,6 +843,103 @@ void test("H4: the setup helper refuses other hosts, reused state and Apps it di
   assert.match(nix, /lucoa = \{ appId = 9; repos = \[ \]; \};/);
 });
 
+void test("the setup helper adopts a hand-made App only when it matches the manifest", async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), "agent-github-import-"));
+  t.after(async () => rm(dir, { recursive: true, force: true }));
+  const fake = new FakeGitHub();
+  await fake.start();
+  t.after(async () => fake.stop());
+  const { publicKey, privateKey } = await rsaKeys();
+  const pem = privateKey.export({ type: "pkcs1", format: "pem" }).toString();
+  const keyFile = join(dir, "chad.private-key.pem");
+  await writeFile(keyFile, pem);
+  const owner = { login: "malinoskj2", id: 1001, type: "User" };
+  const good = {
+    id: 556, slug: "chad-bot1", client_id: "Iv1.chad", owner,
+    permissions: { ...MANIFESTS.chad.default_permissions, metadata: "read" }, events: [],
+  };
+  fake.users.set("chad-bot1[bot]", { id: 910, login: "chad-bot1[bot]", type: "Bot" });
+  fake.users.set("chad-ops[bot]", { id: 911, login: "chad-ops[bot]", type: "Bot" });
+  const secretLog = join(dir, "secret.log");
+  const secret = join(dir, "secret");
+  await writeFile(secret, `#!/bin/sh\nif [ "$1" = list ]; then echo NAME; cat ${dir}/stored 2>/dev/null; exit 0; fi\nprintf '%s %s\\n' "$1" "$2" >> ${secretLog}\necho "$2" >> ${dir}/stored\ncat >> ${secretLog}.stdin\n`);
+  await chmod(secret, 0o755);
+  const out = join(dir, "apps.json");
+  const command = process.env["AGENT_GITHUB_TEST_SETUP"];
+  const start = (args: string[]) => {
+    const port = 20000 + Math.floor(Math.random() * 20000);
+    const child = spawn(command ?? process.execPath, [...(command === undefined ? [join(HERE, "setup.ts")] : []), "--port", String(port), "--out", out, ...args], {
+      env: { PATH: process.env["PATH"] ?? "", AGENT_GITHUB_API: fake.url, AGENT_GITHUB_SECRET_COMMAND: secret, HOME: dir },
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+    t.after(() => { child.kill(); });
+    let stdout = "";
+    let stderr = "";
+    child.stdout.setEncoding("utf8").on("data", (chunk: string) => { stdout += chunk; });
+    child.stderr.setEncoding("utf8").on("data", (chunk: string) => { stderr += chunk; });
+    const exited = once(child, "exit").then(([code]: unknown[]) => ({ code: typeof code === "number" ? code : null, stdout, stderr }));
+    const listening = async () => {
+      while (!stdout.includes("open http://")) {
+        const done = await Promise.race([exited, sleep(20).then(() => undefined)]);
+        if (done !== undefined) throw new Error(`setup exited: ${done.stderr}`);
+      }
+      return { base: `http://127.0.0.1:${port}`, stdout: () => stdout };
+    };
+    return { exited, listening };
+  };
+  const adopt = ["--owner-id", "1001", "--import", "chad", "--app-id", "556", "--key-file", keyFile];
+  const refusals: [string, JsonObject, boolean, RegExp][] = [
+    ["public", good, true, /make the App private/],
+    ["wrong owner", { ...good, owner: { login: "someone", id: 4242, type: "User" } }, false, /belongs to User 4242, not user 1001/],
+    ["extra permission", { ...good, permissions: { ...good.permissions, administration: "write" } }, false, /administration: have write, want no access/],
+    ["lower permission", { ...good, permissions: { ...good.permissions, checks: "read" } }, false, /checks: have read, want write/],
+    ["events", { ...good, events: ["push", "issues"] }, false, /Subscribe to events: untick push, issues/],
+  ];
+  fake.addApp({ bot: "chad", appId: 556, installationId: 0, botUserId: 910, publicKey, permissions: {}, repos: [] });
+  for (const [what, info, isPublic, message] of refusals) {
+    fake.appInfo.set(556, info);
+    fake.publicSlugs.clear();
+    if (isPublic) fake.publicSlugs.add("chad-bot1");
+    const { code, stderr } = await start(adopt).exited;
+    assert.equal(code, 1, what);
+    assert.match(stderr, /nothing was stored/, what);
+    assert.match(stderr, message, what);
+  }
+  fake.appInfo.set(556, good);
+  fake.publicSlugs.clear();
+  assert.match((await start(["--owner-id", "1001", "--import", "chad", "--app-id", "557", "--key-file", keyFile]).exited).stderr, /refused that key for App 557/);
+  await assert.rejects(readFile(secretLog, "utf8"), /ENOENT/, "nothing was stored for a refused App");
+  await assert.rejects(readFile(out, "utf8"), /ENOENT/, "nothing was recorded for a refused App");
+
+  const first = await start(adopt).listening();
+  assert.match(first.stdout(), /key stored as github-app-chad-key\. Delete .*chad\.private-key\.pem now/);
+  assert.equal(await readFile(secretLog, "utf8"), "add github-app-chad-key\n");
+  assert.equal(await readFile(`${secretLog}.stdin`, "utf8"), pem);
+  const pending = await fetch(`${first.base}/installed/chad`);
+  assert.equal(pending.status, 409, "not installed yet");
+  assert.match(await pending.text(), /apps\/chad-bot1\/installations\/new/);
+  assert.match(await (await fetch(`${first.base}/`)).text(), /Chad: its key is stored\. <a href="https:\/\/github\.com\/apps\/chad-bot1\/installations\/new">install it/);
+  fake.addApp({ bot: "chad", appId: 556, installationId: 888, botUserId: 910, publicKey, permissions: {}, repos: [] });
+  assert.equal((await fetch(`${first.base}/installed/chad`)).status, 200);
+  const saved = await readFile(out, "utf8");
+  assert.doesNotMatch(saved, /PRIVATE KEY/);
+  assert.deepEqual(JSON.parse(saved), {
+    bots: { chad: { appId: 556, slug: "chad-bot1", clientId: "Iv1.chad", botUserId: 910, installationId: 888 } },
+    ownerUserId: 1001, ownerLogin: "malinoskj2",
+  });
+  assert.match(await (await fetch(`${first.base}/nix`)).text(), /chad = \{ appId = 556; installationId = 888; botUserId = 910; repos = \[ \]; \};/);
+
+  assert.match((await start(adopt).exited).stderr, /github-app-chad-key is already stored; pass --rotate/);
+  fake.appInfo.set(556, { ...good, slug: "chad-ops" });
+  const renamed = await start([...adopt, "--rotate"]).listening();
+  assert.match(renamed.stdout(), /chad: installation 888/, "an existing installation is recorded at once");
+  assert.equal(await readFile(secretLog, "utf8"), "add github-app-chad-key\nrotate github-app-chad-key\n");
+  assert.deepEqual(object(JSON.parse(await readFile(out, "utf8")))["bots"], {
+    chad: { appId: 556, slug: "chad-ops", clientId: "Iv1.chad", botUserId: 911, installationId: 888 },
+  });
+  assert.match(await (await fetch(`${renamed.base}/nix`)).text(), /chad = \{ appId = 556; installationId = 888; botUserId = 911; slug = &quot;chad-ops&quot;; repos = \[ \]; \};/);
+});
+
 void test("M1: only a push the broker made marks a head as broker-pushed", async () => {
   const { dispatch } = await import("./push-server.ts");
   const recorded: string[] = [];

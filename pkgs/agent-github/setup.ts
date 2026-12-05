@@ -1,5 +1,5 @@
 import { spawn } from "node:child_process";
-import { randomBytes, sign } from "node:crypto";
+import { createPrivateKey, randomBytes, sign } from "node:crypto";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import type { IncomingMessage, ServerResponse } from "node:http";
@@ -12,16 +12,21 @@ import { int, isObject, object, string } from "./protocol.ts";
 import type { JsonObject } from "./protocol.ts";
 
 const USAGE = `usage: agent-github-setup [--port 8099] [--out FILE] [--bot NAME]... [--owner-id ID] [--rotate]
+       agent-github-setup --owner-id ID --import BOT --app-id ID --key-file PEM [--port 8099] [--out FILE] [--rotate]
 
 Run on the host, never in a sandbox. Serves http://127.0.0.1:PORT/ with one button per bot. Each button
 registers that bot's GitHub App from its manifest; the App's private key goes straight into
 \`secret add github-app-<bot>-key\` and is never written to disk. The App IDs, bot user IDs and installation
 IDs land in FILE (default ~/.local/state/agent-github-setup/apps.json), and /nix shows the Nix to paste.
 A bot whose key is already in \`secret\` is skipped unless --rotate is given.
+
+--import adopts an App created by hand on github.com: it checks the App against BOT's manifest with the
+private key in PEM, stores that key the same way, and then serves the page to install the App.
 `;
 
 const SLUG = /^[a-z\d][a-z\d-]{0,33}$/;
 const SECRET_TIMEOUT = 120_000;
+const KEY_FILE_LIMIT = 16_384;
 
 interface AppRecord {
   appId?: number;
@@ -99,7 +104,7 @@ export function nixSnippet(result: Result): string {
       app.appId === undefined ? "" : `appId = ${app.appId};`,
       app.installationId === undefined ? "" : `installationId = ${app.installationId};`,
       app.botUserId === undefined ? "" : `botUserId = ${app.botUserId};`,
-      app.slug === undefined || app.slug === `${bot}-bot` || !SLUG.test(app.slug) ? "" : `slug = "${app.slug}";`,
+      app.slug === undefined || app.slug === manifestOf(bot)?.name || !SLUG.test(app.slug) ? "" : `slug = "${app.slug}";`,
     ].filter((field) => field !== "");
     lines.push(`    ${bot} = { ${fields.join(" ")} repos = [ ]; };`);
   }
@@ -156,6 +161,18 @@ a{color:#89b4fa}button{font:inherit;padding:.4rem .9rem;border-radius:.4rem;bord
 li{margin:.6rem 0}pre{background:#181825;padding:1rem;overflow:auto;border-radius:.4rem}</style>${body}`);
 }
 
+function permissionProblems(manifest: Manifest, have: JsonObject): string[] {
+  const wanted: Record<string, string> = { metadata: "read", ...manifest.default_permissions };
+  const names = [...new Set([...Object.keys(have), ...Object.keys(wanted)])].sort();
+  return names
+    .filter((name) => string(have[name]) !== (wanted[name] ?? ""))
+    .map((name) => `${name.slice(0, 60)}: have ${string(have[name]).slice(0, 20) || "no access"}, want ${wanted[name] ?? "no access"}`);
+}
+
+function events(app: JsonObject): string[] {
+  return Array.isArray(app["events"]) ? app["events"].map((event) => (typeof event === "string" ? event.slice(0, 60) : "?")) : [];
+}
+
 // Checks GitHub's conversion reply against what this run asked for before anything is stored.
 export function checkConversion(bot: string, converted: JsonObject, known: Result, ownerId: number | undefined): string | undefined {
   const manifest = manifestOf(bot);
@@ -170,14 +187,41 @@ export function checkConversion(bot: string, converted: JsonObject, known: Resul
   if (string(owner["type"]) !== "User" || id === undefined) return "the App isn't owned by a user account";
   const expected = ownerId ?? known.ownerUserId;
   if (expected !== undefined && id !== expected) return `the App belongs to user ${id}, not ${expected}`;
-  const permissions = object(converted["permissions"]);
-  const wanted: Record<string, string> = { metadata: "read", ...manifest.default_permissions };
-  const names = new Set([...Object.keys(permissions), ...Object.keys(wanted)]);
-  for (const name of names) {
-    if (string(permissions[name]) !== wanted[name]) return `the App's ${name} permission is ${string(permissions[name]) || "none"}, not ${wanted[name] ?? "none"}`;
-  }
-  if (Array.isArray(converted["events"]) && converted["events"].length > 0) return "the App subscribes to webhook events";
+  const [permission] = permissionProblems(manifest, object(converted["permissions"]));
+  if (permission !== undefined) return `the App's permission ${permission}`;
+  if (events(converted).length > 0) return "the App subscribes to webhook events";
   return undefined;
+}
+
+// Checks an App the owner made by hand (GET /app with its key) against the bot's manifest. Every
+// problem is phrased as the change to make on the App's settings page.
+export function checkImport(bot: string, app: JsonObject, { appId, ownerId, isPublic }: { appId: number; ownerId: number; isPublic: boolean }): string[] {
+  const manifest = manifestOf(bot);
+  if (manifest === undefined) return ["unknown bot"];
+  const problems: string[] = [];
+  if (int(app["id"]) !== appId) problems.push(`GitHub answered for App ${int(app["id"]) ?? "?"}, not ${appId}`);
+  if (!SLUG.test(string(app["slug"]))) problems.push("GitHub's reply has no usable slug");
+  if (isPublic || app["public"] === true) problems.push("Advanced → Danger zone: make the App private (only on this account)");
+  const owner = object(app["owner"]);
+  const id = int(owner["id"]);
+  if (string(owner["type"]) !== "User" || id !== ownerId) {
+    problems.push(`the App belongs to ${string(owner["type"]).slice(0, 20) || "an account"} ${id ?? "?"}, not user ${ownerId}: transfer it to your account (Advanced → Transfer ownership) or create it there`);
+  }
+  for (const permission of permissionProblems(manifest, object(app["permissions"]))) problems.push(`Permissions & events → ${permission}`);
+  const subscribed = events(app);
+  if (subscribed.length > 0) problems.push(`Permissions & events → Subscribe to events: untick ${subscribed.join(", ")}`);
+  return problems;
+}
+
+export function readKeyFile(path: string): string {
+  const pem = readFileSync(path, "utf8");
+  if (pem.length > KEY_FILE_LIMIT || !pem.trimStart().startsWith("-----BEGIN ")) throw new Error(`${path} isn't a PEM private key`);
+  try {
+    createPrivateKey(pem);
+  } catch (error) {
+    throw new Error(`${path} isn't a PEM private key`, { cause: error });
+  }
+  return pem;
 }
 
 interface Options {
@@ -186,6 +230,14 @@ interface Options {
   readonly bots: readonly string[];
   readonly rotate: boolean;
   readonly ownerId: number | undefined;
+  readonly adopt: { readonly bot: string; readonly appId: number; readonly keyFile: string } | undefined;
+}
+
+function positiveId(value: string | undefined, flag: string): number | undefined {
+  if (value === undefined) return undefined;
+  const id = Number(value);
+  if (!Number.isSafeInteger(id) || id <= 0) throw new Error(`${flag} must be a positive integer`);
+  return id;
 }
 
 function options(): Options | undefined {
@@ -197,20 +249,33 @@ function options(): Options | undefined {
       bot: { type: "string", multiple: true },
       "owner-id": { type: "string" },
       rotate: { type: "boolean", default: false },
+      import: { type: "string" },
+      "app-id": { type: "string" },
+      "key-file": { type: "string" },
     },
   });
   if (values.help === true) {
     process.stdout.write(USAGE);
     return undefined;
   }
-  const ownerId = values["owner-id"] === undefined ? undefined : Number(values["owner-id"]);
-  if (ownerId !== undefined && (!Number.isSafeInteger(ownerId) || ownerId <= 0)) throw new Error("--owner-id must be a positive integer");
+  const ownerId = positiveId(values["owner-id"], "--owner-id");
+  const appId = positiveId(values["app-id"], "--app-id");
+  const bot = values.import;
+  const keyFile = values["key-file"];
+  let adopt: Options["adopt"];
+  if (bot !== undefined || appId !== undefined || keyFile !== undefined) {
+    if (bot === undefined || appId === undefined || keyFile === undefined) throw new Error("--import needs --app-id and --key-file");
+    if (manifestOf(bot) === undefined) throw new Error(`--import: no manifest for ${bot}; one of ${Object.keys(MANIFESTS).join(", ")}`);
+    adopt = { bot, appId, keyFile };
+  }
+  const bots = (values.bot ?? Object.keys(MANIFESTS)).filter((name) => manifestOf(name) !== undefined);
   return {
     port: Number(values.port),
     out: values.out,
-    bots: (values.bot ?? Object.keys(MANIFESTS)).filter((bot) => manifestOf(bot) !== undefined),
+    bots: adopt === undefined || bots.includes(adopt.bot) ? bots : [...bots, adopt.bot],
     rotate: values.rotate,
     ownerId,
+    adopt,
   };
 }
 
@@ -256,6 +321,9 @@ class Setup {
     const label = `${escape(ROLES[bot]?.name ?? bot)}: `;
     if (done?.installationId !== undefined) return `<li>${label}created and installed</li>`;
     const install = done?.slug === undefined ? "" : ` <a href="${escape(this.web)}/apps/${escape(done.slug)}/installations/new">install it</a>`;
+    if (this.keys.get(bot)?.stored === true) {
+      return `<li>${label}its key is stored.${install}, then <a href="/installed/${escape(bot)}">record the installation</a>.</li>`;
+    }
     if (this.stored.has(this.secretName(bot)) && !this.options.rotate) {
       return `<li>${label}its key is already stored.${install} To replace the App, restart with <code>--rotate</code>.</li>`;
     }
@@ -317,6 +385,52 @@ class Setup {
     return this.storeKey(bot);
   }
 
+  // Returns what to change on the App's settings page, or nothing once the key is stored. Nothing is
+  // recorded or stored for an App that fails a check.
+  async adopt(bot: string, appId: number, pem: string): Promise<string[]> {
+    const name = this.secretName(bot);
+    if (this.stored.has(name) && !this.options.rotate) return [`${name} is already stored; pass --rotate to replace it`];
+    const ownerId = this.options.ownerId ?? this.result.ownerUserId;
+    if (ownerId === undefined) return ["pass --owner-id with your GitHub user ID (gh api user --jq .id)"];
+    const found = await this.github.request("GET", "/app", { auth: `Bearer ${jwt(appId, pem)}`, allow: [401, 404] });
+    if (found.status !== 200) return [`GitHub refused that key for App ${appId} (HTTP ${found.status}): check the App ID on the App's settings page and that the key is that App's`];
+    const app = object(found.body);
+    const slug = string(app["slug"]);
+    const anonymous = SLUG.test(slug) ? await this.github.request("GET", `/apps/${slug}`, { auth: "", allow: [404] }) : undefined;
+    const problems = checkImport(bot, app, { appId, ownerId, isPublic: anonymous?.status === 200 });
+    if (problems.length > 0) return problems;
+    const user = object((await this.github.request("GET", `/users/${encodeURIComponent(`${slug}[bot]`)}`, { auth: "" })).body);
+    const botUserId = int(user["id"]);
+    if (botUserId === undefined || string(user["login"]) !== `${slug}[bot]`) return [`GitHub has no bot user ${slug}[bot]`];
+    const { code, stderr } = await runSecret([this.stored.has(name) ? "rotate" : "add", name], pem);
+    if (code !== 0) return [`\`secret\` failed (${stderr.trim().slice(-300)}); fix it (for example \`sudo -v\` or \`secret unlock\`) and run this again`];
+    this.stored.add(name);
+    this.result.ownerUserId = ownerId;
+    this.result.ownerLogin = string(object(app["owner"])["login"]);
+    this.result.bots[bot] = { appId, slug, clientId: string(app["client_id"]), botUserId };
+    save(this.options.out, this.result);
+    this.keys.set(bot, { appId, pem, stored: true, retry: "" });
+    const installed = await this.ownedInstallation(appId, pem, ownerId);
+    if (installed !== undefined) this.record(bot, installed);
+    return [];
+  }
+
+  private async ownedInstallation(appId: number, pem: string, ownerId: number): Promise<number | undefined> {
+    const listed = await this.github.request("GET", "/app/installations?per_page=100", { auth: `Bearer ${jwt(appId, pem)}` });
+    const owned = (Array.isArray(listed.body) ? listed.body : [])
+      .map((entry) => object(entry))
+      .filter((entry) => int(entry["app_id"]) === appId && int(object(entry["account"])["id"]) === ownerId);
+    const [only] = owned;
+    return owned.length === 1 && only !== undefined ? int(only["id"]) : undefined;
+  }
+
+  private record(bot: string, installation: number): void {
+    this.keys.delete(bot);
+    this.result.bots[bot] = { ...this.result.bots[bot], installationId: installation };
+    save(this.options.out, this.result);
+    process.stdout.write(`${bot}: installation ${installation}\n`);
+  }
+
   private async storeKey(bot: string): Promise<Reply> {
     const key = this.keys.get(bot);
     const slug = this.result.bots[bot]?.slug ?? "";
@@ -343,18 +457,24 @@ class Setup {
   }
 
   private async installed(bot: string, url: URL): Promise<Reply> {
-    const installation = Number(url.searchParams.get("installation_id"));
-    if (!Number.isSafeInteger(installation) || installation <= 0) return reply(400, "<p>No installation ID in that link.</p>");
     const key = this.keys.get(bot);
+    const given = url.searchParams.get("installation_id");
     if (key?.stored !== true) {
       return reply(409, "<p>This run didn't create that App, so it can't check the installation. Restart from <a href=\"/\">the setup page</a> and create the App again, or read the installation ID from the App's settings.</p>");
     }
-    const found = object((await this.github.request("GET", `/app/installations/${installation}`, { auth: `Bearer ${jwt(key.appId, key.pem)}`, allow: [404] })).body);
-    if (int(found["app_id"]) !== key.appId) return reply(400, "<p>That installation doesn't belong to this App.</p>");
-    this.keys.delete(bot);
-    this.result.bots[bot] = { ...this.result.bots[bot], installationId: installation };
-    save(this.options.out, this.result);
-    process.stdout.write(`${bot}: installation ${installation}\n`);
+    let installation: number;
+    if (given === null && this.options.adopt?.bot === bot) {
+      const ownerId = this.result.ownerUserId ?? 0;
+      const found = await this.ownedInstallation(key.appId, key.pem, ownerId);
+      if (found === undefined) return reply(409, `<p>The App isn't installed on your account yet. <a href="${escape(this.web)}/apps/${escape(this.result.bots[bot]?.slug ?? "")}/installations/new">Install it</a>, then <a href="/installed/${escape(bot)}">check again</a>.</p>`);
+      installation = found;
+    } else {
+      installation = Number(given);
+      if (!Number.isSafeInteger(installation) || installation <= 0) return reply(400, "<p>No installation ID in that link.</p>");
+      const found = object((await this.github.request("GET", `/app/installations/${installation}`, { auth: `Bearer ${jwt(key.appId, key.pem)}`, allow: [404] })).body);
+      if (int(found["app_id"]) !== key.appId) return reply(400, "<p>That installation doesn't belong to this App.</p>");
+    }
+    this.record(bot, installation);
     return reply(200, `<p>${escape(ROLES[bot]?.name ?? bot)}'s App is installed (installation ${installation}).</p><p><a href="/">Back</a></p>`);
   }
 }
@@ -366,6 +486,16 @@ async function main(): Promise<void> {
     throw new Error("run agent-github-setup on the host, never in a sandbox: it handles the Apps' private keys");
   }
   const setup = new Setup(parsed, await storedSecrets());
+  if (parsed.adopt !== undefined) {
+    const { bot, appId, keyFile } = parsed.adopt;
+    const problems = await setup.adopt(bot, appId, readKeyFile(keyFile));
+    if (problems.length > 0) {
+      process.stderr.write(`agent-github-setup: not adopting App ${appId} for ${bot}; nothing was stored. On the App's settings page:\n${problems.map((problem) => `  - ${problem}\n`).join("")}`);
+      // GitHub's kept-alive connection would hold the process open.
+      process.exit(1);
+    }
+    process.stdout.write(`adopted App ${appId} for ${bot}; key stored as github-app-${bot}-key. Delete ${keyFile} now.\n`);
+  }
   const server = createServer((request, response) => {
     setup.handle(request).then((answer) => { page(response, answer); }, (error: unknown) => {
       page(response, reply(500, `<p>${escape(error instanceof Error ? error.message : String(error))}</p><p><a href="/">Back</a></p>`));
@@ -377,6 +507,6 @@ async function main(): Promise<void> {
 }
 
 main().catch((error: unknown) => {
-  process.exitCode = 1;
   process.stderr.write(`agent-github-setup: ${error instanceof Error ? error.message : String(error)}\n`);
+  process.exit(1);
 });

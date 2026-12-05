@@ -126,6 +126,9 @@ export class FakeGitHub {
   readonly branches = new Map<string, string>();
   readonly checkRuns = new Map<string, JsonObject[]>();
   readonly conversions = new Map<string, JsonObject>();
+  // GET /app's answer per App ID, and the slugs anyone can read at GET /apps/<slug> (public Apps).
+  readonly appInfo = new Map<number, JsonObject>();
+  readonly publicSlugs = new Set<string>();
   readonly users = new Map<string, JsonObject>();
   readonly pullPatches = new Map<string, JsonObject>();
   failGraphql = 0;
@@ -348,7 +351,19 @@ export class FakeGitHub {
       const found = this.users.get(decodeURIComponent(user[1] ?? ""));
       return found === undefined ? json(404, { message: "no user" }) : json(200, found);
     }
-    return undefined;
+    return this.appInfoRoute(context);
+  }
+
+  private appInfoRoute({ method, path, request }: Context): Answer | undefined {
+    if (method !== "GET" || !/^\/(?:app|app\/installations|apps\/[^/]+)$/.test(path)) return undefined;
+    if (path.startsWith("/apps/")) {
+      return this.publicSlugs.has(path.slice("/apps/".length)) ? json(200, { slug: path.slice("/apps/".length) }) : json(404, { message: "Not Found" });
+    }
+    const app = this.jwtApp(request);
+    if (app === undefined) return json(401, { message: "bad JWT" });
+    if (path === "/app") return json(200, this.appInfo.get(app.appId) ?? { id: app.appId });
+    const owner = object(this.appInfo.get(app.appId)?.["owner"]);
+    return json(200, app.installationId > 0 ? [{ id: app.installationId, app_id: app.appId, account: owner }] : []);
   }
 
   private installation(context: Context, id: number): Answer {
