@@ -11062,7 +11062,8 @@
           "size": 471,
           "gitSha1": "99c30fc9460d75518770fbbb0f3804d77f671896"
         }
-      ]
+      ],
+      "cacheTier": "media"
     }
   },
   "runtimeSources": {
