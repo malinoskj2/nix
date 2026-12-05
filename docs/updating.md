@@ -379,6 +379,13 @@ Treat a bump as a hardware change and test it on the device.
   status is still recorded on an item; if upstream adds its own note-like type,
   drop the patch and point the rules in
   [`agent-team.md`](../users/jesse/claude/rules/agent-team.md) at it. Rebase
+  [`bot-question-background-wait.patch`](../pkgs/orca-ade/bot-question-background-wait.patch):
+  a chat whose turn ended cleanly while its own background tasks or subagents run
+  keeps the questions it took, so the question reconciler (`mailbox/questions/`)
+  doesn't tell the asker "ended its turn without answering" until that work ends
+  and the agent's own wake turn, if one comes, ends unanswered. The asking chat's
+  request card shows the work meanwhile. If upstream moves the reconciler's party
+  reads or chat status rows, follow them. Rebase
   [`host-git-guard.patch`](../pkgs/orca-ade/host-git-guard.patch), which sends
   Orca's `git`, `gh` and `glab` through the
   [host Git wrapper](agent-sandbox-orca.md#orcas-own-git-on-the-host), and check

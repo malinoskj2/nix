@@ -165,6 +165,7 @@ stdenv.mkDerivation (finalAttrs: {
     ./gallery-notice-receipts.patch
     ./tohru-host-opencode.patch
     ./bot-note.patch
+    ./bot-question-background-wait.patch
   ];
 
   postPatch = ''
@@ -405,6 +406,8 @@ stdenv.mkDerivation (finalAttrs: {
       src/shared/terminal/output/terminal-container-relay.test.ts \
       src/main/runtime/terminal/output/nix-terminal-container-facts.test.ts \
       src/shared/agent-session/view/structured-agent-session-queued-cards.test.ts \
+      src/main/runtime/orchestration/mailbox/questions/nix-question-background-holds.test.ts \
+      src/main/runtime/orchestration/mailbox/questions/question-terminal-facts.test.ts \
       ${lib.optionalString (
         hostBotCommands != { }
       ) "src/main/runtime/agent-session/launch/nix-generated-host-bot-launch.test.ts"}
