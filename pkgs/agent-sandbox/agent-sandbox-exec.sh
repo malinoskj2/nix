@@ -33,6 +33,12 @@ fi
 
 if repo_root=$(git rev-parse --show-toplevel 2>/dev/null); then
   identity=$repo_root
+  # Read the launch policy from the execution host, outside the mounted worktree.
+  steam_worktrees=${XDG_CONFIG_HOME:-$HOME/.config}/agent-sandbox/steam-worktrees
+  if [[ $bot_status != 0 && ($agent == claude || $agent == codex) && -f $steam_worktrees ]] &&
+    grep -Fxq -- "$identity" "$steam_worktrees"; then
+    launcher_args+=(--steam)
+  fi
   # Linked worktrees use the main repository's name, regardless of their directory.
   git_common_dir=$(git rev-parse --path-format=absolute --git-common-dir)
   if [[ $(basename "$git_common_dir") == .git ]]; then

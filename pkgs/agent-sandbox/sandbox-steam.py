@@ -55,7 +55,8 @@ def main() -> None:
     if seccomp_filtered():
         log(
             "this sandbox runs Docker's default seccomp profile, which refuses the user namespaces "
-            "Steam's bubblewrap needs; start a Steam sandbox with `sandbox --steam <agent>` on the host"
+            "Steam's bubblewrap needs; ask the host owner to allowlist this Orca worktree "
+            "or start a Steam sandbox with `sandbox --steam <agent>`"
         )
         sys.exit(1)
     args = sys.argv[1:]

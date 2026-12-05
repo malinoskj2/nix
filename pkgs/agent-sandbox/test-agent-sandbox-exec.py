@@ -123,6 +123,40 @@ class LaunchHooksTest(Harness):
 
 
 class SandboxAliasTest(Harness):
+    def test_steam_opt_in_matches_one_worktree_for_claude_and_codex(self):
+        repo = git_init(self.home / "project")
+        worktree = self.home / "steam test"
+        subprocess.run(
+            [
+                "git",
+                "-C",
+                str(repo),
+                "-c",
+                "user.name=Test",
+                "-c",
+                "user.email=test@example.com",
+                "commit",
+                "--allow-empty",
+                "-qm",
+                "base",
+            ],
+            check=True,
+        )
+        subprocess.run(["git", "-C", str(repo), "worktree", "add", "-q", "--detach", str(worktree)], check=True)
+        config = self.home / ".config/agent-sandbox/steam-worktrees"
+        config.parent.mkdir(parents=True)
+        config.write_text(f"{worktree}\n")
+        subdirectory = worktree / "game"
+        subdirectory.mkdir()
+        for agent in ("claude", "codex"):
+            with self.subTest(agent=agent):
+                selected = self.launch(subdirectory, agent)
+                default = self.launch(repo, agent)
+                self.assertEqual(selected.returncode, 0, selected.stderr)
+                self.assertEqual(default.returncode, 0, default.stderr)
+                self.assertTrue(selected.stdout.endswith(f" --steam --{agent} --flag\n"), selected.stdout)
+                self.assertTrue(default.stdout.endswith(f" --{agent} --flag\n"), default.stdout)
+
     def launch(self, cwd, agent="claude", **extra):
         if not cwd.exists():
             cwd.mkdir(parents=True)

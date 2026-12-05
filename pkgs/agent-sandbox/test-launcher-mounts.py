@@ -7,7 +7,7 @@ then made unwritable by permissions, which stand in for the mounts, and Git runs
 
 import os
 from pathlib import Path
-from socket import create_server
+from socket import AF_UNIX, create_server
 import stat
 import subprocess
 import sys
@@ -165,6 +165,71 @@ class LauncherMounts(unittest.TestCase):
         joined = "\n".join(argv)
         for needle in ("host-wayland", "host-clipboard", "/tmp/screenshot", "tohru-screens"):
             self.assertNotIn(needle, joined)
+
+    def test_steam_launcher_requires_the_scheduler(self):
+        result = self.launch("--steam", "--codex")
+        self.assertEqual(result.returncode, 2, result.stderr)
+        self.assertIn("gpu-scheduler-telemetry.socket", result.stderr)
+        self.assertFalse((self.log / "create").exists())
+
+    def test_steam_launcher_seeds_private_proton_tools_and_keeps_updates(self):
+        scheduler = self.root / "run/gpu-scheduler"
+        scheduler.mkdir()
+        telemetry = create_server(str(scheduler / "telemetry.sock"), family=AF_UNIX)
+        self.addCleanup(telemetry.close)
+        steam = self.home / ".local/share/Steam"
+        steam_root = self.home / ".steam"
+        steam_root.mkdir()
+        (steam_root / "root").symlink_to(steam, target_is_directory=True)
+        common = steam / "steamapps/common"
+        tools = ("Proton Hotfix", "Proton - Experimental")
+        for app, name in enumerate(tools):
+            proton = common / name / "proton"
+            proton.parent.mkdir(parents=True)
+            proton.write_text("host proton")
+            proton.chmod(0o755)
+            (proton.parent / "user_settings.py").write_text("host settings")
+            (common.parent / f"appmanifest_{app}.acf").write_text(
+                f'    "installdir" "{name}"\n    "StateFlags" "4"\n    "AutoUpdateBehavior" "0"\n'
+            )
+
+        argv, _ = self.launched("--codex")
+        self.assertNotIn("seccomp=unconfined", argv)
+        self.assertNotIn("systempaths=unconfined", argv)
+        private_tools = self.sandbox_home.parent / "steam-tools"
+        self.assertEqual(list((private_tools / tools[0]).iterdir()), [])
+
+        argv, volumes = self.launched("--steam", "--codex")
+        self.assertIn("AGENT_SANDBOX_STEAM=1", argv)
+        self.assertIn("seccomp=unconfined", argv)
+        self.assertIn("systempaths=unconfined", argv)
+        self.assertIn(f"type=bind,src={scheduler},dst={scheduler}", argv)
+        self.assertIn("AGENT_SANDBOX_RUNNER_SOCKET=/run/agent-sandbox-runner/runner.sock", argv)
+        self.assertIn("--no-steam", (self.log / "runner").read_text().splitlines())
+        self.assertEqual(volumes[str(common)], (str(common), True))
+        for app, name in enumerate(tools):
+            private = private_tools / name
+            self.assertEqual(volumes[str(common / name)], (str(private), False))
+            self.assertEqual((private / "proton").read_text(), "host proton")
+            manifest = self.sandbox_home / f".local/share/Steam/steamapps/appmanifest_{app}.acf"
+            self.assertIn('"AutoUpdateBehavior" "1"', manifest.read_text())
+
+        hotfix = private_tools / tools[0]
+        settings_file = hotfix / "user_settings.py"
+        settings = settings_file.read_text()
+        self.assertIn('"PROTON_HIDE_NVIDIA_GPU": "1"', settings)
+        self.assertIn('"PROTON_DISABLE_NVAPI": "1"', settings)
+        host_settings = common / tools[0] / "user_settings.py"
+        self.assertEqual(host_settings.read_text(), "host settings")
+        (hotfix / "proton").write_text("sandbox update")
+        settings_file.unlink()
+        settings_file.symlink_to(host_settings)
+        self.launched("--steam", "--claude")
+        self.assertFalse(settings_file.is_symlink())
+        self.assertEqual(settings_file.read_text(), settings)
+        self.assertEqual(host_settings.read_text(), "host settings")
+        self.assertEqual((hotfix / "proton").read_text(), "sandbox update")
+        self.assertEqual((common / tools[0] / "proton").read_text(), "host proton")
 
     def test_nix_is_read_only_but_worktree_git_is_writable(self):
         _, volumes = self.launched()

@@ -104,6 +104,10 @@ if [[ $orca_data != /* || $orca_data == *:* ]]; then
 fi
 codex_socket_dir=$runtime/agent-sandbox-codex
 gpu_lease_dir=$runtime/gpu-scheduler
+if [[ -n $steam && ! -S $gpu_lease_dir/telemetry.sock ]]; then
+  echo 'agent-sandbox: start gpu-scheduler-telemetry.socket on the host before launching a Steam sandbox' >&2
+  exit 2
+fi
 gallery_registry=$HOME/.local/state/media-gallery
 # On disk: tmpfs is charged to the slice as shmem, which no OOM kill frees.
 tmp_root=$data/tmp
@@ -282,7 +286,32 @@ steam_running_in_sandbox() {
   return 1
 }
 
-configure_steam() {
+seed_steam_tool() (
+  local source=$steam_common/$1 dest=$data/steam-tools/$1 manifest=$2 copy=$3 stage
+  if [[ -e $dest || -L $dest ]] && ! plain_dir "$dest"; then
+    echo "agent-sandbox: invalid Steam tool directory: $dest" >&2
+    return 1
+  fi
+  if ! plain_dir "$source" || [[ -z $(ls -A -- "$source") || -n $(ls -A -- "$dest" 2>/dev/null) ]]; then
+    return 0
+  fi
+  stage=$(mktemp -d "$data/steam-tools/.seed.XXXXXXXX")
+  trap 'rm -rf -- "$stage"' EXIT
+  cp -a --reflink=auto -- "$source" "$stage/tool"
+  copy_steam_manifest "$manifest" "$copy"
+  mv -T -- "$stage/tool" "$dest"
+)
+
+copy_steam_manifest() (
+  local manifest=$1 copy=$2 temporary
+  temporary=$(mktemp "${copy}.XXXXXXXX")
+  trap 'rm -f -- "$temporary"' EXIT
+  sed -E 's/^(\s*"AutoUpdateBehavior"\s+)"[0-9]+"/\1"1"/' "$manifest" >"$temporary"
+  mv -T -- "$temporary" "$copy"
+)
+
+configure_steam() (
+  flock 9
   # Steam rewrites manifests while it runs, and every sandbox shares one home.
   local root
   root=$(readlink -f "$HOME/.steam/root" 2>/dev/null) || return 0
@@ -290,27 +319,42 @@ configure_steam() {
     return 0
   fi
   local dst=$sandbox_home/.local/share/Steam
-  mkdir -p "$dst/steamapps"
+  prepare_mount_point "$sandbox_home" dir .local/share/Steam/steamapps
+  mkdir -p "$data/steam-tools"
 
-  # steamapps/common is the host's, so a sandbox client left to update in the
-  # background would rewrite the host's games and Proton builds behind the
-  # host's manifests. Copies update only when the sandbox launches them.
-  local manifest copy installdir
+  # Keep the sandbox client's manifests independent of the host's and prevent
+  # automatic updates of installed games. Private tools keep their own manifests
+  # after the initial seed, so Steam can update them independently.
+  local manifest copy installdir settings
   for manifest in "$root"/steamapps/appmanifest_*.acf; do
-    installdir=$(sed -nE 's/^\s*"installdir"\s+"(.*)"\s*$/\1/p' "$manifest" 2>/dev/null)
+    [[ -f $manifest ]] || continue
+    installdir=$(sed -nE 's/^\s*"installdir"\s+"([^"/]+)"\s*$/\1/p' "$manifest")
     copy=$dst/steamapps/${manifest##*/}
     if is_steam_tool "$installdir"; then
+      if [[ -n $steam ]] && grep -Eq '^\s*"StateFlags"\s+"4"\s*$' "$manifest"; then
+        seed_steam_tool "$installdir" "$manifest" "$copy"
+      fi
       # A manifest copied from the host before the tools were split would claim the empty copy is installed.
-      if [[ -z $(ls -A "$data/steam-tools/$installdir" 2>/dev/null) ]]; then
+      if [[ -z $(ls -A -- "$data/steam-tools/$installdir" 2>/dev/null) ]]; then
         rm -f "$copy"
       fi
       continue
     fi
-    if [[ -f $manifest && (! -f $copy || $manifest -nt $copy) ]]; then
-      sed -E 's/^(\s*"AutoUpdateBehavior"\s+)"[0-9]+"/\1"1"/' "$manifest" >"$copy"
+    if [[ ! -f $copy || $manifest -nt $copy ]]; then
+      copy_steam_manifest "$manifest" "$copy"
     fi
   done
-}
+  local hotfix=$data/steam-tools/Proton\ Hotfix
+  if [[ -n $steam ]] && plain_dir "$hotfix" && [[ -x $hotfix/proton ]]; then
+    settings=$(mktemp "$hotfix/.user_settings.XXXXXXXX")
+    trap 'rm -f -- "$settings"' EXIT
+    printf '%s\n' 'user_settings = {' \
+      '    "PROTON_HIDE_NVIDIA_GPU": "1",' \
+      '    "PROTON_DISABLE_NVAPI": "1",' \
+      '}' >"$settings"
+    mv -T -- "$settings" "$hotfix/user_settings.py"
+  fi
+) 9>"$runtime/agent-sandbox-steam.lock"
 
 # Keys for serving SSH sessions from the container. Only the host key and the
 # client's public key go into the container.
@@ -510,6 +554,9 @@ if [[ -n $work ]]; then
   runner_host_args=(--no-gpu --no-steam)
 else
   runner_host_args=(--gpu-lease-dir "$gpu_lease_dir")
+  if [[ -n $steam ]]; then
+    runner_host_args+=(--no-steam)
+  fi
 fi
 
 # Docker can't create a mount point inside the read-only profile, so make each one there first.
@@ -636,13 +683,22 @@ if [[ -n ${ORCA_AGENT_HOOK_SOCKET:-} ]]; then
 fi
 
 for dir in "${shared[@]}"; do
-  args+=(--volume "$dir:$dir")
+  if [[ -n $steam && $dir == "$steam_common" ]]; then
+    args+=(--volume "$dir:$dir:ro")
+  else
+    args+=(--volume "$dir:$dir")
+  fi
 done
 for dir in "$steam_common"/*/; do
   dir=${dir%/}
   if [[ -z $work ]] && is_steam_tool "${dir##*/}"; then
-    mkdir -p "$data/steam-tools/${dir##*/}"
-    args+=(--volume "$data/steam-tools/${dir##*/}:$dir")
+    tool_dir=$data/steam-tools/${dir##*/}
+    mkdir -p "$tool_dir"
+    if ! plain_dir "$tool_dir"; then
+      echo "agent-sandbox: invalid Steam tool directory: $tool_dir" >&2
+      exit 2
+    fi
+    args+=(--volume "$tool_dir:$dir")
   fi
 done
 nix_repo_mounts

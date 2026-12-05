@@ -46,6 +46,51 @@ claude` (or `sandbox --display claude`) brings up sway and the nested Hyprland
 at startup; otherwise agents start them with `sandbox-display up` when a task
 needs one.
 
+## Start a Steam worker
+
+On the Linux execution host, open a host terminal in the existing Orca
+worktree you want to use. Add that worktree's absolute Git root to the host
+allowlist and start a worker there.
+
+```sh
+steam_config="${XDG_CONFIG_HOME:-$HOME/.config}/agent-sandbox"
+mkdir -p "$steam_config"
+git rev-parse --show-toplevel >> "$steam_config/steam-worktrees"
+orca orchestration worker-start --environment local --worktree current \
+  --agent codex --model gpt-6-luna \
+  --spec "Check Steam and Proton in this sandbox without launching a game."
+```
+
+The allowlist contains one exact worktree path per line. It applies to new
+Claude and Codex sandbox launches, including resumes, in that worktree. Remove
+the path after the job so later launches use the ordinary sandbox. The shared
+Codex server used by `codex-image` keeps its ordinary settings.
+
+Steam mode permits unprivileged user namespaces by disabling Docker seccomp and
+system path masking. It uses Docker's bridge instead of the egress proxy because
+Steam needs direct network access. The container still drops all capabilities
+and uses `no-new-privileges`. Its runner cannot start disposable Steam siblings.
+
+Install the game, Proton Hotfix, and Proton Experimental in host Steam first.
+The launcher seeds empty sandbox Proton and runtime directories from installed
+host tools. It mounts the game library read-only and lets Steam write to the
+sandbox's own tool copies. Proton Hotfix in the sandbox gets
+`PROTON_HIDE_NVIDIA_GPU=1` and `PROTON_DISABLE_NVAPI=1` in `user_settings.py` for
+Gears of War: E-Day. Select Proton Hotfix under the game's **Compatibility**
+settings in the sandbox client. Use one sandbox Steam client at a time because
+its login and library metadata are shared.
+
+Inside the worker, run `sandbox-display up` and
+`swaymsg exec -- sandbox-steam`. If Steam asks for a login, open the
+worker's `AGENT_SANDBOX_VNC_URL` and sign in with **Remember me** checked.
+Quit with `sandbox-steam -shutdown` after saving the login. Later
+`sandbox-steam` launches use offline mode by default. For each game, set its
+Steam launch options to `gpu-game --name "Game name" -- %command%` before
+launching it. Steam mode requires the host's
+`gpu-scheduler-telemetry.socket`.
+
+## Sandbox lifetime
+
 The sandbox name is the suffix of the `agent-sandbox@<suffix>.service` user
 unit that the SSH helper still uses for its long-lived container.
 Every invocation creates its own fresh instance of

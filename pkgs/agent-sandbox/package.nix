@@ -1045,6 +1045,7 @@ let
       botHome
       coreutils
       git
+      gnugrep
     ];
     runtimeEnv = {
       AGENT_SANDBOX_HOOK_PROXY = lib.getExe hookProxy;
