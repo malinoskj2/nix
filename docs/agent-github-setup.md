@@ -23,7 +23,7 @@ straight into `secret` and are never written to disk. How the broker then uses t
    exactly its manifest's permissions and no events. A bot whose key is already stored gets
    no button; restart with `--rotate` to replace its App.
 2. Open that page in Firefox on `home`. For each bot (Tohru, Kanna, Elma, Lucoa, Chad):
-   1. Click **Create &lt;bot&gt;-bot**. GitHub shows the new App's form, already filled in
+   1. Click **Create &lt;bot&gt;-bot** (Chad's is **chad-bot1**). GitHub shows the new App's form, already filled in
       from its manifest: private, no webhook, only the permissions in the table in
       [agent-github.md](agent-github.md#the-apps).
    2. Click **Create GitHub App for malinoskj2**. If GitHub says the name is taken, stop

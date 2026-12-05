@@ -1,7 +1,7 @@
 # Agent GitHub
 
 Each Orca bot has its own private GitHub App: `tohru-bot`, `kanna-bot`, `elma-bot`,
-`lucoa-bot` and `chad-bot`, shown on GitHub as `<slug>[bot]`. Bots act on GitHub through
+`lucoa-bot` and `chad-bot1`, shown on GitHub as `<slug>[bot]`. Bots act on GitHub through
 `agent-broker-github`, a host broker running as `agent-broker` that holds each App's private
 key as the [broker secret](secrets.md) `github-app-<bot>-key`. A key never reaches a sandbox.
 `ghbot` is the client; the `agent-github` skill and shared rule tell agents how to use it.
@@ -44,7 +44,7 @@ Every App is private, has no webhook, subscribes to no events, and lacks `admini
 | `tohru-bot` | contents, pull requests, issues: write; checks, statuses, actions: read |
 | `kanna-bot` | pull requests, checks: write; contents, issues, actions: read |
 | `elma-bot`, `lucoa-bot` | pull requests, issues, checks: write; contents, actions: read |
-| `chad-bot` | pull requests, issues, checks: write; contents, actions, Dependabot alerts, secret scanning alerts, code scanning alerts: read |
+| `chad-bot1` | pull requests, issues, checks: write; contents, actions, Dependabot alerts, secret scanning alerts, code scanning alerts: read |
 
 The manifests are in [`pkgs/agent-github/manifests/`](../pkgs/agent-github/manifests).
 Elma and Lucoa hold no contents: write. Their evidence goes through the broker, which writes

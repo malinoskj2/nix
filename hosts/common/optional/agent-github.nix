@@ -41,7 +41,11 @@ in
             options = {
               slug = lib.mkOption {
                 type = lib.types.str;
-                default = "${name}-bot";
+                default =
+                  let
+                    manifest = ../../../pkgs/agent-github/manifests/${name}.json;
+                  in
+                  if builtins.pathExists manifest then (lib.importJSON manifest).name else "${name}-bot";
               };
               appId = lib.mkOption {
                 type = lib.types.nullOr lib.types.ints.positive;

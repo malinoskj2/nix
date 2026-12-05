@@ -199,7 +199,7 @@ void test("App permissions match the owner's decisions", () => {
     const permissions = MANIFESTS[bot].default_permissions as Record<string, string>;
     assert.equal(permissions["administration"], undefined, `${bot} has no administration`);
     assert.equal(permissions["workflows"], undefined, `${bot} has no workflows`);
-    assert.equal(MANIFESTS[bot].name, `${bot}-bot`);
+    assert.equal(MANIFESTS[bot].name, bot === "chad" ? "chad-bot1" : `${bot}-bot`);
     assert.equal(object(MANIFESTS[bot])["public"], false);
     assert.ok(Object.values(readPermissions(bot)).every((level) => level === "read"));
   }
@@ -213,7 +213,7 @@ void test("each bot's socket is its identity", async (t) => {
   for (const bot of BOTS) {
     const reply = await w.ask(bot, { op: "whoami" });
     assert.equal(reply["bot"], bot);
-    assert.equal(reply["slug"], `${bot}-bot`);
+    assert.equal(reply["slug"], MANIFESTS[bot].name);
     const mode = (await stat(join(w.root, "agent", bot, "gh.sock"))).mode & 0o777;
     assert.equal(mode, 0o660);
   }

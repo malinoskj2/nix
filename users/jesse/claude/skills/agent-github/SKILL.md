@@ -6,7 +6,7 @@ description: Read and act on GitHub as this bot's own GitHub App through the hos
 # Agent GitHub
 
 Each Orca bot (Tohru, Kanna, Elma, Lucoa, Chad) has its own private GitHub App, shown on
-GitHub as `<bot>-bot[bot]`. The host broker holds the App keys; you only ever get a read-only
+GitHub as `<bot>-bot[bot]` (Chad: `chad-bot1[bot]`). The host broker holds the App keys; you only ever get a read-only
 token for one repository, for the length of one `ghbot gh` command. Workers have no GitHub
 identity: commit in your worktree and report to Tohru.
 

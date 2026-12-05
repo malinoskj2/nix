@@ -51,7 +51,7 @@ function parseBot(bot: string, value: unknown): BotConfig {
   return {
     bot,
     name: known.name,
-    slug: string(entry["slug"]) || `${bot}-bot`,
+    slug: string(entry["slug"]) || known.manifest.name,
     ...positive(entry, "appId"),
     ...positive(entry, "installationId"),
     ...positive(entry, "botUserId"),

@@ -2,6 +2,7 @@ import { createHash, randomBytes, verify } from "node:crypto";
 import type { KeyObject } from "node:crypto";
 import { createServer } from "node:http";
 import type { IncomingMessage, Server, ServerResponse } from "node:http";
+import { role } from "./apps.ts";
 import { int, isObject, object, objects, string, strings } from "./protocol.ts";
 import type { JsonObject } from "./protocol.ts";
 
@@ -21,7 +22,7 @@ export interface FakeApp {
 }
 
 export function botActor(app: FakeApp): JsonObject {
-  return { __typename: "Bot", login: `${app.bot}-bot`, databaseId: app.botUserId };
+  return { __typename: "Bot", login: role(app.bot)?.manifest.name ?? `${app.bot}-bot`, databaseId: app.botUserId };
 }
 
 export function restUser(actor: JsonObject): JsonObject {
