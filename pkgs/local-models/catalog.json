@@ -1,6 +1,1913 @@
 {
   "schemaVersion": 1,
   "entries": {
+    "hy-pano-2.0": {
+      "enabled": true,
+      "kind": "checkpoint",
+      "store": "media",
+      "dependencies": [],
+      "compatibility": "unverified",
+      "loader": "HY-World 2.0 hyworld2/panogen/pipeline.py --pretrained_model_name_or_path to this alias (HunyuanImage-3 backend).",
+      "notes": [
+        "Tencent HY-World 2.0 Community License excludes the EU, UK and South Korea.",
+        "Merged 80B text/image panorama checkpoint. BF16 weights alone exceed a single 32 GiB GPU and 94 GB of host RAM."
+      ],
+      "files": [
+        {
+          "repository": "tencent/HY-World-2.0",
+          "revision": "d78a16c91c7a56488894a1c8de4f5c7cc28aa8b0",
+          "path": "HY-Pano-2.0/__init__.py",
+          "target": "HY-Pano-2.0/__init__.py",
+          "size": 546,
+          "gitSha1": "0e0ee69e6f12cf79a359f653177e9a37cdbb0cf9"
+        },
+        {
+          "repository": "tencent/HY-World-2.0",
+          "revision": "d78a16c91c7a56488894a1c8de4f5c7cc28aa8b0",
+          "path": "HY-Pano-2.0/autoencoder_kl_3d.py",
+          "target": "HY-Pano-2.0/autoencoder_kl_3d.py",
+          "size": 44123,
+          "gitSha1": "1ecf3153ae063b3992619ccd47b6944ac3ef73a7"
+        },
+        {
+          "repository": "tencent/HY-World-2.0",
+          "revision": "d78a16c91c7a56488894a1c8de4f5c7cc28aa8b0",
+          "path": "HY-Pano-2.0/cache_utils.py",
+          "target": "HY-Pano-2.0/cache_utils.py",
+          "size": 9457,
+          "gitSha1": "8bf49f226c70394df60218323eb9bc5958a2ce54"
+        },
+        {
+          "repository": "tencent/HY-World-2.0",
+          "revision": "d78a16c91c7a56488894a1c8de4f5c7cc28aa8b0",
+          "path": "HY-Pano-2.0/config.json",
+          "target": "HY-Pano-2.0/config.json",
+          "size": 6170,
+          "gitSha1": "3ae7e6139081ae7825566f30eca142b7dbbbcc83"
+        },
+        {
+          "repository": "tencent/HY-World-2.0",
+          "revision": "d78a16c91c7a56488894a1c8de4f5c7cc28aa8b0",
+          "path": "HY-Pano-2.0/configuration_hunyuan_image_3.py",
+          "target": "HY-Pano-2.0/configuration_hunyuan_image_3.py",
+          "size": 14337,
+          "gitSha1": "e960da3925c4f5ed106855c7a4273c823e138e1c"
+        },
+        {
+          "repository": "tencent/HY-World-2.0",
+          "revision": "d78a16c91c7a56488894a1c8de4f5c7cc28aa8b0",
+          "path": "HY-Pano-2.0/generation_config.json",
+          "target": "HY-Pano-2.0/generation_config.json",
+          "size": 499,
+          "gitSha1": "3f03f4ba8c31813b92d5701a6c6d0b95d1b0e944"
+        },
+        {
+          "repository": "tencent/HY-World-2.0",
+          "revision": "d78a16c91c7a56488894a1c8de4f5c7cc28aa8b0",
+          "path": "HY-Pano-2.0/hunyuan_image_3_pipeline.py",
+          "target": "HY-Pano-2.0/hunyuan_image_3_pipeline.py",
+          "size": 39522,
+          "gitSha1": "fbb2ad332d6229056a2d1d775d7e578db3b75d9e"
+        },
+        {
+          "repository": "tencent/HY-World-2.0",
+          "revision": "d78a16c91c7a56488894a1c8de4f5c7cc28aa8b0",
+          "path": "HY-Pano-2.0/image_processor.py",
+          "target": "HY-Pano-2.0/image_processor.py",
+          "size": 21112,
+          "gitSha1": "8740eefd7e0dad2f7765be00a2f39c67e9214dc0"
+        },
+        {
+          "repository": "tencent/HY-World-2.0",
+          "revision": "d78a16c91c7a56488894a1c8de4f5c7cc28aa8b0",
+          "path": "HY-Pano-2.0/model-00001-of-00032.safetensors",
+          "target": "HY-Pano-2.0/model-00001-of-00032.safetensors",
+          "size": 5363066616,
+          "sha256": "e9116bb7190352897387ae062c2ffecc6f5a27a59475de7ffd8ce149516cba4c"
+        },
+        {
+          "repository": "tencent/HY-World-2.0",
+          "revision": "d78a16c91c7a56488894a1c8de4f5c7cc28aa8b0",
+          "path": "HY-Pano-2.0/model-00002-of-00032.safetensors",
+          "target": "HY-Pano-2.0/model-00002-of-00032.safetensors",
+          "size": 5319461528,
+          "sha256": "3728fd762a531fddea23535fbb384f479dcfe44702ca768c4b8240bae52de891"
+        },
+        {
+          "repository": "tencent/HY-World-2.0",
+          "revision": "d78a16c91c7a56488894a1c8de4f5c7cc28aa8b0",
+          "path": "HY-Pano-2.0/model-00003-of-00032.safetensors",
+          "target": "HY-Pano-2.0/model-00003-of-00032.safetensors",
+          "size": 5345676040,
+          "sha256": "2eb6169c73a037f9216f01aa55d13503a7ec4876ba36c9cb366dd4ffb61880ba"
+        },
+        {
+          "repository": "tencent/HY-World-2.0",
+          "revision": "d78a16c91c7a56488894a1c8de4f5c7cc28aa8b0",
+          "path": "HY-Pano-2.0/model-00004-of-00032.safetensors",
+          "target": "HY-Pano-2.0/model-00004-of-00032.safetensors",
+          "size": 5353033424,
+          "sha256": "b77e28e8a654e14a257184a3d8fe5dcf8de935a12c500d5bb84d3c8c7a8fd43a"
+        },
+        {
+          "repository": "tencent/HY-World-2.0",
+          "revision": "d78a16c91c7a56488894a1c8de4f5c7cc28aa8b0",
+          "path": "HY-Pano-2.0/model-00005-of-00032.safetensors",
+          "target": "HY-Pano-2.0/model-00005-of-00032.safetensors",
+          "size": 5344627360,
+          "sha256": "bb636b0e26bcf5b8b60819ac268b705a8e743bdccd1bf57f54def363eb34e4cf"
+        },
+        {
+          "repository": "tencent/HY-World-2.0",
+          "revision": "d78a16c91c7a56488894a1c8de4f5c7cc28aa8b0",
+          "path": "HY-Pano-2.0/model-00006-of-00032.safetensors",
+          "target": "HY-Pano-2.0/model-00006-of-00032.safetensors",
+          "size": 5344627360,
+          "sha256": "20101319b39f57a4dbc423c8dc4a8fa6b7dcd0aededaebbc026c91db38b4e08e"
+        },
+        {
+          "repository": "tencent/HY-World-2.0",
+          "revision": "d78a16c91c7a56488894a1c8de4f5c7cc28aa8b0",
+          "path": "HY-Pano-2.0/model-00007-of-00032.safetensors",
+          "target": "HY-Pano-2.0/model-00007-of-00032.safetensors",
+          "size": 5319461536,
+          "sha256": "c5dcc69643113ea54951784a7c9cec1724ceaf46fff249874eb81e0fab5083ee"
+        },
+        {
+          "repository": "tencent/HY-World-2.0",
+          "revision": "d78a16c91c7a56488894a1c8de4f5c7cc28aa8b0",
+          "path": "HY-Pano-2.0/model-00008-of-00032.safetensors",
+          "target": "HY-Pano-2.0/model-00008-of-00032.safetensors",
+          "size": 5344627368,
+          "sha256": "430d0372998b4c03232aeac0153b643186ec9c2d48d413d7b22a12e9639e07c8"
+        },
+        {
+          "repository": "tencent/HY-World-2.0",
+          "revision": "d78a16c91c7a56488894a1c8de4f5c7cc28aa8b0",
+          "path": "HY-Pano-2.0/model-00009-of-00032.safetensors",
+          "target": "HY-Pano-2.0/model-00009-of-00032.safetensors",
+          "size": 5319469832,
+          "sha256": "53e6eaed1d5e0e6e0cb1a0acfb1beb11c6f47cc539dd9cc05320c974df645fa0"
+        },
+        {
+          "repository": "tencent/HY-World-2.0",
+          "revision": "d78a16c91c7a56488894a1c8de4f5c7cc28aa8b0",
+          "path": "HY-Pano-2.0/model-00010-of-00032.safetensors",
+          "target": "HY-Pano-2.0/model-00010-of-00032.safetensors",
+          "size": 5344619128,
+          "sha256": "acfaea288ce5d3e95d2bb3342c0c739232a4a4ed6f35965b0780c7c8b44cfc5f"
+        },
+        {
+          "repository": "tencent/HY-World-2.0",
+          "revision": "d78a16c91c7a56488894a1c8de4f5c7cc28aa8b0",
+          "path": "HY-Pano-2.0/model-00011-of-00032.safetensors",
+          "target": "HY-Pano-2.0/model-00011-of-00032.safetensors",
+          "size": 5319461680,
+          "sha256": "d71d6a578972cf529af39b5355ad2f999d3dc4231a1adbd309a94dbbdaff8337"
+        },
+        {
+          "repository": "tencent/HY-World-2.0",
+          "revision": "d78a16c91c7a56488894a1c8de4f5c7cc28aa8b0",
+          "path": "HY-Pano-2.0/model-00012-of-00032.safetensors",
+          "target": "HY-Pano-2.0/model-00012-of-00032.safetensors",
+          "size": 5344627512,
+          "sha256": "11860a5833352f3c0226dddbfd6bf9706f042ba08aa134ecc4d2a6e611b26e55"
+        },
+        {
+          "repository": "tencent/HY-World-2.0",
+          "revision": "d78a16c91c7a56488894a1c8de4f5c7cc28aa8b0",
+          "path": "HY-Pano-2.0/model-00013-of-00032.safetensors",
+          "target": "HY-Pano-2.0/model-00013-of-00032.safetensors",
+          "size": 5319461680,
+          "sha256": "8c0fd9a29487f80d257b4a9b70c753a860e8d8a63b7f1d5539ce0ce6d2924f46"
+        },
+        {
+          "repository": "tencent/HY-World-2.0",
+          "revision": "d78a16c91c7a56488894a1c8de4f5c7cc28aa8b0",
+          "path": "HY-Pano-2.0/model-00014-of-00032.safetensors",
+          "target": "HY-Pano-2.0/model-00014-of-00032.safetensors",
+          "size": 5344627512,
+          "sha256": "5812aa786a2c358ce5b02052ae76e6fca7e8b1c1702ac40ac775a48773f50b39"
+        },
+        {
+          "repository": "tencent/HY-World-2.0",
+          "revision": "d78a16c91c7a56488894a1c8de4f5c7cc28aa8b0",
+          "path": "HY-Pano-2.0/model-00015-of-00032.safetensors",
+          "target": "HY-Pano-2.0/model-00015-of-00032.safetensors",
+          "size": 5319461680,
+          "sha256": "343a547070546b4cbb4853c7f447eb8082e0ab1345c4ce3ea180410be2e38ff4"
+        },
+        {
+          "repository": "tencent/HY-World-2.0",
+          "revision": "d78a16c91c7a56488894a1c8de4f5c7cc28aa8b0",
+          "path": "HY-Pano-2.0/model-00016-of-00032.safetensors",
+          "target": "HY-Pano-2.0/model-00016-of-00032.safetensors",
+          "size": 5344627512,
+          "sha256": "663c332628c337ec9f2897f18297e45e8a9e2ffa8c8fa0793f8372f86df93c13"
+        },
+        {
+          "repository": "tencent/HY-World-2.0",
+          "revision": "d78a16c91c7a56488894a1c8de4f5c7cc28aa8b0",
+          "path": "HY-Pano-2.0/model-00017-of-00032.safetensors",
+          "target": "HY-Pano-2.0/model-00017-of-00032.safetensors",
+          "size": 5319461672,
+          "sha256": "414a5546eca60beb59455a1e0b08d630583aa5770a86cf379f92540351c16c47"
+        },
+        {
+          "repository": "tencent/HY-World-2.0",
+          "revision": "d78a16c91c7a56488894a1c8de4f5c7cc28aa8b0",
+          "path": "HY-Pano-2.0/model-00018-of-00032.safetensors",
+          "target": "HY-Pano-2.0/model-00018-of-00032.safetensors",
+          "size": 5354082144,
+          "sha256": "5aa6f46d5574f767bab9e5f78e691e83b13c6e40c026b6160f161a77f24af3f4"
+        },
+        {
+          "repository": "tencent/HY-World-2.0",
+          "revision": "d78a16c91c7a56488894a1c8de4f5c7cc28aa8b0",
+          "path": "HY-Pano-2.0/model-00019-of-00032.safetensors",
+          "target": "HY-Pano-2.0/model-00019-of-00032.safetensors",
+          "size": 5319461672,
+          "sha256": "4c32c5d9058acd0b7f34d67842574fe482bb4f7130bb15fc9ec4d569a83decf3"
+        },
+        {
+          "repository": "tencent/HY-World-2.0",
+          "revision": "d78a16c91c7a56488894a1c8de4f5c7cc28aa8b0",
+          "path": "HY-Pano-2.0/model-00020-of-00032.safetensors",
+          "target": "HY-Pano-2.0/model-00020-of-00032.safetensors",
+          "size": 5319461672,
+          "sha256": "441bf504a3b26fda8b4a29a961d6b8e0260591318394a11de9868225ddb1623f"
+        },
+        {
+          "repository": "tencent/HY-World-2.0",
+          "revision": "d78a16c91c7a56488894a1c8de4f5c7cc28aa8b0",
+          "path": "HY-Pano-2.0/model-00021-of-00032.safetensors",
+          "target": "HY-Pano-2.0/model-00021-of-00032.safetensors",
+          "size": 5344627512,
+          "sha256": "8c5d50ae584de89816cdb14b1f3f199018e8c0c07644608945b4dadcd2b2d3cc"
+        },
+        {
+          "repository": "tencent/HY-World-2.0",
+          "revision": "d78a16c91c7a56488894a1c8de4f5c7cc28aa8b0",
+          "path": "HY-Pano-2.0/model-00022-of-00032.safetensors",
+          "target": "HY-Pano-2.0/model-00022-of-00032.safetensors",
+          "size": 5344627512,
+          "sha256": "c237124cf15da17fc18fe878e6d27ef0e7af31670512f1b159e375a3386879d7"
+        },
+        {
+          "repository": "tencent/HY-World-2.0",
+          "revision": "d78a16c91c7a56488894a1c8de4f5c7cc28aa8b0",
+          "path": "HY-Pano-2.0/model-00023-of-00032.safetensors",
+          "target": "HY-Pano-2.0/model-00023-of-00032.safetensors",
+          "size": 5319461680,
+          "sha256": "69c299ca67f3c4a3256f67afcdeb1223c7be9fe55a9e699ea747fe8efd2feee9"
+        },
+        {
+          "repository": "tencent/HY-World-2.0",
+          "revision": "d78a16c91c7a56488894a1c8de4f5c7cc28aa8b0",
+          "path": "HY-Pano-2.0/model-00024-of-00032.safetensors",
+          "target": "HY-Pano-2.0/model-00024-of-00032.safetensors",
+          "size": 5344627512,
+          "sha256": "dcdc2015bc2e29699748687c35e8f94aef543470486adcb7f31f5b4bcb48fcc5"
+        },
+        {
+          "repository": "tencent/HY-World-2.0",
+          "revision": "d78a16c91c7a56488894a1c8de4f5c7cc28aa8b0",
+          "path": "HY-Pano-2.0/model-00025-of-00032.safetensors",
+          "target": "HY-Pano-2.0/model-00025-of-00032.safetensors",
+          "size": 5319461680,
+          "sha256": "f50e562d42c173b85432a7d569d304a8fbdc532b5ff319b700847d3e6b1884c8"
+        },
+        {
+          "repository": "tencent/HY-World-2.0",
+          "revision": "d78a16c91c7a56488894a1c8de4f5c7cc28aa8b0",
+          "path": "HY-Pano-2.0/model-00026-of-00032.safetensors",
+          "target": "HY-Pano-2.0/model-00026-of-00032.safetensors",
+          "size": 5344627512,
+          "sha256": "97066805d1448a402e4eaf642c08a0a2470b12be0b3aa849e54ce69dabfcfe79"
+        },
+        {
+          "repository": "tencent/HY-World-2.0",
+          "revision": "d78a16c91c7a56488894a1c8de4f5c7cc28aa8b0",
+          "path": "HY-Pano-2.0/model-00027-of-00032.safetensors",
+          "target": "HY-Pano-2.0/model-00027-of-00032.safetensors",
+          "size": 5319461680,
+          "sha256": "3d535282e41169699507152dce06c3440846181f10576a70ed6f74f7067630f4"
+        },
+        {
+          "repository": "tencent/HY-World-2.0",
+          "revision": "d78a16c91c7a56488894a1c8de4f5c7cc28aa8b0",
+          "path": "HY-Pano-2.0/model-00028-of-00032.safetensors",
+          "target": "HY-Pano-2.0/model-00028-of-00032.safetensors",
+          "size": 5344627512,
+          "sha256": "e3f129722efa26a8eb2c1f58334d70c0e28d884828d62d2a933132e341b68c54"
+        },
+        {
+          "repository": "tencent/HY-World-2.0",
+          "revision": "d78a16c91c7a56488894a1c8de4f5c7cc28aa8b0",
+          "path": "HY-Pano-2.0/model-00029-of-00032.safetensors",
+          "target": "HY-Pano-2.0/model-00029-of-00032.safetensors",
+          "size": 5319461680,
+          "sha256": "1a6be5cf47f91b4c983fc2294d930a801db713e774c05954b5b166877cc4e13a"
+        },
+        {
+          "repository": "tencent/HY-World-2.0",
+          "revision": "d78a16c91c7a56488894a1c8de4f5c7cc28aa8b0",
+          "path": "HY-Pano-2.0/model-00030-of-00032.safetensors",
+          "target": "HY-Pano-2.0/model-00030-of-00032.safetensors",
+          "size": 5314687676,
+          "sha256": "69218ab8d3efe2c4c1aac834fc76df553cb8183d2c414ec0a81486dc996770ee"
+        },
+        {
+          "repository": "tencent/HY-World-2.0",
+          "revision": "d78a16c91c7a56488894a1c8de4f5c7cc28aa8b0",
+          "path": "HY-Pano-2.0/model-00031-of-00032.safetensors",
+          "target": "HY-Pano-2.0/model-00031-of-00032.safetensors",
+          "size": 5335082312,
+          "sha256": "4a1cec7a1420c77197f321be9cc3920bd5ac97319f24c8cb76134f5aac6df790"
+        },
+        {
+          "repository": "tencent/HY-World-2.0",
+          "revision": "d78a16c91c7a56488894a1c8de4f5c7cc28aa8b0",
+          "path": "HY-Pano-2.0/model-00032-of-00032.safetensors",
+          "target": "HY-Pano-2.0/model-00032-of-00032.safetensors",
+          "size": 3203019864,
+          "sha256": "cac6b1ff897c0c273328d39509f910a47d12652310a802c43558a08e9d9ee467"
+        },
+        {
+          "repository": "tencent/HY-World-2.0",
+          "revision": "d78a16c91c7a56488894a1c8de4f5c7cc28aa8b0",
+          "path": "HY-Pano-2.0/model.safetensors.index.json",
+          "target": "HY-Pano-2.0/model.safetensors.index.json",
+          "size": 478077,
+          "gitSha1": "b351e238efa741492784af5733a0dae83039e8d5"
+        },
+        {
+          "repository": "tencent/HY-World-2.0",
+          "revision": "d78a16c91c7a56488894a1c8de4f5c7cc28aa8b0",
+          "path": "HY-Pano-2.0/modeling_hunyuan_image_3.py",
+          "target": "HY-Pano-2.0/modeling_hunyuan_image_3.py",
+          "size": 154597,
+          "gitSha1": "c2d430874d0b33a616f030d99d99129d3d5aea1a"
+        },
+        {
+          "repository": "tencent/HY-World-2.0",
+          "revision": "d78a16c91c7a56488894a1c8de4f5c7cc28aa8b0",
+          "path": "HY-Pano-2.0/siglip2.py",
+          "target": "HY-Pano-2.0/siglip2.py",
+          "size": 23972,
+          "gitSha1": "0f76746501fde6542dfed15dc853833412d2af58"
+        },
+        {
+          "repository": "tencent/HY-World-2.0",
+          "revision": "d78a16c91c7a56488894a1c8de4f5c7cc28aa8b0",
+          "path": "HY-Pano-2.0/system_prompt.py",
+          "target": "HY-Pano-2.0/system_prompt.py",
+          "size": 16113,
+          "gitSha1": "29385305760367b0594f4e01799fbc2b4ac3c6f3"
+        },
+        {
+          "repository": "tencent/HY-World-2.0",
+          "revision": "d78a16c91c7a56488894a1c8de4f5c7cc28aa8b0",
+          "path": "HY-Pano-2.0/tokenization_hunyuan_image_3.py",
+          "target": "HY-Pano-2.0/tokenization_hunyuan_image_3.py",
+          "size": 79292,
+          "gitSha1": "71d2ebd22bd01bb8cc0d1af75a18252f1a8d45aa"
+        },
+        {
+          "repository": "tencent/HY-World-2.0",
+          "revision": "d78a16c91c7a56488894a1c8de4f5c7cc28aa8b0",
+          "path": "HY-Pano-2.0/tokenizer.json",
+          "target": "HY-Pano-2.0/tokenizer.json",
+          "size": 25028987,
+          "sha256": "ad87837258cc0d1e0d2d0d191c9867c17a8b48fc16ff49d3961a28e93c066879"
+        },
+        {
+          "repository": "tencent/HY-World-2.0",
+          "revision": "d78a16c91c7a56488894a1c8de4f5c7cc28aa8b0",
+          "path": "HY-Pano-2.0/tokenizer_config.json",
+          "target": "HY-Pano-2.0/tokenizer_config.json",
+          "size": 223,
+          "gitSha1": "8553b5896652f4631ef47b5fb9b566edc18fd545"
+        },
+        {
+          "repository": "tencent/HY-World-2.0",
+          "revision": "d78a16c91c7a56488894a1c8de4f5c7cc28aa8b0",
+          "path": "License.txt",
+          "target": "License.txt",
+          "size": 16858,
+          "gitSha1": "32c17df30ae1dfbe737107e8aa71e896f47d78c6"
+        }
+      ]
+    },
+    "hy-worldmirror-2.0": {
+      "enabled": true,
+      "kind": "checkpoint",
+      "store": "media",
+      "dependencies": [],
+      "compatibility": "unverified",
+      "loader": "HY-World 2.0 worldrecon.pipeline --pretrained_model_name_or_path to this alias; use BF16 and size the reservation for frame count and enabled heads.",
+      "notes": [
+        "Tencent HY-World 2.0 Community License excludes the EU, UK and South Korea.",
+        "Supports single-GPU reconstruction. The stock world-generation stage launches it with FSDP and BF16 for depth and camera alignment."
+      ],
+      "files": [
+        {
+          "repository": "tencent/HY-World-2.0",
+          "revision": "d78a16c91c7a56488894a1c8de4f5c7cc28aa8b0",
+          "path": "HY-WorldMirror-2.0/config.json",
+          "target": "HY-WorldMirror-2.0/config.json",
+          "size": 842,
+          "gitSha1": "ea1f6a963c9ab7a1fef594289c9dc6a95679d408"
+        },
+        {
+          "repository": "tencent/HY-World-2.0",
+          "revision": "d78a16c91c7a56488894a1c8de4f5c7cc28aa8b0",
+          "path": "HY-WorldMirror-2.0/model.safetensors",
+          "target": "HY-WorldMirror-2.0/model.safetensors",
+          "size": 5053553272,
+          "sha256": "9fff06539d3d9e85338d7de1ffb5afffb7739fa5bf4d62b4b7c319b5ecdde54f"
+        },
+        {
+          "repository": "tencent/HY-World-2.0",
+          "revision": "d78a16c91c7a56488894a1c8de4f5c7cc28aa8b0",
+          "path": "License.txt",
+          "target": "License.txt",
+          "size": 16858,
+          "gitSha1": "32c17df30ae1dfbe737107e8aa71e896f47d78c6"
+        }
+      ]
+    },
+    "wan2.1-i2v-14b-480p-diffusers": {
+      "enabled": true,
+      "kind": "checkpoint",
+      "store": "media",
+      "dependencies": [],
+      "compatibility": "unverified",
+      "loader": "Set WorldStereo config base_model to this local Diffusers directory before running video_gen.py.",
+      "notes": [
+        "Apache-2.0. Exact WorldStereo base, including transformer, UMT5, CLIP vision encoder, VAE, scheduler and processors. WorldStereo shards these across GPUs."
+      ],
+      "files": [
+        {
+          "repository": "Wan-AI/Wan2.1-I2V-14B-480P-Diffusers",
+          "revision": "b184e23a8a16b20f108f727c902e769e873ffc73",
+          "path": "image_encoder/config.json",
+          "target": "image_encoder/config.json",
+          "size": 582,
+          "gitSha1": "3be9aa15022880cec03c998d71d0b48ffeff18e2"
+        },
+        {
+          "repository": "Wan-AI/Wan2.1-I2V-14B-480P-Diffusers",
+          "revision": "b184e23a8a16b20f108f727c902e769e873ffc73",
+          "path": "image_encoder/model.safetensors",
+          "target": "image_encoder/model.safetensors",
+          "size": 1264217760,
+          "sha256": "f5c0bbf4f43f319a80335387d371742333807589c5bb4130a1a2a5d4abf6bf72"
+        },
+        {
+          "repository": "Wan-AI/Wan2.1-I2V-14B-480P-Diffusers",
+          "revision": "b184e23a8a16b20f108f727c902e769e873ffc73",
+          "path": "image_processor/preprocessor_config.json",
+          "target": "image_processor/preprocessor_config.json",
+          "size": 478,
+          "gitSha1": "ae07b4c27c8e8d50505ee232210ef38d1e1cb2a2"
+        },
+        {
+          "repository": "Wan-AI/Wan2.1-I2V-14B-480P-Diffusers",
+          "revision": "b184e23a8a16b20f108f727c902e769e873ffc73",
+          "path": "model_index.json",
+          "target": "model_index.json",
+          "size": 567,
+          "gitSha1": "56c0b6eb5ff8f2e8b8624b2690146ba54342ba64"
+        },
+        {
+          "repository": "Wan-AI/Wan2.1-I2V-14B-480P-Diffusers",
+          "revision": "b184e23a8a16b20f108f727c902e769e873ffc73",
+          "path": "scheduler/scheduler_config.json",
+          "target": "scheduler/scheduler_config.json",
+          "size": 751,
+          "gitSha1": "7c6d4f1916fe490af29216f633d38cfa3028fd66"
+        },
+        {
+          "repository": "Wan-AI/Wan2.1-I2V-14B-480P-Diffusers",
+          "revision": "b184e23a8a16b20f108f727c902e769e873ffc73",
+          "path": "text_encoder/config.json",
+          "target": "text_encoder/config.json",
+          "size": 854,
+          "gitSha1": "2fd01c57dddd8ae386d518c69c087c8ba8c73804"
+        },
+        {
+          "repository": "Wan-AI/Wan2.1-I2V-14B-480P-Diffusers",
+          "revision": "b184e23a8a16b20f108f727c902e769e873ffc73",
+          "path": "text_encoder/model-00001-of-00005.safetensors",
+          "target": "text_encoder/model-00001-of-00005.safetensors",
+          "size": 4972389712,
+          "sha256": "c0ef3a140898e228a3520c9adec60743d2e8e5b3d229651bb37f1a3921919f99"
+        },
+        {
+          "repository": "Wan-AI/Wan2.1-I2V-14B-480P-Diffusers",
+          "revision": "b184e23a8a16b20f108f727c902e769e873ffc73",
+          "path": "text_encoder/model-00002-of-00005.safetensors",
+          "target": "text_encoder/model-00002-of-00005.safetensors",
+          "size": 4899225672,
+          "sha256": "481c7b2b39771c44df6dd8d13ee12ed072d731b4a650bd092885d4d52db229ad"
+        },
+        {
+          "repository": "Wan-AI/Wan2.1-I2V-14B-480P-Diffusers",
+          "revision": "b184e23a8a16b20f108f727c902e769e873ffc73",
+          "path": "text_encoder/model-00003-of-00005.safetensors",
+          "target": "text_encoder/model-00003-of-00005.safetensors",
+          "size": 4966309504,
+          "sha256": "f93148bcc04052a169e1e49bfcf6125df6cf9bf243cb9c627da75266cf8e35c3"
+        },
+        {
+          "repository": "Wan-AI/Wan2.1-I2V-14B-480P-Diffusers",
+          "revision": "b184e23a8a16b20f108f727c902e769e873ffc73",
+          "path": "text_encoder/model-00004-of-00005.safetensors",
+          "target": "text_encoder/model-00004-of-00005.safetensors",
+          "size": 4999880704,
+          "sha256": "a451792c739c05bca4606190cc2dd16731411bac03b4cf6aacc5767321f857c9"
+        },
+        {
+          "repository": "Wan-AI/Wan2.1-I2V-14B-480P-Diffusers",
+          "revision": "b184e23a8a16b20f108f727c902e769e873ffc73",
+          "path": "text_encoder/model-00005-of-00005.safetensors",
+          "target": "text_encoder/model-00005-of-00005.safetensors",
+          "size": 2885866152,
+          "sha256": "7e76e18d224531b8197a46231cb53daf7f2f6ca707130252becf933026ac4eea"
+        },
+        {
+          "repository": "Wan-AI/Wan2.1-I2V-14B-480P-Diffusers",
+          "revision": "b184e23a8a16b20f108f727c902e769e873ffc73",
+          "path": "text_encoder/model.safetensors.index.json",
+          "target": "text_encoder/model.safetensors.index.json",
+          "size": 22476,
+          "gitSha1": "60ece61b46ecb3e6a5b705ea304bc97535317c2a"
+        },
+        {
+          "repository": "Wan-AI/Wan2.1-I2V-14B-480P-Diffusers",
+          "revision": "b184e23a8a16b20f108f727c902e769e873ffc73",
+          "path": "tokenizer/special_tokens_map.json",
+          "target": "tokenizer/special_tokens_map.json",
+          "size": 7079,
+          "gitSha1": "2ed25bf989a28d20b5d4b5822fbc24666d12a6f7"
+        },
+        {
+          "repository": "Wan-AI/Wan2.1-I2V-14B-480P-Diffusers",
+          "revision": "b184e23a8a16b20f108f727c902e769e873ffc73",
+          "path": "tokenizer/spiece.model",
+          "target": "tokenizer/spiece.model",
+          "size": 4548313,
+          "sha256": "e3909a67b780650b35cf529ac782ad2b6b26e6d1f849d3fbb6a872905f452458"
+        },
+        {
+          "repository": "Wan-AI/Wan2.1-I2V-14B-480P-Diffusers",
+          "revision": "b184e23a8a16b20f108f727c902e769e873ffc73",
+          "path": "tokenizer/tokenizer.json",
+          "target": "tokenizer/tokenizer.json",
+          "size": 16837459,
+          "sha256": "20a46ac256746594ed7e1e3ef733b83fbc5a6f0922aa7480eda961743de080ef"
+        },
+        {
+          "repository": "Wan-AI/Wan2.1-I2V-14B-480P-Diffusers",
+          "revision": "b184e23a8a16b20f108f727c902e769e873ffc73",
+          "path": "tokenizer/tokenizer_config.json",
+          "target": "tokenizer/tokenizer_config.json",
+          "size": 61758,
+          "gitSha1": "09d434f9457238f697f4c208aab47f58caa15bfe"
+        },
+        {
+          "repository": "Wan-AI/Wan2.1-I2V-14B-480P-Diffusers",
+          "revision": "b184e23a8a16b20f108f727c902e769e873ffc73",
+          "path": "transformer/config.json",
+          "target": "transformer/config.json",
+          "size": 466,
+          "gitSha1": "998a7ae19a6151f25b78801bfde3ac1c2372d086"
+        },
+        {
+          "repository": "Wan-AI/Wan2.1-I2V-14B-480P-Diffusers",
+          "revision": "b184e23a8a16b20f108f727c902e769e873ffc73",
+          "path": "transformer/diffusion_pytorch_model-00001-of-00014.safetensors",
+          "target": "transformer/diffusion_pytorch_model-00001-of-00014.safetensors",
+          "size": 4929161040,
+          "sha256": "b4602c35fa0519750a42c03e3f296c02d542291e344c4d702522cddbd1711f13"
+        },
+        {
+          "repository": "Wan-AI/Wan2.1-I2V-14B-480P-Diffusers",
+          "revision": "b184e23a8a16b20f108f727c902e769e873ffc73",
+          "path": "transformer/diffusion_pytorch_model-00002-of-00014.safetensors",
+          "target": "transformer/diffusion_pytorch_model-00002-of-00014.safetensors",
+          "size": 4951011392,
+          "sha256": "1cb4cbb7f3437995d73dd430a3072199ff246f8858b517a2e9c79dea7851302a"
+        },
+        {
+          "repository": "Wan-AI/Wan2.1-I2V-14B-480P-Diffusers",
+          "revision": "b184e23a8a16b20f108f727c902e769e873ffc73",
+          "path": "transformer/diffusion_pytorch_model-00003-of-00014.safetensors",
+          "target": "transformer/diffusion_pytorch_model-00003-of-00014.safetensors",
+          "size": 4951011392,
+          "sha256": "a3883790719aceb84739eaf31d3ca2b1888f9b99d325c59bce65197100e2080c"
+        },
+        {
+          "repository": "Wan-AI/Wan2.1-I2V-14B-480P-Diffusers",
+          "revision": "b184e23a8a16b20f108f727c902e769e873ffc73",
+          "path": "transformer/diffusion_pytorch_model-00004-of-00014.safetensors",
+          "target": "transformer/diffusion_pytorch_model-00004-of-00014.safetensors",
+          "size": 4951093744,
+          "sha256": "670827570d41b40e9898eeaf29b787074fd4315fe143017593b43e88e5736fdf"
+        },
+        {
+          "repository": "Wan-AI/Wan2.1-I2V-14B-480P-Diffusers",
+          "revision": "b184e23a8a16b20f108f727c902e769e873ffc73",
+          "path": "transformer/diffusion_pytorch_model-00005-of-00014.safetensors",
+          "target": "transformer/diffusion_pytorch_model-00005-of-00014.safetensors",
+          "size": 4846133208,
+          "sha256": "c0b79116cec6a4715814177bcff74ac8d58960623b892cdd03850516a9b9eb09"
+        },
+        {
+          "repository": "Wan-AI/Wan2.1-I2V-14B-480P-Diffusers",
+          "revision": "b184e23a8a16b20f108f727c902e769e873ffc73",
+          "path": "transformer/diffusion_pytorch_model-00006-of-00014.safetensors",
+          "target": "transformer/diffusion_pytorch_model-00006-of-00014.safetensors",
+          "size": 4846133208,
+          "sha256": "f4e9d59722d8ca75f6f5a04ad9f46af9c9afc24544f8fd02406d8304512ce579"
+        },
+        {
+          "repository": "Wan-AI/Wan2.1-I2V-14B-480P-Diffusers",
+          "revision": "b184e23a8a16b20f108f727c902e769e873ffc73",
+          "path": "transformer/diffusion_pytorch_model-00007-of-00014.safetensors",
+          "target": "transformer/diffusion_pytorch_model-00007-of-00014.safetensors",
+          "size": 4846133208,
+          "sha256": "75615923dbaaf21e606fceead6e264e601f5ff520e7469e9e72b456199d18597"
+        },
+        {
+          "repository": "Wan-AI/Wan2.1-I2V-14B-480P-Diffusers",
+          "revision": "b184e23a8a16b20f108f727c902e769e873ffc73",
+          "path": "transformer/diffusion_pytorch_model-00008-of-00014.safetensors",
+          "target": "transformer/diffusion_pytorch_model-00008-of-00014.safetensors",
+          "size": 4846133208,
+          "sha256": "fb89b408716cae8a59750f99c79a49afe781f01a0bc735b95431418c5fdad4dd"
+        },
+        {
+          "repository": "Wan-AI/Wan2.1-I2V-14B-480P-Diffusers",
+          "revision": "b184e23a8a16b20f108f727c902e769e873ffc73",
+          "path": "transformer/diffusion_pytorch_model-00009-of-00014.safetensors",
+          "target": "transformer/diffusion_pytorch_model-00009-of-00014.safetensors",
+          "size": 4846133208,
+          "sha256": "8278860d50fdc7f742ce60341b6c2fad12a719e420957c8164fc7358d4504889"
+        },
+        {
+          "repository": "Wan-AI/Wan2.1-I2V-14B-480P-Diffusers",
+          "revision": "b184e23a8a16b20f108f727c902e769e873ffc73",
+          "path": "transformer/diffusion_pytorch_model-00010-of-00014.safetensors",
+          "target": "transformer/diffusion_pytorch_model-00010-of-00014.safetensors",
+          "size": 4846133208,
+          "sha256": "86f4c9bf482b87b9b6c931c734b283c0f7327ab2ba15afc5a3c924decc5b5293"
+        },
+        {
+          "repository": "Wan-AI/Wan2.1-I2V-14B-480P-Diffusers",
+          "revision": "b184e23a8a16b20f108f727c902e769e873ffc73",
+          "path": "transformer/diffusion_pytorch_model-00011-of-00014.safetensors",
+          "target": "transformer/diffusion_pytorch_model-00011-of-00014.safetensors",
+          "size": 4846133208,
+          "sha256": "9107b2123676231e456c90d6a19d77aad814b13939c9201ea8669c7a5669e7d3"
+        },
+        {
+          "repository": "Wan-AI/Wan2.1-I2V-14B-480P-Diffusers",
+          "revision": "b184e23a8a16b20f108f727c902e769e873ffc73",
+          "path": "transformer/diffusion_pytorch_model-00012-of-00014.safetensors",
+          "target": "transformer/diffusion_pytorch_model-00012-of-00014.safetensors",
+          "size": 4846133208,
+          "sha256": "668374699d704a57a21905276f74627b3a2d79f674a64dc09196774f5b287d1f"
+        },
+        {
+          "repository": "Wan-AI/Wan2.1-I2V-14B-480P-Diffusers",
+          "revision": "b184e23a8a16b20f108f727c902e769e873ffc73",
+          "path": "transformer/diffusion_pytorch_model-00013-of-00014.safetensors",
+          "target": "transformer/diffusion_pytorch_model-00013-of-00014.safetensors",
+          "size": 4846133208,
+          "sha256": "b9abef6af4f824d4dcdc06c55c3fa3ecbba6fe8f834136ccfc4922a8656d14ae"
+        },
+        {
+          "repository": "Wan-AI/Wan2.1-I2V-14B-480P-Diffusers",
+          "revision": "b184e23a8a16b20f108f727c902e769e873ffc73",
+          "path": "transformer/diffusion_pytorch_model-00014-of-00014.safetensors",
+          "target": "transformer/diffusion_pytorch_model-00014-of-00014.safetensors",
+          "size": 2182996112,
+          "sha256": "b2cf8333afb3155fe35fbb31dc3fa5a0be80d6bbed021e40ee8dd0ecc478952d"
+        },
+        {
+          "repository": "Wan-AI/Wan2.1-I2V-14B-480P-Diffusers",
+          "revision": "b184e23a8a16b20f108f727c902e769e873ffc73",
+          "path": "transformer/diffusion_pytorch_model.safetensors.index.json",
+          "target": "transformer/diffusion_pytorch_model.safetensors.index.json",
+          "size": 120925,
+          "gitSha1": "8c634524e998b6be92d5ce1983030bd37e87718d"
+        },
+        {
+          "repository": "Wan-AI/Wan2.1-I2V-14B-480P-Diffusers",
+          "revision": "b184e23a8a16b20f108f727c902e769e873ffc73",
+          "path": "vae/config.json",
+          "target": "vae/config.json",
+          "size": 724,
+          "gitSha1": "fe988ee53511225fb2fd0a01004d6e19524df75f"
+        },
+        {
+          "repository": "Wan-AI/Wan2.1-I2V-14B-480P-Diffusers",
+          "revision": "b184e23a8a16b20f108f727c902e769e873ffc73",
+          "path": "vae/diffusion_pytorch_model.safetensors",
+          "target": "vae/diffusion_pytorch_model.safetensors",
+          "size": 507591892,
+          "sha256": "d6e524b3fffede1787a74e81b30976dce5400c4439ba64222168e607ed19e793"
+        }
+      ]
+    },
+    "hy-worldstereo-2.0-memory-dmd": {
+      "enabled": true,
+      "kind": "checkpoint",
+      "store": "media",
+      "dependencies": [
+        "wan2.1-i2v-14b-480p-diffusers"
+      ],
+      "compatibility": "unverified",
+      "loader": "Pass this alias as the repo directory to WorldStereo.from_pretrained with subfolder=\"worldstereo-memory-dmd\"; set base_model in a writable copy of config.json to the local Wan alias.",
+      "base": "wan2.1-i2v-14b-480p-diffusers",
+      "baseSources": [
+        {
+          "repository": "Wan-AI/Wan2.1-I2V-14B-480P-Diffusers",
+          "revision": "b184e23a8a16b20f108f727c902e769e873ffc73"
+        }
+      ],
+      "notes": [
+        "MIT per the WorldStereo weight repository. Memory-DMD is the stock pipeline default. Tencent recommends at least four GPUs for world generation and tested eight H20s."
+      ],
+      "files": [
+        {
+          "repository": "hanshanxue/WorldStereo",
+          "revision": "ac2ad97ecb043fe80c2f19cd1898006becb9d66e",
+          "path": "worldstereo-memory-dmd/config.json",
+          "target": "worldstereo-memory-dmd/config.json",
+          "size": 3452,
+          "gitSha1": "10e7a314089a3a0167835b14206d9b98c7b2f103"
+        },
+        {
+          "repository": "hanshanxue/WorldStereo",
+          "revision": "ac2ad97ecb043fe80c2f19cd1898006becb9d66e",
+          "path": "worldstereo-memory-dmd/model.safetensors",
+          "target": "worldstereo-memory-dmd/model.safetensors",
+          "size": 34863748704,
+          "sha256": "a7f6e8e8dcec9ef81c47fb408d61c78f8c7dc27b4f53f0ee228ce583765d35e1"
+        }
+      ]
+    },
+    "qwen3-vl-8b-instruct": {
+      "enabled": true,
+      "kind": "checkpoint",
+      "store": "media",
+      "dependencies": [],
+      "compatibility": "unverified",
+      "loader": "Serve this directory with vLLM on the VLM endpoint used by WorldNav and trajectory captioning.",
+      "notes": [
+        "Apache-2.0. BF16 weights are about 16.5 GiB before vLLM KV cache and image/video tokens. Tencent recommends serving the VLM separately from generation."
+      ],
+      "files": [
+        {
+          "repository": "Qwen/Qwen3-VL-8B-Instruct",
+          "revision": "0c351dd01ed87e9c1b53cbc748cba10e6187ff3b",
+          "path": "chat_template.json",
+          "target": "chat_template.json",
+          "size": 5499,
+          "gitSha1": "1081bacf1af7c7c6de4a585ce02cd0fd34e382da"
+        },
+        {
+          "repository": "Qwen/Qwen3-VL-8B-Instruct",
+          "revision": "0c351dd01ed87e9c1b53cbc748cba10e6187ff3b",
+          "path": "config.json",
+          "target": "config.json",
+          "size": 1474,
+          "gitSha1": "0e2df614c5fe1ad2b6b540c8625bebf2d7ec43ca"
+        },
+        {
+          "repository": "Qwen/Qwen3-VL-8B-Instruct",
+          "revision": "0c351dd01ed87e9c1b53cbc748cba10e6187ff3b",
+          "path": "generation_config.json",
+          "target": "generation_config.json",
+          "size": 269,
+          "gitSha1": "e116347d7ef42621c7a5957f82c015c38d939c1f"
+        },
+        {
+          "repository": "Qwen/Qwen3-VL-8B-Instruct",
+          "revision": "0c351dd01ed87e9c1b53cbc748cba10e6187ff3b",
+          "path": "merges.txt",
+          "target": "merges.txt",
+          "size": 1671839,
+          "gitSha1": "20024bfe7c83998e9aeaf98a0cd6a2ce6306c2f0"
+        },
+        {
+          "repository": "Qwen/Qwen3-VL-8B-Instruct",
+          "revision": "0c351dd01ed87e9c1b53cbc748cba10e6187ff3b",
+          "path": "model-00001-of-00004.safetensors",
+          "target": "model-00001-of-00004.safetensors",
+          "size": 4902275944,
+          "sha256": "d5d0aef0eb170fc7453a296c43c0849a56f510555d3588e4fd662bb35490aefa"
+        },
+        {
+          "repository": "Qwen/Qwen3-VL-8B-Instruct",
+          "revision": "0c351dd01ed87e9c1b53cbc748cba10e6187ff3b",
+          "path": "model-00002-of-00004.safetensors",
+          "target": "model-00002-of-00004.safetensors",
+          "size": 4915962496,
+          "sha256": "8be88fb5501e4d5719a6d4cc212e6a13480330e74f3e8c77daa1a68f199106b5"
+        },
+        {
+          "repository": "Qwen/Qwen3-VL-8B-Instruct",
+          "revision": "0c351dd01ed87e9c1b53cbc748cba10e6187ff3b",
+          "path": "model-00003-of-00004.safetensors",
+          "target": "model-00003-of-00004.safetensors",
+          "size": 4999831048,
+          "sha256": "83de00eafe6e0d57ccd009dbcf71c9974d74df2f016c27afb7e95aafd16b2192"
+        },
+        {
+          "repository": "Qwen/Qwen3-VL-8B-Instruct",
+          "revision": "0c351dd01ed87e9c1b53cbc748cba10e6187ff3b",
+          "path": "model-00004-of-00004.safetensors",
+          "target": "model-00004-of-00004.safetensors",
+          "size": 2716270024,
+          "sha256": "0a88b98e9f96270973f567e6a2c103ede6ccdf915ca3075e21c755604d0377a5"
+        },
+        {
+          "repository": "Qwen/Qwen3-VL-8B-Instruct",
+          "revision": "0c351dd01ed87e9c1b53cbc748cba10e6187ff3b",
+          "path": "model.safetensors.index.json",
+          "target": "model.safetensors.index.json",
+          "size": 67759,
+          "gitSha1": "5857ec62530eb589b1876034dd5386f1d98131a6"
+        },
+        {
+          "repository": "Qwen/Qwen3-VL-8B-Instruct",
+          "revision": "0c351dd01ed87e9c1b53cbc748cba10e6187ff3b",
+          "path": "preprocessor_config.json",
+          "target": "preprocessor_config.json",
+          "size": 390,
+          "gitSha1": "2ea84a437d448ff71b08df68fdd949d5cc4ebb64"
+        },
+        {
+          "repository": "Qwen/Qwen3-VL-8B-Instruct",
+          "revision": "0c351dd01ed87e9c1b53cbc748cba10e6187ff3b",
+          "path": "tokenizer.json",
+          "target": "tokenizer.json",
+          "size": 7032403,
+          "gitSha1": "c6cc1014128b19d1fc46b1d30a23e3b1d35db421"
+        },
+        {
+          "repository": "Qwen/Qwen3-VL-8B-Instruct",
+          "revision": "0c351dd01ed87e9c1b53cbc748cba10e6187ff3b",
+          "path": "tokenizer_config.json",
+          "target": "tokenizer_config.json",
+          "size": 10868,
+          "gitSha1": "d3d3763207692c78780f4bf42d4dadf49a5c8012"
+        },
+        {
+          "repository": "Qwen/Qwen3-VL-8B-Instruct",
+          "revision": "0c351dd01ed87e9c1b53cbc748cba10e6187ff3b",
+          "path": "video_preprocessor_config.json",
+          "target": "video_preprocessor_config.json",
+          "size": 385,
+          "gitSha1": "3ba673a5ad7d4d13f54155ecd38b2a94a6dac8fe"
+        },
+        {
+          "repository": "Qwen/Qwen3-VL-8B-Instruct",
+          "revision": "0c351dd01ed87e9c1b53cbc748cba10e6187ff3b",
+          "path": "vocab.json",
+          "target": "vocab.json",
+          "size": 2776833,
+          "gitSha1": "4783fe10ac3adce15ac8f358ef5462739852c569"
+        }
+      ]
+    },
+    "sam3-transformers": {
+      "enabled": true,
+      "kind": "checkpoint",
+      "store": "media",
+      "dependencies": [],
+      "compatibility": "unverified",
+      "loader": "Transformers Sam3Model, Sam3Processor, Sam3VideoModel and Sam3VideoProcessor load this directory in HY-World 2.0 trajectory planning and expansion.",
+      "gated": true,
+      "notes": [
+        "SAM 3 License. This is the original Transformers SAM 3 checkpoint used by Tencent."
+      ],
+      "files": [
+        {
+          "repository": "facebook/sam3",
+          "revision": "3c879f39826c281e95690f02c7821c4de09afae7",
+          "path": "LICENSE",
+          "target": "LICENSE",
+          "size": 7352,
+          "gitSha1": "16ee5f6318102430087a4a779f04417a21d7cd18"
+        },
+        {
+          "repository": "facebook/sam3",
+          "revision": "3c879f39826c281e95690f02c7821c4de09afae7",
+          "path": "config.json",
+          "target": "config.json",
+          "size": 25843,
+          "gitSha1": "3e600e765b0f1b4c52680aed9ad242c9a90f7ed1"
+        },
+        {
+          "repository": "facebook/sam3",
+          "revision": "3c879f39826c281e95690f02c7821c4de09afae7",
+          "path": "merges.txt",
+          "target": "merges.txt",
+          "size": 524619,
+          "gitSha1": "76e821f1b6f0a9709293c3b6b51ed90980b3166b"
+        },
+        {
+          "repository": "facebook/sam3",
+          "revision": "3c879f39826c281e95690f02c7821c4de09afae7",
+          "path": "model.safetensors",
+          "target": "model.safetensors",
+          "size": 3439938512,
+          "sha256": "6d06f0a5f84e435071fe6603e61d0b4cc7b40e0d39d487cfd4d67d8cc11cc14a"
+        },
+        {
+          "repository": "facebook/sam3",
+          "revision": "3c879f39826c281e95690f02c7821c4de09afae7",
+          "path": "processor_config.json",
+          "target": "processor_config.json",
+          "size": 1712,
+          "gitSha1": "9d3bd6df8a54852cd56087a3ae019cce051de2b2"
+        },
+        {
+          "repository": "facebook/sam3",
+          "revision": "3c879f39826c281e95690f02c7821c4de09afae7",
+          "path": "special_tokens_map.json",
+          "target": "special_tokens_map.json",
+          "size": 588,
+          "gitSha1": "cf0682d6de72c1547f41b4f6d7c59f62deffef94"
+        },
+        {
+          "repository": "facebook/sam3",
+          "revision": "3c879f39826c281e95690f02c7821c4de09afae7",
+          "path": "tokenizer.json",
+          "target": "tokenizer.json",
+          "size": 3642073,
+          "gitSha1": "bd1e367764006ad6a2249b1dcc0b20879c7c211f"
+        },
+        {
+          "repository": "facebook/sam3",
+          "revision": "3c879f39826c281e95690f02c7821c4de09afae7",
+          "path": "tokenizer_config.json",
+          "target": "tokenizer_config.json",
+          "size": 799,
+          "gitSha1": "1f20c0274c5d4581b5ccdcbdddd7a22729b5c57b"
+        },
+        {
+          "repository": "facebook/sam3",
+          "revision": "3c879f39826c281e95690f02c7821c4de09afae7",
+          "path": "vocab.json",
+          "target": "vocab.json",
+          "size": 862328,
+          "gitSha1": "182766ce89b439768edadda342519f33802f5364"
+        }
+      ]
+    },
+    "moge-2-vitl-normal": {
+      "enabled": true,
+      "kind": "checkpoint",
+      "store": "media",
+      "dependencies": [],
+      "compatibility": "unverified",
+      "loader": "MoGeModel.from_pretrained against this model.pt for HY-World 2.0 panoramic geometry and Gaussian-splat training data.",
+      "notes": [
+        "MIT. This variant predicts normals as well as depth."
+      ],
+      "files": [
+        {
+          "repository": "Ruicheng/moge-2-vitl-normal",
+          "revision": "cb0e8bbd6b1e243589717c78e750b1ba4c093acf",
+          "path": "model.pt",
+          "target": "model.pt",
+          "size": 1323815904,
+          "sha256": "280741fd09bc3f403ccff9967784c2a391b52d2c0742ae3efdb21d9f90cc1a01"
+        }
+      ]
+    },
+    "zim-anything-vitl": {
+      "enabled": true,
+      "kind": "checkpoint",
+      "store": "media",
+      "dependencies": [],
+      "compatibility": "unverified",
+      "loader": "Pass the zim_vit_l_2092 subdirectory to WorldNav build_zim_model for the ONNX encoder and decoder.",
+      "notes": [
+        "CC-BY-4.0. WorldNav uses this checkpoint for segmentation."
+      ],
+      "files": [
+        {
+          "repository": "naver-iv/zim-anything-vitl",
+          "revision": "667e2d7c233f6f1cacd12ccc64bdf6cc7b5aa16d",
+          "path": "zim_vit_l_2092/decoder.onnx",
+          "target": "zim_vit_l_2092/decoder.onnx",
+          "size": 19330176,
+          "sha256": "c24a42d79053d20594760ad9afdef9cca985f29493f3e1e0fe3462ca291b57f7"
+        },
+        {
+          "repository": "naver-iv/zim-anything-vitl",
+          "revision": "667e2d7c233f6f1cacd12ccc64bdf6cc7b5aa16d",
+          "path": "zim_vit_l_2092/encoder.onnx",
+          "target": "zim_vit_l_2092/encoder.onnx",
+          "size": 1235692110,
+          "sha256": "6b0360b3c32dfa11555fb1de27cd3533cec1e932204da0dec2b3772045dc7db3"
+        }
+      ]
+    },
+    "grounding-dino-tiny": {
+      "enabled": true,
+      "kind": "checkpoint",
+      "store": "media",
+      "dependencies": [],
+      "compatibility": "unverified",
+      "loader": "Pass this Transformers processor/model directory to WorldNav build_gd_model for open-vocabulary grounding.",
+      "notes": [
+        "Apache-2.0. Safetensors variant."
+      ],
+      "files": [
+        {
+          "repository": "IDEA-Research/grounding-dino-tiny",
+          "revision": "a2bb814dd30d776dcf7e30523b00659f4f141c71",
+          "path": "added_tokens.json",
+          "target": "added_tokens.json",
+          "size": 82,
+          "gitSha1": "f84095a3e2962f44bdd2f865e4333c35ae95d73f"
+        },
+        {
+          "repository": "IDEA-Research/grounding-dino-tiny",
+          "revision": "a2bb814dd30d776dcf7e30523b00659f4f141c71",
+          "path": "config.json",
+          "target": "config.json",
+          "size": 1644,
+          "gitSha1": "521abd71ae4ca275a31ea98bc68bd3e41450188c"
+        },
+        {
+          "repository": "IDEA-Research/grounding-dino-tiny",
+          "revision": "a2bb814dd30d776dcf7e30523b00659f4f141c71",
+          "path": "model.safetensors",
+          "target": "model.safetensors",
+          "size": 689359096,
+          "sha256": "1a2412ef99bd74bcd3c2a246fa1e48581f8889a1300c9051974741314fc042f3"
+        },
+        {
+          "repository": "IDEA-Research/grounding-dino-tiny",
+          "revision": "a2bb814dd30d776dcf7e30523b00659f4f141c71",
+          "path": "preprocessor_config.json",
+          "target": "preprocessor_config.json",
+          "size": 457,
+          "gitSha1": "5cb45d963917ed130ce46a93204b349cbec21131"
+        },
+        {
+          "repository": "IDEA-Research/grounding-dino-tiny",
+          "revision": "a2bb814dd30d776dcf7e30523b00659f4f141c71",
+          "path": "special_tokens_map.json",
+          "target": "special_tokens_map.json",
+          "size": 125,
+          "gitSha1": "a8b3208c2884c4efb86e49300fdd3dc877220cdf"
+        },
+        {
+          "repository": "IDEA-Research/grounding-dino-tiny",
+          "revision": "a2bb814dd30d776dcf7e30523b00659f4f141c71",
+          "path": "tokenizer.json",
+          "target": "tokenizer.json",
+          "size": 711396,
+          "gitSha1": "688882a79f44442ddc1f60d70334a7ff5df0fb47"
+        },
+        {
+          "repository": "IDEA-Research/grounding-dino-tiny",
+          "revision": "a2bb814dd30d776dcf7e30523b00659f4f141c71",
+          "path": "tokenizer_config.json",
+          "target": "tokenizer_config.json",
+          "size": 1237,
+          "gitSha1": "ed97a84add5f9b2091e756765ad3ba087a345e17"
+        },
+        {
+          "repository": "IDEA-Research/grounding-dino-tiny",
+          "revision": "a2bb814dd30d776dcf7e30523b00659f4f141c71",
+          "path": "vocab.txt",
+          "target": "vocab.txt",
+          "size": 231508,
+          "gitSha1": "fb140275c155a9c7c5a3b3e0e77a9e839594a938"
+        }
+      ]
+    },
+    "dinov2-base-transformers": {
+      "enabled": true,
+      "kind": "checkpoint",
+      "store": "media",
+      "dependencies": [],
+      "compatibility": "unverified",
+      "loader": "AutoImageProcessor and AutoModel load this Transformers directory in the WorldStereo PanoramaMemoryBank camera selector.",
+      "notes": [
+        "Apache-2.0. Safetensors variant."
+      ],
+      "files": [
+        {
+          "repository": "facebook/dinov2-base",
+          "revision": "f9e44c814b77203eaa57a6bdbbd535f21ede1415",
+          "path": "config.json",
+          "target": "config.json",
+          "size": 548,
+          "gitSha1": "5df0129f878aa42d71fa74d27a50f382d13ed71e"
+        },
+        {
+          "repository": "facebook/dinov2-base",
+          "revision": "f9e44c814b77203eaa57a6bdbbd535f21ede1415",
+          "path": "model.safetensors",
+          "target": "model.safetensors",
+          "size": 346345912,
+          "sha256": "d73036b56966966d07975d696bde331762f37297e2f095de8cea0040c3aa0841"
+        },
+        {
+          "repository": "facebook/dinov2-base",
+          "revision": "f9e44c814b77203eaa57a6bdbbd535f21ede1415",
+          "path": "preprocessor_config.json",
+          "target": "preprocessor_config.json",
+          "size": 436,
+          "gitSha1": "ff5b47c2edcd1d3556d63c01a65d93b58b9efce1"
+        }
+      ]
+    },
+    "hy-world-2.0": {
+      "enabled": true,
+      "kind": "pipeline",
+      "store": "media",
+      "dependencies": [
+        "hy-pano-2.0",
+        "hy-worldmirror-2.0",
+        "hy-worldstereo-2.0-memory-dmd",
+        "qwen3-vl-8b-instruct",
+        "sam3-transformers",
+        "moge-2-vitl-normal",
+        "zim-anything-vitl",
+        "grounding-dino-tiny",
+        "dinov2-base-transformers"
+      ],
+      "compatibility": "unverified",
+      "loader": "Run Tencent HY-World 2.0 panorama generation and the five worldgen stages. Pass catalog directories to the pinned runtime in place of its Hub defaults; build the Recast navmesh extension and run the Qwen3-VL endpoint.",
+      "notes": [
+        "Tencent HY-World 2.0 Community License excludes the EU, UK and South Korea.",
+        "WorldNav produces navigation data. 3DGS training exports PLY/SPZ and a TSDF mesh with --export_mesh.",
+        "Published world expansion is a multi-GPU workflow (four GPUs recommended, tested on eight H20s). The stock pipeline is not sized for the 32 GiB home GPU."
+      ],
+      "files": []
+    },
+    "flux.1-dev-diffusers": {
+      "enabled": true,
+      "kind": "checkpoint",
+      "store": "media",
+      "dependencies": [],
+      "compatibility": "unverified",
+      "loader": "Use this base directory in WorldGen's text-to-scene Diffusers pipeline with low_vram=False, CPU model offload and VAE tiling.",
+      "gated": true,
+      "notes": [
+        "FLUX.1 [dev] Non-Commercial License for the weights. ~24 GB BF16 transformer, plus activations; the runtime offloads the text encoders and VAE."
+      ],
+      "files": [
+        {
+          "repository": "black-forest-labs/FLUX.1-dev",
+          "revision": "45d95c497444bbaebe766e1528792fc9158c0c3a",
+          "path": "LICENSE.md",
+          "target": "LICENSE.md",
+          "size": 18621,
+          "gitSha1": "763a44c31c02064a8388981040487ce8731ddc86"
+        },
+        {
+          "repository": "black-forest-labs/FLUX.1-dev",
+          "revision": "45d95c497444bbaebe766e1528792fc9158c0c3a",
+          "path": "model_index.json",
+          "target": "model_index.json",
+          "size": 536,
+          "gitSha1": "f2dcd899e03be059304cc980a87bb9389008ba2f"
+        },
+        {
+          "repository": "black-forest-labs/FLUX.1-dev",
+          "revision": "45d95c497444bbaebe766e1528792fc9158c0c3a",
+          "path": "scheduler/scheduler_config.json",
+          "target": "scheduler/scheduler_config.json",
+          "size": 273,
+          "gitSha1": "a64d1e8763bef5828984682680673fb97829734b"
+        },
+        {
+          "repository": "black-forest-labs/FLUX.1-dev",
+          "revision": "45d95c497444bbaebe766e1528792fc9158c0c3a",
+          "path": "text_encoder/config.json",
+          "target": "text_encoder/config.json",
+          "size": 613,
+          "gitSha1": "5ebd923ce51522c605f64ab3d26ea024672777b6"
+        },
+        {
+          "repository": "black-forest-labs/FLUX.1-dev",
+          "revision": "45d95c497444bbaebe766e1528792fc9158c0c3a",
+          "path": "text_encoder/model.safetensors",
+          "target": "text_encoder/model.safetensors",
+          "size": 246144352,
+          "sha256": "893d67a23f4693ed42cdab4cbad7fe3e727cf59609c40da28a46b5470f9ed082"
+        },
+        {
+          "repository": "black-forest-labs/FLUX.1-dev",
+          "revision": "45d95c497444bbaebe766e1528792fc9158c0c3a",
+          "path": "text_encoder_2/config.json",
+          "target": "text_encoder_2/config.json",
+          "size": 782,
+          "gitSha1": "b00a8a6908682a2091f1194b81f220fd2b67c41c"
+        },
+        {
+          "repository": "black-forest-labs/FLUX.1-dev",
+          "revision": "45d95c497444bbaebe766e1528792fc9158c0c3a",
+          "path": "text_encoder_2/model-00001-of-00002.safetensors",
+          "target": "text_encoder_2/model-00001-of-00002.safetensors",
+          "size": 4994582224,
+          "sha256": "ec87bffd1923e8b2774a6d240c922a41f6143081d52cf83b8fe39e9d838c893e"
+        },
+        {
+          "repository": "black-forest-labs/FLUX.1-dev",
+          "revision": "45d95c497444bbaebe766e1528792fc9158c0c3a",
+          "path": "text_encoder_2/model-00002-of-00002.safetensors",
+          "target": "text_encoder_2/model-00002-of-00002.safetensors",
+          "size": 4530066360,
+          "sha256": "a5640855b301fcdbceddfa90ae8066cd9414aff020552a201a255ecf2059da00"
+        },
+        {
+          "repository": "black-forest-labs/FLUX.1-dev",
+          "revision": "45d95c497444bbaebe766e1528792fc9158c0c3a",
+          "path": "text_encoder_2/model.safetensors.index.json",
+          "target": "text_encoder_2/model.safetensors.index.json",
+          "size": 19885,
+          "gitSha1": "c8728bc3dca59d2616a2a594cbac3ddb9eb77d5b"
+        },
+        {
+          "repository": "black-forest-labs/FLUX.1-dev",
+          "revision": "45d95c497444bbaebe766e1528792fc9158c0c3a",
+          "path": "tokenizer/merges.txt",
+          "target": "tokenizer/merges.txt",
+          "size": 524619,
+          "gitSha1": "76e821f1b6f0a9709293c3b6b51ed90980b3166b"
+        },
+        {
+          "repository": "black-forest-labs/FLUX.1-dev",
+          "revision": "45d95c497444bbaebe766e1528792fc9158c0c3a",
+          "path": "tokenizer/special_tokens_map.json",
+          "target": "tokenizer/special_tokens_map.json",
+          "size": 588,
+          "gitSha1": "cf0682d6de72c1547f41b4f6d7c59f62deffef94"
+        },
+        {
+          "repository": "black-forest-labs/FLUX.1-dev",
+          "revision": "45d95c497444bbaebe766e1528792fc9158c0c3a",
+          "path": "tokenizer/tokenizer_config.json",
+          "target": "tokenizer/tokenizer_config.json",
+          "size": 705,
+          "gitSha1": "180a4e1be2a7d0b38a44108d6f24f585f35147b1"
+        },
+        {
+          "repository": "black-forest-labs/FLUX.1-dev",
+          "revision": "45d95c497444bbaebe766e1528792fc9158c0c3a",
+          "path": "tokenizer/vocab.json",
+          "target": "tokenizer/vocab.json",
+          "size": 1059962,
+          "gitSha1": "469be27c5c010538f845f518c4f5e8574c78f7c8"
+        },
+        {
+          "repository": "black-forest-labs/FLUX.1-dev",
+          "revision": "45d95c497444bbaebe766e1528792fc9158c0c3a",
+          "path": "tokenizer_2/special_tokens_map.json",
+          "target": "tokenizer_2/special_tokens_map.json",
+          "size": 2543,
+          "gitSha1": "17ade346a1042cbe0c1436f5bedcbd85c099d582"
+        },
+        {
+          "repository": "black-forest-labs/FLUX.1-dev",
+          "revision": "45d95c497444bbaebe766e1528792fc9158c0c3a",
+          "path": "tokenizer_2/spiece.model",
+          "target": "tokenizer_2/spiece.model",
+          "size": 791656,
+          "sha256": "d60acb128cf7b7f2536e8f38a5b18a05535c9e14c7a355904270e15b0945ea86"
+        },
+        {
+          "repository": "black-forest-labs/FLUX.1-dev",
+          "revision": "45d95c497444bbaebe766e1528792fc9158c0c3a",
+          "path": "tokenizer_2/tokenizer.json",
+          "target": "tokenizer_2/tokenizer.json",
+          "size": 2424235,
+          "gitSha1": "21ed409afa3df5a822caa0fd5da30d13941f90b5"
+        },
+        {
+          "repository": "black-forest-labs/FLUX.1-dev",
+          "revision": "45d95c497444bbaebe766e1528792fc9158c0c3a",
+          "path": "tokenizer_2/tokenizer_config.json",
+          "target": "tokenizer_2/tokenizer_config.json",
+          "size": 20817,
+          "gitSha1": "b336fa236135e6c87e246485e4d69e415cc57da0"
+        },
+        {
+          "repository": "black-forest-labs/FLUX.1-dev",
+          "revision": "45d95c497444bbaebe766e1528792fc9158c0c3a",
+          "path": "transformer/config.json",
+          "target": "transformer/config.json",
+          "size": 378,
+          "gitSha1": "dbb93438161bb7fbfdcbd8fabf2b67654a38be38"
+        },
+        {
+          "repository": "black-forest-labs/FLUX.1-dev",
+          "revision": "45d95c497444bbaebe766e1528792fc9158c0c3a",
+          "path": "transformer/diffusion_pytorch_model-00001-of-00003.safetensors",
+          "target": "transformer/diffusion_pytorch_model-00001-of-00003.safetensors",
+          "size": 9983040304,
+          "sha256": "d86a3038eacaa720682cb9b1da3c49fecf8a3ded605af4def6061eaa18903eb8"
+        },
+        {
+          "repository": "black-forest-labs/FLUX.1-dev",
+          "revision": "45d95c497444bbaebe766e1528792fc9158c0c3a",
+          "path": "transformer/diffusion_pytorch_model-00002-of-00003.safetensors",
+          "target": "transformer/diffusion_pytorch_model-00002-of-00003.safetensors",
+          "size": 9949328904,
+          "sha256": "5e830704a83aa938dfaf23da308100a1c44b83fa084283abf1d163ea727e5f7a"
+        },
+        {
+          "repository": "black-forest-labs/FLUX.1-dev",
+          "revision": "45d95c497444bbaebe766e1528792fc9158c0c3a",
+          "path": "transformer/diffusion_pytorch_model-00003-of-00003.safetensors",
+          "target": "transformer/diffusion_pytorch_model-00003-of-00003.safetensors",
+          "size": 3870584832,
+          "sha256": "0d9c7c663217d1c3d44a6deed4e1cf1ac09fbc2c4137c47de1e3d74c959833de"
+        },
+        {
+          "repository": "black-forest-labs/FLUX.1-dev",
+          "revision": "45d95c497444bbaebe766e1528792fc9158c0c3a",
+          "path": "transformer/diffusion_pytorch_model.safetensors.index.json",
+          "target": "transformer/diffusion_pytorch_model.safetensors.index.json",
+          "size": 121262,
+          "gitSha1": "a7b03767f2395865d98ad50c6e8234f3726af8c0"
+        },
+        {
+          "repository": "black-forest-labs/FLUX.1-dev",
+          "revision": "45d95c497444bbaebe766e1528792fc9158c0c3a",
+          "path": "vae/config.json",
+          "target": "vae/config.json",
+          "size": 820,
+          "gitSha1": "4f7c628fc8e59fc842c9846ed74414249052ba0b"
+        },
+        {
+          "repository": "black-forest-labs/FLUX.1-dev",
+          "revision": "45d95c497444bbaebe766e1528792fc9158c0c3a",
+          "path": "vae/diffusion_pytorch_model.safetensors",
+          "target": "vae/diffusion_pytorch_model.safetensors",
+          "size": 167666902,
+          "sha256": "f5b59a26851551b67ae1fe58d32e76486e1e812def4696a4bea97f16604d40a3"
+        }
+      ]
+    },
+    "flux.1-fill-dev-diffusers": {
+      "enabled": true,
+      "kind": "checkpoint",
+      "store": "media",
+      "dependencies": [],
+      "compatibility": "unverified",
+      "loader": "Use this base directory in WorldGen's image-to-scene Diffusers pipeline with low_vram=False, CPU model offload and VAE tiling.",
+      "gated": true,
+      "notes": [
+        "FLUX.1 [dev] Non-Commercial License for the weights. ~24 GB BF16 transformer, plus activations; the runtime offloads the text encoders and VAE."
+      ],
+      "files": [
+        {
+          "repository": "black-forest-labs/FLUX.1-Fill-dev",
+          "revision": "7326a96224b2513681b5d97281c83af967926bb6",
+          "path": "LICENSE.md",
+          "target": "LICENSE.md",
+          "size": 18621,
+          "gitSha1": "763a44c31c02064a8388981040487ce8731ddc86"
+        },
+        {
+          "repository": "black-forest-labs/FLUX.1-Fill-dev",
+          "revision": "7326a96224b2513681b5d97281c83af967926bb6",
+          "path": "model_index.json",
+          "target": "model_index.json",
+          "size": 540,
+          "gitSha1": "b09a49f0a56a59b9fcaba3087ab3982fcdc79b95"
+        },
+        {
+          "repository": "black-forest-labs/FLUX.1-Fill-dev",
+          "revision": "7326a96224b2513681b5d97281c83af967926bb6",
+          "path": "scheduler/scheduler_config.json",
+          "target": "scheduler/scheduler_config.json",
+          "size": 299,
+          "gitSha1": "9ab63efc0533c769b781dddbd177fad8c8c18d49"
+        },
+        {
+          "repository": "black-forest-labs/FLUX.1-Fill-dev",
+          "revision": "7326a96224b2513681b5d97281c83af967926bb6",
+          "path": "text_encoder/config.json",
+          "target": "text_encoder/config.json",
+          "size": 561,
+          "gitSha1": "d496a6a2474172a0b3f2b19ea97d90e84287b075"
+        },
+        {
+          "repository": "black-forest-labs/FLUX.1-Fill-dev",
+          "revision": "7326a96224b2513681b5d97281c83af967926bb6",
+          "path": "text_encoder/model.safetensors",
+          "target": "text_encoder/model.safetensors",
+          "size": 246144352,
+          "sha256": "893d67a23f4693ed42cdab4cbad7fe3e727cf59609c40da28a46b5470f9ed082"
+        },
+        {
+          "repository": "black-forest-labs/FLUX.1-Fill-dev",
+          "revision": "7326a96224b2513681b5d97281c83af967926bb6",
+          "path": "text_encoder_2/config.json",
+          "target": "text_encoder_2/config.json",
+          "size": 741,
+          "gitSha1": "cf6c4d78b3b4f575a8b296ee5fccf6ab4e14c686"
+        },
+        {
+          "repository": "black-forest-labs/FLUX.1-Fill-dev",
+          "revision": "7326a96224b2513681b5d97281c83af967926bb6",
+          "path": "text_encoder_2/model-00001-of-00002.safetensors",
+          "target": "text_encoder_2/model-00001-of-00002.safetensors",
+          "size": 4994582224,
+          "sha256": "ec87bffd1923e8b2774a6d240c922a41f6143081d52cf83b8fe39e9d838c893e"
+        },
+        {
+          "repository": "black-forest-labs/FLUX.1-Fill-dev",
+          "revision": "7326a96224b2513681b5d97281c83af967926bb6",
+          "path": "text_encoder_2/model-00002-of-00002.safetensors",
+          "target": "text_encoder_2/model-00002-of-00002.safetensors",
+          "size": 4530066360,
+          "sha256": "a5640855b301fcdbceddfa90ae8066cd9414aff020552a201a255ecf2059da00"
+        },
+        {
+          "repository": "black-forest-labs/FLUX.1-Fill-dev",
+          "revision": "7326a96224b2513681b5d97281c83af967926bb6",
+          "path": "text_encoder_2/model.safetensors.index.json",
+          "target": "text_encoder_2/model.safetensors.index.json",
+          "size": 19885,
+          "gitSha1": "c8728bc3dca59d2616a2a594cbac3ddb9eb77d5b"
+        },
+        {
+          "repository": "black-forest-labs/FLUX.1-Fill-dev",
+          "revision": "7326a96224b2513681b5d97281c83af967926bb6",
+          "path": "tokenizer/merges.txt",
+          "target": "tokenizer/merges.txt",
+          "size": 524619,
+          "gitSha1": "76e821f1b6f0a9709293c3b6b51ed90980b3166b"
+        },
+        {
+          "repository": "black-forest-labs/FLUX.1-Fill-dev",
+          "revision": "7326a96224b2513681b5d97281c83af967926bb6",
+          "path": "tokenizer/special_tokens_map.json",
+          "target": "tokenizer/special_tokens_map.json",
+          "size": 588,
+          "gitSha1": "cf0682d6de72c1547f41b4f6d7c59f62deffef94"
+        },
+        {
+          "repository": "black-forest-labs/FLUX.1-Fill-dev",
+          "revision": "7326a96224b2513681b5d97281c83af967926bb6",
+          "path": "tokenizer/tokenizer_config.json",
+          "target": "tokenizer/tokenizer_config.json",
+          "size": 705,
+          "gitSha1": "180a4e1be2a7d0b38a44108d6f24f585f35147b1"
+        },
+        {
+          "repository": "black-forest-labs/FLUX.1-Fill-dev",
+          "revision": "7326a96224b2513681b5d97281c83af967926bb6",
+          "path": "tokenizer/vocab.json",
+          "target": "tokenizer/vocab.json",
+          "size": 1059962,
+          "gitSha1": "469be27c5c010538f845f518c4f5e8574c78f7c8"
+        },
+        {
+          "repository": "black-forest-labs/FLUX.1-Fill-dev",
+          "revision": "7326a96224b2513681b5d97281c83af967926bb6",
+          "path": "tokenizer_2/special_tokens_map.json",
+          "target": "tokenizer_2/special_tokens_map.json",
+          "size": 2543,
+          "gitSha1": "17ade346a1042cbe0c1436f5bedcbd85c099d582"
+        },
+        {
+          "repository": "black-forest-labs/FLUX.1-Fill-dev",
+          "revision": "7326a96224b2513681b5d97281c83af967926bb6",
+          "path": "tokenizer_2/spiece.model",
+          "target": "tokenizer_2/spiece.model",
+          "size": 791656,
+          "sha256": "d60acb128cf7b7f2536e8f38a5b18a05535c9e14c7a355904270e15b0945ea86"
+        },
+        {
+          "repository": "black-forest-labs/FLUX.1-Fill-dev",
+          "revision": "7326a96224b2513681b5d97281c83af967926bb6",
+          "path": "tokenizer_2/tokenizer.json",
+          "target": "tokenizer_2/tokenizer.json",
+          "size": 2424235,
+          "gitSha1": "21ed409afa3df5a822caa0fd5da30d13941f90b5"
+        },
+        {
+          "repository": "black-forest-labs/FLUX.1-Fill-dev",
+          "revision": "7326a96224b2513681b5d97281c83af967926bb6",
+          "path": "tokenizer_2/tokenizer_config.json",
+          "target": "tokenizer_2/tokenizer_config.json",
+          "size": 20817,
+          "gitSha1": "b336fa236135e6c87e246485e4d69e415cc57da0"
+        },
+        {
+          "repository": "black-forest-labs/FLUX.1-Fill-dev",
+          "revision": "7326a96224b2513681b5d97281c83af967926bb6",
+          "path": "transformer/config.json",
+          "target": "transformer/config.json",
+          "size": 393,
+          "gitSha1": "9a19ee2be2959dc5e225b4d9c61f3e969dbfefb1"
+        },
+        {
+          "repository": "black-forest-labs/FLUX.1-Fill-dev",
+          "revision": "7326a96224b2513681b5d97281c83af967926bb6",
+          "path": "transformer/diffusion_pytorch_model-00001-of-00003.safetensors",
+          "target": "transformer/diffusion_pytorch_model-00001-of-00003.safetensors",
+          "size": 9985006384,
+          "sha256": "4cef6b166b2163ba9a01ccb68bf53054556852b69b32c0565dfe0741d28982d7"
+        },
+        {
+          "repository": "black-forest-labs/FLUX.1-Fill-dev",
+          "revision": "7326a96224b2513681b5d97281c83af967926bb6",
+          "path": "transformer/diffusion_pytorch_model-00002-of-00003.safetensors",
+          "target": "transformer/diffusion_pytorch_model-00002-of-00003.safetensors",
+          "size": 9949328904,
+          "sha256": "cd99fdd45ac404a9c98c939bdc986647cd5160ca48b8e679e81d3d59c2b9a1e0"
+        },
+        {
+          "repository": "black-forest-labs/FLUX.1-Fill-dev",
+          "revision": "7326a96224b2513681b5d97281c83af967926bb6",
+          "path": "transformer/diffusion_pytorch_model-00003-of-00003.safetensors",
+          "target": "transformer/diffusion_pytorch_model-00003-of-00003.safetensors",
+          "size": 3870584832,
+          "sha256": "ed878852603579083b4a4ea80544504faca9f42ebd41aaa103c3023ee2ebfbd5"
+        },
+        {
+          "repository": "black-forest-labs/FLUX.1-Fill-dev",
+          "revision": "7326a96224b2513681b5d97281c83af967926bb6",
+          "path": "transformer/diffusion_pytorch_model.safetensors.index.json",
+          "target": "transformer/diffusion_pytorch_model.safetensors.index.json",
+          "size": 121262,
+          "gitSha1": "21f6c277a5b661e77f9b259c05ca7dad2a29f559"
+        },
+        {
+          "repository": "black-forest-labs/FLUX.1-Fill-dev",
+          "revision": "7326a96224b2513681b5d97281c83af967926bb6",
+          "path": "vae/config.json",
+          "target": "vae/config.json",
+          "size": 774,
+          "gitSha1": "ed8c04742888d41b78298d360299f40710fa20ae"
+        },
+        {
+          "repository": "black-forest-labs/FLUX.1-Fill-dev",
+          "revision": "7326a96224b2513681b5d97281c83af967926bb6",
+          "path": "vae/diffusion_pytorch_model.safetensors",
+          "target": "vae/diffusion_pytorch_model.safetensors",
+          "size": 335306212,
+          "sha256": "8c717328c8ad41faab2ccfd52ae17332505c6833cf176aad56e7b58f2c4d4c94"
+        }
+      ]
+    },
+    "da-2-spherevit": {
+      "enabled": true,
+      "kind": "checkpoint",
+      "store": "media",
+      "dependencies": [],
+      "compatibility": "unverified",
+      "loader": "SphereViT.from_pretrained(local_alias, config=DA2_CONFIG) in WorldGen pano_depth.py.",
+      "notes": [
+        "Apache-2.0. Panoramic depth estimation for both Gaussian splats and mesh export."
+      ],
+      "files": [
+        {
+          "repository": "haodongli/DA-2",
+          "revision": "0d55ccb5e46b8ed4715fae3a4c04fc897f1689f3",
+          "path": "model.safetensors",
+          "target": "model.safetensors",
+          "size": 1378513064,
+          "sha256": "d8ea568fc3dfb7d7432e5b763de499dd03fb6dc1c2020d84639f35e2dfa4f78e"
+        }
+      ]
+    },
+    "open-worldgen-text2scene": {
+      "enabled": true,
+      "kind": "adapter",
+      "store": "media",
+      "dependencies": [
+        "flux.1-dev-diffusers",
+        "da-2-spherevit"
+      ],
+      "compatibility": "unverified",
+      "loader": "Pass the local worldgen_text2scene.safetensors file as WorldGen(lora_path=..., low_vram=False) with the exact FLUX base from this catalog.",
+      "base": "flux.1-dev-diffusers",
+      "baseSources": [
+        {
+          "repository": "black-forest-labs/FLUX.1-dev",
+          "revision": "45d95c497444bbaebe766e1528792fc9158c0c3a"
+        }
+      ],
+      "notes": [
+        "Apache-2.0 adapter. The required FLUX base retains its separate license. WorldGen switches to Nunchaku below 24 GiB by default."
+      ],
+      "files": [
+        {
+          "repository": "LeoXie/WorldGen",
+          "revision": "2e2b2cb4dc3144a65481f0ca26b892584436868c",
+          "path": "models--WorldGen-Flux-Lora/worldgen_text2scene.safetensors",
+          "target": "models--WorldGen-Flux-Lora/worldgen_text2scene.safetensors",
+          "size": 34647632,
+          "sha256": "5349c785650892914b32e74d88d16baa5863981a63a8747b70332e67e0feb10b"
+        }
+      ]
+    },
+    "open-worldgen-img2scene": {
+      "enabled": true,
+      "kind": "adapter",
+      "store": "media",
+      "dependencies": [
+        "flux.1-fill-dev-diffusers",
+        "da-2-spherevit"
+      ],
+      "compatibility": "unverified",
+      "loader": "Pass the local worldgen_img2scene.safetensors file as WorldGen(lora_path=..., low_vram=False) with the exact FLUX base from this catalog.",
+      "base": "flux.1-fill-dev-diffusers",
+      "baseSources": [
+        {
+          "repository": "black-forest-labs/FLUX.1-Fill-dev",
+          "revision": "7326a96224b2513681b5d97281c83af967926bb6"
+        }
+      ],
+      "notes": [
+        "Apache-2.0 adapter. The required FLUX base retains its separate license. WorldGen switches to Nunchaku below 24 GiB by default."
+      ],
+      "files": [
+        {
+          "repository": "LeoXie/WorldGen",
+          "revision": "2e2b2cb4dc3144a65481f0ca26b892584436868c",
+          "path": "models--WorldGen-Flux-Lora/worldgen_img2scene.safetensors",
+          "target": "models--WorldGen-Flux-Lora/worldgen_img2scene.safetensors",
+          "size": 44917720,
+          "sha256": "b10a1fa212fcff58c87a8264b1b9a8c01853febcd4d3f5c239ab7d7fd35d17ef"
+        }
+      ]
+    },
+    "open-worldgen": {
+      "enabled": true,
+      "kind": "pipeline",
+      "store": "media",
+      "dependencies": [
+        "open-worldgen-text2scene",
+        "open-worldgen-img2scene"
+      ],
+      "compatibility": "unverified",
+      "loader": "Run ZiYang-xie/WorldGen in t2s or i2s mode. Set the base in pano_gen.py and depth path in pano_depth.py to their local directories and pass the adapter through lora_path.",
+      "notes": [
+        "Apache-2.0 code and LoRAs. Standard BF16 runtime enables CPU offload and VAE tiling. Optional SHARP, experimental inpainting and Nunchaku are separate runtimes.",
+        "Exports either a Gaussian splat PLY or an Open3D triangle mesh PLY with return_mesh=True."
+      ],
+      "files": []
+    },
+    "wan2.1-vace-14b-diffusers": {
+      "enabled": true,
+      "kind": "pipeline",
+      "store": "media",
+      "dependencies": [],
+      "compatibility": "unverified",
+      "loader": "Diffusers WanVACEPipeline.from_pretrained(local_alias, local_files_only=True); pass a depth-control video from Unreal plus a painterly reference frame.",
+      "notes": [
+        "Apache-2.0. Complete checkpoint with VACE already integrated into the transformer and bundled UMT5, VAE and scheduler.",
+        "For 32 GiB VRAM, run BF16 with block-level group offload on the transformer and text encoder, VAE tiling and short 480p clips. Full residency exceeds 32 GiB; exact peak is workload-dependent."
+      ],
+      "files": [
+        {
+          "repository": "Wan-AI/Wan2.1-VACE-14B-diffusers",
+          "revision": "db79b90c60bbb45ceec9e41b9d5a4df934538ac4",
+          "path": "model_index.json",
+          "target": "model_index.json",
+          "size": 408,
+          "gitSha1": "f3d1c8ba9a419e17bdbe301508dd7417614089f3"
+        },
+        {
+          "repository": "Wan-AI/Wan2.1-VACE-14B-diffusers",
+          "revision": "db79b90c60bbb45ceec9e41b9d5a4df934538ac4",
+          "path": "scheduler/scheduler_config.json",
+          "target": "scheduler/scheduler_config.json",
+          "size": 751,
+          "gitSha1": "9bf3f38c31c3621c45cf6f2b0dd57a80cd7052fb"
+        },
+        {
+          "repository": "Wan-AI/Wan2.1-VACE-14B-diffusers",
+          "revision": "db79b90c60bbb45ceec9e41b9d5a4df934538ac4",
+          "path": "text_encoder/config.json",
+          "target": "text_encoder/config.json",
+          "size": 850,
+          "gitSha1": "6847b0fc2756dd0f1278fd1dde852fdeb1bb6622"
+        },
+        {
+          "repository": "Wan-AI/Wan2.1-VACE-14B-diffusers",
+          "revision": "db79b90c60bbb45ceec9e41b9d5a4df934538ac4",
+          "path": "text_encoder/model-00001-of-00003.safetensors",
+          "target": "text_encoder/model-00001-of-00003.safetensors",
+          "size": 4935812536,
+          "sha256": "a8e861969c7433e707cc5a74065d795d36cca07ec96eb6763eb4083df7248f58"
+        },
+        {
+          "repository": "Wan-AI/Wan2.1-VACE-14B-diffusers",
+          "revision": "db79b90c60bbb45ceec9e41b9d5a4df934538ac4",
+          "path": "text_encoder/model-00002-of-00003.safetensors",
+          "target": "text_encoder/model-00002-of-00003.safetensors",
+          "size": 4983103192,
+          "sha256": "d57d948ece4837d850b7a859a4415121d57cacf8b9ee1d4db200c67f592902d7"
+        },
+        {
+          "repository": "Wan-AI/Wan2.1-VACE-14B-diffusers",
+          "revision": "db79b90c60bbb45ceec9e41b9d5a4df934538ac4",
+          "path": "text_encoder/model-00003-of-00003.safetensors",
+          "target": "text_encoder/model-00003-of-00003.safetensors",
+          "size": 1442935480,
+          "sha256": "0da9ee284e21d1406df708788db1d502d95d75f69faa25cd26151bf8829b7c5f"
+        },
+        {
+          "repository": "Wan-AI/Wan2.1-VACE-14B-diffusers",
+          "revision": "db79b90c60bbb45ceec9e41b9d5a4df934538ac4",
+          "path": "text_encoder/model.safetensors.index.json",
+          "target": "text_encoder/model.safetensors.index.json",
+          "size": 22476,
+          "gitSha1": "f3d3d4da90eb33e14c92d88ea346370fa3c0b5b2"
+        },
+        {
+          "repository": "Wan-AI/Wan2.1-VACE-14B-diffusers",
+          "revision": "db79b90c60bbb45ceec9e41b9d5a4df934538ac4",
+          "path": "tokenizer/special_tokens_map.json",
+          "target": "tokenizer/special_tokens_map.json",
+          "size": 7079,
+          "gitSha1": "2ed25bf989a28d20b5d4b5822fbc24666d12a6f7"
+        },
+        {
+          "repository": "Wan-AI/Wan2.1-VACE-14B-diffusers",
+          "revision": "db79b90c60bbb45ceec9e41b9d5a4df934538ac4",
+          "path": "tokenizer/spiece.model",
+          "target": "tokenizer/spiece.model",
+          "size": 4548313,
+          "sha256": "e3909a67b780650b35cf529ac782ad2b6b26e6d1f849d3fbb6a872905f452458"
+        },
+        {
+          "repository": "Wan-AI/Wan2.1-VACE-14B-diffusers",
+          "revision": "db79b90c60bbb45ceec9e41b9d5a4df934538ac4",
+          "path": "tokenizer/tokenizer.json",
+          "target": "tokenizer/tokenizer.json",
+          "size": 16837459,
+          "sha256": "20a46ac256746594ed7e1e3ef733b83fbc5a6f0922aa7480eda961743de080ef"
+        },
+        {
+          "repository": "Wan-AI/Wan2.1-VACE-14B-diffusers",
+          "revision": "db79b90c60bbb45ceec9e41b9d5a4df934538ac4",
+          "path": "tokenizer/tokenizer_config.json",
+          "target": "tokenizer/tokenizer_config.json",
+          "size": 61786,
+          "gitSha1": "847870cb2653176fbb3d4661b7ca971c1251ce55"
+        },
+        {
+          "repository": "Wan-AI/Wan2.1-VACE-14B-diffusers",
+          "revision": "db79b90c60bbb45ceec9e41b9d5a4df934538ac4",
+          "path": "transformer/config.json",
+          "target": "transformer/config.json",
+          "size": 610,
+          "gitSha1": "f3e9366e59d865c8606599ce8e2f832c8d4f6dc8"
+        },
+        {
+          "repository": "Wan-AI/Wan2.1-VACE-14B-diffusers",
+          "revision": "db79b90c60bbb45ceec9e41b9d5a4df934538ac4",
+          "path": "transformer/diffusion_pytorch_model-00001-of-00013.safetensors",
+          "target": "transformer/diffusion_pytorch_model-00001-of-00013.safetensors",
+          "size": 4867114424,
+          "sha256": "bd8bbb8834a274525ab65cbb063f21aa58973a054bfd1638bfe395504c9d9b99"
+        },
+        {
+          "repository": "Wan-AI/Wan2.1-VACE-14B-diffusers",
+          "revision": "db79b90c60bbb45ceec9e41b9d5a4df934538ac4",
+          "path": "transformer/diffusion_pytorch_model-00002-of-00013.safetensors",
+          "target": "transformer/diffusion_pytorch_model-00002-of-00013.safetensors",
+          "size": 4919594456,
+          "sha256": "8d24b40a5ea6bb21cdc0115128241ffeb44184b2419f4b1585af1573ed5c7839"
+        },
+        {
+          "repository": "Wan-AI/Wan2.1-VACE-14B-diffusers",
+          "revision": "db79b90c60bbb45ceec9e41b9d5a4df934538ac4",
+          "path": "transformer/diffusion_pytorch_model-00003-of-00013.safetensors",
+          "target": "transformer/diffusion_pytorch_model-00003-of-00013.safetensors",
+          "size": 4919465128,
+          "sha256": "7f550f93b3c36c13015dd551109ff63528251864c9513acc2e0a502807b8a91c"
+        },
+        {
+          "repository": "Wan-AI/Wan2.1-VACE-14B-diffusers",
+          "revision": "db79b90c60bbb45ceec9e41b9d5a4df934538ac4",
+          "path": "transformer/diffusion_pytorch_model-00004-of-00013.safetensors",
+          "target": "transformer/diffusion_pytorch_model-00004-of-00013.safetensors",
+          "size": 4919594536,
+          "sha256": "6a701d601e2cbe3da3515b24d59f56deb5ca2c973c778ff7911f579ec5b8ec11"
+        },
+        {
+          "repository": "Wan-AI/Wan2.1-VACE-14B-diffusers",
+          "revision": "db79b90c60bbb45ceec9e41b9d5a4df934538ac4",
+          "path": "transformer/diffusion_pytorch_model-00005-of-00013.safetensors",
+          "target": "transformer/diffusion_pytorch_model-00005-of-00013.safetensors",
+          "size": 4919465224,
+          "sha256": "7eb65433e529b975f84897f6572af1ae148d82e7fd0ee7c5f4191158736b104f"
+        },
+        {
+          "repository": "Wan-AI/Wan2.1-VACE-14B-diffusers",
+          "revision": "db79b90c60bbb45ceec9e41b9d5a4df934538ac4",
+          "path": "transformer/diffusion_pytorch_model-00006-of-00013.safetensors",
+          "target": "transformer/diffusion_pytorch_model-00006-of-00013.safetensors",
+          "size": 4919594552,
+          "sha256": "aae199dea0aeb96347e9af9e3cb90679c1c8c2f42c76ee3cead2ea240c909d07"
+        },
+        {
+          "repository": "Wan-AI/Wan2.1-VACE-14B-diffusers",
+          "revision": "db79b90c60bbb45ceec9e41b9d5a4df934538ac4",
+          "path": "transformer/diffusion_pytorch_model-00007-of-00013.safetensors",
+          "target": "transformer/diffusion_pytorch_model-00007-of-00013.safetensors",
+          "size": 4919465224,
+          "sha256": "53c24e663dece6ff0737b03e5cc670118998231877ba7bad29824ff0500589d4"
+        },
+        {
+          "repository": "Wan-AI/Wan2.1-VACE-14B-diffusers",
+          "revision": "db79b90c60bbb45ceec9e41b9d5a4df934538ac4",
+          "path": "transformer/diffusion_pytorch_model-00008-of-00013.safetensors",
+          "target": "transformer/diffusion_pytorch_model-00008-of-00013.safetensors",
+          "size": 4919594552,
+          "sha256": "333eaca9dce56bf3083bbab4630aa081b7c403a27ba94894a7756d631529fd9a"
+        },
+        {
+          "repository": "Wan-AI/Wan2.1-VACE-14B-diffusers",
+          "revision": "db79b90c60bbb45ceec9e41b9d5a4df934538ac4",
+          "path": "transformer/diffusion_pytorch_model-00009-of-00013.safetensors",
+          "target": "transformer/diffusion_pytorch_model-00009-of-00013.safetensors",
+          "size": 4919465224,
+          "sha256": "8af811e7ed2ab64a3f6d07827d1b975a9804b78d63c2b3989024bc1b67ac6e5d"
+        },
+        {
+          "repository": "Wan-AI/Wan2.1-VACE-14B-diffusers",
+          "revision": "db79b90c60bbb45ceec9e41b9d5a4df934538ac4",
+          "path": "transformer/diffusion_pytorch_model-00010-of-00013.safetensors",
+          "target": "transformer/diffusion_pytorch_model-00010-of-00013.safetensors",
+          "size": 4919594552,
+          "sha256": "e8b631e38f0ad21a63c631069658d4be4b55e0cb15e8f5848567482b5862ba63"
+        },
+        {
+          "repository": "Wan-AI/Wan2.1-VACE-14B-diffusers",
+          "revision": "db79b90c60bbb45ceec9e41b9d5a4df934538ac4",
+          "path": "transformer/diffusion_pytorch_model-00011-of-00013.safetensors",
+          "target": "transformer/diffusion_pytorch_model-00011-of-00013.safetensors",
+          "size": 4919465224,
+          "sha256": "21032fe150df6f3ac26780fb8ca38d05c4a9585a1b774ceadb5d42bc96ff1b27"
+        },
+        {
+          "repository": "Wan-AI/Wan2.1-VACE-14B-diffusers",
+          "revision": "db79b90c60bbb45ceec9e41b9d5a4df934538ac4",
+          "path": "transformer/diffusion_pytorch_model-00012-of-00013.safetensors",
+          "target": "transformer/diffusion_pytorch_model-00012-of-00013.safetensors",
+          "size": 4971935336,
+          "sha256": "e48bce2ab6bb0885d72ff5e79c56c29335051e5ad715a03807267e248addaff8"
+        },
+        {
+          "repository": "Wan-AI/Wan2.1-VACE-14B-diffusers",
+          "revision": "db79b90c60bbb45ceec9e41b9d5a4df934538ac4",
+          "path": "transformer/diffusion_pytorch_model-00013-of-00013.safetensors",
+          "target": "transformer/diffusion_pytorch_model-00013-of-00013.safetensors",
+          "size": 4217957112,
+          "sha256": "e0e39ee859fc696ebd2c0982202a5d1cf8206eeb82b3b582d954707b9f980f12"
+        },
+        {
+          "repository": "Wan-AI/Wan2.1-VACE-14B-diffusers",
+          "revision": "db79b90c60bbb45ceec9e41b9d5a4df934538ac4",
+          "path": "transformer/diffusion_pytorch_model.safetensors.index.json",
+          "target": "transformer/diffusion_pytorch_model.safetensors.index.json",
+          "size": 119173,
+          "gitSha1": "594e77765b26c13eb86613a35c5328ff0e95145a"
+        },
+        {
+          "repository": "Wan-AI/Wan2.1-VACE-14B-diffusers",
+          "revision": "db79b90c60bbb45ceec9e41b9d5a4df934538ac4",
+          "path": "vae/config.json",
+          "target": "vae/config.json",
+          "size": 724,
+          "gitSha1": "a5be94e360479a8b513ced12e5d5032bcbd9e60d"
+        },
+        {
+          "repository": "Wan-AI/Wan2.1-VACE-14B-diffusers",
+          "revision": "db79b90c60bbb45ceec9e41b9d5a4df934538ac4",
+          "path": "vae/diffusion_pytorch_model.safetensors",
+          "target": "vae/diffusion_pytorch_model.safetensors",
+          "size": 507591892,
+          "sha256": "d6e524b3fffede1787a74e81b30976dce5400c4439ba64222168e607ed19e793"
+        }
+      ]
+    },
     "trellis2-4b": {
       "enabled": true,
       "kind": "pipeline",
@@ -8129,6 +10036,9 @@
     }
   },
   "runtimeSources": {
+    "Tencent-Hunyuan/HY-World-2.0": "df9988efb87bfc0f4947eb3889411cf957478b06",
+    "ZiYang-xie/WorldGen": "7ce7b2767fdf31e2727b69a2e61e2e950e3a017f",
+    "EnVision-Research/DA-2": "d659838585f2bc9967c7e9367af573795271dbbb",
     "facebookresearch/sam3": "eef6839bcfc3458dd52ea80535dc6bd62aea86b1",
     "facebookresearch/dinov2": "7764ea0f912e53c92e82eb78a2a1631e92725fc8",
     "VAST-AI-Research/SkinTokens": "273b691d35989d71cd17ff2895fdc735097b92d1",
