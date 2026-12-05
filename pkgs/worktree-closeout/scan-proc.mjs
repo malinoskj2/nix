@@ -1,7 +1,7 @@
 import { readdirSync, readFileSync, readlinkSync } from 'node:fs'
 import { basename } from 'node:path'
 
-const [, , quarantine, original, created, tickRate, allow] = process.argv
+const [, , quarantine, original, allow] = process.argv
 const allowUninspectable = allow === '1'
 const roots = [quarantine, original]
 const mapRoots = roots.map(path => path.replaceAll('\n', '\\012'))
@@ -21,9 +21,10 @@ function processStatus(directory) {
     throw error
   }
   const name = /^Name:\t(.+)$/mu.exec(status)?.[1]
-  const uids = /^Uid:\s+(\d+)\s+(\d+)\s+(\d+)\s+(\d+)$/mu.exec(status)
+  const uids = /^Uid:\s+\d+\s+(\d+)\s+\d+\s+(\d+)$/mu.exec(status)
   if (!name || !uids) throw new Error('process status has no name or UID')
-  // Proc inode ownership can be root even for a nondumpable process that runs as this user.
+  // Effective and filesystem UIDs reflect the process's access, even for setuid helpers.
+  // Proc inode ownership can be root even for a nondumpable process running as this user.
   const owned = uids.slice(1).some(uid => callerUids.has(Number(uid)))
   const exited = /^State:\t[ZX]\b/mu.test(status) && /^Threads:\t1$/mu.test(status)
   return { name, owned, exited }
@@ -37,34 +38,16 @@ function commandName(directory, fallback) {
   }
 }
 
-function predatesCheckout(directory) {
-  if (!/^[1-9]\d*$/u.test(created) || !/^[1-9]\d*$/u.test(tickRate)) return false
-  try {
-    const boot = /^btime (\d+)$/mu.exec(readFileSync('/proc/stat', 'utf8'))?.[1]
-    const stat = readFileSync(`${directory}/stat`, 'utf8')
-    // The command (field 2) can contain spaces and closing parentheses.
-    const endOfCommand = stat.lastIndexOf(')')
-    const start = endOfCommand < 0 ? undefined : stat.slice(endOfCommand + 1).trim().split(/\s+/u)[19]
-    if (boot === undefined || !/^\d+$/u.test(start)) return false
-    const rate = BigInt(tickRate)
-    // Round the boot second and start tick up before comparing to the checkout's birth second.
-    return (BigInt(boot) + 1n) * rate + BigInt(start) + 1n < BigInt(created) * rate
-  } catch {
-    return false
-  }
-}
-
 function readEntry(directory, process, read, skipUnreadable, { descriptor = false } = {}) {
   try {
     return read()
   } catch (error) {
-    if (!process.owned) return undefined
-    if (vanished(error) && descriptor) return undefined
     if (vanished(error)) {
+      if (descriptor || !process.owned) return undefined
       const current = processStatus(directory)
       if (!current || current.exited) return undefined
     }
-    if (skipUnreadable(error)) return undefined
+    if (skipUnreadable()) return undefined
     throw error
   }
 }
@@ -102,14 +85,12 @@ for (const pid of readdirSync('/proc')) {
     const status = processStatus(directory)
     if (!status || status.exited) continue
     command = status.name
-    let older
-    const reference = findReference(directory, status, error => {
-      if (!allowUninspectable) {
-        if (error.code !== 'EACCES' && error.code !== 'EPERM') return false
-        older ??= predatesCheckout(directory)
-        if (!older) return false
+    const reference = findReference(directory, status, () => {
+      if (status.owned && !allowUninspectable) return false
+      if (!skipped.has(pid)) {
+        const reason = status.owned ? '--allow-uninspectable' : 'another UID'
+        skipped.set(pid, `${pid} (${JSON.stringify(commandName(directory, command))}, ${reason})`)
       }
-      if (!skipped.has(pid)) skipped.set(pid, commandName(directory, command))
       return true
     })
     if (reference === undefined) continue
@@ -120,4 +101,4 @@ for (const pid of readdirSync('/proc')) {
     process.exitCode = 1
   }
 }
-for (const [pid, command] of skipped) process.stdout.write(`${pid} (${JSON.stringify(command)})\n`)
+for (const note of skipped.values()) process.stdout.write(`${note}\n`)

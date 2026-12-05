@@ -14,9 +14,9 @@ as Cargo targets, virtualenvs, node_modules, bytecode-only __pycache__), which
 are deleted. Live Orca agents and attached terminals block closeout unless explicitly
 bypassed. The worktree is moved aside and its copies are verified before Git
 removes the quarantined checkout, forced only when untracked files would block
-removal. The process scan covers only processes the caller can inspect.
-Unreadable entries for the caller's UID block closeout unless the process
-clearly predates the worktree. This applies even with --skip-idle-check.
+removal. The process scan reports and skips unreadable entries for other
+users' processes. Unreadable entries for the caller's UID block closeout
+even with --skip-idle-check.
 --allow-uninspectable skips unreadable entries for the caller's UID even
 when a process may still hold checkout files. Readable references still
 block removal.
@@ -184,11 +184,7 @@ cleanup() {
     rmdir -- "$quarantine" 2>/dev/null || true
   fi
   if [[ -s $scratch/skipped-processes ]] && skipped_processes=$(sort -nu "$scratch/skipped-processes" | paste -sd ' ' -); then
-    if [[ -n $allow_uninspectable ]]; then
-      echo "worktree-closeout: skipped unreadable processes (--allow-uninspectable): $skipped_processes"
-    else
-      echo "worktree-closeout: skipped unreadable processes older than the worktree: $skipped_processes"
-    fi
+    echo "worktree-closeout: skipped unreadable processes: $skipped_processes"
   fi
   rm -rf -- "$scratch"
   exit "$status"
@@ -298,16 +294,13 @@ for i in "${!sources[@]}"; do
 done
 
 check_idle
-worktree_birth=$(stat -c %W -- "$path/.git") || worktree_birth=0
-clock_ticks=$(getconf CLK_TCK) || clock_ticks=''
 quarantine=$(mktemp -d -- "$path.closeout.XXXXXXXX")
 git -C "$main" worktree move -- "$path" "$quarantine/checkout" || die "can't quarantine $path"
 path=$quarantine/checkout
 check_processes() {
-  node "$WORKTREE_CLOSEOUT_PROC_SCAN" "$path" "$original" "$worktree_birth" "$clock_ticks" "$allow_uninspectable" >>"$scratch/skipped-processes" ||
+  node "$WORKTREE_CLOSEOUT_PROC_SCAN" "$path" "$original" "$allow_uninspectable" >>"$scratch/skipped-processes" ||
     die "process scan blocked removal of $original"
 }
-echo "worktree-closeout: process scan covers only processes this caller can inspect"
 check_processes
 check_tracked
 inventory after
