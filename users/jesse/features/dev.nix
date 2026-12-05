@@ -10,6 +10,15 @@ let
     "--output-dir"
     "${config.xdg.cacheHome}/playwright-mcp"
   ];
+  signupArgs = [
+    "--sandbox"
+    "--executable-path"
+    (lib.getExe pkgs.google-chrome)
+    "--user-data-dir"
+    "${config.xdg.dataHome}/signup-browser/profile"
+    "--output-dir"
+    "${config.xdg.cacheHome}/signup-browser"
+  ];
 in
 {
   imports = [ ../dev-bin.nix ];
@@ -35,6 +44,14 @@ in
   programs.claude-code.mcpServers.playwright = {
     command = lib.getExe pkgs.playwright-mcp;
     args = playwrightArgs;
+  };
+  programs.claude-code.mcpServers.signup = {
+    command = lib.getExe pkgs.playwright-mcp;
+    args = signupArgs;
+  };
+  programs.opencode.settings.mcp.servers.signup = {
+    type = "local";
+    command = [ (lib.getExe pkgs.playwright-mcp) ] ++ signupArgs;
   };
   programs.opencode.settings.mcp.servers.playwright = {
     type = "local";

@@ -883,6 +883,10 @@ else
   args+=(--security-opt "seccomp=$AGENT_SANDBOX_SECCOMP")
 fi
 
+if signup_bot=$(mail_bot); then
+  args+=(--env "AGENT_SANDBOX_SIGNUP_BOT=$signup_bot")
+fi
+
 # Forward only the specific Orca fields agents and hook scripts use, not the
 # host environment. With a hook bridge socket, PATH switches to the Orca curl
 # shim inside the container so hook URLs reach the desktop through the relay.
