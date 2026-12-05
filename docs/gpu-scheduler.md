@@ -139,10 +139,11 @@ older one a running session still holds.
 slot, Flash Attention, Q4_0 caches, and the built-in MTP draft head. llama.cpp
 places the model layers on the GPU and reads the memory-mapped n-gram table
 on demand. Plain `opencode` lists **Local · Qwen 4 35B-A3B** once the host sync
-makes its files ready. The estimated VRAM requirement is about 30 GiB. The
-scheduler allows about 27.8 GiB for a shared reservation after desktop
-headroom, so both launchers use an exclusive reservation pending a host
-measurement.
+makes its files ready. On one RTX 5090 run with the vision projector and MTP
+loaded, the lease peaked at 28.9 GiB while processing image requests and a
+245,006-token text prompt. The peak plus 1 GiB of margin exceeds the
+27.8 GiB shared limit after desktop headroom. Both launchers use an
+exclusive reservation.
 
 `qwen-opencode --uncensored` serves Qwen3.8 27B Uncensored with its 256k text
 profile, a 4k output limit, a Q4_0 cache, and a 27 GiB reservation. In one run
