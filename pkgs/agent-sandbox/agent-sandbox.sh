@@ -707,12 +707,14 @@ else
 fi
 
 # Orca shows the display from wayvnc's socket in display/, the only part the container sees, and
-# ties the sandbox to the chat or terminal that started it through the launcher's pid.
+# ties the sandbox to the chat or terminal that started it through the launcher's pid. instance
+# changes with every launch, so a display token never outlives the sandbox it was made for.
 display_state=$runtime/agent-sandbox-display/$sandbox_instance
 rm -rf -- "$display_state"
 mkdir -p "$display_state/display"
 chmod 700 "$runtime/agent-sandbox-display" "$display_state" "$display_state/display"
 echo $$ >"$display_state/launcher.pid"
+od -An -N16 -tx1 /dev/urandom | tr -d ' \n' >"$display_state/instance"
 
 # Docker can't create a mount point inside the read-only profile, so make each one there first.
 orca_mount_point() {
@@ -1113,18 +1115,15 @@ for _ in {1..5}; do
   flock 9
   read_reserved_ports
   if ! vnc_port=$(free_port 5900) ||
-    ! hyprland_vnc_port=$(free_port $((vnc_port + 1))) ||
-    ! novnc_port=$(free_port 6080); then
+    ! hyprland_vnc_port=$(free_port $((vnc_port + 1))); then
     echo "agent-sandbox: no free display ports" >&2
     exit 1
   fi
-  reserved_ports+=" $vnc_port $hyprland_vnc_port $novnc_port "
-  novnc_url="http://127.0.0.1:$novnc_port/vnc.html?autoconnect=1&resize=scale"
+  reserved_ports+=" $vnc_port $hyprland_vnc_port "
   publish_args=(
     --publish "127.0.0.1:$vnc_port:5900"
     --publish "127.0.0.1:$hyprland_vnc_port:5901"
-    --publish "127.0.0.1:$novnc_port:6080"
-    --env AGENT_SANDBOX_VNC_URL="$novnc_url"
+    --env AGENT_SANDBOX_VNC_URL="vnc://127.0.0.1:$vnc_port"
     --env 'AGENT_PREVIEW_PORTS=8080 8081 8082 8083 8084'
   )
   preview_host_port=18080
@@ -1173,7 +1172,6 @@ fi
 printf '%s\n' "${preview_origins[@]}" >"$orca_relay/preview-origins"
 
 echo "agent-sandbox: VNC on 127.0.0.1:$vnc_port, nested Hyprland on 127.0.0.1:$hyprland_vnc_port" >&2
-echo "agent-sandbox: VNC in the browser at $novnc_url" >&2
 if [[ -z $display ]]; then
   echo "agent-sandbox: displays start when an agent runs sandbox-display up; launch with --display to start them now" >&2
 fi

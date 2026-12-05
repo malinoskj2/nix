@@ -36,11 +36,11 @@ index 00000000..17e0e7e3
 +}
 diff --git a/src/main/nix-sandbox-display/nix-sandbox-display-ipc.ts b/src/main/nix-sandbox-display/nix-sandbox-display-ipc.ts
 new file mode 100644
-index 00000000..c152234b
+index 00000000..c47b3793
 --- /dev/null
 +++ b/src/main/nix-sandbox-display/nix-sandbox-display-ipc.ts
-@@ -0,0 +1,73 @@
-+import { ipcMain, type WebContents } from 'electron'
+@@ -0,0 +1,78 @@
++import { ipcMain, type IpcMainInvokeEvent, type WebContents } from 'electron'
 +import {
 +  NIX_SANDBOX_DISPLAY_CHANNELS,
 +  type NixSandboxDisplay
@@ -80,6 +80,11 @@ index 00000000..c152234b
 +  return scanning
 +}
 +
++/** Only Orca's own windows; a guest page in Orca's browser never gets displays or tokens. */
++function fromAppWindow(event: IpcMainInvokeEvent): boolean {
++  return event.sender.getType() === 'window' && event.senderFrame?.parent === null
++}
++
 +function unsubscribe(contents: WebContents): void {
 +  subscribers.delete(contents)
 +  if (subscribers.size === 0 && timer) {
@@ -90,7 +95,7 @@ index 00000000..c152234b
 +
 +export function registerNixSandboxDisplayIpc(): void {
 +  ipcMain.handle(NIX_SANDBOX_DISPLAY_CHANNELS.subscribe, async (event) => {
-+    if (process.platform !== 'linux') {
++    if (process.platform !== 'linux' || !fromAppWindow(event)) {
 +      return []
 +    }
 +    const contents = event.sender
@@ -104,9 +109,9 @@ index 00000000..c152234b
 +    await scan()
 +    return displays
 +  })
-+  ipcMain.handle(NIX_SANDBOX_DISPLAY_CHANNELS.url, async (_event, name: unknown) => {
++  ipcMain.handle(NIX_SANDBOX_DISPLAY_CHANNELS.url, async (event, name: unknown) => {
 +    const novncDir = process.env.ORCA_NOVNC_DIR
-+    if (!novncDir || !displays.some((display) => display.name === name)) {
++    if (!novncDir || !fromAppWindow(event) || !displays.some((display) => display.name === name)) {
 +      return null
 +    }
 +    server ??= new SandboxDisplayServer({ root, novncDir })
@@ -115,10 +120,10 @@ index 00000000..c152234b
 +}
 diff --git a/src/main/nix-sandbox-display/nix-sandbox-display-monitor.ts b/src/main/nix-sandbox-display/nix-sandbox-display-monitor.ts
 new file mode 100644
-index 00000000..88e9c082
+index 00000000..620c827c
 --- /dev/null
 +++ b/src/main/nix-sandbox-display/nix-sandbox-display-monitor.ts
-@@ -0,0 +1,137 @@
+@@ -0,0 +1,153 @@
 +import { lstat, readdir, readFile } from 'node:fs/promises'
 +import { connect } from 'node:net'
 +import { join } from 'node:path'
@@ -126,15 +131,23 @@ index 00000000..88e9c082
 +
 +const PROBE_TIMEOUT_MS = 1000
 +const MAX_ANCESTRY = 64
++const INSTANCE = /^[0-9a-f]{32}$/
 +
-+/** The agent-sandbox launcher's per-container state: launcher.pid, and display/ that the container
-+ *  mounts, where its wayvnc serves vnc.sock. */
++/** The agent-sandbox launcher's per-container state: launcher.pid, instance, and display/ that the
++ *  container mounts, where its wayvnc serves vnc.sock. */
 +export function sandboxDisplayRoot(uid = process.getuid?.() ?? 0): string {
 +  return `/run/user/${uid}/agent-sandbox-display`
 +}
 +
 +export function sandboxVncSocketPath(root: string, name: string): string {
 +  return join(root, name, 'display', 'vnc.sock')
++}
++
++/** A nonce the launcher writes outside display/ on every launch, so a recreated sandbox of the same
++ *  name is a different instance. */
++export async function readSandboxInstance(root: string, name: string): Promise<string | null> {
++  const text = await readFile(join(root, name, 'instance'), 'utf8').catch(() => '')
++  return INSTANCE.test(text.trim()) ? text.trim() : null
 +}
 +
 +/** The container writes display/, so a symlink there could point Orca at any socket of the user's. */
@@ -150,12 +163,15 @@ index 00000000..88e9c082
 +  }
 +  return new Promise((resolve) => {
 +    const socket = connect(path)
++    const timer = setTimeout(() => {
++      socket.destroy()
++      resolve(false)
++    }, PROBE_TIMEOUT_MS)
 +    const finish = (live: boolean): void => {
 +      clearTimeout(timer)
 +      socket.destroy()
 +      resolve(live)
 +    }
-+    const timer = setTimeout(() => finish(false), PROBE_TIMEOUT_MS)
 +    socket.once('connect', () => finish(true))
 +    socket.once('error', () => finish(false))
 +  })
@@ -190,8 +206,8 @@ index 00000000..88e9c082
 +export class SandboxDisplayMonitor {
 +  private readonly chatPids = new Map<string, number>()
 +  private readonly ancestry = new Map<string, { launcher: number; chain: readonly number[] }>()
-+  /** Every sandbox the last scan found running, serving a display or not. */
-+  present: ReadonlySet<string> = new Set()
++  /** Every sandbox instance the last scan found running, serving a display or not, by name. */
++  present: ReadonlyMap<string, string> = new Map()
 +
 +  constructor(private readonly deps: SandboxDisplayMonitorDeps) {}
 +
@@ -209,12 +225,17 @@ index 00000000..88e9c082
 +        this.chatPids.delete(sessionId)
 +      }
 +    }
-+    const names = (await readdir(root).catch(() => [] as string[]))
-+      .filter(isSandboxContainerName)
-+      .sort()
-+    this.present = new Set(names)
++    const present = new Map<string, string>()
++    for (const name of (await readdir(root).catch(() => [] as string[])).sort()) {
++      const instance = isSandboxContainerName(name) ? await readSandboxInstance(root, name) : null
++      if (instance) {
++        present.set(name, instance)
++      }
++    }
++    this.present = present
++    const names = [...present.keys()]
 +    for (const name of this.ancestry.keys()) {
-+      if (!names.includes(name)) {
++      if (!present.has(name)) {
 +        this.ancestry.delete(name)
 +      }
 +    }
@@ -258,10 +279,10 @@ index 00000000..88e9c082
 +}
 diff --git a/src/main/nix-sandbox-display/nix-sandbox-display-server.ts b/src/main/nix-sandbox-display/nix-sandbox-display-server.ts
 new file mode 100644
-index 00000000..131c83c4
+index 00000000..0bfc5291
 --- /dev/null
 +++ b/src/main/nix-sandbox-display/nix-sandbox-display-server.ts
-@@ -0,0 +1,188 @@
+@@ -0,0 +1,256 @@
 +import { randomBytes, timingSafeEqual } from 'node:crypto'
 +import { readFile, realpath } from 'node:fs/promises'
 +import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http'
@@ -269,7 +290,11 @@ index 00000000..131c83c4
 +import { extname, join, sep } from 'node:path'
 +import { WebSocketServer, type WebSocket } from 'ws'
 +import { isSandboxContainerName } from '../../shared/nix-sandbox-display'
-+import { isOwnedSocket, sandboxVncSocketPath } from './nix-sandbox-display-monitor'
++import {
++  isOwnedSocket,
++  readSandboxInstance,
++  sandboxVncSocketPath
++} from './nix-sandbox-display-monitor'
 +
 +const CONTENT_TYPES: Record<string, string> = {
 +  '.css': 'text/css; charset=utf-8',
@@ -289,12 +314,32 @@ index 00000000..131c83c4
 +export type SandboxDisplayServerDeps = {
 +  root: string
 +  novncDir: string
++  readInstance?: (name: string) => Promise<string | null>
++}
++
++type Grant = {
++  token: Buffer
++  instance: string
++}
++
++/** A client's request target. Node passes absolute and malformed targets through, and an exception
++ *  here would reach the main process's uncaught-exception guard, which quits Orca. */
++function requestTarget(request: IncomingMessage): URL | null {
++  try {
++    return new URL(request.url ?? '/', 'http://127.0.0.1')
++  } catch {
++    return null
++  }
++}
++
++function reject(socket: Socket, status: string): void {
++  socket.end(`HTTP/1.1 ${status}\r\nConnection: close\r\n\r\n`)
 +}
 +
 +/** noVNC and a WebSocket bridge to each sandbox's wayvnc socket, on loopback only. A display opens
-+ *  only with its sandbox's own token, which Orca mints and never hands to a sandbox. */
++ *  only with the token Orca minted for that launch of the sandbox, which it never hands to one. */
 +export class SandboxDisplayServer {
-+  private readonly tokens = new Map<string, Buffer>()
++  private readonly grants = new Map<string, Grant>()
 +  private readonly sockets = new WebSocketServer({
 +    noServer: true,
 +    maxPayload: 1 << 20,
@@ -309,22 +354,26 @@ index 00000000..131c83c4
 +    if (!isSandboxContainerName(name)) {
 +      return null
 +    }
-+    const port = await this.listen()
-+    let token = this.tokens.get(name)
-+    if (!token) {
-+      token = randomBytes(32)
-+      this.tokens.set(name, token)
++    const instance = await this.instance(name)
++    if (!instance) {
++      return null
 +    }
-+    const path = `websockify?${new URLSearchParams({ sandbox: name, token: token.toString('base64url') })}`
++    const port = await this.listen()
++    let grant = this.grants.get(name)
++    if (grant?.instance !== instance) {
++      grant = { token: randomBytes(32), instance }
++      this.grants.set(name, grant)
++    }
++    const path = `websockify?${new URLSearchParams({ sandbox: name, token: grant.token.toString('base64url') })}`
 +    const query = new URLSearchParams({ path, autoconnect: '1', reconnect: '1', resize: 'scale' })
 +    return `http://127.0.0.1:${port}/vnc.html?${query}`
 +  }
 +
-+  /** A gone sandbox's token never opens a later one of the same name. */
-+  forgetExcept(names: ReadonlySet<string>): void {
-+    for (const name of this.tokens.keys()) {
-+      if (!names.has(name)) {
-+        this.tokens.delete(name)
++  /** Drops the tokens of sandboxes that are gone or were launched again under the same name. */
++  forgetExcept(present: ReadonlyMap<string, string>): void {
++    for (const [name, grant] of this.grants) {
++      if (present.get(name) !== grant.instance) {
++        this.grants.delete(name)
 +      }
 +    }
 +  }
@@ -338,15 +387,33 @@ index 00000000..131c83c4
 +    this.listening = null
 +    if (server) {
 +      server.closeAllConnections()
-+      await new Promise<void>((resolve) => server.close(() => resolve()))
++      await new Promise<void>((resolve) => {
++        server.close(() => resolve())
++      })
 +    }
 +  }
 +
++  private instance(name: string): Promise<string | null> {
++    return this.deps.readInstance
++      ? this.deps.readInstance(name)
++      : readSandboxInstance(this.deps.root, name)
++  }
++
 +  private listen(): Promise<number> {
-+    this.listening ??= new Promise((resolve, reject) => {
-+      const server = createServer((request, response) => void this.serveFile(request, response))
-+      server.on('upgrade', (request, socket, head) => this.upgrade(request, socket as Socket, head))
-+      server.once('error', reject)
++    this.listening ??= new Promise((resolve, fail) => {
++      const server = createServer((request, response) => {
++        this.serveFile(request, response).catch(() => {
++          if (response.headersSent) {
++            response.destroy()
++          } else {
++            response.writeHead(500).end()
++          }
++        })
++      })
++      server.on('upgrade', (request, socket, head) => {
++        this.upgrade(request, socket as Socket, head).catch(() => socket.destroy())
++      })
++      server.once('error', fail)
 +      server.listen(0, '127.0.0.1', () => {
 +        this.server = server
 +        resolve((server.address() as AddressInfo).port)
@@ -360,27 +427,42 @@ index 00000000..131c83c4
 +    return address ? `http://127.0.0.1:${address.port}` : null
 +  }
 +
-+  private authorized(request: IncomingMessage): string | null {
-+    const url = new URL(request.url ?? '/', 'http://127.0.0.1')
++  private authorized(request: IncomingMessage, url: URL): { name: string; grant: Grant } | null {
 +    const name = url.searchParams.get('sandbox')
 +    const offered = Buffer.from(url.searchParams.get('token') ?? '', 'base64url')
-+    const expected = name ? this.tokens.get(name) : undefined
++    const grant = name ? this.grants.get(name) : undefined
 +    if (
++      !name ||
++      !grant ||
 +      url.pathname !== '/websockify' ||
-+      !expected ||
-+      offered.length !== expected.length ||
-+      !timingSafeEqual(offered, expected) ||
++      offered.length !== grant.token.length ||
++      !timingSafeEqual(offered, grant.token) ||
 +      request.headers.origin !== this.origin()
 +    ) {
 +      return null
 +    }
-+    return name
++    return { name, grant }
 +  }
 +
-+  private upgrade(request: IncomingMessage, socket: Socket, head: Buffer): void {
-+    const name = this.authorized(request)
-+    if (!name) {
-+      socket.end('HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n')
++  private async upgrade(request: IncomingMessage, socket: Socket, head: Buffer): Promise<void> {
++    socket.on('error', () => socket.destroy())
++    const url = requestTarget(request)
++    if (!url) {
++      reject(socket, '400 Bad Request')
++      return
++    }
++    const authorized = this.authorized(request, url)
++    if (!authorized) {
++      reject(socket, '403 Forbidden')
++      return
++    }
++    // A sandbox stopped and launched again under its name between scans gets a new instance.
++    const { name, grant } = authorized
++    if ((await this.instance(name)) !== grant.instance) {
++      if (this.grants.get(name) === grant) {
++        this.grants.delete(name)
++      }
++      reject(socket, '403 Forbidden')
 +      return
 +    }
 +    this.sockets.handleUpgrade(request, socket, head, (client) => void this.bridge(client, name))
@@ -423,21 +505,28 @@ index 00000000..131c83c4
 +    client.on('error', closeBoth)
 +  }
 +
-+  private async serveFile(request: IncomingMessage, response: ServerResponse): Promise<void> {
-+    const url = new URL(request.url ?? '/', 'http://127.0.0.1')
++  private async staticFile(url: URL): Promise<string | null> {
 +    const root = await realpath(this.deps.novncDir).catch(() => null)
-+    let file: string | null = null
-+    try {
-+      file = root ? await realpath(join(root, decodeURIComponent(url.pathname))) : null
-+    } catch {
-+      file = null
++    if (!root) {
++      return null
 +    }
-+    if (request.method !== 'GET' || !root || !file || !file.startsWith(root + sep)) {
-+      response.writeHead(404).end()
++    try {
++      const file = await realpath(join(root, decodeURIComponent(url.pathname)))
++      return file.startsWith(root + sep) ? file : null
++    } catch {
++      return null
++    }
++  }
++
++  private async serveFile(request: IncomingMessage, response: ServerResponse): Promise<void> {
++    const url = requestTarget(request)
++    if (!url) {
++      response.writeHead(400).end()
 +      return
 +    }
-+    const body = await readFile(file).catch(() => null)
-+    if (!body) {
++    const file = request.method === 'GET' ? await this.staticFile(url) : null
++    const body = file ? await readFile(file).catch(() => null) : null
++    if (!file || !body) {
 +      response.writeHead(404).end()
 +      return
 +    }
@@ -452,12 +541,13 @@ index 00000000..131c83c4
 +}
 diff --git a/src/main/nix-sandbox-display/nix-sandbox-display.test.ts b/src/main/nix-sandbox-display/nix-sandbox-display.test.ts
 new file mode 100644
-index 00000000..a097cf49
+index 00000000..293b289a
 --- /dev/null
 +++ b/src/main/nix-sandbox-display/nix-sandbox-display.test.ts
-@@ -0,0 +1,175 @@
+@@ -0,0 +1,244 @@
++import { randomBytes } from 'node:crypto'
 +import { mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises'
-+import { createServer, type Server } from 'node:net'
++import { connect, createServer, type Server } from 'node:net'
 +import { tmpdir } from 'node:os'
 +import { join } from 'node:path'
 +import { afterEach, beforeEach, describe, expect, it } from 'vitest'
@@ -483,10 +573,31 @@ index 00000000..a097cf49
 +  await rm(novnc, { recursive: true, force: true })
 +})
 +
-+async function sandbox(name: string, launcher: number): Promise<string> {
++async function sandbox(name: string, launcher: number, instance = 'a'.repeat(32)): Promise<string> {
 +  await mkdir(join(root, name, 'display'), { recursive: true })
 +  await writeFile(join(root, name, 'launcher.pid'), `${launcher}\n`)
++  await writeFile(join(root, name, 'instance'), instance)
 +  return join(root, name, 'display', 'vnc.sock')
++}
++
++function closeServer(server: Server): Promise<void> {
++  return new Promise((resolve) => {
++    server.close(() => resolve())
++  })
++}
++
++/** Sends a raw request, which can carry targets no HTTP or WebSocket client would send. */
++function rawRequest(port: number, head: string): Promise<string> {
++  return new Promise((resolve, reject) => {
++    const socket = connect(port, '127.0.0.1')
++    let reply = ''
++    socket.on('data', (chunk) => {
++      reply += chunk.toString()
++    })
++    socket.on('end', () => resolve(reply))
++    socket.on('error', reject)
++    socket.write(head)
++  })
 +}
 +
 +/** A wayvnc stand-in: greets like an RFB server and echoes what the client sends. */
@@ -494,10 +605,12 @@ index 00000000..a097cf49
 +  const server = createServer((socket) => {
 +    socket.write(greeting)
 +    socket.on('data', (data) => socket.write(data))
-+    socket.on('error', () => {})
++    socket.on('error', () => socket.destroy())
 +  })
 +  servers.push(server)
-+  await new Promise<void>((resolve) => server.listen(path, resolve))
++  await new Promise<void>((resolve) => {
++    server.listen(path, resolve)
++  })
 +  return server
 +}
 +
@@ -513,13 +626,14 @@ index 00000000..a097cf49
 +  it('shows only sandboxes whose wayvnc is serving', async () => {
 +    await serveVnc(await sandbox('agent-sandbox-live', 300))
 +    const stale = await serveVnc(await sandbox('agent-sandbox-stale', 900))
-+    await new Promise<void>((resolve) => stale.close(() => resolve()))
++    await closeServer(stale)
 +    await writeFile(join(root, 'agent-sandbox-stale', 'display', 'vnc.sock'), '')
 +    await sandbox('agent-sandbox-none', 900)
++    await serveVnc(await sandbox('agent-sandbox-unlaunched', 900, 'not a nonce'))
 +    await mkdir(join(root, '..bad'), { recursive: true })
 +    const displays = monitor()
 +    expect(await displays.scan()).toEqual([{ name: 'agent-sandbox-live', sessions: [] }])
-+    expect([...displays.present]).toEqual([
++    expect([...displays.present.keys()]).toEqual([
 +      'agent-sandbox-live',
 +      'agent-sandbox-none',
 +      'agent-sandbox-stale'
@@ -589,9 +703,9 @@ index 00000000..a097cf49
 +    const { origin, websocket } = endpoint(page)
 +    const { data, socket } = await open(websocket, origin)
 +    expect(Buffer.concat(data).toString()).toBe('RFB 003.008\n')
-+    const echoed = new Promise<string>((resolve) =>
++    const echoed = new Promise<string>((resolve) => {
 +      socket.once('message', (chunk: Buffer) => resolve(chunk.toString()))
-+    )
++    })
 +    socket.send(Buffer.from('RFB 003.008\n'))
 +    expect(await echoed).toBe('RFB 003.008\n')
 +    socket.close()
@@ -609,8 +723,48 @@ index 00000000..a097cf49
 +      'HTTP 403'
 +    )
 +    await expect(open(a.websocket, 'http://evil.example')).rejects.toThrow('HTTP 403')
-+    server.forgetExcept(new Set(['agent-sandbox-b']))
++    server.forgetExcept(new Map([['agent-sandbox-b', 'a'.repeat(32)]]))
 +    await expect(open(a.websocket, a.origin)).rejects.toThrow('HTTP 403')
++  })
++
++  it('refuses an old token once the sandbox is launched again under its name', async () => {
++    const vnc = await serveVnc(await sandbox('agent-sandbox-a', 300, '1'.repeat(32)))
++    const first = endpoint((await server.url('agent-sandbox-a'))!)
++    // wayvnc restarting inside the same launch keeps the token working.
++    await closeServer(vnc)
++    await rm(join(root, 'agent-sandbox-a', 'display', 'vnc.sock'), { force: true })
++    await serveVnc(join(root, 'agent-sandbox-a', 'display', 'vnc.sock'))
++    const { socket } = await open(first.websocket, first.origin)
++    socket.close()
++
++    // Stopped and recreated between scans, with no scan that saw it gone.
++    await rm(join(root, 'agent-sandbox-a'), { recursive: true, force: true })
++    await serveVnc(await sandbox('agent-sandbox-a', 400, '2'.repeat(32)))
++    await expect(open(first.websocket, first.origin)).rejects.toThrow('HTTP 403')
++    const second = endpoint((await server.url('agent-sandbox-a'))!)
++    expect(second.websocket).not.toBe(first.websocket)
++    const { data, socket: replacement } = await open(second.websocket, second.origin)
++    expect(Buffer.concat(data).toString()).toBe('RFB 003.008\n')
++    replacement.close()
++    server.forgetExcept(new Map([['agent-sandbox-a', '3'.repeat(32)]]))
++    await expect(open(second.websocket, second.origin)).rejects.toThrow('HTTP 403')
++  })
++
++  it('answers malformed request targets without throwing', async () => {
++    await serveVnc(await sandbox('agent-sandbox-a', 300))
++    const { port } = new URL((await server.url('agent-sandbox-a'))!)
++    const upgrade = await rawRequest(
++      Number(port),
++      'GET http://[ HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n' +
++        `Sec-WebSocket-Version: 13\r\nSec-WebSocket-Key: ${randomBytes(16).toString('base64')}\r\n\r\n`
++    )
++    expect(upgrade).toMatch(/^HTTP\/1\.1 400 /)
++    const plain = await rawRequest(
++      Number(port),
++      'GET http://[ HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n'
++    )
++    expect(plain).toMatch(/^HTTP\/1\.1 400 /)
++    expect((await fetch(`http://127.0.0.1:${port}/vnc.html`)).status).toBe(200)
 +  })
 +
 +  it('passes on only a VNC greeting and serves nothing outside noVNC', async () => {
@@ -620,15 +774,19 @@ index 00000000..a097cf49
 +    const socket = new WebSocket(websocket, ['binary'], { origin })
 +    const messages: Buffer[] = []
 +    socket.on('message', (chunk: Buffer) => messages.push(chunk))
-+    await new Promise((resolve) => socket.once('close', resolve))
++    await new Promise((resolve) => {
++      socket.once('close', resolve)
++    })
 +    expect(messages).toEqual([])
 +    const base = new URL(page).origin
 +    expect((await fetch(`${base}/..%2f..%2fetc%2fpasswd`)).status).toBe(404)
 +    expect((await fetch(`${base}/missing.js`)).status).toBe(404)
 +  })
 +
-+  it('refuses names that are not container names', async () => {
++  it('refuses names that are not container names, and sandboxes with no launch instance', async () => {
 +    expect(await server.url('../escape')).toBeNull()
++    await serveVnc(await sandbox('agent-sandbox-a', 300, ''))
++    expect(await server.url('agent-sandbox-a')).toBeNull()
 +  })
 +})
 diff --git a/src/main/startup/main-process-ipc-bootstrap.ts b/src/main/startup/main-process-ipc-bootstrap.ts

@@ -78,7 +78,6 @@ STUBS = {
     "swaymsg": SWAYMSG,
     "agent-sandbox-nested-hyprland": HYPRLAND,
     "wayvnc": LISTEN,
-    "novnc": LISTEN,
 }
 
 
@@ -109,7 +108,6 @@ class SandboxDisplayTests(unittest.TestCase):
             "AGENT_SANDBOX_RENDERERS": "pixman",
             "AGENT_SANDBOX_EGRESS": "",
             "SANDBOX_DISPLAY_VNC_PORT": str(free_port()),
-            "SANDBOX_DISPLAY_NOVNC_PORT": str(free_port()),
         }
 
     def tearDown(self):
@@ -180,6 +178,15 @@ class SandboxDisplayTests(unittest.TestCase):
             client.settimeout(5)
             return client.recv(12)
 
+    def listen_address(self):
+        port = int(self.env["SANDBOX_DISPLAY_VNC_PORT"])
+        for line in Path("/proc/net/tcp").read_text().splitlines()[1:]:
+            local, state = line.split()[1], line.split()[3]
+            address, _, hex_port = local.partition(":")
+            if state == "0A" and int(hex_port, 16) == port:
+                return socket.inet_ntoa(bytes.fromhex(address)[::-1])
+        return None
+
     def test_wayvnc_serves_the_display_socket(self):
         display = Path(self.directory.name) / "display"
         display.mkdir()
@@ -190,7 +197,8 @@ class SandboxDisplayTests(unittest.TestCase):
         self.assertIn("Orca shows the display as in use", result.stdout)
         self.assertTrue((display / "vnc.sock").is_socket())
         self.assertEqual(self.vnc_greeting(), b"RFB 003.008\n")
-        self.assertEqual((self.runtime / "novnc.bind").read_text(), "127.0.0.1")
+        self.assertEqual(self.listen_address(), "127.0.0.1")
+        self.assertNotIn("noVNC", result.stdout)
 
         # wayvnc leaves a stale socket when it dies, which up replaces.
         self.kill("wayvnc")
@@ -205,7 +213,6 @@ class SandboxDisplayTests(unittest.TestCase):
         result = self.display("up")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual((self.runtime / "wayvnc.bind").read_text(), "0.0.0.0")
-        self.assertEqual((self.runtime / "novnc.bind").read_text(), "0.0.0.0")
 
     def test_up_restarts_a_dead_wayvnc(self):
         result = self.display("up")
@@ -219,7 +226,6 @@ class SandboxDisplayTests(unittest.TestCase):
         result = self.display("up")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("wayvnc: up", result.stdout)
-        self.assertIn("noVNC: up", result.stdout)
 
 
 if __name__ == "__main__":

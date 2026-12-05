@@ -42,7 +42,7 @@ case "$1" in
     printf '%s\n' "$*" >>"$STUB_LOG/start"
     if [ -n "${DISPLAY_STATE:-}" ]; then
       stat -c '%a %n' "$DISPLAY_STATE" "$DISPLAY_STATE/display" >"$STUB_LOG/display-modes"
-      cp "$DISPLAY_STATE/launcher.pid" "$STUB_LOG/launcher.pid"
+      cp "$DISPLAY_STATE/launcher.pid" "$DISPLAY_STATE/instance" "$STUB_LOG/"
     fi
     exit "${DOCKER_START_STATUS:-0}" ;;
 esac
@@ -202,7 +202,12 @@ class LauncherMounts(unittest.TestCase):
             ["700", str(state), "700", str(state / "display")],
         )
         self.assertTrue((self.log / "launcher.pid").read_text().strip().isdigit())
+        instance = (self.log / "instance").read_text()
+        self.assertRegex(instance, r"^[0-9a-f]{32}$")
         self.assertFalse(state.exists())
+        # A relaunch under the same name is a new instance, which Orca's old tokens don't open.
+        self.launched(env={"AGENT_SANDBOX_NAME": name, "DISPLAY_STATE": str(state)})
+        self.assertNotEqual((self.log / "instance").read_text(), instance)
 
     def test_steam_launcher_requires_the_scheduler(self):
         result = self.launch("--steam", "--codex")

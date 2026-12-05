@@ -20,4 +20,4 @@ sandbox-display status
 - The displays keep running after your command returns and stay up until the sandbox exits; there's no command to stop them.
 - If `up` fails, tell the human straight away with the error and the relevant lines from `$XDG_RUNTIME_DIR/logs` (`sway-<renderer>.log`, `nested-sway.log`, `hyprland.log`). Mention it if the renderer is `pixman`, which means the GPU renderer failed and the display renders on the CPU.
 
-Once it's up, use the display as the sandbox's CLAUDE.md describes: `swaymsg exec`, `grim`, `wtype` and the rest, and give the human `$AGENT_SANDBOX_VNC_URL` to watch.
+Once it's up, use the display as the sandbox's CLAUDE.md describes: `swaymsg exec`, `grim`, `wtype` and the rest, and tell the human to watch it through **Open display** on your tab in Orca, or with a VNC client at `$AGENT_SANDBOX_VNC_URL`.

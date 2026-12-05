@@ -109,7 +109,6 @@
   nixfmt,
   nmap,
   nodejs,
-  novnc,
   nssTools,
   openssh,
   openssl,
@@ -692,7 +691,6 @@ let
       nmap
       nodejs
       pnpm
-      novnc
       nssTools
       openssh
       orcaCli

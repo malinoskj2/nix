@@ -21,7 +21,7 @@ if [[ -d /run/basalt-a3b-bridge ]]; then
     >"$log_dir/basalt-a3b.log" 2>&1 &
 fi
 if [[ -d /run/agent-ingress && -w /run/agent-ingress ]]; then
-  for ingress_port in 5900 5901 6080 ${AGENT_PREVIEW_PORTS:-}; do
+  for ingress_port in 5900 5901 ${AGENT_PREVIEW_PORTS:-}; do
     rm -f "/run/agent-ingress/$ingress_port.sock"
     socat "UNIX-LISTEN:/run/agent-ingress/$ingress_port.sock,fork,mode=600" "TCP:127.0.0.1:$ingress_port" \
       >>"$log_dir/ingress.log" 2>&1 &

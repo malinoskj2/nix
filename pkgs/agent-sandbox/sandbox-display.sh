@@ -3,7 +3,6 @@
 log_dir=$XDG_RUNTIME_DIR/logs
 nested_socket=$XDG_RUNTIME_DIR/nested-sway.sock
 vnc_port=${SANDBOX_DISPLAY_VNC_PORT:-5900}
-novnc_port=${SANDBOX_DISPLAY_NOVNC_PORT:-6080}
 # The launcher mounts this from the host, where Orca finds wayvnc's socket to show the display.
 display_dir=${SANDBOX_DISPLAY_DIR:-/run/agent-display}
 vnc_socket=$display_dir/vnc.sock
@@ -64,7 +63,7 @@ display_socket() {
   [[ -d $display_dir && -w $display_dir ]]
 }
 
-# wayvnc and noVNC can die on their own while sway keeps running, so up checks them every time.
+# wayvnc can die on its own while sway keeps running, so up checks it every time.
 start_vnc() {
   if display_socket; then
     # wayvnc leaves its socket behind when it exits, and won't bind over it.
@@ -87,13 +86,6 @@ start_vnc() {
     spawn wayvnc.log wayvnc --log-level=warning "$bind" "$vnc_port"
     if ! wait_for_server $! listening "$vnc_port"; then
       echo "sandbox-display: wayvnc failed to start; see $log_dir/wayvnc.log" >&2
-      return 1
-    fi
-  fi
-  if ! listening "$novnc_port"; then
-    spawn novnc.log novnc --listen "$bind:$novnc_port" --vnc "localhost:$vnc_port"
-    if ! wait_for_server $! listening "$novnc_port"; then
-      echo "sandbox-display: noVNC failed to start; see $log_dir/novnc.log" >&2
       return 1
     fi
   fi
@@ -169,11 +161,6 @@ status() {
     echo "wayvnc: up on container port $vnc_port"
   else
     echo 'wayvnc: down; sandbox-display up restarts it'
-  fi
-  if listening "$novnc_port"; then
-    echo "noVNC: up on container port $novnc_port"
-  else
-    echo 'noVNC: down; sandbox-display up restarts it'
   fi
   if hyprland_ready; then
     echo 'nested Hyprland: up on hyprland-1; VNC on container port 5901'
