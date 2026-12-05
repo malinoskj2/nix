@@ -64,10 +64,11 @@ advance_origin() {
 }
 
 land() {
-  REPO_LAND_NIX_REPO=$root/nix bash -o errexit -o nounset -o pipefail "$script" "$@" 2>"${LAND_ERR:-stderr}" | tail -n 1
+  REPO_LAND_NIX_REPO=$root/nix timeout 300 bash -o errexit -o nounset -o pipefail "$script" "$@" 2>"${LAND_ERR:-stderr}" | tail -n 1
 }
 
 sha() { git -C proj rev-parse "$1"; }
+landed() { git -C proj rev-parse refs/repo-land/landed; }
 
 # The objects repo-land wrote into the repository are complete.
 intact() { git -C proj fsck --connectivity-only --no-progress >/dev/null 2>&1; }
@@ -83,22 +84,28 @@ expect() {
   fi
 }
 
-# A clean landing onto a main that moved on the remote: rebased, pushed, and the local main
-# moved, with the work tree untouched.
+# A clean landing onto a main that moved on the remote: rebased and pushed, written into the
+# repository as refs/repo-land/landed with the command to fast-forward, and no branch or work
+# tree touched.
 setup
 branch feature commit_file b b 'add b'
 reviewed=$(sha feature)
+old_main=$(sha main)
 advance_origin eval 'echo c >other/c; git -C other add c; git -C other commit --quiet -m "add c"'
 expect LANDED proj feature --expect "$reviewed" --test 'test -f b && test -f c && test "$REPO_LAND_REPO" = '"$root/proj"
-landed=$(sha main)
-[[ $(git -C origin.git rev-parse main) == "$landed" ]]
-[[ $(git -C proj log -1 --format=%s main) == 'add b' ]]
-[[ $(git -C proj log -1 --format=%s main~1) == 'add c' ]]
-git -C proj cat-file -e main:b
-git -C proj cat-file -e main:c
+landed=$(landed)
+[[ $(git -C origin.git rev-parse main) == "$landed" && $(sha main) == "$old_main" ]]
+[[ $(git -C proj log -1 --format=%s "$landed") == 'add b' ]]
+[[ $(git -C proj log -1 --format=%s "$landed~1") == 'add c' ]]
+git -C proj cat-file -e "$landed:b"
+git -C proj cat-file -e "$landed:c"
 intact
+grep -q "run git merge --ff-only $landed" stderr
 [[ ! -e proj/b && ! -e proj/c && -z $(git -C proj status --porcelain) ]]
 [[ $(git -C proj worktree list | wc -l) == 1 ]]
+git -C proj switch --quiet main
+git -C proj merge --quiet --ff-only "$landed"
+[[ -f proj/b && -f proj/c ]]
 
 # Already on top of main: it lands as the reviewed commit itself.
 setup
@@ -109,14 +116,14 @@ expect "LANDED $reviewed" proj feature --expect "$reviewed"
 # A rerun of a finished landing reports it again and changes nothing.
 expect "LANDED $reviewed" proj feature --expect "$reviewed"
 grep -q 'already landed' stderr
-[[ $(sha main) == "$reviewed" ]]
+[[ $(landed) == "$reviewed" ]]
 
 # Content that lives only in a merge commit would be flattened away, so merges are refused.
 setup
 git -C proj switch --quiet -c side main
 commit_file side side 'add side'
 git -C proj switch --quiet -c feature main
-git -C proj merge --quiet --no-ff side -m 'merge side'
+git -C proj merge --quiet --no-ff side -m "merge side $(printf '\033]0;title\007\r')$(printf 'x%.0s' {1..3000})"
 echo 'merge only' >proj/merge-only
 git -C proj add merge-only
 git -C proj commit --quiet --amend --no-edit
@@ -124,6 +131,10 @@ git -C proj switch --quiet --detach main
 old_main=$(sha main)
 expect 'FAILED rebase the reviewed range holds 1 merge commit(s)' proj feature --expect "$(sha feature)"
 [[ $(sha main) == "$old_main" && $(git -C origin.git rev-parse main) == "$old_main" ]]
+
+# What the repository supplies reaches the FAILED line as short printable text.
+out=$(land proj feature --expect "$(sha feature)") || true
+[[ $out == *'merge side'* && $out != *[[:cntrl:]]* && ${#out} -le 1100 ]]
 
 # The reviewed SHA must match the ref, which may also be a full ref name or a commit ID.
 setup
@@ -235,7 +246,7 @@ git -C proj push --quiet origin main
 [[ $(git -C proj config submodule.sub.active) == true ]]
 branch feature commit_file b b 'add b'
 expect LANDED proj feature --expect "$(sha feature)"
-[[ $(sha main) == "$(sha feature)" ]]
+[[ $(landed) == "$(sha feature)" ]]
 
 # Git never runs in the repository: what it configures there never runs, whether it was there
 # before the landing, written by the test, or written just before the local update.
@@ -258,7 +269,7 @@ branch feature commit_file b b 'add b'
 plant
 expect LANDED proj feature --expect "$(sha feature)"
 [[ ! -e pwned ]]
-[[ $(sha main) == "$(sha feature)" ]]
+[[ $(landed) == "$(sha feature)" ]]
 declare -f plant >plant.sh
 setup
 branch feature commit_file b b 'add b'
@@ -270,7 +281,7 @@ git config --global hook.betterleaks-push-gate.command "(root=$root; source $roo
 expect LANDED proj feature --expect "$(sha feature)"
 git config --global hook.betterleaks-push-gate.command true
 [[ ! -e pwned ]]
-[[ $(sha main) == "$(sha feature)" ]]
+[[ $(landed) == "$(sha feature)" ]]
 
 # The landing's own clones read no global config, so nothing defined there runs on the
 # reviewed files.
@@ -291,7 +302,7 @@ git init --quiet decoy
 GIT_DIR=$root/decoy/.git GIT_WORK_TREE=$root/decoy GIT_INDEX_FILE=$root/decoy/index \
   GIT_OBJECT_DIRECTORY=$root/decoy/.git/objects GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=core.hooksPath \
   GIT_CONFIG_VALUE_0=$root expect LANDED proj feature --expect "$(sha feature)"
-[[ $(sha main) == "$(sha feature)" && -z $(git -C decoy for-each-ref) ]]
+[[ $(landed) == "$(sha feature)" && -z $(git -C decoy for-each-ref) ]]
 
 # Remote-tracking refs in the repository decide nothing: main comes from the remote itself,
 # so a planted origin/main can neither smuggle in commits nor fake an earlier landing.
@@ -303,8 +314,8 @@ commit_file evil evil 'unreviewed'
 git -C proj switch --quiet --detach main
 git -C proj update-ref refs/remotes/origin/main "$(sha planted)"
 expect LANDED proj feature --expect "$reviewed"
-[[ $(sha main) == "$reviewed" && $(git -C origin.git rev-parse main) == "$reviewed" ]]
-if git -C proj cat-file -e main:evil 2>/dev/null; then
+[[ $(landed) == "$reviewed" && $(git -C origin.git rev-parse main) == "$reviewed" ]]
+if git -C proj cat-file -e "$reviewed:evil" 2>/dev/null; then
   exit 1
 fi
 
@@ -335,6 +346,28 @@ grep -q 'hard link' stderr
 refused eval 'mv proj/.git/objects proj/.git/objects.real && ln -s objects.real proj/.git/objects'
 refused eval 'sha=$(git -C proj rev-parse main); echo "$sha" >proj/.git/shallow'
 grep -q shallow stderr
+
+# A swap inside the objects timed between a check and the copy, from a file to a symlink or a
+# FIFO just before it is opened, or from a directory to a symlink just before it is entered,
+# only fails the import: nothing is written through the symlink, and nothing hangs.
+real_dd=$(command -v dd) real_mkdir=$(command -v mkdir)
+raced() {
+  rm -rf race victim
+  mkdir race victim
+  printf '#!%s\nobjects=%s\n%s\nexec %s "$@"\n' "$(command -v bash)" "$root/proj/.git/objects" "$2" "$3" >"race/$1"
+  chmod +x "race/$1"
+  setup
+  branch feature commit_file b b 'add b'
+  mkdir proj/.git/objects/zz
+  echo 'ssh-ed25519 AAAA attacker' >proj/.git/objects/zz/authorized_keys
+  echo 'ssh-ed25519 AAAA attacker' >proj/.git/objects/zy
+  PATH=$root/race:$PATH expect 'FAILED import' proj feature --expect "$(sha feature)"
+  [[ -z $(ls -A victim) && $(git -C origin.git rev-parse main) == "$(sha main)" ]]
+}
+raced dd 'if [[ $(pwd -P) == "$objects" && " $* " == *" if=zy "* ]]; then rm zy; ln -s '"$root"'/victim zy; fi' "$real_dd"
+raced dd 'if [[ $(pwd -P) == "$objects" && " $* " == *" if=zy "* ]]; then rm zy; mkfifo zy; fi' "$real_dd"
+raced mkdir 'if [[ ${!#} == */objects/zz && ! -L $objects/zz ]]; then mv "$objects/zz" "$objects/zz.d"; ln -s '"$root"'/victim "$objects/zz"; fi' "$real_mkdir"
+grep -q 'moved or is a symlink' stderr
 
 # The nix repository lands with nix-land, under any path, clone, URL or symlink.
 rm -rf nix
@@ -449,62 +482,42 @@ expect "LANDED $reviewed" proj feature --expect "$reviewed"
 grep -q 'is not an ancestor of' stderr
 [[ $(sha main) == "$(sha side)" ]]
 
-# Without the remote, the landing stays local.
+# Without the remote, the landing stays local, and the next one stacks on it.
 setup
 git -C proj remote remove origin
 branch feature commit_file b b 'add b'
+branch second commit_file d d 'add d'
 on_main commit_file c c 'add c'
-reviewed=$(sha feature)
-expect LANDED proj feature --expect "$reviewed"
-[[ $(git -C proj log -1 --format=%s main) == 'add b' ]]
-git -C proj cat-file -e main:b
-git -C proj cat-file -e main:c
-intact
-
-# A checked-out main never moves under its work tree: the landing says how to fast-forward
-# it, and its objects are already there.
-setup
-branch feature commit_file b b 'add b'
-advance_origin eval 'echo c >other/c; git -C other add c; git -C other commit --quiet -m "add c"'
-git -C proj switch --quiet main
 old_main=$(sha main)
 expect LANDED proj feature --expect "$(sha feature)"
-landed=$(git -C origin.git rev-parse main)
-grep -q "main is checked out in $root/proj; run git merge --ff-only $landed there" stderr
-[[ $(sha main) == "$old_main" && -z $(git -C proj status --porcelain) ]]
+[[ $(git -C proj log -1 --format=%s "$(landed)") == 'add b' && $(sha main) == "$old_main" ]]
+git -C proj cat-file -e "$(landed):b"
+git -C proj cat-file -e "$(landed):c"
+expect LANDED proj second --expect "$(sha second)"
+[[ $(git -C proj log --format=%s -3 "$(landed)" | paste -sd, -) == 'add d,add b,add c' ]]
 intact
-git -C proj merge --quiet --ff-only "$landed"
-[[ -f proj/b && -f proj/c ]]
-git -C proj switch --quiet --detach
-git -C proj update-ref refs/heads/main "$old_main"
-expect "LANDED $landed" proj feature --expect "$(sha feature)"
-[[ $(sha main) == "$landed" ]]
-setup
-branch feature commit_file b b 'add b'
-old_main=$(sha main)
-git -C proj worktree add --quiet ../linked main
-expect LANDED proj feature --expect "$(sha feature)"
-grep -q 'main is checked out in the worktree' stderr
-[[ $(sha main) == "$old_main" ]]
-git -C proj worktree remove linked 2>/dev/null || git -C proj worktree remove ../linked
-setup
-git -C proj remote remove origin
-branch feature commit_file b b 'add b'
-git -C proj switch --quiet main
-old_main=$(sha main)
-expect 'FAILED update-main local main stayed at' proj feature --expect "$(sha feature)"
-grep -q 'git merge --ff-only' stderr
-[[ $(sha main) == "$old_main" ]]
 
-# The local main moves under git's own lock: a held lock or a main that moved leaves it.
+# A checked-out main never changes, even when it is switched to during the landing: the
+# landing prints how to fast-forward it, and its objects are already there.
 setup
 branch feature commit_file b b 'add b'
 old_main=$(sha main)
-touch proj/.git/refs/heads/main.lock
+expect LANDED proj feature --expect "$(sha feature)" --test "git -C $root/proj switch --quiet main"
+[[ $(git -C proj symbolic-ref HEAD) == refs/heads/main && $(sha main) == "$old_main" ]]
+[[ -z $(git -C proj status --porcelain) ]]
+git -C proj merge --quiet --ff-only "$(landed)"
+[[ -f proj/b && $(sha main) == "$(landed)" ]]
+
+# refs/repo-land/landed moves under git's own lock: a held lock leaves it, and the landing
+# still stands on the remote.
+setup
+branch feature commit_file b b 'add b'
+mkdir -p proj/.git/refs/repo-land
+touch proj/.git/refs/repo-land/landed.lock
 expect LANDED proj feature --expect "$(sha feature)"
 grep -q 'locked' stderr
-[[ $(sha main) == "$old_main" ]]
-rm proj/.git/refs/heads/main.lock
+[[ -z $(git -C proj for-each-ref refs/repo-land) && $(git -C origin.git rev-parse main) == "$(sha feature)" ]]
+rm proj/.git/refs/repo-land/landed.lock
 
 # Parallel landings queue and both land, each rebased onto the other.
 setup
@@ -520,8 +533,8 @@ wait
   exit 1
 }
 grep -q 'queued behind: one' stderr
-[[ $(git -C proj log --format=%s main | head -n 2 | paste -sd, -) == 'add two,add one' ]]
-[[ $(git -C origin.git rev-parse main) == "$(sha main)" ]]
+[[ $(git -C origin.git log --format=%s main | head -n 2 | paste -sd, -) == 'add two,add one' ]]
+[[ $(git -C origin.git rev-parse main) == "$(landed)" ]]
 intact
 
 # A process the test command leaves running doesn't hold the queue.

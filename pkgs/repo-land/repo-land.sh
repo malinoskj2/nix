@@ -7,21 +7,24 @@ Land the reviewed commits of <ref> on main of <repo>, one landing per
 repository at a time. repo-land waits for the repository's landing queue,
 fetches main from the remote into a private clone, rebases the commits
 between main and <ref> onto it, refuses unless `git range-diff` shows every
-reviewed patch unchanged, runs the test command, pushes main (through the
-Betterleaks push gate) when the repository has the remote, and then moves the
-local main. The reviewed range must be linear: merge commits are refused.
-When the landing is already on the remote main, a rerun only moves the local
-main.
+reviewed patch unchanged, runs the test command and pushes main (through the
+Betterleaks push gate) when the repository has the remote. The reviewed range
+must be linear: merge commits are refused.
+
+No local branch ever moves. The landing's objects go into <repo> as a new
+pack and the landed commit into refs/repo-land/landed, by compare-and-swap;
+repo-land then prints the `git merge --ff-only <sha>` that brings a local main
+up to date. Without the remote, landings stack on refs/repo-land/landed until
+the local main catches up. When the landing is already on the remote main, a
+rerun only writes it into <repo> again.
 
 Git never runs in <repo>, which sandboxes can rewrite at any time. Its config,
 refs and objects are read with plain file operations (regular files only,
-never through a symlink, no alternates) into a private repository, and Git
-there rehashes every object. The rebase, range-diff, test and checkout use no
-system or global config; the fetch and push use the caller's, for credentials
-and the push gate. The local main moves by writing files: a pack with the
-landing's objects, then refs/heads/<branch> by compare-and-swap, and only
-when no worktree has it checked out; otherwise repo-land says how to
-fast-forward it. The working tree is never read or written.
+never through a symlink or blocking on a FIFO, no alternates, within size
+bounds) into a private repository, and Git there rehashes every object. The
+rebase, range-diff, test and checkout use no system or global config; the
+fetch and push use the caller's, for credentials and the push gate. The
+working tree is never read or written.
 
 <repo> is the main checkout of a repository. <ref> is a local branch, a full
 ref name, a full commit ID, or <remote>/<branch>, and must resolve to
@@ -37,7 +40,7 @@ history land with nix-land, never with repo-land.
   --remote NAME     the remote to fetch and push (default origin); without it,
                     the landing stays local
   --wait SECONDS    how long to wait for the queue (default 3600)
-  --dry-run         rebase, verify and test only; nothing is pushed or moved
+  --dry-run         rebase, verify and test only; nothing is pushed or written
 
 The last line of output is LANDED <sha>, CHECKED <sha> after a dry run, or
 FAILED <stage> <reason>. Every failure exits nonzero. The full log goes to
@@ -134,18 +137,23 @@ export GIT_TERMINAL_PROMPT=0 GIT_NO_REPLACE_OBJECTS=1
 # The caller's stdout and stderr, so a refusal inside a helper whose output goes to the log
 # still ends with its FAILED line where the caller reads it.
 exec 3>&1 4>&2
+# Ref names, paths and commit subjects come from the sandbox: printable ASCII only, and short.
+clean() {
+  printf '%s' "$*" | LC_ALL=C tr -c '[:print:]' ' ' | head -c 1000 | sed 's/ *$//'
+}
 fail() {
-  local stage=$1
+  local stage=$1 message
   shift
   trap - ERR
-  echo "repo-land: $stage failed: $*" >&4
+  message=$(clean "$*")
+  echo "repo-land: $stage failed: $message" >&4
   if [[ -n ${log:-} ]]; then
     echo "repo-land: log: $log" >&4
   fi
-  { echo "FAILED $stage $*" | tr '\n' ' ' | sed 's/ *$//' && echo; } >&3
+  echo "FAILED $stage $message" >&3
   exit 1
 }
-say() { echo "repo-land: $*" >&4; }
+say() { echo "repo-land: $(clean "$*")" >&4; }
 
 # Any command that fails unchecked still ends the landing with a FAILED line.
 # shellcheck disable=SC2329 # run by a trap
@@ -328,7 +336,7 @@ fi
 log=$log_dir/$(date +%Y%m%dT%H%M%S)-$$-${ref//\//_}.log
 (umask 077 && : >"$log") || fail preflight "cannot create $log"
 
-# The queue: one landing per repository, from reading it to moving main.
+# The queue: one landing per repository, from reading it to writing the landing back.
 lock=$state/$id.lock
 (umask 077 && : >>"$lock") || fail queue "cannot create $lock"
 exec 9<>"$lock" || fail queue "cannot open $lock"
@@ -385,62 +393,77 @@ if [[ -n $remote && -f $nix_repo/.git/config ]]; then
   done
 fi
 
+landed_ref=refs/repo-land/landed
 ref_value "refs/heads/$onto"
 main_old=$ref_out
 [[ -n $main_old ]] || fail preflight "no local $onto"
 
-# Copies the repository's objects into the staging repository with plain file operations:
-# directories and single-link regular files only, nothing through a symlink, no alternates,
-# within bounds. Git rehashes every object when the clone fetches them from there.
+# Copies the repository's objects into the new directory $1 with plain file operations:
+# directories and single-link regular files only, no alternates, within bounds. Every source is
+# opened without following a symlink or blocking on a FIFO, and every file and directory is
+# created new, so a swap in the repository during the copy can only fail the import and never
+# writes outside $1. Git rehashes every object when the clone fetches them from there.
 max_object_files=2000000 max_object_bytes=$((32 << 30))
 copy_objects() (
-  src=$git_dir/objects dst=$stage/objects
+  src=$git_dir/objects dst=$1
+  shopt -s dotglob nullglob
   enter objects || exit 10
   for alternates in info/alternates info/http-alternates; do
     if [[ -e $alternates || -L $alternates ]]; then
       exit 11
     fi
   done
-  odd=$(find . -mindepth 1 ! -type d ! \( -type f -links 1 \) -print -quit) || exit 12
-  if [[ -n $odd ]]; then
-    printf '%s\n' "${odd#./}"
-    exit 13
-  fi
   totals=$(find . -type f -printf '%s\n' | awk '{ n++; s += $1 } END { print n + 0, s + 0 }') || exit 12
   read -r files bytes <<<"$totals"
   if ((files > max_object_files || bytes > max_object_bytes)); then
     printf '%s files, %s bytes\n' "$files" "$bytes"
     exit 14
   fi
-  mapfile -d '' dirs < <(find . -mindepth 1 -type d -printf '%P\0')
-  wait $! || exit 12
-  for dir in '' "${dirs[@]}"; do
-    (
-      if [[ -n $dir ]]; then
-        cd -P -- "$dir" 2>/dev/null || exit 15
-        [[ $(pwd -P) == "$src/$dir" ]] || exit 15
+  files=0 bytes=0 dirs=('')
+  for ((i = 0; i < ${#dirs[@]}; i++)); do
+    dir=${dirs[i]}
+    cd -P -- "$src${dir:+/$dir}" 2>/dev/null || exit 15
+    [[ $(pwd -P) == "$src${dir:+/$dir}" ]] || exit 15
+    for name in *; do
+      path=${dir:+$dir/}$name
+      files=$((files + 1))
+      if ((files > max_object_files)); then
+        printf 'over %s files\n' "$max_object_files"
+        exit 14
       fi
-      mkdir -p -- "$dst/$dir" || exit 16
-      odd=$(find . -mindepth 1 -maxdepth 1 ! -type d ! \( -type f -links 1 \) -print -quit) || exit 12
-      [[ -z $odd ]] || exit 13
-      find . -mindepth 1 -maxdepth 1 -type f -links 1 -exec cp -P -t "$dst/$dir" -- {} + || exit 16
-    ) || exit
+      if [[ -d $name && ! -L $name ]]; then
+        mkdir -m 700 -- "$dst/$path" || exit 16
+        dirs+=("$path")
+        continue
+      fi
+      links=$(stat -c %h -- "$name") || links=''
+      if [[ ! -f $name || -L $name || $links != 1 ]]; then
+        printf '%s\n' "$path"
+        exit 13
+      fi
+      dd if="$name" of="$dst/$path" iflag=nofollow,nonblock,noctty,count_bytes count=$((max_object_bytes - bytes + 1)) \
+        oflag=nofollow conv=excl status=none 2>/dev/null || exit 16
+      size=$(stat -c %s -- "$dst/$path") || exit 16
+      bytes=$((bytes + size))
+      if ((bytes > max_object_bytes)); then
+        printf 'over %s bytes\n' "$max_object_bytes"
+        exit 14
+      fi
+      links=$(stat -c %h -- "$name") || links=''
+      if [[ ! -f $name || -L $name || $links != 1 ]]; then
+        printf '%s\n' "$path"
+        exit 13
+      fi
+    done
   done
-  for alternates in "$dst/info/alternates" "$dst/info/http-alternates"; do
-    if [[ -e $alternates || -L $alternates ]]; then
-      exit 11
-    fi
-  done
-  odd=$(find "$dst" -mindepth 1 ! -type d ! \( -type f -links 1 \) -print -quit) || exit 12
-  [[ -z $odd ]] || exit 13
 )
 imported=''
 import_objects() {
   local out status=0
   [[ -z $imported ]] || return 0
   say "copying the objects of $repo"
-  lgit init --quiet --bare --template= "$stage" >>"$log" 2>&1 || fail import 'cannot create the staging repository'
-  out=$(copy_objects 2>>"$log") || status=$?
+  mkdir -m 700 -- "$work/objects" || fail import 'cannot create the staging directory'
+  out=$(copy_objects "$work/objects" 2>>"$log") || status=$?
   case $status in
     0) ;;
     10) fail import "$git_dir/objects is not a plain directory" ;;
@@ -448,8 +471,17 @@ import_objects() {
     13) fail import "$git_dir/objects holds a symlink, hard link or special file${out:+, such as $out}; git repack -a -d there replaces hard-linked objects" ;;
     14) fail import "$git_dir/objects is too large to copy ($out)" ;;
     15) fail import "a directory in $git_dir/objects moved or is a symlink" ;;
+    16) fail import "a file in $git_dir/objects changed while it was copied; run repo-land again" ;;
     *) fail import "cannot copy $git_dir/objects; see the log" ;;
   esac
+  if [[ -e $work/objects/info/alternates || -e $work/objects/info/http-alternates ]]; then
+    fail import "$git_dir/objects borrows objects through alternates, which repo-land refuses"
+  fi
+  {
+    lgit init --quiet --bare --template= "$stage" &&
+      rm -rf -- "$stage/objects" &&
+      mv -T -- "$work/objects" "$stage/objects"
+  } >>"$log" 2>&1 || fail import 'cannot create the staging repository'
   imported=1
 }
 
@@ -476,11 +508,16 @@ if [[ -n $remote ]]; then
   fi
 else
   import_objects
-  lgit -C "$stage" update-ref refs/land/base "$main_old" >>"$log" 2>&1 ||
+  # Landings stack on the last one until someone fast-forwards the local main.
+  ref_value "$landed_ref"
+  base=$main_old
+  if [[ -n $ref_out ]] && lgit -C "$stage" merge-base --is-ancestor "$main_old" "$ref_out" 2>/dev/null; then
+    base=$ref_out
+  fi
+  lgit -C "$stage" update-ref refs/land/base "$base" >>"$log" 2>&1 ||
     fail import "local $onto ($main_old) is not in the objects of $repo"
   lgit -C "$wt" fetch --quiet --no-tags -- "$stage" refs/land/base:refs/land/base >>"$log" 2>&1 ||
     fail import "cannot copy local $onto from $repo; see the log"
-  base=$main_old
 fi
 
 if [[ -n $remote_ref ]]; then
@@ -522,95 +559,85 @@ if [[ -d $nix_repo/.git ]]; then
   fi
 fi
 
-# Moving the local main only ever writes files into the repository: a pack with the objects
-# it lacks, then refs/heads/<onto> by compare-and-swap under git's own lock file, and never
-# while a worktree has it checked out, since that work tree would then look reverted.
-checked_out_in() (
-  head_names_onto() {
-    local head
-    head=$(read_file HEAD 4096) || return 0
-    [[ $head == "ref: refs/heads/$onto" ]]
-  }
-  enter '' || exit 0
-  if head_names_onto; then
-    printf '%s\n' "$repo"
-    exit 0
-  fi
-  [[ -e worktrees || -L worktrees ]] || exit 1
-  enter worktrees || exit 0
-  for name in * .[!.]* ..?*; do
-    [[ -e $name || -L $name ]] || continue
-    if ! (enter "worktrees/$name" && ! head_names_onto); then
-      printf '%s\n' "the worktree $git_dir/worktrees/$name"
-      exit 0
-    fi
-  done
-  exit 1
-)
+# The landing reaches the repository only as new files: a pack with the objects it lacks, then
+# refs/repo-land/landed by compare-and-swap under git's lock file. No branch moves, so no work
+# tree changes under anyone; whoever owns the checkout fast-forwards it.
+new_file() {
+  dd of="$1" oflag=nofollow conv=excl status=none 2>/dev/null
+}
 install_pack() (
   enter objects/pack || exit 1
-  set -o noclobber
   for ext in pack idx; do
     name=pack-$1.$ext
     if [[ -e $name || -L $name ]]; then
       continue
     fi
     part=.tmp-repo-land-$$-$RANDOM.$ext
-    cat -- "$work/pack/pack-$1.$ext" >"$part" || exit 1
+    new_file "$part" <"$work/pack/pack-$1.$ext" || exit 1
     mv -T -- "$part" "$name" || exit 1
   done
 )
-move_ref() (
-  dir=refs/heads leaf=$onto
-  if [[ $onto == */* ]]; then
-    dir=refs/heads/${onto%/*} leaf=${onto##*/}
+move_landed() (
+  enter refs || exit 1
+  if [[ ! -e repo-land && ! -L repo-land ]]; then
+    mkdir -- repo-land 2>/dev/null || true
   fi
-  enter "$dir" || exit 1
-  set -o noclobber
-  printf '%s\n' "$1" 2>/dev/null >"$leaf.lock" || exit 2
-  current=$(read_ref "refs/heads/$onto") || current=''
-  if [[ $current != "$main_old" ]]; then
-    rm -f -- "$leaf.lock"
+  enter refs/repo-land || exit 1
+  printf '%s\n' "$2" | new_file landed.lock || exit 2
+  status=0
+  current=$(read_ref "$landed_ref") || status=$?
+  if ((status > 1)) || [[ $current != "$1" ]]; then
+    rm -f -- landed.lock
     exit 3
   fi
-  if ! mv -T -- "$leaf.lock" "$leaf"; then
-    rm -f -- "$leaf.lock"
+  if ! mv -T -- landed.lock landed; then
+    rm -f -- landed.lock
     exit 1
   fi
 )
-# Sets left_alone to why the local main did not move to $1, from objects in clone $2.
-left_alone=''
-update_local() {
-  local target=$1 clone=$2 where pack status=0
-  left_alone=''
-  [[ $target != "$main_old" ]] || return 0
-  if ! lgit -C "$clone" merge-base --is-ancestor "$main_old" "$target"; then
-    left_alone="local $onto ($main_old) is not an ancestor of $target"
-    return 0
-  fi
+# Sets unpublished to why $1, from objects in clone $2, did not reach the repository.
+unpublished=''
+publish() {
+  local target=$1 clone=$2 pack old status=0
+  unpublished=''
   mkdir -p -- "$work/pack"
-  pack=$(printf '%s\n^%s\n' "$target" "$main_old" | lgit -C "$clone" pack-objects --revs --quiet "$work/pack/pack" 2>>"$log") ||
-    fail update-main "cannot pack $target for $repo; see the log"
+  if ! pack=$(printf '%s\n^%s\n' "$target" "$main_old" | lgit -C "$clone" pack-objects --revs --quiet "$work/pack/pack" 2>>"$log"); then
+    unpublished="cannot pack $target; see the log"
+    return 0
+  fi
   if ! install_pack "$pack"; then
-    left_alone="cannot write the landing's objects into $git_dir/objects/pack"
+    unpublished="cannot write its objects into $git_dir/objects/pack"
     return 0
   fi
-  if where=$(checked_out_in); then
-    left_alone="$onto is checked out in $where; run git merge --ff-only $target there"
+  old=$(read_ref "$landed_ref") || status=$?
+  if ((status > 1)); then
+    unpublished="$landed_ref in $repo is a symlink or unreadable"
     return 0
   fi
-  move_ref "$target" || status=$?
+  if [[ -n $old ]] && lgit -C "$clone" merge-base --is-ancestor "$target" "$old" 2>/dev/null; then
+    return 0
+  fi
+  status=0
+  move_landed "$old" "$target" || status=$?
   case $status in
-    0) say "moved local $onto to $target" ;;
-    2) left_alone="refs/heads/$onto is locked in $repo" ;;
-    3) left_alone="local $onto moved during the landing" ;;
-    *) left_alone="cannot write refs/heads/$onto in $repo" ;;
+    0) ;;
+    2) unpublished="$landed_ref is locked in $repo" ;;
+    3) unpublished="$landed_ref moved in $repo during the landing" ;;
+    *) unpublished="cannot write $landed_ref in $repo" ;;
   esac
 }
-landed_remote() {
-  update_local "$1" "$2"
-  if [[ -n $left_alone ]]; then
-    say "landed on $remote/$onto, but the local $onto stayed at $main_old: $left_alone"
+finish() {
+  publish "$1" "$2"
+  if [[ -n $unpublished ]]; then
+    [[ -n $remote ]] || fail push "$1 cannot reach $repo: $unpublished"
+    say "landed on $remote/$onto, but $unpublished; git fetch $remote brings it"
+  else
+    say "landed as $1, in $landed_ref of $repo"
+  fi
+  if lgit -C "$2" merge-base --is-ancestor "$main_old" "$1" 2>/dev/null; then
+    say "to bring the local $onto up to date, run git merge --ff-only $1 with $onto checked out"
+  else
+    say "the local $onto ($main_old) is not an ancestor of $1; reconcile it with $1"
   fi
   echo "LANDED $1"
   exit 0
@@ -643,7 +670,7 @@ if [[ -n $landed_before ]]; then
     exit 0
   fi
   say "$ref already landed on $remote/$onto as $landed_before"
-  landed_remote "$landed_before" "$wt"
+  finish "$landed_before" "$wt"
 fi
 
 fork=$(lgit -C "$wt" merge-base refs/land/base refs/land/reviewed) || fail rebase "$ref shares no history with $onto"
@@ -748,10 +775,7 @@ fi
 cd "$pc" || fail push "cannot enter $pc"
 
 if [[ -z $remote ]]; then
-  update_local "$landed" "$pc"
-  [[ -z $left_alone ]] || fail update-main "local $onto stayed at $main_old: $left_alone"
-  echo "LANDED $landed"
-  exit 0
+  finish "$landed" "$pc"
 fi
 
 if ! ngit -C "$pc" config --get hook.betterleaks-push-gate.event >/dev/null ||
@@ -770,4 +794,4 @@ fi
 if ! (umask 077 && mkdir -p -- "${record%/*}" && printf '%s\n' "$landed" >"$record"); then
   say "pushed, but could not record the landing in $record"
 fi
-landed_remote "$landed" "$pc"
+finish "$landed" "$pc"
