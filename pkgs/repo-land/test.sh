@@ -1,0 +1,223 @@
+# shellcheck shell=bash
+set -euo pipefail
+
+script=$1
+root=$PWD
+export HOME=$root/home GIT_CONFIG_NOSYSTEM=1
+unset XDG_STATE_HOME
+mkdir -p "$HOME"
+git config --global user.name test
+git config --global user.email test@example.com
+git config --global init.defaultBranch main
+git config --global hook.betterleaks-push-gate.event pre-push
+git config --global hook.betterleaks-push-gate.command true
+git config --global url."$root/origin.git".insteadOf git@example.com:proj.git
+
+setup() {
+  rm -rf origin.git proj
+  git init --quiet --bare origin.git
+  git init --quiet proj
+  seq 1 20 >proj/numbers
+  echo a >proj/a
+  git -C proj add -A
+  git -C proj commit --quiet -m base
+  git -C proj remote add origin git@example.com:proj.git
+  git -C proj push --quiet origin main
+  git -C proj fetch --quiet origin
+}
+
+# Commits on a new branch from main, then returns to main.
+branch() {
+  local name=$1
+  shift
+  git -C proj switch --quiet -c "$name" main
+  "$@"
+  git -C proj switch --quiet main
+}
+
+commit_file() {
+  echo "$2" >"proj/$1"
+  git -C proj add -A
+  git -C proj commit --quiet -m "$3"
+}
+
+edit_line() {
+  sed -i "s/^$1\$/$2/" proj/numbers
+  git -C proj commit --quiet -am "$3"
+}
+
+# Advances origin's main without touching the local main, like another landing would.
+advance_origin() {
+  rm -rf other
+  git clone --quiet origin.git other
+  "$@"
+  git -C other push --quiet origin main
+  rm -rf other
+}
+
+land() {
+  REPO_LAND_NIX_REPO=$root/nix bash -o errexit -o nounset -o pipefail "$script" "$@" 2>"${LAND_ERR:-stderr}" | tail -n 1
+}
+
+sha() { git -C proj rev-parse "$1"; }
+
+expect() {
+  local want=$1 out
+  shift
+  out=$(land "$@") || true
+  if [[ $out != "$want"* ]]; then
+    echo "expected $want, got: $out" >&2
+    cat stderr >&2
+    exit 1
+  fi
+}
+
+# A clean landing onto a main that moved on the remote: rebased, pushed and fast-forwarded.
+setup
+branch feature commit_file b b 'add b'
+reviewed=$(sha feature)
+advance_origin eval 'echo c >other/c; git -C other add c; git -C other commit --quiet -m "add c"'
+# shellcheck disable=SC2016 # expanded by the test command
+expect LANDED proj feature --expect "$reviewed" --test 'test -f b && test -f c && test "$REPO_LAND_REPO" = '"$root/proj"
+landed=$(sha main)
+[[ $(git -C origin.git rev-parse main) == "$landed" ]]
+[[ $(git -C proj log -1 --format=%s main) == 'add b' ]]
+[[ $(git -C proj log -1 --format=%s main~1) == 'add c' ]]
+[[ -f proj/b && -f proj/c ]]
+[[ -z $(git -C proj status --porcelain --untracked-files=no) ]]
+[[ $(git -C proj worktree list | wc -l) == 1 ]]
+
+# Already on top of main: it lands as the reviewed commit itself.
+setup
+branch feature commit_file b b 'add b'
+reviewed=$(sha feature)
+expect "LANDED $reviewed" proj feature --expect "$reviewed"
+
+# Landed already.
+expect 'FAILED preflight' proj feature --expect "$reviewed"
+grep -q 'already in main' stderr
+
+# The reviewed SHA must match the ref.
+setup
+branch feature commit_file b b 'add b'
+branch other commit_file x x 'add x'
+expect 'FAILED preflight expected reviewed commit' proj feature --expect "$(sha other)"
+
+# A patch whose context changed on main needs another review, and nothing moves.
+setup
+branch feature edit_line 12 twelve 'change 12'
+reviewed=$(sha feature)
+advance_origin eval 'sed -i "s/^10\$/ten/" other/numbers; git -C other commit --quiet -am "change 10"'
+remote_main=$(git -C origin.git rev-parse main)
+expect 'FAILED range-diff patch 1 (change 12) changed' proj feature --expect "$reviewed"
+[[ $(git -C origin.git rev-parse main) == "$remote_main" ]]
+
+# A conflict names the reviewed commit and the file.
+setup
+branch feature eval 'commit_file b b "add b"; edit_line 5 five "change 5"'
+advance_origin eval 'sed -i "s/^5\$/FIVE/" other/numbers; git -C other commit --quiet -am "change 5 too"'
+expect 'FAILED rebase' proj feature --expect "$(sha feature)"
+grep -q 'change 5) conflicts with main in: numbers' stderr
+
+# A failing test lands nothing.
+setup
+branch feature commit_file b b 'add b'
+old_main=$(sha main)
+expect 'FAILED test test command exited 3: broken' proj feature --expect "$(sha feature)" --test 'echo broken; exit 3'
+[[ $(git -C origin.git rev-parse main) == "$old_main" && $(sha main) == "$old_main" ]]
+
+# A dry run checks and moves nothing.
+expect CHECKED proj feature --expect "$(sha feature)" --dry-run
+[[ $(git -C origin.git rev-parse main) == "$old_main" && $(sha main) == "$old_main" ]]
+
+# The push gate refuses, and the local main stays.
+git config --global hook.betterleaks-push-gate.command false
+expect 'FAILED push git push was refused' proj feature --expect "$(sha feature)"
+git config --global hook.betterleaks-push-gate.command true
+[[ $(git -C origin.git rev-parse main) == "$old_main" && $(sha main) == "$old_main" ]]
+
+# The remote moves during the test: the unforced push is refused.
+expect 'FAILED push origin/main moved to' proj feature --expect "$(sha feature)" \
+  --test "git clone --quiet $root/origin.git $root/racer && echo r >$root/racer/r && git -C $root/racer add r && git -C $root/racer commit --quiet -m race && git -C $root/racer push --quiet origin main"
+rm -rf racer
+[[ $(sha main) == "$old_main" ]]
+
+# Unpushed local commits are never published by a landing.
+setup
+branch feature commit_file b b 'add b'
+commit_file local local 'unpushed'
+expect 'FAILED preflight' proj feature --expect "$(sha feature)"
+grep -q 'not on origin/main' stderr
+
+# Repository-controlled programs refuse the landing before they run.
+setup
+branch feature commit_file b b 'add b'
+git -C proj config core.fsmonitor "touch $root/pwned"
+expect 'FAILED preflight' proj feature --expect "$(sha feature)"
+[[ ! -e pwned ]]
+
+# The nix repository lands with nix-land.
+mkdir -p nix
+expect 'FAILED preflight' nix feature --expect "$(sha feature)"
+grep -q 'lands with nix-land' stderr
+
+# Without the remote, the landing stays local.
+setup
+git -C proj remote remove origin
+branch feature commit_file b b 'add b'
+commit_file c c 'add c'
+reviewed=$(sha feature)
+expect LANDED proj feature --expect "$reviewed"
+[[ $(git -C proj log -1 --format=%s main) == 'add b' && -f proj/b && -f proj/c ]]
+
+# A main that is not checked out moves by compare-and-swap.
+setup
+branch feature commit_file b b 'add b'
+git -C proj switch --quiet --detach
+expect LANDED proj feature --expect "$(sha feature)"
+[[ $(git -C origin.git rev-parse main) == "$(sha main)" ]]
+
+# A dirty main checkout is refused before the push.
+setup
+branch feature commit_file b b 'add b'
+echo dirty >>proj/a
+old_main=$(sha main)
+expect 'FAILED update-main' proj feature --expect "$(sha feature)"
+[[ $(git -C origin.git rev-parse main) == "$old_main" ]]
+
+# Parallel landings queue and both land, each rebased onto the other.
+setup
+branch one commit_file one 1 'add one'
+branch two commit_file two 2 'add two'
+one=$(sha one) two=$(sha two)
+(LAND_ERR=stderr-one land proj one --expect "$one" --test 'sleep 2' >out-one) &
+sleep 0.5
+land proj two --expect "$two" >out-two
+wait
+[[ $(<out-one) == LANDED* && $(<out-two) == LANDED* ]] || {
+  cat out-one out-two stderr-one stderr >&2
+  exit 1
+}
+grep -q 'queued behind: one' stderr
+[[ $(git -C proj log --format=%s main | head -n 2 | paste -sd, -) == 'add two,add one' ]]
+[[ $(git -C origin.git rev-parse main) == "$(sha main)" ]]
+
+# A process the test command leaves running doesn't hold the queue.
+setup
+branch one commit_file one 1 'add one'
+branch two commit_file two 2 'add two'
+expect LANDED proj one --expect "$(sha one)" --test "sleep 10 >/dev/null 2>&1 & echo \$! >$root/daemon.pid"
+expect LANDED proj two --expect "$(sha two)" --wait 1
+kill "$(<daemon.pid)"
+
+# The queue gives up after --wait.
+setup
+branch feature commit_file b b 'add b'
+lock=$(echo "$HOME"/.local/state/repo-land/*.lock | head -n 1)
+[[ -f $lock ]]
+flock "$lock" sleep 3 &
+sleep 0.5
+expect 'FAILED queue' proj feature --expect "$(sha feature)" --wait 1
+wait
+
+echo 'repo-land tests passed'

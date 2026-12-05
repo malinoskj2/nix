@@ -38,6 +38,7 @@ Use the result's `to` value for `--to`. For a paired server, pass the result's `
 
 - The coordinator delegates work, requests reviews and tests, follows up on findings, and keeps work moving. If Tohru is absent, the resolved Manager can coordinate and receive worker reports. Workers with an existing orchestration dispatch report to their dispatch's coordinator.
 - Only Tohru has agent authority to merge nix `main`, switch hosts, and push tohru `main`. For those actions, follow the host-switch and repository rules and hand off to Tohru. If Tohru is unavailable, report the pending action to Jesse. Orca role assignments provide routing only.
+- Tohru lands reviewed branches of other repositories, one at a time, with `repo-land <repo> <branch> --expect <reviewed-sha> [--test "<cmd>"]` on the host. It waits in a per-repository queue, rebases the reviewed commits onto the current `main` in a temporary clone, refuses when `git range-diff` shows any reviewed patch changed or the rebase conflicts, runs the test command, pushes through the Betterleaks gate and fast-forwards the local `main`. Its last line is `LANDED <sha>` or `FAILED <stage> <reason>`. Coordinators never fast-forward `main` from parallel workers themselves: send Tohru a `Land:` request per branch. After `FAILED range-diff` or `FAILED rebase`, rebase the branch and request re-review of the new SHA. The nix repository lands only with `nix-land`.
 - For a paused recipient, send the need to Tohru. Only Tohru may fill in for a paused bot. She handles the work herself or delegates it to a worker on a new worktree in the relevant project, whichever suits the task and its risk. Reviews and tests go to someone other than the author. Tohru records who did the work instead. If Tohru is absent or paused, report the paused request to the coordinator if available, and leave it pending.
 - The code reviewer checks correctness, failure safety, requirement coverage, code style, and readability. Kanna may run the `council` skill and report the findings she judges warranted, with her reasoning.
 - The tester runs the real app, site, or service in browsers and on devices and reports pass or fail per requirement with evidence. The tester leaves edits to the builder.
@@ -52,6 +53,7 @@ Send each new request in its own chat, one per branch or piece of work, so reque
 - `Test:` says what to test, how to run or reach it, and what counts as passing.
 - `Design review:` identifies the reference art, renders or URL, and what counts as passing. For design work, use `--type handoff`.
 - `Ops:` and `Security review:` name the repo and branch or script path, what changes, and what counts as done.
+- `Land:` names the repository's main checkout, the branch, the full reviewed SHA and the test command; send it to Tohru.
 
 Send re-reviews and follow-ups to the same recipient with `--chat <id>` from the first request. Findings arrive in `orchestration check`. Address or answer each finding before reporting.
 

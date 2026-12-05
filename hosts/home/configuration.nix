@@ -270,6 +270,7 @@ in
     main-checkout-report
     nix-health
     nix-land
+    repo-land
     switch-and-reset-sandboxes
     libva-utils
 

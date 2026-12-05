@@ -120,6 +120,10 @@ The command waits and prints the result. To see the service log, run
 `journalctl -u host-switch.service` on home. A switch that restarts Docker also restarts the
 sandboxes, including the one that asked.
 
+Other repositories' reviewed branches land through `repo-land` (`pkgs/repo-land/`), which
+queues per repository, rebases onto `main`, refuses unless `git range-diff` shows every
+reviewed patch unchanged, tests, pushes and fast-forwards; it refuses the nix repository.
+
 ## Desktop design
 
 `docs/design.md` describes the `home` desktop's design language: color roles,

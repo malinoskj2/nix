@@ -170,6 +170,7 @@
           "qwen-prompt"
           "qwen3-tts-python"
           "reddit-answers"
+          "repo-land"
           "rust-lints"
           "ts-lints"
           "strata"
