@@ -99,6 +99,7 @@
           rust-lints-fixture = self'.packages.rust-lints.tests.fixture;
           ts-lints = self'.packages.ts-lints;
           secrets-unlock = self'.packages.secret.tests.unlock;
+          worktree-closeout = self'.packages.worktree-closeout.tests.closeout;
           zsh-claude-command = self'.packages.zsh-claude-command.tests.widget;
         }
         // lib.optionalAttrs (system == "x86_64-linux") {
