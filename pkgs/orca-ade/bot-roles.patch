@@ -1,5 +1,5 @@
 diff --git a/src/main/bots/bot-home.ts b/src/main/bots/bot-home.ts
-index 5993538d75cb3631ee19a16f2ed36b78e28ce0b1..4a603ad331975aca1cb5a4114d1f91d235b7fda3 100644
+index 5993538d7..4a603ad33 100644
 --- a/src/main/bots/bot-home.ts
 +++ b/src/main/bots/bot-home.ts
 @@ -182,6 +182,7 @@ export function generatedBotHomeFiles(bot: Bot): BotHomeFile[] {
@@ -12,7 +12,7 @@ index 5993538d75cb3631ee19a16f2ed36b78e28ce0b1..4a603ad331975aca1cb5a4114d1f91d2
          null,
 diff --git a/src/main/bots/nix-bot-role.test.ts b/src/main/bots/nix-bot-role.test.ts
 new file mode 100644
-index 0000000000000000000000000000000000000000..19e3a1507793259cbcf7ee2f5609689b910cf661
+index 000000000..19e3a1507
 --- /dev/null
 +++ b/src/main/bots/nix-bot-role.test.ts
 @@ -0,0 +1,73 @@
@@ -89,8 +89,28 @@ index 0000000000000000000000000000000000000000..19e3a1507793259cbcf7ee2f5609689b
 +    expect(paired).toMatchObject([{ bots: [{ role: 'manager', paused: true }, { id: 'plain' }] }])
 +  })
 +})
+diff --git a/src/main/bots/paired-bot-rosters.ts b/src/main/bots/paired-bot-rosters.ts
+index 2fa4cc9a2..c1a2d289a 100644
+--- a/src/main/bots/paired-bot-rosters.ts
++++ b/src/main/bots/paired-bot-rosters.ts
+@@ -1,6 +1,7 @@
+ // The bots on this host's paired servers, as `bot list` and an `@` pick of one read them: each
+ // server's own roster, read from it, with the `--on` that reaches it.
+ import { z } from 'zod'
++import { BotRoleSchema } from '../../shared/bots/bot-role'
+ import { lazyZodSchema } from '../../shared/schema/lazy-zod-schema'
+ import type { BotRosterEntry, BotRosterServer } from '../../shared/bot-roster'
+ import { BotAgentReadSchema } from '../../shared/bot-types'
+@@ -13,6 +14,7 @@ const PairedRosterEntry = lazyZodSchema(() =>
+     name: z.string().min(1),
+     agent: BotAgentReadSchema,
+     paused: z.boolean(),
++    role: BotRoleSchema.optional().catch(undefined),
+     specialty: z.string().nullable(),
+     linked: z.array(z.string())
+   })
 diff --git a/src/renderer/src/components/bots/BotNameInlineEdit.tsx b/src/renderer/src/components/bots/BotNameInlineEdit.tsx
-index 523adcc82c59206026980c4078bd055bab07860a..ff01492d0bd61311d3577372765015c651511a27 100644
+index 523adcc82..ff01492d0 100644
 --- a/src/renderer/src/components/bots/BotNameInlineEdit.tsx
 +++ b/src/renderer/src/components/bots/BotNameInlineEdit.tsx
 @@ -9,6 +9,7 @@ import { useBlurSaveOnUnmount } from '@/lib/text-input/focus/use-blur-save-on-un
@@ -113,7 +133,7 @@ index 523adcc82c59206026980c4078bd055bab07860a..ff01492d0bd61311d3577372765015c6
            aria-hidden
            className={cn('size-3 shrink-0 text-muted-foreground', BOT_EDIT_HINT)}
 diff --git a/src/renderer/src/components/bots/BotPanelHeader.tsx b/src/renderer/src/components/bots/BotPanelHeader.tsx
-index 3d8d1e1e1b46ad3c734cd3e41bb50cb0dd435803..1302bfb48b45c9de2c93249a3c023b5f67ded0fb 100644
+index a975e1a51..1693c4381 100644
 --- a/src/renderer/src/components/bots/BotPanelHeader.tsx
 +++ b/src/renderer/src/components/bots/BotPanelHeader.tsx
 @@ -34,6 +34,7 @@ import { formatWaitTime } from './bot-wait-copy'
@@ -124,7 +144,7 @@ index 3d8d1e1e1b46ad3c734cd3e41bb50cb0dd435803..1302bfb48b45c9de2c93249a3c023b5f
  import { folderWorkspaceKey } from '../../../../shared/workspace/identity/workspace-scope'
  
  type BotNowCounts = Pick<BotNow, 'needsYou' | 'working'>
-@@ -209,7 +210,9 @@ export function BotPanelHeader({
+@@ -202,7 +203,9 @@ export function BotPanelHeader({
          </BotPictureButton>
        </fieldset>
        <div className="min-w-0 flex-1">
@@ -136,10 +156,10 @@ index 3d8d1e1e1b46ad3c734cd3e41bb50cb0dd435803..1302bfb48b45c9de2c93249a3c023b5f
            <BotNowLine
              bot={bot}
 diff --git a/src/renderer/src/components/bots/BotRow.tsx b/src/renderer/src/components/bots/BotRow.tsx
-index eb395efabc85216771e1e80795d65c21b030cfd3..f4e85b645029d3c443ab43262f012c6010f6c3c8 100644
+index 10f05a9d1..3058b7e79 100644
 --- a/src/renderer/src/components/bots/BotRow.tsx
 +++ b/src/renderer/src/components/bots/BotRow.tsx
-@@ -81,6 +81,7 @@ export function BotRow({
+@@ -82,6 +82,7 @@ export function BotRow({
      <BotSidebarRow
        avatar={<BotAvatar bot={bot} className="size-8 rounded-md text-sm" />}
        name={bot.name}
@@ -148,7 +168,7 @@ index eb395efabc85216771e1e80795d65c21b030cfd3..f4e85b645029d3c443ab43262f012c60
        hostId={bot.hostId}
        status={offline ? null : status}
 diff --git a/src/renderer/src/components/bots/BotSearchResultRow.tsx b/src/renderer/src/components/bots/BotSearchResultRow.tsx
-index 18df93e95089117b9e7ae2230739a44ec92054d1..ad12780244941f558586b418291ee705c32c0d3b 100644
+index 18df93e95..ad1278024 100644
 --- a/src/renderer/src/components/bots/BotSearchResultRow.tsx
 +++ b/src/renderer/src/components/bots/BotSearchResultRow.tsx
 @@ -24,6 +24,7 @@ import {
@@ -183,7 +203,7 @@ index 18df93e95089117b9e7ae2230739a44ec92054d1..ad12780244941f558586b418291ee705
            <span className="truncate text-xs leading-4 text-muted-foreground">
              {paused ? t('bots.row.paused', 'Paused') : null}
 diff --git a/src/renderer/src/components/bots/BotSidebarRow.tsx b/src/renderer/src/components/bots/BotSidebarRow.tsx
-index c9946ba81578e3b5422a194514466536ad232ec7..fb5d1f58b211e841c4fe3d312dd7fbdac570f5d0 100644
+index 566e99352..38d128764 100644
 --- a/src/renderer/src/components/bots/BotSidebarRow.tsx
 +++ b/src/renderer/src/components/bots/BotSidebarRow.tsx
 @@ -9,6 +9,7 @@ import type { WorktreeStatus } from '../../../../shared/worktree/row-display/wor
@@ -194,10 +214,10 @@ index c9946ba81578e3b5422a194514466536ad232ec7..fb5d1f58b211e841c4fe3d312dd7fbda
  import type { ExecutionHostId } from '../../../../shared/execution-host/execution-host'
  import {
    BotAvatarStatusBadge,
-@@ -16,12 +17,14 @@ import {
-   useBotAvatarBadgeSleeping
+@@ -17,12 +18,14 @@ import {
  } from './bot-avatar-status-badge'
  import { BotSidebarRowMenuContent } from './BotRowContextMenu'
+ import type { UsageLimitStopBadgeTip } from './BotUsageLimitMark'
 +import { BotNameWithRole } from './bot-role'
  
  /** One row of the Bots section, a bot's or a group's: picture, name and time, then its newest line. */
@@ -209,7 +229,7 @@ index c9946ba81578e3b5422a194514466536ad232ec7..fb5d1f58b211e841c4fe3d312dd7fbda
    /** Its home's key: the status and unread mark are the home's. */
    workspaceId: string
    hostId: ExecutionHostId
-@@ -59,6 +62,7 @@ export type BotSidebarRowProps = {
+@@ -60,6 +63,7 @@ export type BotSidebarRowProps = {
  export function BotSidebarRow({
    avatar,
    name,
@@ -217,7 +237,7 @@ index c9946ba81578e3b5422a194514466536ad232ec7..fb5d1f58b211e841c4fe3d312dd7fbda
    workspaceId,
    hostId,
    status,
-@@ -144,27 +148,29 @@ export function BotSidebarRow({
+@@ -145,27 +149,29 @@ export function BotSidebarRow({
                >
                  <div className="flex min-w-0 flex-1 flex-col justify-center">
                    <div className="flex min-w-0 items-center gap-1.5">
@@ -270,7 +290,7 @@ index c9946ba81578e3b5422a194514466536ad232ec7..fb5d1f58b211e841c4fe3d312dd7fbda
                        <span className="ml-auto shrink-0 text-3xs leading-none text-muted-foreground tabular-nums">
 diff --git a/src/renderer/src/components/bots/bot-role.tsx b/src/renderer/src/components/bots/bot-role.tsx
 new file mode 100644
-index 0000000000000000000000000000000000000000..18a0db5270b9adefa29cfcd749f051363e4f8e21
+index 000000000..18a0db527
 --- /dev/null
 +++ b/src/renderer/src/components/bots/bot-role.tsx
 @@ -0,0 +1,82 @@
@@ -358,7 +378,7 @@ index 0000000000000000000000000000000000000000..18a0db5270b9adefa29cfcd749f05136
 +}
 diff --git a/src/renderer/src/components/bots/nix-bot-role.test.tsx b/src/renderer/src/components/bots/nix-bot-role.test.tsx
 new file mode 100644
-index 0000000000000000000000000000000000000000..b18f9ae9e189c796bd344417b22ff3d9a242e424
+index 000000000..b18f9ae9e
 --- /dev/null
 +++ b/src/renderer/src/components/bots/nix-bot-role.test.tsx
 @@ -0,0 +1,34 @@
@@ -398,7 +418,7 @@ index 0000000000000000000000000000000000000000..b18f9ae9e189c796bd344417b22ff3d9
 +})
 diff --git a/src/renderer/src/components/bots/settings-view/BotRoleSettingsRow.tsx b/src/renderer/src/components/bots/settings-view/BotRoleSettingsRow.tsx
 new file mode 100644
-index 0000000000000000000000000000000000000000..a7b579a494b97d5724b6a6f24a69a97f4687805a
+index 000000000..a7b579a49
 --- /dev/null
 +++ b/src/renderer/src/components/bots/settings-view/BotRoleSettingsRow.tsx
 @@ -0,0 +1,57 @@
@@ -460,7 +480,7 @@ index 0000000000000000000000000000000000000000..a7b579a494b97d5724b6a6f24a69a97f
 +  )
 +}
 diff --git a/src/renderer/src/components/bots/settings-view/BotSettingsRoot.tsx b/src/renderer/src/components/bots/settings-view/BotSettingsRoot.tsx
-index c4d0d14d862c7fcceeff5bd024d0b92ef5898500..a960ed4a9ff4a61fbf9baa11e0c073eb204d5859 100644
+index c4d0d14d8..a960ed4a9 100644
 --- a/src/renderer/src/components/bots/settings-view/BotSettingsRoot.tsx
 +++ b/src/renderer/src/components/bots/settings-view/BotSettingsRoot.tsx
 @@ -59,6 +59,7 @@ import { useBotComputerName } from './BotComputerPage'
@@ -479,8 +499,58 @@ index c4d0d14d862c7fcceeff5bd024d0b92ef5898500..a960ed4a9ff4a61fbf9baa11e0c073eb
          <SettingsInsetRow
            icon={<BotIcon />}
            title={t('settings.bots.agent', 'Agent')}
+diff --git a/src/shared/bot-roster.ts b/src/shared/bot-roster.ts
+index 7a3939e22..b8cc0be6d 100644
+--- a/src/shared/bot-roster.ts
++++ b/src/shared/bot-roster.ts
+@@ -3,6 +3,7 @@
+ import { AGENT_STATUS_RULE } from './orchestration/mailbox/agent-status-rule'
+ import { botLinearWorkspaces, botSlackApps, type Bot, type BotAgent } from './bot-types'
+ import { soulDescription } from './bot-soul'
++import type { BotRole } from './bots/bot-role'
+ 
+ /** `--to bot:<name>` or `--to bot:<id>` mails that bot. */
+ export const BOT_ADDRESS_PREFIX = 'bot:'
+@@ -14,6 +15,7 @@ export type BotRosterEntry = {
+   name: string
+   agent: BotAgent
+   paused: boolean
++  role?: BotRole
+   /** SOUL.md's first paragraph, cut to about 120 characters; null until the bot is set up. */
+   specialty: string | null
+   /** The places its connectors are linked to; linked is not proof the app is installed there. */
+@@ -88,6 +90,7 @@ export function botRosterFields(
+     | 'name'
+     | 'agent'
+     | 'paused'
++    | 'role'
+     | 'slack'
+     | 'slackApps'
+     | 'linear'
+@@ -100,6 +103,7 @@ export function botRosterFields(
+     name: bot.name,
+     agent: bot.agent,
+     paused: bot.paused,
++    ...(bot.role ? { role: bot.role } : {}),
+     linked: botLinkedPlaces(bot)
+   }
+ }
+@@ -139,7 +143,12 @@ function chatsLine(entry: BotRosterEntry): string | null {
+ }
+ 
+ export function formatBotRosterEntry(entry: BotRosterEntry): string {
+-  const state = [entry.agent, ...(entry.paused ? ['paused'] : []), ...(entry.self ? ['you'] : [])]
++  const state = [
++    entry.agent,
++    ...(entry.role ? [entry.role] : []),
++    ...(entry.paused ? ['paused'] : []),
++    ...(entry.self ? ['you'] : [])
++  ]
+   const head = `${botAddressArgument(entry.name)} (${state.join(', ')})  id address: ${BOT_ADDRESS_PREFIX}${entry.id}`
+   return [
+     entry.server
 diff --git a/src/shared/bots/bot-record-schemas.ts b/src/shared/bots/bot-record-schemas.ts
-index 3c8df5c..319ea69 100644
+index cdadf061d..0327ee621 100644
 --- a/src/shared/bots/bot-record-schemas.ts
 +++ b/src/shared/bots/bot-record-schemas.ts
 @@ -1,3 +1,4 @@
@@ -488,7 +558,7 @@ index 3c8df5c..319ea69 100644
  import * as z from 'zod'
  import { BotImportedFromSchema } from './bot-import'
  import { BotSharedFromSchema } from './bot-shared-from'
-@@ -148,6 +149,7 @@ export const BotSchema = lazyZodSchema(() =>
+@@ -154,6 +155,7 @@ export const BotSchema = lazyZodSchema(() =>
      agent: z.enum(BOT_AGENTS),
      avatar: z.string().nullable(),
      /** The mascot's tile color; absent or null, its own sky blue. Older hosts drop it. */
@@ -498,7 +568,7 @@ index 3c8df5c..319ea69 100644
       *  as none (wornBotOutfit) but survives a save, for the version that added it. */
 diff --git a/src/shared/bots/bot-role.ts b/src/shared/bots/bot-role.ts
 new file mode 100644
-index 0000000000000000000000000000000000000000..70cdfdc709dde98c91d82babacbc205762645455
+index 000000000..70cdfdc70
 --- /dev/null
 +++ b/src/shared/bots/bot-role.ts
 @@ -0,0 +1,12 @@
@@ -515,7 +585,7 @@ index 0000000000000000000000000000000000000000..70cdfdc709dde98c91d82babacbc2057
 +export const BotRoleSchema = z.enum(BOT_ROLES)
 +export type BotRole = z.infer<typeof BotRoleSchema>
 diff --git a/src/shared/rpc-contract/bots-lifecycle-params.ts b/src/shared/rpc-contract/bots-lifecycle-params.ts
-index d627f55..0a1a526 100644
+index cd1a9e7e4..816e66b81 100644
 --- a/src/shared/rpc-contract/bots-lifecycle-params.ts
 +++ b/src/shared/rpc-contract/bots-lifecycle-params.ts
 @@ -1,3 +1,4 @@
@@ -523,7 +593,7 @@ index d627f55..0a1a526 100644
  import { TIDY_UP_EVERY_CHOICES } from '../bots/bot-tidy-up'
  import * as z from 'zod'
  import { lazyZodSchema } from '../schema/lazy-zod-schema'
-@@ -168,6 +169,7 @@ export const BotUpdate = lazyZodSchema(() =>
+@@ -181,6 +182,7 @@ export const BotUpdate = lazyZodSchema(() =>
          /** One card's answer, merged on the host into what the bot has, so answers on other cards are kept.
           *  Applied inside the host's update queue, so a claim is a compare-and-set. */
          offerAnswer: BotOfferAnswerUpdateSchema.optional(),
@@ -532,7 +602,7 @@ index d627f55..0a1a526 100644
          slackMirror: z.boolean().optional()
        })
 diff --git a/src/shared/rpc-contract/bots-params.ts b/src/shared/rpc-contract/bots-params.ts
-index 5b895e21..9abd68bd 100644
+index 018f64555..42bc2e6b7 100644
 --- a/src/shared/rpc-contract/bots-params.ts
 +++ b/src/shared/rpc-contract/bots-params.ts
 @@ -5,10 +5,10 @@ import {
@@ -549,7 +619,7 @@ index 5b895e21..9abd68bd 100644
  } from '../bot-types'
  import { botMembersFullError, planBotMemberAdds } from '../bots/bot-member-capacity'
  import { BotTakeOverSchema } from '../bots/bot-take-over'
-@@ -191,6 +191,7 @@ export function applyBotUpdates(bot: Bot, updates: BotHostUpdates): Bot {
+@@ -204,6 +204,7 @@ export function applyBotUpdates(bot: Bot, updates: BotHostUpdates): Bot {
      cancelledWait,
      lookAtRevision,
      lookAtEpoch,
@@ -557,7 +627,7 @@ index 5b895e21..9abd68bd 100644
      ...rest
    } = updates
    const next: Bot = { ...bot, ...rest }
-@@ -250,6 +251,11 @@ export function applyBotUpdates(bot: Bot, updates: BotHostUpdates): Bot {
+@@ -263,6 +264,11 @@ export function applyBotUpdates(bot: Bot, updates: BotHostUpdates): Bot {
    } else if (permissionMode !== undefined) {
      next.permissionMode = permissionMode
    }
@@ -569,73 +639,3 @@ index 5b895e21..9abd68bd 100644
    if (launch) {
      next.launch = launch
    } else if (launch === null || (rest.agent !== undefined && rest.agent !== bot.agent)) {
-diff --git a/src/shared/bot-roster.ts b/src/shared/bot-roster.ts
-index 8b62bb5..c2b2e90 100644
---- a/src/shared/bot-roster.ts
-+++ b/src/shared/bot-roster.ts
-@@ -2,6 +2,7 @@
- // address that mails it.
- import { botLinearWorkspaces, botSlackApps, type Bot, type BotAgent } from './bot-types'
- import { soulDescription } from './bot-soul'
-+import type { BotRole } from './bots/bot-role'
-
- /** `--to bot:<name>` or `--to bot:<id>` mails that bot. */
- export const BOT_ADDRESS_PREFIX = 'bot:'
-@@ -13,6 +14,7 @@ export type BotRosterEntry = {
-   name: string
-   agent: BotAgent
-   paused: boolean
-+  role?: BotRole
-   /** SOUL.md's first paragraph, cut to about 120 characters; null until the bot is set up. */
-   specialty: string | null
-   /** The places its connectors are linked to; linked is not proof the app is installed there. */
-@@ -87,6 +89,7 @@ export function botRosterFields(
-     | 'name'
-     | 'agent'
-     | 'paused'
-+    | 'role'
-     | 'slack'
-     | 'slackApps'
-     | 'linear'
-@@ -99,6 +102,7 @@ export function botRosterFields(
-     name: bot.name,
-     agent: bot.agent,
-     paused: bot.paused,
-+    ...(bot.role ? { role: bot.role } : {}),
-     linked: botLinkedPlaces(bot)
-   }
- }
-@@ -138,7 +142,12 @@ function chatsLine(entry: BotRosterEntry): string | null {
- }
-
- export function formatBotRosterEntry(entry: BotRosterEntry): string {
--  const state = [entry.agent, ...(entry.paused ? ['paused'] : []), ...(entry.self ? ['you'] : [])]
-+  const state = [
-+    entry.agent,
-+    ...(entry.role ? [entry.role] : []),
-+    ...(entry.paused ? ['paused'] : []),
-+    ...(entry.self ? ['you'] : [])
-+  ]
-   const head = `${botAddressArgument(entry.name)} (${state.join(', ')})  id address: ${BOT_ADDRESS_PREFIX}${entry.id}`
-   return [
-     entry.server
-diff --git a/src/main/bots/paired-bot-rosters.ts b/src/main/bots/paired-bot-rosters.ts
-index 2fa4cc9..c1a2d28 100644
---- a/src/main/bots/paired-bot-rosters.ts
-+++ b/src/main/bots/paired-bot-rosters.ts
-@@ -1,6 +1,7 @@
- // The bots on this host's paired servers, as `bot list` and an `@` pick of one read them: each
- // server's own roster, read from it, with the `--on` that reaches it.
- import { z } from 'zod'
-+import { BotRoleSchema } from '../../shared/bots/bot-role'
- import { lazyZodSchema } from '../../shared/schema/lazy-zod-schema'
- import type { BotRosterEntry, BotRosterServer } from '../../shared/bot-roster'
- import { BotAgentReadSchema } from '../../shared/bot-types'
-@@ -13,6 +14,7 @@ const PairedRosterEntry = lazyZodSchema(() =>
-     name: z.string().min(1),
-     agent: BotAgentReadSchema,
-     paused: z.boolean(),
-+    role: BotRoleSchema.optional().catch(undefined),
-     specialty: z.string().nullable(),
-     linked: z.array(z.string())
-   })

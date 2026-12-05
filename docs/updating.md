@@ -402,19 +402,16 @@ Treat a bump as a hardware change and test it on the device.
   The Home Manager `orca-declarative-setup` timer installs these folders through
   the native CLI after a runtime becomes available, including exact returned
   consent fingerprints for only these pinned plugins. It skips an already
-  installed source, disabled plugins and development overrides. Disabled installs
-  migrate after re-enabling; no data/settings or disable choices are removed.
-  [`legacy-plugin-migration.patch`](../pkgs/orca-ade/legacy-plugin-migration.patch)
-  temporarily exempts only the two former Nix bundle IDs from upstream retirement:
-  otherwise startup deletes their storage and disable/settings state before the
-  CLI can run. It also keeps these legacy entries marked third-party until they
-  migrate. It changes no official bundle installation or retirement policy, and
-  allows no new third-party bundles. Keep it until every existing profile has
-  migrated; disabled profiles deliberately retain their old source until enabled.
+  installed source, disabled plugins and development overrides.
+  On startup, [the folder migration](../pkgs/orca-ade/nix-plugin-folder-migration.ts)
+  adopts the exact installed bytes of the two former Nix bundles before upstream
+  retirement can delete them. Each profile retains its storage, approval fingerprint
+  and disabled choices. Profiles with the entire plugin system disabled migrate when
+  it is turned on. Keep this migration available while old profiles may still open.
   A generation change migrates to its new immutable store folder. Each plugin has
   an inert `nix-installation.json` naming that folder: native same-byte installs
-  otherwise retain their previous provenance, causing a legacy bundle to remain
-  bundled or a timer to repeatedly reinstall a changed source path. Native updates
+  otherwise retain their previous provenance, causing the timer to repeatedly
+  reinstall a changed source path. Native updates
   from a local folder keep that pinned source rather than following a catalog.
   Builds and activation do not contact Orca or start its UI. Inspect failures with
   `journalctl --user -u orca-declarative-setup` and retry with

@@ -1,6 +1,6 @@
 diff --git a/src/cli/orchestration/orchestration-handler-test-context.ts b/src/cli/orchestration/orchestration-handler-test-context.ts
 new file mode 100644
-index 00000000..72b16bd6
+index 000000000..72b16bd66
 --- /dev/null
 +++ b/src/cli/orchestration/orchestration-handler-test-context.ts
 @@ -0,0 +1,15 @@
@@ -21,7 +21,7 @@ index 00000000..72b16bd6
 +}
 diff --git a/src/main/codex/structured/journal/codex-turn-lifecycle-fake.ts b/src/main/codex/structured/journal/codex-turn-lifecycle-fake.ts
 new file mode 100644
-index 00000000..3d2632fe
+index 000000000..3d2632fe0
 --- /dev/null
 +++ b/src/main/codex/structured/journal/codex-turn-lifecycle-fake.ts
 @@ -0,0 +1,178 @@
@@ -205,7 +205,7 @@ index 00000000..3d2632fe
 +}
 diff --git a/src/main/codex/structured/session-lifecycle/codex-structured-session-adapter-fixture.ts b/src/main/codex/structured/session-lifecycle/codex-structured-session-adapter-fixture.ts
 new file mode 100644
-index 00000000..f995d284
+index 000000000..f995d284a
 --- /dev/null
 +++ b/src/main/codex/structured/session-lifecycle/codex-structured-session-adapter-fixture.ts
 @@ -0,0 +1,238 @@
@@ -449,7 +449,7 @@ index 00000000..f995d284
 +}
 diff --git a/src/main/codex/structured/turns/codex-structured-dispatch-test-support.ts b/src/main/codex/structured/turns/codex-structured-dispatch-test-support.ts
 new file mode 100644
-index 00000000..0ce5ae8c
+index 000000000..0ce5ae8c3
 --- /dev/null
 +++ b/src/main/codex/structured/turns/codex-structured-dispatch-test-support.ts
 @@ -0,0 +1,199 @@
@@ -654,7 +654,7 @@ index 00000000..0ce5ae8c
 +}
 diff --git a/src/main/managed-server/install/orcad-remote-launch-file-modes.test.ts b/src/main/managed-server/install/orcad-remote-launch-file-modes.test.ts
 new file mode 100644
-index 00000000..65572fa5
+index 000000000..65572fa58
 --- /dev/null
 +++ b/src/main/managed-server/install/orcad-remote-launch-file-modes.test.ts
 @@ -0,0 +1,64 @@
@@ -724,7 +724,7 @@ index 00000000..65572fa5
 +})
 diff --git a/src/main/native-chat/agent-session-journal/journal-domain-lifecycle.test-fixture.ts b/src/main/native-chat/agent-session-journal/journal-domain-lifecycle.test-fixture.ts
 new file mode 100644
-index 00000000..8a9ec662
+index 000000000..8a9ec6629
 --- /dev/null
 +++ b/src/main/native-chat/agent-session-journal/journal-domain-lifecycle.test-fixture.ts
 @@ -0,0 +1,76 @@
@@ -806,7 +806,7 @@ index 00000000..8a9ec662
 +}
 diff --git a/src/main/native-chat/agent-session-journal/journal-snapshot-read.test-fixture.ts b/src/main/native-chat/agent-session-journal/journal-snapshot-read.test-fixture.ts
 new file mode 100644
-index 00000000..d6e477be
+index 000000000..d6e477bef
 --- /dev/null
 +++ b/src/main/native-chat/agent-session-journal/journal-snapshot-read.test-fixture.ts
 @@ -0,0 +1,37 @@
@@ -849,7 +849,7 @@ index 00000000..d6e477be
 +}
 diff --git a/src/main/native-chat/agent-session-wire/host/testing/structured-agent-session-queued-rig-turn.test-fixture.ts b/src/main/native-chat/agent-session-wire/host/testing/structured-agent-session-queued-rig-turn.test-fixture.ts
 new file mode 100644
-index 00000000..07a3401f
+index 000000000..07a3401f4
 --- /dev/null
 +++ b/src/main/native-chat/agent-session-wire/host/testing/structured-agent-session-queued-rig-turn.test-fixture.ts
 @@ -0,0 +1,47 @@
@@ -902,7 +902,7 @@ index 00000000..07a3401f
 +}
 diff --git a/src/main/native-chat/agent-session-wire/structured-agent-session-host-status.test-fixture.ts b/src/main/native-chat/agent-session-wire/structured-agent-session-host-status.test-fixture.ts
 new file mode 100644
-index 00000000..d5decd0e
+index 000000000..d5decd0e3
 --- /dev/null
 +++ b/src/main/native-chat/agent-session-wire/structured-agent-session-host-status.test-fixture.ts
 @@ -0,0 +1,44 @@
@@ -952,7 +952,7 @@ index 00000000..d5decd0e
 +}
 diff --git a/src/main/runtime/agent-session/testing/scripted-codex-transport.test-fixture.ts b/src/main/runtime/agent-session/testing/scripted-codex-transport.test-fixture.ts
 new file mode 100644
-index 00000000..ea61e86c
+index 000000000..ea61e86c7
 --- /dev/null
 +++ b/src/main/runtime/agent-session/testing/scripted-codex-transport.test-fixture.ts
 @@ -0,0 +1,17 @@
@@ -975,7 +975,7 @@ index 00000000..ea61e86c
 +}
 diff --git a/src/main/runtime/orchestration/terminal-authority/structured-sessions/structured-chat-coordinator-journal.test-fixture.ts b/src/main/runtime/orchestration/terminal-authority/structured-sessions/structured-chat-coordinator-journal.test-fixture.ts
 new file mode 100644
-index 00000000..555d3aa7
+index 000000000..555d3aa77
 --- /dev/null
 +++ b/src/main/runtime/orchestration/terminal-authority/structured-sessions/structured-chat-coordinator-journal.test-fixture.ts
 @@ -0,0 +1,20 @@
@@ -1001,7 +1001,7 @@ index 00000000..555d3aa7
 +export const queuedRows = (sessionId: string) => journalOf(sessionId).queuedMessages.list()
 diff --git a/src/main/runtime/orchestration/terminal-authority/structured-sessions/structured-chat-coordinator-observation-clock.test-fixture.ts b/src/main/runtime/orchestration/terminal-authority/structured-sessions/structured-chat-coordinator-observation-clock.test-fixture.ts
 new file mode 100644
-index 00000000..0300d523
+index 000000000..0300d523c
 --- /dev/null
 +++ b/src/main/runtime/orchestration/terminal-authority/structured-sessions/structured-chat-coordinator-observation-clock.test-fixture.ts
 @@ -0,0 +1,130 @@
@@ -1137,10 +1137,10 @@ index 00000000..0300d523
 +}
 diff --git a/src/main/runtime/orchestration/terminal-authority/structured-sessions/structured-chat-worker-reuse.test.ts b/src/main/runtime/orchestration/terminal-authority/structured-sessions/structured-chat-worker-reuse.test.ts
 new file mode 100644
-index 00000000..81dc4dfc
+index 000000000..8ffcc5710
 --- /dev/null
 +++ b/src/main/runtime/orchestration/terminal-authority/structured-sessions/structured-chat-worker-reuse.test.ts
-@@ -0,0 +1,453 @@
+@@ -0,0 +1,451 @@
 +import { queuedCardTexts } from './structured-chat-coordinator-journal.test-fixture'
 +import { readTestHostJournal } from '../../../../native-chat/agent-session-journal/journal-observation.test-support'
 +// A finished structured worker takes follow-up work in its own chat through worker-start --terminal <handle>, or a send to its Dispatch.
@@ -1158,7 +1158,6 @@ index 00000000..81dc4dfc
 +  db,
 +  dispatcher,
 +  host,
-+  isWholeMail,
 +  openChat,
 +  request,
 +  runtime,
@@ -1563,15 +1562,14 @@ index 00000000..81dc4dfc
 +      expect(await reportDone(identity.sessionId, taskId, firstDispatchId)).toMatchObject({
 +        ok: true
 +      })
-+      // The follow-up took the mail: the old card is gone, its Task waits first, then the mail itself.
++      // A follow-up moves mail already offered whole and queues a pointer to avoid sending its body twice.
 +      await vi.waitFor(async () => {
 +        const cards = await queuedCardTexts(identity.sessionId)
 +        expect(cards).toHaveLength(2)
 +        expect(cards[0]).toContain('arrive next, one at a time')
-+        expect(isWholeMail(cards[1]!)).toBe(true)
-+        expect(cards[1]).toContain('and the docs')
++        expect(cards[1]).toContain('orchestration check')
++        expect(cards[1]).not.toContain('and the docs')
 +      }, WAIT)
-+      expect((await queuedCardTexts(identity.sessionId)).join('\n')).not.toContain('`check`')
 +      reply.resolve()
 +      worker.handlers.onNotification?.('turn/completed', { turn: { id: 'turn-1' } })
 +      await host.flushStreamedEvents(identity.sessionId)
@@ -1579,15 +1577,15 @@ index 00000000..81dc4dfc
 +      expect(turnText(worker.turns[1]!)).toContain('arrive next, one at a time')
 +      await settleTurn(identity.sessionId, 1)
 +      await vi.waitFor(() => expect(worker.turns).toHaveLength(3), WAIT)
-+      expect(isWholeMail(turnText(worker.turns[2]!))).toBe(true)
-+      expect(turnText(worker.turns[2]!)).toContain('and the docs')
++      const pointer = turnText(worker.turns[2]!)
++      expect(pointer).toContain('orchestration check')
++      expect(pointer).not.toContain('and the docs')
 +      await settleTurn(identity.sessionId, 2)
 +
 +      const followUp = getFollowUpDispatch(db, firstDispatchId)!
-+      await vi.waitFor(
-+        () => expect(db.getUnreadMessages(`dispatch:${followUp.id}`)).toEqual([]),
-+        WAIT
-+      )
++      const unread = db.getUnreadMessages(`dispatch:${followUp.id}`)
++      expect(unread).toEqual([expect.objectContaining({ subject: 'Follow-up', body: 'and the docs' })])
++      expect(pointer).toContain(unread[0]!.id)
 +      expect(db.getUnreadMessages(`dispatch:${firstDispatchId}`)).toEqual([])
 +    } finally {
 +      reply.resolve()
@@ -1596,7 +1594,7 @@ index 00000000..81dc4dfc
 +})
 diff --git a/src/main/runtime/orchestration/terminal-authority/structured-sessions/structured-chat-worker-start-unknown.test.ts b/src/main/runtime/orchestration/terminal-authority/structured-sessions/structured-chat-worker-start-unknown.test.ts
 new file mode 100644
-index 0000000..22242c8
+index 000000000..22242c8b3
 --- /dev/null
 +++ b/src/main/runtime/orchestration/terminal-authority/structured-sessions/structured-chat-worker-start-unknown.test.ts
 @@ -0,0 +1,206 @@
@@ -1806,9 +1804,59 @@ index 0000000..22242c8
 +    }
 +  }
 +)
+diff --git a/src/main/runtime/orchestration/terminal-authority/structured-sessions/structured-chat-worker-start.test.ts b/src/main/runtime/orchestration/terminal-authority/structured-sessions/structured-chat-worker-start.test.ts
+index e81f511d5..89010f036 100644
+--- a/src/main/runtime/orchestration/terminal-authority/structured-sessions/structured-chat-worker-start.test.ts
++++ b/src/main/runtime/orchestration/terminal-authority/structured-sessions/structured-chat-worker-start.test.ts
+@@ -22,6 +22,7 @@ import {
+   coordinatorRunAndTask,
+   db,
+   dispatcher,
++  finishWorker,
+   host,
+   openChat,
+   request,
+@@ -440,6 +441,37 @@ describe('worker-start --background durable admission', () => {
+     }
+   })
+ 
++  it.each([true, false])('includes the question-link verdict at admission (linked=%s)', async (linked) => {
++    await openChat(COORDINATOR)
++    const worker = await openChat(PEER_CHAT)
++    const { runId, taskId } = await coordinatorRunAndTask()
++    let question = 'msg_missing'
++    if (linked) {
++      const askingTask = db.createTask({ runId, spec: 'ask a question' })
++      const dispatchId = await finishWorker(askingTask.id)
++      question = db.createQuestion({
++        runId,
++        dispatchId,
++        askerHandle: 'term_worker',
++        question: 'Which changes should I review?'
++      }).message.id
++    }
++    const accepted = await startWorker({ task: taskId, background: true, forQuestion: question })
++    const dispatchId = String(accepted.dispatchId)
++    await vi.waitFor(() => expect(worker.turns).toHaveLength(1), WAIT)
++    await settleTurn(PEER_CHAT, 0)
++    await vi.waitFor(() => expect(db.getWorkerDispatch(dispatchId)?.state).toBe('ready'), WAIT)
++    expect(accepted).toMatchObject({
++      state: 'accepted',
++      forQuestion: {
++        question,
++        linked,
++        ...(linked ? {} : { why: 'msg_missing is not a question this Orca holds' })
++      }
++    })
++    expect(db.getDispatchContextById(String(accepted.dispatchId))?.for_message_id).toBe(linked ? question : null)
++  })
++
+   it('returns accepted before native worker readiness and replays one durable dispatch', async () => {
+     const home = await openChat(COORDINATOR)
+     const worker = await openChat(PEER_CHAT)
 diff --git a/src/shared/agent-launch/startup/tui-agent-launch-command-override.test.ts b/src/shared/agent-launch/startup/tui-agent-launch-command-override.test.ts
 new file mode 100644
-index 00000000..3f33e2d4
+index 000000000..3f33e2d41
 --- /dev/null
 +++ b/src/shared/agent-launch/startup/tui-agent-launch-command-override.test.ts
 @@ -0,0 +1,80 @@
@@ -1892,53 +1940,3 @@ index 00000000..3f33e2d4
 +    prefixArgs: ['run', '--env-file=work env', '--', 'codex']
 +  })
 +})
-diff --git a/src/main/runtime/orchestration/terminal-authority/structured-sessions/structured-chat-worker-start.test.ts b/src/main/runtime/orchestration/terminal-authority/structured-sessions/structured-chat-worker-start.test.ts
-index e81f511d..89010f03 100644
---- a/src/main/runtime/orchestration/terminal-authority/structured-sessions/structured-chat-worker-start.test.ts
-+++ b/src/main/runtime/orchestration/terminal-authority/structured-sessions/structured-chat-worker-start.test.ts
-@@ -22,6 +22,7 @@ import {
-   coordinatorRunAndTask,
-   db,
-   dispatcher,
-+  finishWorker,
-   host,
-   openChat,
-   request,
-@@ -440,6 +441,37 @@ describe('worker-start --background durable admission', () => {
-     }
-   })
- 
-+  it.each([true, false])('includes the question-link verdict at admission (linked=%s)', async (linked) => {
-+    await openChat(COORDINATOR)
-+    const worker = await openChat(PEER_CHAT)
-+    const { runId, taskId } = await coordinatorRunAndTask()
-+    let question = 'msg_missing'
-+    if (linked) {
-+      const askingTask = db.createTask({ runId, spec: 'ask a question' })
-+      const dispatchId = await finishWorker(askingTask.id)
-+      question = db.createQuestion({
-+        runId,
-+        dispatchId,
-+        askerHandle: 'term_worker',
-+        question: 'Which changes should I review?'
-+      }).message.id
-+    }
-+    const accepted = await startWorker({ task: taskId, background: true, forQuestion: question })
-+    const dispatchId = String(accepted.dispatchId)
-+    await vi.waitFor(() => expect(worker.turns).toHaveLength(1), WAIT)
-+    await settleTurn(PEER_CHAT, 0)
-+    await vi.waitFor(() => expect(db.getWorkerDispatch(dispatchId)?.state).toBe('ready'), WAIT)
-+    expect(accepted).toMatchObject({
-+      state: 'accepted',
-+      forQuestion: {
-+        question,
-+        linked,
-+        ...(linked ? {} : { why: 'msg_missing is not a question this Orca holds' })
-+      }
-+    })
-+    expect(db.getDispatchContextById(String(accepted.dispatchId))?.for_message_id).toBe(linked ? question : null)
-+  })
-+
-   it('returns accepted before native worker readiness and replays one durable dispatch', async () => {
-     const home = await openChat(COORDINATOR)
-     const worker = await openChat(PEER_CHAT)

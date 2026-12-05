@@ -555,10 +555,8 @@ let
     text = builtins.readFile ./codex-server-entrypoint.sh;
   };
 
-  # The desktop's pinned Hyprland, patched to nest in the headless sway on the NVIDIA GPU. Sway
-  # offers xdg_wm_base 5, not the 6 Aquamarine asks for, and NVIDIA's GBM can neither allocate the
-  # linear buffers Aquamarine requests for a nested output nor import the implicit-modifier ones it
-  # falls back to.
+  # Our Sway parent advertises xdg_wm_base 5. Clamp Aquamarine's requested version to the
+  # advertised one so the desktop's pinned Hyprland can nest.
   hyprland' = hyprland.override (old: {
     aquamarine = old.aquamarine.overrideAttrs (aquamarine: {
       patches = (aquamarine.patches or [ ]) ++ [ ./aquamarine-nested.patch ];

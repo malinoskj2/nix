@@ -1,10 +1,10 @@
 diff --git a/src/renderer/src/components/terminal-pane/links/files/terminal-file-open-routing.ts b/src/renderer/src/components/terminal-pane/links/files/terminal-file-open-routing.ts
-index b0441ad0..b451bfc7 100644
+index 315c38849..91d23255b 100644
 --- a/src/renderer/src/components/terminal-pane/links/files/terminal-file-open-routing.ts
 +++ b/src/renderer/src/components/terminal-pane/links/files/terminal-file-open-routing.ts
-@@ -67,6 +67,10 @@ type TerminalFileOpenDeps = {
-   openInSourceGroupSurface?: 'internal' | 'browser'
- }
+@@ -42,6 +42,10 @@ import { isHtmlFilePath, localHtmlFileDestinations } from './local-html-file-des
+ import { openDetectedFolder } from './terminal-folder-open'
+ import type { TerminalFileOpenDeps } from './terminal-file-open-deps'
  
 +function isVideoFilePath(filePath: string): boolean {
 +  return /\.(?:avi|m4v|mkv|mov|mp4|ogv|webm)$/i.test(filePath)
@@ -13,7 +13,7 @@ index b0441ad0..b451bfc7 100644
  export function openDetectedFilePath(
    filePath: string,
    line: number | null,
-@@ -100,6 +104,15 @@ export function openDetectedFilePath(
+@@ -82,6 +86,15 @@ export function openDetectedFilePath(
    }
  
    void (async () => {

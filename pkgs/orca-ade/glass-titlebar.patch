@@ -1,8 +1,8 @@
 diff --git a/src/renderer/src/assets/main.css b/src/renderer/src/assets/main.css
-index f668476553aa12ce08a5c278ba5d2d7cd7738ba7..e2ad1a56431568561ed2cad3caa63d7407debd7a 100644
+index 1bccf4baf..8b218cdc0 100644
 --- a/src/renderer/src/assets/main.css
 +++ b/src/renderer/src/assets/main.css
-@@ -1510,6 +1510,20 @@ body[data-modal-overlay-open]
+@@ -1614,6 +1614,20 @@ body[data-modal-overlay-open]
    backdrop-filter: none !important;
  }
  
@@ -23,7 +23,7 @@ index f668476553aa12ce08a5c278ba5d2d7cd7738ba7..e2ad1a56431568561ed2cad3caa63d74
  /* Why: native windows have a stable content box and need no wake-time viewport reflow. */
  html.native-shell,
  html.native-shell body,
-@@ -1682,6 +1696,25 @@ html.native-shell .app-layout {
+@@ -1898,6 +1912,25 @@ html.native-shell .app-layout {
    background: var(--bg-titlebar, var(--card));
  }
  
@@ -50,10 +50,10 @@ index f668476553aa12ce08a5c278ba5d2d7cd7738ba7..e2ad1a56431568561ed2cad3caa63d74
    width: calc(80px / var(--ui-zoom-factor, 1));
    flex-shrink: 0;
 diff --git a/src/renderer/src/components/right-sidebar/RightSidebar.tsx b/src/renderer/src/components/right-sidebar/RightSidebar.tsx
-index 12105cb22d6870a7a69004a53f487572f9d2e0f1..916808bbccb8dd8a230e09e1df8c4cf9ae6132c9 100644
+index 8d8371845..8b1980444 100644
 --- a/src/renderer/src/components/right-sidebar/RightSidebar.tsx
 +++ b/src/renderer/src/components/right-sidebar/RightSidebar.tsx
-@@ -201,7 +201,7 @@ function RightSidebarInner(): React.JSX.Element {
+@@ -210,7 +210,7 @@ function RightSidebarInner(): React.JSX.Element {
    )
  
    const panelContent = rightSidebarOpen ? (
@@ -62,16 +62,16 @@ index 12105cb22d6870a7a69004a53f487572f9d2e0f1..916808bbccb8dd8a230e09e1df8c4cf9
        {creatingWorktree ? (
          <div className="flex flex-1 items-center justify-center px-4 text-center text-[11px] text-muted-foreground">
            {t(
-@@ -309,7 +309,7 @@ function RightSidebarInner(): React.JSX.Element {
+@@ -318,7 +318,7 @@ function RightSidebarInner(): React.JSX.Element {
          )}
        >
          <div
 -          className="flex flex-col flex-1 min-w-0 bg-sidebar overflow-hidden"
 +          className="orca-right-sidebar-surface flex flex-col flex-1 min-w-0 overflow-hidden"
+           {...seamBand}
            style={{
              borderLeft: rightSidebarOpen ? '1px solid var(--sidebar-border)' : 'none'
-           }}
-@@ -331,7 +331,7 @@ function RightSidebarInner(): React.JSX.Element {
+@@ -341,7 +341,7 @@ function RightSidebarInner(): React.JSX.Element {
              />
            ) : (
              /* The 40px activity bar absorbs part of the 138px window-control overlay; inset the header by the remaining 98px. */
@@ -80,7 +80,7 @@ index 12105cb22d6870a7a69004a53f487572f9d2e0f1..916808bbccb8dd8a230e09e1df8c4cf9
                <span className="min-w-0 truncate text-[11px] font-semibold uppercase tracking-wider text-foreground">
                  {orderedItems.find((item) => item.id === effectiveTab)?.title ?? ''}
                </span>
-@@ -360,7 +360,7 @@ function RightSidebarInner(): React.JSX.Element {
+@@ -374,7 +374,7 @@ function RightSidebarInner(): React.JSX.Element {
                onContextMenu={contextPlugin.onContextMenu}
                onPointerDown={contextPlugin.onPointerDown}
              >
@@ -90,7 +90,7 @@ index 12105cb22d6870a7a69004a53f487572f9d2e0f1..916808bbccb8dd8a230e09e1df8c4cf9
                    <SortableContext
                      items={visibleItems.map((item) => item.id)}
 diff --git a/src/renderer/src/components/right-sidebar/activity-bar/right-sidebar-top-activity-bar.tsx b/src/renderer/src/components/right-sidebar/activity-bar/right-sidebar-top-activity-bar.tsx
-index 4ad17f26ba57481f439fc04e5f49ae666bb84400..e20a890497ca2a22c30f38ceb67a156c8a41cce9 100644
+index 4ad17f26b..e20a89049 100644
 --- a/src/renderer/src/components/right-sidebar/activity-bar/right-sidebar-top-activity-bar.tsx
 +++ b/src/renderer/src/components/right-sidebar/activity-bar/right-sidebar-top-activity-bar.tsx
 @@ -88,7 +88,7 @@ export function RightSidebarTopActivityBar({
@@ -103,24 +103,24 @@ index 4ad17f26ba57481f439fc04e5f49ae666bb84400..e20a890497ca2a22c30f38ceb67a156c
            <TooltipProvider>
              <ContextMenuTrigger
 diff --git a/src/renderer/src/components/tab-group/TabGroupPanel.tsx b/src/renderer/src/components/tab-group/TabGroupPanel.tsx
-index 2c062aac8bc5a2b5f0f6bbf80ccbeb5548d84bb9..2862dce07dce95e8398e28197fea9a896dc46083 100644
+index 52df171f3..0252a03c1 100644
 --- a/src/renderer/src/components/tab-group/TabGroupPanel.tsx
 +++ b/src/renderer/src/components/tab-group/TabGroupPanel.tsx
-@@ -286,7 +286,7 @@ export default function TabGroupPanel({
-       {/* Omit external strips entirely because hidden duplicates would still register competing drag sortables. */}
-       {tabStrip !== 'attached' ? null : (
+@@ -241,7 +241,7 @@ export default function TabGroupPanel({
+         />
+       ) : (
          <div
 -          className="h-(--workspace-tab-row-height) shrink-0 border-b border-border bg-tab-bar"
 +          className="orca-titlebar-glass h-(--workspace-tab-row-height) shrink-0 border-b border-border"
-           data-tab-group-strip-id={groupId}
-           data-terminal-focus-release-surface="true"
-           data-worktree-id={worktreeId}
+           aria-hidden="true"
+         />
+       )}
 diff --git a/src/renderer/src/components/tab-group/TabGroupSplitLayout.tsx b/src/renderer/src/components/tab-group/TabGroupSplitLayout.tsx
-index 9cc6ecaafd4bc2e13bfc3b64747ebef5659c5eb3..b9b73f6ae016d7de78f997094a284a08d6eb11db 100644
+index 06cab31ac..927b426c1 100644
 --- a/src/renderer/src/components/tab-group/TabGroupSplitLayout.tsx
 +++ b/src/renderer/src/components/tab-group/TabGroupSplitLayout.tsx
 @@ -24,7 +24,7 @@ export default function TabGroupSplitLayout({
-           className="workspace-sidebar-seam flex flex-col flex-1 min-w-0 min-h-0 overflow-hidden border-l border-border"
+           className="workspace-sidebar-seam flex flex-col flex-1 min-w-0 min-h-0 overflow-hidden border-l border-worktree-sidebar-border"
          >
            <div
 -            className="workspace-tab-drag-strip h-[4px] shrink-0 bg-tab-bar"
@@ -128,8 +128,21 @@ index 9cc6ecaafd4bc2e13bfc3b64747ebef5659c5eb3..b9b73f6ae016d7de78f997094a284a08
              data-terminal-focus-release-surface="true"
            />
            <div className="flex flex-1 min-w-0 min-h-0 overflow-hidden">
+diff --git a/src/renderer/src/components/tab-group/panel/TabGroupHeaderStrip.tsx b/src/renderer/src/components/tab-group/panel/TabGroupHeaderStrip.tsx
+index bf9e642c1..10a4ac736 100644
+--- a/src/renderer/src/components/tab-group/panel/TabGroupHeaderStrip.tsx
++++ b/src/renderer/src/components/tab-group/panel/TabGroupHeaderStrip.tsx
+@@ -76,7 +76,7 @@ export function TabGroupHeaderStrip({
+ 
+   return (
+     <div
+-      className="flex h-(--workspace-tab-row-height) shrink-0 items-stretch border-b border-border bg-tab-bar"
++      className="orca-titlebar-glass flex h-(--workspace-tab-row-height) shrink-0 items-stretch border-b border-border"
+       data-tab-group-strip-id={groupId}
+       data-worktree-id={worktreeId}
+       onPointerDownCapture={holdTabStripPointerGesture}
 diff --git a/src/shared/app-lifecycle/windows/window-material.ts b/src/shared/app-lifecycle/windows/window-material.ts
-index f45aa131e67ca940aec541be9fbd7bf8cf6b7c70..237119258136302a716b0473fda84ba0e535af77 100644
+index f45aa131e..237119258 100644
 --- a/src/shared/app-lifecycle/windows/window-material.ts
 +++ b/src/shared/app-lifecycle/windows/window-material.ts
 @@ -74,7 +74,8 @@ export function resolveWindowMaterial(

@@ -1,9 +1,9 @@
 diff --git a/src/cli/bots/bot-handler-groups.ts b/src/cli/bots/bot-handler-groups.ts
-index b7b7e3447ae5884aca181cf8b8c71909232c128b..23bdd5dfee7d2843dca0b4fc6bbbd01e3386c1ef 100644
+index 6fad7d846..b1948755e 100644
 --- a/src/cli/bots/bot-handler-groups.ts
 +++ b/src/cli/bots/bot-handler-groups.ts
-@@ -8,6 +8,7 @@ export const BOT_HANDLER_GROUPS: HandlerGroup[] = [
-       'bot chats',
+@@ -9,6 +9,7 @@ export const BOT_HANDLER_GROUPS: HandlerGroup[] = [
+       'bot chats open',
        'bot send',
        'bot voice-ready',
 +      'bot voice-side',
@@ -11,7 +11,7 @@ index b7b7e3447ae5884aca181cf8b8c71909232c128b..23bdd5dfee7d2843dca0b4fc6bbbd01e
        'bot new-chat',
        'bot memory forget'
 diff --git a/src/cli/bots/bot.ts b/src/cli/bots/bot.ts
-index bc26e2c396d6bdf7d5fd3d892f06eb060775c582..ef92d92661a466565d99157df94b234b0250e8fa 100644
+index ad631b0bc..78597ac10 100644
 --- a/src/cli/bots/bot.ts
 +++ b/src/cli/bots/bot.ts
 @@ -84,6 +84,19 @@ export async function findBot(
@@ -35,7 +35,7 @@ index bc26e2c396d6bdf7d5fd3d892f06eb060775c582..ef92d92661a466565d99157df94b234b
      const result = await callBots(client, 'bots.voice.ready', {
        chat: getOptionalStringFlag(flags, 'chat'),
 diff --git a/src/cli/specs/bot.ts b/src/cli/specs/bot.ts
-index 1c791cb66da5b46d3afc6de57cb885057bff9d57..5612fd21b3fa87930fbcc5ec6de19d08602bcb3f 100644
+index 12f032d1c..0d109413a 100644
 --- a/src/cli/specs/bot.ts
 +++ b/src/cli/specs/bot.ts
 @@ -10,6 +10,10 @@ import { SLACK_MARKDOWN, SLACK_MENTION, TEXT_FILE } from './slack'
@@ -50,7 +50,7 @@ index 1c791cb66da5b46d3afc6de57cb885057bff9d57..5612fd21b3fa87930fbcc5ec6de19d08
      path: ['bot', 'voice-ready'],
      hidden: true,
 diff --git a/src/main/bots/desktop-voice-continuations.ts b/src/main/bots/desktop-voice-continuations.ts
-index c6fa481..b0e0c42 100644
+index c6fa481d0..b0e0c4298 100644
 --- a/src/main/bots/desktop-voice-continuations.ts
 +++ b/src/main/bots/desktop-voice-continuations.ts
 @@ -14,13 +14,16 @@ import { requireStructuredHost } from './bot-chat-session'
@@ -140,7 +140,7 @@ index c6fa481..b0e0c42 100644
      trace('launch_speech_dropped', { dispatch, state })
 diff --git a/src/main/bots/desktop-voice-side.test.ts b/src/main/bots/desktop-voice-side.test.ts
 new file mode 100644
-index 0000000000000000000000000000000000000000..b94fbbbc1efaa3584d997668f2d58a25f15f4a22
+index 000000000..b94fbbbc1
 --- /dev/null
 +++ b/src/main/bots/desktop-voice-side.test.ts
 @@ -0,0 +1,208 @@
@@ -354,7 +354,7 @@ index 0000000000000000000000000000000000000000..b94fbbbc1efaa3584d997668f2d58a25
 +})
 diff --git a/src/main/bots/desktop-voice-side.ts b/src/main/bots/desktop-voice-side.ts
 new file mode 100644
-index 0000000000000000000000000000000000000000..4d06c7cd9bf60c4432181304c3dacacc0f141879
+index 000000000..4d06c7cd9
 --- /dev/null
 +++ b/src/main/bots/desktop-voice-side.ts
 @@ -0,0 +1,172 @@
@@ -531,7 +531,7 @@ index 0000000000000000000000000000000000000000..4d06c7cd9bf60c4432181304c3dacacc
 +
 +export const desktopVoiceSide = new DesktopVoiceSide()
 diff --git a/src/main/native-chat/agent-session-wire/publication/history/agent-read-journal-page.test.ts b/src/main/native-chat/agent-session-wire/publication/history/agent-read-journal-page.test.ts
-index c5164b2e42f93fda2d9a5cb2e9980835925ccdf9..8fdeea171e754749d51092b07f0186b014f2928c 100644
+index c5164b2e4..8fdeea171 100644
 --- a/src/main/native-chat/agent-session-wire/publication/history/agent-read-journal-page.test.ts
 +++ b/src/main/native-chat/agent-session-wire/publication/history/agent-read-journal-page.test.ts
 @@ -371,6 +371,35 @@ function reply(sequence: number, text: string): AgentJournalRenderItem {
@@ -571,7 +571,7 @@ index c5164b2e42f93fda2d9a5cb2e9980835925ccdf9..8fdeea171e754749d51092b07f0186b0
    const f = fixture()
    f.seedItem({
 diff --git a/src/main/native-chat/agent-session-wire/publication/history/agent-read-journal-page.ts b/src/main/native-chat/agent-session-wire/publication/history/agent-read-journal-page.ts
-index 493d52816e7dd145cd12c6cf16af4f9b4836cfc3..a6d872a48f041b962dc83291929f08c4e885043f 100644
+index 493d52816..a6d872a48 100644
 --- a/src/main/native-chat/agent-session-wire/publication/history/agent-read-journal-page.ts
 +++ b/src/main/native-chat/agent-session-wire/publication/history/agent-read-journal-page.ts
 @@ -51,7 +51,9 @@ export async function readAgentJournalPage(
@@ -587,7 +587,7 @@ index 493d52816e7dd145cd12c6cf16af4f9b4836cfc3..a6d872a48f041b962dc83291929f08c4
            : { kind: 'internal' }
 diff --git a/src/main/runtime/rpc/methods/bots-voice-side.test.ts b/src/main/runtime/rpc/methods/bots-voice-side.test.ts
 new file mode 100644
-index 0000000000000000000000000000000000000000..d9963425edcf2d4a928a37913df6b96905e32f39
+index 000000000..d9963425e
 --- /dev/null
 +++ b/src/main/runtime/rpc/methods/bots-voice-side.test.ts
 @@ -0,0 +1,46 @@
@@ -639,7 +639,7 @@ index 0000000000000000000000000000000000000000..d9963425edcf2d4a928a37913df6b969
 +})
 diff --git a/src/main/runtime/rpc/methods/bots-voice-side.ts b/src/main/runtime/rpc/methods/bots-voice-side.ts
 new file mode 100644
-index 0000000000000000000000000000000000000000..47ce583cfcb626ec21e2eca0aaf919f3628ae40b
+index 000000000..47ce583cf
 --- /dev/null
 +++ b/src/main/runtime/rpc/methods/bots-voice-side.ts
 @@ -0,0 +1,55 @@
@@ -699,7 +699,7 @@ index 0000000000000000000000000000000000000000..47ce583cfcb626ec21e2eca0aaf919f3
 +  }
 +})
 diff --git a/src/main/runtime/rpc/methods/bots.ts b/src/main/runtime/rpc/methods/bots.ts
-index 6a87b8cdc3ad745a009b5a4cf4e4994471e17db3..01136ff150932479049ab888ac8afbe9bda7c9c5 100644
+index 15a852763..2930ed6e4 100644
 --- a/src/main/runtime/rpc/methods/bots.ts
 +++ b/src/main/runtime/rpc/methods/bots.ts
 @@ -1,3 +1,4 @@
@@ -716,7 +716,7 @@ index 6a87b8cdc3ad745a009b5a4cf4e4994471e17db3..01136ff150932479049ab888ac8afbe9
      name: 'bots.list',
      permission: 'workspace',
 diff --git a/src/main/runtime/rpc/orchestration/callers/orchestration-session-voice-caller.test.ts b/src/main/runtime/rpc/orchestration/callers/orchestration-session-voice-caller.test.ts
-index 3eca2ddc37d98d188d029708ec12295eeeffa430..a96b499341726d0329499060d859d78e56d7242d 100644
+index 3eca2ddc3..a96b49934 100644
 --- a/src/main/runtime/rpc/orchestration/callers/orchestration-session-voice-caller.test.ts
 +++ b/src/main/runtime/rpc/orchestration/callers/orchestration-session-voice-caller.test.ts
 @@ -1,7 +1,7 @@
@@ -730,7 +730,7 @@ index 3eca2ddc37d98d188d029708ec12295eeeffa430..a96b499341726d0329499060d859d78e
      const request = {
 diff --git a/src/shared/agent-session/view/structured-agent-session-queued-cards.test.ts b/src/shared/agent-session/view/structured-agent-session-queued-cards.test.ts
 new file mode 100644
-index 0000000000000000000000000000000000000000..8d48efa5ac904d79e4b3d918a3e32975beed2c51
+index 000000000..8d48efa5a
 --- /dev/null
 +++ b/src/shared/agent-session/view/structured-agent-session-queued-cards.test.ts
 @@ -0,0 +1,164 @@
@@ -899,10 +899,10 @@ index 0000000000000000000000000000000000000000..8d48efa5ac904d79e4b3d918a3e32975
 +  })
 +})
 diff --git a/src/shared/agent-session/view/structured-agent-session-queued-cards.ts b/src/shared/agent-session/view/structured-agent-session-queued-cards.ts
-index 4363b7f8e33418a371b41aa2dd3296a960e2c52b..769f3d39287fb1b740c9864f931732a56d602060 100644
+index deb1ea390..c84248d21 100644
 --- a/src/shared/agent-session/view/structured-agent-session-queued-cards.ts
 +++ b/src/shared/agent-session/view/structured-agent-session-queued-cards.ts
-@@ -36,6 +36,7 @@ import {
+@@ -37,6 +37,7 @@ import {
    nativeChatImageLabel,
    type NativeChatImageLabelCopy
  } from '../../native-chat/attachments/native-chat-image-label'
@@ -910,7 +910,7 @@ index 4363b7f8e33418a371b41aa2dd3296a960e2c52b..769f3d39287fb1b740c9864f931732a5
  
  export type QueuedMessageCardHold =
    /** Plainly queued, also behind an open question: the question already says the agent waits. */
-@@ -181,7 +182,12 @@ export function projectQueuedMessageCards(
+@@ -193,7 +194,12 @@ export function queuedMessageShowsAsCard(
  
  function isOrcaNoticeSend(body: AgentSessionQueuedMessage['body']): boolean {
    return (
@@ -925,7 +925,7 @@ index 4363b7f8e33418a371b41aa2dd3296a960e2c52b..769f3d39287fb1b740c9864f931732a5
  }
  
 diff --git a/src/shared/bots/bot-voice-methods.ts b/src/shared/bots/bot-voice-methods.ts
-index 1d8b591281120fd67594cb0a9e575a5e70191e43..6c74d73040b90be7db539e2c1ddb5a938549a00f 100644
+index 1d8b59128..6c74d7304 100644
 --- a/src/shared/bots/bot-voice-methods.ts
 +++ b/src/shared/bots/bot-voice-methods.ts
 @@ -1,2 +1,5 @@
@@ -937,7 +937,7 @@ index 1d8b591281120fd67594cb0a9e575a5e70191e43..6c74d73040b90be7db539e2c1ddb5a93
 +export const SIDE_VOICE_SOURCE = 'Tohru quick voice'
 diff --git a/src/shared/rpc-contract/bot-voice-side-params.ts b/src/shared/rpc-contract/bot-voice-side-params.ts
 new file mode 100644
-index 0000000000000000000000000000000000000000..399513106ac7cd7acf5b92a5e21198109aeecdde
+index 000000000..399513106
 --- /dev/null
 +++ b/src/shared/rpc-contract/bot-voice-side-params.ts
 @@ -0,0 +1,20 @@
@@ -962,10 +962,10 @@ index 0000000000000000000000000000000000000000..399513106ac7cd7acf5b92a5e2119810
 +  })
 +])
 diff --git a/src/shared/rpc-contract/rpc-params-catalog.generated.ts b/src/shared/rpc-contract/rpc-params-catalog.generated.ts
-index 8ce98a1ceb3f93ac11d8b57328f682eb5dd6e6d1..9eb72b4ffeb32579c6c8c18334f5273d1974ec1a 100644
+index 25ae9861e..c445f4369 100644
 --- a/src/shared/rpc-contract/rpc-params-catalog.generated.ts
 +++ b/src/shared/rpc-contract/rpc-params-catalog.generated.ts
-@@ -143,6 +143,7 @@ import {
+@@ -158,6 +158,7 @@ import {
    AutomationUpdate
  } from './automations/automation-params'
  import { BotVoiceReady, BotVoiceTask } from './bot-voice-params'
@@ -973,7 +973,7 @@ index 8ce98a1ceb3f93ac11d8b57328f682eb5dd6e6d1..9eb72b4ffeb32579c6c8c18334f5273d
  import {
    BotAvatarRead,
    BotAvatarUpload,
-@@ -1435,6 +1436,7 @@ export const RPC_PARAMS_BY_METHOD = {
+@@ -1513,6 +1514,7 @@ export const RPC_PARAMS_BY_METHOD = {
    'bots.upNext.unseen': null,
    'bots.update': BotUpdate,
    'bots.voice.ready': BotVoiceReady,

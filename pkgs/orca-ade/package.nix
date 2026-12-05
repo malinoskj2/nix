@@ -121,18 +121,18 @@ let
     ln -s ${lib.getExe hostTool} $out/gh
     ln -s ${lib.getExe hostTool} $out/glab
   '';
-  sourceCommit = "6d1c1d05c733b7ba27685e586c5b0e9927803654";
+  sourceCommit = "5c2e28d1e17ae3f61c89ba78c667e685485e3dab";
   arch = stdenv.hostPlatform.node.arch;
 in
 stdenv.mkDerivation (finalAttrs: {
   pname = "orca-ade";
-  version = "1.4.281";
+  version = "1.4.290";
 
   src = fetchFromGitHub {
     owner = "stablyai";
     repo = "orca";
     tag = "v${finalAttrs.version}";
-    hash = "sha256-Y3ZmwC44qd5bB4gDmN1tqb9ruAKVf/ZEatiqsKPr0jQ=";
+    hash = "sha256-SmFqDe6aBSADjpM0/c/dx5PD060tdp6Ol0w/uQKFT/g=";
   };
 
   patches = [
@@ -141,7 +141,6 @@ stdenv.mkDerivation (finalAttrs: {
     ./claude-hooks.patch
     ./open-video-externally.patch
     ./clipboard-shared-media.patch
-    ./legacy-plugin-migration.patch
     ./approved-plugins.patch
     ./sandbox-wrapper-deployment.patch
     ./opencode-sandbox-model-picker.patch
@@ -164,7 +163,6 @@ stdenv.mkDerivation (finalAttrs: {
     ./host-git-guard.patch
     ./release-test-fixtures.patch
     ./gallery-notice-receipts.patch
-    ./mobile-tasks-hook-order.patch
   ];
 
   postPatch = ''
@@ -216,6 +214,24 @@ stdenv.mkDerivation (finalAttrs: {
     export const nixApprovedPlugins: readonly string[] = ${builtins.toJSON approvedPlugins}
     EOF
 
+    # Adopt the two old Nix bundles as local folders before native startup can retire them.
+    cp ${./nix-plugin-folder-migration.ts} src/main/plugins/bootstrap/nix-plugin-folder-migration.ts
+    substituteInPlace src/main/startup/plugin-startup/lazy-bundled-plugin-bootstrap.ts \
+      --replace-fail "import { app } from 'electron'" \
+        "import { app } from 'electron'"$'\n'"import { bootstrapNixPluginFolders } from '../../plugins/bootstrap/nix-plugin-folder-migration'" \
+      --replace-fail '          root: bundledPluginRoot,' \
+        $'          bootstrap: (options) => bootstrapNixPluginFolders(options, () => pluginService.refresh()),\n          root: bundledPluginRoot,'
+    substituteInPlace src/main/plugins/installation/plugin-install-staging.ts \
+      --replace-fail '  repairCorruptedVersion?: boolean' \
+        $'  repairCorruptedVersion?: boolean\n  adoptBundledFolder?: boolean' \
+      --replace-fail 'await publishPluginInstall({ pluginsDir: input.pluginsDir, pluginDir, entry })' \
+        'await publishPluginInstall({ pluginsDir: input.pluginsDir, pluginDir, entry, adoptBundledFolder: input.adoptBundledFolder })'
+    substituteInPlace src/main/plugins/installation/plugin-install-publication.ts \
+      --replace-fail '  entry: PluginLockEntry' $'  entry: PluginLockEntry\n  adoptBundledFolder?: boolean' \
+      --replace-fail '  const publishedEntry = existingProvenance ?? legacyCurrentEntry ?? input.entry' \
+        $'  const previousEntry = existingProvenance ?? legacyCurrentEntry\n  if (input.adoptBundledFolder && (\n    previousEntry?.source.kind !== "bundled" ||\n    previousEntry.source.bundleId !== input.entry.pluginKey ||\n    input.entry.source.kind !== "local-path" ||\n    input.entry.source.path !== join(input.pluginDir, input.entry.contentHash)\n  )) {\n    throw new Error("Bundle adoption requires the exact installed folder")\n  }\n  const publishedEntry = input.adoptBundledFolder ? input.entry : previousEntry ?? input.entry' \
+      --replace-fail '  if (!existingProvenance) {' '  if (!existingProvenance || input.adoptBundledFolder) {'
+
     # Native local-folder installs retain declared publisher identities and plugin data.
     launch=nix-plugins
     mkdir -p $launch/chron0.discord-presence $launch/etherll.usage-insights
@@ -249,7 +265,7 @@ stdenv.mkDerivation (finalAttrs: {
     cp -r ${./catppuccin} $launch/local.catppuccin-mocha
     chmod -R u+w $launch/local.catppuccin-mocha
     # Native same-byte reinstalls preserve prior provenance. Bind the immutable content to
-    # this store source so both the legacy migration and later generations publish a new source.
+    # this store source so later generations publish a new source.
     for key in chron0.discord-presence etherll.usage-insights local.catppuccin-mocha; do
       printf '{"source":"%s"}\n' "$out/share/orca-ade/plugins/$key" > "$launch/$key/nix-installation.json"
     done
@@ -294,7 +310,7 @@ stdenv.mkDerivation (finalAttrs: {
     inherit pnpm;
     inherit (finalAttrs) env;
     fetcherVersion = 4;
-    hash = "sha256-fhnwb9FpSklRimTkmr6tiYzwGj8OXp5QC8tw84R1fFM=";
+    hash = "sha256-D5AUk3mfAJig4BGuKm+eQtkQBd4r7nCHnKzRCcFuj5E=";
   };
 
   mobilePnpmDeps = fetchPnpmDeps {
@@ -303,7 +319,7 @@ stdenv.mkDerivation (finalAttrs: {
     inherit pnpm;
     sourceRoot = "${finalAttrs.src.name}/mobile";
     fetcherVersion = 4;
-    hash = "sha256-+Dbe73i7woYIZ5SR4LJcrFK8I3vNiHU7iyFt1l+Etw4=";
+    hash = "sha256-v9iP3+gRMjvK9iYXh969P0r+FFM6J5GaZkjtVBeOe38=";
   };
 
   nativeBuildInputs = [
@@ -395,8 +411,6 @@ stdenv.mkDerivation (finalAttrs: {
     pnpm run verify:built-skills-cli
     pnpm run build:web-from-renderer
     pnpm run build:mobile-web
-    ORCA_MOBILE_WEB_TEST_BUNDLE="$PWD/out/mobile-web" \
-      pnpm -C mobile exec vitest run --config vitest.config.ts scripts/mobile-tasks-web-startup.test.ts
 
     mkdir -p native/wayland-clipboard/.build/${arch}
     $CC -O2 -Wall -Wextra native/wayland-clipboard/wayland-clipboard.c \
@@ -474,7 +488,7 @@ stdenv.mkDerivation (finalAttrs: {
       {
         src = fetchurl {
           url = "https://github.com/stablyai/orca/releases/download/v${finalAttrs.version}/orca-ide_${finalAttrs.version}_amd64.deb";
-          hash = "sha256-UVViW6kyCQm0MJLnZMXgt/1tLxdbVdG0WFkOW9EWdC0=";
+          hash = "sha256-uiyNihK4VuQZGY0A9fMurOEeDfzjBz4X9zGQ7Ryh888=";
         };
         nativeBuildInputs = [
           dpkg

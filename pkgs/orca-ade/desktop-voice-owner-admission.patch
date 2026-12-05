@@ -1,5 +1,5 @@
 diff --git a/src/cli/arguments/args.test.ts b/src/cli/arguments/args.test.ts
-index 2418fa9bcc37af2733a02c231926834a75487243..7b7cde5d06ae67465d6cec7c76ea0051afa3bab1 100644
+index 40b0dee9a..7c3716ba9 100644
 --- a/src/cli/arguments/args.test.ts
 +++ b/src/cli/arguments/args.test.ts
 @@ -1,3 +1,4 @@
@@ -7,8 +7,8 @@ index 2418fa9bcc37af2733a02c231926834a75487243..7b7cde5d06ae67465d6cec7c76ea0051
  import { describe, expect, it } from 'vitest'
  
  import { COMMAND_SPECS } from '../specs'
-@@ -18,6 +19,27 @@ describe('parseArgs', () => {
-     expect(() => validateCommandAndFlags(COMMAND_SPECS, parsed)).not.toThrow()
+@@ -48,6 +49,27 @@ describe('parseArgs', () => {
+     )
    })
  
 +  it('parses background admission as a switch on the actual worker command', () => {
@@ -36,7 +36,7 @@ index 2418fa9bcc37af2733a02c231926834a75487243..7b7cde5d06ae67465d6cec7c76ea0051
      const parsed = parseArgs(
        ['--environment', 'status', 'worktree', 'list'],
 diff --git a/src/cli/discovery/flag-help-text.ts b/src/cli/discovery/flag-help-text.ts
-index 38a9a773cc6db6682471f18eee73d832afeeb59e..f9b5455ed737637f6c15815acc18445a92683819 100644
+index a7f5a8ec0..20823149a 100644
 --- a/src/cli/discovery/flag-help-text.ts
 +++ b/src/cli/discovery/flag-help-text.ts
 @@ -42,6 +42,7 @@ export const FLAG_HELP_TEXT: Record<string, string> = {
@@ -48,7 +48,7 @@ index 38a9a773cc6db6682471f18eee73d832afeeb59e..f9b5455ed737637f6c15815acc18445a
    'spec-file': '--spec-file <path|->  Read the spec from a file or stdin',
    id: '--id <id>             Identifier for a target item or permission',
 diff --git a/src/cli/orchestration/workers/worker-launch-handler.ts b/src/cli/orchestration/workers/worker-launch-handler.ts
-index 2dd65f51743fd457353e7caa1ba8525cc0989097..a15a3c1f63a313362f71634a72031394d0691c7d 100644
+index 2dd65f517..a15a3c1f6 100644
 --- a/src/cli/orchestration/workers/worker-launch-handler.ts
 +++ b/src/cli/orchestration/workers/worker-launch-handler.ts
 @@ -35,6 +35,12 @@ export const ORCHESTRATION_WORKER_LAUNCH_HANDLER: Record<string, CommandHandler>
@@ -85,7 +85,7 @@ index 2dd65f51743fd457353e7caa1ba8525cc0989097..a15a3c1f63a313362f71634a72031394
      }
      const keepOpenState =
 diff --git a/src/cli/specs/orchestration-worker-specs.ts b/src/cli/specs/orchestration-worker-specs.ts
-index 220ace1011937ac80318653967d516cc4c9debaf..54de07c0c24eb43fb7dab567249bda4f846cc5a0 100644
+index 3cb6c60fe..53d4035da 100644
 --- a/src/cli/specs/orchestration-worker-specs.ts
 +++ b/src/cli/specs/orchestration-worker-specs.ts
 @@ -6,13 +6,14 @@ export const ORCHESTRATION_WORKER_COMMAND_SPECS: CommandSpec[] = [
@@ -116,7 +116,7 @@ index 220ace1011937ac80318653967d516cc4c9debaf..54de07c0c24eb43fb7dab567249bda4f
        '--for <message id> links the worker to a question you took and are starting it to answer. The start never fails on it: the receipt says when the question could not be linked, and why.',
        'With --spec and no bound Run, a coordinator gets a new Run bound to it, named after the Task title; the receipt names the Run it created or joined.',
 diff --git a/src/main/bots/bot-structured-session-wiring.ts b/src/main/bots/bot-structured-session-wiring.ts
-index 609e78d19423e629a2c453e77e3fb743e5775b49..dd27c304537738a7c7e8f03a8d27e5169fc49e92 100644
+index 9132783f9..2de7d5880 100644
 --- a/src/main/bots/bot-structured-session-wiring.ts
 +++ b/src/main/bots/bot-structured-session-wiring.ts
 @@ -4,7 +4,7 @@ import { BoundedMap } from '../../shared/collections/bounded-map'
@@ -128,7 +128,7 @@ index 609e78d19423e629a2c453e77e3fb743e5775b49..dd27c304537738a7c7e8f03a8d27e516
  import type { BotChatRow } from '../../shared/bots/bot-chat-row'
  import { createBotLookupIndex } from '../../shared/bots/bot-lookup-index'
  import type { BotLookAroundStore } from './bot-look-around-store'
-@@ -17,7 +17,10 @@ import {
+@@ -18,7 +18,10 @@ import {
  } from '../mcp-servers/session-mcp-launch'
  import { sessionHostMcpDelivered } from '../mcp-servers/session-host-mcp-delivery'
  import { createBotTurnContext } from './bot-turn-context'
@@ -140,7 +140,7 @@ index 609e78d19423e629a2c453e77e3fb743e5775b49..dd27c304537738a7c7e8f03a8d27e516
  import type { BotChatJournal } from './bot-turn-rows'
  import type { BotRecentChatsSection } from './bot-recent-chats'
  import { BOT_FIRST_RUN_RULES } from './bot-preamble'
-@@ -248,7 +251,7 @@ export function botStructuredSessionWiring(deps: {
+@@ -262,7 +265,7 @@ export function botStructuredSessionWiring(deps: {
        ...turnContext,
        mentions,
        handedOver: (sessionId, message) => {
@@ -150,7 +150,7 @@ index 609e78d19423e629a2c453e77e3fb743e5775b49..dd27c304537738a7c7e8f03a8d27e516
          turnContext.handedOver?.(sessionId, message)
        },
 diff --git a/src/main/bots/desktop-voice-continuations.test.ts b/src/main/bots/desktop-voice-continuations.test.ts
-index 3997a6daf51f9ad99b93191baad21c937d70c7a2..5bb8bd1d1d2cde942cf8539b303b52886e73c301 100644
+index 3997a6daf..5bb8bd1d1 100644
 --- a/src/main/bots/desktop-voice-continuations.test.ts
 +++ b/src/main/bots/desktop-voice-continuations.test.ts
 @@ -4,13 +4,38 @@ import { DesktopVoiceContinuations, desktopVoiceSummary } from './desktop-voice-
@@ -292,7 +292,7 @@ index 3997a6daf51f9ad99b93191baad21c937d70c7a2..5bb8bd1d1d2cde942cf8539b303b5288
    })
  })
 diff --git a/src/main/bots/desktop-voice-continuations.ts b/src/main/bots/desktop-voice-continuations.ts
-index b2ad2f315e1ed93a4356c819587cb4ec01a22ab3..a8e59864d5036af5d9dff5aa02b21d3062108cd0 100644
+index b2ad2f315..a8e59864d 100644
 --- a/src/main/bots/desktop-voice-continuations.ts
 +++ b/src/main/bots/desktop-voice-continuations.ts
 @@ -1,4 +1,7 @@
@@ -491,7 +491,7 @@ index b2ad2f315e1ed93a4356c819587cb4ec01a22ab3..a8e59864d5036af5d9dff5aa02b21d30
      trace('completion_duplicate', { chat, completion: summary.completion })
      return
 diff --git a/src/main/bots/desktop-voice-task-queue.test.ts b/src/main/bots/desktop-voice-task-queue.test.ts
-index e285539..b479d4f 100644
+index e2855396f..b479d4fcf 100644
 --- a/src/main/bots/desktop-voice-task-queue.test.ts
 +++ b/src/main/bots/desktop-voice-task-queue.test.ts
 @@ -69,7 +69,7 @@ it('fences in-flight delivery and readiness when the owner supersedes a request'
@@ -573,7 +573,7 @@ index e285539..b479d4f 100644
 +  expect(delivered).toEqual(['orca:voice-request:ack', 'orca:new-voice-request:ack'])
 +})
 diff --git a/src/main/bots/desktop-voice-task-queue.ts b/src/main/bots/desktop-voice-task-queue.ts
-index c771542..2e22692 100644
+index c7715422e..2e2269234 100644
 --- a/src/main/bots/desktop-voice-task-queue.ts
 +++ b/src/main/bots/desktop-voice-task-queue.ts
 @@ -3,11 +3,13 @@ import type {
@@ -703,7 +703,7 @@ index c771542..2e22692 100644
        }
        // Consume before IPC: a failed process may already have delivered its payload.
 diff --git a/src/main/native-chat/agent-session-journal/journal-domain-consumer-reads.ts b/src/main/native-chat/agent-session-journal/journal-domain-consumer-reads.ts
-index ef1e886505d8d4f794738b4a1026b4404659337d..3849b3fb5660368acf911a594c3e15757a874f97 100644
+index ef1e88650..3849b3fb5 100644
 --- a/src/main/native-chat/agent-session-journal/journal-domain-consumer-reads.ts
 +++ b/src/main/native-chat/agent-session-journal/journal-domain-consumer-reads.ts
 @@ -47,7 +47,7 @@ export type JournalConsumerRead =
@@ -728,10 +728,10 @@ index ef1e886505d8d4f794738b4a1026b4404659337d..3849b3fb5660368acf911a594c3e1575
        return { kind: operation.kind, list: readJournalDomainLatestTaskList(scope) }
      case 'run-mentions':
 diff --git a/src/main/native-chat/agent-session-journal/journal-domain-send-and-prompt-reads.ts b/src/main/native-chat/agent-session-journal/journal-domain-send-and-prompt-reads.ts
-index ec7857c63e28921420233f496cfe560b4f1b5e09..7da563ad1c3c826dab588bfd5230da3b42d8dd22 100644
+index 4f7ee939f..eb1a2edc0 100644
 --- a/src/main/native-chat/agent-session-journal/journal-domain-send-and-prompt-reads.ts
 +++ b/src/main/native-chat/agent-session-journal/journal-domain-send-and-prompt-reads.ts
-@@ -9,12 +9,14 @@ import { JOURNAL_ENDED_TURN_COUNTS } from './database/journal-ended-turn-counts'
+@@ -19,12 +19,14 @@ import { JOURNAL_ENDED_TURN_COUNTS } from './database/journal-ended-turn-counts'
  /** The oldest or newest root prompt (a user message that is not a command). */
  export function readJournalDomainPromptItem(
    scope: JournalSqlScope,
@@ -747,12 +747,12 @@ index ec7857c63e28921420233f496cfe560b4f1b5e09..7da563ad1c3c826dab588bfd5230da3b
      ORDER BY sequence ${order},sequence_index ${order},ordinal ${order} LIMIT 1`)
      .get(...scope.prefix)
    return row ? scope.decode<AgentJournalRenderItem>(scope.examined(row).payload_json) : null
-diff --git a/src/main/native-chat/agent-session-journal/journal-sql-reads.ts b/src/main/native-chat/agent-session-journal/journal-sql-reads.ts
-index e83a4a4b7217e3ecfd04b3cb95801d021e2c4896..25e0028063b6052b1b99418f632ea2c64be009f3 100644
---- a/src/main/native-chat/agent-session-journal/journal-sql-reads.ts
-+++ b/src/main/native-chat/agent-session-journal/journal-sql-reads.ts
-@@ -65,7 +65,7 @@ export type JournalSqlReads = AgentSessionJournalReads & {
-   operationWindow(anchors: JournalOperationWindowAnchors): Promise<JournalOperationWindow>
+diff --git a/src/main/native-chat/agent-session-journal/journal-sql-reads-types.ts b/src/main/native-chat/agent-session-journal/journal-sql-reads-types.ts
+index a55497162..577219b64 100644
+--- a/src/main/native-chat/agent-session-journal/journal-sql-reads-types.ts
++++ b/src/main/native-chat/agent-session-journal/journal-sql-reads-types.ts
+@@ -62,7 +62,7 @@ export type JournalSqlReads = AgentSessionJournalReads & {
+   ): Promise<JournalOperationWindow>
    /** Whom a turn acts for, by index over the turn's own rows (never the chat's send history). */
    turnAttribution(turnId: string, through: number): Promise<JournalTurnAttribution>
 -  promptItem(end: 'first' | 'last'): Promise<AgentJournalRenderItem | null>
@@ -760,8 +760,12 @@ index e83a4a4b7217e3ecfd04b3cb95801d021e2c4896..25e0028063b6052b1b99418f632ea2c6
    /** The plan last written in the turn of the chat's newest tool call, or null. */
    latestTaskList(): Promise<NativeChatTaskList | null>
    runMentions(
-@@ -170,7 +170,8 @@ export function journalSqlReads(
-     operationWindow: async (anchors) => (await read({ kind: 'operation-window', anchors })).window,
+diff --git a/src/main/native-chat/agent-session-journal/journal-sql-reads.ts b/src/main/native-chat/agent-session-journal/journal-sql-reads.ts
+index e5c64be7a..c0a4feae3 100644
+--- a/src/main/native-chat/agent-session-journal/journal-sql-reads.ts
++++ b/src/main/native-chat/agent-session-journal/journal-sql-reads.ts
+@@ -76,7 +76,8 @@ export function journalSqlReads(
+       (await read({ kind: 'operation-window', anchors }, options)).window,
      turnAttribution: async (turnId, through) =>
        (await read({ kind: 'turn-attribution', turnId, through })).attribution,
 -    promptItem: async (end) => (await read({ kind: 'prompt-item', end })).item,
@@ -771,7 +775,7 @@ index e83a4a4b7217e3ecfd04b3cb95801d021e2c4896..25e0028063b6052b1b99418f632ea2c6
      runMentions: async (runId) => {
        const { items, sent } = await read({ kind: 'run-mentions', runId })
 diff --git a/src/main/native-chat/agent-session-wire/publication/history/agent-read-journal-page.test.ts b/src/main/native-chat/agent-session-wire/publication/history/agent-read-journal-page.test.ts
-index 78adfb96dbe5fc1de03deef0c01e0a9fb0cbdd52..84543fd98c490f1b75d480374cd4707224fff2e7 100644
+index 78adfb96d..84543fd98 100644
 --- a/src/main/native-chat/agent-session-wire/publication/history/agent-read-journal-page.test.ts
 +++ b/src/main/native-chat/agent-session-wire/publication/history/agent-read-journal-page.test.ts
 @@ -1,14 +1,20 @@
@@ -958,7 +962,7 @@ index 78adfb96dbe5fc1de03deef0c01e0a9fb0cbdd52..84543fd98c490f1b75d480374cd47072
    f.seedItem({
      ...message(2, ''),
 diff --git a/src/main/native-chat/agent-session-wire/publication/history/agent-read-journal-page.ts b/src/main/native-chat/agent-session-wire/publication/history/agent-read-journal-page.ts
-index b499aecb2bc049369f4c4deabbad326771610190..54281fb68adf1302e2737286f764cd7a37b02619 100644
+index b499aecb2..54281fb68 100644
 --- a/src/main/native-chat/agent-session-wire/publication/history/agent-read-journal-page.ts
 +++ b/src/main/native-chat/agent-session-wire/publication/history/agent-read-journal-page.ts
 @@ -6,6 +6,7 @@ import {
@@ -1086,7 +1090,7 @@ index b499aecb2bc049369f4c4deabbad326771610190..54281fb68adf1302e2737286f764cd7a
      return shown
    }
 diff --git a/src/main/runtime/orchestration/db/worker-dispatch/worker-dispatch-stop.ts b/src/main/runtime/orchestration/db/worker-dispatch/worker-dispatch-stop.ts
-index e24359023b50626475f5fe7ee1109f7b0204fd32..3e246ee597575225260f410e7e781da6f166ea93 100644
+index e24359023..3e246ee59 100644
 --- a/src/main/runtime/orchestration/db/worker-dispatch/worker-dispatch-stop.ts
 +++ b/src/main/runtime/orchestration/db/worker-dispatch/worker-dispatch-stop.ts
 @@ -88,7 +88,11 @@ export function beginWorkerStop(
@@ -1103,10 +1107,10 @@ index e24359023b50626475f5fe7ee1109f7b0204fd32..3e246ee597575225260f410e7e781da6
          'dispatch_inactive',
          `Dispatch ${dispatchId} cannot stop from ${worker.state}.`
 diff --git a/src/main/runtime/orchestration/terminal-authority/legacy-worker-runtime-recovery.ts b/src/main/runtime/orchestration/terminal-authority/legacy-worker-runtime-recovery.ts
-index 9160e4923dcfb579dc3e15bd9f5588875322ed1b..a95e7b5be6d9c30ba0fad57bb07fa6b828f14136 100644
+index 8289b465d..651f9eada 100644
 --- a/src/main/runtime/orchestration/terminal-authority/legacy-worker-runtime-recovery.ts
 +++ b/src/main/runtime/orchestration/terminal-authority/legacy-worker-runtime-recovery.ts
-@@ -267,8 +267,22 @@ export abstract class LegacyWorkerRuntimeRecovery extends RuntimeWorkspaceSessio
+@@ -269,8 +269,22 @@ export abstract class LegacyWorkerRuntimeRecovery extends RuntimeWorkspaceSessio
      return this.legacyWorkerRecovery.reconcile(options)
    }
  
@@ -1133,7 +1137,7 @@ index 9160e4923dcfb579dc3e15bd9f5588875322ed1b..a95e7b5be6d9c30ba0fad57bb07fa6b8
    protected updateLegacyWorkerTerminalRecoveryRetry(
 diff --git a/src/main/runtime/orchestration/terminal-authority/structured-sessions/structured-chat-coordinator-mail-rig.test-fixture.ts b/src/main/runtime/orchestration/terminal-authority/structured-sessions/structured-chat-coordinator-mail-rig.test-fixture.ts
 new file mode 100644
-index 0000000000000000000000000000000000000000..abc8b638b242c8a2586820bd9f15a92a08008425
+index 000000000..abc8b638b
 --- /dev/null
 +++ b/src/main/runtime/orchestration/terminal-authority/structured-sessions/structured-chat-coordinator-mail-rig.test-fixture.ts
 @@ -0,0 +1,333 @@
@@ -1472,7 +1476,7 @@ index 0000000000000000000000000000000000000000..abc8b638b242c8a2586820bd9f15a92a
 +}
 diff --git a/src/main/runtime/orchestration/terminal-authority/structured-sessions/structured-chat-worker-start.test.ts b/src/main/runtime/orchestration/terminal-authority/structured-sessions/structured-chat-worker-start.test.ts
 new file mode 100644
-index 0000000000000000000000000000000000000000..7116a0789bc01fbb06d6f8ab2c6f0c861e1e7cf3
+index 000000000..7116a0789
 --- /dev/null
 +++ b/src/main/runtime/orchestration/terminal-authority/structured-sessions/structured-chat-worker-start.test.ts
 @@ -0,0 +1,373 @@
@@ -1850,7 +1854,7 @@ index 0000000000000000000000000000000000000000..7116a0789bc01fbb06d6f8ab2c6f0c86
 +  })
 +})
 diff --git a/src/main/runtime/rpc/methods/orchestration/worker/start/local-worker-start-dispatch.ts b/src/main/runtime/rpc/methods/orchestration/worker/start/local-worker-start-dispatch.ts
-index 7cc66d25f8e6942178b5a05b04cbd8e33d374f7c..522beda9a1152ec387b247aa78bbe2948da740fc 100644
+index 7cc66d25f..522beda9a 100644
 --- a/src/main/runtime/rpc/methods/orchestration/worker/start/local-worker-start-dispatch.ts
 +++ b/src/main/runtime/rpc/methods/orchestration/worker/start/local-worker-start-dispatch.ts
 @@ -86,6 +86,7 @@ export function createLocalWorkerStartDispatch(
@@ -1862,7 +1866,7 @@ index 7cc66d25f8e6942178b5a05b04cbd8e33d374f7c..522beda9a1152ec387b247aa78bbe294
      resolvedWorktreeId: resolvedWorktreeId ?? null,
      name: params.name ?? null,
 diff --git a/src/main/runtime/rpc/methods/orchestration/worker/start/local-worker-start.ts b/src/main/runtime/rpc/methods/orchestration/worker/start/local-worker-start.ts
-index cd35146..ec1d321 100644
+index 4d036aa4f..eea85792e 100644
 --- a/src/main/runtime/rpc/methods/orchestration/worker/start/local-worker-start.ts
 +++ b/src/main/runtime/rpc/methods/orchestration/worker/start/local-worker-start.ts
 @@ -1,5 +1,9 @@
@@ -1888,7 +1892,7 @@ index cd35146..ec1d321 100644
  import { placedWorkerParty, type WorkerFollowUp } from '../follow-up/worker-follow-up-placement'
  
  export async function startLocalWorker(args: {
-@@ -68,6 +75,15 @@ export async function startLocalWorker(args: {
+@@ -69,6 +76,15 @@ export async function startLocalWorker(args: {
    /** Set when a worker starts its own helper; the helper reports to this Dispatch. */
    helperCreator?: DispatchContextRow
    followUp?: WorkerFollowUp
@@ -1902,9 +1906,9 @@ index cd35146..ec1d321 100644
 +    residualResources: unknown[]
 +  }) => void
  }): Promise<unknown> {
-   const { runtime, db, coordinator, callerSession, orchestrationMutation } = args
+   const { runtime, db, coordinator, callerSession, orchestrationMutation, followUp } = args
    const recordStart = prepareWorkerStartCard(runtime, callerSession)
-@@ -144,8 +160,25 @@ export async function startLocalWorker(args: {
+@@ -147,13 +163,37 @@ export async function startLocalWorker(args: {
      agent,
      launchReceipt: launch.receipt
    })
@@ -1932,10 +1936,11 @@ index cd35146..ec1d321 100644
    const task = started.task
    let terminalHandle = params.terminal
    let placed: Awaited<ReturnType<typeof placeWorkerAgent>> | undefined
-@@ -153,6 +186,11 @@ export async function startLocalWorker(args: {
-   const onStage = (stage: string) => {
-     failedStage = stage
-   }
+   let failedStage = 'terminal_create'
+-  const onStage = (stage: string) => void (failedStage = stage)
++  const onStage = (stage: string) => {
++    failedStage = stage
++  }
 +  const assertLaunchActive = () => {
 +    if (params.background && db.getWorkerDispatch(started.dispatch.id)?.state !== 'starting') {
 +      throw new Error('Background launch was cancelled before task delivery')
@@ -1944,7 +1949,7 @@ index cd35146..ec1d321 100644
    let result: unknown
    const failStart = (error: unknown, stage = failedStage): Promise<unknown> =>
      failWorkerStartWithReceipt({
-@@ -169,7 +207,7 @@ export async function startLocalWorker(args: {
+@@ -170,7 +210,7 @@ export async function startLocalWorker(args: {
        mode,
        warning: joinWorkerStartWarnings(retryLaunchWarning, placed?.warning)
      })
@@ -1953,7 +1958,7 @@ index cd35146..ec1d321 100644
      closeFailedSetupOnceRetryReady(runtime, db, params.retryOf, outcome)
      recordWorkerStartOutcome(recordStart, outcome, {
        reusedTerminal: Boolean(params.terminal),
-@@ -180,8 +218,21 @@ export async function startLocalWorker(args: {
+@@ -181,8 +221,21 @@ export async function startLocalWorker(args: {
        agent: agent ?? null,
        followUp: args.followUp && { of: args.followUp.of, reopened: Boolean(placed?.reopened) }
      })
@@ -1975,7 +1980,7 @@ index cd35146..ec1d321 100644
      placed = await placeWorkerAgent({
        runtime,
        db,
-@@ -200,6 +251,7 @@ export async function startLocalWorker(args: {
+@@ -202,6 +255,7 @@ export async function startLocalWorker(args: {
        followUp:
          retained && followUp && !terminal ? { ...followUp, reopen: retained.publish } : followUp
      })
@@ -1983,7 +1988,7 @@ index cd35146..ec1d321 100644
      // New worktrees resolve host support after creation, so the final mode receipt may differ from preflight.
      mode = placed.mode
      resolvedWorktree = placed.worktree
-@@ -257,6 +309,7 @@ export async function startLocalWorker(args: {
+@@ -259,6 +313,7 @@ export async function startLocalWorker(args: {
        })
      }
      const handOver = async (deliveryDeadline = readinessDeadline): Promise<unknown> => {
@@ -1991,7 +1996,7 @@ index cd35146..ec1d321 100644
        bindTerminal()
        if (workerChat) {
          rebindReusedStructuredWorker(handle, db)
-@@ -304,8 +357,49 @@ export async function startLocalWorker(args: {
+@@ -306,8 +361,49 @@ export async function startLocalWorker(args: {
        fail: failStart
      })
    } catch (error) {
@@ -2043,132 +2048,8 @@ index cd35146..ec1d321 100644
 +  await recordOutcome(result)
    return result
  }
-diff --git a/src/main/runtime/rpc/methods/orchestration/worker/stop/single-worker-stop.ts b/src/main/runtime/rpc/methods/orchestration/worker/stop/single-worker-stop.ts
-index b5831e092c28ba277eba7c46a35b2d5958773ad9..4fc8ebc98919e5e00706ed887d7e7c0db9b29b32 100644
---- a/src/main/runtime/rpc/methods/orchestration/worker/stop/single-worker-stop.ts
-+++ b/src/main/runtime/rpc/methods/orchestration/worker/stop/single-worker-stop.ts
-@@ -149,6 +149,17 @@ export async function stopSingleWorker(
-     }
-   }
-   const handle = begun.worker.agent_terminal_handle
-+  if (!handle && JSON.parse(begun.worker.start_options)?.background === true) {
-+    // Durable stop fence: the launch owner checks it before task delivery and retires
-+    // any resources still being placed. Acceptance is not proof of process exit.
-+    return {
-+      dispatchId,
-+      state: 'stopping',
-+      alreadySettled: false,
-+      processAction: 'none',
-+      warning: 'Cancellation accepted; launch cleanup is still pending. Inspect worker-show.'
-+    }
-+  }
-   if (!handle) {
-     return unknownReceipt(
-       dispatchId,
-diff --git a/src/main/runtime/rpc/methods/orchestration/worker/worker-start-method.ts b/src/main/runtime/rpc/methods/orchestration/worker/worker-start-method.ts
-index f0d655d..0f3e72d 100644
---- a/src/main/runtime/rpc/methods/orchestration/worker/worker-start-method.ts
-+++ b/src/main/runtime/rpc/methods/orchestration/worker/worker-start-method.ts
-@@ -62,7 +62,25 @@ export const ORCHESTRATION_WORKER_START_METHODS = [
-     requires: ['accounts'],
-     permission: 'workspace',
-     params: WorkerStartParams,
--    handler: async (params, ctx) => startWorker(params, ctx)
-+    handler: async (params, ctx) => {
-+      if (!params.background) return startWorker(params, ctx)
-+      if (params.on) {
-+        throw new OrchestrationError(
-+          'invalid_argument',
-+          '--background supports local workers only. No effects were applied.',
-+          { effectsApplied: false }
-+        )
-+      }
-+      let accept!: (receipt: unknown) => void
-+      const accepted = new Promise<unknown>((resolve) => {
-+        accept = resolve
-+      })
-+      const work = startWorker(params, ctx, undefined, accept)
-+      // The runtime owns the launch after admission, including its normal failure/cleanup path.
-+      // Shutdown drains it; restart inspection uses the persisted Dispatch, never a second launch.
-+      ctx.runtime.trackBackgroundWorkerStart(work)
-+      return Promise.race([accepted, work])
-+    }
-   })
- ]
- 
-@@ -70,7 +88,8 @@ export const ORCHESTRATION_WORKER_START_METHODS = [
- export async function startWorker(
-   startParams: z.infer<typeof WorkerStartParams>,
-   ctx: WorkerStartContext,
--  startFollowUp?: WorkerFollowUp
-+  startFollowUp?: WorkerFollowUp,
-+  onAccepted?: (receipt: unknown) => void
- ): Promise<unknown> {
-   const { runtime, orchestrationMutation, orchestrationCaller } = ctx
-   if (startParams.origin !== undefined && startParams.on) {
-@@ -92,7 +111,7 @@ export async function startWorker(
-   const { params, followUp, coordinator, bindRun, helperCreator, taskDeps, existingTask, withRun } =
-     prepared
-   const db = runtime.getOrchestrationDb()
--  const questionLink =
-+  let questionLink =
-     params.forQuestion !== undefined
-       ? linkWorkerToQuestion(db, params.forQuestion, coordinator, params.on !== undefined)
-       : undefined
-@@ -135,7 +154,16 @@ export async function startWorker(
-     mode,
-     chatLineage,
-     helperCreator,
--    followUp
-+    followUp,
-+    onAccepted: onAccepted
-+      ? (receipt) => {
-+          // The accepted Dispatch now exists. Record the take once, before reporting the link.
-+          if (questionLink?.linked && questionLink.take) {
-+            questionLink = questionLink.take(true)
-+          }
-+          onAccepted(withLink(withRun(receipt)))
-+        }
-+      : undefined
-   })
-   await stopHelperAfterStart(runtime, receipt, orchestrationMutation)
-   const note = { itemUid: checked?.itemUid, chatLineage, terminal: params.terminal }
-diff --git a/src/shared/agent-conversations/agent-conversation-contracts.ts b/src/shared/agent-conversations/agent-conversation-contracts.ts
-index 3318306eccb1c0c969d62e315bbd6d3207f00ed6..896cb5d5dab7b08200ed0356db937e49cd941411 100644
---- a/src/shared/agent-conversations/agent-conversation-contracts.ts
-+++ b/src/shared/agent-conversations/agent-conversation-contracts.ts
-@@ -39,7 +39,15 @@ export type AgentShowResult = {
- export type AgentReadTool = { name: string; state?: string }
- 
- /** Every entry may say `shortened`: its text was cut to fit one reply; the app keeps it whole. */
--export type AgentReadEntry = AgentReadEntryBody & { shortened?: true; itemId?: string }
-+export type AgentReadEntry = AgentReadEntryBody & {
-+  shortened?: true
-+  itemId?: string
-+  /** Included with IDs: native input authority, not the model's user/assistant role. */
-+  interaction?:
-+    | { kind: 'owner'; requestId: string }
-+    | { kind: 'answer'; requestId: string; completionId?: string }
-+    | { kind: 'internal' }
-+}
- 
- type AgentReadEntryBody =
-   /** `tools`: the tool calls a transcript message made, folded into its one entry. */
-diff --git a/src/shared/rpc-contract/orchestration/orchestration-worker-start-params.ts b/src/shared/rpc-contract/orchestration/orchestration-worker-start-params.ts
-index 738ce2c237efe0618157d7f33dd9330ed7d62771..90db569a913d313ef000dfcd1f0ddaccdfdd591c 100644
---- a/src/shared/rpc-contract/orchestration/orchestration-worker-start-params.ts
-+++ b/src/shared/rpc-contract/orchestration/orchestration-worker-start-params.ts
-@@ -36,6 +36,8 @@ export const WorkerStartParams = lazyZodSchema(() =>
-       effort: OptionalWorkerLaunchPreference,
-       retryOf: OptionalString,
-       timeoutMs: OptionalFiniteNumber,
-+      /** Return durable acceptance before setup and readiness. */
-+      background: z.boolean().optional(),
-       devMode: z.boolean().optional(),
-       /** What the creator started this worker for (`bot-item:<uid>`), checked by its owner before the
-        *  start and kept on the Dispatch; opaque to orchestration. */
 diff --git a/src/main/runtime/rpc/methods/orchestration/worker/start/readiness/placed-worker-readiness.ts b/src/main/runtime/rpc/methods/orchestration/worker/start/readiness/placed-worker-readiness.ts
-index 8e61cb5..2c2efbe 100644
+index 8e61cb57a..2c2efbee1 100644
 --- a/src/main/runtime/rpc/methods/orchestration/worker/start/readiness/placed-worker-readiness.ts
 +++ b/src/main/runtime/rpc/methods/orchestration/worker/start/readiness/placed-worker-readiness.ts
 @@ -40,7 +40,7 @@ export async function handOverWhenReady(
@@ -2195,61 +2076,8 @@ index 8e61cb5..2c2efbe 100644
      }
    })
  }
-diff --git a/src/main/runtime/rpc/methods/orchestration/worker/start/readiness/worker-start-background-readiness.ts b/src/main/runtime/rpc/methods/orchestration/worker/start/readiness/worker-start-background-readiness.ts
-index 9c8525d..7c8358d 100644
---- a/src/main/runtime/rpc/methods/orchestration/worker/start/readiness/worker-start-background-readiness.ts
-+++ b/src/main/runtime/rpc/methods/orchestration/worker/start/readiness/worker-start-background-readiness.ts
-@@ -92,6 +92,8 @@ export type AwaitingWorkerStart = {
-   handOver: (ready: RuntimeTerminalWait | Awaited<ReturnType<StructuredSetupWait>>) => Promise<void>
-   /** Records the terminal as this worker's own, as a hand-over does first. */
-   bindTerminal: () => void
-+  /** Publishes the outcome after the wait settled a failure and kept its terminal open. */
-+  onSettled: (worker: ReturnType<OrchestrationDb['failWorkerStart']>) => void | Promise<void>
-   /** Fails the start as the caller's own failure would. */
-   fail: (error: unknown, failedStage: string) => Promise<void>
- }
-@@ -142,7 +144,7 @@ async function watch(start: AwaitingWorkerStart, signal: AbortSignal, clock: Rea
-   const expire = async () => {
-     await (clock.setupFailed()
-       ? start.fail(new Error('Setup failed, so its agent never started.'), 'setup_wait')
--      : failNeverReady(start))
-+      : failNeverReady(start, awaiting))
-   }
-   try {
-     let blocked = start.blockedReason
-@@ -290,11 +292,10 @@ function readyClock(setupEnd: SetupEndWatch | null, launchedAt: number): ReadyCl
- }
- 
- /** Ten minutes on, the start fails once with what its screen shows; the terminal stays for a look. */
--async function failNeverReady(start: AwaitingWorkerStart): Promise<void> {
-+async function failNeverReady(start: AwaitingWorkerStart, awaiting: () => boolean): Promise<void> {
-   const { runtime, db, dispatchId, terminalHandle } = start
-   const screen = await readWorkerStartScreen(runtime, terminalHandle)
--  const worker = db.getWorkerDispatch(dispatchId)
--  if (worker?.state !== 'starting' || worker.stage !== WORKER_AWAITING_AGENT_STAGE) {
-+  if (!awaiting()) {
-     return
-   }
-   // The terminal stays open, so worker-release must find it as this worker's to close it.
-@@ -308,9 +309,13 @@ async function failNeverReady(start: AwaitingWorkerStart): Promise<void> {
-     'agent_readiness',
-     `Its agent wasn't ready within ${deadlineText()}, so Orca never typed its brief.`
-   )
--  reportNeverReadyWorkerStart(db, failed, screen, (handle, type) =>
--    runtime.notifyMessageArrived(handle, type)
--  )
-+  try {
-+    reportNeverReadyWorkerStart(db, failed, screen, (handle, type) =>
-+      runtime.notifyMessageArrived(handle, type)
-+    )
-+  } finally {
-+    await start.onSettled(failed)
-+  }
- }
- 
- /** Whether the pane still shows a screen only a person can answer: one tail read, no waiter kept. */
 diff --git a/src/main/runtime/rpc/methods/orchestration/worker/start/readiness/worker-start-background-readiness.test.ts b/src/main/runtime/rpc/methods/orchestration/worker/start/readiness/worker-start-background-readiness.test.ts
-index 64a7e0f..ca8d16f 100644
+index 64a7e0f30..ca8d16f12 100644
 --- a/src/main/runtime/rpc/methods/orchestration/worker/start/readiness/worker-start-background-readiness.test.ts
 +++ b/src/main/runtime/rpc/methods/orchestration/worker/start/readiness/worker-start-background-readiness.test.ts
 @@ -13,6 +13,8 @@ import {
@@ -2322,3 +2150,203 @@ index 64a7e0f..ca8d16f 100644
    })
  
    it('never binds a process that replaced the one the start created', async () => {
+diff --git a/src/main/runtime/rpc/methods/orchestration/worker/start/readiness/worker-start-background-readiness.ts b/src/main/runtime/rpc/methods/orchestration/worker/start/readiness/worker-start-background-readiness.ts
+index 9c8525d51..7c8358dd6 100644
+--- a/src/main/runtime/rpc/methods/orchestration/worker/start/readiness/worker-start-background-readiness.ts
++++ b/src/main/runtime/rpc/methods/orchestration/worker/start/readiness/worker-start-background-readiness.ts
+@@ -92,6 +92,8 @@ export type AwaitingWorkerStart = {
+   handOver: (ready: RuntimeTerminalWait | Awaited<ReturnType<StructuredSetupWait>>) => Promise<void>
+   /** Records the terminal as this worker's own, as a hand-over does first. */
+   bindTerminal: () => void
++  /** Publishes the outcome after the wait settled a failure and kept its terminal open. */
++  onSettled: (worker: ReturnType<OrchestrationDb['failWorkerStart']>) => void | Promise<void>
+   /** Fails the start as the caller's own failure would. */
+   fail: (error: unknown, failedStage: string) => Promise<void>
+ }
+@@ -142,7 +144,7 @@ async function watch(start: AwaitingWorkerStart, signal: AbortSignal, clock: Rea
+   const expire = async () => {
+     await (clock.setupFailed()
+       ? start.fail(new Error('Setup failed, so its agent never started.'), 'setup_wait')
+-      : failNeverReady(start))
++      : failNeverReady(start, awaiting))
+   }
+   try {
+     let blocked = start.blockedReason
+@@ -290,11 +292,10 @@ function readyClock(setupEnd: SetupEndWatch | null, launchedAt: number): ReadyCl
+ }
+ 
+ /** Ten minutes on, the start fails once with what its screen shows; the terminal stays for a look. */
+-async function failNeverReady(start: AwaitingWorkerStart): Promise<void> {
++async function failNeverReady(start: AwaitingWorkerStart, awaiting: () => boolean): Promise<void> {
+   const { runtime, db, dispatchId, terminalHandle } = start
+   const screen = await readWorkerStartScreen(runtime, terminalHandle)
+-  const worker = db.getWorkerDispatch(dispatchId)
+-  if (worker?.state !== 'starting' || worker.stage !== WORKER_AWAITING_AGENT_STAGE) {
++  if (!awaiting()) {
+     return
+   }
+   // The terminal stays open, so worker-release must find it as this worker's to close it.
+@@ -308,9 +309,13 @@ async function failNeverReady(start: AwaitingWorkerStart): Promise<void> {
+     'agent_readiness',
+     `Its agent wasn't ready within ${deadlineText()}, so Orca never typed its brief.`
+   )
+-  reportNeverReadyWorkerStart(db, failed, screen, (handle, type) =>
+-    runtime.notifyMessageArrived(handle, type)
+-  )
++  try {
++    reportNeverReadyWorkerStart(db, failed, screen, (handle, type) =>
++      runtime.notifyMessageArrived(handle, type)
++    )
++  } finally {
++    await start.onSettled(failed)
++  }
+ }
+ 
+ /** Whether the pane still shows a screen only a person can answer: one tail read, no waiter kept. */
+diff --git a/src/main/runtime/rpc/methods/orchestration/worker/start/worker-question-link.ts b/src/main/runtime/rpc/methods/orchestration/worker/start/worker-question-link.ts
+index a4bd30a17..98204862d 100644
+--- a/src/main/runtime/rpc/methods/orchestration/worker/start/worker-question-link.ts
++++ b/src/main/runtime/rpc/methods/orchestration/worker/start/worker-question-link.ts
+@@ -30,7 +30,7 @@ export function prepareWorkerQuestionLink(
+   params: WorkerStartInput,
+   caller: OrchestrationCallerIdentity | null
+ ) {
+-  const questionLink =
++  let questionLink =
+     params.forQuestion !== undefined
+       ? linkWorkerToQuestion(db, params.forQuestion, caller, params.on !== undefined)
+       : undefined
+@@ -39,6 +39,11 @@ export function prepareWorkerQuestionLink(
+   const reminder = params.forQuestion === undefined ? openQuestionReminder(db, caller) : undefined
+   return {
+     linkedParams,
++    takeAcceptedQuestion: () => {
++      if (questionLink?.linked && questionLink.take) {
++        questionLink = questionLink.take(true)
++      }
++    },
+     withLink: <T>(started: T): T =>
+       withOpenQuestion(reminder, withQuestionLink(questionLink, started))
+   }
+diff --git a/src/main/runtime/rpc/methods/orchestration/worker/stop/single-worker-stop.ts b/src/main/runtime/rpc/methods/orchestration/worker/stop/single-worker-stop.ts
+index b5831e092..4fc8ebc98 100644
+--- a/src/main/runtime/rpc/methods/orchestration/worker/stop/single-worker-stop.ts
++++ b/src/main/runtime/rpc/methods/orchestration/worker/stop/single-worker-stop.ts
+@@ -149,6 +149,17 @@ export async function stopSingleWorker(
+     }
+   }
+   const handle = begun.worker.agent_terminal_handle
++  if (!handle && JSON.parse(begun.worker.start_options)?.background === true) {
++    // Durable stop fence: the launch owner checks it before task delivery and retires
++    // any resources still being placed. Acceptance is not proof of process exit.
++    return {
++      dispatchId,
++      state: 'stopping',
++      alreadySettled: false,
++      processAction: 'none',
++      warning: 'Cancellation accepted; launch cleanup is still pending. Inspect worker-show.'
++    }
++  }
+   if (!handle) {
+     return unknownReceipt(
+       dispatchId,
+diff --git a/src/main/runtime/rpc/methods/orchestration/worker/worker-start-method.ts b/src/main/runtime/rpc/methods/orchestration/worker/worker-start-method.ts
+index c04c659ad..8aff0bc1f 100644
+--- a/src/main/runtime/rpc/methods/orchestration/worker/worker-start-method.ts
++++ b/src/main/runtime/rpc/methods/orchestration/worker/worker-start-method.ts
+@@ -58,7 +58,25 @@ export const ORCHESTRATION_WORKER_START_METHODS = [
+     requires: ['accounts'],
+     permission: 'workspace',
+     params: WorkerStartParams,
+-    handler: async (params, ctx) => startWorker(params, ctx)
++    handler: async (params, ctx) => {
++      if (!params.background) return startWorker(params, ctx)
++      if (params.on) {
++        throw new OrchestrationError(
++          'invalid_argument',
++          '--background supports local workers only. No effects were applied.',
++          { effectsApplied: false }
++        )
++      }
++      let accept!: (receipt: unknown) => void
++      const accepted = new Promise<unknown>((resolve) => {
++        accept = resolve
++      })
++      const work = startWorker(params, ctx, undefined, accept)
++      // The runtime owns the launch after admission, including its normal failure/cleanup path.
++      // Shutdown drains it; restart inspection uses the persisted Dispatch, never a second launch.
++      ctx.runtime.trackBackgroundWorkerStart(work)
++      return Promise.race([accepted, work])
++    }
+   })
+ ]
+ 
+@@ -66,7 +84,8 @@ export const ORCHESTRATION_WORKER_START_METHODS = [
+ export async function startWorker(
+   startParams: z.infer<typeof WorkerStartParams>,
+   ctx: WorkerStartContext,
+-  startFollowUp?: WorkerFollowUp
++  startFollowUp?: WorkerFollowUp,
++  onAccepted?: (receipt: unknown) => void
+ ): Promise<unknown> {
+   const { runtime, orchestrationMutation, orchestrationCaller } = ctx
+   if (startParams.origin !== undefined && startParams.on) {
+@@ -93,7 +112,7 @@ export async function startWorker(
+   const { params, followUp, coordinator, bindRun, helperCreator, taskDeps, existingTask, withRun } =
+     prepared
+   const db = runtime.getOrchestrationDb()
+-  const { linkedParams, withLink } = prepareWorkerQuestionLink(db, params, coordinator)
++  const { linkedParams, takeAcceptedQuestion, withLink } = prepareWorkerQuestionLink(db, params, coordinator)
+   const { mode, chatLineage } = decideStartMode(runtime, db, params, orchestrationCaller, followUp)
+   if (params.on) {
+     // Remote workers are terminal-only; carry the mode receipt to explain structured-preference fallback.
+@@ -128,7 +147,14 @@ export async function startWorker(
+     parentPermission,
+     chatLineage,
+     helperCreator,
+-    followUp
++    followUp,
++    onAccepted: onAccepted
++      ? (receipt) => {
++          // The accepted Dispatch now exists. Record the take once, before reporting the link.
++          takeAcceptedQuestion()
++          onAccepted(withLink(withRun(receipt)))
++        }
++      : undefined
+   })
+   await stopHelperAfterStart(runtime, receipt, orchestrationMutation)
+   const note = { itemUid: checked?.itemUid, chatLineage, terminal: params.terminal }
+diff --git a/src/shared/agent-conversations/agent-conversation-contracts.ts b/src/shared/agent-conversations/agent-conversation-contracts.ts
+index 4e5b42abd..d8df46a2e 100644
+--- a/src/shared/agent-conversations/agent-conversation-contracts.ts
++++ b/src/shared/agent-conversations/agent-conversation-contracts.ts
+@@ -39,7 +39,15 @@ export type AgentShowResult = {
+ export type AgentReadTool = { name: string; state?: string }
+ 
+ /** Every entry may say `shortened`: its text was cut to fit one reply; the app keeps it whole. */
+-export type AgentReadEntry = AgentReadEntryBody & { shortened?: true; itemId?: string }
++export type AgentReadEntry = AgentReadEntryBody & {
++  shortened?: true
++  itemId?: string
++  /** Included with IDs: native input authority, not the model's user/assistant role. */
++  interaction?:
++    | { kind: 'owner'; requestId: string }
++    | { kind: 'answer'; requestId: string; completionId?: string }
++    | { kind: 'internal' }
++}
+ 
+ type AgentReadEntryBody =
+   /** `tools`: the tool calls a transcript message made, folded into its one entry. */
+diff --git a/src/shared/rpc-contract/orchestration/orchestration-worker-start-params.ts b/src/shared/rpc-contract/orchestration/orchestration-worker-start-params.ts
+index 738ce2c23..90db569a9 100644
+--- a/src/shared/rpc-contract/orchestration/orchestration-worker-start-params.ts
++++ b/src/shared/rpc-contract/orchestration/orchestration-worker-start-params.ts
+@@ -36,6 +36,8 @@ export const WorkerStartParams = lazyZodSchema(() =>
+       effort: OptionalWorkerLaunchPreference,
+       retryOf: OptionalString,
+       timeoutMs: OptionalFiniteNumber,
++      /** Return durable acceptance before setup and readiness. */
++      background: z.boolean().optional(),
+       devMode: z.boolean().optional(),
+       /** What the creator started this worker for (`bot-item:<uid>`), checked by its owner before the
+        *  start and kept on the Dispatch; opaque to orchestration. */

@@ -1,15 +1,16 @@
 diff --git a/src/cli/bots/bot-handler-groups.ts b/src/cli/bots/bot-handler-groups.ts
-index 85929c303280c623c520d8e3f497cb5ba4d1ccdc..b7b7e3447ae5884aca181cf8b8c71909232c128b 100644
+index c099facd7..6fad7d846 100644
 --- a/src/cli/bots/bot-handler-groups.ts
 +++ b/src/cli/bots/bot-handler-groups.ts
-@@ -3,7 +3,15 @@ import type { HandlerGroup } from '../dispatch/handler-group-manifest'
+@@ -3,7 +3,16 @@ import type { HandlerGroup } from '../dispatch/handler-group-manifest'
  export const BOT_HANDLER_GROUPS: HandlerGroup[] = [
    {
      name: 'bot',
--    keys: ['bot list', 'bot chats', 'bot send', 'bot new-chat', 'bot memory forget'],
+-    keys: ['bot list', 'bot chats', 'bot chats open', 'bot send', 'bot new-chat', 'bot memory forget'],
 +    keys: [
 +      'bot list',
 +      'bot chats',
++      'bot chats open',
 +      'bot send',
 +      'bot voice-ready',
 +      'bot voice-task',
@@ -20,7 +21,7 @@ index 85929c303280c623c520d8e3f497cb5ba4d1ccdc..b7b7e3447ae5884aca181cf8b8c71909
    },
    {
 diff --git a/src/cli/bots/bot.ts b/src/cli/bots/bot.ts
-index b3e97cee76ef8f38309b386942f24936a9f966f8..bc26e2c396d6bdf7d5fd3d892f06eb060775c582 100644
+index d08f9670e..ad631b0bc 100644
 --- a/src/cli/bots/bot.ts
 +++ b/src/cli/bots/bot.ts
 @@ -84,17 +84,45 @@ export async function findBot(
@@ -77,7 +78,7 @@ index b3e97cee76ef8f38309b386942f24936a9f966f8..bc26e2c396d6bdf7d5fd3d892f06eb06
    },
    'bot new-chat': async ({ flags, client, json }) => {
 diff --git a/src/cli/orchestration/identity/orchestration-compatibility-envelope.test.ts b/src/cli/orchestration/identity/orchestration-compatibility-envelope.test.ts
-index 5e160147..bbb8d997 100644
+index 5e1601470..bbb8d9976 100644
 --- a/src/cli/orchestration/identity/orchestration-compatibility-envelope.test.ts
 +++ b/src/cli/orchestration/identity/orchestration-compatibility-envelope.test.ts
 @@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
@@ -107,7 +108,7 @@ index 5e160147..bbb8d997 100644
 +  )
 +})
 diff --git a/src/cli/orchestration/identity/orchestration-compatibility-envelope.ts b/src/cli/orchestration/identity/orchestration-compatibility-envelope.ts
-index eab83cc0f6fa13a5e5f6651de426d461fb08722f..53eb1496c716910d1cbcb263e2de3209dfe764b2 100644
+index eab83cc0f..53eb1496c 100644
 --- a/src/cli/orchestration/identity/orchestration-compatibility-envelope.ts
 +++ b/src/cli/orchestration/identity/orchestration-compatibility-envelope.ts
 @@ -1,3 +1,4 @@
@@ -124,7 +125,7 @@ index eab83cc0f6fa13a5e5f6651de426d461fb08722f..53eb1496c716910d1cbcb263e2de3209
    ...CONNECTOR_POST_METHOD_NAMES
  ])
 diff --git a/src/cli/specs/bot.ts b/src/cli/specs/bot.ts
-index c865f4d567a081df7f4f5f8e9fc178b50526474e..1c791cb66da5b46d3afc6de57cb885057bff9d57 100644
+index 779a55996..12f032d1c 100644
 --- a/src/cli/specs/bot.ts
 +++ b/src/cli/specs/bot.ts
 @@ -10,12 +10,32 @@ import { SLACK_MARKDOWN, SLACK_MENTION, TEXT_FILE } from './slack'
@@ -163,7 +164,7 @@ index c865f4d567a081df7f4f5f8e9fc178b50526474e..1c791cb66da5b46d3afc6de57cb88505
    {
      path: ['bot', 'create'],
 diff --git a/src/main/bots/bot-chat-session.test.ts b/src/main/bots/bot-chat-session.test.ts
-index 14a5498f..6180f659 100644
+index d6cd4c3d7..db7d79c6f 100644
 --- a/src/main/bots/bot-chat-session.test.ts
 +++ b/src/main/bots/bot-chat-session.test.ts
 @@ -52,7 +52,7 @@ function setup(initial: Bot = makeBot()) {
@@ -186,19 +187,19 @@ index 14a5498f..6180f659 100644
    return {
      chats,
 diff --git a/src/main/bots/bot-preamble.ts b/src/main/bots/bot-preamble.ts
-index cf6bf01ae42a6d1cbf9b9895ff7f965815c7c447..583394a0d5ae8072ecb476ff45f07fb4ea42fdfe 100644
+index 67c246042..c0ce70592 100644
 --- a/src/main/bots/bot-preamble.ts
 +++ b/src/main/bots/bot-preamble.ts
-@@ -16,6 +16,7 @@ export const BOT_ORCA_CLI = process.platform === 'win32' ? 'orca' : '"${ORCA_CLI
+@@ -19,6 +19,7 @@ export const BOT_ORCA_CLI = process.platform === 'win32' ? 'orca' : ORCA_CLI_SHE
  // Which command does which job, ahead of SOUL.md and MEMORY.md so a remembered listing never outranks it.
  // Workflow only: the soul owns style.
  const BOT_TOOLS = [
 +  `- A task requested by a message starting [tohru-desktop:voice]: promptly publish intent with \`${BOT_ORCA_CLI} bot voice-task --task <stable-id> --sequence 1 --kind ack --text "<short intent>" --json\` before doing slow work. Save its returned request ID. Publish confirmed milestones with the same task ID, increasing --sequence, --request <saved-id>, --kind progress and short --text. Use done only after verifying success, failed for a confirmed failure, or cancelled to retire speech. Never forward tool commentary or raw worker mail. Start long work asynchronously and remain available for owner input; analyze worker results before publishing a completion. Keep the final analyzed answer in shared history. The desktop controls whether updates speak; pending or dispatched is not proof the owner heard them.`,
    'Which command for which job. What a command prints now is current; an earlier listing, MEMORY.md or what you remember can be out of date, so run it again rather than going by them.',
-   `- GitHub, as your owner: read with \`gh issue view\`, \`gh pr view\`, \`gh pr checks\`, \`gh pr diff\`; write with \`gh issue comment\`, \`gh pr comment\`, \`gh issue edit --add-label --add-assignee\`, \`gh pr review --comment --body\`.`,
-   `- Linear, as your owner: \`${BOT_ORCA_CLI} linear issue <ID>\`, \`${BOT_ORCA_CLI} linear search\`, \`${BOT_ORCA_CLI} linear list-issues --assignee me\`; \`${BOT_ORCA_CLI} linear comment add\`, \`${BOT_ORCA_CLI} linear status set\`, \`${BOT_ORCA_CLI} linear assignee set\`, \`${BOT_ORCA_CLI} linear label add\`, \`${BOT_ORCA_CLI} linear create\`.`,
+   // A bot's home is on this computer, so its agent's shell is native Windows here.
+   ...(process.platform === 'win32'
 diff --git a/src/main/bots/desktop-voice-continuations.ts b/src/main/bots/desktop-voice-continuations.ts
-index 71eea150d58ecdf2b46931bf2a5ca84fb8f9e3a6..b2ad2f315e1ed93a4356c819587cb4ec01a22ab3 100644
+index 71eea150d..b2ad2f315 100644
 --- a/src/main/bots/desktop-voice-continuations.ts
 +++ b/src/main/bots/desktop-voice-continuations.ts
 @@ -1,14 +1,16 @@
@@ -506,7 +507,7 @@ index 71eea150d58ecdf2b46931bf2a5ca84fb8f9e3a6..b2ad2f315e1ed93a4356c819587cb4ec
  }
 diff --git a/src/main/bots/desktop-voice-task-delivery.ts b/src/main/bots/desktop-voice-task-delivery.ts
 new file mode 100644
-index 0000000000000000000000000000000000000000..b3b2eb9996c94d213951354c2d6b38612bcf3383
+index 000000000..b3b2eb999
 --- /dev/null
 +++ b/src/main/bots/desktop-voice-task-delivery.ts
 @@ -0,0 +1,32 @@
@@ -544,7 +545,7 @@ index 0000000000000000000000000000000000000000..b3b2eb9996c94d213951354c2d6b3861
 +})
 diff --git a/src/main/bots/desktop-voice-task-queue.test.ts b/src/main/bots/desktop-voice-task-queue.test.ts
 new file mode 100644
-index 0000000000000000000000000000000000000000..e2855396f09096d809b383dbfe7aa03719d49665
+index 000000000..e2855396f
 --- /dev/null
 +++ b/src/main/bots/desktop-voice-task-queue.test.ts
 @@ -0,0 +1,124 @@
@@ -674,7 +675,7 @@ index 0000000000000000000000000000000000000000..e2855396f09096d809b383dbfe7aa037
 +})
 diff --git a/src/main/bots/desktop-voice-task-queue.ts b/src/main/bots/desktop-voice-task-queue.ts
 new file mode 100644
-index 0000000000000000000000000000000000000000..c7715422e3c5e7fcc3fdf7d61349767007f77b83
+index 000000000..c7715422e
 --- /dev/null
 +++ b/src/main/bots/desktop-voice-task-queue.ts
 @@ -0,0 +1,142 @@
@@ -822,7 +823,7 @@ index 0000000000000000000000000000000000000000..c7715422e3c5e7fcc3fdf7d613497670
 +}
 diff --git a/src/main/runtime/rpc/methods/bots-desktop-chat.ts b/src/main/runtime/rpc/methods/bots-desktop-chat.ts
 new file mode 100644
-index 0000000000000000000000000000000000000000..be92b676b073ed72d76e072a9ceb6bf27b5ba3d1
+index 000000000..be92b676b
 --- /dev/null
 +++ b/src/main/runtime/rpc/methods/bots-desktop-chat.ts
 @@ -0,0 +1,63 @@
@@ -891,7 +892,7 @@ index 0000000000000000000000000000000000000000..be92b676b073ed72d76e072a9ceb6bf2
 +})
 diff --git a/src/main/runtime/rpc/methods/bots-voice.ts b/src/main/runtime/rpc/methods/bots-voice.ts
 new file mode 100644
-index 0000000000000000000000000000000000000000..28bbc644bffe0334e43839c0c059ff7b7ff06c5b
+index 000000000..28bbc644b
 --- /dev/null
 +++ b/src/main/runtime/rpc/methods/bots-voice.ts
 @@ -0,0 +1,53 @@
@@ -949,7 +950,7 @@ index 0000000000000000000000000000000000000000..28bbc644bffe0334e43839c0c059ff7b
 +  })
 +]
 diff --git a/src/main/runtime/rpc/methods/bots.ts b/src/main/runtime/rpc/methods/bots.ts
-index 5e87c9c993376b924bfc7aab96875b1a5415b4c3..6a87b8cdc3ad745a009b5a4cf4e4994471e17db3 100644
+index a8bb2b2e8..15a852763 100644
 --- a/src/main/runtime/rpc/methods/bots.ts
 +++ b/src/main/runtime/rpc/methods/bots.ts
 @@ -1,9 +1,9 @@
@@ -1029,7 +1030,7 @@ index 5e87c9c993376b924bfc7aab96875b1a5415b4c3..6a87b8cdc3ad745a009b5a4cf4e49944
      name: 'bots.list',
      permission: 'workspace',
 diff --git a/src/main/runtime/rpc/orchestration/callers/orchestration-session-caller.ts b/src/main/runtime/rpc/orchestration/callers/orchestration-session-caller.ts
-index b43bb9df8b523cde5aecba6680d9de92cf92706e..6778df6db998c9bc3907db361e37f673636d5bce 100644
+index c1974984b..e3ab85088 100644
 --- a/src/main/runtime/rpc/orchestration/callers/orchestration-session-caller.ts
 +++ b/src/main/runtime/rpc/orchestration/callers/orchestration-session-caller.ts
 @@ -1,3 +1,4 @@
@@ -1037,7 +1038,7 @@ index b43bb9df8b523cde5aecba6680d9de92cf92706e..6778df6db998c9bc3907db361e37f673
  /** Resolve session identity before params, compatibility, receipts and dispatch branching; ids identify same-user callers, not credentials.
   * Refuse paired/SSH/WSL claims, provider ids that rotate on /clear, and non-live leases; a released (sleeping) one may act except as NEEDS_RUNNING_AGENT lists. Session identity overrides declarations and maps workers to minted handles/panes.
   * Without session evidence, a declared orca_session_id: may resolve a worker handle; a chat address alone identifies no caller. */
-@@ -63,6 +64,7 @@ const NEEDS_RUNNING_AGENT: ReadonlySet<string> = new Set([
+@@ -65,6 +66,7 @@ const NEEDS_RUNNING_AGENT: ReadonlySet<string> = new Set([
  const SESSION_CALLER_METHODS: ReadonlySet<string> = new Set([
    'automation.create',
    'automation.update',
@@ -1047,7 +1048,7 @@ index b43bb9df8b523cde5aecba6680d9de92cf92706e..6778df6db998c9bc3907db361e37f673
  ])
 diff --git a/src/main/runtime/rpc/orchestration/callers/orchestration-session-voice-caller.test.ts b/src/main/runtime/rpc/orchestration/callers/orchestration-session-voice-caller.test.ts
 new file mode 100644
-index 0000000000000000000000000000000000000000..3eca2ddc37d98d188d029708ec12295eeeffa430
+index 000000000..3eca2ddc3
 --- /dev/null
 +++ b/src/main/runtime/rpc/orchestration/callers/orchestration-session-voice-caller.test.ts
 @@ -0,0 +1,26 @@
@@ -1079,7 +1080,7 @@ index 0000000000000000000000000000000000000000..3eca2ddc37d98d188d029708ec12295e
 +)
 diff --git a/src/shared/bots/bot-voice-methods.ts b/src/shared/bots/bot-voice-methods.ts
 new file mode 100644
-index 0000000000000000000000000000000000000000..1d8b591281120fd67594cb0a9e575a5e70191e43
+index 000000000..1d8b59128
 --- /dev/null
 +++ b/src/shared/bots/bot-voice-methods.ts
 @@ -0,0 +1,2 @@
@@ -1087,7 +1088,7 @@ index 0000000000000000000000000000000000000000..1d8b591281120fd67594cb0a9e575a5e
 +export const BOT_VOICE_SESSION_METHOD_NAMES = ['bots.voice.task', 'bots.voice.ready'] as const
 diff --git a/src/shared/rpc-contract/bot-voice-params.ts b/src/shared/rpc-contract/bot-voice-params.ts
 new file mode 100644
-index 0000000000000000000000000000000000000000..7a0bb299ddeb13960dbe32954af300de29a12553
+index 000000000..7a0bb299d
 --- /dev/null
 +++ b/src/shared/rpc-contract/bot-voice-params.ts
 @@ -0,0 +1,28 @@
@@ -1120,7 +1121,7 @@ index 0000000000000000000000000000000000000000..7a0bb299ddeb13960dbe32954af300de
 +export type DesktopVoiceTask = Omit<z.infer<typeof BotVoiceTask>, 'callerSessionId' | 'request'>
 +export type DesktopVoiceOrigin = z.infer<typeof BotVoiceReady>
 diff --git a/src/shared/rpc-contract/rpc-params-catalog.generated.ts b/src/shared/rpc-contract/rpc-params-catalog.generated.ts
-index 12b9771419b3fd52ff3e642e671925a6ec779acd..8ce98a1ceb3f93ac11d8b57328f682eb5dd6e6d1 100644
+index fe2fe8c4d..25ae9861e 100644
 --- a/src/shared/rpc-contract/rpc-params-catalog.generated.ts
 +++ b/src/shared/rpc-contract/rpc-params-catalog.generated.ts
 @@ -1,7 +1,6 @@
@@ -1131,7 +1132,7 @@ index 12b9771419b3fd52ff3e642e671925a6ec779acd..8ce98a1ceb3f93ac11d8b57328f682eb
  import { AntigravityChatAuthConfigSchema } from '../agent-accounts/antigravity/antigravity-chat-auth-config'
  import { HostAccountLaunchEnvParams } from '../agent-launch/startup/host-account-launch-env'
  import {
-@@ -143,6 +142,7 @@ import {
+@@ -158,6 +157,7 @@ import {
    AutomationRuns,
    AutomationUpdate
  } from './automations/automation-params'
@@ -1139,15 +1140,15 @@ index 12b9771419b3fd52ff3e642e671925a6ec779acd..8ce98a1ceb3f93ac11d8b57328f682eb
  import {
    BotAvatarRead,
    BotAvatarUpload,
-@@ -227,6 +227,7 @@ import {
-   BotChat,
+@@ -252,6 +252,7 @@ import {
+   BotChatOpen,
    BotChatReset,
    BotChatSearch,
 +  BotChatSend,
    BotChatTreeRead,
    BotChats,
    BotChatsOwn,
-@@ -1433,6 +1434,8 @@ export const RPC_PARAMS_BY_METHOD = {
+@@ -1511,6 +1512,8 @@ export const RPC_PARAMS_BY_METHOD = {
    'bots.upNext.seen': BotUpNextSeen,
    'bots.upNext.unseen': null,
    'bots.update': BotUpdate,

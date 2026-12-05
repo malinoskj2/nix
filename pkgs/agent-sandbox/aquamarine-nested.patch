@@ -1,27 +1,3 @@
-diff --git a/src/allocator/GBM.cpp b/src/allocator/GBM.cpp
-index 6f596b7..22e7420 100644
---- a/src/allocator/GBM.cpp
-+++ b/src/allocator/GBM.cpp
-@@ -162,6 +162,9 @@ Aquamarine::CGBMBuffer::CGBMBuffer(const SAllocatorBufferParams& params, Hypruti
-         explicitModifiers = {DRM_FORMAT_MOD_LINEAR};
-     }
- 
-+    // NVIDIA can't allocate linear render targets, so leave the driver to pick its own layout.
-+    std::erase(explicitModifiers, DRM_FORMAT_MOD_LINEAR);
-+
-     uint32_t flags = GBM_BO_USE_RENDERING;
-     if (params.scanout && !MULTIGPU)
-         flags |= GBM_BO_USE_SCANOUT;
-@@ -223,7 +226,8 @@ Aquamarine::CGBMBuffer::CGBMBuffer(const SAllocatorBufferParams& params, Hypruti
-     }
- 
-     attrs.planes   = gbm_bo_get_plane_count(bo);
--    attrs.modifier = modifier;
-+    // An implicit modifier can't be imported back through EGL on NVIDIA; record the real one.
-+    attrs.modifier = modifier == DRM_FORMAT_MOD_INVALID ? gbm_bo_get_modifier(bo) : modifier;
- 
-     for (size_t i = 0; i < (size_t)attrs.planes; ++i) {
-         attrs.strides.at(i) = gbm_bo_get_stride_for_plane(bo, i);
 diff --git a/src/backend/Wayland.cpp b/src/backend/Wayland.cpp
 index 6af7b93..65a4469 100644
 --- a/src/backend/Wayland.cpp
