@@ -194,6 +194,43 @@
                 node ${../pkgs/local-models/test/activation.ts}
                 touch "$out"
               '';
+          agent-sandbox-credential-units =
+            let
+              home = self.nixosConfigurations.home.config.home-manager.users.jesse;
+              unit = name: home.xdg.configFile."systemd/user/agent-sandbox-credentials.${name}".source;
+            in
+            pkgs.runCommand "agent-sandbox-credential-units"
+              {
+                nativeBuildInputs = [ pkgs.systemd ];
+                serviceUnit = unit "service";
+                pathUnit = unit "path";
+                timerUnit = unit "timer";
+              }
+              ''
+                export XDG_RUNTIME_DIR="$TMPDIR/runtime"
+                mkdir -m700 "$XDG_RUNTIME_DIR" units
+                cp "$serviceUnit" units/agent-sandbox-credentials.service
+                cp "$pathUnit" units/agent-sandbox-credentials.path
+                cp "$timerUnit" units/agent-sandbox-credentials.timer
+                for target in basic.target shutdown.target paths.target timers.target; do
+                  printf '[Unit]\nDescription=Verification fixture\nDefaultDependencies=no\n' >"units/$target"
+                done
+                SYSTEMD_LOG_TARGET=console SYSTEMD_UNIT_PATH="$PWD/units" systemd-analyze --user verify \
+                  units/agent-sandbox-credentials.service units/agent-sandbox-credentials.path units/agent-sandbox-credentials.timer
+                if grep -E '^OnUnit(In)?[Aa]ctiveSec=' units/agent-sandbox-credentials.timer; then
+                  echo "the credential timer must not depend on the service's last run" >&2
+                  exit 1
+                fi
+                calendar=$(sed -n 's/^OnCalendar=//p' units/agent-sandbox-credentials.timer)
+                [[ -n $calendar ]]
+                TZ=UTC systemd-analyze calendar --iterations=3 --base-time=@0 "$calendar" >elapses
+                grep -q 'Next elapse: .* 00:05:00 UTC' elapses
+                grep -q 'Iteration #3: .* 00:15:00 UTC' elapses
+                for setting in TimeoutStartSec MemoryMax CPUQuota; do
+                  grep -q "^$setting=" units/agent-sandbox-credentials.service
+                done
+                touch "$out"
+              '';
           council = self'.packages.council.tests.council;
           qwen-prompt = self'.packages.qwen-prompt.tests.launchers;
           agent-sandbox-node = self'.packages.agent-sandbox.nodeTests;

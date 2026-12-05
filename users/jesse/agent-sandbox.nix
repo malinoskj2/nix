@@ -79,12 +79,18 @@ in
       };
 
       # Running sandboxes pick up a host sign-in or refresh, and the timer repairs a sandbox
-      # whose own refresh failed after the host's last change.
+      # whose own refresh failed after the host's last change. It reads files sandboxes write,
+      # so it runs bounded.
       systemd.user.services.agent-sandbox-credentials = {
         Unit.Description = "Give the agent sandboxes the host's Claude login";
         Service = {
           Type = "oneshot";
           ExecStart = lib.getExe' package "agent-sandbox-sync-credentials";
+          TimeoutStartSec = "1min";
+          MemoryMax = "128M";
+          CPUQuota = "50%";
+          TasksMax = 32;
+          Nice = 10;
         };
       };
 
@@ -96,10 +102,9 @@ in
 
       systemd.user.timers.agent-sandbox-credentials = {
         Unit.Description = "Repair the agent sandboxes' Claude logins";
-        Timer = {
-          OnActiveSec = "1min";
-          OnUnitActiveSec = "5min";
-        };
+        # A calendar schedule keeps firing after a failed run, unlike one counted from the
+        # service's last activation.
+        Timer.OnCalendar = "*:0/5";
         Install.WantedBy = [ "timers.target" ];
       };
 

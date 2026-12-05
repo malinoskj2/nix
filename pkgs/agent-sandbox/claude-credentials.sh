@@ -17,40 +17,97 @@ claude_credentials_times() {
   printf '%s %s\n' "$exp" "$deadline"
 }
 
+# Takes one of Claude Code's OAuth refresh locks, which are proper-lockfile directories: a holder
+# touches its lock every 5 seconds, so one untouched for a minute is stale and may be taken over.
+take_claude_lock() {
+  local lock=$1 mtime
+  mkdir -- "$lock" 2>/dev/null && return 0
+  [[ -d $lock && ! -L $lock ]] || return 1
+  mtime=$(stat -c %Y -- "$lock" 2>/dev/null) || return 1
+  (($(date +%s) - mtime > 60)) || return 1
+  rmdir -- "$lock" 2>/dev/null && mkdir -- "$lock" 2>/dev/null
+}
+
+claude_credentials_fingerprint() {
+  stat -c '%F:%d:%i:%s:%.9Y:%.9Z' -- .credentials.json 2>/dev/null || echo missing
+}
+
+# Copies a file into private staging for parsing, without following a symlink or blocking on a
+# FIFO, and only when it is a regular file of at most 64 KiB.
+copy_small_file() {
+  local file=$1 out=$2 size
+  [[ $(stat -c %F -- "$file" 2>/dev/null) == 'regular file' ]] || return 1
+  dd if="$file" of="$out" iflag=nofollow,nonblock bs=65537 count=1 status=none 2>/dev/null || return 1
+  size=$(stat -c %s -- "$out") || return 1
+  ((size <= 65536))
+}
+
 # Gives a sandbox home the host's Claude login when the host's is usable and the sandbox's is
 # missing, unusable (a failed refresh writes expiresAt 0) or expires sooner. A newer file alone
 # proves nothing: a sandbox whose refresh failed rewrites its own copy after the host signs in.
-# The copy is staged outside the sandbox home and renamed in from a directory the sandbox cannot
-# swap out from under it.
+#
+# Only one snapshot of the host file is checked and installed, so a host refresh mid-sync can't
+# slip in a half-written or expired file. Holding the sandbox Claude's refresh locks keeps it from
+# refreshing meanwhile, and the sandbox file is compared again just before the swap in case
+# anything else wrote it; a busy or changed sandbox waits for the next run. The snapshot is renamed
+# in, never copied across filesystems, from a directory the sandbox cannot swap out from under it.
 sync_claude_credentials() {
   local src=$1 home=$2 staging=$3
-  [[ -f $src ]] || return 0
+  [[ -e $src ]] || return 0
   (
+    refuse() {
+      echo "agent-sandbox: refusing $1" >&2
+      exit 1
+    }
     cd -P -- "$home" || exit 1
     root=$PWD
-    [[ -d .claude ]] || exit 0
+    if [[ -L .claude ]]; then
+      refuse "symlink $home/.claude"
+    elif [[ ! -e .claude ]]; then
+      exit 0
+    elif [[ ! -d .claude ]]; then
+      refuse "non-directory $home/.claude"
+    fi
     if ! cd -P .claude || [[ $PWD != "$root/.claude" ]]; then
-      echo "agent-sandbox: refusing symlink $home/.claude" >&2
-      exit 1
+      refuse "symlink $home/.claude"
     fi
     if [[ -L .credentials.json ]]; then
-      echo "agent-sandbox: refusing symlink $home/.claude/.credentials.json" >&2
-      exit 1
+      refuse "symlink $home/.claude/.credentials.json"
+    fi
+    mkdir -m 700 -- "$staging" 2>/dev/null || true
+    if [[ -L $staging || ! -d $staging || $(stat -c %u -- "$staging") != "$(id -u)" ]]; then
+      refuse "staging directory $staging"
+    fi
+    chmod 700 -- "$staging" || exit 1
+    snapshot='' seen='' locks=()
+    trap 'rm -f -- ${snapshot:+"$snapshot"} ${seen:+"$seen"}; for lock in "${locks[@]}"; do rmdir -- "$lock" 2>/dev/null || true; done' EXIT
+    trap 'exit 1' HUP INT TERM
+    snapshot=$(mktemp -p "$staging" credentials.XXXXXXXX) || exit 1
+    seen=$(mktemp -p "$staging" sandbox.XXXXXXXX) || exit 1
+    if ! copy_small_file "$src" "$snapshot"; then
+      echo "agent-sandbox: skipping the host's Claude login: not a regular file of at most 64 KiB" >&2
+      exit 0
     fi
     now=$(($(date +%s) * 1000))
-    read -r src_exp src_deadline < <(claude_credentials_times "$src")
+    read -r src_exp src_deadline < <(claude_credentials_times "$snapshot")
     ((src_exp > 0 && src_deadline > now)) || exit 0
-    if [[ -e .credentials.json ]]; then
-      read -r dst_exp dst_deadline < <(claude_credentials_times .credentials.json)
+    for lock in .oauth_refresh.lock "$root/.claude.lock"; do
+      if ! take_claude_lock "$lock"; then
+        exit 0
+      fi
+      locks+=("$lock")
+    done
+    before=$(claude_credentials_fingerprint)
+    if [[ $before != missing ]]; then
+      if ! copy_small_file .credentials.json "$seen"; then
+        refuse "$home/.claude/.credentials.json: not a regular file of at most 64 KiB"
+      fi
+      read -r dst_exp dst_deadline < <(claude_credentials_times "$seen")
       if ((dst_exp > 0 && dst_deadline > now && dst_exp >= src_exp)); then
         exit 0
       fi
     fi
-    mkdir -m 700 -- "$staging" 2>/dev/null || [[ -d $staging ]]
-    tmp=$(mktemp -p "$staging" credentials.XXXXXXXX)
-    if ! cp -- "$src" "$tmp" || ! mv -fT -- "$tmp" .credentials.json; then
-      rm -f -- "$tmp"
-      exit 1
-    fi
+    [[ $(claude_credentials_fingerprint) == "$before" ]] || exit 0
+    mv --no-copy -fT -- "$snapshot" .credentials.json || exit 1
   )
 }

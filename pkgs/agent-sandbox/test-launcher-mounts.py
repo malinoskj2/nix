@@ -7,6 +7,7 @@ then made unwritable by permissions, which stand in for the mounts, and Git runs
 
 import json
 import os
+import shutil
 from pathlib import Path
 from socket import AF_UNIX, create_server
 import stat
@@ -791,6 +792,204 @@ require('node:module').syncBuiltinESMExports()
             with self.subTest(path=path):
                 self.assertEqual(json.loads(path.read_text())["claudeAiOauth"]["accessToken"], token)
         self.assertFalse((data / "steam-workspaces/empty/home/.claude").exists())
+
+    def run_sync(self, stubs=None):
+        env = dict(self.env)
+        if stubs:
+            stub_dir = self.root / "sync-stubs"
+            stub_dir.mkdir(exist_ok=True)
+            for name, body in stubs.items():
+                (stub_dir / name).write_text(body)
+                (stub_dir / name).chmod(0o755)
+            env["PATH"] = f"{stub_dir}:{env['PATH']}"
+        result = subprocess.run(
+            [
+                "bash",
+                "-o",
+                "errexit",
+                "-o",
+                "nounset",
+                "-o",
+                "pipefail",
+                str(HERE / "agent-sandbox-sync-credentials.sh"),
+            ],
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=60,
+        )
+        self.assertNotIn("access-", result.stdout + result.stderr)
+        self.assertNotIn("refresh-", result.stdout + result.stderr)
+        return result
+
+    def sync_case(self):
+        now = int(time.time() * 1000)
+        host = self.home / ".claude/.credentials.json"
+        sandbox = self.sandbox_home / ".claude/.credentials.json"
+        self.write_credentials(host, "host", now + 8 * 3_600_000, time.time() - 3600)
+        self.write_credentials(sandbox, "sandbox", 0, time.time())
+        return host, sandbox
+
+    def token(self, path):
+        return json.loads(path.read_text())["claudeAiOauth"]["accessToken"]
+
+    def test_claude_login_sync_waits_for_a_sandbox_refresh_in_progress(self):
+        for lock in (self.sandbox_home / ".claude/.oauth_refresh.lock", self.sandbox_home / ".claude.lock"):
+            with self.subTest(lock=lock.name):
+                _, sandbox = self.sync_case()
+                lock.mkdir()
+                result = self.run_sync()
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(self.token(sandbox), "access-sandbox")
+                self.assertTrue(lock.is_dir())
+                stale = time.time() - 120
+                os.utime(lock, (stale, stale))
+                result = self.run_sync()
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(self.token(sandbox), "access-host")
+                self.assertFalse(lock.exists())
+                self.assertFalse((self.sandbox_home / ".claude/.oauth_refresh.lock").exists())
+                self.assertFalse((self.sandbox_home / ".claude.lock").exists())
+
+    def dd_stub(self, source, before="", after=""):
+        """A dd that runs `before` and `after` around reading `source`."""
+        return f"""#!{sys.executable}
+import os, subprocess, sys
+hit = "if=" + {source!r} in sys.argv
+if hit:
+    exec({before!r})
+result = subprocess.run([{shutil.which("dd")!r}, *sys.argv[1:]])
+if hit:
+    exec({after!r})
+sys.exit(result.returncode)
+"""
+
+    def test_claude_login_sync_keeps_a_login_the_sandbox_writes_meanwhile(self):
+        _, sandbox = self.sync_case()
+        refreshed = json.dumps(
+            {"claudeAiOauth": {"accessToken": "access-refreshed", "refreshToken": "refresh-refreshed", "expiresAt": 1}}
+        )
+        write = (
+            f"open('.credentials.json.new', 'w').write({refreshed!r}); "
+            "os.rename('.credentials.json.new', '.credentials.json')"
+        )
+        result = self.run_sync({"dd": self.dd_stub(".credentials.json", after=write)})
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.token(sandbox), "access-refreshed")
+        self.assertFalse((self.sandbox_home / ".claude/.oauth_refresh.lock").exists())
+        self.assertEqual(list((self.home / ".local/share/agent-sandbox/credential-staging").iterdir()), [])
+
+    def test_claude_login_sync_installs_only_the_checked_host_snapshot(self):
+        now = int(time.time() * 1000)
+        expired = json.dumps(
+            {"claudeAiOauth": {"accessToken": "access-late", "expiresAt": now - 7_200_000, "refreshTokenExpiresAt": 1}}
+        )
+        partial = '{"claudeAiOauth": {"accessToken": "access-late", "expiresAt": '
+        for when, late in (("before", expired), ("before", partial), ("after", expired)):
+            with self.subTest(when=when, late=late[-20:]):
+                host, sandbox = self.sync_case()
+                original = host.read_text()
+                rewrite = f"open({str(host)!r}, 'w').write({late!r})"
+                stub = self.dd_stub(str(host), **{when: rewrite})
+                result = self.run_sync({"dd": stub})
+                self.assertEqual(result.returncode, 0, result.stderr)
+                if when == "before":
+                    self.assertEqual(self.token(sandbox), "access-sandbox")
+                else:
+                    self.assertEqual(sandbox.read_text(), original)
+
+    def test_claude_login_sync_refuses_unsafe_sandbox_files_and_continues(self):
+        data = self.home / ".local/share/agent-sandbox"
+        steam = data / "steam-workspaces/abc/home/.claude/.credentials.json"
+        outside = self.home / "outside-sandbox"
+        swap = (
+            f"if os.getcwd() == {str(self.sandbox_home / '.claude')!r}:\n"
+            "    os.remove('.credentials.json')\n"
+            f"    os.symlink({str(outside)!r}, '.credentials.json')"
+        )
+        cases = {
+            "fifo": lambda path: os.mkfifo(path),
+            "oversized": lambda path: path.write_text(" " * 70_000 + "{}"),
+            "symlink swap": None,
+        }
+        for name, make in cases.items():
+            with self.subTest(name):
+                host, sandbox = self.sync_case()
+                self.write_credentials(steam, "steam", 0, time.time())
+                outside.write_text("outside\n")
+                stubs = None
+                if make is None:
+                    stubs = {"dd": self.dd_stub(".credentials.json", before=swap)}
+                else:
+                    sandbox.unlink()
+                    make(sandbox)
+                start = time.monotonic()
+                result = self.run_sync(stubs)
+                self.assertLess(time.monotonic() - start, 30)
+                self.assertEqual(result.returncode, 1, result.stderr)
+                self.assertIn(f"refusing {self.sandbox_home}/.claude", result.stderr)
+                self.assertEqual(self.token(steam), "access-host")
+                self.assertEqual(outside.read_text(), "outside\n")
+                if make is not None:
+                    self.assertFalse(sandbox.is_symlink())
+                    self.assertNotEqual(sandbox.stat().st_size, host.stat().st_size)
+                sandbox.unlink()
+                self.assertEqual(list((data / "credential-staging").iterdir()), [])
+                self.assertFalse((self.sandbox_home / ".claude/.oauth_refresh.lock").exists())
+
+    def test_claude_login_sync_refuses_a_symlinked_claude_directory(self):
+        host, _ = self.sync_case()
+        claude = self.sandbox_home / ".claude"
+        (claude / ".credentials.json").unlink()
+        claude.rmdir()
+        for target in (self.home / "missing", host):
+            with self.subTest(target=target.name):
+                claude.symlink_to(target)
+                result = self.run_sync()
+                self.assertEqual(result.returncode, 1, result.stderr)
+                self.assertIn(f"refusing symlink {claude}", result.stderr)
+                claude.unlink()
+
+    def test_claude_login_sync_refuses_a_symlinked_staging_directory(self):
+        _, sandbox = self.sync_case()
+        alias = self.root / "staging-alias"
+        alias.mkdir()
+        (self.home / ".local/share/agent-sandbox/credential-staging").symlink_to(alias, target_is_directory=True)
+        result = self.run_sync()
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertIn("refusing staging directory", result.stderr)
+        self.assertEqual(self.token(sandbox), "access-sandbox")
+        self.assertEqual(list(alias.iterdir()), [])
+
+    def test_claude_login_sync_tightens_an_existing_staging_directory(self):
+        _, sandbox = self.sync_case()
+        staging = self.home / ".local/share/agent-sandbox/credential-staging"
+        staging.mkdir()
+        staging.chmod(0o755)
+        result = self.run_sync()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(stat.S_IMODE(staging.stat().st_mode), 0o700)
+        self.assertEqual(self.token(sandbox), "access-host")
+
+    def test_claude_login_sync_refuses_to_copy_across_filesystems(self):
+        try:
+            other = Path(tempfile.mkdtemp(dir="/dev/shm"))
+        except OSError:
+            self.skipTest("no second filesystem")
+        self.addCleanup(shutil.rmtree, other)
+        if other.stat().st_dev == self.root.stat().st_dev:
+            self.skipTest("no second filesystem")
+        now = int(time.time() * 1000)
+        data = self.home / ".local/share/agent-sandbox"
+        data.mkdir(parents=True)
+        (data / "steam-workspaces").symlink_to(other, target_is_directory=True)
+        self.write_credentials(self.home / ".claude/.credentials.json", "host", now + 3_600_000, time.time())
+        steam = other / "abc/home/.claude/.credentials.json"
+        self.write_credentials(steam, "steam", 0, time.time())
+        result = self.run_sync()
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertEqual(self.token(steam), "access-steam")
+        self.assertEqual(list((data / "credential-staging").iterdir()), [])
 
     def test_git_within_the_mounts(self):
         _, volumes = self.launched()
