@@ -23,6 +23,7 @@
   cargo-deny,
   cargo-nextest,
   chromium,
+  google-chrome,
   clang,
   claude-code,
   clippy,
@@ -207,6 +208,7 @@ let
 
   # Chromium's setuid and user-namespace sandboxes can't start inside the container.
   chromium' = chromium.override { commandLineArgs = "--no-sandbox --test-type"; };
+  signupChrome = google-chrome.override { commandLineArgs = "--no-sandbox --disable-dev-shm-usage"; };
 
   # Playwright's headless shell always renders with SwiftShader. Its "chromium" channel runs the
   # full browser in new headless mode, which renders on the GPU through ANGLE's Vulkan backend,
