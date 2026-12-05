@@ -8,9 +8,34 @@ homes=("$@")
 if [[ ${#homes[@]} == 0 ]]; then
   homes=("$data/home" "$data"/steam-workspaces/*/home)
 fi
+# Each sandbox syncs in a child that releases its locks on a signal, so pass signals on and wait
+# for it rather than leaving it behind.
+child='' stopping=''
+# shellcheck disable=SC2329
+forward() {
+  stopping=1
+  if [[ -n $child ]]; then
+    kill -s "$1" "$child" 2>/dev/null || true
+  fi
+}
+trap 'forward HUP' HUP
+trap 'forward INT' INT
+trap 'forward TERM' TERM
+
 status=0
 for home in "${homes[@]}"; do
+  [[ -z $stopping ]] || break
   [[ -d $home && ! -L $home ]] || continue
-  sync_claude_credentials "$HOME/.claude/.credentials.json" "$home" "$data/credential-staging" || status=1
+  sync_claude_credentials "$HOME/.claude/.credentials.json" "$home" "$data/credential-staging" &
+  child=$!
+  # A wait cut short by a forwarded signal returns while the child is still running.
+  until wait "$child"; do
+    if ! kill -0 "$child" 2>/dev/null; then
+      status=1
+      break
+    fi
+  done
+  child=''
 done
+[[ -z $stopping ]] || exit 1
 exit "$status"

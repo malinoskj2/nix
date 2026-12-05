@@ -250,7 +250,7 @@ seed_if_empty() {
 
 configure_claude() {
   # Its service does the same for running sandboxes.
-  if ! timeout --kill-after=5 30 "$AGENT_SANDBOX_SYNC_CREDENTIALS" "$sandbox_home"; then
+  if ! timeout --kill-after=5 30 "$AGENT_SANDBOX_SYNC_CREDENTIALS" "$sandbox_home" 8>&-; then
     echo "agent-sandbox: could not check the sandbox's Claude login" >&2
     exit 1
   fi

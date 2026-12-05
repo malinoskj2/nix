@@ -21,9 +21,11 @@ claude_credentials_times() {
 # every 5 seconds, a lock untouched for 60 seconds is stale and may be taken over, and a holder
 # whose lock was touched or replaced by anyone else counts it as lost. This run stamps the locks it
 # holds with its own nonce in the mtime's nanoseconds, so a successor's lock never passes for one of
-# ours, even on a reused inode.
+# ours, even on a reused inode. The sandbox can swap a symlink in at any moment, so no lock
+# operation follows one: stamps touch only the link itself and never create, every check uses
+# lstat, and a lock is removed only while it is still the directory this run made.
 stamp_claude_lock() {
-  touch -m -d "@$(date +%s).$2" -- "$1" 2>/dev/null
+  touch -h -c -m -d "@$(date +%s).$2" -- "$1" 2>/dev/null
 }
 
 # Whether this run still holds a lock: the same directory with its stamp and, given a maximum
@@ -35,25 +37,38 @@ holds_claude_lock() {
   [[ -z $max_age ]] || (($(date +%s) - ${mtime%.*} < max_age))
 }
 
+# Restamps a lock this run holds, unless it is old enough that someone may be taking it over, and
+# checks it still holds it afterwards.
+restamp_claude_lock() {
+  holds_claude_lock "$1" "$2" "$3" 50 && stamp_claude_lock "$1" "$3" && holds_claude_lock "$1" "$2" "$3"
+}
+
+remove_claude_lock() {
+  [[ $(stat -c '%F %i' -- "$1" 2>/dev/null) == "directory $2" ]] && rmdir -- "$1" 2>/dev/null
+}
+
 # Takes a lock, or a stale one over, stamps it, and prints its inode. A stale lock is checked
 # again just before it is removed, which narrows, as in proper-lockfile itself, but can't close the
 # window in which another process takes the same stale lock over.
 take_claude_lock() {
-  local lock=$1 nonce=$2 stale mtime
+  local lock=$1 nonce=$2 stale mtime inode
   if ! mkdir -- "$lock" 2>/dev/null; then
-    [[ -d $lock && ! -L $lock ]] || return 1
-    stale=$(stat -c '%i %.9Y' -- "$lock" 2>/dev/null) || return 1
-    mtime=${stale#* }
+    stale=$(stat -c '%F %i %.9Y' -- "$lock" 2>/dev/null) || return 1
+    [[ $stale == 'directory '* ]] || return 1
+    mtime=${stale##* }
     (($(date +%s) - ${mtime%.*} > 60)) || return 1
-    [[ $(stat -c '%i %.9Y' -- "$lock" 2>/dev/null) == "$stale" ]] || return 1
+    [[ $(stat -c '%F %i %.9Y' -- "$lock" 2>/dev/null) == "$stale" ]] || return 1
     rmdir -- "$lock" 2>/dev/null || return 1
     mkdir -- "$lock" 2>/dev/null || return 1
   fi
-  if ! stamp_claude_lock "$lock" "$nonce"; then
-    rmdir -- "$lock" 2>/dev/null
+  inode=$(stat -c '%F %i' -- "$lock" 2>/dev/null) || return 1
+  [[ $inode == 'directory '* ]] || return 1
+  inode=${inode#directory }
+  if ! stamp_claude_lock "$lock" "$nonce" || ! holds_claude_lock "$lock" "$inode" "$nonce"; then
+    remove_claude_lock "$lock" "$inode" || true
     return 1
   fi
-  stat -c %i -- "$lock"
+  echo "$inode"
 }
 
 claude_credentials_fingerprint() {
@@ -84,10 +99,13 @@ copy_small_file() {
 # the next run. Writers that ignore these locks, such as a /login in the sandbox, aren't excluded:
 # the last check only narrows their window. The snapshot is renamed in, never copied across
 # filesystems, from a directory the sandbox cannot swap out from under it.
+#
+# Run it in its own subshell or background job: it changes directory, sets traps and exits, and
+# releases its locks when it exits or is sent HUP, INT or TERM.
 sync_claude_credentials() {
   local src=$1 home=$2 staging=$3
-  [[ -e $src ]] || return 0
-  (
+  [[ -e $src ]] || exit 0
+  {
     refuse() {
       echo "agent-sandbox: refusing $1" >&2
       exit 1
@@ -114,7 +132,9 @@ sync_claude_credentials() {
     chmod 700 -- "$staging" || exit 1
     # A run killed outright leaves its staging files behind.
     for file in "$staging"/credentials.* "$staging"/sandbox.*; do
-      if [[ -f $file && ! -L $file ]] && (($(date +%s) - $(stat -c %Y -- "$file") > 600)); then
+      [[ -f $file && ! -L $file ]] || continue
+      mtime=$(stat -c %Y -- "$file" 2>/dev/null) || continue
+      if (($(date +%s) - mtime > 600)); then
         rm -f -- "$file"
       fi
     done
@@ -128,7 +148,7 @@ sync_claude_credentials() {
       fi
       for i in "${!locks[@]}"; do
         if holds_claude_lock "${locks[i]}" "${inodes[i]}" "$nonce"; then
-          rmdir -- "${locks[i]}" 2>/dev/null || true
+          remove_claude_lock "${locks[i]}" "${inodes[i]}" || true
         fi
       done
       rm -f -- ${snapshot:+"$snapshot"} ${seen:+"$seen"}
@@ -155,17 +175,23 @@ sync_claude_credentials() {
     # or one old enough for someone else to be taking over.
     owner=$BASHPID
     (
-      sleeper=''
-      trap 'kill ${sleeper:+"$sleeper"} 2>/dev/null; exit 0' TERM
-      while kill -0 "$owner" 2>/dev/null; do
+      # A signal that lands before the sleep's PID is known still stops the sleep just after.
+      stop='' sleeper=''
+      trap 'stop=1; kill ${sleeper:+"$sleeper"} 2>/dev/null || true' HUP INT TERM
+      while [[ -z $stop ]] && kill -0 "$owner" 2>/dev/null; do
         sleep 5 &
         sleeper=$!
+        if [[ -n $stop ]]; then
+          kill "$sleeper" 2>/dev/null || true
+          break
+        fi
         wait "$sleeper" || true
-        kill -0 "$owner" 2>/dev/null || break
+        sleeper=''
+        if [[ -n $stop ]] || ! kill -0 "$owner" 2>/dev/null; then
+          break
+        fi
         for i in "${!locks[@]}"; do
-          if holds_claude_lock "${locks[i]}" "${inodes[i]}" "$nonce" 50; then
-            stamp_claude_lock "${locks[i]}" "$nonce" || true
-          fi
+          restamp_claude_lock "${locks[i]}" "${inodes[i]}" "$nonce" || true
         done
       done
     ) </dev/null >/dev/null 2>&1 &
@@ -185,5 +211,6 @@ sync_claude_credentials() {
       holds_claude_lock "${locks[i]}" "${inodes[i]}" "$nonce" 50 || exit 0
     done
     mv --no-copy -fT -- "$snapshot" .credentials.json || exit 1
-  )
+    exit 0
+  }
 }

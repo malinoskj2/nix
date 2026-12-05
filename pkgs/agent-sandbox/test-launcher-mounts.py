@@ -974,6 +974,111 @@ sys.exit(result.returncode)
                 self.assertEqual((lock.stat().st_ino, lock.stat().st_mtime_ns), successor)
         self.assertEqual(list((self.home / ".local/share/agent-sandbox/credential-staging").iterdir()), [])
 
+    def start_sync(self, stubs):
+        stub_dir = self.root / "sync-stubs"
+        stub_dir.mkdir(exist_ok=True)
+        for name, body in stubs.items():
+            (stub_dir / name).write_text(body)
+            (stub_dir / name).chmod(0o755)
+        sync = subprocess.Popen(
+            [
+                "bash",
+                "-o",
+                "errexit",
+                "-o",
+                "nounset",
+                "-o",
+                "pipefail",
+                str(HERE / "agent-sandbox-sync-credentials.sh"),
+            ],
+            env={**self.env, "PATH": f"{stub_dir}:{self.env['PATH']}"},
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            start_new_session=True,
+        )
+        self.addCleanup(lambda: sync.poll() is None and os.killpg(sync.pid, signal.SIGKILL))
+        return sync
+
+    def pause_stub(self, paused, go):
+        wait = (
+            f"open({str(paused)!r}, 'w').close()\nimport time\nwhile not os.path.exists({str(go)!r}): time.sleep(0.05)"
+        )
+        return self.dd_stub(".credentials.json", before=wait)
+
+    def wait_for(self, path):
+        deadline = time.monotonic() + 30
+        while not path.exists():
+            self.assertLess(time.monotonic(), deadline, path)
+            time.sleep(0.05)
+
+    def test_claude_login_sync_never_follows_a_symlink_swapped_into_a_lock(self):
+        lock = self.sandbox_home / ".claude/.oauth_refresh.lock"
+        for phase, swap_at in (("take", 1), ("heartbeat", 2)):
+            for kind in ("dangling", "existing"):
+                with self.subTest(phase=phase, target=kind):
+                    _, sandbox = self.sync_case()
+                    for leftover in (lock, self.sandbox_home / ".claude.lock"):
+                        if leftover.is_symlink():
+                            leftover.unlink()
+                        elif leftover.exists():
+                            leftover.rmdir()
+                    target = self.nix / f"planted-{phase}" if kind == "dangling" else self.home / f"victim-{phase}"
+                    if kind == "existing":
+                        target.write_text("victim\n")
+                        os.utime(target, ns=(1_000_000_000, 1_000_000_000))
+                    swapped = self.root / f"swapped-{phase}-{kind}"
+                    counter = self.root / f"touches-{phase}-{kind}"
+                    touch = f"""#!{sys.executable}
+import os, subprocess, sys
+path = sys.argv[-1]
+if os.path.basename(path) == ".oauth_refresh.lock":
+    count = int(open({str(counter)!r}).read()) + 1 if os.path.exists({str(counter)!r}) else 1
+    open({str(counter)!r}, "w").write(str(count))
+    if count == {swap_at}:
+        os.rmdir(path)
+        os.symlink({str(target)!r}, path)
+        open({str(swapped)!r}, "w").close()
+sys.exit(subprocess.run([{shutil.which("touch")!r}, *sys.argv[1:]]).returncode)
+"""
+                    paused, go = self.root / f"paused-{phase}-{kind}", self.root / f"go-{phase}-{kind}"
+                    stubs = {"touch": touch}
+                    if phase == "heartbeat":
+                        stubs["dd"] = self.pause_stub(paused, go)
+                    sync = self.start_sync(stubs)
+                    if phase == "heartbeat":
+                        self.wait_for(swapped)
+                        go.touch()
+                    _, stderr = sync.communicate(timeout=60)
+                    self.assertEqual(sync.returncode, 0, stderr)
+                    self.assertTrue(swapped.exists())
+                    self.assertEqual(self.token(sandbox), "access-sandbox")
+                    self.assertTrue(lock.is_symlink())
+                    if kind == "dangling":
+                        self.assertFalse(target.exists())
+                    else:
+                        self.assertEqual(target.stat().st_mtime_ns, 1_000_000_000)
+                        self.assertEqual(target.read_text(), "victim\n")
+                    self.assertFalse((self.sandbox_home / ".claude.lock").exists())
+                    self.assertEqual(list((self.home / ".local/share/agent-sandbox/credential-staging").iterdir()), [])
+
+    def test_claude_login_sync_releases_its_locks_when_its_runner_is_stopped(self):
+        _, sandbox = self.sync_case()
+        paused, go = self.root / "paused", self.root / "go"
+        sync = self.start_sync({"dd": self.pause_stub(paused, go)})
+        self.wait_for(paused)
+        self.assertTrue((self.sandbox_home / ".claude/.oauth_refresh.lock").is_dir())
+        sync.send_signal(signal.SIGTERM)
+        time.sleep(1)
+        self.assertIsNone(sync.poll())
+        go.touch()
+        _, stderr = sync.communicate(timeout=30)
+        self.assertEqual(sync.returncode, 1, stderr)
+        self.assertEqual(self.token(sandbox), "access-sandbox")
+        self.assertFalse((self.sandbox_home / ".claude/.oauth_refresh.lock").exists())
+        self.assertFalse((self.sandbox_home / ".claude.lock").exists())
+        self.assertEqual(list((self.home / ".local/share/agent-sandbox/credential-staging").iterdir()), [])
+
     def test_claude_login_sync_refuses_unsafe_sandbox_files_and_continues(self):
         data = self.home / ".local/share/agent-sandbox"
         steam = data / "steam-workspaces/abc/home/.claude/.credentials.json"
