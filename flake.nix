@@ -6,7 +6,7 @@
       type = "github";
       owner = "Lyndeno";
       repo = "apple-fonts.nix";
-      rev = "58b7ab5a049c57c4f38f27eac84f45e2903bb687";
+      rev = "bb48908cfaac574598fdeb92878da5d1d4bbe922";
       inputs.nixpkgs.follows = "nixpkgs";
     };
     catppuccin = {
