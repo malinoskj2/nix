@@ -72,7 +72,9 @@ bridge and published ports, as before.
   launcher listens on the same host ports itself (VNC and noVNC on
   `127.0.0.1`, previews on every interface) and forwards each connection to a
   Unix socket the sandbox's entrypoint serves in `/run/agent-ingress`. VNC and
-  preview URLs are unchanged. A sandbox reaching any running sandbox's
+  preview URLs are unchanged. Inside the sandbox, VNC and noVNC listen only on
+  loopback, where those sockets connect, so other sandboxes on the shared
+  bridge can't open them. A sandbox reaching any running sandbox's
   preview URL, its own included, goes through the proxy, which allows every
   registered sandbox those preview ports and the ports in
   `agentBroker.egress.hostPorts` on the address preview URLs use, and no

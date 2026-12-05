@@ -605,3 +605,59 @@ Orca and start fresh agent terminals after rebuilding; existing containers and
 unpatched execution hosts do not supply this integration. The direct Linux
 `agent-sandbox-exec` launcher is instrumented; other launchers need to emit the
 same start/clear reports to show a badge.
+
+## Sandbox displays
+
+The Nix-built Orca also carries `sandbox-display.patch`. While a sandbox's
+wayvnc is serving, which `sandbox-display up` starts on demand, Orca shows a
+monitor icon beside the container or sandbox icon on the agent's tab, its
+sidebar agent row and its dashboard row. Right-clicking the tab, or the
+workspace card in the sidebar, gives **Open display**, which opens that
+sandbox's display in an Orca browser tab of the workspace through noVNC. The
+display is read-write: the pointer and keyboard reach the sandbox.
+
+Terminals are matched by their container report. A Native Chat is matched by
+its provider process: the launcher's ancestors include the process Orca
+started for the chat, so every chat a shared Codex app-server serves shows the
+same display.
+
+How it works:
+
+- The launcher gives each sandbox `/run/user/<uid>/agent-sandbox-display/<container>/`
+  on the host, mode `0700`. It holds `launcher.pid`, and `display/`, which the
+  container mounts at `/run/agent-display` and nothing else. When that mount
+  exists, `sandbox-display` runs wayvnc on `/run/agent-display/vnc.sock`
+  instead of a TCP port, and forwards the sandbox's port 5900 to it for the
+  existing VNC links.
+- Orca's main process lists that directory and connects to each `vnc.sock`
+  every 4 seconds, only while a window has subscribed. There is no Docker call:
+  one `readdir`, one `lstat` and one local connect per sandbox, plus a few
+  `/proc/<pid>/stat` reads the first time a sandbox appears. A socket wayvnc
+  left behind when it exited refuses the connect, so it shows as not in use.
+- **Open display** starts a server in Orca's main process on `127.0.0.1` with
+  a random port. It serves noVNC from the Nix store (`ORCA_NOVNC_DIR`) and
+  bridges a WebSocket to the sandbox's `vnc.sock`.
+
+Security model:
+
+- Nothing new listens beyond host loopback. The bridge takes connections only
+  on `127.0.0.1`, and Orca connects to the display over the Unix socket.
+- Each sandbox gets its own 256-bit token, minted by Orca when the display is
+  first opened and kept in Orca's memory and the noVNC tab's URL, which Orca's
+  saved session holds like any tab's. The WebSocket needs the token of the
+  sandbox it names, compared in constant time, and an `Origin` of the bridge
+  itself; another sandbox's token, a wrong
+  token or a page from another origin gets `403`. Tokens are forgotten when
+  the sandbox's directory goes away and with every Orca restart, so a saved
+  tab from an earlier run doesn't reconnect.
+- Sandboxes never see a token or the bridge: they can't reach host loopback,
+  and only the human opens display tabs.
+- The container can write `display/`, so Orca accepts only a real socket owned
+  by the user there (`lstat`, never following a symlink), and passes on only
+  a connection that opens with an RFB greeting.
+- Behind the egress proxy, the sandbox's own VNC ports (5900, 5901 for the
+  nested Hyprland and noVNC on 6080) listen on the container's loopback, where
+  the ingress sockets deliver them. Before this, they listened on every
+  interface, and every sandbox on the shared bridge could open them without a
+  password. Without the egress proxy, Docker's port publishing still needs
+  them on the bridge address.

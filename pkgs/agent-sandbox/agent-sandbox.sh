@@ -544,6 +544,9 @@ cleanup() {
   if [[ -n ${orca_relay:-} ]]; then
     rm -rf -- "$orca_relay"
   fi
+  if [[ -n ${display_state:-} ]]; then
+    rm -rf -- "$display_state"
+  fi
   remove_tmp "$container_tmp"
 }
 
@@ -703,6 +706,14 @@ else
   runner_host_args=(--no-steam --gpu-lease-dir "$gpu_lease_dir")
 fi
 
+# Orca shows the display from wayvnc's socket in display/, the only part the container sees, and
+# ties the sandbox to the chat or terminal that started it through the launcher's pid.
+display_state=$runtime/agent-sandbox-display/$sandbox_instance
+rm -rf -- "$display_state"
+mkdir -p "$display_state/display"
+chmod 700 "$runtime/agent-sandbox-display" "$display_state" "$display_state/display"
+echo $$ >"$display_state/launcher.pid"
+
 # Docker can't create a mount point inside the read-only profile, so make each one there first.
 orca_mount_point() {
   local path=$1
@@ -759,6 +770,7 @@ args=(
   --env XDG_RUNTIME_DIR="$runtime"
   --env DBUS_SESSION_BUS_ADDRESS="unix:path=$runtime/bus"
   --env SWAYSOCK="$runtime/sway.sock"
+  --volume "$display_state/display:/run/agent-display"
 )
 if [[ -z $work ]]; then
   args+=(

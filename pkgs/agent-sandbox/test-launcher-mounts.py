@@ -40,6 +40,10 @@ case "$1" in
     echo cid ;;
   start)
     printf '%s\n' "$*" >>"$STUB_LOG/start"
+    if [ -n "${DISPLAY_STATE:-}" ]; then
+      stat -c '%a %n' "$DISPLAY_STATE" "$DISPLAY_STATE/display" >"$STUB_LOG/display-modes"
+      cp "$DISPLAY_STATE/launcher.pid" "$STUB_LOG/launcher.pid"
+    fi
     exit "${DOCKER_START_STATUS:-0}" ;;
 esac
 exit 0
@@ -187,6 +191,18 @@ class LauncherMounts(unittest.TestCase):
         joined = "\n".join(argv)
         for needle in ("host-wayland", "host-clipboard", "/tmp/screenshot", "tohru-screens"):
             self.assertNotIn(needle, joined)
+
+    def test_display_directory_holds_only_the_socket_side_in_the_container(self):
+        name = "agent-sandbox-display-test"
+        state = self.root / "run/agent-sandbox-display" / name
+        _, volumes = self.launched(env={"AGENT_SANDBOX_NAME": name, "DISPLAY_STATE": str(state)})
+        self.assertEqual(volumes["/run/agent-display"], (str(state / "display"), False))
+        self.assertEqual(
+            (self.log / "display-modes").read_text().split(),
+            ["700", str(state), "700", str(state / "display")],
+        )
+        self.assertTrue((self.log / "launcher.pid").read_text().strip().isdigit())
+        self.assertFalse(state.exists())
 
     def test_steam_launcher_requires_the_scheduler(self):
         result = self.launch("--steam", "--codex")

@@ -412,6 +412,14 @@ Treat a bump as a hardware change and test it on the device.
   remote repos and other paths are untouched; a state marker preserves later
   resets to inherited defaults. New repos and stale refs use upstream fallback
   behavior rather than automatically preferring their local default. Rebase
+  [`sandbox-display.patch`](../pkgs/orca-ade/sandbox-display.patch), which shows
+  a sandbox's serving display on its tabs and agent rows and opens it through
+  noVNC ([Sandbox displays](agent-sandbox-orca.md#sandbox-displays)). It records
+  a chat's provider pid beside `noteAgentProcessChat`, so follow that call if
+  upstream moves it, and check that the icon and **Open display** still appear
+  for a sandboxed terminal and a sandboxed Native Chat after
+  `sandbox-display up`. It goes last, since it edits files earlier patches add.
+  Rebase
   [`agent-resume-wrapper.patch`](../pkgs/orca-ade/agent-resume-wrapper.patch),
   which runs the Claude, Codex, Muse and Antigravity resumes Orca starts when
   it reopens through `agentResumeWrapper` as `<wrapper> <agent> <args>`, for

@@ -51,14 +51,26 @@ time.sleep(3600)
 """
 
 LISTEN = """
-import socket, sys, time
-port = int(sys.argv[sys.argv.index("--listen") + 1] if "--listen" in sys.argv else sys.argv[-1])
-server = socket.socket()
-server.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-server.bind(("127.0.0.1", port))
+import os, socket, sys
+if "-u" in sys.argv:
+    server = socket.socket(socket.AF_UNIX)
+    server.bind(sys.argv[-1])
+else:
+    address = sys.argv[sys.argv.index("--listen") + 1] if "--listen" in sys.argv else sys.argv[-2] + ":" + sys.argv[-1]
+    host, _, port = address.rpartition(":")
+    with open(os.path.join(os.environ["XDG_RUNTIME_DIR"], os.path.basename(sys.argv[0]) + ".bind"), "w") as record:
+        record.write(host)
+    server = socket.socket()
+    server.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    server.bind(("127.0.0.1", int(port)))
 server.listen()
 while True:
-    server.accept()[0].close()
+    connection = server.accept()[0]
+    try:
+        connection.sendall(b"RFB 003.008\\n")
+    except OSError:
+        pass
+    connection.close()
 """
 
 STUBS = {
@@ -95,6 +107,7 @@ class SandboxDisplayTests(unittest.TestCase):
             "XDG_RUNTIME_DIR": str(self.runtime),
             "WAYLAND_DISPLAY": "wayland-1",
             "AGENT_SANDBOX_RENDERERS": "pixman",
+            "AGENT_SANDBOX_EGRESS": "",
             "SANDBOX_DISPLAY_VNC_PORT": str(free_port()),
             "SANDBOX_DISPLAY_NOVNC_PORT": str(free_port()),
         }
@@ -155,6 +168,44 @@ class SandboxDisplayTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("nested Hyprland: up", result.stdout)
         self.assertEqual(self.lock_holders(), [])
+
+    def kill(self, name):
+        for pid in self.daemons():
+            if name.encode() in Path(f"/proc/{pid}/cmdline").read_bytes():
+                os.kill(pid, signal.SIGKILL)
+        time.sleep(0.3)
+
+    def vnc_greeting(self):
+        with socket.create_connection(("127.0.0.1", int(self.env["SANDBOX_DISPLAY_VNC_PORT"]))) as client:
+            client.settimeout(5)
+            return client.recv(12)
+
+    def test_wayvnc_serves_the_display_socket(self):
+        display = Path(self.directory.name) / "display"
+        display.mkdir()
+        self.env["SANDBOX_DISPLAY_DIR"] = str(display)
+        self.env["AGENT_SANDBOX_EGRESS"] = "1"
+        result = self.display("up")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("Orca shows the display as in use", result.stdout)
+        self.assertTrue((display / "vnc.sock").is_socket())
+        self.assertEqual(self.vnc_greeting(), b"RFB 003.008\n")
+        self.assertEqual((self.runtime / "novnc.bind").read_text(), "127.0.0.1")
+
+        # wayvnc leaves a stale socket when it dies, which up replaces.
+        self.kill("wayvnc")
+        self.assertTrue((display / "vnc.sock").exists())
+        self.assertIn("wayvnc: down", self.display("status").stdout)
+        result = self.display("up")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("Orca shows the display as in use", result.stdout)
+        self.assertEqual(self.vnc_greeting(), b"RFB 003.008\n")
+
+    def test_without_egress_ports_listen_for_docker(self):
+        result = self.display("up")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual((self.runtime / "wayvnc.bind").read_text(), "0.0.0.0")
+        self.assertEqual((self.runtime / "novnc.bind").read_text(), "0.0.0.0")
 
     def test_up_restarts_a_dead_wayvnc(self):
         result = self.display("up")

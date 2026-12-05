@@ -42,13 +42,19 @@ stop_unregistered() {
   kill -KILL "$pid" 2>/dev/null || true
 }
 
+# As sandbox-display binds the main display: loopback behind the egress proxy, off the shared bridge.
+vnc_bind=0.0.0.0
+if [[ ${AGENT_SANDBOX_EGRESS:-} == 1 ]]; then
+  vnc_bind=127.0.0.1
+fi
+
 start_vnc() {
   local instance=$1 socket=$2
   for _ in {1..100}; do
     if HYPRLAND_INSTANCE_SIGNATURE=$instance hyprctl -j monitors 2>/dev/null |
       jq -e --arg output "$output" 'any(.name == $output)' >/dev/null; then
       WAYLAND_DISPLAY=$socket wayvnc --log-level=warning --socket="$XDG_RUNTIME_DIR/wayvncctl-hyprland" \
-        --output="$output" 0.0.0.0 5901 >"$log_dir/wayvnc-hyprland.log" 2>&1 &
+        --output="$output" "$vnc_bind" 5901 >"$log_dir/wayvnc-hyprland.log" 2>&1 &
       vnc=$!
       return
     fi
