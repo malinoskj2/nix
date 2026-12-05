@@ -1,4 +1,4 @@
-# shellcheck shell=bash
+# shellcheck shell=bash disable=SC2016 # test commands expand in the landing, not here
 set -euo pipefail
 
 script=$1
@@ -77,7 +77,6 @@ setup
 branch feature commit_file b b 'add b'
 reviewed=$(sha feature)
 advance_origin eval 'echo c >other/c; git -C other add c; git -C other commit --quiet -m "add c"'
-# shellcheck disable=SC2016 # expanded by the test command
 expect LANDED proj feature --expect "$reviewed" --test 'test -f b && test -f c && test "$REPO_LAND_REPO" = '"$root/proj"
 landed=$(sha main)
 [[ $(git -C origin.git rev-parse main) == "$landed" ]]
@@ -164,17 +163,133 @@ commit_file local local 'unpushed'
 expect 'FAILED preflight' proj feature --expect "$(sha feature)"
 grep -q 'not on origin/main' stderr
 
-# Repository-controlled programs refuse the landing before they run.
+# Repository-controlled programs refuse the landing before they run, submodules' included.
 setup
 branch feature commit_file b b 'add b'
 git -C proj config core.fsmonitor "touch $root/pwned"
-expect 'FAILED preflight' proj feature --expect "$(sha feature)"
+expect 'FAILED guard' proj feature --expect "$(sha feature)"
+[[ ! -e pwned ]]
+setup
+branch feature commit_file b b 'add b'
+git init --quiet --bare proj/.git/modules/sub
+git --git-dir=proj/.git/modules/sub config core.sshCommand "touch $root/pwned"
+expect 'FAILED guard' proj feature --expect "$(sha feature)"
+grep -q 'modules/sub/config sets core.sshcommand' stderr
 [[ ! -e pwned ]]
 
-# The nix repository lands with nix-land.
-mkdir -p nix
+# The guard runs again before each use of the repository: config the test writes into it is
+# caught before Git reads it, and its config hook never runs.
+setup
+branch feature commit_file b b 'add b'
+old_main=$(sha main)
+expect 'FAILED guard' proj feature --expect "$(sha feature)" \
+  --test 'git -C "$REPO_LAND_REPO" config hook.pwn.event pre-push; git -C "$REPO_LAND_REPO" config hook.pwn.command "touch '"$root"'/pwned"'
+grep -q 'sets hook.pwn' stderr
+[[ ! -e pwned && $(git -C origin.git rev-parse main) == "$old_main" ]]
+
+# Remote-tracking refs in the repository decide nothing: main comes from the remote itself,
+# so a planted origin/main can neither smuggle in commits nor fake an earlier landing.
+setup
+branch feature commit_file b b 'add b'
+reviewed=$(sha feature)
+git -C proj switch --quiet -c planted feature
+commit_file evil evil 'unreviewed'
+git -C proj switch --quiet main
+git -C proj update-ref refs/remotes/origin/main "$(sha planted)"
+expect LANDED proj feature --expect "$reviewed"
+[[ $(sha main) == "$reviewed" && $(git -C origin.git rev-parse main) == "$reviewed" && ! -e proj/evil ]]
+
+# The nix repository lands with nix-land, under any path, clone, URL or symlink.
+rm -rf nix
+git init --quiet nix
+git -C nix commit --quiet --allow-empty -m 'nix root'
+git -C nix remote add origin git@github.com:Example/nix.git
 expect 'FAILED preflight' nix feature --expect "$(sha feature)"
-grep -q 'lands with nix-land' stderr
+grep -q 'is the nix repository' stderr
+ln -sfn nix nix-link
+expect 'FAILED preflight' nix-link feature --expect "$(sha feature)"
+grep -q 'is the nix repository' stderr
+rm -rf nix-clone
+git clone --quiet nix nix-clone
+rm -rf fork.git
+git init --quiet --bare fork.git
+git config --global url."$root/fork.git".insteadOf git@example.com:fork.git
+git -C nix-clone remote set-url origin git@example.com:fork.git
+git -C nix-clone push --quiet origin main
+git -C nix-clone switch --quiet -c feature
+git -C nix-clone commit --quiet --allow-empty -m feature
+expect 'FAILED preflight' nix-clone feature --expect "$(git -C nix-clone rev-parse feature)"
+grep -q 'shares history with the nix repository' stderr
+setup
+branch feature commit_file b b 'add b'
+git -C proj remote set-url origin https://GitHub.com/example/nix
+expect 'FAILED preflight' proj feature --expect "$(sha feature)"
+grep -q 'points at the nix repository' stderr
+setup
+branch feature commit_file b b 'add b'
+reviewed=$(sha feature)
+mv proj/.git/refs/heads proj/.git/refs/heads.real
+ln -s "$root/nix/.git/refs/heads" proj/.git/refs/heads
+expect 'FAILED guard' proj feature --expect "$reviewed"
+grep -q 'symlinks in' stderr
+[[ $(git -C nix rev-parse main) == "$(git -C nix rev-list --max-parents=0 main)" ]]
+
+# The test runs without the caller's secrets.
+setup
+branch feature commit_file b b 'add b'
+ORCA_BOT_TOOLS_TOKEN=secret SSH_AUTH_SOCK=/run/agent expect LANDED proj feature --expect "$(sha feature)" \
+  --test 'test -z "${ORCA_BOT_TOOLS_TOKEN:-}${SSH_AUTH_SOCK:-}" && test -n "$HOME"'
+
+# A test that weakens the push scan in its clone fails the landing, and the push uses the
+# committed .betterleaksignore whatever the test wrote.
+weakened() {
+  setup
+  branch feature commit_file b b 'add b'
+  old_main=$(sha main)
+  expect 'FAILED test' proj feature --expect "$(sha feature)" --test "$1"
+  [[ $(git -C origin.git rev-parse main) == "$old_main" ]]
+}
+weakened 'git config hook.betterleaks-push-gate.command true'
+grep -q "changed the clone's Git config" stderr
+weakened 'git replace -f HEAD HEAD~1'
+grep -q 'replace refs' stderr
+weakened 'git commit --quiet --allow-empty -m sneaky'
+grep -q 'moved the clone off the landing' stderr
+setup
+branch feature commit_file b b 'add b'
+git config --global hook.betterleaks-push-gate.command 'test ! -e .betterleaksignore || exit 1; true'
+expect LANDED proj feature --expect "$(sha feature)" --test 'echo "*" >.betterleaksignore'
+git config --global hook.betterleaks-push-gate.command true
+
+# The state directory and logs are private.
+[[ $(stat -c %a "$HOME/.local/state/repo-land") == 700 ]]
+for file in "$HOME"/.local/state/repo-land/*/*.log; do
+  [[ $(stat -c %a "$file") == 600 ]]
+done
+
+# A remote name or URL that could be read as an option is refused.
+out=$(land proj feature --expect "$(sha feature)" --remote -oops) && exit 1
+[[ $out == 'FAILED usage '* ]]
+setup
+branch feature commit_file b b 'add b'
+git -C proj config remote.origin.url -oProxyCommand=pwned@host:x
+expect 'FAILED guard' proj feature --expect "$(sha feature)"
+
+# A local main off the landing's line is never rewound or moved sideways.
+setup
+git -C proj switch --quiet -c side main
+commit_file side side 'side'
+git -C proj switch --quiet -c feature main
+commit_file b b 'add b'
+reviewed=$(sha feature)
+git -C proj switch --quiet -c merged side
+git -C proj merge --quiet --no-edit feature
+git -C proj push --quiet origin merged:main
+git -C proj switch --quiet --detach
+git -C proj update-ref refs/heads/main "$(sha side)"
+expect 'FAILED update-main' proj feature --expect "$reviewed"
+grep -q 'is not an ancestor of' stderr
+[[ $(sha main) == "$(sha side)" ]]
 
 # Without the remote, the landing stays local.
 setup
@@ -303,13 +418,13 @@ branch one commit_file one 1 'add one'
 branch two commit_file two 2 'add two'
 expect LANDED proj one --expect "$(sha one)" --test "sleep 10 >/dev/null 2>&1 & echo \$! >$root/daemon.pid"
 expect LANDED proj two --expect "$(sha two)" --wait 1
-kill "$(<daemon.pid)"
+daemon=$(<daemon.pid)
+[[ ! -e /proc/$daemon || $(awk '{print $3}' "/proc/$daemon/stat") == Z ]]
 
 # The queue gives up after --wait.
 setup
 branch feature commit_file b b 'add b'
-lock=$(echo "$HOME"/.local/state/repo-land/*.lock | head -n 1)
-[[ -f $lock ]]
+lock=$HOME/.local/state/repo-land/$(stat -c %d-%i proj/.git).lock
 flock "$lock" sleep 3 &
 sleep 0.5
 expect 'FAILED queue' proj feature --expect "$(sha feature)" --wait 1

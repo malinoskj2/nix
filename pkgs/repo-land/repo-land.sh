@@ -5,21 +5,25 @@ Usage: repo-land [options] <repo> <ref> --expect <reviewed-sha> [--test "<cmd>"]
 
 Land the reviewed commits of <ref> on main of <repo>, one landing per
 repository at a time. repo-land waits for the repository's landing queue,
-fetches the remote, rebases the commits between main and <ref> onto the
-current main in a temporary clone, refuses unless `git range-diff` shows
-every reviewed patch unchanged, runs the test command in the clone, then
-pushes main (through the Betterleaks push gate) when the repository has the
-remote and fast-forwards the local main. The reviewed range must be linear:
-merge commits are refused. Untracked or ignored files where the landing puts
-files are never overwritten and stop it before the push. When the landing is
-already on the remote main, a rerun only fast-forwards the local main.
+fetches main from the remote into a temporary clone, rebases the commits
+between main and <ref> onto it, refuses unless `git range-diff` shows every
+reviewed patch unchanged, runs the test command, pushes main (through the
+Betterleaks push gate) when the repository has the remote, and fast-forwards
+the local main. The reviewed range must be linear: merge commits are refused.
+Untracked or ignored files where the landing puts files are never overwritten
+and stop it before the push. When the landing is already on the remote main,
+a rerun only fast-forwards the local main.
 
-<repo> is the main checkout of a repository that passes git-repo-guard. <ref>
-must resolve to <reviewed-sha>, after the fetch. The nix repository lands
-with nix-land, never with repo-land.
+<repo> is the main checkout of a repository that passes git-repo-guard, which
+is checked again before every Git command that reads it. <ref> is a local
+branch or commit, or <remote>/<branch>, and must resolve to <reviewed-sha>.
+The nix repository, its clones and anything sharing its history land with
+nix-land, never with repo-land.
 
   --expect SHA      the full reviewed commit ID (required)
-  --test CMD        run CMD with bash in the rebased clone; nonzero fails the landing
+  --test CMD        run CMD with bash in the rebased clone, with a minimal
+                    environment (HOME, PATH, locale, proxies, REPO_LAND_REPO);
+                    nonzero fails the landing, and its leftover processes are killed
   --onto BRANCH     the branch to land on (default main)
   --remote NAME     the remote to fetch and push (default origin); without it,
                     the landing stays local
@@ -28,7 +32,7 @@ with nix-land, never with repo-land.
 
 The last line of output is LANDED <sha>, CHECKED <sha> after a dry run, or
 FAILED <stage> <reason>. Every failure exits nonzero. The full log goes to
-~/.local/state/repo-land/<repo>-<hash>/.
+~/.local/state/repo-land/<repo>-<id>/.
 
 Environment: REPO_LAND_NIX_REPO (default /home/jesse/nix), refused as <repo>.
 USAGE
@@ -64,6 +68,10 @@ while (($#)); do
       ;;
     --remote)
       need_value "$@"
+      [[ $2 =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]] || {
+        echo 'FAILED usage --remote needs a plain remote name'
+        exit 2
+      }
       remote=$2
       shift
       ;;
@@ -107,23 +115,36 @@ if [[ -z $repo || -z $ref || -z $expected_sha ]]; then
 fi
 
 unset BETTERLEAKS_PUSH_BYPASS
-export GIT_TERMINAL_PROMPT=0
+export GIT_TERMINAL_PROMPT=0 GIT_NO_REPLACE_OBJECTS=1
 
-# Sandboxes write these repositories, so no hook, fsmonitor or housekeeping runs from them.
-# The push gate is a global config hook, which core.hooksPath leaves alone.
+# Sandboxes write these repositories, so no hook, fsmonitor, submodule or housekeeping runs
+# from them. The push gate is a global config hook, which core.hooksPath leaves alone.
 git() {
   command git -c core.hooksPath=/dev/null -c core.fsmonitor=false -c core.alternateRefsCommand=true \
-    -c gc.auto=0 -c maintenance.auto=false "$@"
+    -c gc.auto=0 -c maintenance.auto=false -c submodule.recurse=false -c fetch.recurseSubmodules=false \
+    -c push.recurseSubmodules=no "$@"
 }
 
-wt=''
+wt='' pc='' test_log='' test_pid=''
 cleanup() {
-  if [[ -n $wt && -d $wt ]]; then
-    chmod -R u+w -- "$wt" 2>/dev/null || true
-    rm -rf -- "$wt"
+  if [[ -n $test_pid ]]; then
+    kill -KILL -- "-$test_pid" 2>/dev/null || true
   fi
+  if [[ -n $test_log ]]; then
+    rm -f -- "$test_log"
+  fi
+  local dir
+  for dir in "$wt" "$pc"; do
+    if [[ -n $dir && -d $dir ]]; then
+      chmod -R u+w -- "$dir" 2>/dev/null || true
+      rm -rf -- "$dir"
+    fi
+  done
 }
 trap cleanup EXIT
+trap 'exit 129' HUP
+trap 'exit 130' INT
+trap 'exit 143' TERM
 
 fail() {
   local stage=$1
@@ -137,23 +158,79 @@ fail() {
 
 say() { echo "repo-land: $*" >&2; }
 
+# Config values are parsed from the file, never evaluated.
+config_get_all() {
+  GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null command git -C / config --file "$1" --no-includes --get-all "$2"
+}
+config_get_regexp() {
+  GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null command git -C / config --file "$1" --no-includes --get-regexp "$2"
+}
+
+valid_url() {
+  [[ $1 != -* && $1 =~ ^(https://|ssh://|[A-Za-z0-9._][A-Za-z0-9._-]*@[A-Za-z0-9.-]+:)[^[:space:]]+$ ]]
+}
+
+# host/path, so scp, ssh and https spellings of one repository compare equal.
+normalize_url() {
+  local url=${1,,} host path
+  url=${url%/}
+  url=${url%.git}
+  case $url in
+    *://*)
+      url=${url#*://}
+      host=${url%%/*}
+      path=${url#"$host"}
+      ;;
+    *:*)
+      host=${url%%:*}
+      path=${url#*:}
+      ;;
+    *)
+      printf '%s\n' "$url"
+      return
+      ;;
+  esac
+  host=${host##*@}
+  host=${host%%:*}
+  printf '%s/%s\n' "$host" "${path#/}"
+}
+
 repo=$(realpath -e -- "$repo") || fail preflight 'repository path does not exist'
+git_dir=$repo/.git
 nix_repo=$(realpath -m -- "${REPO_LAND_NIX_REPO:-/home/jesse/nix}")
-[[ $repo != "$nix_repo" ]] || fail preflight "$repo lands with nix-land"
-guard_out=$(git-repo-guard "$repo" 2>&1) || fail preflight "${guard_out//$'\n'/; }"
-git -C "$repo" rev-parse --git-dir >/dev/null 2>&1 || fail preflight "$repo is not a git repository"
+if [[ $repo == "$nix_repo" || $repo -ef $nix_repo || (-e $nix_repo/.git && $git_dir -ef $nix_repo/.git) ]]; then
+  fail preflight "$repo is the nix repository; it lands with nix-land"
+fi
+
+# Before every Git command that reads the repository: sandboxes can rewrite it at any time.
+# A symlink could point the refs, objects or index Git writes at another repository.
+guard_repo() {
+  local out
+  out=$(git-repo-guard "$repo" 2>&1) || fail guard "${out//$'\n'/; }"
+  out=$(cd -- "$git_dir" && find . \( -type l -print \) -o \( \( -path './objects/??' -o -path './objects/pack' \) -prune \) | head -n 3) ||
+    fail guard "cannot scan $git_dir"
+  [[ -z $out ]] || fail guard "symlinks in $git_dir: ${out//$'\n'/, }"
+}
+rgit() {
+  guard_repo
+  git -C "$repo" "$@"
+}
+guard_repo
 git check-ref-format "refs/heads/$onto" || fail usage "--onto $onto is not a branch name"
-git check-ref-format "refs/remotes/$remote/$onto" || fail usage "--remote $remote is not a remote name"
-# Sandboxes write the repository, so the lock and log stay outside it.
-key=$(printf '%s' "$repo" | sha256sum | cut -c1-16)
+
+# Sandboxes write the repository, so the lock and logs stay in a private directory outside it.
+id=$(stat -c '%d-%i' -- "$git_dir") || fail preflight "cannot stat $git_dir"
 state=${XDG_STATE_HOME:-$HOME/.local/state}/repo-land
-log_dir=$state/$(basename "$repo")-$key
-mkdir -p "$log_dir" || fail preflight "cannot create $log_dir"
+log_dir=$state/$(basename -- "$repo")-$id
+if ! { install -d -m 700 -- "$state" "$log_dir" && chmod 700 -- "$state" "$log_dir"; }; then
+  fail preflight "cannot create $log_dir"
+fi
 log=$log_dir/$(date +%Y%m%dT%H%M%S)-$$-${ref//\//_}.log
-: >"$log"
+(umask 077 && : >"$log") || fail preflight "cannot create $log"
 
 # The queue: one landing per repository, from the fetch to moving main.
-lock=$state/$key.lock
+lock=$state/$id.lock
+(umask 077 && : >>"$lock") || fail queue "cannot create $lock"
 exec 9<>"$lock" || fail queue "cannot open $lock"
 if ! flock -n 9; then
   say "queued behind: $(head -c 300 "$lock" | tr '\n' ' ')"
@@ -161,111 +238,205 @@ if ! flock -n 9; then
 fi
 printf '%s pid %s since %s\n' "$ref" "$$" "$(date -Is)" >"$lock"
 
-if git -C "$repo" config --get "remote.$remote.url" >/dev/null; then
-  say "fetching $remote"
-  git -C "$repo" fetch --quiet --no-tags "$remote" "+refs/heads/*:refs/remotes/$remote/*" >>"$log" 2>&1 ||
-    fail fetch "git fetch $remote failed; see the log"
-  base=$(git -C "$repo" rev-parse --verify --quiet "refs/remotes/$remote/$onto^{commit}") ||
-    fail fetch "$remote has no $onto"
+guard_repo
+fetch_url='' push_url=''
+mapfile -t urls < <(config_get_all "$git_dir/config" "remote.$remote.url")
+if ((${#urls[@]})); then
+  mapfile -t push_urls < <(config_get_all "$git_dir/config" "remote.$remote.pushurl")
+  ((${#urls[@]} == 1 && ${#push_urls[@]} <= 1)) || fail preflight "$remote has more than one URL"
+  fetch_url=${urls[0]} push_url=${push_urls[0]:-${urls[0]}}
+  if ! valid_url "$fetch_url" || ! valid_url "$push_url"; then
+    fail preflight "$remote has an unexpected kind of URL"
+  fi
 else
   say "no remote $remote: landing locally without a push"
   remote=''
 fi
 
-main_old=$(git -C "$repo" rev-parse --verify --quiet "refs/heads/$onto^{commit}") ||
-  fail preflight "no local $onto"
+if [[ -n $remote && -f $nix_repo/.git/config ]]; then
+  while read -r _ nix_url; do
+    for url in "$fetch_url" "$push_url"; do
+      if [[ $(normalize_url "$url") == "$(normalize_url "$nix_url")" ]]; then
+        fail preflight "$remote points at the nix repository ($url); it lands with nix-land"
+      fi
+    done
+  done < <(config_get_regexp "$nix_repo/.git/config" '^remote\..*\.(push)?url$')
+fi
+
+# Host-only clones: the repository's config, hooks and refs never decide what lands, and
+# fetching into them checks every object's hash.
+wt=$(mktemp -d "${TMPDIR:-/tmp}/repo-land.XXXXXX")
+git init --quiet --template= "$wt" >>"$log" 2>&1 || fail preflight 'cannot create the temporary clone'
+cd "$wt" || fail preflight "cannot enter $wt"
+
+remote_ref=''
+if [[ -n $remote && $ref == "$remote/"* ]]; then
+  remote_ref=${ref#"$remote/"}
+  git check-ref-format "refs/heads/$remote_ref" || fail usage "$ref is not a branch of $remote"
+fi
 if [[ -n $remote ]]; then
+  say "fetching $remote"
+  refspecs=("+refs/heads/$onto:refs/land/base")
+  [[ -z $remote_ref ]] || refspecs+=("+refs/heads/$remote_ref:refs/land/ref")
+  git fetch --quiet --no-tags -- "$fetch_url" "${refspecs[@]}" >>"$log" 2>&1 ||
+    fail fetch "git fetch $remote failed, or it has no $onto${remote_ref:+ or $remote_ref}; see the log"
+fi
+
+guard_repo
+git fetch --quiet --no-tags -- "$repo" "+refs/heads/$onto:refs/land/local" >>"$log" 2>&1 ||
+  fail preflight "no local $onto"
+main_old=$(git rev-parse --verify --quiet 'refs/land/local^{commit}') || fail preflight "no local $onto"
+if [[ -n $remote ]]; then
+  base=$(git rev-parse --verify --quiet 'refs/land/base^{commit}') || fail fetch "$remote has no $onto"
   # Local main may lag the remote, but commits nobody pushed would be published by the landing.
-  git -C "$repo" merge-base --is-ancestor "$main_old" "$base" ||
+  git merge-base --is-ancestor "$main_old" "$base" ||
     fail preflight "local $onto ($main_old) has commits that are not on $remote/$onto ($base); reconcile them first"
 else
   base=$main_old
+  git update-ref refs/land/base "$base"
 fi
 
 ref_sha=''
-for candidate in "refs/heads/$ref" "$ref"; do
-  ref_sha=$(git -C "$repo" rev-parse --verify --quiet --end-of-options "$candidate^{commit}") && break
-done
+if [[ -n $remote_ref ]]; then
+  ref_sha=$(git rev-parse --verify --quiet 'refs/land/ref^{commit}') || ref_sha=''
+else
+  for candidate in "refs/heads/$ref" "$ref"; do
+    guard_repo
+    ref_sha=$(git -C "$repo" rev-parse --verify --quiet --end-of-options "$candidate^{commit}") && break
+  done
+fi
 [[ -n $ref_sha ]] || fail preflight "cannot resolve $ref to a commit"
 [[ $ref_sha == "$expected_sha" ]] || fail preflight "expected reviewed commit $expected_sha, found $ref_sha at $ref"
-main_wt=$(git -C "$repo" worktree list --porcelain | awk -v b="branch refs/heads/$onto" '/^worktree /{w=substr($0,10)} $0==b{print w}')
-# pre and post wrap update-main failures once the push has published the landing.
+if [[ -z $remote_ref ]]; then
+  guard_repo
+  git fetch --quiet --no-tags -- "$repo" "$expected_sha:refs/land/reviewed" >>"$log" 2>&1 ||
+    fail preflight "cannot fetch $expected_sha from $repo"
+else
+  git update-ref refs/land/reviewed "$expected_sha"
+fi
+[[ $(git rev-parse 'refs/land/reviewed^{commit}') == "$expected_sha" ]] ||
+  fail preflight 'the clone does not hold the reviewed commit'
+
+# A second clone of the nix repository, under any path or URL, still shares its history.
+if [[ -d $nix_repo/.git ]]; then
+  guard_out=$(git-repo-guard "$nix_repo" 2>&1) || fail preflight "cannot check against $nix_repo: ${guard_out//$'\n'/; }"
+  nix_roots=$(git -C "$nix_repo" rev-list --max-parents=0 refs/heads/main 2>>"$log") ||
+    fail preflight "cannot read the root commits of $nix_repo"
+  roots=$(git rev-list --max-parents=0 refs/land/base refs/land/reviewed refs/land/local)
+  if [[ -n $nix_roots ]] && grep -qxFf <(printf '%s\n' "$nix_roots") <<<"$roots"; then
+    fail preflight "$repo shares history with the nix repository; it lands with nix-land"
+  fi
+fi
+
+# cl is the clone later steps trust: the working clone, or after the test, a fresh copy.
+cl=$wt
 pre='' post=''
 check_main() {
+  local main_wt dirty local_main
+  guard_repo
+  main_wt=$(git -C "$repo" worktree list --porcelain | awk -v b="branch refs/heads/$onto" '/^worktree /{w=substr($0,10)} $0==b{print w}')
   if [[ -n $main_wt && $main_wt != "$repo" ]]; then
     fail update-main "$pre$onto is checked out in $main_wt, not $repo$post"
   fi
-  if [[ -n $main_wt && -n $(git -C "$main_wt" status --porcelain --untracked-files=no) ]]; then
-    fail update-main "$pre$onto is checked out with uncommitted changes in $main_wt$post"
+  checked_out=${main_wt:+1}
+  if [[ -n $checked_out ]]; then
+    guard_repo
+    dirty=$(git -C "$repo" status --porcelain --untracked-files=no)
+    [[ -z $dirty ]] || fail update-main "$pre$onto is checked out with uncommitted changes in $repo$post"
   fi
-  [[ $(git -C "$repo" rev-parse "refs/heads/$onto") == "$main_old" ]] ||
-    fail update-main "${pre}local $onto moved during the landing$post"
+  guard_repo
+  local_main=$(git -C "$repo" rev-parse --verify --quiet "refs/heads/$onto") || local_main=''
+  [[ $local_main == "$main_old" ]] || fail update-main "${pre}local $onto moved during the landing$post"
+}
+
+bring_into_repo() {
+  local target=$1 fetched
+  git -C "$cl" update-ref refs/land/target "$target" >>"$log" 2>&1 ||
+    fail update-main "${pre}cannot fetch $target into $repo$post"
+  guard_repo
+  git -C "$repo" fetch --quiet --no-tags -- "$cl" refs/land/target >>"$log" 2>&1 ||
+    fail update-main "${pre}cannot fetch $target into $repo$post"
+  guard_repo
+  fetched=$(git -C "$repo" rev-parse FETCH_HEAD) || fetched=''
+  [[ $fetched == "$target" ]] || fail update-main "${pre}cannot fetch $target into $repo$post"
 }
 
 # Checking out the target must never overwrite an untracked or ignored file.
 check_obstructions() {
-  local target=$1 path parent out blocked=()
-  [[ -n $main_wt ]] || return 0
+  local target=$1 path parent out others blocked=()
+  [[ -n $checked_out ]] || return 0
+  bring_into_repo "$target"
   while IFS= read -r -d '' path; do
-    if [[ -e $main_wt/$path || -L $main_wt/$path ]]; then
+    if [[ -e $repo/$path || -L $repo/$path ]]; then
       # A tracked directory the landing replaces with a file goes away cleanly, unless it
       # also holds untracked or ignored content.
-      if [[ -d $main_wt/$path && ! -L $main_wt/$path ]] &&
-        [[ $(git -C "$repo" --literal-pathspecs ls-tree --full-tree --format='%(objecttype)' "$main_old" -- "$path") == tree ]] &&
-        [[ -z $(git -C "$main_wt" --literal-pathspecs ls-files --others --directory -- "$path/") ]]; then
-        continue
+      if [[ -d $repo/$path && ! -L $repo/$path ]] &&
+        [[ $(git -C "$cl" --literal-pathspecs ls-tree --full-tree --format='%(objecttype)' "$main_old" -- "$path") == tree ]]; then
+        guard_repo
+        others=$(git -C "$repo" --literal-pathspecs ls-files --others --directory -- "$path/") || others=unknown
+        [[ -n $others ]] || continue
       fi
       blocked+=("$path")
       continue
     fi
     parent=$(dirname -- "$path")
     while [[ $parent != . ]]; do
-      if [[ -L $main_wt/$parent || (-e $main_wt/$parent && ! -d $main_wt/$parent) ]] &&
-        [[ -z $(git -C "$repo" --literal-pathspecs ls-tree --full-tree "$main_old" -- "$parent") ]]; then
+      if [[ -L $repo/$parent || (-e $repo/$parent && ! -d $repo/$parent) ]] &&
+        [[ -z $(git -C "$cl" --literal-pathspecs ls-tree --full-tree "$main_old" -- "$parent") ]]; then
         blocked+=("$parent")
         break
       fi
       parent=$(dirname -- "$parent")
     done
-  done < <(git -C "$repo" diff -z --name-only --no-renames --diff-filter=A "$main_old" "$target")
+  done < <(git -C "$cl" diff -z --name-only --no-renames --diff-filter=A "$main_old" "$target")
   if ((${#blocked[@]})); then
-    fail update-main "${pre}untracked or ignored files in $main_wt are in the way: $(printf '%s, ' "${blocked[@]:0:10}" | sed 's/, $//'); move them aside$post"
+    fail update-main "${pre}untracked or ignored files in $repo are in the way: $(printf '%s, ' "${blocked[@]:0:10}" | sed 's/, $//'); move them aside$post"
   fi
-  out=$(git -C "$main_wt" read-tree -n -m -u "$main_old" "$target" 2>&1) ||
-    fail update-main "${pre}$onto cannot be checked out in $main_wt: ${out//$'\n'/; }$post"
+  guard_repo
+  out=$(git -C "$repo" read-tree -n -m -u "$main_old" "$target" 2>&1) ||
+    fail update-main "${pre}$onto cannot be checked out in $repo: ${out//$'\n'/; }$post"
 }
 
 fast_forward() {
-  local target=$1
+  local target=$1 now
   check_main
-  check_obstructions "$target"
-  if [[ -n $main_wt ]]; then
-    git -C "$main_wt" merge --ff-only --no-overwrite-ignore --quiet "$target" >>"$log" 2>&1 ||
-      fail update-main "${pre}cannot fast-forward $onto in $main_wt$post"
+  # Never rewind: the local main must already be part of what it moves to.
+  git -C "$cl" merge-base --is-ancestor "$main_old" "$target" ||
+    fail update-main "${pre}local $onto ($main_old) is not an ancestor of $target$post"
+  if [[ -n $checked_out ]]; then
+    check_obstructions "$target"
+    rgit merge --ff-only --no-overwrite-ignore --quiet "$target" >>"$log" 2>&1 ||
+      fail update-main "${pre}cannot fast-forward $onto in $repo$post"
   else
-    git -C "$repo" update-ref -m "repo-land: $ref" "refs/heads/$onto" "$target" "$main_old" ||
+    bring_into_repo "$target"
+    rgit update-ref -m "repo-land: $ref" "refs/heads/$onto" "$target" "$main_old" ||
       fail update-main "${pre}local $onto moved during the landing$post"
   fi
-  [[ $(git -C "$repo" rev-parse "refs/heads/$onto") == "$target" ]] ||
-    fail update-main "$onto is not $target after the update; something else moved it"
+  guard_repo
+  now=$(git -C "$repo" rev-parse "refs/heads/$onto") || now=''
+  [[ $now == "$target" ]] || fail update-main "$onto is not $target after the update; something else moved it"
+  if [[ -n $remote ]]; then
+    rgit update-ref "refs/remotes/$remote/$onto" "$target" >>"$log" 2>&1 || say "could not update $remote/$onto in $repo"
+  fi
 }
 
 # A landing already on the remote main, from an earlier run whose local update failed or from
 # no rebase at all: only the local main is left to move.
-record=$log_dir/landed/$expected_sha
+record_scope=$(printf '%s\n%s\n' "${push_url:-local}" "$onto" | sha256sum | cut -c1-16)
+record=$log_dir/landed/$record_scope/$expected_sha
 landed_before=''
 if [[ -f $record ]]; then
   read -r landed_before <"$record" || landed_before=''
   if ! [[ $landed_before =~ ^([0-9a-f]{40}|[0-9a-f]{64})$ ]] ||
-    ! git -C "$repo" merge-base --is-ancestor "$landed_before" "$base" 2>/dev/null; then
+    ! git merge-base --is-ancestor "$landed_before" "$base" 2>/dev/null; then
     landed_before=''
   fi
 fi
-if [[ -z $landed_before ]] && git -C "$repo" merge-base --is-ancestor "$expected_sha" "$base"; then
+if [[ -z $landed_before ]] && git merge-base --is-ancestor "$expected_sha" "$base"; then
   landed_before=$expected_sha
 fi
 if [[ -n $landed_before ]]; then
-  if git -C "$repo" merge-base --is-ancestor "$landed_before" "$main_old"; then
+  if git merge-base --is-ancestor "$landed_before" "$main_old"; then
     say "$ref already landed as $landed_before"
     echo "LANDED $landed_before"
     exit 0
@@ -281,17 +452,6 @@ if [[ -n $landed_before ]]; then
   echo "LANDED $landed_before"
   exit 0
 fi
-
-# A clone outside the repository: the repository's config, hooks and filters never apply,
-# and fetching checks every object's hash.
-wt=$(mktemp -d "${TMPDIR:-/tmp}/repo-land.XXXXXX")
-{
-  git init --quiet --template= "$wt" &&
-    git -C "$wt" fetch --quiet --no-tags "$repo" "$base:refs/land/base" "$expected_sha:refs/land/reviewed"
-} >>"$log" 2>&1 || fail preflight 'cannot create the temporary clone'
-cd "$wt" || fail preflight "cannot enter $wt"
-[[ $(git rev-parse refs/land/base) == "$base" && $(git rev-parse refs/land/reviewed) == "$expected_sha" ]] ||
-  fail preflight 'the clone does not hold the base and the reviewed commit'
 
 fork=$(git merge-base refs/land/base refs/land/reviewed) || fail rebase "$ref shares no history with $onto"
 # Rebase and range-diff both skip merges, so content that lives only in a merge would vanish.
@@ -344,11 +504,27 @@ say "range-diff: all $same patch(es) unchanged on ${base:0:12}"
 
 if [[ -n $test_cmd ]]; then
   say "testing: $test_cmd (log: $log)"
-  test_status=0 test_log=$wt.test
-  REPO_LAND_REPO=$repo bash -c "$test_cmd" </dev/null >"$test_log" 2>&1 9>&- || test_status=$?
+  test_env=("REPO_LAND_REPO=$repo")
+  for name in HOME PATH USER LOGNAME SHELL LANG LANGUAGE LC_ALL LC_CTYPE TERM TZ TMPDIR NIX_PATH \
+    NIX_SSL_CERT_FILE SSL_CERT_FILE http_proxy https_proxy all_proxy no_proxy HTTP_PROXY HTTPS_PROXY \
+    ALL_PROXY NO_PROXY; do
+    if [[ -v $name ]]; then
+      test_env+=("$name=${!name}")
+    fi
+  done
+  test_log=$log_dir/$(basename -- "$log" .log).test
+  (umask 077 && : >"$test_log") || fail test "cannot create $test_log"
+  test_status=0
+  # Its own session, so whatever it leaves running is killed with it.
+  setsid -w env -i "${test_env[@]}" bash -c "$test_cmd" </dev/null >>"$test_log" 2>&1 9>&- &
+  test_pid=$!
+  wait "$test_pid" || test_status=$?
+  kill -KILL -- "-$test_pid" 2>/dev/null || true
+  test_pid=''
   cat "$test_log" >>"$log"
   last=$(tail -n 1 "$test_log" | cut -c1-200)
   rm -f -- "$test_log"
+  test_log=''
   ((test_status == 0)) || fail test "test command exited $test_status${last:+: $last}"
 fi
 
@@ -358,31 +534,47 @@ if [[ -n $dry_run ]]; then
   exit 0
 fi
 
-check_main
+# The test could rewrite the working clone, so the push goes from a fresh copy whose fetch
+# rehashes every object, after checking the clone, with the committed tree checked out.
+if [[ -n $test_cmd ]]; then
+  out=$(git-repo-guard "$wt" 2>&1) || fail test "the test changed the clone's Git config or hooks: ${out//$'\n'/; }"
+  head_now=$(git rev-parse --verify --quiet HEAD) || head_now=''
+  [[ $head_now == "$landed" ]] || fail test 'the test moved the clone off the landing'
+  replaced=$(git for-each-ref refs/replace)
+  [[ -z $replaced && ! -e $wt/.git/info/grafts && ! -e $wt/.git/shallow ]] ||
+    fail test 'the test added replace refs, grafts or a shallow file to the clone'
+fi
+pc=$(mktemp -d "${TMPDIR:-/tmp}/repo-land.XXXXXX")
 {
-  git update-ref "refs/heads/$onto" "$landed" &&
-    git -C "$repo" fetch --quiet --no-tags "$wt" "refs/heads/$onto" &&
-    [[ $(git -C "$repo" rev-parse FETCH_HEAD) == "$landed" ]]
-} >>"$log" 2>&1 || fail update-main "cannot fetch $landed into $repo"
+  git init --quiet --template= "$pc" &&
+    git -C "$pc" fetch --quiet --no-tags -- "$wt" "$base:refs/land/base" "$main_old:refs/land/local" "$landed:refs/land/landed" &&
+    [[ $(git -C "$pc" rev-parse refs/land/base) == "$base" && $(git -C "$pc" rev-parse refs/land/local) == "$main_old" &&
+    $(git -C "$pc" rev-parse refs/land/landed) == "$landed" ]] &&
+    git -C "$pc" checkout --quiet --detach "$landed"
+} >>"$log" 2>&1 || fail push "cannot copy $landed into a fresh clone; see the log"
+cl=$pc
+cd "$pc" || fail push "cannot enter $pc"
+
+check_main
 check_obstructions "$landed"
 
 if [[ -n $remote ]]; then
-  git -C "$repo" config --get hook.betterleaks-push-gate.event >/dev/null ||
+  if ! git config --get hook.betterleaks-push-gate.event >/dev/null ||
+    ! git config --get hook.betterleaks-push-gate.command >/dev/null; then
     fail push 'the Betterleaks push gate is not configured for this git'
-  url=$(git -C "$repo" remote get-url --push "$remote") || fail push "no push URL for $remote"
+  fi
   say "pushing $landed to $remote/$onto"
   # Not forced: a remote main that moved since the fetch refuses the push.
-  if ! git push "$url" "$landed:refs/heads/$onto" >>"$log" 2>&1; then
-    now=$(git ls-remote "$url" "refs/heads/$onto" 2>>"$log" | cut -f1)
-    [[ -n $now && $now != "$base" ]] &&
+  if ! git push -- "$push_url" "$landed:refs/heads/$onto" >>"$log" 2>&1; then
+    now=$(git ls-remote -- "$push_url" "refs/heads/$onto" 2>>"$log" | cut -f1)
+    if [[ -n $now && $now != "$base" ]]; then
       fail push "$remote/$onto moved to $now since the fetch; run repo-land again"
+    fi
     fail push "git push was refused (Betterleaks or the remote); see the log"
   fi
-  if ! { mkdir -p "$log_dir/landed" && printf '%s\n' "$landed" >"$record"; }; then
+  if ! (umask 077 && mkdir -p -- "${record%/*}" && printf '%s\n' "$landed" >"$record"); then
     say "pushed, but could not record the landing in $record"
   fi
-  git -C "$repo" fetch --quiet --no-tags "$remote" "+refs/heads/$onto:refs/remotes/$remote/$onto" >>"$log" 2>&1 ||
-    say "pushed, but could not refresh $remote/$onto"
   pre="pushed $landed, but " post="; then run repo-land again to fast-forward local $onto"
 fi
 
