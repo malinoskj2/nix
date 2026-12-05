@@ -3,13 +3,14 @@
 // Every agent session starts this server, so a lock held for the whole process
 // would let one idle chat monopolise it while every other session fails. So the
 // lock is taken just before the first tool that touches the browser and given
-// back on `browser_close` (or when this process ends); `initialize`, tool
-// discovery and screenshot reads stay responsive meanwhile.
+// back when `browser_close` returns — after the child has the profile, not when
+// the client merely asks — or when this proxy shuts down.
 import { spawn } from "node:child_process";
 import fs from "node:fs";
 
 const [lockPath, waitMsText, command, ...args] = process.argv.slice(2);
 const waitMs = Number(waitMsText) || 90_000;
+const killGraceMs = 5_000;
 
 let lockFd = null;
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -60,6 +61,8 @@ const release = () => {
 const child = spawn(command, args, { stdio: ["pipe", "pipe", "inherit"] });
 const waiting = new Map();
 let input = "";
+let output = "";
+let closing = false;
 
 const busyReply = (id) =>
   JSON.stringify({
@@ -80,8 +83,10 @@ const handle = async (line) => {
     return;
   }
   const isToolCall = message.method === "tools/call";
-  const tool = message.params?.name;
-  if (isToolCall && tool === "browser_close") waiting.set(message.id, release);
+  if (isToolCall && message.params?.name === "browser_close") {
+    // Released only once the child answers, so the profile is really free.
+    waiting.set(message.id, release);
+  }
   if (isToolCall && lockFd === null) {
     if (!(await acquire())) {
       process.stdout.write(busyReply(message.id));
@@ -91,39 +96,69 @@ const handle = async (line) => {
   child.stdin.write(line + "\n");
 };
 
+const takeLine = (buffer, sink) => {
+  let newline;
+  while ((newline = buffer.indexOf("\n")) >= 0) {
+    sink(buffer.slice(0, newline));
+    buffer = buffer.slice(newline + 1);
+  }
+  return buffer;
+};
+
 process.stdin.on("data", (chunk) => {
   input += chunk;
-  let newline;
-  while ((newline = input.indexOf("\n")) >= 0) {
-    const line = input.slice(0, newline);
-    input = input.slice(newline + 1);
+  takeLine(input, (line) => {
+    input = input.slice(line.length + 1);
     if (line.trim()) void handle(line);
-  }
+  });
 });
 
 child.stdout.on("data", (chunk) => {
   process.stdout.write(chunk);
-  // Release once the reply to `browser_close` has gone out.
-  let newline;
-  let seen = chunk.toString();
-  while ((newline = seen.indexOf("\n")) >= 0) {
-    const line = seen.slice(0, newline);
-    seen = seen.slice(newline + 1);
+  output += chunk;
+  takeLine(output, (line) => {
+    output = output.slice(line.length + 1);
+    let message;
     try {
-      const message = JSON.parse(line);
-      const onReply = waiting.get(message.id);
-      if (onReply) {
-        waiting.delete(message.id);
-        onReply();
-      }
-    } catch {}
-  }
+      message = JSON.parse(line);
+    } catch {
+      return;
+    }
+    const onReply = waiting.get(message.id);
+    if (onReply) {
+      waiting.delete(message.id);
+      onReply();
+    }
+  });
 });
 
-const done = () => {
+child.stdout.on("end", () => process.stdout.end());
+
+// The client went away: let the child finish, and release only when it is gone.
+// Release before that and the next chat opens Chrome on a profile still in use.
+process.stdin.on("end", () => {
+  if (closing) return;
+  closing = true;
+  try {
+    child.stdin.end();
+  } catch {}
+});
+
+for (const signal of ["SIGTERM", "SIGINT", "SIGHUP"]) {
+  process.on(signal, () => {
+    if (closing) return;
+    closing = true;
+    child.kill("SIGTERM");
+    const escalate = setTimeout(() => {
+      try {
+        child.kill("SIGKILL");
+      } catch {}
+    }, killGraceMs);
+    escalate.unref();
+  });
+}
+
+child.on("exit", () => {
   release();
   process.exit(0);
-};
-child.on("exit", done);
-process.on("SIGTERM", done);
-process.on("SIGINT", done);
+});
