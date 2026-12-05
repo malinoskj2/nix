@@ -42,7 +42,8 @@ plus host facts. Shared modules are imported explicitly by relative path from
   and journal groups, imports Home Manager, and uses
   `users/jesse/profiles/<hostName>.nix` as his profile.
 - `optional/`: one concern per file: `agent-broker` (broker secrets and
-  services, on top of `secret-store`), `docker`, `fail2ban`, `fonts`, `gvisor`, `hyprland`,
+  services, on top of `secret-store`), `agent-github` (the bots' GitHub Apps,
+  `docs/agent-github.md`), `docker`, `fail2ban`, `fonts`, `gvisor`, `hyprland`,
   `memory-notifications`, `nh`, `openssh-hardening`, `pipewire`, `server-tools`,
   `secret-store` (the host's sops-nix secrets, `docs/secrets.md`),
   `sysctl-hardening`, `systemd-boot`, `workstation`.

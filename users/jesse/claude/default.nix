@@ -76,6 +76,7 @@ in
       youtube-search = ./skills/youtube-search;
     }
     // lib.optionalAttrs isHome {
+      agent-github = ./skills/agent-github;
       agent-mail = ./skills/agent-mail;
       agent-vault = ./skills/agent-vault;
       audio-transcribe = ./skills/audio-transcribe;
@@ -98,6 +99,7 @@ in
       worktrees = ./rules/worktrees.md;
     }
     // lib.optionalAttrs isHome {
+      agent-github = ./rules/agent-github.md;
       agent-mail = ./rules/agent-mail.md;
       gpu = ./rules/gpu.md;
       host-switch = ./rules/host-switch.md;

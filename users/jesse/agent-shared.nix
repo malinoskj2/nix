@@ -1,6 +1,7 @@
 { lib, isHome }:
 let
   homeSkills = [
+    "agent-github"
     "agent-mail"
     "agent-vault"
     "audio-transcribe"
@@ -13,6 +14,7 @@ in
   context = lib.concatMapStringsSep "\n" builtins.readFile (
     [ ./claude/rules/worktrees.md ]
     ++ lib.optionals isHome [
+      ./claude/rules/agent-github.md
       ./claude/rules/agent-mail.md
       ./claude/rules/gpu.md
       ./claude/rules/host-switch.md

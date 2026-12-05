@@ -29,6 +29,7 @@ interface Prepared {
 
 interface Pushed {
   readonly ok: true;
+  readonly pushed?: true;
   readonly message: string;
 }
 
@@ -142,7 +143,7 @@ function optionalString(value: unknown, fallback: string): string {
   return value;
 }
 
-function validBranch(branch: string): boolean {
+export function validBranch(branch: string): boolean {
   return BRANCH.test(branch)
     && !branch.startsWith("refs/")
     && !branch.includes("..")
@@ -230,7 +231,7 @@ export class Push {
       await this.scan(gitDir, scan);
       await git(gitDir, ["push", "--quiet", "origin", `${tip}:refs/heads/${branch}`], { auth });
       this.log({ event: "push", repo, branch, tip, scanned: scan });
-      return { ok: true, message: `pushed ${shortTip} to ${repo} ${branch}` };
+      return { ok: true, pushed: true, message: `pushed ${shortTip} to ${repo} ${branch}` };
     });
   }
 
