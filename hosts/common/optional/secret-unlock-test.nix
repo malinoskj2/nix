@@ -35,8 +35,25 @@ in
   node.specialArgs = { inherit inputs; };
 
   nodes.machine = {
-    imports = [ common ];
+    imports = [
+      common
+      inputs.home-manager.nixosModules.home-manager
+    ];
     virtualisation.tpm.enable = true;
+    programs.ssh = {
+      startAgent = true;
+      agentTimeout = "10s";
+    };
+    home-manager = {
+      useGlobalPkgs = true;
+      useUserPackages = true;
+      users.jesse = {
+        imports = [ ../../../users/jesse/ssh-key-login.nix ];
+        home.stateVersion = "25.11";
+      };
+    };
+    secrets.host.ssh-passphrase-work-key.owner = "jesse";
+    secrets.host.ssh-passphrase-other-key.owner = "jesse";
     secrets.host.venice-api-key.owner = "jesse";
     # Stands in for the screen locker, which must not unlock.
     security.pam.services.hyprlock = { };
@@ -89,7 +106,7 @@ in
     old_password, wrong_password, user_password, refused_password, new_password, third_password, fourth_password = (
         secrets.token_hex(16) for _ in range(7)
     )
-    token, venice = (secrets.token_hex(16) for _ in range(2))
+    token, venice, ssh_passphrase = (secrets.token_hex(16) for _ in range(3))
 
     def password_input(*values):
         return "printf '%s\\n' " + " ".join(values)
@@ -97,10 +114,20 @@ in
     def pam(service, password, actions="authenticate acct_mgmt open_session"):
         return password_input(password) + f" | timeout 30 pamtester {service} jesse {actions}"
 
+    def as_jesse(command):
+        return (
+            "runuser -u jesse -- env XDG_RUNTIME_DIR=/run/user/$(id -u jesse) "
+            "SSH_AUTH_SOCK=/run/user/$(id -u jesse)/ssh-agent " + command
+        )
+
+    def test_identity(name):
+        return as_jesse(f"ssh-add -T /home/jesse/.ssh/{name}.pub")
+
     def locked():
         machine.fail("test -e /run/secrets-key/key.txt")
         machine.fail("test -e /run/secrets/token")
         machine.fail("test -e /run/secrets/venice-api-key")
+        machine.fail("test -e /run/secrets/ssh-passphrase-work-key")
         machine.fail("systemctl is-active agent-broker-echo.service")
 
     def unlocked():
@@ -161,6 +188,14 @@ in
         machine.fail("grep -q AGE-SECRET-KEY /var/lib/sops-nix/key.sealed")
         machine.succeed(f"printf '%s' {token} | secret add token")
         machine.succeed(f"printf '%s' {venice} | secret add venice-api-key")
+        machine.succeed(f"printf '%s' {wrong_password} | secret add ssh-passphrase-work-key")
+        machine.succeed(
+            "runuser -u jesse -- mkdir -m 700 /home/jesse/.ssh",
+            as_jesse(f"ssh-keygen -q -t ed25519 -N {ssh_passphrase} -f /home/jesse/.ssh/work-key"),
+            as_jesse(f"ssh-keygen -q -t ed25519 -N {ssh_passphrase} -f /home/jesse/.ssh/other-key"),
+            as_jesse('ssh-keygen -q -t ed25519 -N "" -f /home/jesse/.ssh/plain-key'),
+            as_jesse('ssh-keygen -q -t ed25519 -N "" -f /home/jesse/manual-key'),
+        )
         machine.succeed("secret apply")
         unlocked()
 
@@ -208,6 +243,54 @@ in
         unlocked()
         journal = machine.succeed("journalctl -b -o cat")
         assert old_password not in journal
+
+    with subtest("login loads plain keys and skips encrypted keys without a matching secret"):
+        machine.wait_until_succeeds(test_identity("plain-key"))
+        machine.fail(test_identity("other-key"))
+        machine.fail(test_identity("work-key"))
+        machine.succeed("test \"$(stat -c '%U %a' /run/secrets/ssh-passphrase-work-key)\" = 'jesse 400'")
+        machine.wait_until_succeeds(as_jesse("systemctl --user is-failed ssh-key-login@work-key.path"))
+
+    with subtest("a corrected secret can be applied and the loader rearmed"):
+        machine.succeed(f"printf '%s' {ssh_passphrase} | secret rotate ssh-passphrase-work-key")
+        machine.succeed("secret apply")
+        machine.succeed(as_jesse("systemctl --user reset-failed ssh-key-login@work-key.path ssh-key-login@work-key.service"))
+        machine.succeed(as_jesse("systemctl --user start ssh-key-login@work-key.path"))
+        machine.wait_until_succeeds(test_identity("work-key"))
+        machine.succeed(test_identity("plain-key"))
+        machine.fail(test_identity("other-key"))
+        machine.fail(as_jesse('ssh-keygen -y -P "" -f /home/jesse/.ssh/work-key'))
+        journal = machine.succeed("journalctl -b -o cat")
+        assert ssh_passphrase not in journal and wrong_password not in journal
+
+    with subtest("deploying a new passphrase loads its key in the running session"):
+        machine.succeed(f"printf '%s' {ssh_passphrase} | secret add ssh-passphrase-other-key")
+        machine.succeed("secret apply")
+        machine.wait_until_succeeds(test_identity("other-key"), timeout=25)
+
+    with subtest("auto-loaded identities outlive the agent default"):
+        manual_key = "/home/jesse/manual-key"
+        signed = as_jesse(f"ssh-add -T {manual_key}.pub")
+        machine.succeed(as_jesse(f"ssh-add {manual_key}") + " && " + signed)
+        machine.wait_until_succeeds("! " + signed, timeout=40)
+        machine.succeed(test_identity("work-key"), test_identity("other-key"), test_identity("plain-key"))
+
+    with subtest("a stalled SSH loader times out and the session target starts"):
+        dropin = "/run/user/$(id -u jesse)/systemd/user/ssh-key-login.service.d"
+        machine.succeed(as_jesse("systemctl --user stop default.target"))
+        machine.fail(as_jesse("systemctl --user is-active default.target"))
+        machine.succeed(
+            f"mkdir -p {dropin}",
+            f"printf '%s\\n' '[Service]' 'ExecStart=' 'ExecStart=${coreutils}/sleep infinity' > {dropin}/stall.conf",
+        )
+        machine.succeed(as_jesse("systemctl --user daemon-reload"))
+        machine.succeed(as_jesse("timeout 30s systemctl --user start default.target"))
+        machine.succeed(as_jesse("systemctl --user is-active default.target"))
+        result = as_jesse("systemctl --user show -p Result --value ssh-key-login.service")
+        assert machine.succeed(result).strip() == "timeout"
+        machine.succeed(f"rm {dropin}/stall.conf")
+        machine.succeed(as_jesse("systemctl --user daemon-reload"))
+        machine.succeed(as_jesse("systemctl --user reset-failed ssh-key-login.service"))
 
     with subtest("the user's own passwd rewraps the key"):
         before = inode("/var/lib/sops-nix/key.sealed")

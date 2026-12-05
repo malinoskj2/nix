@@ -86,6 +86,7 @@ in
   };
   secrets.host.venice-api-key.owner = "jesse";
   secrets.host.fastmail-token.owner = "jesse";
+  secrets.host.ssh-passphrase-github2.owner = "jesse";
   secrets.appEnv.owner = "jesse";
   gdrive = {
     enable = true;
