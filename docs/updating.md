@@ -384,7 +384,8 @@ Treat a bump as a hardware change and test it on the device.
   keeps the questions it took, so the question reconciler (`mailbox/questions/`)
   doesn't tell the asker "ended its turn without answering" until that work ends
   and the agent's own wake turn, if one comes, ends unanswered. The asking chat's
-  request card shows the work meanwhile. If upstream moves the reconciler's party
+  request card shows the work meanwhile and rereads the question every five seconds
+  until it settles. If upstream moves the reconciler's party
   reads or chat status rows, follow them. Rebase
   [`host-git-guard.patch`](../pkgs/orca-ade/host-git-guard.patch), which sends
   Orca's `git`, `gh` and `glab` through the
