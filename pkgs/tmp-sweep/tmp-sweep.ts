@@ -167,8 +167,10 @@ export class Sweeper {
     const tmp = path.join(repo, ".tmp");
     const st = lstatOrNull(tmp);
     if (!st?.isDirectory()) return null;
-    if (lstatOrNull(path.join(tmp, KEEP_MARKER))) {
-      this.log(`keep ${tmp}: pinned by ${KEEP_MARKER}`);
+    const names = fs.readdirSync(tmp);
+    const pinned = pinReason(names);
+    if (pinned) {
+      this.log(`keep ${tmp}: ${pinned}`);
       return null;
     }
     const tracked = trackedUnderTmp(repo);
@@ -177,21 +179,28 @@ export class Sweeper {
       return null;
     }
     const plan: RepoPlan = { repo, tmp, tmpId: idOf(st), caches: [], units: [] };
+    const archiving = this.archiveBlocker(repo, live);
+    for (const name of names.sort()) this.planEntry(plan, name, tracked, archiving);
+    return plan;
+  }
+
+  private planEntry(plan: RepoPlan, name: string, tracked: string[], archiving: string | null): void {
+    const { repo, tmp } = plan;
     const junkCutoff = this.opts.now - this.opts.junkDays * DAY_MS;
     const archiveCutoff = this.opts.now - this.opts.archiveDays * DAY_MS;
-    const archiving = this.archiveBlocker(repo, live);
-    for (const name of fs.readdirSync(tmp).sort()) {
-      const unit = scanEntry(tmp, name);
-      const caches = unit.caches.filter((c) => !isTracked(tracked, c.rel));
-      plan.caches.push(...caches.filter((c) => c.newest <= junkCutoff));
-      if (unit.newest > archiveCutoff || name === KEEP_MARKER) continue;
-      if (caches.some((c) => c.rel === name)) continue;
-      const reason = unit.pinned ?? (isTracked(tracked, name) ? "holds files tracked by git" : null);
-      const blocker = reason ?? archiving ?? (referenced(repo, name) ? "named in a tracked file" : null);
-      if (blocker) this.log(`keep ${path.join(tmp, name)}: ${blocker}`);
-      else plan.units.push({ rel: name, id: idOf(fs.lstatSync(path.join(tmp, name))), bytes: unit.bytes, newest: unit.newest });
+    const unit = scanEntry(tmp, name);
+    const caches = unit.caches.filter((c) => c.newest <= junkCutoff && !isTracked(tracked, c.rel));
+    if (caches.length === 0 && unit.newest > archiveCutoff) return;
+    if (referenced(repo, name)) {
+      this.log(`keep ${path.join(tmp, name)}: named in a tracked file`);
+      return;
     }
-    return plan;
+    plan.caches.push(...caches);
+    if (unit.newest > archiveCutoff) return;
+    if (unit.caches.some((c) => c.rel === name)) return;
+    const blocker = unit.pinned ?? (isTracked(tracked, name) ? "holds files tracked by git" : archiving);
+    if (blocker) this.log(`keep ${path.join(tmp, name)}: ${blocker}`);
+    else plan.units.push({ rel: name, id: idOf(fs.lstatSync(path.join(tmp, name))), bytes: unit.bytes, newest: unit.newest });
   }
 
   private archiveBlocker(repo: string, live: Set<string> | null): string | null {
@@ -336,6 +345,11 @@ function referenced(repo: string, name: string): boolean {
   return r.status !== 1;
 }
 
+function pinReason(names: string[]): string | null {
+  if (names.includes(".git")) return "holds a Git checkout";
+  return names.includes(KEEP_MARKER) ? `pinned by ${KEEP_MARKER}` : null;
+}
+
 function isValidCacheTag(dir: string): boolean {
   const tag = path.join(dir, "CACHEDIR.TAG");
   if (!lstatOrNull(tag)?.isFile()) return false;
@@ -358,9 +372,7 @@ function scanEntry(base: string, rel: string): Scan {
     return { newest: Math.max(st.mtimeMs, st.atimeMs), bytes: st.size, pinned: null, caches: [] };
   }
   const names = fs.readdirSync(abs);
-  const scan: Scan = { newest: st.mtimeMs, bytes: 0, pinned: null, caches: [] };
-  if (names.includes(".git")) scan.pinned = "holds a Git checkout";
-  else if (names.includes(KEEP_MARKER)) scan.pinned = `pinned by ${KEEP_MARKER}`;
+  const scan: Scan = { newest: st.mtimeMs, bytes: 0, pinned: pinReason(names), caches: [] };
   if (scan.pinned) return scan;
   if (names.length > 0) scan.newest = 0;
   for (const name of names) {

@@ -171,6 +171,26 @@ test("deletes only real caches and archives the rest of what is stale", () => {
   assert.match(log, /delete cache/);
 });
 
+test("preserves tracked cache files when .tmp itself is a Git checkout", () => {
+  const f = fixture("not json");
+  git(f.tmp, "init", "-q");
+  const file = put(path.join(f.tmp, ".pytest_cache/tracked"), "inner repository data", 90);
+  git(f.tmp, "add", "-f", ".pytest_cache/tracked");
+  age(file, 90);
+  assert.equal(new Sweeper(options(f)).run(), 0);
+  assert.equal(fs.readFileSync(file, "utf8"), "inner repository data");
+});
+
+test("preserves an aged tagged cache containing an asset named in tracked configuration", () => {
+  const f = fixture("not json");
+  put(path.join(f.repo, "config"), "asset=.tmp/artifacts/sample.dat", 0);
+  git(f.repo, "add", "config");
+  put(path.join(f.tmp, "artifacts/CACHEDIR.TAG"), TAG, 90);
+  const file = put(path.join(f.tmp, "artifacts/sample.dat"), "referenced asset", 90);
+  assert.equal(new Sweeper(options(f)).run(), 0);
+  assert.equal(fs.readFileSync(file, "utf8"), "referenced asset");
+});
+
 test("a checkout pinned with a marker in .tmp is left alone", () => {
   const f = fixture();
   put(path.join(f.tmp, "shots/old.png"), "old", 45);
