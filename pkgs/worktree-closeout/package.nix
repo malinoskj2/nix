@@ -23,8 +23,10 @@ writeShellApplication {
     gnugrep
     gnused
     jq
+    nodejs-slim
     orca-json
   ];
+  runtimeEnv.WORKTREE_CLOSEOUT_PROC_SCAN = ./scan-proc.mjs;
   text = builtins.readFile ./worktree-closeout.sh;
   passthru.tests.closeout =
     runCommand "worktree-closeout-tests"
@@ -42,7 +44,7 @@ writeShellApplication {
         ];
       }
       ''
-        TEST_BASH=${bash}/bin/bash node ${./test.mjs} ${./worktree-closeout.sh}
+        TEST_BASH=${bash}/bin/bash node ${./test.mjs} ${./worktree-closeout.sh} ${./scan-proc.mjs}
         touch "$out"
       '';
   meta.description = "Preserve a merged Orca worktree's .tmp and untracked files, then remove it";

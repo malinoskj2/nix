@@ -1,14 +1,18 @@
 import assert from 'node:assert/strict'
-import { execFileSync, spawnSync } from 'node:child_process'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { execFileSync, spawn, spawnSync } from 'node:child_process'
+import { once } from 'node:events'
+import { chmodSync, closeSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync,
+  rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 
 const script = resolve(process.argv[2] ?? fileURLToPath(new URL('./worktree-closeout.sh', import.meta.url)))
+const procScan = resolve(process.argv[3] ?? fileURLToPath(new URL('./scan-proc.mjs', import.meta.url)))
 const bash = process.env.TEST_BASH ?? execFileSync('bash', ['-c', 'command -v bash'], { encoding: 'utf8' }).trim()
 const git = execFileSync(bash, ['-c', 'command -v git'], { encoding: 'utf8' }).trim()
+const sha256sum = execFileSync(bash, ['-c', 'command -v sha256sum'], { encoding: 'utf8' }).trim()
 
 function fixture(t, mode, options = []) {
   const dir = mkdtempSync(join(tmpdir(), 'worktree-closeout-'))
@@ -41,6 +45,26 @@ if [[ "$MODE" == race && " $* " == *" ls-files -z --others "* ]]; then
 fi
 exec "$REAL_GIT" "$@"
 `)
+  executable('sha256sum', `
+if [[ "$MODE" == retained-fd && -e "$FIXTURE/hashed" ]]; then
+  printf 'modified\\n' >&3
+fi
+if [[ "$MODE" == late-cwd && ! -e "$FIXTURE/hashed" ]]; then
+  path=$(readlink "/proc/$$/fd/0")
+  (
+    cd -- "${'$'}{path%/*}"
+    printf '%s\\n' "$BASHPID" > "$FIXTURE/writer"
+    exec sleep 30
+  ) </dev/null >/dev/null 2>&1 &
+  for ((i = 0; i < 100; i++)); do
+    [[ ! -s "$FIXTURE/writer" ]] || break
+    sleep .01
+  done
+  [[ -s "$FIXTURE/writer" ]]
+fi
+touch "$FIXTURE/hashed"
+exec "$REAL_SHA256SUM" "$@"
+`)
   executable('orca-json', `
 case "$1 $2" in
   'worktree show')
@@ -57,12 +81,20 @@ case "$1 $2" in
   *) exit 2 ;;
 esac
 `)
+  const fd = mode === 'retained-fd' ? openSync(join(work, 'notes.txt'), 'r+') : undefined
+  if (fd !== undefined) t.after(() => closeSync(fd))
+  const writer = join(dir, 'writer')
   const result = spawnSync(bash, ['-euo', 'pipefail', script, ...options, work], {
-    cwd: dir, encoding: 'utf8',
-    env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, FIXTURE: dir, REAL_GIT: git, MODE: mode },
+    cwd: dir, encoding: 'utf8', timeout: 20_000,
+    stdio: fd === undefined ? 'pipe' : ['pipe', 'pipe', 'pipe', fd],
+    env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, FIXTURE: dir, REAL_GIT: git, MODE: mode,
+      REAL_SHA256SUM: sha256sum, WORKTREE_CLOSEOUT_PROC_SCAN: procScan },
   })
+  const writerPid = existsSync(writer) ? Number(readFileSync(writer, 'utf8')) : undefined
+  if (writerPid !== undefined) t.after(() => process.kill(writerPid))
   return { result, main, work, backup: join(main, '.tmp/fixture/untracked/notes.txt'),
-    removal: join(dir, 'removal-request'), orcaRemoval: join(dir, 'orca-removal-request') }
+    removal: join(dir, 'removal-request'), orcaRemoval: join(dir, 'orca-removal-request'),
+    hashed: existsSync(join(dir, 'hashed')), writerPid }
 }
 
 test('an existing file edited during final inventory is restored with the worktree', (t) => {
@@ -104,4 +136,46 @@ test('a local workspace with no attached agents is closed from quarantine using 
   assert.equal(readFileSync(backup, 'utf8'), 'original\n')
   assert.match(readFileSync(removal, 'utf8'), /worktree remove --force -- .*\.closeout\..*\/checkout/u)
   assert.equal(spawnSync(git, ['-C', main, 'show-ref', '--verify', '--quiet', 'refs/heads/fixture']).status, 1)
+})
+
+test('a retained writable descriptor blocks closeout before hashing', (t) => {
+  const { result, work, backup, removal, hashed } = fixture(t, 'retained-fd', ['--skip-idle-check'])
+  assert.equal(existsSync(removal), false, 'Git was asked to remove a checkout that still had an open descriptor')
+  assert.equal(result.status, 1)
+  assert.match(result.stderr, new RegExp(`PID ${process.pid} \\(.*\\) holds fd `))
+  assert.equal(hashed, false)
+  assert.equal(readFileSync(join(work, 'notes.txt'), 'utf8'), 'original\n')
+  assert.equal(readFileSync(backup, 'utf8'), 'original\n')
+  execFileSync(git, ['-C', work, 'status', '--porcelain'])
+})
+
+test('a process entering the quarantined checkout during hashing blocks the final removal', (t) => {
+  const { result, work, removal, writerPid } = fixture(t, 'late-cwd')
+  assert(writerPid)
+  assert.equal(existsSync(removal), false, 'Git was asked to remove a checkout still serving as a process cwd')
+  assert.equal(result.status, 1)
+  assert.match(result.stderr, new RegExp(`PID ${writerPid} \\(.*\\).*cwd`))
+  assert.equal(readFileSync(join(work, 'notes.txt'), 'utf8'), 'original\n')
+})
+
+test('the process scan detects a mapping even without a matching cwd or descriptor', async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'worktree-closeout-mapping-'))
+  const work = join(dir, 'quarantine space')
+  mkdirSync(work)
+  const mapped = join(work, 'mapped bash')
+  copyFileSync(bash, mapped)
+  chmodSync(mapped, 0o755)
+  const child = spawn(mapped, ['-c', 'printf "ready\\n"; read -r reply'], { cwd: dir, stdio: ['pipe', 'pipe', 'pipe'] })
+  t.after(async () => {
+    if (child.exitCode === null && child.signalCode === null) {
+      child.kill()
+      await once(child, 'close')
+    }
+    rmSync(dir, { recursive: true, force: true })
+  })
+  const [ready] = await once(child.stdout, 'data')
+  assert.equal(ready.toString(), 'ready\n')
+  const result = spawnSync(process.execPath, [procScan, work, join(dir, 'original')], { encoding: 'utf8' })
+  assert.equal(result.status, 1)
+  assert.match(result.stderr, new RegExp(`PID ${child.pid} \\(mapped bash\\) holds mapping `))
 })

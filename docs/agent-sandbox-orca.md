@@ -475,6 +475,18 @@ From the bot chat that owns an item, run `item-close NUMBER`. The command
 marks the item done and lists linked worker worktrees for explicit closeout.
 Check that the worktree is idle before running
 `worktree-closeout 'id:<worktree-id>'` from outside that worktree.
+Closeout copies the untracked files and `.tmp/`, then moves the worktree
+to a sibling quarantine directory while it verifies the backup. It checks
+for processes that still hold a working directory, file descriptor, or
+mapping in the checkout. The scan covers processes the caller can inspect
+and refuses removal when it cannot inspect an entry for the caller's UID.
+`--skip-idle-check` bypasses the Orca session checks only.
+
+A refusal before Git removal triggers an attempt to restore the original
+path. After SIGKILL, look for the checkout under
+`<worktree>.closeout.*/checkout`. If Git stopped partway through removal,
+consult the preserved backup and check which files and Git registration
+remain before retrying.
 
 Use `orca-json` in place of the Orca CLI for JSON output without startup log
 lines. Use `orca-json --text` for the human-readable format.

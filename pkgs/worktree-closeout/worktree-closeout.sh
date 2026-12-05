@@ -13,7 +13,11 @@ as Cargo targets, virtualenvs, node_modules, bytecode-only __pycache__), which
 are deleted. Attached Orca agents and terminals block closeout unless explicitly
 bypassed. The worktree is moved aside and its copies are verified before Git
 removes the quarantined checkout, forced only when untracked files would block
-removal.
+removal. The process scan covers only processes the caller can inspect.
+Unreadable entries for the caller's UID block closeout even with
+--skip-idle-check. A refusal before Git removal triggers a restoration attempt.
+SIGKILL can leave the checkout in quarantine, and a partial Git removal can
+leave only the preserved backups and any files Git had yet to delete.
 USAGE
 }
 
@@ -275,6 +279,12 @@ check_idle
 quarantine=$(mktemp -d -- "$path.closeout.XXXXXXXX")
 git -C "$main" worktree move -- "$path" "$quarantine/checkout" || die "can't quarantine $path"
 path=$quarantine/checkout
+check_processes() {
+  node "$WORKTREE_CLOSEOUT_PROC_SCAN" "$path" "$original" ||
+    die "process scan blocked removal of $original"
+}
+echo "worktree-closeout: process scan covers only processes this caller can inspect"
+check_processes
 check_tracked
 inventory after
 for list in untracked tmp; do
@@ -296,7 +306,9 @@ fi
 # checkout, but Git's registration was updated by worktree move.
 rm_args=(worktree remove)
 ((${#untracked[@]})) && rm_args+=(--force)
-git -C "$main" "${rm_args[@]}" -- "$path" || die "Git removal failed; the copies in $dest remain"
+check_processes
+git -C "$main" "${rm_args[@]}" -- "$path" ||
+  die "Git removal failed and may have partially removed the checkout. The backups in $dest remain."
 [[ ! -e $path && ! -L $path ]] || die "Git reported removal but $path still exists"
 if [[ -n $branch ]] && ! git -C "$main" branch -d -- "${branch#refs/heads/}"; then
   echo "worktree-closeout: removed the worktree and kept branch ${branch#refs/heads/}" >&2
