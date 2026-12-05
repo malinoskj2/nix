@@ -210,7 +210,7 @@ or `deny-internal`.
 
 The host's own addresses open only for previews: every registered sandbox
 may reach every running sandbox's preview ports, and the ports in
-`agentBroker.egress.hostPorts` (`home` lists the gallery hub's `8070`), on
+`agentBroker.egress.hostPorts` (`home` lists the gallery hub's `8070` and `8071`), on
 the address the launchers register for preview URLs. Other ports there, and
 every other host address such as the Docker bridge gateways, stay refused.
 
@@ -223,8 +223,8 @@ Two things open another private address:
   sandbox reach them. It could reach them directly anyway; this only covers
   clients that send them to the proxy despite `NO_PROXY`. Another sandbox's
   networks stay refused.
-- **`agentBroker.egress.allowPrivate`**, which starts empty, and on `home`
-  is `192.168.1.0/24:*`, the LAN:
+- **`agentBroker.egress.allowPrivate`**, which starts empty. On `home`,
+  it permits the media host's HTTP endpoint at `192.168.1.200:18765`.
 
   | Entry | Matches |
   | --- | --- |

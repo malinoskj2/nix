@@ -13,6 +13,12 @@ let
     };
   };
 
+  failedRules = pkgs.writeText "agent-sandbox-failed.nft" ''
+    destroy table inet agent_sandbox
+    create table inet agent_sandbox
+    create table inet agent_sandbox
+  '';
+
   # A credential-bound host the proxy has to decrypt, trusted through the unit's upstream bundle.
   tls = pkgs.runCommand "egress-test-tls" { nativeBuildInputs = [ pkgs.openssl ]; } ''
     mkdir $out
@@ -86,6 +92,7 @@ in
       ];
 
       virtualisation.memorySize = 2048;
+      networking.firewall.allowedTCPPorts = [ 8000 ];
 
       environment.systemPackages = [
         pkgs.curl
@@ -289,8 +296,11 @@ in
         assert machine.succeed(via_sandbox + "http://allowed.test:8000/hostname") == "200"
         assert machine.succeed(via_sandbox + "http://range.test:8000/hostname") == "200"
         assert machine.succeed(via_sandbox + "http://range.test:8001/hostname") == "403"
-        decisions = {(r.get("sandbox"), r.get("host"), r.get("port"), r.get("decision")) for r in records()}
-        assert ("sbx-test", "range.test", 8000, "allow-private") in decisions, decisions
+        machine.wait_until_succeeds(
+            "journalctl -u agent-broker-egress-proxy.service -o cat "
+            "| grep -F '\"sandbox\":\"sbx-test\",\"host\":\"range.test\",\"port\":8000' "
+            "| grep -F '\"decision\":\"allow-private\"'"
+        )
         machine.succeed("agent-egress allow unlisted.test:8000 --for 1h")
         assert machine.succeed(via_sandbox + "http://unlisted.test:8000/hostname") == "200"
         machine.succeed("agent-egress revoke unlisted.test:8000")
@@ -389,5 +399,42 @@ in
         )
         reply = json.loads(machine.succeed(as_user("jesse", f"python3 -c {shlex.quote(script)}")))
         assert not reply["ok"] and "agentBroker.push.repos" in reply["error"], reply
+
+    with subtest("the firewall keeps its last good rules across stop and failed replacement"):
+        unit = "agent-sandbox-netfilter.service"
+        stateless_rules = "nft --stateless list table inet agent_sandbox"
+        original_rules = machine.succeed(stateless_rules)
+        machine.succeed(f"curl -fsS http://{gateway}:8000/hostname")
+        machine.succeed("docker run -d --name firewall-probe --network agent-sandbox egress-probe:latest sleep infinity")
+        probe_gateway = f"docker exec firewall-probe curl --noproxy '*' -fsS -m 2 http://{gateway}:8000/hostname"
+
+        def gateway_stays_blocked():
+            assert machine.succeed(stateless_rules) == original_rules
+            status, output = machine.execute(probe_gateway)
+            assert status == 28, (status, output)
+
+        machine.succeed("nft add chain inet agent_sandbox obsolete")
+        machine.succeed(f"systemctl restart {unit}")
+        gateway_stays_blocked()
+        machine.succeed(f"systemctl reload {unit}")
+        gateway_stays_blocked()
+        machine.succeed(f"systemctl stop {unit}")
+        gateway_stays_blocked()
+        machine.succeed(f"systemctl start {unit}")
+
+        dropin = f"/run/systemd/system/{unit}.d"
+        load = "${pkgs.nftables}/bin/nft -f ${failedRules}"
+        override = f"[Service]\nExecStart=\nExecStart={load}\nExecReload=\nExecReload={load}\n"
+        machine.succeed(f"mkdir -p {dropin}; printf %s {shlex.quote(override)} > {dropin}/failed-rules.conf")
+        machine.succeed("systemctl daemon-reload")
+        machine.fail(f"systemctl reload {unit}")
+        machine.succeed(f"systemctl is-active {unit}")
+        gateway_stays_blocked()
+        machine.fail(f"systemctl restart {unit}")
+        gateway_stays_blocked()
+
+        machine.succeed(f"rm {dropin}/failed-rules.conf; systemctl daemon-reload")
+        machine.succeed(f"systemctl start {unit}")
+        machine.succeed("docker rm -f firewall-probe")
   '';
 }

@@ -42,8 +42,7 @@ let
   # Docker's internal networks already drop forwarding to other interfaces, but containers can
   # still reach every host service through the bridge's gateway address.
   rules = pkgs.writeText "agent-sandbox.nft" ''
-    table inet agent_sandbox
-    delete table inet agent_sandbox
+    destroy table inet agent_sandbox
     table inet agent_sandbox {
       chain input {
         type filter hook input priority filter - 10; policy accept;
@@ -57,6 +56,7 @@ let
       }
     }
   '';
+  loadRules = "${pkgs.nftables}/bin/nft -f ${rules}";
 in
 {
   imports = [
@@ -184,11 +184,14 @@ in
       description = "Drop agent sandbox traffic to the host and other networks";
       wantedBy = [ "multi-user.target" ];
       before = [ "docker.service" ];
+      # Reload the new unit on switch, including when the loaded unit still has an ExecStop.
+      reloadIfChanged = true;
       serviceConfig = {
         Type = "oneshot";
         RemainAfterExit = true;
-        ExecStart = "${pkgs.nftables}/bin/nft -f ${rules}";
-        ExecStop = "${pkgs.nftables}/bin/nft delete table inet agent_sandbox";
+        # Live-restored containers need the last good rules even while this unit is stopped.
+        ExecStart = loadRules;
+        ExecReload = loadRules;
       };
     };
 

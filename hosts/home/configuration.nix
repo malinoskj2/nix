@@ -59,7 +59,7 @@ in
         "export.arxiv.org:443"
         "models.opencode.ai"
       ];
-      allowPrivate = [ "192.168.1.0/24:*" ];
+      allowPrivate = [ "192.168.1.200:18765" ]; # Media host HTTP
       # The media-gallery hub.
       hostPorts = [
         8070
