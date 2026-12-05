@@ -45,6 +45,9 @@
                   ${self}; then
                   echo "these tracked files hold sops or age ciphertext or keys; keep them on the host instead" >&2
                   exit 1
+                else
+                  status=$?
+                  [ "$status" -eq 1 ] || exit "$status"
                 fi
                 touch "$out"
               '';
@@ -61,6 +64,9 @@
                   ${../pkgs/agent-sandbox}; then
                   echo "the sandbox must never mount decrypted secrets, the encrypted file, the host key or Google Drive" >&2
                   exit 1
+                else
+                  status=$?
+                  [ "$status" -eq 1 ] || exit "$status"
                 fi
                 touch "$out"
               '';
