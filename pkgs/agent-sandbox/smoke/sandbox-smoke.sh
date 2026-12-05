@@ -136,15 +136,16 @@ if [[ -n $gpu ]]; then
       ;;
     *) fail 'nvdec-check: ffmpeg and PyAV decode on NVDEC through gpu-decode' ;;
   esac
-  ffmpeg -loglevel error -f lavfi -i testsrc=size=320x240:rate=30 -t 3 -c:v libx264 -pix_fmt yuv420p "$work/clip.mp4"
   browsers() {
-    node "$SANDBOX_SMOKE_BROWSERS" "$work/clip.mp4"
+    ffmpeg -loglevel error -f lavfi -i testsrc2=size=1920x1080:rate=30 -t 4 \
+      -c:v libx264 -threads 2 -pix_fmt yuv420p -movflags +faststart "$work/clip.mp4" &&
+      node "$SANDBOX_SMOKE_BROWSERS" "$work/clip.mp4"
   }
   mcp() {
     SMOKE_MCP_OUTPUT=$work node "$SANDBOX_SMOKE_MCP" "$SANDBOX_PLAYWRIGHT_MCP"
   }
   gpu_checks() {
-    check 'browsers: Chromium WebGL on ANGLE Vulkan, WebKit decodes a local video' browsers
+    check 'browsers: Chromium WebGL on ANGLE Vulkan, WebKit plays 1080p H.264 over HTTP' browsers
     sed 's/^/      /' "$log"
     check 'Playwright MCP opens a page and renders WebGL on ANGLE Vulkan' mcp
     sed 's/^/      /' "$log"
