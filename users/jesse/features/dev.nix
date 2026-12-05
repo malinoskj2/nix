@@ -11,6 +11,10 @@ let
     "${config.xdg.cacheHome}/playwright-mcp"
   ];
   signupArgs = [
+    "--config"
+    (toString (
+      pkgs.writeText "signup-browser.json" (builtins.toJSON { browser.launchOptions.headless = false; })
+    ))
     "--sandbox"
     "--executable-path"
     (lib.getExe pkgs.google-chrome)

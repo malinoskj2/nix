@@ -284,6 +284,14 @@ let
 
   signupMcp = writeShellApplication {
     name = "signup-mcp";
+    runtimeEnv.SIGNUP_BROWSER_CONFIG = writeText "signup-browser.json" (
+      builtins.toJSON {
+        browser.launchOptions = {
+          headless = false;
+          args = [ "--ozone-platform=wayland" ];
+        };
+      }
+    );
     text = ''
       umask 077
       profile="$HOME/.local/share/signup-browser/profile"
@@ -294,7 +302,8 @@ let
       if [[ -n ''${HTTPS_PROXY:-} ]]; then
         set -- --proxy-server "$HTTPS_PROXY" --proxy-bypass "''${NO_PROXY:-}"
       fi
-      exec ${lib.getExe playwright-mcp} --executable-path ${lib.getExe signupChrome} \
+      exec ${lib.getExe playwright-mcp} --config "$SIGNUP_BROWSER_CONFIG" \
+        --executable-path ${lib.getExe signupChrome} \
         --user-data-dir "$profile" --output-dir "$HOME/.cache/signup-browser" "$@"
     '';
   };
