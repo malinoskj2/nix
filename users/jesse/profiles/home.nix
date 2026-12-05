@@ -13,6 +13,7 @@ in
     ../global
 
     ../features/admin.nix
+    ../features/arxiv-mcp.nix
     ../features/artcraft.nix
     ../features/cli.nix
     ../features/desktop.nix

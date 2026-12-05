@@ -187,6 +187,7 @@ assert lib.assertOneOf "agent-sandbox variant" variant [
 
 let
   full = variant == "home";
+  arxiv = callPackage ../arxiv-mcp-server/settings.nix { };
   artcraft = callPackage ./artcraft.nix { };
   inherit (stdenv.hostPlatform) isx86_64;
   dynamicLinker = baseNameOf stdenv.cc.bintools.dynamicLinker;
@@ -296,7 +297,8 @@ let
             };
           }
           // lib.optionalAttrs full (
-            artcraft.stdio
+            arxiv.stdio
+            // artcraft.stdio
             // {
               unreal-mcp = {
                 type = "http";
@@ -369,6 +371,7 @@ let
           };
         };
       }
+      // lib.optionalAttrs full arxiv.opencode
       // artcraft.toOpenCode artcraft.stdio;
     }
   );
@@ -388,7 +391,8 @@ let
           )
         )
         (
-          artcraft.stdio
+          arxiv.codex
+          // artcraft.stdio
           // {
             ghidra = ghidraMcp // {
               command = lib.getExe pyghidra-mcp;

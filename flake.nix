@@ -128,6 +128,7 @@
           "corecycler"
           "council"
           "agent-sandbox"
+          "arxiv-mcp-server"
           "agent-egress"
           "agent-mail"
           "agent-vault"
