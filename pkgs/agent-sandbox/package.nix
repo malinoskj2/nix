@@ -910,6 +910,8 @@ let
           PLAYWRIGHT_SKIP_VALIDATE_HOST_REQUIREMENTS = "true";
           NODE_PATH = playwrightNodePath;
           GST_PLUGIN_SYSTEM_PATH_1_0 = gstPluginSystemPath;
+          # WPE's GStreamer download buffer can pause HTTP video with the whole clip cached.
+          WPE_SHELL_DISABLE_MEDIA_DISK_CACHE = "1";
           CARGO_PROFILE_DEV_DEBUG = "line-tables-only";
           CARGO_PROFILE_TEST_DEBUG = "line-tables-only";
           "CARGO_TARGET_${stdenv.hostPlatform.rust.cargoEnvVarTarget}_RUSTFLAGS" =
