@@ -136,7 +136,17 @@ with any key's password.
 - `/mnt/media3` is also exported to `home` over NFS and Samba. The NFS export
   squashes every client user, root included, to jesse, and Samba only lets
   jesse in. The repository belongs to the `restic` user with mode `0700`, under
-  `/mnt/media3/backups`, which root owns with mode `0755`, so jesse can't read,
-  change or rename it by either route. Its other subdirectories, such as
-  `backups/secrets`, keep their owners, but jesse can no longer create
-  entries directly in `/mnt/media3/backups`.
+  `/mnt/media3/backups`, which root owns with mode `0755`, so jesse can't read
+  or change it, or move it out of `backups`, by either route. Its other
+  subdirectories, such as `backups/secrets`, keep their owners, but jesse can no
+  longer create entries directly in `/mnt/media3/backups`.
+- jesse can write to `/mnt/media3` itself, though, so anything on `home` can rename
+  `backups` away, with the repository inside it, and leave a symlink or a
+  directory of its own in its place. Before rest-server or the prune starts,
+  `restic-data-directory` checks the path: it refuses a symlink at `backups` or
+  `backups/restic` and a `restic` directory the `restic` user doesn't own, which
+  keeps rest-server and the prune down. A new, empty `backups` gets an empty
+  `restic` directory, and the next backup fails because there's no repository
+  there. Either way the watcher on `home` reports it, and the history is intact
+  in the renamed directory: find it with `ls -la /mnt/media3` on media and move
+  it back as root.

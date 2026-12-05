@@ -6,7 +6,8 @@
 }:
 let
   disk = "/mnt/media3";
-  # Root-owned, so jesse, over NFS or Samba, can't rename the repository away.
+  # Root-owned, so jesse can't create entries in it or move the repository out of it. jesse owns
+  # the disk's root, though, so can rename the whole directory away and leave something in its place.
   parent = "${disk}/backups";
   dataDir = "${parent}/restic";
   repository = "${dataDir}/home";
@@ -27,6 +28,39 @@ let
     RequiresMountsFor = [ disk ];
     ConditionPathIsMountPoint = disk;
   };
+
+  # Walks into each directory without following a symlink, then sets owner and mode on the
+  # directory it's in, so whatever jesse leaves at these paths can't redirect a chown. A restic
+  # directory that restic doesn't own wasn't made here, so it's refused rather than adopted.
+  dataDirectory = pkgs.writeShellScript "restic-data-directory" ''
+    set -euo pipefail
+    refuse() {
+      echo "restic-data-directory: $*" >&2
+      exit 1
+    }
+    enter() {
+      local name=$1 expected=$2
+      [[ ! -L $name ]] || refuse "$expected is a symlink"
+      created=false
+      if [[ ! -e $name ]]; then
+        mkdir -m 0700 -- "$name"
+        created=true
+      fi
+      cd -P -- "$name"
+      [[ $(pwd -P) == "$expected" ]] || refuse "$expected changed while it was checked"
+    }
+    cd -P -- ${disk}
+    [[ $(pwd -P) == ${disk} ]] || refuse "${disk} resolves elsewhere"
+    enter backups ${parent}
+    chown root:root .
+    chmod 0755 .
+    enter restic ${dataDir}
+    if $created; then
+      chown restic:restic .
+    fi
+    [[ $(stat -c %U:%G .) == restic:restic ]] || refuse "${dataDir} isn't restic's"
+    chmod 0700 .
+  '';
 in
 {
   # Append-only: home can add snapshots but not delete or rewrite them, and pruning runs here.
@@ -64,10 +98,7 @@ in
     unitConfig = onDisk;
     serviceConfig = {
       Type = "oneshot";
-      ExecStart = [
-        "${pkgs.coreutils}/bin/install -d -m 0755 -o root -g root ${parent}"
-        "${pkgs.coreutils}/bin/install -d -m 0700 -o restic -g restic ${dataDir}"
-      ];
+      ExecStart = dataDirectory;
     };
   };
 
@@ -87,6 +118,7 @@ in
   # to delete, and any lock left by an interrupted backup can be removed.
   systemd.services.restic-home-prune = {
     description = "Forget home's snapshots older than 30 days, prune and check the repository";
+    requires = [ "restic-data-directory.service" ];
     after = [ "restic-data-directory.service" ];
     unitConfig = onDisk // {
       ConditionPathExists = [
