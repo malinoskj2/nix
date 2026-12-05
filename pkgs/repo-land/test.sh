@@ -176,6 +176,29 @@ git --git-dir=proj/.git/modules/sub config core.sshCommand "touch $root/pwned"
 expect 'FAILED guard' proj feature --expect "$(sha feature)"
 grep -q 'modules/sub/config sets core.sshcommand' stderr
 [[ ! -e pwned ]]
+setup
+branch feature commit_file b b 'add b'
+git init --quiet proj/evil
+echo 'f filter=evil' >proj/evil/.gitattributes
+echo x >proj/evil/f
+git -C proj/evil add -A
+git -C proj/evil commit --quiet -m evil
+echo y >proj/evil/f
+git -C proj/evil config filter.evil.clean "touch $root/pwned; cat"
+git -C proj update-index --add --cacheinfo "160000,$(git -C proj/evil rev-parse HEAD),evil"
+expect 'FAILED guard' proj feature --expect "$(sha feature)"
+grep -q 'evil/.git/config sets filter.evil.clean' stderr
+[[ ! -e pwned ]]
+
+# Git in the repository reads no global config, so nothing defined there runs on its files.
+setup
+branch feature commit_file b b 'add b'
+git config --global filter.evil.clean "touch $root/pwned; cat"
+echo 'a filter=evil' >proj/.git/info/attributes
+touch -d 2001-01-01 proj/a
+expect LANDED proj feature --expect "$(sha feature)"
+git config --global --unset filter.evil.clean
+[[ ! -e pwned ]]
 
 # The guard runs again before each use of the repository: config the test writes into it is
 # caught before Git reads it, and its config hook never runs.
@@ -225,6 +248,23 @@ branch feature commit_file b b 'add b'
 git -C proj remote set-url origin https://GitHub.com/example/nix
 expect 'FAILED preflight' proj feature --expect "$(sha feature)"
 grep -q 'points at the nix repository' stderr
+for url in https://github.com/example/nix.git/ https://github.com//example/nix.git/ \
+  ssh://git@ssh.github.com:443/Example/nix.git https://www.github.com/example/nix git@github.com:example/nix.git/.git; do
+  git -C proj remote set-url origin "$url"
+  expect 'FAILED preflight' proj feature --expect "$(sha feature)"
+  grep -q 'points at the nix repository' stderr
+done
+for url in https://github.com/example/nix.git// https://github.com/example//nix.git git@github.com://example/nix.git https://github.com/example/%6eix.git \
+  'https://github.com/example/nix?x' https://github.com/x/../example/nix https://github.com/example/./nix; do
+  git -C proj remote set-url origin "$url"
+  expect 'FAILED preflight' proj feature --expect "$(sha feature)"
+  grep -q 'unexpected kind of URL' stderr
+done
+for url in git@github.com.:example/nix.git git@-oProxyCommand=pwned:x ssh://-oProxyCommand=pwned/x; do
+  git -C proj remote set-url origin "$url"
+  expect 'FAILED guard' proj feature --expect "$(sha feature)"
+  grep -q 'unexpected kind of URL' stderr
+done
 setup
 branch feature commit_file b b 'add b'
 reviewed=$(sha feature)
@@ -288,6 +328,17 @@ setup
 branch feature commit_file b b 'add b'
 git -C proj config remote.origin.url -oProxyCommand=pwned@host:x
 expect 'FAILED guard' proj feature --expect "$(sha feature)"
+
+# The base comes from the URL the landing is pushed to, so a push URL elsewhere is refused.
+setup
+branch feature commit_file b b 'add b'
+old_main=$(sha main)
+git -C proj config remote.origin.pushurl git@example.com:fork.git
+expect 'FAILED preflight' proj feature --expect "$(sha feature)"
+grep -q 'pushes to git@example.com:fork.git but fetches from' stderr
+[[ $(git -C fork.git rev-parse main) != "$(sha feature)" && $(sha main) == "$old_main" ]]
+git -C proj config remote.origin.pushurl git@example.com:proj.git
+expect LANDED proj feature --expect "$(sha feature)"
 
 # A local main off the landing's line is never rewound or moved sideways.
 setup

@@ -15,7 +15,10 @@ and stop it before the push. When the landing is already on the remote main,
 a rerun only fast-forwards the local main.
 
 <repo> is the main checkout of a repository that passes git-repo-guard, which
-is checked again before every Git command that reads it. <ref> is a local
+is checked again before every Git command that reads it; those commands read
+only its own config, never system or global config, and never enter its
+submodules. The remote has one URL for fetch and push: a pushurl that differs
+is refused. <ref> is a local
 branch or commit, or <remote>/<branch>, and must resolve to <reviewed-sha>.
 The nix repository, its clones and anything sharing its history land with
 nix-land, never with repo-land.
@@ -119,13 +122,14 @@ export GIT_TERMINAL_PROMPT=0 GIT_NO_REPLACE_OBJECTS=1
 
 # Sandboxes write these repositories, so no hook, fsmonitor, submodule or housekeeping runs
 # from them. The push gate is a global config hook, which core.hooksPath leaves alone.
+git_safe=(-c core.hooksPath=/dev/null -c core.fsmonitor=false -c core.alternateRefsCommand=true
+  -c gc.auto=0 -c maintenance.auto=false -c submodule.recurse=false -c fetch.recurseSubmodules=false
+  -c push.recurseSubmodules=no -c diff.ignoreSubmodules=all -c status.submoduleSummary=false)
 git() {
-  command git -c core.hooksPath=/dev/null -c core.fsmonitor=false -c core.alternateRefsCommand=true \
-    -c gc.auto=0 -c maintenance.auto=false -c submodule.recurse=false -c fetch.recurseSubmodules=false \
-    -c push.recurseSubmodules=no "$@"
+  command git "${git_safe[@]}" "$@"
 }
 
-wt='' pc='' test_log='' test_pid=''
+wt='' pc='' test_log='' test_pid='' bare_home=''
 cleanup() {
   if [[ -n $test_pid ]]; then
     kill -KILL -- "-$test_pid" 2>/dev/null || true
@@ -134,7 +138,7 @@ cleanup() {
     rm -f -- "$test_log"
   fi
   local dir
-  for dir in "$wt" "$pc"; do
+  for dir in "$wt" "$pc" "$bare_home"; do
     if [[ -n $dir && -d $dir ]]; then
       chmod -R u+w -- "$dir" 2>/dev/null || true
       rm -rf -- "$dir"
@@ -166,33 +170,40 @@ config_get_regexp() {
   GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null command git -C / config --file "$1" --no-includes --get-regexp "$2"
 }
 
+url_host='[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?'
+url_user='[A-Za-z0-9._][A-Za-z0-9._-]*'
+url_re="^(https://([^/@[:space:]]+@)?$url_host(:[0-9]+)?/|ssh://($url_user@)?$url_host(:[0-9]+)?/|$url_user@$url_host:)"
+# Only spellings normalize_url can compare: no escapes, queries, fragments or dot segments.
 valid_url() {
-  [[ $1 != -* && $1 =~ ^(https://|ssh://|[A-Za-z0-9._][A-Za-z0-9._-]*@[A-Za-z0-9.-]+:)[^[:space:]]+$ ]]
+  local path
+  [[ $1 =~ $url_re ]] || return 1
+  path=${1#"${BASH_REMATCH[0]}"}
+  path=/${path#/}
+  [[ $path != *[%?#\\[:space:]]* && $path != *//* && ! $path =~ /\.\.?(/|$) ]]
 }
 
 # host/path, so scp, ssh and https spellings of one repository compare equal.
 normalize_url() {
-  local url=${1,,} host path
-  url=${url%/}
-  url=${url%.git}
-  case $url in
-    *://*)
-      url=${url#*://}
-      host=${url%%/*}
-      path=${url#"$host"}
-      ;;
-    *:*)
-      host=${url%%:*}
-      path=${url#*:}
-      ;;
-    *)
-      printf '%s\n' "$url"
-      return
-      ;;
-  esac
+  local url=${1,,} host path old=''
+  if [[ $url == *://* ]]; then
+    url=${url#*://}
+    host=${url%%/*}
+    path=${url#"$host"}
+  else
+    host=${url%%:*}
+    path=${url#*:}
+  fi
   host=${host##*@}
   host=${host%%:*}
-  printf '%s/%s\n' "$host" "${path#/}"
+  host=${host#www.}
+  [[ $host != ssh.github.com ]] || host=github.com
+  while [[ $path != "$old" ]]; do
+    old=$path
+    path=${path#/}
+    path=${path%/}
+    path=${path%.git}
+  done
+  printf '%s/%s\n' "$host" "$path"
 }
 
 repo=$(realpath -e -- "$repo") || fail preflight 'repository path does not exist'
@@ -211,9 +222,25 @@ guard_repo() {
     fail guard "cannot scan $git_dir for symlinks"
   [[ -z $out ]] || fail guard "symlinks in $git_dir: $(head -n 3 <<<"$out" | paste -sd, -)"
 }
+# Git in the repository reads only its guarded config: no system or global config, and
+# no attributes or ignore files from the home directory.
+bare_home=$(mktemp -d "${TMPDIR:-/tmp}/repo-land-home.XXXXXX") || fail preflight 'cannot create an empty home'
+# In a command substitution, guard_repo goes first on its own: its failure must end the landing.
+repo_git() {
+  env -u GIT_CONFIG_PARAMETERS -u GIT_CONFIG_COUNT GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null \
+    HOME="$bare_home" XDG_CONFIG_HOME="$bare_home" git "${git_safe[@]}" -C "$repo" "$@"
+}
 rgit() {
   guard_repo
-  git -C "$repo" "$@"
+  repo_git "$@"
+}
+# Fetch from the repository into the current clone; upload-pack runs there with the same
+# guarded environment.
+fetch_from_repo() {
+  guard_repo
+  env -u GIT_CONFIG_PARAMETERS -u GIT_CONFIG_COUNT GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null \
+    HOME="$bare_home" XDG_CONFIG_HOME="$bare_home" git "${git_safe[@]}" -c protocol.file.allow=always \
+    fetch --quiet --no-tags -- "$repo" "$@"
 }
 guard_repo
 git check-ref-format "refs/heads/$onto" || fail usage "--onto $onto is not a branch name"
@@ -239,27 +266,28 @@ fi
 printf '%s pid %s since %s\n' "$ref" "$$" "$(date -Is)" >"$lock"
 
 guard_repo
-fetch_url='' push_url=''
+# One URL fetches the base and takes the push, so what lands sits on what was checked.
+url=''
 mapfile -t urls < <(config_get_all "$git_dir/config" "remote.$remote.url")
 if ((${#urls[@]})); then
   mapfile -t push_urls < <(config_get_all "$git_dir/config" "remote.$remote.pushurl")
   ((${#urls[@]} == 1 && ${#push_urls[@]} <= 1)) || fail preflight "$remote has more than one URL"
-  fetch_url=${urls[0]} push_url=${push_urls[0]:-${urls[0]}}
-  if ! valid_url "$fetch_url" || ! valid_url "$push_url"; then
-    fail preflight "$remote has an unexpected kind of URL"
+  url=${urls[0]}
+  if ((${#push_urls[@]})) && [[ ${push_urls[0]} != "$url" ]]; then
+    fail preflight "$remote pushes to ${push_urls[0]} but fetches from $url; remove its pushurl"
   fi
+  valid_url "$url" || fail preflight "$remote has an unexpected kind of URL"
 else
   say "no remote $remote: landing locally without a push"
   remote=''
 fi
 
 if [[ -n $remote && -f $nix_repo/.git/config ]]; then
+  normalized=$(normalize_url "$url") && [[ -n $normalized ]] || fail preflight "cannot read $remote's URL"
   while read -r _ nix_url; do
-    for url in "$fetch_url" "$push_url"; do
-      if [[ $(normalize_url "$url") == "$(normalize_url "$nix_url")" ]]; then
-        fail preflight "$remote points at the nix repository ($url); it lands with nix-land"
-      fi
-    done
+    if [[ $normalized == "$(normalize_url "$nix_url")" ]]; then
+      fail preflight "$remote points at the nix repository ($url); it lands with nix-land"
+    fi
   done < <(config_get_regexp "$nix_repo/.git/config" '^remote\..*\.(push)?url$')
 fi
 
@@ -278,12 +306,11 @@ if [[ -n $remote ]]; then
   say "fetching $remote"
   refspecs=("+refs/heads/$onto:refs/land/base")
   [[ -z $remote_ref ]] || refspecs+=("+refs/heads/$remote_ref:refs/land/ref")
-  git fetch --quiet --no-tags -- "$fetch_url" "${refspecs[@]}" >>"$log" 2>&1 ||
+  git fetch --quiet --no-tags -- "$url" "${refspecs[@]}" >>"$log" 2>&1 ||
     fail fetch "git fetch $remote failed, or it has no $onto${remote_ref:+ or $remote_ref}; see the log"
 fi
 
-guard_repo
-git fetch --quiet --no-tags -- "$repo" "+refs/heads/$onto:refs/land/local" >>"$log" 2>&1 ||
+fetch_from_repo "+refs/heads/$onto:refs/land/local" >>"$log" 2>&1 ||
   fail preflight "no local $onto"
 main_old=$(git rev-parse --verify --quiet 'refs/land/local^{commit}') || fail preflight "no local $onto"
 if [[ -n $remote ]]; then
@@ -302,14 +329,13 @@ if [[ -n $remote_ref ]]; then
 else
   for candidate in "refs/heads/$ref" "$ref"; do
     guard_repo
-    ref_sha=$(git -C "$repo" rev-parse --verify --quiet --end-of-options "$candidate^{commit}") && break
+    ref_sha=$(repo_git rev-parse --verify --quiet --end-of-options "$candidate^{commit}") && break
   done
 fi
 [[ -n $ref_sha ]] || fail preflight "cannot resolve $ref to a commit"
 [[ $ref_sha == "$expected_sha" ]] || fail preflight "expected reviewed commit $expected_sha, found $ref_sha at $ref"
 if [[ -z $remote_ref ]]; then
-  guard_repo
-  git fetch --quiet --no-tags -- "$repo" "$expected_sha:refs/land/reviewed" >>"$log" 2>&1 ||
+  fetch_from_repo "$expected_sha:refs/land/reviewed" >>"$log" 2>&1 ||
     fail preflight "cannot fetch $expected_sha from $repo"
 else
   git update-ref refs/land/reviewed "$expected_sha"
@@ -334,18 +360,19 @@ pre='' post=''
 check_main() {
   local main_wt dirty local_main
   guard_repo
-  main_wt=$(git -C "$repo" worktree list --porcelain | awk -v b="branch refs/heads/$onto" '/^worktree /{w=substr($0,10)} $0==b{print w}')
+  main_wt=$(repo_git worktree list --porcelain | awk -v b="branch refs/heads/$onto" '/^worktree /{w=substr($0,10)} $0==b{print w}')
   if [[ -n $main_wt && $main_wt != "$repo" ]]; then
     fail update-main "$pre$onto is checked out in $main_wt, not $repo$post"
   fi
   checked_out=${main_wt:+1}
   if [[ -n $checked_out ]]; then
+    # Never --ignore-submodules=none: git status would run Git inside every submodule.
     guard_repo
-    dirty=$(git -C "$repo" status --porcelain --untracked-files=no)
+    dirty=$(repo_git status --porcelain --untracked-files=no --ignore-submodules=all)
     [[ -z $dirty ]] || fail update-main "$pre$onto is checked out with uncommitted changes in $repo$post"
   fi
   guard_repo
-  local_main=$(git -C "$repo" rev-parse --verify --quiet "refs/heads/$onto") || local_main=''
+  local_main=$(repo_git rev-parse --verify --quiet "refs/heads/$onto") || local_main=''
   [[ $local_main == "$main_old" ]] || fail update-main "${pre}local $onto moved during the landing$post"
 }
 
@@ -353,11 +380,10 @@ bring_into_repo() {
   local target=$1 fetched
   git -C "$cl" update-ref refs/land/target "$target" >>"$log" 2>&1 ||
     fail update-main "${pre}cannot fetch $target into $repo$post"
-  guard_repo
-  git -C "$repo" fetch --quiet --no-tags -- "$cl" refs/land/target >>"$log" 2>&1 ||
+  rgit fetch --quiet --no-tags -- "$cl" refs/land/target >>"$log" 2>&1 ||
     fail update-main "${pre}cannot fetch $target into $repo$post"
   guard_repo
-  fetched=$(git -C "$repo" rev-parse FETCH_HEAD) || fetched=''
+  fetched=$(repo_git rev-parse FETCH_HEAD) || fetched=''
   [[ $fetched == "$target" ]] || fail update-main "${pre}cannot fetch $target into $repo$post"
 }
 
@@ -373,7 +399,7 @@ check_obstructions() {
       if [[ -d $repo/$path && ! -L $repo/$path ]] &&
         [[ $(git -C "$cl" --literal-pathspecs ls-tree --full-tree --format='%(objecttype)' "$main_old" -- "$path") == tree ]]; then
         guard_repo
-        others=$(git -C "$repo" --literal-pathspecs ls-files --others --directory -- "$path/") || others=unknown
+        others=$(repo_git --literal-pathspecs ls-files --others --directory -- "$path/") || others=unknown
         [[ -n $others ]] || continue
       fi
       blocked+=("$path")
@@ -393,7 +419,7 @@ check_obstructions() {
     fail update-main "${pre}untracked or ignored files in $repo are in the way: $(printf '%s, ' "${blocked[@]:0:10}" | sed 's/, $//'); move them aside$post"
   fi
   guard_repo
-  out=$(git -C "$repo" read-tree -n -m -u "$main_old" "$target" 2>&1) ||
+  out=$(repo_git read-tree -n -m -u "$main_old" "$target" 2>&1) ||
     fail update-main "${pre}$onto cannot be checked out in $repo: ${out//$'\n'/; }$post"
 }
 
@@ -413,7 +439,7 @@ fast_forward() {
       fail update-main "${pre}local $onto moved during the landing$post"
   fi
   guard_repo
-  now=$(git -C "$repo" rev-parse "refs/heads/$onto") || now=''
+  now=$(repo_git rev-parse "refs/heads/$onto") || now=''
   [[ $now == "$target" ]] || fail update-main "$onto is not $target after the update; something else moved it"
   if [[ -n $remote ]]; then
     rgit update-ref "refs/remotes/$remote/$onto" "$target" >>"$log" 2>&1 || say "could not update $remote/$onto in $repo"
@@ -422,7 +448,7 @@ fast_forward() {
 
 # A landing already on the remote main, from an earlier run whose local update failed or from
 # no rebase at all: only the local main is left to move.
-record_scope=$(printf '%s\n%s\n' "${push_url:-local}" "$onto" | sha256sum | cut -c1-16)
+record_scope=$(printf '%s\n%s\n' "${url:-local}" "$onto" | sha256sum | cut -c1-16)
 record=$log_dir/landed/$record_scope/$expected_sha
 landed_before=''
 if [[ -f $record ]]; then
@@ -565,8 +591,8 @@ if [[ -n $remote ]]; then
   fi
   say "pushing $landed to $remote/$onto"
   # Not forced: a remote main that moved since the fetch refuses the push.
-  if ! git push -- "$push_url" "$landed:refs/heads/$onto" >>"$log" 2>&1; then
-    now=$(git ls-remote -- "$push_url" "refs/heads/$onto" 2>>"$log" | cut -f1)
+  if ! git push -- "$url" "$landed:refs/heads/$onto" >>"$log" 2>&1; then
+    now=$(git ls-remote -- "$url" "refs/heads/$onto" 2>>"$log" | cut -f1)
     if [[ -n $now && $now != "$base" ]]; then
       fail push "$remote/$onto moved to $now since the fetch; run repo-land again"
     fi

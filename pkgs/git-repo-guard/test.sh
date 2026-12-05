@@ -1,9 +1,10 @@
-# shellcheck shell=bash
+# shellcheck shell=bash disable=SC2016 # eval expands the setups when they run
 set -euo pipefail
 
 script=$1
 
 fresh() {
+  chmod -R u+rwx repo 2>/dev/null || true
   rm -rf repo
   git init -q -b main repo
   git -C repo remote add origin git@github.com:example/nix.git
@@ -53,6 +54,11 @@ refuses 'a symlinked config' sh -c 'mv repo/.git/config repo/config && ln -s ../
 refuses 'a gitfile' sh -c 'mv repo/.git repo/.real && echo "gitdir: .real" >repo/.git'
 refuses 'a symlinked hooks dir' sh -c 'rm -r repo/.git/hooks && ln -s /tmp repo/.git/hooks'
 refuses 'a URL that is an option' git -C repo config remote.origin.url '-oProxyCommand=pwned@host:x'
+refuses 'an scp host that is an option' git -C repo config remote.origin.url 'git@-oProxyCommand=pwned:x'
+refuses 'an ssh host that is an option' git -C repo config remote.origin.url 'ssh://-oProxyCommand=pwned/x'
+refuses 'an ssh host after a user that is an option' git -C repo config remote.origin.url 'ssh://git@-oProxyCommand=pwned/x'
+refuses 'an unlistable hooks dir' sh -c 'printf "#!/bin/sh\n" >repo/.git/hooks/pre-commit && chmod 111 repo/.git/hooks'
+refuses 'a hooks file' sh -c 'rm -r repo/.git/hooks && touch repo/.git/hooks'
 
 submodule() {
   mkdir -p repo/.git/modules/sub/hooks repo/sub
@@ -70,10 +76,45 @@ refuses 'a nested submodule fsmonitor' eval 'submodule; git init -q --bare repo/
 refuses 'a submodule hook' eval 'submodule; printf "#!/bin/sh\n" >repo/.git/modules/sub/hooks/post-checkout'
 refuses 'a symlinked submodule' sh -c 'mkdir -p repo/.git/modules; ln -s /tmp repo/.git/modules/sub'
 refuses 'a symlinked modules dir' sh -c 'ln -s /tmp repo/.git/modules'
+refuses 'a submodule hook without a config' sh -c 'mkdir -p repo/.git/modules/sub/hooks && printf "#!/bin/sh\n" >repo/.git/modules/sub/hooks/post-checkout'
+refuses 'a submodule commondir without a config' sh -c 'mkdir -p repo/.git/modules/sub && echo /tmp >repo/.git/modules/sub/commondir'
+refuses 'a submodule config that is a directory' sh -c 'mkdir -p repo/.git/modules/sub/config'
+refuses 'an unlistable submodule hooks dir' eval 'submodule; printf "#!/bin/sh\n" >repo/.git/modules/sub/hooks/post-checkout; chmod 111 repo/.git/modules/sub/hooks'
+refuses 'a submodule worktree outside the repository' eval 'submodule; git --git-dir=repo/.git/modules/sub config core.worktree ../../../../elsewhere'
+refuses 'an absolute submodule worktree' eval 'submodule; git --git-dir=repo/.git/modules/sub config core.worktree "$HOME"'
+refuses 'a submodule worktree in .git' eval 'submodule; git --git-dir=repo/.git/modules/sub config core.worktree ../..'
+refuses 'a submodule worktree through a symlink' eval 'submodule; ln -s "$HOME" repo/link; git --git-dir=repo/.git/modules/sub config core.worktree ../../../link'
 
-# Without find, the modules scan fails, and a failed scan refuses instead of reading as empty.
+# A submodule the index records: git status runs Git inside it, with its own config.
+gitlink() {
+  git -C repo update-index --add --cacheinfo "160000,$(printf '%040d' 1),$1"
+}
+embedded() {
+  git init -q repo/evil
+  git -C repo/evil config filter.evil.clean 'touch pwned; cat'
+  gitlink evil
+}
+refuses 'an embedded submodule filter' embedded
+refuses 'an embedded submodule hook' eval 'git init -q repo/evil; printf "#!/bin/sh\n" >repo/evil/.git/hooks/post-checkout; gitlink evil'
+refuses 'an embedded submodule worktree outside' eval 'git init -q repo/evil; git -C repo/evil config core.worktree "$HOME"; gitlink evil'
+refuses 'a nested embedded submodule' eval 'git init -q repo/evil; git init -q --bare repo/evil/.git/modules/deep; git --git-dir=repo/evil/.git/modules/deep config core.pager pwned; gitlink evil'
+refuses 'a symlinked embedded .git' eval 'mkdir -p repo/evil; git init -q elsewhere; ln -s "$PWD/elsewhere/.git" repo/evil/.git; gitlink evil'
+refuses 'a submodule reached through a symlink' eval 'git init -q elsewhere/evil; ln -s "$PWD/elsewhere" repo/link; gitlink link/evil'
+refuses 'a gitfile outside .git/modules' eval 'git init -q --bare elsewhere.git; mkdir -p repo/evil; echo "gitdir: $PWD/elsewhere.git" >repo/evil/.git; gitlink evil'
+refuses 'a gitfile climbing out of .git/modules' eval 'mkdir -p repo/evil; echo "gitdir: ../.git/modules/../../../elsewhere.git" >repo/evil/.git; gitlink evil'
+fresh
+submodule
+echo 'gitdir: ../.git/modules/sub' >repo/sub/.git
+gitlink sub
+git-repo-guard repo
+fresh
+git init -q repo/evil
+git -C repo/evil config filter.evil.clean 'touch pwned; cat'
+git-repo-guard repo
+
+# Without find, the scans fail, and a failed scan refuses instead of reading as empty.
 mkdir -p no-find
-for tool in bash git tr dirname mktemp rm; do
+for tool in bash git tr dirname realpath rm; do
   ln -sf "$(command -v "$tool")" "no-find/$tool"
 done
 for setup in 'submodule' 'submodule; git --git-dir=repo/.git/modules/sub config core.sshCommand pwned'; do
