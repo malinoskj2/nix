@@ -3,8 +3,8 @@ import { connect } from "node:net";
 import { homedir, userInfo } from "node:os";
 import { join, resolve } from "node:path";
 import { parseArgs } from "node:util";
-import { defaultShadowDirs, devName, install, list, Refused, remove, type Entry } from "./install.ts";
-import { serve, type Reply } from "./server.ts";
+import { checkDirPath, defaultShadowDirs, devName, existingName, install, list, Refused, remove, type Entry } from "./install.ts";
+import { fileLog, serve, type Reply } from "./server.ts";
 
 const HELP = `usage:
   dev-bin install <built-binary> [--name N] [--allow-shadow]
@@ -14,13 +14,13 @@ const HELP = `usage:
 
 Installs a binary you built into $DEV_BIN as dev-<name>, replacing any older copy and
 recording where it came from. Inside a sandbox the host performs the install.
+list checks each file's size against its record, not its contents.
 `;
 
 const SANDBOX_SOCKET = "/run/dev-bin/dev-bin.sock";
 
 function devBinDir(): string {
-  const dir = process.env["DEV_BIN"] || join(homedir(), ".local/dev-bin");
-  return resolve(dir);
+  return checkDirPath(process.env["DEV_BIN"] || join(homedir(), ".local/dev-bin"));
 }
 
 function inSandbox(): boolean {
@@ -72,12 +72,16 @@ async function ask(request: Record<string, unknown>): Promise<Reply> {
 
 async function installThroughHost(source: string, name: string | undefined, allowShadow: boolean): Promise<number> {
   const socket = process.env["DEV_BIN_SOCKET"] || SANDBOX_SOCKET;
+  const flags = `${name === undefined ? "" : ` --name ${name}`}${allowShadow ? " --allow-shadow" : ""}`;
+  if (allowShadow) {
+    process.stderr.write(`dev-bin: --allow-shadow is host-only; ask Tohru to run: dev-bin install ${source}${flags}\n`);
+    return 1;
+  }
   if (!(await fs.access(socket).then(() => true, () => false))) {
-    const flags = `${name === undefined ? "" : ` --name ${name}`}${allowShadow ? " --allow-shadow" : ""}`;
     process.stderr.write(`dev-bin: this sandbox has no dev-bin broker; ask Tohru to run: dev-bin install ${source}${flags}\n`);
     return 1;
   }
-  const reply = await ask({ op: "install", path: source, ...(name === undefined ? {} : { name }), allowShadow, cwd: process.cwd() });
+  const reply = await ask({ op: "install", path: source, ...(name === undefined ? {} : { name }), cwd: process.cwd() });
   if (!reply.ok) throw new Refused(reply.error);
   process.stdout.write(`${describe(reply.entry)}\n`);
   return 0;
@@ -102,7 +106,7 @@ async function installCommand(args: string[]): Promise<number> {
     source,
     ...(name === undefined ? {} : { name }),
     allowShadow: values["allow-shadow"] === true,
-    shadowDirs: defaultShadowDirs(homedir(), user, process.env["PATH"]),
+    shadowDirs: defaultShadowDirs(homedir(), user, process.env["PATH"], process.env["DEV_BIN_SHADOW_PATH"]),
     installer: { kind: "host", user },
     cwd: process.cwd(),
     flock: flock(),
@@ -123,7 +127,7 @@ async function listCommand(args: string[]): Promise<number> {
     entry.installedAt.replace(/\.\d+Z$/, "Z"),
     entry.installedBy.kind === "sandbox" ? `sandbox ${entry.installedBy.sandbox ?? "?"}` : `host ${entry.installedBy.user ?? ""}`.trim(),
     entry.git?.commit?.slice(0, 12) ?? "-",
-    entry.state === "ok" ? entry.source : `${entry.source} [${entry.state}]`,
+    entry.state === "ok" ? entry.source : `${entry.source} [${entry.state === "missing" ? "missing" : "size differs from the record"}]`,
   ]);
   if (rows.length > 0) {
     const header = ["NAME", "INSTALLED", "BY", "COMMIT", "SOURCE"];
@@ -141,9 +145,10 @@ async function listCommand(args: string[]): Promise<number> {
 async function removeCommand(args: string[]): Promise<number> {
   const { positionals } = parseArgs({ args, allowPositionals: true });
   if (positionals.length !== 1) throw new Refused("usage: dev-bin remove <name>");
-  if (inSandbox()) throw new Refused(`removal runs on the host; ask Tohru to run: dev-bin remove ${positionals[0]}`);
-  const removed = await remove(devBinDir(), positionals[0] as string, flock());
-  process.stdout.write(removed ? `removed ${positionals[0]}\n` : `${positionals[0]} was not installed\n`);
+  const name = existingName(positionals[0] as string);
+  if (inSandbox()) throw new Refused(`removal runs on the host; ask Tohru to run: dev-bin remove ${name}`);
+  const removed = await remove(devBinDir(), name, flock());
+  process.stdout.write(removed ? `removed ${name}\n` : `${name} was not installed\n`);
   return 0;
 }
 
@@ -158,23 +163,25 @@ async function serveCommand(args: string[]): Promise<number> {
       visible: { type: "string", multiple: true },
       deny: { type: "string", multiple: true },
       "shadow-path": { type: "string", multiple: true },
+      log: { type: "string" },
     },
   });
   const { socket, sandbox, worktree } = values;
   if (socket === undefined || sandbox === undefined || worktree === undefined) {
-    throw new Refused("usage: dev-bin serve --socket S --sandbox NAME --worktree DIR [--dir D] [--visible D]... [--deny D]... [--shadow-path P]...");
+    throw new Refused("usage: dev-bin serve --socket S --sandbox NAME --worktree DIR [--dir D] [--visible D]... [--deny D]... [--shadow-path P]... [--log FILE]");
   }
   const user = userInfo().username;
   const extra = (values["shadow-path"] ?? []).join(":");
   await serve({
     socket,
-    dir: values.dir === undefined ? devBinDir() : resolve(values.dir),
+    dir: values.dir === undefined ? devBinDir() : checkDirPath(values.dir),
     sandbox,
     worktree,
     visible: values.visible ?? [worktree],
     deny: values.deny ?? [],
-    shadowDirs: defaultShadowDirs(homedir(), user, `${process.env["PATH"] ?? ""}:${extra}`),
+    shadowDirs: defaultShadowDirs(homedir(), user, `${process.env["PATH"] ?? ""}:${extra}`, process.env["DEV_BIN_SHADOW_PATH"]),
     flock: flock(),
+    ...(values.log === undefined ? {} : { log: fileLog(values.log) }),
   });
   return 0;
 }

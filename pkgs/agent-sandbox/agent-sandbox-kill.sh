@@ -60,7 +60,7 @@ pkill -f -- "UNIX-CONNECT:$runtime/agent-sandbox-ingress/" || true
 rm -rf -- "$runtime"/agent-sandbox-runner/* "$data/runner" "$runtime/agent-sandbox-ingress"
 
 pkill -f -- "--socket $runtime/agent-sandbox-dev-bin/" || true
-rm -rf -- "$runtime/agent-sandbox-dev-bin"
+rm -rf -- "$runtime/agent-sandbox-dev-bin" "$runtime/agent-sandbox-dev-bin-logs"
 
 pkill -f -- "--data $runtime/agent-sandbox-orca-relay/" || true
 rm -rf -- "$runtime"/agent-sandbox-orca/session.* "$runtime"/agent-sandbox-orca-relay/relay.*

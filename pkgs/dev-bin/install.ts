@@ -3,7 +3,7 @@ import { createHash, randomBytes } from "node:crypto";
 import { constants, promises as fs } from "node:fs";
 import type { FileHandle } from "node:fs/promises";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
-import { findGit, type GitInfo, type Readable } from "./git.ts";
+import { ANYWHERE, findGit, physical, type GitInfo, type Guard } from "./git.ts";
 
 export const PREFIX = "dev-";
 export const MANIFEST = ".dev-bin.json";
@@ -21,6 +21,7 @@ export interface Installer {
   readonly kind: "host" | "sandbox";
   readonly user?: string;
   readonly sandbox?: string;
+  readonly owner?: string;
 }
 
 export interface Entry {
@@ -39,12 +40,21 @@ interface Manifest {
 }
 
 export interface SourceLimits {
-  /** Real paths the source must lie under: a sandbox's own worktree. */
+  /** Physical paths the source must lie under: the sandbox's worktree, and its verified main checkout. */
   readonly roots: readonly string[];
-  readonly deny: readonly string[];
-  /** Directories the sandbox can read, the only places provenance is read from. */
+  /** The root that owns what this sandbox installs; only it may replace those entries. */
+  readonly owner: string;
+  /** Physical directories the sandbox can read, the only places provenance is read from. */
   readonly visible: readonly string[];
+  readonly deny: readonly string[];
 }
+
+export interface Quota {
+  readonly entries: number;
+  readonly bytes: number;
+}
+
+export const SANDBOX_QUOTA: Quota = { entries: 64, bytes: 4 * 2 ** 30 };
 
 export interface InstallOptions {
   readonly dir: string;
@@ -55,6 +65,7 @@ export interface InstallOptions {
   readonly installer: Installer;
   readonly cwd?: string;
   readonly limits?: SourceLimits;
+  readonly quota?: Quota;
   readonly flock?: string;
 }
 
@@ -62,11 +73,17 @@ export function within(path: string, dirs: readonly string[]): boolean {
   return dirs.some((dir) => path === dir || path.startsWith(dir.endsWith("/") ? dir : `${dir}/`));
 }
 
-export function devName(raw: string): string {
+/** A single `dev-*` file name inside DEV_BIN, never a path. */
+export function existingName(raw: string): string {
   const name = raw.startsWith(PREFIX) ? raw : `${PREFIX}${raw}`;
   if (!NAME.test(name)) {
     throw new Refused(`invalid name ${JSON.stringify(name)}: use letters, digits, '.', '_', '+' and '-', starting with a letter or digit`);
   }
+  return name;
+}
+
+export function devName(raw: string): string {
+  const name = existingName(raw);
   if (RESERVED.has(name)) throw new Refused(`${name} is reserved`);
   if (VERSIONED.test(name)) {
     throw new Refused(`${name} looks versioned; install it under its plain name so only the newest copy exists`);
@@ -74,11 +91,11 @@ export function devName(raw: string): string {
   return name;
 }
 
-export function leftoverNames(name: string, files: readonly string[], managed: ReadonlySet<string>): string[] {
+export function leftoverNames(name: string, files: readonly string[], managed: ReadonlySet<string>, temporaryOnly = false): string[] {
   return files.filter((file) => {
     if (file === name || managed.has(file)) return false;
     if (file.startsWith(`${TEMP}${name}.`)) return /^[0-9a-f]{16}$/.test(file.slice(TEMP.length + name.length + 1));
-    return file.startsWith(name) && LEFTOVER_SUFFIX.test(file.slice(name.length));
+    return !temporaryOnly && file.startsWith(name) && LEFTOVER_SUFFIX.test(file.slice(name.length));
   });
 }
 
@@ -100,7 +117,8 @@ export async function findShadow(name: string, dirs: readonly string[], devBin: 
   return undefined;
 }
 
-export function defaultShadowDirs(home: string, user: string, path: string | undefined): string[] {
+/** The system and Home Manager profiles, Home Manager's sessionPath and the caller's PATH. */
+export function defaultShadowDirs(home: string, user: string, path: string | undefined, sessionPath?: string): string[] {
   return [
     "/run/wrappers/bin",
     `${home}/.nix-profile/bin`,
@@ -108,6 +126,7 @@ export function defaultShadowDirs(home: string, user: string, path: string | und
     `/etc/profiles/per-user/${user}/bin`,
     "/nix/var/nix/profiles/default/bin",
     "/run/current-system/sw/bin",
+    ...(sessionPath ?? "").split(":"),
     ...(path ?? "").split(":"),
   ];
 }
@@ -115,40 +134,53 @@ export function defaultShadowDirs(home: string, user: string, path: string | und
 interface OpenedSource {
   readonly handle: FileHandle;
   readonly real: string;
+  readonly size: number;
 }
 
 function denied(path: string, limits: SourceLimits): boolean {
   return !within(path, limits.roots) || within(path, limits.deny);
 }
 
-async function openSource(source: string, limits: SourceLimits | undefined): Promise<OpenedSource> {
-  if (!isAbsolute(source)) throw new Refused(`${source} is not an absolute path`);
+function outside(source: string): Refused {
+  return new Refused(`${source} is outside this sandbox's worktree`);
+}
+
+/** Containment comes first, so nothing outside the roots is even looked at. */
+async function checkContained(source: string, limits: SourceLimits | undefined): Promise<void> {
+  if (limits === undefined) return;
+  if (denied(resolve(source), limits)) throw outside(source);
+  const real = await physical(source);
+  if (real !== undefined && denied(real, limits)) throw outside(source);
+}
+
+async function openNoFollow(source: string): Promise<FileHandle> {
   const info = await fs.lstat(source).catch((error: unknown) => {
     throw new Refused(`cannot read ${source}: ${(error as NodeJS.ErrnoException).code ?? "error"}`);
   });
   if (info.isSymbolicLink()) throw new Refused(`${source} is a symlink; pass the file it points to`);
   if (!info.isFile()) throw new Refused(`${source} is not a regular file`);
-  if (limits !== undefined && denied(await fs.realpath(source), limits)) {
-    throw new Refused(`${source} is outside this sandbox's worktree`);
-  }
-
-  let handle: FileHandle;
   try {
-    handle = await fs.open(source, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+    return await fs.open(source, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
   } catch (error) {
     const code = (error as NodeJS.ErrnoException).code;
     if (code === "ELOOP") throw new Refused(`${source} is a symlink; pass the file it points to`);
     throw new Refused(`cannot open ${source}: ${code ?? "error"}`);
   }
+}
+
+async function openSource(source: string, limits: SourceLimits | undefined): Promise<OpenedSource> {
+  if (!isAbsolute(source)) throw new Refused(`${source} is not an absolute path`);
+  await checkContained(source, limits);
+  const handle = await openNoFollow(source);
   try {
+    // The open file's own path, so a directory swapped for a symlink after the checks can't widen them.
+    const real = await fs.readlink(`/proc/self/fd/${handle.fd}`);
+    if (limits !== undefined && denied(real, limits)) throw outside(source);
     const opened = await handle.stat();
     if (!opened.isFile()) throw new Refused(`${source} is not a regular file`);
     if (opened.size === 0) throw new Refused(`${source} is empty`);
     if (opened.size > MAX_SIZE) throw new Refused(`${source} is larger than ${MAX_SIZE >> 20} MiB`);
-    // The open file's own path, so a directory swapped for a symlink after the check can't widen it.
-    const real = await fs.readlink(`/proc/self/fd/${handle.fd}`);
-    if (limits !== undefined && denied(real, limits)) throw new Refused(`${source} is outside this sandbox's worktree`);
-    return { handle, real };
+    return { handle, real, size: opened.size };
   } catch (error) {
     await handle.close();
     throw error;
@@ -156,10 +188,10 @@ async function openSource(source: string, limits: SourceLimits | undefined): Pro
 }
 
 async function provenance(real: string, cwd: string | undefined, limits: SourceLimits | undefined): Promise<GitInfo | undefined> {
-  const readable: Readable = limits === undefined ? () => true : (path) => within(path, limits.visible);
-  const fromSource = await findGit(dirname(real), readable);
-  if (cwd === undefined || !isAbsolute(cwd) || (limits !== undefined && !within(cwd, limits.visible))) return fromSource;
-  const fromCwd = await findGit(cwd, readable);
+  const guard: Guard = limits === undefined ? ANYWHERE : (path) => within(path, limits.visible) && !within(path, limits.deny);
+  const fromSource = await findGit(dirname(real), guard);
+  if (cwd === undefined || !isAbsolute(cwd)) return fromSource;
+  const fromCwd = await findGit(cwd, guard);
   // A linked worktree builds into its main checkout's target dir, so credit the worktree that ran it.
   if (fromCwd !== undefined && fromSource !== undefined && fromCwd.repo === fromSource.repo) return fromCwd;
   return fromSource;
@@ -171,6 +203,8 @@ async function withLock<T>(dir: string, flock: string, action: () => Promise<T>)
     child.once("error", () => { resolveExit(null); });
     child.once("close", resolveExit);
   });
+  // flock exiting early (a timeout) must not crash the caller with EPIPE.
+  child.stdin.on("error", () => undefined);
   const held = await new Promise<boolean>((resolveHeld) => {
     child.stdout.once("data", () => { resolveHeld(true); });
     void exited.then(() => { resolveHeld(false); });
@@ -231,6 +265,8 @@ async function copyInto(source: FileHandle, target: string): Promise<{ sha256: s
         offset += (await output.write(chunk, offset)).bytesWritten;
       }
     }
+    if (size === 0) throw new Refused("the source was emptied while copying");
+    await output.chmod(0o755);
     await output.sync();
   } finally {
     await output.close();
@@ -238,14 +274,69 @@ async function copyInto(source: FileHandle, target: string): Promise<{ sha256: s
   return { sha256: hash.digest("hex"), size };
 }
 
+export function checkDirPath(dir: string): string {
+  if (!isAbsolute(dir) || dir.includes(":") || dir.split("/").includes("..")) {
+    throw new Refused(`DEV_BIN must be an absolute path without ':' or '..', not ${dir}`);
+  }
+  return dir;
+}
+
 export async function ensureDir(dir: string): Promise<void> {
-  if (!isAbsolute(dir)) throw new Refused(`DEV_BIN must be an absolute path, not ${dir}`);
+  checkDirPath(dir);
   await fs.mkdir(dir, { recursive: true, mode: 0o755 });
-  if ((await fs.lstat(dir)).isSymbolicLink()) throw new Refused(`DEV_BIN ${dir} must be a directory, not a symlink`);
+  const info = await fs.lstat(dir);
+  if (info.isSymbolicLink() || !info.isDirectory()) throw new Refused(`DEV_BIN ${dir} must be a directory, not a symlink`);
+  if (info.uid !== process.getuid?.()) throw new Refused(`DEV_BIN ${dir} must belong to this user`);
+  if ((info.mode & 0o022) !== 0) throw new Refused(`DEV_BIN ${dir} must not be writable by group or others`);
+}
+
+function checkOwnership(name: string, existing: Entry | undefined, present: boolean, installer: Installer): void {
+  if (installer.kind !== "sandbox") return;
+  if (existing === undefined) {
+    if (present) throw new Refused(`${name} is already in DEV_BIN but dev-bin didn't install it; only the host can replace it`);
+    return;
+  }
+  if (existing.installedBy.kind !== "sandbox") {
+    throw new Refused(`${name} was installed on the host; only the host can replace it`);
+  }
+  if (existing.installedBy.owner !== installer.owner) {
+    throw new Refused(`${name} belongs to ${existing.installedBy.owner ?? "another worktree"}; only the host or a sandbox of that worktree can replace it`);
+  }
+}
+
+async function bytesInUse(dir: string, except: string): Promise<number> {
+  let total = 0;
+  for (const file of await fs.readdir(dir)) {
+    if (file === except) continue;
+    const info = await fs.lstat(join(dir, file)).catch(() => undefined);
+    if (info?.isFile()) total += info.size;
+  }
+  return total;
+}
+
+interface QuotaCheck {
+  readonly name: string;
+  readonly manifest: Manifest;
+  readonly used: number;
+  readonly quota: Quota;
+}
+
+function checkQuota({ name, manifest, used, quota }: QuotaCheck, size: number): void {
+  const owned = Object.values(manifest.entries).filter((entry) => entry.installedBy.kind === "sandbox" && entry.name !== name).length;
+  if (owned >= quota.entries) {
+    throw new Refused(`DEV_BIN already holds ${owned} sandbox-installed tools, the most allowed; ask Tohru to remove unused ones with dev-bin remove`);
+  }
+  if (used + size > quota.bytes) {
+    const limit = quota.bytes >= 2 ** 20 ? `${quota.bytes >> 20} MiB` : `${quota.bytes} bytes`;
+    throw new Refused(`installing ${name} would take DEV_BIN past ${limit}; ask Tohru to remove unused tools with dev-bin remove`);
+  }
 }
 
 export async function install(options: InstallOptions): Promise<Entry> {
-  const { dir, limits } = options;
+  const { dir, limits, installer } = options;
+  if (installer.kind === "sandbox" && (limits === undefined || installer.owner !== limits.owner)) {
+    throw new Refused("a sandbox install needs its worktree limits");
+  }
   const source = resolve(options.source);
   const name = devName(options.name ?? basename(source));
   await ensureDir(dir);
@@ -254,17 +345,24 @@ export async function install(options: InstallOptions): Promise<Entry> {
     if (!options.allowShadow) {
       const shadowed = await findShadow(name, options.shadowDirs, dir);
       if (shadowed !== undefined) {
-        throw new Refused(`${name} would shadow ${shadowed}; pick another --name, or pass --allow-shadow if that is intended`);
+        throw new Refused(`${name} would shadow ${shadowed}; pick another --name${installer.kind === "host" ? ", or pass --allow-shadow if that is intended" : ""}`);
       }
     }
     const git = await provenance(opened.real, options.cwd, limits);
+    const quota = installer.kind === "sandbox" ? options.quota ?? SANDBOX_QUOTA : undefined;
 
     return await withLock(dir, options.flock ?? "flock", async () => {
+      const manifest = await readManifest(dir);
+      const present = (await fs.lstat(join(dir, name)).catch(() => undefined)) !== undefined;
+      checkOwnership(name, manifest.entries[name], present, installer);
+      const check = quota === undefined ? undefined : { name, manifest, used: await bytesInUse(dir, name), quota };
+      if (check !== undefined) checkQuota(check, opened.size);
+
       const temporary = join(dir, `${TEMP}${name}.${randomBytes(8).toString("hex")}`);
       let entry: Entry;
       try {
         const { sha256, size } = await copyInto(opened.handle, temporary);
-        await fs.chmod(temporary, 0o755);
+        if (check !== undefined) checkQuota(check, size);
         await fs.rename(temporary, join(dir, name));
         entry = {
           name,
@@ -272,7 +370,7 @@ export async function install(options: InstallOptions): Promise<Entry> {
           size,
           source: opened.real,
           installedAt: new Date().toISOString(),
-          installedBy: options.installer,
+          installedBy: installer,
           ...(git === undefined ? {} : { git }),
         };
       } catch (error) {
@@ -280,9 +378,9 @@ export async function install(options: InstallOptions): Promise<Entry> {
         throw error;
       }
 
-      const manifest = await readManifest(dir);
       manifest.entries[name] = entry;
-      await removeLeftovers(dir, name, manifest);
+      // Only the host clears versioned and backup copies, which no sandbox could have made.
+      await removeLeftovers(dir, name, manifest, installer.kind === "sandbox");
       await writeManifest(dir, manifest);
       await syncDirectory(dir);
       return entry;
@@ -292,9 +390,9 @@ export async function install(options: InstallOptions): Promise<Entry> {
   }
 }
 
-async function removeLeftovers(dir: string, name: string, manifest: Manifest): Promise<string[]> {
+async function removeLeftovers(dir: string, name: string, manifest: Manifest, temporaryOnly = false): Promise<string[]> {
   const files = await fs.readdir(dir);
-  const leftovers = leftoverNames(name, files, new Set(Object.keys(manifest.entries)));
+  const leftovers = leftoverNames(name, files, new Set(Object.keys(manifest.entries)), temporaryOnly);
   for (const file of leftovers) {
     const info = await fs.lstat(join(dir, file)).catch(() => undefined);
     if (info !== undefined && !info.isDirectory()) await fs.unlink(join(dir, file));
@@ -303,7 +401,7 @@ async function removeLeftovers(dir: string, name: string, manifest: Manifest): P
 }
 
 export async function remove(dir: string, raw: string, flock = "flock"): Promise<boolean> {
-  const name = raw.startsWith(PREFIX) ? raw : `${PREFIX}${raw}`;
+  const name = existingName(raw);
   await ensureDir(dir);
   return withLock(dir, flock, async () => {
     const manifest = await readManifest(dir);
@@ -317,7 +415,7 @@ export async function remove(dir: string, raw: string, flock = "flock"): Promise
 }
 
 export interface Listing {
-  readonly entries: readonly (Entry & { readonly state: "ok" | "missing" | "modified" })[];
+  readonly entries: readonly (Entry & { readonly state: "ok" | "missing" | "size-differs" })[];
   readonly unmanaged: readonly string[];
 }
 
@@ -327,7 +425,7 @@ export async function list(dir: string): Promise<Listing> {
   const entries: Listing["entries"][number][] = [];
   for (const entry of Object.values(manifest.entries).sort((a, b) => a.name.localeCompare(b.name))) {
     const info = await fs.lstat(join(dir, entry.name)).catch(() => undefined);
-    const state = info === undefined ? "missing" as const : info.isFile() && info.size === entry.size ? "ok" as const : "modified" as const;
+    const state = info === undefined ? "missing" as const : info.isFile() && info.size === entry.size ? "ok" as const : "size-differs" as const;
     entries.push({ ...entry, state });
   }
   const unmanaged = files.filter((file) => !file.startsWith(".") && !(file in manifest.entries)).sort();

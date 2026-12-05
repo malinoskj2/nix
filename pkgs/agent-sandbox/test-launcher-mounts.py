@@ -379,6 +379,9 @@ class LauncherMounts(unittest.TestCase):
         self.assertIn(str(self.home / "orca/workspaces"), flags("--visible"))
         self.assertNotIn(str(self.home), flags("--visible"))
         self.assertEqual(flags("--deny")[:2], [str(self.tohru), str(self.chad)])
+        (log,) = flags("--log")
+        self.assertTrue(log.startswith(f"{self.root}/run/agent-sandbox-dev-bin-logs/"))
+        self.assertFalse(log.startswith(socket_dir))
 
     def test_dev_bin_is_left_out_when_missing_or_a_symlink(self):
         _, volumes = self.launched()
@@ -392,6 +395,12 @@ class LauncherMounts(unittest.TestCase):
         self.assertNotIn("/run/dev-bin", volumes)
         self.assertNotIn(str(self.home / ".local/dev-bin"), volumes)
         self.assertFalse(any(value.startswith("DEV_BIN") for value in argv))
+        colon = self.root / "dev:bin"
+        colon.mkdir()
+        for odd in (str(colon), f"{real}/../elsewhere-bin"):
+            argv, volumes = self.launched(env={"DEV_BIN": odd})
+            self.assertNotIn("/run/dev-bin", volumes)
+            self.assertFalse(any(value.startswith("DEV_BIN") for value in argv))
 
     def test_tohru_and_chad_are_read_only_and_other_bots_writable(self):
         _, volumes = self.launched()

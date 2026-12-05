@@ -471,7 +471,7 @@ cleanup() {
     wait "$dev_bin_pid" 2>/dev/null || true
   fi
   if [[ -n ${dev_bin_socket_dir:-} ]]; then
-    rm -f -- "$dev_bin_socket_dir/dev-bin.sock" "$dev_bin_socket_dir/dev-bin.log"
+    rm -f -- "$dev_bin_socket_dir/dev-bin.sock" "$dev_bin_log" "$dev_bin_log.1" "$dev_bin_log.stderr"
     rmdir -- "$dev_bin_socket_dir" 2>/dev/null || true
   fi
   if [[ -n ${orca_relay_pid:-} ]]; then
@@ -815,11 +815,15 @@ mount_readonly "$HOME/.config/git"
 # sandbox could write would run its code on the host. They install through this sandbox's own
 # dev-bin server, which copies only from its worktree.
 dev_bin_socket_dir=
-if [[ $dev_bin == /* ]] && plain_dir "$dev_bin" && ! protected_mount "$dev_bin"; then
+dev_bin_log=
+if [[ $dev_bin == /* && $dev_bin != *:* && /$dev_bin/ != */../* ]] && plain_dir "$dev_bin" &&
+  ! protected_mount "$dev_bin"; then
   mount_readonly "$dev_bin"
-  mkdir -p "$runtime/agent-sandbox-dev-bin"
-  chmod 700 "$runtime/agent-sandbox-dev-bin"
+  mkdir -p "$runtime/agent-sandbox-dev-bin" "$runtime/agent-sandbox-dev-bin-logs"
+  chmod 700 "$runtime/agent-sandbox-dev-bin" "$runtime/agent-sandbox-dev-bin-logs"
   dev_bin_socket_dir=$(mktemp -d "$runtime/agent-sandbox-dev-bin/XXXXXXXX")
+  # Outside the socket directory, which the sandbox sees.
+  dev_bin_log=$runtime/agent-sandbox-dev-bin-logs/${dev_bin_socket_dir##*/}.log
   args+=(
     --env "DEV_BIN=$dev_bin"
     --env DEV_BIN_SOCKET=/run/dev-bin/dev-bin.sock
@@ -985,7 +989,7 @@ if [[ -n $dev_bin_socket_dir ]]; then
   done
   "$AGENT_SANDBOX_DEV_BIN" serve --socket "$dev_bin_socket_dir/dev-bin.sock" --dir "$dev_bin" \
     --sandbox "$sandbox_instance" "${dev_bin_args[@]}" --shadow-path "$AGENT_SANDBOX_ORCA_PATH" \
-    >"$dev_bin_socket_dir/dev-bin.log" 2>&1 &
+    --log "$dev_bin_log" >/dev/null 2>"$dev_bin_log.stderr" &
   dev_bin_pid=$!
 fi
 
