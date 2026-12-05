@@ -150,17 +150,19 @@ trap 'exit 129' HUP
 trap 'exit 130' INT
 trap 'exit 143' TERM
 
+# The caller's stdout and stderr, so a refusal inside a helper whose output goes to the log
+# still ends with its FAILED line where the caller reads it.
+exec 3>&1 4>&2
 fail() {
   local stage=$1
   shift
-  echo "repo-land: $stage failed: $*" >&2
-  [[ -n ${log:-} ]] && echo "repo-land: log: $log" >&2
-  echo "FAILED $stage $*" | tr '\n' ' ' | sed 's/ *$//'
-  echo
+  echo "repo-land: $stage failed: $*" >&4
+  [[ -n ${log:-} ]] && echo "repo-land: log: $log" >&4
+  { echo "FAILED $stage $*" | tr '\n' ' ' | sed 's/ *$//' && echo; } >&3
   exit 1
 }
 
-say() { echo "repo-land: $*" >&2; }
+say() { echo "repo-land: $*" >&4; }
 
 # Config values are parsed from the file, never evaluated.
 config_get_all() {
@@ -542,7 +544,7 @@ if [[ -n $test_cmd ]]; then
   (umask 077 && : >"$test_log") || fail test "cannot create $test_log"
   test_status=0
   # Its own session, so whatever it leaves running is killed with it.
-  setsid -w env -i "${test_env[@]}" bash -c "$test_cmd" </dev/null >>"$test_log" 2>&1 9>&- &
+  setsid -w env -i "${test_env[@]}" bash -c "$test_cmd" </dev/null >>"$test_log" 2>&1 3>&- 4>&- 9>&- &
   test_pid=$!
   wait "$test_pid" || test_status=$?
   kill -KILL -- "-$test_pid" 2>/dev/null || true

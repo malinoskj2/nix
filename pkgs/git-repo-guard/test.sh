@@ -60,16 +60,30 @@ refuses 'an ssh host after a user that is an option' git -C repo config remote.o
 refuses 'an unlistable hooks dir' sh -c 'printf "#!/bin/sh\n" >repo/.git/hooks/pre-commit && chmod 111 repo/.git/hooks'
 refuses 'a hooks file' sh -c 'rm -r repo/.git/hooks && touch repo/.git/hooks'
 
+# A submodule as git submodule add and init leave it: its URL and active in the parent's
+# config, its git directory under .git/modules, a gitfile and a gitlink in the index.
+rm -rf sub-source
+git init -q sub-source
+git -C sub-source -c user.name=t -c user.email=t@example.com commit -q --allow-empty -m sub
+git config --global url."$PWD/sub-source".insteadOf git@example.com:sub.git
 submodule() {
-  mkdir -p repo/.git/modules/sub/hooks repo/sub
-  git init -q --bare repo/.git/modules/sub
-  git --git-dir=repo/.git/modules/sub config core.bare false
-  git --git-dir=repo/.git/modules/sub config core.worktree ../../../sub
-  git --git-dir=repo/.git/modules/sub config remote.origin.url https://example.com/sub.git
+  git -C repo -c protocol.file.allow=always submodule --quiet add git@example.com:sub.git sub
+  git -C repo submodule --quiet init
 }
 fresh
 submodule
+[[ $(git -C repo config submodule.sub.url) == git@example.com:sub.git && $(git -C repo config submodule.sub.active) == true ]]
+[[ -f repo/sub/.git && -d repo/.git/modules/sub && $(git -C repo ls-files --stage sub) == 160000\ * ]]
 git-repo-guard repo
+git -C repo config submodule.sub.active no
+git-repo-guard repo
+refuses 'a submodule update command' eval 'submodule; git -C repo config submodule.sub.update "!touch pwned"'
+refuses 'a submodule update mode' eval 'submodule; git -C repo config submodule.sub.update rebase'
+refuses 'another submodule setting' eval 'submodule; git -C repo config submodule.sub.fetchRecurseSubmodules true'
+refuses 'submodule recursion' eval 'submodule; git -C repo config submodule.recurse true'
+refuses 'a submodule ext URL' eval 'submodule; git -C repo config submodule.sub.url "ext::sh -c pwned"'
+refuses 'a submodule file URL' eval 'submodule; git -C repo config submodule.sub.url /tmp/elsewhere'
+refuses 'a submodule active that is not a boolean' eval 'submodule; git -C repo config submodule.sub.active "!pwned"'
 refuses 'a submodule ssh command' eval 'submodule; git --git-dir=repo/.git/modules/sub config core.sshCommand pwned'
 refuses 'a submodule config hook' eval 'submodule; git --git-dir=repo/.git/modules/sub config hook.x.command pwned'
 refuses 'a nested submodule fsmonitor' eval 'submodule; git init -q --bare repo/.git/modules/sub/modules/deep; git --git-dir=repo/.git/modules/sub/modules/deep config core.fsmonitor pwned'
@@ -102,11 +116,6 @@ refuses 'a symlinked embedded .git' eval 'mkdir -p repo/evil; git init -q elsewh
 refuses 'a submodule reached through a symlink' eval 'git init -q elsewhere/evil; ln -s "$PWD/elsewhere" repo/link; gitlink link/evil'
 refuses 'a gitfile outside .git/modules' eval 'git init -q --bare elsewhere.git; mkdir -p repo/evil; echo "gitdir: $PWD/elsewhere.git" >repo/evil/.git; gitlink evil'
 refuses 'a gitfile climbing out of .git/modules' eval 'mkdir -p repo/evil; echo "gitdir: ../.git/modules/../../../elsewhere.git" >repo/evil/.git; gitlink evil'
-fresh
-submodule
-echo 'gitdir: ../.git/modules/sub' >repo/sub/.git
-gitlink sub
-git-repo-guard repo
 fresh
 git init -q repo/evil
 git -C repo/evil config filter.evil.clean 'touch pwned; cat'

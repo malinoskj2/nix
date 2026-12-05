@@ -163,6 +163,54 @@ commit_file local local 'unpushed'
 expect 'FAILED preflight' proj feature --expect "$(sha feature)"
 grep -q 'not on origin/main' stderr
 
+# A guard refusal at any of its calls, inside helpers whose output goes to the log included,
+# ends the landing with FAILED on stdout.
+mkdir -p fault
+cat >fault/git-repo-guard <<EOF
+#!$(command -v bash)
+n=0
+[[ ! -f $root/fault-count ]] || read -r n <"$root/fault-count"
+n=\$((n + 1))
+echo "\$n" >"$root/fault-count"
+if [[ \$n == "\$FAULT_AT" ]]; then
+  echo injected >&2
+  exit 1
+fi
+exec $(command -v git-repo-guard) "\$@"
+EOF
+chmod +x fault/git-repo-guard
+setup
+branch feature commit_file b b 'add b'
+rm -f fault-count
+FAULT_AT=0 PATH=$root/fault:$PATH expect LANDED proj feature --expect "$(sha feature)" --test true
+read -r calls <fault-count
+((calls > 10))
+for ((at = 1; at <= calls; at++)); do
+  setup
+  branch feature commit_file b b 'add b'
+  rm -f fault-count
+  out=$(FAULT_AT=$at PATH=$root/fault:$PATH land proj feature --expect "$(sha feature)" --test true) || true
+  if [[ $out != 'FAILED '*injected* ]]; then
+    echo "a guard refusal at call $at of $calls ended with: $out" >&2
+    exit 1
+  fi
+done
+
+# A repository with an ordinary initialized submodule lands.
+rm -rf sub-source
+git init --quiet sub-source
+git -C sub-source commit --quiet --allow-empty -m sub
+git config --global url."$root/sub-source".insteadOf git@example.com:sub.git
+setup
+git -C proj -c protocol.file.allow=always submodule --quiet add git@example.com:sub.git sub
+git -C proj commit --quiet -m 'add sub'
+git -C proj push --quiet origin main
+git -C proj fetch --quiet origin
+[[ $(git -C proj config submodule.sub.active) == true ]]
+branch feature commit_file b b 'add b'
+expect LANDED proj feature --expect "$(sha feature)"
+[[ $(sha main) == "$(sha feature)" && -f proj/b ]]
+
 # Repository-controlled programs refuse the landing before they run, submodules' included.
 setup
 branch feature commit_file b b 'add b'

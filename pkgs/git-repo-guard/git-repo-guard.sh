@@ -6,7 +6,8 @@ Usage: git-repo-guard <repository>
 Exit 0 when the repository's own Git state runs nothing: <repository>/.git is
 a directory without a commondir redirect, its config sets only allowlisted
 keys (no include, extension, hook, filter, helper, program or command), its
-remotes use https, ssh or scp-style URLs, and its hooks directory holds only
+remotes and submodules use https, ssh or scp-style URLs, submodules set only
+url and a boolean active, and its hooks directory holds only
 the *.sample files git init writes. The same holds for every directory under
 .git/modules, and for the git directory of every submodule the index records:
 those may also set core.worktree, inside the repository. A submodule's .git
@@ -50,6 +51,8 @@ fi
 allowed='^(core\.(repositoryformatversion|filemode|bare|logallrefupdates|ignorecase|precomposeunicode|symlinks)'
 allowed+='|remote\.[^.]+\.(url|pushurl|fetch|tagopt|prune)'
 allowed+='|branch\..+\.(remote|merge|base|rebase)'
+# What git submodule add and init write; update and the rest can name a command.
+allowed+='|submodule\..+\.(url|active)'
 allowed+='|push\.(autosetupremote|default)|user\.(name|email))$'
 # A submodule's git directory also records where its working tree is.
 module_allowed='^core\.worktree$'
@@ -82,8 +85,10 @@ check_config() {
     [[ $entry == *$'\n'* ]] || value=
     if [[ ! $key =~ $allowed && ! (-n $extra && $key =~ $extra) ]]; then
       problem "$config sets $key"
-    elif [[ $key =~ ^remote\..+\.(push)?url$ && ! $value =~ $url_re ]]; then
+    elif [[ $key =~ ^(remote\..+\.(push)?url|submodule\..+\.url)$ && ! $value =~ $url_re ]]; then
       problem "$config sets $key to an unexpected kind of URL"
+    elif [[ $key =~ ^submodule\..+\.active$ && ! ${value,,} =~ ^(|true|false|yes|no|on|off|1|0)$ ]]; then
+      problem "$config sets $key to something other than a boolean"
     elif [[ $key == core.worktree ]]; then
       [[ $value == /* ]] || value=$(dirname -- "$config")/$value
       inside_worktree "$value" || problem "$config sets core.worktree outside $root"
