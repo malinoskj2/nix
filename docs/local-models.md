@@ -95,44 +95,79 @@ launcher uses the existing slower tier. If media is unavailable, a load
 that needs it fails before the command starts or any cached copy is evicted.
 Already cached models can still load. When a cache operation fails, the
 launcher uses a readable, verified slower tier. A failed copy leaves prior
-cache entries in place. Files left by an interrupted stage or eviction count
-toward the tier's budget and are preserved for inspection.
+cache entries in place. Files left by an interrupted copy or eviction, and
+entries with a missing or invalid manifest, are removed before the next
+placement in that tier and by the hourly rebalance. That happens only under the
+cache lock, which every copy's rsync also holds, so nothing removed has a live
+writer. An entry that can't be removed counts toward the budget and blocks
+only a copy of the same name, never other placements.
 
 ### SSD staging and load progress
 
 The media link reads at about 90–110 MB/s, so loading a 160 GB model straight
 from media takes about 25 minutes, every time. Copies on the SSDs make later
-loads read locally. A sandbox can't write the caches, so the host's
-`local-models-stage` user service places copies for it.
+loads read locally. A sandbox can't write the caches, so the host places copies
+for it, and the caches manage themselves without manual steps.
 
-- `local-models stage ALIAS...` and `gpu-run --model ALIAS` queue a copy
-  request while a GPU job waits. `local-models run` in a sandbox sends one for
-  every load, which also records the load in the usage scores that order
-  eviction.
-- Requests are small JSON files in `$XDG_RUNTIME_DIR/local-models-stage`,
-  which sandboxes mount read-write. The `local-models-stage.path` unit starts
-  the service when the directory has files. The service treats every request
-  as untrusted: it reads regular files only, without following links, caps
-  their size and accepts only catalog aliases. It then copies each one to the
-  scratch SSD with the usual admission rules: size limits, the tier budget and
-  eviction only of colder, unpinned, unleased copies. Media-only models,
-  models over the scratch limit and models that don't fit stay on media; the
-  journal says why (`journalctl --user -u local-models-stage`).
+- `local-models stage ALIAS...` and `gpu-run --model ALIAS` ask the host to
+  copy a model while a GPU job waits. `local-models run` in a sandbox asks on
+  every load, which also counts the load in the usage scores.
+- Requests go over a Unix socket, `$XDG_RUNTIME_DIR/local-models/stage.sock`,
+  to the socket-activated `local-models-stage` user service. Sandboxes mount
+  that directory read-only, which still lets them connect, so nothing a sandbox
+  writes reaches the host's filesystem. A request is one line of JSON naming a
+  kind (`queued` or `load`) and up to 16 aliases, at most 4 KiB, sent within 5
+  seconds; anything else is refused. The service identifies the caller from
+  the connection (`SO_PEERCRED`, then the process's container or PID
+  namespace), never from the request, and limits each caller and everyone
+  together:
+
+  | Limit | Per caller | All callers |
+  | --- | --- | --- |
+  | Open connections | 4 | 16 |
+  | Requests per 10 minutes | 30 | 240 |
+  | New copies per 24 hours | 600 GiB | 2 TiB |
+  | Counted loads of one alias | 1 per hour | |
+  | Copies waiting | | 32 |
+
+  Only `load` requests count a load; a `queued` request copies without
+  counting, so asking can't inflate a model's score. The service copies one
+  model at a time to the scratch SSD with the usual admission rules: size
+  limits, the tier budget and eviction only of colder, unpinned, unleased
+  copies. Media-only models, models over the scratch limit and models that
+  don't fit stay on media; the reply and the journal say why
+  (`journalctl --user -u local-models-stage`). The service exits after 10
+  quiet minutes and systemd starts it again on the next request, which also
+  picks up a new build; it keeps its limits and holds in
+  `.state/stage-limits.json`, so exiting resets nothing.
+- Copies a queued job waits on are held: for 6 hours after a `queued` request,
+  placements and idle eviction leave that model's copies alone, and a copy the
+  service placed isn't evicted by another request-driven copy for 6 hours. A
+  running job's copies are leased and never evicted.
 - Each copy in progress carries a `staging.json` marker in its `.stage-*`
   directory. When `local-models run` needs a model that is being copied, it
   waits for the copy, printing its progress, instead of reading from media in
-  parallel. After a sandbox sends a request, it waits up to 15 seconds for the
-  copy to start. A copy that makes no progress for 3 minutes, or whose files
-  haven't changed in 3 minutes when found, such as an interrupted stage left
-  for inspection, is abandoned and the command reads from media. Set `LOCAL_MODELS_STAGE_WAIT=0` to never wait.
+  parallel. After the host accepts a request, the command waits up to 15
+  seconds for the copy to start. A copy that makes no progress for 3 minutes,
+  or whose files haven't changed in 3 minutes when found, is abandoned and the
+  command reads from media. Set `LOCAL_MODELS_STAGE_WAIT=0` to never wait.
 - A host load that can't take the cache lock within 10 seconds, because
   another process holds it for a long copy, doesn't wait for it: it leases a
   complete SSD copy if one exists, or reads media.
-- With `services.local-models.evictIdleDays` set (30 on `home`), the service
-  removes unpinned copies nobody has loaded in that many days, after each
-  batch of requests and from a daily timer. A copy's age is its last recorded
-  load, or when it was copied. Leased, open, mapped and pinned copies stay, and
-  an install copy's scratch backing copy stays until the install copy goes.
+- The `local-models-rebalance` timer runs hourly, and the service runs the same
+  rebalance after each batch of copies. It removes leftovers from interrupted
+  copies and evictions, evicts copies nobody has loaded for
+  `services.local-models.evictIdleDays` (30 on `home`), and promotes models
+  whose score reaches 1.5 from scratch to the install SSD. Promotion evicts
+  lower-scoring install copies when install is full, which demotes them to
+  their scratch backing copy. A copy's idle age is its last recorded load, or
+  when it was copied. Leased, open, mapped, held and pinned copies stay, and an
+  install copy's scratch backing copy stays until the install copy goes.
+- `local-models status` lists, after the readiness report, what each tier holds
+  and why: pinned, open by a running job, backing an install copy, staged for a
+  queued job, its score and last load, whether it promotes at the next
+  rebalance and when idle eviction would remove it (with `--idle-days N`), and
+  any leftovers waiting to be removed.
 
 While the command runs, `local-models run` prints progress for models of 1 GiB
 or more on stderr every 30 seconds:

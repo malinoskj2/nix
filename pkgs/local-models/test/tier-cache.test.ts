@@ -7,7 +7,7 @@ import type { TestContext } from 'node:test'
 import { catalogSchema } from '../catalog.ts'
 import type { Entry } from '../catalog.ts'
 import { lockFile, tryLockExisting } from '../storage.ts'
-import { evictIdle, leaseCachedModels, sandboxModels, selectModels, tierLock } from '../tier-cache.ts'
+import { evictIdle, leaseCachedModels, sandboxModels, selectModels, tierLock, tierReport } from '../tier-cache.ts'
 import { usageSchema } from '../tier-policy.ts'
 import { blob, catalog, cli, deploy, entry, file, fixture, model, reconcile, until, write } from './fixtures.ts'
 
@@ -143,9 +143,9 @@ syncBuiltinESMExports()
 `)
   const executable = process.env['LOCAL_MODELS_TEST_EXECUTABLE']
   const options = executable === undefined ? {} : { executable }
-  return async (args: string[], env: Record<string, string> = {}, onStderr?: (output: string) => void) =>
+  return async (args: string[], env: Record<string, string> = {}, onStderr?: (output: string) => void, signal?: AbortSignal) =>
     cli(f, args, { NODE_OPTIONS: `--require=${preload}`, ...env },
-      { ...options, ...(onStderr === undefined ? {} : { onStderr }) })
+      { ...options, ...(onStderr === undefined ? {} : { onStderr }), ...(signal === undefined ? {} : { signal }) })
 }
 
 async function sandboxEnvironment(scratch: string, install: string) {
@@ -362,7 +362,7 @@ for (const aliases of [['alpha', 'beta'], ['beta', 'alpha']]) {
   })
 }
 
-void test('a failing install copy and an unrelated malformed manifest leave the scratch hit usable', async t => {
+void test('a failing install copy leaves the scratch hit usable, and an unrelated malformed entry no longer blocks promotion', async t => {
   const { f, stores, load } = await tiers(t)
   const scratch = await load('alpha')
   const bin = f.sibling('bin')
@@ -377,7 +377,8 @@ void test('a failing install copy and an unrelated malformed manifest leave the 
     else process.env['PATH'] = path
   }
   await write(join(stores.install, 'tier-cache', 'unrelated', 'manifest.json'), '{')
-  assert.equal(await load('alpha'), scratch)
+  assert((await load('alpha')).startsWith(join(stores.install, 'tier-cache')))
+  assert.deepEqual((await readdir(join(stores.install, 'tier-cache'))).map(name => name.split('-')[0]), ['alpha'])
 })
 
 void test('missing cached bytes and a redirected cache directory fall back to media', async t => {
@@ -396,21 +397,22 @@ void test('missing cached bytes and a redirected cache directory fall back to me
   assert.deepEqual(await readdir(outside), [])
 })
 
-void test('abandoned stages and interrupted eviction keep their cache allocation', async t => {
+void test('interrupted copies, evictions and entries without a valid manifest are removed before a placement', async t => {
   const { f, stores, load } = await tiers(t, { scratch: model.length * 2, install: 1 })
   const warm = await load('alpha')
   const cache = join(stores.scratch, 'tier-cache')
-  const trash = join(cache, '.discard-interrupted')
-  await rename(dirname(warm), trash)
-  const residue = join(cache, '.stage-interrupted', 'model', 'partial.bin')
-  await write(residue, model)
-  assert((await load('beta')).startsWith(join(f.root, 'views')))
-  assert.deepEqual(await readFile(residue), model)
-  assert.deepEqual(await readFile(join(trash, 'model', 'alpha.bin')), model)
-  // Remove only the fixture paths to check that the same request admits after capacity becomes available.
-  await rm(trash, { recursive: true })
-  await rm(dirname(dirname(residue)), { recursive: true })
-  assert((await load('beta')).startsWith(stores.scratch))
+  await rename(dirname(warm), join(cache, '.discard-interrupted'))
+  await write(join(cache, '.stage-interrupted', 'model', 'partial.bin'), model)
+  const beta = (await readlink(join(f.root, 'source-by-name', 'beta'))).split('/').at(-1) ?? ''
+  // A stub at the very name beta's copy needs, and one whose manifest doesn't parse.
+  await write(join(cache, `beta-${beta}`, 'model', 'beta.bin'), model.subarray(0, 2))
+  await write(join(cache, 'gamma-stub', 'manifest.json'), '{not json')
+  const value = catalogSchema.parse(JSON.parse(await readFile(join(f.root, 'catalog.json'), 'utf8')))
+  const before = await tierReport(f.root, value)
+  assert.deepEqual(before.find(report => report.tier === 'scratch')?.leftovers.length, 4)
+  assert((await load('beta')).startsWith(cache))
+  assert.deepEqual(await readdir(cache), [`beta-${beta}`])
+  assert.deepEqual((await readdir(join(cache, `beta-${beta}`))).sort(), ['manifest.json', 'model'])
 })
 
 void test('read-only discovery finds a warm alias with a broken mutable alias and leaves state untouched', async t => {
@@ -650,41 +652,49 @@ void test('generated packs are cached on scratch and launch offline from the scr
   assert.equal(result.out, model.toString())
 })
 
-void test('sandbox loads ask the host to copy and count the model, and the stage service fills scratch', async t => {
+void test('sandbox loads ask the host stage service to copy and count the model, and fill scratch', async t => {
   const { f, stores } = await tiers(t)
   const scratch = join(stores.scratch, 'tier-cache')
   await mkdir(scratch, { recursive: true })
-  const requests = f.sibling('stage-requests')
-  await mkdir(requests)
   const command = await tierCommand(f, stores.media, { sandboxMounts: [scratch, stores.install] })
   const readOnly = { ...await sandboxEnvironment(scratch, stores.install), LOCAL_MODELS_STAGE_WAIT: '0' }
   const view = await readlink(join(f.root, 'source-by-name', 'alpha'))
-  const first = await command(['run', 'alpha', '--', 'readlink', '-f', '/dev/null'], readOnly)
-  assert.equal(first.code, 0, first.err)
-  const [request] = await readdir(requests)
-  assert(request !== undefined)
-  assert.deepEqual(JSON.parse(await readFile(join(requests, request), 'utf8')),
-    { version: 1, kind: 'load', aliases: ['alpha'], origin: 'host' })
-  // A load gpu-run --model already requested is not counted twice.
-  const counted = await command(['run', 'alpha', '--', 'true'], { ...readOnly, GPU_LEASE_ID: 'x', GPU_RUN_MODELS: 'alpha' })
-  assert.equal(counted.code, 0, counted.err)
-  assert.equal((await readdir(requests)).length, 1)
-  // gpu-run sets GPU_RUN_MODELS only when its request was accepted; without it the load asks and counts itself.
-  const unrequested = await command(['run', 'alpha', '--', 'true'], { ...readOnly, GPU_LEASE_ID: 'x' })
-  assert.equal(unrequested.code, 0, unrequested.err)
-  assert.equal((await readdir(requests)).length, 2)
-  const queued = await command(['stage', 'beta'], readOnly)
-  assert.equal(queued.code, 0, queued.err)
-  assert.equal(await readFile(join(f.root, '.state', 'tier-usage.json'), 'utf8').catch(() => ''), '')
+  const usagePath = join(f.root, '.state', 'tier-usage.json')
+  const usage = async () => usageSchema.parse(JSON.parse(await readFile(usagePath, 'utf8').catch(() => '{}')))
 
-  const refused = await command(['stage-requests'], readOnly)
-  assert.equal(refused.code, 2)
-  const served = await command(['stage-requests'])
-  assert.equal(served.code, 0, served.err)
-  assert.deepEqual(await readdir(requests), [])
-  const usage = usageSchema.parse(JSON.parse(await readFile(join(f.root, '.state', 'tier-usage.json'), 'utf8')))
-  assert.deepEqual(Object.keys(usage).sort(), ['alpha', 'beta'])
-  assert.equal(Math.round(usage['alpha']?.score ?? 0), 2)
+  const unreachable = await command(['run', 'alpha', '--', 'true'], readOnly)
+  assert.equal(unreachable.code, 0, unreachable.err)
+  assert.match(unreachable.err, /the host stage service didn't take the request/u)
+  assert.equal((await command(['stage', 'beta'], readOnly)).code, 1)
+  assert.equal((await command(['stage-service'], readOnly)).code, 2)
+
+  // Nothing beside the socket is the service's to touch, whatever a client leaves there.
+  const socketDirectory = dirname(f.sibling('stage.sock'))
+  const victim = f.sibling('victim')
+  await writeFile(victim, 'keep')
+  await symlink(victim, join(socketDirectory, 'trap.json'))
+  const controller = new AbortController()
+  let serviceLog = ''
+  const service = command(['stage-service', '--socket', f.sibling('stage.sock')], {}, output => { serviceLog = output },
+    controller.signal).catch(() => undefined)
+  t.after(async () => {
+    controller.abort()
+    await service
+  })
+  await until(() => serviceLog.includes('listening'))
+
+  const first = await command(['run', 'alpha', '--', 'true'], readOnly)
+  assert.equal(first.code, 0, first.err)
+  await until(() => serviceLog.includes('alpha ready at'))
+  assert.equal(Math.round((await usage())['alpha']?.score ?? 0), 1)
+  // Within the cooldown, the same sandbox's loads don't count again.
+  for (let index = 0; index < 3; index += 1) assert.equal((await command(['run', 'alpha', '--', 'true'], readOnly)).code, 0)
+  const queued = await command(['stage', 'beta', 'unknown-model'], readOnly)
+  assert.equal(queued.code, 0, queued.err)
+  assert.match(queued.err, /not staging unknown-model: not in the catalog/u)
+  await until(() => serviceLog.includes('beta ready at'))
+  await until(async () => serviceLog.includes('load request') && Math.round((await usage())['alpha']?.score ?? 0) === 1)
+  assert.deepEqual(Object.keys(await usage()), ['alpha'])
   const copies = (await readdir(scratch)).sort()
   assert.deepEqual(copies.map(name => name.split('-')[0]), ['alpha', 'beta'])
   for (const copy of copies) assert.deepEqual((await readdir(join(scratch, copy))).sort(), ['manifest.json', 'model'])
@@ -692,6 +702,67 @@ void test('sandbox loads ask the host to copy and count the model, and the stage
   assert.equal(second.code, 0, second.err)
   assert(second.out.trim().startsWith(scratch), second.out)
   assert.notEqual(second.out.trim(), view)
+  assert.equal(await readFile(victim, 'utf8'), 'keep')
+})
+
+void test('staging for a queued job leaves freshly staged copies alone, while a real load still evicts by use', async t => {
+  const { f, stores } = await tiers(t, { scratch: 20 })
+  const scratch = join(stores.scratch, 'tier-cache')
+  const command = await tierCommand(f, stores.media)
+  const controller = new AbortController()
+  let serviceLog = ''
+  const service = command(['stage-service', '--socket', f.sibling('stage.sock')], {}, output => { serviceLog = output },
+    controller.signal).catch(() => undefined)
+  t.after(async () => {
+    controller.abort()
+    await service
+  })
+  await until(() => serviceLog.includes('listening'))
+  for (const alias of ['alpha', 'beta']) {
+    assert.equal((await command(['stage', alias])).code, 0)
+    await until(() => serviceLog.includes(`${alias} ready at`))
+  }
+  assert.equal((await command(['stage', 'gamma'])).code, 0)
+  await until(() => serviceLog.includes('Cannot cache gamma on scratch'))
+  assert.deepEqual((await readdir(scratch)).map(name => name.split('-')[0] ?? '').sort((a, b) => a.localeCompare(b)), ['alpha', 'beta'])
+  const loaded = await command(['run', 'gamma', '--', 'bash', '-c', 'readlink -f "$MODEL_LOAD_ROOT/gamma"'])
+  assert.equal(loaded.code, 0, loaded.err)
+  assert(loaded.out.trim().startsWith(scratch), loaded.out)
+})
+
+void test('rebalancing promotes well-used models to install, demotes colder ones and reports why', async t => {
+  const { f, stores, load } = await tiers(t, { install: 10 })
+  const command = await tierCommand(f, stores.media)
+  const scratch = join(stores.scratch, 'tier-cache')
+  const install = join(stores.install, 'tier-cache')
+  const usagePath = join(f.root, '.state', 'tier-usage.json')
+  const scores = async (values: Record<string, number>) => {
+    const usage = usageSchema.parse(JSON.parse(await readFile(usagePath, 'utf8')))
+    for (const [alias, score] of Object.entries(values)) usage[alias] = { score, lastLoad: Date.now() }
+    await writeFile(usagePath, JSON.stringify(usage))
+  }
+  assert((await load('alpha')).startsWith(scratch))
+  assert((await load('beta')).startsWith(scratch))
+  await scores({ alpha: 3, beta: 1 })
+  const status = await command(['status', '--idle-days', '30'])
+  assert.match(status.out, /scratch SSD .*: .* in 2 copies/u)
+  assert.match(status.out, /alpha .*score 3\.0, last loaded .*; promotes to install at the next rebalance; evicted if unused for/u)
+  const first = await command(['rebalance', '--idle-days', '30'])
+  assert.equal(first.code, 0, first.err)
+  assert.match(first.err, /promoted alpha to install/u)
+  assert.deepEqual((await readdir(install)).map(name => name.split('-')[0]), ['alpha'])
+
+  // Install holds one copy here, so beta's promotion demotes alpha to its scratch backing copy.
+  await scores({ alpha: 2, beta: 6 })
+  const second = await command(['rebalance'])
+  assert.equal(second.code, 0, second.err)
+  assert.match(second.err, /promoted beta to install/u)
+  assert.deepEqual((await readdir(install)).map(name => name.split('-')[0]), ['beta'])
+  assert.deepEqual((await readdir(scratch)).map(name => name.split('-')[0] ?? '').sort((a, b) => a.localeCompare(b)), ['alpha', 'beta'])
+  assert((await readlink(join(f.root, 'by-name', 'alpha'))).startsWith(scratch))
+  const after = await command(['status'])
+  assert.match(after.out, /install SSD .*\n {2}beta /u)
+  assert.match(after.out, /beta .*backs the install copy/u)
 })
 
 void test('a sandbox load waits for an in-flight copy instead of reading media alongside it', async t => {
@@ -765,13 +836,13 @@ void test('idle copies are evicted while pinned, leased and recently used copies
   const leased = await leaseCachedModels(f.root, value, { aliases: ['beta'] }, identifyMount)
   const logs: string[] = []
   try {
-    const evicted = await evictIdle(f.root, value, 30, { now, identifyMount, log: message => logs.push(message) })
+    const evicted = await evictIdle(f.root, value, 30, { now, identifyMount, log: message => { logs.push(message) } })
     assert.deepEqual(evicted.map(name => name.split('-')[0]), ['scratch/alpha'])
   } finally {
     for (const lease of leased.leases) await lease.close()
   }
   assert.match(logs.join('\n'), /evicted alpha from scratch after 40 idle days/u)
-  assert.deepEqual((await readdir(scratch)).map(name => name.split('-')[0]).sort(), ['beta', 'gamma', 'pinned'])
+  assert.deepEqual((await readdir(scratch)).map(name => name.split('-')[0] ?? '').sort((a, b) => a.localeCompare(b)), ['beta', 'gamma', 'pinned'])
   assert.equal(await readlink(join(f.root, 'by-name', 'alpha')), await readlink(join(f.root, 'source-by-name', 'alpha')))
   const later = await evictIdle(f.root, value, 30, { now, identifyMount })
   assert.deepEqual(later.map(name => name.split('-')[0]), ['scratch/beta'])

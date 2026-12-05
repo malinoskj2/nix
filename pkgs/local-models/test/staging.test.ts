@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { mkdir, mkdtemp, readdir, readFile, rm, symlink, utimes, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, rm, symlink, utimes, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
@@ -9,7 +9,7 @@ import type { TestContext } from 'node:test'
 import { spawn } from 'node:child_process'
 
 import { filePositions, fincore, LoadProgress, modelFiles } from '../load-progress.ts'
-import { awaitStage, consumeRequests, findStage, progressIntervalMs, sendRequest, stagingMarker } from '../staging.ts'
+import { awaitStage, findStage, progressIntervalMs, stagingMarker } from '../staging.ts'
 
 async function scratch(t: TestContext): Promise<string> {
   const directory = await mkdtemp(join(tmpdir(), 'local-models-staging-'))
@@ -18,34 +18,6 @@ async function scratch(t: TestContext): Promise<string> {
 }
 
 const key = 'c'.repeat(64)
-
-void test('stage requests round-trip and untrusted files are dropped without being followed', async t => {
-  const directory = await scratch(t)
-  const requests = join(directory, 'requests')
-  assert.equal(await sendRequest(requests, 'load', ['alpha']), false)
-  await mkdir(requests)
-  assert.equal(await sendRequest(requests, 'queued', ['alpha', 'beta', 'alpha']), true)
-  assert.equal(await sendRequest(requests, 'load', ['beta']), true)
-  await assert.rejects(sendRequest(requests, 'load', ['../escape']))
-  const outside = join(directory, 'outside.json')
-  await writeFile(outside, JSON.stringify({ version: 1, kind: 'load', aliases: ['gamma'], origin: 'x' }))
-  await symlink(outside, join(requests, `${'1'.repeat(13)}-${'0'.repeat(8)}-0000-0000-0000-${'0'.repeat(12)}.json`))
-  await writeFile(join(requests, `${'2'.repeat(13)}-${'0'.repeat(8)}-0000-0000-0000-${'0'.repeat(12)}.json`), 'x'.repeat(20_000))
-  await writeFile(join(requests, 'not-a-request'), '{}')
-  const stale = join(requests, '.old.tmp')
-  await writeFile(stale, '')
-  await utimes(stale, new Date(0), new Date(0))
-  const logs: string[] = []
-  const batch = await consumeRequests(requests, message => logs.push(message))
-  // Requests from the same millisecond have no defined order.
-  assert.deepEqual([...batch.order].sort(), ['alpha', 'beta'])
-  assert.deepEqual(new Map(batch.loads), new Map([['alpha', 1], ['beta', 2]]))
-  assert.equal(logs.length, 3, logs.join('\n'))
-  assert.match(logs.join('\n'), /a symlink/u)
-  assert.deepEqual(await readdir(requests), [])
-  assert.equal(await readFile(outside, 'utf8'), JSON.stringify({ version: 1, kind: 'load', aliases: ['gamma'], origin: 'x' }))
-  assert.deepEqual((await consumeRequests(join(directory, 'absent'), () => undefined)).order, [])
-})
 
 void test('progress intervals default to 30 seconds and 0 disables them', () => {
   assert.equal(progressIntervalMs({}), 30_000)
@@ -60,7 +32,7 @@ void test('load progress reports residency, rate and ETA, then idle time, then a
   let resident = new Map([['/a', gib]])
   const logs: string[] = []
   const progress = new LoadProgress([{ label: 'big from media', files }], {
-    log: message => logs.push(message), intervalMs: 30_000, residency: async () => resident,
+    log: message => { logs.push(message) }, intervalMs: 30_000, residency: () => resident,
   })
   await progress.begin(0)
   assert.match(logs.at(-1) ?? '', /loading big from media: 8\.0 GiB in 2 files, 1\.0 GiB already in page cache; progress every 30s/u)
@@ -86,7 +58,7 @@ void test('load progress reports residency, rate and ETA, then idle time, then a
 void test('a model already in page cache is reported as cached, not as loaded', async () => {
   const logs: string[] = []
   const progress = new LoadProgress([{ label: 'fresh copy', files: [{ path: '/a', size: 4096 }] }], {
-    log: message => logs.push(message), intervalMs: 30_000, residency: async () => new Map([['/a', 4096]]),
+    log: message => { logs.push(message) }, intervalMs: 30_000, residency: () => new Map([['/a', 4096]]),
   })
   await progress.begin(0)
   assert.deepEqual(logs, ['local-models: loading fresh copy: 4.0 KiB in 1 files, all already in page cache, so there is no storage progress to report'])
@@ -131,13 +103,13 @@ void test('waiting on a stage ends when it is published, stalls, or never appear
   assert.equal(await awaitStage(tiers, 'alpha', key, options), 'stalled')
 
   const logs: string[] = []
-  const waiting = awaitStage(tiers, 'alpha', key, { ...options, stallMs: 5000, log: message => logs.push(message) })
+  const waiting = awaitStage(tiers, 'alpha', key, { ...options, stallMs: 5000, log: message => { logs.push(message) } })
   await delay(60)
   await writeFile(join(stage, 'model', 'part'), 'abcdefgh')
   await delay(60)
   await rm(join(stage, stagingMarker))
   assert.equal(await waiting, 'staged')
-  assert(logs.some(line => /copying alpha to the scratch SSD: 8 B of 10 B \(80%\)/u.test(line)), logs.join('\n'))
+  assert(logs.some(line => line.includes('copying alpha to the scratch SSD: 8 B of 10 B (80%)')), logs.join('\n'))
   await mkdir(join(stage, 'model'), { recursive: true })
   await writeFile(join(stage, stagingMarker), JSON.stringify({ alias: 'alpha', key, bytes: 10, started: 0 }))
   await writeFile(join(stage, 'model', 'part'), 'abc')
@@ -147,7 +119,7 @@ void test('waiting on a stage ends when it is published, stalls, or never appear
   }
   const abandoned: string[] = []
   const quick = Date.now()
-  assert.equal(await awaitStage(tiers, 'alpha', key, { ...options, stallMs: 60_000, log: message => abandoned.push(message) }), 'stalled')
+  assert.equal(await awaitStage(tiers, 'alpha', key, { ...options, stallMs: 60_000, log: message => { abandoned.push(message) } }), 'stalled')
   assert(Date.now() - quick < 1000)
   assert.match(abandoned.join('\n'), /unfinished copy of alpha .* stopped 10m 00s ago/u)
 })
@@ -166,7 +138,7 @@ fs.readSync(fd, Buffer.alloc(8192)); process.stdout.write('ready'); setTimeout((
   assert.equal(positions.get(weights), 8192)
   const logs: string[] = []
   const progress = new LoadProgress([{ label: 'w', files: [{ path: weights, size: 16 * 4096 }] }], {
-    log: message => logs.push(message), intervalMs: 1000, residency: async () => new Map(), positions: filePositions,
+    log: message => { logs.push(message) }, intervalMs: 1000, residency: () => new Map(), positions: filePositions,
   })
   await progress.begin(0)
   progress.track(shell.pid)

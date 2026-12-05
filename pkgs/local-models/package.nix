@@ -21,10 +21,14 @@ buildNpmPackage {
       ./local-models.js
       ./media-write.ts
       ./media-publication.ts
+      ./peer.c
+      ./peer.ts
       ./preflight.ts
       ./prune.ts
       ./reference.ts
       ./scan.ts
+      ./stage-commands.ts
+      ./stage-service.ts
       ./staging.ts
       ./storage.ts
       ./sync.ts
@@ -46,6 +50,12 @@ buildNpmPackage {
     rsync
     util-linux
   ];
+  # Tests import peer.ts from the source tree and the CLI from dist, so both get the binding.
+  postBuild = ''
+    $CC -shared -fPIC -O2 -Wall -Wextra -Werror \
+      -I${lib.getDev nodejs_24}/include/node peer.c -o dist/peer.node
+    cp dist/peer.node peer.node
+  '';
   doCheck = true;
   checkPhase = ''
     runHook preCheck

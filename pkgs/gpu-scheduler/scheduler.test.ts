@@ -409,22 +409,20 @@ test('a shared waiter becomes visible behind an exclusive holder and runs after 
   assert.deepEqual(await f.jobs(), [])
 })
 
-test('--model asks local-models to stage while queued and tells the workload what it counted', async t => {
+test('--model asks local-models to stage while queued, and a refused request still runs the job', async t => {
   const f = await fixture(t)
   await f.serve()
   await writeFile(join(f.root, 'local-models'), `#!${process.execPath}\n${fs}
 fs.appendFileSync(${JSON.stringify(f.marker('stage'))}, process.argv.slice(2).join(' ') + '\\n');
 `, { mode: 0o700 })
-  const code = `${fs} fs.writeFileSync(${JSON.stringify(f.marker('models'))}, process.env.GPU_RUN_MODELS ?? '')`
+  const code = `${fs} fs.writeFileSync(${JSON.stringify(f.marker('ran'))}, 'yes')`
   const result = await limited(f.start('staged', ['--vram', '1GiB', '--model', 'hy-pano-2.0', '--model=a,b,a'], code).done)
   assert.equal(result.code, 0, result.err)
   assert.equal(f.read('stage'), 'stage hy-pano-2.0 a b\n')
-  assert.equal(f.read('models'), 'hy-pano-2.0,a,b')
-  // A refused request leaves the load uncounted, so local-models run asks again when the job starts.
+  assert.equal(f.read('ran'), 'yes')
   await writeFile(join(f.root, 'local-models'), `#!${process.execPath}\nprocess.exit(1)\n`, { mode: 0o700 })
   const refused = await limited(f.start('refused', ['--vram', '1GiB', '--model', 'hy-pano-2.0'], code).done)
   assert.equal(refused.code, 0, refused.err)
-  assert.equal(f.read('models'), '')
   const invalid = await limited(f.startCli('run', ['--vram', '1GiB', '--model', '../x', '--', 'true']).done)
   assert.equal(invalid.code, 2)
   assert.match(invalid.err, /invalid model alias/u)

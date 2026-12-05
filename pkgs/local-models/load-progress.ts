@@ -20,11 +20,11 @@ export async function modelFiles(path: string, seen = new Set<string>()): Promis
   if (info.isFile()) return [{ path: await realpath(path), size: Number(info.size) }]
   if (!info.isDirectory()) return []
   const files: ModelFile[] = []
-  for (const name of (await readdir(path).catch(() => [])).sort()) files.push(...await modelFiles(join(path, name), seen))
+  for (const name of (await readdir(path).catch(() => [])).sort((a, b) => a.localeCompare(b))) files.push(...await modelFiles(join(path, name), seen))
   return files
 }
 
-export type Residency = (paths: readonly string[]) => Promise<ReadonlyMap<string, number>>
+export type Residency = (paths: readonly string[]) => Promise<ReadonlyMap<string, number>> | ReadonlyMap<string, number>
 
 const fincoreSchema = z.object({ fincore: z.array(z.object({ res: z.coerce.number(), file: z.string() })) })
 

@@ -14,12 +14,12 @@ import { checkPackDestination, publishPack } from './media-write.ts'
 import { scanPython } from './scan.ts'
 import { atomicJson, errorName, hasCode, readJson, statIfPresent, withLock } from './storage.ts'
 import { Sync } from './sync.ts'
-import { consumeRequests, ensureRequestDirectory, requestDirectory, sendRequest } from './staging.ts'
-import { cacheModel, cacheTierName, evictIdle, probeModels, recordLoads, sandboxModels, sandboxStores } from './tier-cache.ts'
+import { idleDaysSchema, rebalanceCommand, serveStage, stageCommand, tierStatus } from './stage-commands.ts'
+import { cacheModel, cacheTierName, probeModels, sandboxModels, sandboxStores } from './tier-cache.ts'
 import type { SandboxStoreIdentities } from './tier-cache.ts'
 import { stalledExit, Watch } from './transfer.ts'
 
-const usage = `Usage: local-models {sync,import-only,request,status,validate,prune,split,run,probe,publish-pack,cache,preflight,stage,stage-requests}
+const usage = `Usage: local-models {sync,import-only,request,status,validate,prune,split,run,probe,publish-pack,cache,preflight,stage,stage-service,rebalance}
   --root DIRECTORY       Model root (defaults to MODEL_ROOT)
   --catalog FILE         Override the deployed catalog
   --retained FILE        Override the retained entries
@@ -27,8 +27,11 @@ const usage = `Usage: local-models {sync,import-only,request,status,validate,pru
   import-only            Import verified local files without downloads or pruning
   run ALIAS... -- CMD    Select and lease model paths under MODEL_LOAD_ROOT, printing read progress
   stage ALIAS...         Ask the host to copy models to the scratch SSD before a load
-  stage-requests [--idle-days N]
-                         Host service: copy requested models, then evict copies idle for N days
+  stage-service [--idle-days N] [--socket PATH]
+                         Host service: copy models sandboxes and gpu-run ask for, then evict copies idle for N days
+  rebalance [--idle-days N]
+                         Remove leftovers, evict copies idle for N days and promote well-used models to install
+  status [--idle-days N] Readiness, then what each SSD tier holds and why
   cache ALIAS --tier scratch|install
                          Copy a ready model into the requested host cache and print its path
   split SOURCE OUTPUT    Generate consumer and retained catalogs
@@ -38,7 +41,7 @@ const usage = `Usage: local-models {sync,import-only,request,status,validate,pru
 
 const commandSchema = z.enum([
   'sync', 'import-only', 'request', 'status', 'validate', 'prune', 'split', 'run', 'probe', 'publish-pack', 'cache',
-  'sandbox-stores', 'preflight', 'stage', 'stage-requests',
+  'sandbox-stores', 'preflight', 'stage', 'stage-service', 'rebalance',
 ])
 const readinessSchema = z.object({
   catalogFingerprint: z.string().optional(),
@@ -94,7 +97,7 @@ async function load(
   return { catalog, retained }
 }
 
-async function status(root: string, catalogPath: string): Promise<number> {
+async function status(root: string, catalogPath: string, idleDays: number | undefined): Promise<number> {
   const path = join(root, 'readiness.json')
   if (!(await statIfPresent(path))) {
     print('No readiness report yet. Host: systemctl --user start local-models-sync.service')
@@ -109,6 +112,9 @@ async function status(root: string, catalogPath: string): Promise<number> {
     print(`${alias.padEnd(32)} ${(item?.status ?? 'pending').padEnd(20)} ${item?.reason ?? ''}`)
   }
   print(`Report: ${path}`)
+  await tierStatus(root, catalog, idleDays).catch((error: unknown) => {
+    print(`SSD tiers unavailable: ${error instanceof Error ? error.message : String(error)}`)
+  })
   return current && report.complete ? 0 : 1
 }
 
@@ -329,46 +335,6 @@ async function preflight(options: {
     print(renderText(report))
   }
   return preflightPassed(report) ? 0 : 1
-async function stageCommand(aliases: readonly string[]): Promise<number> {
-  if (aliases.length === 0) throw new Error('stage needs at least one ALIAS')
-  const directory = requestDirectory()
-  if (!(await sendRequest(directory, 'queued', aliases))) {
-    log(`local-models: ${directory} is missing; restart the sandbox or start local-models-stage.path on the host`)
-    return 1
-  }
-  log(`local-models: asked the host to copy ${aliases.join(', ')} to the scratch SSD`)
-  return 0
-}
-
-async function serveStageRequests(root: string, catalogPath: string, idleDays: number | undefined): Promise<number> {
-  if (env['LOCAL_MODELS_READ_ONLY'] === '1') throw new Error('stage-requests requires a writable host')
-  const directory = requestDirectory()
-  await ensureRequestDirectory(directory)
-  // Requests that arrive while copying are picked up by the next round.
-  for (let round = 0; round < 64; round += 1) {
-    const batch = await consumeRequests(directory, log)
-    if (batch.order.length === 0) break
-    const catalog = catalogSchema.parse(await readJson(catalogPath))
-    const known = batch.order.filter(alias => Object.hasOwn(catalog.entries, alias))
-    for (const alias of batch.order.filter(alias => !known.includes(alias))) log(`local-models: ${alias} is not in the catalog`)
-    await recordLoads(root, catalog, batch.loads).catch((error: unknown) => {
-      log(`local-models: usage not recorded: ${error instanceof Error ? error.message : String(error)}`)
-    })
-    for (const alias of known) {
-      const entry = catalog.entries[alias]
-      if (entry?.cacheTier === 'media') continue
-      try {
-        log(`local-models: ${alias} ready at ${await cacheModel(root, catalog, alias, 'scratch', { manual: false })}`)
-      } catch (error) {
-        log(error instanceof Error ? error.message : String(error))
-      }
-    }
-  }
-  if (idleDays !== undefined) {
-    const catalog = catalogSchema.parse(await readJson(catalogPath))
-    await evictIdle(root, catalog, idleDays, { log })
-  }
-  return 0
 }
 
 function checkCommandOptions(command: z.infer<typeof commandSchema>, options: {
@@ -378,13 +344,17 @@ function checkCommandOptions(command: z.infer<typeof commandSchema>, options: {
   readonly json?: boolean
   readonly 'source-catalog'?: string
   readonly 'idle-days'?: string
+  readonly socket?: string
 }): void {
   if (options['dry-run'] && command !== 'prune' && command !== 'publish-pack')
     throw new Error('--dry-run is supported by prune and publish-pack')
   if (options.tier !== undefined && command !== 'cache') throw new Error('--tier is supported by cache')
   if ((options.scan !== undefined || options.json !== undefined || options['source-catalog'] !== undefined) &&
       command !== 'preflight') throw new Error('--scan, --json and --source-catalog are supported by preflight')
-  if (options['idle-days'] !== undefined && command !== 'stage-requests') throw new Error('--idle-days is supported by stage-requests')
+  if (options['idle-days'] !== undefined && !['stage-service', 'rebalance', 'status'].includes(command)) {
+    throw new Error('--idle-days is supported by stage-service, rebalance and status')
+  }
+  if (options.socket !== undefined && command !== 'stage-service') throw new Error('--socket is supported by stage-service')
 }
 
 async function main(): Promise<number> {
@@ -404,6 +374,7 @@ async function main(): Promise<number> {
       json: { type: 'boolean' },
       'source-catalog': { type: 'string' },
       'idle-days': { type: 'string' },
+      socket: { type: 'string' },
       help: { type: 'boolean', short: 'h' },
     },
   })
@@ -433,11 +404,12 @@ async function main(): Promise<number> {
     if (separator !== -1) throw new Error('stage takes only aliases')
     return stageCommand(operands)
   }
-  if (command === 'stage-requests') {
-    if (operands.length > 0 || separator !== -1) throw new Error('stage-requests takes no arguments')
-    const idle = values['idle-days']
-    const idleDays = idle === undefined ? undefined : z.coerce.number().positive().parse(idle)
-    return serveStageRequests(root, catalogPath, idleDays)
+  const idle = values['idle-days']
+  const idleDays = idle === undefined ? undefined : idleDaysSchema.parse(idle)
+  if (command === 'stage-service' || command === 'rebalance') {
+    if (operands.length > 0 || separator !== -1) throw new Error(`${command} takes no arguments`)
+    if (command === 'stage-service') return serveStage({ root, catalogPath, idleDays, socketPath: values.socket })
+    return rebalanceCommand(root, catalogPath, idleDays)
   }
   if (command === 'cache') {
     return cacheCommand({
@@ -466,7 +438,7 @@ async function main(): Promise<number> {
     return 0
   }
   const retainedPath = values.retained ?? join(state, 'retained.json')
-  if (command === 'status') return status(root, catalogPath)
+  if (command === 'status') return status(root, catalogPath, idleDays)
 
   const deployment = { root, catalogPath, retainedPath }
 
@@ -476,7 +448,7 @@ async function main(): Promise<number> {
 try {
   process.exitCode = await main()
 } catch (error) {
-  const detail = ['run', 'probe', 'publish-pack', 'cache', 'sandbox-stores', 'preflight', 'stage', 'stage-requests'].some(command => process.argv.includes(command))
+  const detail = ['run', 'probe', 'publish-pack', 'cache', 'sandbox-stores', 'preflight', 'stage', 'stage-service', 'rebalance'].some(command => process.argv.includes(command))
     && error instanceof Error ? error.message : errorName(error)
   log(`local-models: ${detail}`)
   process.exitCode = 2

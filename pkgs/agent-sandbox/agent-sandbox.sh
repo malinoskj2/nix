@@ -127,7 +127,7 @@ if [[ $orca_data != /* || $orca_data == *:* ]]; then
 fi
 codex_socket_dir=$runtime/agent-sandbox-codex
 gpu_lease_dir=$runtime/gpu-scheduler
-model_stage_dir=$runtime/local-models-stage
+model_stage_dir=$runtime/local-models
 if [[ -n $steam && ! -S $gpu_lease_dir/telemetry.sock ]]; then
   echo 'agent-sandbox: start gpu-scheduler-telemetry.socket on the host before launching a Steam sandbox' >&2
   exit 2
@@ -701,7 +701,8 @@ if [[ -z $work ]]; then
     args+=(--env "QWEN_SHARED_STRATA_PACKS=$strata_packs_mount")
   fi
   if [[ $tiered_models == 1 ]]; then
-    args+=(--mount "type=bind,src=$model_stage_dir,dst=$model_stage_dir")
+    # Read-only still lets the sandbox connect to the host's stage socket, and nothing else.
+    args+=(--mount "type=bind,src=$model_stage_dir,dst=$model_stage_dir,readonly")
   fi
 elif [[ -e /dev/dri/renderD128 ]]; then
   # The VM's virtual GPU, which the display and browsers render on; its node belongs to the

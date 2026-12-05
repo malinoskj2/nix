@@ -312,18 +312,52 @@ in
         NoNewPrivileges = true;
       };
     };
+    # Sandboxes mount only this socket's directory, read-only; the service identifies each
+    # caller from the connection and limits what it can make the host copy or count.
+    systemd.user.sockets.local-models-stage = lib.mkIf (cfg.cacheTiers != null) {
+      Unit.Description = "Model staging requests from gpu-run and sandboxes";
+      Socket = {
+        ListenStream = "%t/local-models/stage.sock";
+        SocketMode = "0600";
+        DirectoryMode = "0700";
+        RemoveOnStop = true;
+        Backlog = 64;
+      };
+      Install.WantedBy = [ "sockets.target" ];
+    };
     systemd.user.services.local-models-stage = lib.mkIf (cfg.cacheTiers != null) {
       Unit = {
         Description = "Copy requested models to the scratch SSD and evict idle copies";
         X-SwitchMethod = "keep-old";
-        StartLimitIntervalSec = 0;
       };
+      Service = {
+        ExecStart = lib.escapeShellArgs (
+          [
+            executable
+            "stage-service"
+            "--root"
+            root
+          ]
+          ++ lib.optionals (cfg.evictIdleDays != null) [
+            "--idle-days"
+            (toString cfg.evictIdleDays)
+          ]
+        );
+        Environment = [ "MODEL_ROOT=${root}" ];
+        Restart = "on-failure";
+        RestartSec = 10;
+        UMask = "0022";
+        NoNewPrivileges = true;
+      };
+    };
+    systemd.user.services.local-models-rebalance = lib.mkIf (cfg.cacheTiers != null) {
+      Unit.Description = "Tidy the model SSD caches, evict idle copies and promote well-used models";
       Service = {
         Type = "oneshot";
         ExecStart = lib.escapeShellArgs (
           [
             executable
-            "stage-requests"
+            "rebalance"
             "--root"
             root
           ]
@@ -338,27 +372,15 @@ in
         NoNewPrivileges = true;
       };
     };
-    systemd.user.paths.local-models-stage = lib.mkIf (cfg.cacheTiers != null) {
-      Unit.Description = "Watch for model staging requests from gpu-run and sandboxes";
-      Path = {
-        DirectoryNotEmpty = "%t/local-models-stage";
-        MakeDirectory = true;
-        DirectoryMode = "0700";
-        Unit = "local-models-stage.service";
+    systemd.user.timers.local-models-rebalance = lib.mkIf (cfg.cacheTiers != null) {
+      Unit.Description = "Rebalance the model SSD caches hourly";
+      Timer = {
+        OnCalendar = "hourly";
+        Persistent = true;
+        RandomizedDelaySec = "10m";
       };
-      Install.WantedBy = [ "default.target" ];
+      Install.WantedBy = [ "timers.target" ];
     };
-    systemd.user.timers.local-models-stage =
-      lib.mkIf (cfg.cacheTiers != null && cfg.evictIdleDays != null)
-        {
-          Unit.Description = "Evict idle model cache copies daily";
-          Timer = {
-            OnCalendar = "daily";
-            Persistent = true;
-            RandomizedDelaySec = "1h";
-          };
-          Install.WantedBy = [ "timers.target" ];
-        };
     systemd.user.paths.local-models-sync = {
       Unit = {
         Description = "Retain model sync requests made during downloads";

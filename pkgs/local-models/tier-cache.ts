@@ -14,7 +14,7 @@ import type { StagingMarker } from './staging.ts'
 import { atomicJson, children, hasCode, link, lockFile, mountIdentity, PinnedDirectory, pinMount, readJson, statIfPresent, tryLockExisting, withLock, within } from './storage.ts'
 import { byUse, scoreAt, usageSchema } from './tier-policy.ts'
 import type { Usage } from './tier-policy.ts'
-import { human } from './transfer.ts'
+import { duration, human } from './transfer.ts'
 
 const viewKey = z.string().regex(/^[a-f0-9]{64}$/u)
 const copyMarker = 'manifest.json'
@@ -30,6 +30,7 @@ type Manifest = z.infer<typeof copySchema>
 type IdentifyMount = typeof mountIdentity
 interface Copy extends Manifest {
   readonly path: string
+  readonly placed?: number
 }
 export const cacheTierName = z.enum(['scratch', 'install'])
 type CacheTierName = z.infer<typeof cacheTierName>
@@ -41,7 +42,8 @@ interface Tier extends TierConfig {
   readonly identifyMount: IdentifyMount
   readonly pinnedStore: PinnedDirectory
   cacheDir: PinnedDirectory | undefined
-  canAdmit: boolean
+  // Entries with a missing or invalid manifest; they block only their own name until tidyTier removes them.
+  readonly invalid: string[]
   readonly copies: Map<string, Copy>
 }
 interface ViewIdentity {
@@ -124,8 +126,8 @@ async function readTier(
     if (await statIfPresent(join(pinnedStore.path, 'tier-cache'), { follow: false })) {
       cacheDir = await pinnedStore.directory('tier-cache', 'read')
     }
-    const canAdmit = cacheDir === undefined || await readCopies(cacheDir, { directory, copies })
-    return { ...config, name, storePath, mountId, directory, copies, identifyMount, pinnedStore, cacheDir, canAdmit }
+    const invalid = cacheDir === undefined ? [] : await readCopies(cacheDir, { directory, copies })
+    return { ...config, name, storePath, mountId, directory, copies, identifyMount, pinnedStore, cacheDir, invalid }
   } catch (error) {
     await cacheDir?.close()
     await pinnedStore?.close()
@@ -152,20 +154,48 @@ function cacheDiagnostic(tier: Tier['name'], error: unknown): void {
   process.stderr.write(`local-models: ${tier} cache unavailable for this operation: ${detail}\n`)
 }
 
-async function readCopies(cacheDir: PinnedDirectory, { directory, copies }: Pick<Tier, 'directory' | 'copies'>): Promise<boolean> {
-  let intact = true
+async function readCopies(cacheDir: PinnedDirectory, { directory, copies }: Pick<Tier, 'directory' | 'copies'>): Promise<string[]> {
+  const invalid: string[] = []
   for (const entry of await children(cacheDir.path)) {
     if (entry.name.startsWith('.')) continue
     const path = join(directory, entry.name)
     try {
       const manifest = copySchema.parse(await readJson(join(cacheDir.path, entry.name, copyMarker)))
       if (!entry.isDirectory() || entry.name !== copyName(manifest)) throw new Error(`Invalid cache manifest at ${path}`)
-      copies.set(entry.name, { ...manifest, path })
+      const placed = (await statIfPresent(join(cacheDir.path, entry.name, copyMarker), { follow: false }))?.mtimeMs
+      copies.set(entry.name, { ...manifest, path, ...(placed === undefined ? {} : { placed: Number(placed) }) })
     } catch {
-      intact = false
+      invalid.push(entry.name)
     }
   }
-  return intact
+  return invalid
+}
+
+function leftover(tier: Tier, name: string): string | undefined {
+  if (name.startsWith('.stage-')) return 'an interrupted copy'
+  if (name.startsWith('.discard-')) return 'an interrupted eviction'
+  return tier.invalid.includes(name) ? 'an entry without a valid manifest' : undefined
+}
+
+// Callers hold the tier lock, which every copy's rsync inherits, so no leftover here has a live writer.
+// Sandboxes mount the tiers read-only, so nothing a sandbox wrote can be here.
+async function tidyTier(tier: Tier, directory: PinnedDirectory): Promise<void> {
+  for (const child of await children(directory.path)) {
+    const what = leftover(tier, child.name)
+    if (what === undefined) continue
+    const path = join(directory.path, child.name)
+    try {
+      const bytes = await residualBytes(path)
+      const trash = child.name.startsWith('.discard-') ? path : join(directory.path, `.discard-${randomUUID()}`)
+      if (trash !== path) await rename(path, trash)
+      await rm(trash, { recursive: true, force: true })
+      const index = tier.invalid.indexOf(child.name)
+      if (index !== -1) tier.invalid.splice(index, 1)
+      process.stderr.write(`local-models: removed ${what}, ${child.name}, from ${tier.name} (${human(bytes)})\n`)
+    } catch (error) {
+      cacheDiagnostic(tier.name, error)
+    }
+  }
 }
 
 async function verifyTier(tier: Tier): Promise<void> {
@@ -254,7 +284,14 @@ interface Context extends Lookup {
   readonly now: number
   readonly requested: ReadonlySet<string>
   readonly manual: boolean
+  // Staging for a queued job leaves other recently staged copies alone; a real load follows plain LRU.
+  readonly protectFresh?: boolean
 }
+
+// A copy staged for a queued job stays until that job has had time to load it.
+export const freshCopyMs = 6 * 60 * 60 * 1000
+// Loads, halving weekly, at which a model earns a copy on the install SSD.
+const installScore = 1.5
 
 function evictionOrder(tier: Tier, model: Admission, context: Context): Copy[] {
   const compare = byUse(context.usage, context.now)
@@ -265,7 +302,10 @@ function evictionOrder(tier: Tier, model: Admission, context: Context): Copy[] {
     if (pinned) return false
     if (tier.name === 'scratch' && context.install?.copies.has(copyName(copy))) return false
     const superseded = current === undefined ? !copy.generated : current.key !== copy.key
-    return context.manual || superseded || compare(model.view.alias, copy.alias) > 0
+    if (context.manual || superseded) return true
+    // An install copy always keeps its scratch backing copy, so evicting it only demotes the model.
+    if (context.protectFresh === true && tier.name === 'scratch' && context.now - (copy.placed ?? 0) < freshCopyMs) return false
+    return compare(model.view.alias, copy.alias) > 0
   })
 }
 
@@ -284,9 +324,9 @@ async function requiredEviction(tier: Tier, admission: {
   const { model, directory, fd } = admission
   const used = [...tier.copies.values()].reduce((total, copy) => total + copy.bytes, 0)
   let residue = 0
-  // The tier lock also covers the rsync child. Unknown or interrupted stages remain in place and use budget.
+  // Whatever tidyTier couldn't remove still uses budget.
   for (const child of await children(directory.path)) {
-    if (child.name.startsWith('.')) residue += await residualBytes(join(directory.path, child.name))
+    if (child.name.startsWith('.') || tier.invalid.includes(child.name)) residue += await residualBytes(join(directory.path, child.name))
   }
   return used + residue + await legacyBytes(tier, fd) + model.bytes - tier.maxBytes
 }
@@ -315,7 +355,6 @@ async function prepareCacheDirectory(tier: Tier): Promise<PinnedDirectory> {
 }
 
 function admissionLimit(tier: Tier, bytes: number): string | undefined {
-  if (!tier.canAdmit) return 'inspect the cache directory for entries with invalid manifests'
   if (bytes >= tier.modelBelowBytes)
     return `models must be under ${human(tier.modelBelowBytes)} (${tier.modelBelowBytes} bytes), this model is ${human(bytes)} (${bytes} bytes)`
   if (bytes > tier.maxBytes) return `the model exceeds the ${human(tier.maxBytes)} tier capacity`
@@ -370,10 +409,11 @@ async function stagingSpace(tier: Tier, directory: PinnedDirectory, bytes: numbe
 async function admit(
   tier: Tier, model: Admission, context: Context, materializeSource?: () => Promise<Admission>,
 ): Promise<AdmissionResult> {
-  await requireVacantDestination(tier, model.view)
   const limit = admissionLimit(tier, model.bytes)
   if (limit !== undefined) return { refusal: limit }
   const directory = await prepareCacheDirectory(tier)
+  await tidyTier(tier, directory)
+  await requireVacantDestination(tier, model.view, directory)
   const space = await stagingSpace(tier, directory, model.bytes)
   if (space !== undefined) return { refusal: space }
   const needed = await requiredEviction(tier, { model, directory, fd: context.fd })
@@ -432,7 +472,7 @@ async function stage(tier: Tier, model: Admission, context: Context, options: {
     await requireVacantDestination(tier, view, directory)
     await publishCopy(staging, join(directory.path, name), victims, { tier, directory, context })
     await rm(join(directory.path, name, stagingMarker), { force: true })
-    const copy = { ...manifest, path }
+    const copy = { ...manifest, path, placed: Date.now() }
     tier.copies.set(name, copy)
     return copy
   } finally {
@@ -577,7 +617,7 @@ async function selectPath(view: View, resolved: AvailableModel, context: Context
     const warm = resolved.copy
     // The scratch copy backs the install copy and is reserved until demotion.
     const eligible = view.kind === 'catalog' && view.entry.cacheTier !== 'scratch'
-      && scoreAt(context.usage.get(view.alias), context.now) >= 1.5
+      && scoreAt(context.usage.get(view.alias), context.now) >= installScore
     const promoted = eligible && install !== undefined && scratch !== undefined
       ? await optionalAdmission(install, cachedSource(view, warm, scratch), context)
       : undefined
@@ -592,7 +632,7 @@ async function selectPath(view: View, resolved: AvailableModel, context: Context
   return input.from
 }
 
-async function withLookup<T>(options: Omit<Lookup, 'scratch' | 'install'>, operation: (lookup: Lookup) => Promise<T>): Promise<T> {
+async function withLookup<T>(options: Omit<Lookup, 'scratch' | 'install'>, operation: (lookup: Lookup) => Promise<T> | T): Promise<T> {
   const { catalog, identifyMount } = options
   const configs = catalog.cacheTiers
   if (configs === undefined) throw new Error('No cache tiers configured')
@@ -660,9 +700,13 @@ async function requireAdmission(
 }
 
 export async function cacheModel(
-  root: string, catalog: Catalog, alias: string, name: CacheTierName, options: { readonly manual?: boolean } = {},
+  root: string, catalog: Catalog, alias: string, name: CacheTierName, options: {
+    readonly manual?: boolean
+    // Aliases queued jobs are waiting on, which this placement must not evict.
+    readonly keep?: ReadonlySet<string>
+  } = {},
 ): Promise<string> {
-  const { manual = true } = options
+  const { manual = true, keep = new Set<string>() } = options
   const views = viewOrder(root, validate(catalog))
   const view = catalogView(views, alias)
   if (view.entry.cacheTier === 'media') throw new Error(`Model ${alias} loads from media only`)
@@ -674,6 +718,7 @@ export async function cacheModel(
       const target = requireTier(lookup, name)
       const hit = await cacheHit(target, view)
       if (hit !== undefined) return modelPath(hit)
+      if (target.cacheDir !== undefined) await tidyTier(target, target.cacheDir)
       await requireVacantDestination(target, view)
 
       // Install copies retain a complete scratch backing copy for demotion.
@@ -681,7 +726,7 @@ export async function cacheModel(
       const warm = name === 'install' ? await cacheHit(scratch, view) : undefined
       const input = warm === undefined ? await source(view, root, catalog, mountIdentity) : cachedSource(view, warm, scratch)
       const usage = await readUsage(join(root, '.state', 'tier-usage.json'))
-      const context = { ...lookup, fd, views, usage, now: Date.now(), requested: new Set([alias]), manual }
+      const context = { ...lookup, fd, views, usage, now: Date.now(), requested: new Set([alias, ...keep]), manual, protectFresh: !manual }
       // Check install admission before a cold fill can transfer any canonical bytes.
       const materializeSource = name === 'install' && warm === undefined ? async () =>
         cachedSource(view, await requireAdmission(scratch, input, context), scratch) : undefined
@@ -695,8 +740,6 @@ export async function cacheModel(
 }
 
 interface SelectOptions {
-  // Aliases whose load was already counted when their GPU reservation was queued.
-  readonly counted?: ReadonlySet<string>
   readonly wait?: boolean
 }
 
@@ -710,7 +753,7 @@ export async function selectModels(
   root: string, catalog: Catalog, selection: RequestedModels, identifyMount: IdentifyMount = mountIdentity,
   options: SelectOptions = {},
 ): Promise<Selection | undefined> {
-  const { counted = new Set<string>(), wait = true } = options
+  const { wait = true } = options
   const { views, requested } = selectViews(root, catalog, selection)
   const leases: FileHandle[] = []
   const lock = await lockFile(tierLock(root), wait ? 'exclusive' : 'try-exclusive')
@@ -734,7 +777,7 @@ export async function selectModels(
       const context = { ...lookup, fd, views, usage, now, manual: false, requested: new Set(requested.map(view => view.alias)) }
       const selected = new Map<string, string>()
       for (const [view, input] of inputs) {
-        usage.set(view.alias, { score: scoreAt(usage.get(view.alias), now) + (counted.has(view.alias) ? 0 : 1), lastLoad: now })
+        usage.set(view.alias, { score: scoreAt(usage.get(view.alias), now) + 1, lastLoad: now })
         const path = await selectPath(view, input, context)
         if (view.kind === 'catalog') await updateAlias(root, view.alias, path)
         selected.set(view.alias, path)
@@ -815,13 +858,48 @@ async function copyIdleSince(copy: Copy, current: View | undefined, usage: Reado
   return Math.max(Number(placed), loaded)
 }
 
+// Takes both leases and re-checks for open or mapped files before removing a copy; false leaves it in place.
+async function evictCopy(tier: Tier, directory: PinnedDirectory, copy: Copy, context: Context): Promise<boolean> {
+  const leases: FileHandle[] = []
+  try {
+    if ((await cachePathsInUse([evictionPath(directory, copy)])).size > 0) return false
+    const aliasLease = await lockFile(loadLock(context.root, copy.alias), 'try-exclusive')
+    if (aliasLease === undefined) return false
+    leases.push(aliasLease)
+    const copyLease = await tryLockExisting(join(directory.path, copyName(copy), copyMarker), 'try-exclusive')
+    if (copyLease === undefined) return false
+    leases.push(copyLease)
+    // A loader may have opened or mapped the copy between the first check and the leases.
+    if ((await cachePathsInUse([evictionPath(directory, copy)])).size > 0) return false
+    await verifyTier(tier)
+    const trash = join(directory.path, `.discard-${randomUUID()}`)
+    await rename(join(directory.path, basename(copy.path)), trash)
+    await unpublishCopy(tier, copy, context).catch((error: unknown) => { cacheDiagnostic(tier.name, error) })
+    await rm(trash, { recursive: true }).catch((error: unknown) => { cacheDiagnostic(tier.name, error) })
+    return true
+  } catch (error) {
+    cacheDiagnostic(tier.name, error)
+    return false
+  } finally {
+    for (const lease of leases) await lease.close()
+  }
+}
+
+function evictable(tier: Tier, copy: Copy, context: Context, keep: ReadonlySet<string>): boolean {
+  const current = context.views.get(copy.alias)
+  const pinned = current?.kind === 'catalog' ? current.entry.cachePinned === true : copy.pinned
+  return !pinned && !keep.has(copy.alias) && !(tier.name === 'scratch' && context.install?.copies.has(copyName(copy)))
+}
+
 // Removes unpinned copies nobody loaded for idleDays, install first so their scratch backing copies follow.
 export async function evictIdle(root: string, catalog: Catalog, idleDays: number, options: {
   readonly now?: number
   readonly identifyMount?: IdentifyMount
   readonly log?: (message: string) => void
+  readonly keep?: ReadonlySet<string>
 } = {}): Promise<string[]> {
   const { now = Date.now(), identifyMount = mountIdentity, log = (message: string) => { process.stderr.write(`${message}\n`) } } = options
+  const keep = options.keep ?? new Set<string>()
   const views: ReadonlyMap<string, View> = viewOrder(root, validate(catalog))
   const idleMs = idleDays * 24 * 60 * 60 * 1000
   return withLock(tierLock(root), async fd => withLookup({ root, catalog, identifyMount }, async lookup => {
@@ -833,32 +911,11 @@ export async function evictIdle(root: string, catalog: Catalog, idleDays: number
       if (tier === undefined || directory === undefined) continue
       // Map iteration tolerates deleting the current entry, which is all unpublishCopy removes.
       for (const copy of tier.copies.values()) {
-        const current = views.get(copy.alias)
-        const pinned = current?.kind === 'catalog' ? current.entry.cachePinned === true : copy.pinned
-        if (pinned || (tier.name === 'scratch' && lookup.install?.copies.has(copyName(copy)))) continue
-        const idle = now - await copyIdleSince(copy, current, usage)
-        if (idle < idleMs) continue
-        const leases: FileHandle[] = []
-        try {
-          if ((await cachePathsInUse([evictionPath(directory, copy)])).size > 0) continue
-          const aliasLease = await lockFile(loadLock(root, copy.alias), 'try-exclusive')
-          if (aliasLease === undefined) continue
-          leases.push(aliasLease)
-          const copyLease = await tryLockExisting(join(directory.path, copyName(copy), copyMarker), 'try-exclusive')
-          if (copyLease === undefined) continue
-          leases.push(copyLease)
-          await verifyTier(tier)
-          const trash = join(directory.path, `.discard-${randomUUID()}`)
-          await rename(join(directory.path, basename(copy.path)), trash)
-          await unpublishCopy(tier, copy, context).catch((error: unknown) => { cacheDiagnostic(tier.name, error) })
-          await rm(trash, { recursive: true }).catch((error: unknown) => { cacheDiagnostic(tier.name, error) })
-          log(`local-models: evicted ${copy.alias} from ${tier.name} after ${Math.floor(idle / 86_400_000)} idle days (${human(copy.bytes)})`)
-          evicted.push(`${tier.name}/${copyName(copy)}`)
-        } catch (error) {
-          cacheDiagnostic(tier.name, error)
-        } finally {
-          for (const lease of leases) await lease.close()
-        }
+        if (!evictable(tier, copy, context, keep)) continue
+        const idle = now - await copyIdleSince(copy, views.get(copy.alias), usage)
+        if (idle < idleMs || !(await evictCopy(tier, directory, copy, context))) continue
+        log(`local-models: evicted ${copy.alias} from ${tier.name} after ${Math.floor(idle / 86_400_000)} idle days (${human(copy.bytes)})`)
+        evicted.push(`${tier.name}/${copyName(copy)}`)
       }
     }
     return evicted
@@ -1026,4 +1083,138 @@ export async function sandboxModels(
     for (const lease of leases) await lease.close()
     throw error
   }
+}
+
+// Removes leftovers from interrupted copies and evictions, and entries without a valid manifest.
+export async function tidyTiers(root: string, catalog: Catalog, identifyMount: IdentifyMount = mountIdentity): Promise<void> {
+  await withLock(tierLock(root), async () => withLookup({ root, catalog, identifyMount }, async lookup => {
+    for (const tier of [lookup.install, lookup.scratch]) {
+      if (tier?.cacheDir !== undefined) await tidyTier(tier, tier.cacheDir)
+    }
+  }))
+}
+
+function installEligible(catalog: Catalog, alias: string, bytes: number): boolean {
+  const entry = catalog.entries[alias]
+  const install = catalog.cacheTiers?.install
+  return entry !== undefined && install !== undefined && entry.cacheTier !== 'scratch' && entry.cacheTier !== 'media'
+    && bytes < install.modelBelowBytes
+}
+
+// Models used often enough for the install SSD that only have a scratch copy.
+export async function promotionCandidates(root: string, catalog: Catalog, options: {
+  readonly now?: number
+  readonly identifyMount?: IdentifyMount
+} = {}): Promise<string[]> {
+  const { now = Date.now(), identifyMount = mountIdentity } = options
+  const usage = await readUsage(join(root, '.state', 'tier-usage.json'))
+  const views = viewOrder(root, validate(catalog))
+  return withLookup({ root, catalog, identifyMount }, lookup => {
+    const candidates: string[] = []
+    for (const copy of lookup.scratch?.copies.values() ?? []) {
+      if (views.get(copy.alias)?.key !== copy.key || lookup.install?.copies.has(copyName(copy))) continue
+      if (!installEligible(catalog, copy.alias, copy.bytes) || scoreAt(usage.get(copy.alias), now) < installScore) continue
+      candidates.push(copy.alias)
+    }
+    return candidates.sort(byUse(usage, now)).reverse()
+  })
+}
+
+// Tidies both tiers, evicts idle copies, then promotes models whose use earns them the install SSD.
+export async function rebalance(root: string, catalog: Catalog, options: {
+  readonly idleDays?: number | undefined
+  readonly keep?: ReadonlySet<string>
+  readonly log?: (message: string) => void
+} = {}): Promise<void> {
+  const { idleDays, keep = new Set<string>(), log = (message: string) => { process.stderr.write(`${message}\n`) } } = options
+  await tidyTiers(root, catalog)
+  if (idleDays !== undefined) await evictIdle(root, catalog, idleDays, { log, keep })
+  for (const alias of await promotionCandidates(root, catalog)) {
+    try {
+      log(`local-models: promoted ${alias} to install at ${await cacheModel(root, catalog, alias, 'install', { manual: false, keep })}`)
+    } catch (error) {
+      log(error instanceof Error ? error.message : String(error))
+    }
+  }
+}
+
+export interface TierReport {
+  readonly tier: CacheTierName
+  readonly directory: string
+  readonly maxBytes: number
+  readonly usedBytes: number
+  readonly leftoverBytes: number
+  readonly leftovers: readonly string[]
+  readonly copies: readonly {
+    readonly alias: string
+    readonly bytes: number
+    readonly why: string
+  }[]
+}
+
+function copyReason(tier: Tier, copy: Copy, context: {
+  readonly lookup: Lookup
+  readonly views: ReadonlyMap<string, View>
+  readonly usage: ReadonlyMap<string, Usage[string]>
+  readonly now: number
+  readonly idleDays: number | undefined
+  readonly inUse: boolean
+}): string {
+  const { lookup, views, usage, now, idleDays, inUse } = context
+  const current = views.get(copy.alias)
+  const load = usage.get(copy.alias)
+  const score = scoreAt(load, now)
+  const reasons: string[] = []
+  if (inUse) reasons.push('open by a running job')
+  if (current === undefined ? !copy.generated : current.key !== copy.key) reasons.push('superseded; evicted first when space is needed')
+  if (current?.kind === 'catalog' ? current.entry.cachePinned === true : copy.pinned) reasons.push('pinned')
+  if (tier.name === 'scratch' && lookup.install?.copies.has(copyName(copy))) reasons.push('backs the install copy')
+  const placed = copy.placed ?? 0
+  if ((load?.lastLoad ?? 0) < placed && now - placed < freshCopyMs) reasons.push(`staged ${duration(now - placed)} ago for a queued job`)
+  reasons.push(load === undefined ? 'never loaded' : `score ${score.toFixed(1)}, last loaded ${duration(now - load.lastLoad)} ago`)
+  if (tier.name === 'scratch' && installEligible(lookup.catalog, copy.alias, copy.bytes) && score >= installScore &&
+    !lookup.install?.copies.has(copyName(copy))) reasons.push('promotes to install at the next rebalance')
+  if (idleDays !== undefined) {
+    const idle = now - Math.max(placed, load?.lastLoad ?? 0)
+    const left = idleDays * 86_400_000 - idle
+    reasons.push(left > 0 ? `evicted if unused for ${duration(left)}` : 'idle; evicted at the next rebalance')
+  }
+  return reasons.join('; ')
+}
+
+// What each tier holds and why, read without the tier lock so it never waits on a copy.
+export async function tierReport(root: string, catalog: Catalog, options: {
+  readonly now?: number
+  readonly idleDays?: number | undefined
+  readonly identifyMount?: IdentifyMount
+} = {}): Promise<TierReport[]> {
+  const { now = Date.now(), idleDays, identifyMount = mountIdentity } = options
+  const usage = await readUsage(join(root, '.state', 'tier-usage.json'))
+  const views: ReadonlyMap<string, View> = viewOrder(root, validate(catalog))
+  return withLookup({ root, catalog, identifyMount }, async lookup => {
+    const reports: TierReport[] = []
+    for (const tier of [lookup.install, lookup.scratch]) {
+      if (tier === undefined) continue
+      const { cacheDir } = tier
+      const leftovers: string[] = []
+      let leftoverBytes = 0
+      for (const child of cacheDir === undefined ? [] : await children(cacheDir.path)) {
+        if (!child.name.startsWith('.') && !tier.invalid.includes(child.name)) continue
+        leftovers.push(child.name)
+        leftoverBytes += await residualBytes(join(cacheDir?.path ?? tier.directory, child.name))
+      }
+      const copies = [...tier.copies.values()].sort((a, b) => a.alias.localeCompare(b.alias))
+      const paths = cacheDir === undefined ? new Map<Copy, string>() : new Map(copies.map(copy => [copy, evictionPath(cacheDir, copy)]))
+      const active = await cachePathsInUse([...paths.values()])
+      reports.push({
+        tier: tier.name, directory: tier.directory, maxBytes: tier.maxBytes, leftoverBytes, leftovers,
+        usedBytes: copies.reduce((total, copy) => total + copy.bytes, 0),
+        copies: copies.map(copy => ({
+          alias: copy.alias, bytes: copy.bytes,
+          why: copyReason(tier, copy, { lookup, views, usage, now, idleDays, inUse: active.has(paths.get(copy) ?? '') }),
+        })),
+      })
+    }
+    return reports
+  })
 }

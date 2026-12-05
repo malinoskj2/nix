@@ -1,27 +1,31 @@
-import { randomUUID } from 'node:crypto'
-import { constants } from 'node:fs'
-import { lstat, mkdir, open, readdir, rename, rm, stat, writeFile } from 'node:fs/promises'
+import { lstat, readdir, stat } from 'node:fs/promises'
+import { createConnection } from 'node:net'
 import { join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import { z } from 'zod'
 
 import { aliasName } from './catalog.ts'
-import { hasCode, readJson } from './storage.ts'
+import type { Catalog } from './catalog.ts'
+import { readJson } from './storage.ts'
 import { duration, human } from './transfer.ts'
 
 export const stagingMarker = 'staging.json'
-const maxRequestBytes = 16 * 1024
-const maxRequestsPerRound = 256
-const requestName = /^\d{13}-[0-9a-f-]{36}\.json$/u
-const staleTemporaryMs = 60 * 60 * 1000
+export const maxRequestBytes = 4096
+export const maxRequestAliases = 16
+const replyTimeoutMs = 5000
 
-const requestSchema = z.object({
+export const requestSchema = z.strictObject({
   version: z.literal(1),
   kind: z.enum(['queued', 'load']),
-  aliases: z.array(aliasName).min(1).max(64),
-  origin: z.string().max(200),
+  aliases: z.array(aliasName).min(1).max(maxRequestAliases),
 })
-type RequestKind = z.infer<typeof requestSchema>['kind']
+export type StageRequest = z.infer<typeof requestSchema>
+
+export const replySchema = z.strictObject({
+  accepted: z.array(aliasName).max(maxRequestAliases),
+  refused: z.record(z.string(), z.string().max(200)),
+})
+export type StageReply = z.infer<typeof replySchema>
 
 export const markerSchema = z.object({
   alias: aliasName,
@@ -31,97 +35,68 @@ export const markerSchema = z.object({
 })
 export type StagingMarker = z.infer<typeof markerSchema>
 
-export function requestDirectory(env: NodeJS.ProcessEnv = process.env): string {
-  const configured = env['LOCAL_MODELS_REQUESTS']
+export function requestSocket(env: NodeJS.ProcessEnv = process.env): string {
+  const configured = env['LOCAL_MODELS_STAGE_SOCKET']
   if (configured !== undefined && configured !== '') return configured
   const runtime = env['XDG_RUNTIME_DIR']
-  return join(runtime !== undefined && runtime !== '' ? runtime : `/run/user/${process.getuid?.() ?? 0}`, 'local-models-stage')
+  return join(runtime !== undefined && runtime !== '' ? runtime : `/run/user/${process.getuid?.() ?? 0}`, 'local-models', 'stage.sock')
 }
 
-// Sandboxes share this directory read-write, so the host service treats every file in it as untrusted.
-export async function sendRequest(directory: string, kind: RequestKind, aliases: readonly string[]): Promise<boolean> {
+export type RequestResult = { readonly reply: StageReply } | { readonly problem: string }
+
+// The host service identifies the caller from the connection itself, so the request carries no identity.
+export async function sendRequest(
+  socketPath: string, kind: StageRequest['kind'], aliases: readonly string[], timeoutMs = replyTimeoutMs,
+): Promise<RequestResult> {
   const wanted = [...new Set(aliases.map(alias => aliasName.parse(alias)))]
-  if (wanted.length === 0) return true
-  if (!(await stat(directory).catch(() => undefined))?.isDirectory()) return false
-  const body = JSON.stringify({
-    version: 1, kind, aliases: wanted, origin: process.env['AGENT_SANDBOX_INSTANCE'] ?? 'host',
-  } satisfies z.infer<typeof requestSchema>)
-  const id = `${String(Date.now()).padStart(13, '0')}-${randomUUID()}`
-  const temporary = join(directory, `.${id}.tmp`)
-  await writeFile(temporary, body, { mode: 0o600, flag: 'wx' })
-  try {
-    await rename(temporary, join(directory, `${id}.json`))
-  } catch (error) {
-    await rm(temporary, { force: true })
-    throw error
-  }
-  return true
-}
-
-export interface RequestBatch {
-  readonly order: readonly string[]
-  readonly loads: ReadonlyMap<string, number>
-}
-
-type StageRequest = z.infer<typeof requestSchema>
-type RequestRead = { readonly request: StageRequest } | { readonly problem: string }
-
-async function readRequest(path: string): Promise<RequestRead> {
-  let handle
-  try {
-    handle = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK)
-  } catch (error) {
-    return { problem: hasCode(error, 'ELOOP') ? 'a symlink' : `unreadable (${String(error)})` }
-  }
-  try {
-    const info = await handle.stat()
-    if (!info.isFile()) return { problem: 'not a regular file' }
-    if (info.size > maxRequestBytes) return { problem: `larger than ${human(maxRequestBytes)}` }
-    const parsed = requestSchema.safeParse(JSON.parse(await handle.readFile('utf8')))
-    return parsed.success ? { request: parsed.data } : { problem: 'not a stage request' }
-  } catch (error) {
-    return { problem: `unreadable (${String(error)})` }
-  } finally {
-    await handle.close()
-  }
-}
-
-async function dropStaleTemporary(path: string, now: number): Promise<void> {
-  const info = await lstat(path).catch(() => undefined)
-  if (info !== undefined && now - info.mtimeMs > staleTemporaryMs) await rm(path, { force: true, recursive: true })
-}
-
-export async function consumeRequests(directory: string, log: (message: string) => void, now = Date.now()): Promise<RequestBatch> {
-  const order: string[] = []
-  const loads = new Map<string, number>()
-  let names: string[]
-  try {
-    names = (await readdir(directory)).sort()
-  } catch (error) {
-    if (hasCode(error, 'ENOENT', 'ENOTDIR')) return { order, loads }
-    throw error
-  }
-  let consumed = 0
-  for (const name of names) {
-    const path = join(directory, name)
-    if (name.startsWith('.') && name.endsWith('.tmp')) {
-      await dropStaleTemporary(path, now)
-      continue
+  if (wanted.length === 0) return { reply: { accepted: [], refused: {} } }
+  if (wanted.length > maxRequestAliases) return { problem: `at most ${maxRequestAliases} aliases per request` }
+  return new Promise<RequestResult>(resolve => {
+    const socket = createConnection(socketPath)
+    let text = ''
+    const finish = (result: RequestResult): void => {
+      socket.destroy()
+      resolve(result)
     }
-    if (consumed >= maxRequestsPerRound) break
-    consumed += 1
-    const read = requestName.test(name) ? await readRequest(path) : { problem: 'not named like a request' }
-    await rm(path, { force: true, recursive: true })
-    if ('problem' in read) {
-      log(`local-models: ignored stage request ${JSON.stringify(name.slice(0, 80))}: ${read.problem}`)
-      continue
-    }
-    for (const alias of read.request.aliases) {
-      if (!order.includes(alias)) order.push(alias)
-      loads.set(alias, (loads.get(alias) ?? 0) + 1)
-    }
+    socket.setTimeout(timeoutMs, () => { finish({ problem: `no reply from ${socketPath} within ${duration(timeoutMs)}` }) })
+    socket.once('error', error => { finish({ problem: `${socketPath}: ${error.message}` }) })
+    socket.setEncoding('utf8').on('data', (data: string) => {
+      text += data
+      const end = text.indexOf('\n')
+      if (end === -1) {
+        if (text.length > maxRequestBytes * 4) finish({ problem: 'oversized reply' })
+        return
+      }
+      const parsed = replySchema.safeParse(parseJson(text.slice(0, end)))
+      finish(parsed.success ? { reply: parsed.data } : { problem: lineProblem(text.slice(0, end)) })
+    })
+    socket.once('end', () => { finish({ problem: 'the stage service closed the connection without a reply' }) })
+    socket.write(`${JSON.stringify({ version: 1, kind, aliases: wanted } satisfies StageRequest)}\n`)
+  })
+}
+
+function parseJson(text: string): unknown {
+  try {
+    return JSON.parse(text)
+  } catch (error) {
+    return { invalid: String(error) }
   }
-  return { order, loads }
+}
+
+function lineProblem(line: string): string {
+  const error = z.object({ error: z.string().max(200) }).safeParse(parseJson(line))
+  return error.success ? error.data.error : 'malformed reply'
+}
+
+export function catalogBytes(catalog: Catalog, alias: string): number {
+  return catalog.entries[alias]?.files.reduce((total, file) => total + ('size' in file && typeof file.size === 'number' ? file.size : 0), 0) ?? 0
+}
+
+export async function hasCopy(directories: ReadonlyMap<string, string>, alias: string, key: string): Promise<boolean> {
+  for (const directory of directories.values()) {
+    if (await stat(join(directory, `${alias}-${key}`, 'manifest.json')).catch(() => undefined)) return true
+  }
+  return false
 }
 
 export interface Stage {
@@ -220,10 +195,6 @@ export async function awaitStage(
       log(`local-models: copying ${alias} to the ${stage.tier} SSD: ${transferLine(bytes, stage.marker.bytes, rate)}`)
     }
   }
-}
-
-export async function ensureRequestDirectory(directory: string): Promise<void> {
-  await mkdir(directory, { recursive: true, mode: 0o700 })
 }
 
 export function progressIntervalMs(env: NodeJS.ProcessEnv = process.env): number {

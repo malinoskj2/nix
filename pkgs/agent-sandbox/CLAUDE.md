@@ -204,7 +204,8 @@ reservation too, `gpu-run --vram 40GiB --model ALIAS -- local-models run ALIAS
 -- COMMAND`, so the host copies them while the request is queued. While the
 command reads its weights, `local-models run` prints progress every 30 s (an
 estimate of how much reached memory, total, rate, ETA, or how long nothing more
-has arrived); use it to tell a slow load from a hang.
+has arrived); use it to tell a slow load from a hang. `local-models status`
+shows what each SSD holds and why.
 Direct `$MODEL_ROOT/by-name` aliases read from media. `MODEL_ROOT`,
 `HF_HUB_CACHE`, `IMG2VIDEO_MODELS`, and `SAM` are set explicitly. Put runtime
 and compilation caches outside the model mounts.
