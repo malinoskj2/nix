@@ -128,6 +128,7 @@
   replaceVars,
   ripgrep,
   runCommand,
+  runCommandCC,
   rust-analyzer,
   rust-lints,
   rustc,
@@ -544,9 +545,12 @@ let
     # The Unreal editor's set is general GUI libraries (Mesa, Vulkan, X11, Wayland), so the work
     # variant keeps it without the editor.
     + ":${unreal.libraryPath}";
-  sandboxSteam = pythonScript "sandbox-steam" (python3.withPackages (ps: [
-    ps.vdf
-  ])) ./sandbox-steam.py;
+  sandboxSteamPython = python3.withPackages (ps: [ ps.vdf ]);
+  sandboxSteam = pythonScript "sandbox-steam" sandboxSteamPython ./sandbox-steam.py;
+  sandboxSteamGame = runCommandCC "sandbox-steam-game" { buildInputs = [ glibc.static ]; } ''
+    mkdir -p $out/bin
+    $CC -static -O2 -Wall -Wextra -Werror ${./sandbox-steam-game.c} -o $out/bin/sandbox-steam-game
+  '';
   codexImage = writeShellScriptBin "codex-image" ''
     exec ${lib.getExe nodejs} ${./codex-image.mjs} "$@"
   '';
@@ -755,6 +759,7 @@ let
       qwen-prompt.opencode
       qwen-prompt
       sandboxSteam
+      sandboxSteamGame
       source2viewer-cli
       tiktok-search
       unreal.tools
@@ -1144,6 +1149,21 @@ symlinkJoin {
           cp ${./sandbox-display.sh} sandbox-display.sh
           cp ${./test-sandbox-display.py} test-sandbox-display.py
           python3 -B test-sandbox-display.py -v
+          touch $out
+        '';
+    steamTests =
+      runCommand "sandbox-steam-tests"
+        {
+          nativeBuildInputs = [
+            bashInteractive
+            coreutils
+            sandboxSteamPython
+          ];
+        }
+        ''
+          cp ${./sandbox-steam.py} sandbox-steam.py
+          cp ${./test-sandbox-steam.py} test-sandbox-steam.py
+          SANDBOX_STEAM_GAME=${sandboxSteamGame}/bin/sandbox-steam-game python3 -B test-sandbox-steam.py -v
           touch $out
         '';
     execTests =

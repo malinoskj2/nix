@@ -92,9 +92,11 @@ Inside the worker, run `sandbox-display up` and
 worker's `AGENT_SANDBOX_VNC_URL` and sign in with **Remember me** checked.
 Quit with `sandbox-steam -shutdown` after saving the login. Do this once per
 Steam worktree. Later launches in that worktree use offline mode by default.
-For each game, set its
-Steam launch options to `gpu-game --name "Game name" -- %command%` before
-launching it. Steam mode requires the host's
+`sandbox-steam` sets `DISPLAY` to sway's Xwayland itself. For each game,
+set its Steam launch options to
+`sandbox-steam-game --name "Game name" -- %command%` before launching it. It
+runs `gpu-game` with `LD_PRELOAD` cleared, since Steam's overlay library fails
+to load there; it is a static binary, so the preload doesn't reach it either. Steam mode requires the host's
 `gpu-scheduler-telemetry.socket`.
 
 ## Sandbox lifetime

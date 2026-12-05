@@ -9,6 +9,8 @@ import tempfile
 import vdf
 
 LOGIN_USERS = Path.home() / ".local/share/Steam/config/loginusers.vdf"
+TMP = Path("/tmp")
+PROC = Path("/proc")
 
 
 def log(message: str) -> None:
@@ -50,6 +52,25 @@ def seccomp_filtered() -> bool:
     return False
 
 
+def sway_xwayland_display() -> str | None:
+    """Return the display of the Xwayland served by sway, which VNC shows; the nested Hyprland has its own."""
+    displays = []
+    for socket in (TMP / ".X11-unix").glob("X*"):
+        number = socket.name[1:]
+        if not number.isdecimal():
+            continue
+        # The compositor that opened the display writes its PID into the lock file; wlroots ends it
+        # with a NUL.
+        try:
+            pid = int((TMP / f".X{number}-lock").read_text().rstrip("\0\n"))
+            owner = (PROC / str(pid) / "comm").read_text().strip()
+        except (OSError, ValueError):
+            continue
+        if owner == "sway":
+            displays.append(f":{number}")
+    return displays[0] if len(displays) == 1 else None
+
+
 def main() -> None:
     # Steam's bubblewrap needs user namespaces, which Docker's default seccomp profile refuses.
     if seccomp_filtered():
@@ -59,6 +80,14 @@ def main() -> None:
             "or start a Steam sandbox with `sandbox --steam <agent>`"
         )
         sys.exit(1)
+    # Without an explicit DISPLAY, the client that Steam's bootstrap restarts after its first update
+    # can't reach X.
+    subprocess.run(["sandbox-display", "up"], stdout=subprocess.DEVNULL)
+    display = sway_xwayland_display()
+    if display is None:
+        log("can't find sway's Xwayland display; run `sandbox-display up` and check $XDG_RUNTIME_DIR/logs")
+        sys.exit(1)
+
     args = sys.argv[1:]
     online = args[:1] == ["--online"]
     if online:
@@ -85,7 +114,7 @@ def main() -> None:
     os.execvpe(
         "nix",
         ["nix", "run", "--impure", "nixpkgs#steam", "--", *args],
-        {**os.environ, "NIXPKGS_ALLOW_UNFREE": "1"},
+        {**os.environ, "DISPLAY": display, "NIXPKGS_ALLOW_UNFREE": "1"},
     )
 
 
