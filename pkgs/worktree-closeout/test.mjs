@@ -27,7 +27,7 @@ const directories = pids.map(pid => '/proc/' + pid)
 fs.readdirSync = (path, ...args) => {
   if (path === '/proc') return [...readdirSync(path, ...args), ...pids]
   if (directories.some(directory => path === directory + '/fd')) {
-    return mode === 'unreadable-old-reference' ? ['9'] : []
+    return mode.endsWith('-reference') ? ['9'] : []
   }
   return readdirSync(path, ...args)
 }
@@ -188,7 +188,7 @@ test('unreadable processes that predate the checkout are listed once and do not 
   const { result, work, backup } = fixture(t, 'unreadable-old')
   assert.equal(result.status, 0, result.stderr)
   assert.deepEqual(result.stdout.match(/^.*skipped unreadable .*$/gmu), [
-    'worktree-closeout: skipped unreadable processes older than the worktree (PIDs): 999999997 999999998',
+    'worktree-closeout: skipped unreadable processes older than the worktree: 999999997 ("private process") 999999998 ("private process")',
   ])
   assert(!existsSync(work))
   assert.equal(readFileSync(backup, 'utf8'), 'original\n')
@@ -212,6 +212,22 @@ test('a readable descriptor still blocks closeout when an older process has an u
   assert.match(result.stderr, /PID 999999997 \(private process\) holds fd 9 /u)
   assert(!existsSync(removal))
   assert.equal(readFileSync(join(work, 'notes.txt'), 'utf8'), 'original\n')
+})
+
+test('--allow-uninspectable reports skipped processes and still refuses readable references', (t) => {
+  const allowed = fixture(t, 'unreadable-new', ['--allow-uninspectable'])
+  assert.equal(allowed.result.status, 0, allowed.result.stderr)
+  assert.deepEqual(allowed.result.stdout.match(/^.*skipped unreadable .*$/gmu), [
+    'worktree-closeout: skipped unreadable processes (--allow-uninspectable): 999999997 ("private process") 999999998 ("private process")',
+  ])
+  assert(!existsSync(allowed.work))
+  assert.equal(readFileSync(allowed.backup, 'utf8'), 'original\n')
+
+  const blocked = fixture(t, 'unreadable-new-reference', ['--allow-uninspectable'])
+  assert.equal(blocked.result.status, 1)
+  assert.match(blocked.result.stderr, /PID 999999997 \(private process\) holds fd 9 /u)
+  assert(!existsSync(blocked.removal))
+  assert.equal(readFileSync(join(blocked.work, 'notes.txt'), 'utf8'), 'original\n')
 })
 
 test('attached agents and terminals prevent closeout unless explicitly bypassed', (t) => {

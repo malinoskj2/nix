@@ -1,11 +1,12 @@
 import { readdirSync, readFileSync, readlinkSync } from 'node:fs'
 import { basename } from 'node:path'
 
-const [, , quarantine, original, created, tickRate] = process.argv
+const [, , quarantine, original, created, tickRate, allow] = process.argv
+const allowUninspectable = allow === '1'
 const roots = [quarantine, original]
 const mapRoots = roots.map(path => path.replaceAll('\n', '\\012'))
 const callerUids = new Set([process.getuid(), process.geteuid()])
-const skipped = new Set()
+const skipped = new Map()
 
 function vanished(error) {
   return error.code === 'ENOENT' || error.code === 'ESRCH'
@@ -63,7 +64,7 @@ function readEntry(directory, process, read, skipUnreadable, { descriptor = fals
       const current = processStatus(directory)
       if (!current || current.exited) return undefined
     }
-    if ((error.code === 'EACCES' || error.code === 'EPERM') && skipUnreadable()) return undefined
+    if (skipUnreadable(error)) return undefined
     throw error
   }
 }
@@ -102,10 +103,14 @@ for (const pid of readdirSync('/proc')) {
     if (!status || status.exited) continue
     command = status.name
     let older
-    const reference = findReference(directory, status, () => {
-      older ??= predatesCheckout(directory)
-      if (older) skipped.add(pid)
-      return older
+    const reference = findReference(directory, status, error => {
+      if (!allowUninspectable) {
+        if (error.code !== 'EACCES' && error.code !== 'EPERM') return false
+        older ??= predatesCheckout(directory)
+        if (!older) return false
+      }
+      if (!skipped.has(pid)) skipped.set(pid, commandName(directory, command))
+      return true
     })
     if (reference === undefined) continue
     process.stderr.write(`worktree-closeout: PID ${pid} (${commandName(directory, command)}) holds ${reference}\n`)
@@ -115,4 +120,4 @@ for (const pid of readdirSync('/proc')) {
     process.exitCode = 1
   }
 }
-for (const pid of skipped) process.stdout.write(`${pid}\n`)
+for (const [pid, command] of skipped) process.stdout.write(`${pid} (${JSON.stringify(command)})\n`)

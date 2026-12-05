@@ -480,7 +480,10 @@ to a sibling quarantine directory while it verifies the backup. It checks
 for processes that still hold a working directory, file descriptor, or
 mapping in the checkout. If a process owned by the caller has an unreadable
 entry, closeout refuses unless the process clearly started before the birth
-time of the worktree's `.git` file. Closeout reports the PIDs it skipped.
+time of the worktree's `.git` file. Closeout reports the PIDs and commands
+it skipped. `--allow-uninspectable` skips unreadable entries for the caller's
+UID even if a process may still hold files in the checkout. Readable
+references still block removal.
 `--skip-idle-check` bypasses the Orca session checks only.
 
 A refusal before Git removal triggers an attempt to restore the original
