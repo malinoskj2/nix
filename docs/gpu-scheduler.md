@@ -116,8 +116,9 @@ Before queueing, `gpu-run` runs `local-models stage ALIAS...`, which asks the
 host's stage service to copy the model from media to the scratch SSD. The copy
 runs while the request waits, so a job that queued long enough loads from the
 SSD, and one granted sooner waits for the copy already under way rather than
-reading the same bytes from media alongside it. `GPU_RUN_MODELS` tells
-`local-models run` the load was already counted. See
+reading the same bytes from media alongside it. When the host accepts the
+request, `GPU_RUN_MODELS` tells `local-models run` the load was already
+counted; when it doesn't, `local-models run` sends its own request. See
 [SSD staging](local-models.md#ssd-staging-and-load-progress).
 
 ## Interactive Qwen in OpenCode

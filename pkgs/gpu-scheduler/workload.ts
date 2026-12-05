@@ -80,15 +80,16 @@ async function reserve(scheduler: Scheduler, options: Parameters<Scheduler['enqu
 // Staging runs on the host while the request waits; a missing local-models only costs the SSD copy.
 async function requestModels(models: readonly string[]): Promise<void> {
   if (models.length === 0) return
-  process.env['GPU_RUN_MODELS'] = models.join(',')
-  await new Promise<void>(accept => {
+  const accepted = await new Promise<boolean>(accept => {
     const child = spawn('local-models', ['stage', ...models], { stdio: ['ignore', 2, 'inherit'], timeout: 15000 })
     child.once('error', error => {
       process.stderr.write(`gpu-run: could not ask for model staging: ${error.message}\n`)
-      accept()
+      accept(false)
     })
-    child.once('exit', () => { accept() })
+    child.once('exit', code => { accept(code === 0) })
   })
+  // Only an accepted request counts the load; otherwise local-models run sends its own.
+  if (accepted) process.env['GPU_RUN_MODELS'] = models.join(',')
 }
 
 export async function run(scheduler: Scheduler, args: Reservation, cli: string): Promise<number> {

@@ -63,19 +63,32 @@ export interface RequestBatch {
   readonly loads: ReadonlyMap<string, number>
 }
 
-async function readRequest(path: string): Promise<z.infer<typeof requestSchema> | undefined> {
-  const handle = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK).catch(() => undefined)
-  if (handle === undefined) return undefined
+type StageRequest = z.infer<typeof requestSchema>
+type RequestRead = { readonly request: StageRequest } | { readonly problem: string }
+
+async function readRequest(path: string): Promise<RequestRead> {
+  let handle
+  try {
+    handle = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK)
+  } catch (error) {
+    return { problem: hasCode(error, 'ELOOP') ? 'a symlink' : `unreadable (${String(error)})` }
+  }
   try {
     const info = await handle.stat()
-    if (!info.isFile() || info.size > maxRequestBytes) return undefined
+    if (!info.isFile()) return { problem: 'not a regular file' }
+    if (info.size > maxRequestBytes) return { problem: `larger than ${human(maxRequestBytes)}` }
     const parsed = requestSchema.safeParse(JSON.parse(await handle.readFile('utf8')))
-    return parsed.success ? parsed.data : undefined
-  } catch {
-    return undefined
+    return parsed.success ? { request: parsed.data } : { problem: 'not a stage request' }
+  } catch (error) {
+    return { problem: `unreadable (${String(error)})` }
   } finally {
     await handle.close()
   }
+}
+
+async function dropStaleTemporary(path: string, now: number): Promise<void> {
+  const info = await lstat(path).catch(() => undefined)
+  if (info !== undefined && now - info.mtimeMs > staleTemporaryMs) await rm(path, { force: true, recursive: true })
 }
 
 export async function consumeRequests(directory: string, log: (message: string) => void, now = Date.now()): Promise<RequestBatch> {
@@ -92,19 +105,18 @@ export async function consumeRequests(directory: string, log: (message: string) 
   for (const name of names) {
     const path = join(directory, name)
     if (name.startsWith('.') && name.endsWith('.tmp')) {
-      const info = await lstat(path).catch(() => undefined)
-      if (info !== undefined && now - info.mtimeMs > staleTemporaryMs) await rm(path, { force: true, recursive: true })
+      await dropStaleTemporary(path, now)
       continue
     }
     if (consumed >= maxRequestsPerRound) break
     consumed += 1
-    const request = requestName.test(name) ? await readRequest(path) : undefined
+    const read = requestName.test(name) ? await readRequest(path) : { problem: 'not named like a request' }
     await rm(path, { force: true, recursive: true })
-    if (request === undefined) {
-      log(`local-models: ignored malformed stage request ${JSON.stringify(name.slice(0, 80))}`)
+    if ('problem' in read) {
+      log(`local-models: ignored stage request ${JSON.stringify(name.slice(0, 80))}: ${read.problem}`)
       continue
     }
-    for (const alias of request.aliases) {
+    for (const alias of read.request.aliases) {
       if (!order.includes(alias)) order.push(alias)
       loads.set(alias, (loads.get(alias) ?? 0) + 1)
     }

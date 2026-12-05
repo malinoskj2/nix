@@ -798,6 +798,8 @@ export function viewKeys(root: string, catalog: Catalog, aliases: readonly strin
   return new Map(requested.map(view => [view.alias, view.key]))
 }
 
+const sandboxTierOrder = ['install', 'scratch'] as const
+
 export function tierDirectories(catalog: Catalog): ReadonlyMap<string, string> {
   const directories = new Map<string, string>()
   for (const name of sandboxTierOrder) {
@@ -829,7 +831,8 @@ export async function evictIdle(root: string, catalog: Catalog, idleDays: number
     for (const tier of [lookup.install, lookup.scratch]) {
       const directory = tier?.cacheDir
       if (tier === undefined || directory === undefined) continue
-      for (const copy of [...tier.copies.values()]) {
+      // Map iteration tolerates deleting the current entry, which is all unpublishCopy removes.
+      for (const copy of tier.copies.values()) {
         const current = views.get(copy.alias)
         const pinned = current?.kind === 'catalog' ? current.entry.cachePinned === true : copy.pinned
         if (pinned || (tier.name === 'scratch' && lookup.install?.copies.has(copyName(copy)))) continue
@@ -895,8 +898,6 @@ export async function probeModels(root: string, catalog: Catalog, selection: Req
     return paths
   })
 }
-
-const sandboxTierOrder = ['install', 'scratch'] as const
 
 interface SandboxTier {
   readonly mount: string

@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { mkdir, mkdtemp, readdir, readFile, rm, symlink, utimes, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { setTimeout as delay } from 'node:timers/promises'
 import { test } from 'node:test'
 import type { TestContext } from 'node:test'
 
@@ -36,9 +37,11 @@ void test('stage requests round-trip and untrusted files are dropped without bei
   await utimes(stale, new Date(0), new Date(0))
   const logs: string[] = []
   const batch = await consumeRequests(requests, message => logs.push(message))
-  assert.deepEqual(batch.order, ['alpha', 'beta'])
-  assert.deepEqual([...batch.loads], [['alpha', 1], ['beta', 2]])
+  // Requests from the same millisecond have no defined order.
+  assert.deepEqual([...batch.order].sort(), ['alpha', 'beta'])
+  assert.deepEqual(new Map(batch.loads), new Map([['alpha', 1], ['beta', 2]]))
   assert.equal(logs.length, 3, logs.join('\n'))
+  assert.match(logs.join('\n'), /a symlink/u)
   assert.deepEqual(await readdir(requests), [])
   assert.equal(await readFile(outside, 'utf8'), JSON.stringify({ version: 1, kind: 'load', aliases: ['gamma'], origin: 'x' }))
   assert.deepEqual((await consumeRequests(join(directory, 'absent'), () => undefined)).order, [])
@@ -51,7 +54,7 @@ void test('progress intervals default to 30 seconds and 0 disables them', () => 
   assert.equal(progressIntervalMs({ LOCAL_MODELS_LOAD_PROGRESS_SECONDS: 'soon' }), 30_000)
 })
 
-void test('load progress reports reads, rate and ETA, then idle time, then completion', async () => {
+void test('load progress reports residency, rate and ETA, then idle time, then an estimated end', async () => {
   const gib = 1024 ** 3
   const files = [{ path: '/a', size: 4 * gib }, { path: '/b', size: 4 * gib }]
   let resident = new Map([['/a', gib]])
@@ -60,24 +63,34 @@ void test('load progress reports reads, rate and ETA, then idle time, then compl
     log: message => logs.push(message), intervalMs: 30_000, residency: async () => resident,
   })
   await progress.begin(0)
-  assert.match(logs.at(-1) ?? '', /loading big from media: 8\.0 GiB in 2 files, 1\.0 GiB already in memory/u)
+  assert.match(logs.at(-1) ?? '', /loading big from media: 8\.0 GiB in 2 files, 1\.0 GiB already in page cache; progress every 30s/u)
   resident = new Map([['/a', 3 * gib]])
   await progress.sample(30_000)
-  assert.match(logs.at(-1) ?? '', /read 3\.0 GiB of 8\.0 GiB \(38%\), 68\.3 MiB\/s, ETA 1m 15s of big from media/u)
+  assert.match(logs.at(-1) ?? '', /big from media in page cache or read: 3\.0 GiB of 8\.0 GiB \(38%\), 68\.3 MiB\/s, ETA 1m 15s \(estimate\)/u)
   // A page evicted after it was read still counts as read.
   resident = new Map([['/a', 0]])
   await progress.sample(60_000)
   assert.equal(logs.length, 2)
   await progress.sample(90_000)
-  assert.match(logs.at(-1) ?? '', /no new model reads for 1m 00s; 3\.0 GiB of 8\.0 GiB/u)
+  assert.match(logs.at(-1) ?? '', /nothing more of big from media reached memory for 1m 00s; 3\.0 GiB of 8\.0 GiB so far/u)
   await progress.sample(120_000)
   assert.equal(logs.length, 3)
   await progress.sample(150_000)
-  assert.match(logs.at(-1) ?? '', /no new model reads for 2m 00s/u)
+  assert.match(logs.at(-1) ?? '', /reached memory for 2m 00s/u)
   resident = new Map([['/a', 4 * gib], ['/b', 4 * gib]])
   await progress.sample(180_000)
-  assert.match(logs.at(-1) ?? '', /read all 8\.0 GiB of big from media in 3m 00s/u)
+  assert.match(logs.at(-1) ?? '', /all 8\.0 GiB of big from media reached memory after 3m 00s \(estimate; the command may still be loading it\)/u)
   assert.equal(progress.done, true)
+})
+
+void test('a model already in page cache is reported as cached, not as loaded', async () => {
+  const logs: string[] = []
+  const progress = new LoadProgress([{ label: 'fresh copy', files: [{ path: '/a', size: 4096 }] }], {
+    log: message => logs.push(message), intervalMs: 30_000, residency: async () => new Map([['/a', 4096]]),
+  })
+  await progress.begin(0)
+  assert.deepEqual(logs, ['local-models: loading fresh copy: 4.0 KiB in 1 files, all already in page cache, so there is no storage progress to report'])
+  assert.doesNotMatch(logs.join('\n'), /read all|reached memory after/u)
 })
 
 void test('model files follow alias links once and fincore measures their resident pages', async t => {
@@ -119,9 +132,9 @@ void test('waiting on a stage ends when it is published, stalls, or never appear
 
   const logs: string[] = []
   const waiting = awaitStage(tiers, 'alpha', key, { ...options, stallMs: 5000, log: message => logs.push(message) })
-  await new Promise(resolve => setTimeout(resolve, 60))
+  await delay(60)
   await writeFile(join(stage, 'model', 'part'), 'abcdefgh')
-  await new Promise(resolve => setTimeout(resolve, 60))
+  await delay(60)
   await rm(join(stage, stagingMarker))
   assert.equal(await waiting, 'staged')
   assert(logs.some(line => /copying alpha to the scratch SSD: 8 B of 10 B \(80%\)/u.test(line)), logs.join('\n'))
@@ -158,5 +171,5 @@ fs.readSync(fd, Buffer.alloc(8192)); process.stdout.write('ready'); setTimeout((
   await progress.begin(0)
   progress.track(shell.pid)
   await progress.sample(1000)
-  assert.match(logs.at(-1) ?? '', /read 8\.0 KiB of 64\.0 KiB/u)
+  assert.match(logs.at(-1) ?? '', /in page cache or read: 8\.0 KiB of 64\.0 KiB/u)
 })

@@ -62,7 +62,8 @@ async function processTree(root: number): Promise<number[]> {
     if (Number.isSafeInteger(parent)) children.set(parent, [...children.get(parent) ?? [], Number(name)])
   }
   const tree = [root]
-  for (let index = 0; index < tree.length; index += 1) tree.push(...children.get(tree[index] ?? -1) ?? [])
+  // Array iteration visits the children appended while it runs.
+  for (const pid of tree) tree.push(...children.get(pid) ?? [])
   return tree
 }
 
@@ -150,20 +151,27 @@ export class LoadProgress {
     return bytes
   }
 
+  // Residency only shows what reached memory, not what the command did with it, so the lines say so.
   async begin(now = Date.now()): Promise<void> {
     const bytes = await this.#read()
     this.#last = { at: now, bytes }
     this.#active = this.#last
     this.#reported = now
-    this.#log(`local-models: loading ${this.#label}: ${human(this.#total)} in ${this.#files.length} files` +
-      `${bytes > 0 ? `, ${human(bytes)} already in memory` : ''}; progress every ${duration(this.#intervalMs)}`)
-    if (this.#total === 0 || bytes >= this.#total) this.#finish(now)
+    const loading = `local-models: loading ${this.#label}: ${human(this.#total)} in ${this.#files.length} files`
+    if (bytes >= this.#total) {
+      this.#done = true
+      this.#log(`${loading}, all already in page cache, so there is no storage progress to report`)
+      return
+    }
+    const cached = bytes > 0 ? `, ${human(bytes)} already in page cache` : ''
+    this.#log(`${loading}${cached}; progress every ${duration(this.#intervalMs)}`)
   }
 
   #finish(now: number): void {
     this.#done = true
     const started = this.#active?.at ?? now
-    this.#log(`local-models: read all ${human(this.#total)} of ${this.#label} in ${duration(now - started)}`)
+    this.#log(`local-models: all ${human(this.#total)} of ${this.#label} reached memory after ${duration(now - started)}` +
+      ' (estimate; the command may still be loading it)')
   }
 
   async sample(now = Date.now()): Promise<void> {
@@ -184,7 +192,7 @@ export class LoadProgress {
       this.#reported = now
       const active = this.#active ?? last
       const rate = (bytes - active.bytes) / Math.max(1, (now - active.at) / 1000)
-      this.#log(`local-models: read ${transferLine(bytes, this.#total, rate)} of ${this.#label}`)
+      this.#log(`local-models: ${this.#label} in page cache or read: ${transferLine(bytes, this.#total, rate)} (estimate)`)
       return
     }
     this.#idleSince ??= last.at
@@ -192,7 +200,7 @@ export class LoadProgress {
     if (idle >= 2 * this.#intervalMs && idle >= this.#nextIdleReport) {
       this.#nextIdleReport = Math.max(2 * this.#intervalMs, idle) * 2
       this.#reported = now
-      this.#log(`local-models: no new model reads for ${duration(idle)}; ${human(bytes)} of ${human(this.#total)} of ${this.#label} read`)
+      this.#log(`local-models: nothing more of ${this.#label} reached memory for ${duration(idle)}; ${human(bytes)} of ${human(this.#total)} so far`)
     }
   }
 

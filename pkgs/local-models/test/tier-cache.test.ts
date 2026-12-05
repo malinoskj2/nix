@@ -8,6 +8,7 @@ import { catalogSchema } from '../catalog.ts'
 import type { Entry } from '../catalog.ts'
 import { lockFile, tryLockExisting } from '../storage.ts'
 import { evictIdle, leaseCachedModels, sandboxModels, selectModels, tierLock } from '../tier-cache.ts'
+import { usageSchema } from '../tier-policy.ts'
 import { blob, catalog, cli, deploy, entry, file, fixture, model, reconcile, until, write } from './fixtures.ts'
 
 async function directoryIdentity(path: string): Promise<string> {
@@ -668,6 +669,10 @@ void test('sandbox loads ask the host to copy and count the model, and the stage
   const counted = await command(['run', 'alpha', '--', 'true'], { ...readOnly, GPU_LEASE_ID: 'x', GPU_RUN_MODELS: 'alpha' })
   assert.equal(counted.code, 0, counted.err)
   assert.equal((await readdir(requests)).length, 1)
+  // gpu-run sets GPU_RUN_MODELS only when its request was accepted; without it the load asks and counts itself.
+  const unrequested = await command(['run', 'alpha', '--', 'true'], { ...readOnly, GPU_LEASE_ID: 'x' })
+  assert.equal(unrequested.code, 0, unrequested.err)
+  assert.equal((await readdir(requests)).length, 2)
   const queued = await command(['stage', 'beta'], readOnly)
   assert.equal(queued.code, 0, queued.err)
   assert.equal(await readFile(join(f.root, '.state', 'tier-usage.json'), 'utf8').catch(() => ''), '')
@@ -677,9 +682,9 @@ void test('sandbox loads ask the host to copy and count the model, and the stage
   const served = await command(['stage-requests'])
   assert.equal(served.code, 0, served.err)
   assert.deepEqual(await readdir(requests), [])
-  const usage = JSON.parse(await readFile(join(f.root, '.state', 'tier-usage.json'), 'utf8')) as Record<string, { score: number }>
+  const usage = usageSchema.parse(JSON.parse(await readFile(join(f.root, '.state', 'tier-usage.json'), 'utf8')))
   assert.deepEqual(Object.keys(usage).sort(), ['alpha', 'beta'])
-  assert.equal(Math.round(usage['alpha']?.score ?? 0), 1)
+  assert.equal(Math.round(usage['alpha']?.score ?? 0), 2)
   const copies = (await readdir(scratch)).sort()
   assert.deepEqual(copies.map(name => name.split('-')[0]), ['alpha', 'beta'])
   for (const copy of copies) assert.deepEqual((await readdir(join(scratch, copy))).sort(), ['manifest.json', 'model'])
@@ -752,7 +757,7 @@ void test('idle copies are evicted while pinned, leased and recently used copies
   const old = new Date(now - 40 * 86_400_000)
   for (const name of await readdir(scratch)) await utimes(join(scratch, name, 'manifest.json'), old, old)
   const usagePath = join(f.root, '.state', 'tier-usage.json')
-  const usage = JSON.parse(await readFile(usagePath, 'utf8')) as Record<string, { score: number; lastLoad: number }>
+  const usage = usageSchema.parse(JSON.parse(await readFile(usagePath, 'utf8')))
   for (const alias of ['alpha', 'beta', 'pinned']) usage[alias] = { score: 1, lastLoad: old.getTime() }
   await writeFile(usagePath, JSON.stringify(usage))
   const identifyMount = async (path: string): Promise<string | undefined> =>

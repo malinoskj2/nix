@@ -209,7 +209,7 @@ function workload(remaining: string[], name: string | undefined, timeout: number
 function modelAliases(values: readonly string[]): string[] {
   const aliases = values.flatMap(value => value.split(',')).filter(alias => alias !== '')
   for (const alias of aliases) {
-    if (!/^[A-Za-z0-9][A-Za-z0-9._-]*$/u.test(alias)) throw new UsageError(`argument --model: invalid model alias '${alias}'`)
+    if (!/^[A-Za-z0-9][\w.-]*$/u.test(alias)) throw new UsageError(`argument --model: invalid model alias '${alias}'`)
   }
   return [...new Set(aliases)]
 }

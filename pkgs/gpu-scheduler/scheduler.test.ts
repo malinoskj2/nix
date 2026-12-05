@@ -420,6 +420,11 @@ fs.appendFileSync(${JSON.stringify(f.marker('stage'))}, process.argv.slice(2).jo
   assert.equal(result.code, 0, result.err)
   assert.equal(f.read('stage'), 'stage hy-pano-2.0 a b\n')
   assert.equal(f.read('models'), 'hy-pano-2.0,a,b')
+  // A refused request leaves the load uncounted, so local-models run asks again when the job starts.
+  await writeFile(join(f.root, 'local-models'), `#!${process.execPath}\nprocess.exit(1)\n`, { mode: 0o700 })
+  const refused = await limited(f.start('refused', ['--vram', '1GiB', '--model', 'hy-pano-2.0'], code).done)
+  assert.equal(refused.code, 0, refused.err)
+  assert.equal(f.read('models'), '')
   const invalid = await limited(f.startCli('run', ['--vram', '1GiB', '--model', '../x', '--', 'true']).done)
   assert.equal(invalid.code, 2)
   assert.match(invalid.err, /invalid model alias/u)

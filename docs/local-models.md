@@ -139,9 +139,9 @@ or more on stderr every 30 seconds:
 
 ```text
 local-models: loading hy-pano-2.0 from media: 157.0 GiB in 48 files; progress every 30s
-local-models: read 12.4 GiB of 157.0 GiB (8%), 98.1 MiB/s, ETA 25m 10s of hy-pano-2.0 from media
-local-models: no new model reads for 1m 00s; 40.2 GiB of 157.0 GiB of hy-pano-2.0 from media read
-local-models: read all 157.0 GiB of hy-pano-2.0 from media in 27m 31s
+local-models: hy-pano-2.0 from media in page cache or read: 12.4 GiB of 157.0 GiB (8%), 98.1 MiB/s, ETA 25m 10s (estimate)
+local-models: nothing more of hy-pano-2.0 from media reached memory for 1m 00s; 40.2 GiB of 157.0 GiB so far
+local-models: all 157.0 GiB of hy-pano-2.0 from media reached memory after 27m 31s (estimate; the command may still be loading it)
 ```
 
 It samples every 5 seconds: the model files' pages in the page cache
@@ -149,7 +149,11 @@ It samples every 5 seconds: the model files' pages in the page cache
 open, keeping each file's high-water mark. So it sees `read()` and
 memory-mapped loads alike, and pages evicted after loading still count. Under
 memory pressure, a file bigger than the free page cache that a loader reads and
-closes between samples can count a few GiB short. Idle reports double in interval.
+closes between samples can count a few GiB short, and an offset past a seek
+counts bytes the command skipped. Progress measures storage, not the command:
+a model already in page cache, such as a copy just written to an SSD, prints
+that and no progress, and the last line only means every byte reached memory,
+not that the command finished loading. Idle reports double in interval.
 Loaders that read with `O_DIRECT` aren't visible. A loader that reads only
 some files of an alias, such as one checkpoint of several, never reaches 100%
 and reports idle once it stops. Set `LOCAL_MODELS_LOAD_PROGRESS_SECONDS` to
