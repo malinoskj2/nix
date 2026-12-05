@@ -119,6 +119,7 @@
   pciutils,
   pipewire,
   pkg-config,
+  pnpm,
   playwright-browsers,
   playwright-mcp,
   playwright-test,
@@ -555,17 +556,6 @@ let
     mkdir -p $out/bin
     $CC -static -O2 -Wall -Wextra -Werror ${./sandbox-steam-game.c} -o $out/bin/sandbox-steam-game
   '';
-  # Corepack runs the pnpm each project's packageManager names. Its installs hardlink from the
-  # .pnpm-store pnpm keeps at the root of each shared mount, which every sandbox sees.
-  pnpm = symlinkJoin {
-    name = "agent-sandbox-pnpm";
-    paths =
-      map (name: writeShellScriptBin name ''exec ${lib.getExe' nodejs "corepack"} ${name} "$@"'')
-        [
-          "pnpm"
-          "pnpx"
-        ];
-  };
   codexImage = writeShellScriptBin "codex-image" ''
     exec ${lib.getExe nodejs} ${./codex-image.mjs} "$@"
   '';
@@ -929,7 +919,8 @@ let
           # python-build-standalone runs through nix-ld, so its wheels load; a Nix Python's venv
           # cannot find libstdc++.
           UV_PYTHON_PREFERENCE = "only-managed";
-          COREPACK_ENABLE_DOWNLOAD_PROMPT = "0";
+          # Node's Corepack stays on PATH, but never downloads a package manager to run.
+          COREPACK_ENABLE_NETWORK = "0";
           DISABLE_AUTOUPDATER = "1";
           DBUS_SESSION_BUS_CONFIG = "${dbus}/share/dbus-1/session.conf";
           WLR_BACKENDS = "headless";

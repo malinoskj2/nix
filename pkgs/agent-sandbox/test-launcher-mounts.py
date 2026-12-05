@@ -7,6 +7,7 @@ then made unwritable by permissions, which stand in for the mounts, and Git runs
 
 import json
 import os
+import re
 import shutil
 import signal
 from pathlib import Path
@@ -67,8 +68,6 @@ esac
 exit 1
 """,
 }
-
-DEPENDENCY_CACHES = (".cargo", ".npm", ".cache/pnpm", ".cache/node/corepack", ".cache/sccache")
 
 GIT_ENV = {
     "GIT_AUTHOR_NAME": "test",
@@ -253,12 +252,13 @@ class LauncherMounts(unittest.TestCase):
         self.assertEqual(first_mounts[str(common)], (str(common), False))
         self.assertEqual(first_mounts[str(workshop)], (str(workshop), False))
         self.assertTrue((private_home / ".local/share/Steam/steamapps/workshop").is_dir())
-        for cache in DEPENDENCY_CACHES:
-            with self.subTest(cache=cache):
-                self.assertEqual(first_mounts[str(self.home / cache)], (str(self.sandbox_home / cache), False))
-                self.assertTrue((self.sandbox_home / cache).is_dir())
-                self.assertTrue((private_home / cache).is_dir())
-                self.assertNotIn(str(self.home / cache), ordinary_mounts)
+        for name in ("npm_config_store_dir", "pnpm_config_store_dir"):
+            self.assertIn(f"{name}={self.home}/.local/share/pnpm/store", argv)
+        # The shared home is writable from every ordinary sandbox, so nothing in it reaches a Steam one.
+        sources = [Path(source) for source, _ in first_mounts.values()]
+        sources += [Path(m.group(1)) for m in re.finditer(r"(?:^|,)src=([^,]+)", "\n".join(argv), re.M)]
+        for source in sources:
+            self.assertFalse(source.resolve().is_relative_to(self.sandbox_home.resolve()), source)
         self.assertLess(argv.index(f"{common}:{common}"), argv.index(f"{private_tools / tools[0]}:{common / tools[0]}"))
         self.assertEqual(argv[argv.index("--network") + 1], "steam-test-network")
         network = (self.log / "network").read_text().splitlines()
@@ -301,8 +301,9 @@ class LauncherMounts(unittest.TestCase):
         self.assertEqual((second_tool / "proton").read_text(), "host proton")
         self.assertNotEqual(second_tool, hotfix)
 
-        _, ordinary_mounts = self.launched("--codex")
+        argv, ordinary_mounts = self.launched("--codex")
         self.assertEqual(ordinary_mounts[str(self.home)][0], str(self.sandbox_home))
+        self.assertFalse([arg for arg in argv if "store_dir=" in arg])
         for mounts, excluded in (
             (first_mounts, (second_home.parent,)),
             (second_mounts, (private_home.parent,)),
@@ -558,17 +559,36 @@ class LauncherMounts(unittest.TestCase):
         (old / "upload").write_text("old data\n")
         old.chmod(0o555)
         kept = [
-            ".cargo/registry/cache/crate",
-            ".cargo/git/db/repo",
-            ".npm/_cacache/index",
-            ".cache/pnpm/metadata",
-            ".cache/node/corepack/v1/pnpm",
+            ".cargo/registry/cache/index/serde.crate",
+            ".cargo/git/db/repo/HEAD",
+            ".npm/_cacache/index-v5/entry",
+            ".cache/pnpm/v11/metadata/registry/serde.json",
             ".cache/sccache/object",
         ]
-        discarded = [".cargo/bin/tool", ".npm/_logs/debug.log", ".cache/other/file"]
+        discarded = [
+            ".cargo/registry/src/index/serde/lib.rs",
+            ".cargo/registry/index/entry",
+            ".cargo/git/checkouts/repo/lib.rs",
+            ".cargo/bin/tool",
+            ".npm/_npx/hash/node_modules/.bin/tool",
+            ".npm/_logs/debug.log",
+            ".cache/node/corepack/v1/pnpm/bin/pnpm.cjs",
+            ".cache/pnpm/dlx/hash/node_modules/tool",
+            ".cache/pnpm/v11/dlx/hash/node_modules/tool",
+            ".cache/other/file",
+        ]
         for name in kept + discarded:
             (sandbox_home / name).parent.mkdir(parents=True, exist_ok=True)
             (sandbox_home / name).write_text("cache\n")
+        outside = self.root / "outside"
+        (outside / "keep").mkdir(parents=True)
+        (outside / "keep/file").write_text("outside\n")
+        linked = sandbox_home / ".cache/unreal-engine"
+        linked.symlink_to(outside / "keep", target_is_directory=True)
+        locked = sandbox_home / ".local/share/locked"
+        locked.mkdir(parents=True)
+        (locked / "upload").write_text("old\n")
+        locked.parent.chmod(0o555)
         cleaned = subprocess.run(
             ["bash", "-euo", "pipefail", str(HERE / "agent-sandbox-clean.sh")],
             env=self.env,
@@ -583,6 +603,9 @@ class LauncherMounts(unittest.TestCase):
             self.assertTrue((sandbox_home / name).is_file(), name)
         for name in discarded:
             self.assertFalse((sandbox_home / name).exists(), name)
+        self.assertFalse(linked.is_symlink())
+        self.assertEqual((outside / "keep/file").read_text(), "outside\n")
+        self.assertFalse(locked.exists())
         self.assertFalse((sandbox_home / ".local/state").exists())
 
         argv, volumes = self.launched("--opencode", env={"ORCA_CHAT_SCRATCH_DIR": str(scratch)})
@@ -605,6 +628,60 @@ class LauncherMounts(unittest.TestCase):
 
         (sandbox_home / ".local/state/opencode").mkdir()
         self.assertFalse([path for path in sandbox_home.rglob("*") if path.lstat().st_uid == 0])
+
+    def clean(self):
+        return subprocess.run(
+            ["bash", "-euo", "pipefail", str(HERE / "agent-sandbox-clean.sh")],
+            env=self.env,
+            capture_output=True,
+            text=True,
+            timeout=60,
+        )
+
+    def test_clean_reclaims_stale_and_over_cap_cache_entries(self):
+        now = time.time()
+        day = 86400
+
+        def cache_file(name, age_days, size=6):
+            path = self.sandbox_home / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            with open(path, "wb") as handle:
+                handle.truncate(size)
+            os.utime(path, (now - age_days * day, now - age_days * day))
+            return path
+
+        stale = cache_file(".npm/_cacache/content-v2/stale", 40)
+        recent = cache_file(".npm/_cacache/content-v2/recent", 1)
+        # Sparse, so the 10 GiB cap is reached without writing gigabytes.
+        oldest = cache_file(".cache/pnpm/v11/metadata/oldest", 3, 1 << 20)
+        older_big = cache_file(".cache/pnpm/v11/metadata/older-big", 2, 6 << 30)
+        newer_big = cache_file(".cache/pnpm/v11/metadata/newer-big", 0.5, 6 << 30)
+        fresh = cache_file(".cache/pnpm/v11/metadata/fresh", 0.1)
+        stale_repo = [cache_file(f".cargo/git/db/stale-{n}/objects/pack", 45) for n in "ab"]
+        live_repo = [
+            cache_file(".cargo/git/db/live/objects/old-pack", 45),
+            cache_file(".cargo/git/db/live/FETCH_HEAD", 1),
+        ]
+        crate = cache_file(".cargo/registry/cache/index/stale.crate", 31)
+
+        cleaned = self.clean()
+        self.assertEqual(cleaned.returncode, 0, cleaned.stderr)
+        for path in (stale, oldest, older_big, crate, *stale_repo):
+            self.assertFalse(path.exists(), path)
+        for path in (recent, newer_big, fresh, *live_repo):
+            self.assertTrue(path.exists(), path)
+        self.assertFalse((self.sandbox_home / ".cargo/git/db/stale-a").exists())
+        self.assertFalse((self.sandbox_home / ".cargo/registry/cache/index").exists())
+
+    def test_clean_refuses_a_symlinked_home(self):
+        real = self.root / "real-home"
+        (real / ".cache/other").mkdir(parents=True)
+        self.sandbox_home.parent.mkdir(parents=True)
+        self.sandbox_home.symlink_to(real, target_is_directory=True)
+        cleaned = self.clean()
+        self.assertNotEqual(cleaned.returncode, 0)
+        self.assertIn("refusing symlinked sandbox home", cleaned.stderr)
+        self.assertTrue((real / ".cache/other").is_dir())
 
     def test_gallery_mount_rejects_a_symlinked_state_directory(self):
         alias = self.home / "state-alias"
