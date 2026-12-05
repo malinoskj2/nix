@@ -115,6 +115,7 @@
   p7zip,
   path,
   pandoc,
+  patchright-mcp,
   pciutils,
   pipewire,
   pkg-config,
@@ -302,7 +303,7 @@ let
       if [[ -n ''${HTTPS_PROXY:-} ]]; then
         set -- --proxy-server "$HTTPS_PROXY" --proxy-bypass "''${NO_PROXY:-}"
       fi
-      exec ${lib.getExe playwright-mcp} --config "$SIGNUP_BROWSER_CONFIG" \
+      exec ${lib.getExe patchright-mcp} --config "$SIGNUP_BROWSER_CONFIG" \
         --executable-path ${lib.getExe signupChrome} \
         --user-data-dir "$profile" --output-dir "$HOME/.cache/signup-browser" "$@"
     '';

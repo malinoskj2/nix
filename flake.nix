@@ -180,6 +180,7 @@
           "nix-land"
           "orca-ade"
           "orca-json"
+          "patchright-mcp"
           "playwright-browsers"
           "pubip"
           "pyghidra-mcp"

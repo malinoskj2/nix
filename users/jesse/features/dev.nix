@@ -50,12 +50,12 @@ in
     args = playwrightArgs;
   };
   programs.claude-code.mcpServers.signup = {
-    command = lib.getExe pkgs.playwright-mcp;
+    command = lib.getExe pkgs.patchright-mcp;
     args = signupArgs;
   };
   programs.opencode.settings.mcp.servers.signup = {
     type = "local";
-    command = [ (lib.getExe pkgs.playwright-mcp) ] ++ signupArgs;
+    command = [ (lib.getExe pkgs.patchright-mcp) ] ++ signupArgs;
   };
   programs.opencode.settings.mcp.servers.playwright = {
     type = "local";
