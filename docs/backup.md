@@ -14,7 +14,7 @@ are kept for 30 days.
 
 ## How it works
 
-- **Nightly at 03:30** (`restic-backups-home.timer`, catching up after a missed
+- **Nightly between 03:30 and 03:40** (`restic-backups-home.timer`, catching up after a missed
   night), `restic-backups-home` takes a snapshot tagged `home` of code,
   worktrees, Orca and bot state, agent transcripts and configs, SSH and GnuPG
   keys, documents, pictures, browser profiles, unmanaged app state and the
@@ -24,7 +24,7 @@ are kept for 30 days.
   databases are copied with SQLite's online backup first, so the snapshot holds
   a consistent copy rather than a file caught mid-write. If any of those copies
   fails, the whole run fails.
-- Right after it, `restic-backups-home-reports` stores the reports kept from
+- After the main job finishes (even if it failed), `restic-backups-home-reports` stores the reports kept from
   `.tmp` and `tmp` scratch directories (everything under `.tmp/docs/`, and
   `.md`, `.html` and `.pdf` files under 16 MiB elsewhere in them) as one tar
   stream, `tmp-reports.tar`, in a snapshot tagged `reports`. restic can't
@@ -39,7 +39,7 @@ are kept for 30 days.
   Forgetting old snapshots therefore runs on media: `restic-home-prune` at
   13:00 stops rest-server, removes every lock (`restic unlock --remove-all`),
   runs `restic forget --group-by host,tags --keep-within 30d --prune`, then
-  `restic check` (structural only, never `--read-data`), and starts rest-server
+  `restic check` (structural only, never `--read-data`), and starts the rest-server socket
   again, also when a step fails. A backup still running at 13:00 is cut off
   and fails. `--keep-within` counts from each group's newest snapshot, so if
   backups stop, the last 30 days of them are kept rather than aged out.
@@ -87,6 +87,96 @@ Two more secrets protect the connection, not the data:
 no way around the encryption. The secret store's copy can't help you when
 `home` itself is gone: the sops file is inside the backup, and the backup needs
 the password to open. Keep the offline key, and check you can find it.
+
+## First deployment
+
+1. **Check the hosts before switching.** On home, identify the NFS mount and
+   current users. On media, confirm the mounted ext4 disk has UUID
+   `da01f4dd-a667-4b50-9558-5a60e3015f0a`, check free space and inspect
+   the ownership, permissions and type of each existing directory.
+
+   ```sh
+   findmnt -T /mnt/media3
+   sudo fuser -vm /mnt/media3
+   ssh media 'id jesse; findmnt --mountpoint /mnt/media3 -o TARGET,SOURCE,FSTYPE,UUID; df -h /mnt/media3'
+   ssh -t media 'sudo namei -l /mnt/media3/backups/restic/home; sudo exportfs -v'
+   ```
+
+   A missing repository is expected on a fresh installation. Resolve an
+   unexpected mount, symlink or existing repository before proceeding. Confirm
+   jesse has UID 1000 and the group `users` has the GID configured on media
+   (`ssh media getent group users`). Record the current owner and mode of
+   `backups` before activation changes them. Check scheduled jobs, services
+   and sandbox workloads with their owners for writers that need another UID
+   or need to create entries directly under `backups`. The open-file check
+   only covers running processes. Resolve those dependencies before switching.
+
+2. **Provision the two home secrets.** With the store unlocked, check
+   `secret list` first and keep any existing credentials. For a new
+   repository, generate and save its password in your password manager, then
+   enter it at the hidden prompts. Create the REST login through a pipe in a
+   shell with tracing disabled.
+
+   ```bash
+   secret add restic-home-password
+   (
+     set -eo pipefail
+     password=$(openssl rand -hex 32)
+     printf 'RESTIC_REST_USERNAME=home\nRESTIC_REST_PASSWORD=%s\n' "$password" |
+       secret add restic-home-rest
+   )
+   ```
+
+3. **Deploy the reviewed configuration.** Tohru lands and switches home,
+   then switches media from the same landed revision with
+   `nh os switch ~/nix -H media --target-host media --build-host media`.
+   Run `secret apply` on home. Check `secret list` for both deployed
+   entries. On media, repeat the mount and export checks. Expect
+   `all_squash` for the home client, `backups` owned by root:root at 0755
+   and `backups/restic` owned by restic:restic at 0700.
+
+4. **Run the authorized one-time Ops setup from home.** The prepared handoff
+   script is `.tmp/ops/restic-media-setup.sh` in the backup worktree. Ops
+   runs it interactively with Bash after both switches. It installs the bcrypt
+   login hash and TLS keypair on media, pins the public certificate on home
+   as `restic-home-cacert` and applies it. It checks authenticated and
+   unauthenticated TLS access, initializes the repository if needed, adds
+   the separate media prune key, installs its password and runs a prune and
+   structural check. Check the certificate fingerprints match and the socket
+   is active before continuing.
+
+5. **Verify the offline key.** Save a separate passphrase offline, then run
+   `sudo restic-home key add --host offline --user jesse` and enter that
+   passphrase at restic's hidden prompts. Test the saved value in Bash
+   without echoing it or using home's configured password.
+
+   ```bash
+   sudo -v
+   (
+     set -eo pipefail
+     read -rsp 'Offline passphrase: ' passphrase
+     printf '\n' >&2
+     printf '%s\n' "$passphrase" | sudo -n restic-home --password-file /dev/stdin snapshots
+   )
+   ```
+
+6. **Run the first backup and verify a restore.** Run the following on home
+   while its checkout stays at the same revision. Wait for both jobs to
+   finish. Check both result files for `success 0`, inspect the reports
+   warnings file if present, and confirm both tagged snapshots exist.
+   Substitute the new home snapshot ID for `SNAPSHOT_ID`. A successful
+   `cmp` verifies the bytes of the restored sample in a fresh directory.
+
+   ```sh
+   sudo systemctl start restic-backups-home
+   journalctl -u restic-backups-home -u restic-backups-home-reports --since today
+   cat /var/lib/restic-home/*.result
+   sudo restic-home snapshots --tag home --latest 1
+   sudo restic-home snapshots --tag reports --latest 1
+   sample=$(mktemp -d)
+   sudo restic-home restore SNAPSHOT_ID --target "$sample" --include /home/jesse/nix/flake.nix
+   sudo cmp /home/jesse/nix/flake.nix "$sample/home/jesse/nix/flake.nix"
+   ```
 
 ## Day to day
 
@@ -147,6 +237,8 @@ with any key's password.
   `backups/restic` and a `restic` directory the `restic` user doesn't own, which
   keeps rest-server and the prune down. A new, empty `backups` gets an empty
   `restic` directory, and the next backup fails because there's no repository
-  there. Either way the watcher on `home` reports it, and the history is intact
+  there. The check runs at startup. It cannot prevent a rename after validation or
+  pin the path while either service runs. A failed or stale backup is reported
+  by the watcher on `home`. For a rename alone, the history remains
   in the renamed directory: find it with `ls -la /mnt/media3` on media and move
   it back as root.
