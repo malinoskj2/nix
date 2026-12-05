@@ -72,7 +72,16 @@ case "$1 $2" in
   'agent list')
     jq -n '{ok:true,result:{truncated:false,hostScope:{hostIds:[],omittedHostIds:["local"]},agents:[]}}' ;;
   'worktree ps')
-    jq -n --arg mode "$MODE" '{ok:true,result:{worktrees:(if $mode == "unknown-agents" then [] else [{worktreeId:"fixture",hostId:"local",agents:(if $mode == "live" then [{state:"working"}] else [] end)}] end)}}' ;;
+    jq -n --arg mode "$MODE" '
+      def agents:
+        if $mode == "live" then [{state:"working"}]
+        elif $mode == "done" or $mode == "terminal" then [{state:"done", title:null, status:null, terminalHandle:null}]
+        elif $mode == "settled" then ["exited", "failed", "completed", "succeeded", "stopped", "abandoned"] | map({state:.})
+        elif $mode == "unknown-state" then [{state:"done"}, {state:"unrecognized"}]
+        else []
+        end;
+      {ok:true,result:{worktrees:(if $mode == "unknown-agents" then [] else [{worktreeId:"fixture",hostId:"local",agents:agents}] end)}}
+    ' ;;
   'terminal list')
     jq -n --arg mode "$MODE" '{ok:true,result:{truncated:false,hostScope:{hostIds:["local"],omittedHostIds:[]},terminals:(if $mode == "terminal" then [{}] else [] end)}}' ;;
   'worktree rm')
@@ -112,6 +121,7 @@ test('attached agents and terminals prevent closeout unless explicitly bypassed'
     ['live', /attached Orca agents/u],
     ['terminal', /attached Orca terminals/u],
     ['unknown-agents', /worktree ps didn't return its local agent inventory/u],
+    ['unknown-state', /attached Orca agents/u],
   ]) {
     const { result, work, backup, removal } = fixture(t, mode)
     assert.equal(result.status, 1)
@@ -136,6 +146,15 @@ test('a local workspace with no attached agents is closed from quarantine using 
   assert.equal(readFileSync(backup, 'utf8'), 'original\n')
   assert.match(readFileSync(removal, 'utf8'), /worktree remove --force -- .*\.closeout\..*\/checkout/u)
   assert.equal(spawnSync(git, ['-C', main, 'show-ref', '--verify', '--quiet', 'refs/heads/fixture']).status, 1)
+})
+
+test('finished agent rows do not stop closeout', (t) => {
+  for (const mode of ['done', 'settled']) {
+    const { result, work, backup } = fixture(t, mode)
+    assert.equal(result.status, 0, result.stderr)
+    assert(!existsSync(work))
+    assert.equal(readFileSync(backup, 'utf8'), 'original\n')
+  }
 })
 
 test('a retained writable descriptor blocks closeout before hashing', (t) => {
