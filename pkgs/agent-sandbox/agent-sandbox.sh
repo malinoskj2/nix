@@ -206,6 +206,8 @@ seed_if_empty() {
 }
 
 configure_claude() {
+  # A sign-in on the host replaces the sandbox's older, possibly revoked login.
+  copy_if_newer "$HOME/.claude/.credentials.json" "$sandbox_home/.claude/.credentials.json"
   # Writable so /effort can save; Home Manager re-merges it on each switch.
   seed_if_empty "$HOME/.claude/settings.json" "$sandbox_home/.claude/settings.json"
 
