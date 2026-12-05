@@ -10,19 +10,9 @@ let
     "--output-dir"
     "${config.xdg.cacheHome}/playwright-mcp"
   ];
-  signupArgs = [
-    "--config"
-    (toString (
-      pkgs.writeText "signup-browser.json" (builtins.toJSON { browser.launchOptions.headless = false; })
-    ))
-    "--sandbox"
-    "--executable-path"
-    (lib.getExe pkgs.google-chrome)
-    "--user-data-dir"
-    "${config.xdg.dataHome}/signup-browser/profile"
-    "--output-dir"
-    "${config.xdg.cacheHome}/signup-browser"
-  ];
+  # Sign-ups and logins run in headed real Chrome through Patchright, not the
+  # headless Playwright Chromium below.
+  signupMcp = pkgs.signup-browser;
 in
 {
   imports = [ ../dev-bin.nix ];
@@ -50,12 +40,11 @@ in
     args = playwrightArgs;
   };
   programs.claude-code.mcpServers.signup = {
-    command = lib.getExe pkgs.patchright-mcp;
-    args = signupArgs;
+    command = lib.getExe signupMcp;
   };
   programs.opencode.settings.mcp.servers.signup = {
     type = "local";
-    command = [ (lib.getExe pkgs.patchright-mcp) ] ++ signupArgs;
+    command = [ (lib.getExe signupMcp) ];
   };
   programs.opencode.settings.mcp.servers.playwright = {
     type = "local";

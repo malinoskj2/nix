@@ -115,7 +115,6 @@
   p7zip,
   path,
   pandoc,
-  patchright-mcp,
   pciutils,
   pipewire,
   pkg-config,
@@ -127,6 +126,7 @@
   postgresql,
   procps,
   pulseaudio,
+  signup-browser,
   python3,
   redis,
   re-toolkit,
@@ -283,31 +283,7 @@ let
     text = builtins.readFile ./playwright/playwright-mcp.sh;
   };
 
-  signupMcp = writeShellApplication {
-    name = "signup-mcp";
-    runtimeEnv.SIGNUP_BROWSER_CONFIG = writeText "signup-browser.json" (
-      builtins.toJSON {
-        browser.launchOptions = {
-          headless = false;
-          args = [ "--ozone-platform=wayland" ];
-        };
-      }
-    );
-    text = ''
-      umask 077
-      profile="$HOME/.local/share/signup-browser/profile"
-      if [[ -n ''${AGENT_SANDBOX_SIGNUP_BOT:-} ]]; then
-        profile="$HOME/projects/.signup-profiles/$AGENT_SANDBOX_SIGNUP_BOT"
-      fi
-      mkdir -p "$profile"
-      if [[ -n ''${HTTPS_PROXY:-} ]]; then
-        set -- --proxy-server "$HTTPS_PROXY" --proxy-bypass "''${NO_PROXY:-}"
-      fi
-      exec ${lib.getExe patchright-mcp} --config "$SIGNUP_BROWSER_CONFIG" \
-        --executable-path ${lib.getExe signupChrome} \
-        --user-data-dir "$profile" --output-dir "$HOME/.cache/signup-browser" "$@"
-    '';
-  };
+  signupMcp = signup-browser.override { chrome = signupChrome; };
 
   claudePlugin =
     let
