@@ -207,6 +207,9 @@
           bot-sandbox-refresh = self'.packages.bot-sandbox-refresh.tests.notify;
           orca-host-git = self'.packages.orca-ade.tests.hostGit;
           sandbox-display = self'.packages.agent-sandbox.displayTests;
+        }
+        // lib.optionalAttrs (self'.packages ? host-switch) {
+          host-switch = self'.packages.host-switch.tests.protocol;
         };
     };
 }

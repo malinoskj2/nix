@@ -1,0 +1,133 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+src=$(cd -- "$(dirname -- "$0")" && pwd)
+fixture=$(mktemp -d)
+trap 'rm -rf -- "$fixture"' EXIT
+fail() {
+  echo "host-switch fixture: $*" >&2
+  exit 1
+}
+
+repo="$fixture/repo"
+origin="$fixture/origin"
+runtime="$fixture/run"
+legacy="$repo/.tmp/host-switch"
+export TEST_TOPLEVEL="$fixture/toplevel" TEST_ACTIVATIONS="$fixture/activations"
+export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null
+mkdir -p "$runtime/inbox" "$fixture/stubs" "$TEST_TOPLEVEL/bin"
+touch "$runtime/client.lock"
+chmod 0644 "$runtime/client.lock"
+git init -q --initial-branch=main "$repo"
+git -C "$repo" -c user.name=fixture -c user.email=fixture@example.invalid commit -q --allow-empty -m initial
+commit=$(git -C "$repo" rev-parse HEAD)
+git clone -q --bare "$repo" "$origin"
+git -C "$repo" -c user.name=fixture -c user.email=fixture@example.invalid commit -q --allow-empty -m unpublished
+unpublished=$(git -C "$repo" rev-parse HEAD)
+git -C "$repo" reset -q --hard "$commit"
+
+sed -e "s|^dir=/run/host-switch$|dir='$runtime'|" -e "s|^repo=/home/jesse/nix$|repo='$repo'|" \
+  "$src/host-switch.sh" >"$fixture/client"
+grep -Fxq "dir='$runtime'" "$fixture/client" || fail 'client did not get the fixture runtime directory'
+cat >"$fixture/stubs/runuser" <<'STUB'
+#!/usr/bin/env bash
+[[ $1 == -u && $2 == jesse && $3 == -- ]] || exit 99
+shift 3
+exec "$@"
+STUB
+cat >"$fixture/stubs/nix" <<'STUB'
+#!/usr/bin/env bash
+[[ $* == "build --no-link --print-out-paths git+file://$TEST_REPO?ref=main&rev=$TEST_COMMIT#nixosConfigurations.home.config.system.build.toplevel" ]] || exit 99
+printf '%s\n' "$TEST_TOPLEVEL"
+STUB
+cat >"$fixture/stubs/nix-env" <<'STUB'
+#!/usr/bin/env bash
+[[ $* == "-p /nix/var/nix/profiles/system --set $TEST_TOPLEVEL" ]]
+STUB
+cat >"$TEST_TOPLEVEL/bin/switch-to-configuration" <<'STUB'
+#!/usr/bin/env bash
+[[ $* == switch ]] || exit 99
+echo switched >>"$TEST_ACTIVATIONS"
+STUB
+for stub in "$fixture/stubs/"* "$TEST_TOPLEVEL/bin/switch-to-configuration"; do
+  sed -i "1c #!$BASH" "$stub"
+  chmod +x "$stub"
+done
+export PATH="$fixture/stubs:$PATH" TEST_REPO="$repo" TEST_COMMIT="$commit"
+serve() {
+  bash "$src/service.sh" "$runtime" "$repo" "$origin" home "$(command -v true)"
+}
+
+# A previous success for this commit and a previous failure must both time out
+# when there is no service to answer the current request.
+old_id=00000000-0000-0000-0000-000000000000
+for stale in "$commit done 0" "invalid refused 2" "$commit failed 1"; do
+  printf '%s %s\n' "$old_id" "$stale" >"$runtime/status"
+  if HOST_SWITCH_TIMEOUT=1 timeout 5 bash "$fixture/client" --expect "$commit" >"$fixture/client.log" 2>&1; then
+    fail "accepted stale result: $stale"
+  fi
+  grep -q '^host-switch: no result for ' "$fixture/client.log" || fail "$(cat "$fixture/client.log")"
+done
+
+# Links planted in the old directory cannot redirect results or logs. A link
+# placed at the status filename in the fixture is replaced atomically.
+mkdir -p "$legacy"
+echo untouched >"$fixture/victim"
+ln -s "$fixture/victim" "$legacy/$commit.log"
+ln -s "$fixture/victim" "$legacy/status"
+rm "$runtime/status"
+ln -s "$fixture/victim" "$runtime/status"
+read -r id sha <"$runtime/inbox/request"
+[[ "$id" != "$old_id" && "$sha" == "$commit" ]] || fail 'request had no fresh ID'
+serve
+[[ ! -L "$runtime/status" && $(cat "$runtime/status") == "$id $commit done 0" ]] ||
+  fail 'service did not publish the matching result'
+[[ $(cat "$fixture/victim") == untouched && $(cat "$TEST_ACTIVATIONS") == switched ]] ||
+  fail 'activation failed or a symlink target was modified'
+
+# A symlink in the actual inbox is discarded, even when it points to valid input.
+printf '%s %s\n' "$old_id" "$commit" >"$fixture/linked-request"
+ln -s "$fixture/linked-request" "$runtime/inbox/request"
+serve
+[[ ! -L "$runtime/inbox/request" && $(cat "$runtime/status") == "$id $commit done 0" ]] ||
+  fail 'service followed an inbox symlink'
+
+# A valid ID and local head are insufficient if the commit is unpublished.
+git -C "$repo" reset -q --hard "$unpublished"
+printf '%s %s\n' "$old_id" "$unpublished" >"$runtime/inbox/request"
+serve
+[[ $(cat "$runtime/status") == "$old_id $unpublished refused 6" && $(cat "$TEST_ACTIVATIONS") == switched ]] ||
+  fail 'service did not enforce published main'
+git -C "$repo" reset -q --hard "$commit"
+
+wait_for_request() {
+  for ((attempt = 0; attempt < 250; attempt++)); do
+    if [[ -f "$runtime/inbox/request" ]]; then
+      return
+    fi
+    sleep .02
+  done
+  fail 'client did not submit a request'
+}
+
+# Two clients for the same SHA must both receive their own result.
+HOST_SWITCH_TIMEOUT=15 timeout 20 bash "$fixture/client" >"$fixture/first.log" 2>&1 &
+first=$!
+wait_for_request
+read -r first_id _ <"$runtime/inbox/request"
+if flock -n "$runtime/client.lock" true; then
+  fail 'first client released its lock before receiving a result'
+fi
+HOST_SWITCH_TIMEOUT=15 timeout 20 bash "$fixture/client" --expect "$commit" >"$fixture/second.log" 2>&1 &
+second=$!
+serve
+wait_for_request
+read -r second_id _ <"$runtime/inbox/request"
+[[ "$first_id" != "$second_id" ]] || fail 'overlapping clients reused a request ID'
+serve
+wait "$first" || fail "$(cat "$fixture/first.log")"
+wait "$second" || fail "$(cat "$fixture/second.log")"
+for log in "$fixture/first.log" "$fixture/second.log"; do
+  grep -Fxq "host-switch: switched to $commit" "$log" || fail "$(cat "$log")"
+done
+echo 'host-switch fixtures passed'

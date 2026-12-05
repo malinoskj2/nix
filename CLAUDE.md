@@ -115,8 +115,8 @@ exactly the head of `main`, never a working tree or another branch, and only whe
 is also `main` on GitHub and `git-repo-guard ~/nix` passes, since sandboxes can write parts of
 `~/nix/.git` but not push. `nix-land` likewise requires local `main` to equal `origin/main`,
 and both run git without the repository's hooks or fsmonitor.
-The command waits and prints the result; its log is
-`.tmp/host-switch/<commit>.log`. A switch that restarts Docker also restarts the
+The command waits and prints the result. To see the service log, run
+`journalctl -u host-switch.service` on home. A switch that restarts Docker also restarts the
 sandboxes, including the one that asked.
 
 ## Desktop design
