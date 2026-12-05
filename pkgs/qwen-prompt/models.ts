@@ -16,10 +16,7 @@ export const QWEN4_TITLE = 'Qwen 4 35B-A3B'
 export const QWEN4_MMPROJ = 'mmproj-BF16.gguf'
 export const UNCENSORED = ['qwen3.8-27b-uncensored', 'Qwen3.8-27B-Uncensored-Q5_K_M.gguf'] as const
 
-const MOE = {
-  regular: ['qwen3.8-flash-next', 'Qwen3.8-Flash-Next-GSQ-RCO-IQ3_XXS-00001-of-00002.gguf'],
-  uncensored: ['qwen3.8-flash-next-uncensored', 'Qwen3.8-Flash-Next-GSQ-RCO-abliterated-IQ3_XXS-00001-of-00002.gguf'],
-} as const
+const MOE = ['qwen3.8-flash-next-uncensored', 'Qwen3.8-Flash-Next-GSQ-RCO-abliterated-IQ3_XXS-00001-of-00002.gguf'] as const
 
 export const BONSAI = ['ternary-bonsai-2.5-27b', 'Ternary-Bonsai-2.5-27B-Q2_0.gguf'] as const
 export const DENSE_BOOKING = ['--vram', '26GiB'] as const
@@ -50,7 +47,7 @@ export function moeBooking(profile: MoeProfile): readonly [string, string] {
 }
 
 export function modelEntry(selection: Selection): readonly [string, string] {
-  if (selection.mode === 'moe') return MOE[selection.variant]
+  if (selection.mode === 'moe') return MOE
   if (selection.variant === 'bonsai') return BONSAI
   return selection.variant === 'regular' ? QWEN4 : UNCENSORED
 }

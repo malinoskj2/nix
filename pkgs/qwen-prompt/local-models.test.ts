@@ -144,7 +144,7 @@ test('ready models are listed and an unbuilt Strata pack is only noted as unbuil
   assert.deepEqual(Object.keys(entries).sort(), [modelFixtures.dense.regular[0], modelFixtures.dense.uncensored[0], modelFixtures.bonsai[0]].sort())
   assert.equal(entries[modelFixtures.bonsai[0]]?.bonsai, true)
   assert.deepEqual(skipped, [])
-  assert.equal(unbuilt.length, 2)
+  assert.equal(unbuilt.length, 1)
 })
 
 test('a model that is not ready is skipped by name', t => {
@@ -152,7 +152,7 @@ test('a model that is not ready is skipped by name', t => {
   f.json('readiness.json', { entries: {} })
   const { entries, skipped } = localEntries(settings(f.env))
   assert.deepEqual(Object.keys(entries), [])
-  assert.equal(skipped.length, 5)
+  assert.equal(skipped.length, 4)
 })
 
 test('tiered OpenCode discovery asks the tier probe even with missing readiness and by-name paths', t => {

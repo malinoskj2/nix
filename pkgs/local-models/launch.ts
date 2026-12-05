@@ -44,7 +44,7 @@ export async function launch({ aliases, generated, command, root, catalog, sandb
         ...(artifact === undefined ? {} : { MODEL_GENERATED_PATH: artifact }),
         MODEL_ROOT: root,
         ...(selection.paths.has('img2video') ? { IMG2VIDEO_MODELS: join(directory, 'img2video') } : {}),
-        ...(selection.paths.has('sam2.1') ? { SAM: join(directory, 'sam2.1') } : {}),
+        ...(selection.paths.has('sam3.1') ? { SAM: join(directory, 'sam3.1') } : {}),
       },
       stdio: ['inherit', 'inherit', 'inherit', ...selection.leases.map(lease => lease.fd)],
     })

@@ -96,12 +96,14 @@ let
       ftfy
       imageio
       imageio-ffmpeg
+      iopath
       kornia
       omegaconf
       open-clip-torch
       opencv4
       packaging
       pandas
+      pycocotools
       pytorch-lightning
       pyyaml
       safetensors
@@ -112,6 +114,18 @@ let
 
   # cupy compiles its kernels at run time.
   nvrtc = "${lib.getLib cudaPackages.cuda_nvrtc}/lib";
+
+  sam3 = applyPatches {
+    src = fetchFromGitHub {
+      owner = "facebookresearch";
+      repo = "sam3";
+      rev =
+        (builtins.fromJSON (builtins.readFile ../local-models/catalog.json))
+        .runtimeSources."facebookresearch/sam3";
+      hash = "sha256-PWAcMm1OTfwjzst/+2jFu4DLdmv8o3Us4CB2auVpA4w=";
+    };
+    patches = [ ./sam3-session-offload.patch ];
+  };
 
   comfyui-frame-interpolation = fetchFromGitHub {
     owner = "Fannovel16";
@@ -224,13 +238,17 @@ stdenvNoCC.mkDerivation {
 
     makeWrapper ${python.interpreter} $out/bin/frame-interp-python \
       --prefix LD_LIBRARY_PATH : ${nvrtc}
+
+    makeWrapper ${python.interpreter} $out/bin/sam3-python \
+      --prefix LD_LIBRARY_PATH : ${nvrtc} \
+      --prefix PYTHONPATH : ${sam3}
     runHook postInstall
   '';
 
   passthru = { inherit python; };
 
   meta = {
-    description = "Frame interpolation runtimes: RIFE, GMFSS Fortuna, FILM, EMA-VFI, VFIMamba, ToonCrafter and Wan FLF2V";
+    description = "Frame interpolation runtimes and the SAM 3.1 segmentation runtime";
     license = lib.licenses.unfree;
     platforms = [ "x86_64-linux" ];
     mainProgram = "frame-interp";
