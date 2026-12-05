@@ -1,0 +1,178 @@
+--- a/src/runtime/runtime_impl.h
++++ b/src/runtime/runtime_impl.h
+@@ -215,6 +215,12 @@
+ /* The registry's size: the thread program's region count, as the compiler
+    worked it out, so a reservation past it is a compiler bug. */
+ static GS_TLS long gs_regions_cap;
++#ifdef __linux__
++/* Every worker region keeps its usual guard and address range. On Linux
++   they can share one reservation and be returned in one munmap. */
++static GS_TLS uint8_t *gs_worker_arena;
++static GS_TLS size_t gs_worker_arena_size, gs_worker_region_stride;
++#endif
+
+ /* Text without stdio, which a fault handler may not call (nor malloc):
+    decimal digits, a size in the largest unit that holds it exactly, and a
+@@ -596,7 +602,48 @@
+     return (uint8_t *)p;
+ }
+
++#ifdef __linux__
++static uint8_t *gs_worker_arena_region(size_t *usable) {
++    if (gs_current_thread_id < 0 || gs_regions_cap < 2) return NULL;
++    if (!gs_nregions) {
++        const size_t stride = *usable + gs_region_gap;
++        if ((size_t)gs_regions_cap > SIZE_MAX / stride) return NULL;
++        const size_t size = stride * (size_t)gs_regions_cap;
++        uint8_t *base = mmap(NULL, size, PROT_READ | PROT_WRITE,
++                             MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
++        if (base == MAP_FAILED) return NULL;
++        for (size_t offset = 0; offset < size; offset += stride) {
++            uint8_t *region = base + offset;
++            if (mprotect(region + *usable, gs_region_gap, PROT_NONE)) {
++                if (munmap(base, size)) gs_panic("cannot release data stack address space");
++                return NULL;
++            }
++            #ifdef MADV_NOHUGEPAGE
++                madvise(region, *usable < (2u << 20) ? *usable : (2u << 20), MADV_NOHUGEPAGE);
++            #endif
++        }
++        gs_worker_arena = base;
++        gs_worker_arena_size = size;
++        gs_worker_region_stride = stride;
++    }
++    if (!gs_worker_arena) return NULL;
++    *usable = gs_worker_region_stride - gs_region_gap;
++    return gs_worker_arena + (size_t)gs_nregions * gs_worker_region_stride;
++}
++#endif
++
+ static void gs_release_region(const gs_region *r) {
++#ifdef __linux__
++    if (gs_worker_arena) {
++        /* The registry is unwound in reverse order. */
++        if (r->base == gs_worker_arena) {
++            if (munmap(gs_worker_arena, gs_worker_arena_size))
++                gs_panic("cannot release data stack address space");
++            gs_worker_arena = NULL;
++        }
++        return;
++    }
++#endif
+     if (munmap(r->base, r->size)) gs_panic("cannot release data stack address space");
+ }
+
+@@ -652,8 +699,11 @@
+     if (gs_nregions >= gs_regions_cap)
+         gs_panic("too many data stack regions");
+     size_t usable = gs_region_usable;
+-    uint8_t *p;
+-    for (;;) {
++    uint8_t *p = NULL;
++#ifdef __linux__
++    p = gs_worker_arena_region(&usable);
++#endif
++    while (!p) {
+         p = gs_os_reserve(usable, usable + gs_region_gap);
+         if (p) break;
+         if (usable <= GS_REGION_MIN) gs_panic("cannot reserve data stack address space");
+--- a/src/runtime_inline.h
++++ b/src/runtime_inline.h
+@@ -1664,6 +1664,12 @@
+ /* The registry's size: the thread program's region count, as the compiler
+    worked it out, so a reservation past it is a compiler bug. */
+ static GS_TLS long gs_regions_cap;
++#ifdef __linux__
++/* Every worker region keeps its usual guard and address range. On Linux
++   they can share one reservation and be returned in one munmap. */
++static GS_TLS uint8_t *gs_worker_arena;
++static GS_TLS size_t gs_worker_arena_size, gs_worker_region_stride;
++#endif
+
+ )GSRT"
+ R"GSRT(/* Text without stdio, which a fault handler may not call (nor malloc):
+@@ -2076,7 +2082,49 @@
+ }
+
+ )GSRT"
++R"GSRT(#ifdef __linux__
++static uint8_t *gs_worker_arena_region(size_t *usable) {
++    if (gs_current_thread_id < 0 || gs_regions_cap < 2) return NULL;
++    if (!gs_nregions) {
++        const size_t stride = *usable + gs_region_gap;
++        if ((size_t)gs_regions_cap > SIZE_MAX / stride) return NULL;
++        const size_t size = stride * (size_t)gs_regions_cap;
++        uint8_t *base = mmap(NULL, size, PROT_READ | PROT_WRITE,
++                             MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
++        if (base == MAP_FAILED) return NULL;
++        for (size_t offset = 0; offset < size; offset += stride) {
++            uint8_t *region = base + offset;
++            if (mprotect(region + *usable, gs_region_gap, PROT_NONE)) {
++                if (munmap(base, size)) gs_panic("cannot release data stack address space");
++                return NULL;
++            }
++            #ifdef MADV_NOHUGEPAGE
++                madvise(region, *usable < (2u << 20) ? *usable : (2u << 20), MADV_NOHUGEPAGE);
++            #endif
++        }
++        gs_worker_arena = base;
++        gs_worker_arena_size = size;
++        gs_worker_region_stride = stride;
++    }
++    if (!gs_worker_arena) return NULL;
++    *usable = gs_worker_region_stride - gs_region_gap;
++    return gs_worker_arena + (size_t)gs_nregions * gs_worker_region_stride;
++}
++#endif
++
++)GSRT"
+ R"GSRT(static void gs_release_region(const gs_region *r) {
++#ifdef __linux__
++    if (gs_worker_arena) {
++        /* The registry is unwound in reverse order. */
++        if (r->base == gs_worker_arena) {
++            if (munmap(gs_worker_arena, gs_worker_arena_size))
++                gs_panic("cannot release data stack address space");
++            gs_worker_arena = NULL;
++        }
++        return;
++    }
++#endif
+     if (munmap(r->base, r->size)) gs_panic("cannot release data stack address space");
+ }
+
+@@ -2138,8 +2186,11 @@
+     if (gs_nregions >= gs_regions_cap)
+         gs_panic("too many data stack regions");
+     size_t usable = gs_region_usable;
+-    uint8_t *p;
+-    for (;;) {
++    uint8_t *p = NULL;
++#ifdef __linux__
++    p = gs_worker_arena_region(&usable);
++#endif
++    while (!p) {
+         p = gs_os_reserve(usable, usable + gs_region_gap);
+         if (p) break;
+         if (usable <= GS_REGION_MIN) gs_panic("cannot reserve data stack address space");
+--- a/test/threads/runtime_threads_lifecycle.c
++++ b/test/threads/runtime_threads_lifecycle.c
+@@ -230,6 +230,18 @@
+     GS(0)->top[0] = 99;
+     long allocations = counter_add(&live_allocations, 0);
+     long regions = counter_add(&live_regions, 0);
++#ifdef __linux__
++    /* Programs may replace SIGSEGV. Ordinary worker stack access must
++       still succeed, including the first access to a region. */
++    struct sigaction runtime_handler;
++    check(!sigaction(SIGSEGV, &before, &runtime_handler), "replace the runtime fault handler");
++    int64_t probe_stamp = 42;
++    int64_t worker = gs_thread_spawn(exercise_stacks, &probe_stamp, sizeof(probe_stamp), 0);
++    gs_thread_wait(worker, NULL, NULL, __FILE__, __LINE__);
++    wait_quiescent();
++    check_baseline(allocations, regions);
++    check(!sigaction(SIGSEGV, &runtime_handler, NULL), "restore the runtime fault handler");
++#endif
+ #ifdef _WIN32
+     DWORD handles_before, handles_after;
+     check(GetProcessHandleCount(GetCurrentProcess(), &handles_before), "read handle count");

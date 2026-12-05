@@ -16,6 +16,8 @@ stdenv.mkDerivation (finalAttrs: {
     hash = "sha256-efTWtLhaGAODpqnU0OXi+ATsaFCr+xLJPtpo2MJI8TQ=";
   };
 
+  patches = [ ./worker-stack-arena.patch ];
+
   # Keep explicit compiler selections and prefer Clang during PATH discovery.
   postPatch = ''
     substituteInPlace src/toolchain.h \
