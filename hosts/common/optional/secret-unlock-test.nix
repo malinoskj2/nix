@@ -35,8 +35,21 @@ in
   node.specialArgs = { inherit inputs; };
 
   nodes.machine = {
-    imports = [ common ];
+    imports = [
+      common
+      inputs.home-manager.nixosModules.home-manager
+    ];
     virtualisation.tpm.enable = true;
+    programs.ssh.startAgent = true;
+    home-manager = {
+      useGlobalPkgs = true;
+      useUserPackages = true;
+      users.jesse = {
+        imports = [ ../../../users/jesse/ssh-key-login.nix ];
+        home.stateVersion = "25.11";
+      };
+    };
+    secrets.host.github2-passphrase.owner = "jesse";
     secrets.host.venice-api-key.owner = "jesse";
     # Stands in for the screen locker, which must not unlock.
     security.pam.services.hyprlock = { };
@@ -89,7 +102,7 @@ in
     old_password, wrong_password, user_password, refused_password, new_password, third_password, fourth_password = (
         secrets.token_hex(16) for _ in range(7)
     )
-    token, venice = (secrets.token_hex(16) for _ in range(2))
+    token, venice, ssh_passphrase = (secrets.token_hex(16) for _ in range(3))
 
     def password_input(*values):
         return "printf '%s\\n' " + " ".join(values)
@@ -101,6 +114,7 @@ in
         machine.fail("test -e /run/secrets-key/key.txt")
         machine.fail("test -e /run/secrets/token")
         machine.fail("test -e /run/secrets/venice-api-key")
+        machine.fail("test -e /run/secrets/github2-passphrase")
         machine.fail("systemctl is-active agent-broker-echo.service")
 
     def unlocked():
@@ -161,6 +175,11 @@ in
         machine.fail("grep -q AGE-SECRET-KEY /var/lib/sops-nix/key.sealed")
         machine.succeed(f"printf '%s' {token} | secret add token")
         machine.succeed(f"printf '%s' {venice} | secret add venice-api-key")
+        machine.succeed(f"printf '%s' {ssh_passphrase} | secret add github2-passphrase")
+        machine.succeed(
+            "runuser -u jesse -- mkdir -m 700 /home/jesse/.ssh",
+            f"runuser -u jesse -- ssh-keygen -q -t ed25519 -N {ssh_passphrase} -f /home/jesse/.ssh/github2",
+        )
         machine.succeed("secret apply")
         unlocked()
 
@@ -208,6 +227,15 @@ in
         unlocked()
         journal = machine.succeed("journalctl -b -o cat")
         assert old_password not in journal
+
+    with subtest("login loads the encrypted GitHub key into the session agent"):
+        machine.succeed("test \"$(stat -c '%U %a' /run/secrets/github2-passphrase)\" = 'jesse 400'")
+        machine.wait_until_succeeds(
+            "runuser -u jesse -- env SSH_AUTH_SOCK=/run/user/$(id -u jesse)/ssh-agent "
+            "ssh-add -T /home/jesse/.ssh/github2.pub"
+        )
+        machine.fail('runuser -u jesse -- ssh-keygen -y -P "" -f /home/jesse/.ssh/github2')
+        assert ssh_passphrase not in machine.succeed("journalctl -b -o cat")
 
     with subtest("the user's own passwd rewraps the key"):
         before = inode("/var/lib/sops-nix/key.sealed")

@@ -287,6 +287,33 @@ your scrollback. It needs the secrets unlocked, reads nothing from
    stays undeployed until you add it and apply.
 4. Back the file up.
 
+### The GitHub SSH key
+
+On `home`, the SSH agent loads `~/.ssh/github2` once login deploys the
+`github2-passphrase` secret. The private key on disk stays passphrase-encrypted.
+The agent keeps the loaded key in memory until it exits or you remove the key.
+`secret lock` withdraws the passphrase. Run `ssh-add -d ~/.ssh/github2` if you
+also want to remove the key from the running agent.
+
+After the configuration is active, run these commands on `home` as jesse.
+`secret add` asks for the existing passphrase of `~/.ssh/github2` twice without
+echoing it. If the store is locked, run `secret unlock` first and enter your
+login password.
+
+```sh
+secret add github2-passphrase
+secret apply
+ssh-add -l
+```
+
+If loading fails, check `journalctl --user -u ssh-key-login.service`. After
+fixing the problem, rearm the watcher to run the loader again.
+
+```sh
+systemctl --user reset-failed ssh-key-login.path ssh-key-login.service
+systemctl --user start ssh-key-login.path
+```
+
 ### The Venice API key
 
 `home` declares `secrets.host.venice-api-key` for jesse, and plain `opencode`

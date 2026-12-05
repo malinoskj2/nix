@@ -28,6 +28,7 @@ in
     ../datagrip
     ../git.nix
     ../opencode.nix
+    ../ssh-key-login.nix
     ../hyprland-desktop
     ../target-sweep.nix
     ../youtube-context
