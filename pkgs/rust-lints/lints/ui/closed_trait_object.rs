@@ -56,6 +56,20 @@ pub mod api {
     }
 }
 
+trait Buffer {
+    fn bytes(&self) -> &[u8];
+}
+
+impl<const N: usize> Buffer for [u8; N] {
+    fn bytes(&self) -> &[u8] {
+        self
+    }
+}
+
+fn total_len(buffers: &[&dyn Buffer]) -> usize {
+    buffers.iter().map(|buffer| buffer.bytes().len()).sum()
+}
+
 trait Clock {
     fn now(&self) -> u64;
 }
@@ -92,4 +106,5 @@ fn main() {
     let _ = total(&shapes);
     run_all(&[Box::new(Handler(1u8))]);
     let _ = stamp(&SystemClock);
+    let _ = total_len(&[&[0u8; 3], &[0u8; 7]]);
 }

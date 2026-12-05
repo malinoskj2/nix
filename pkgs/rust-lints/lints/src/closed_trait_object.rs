@@ -18,7 +18,7 @@ declare_lint! {
     /// points at every decision that depends on it, and no allocation or vtable is needed.
     /// A trait object suits implementations callers supply.
     ///
-    /// Traits with a generic implementation, which erase a type parameter, and traits with an
+    /// Traits with a generic implementation, which erase a type or const parameter, and traits with an
     /// implementation in test code, which serve as a test seam, are exempt. The lint reports only
     /// when the crate is built as a test harness, where those implementations are visible;
     /// rust-lints lints every target.
@@ -77,7 +77,9 @@ impl<'tcx> LateLintPass<'tcx> for ClosedTraitObject {
                     .generics_of(impl_id)
                     .own_params
                     .iter()
-                    .any(|param| matches!(param.kind, GenericParamDefKind::Type { .. }));
+                    .any(|param| {
+                        matches!(param.kind, GenericParamDefKind::Type { .. } | GenericParamDefKind::Const { .. })
+                    });
                 generic
                     || impl_id
                         .as_local()

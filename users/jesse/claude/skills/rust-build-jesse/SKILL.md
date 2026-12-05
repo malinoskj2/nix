@@ -143,6 +143,9 @@ a message stating the invariant.
   optional fields that only some states set with variants such as
   `Starting(Running)`, `Recording(Running)` and `Paused`; give data several
   variants share an accessor such as `fn running(&self) -> Option<&Running>`.
+- Match domain enums exhaustively where the match makes a decision, including
+  enums from another crate of the workspace, which `local_enum_wildcard_arm`
+  doesn't see.
 - Return an outcome enum (`Fresh`, `Unchanged`, `Resized`) from an operation
   with several meaningful results instead of a `bool`, a sentinel or an error
   used as control flow. Keep `Result` for failures.
