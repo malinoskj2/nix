@@ -82,6 +82,7 @@ in
       Type = "oneshot";
       Environment = socket;
       ExecStart = lib.getExe loadKeys;
+      TimeoutStartSec = 10;
     };
     Install.WantedBy = [ "default.target" ];
   };

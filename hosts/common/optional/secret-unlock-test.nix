@@ -275,6 +275,23 @@ in
         machine.wait_until_succeeds("! " + signed, timeout=40)
         machine.succeed(test_identity("work-key"), test_identity("other-key"), test_identity("plain-key"))
 
+    with subtest("a stalled SSH loader times out and the session target starts"):
+        dropin = "/run/user/$(id -u jesse)/systemd/user/ssh-key-login.service.d"
+        machine.succeed(as_jesse("systemctl --user stop default.target"))
+        machine.fail(as_jesse("systemctl --user is-active default.target"))
+        machine.succeed(
+            f"mkdir -p {dropin}",
+            f"printf '%s\\n' '[Service]' 'ExecStart=' 'ExecStart=${coreutils}/sleep infinity' > {dropin}/stall.conf",
+        )
+        machine.succeed(as_jesse("systemctl --user daemon-reload"))
+        machine.succeed(as_jesse("timeout 30s systemctl --user start default.target"))
+        machine.succeed(as_jesse("systemctl --user is-active default.target"))
+        result = as_jesse("systemctl --user show -p Result --value ssh-key-login.service")
+        assert machine.succeed(result).strip() == "timeout"
+        machine.succeed(f"rm {dropin}/stall.conf")
+        machine.succeed(as_jesse("systemctl --user daemon-reload"))
+        machine.succeed(as_jesse("systemctl --user reset-failed ssh-key-login.service"))
+
     with subtest("the user's own passwd rewraps the key"):
         before = inode("/var/lib/sops-nix/key.sealed")
         machine.send_chars("passwd\n")
