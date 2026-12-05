@@ -61,6 +61,7 @@ in
       laravel-review-jesse = ./skills/laravel-review-jesse;
       media-gallery = ./skills/media-gallery;
       recommit = ./skills/recommit;
+      reddit-answers = ./skills/reddit-answers;
       rust-build-jesse = ./skills/rust-build-jesse;
       rust-design-jesse = ./skills/rust-design-jesse;
       rust-review-jesse = ./skills/rust-review-jesse;

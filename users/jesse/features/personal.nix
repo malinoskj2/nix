@@ -28,6 +28,7 @@ in
     last30days
     media-transcribe
     mold
+    reddit-answers
     tiktok-search
     vulkan-tools
     yt-dlp
