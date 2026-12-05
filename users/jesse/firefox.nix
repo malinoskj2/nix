@@ -83,6 +83,8 @@ let
     color: percent: "rgba(${lib.concatMapStringsSep ", " toString (rgb color)}, ${opacity percent})";
 in
 {
+  imports = [ ./firefox-autoconfig.nix ];
+
   home.file."${cfg.profilesPath}/${cfg.profiles.default.path}/chrome/wavefox".source =
     "${inputs.wavefox}/chrome";
 

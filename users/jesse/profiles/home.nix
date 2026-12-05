@@ -30,6 +30,7 @@ in
     ../opencode.nix
     ../hyprland-desktop
     ../target-sweep.nix
+    ../youtube-context
   ];
 
   home.packages = [ pkgs.monitor-recorder ];

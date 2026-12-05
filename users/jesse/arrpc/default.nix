@@ -39,9 +39,7 @@ in
   # feeds arRPC's activity into the discord.com tab the way its bridge mod does from the console.
   # Release Firefox only loads signed extensions, so AutoConfig is the declarative route.
   programs.firefox = {
-    package = pkgs.firefox.override {
-      extraPrefsFiles = [ (pkgs.replaceVars ./autoconfig.js { inherit bridge; }) ];
-    };
+    localAutoConfig = [ (pkgs.replaceVars ./autoconfig.js { inherit bridge; }) ];
     # Local Network Access would otherwise prompt before the tab reaches arRPC on loopback.
     policies.LocalNetworkAccess.SkipDomains = [
       "discord.com"
