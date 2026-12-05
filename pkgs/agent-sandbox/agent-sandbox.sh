@@ -96,6 +96,7 @@ if [[ -s $HOME/.config/local-models/tiered ]]; then
   tiered_models=1
 fi
 steam_common=$HOME/.local/share/Steam/steamapps/common
+steam_workshop=$HOME/.local/share/Steam/steamapps/workshop
 shared=(
   "$HOME/projects"
   "$HOME/projects-archive"
@@ -581,6 +582,9 @@ if [[ -z $work ]]; then
 fi
 if [[ -n $steam ]]; then
   configure_steam
+  if plain_dir "$steam_workshop"; then
+    sandbox_mount_point "$steam_workshop"
+  fi
 fi
 
 sandbox_instance=${AGENT_SANDBOX_NAME:-agent-sandbox-$(basename "$workdir")-$$}
@@ -743,10 +747,13 @@ fi
 for dir in "${shared[@]}"; do
   args+=(--volume "$dir:$dir")
 done
-if [[ -z $work ]]; then
-  args+=(--volume "$steam_common:$steam_common:ro")
-fi
+# Steam workspaces may change the host's games, such as mods, and its Workshop content. Ordinary
+# sandboxes, which run no Steam, only read the games.
 if [[ -n $steam ]]; then
+  args+=(--volume "$steam_common:$steam_common")
+  if plain_dir "$steam_workshop"; then
+    args+=(--volume "$steam_workshop:$steam_workshop")
+  fi
   for dir in "$steam_common"/*/; do
     dir=${dir%/}
     is_steam_tool "${dir##*/}" || continue
@@ -757,6 +764,8 @@ if [[ -n $steam ]]; then
     fi
     args+=(--volume "$tool_dir:$dir")
   done
+elif [[ -z $work ]]; then
+  args+=(--volume "$steam_common:$steam_common:ro")
 fi
 nix_repo_mounts
 for dir in "${protected_homes[@]}"; do

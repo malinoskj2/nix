@@ -78,9 +78,18 @@ sandbox mode.
 
 Install the game, Proton Hotfix, and Proton Experimental in host Steam first.
 The launcher seeds empty sandbox Proton and runtime directories from installed
-host tools. All sandboxes mount the host game library read-only. Each Steam
-worktree has a private sandbox home and tool copies. Its Steam client, login
-and compatibility prefixes persist only in that worktree's private state.
+host tools. A Steam sandbox mounts the host's game library,
+`steamapps/common`, read-write, and its Workshop content, `steamapps/workshop`,
+too when it exists, so a worker can install or swap a game's mods itself. Its
+changes reach the games host Steam runs, executables included, so enroll only
+worktrees whose work you would also run on the host. Ordinary sandboxes run no
+Steam and only need to read game files, so they keep the library read-only.
+Each Steam worktree has a private sandbox home and tool copies, mounted over
+the library's Proton, Steam Linux Runtime and Steamworks Shared folders. Its
+Steam client, login, app manifests and compatibility prefixes persist only in
+that worktree's private state. Since the manifests are private, update or
+verify games and install new Proton versions in host Steam, not in the
+sandbox client.
 Proton Hotfix in the sandbox gets
 `PROTON_HIDE_NVIDIA_GPU=1` and `PROTON_DISABLE_NVAPI=1` in `user_settings.py` for
 Gears of War: E-Day. Select Proton Hotfix under the game's **Compatibility**

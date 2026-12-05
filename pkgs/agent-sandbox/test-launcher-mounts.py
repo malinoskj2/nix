@@ -195,6 +195,8 @@ class LauncherMounts(unittest.TestCase):
         steam_root.mkdir()
         (steam_root / "root").symlink_to(steam, target_is_directory=True)
         common = steam / "steamapps/common"
+        workshop = steam / "steamapps/workshop"
+        (workshop / "content/1").mkdir(parents=True)
         tools = ("Proton Hotfix", "Proton - Experimental")
         for app, name in enumerate(tools):
             proton = common / name / "proton"
@@ -210,6 +212,7 @@ class LauncherMounts(unittest.TestCase):
         self.assertNotIn("seccomp=unconfined", argv)
         self.assertNotIn("systempaths=unconfined", argv)
         self.assertEqual(ordinary_mounts[str(common)], (str(common), True))
+        self.assertNotIn(str(workshop), ordinary_mounts)
         self.assertTrue(all(str(common / name) not in ordinary_mounts for name in tools))
 
         config = self.home / ".config/agent-sandbox/steam-worktrees"
@@ -232,7 +235,10 @@ class LauncherMounts(unittest.TestCase):
         self.assertIn("AGENT_SANDBOX_RUNNER_SOCKET=/run/agent-sandbox-runner/runner.sock", argv)
         self.assertEqual(self.runner_flags("--egress-config"), [str(egress_config)])
         self.assertIn("--no-steam", (self.log / "runner").read_text().splitlines())
-        self.assertEqual(first_mounts[str(common)], (str(common), True))
+        self.assertEqual(first_mounts[str(common)], (str(common), False))
+        self.assertEqual(first_mounts[str(workshop)], (str(workshop), False))
+        self.assertTrue((private_home / ".local/share/Steam/steamapps/workshop").is_dir())
+        self.assertLess(argv.index(f"{common}:{common}"), argv.index(f"{private_tools / tools[0]}:{common / tools[0]}"))
         self.assertEqual(argv[argv.index("--network") + 1], "steam-test-network")
         network = (self.log / "network").read_text().splitlines()
         self.assertIn("com.docker.network.bridge.enable_icc=false", network)
@@ -286,6 +292,7 @@ class LauncherMounts(unittest.TestCase):
                 for state in excluded:
                     self.assertFalse(state.is_relative_to(source_path), (state, source))
                     self.assertFalse(source_path.is_relative_to(state), (state, source))
+        self.assertEqual(ordinary_mounts[str(common)], (str(common), True))
         result = self.launch("--codex", env={"CODEX_HOME": str(private_home)})
         self.assertEqual(result.returncode, 2, result.stderr)
         self.assertIn("invalid CODEX_HOME directory", result.stderr)
@@ -295,6 +302,29 @@ class LauncherMounts(unittest.TestCase):
         result = self.launch("--steam", "--codex")
         self.assertNotEqual(result.returncode, 0, result.stderr)
         self.assertIn("refusing symlink", result.stderr)
+
+    def test_steam_launcher_refuses_a_symlinked_game_library(self):
+        scheduler = self.root / "run/gpu-scheduler"
+        scheduler.mkdir()
+        telemetry = create_server(str(scheduler / "telemetry.sock"), family=AF_UNIX)
+        self.addCleanup(telemetry.close)
+        steamapps = self.home / ".local/share/Steam/steamapps"
+        steamapps.mkdir(parents=True)
+        (steamapps / "common").symlink_to(self.nix, target_is_directory=True)
+        workshop = self.root / "elsewhere"
+        workshop.mkdir()
+        (steamapps / "workshop").symlink_to(workshop, target_is_directory=True)
+        result = self.launch("--steam", "--codex")
+        self.assertNotEqual(result.returncode, 0, result.stderr)
+        self.assertIn("refusing symlink", result.stderr)
+        self.assertFalse((self.log / "create").exists())
+
+        (steamapps / "common").unlink()
+        (steamapps / "common").mkdir()
+        argv, mounts = self.launched("--steam", "--codex")
+        self.assertEqual(mounts[str(steamapps / "common")], (str(steamapps / "common"), False))
+        self.assertNotIn(str(steamapps / "workshop"), mounts)
+        self.assertFalse(any(str(workshop) in value for value in argv))
 
     def test_nix_is_read_only_but_worktree_git_is_writable(self):
         _, volumes = self.launched()
