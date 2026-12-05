@@ -164,7 +164,6 @@ stdenv.mkDerivation (finalAttrs: {
     ./host-git-guard.patch
     ./release-test-fixtures.patch
     ./gallery-notice-receipts.patch
-    ./mobile-tasks-hook-order.patch
   ];
 
   postPatch = ''
@@ -395,8 +394,6 @@ stdenv.mkDerivation (finalAttrs: {
     pnpm run verify:built-skills-cli
     pnpm run build:web-from-renderer
     pnpm run build:mobile-web
-    ORCA_MOBILE_WEB_TEST_BUNDLE="$PWD/out/mobile-web" \
-      pnpm -C mobile exec vitest run --config vitest.config.ts scripts/mobile-tasks-web-startup.test.ts
 
     mkdir -p native/wayland-clipboard/.build/${arch}
     $CC -O2 -Wall -Wextra native/wayland-clipboard/wayland-clipboard.c \
