@@ -478,8 +478,9 @@ Check that the worktree is idle before running
 Closeout copies the untracked files and `.tmp/`, then moves the worktree
 to a sibling quarantine directory while it verifies the backup. It checks
 for processes that still hold a working directory, file descriptor, or
-mapping in the checkout. The scan covers processes the caller can inspect
-and refuses removal when it cannot inspect an entry for the caller's UID.
+mapping in the checkout. If a process owned by the caller has an unreadable
+entry, closeout refuses unless the process clearly started before the birth
+time of the worktree's `.git` file. Closeout reports the PIDs it skipped.
 `--skip-idle-check` bypasses the Orca session checks only.
 
 A refusal before Git removal triggers an attempt to restore the original
