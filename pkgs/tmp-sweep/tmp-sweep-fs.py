@@ -168,8 +168,11 @@ def cmd_put(root, root_dev, rel_dest, *files):
             except FileNotFoundError:
                 continue
             raise Refused(f"{name} already exists in the destination")
-        target = f"/proc/self/fd/{fd}/"
-        result = subprocess.run(["rsync", "-a", "--partial", *files, target], pass_fds=(fd,), check=False)
+        files = [os.path.abspath(f) for f in files]
+        # rsync 3.5 rejects a procfs fd symlink as its destination. Inherit the
+        # checked directory as cwd so rsync can address it directly as ".".
+        os.fchdir(fd)
+        result = subprocess.run(["rsync", "-a", "--partial", "--", *files, "."], check=False)
         if result.returncode != 0:
             raise Refused(f"rsync exited {result.returncode}")
         for f in files:
