@@ -327,7 +327,7 @@ function checkQuota({ name, manifest, used, quota }: QuotaCheck, size: number): 
     throw new Refused(`DEV_BIN already holds ${owned} sandbox-installed tools, the most allowed; ask Tohru to remove unused ones with dev-bin remove`);
   }
   if (used + size > quota.bytes) {
-    const limit = quota.bytes >= 2 ** 20 ? `${quota.bytes >> 20} MiB` : `${quota.bytes} bytes`;
+    const limit = quota.bytes >= 2 ** 20 ? `${Math.floor(quota.bytes / 2 ** 20)} MiB` : `${quota.bytes} bytes`;
     throw new Refused(`installing ${name} would take DEV_BIN past ${limit}; ask Tohru to remove unused tools with dev-bin remove`);
   }
 }

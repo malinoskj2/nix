@@ -1,11 +1,13 @@
 import assert from "node:assert/strict";
-import { execFile } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
+import { once } from "node:events";
 import { promises as fs } from "node:fs";
 import { connect } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, before, describe, test } from "node:test";
+import { setTimeout as sleep } from "node:timers/promises";
 import { promisify } from "node:util";
 import { devName, ensureDir, install, leftoverNames, list, MANIFEST, Refused, remove, type Entry, type InstallOptions, type SourceLimits } from "./install.ts";
 import { fileLog, serve, sourceLimits, type Reply } from "./server.ts";
@@ -411,6 +413,15 @@ describe("sandbox ownership and limits", () => {
     assert.equal(await fs.readFile(join(p.dir, "dev-one"), "utf8"), "1\n");
     assert.deepEqual((await fs.readdir(p.dir)).filter((file) => file.includes("tmp")), []);
     await install(options(p.dir, join(p.worktree, "two")));
+
+    const sparse = join(p.dir, "dev-sparse");
+    await fs.writeFile(sparse, "");
+    await fs.truncate(sparse, 4 * 2 ** 30);
+    await assert.rejects(
+      install(sandboxOptions(limits, p.dir, join(p.worktree, "big"), { name: "one", quota: { entries: 64, bytes: 4 * 2 ** 30 } })),
+      /past 4096 MiB/,
+    );
+    await fs.rm(sparse);
   });
 
   test("provenance reads nothing outside the visible directories or inside denied ones", async () => {
@@ -571,6 +582,46 @@ describe("sandbox broker", () => {
       assert.ok(!(await fs.readdir(p.dir)).includes("dev-leak"));
       assert.ok(logs.some((record) => record["event"] === "refused"));
     } finally {
+      server.close();
+    }
+  });
+
+  test("requests from clients that hang up while an install waits are capped and dropped", async () => {
+    const p = await projects();
+    await binary(join(p.worktree, "tool"), "tool\n");
+    const socket = join(p.work, "flood.sock");
+    const logs: Record<string, unknown>[] = [];
+    const server = await serve({ socket, dir: p.dir, sandbox: "flood", worktree: p.worktree, visible: p.visible, deny: [], shadowDirs: [], log: (record) => logs.push(record) });
+    await fs.mkdir(p.dir, { recursive: true });
+    const locker = spawn("flock", ["-x", join(p.dir, ".dev-bin.lock"), "cat"], { stdio: ["pipe", "pipe", "ignore"] });
+    try {
+      locker.stdin.write("held\n");
+      await once(locker.stdout, "data");
+      const hangUp = async (body: Record<string, unknown>) => {
+        const client = connect(socket);
+        client.on("error", () => undefined);
+        client.resume();
+        await once(client, "connect");
+        client.end(`${JSON.stringify(body)}\n`);
+        await once(client, "close");
+      };
+      await hangUp({ op: "install", path: join(p.worktree, "tool") });
+      for (let index = 0; index < 40; index++) await hangUp({ op: "unknown", padding: "x".repeat(60_000) });
+      await sleep(100);
+      const busy = logs.filter((record) => String(record["error"]).includes("too many installs are waiting"));
+      assert.ok(busy.length >= 40 - 8, `${busy.length} refused`);
+
+      locker.stdin.end();
+      await once(locker, "close");
+      for (let wait = 0; wait < 100 && !logs.some((record) => record["event"] === "installed"); wait++) {
+        await sleep(50);
+      }
+      const later = await request(socket, { op: "install", path: join(p.worktree, "tool") });
+      assert.ok(later.ok, JSON.stringify(later));
+      assert.ok(!logs.some((record) => record["error"] === "unknown op"), "a hung-up request still ran");
+      assert.equal(logs.filter((record) => record["event"] === "installed").length, 2);
+    } finally {
+      locker.kill();
       server.close();
     }
   });

@@ -7,6 +7,7 @@ import { install, Refused, type Entry, type Quota, type SourceLimits, within } f
 const MAX_REQUEST = 64 * 1024;
 const IDLE = 30_000;
 const MAX_CONNECTIONS = 8;
+const MAX_PENDING = 8;
 const MAX_LOG = 1 << 20;
 
 export type Log = (record: Record<string, unknown>) => void;
@@ -122,18 +123,26 @@ export async function serve(options: ServeOptions): Promise<Server> {
   const limits = await sourceLimits(options.worktree, options.visible, options.deny);
   await fs.unlink(options.socket).catch(() => undefined);
 
-  // One install at a time per sandbox, so a flood of requests queues instead of fanning out.
+  // One install at a time per sandbox. A request holds its pending slot until its work settles,
+  // even after its client disconnects, so a flood of hang-ups can't grow the queue.
   let queue: Promise<unknown> = Promise.resolve();
+  let pending = 0;
   const server = createServer((socket) => {
+    let closed = false;
     socket.on("error", () => socket.destroy());
+    socket.on("close", () => { closed = true; });
     void (async () => {
       let request: Record<string, unknown> = {};
       let reply: Reply;
       try {
         request = await readRequest(socket);
-        const work = queue.then(() => handle(request, options, limits));
+        if (pending >= MAX_PENDING) throw new Refused("too many installs are waiting; try again shortly");
+        pending++;
+        const work = queue.then(async () => (closed ? undefined : handle(request, options, limits))).finally(() => { pending--; });
         queue = work.catch(() => undefined);
-        reply = await work;
+        const result = await work;
+        if (result === undefined) return;
+        reply = result;
       } catch (error) {
         if (!(error instanceof Refused || error instanceof SyntaxError)) log({ event: "error", error: String(error).slice(0, 300) });
         reply = { ok: false, error: describe(error) };
