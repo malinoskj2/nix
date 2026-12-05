@@ -97,7 +97,7 @@ the password to open. Keep the offline key, and check you can find it.
 
    ```sh
    findmnt -T /mnt/media3
-   sudo fuser -vm /mnt/media3
+   sudo nix shell 'nixpkgs#psmisc' -c fuser -vm /mnt/media3
    ssh media 'id jesse; findmnt --mountpoint /mnt/media3 -o TARGET,SOURCE,FSTYPE,UUID; df -h /mnt/media3'
    ssh -t media 'sudo namei -l /mnt/media3/backups/restic/home; sudo exportfs -v'
    ```
@@ -121,7 +121,7 @@ the password to open. Keep the offline key, and check you can find it.
    secret add restic-home-password
    (
      set -eo pipefail
-     password=$(openssl rand -hex 32)
+     password=$(od -An -N32 -tx1 /dev/urandom | tr -d '[:space:]')
      printf 'RESTIC_REST_USERNAME=home\nRESTIC_REST_PASSWORD=%s\n' "$password" |
        secret add restic-home-rest
    )
