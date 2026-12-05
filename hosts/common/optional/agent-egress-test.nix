@@ -19,6 +19,28 @@ let
     create table inet agent_sandbox
   '';
 
+  launchProbe = pkgs.writeShellScript "launch-egress-probe" ''
+    set -eu
+    source ${../../../pkgs/agent-sandbox/egress.sh}
+    runtime=$(mktemp -d)
+    sandbox_instance=sbx-ctr
+    preview_address=192.168.1.1
+    workdir=$PWD
+    steam=
+    AGENT_SANDBOX_EGRESS_ENV=/dev/null
+    trap egress_cleanup EXIT
+    egress_init
+    egress_publish --publish 18080:8080
+    docker run --rm --name ctr --user "$(id -u):$(id -g)" --tmpfs /tmp:mode=1777 \
+      "''${egress_args[@]}" "''${publish_args[@]}" egress-probe:latest sh -ec '
+        mkdir /tmp/preview
+        echo inside > /tmp/preview/index.html
+        httpd -f -p 127.0.0.1:8080 -h /tmp/preview &
+        socat UNIX-LISTEN:/run/agent-ingress/8080.sock,fork TCP:127.0.0.1:8080 &
+        exec socat TCP-LISTEN:3128,bind=127.0.0.1,fork,reuseaddr UNIX-CONNECT:/run/agent-egress/proxy.sock
+      '
+  '';
+
   # A credential-bound host the proxy has to decrypt, trusted through the unit's upstream bundle.
   tls = pkgs.runCommand "egress-test-tls" { nativeBuildInputs = [ pkgs.openssl ]; } ''
     mkdir $out
@@ -55,6 +77,7 @@ in
   node.specialArgs = { inherit inputs; };
 
   nodes.outside = {
+    environment.systemPackages = [ pkgs.curl ];
     networking.firewall.enable = false;
     # The machine's default gateway, which stays refused although allowPrivate lists it, and a
     # public address behind it.
@@ -89,6 +112,7 @@ in
         ./agent-broker.nix
         ./agent-egress.nix
         ./docker.nix
+        ../../home/firewall.nix
       ];
 
       virtualisation.memorySize = 2048;
@@ -328,21 +352,11 @@ in
 
     with subtest("a container on the sandbox network gets out only through its socket"):
         machine.succeed("docker load < ${probe}")
-        gid = machine.succeed("getent group agent-broker-clients | cut -d: -f3").strip()
-        uid = machine.succeed("id -u jesse").strip()
-        machine.succeed("sleep infinity >/dev/null 2>&1 & echo $! > /tmp/container-launcher.pid")
-        subnet = network["IPAM"]["Config"][0]["Subnet"]
-        reply = control("jesse", {"op": "register", "name": "sbx-ctr", "pid": int(machine.succeed("cat /tmp/container-launcher.pid")), "networks": [subnet]})
-        assert reply["ok"], reply
-        machine.succeed(as_user("jesse", "mkdir -m 700 /tmp/ingress"))
         machine.succeed(
-            f"docker run -d --name ctr --network agent-sandbox --user {uid}:100 --group-add {gid} "
-            f"-v {reply['dir']}:/run/agent-egress:ro -v /tmp/ingress:/run/agent-ingress egress-probe:latest "
-            "sh -c 'socat TCP-LISTEN:8080,bind=127.0.0.1,fork,reuseaddr SYSTEM:\"echo inside\" & "
-            "socat UNIX-LISTEN:/run/agent-ingress/8080.sock,fork TCP:127.0.0.1:8080 & "
-            "exec socat TCP-LISTEN:3128,bind=127.0.0.1,fork,reuseaddr UNIX-CONNECT:/run/agent-egress/proxy.sock'"
+            "systemd-run --unit egress-test-container --uid=jesse "
+            "--setenv PATH=/run/current-system/sw/bin ${launchProbe}"
         )
-        machine.wait_until_succeeds("docker exec ctr sh -c 'nc -z 127.0.0.1 3128'")
+        machine.wait_until_succeeds("docker exec ctr sh -c 'nc -z 127.0.0.1 3128'", timeout=60)
         assert machine.succeed("docker exec ctr curl -s -o /dev/null -w '%{http_code}' -x http://127.0.0.1:3128 http://allowed.test:8000/hostname") == "200"
         machine.fail("docker exec ctr curl -s -m 5 http://192.168.1.1:8000/hostname")
         machine.fail("docker exec ctr curl -s -m 5 http://192.168.1.2:8000/hostname")
@@ -374,12 +388,23 @@ in
         assert machine.succeed(f"docker exec ctr curl -s -o /dev/null -w '%{{http_code}}' -x http://127.0.0.1:3128 http://{service}:8082/") == "502"
         machine.succeed("docker rm -f service && docker network disconnect stack-net ctr && docker network rm stack-net")
 
-    with subtest("published ports reach the container through its ingress socket"):
-        machine.wait_for_file("/tmp/ingress/8080.sock")
-        machine.succeed(as_user("jesse", "socat TCP-LISTEN:18080,bind=127.0.0.1,fork,reuseaddr UNIX-CONNECT:/tmp/ingress/8080.sock >/dev/null 2>&1 &"))
-        machine.wait_for_open_port(18080, "127.0.0.1")
-        assert machine.succeed("socat -T 5 - TCP:127.0.0.1:18080 </dev/null").strip() == "inside"
-        machine.succeed("docker rm -f ctr")
+    with subtest("firewall reload preserves published previews, proxy access, and bridge isolation"):
+        preview = "http://192.168.1.1:18080/"
+        via_container = "docker exec ctr curl -fsS --max-time 5 --proxy http://127.0.0.1:3128 "
+        table = "nft --stateless --handle list table inet agent_sandbox"
+        before = machine.succeed(table)
+        for reload in (False, True):
+            if reload:
+                machine.succeed("systemctl reload nftables.service")
+                assert machine.succeed(table) == before
+            assert outside.succeed(f"curl -fsS --max-time 5 {preview}").strip() == "inside"
+            assert machine.succeed(via_container + preview).strip() == "inside"
+            assert machine.succeed(via_container + "http://allowed.test:8000/hostname").strip() == "outside"
+            machine.fail(f"docker exec ctr curl -fsS --max-time 3 --noproxy '*' http://{gateway}:18080/")
+
+        machine.succeed("systemctl stop egress-test-container.service")
+
+    with subtest("loopback Docker publishes can start on the sandbox network"):
         # Compose stacks keep their loopback ports: on internal networks, which must not fail to start.
         machine.succeed("docker run -d --name published --network agent-sandbox -p 127.0.0.1:18091:8080 egress-probe:latest sleep 60")
         machine.succeed("docker rm -f published")
