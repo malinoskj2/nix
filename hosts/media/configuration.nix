@@ -43,9 +43,13 @@
   users = {
     mutableUsers = false;
 
-    # Read at activation, so the hash stays out of the store. If the file is
-    # missing, jesse's password is locked and sudo stops working.
-    users.jesse.hashedPasswordFile = "/secret/jesse.passwd";
+    users.jesse = {
+      # Pinned: the NFS export squashes every client user to this uid.
+      uid = 1000;
+      # Read at activation, so the hash stays out of the store. If the file is
+      # missing, jesse's password is locked and sudo stops working.
+      hashedPasswordFile = "/secret/jesse.passwd";
+    };
   };
 
   security.sudo.execWheelOnly = true;

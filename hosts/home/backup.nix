@@ -6,12 +6,19 @@
 }:
 let
   home = "/home/jesse";
-  repository = "rest:http://192.168.1.200:8470/home/";
+  repository = "rest:https://192.168.1.200:8470/home/";
   passwordFile = config.secrets.host.restic-home-password.path;
   restEnvFile = config.secrets.host.restic-home-rest.path;
+  # media's self-signed rest-server certificate, pinned as the only trusted root.
+  caCert = config.secrets.host.restic-home-cacert.path;
+  secretFiles = [
+    passwordFile
+    restEnvFile
+    caCert
+  ];
   stateDir = "/var/lib/restic-home";
   orcaSnapshots = "${stateDir}/orca-db";
-  stamp = "${stateDir}/last-success";
+  reportsWarnings = "${stateDir}/home-reports.warnings";
   staleHours = 26;
 
   paths = [
@@ -162,8 +169,10 @@ let
 
   # restic can't re-include files below an excluded directory, so the reports kept from .tmp and
   # tmp scratch directories go into their own snapshot as one tar stream.
+  # Any find error, or a file tar can't read, fails the run; a file that changed while tar read it
+  # still goes in, and is reported as a warning.
   tmpReports = pkgs.writeShellScript "restic-home-tmp-reports" ''
-    set -u
+    set -uo pipefail
     PATH=${
       lib.makeBinPath [
         pkgs.coreutils
@@ -173,6 +182,7 @@ let
     }
     list=$(mktemp)
     trap 'rm -f "$list"' EXIT
+    rm -f ${reportsWarnings}
     mapfile -t roots < <(${existing paths})
     find "''${roots[@]}" -xdev \
       \( -type d \( ${
@@ -183,21 +193,55 @@ let
       } \) -prune \) -o \
       \( -type f \( -path '*/.tmp/*' -o -path '*/tmp/*' \) \
          \( -path '*/.tmp/docs/*' -o \( \( -iname '*.md' -o -iname '*.html' -o -iname '*.htm' -o -iname '*.pdf' \) -size -16777216c \) \) \
-         -print0 \) 2>/dev/null | sort -z >"$list"
-    tar --create --file=- --null --no-recursion --files-from="$list" \
-      --ignore-failed-read --warning=no-file-changed --warning=no-file-removed --warning=no-file-shrank
+         -print0 \) | sort -z >"$list" || {
+      echo "restic-home-tmp-reports: find failed; no reports snapshot" >&2
+      exit 1
+    }
+    tar --create --file=- --null --no-recursion --files-from="$list"
     rc=$?
-    [ "$rc" -le 1 ]
+    if [ "$rc" -eq 1 ]; then
+      echo "tar: some reports changed while being read" >"${reportsWarnings}"
+    elif [ "$rc" -ne 0 ]; then
+      echo "restic-home-tmp-reports: tar failed with status $rc" >&2
+      exit "$rc"
+    fi
   '';
 
-  snapshotOrcaDbs = ''
+  # Run as jesse so SQLite never leaves root-owned -wal or -shm files beside Orca's databases. The
+  # dot-command only ever sees a fixed name; the real one is validated and given to mv.
+  snapshotOrcaDbs = pkgs.writeShellScript "restic-home-snapshot-orca-dbs" ''
+    set -euo pipefail
+    PATH=${
+      lib.makeBinPath [
+        pkgs.coreutils
+        pkgs.util-linux
+        pkgs.sqlite
+      ]
+    }
     install -d -o jesse -g users -m 0700 ${orcaSnapshots}
-    rm -f ${orcaSnapshots}/*.db
+    rm -f ${orcaSnapshots}/*.db ${orcaSnapshots}/.next.db
     for db in ${home}/.config/orca/*.db; do
       [ -f "$db" ] || continue
-      ${lib.getExe' pkgs.util-linux "setpriv"} --reuid=jesse --regid=users --init-groups \
-        ${lib.getExe pkgs.sqlite} -init /dev/null -cmd '.timeout 30000' "$db" ".backup '${orcaSnapshots}/$(basename "$db")'"
+      name=$(basename -- "$db")
+      if [[ ! $name =~ ^[A-Za-z0-9._-]+$ ]]; then
+        echo "restic-home: refusing to snapshot $db: unexpected characters in its name" >&2
+        exit 1
+      fi
+      (cd ${orcaSnapshots} &&
+        setpriv --reuid=jesse --regid=users --init-groups \
+          sqlite3 -init /dev/null -bail -cmd '.timeout 30000' "$db" '.backup .next.db')
+      [ -s ${orcaSnapshots}/.next.db ] || {
+        echo "restic-home: SQLite wrote an empty snapshot of $db" >&2
+        exit 1
+      }
+      mv -- ${orcaSnapshots}/.next.db "${orcaSnapshots}/$name"
     done
+  '';
+
+  # Runs as ExecStopPost, where systemd sets SERVICE_RESULT and EXIT_STATUS.
+  recordResult = name: ''
+    printf '%s %s %s\n' "$(date +%s)" "''${SERVICE_RESULT:-unknown}" "''${EXIT_STATUS:-unknown}" >${stateDir}/${name}.result
+    if [ "''${SERVICE_RESULT:-}" = success ]; then touch ${stateDir}/${name}.last-success; fi
   '';
 
   common = {
@@ -223,21 +267,31 @@ let
     ];
     text = ''
       notify() {
-        notify-send --urgency=critical --app-name=Backup "$1" "$2"
+        notify-send --urgency="$1" --app-name=Backup "$2" "$3"
       }
-      for unit in restic-backups-home.service restic-backups-home-reports.service; do
-        result=$(systemctl show --property=Result --value "$unit")
-        if [[ $result != success ]]; then
-          notify "Backup failed" "$unit: $result. See journalctl -u $unit."
+      for name in home home-reports; do
+        unit=restic-backups-$name.service
+        result=${stateDir}/$name.result
+        stamp=${stateDir}/$name.last-success
+        if [[ ! -e $result ]]; then
+          notify critical "No backup yet" "$unit hasn't finished a run on this machine."
+          continue
+        fi
+        read -r _ service_result exit_status <"$result"
+        if [[ $service_result != success ]]; then
+          notify critical "Backup failed" "$unit: $service_result, status $exit_status. See journalctl -u $unit."
+        elif [[ $exit_status == 3 ]]; then
+          notify normal "Backup incomplete" "$unit saved a snapshot, but some files couldn't be read. See journalctl -u $unit."
+        fi
+        if [[ -e $stamp ]]; then
+          age=$(($(date +%s) - $(stat -c %Y "$stamp")))
+          if ((age > ${toString staleHours} * 3600)); then
+            notify critical "Backup is $((age / 3600)) hours old" "$unit hasn't succeeded since $(date -d @"$(stat -c %Y "$stamp")" '+%a %d %b %H:%M')."
+          fi
         fi
       done
-      if [[ ! -e ${stamp} ]]; then
-        notify "No backup yet" "restic-backups-home hasn't finished a backup on this machine."
-      else
-        age=$(($(date +%s) - $(stat -c %Y ${stamp})))
-        if ((age > ${toString staleHours} * 3600)); then
-          notify "Backup is $((age / 3600)) hours old" "The nightly backup to media hasn't succeeded since $(date -d @"$(stat -c %Y ${stamp})" '+%a %d %b %H:%M')."
-        fi
+      if [[ -s ${reportsWarnings} ]]; then
+        notify normal "Backup warning" "restic-backups-home-reports: $(<${reportsWarnings})"
       fi
     '';
   };
@@ -246,6 +300,7 @@ in
   secrets.host = {
     restic-home-password.owner = "root";
     restic-home-rest.owner = "root";
+    restic-home-cacert.owner = "root";
   };
 
   services.restic.backups = {
@@ -259,8 +314,11 @@ in
         "--pack-size=64"
         "--compression=auto"
       ];
-      backupPrepareCommand = snapshotOrcaDbs;
-      backupCleanupCommand = "rm -f ${orcaSnapshots}/*.db";
+      backupPrepareCommand = "${snapshotOrcaDbs}";
+      backupCleanupCommand = ''
+        rm -f ${orcaSnapshots}/*.db ${orcaSnapshots}/.next.db
+        ${recordResult "home"}
+      '';
       timerConfig = {
         OnCalendar = "*-*-* 03:30";
         RandomizedDelaySec = "10m";
@@ -276,6 +334,7 @@ in
         "--pack-size=64"
         "--compression=auto"
       ];
+      backupCleanupCommand = recordResult "home-reports";
       timerConfig = null;
     };
   };
@@ -285,23 +344,19 @@ in
   systemd.services = {
     restic-backups-home = {
       wants = [ "restic-backups-home-reports.service" ];
+      environment.RESTIC_CACERT = caCert;
       # Skipped, not failed, while the secret store is locked; the watcher reports the gap.
-      unitConfig.ConditionPathExists = [
-        passwordFile
-        restEnvFile
-      ];
+      unitConfig.ConditionPathExists = secretFiles;
       serviceConfig = resources // {
-        # 3: the snapshot was saved, but some files vanished or couldn't be read mid-run.
+        # 3: the snapshot was saved, but some files vanished or couldn't be read mid-run. The unit
+        # succeeds so the next run isn't held back; the recorded status makes the watcher warn.
         SuccessExitStatus = 3;
-        ExecStartPost = "${lib.getExe' pkgs.coreutils "touch"} ${stamp}";
       };
     };
     restic-backups-home-reports = {
       after = [ "restic-backups-home.service" ];
-      unitConfig.ConditionPathExists = [
-        passwordFile
-        restEnvFile
-      ];
+      environment.RESTIC_CACERT = caCert;
+      unitConfig.ConditionPathExists = secretFiles;
       serviceConfig = resources;
     };
   };
