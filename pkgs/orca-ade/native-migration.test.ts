@@ -1,18 +1,20 @@
 import { createHash } from 'node:crypto'
 import { execFileSync } from 'node:child_process'
-import { chmodSync, copyFileSync, cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { chmodSync, copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { cp, mkdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import { structuredAgentCommandPlan } from '../../shared/agent-launch/startup/tui-agent-launch-command-override'
 import { resolveExecutableCommand } from '../../shared/shell/command-resolution/node-cli-command-resolution'
 import { localPluginPublisher, gitUrlPluginPublisher } from '../../shared/plugins/installation/plugin-publisher-derivation'
+import { getPluginActivationState } from '../../shared/plugins/approval/plugin-consent-state'
 import { parsePluginAppThemeArtifact } from '../../shared/plugins/artifacts/plugin-theme-artifact'
 import { isOrcadExecutableArtifact, orcadTemplateCommonFilenames } from '../../shared/remote-runtime/orcad-distribution/orcad-artifacts'
 import { orcadLaunchCommand } from '../managed-server/install/orcad-remote-launch'
 import { getRemoteHostPlatform } from '../ssh/remote-host/ssh-remote-platform'
 
-import { bootstrapBundledPlugins } from '../plugins/bootstrap/plugin-bundled-bootstrap'
+import { bootstrapNixPluginFolders } from '../plugins/bootstrap/nix-plugin-folder-migration'
 import { installPluginFromLocalPath, readPluginLockfile } from '../plugins/installation/plugin-install'
 import { writePluginLockfile } from '../plugins/installation/plugin-install-lockfile-store'
 import { writePluginInstallProvenance } from '../plugins/installation/plugin-install-provenance'
@@ -84,19 +86,29 @@ describe('Nix native migrations against this Orca release', () => {
     expect(resolveExecutableCommand('~/.orca/nix/bin/orca-sandbox-launch', { homePath: home, platform: 'darwin', pathEnv: '/usr/bin:/bin' })).toBe(installed)
   })
 
-  it('preserves legacy bundle data and disable callbacks until a same-identity native install', async () => {
+  it('adopts legacy bundles as native folders, keeping exact consent, data and disabled state', async () => {
     const home = temporary()
     const pluginsDir = join(home, 'plugins')
     const root = join(home, 'official-bundles')
-    mkdirSync(root)
-    writeFileSync(join(root, 'bundled-plugins.json'), JSON.stringify({ version: 1, plugins: [] }))
-    for (const key of ['chron0.discord-presence', 'etherll.usage-insights']) {
+    await mkdir(root)
+    await writeFile(join(root, 'bundled-plugins.json'), JSON.stringify({ version: 1, plugins: [] }))
+    const states = {
+      'chron0.discord-presence': 'disabled',
+      'etherll.usage-insights': 'approved'
+    } as const
+    const pluginConsents: Record<string, string> = {}
+    const consent = { pluginConsents, disabledPlugins: ['chron0.discord-presence'] }
+    for (const key of Object.keys(states)) {
       const sourcePath = resolve(`nix-plugins/${key}`)
       const input = { pluginsDir, sourcePath, hostVersion: '1.4.268' }
       const legacySource = join(home, 'legacy', key)
-      cpSync(sourcePath, legacySource, { recursive: true })
-      rmSync(join(legacySource, 'nix-installation.json'))
-      expect((await installPluginFromLocalPath({ ...input, sourcePath: legacySource })).ok).toBe(true)
+      await cp(sourcePath, legacySource, { recursive: true })
+      await rm(join(legacySource, 'nix-installation.json'))
+      const installed = await installPluginFromLocalPath({ ...input, sourcePath: legacySource })
+      if (!installed.ok) {
+        throw new Error(installed.error)
+      }
+      pluginConsents[key] = installed.consentFingerprint
       const lock = await readPluginLockfile(pluginsDir)
       const legacy = { ...lock.plugins[key], source: { kind: 'bundled' as const, bundleId: key } }
       lock.plugins[key] = legacy
@@ -104,20 +116,29 @@ describe('Nix native migrations against this Orca release', () => {
       await writePluginInstallProvenance(join(pluginsDir, key), legacy)
       await writePluginLockfile(pluginsDir, lock)
       const data = join(home, 'plugins-data', key)
-      mkdirSync(data, { recursive: true })
-      writeFileSync(join(data, 'settings.json'), '{"keep":"my data"}')
-      const retired: string[] = []
-      await bootstrapBundledPlugins({ root, userDataPath: home, hostVersion: '1.4.268', beforeRetire: (pluginKey) => { retired.push(pluginKey) } })
-      expect(retired).toEqual([])
-      expect(readFileSync(join(data, 'settings.json'), 'utf8')).toBe('{"keep":"my data"}')
-      expect((await readPluginLockfile(pluginsDir)).plugins[key].source.kind).toBe('bundled')
-      expect((await installPluginFromLocalPath(input)).ok).toBe(true)
-      expect((await readPluginLockfile(pluginsDir)).plugins[key].source).toEqual({ kind: 'local-path', path: sourcePath })
-      // A repeat remains the same native source rather than restoring the legacy provenance.
-      expect((await installPluginFromLocalPath(input)).ok).toBe(true)
-      expect((await readPluginLockfile(pluginsDir)).plugins[key].source).toEqual({ kind: 'local-path', path: sourcePath })
-      expect(readFileSync(join(data, 'settings.json'), 'utf8')).toBe('{"keep":"my data"}')
+      await mkdir(data, { recursive: true })
+      await writeFile(join(data, 'settings.json'), '{"keep":"my data"}')
     }
+    const before = await readPluginLockfile(pluginsDir)
+    let refreshes = 0
+    const refresh = async () => { refreshes += 1 }
+    const options = { root, userDataPath: home, hostVersion: '1.4.268' }
+
+    expect((await bootstrapNixPluginFolders(options, refresh)).retired).toEqual([])
+    const after = await readPluginLockfile(pluginsDir)
+    for (const [key, state] of Object.entries(states)) {
+      const prior = before.plugins[key]
+      const adopted = after.plugins[key]
+      expect(adopted).toEqual({
+        ...prior,
+        source: { kind: 'local-path', path: join(pluginsDir, key, prior.contentHash) }
+      })
+      expect(getPluginActivationState(key, adopted.consentFingerprint, consent)).toBe(state)
+      expect(await readFile(join(home, 'plugins-data', key, 'settings.json'), 'utf8')).toBe('{"keep":"my data"}')
+    }
+    expect((await bootstrapNixPluginFolders(options, refresh)).retired).toEqual([])
+    expect(await readPluginLockfile(pluginsDir)).toEqual(after)
+    expect(refreshes).toBe(1)
   })
 
   it('uses public theme artifacts and local publishers for the existing third-party identities', () => {
