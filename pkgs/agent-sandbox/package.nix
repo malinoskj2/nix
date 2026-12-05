@@ -976,7 +976,6 @@ let
     ]
     ++ lib.optional full local-models;
     runtimeEnv = imageEnv // {
-      AGENT_SANDBOX_CLAUDE_CREDENTIALS_LIB = "${./claude-credentials.sh}";
       AGENT_SANDBOX_CODEX = lib.getExe codex;
       AGENT_SANDBOX_EGRESS_LIB = "${./egress.sh}";
       AGENT_SANDBOX_EGRESS_ENV = egressEnv;
@@ -991,6 +990,7 @@ let
       AGENT_SANDBOX_RUNNER = lib.getExe runner;
       AGENT_SANDBOX_SECCOMP = "${seccompProfile}";
       AGENT_SANDBOX_STEAM_WORKSPACE_LIB = "${./steam-workspace.sh}";
+      AGENT_SANDBOX_SYNC_CREDENTIALS = lib.getExe syncCredentials;
       AGENT_SANDBOX_VARIANT = variant;
     };
     text = builtins.readFile ./agent-sandbox.sh;
@@ -1217,6 +1217,7 @@ symlinkJoin {
         }
         ''
           cp ${./agent-sandbox.sh} agent-sandbox.sh
+          cp ${./agent-sandbox-sync-credentials.sh} agent-sandbox-sync-credentials.sh
           cp ${./claude-credentials.sh} claude-credentials.sh
           cp ${./mount-point.mjs} mount-point.mjs
           cp ${./egress.sh} egress.sh

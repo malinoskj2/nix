@@ -62,6 +62,11 @@ class LauncherOpenCode(unittest.TestCase):
         for name, body in STUBS.items():
             (bin_dir / name).write_text(body)
             (bin_dir / name).chmod(0o755)
+        self.sync_credentials = bin_dir / "agent-sandbox-sync-credentials"
+        self.sync_credentials.write_text(
+            f'#!/bin/sh\nexec bash -o errexit -o nounset -o pipefail {LAUNCHER.parent / "agent-sandbox-sync-credentials.sh"} "$@"\n'
+        )
+        self.sync_credentials.chmod(0o755)
         script = LAUNCHER.read_text().replace("runtime=/run/user/$uid", f"runtime={self.root}/run")
         self.script = self.root / "agent-sandbox.sh"
         self.script.write_text(script)
@@ -86,6 +91,7 @@ class LauncherOpenCode(unittest.TestCase):
             "AGENT_SANDBOX_ORCA_RELAY": str(bin_dir / "orca-relay"),
             "AGENT_SANDBOX_EGRESS_LIB": str(LAUNCHER.with_name("egress.sh")),
             "AGENT_SANDBOX_CLAUDE_CREDENTIALS_LIB": str(LAUNCHER.with_name("claude-credentials.sh")),
+            "AGENT_SANDBOX_SYNC_CREDENTIALS": str(self.sync_credentials),
             "AGENT_SANDBOX_EGRESS_CONFIG": str(self.root / "no-egress.json"),
             "AGENT_SANDBOX_EGRESS_ENV": "/dev/null",
         }

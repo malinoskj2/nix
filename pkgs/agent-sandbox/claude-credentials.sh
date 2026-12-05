@@ -17,15 +17,43 @@ claude_credentials_times() {
   printf '%s %s\n' "$exp" "$deadline"
 }
 
-# Takes one of Claude Code's OAuth refresh locks, which are proper-lockfile directories: a holder
-# touches its lock every 5 seconds, so one untouched for a minute is stale and may be taken over.
+# Claude Code's OAuth refresh locks are proper-lockfile directories: a holder touches its lock
+# every 5 seconds, a lock untouched for 60 seconds is stale and may be taken over, and a holder
+# whose lock was touched or replaced by anyone else counts it as lost. This run stamps the locks it
+# holds with its own nonce in the mtime's nanoseconds, so a successor's lock never passes for one of
+# ours, even on a reused inode.
+stamp_claude_lock() {
+  touch -m -d "@$(date +%s).$2" -- "$1" 2>/dev/null
+}
+
+# Whether this run still holds a lock: the same directory with its stamp and, given a maximum
+# age, touched recently enough that no one may take it over yet.
+holds_claude_lock() {
+  local lock=$1 inode=$2 nonce=$3 max_age=${4:-} type ino mtime
+  read -r type ino mtime < <(stat -c '%F %i %.9Y' -- "$lock" 2>/dev/null) || return 1
+  [[ $type == directory && $ino == "$inode" && $mtime == *".$nonce" ]] || return 1
+  [[ -z $max_age ]] || (($(date +%s) - ${mtime%.*} < max_age))
+}
+
+# Takes a lock, or a stale one over, stamps it, and prints its inode. A stale lock is checked
+# again just before it is removed, which narrows, as in proper-lockfile itself, but can't close the
+# window in which another process takes the same stale lock over.
 take_claude_lock() {
-  local lock=$1 mtime
-  mkdir -- "$lock" 2>/dev/null && return 0
-  [[ -d $lock && ! -L $lock ]] || return 1
-  mtime=$(stat -c %Y -- "$lock" 2>/dev/null) || return 1
-  (($(date +%s) - mtime > 60)) || return 1
-  rmdir -- "$lock" 2>/dev/null && mkdir -- "$lock" 2>/dev/null
+  local lock=$1 nonce=$2 stale mtime
+  if ! mkdir -- "$lock" 2>/dev/null; then
+    [[ -d $lock && ! -L $lock ]] || return 1
+    stale=$(stat -c '%i %.9Y' -- "$lock" 2>/dev/null) || return 1
+    mtime=${stale#* }
+    (($(date +%s) - ${mtime%.*} > 60)) || return 1
+    [[ $(stat -c '%i %.9Y' -- "$lock" 2>/dev/null) == "$stale" ]] || return 1
+    rmdir -- "$lock" 2>/dev/null || return 1
+    mkdir -- "$lock" 2>/dev/null || return 1
+  fi
+  if ! stamp_claude_lock "$lock" "$nonce"; then
+    rmdir -- "$lock" 2>/dev/null
+    return 1
+  fi
+  stat -c %i -- "$lock"
 }
 
 claude_credentials_fingerprint() {
@@ -36,8 +64,11 @@ claude_credentials_fingerprint() {
 # FIFO, and only when it is a regular file of at most 64 KiB.
 copy_small_file() {
   local file=$1 out=$2 size
-  [[ $(stat -c %F -- "$file" 2>/dev/null) == 'regular file' ]] || return 1
-  dd if="$file" of="$out" iflag=nofollow,nonblock bs=65537 count=1 status=none 2>/dev/null || return 1
+  case $(stat -c %F -- "$file" 2>/dev/null) in
+    'regular file' | 'regular empty file') ;;
+    *) return 1 ;;
+  esac
+  dd if="$file" of="$out" iflag=nofollow,nonblock,fullblock bs=65537 count=1 status=none 2>/dev/null || return 1
   size=$(stat -c %s -- "$out") || return 1
   ((size <= 65536))
 }
@@ -47,10 +78,12 @@ copy_small_file() {
 # proves nothing: a sandbox whose refresh failed rewrites its own copy after the host signs in.
 #
 # Only one snapshot of the host file is checked and installed, so a host refresh mid-sync can't
-# slip in a half-written or expired file. Holding the sandbox Claude's refresh locks keeps it from
-# refreshing meanwhile, and the sandbox file is compared again just before the swap in case
-# anything else wrote it; a busy or changed sandbox waits for the next run. The snapshot is renamed
-# in, never copied across filesystems, from a directory the sandbox cannot swap out from under it.
+# slip in a half-written or expired file. Holding the sandbox Claude's refresh locks, kept fresh
+# while held, keeps it from refreshing meanwhile; just before the swap the sync checks that it
+# still holds them and that the sandbox file is unchanged, and a busy or changed sandbox waits for
+# the next run. Writers that ignore these locks, such as a /login in the sandbox, aren't excluded:
+# the last check only narrows their window. The snapshot is renamed in, never copied across
+# filesystems, from a directory the sandbox cannot swap out from under it.
 sync_claude_credentials() {
   local src=$1 home=$2 staging=$3
   [[ -e $src ]] || return 0
@@ -68,7 +101,7 @@ sync_claude_credentials() {
     elif [[ ! -d .claude ]]; then
       refuse "non-directory $home/.claude"
     fi
-    if ! cd -P .claude || [[ $PWD != "$root/.claude" ]]; then
+    if ! cd -P -- ./.claude || [[ $PWD != "$root/.claude" ]]; then
       refuse "symlink $home/.claude"
     fi
     if [[ -L .credentials.json ]]; then
@@ -79,8 +112,28 @@ sync_claude_credentials() {
       refuse "staging directory $staging"
     fi
     chmod 700 -- "$staging" || exit 1
-    snapshot='' seen='' locks=()
-    trap 'rm -f -- ${snapshot:+"$snapshot"} ${seen:+"$seen"}; for lock in "${locks[@]}"; do rmdir -- "$lock" 2>/dev/null || true; done' EXIT
+    # A run killed outright leaves its staging files behind.
+    for file in "$staging"/credentials.* "$staging"/sandbox.*; do
+      if [[ -f $file && ! -L $file ]] && (($(date +%s) - $(stat -c %Y -- "$file") > 600)); then
+        rm -f -- "$file"
+      fi
+    done
+    snapshot='' seen='' locks=() inodes=() heartbeat=''
+    nonce=$(printf '%09d' $(((RANDOM << 15 | RANDOM) % 1000000000)))
+    # shellcheck disable=SC2329
+    release() {
+      if [[ -n $heartbeat ]]; then
+        kill "$heartbeat" 2>/dev/null || true
+        wait "$heartbeat" 2>/dev/null || true
+      fi
+      for i in "${!locks[@]}"; do
+        if holds_claude_lock "${locks[i]}" "${inodes[i]}" "$nonce"; then
+          rmdir -- "${locks[i]}" 2>/dev/null || true
+        fi
+      done
+      rm -f -- ${snapshot:+"$snapshot"} ${seen:+"$seen"}
+    }
+    trap release EXIT
     trap 'exit 1' HUP INT TERM
     snapshot=$(mktemp -p "$staging" credentials.XXXXXXXX) || exit 1
     seen=$(mktemp -p "$staging" sandbox.XXXXXXXX) || exit 1
@@ -92,11 +145,31 @@ sync_claude_credentials() {
     read -r src_exp src_deadline < <(claude_credentials_times "$snapshot")
     ((src_exp > 0 && src_deadline > now)) || exit 0
     for lock in .oauth_refresh.lock "$root/.claude.lock"; do
-      if ! take_claude_lock "$lock"; then
+      if ! inode=$(take_claude_lock "$lock" "$nonce"); then
         exit 0
       fi
       locks+=("$lock")
+      inodes+=("$inode")
     done
+    # Stops with this run, even one killed outright, and never touches a lock it no longer holds
+    # or one old enough for someone else to be taking over.
+    owner=$BASHPID
+    (
+      sleeper=''
+      trap 'kill ${sleeper:+"$sleeper"} 2>/dev/null; exit 0' TERM
+      while kill -0 "$owner" 2>/dev/null; do
+        sleep 5 &
+        sleeper=$!
+        wait "$sleeper" || true
+        kill -0 "$owner" 2>/dev/null || break
+        for i in "${!locks[@]}"; do
+          if holds_claude_lock "${locks[i]}" "${inodes[i]}" "$nonce" 50; then
+            stamp_claude_lock "${locks[i]}" "$nonce" || true
+          fi
+        done
+      done
+    ) </dev/null >/dev/null 2>&1 &
+    heartbeat=$!
     before=$(claude_credentials_fingerprint)
     if [[ $before != missing ]]; then
       if ! copy_small_file .credentials.json "$seen"; then
@@ -108,6 +181,9 @@ sync_claude_credentials() {
       fi
     fi
     [[ $(claude_credentials_fingerprint) == "$before" ]] || exit 0
+    for i in "${!locks[@]}"; do
+      holds_claude_lock "${locks[i]}" "${inodes[i]}" "$nonce" 50 || exit 0
+    done
     mv --no-copy -fT -- "$snapshot" .credentials.json || exit 1
   )
 }

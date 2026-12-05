@@ -8,6 +8,7 @@ then made unwritable by permissions, which stand in for the mounts, and Git runs
 import json
 import os
 import shutil
+import signal
 from pathlib import Path
 from socket import AF_UNIX, create_server
 import stat
@@ -89,6 +90,11 @@ class LauncherMounts(unittest.TestCase):
         for name, body in STUBS.items():
             (bin_dir / name).write_text(body)
             (bin_dir / name).chmod(0o755)
+        self.sync_credentials = bin_dir / "agent-sandbox-sync-credentials"
+        self.sync_credentials.write_text(
+            f'#!/bin/sh\nexec bash -o errexit -o nounset -o pipefail {HERE / "agent-sandbox-sync-credentials.sh"} "$@"\n'
+        )
+        self.sync_credentials.chmod(0o755)
         script = LAUNCHER.read_text().replace("runtime=/run/user/$uid", f"runtime={self.root}/run")
         self.script = self.root / "agent-sandbox.sh"
         self.script.write_text(script)
@@ -105,6 +111,7 @@ class LauncherMounts(unittest.TestCase):
             "AGENT_SANDBOX_MOUNT_POINT": str(HERE / "mount-point.mjs"),
             "AGENT_SANDBOX_STEAM_WORKSPACE_LIB": str(HERE / "steam-workspace.sh"),
             "AGENT_SANDBOX_CLAUDE_CREDENTIALS_LIB": str(HERE / "claude-credentials.sh"),
+            "AGENT_SANDBOX_SYNC_CREDENTIALS": str(self.sync_credentials),
             "AGENT_SANDBOX_ORCA_PATH": "/usr/bin",
             "AGENT_SANDBOX_ORCA_RELAY": str(bin_dir / "orca-relay"),
             "AGENT_SANDBOX_EGRESS_LIB": str(LAUNCHER.with_name("egress.sh")),
@@ -746,6 +753,16 @@ require('node:module').syncBuiltinESMExports()
         self.assertEqual(stat.S_IMODE(sandbox.stat().st_mode), 0o600)
         self.assertEqual(list((self.home / ".local/share/agent-sandbox/credential-staging").iterdir()), [])
 
+    def test_claude_login_replaces_an_empty_sandbox_copy(self):
+        now = int(time.time() * 1000)
+        self.write_credentials(self.home / ".claude/.credentials.json", "host", now + 3_600_000, time.time() - 3600)
+        sandbox = self.sandbox_home / ".claude/.credentials.json"
+        sandbox.parent.mkdir(parents=True)
+        sandbox.write_bytes(b"")
+        result = self.launch("--codex")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.token(sandbox), "access-host")
+
     def test_claude_login_refuses_a_symlinked_sandbox_copy(self):
         now = int(time.time() * 1000)
         self.write_credentials(self.home / ".claude/.credentials.json", "host", now + 3_600_000, time.time())
@@ -897,6 +914,65 @@ sys.exit(result.returncode)
                     self.assertEqual(self.token(sandbox), "access-sandbox")
                 else:
                     self.assertEqual(sandbox.read_text(), original)
+
+    def test_claude_login_sync_keeps_its_locks_fresh_and_yields_them_after_a_takeover(self):
+        _, sandbox = self.sync_case()
+        claude = self.sandbox_home / ".claude"
+        locks = (claude / ".oauth_refresh.lock", self.sandbox_home / ".claude.lock")
+        paused, go = self.root / "paused", self.root / "go"
+        wait = (
+            f"open({str(paused)!r}, 'w').close()\nimport time\nwhile not os.path.exists({str(go)!r}): time.sleep(0.05)"
+        )
+        stub_dir = self.root / "sync-stubs"
+        stub_dir.mkdir()
+        (stub_dir / "dd").write_text(self.dd_stub(".credentials.json", before=wait))
+        (stub_dir / "dd").chmod(0o755)
+        sync = subprocess.Popen(
+            [
+                "bash",
+                "-o",
+                "errexit",
+                "-o",
+                "nounset",
+                "-o",
+                "pipefail",
+                str(HERE / "agent-sandbox-sync-credentials.sh"),
+            ],
+            env={**self.env, "PATH": f"{stub_dir}:{self.env['PATH']}"},
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            start_new_session=True,
+        )
+        self.addCleanup(lambda: sync.poll() is None and os.killpg(sync.pid, signal.SIGKILL))
+        deadline = time.monotonic() + 30
+        while not paused.exists():
+            self.assertLess(time.monotonic(), deadline)
+            time.sleep(0.05)
+        held = [lock.stat().st_mtime_ns for lock in locks]
+        time.sleep(6)
+        for lock, before in zip(locks, held):
+            with self.subTest(heartbeat=lock.name):
+                self.assertGreater(lock.stat().st_mtime_ns, before)
+                self.assertEqual(lock.stat().st_mtime_ns % 1_000_000_000, before % 1_000_000_000)
+        # A pause past the stale limit lets a successor take the locks over.
+        os.killpg(sync.pid, signal.SIGSTOP)
+        successors = []
+        for lock in locks:
+            lock.rmdir()
+            lock.mkdir()
+            successors.append((lock.stat().st_ino, lock.stat().st_mtime_ns))
+        os.killpg(sync.pid, signal.SIGCONT)
+        time.sleep(6)
+        go.touch()
+        stdout, stderr = sync.communicate(timeout=30)
+        self.assertEqual(sync.returncode, 0, stderr)
+        self.assertNotIn("access-", stdout + stderr)
+        self.assertEqual(self.token(sandbox), "access-sandbox")
+        for lock, successor in zip(locks, successors):
+            with self.subTest(successor=lock.name):
+                self.assertEqual((lock.stat().st_ino, lock.stat().st_mtime_ns), successor)
+        self.assertEqual(list((self.home / ".local/share/agent-sandbox/credential-staging").iterdir()), [])
 
     def test_claude_login_sync_refuses_unsafe_sandbox_files_and_continues(self):
         data = self.home / ".local/share/agent-sandbox"

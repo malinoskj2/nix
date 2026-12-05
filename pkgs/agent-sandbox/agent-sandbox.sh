@@ -63,8 +63,6 @@ fi
 data=${XDG_DATA_HOME:-$HOME/.local/share}/agent-sandbox
 sandbox_home=$data/home
 steam_state_root=$data/steam-workspaces
-# shellcheck source=/dev/null
-source "$AGENT_SANDBOX_CLAUDE_CREDENTIALS_LIB"
 if [[ -n $steam ]]; then
   # shellcheck source=/dev/null
   source "$AGENT_SANDBOX_STEAM_WORKSPACE_LIB"
@@ -251,8 +249,11 @@ seed_if_empty() {
 }
 
 configure_claude() {
-  # agent-sandbox-sync-credentials does the same for running sandboxes.
-  sync_claude_credentials "$HOME/.claude/.credentials.json" "$sandbox_home" "$data/credential-staging"
+  # Its service does the same for running sandboxes.
+  if ! timeout --kill-after=5 30 "$AGENT_SANDBOX_SYNC_CREDENTIALS" "$sandbox_home"; then
+    echo "agent-sandbox: could not check the sandbox's Claude login" >&2
+    exit 1
+  fi
   # Writable so /effort can save; Home Manager re-merges it on each switch.
   seed_if_empty "$HOME/.claude/settings.json" "$sandbox_home/.claude/settings.json"
 
