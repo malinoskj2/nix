@@ -13,6 +13,7 @@ const procScan = resolve(process.argv[3] ?? fileURLToPath(new URL('./scan-proc.m
 const bash = process.env.TEST_BASH ?? execFileSync('bash', ['-c', 'command -v bash'], { encoding: 'utf8' }).trim()
 const git = execFileSync(bash, ['-c', 'command -v git'], { encoding: 'utf8' }).trim()
 const sha256sum = execFileSync(bash, ['-c', 'command -v sha256sum'], { encoding: 'utf8' }).trim()
+const stat = execFileSync(bash, ['-c', 'command -v stat'], { encoding: 'utf8' }).trim()
 
 const mockProc = Buffer.from(`
 import fs from 'node:fs'
@@ -25,18 +26,24 @@ const uids = mode.startsWith('unreadable-setuid') ? [uid, otherUid, otherUid, ot
 const pids = ['999999997', '999999998']
 const directories = pids.map(pid => '/proc/' + pid)
 fs.readdirSync = (path, ...args) => {
-  if (path === '/proc') return [...readdirSync(path, ...args), ...pids]
+  if (path === '/proc') return pids
   if (directories.some(directory => path === directory + '/fd')) {
     return mode.endsWith('-reference') ? ['9'] : []
   }
   return readdirSync(path, ...args)
 }
 fs.readFileSync = (path, ...args) => {
+  if (path === '/proc/stat') return 'btime 1700000000\\n'
   for (const directory of directories) {
     if (path === directory + '/status') {
       const namespacePids = mode === 'unreadable-sandbox' ? directory.slice(6) + '\\t1' : directory.slice(6)
       return 'Name:\\tprivate process\\nState:\\tS (sleeping)\\nUid:\\t' +
         uids.join('\\t') + '\\nNSpid:\\t' + namespacePids + '\\nThreads:\\t1\\n'
+    }
+    if (path === directory + '/stat') {
+      const start = mode.startsWith('unreadable-new') || mode === 'unreadable-sandbox' ? 120 : 10
+      return directory.slice(6) + ' (private ) process) S ' + Array(18).fill('0').join(' ') + ' ' +
+        start * Number(process.env.CLOCK_TICKS) + ' 0\\n'
     }
     if (path === directory + '/maps') return ''
   }
@@ -88,6 +95,19 @@ if [[ ( "$MODE" == race || "$MODE" == repair-error ) && " $* " == *" ls-files -z
 fi
 exec "$REAL_GIT" "$@"
 `)
+  if (mode.startsWith('unreadable-')) {
+    executable('stat', `
+if [[ "$*" == "-c %W -- $FIXTURE/work/.git" ]]; then
+  if [[ "$MODE" == unreadable-preboot || "$MODE" == unreadable-setuid* ]]; then
+    printf '1699999999\\n'
+  else
+    printf '1700000100\\n'
+  fi
+else
+  exec "$REAL_STAT" "$@"
+fi
+`)
+  }
   executable('sha256sum', `
 if [[ "$MODE" == retained-fd && -e "$FIXTURE/hashed" ]]; then
   printf 'modified\\n' >&3
@@ -135,12 +155,16 @@ esac
 `)
   const fd = mode === 'retained-fd' ? openSync(join(work, 'notes.txt'), 'r+') : undefined
   if (fd !== undefined) t.after(() => closeSync(fd))
+  const mockEnv = mode.startsWith('unreadable-') ? {
+    NODE_OPTIONS: `--import=data:text/javascript;base64,${mockProc}`,
+    CLOCK_TICKS: execFileSync('getconf', ['CLK_TCK'], { encoding: 'utf8' }).trim(),
+  } : {}
   const writer = join(dir, 'writer')
   const result = spawnSync(bash, ['-euo', 'pipefail', script, ...options, work], {
     cwd: dir, encoding: 'utf8', timeout: 20_000,
     stdio: fd === undefined ? 'pipe' : ['pipe', 'pipe', 'pipe', fd],
-    env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, FIXTURE: dir, REAL_GIT: git, MODE: mode,
-      ...(mode.startsWith('unreadable-') ? { NODE_OPTIONS: `--import=data:text/javascript;base64,${mockProc}` } : {}),
+    env: { ...process.env, ...mockEnv, PATH: `${bin}:${process.env.PATH}`, FIXTURE: dir, REAL_GIT: git,
+      REAL_STAT: stat, MODE: mode,
       REAL_SHA256SUM: sha256sum, WORKTREE_CLOSEOUT_PROC_SCAN: procScan },
   })
   const writerPid = existsSync(writer) ? Number(readFileSync(writer, 'utf8')) : undefined
@@ -170,45 +194,55 @@ test('an unsuccessful Git repair still prints its diagnostics', (t) => {
   assert.equal(readFileSync(join(work, 'notes.txt'), 'utf8'), 'modified\n')
 })
 
-test('unreadable setuid helpers are reported once and do not stop closeout', (t) => {
+test('unreadable setuid helpers are counted once even if the checkout predates boot', (t) => {
   const { result, work, backup } = fixture(t, 'unreadable-setuid')
   assert.equal(result.status, 0, result.stderr)
-  const notes = result.stdout.match(/^.*skipped unreadable .*$/gmu) ?? []
-  assert.equal(notes.length, 1)
-  assert.equal(notes[0].match(/999999997/gu)?.length, 1)
-  assert.match(notes[0], /999999997 \("private process", another UID\)/u)
+  assert.deepEqual(result.stdout.match(/^.*skipped unreadable entries.*$/gmu), [
+    'worktree-closeout: skipped unreadable entries for 2 processes with other UIDs',
+  ])
+  assert.doesNotMatch(result.stdout, /99999999[78]/u)
   assert(!existsSync(work))
   assert.equal(readFileSync(backup, 'utf8'), 'original\n')
 })
 
-test('unreadable same-UID processes block closeout, including in nested PID namespaces', (t) => {
-  for (const mode of ['unreadable-own', 'unreadable-own-io', 'unreadable-sandbox']) {
+test('nondumpable same-UID processes older than the checkout are reported and allowed', (t) => {
+  const { result, work, backup } = fixture(t, 'unreadable-old')
+  assert.equal(result.status, 0, result.stderr)
+  assert.match(result.stdout, /999999997 \("private process", older than the worktree\) 999999998 \("private process", older than the worktree\)/u)
+  assert(!existsSync(work))
+  assert.equal(readFileSync(backup, 'utf8'), 'original\n')
+})
+
+test('newer same-UID processes and non-permission errors block closeout', (t) => {
+  for (const mode of ['unreadable-new', 'unreadable-preboot', 'unreadable-sandbox', 'unreadable-own-io']) {
     const { result, work, removal } = fixture(t, mode)
     assert.equal(result.status, 1)
     assert.match(result.stderr, /cannot inspect PID 999999997/u)
-    assert.doesNotMatch(result.stdout, /skipped unreadable/u)
+    assert.doesNotMatch(result.stdout, /99999999[78]/u)
     assert(!existsSync(removal))
     assert.equal(readFileSync(join(work, 'notes.txt'), 'utf8'), 'original\n')
     execFileSync(git, ['-C', work, 'status', '--porcelain'])
   }
 })
 
-test('a readable descriptor still blocks closeout when a setuid helper has an unreadable cwd', (t) => {
-  const { result, work, removal } = fixture(t, 'unreadable-setuid-reference')
-  assert.equal(result.status, 1)
-  assert.match(result.stderr, /PID 999999997 \(private process\) holds fd 9 /u)
-  assert(!existsSync(removal))
-  assert.equal(readFileSync(join(work, 'notes.txt'), 'utf8'), 'original\n')
+test('a readable descriptor blocks removal even when the cwd is exempt', (t) => {
+  for (const mode of ['unreadable-setuid-reference', 'unreadable-old-reference']) {
+    const { result, work, removal } = fixture(t, mode)
+    assert.equal(result.status, 1)
+    assert.match(result.stderr, /PID 999999997 \(private process\) holds fd 9 /u)
+    assert(!existsSync(removal))
+    assert.equal(readFileSync(join(work, 'notes.txt'), 'utf8'), 'original\n')
+  }
 })
 
 test('--allow-uninspectable reports skipped processes and still refuses readable references', (t) => {
-  const allowed = fixture(t, 'unreadable-own', ['--allow-uninspectable'])
+  const allowed = fixture(t, 'unreadable-new', ['--allow-uninspectable'])
   assert.equal(allowed.result.status, 0, allowed.result.stderr)
   assert.match(allowed.result.stdout, /skipped unreadable processes: .*999999997 \("private process", --allow-uninspectable\) 999999998 \("private process", --allow-uninspectable\)/u)
   assert(!existsSync(allowed.work))
   assert.equal(readFileSync(allowed.backup, 'utf8'), 'original\n')
 
-  const blocked = fixture(t, 'unreadable-own-reference', ['--allow-uninspectable'])
+  const blocked = fixture(t, 'unreadable-new-reference', ['--allow-uninspectable'])
   assert.equal(blocked.result.status, 1)
   assert.match(blocked.result.stderr, /PID 999999997 \(private process\) holds fd 9 /u)
   assert(!existsSync(blocked.removal))

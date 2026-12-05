@@ -478,11 +478,14 @@ Check that the worktree is idle before running
 Closeout copies the untracked files and `.tmp/`, then moves the worktree
 to a sibling quarantine directory while it verifies the backup. It checks
 for processes that still hold a working directory, file descriptor, or
-mapping in the checkout. Closeout skips unreadable entries for other users'
-processes and reports their PIDs and commands. An unreadable entry blocks
-closeout if the process's effective or filesystem UID matches the caller's UID.
-`--allow-uninspectable` skips those entries even if a process still holds
-files in the checkout. Readable references always block removal.
+mapping in the checkout. Closeout skips unreadable entries for processes
+whose effective and filesystem UIDs differ from the caller's UID. It
+reports how many of those processes it skipped. For the caller's UID,
+permission errors block closeout unless the process clearly started before
+the checkout's `.git` file was created. Closeout lists the same-UID processes
+it skipped. `--allow-uninspectable` also skips unreadable entries for newer
+processes even if they still hold files in the checkout. Readable references
+always block removal.
 `--skip-idle-check` bypasses the Orca session checks only.
 
 A refusal before Git removal triggers an attempt to restore the original

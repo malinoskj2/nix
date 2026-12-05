@@ -1,7 +1,7 @@
 import { readdirSync, readFileSync, readlinkSync } from 'node:fs'
 import { basename } from 'node:path'
 
-const [, , quarantine, original, allow] = process.argv
+const [, , quarantine, original, created, tickRate, allow] = process.argv
 const allowUninspectable = allow === '1'
 const roots = [quarantine, original]
 const mapRoots = roots.map(path => path.replaceAll('\n', '\\012'))
@@ -38,6 +38,33 @@ function commandName(directory, fallback) {
   }
 }
 
+function checkoutStartLimit() {
+  if (!/^[1-9]\d*$/u.test(created) || !/^[1-9]\d*$/u.test(tickRate)) return undefined
+  try {
+    const boot = /^btime (\d+)$/mu.exec(readFileSync('/proc/stat', 'utf8'))?.[1]
+    if (boot === undefined) return undefined
+    // Use the upper bound of the rounded boot time and the lower bound of the checkout birth time.
+    return (BigInt(created) - BigInt(boot) - 1n) * BigInt(tickRate)
+  } catch {
+    return undefined
+  }
+}
+
+const startLimit = checkoutStartLimit()
+
+function predatesCheckout(directory) {
+  if (startLimit === undefined || startLimit <= 0n) return false
+  try {
+    const stat = readFileSync(`${directory}/stat`, 'utf8')
+    // Field 2 can contain spaces and closing parentheses. Start time is field 22.
+    const endOfCommand = stat.lastIndexOf(')')
+    const start = endOfCommand < 0 ? undefined : stat.slice(endOfCommand + 1).trim().split(/\s+/u)[19]
+    return /^\d+$/u.test(start) && BigInt(start) + 1n < startLimit
+  } catch {
+    return false
+  }
+}
+
 function readEntry(directory, process, read, skipUnreadable, { descriptor = false } = {}) {
   try {
     return read()
@@ -47,7 +74,7 @@ function readEntry(directory, process, read, skipUnreadable, { descriptor = fals
       const current = processStatus(directory)
       if (!current || current.exited) return undefined
     }
-    if (skipUnreadable()) return undefined
+    if (skipUnreadable(error)) return undefined
     throw error
   }
 }
@@ -85,10 +112,19 @@ for (const pid of readdirSync('/proc')) {
     const status = processStatus(directory)
     if (!status || status.exited) continue
     command = status.name
-    const reference = findReference(directory, status, () => {
-      if (status.owned && !allowUninspectable) return false
+    let older
+    const reference = findReference(directory, status, error => {
+      if (!status.owned) {
+        skipped.set(pid, pid)
+        return true
+      }
+      if (!allowUninspectable) {
+        if (error.code !== 'EACCES' && error.code !== 'EPERM') return false
+        older ??= predatesCheckout(directory)
+        if (!older) return false
+      }
       if (!skipped.has(pid)) {
-        const reason = status.owned ? '--allow-uninspectable' : 'another UID'
+        const reason = allowUninspectable ? '--allow-uninspectable' : 'older than the worktree'
         skipped.set(pid, `${pid} (${JSON.stringify(commandName(directory, command))}, ${reason})`)
       }
       return true

@@ -14,9 +14,10 @@ as Cargo targets, virtualenvs, node_modules, bytecode-only __pycache__), which
 are deleted. Live Orca agents and attached terminals block closeout unless explicitly
 bypassed. The worktree is moved aside and its copies are verified before Git
 removes the quarantined checkout, forced only when untracked files would block
-removal. The process scan reports and skips unreadable entries for other
-users' processes. Unreadable entries for the caller's UID block closeout
-even with --skip-idle-check.
+removal. The process scan skips and counts unreadable processes with other
+UIDs. For the caller's UID, permission errors block closeout unless the
+process clearly predates the worktree. --skip-idle-check applies only to
+the Orca session checks.
 --allow-uninspectable skips unreadable entries for the caller's UID even
 when a process may still hold checkout files. Readable references still
 block removal.
@@ -166,7 +167,7 @@ check_tracked
 scratch=$(mktemp -d)
 quarantine=''
 cleanup() {
-  local status=$? skipped_processes
+  local status=$? other_uid_count skipped_processes
   if [[ -n $quarantine ]]; then
     if [[ -d $quarantine/checkout ]]; then
       if ! mv -T --no-copy --update=none-fail -- "$quarantine/checkout" "$original"; then
@@ -183,8 +184,15 @@ cleanup() {
     fi
     rmdir -- "$quarantine" 2>/dev/null || true
   fi
-  if [[ -s $scratch/skipped-processes ]] && skipped_processes=$(sort -nu "$scratch/skipped-processes" | paste -sd ' ' -); then
-    echo "worktree-closeout: skipped unreadable processes: $skipped_processes"
+  if [[ -s $scratch/skipped-processes ]] && sort -nu "$scratch/skipped-processes" >"$scratch/unique-skips"; then
+    # The scanner emits bare PIDs for processes owned by another user.
+    other_uid_count=$(grep -cE '^[0-9]+$' "$scratch/unique-skips" || true)
+    if ((other_uid_count > 0)); then
+      echo "worktree-closeout: skipped unreadable entries for $other_uid_count processes with other UIDs"
+    fi
+    if skipped_processes=$(sed -n '/ /p' "$scratch/unique-skips" | paste -sd ' ' -) && [[ -n $skipped_processes ]]; then
+      echo "worktree-closeout: skipped unreadable processes: $skipped_processes"
+    fi
   fi
   rm -rf -- "$scratch"
   exit "$status"
@@ -294,11 +302,13 @@ for i in "${!sources[@]}"; do
 done
 
 check_idle
+worktree_birth=$(stat -c %W -- "$path/.git") || worktree_birth=0
+clock_ticks=$(getconf CLK_TCK) || clock_ticks=''
 quarantine=$(mktemp -d -- "$path.closeout.XXXXXXXX")
 git -C "$main" worktree move -- "$path" "$quarantine/checkout" || die "can't quarantine $path"
 path=$quarantine/checkout
 check_processes() {
-  node "$WORKTREE_CLOSEOUT_PROC_SCAN" "$path" "$original" "$allow_uninspectable" >>"$scratch/skipped-processes" ||
+  node "$WORKTREE_CLOSEOUT_PROC_SCAN" "$path" "$original" "$worktree_birth" "$clock_ticks" "$allow_uninspectable" >>"$scratch/skipped-processes" ||
     die "process scan blocked removal of $original"
 }
 check_processes
