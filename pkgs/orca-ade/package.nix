@@ -121,18 +121,18 @@ let
     ln -s ${lib.getExe hostTool} $out/gh
     ln -s ${lib.getExe hostTool} $out/glab
   '';
-  sourceCommit = "6d1c1d05c733b7ba27685e586c5b0e9927803654";
+  sourceCommit = "5c2e28d1e17ae3f61c89ba78c667e685485e3dab";
   arch = stdenv.hostPlatform.node.arch;
 in
 stdenv.mkDerivation (finalAttrs: {
   pname = "orca-ade";
-  version = "1.4.281";
+  version = "1.4.290";
 
   src = fetchFromGitHub {
     owner = "stablyai";
     repo = "orca";
     tag = "v${finalAttrs.version}";
-    hash = "sha256-Y3ZmwC44qd5bB4gDmN1tqb9ruAKVf/ZEatiqsKPr0jQ=";
+    hash = "sha256-SmFqDe6aBSADjpM0/c/dx5PD060tdp6Ol0w/uQKFT/g=";
   };
 
   patches = [
@@ -294,7 +294,7 @@ stdenv.mkDerivation (finalAttrs: {
     inherit pnpm;
     inherit (finalAttrs) env;
     fetcherVersion = 4;
-    hash = "sha256-fhnwb9FpSklRimTkmr6tiYzwGj8OXp5QC8tw84R1fFM=";
+    hash = "sha256-D5AUk3mfAJig4BGuKm+eQtkQBd4r7nCHnKzRCcFuj5E=";
   };
 
   mobilePnpmDeps = fetchPnpmDeps {
@@ -303,7 +303,7 @@ stdenv.mkDerivation (finalAttrs: {
     inherit pnpm;
     sourceRoot = "${finalAttrs.src.name}/mobile";
     fetcherVersion = 4;
-    hash = "sha256-+Dbe73i7woYIZ5SR4LJcrFK8I3vNiHU7iyFt1l+Etw4=";
+    hash = "sha256-v9iP3+gRMjvK9iYXh969P0r+FFM6J5GaZkjtVBeOe38=";
   };
 
   nativeBuildInputs = [
@@ -474,7 +474,7 @@ stdenv.mkDerivation (finalAttrs: {
       {
         src = fetchurl {
           url = "https://github.com/stablyai/orca/releases/download/v${finalAttrs.version}/orca-ide_${finalAttrs.version}_amd64.deb";
-          hash = "sha256-UVViW6kyCQm0MJLnZMXgt/1tLxdbVdG0WFkOW9EWdC0=";
+          hash = "sha256-uiyNihK4VuQZGY0A9fMurOEeDfzjBz4X9zGQ7Ryh888=";
         };
         nativeBuildInputs = [
           dpkg

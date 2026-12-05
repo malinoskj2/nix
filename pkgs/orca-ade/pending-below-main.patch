@@ -1,8 +1,8 @@
 diff --git a/src/shared/sidebar-list/sections/group-sections.ts b/src/shared/sidebar-list/sections/group-sections.ts
-index ad40b3e8..b50fd986 100644
+index 220f3335f..822b1180e 100644
 --- a/src/shared/sidebar-list/sections/group-sections.ts
 +++ b/src/shared/sidebar-list/sections/group-sections.ts
-@@ -80,6 +80,26 @@ function getProjectHeaderHostScope(
+@@ -97,6 +97,26 @@ function getProjectHeaderHostScope(
    }
  }
  
@@ -29,15 +29,15 @@ index ad40b3e8..b50fd986 100644
  export function appendOrderedGroups(
    ctx: SectionAppendContext,
    groupsToAppend: OrderedGroupEntry[],
-@@ -170,6 +190,7 @@ export function appendOrderedGroups(
+@@ -172,6 +192,7 @@ export function appendOrderedGroups(
  
      result.push(header)
      if (!isCollapsed) {
 +      const pendingRows: Row[] = []
-       if (groupBy === 'repo') {
+       if (groupBy === 'repo' && hasNoticesOrPending) {
          const repoIds =
            group.repoIds.size > 0
-@@ -201,10 +222,9 @@ export function appendOrderedGroups(
+@@ -203,10 +224,9 @@ export function appendOrderedGroups(
              )
            }
          }
@@ -49,7 +49,7 @@ index ad40b3e8..b50fd986 100644
            }
          }
        }
-@@ -212,6 +232,7 @@ export function appendOrderedGroups(
+@@ -214,6 +234,7 @@ export function appendOrderedGroups(
          groupBy === 'repo'
            ? getMixedHostContextLabels(group, repoMap, projectIndex, hostLabelById)
            : undefined
@@ -57,7 +57,7 @@ index ad40b3e8..b50fd986 100644
        appendWorktreeRows(result, repoOf, occurrencePlan, {
          collapsedGroups,
          groupDepth: projectGroupDepth,
-@@ -220,6 +241,9 @@ export function appendOrderedGroups(
+@@ -222,6 +243,9 @@ export function appendOrderedGroups(
          hostContextLabelByWorktreeIdentity: mixedWorktreeHostContextLabels,
          folderPairByIdentity: ctx.folderPairByIdentity
        })

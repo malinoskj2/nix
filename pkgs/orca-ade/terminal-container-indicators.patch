@@ -1,5 +1,5 @@
 diff --git a/src/main/daemon/protocol/daemon-stream-events.ts b/src/main/daemon/protocol/daemon-stream-events.ts
-index ce96d09dd1600315040527f7fe1f8486da61d420..df8b9da96fdb378d1247c6bd6bc119a6a3a274d2 100644
+index ce96d09dd..df8b9da96 100644
 --- a/src/main/daemon/protocol/daemon-stream-events.ts
 +++ b/src/main/daemon/protocol/daemon-stream-events.ts
 @@ -55,6 +55,7 @@ export type DataGapEvent = {
@@ -11,7 +11,7 @@ index ce96d09dd1600315040527f7fe1f8486da61d420..df8b9da96fdb378d1247c6bd6bc119a6
    | { kind: 'command-finished'; exitCode: number | null }
    | { kind: 'pr-link'; link: TerminalGitHubPRLink }
 diff --git a/src/main/daemon/transport/stream/daemon-background-transient-facts.ts b/src/main/daemon/transport/stream/daemon-background-transient-facts.ts
-index 5917698ca70569e88f5a49321b4ca8b755e30ef7..aa07f58f6825756c4324795655224aeb0065dd33 100644
+index 5917698ca..aa07f58f6 100644
 --- a/src/main/daemon/transport/stream/daemon-background-transient-facts.ts
 +++ b/src/main/daemon/transport/stream/daemon-background-transient-facts.ts
 @@ -39,6 +39,7 @@ export class BackgroundTransientFactRelay {
@@ -23,7 +23,7 @@ index 5917698ca70569e88f5a49321b4ca8b755e30ef7..aa07f58f6825756c4324795655224aeb
            onCommandFinished: (exitCode) =>
              this.emitFact(sessionId, { kind: 'command-finished', exitCode }),
 diff --git a/src/main/providers/pty/events.ts b/src/main/providers/pty/events.ts
-index 5e3f93fcaf871f48667096748e3674d1dafc957a..7e854d8c767714474b639fa87c9ca353f8ecd776 100644
+index 5e3f93fca..7e854d8c7 100644
 --- a/src/main/providers/pty/events.ts
 +++ b/src/main/providers/pty/events.ts
 @@ -12,6 +12,7 @@ export type PtyDataEvent = {
@@ -36,7 +36,7 @@ index 5e3f93fcaf871f48667096748e3674d1dafc957a..7e854d8c767714474b639fa87c9ca353
    | { kind: 'pr-link'; link: TerminalGitHubPRLink }
 diff --git a/src/main/runtime/terminal/output/nix-terminal-container-facts.test.ts b/src/main/runtime/terminal/output/nix-terminal-container-facts.test.ts
 new file mode 100644
-index 0000000000000000000000000000000000000000..3090be9258981a0b30d58bcd7bf33d03b08b1684
+index 000000000..3090be925
 --- /dev/null
 +++ b/src/main/runtime/terminal/output/nix-terminal-container-facts.test.ts
 @@ -0,0 +1,59 @@
@@ -100,7 +100,7 @@ index 0000000000000000000000000000000000000000..3090be9258981a0b30d58bcd7bf33d03
 +
 +})
 diff --git a/src/main/runtime/terminal/output/terminal-title-tracker.ts b/src/main/runtime/terminal/output/terminal-title-tracker.ts
-index bb07d564e8d5daffab99ae01696dc4a9688c8247..eef71e671f9acf3eccc3dd7daacc7b9f0b9401df 100644
+index bb07d564e..eef71e671 100644
 --- a/src/main/runtime/terminal/output/terminal-title-tracker.ts
 +++ b/src/main/runtime/terminal/output/terminal-title-tracker.ts
 @@ -70,6 +70,9 @@ export abstract class OrcaRuntimeWithGetUnpersistedTrackedTitleForPty extends Or
@@ -114,7 +114,7 @@ index bb07d564e8d5daffab99ae01696dc4a9688c8247..eef71e671f9acf3eccc3dd7daacc7b9f
            const live = this.ptyTitleTrackersByPtyId.get(ptyId)
            const gateKey = this.makeDecorativeTitleGateKey(rawTitle, normalizedTitle)
 diff --git a/src/main/runtime/terminal/output/terminal-transient-facts.ts b/src/main/runtime/terminal/output/terminal-transient-facts.ts
-index c64edf022deb1b4eb09ce45c0662cf3949a4e24c..f0aaf483a509c63345724c50b80bb7c1cc70cf55 100644
+index 1fba314a0..5b89c6097 100644
 --- a/src/main/runtime/terminal/output/terminal-transient-facts.ts
 +++ b/src/main/runtime/terminal/output/terminal-transient-facts.ts
 @@ -93,6 +93,15 @@ export abstract class OrcaRuntimeWithEmitDaemonPtyTransientFact extends OrcaRunt
@@ -133,7 +133,7 @@ index c64edf022deb1b4eb09ce45c0662cf3949a4e24c..f0aaf483a509c63345724c50b80bb7c1
        case 'bell':
          this.recordTerminalSideEffectFact(ptyId, { kind: 'bell' })
          return
-@@ -227,7 +236,8 @@ export abstract class OrcaRuntimeWithEmitDaemonPtyTransientFact extends OrcaRunt
+@@ -228,7 +237,8 @@ export abstract class OrcaRuntimeWithEmitDaemonPtyTransientFact extends OrcaRunt
        recordTitle && (normalizedTitle === null || !isCursorNativeAgentTitle(recordTitle))
          ? recordTitle
          : null
@@ -143,7 +143,7 @@ index c64edf022deb1b4eb09ce45c0662cf3949a4e24c..f0aaf483a509c63345724c50b80bb7c1
        return null
      }
      return {
-@@ -235,11 +245,18 @@ export abstract class OrcaRuntimeWithEmitDaemonPtyTransientFact extends OrcaRunt
+@@ -236,11 +246,18 @@ export abstract class OrcaRuntimeWithEmitDaemonPtyTransientFact extends OrcaRunt
        seq: this.ptyOutputSequenceById.get(ptyId) ?? 0,
        replay: true,
        facts: [
@@ -169,7 +169,7 @@ index c64edf022deb1b4eb09ce45c0662cf3949a4e24c..f0aaf483a509c63345724c50b80bb7c1
      }
 diff --git a/src/renderer/src/components/TerminalContainerBadge.fixture.tsx b/src/renderer/src/components/TerminalContainerBadge.fixture.tsx
 new file mode 100644
-index 0000000000000000000000000000000000000000..5d3e7c8478861c0e00655c8ec062595034df5fd0
+index 000000000..5d3e7c847
 --- /dev/null
 +++ b/src/renderer/src/components/TerminalContainerBadge.fixture.tsx
 @@ -0,0 +1,22 @@
@@ -197,7 +197,7 @@ index 0000000000000000000000000000000000000000..5d3e7c8478861c0e00655c8ec0625950
 +})
 diff --git a/src/renderer/src/components/TerminalContainerBadge.test.tsx b/src/renderer/src/components/TerminalContainerBadge.test.tsx
 new file mode 100644
-index 0000000000000000000000000000000000000000..4dcfc137299ee5034ad915904700ca2156ecf147
+index 000000000..4dcfc1372
 --- /dev/null
 +++ b/src/renderer/src/components/TerminalContainerBadge.test.tsx
 @@ -0,0 +1,76 @@
@@ -279,7 +279,7 @@ index 0000000000000000000000000000000000000000..4dcfc137299ee5034ad915904700ca21
 +})
 diff --git a/src/renderer/src/components/TerminalContainerBadge.tsx b/src/renderer/src/components/TerminalContainerBadge.tsx
 new file mode 100644
-index 0000000000000000000000000000000000000000..da48ec3a04b040dcb1af0bcc29a4663aaa4df94c
+index 000000000..da48ec3a0
 --- /dev/null
 +++ b/src/renderer/src/components/TerminalContainerBadge.tsx
 @@ -0,0 +1,84 @@
@@ -368,7 +368,7 @@ index 0000000000000000000000000000000000000000..da48ec3a04b040dcb1af0bcc29a4663a
 +  return <ContainerBadge names={names} />
 +}
 diff --git a/src/renderer/src/components/dashboard/DashboardAgentRow.tsx b/src/renderer/src/components/dashboard/DashboardAgentRow.tsx
-index 1bec65d264d3740399e2b237d6cead34a073fa26..ebf95052eee1c3e3b0c211909576baa6fef96503 100644
+index 1bec65d26..ebf95052e 100644
 --- a/src/renderer/src/components/dashboard/DashboardAgentRow.tsx
 +++ b/src/renderer/src/components/dashboard/DashboardAgentRow.tsx
 @@ -1,3 +1,4 @@
@@ -385,7 +385,7 @@ index 1bec65d264d3740399e2b237d6cead34a073fa26..ebf95052eee1c3e3b0c211909576baa6
            // Why: title and chip split only what the fixed controls leave, so neither can push out the Send button.
            <span className="flex min-w-0 flex-1 items-center gap-1.5">
 diff --git a/src/renderer/src/components/sidebar/workspace-card/activity/worktree-card-compact-agent-row.tsx b/src/renderer/src/components/sidebar/workspace-card/activity/worktree-card-compact-agent-row.tsx
-index 846c634b5d7c0f65faaa971e3586290155603166..665a8fc5549d4e6da5adc99a7d6faca86989ae0e 100644
+index 48d46bef6..48726f6c7 100644
 --- a/src/renderer/src/components/sidebar/workspace-card/activity/worktree-card-compact-agent-row.tsx
 +++ b/src/renderer/src/components/sidebar/workspace-card/activity/worktree-card-compact-agent-row.tsx
 @@ -1,3 +1,4 @@
@@ -402,7 +402,7 @@ index 846c634b5d7c0f65faaa971e3586290155603166..665a8fc5549d4e6da5adc99a7d6faca8
              <span className="inline-flex shrink-0" title={formatAgentTypeLabel(agent.agentType)}>
                <AgentTypeIcon agentType={agent.agentType} size={13} />
 diff --git a/src/renderer/src/components/tab-bar/terminal-tabs/TerminalSortableTab.tsx b/src/renderer/src/components/tab-bar/terminal-tabs/TerminalSortableTab.tsx
-index 703c0e4a7db516d014c4006501887dbe35ec81f9..a2b4815c7cf35f5a42d2e9121d79adb3ee51bdd6 100644
+index 703c0e4a7..a2b4815c7 100644
 --- a/src/renderer/src/components/tab-bar/terminal-tabs/TerminalSortableTab.tsx
 +++ b/src/renderer/src/components/tab-bar/terminal-tabs/TerminalSortableTab.tsx
 @@ -1,3 +1,4 @@
@@ -422,7 +422,7 @@ index 703c0e4a7db516d014c4006501887dbe35ec81f9..a2b4815c7cf35f5a42d2e9121d79adb3
 +  )
  }
 diff --git a/src/renderer/src/components/tab-bar/terminal-tabs/TerminalTabLeadingIcon.tsx b/src/renderer/src/components/tab-bar/terminal-tabs/TerminalTabLeadingIcon.tsx
-index ff06ba03d11da67630978058259b15e1b294c7ef..31029ef544f015d628b7486c46fc3398f87f0bb9 100644
+index ff06ba03d..31029ef54 100644
 --- a/src/renderer/src/components/tab-bar/terminal-tabs/TerminalTabLeadingIcon.tsx
 +++ b/src/renderer/src/components/tab-bar/terminal-tabs/TerminalTabLeadingIcon.tsx
 @@ -1,3 +1,5 @@
@@ -451,7 +451,7 @@ index ff06ba03d11da67630978058259b15e1b294c7ef..31029ef544f015d628b7486c46fc3398
    activityStatus,
    shell,
 diff --git a/src/renderer/src/components/terminal-pane/pty-transport/output/terminal-side-effect-facts-handler.ts b/src/renderer/src/components/terminal-pane/pty-transport/output/terminal-side-effect-facts-handler.ts
-index 3d2d6a5a9d4e1b79d5389358e2834888ae7e4273..4f1866b2ef76a66524048137975684e2df82c274 100644
+index c13db1c2d..498480895 100644
 --- a/src/renderer/src/components/terminal-pane/pty-transport/output/terminal-side-effect-facts-handler.ts
 +++ b/src/renderer/src/components/terminal-pane/pty-transport/output/terminal-side-effect-facts-handler.ts
 @@ -1,3 +1,4 @@
@@ -459,20 +459,20 @@ index 3d2d6a5a9d4e1b79d5389358e2834888ae7e4273..4f1866b2ef76a66524048137975684e2
  /** One fact consumer per local-main/SSH PTY, mounted or parked. Never-consumed PTYs drop attention facts; recently unregistered consumers alone open a bounded handoff buffer. */
  import type { AgentIdleEdgeMeta } from '../../../../../../shared/terminal/output/terminal-output-side-effects'
  import type { GlobalSettings } from '../../../../../../shared/settings/global-settings-types'
-@@ -234,6 +235,7 @@ function drainHandoffFactBuffer(ptyId: string, entry: ConsumerEntry): void {
- }
- 
- export function dispatchTerminalSideEffectBatch(batch: TerminalSideEffectBatch): void {
-+  observeTerminalContainers(batch)
-   const entry = consumersByPtyId.get(batch.ptyId)
-   if (!entry) {
-     bufferHandoffFactBatch(batch)
-@@ -251,7 +253,16 @@ function ensureSideEffectChannelSubscription(): void {
+@@ -238,6 +239,7 @@ export function dispatchTerminalSideEffectBatches(
+   batches: readonly TerminalSideEffectBatch[]
+ ): void {
+   applyBatches(batches, (batch) => {
++    observeTerminalContainers(batch)
+     const entry = consumersByPtyId.get(batch.ptyId)
+     if (!entry) {
+       bufferSideEffectHandoffBatch(batch)
+@@ -270,7 +272,16 @@ function ensureSideEffectChannelSubscription(): void {
    if (typeof onSideEffect !== 'function') {
      return
    }
--  channelUnsubscribe = onSideEffect(dispatchTerminalSideEffectBatch)
-+  const unsubscribeFacts = onSideEffect(dispatchTerminalSideEffectBatch)
+-  channelUnsubscribe = onSideEffect(enqueueTerminalSideEffectBatch)
++  const unsubscribeFacts = onSideEffect(enqueueTerminalSideEffectBatch)
 +  const unsubscribeExit = window.api.pty.onExit?.(({ id }) => forgetTerminalContainer(id))
 +  const unsubscribeSpawn = window.api.pty.onSpawned?.(({ id }) =>
 +    beginTerminalContainerTracking(id)
@@ -485,7 +485,7 @@ index 3d2d6a5a9d4e1b79d5389358e2834888ae7e4273..4f1866b2ef76a66524048137975684e2
  }
  
  export type TerminalSideEffectFactConsumerOptions = {
-@@ -281,6 +292,7 @@ export function registerTerminalSideEffectFactConsumer(
+@@ -305,6 +316,7 @@ export function registerTerminalSideEffectFactConsumer(
          .then((batch) => {
            // Slow replay applies only while this registration remains current.
            if (batch && consumersByPtyId.get(options.ptyId) === entry) {
@@ -494,7 +494,7 @@ index 3d2d6a5a9d4e1b79d5389358e2834888ae7e4273..4f1866b2ef76a66524048137975684e2
            }
          })
 diff --git a/src/renderer/src/components/terminal-pane/titles/TerminalPaneHeaderOverlay.tsx b/src/renderer/src/components/terminal-pane/titles/TerminalPaneHeaderOverlay.tsx
-index 57983c3147219c275f7c9789f7087d4c30e557b5..dfcf331474009ed88d38f1474e5172b8276bd478 100644
+index 57983c314..dfcf33147 100644
 --- a/src/renderer/src/components/terminal-pane/titles/TerminalPaneHeaderOverlay.tsx
 +++ b/src/renderer/src/components/terminal-pane/titles/TerminalPaneHeaderOverlay.tsx
 @@ -1,3 +1,4 @@
@@ -512,7 +512,7 @@ index 57983c3147219c275f7c9789f7087d4c30e557b5..dfcf331474009ed88d38f1474e5172b8
                    className="pane-title-drag-handle"
 diff --git a/src/renderer/src/lib/terminal-container-state.test.ts b/src/renderer/src/lib/terminal-container-state.test.ts
 new file mode 100644
-index 0000000000000000000000000000000000000000..c2fec4f541a7dd93c904e80cfe34af046c11bb27
+index 000000000..c2fec4f54
 --- /dev/null
 +++ b/src/renderer/src/lib/terminal-container-state.test.ts
 @@ -0,0 +1,36 @@
@@ -554,7 +554,7 @@ index 0000000000000000000000000000000000000000..c2fec4f541a7dd93c904e80cfe34af04
 +})
 diff --git a/src/renderer/src/lib/terminal-container-state.ts b/src/renderer/src/lib/terminal-container-state.ts
 new file mode 100644
-index 0000000000000000000000000000000000000000..836bd5e4f052d3b55b30001a339f0e7c08ac8d8f
+index 000000000..836bd5e4f
 --- /dev/null
 +++ b/src/renderer/src/lib/terminal-container-state.ts
 @@ -0,0 +1,47 @@
@@ -607,7 +607,7 @@ index 0000000000000000000000000000000000000000..836bd5e4f052d3b55b30001a339f0e7c
 +}
 diff --git a/src/shared/terminal/output/terminal-container-relay.test.ts b/src/shared/terminal/output/terminal-container-relay.test.ts
 new file mode 100644
-index 0000000000000000000000000000000000000000..41c4b11cc3a0fd690c963a74c1196776b1d9c4c9
+index 000000000..41c4b11cc
 --- /dev/null
 +++ b/src/shared/terminal/output/terminal-container-relay.test.ts
 @@ -0,0 +1,19 @@
@@ -632,7 +632,7 @@ index 0000000000000000000000000000000000000000..41c4b11cc3a0fd690c963a74c1196776
 +})
 diff --git a/src/shared/terminal/output/terminal-container-report.test.ts b/src/shared/terminal/output/terminal-container-report.test.ts
 new file mode 100644
-index 0000000000000000000000000000000000000000..06abfcd19375e809654c69356f9d73e5f087ef14
+index 000000000..06abfcd19
 --- /dev/null
 +++ b/src/shared/terminal/output/terminal-container-report.test.ts
 @@ -0,0 +1,68 @@
@@ -706,7 +706,7 @@ index 0000000000000000000000000000000000000000..06abfcd19375e809654c69356f9d73e5
 +})
 diff --git a/src/shared/terminal/output/terminal-container-report.ts b/src/shared/terminal/output/terminal-container-report.ts
 new file mode 100644
-index 0000000000000000000000000000000000000000..fad421dbb3a3708e5115c861e42250eb75a66415
+index 000000000..fad421dbb
 --- /dev/null
 +++ b/src/shared/terminal/output/terminal-container-report.ts
 @@ -0,0 +1,81 @@
@@ -792,7 +792,7 @@ index 0000000000000000000000000000000000000000..fad421dbb3a3708e5115c861e42250eb
 +  }
 +}
 diff --git a/src/shared/terminal/output/terminal-output-side-effects.ts b/src/shared/terminal/output/terminal-output-side-effects.ts
-index 55234d967ab60f1cde7fc785b7a98daf83dc23f1..0a71ae51d6475f10e8104f1dbedfbd04a6c104d0 100644
+index 8c11fb476..5abcdae87 100644
 --- a/src/shared/terminal/output/terminal-output-side-effects.ts
 +++ b/src/shared/terminal/output/terminal-output-side-effects.ts
 @@ -16,6 +16,7 @@ import {
@@ -803,7 +803,7 @@ index 55234d967ab60f1cde7fc785b7a98daf83dc23f1..0a71ae51d6475f10e8104f1dbedfbd04
  import type { ProgramActivityChange } from '../../agent-status/transport/agent-status-osc'
  
  import { placeProgramActivityAmongTitles } from '../../program-status/title-activity-order'
-@@ -49,6 +50,7 @@ type TerminalTitleTrackerChunkOptions = {
+@@ -53,6 +54,7 @@ type TerminalTitleTrackerChunkOptions = {
  }
  
  export type TerminalTitleTrackerCallbacks = {
@@ -811,7 +811,7 @@ index 55234d967ab60f1cde7fc785b7a98daf83dc23f1..0a71ae51d6475f10e8104f1dbedfbd04
    /** Fired once per observed OSC title, in byte order — including the synthesized cleared title when the stale-working timer fires. */
    onTitle?: (normalizedTitle: string, rawTitle: string, meta?: TerminalTitleFactMeta) => void
    onAgentBecameIdle?: (title: string, meta?: AgentIdleEdgeMeta) => void
-@@ -71,6 +73,8 @@ export type TerminalTitleTrackerCallbacks = {
+@@ -75,6 +77,8 @@ export type TerminalTitleTrackerCallbacks = {
  }
  
  export type TerminalTitleTracker = {
@@ -820,7 +820,7 @@ index 55234d967ab60f1cde7fc785b7a98daf83dc23f1..0a71ae51d6475f10e8104f1dbedfbd04
    /** Feed one raw PTY chunk; titles are applied synchronously in byte order. */
    handleChunk: (data: string, options?: TerminalTitleTrackerChunkOptions) => void
    /** Parse fabricated spinner title/BEL frames statelessly so they cannot corrupt real cross-chunk escapes. */
-@@ -97,6 +101,15 @@ export function createTerminalTitleTracker(
+@@ -101,6 +105,15 @@ export function createTerminalTitleTracker(
    callbacks: TerminalTitleTrackerCallbacks,
    options: { initialTitle?: string } = {}
  ): TerminalTitleTracker {
@@ -836,7 +836,7 @@ index 55234d967ab60f1cde7fc785b7a98daf83dc23f1..0a71ae51d6475f10e8104f1dbedfbd04
    const {
      onTitle,
      onAgentBecameIdle,
-@@ -177,6 +190,9 @@ export function createTerminalTitleTracker(
+@@ -181,6 +194,9 @@ export function createTerminalTitleTracker(
    }
  
    function handleChunk(data: string, options: TerminalTitleTrackerChunkOptions = {}): void {
@@ -845,8 +845,8 @@ index 55234d967ab60f1cde7fc785b7a98daf83dc23f1..0a71ae51d6475f10e8104f1dbedfbd04
 +    }
      const titleScanData = options.titleScanData ?? data
      // Why: hot path — scan for the OSC introducer once and share it with the bell detector's fast-path gate.
-     const containsOscIntroducer = data.includes('\x1b]')
-@@ -281,6 +297,8 @@ export function createTerminalTitleTracker(
+     const containsOscIntroducer = options.containsOscIntroducer ?? data.includes('\x1b]')
+@@ -287,6 +303,8 @@ export function createTerminalTitleTracker(
    }
  
    return {
@@ -855,7 +855,7 @@ index 55234d967ab60f1cde7fc785b7a98daf83dc23f1..0a71ae51d6475f10e8104f1dbedfbd04
      handleChunk,
      applySyntheticTitleFrame,
      endProgramActivity: () => applyProgramActivity(null),
-@@ -306,6 +324,7 @@ export function createTerminalTitleTracker(
+@@ -312,6 +330,7 @@ export function createTerminalTitleTracker(
          return
        }
        transientFactScanningSuppressed = suppressed
@@ -864,7 +864,7 @@ index 55234d967ab60f1cde7fc785b7a98daf83dc23f1..0a71ae51d6475f10e8104f1dbedfbd04
          // Cross-chunk carry predates the gapped span; reset it so stale state can't swallow real bells or mint phantom facts.
          bellDetector?.reset()
 diff --git a/src/shared/terminal/output/terminal-side-effect-facts.ts b/src/shared/terminal/output/terminal-side-effect-facts.ts
-index 1cf45ead986db54660d9fa55a0943f5e97cf41f1..098d271c15c664eb40558f9e8539f0967b56f4f2 100644
+index 1cf45ead9..098d271c1 100644
 --- a/src/shared/terminal/output/terminal-side-effect-facts.ts
 +++ b/src/shared/terminal/output/terminal-side-effect-facts.ts
 @@ -8,6 +8,7 @@ import type { TerminalGitHubPRLink } from '../links/terminal-github-pr-link-dete

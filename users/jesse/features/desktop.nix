@@ -38,6 +38,7 @@ let
       windowMaterial = "translucent";
       # A child branch fast-forwarded into local main reads as unchanged, not merged.
       workspaceCleanupPolicy = {
+        botWorkspaces.enabled = false;
         merged.enabled = true;
         unchanged = {
           enabled = true;

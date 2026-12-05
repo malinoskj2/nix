@@ -1,5 +1,5 @@
 diff --git a/src/cli/bots/bot.ts b/src/cli/bots/bot.ts
-index ef92d92661a466565d99157df94b234b0250e8fa..7741906c1186eba761ee683dc6c07e2bac388c21 100644
+index 78597ac10..fdd672fef 100644
 --- a/src/cli/bots/bot.ts
 +++ b/src/cli/bots/bot.ts
 @@ -130,6 +130,7 @@ export const BOT_HANDLERS: Record<string, CommandHandler> = {
@@ -11,7 +11,7 @@ index ef92d92661a466565d99157df94b234b0250e8fa..7741906c1186eba761ee683dc6c07e2b
          text,
          chat: getOptionalStringFlag(flags, 'chat'),
 diff --git a/src/cli/specs/bot.ts b/src/cli/specs/bot.ts
-index 5612fd21b3fa87930fbcc5ec6de19d08602bcb3f..e30d1c2345c39bdc9669b3d59196c7f4a0caf395 100644
+index 0d109413a..f39c3d878 100644
 --- a/src/cli/specs/bot.ts
 +++ b/src/cli/specs/bot.ts
 @@ -35,10 +35,10 @@ export const BOT_COMMAND_SPECS: CommandSpec[] = [
@@ -29,37 +29,37 @@ index 5612fd21b3fa87930fbcc5ec6de19d08602bcb3f..e30d1c2345c39bdc9669b3d59196c7f4
    },
    {
 diff --git a/src/main/bots/bot-chat-session.ts b/src/main/bots/bot-chat-session.ts
-index ac63136d955b0e58bd45d1b4a5823d9257e4c304..103c9a69dbbb5ec9265a15097ae0ef52965ff79c 100644
+index cce394773..8f83570a8 100644
 --- a/src/main/bots/bot-chat-session.ts
 +++ b/src/main/bots/bot-chat-session.ts
-@@ -20,6 +20,7 @@ import { getStructuredAgentSessionHost } from '../native-chat/agent-session-wire
- import type { OrcaRuntimeService } from '../runtime/orca-runtime'
+@@ -19,6 +19,7 @@ import { botStructuredHost, requireStructuredHost } from './bot-structured-host'
+ export { requireStructuredHost } from './bot-structured-host'
  import {
    sendAgentTurn,
 +  type AgentTurnDelivery,
    type StructuredAgentTurnHost,
    type StructuredSessionTurnOutcome
  } from '../runtime/orchestration/turn-delivery/send-agent-turn'
-@@ -163,7 +164,8 @@ export function botChatSessions(deps: BotChatDependencies) {
+@@ -152,7 +153,8 @@ export function botChatSessions(deps: BotChatDependencies) {
      text: string,
      from?: BotChatSender,
      run?: BotRunFields,
--    operationId?: string
-+    operationId?: string,
+-    requestedOperationId?: string
++    requestedOperationId?: string,
 +    delivery: AgentTurnDelivery = 'queue'
    ): Promise<Delivered> => {
      const sender =
        from === 'bot-created' || from === 'card-answer'
-@@ -184,7 +186,7 @@ export function botChatSessions(deps: BotChatDependencies) {
+@@ -175,7 +177,7 @@ export function botChatSessions(deps: BotChatDependencies) {
          ...(from ? {} : { personsMessage: true }),
-         operationId: operationId ?? run?.messageId ?? mintAgentSessionOperationId(Date.now()),
+         operationId,
          expectedRuntimeFence: host.deps.store.requireWritableRecord(sessionId).lease.runtimeFence,
--        delivery: 'queue'
-+        delivery
-       }
-     })
-     return { sessionId, outcome, fingerprint: agentSessionSendBodyFingerprint(sessionId, body) }
-@@ -220,10 +222,11 @@ export function botChatSessions(deps: BotChatDependencies) {
+-        delivery: 'queue',
++        delivery,
+         // Asked again once a mutation queued ahead of it lets the send run.
+         ...(run?.beforeDelivery ? { beforeRun: () => assertBotRunWanted(run) } : {}),
+         ...botRunAdmission(run, () => assertBotRunWanted(run), sessionId, operationId, body)
+@@ -214,10 +216,11 @@ export function botChatSessions(deps: BotChatDependencies) {
      text: string,
      from?: BotChatSender,
      run?: BotRunFields,
@@ -73,7 +73,7 @@ index ac63136d955b0e58bd45d1b4a5823d9257e4c304..103c9a69dbbb5ec9265a15097ae0ef52
      )
  
    /** As `sendToChat`, into another of the bot's chats the caller already checked takes mail. */
-@@ -233,10 +236,11 @@ export function botChatSessions(deps: BotChatDependencies) {
+@@ -227,10 +230,11 @@ export function botChatSessions(deps: BotChatDependencies) {
      text: string,
      run?: BotRunFields,
      from?: BotChatSender,
@@ -86,10 +86,10 @@ index ac63136d955b0e58bd45d1b4a5823d9257e4c304..103c9a69dbbb5ec9265a15097ae0ef52
 +      deliver(host, admitting, botId, sessionId, text, from, run, operationId, delivery)
      )
  
-   return { ensure, reset, withChat, sendToChat: send, sendToSession }
+   /** An owner's card answer into `sessionId`, or into the Chat; `sending` runs as the host's send starts. */
 diff --git a/src/main/bots/desktop-bot-auto-steer.test.ts b/src/main/bots/desktop-bot-auto-steer.test.ts
 new file mode 100644
-index 00000000..40938171
+index 000000000..40938171a
 --- /dev/null
 +++ b/src/main/bots/desktop-bot-auto-steer.test.ts
 @@ -0,0 +1,97 @@
@@ -191,7 +191,7 @@ index 00000000..40938171
 +  })
 +})
 diff --git a/src/main/runtime/agent-session/launch/nix-bot-host-launch.test.ts b/src/main/runtime/agent-session/launch/nix-bot-host-launch.test.ts
-index a1b2b92565b1d86bd75f1f2817fb1988f40565d7..1b259231fb6ddb2700c8cfd2eba35c0271e0c238 100644
+index a1b2b9256..1b259231f 100644
 --- a/src/main/runtime/agent-session/launch/nix-bot-host-launch.test.ts
 +++ b/src/main/runtime/agent-session/launch/nix-bot-host-launch.test.ts
 @@ -103,7 +103,7 @@ it('gives the Claude command resolver the session location', async () => {
@@ -204,7 +204,7 @@ index a1b2b92565b1d86bd75f1f2817fb1988f40565d7..1b259231fb6ddb2700c8cfd2eba35c02
          'claude',
          nixBotCommandSettings('claude', options?.location, bots, {
 diff --git a/src/main/runtime/rpc/methods/bots-desktop-chat.ts b/src/main/runtime/rpc/methods/bots-desktop-chat.ts
-index be92b676b073ed72d76e072a9ceb6bf27b5ba3d1..fd3119c97c8660a0bfbdc319d5aa0d248f49e203 100644
+index be92b676b..fd3119c97 100644
 --- a/src/main/runtime/rpc/methods/bots-desktop-chat.ts
 +++ b/src/main/runtime/rpc/methods/bots-desktop-chat.ts
 @@ -11,7 +11,7 @@ export const BOT_DESKTOP_CHAT_METHOD = defineMethod({
@@ -245,7 +245,7 @@ index be92b676b073ed72d76e072a9ceb6bf27b5ba3d1..fd3119c97c8660a0bfbdc319d5aa0d24
      )
    }
 diff --git a/src/main/runtime/rpc/methods/nix-desktop-bot.test.ts b/src/main/runtime/rpc/methods/nix-desktop-bot.test.ts
-index ab92aa5c090dcc28aa690424b177362085c62f40..4472000f54debe36632c8633ec4e81ac6e7881bb 100644
+index ab92aa5c0..4472000f5 100644
 --- a/src/main/runtime/rpc/methods/nix-desktop-bot.test.ts
 +++ b/src/main/runtime/rpc/methods/nix-desktop-bot.test.ts
 @@ -31,5 +31,5 @@ it('delivers unscoped desktop text as an owner turn in the shared Home Chat with
@@ -256,7 +256,7 @@ index ab92aa5c090dcc28aa690424b177362085c62f40..4472000f54debe36632c8633ec4e81ac
 +  expect(send).toHaveBeenCalledWith(bot.id, '[tohru-desktop:voice]\nHello', undefined, undefined, operationId, 'queue')
  })
 diff --git a/src/shared/rpc-contract/bots-params.ts b/src/shared/rpc-contract/bots-params.ts
-index df41671026bb4814b55c7c14408842926dd0b5bc..5b895e211d56485e35601dbe8e8079269ae40d0f 100644
+index 24c74ffa6..239df8cbd 100644
 --- a/src/shared/rpc-contract/bots-params.ts
 +++ b/src/shared/rpc-contract/bots-params.ts
 @@ -64,6 +64,7 @@ export const BotChatsSeen = lazyZodSchema(() =>

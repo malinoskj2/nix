@@ -1,25 +1,16 @@
-diff --git a/mobile/src/tasks/MobileTasksScreen.tsx b/mobile/src/tasks/MobileTasksScreen.tsx
-index ddc0fc37b7..b8b819cbf9 100644
---- a/mobile/src/tasks/MobileTasksScreen.tsx
-+++ b/mobile/src/tasks/MobileTasksScreen.tsx
-@@ -73,5 +73,5 @@ export function MobileTasksScreen() {
-   const stage34 = useMobileTasksPickerProjection(stage33)
-   const stage35 = useMobileTasksProviderViewProjection(stage34)
-   const stage36 = useMobileTasksConnectionPresentation(stage35)
--  return MobileTasksLegacySurface({ model: stage36 })
-+  return <MobileTasksLegacySurface model={stage36} />
- }
 diff --git a/mobile/scripts/mobile-tasks-web-startup.test.ts b/mobile/scripts/mobile-tasks-web-startup.test.ts
 new file mode 100644
-index 00000000..ec92048b
+index 000000000..9f331ecb7
 --- /dev/null
 +++ b/mobile/scripts/mobile-tasks-web-startup.test.ts
-@@ -0,0 +1,123 @@
+@@ -0,0 +1,139 @@
 +// @vitest-environment happy-dom
++import { existsSync, readFileSync } from 'node:fs'
 +import { readFile } from 'node:fs/promises'
 +import { registerHooks } from 'node:module'
 +import { join } from 'node:path'
-+import { pathToFileURL } from 'node:url'
++import { fileURLToPath, pathToFileURL } from 'node:url'
++import { brotliDecompressSync } from 'node:zlib'
 +import { describe, expect, it, vi } from 'vitest'
 +import type { OrcaBridgePageChannel } from '../src/mobile-web-shell/bridge/page-lifecycle/orca-bridge-page-channel'
 +import {
@@ -115,6 +106,20 @@ index 00000000..ec92048b
 +        return url.startsWith(bundleUrl)
 +          ? { url, format: 'module', shortCircuit: true }
 +          : next(url, context)
++      },
++      load(url, context, next) {
++        if (url.startsWith(bundleUrl)) {
++          const compressedPath = `${fileURLToPath(url)}.br`
++          if (existsSync(compressedPath)) {
++            // The desktop inflates this asset when serving the uncompressed module URL.
++            return {
++              format: 'module',
++              source: brotliDecompressSync(readFileSync(compressedPath)),
++              shortCircuit: true
++            }
++          }
++        }
++        return next(url, context)
 +      }
 +    })
 +    vi.stubGlobal('orcaBridge', channel)
