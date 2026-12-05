@@ -9,8 +9,9 @@ keys (no include, extension, hook, filter, helper, program or command), its
 remotes and submodules use https, ssh or scp-style URLs, submodules set only
 url and a boolean active, and its hooks directory holds only
 the *.sample files git init writes. The same holds for every directory under
-.git/modules, and for the git directory of every submodule the index records:
-those may also set core.worktree, inside the repository. A submodule's .git
+.git/modules, and for the git directory of every submodule an index records,
+nested submodules included: those may also set core.worktree, inside the
+repository. No git directory borrows objects through alternates. A submodule's .git
 file must point into .git/modules, no symlink may lead to a submodule, and
 nothing under .git/modules is a symlink. Otherwise print each problem and
 exit 1. Exit 2 on usage errors. The config is parsed, never evaluated.
@@ -32,6 +33,10 @@ esac
   exit 2
 }
 
+# Only the repository on disk decides: no index, git directory or config from the environment.
+for name in "${!GIT_@}"; do
+  unset "$name"
+done
 problems=()
 problem() { problems+=("$*"); }
 # A traversal that fails must never read as an empty, safe directory.
@@ -58,7 +63,7 @@ allowed+='|push\.(autosetupremote|default)|user\.(name|email))$'
 module_allowed='^core\.worktree$'
 host='[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?'
 user='[A-Za-z0-9._][A-Za-z0-9._-]*'
-url_re="^(https://([^/@[:space:]]+@)?$host(:[0-9]+)?/|ssh://($user@)?$host(:[0-9]+)?/|$user@$host:)[^[:space:]]+$"
+url_re="^(https://([A-Za-z0-9._~+:-]+@)?$host(:[0-9]+)?/|ssh://($user@)?$host(:[0-9]+)?/|$user@$host:)[^[:space:][:cntrl:]]+$"
 
 # Inside the repository's working tree, outside .git, and reached without a symlink.
 inside_worktree() {
@@ -69,17 +74,19 @@ inside_worktree() {
 }
 
 check_config() {
-  local config=$1 extra=${2:-} entries entry key value
+  local config=$1 extra=${2:-} entries=() entry key value err
   if [[ -L $config || (-e $config && ! -f $config) ]]; then
     problem "$config is not a regular file"
     return 0
   fi
   [[ -f $config ]] || return 0
-  if ! entries=$(GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null git config --file "$config" --no-includes --list -z 2>&1 | tr '\0' '\036'); then
-    problem "$config does not parse: ${entries//$'\036'/ }"
+  mapfile -d '' entries < <(GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null git config --file "$config" --no-includes --list -z 2>/dev/null)
+  if ! wait $!; then
+    err=$(GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null git config --file "$config" --no-includes --list 2>&1 >/dev/null) || true
+    problem "$config does not parse: ${err//$'\n'/ }"
     return 0
   fi
-  while IFS= read -r -d $'\036' entry; do
+  for entry in "${entries[@]}"; do
     key=${entry%%$'\n'*}
     value=${entry#*$'\n'}
     [[ $entry == *$'\n'* ]] || value=
@@ -93,7 +100,7 @@ check_config() {
       [[ $value == /* ]] || value=$(dirname -- "$config")/$value
       inside_worktree "$value" || problem "$config sets core.worktree outside $root"
     fi
-  done <<<"$entries"
+  done
 }
 
 # Git runs a hook by its path, so a hooks directory it cannot list must not pass as empty.
@@ -109,9 +116,20 @@ check_hooks() {
   fi
 }
 
+# Git reads objects through these from anywhere, including other repositories on the host.
+check_alternates() {
+  local file
+  for file in "$1/objects/info/alternates" "$1/objects/info/http-alternates"; do
+    if [[ -e $file || -L $file ]]; then
+      problem "$file borrows objects from elsewhere"
+    fi
+  done
+}
+
 check_git_dir() {
   local dir=$1
   [[ -e $dir/commondir || -L $dir/commondir ]] && problem "$dir/commondir redirects the git directory"
+  check_alternates "$dir"
   check_config "$dir/config" "$module_allowed"
   check_hooks "$dir/hooks"
 }
@@ -132,6 +150,7 @@ check_git_dir_tree() {
 
 check_config "$git_dir/config"
 check_hooks "$git_dir/hooks"
+check_alternates "$git_dir"
 
 modules=$git_dir/modules
 if [[ -L $modules || (-e $modules && ! -d $modules) ]]; then
@@ -140,23 +159,29 @@ elif [[ -d $modules ]]; then
   check_git_dir_tree "$modules"
 fi
 
-# Git status and diff run Git inside every submodule the index records, with that
-# submodule's own config. The index is only read once the config is known to be safe.
-if ! ((${#problems[@]})); then
+# Git status and diff run Git inside every submodule an index records, with that
+# submodule's own config, and so on down. An index is only read once every config is
+# known to be safe.
+check_gitlinks() {
+  local dir=$1 worktree=$2 depth=$3 gitlinks=() gitlink path dot_git line target lexical real
+  if ((depth > 8)); then
+    problem "submodules under $worktree nest too deeply"
+    return 0
+  fi
   mapfile -d '' gitlinks < <(
-    GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null git --git-dir="$git_dir" --work-tree="$root" \
+    GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null git --git-dir="$dir" --work-tree="$worktree" \
       -c core.fsmonitor=false -c core.hooksPath=/dev/null -c core.untrackedCache=false \
       ls-files --stage -z
   )
-  wait $! || cannot_scan "the index of $git_dir"
+  wait $! || cannot_scan "the index of $dir"
   for gitlink in "${gitlinks[@]}"; do
     [[ $gitlink == 160000\ * ]] || continue
-    path=${gitlink#*$'\t'}
-    inside_worktree "$root/$path" || {
+    path=$worktree/${gitlink#*$'\t'}
+    inside_worktree "$path" || {
       problem "submodule $path is reached through a symlink"
       continue
     }
-    dot_git=$root/$path/.git
+    dot_git=$path/.git
     if [[ -L $dot_git ]]; then
       problem "$dot_git is a symlink"
     elif [[ -f $dot_git ]]; then
@@ -164,19 +189,23 @@ if ! ((${#problems[@]})); then
       [[ -r $dot_git ]] || cannot_scan "$dot_git"
       IFS= read -r line <"$dot_git" || [[ -n $line ]] || cannot_scan "$dot_git"
       target=${line#gitdir: }
-      [[ $target == /* ]] || target=$root/$path/$target
+      [[ $target == /* ]] || target=$path/$target
       lexical=$(realpath -m -s -- "$target") || cannot_scan "$dot_git"
       real=$(realpath -m -- "$target") || cannot_scan "$dot_git"
       if [[ $lexical != "$real" || $lexical != "$root/.git/modules/"* ]]; then
         problem "$dot_git points outside $root/.git/modules"
+      elif [[ -d $lexical ]]; then
+        check_gitlinks "$lexical" "$path" $((depth + 1))
       fi
     elif [[ -d $dot_git ]]; then
       check_git_dir_tree "$dot_git"
+      ((${#problems[@]})) || check_gitlinks "$dot_git" "$path" $((depth + 1))
     elif [[ -e $dot_git ]]; then
       problem "$dot_git is not a file or directory"
     fi
   done
-fi
+}
+((${#problems[@]})) || check_gitlinks "$git_dir" "$root" 0
 
 if ((${#problems[@]})); then
   printf 'git-repo-guard: %s\n' "${problems[@]}" >&2

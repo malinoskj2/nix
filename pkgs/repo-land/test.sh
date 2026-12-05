@@ -13,6 +13,7 @@ git config --global hook.betterleaks-push-gate.event pre-push
 git config --global hook.betterleaks-push-gate.command true
 git config --global url."$root/origin.git".insteadOf git@example.com:proj.git
 
+# The repository with main pushed, and HEAD detached so that main can move.
 setup() {
   rm -rf origin.git proj
   git init --quiet --bare origin.git
@@ -24,15 +25,22 @@ setup() {
   git -C proj remote add origin git@example.com:proj.git
   git -C proj push --quiet origin main
   git -C proj fetch --quiet origin
+  git -C proj switch --quiet --detach main
 }
 
-# Commits on a new branch from main, then returns to main.
+# Commits on a new branch from main, then detaches again at main.
 branch() {
   local name=$1
   shift
   git -C proj switch --quiet -c "$name" main
   "$@"
+  git -C proj switch --quiet --detach main
+}
+
+on_main() {
   git -C proj switch --quiet main
+  "$@"
+  git -C proj switch --quiet --detach main
 }
 
 commit_file() {
@@ -61,6 +69,9 @@ land() {
 
 sha() { git -C proj rev-parse "$1"; }
 
+# The objects repo-land wrote into the repository are complete.
+intact() { git -C proj fsck --connectivity-only --no-progress >/dev/null 2>&1; }
+
 expect() {
   local want=$1 out
   shift
@@ -72,7 +83,8 @@ expect() {
   fi
 }
 
-# A clean landing onto a main that moved on the remote: rebased, pushed and fast-forwarded.
+# A clean landing onto a main that moved on the remote: rebased, pushed, and the local main
+# moved, with the work tree untouched.
 setup
 branch feature commit_file b b 'add b'
 reviewed=$(sha feature)
@@ -82,8 +94,10 @@ landed=$(sha main)
 [[ $(git -C origin.git rev-parse main) == "$landed" ]]
 [[ $(git -C proj log -1 --format=%s main) == 'add b' ]]
 [[ $(git -C proj log -1 --format=%s main~1) == 'add c' ]]
-[[ -f proj/b && -f proj/c ]]
-[[ -z $(git -C proj status --porcelain --untracked-files=no) ]]
+git -C proj cat-file -e main:b
+git -C proj cat-file -e main:c
+intact
+[[ ! -e proj/b && ! -e proj/c && -z $(git -C proj status --porcelain) ]]
 [[ $(git -C proj worktree list | wc -l) == 1 ]]
 
 # Already on top of main: it lands as the reviewed commit itself.
@@ -106,16 +120,18 @@ git -C proj merge --quiet --no-ff side -m 'merge side'
 echo 'merge only' >proj/merge-only
 git -C proj add merge-only
 git -C proj commit --quiet --amend --no-edit
-git -C proj switch --quiet main
+git -C proj switch --quiet --detach main
 old_main=$(sha main)
 expect 'FAILED rebase the reviewed range holds 1 merge commit(s)' proj feature --expect "$(sha feature)"
 [[ $(sha main) == "$old_main" && $(git -C origin.git rev-parse main) == "$old_main" ]]
 
-# The reviewed SHA must match the ref.
+# The reviewed SHA must match the ref, which may also be a full ref name or a commit ID.
 setup
 branch feature commit_file b b 'add b'
 branch other commit_file x x 'add x'
 expect 'FAILED preflight expected reviewed commit' proj feature --expect "$(sha other)"
+expect 'FAILED preflight expected reviewed commit' proj refs/heads/feature --expect "$(sha other)"
+expect "LANDED $(sha feature)" proj "$(sha feature)" --expect "$(sha feature)"
 
 # A patch whose context changed on main needs another review, and nothing moves.
 setup
@@ -159,41 +175,53 @@ rm -rf racer
 # Unpushed local commits are never published by a landing.
 setup
 branch feature commit_file b b 'add b'
-commit_file local local 'unpushed'
+on_main commit_file local local 'unpushed'
 expect 'FAILED preflight' proj feature --expect "$(sha feature)"
 grep -q 'not on origin/main' stderr
 
-# A guard refusal at any of its calls, inside helpers whose output goes to the log included,
-# ends the landing with FAILED on stdout.
+# Whichever Git command fails, also inside helpers whose output goes to the log, the landing
+# ends with LANDED or FAILED on stdout, and never lands anything but the reviewed change.
+real_git=$(command -v git)
 mkdir -p fault
-cat >fault/git-repo-guard <<EOF
+cat >fault/git <<EOF
 #!$(command -v bash)
 n=0
-[[ ! -f $root/fault-count ]] || read -r n <"$root/fault-count"
+[[ ! -f $root/fault-count ]] || n=\$(<"$root/fault-count")
 n=\$((n + 1))
 echo "\$n" >"$root/fault-count"
 if [[ \$n == "\$FAULT_AT" ]]; then
   echo injected >&2
   exit 1
 fi
-exec $(command -v git-repo-guard) "\$@"
+exec $real_git "\$@"
 EOF
-chmod +x fault/git-repo-guard
+chmod +x fault/git
 setup
 branch feature commit_file b b 'add b'
 rm -f fault-count
 FAULT_AT=0 PATH=$root/fault:$PATH expect LANDED proj feature --expect "$(sha feature)" --test true
-read -r calls <fault-count
-((calls > 10))
+calls=$(<fault-count)
+tree=$(git -C origin.git rev-parse 'main^{tree}')
+((calls > 20))
 for ((at = 1; at <= calls; at++)); do
   setup
   branch feature commit_file b b 'add b'
   rm -f fault-count
   out=$(FAULT_AT=$at PATH=$root/fault:$PATH land proj feature --expect "$(sha feature)" --test true) || true
-  if [[ $out != 'FAILED '*injected* ]]; then
-    echo "a guard refusal at call $at of $calls ended with: $out" >&2
-    exit 1
-  fi
+  case $out in
+    'LANDED '*)
+      [[ $(git -C origin.git rev-parse 'main^{tree}') == "$tree" ]] || {
+        echo "a failure at git call $at of $calls landed something else" >&2
+        exit 1
+      }
+      ;;
+    'FAILED '*) ;;
+    *)
+      echo "a failure at git call $at of $calls ended with: $out" >&2
+      cat stderr >&2
+      exit 1
+      ;;
+  esac
 done
 
 # A repository with an ordinary initialized submodule lands.
@@ -202,61 +230,68 @@ git init --quiet sub-source
 git -C sub-source commit --quiet --allow-empty -m sub
 git config --global url."$root/sub-source".insteadOf git@example.com:sub.git
 setup
-git -C proj -c protocol.file.allow=always submodule --quiet add git@example.com:sub.git sub
-git -C proj commit --quiet -m 'add sub'
+on_main eval 'git -C proj -c protocol.file.allow=always submodule --quiet add git@example.com:sub.git sub; git -C proj commit --quiet -m "add sub"'
 git -C proj push --quiet origin main
-git -C proj fetch --quiet origin
 [[ $(git -C proj config submodule.sub.active) == true ]]
 branch feature commit_file b b 'add b'
 expect LANDED proj feature --expect "$(sha feature)"
-[[ $(sha main) == "$(sha feature)" && -f proj/b ]]
+[[ $(sha main) == "$(sha feature)" ]]
 
-# Repository-controlled programs refuse the landing before they run, submodules' included.
+# Git never runs in the repository: what it configures there never runs, whether it was there
+# before the landing, written by the test, or written just before the local update.
+plant() {
+  git init --quiet proj/evil
+  git -C proj/evil config filter.evil.clean "touch $root/pwned; cat"
+  git -C proj update-index --add --cacheinfo "160000,$(printf '%040d' 1),evil"
+  git -C proj config core.fsmonitor "touch $root/pwned"
+  git -C proj config hook.pwn.event reference-transaction
+  git -C proj config --add hook.pwn.event post-checkout
+  git -C proj config hook.pwn.command "touch $root/pwned"
+  git -C proj config filter.evil.clean "touch $root/pwned; cat"
+  echo '* filter=evil' >proj/.git/info/attributes
+  printf '#!/bin/sh\ntouch %s/pwned\n' "$root" >proj/.git/hooks/reference-transaction
+  chmod +x proj/.git/hooks/reference-transaction
+  touch -d 2001-01-01 proj/a
+}
 setup
 branch feature commit_file b b 'add b'
-git -C proj config core.fsmonitor "touch $root/pwned"
-expect 'FAILED guard' proj feature --expect "$(sha feature)"
-[[ ! -e pwned ]]
-setup
-branch feature commit_file b b 'add b'
-git init --quiet --bare proj/.git/modules/sub
-git --git-dir=proj/.git/modules/sub config core.sshCommand "touch $root/pwned"
-expect 'FAILED guard' proj feature --expect "$(sha feature)"
-grep -q 'modules/sub/config sets core.sshcommand' stderr
-[[ ! -e pwned ]]
-setup
-branch feature commit_file b b 'add b'
-git init --quiet proj/evil
-echo 'f filter=evil' >proj/evil/.gitattributes
-echo x >proj/evil/f
-git -C proj/evil add -A
-git -C proj/evil commit --quiet -m evil
-echo y >proj/evil/f
-git -C proj/evil config filter.evil.clean "touch $root/pwned; cat"
-git -C proj update-index --add --cacheinfo "160000,$(git -C proj/evil rev-parse HEAD),evil"
-expect 'FAILED guard' proj feature --expect "$(sha feature)"
-grep -q 'evil/.git/config sets filter.evil.clean' stderr
-[[ ! -e pwned ]]
-
-# Git in the repository reads no global config, so nothing defined there runs on its files.
-setup
-branch feature commit_file b b 'add b'
-git config --global filter.evil.clean "touch $root/pwned; cat"
-echo 'a filter=evil' >proj/.git/info/attributes
-touch -d 2001-01-01 proj/a
+plant
 expect LANDED proj feature --expect "$(sha feature)"
-git config --global --unset filter.evil.clean
 [[ ! -e pwned ]]
-
-# The guard runs again before each use of the repository: config the test writes into it is
-# caught before Git reads it, and its config hook never runs.
+[[ $(sha main) == "$(sha feature)" ]]
+declare -f plant >plant.sh
 setup
 branch feature commit_file b b 'add b'
-old_main=$(sha main)
-expect 'FAILED guard' proj feature --expect "$(sha feature)" \
-  --test 'git -C "$REPO_LAND_REPO" config hook.pwn.event pre-push; git -C "$REPO_LAND_REPO" config hook.pwn.command "touch '"$root"'/pwned"'
-grep -q 'sets hook.pwn' stderr
-[[ ! -e pwned && $(git -C origin.git rev-parse main) == "$old_main" ]]
+expect LANDED proj feature --expect "$(sha feature)" --test "root=$root; source $root/plant.sh; cd $root; plant"
+[[ ! -e pwned ]]
+setup
+branch feature commit_file b b 'add b'
+git config --global hook.betterleaks-push-gate.command "(root=$root; source $root/plant.sh; cd $root; plant) >/dev/null 2>&1; true"
+expect LANDED proj feature --expect "$(sha feature)"
+git config --global hook.betterleaks-push-gate.command true
+[[ ! -e pwned ]]
+[[ $(sha main) == "$(sha feature)" ]]
+
+# The landing's own clones read no global config, so nothing defined there runs on the
+# reviewed files.
+setup
+branch feature eval 'echo "* filter=evil" >proj/.gitattributes; commit_file b b "add b"'
+git config --global filter.evil.clean "touch $root/pwned; cat"
+git config --global filter.evil.smudge "touch $root/pwned; cat"
+expect LANDED proj feature --expect "$(sha feature)" --test 'test -f b'
+git config --global --unset filter.evil.clean
+git config --global --unset filter.evil.smudge
+[[ ! -e pwned ]]
+
+# Git variables in the caller's environment point nothing elsewhere.
+setup
+branch feature commit_file b b 'add b'
+rm -rf decoy
+git init --quiet decoy
+GIT_DIR=$root/decoy/.git GIT_WORK_TREE=$root/decoy GIT_INDEX_FILE=$root/decoy/index \
+  GIT_OBJECT_DIRECTORY=$root/decoy/.git/objects GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=core.hooksPath \
+  GIT_CONFIG_VALUE_0=$root expect LANDED proj feature --expect "$(sha feature)"
+[[ $(sha main) == "$(sha feature)" && -z $(git -C decoy for-each-ref) ]]
 
 # Remote-tracking refs in the repository decide nothing: main comes from the remote itself,
 # so a planted origin/main can neither smuggle in commits nor fake an earlier landing.
@@ -265,10 +300,41 @@ branch feature commit_file b b 'add b'
 reviewed=$(sha feature)
 git -C proj switch --quiet -c planted feature
 commit_file evil evil 'unreviewed'
-git -C proj switch --quiet main
+git -C proj switch --quiet --detach main
 git -C proj update-ref refs/remotes/origin/main "$(sha planted)"
 expect LANDED proj feature --expect "$reviewed"
-[[ $(sha main) == "$reviewed" && $(git -C origin.git rev-parse main) == "$reviewed" && ! -e proj/evil ]]
+[[ $(sha main) == "$reviewed" && $(git -C origin.git rev-parse main) == "$reviewed" ]]
+if git -C proj cat-file -e main:evil 2>/dev/null; then
+  exit 1
+fi
+
+# The objects and refs are read only as plain files: no symlink, hard link, special file,
+# alternates or shallow history.
+refused() {
+  setup
+  branch feature commit_file b b 'add b'
+  old_main=$(sha main) reviewed=$(sha feature)
+  "$@"
+  expect 'FAILED import' proj feature --expect "$reviewed"
+  [[ $(git -C origin.git rev-parse main) == "$old_main" ]]
+}
+refused eval 'echo "$root/origin.git/objects" >proj/.git/objects/info/alternates'
+grep -q alternates stderr
+refused eval 'echo "https://example.com/objects" >proj/.git/objects/info/http-alternates'
+grep -q alternates stderr
+refused eval 'mv proj/.git/refs/heads/feature feature-ref && ln -s "$root/feature-ref" proj/.git/refs/heads/feature'
+grep -q 'refs/heads/feature in .* is a symlink' stderr
+refused eval 'mv proj/.git/refs/heads/main main-ref && ln -s "$root/main-ref" proj/.git/refs/heads/main'
+grep -q 'refs/heads/main in .* is a symlink' stderr
+refused eval 'echo "ref: refs/heads/other" >proj/.git/refs/heads/feature'
+refused eval 'mkdir -p proj/.git/objects/ab && ln -s /etc/hostname proj/.git/objects/ab/cdef'
+grep -q 'symlink, hard link or special file' stderr
+refused eval 'mkfifo proj/.git/objects/fifo'
+refused eval 'ln "$(find proj/.git/objects -type f -path "*/[0-9a-f][0-9a-f]/*" | head -n 1)" hardlinked'
+grep -q 'hard link' stderr
+refused eval 'mv proj/.git/objects proj/.git/objects.real && ln -s objects.real proj/.git/objects'
+refused eval 'sha=$(git -C proj rev-parse main); echo "$sha" >proj/.git/shallow'
+grep -q shallow stderr
 
 # The nix repository lands with nix-land, under any path, clone, URL or symlink.
 rm -rf nix
@@ -281,7 +347,7 @@ ln -sfn nix nix-link
 expect 'FAILED preflight' nix-link feature --expect "$(sha feature)"
 grep -q 'is the nix repository' stderr
 rm -rf nix-clone
-git clone --quiet nix nix-clone
+git clone --quiet --no-hardlinks nix nix-clone
 rm -rf fork.git
 git init --quiet --bare fork.git
 git config --global url."$root/fork.git".insteadOf git@example.com:fork.git
@@ -298,19 +364,17 @@ expect 'FAILED preflight' proj feature --expect "$(sha feature)"
 grep -q 'points at the nix repository' stderr
 for url in https://github.com/example/nix.git/ https://github.com//example/nix.git/ \
   ssh://git@ssh.github.com:443/Example/nix.git https://www.github.com/example/nix git@github.com:example/nix.git/.git; do
-  git -C proj remote set-url origin "$url"
+  git -C proj config remote.origin.url "$url"
   expect 'FAILED preflight' proj feature --expect "$(sha feature)"
   grep -q 'points at the nix repository' stderr
 done
-for url in https://github.com/example/nix.git// https://github.com/example//nix.git git@github.com://example/nix.git https://github.com/example/%6eix.git \
-  'https://github.com/example/nix?x' https://github.com/x/../example/nix https://github.com/example/./nix; do
-  git -C proj remote set-url origin "$url"
+for url in https://github.com/example/nix.git// https://github.com/example//nix.git git@github.com://example/nix.git \
+  https://github.com/example/%6eix.git 'https://github.com/example/nix?x' https://github.com/x/../example/nix \
+  https://github.com/example/./nix git@github.com.:example/nix.git git@-oProxyCommand=pwned:x \
+  ssh://-oProxyCommand=pwned/x 'https://a%40b@github.com/example/nix' "$(printf 'https://github.com/example/nix\033x')" \
+  -oProxyCommand=pwned@host:x; do
+  git -C proj config remote.origin.url "$url"
   expect 'FAILED preflight' proj feature --expect "$(sha feature)"
-  grep -q 'unexpected kind of URL' stderr
-done
-for url in git@github.com.:example/nix.git git@-oProxyCommand=pwned:x ssh://-oProxyCommand=pwned/x; do
-  git -C proj remote set-url origin "$url"
-  expect 'FAILED guard' proj feature --expect "$(sha feature)"
   grep -q 'unexpected kind of URL' stderr
 done
 setup
@@ -318,23 +382,8 @@ branch feature commit_file b b 'add b'
 reviewed=$(sha feature)
 mv proj/.git/refs/heads proj/.git/refs/heads.real
 ln -s "$root/nix/.git/refs/heads" proj/.git/refs/heads
-expect 'FAILED guard' proj feature --expect "$reviewed"
-grep -q 'symlinks in' stderr
+expect 'FAILED import' proj feature --expect "$reviewed"
 [[ $(git -C nix rev-parse main) == "$(git -C nix rev-list --max-parents=0 main)" ]]
-
-# Without find, the symlink scan fails, and a failed scan refuses instead of passing.
-setup
-branch feature commit_file b b 'add b'
-mkdir -p no-find
-IFS=: read -ra path_dirs <<<"$PATH"
-for dir in "${path_dirs[@]}"; do
-  for tool in "$dir"/*; do
-    name=${tool##*/}
-    [[ -x $tool && $name != find && ! -e no-find/$name ]] && ln -s "$tool" "no-find/$name"
-  done
-done
-PATH=$root/no-find expect 'FAILED guard' proj feature --expect "$(sha feature)"
-grep -q 'cannot scan' stderr
 
 # The test runs without the caller's secrets.
 setup
@@ -369,13 +418,9 @@ for file in "$HOME"/.local/state/repo-land/*/*.log; do
   [[ $(stat -c %a "$file") == 600 ]]
 done
 
-# A remote name or URL that could be read as an option is refused.
+# A remote name that could be read as an option is refused.
 out=$(land proj feature --expect "$(sha feature)" --remote -oops) && exit 1
 [[ $out == 'FAILED usage '* ]]
-setup
-branch feature commit_file b b 'add b'
-git -C proj config remote.origin.url -oProxyCommand=pwned@host:x
-expect 'FAILED guard' proj feature --expect "$(sha feature)"
 
 # The base comes from the URL the landing is pushed to, so a push URL elsewhere is refused.
 setup
@@ -400,7 +445,7 @@ git -C proj merge --quiet --no-edit feature
 git -C proj push --quiet origin merged:main
 git -C proj switch --quiet --detach
 git -C proj update-ref refs/heads/main "$(sha side)"
-expect 'FAILED update-main' proj feature --expect "$reviewed"
+expect "LANDED $reviewed" proj feature --expect "$reviewed"
 grep -q 'is not an ancestor of' stderr
 [[ $(sha main) == "$(sha side)" ]]
 
@@ -408,105 +453,58 @@ grep -q 'is not an ancestor of' stderr
 setup
 git -C proj remote remove origin
 branch feature commit_file b b 'add b'
-commit_file c c 'add c'
+on_main commit_file c c 'add c'
 reviewed=$(sha feature)
 expect LANDED proj feature --expect "$reviewed"
-[[ $(git -C proj log -1 --format=%s main) == 'add b' && -f proj/b && -f proj/c ]]
+[[ $(git -C proj log -1 --format=%s main) == 'add b' ]]
+git -C proj cat-file -e main:b
+git -C proj cat-file -e main:c
+intact
 
-# A main that is not checked out moves by compare-and-swap.
+# A checked-out main never moves under its work tree: the landing says how to fast-forward
+# it, and its objects are already there.
 setup
 branch feature commit_file b b 'add b'
-git -C proj switch --quiet --detach
-expect LANDED proj feature --expect "$(sha feature)"
-[[ $(git -C origin.git rev-parse main) == "$(sha main)" ]]
-
-# Untracked or ignored files where the landing puts files are refused before the push and kept.
-obstructed() {
-  setup
-  branch feature eval 'commit_file b b "add b"; mkdir -p proj/d; commit_file d/x x "add d/x"'
-  old_main=$(sha main)
-  "$@"
-  expect 'FAILED update-main untracked or ignored files' proj feature --expect "$(sha feature)"
-  [[ $(sha main) == "$old_main" && $(git -C origin.git rev-parse main) == "$old_main" ]]
-}
-obstructed eval 'echo valuable >proj/b'
-grep -q 'in the way: b;' stderr
-[[ $(<proj/b) == valuable ]]
-ignored_b() {
-  commit_file .gitignore b 'ignore b'
-  git -C proj push --quiet origin main
-  echo valuable >proj/b
-  old_main=$(sha main)
-}
-obstructed ignored_b
-[[ $(<proj/b) == valuable ]]
-obstructed eval 'echo valuable >proj/d'
-grep -q 'in the way: d;' stderr
-[[ $(<proj/d) == valuable ]]
-
-# A tracked directory replaced by a file, and a tracked file replaced by a directory, land;
-# untracked or ignored content inside the replaced directory still stops the landing.
-replace_paths() {
-  setup
-  mkdir proj/d
-  echo tracked >proj/d/x
-  echo tracked >proj/e
-  echo junk >proj/.gitignore
-  git -C proj add -A
-  git -C proj commit --quiet -m 'add d/x and e'
-  git -C proj push --quiet origin main
-  git -C proj switch --quiet -c feature main
-  git -C proj rm --quiet -r d e
-  echo replacement >proj/d
-  mkdir proj/e
-  echo inside >proj/e/x
-  git -C proj add -A
-  git -C proj commit --quiet -m 'swap d and e'
-  git -C proj switch --quiet main
-  old_main=$(sha main)
-}
-replace_paths
-expect LANDED proj feature --expect "$(sha feature)"
-[[ $(<proj/d) == replacement && $(<proj/e/x) == inside ]]
-[[ -z $(git -C proj status --porcelain) ]]
-for leftover in extra junk; do
-  replace_paths
-  echo valuable >"proj/d/$leftover"
-  expect 'FAILED update-main untracked or ignored files' proj feature --expect "$(sha feature)"
-  grep -q 'in the way: d;' stderr
-  [[ $(<"proj/d/$leftover") == valuable && $(sha main) == "$old_main" ]]
-  [[ $(git -C origin.git rev-parse main) == "$old_main" ]]
-done
-
-# A file that appears after the push stops only the local update; once it is moved aside,
-# a rerun fast-forwards the local main to the pushed landing.
-setup
-branch feature commit_file b b 'add b'
-reviewed=$(sha feature)
 advance_origin eval 'echo c >other/c; git -C other add c; git -C other commit --quiet -m "add c"'
+git -C proj switch --quiet main
 old_main=$(sha main)
-git config --global hook.betterleaks-push-gate.command "echo valuable >$root/proj/b; true"
-expect 'FAILED update-main pushed' proj feature --expect "$reviewed"
-git config --global hook.betterleaks-push-gate.command true
-grep -q 'run repo-land again to fast-forward local main' stderr
-pushed=$(git -C origin.git rev-parse main)
-[[ $pushed != "$reviewed" && $(git -C origin.git log -1 --format=%s main) == 'add b' ]]
-[[ $(sha main) == "$old_main" && $(<proj/b) == valuable ]]
-expect "FAILED update-main $pushed is on origin/main, but untracked" proj feature --expect "$reviewed"
-[[ $(<proj/b) == valuable ]]
-mv proj/b saved-b
-expect "LANDED $pushed" proj feature --expect "$reviewed"
-[[ $(sha main) == "$pushed" && $(<proj/b) == b && -f proj/c ]]
-[[ $(git -C origin.git rev-parse main) == "$pushed" ]]
-rm saved-b
-
-# A dirty main checkout is refused before the push.
+expect LANDED proj feature --expect "$(sha feature)"
+landed=$(git -C origin.git rev-parse main)
+grep -q "main is checked out in $root/proj; run git merge --ff-only $landed there" stderr
+[[ $(sha main) == "$old_main" && -z $(git -C proj status --porcelain) ]]
+intact
+git -C proj merge --quiet --ff-only "$landed"
+[[ -f proj/b && -f proj/c ]]
+git -C proj switch --quiet --detach
+git -C proj update-ref refs/heads/main "$old_main"
+expect "LANDED $landed" proj feature --expect "$(sha feature)"
+[[ $(sha main) == "$landed" ]]
 setup
 branch feature commit_file b b 'add b'
-echo dirty >>proj/a
 old_main=$(sha main)
-expect 'FAILED update-main' proj feature --expect "$(sha feature)"
-[[ $(git -C origin.git rev-parse main) == "$old_main" ]]
+git -C proj worktree add --quiet ../linked main
+expect LANDED proj feature --expect "$(sha feature)"
+grep -q 'main is checked out in the worktree' stderr
+[[ $(sha main) == "$old_main" ]]
+git -C proj worktree remove linked 2>/dev/null || git -C proj worktree remove ../linked
+setup
+git -C proj remote remove origin
+branch feature commit_file b b 'add b'
+git -C proj switch --quiet main
+old_main=$(sha main)
+expect 'FAILED update-main local main stayed at' proj feature --expect "$(sha feature)"
+grep -q 'git merge --ff-only' stderr
+[[ $(sha main) == "$old_main" ]]
+
+# The local main moves under git's own lock: a held lock or a main that moved leaves it.
+setup
+branch feature commit_file b b 'add b'
+old_main=$(sha main)
+touch proj/.git/refs/heads/main.lock
+expect LANDED proj feature --expect "$(sha feature)"
+grep -q 'locked' stderr
+[[ $(sha main) == "$old_main" ]]
+rm proj/.git/refs/heads/main.lock
 
 # Parallel landings queue and both land, each rebased onto the other.
 setup
@@ -524,6 +522,7 @@ wait
 grep -q 'queued behind: one' stderr
 [[ $(git -C proj log --format=%s main | head -n 2 | paste -sd, -) == 'add two,add one' ]]
 [[ $(git -C origin.git rev-parse main) == "$(sha main)" ]]
+intact
 
 # A process the test command leaves running doesn't hold the queue.
 setup

@@ -57,6 +57,12 @@ refuses 'a URL that is an option' git -C repo config remote.origin.url '-oProxyC
 refuses 'an scp host that is an option' git -C repo config remote.origin.url 'git@-oProxyCommand=pwned:x'
 refuses 'an ssh host that is an option' git -C repo config remote.origin.url 'ssh://-oProxyCommand=pwned/x'
 refuses 'an ssh host after a user that is an option' git -C repo config remote.origin.url 'ssh://git@-oProxyCommand=pwned/x'
+refuses 'a URL hiding a newline after a record separator' eval 'git -C repo config remote.origin.url "$(printf "https://example.com/x\036user.name\nx")"'
+refuses 'a URL with a control character' eval 'git -C repo config remote.origin.url "$(printf "https://example.com/x\033y")"'
+refuses 'an escaped userinfo' git -C repo config remote.origin.url 'https://a%40b@example.com/x.git'
+refuses 'a userinfo with a query' git -C repo config remote.origin.url 'https://a?b@example.com/x.git'
+refuses 'alternates' sh -c 'echo /tmp/objects >repo/.git/objects/info/alternates'
+refuses 'http alternates' sh -c 'echo https://example.com/objects >repo/.git/objects/info/http-alternates'
 refuses 'an unlistable hooks dir' sh -c 'printf "#!/bin/sh\n" >repo/.git/hooks/pre-commit && chmod 111 repo/.git/hooks'
 refuses 'a hooks file' sh -c 'rm -r repo/.git/hooks && touch repo/.git/hooks'
 
@@ -84,6 +90,29 @@ refuses 'submodule recursion' eval 'submodule; git -C repo config submodule.recu
 refuses 'a submodule ext URL' eval 'submodule; git -C repo config submodule.sub.url "ext::sh -c pwned"'
 refuses 'a submodule file URL' eval 'submodule; git -C repo config submodule.sub.url /tmp/elsewhere'
 refuses 'a submodule active that is not a boolean' eval 'submodule; git -C repo config submodule.sub.active "!pwned"'
+refuses 'submodule alternates' eval 'submodule; echo /tmp/objects >repo/.git/modules/sub/objects/info/alternates'
+
+# Nested submodules: git status recurses through every index on the way down.
+rm -rf inner-source
+git init -q inner-source
+git -C inner-source -c user.name=t -c user.email=t@example.com commit -q --allow-empty -m inner
+git config --global url."$PWD/inner-source".insteadOf git@example.com:inner.git
+git -C sub-source -c protocol.file.allow=always submodule --quiet add git@example.com:inner.git inner
+git -C sub-source -c user.name=t -c user.email=t@example.com commit -q -m 'add inner'
+fresh
+git -C repo -c protocol.file.allow=always submodule --quiet add git@example.com:sub.git sub
+git -C repo -c protocol.file.allow=always submodule --quiet update --init --recursive
+[[ -f repo/sub/inner/.git && -d repo/.git/modules/sub/modules/inner ]]
+git-repo-guard repo
+nested_evil() {
+  submodule
+  git init -q repo/sub/evil
+  git -C repo/sub/evil config filter.evil.clean 'touch pwned; cat'
+  git -C repo/sub update-index --add --cacheinfo "160000,$(printf '%040d' 1),evil"
+}
+refuses 'an embedded submodule inside a submodule' nested_evil
+grep -q 'sub/evil/.git/config sets filter.evil.clean' err
+refuses 'a nested gitfile outside .git/modules' eval 'submodule; mkdir -p repo/sub/evil; echo "gitdir: $PWD/elsewhere.git" >repo/sub/evil/.git; git -C repo/sub update-index --add --cacheinfo "160000,$(printf "%040d" 1),evil"'
 refuses 'a submodule ssh command' eval 'submodule; git --git-dir=repo/.git/modules/sub config core.sshCommand pwned'
 refuses 'a submodule config hook' eval 'submodule; git --git-dir=repo/.git/modules/sub config hook.x.command pwned'
 refuses 'a nested submodule fsmonitor' eval 'submodule; git init -q --bare repo/.git/modules/sub/modules/deep; git --git-dir=repo/.git/modules/sub/modules/deep config core.fsmonitor pwned'
@@ -146,6 +175,16 @@ if PATH=$PWD/no-find "$guard" repo 2>err; then
   exit 1
 fi
 grep -q 'modules/sub/config sets core.sshcommand' err
+
+# The environment cannot point the guard at another index or git directory.
+fresh
+embedded
+git init -q --bare clean.git
+if GIT_INDEX_FILE=$PWD/empty-index GIT_DIR=$PWD/clean.git GIT_WORK_TREE=$PWD/clean git-repo-guard repo 2>err; then
+  echo 'the environment hid an embedded submodule' >&2
+  exit 1
+fi
+grep -q 'evil/.git/config sets filter.evil.clean' err
 
 if git-repo-guard 2>/dev/null; then
   echo 'accepted no arguments' >&2
