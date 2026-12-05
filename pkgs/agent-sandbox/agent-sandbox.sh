@@ -63,6 +63,8 @@ fi
 data=${XDG_DATA_HOME:-$HOME/.local/share}/agent-sandbox
 sandbox_home=$data/home
 steam_state_root=$data/steam-workspaces
+# shellcheck source=/dev/null
+source "$AGENT_SANDBOX_CLAUDE_CREDENTIALS_LIB"
 if [[ -n $steam ]]; then
   # shellcheck source=/dev/null
   source "$AGENT_SANDBOX_STEAM_WORKSPACE_LIB"
@@ -249,8 +251,8 @@ seed_if_empty() {
 }
 
 configure_claude() {
-  # A sign-in on the host replaces the sandbox's older, possibly revoked login.
-  copy_if_newer "$HOME/.claude/.credentials.json" "$sandbox_home/.claude/.credentials.json"
+  # agent-sandbox-sync-credentials does the same for running sandboxes.
+  sync_claude_credentials "$HOME/.claude/.credentials.json" "$sandbox_home" "$data/credential-staging"
   # Writable so /effort can save; Home Manager re-merges it on each switch.
   seed_if_empty "$HOME/.claude/settings.json" "$sandbox_home/.claude/settings.json"
 

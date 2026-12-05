@@ -5,6 +5,7 @@ Docker is a stub that records the `docker create` arguments. The read-only parts
 then made unwritable by permissions, which stand in for the mounts, and Git runs in a worktree.
 """
 
+import json
 import os
 from pathlib import Path
 from socket import AF_UNIX, create_server
@@ -12,6 +13,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 
 HERE = Path(__file__).parent
@@ -101,6 +103,7 @@ class LauncherMounts(unittest.TestCase):
             "AGENT_SANDBOX_INSTRUCTIONS": "/dev/null",
             "AGENT_SANDBOX_MOUNT_POINT": str(HERE / "mount-point.mjs"),
             "AGENT_SANDBOX_STEAM_WORKSPACE_LIB": str(HERE / "steam-workspace.sh"),
+            "AGENT_SANDBOX_CLAUDE_CREDENTIALS_LIB": str(HERE / "claude-credentials.sh"),
             "AGENT_SANDBOX_ORCA_PATH": "/usr/bin",
             "AGENT_SANDBOX_ORCA_RELAY": str(bin_dir / "orca-relay"),
             "AGENT_SANDBOX_EGRESS_LIB": str(LAUNCHER.with_name("egress.sh")),
@@ -685,6 +688,109 @@ require('node:module').syncBuiltinESMExports()
         self.assertTrue(all(18080 <= int(url.rsplit(":", 1)[1]) < 47100 for url in fallback))
         held.close()
         self.assertEqual(self.preview_urls("bot:elma"), first)
+
+    def write_credentials(self, path, name, expires_at, mtime):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        hour = 3_600_000
+        oauth = {
+            "accessToken": f"access-{name}",
+            "refreshToken": f"refresh-{name}",
+            "expiresAt": expires_at,
+        }
+        if expires_at:
+            oauth["refreshTokenExpiresAt"] = max(expires_at, 0) + 24 * hour
+        path.write_text(json.dumps({"claudeAiOauth": oauth}))
+        os.utime(path, (mtime, mtime))
+
+    def credentials_case(self, host_expiry, sandbox_expiry, host_newer):
+        now = time.time()
+        host = self.home / ".claude/.credentials.json"
+        sandbox = self.sandbox_home / ".claude/.credentials.json"
+        self.write_credentials(host, "host", host_expiry, now - (60 if host_newer else 3600))
+        self.write_credentials(sandbox, "sandbox", sandbox_expiry, now - (3600 if host_newer else 60))
+        result = self.launch("--codex")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        for token in ("access-", "refresh-"):
+            self.assertNotIn(token, result.stdout + result.stderr)
+        self.assertFalse(sandbox.is_symlink())
+        return json.loads(sandbox.read_text())["claudeAiOauth"]["accessToken"]
+
+    def test_claude_login_follows_a_newer_valid_host_login(self):
+        now = int(time.time() * 1000)
+        self.assertEqual(self.credentials_case(now + 8 * 3_600_000, now + 3_600_000, host_newer=True), "access-host")
+
+    def test_claude_login_replaces_a_newer_failed_sandbox_refresh(self):
+        now = int(time.time() * 1000)
+        self.assertEqual(self.credentials_case(now + 8 * 3_600_000, 0, host_newer=False), "access-host")
+
+    def test_claude_login_keeps_a_sandbox_login_that_expires_later(self):
+        now = int(time.time() * 1000)
+        self.assertEqual(self.credentials_case(now + 3_600_000, now + 8 * 3_600_000, host_newer=True), "access-sandbox")
+
+    def test_claude_login_never_copies_an_expired_host_login(self):
+        now = int(time.time() * 1000)
+        self.assertEqual(
+            self.credentials_case(now - 48 * 3_600_000, now + 3_600_000, host_newer=True), "access-sandbox"
+        )
+
+    def test_claude_login_replaces_an_unreadable_sandbox_copy(self):
+        now = int(time.time() * 1000)
+        host = self.home / ".claude/.credentials.json"
+        sandbox = self.sandbox_home / ".claude/.credentials.json"
+        self.write_credentials(host, "host", now + 3_600_000, time.time() - 3600)
+        sandbox.parent.mkdir(parents=True)
+        sandbox.write_text("{not json")
+        self.assertEqual(self.launch("--codex").returncode, 0)
+        self.assertEqual(json.loads(sandbox.read_text())["claudeAiOauth"]["accessToken"], "access-host")
+        self.assertEqual(stat.S_IMODE(sandbox.stat().st_mode), 0o600)
+        self.assertEqual(list((self.home / ".local/share/agent-sandbox/credential-staging").iterdir()), [])
+
+    def test_claude_login_refuses_a_symlinked_sandbox_copy(self):
+        now = int(time.time() * 1000)
+        self.write_credentials(self.home / ".claude/.credentials.json", "host", now + 3_600_000, time.time())
+        alias = self.home / "outside-sandbox"
+        leaf = self.sandbox_home / ".claude/.credentials.json"
+        leaf.parent.mkdir(parents=True)
+        leaf.symlink_to(alias)
+        result = self.launch("--codex")
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertIn(f"refusing symlink {leaf}", result.stderr)
+        self.assertFalse(alias.exists())
+        self.assertFalse((self.log / "docker").exists())
+
+    def test_claude_login_sync_reaches_running_and_steam_sandboxes(self):
+        now = int(time.time() * 1000)
+        data = self.home / ".local/share/agent-sandbox"
+        self.write_credentials(self.home / ".claude/.credentials.json", "host", now + 8 * 3_600_000, time.time() - 3600)
+        shared = data / "home/.claude/.credentials.json"
+        steam = data / "steam-workspaces/abc/home/.claude/.credentials.json"
+        kept = data / "steam-workspaces/def/home/.claude/.credentials.json"
+        self.write_credentials(shared, "shared", 0, time.time())
+        self.write_credentials(steam, "steam", 0, time.time())
+        self.write_credentials(kept, "kept", now + 9 * 3_600_000, time.time())
+        (data / "steam-workspaces/empty/home").mkdir(parents=True)
+        result = subprocess.run(
+            [
+                "bash",
+                "-o",
+                "errexit",
+                "-o",
+                "nounset",
+                "-o",
+                "pipefail",
+                str(HERE / "agent-sandbox-sync-credentials.sh"),
+            ],
+            env=self.env,
+            capture_output=True,
+            text=True,
+            timeout=60,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertNotIn("access-", result.stdout + result.stderr)
+        for path, token in ((shared, "access-host"), (steam, "access-host"), (kept, "access-kept")):
+            with self.subTest(path=path):
+                self.assertEqual(json.loads(path.read_text())["claudeAiOauth"]["accessToken"], token)
+        self.assertFalse((data / "steam-workspaces/empty/home/.claude").exists())
 
     def test_git_within_the_mounts(self):
         _, volumes = self.launched()

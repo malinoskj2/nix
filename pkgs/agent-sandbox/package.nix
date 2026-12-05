@@ -976,6 +976,7 @@ let
     ]
     ++ lib.optional full local-models;
     runtimeEnv = imageEnv // {
+      AGENT_SANDBOX_CLAUDE_CREDENTIALS_LIB = "${./claude-credentials.sh}";
       AGENT_SANDBOX_CODEX = lib.getExe codex;
       AGENT_SANDBOX_EGRESS_LIB = "${./egress.sh}";
       AGENT_SANDBOX_EGRESS_ENV = egressEnv;
@@ -1031,6 +1032,16 @@ let
       systemd
     ];
     text = builtins.readFile ./agent-sandbox-clean.sh;
+  };
+
+  syncCredentials = writeShellApplication {
+    name = "agent-sandbox-sync-credentials";
+    runtimeInputs = [
+      coreutils
+      jq
+    ];
+    runtimeEnv.AGENT_SANDBOX_CLAUDE_CREDENTIALS_LIB = "${./claude-credentials.sh}";
+    text = builtins.readFile ./agent-sandbox-sync-credentials.sh;
   };
 
   killAll = writeShellApplication {
@@ -1107,7 +1118,9 @@ symlinkJoin {
         }
         ''
           cp ${./agent-sandbox.sh} agent-sandbox.sh
+          cp ${./claude-credentials.sh} claude-credentials.sh
           cp ${./agent-sandbox-clean.sh} agent-sandbox-clean.sh
+          cp ${./agent-sandbox-sync-credentials.sh} agent-sandbox-sync-credentials.sh
           cp ${./mount-point.mjs} mount-point.mjs
           cp ${./steam-workspace.sh} steam-workspace.sh
           cp ${./egress.sh} egress.sh
@@ -1204,6 +1217,7 @@ symlinkJoin {
         }
         ''
           cp ${./agent-sandbox.sh} agent-sandbox.sh
+          cp ${./claude-credentials.sh} claude-credentials.sh
           cp ${./mount-point.mjs} mount-point.mjs
           cp ${./egress.sh} egress.sh
           cp ${./test-launcher-opencode.py} test-launcher-opencode.py
@@ -1234,6 +1248,7 @@ symlinkJoin {
     clean
     killAll
     sshProxy
+    syncCredentials
   ]
   ++ lib.optional full unreal.installer;
   meta = {

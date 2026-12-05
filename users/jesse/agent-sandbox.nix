@@ -78,6 +78,31 @@ in
         Install.WantedBy = [ "timers.target" ];
       };
 
+      # Running sandboxes pick up a host sign-in or refresh, and the timer repairs a sandbox
+      # whose own refresh failed after the host's last change.
+      systemd.user.services.agent-sandbox-credentials = {
+        Unit.Description = "Give the agent sandboxes the host's Claude login";
+        Service = {
+          Type = "oneshot";
+          ExecStart = lib.getExe' package "agent-sandbox-sync-credentials";
+        };
+      };
+
+      systemd.user.paths.agent-sandbox-credentials = {
+        Unit.Description = "Watch the host's Claude login for the agent sandboxes";
+        Path.PathChanged = "${config.home.homeDirectory}/.claude/.credentials.json";
+        Install.WantedBy = [ "paths.target" ];
+      };
+
+      systemd.user.timers.agent-sandbox-credentials = {
+        Unit.Description = "Repair the agent sandboxes' Claude logins";
+        Timer = {
+          OnActiveSec = "1min";
+          OnUnitActiveSec = "5min";
+        };
+        Install.WantedBy = [ "timers.target" ];
+      };
+
       # Sandboxes mount this directory, so a running session sees the image a switch installed and
       # sandbox-smoke can say its own is stale.
       xdg.configFile."agent-sandbox/image-tag".text = package.image.imageTag;
