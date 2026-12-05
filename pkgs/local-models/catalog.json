@@ -1699,6 +1699,29 @@
         }
       ]
     },
+    "torchvision-vgg16-imagenet1k-v1": {
+      "enabled": true,
+      "kind": "checkpoint",
+      "store": "media",
+      "dependencies": [],
+      "compatibility": "unverified",
+      "gated": false,
+      "loader": "torchvision.models.vgg16(weights=VGG16_Weights.IMAGENET1K_V1) reads $TORCH_HOME/hub/checkpoints/vgg16-397923af.pth before downloading. Link a writable TORCH_HOME's hub/checkpoints/vgg16-397923af.pth to $MODEL_LOAD_ROOT/torchvision-vgg16-imagenet1k-v1/hub/checkpoints/vgg16-397923af.pth, or set TORCH_HOME to the alias when nothing else in the process writes to the torch hub.",
+      "notes": [
+        "Published by torchvision (BSD-3-Clause code). The ImageNet-1K-trained VGG16 state dict that VGG16_Weights.IMAGENET1K_V1 (also DEFAULT) names; torchvision's filename suffix is the SHA-256 prefix.",
+        "Backbone for LPIPS (VGG) in HY-World 2.0's world_gs_trainer via torchmetrics' LearnedPerceptualImagePatchSimilarity, which builds it even with a zero LPIPS weight. The LPIPS linear-layer weights (lpips_models/vgg.pth in torchmetrics, weights/v0.1/vgg.pth in the lpips package) ship inside those wheels."
+      ],
+      "files": [
+        {
+          "url": "https://download.pytorch.org/models/vgg16-397923af.pth",
+          "path": "vgg16-397923af.pth",
+          "target": "hub/checkpoints/vgg16-397923af.pth",
+          "size": 553433881,
+          "sha256": "397923af8e79cdbb6a7127f12361acd7a2f83e06b05044ddf496e83de57a5bf0",
+          "imports": []
+        }
+      ]
+    },
     "hy-world-2.0": {
       "enabled": true,
       "kind": "pipeline",
@@ -1712,7 +1735,8 @@
         "moge-2-vitl-normal",
         "zim-anything-vitl",
         "grounding-dino-tiny",
-        "dinov2-base-transformers"
+        "dinov2-base-transformers",
+        "torchvision-vgg16-imagenet1k-v1"
       ],
       "compatibility": "unverified",
       "loader": "Run Tencent HY-World 2.0 panorama generation and the five worldgen stages. Pass catalog directories to the pinned runtime in place of its Hub defaults; build the Recast navmesh extension and run the Qwen3-VL endpoint.",
