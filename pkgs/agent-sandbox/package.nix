@@ -2,6 +2,7 @@
   agent-mail,
   agent-vault,
   agent-push,
+  dev-bin,
   media-inspect,
   antigravity-cli,
   at-spi2-core,
@@ -704,6 +705,7 @@ let
       agent-mail.client
       agent-vault
       agent-push.client
+      dev-bin
       media-inspect
       runnerClient
       rust-analyzer
@@ -977,6 +979,7 @@ let
     ++ lib.optional full local-models;
     runtimeEnv = imageEnv // {
       AGENT_SANDBOX_CODEX = lib.getExe codex;
+      AGENT_SANDBOX_DEV_BIN = lib.getExe dev-bin;
       AGENT_SANDBOX_EGRESS_LIB = "${./egress.sh}";
       AGENT_SANDBOX_EGRESS_ENV = egressEnv;
       # The PATH an agent with an Orca hook bridge runs with: the curl shim leads,

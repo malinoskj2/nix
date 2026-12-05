@@ -39,6 +39,7 @@ esac
 exit 0
 """,
     "runner": '#!/bin/sh\nprintf \'%s\\n\' "$@" >"$STUB_LOG/runner"\n',
+    "dev-bin": '#!/bin/sh\nprintf \'%s\\n\' "$@" >"$STUB_LOG/dev-bin"\n',
     "ssh-keygen": """#!/bin/sh
 while [ $# -gt 0 ]; do
   if [ "$1" = -f ]; then touch "$2" "$2.pub"; fi
@@ -97,6 +98,7 @@ class LauncherMounts(unittest.TestCase):
             "AGENT_SANDBOX_TAG": "hash-test",
             "AGENT_SANDBOX_IMAGE": "true",
             "AGENT_SANDBOX_RUNNER": str(bin_dir / "runner"),
+            "AGENT_SANDBOX_DEV_BIN": str(bin_dir / "dev-bin"),
             "AGENT_SANDBOX_SECCOMP": "/dev/null",
             "AGENT_SANDBOX_INSTRUCTIONS": "/dev/null",
             "AGENT_SANDBOX_MOUNT_POINT": str(HERE / "mount-point.mjs"),
@@ -351,6 +353,45 @@ class LauncherMounts(unittest.TestCase):
     def runner_flags(self, name):
         runner = (self.log / "runner").read_text().splitlines()
         return [value for flag, value in zip(runner, runner[1:]) if flag == name]
+
+    def test_dev_bin_is_read_only_with_this_sandboxs_own_install_server(self):
+        dev_bin = self.home / ".local/dev-bin"
+        dev_bin.mkdir(parents=True)
+        argv, volumes = self.launched()
+        self.assertEqual(volumes[str(dev_bin)], (str(dev_bin), True))
+        self.assertGreater(argv.index(f"{dev_bin}:{dev_bin}:ro"), argv.index(f"{self.sandbox_home}:{self.home}"))
+        socket_dir, read_only = volumes["/run/dev-bin"]
+        self.assertTrue(read_only)
+        self.assertTrue(socket_dir.startswith(f"{self.root}/run/agent-sandbox-dev-bin/"))
+        self.assertIn(f"DEV_BIN={dev_bin}", argv)
+        self.assertIn("DEV_BIN_SOCKET=/run/dev-bin/dev-bin.sock", argv)
+        self.assertFalse(Path(socket_dir).exists(), "the launcher removes its socket directory")
+
+        server = (self.log / "dev-bin").read_text().splitlines()
+        self.assertEqual(server[0], "serve")
+
+        def flags(name):
+            return [value for flag, value in zip(server, server[1:]) if flag == name]
+
+        self.assertEqual(flags("--socket"), [f"{socket_dir}/dev-bin.sock"])
+        self.assertEqual(flags("--dir"), [str(dev_bin)])
+        self.assertEqual(flags("--worktree"), [str(self.worktree)])
+        self.assertIn(str(self.home / "orca/workspaces"), flags("--visible"))
+        self.assertNotIn(str(self.home), flags("--visible"))
+        self.assertEqual(flags("--deny")[:2], [str(self.tohru), str(self.chad)])
+
+    def test_dev_bin_is_left_out_when_missing_or_a_symlink(self):
+        _, volumes = self.launched()
+        self.assertNotIn("/run/dev-bin", volumes)
+        self.assertFalse((self.log / "dev-bin").exists())
+        real = self.root / "elsewhere-bin"
+        real.mkdir()
+        (self.home / ".local").mkdir(exist_ok=True)
+        (self.home / ".local/dev-bin").symlink_to(real)
+        argv, volumes = self.launched()
+        self.assertNotIn("/run/dev-bin", volumes)
+        self.assertNotIn(str(self.home / ".local/dev-bin"), volumes)
+        self.assertFalse(any(value.startswith("DEV_BIN") for value in argv))
 
     def test_tohru_and_chad_are_read_only_and_other_bots_writable(self):
         _, volumes = self.launched()

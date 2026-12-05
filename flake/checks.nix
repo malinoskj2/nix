@@ -78,6 +78,7 @@
           agent-mail = self'.packages.agent-mail.tests.mail;
           media-inspect = self'.packages.media-inspect.tests.redaction;
           agent-push = self'.packages.agent-push.tests.push;
+          dev-bin = self'.packages.dev-bin.tests.install;
           betterleaks-allowlist = self'.packages.betterleaks-push-gate.tests.allowlist;
           rust-deny-template =
             pkgs.runCommand "rust-deny-template"

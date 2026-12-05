@@ -132,6 +132,7 @@ if [[ -n $steam && ! -S $gpu_lease_dir/telemetry.sock ]]; then
   exit 2
 fi
 gallery_registry=$HOME/.local/state/media-gallery
+dev_bin=${DEV_BIN:-$HOME/.local/dev-bin}
 # On disk: tmpfs is charged to the slice as shmem, which no OOM kill frees.
 tmp_root=$data/tmp
 container_tmp=$tmp_root/$$
@@ -464,6 +465,14 @@ cleanup() {
   if [[ -n ${runner_dir:-} ]]; then
     rm -f -- "$runner_dir/runner.sock" "$runner_dir/runner.log"
     rmdir -- "$runner_dir" 2>/dev/null || true
+  fi
+  if [[ -n ${dev_bin_pid:-} ]]; then
+    kill "$dev_bin_pid" 2>/dev/null || true
+    wait "$dev_bin_pid" 2>/dev/null || true
+  fi
+  if [[ -n ${dev_bin_socket_dir:-} ]]; then
+    rm -f -- "$dev_bin_socket_dir/dev-bin.sock" "$dev_bin_socket_dir/dev-bin.log"
+    rmdir -- "$dev_bin_socket_dir" 2>/dev/null || true
   fi
   if [[ -n ${orca_relay_pid:-} ]]; then
     kill "$orca_relay_pid" 2>/dev/null || true
@@ -802,6 +811,21 @@ if [[ -e /run/opengl-driver-32 ]]; then
 fi
 
 mount_readonly "$HOME/.config/git"
+# Sandboxes run the tools agents installed but never write them: a host directory on PATH that a
+# sandbox could write would run its code on the host. They install through this sandbox's own
+# dev-bin server, which copies only from its worktree.
+dev_bin_socket_dir=
+if [[ $dev_bin == /* ]] && plain_dir "$dev_bin" && ! protected_mount "$dev_bin"; then
+  mount_readonly "$dev_bin"
+  mkdir -p "$runtime/agent-sandbox-dev-bin"
+  chmod 700 "$runtime/agent-sandbox-dev-bin"
+  dev_bin_socket_dir=$(mktemp -d "$runtime/agent-sandbox-dev-bin/XXXXXXXX")
+  args+=(
+    --env "DEV_BIN=$dev_bin"
+    --env DEV_BIN_SOCKET=/run/dev-bin/dev-bin.sock
+    --volume "$dev_bin_socket_dir:/run/dev-bin:ro"
+  )
+fi
 # Home Manager writes the image tag it installs here, so a session can tell it runs a stale image.
 mount_readonly "$HOME/.config/agent-sandbox" /run/agent-sandbox-host
 mount_readonly "$HOME/.config/last30days/.env"
@@ -950,6 +974,20 @@ fi
   --preview-address "$preview_address" "${egress_runner_args[@]}" \
   --docker-socket "$docker_socket" >"$runner_dir/runner.log" 2>&1 &
 runner_pid=$!
+
+if [[ -n $dev_bin_socket_dir ]]; then
+  dev_bin_args=(--worktree "$workdir")
+  for dir in "${shared[@]}" "$nix_repo"; do
+    dev_bin_args+=(--visible "$dir")
+  done
+  for dir in "${protected_homes[@]}" "$steam_state_root"; do
+    dev_bin_args+=(--deny "$dir")
+  done
+  "$AGENT_SANDBOX_DEV_BIN" serve --socket "$dev_bin_socket_dir/dev-bin.sock" --dir "$dev_bin" \
+    --sandbox "$sandbox_instance" "${dev_bin_args[@]}" --shadow-path "$AGENT_SANDBOX_ORCA_PATH" \
+    >"$dev_bin_socket_dir/dev-bin.log" 2>&1 &
+  dev_bin_pid=$!
+fi
 
 # Sandboxes reach Orca only through this relay, which holds the desktop's token
 # on the host and forwards the runtime methods agents need. The container sees

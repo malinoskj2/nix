@@ -12,6 +12,8 @@ let
   ];
 in
 {
+  imports = [ ../dev-bin.nix ];
+
   home.packages = with pkgs; [
     betterleaks-push-gate.gh
     council

@@ -84,6 +84,7 @@ in
     };
     rules = {
       agent-team = ./rules/agent-team.md;
+      dev-bin = ./rules/dev-bin.md;
       documentation = ./rules/documentation.md;
       git-push = ./rules/git-push.md;
       languages = ./rules/languages.md;
