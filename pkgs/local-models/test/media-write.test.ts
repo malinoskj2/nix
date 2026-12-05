@@ -144,6 +144,23 @@ void test('Strata pack publication honors the reserve and refuses redirected or 
   assert.deepEqual(await readFile(join(target, 'experts.bin')), model)
 })
 
+void test('Basalt packs publish under their own engine and need their own files', async t => {
+  const { f, value, root, media, identifyMount } = await mediaFixture(t)
+  const options = { root, catalog: value, identifyMount }
+  const from = f.sibling('basalt')
+  await write(join(from, 'source.json'), model)
+  const target = join(media, 'generated', 'basalt', 'alpha', 'a'.repeat(64))
+  await assert.rejects(publishPack(options, from, target), /Incomplete Basalt pack/u)
+  await write(join(from, 'model.basalt'), model)
+  await assert.rejects(publishPack(options, from, join(media, 'generated', 'other', 'alpha', 'a'.repeat(64))),
+    /Expected a versioned Strata or Basalt pack/u)
+  await assert.rejects(publishPack(options, from, join(media, 'generated', 'basalt', 'missing', 'a'.repeat(64))),
+    /Expected a versioned Strata or Basalt pack/u)
+  await publishPack(options, from, target)
+  await assert.rejects(publishPack(options, from, target), /Existing Basalt pack preserved/u)
+  assert.deepEqual(await readFile(join(target, 'model.basalt')), model)
+})
+
 void test('the previous verified inode can be reused without reading canonical data again', async t => {
   const { f, value, media, scratch, identifyMount } = await mediaFixture(t)
   const spec = file()

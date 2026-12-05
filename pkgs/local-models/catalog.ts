@@ -122,15 +122,27 @@ export type HubFile = z.infer<typeof hub>
 export type TierConfig = z.infer<typeof cacheTier>
 export type ReferenceSpec = z.infer<typeof reference>
 
-export function generatedPackAlias(catalog: Catalog, path: string): string {
+export const packEngines = { strata: 'Strata', basalt: 'Basalt' } as const
+export type PackEngine = keyof typeof packEngines
+
+export function generatedPack(catalog: Catalog, path: string): { readonly engine: PackEngine; readonly alias: string } {
   const media = catalog.stores?.[catalog.defaultStore ?? '']
   const alias = aliasName.parse(basename(dirname(path)))
   const key = sha256.parse(basename(path))
-  if (media === undefined || path !== join(media, 'generated', 'strata', alias, key) ||
-      catalog.entries[alias]?.cacheTier !== 'scratch') {
-    throw new Error('Expected a versioned Strata pack in the media model store')
+  const engine = basename(dirname(dirname(path)))
+  const source = catalog.entries[alias]
+  // Strata packs keep their model's scratch tier. Basalt converts its checkpoint once, so that may stay on media.
+  if (media === undefined || (engine !== 'strata' && engine !== 'basalt') ||
+      path !== join(media, 'generated', engine, alias, key) || source === undefined ||
+      (engine === 'strata' && source.cacheTier !== 'scratch')) {
+    throw new Error('Expected a versioned Strata or Basalt pack in the media model store')
   }
-  return `strata-pack-${alias}`
+  return { engine, alias }
+}
+
+export function generatedPackAlias(catalog: Catalog, path: string): string {
+  const { engine, alias } = generatedPack(catalog, path)
+  return `${engine}-pack-${alias}`
 }
 
 export function isPackaged(file: ModelFile): file is z.infer<typeof packaged> {
