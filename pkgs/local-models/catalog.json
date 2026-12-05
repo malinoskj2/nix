@@ -399,6 +399,570 @@
         }
       ]
     },
+    "qwen-image-edit-2509": {
+      "enabled": true,
+      "kind": "checkpoint",
+      "store": "media",
+      "dependencies": [],
+      "compatibility": "unverified",
+      "loader": "Diffusers QwenImageEditPlusPipeline.from_pretrained(local_path, torch_dtype=torch.bfloat16, local_files_only=True); for HY-Pano 2.0, pass this alias to HY-World 2.0 hyworld2/panogen/pipeline_with_qwen_image.py --pretrained-model-name-or-path.",
+      "notes": [
+        "Apache-2.0. Complete BF16 Diffusers pipeline: transformer, Qwen2.5-VL text encoder, processor, tokenizer, scheduler and VAE.",
+        "The transformer alone is 40.9 GB, so full residency (the HY-Pano script's .to(\"cuda\")) exceeds a 32 GiB GPU. Use block-level group offload or the qwen-image-edit-2509-nf4 alias."
+      ],
+      "files": [
+        {
+          "repository": "Qwen/Qwen-Image-Edit-2509",
+          "revision": "d3968ef930e841f4c73640fb8afa3b306a78167e",
+          "path": "model_index.json",
+          "target": "model_index.json",
+          "size": 516,
+          "gitSha1": "a2e083f28f4f6c958c08f3882c89038b8f6da872"
+        },
+        {
+          "repository": "Qwen/Qwen-Image-Edit-2509",
+          "revision": "d3968ef930e841f4c73640fb8afa3b306a78167e",
+          "path": "processor/added_tokens.json",
+          "target": "processor/added_tokens.json",
+          "size": 605,
+          "gitSha1": "482ced4679301bf287ebb310bdd1790eb4514232"
+        },
+        {
+          "repository": "Qwen/Qwen-Image-Edit-2509",
+          "revision": "d3968ef930e841f4c73640fb8afa3b306a78167e",
+          "path": "processor/chat_template.jinja",
+          "target": "processor/chat_template.jinja",
+          "size": 1017,
+          "gitSha1": "6c226632394ae7474b0d4b13e15793eac2e21ee9"
+        },
+        {
+          "repository": "Qwen/Qwen-Image-Edit-2509",
+          "revision": "d3968ef930e841f4c73640fb8afa3b306a78167e",
+          "path": "processor/merges.txt",
+          "target": "processor/merges.txt",
+          "size": 1671853,
+          "gitSha1": "31349551d90c7606f325fe0f11bbb8bd5fa0d7c7"
+        },
+        {
+          "repository": "Qwen/Qwen-Image-Edit-2509",
+          "revision": "d3968ef930e841f4c73640fb8afa3b306a78167e",
+          "path": "processor/preprocessor_config.json",
+          "target": "processor/preprocessor_config.json",
+          "size": 788,
+          "gitSha1": "14a710470a1f4f12724cd5ab906671939e28d1b7"
+        },
+        {
+          "repository": "Qwen/Qwen-Image-Edit-2509",
+          "revision": "d3968ef930e841f4c73640fb8afa3b306a78167e",
+          "path": "processor/special_tokens_map.json",
+          "target": "processor/special_tokens_map.json",
+          "size": 613,
+          "gitSha1": "ac23c0aaa2434523c494330aeb79c58395378103"
+        },
+        {
+          "repository": "Qwen/Qwen-Image-Edit-2509",
+          "revision": "d3968ef930e841f4c73640fb8afa3b306a78167e",
+          "path": "processor/tokenizer.json",
+          "target": "processor/tokenizer.json",
+          "size": 11421896,
+          "sha256": "9c5ae00e602b8860cbd784ba82a8aa14e8feecec692e7076590d014d7b7fdafa"
+        },
+        {
+          "repository": "Qwen/Qwen-Image-Edit-2509",
+          "revision": "d3968ef930e841f4c73640fb8afa3b306a78167e",
+          "path": "processor/tokenizer_config.json",
+          "target": "processor/tokenizer_config.json",
+          "size": 4727,
+          "gitSha1": "203eb2267a9b927c93a97b67990818164bf3c692"
+        },
+        {
+          "repository": "Qwen/Qwen-Image-Edit-2509",
+          "revision": "d3968ef930e841f4c73640fb8afa3b306a78167e",
+          "path": "processor/video_preprocessor_config.json",
+          "target": "processor/video_preprocessor_config.json",
+          "size": 904,
+          "gitSha1": "5258b252856504563ff501bbeaf5204ad5d4bc4d"
+        },
+        {
+          "repository": "Qwen/Qwen-Image-Edit-2509",
+          "revision": "d3968ef930e841f4c73640fb8afa3b306a78167e",
+          "path": "processor/vocab.json",
+          "target": "processor/vocab.json",
+          "size": 2776833,
+          "gitSha1": "4783fe10ac3adce15ac8f358ef5462739852c569"
+        },
+        {
+          "repository": "Qwen/Qwen-Image-Edit-2509",
+          "revision": "d3968ef930e841f4c73640fb8afa3b306a78167e",
+          "path": "scheduler/scheduler_config.json",
+          "target": "scheduler/scheduler_config.json",
+          "size": 485,
+          "gitSha1": "f400c338630cdaa261c6575648f374eba547b9c6"
+        },
+        {
+          "repository": "Qwen/Qwen-Image-Edit-2509",
+          "revision": "d3968ef930e841f4c73640fb8afa3b306a78167e",
+          "path": "text_encoder/config.json",
+          "target": "text_encoder/config.json",
+          "size": 3217,
+          "gitSha1": "c510e027e970537f2aa3af60659184b37bbe539a"
+        },
+        {
+          "repository": "Qwen/Qwen-Image-Edit-2509",
+          "revision": "d3968ef930e841f4c73640fb8afa3b306a78167e",
+          "path": "text_encoder/generation_config.json",
+          "target": "text_encoder/generation_config.json",
+          "size": 244,
+          "gitSha1": "37ec5048df72b99bb8c3e9421d2522e39529fd34"
+        },
+        {
+          "repository": "Qwen/Qwen-Image-Edit-2509",
+          "revision": "d3968ef930e841f4c73640fb8afa3b306a78167e",
+          "path": "text_encoder/model-00001-of-00004.safetensors",
+          "target": "text_encoder/model-00001-of-00004.safetensors",
+          "size": 4968243304,
+          "sha256": "d725335e4ea2399be706469e4b8807716a8fa64bd03468252e9f7acf2415fee4"
+        },
+        {
+          "repository": "Qwen/Qwen-Image-Edit-2509",
+          "revision": "d3968ef930e841f4c73640fb8afa3b306a78167e",
+          "path": "text_encoder/model-00002-of-00004.safetensors",
+          "target": "text_encoder/model-00002-of-00004.safetensors",
+          "size": 4991495816,
+          "sha256": "b1830db6908dcc76df3a71492acbcf2b8cac130114cf1f3c2d9edae8de8c6de3"
+        },
+        {
+          "repository": "Qwen/Qwen-Image-Edit-2509",
+          "revision": "d3968ef930e841f4c73640fb8afa3b306a78167e",
+          "path": "text_encoder/model-00003-of-00004.safetensors",
+          "target": "text_encoder/model-00003-of-00004.safetensors",
+          "size": 4932751040,
+          "sha256": "09c1807c6d00d7cab94f7db39d4c02ebb8537225ccde383861ac48db97945aa6"
+        },
+        {
+          "repository": "Qwen/Qwen-Image-Edit-2509",
+          "revision": "d3968ef930e841f4c73640fb8afa3b306a78167e",
+          "path": "text_encoder/model-00004-of-00004.safetensors",
+          "target": "text_encoder/model-00004-of-00004.safetensors",
+          "size": 1691924384,
+          "sha256": "5dd068336d14d45ffb43cef374d286cc6ba9d8741b028f90a7d040d847961f4a"
+        },
+        {
+          "repository": "Qwen/Qwen-Image-Edit-2509",
+          "revision": "d3968ef930e841f4c73640fb8afa3b306a78167e",
+          "path": "text_encoder/model.safetensors.index.json",
+          "target": "text_encoder/model.safetensors.index.json",
+          "size": 57655,
+          "gitSha1": "92b467639266f4aa72a9b5ab73dbdf5a1f936ee4"
+        },
+        {
+          "repository": "Qwen/Qwen-Image-Edit-2509",
+          "revision": "d3968ef930e841f4c73640fb8afa3b306a78167e",
+          "path": "tokenizer/added_tokens.json",
+          "target": "tokenizer/added_tokens.json",
+          "size": 605,
+          "gitSha1": "482ced4679301bf287ebb310bdd1790eb4514232"
+        },
+        {
+          "repository": "Qwen/Qwen-Image-Edit-2509",
+          "revision": "d3968ef930e841f4c73640fb8afa3b306a78167e",
+          "path": "tokenizer/chat_template.jinja",
+          "target": "tokenizer/chat_template.jinja",
+          "size": 2427,
+          "gitSha1": "28028c056af412405debd878cdda0171e35fa5d1"
+        },
+        {
+          "repository": "Qwen/Qwen-Image-Edit-2509",
+          "revision": "d3968ef930e841f4c73640fb8afa3b306a78167e",
+          "path": "tokenizer/merges.txt",
+          "target": "tokenizer/merges.txt",
+          "size": 1671853,
+          "gitSha1": "31349551d90c7606f325fe0f11bbb8bd5fa0d7c7"
+        },
+        {
+          "repository": "Qwen/Qwen-Image-Edit-2509",
+          "revision": "d3968ef930e841f4c73640fb8afa3b306a78167e",
+          "path": "tokenizer/special_tokens_map.json",
+          "target": "tokenizer/special_tokens_map.json",
+          "size": 613,
+          "gitSha1": "ac23c0aaa2434523c494330aeb79c58395378103"
+        },
+        {
+          "repository": "Qwen/Qwen-Image-Edit-2509",
+          "revision": "d3968ef930e841f4c73640fb8afa3b306a78167e",
+          "path": "tokenizer/tokenizer_config.json",
+          "target": "tokenizer/tokenizer_config.json",
+          "size": 4686,
+          "gitSha1": "eaed590d62aaf0ba31e284b66ddcb18222f066c2"
+        },
+        {
+          "repository": "Qwen/Qwen-Image-Edit-2509",
+          "revision": "d3968ef930e841f4c73640fb8afa3b306a78167e",
+          "path": "tokenizer/vocab.json",
+          "target": "tokenizer/vocab.json",
+          "size": 3383407,
+          "gitSha1": "6bce3a0a3866c4791a74d83d78f6824c3af64ec3"
+        },
+        {
+          "repository": "Qwen/Qwen-Image-Edit-2509",
+          "revision": "d3968ef930e841f4c73640fb8afa3b306a78167e",
+          "path": "transformer/config.json",
+          "target": "transformer/config.json",
+          "size": 339,
+          "gitSha1": "00304875dc8c28425c2c60170ab7654cb1d1137b"
+        },
+        {
+          "repository": "Qwen/Qwen-Image-Edit-2509",
+          "revision": "d3968ef930e841f4c73640fb8afa3b306a78167e",
+          "path": "transformer/diffusion_pytorch_model-00001-of-00005.safetensors",
+          "target": "transformer/diffusion_pytorch_model-00001-of-00005.safetensors",
+          "size": 9973578592,
+          "sha256": "784a8efc4dcea09ba20b534bbe9e5fae3367d929525031a4bd26c5ddb7eb18e5"
+        },
+        {
+          "repository": "Qwen/Qwen-Image-Edit-2509",
+          "revision": "d3968ef930e841f4c73640fb8afa3b306a78167e",
+          "path": "transformer/diffusion_pytorch_model-00002-of-00005.safetensors",
+          "target": "transformer/diffusion_pytorch_model-00002-of-00005.safetensors",
+          "size": 9987326072,
+          "sha256": "86ce21e5e3bdecfbeaa31aa587c03d0d1af6ab05d79c127149e8217f81e0247f"
+        },
+        {
+          "repository": "Qwen/Qwen-Image-Edit-2509",
+          "revision": "d3968ef930e841f4c73640fb8afa3b306a78167e",
+          "path": "transformer/diffusion_pytorch_model-00003-of-00005.safetensors",
+          "target": "transformer/diffusion_pytorch_model-00003-of-00005.safetensors",
+          "size": 9987307440,
+          "sha256": "c6a046daa991f3b32c3ae39ff95e6e7220455265fcbbb643e9f556bea8641d02"
+        },
+        {
+          "repository": "Qwen/Qwen-Image-Edit-2509",
+          "revision": "d3968ef930e841f4c73640fb8afa3b306a78167e",
+          "path": "transformer/diffusion_pytorch_model-00004-of-00005.safetensors",
+          "target": "transformer/diffusion_pytorch_model-00004-of-00005.safetensors",
+          "size": 9930685712,
+          "sha256": "c28bf871d5db0a6397843eca3987e58ba2c3013d287d5d4a1271d68e158ce7e8"
+        },
+        {
+          "repository": "Qwen/Qwen-Image-Edit-2509",
+          "revision": "d3968ef930e841f4c73640fb8afa3b306a78167e",
+          "path": "transformer/diffusion_pytorch_model-00005-of-00005.safetensors",
+          "target": "transformer/diffusion_pytorch_model-00005-of-00005.safetensors",
+          "size": 982130472,
+          "sha256": "dd2844e5cafb03b16bed9556aa29c15396a787e17c38a0eda7f5a1281497c76a"
+        },
+        {
+          "repository": "Qwen/Qwen-Image-Edit-2509",
+          "revision": "d3968ef930e841f4c73640fb8afa3b306a78167e",
+          "path": "transformer/diffusion_pytorch_model.safetensors.index.json",
+          "target": "transformer/diffusion_pytorch_model.safetensors.index.json",
+          "size": 198887,
+          "gitSha1": "2fdb0449e2b2299b77e056c95b1a7caec5a3f438"
+        },
+        {
+          "repository": "Qwen/Qwen-Image-Edit-2509",
+          "revision": "d3968ef930e841f4c73640fb8afa3b306a78167e",
+          "path": "vae/config.json",
+          "target": "vae/config.json",
+          "size": 730,
+          "gitSha1": "ebc479e2fe5a2265f4bcaf1e1073df64a2d4e33e"
+        },
+        {
+          "repository": "Qwen/Qwen-Image-Edit-2509",
+          "revision": "d3968ef930e841f4c73640fb8afa3b306a78167e",
+          "path": "vae/diffusion_pytorch_model.safetensors",
+          "target": "vae/diffusion_pytorch_model.safetensors",
+          "size": 253806966,
+          "sha256": "0c8bc8b758c649abef9ea407b95408389a3b2f610d0d10fcb054fe171d0a8344"
+        }
+      ]
+    },
+    "qwen-image-edit-2509-nf4": {
+      "enabled": true,
+      "kind": "checkpoint",
+      "store": "media",
+      "dependencies": [],
+      "compatibility": "unverified",
+      "loader": "Same as qwen-image-edit-2509: QwenImageEditPlusPipeline.from_pretrained(local_path, torch_dtype=torch.bfloat16) or HY-World 2.0 hyworld2/panogen/pipeline_with_qwen_image.py --pretrained-model-name-or-path. Requires bitsandbytes; the quantization_config in transformer/ and text_encoder/ config.json is applied at load.",
+      "notes": [
+        "Apache-2.0 per the model card. Third-party bitsandbytes NF4 (double quant, BF16 compute) of Qwen/Qwen-Image-Edit-2509; the card names no source revision.",
+        "Transformer blocks 0 and 59, norm_out and proj_out stay BF16; the other blocks and the Qwen2.5-VL text encoder are NF4. The card quotes about 20 GB VRAM fully resident.",
+        "hy-pano-2.0-qwen-lora targets module names present here and PEFT wraps bitsandbytes Linear4bit layers, but the LoRA is catalogued against the BF16 base. Applying it unfused to this checkpoint is unverified; never fuse or save a merge over it."
+      ],
+      "files": [
+        {
+          "repository": "ovedrive/Qwen-Image-Edit-2509-4bit",
+          "revision": "e5f81ff19f4185ccbb9221fce851dabeb2c69e3c",
+          "path": "model_index.json",
+          "target": "model_index.json",
+          "size": 550,
+          "gitSha1": "28f21bc6b412bf442c02fd5d7f8a24f558e76c4c"
+        },
+        {
+          "repository": "ovedrive/Qwen-Image-Edit-2509-4bit",
+          "revision": "e5f81ff19f4185ccbb9221fce851dabeb2c69e3c",
+          "path": "processor/added_tokens.json",
+          "target": "processor/added_tokens.json",
+          "size": 605,
+          "gitSha1": "482ced4679301bf287ebb310bdd1790eb4514232"
+        },
+        {
+          "repository": "ovedrive/Qwen-Image-Edit-2509-4bit",
+          "revision": "e5f81ff19f4185ccbb9221fce851dabeb2c69e3c",
+          "path": "processor/chat_template.jinja",
+          "target": "processor/chat_template.jinja",
+          "size": 1017,
+          "gitSha1": "6c226632394ae7474b0d4b13e15793eac2e21ee9"
+        },
+        {
+          "repository": "ovedrive/Qwen-Image-Edit-2509-4bit",
+          "revision": "e5f81ff19f4185ccbb9221fce851dabeb2c69e3c",
+          "path": "processor/merges.txt",
+          "target": "processor/merges.txt",
+          "size": 1671853,
+          "gitSha1": "31349551d90c7606f325fe0f11bbb8bd5fa0d7c7"
+        },
+        {
+          "repository": "ovedrive/Qwen-Image-Edit-2509-4bit",
+          "revision": "e5f81ff19f4185ccbb9221fce851dabeb2c69e3c",
+          "path": "processor/preprocessor_config.json",
+          "target": "processor/preprocessor_config.json",
+          "size": 788,
+          "gitSha1": "14a710470a1f4f12724cd5ab906671939e28d1b7"
+        },
+        {
+          "repository": "ovedrive/Qwen-Image-Edit-2509-4bit",
+          "revision": "e5f81ff19f4185ccbb9221fce851dabeb2c69e3c",
+          "path": "processor/special_tokens_map.json",
+          "target": "processor/special_tokens_map.json",
+          "size": 613,
+          "gitSha1": "ac23c0aaa2434523c494330aeb79c58395378103"
+        },
+        {
+          "repository": "ovedrive/Qwen-Image-Edit-2509-4bit",
+          "revision": "e5f81ff19f4185ccbb9221fce851dabeb2c69e3c",
+          "path": "processor/tokenizer.json",
+          "target": "processor/tokenizer.json",
+          "size": 11421896,
+          "sha256": "9c5ae00e602b8860cbd784ba82a8aa14e8feecec692e7076590d014d7b7fdafa"
+        },
+        {
+          "repository": "ovedrive/Qwen-Image-Edit-2509-4bit",
+          "revision": "e5f81ff19f4185ccbb9221fce851dabeb2c69e3c",
+          "path": "processor/tokenizer_config.json",
+          "target": "processor/tokenizer_config.json",
+          "size": 4727,
+          "gitSha1": "203eb2267a9b927c93a97b67990818164bf3c692"
+        },
+        {
+          "repository": "ovedrive/Qwen-Image-Edit-2509-4bit",
+          "revision": "e5f81ff19f4185ccbb9221fce851dabeb2c69e3c",
+          "path": "processor/video_preprocessor_config.json",
+          "target": "processor/video_preprocessor_config.json",
+          "size": 932,
+          "gitSha1": "835e5a08e5df62f115f4ddd95d8a3fb4bf4c5ed2"
+        },
+        {
+          "repository": "ovedrive/Qwen-Image-Edit-2509-4bit",
+          "revision": "e5f81ff19f4185ccbb9221fce851dabeb2c69e3c",
+          "path": "processor/vocab.json",
+          "target": "processor/vocab.json",
+          "size": 2776833,
+          "gitSha1": "4783fe10ac3adce15ac8f358ef5462739852c569"
+        },
+        {
+          "repository": "ovedrive/Qwen-Image-Edit-2509-4bit",
+          "revision": "e5f81ff19f4185ccbb9221fce851dabeb2c69e3c",
+          "path": "quantization_info.json",
+          "target": "quantization_info.json",
+          "size": 263,
+          "gitSha1": "27f27061975bb9f66ded87f597e5d178cdf14786"
+        },
+        {
+          "repository": "ovedrive/Qwen-Image-Edit-2509-4bit",
+          "revision": "e5f81ff19f4185ccbb9221fce851dabeb2c69e3c",
+          "path": "scheduler/scheduler_config.json",
+          "target": "scheduler/scheduler_config.json",
+          "size": 485,
+          "gitSha1": "f400c338630cdaa261c6575648f374eba547b9c6"
+        },
+        {
+          "repository": "ovedrive/Qwen-Image-Edit-2509-4bit",
+          "revision": "e5f81ff19f4185ccbb9221fce851dabeb2c69e3c",
+          "path": "text_encoder/config.json",
+          "target": "text_encoder/config.json",
+          "size": 4969,
+          "gitSha1": "8f308a176e476ff76cafb97dc16a21fba5b2b577"
+        },
+        {
+          "repository": "ovedrive/Qwen-Image-Edit-2509-4bit",
+          "revision": "e5f81ff19f4185ccbb9221fce851dabeb2c69e3c",
+          "path": "text_encoder/generation_config.json",
+          "target": "text_encoder/generation_config.json",
+          "size": 244,
+          "gitSha1": "5af99db02d7c3ad37c2dcb4e639455f25deffbd8"
+        },
+        {
+          "repository": "ovedrive/Qwen-Image-Edit-2509-4bit",
+          "revision": "e5f81ff19f4185ccbb9221fce851dabeb2c69e3c",
+          "path": "text_encoder/model-00001-of-00002.safetensors",
+          "target": "text_encoder/model-00001-of-00002.safetensors",
+          "size": 4809612598,
+          "sha256": "1905aae08b7a148c6f2a69939fe196c314f7a75652934e7b85fe222976a28663"
+        },
+        {
+          "repository": "ovedrive/Qwen-Image-Edit-2509-4bit",
+          "revision": "e5f81ff19f4185ccbb9221fce851dabeb2c69e3c",
+          "path": "text_encoder/model-00002-of-00002.safetensors",
+          "target": "text_encoder/model-00002-of-00002.safetensors",
+          "size": 281149198,
+          "sha256": "2b727105e5dbd38583aee6a600cad89d2c911ed6592b728702fd4bb60f108704"
+        },
+        {
+          "repository": "ovedrive/Qwen-Image-Edit-2509-4bit",
+          "revision": "e5f81ff19f4185ccbb9221fce851dabeb2c69e3c",
+          "path": "text_encoder/model.safetensors.index.json",
+          "target": "text_encoder/model.safetensors.index.json",
+          "size": 228886,
+          "gitSha1": "4395f67d3756a4125bc635ef833fba8f736d0062"
+        },
+        {
+          "repository": "ovedrive/Qwen-Image-Edit-2509-4bit",
+          "revision": "e5f81ff19f4185ccbb9221fce851dabeb2c69e3c",
+          "path": "tokenizer/added_tokens.json",
+          "target": "tokenizer/added_tokens.json",
+          "size": 605,
+          "gitSha1": "482ced4679301bf287ebb310bdd1790eb4514232"
+        },
+        {
+          "repository": "ovedrive/Qwen-Image-Edit-2509-4bit",
+          "revision": "e5f81ff19f4185ccbb9221fce851dabeb2c69e3c",
+          "path": "tokenizer/chat_template.jinja",
+          "target": "tokenizer/chat_template.jinja",
+          "size": 2427,
+          "gitSha1": "28028c056af412405debd878cdda0171e35fa5d1"
+        },
+        {
+          "repository": "ovedrive/Qwen-Image-Edit-2509-4bit",
+          "revision": "e5f81ff19f4185ccbb9221fce851dabeb2c69e3c",
+          "path": "tokenizer/merges.txt",
+          "target": "tokenizer/merges.txt",
+          "size": 1671853,
+          "gitSha1": "31349551d90c7606f325fe0f11bbb8bd5fa0d7c7"
+        },
+        {
+          "repository": "ovedrive/Qwen-Image-Edit-2509-4bit",
+          "revision": "e5f81ff19f4185ccbb9221fce851dabeb2c69e3c",
+          "path": "tokenizer/special_tokens_map.json",
+          "target": "tokenizer/special_tokens_map.json",
+          "size": 613,
+          "gitSha1": "ac23c0aaa2434523c494330aeb79c58395378103"
+        },
+        {
+          "repository": "ovedrive/Qwen-Image-Edit-2509-4bit",
+          "revision": "e5f81ff19f4185ccbb9221fce851dabeb2c69e3c",
+          "path": "tokenizer/tokenizer_config.json",
+          "target": "tokenizer/tokenizer_config.json",
+          "size": 4686,
+          "gitSha1": "eaed590d62aaf0ba31e284b66ddcb18222f066c2"
+        },
+        {
+          "repository": "ovedrive/Qwen-Image-Edit-2509-4bit",
+          "revision": "e5f81ff19f4185ccbb9221fce851dabeb2c69e3c",
+          "path": "tokenizer/vocab.json",
+          "target": "tokenizer/vocab.json",
+          "size": 3383407,
+          "gitSha1": "6bce3a0a3866c4791a74d83d78f6824c3af64ec3"
+        },
+        {
+          "repository": "ovedrive/Qwen-Image-Edit-2509-4bit",
+          "revision": "e5f81ff19f4185ccbb9221fce851dabeb2c69e3c",
+          "path": "transformer/config.json",
+          "target": "transformer/config.json",
+          "size": 2153,
+          "gitSha1": "5d296279347f5ab7886f751a086624cb07723b57"
+        },
+        {
+          "repository": "ovedrive/Qwen-Image-Edit-2509-4bit",
+          "revision": "e5f81ff19f4185ccbb9221fce851dabeb2c69e3c",
+          "path": "transformer/diffusion_pytorch_model-00001-of-00002.safetensors",
+          "target": "transformer/diffusion_pytorch_model-00001-of-00002.safetensors",
+          "size": 9990996271,
+          "sha256": "fc1691d8d848942ca98a1eee1ad193b281f9dce624b077d76f3b7c2f2a0e1c57"
+        },
+        {
+          "repository": "ovedrive/Qwen-Image-Edit-2509-4bit",
+          "revision": "e5f81ff19f4185ccbb9221fce851dabeb2c69e3c",
+          "path": "transformer/diffusion_pytorch_model-00002-of-00002.safetensors",
+          "target": "transformer/diffusion_pytorch_model-00002-of-00002.safetensors",
+          "size": 1595201030,
+          "sha256": "9793f01eb5402b65695195c15328f21b273bfe849051a73e074554a87e7c476e"
+        },
+        {
+          "repository": "ovedrive/Qwen-Image-Edit-2509-4bit",
+          "revision": "e5f81ff19f4185ccbb9221fce851dabeb2c69e3c",
+          "path": "transformer/diffusion_pytorch_model.safetensors.index.json",
+          "target": "transformer/diffusion_pytorch_model.safetensors.index.json",
+          "size": 685425,
+          "gitSha1": "db85ff9e4306dead0c65a31073868566b40db580"
+        },
+        {
+          "repository": "ovedrive/Qwen-Image-Edit-2509-4bit",
+          "revision": "e5f81ff19f4185ccbb9221fce851dabeb2c69e3c",
+          "path": "vae/config.json",
+          "target": "vae/config.json",
+          "size": 2536,
+          "gitSha1": "35b60f575dd613698c38dcd1428334bd9e27a10c"
+        },
+        {
+          "repository": "ovedrive/Qwen-Image-Edit-2509-4bit",
+          "revision": "e5f81ff19f4185ccbb9221fce851dabeb2c69e3c",
+          "path": "vae/diffusion_pytorch_model.safetensors",
+          "target": "vae/diffusion_pytorch_model.safetensors",
+          "size": 253806966,
+          "sha256": "0c8bc8b758c649abef9ea407b95408389a3b2f610d0d10fcb054fe171d0a8344"
+        }
+      ]
+    },
+    "hy-pano-2.0-qwen-lora": {
+      "enabled": true,
+      "kind": "adapter",
+      "store": "media",
+      "dependencies": [
+        "qwen-image-edit-2509"
+      ],
+      "compatibility": "unverified",
+      "loader": "HY-World 2.0 hyworld2/panogen/pipeline_with_qwen_image.py --pretrained-model-name-or-path <qwen-image-edit-2509> --lora-path <this alias>; the default --lora-subfolder HY-Pano-2.0 matches this layout. It calls pipe.load_lora_weights(path, subfolder=\"HY-Pano-2.0\", weight_name=\"pytorch_lora_weights.safetensors\"); do not persist a merge over the base.",
+      "base": "qwen-image-edit-2509",
+      "baseSources": [
+        {
+          "repository": "Qwen/Qwen-Image-Edit-2509",
+          "revision": "d3968ef930e841f4c73640fb8afa3b306a78167e"
+        }
+      ],
+      "notes": [
+        "Tencent HY-World 2.0 Community License excludes the EU, UK and South Korea.",
+        "HY-Pano 2.0's Qwen-Image-Edit backend LoRA from Tencent's HY-World 2.0 release. Diffusers/PEFT format, rank 64, alpha 128, BF16, on attention and MLP projections of all 60 QwenImageTransformer2DModel blocks (inner dim 3072)."
+      ],
+      "files": [
+        {
+          "repository": "tencent/HY-World-2.0",
+          "revision": "d78a16c91c7a56488894a1c8de4f5c7cc28aa8b0",
+          "path": "HY-Pano-2.0/pytorch_lora_weights.safetensors",
+          "target": "HY-Pano-2.0/pytorch_lora_weights.safetensors",
+          "size": 849544392,
+          "sha256": "64db8d1b9369aa9080fc9cea20c594e2b34935cb67217394c1da78399d1682ae"
+        },
+        {
+          "repository": "tencent/HY-World-2.0",
+          "revision": "d78a16c91c7a56488894a1c8de4f5c7cc28aa8b0",
+          "path": "License.txt",
+          "target": "License.txt",
+          "size": 16858,
+          "gitSha1": "32c17df30ae1dfbe737107e8aa71e896f47d78c6"
+        }
+      ]
+    },
     "hy-worldmirror-2.0": {
       "enabled": true,
       "kind": "checkpoint",
