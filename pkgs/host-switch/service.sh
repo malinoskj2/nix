@@ -7,6 +7,7 @@ repo=$2
 origin=$3
 host=$4
 repo_guard=$5
+build_timeout=$6
 
 as_jesse() { runuser -u jesse -- env HOME=/home/jesse GIT_TERMINAL_PROMPT=0 "$@"; }
 git_as_jesse() { as_jesse timeout -k 5 60 git -c core.hooksPath=/dev/null -c core.fsmonitor=false "$@"; }
@@ -63,7 +64,7 @@ published=${published%%[[:space:]]*}
 [[ "$published" == "$commit" ]] || refuse 6 "$commit is not main on $origin ($published); push it first"
 
 echo "host-switch: $id: building $commit"
-if toplevel=$(as_jesse timeout -k 5 45m nix build --no-link --print-out-paths \
+if toplevel=$(as_jesse timeout -k 5 "$build_timeout" nix build --no-link --print-out-paths \
   "git+file://$repo?ref=main&rev=$commit#nixosConfigurations.$host.config.system.build.toplevel"); then
   echo "host-switch: $id: activating $commit"
 else

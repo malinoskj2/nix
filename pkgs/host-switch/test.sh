@@ -43,6 +43,9 @@ if [[ ${TEST_BLOCK_BUILD:-} == 1 ]]; then
   touch "$TEST_BUILD_STARTED"
   exec sleep 60
 fi
+if [[ ${TEST_SLOW_BUILD:-} == 1 ]]; then
+  sleep 3
+fi
 printf '%s\n' "$TEST_TOPLEVEL"
 STUB
 export TEST_BUILD_STARTED="$fixture/build-started" TEST_TIMEOUT
@@ -50,9 +53,14 @@ TEST_TIMEOUT=$(command -v timeout)
 cat >"$fixture/stubs/timeout" <<'STUB'
 #!/usr/bin/env bash
 # Exercise the real timeout and kill with a smaller budget for builds in the fixture.
-if [[ $1 == -k && $3 == 45m && $4 == nix ]]; then
+if [[ $1 == -k && $4 == nix ]]; then
+  case $3 in
+    10800) scaled=2 ;;
+    14400) scaled=6 ;;
+    *) exit 99 ;;
+  esac
   shift 3
-  exec "$TEST_TIMEOUT" -k 1 2 "$@"
+  exec "$TEST_TIMEOUT" -k 1 "$scaled" "$@"
 fi
 exec "$TEST_TIMEOUT" "$@"
 STUB
@@ -71,7 +79,7 @@ for stub in "$fixture/stubs/"* "$TEST_TOPLEVEL/bin/switch-to-configuration"; do
 done
 export PATH="$fixture/stubs:$PATH" TEST_REPO="$repo" TEST_COMMIT="$commit"
 serve() {
-  timeout 12 bash "$src/service.sh" "$runtime" "$repo" "$origin" home "$(command -v true)"
+  timeout 12 bash "$src/service.sh" "$runtime" "$repo" "$origin" home "$(command -v true)" "${1:-10800}"
 }
 
 # A blocked Git must release the client lock and leave the inbox empty.
@@ -176,4 +184,10 @@ wait_for_file "$runtime/inbox/request"
 serve
 wait "$queued" || fail "$(cat "$fixture/queued.log")"
 grep -Fxq "host-switch: switched to $commit" "$fixture/queued.log" || fail "$(cat "$fixture/queued.log")"
+
+# The configured timeout lets a build finish when the default would expire.
+printf '%s %s\n' "$old_id" "$commit" >"$runtime/inbox/request"
+TEST_SLOW_BUILD=1 serve 14400
+[[ $(cat "$runtime/status") == "$old_id $commit done 0" ]] ||
+  fail 'the longer configured build timed out'
 echo 'host-switch fixtures passed'

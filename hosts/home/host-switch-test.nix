@@ -40,7 +40,10 @@ in
             GIT_CONFIG_VALUE_0 = "https://github.com/malinoskj2/nix.git";
           };
         };
-        specialisation.hardened.configuration.imports = [ ./host-switch.nix ];
+        specialisation.hardened.configuration = {
+          imports = [ ./host-switch.nix ];
+          services.hostSwitch.buildTimeout = 4 * 60 * 60;
+        };
       }
       (lib.mkIf (config.specialisation ? hardened) (
         import ../../pkgs/host-switch/test/legacy-module.nix { inherit config lib pkgs; }
@@ -83,7 +86,8 @@ in
         machine.succeed("test \"$(stat -c '%U %a' /run/host-switch)\" = 'root 755'")
         machine.fail("runuser -u jesse -- test -w /run/host-switch")
         machine.succeed(
-            f"runuser -u jesse -- env HOST_SWITCH_TIMEOUT=90 /run/current-system/sw/bin/host-switch --expect {commit} >/tmp/new-client",
+            "grep -Fx 15300 /etc/host-switch/client-timeout",
+            f"timeout 90 runuser -u jesse -- /run/current-system/sw/bin/host-switch --expect {commit} >/tmp/new-client",
             f"grep -Fx '{success}' /tmp/new-client",
             "test \"$(stat -c '%U %a' /run/host-switch/status)\" = 'root 644'",
             f"grep -Ex '[0-9a-f-]{{36}} {commit} done 0' /run/host-switch/status",

@@ -3,7 +3,7 @@ set -euo pipefail
 
 repo=/home/jesse/nix
 dir=/run/host-switch
-timeout=${HOST_SWITCH_TIMEOUT:-3600}
+timeout=${HOST_SWITCH_TIMEOUT:-}
 
 # --expect asks for that exact commit: the service refuses it, without
 # activating anything, unless it is still the head of main when it starts.
@@ -27,6 +27,9 @@ if [[ ! -w "$dir/inbox" || ! -r "$dir/client.lock" ]]; then
   exit 1
 fi
 
+if [[ -z "$timeout" ]]; then
+  read -r timeout </etc/host-switch/client-timeout
+fi
 if [[ ! "$timeout" =~ ^[1-9][0-9]{0,8}$ ]]; then
   echo 'host-switch: HOST_SWITCH_TIMEOUT must be a positive number of seconds' >&2
   exit 2
