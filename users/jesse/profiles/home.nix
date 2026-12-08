@@ -55,6 +55,8 @@ in
 
   wallpaper.launcher.enable = true;
 
+  services.gpu-watch.enable = true;
+
   services.local-models = {
     autoSync = false;
     stores = {
