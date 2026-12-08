@@ -26,6 +26,7 @@ in
     ../features/rust/mold.nix
 
     ../agent-sandbox.nix
+    ../gpu-watch.nix
     ../datagrip
     ../git.nix
     ../opencode.nix

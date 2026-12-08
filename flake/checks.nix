@@ -31,6 +31,7 @@
         hostChecks
         // {
           local-models = self'.packages.local-models;
+          gpu-watch = self'.packages.gpu-watch.tests.watch;
           media-web = self'.packages.media-web.tests.stubs;
           devshell = self'.devShells.default;
           # Secrets stay on each host; the repository is public, so not even ciphertext goes in.

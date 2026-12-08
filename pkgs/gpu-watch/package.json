@@ -1,0 +1,7 @@
+{
+  "name": "gpu-watch",
+  "private": true,
+  "type": "module",
+  "scripts": { "test": "node --test *.test.ts", "typecheck": "tsc" },
+  "devDependencies": { "@types/node": "24.19.4", "typescript": "5.9.3" }
+}

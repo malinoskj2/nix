@@ -1,0 +1,142 @@
+import assert from 'node:assert/strict'
+import { readFile, mkdtemp, mkdir, writeFile, readdir, rm, chmod } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import test from 'node:test'
+import { emptyState, evaluate, parseLease, parseState } from './watch.ts'
+import type { Activity, Observation, State } from './watch.ts'
+import { boundedRead, execute, observe, processActivity } from './observe.ts'
+
+const rawLease: unknown = JSON.parse(await readFile(new URL('./fixtures/running-lease.json', import.meta.url), 'utf8'))
+const lease = parseLease(rawLease)
+const captured: unknown = JSON.parse(await readFile(new URL('./fixtures/process.json', import.meta.url), 'utf8'))
+assert.ok(typeof captured === 'object' && captured !== null && 'stat' in captured && typeof captured.stat === 'string' &&
+  'io' in captured && typeof captured.io === 'string')
+const capturedStat = captured.stat
+const capturedIo = captured.io
+const activity = processActivity(capturedStat, capturedIo)
+const tick = 15 * 60_000
+const beginning = Date.UTC(2026, 11, 8, 10)
+
+function sample(current: Activity | null = activity): Observation {
+  return { leases: [lease], activity: current ? { [lease.id]: current } : {}, gpuBusy: false, issues: [] }
+}
+
+function replay(observation: Observation, count: number, prior: State = emptyState) {
+  let result = evaluate(observation, prior, beginning)
+  for (let index = 1; index < count; index += 1) result = evaluate(observation, result.state, beginning + index * tick)
+  return result
+}
+
+await test('idle and a queued lease stay quiet beyond the inactivity threshold', () => {
+  assert.deepEqual(replay({ ...sample(), leases: [], activity: {} }, 10).anomalies, [])
+  const queued = replay({ ...sample(), leases: [{ ...lease, state: 'waiting' }] }, 10)
+  assert.match(queued.lines.join('\n'), /queued/u)
+  assert.deepEqual(queued.anomalies, [])
+})
+
+await test('slow storage progress remains loading, never inference success', () => {
+  let state = emptyState
+  for (let index = 0; index < 12; index += 1) {
+    const result = evaluate(sample({ ...activity, read: index * 4096 }), state, beginning + index * tick)
+    assert.deepEqual(result.anomalies, [])
+    if (index > 0) assert.match(result.lines.join('\n'), /storage progressing; inference unverified/u)
+    state = result.state
+  }
+  const logProgress = evaluate(sample({ ...activity, read: 11 * 4096, loading: 'new-storage-progress-digest' }), state, beginning + 12 * tick)
+  assert.match(logProgress.lines.join('\n'), /storage progressing/u)
+})
+
+await test('unchanged captured counters require an hour of continuous inactivity, then deduplicate for six hours', () => {
+  assert.deepEqual(replay(sample(), 5).anomalies, [])
+  const stale = replay(sample(), 6)
+  assert.equal(stale.anomalies.length, 1)
+  assert.match(stale.anomalies[0] ?? '', /possible stall or idle resident service/u)
+  const alerts = Object.fromEntries(stale.keys.map(key => [key, beginning + 5 * tick]))
+  let state = { ...stale.state, alerts }
+  for (let index = 6; index < 29; index += 1) {
+    const result = evaluate(sample(), state, beginning + index * tick)
+    assert.deepEqual(result.anomalies, [])
+    state = result.state
+  }
+  assert.equal(evaluate(sample(), state, beginning + 29 * tick).anomalies.length, 1)
+})
+
+await test('missing workload, games, GPU activity, process restart and observation gaps stay distinct', () => {
+  assert.equal(replay(sample(null), 5).anomalies.length, 1)
+  assert.deepEqual(replay({ ...sample(), gpuBusy: true }, 8).anomalies, [])
+  assert.deepEqual(replay({ ...sample(), leases: [{ ...lease, game: true }] }, 8).anomalies, [])
+  const previous = replay(sample(), 5).state
+  assert.deepEqual(evaluate(sample({ ...activity, identity: 'restarted' }), previous, beginning + 5 * tick).anomalies, [])
+  assert.deepEqual(evaluate(sample(), previous, beginning + 8 * tick).anomalies, [])
+  assert.deepEqual(evaluate(sample(), previous, beginning - tick).anomalies, [])
+})
+
+await test('unavailable telemetry produces an observation alert, never a stall claim', () => {
+  const result = replay({ ...sample(), issues: ['permission denied'], gpuBusy: null }, 3)
+  assert.equal(result.anomalies.length, 1)
+  assert.match(result.anomalies[0] ?? '', /cannot establish health/u)
+  assert.doesNotMatch(result.anomalies.join('\n'), /possible stall/u)
+  assert.throws(() => parseLease({ id: '../bad' }))
+  assert.throws(() => parseState({ at: 1, history: [], alerts: { broken: 'yesterday' } }))
+  const obsolete = { ...emptyState, alerts: { retired: beginning } }
+  assert.deepEqual(evaluate(sample(), obsolete, beginning).state.alerts, {})
+})
+
+await test('read-only adapter replays captured lease and proc files and bounds reads', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'gpu-watch-'))
+  t.after(async () => { await rm(root, { recursive: true, force: true }) })
+  const scheduler = join(root, 'scheduler')
+  const proc = join(root, 'proc')
+  const pid = join(proc, '1234')
+  await mkdir(scheduler)
+  await mkdir(join(pid, 'fd'), { recursive: true })
+  await writeFile(join(scheduler, `${lease.id}.json`), JSON.stringify(rawLease))
+  await writeFile(join(pid, 'environ'), `UNRELATED=secret\0GPU_LEASE_ID=${lease.id}\0`)
+  await writeFile(join(pid, 'stat'), capturedStat)
+  await writeFile(join(pid, 'io'), capturedIo)
+  await writeFile(join(pid, 'fd/2'), 'private log\nlocal-models: test in page cache or read: 4 GiB of 160 GiB (estimate)\n')
+  const result = await observe(scheduler, proc)
+  assert.deepEqual(result.leases, [lease])
+  assert.equal(result.activity[lease.id]?.cpu, activity.cpu)
+  assert.equal(result.activity[lease.id]?.loading.length, 64)
+  assert.deepEqual(await readdir(scheduler), [`${lease.id}.json`])
+  assert.equal(await boundedRead(join(scheduler, `${lease.id}.json`)), JSON.stringify(rawLease))
+  assert.throws(() => processActivity('broken', 'broken'))
+  await assert.rejects(boundedRead(join(pid, 'environ'), 1), /exceeds byte limit/u)
+  await writeFile(join(scheduler, `${lease.id}.json`), '{partial')
+  assert.match((await observe(scheduler, proc)).issues.join('\n'), /unreadable or changing/u)
+})
+
+await test('real entry point dry-run never writes or notifies; successful delivery deduplicates; failed delivery retries', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'gpu-watch-cli-'))
+  t.after(async () => { await rm(root, { recursive: true, force: true }) })
+  const cli = join(root, 'orca.cjs')
+  const sends = join(root, 'sends')
+  await writeFile(cli, `#!${process.execPath}\nconst fs=require('node:fs'); if(process.argv[2]==='bot') process.stdout.write(process.env.ROSTER_JSON ?? JSON.stringify({ok:true,result:{unreachable:[],bots:[{id:'tohru-id',name:'Tohru'}]}})); else {fs.appendFileSync(${JSON.stringify(sends)},'send\\n'); process.stdout.write(JSON.stringify({ok:process.env.FAIL_SEND!=='1'}));}\n`)
+  await chmod(cli, 0o700)
+  const stateFile = join(root, 'state.json')
+  const now = Date.now()
+  const state: State = { at: now - 60_000, history: [{ id: 'monitor', phase: 'observation unavailable', since: now - 60 * 60_000, activity: null }], alerts: {} }
+  await writeFile(stateFile, JSON.stringify(state))
+  const env = { ...process.env, AGENT_SANDBOX_INSTANCE: '', STATE_DIRECTORY: root, GPU_SCHEDULER_DIR: join(root, 'absent'), ORCA_CLI_COMMAND: cli }
+  const entry = new URL('./main.ts', import.meta.url).pathname
+  await execute(process.execPath, [entry, '--dry-run'], { env })
+  assert.equal(await readFile(stateFile, 'utf8'), JSON.stringify(state))
+  await assert.rejects(readFile(sends))
+  for (const result of [
+    { unreachable: ['paired server'], bots: [{ id: 'tohru-id', name: 'Tohru' }] },
+    { unreachable: [], bots: [{ id: 'tohru-id', name: 'Tohru', paused: true }] },
+    { unreachable: [], bots: [{ id: 'one', name: 'Tohru' }, { id: 'two', name: 'Tohru' }] },
+  ]) {
+    await assert.rejects(execute(process.execPath, [entry], { env: { ...env, ROSTER_JSON: JSON.stringify({ ok: true, result }) } }))
+    await assert.rejects(readFile(sends))
+  }
+  await assert.rejects(execute(process.execPath, [entry], { env: { ...env, FAIL_SEND: '1' } }))
+  const failedState: unknown = JSON.parse(await readFile(stateFile, 'utf8'))
+  assert.deepEqual(parseState(failedState).alerts, {})
+  await execute(process.execPath, [entry], { env })
+  await execute(process.execPath, [entry], { env })
+  assert.equal(await readFile(sends, 'utf8'), 'send\nsend\n')
+  await assert.rejects(execute(process.execPath, [entry], { env: { ...env, AGENT_SANDBOX_INSTANCE: 'sandbox-test' } }))
+})

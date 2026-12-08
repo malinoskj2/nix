@@ -147,6 +147,7 @@
           "git-repo-guard"
           "goose"
           "gpu-scheduler"
+          "gpu-watch"
           "host-switch"
           "htop-vim-navigation"
           "item-close"

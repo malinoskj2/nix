@@ -1,5 +1,26 @@
 # GPU reservations
 
+The optional Home Manager setting `services.gpu-watch.enable = true` installs a
+read-only check every fifteen minutes. It is disabled by default.
+`gpu-watch --dry-run` prints its decisions without saving state or sending an Orca message;
+`gpu-watch --capture` prints bounded diagnostic observations. Run the monitor on
+the host so it can see workloads across sandbox process namespaces.
+
+The watch logs queueing, storage progress and process activity separately.
+Storage reaching memory and CPU or output activity do not establish inference
+progress. An hour of unchanged observable work, or no visible workload for a
+running lease, requests inspection through Tohru (the sole Manager is the
+fallback). Games are exempt from inactivity checks. Missing observations alert
+after thirty minutes. Each lease and the observation monitor have a six-hour notification
+cooldown; failed delivery retries without setting that cooldown. Timer gaps over
+twenty-five minutes reset the evidence window. The watch never kills workloads,
+releases reservations or edits scheduler files.
+
+Check `journalctl --user -u gpu-watch.service` for decisions and delivery errors.
+State is stored in `~/.local/state/gpu-watch/state.json`; records disappear from
+the observation history when their leases disappear. Keep the previous monitor
+active until a host dry run and the deployed timer have been verified.
+
 `gpu-run` coordinates the home desktop's GPU 0 across the host and all agent
 sandboxes. It allows concurrent workloads with declared peak VRAM budgets,
 and exclusive workloads for video generation and demanding games. It is

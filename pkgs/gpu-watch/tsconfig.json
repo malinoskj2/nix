@@ -1,0 +1,9 @@
+{
+  "compilerOptions": {
+    "target": "ES2024", "module": "NodeNext", "noEmit": true, "types": ["node"],
+    "allowImportingTsExtensions": true, "strict": true,
+    "noUncheckedIndexedAccess": true, "exactOptionalPropertyTypes": true,
+    "noPropertyAccessFromIndexSignature": true, "verbatimModuleSyntax": true
+  },
+  "include": ["*.ts"]
+}
