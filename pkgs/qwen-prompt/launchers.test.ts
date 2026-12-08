@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { mkdir, open, readdir, stat, symlink, writeFile } from 'node:fs/promises'
-import { join } from 'node:path'
+import { basename, join } from 'node:path'
 import test from 'node:test'
 
 import { dense, fixture, generatedPrompt, modelFixtures, moe, qwen4Files, until } from './launcher.fixture.ts'
@@ -63,7 +63,7 @@ assert.equal(separator, '--')
 process.execve(executable, [executable, ...args], { ...process.env, MODEL_LOAD_ROOT: join(root, 'selected') })
 `
   await writeFile(f.path('bin/local-models'), stub, { mode: 0o700 })
-  const result = await f.run('qwen-prompt', ['--prompt-file', 'prompt.txt'], { SCENARIO: 'one-shot', EXPECT_VRAM: 'exclusive' }).result
+  const result = await f.run('qwen-prompt', ['--prompt-file', 'prompt.txt'], { SCENARIO: 'one-shot', EXPECT_VRAM: '27GiB' }).result
   assert.equal(result.code, 0, result.stderr)
   const { argv } = JSON.parse(f.read('server.json'))
   assert.equal(option(argv, '--model'), model)
@@ -75,7 +75,44 @@ process.execve(executable, [executable, ...args], { ...process.env, MODEL_LOAD_R
   assert.equal(option(argv, '--load-mode'), 'mmap')
   assert.equal(option(argv, '--lazy-mode'), 'on')
   assert.equal(option(argv, '--spec-type'), 'draft-mtp')
-  assert.equal(option(argv, '--spec-draft-n-max'), '2')
+  assert.equal(option(argv, '--spec-draft-n-max'), '3')
+  assert(f.released())
+})
+
+test('both launchers lease the prepared Basalt pack and serve FP16 KV without a GGUF', { timeout }, async t => {
+  const f = fixture(t)
+  const alias = 'qwen4-35b-a3b-fp8'
+  const pack = f.path('selected pack')
+  await mkdir(pack, { recursive: true })
+  await writeFile(join(pack, 'model.basalt'), 'prepared')
+  await writeFile(join(pack, 'source.json'), JSON.stringify({ checkpoint: {}, basalt: basename(f.root) }))
+  f.json('catalog.json', { cacheTiers: {}, defaultStore: 'media', stores: { media: f.path('media') },
+    entries: { [alias]: { enabled: true, files: [] } } })
+  await writeFile(f.path('bin/local-models'), `#!${process.execPath}
+import assert from 'node:assert/strict'
+const [action, rootFlag, root, generated, canonical, separator, command, ...args] = process.argv.slice(2)
+assert.equal(rootFlag, '--root')
+assert.equal(root, process.env.FIXTURE)
+assert.equal(generated, '--generated')
+assert(canonical.startsWith(root + '/media/generated/basalt/${alias}/'))
+const selected = ${JSON.stringify(pack)}
+if (action === 'probe') process.stdout.write(selected)
+else {
+  assert.equal(action, 'run')
+  assert.equal(separator, '--')
+  process.execve(command, [command, ...args], { ...process.env, MODEL_GENERATED_PATH: selected })
+}
+`, { mode: 0o700 })
+  const result = await f.run('qwen-prompt', oneShot, { SCENARIO: 'one-shot' }).result
+  assert.equal(result.code, 0, result.stderr)
+  const { argv } = JSON.parse(f.read('server.json'))
+  assert.equal(option(argv, '--model'), join(pack, 'model.basalt'))
+  assert.equal(option(argv, '--kv'), 'fp16')
+  assert(f.released())
+  await writeFile(f.path('servers'), '')
+  await writeFile(f.path('gpu.log'), '')
+  const interactive = await f.startInteractive('cycle', [], { EXPECT_MODEL: join(pack, 'model.basalt') }).result
+  assert.equal(interactive.code, 0, interactive.stderr)
   assert(f.released())
 })
 
@@ -135,15 +172,14 @@ for (const { mode, variant, exit } of [
   })
 }
 
-for (const [mode, booking] of [['dense', 'exclusive'], ['moe', '23GiB']] as const) {
+for (const [mode, booking] of [['dense', '27GiB'], ['moe', '23GiB']] as const) {
   test(`the one-shot launcher books ${booking} for ${mode}`, { timeout }, async t => {
     const f = fixture(t)
     const result = await f.run('qwen-prompt',
       [...(mode === 'moe' ? moeOneShot : oneShot), '--project', '/legacy'], { SCENARIO: 'booking' }).result
     assert.equal(result.code, 0, result.stderr)
     const argv: string[] = JSON.parse(f.read('booking.json'))
-    if (booking === 'exclusive') assert(argv.includes('--exclusive'))
-    else assert.equal(option(argv, '--vram'), booking)
+    assert.equal(option(argv, '--vram'), booking)
     assert.equal(option(argv, '--kill-after'), '20')
     assert.equal(option(argv, '--timeout'), '1800')
     assert.equal(option(argv, '--prompt-file'), f.path('prompt.txt'))
@@ -284,14 +320,14 @@ test('interactive idle unload releases and reacquires, returning the harness sta
   assert(f.released())
 })
 
-test('the default interactive launcher uses Qwen 4 under an exclusive reservation', { timeout }, async t => {
+test('the default interactive launcher uses Qwen 4 under a 27 GiB reservation', { timeout }, async t => {
   const f = fixture(t)
   const result = await f.startInteractive('cycle', [], {
-    EXPECT_VRAM: 'exclusive', EXPECT_MODEL: modelFixtures.dense.regular[1],
+    EXPECT_VRAM: '27GiB', EXPECT_MODEL: modelFixtures.dense.regular[1],
   }).result
   assert.equal(result.code, 0, result.stderr)
   assert.match(result.stderr, /qwen4-35b-a3b loads on demand/u)
-  assert.deepEqual(f.tokens('bookings'), ['exclusive', 'exclusive'])
+  assert.deepEqual(f.tokens('bookings'), ['27GiB', '27GiB'])
   assert(f.released())
 })
 

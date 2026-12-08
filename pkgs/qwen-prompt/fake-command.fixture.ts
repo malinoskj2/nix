@@ -163,6 +163,10 @@ async function reply(request: IncomingMessage, response: ServerResponse, key: st
   }
 }
 
+function serverContext(args: string[]): string {
+  return argument(args.includes('--max-context') ? '--max-context' : '--ctx-size', args)
+}
+
 function fakeServer(): void {
   assert(env['GPU_LEASE_ID'])
   if (env['STUBBORN']) process.on('SIGTERM', () => log('stubborn', 'ignored'))
@@ -207,7 +211,7 @@ function fakeServer(): void {
     assert.equal(JSON.parse(readFileSync(join(config.tokenizer, 'vocab.json'), 'utf8')).a, 0)
     log('contexts', `${context} ${argument('--expert-cache', args)}`)
   } else {
-    assert.equal(argument('--ctx-size'), env['EXPECT_CONTEXT'])
+    assert.equal(serverContext(argv), env['EXPECT_CONTEXT'])
     assert(argument('--model').endsWith(setting('EXPECT_MODEL')))
     assert.equal(argument('--alias'), env['EXPECT_DEFAULT'])
     if (argument('--model').endsWith('Ternary-Bonsai-2.5-27B-Q2_0.gguf')) {
@@ -396,7 +400,7 @@ async function fakeOpenCode(): Promise<number> {
     assert.deepEqual(config, JSON.parse(await readFile(setting('OPENCODE_CONFIG'), 'utf8')))
     assert.equal(config.model, 'local-qwen/qwen')
     const backend = JSON.parse(read('server.json'))
-    const context = backend.config ? argument('--max-context', backend.config.args) : argument('--ctx-size', backend.argv)
+    const context = serverContext(backend.config?.args ?? backend.argv)
     assert.equal(config.providers['local-qwen'].models.qwen.limit.context, Number(context))
     marker('prompt.capture', (await body(process.stdin)).toString('utf8'))
     if (env['HARNESS_DELAY']) await delay(Number(env['HARNESS_DELAY']))
@@ -413,6 +417,7 @@ switch (command) {
   case 'strata-pack': process.exitCode = fakePack(); break
   case 'strata-dsv41-pack': fakeDeepSeekPack(); break
   case 'opencode': process.exitCode = await fakeOpenCode(); break
+  case 'basalt-server':
   case 'llama-server':
   case 'strata-dsv41-server':
   case 'strata-server': fakeServer(); break

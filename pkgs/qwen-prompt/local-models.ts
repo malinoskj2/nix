@@ -1,5 +1,5 @@
 import { replaceProcess, requireCommands } from './processes.ts'
-import { BONSAI, BONSAI_LONG, DENSE_LONG, MOE_PROFILES, QWEN4, QWEN4_LONG, QWEN4_TITLE, UNCENSORED, enabledModel, moeBooking, preparedPack, resolveModel } from './models.ts'
+import { BONSAI, BONSAI_LONG, DENSE_LONG, MOE_PROFILES, QWEN4, QWEN4_LONG, QWEN4_TITLE, UNCENSORED, enabledModel, moeBooking, preparedBasaltPack, qwen4Basalt, preparedPack, resolveModel } from './models.ts'
 import { DEEPSEEK, DEEPSEEK_CONTEXT, DEEPSEEK_FIRST_SHARD, DEEPSEEK_OUTPUT } from './deepseek.ts'
 import { additionalConfiguration, checkedOpenCode, verifyOpenCodeStartupModel, withStartupModel } from './open-code.ts'
 import type { ListedModel } from './open-code.ts'
@@ -38,11 +38,12 @@ export function localEntries(config: Settings): { entries: Record<string, Entry>
     attempt(short, () => {
       entries[alias] = {
         profile: { ...profile, title: short },
-        model: resolveModel(config, [alias, filename]), title: `OpenCode · ${short}`, bonsai: alias === BONSAI[0], moe: false,
+        model: profile.backend.mode === 'basalt' ? '' : resolveModel(config, [alias, filename]), title: `OpenCode · ${short}`, bonsai: alias === BONSAI[0], moe: false,
       }
     })
 
-  dense(QWEN4, QWEN4_TITLE, QWEN4_LONG)
+  const basalt = preparedBasaltPack(config)
+  dense(QWEN4, QWEN4_TITLE, basalt === undefined ? QWEN4_LONG : qwen4Basalt(basalt))
   dense(UNCENSORED, 'Qwen3.8 27B Uncensored', DENSE_LONG)
   dense(BONSAI, 'Ternary Bonsai 2.5 27B', BONSAI_LONG)
 

@@ -124,8 +124,8 @@ request only costs the SSD copy. See
 
 ## Interactive Qwen in OpenCode
 
-`qwen-opencode [--bonsai | --uncensored [--moe]] [--idle-minutes N] [opencode args...]`
-opens the OpenCode TUI (`opencode --standalone`) with a pinned GGUF from the
+`qwen-opencode [--llama | --bonsai | --uncensored [--moe]] [--idle-minutes N] [opencode args...]`
+opens the OpenCode TUI (`opencode --standalone`) with a pinned model from the
 shared model catalog. The launcher checks readiness before it starts. Sync
 missing files through the host's [local model service](local-models.md).
 Arguments after the launcher's leading options go to OpenCode unchanged.
@@ -133,16 +133,16 @@ Arguments after the launcher's leading options go to OpenCode unchanged.
 OpenCode talks to [llama-swap](https://github.com/mostlygeek/llama-swap) on a
 loopback port that stays fixed for the session, behind a key of the session's
 own. The model loads on the first request. For Qwen 4, llama-swap starts
-`gpu-run --exclusive -- llama-server ...`. It holds requests until the server
+`gpu-run --vram 27GiB -- basalt-server ...`. It holds requests until the server
 is healthy, queueing normally behind games or other work. A streaming request
 that waits gets llama-swap's loading messages in the reasoning stream, so
 OpenCode's header timeout never fires. Listing models doesn't load anything.
 After `--idle-minutes` (default 5, or `QWEN_OPENCODE_IDLE_MINUTES`, rounded up
 to whole seconds) without a request, llama-swap stops gpu-run, which stops
-llama-server, frees the VRAM and ends the reservation; OpenCode stays open and
+the model server, frees the VRAM and ends the reservation; OpenCode stays open and
 the next request books the GPU again. Quitting OpenCode, a signal or a crash of
-either process stops llama-server and releases the reservation: llama-swap,
-gpu-run and OpenCode are started with a parent-death signal and llama-server
+either process stops the model server and releases the reservation: llama-swap,
+gpu-run and OpenCode are started with a parent-death signal and the model server
 gets one from gpu-run. Each server runs under `gpu-run --kill-after 20`, so a
 server still running 20 seconds after it was asked to stop is killed, with
 every process it started, before gpu-run releases the reservation; llama-swap
@@ -156,15 +156,11 @@ log, its access log and the servers' output go to that log under
 `.1` backup at 8 MiB. Each launcher keeps its 10 newest session logs, plus any
 older one a running session still holds.
 
-`qwen-opencode` and `qwen-prompt` default to Qwen 4 35B-A3B at 256k with one
-slot, Flash Attention, Q4_0 caches, and the built-in MTP draft head. llama.cpp
-places the model layers on the GPU and reads the memory-mapped n-gram table
-on demand. Plain `opencode` lists **Local · Qwen 4 35B-A3B** once the host sync
-makes its files ready. On one RTX 5090 run with the vision projector and MTP
-loaded, the lease peaked at 28.9 GiB while processing image requests and a
-245,006-token text prompt. The peak plus 1 GiB of margin exceeds the
-27.8 GiB shared limit after desktop headroom. Both launchers use an
-exclusive reservation.
+Qwen 4 uses Basalt with an FP16 KV cache and a 256k context. On the host,
+`qwen-prompt` prepares the pack from the pinned FP8 checkpoint on first use.
+`qwen-opencode` and the plain OpenCode picker use it once prepared. The
+GGUF fallback uses llama.cpp, Q4_0 KV and MTP. Pass `--llama` to either
+dedicated launcher to select it explicitly. Both backends reserve 27 GiB.
 
 `qwen-opencode --uncensored` serves Qwen3.8 27B Uncensored with its 256k text
 profile, a 4k output limit, a Q4_0 cache, and a 27 GiB reservation. In one run

@@ -26,13 +26,13 @@ export const DENSE_BOOKING = ['--vram', '26GiB'] as const
 // Q4_0 fits alongside the Q5_K_M weights. Bonsai's smaller weights allow Q8_0.
 export const DENSE_LONG = { context: 262144, output: 4096, booking: ['--vram', '27GiB'], backend: { mode: 'dense', kv: 'q4_0' } } as const
 export const BONSAI_LONG = { context: 262144, output: 16384, booking: ['--vram', '20GiB'], backend: { mode: 'dense', kv: 'q8_0' } } as const
-// Both Qwen 4 engines peak near 26 GiB at 262144 tokens, leaving the desktop its headroom on the RTX 5090.
+// Long-prompt tests peaked at 25,756 MiB for Basalt FP16 and 26,256 MiB for the llama.cpp profile.
 export const QWEN4_LONG = {
   context: 262144, output: 4096, reasoningEfforts: ['high', 'xhigh', 'low'],
   booking: ['--vram', '27GiB'], backend: { mode: 'qwen4' },
 } as const
 
-export function qwen4Basalt(pack: string) {
+export function qwen4Basalt(pack: string): Omit<typeof QWEN4_LONG, 'backend'> & { backend: { mode: 'basalt'; pack: string } } {
   return { ...QWEN4_LONG, backend: { mode: 'basalt', pack } } as const
 }
 
@@ -409,9 +409,9 @@ export async function serverCommand(server: Server, backend: Backend, env: NodeJ
   if (backend.mode === 'basalt') {
     const keyFile = join(directory, `${alias}.key`)
     await writeFile(keyFile, `${key}\n`, { flag: 'wx', mode: 0o600 })
-    // The reserve keeps graphs and long-prompt scratch inside the booking; every expert stays resident.
+    // On the 32 GiB desktop GPU, leave room for the desktop and long-prompt scratch.
     return ['basalt-server', '--model', join(backend.pack, BASALT_PACK), '--alias', alias, ...listen, '--api-key-file', keyFile,
-      '--max-context', String(context), '--kv', 'int8', '--vram-reserve-mib', '2048', '--reasoning-effort', 'high']
+      '--max-context', String(context), '--kv', 'fp16', '--vision', 'cpu', '--vram-reserve-mib', '7168', '--reasoning-effort', 'high']
   }
   if (backend.mode === 'dense' || backend.mode === 'qwen4') {
     const keyFile = join(directory, `${alias}.key`)
@@ -423,8 +423,8 @@ export async function serverCommand(server: Server, backend: Backend, env: NodeJ
       ...(kv ? ['--flash-attn', 'on', '--cache-type-k', kv, '--cache-type-v', kv] : []),
       ...(backend.mode === 'qwen4' ? [
         '--fit', 'off', '--mmproj', join(dirname(model), QWEN4_MMPROJ), '--no-mmproj-offload',
-        '--load-mode', 'mmap', '--lazy-mode', 'on', '-ot', 'per_layer_token_embd=CPU', '--n-cpu-moe', '4',
-        '--spec-type', 'draft-mtp', '--spec-draft-n-max', '2', '--spec-draft-n-ubatch', '64',
+        '--load-mode', 'mmap', '--lazy-mode', 'on', '-ot', 'per_layer_token_embd=CPU', '--n-cpu-moe', '3',
+        '--spec-type', 'draft-mtp', '--spec-draft-n-max', '3', '--spec-draft-n-ubatch', '64',
         '--spec-draft-type-k', 'q4_0', '--spec-draft-type-v', 'q4_0',
         '--temp', '1.0', '--top-p', '0.95', '--top-k', '20', '--min-p', '0.0',
         '--presence-penalty', '0.0', '--repeat-penalty', '1.0',

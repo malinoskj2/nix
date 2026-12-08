@@ -1,4 +1,5 @@
 {
+  basalt,
   gpu-scheduler,
   esbuild,
   lib,
@@ -82,6 +83,7 @@ let
     '';
   };
   runtimeInputs = [
+    basalt
     local-models
     unstable.llama-swap
     python3

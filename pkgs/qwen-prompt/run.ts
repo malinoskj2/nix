@@ -133,9 +133,9 @@ export async function runPrompt(config: Settings, args: Arguments, argv: readonl
 
   const command = schedulerCommand(args, config.stopSeconds, await realpath(file), llama)
   if (mode === 'dense') return replaceProcess(command)
-  const pack = await strataPack(config, model)
+  const strata = await strataPack(config, model)
   if (config.env['MODEL_GENERATED_PATH'] === undefined && hasModelTiers(config)) {
-    return replaceProcess(tierCommand(config, { pack }, [launcher, cli, 'prompt', ...argv]))
+    return replaceProcess(tierCommand(config, { pack: strata }, [launcher, cli, 'prompt', ...argv]))
   }
   const reservation = await holdStrataLock(config)
   try {
