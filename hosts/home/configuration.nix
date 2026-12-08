@@ -102,6 +102,7 @@ in
       enable = true;
       ownerUserId = 41254238;
       evidence.repo = "malinoskj2/agent-evidence";
+      clones."malinoskj2/social-hub" = "/home/jesse/projects/social-hub";
       bots = {
         tohru = {
           appId = 6076976;
