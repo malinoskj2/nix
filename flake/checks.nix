@@ -73,6 +73,7 @@
           gpu-scheduler = self'.packages.gpu-scheduler.tests.scheduler;
           basalt-a3b = self'.packages.basalt-a3b.tests.profile;
           basalt-a3b-ffmpeg = self'.packages.basalt-a3b.tests.ffmpeg;
+          basalt-a3b-media = self'.packages.basalt-a3b.tests.media;
           gpu-undervolt = pkgs.callPackage ../hosts/home/gpu-undervolt/package.nix {
             expected = pkgs.writeText "gpu-undervolt-test-expected.json" "{}";
           };

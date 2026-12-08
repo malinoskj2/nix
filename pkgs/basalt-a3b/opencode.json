@@ -5,7 +5,7 @@
       "package": "@opencode/ai/providers/openai-compatible",
       "settings": {
         "baseURL": "http://127.0.0.1:8742/v1",
-        "apiKey": "local",
+        "apiKey": "{file:{env:XDG_RUNTIME_DIR}/basalt-a3b/key}",
         "timeout": 600000
       },
       "models": {

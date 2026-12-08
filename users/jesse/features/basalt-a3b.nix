@@ -31,6 +31,8 @@ in
         "BASALT_A3B_SSD_ROOTS=${caches}"
       ];
       Restart = "on-failure";
+      RuntimeDirectory = "basalt-a3b";
+      RuntimeDirectoryMode = "0700";
       RestartSec = 5;
       KillMode = "control-group";
       TimeoutStopSec = 45;

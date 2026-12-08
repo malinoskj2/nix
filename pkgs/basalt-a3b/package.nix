@@ -30,6 +30,10 @@ let
     fileset = lib.fileset.unions [
       ./main.ts
       ./profile.ts
+      ./key.ts
+      ./key.test.ts
+      ./verification.ts
+      ./verification.test.ts
       ./verify.ts
       ./profile.test.ts
       ./opencode.test.ts
@@ -104,6 +108,12 @@ writeShellApplication {
         grep -F 'VIDEO on FFmpeg ' result.log
         touch "$out"
       '';
+  passthru.tests.media = runCommand "basalt-a3b-image-policy-test" { } ''
+    export PYTHONDONTWRITEBYTECODE=1
+    export PYTHONPATH=${engine.src}
+    ${engine.python.interpreter} -m unittest serve.tests.test_image_sources.RemoteOnly
+    touch "$out"
+  '';
   meta = {
     description = "Lazy scheduled Basalt A3B uncensored loopback service";
     platforms = [ "x86_64-linux" ];

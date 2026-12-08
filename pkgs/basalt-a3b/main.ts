@@ -8,7 +8,8 @@ import { promisify } from 'node:util'
 import { supervise } from '../gpu-scheduler/supervise.ts'
 import { linux } from '../gpu-scheduler/linux.ts'
 import { gpuSnapshot } from '../gpu-scheduler/telemetry.ts'
-import { ALIASES, BOOKING, cachedPack, engineConfig, PACK_ALIAS, PACK_FILE, parseAlias, proxyConfig, stopReason } from './profile.ts'
+import { ALIASES, BOOKING, cachedPack, engineConfig, leaseWatchdog, PACK_ALIAS, PACK_FILE, parseAlias, proxyConfig, stopReason } from './profile.ts'
+import { serviceKey } from './key.ts'
 
 const execute = promisify(execFile)
 const cli = fileURLToPath(import.meta.url)
@@ -40,17 +41,18 @@ async function engine(alias: string | undefined, port: string | undefined): Prom
   const pack = await stat(path)
   if (!pack.isFile() || pack.size !== 46795561695) throw new Error('Incomplete Basalt pack')
   const directory = process.env['GPU_SCHEDULER_DIR'] ?? `/run/user/${String(process.getuid?.())}/gpu-scheduler`
-  const initial = stopReason(await gpuSnapshot(directory), lease)
+  const initial = stopReason(await gpuSnapshot(directory), lease, true)
   if (initial) throw new Error(initial)
   const temporary = await mkdtemp(join(tmpdir(), 'basalt-a3b-engine-'))
   try {
     const config = join(temporary, 'config.json')
     await writeFile(config, JSON.stringify(engineConfig(root, selected, number)), { mode: 0o600 })
+    const watch = leaseWatchdog(lease, performance.now())
     const result = await supervise({
       command: ['basalt-server', '--config', config], fd: 2, lease, killAfter: 2,
       watch: async options => {
         try {
-          return stopReason(await gpuSnapshot(directory, options), lease)
+          return watch(await gpuSnapshot(directory, options), performance.now())
         } catch (error) {
           return `GPU watchdog unavailable: ${error instanceof Error ? error.message : String(error)}`
         }
@@ -69,10 +71,11 @@ async function main(): Promise<number> {
   if (action === 'engine') return engine(alias, port)
   if (action !== 'serve' || alias !== undefined) throw new Error('Usage: basalt-a3b [serve]')
   if (process.env['GPU_LEASE_ID']) throw new Error('The lazy listener must run outside a GPU lease')
+  const key = await serviceKey(process.env['XDG_RUNTIME_DIR'], true)
   const temporary = await mkdtemp(join(tmpdir(), 'basalt-a3b-proxy-'))
   try {
     const config = join(temporary, 'proxy.json')
-    await writeFile(config, JSON.stringify(proxyConfig([process.execPath, cli])), { mode: 0o600 })
+    await writeFile(config, JSON.stringify(proxyConfig([process.execPath, cli], key)), { mode: 0o600 })
     process.stderr.write(`basalt-a3b: lazy loopback listener 127.0.0.1:8742; ${ALIASES.join(', ')}\n`)
     const result = await supervise({
       command: ['llama-swap', '-config', config, '-listen', '127.0.0.1:8742'], fd: 2, lease: '', killAfter: 5,

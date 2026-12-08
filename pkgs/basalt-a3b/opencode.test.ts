@@ -9,6 +9,7 @@ import { join } from 'node:path'
 import { test } from 'node:test'
 import { promisify } from 'node:util'
 import { ALIASES } from './profile.ts'
+import { serviceKey } from './key.ts'
 
 const execute = promisify(execFile)
 
@@ -16,6 +17,7 @@ test('OpenCode 2 uses both configured aliases and executes a file tool through t
   const directory = await mkdtemp(join(tmpdir(), 'a3b-opencode-'))
   const marker = randomBytes(12).toString('hex')
   const file = join(directory, 'marker.txt')
+  const key = await serviceKey(directory, true)
   await writeFile(file, marker)
   let toolResults = 0
   const requested: string[] = []
@@ -24,6 +26,7 @@ test('OpenCode 2 uses both configured aliases and executes a file tool through t
     request.setEncoding('utf8')
     request.on('data', (chunk: string) => { body += chunk })
     request.once('end', () => {
+      if (request.headers.authorization !== `Bearer ${key}`) { response.writeHead(401); response.end(); return }
       if (requested.length >= 8) { response.writeHead(400); response.end('Fixture request limit exceeded'); return }
       requested.push(body)
       const hasResult = body.includes(marker)
@@ -54,7 +57,7 @@ test('OpenCode 2 uses both configured aliases and executes a file tool through t
   for (const alias of ALIASES) {
     const result = await execute('opencode', ['run', '--standalone', '--auto', '--model', `local-basalt/${alias}`, '--format', 'json', 'Read marker.txt with a file tool.'], {
       cwd: directory, timeout: 25000, maxBuffer: 2 * 1024 * 1024,
-      env: { ...process.env, HOME: directory, XDG_CONFIG_HOME: directory, XDG_DATA_HOME: directory,
+      env: { ...process.env, HOME: directory, XDG_RUNTIME_DIR: directory, XDG_CONFIG_HOME: directory, XDG_DATA_HOME: directory,
         OPENCODE_CONFIG_CONTENT: config, OPENCODE_DISABLE_MODELS_FETCH: 'true', OPENCODE_DISABLE_AUTOUPDATE: 'true' },
     })
     assert.match(result.stdout, /BASALT_OPENCODE_TOOL_OK/u)

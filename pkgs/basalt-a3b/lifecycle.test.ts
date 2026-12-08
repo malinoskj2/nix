@@ -11,6 +11,7 @@ import { fileURLToPath } from 'node:url'
 import { promisify } from 'node:util'
 import { ALIASES, proxyConfig, stopReason } from './profile.ts'
 import { supervise } from '../gpu-scheduler/supervise.ts'
+import { serviceKey } from './key.ts'
 
 const execute = promisify(execFile)
 
@@ -36,10 +37,11 @@ test('real proxy starts lazy, swaps modes, unloads on idle, reloads, and rejects
   const directory = await mkdtemp(join(tmpdir(), 'a3b-lifecycle-'))
   const port = await freePort()
   const log = join(directory, 'engines.log')
+  const key = await serviceKey(directory, true)
   await writeFile(log, '')
   const config = join(directory, 'proxy.json')
   const command = [process.execPath, fileURLToPath(new URL('./fake-engine.fixture.ts', import.meta.url)), log]
-  await writeFile(config, JSON.stringify(proxyConfig(command, 1)))
+  await writeFile(config, JSON.stringify(proxyConfig(command, key, 1)))
   const proxy = spawn('llama-swap', ['-config', config, '-listen', `127.0.0.1:${String(port)}`], { stdio: 'ignore' })
   const done = once(proxy, 'exit')
   t.after(async () => { proxy.kill('SIGTERM'); await done; await rm(directory, { recursive: true, force: true }) })
@@ -54,13 +56,14 @@ test('real proxy starts lazy, swaps modes, unloads on idle, reloads, and rejects
   })
   assert.equal(await readFile(log, 'utf8'), '')
   assert.equal((await fetch(`${url}/v1/models`)).status, 401)
+  assert.equal((await fetch(`${url}/v1/models`, { headers: { authorization: 'Bearer local' } })).status, 401)
   assert.equal(await readFile(log, 'utf8'), '')
   const conflict = spawn('llama-swap', ['-config', config, '-listen', `127.0.0.1:${String(port)}`], { stdio: 'ignore' })
   const [status] = await once(conflict, 'exit')
   assert.notEqual(status, 0)
   for (const alias of [ALIASES[0], ALIASES[1], ALIASES[0]]) {
     const response = await fetch(`${url}/v1/chat/completions`, {
-      method: 'POST', headers: { 'content-type': 'application/json', authorization: 'Bearer local' },
+      method: 'POST', headers: { 'content-type': 'application/json', authorization: `Bearer ${key}` },
       body: JSON.stringify({ model: alias, messages: [{ role: 'user', content: 'test' }] }),
       signal: AbortSignal.timeout(15000),
     })
@@ -76,13 +79,13 @@ test('real proxy starts lazy, swaps modes, unloads on idle, reloads, and rejects
     assert.throws(() => process.kill(Number(line.split(' ')[2]), 0), { code: 'ESRCH' })
   }
   const reload = await fetch(`${url}/v1/chat/completions`, {
-    method: 'POST', headers: { 'content-type': 'application/json', authorization: 'Bearer local' },
+    method: 'POST', headers: { 'content-type': 'application/json', authorization: `Bearer ${key}` },
     body: JSON.stringify({ model: ALIASES[1], messages: [{ role: 'user', content: 'reload' }] }),
     signal: AbortSignal.timeout(15000),
   })
   assert.equal(reload.status, 200)
   await reload.body?.cancel()
-  assert.equal((await fetch(`${url}/api/models/unload`, { method: 'POST', headers: { authorization: 'Bearer local' } })).status, 200)
+  assert.equal((await fetch(`${url}/api/models/unload`, { method: 'POST', headers: { authorization: `Bearer ${key}` } })).status, 200)
   await until(async () => (await readFile(log, 'utf8')).split('\n').filter(line => line.startsWith('stop ')).length === 4)
 })
 
