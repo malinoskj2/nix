@@ -24,11 +24,6 @@ keep=(
   .npm/_cacache
   .cache/pnpm
 )
-# pnpm dlx's installed packages, inside a kept cache.
-discard=(
-  .cache/pnpm/dlx
-  .cache/pnpm/*/dlx
-)
 # Download caches and their unit of eviction: a file, or a whole Git database.
 retained=(
   .cargo/registry/cache:file
@@ -165,11 +160,19 @@ fi
 before=$(du -sb "$home" 2>/dev/null | cut -f1 || true)
 if [[ -d $home ]]; then
   prune "$home" ''
-  for pattern in "${discard[@]}"; do
-    for entry in "$home"/$pattern; do
-      [[ -e $entry || -L $entry ]] && remove_discarded "$entry"
+  pnpm=$home/.cache/pnpm
+  if [[ ! -L $home/.cache && ! -L $pnpm && -d $pnpm ]]; then
+    # dlx installs packages directly under pnpm or one version directory down.
+    if [[ -L $pnpm/dlx || -e $pnpm/dlx ]]; then
+      remove_discarded "$pnpm/dlx"
+    fi
+    for version in "$pnpm"/*; do
+      [[ ! -L $version && -d $version ]] || continue
+      if [[ -L $version/dlx || -e $version/dlx ]]; then
+        remove_discarded "$version/dlx"
+      fi
     done
-  done
+  fi
   for cache in "${retained[@]}"; do
     trim_cache "${cache%:*}" "${cache##*:}"
   done

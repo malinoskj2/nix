@@ -638,6 +638,35 @@ class LauncherMounts(unittest.TestCase):
             timeout=60,
         )
 
+    def test_clean_uses_real_pnpm_version_directories(self):
+        pnpm = self.sandbox_home / ".cache/pnpm"
+        private = pnpm / "v11/dlx"
+        private.mkdir(parents=True)
+        (private / "tool").write_text("installed package")
+        (pnpm / "alias").symlink_to("v11", target_is_directory=True)
+        # Reject removal through the alias even though it resolves to the private cache.
+        rm = self.root / "bin/rm"
+        rm.write_text(
+            '#!/bin/sh\n'
+            'for arg do\n'
+            '  case "$arg" in */alias/dlx) touch "$STUB_LOG/alias-removal"; exit 1;; esac\n'
+            'done\n'
+            f'exec "{shutil.which("rm")}" "$@"\n'
+        )
+        rm.chmod(0o755)
+        outside = self.root / "outside"
+        outside.mkdir()
+        sentinel = outside / "valuable"
+        sentinel.write_text("keep")
+        (pnpm / "dlx").symlink_to(outside, target_is_directory=True)
+
+        cleaned = self.clean()
+        self.assertFalse((self.log / "alias-removal").exists(), "clean attempted removal through alias")
+        self.assertEqual(cleaned.returncode, 0, cleaned.stderr)
+        self.assertFalse(private.exists())
+        self.assertFalse((pnpm / "dlx").is_symlink())
+        self.assertEqual(sentinel.read_text(), "keep")
+
     def test_clean_reclaims_stale_and_over_cap_cache_entries(self):
         now = time.time()
         day = 86400
