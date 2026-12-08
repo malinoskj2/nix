@@ -37,6 +37,7 @@ let
       ./verify.ts
       ./profile.test.ts
       ./opencode.test.ts
+      ./opencode-proof.ts
       ./opencode.json
       ./lifecycle.test.ts
       ./fake-engine.fixture.ts

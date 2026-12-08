@@ -115,6 +115,15 @@ policy with sockets and mock engines, including refusal of file URLs.
 the deployed service with both aliases and actual OpenCode file-tool
 requests, alternates modes, performs manual unload and reload, and waits
 for the full 900-second idle unload before another reload.
+Each OpenCode run uses a dedicated agent and isolated client state, without
+`--auto`. It names a fresh marker by absolute path. Permissions deny every
+action except reading that marker; both its absolute and location-relative
+internal path are allowed because OpenCode normalizes internal read resources.
+Shell, bash, edits, writes, searches, external directories, and other tools
+remain denied. The proof requires the first and only tool call to read the
+exact absolute marker successfully and return its unpredictable contents.
+Any wrong path, failed read, retry, or other tool request fails verification,
+even when OpenCode denied its execution. Raw client logs stay local.
 It records request timings, OpenCode events, and GPU scheduler samples.
 It must run outside a GPU reservation: the service requests its own lease
 for each backend lifetime. The tool removes an old `PASS` before preflight.
@@ -126,3 +135,11 @@ The service must be unused by other clients during this check.
 The canonical host catalog and verified pack must be deployed before the
 runtime check can proceed. Host publication and activation are separate
 from package builds and fixture tests.
+
+The initial live run at `b93a07bb` exercised inference, aliases, memory, and
+cleanup, but its OpenCode tool proof was incomplete because a relative read
+failed before broader searches. It must be rerun with the restricted client.
+Real image and video inference checks are N/A for that run; CPU policy tests
+do not establish real media support. The RAM mode also logged an incomplete
+PLE table lock (`mlock` failed). That latency concern remains documented for
+follow-up; this verifier correction changes no model, memory, or unit settings.
