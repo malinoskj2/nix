@@ -100,13 +100,33 @@ in
     };
     github = {
       enable = true;
+      ownerUserId = 41254238;
       evidence.repo = "malinoskj2/agent-evidence";
       bots = {
-        tohru = { };
-        kanna = { };
-        elma = { };
-        lucoa = { };
-        chad = { };
+        tohru = {
+          appId = 6076976;
+          installationId = 189486374;
+          botUserId = 365321560;
+          repos = [ "malinoskj2/social-hub" ];
+        };
+        kanna = {
+          appId = 6076983;
+          installationId = 189486500;
+          botUserId = 365321660;
+          repos = [ "malinoskj2/social-hub" ];
+        };
+        elma = {
+          appId = 6076996;
+          installationId = 189486713;
+          botUserId = 365321909;
+          repos = [ "malinoskj2/social-hub" ];
+        };
+        lucoa = {
+          appId = 6076998;
+          installationId = 189486766;
+          botUserId = 365321946;
+          repos = [ "malinoskj2/social-hub" ];
+        };
       };
     };
     mail = {
