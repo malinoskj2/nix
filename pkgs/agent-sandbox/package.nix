@@ -39,6 +39,7 @@
   docker-client,
   docker-compose,
   dockerTools,
+  emptyDirectory,
   envsubst,
   eza,
   fd,
@@ -969,6 +970,7 @@ let
     name = "agent-sandbox";
     runtimeInputs = [
       coreutils
+      findutils
       getent
       gnugrep
       gnused
@@ -987,6 +989,7 @@ let
       AGENT_SANDBOX_DEV_BIN = lib.getExe dev-bin;
       AGENT_SANDBOX_EGRESS_LIB = "${./egress.sh}";
       AGENT_SANDBOX_EGRESS_ENV = egressEnv;
+      AGENT_SANDBOX_EMPTY_DIR = "${emptyDirectory}";
       # The PATH an agent with an Orca hook bridge runs with: the curl shim leads,
       # so hook URLs route through the private relay socket.
       AGENT_SANDBOX_ORCA_PATH = "${orcaCurl}/bin:${env}/bin:/usr/bin";

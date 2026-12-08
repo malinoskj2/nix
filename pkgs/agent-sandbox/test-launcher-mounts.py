@@ -30,6 +30,7 @@ case "$1" in
     if [ "$2" = create ]; then echo steam-test-network; fi ;;
   create)
     shift
+    if [ -n "${STUB_BEFORE_CREATE:-}" ]; then "$STUB_BEFORE_CREATE"; fi
     printf '%s\\n' "$@" >"$STUB_LOG/create"
     if grep -q '^LOCAL_MODELS_SANDBOX_SCRATCH=' "$STUB_LOG/create"; then
       cp "$STUB_LOG/create" "$STUB_LOG/with-scratch"
@@ -86,7 +87,8 @@ class LauncherMounts(unittest.TestCase):
         self.sandbox_home = self.home / ".local/share/agent-sandbox/home"
         self.log = self.root / "log"
         bin_dir = self.root / "bin"
-        for directory in (self.home, self.log, bin_dir, self.root / "run"):
+        self.empty = self.root / "empty"
+        for directory in (self.home, self.log, bin_dir, self.root / "run", self.empty):
             directory.mkdir()
         for name, body in STUBS.items():
             (bin_dir / name).write_text(body)
@@ -118,6 +120,7 @@ class LauncherMounts(unittest.TestCase):
             "AGENT_SANDBOX_ORCA_RELAY": str(bin_dir / "orca-relay"),
             "AGENT_SANDBOX_EGRESS_LIB": str(LAUNCHER.with_name("egress.sh")),
             "AGENT_SANDBOX_EGRESS_CONFIG": str(self.root / "no-egress.json"),
+            "AGENT_SANDBOX_EMPTY_DIR": str(self.empty),
             **GIT_ENV,
         }
         self.nix = self.home / "nix"
@@ -365,8 +368,49 @@ class LauncherMounts(unittest.TestCase):
             keep = heads / prefix / ".sandbox-mount"
             with self.subTest(prefix=prefix):
                 self.assertTrue(keep.is_dir())
-                self.assertEqual(volumes[str(keep)], (str(keep), True))
+                self.assertEqual(volumes[str(keep)], (str(self.empty), True))
         self.assertEqual(self.git("-C", str(self.nix), "refs", "verify").returncode, 0)
+
+    def test_an_anchor_swapped_before_docker_create_exposes_nothing(self):
+        heads = self.nix / ".git/refs/heads"
+        secret = self.home / ".ssh"
+        secret.mkdir()
+        (secret / "id_ed25519").write_text("private\n")
+        self.launched()
+        # A sandbox started before the anchors existed has the prefixes writable without them, so
+        # it can replace an anchor with a symlink between the launcher's check and docker create.
+        swap = self.root / "swap"
+        swap.write_text(
+            "#!/bin/sh\n"
+            + "".join(
+                f'rmdir "{heads / prefix}/.sandbox-mount" && ln -s "{secret}" "{heads / prefix}/.sandbox-mount"\n'
+                for prefix in ("fix", "malinoskj2")
+            )
+        )
+        swap.chmod(0o755)
+        _, volumes = self.launched(env={"STUB_BEFORE_CREATE": str(swap)})
+        self.assertTrue((heads / "malinoskj2/.sandbox-mount").is_symlink())
+        for prefix in ("fix", "malinoskj2"):
+            with self.subTest(prefix=prefix):
+                self.assertEqual(volumes[str(heads / prefix / ".sandbox-mount")], (str(self.empty), True))
+        for target, (source, _) in volumes.items():
+            resolved = Path(os.path.realpath(source))
+            with self.subTest(target=target):
+                self.assertFalse(resolved == secret or secret in resolved.parents, source)
+
+    def test_refuses_an_empty_directory_that_is_not_empty_or_plain(self):
+        cases = {
+            "not empty": lambda: (self.empty / "planted").write_text("x\n"),
+            "symlink": lambda: (self.root / "link").symlink_to(self.home),
+        }
+        for name, plant in cases.items():
+            with self.subTest(name):
+                plant()
+                empty = self.root / "link" if name == "symlink" else self.empty
+                result = self.launch(env={"AGENT_SANDBOX_EMPTY_DIR": str(empty)})
+                self.assertEqual(result.returncode, 2, result.stderr)
+                self.assertIn("is not an empty plain directory", result.stderr)
+                (self.empty / "planted").unlink(missing_ok=True)
 
     def test_commit_after_the_host_packs_every_loose_branch(self):
         _, volumes = self.launched()

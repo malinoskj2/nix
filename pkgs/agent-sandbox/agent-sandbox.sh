@@ -214,6 +214,10 @@ nix_repo_mounts() {
   local git=$nix_repo/.git dir prefix own_prefix
   args+=(--volume "$nix_repo:$nix_repo:ro")
   plain_dir "$git/refs/heads" || return 0
+  if ! plain_dir "$AGENT_SANDBOX_EMPTY_DIR" || [[ -n $(find "$AGENT_SANDBOX_EMPTY_DIR" -mindepth 1 -print -quit) ]]; then
+    echo "agent-sandbox: refusing to start: $AGENT_SANDBOX_EMPTY_DIR is not an empty plain directory" >&2
+    exit 2
+  fi
   # Branches under a prefix that only packed-refs holds have no directory to mount yet.
   while read -r prefix; do
     if [[ $prefix =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ && ! -e $git/refs/heads/$prefix ]]; then
@@ -260,7 +264,9 @@ branch_prefix_mount() {
   local dir=$1 own_prefix=$2 keep=$1/.sandbox-mount odd
   # pack-refs removes a prefix directory once it packs its last loose ref, leaving running
   # sandboxes on a deleted inode. Git never names or removes a dot directory, and the read-only
-  # mount keeps sandboxes from removing it.
+  # mount keeps sandboxes from removing it. A sandbox that started without that mount can still
+  # swap the anchor for a symlink after this check, and a bind follows a symlinked source, so the
+  # source is a fixed empty store directory and the anchor is only the mount point.
   [[ -e $keep || -L $keep ]] || mkdir "$keep"
   if ! plain_dir "$keep"; then
     if [[ -n $own_prefix && ${dir##*/} == "$own_prefix" ]]; then
@@ -276,7 +282,7 @@ branch_prefix_mount() {
     echo "agent-sandbox: not mounting $dir writable: ${odd%%$'\n'*} is not a plain ref; remove it on the host" >&2
     return 0
   fi
-  args+=(--volume "$dir:$dir" --volume "$keep:$keep:ro")
+  args+=(--volume "$dir:$dir" --volume "$AGENT_SANDBOX_EMPTY_DIR:$keep:ro")
 }
 
 copy_if_newer() {
