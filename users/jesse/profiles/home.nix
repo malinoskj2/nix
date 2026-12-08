@@ -15,6 +15,7 @@ in
     ../features/admin.nix
     ../features/arxiv-mcp.nix
     ../features/artcraft.nix
+    ../features/basalt-a3b.nix
     ../features/cli.nix
     ../features/desktop.nix
     ../features/discord-context.nix

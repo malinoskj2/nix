@@ -1,0 +1,69 @@
+{
+  "providers": {
+    "local-basalt": {
+      "name": "Local (Basalt on RTX 5090)",
+      "package": "@opencode/ai/providers/openai-compatible",
+      "settings": {
+        "baseURL": "http://127.0.0.1:8742/v1",
+        "apiKey": "{file:{env:XDG_RUNTIME_DIR}/basalt-a3b/key}",
+        "timeout": 600000
+      },
+      "models": {
+        "qwen4-35b-a3b-uncensored": {
+          "name": "LOCAL Basalt RAM · Qwen 4 35B Uncensored",
+          "limit": {
+            "context": 262144,
+            "output": 32768
+          },
+          "capabilities": {
+            "tools": true,
+            "input": [
+              "text",
+              "image",
+              "video"
+            ],
+            "output": [
+              "text"
+            ],
+            "reasoning": {
+              "supported": true,
+              "effort": [
+                "low",
+                "medium",
+                "high",
+                "xhigh"
+              ]
+            }
+          }
+        },
+        "qwen4-35b-a3b-uncensored-nvme": {
+          "name": "LOCAL Basalt NVMe · Qwen 4 35B Uncensored",
+          "limit": {
+            "context": 262144,
+            "output": 32768
+          },
+          "capabilities": {
+            "tools": true,
+            "input": [
+              "text",
+              "image",
+              "video"
+            ],
+            "output": [
+              "text"
+            ],
+            "reasoning": {
+              "supported": true,
+              "effort": [
+                "low",
+                "medium",
+                "high",
+                "xhigh"
+              ]
+            }
+          }
+        }
+      }
+    }
+  }
+}

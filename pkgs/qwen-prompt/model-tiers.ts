@@ -2,7 +2,7 @@ import { readFile, writeFile } from 'node:fs/promises'
 import { basename, dirname, join } from 'node:path'
 
 import { DEEPSEEK } from './deepseek.ts'
-import { QWEN4, QWEN4_MMPROJ, hasModelTiers, resolveModel, strataPack } from './models.ts'
+import { BASALT_PACK, QWEN4, QWEN4_MMPROJ, hasModelTiers, resolveModel, strataPack } from './models.ts'
 import { cli, launcher, replaceProcess } from './processes.ts'
 import type { Command } from './processes.ts'
 import type { Settings } from './settings.ts'
@@ -18,7 +18,7 @@ export function tierCommand(config: Settings, selection: { alias?: string; pack?
 export function scheduledModel(config: Settings, paths: { model: string; pack?: string }, command: Command): Command {
   const { model, pack } = paths
   if (!hasModelTiers(config)) return command
-  const alias = config.env['MODEL_LOAD_ROOT'] === undefined ? basename(dirname(model)) : undefined
+  const alias = model !== '' && config.env['MODEL_LOAD_ROOT'] === undefined ? basename(dirname(model)) : undefined
   if (alias === undefined && pack === undefined) return command
   return tierCommand(config, {
     ...(alias === undefined ? {} : { alias }),
@@ -27,9 +27,15 @@ export function scheduledModel(config: Settings, paths: { model: string; pack?: 
 }
 
 export async function modelServer(config: Settings, [model, pack, program, ...args]: readonly string[]): Promise<never> {
-  if (model === undefined || pack === undefined || program !== 'gpu-run' || config.env['MODEL_LOAD_ROOT'] === undefined) {
+  if (model === undefined || pack === undefined || program !== 'gpu-run') {
     throw new Error('Expected a leased model server command')
   }
+  if (model === '' && pack !== '' && args.includes('basalt-server')) {
+    const leased = config.env['MODEL_GENERATED_PATH']
+    if (!leased) throw new Error('Expected a leased Basalt pack')
+    return replaceProcess([program, ...args.map(arg => arg === join(pack, BASALT_PACK) ? join(leased, BASALT_PACK) : arg)])
+  }
+  if (!config.env['MODEL_LOAD_ROOT']) throw new Error('Expected a leased model directory')
   const alias = basename(dirname(model))
   const selected = resolveModel(config, [alias, basename(model)])
   if (alias === DEEPSEEK) {

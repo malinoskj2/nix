@@ -683,6 +683,21 @@ void test('an open file also protects an existing cache copy', async t => {
   assert((await load('beta')).startsWith(stores.scratch))
 })
 
+void test('a Basalt pack of a media-only checkpoint is cached on scratch, unlike a Strata pack of it', async t => {
+  const { stores, acquireGenerated } = await tiers(t)
+  const pack = join(stores.media, 'generated', 'basalt', 'streamed', 'a'.repeat(64))
+  await write(join(pack, 'model.basalt'), model)
+  const selected = await acquireGenerated(pack)
+  try {
+    assert(selected.paths.get('basalt-pack-streamed')?.startsWith(stores.scratch) === true)
+  } finally {
+    for (const lease of selected.leases) await lease.close()
+  }
+  const strata = join(stores.media, 'generated', 'strata', 'streamed', 'a'.repeat(64))
+  await write(join(strata, 'experts.bin'), model)
+  await assert.rejects(acquireGenerated(strata), /Expected a versioned Strata or Basalt pack/u)
+})
+
 void test('generated packs are cached on scratch and launch offline from the scratch copy', async t => {
   const { f, stores, acquireGenerated, unmount } = await tiers(t)
   const pack = join(stores.media, 'generated', 'strata', 'pinned', 'a'.repeat(64))

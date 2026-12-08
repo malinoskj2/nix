@@ -3,8 +3,8 @@ import { access, mkdtemp, realpath, rename, rm, statfs } from 'node:fs/promises'
 import { constants } from 'node:fs'
 import { basename, dirname, join, relative } from 'node:path'
 
-import { fingerprint, generatedPackAlias } from './catalog.ts'
-import type { Catalog } from './catalog.ts'
+import { fingerprint, generatedPack, packEngines } from './catalog.ts'
+import type { Catalog, PackEngine } from './catalog.ts'
 import { children, mountIdentity, pinMount, statIfPresent, withLock, within } from './storage.ts'
 import type { PinnedDirectory } from './storage.ts'
 
@@ -75,32 +75,38 @@ async function packFiles(path: string, base = path): Promise<PackFile[]> {
   return files.sort(([left], [right]) => left.localeCompare(right))
 }
 
-async function checkPack(path: string): Promise<PackFile[]> {
-  for (const name of ['experts.bin', 'native_experts.txt', 'source.json', 'tokenizer/vocab.json', 'tokenizer/tokenizer.json']) {
+const packContents: Record<PackEngine, readonly string[]> = {
+  strata: ['experts.bin', 'native_experts.txt', 'source.json', 'tokenizer/vocab.json', 'tokenizer/tokenizer.json'],
+  basalt: ['model.basalt', 'source.json'],
+}
+
+async function checkPack(path: string, engine: PackEngine): Promise<PackFile[]> {
+  for (const name of packContents[engine]) {
     const info = await statIfPresent(join(path, name), { follow: false })
-    if (!info?.isFile() || info.size === 0n) throw new Error(`Incomplete Strata pack at ${path}`)
+    if (!info?.isFile() || info.size === 0n) throw new Error(`Incomplete ${packEngines[engine]} pack at ${path}`)
   }
   return packFiles(path)
 }
 
 export async function publishPack(config: MediaConfig, input: string, output: string): Promise<void> {
-  generatedPackAlias(config.catalog, output)
+  const { engine } = generatedPack(config.catalog, output)
+  const name = packEngines[engine]
   const source = await realpath(input)
   await withMedia(config, async writer => {
-    if (within(source, writer.store)) throw new Error('Strata pack staging requires a local input')
-    const files = await checkPack(source)
+    if (within(source, writer.store)) throw new Error(`${name} pack staging requires a local input`)
+    const files = await checkPack(source, engine)
     await writer.requireSpace(files.reduce((bytes, [, size]) => bytes + size, 0))
     const directory = await writer.directory.directory(dirname(relative(writer.store, output)), 'create')
     try {
       const target = join(directory.path, basename(output))
-      if (await statIfPresent(target, { follow: false })) throw new Error(`Existing Strata pack preserved at ${output}`)
+      if (await statIfPresent(target, { follow: false })) throw new Error(`Existing ${name} pack preserved at ${output}`)
       const staging = await mkdtemp(join(directory.path, '.pack-'))
       try {
         await copyMedia(`${source}/`, `${staging}/`, writer.lock)
-        const staged = await checkPack(staging)
+        const staged = await checkPack(staging, engine)
         const sizes = (entries: readonly PackFile[]): string => fingerprint(entries.map(([path, size]) => [path, size]))
-        if (sizes(staged) !== sizes(files) || fingerprint(await checkPack(source)) !== fingerprint(files))
-          throw new Error('Strata pack changed during transfer')
+        if (sizes(staged) !== sizes(files) || fingerprint(await checkPack(source, engine)) !== fingerprint(files))
+          throw new Error(`${name} pack changed during transfer`)
         await writer.verify()
         await rename(staging, target)
       } finally {
@@ -113,9 +119,9 @@ export async function publishPack(config: MediaConfig, input: string, output: st
 }
 
 export async function checkPackDestination(config: MediaConfig, output: string): Promise<void> {
-  generatedPackAlias(config.catalog, output)
+  const { engine } = generatedPack(config.catalog, output)
   await withMedia(config, async writer => {
     await writer.requireSpace(0)
-    if (await statIfPresent(output, { follow: false })) throw new Error(`Existing Strata pack preserved at ${output}`)
+    if (await statIfPresent(output, { follow: false })) throw new Error(`Existing ${packEngines[engine]} pack preserved at ${output}`)
   })
 }

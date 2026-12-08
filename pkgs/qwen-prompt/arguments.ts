@@ -3,16 +3,17 @@ import { inspect } from 'node:util'
 export class UsageError extends Error {}
 export class Interrupted extends Error {}
 
-const RUN_USAGE = 'usage: run.py [-h] [--model {regular,uncensored}] --prompt-file PROMPT_FILE\n              [--project PROJECT] [--timeout TIMEOUT] [--moe]'
-const CHAT_USAGE = 'usage: opencode.py [--bonsai | --uncensored [--moe]] [--idle-minutes N] [opencode args...]'
+const RUN_USAGE = 'usage: run.py [-h] [--model {regular,uncensored}] --prompt-file PROMPT_FILE\n              [--project PROJECT] [--timeout TIMEOUT] [--moe] [--llama]'
+const CHAT_USAGE = 'usage: opencode.py [--llama | --bonsai | --uncensored [--moe]] [--idle-minutes N] [opencode args...]'
 
 const RUN_HELP = `${RUN_USAGE}\n\n` +
-  `One scheduled, foreground OpenCode task with a private llama.cpp or Strata\nserver behind llama-swap.\n\n` +
+  `One scheduled, foreground OpenCode task with a private Basalt, llama.cpp or\nStrata server behind llama-swap.\n\n` +
   `options:\n  -h, --help            show this help message and exit\n` +
-  `  --model {regular,uncensored}\n                        regular selects Qwen 4 35B-A3B (default)\n  --prompt-file PROMPT_FILE\n` +
+  `  --model {regular,uncensored}\n                        regular selects Qwen 4 35B-A3B on Basalt (default)\n  --prompt-file PROMPT_FILE\n` +
   `  --project PROJECT     Ignored legacy option\n  --timeout TIMEOUT     Execution limit in seconds\n` +
   `  --moe                 Run Qwen3.8-Flash-Next Uncensored through Strata\n` +
-  `                        with --model uncensored, in qwen-opencode's default profile`
+  `                        with --model uncensored, in qwen-opencode's default profile\n` +
+  `  --llama               Run Qwen 4 on llama.cpp instead of Basalt`
 
 const CHAT_HELP = `${CHAT_USAGE}\n\n` +
   `Interactive OpenCode on local models, loading on demand and unloading when\n` +
@@ -20,8 +21,10 @@ const CHAT_HELP = `${CHAT_USAGE}\n\n` +
   `gpu-run when a request needs it, switches profiles by stopping one before\n` +
   `starting the next, and stops the server, and so releases the reservation,\n` +
   `after the idle time.\n\n` +
-  `The default model is Qwen 4 35B-A3B.\n\n` +
+  `The default model is Qwen 4 35B-A3B on Basalt, or on llama.cpp until Basalt's\n` +
+  `pack is prepared.\n\n` +
   `options:\n  -h, --help            show this help message and exit\n` +
+  `  --llama               Serve Qwen 4 through llama.cpp instead of Basalt\n` +
   `  --uncensored          Use Qwen3.8 27B Uncensored, or uncensored Flash-Next with --moe\n` +
   `  --bonsai              Serve Ternary Bonsai 2.5 27B at 256k through llama.cpp\n` +
   `  --moe                 Serve Qwen3.8-Flash-Next Uncensored through Strata, with\n` +
@@ -35,7 +38,7 @@ const CHAT_HELP = `${CHAT_USAGE}\n\n` +
   `                        without requests (default 5)`
 
 export type Variant = 'regular' | 'uncensored'
-type PromptSelection = { mode: 'dense'; variant: Variant } | { mode: 'moe'; variant: 'uncensored' }
+type PromptSelection = { mode: 'dense'; variant: Variant; llama?: true } | { mode: 'moe'; variant: 'uncensored' }
 export type Selection = PromptSelection | { mode: 'dense'; variant: 'bonsai' }
 export type Launcher = 'prompt' | 'interactive'
 
@@ -93,6 +96,7 @@ const runOptions = {
   project: 'text',
   timeout: normalizeTimeout,
   moe: 'flag',
+  llama: 'flag',
   allocated: 'flag',
 } satisfies OptionTable
 
@@ -101,6 +105,7 @@ const chatOptions = {
   bonsai: 'flag',
   uncensored: 'flag',
   moe: 'flag',
+  llama: 'flag',
   'idle-minutes': validateFloat,
 } satisfies OptionTable
 
@@ -193,7 +198,10 @@ export function promptArguments(argv: readonly string[]): Help | PromptArguments
   const variant = validateModel(model)
   const moe = values.has('moe')
   if (moe && variant !== 'uncensored') throw new UsageError('--moe requires --model uncensored')
-  const selection: PromptSelection = moe ? { mode: 'moe', variant: 'uncensored' } : { mode: 'dense', variant }
+  const llama = values.has('llama')
+  if (llama && variant !== 'regular') throw new UsageError('--llama requires --model regular')
+  const selection: PromptSelection = moe ? { mode: 'moe', variant: 'uncensored' } :
+    llama ? { mode: 'dense', variant, llama } : { mode: 'dense', variant }
   return { kind: 'run', selection, promptFile, timeout, allocated: values.has('allocated') }
 }
 
@@ -205,7 +213,7 @@ function interactivePrefix(argv: readonly string[]): number {
       throw new UsageError('--strata is gone: use --uncensored --moe for Qwen3.8-Flash-Next through Strata')
     }
     if (arg === '--idle-minutes') own++
-    else if (!arg?.startsWith('--idle-minutes=') && !['--uncensored', '--bonsai', '--moe', '-h', '--help'].includes(arg ?? '')) break
+    else if (!arg?.startsWith('--idle-minutes=') && !['--uncensored', '--bonsai', '--moe', '--llama', '-h', '--help'].includes(arg ?? '')) break
   }
   return own
 }
@@ -233,7 +241,9 @@ export function interactiveArguments(argv: readonly string[], defaultIdle: strin
   const moe = values.has('moe')
   const uncensored = values.has('uncensored')
   if (moe && !uncensored) throw new UsageError('--moe requires --uncensored')
-  const selection: Selection = moe ? { mode: 'moe', variant: 'uncensored' } :
+  const llama = values.has('llama')
+  if (llama && (moe || uncensored || values.has('bonsai'))) throw new UsageError('--llama selects Qwen 4 and takes no other model')
+  const selection: Selection = moe ? { mode: 'moe', variant: 'uncensored' } : llama ? { mode: 'dense', variant: 'regular', llama } :
     { mode: 'dense', variant: values.has('bonsai') ? 'bonsai' : uncensored ? 'uncensored' : 'regular' }
   return { kind: 'run', selection, idleMinutes, forward: argv.slice(own) }
 }

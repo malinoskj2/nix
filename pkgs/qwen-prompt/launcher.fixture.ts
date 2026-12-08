@@ -128,7 +128,7 @@ export function fixture(t: TestContext): Fixture {
 
   mkdirSync(bin)
   mkdirSync(path('session temp'))
-  for (const name of ['gpu-run', 'llama-server', 'opencode', 'strata-server', 'strata-pack', 'strata',
+  for (const name of ['gpu-run', 'basalt-server', 'llama-server', 'opencode', 'strata-server', 'strata-pack', 'strata',
     'strata-dsv41', 'strata-dsv41-pack', 'strata-dsv41-server']) {
     writeFileSync(join(bin, name), `#!${process.execPath}\nimport ${JSON.stringify(new URL('./fake-command.fixture.ts', import.meta.url).href)}\n`, { mode: 0o700 })
   }

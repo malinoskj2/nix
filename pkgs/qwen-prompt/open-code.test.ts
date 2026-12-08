@@ -17,7 +17,7 @@ test('accepts the OpenCode version banner when the terminal enables color', () =
 
 for (const [[alias, filename], booking, previous] of [
   [modelFixtures.bonsai, '20GiB', modelFixtures.dense.regular[0]],
-  [modelFixtures.dense.regular, 'exclusive', modelFixtures.bonsai[0]],
+  [modelFixtures.dense.regular, '27GiB', modelFixtures.bonsai[0]],
 ] as const) {
   test(`the exact picker selection routes the first request to ${alias}`, {
     timeout: 35000, skip: !opencode && 'Set QWEN_TEST_OPENCODE to the installed OpenCode 2.x binary',

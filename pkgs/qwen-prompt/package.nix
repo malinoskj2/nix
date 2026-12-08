@@ -1,4 +1,5 @@
 {
+  basalt,
   gpu-scheduler,
   esbuild,
   lib,
@@ -61,6 +62,19 @@ let
         "-DLLAMA_BUILD_COMMIT=1579b02"
       ];
   });
+  # Strata's Qwen 4 engine is its engine compiled for the q4_lite geometry. Flash-Next stays on the
+  # release its prepared pack records.
+  strata-qwen4 = strata.overrideAttrs (old: {
+    pname = "strata-qwen4";
+    version = "0.2.28";
+    src = unstable.fetchFromGitHub {
+      owner = "Niko1221";
+      repo = "Strata";
+      rev = "e654c31512de7dce66cd767c210ffb28d8e26fb9";
+      hash = "sha256-0X94bRnm2u/CIrDXGJoCuWJQqWCAlrHiUMyR97yHFgI=";
+    };
+    cmakeFlags = old.cmakeFlags ++ [ (lib.cmakeFeature "STRATA_GEOMETRY" "q4_lite") ];
+  });
   # Strata's preparation tool for Flash-Next's pack; it reads GGUFs with its own reader, so nothing is fetched.
   strata-pack = writeShellApplication {
     name = "strata-pack";
@@ -69,6 +83,7 @@ let
     '';
   };
   runtimeInputs = [
+    basalt
     local-models
     unstable.llama-swap
     python3
@@ -107,6 +122,7 @@ symlinkJoin {
     (command "qwen-opencode" "interactive" runtimeInputs qwen4Environment)
   ];
   passthru.llama-qwen4 = llama-qwen4;
+  passthru.strata-qwen4 = strata-qwen4;
   passthru.opencode = writeShellApplication {
     name = "opencode";
     text = ''

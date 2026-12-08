@@ -1,0 +1,128 @@
+# Basalt A3B uncensored profile
+
+The `home` profile provides the `local-basalt` OpenCode provider at
+`http://127.0.0.1:8742/v1`. The regular Qwen provider remains available.
+The service generates a random API key at `$XDG_RUNTIME_DIR/basalt-a3b/key`
+with mode 0600 inside a mode 0700 directory. OpenCode reads the key through
+its file substitution. The service never logs the key, and the old `local`
+key is rejected. CORS accepts only the local UI origins. Authentication
+remains necessary because CORS alone does not prevent DNS rebinding.
+Restart OpenCode after a complete service stop/start, which replaces the key.
+
+| OpenCode model | Per-layer data |
+| --- | --- |
+| `local-basalt/qwen4-35b-a3b-uncensored` | RAM (`ple-io ram`) |
+| `local-basalt/qwen4-35b-a3b-uncensored-nvme` | SSD (`ple-io direct`) |
+
+Both aliases use the single catalog entry `qwen4-35b-a3b-uncensored`.
+`local-models run` leases its selected storage view through `MODEL_LOAD_ROOT`.
+The NVMe alias selects direct I/O. Before loading, both aliases require the
+resolved pack path to be inside a configured shared SSD cache.
+If staging falls back to canonical media, the request fails before loading.
+The service derives `BASALT_A3B_SSD_ROOTS` from the host's shared cache tiers.
+
+## Pack and engine
+
+The catalog pins
+`Shockem/Qwen4-35B-A3B-Uncensored-NVFP4-Basalt` at
+`de23d1766018592300672d53290b119fc8f467ca`.
+The file is `Qwen4-35B-A3B-Uncensored-NVFP4.basalt`,
+46,795,561,695 bytes, with SHA-256
+`ce2369c08994d2dcd061969daea6cbb1cd082a0a94c84307a7e136dadc616229`.
+No conversion or adapter is applied.
+
+The A3B service builds Basalt 0.7.1 for Blackwell `sm_120` and `qwen4exp`.
+Its source hash is pinned separately from the regular Qwen engine.
+The launcher supplies FFmpeg's shared libraries for Basalt's video decoder.
+The [upstream 0.7.1 release](https://github.com/jesdga95/basalt/releases/tag/v0.7.1)
+retains version 2 packs and configuration files.
+
+Both modes configure DFlash 2, int8 KV, 262,144 context tokens, dynamic
+vision, and a 2 GiB resident RAM budget. OpenCode advertises text, image,
+and video inputs, reasoning, tools, and up to 32,768 output tokens.
+These declarations describe the intended interface. Runtime validation of
+multimodal inputs is separate from text and file-tool checks.
+The backend enables `image-remote-only` with no file or URL allowlist.
+Media must use inline data URLs. Local paths, `file://` URLs, and arbitrary
+HTTP media URLs are refused even when the proxy forwards a loopback request.
+
+## Process and lease lifetime
+
+The `basalt-a3b.service` user unit runs a loopback-only llama-swap listener.
+An unloaded listener has no GPU reservation and no loaded Basalt process.
+The first inference request starts this process chain:
+
+```text
+llama-swap → profile loader → gpu-run → local-models run → watchdog → Basalt
+```
+
+The reservation covers model loading, requests, and engine teardown.
+The proxy's 900-second idle timeout terminates the backend process tree.
+The GPU scheduler reaps descendants before releasing the GPU lease.
+The model storage lease ends with its loader process.
+Basalt's own lazy loading and idle unload are disabled because unloading
+only inside Basalt would leave its outer reservation alive.
+
+The aliases belong to one mutually exclusive proxy group. Alternating
+aliases unloads and reloads the engine, even though the pack is shared.
+Warm filesystem caches can reduce I/O. They do not remove engine reloads.
+
+An existing listener on port 8742 makes startup fail. The service retries
+at most three times in 120 seconds. It does not choose another port.
+Loopback binding does not authenticate the listener. A different local
+process can occupy the port and receive client requests. Check service
+health and the listening process before sending requests after startup errors.
+
+## Linux memory policy
+
+| Setting | Linux value |
+| --- | --- |
+| Scheduler reservation | 26 GiB |
+| Engine reserve | 6144 MiB |
+| Minimum desktop headroom | 4096 MiB |
+| Watchdog lease ceiling | 27 GiB |
+
+The Windows reference used a 1024 MiB reserve and reported about 29 GB
+of VRAM use. Those values are reference measurements, not Linux defaults.
+The Linux settings above are conservative configuration choices until
+real inference measurements are available.
+
+The engine reserve influences allocation planning. It is not a hard limit.
+The watchdog waits two seconds between completed samples of attributed
+lease memory and free VRAM. It stops the engine if attribution is
+unavailable, lease memory exceeds 27 GiB, or free VRAM falls below 4096 MiB.
+The lease may be absent during the first 120 seconds of engine startup.
+After that grace period, a missing lease stops the engine. Once the lease
+has appeared, its disappearance stops the engine without another grace period.
+Telemetry timeouts and process scheduling add detection latency. Termination
+has a two-second grace period before SIGKILL. An overshoot can last through
+those delays, so this check does not enforce an instantaneous memory ceiling.
+If the requested context cannot fit, the request fails. The profile does
+not silently reduce context or change KV precision.
+
+## Verification artifacts
+
+`checks.x86_64-linux.basalt-a3b` exercises configuration, real proxy lazy
+startup, conflicting listeners, alias switches, idle unload, reload,
+manual unload, and watchdog process termination with fixture engines.
+These checks load no model and require no GPU reservation.
+`checks.x86_64-linux.basalt-a3b-ffmpeg` runs the upstream CPU-only decoder
+library check and requires video support to be available.
+`checks.x86_64-linux.basalt-a3b-media` exercises the upstream remote-only
+policy with sockets and mock engines, including refusal of file URLs.
+
+`basalt-a3b.verify` provides `basalt-a3b-verify OUTPUT_DIRECTORY`. It checks
+the deployed service with both aliases and actual OpenCode file-tool
+requests, alternates modes, performs manual unload and reload, and waits
+for the full 900-second idle unload before another reload.
+It records request timings, OpenCode events, and GPU scheduler samples.
+It must run outside a GPU reservation: the service requests its own lease
+for each backend lifetime. The tool removes an old `PASS` before preflight.
+Sampler failures cancel requests and subprocesses. A new `PASS` appears
+only after requests, final unload, and the telemetry sampler have settled
+successfully. Cleanup and preflight failures leave no success marker.
+The service must be unused by other clients during this check.
+
+The canonical host catalog and verified pack must be deployed before the
+runtime check can proceed. Host publication and activation are separate
+from package builds and fixture tests.
