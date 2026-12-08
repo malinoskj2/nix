@@ -11064,6 +11064,24 @@
         }
       ],
       "cacheTier": "media"
+    },
+    "qwen4-35b-a3b-uncensored": {
+      "enabled": true,
+      "kind": "checkpoint",
+      "store": "media",
+      "dependencies": [],
+      "compatibility": "unverified",
+      "loader": "Basalt 0.7.1 qwen4exp; local-models run leases this single pack for the RAM and direct-I/O aliases; no conversion or adapter is applied",
+      "files": [
+        {
+          "repository": "Shockem/Qwen4-35B-A3B-Uncensored-NVFP4-Basalt",
+          "revision": "de23d1766018592300672d53290b119fc8f467ca",
+          "path": "Qwen4-35B-A3B-Uncensored-NVFP4.basalt",
+          "target": "Qwen4-35B-A3B-Uncensored-NVFP4.basalt",
+          "size": 46795561695,
+          "sha256": "ce2369c08994d2dcd061969daea6cbb1cd082a0a94c84307a7e136dadc616229"
+        }
+      ]
     }
   },
   "runtimeSources": {

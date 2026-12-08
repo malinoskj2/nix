@@ -139,6 +139,7 @@
           "antigravity-cli"
           "dev-bin"
           "basalt"
+          "basalt-a3b"
           "betterleaks-push-gate"
           "bot-sandbox-refresh"
           "discord-context"
