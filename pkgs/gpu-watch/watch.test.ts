@@ -159,6 +159,60 @@ await test('socket-backed child stderr preserves valid CPU and I/O observations'
   assert.ok(!result.issues.includes(`process ${child.pid}: observation unavailable`))
 })
 
+await test('protected same-UID environ does not disable visible lease inactivity detection', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'gpu-watch-protected-'))
+  t.after(async () => { await rm(root, { recursive: true, force: true }) })
+  const scheduler = join(root, 'scheduler')
+  const proc = join(root, 'proc/1234')
+  await mkdir(scheduler)
+  await mkdir(proc, { recursive: true })
+  await writeFile(join(scheduler, `${lease.id}.json`), JSON.stringify(rawLease))
+  await writeFile(join(proc, 'environ'), 'private', { mode: 0 })
+  await assert.rejects(boundedRead(join(proc, 'environ')), { code: 'EACCES' })
+  const observation = await observe(scheduler, join(root, 'proc'))
+  assert.ok(!observation.issues.includes('process 1234: observation unavailable'))
+  const result = replay({ ...observation, gpuBusy: false, issues: observation.issues.filter(issue => !issue.startsWith('GPU probe')) }, 5)
+  assert.match(result.anomalies.join('\n'), /no visible workload for at least 60 minutes/u)
+})
+
+await test('long lease labels preserve ID, reason and duration in bounded alert summaries', () => {
+  const result = replay({ ...sample(null), leases: [{ ...lease, label: 'x'.repeat(4096) }] }, 5)
+  const summary = result.anomalies[0] ?? ''
+  assert.ok(summary.length <= 1024)
+  assert.ok(summary.includes(lease.id))
+  assert.match(summary, /no visible workload for at least 60 minutes/u)
+})
+
+await test('independent failure reporting bypasses bad watch state, cools down, and falls back to desktop when Orca fails', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'gpu-watch-failure-'))
+  t.after(async () => { await rm(root, { recursive: true, force: true }) })
+  const cli = join(root, 'orca.cjs')
+  const desktop = join(root, 'notify.cjs')
+  const sends = join(root, 'sends')
+  await writeFile(cli, `#!${process.execPath}\nconst fs=require('node:fs'); if(process.env.FAIL_ORCA==='1') process.exit(1); if(process.argv[2]==='bot') process.stdout.write(JSON.stringify({ok:true,result:{unreachable:[],bots:[{id:'tohru-id',name:'Tohru'}]}})); else {fs.appendFileSync(${JSON.stringify(sends)},'orca\\n'); process.stdout.write('{"ok":true}');}\n`)
+  await writeFile(desktop, `#!${process.execPath}\nif(process.env.FAIL_DESKTOP==='1') process.exit(1); require('node:fs').appendFileSync(${JSON.stringify(sends)},'desktop\\n');\n`)
+  await chmod(cli, 0o700)
+  await chmod(desktop, 0o700)
+  await writeFile(join(root, 'state.json'), 'corrupt primary watch state')
+  const env = { ...process.env, AGENT_SANDBOX_INSTANCE: '', STATE_DIRECTORY: root,
+    GPU_SCHEDULER_DIR: join(root, 'must-not-be-read'), ORCA_CLI_COMMAND: cli, GPU_WATCH_NOTIFY_SEND: desktop }
+  const entry = new URL('./main.ts', import.meta.url).pathname
+  await execute(process.execPath, [entry, '--report-failure'], { env })
+  await execute(process.execPath, [entry, '--report-failure'], { env })
+  assert.equal(await readFile(sends, 'utf8'), 'orca\n')
+  assert.equal(await readFile(join(root, 'state.json'), 'utf8'), 'corrupt primary watch state')
+  await writeFile(join(root, 'failure-alert.json'), 'broken failure cooldown')
+  await execute(process.execPath, [entry, '--report-failure'], { env: { ...env, FAIL_ORCA: '1' } })
+  assert.equal(await readFile(sends, 'utf8'), 'orca\ndesktop\n')
+  assert.match(await readFile(join(root, 'failure-alert.json'), 'utf8'), /desktop/u)
+  await rm(join(root, 'failure-alert.json'))
+  await assert.rejects(execute(process.execPath, [entry, '--report-failure'], { env: { ...env, FAIL_ORCA: '1', FAIL_DESKTOP: '1' } }))
+  assert.match(await readFile(join(root, 'failure-alert.json'), 'utf8'), /pending/u)
+  await execute(process.execPath, [entry, '--report-failure'], { env })
+  assert.equal(await readFile(sends, 'utf8'), 'orca\ndesktop\norca\n')
+  await assert.rejects(execute(process.execPath, [entry, '--report-failure'], { env: { ...env, AGENT_SANDBOX_INSTANCE: 'sandbox-test' } }))
+})
+
 await test('notification batches acknowledge only complete delivered entries and retry omitted alerts', async t => {
   const root = await mkdtemp(join(tmpdir(), 'gpu-watch-batch-'))
   t.after(async () => { await rm(root, { recursive: true, force: true }) })
@@ -175,7 +229,7 @@ await test('notification batches acknowledge only complete delivered entries and
   const entry = new URL('./main.ts', import.meta.url).pathname
   const env = { ...process.env, AGENT_SANDBOX_INSTANCE: '', STATE_DIRECTORY: root,
     GPU_SCHEDULER_DIR: scheduler, ORCA_CLI_COMMAND: cli, PATH: `${root}:${process.env['PATH'] ?? ''}` }
-  for (const count of [4, 20]) {
+  for (const count of [4, 60]) {
     const ids = Array.from({ length: count }, (_, index) => (index + 1).toString(16).padStart(32, '0'))
     const now = Date.now()
     const prior: State = { at: now - 60_000, alerts: {}, history: ids.map(id => ({

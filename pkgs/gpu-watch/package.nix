@@ -11,6 +11,7 @@ let
     fileset = lib.fileset.unions [
       ./main.ts
       ./observe.ts
+      ./notify.ts
       ./watch.ts
       ./watch.test.ts
       ./fixtures

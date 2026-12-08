@@ -17,6 +17,13 @@ twenty-five minutes reset the evidence window. The watch never kills workloads,
 releases reservations or edits scheduler files.
 
 Check `journalctl --user -u gpu-watch.service` for decisions and delivery errors.
+Protected processes whose `/proc` files deny access are skipped; a running
+lease with no visible workload still requests inspection. Crashes and the
+90-second service timeout trigger `gpu-watch-failure.service`, which uses
+separate state and bounded commands to notify Tohru, falling back to an urgent
+desktop notification if Orca is unavailable. Failure notifications have their
+own six-hour cooldown and record delivery in
+`~/.local/state/gpu-watch-failure/failure-alert.json`.
 State is stored in `~/.local/state/gpu-watch/state.json`; records disappear from
 the observation history when their leases disappear. Keep the previous monitor
 active until a host dry run and the deployed timer have been verified.

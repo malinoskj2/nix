@@ -43,6 +43,10 @@ function vanished(error: unknown): boolean {
   return error instanceof Error && 'code' in error && (error.code === 'ENOENT' || error.code === 'ESRCH')
 }
 
+function inaccessible(error: unknown): boolean {
+  return error instanceof Error && 'code' in error && (error.code === 'EACCES' || error.code === 'EPERM')
+}
+
 export function processActivity(stat: string, io: string): Activity {
   const fields = stat.slice(stat.lastIndexOf(')') + 2).trim().split(/\s+/u)
   const start = fields[19]
@@ -60,7 +64,7 @@ async function loadingSignal(path: string): Promise<string> {
   // Follow only this proc descriptor; never drain a pipe, terminal or socket.
   const descriptor = join(path, 'fd/2')
   if (!(await stat(descriptor)).isFile()) return ''
-  const file = await open(descriptor, constants.O_RDONLY | constants.O_NONBLOCK)
+  const file = await open(descriptor, constants.O_RDONLY | constants.O_NONBLOCK | constants.O_NOCTTY)
   try {
     const info = await file.stat()
     if (!info.isFile()) return ''
@@ -122,8 +126,9 @@ async function readProcesses(leases: readonly Lease[], procRoot: string, issues:
   for (const pid of pids) {
     if (!/^\d+$/u.test(pid)) continue
     const observed = await readProcess(join(procRoot, pid), ids).catch((error: unknown) => {
-      // Exit races are normal; permission failures prevent an inactivity conclusion.
-      if (!vanished(error) && issues.length < 32) issues.push(`process ${pid}: observation unavailable`)
+      // Protected same-UID processes cannot be attributed. A hidden workload still
+      // leaves its running lease visible for the no-visible-workload check.
+      if (!vanished(error) && !inaccessible(error) && issues.length < 32) issues.push(`process ${pid}: observation unavailable`)
       return null
     })
     if (!observed) continue

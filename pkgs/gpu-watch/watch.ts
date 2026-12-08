@@ -123,8 +123,9 @@ export function evaluate(observation: Observation, prior: State, now: number): {
     const old = previous.history.find(item => item.id === lease.id)?.activity
     const phase = phaseOf(lease, observation, activity, old)
     const suspect = phase === 'inactive' || phase === 'no visible workload'
+    const label = lease.label.length > 128 ? `${lease.label.slice(0, 128)}…` : lease.label
     consider({ id: lease.id, phase, activity, threshold: suspect ? staleAfter : Infinity,
-      message: `${lease.id} ${JSON.stringify(lease.label)}: ${phase} for at least 60 minutes; possible stall or idle resident service, inspect owner and workload before acting` })
+      message: `${lease.id} ${JSON.stringify(label)}: ${phase} for at least 60 minutes; possible stall or idle resident service, inspect owner and workload before acting` })
   }
   const issues = [...observation.issues, ...(observation.gpuBusy === null ? ['GPU activity unavailable'] : [])]
   if (issues.length > 0) consider({ id: 'monitor', phase: 'observation unavailable', activity: null, threshold: 30 * minute,
