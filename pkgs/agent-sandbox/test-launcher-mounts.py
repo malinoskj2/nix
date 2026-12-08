@@ -647,10 +647,10 @@ class LauncherMounts(unittest.TestCase):
         # Reject removal through the alias even though it resolves to the private cache.
         rm = self.root / "bin/rm"
         rm.write_text(
-            '#!/bin/sh\n'
-            'for arg do\n'
+            "#!/bin/sh\n"
+            "for arg do\n"
             '  case "$arg" in */alias/dlx) touch "$STUB_LOG/alias-removal"; exit 1;; esac\n'
-            'done\n'
+            "done\n"
             f'exec "{shutil.which("rm")}" "$@"\n'
         )
         rm.chmod(0o755)
