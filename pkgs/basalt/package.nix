@@ -25,7 +25,7 @@ let
     ]
   );
 in
-cudaPackages.backendStdenv.mkDerivation (finalAttrs: {
+cudaPackages.backendStdenv.mkDerivation (_finalAttrs: {
   pname = "basalt";
   # Qwen4-35B-A3B is only on main after the v0.6.2 tag.
   version = "0.6.2-unstable-2026-12-05";
