@@ -53,9 +53,11 @@ land() {
   NIX_LAND_REPO=$root/nix bash -o errexit -o nounset -o pipefail "$script" "$@" 2>stderr | tail -n 1
 }
 
+work_sha() { git -C nix rev-parse refs/heads/work; }
+
 expect_failure() {
   local stage=$1 out
-  out=$(land work) || true
+  out=$(land work --expect "$(work_sha)") || true
   if [[ $out != "FAILED $stage "* ]]; then
     echo "expected FAILED $stage, got: $out" >&2
     cat stderr >&2
@@ -64,7 +66,20 @@ expect_failure() {
 }
 
 setup
-out=$(land work)
+out=$(land work) && exit 1
+[[ $out == 'FAILED usage --expect SHA is required'* ]]
+[[ ! -e switched ]]
+
+reviewed=$(work_sha)
+git -C nix update-ref refs/heads/work "$(git -C nix commit-tree -p "$reviewed" -m 'moved after review' "$reviewed^{tree}")"
+moved=$(work_sha)
+out=$(land --no-switch work --expect "$reviewed") && exit 1
+[[ $out == "FAILED preflight expected reviewed commit $reviewed, found $moved in refs/heads/work" ]]
+[[ $(git -C origin.git rev-parse main) == $(git -C nix rev-parse main) ]]
+
+setup
+reviewed=$(work_sha)
+out=$(land work --expect "$reviewed")
 merged=$(git -C nix rev-parse main)
 [[ $out == "LANDED $merged" ]] || {
   echo "landing failed: $out" >&2
@@ -77,6 +92,7 @@ if git -C nix rev-parse --verify --quiet refs/remotes/origin/gone; then
   exit 1
 fi
 [[ $(<switched) == "--expect $merged" ]]
+git -C nix merge-base --is-ancestor "$reviewed" "$merged"
 if git -C nix worktree list --porcelain | grep -v "^worktree $root/nix$" | grep -q '^worktree '; then
   echo 'the landing left a worktree behind' >&2
   exit 1
@@ -114,7 +130,7 @@ rust_branch() {
 }
 
 rust_branch locked
-out=$(land work)
+out=$(land work --expect "$(work_sha)")
 [[ $out == LANDED* ]] || {
   echo "clean Rust did not land: $out" >&2
   cat stderr >&2
