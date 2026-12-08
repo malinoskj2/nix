@@ -1,0 +1,19 @@
+warning: `getopts` is used where the shared policy prefers `clap`
+  --> $DIR/dispreferred_crate.rs:1:5
+   |
+LL | use getopts::Options;
+   |     ^^^^^^^
+   |
+   = help: use `clap`, or keep `getopts` with a crate-level `expect` stating why it suits this project
+   = note: `#[warn(dispreferred_crate)]` on by default
+
+warning: `getopts` is used where the shared policy prefers `clap`
+  --> $DIR/dispreferred_crate.rs:10:19
+   |
+LL |     let options = getopts::Options::new();
+   |                   ^^^^^^^
+   |
+   = help: use `clap`, or keep `getopts` with a crate-level `expect` stating why it suits this project
+
+warning: 2 warnings emitted
+

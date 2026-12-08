@@ -1,0 +1,37 @@
+warning: platform `cfg` inside a function body
+  --> $DIR/platform_cfg_in_fn.rs:9:5
+   |
+LL |     let base = "/etc";
+   |     ^^^^^^^^^^^^^^^^^^
+   |
+   = help: move each platform's code into a module gated at the OS boundary and call it through one interface
+   = note: `#[warn(platform_cfg_in_fn)]` on by default
+
+warning: platform `cfg` inside a function body
+  --> $DIR/platform_cfg_in_fn.rs:14:5
+   |
+LL | /     {
+LL | |         let _ = base;
+LL | |     }
+   | |_____^
+   |
+   = help: move each platform's code into a module gated at the OS boundary and call it through one interface
+
+warning: platform `cfg` inside a function body
+  --> $DIR/platform_cfg_in_fn.rs:21:9
+   |
+LL |         runtime: "/run",
+   |         ^^^^^^^^^^^^^^^
+   |
+   = help: move each platform's code into a module gated at the OS boundary and call it through one interface
+
+warning: platform `cfg` inside a function body
+  --> $DIR/platform_cfg_in_fn.rs:28:9
+   |
+LL |         0 => 1,
+   |         ^^^^^^
+   |
+   = help: move each platform's code into a module gated at the OS boundary and call it through one interface
+
+warning: 4 warnings emitted
+
