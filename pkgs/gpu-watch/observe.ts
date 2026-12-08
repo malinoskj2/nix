@@ -58,7 +58,9 @@ export function processActivity(stat: string, io: string): Activity {
 
 async function loadingSignal(path: string): Promise<string> {
   // Follow only this proc descriptor; never drain a pipe, terminal or socket.
-  const file = await open(join(path, 'fd/2'), constants.O_RDONLY | constants.O_NONBLOCK)
+  const descriptor = join(path, 'fd/2')
+  if (!(await stat(descriptor)).isFile()) return ''
+  const file = await open(descriptor, constants.O_RDONLY | constants.O_NONBLOCK)
   try {
     const info = await file.stat()
     if (!info.isFile()) return ''

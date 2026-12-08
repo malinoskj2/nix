@@ -1,8 +1,10 @@
 import assert from 'node:assert/strict'
-import { readFile, mkdtemp, mkdir, writeFile, readdir, rm, chmod } from 'node:fs/promises'
+import { readFile, mkdtemp, mkdir, writeFile, readdir, rm, chmod, stat } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
+import { spawn } from 'node:child_process'
+import { once } from 'node:events'
 import { emptyState, evaluate, parseLease, parseState } from './watch.ts'
 import type { Activity, Observation, State } from './watch.ts'
 import { boundedRead, execute, observe, processActivity } from './observe.ts'
@@ -139,4 +141,64 @@ await test('real entry point dry-run never writes or notifies; successful delive
   await execute(process.execPath, [entry], { env })
   assert.equal(await readFile(sends, 'utf8'), 'send\nsend\n')
   await assert.rejects(execute(process.execPath, [entry], { env: { ...env, AGENT_SANDBOX_INSTANCE: 'sandbox-test' } }))
+})
+
+await test('socket-backed child stderr preserves valid CPU and I/O observations', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'gpu-watch-socket-'))
+  t.after(async () => { await rm(root, { recursive: true, force: true }) })
+  await writeFile(join(root, `${lease.id}.json`), JSON.stringify(rawLease))
+  const child = spawn(process.execPath, ['-e', 'process.stdout.write("ready"); setInterval(() => {}, 1000)'], {
+    env: { ...process.env, GPU_LEASE_ID: lease.id }, stdio: ['ignore', 'pipe', 'pipe'],
+  })
+  t.after(async () => { const exited = once(child, 'exit'); child.kill(); await exited })
+  await once(child.stdout, 'data')
+  assert.ok(child.pid !== undefined)
+  assert.equal((await stat(`/proc/${child.pid}/fd/2`)).isSocket(), true)
+  const result = await observe(root)
+  assert.ok(result.activity[lease.id], 'socket stderr must not discard process counters')
+  assert.ok(!result.issues.includes(`process ${child.pid}: observation unavailable`))
+})
+
+await test('notification batches acknowledge only complete delivered entries and retry omitted alerts', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'gpu-watch-batch-'))
+  t.after(async () => { await rm(root, { recursive: true, force: true }) })
+  const sends = join(root, 'sends')
+  const cli = join(root, 'orca.cjs')
+  const probe = join(root, 'nvidia-smi')
+  await writeFile(cli, `#!${process.execPath}\nconst fs=require('node:fs'); if(process.argv[2]==='bot') process.stdout.write(JSON.stringify({ok:true,result:{unreachable:[],bots:[{id:'tohru-id',name:'Tohru'}]}})); else {fs.appendFileSync(${JSON.stringify(sends)}, JSON.stringify(process.argv[process.argv.indexOf('--body')+1])+'\\n'); process.stdout.write('{"ok":true}');}\n`)
+  await writeFile(probe, `#!${process.execPath}\nprocess.stdout.write('0\\n');\n`)
+  await chmod(cli, 0o700)
+  await chmod(probe, 0o700)
+  const scheduler = join(root, 'scheduler')
+  await mkdir(scheduler)
+  const stateFile = join(root, 'state.json')
+  const entry = new URL('./main.ts', import.meta.url).pathname
+  const env = { ...process.env, AGENT_SANDBOX_INSTANCE: '', STATE_DIRECTORY: root,
+    GPU_SCHEDULER_DIR: scheduler, ORCA_CLI_COMMAND: cli, PATH: `${root}:${process.env['PATH'] ?? ''}` }
+  for (const count of [4, 20]) {
+    const ids = Array.from({ length: count }, (_, index) => (index + 1).toString(16).padStart(32, '0'))
+    const now = Date.now()
+    const prior: State = { at: now - 60_000, alerts: {}, history: ids.map(id => ({
+      id, phase: 'no visible workload', since: now - 60 * 60_000, activity: null,
+    })) }
+    for (const id of ids) await writeFile(join(scheduler, `${id}.json`), JSON.stringify({ ...lease, id, label: 'x'.repeat(4096) }))
+    await writeFile(stateFile, JSON.stringify(prior))
+    await writeFile(sends, '')
+    await execute(process.execPath, [entry], { env })
+    const value: unknown = JSON.parse(await readFile(stateFile, 'utf8'))
+    const state = parseState(value)
+    const sent: unknown = JSON.parse((await readFile(sends, 'utf8')).trim())
+    assert.equal(typeof sent, 'string')
+    assert.ok(typeof sent === 'string')
+    for (const id of Object.keys(state.alerts)) assert.ok(sent.includes(id), `cooled undelivered ID ${id}`)
+    assert.ok(sent.length <= 12000)
+    assert.equal(Object.keys(state.alerts).length, ids.filter(id => sent.includes(id)).length)
+    if (count === 4) assert.equal(Object.keys(state.alerts).length, count)
+    else {
+      assert.ok(Object.keys(state.alerts).length < count, 'overflow must remain pending')
+      await execute(process.execPath, [entry], { env })
+      const nextValue: unknown = JSON.parse(await readFile(stateFile, 'utf8'))
+      assert.equal(Object.keys(parseState(nextValue).alerts).length, count)
+    }
+  }
 })
