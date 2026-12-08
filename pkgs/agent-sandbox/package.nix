@@ -601,6 +601,14 @@ let
     ''
   );
 
+  packageManagerEnv = {
+    COREPACK_ENABLE_NETWORK = "0";
+    npm_config_manage_package_manager_versions = "false";
+    pnpm_config_manage_package_manager_versions = "false";
+    # pnpm 11 replaced managePackageManagerVersions with pmOnFail.
+    pnpm_config_pm_on_fail = "ignore";
+  };
+
   env = buildEnv {
     name = "agent-sandbox-env";
     # Match the host's development and inspection tools so agents can use PATH
@@ -919,8 +927,6 @@ let
           # python-build-standalone runs through nix-ld, so its wheels load; a Nix Python's venv
           # cannot find libstdc++.
           UV_PYTHON_PREFERENCE = "only-managed";
-          # Node's Corepack stays on PATH, but never downloads a package manager to run.
-          COREPACK_ENABLE_NETWORK = "0";
           DISABLE_AUTOUPDATER = "1";
           DBUS_SESSION_BUS_CONFIG = "${dbus}/share/dbus-1/session.conf";
           WLR_BACKENDS = "headless";
@@ -946,6 +952,7 @@ let
           RUSTC_WRAPPER = "sccache";
           SCCACHE_CACHE_SIZE = "30G";
         }
+        // packageManagerEnv
         // lib.optionalAttrs full {
           UNREAL_MCP_URL = unrealMcp.url;
         }
@@ -1116,18 +1123,22 @@ symlinkJoin {
     smoke = sandboxSmoke;
     launcherTests =
       runCommand "agent-sandbox-launcher-tests"
-        {
-          nativeBuildInputs = [
-            bashInteractive
-            git
-            gnused
-            jq
-            nodejs
-            procps
-            python3
-            util-linux
-          ];
-        }
+        (
+          packageManagerEnv
+          // {
+            nativeBuildInputs = [
+              bashInteractive
+              git
+              gnused
+              jq
+              nodejs
+              pnpm
+              procps
+              python3
+              util-linux
+            ];
+          }
+        )
         ''
           cp ${./agent-sandbox.sh} agent-sandbox.sh
           cp ${./claude-credentials.sh} claude-credentials.sh
@@ -1141,6 +1152,13 @@ symlinkJoin {
           python3 -B test-launcher-mounts.py -v
           cp ${./test-mail-mount.py} test-mail-mount.py
           python3 -B test-mail-mount.py -v
+          mkdir pinned-project
+          (
+            cd pinned-project
+            echo '{"packageManager":"pnpm@10.12.1"}' > package.json
+            export HOME="$TMPDIR/pnpm-home"
+            test "$(pnpm --version)" = "${pnpm.version}"
+          )
           touch $out
         '';
     previewPortsTests =
