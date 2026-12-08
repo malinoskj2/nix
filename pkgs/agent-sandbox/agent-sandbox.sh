@@ -843,6 +843,11 @@ if [[ -n $steam ]]; then
     fi
     args+=(--volume "$tool_dir:$dir")
   done
+  # Its caches stay in the private home, pnpm's store too, which would otherwise sit at the root
+  # of the shared project mounts.
+  for name in npm_config_store_dir pnpm_config_store_dir; do
+    args+=(--env "$name=$HOME/.local/share/pnpm/store")
+  done
 elif [[ -z $work ]]; then
   args+=(--volume "$steam_common:$steam_common:ro")
 fi

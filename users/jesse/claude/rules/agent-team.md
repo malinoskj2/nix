@@ -11,8 +11,9 @@ If Orca reports an unreachable paired server, report the roster as unavailable a
 | User-facing testing | Elma | Quality Assurance (`quality-assurance`) |
 | Design work and review | Lucoa | Designer (`designer`) |
 | Ops and security review | Chad | Operations (`operations`) |
+| Research | Ilulu | Researcher (`researcher`) |
 
-Run this lookup with the preferred name and role, for example `agent_team_bot Kanna reviewer`.
+Run this lookup with the preferred name and role, for example `agent_team_bot Kanna reviewer` or `agent_team_bot Ilulu researcher`.
 
 ```bash
 agent_team_bot() (
@@ -44,19 +45,27 @@ Use the result's `to` value for `--to`. For a paired server, pass the result's `
 - The tester runs the real app, site, or service in browsers and on devices and reports pass or fail per requirement with evidence. The tester leaves edits to the builder.
 - The designer contributes UI, art direction, character, and motion work directly on build branches when asked. For the tohru project, the designer uses the `verify` skill's motion review, `tools/verify/blind.py`, and the dragon capture checks. Present review images in `media-gallery`.
 - The Operations bot reviews infrastructure, sandboxes, secrets, network exposure, auth, and permissions. For live ops work the sandbox cannot run, send the script to Operations. The recipient needs independent access and authorization for the target host and action. Read the script, take backups first, decline destructive steps outside the request, and return logs. Chad runs on the host as jesse with `ssh media` and `secret`.
-- Reviews produce findings. Only design work and authorized ops steps call for edits by those recipients. The review, test, design, and operations roles carry no approval or merge authority.
+- The researcher investigates questions for the team, such as prior art, papers, tools, techniques and reference material, searching the web, papers, videos and codebases with the team's research skills. She returns sourced briefs with clear recommendations and edits no code. Research that isn't tied to building something goes to her instead of a standalone worker.
+- Reviews produce findings. Only design work and authorized ops steps call for edits by those recipients. The review, test, design, operations, and research roles carry no approval or merge authority.
 - On a repository the bots' GitHub Apps cover, the same flow also runs on GitHub through `ghbot` (rule `agent-github`): Tohru ensures an issue for each item, pushes the worker's branch and opens the PR; Kanna and Chad post their review and their `kanna/review` or `chad/security` check at the head SHA; Elma and Lucoa post evidence and `elma/test` or `lucoa/design`. Requests still travel through Orca as below, naming the PR and head SHA. Only the owner approves, and Tohru merges only after that approval at the exact SHA.
 
 Send each new request in its own chat, one per branch or piece of work, so requests run in parallel. Use `"${ORCA_CLI_COMMAND:-orca}" orchestration send --to <resolved-target> --chat new --type question --subject "<kind>: <what>" --body-file <file>` with the appropriate subject and body.
 
-- `Review:` names the repo, branch, commit range or PR URL, what changed and why, and the review focus.
+- `Review:` names the repo, branch, the commit SHA under review or PR URL, what changed and why, the review focus, and the threat model.
 - `Test:` says what to test, how to run or reach it, and what counts as passing.
 - `Design review:` identifies the reference art, renders or URL, and what counts as passing. For design work, use `--type handoff`.
-- `Ops:` and `Security review:` name the repo and branch or script path, what changes, and what counts as done.
+- `Research:` states the question, its context and constraints, what a good answer looks like (comparison, recommendation, sources), and where the result goes (an item or a file path).
+- `Ops:` and `Security review:` name the repo and branch or script path, the commit SHA under review, what changes, the threat model for a security review, and what counts as done.
 - `Land:` names the repository's main checkout, the branch, the full reviewed SHA and the test command; send it to Tohru.
 
 Send re-reviews and follow-ups to the same recipient with `--chat <id>` from the first request. Findings arrive in `orchestration check`. Address or answer each finding before reporting.
 
-Request code review first and security review alongside it for changes to exposure, secrets, sandboxes, or hosts. Request design review for visual changes before or alongside testing. Request testing for user-facing behavior. Skip separate review and testing for mechanical or low-risk changes such as docs, comments, renames, pin bumps, values already checked by a build or test, and fixes that restore an approved result. Review behavior, security, data, and live changes. Run one review round and request re-review when the fix changes logic. Record the decision and reason on the item.
+A worker that finishes a branch leaves its dependencies installed in the worktree (`node_modules` from the shared pnpm or npm store, Cargo's `target/`, and so on) and names the commit and the bootstrap command, such as `pnpm install --frozen-lockfile`, in its report. It records every check it ran, one command and exit code per line, in `.tmp/checks.txt` in the worktree. Reviewers and testers in sandboxes work in that worktree without reinstalling, and rerun only the checks they doubt or need instead of the full `nix flake check`. Host-side bots and the owner never run tools from sandbox-written `node_modules`, `target/` or other dependency directories.
+
+Request code review first and security review alongside it for changes to exposure, secrets, sandboxes, or hosts. Both review the same frozen commit, and their findings go to the builder together in one batch. Request design review for visual changes before or alongside testing. Request testing for user-facing behavior. Skip separate review and testing for mechanical or low-risk changes such as docs, comments, renames, pin bumps, values already checked by a build or test, and fixes that restore an approved result. Review behavior, security, data, and live changes. Run one review round and request re-review when the fix changes logic. Record the decision and reason on the item.
+
+Every code and security review request carries a short threat model. In scope: a sandboxed agent, possibly prompt-injected, attacking the host or another sandbox; a Steam sandbox's internet exposure; outside input such as GitHub content, web pages, email and internet files; and data loss from bugs or races in normal use. Out of scope: an attacker already root on `home`, an attacker on the owner's LAN, and the owner misusing their own host CLI.
+
+Reviewers give each finding a severity. A blocking finding names a realistic attacker from the threat model or a concrete failure scenario in normal use; one that needs an out-of-scope attacker is LOW. Only CRITICAL, HIGH, MEDIUM, P0, P1 and P2 findings block landing. Fix a LOW or P3 finding only when it is a one-line fix; otherwise record it as a follow-up item. A security re-review checks the earlier findings and anything the fix introduced, not the whole change again. Run at most two security rounds per change. After that, remaining non-blocking findings become follow-up items, and anything still blocking goes to the owner as a decision.
 
 Before the live step, run each new gate or dry-run check against a real preview or data captured at an earlier stage. Record the input and outcome on the item.

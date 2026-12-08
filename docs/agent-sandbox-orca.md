@@ -125,8 +125,12 @@ when it stops.
 
 The persistent home doesn't keep everything. `agent-sandbox-clean` deletes it
 all except the agent and Steam logins, `.ssh`, `.orca-relay`, Steam's own
-directory, sccache and the Unreal shader cache, and empties the sandboxes'
-`/tmp` root. It refuses while a sandbox is running, apart from the shared Codex
+directory, sccache, the Unreal shader cache and the package managers' download
+caches (Cargo's `registry/cache` and `git/db`, npm's `_cacache` and pnpm's
+metadata without `dlx`), and empties the sandboxes' `/tmp` root. Each download
+cache then loses entries older than 30 days and, past 10 GiB, its oldest
+entries; a Cargo Git database goes whole. Steam workspaces keep their own
+caches, and pnpm store, in their private homes. It refuses while a sandbox is running, apart from the shared Codex
 server, which it stops. The `agent-sandbox-clean` user timer runs it hourly
 once a week has passed since the last clean, so it lands at the first idle
 hour. `agent-sandbox-kill --clean` stops every sandbox and cleans straight
