@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import { execFile } from 'node:child_process'
+import { randomBytes } from 'node:crypto'
 import { appendFile, readFile, writeFile } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
@@ -7,6 +8,7 @@ import { promisify } from 'node:util'
 import { serviceKey } from './key.ts'
 import { ALIASES, IDLE_SECONDS, PACK_ALIAS } from './profile.ts'
 import { runVerification } from './verification.ts'
+import { markerProof } from './opencode-proof.ts'
 
 const execute = promisify(execFile)
 const baseURL = 'http://127.0.0.1:8742'
@@ -57,13 +59,15 @@ async function main(): Promise<void> {
       if (process.env['GPU_LEASE_ID']) throw new Error('Run the verification outside a reservation; each lazy request owns its lease')
       await execute('local-models', ['preflight', PACK_ALIAS], { signal, timeout: 30000 })
       await unloaded(directory, 'initial', signal)
-      await writeFile(join(directory, 'read-marker.txt'), 'BASALT_TOOL_READ_OK\n')
+      const markerPath = join(directory, 'read-marker.txt')
+      const marker = `BASALT_TOOL_READ_OK_${randomBytes(24).toString('hex')}`
+      await writeFile(markerPath, `${marker}\n`, { mode: 0o600 })
       const key = await serviceKey(process.env['XDG_RUNTIME_DIR'])
       const config = await readFile(provider, 'utf8')
-      return { key, config }
+      return { key, config, markerPath, marker }
     },
     sample: status,
-    exercise: async ({ key, config }, signal) => {
+    exercise: async ({ key, config, markerPath, marker }, signal) => {
       for (const [index, alias] of [ALIASES[0], ALIASES[1], ALIASES[0]].entries()) {
         const began = performance.now()
         const response = await request('/v1/chat/completions', key, signal, {
@@ -72,15 +76,10 @@ async function main(): Promise<void> {
         await writeFile(join(directory, `request-${String(index)}.json`), response)
         await appendFile(join(directory, 'requests.jsonl'), `${JSON.stringify({ alias, elapsedMs: performance.now() - began })}\n`)
         signal.throwIfAborted()
-        const harness = await execute('opencode', ['run', '--standalone', '--auto', '--model', `local-basalt/${alias}`, '--format', 'json',
-          'Read read-marker.txt using a file tool, then return its exact contents.'], {
-          cwd: directory, signal, timeout: 600000, maxBuffer: 4 * 1024 * 1024,
-          env: { ...process.env, OPENCODE_CONFIG_CONTENT: config, OPENCODE_DISABLE_AUTOUPDATE: 'true' },
+        await markerProof({
+          directory, provider: config, alias, markerPath, marker, env: process.env, signal,
+          artifact: join(directory, `opencode-${String(index)}`),
         })
-        await writeFile(join(directory, `opencode-${String(index)}.jsonl`), harness.stdout)
-        await writeFile(join(directory, `opencode-${String(index)}.stderr.log`), harness.stderr)
-        assert.match(harness.stdout, /BASALT_TOOL_READ_OK/u)
-        assert.match(harness.stdout, /"type"\s*:\s*"tool"/u)
       }
       await request('/api/models/unload', key, signal, {})
       await unloaded(directory, 'manual-unload', signal)
