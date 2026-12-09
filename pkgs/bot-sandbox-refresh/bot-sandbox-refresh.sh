@@ -9,10 +9,12 @@ message relaunches it, session resumed, on the new image. A bot is idle when
 `orca worktree ps` shows every workspace under its home with no working agent
 and every agent there done. Busy bots and bots Orca can't report on are skipped.
 Prints one line per bot: restarted, skipped or current. A restarted bot gets an Orca
-status mail with its preview URLs only when the restart cost it something: a
-background job, server or preview, an app on its display, another session in the
-container or an active worker in its home, or when it can't tell. Otherwise the restart would only wake
-its idle chat, so no mail is sent. A bot Orca can't name is logged and skipped.
+note, which asks for no reply, with its preview URLs only when the restart cost it
+something: a background job, server or preview, an app on its display, another
+session in the container or an active worker in its home, or when it can't tell.
+A note Orca refuses, such as to a bot waiting on the sender's answer, is logged
+and skipped. Otherwise the restart would only wake its idle chat, so no note is
+sent. A bot Orca can't name is logged and skipped.
 USAGE
 }
 
@@ -84,7 +86,7 @@ block_free() {
   done
 }
 
-# Mails the bot that its sandbox restarted. Its relaunch takes the bot's own preview ports
+# Sends the bot a note that its sandbox restarted. Its relaunch takes the bot's own preview ports
 # only if they are free then, so the mail names them only once the stopped sandbox has let
 # go of every one, and leaves the session's AGENT_PREVIEW_URL_* as the final word.
 notify() {
@@ -116,7 +118,7 @@ $urls"
   else
     body+=" Your usual preview ports weren't free yet, so the new session may have others: use AGENT_PREVIEW_URL_* there."
   fi
-  if sent=$("$orca" orchestration send --to "bot:$name" --type status \
+  if sent=$("$orca" orchestration send --to "bot:$name" --type note \
     --subject 'Sandbox restarted' --body "$body" 2>&1); then
     echo "notified $bot"
   else

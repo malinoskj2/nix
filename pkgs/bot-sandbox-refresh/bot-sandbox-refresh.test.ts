@@ -27,7 +27,7 @@ case "$1 $2" in
   "bot list") echo '{"result":{"bots":[{"name":"Elma"},{"name":"Kanna"}]}}' ;;
   "orchestration worker-list") if [ -f "$FIXTURE/workers.json" ]; then cat "$FIXTURE/workers.json"; else echo '{"ok":true,"result":{"workers":[]}}'; fi ;;
   "orchestration send")
-    if [ -f "$FIXTURE/send-fails" ]; then printf 'error: No open item to record this status on,\\nso nothing was sent.\\n' >&2; exit 1; fi
+    if [ -f "$FIXTURE/send-fails" ]; then printf 'error: bot_ask_waiting: Kanna is waiting on your answer,\\nso nothing was sent.\\n' >&2; exit 1; fi
     shift 2; printf '%s\\n' "$@" >"$LOG/send" ;;
 esac
 `,
@@ -143,7 +143,7 @@ async function refresh({ env, log }: Awaited<ReturnType<typeof createFixture>>) 
 }
 
 function notificationBody(send: readonly string[]): string {
-  assert.deepEqual(send.slice(0, 6), ["--to", "bot:Elma", "--type", "status", "--subject", "Sandbox restarted"]);
+  assert.deepEqual(send.slice(0, 6), ["--to", "bot:Elma", "--type", "note", "--subject", "Sandbox restarted"]);
   const bodyIndex = send.indexOf("--body");
   assert.ok(bodyIndex >= 0, "Missing --body in the Orca notification");
   return send.slice(bodyIndex + 1).join("\n");
@@ -308,12 +308,14 @@ for (const table of ["tcp", "tcp6"]) {
   });
 }
 
-test("a refused send logs Orca's error", async (t) => {
+test("a refused note logs Orca's error and moves on", async (t) => {
   const fixture = await createFixture(t);
   await writeFile(join(fixture.root, "send-fails"), "");
   const { stdout } = await refresh(fixture);
   assert.match(
     stdout,
-    /notify elma failed \(orca orchestration send: error: No open item to record this status on, so nothing was sent\. ?\)/,
+    /notify elma failed \(orca orchestration send: error: bot_ask_waiting: Kanna is waiting on your answer, so nothing was sent\. ?\)/,
   );
+  assert.match(stdout, /notify ghost skipped/);
+  assert.deepEqual((await readFile(join(fixture.log, "stops"), "utf8")).trim().split("\n").length, 2);
 });
