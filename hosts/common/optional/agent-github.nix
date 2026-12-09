@@ -72,6 +72,19 @@ in
       default = { };
       description = "Bots with a GitHub App, by their bot home's name.";
     };
+    clones = lib.mkOption {
+      type = lib.types.attrsOf (lib.types.strMatching "/.*");
+      default = { };
+      example = {
+        "malinoskj2/social-hub" = "/home/jesse/projects/social-hub";
+      };
+      description = ''
+        The host's main clone of each owner/name. Writes to a repository run only when its
+        clone's `.git/config` sets `agent.github` to true (`git config --local agent.github true`);
+        a repository missing here stays on the local flow. The broker gets each clone's `.git`
+        directory read-only.
+      '';
+    };
     evidence = {
       repo = lib.mkOption {
         type = lib.types.nullOr repoType;
@@ -138,6 +151,12 @@ in
         message = "agentBroker.github.evidence.writer must be a configured bot";
       }
       {
+        assertion = lib.all (repo: builtins.match "[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+" repo != null) (
+          lib.attrNames cfg.clones
+        );
+        message = "agentBroker.github.clones must be keyed by owner/name";
+      }
+      {
         assertion = lib.all (bot: bot.appId == null || bot.installationId != null) (
           lib.attrValues cfg.bots
         );
@@ -153,6 +172,7 @@ in
         ownerLogin
         pollInterval
         protectedBranches
+        clones
         ;
       requiredChecks = map (
         check: if lib.isString check then check else lib.filterAttrs (_: v: v != null) check
@@ -187,6 +207,9 @@ in
         RestartSec = 2;
         StateDirectory = "agent-broker-github";
         StateDirectoryMode = "0700";
+        # An empty /home with only each declared clone's .git, read-only; a missing one is skipped.
+        ProtectHome = "tmpfs";
+        BindReadOnlyPaths = map (clone: "-${clone}/.git") (lib.attrValues cfg.clones);
       };
     };
 

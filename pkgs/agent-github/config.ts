@@ -29,6 +29,7 @@ export interface Config {
   readonly pollInterval: number;
   readonly requiredChecks: readonly RequiredCheck[];
   readonly protectedBranches: readonly string[];
+  readonly clones: Readonly<Record<string, string>>;
 }
 
 function repos(value: unknown, label: string): string[] {
@@ -75,6 +76,18 @@ export function checkApp(config: Config, check: RequiredCheck): number | undefin
   return owner?.appId;
 }
 
+function parseClones(value: unknown): Record<string, string> {
+  const clones: Record<string, string> = {};
+  for (const [repo, path] of Object.entries(object(value))) {
+    if (!REPO.test(repo)) throw new Error(`bad repository ${JSON.stringify(repo)} in clones`);
+    if (typeof path !== "string" || !path.startsWith("/") || path.split("/").includes("..")) {
+      throw new Error(`clones.${repo} must be an absolute path`);
+    }
+    clones[repo.toLowerCase()] = path.replace(/\/+$/, "");
+  }
+  return clones;
+}
+
 export function parseConfig(raw: unknown): Config {
   if (!isObject(raw) || !isObject(raw["bots"])) throw new Error("github config needs bots");
   const bots: Record<string, BotConfig> = {};
@@ -97,6 +110,7 @@ export function parseConfig(raw: unknown): Config {
     pollInterval: Math.max(0, pollInterval),
     requiredChecks: array(raw["requiredChecks"]).map(parseCheck),
     protectedBranches: strings(raw["protectedBranches"]),
+    clones: parseClones(raw["clones"]),
   };
 }
 

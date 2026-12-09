@@ -6,6 +6,8 @@ import { join } from "node:path";
 import { MAX_BUNDLE, MAX_HEADER, jsonObject, Refused as PushRefused, SocketReader, TimedOut } from "../agent-push/protocol.ts";
 import { Push } from "../agent-push/push.ts";
 import type { BotConfig, Config } from "./config.ts";
+import { flowStatus } from "./flow.ts";
+import { REPO } from "./protocol.ts";
 import type { Log } from "./protocol.ts";
 import { listen } from "./socket-server.ts";
 
@@ -29,8 +31,19 @@ export type Pusher = Pick<Push, "prepare" | "admit" | "push">;
 
 // Only a push this broker scanned and made marks the tip as broker-pushed; a branch already at the
 // tip may hold commits that came from anywhere.
-export async function dispatch(push: Pusher, request: Record<string, unknown>, reader: Pick<SocketReader, "bundle">, record: (repo: string, tip: string) => void): Promise<object> {
+export interface Dispatch {
+  readonly push: Pusher;
+  readonly reader: Pick<SocketReader, "bundle">;
+  readonly record: (repo: string, tip: string) => void;
+  readonly clones: Readonly<Record<string, string>>;
+}
+
+export async function dispatch(request: Record<string, unknown>, { push, reader, record, clones }: Dispatch): Promise<object> {
   const op = request["op"];
+  const repo = request["repo"];
+  if (typeof repo !== "string" || !REPO.test(repo)) throw new PushRefused("repo must be owner/name");
+  const status = await flowStatus(clones, repo);
+  if (!status.enabled) throw new PushRefused(`GitHub flow not enabled for ${repo}: git config --local agent.github true (${status.reason})`);
   if (op === "prepare") return push.prepare(request);
   if (op !== "push") throw new PushRefused("unknown op");
   const size = request["size"];
@@ -80,7 +93,7 @@ export async function servePush({ root, config, bot, log, record }: {
       try {
         const reader = new SocketReader(socket, { idleTimeout: 60_000 });
         request = jsonObject(await reader.header(MAX_HEADER) || "{}", { integerBundleSize: true });
-        const result = await dispatch(new Push(pushConfig(config, bot), log), request, reader, record);
+        const result = await dispatch(request, { push: new Push(pushConfig(config, bot), log), reader, record, clones: config.clones });
         log({ event: "served", bot: bot.bot, op: String(request["op"]).slice(0, 16), repo: String(request["repo"]).slice(0, 200) });
         reply(result);
       } catch (error) {

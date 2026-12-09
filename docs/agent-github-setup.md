@@ -85,7 +85,31 @@ adopt it:
    ghbot gh pr list -R malinoskj2/social-hub      # works with a read-only token
    ```
 
-## 4. Protect each repository
+## 4. Opt each repository in
+
+The bots use the GitHub flow only on a repository whose clone on `home` opts in; every other
+repository stays on the local flow, even with the Apps installed on it. For each one:
+
+1. Declare its main clone (not a linked worktree) in the Nix and have Tohru land it:
+
+   ```nix
+   agentBroker.github.clones."malinoskj2/social-hub" = "/home/jesse/projects/social-hub";
+   ```
+
+2. In that clone, on `home`:
+
+   ```sh
+   git config --local agent.github true
+   ghbot status --repo malinoskj2/social-hub      # GitHub flow enabled
+   ```
+
+To opt out, run `git config --local --unset agent.github` (or set it to `false`) in the
+clone; the next write is refused and the bots go back to the local flow. Open pull requests
+stay on GitHub for you to close or merge. Remove the `clones` entry too when the repository
+leaves the GitHub flow for good. The setting is never committed, so a fresh clone starts
+opted out.
+
+## 5. Protect each repository
 
 For each repository the bots work on, in **Settings → Rules → Rulesets → New branch
 ruleset**:
@@ -122,7 +146,7 @@ collaborators only for six months, with a reminder to renew it.
 
 The `ci` workflow file has to come from you: no App can push `.github/workflows/`.
 
-## 5. Turn on the inbox
+## 6. Turn on the inbox
 
 Create the five hourly inbox automations with the loop in
 [agent-github.md](agent-github.md#the-hourly-automations). After the first hour, check that

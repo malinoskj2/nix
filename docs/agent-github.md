@@ -21,7 +21,46 @@ Tohru and Chad run on the host as jesse, so there the client picks the socket fr
 home it runs in. As with mail, host scoping is a convention, not a boundary: jesse can reach
 every socket and can `secret show` the keys.
 
-## Tokens
+## Which repositories use the GitHub flow
+
+A repository runs the GitHub flow only when its main clone on the host opts in with
+`git config --local agent.github true`. Every other repository, even one a bot's App covers,
+stays on the local flow: workers commit and Tohru lands with `repo-land` or `nix-land`.
+`ghbot status --repo owner/name` reports which applies and why.
+
+The setting is local Git config in the clone's `.git/config`, so it is never tracked or
+pushed: no branch, fork or pull request can opt a repository in, every linked worktree of the
+clone shares it, and the `.tmp/` sweep never touches it. `agentBroker.github.clones` maps
+each owner/name to its main clone's path; the request only names the repository, so a caller
+can't point the broker at another clone. The broker's unit gets an empty `/home` with each
+declared clone's `.git` bound read-only, and reads the one key with `git config --file
+<clone>/.git/config --no-includes --type=bool`, without the clone's repository, global or
+system config. A repository with no declared clone, a clone without a plain `.git`
+directory (a linked worktree's path, say), a missing or non-boolean value, or a clone that
+doesn't exist refuses every write with
+`GitHub flow not enabled for <repo>: git config --local agent.github true (<reason>)`.
+Reads (`read`, `gh`, `inbox`, `whoami`, `status`) aren't gated.
+
+Evidence is the one exception on the destination side. `ghbot evidence add` is gated on the
+pull request's repository, the one it names with `--repo`, and is refused when that
+repository is opted out. The evidence store it writes to, `agentBroker.github.evidence.repo`,
+is a single destination the host configures for bot evidence, not a project repository, so
+it is deliberately exempt: it needs no `clones` entry and no `agent.github`.
+
+The broker refuses a clone whose `.git` or `.git/config` is a symlink. Under the unit,
+though, systemd resolves a symlinked `.git` when it makes the bind, so the broker sees the
+target as a plain directory; that check only holds outside the unit.
+
+The bind is made when the broker starts. A clone deleted and cloned again at the same path
+needs `systemctl restart agent-broker-github` before the broker sees it.
+
+The opt-in routes work; it isn't a security boundary. Sandboxes mount `~/projects` and
+Orca's worktrees read-write as jesse, so a sandboxed agent can write a clone's `.git/config`
+there and opt a repository in (only `~/nix`'s is read-only). What that gains is limited to
+the GitHub flow on a repository already in a bot's `repos` and the App's installation, both
+set by the owner, with every write still under the checks below: no approval by a bot, merges
+only at the owner's approved SHA, no default or protected branch, scans and visibility rules.
+
 
 For each operation the broker signs a 9-minute JWT with the App's key and mints an
 installation token for exactly one repository and only the permissions that operation needs.
@@ -55,7 +94,7 @@ minted for the evidence repository alone.
 
 | Operation | Bots | Checks |
 | --- | --- | --- |
-| every write | all | The repository is in the bot's `repos` and installation. At most 120 writes per bot an hour. Text under 64 KB, control, format and bidi characters stripped, Betterleaks scan with a 30-second limit (any finding or a timeout refuses). Public repositories, whose visibility is read live, also refuse home paths, LAN, private, link-local and tailnet addresses in any IPv4 or IPv6 form, `*.j34`, `.lan`, `.local` and `.internal` hosts and `localhost`; these checks and the scan also see the text after NFKC, HTML entity and percent decoding, and hosts in links are judged as a browser's URL parser reads them, so `127.1` and `0177.0.0.1` count as loopback. A footer names the bot and the Orca item. |
+| every write | all | The repository's clone opted in (above). The repository is in the bot's `repos` and installation. At most 120 writes per bot an hour. Text under 64 KB, control, format and bidi characters stripped, Betterleaks scan with a 30-second limit (any finding or a timeout refuses). Public repositories, whose visibility is read live, also refuse home paths, LAN, private, link-local and tailnet addresses in any IPv4 or IPv6 form, `*.j34`, `.lan`, `.local` and `.internal` hosts and `localhost`; these checks and the scan also see the text after NFKC, HTML entity and percent decoding, and hosts in links are judged as a browser's URL parser reads them, so `127.1` and `0177.0.0.1` count as loopback. A footer names the bot and the Orca item. |
 | `issue ensure` | Tohru, Elma, Lucoa, Chad | Idempotent per Orca item, through a map and a hidden `<!-- orca-item: ID -->` marker. Labels only `agent:*` (never `agent:go`), `review:*`, `security`, `bug`. |
 | `comment` | all | Kanna only on pull requests. |
 | `issue close` | Tohru | Issues only. |
