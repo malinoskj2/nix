@@ -1,0 +1,331 @@
+diff --git a/src/cli/specs/orchestration.ts b/src/cli/specs/orchestration.ts
+index a8ed7a572..1ecb38547 100644
+--- a/src/cli/specs/orchestration.ts
++++ b/src/cli/specs/orchestration.ts
+@@ -60,11 +60,11 @@ export const ORCHESTRATION_COMMAND_SPECS: CommandSpec[] = [
+     repeatableFlags: ['file'],
+     notes: [
+       `${AGENT_STATUS_RULE} A worker's is task-update --note; a bot's is its item (orca bot item comment). Between a worker and its coordinator, every send wakes the other, status included.`,
+-      'Valid --type values: status, dispatch, worker_done, merge_ready, escalation, handoff, decision_gate, question.',
++      'Valid --type values: status, dispatch, worker_done, merge_ready, escalation, handoff, decision_gate, question, note.',
+       'To answer a worker question, use orchestration reply --id <msg_id> --body <text> with the same Orca CLI executable.',
+       'Group addresses (@all, @idle, @codex, ...) reach the live Dispatches of your own Run; a sender in no Run must use run:<id> or dispatch:<id>. @worktree:<id> names one workspace.',
+       'Run groups exclude their owning coordinator; send to run:<id> to raise something with yours. Nested coordinators receive group mail in their child Run mailbox; @worktree:<id> includes workspace coordinators. On Windows PowerShell, quote group addresses such as --to "@all" or --to "@worktree:<id>".',
+-      "--to bot:<name> (or bot:<id>) mails another bot on this computer with --type handoff (it takes over), --type question (it answers you by mail) or --type status. A bot's status to a bot on this computer (another bot or its own other chat) is recorded on an item instead of delivered, so it wakes no one: the item --item names, else the one linking your worker, else the item request that woke your turn, else your chat's one open item; it is refused, with nothing sent, while the other bot waits on your answer (24 hours after its question or handoff to you, unless the item it is about is closed), so you answer with orchestration reply --id <msg>, which wakes it. A question or handoff can take more than one reply (an acceptance, then the result), and each wakes the asker (an older Orca still delivers it as mail, and the receipt says Sent); `orca bot list` prints each command. It carries whom your turn is for, and the bot takes it whoever that is: every bot runs as your owner.",
++      "--to bot:<name> (or bot:<id>) mails another bot on this computer with --type handoff (it takes over), --type question (it answers you by mail), --type note or --type status. A note is information for that bot, about no item: it is delivered to its chat (the Home Chat unless --chat or --item names another), wants no answer, is never counted as unanswered and brings no notice back; use it instead of a question when you expect nothing back. A note goes only to a bot on this computer. A bot's status to a bot on this computer (another bot or its own other chat) is recorded on an item instead of delivered, so it wakes no one: the item --item names, else the one linking your worker, else the item request that woke your turn, else your chat's one open item; it is refused, with nothing sent, while the other bot waits on your answer (24 hours after its question or handoff to you, unless the item it is about is closed), so you answer with orchestration reply --id <msg>, which wakes it. A question or handoff can take more than one reply (an acceptance, then the result), and each wakes the asker (an older Orca still delivers it as mail, and the receipt says Sent); `orca bot list` prints each command. It carries whom your turn is for, and the bot takes it whoever that is: every bot runs as your owner.",
+       'With --to bot:<name>, --chat <id> (from `orca bot chats`) lands it in that chat of the bot instead of its Home Chat, and --chat new starts a new chat on the bot for a handoff or question, titled from --subject. Without --chat it lands in the Home Chat, whoever your turn is for. All three work for your own bot too; only the chat you send from is refused, and nothing is sent.',
+       "Mail about one of a bot's items goes to the chat that owns it: --item <n> with --to bot:<name> (yours too) lands it there, or in the Home Chat once that chat is gone. --file <path> (repeat it) sends files with it (not with a bot's --type status, which refuses --file), copied to that bot's computer. With --to dispatch:<id> of a worker that has finished, --item <n> starts its follow-up for that item, as worker-start --item does, so its report names the item.",
+       "worker_done is an exact-Dispatch signal and cannot target groups; omit --to to use the Dispatch's Run mailbox. worker_done requires --outcome succeeded or --outcome failed. failed means only that the worker could not finish (e.g. no access to the repo); finished work is succeeded even when results are bad (e.g. tests found bugs), with the problems listed in the body.",
+diff --git a/src/main/runtime/rpc/methods/orchestration/messaging/bot-chat-address.ts b/src/main/runtime/rpc/methods/orchestration/messaging/bot-chat-address.ts
+index 0f0bad9a1..19349c280 100644
+--- a/src/main/runtime/rpc/methods/orchestration/messaging/bot-chat-address.ts
++++ b/src/main/runtime/rpc/methods/orchestration/messaging/bot-chat-address.ts
+@@ -43,7 +43,7 @@ export function assertNewChatAddress(to: string, type: string | undefined): void
+ export async function routeBotMail(
+   context: Parameters<typeof sendToBot>[0],
+   input: Omit<Parameters<typeof sendToBot>[1], 'newChat' | 'chatPicked'> & {
+-    params: { chat?: string; item?: string; files?: string[] }
++    params: { chat?: string; item?: string; files?: string[]; note?: true }
+     /** From a paired Orca: files it uploaded to this Orca's store for the item's chat. */
+     attachments?: readonly string[]
+   }
+@@ -78,6 +78,13 @@ export async function routeBotMail(
+   if (toBot) {
+     return { receipt: toBot.receipt }
+   }
++  if (input.params.note) {
++    throw new OrchestrationError(
++      'invalid_argument',
++      `--type note goes to another bot or another of your bot's chats (--to bot:<name>), and ${input.to} is neither; send --type status instead. Nothing was sent.`,
++      { effectsApplied: false }
++    )
++  }
+   // Ordinary mail takes no image blocks: its admitted files all go in its body.
+   return mail.images === input.images ? { to } : { to, body: itemMailFilesBody(mail) }
+ }
+diff --git a/src/main/runtime/rpc/methods/orchestration/messaging/bot-status-note.ts b/src/main/runtime/rpc/methods/orchestration/messaging/bot-status-note.ts
+index ddc802fa3..3575878a8 100644
+--- a/src/main/runtime/rpc/methods/orchestration/messaging/bot-status-note.ts
++++ b/src/main/runtime/rpc/methods/orchestration/messaging/bot-status-note.ts
+@@ -39,14 +39,14 @@ const CANDIDATES_SHOWN = 6
+ const STATUS_FILES_REFUSAL =
+   'A status is recorded on an item, which takes no files this way. Nothing was sent. Attach them with `orca bot item comment <n> --text "..." --file <path>`.'
+ 
+-/** Whether a bot's own status send (not an item comment, paired mail or a group room's) is recorded
+- *  instead of sent. */
+-function isRecordedStatus(
+-  mail: { params: { type?: string }; messageId?: string; to: string },
+-  sessionId: string | null | undefined
+-): boolean {
++type StatusSend = { params: { type?: string; note?: true }; messageId?: string; to: string }
++
++/** Whether a bot's own status send (not a note, an item comment, paired mail or a group room's) is
++ *  recorded instead of sent. */
++function isRecordedStatus(mail: StatusSend, sessionId: string | null | undefined): boolean {
+   return (
+     mail.params.type === 'status' &&
++    mail.params.note !== true &&
+     mail.messageId === undefined &&
+     !mail.to.includes('bot-group-member-') &&
+     !isBotGroupMemberSession(sessionId)
+@@ -57,11 +57,11 @@ function isRecordedStatus(
+  *  other mail. Read before `--item` routing and `--file` claims, which a recorded status skips. */
+ export async function recordedStatusSender(
+   runtime: OrcaRuntimeService,
+-  mail: { params: { type?: string }; messageId?: string; to: string },
++  mail: StatusSend,
+   sender: OrchestrationPartyIdentity,
+   callerSessionId: string | undefined
+ ): Promise<Bot | null> {
+-  if (mail.params.type !== 'status' || mail.messageId !== undefined) {
++  if (mail.params.type !== 'status' || mail.params.note === true || mail.messageId !== undefined) {
+     return null
+   }
+   // Which chat is a bot's is read from the session host, so it is up before the sender is placed.
+@@ -87,7 +87,7 @@ export function assertNoStatusFiles(
+ export async function statusNoteInstead(
+   context: RpcContext,
+   mail: {
+-    params: StatusMail & { type?: string }
++    params: StatusMail & { type?: string; note?: true }
+     messageId?: string
+     to: string
+     images?: readonly string[]
+diff --git a/src/main/runtime/rpc/methods/orchestration/messaging/nix-bot-note.test.ts b/src/main/runtime/rpc/methods/orchestration/messaging/nix-bot-note.test.ts
+new file mode 100644
+index 000000000..871411e57
+--- /dev/null
++++ b/src/main/runtime/rpc/methods/orchestration/messaging/nix-bot-note.test.ts
+@@ -0,0 +1,160 @@
++import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
++import { BotItemsStore } from '../../../../../bots/bot-items-store'
++import { createOrchestrationRpcHarness } from '../rpc-test-harness'
++import type * as RecipientRouting from './recipient-routing'
++import { tellSender, tellSenderNotStarted } from './bot-request-sender-notice'
++import {
++  DOCS_CHAT,
++  memoryBotItemsRemote,
++  RANGER_CHAT,
++  RANGER_THREAD,
++  setupBotMail,
++  withChat
++} from './bot-recipient.test-fixture'
++
++vi.mock(
++  '../../../../../bots/bot-session-tabs',
++  async () => (await import('./bot-recipient.test-fixture')).botSessionTabsMock
++)
++vi.mock(
++  '../../../../../bots/bot-chat-session',
++  async () => (await import('./bot-recipient.test-fixture')).botChatSessionMock
++)
++vi.mock(
++  '../../../../../bots/bot-chat-mail-hold',
++  async () => (await import('./bot-recipient.test-fixture')).botChatMailHoldMock
++)
++vi.mock(
++  '../../../../../bots/bot-chat-status-line',
++  async () => (await import('./bot-recipient.test-fixture')).botChatStatusLineMock
++)
++vi.mock('./recipient-routing', async (original) =>
++  (await import('./bot-recipient.test-fixture')).recipientRoutingMock(
++    await original<typeof RecipientRouting>()
++  )
++)
++
++const DOCS_ADDRESS = `orca_session_id:${DOCS_CHAT}`
++
++describe('a bot note to another bot is delivered and wants nothing back', () => {
++  const harness = createOrchestrationRpcHarness()
++  let mail: ReturnType<typeof setupBotMail>
++  let items: BotItemsStore
++
++  beforeEach(() => {
++    mail = setupBotMail(harness)
++    mail.bots[0]!.chatSessionId = RANGER_THREAD
++    withChat.mockImplementation((botId, work) =>
++      work(botId === 'ranger' ? RANGER_THREAD : DOCS_CHAT)
++    )
++    items = BotItemsStore.open(':memory:')
++    vi.spyOn(mail.runtime.botItems, 'store').mockReturnValue(memoryBotItemsRemote(items))
++    vi.spyOn(mail.runtime.botItems, 'chatRootOf').mockImplementation((id) => id)
++  })
++  afterEach(() => {
++    items.dispose()
++    vi.restoreAllMocks()
++    harness.cleanup()
++  })
++
++  const messages = () =>
++    // oxlint-disable-next-line typescript/consistent-type-assertions -- SAFETY: these columns are TEXT.
++    mail.db.db.prepare('SELECT id, type, to_handle FROM messages ORDER BY sequence').all() as {
++      id: string
++      type: string
++      to_handle: string
++    }[]
++  const wakesOf = (handle: string) =>
++    vi.mocked(mail.runtime.notifyMessageArrived).mock.calls.filter(([to]) => to === handle).length
++
++  it('lands in the Home Chat with no open item, as information', async () => {
++    const receipt = await mail.sent(RANGER_THREAD, {
++      to: 'bot:Docs',
++      type: 'note',
++      subject: 'The release branch moved',
++      body: 'Rebase before you push.'
++    })
++
++    expect(receipt.recorded).toBeUndefined()
++    expect(receipt.next).toMatch(/Docs has this as information; nothing comes back/)
++    expect(messages()).toEqual([
++      { id: receipt.message.id, type: 'status', to_handle: DOCS_ADDRESS }
++    ])
++    expect(wakesOf(DOCS_ADDRESS)).toBe(1)
++    expect(mail.db.getBotRequest(receipt.message.id)?.purpose).toBe('status')
++  })
++
++  it('is delivered even when the sending chat has open items', async () => {
++    items.add(
++      {
++        ownerBotId: 'ranger',
++        chatId: RANGER_THREAD,
++        source: { kind: 'thread', title: null },
++        title: 'Fix the install docs',
++        status: 'working',
++        links: []
++      },
++      { kind: 'bot', botId: 'ranger', chatId: RANGER_THREAD }
++    )
++    const receipt = await mail.sent(RANGER_THREAD, { to: 'bot:Docs', type: 'note', body: 'FYI' })
++
++    expect(receipt.recorded).toBeUndefined()
++    expect(messages()).toHaveLength(1)
++    expect(wakesOf(DOCS_ADDRESS)).toBe(1)
++  })
++
++  it('never counts as unanswered or gets a not-started notice', async () => {
++    const receipt = await mail.sent(RANGER_THREAD, { to: 'bot:Docs', type: 'note', body: 'FYI' })
++    const request = mail.db.getMessageById(receipt.message.id)!
++    vi.mocked(mail.runtime.notifyMessageArrived).mockClear()
++
++    expect(tellSender(mail.runtime, mail.db, request, 'dropped', 'ended')).toBe(true)
++    const attempt = { sessionId: DOCS_CHAT, operationId: 'op_1' }
++    expect(tellSenderNotStarted(mail.runtime, mail.db, request, attempt, { card: false })).toBe(
++      'skipped'
++    )
++    expect(messages()).toHaveLength(1)
++    expect(mail.runtime.notifyMessageArrived).not.toHaveBeenCalled()
++  })
++
++  it("reaches the bot's own other chat", async () => {
++    const to = `orca_session_id:${RANGER_CHAT}`
++    await mail.sent(RANGER_THREAD, { to, type: 'note', body: 'FYI' })
++    expect(wakesOf(to)).toBe(1)
++  })
++
++  it('is refused to anyone but a bot on this computer, sending nothing', async () => {
++    await expect(
++      mail.send(RANGER_THREAD, { to: 'bot:Docs', type: 'note', on: 'other-computer' })
++    ).rejects.toThrow(/--type note goes to a bot on this computer/)
++    await expect(
++      mail.send(RANGER_THREAD, { to: 'bot:Docs', type: 'note', onClient: 'laptop' })
++    ).rejects.toThrow(/--type note goes to a bot on this computer/)
++    await expect(mail.send(RANGER_THREAD, { to: 'term_worker', type: 'note' })).rejects.toThrow(
++      /--type note goes to another bot.*term_worker is neither.*--type status/
++    )
++    await expect(
++      mail.send(RANGER_THREAD, { to: 'bot:Docs', type: 'note', chat: 'new' })
++    ).rejects.toThrow(/--chat new starts a new chat/)
++    expect(messages()).toHaveLength(0)
++    expect(mail.runtime.notifyMessageArrived).not.toHaveBeenCalled()
++  })
++
++  it('keeps the same-chat refusal', async () => {
++    await expect(
++      mail.send(RANGER_THREAD, {
++        to: `orca_session_id:${RANGER_THREAD}`,
++        type: 'note',
++        body: 'b'
++      })
++    ).rejects.toThrow(/already in that chat/)
++    expect(messages()).toHaveLength(0)
++  })
++
++  it('leaves a plain status recorded on an item, never delivered', async () => {
++    await expect(
++      mail.send(RANGER_THREAD, { to: 'bot:Docs', type: 'status', body: 'b' })
++    ).rejects.toThrow(/No open item/)
++    expect(messages()).toHaveLength(0)
++  })
++})
+diff --git a/src/main/runtime/rpc/methods/orchestration/messaging/send-params.ts b/src/main/runtime/rpc/methods/orchestration/messaging/send-params.ts
+index 06243d0b2..827d7ad5f 100644
+--- a/src/main/runtime/rpc/methods/orchestration/messaging/send-params.ts
++++ b/src/main/runtime/rpc/methods/orchestration/messaging/send-params.ts
+@@ -6,7 +6,7 @@ import {
+   requiredString
+ } from '../../../../../../shared/rpc-contract/rpc-param-primitives'
+ import { isGroupAddress } from '../../../../orchestration/addressing/groups/group-addressing'
+-import { MESSAGE_TYPES } from '../../../../orchestration/db/orchestration-records'
++import { MESSAGE_TYPES, type MessageType } from '../../../../orchestration/db/orchestration-records'
+ import {
+   getLifecycleGroupRecipientError,
+   isDispatchMutationMessageType,
+@@ -15,8 +15,17 @@ import {
+ import { lazyZodSchema } from '../../../../../../shared/schema/lazy-zod-schema'
+ import { storedSenderName } from '../../../../../../shared/orchestration/mailbox/background-wake-sender'
+ 
++/** `--type note`: information for another bot, delivered to its chat as a status that wants nothing
++ *  back, never recorded on an item instead. */
++export const BOT_NOTE_TYPE = 'note'
++
++const SEND_TYPES = [...MESSAGE_TYPES, BOT_NOTE_TYPE] as const
++
++const BOT_NOTE_PEER_ERROR =
++  '--type note goes to a bot on this computer; to a paired computer, send --type status or --type question. Nothing was sent.'
++
+ const SEND_MESSAGE_TYPE_ERROR = [
+-  `Invalid --type. Expected one of: ${MESSAGE_TYPES.join(', ')}.`,
++  `Invalid --type. Expected one of: ${SEND_TYPES.join(', ')}.`,
+   'To answer a worker question, use the same Orca CLI executable with orchestration reply --id <msg_id> --body <text>.'
+ ].join(' ')
+ 
+@@ -29,7 +38,7 @@ export const SendParams = lazyZodSchema(() =>
+       // Kept as '' until the worker_done check below runs, then normalized to undefined.
+       body: OptionalPlainString,
+       type: z
+-        .enum(MESSAGE_TYPES, {
++        .enum(SEND_TYPES, {
+           error: SEND_MESSAGE_TYPE_ERROR
+         })
+         .optional(),
+@@ -58,6 +67,12 @@ export const SendParams = lazyZodSchema(() =>
+       devMode: OptionalBoolean
+     })
+     .superRefine((params, ctx) => {
++      if (
++        params.type === BOT_NOTE_TYPE &&
++        (params.on !== undefined || params.onClient !== undefined)
++      ) {
++        ctx.addIssue({ code: z.ZodIssueCode.custom, message: BOT_NOTE_PEER_ERROR, path: ['type'] })
++      }
+       if (isDispatchMutationMessageType(params.type) && params.to && isGroupAddress(params.to)) {
+         // Lifecycle authority targets one coordinator; fanout would leak signals to unrelated terminals.
+         ctx.addIssue({
+@@ -97,9 +112,15 @@ export const SendParams = lazyZodSchema(() =>
+         })
+       }
+     })
+-    // Both names of a background-task wake are stored as Orca's one sender.
+-    .transform((params): typeof params => ({
++    // Both names of a background-task wake are stored as Orca's one sender, and a note as the
++    // status it is, marked so Orca delivers it.
++    .transform(({ type, ...params }): typeof params & { type?: MessageType; note?: true } => ({
+       ...params,
++      ...(type === BOT_NOTE_TYPE
++        ? { type: 'status', note: true }
++        : type === undefined
++          ? {}
++          : { type }),
+       ...(params.from === undefined ? {} : { from: storedSenderName(params.from) }),
+       ...(params.body === '' ? { body: undefined } : {})
+     }))

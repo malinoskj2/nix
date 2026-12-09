@@ -155,6 +155,8 @@ test("relay admission rejects disabled methods, possible host side effects and i
     ["status.get", ["x"]],
     ["orchestration.send", { to: "other", files: ["/synthetic/host-file"] }],
     ["orchestration.send", { on: "paired" }],
+    ["orchestration.send", { to: "bot:Docs", type: "note", chat: "new" }],
+    ["orchestration.send", { to: "bot:Docs", type: "note", chat: "chat-id" }],
     ["orchestration.send", { from: "orca_session_id:" + rootSession }],
     ["orchestration.send", { from: "sibling" }],
     ["orchestration.send", { senderPaneKey: "foreign-pane" }],
@@ -173,6 +175,8 @@ test("relay admission rejects disabled methods, possible host side effects and i
   for (const from of [identityEnv.ORCA_AGENT_SESSION_ID, terminal, session]) {
     assert.deepEqual((await policy.admit("orchestration.send", { from })).evidence, evidence);
   }
+  const note = { from: terminal, to: "bot:Docs", type: "note", subject: "FYI", body: "b" };
+  assert.deepEqual((await policy.admit("orchestration.send", note)).evidence, evidence);
   assert.deepEqual(await policy.admit("orchestration.callerShow", null), { params: null, evidence });
   const unknown = make({ env: {} });
   await unknown.admit("status.get", {});

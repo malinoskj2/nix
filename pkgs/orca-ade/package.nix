@@ -164,6 +164,7 @@ stdenv.mkDerivation (finalAttrs: {
     ./release-test-fixtures.patch
     ./gallery-notice-receipts.patch
     ./tohru-host-opencode.patch
+    ./bot-note.patch
   ];
 
   postPatch = ''
@@ -366,6 +367,7 @@ stdenv.mkDerivation (finalAttrs: {
     pnpm run build:packages
     pnpm exec vitest run --config config/vitest.config.ts \
       src/main/native-chat/nix-native-migration.test.ts \
+      src/main/runtime/rpc/methods/orchestration/messaging/nix-bot-note.test.ts \
       src/main/runtime/rpc/methods/nix-desktop-bot.test.ts \
       src/main/bots/desktop-bot-auto-steer.test.ts \
       src/main/runtime/orchestration/terminal-authority/structured-sessions/structured-chat-voice-handoff.test.ts \

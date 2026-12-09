@@ -360,6 +360,17 @@ Treat a bump as a hardware change and test it on the device.
   It is saved as `role` on the bot in Orca's profile and in the home's
   `bot.json`; a missing or unknown role reads as none. An upstream build drops the field when it next saves the bot, so
   check the roles survive an upgrade. Rebase
+  [`bot-note.patch`](../pkgs/orca-ade/bot-note.patch), which adds
+  `orchestration send --type note`: information from a bot to another bot (or
+  another of its own chats) that Orca delivers to that chat as a status, instead
+  of recording it on an item as a bot's `--type status` is. It wants no answer,
+  so it is never counted as unanswered and brings no notice back, and it goes
+  only to a bot on this computer. It changes no schema: the message and its bot
+  request are stored as `status`, so an upstream build reads them as delivered
+  information. Its test, `nix-bot-note.test.ts`, also checks that a plain bot
+  status is still recorded on an item; if upstream adds its own note-like type,
+  drop the patch and point the rules in
+  [`agent-team.md`](../users/jesse/claude/rules/agent-team.md) at it. Rebase
   [`host-git-guard.patch`](../pkgs/orca-ade/host-git-guard.patch), which sends
   Orca's `git`, `gh` and `glab` through the
   [host Git wrapper](agent-sandbox-orca.md#orcas-own-git-on-the-host), and check
