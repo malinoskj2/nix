@@ -1,3 +1,17 @@
+diff --git a/src/cli/skills/bundled-skill-guides.ts b/src/cli/skills/bundled-skill-guides.ts
+index 5dcd549c2..ebf4e6d39 100644
+--- a/src/cli/skills/bundled-skill-guides.ts
++++ b/src/cli/skills/bundled-skill-guides.ts
+@@ -4720,6 +4720,9 @@ const ORCHESTRATION_MARKDOWN = [
+   "  your answer to its question or handoff (24 hours, or until its item closes),",
+   "  a status to it is refused: reply to it instead. A reply can follow an earlier",
+   "  acceptance, and each reply wakes the asker.",
++  "- Bots: `--type note` to another bot here (or your own other chat) is",
++  "  delivered to its chat as information, expects no answer and never counts as",
++  "  unanswered; refused, like status, while that bot waits on your answer.",
+   "",
+   "Never:",
+   "",
 diff --git a/src/cli/specs/orchestration.ts b/src/cli/specs/orchestration.ts
 index a8ed7a572..1ecb38547 100644
 --- a/src/cli/specs/orchestration.ts
@@ -43,8 +57,21 @@ index 0f0bad9a1..19349c280 100644
    // Ordinary mail takes no image blocks: its admitted files all go in its body.
    return mail.images === input.images ? { to } : { to, body: itemMailFilesBody(mail) }
  }
+diff --git a/src/main/runtime/rpc/methods/orchestration/messaging/bot-request-send.ts b/src/main/runtime/rpc/methods/orchestration/messaging/bot-request-send.ts
+index c847b1ca8..cdca3e6f5 100644
+--- a/src/main/runtime/rpc/methods/orchestration/messaging/bot-request-send.ts
++++ b/src/main/runtime/rpc/methods/orchestration/messaging/bot-request-send.ts
+@@ -52,7 +52,7 @@ import { groupRequestChat } from './bot-group-request-chat'
+ 
+ type SendParamsInput = Pick<
+   z.infer<typeof SendParams>,
+-  'subject' | 'body' | 'type' | 'priority' | 'threadId' | 'item'
++  'subject' | 'body' | 'type' | 'priority' | 'threadId' | 'item' | 'note'
+ >
+ 
+ /** Mail that reaches a bot, by any address, is held to who the sending turn is for; null for other mail. */
 diff --git a/src/main/runtime/rpc/methods/orchestration/messaging/bot-status-note.ts b/src/main/runtime/rpc/methods/orchestration/messaging/bot-status-note.ts
-index ddc802fa3..3575878a8 100644
+index ddc802fa3..0b6f1b8f6 100644
 --- a/src/main/runtime/rpc/methods/orchestration/messaging/bot-status-note.ts
 +++ b/src/main/runtime/rpc/methods/orchestration/messaging/bot-status-note.ts
 @@ -39,14 +39,14 @@ const CANDIDATES_SHOWN = 6
@@ -82,7 +109,12 @@ index ddc802fa3..3575878a8 100644
      return null
    }
    // Which chat is a bot's is read from the session host, so it is up before the sender is placed.
-@@ -87,7 +87,7 @@ export function assertNoStatusFiles(
+@@ -83,11 +83,11 @@ export function assertNoStatusFiles(
+ }
+ 
+ /** A bot's own status send is recorded instead of sent, after the checks any bot request passes;
+- *  null for any other mail. */
++ *  null for any other mail, once a note has passed the same waiting-answer check. */
  export async function statusNoteInstead(
    context: RpcContext,
    mail: {
@@ -91,12 +123,100 @@ index ddc802fa3..3575878a8 100644
      messageId?: string
      to: string
      images?: readonly string[]
+@@ -96,6 +96,7 @@ export async function statusNoteInstead(
+   receiving: ReceivingBot
+ ): Promise<{ receipt: unknown; nudge: () => void } | null> {
+   const { runtime } = context
++  await assertNoteNotOwedAnswer(runtime, mail, acting, receiving)
+   const { bot, sessionId } = acting
+   if (!bot || !sessionId || !isRecordedStatus(mail, sessionId)) {
+     return null
+@@ -114,17 +115,13 @@ export async function statusNoteInstead(
+   if (refusal || !target) {
+     return refuse(refusal ?? botNotFound(receiving.bot.name, runtime.bots.list()))
+   }
+-  const sameBot = target.id === bot.id
+-  // A worker reports to its creator, which can reply to the bot request.
+-  const askerSessionId = sameBot && !acting.worker ? (receiving.chat ?? target.chatSessionId) : null
+-  if (!sameBot || askerSessionId) {
+-    const store = runtime.botItems.store()
+-    const named = mail.params.item
+-      ? await resolveItem(store, mail.params.item).catch(() => null)
+-      : null
+-    const asker = { id: target.id, name: target.name, sessionId: askerSessionId }
+-    await assertNoWaitingAsk(runtime.getOrchestrationDb(), store, asker, bot.id, sessionId, named)
+-  }
++  await assertNotOwedAnswer(
++    runtime,
++    { ...acting, bot, sessionId },
++    target,
++    receiving,
++    mail.params.item
++  )
+   const receipt = await recordBotStatusNote(runtime, { ...acting, bot, sessionId }, target, {
+     ...mail.params,
+     images: mail.images
+@@ -133,6 +130,54 @@ export async function statusNoteInstead(
+   return { receipt, nudge: () => {} }
+ }
+ 
++/** A bot's note to a bot waiting on its answer is refused like its status: it would leave the ask
++ *  unanswered. */
++async function assertNoteNotOwedAnswer(
++  runtime: OrcaRuntimeService,
++  mail: { params: { note?: true; item?: string } },
++  acting: ActingSender,
++  receiving: ReceivingBot
++): Promise<void> {
++  const { bot, sessionId } = acting
++  const target = runtime.bots.list().find((entry) => entry.id === receiving.bot.id)
++  if (mail.params.note !== true || !bot || !sessionId || !target) {
++    return
++  }
++  await assertNotOwedAnswer(
++    runtime,
++    { ...acting, bot, sessionId },
++    target,
++    receiving,
++    mail.params.item
++  )
++}
++
++async function assertNotOwedAnswer(
++  runtime: OrcaRuntimeService,
++  acting: ActingSender & { bot: Bot; sessionId: string },
++  target: Bot,
++  receiving: ReceivingBot,
++  item: string | undefined
++): Promise<void> {
++  const sameBot = target.id === acting.bot.id
++  // A worker reports to its creator, which can reply to the bot request.
++  const askerSessionId = sameBot && !acting.worker ? (receiving.chat ?? target.chatSessionId) : null
++  if (sameBot && !askerSessionId) {
++    return
++  }
++  const store = runtime.botItems.store()
++  const named = item ? await resolveItem(store, item).catch(() => null) : null
++  const asker = { id: target.id, name: target.name, sessionId: askerSessionId }
++  await assertNoWaitingAsk(
++    runtime.getOrchestrationDb(),
++    store,
++    asker,
++    acting.bot.id,
++    acting.sessionId,
++    named
++  )
++}
++
+ async function recordBotStatusNote(
+   runtime: OrcaRuntimeService,
+   acting: ActingSender & { bot: Bot; sessionId: string },
 diff --git a/src/main/runtime/rpc/methods/orchestration/messaging/nix-bot-note.test.ts b/src/main/runtime/rpc/methods/orchestration/messaging/nix-bot-note.test.ts
 new file mode 100644
-index 000000000..871411e57
+index 000000000..3a2425ae9
 --- /dev/null
 +++ b/src/main/runtime/rpc/methods/orchestration/messaging/nix-bot-note.test.ts
-@@ -0,0 +1,160 @@
+@@ -0,0 +1,177 @@
 +import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 +import { BotItemsStore } from '../../../../../bots/bot-items-store'
 +import { createOrchestrationRpcHarness } from '../rpc-test-harness'
@@ -202,7 +322,7 @@ index 000000000..871411e57
 +    expect(wakesOf(DOCS_ADDRESS)).toBe(1)
 +  })
 +
-+  it('never counts as unanswered or gets a not-started notice', async () => {
++  it("is skipped by Orca's unanswered and not-started notices to its sender", async () => {
 +    const receipt = await mail.sent(RANGER_THREAD, { to: 'bot:Docs', type: 'note', body: 'FYI' })
 +    const request = mail.db.getMessageById(receipt.message.id)!
 +    vi.mocked(mail.runtime.notifyMessageArrived).mockClear()
@@ -213,6 +333,23 @@ index 000000000..871411e57
 +      'skipped'
 +    )
 +    expect(messages()).toHaveLength(1)
++    expect(mail.runtime.notifyMessageArrived).not.toHaveBeenCalled()
++  })
++
++  it('is refused, with the reply hint, to a bot waiting on its answer', async () => {
++    mail.bots[0]!.chatSessionId = RANGER_CHAT
++    const asked = await mail.sent(RANGER_THREAD, { to: 'bot:Docs', type: 'question', body: 'b' })
++    await mail.reply(DOCS_CHAT, { id: asked.message.id, body: 'on it' })
++    const before = messages().length
++    vi.mocked(mail.runtime.notifyMessageArrived).mockClear()
++
++    await expect(
++      mail.send(DOCS_CHAT, { to: 'bot:Ranger', type: 'note', subject: 'PR is ready' })
++    ).rejects.toMatchObject({
++      code: 'bot_ask_waiting',
++      message: expect.stringContaining(`reply --id ${asked.message.id}`)
++    })
++    expect(messages()).toHaveLength(before)
 +    expect(mail.runtime.notifyMessageArrived).not.toHaveBeenCalled()
 +  })
 +

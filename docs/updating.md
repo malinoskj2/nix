@@ -364,8 +364,9 @@ Treat a bump as a hardware change and test it on the device.
   `orchestration send --type note`: information from a bot to another bot (or
   another of its own chats) that Orca delivers to that chat as a status, instead
   of recording it on an item as a bot's `--type status` is. It wants no answer,
-  so it is never counted as unanswered and brings no notice back, and it goes
-  only to a bot on this computer. It changes no schema: the message and its bot
+  so it is never counted as unanswered and brings no notice back. Like a
+  status, it is refused while the other bot waits on the sender's answer, and it
+  goes only to a bot on this computer. It changes no schema: the message and its bot
   request are stored as `status`, so an upstream build reads them as delivered
   information. Its test, `nix-bot-note.test.ts`, also checks that a plain bot
   status is still recorded on an item; if upstream adds its own note-like type,
