@@ -29,8 +29,11 @@ const HOUR = 3600_000;
 const WRITES_PER_HOUR = 120;
 const EVIDENCE_BYTES_PER_HOUR = 64 * 1024 * 1024;
 
-// Every op that writes to GitHub, which runs only for a repository whose clone opted in.
-const WRITES = new Set(["issue-ensure", "comment", "issue-close", "pr-open", "review", "check", "evidence", "merge"]);
+// Every op is one or the other, and an op in neither is refused before it runs, so a new write
+// can't reach GitHub without the opt-in gate. Writes run only for a repository whose clone opted
+// in; evidence is gated on the pull request's repository, not on the host's evidence store.
+export const WRITES: ReadonlySet<string> = new Set(["issue-ensure", "comment", "issue-close", "pr-open", "review", "check", "evidence", "merge"]);
+export const READS: ReadonlySet<string> = new Set(["whoami", "status", "read-token", "revoke", "read", "inbox", "sync"]);
 
 const FAILING = new Set(["failure", "cancelled", "timed_out", "action_required", "startup_failure", "stale"]);
 
@@ -106,6 +109,7 @@ export class Operations {
     if (bot === undefined) throw new Refused(`${botName} has no GitHub App configured`);
     const op = string(request["op"]);
     if (WRITES.has(op)) await requireFlow(this.config.clones, this.repo(bot, request));
+    else if (!READS.has(op)) throw new Refused(`unknown op ${JSON.stringify(op).slice(0, 40)}`);
     switch (op) {
       case "whoami":
         return {

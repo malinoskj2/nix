@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { createHash, generateKeyPair, randomBytes } from "node:crypto";
 import { once } from "node:events";
-import { chmod, cp, mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { chmod, cp, mkdir, mkdtemp, readFile, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { get as httpGet } from "node:http";
 import { stripTypeScriptTypes } from "node:module";
 import { createConnection } from "node:net";
@@ -440,9 +440,10 @@ void test("outgoing text is scanned and public repositories get no private detai
   assert.match(string(kanna["error"]), /only on pull requests/);
 });
 
-void test("evidence is written by the broker's writer App, never with the tester's own contents: write", async (t) => {
+void test("evidence is written by the broker's writer App, never with the tester's own contents: write; the evidence store is exempt from the opt-in", async (t) => {
   const w = await world();
   t.after(w.close);
+  assert.equal(w.config.clones[EVIDENCE.toLowerCase()], undefined, "the evidence repository has no declared clone, so it never opts in");
   const files = [{ name: "home.png", data: PNG.toString("base64") }, { name: "run.log", data: Buffer.from("all good").toString("base64") }];
   const ok = await w.ask("elma", { op: "evidence", repo: REPO, number: 5, files });
   assert.equal(ok["ok"], true, string(ok["error"]));
@@ -969,9 +970,9 @@ void test("M1: only a push the broker made marks a head as broker-pushed", async
   const record = (_repo: string, tip: string) => { recorded.push(tip); };
   const clones = { [REPO.toLowerCase()]: join(tmpdir(), "agent-github-m1-clone") };
   await optIn(present(clones[REPO.toLowerCase()], "clone"), "true");
-  await dispatch(pusher({ ok: true, message: "feature is already at 111111111111" }), { op: "push", repo: REPO, size: 10 }, reader, record, clones);
+  await dispatch({ op: "push", repo: REPO, size: 10 }, { push: pusher({ ok: true, message: "feature is already at 111111111111" }), reader, record, clones });
   assert.deepEqual(recorded, [], "a branch already at the tip proves nothing about who pushed it");
-  await dispatch(pusher({ ok: true, pushed: true, message: "pushed" }), { op: "push", repo: REPO, size: 10 }, reader, record, clones);
+  await dispatch({ op: "push", repo: REPO, size: 10 }, { push: pusher({ ok: true, pushed: true, message: "pushed" }), reader, record, clones });
   assert.deepEqual(recorded, [SHA1]);
   await rm(join(tmpdir(), "agent-github-m1-clone"), { recursive: true, force: true });
 });
@@ -1207,6 +1208,8 @@ void test("writes need the clone's agent.github opt-in; reads and status don't",
     for (const request of [
       { ...ensure, item: `optin-${label.replaceAll(" ", "-")}` },
       { op: "comment", repo: REPO, number: 1, body: "x" },
+      { op: "issue-close", repo: REPO, number: 1 },
+      { op: "pr-open", repo: REPO, head: "feature", base: "main", issue: 1, title: "t", body: "x" },
       { op: "merge", repo: REPO, number: 1, sha: SHA1 },
     ]) {
       const bot = "tohru";
@@ -1239,11 +1242,55 @@ void test("writes need the clone's agent.github opt-in; reads and status don't",
     push: async () => { throw new Error("the gate runs first"); },
   };
   for (const op of ["prepare", "push"]) {
-    await assert.rejects(dispatch(pusher, { op, repo: REPO, size: 10 }, { bundle: async () => sleep(0) }, () => undefined, w.config.clones),
+    const gated = { push: pusher, reader: { bundle: async () => sleep(0) }, record: () => undefined, clones: w.config.clones };
+    await assert.rejects(dispatch({ op, repo: REPO, size: 10 }, gated),
       /GitHub flow not enabled for malinoskj2\/social-hub: git config --local agent\.github true \(.*has no \.git directory\)/);
-    await assert.rejects(dispatch(pusher, { op, repo: "malinoskj2/undeclared", size: 10 }, { bundle: async () => sleep(0) }, () => undefined, w.config.clones),
+    await assert.rejects(dispatch({ op, repo: "malinoskj2/undeclared", size: 10 }, gated),
       /no local clone is declared for malinoskj2\/undeclared/);
   }
+});
+
+void test("evidence is refused when the pull request's repository opted out, whatever the evidence store", async (t) => {
+  const w = await world();
+  t.after(w.close);
+  assert.equal(w.config.clones[EVIDENCE.toLowerCase()], undefined);
+  const files = [{ name: "a.png", data: PNG.toString("base64") }];
+  assert.equal((await w.ask("elma", { op: "evidence", repo: REPO, number: 5, files }))["ok"], true);
+  await optIn(clonePath(w, REPO), "false");
+  const before = { mints: w.fake.mints.length, writes: w.fake.writes.length };
+  const refused = await w.ask("elma", { op: "evidence", repo: REPO, number: 5, files });
+  assert.match(string(refused["error"]), /GitHub flow not enabled for malinoskj2\/social-hub/);
+  assert.deepEqual({ mints: w.fake.mints.length, writes: w.fake.writes.length }, before, "nothing reaches the evidence store");
+});
+
+void test("every op is classified, writes are exactly the ops that write, and an unclassified op never runs", async (t) => {
+  const { READS, WRITES } = await import("./ops.ts");
+  assert.deepEqual([...WRITES].sort(), ["check", "comment", "evidence", "issue-close", "issue-ensure", "merge", "pr-open", "review"]);
+  const source = await readFile(join(HERE, "ops.ts"), "utf8");
+  const handled = [...source.matchAll(/^ {6}case "([\w-]+)":/gm)].map((match) => match[1] ?? "");
+  assert.deepEqual(handled.sort(), [...READS, ...WRITES].sort(), "each case in handle() is a read or a write");
+  assert.equal([...READS].filter((op) => WRITES.has(op)).length, 0);
+  const w = await world();
+  t.after(w.close);
+  assert.match(string((await w.ask("tohru", { op: "delete-repo", repo: REPO }))["error"]), /unknown op/);
+});
+
+void test("a clone whose .git or config is a symlink doesn't opt in", async (t) => {
+  const w = await world();
+  t.after(w.close);
+  const clone = clonePath(w, REPO);
+  const real = join(w.dir, "elsewhere");
+  await optIn(real, "true");
+  await rm(join(clone, ".git"), { recursive: true });
+  await symlink(join(real, ".git"), join(clone, ".git"));
+  const linkedGit = await w.ask("tohru", { op: "status", repo: REPO });
+  assert.equal(linkedGit["enabled"], false);
+  assert.match(string(linkedGit["reason"]), /isn't a plain directory/);
+  await rm(join(clone, ".git"));
+  await mkdir(join(clone, ".git"));
+  await symlink(join(real, ".git", "config"), join(clone, ".git", "config"));
+  const linkedConfig = await w.ask("tohru", { op: "issue-ensure", repo: REPO, item: "linked", title: "t", body: "b" });
+  assert.match(string(linkedConfig["error"]), /GitHub flow not enabled.*isn't a readable regular file/);
 });
 
 void test("clones are host config: absolute paths keyed by owner/name", () => {

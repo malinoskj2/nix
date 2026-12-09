@@ -41,6 +41,16 @@ doesn't exist refuses every write with
 `GitHub flow not enabled for <repo>: git config --local agent.github true (<reason>)`.
 Reads (`read`, `gh`, `inbox`, `whoami`, `status`) aren't gated.
 
+Evidence is the one exception on the destination side. `ghbot evidence add` is gated on the
+pull request's repository, the one it names with `--repo`, and is refused when that
+repository is opted out. The evidence store it writes to, `agentBroker.github.evidence.repo`,
+is a single destination the host configures for bot evidence, not a project repository, so
+it is deliberately exempt: it needs no `clones` entry and no `agent.github`.
+
+The broker refuses a clone whose `.git` or `.git/config` is a symlink. Under the unit,
+though, systemd resolves a symlinked `.git` when it makes the bind, so the broker sees the
+target as a plain directory; that check only holds outside the unit.
+
 The bind is made when the broker starts. A clone deleted and cloned again at the same path
 needs `systemctl restart agent-broker-github` before the broker sees it.
 

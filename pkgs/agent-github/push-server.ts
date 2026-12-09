@@ -31,7 +31,14 @@ export type Pusher = Pick<Push, "prepare" | "admit" | "push">;
 
 // Only a push this broker scanned and made marks the tip as broker-pushed; a branch already at the
 // tip may hold commits that came from anywhere.
-export async function dispatch(push: Pusher, request: Record<string, unknown>, reader: Pick<SocketReader, "bundle">, record: (repo: string, tip: string) => void, clones: Readonly<Record<string, string>>): Promise<object> {
+export interface Dispatch {
+  readonly push: Pusher;
+  readonly reader: Pick<SocketReader, "bundle">;
+  readonly record: (repo: string, tip: string) => void;
+  readonly clones: Readonly<Record<string, string>>;
+}
+
+export async function dispatch(request: Record<string, unknown>, { push, reader, record, clones }: Dispatch): Promise<object> {
   const op = request["op"];
   const repo = request["repo"];
   if (typeof repo !== "string" || !REPO.test(repo)) throw new PushRefused("repo must be owner/name");
@@ -86,7 +93,7 @@ export async function servePush({ root, config, bot, log, record }: {
       try {
         const reader = new SocketReader(socket, { idleTimeout: 60_000 });
         request = jsonObject(await reader.header(MAX_HEADER) || "{}", { integerBundleSize: true });
-        const result = await dispatch(new Push(pushConfig(config, bot), log), request, reader, record, config.clones);
+        const result = await dispatch(request, { push: new Push(pushConfig(config, bot), log), reader, record, clones: config.clones });
         log({ event: "served", bot: bot.bot, op: String(request["op"]).slice(0, 16), repo: String(request["repo"]).slice(0, 200) });
         reply(result);
       } catch (error) {
