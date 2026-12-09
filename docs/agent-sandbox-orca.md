@@ -164,7 +164,14 @@ loopback with `socat`. These links work only
 while the preview server and its container are running. After rebuilding the
 config, start a new sandbox to pick up the mappings. When
 `bot-sandbox-refresh` restarts a bot's sandbox, it mails the bot an Orca status
-message saying its running servers and `/tmp` are gone. The message lists the
+message saying its running servers and `/tmp` are gone, but only when the
+restart cost it something: a server on a preview port, any process under the
+agent other than the sandbox's own services and MCP servers, a process left
+detached, an app on its display, another session in the container, or an
+active Orca worker in its home. It reads the container's processes with
+`docker top` and its sockets from the host's `/proc` before stopping it, and
+mails whenever it can't tell. Otherwise
+the mail would only wake an idle chat, so none is sent. The message lists the
 usual preview URLs if the refresher can confirm all five ports are free.
 Otherwise, it points to `AGENT_PREVIEW_URL_*` in the new session.
 
