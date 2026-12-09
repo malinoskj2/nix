@@ -981,6 +981,8 @@ test("mount targets beneath the writable binds are created as the runner's user 
       "/run/user/1000:mode=0700",
       "--volume",
       "/nix/store:/nix/store:ro",
+      "--mount",
+      "type=volume,src=asr-root,dst=/home/fixture/..work/item",
     ],
     binds,
   );
@@ -990,6 +992,8 @@ test("mount targets beneath the writable binds are created as the runner's user 
     "orca/workspaces/nix",
     "orca/workspaces/nix/item",
     ".config",
+    "..work",
+    "..work/item",
   ]) {
     const info = await lstat(join(home, path));
     assert.ok(info.isDirectory(), path);
@@ -1058,7 +1062,7 @@ test("runner recovers crash-style root-owned leftovers across two consecutive st
     assert.equal(args[args.indexOf(flag) + 1], value, flag);
   assert.deepEqual(
     args.flatMap((arg, index) => (arg === "--cap-add" ? [args[index + 1]] : [])),
-    ["CHOWN", "DAC_READ_SEARCH"],
+    ["CHOWN", "DAC_OVERRIDE"],
   );
   assert.ok(args[args.indexOf("--entrypoint") + 1].startsWith("/nix/store/"));
   assert.deepEqual(args.slice(-5), ["-R", "-P", "-h", `${process.getuid()}:${process.getgid()}`, "/reclaim"]);

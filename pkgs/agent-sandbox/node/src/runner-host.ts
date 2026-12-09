@@ -74,7 +74,7 @@ export function words(value: string): string[] {
 
 export function inside(parent: string, path: string): boolean {
   const rest = relative(parent, path);
-  return rest !== "" && !rest.startsWith("..") && !isAbsolute(rest);
+  return rest !== "" && rest !== ".." && !rest.startsWith("../") && !isAbsolute(rest);
 }
 
 const sandboxDirectory = /^agent-sandbox-run-[0-9a-f]+-[0-9a-f]+$/;
@@ -293,6 +293,16 @@ export class Engine {
     if (/[,"\n]/.test(path)) refuse(`can't reclaim ${path}: it contains commas, quotes or newlines`);
     const chown = await nixStoreCommand("chown");
     log(`reclaiming root-owned entries in ${path}`);
+    const name = `asr-reclaim-${hash(this.config.owner)}-${randomBytes(3).toString("hex")}`;
+    try {
+      await this.reclaimWith(name, chown, path);
+    } catch (error) {
+      if (error instanceof Timeout) await this.docker(["rm", "--force", name], { check: false });
+      throw error;
+    }
+  }
+
+  private async reclaimWith(name: string, chown: string, path: string): Promise<void> {
     await this.docker(
       [
         "run",
@@ -300,7 +310,7 @@ export class Engine {
         "--pull",
         "never",
         "--name",
-        `asr-reclaim-${hash(this.config.owner)}-${randomBytes(3).toString("hex")}`,
+        name,
         "--network",
         "none",
         "--user",
@@ -310,7 +320,7 @@ export class Engine {
         "--cap-add",
         "CHOWN",
         "--cap-add",
-        "DAC_READ_SEARCH",
+        "DAC_OVERRIDE",
         "--security-opt",
         "no-new-privileges",
         "--read-only",
