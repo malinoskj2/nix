@@ -1,7 +1,7 @@
 import { randomBytes } from "node:crypto";
-import { mkdir, stat } from "node:fs/promises";
+import { lstat, mkdir, open, stat } from "node:fs/promises";
 import { createConnection } from "node:net";
-import { join } from "node:path";
+import { join, relative } from "node:path";
 import { performance } from "node:perf_hooks";
 import { setTimeout } from "node:timers/promises";
 import { errorCode, isObject, hasText } from "./json-object.js";
@@ -21,7 +21,7 @@ import {
 } from "./runner-domain.js";
 import type { Emit, Request } from "./runner-domain.js";
 import type { Egress, EgressState } from "./runner-egress.js";
-import { attempt, lockedPorts, wipe, words } from "./runner-host.js";
+import { attempt, inside, lockedPorts, words } from "./runner-host.js";
 import type { Engine } from "./runner-host.js";
 import type { Images } from "./runner-images.js";
 import { Pins } from "./runner-worktrees.js";
@@ -80,6 +80,85 @@ async function exists(path: string, type?: "directory"): Promise<boolean> {
   } catch (error) {
     if (errorCode(error) === "ENOENT" || errorCode(error) === "ENOTDIR") return false;
     throw error;
+  }
+}
+
+interface MountTarget {
+  target: string;
+  source?: string;
+}
+
+function mountTarget(flag: string | undefined, value: string): MountTarget | undefined {
+  if (flag === "--tmpfs") return { target: value.split(":")[0] ?? "" };
+  if (flag === "--volume") {
+    const [source, target] = value.split(":");
+    if (target === undefined) return undefined;
+    return source?.startsWith("/") === true ? { target, source } : { target };
+  }
+  if (flag !== "--mount") return undefined;
+  const fields = new Map(
+    value.split(",").map((field): [string, string] => {
+      const split = field.indexOf("=");
+      return split < 0 ? [field, ""] : [field.slice(0, split), field.slice(split + 1)];
+    }),
+  );
+  const target = fields.get("dst") ?? fields.get("destination") ?? fields.get("target");
+  const source = fields.get("type") === "bind" ? (fields.get("src") ?? fields.get("source")) : undefined;
+  if (target === undefined) return undefined;
+  return source === undefined ? { target } : { target, source };
+}
+
+function mountTargets(args: string[]): MountTarget[] {
+  return args.flatMap((flag, index) => {
+    const target = index + 1 < args.length ? mountTarget(flag, args[index + 1] ?? "") : undefined;
+    return target === undefined ? [] : [target];
+  });
+}
+
+async function ownedEntry(path: string, kind: "directory" | "file"): Promise<void> {
+  const entry = await lstat(path);
+  const matches = kind === "directory" ? entry.isDirectory() : entry.isFile();
+  if (!matches || entry.uid !== process.getuid?.()) refuse(`${path} is not a ${kind} the runner owns`);
+}
+
+async function makeDirectory(path: string): Promise<void> {
+  try {
+    await mkdir(path, { mode: 0o755 });
+  } catch (error) {
+    if (errorCode(error) !== "EEXIST") throw error;
+  }
+  await ownedEntry(path, "directory");
+}
+
+async function makeFile(path: string): Promise<void> {
+  try {
+    await (await open(path, "wx", 0o644)).close();
+  } catch (error) {
+    if (errorCode(error) !== "EEXIST") throw error;
+  }
+  await ownedEntry(path, "file");
+}
+
+// Docker creates a missing mount target inside a bind mount as root, which leaves the runner's
+// user unable to remove the sandbox's directory. Creating each target first, one component at a
+// time and refusing symlinks, keeps the whole tree the runner's own.
+export async function prepareMountTargets(args: string[], binds: [string, string][]): Promise<void> {
+  for (const { target, source } of mountTargets(args)) {
+    const bind = binds
+      .filter(([container]) => inside(container, target))
+      .sort(([left], [right]) => right.length - left.length)[0];
+    if (bind === undefined) continue;
+    const [container, host] = bind;
+    const parts = relative(container, target).split("/");
+    const last = parts.pop() ?? "";
+    let current = host;
+    for (const part of parts) {
+      current = join(current, part);
+      await makeDirectory(current);
+    }
+    current = join(current, last);
+    const file = source !== undefined && (await stat(source).catch(() => undefined))?.isFile() === true;
+    await (file ? makeFile(current) : makeDirectory(current));
   }
 }
 
@@ -142,7 +221,7 @@ export class Sandboxes {
       });
       pins.close();
       await attempt(`removing ${name}'s directory`, async () => {
-        await wipe(join(config.state, name));
+        await this.engine.removeState(join(config.state, name));
       });
       throw error;
     }
@@ -320,6 +399,10 @@ export class Sandboxes {
       entry.egress = { ingress: join(root, "ingress"), forwarders: [], registered: false };
       args.push(...(await this.egress.sandboxArgs(entry.egress)));
     }
+    await prepareMountTargets(args, [
+      [home, join(root, "home")],
+      ["/tmp", join(root, "tmp")],
+    ]);
     const { vncUrl, urls } = await lockedPorts(config.portsLock, this.engine.signal, async () =>
       this.startWithFreePorts(name, entry, args),
     );
@@ -390,10 +473,15 @@ export class Sandboxes {
   async remove(request: Request): Promise<{ removed: string; image_removed?: string }> {
     const [name, entry] = this.sandbox(request);
     await this.engine.docker(["rm", "--force", "--volumes", name], { check: false });
-    await this.release(name, entry);
-    entry.pins.close();
-    await wipe(join(this.engine.config.state, name));
+    if (!(await this.engine.containerGone(name))) refuse(`could not remove ${name}; it still exists`);
     this.entries.delete(name);
+    await attempt(`releasing ${name}'s egress`, async () => {
+      await this.release(name, entry);
+    });
+    entry.pins.close();
+    await attempt(`removing ${name}'s directory`, async () => {
+      await this.engine.removeState(join(this.engine.config.state, name));
+    });
     const image = entry.image;
     const unused =
       this.images.has(image) && [...this.entries.values()].every((other) => other.image !== image);

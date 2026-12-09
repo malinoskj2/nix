@@ -1,10 +1,13 @@
 import { execFile, spawn } from "node:child_process";
+import { randomBytes } from "node:crypto";
 import { once } from "node:events";
-import { open, rm } from "node:fs/promises";
+import { constants as fsConstants } from "node:fs";
+import { access, lstat, open, readFile, readdir, realpath, rm } from "node:fs/promises";
 import { constants } from "node:os";
+import { basename, delimiter, dirname, isAbsolute, join, relative } from "node:path";
 import { setTimeout } from "node:timers/promises";
 import { promisify } from "node:util";
-import { errorMessage } from "./json-object.js";
+import { errorCode, errorMessage } from "./json-object.js";
 import { tryLock } from "./linux-bindings.js";
 import type { RunnerConfig } from "./runner-config.js";
 import { kindLabel, log, ownerLabel, hash, PortUnavailable, refuse } from "./runner-domain.js";
@@ -69,9 +72,48 @@ export function words(value: string): string[] {
   return value.split(/\s+/).filter(Boolean);
 }
 
-export async function wipe(path: string): Promise<void> {
-  await attempt(`making ${path} writable`, async () => execFileAsync("chmod", ["-R", "u+w", path]));
+export function inside(parent: string, path: string): boolean {
+  const rest = relative(parent, path);
+  return rest !== "" && !rest.startsWith("..") && !isAbsolute(rest);
+}
+
+const sandboxDirectory = /^agent-sandbox-run-[0-9a-f]+-[0-9a-f]+$/;
+
+async function wipe(path: string): Promise<void> {
+  await attempt(`making ${path} writable`, async () => execFileAsync("chmod", ["-R", "u+rwX", "--", path]));
   await rm(path, { recursive: true, force: true });
+}
+
+function unescapeMount(field: string): string {
+  return field.replaceAll(/\\([0-7]{3})/g, (_, octal: string) =>
+    String.fromCharCode(Number.parseInt(octal, 8)),
+  );
+}
+
+async function mountedBeneath(path: string): Promise<string | undefined> {
+  const paths = new Set([path, await realpath(path)]);
+  const table = await readFile("/proc/self/mountinfo", "utf8");
+  for (const line of table.split("\n")) {
+    const point = line.split(" ")[4];
+    if (point === undefined) continue;
+    const target = unescapeMount(point);
+    if ([...paths].some((candidate) => target === candidate || inside(candidate, target))) return target;
+  }
+  return undefined;
+}
+
+async function nixStoreCommand(name: string): Promise<string> {
+  for (const directory of (process.env["PATH"] ?? "").split(delimiter)) {
+    if (!directory.startsWith("/nix/store/")) continue;
+    const candidate = join(directory, name);
+    try {
+      await access(candidate, fsConstants.X_OK);
+      return candidate;
+    } catch {
+      // Keep looking further along PATH.
+    }
+  }
+  refuse(`no ${name} from /nix/store on PATH`);
 }
 
 function signalExit(signal: unknown): number | undefined {
@@ -190,6 +232,113 @@ export class Engine {
       tag.startsWith(`agent-sandbox-candidate:${oid}-`),
     );
     if (tags.length > 0) await this.docker(["image", "rm", "--force", ...tags], { check: false });
+  }
+
+  async containerGone(name: string): Promise<boolean> {
+    const inspect = await this.docker(["container", "inspect", "--format", "{{.Id}}", name], {
+      check: false,
+    });
+    return inspect.code !== 0 && /no such (?:container|object)/i.test(inspect.stderr);
+  }
+
+  // Docker creates missing bind targets as root, which the runner's user can't delete. A
+  // directory is only removed once nothing can still be using it: every sandbox container it
+  // belonged to is gone and nothing is mounted beneath it.
+  async removeState(path: string): Promise<void> {
+    if (!inside(dirname(this.config.state), path)) refuse(`${path} is outside the runner state`);
+    let info;
+    try {
+      info = await lstat(path);
+    } catch (error) {
+      if (errorCode(error) === "ENOENT") return;
+      throw error;
+    }
+    if (!info.isDirectory()) {
+      await rm(path, { force: true });
+      return;
+    }
+    if (info.uid !== process.getuid?.()) refuse(`${path} is not owned by the runner's user`);
+    await (sandboxDirectory.test(basename(path))
+      ? this.requireGone(basename(path))
+      : this.removeSandboxStates(path));
+    const mount = await mountedBeneath(path);
+    if (mount !== undefined) refuse(`${mount} is still mounted; keeping ${path}`);
+    try {
+      await wipe(path);
+      return;
+    } catch (error) {
+      if (errorCode(error) !== "EACCES" && errorCode(error) !== "EPERM") throw error;
+    }
+    await this.reclaim(path);
+    await wipe(path);
+  }
+
+  private async requireGone(name: string): Promise<void> {
+    if (!(await this.containerGone(name))) refuse(`${name} still exists; keeping its directory`);
+  }
+
+  private async removeSandboxStates(path: string): Promise<void> {
+    let kept = 0;
+    for (const entry of await readdir(path, { withFileTypes: true })) {
+      if (!entry.isDirectory() || !sandboxDirectory.test(entry.name)) continue;
+      const removed = await attempt(`removing ${entry.name}'s directory`, async () => {
+        await this.removeState(join(path, entry.name));
+      });
+      if (!removed) kept++;
+    }
+    if (kept > 0) refuse(`keeping ${path} for ${kept} sandbox directories that remain`);
+  }
+
+  private async reclaim(path: string): Promise<void> {
+    if (/[,"\n]/.test(path)) refuse(`can't reclaim ${path}: it contains commas, quotes or newlines`);
+    const chown = await nixStoreCommand("chown");
+    log(`reclaiming root-owned entries in ${path}`);
+    await this.docker(
+      [
+        "run",
+        "--rm",
+        "--pull",
+        "never",
+        "--name",
+        `asr-reclaim-${hash(this.config.owner)}-${randomBytes(3).toString("hex")}`,
+        "--network",
+        "none",
+        "--user",
+        "0:0",
+        "--cap-drop",
+        "ALL",
+        "--cap-add",
+        "CHOWN",
+        "--cap-add",
+        "DAC_READ_SEARCH",
+        "--security-opt",
+        "no-new-privileges",
+        "--read-only",
+        "--pids-limit",
+        "64",
+        "--memory",
+        "256m",
+        "--cgroup-parent",
+        "agent-sandbox.slice",
+        "--volume",
+        "/nix/store:/nix/store:ro",
+        "--mount",
+        `type=bind,src=${path},dst=/reclaim`,
+        "--label",
+        `${ownerLabel}=${this.config.owner}`,
+        "--label",
+        `${kindLabel}=reclaim`,
+        "--entrypoint",
+        chown,
+        this.config.image,
+        "-R",
+        "-P",
+        "-h",
+        `${process.getuid?.()}:${process.getgid?.()}`,
+        "/reclaim",
+      ],
+      { timeout: 300 },
+    );
   }
 
   async rootVolume(root: string): Promise<string> {
