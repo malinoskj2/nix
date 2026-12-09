@@ -3,14 +3,24 @@ import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { createWriteStream } from "node:fs";
 import { once } from "node:events";
-import { appendFile, mkdir, readFile, stat, writeFile } from "node:fs/promises";
+import {
+  appendFile,
+  chmod,
+  lstat,
+  mkdir,
+  readFile,
+  readdir,
+  stat,
+  symlink,
+  writeFile,
+} from "node:fs/promises";
 import { createServer } from "node:net";
 import { join } from "node:path";
 import { pipeline } from "node:stream/promises";
 import { test } from "node:test";
 import { setTimeout } from "node:timers/promises";
 import { pack } from "tar-stream";
-import { fixtureTree, launch, nodeProgram, readAll, shell, socket } from "./fixtures.mjs";
+import { fixtureTree, launch, nodeProgram, readAll, shell, socket, temporary } from "./fixtures.mjs";
 
 const owner = "agent-sandbox-fixture";
 const ownerLabel = "agent-sandbox.runner.owner";
@@ -35,11 +45,53 @@ function fixtureDocker() {
   };
   const after = (key) => args[args.indexOf(key) + 1];
   const scope = args.filter((arg) => arg.startsWith("label=agent-sandbox.runner.project=")).at(-1);
+  const sandboxNames = args.filter((arg) => arg.startsWith("agent-sandbox-run-"));
+  state.created ??= [];
+  state.removed ??= [];
+  const present = (name) =>
+    (behavior.liveContainers ?? []).includes(name) ||
+    (state.created.includes(name) && !state.removed.includes(name));
 
-  if (command === "info") {
+  if (command === "run" && args.includes("agent-sandbox.runner.kind=reclaim")) {
+    const source = /src=([^,]+)/.exec(after("--mount"))[1];
+    const reclaim = (entry) => {
+      const info = lstatSync(entry);
+      if (info.isSymbolicLink()) return;
+      if (info.isDirectory()) {
+        chmodSync(entry, 0o755);
+        for (const child of readdirSync(entry)) reclaim(entry + "/" + child);
+      }
+    };
+    reclaim(source);
+  } else if (command === "create") {
+    state.created.push(after("--name"));
+    save();
+  } else if (command === "rm" && sandboxNames.length > 0) {
+    if (behavior.rmLeavesSandbox) return;
+    const missing = sandboxNames.filter((name) => !present(name));
+    state.removed.push(...sandboxNames);
+    save();
+    if (missing.length > 0) denied("Error response from daemon: No such container: " + missing[0]);
+  } else if (command === "container" && action === "inspect" && after("--format") === "{{.Id}}") {
+    if (present(args.at(-1))) out("fixture-id");
+    else denied("Error response from daemon: No such container: " + args.at(-1));
+  } else if (
+    command === "ps" &&
+    action === "-a" &&
+    args.includes("-q") &&
+    args.some((arg) => arg.startsWith("label=agent-sandbox.runner.owner=")) &&
+    !scope
+  ) {
+    for (const name of state.created) if (present(name)) out(name);
+  } else if (command === "info") {
     out(JSON.stringify(behavior.runsc === false ? {} : { runsc: {} }));
-  } else if (command === "ps" && args.includes("--format") && behavior.staleOwner) {
-    out("orphan-fixture");
+  } else if (
+    command === "ps" &&
+    args.includes("--format") &&
+    args.includes("label=agent-sandbox.runner.owner")
+  ) {
+    if (behavior.staleOwner) out("orphan-fixture");
+    if (state.created.some(present)) out("agent-sandbox-fixture");
   } else if (command === "ps" && action === "-aq") {
     if (behavior.occupied) out("created-fixture");
   } else if (command === "ps" && scope) {
@@ -180,7 +232,7 @@ async function config(t, behavior = {}, { preload = false } = {}) {
   await mkdir(dockerState);
   await mkdir(mocks);
   await writeFile(join(mocks, "getent"), shell + 'printf "%s\\n" "fixture:x:1234:"\n', { mode: 0o755 });
-  const dockerSource = `#!${process.execPath} --\nimport { appendFileSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";\n(${fixtureDocker})();\n`;
+  const dockerSource = `#!${process.execPath} --\nimport { appendFileSync, chmodSync, lstatSync, readdirSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";\n(${fixtureDocker})();\n`;
   await writeFile(docker, dockerSource, { mode: 0o755 });
   const behaviorPath = join(dockerState, "behavior");
   const eventsPath = join(dockerState, "events");
@@ -220,7 +272,7 @@ async function config(t, behavior = {}, { preload = false } = {}) {
   const env = {
     ...process.env,
     FIXTURE_DOCKER: dockerState,
-    HOME: home,
+    HOME: behavior.homeHoldsWorktree ? directory : home,
     USER: "fixture",
     PATH: mocks + ":" + process.env.PATH,
   };
@@ -873,4 +925,209 @@ test("ordinary nonzero Docker removal keeps the inherited best-effort upshot", a
   const later = trace.findIndex(({ docker }, index) => index > failed && docker?.[0] === "volume");
   assert.ok(failed >= 0 && later > failed);
   assert.deepEqual((await result(path, { op: "ls" })).projects, []);
+});
+
+const deadSandbox = "agent-sandbox-run-0123456789-dead00";
+const liveSandbox = "agent-sandbox-run-0123456789-11fe00";
+
+async function rootOwnedTree(home, outside) {
+  const deepest = join(home, "orca", "workspaces", "nix", "item");
+  await mkdir(deepest, { recursive: true });
+  await writeFile(join(home, "notes"), "sandbox file");
+  await symlink(outside, join(home, "orca", "outside-link"));
+  for (const path of [
+    deepest,
+    join(home, "orca", "workspaces", "nix"),
+    join(home, "orca", "workspaces"),
+    join(home, "orca"),
+  ])
+    await chmod(path, 0o555);
+}
+
+async function unrepairableChmod(fixture) {
+  await writeFile(join(fixture.directory, "bin", "chmod"), shell + "exit 0\n", { mode: 0o755 });
+}
+
+async function removed(path) {
+  await assert.rejects(lstat(path), { code: "ENOENT" });
+}
+
+test("mount targets beneath the writable binds are created as the runner's user without following symlinks", async (t) => {
+  const { prepareMountTargets } = await import("../dist/runner-sandboxes.js");
+  const directory = await temporary(t);
+  const home = join(directory, "host-home");
+  const tmp = join(directory, "host-tmp");
+  const outside = join(directory, "outside");
+  await mkdir(home);
+  await mkdir(tmp);
+  await mkdir(outside);
+  const passwd = join(directory, "passwd");
+  await writeFile(passwd, "fixture");
+  const binds = [
+    ["/home/fixture", home],
+    ["/tmp", tmp],
+  ];
+  await prepareMountTargets(
+    [
+      "--volume",
+      `${home}:/home/fixture`,
+      "--mount",
+      "type=volume,src=asr-root,dst=/home/fixture/orca/workspaces/nix/item,volume-subpath=item",
+      "--volume",
+      `${passwd}:/home/fixture/.config/passwd:ro`,
+      "--mount",
+      `type=bind,src=${outside},dst=/tmp/lease`,
+      "--tmpfs",
+      "/run/user/1000:mode=0700",
+      "--volume",
+      "/nix/store:/nix/store:ro",
+      "--mount",
+      "type=volume,src=asr-root,dst=/home/fixture/..work/item",
+    ],
+    binds,
+  );
+  for (const path of [
+    "orca",
+    "orca/workspaces",
+    "orca/workspaces/nix",
+    "orca/workspaces/nix/item",
+    ".config",
+    "..work",
+    "..work/item",
+  ]) {
+    const info = await lstat(join(home, path));
+    assert.ok(info.isDirectory(), path);
+    assert.equal(info.uid, process.getuid());
+  }
+  assert.ok((await lstat(join(home, ".config", "passwd"))).isFile());
+  assert.ok((await lstat(join(tmp, "lease"))).isDirectory());
+  assert.deepEqual(await readdir(tmp), ["lease"]);
+  await symlink(outside, join(home, "escape"));
+  await assert.rejects(
+    prepareMountTargets(["--volume", "/x:/home/fixture/escape/inner"], binds),
+    /is not a directory the runner owns/,
+  );
+  assert.deepEqual(await readdir(outside), []);
+});
+
+test("sandbox launch pre-creates the worktree's mount target inside the sandbox home", async (t) => {
+  const fixture = await start(t, { homeHoldsWorktree: true });
+  const launched = await result(fixture.path, {
+    op: "sandbox.launch",
+    worktree: fixture.worktree,
+    gpu: false,
+  });
+  const home = join(fixture.state, launched.id, "home");
+  for (const path of ["projects", "projects/app"]) {
+    const info = await lstat(join(home, path));
+    assert.ok(info.isDirectory(), path);
+    assert.equal(info.uid, process.getuid());
+  }
+  assert.deepEqual(await result(fixture.path, { op: "sandbox.rm", id: launched.id }), {
+    removed: launched.id,
+  });
+  await removed(join(fixture.state, launched.id));
+});
+
+test("runner recovers crash-style root-owned leftovers across two consecutive starts", async (t) => {
+  const fixture = await config(t, { liveContainers: [liveSandbox] });
+  await unrepairableChmod(fixture);
+  const dead = join(fixture.state, deadSandbox);
+  const live = join(fixture.state, liveSandbox);
+  await rootOwnedTree(join(dead, "home"), fixture.outside);
+  await mkdir(join(live, "home"), { recursive: true });
+
+  const first = fixture.launchRunner();
+  t.after(async () => {
+    first.child.kill();
+    await first.done;
+  });
+  (await socket(fixture.path)).destroy();
+  assert.deepEqual((await result(fixture.path, { op: "ls" })).sandboxes, []);
+  await removed(dead);
+  assert.ok(
+    (await lstat(join(live, "home"))).isDirectory(),
+    "a sandbox whose container still exists is kept",
+  );
+  assert.equal(await readFile(join(fixture.outside, "fixture.txt"), "utf8"), "outside");
+  const reclaims = (await fixture.events()).filter(({ docker }) => docker?.[0] === "run");
+  assert.equal(reclaims.length, 1);
+  const args = reclaims[0].docker;
+  for (const [flag, value] of [
+    ["--user", "0:0"],
+    ["--network", "none"],
+    ["--cap-drop", "ALL"],
+    ["--mount", `type=bind,src=${dead},dst=/reclaim`],
+  ])
+    assert.equal(args[args.indexOf(flag) + 1], value, flag);
+  assert.deepEqual(
+    args.flatMap((arg, index) => (arg === "--cap-add" ? [args[index + 1]] : [])),
+    ["CHOWN", "DAC_OVERRIDE"],
+  );
+  assert.ok(args[args.indexOf("--entrypoint") + 1].startsWith("/nix/store/"));
+  assert.deepEqual(args.slice(-5), ["-R", "-P", "-h", `${process.getuid()}:${process.getgid()}`, "/reclaim"]);
+
+  const launched = await result(fixture.path, {
+    op: "sandbox.launch",
+    worktree: fixture.worktree,
+    gpu: false,
+  });
+  await rootOwnedTree(join(fixture.state, launched.id, "home"), fixture.outside);
+  first.child.kill("SIGKILL");
+  await first.done;
+
+  const second = fixture.launchRunner();
+  t.after(async () => {
+    second.child.kill();
+    await second.done;
+  });
+  (await socket(fixture.path)).destroy();
+  assert.deepEqual((await result(fixture.path, { op: "ls" })).sandboxes, []);
+  await removed(join(fixture.state, launched.id));
+  assert.ok((await lstat(join(live, "home"))).isDirectory());
+  assert.equal(await readFile(join(fixture.outside, "fixture.txt"), "utf8"), "outside");
+  const relaunched = await result(fixture.path, {
+    op: "sandbox.launch",
+    worktree: fixture.worktree,
+    gpu: false,
+  });
+  assert.deepEqual(await result(fixture.path, { op: "sandbox.rm", id: relaunched.id }), {
+    removed: relaunched.id,
+  });
+});
+
+test("sandbox rm succeeds for an already-removed container and drops its root-owned directory", async (t) => {
+  const fixture = await start(t, {});
+  await unrepairableChmod(fixture);
+  const launched = await result(fixture.path, {
+    op: "sandbox.launch",
+    worktree: fixture.worktree,
+    gpu: false,
+  });
+  await rootOwnedTree(join(fixture.state, launched.id, "home"), fixture.outside);
+  const statePath = join(fixture.directory, "docker-state", "state");
+  const state = JSON.parse(await readFile(statePath, "utf8"));
+  state.removed.push(launched.id);
+  await writeFile(statePath, JSON.stringify(state));
+  assert.deepEqual(await result(fixture.path, { op: "sandbox.rm", id: launched.id }), {
+    removed: launched.id,
+  });
+  assert.deepEqual((await result(fixture.path, { op: "ls" })).sandboxes, []);
+  await removed(join(fixture.state, launched.id));
+  assert.equal(await readFile(join(fixture.outside, "fixture.txt"), "utf8"), "outside");
+});
+
+test("sandbox rm keeps the record and directory of a container Docker could not remove", async (t) => {
+  const fixture = await start(t, { rmLeavesSandbox: true });
+  const launched = await result(fixture.path, {
+    op: "sandbox.launch",
+    worktree: fixture.worktree,
+    gpu: false,
+  });
+  const replies = await request(fixture.path, { op: "sandbox.rm", id: launched.id });
+  assert.match(replies.at(-1).error, /still exists/);
+  assert.deepEqual((await result(fixture.path, { op: "ls" })).sandboxes, [
+    { id: launched.id, worktree: fixture.worktree },
+  ]);
+  assert.ok((await lstat(join(fixture.state, launched.id, "home"))).isDirectory());
 });

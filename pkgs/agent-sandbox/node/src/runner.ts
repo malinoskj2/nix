@@ -9,7 +9,7 @@ import type { RunnerConfig } from "./runner-config.js";
 import { display, hash, log, ownerLabel, Refused, refuse } from "./runner-domain.js";
 import type { Emit, Request } from "./runner-domain.js";
 import { Egress, readEgress } from "./runner-egress.js";
-import { attempt, Engine, Timeout, wipe, words } from "./runner-host.js";
+import { attempt, Engine, Timeout, words } from "./runner-host.js";
 import { Images } from "./runner-images.js";
 import { Projects } from "./runner-projects.js";
 import { Sandboxes } from "./runner-sandboxes.js";
@@ -149,7 +149,9 @@ class Runner {
         (!liveRunners.has(owner) && !(await this.containerExists(owner)))
       ) {
         if (owner !== undefined) await this.engine.removeCandidateImages(hash(owner));
-        await wipe(directory);
+        await attempt(`removing ${directory}`, async () => {
+          await this.engine.removeState(directory);
+        });
       }
     }
   }
@@ -180,7 +182,7 @@ class Runner {
       await this.engine.removeCandidateImages(hash(this.engine.owner));
     });
     await attempt("removing runner state", async () => {
-      await wipe(this.engine.config.state);
+      await this.engine.removeState(this.engine.config.state);
     });
   }
 
@@ -224,7 +226,9 @@ class Runner {
 
   async serve(): Promise<void> {
     const { state, owner, socket } = this.engine.config;
-    await this.sweepOrphans();
+    await attempt("sweeping orphaned runner state", async () => {
+      await this.sweepOrphans();
+    });
     await mkdir(state, { recursive: true });
     await writeFile(join(state, "owner"), `${owner}\n`);
     await writeFile(join(state, "pid"), `${process.pid}\n`);
