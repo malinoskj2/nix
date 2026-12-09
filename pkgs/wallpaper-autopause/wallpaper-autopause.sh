@@ -1,7 +1,5 @@
 #!/usr/bin/env bash
 
-readonly state_dir="${XDG_STATE_HOME:-$HOME/.local/state}/wallpaper"
-
 find_hyprland_socket() {
   local candidate
   local -a candidates
@@ -25,7 +23,7 @@ find_hyprland_socket() {
   return 1
 }
 
-# Prints "<monitor> <true|false>" per monitor, where true means it has windows and should pause.
+# Prints "<monitor> <yes|no>" per monitor, where yes means it has windows and should pause.
 print_monitor_states() {
   jq -rn \
     --argjson monitors "$(hyprctl -j monitors)" \
@@ -34,7 +32,7 @@ print_monitor_states() {
     | $monitors[]
     | (($count[.activeWorkspace.id | tostring] // 0)
       + ($count[.specialWorkspace.id | tostring] // 0)) as $windows
-    | "\(.name) \($windows > 0)"'
+    | "\(.name) \(if $windows > 0 then "yes" else "no" end)"'
 }
 
 apply_pause_states() {
@@ -51,15 +49,14 @@ apply_pause_states() {
   print_monitor_states | {
     failed=0
     while read -r monitor pause; do
-      [[ "$locked" == true ]] && pause=true
-      printf '{"command":["set_property","pause",%s]}\n' "$pause" |
-        socat - "UNIX-CONNECT:$state_dir/ipc-$monitor.sock" >/dev/null 2>&1 || failed=1
+      [[ "$locked" == true ]] && pause=yes
+      tohru-wallpaper pause "$monitor" "$pause" >/dev/null 2>&1 || failed=1
     done
     ((failed == 0))
   }
 }
 
-# A (re)started mpvpaper maps its surface slightly before its mpv IPC socket is up, hence the
+# A (re)started mpvpaper maps its surface slightly before Tohru's owner can reach it, hence the
 # retries. Instances start paused, so nothing plays in the meantime.
 apply_to_new_instance() {
   for _ in {1..10}; do
@@ -91,13 +88,24 @@ session_path="$(
 )"
 [[ -n "$session_path" ]] || exit 1
 
-apply_to_new_instance
-
 # Hyprland's events cover new mpvpaper surfaces and changes to the visible workspaces and their
 # windows, and logind's LockedHint covers locking and unlocking. A failed update is left for the
 # next event to retry rather than ending the service.
+#
+# Tohru's owner only plays assigned monitors. Once the event listener is connected, which socat
+# reports on stderr, every monitor without a playable assignment gets a random video; a monitor
+# added after that arrives as an event. This also covers a monitor that appeared after the owner
+# seeded its assignments, and runs again whenever this service restarts.
 {
-  socat -u "UNIX-CONNECT:$socket" - &
+  socat -d -d -u "UNIX-CONNECT:$socket" - 2> >(
+    while IFS= read -r notice; do
+      if [[ "$notice" == *'starting data transfer loop'* ]]; then
+        printf 'wallpaper-autopause>>connected\n'
+        break
+      fi
+    done
+    cat >/dev/null
+  ) &
   socat_pid=$!
   gdbus monitor --system --dest org.freedesktop.login1 --object-path "$session_path" &
   gdbus_pid=$!
@@ -107,7 +115,15 @@ apply_to_new_instance
   kill "$gdbus_pid" 2>/dev/null || true
 } | while read -r line; do
   case "$line" in
+    wallpaper-autopause\>\>connected)
+      wallpaper-randomize --missing &
+      apply_to_new_instance
+      ;;
     openlayer\>\>mpvpaper*) apply_to_new_instance ;;
+    monitoradded\>\>*)
+      wallpaper-randomize --missing "${line#*>>}" &
+      apply_pause_states || true
+      ;;
     workspace* | focusedmon* | activespecial* | monitor* | openwindow* | closewindow* | \
       movewindow* | changefloatingmode* | *LockedHint*)
       apply_pause_states || true
