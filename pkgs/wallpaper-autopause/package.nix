@@ -6,9 +6,11 @@
   lib,
   socat,
   systemd,
+  wallpaper-randomize,
   writeShellApplication,
 }:
 
+# tohru-wallpaper comes from the session's Tohru package on PATH.
 writeShellApplication {
   name = "wallpaper-autopause";
   runtimeInputs = [
@@ -18,6 +20,7 @@ writeShellApplication {
     jq
     socat
     systemd
+    wallpaper-randomize
   ];
   text = builtins.readFile ./wallpaper-autopause.sh;
   meta = {

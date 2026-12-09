@@ -184,8 +184,6 @@
           "tiktok-search"
           "tmp-sweep"
           "wallpaper-autopause"
-          "wallpaper-outputs"
-          "wallpaper-play"
           "wallpaper-randomize"
           "worktree-closeout"
           "zsh-claude-command"

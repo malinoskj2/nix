@@ -103,7 +103,14 @@ The rest of the desktop is standard Hyprland tooling:
 - hyprpolkitagent is the only polkit agent.
 - Super+P runs `grimblast --notify --freeze copysave area` into
   `~/Pictures/Screenshots`.
-- Video wallpapers run from the `wallpaper-outputs` and `wallpaper@` units.
+- Video wallpapers are played by Tohru's wallpaper owner (`tohru-wallpaper.service`,
+  `wallpaper.nix`) through mpvpaper-vk, so the bar's wallpaper panel lists and switches
+  them. Assignments persist in `~/.local/state/wallpaper/assignments.json`; a monitor
+  without a playable one gets a random video from `wallpaper-randomize --missing`, before
+  the owner starts and when Hyprland adds a monitor. `wallpaper-autopause` pauses them
+  through `tohru-wallpaper pause`. After a `tohru` update, check that the panel lists
+  the videos, that a choice survives `systemctl --user restart tohru-wallpaper`, and that
+  the owner still accepts the options in `wallpaper.nix`.
 
 j2bar's game engine and workspace-5 audio worker are gone; games run without a
 limiter. `~/.config/j2bar` and j2bar's state are left in place for rollback.

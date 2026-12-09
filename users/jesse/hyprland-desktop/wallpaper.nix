@@ -6,10 +6,22 @@
 }:
 let
   cfg = config.wallpaper.launcher;
+  tohru = config.programs.tohru;
+  assignments = "${config.xdg.stateHome}/wallpaper/assignments.json";
+  environment = [
+    "PATH=${tohru.package}/bin"
+    "TOHRU_MANAGED_CONFIG=${config.home.sessionVariables.TOHRU_MANAGED_CONFIG}"
+    "WALLPAPER_ASSIGNMENTS=${assignments}"
+  ];
+  # Monitors without a playable assignment get a random video before the owner restores the rest.
+  randomizeMissing = pkgs.writeShellScript "wallpaper-randomize-missing" ''
+    export ${lib.concatMapStringsSep " " lib.escapeShellArg environment}
+    exec ${lib.getExe pkgs.wallpaper-randomize} --missing
+  '';
 in
 {
   options.wallpaper.launcher.enable = lib.mkEnableOption ''
-    playing the video wallpapers from systemd units
+    the video wallpapers, played by Tohru's wallpaper owner
   '';
   options.wallpaper.still = lib.mkOption {
     type = lib.types.nullOr lib.types.path;
@@ -21,56 +33,40 @@ in
     (lib.mkIf cfg.enable {
       home.packages = [ pkgs.wallpaper-randomize ];
 
-      # A linked directory rather than linked files, so the videos are regular files to find.
-      home.file.".wallpapers/video".source = ./wallpapers;
+      programs.tohru = {
+        systemd.components = lib.mkOptionDefault [ "wallpaper" ];
+        settings.wallpaper = {
+          enabled = true;
+          # The store path itself, so the files the panel lists match the paths the owner plays.
+          directory = "${./wallpapers}";
+          inherit assignments;
+          executable = lib.getExe pkgs.mpvpaper-vk;
+          # mpvpaper-vk splits these on spaces. The owner passes --no-config, so the high-quality
+          # profile mpv.conf used to supply is named here. wallpaper-autopause decides when they
+          # play, so nothing plays unseen behind windows or the lock screen.
+          options = "loop-file=inf panscan=1.0 no-audio hwdec=auto profile=high-quality pause=yes quiet";
+        };
+      };
 
       systemd.user.services = {
+        tohru-wallpaper.Service.ExecStartPre = "-${randomizeMissing}";
+
         wallpaper-autopause = {
           Unit = {
             Description = "Pause video wallpapers behind windows and the lock screen";
-            After = [ "graphical-session.target" ];
+            After = [
+              "graphical-session.target"
+              "tohru-wallpaper.service"
+            ];
             PartOf = [ "graphical-session.target" ];
           };
           Service = {
             ExecStart = lib.getExe pkgs.wallpaper-autopause;
+            Environment = environment;
             Restart = "on-failure";
             RestartSec = 2;
           };
           Install.WantedBy = [ "graphical-session.target" ];
-        };
-
-        wallpaper-outputs = {
-          Unit = {
-            Description = "Run a video wallpaper on every connected monitor";
-            After = [ "graphical-session.target" ];
-            PartOf = [ "graphical-session.target" ];
-            # Restarting it gives every monitor a new video, which a Home Manager switch shouldn't.
-            X-SwitchMethod = "keep-old";
-          };
-          Service = {
-            ExecStart = lib.getExe pkgs.wallpaper-outputs;
-            Restart = "on-failure";
-            RestartSec = 2;
-          };
-          Install.WantedBy = [ "graphical-session.target" ];
-        };
-
-        "wallpaper@" = {
-          Unit = {
-            Description = "Video wallpaper on %i";
-            After = [ "wallpaper-outputs.service" ];
-            BindsTo = [ "wallpaper-outputs.service" ];
-            StartLimitIntervalSec = 60;
-            StartLimitBurst = 10;
-            X-SwitchMethod = "keep-old";
-          };
-          Service = {
-            # %i, not %I: unescaping would turn DP-2 into DP/2.
-            ExecStart = "${lib.getExe pkgs.wallpaper-play} %i";
-            # mpvpaper exits successfully when it's killed, so only a stop from systemd ends it.
-            Restart = "always";
-            RestartSec = 2;
-          };
         };
       };
     })
