@@ -117,17 +117,13 @@ if [[ "$(jq -r '.owner' <<<"$data")" == tohru ]]; then
   plan "$(jq -c '.assignments' <<<"$data")"
   failed=0
   for monitor in "${!picks[@]}"; do
-    # The owner's apply can't be made conditional from here, so each monitor is checked against
-    # a fresh scan just before it is applied, leaving only that round trip for a race.
     if $missing; then
-      latest="$(tohru-wallpaper scan)" || {
-        failed=1
-        continue
-      }
-      playable "$(assigned_in "$(jq -c '.assignments' <<<"$latest")" "$monitor")" >/dev/null &&
-        continue
+      # The owner checks and assigns under its assignments lock, so a monitor assigned since the
+      # scan keeps its wallpaper and is reported as skipped.
+      tohru-wallpaper apply-missing "$monitor" "${picks[$monitor]}" >/dev/null || failed=1
+    else
+      tohru-wallpaper apply "$monitor" "${picks[$monitor]}" >/dev/null || failed=1
     fi
-    tohru-wallpaper apply "$monitor" "${picks[$monitor]}" >/dev/null || failed=1
   done
   exit "$failed"
 fi
