@@ -32,7 +32,7 @@
   agentResumeWrapper ? null,
   # Additional local account homes whose transcripts may be discovered and resumed.
   codexAccountHomes ? [ ],
-  # Native Codex and Claude chats in these exact bots' registered homes run these host commands,
+  # Native chats in these exact bots' registered homes run these host commands,
   # keyed by bot ID then agent. Project worktrees and terminal agents keep their normal launch policy.
   hostBotCommands ? { },
   # Forces "Share anonymous usage data" in existing profiles; null keeps the profile's choice.
@@ -163,6 +163,7 @@ stdenv.mkDerivation (finalAttrs: {
     ./host-git-guard.patch
     ./release-test-fixtures.patch
     ./gallery-notice-receipts.patch
+    ./tohru-host-opencode.patch
   ];
 
   postPatch = ''

@@ -1,0 +1,182 @@
+diff --git a/src/main/native-chat/nix-bot-command-settings.ts b/src/main/native-chat/nix-bot-command-settings.ts
+index b978fb7..bc6af2f 100644
+--- a/src/main/native-chat/nix-bot-command-settings.ts
++++ b/src/main/native-chat/nix-bot-command-settings.ts
+@@ -15,7 +15,7 @@ export function nixBotCommandSettings<T extends Partial<Pick<GlobalSettings, 'ag
+ ): T {
+   if (
+     platform !== 'linux' ||
+-    (agent !== 'codex' && agent !== 'claude') ||
++    (agent !== 'codex' && agent !== 'claude' && agent !== 'opencode') ||
+     !location ||
+     location.workspaceKind !== 'folder' ||
+     !isNativeLocalLocation(location)
+diff --git a/src/main/runtime/agent-session/installation/runtime-structured-agent-host.ts b/src/main/runtime/agent-session/installation/runtime-structured-agent-host.ts
+index 795a5c8..2f813c0 100644
+--- a/src/main/runtime/agent-session/installation/runtime-structured-agent-host.ts
++++ b/src/main/runtime/agent-session/installation/runtime-structured-agent-host.ts
+@@ -109,7 +109,13 @@ export abstract class RuntimeStructuredAgentHost extends OrcaRuntimeWithStartTui
+         isTuiAgent(agent)
+           ? this.structuredAgentLaunchEnv(agent, this.requireStore().getSettings(), location)
+           : {},
+-      resolveAgentCommandSettings: () => this.requireStore().getSettings(),
++      resolveAgentCommandSettings: (agent, location) => {
++        const store = this.requireStore()
++        const settings = store.getSettings()
++        return agent
++          ? nixBotCommandSettings(agent, location, store.getBots?.() ?? [], settings)
++          : settings
++      },
+       resolveCodexAccountKind: (home) =>
+         resolveStructuredCodexAccountKind(home, this.requireStore().getSettings()),
+       bindClaudeRateLimits: (home, accountId) =>
+diff --git a/src/main/runtime/agent-session/installation/structured-agent-session-runtime-contract.ts b/src/main/runtime/agent-session/installation/structured-agent-session-runtime-contract.ts
+index 1dc9b79..504bf01 100644
+--- a/src/main/runtime/agent-session/installation/structured-agent-session-runtime-contract.ts
++++ b/src/main/runtime/agent-session/installation/structured-agent-session-runtime-contract.ts
+@@ -77,7 +77,10 @@ export type StructuredAgentSessionRuntimeDeps = StructuredAgentSessionTransportO
+     location?: AgentSessionRecord['location']
+   ) => Record<string, string>
+   /** The settings a per-agent Command override is read from, for the same agents. */
+-  resolveAgentCommandSettings?: () => StructuredAgentCommandSettings
++  resolveAgentCommandSettings?: (
++    agent?: string,
++    location?: AgentSessionRecord['location']
++  ) => StructuredAgentCommandSettings
+   /** See `StructuredAgentLaunchSources.resolveInstructions`. */
+   resolveSessionInstructions?: (
+     record: AgentSessionRecord,
+diff --git a/src/main/runtime/agent-session/launch/nix-generated-host-bot-launch.test.ts b/src/main/runtime/agent-session/launch/nix-generated-host-bot-launch.test.ts
+index c9f47b2..269d6fb 100644
+--- a/src/main/runtime/agent-session/launch/nix-generated-host-bot-launch.test.ts
++++ b/src/main/runtime/agent-session/launch/nix-generated-host-bot-launch.test.ts
+@@ -1,4 +1,8 @@
+-import { expect, it, vi } from 'vitest'
++import { mkdir, mkdtemp, rm, symlink } from 'node:fs/promises'
++import { tmpdir } from 'node:os'
++import { join } from 'node:path'
++import { expect, it, onTestFinished, vi } from 'vitest'
++import { acpLaunchSpecFor } from '../../../acp/launch/acp-launch-registry'
+ import { nixHostBotCommands } from '../../../../shared/nix-host-bots'
+ import { nixGlobalSettings } from '../../../../shared/nix-global-settings'
+ import type { GlobalSettings } from '../../../../shared/settings/global-settings-types'
+@@ -10,6 +14,7 @@ import { resolveStructuredAgentCommand } from '../../../native-chat/agent-launch
+ import { claudeConfigDirEnvPatch } from '../../../claude/structured/launch/claude-config-dir-pin'
+ import { identityFor } from '../../../codex/structured/session-lifecycle/codex-structured-session-adapter-fixture'
+ import {
++  createAcpStructuredLaunchResolver,
+   createClaudeStructuredLaunchResolver,
+   createCodexStructuredLaunchResolver,
+   TEST_SPAWN_TOKEN
+@@ -36,7 +41,9 @@ const settings: Partial<Pick<GlobalSettings, 'agentCmdOverrides'>> = nixGlobalSe
+ it('generates the host launch entries for exactly Tohru and Chad', () => {
+   expect(Object.keys(nixHostBotCommands).sort()).toEqual(bots.map(({ id }) => id).sort())
+   for (const bot of bots) {
+-    expect(Object.keys(nixHostBotCommands[bot.id]).sort()).toEqual([...agents])
++    expect(Object.keys(nixHostBotCommands[bot.id]).sort()).toEqual(
++      bot.name === 'tohru' ? [...agents, 'opencode'] : [...agents]
++    )
+   }
+ })
+ 
+@@ -122,3 +129,52 @@ it.each(bots.flatMap((bot) => agents.map((agent) => ({ bot, agent }))))(
+     }
+   }
+ )
++
++it.each([
++  { workspaceId: 'folder:tohru-home', workspaceKind: 'folder', host: true },
++  { workspaceId: 'folder:chad-home', workspaceKind: 'folder', host: false },
++  { workspaceId: 'tohru-project', workspaceKind: 'git-worktree', host: false }
++] as const)(
++  'launches and relaunches OpenCode in $workspaceId',
++  async ({ workspaceId, workspaceKind, host }) => {
++    const spec = acpLaunchSpecFor('opencode')
++    if (!spec) {
++      throw new Error('OpenCode launch spec missing')
++    }
++    const home = await mkdtemp(join(tmpdir(), 'orca-opencode-host-bot-'))
++    onTestFinished(() => rm(home, { recursive: true, force: true }))
++    const sandbox = join(home, '.orca/nix/bin/orca-sandbox-launch')
++    await mkdir(join(home, '.orca/nix/bin'), { recursive: true })
++    await symlink(process.execPath, sandbox)
++    const record: AgentSessionRecord = {
++      ...agentSessionRecordFixture(),
++      provider: 'opencode',
++      providerHandleChain: [],
++      location: { executionHostId: 'local', wslDistro: null, workspaceId, workspaceKind },
++      accountHome: { kind: 'opencode', locator: { kind: 'unmanaged' } }
++    }
++    const resolveSettings = (agent = '', location?: AgentSessionRecord['location']) =>
++      nixBotCommandSettings(agent, location, bots, settings)
++    const resolve = createAcpStructuredLaunchResolver(spec, {
++      store: { getRecord: () => record, pinLaunchDirectory: vi.fn() },
++      // Same cwd within a launch context; placement depends on the saved workspace identity.
++      resolveWorkspacePath: async () => join(home, '.orca/bots/tohru'),
++      resolveEnvironment: async () => ({ HOME: home, ORCA_SANDBOX_LAUNCH: '1', XDG_RUNTIME_DIR: '/run/user/1000' }),
++      resolveCommandSettings: resolveSettings,
++      resolveLaunchEnv: (agent, location) =>
++        nixSandboxLaunchEnvironment(agent, resolveSettings(agent, location)),
++      probeVersion: async () => ({ version: '2.3.0' }),
++      savedSession: { hasProviderTurn: async () => false, hasRecordedItem: async () => false }
++    })
++    for (let start = 0; start < 2; start++) {
++      const launch = await resolve({
++        identity: { ...identityFor(record.sessionId), agent: 'opencode', workspaceId },
++        spawnToken: TEST_SPAWN_TOKEN
++      })
++      expect(launch.command).toBe(host ? nixHostBotCommands[bots[0].id].opencode : sandbox)
++      expect(launch.args).toEqual(host ? ['acp'] : ['orca-sandbox', 'opencode', 'acp'])
++      expect(launch.env.ORCA_SANDBOX_LAUNCH).toBe(host ? '0' : '1')
++      expect(launch.env.XDG_RUNTIME_DIR).toBe('/run/user/1000')
++    }
++  }
++)
+diff --git a/src/main/runtime/agent-session/launch/structured-agent-launch-composition.test-support.ts b/src/main/runtime/agent-session/launch/structured-agent-launch-composition.test-support.ts
+index 284066f..095e695 100644
+--- a/src/main/runtime/agent-session/launch/structured-agent-launch-composition.test-support.ts
++++ b/src/main/runtime/agent-session/launch/structured-agent-launch-composition.test-support.ts
+@@ -23,7 +23,6 @@ import {
+   type CodexStructuredLaunchPartDeps
+ } from '../../../codex/structured/launch/codex-structured-launch-resolution'
+ import type { PrepareNativeChatVisuals } from '../../../native-chat/conversation-files/native-chat-visuals-delivery'
+-import type { StructuredAgentCommandSettings } from '../../../native-chat/agent-launch/structured-agent-command-resolution'
+ import { PI_RPC_AGENT } from '../../../pi/rpc-agent-definition'
+ import {
+   piRpcLaunchPart,
+@@ -46,7 +45,7 @@ export type LaunchTestSources = {
+   /** The base env; none is an empty one. */
+   resolveEnvironment?: () => Promise<NodeJS.ProcessEnv>
+   resolveLaunchEnv?: StructuredAgentLaunchSources['resolveAgentLaunchEnv']
+-  resolveCommandSettings?: () => StructuredAgentCommandSettings
++  resolveCommandSettings?: StructuredAgentLaunchSources['resolveCommandSettings']
+   prepareVisuals?: PrepareNativeChatVisuals
+   resolveInstructions?: StructuredAgentLaunchSources['resolveInstructions']
+   refreshAfterMissingProgram?: (askedAt: number) => Promise<void>
+diff --git a/src/main/runtime/agent-session/launch/structured-agent-launch-composition.ts b/src/main/runtime/agent-session/launch/structured-agent-launch-composition.ts
+index fbff8be..2366eb9 100644
+--- a/src/main/runtime/agent-session/launch/structured-agent-launch-composition.ts
++++ b/src/main/runtime/agent-session/launch/structured-agent-launch-composition.ts
+@@ -42,7 +42,10 @@ export type StructuredAgentLaunchSources = {
+     agent: string,
+     location?: AgentSessionRecord['location']
+   ) => Record<string, string>
+-  resolveCommandSettings?: () => StructuredAgentCommandSettings
++  resolveCommandSettings?: (
++    agent?: string,
++    location?: AgentSessionRecord['location']
++  ) => StructuredAgentCommandSettings
+   prepareVisuals?: PrepareNativeChatVisuals
+   /** Standing instructions the agent's own system prompt carries for this session; null adds none. */
+   resolveInstructions?: (
+@@ -261,7 +264,9 @@ async function composedPart<L>(
+     ),
+     linkedSkillsRefused: (linkedSkills) =>
+       sources.reportLinkedSkills?.(record.sessionId, linkedSkills),
+-    commandSettings: once(() => sources.resolveCommandSettings?.() ?? {}),
++    commandSettings: once(
++      () => sources.resolveCommandSettings?.(definition.agent, record.location) ?? {}
++    ),
+     ...(refresh
+       ? {
+           refreshAfterMissingProgram: async (askedAt) => {
