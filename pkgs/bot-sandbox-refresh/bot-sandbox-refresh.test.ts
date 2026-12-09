@@ -44,6 +44,7 @@ async function createFixture(t: TestContext) {
   await mkdir(bin);
   await mkdir(log);
   await mkdir(join(root, "top"));
+  await setSockets(root, []);
   await writeFile(join(root, "top", "agent-sandbox-sandbox-bot-elma-h1-2"), processes(backgroundJob));
   await writeFile(join(root, "top", "agent-sandbox-sandbox-bot-ghost-h1-2"), processes(backgroundJob));
   for (const [name, body] of Object.entries(stubs)) {
@@ -78,13 +79,18 @@ const playwrightMcp =
 const idleSandbox = [
   "100 50 docker-init /sbin/docker-init -- agent-sandbox-entrypoint claude",
   "101 100 .claude-wrapped claude --plugin-dir x",
-  "102 101 socat socat TCP-LISTEN:3128",
+  "102 101 socat socat TCP-LISTEN:3128,bind=127.0.0.1,fork,reuseaddr UNIX-CONNECT:/run/agent-egress/proxy.sock",
+  "109 102 socat socat TCP-LISTEN:3128,bind=127.0.0.1,fork,reuseaddr UNIX-CONNECT:/run/agent-egress/proxy.sock",
+  "110 101 socat socat UNIX-LISTEN:/run/agent-ingress/8080.sock,fork,mode=600 TCP:127.0.0.1:8080",
+  "111 101 socat socat TCP-LISTEN:20475,bind=127.0.0.1,fork,reuseaddr TCP:127.0.0.1:8080",
   "103 101 pipewire pipewire",
   "104 101 wireplumber wireplumber --profile sandbox",
   `105 101 MainThread ${playwrightMcp}`,
-  "106 105 chromium chromium --headless",
-  "107 101 filmcraft-cli filmcraft-cli mcp",
-  "108 101 .arxiv-mcp-serv python3.13 .arxiv-mcp-server-wrapped",
+  "106 105 chromium /nix/store/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-chromium-140/bin/chromium --headless",
+  "112 106 chrome_crashpad chrome_crashpad_handler",
+  "107 101 filmcraft-cli /nix/store/66xzwbavyic3975kmcrac25xmzdj55gd-filmcraft-0.20.1/bin/filmcraft-cli mcp",
+  "108 101 .arxiv-mcp-serv /nix/store/kp6p38x6zb21n7gdlnp9nsm2aagq7sg2-python3-3.13.17/bin/python3.13 " +
+    "/nix/store/acsapylnkpwpy3ydkjqrcd609g0y13zv-arxiv-mcp-server-0.8.2/bin/.arxiv-mcp-server-wrapped --storage-path x",
   "120 100 dbus-daemon dbus-daemon --session",
   "130 100 sway sway",
   "131 130 .swaybg-wrapped swaybg -o HEADLESS-1",
@@ -102,8 +108,8 @@ const codexSandbox = [
   "100 50 docker-init /sbin/docker-init -- agent-sandbox-entrypoint codex",
   "101 100 codex bash codex",
   "102 101 .codex-wrapped codex resume",
-  "103 102 codex-code-mode codex-code-mode",
-  "104 101 socat socat TCP-LISTEN:3128",
+  "103 102 codex-code-mode /nix/store/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb-codex-0.171.0/bin/codex-code-mode",
+  "104 101 socat socat TCP-LISTEN:3128,bind=127.0.0.1,fork,reuseaddr UNIX-CONNECT:/run/agent-egress/proxy.sock",
 ];
 const backgroundJob = ["150 101 zsh zsh -c npm run dev", "151 150 node node server.js"];
 
@@ -185,6 +191,12 @@ for (const [what, extra, reason] of [
   ["an app on the display", ["170 130 chromium chromium"], /keeping elma's notice \(an app on its display \(chromium\)\)/],
   ["an app under nested Hyprland", ["171 142 chromium chromium"], /keeping elma's notice \(an app on its display \(chromium\)\)/],
   ["another session in the container", ["180 999 sshd sshd -i"], /keeping elma's notice \(another session \(sshd\)\)/],
+  ["a user-started socat proxy", ["195 101 socat socat TCP-LISTEN:9000,fork TCP:example.org:80"], /keeping elma's notice \(a background job or server \(socat\)\)/],
+  ["a socat posing as an ingress forward to another port", ["195 101 socat socat UNIX-LISTEN:/run/agent-ingress/8080.sock,fork,mode=600 TCP:127.0.0.1:9000"], /keeping elma's notice \(a background job or server \(socat\)\)/],
+  ["a process under a socat forward", ["196 102 node node server.js"], /keeping elma's notice \(a background job or server \(node\)\)/],
+  ["a process under an MCP server", ["197 107 python3 python3 -m http.server"], /keeping elma's notice \(a background job or server \(python3\)\)/],
+  ["a non-browser under the Playwright MCP", ["198 105 node node server.js"], /keeping elma's notice \(a background job or server \(node\)\)/],
+  ["an MCP name with another invocation", ["199 101 filmcraft-cli /tmp/filmcraft-cli serve"], /keeping elma's notice \(a background job or server \(filmcraft-cli\)\)/],
   ["an unknown node under an MCP-like name", ["190 101 MainThread node /tmp/server.js"], /keeping elma's notice \(a background job or server \(MainThread\)\)/],
 ] as const) {
   test(`${what} still gets the notice`, async (t) => {
@@ -281,3 +293,14 @@ test("a failing docker top with a plausible partial list still gets the notice",
   assert.match(stdout, /keeping elma's notice \(cannot list its processes\)/);
   assert.match(stdout, /notified elma/);
 });
+
+for (const table of ["tcp", "tcp6"]) {
+  test(`an unreadable ${table} table still gets the notice`, async (t) => {
+    const fixture = await createFixture(t);
+    await setProcesses(fixture.root);
+    await rm(join(fixture.root, "proc", "100", "net", table));
+    const { stdout } = await refresh(fixture);
+    assert.match(stdout, new RegExp(`keeping elma's notice \\(cannot read ${table}\\)`));
+    assert.match(stdout, /notified elma/);
+  });
+}
