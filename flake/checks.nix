@@ -60,10 +60,12 @@
                   -e '/run/agent-broker-' \
                   -e '/var/lib/(secrets|sops-nix)' \
                   -e '/mnt/gdrive' \
+                  -e 'basalt-a3b/key' \
+                  -e '\$runtime/basalt-a3b(/|[:,"[:space:]]|$)' \
                   -e '/var/cache/gdrive' \
                   -e '(src=|--volume "?|-v "?|mount_readonly "?)/(run|var|var/lib)?[:,"[:space:]]' \
                   ${../pkgs/agent-sandbox}; then
-                  echo "the sandbox must never mount decrypted secrets, the encrypted file, the host key or Google Drive" >&2
+                  echo "the sandbox must never mount decrypted secrets, the encrypted file, the host key, Basalt's key or Google Drive" >&2
                   exit 1
                 else
                   status=$?

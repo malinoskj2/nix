@@ -40,4 +40,34 @@ in
     };
     Install.WantedBy = [ "default.target" ];
   };
+
+  # Sandboxes mount only this socket's directory, read-only. The bridge adds the key, so the
+  # sandboxes never read it, and forwards only inference routes to the listener above.
+  systemd.user.sockets.basalt-a3b-bridge = {
+    Unit.Description = "Basalt A3B inference for agent sandboxes";
+    Socket = {
+      ListenStream = "%t/basalt-a3b-bridge/http.sock";
+      SocketMode = "0600";
+      DirectoryMode = "0700";
+      RemoveOnStop = true;
+    };
+    Install.WantedBy = [ "sockets.target" ];
+  };
+
+  systemd.user.services.basalt-a3b-bridge = {
+    Unit = {
+      Description = "Forward sandbox inference requests to Basalt A3B";
+      Requires = [ "basalt-a3b-bridge.socket" ];
+      After = [ "basalt-a3b-bridge.socket" ];
+    };
+    Service = {
+      ExecStart = "${pkgs.basalt-a3b}/bin/basalt-a3b bridge";
+      Restart = "on-failure";
+      RestartSec = 5;
+      NoNewPrivileges = true;
+      MemoryMax = "512M";
+      TasksMax = 32;
+      UMask = "0077";
+    };
+  };
 }

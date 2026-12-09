@@ -15,6 +15,11 @@ if [[ ${AGENT_SANDBOX_EGRESS:-} == 1 ]]; then
   socat TCP-LISTEN:3128,bind=127.0.0.1,fork,reuseaddr UNIX-CONNECT:/run/agent-egress/proxy.sock \
     >"$log_dir/egress.log" 2>&1 &
 fi
+# OpenCode's local-basalt provider expects Basalt on loopback 8742; the host's bridge supplies the key.
+if [[ -d /run/basalt-a3b-bridge ]]; then
+  socat TCP-LISTEN:8742,bind=127.0.0.1,fork,reuseaddr UNIX-CONNECT:/run/basalt-a3b-bridge/http.sock \
+    >"$log_dir/basalt-a3b.log" 2>&1 &
+fi
 if [[ -d /run/agent-ingress && -w /run/agent-ingress ]]; then
   for ingress_port in 5900 5901 6080 ${AGENT_PREVIEW_PORTS:-}; do
     rm -f "/run/agent-ingress/$ingress_port.sock"
