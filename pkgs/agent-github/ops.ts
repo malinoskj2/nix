@@ -3,6 +3,7 @@ import type { Permissions } from "./apps.ts";
 import { validBranch } from "../agent-push/push.ts";
 import { checkApp, hasRepo } from "./config.ts";
 import type { BotConfig, Config } from "./config.ts";
+import { flowStatus, requireFlow } from "./flow.ts";
 import { fingerprint, HttpError } from "./github.ts";
 import type { GitHub } from "./github.ts";
 import type { Inbox } from "./inbox.ts";
@@ -27,6 +28,9 @@ const IMAGE_FILE = /\.(?:png|jpe?g|gif|webp)$/;
 const HOUR = 3600_000;
 const WRITES_PER_HOUR = 120;
 const EVIDENCE_BYTES_PER_HOUR = 64 * 1024 * 1024;
+
+// Every op that writes to GitHub, which runs only for a repository whose clone opted in.
+const WRITES = new Set(["issue-ensure", "comment", "issue-close", "pr-open", "review", "check", "evidence", "merge"]);
 
 const FAILING = new Set(["failure", "cancelled", "timed_out", "action_required", "startup_failure", "stale"]);
 
@@ -101,12 +105,17 @@ export class Operations {
     const bot = this.config.bots[botName];
     if (bot === undefined) throw new Refused(`${botName} has no GitHub App configured`);
     const op = string(request["op"]);
+    if (WRITES.has(op)) await requireFlow(this.config.clones, this.repo(bot, request));
     switch (op) {
       case "whoami":
         return {
           ok: true, bot: bot.bot, slug: bot.slug, configured: bot.appId !== undefined && bot.installationId !== undefined,
           repos: bot.repos, ops: role(bot.bot)?.ops ?? [], check: role(bot.bot)?.check ?? null,
         };
+      case "status": {
+        const status = await flowStatus(this.config.clones, this.repo(bot, request));
+        return { ok: true, ...status };
+      }
       case "read-token": return this.readToken(bot, request);
       case "revoke": return this.revoke(bot, request);
       case "read": return this.read(bot, request);

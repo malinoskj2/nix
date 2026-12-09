@@ -95,8 +95,14 @@ async function world(options: { evidencePublic?: boolean; requiredChecks?: unkno
     fake.addApp(apps[bot]);
     bots[bot] = { appId: 100 + index, installationId: 200 + index, botUserId: 300 + index, keyFile, repos: [REPO, PUBLIC] };
   }
+  const clones: Record<string, string> = {};
+  for (const repo of [REPO, PUBLIC]) {
+    const clone = join(dir, "clones", repo.split("/")[1] ?? repo);
+    await optIn(clone, "true");
+    clones[repo] = clone;
+  }
   const config = parseConfig({
-    api: fake.url, gitBase: "https://github.example", ownerUserId: OWNER.databaseId, bots,
+    api: fake.url, gitBase: "https://github.example", ownerUserId: OWNER.databaseId, bots, clones,
     evidence: { repo: EVIDENCE, writer: "tohru" }, pollInterval: 3600,
     requiredChecks: options.requiredChecks ?? [{ name: "ci", appId: ACTIONS }, "kanna/review"], protectedBranches: ["main"],
   });
@@ -123,6 +129,16 @@ async function world(options: { evidencePublic?: boolean; requiredChecks?: unkno
       await rm(dir, { recursive: true, force: true });
     },
   };
+}
+
+async function optIn(clone: string, value: string | undefined): Promise<void> {
+  await mkdir(join(clone, ".git"), { recursive: true });
+  const setting = value === undefined ? "" : `[agent]\n\tgithub = ${value}\n`;
+  await writeFile(join(clone, ".git", "config"), `[core]\n\tbare = false\n${setting}`);
+}
+
+function clonePath(w: World, repo: string): string {
+  return present(w.config.clones[repo.toLowerCase()], `${repo}'s clone`);
 }
 
 function allowlist(): Allowlist {
@@ -951,10 +967,13 @@ void test("M1: only a push the broker made marks a head as broker-pushed", async
   });
   const reader = { bundle: async () => sleep(0) };
   const record = (_repo: string, tip: string) => { recorded.push(tip); };
-  await dispatch(pusher({ ok: true, message: "feature is already at 111111111111" }), { op: "push", size: 10 }, reader, record);
+  const clones = { [REPO.toLowerCase()]: join(tmpdir(), "agent-github-m1-clone") };
+  await optIn(present(clones[REPO.toLowerCase()], "clone"), "true");
+  await dispatch(pusher({ ok: true, message: "feature is already at 111111111111" }), { op: "push", repo: REPO, size: 10 }, reader, record, clones);
   assert.deepEqual(recorded, [], "a branch already at the tip proves nothing about who pushed it");
-  await dispatch(pusher({ ok: true, pushed: true, message: "pushed" }), { op: "push", size: 10 }, reader, record);
+  await dispatch(pusher({ ok: true, pushed: true, message: "pushed" }), { op: "push", repo: REPO, size: 10 }, reader, record, clones);
   assert.deepEqual(recorded, [SHA1]);
+  await rm(join(tmpdir(), "agent-github-m1-clone"), { recursive: true, force: true });
 });
 
 void test("M2: write tokens last one operation and read tokens are revoked by the broker", async (t) => {
@@ -1159,4 +1178,79 @@ void test("R2: each bot buffers requests in its own share", async (t) => {
   assert.equal((await w.ask("lucoa", { op: "whoami" }))["ok"], true, "another bot isn't starved");
   assert.equal((await w.ask("kanna", { op: "whoami" }))["ok"], true);
   assert.match(await raw("kanna", `{"op":"whoami","pad":"${"x".repeat(2 * 1024 * 1024)}"}\n`), /too long/);
+});
+
+void test("writes need the clone's agent.github opt-in; reads and status don't", async (t) => {
+  const w = await world();
+  t.after(w.close);
+  const clone = clonePath(w, REPO);
+  w.fake.addThread(REPO, { number: 1, author: OWNER, title: "Thread", body: "text" });
+  const ensure = { op: "issue-ensure", repo: REPO, item: "optin-1", title: "Opt-in", body: "body" };
+  const enabled = await w.ask("tohru", ensure);
+  assert.equal(enabled["ok"], true, JSON.stringify(enabled));
+  assert.deepEqual(await w.ask("tohru", { op: "status", repo: REPO }), {
+    ok: true, repo: REPO, enabled: true, clone, reason: "agent.github is true",
+  });
+  const shown = await client(w, "tohru", ["status", "--repo", REPO]);
+  assert.equal(shown.code, 0, shown.stderr);
+  assert.match(shown.stdout, /GitHub flow enabled/);
+
+  const cases: [string, () => Promise<void>, RegExp][] = [
+    ["unset", async () => optIn(clone, undefined), /agent\.github isn't true/],
+    ["false", async () => optIn(clone, "false"), /agent\.github isn't true/],
+    ["not a boolean", async () => optIn(clone, "maybe"), /isn't a boolean/],
+    ["missing clone", async () => rm(clone, { recursive: true, force: true }), /has no \.git directory/],
+  ];
+  for (const [label, arrange, reason] of cases) {
+    await arrange();
+    const before = w.fake.mints.length;
+    for (const request of [
+      { ...ensure, item: `optin-${label.replaceAll(" ", "-")}` },
+      { op: "comment", repo: REPO, number: 1, body: "x" },
+      { op: "merge", repo: REPO, number: 1, sha: SHA1 },
+    ]) {
+      const bot = "tohru";
+      const refused = await w.ask(bot, request);
+      assert.equal(refused["ok"], false, `${label}: ${request.op}`);
+      assert.match(string(refused["error"]), new RegExp(`GitHub flow not enabled for ${REPO}: git config --local agent\\.github true`), label);
+      assert.match(string(refused["error"]), reason, label);
+    }
+    const review = await w.ask("kanna", { op: "review", repo: REPO, number: 1, sha: SHA1, event: "COMMENT", body: "x" });
+    assert.match(string(review["error"]), /GitHub flow not enabled/, `${label}: review`);
+    const check = await w.ask("kanna", { op: "check", repo: REPO, sha: SHA1, conclusion: "success", summary: "x" });
+    assert.match(string(check["error"]), /GitHub flow not enabled/, `${label}: check`);
+    const evidence = await w.ask("elma", { op: "evidence", repo: REPO, number: 1, files: [{ name: "a.png", data: PNG.toString("base64") }] });
+    assert.match(string(evidence["error"]), /GitHub flow not enabled/, `${label}: evidence`);
+    assert.equal(w.fake.mints.length, before, `${label}: a refused write mints no token`);
+    const status = await w.ask("tohru", { op: "status", repo: REPO });
+    assert.equal(status["enabled"], false, label);
+    assert.match(string(status["reason"]), reason, label);
+    const off = await client(w, "kanna", ["status", "--repo", REPO]);
+    assert.equal(off.code, 1, label);
+    assert.match(off.stdout, /GitHub flow not enabled/, label);
+    const read = await w.ask("tohru", { op: "read", repo: REPO, number: 1 });
+    assert.equal(read["ok"], true, `${label}: reads stay allowed`);
+  }
+
+  const { dispatch } = await import("./push-server.ts");
+  const pusher = {
+    prepare: async () => { throw new Error("the gate runs first"); },
+    admit: async () => { throw new Error("the gate runs first"); },
+    push: async () => { throw new Error("the gate runs first"); },
+  };
+  for (const op of ["prepare", "push"]) {
+    await assert.rejects(dispatch(pusher, { op, repo: REPO, size: 10 }, { bundle: async () => sleep(0) }, () => undefined, w.config.clones),
+      /GitHub flow not enabled for malinoskj2\/social-hub: git config --local agent\.github true \(.*has no \.git directory\)/);
+    await assert.rejects(dispatch(pusher, { op, repo: "malinoskj2/undeclared", size: 10 }, { bundle: async () => sleep(0) }, () => undefined, w.config.clones),
+      /no local clone is declared for malinoskj2\/undeclared/);
+  }
+});
+
+void test("clones are host config: absolute paths keyed by owner/name", () => {
+  const base = { bots: {} };
+  assert.deepEqual(parseConfig({ ...base, clones: { "Owner/Repo": "/home/x/repo/" } }).clones, { "owner/repo": "/home/x/repo" });
+  assert.throws(() => parseConfig({ ...base, clones: { "Owner/Repo": "relative" } }), /absolute path/);
+  assert.throws(() => parseConfig({ ...base, clones: { "Owner/Repo": "/a/../b" } }), /absolute path/);
+  assert.throws(() => parseConfig({ ...base, clones: { nope: "/a" } }), /bad repository/);
+  assert.deepEqual(parseConfig(base).clones, {});
 });

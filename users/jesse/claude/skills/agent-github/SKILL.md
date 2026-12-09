@@ -11,11 +11,17 @@ token for one repository, for the length of one `ghbot gh` command. Workers have
 identity: commit in your worktree and report to Tohru.
 
 ```sh
-ghbot whoami        # your bot, App, repositories, allowed operations and check name
+ghbot whoami                     # your bot, App, repositories, allowed operations and check name
+ghbot status --repo owner/name   # whether that repository opted in to the GitHub flow
 ```
 
 If `whoami` says `configured: false`, or an operation says the App isn't set up or the
 repository isn't yours, report it to Tohru (or Jesse); don't work around it.
+
+Writes run only on a repository whose main clone on the host opted in with
+`git config --local agent.github true`. Anywhere else, every write is refused with
+`GitHub flow not enabled for <repo>`: use the local flow (commit and report; Tohru lands with
+`repo-land` or `nix-land`). Opting in is the owner's decision; never change `agent.github`.
 
 ## Reading, on demand
 
