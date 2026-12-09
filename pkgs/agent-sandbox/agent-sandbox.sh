@@ -128,6 +128,7 @@ fi
 codex_socket_dir=$runtime/agent-sandbox-codex
 gpu_lease_dir=$runtime/gpu-scheduler
 model_stage_dir=$runtime/local-models
+basalt_bridge_dir=$runtime/basalt-a3b-bridge
 if [[ -n $steam && ! -S $gpu_lease_dir/telemetry.sock ]]; then
   echo 'agent-sandbox: start gpu-scheduler-telemetry.socket on the host before launching a Steam sandbox' >&2
   exit 2
@@ -625,6 +626,12 @@ rm -rf -- "$orca_relay"
 mkdir -m 700 "$orca_relay" "$orca_relay/data"
 mkdir -p "$gpu_lease_dir"
 chmod 700 "$gpu_lease_dir"
+if [[ -z $work ]]; then
+  # The host's basalt-a3b-bridge.socket listens in here; made now so a later start still reaches
+  # this sandbox.
+  mkdir -p "$basalt_bridge_dir"
+  chmod 700 "$basalt_bridge_dir"
+fi
 if [[ $tiered_models == 1 ]]; then
   mkdir -p "$model_stage_dir"
   chmod 700 "$model_stage_dir"
@@ -757,6 +764,7 @@ if [[ -z $work ]]; then
   args+=(
     --device nvidia.com/gpu=all
     --mount "type=bind,src=$gpu_lease_dir,dst=$gpu_lease_dir"
+    --mount "type=bind,src=$basalt_bridge_dir,dst=/run/basalt-a3b-bridge,readonly"
     --env MODEL_ROOT="$model_root"
     --env LOCAL_MODELS_READ_ONLY=1
     --env HF_HUB_CACHE="$model_root/huggingface"

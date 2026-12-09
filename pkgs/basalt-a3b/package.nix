@@ -8,6 +8,7 @@
   local-models,
   nodejs-slim_24,
   runCommand,
+  socat,
   stdenv,
   unstable,
   writeShellApplication,
@@ -29,6 +30,8 @@ let
     root = ../.;
     fileset = lib.fileset.unions [
       ./main.ts
+      ./bridge.ts
+      ./bridge.test.ts
       ./profile.ts
       ./key.ts
       ./key.test.ts
@@ -41,6 +44,7 @@ let
       ./opencode.json
       ./lifecycle.test.ts
       ./fake-engine.fixture.ts
+      ./opencode-engine.fixture.ts
       ../gpu-scheduler/admission.ts
       ../gpu-scheduler/linux.ts
       ../gpu-scheduler/supervise.ts
@@ -85,6 +89,7 @@ writeShellApplication {
         {
           nativeBuildInputs = [
             nodejs-slim_24
+            socat
             unstable.llama-swap
             unstable.opencode
           ];

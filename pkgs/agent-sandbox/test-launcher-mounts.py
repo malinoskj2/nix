@@ -968,8 +968,18 @@ require('node:module').syncBuiltinESMExports()
         self.assertIn("--gpu-lease-dir", runner)
         self.assertNotIn("--no-gpu", runner)
 
+    def test_home_variant_reaches_basalt_only_through_its_bridge_socket(self):
+        argv, _ = self.launched()
+        bridge = self.root / "run/basalt-a3b-bridge"
+        self.assertIn(f"type=bind,src={bridge},dst=/run/basalt-a3b-bridge,readonly", argv)
+        self.assertEqual(stat.S_IMODE(bridge.stat().st_mode), 0o700)
+        joined = "\n".join(argv)
+        self.assertNotIn(str(self.root / "run/basalt-a3b,"), joined)
+        self.assertNotIn("8742", joined)
+
     def test_work_variant_leaves_out_the_gpu_steam_and_models(self):
         argv, volumes = self.launched(env={"AGENT_SANDBOX_VARIANT": "work"})
+        self.assertFalse(any("basalt-a3b" in value for value in argv))
         self.assertNotIn("nvidia.com/gpu=all", argv)
         self.assertFalse(any(value.startswith(("MODEL_ROOT=", "HF_HUB_CACHE=", "CUDA_")) for value in argv))
         for path in (".local/share/unreal-engine", ".cache/img2char3d", ".local/share/Steam/steamapps/common"):

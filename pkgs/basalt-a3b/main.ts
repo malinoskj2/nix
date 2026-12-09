@@ -1,4 +1,5 @@
 import { execFile } from 'node:child_process'
+import { once } from 'node:events'
 import { mkdtemp, realpath, rm, stat, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
@@ -10,6 +11,7 @@ import { linux } from '../gpu-scheduler/linux.ts'
 import { gpuSnapshot } from '../gpu-scheduler/telemetry.ts'
 import { ALIASES, BOOKING, cachedPack, engineConfig, leaseWatchdog, PACK_ALIAS, PACK_FILE, parseAlias, proxyConfig, stopReason } from './profile.ts'
 import { serviceKey } from './key.ts'
+import { createBridge } from './bridge.ts'
 
 const execute = promisify(execFile)
 const cli = fileURLToPath(import.meta.url)
@@ -65,10 +67,25 @@ async function engine(alias: string | undefined, port: string | undefined): Prom
   }
 }
 
+async function bridge(): Promise<number> {
+  if (process.env['LISTEN_FDS'] !== '1' || process.env['LISTEN_PID'] !== String(process.pid)) {
+    throw new Error('The sandbox bridge runs only from its systemd socket')
+  }
+  const server = createBridge({ runtime: process.env['XDG_RUNTIME_DIR'] })
+  server.listen({ fd: 3 })
+  await once(server, 'listening')
+  process.stderr.write('basalt-a3b: sandbox bridge ready\n')
+  await Promise.race([once(process, 'SIGTERM'), once(server, 'close')])
+  server.close()
+  server.closeAllConnections()
+  return 0
+}
+
 async function main(): Promise<number> {
   const [action = 'serve', alias, port] = process.argv.slice(2)
   if (action === 'load') return load(alias, port)
   if (action === 'engine') return engine(alias, port)
+  if (action === 'bridge' && alias === undefined) return bridge()
   if (action !== 'serve' || alias !== undefined) throw new Error('Usage: basalt-a3b [serve]')
   if (process.env['GPU_LEASE_ID']) throw new Error('The lazy listener must run outside a GPU lease')
   const key = await serviceKey(process.env['XDG_RUNTIME_DIR'], true)

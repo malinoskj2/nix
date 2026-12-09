@@ -73,6 +73,30 @@ Loopback binding does not authenticate the listener. A different local
 process can occupy the port and receive client requests. Check service
 health and the listening process before sending requests after startup errors.
 
+## Agent sandboxes
+
+Sandboxes reach the same listener through `basalt-a3b-bridge.socket`, a
+user socket at `$XDG_RUNTIME_DIR/basalt-a3b-bridge/http.sock`. The sandbox
+launcher mounts only that directory, read-only, at `/run/basalt-a3b-bridge`,
+and the container's entrypoint forwards its own `127.0.0.1:8742` to the
+socket, so the provider's `baseURL` is the same on the host and in a sandbox.
+The key file isn't mounted: OpenCode in a sandbox finds no key, and the bridge
+discards any credentials a client sends and adds the host key itself.
+
+The bridge forwards `POST /v1/chat/completions`, `POST /v1/completions` and
+`GET /v1/models` to `127.0.0.1:8742` and nothing else, so sandboxes can't
+unload models, read logs or reach llama-swap's upstream and UI routes. It also
+refuses a request whose `Host` isn't `127.0.0.1:8742` or `localhost:8742` or
+that carries an `Origin`, which keeps a web page in the sandbox's browser from
+using it, and bodies over 128 MiB. A sandbox request starts the engine through
+the same `gpu-run` path as a host request.
+A sandbox started before the socket keeps working once it starts, since the
+launcher creates the directory.
+
+`checks.x86_64-linux.basalt-a3b` runs the same provider through the real
+llama-swap twice, on the host path with the key and on the sandbox path without
+it through `socat` and the bridge, and checks the refused routes and headers. The launcher test checks the read-only mount.
+
 ## Linux memory policy
 
 | Setting | Linux value |

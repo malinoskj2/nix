@@ -220,3 +220,9 @@ absent, the host integration has not been deployed. Request missing aliases with
 `systemctl --user start local-models-sync.service` **on the host**. Do not run a
 sandbox downloader or look for a token; the host credential is never mounted.
 Claude's shared rules and Codex's context include the local-models policy.
+
+OpenCode's `local-basalt` provider works here as on the host: the sandbox's
+`127.0.0.1:8742` reaches the host's Basalt A3B listener through a read-only
+socket at `/run/basalt-a3b-bridge`, which adds the host's key and forwards
+only chat, completion and model-list requests. The first request loads the
+model under the host's own `gpu-run` reservation, so don't wrap it in one.
