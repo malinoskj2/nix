@@ -1,9 +1,28 @@
 diff --git a/src/main/native-chat/nix-bot-command-settings.ts b/src/main/native-chat/nix-bot-command-settings.ts
-index b978fb7..bc6af2f 100644
+index b978fb7..af31565 100644
 --- a/src/main/native-chat/nix-bot-command-settings.ts
 +++ b/src/main/native-chat/nix-bot-command-settings.ts
-@@ -15,7 +15,7 @@ export function nixBotCommandSettings<T extends Partial<Pick<GlobalSettings, 'ag
- ): T {
+@@ -4,30 +4,59 @@ import type { AgentSessionExecutionLocation } from '../../shared/agent-session/l
+ import { isNativeLocalLocation } from '../../shared/execution-host/execution-host'
+ import type { GlobalSettings } from '../../shared/settings/global-settings-types'
+ import { nixHostBotCommands } from '../../shared/nix-host-bots'
++import { nixSandboxLaunchEnvironment } from './nix-sandbox-launch-environment'
++
++type BotHome = Pick<Bot, 'id' | 'hostId' | 'folderWorkspaceId'>
++type CommandSettings = Partial<Pick<GlobalSettings, 'agentCmdOverrides'>>
+ 
+ /** Only registered bot homes select a host command; project launches never inherit it. */
+-export function nixBotCommandSettings<T extends Partial<Pick<GlobalSettings, 'agentCmdOverrides'>>>(
++function nixBotHostCommand(
+   agent: string,
+   location: AgentSessionExecutionLocation | undefined,
+-  bots: readonly Pick<Bot, 'id' | 'hostId' | 'folderWorkspaceId'>[],
+-  settings: T,
+-  platform: string = process.platform
+-): T {
++  bots: readonly BotHome[],
++  platform: string
++): string | undefined {
    if (
      platform !== 'linux' ||
 -    (agent !== 'codex' && agent !== 'claude') ||
@@ -11,11 +30,81 @@ index b978fb7..bc6af2f 100644
      !location ||
      location.workspaceKind !== 'folder' ||
      !isNativeLocalLocation(location)
+   ) {
+-    return settings
++    return undefined
+   }
+   const bot = botOfHomeWorkspace(bots, location.workspaceId)
+-  const command =
+-    bot?.hostId === 'local' && Object.hasOwn(nixHostBotCommands, bot.id)
+-      ? nixHostBotCommands[bot.id]?.[agent]
+-      : undefined
++  return bot?.hostId === 'local' && Object.hasOwn(nixHostBotCommands, bot.id)
++    ? nixHostBotCommands[bot.id]?.[agent]
++    : undefined
++}
++
++export function nixBotCommandSettings<T extends CommandSettings>(
++  agent: string,
++  location: AgentSessionExecutionLocation | undefined,
++  bots: readonly BotHome[],
++  settings: T,
++  platform: string = process.platform
++): T {
++  const command = nixBotHostCommand(agent, location, bots, platform)
+   return command
+     ? { ...settings, agentCmdOverrides: { ...settings.agentCmdOverrides, [agent]: command } }
+     : settings
+ }
++
++export function nixBotLaunchEnvironment(
++  agent: string,
++  location: AgentSessionExecutionLocation | undefined,
++  bots: readonly BotHome[],
++  settings: CommandSettings
++): Record<string, string> {
++  const command = nixBotHostCommand(agent, location, bots, process.platform)
++  const environment = nixSandboxLaunchEnvironment(
++    agent,
++    command ? { agentCmdOverrides: { [agent]: command } } : settings
++  )
++  // OpenCode 2 uses this for ancestor config, project skills, and project AGENTS.md discovery.
++  return agent === 'opencode' && command
++    ? { ...environment, OPENCODE_CONFIG_PROJECT_DISABLE: '1' }
++    : environment
++}
 diff --git a/src/main/runtime/agent-session/installation/runtime-structured-agent-host.ts b/src/main/runtime/agent-session/installation/runtime-structured-agent-host.ts
-index 795a5c8..2f813c0 100644
+index 795a5c8..6ce0eb4 100644
 --- a/src/main/runtime/agent-session/installation/runtime-structured-agent-host.ts
 +++ b/src/main/runtime/agent-session/installation/runtime-structured-agent-host.ts
-@@ -109,7 +109,13 @@ export abstract class RuntimeStructuredAgentHost extends OrcaRuntimeWithStartTui
+@@ -1,8 +1,7 @@
+ import { agyUsageLimitAccounts } from '../../../antigravity/agy-usage-limit-accounts'
+ import { restartIdleAgyChats } from '../../rpc/methods/accounts/antigravity-chat-backend'
+-import { nixBotCommandSettings } from '../../../native-chat/nix-bot-command-settings'
++import { nixBotCommandSettings, nixBotLaunchEnvironment } from '../../../native-chat/nix-bot-command-settings'
+ import type { AgentSessionExecutionLocation } from '../../../../shared/agent-session/lifecycle/agent-session-record'
+-import { nixSandboxLaunchEnvironment } from '../../../native-chat/nix-sandbox-launch-environment'
+ import { overlayEnvironmentVariables } from '../../../../shared/shell/launch/environment-overlay'
+ import type { GlobalSettings } from '../../../../shared/settings/global-settings-types'
+ import { ensureStructuredAgentModelCatalogOwner } from '../model-catalog/structured-agent-model-catalog-wiring'
+@@ -57,15 +56,9 @@ export abstract class RuntimeStructuredAgentHost extends OrcaRuntimeWithStartTui
+       Partial<Pick<GlobalSettings, 'agentCmdOverrides'>>,
+     location?: AgentSessionExecutionLocation
+   ) {
+-    settings = nixBotCommandSettings(
+-      agent,
+-      location,
+-      this.requireStore().getBots?.() ?? [],
+-      settings
+-    )
+     return overlayEnvironmentVariables(
+       structuredAgentLaunchEnv(agent, settings, this.accounts.hostLaunchEnvFor(agent)),
+-      nixSandboxLaunchEnvironment(agent, settings),
++      nixBotLaunchEnvironment(agent, location, this.requireStore().getBots?.() ?? [], settings),
+       process.platform
+     )
+   }
+@@ -109,7 +102,13 @@ export abstract class RuntimeStructuredAgentHost extends OrcaRuntimeWithStartTui
          isTuiAgent(agent)
            ? this.structuredAgentLaunchEnv(agent, this.requireStore().getSettings(), location)
            : {},
@@ -47,12 +136,12 @@ index 1dc9b79..504bf01 100644
    resolveSessionInstructions?: (
      record: AgentSessionRecord,
 diff --git a/src/main/runtime/agent-session/launch/nix-generated-host-bot-launch.test.ts b/src/main/runtime/agent-session/launch/nix-generated-host-bot-launch.test.ts
-index c9f47b2..269d6fb 100644
+index c9f47b2..56c15ab 100644
 --- a/src/main/runtime/agent-session/launch/nix-generated-host-bot-launch.test.ts
 +++ b/src/main/runtime/agent-session/launch/nix-generated-host-bot-launch.test.ts
-@@ -1,4 +1,8 @@
+@@ -1,15 +1,20 @@
 -import { expect, it, vi } from 'vitest'
-+import { mkdir, mkdtemp, rm, symlink } from 'node:fs/promises'
++import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises'
 +import { tmpdir } from 'node:os'
 +import { join } from 'node:path'
 +import { expect, it, onTestFinished, vi } from 'vitest'
@@ -60,7 +149,12 @@ index c9f47b2..269d6fb 100644
  import { nixHostBotCommands } from '../../../../shared/nix-host-bots'
  import { nixGlobalSettings } from '../../../../shared/nix-global-settings'
  import type { GlobalSettings } from '../../../../shared/settings/global-settings-types'
-@@ -10,6 +14,7 @@ import { resolveStructuredAgentCommand } from '../../../native-chat/agent-launch
+ import { agentSessionRecordFixture } from '../../../../shared/agent-session/lifecycle/records/agent-session-record.test-fixture'
+ import type { AgentSessionRecord } from '../../../../shared/agent-session/lifecycle/agent-session-record'
+-import { nixBotCommandSettings } from '../../../native-chat/nix-bot-command-settings'
++import { nixBotCommandSettings, nixBotLaunchEnvironment } from '../../../native-chat/nix-bot-command-settings'
+ import { nixSandboxLaunchEnvironment } from '../../../native-chat/nix-sandbox-launch-environment'
+ import { resolveStructuredAgentCommand } from '../../../native-chat/agent-launch/structured-agent-command-resolution'
  import { claudeConfigDirEnvPatch } from '../../../claude/structured/launch/claude-config-dir-pin'
  import { identityFor } from '../../../codex/structured/session-lifecycle/codex-structured-session-adapter-fixture'
  import {
@@ -79,7 +173,7 @@ index c9f47b2..269d6fb 100644
    }
  })
  
-@@ -122,3 +129,52 @@ it.each(bots.flatMap((bot) => agents.map((agent) => ({ bot, agent }))))(
+@@ -122,3 +129,70 @@ it.each(bots.flatMap((bot) => agents.map((agent) => ({ bot, agent }))))(
      }
    }
  )
@@ -100,6 +194,10 @@ index c9f47b2..269d6fb 100644
 +    const sandbox = join(home, '.orca/nix/bin/orca-sandbox-launch')
 +    await mkdir(join(home, '.orca/nix/bin'), { recursive: true })
 +    await symlink(process.execPath, sandbox)
++    const config = join(home, '.config/opencode')
++    await mkdir(config, { recursive: true })
++    await writeFile(join(config, 'AGENTS.md'), 'Global instructions.\n')
++    await writeFile(join(config, 'opencode.json'), '{}\n')
 +    const record: AgentSessionRecord = {
 +      ...agentSessionRecordFixture(),
 +      provider: 'opencode',
@@ -113,10 +211,17 @@ index c9f47b2..269d6fb 100644
 +      store: { getRecord: () => record, pinLaunchDirectory: vi.fn() },
 +      // Same cwd within a launch context; placement depends on the saved workspace identity.
 +      resolveWorkspacePath: async () => join(home, '.orca/bots/tohru'),
-+      resolveEnvironment: async () => ({ HOME: home, ORCA_SANDBOX_LAUNCH: '1', XDG_RUNTIME_DIR: '/run/user/1000' }),
++      resolveEnvironment: async () => ({
++        HOME: home,
++        ORCA_SANDBOX_LAUNCH: '1',
++        XDG_RUNTIME_DIR: '/run/user/1000',
++        OPENCODE_CONFIG_PROJECT_DISABLE: '0'
++      }),
++      resolveInstructions: async () => 'Sanctioned bot instructions.',
 +      resolveCommandSettings: resolveSettings,
 +      resolveLaunchEnv: (agent, location) =>
-+        nixSandboxLaunchEnvironment(agent, resolveSettings(agent, location)),
++        nixBotLaunchEnvironment(agent, location, bots, settings),
++      dataDirectory: home,
 +      probeVersion: async () => ({ version: '2.3.0' }),
 +      savedSession: { hasProviderTurn: async () => false, hasRecordedItem: async () => false }
 +    })
@@ -129,6 +234,13 @@ index c9f47b2..269d6fb 100644
 +      expect(launch.args).toEqual(host ? ['acp'] : ['orca-sandbox', 'opencode', 'acp'])
 +      expect(launch.env.ORCA_SANDBOX_LAUNCH).toBe(host ? '0' : '1')
 +      expect(launch.env.XDG_RUNTIME_DIR).toBe('/run/user/1000')
++      expect(launch.env.OPENCODE_CONFIG_PROJECT_DISABLE).toBe(host ? '1' : '0')
++      const overlay = launch.env.OPENCODE_CONFIG_DIR
++      expect(await readFile(join(overlay, 'AGENTS.md'), 'utf8')).toBe(
++        'Global instructions.\n\nSanctioned bot instructions.\n'
++      )
++      expect(await readFile(join(overlay, 'opencode.json'), 'utf8')).toBe('{}\n')
++      await launch.release?.()
 +    }
 +  }
 +)
