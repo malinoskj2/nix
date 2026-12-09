@@ -9,10 +9,16 @@ let
   sandboxAgentCommand = agent: "~/.orca/nix/bin/orca-sandbox-launch orca-sandbox ${agent}";
   orca-ade = pkgs.orca-ade.override {
     hostBotCommands = lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux (
-      lib.genAttrs (import ../../../pkgs/agent-sandbox/host-bots.nix) (_: {
-        codex = lib.getExe config.programs.codex.package;
-        claude = lib.getExe config.programs.claude-code.finalPackage;
-      })
+      lib.genAttrs (import ../../../pkgs/agent-sandbox/host-bots.nix) (
+        botId:
+        {
+          codex = lib.getExe config.programs.codex.package;
+          claude = lib.getExe config.programs.claude-code.finalPackage;
+        }
+        // lib.optionalAttrs (botId == "3001d2e5-f2ec-4efc-965d-7be4b9e99e02") {
+          opencode = lib.getExe config.programs.opencode.package;
+        }
+      )
     );
     desktopAssistantCommand =
       if config.programs ? tohru && config.programs.tohru.enable then
