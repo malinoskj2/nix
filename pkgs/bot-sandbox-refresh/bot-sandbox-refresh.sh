@@ -154,6 +154,12 @@ agent_service() {
   return 0
 }
 
+# The sccache server a build leaves behind (SCCACHE_START_SERVER re-runs the binary with
+# no arguments). Only its cache statistics are lost; one compiling something is work.
+is_idle_sccache() {
+  [[ $1 == sccache && $2 =~ ^${store}sccache-[^/\ ]+/bin/sccache$ && -z ${3// /} ]]
+}
+
 # Chromium's processes under the Playwright MCP server.
 is_browser() {
   [[ $1 =~ ^(\.?chromium(-wrapp)?|chrome|chrome_crashpad|headless_shell|\.headless_shell)$ ]]
@@ -225,7 +231,7 @@ container_work() {
   done
   for child in ${children[$init]:-}; do
     case ${name[$child]} in
-      dbus-daemon | wayvnc | novnc | sway) ;;
+      dbus-daemon | wayvnc | novnc | sway | sccache) ;;
       *) if [[ -z $agent ]] || ((child < agent)); then agent=$child; fi ;;
     esac
   done
@@ -243,7 +249,7 @@ container_work() {
         done
         ;;
       *)
-        if [[ $child != "$agent" ]]; then
+        if [[ $child != "$agent" ]] && ! is_idle_sccache "${name[$child]}" "${cmdline[$child]}" "${children[$child]:-}"; then
           echo "a detached process (${name[$child]})"
           return
         fi

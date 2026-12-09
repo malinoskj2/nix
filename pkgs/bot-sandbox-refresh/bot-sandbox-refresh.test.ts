@@ -199,6 +199,8 @@ for (const [what, extra, reason] of [
   ["a process under an MCP server", ["197 107 python3 python3 -m http.server"], /keeping elma's notice \(a background job or server \(python3\)\)/],
   ["a non-browser under the Playwright MCP", ["198 105 node node server.js"], /keeping elma's notice \(a background job or server \(node\)\)/],
   ["an MCP name with another invocation", ["199 101 filmcraft-cli /tmp/filmcraft-cli serve"], /keeping elma's notice \(a background job or server \(filmcraft-cli\)\)/],
+  ["an sccache server that is compiling", ["60 100 sccache /nix/store/3f9dx2fh65r95i8cwrr1qqsjnqbbgf9w-sccache-0.15.0/bin/sccache", "61 60 rustc rustc --crate-name x"], /keeping elma's notice \(a detached process \(sccache\)\)/],
+  ["a detached sccache with another invocation", ["60 100 sccache /tmp/sccache --serve"], /keeping elma's notice \(a detached process \(sccache\)\)/],
   ["an unknown node under an MCP-like name", ["190 101 MainThread node /tmp/server.js"], /keeping elma's notice \(a background job or server \(MainThread\)\)/],
 ] as const) {
   test(`${what} still gets the notice`, async (t) => {
@@ -318,4 +320,12 @@ test("a refused note logs Orca's error and moves on", async (t) => {
   );
   assert.match(stdout, /notify ghost skipped/);
   assert.deepEqual((await readFile(join(fixture.log, "stops"), "utf8")).trim().split("\n").length, 2);
+});
+
+test("an idle sccache server left by a build restarts without waking the bot", async (t) => {
+  const fixture = await createFixture(t);
+  await setProcesses(fixture.root, ["60 100 sccache /nix/store/3f9dx2fh65r95i8cwrr1qqsjnqbbgf9w-sccache-0.15.0/bin/sccache"]);
+  const { stdout, send } = await refresh(fixture);
+  assert.match(stdout, /notify elma skipped \(nothing running to lose\)/);
+  assert.deepEqual(send, [""]);
 });
