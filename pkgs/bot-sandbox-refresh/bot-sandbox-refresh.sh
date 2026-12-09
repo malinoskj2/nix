@@ -8,8 +8,11 @@ that run an older image than the current agent-sandbox one, so each bot's next
 message relaunches it, session resumed, on the new image. A bot is idle when
 `orca worktree ps` shows every workspace under its home with no working agent
 and every agent there done. Busy bots and bots Orca can't report on are skipped.
-Prints one line per bot: restarted, skipped or current. Each restarted bot gets an
-Orca status mail with its preview URLs; a bot Orca can't name is logged and skipped.
+Prints one line per bot: restarted, skipped or current. A restarted bot gets an Orca
+status mail with its preview URLs only when the restart cost it something: a
+background job, server or preview, an app on its display, another session in the
+container or an active worker in its home. Otherwise the restart would only wake
+its idle chat, so no mail is sent. A bot Orca can't name is logged and skipped.
 USAGE
 }
 
@@ -121,6 +124,111 @@ $urls"
   fi
 }
 
+is_shell() {
+  [[ $1 =~ ^\.?(sh|bash|zsh|dash|fish|ksh|mksh|tcsh|csh|nu)(-wrapped)?$ ]]
+}
+
+# Prints what stopping the container would lose, or nothing when only the idle
+# agent and the sandbox's own services run in it. Read from the host with docker
+# top, so nothing runs inside the container; names there are the agent's to
+# choose, which only lets it decline its own mail.
+container_work() {
+  local container=$1 init pid ppid comm agent='' child
+  local -A parent=() name=() children=()
+  init=$(docker inspect --format '{{.State.Pid}}' "$container" 2>/dev/null) && [[ $init =~ ^[1-9][0-9]*$ ]] || {
+    echo 'cannot inspect the container'
+    return
+  }
+  while read -r pid ppid comm; do
+    [[ $pid =~ ^[0-9]+$ && $ppid =~ ^[0-9]+$ ]] || continue
+    parent[$pid]=$ppid
+    name[$pid]=$comm
+  done < <(docker top "$container" -eo pid,ppid,comm 2>/dev/null | tail -n +2)
+  if [[ -z ${name[$init]+set} ]]; then
+    echo 'cannot list its processes'
+    return
+  fi
+  for pid in "${!parent[@]}"; do
+    ppid=${parent[$pid]}
+    if [[ $pid == "$init" ]]; then
+      continue
+    elif [[ -z ${name[$ppid]+set} ]]; then
+      echo "another session (${name[$pid]})"
+      return
+    fi
+    children[$ppid]+="$pid "
+  done
+  for child in ${children[$init]:-}; do
+    case ${name[$child]} in
+      dbus-daemon | wayvnc | novnc | sway) ;;
+      *) if [[ -z $agent ]] || ((child < agent)); then agent=$child; fi ;;
+    esac
+  done
+  for child in ${children[$init]:-}; do
+    case ${name[$child]} in
+      dbus-daemon | wayvnc | novnc) ;;
+      sway)
+        for pid in ${children[$child]:-}; do
+          [[ ${name[$pid]} =~ ^(\.?swaybg.*|Xwayland|agent-sandbox-.*)$ ]] || {
+            echo "an app on its display (${name[$pid]})"
+            return
+          }
+        done
+        ;;
+      *)
+        if [[ $child != "$agent" ]]; then
+          echo "a detached process (${name[$child]})"
+          return
+        fi
+        ;;
+    esac
+  done
+  [[ -n $agent ]] || return 0
+  for pid in ${children[$agent]:-}; do
+    if is_shell "${name[$pid]}"; then
+      echo 'a background job'
+      return
+    fi
+  done
+}
+
+# Prints a reason when Orca has an active worker whose workspace is in the bot's home.
+home_workers() {
+  local home=$bots_dir/$1 page cursor='' found
+  for _ in {1..10}; do
+    page=$("$orca" orchestration worker-list --json --terminal-state active --limit 100 ${cursor:+--cursor "$cursor"} 2>/dev/null) || {
+      echo 'orca worker-list failed'
+      return
+    }
+    found=$(jq -r --arg home "$home" '
+      if .ok != true then "cannot read orca worker-list"
+      elif any(.result.workers[]; (.workspace // "" | sub("^[^:]*::"; "")) as $p
+        | $p == $home or ($p | startswith($home + "/"))) then "an active worker"
+      else empty end' <<<"$page" 2>/dev/null) || found='cannot read orca worker-list'
+    if [[ -n $found ]]; then
+      echo "$found"
+      return
+    fi
+    cursor=$(jq -r '.result.nextCursor // .result.page.nextCursor // empty' <<<"$page" 2>/dev/null) || cursor=
+    [[ -n $cursor ]] || return 0
+  done
+  echo 'too many active workers to check'
+}
+
+# Prints what the bot would lose to a restart of these containers, or nothing.
+restart_cost() {
+  local bot=$1 container work
+  shift
+  for container; do
+    work=$(container_work "$container")
+    if [[ -n $work ]]; then
+      echo "$work"
+      return
+    fi
+  done
+  home_workers "$bot"
+}
+
 status=0
 for bot in $(printf '%s\n' "${!containers[@]}" | sort); do
   read -ra stale <<<"${containers[$bot]}"
@@ -133,14 +241,20 @@ for bot in $(printf '%s\n' "${!containers[@]}" | sort); do
     echo "skipped $bot ($reason)"
     continue
   fi
+  cost=$(restart_cost "$bot" "${stale[@]}")
   if [[ -n $dry_run ]]; then
-    echo "would restart $bot (${stale[*]})"
+    echo "would restart $bot (${stale[*]}; ${cost:-nothing to lose, no mail})"
     continue
   fi
   # The containers run with --rm, so a stop removes them; Orca relaunches the bot on its next message.
   if docker stop --time 30 "${stale[@]}" >/dev/null; then
     echo "restarted $bot (${#stale[@]} container(s))"
-    notify "$bot"
+    if [[ -n $cost ]]; then
+      echo "keeping $bot's notice ($cost)"
+      notify "$bot"
+    else
+      echo "notify $bot skipped (nothing running to lose)"
+    fi
   else
     echo "failed $bot (docker stop)"
     status=1

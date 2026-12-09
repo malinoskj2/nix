@@ -24,11 +24,12 @@ writeShellApplication {
     iproute2
     jq
   ];
-  runtimeEnv = {
-    AGENT_SANDBOX_IMAGE_REF = agent-sandbox.imageRef;
-    AGENT_SANDBOX_PREVIEW_PORTS_TOOL = lib.getExe agent-sandbox.previewPorts;
-  };
-  text = builtins.readFile ./bot-sandbox-refresh.sh;
+  runtimeEnv.AGENT_SANDBOX_PREVIEW_PORTS_TOOL = lib.getExe agent-sandbox.previewPorts;
+  # Quoted by hand: runtimeEnv leaves agent-sandbox:<hash> bare, which ShellCheck can read as arithmetic.
+  text = ''
+    export AGENT_SANDBOX_IMAGE_REF="${agent-sandbox.imageRef}"
+  ''
+  + builtins.readFile ./bot-sandbox-refresh.sh;
   passthru.tests.notify =
     runCommand "bot-sandbox-refresh-tests"
       {
