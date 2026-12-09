@@ -11082,6 +11082,116 @@
           "sha256": "ce2369c08994d2dcd061969daea6cbb1cd082a0a94c84307a7e136dadc616229"
         }
       ]
+    },
+    "lumine2": {
+      "enabled": true,
+      "kind": "checkpoint",
+      "store": "media",
+      "dependencies": [],
+      "compatibility": "unverified",
+      "loader": "Lumine 2 real-time server from LumineResearch/Lumine2 (server/, FP8 with SASH memory and an OpenAI-compatible API) loads this directory; its Windows client captures the game and sends keyboard and mouse input.",
+      "notes": [
+        "Apache-2.0. Generalist game-playing agent fine-tuned from Qwen3.5-9B (Qwen3_5ForConditionalGeneration). BF16 weights are about 18 GiB; upstream reports 14.1 GB peak VRAM with its FP8 server on an RTX 5090.",
+        "This is the release the technical report evaluates; it usually thinks in Chinese. LumineResearch/Lumine2-EN is the same recipe with more English data and identical file sizes, not catalogued."
+      ],
+      "files": [
+        {
+          "repository": "LumineResearch/Lumine2",
+          "revision": "64536d015fde3c5b519b05b314ada4c64beb646f",
+          "path": "README.md",
+          "target": "README.md",
+          "size": 12063,
+          "gitSha1": "654911cf8a92ab05d0a41b47f40dc27892494292"
+        },
+        {
+          "repository": "LumineResearch/Lumine2",
+          "revision": "64536d015fde3c5b519b05b314ada4c64beb646f",
+          "path": "chat_template.jinja",
+          "target": "chat_template.jinja",
+          "size": 8106,
+          "gitSha1": "bc9f90c4f0c5f0e8d47db61474d0e2d5952dd98c"
+        },
+        {
+          "repository": "LumineResearch/Lumine2",
+          "revision": "64536d015fde3c5b519b05b314ada4c64beb646f",
+          "path": "config.json",
+          "target": "config.json",
+          "size": 2855,
+          "gitSha1": "aa7effec45b5cfe7a729c14b364766d129b8ca83"
+        },
+        {
+          "repository": "LumineResearch/Lumine2",
+          "revision": "64536d015fde3c5b519b05b314ada4c64beb646f",
+          "path": "model-00001-of-00004.safetensors",
+          "target": "model-00001-of-00004.safetensors",
+          "size": 4911674496,
+          "sha256": "b31664ea80b74bef833009a542d0a29508d7126d60023ed552eb2edb4c568432"
+        },
+        {
+          "repository": "LumineResearch/Lumine2",
+          "revision": "64536d015fde3c5b519b05b314ada4c64beb646f",
+          "path": "model-00002-of-00004.safetensors",
+          "target": "model-00002-of-00004.safetensors",
+          "size": 4954211152,
+          "sha256": "4ee9f9620faca49f55dca2c1d8ddba381564a1551e3cecebfa9136aa1777f7f9"
+        },
+        {
+          "repository": "LumineResearch/Lumine2",
+          "revision": "64536d015fde3c5b519b05b314ada4c64beb646f",
+          "path": "model-00003-of-00004.safetensors",
+          "target": "model-00003-of-00004.safetensors",
+          "size": 4988356912,
+          "sha256": "f4d09e8feb6b9f48ea31aeb772d75243fba04efea0806b6e2b3b42b676ee2a84"
+        },
+        {
+          "repository": "LumineResearch/Lumine2",
+          "revision": "64536d015fde3c5b519b05b314ada4c64beb646f",
+          "path": "model-00004-of-00004.safetensors",
+          "target": "model-00004-of-00004.safetensors",
+          "size": 4452061304,
+          "sha256": "96aade7bae4b664e662381a864336acf11cac2d7af452966e51ffdde3ff4c328"
+        },
+        {
+          "repository": "LumineResearch/Lumine2",
+          "revision": "64536d015fde3c5b519b05b314ada4c64beb646f",
+          "path": "model.safetensors.index.json",
+          "target": "model.safetensors.index.json",
+          "size": 70357,
+          "gitSha1": "334a406b848fb6ecbc3a8286c71506d97f4e2e95"
+        },
+        {
+          "repository": "LumineResearch/Lumine2",
+          "revision": "64536d015fde3c5b519b05b314ada4c64beb646f",
+          "path": "preprocessor_config.json",
+          "target": "preprocessor_config.json",
+          "size": 390,
+          "gitSha1": "2ea84a437d448ff71b08df68fdd949d5cc4ebb64"
+        },
+        {
+          "repository": "LumineResearch/Lumine2",
+          "revision": "64536d015fde3c5b519b05b314ada4c64beb646f",
+          "path": "processor_config.json",
+          "target": "processor_config.json",
+          "size": 1191,
+          "gitSha1": "33818c7f9e991ad735fd240209f4fa73e6c28c50"
+        },
+        {
+          "repository": "LumineResearch/Lumine2",
+          "revision": "64536d015fde3c5b519b05b314ada4c64beb646f",
+          "path": "tokenizer.json",
+          "target": "tokenizer.json",
+          "size": 19990286,
+          "sha256": "bd6aa6dce11e0844755bdf84cc448b2e8eeb54c605e6b22eaceb565aacf96524"
+        },
+        {
+          "repository": "LumineResearch/Lumine2",
+          "revision": "64536d015fde3c5b519b05b314ada4c64beb646f",
+          "path": "tokenizer_config.json",
+          "target": "tokenizer_config.json",
+          "size": 1313,
+          "gitSha1": "209a6f89cc83989746f2f62c7c089e5a9f068115"
+        }
+      ]
     }
   },
   "runtimeSources": {
@@ -11096,6 +11206,7 @@
     "Tencent/Hunyuan3D-2": "f8db63096c8282cb27354314d896feba5ba6ff8a",
     "NVlabs/Sana": "1006b6a219b48e5798eec89478e7d12c101de661",
     "nv-tlabs/lyra": "9fffc9adc37004091ecf26ef03abfb3abdf4d59a",
-    "o-l-l-i/ComfyUI-Olm-Open-H3-Regenerate-2K": "29e5ca9680648797011c4ddc06d38b7f04f1f78d"
+    "o-l-l-i/ComfyUI-Olm-Open-H3-Regenerate-2K": "29e5ca9680648797011c4ddc06d38b7f04f1f78d",
+    "LumineResearch/Lumine2": "3a6d6deecbdd5551ef72eac1b79e667fedd8d9ce"
   }
 }
