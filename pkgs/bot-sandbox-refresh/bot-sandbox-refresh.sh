@@ -11,7 +11,7 @@ and every agent there done. Busy bots and bots Orca can't report on are skipped.
 Prints one line per bot: restarted, skipped or current. A restarted bot gets an Orca
 status mail with its preview URLs only when the restart cost it something: a
 background job, server or preview, an app on its display, another session in the
-container or an active worker in its home. Otherwise the restart would only wake
+container or an active worker in its home, or when it can't tell. Otherwise the restart would only wake
 its idle chat, so no mail is sent. A bot Orca can't name is logged and skipped.
 USAGE
 }
@@ -124,28 +124,67 @@ $urls"
   fi
 }
 
-is_shell() {
-  [[ $1 =~ ^\.?(sh|bash|zsh|dash|fish|ksh|mksh|tcsh|csh|nu)(-wrapped)?$ ]]
+# Agent runtimes and wrappers whose children are judged like the agent's own.
+is_agent_runtime() {
+  [[ $1 =~ ^(claude|\.claude-wrapped|codex|\.codex-wrapped|opencode|\.opencode-wrapp|agy|\.agy-wrapped)$ ]]
+}
+
+# The sandbox's own services and MCP servers, which the next session starts again.
+is_agent_service() {
+  local comm=$1 args=$2
+  [[ $comm =~ ^(socat|pipewire|wireplumber|pipewire-pulse|codex-code-mode|\.arxiv-mcp-serv|[a-z]+craft-cli)$ ]] ||
+    [[ $comm =~ ^(node|MainThread)$ && $args =~ ^/nix/store/[a-z0-9]{32}-nodejs-[^/\ ]+/bin/node\ /nix/store/[a-z0-9]{32}-playwright-mcp-[^/\ ]+/ ]]
+}
+
+is_display_service() {
+  [[ $1 =~ ^(sway|\.?swaybg(-wrapped)?|Xwayland|wayvnc|novnc|\.?websockify(-wra)?|agent-sandbox-n|\.?Hyprland(-wrapp)?|hyprctl|jq|sleep)$ ]]
+}
+
+# Prints "listening" when a server holds one of the sandbox's preview ports, 8080 to 8084,
+# in the container's network namespace.
+preview_listener() {
+  local file local_address state port
+  for file in "${BOT_SANDBOX_REFRESH_PROC:-/proc}/$1/net/tcp" "${BOT_SANDBOX_REFRESH_PROC:-/proc}/$1/net/tcp6"; do
+    [[ -r $file ]] || continue
+    while read -r _ local_address _ state _; do
+      port=${local_address##*:}
+      [[ $state == 0A && $port =~ ^[0-9A-Fa-f]{4}$ ]] || continue
+      if ((16#$port >= 8080 && 16#$port <= 8084)); then
+        echo "a server on preview port $((16#$port))"
+        return
+      fi
+    done <"$file"
+  done
 }
 
 # Prints what stopping the container would lose, or nothing when only the idle
 # agent and the sandbox's own services run in it. Read from the host with docker
-# top, so nothing runs inside the container; names there are the agent's to
-# choose, which only lets it decline its own mail.
+# top and the container's /proc, so nothing runs inside the container; names there
+# are the agent's to choose, which only lets it decline its own mail.
 container_work() {
-  local container=$1 init pid ppid comm agent='' child
-  local -A parent=() name=() children=()
+  local container=$1 init top pid ppid comm args agent='' child stack listener
+  local -A parent=() name=() cmdline=() children=()
   init=$(docker inspect --format '{{.State.Pid}}' "$container" 2>/dev/null) && [[ $init =~ ^[1-9][0-9]*$ ]] || {
     echo 'cannot inspect the container'
     return
   }
-  while read -r pid ppid comm; do
+  top=$(docker top "$container" -eo pid,ppid,comm,args 2>/dev/null) || {
+    echo 'cannot list its processes'
+    return
+  }
+  while read -r pid ppid comm args; do
     [[ $pid =~ ^[0-9]+$ && $ppid =~ ^[0-9]+$ ]] || continue
     parent[$pid]=$ppid
     name[$pid]=$comm
-  done < <(docker top "$container" -eo pid,ppid,comm 2>/dev/null | tail -n +2)
+    cmdline[$pid]=$args
+  done <<<"$top"
   if [[ -z ${name[$init]+set} ]]; then
     echo 'cannot list its processes'
+    return
+  fi
+  listener=$(preview_listener "$init")
+  if [[ -n $listener ]]; then
+    echo "$listener"
     return
   fi
   for pid in "${!parent[@]}"; do
@@ -166,13 +205,15 @@ container_work() {
   done
   for child in ${children[$init]:-}; do
     case ${name[$child]} in
-      dbus-daemon | wayvnc | novnc) ;;
-      sway)
-        for pid in ${children[$child]:-}; do
-          [[ ${name[$pid]} =~ ^(\.?swaybg.*|Xwayland|agent-sandbox-.*)$ ]] || {
+      dbus-daemon) ;;
+      wayvnc | novnc | sway)
+        stack=${children[$child]:-}
+        while read -r pid stack <<<"$stack" && [[ -n $pid ]]; do
+          if ! is_display_service "${name[$pid]}"; then
             echo "an app on its display (${name[$pid]})"
             return
-          }
+          fi
+          stack+=" ${children[$pid]:-}"
         done
         ;;
       *)
@@ -184,9 +225,12 @@ container_work() {
     esac
   done
   [[ -n $agent ]] || return 0
-  for pid in ${children[$agent]:-}; do
-    if is_shell "${name[$pid]}"; then
-      echo 'a background job'
+  stack=${children[$agent]:-}
+  while read -r pid stack <<<"$stack" && [[ -n $pid ]]; do
+    if is_agent_runtime "${name[$pid]}"; then
+      stack+=" ${children[$pid]:-}"
+    elif ! is_agent_service "${name[$pid]}" "${cmdline[$pid]}"; then
+      echo "a background job or server (${name[$pid]})"
       return
     fi
   done

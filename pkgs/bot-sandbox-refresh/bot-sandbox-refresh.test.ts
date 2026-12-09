@@ -17,7 +17,7 @@ const stubs = {
 case "$1" in
   ps) printf 'agent-sandbox-sandbox-bot-elma-h1-2 old\\nagent-sandbox-sandbox-bot-ghost-h1-2 old\\n' ;;
   inspect) [ -f "$FIXTURE/top/$4" ] && echo 100 ;;
-  top) [ -f "$FIXTURE/top/$2" ] && { echo 'PID PPID CMD'; cat "$FIXTURE/top/$2"; } ;;
+  top) [ -f "$FIXTURE/top/$2" ] && { echo 'PID PPID COMMAND COMMAND'; cat "$FIXTURE/top/$2"; [ ! -f "$FIXTURE/top-fails" ]; } ;;
   stop) shift; echo "$@" >>"$LOG/stops" ;;
 esac
 `,
@@ -55,6 +55,7 @@ async function createFixture(t: TestContext) {
     PATH: [bin, process.env["PATH"]].filter(Boolean).join(delimiter),
     LOG: log,
     FIXTURE: root,
+    BOT_SANDBOX_REFRESH_PROC: join(root, "proc"),
     BOTS: bots,
     ORCA_CLI_COMMAND: join(bin, "orca"),
     BOT_SANDBOX_REFRESH_BOTS: bots,
@@ -71,28 +72,40 @@ async function createFixture(t: TestContext) {
   return { base, env, log, root };
 }
 
+const playwrightMcp =
+  "/nix/store/709kghqbswlhrfshjmrh9sn566gjbwdd-nodejs-24.22.1/bin/node " +
+  "/nix/store/i5xkpkvsj3s2j4wdhzilsy20mi8kqgic-playwright-mcp-0.0.69/lib/node_modules/cli.js";
 const idleSandbox = [
-  "100 50 docker-init",
-  "101 100 .claude-wrapped",
-  "102 101 socat",
-  "103 101 pipewire",
-  "104 101 wireplumber",
-  "105 101 node",
-  "106 105 chromium",
-  "107 101 filmcraft-cli",
-  "120 100 dbus-daemon",
-  "130 100 sway",
-  "131 130 .swaybg-wrapped",
-  "132 100 wayvnc",
-  "133 100 novnc",
-  "134 133 .websockify-wra",
-  "135 133 sleep",
-  "140 100 sway",
-  "141 140 agent-sandbox-n",
-  "142 141 .Hyprland-wrapp",
-  "143 142 Xwayland",
+  "100 50 docker-init /sbin/docker-init -- agent-sandbox-entrypoint claude",
+  "101 100 .claude-wrapped claude --plugin-dir x",
+  "102 101 socat socat TCP-LISTEN:3128",
+  "103 101 pipewire pipewire",
+  "104 101 wireplumber wireplumber --profile sandbox",
+  `105 101 MainThread ${playwrightMcp}`,
+  "106 105 chromium chromium --headless",
+  "107 101 filmcraft-cli filmcraft-cli mcp",
+  "108 101 .arxiv-mcp-serv python3.13 .arxiv-mcp-server-wrapped",
+  "120 100 dbus-daemon dbus-daemon --session",
+  "130 100 sway sway",
+  "131 130 .swaybg-wrapped swaybg -o HEADLESS-1",
+  "132 100 wayvnc wayvnc 0.0.0.0 5900",
+  "133 100 novnc bash novnc --listen 6080",
+  "134 133 .websockify-wra python3.13 websockify",
+  "135 133 sleep sleep 1",
+  "140 100 sway sway --config /etc/sway/nested",
+  "141 140 agent-sandbox-n bash agent-sandbox-nested-hyprland",
+  "142 141 .Hyprland-wrapp Hyprland --config hyprland.lua",
+  "143 142 Xwayland Xwayland :1 -rootless",
+  "144 141 wayvnc wayvnc 0.0.0.0 5901",
 ];
-const backgroundJob = ["150 101 zsh", "151 150 node"];
+const codexSandbox = [
+  "100 50 docker-init /sbin/docker-init -- agent-sandbox-entrypoint codex",
+  "101 100 codex bash codex",
+  "102 101 .codex-wrapped codex resume",
+  "103 102 codex-code-mode codex-code-mode",
+  "104 101 socat socat TCP-LISTEN:3128",
+];
+const backgroundJob = ["150 101 zsh zsh -c npm run dev", "151 150 node node server.js"];
 
 function processes(...extra: string[][]): string {
   return [...idleSandbox, ...extra.flat()].join("\n") + "\n";
@@ -100,6 +113,19 @@ function processes(...extra: string[][]): string {
 
 async function setProcesses(root: string, ...extra: string[][]) {
   await writeFile(join(root, "top", "agent-sandbox-sandbox-bot-elma-h1-2"), processes(...extra));
+}
+
+async function setCodexProcesses(root: string, ...extra: string[][]) {
+  await writeFile(join(root, "top", "agent-sandbox-sandbox-bot-elma-h1-2"), [...codexSandbox, ...extra.flat()].join("\n") + "\n");
+}
+
+const tcpHeader = "  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode\n";
+
+async function setSockets(root: string, tcp: string[], tcp6: string[] = []) {
+  const net = join(root, "proc", "100", "net");
+  await mkdir(net, { recursive: true });
+  await writeFile(join(net, "tcp"), tcpHeader + tcp.join("\n") + "\n");
+  await writeFile(join(net, "tcp6"), tcpHeader + tcp6.join("\n") + "\n");
 }
 
 async function refresh({ env, log }: Awaited<ReturnType<typeof createFixture>>) {
@@ -153,10 +179,13 @@ test("an idle sandbox restarts without waking the bot", async (t) => {
 });
 
 for (const [what, extra, reason] of [
-  ["a background job", backgroundJob, /keeping elma's notice \(a background job\)/],
-  ["a detached server", ["160 100 python3"], /keeping elma's notice \(a detached process \(python3\)\)/],
-  ["an app on the display", ["170 130 chromium"], /keeping elma's notice \(an app on its display \(chromium\)\)/],
-  ["another session in the container", ["180 999 sshd"], /keeping elma's notice \(another session \(sshd\)\)/],
+  ["a background job", backgroundJob, /keeping elma's notice \(a background job or server \(zsh\)\)/],
+  ["an exec-replaced shell", ["150 101 node node server.js"], /keeping elma's notice \(a background job or server \(node\)\)/],
+  ["a detached server", ["160 100 python3 python3 -m http.server"], /keeping elma's notice \(a detached process \(python3\)\)/],
+  ["an app on the display", ["170 130 chromium chromium"], /keeping elma's notice \(an app on its display \(chromium\)\)/],
+  ["an app under nested Hyprland", ["171 142 chromium chromium"], /keeping elma's notice \(an app on its display \(chromium\)\)/],
+  ["another session in the container", ["180 999 sshd sshd -i"], /keeping elma's notice \(another session \(sshd\)\)/],
+  ["an unknown node under an MCP-like name", ["190 101 MainThread node /tmp/server.js"], /keeping elma's notice \(a background job or server \(MainThread\)\)/],
 ] as const) {
   test(`${what} still gets the notice`, async (t) => {
     const fixture = await createFixture(t);
@@ -195,5 +224,60 @@ test("a dry run names what a restart would cost", async (t) => {
     killSignal: "SIGKILL",
   });
   assert.match(stdout, /would restart elma \(agent-sandbox-sandbox-bot-elma-h1-2; nothing to lose, no mail\)/);
-  assert.match(stdout, /would restart ghost \(agent-sandbox-sandbox-bot-ghost-h1-2; a background job\)/);
+  assert.match(stdout, /would restart ghost \(agent-sandbox-sandbox-bot-ghost-h1-2; a background job or server \(zsh\)\)/);
+});
+
+test("an idle Codex sandbox restarts without waking the bot", async (t) => {
+  const fixture = await createFixture(t);
+  await setCodexProcesses(fixture.root);
+  const { stdout, send } = await refresh(fixture);
+  assert.match(stdout, /notify elma skipped \(nothing running to lose\)/);
+  assert.deepEqual(send, [""]);
+});
+
+for (const [what, extra] of [
+  ["a non-shell server child under Codex", ["110 101 node node server.js"]],
+  ["a server under the Codex runtime wrapper", ["110 102 node node server.js"]],
+  ["an exec-replaced shell under the Codex runtime", ["110 102 pnpm pnpm dev"]],
+] as const) {
+  test(`${what} still gets the notice`, async (t) => {
+    const fixture = await createFixture(t);
+    await setCodexProcesses(fixture.root, [...extra]);
+    const { stdout } = await refresh(fixture);
+    assert.match(stdout, /keeping elma's notice \(a background job or server/);
+    assert.match(stdout, /notified elma/);
+  });
+}
+
+test("a server on a preview port still gets the notice", async (t) => {
+  const fixture = await createFixture(t);
+  await setProcesses(fixture.root);
+  await setSockets(
+    fixture.root,
+    ["   0: 0100007F:0C38 00000000:0000 0A 00000000:00000000 00:00000000 00000000  1000        0 1"],
+    ["   0: 00000000000000000000000000000000:1F92 00000000000000000000000000000000:0000 0A 00000000:00000000 00:00000000 00000000  1000        0 2"],
+  );
+  const { stdout } = await refresh(fixture);
+  assert.match(stdout, /keeping elma's notice \(a server on preview port 8082\)/);
+  assert.match(stdout, /notified elma/);
+});
+
+test("connections to preview ports are not servers", async (t) => {
+  const fixture = await createFixture(t);
+  await setProcesses(fixture.root);
+  await setSockets(fixture.root, [
+    "   0: 0100007F:1F90 0100007F:A000 01 00000000:00000000 00:00000000 00000000  1000        0 1",
+    "   1: 0100007F:0C38 00000000:0000 0A 00000000:00000000 00:00000000 00000000  1000        0 2",
+  ]);
+  const { stdout } = await refresh(fixture);
+  assert.match(stdout, /notify elma skipped \(nothing running to lose\)/);
+});
+
+test("a failing docker top with a plausible partial list still gets the notice", async (t) => {
+  const fixture = await createFixture(t);
+  await setProcesses(fixture.root);
+  await writeFile(join(fixture.root, "top-fails"), "");
+  const { stdout } = await refresh(fixture);
+  assert.match(stdout, /keeping elma's notice \(cannot list its processes\)/);
+  assert.match(stdout, /notified elma/);
 });
