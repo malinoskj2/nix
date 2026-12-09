@@ -136,7 +136,7 @@ index 1dc9b79..504bf01 100644
    resolveSessionInstructions?: (
      record: AgentSessionRecord,
 diff --git a/src/main/runtime/agent-session/launch/nix-generated-host-bot-launch.test.ts b/src/main/runtime/agent-session/launch/nix-generated-host-bot-launch.test.ts
-index c9f47b2..56c15ab 100644
+index c9f47b2..e054f01 100644
 --- a/src/main/runtime/agent-session/launch/nix-generated-host-bot-launch.test.ts
 +++ b/src/main/runtime/agent-session/launch/nix-generated-host-bot-launch.test.ts
 @@ -1,15 +1,20 @@
@@ -173,7 +173,7 @@ index c9f47b2..56c15ab 100644
    }
  })
  
-@@ -122,3 +129,70 @@ it.each(bots.flatMap((bot) => agents.map((agent) => ({ bot, agent }))))(
+@@ -122,3 +129,80 @@ it.each(bots.flatMap((bot) => agents.map((agent) => ({ bot, agent }))))(
      }
    }
  )
@@ -192,8 +192,17 @@ index c9f47b2..56c15ab 100644
 +    const home = await mkdtemp(join(tmpdir(), 'orca-opencode-host-bot-'))
 +    onTestFinished(() => rm(home, { recursive: true, force: true }))
 +    const sandbox = join(home, '.orca/nix/bin/orca-sandbox-launch')
-+    await mkdir(join(home, '.orca/nix/bin'), { recursive: true })
-+    await symlink(process.execPath, sandbox)
++    // Katana embeds the bot commands without the global sandbox override.
++    const sandboxConfigured = settings.agentCmdOverrides?.opencode !== undefined
++    if (sandboxConfigured) {
++      expect(settings.agentCmdOverrides?.opencode).toBe(
++        '~/.orca/nix/bin/orca-sandbox-launch orca-sandbox opencode'
++      )
++      await mkdir(join(home, '.orca/nix/bin'), { recursive: true })
++      await symlink(process.execPath, sandbox)
++    }
++    const sandboxed = !host && sandboxConfigured
++    const fallbackCommand = sandboxConfigured ? sandbox : 'opencode'
 +    const config = join(home, '.config/opencode')
 +    await mkdir(config, { recursive: true })
 +    await writeFile(join(config, 'AGENTS.md'), 'Global instructions.\n')
@@ -219,6 +228,7 @@ index c9f47b2..56c15ab 100644
 +      }),
 +      resolveInstructions: async () => 'Sanctioned bot instructions.',
 +      resolveCommandSettings: resolveSettings,
++      resolveCommand: (command) => command,
 +      resolveLaunchEnv: (agent, location) =>
 +        nixBotLaunchEnvironment(agent, location, bots, settings),
 +      dataDirectory: home,
@@ -230,9 +240,9 @@ index c9f47b2..56c15ab 100644
 +        identity: { ...identityFor(record.sessionId), agent: 'opencode', workspaceId },
 +        spawnToken: TEST_SPAWN_TOKEN
 +      })
-+      expect(launch.command).toBe(host ? nixHostBotCommands[bots[0].id].opencode : sandbox)
-+      expect(launch.args).toEqual(host ? ['acp'] : ['orca-sandbox', 'opencode', 'acp'])
-+      expect(launch.env.ORCA_SANDBOX_LAUNCH).toBe(host ? '0' : '1')
++      expect(launch.command).toBe(host ? nixHostBotCommands[bots[0].id].opencode : fallbackCommand)
++      expect(launch.args).toEqual(sandboxed ? ['orca-sandbox', 'opencode', 'acp'] : ['acp'])
++      expect(launch.env.ORCA_SANDBOX_LAUNCH).toBe(sandboxed ? '1' : '0')
 +      expect(launch.env.XDG_RUNTIME_DIR).toBe('/run/user/1000')
 +      expect(launch.env.OPENCODE_CONFIG_PROJECT_DISABLE).toBe(host ? '1' : '0')
 +      const overlay = launch.env.OPENCODE_CONFIG_DIR
