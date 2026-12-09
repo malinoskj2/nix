@@ -1,4 +1,6 @@
-import { request as upstreamRequest, createServer, type IncomingHttpHeaders, type OutgoingHttpHeaders, type Server } from 'node:http'
+import { request as upstreamRequest, createServer, type IncomingHttpHeaders, type OutgoingHttpHeaders, type Server, type ServerResponse } from 'node:http'
+import { Transform, type TransformCallback } from 'node:stream'
+import { pipeline } from 'node:stream/promises'
 import { serviceKey } from './key.ts'
 
 export const LISTEN_PORT = 8742
@@ -17,7 +19,21 @@ export interface BridgeOptions {
   readonly clientPort?: number
 }
 
-function refuse(response: import('node:http').ServerResponse, status: number, message: string): void {
+class TooLarge extends Error {}
+
+function limit(max: number): Transform {
+  let received = 0
+  return new Transform({
+    transform(chunk: Buffer, _encoding: BufferEncoding, done: TransformCallback) {
+      received += chunk.length
+      done(received > max ? new TooLarge('Request body too large') : null, chunk)
+    },
+  })
+}
+
+function refuse(response: ServerResponse, status: number, message: string): void {
+  if (response.writableEnded) return
+  if (response.headersSent) { response.destroy(); return }
   response.writeHead(status, { 'content-type': 'application/json', connection: 'close' })
   response.end(JSON.stringify({ error: { message } }))
 }
@@ -46,39 +62,31 @@ export function createBridge(options: BridgeOptions): Server {
     if (!hosts.has(request.headers.host ?? '') || request.headers.origin !== undefined) {
       refuse(response, 403, 'Browser and rebound requests are refused'); return
     }
+    const post = request.method === 'POST'
     const declared = Number(request.headers['content-length'] ?? 0)
     if (!Number.isSafeInteger(declared) || declared > MAX_BODY_BYTES) { refuse(response, 413, 'Request body too large'); return }
     serviceKey(options.runtime).then(key => {
       const upstream = upstreamRequest({
         host: '127.0.0.1', port: upstreamPort, method: request.method, path,
         headers: requestHeaders(request.headers, key, upstreamPort),
-      }, reply => {
+      })
+      // Whichever side fails or leaves first ends the other, so a client never waits on a dead stream
+      // and a departed client stops its generation.
+      response.once('close', () => { if (!response.writableFinished) upstream.destroy() })
+      upstream.once('response', reply => {
         const headers: OutgoingHttpHeaders = {}
         for (const [name, value] of Object.entries(reply.headers)) {
           if (!HOP_BY_HOP.has(name) && value !== undefined) headers[name] = value
         }
         response.writeHead(reply.statusCode ?? 502, headers)
-        reply.pipe(response)
+        pipeline(reply, response).catch(() => { response.destroy(); upstream.destroy() })
       })
-      let overflow = false
-      upstream.once('error', () => {
-        if (overflow) return
-        if (response.headersSent) response.destroy()
-        else refuse(response, 502, 'Basalt listener unavailable')
+      upstream.on('error', () => { refuse(response, 502, 'Basalt listener unavailable') })
+      if (!post) { request.resume(); upstream.end(); return }
+      pipeline(request, limit(MAX_BODY_BYTES), upstream).catch((error: unknown) => {
+        upstream.destroy()
+        refuse(response, error instanceof TooLarge ? 413 : 502, error instanceof TooLarge ? 'Request body too large' : 'Basalt listener unavailable')
       })
-      response.once('close', () => { if (!response.writableFinished) upstream.destroy() })
-      let received = 0
-      request.on('data', (chunk: Buffer) => {
-        received += chunk.length
-        if (received > MAX_BODY_BYTES && !overflow) {
-          overflow = true
-          request.unpipe(upstream)
-          upstream.destroy()
-          if (response.headersSent) response.destroy()
-          else refuse(response, 413, 'Request body too large')
-        }
-      })
-      request.pipe(upstream)
     }, () => { refuse(response, 503, 'Basalt service key unavailable') })
   })
   server.maxConnections = 32

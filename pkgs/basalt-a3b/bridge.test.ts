@@ -3,7 +3,7 @@ import { spawn } from 'node:child_process'
 import { randomBytes } from 'node:crypto'
 import { once } from 'node:events'
 import { access, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
-import { createServer, request, type IncomingHttpHeaders } from 'node:http'
+import { createServer, request, type IncomingHttpHeaders, type IncomingMessage, type ServerResponse } from 'node:http'
 import { createServer as createNetServer } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -34,7 +34,7 @@ interface Rig {
   readonly hostRuntime: string
   readonly sandboxRuntime: string
   readonly directory: string
-  respond: (seen: Seen, response: import('node:http').ServerResponse) => void
+  respond: (seen: Seen, response: ServerResponse) => void
 }
 
 // The host side runs the bridge on a Unix socket in front of a fake llama-swap; the sandbox side is
@@ -99,7 +99,7 @@ async function rig(t: TestContext): Promise<Rig> {
 async function call(port: number, options: { method: string; path: string; headers?: Record<string, string>; body?: string }): Promise<{ status: number; body: string }> {
   const outgoing = request({ host: '127.0.0.1', port, method: options.method, path: options.path, headers: options.headers })
   outgoing.end(options.body)
-  const [response] = await once(outgoing, 'response') as [import('node:http').IncomingMessage]
+  const [response] = await once(outgoing, 'response') as [IncomingMessage]
   let body = ''
   response.setEncoding('utf8')
   for await (const chunk of response) body += chunk as string
@@ -186,7 +186,7 @@ test('the bridge fails closed without a valid host key or listener', { timeout: 
   t.after(() => { bridge.close() })
   const outgoing = request({ socketPath: socket, method: 'GET', path: '/v1/models', headers: { host: '127.0.0.1:8742' } })
   outgoing.end()
-  const [response] = await once(outgoing, 'response') as [import('node:http').IncomingMessage]
+  const [response] = await once(outgoing, 'response') as [IncomingMessage]
   response.resume()
   assert.equal(response.statusCode, 502)
 })
@@ -251,4 +251,54 @@ test('one OpenCode provider works on the host with its key and in a sandbox with
   assert(requests.some(line => line.startsWith(`${ALIASES[0]} POST /v1/chat/completions`)), 'host path reached the engine')
   assert(requests.some(line => line.startsWith(`${ALIASES[1]} POST /v1/chat/completions`)), 'sandbox path reached the engine')
   await assert.rejects(access(join(sandboxRuntime, 'basalt-a3b')), { code: 'ENOENT' })
+})
+
+async function settles(stream: IncomingMessage): Promise<string> {
+  return new Promise(resolve => {
+    stream.once('end', () => { resolve('end') })
+    stream.once('error', () => { resolve('error') })
+    stream.once('close', () => { resolve(stream.complete ? 'end' : 'aborted') })
+  })
+}
+
+test('an upstream that dies mid-stream ends the client promptly and the next request succeeds', { timeout: 20000 }, async t => {
+  const state = await rig(t)
+  state.respond = (_, response) => {
+    response.writeHead(200, { 'content-type': 'text/event-stream' })
+    response.write('data: {"partial":true}\n\n', () => { setTimeout(() => response.socket?.destroy(), 50) })
+  }
+  const outgoing = request({ host: '127.0.0.1', port: state.port, method: 'POST', path: '/v1/chat/completions', headers: { 'content-type': 'application/json' } })
+  outgoing.on('error', () => {})
+  outgoing.end('{}')
+  const [response] = await once(outgoing, 'response') as [IncomingMessage]
+  assert.equal(response.statusCode, 200)
+  response.resume()
+  const started = performance.now()
+  const outcome = await Promise.race([settles(response), delay(5000, 'hung')])
+  assert.notEqual(outcome, 'hung')
+  assert.notEqual(outcome, 'end', 'a truncated stream must not look complete')
+  assert(performance.now() - started < 5000)
+
+  state.respond = (_, reply) => { reply.writeHead(200, { 'content-type': 'application/json' }); reply.end('{"ok":true}') }
+  const next = await call(state.port, { method: 'POST', path: '/v1/chat/completions', headers: { 'content-type': 'application/json' }, body: '{}' })
+  assert.equal(next.status, 200)
+  assert.equal(next.body, '{"ok":true}')
+})
+
+test('a client that leaves mid-stream stops the upstream request', { timeout: 20000 }, async t => {
+  const state = await rig(t)
+  let upstreamClosed: () => void = () => {}
+  const closed = new Promise<void>(resolve => { upstreamClosed = resolve })
+  state.respond = (_, response) => {
+    response.writeHead(200, { 'content-type': 'text/event-stream' })
+    response.write('data: {"partial":true}\n\n')
+    response.once('close', () => { upstreamClosed() })
+  }
+  const outgoing = request({ host: '127.0.0.1', port: state.port, method: 'POST', path: '/v1/chat/completions', headers: { 'content-type': 'application/json' } })
+  outgoing.on('error', () => {})
+  outgoing.end('{}')
+  const [response] = await once(outgoing, 'response') as [IncomingMessage]
+  await once(response, 'data')
+  outgoing.destroy()
+  assert.notEqual(await Promise.race([closed.then(() => 'closed'), delay(5000, 'hung')]), 'hung')
 })
