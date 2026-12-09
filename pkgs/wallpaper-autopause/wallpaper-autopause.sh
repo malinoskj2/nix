@@ -98,7 +98,12 @@ session_path="$(
 # seeded its assignments, and runs again whenever this service restarts.
 {
   socat -d -d -u "UNIX-CONNECT:$socket" - 2> >(
-    grep -q 'starting data transfer loop' && printf 'wallpaper-autopause>>connected\n'
+    while IFS= read -r notice; do
+      if [[ "$notice" == *'starting data transfer loop'* ]]; then
+        printf 'wallpaper-autopause>>connected\n'
+        break
+      fi
+    done
     cat >/dev/null
   ) &
   socat_pid=$!
