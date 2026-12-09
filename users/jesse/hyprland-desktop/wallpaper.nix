@@ -9,14 +9,14 @@ let
   tohru = config.programs.tohru;
   assignments = "${config.xdg.stateHome}/wallpaper/assignments.json";
   environment = [
-    "PATH=${tohru.package}/bin"
     "TOHRU_MANAGED_CONFIG=${config.home.sessionVariables.TOHRU_MANAGED_CONFIG}"
     "WALLPAPER_ASSIGNMENTS=${assignments}"
   ];
-  # Monitors without a playable assignment get a random video before the owner restores the rest.
-  randomizeMissing = pkgs.writeShellScript "wallpaper-randomize-missing" ''
+  # The command also finds the owner and its assignments from a terminal or a unit's bare PATH.
+  randomize = pkgs.writeShellScriptBin "wallpaper-randomize" ''
     export ${lib.concatMapStringsSep " " lib.escapeShellArg environment}
-    exec ${lib.getExe pkgs.wallpaper-randomize} --missing
+    export PATH=${tohru.package}/bin''${PATH:+:$PATH}
+    exec ${lib.getExe pkgs.wallpaper-randomize} "$@"
   '';
 in
 {
@@ -31,7 +31,7 @@ in
 
   config = lib.mkMerge [
     (lib.mkIf cfg.enable {
-      home.packages = [ pkgs.wallpaper-randomize ];
+      home.packages = [ randomize ];
 
       programs.tohru = {
         systemd.components = lib.mkOptionDefault [ "wallpaper" ];
@@ -49,7 +49,7 @@ in
       };
 
       systemd.user.services = {
-        tohru-wallpaper.Service.ExecStartPre = "-${randomizeMissing}";
+        tohru-wallpaper.Service.ExecStartPre = "-${lib.getExe randomize} --missing";
 
         wallpaper-autopause = {
           Unit = {
@@ -62,7 +62,7 @@ in
           };
           Service = {
             ExecStart = lib.getExe pkgs.wallpaper-autopause;
-            Environment = environment;
+            Environment = environment ++ [ "PATH=${tohru.package}/bin" ];
             Restart = "on-failure";
             RestartSec = 2;
           };

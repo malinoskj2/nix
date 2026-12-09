@@ -88,13 +88,19 @@ session_path="$(
 )"
 [[ -n "$session_path" ]] || exit 1
 
-apply_to_new_instance
-
 # Hyprland's events cover new mpvpaper surfaces and changes to the visible workspaces and their
 # windows, and logind's LockedHint covers locking and unlocking. A failed update is left for the
 # next event to retry rather than ending the service.
+#
+# Tohru's owner only plays assigned monitors. Once the event listener is connected, which socat
+# reports on stderr, every monitor without a playable assignment gets a random video; a monitor
+# added after that arrives as an event. This also covers a monitor that appeared after the owner
+# seeded its assignments, and runs again whenever this service restarts.
 {
-  socat -u "UNIX-CONNECT:$socket" - &
+  socat -d -d -u "UNIX-CONNECT:$socket" - 2> >(
+    grep -q 'starting data transfer loop' && printf 'wallpaper-autopause>>connected\n'
+    cat >/dev/null
+  ) &
   socat_pid=$!
   gdbus monitor --system --dest org.freedesktop.login1 --object-path "$session_path" &
   gdbus_pid=$!
@@ -104,8 +110,11 @@ apply_to_new_instance
   kill "$gdbus_pid" 2>/dev/null || true
 } | while read -r line; do
   case "$line" in
+    wallpaper-autopause\>\>connected)
+      wallpaper-randomize --missing &
+      apply_to_new_instance
+      ;;
     openlayer\>\>mpvpaper*) apply_to_new_instance ;;
-    # Tohru's owner only plays assigned monitors, so a new one gets a random video.
     monitoradded\>\>*)
       wallpaper-randomize --missing "${line#*>>}" &
       apply_pause_states || true
