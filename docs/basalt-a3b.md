@@ -93,9 +93,9 @@ the same `gpu-run` path as a host request.
 A sandbox started before the socket keeps working once it starts, since the
 launcher creates the directory.
 
-`checks.x86_64-linux.basalt-a3b` runs OpenCode without a key file through
-`socat` and the bridge to a fixture listener, and checks the refused routes and
-headers. The launcher test checks the read-only mount.
+`checks.x86_64-linux.basalt-a3b` runs the same provider through the real
+llama-swap twice, on the host path with the key and on the sandbox path without
+it through `socat` and the bridge, and checks the refused routes and headers. The launcher test checks the read-only mount.
 
 ## Linux memory policy
 

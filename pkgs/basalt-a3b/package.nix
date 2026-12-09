@@ -44,6 +44,7 @@ let
       ./opencode.json
       ./lifecycle.test.ts
       ./fake-engine.fixture.ts
+      ./opencode-engine.fixture.ts
       ../gpu-scheduler/admission.ts
       ../gpu-scheduler/linux.ts
       ../gpu-scheduler/supervise.ts

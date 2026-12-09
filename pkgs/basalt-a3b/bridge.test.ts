@@ -2,16 +2,17 @@ import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
 import { randomBytes } from 'node:crypto'
 import { once } from 'node:events'
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { access, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { createServer, request, type IncomingHttpHeaders } from 'node:http'
 import { createServer as createNetServer } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test, type TestContext } from 'node:test'
 import { setTimeout as delay } from 'node:timers/promises'
+import { fileURLToPath } from 'node:url'
 import { createBridge } from './bridge.ts'
 import { serviceKey } from './key.ts'
-import { ALIASES } from './profile.ts'
+import { ALIASES, proxyConfig } from './profile.ts'
 import { markerProof } from './opencode-proof.ts'
 
 async function freePort(): Promise<number> {
@@ -188,4 +189,66 @@ test('the bridge fails closed without a valid host key or listener', { timeout: 
   const [response] = await once(outgoing, 'response') as [import('node:http').IncomingMessage]
   response.resume()
   assert.equal(response.statusCode, 502)
+})
+
+test('one OpenCode provider works on the host with its key and in a sandbox without it, through the real llama-swap', { timeout: 90000 }, async t => {
+  const directory = await mkdtemp(join(tmpdir(), 'a3b-both-'))
+  t.after(() => rm(directory, { recursive: true, force: true }))
+  const hostRuntime = join(directory, 'host-run')
+  const sandboxRuntime = join(directory, 'sandbox-run')
+  const workspace = join(directory, 'workspace')
+  for (const path of [hostRuntime, sandboxRuntime, workspace]) await mkdir(path, { mode: 0o700 })
+  const key = await serviceKey(hostRuntime, true)
+  const marker = randomBytes(12).toString('hex')
+  const file = join(workspace, 'marker.txt')
+  await writeFile(file, marker)
+  const log = join(directory, 'engine.log')
+  await writeFile(log, '')
+  const listenerPort = await freePort()
+  const config = join(directory, 'proxy.json')
+  await writeFile(config, JSON.stringify(proxyConfig(
+    [process.execPath, fileURLToPath(new URL('./opencode-engine.fixture.ts', import.meta.url)), log, file, marker], key, 30)))
+  const proxy = spawn('llama-swap', ['-config', config, '-listen', `127.0.0.1:${String(listenerPort)}`], { stdio: 'ignore' })
+  const proxyExit = once(proxy, 'exit')
+  t.after(async () => { proxy.kill('SIGTERM'); await proxyExit })
+
+  const sandboxPort = await freePort()
+  const socket = join(directory, 'http.sock')
+  const bridge = createBridge({ runtime: hostRuntime, upstreamPort: listenerPort, clientPort: sandboxPort })
+  bridge.listen(socket)
+  await once(bridge, 'listening')
+  t.after(() => { bridge.closeAllConnections(); bridge.close() })
+  const forwarder = spawn('socat', [`TCP-LISTEN:${String(sandboxPort)},bind=127.0.0.1,fork,reuseaddr`, `UNIX-CONNECT:${socket}`], { stdio: 'ignore' })
+  const forwarderExit = once(forwarder, 'exit')
+  t.after(async () => { forwarder.kill('SIGTERM'); await forwarderExit })
+
+  for (const port of [listenerPort, sandboxPort]) {
+    for (let attempt = 0; ; attempt++) {
+      try {
+        await call(port, { method: 'GET', path: '/v1/models', headers: { authorization: `Bearer ${key}` } })
+        break
+      } catch (error) {
+        if (attempt > 100) throw error
+        await delay(100)
+      }
+    }
+  }
+  assert.equal((await call(listenerPort, { method: 'GET', path: '/v1/models' })).status, 401)
+
+  const template = await readFile(new URL('./opencode.json', import.meta.url), 'utf8')
+  const paths = [
+    { name: 'host', port: listenerPort, runtime: hostRuntime },
+    { name: 'sandbox', port: sandboxPort, runtime: sandboxRuntime },
+  ]
+  for (const [index, path] of paths.entries()) {
+    const alias = ALIASES[index % ALIASES.length] ?? ALIASES[0]
+    await markerProof({
+      directory: workspace, provider: template.replace('127.0.0.1:8742', `127.0.0.1:${String(path.port)}`), alias, markerPath: file, marker,
+      env: { ...process.env, XDG_RUNTIME_DIR: path.runtime }, signal: AbortSignal.timeout(40000), artifact: join(directory, `${path.name}-events`),
+    })
+  }
+  const requests = (await readFile(log, 'utf8')).trim().split('\n')
+  assert(requests.some(line => line.startsWith(`${ALIASES[0]} POST /v1/chat/completions`)), 'host path reached the engine')
+  assert(requests.some(line => line.startsWith(`${ALIASES[1]} POST /v1/chat/completions`)), 'sandbox path reached the engine')
+  await assert.rejects(access(join(sandboxRuntime, 'basalt-a3b')), { code: 'ENOENT' })
 })
