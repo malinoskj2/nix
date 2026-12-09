@@ -26,7 +26,9 @@ case "$1 $2" in
   "worktree ps") printf '{"result":{"worktrees":[{"path":"%s/elma","status":"idle","agents":[]},{"path":"%s/ghost","status":"idle","agents":[]}]}}' "$BOTS" "$BOTS" ;;
   "bot list") echo '{"result":{"bots":[{"name":"Elma"},{"name":"Kanna"}]}}' ;;
   "orchestration worker-list") if [ -f "$FIXTURE/workers.json" ]; then cat "$FIXTURE/workers.json"; else echo '{"ok":true,"result":{"workers":[]}}'; fi ;;
-  "orchestration send") shift 2; printf '%s\\n' "$@" >"$LOG/send" ;;
+  "orchestration send")
+    if [ -f "$FIXTURE/send-fails" ]; then printf 'error: No open item to record this status on,\\nso nothing was sent.\\n' >&2; exit 1; fi
+    shift 2; printf '%s\\n' "$@" >"$LOG/send" ;;
 esac
 `,
   ip: "#!/bin/sh\necho '1.1.1.1 via 192.0.2.1 dev eth0 src 192.0.2.10 uid 1000'\n",
@@ -108,7 +110,7 @@ const codexSandbox = [
   "100 50 docker-init /sbin/docker-init -- agent-sandbox-entrypoint codex",
   "101 100 codex bash codex",
   "102 101 .codex-wrapped codex resume",
-  "103 102 codex-code-mode /nix/store/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb-codex-0.171.0/bin/codex-code-mode",
+  "103 102 codex-code-mode /nix/store/2vxifv3ljvk942xzmlbxzzj3bm0gwcpp-codex-0.171.0/bin/codex-code-mode-host --listen grpc+stdio://",
   "104 101 socat socat TCP-LISTEN:3128,bind=127.0.0.1,fork,reuseaddr UNIX-CONNECT:/run/agent-egress/proxy.sock",
 ];
 const backgroundJob = ["150 101 zsh zsh -c npm run dev", "151 150 node node server.js"];
@@ -251,6 +253,7 @@ for (const [what, extra] of [
   ["a non-shell server child under Codex", ["110 101 node node server.js"]],
   ["a server under the Codex runtime wrapper", ["110 102 node node server.js"]],
   ["an exec-replaced shell under the Codex runtime", ["110 102 pnpm pnpm dev"]],
+  ["a code-mode name with another invocation", ["110 102 codex-code-mode /tmp/codex-code-mode-host --listen grpc://0.0.0.0:9000"]],
 ] as const) {
   test(`${what} still gets the notice`, async (t) => {
     const fixture = await createFixture(t);
@@ -304,3 +307,13 @@ for (const table of ["tcp", "tcp6"]) {
     assert.match(stdout, /notified elma/);
   });
 }
+
+test("a refused send logs Orca's error", async (t) => {
+  const fixture = await createFixture(t);
+  await writeFile(join(fixture.root, "send-fails"), "");
+  const { stdout } = await refresh(fixture);
+  assert.match(
+    stdout,
+    /notify elma failed \(orca orchestration send: error: No open item to record this status on, so nothing was sent\. ?\)/,
+  );
+});

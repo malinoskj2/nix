@@ -88,7 +88,7 @@ block_free() {
 # only if they are free then, so the mail names them only once the stopped sandbox has let
 # go of every one, and leaves the session's AGENT_PREVIEW_URL_* as the final word.
 notify() {
-  local bot=$1 name base port urls body free=
+  local bot=$1 name base port urls body free='' sent
   if [[ -z $bot_names ]]; then
     bot_names=$("$orca" bot list --json 2>/dev/null | jq -r '.result.bots[].name' 2>/dev/null) || bot_names=
   fi
@@ -116,11 +116,12 @@ $urls"
   else
     body+=" Your usual preview ports weren't free yet, so the new session may have others: use AGENT_PREVIEW_URL_* there."
   fi
-  if "$orca" orchestration send --to "bot:$name" --type status \
-    --subject 'Sandbox restarted' --body "$body" >/dev/null 2>&1; then
+  if sent=$("$orca" orchestration send --to "bot:$name" --type status \
+    --subject 'Sandbox restarted' --body "$body" 2>&1); then
     echo "notified $bot"
   else
-    echo "notify $bot failed (orca orchestration send)"
+    sent=$(tr -s '[:space:][:cntrl:]' ' ' <<<"$sent")
+    echo "notify $bot failed (orca orchestration send: ${sent:0:400})"
   fi
 }
 
@@ -143,7 +144,7 @@ agent_service() {
       ;;
     pipewire | pipewire-pulse) [[ $args =~ ^${bin}$comm$ ]] && echo audio ;;
     wireplumber) [[ $args =~ ^${bin}wireplumber\ --profile\ sandbox$ ]] && echo audio ;;
-    codex-code-mode) [[ $args =~ ^${bin}codex-code-mode( |$) ]] && echo mcp ;;
+    codex-code-mode) [[ $args =~ ^${store}codex-[^/\ ]+/bin/codex-code-mode-host(\ --(listen|otel-trace-listen|otel-trace-exporter)\ [^\ ]+)*$ ]] && echo mcp ;;
     .arxiv-mcp-serv) [[ $args =~ ^${store}python3-[^/\ ]+/bin/python3\.[0-9]+\ ${store}arxiv-mcp-server-[^/\ ]+/bin/\.arxiv-mcp-server-wrapped( |$) ]] && echo mcp ;;
     *craft-cli) [[ $args =~ ^${store}([a-z]+craft)-[^/\ ]+/bin/([a-z]+craft)-cli\ mcp( |$) && ${BASH_REMATCH[1]} == "${BASH_REMATCH[2]}" ]] && echo mcp ;;
     node | MainThread) [[ $args =~ ^${store}nodejs-[^/\ ]+/bin/node\ ${store}playwright-mcp-[^/\ ]+/ ]] && echo browser ;;
