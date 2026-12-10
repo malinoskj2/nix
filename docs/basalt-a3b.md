@@ -64,6 +64,25 @@ The backend enables `image-remote-only` with no file or URL allowlist.
 Media must use inline data URLs. Local paths, `file://` URLs, and arbitrary
 HTTP media URLs are refused even when the proxy forwards a loopback request.
 
+## Host RAM
+
+With `ple-io ram`, Basalt 0.7.2 copies the 20.27 GiB n-gram (PLE) table into
+anonymous memory and registers it with `cudaHostRegister`, so the GPU driver
+page-locks it ("page-locked by the GPU driver" in the engine log). The 2 GiB
+resident expert complement and the 0.6 GiB checkpoint pool are page-locked
+the same way, on both uncensored aliases. While the RAM alias is loaded the
+engine holds about 28 GiB of RSS, of which about 23 GiB can't be swapped or
+reclaimed. It all goes when llama-swap unloads the engine: on an alias
+switch, a manual unload, or after 900 idle seconds.
+
+The driver's pins aren't charged to `RLIMIT_MEMLOCK`, so the unit keeps the
+user manager's default `LimitMEMLOCK` (8 MiB). Raising it would neither lock
+more of the table nor bound the pinned RAM. Basalt 0.7.1 locked the table with
+`mlock` instead, which failed under that limit ("PLE table lock incomplete")
+and left the table swappable. Measured on `home` through each build's
+`basalt-a3b load` behind a private llama-swap, a `MADV_PAGEOUT` of 1 GiB of
+the table moved exactly 1 GiB to swap under 0.7.1 and nothing under 0.7.2.
+
 ## Speed
 
 Measured on `home`'s RTX 5090 through each build's `basalt-a3b load` behind a
@@ -244,6 +263,6 @@ The initial live run at `b93a07bb` exercised inference, aliases, memory, and
 cleanup, but its OpenCode tool proof was incomplete because a relative read
 failed before broader searches. It must be rerun with the restricted client.
 Real image and video inference checks are N/A for that run; CPU policy tests
-do not establish real media support. The RAM mode also logged an incomplete
-PLE table lock (`mlock` failed). That latency concern remains documented for
-follow-up; this verifier correction changes no model, memory, or unit settings.
+do not establish real media support. Its RAM mode, on Basalt 0.7.1, also
+logged an incomplete PLE table lock; 0.7.2 pins the table through the GPU
+driver instead (see [Host RAM](#host-ram)).
