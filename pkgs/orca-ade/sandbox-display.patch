@@ -1,5 +1,5 @@
 diff --git a/src/main/native-chat/agent-session-wire/acquisition/structured-agent-session-acquisition.ts b/src/main/native-chat/agent-session-wire/acquisition/structured-agent-session-acquisition.ts
-index 4c21e7e2..e68036f4 100644
+index 0769234b7..2e697a322 100644
 --- a/src/main/native-chat/agent-session-wire/acquisition/structured-agent-session-acquisition.ts
 +++ b/src/main/native-chat/agent-session-wire/acquisition/structured-agent-session-acquisition.ts
 @@ -21,6 +21,7 @@ import type { AttachFlowInput } from './structured-agent-session-attach-flow'
@@ -10,7 +10,7 @@ index 4c21e7e2..e68036f4 100644
  import { LOCAL_EXECUTION_HOST_ID } from '../../../../shared/execution-host/execution-host'
  
  /** Runtime labels identify the holder, not process identity. */
-@@ -114,6 +115,7 @@ export async function acquireOwner(
+@@ -115,6 +116,7 @@ export async function acquireOwner(
        record.location.wslDistro === null
      ) {
        noteAgentProcessChat(acquired.process.pid, record.sessionId)
@@ -20,7 +20,7 @@ index 4c21e7e2..e68036f4 100644
      const proved = await input.store.proveOwner({
 diff --git a/src/main/nix-sandbox-display/nix-sandbox-display-chats.ts b/src/main/nix-sandbox-display/nix-sandbox-display-chats.ts
 new file mode 100644
-index 00000000..17e0e7e3
+index 000000000..17e0e7e33
 --- /dev/null
 +++ b/src/main/nix-sandbox-display/nix-sandbox-display-chats.ts
 @@ -0,0 +1,10 @@
@@ -36,7 +36,7 @@ index 00000000..17e0e7e3
 +}
 diff --git a/src/main/nix-sandbox-display/nix-sandbox-display-ipc.ts b/src/main/nix-sandbox-display/nix-sandbox-display-ipc.ts
 new file mode 100644
-index 00000000..c47b3793
+index 000000000..c47b3793b
 --- /dev/null
 +++ b/src/main/nix-sandbox-display/nix-sandbox-display-ipc.ts
 @@ -0,0 +1,78 @@
@@ -120,7 +120,7 @@ index 00000000..c47b3793
 +}
 diff --git a/src/main/nix-sandbox-display/nix-sandbox-display-monitor.ts b/src/main/nix-sandbox-display/nix-sandbox-display-monitor.ts
 new file mode 100644
-index 00000000..620c827c
+index 000000000..620c827ce
 --- /dev/null
 +++ b/src/main/nix-sandbox-display/nix-sandbox-display-monitor.ts
 @@ -0,0 +1,153 @@
@@ -279,7 +279,7 @@ index 00000000..620c827c
 +}
 diff --git a/src/main/nix-sandbox-display/nix-sandbox-display-server.ts b/src/main/nix-sandbox-display/nix-sandbox-display-server.ts
 new file mode 100644
-index 00000000..0bfc5291
+index 000000000..0bfc52915
 --- /dev/null
 +++ b/src/main/nix-sandbox-display/nix-sandbox-display-server.ts
 @@ -0,0 +1,256 @@
@@ -541,7 +541,7 @@ index 00000000..0bfc5291
 +}
 diff --git a/src/main/nix-sandbox-display/nix-sandbox-display.test.ts b/src/main/nix-sandbox-display/nix-sandbox-display.test.ts
 new file mode 100644
-index 00000000..293b289a
+index 000000000..e4bcb3d4b
 --- /dev/null
 +++ b/src/main/nix-sandbox-display/nix-sandbox-display.test.ts
 @@ -0,0 +1,244 @@
@@ -790,7 +790,7 @@ index 00000000..293b289a
 +  })
 +})
 diff --git a/src/main/startup/main-process-ipc-bootstrap.ts b/src/main/startup/main-process-ipc-bootstrap.ts
-index 9180324b..fc431ff5 100644
+index 9180324b0..fc431ff5b 100644
 --- a/src/main/startup/main-process-ipc-bootstrap.ts
 +++ b/src/main/startup/main-process-ipc-bootstrap.ts
 @@ -7,6 +7,7 @@ import {
@@ -810,10 +810,10 @@ index 9180324b..fc431ff5 100644
      await Promise.all([
        state.firstWindowStartupServicesReady,
 diff --git a/src/preload/api-types.ts b/src/preload/api-types.ts
-index 7c62cd19..01233864 100644
+index a0bd006b4..9f4b43ec1 100644
 --- a/src/preload/api-types.ts
 +++ b/src/preload/api-types.ts
-@@ -83,6 +83,7 @@ import type { UiCommandEventApi } from './api/window-ui/ui-command-event-api'
+@@ -86,6 +86,7 @@ import type { HistorySwipeUiApi } from './api/window-ui/ui-history-swipe-api'
  import type { StartupDraftUiApi } from './api/window-ui/ui-startup-draft-api'
  import type { UiWindowApi } from './api/window-ui/ui-window-api'
  import type { BotLinkEventApi } from './api/bot-link-event-api'
@@ -821,18 +821,18 @@ index 7c62cd19..01233864 100644
  import type { UpdaterApi } from './api/updater/updater-api'
  import type { WorkspaceCleanupApi, WorkspaceSpaceApi } from './api/workspaces/workspace-cleanup-api'
  import type {
-@@ -153,6 +154,8 @@ export type PreloadApi = {
+@@ -156,6 +157,8 @@ export type PreloadApi = {
    computerUsePermissions: ComputerUsePermissionsApi
    shell: ShellApi
    botChanges: BotChangesApi
 +  /** Desktop on Linux only: agent sandboxes' displays. */
 +  nixSandboxDisplay?: NixSandboxDisplayApi
    googleSetup: GoogleSetupApi
-   slackHandOff: SlackHandOffApi
-   avatarGeneration: AvatarGenerationApi
+   /** Desktop only: catches local loopback OAuth redirects and relays them to remote hosts. */
+   oauthLoopback?: OauthLoopbackApi
 diff --git a/src/preload/api/nix-sandbox-display-bridge.ts b/src/preload/api/nix-sandbox-display-bridge.ts
 new file mode 100644
-index 00000000..7487a6d3
+index 000000000..7487a6d3e
 --- /dev/null
 +++ b/src/preload/api/nix-sandbox-display-bridge.ts
 @@ -0,0 +1,27 @@
@@ -864,28 +864,28 @@ index 00000000..7487a6d3
 +  url: (name) => ipcRenderer.invoke(NIX_SANDBOX_DISPLAY_CHANNELS.url, name)
 +} satisfies NonNullable<PreloadApi['nixSandboxDisplay']>
 diff --git a/src/preload/index.ts b/src/preload/index.ts
-index e5eb6b5f..185aa53f 100644
+index a806cc00a..a040a0115 100644
 --- a/src/preload/index.ts
 +++ b/src/preload/index.ts
-@@ -57,6 +57,7 @@ import { developerPermissionsApi } from './api/desktop-permissions/developer-per
+@@ -58,6 +58,7 @@ import { developerPermissionsApi } from './api/desktop-permissions/developer-per
  import { computerUsePermissionsApi } from './api/desktop-permissions/computer-use-permissions-bridge'
  import { shellApi } from './api/terminal/shell-bridge'
  import { botChangesApi } from './api/bot-changes-bridge'
 +import { nixSandboxDisplayApi } from './api/nix-sandbox-display-bridge'
  import { googleSetupApi } from './api/google-setup-bridge'
+ import { oauthLoopbackApi } from './api/oauth-loopback-bridge'
  import { slackHandOffApi } from './api/slack-hand-off-bridge'
- import { avatarGenerationApi } from './api/avatar-generation-bridge'
-@@ -175,6 +176,7 @@ const api = {
+@@ -178,6 +179,7 @@ const api = {
    computerUsePermissions: computerUsePermissionsApi,
    shell: shellApi,
    botChanges: botChangesApi,
 +  nixSandboxDisplay: nixSandboxDisplayApi,
    googleSetup: googleSetupApi,
+   oauthLoopback: oauthLoopbackApi,
    slackHandOff: slackHandOffApi,
-   avatarGeneration: avatarGenerationApi,
 diff --git a/src/renderer/src/components/NixSandboxDisplay.test.tsx b/src/renderer/src/components/NixSandboxDisplay.test.tsx
 new file mode 100644
-index 00000000..b3fd9fd8
+index 000000000..b3fd9fd85
 --- /dev/null
 +++ b/src/renderer/src/components/NixSandboxDisplay.test.tsx
 @@ -0,0 +1,156 @@
@@ -1047,7 +1047,7 @@ index 00000000..b3fd9fd8
 +})
 diff --git a/src/renderer/src/components/NixSandboxDisplayBadge.tsx b/src/renderer/src/components/NixSandboxDisplayBadge.tsx
 new file mode 100644
-index 00000000..c136e084
+index 000000000..c136e084c
 --- /dev/null
 +++ b/src/renderer/src/components/NixSandboxDisplayBadge.tsx
 @@ -0,0 +1,52 @@
@@ -1105,7 +1105,7 @@ index 00000000..c136e084
 +}
 diff --git a/src/renderer/src/components/NixSandboxDisplayMenuItems.tsx b/src/renderer/src/components/NixSandboxDisplayMenuItems.tsx
 new file mode 100644
-index 00000000..3cccc7ff
+index 000000000..3cccc7ff1
 --- /dev/null
 +++ b/src/renderer/src/components/NixSandboxDisplayMenuItems.tsx
 @@ -0,0 +1,78 @@
@@ -1188,7 +1188,7 @@ index 00000000..3cccc7ff
 +  ))
 +}
 diff --git a/src/renderer/src/components/StructuredSessionSandboxBadge.tsx b/src/renderer/src/components/StructuredSessionSandboxBadge.tsx
-index 78020580..25a247e0 100644
+index 780205804..25a247e05 100644
 --- a/src/renderer/src/components/StructuredSessionSandboxBadge.tsx
 +++ b/src/renderer/src/components/StructuredSessionSandboxBadge.tsx
 @@ -7,6 +7,7 @@ import {
@@ -1225,7 +1225,7 @@ index 78020580..25a247e0 100644
    )
  }
 diff --git a/src/renderer/src/components/TerminalContainerBadge.tsx b/src/renderer/src/components/TerminalContainerBadge.tsx
-index da48ec3a..5485eae7 100644
+index da48ec3a0..5485eae76 100644
 --- a/src/renderer/src/components/TerminalContainerBadge.tsx
 +++ b/src/renderer/src/components/TerminalContainerBadge.tsx
 @@ -7,6 +7,7 @@ import { parsePaneKey } from '../../../shared/workspace-layout/stable-pane-id'
@@ -1305,10 +1305,10 @@ index da48ec3a..5485eae7 100644
      useShallow((state) => ptyIds.map((id) => (id ? (state.reports[id]?.name ?? null) : null)))
    )
 diff --git a/src/renderer/src/components/sidebar/workspace-actions/context-menu/WorktreeContextMenuPopup.tsx b/src/renderer/src/components/sidebar/workspace-actions/context-menu/WorktreeContextMenuPopup.tsx
-index 398abeb4..76e8705b 100644
+index 001de1fb6..2670ffd3c 100644
 --- a/src/renderer/src/components/sidebar/workspace-actions/context-menu/WorktreeContextMenuPopup.tsx
 +++ b/src/renderer/src/components/sidebar/workspace-actions/context-menu/WorktreeContextMenuPopup.tsx
-@@ -28,6 +28,7 @@ import {
+@@ -27,6 +27,7 @@ import {
  } from './WorktreeContextMenuSubMenus'
  import { shouldRevealWorktreeDeveloperMenu } from './worktree-context-menu-policy'
  import { WorktreeHandToBotMenuItem } from '@/components/bots/hand-to-bot/WorktreeHandToBotMenuItem'
@@ -1316,7 +1316,7 @@ index 398abeb4..76e8705b 100644
  import {
    shouldShowWorktreeContextMenuDeleteShortcut,
    useWorktreeContextMenuDeleteShortcut
-@@ -164,6 +165,7 @@ export function WorktreeContextMenuPopup({
+@@ -163,6 +164,7 @@ export function WorktreeContextMenuPopup({
            {!isMultiContext && (
              <WorktreeNotificationMuteMenuItem worktreeId={worktree.id} disabled={isDeleting} />
            )}
@@ -1325,18 +1325,18 @@ index 398abeb4..76e8705b 100644
              <>
                <WorktreeContextMenuDeleteItems model={model} />
 diff --git a/src/renderer/src/components/tab-bar/terminal-tabs/SortableTabContextMenu.tsx b/src/renderer/src/components/tab-bar/terminal-tabs/SortableTabContextMenu.tsx
-index 4acbba72..0dd89121 100644
+index 7cef46e65..84f432524 100644
 --- a/src/renderer/src/components/tab-bar/terminal-tabs/SortableTabContextMenu.tsx
 +++ b/src/renderer/src/components/tab-bar/terminal-tabs/SortableTabContextMenu.tsx
-@@ -16,6 +16,7 @@ import type { NativeChatTabSession } from '../session-actions/tab-session-histor
- import { CopyTabIdMenuItem } from '../pane-actions/CopyTabIdMenuItem'
+@@ -16,6 +16,7 @@ import { CopyTabIdMenuItem } from '../pane-actions/CopyTabIdMenuItem'
  import { useAllowAutoClose } from './use-allow-auto-close'
  import { CloseSplitPaneMenuItem } from '../pane-actions/CloseSplitPaneMenuItem'
+ import { TabColorPickerRow } from './TabColorPickerRow'
 +import { TabSandboxDisplayMenuItems } from '@/components/NixSandboxDisplayMenuItems'
  
- const TAB_COLORS = [
-   {
-@@ -217,6 +218,11 @@ export function SortableTabContextMenu({
+ type SortableTabContextMenuProps = {
+   tab: Pick<TerminalTab, 'id' | 'worktreeId' | 'color'>
+@@ -151,6 +152,11 @@ export function SortableTabContextMenu({
            {t('components.tab.bar.SortableTabContextMenu.allowAutoClose', 'Allow Auto-Close')}
          </ContextMenuItem>
        ) : null}
@@ -1350,7 +1350,7 @@ index 4acbba72..0dd89121 100644
          reference={{
 diff --git a/src/renderer/src/lib/nix-sandbox-display-open.test.ts b/src/renderer/src/lib/nix-sandbox-display-open.test.ts
 new file mode 100644
-index 00000000..35f771bc
+index 000000000..35f771bcf
 --- /dev/null
 +++ b/src/renderer/src/lib/nix-sandbox-display-open.test.ts
 @@ -0,0 +1,42 @@
@@ -1398,7 +1398,7 @@ index 00000000..35f771bc
 +})
 diff --git a/src/renderer/src/lib/nix-sandbox-display-open.ts b/src/renderer/src/lib/nix-sandbox-display-open.ts
 new file mode 100644
-index 00000000..232b35ad
+index 000000000..232b35ad2
 --- /dev/null
 +++ b/src/renderer/src/lib/nix-sandbox-display-open.ts
 @@ -0,0 +1,19 @@
@@ -1423,7 +1423,7 @@ index 00000000..232b35ad
 +}
 diff --git a/src/renderer/src/lib/nix-sandbox-display-state.ts b/src/renderer/src/lib/nix-sandbox-display-state.ts
 new file mode 100644
-index 00000000..b7b72f92
+index 000000000..b7b72f923
 --- /dev/null
 +++ b/src/renderer/src/lib/nix-sandbox-display-state.ts
 @@ -0,0 +1,34 @@
@@ -1463,7 +1463,7 @@ index 00000000..b7b72f92
 +}
 diff --git a/src/shared/nix-sandbox-display.ts b/src/shared/nix-sandbox-display.ts
 new file mode 100644
-index 00000000..d23886b3
+index 000000000..d23886b39
 --- /dev/null
 +++ b/src/shared/nix-sandbox-display.ts
 @@ -0,0 +1,20 @@

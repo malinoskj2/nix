@@ -1,8 +1,8 @@
 diff --git a/src/main/bots/bot-preamble.ts b/src/main/bots/bot-preamble.ts
-index c0ce70592..e2a2ec80f 100644
+index 1b253c2e9..df8cc1ea7 100644
 --- a/src/main/bots/bot-preamble.ts
 +++ b/src/main/bots/bot-preamble.ts
-@@ -19,7 +19,7 @@ export const BOT_ORCA_CLI = process.platform === 'win32' ? 'orca' : ORCA_CLI_SHE
+@@ -29,7 +29,7 @@ const BOT_SCRATCH_FOLDER =
  // Which command does which job, ahead of SOUL.md and MEMORY.md so a remembered listing never outranks it.
  // Workflow only: the soul owns style.
  const BOT_TOOLS = [

@@ -1,5 +1,5 @@
 diff --git a/src/cli/bots/bot-handler-groups.ts b/src/cli/bots/bot-handler-groups.ts
-index 6fad7d846..b1948755e 100644
+index 8c425ffb0..04a8e625d 100644
 --- a/src/cli/bots/bot-handler-groups.ts
 +++ b/src/cli/bots/bot-handler-groups.ts
 @@ -9,6 +9,7 @@ export const BOT_HANDLER_GROUPS: HandlerGroup[] = [
@@ -11,7 +11,7 @@ index 6fad7d846..b1948755e 100644
        'bot new-chat',
        'bot memory forget'
 diff --git a/src/cli/bots/bot.ts b/src/cli/bots/bot.ts
-index ad631b0bc..78597ac10 100644
+index 310c59de8..b938b0dca 100644
 --- a/src/cli/bots/bot.ts
 +++ b/src/cli/bots/bot.ts
 @@ -84,6 +84,19 @@ export async function findBot(
@@ -35,7 +35,7 @@ index ad631b0bc..78597ac10 100644
      const result = await callBots(client, 'bots.voice.ready', {
        chat: getOptionalStringFlag(flags, 'chat'),
 diff --git a/src/cli/specs/bot.ts b/src/cli/specs/bot.ts
-index 12f032d1c..0d109413a 100644
+index 552110a04..627376aec 100644
 --- a/src/cli/specs/bot.ts
 +++ b/src/cli/specs/bot.ts
 @@ -10,6 +10,10 @@ import { SLACK_MARKDOWN, SLACK_MENTION, TEXT_FILE } from './slack'
@@ -639,7 +639,7 @@ index 000000000..d9963425e
 +})
 diff --git a/src/main/runtime/rpc/methods/bots-voice-side.ts b/src/main/runtime/rpc/methods/bots-voice-side.ts
 new file mode 100644
-index 000000000..47ce583cf
+index 000000000..62ae617be
 --- /dev/null
 +++ b/src/main/runtime/rpc/methods/bots-voice-side.ts
 @@ -0,0 +1,55 @@
@@ -649,11 +649,11 @@ index 000000000..47ce583cf
 +import { SIDE_VOICE_SOURCE } from '../../../../shared/bots/bot-voice-methods'
 +import { botChatTakingMail } from './bots-chats'
 +import { chatThatTookIt } from '../../../bots/bot-automation-sessions'
-+import { defineMethod, InvalidArgumentError } from '../core'
++import { defineMethod, InvalidArgumentError, notShared } from '../core'
 +
 +export const BOT_VOICE_SIDE_METHOD = defineMethod({
 +  name: 'bots.voice.side',
-+  permission: 'workspace',
++  ...notShared('workspace'),
 +  params: BotVoiceSide,
 +  handler: async (params, context) => {
 +    if (
@@ -699,15 +699,16 @@ index 000000000..47ce583cf
 +  }
 +})
 diff --git a/src/main/runtime/rpc/methods/bots.ts b/src/main/runtime/rpc/methods/bots.ts
-index 15a852763..2930ed6e4 100644
+index f10231476..2408632f9 100644
 --- a/src/main/runtime/rpc/methods/bots.ts
 +++ b/src/main/runtime/rpc/methods/bots.ts
-@@ -1,3 +1,4 @@
+@@ -1,4 +1,5 @@
+ import { SHARE_BY_BOT, SHARE_SCOPED } from '../../../../shared/bots/bot-share-rpc-methods'
 +import { BOT_VOICE_SIDE_METHOD } from './bots-voice-side'
  import { BOT_DESKTOP_CHAT_METHOD } from './bots-desktop-chat'
  import {
    BotActivityRead,
-@@ -107,6 +108,7 @@ async function newHomeChat(params: BotChatResetParams, context: RpcContext) {
+@@ -69,6 +70,7 @@ async function newHomeChat(params: BotChatResetParams, context: RpcContext) {
  export const BOT_METHODS = [
    ...BOT_VOICE_METHODS,
    BOT_DESKTOP_CHAT_METHOD,
@@ -728,14 +729,13 @@ index 3eca2ddc3..a96b49934 100644
    '%s resolves injected identity and never trusts a declared session parameter',
    (method) => {
      const request = {
-diff --git a/src/shared/agent-session/view/structured-agent-session-queued-cards.test.ts b/src/shared/agent-session/view/structured-agent-session-queued-cards.test.ts
+diff --git a/src/shared/agent-session/view/nix-queued-cards-side-voice.test.ts b/src/shared/agent-session/view/nix-queued-cards-side-voice.test.ts
 new file mode 100644
-index 000000000..8d48efa5a
+index 000000000..983d1f3f5
 --- /dev/null
-+++ b/src/shared/agent-session/view/structured-agent-session-queued-cards.test.ts
-@@ -0,0 +1,164 @@
-+import { describe, expect, it } from 'vitest'
-+import type { AgentJournalSubmission } from '../journal/agent-session-journal-types'
++++ b/src/shared/agent-session/view/nix-queued-cards-side-voice.test.ts
+@@ -0,0 +1,46 @@
++import { expect, it } from 'vitest'
 +import {
 +  QUEUED_MESSAGE_PAUSED_SEND_FAILED,
 +  type AgentSessionQueuedMessage
@@ -759,147 +759,30 @@ index 000000000..8d48efa5a
 +  }
 +}
 +
-+function submission(
-+  clientMessageId: string,
-+  dispatchState: AgentJournalSubmission['dispatchState'] = 'pending',
-+  queuedMessageId?: string
-+): AgentJournalSubmission {
-+  return {
-+    clientMessageId,
-+    fence: 1,
-+    payloadFingerprint: 'fingerprint',
-+    dispatchState,
-+    providerItemId: null,
-+    reason: null,
-+    submittedAt: 1,
-+    resolvedAt: null,
-+    ...(queuedMessageId !== undefined ? { queuedMessageId } : {})
-+  }
-+}
-+
-+function handOff(
-+  draftId: string,
-+  dispatchState: AgentJournalSubmission['dispatchState'] = 'pending',
-+  id = `${draftId}-hand-off`
-+): AgentJournalSubmission {
-+  return submission(id, dispatchState, draftId)
-+}
-+
-+const IDLE = {}
-+
-+describe('queued message cards', () => {
-+  it('requeued and drained again under a fresh id, the card and the bubble never show together', () => {
-+    // A multi-page catch-up: the new hand-off's bubble arrives before the list that drops the card.
-+    const cards = projectQueuedMessageCards(
-+      [draft('requeued', 1)],
-+      [handOff('requeued', 'rejected', 'first'), handOff('requeued', 'pending', 'second')],
-+      IDLE
-+    )
-+    expect(cards).toEqual([])
-+  })
-+
-+  it('hides a waiting card only by the link, never by a submission id that equals the draft id', () => {
-+    const cards = projectQueuedMessageCards(
-+      [
-+        draft('consumed', 1),
-+        draft('kept', 2),
-+        draft('refused', 3, { state: 'returned', returnedReason: null })
-+      ],
-+      [handOff('consumed'), submission('kept'), handOff('refused', 'rejected')],
-+      IDLE
-+    )
-+    expect(cards.map((card) => card.messageId)).toEqual(['kept', 'refused'])
-+  })
-+
-+  it('marks a command card, which the chord never steers', () => {
-+    const compact: AgentSessionQueuedMessage = {
-+      ...draft('c', 2),
-+      body: {
-+        kind: 'message',
-+        role: 'user',
-+        blocks: [{ type: 'text', text: '/compact' }],
-+        command: { name: 'compact' }
-+      }
-+    }
-+    const cards = projectQueuedMessageCards([draft('a', 1), compact], [], IDLE)
-+    expect(cards.map((card) => [card.text, card.command ?? false])).toEqual([
-+      ['text of a', false],
-+      ['/compact', true]
-+    ])
-+    // A command at the head steers nothing, and the chord never reaches past it.
-+    expect(headSteerableQueuedMessageCard([cards[1]!, cards[0]!])).toBeNull()
-+    // While the agent works it offers no send; a message card is unaffected.
-+    const working = projectQueuedMessageCards([draft('a', 1), compact], [], {
-+      ...IDLE,
-+      agentWorking: true
++it('keeps a waiting quick voice context note out of the queue and offers no Steer for it', () => {
++  const note = (overrides: Partial<AgentSessionQueuedMessage> = {}) =>
++    draft('note', 1, {
++      body: { ...draft('note', 1).body, memorySource: 'Tohru quick voice' },
++      ...overrides
 +    })
-+    expect(working.map((card) => card.waitsForAgent ?? false)).toEqual([false, true])
-+    expect(cards[1]).not.toHaveProperty('waitsForAgent')
++  const working = { agentWorking: true }
++  const cards = projectQueuedMessageCards([note(), draft('typed', 2)], [], working)
++  expect(cards.map((card) => card.messageId)).toEqual(['typed'])
++  expect(headSteerableQueuedMessageCard(cards)?.messageId).toBe('typed')
++  expect(projectQueuedMessageCards([note()], [], working)).toEqual([])
++  const automation = draft('run', 1, {
++    body: { ...draft('run', 1).body, memorySource: 'Nightly tidy-up' }
 +  })
-+
-+  it("Orca's own waiting sends stay out of the queue; a returned one and the person's behind it show", () => {
-+    const orcaSend = (id: string, position: number, origin: 'card-answer' | 'bot-created') =>
-+      draft(id, position, {
-+        body: { ...draft(id, position).body, origin }
-+      })
-+    const cards = projectQueuedMessageCards(
-+      [
-+        orcaSend('answer', 1, 'card-answer'),
-+        orcaSend('first-turn', 2, 'bot-created'),
-+        { ...orcaSend('refused', 3, 'card-answer'), state: 'returned', returnedReason: null },
-+        draft('typed', 4)
-+      ],
-+      [],
-+      IDLE
-+    )
-+    expect(cards.map((card) => card.messageId)).toEqual(['refused', 'typed'])
-+    const waitingOnly = projectQueuedMessageCards(
-+      [orcaSend('answer', 1, 'card-answer'), draft('typed', 2)],
-+      [],
-+      IDLE
-+    )
-+    expect(headSteerableQueuedMessageCard(waitingOnly)?.messageId).toBe('typed')
-+  })
-+  it('keeps a waiting quick voice context note out of the queue and offers no Steer for it', () => {
-+    const note = (overrides: Partial<AgentSessionQueuedMessage> = {}) =>
-+      draft('note', 1, {
-+        body: { ...draft('note', 1).body, memorySource: 'Tohru quick voice' },
-+        ...overrides
-+      })
-+    const working = { ...IDLE, agentWorking: true }
-+    const cards = projectQueuedMessageCards([note(), draft('typed', 2)], [], working)
-+    expect(cards.map((card) => card.messageId)).toEqual(['typed'])
-+    expect(headSteerableQueuedMessageCard(cards)?.messageId).toBe('typed')
-+    expect(projectQueuedMessageCards([note()], [], working)).toEqual([])
-+    const automation = draft('run', 1, {
-+      body: { ...draft('run', 1).body, memorySource: 'Nightly tidy-up' }
-+    })
-+    expect(projectQueuedMessageCards([automation], [], working).map((card) => card.messageId)).toEqual(['run'])
-+    const held = projectQueuedMessageCards(
-+      [note({ paused: true, pausedReason: QUEUED_MESSAGE_PAUSED_SEND_FAILED })],
-+      [],
-+      working
-+    )
-+    expect(held.map((card) => [card.messageId, card.hold])).toEqual([['note', 'paused']])
-+  })
-+  it("shows Orca's own send while it is held, so Send or Resume can still reach it", () => {
-+    const answer = (overrides: Partial<AgentSessionQueuedMessage> = {}) =>
-+      draft('answer', 1, {
-+        body: { ...draft('answer', 1).body, origin: 'card-answer' },
-+        ...overrides
-+      })
-+    const sendFailed = projectQueuedMessageCards(
-+      [answer({ paused: true, pausedReason: QUEUED_MESSAGE_PAUSED_SEND_FAILED })],
-+      [],
-+      IDLE
-+    )
-+    expect(sendFailed.map((card) => [card.messageId, card.hold])).toEqual([['answer', 'paused']])
-+    const stopped = projectQueuedMessageCards([answer()], [], { queuePaused: true })
-+    expect(stopped.map((card) => [card.messageId, card.hold])).toEqual([['answer', 'queue-paused']])
-+  })
++  expect(projectQueuedMessageCards([automation], [], working).map((card) => card.messageId)).toEqual(['run'])
++  const held = projectQueuedMessageCards(
++    [note({ paused: true, pausedReason: QUEUED_MESSAGE_PAUSED_SEND_FAILED })],
++    [],
++    working
++  )
++  expect(held.map((card) => [card.messageId, card.hold])).toEqual([['note', 'paused']])
 +})
 diff --git a/src/shared/agent-session/view/structured-agent-session-queued-cards.ts b/src/shared/agent-session/view/structured-agent-session-queued-cards.ts
-index deb1ea390..c84248d21 100644
+index 90deefb96..c55e767d1 100644
 --- a/src/shared/agent-session/view/structured-agent-session-queued-cards.ts
 +++ b/src/shared/agent-session/view/structured-agent-session-queued-cards.ts
 @@ -37,6 +37,7 @@ import {
@@ -910,7 +793,7 @@ index deb1ea390..c84248d21 100644
  
  export type QueuedMessageCardHold =
    /** Plainly queued, also behind an open question: the question already says the agent waits. */
-@@ -193,7 +194,12 @@ export function queuedMessageShowsAsCard(
+@@ -215,7 +216,12 @@ export function queuedMessageShowsAsCard(
  
  function isOrcaNoticeSend(body: AgentSessionQueuedMessage['body']): boolean {
    return (
@@ -962,10 +845,10 @@ index 000000000..399513106
 +  })
 +])
 diff --git a/src/shared/rpc-contract/rpc-params-catalog.generated.ts b/src/shared/rpc-contract/rpc-params-catalog.generated.ts
-index 25ae9861e..c445f4369 100644
+index 841efd6c7..9904107ac 100644
 --- a/src/shared/rpc-contract/rpc-params-catalog.generated.ts
 +++ b/src/shared/rpc-contract/rpc-params-catalog.generated.ts
-@@ -158,6 +158,7 @@ import {
+@@ -168,6 +168,7 @@ import {
    AutomationUpdate
  } from './automations/automation-params'
  import { BotVoiceReady, BotVoiceTask } from './bot-voice-params'
@@ -973,7 +856,7 @@ index 25ae9861e..c445f4369 100644
  import {
    BotAvatarRead,
    BotAvatarUpload,
-@@ -1513,6 +1514,7 @@ export const RPC_PARAMS_BY_METHOD = {
+@@ -1571,6 +1572,7 @@ export const RPC_PARAMS_BY_METHOD = {
    'bots.upNext.unseen': null,
    'bots.update': BotUpdate,
    'bots.voice.ready': BotVoiceReady,

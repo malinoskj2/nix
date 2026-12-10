@@ -11,10 +11,10 @@ index f9d30d977..74a38fc0c 100644
      ...structuredSummaryHostProgram(record),
      ...structuredSummaryConversationNaming(record, undefined),
 diff --git a/src/main/native-chat/agent-session-wire/observations/structured-agent-session-status-summary-equality.ts b/src/main/native-chat/agent-session-wire/observations/structured-agent-session-status-summary-equality.ts
-index b81d27cb5..1fd370f6e 100644
+index 84d3f8708..1a5a24338 100644
 --- a/src/main/native-chat/agent-session-wire/observations/structured-agent-session-status-summary-equality.ts
 +++ b/src/main/native-chat/agent-session-wire/observations/structured-agent-session-status-summary-equality.ts
-@@ -13,6 +13,7 @@ export function structuredStatusSummariesEqual(
+@@ -12,6 +12,7 @@ export function structuredStatusSummariesEqual(
  ): boolean {
    return (
      a.workspaceId === b.workspaceId &&
@@ -23,11 +23,11 @@ index b81d27cb5..1fd370f6e 100644
      a.usageLimitContinue?.resetsAt === b.usageLimitContinue?.resetsAt &&
      a.usageLimitContinue?.state === b.usageLimitContinue?.state &&
 diff --git a/src/main/native-chat/agent-session-wire/observations/structured-agent-session-status-summary.ts b/src/main/native-chat/agent-session-wire/observations/structured-agent-session-status-summary.ts
-index cf773c7a4..6aa7d41f8 100644
+index 53dde1268..45f6beb08 100644
 --- a/src/main/native-chat/agent-session-wire/observations/structured-agent-session-status-summary.ts
 +++ b/src/main/native-chat/agent-session-wire/observations/structured-agent-session-status-summary.ts
-@@ -79,6 +79,7 @@ export function structuredAgentSessionStatusSummary({
-   const pendingProviderSwitch = pendingProviderSwitchSummary(record?.pendingProviderSwitch)
+@@ -77,6 +77,7 @@ export function structuredAgentSessionStatusSummary({
+   const launchDirectory = record ? agentSessionPinnedLaunchDirectory(record) : undefined
    return {
      sessionId,
 +    sandboxLaunch: record?.sandboxLaunch,
@@ -121,19 +121,20 @@ index 000000000..48009a902
 +  })
 +})
 diff --git a/src/main/runtime/agent-session/installation/runtime-structured-agent-host.ts b/src/main/runtime/agent-session/installation/runtime-structured-agent-host.ts
-index fb290df7b..ef2acb963 100644
+index 33ac343ca..91883ffd0 100644
 --- a/src/main/runtime/agent-session/installation/runtime-structured-agent-host.ts
 +++ b/src/main/runtime/agent-session/installation/runtime-structured-agent-host.ts
-@@ -1,5 +1,8 @@
- import { agyUsageLimitAccounts } from '../../../antigravity/agy-usage-limit-accounts'
- import { restartIdleAgyChats } from '../../rpc/methods/accounts/antigravity-chat-backend'
+@@ -7,6 +7,9 @@ import {
+   startLocalAgentSessionRecordStoreOpen,
+   type AgentSessionRecordStoreStartupOpen
+ } from '../records/local-agent-session-record-store-startup-open'
 +import { nixSandboxLaunchEnvironment } from '../../../native-chat/nix-sandbox-launch-environment'
 +import { overlayEnvironmentVariables } from '../../../../shared/shell/launch/environment-overlay'
 +import type { GlobalSettings } from '../../../../shared/settings/global-settings-types'
  import { ensureStructuredAgentModelCatalogOwner } from '../model-catalog/structured-agent-model-catalog-wiring'
  import type { StructuredAgentModelCatalogDeps } from './structured-agent-runtime-registration-types'
  import { resolveStructuredCodexAccountKind } from '../environment/structured-agent-account-home'
-@@ -48,9 +51,14 @@ export abstract class RuntimeStructuredAgentHost extends OrcaRuntimeWithStartTui
+@@ -82,9 +85,14 @@ export abstract class RuntimeStructuredAgentHost extends OrcaRuntimeWithStartTui
    /** Apply the host-owning desktop's account overlay to configured agent environment. */
    protected structuredAgentLaunchEnv(
      agent: StructuredAgentId,
@@ -151,10 +152,10 @@ index fb290df7b..ef2acb963 100644
  
    protected structuredAgentCatalogDependencies(): StructuredAgentModelCatalogDeps &
 diff --git a/src/main/runtime/agent-session/installation/structured-agent-session-host-assembly.ts b/src/main/runtime/agent-session/installation/structured-agent-session-host-assembly.ts
-index 4a8266d07..f3c24e1e6 100644
+index 8614e5a70..0b9cfcca5 100644
 --- a/src/main/runtime/agent-session/installation/structured-agent-session-host-assembly.ts
 +++ b/src/main/runtime/agent-session/installation/structured-agent-session-host-assembly.ts
-@@ -92,6 +92,7 @@ export async function installOnJournal(
+@@ -109,6 +109,7 @@ export async function installOnJournal(
      ...(deps.canSwitchAntigravityAccount
        ? { canSwitchAntigravityAccount: deps.canSwitchAntigravityAccount }
        : {}),
@@ -163,7 +164,7 @@ index 4a8266d07..f3c24e1e6 100644
      ...(deps.onRequestFailure ? { onRequestFailure: deps.onRequestFailure } : {}),
      ...(deps.onIdleProviderDeath ? { onIdleProviderDeath: deps.onIdleProviderDeath } : {}),
 diff --git a/src/main/runtime/agent-session/launch/structured-agent-launch-support.ts b/src/main/runtime/agent-session/launch/structured-agent-launch-support.ts
-index 6f95370f9..c3fbd01c7 100644
+index efe2cbf67..4b2d32b96 100644
 --- a/src/main/runtime/agent-session/launch/structured-agent-launch-support.ts
 +++ b/src/main/runtime/agent-session/launch/structured-agent-launch-support.ts
 @@ -1,3 +1,4 @@
@@ -171,10 +172,10 @@ index 6f95370f9..c3fbd01c7 100644
  import type { AgentSessionExecutionLocation } from '../../../../shared/agent-session/lifecycle/agent-session-record'
  import type { StructuredAgentId } from '../../../../shared/agent-session/lifecycle/provider-handles/agent-session-provider-handle'
  import type { GlobalSettings } from '../../../../shared/settings/global-settings-types'
-@@ -139,7 +140,11 @@ export async function resolveHostStructuredAgentLaunchEnvironment(
- ): Promise<Record<string, string>> {
-   return overlayEnvironmentVariables(
-     await resolveHostAgentBaseEnvironment(settings),
+@@ -147,7 +148,11 @@ export async function resolveHostStructuredAgentLaunchEnvironment(
+           policy: nativeChatShellEnvironmentPolicy(settings)
+         })
+       : await resolveHostAgentBaseEnvironment(settings),
 -    structuredAgentSettingsEnv(agent, settings),
 +    overlayEnvironmentVariables(
 +      structuredAgentSettingsEnv(agent, settings),
@@ -450,10 +451,10 @@ index 000000000..b81509466
 +  expect(resumed.record.sandboxLaunch).toBe(false)
 +})
 diff --git a/src/main/runtime/agent-session/ownership/agent-session-reservation-admission.ts b/src/main/runtime/agent-session/ownership/agent-session-reservation-admission.ts
-index d4b11b0bd..e8c704c0f 100644
+index 4a0dd920a..e91d1161a 100644
 --- a/src/main/runtime/agent-session/ownership/agent-session-reservation-admission.ts
 +++ b/src/main/runtime/agent-session/ownership/agent-session-reservation-admission.ts
-@@ -325,6 +325,13 @@ function reserveWithOperationRow(
+@@ -327,6 +327,13 @@ function reserveWithOperationRow(
    legacyIds: readonly string[] = []
  ): AgentSessionReserveResult {
    const result = applyAgentSessionReservation(state, request, leaseTtlMs, legacyIds)
@@ -891,7 +892,7 @@ index 000000000..780205804
 +  )
 +}
 diff --git a/src/renderer/src/components/dashboard/DashboardAgentRow.tsx b/src/renderer/src/components/dashboard/DashboardAgentRow.tsx
-index ebf95052e..93dca697a 100644
+index f4332f97b..da26dd255 100644
 --- a/src/renderer/src/components/dashboard/DashboardAgentRow.tsx
 +++ b/src/renderer/src/components/dashboard/DashboardAgentRow.tsx
 @@ -1,3 +1,4 @@
@@ -899,7 +900,7 @@ index ebf95052e..93dca697a 100644
  import { PaneContainerBadge } from '@/components/TerminalContainerBadge'
  import React, { useState, useCallback } from 'react'
  import { cn } from '@/lib/class-names'
-@@ -336,7 +337,12 @@ const DashboardAgentRow = React.memo(function DashboardAgentRow({
+@@ -351,7 +352,12 @@ const DashboardAgentRow = React.memo(function DashboardAgentRow({
              <AgentTypeIcon agentType={agent.agentType} size={14} />
            </span>
          )}
@@ -914,7 +915,7 @@ index ebf95052e..93dca697a 100644
            // Why: title and chip split only what the fixed controls leave, so neither can push out the Send button.
            <span className="flex min-w-0 flex-1 items-center gap-1.5">
 diff --git a/src/renderer/src/components/sidebar/workspace-card/activity/worktree-card-compact-agent-row.tsx b/src/renderer/src/components/sidebar/workspace-card/activity/worktree-card-compact-agent-row.tsx
-index 48726f6c7..a231f8d31 100644
+index 997da65d4..535f6309a 100644
 --- a/src/renderer/src/components/sidebar/workspace-card/activity/worktree-card-compact-agent-row.tsx
 +++ b/src/renderer/src/components/sidebar/workspace-card/activity/worktree-card-compact-agent-row.tsx
 @@ -1,3 +1,4 @@
@@ -922,7 +923,7 @@ index 48726f6c7..a231f8d31 100644
  import { PaneContainerBadge } from '@/components/TerminalContainerBadge'
  import React, { useCallback, useState } from 'react'
  import { DashboardAgentChildDisclosure } from '@/components/dashboard/rows/DashboardAgentChildDisclosure'
-@@ -259,7 +260,15 @@ export const CompactAgentRow = React.memo(function CompactAgentRow({
+@@ -285,7 +286,15 @@ export const CompactAgentRow = React.memo(function CompactAgentRow({
              progress={presentation.progress}
              unread={isUnvisited}
            />
@@ -940,7 +941,7 @@ index 48726f6c7..a231f8d31 100644
              <span className="inline-flex shrink-0" title={formatAgentTypeLabel(agent.agentType)}>
                <AgentTypeIcon agentType={agent.agentType} size={13} />
 diff --git a/src/renderer/src/components/tab-bar/terminal-tabs/SortableTab.tsx b/src/renderer/src/components/tab-bar/terminal-tabs/SortableTab.tsx
-index 17d9b1572..1cf7a994b 100644
+index cf16aad53..08e595c61 100644
 --- a/src/renderer/src/components/tab-bar/terminal-tabs/SortableTab.tsx
 +++ b/src/renderer/src/components/tab-bar/terminal-tabs/SortableTab.tsx
 @@ -1,3 +1,4 @@
@@ -948,19 +949,19 @@ index 17d9b1572..1cf7a994b 100644
  import { ContextMenu, ContextMenuTrigger } from '@/components/ui/context-menu'
  import { chatPaneAddressTabId } from '../../../../../shared/agent-session/view/structured-agent-session-projection'
  import React, { useCallback, useEffect } from 'react'
-@@ -248,6 +249,7 @@ export default function SortableTab({
-         progress={programProgress}
-         identity={identityIcon}
-       />
+@@ -244,6 +245,7 @@ export default function SortableTab({
+         />
+       )}
+       <TabLeadingIcon spec={leadingIcon} isActive={isActive} />
 +      {nativeChat && <StructuredSessionSandboxBadge worktreeId={tab.worktreeId} tabId={tab.id} />}
        {isEditing ? (
-         <Input
+         <TabRenameInput
            ref={setRenameInputElement}
 diff --git a/src/shared/agent-session/agent-session-wire.ts b/src/shared/agent-session/agent-session-wire.ts
-index f3a2ca4bc..802abfbb9 100644
+index 2ac27e152..1a0d30a1f 100644
 --- a/src/shared/agent-session/agent-session-wire.ts
 +++ b/src/shared/agent-session/agent-session-wire.ts
-@@ -300,6 +300,8 @@ export type AgentSessionStatusSummary = {
+@@ -298,6 +298,8 @@ export type AgentSessionStatusSummary = {
    /** The chat runs on the host program's own login, which the sign-in method saved in Orca
     *  doesn't change (an Antigravity chat on agy's own home). Absent from older hosts. */
    ownLogin?: true
@@ -970,10 +971,10 @@ index f3a2ca4bc..802abfbb9 100644
     *  (a floating chat's pinned folder). Absent means resolve the workspace id; older hosts omit it. */
    launchDirectory?: string
 diff --git a/src/shared/agent-session/lifecycle/agent-session-record.ts b/src/shared/agent-session/lifecycle/agent-session-record.ts
-index 134434c57..f3f390ce3 100644
+index 6dce3abd6..8668bb219 100644
 --- a/src/shared/agent-session/lifecycle/agent-session-record.ts
 +++ b/src/shared/agent-session/lifecycle/agent-session-record.ts
-@@ -134,6 +134,8 @@ export type AgentSessionRecord = AgentSessionProviderSwitchFields & {
+@@ -139,6 +139,8 @@ export type AgentSessionRecord = AgentSessionProviderSwitchFields & {
    /** Optional host-written construction observation; checked independently of record readability. */
    acquiredAccount?: unknown
    /** Initial launch directory in host path syntax. Floating sessions resume here; worktree/folder IDs resolve their durable location. */
@@ -982,10 +983,10 @@ index 134434c57..f3f390ce3 100644
    launchDirectory?: string
    /** Provider options the user chose, replayed whenever a new owner starts the session. */
    options?: Record<string, string>
-@@ -330,6 +332,7 @@ export function isPersistedAgentSessionObservationRecord(
-       (record.conversationName === undefined ||
-         isAgentSessionConversationName(record.conversationName)) &&
-       (record.conversationNameSource === undefined || record.conversationNameSource === 'user') &&
+@@ -334,6 +336,7 @@ export function isPersistedAgentSessionObservationRecord(
+       (record.conversationCommand === undefined ||
+         isAgentSessionConversationCommandRecord(record.conversationCommand)) &&
+       hasValidOptionalConversationNamingFields(record) &&
 +      (record.sandboxLaunch === undefined || typeof record.sandboxLaunch === 'boolean') &&
        (record.launchArgs === undefined || isAgentSessionLaunchArgs(record.launchArgs)) &&
        hasValidOptionalProviderSwitchFields(record) &&

@@ -1,8 +1,8 @@
 diff --git a/src/main/bots/bot-home.ts b/src/main/bots/bot-home.ts
-index 5993538d7..4a603ad33 100644
+index 6ca739a8e..9baf68d1d 100644
 --- a/src/main/bots/bot-home.ts
 +++ b/src/main/bots/bot-home.ts
-@@ -182,6 +182,7 @@ export function generatedBotHomeFiles(bot: Bot): BotHomeFile[] {
+@@ -188,6 +188,7 @@ export function generatedBotHomeFiles(bot: Bot): BotHomeFile[] {
            // the two is still at least every revision a write acknowledged.
            ...(bot.avatarRevision ? { avatarRevision: bot.avatarRevision } : {}),
            members: bot.members,
@@ -90,7 +90,7 @@ index 000000000..19e3a1507
 +  })
 +})
 diff --git a/src/main/bots/paired-bot-rosters.ts b/src/main/bots/paired-bot-rosters.ts
-index 2fa4cc9a2..c1a2d289a 100644
+index fc9b12b3d..4f33b0c62 100644
 --- a/src/main/bots/paired-bot-rosters.ts
 +++ b/src/main/bots/paired-bot-rosters.ts
 @@ -1,6 +1,7 @@
@@ -100,10 +100,10 @@ index 2fa4cc9a2..c1a2d289a 100644
 +import { BotRoleSchema } from '../../shared/bots/bot-role'
  import { lazyZodSchema } from '../../shared/schema/lazy-zod-schema'
  import type { BotRosterEntry, BotRosterServer } from '../../shared/bot-roster'
- import { BotAgentReadSchema } from '../../shared/bot-types'
+ import { BOT_AGENTS } from '../../shared/bot-types'
 @@ -13,6 +14,7 @@ const PairedRosterEntry = lazyZodSchema(() =>
      name: z.string().min(1),
-     agent: BotAgentReadSchema,
+     agent: z.enum(BOT_AGENTS),
      paused: z.boolean(),
 +    role: BotRoleSchema.optional().catch(undefined),
      specialty: z.string().nullable(),
@@ -133,18 +133,18 @@ index 523adcc82..ff01492d0 100644
            aria-hidden
            className={cn('size-3 shrink-0 text-muted-foreground', BOT_EDIT_HINT)}
 diff --git a/src/renderer/src/components/bots/BotPanelHeader.tsx b/src/renderer/src/components/bots/BotPanelHeader.tsx
-index a975e1a51..1693c4381 100644
+index 72f152aed..f8df4e96c 100644
 --- a/src/renderer/src/components/bots/BotPanelHeader.tsx
 +++ b/src/renderer/src/components/bots/BotPanelHeader.tsx
-@@ -34,6 +34,7 @@ import { formatWaitTime } from './bot-wait-copy'
- import { useBotWorkerWorkspaces } from './use-bot-worker-statuses'
+@@ -36,6 +36,7 @@ import { formatWaitTime } from './bot-wait-copy'
+ import { useBotStatusWorkerWorkspaces } from './use-bot-worker-statuses'
  import { useBotUsageLimitStops } from './use-bot-usage-limit-stops'
  import { UsageLimitStopMark } from './BotUsageLimitMark'
 +import { BotNameWithRole } from './bot-role'
  import { folderWorkspaceKey } from '../../../../shared/workspace/identity/workspace-scope'
  
  type BotNowCounts = Pick<BotNow, 'needsYou' | 'working'>
-@@ -202,7 +203,9 @@ export function BotPanelHeader({
+@@ -205,7 +206,9 @@ export function BotPanelHeader({
          </BotPictureButton>
        </fieldset>
        <div className="min-w-0 flex-1">
@@ -156,17 +156,17 @@ index a975e1a51..1693c4381 100644
            <BotNowLine
              bot={bot}
 diff --git a/src/renderer/src/components/bots/BotRow.tsx b/src/renderer/src/components/bots/BotRow.tsx
-index 10f05a9d1..3058b7e79 100644
+index ff24e90f7..34ff43662 100644
 --- a/src/renderer/src/components/bots/BotRow.tsx
 +++ b/src/renderer/src/components/bots/BotRow.tsx
-@@ -82,6 +82,7 @@ export function BotRow({
-     <BotSidebarRow
-       avatar={<BotAvatar bot={bot} className="size-8 rounded-md text-sm" />}
-       name={bot.name}
-+      role={bot.role}
-       workspaceId={workspaceId}
-       hostId={bot.hostId}
-       status={offline ? null : status}
+@@ -106,6 +106,7 @@ export function BotRow({
+       <BotSidebarRow
+         avatar={<BotAvatar bot={bot} className="size-8 rounded-md text-sm" />}
+         name={bot.name}
++        role={bot.role}
+         nameMark={shareLine ? <BotShareMark line={shareLine} /> : null}
+         workspaceId={workspaceId}
+         hostId={bot.hostId}
 diff --git a/src/renderer/src/components/bots/BotSearchResultRow.tsx b/src/renderer/src/components/bots/BotSearchResultRow.tsx
 index 18df93e95..ad1278024 100644
 --- a/src/renderer/src/components/bots/BotSearchResultRow.tsx
@@ -203,7 +203,7 @@ index 18df93e95..ad1278024 100644
            <span className="truncate text-xs leading-4 text-muted-foreground">
              {paused ? t('bots.row.paused', 'Paused') : null}
 diff --git a/src/renderer/src/components/bots/BotSidebarRow.tsx b/src/renderer/src/components/bots/BotSidebarRow.tsx
-index 566e99352..38d128764 100644
+index 529aacc11..cdc579632 100644
 --- a/src/renderer/src/components/bots/BotSidebarRow.tsx
 +++ b/src/renderer/src/components/bots/BotSidebarRow.tsx
 @@ -9,6 +9,7 @@ import type { WorktreeStatus } from '../../../../shared/worktree/row-display/wor
@@ -214,7 +214,7 @@ index 566e99352..38d128764 100644
  import type { ExecutionHostId } from '../../../../shared/execution-host/execution-host'
  import {
    BotAvatarStatusBadge,
-@@ -17,12 +18,14 @@ import {
+@@ -17,6 +18,7 @@ import {
  } from './bot-avatar-status-badge'
  import { BotSidebarRowMenuContent } from './BotRowContextMenu'
  import type { UsageLimitStopBadgeTip } from './BotUsageLimitMark'
@@ -222,22 +222,23 @@ index 566e99352..38d128764 100644
  
  /** One row of the Bots section, a bot's or a group's: picture, name and time, then its newest line. */
  export type BotSidebarRowProps = {
-   /** The row's picture: a bot's avatar, or a group's member faces. */
-   avatar: React.ReactNode
+@@ -25,6 +27,7 @@ export type BotSidebarRowProps = {
    name: string
+   /** A mark right after the name, such as a shared agent's people icon. */
+   nameMark?: React.ReactNode
 +  role?: BotRole
    /** Its home's key: the status and unread mark are the home's. */
    workspaceId: string
    hostId: ExecutionHostId
-@@ -60,6 +63,7 @@ export type BotSidebarRowProps = {
- export function BotSidebarRow({
+@@ -92,6 +95,7 @@ export function BotSidebarRow({
    avatar,
    name,
+   nameMark = null,
 +  role,
    workspaceId,
    hostId,
    status,
-@@ -145,27 +149,29 @@ export function BotSidebarRow({
+@@ -181,28 +185,30 @@ export function BotSidebarRow({
                >
                  <div className="flex min-w-0 flex-1 flex-col justify-center">
                    <div className="flex min-w-0 items-center gap-1.5">
@@ -254,6 +255,7 @@ index 566e99352..38d128764 100644
 -                        }
 -                      }}
 -                      onRename={onRename}
+-                      disabled={actionsDisabled}
 -                      // The hover card already shows the full name.
 -                      titleWrapper={(title) => title}
 -                      beginEditing={renameRequested || beginRename}
@@ -276,6 +278,7 @@ index 566e99352..38d128764 100644
 +                          }
 +                        }}
 +                        onRename={onRename}
++                        disabled={actionsDisabled}
 +                        // The hover card already shows the full name.
 +                        titleWrapper={(title) => title}
 +                        beginEditing={renameRequested || beginRename}
@@ -285,9 +288,9 @@ index 566e99352..38d128764 100644
 +                        }}
 +                      />
 +                    </BotNameWithRole>
+                     {nameMark}
                      <WorktreeCardNotificationsMutedBadge worktreeId={workspaceId} />
                      {age ? (
-                       <span className="ml-auto shrink-0 text-3xs leading-none text-muted-foreground tabular-nums">
 diff --git a/src/renderer/src/components/bots/bot-role.tsx b/src/renderer/src/components/bots/bot-role.tsx
 new file mode 100644
 index 000000000..18a0db527
@@ -480,18 +483,18 @@ index 000000000..a7b579a49
 +  )
 +}
 diff --git a/src/renderer/src/components/bots/settings-view/BotSettingsRoot.tsx b/src/renderer/src/components/bots/settings-view/BotSettingsRoot.tsx
-index c4d0d14d8..a960ed4a9 100644
+index f21f13f28..5f88118bc 100644
 --- a/src/renderer/src/components/bots/settings-view/BotSettingsRoot.tsx
 +++ b/src/renderer/src/components/bots/settings-view/BotSettingsRoot.tsx
-@@ -59,6 +59,7 @@ import { useBotComputerName } from './BotComputerPage'
- import type { BotSettingsPage } from './bot-settings-place'
+@@ -56,6 +56,7 @@ import type { BotSettingsPage } from './bot-settings-place'
  import { SettingsControlsOffContext, SettingsInsetGroup, SettingsInsetRow } from './BotSettingsRows'
  import { BotItemsSettingsGroup } from './BotItemsSettingsGroup'
+ import { BotProjectBindingGroup } from './BotProjectBindingGroup'
 +import { BotRoleSettingsRow } from './BotRoleSettingsRow'
  
  type Update = (updates: BotUpdateParams['updates']) => Promise<Bot | null>
  
-@@ -347,6 +348,7 @@ export function BotSettingsRoot({
+@@ -332,6 +333,7 @@ export function BotSettingsRoot({
          </div>
        </div>
        <SettingsInsetGroup title={t('settings.bots.agent', 'Agent')}>
@@ -500,18 +503,18 @@ index c4d0d14d8..a960ed4a9 100644
            icon={<BotIcon />}
            title={t('settings.bots.agent', 'Agent')}
 diff --git a/src/shared/bot-roster.ts b/src/shared/bot-roster.ts
-index 7a3939e22..b8cc0be6d 100644
+index 8ea1731a0..d02e8ae0a 100644
 --- a/src/shared/bot-roster.ts
 +++ b/src/shared/bot-roster.ts
-@@ -3,6 +3,7 @@
- import { AGENT_STATUS_RULE } from './orchestration/mailbox/agent-status-rule'
- import { botLinearWorkspaces, botSlackApps, type Bot, type BotAgent } from './bot-types'
+@@ -9,6 +9,7 @@ import {
+   type BotAgent
+ } from './bot-types'
  import { soulDescription } from './bot-soul'
 +import type { BotRole } from './bots/bot-role'
  
  /** `--to bot:<name>` or `--to bot:<id>` mails that bot. */
  export const BOT_ADDRESS_PREFIX = 'bot:'
-@@ -14,6 +15,7 @@ export type BotRosterEntry = {
+@@ -20,6 +21,7 @@ export type BotRosterEntry = {
    name: string
    agent: BotAgent
    paused: boolean
@@ -519,7 +522,7 @@ index 7a3939e22..b8cc0be6d 100644
    /** SOUL.md's first paragraph, cut to about 120 characters; null until the bot is set up. */
    specialty: string | null
    /** The places its connectors are linked to; linked is not proof the app is installed there. */
-@@ -88,6 +90,7 @@ export function botRosterFields(
+@@ -94,6 +96,7 @@ export function botRosterFields(
      | 'name'
      | 'agent'
      | 'paused'
@@ -527,7 +530,7 @@ index 7a3939e22..b8cc0be6d 100644
      | 'slack'
      | 'slackApps'
      | 'linear'
-@@ -100,6 +103,7 @@ export function botRosterFields(
+@@ -107,6 +110,7 @@ export function botRosterFields(
      name: bot.name,
      agent: bot.agent,
      paused: bot.paused,
@@ -535,7 +538,7 @@ index 7a3939e22..b8cc0be6d 100644
      linked: botLinkedPlaces(bot)
    }
  }
-@@ -139,7 +143,12 @@ function chatsLine(entry: BotRosterEntry): string | null {
+@@ -150,7 +154,12 @@ function chatsLine(entry: BotRosterEntry): string | null {
  }
  
  export function formatBotRosterEntry(entry: BotRosterEntry): string {
@@ -550,7 +553,7 @@ index 7a3939e22..b8cc0be6d 100644
    return [
      entry.server
 diff --git a/src/shared/bots/bot-record-schemas.ts b/src/shared/bots/bot-record-schemas.ts
-index cdadf061d..0327ee621 100644
+index 9759565fd..cff9f39b6 100644
 --- a/src/shared/bots/bot-record-schemas.ts
 +++ b/src/shared/bots/bot-record-schemas.ts
 @@ -1,3 +1,4 @@
@@ -558,7 +561,7 @@ index cdadf061d..0327ee621 100644
  import * as z from 'zod'
  import { BotImportedFromSchema } from './bot-import'
  import { BotSharedFromSchema } from './bot-shared-from'
-@@ -154,6 +155,7 @@ export const BotSchema = lazyZodSchema(() =>
+@@ -165,6 +166,7 @@ export const BotSchema = lazyZodSchema(() =>
      agent: z.enum(BOT_AGENTS),
      avatar: z.string().nullable(),
      /** The mascot's tile color; absent or null, its own sky blue. Older hosts drop it. */
@@ -585,7 +588,7 @@ index 000000000..70cdfdc70
 +export const BotRoleSchema = z.enum(BOT_ROLES)
 +export type BotRole = z.infer<typeof BotRoleSchema>
 diff --git a/src/shared/rpc-contract/bots-lifecycle-params.ts b/src/shared/rpc-contract/bots-lifecycle-params.ts
-index cd1a9e7e4..816e66b81 100644
+index 3f142d3b3..d0bf4002a 100644
 --- a/src/shared/rpc-contract/bots-lifecycle-params.ts
 +++ b/src/shared/rpc-contract/bots-lifecycle-params.ts
 @@ -1,3 +1,4 @@
@@ -593,7 +596,7 @@ index cd1a9e7e4..816e66b81 100644
  import { TIDY_UP_EVERY_CHOICES } from '../bots/bot-tidy-up'
  import * as z from 'zod'
  import { lazyZodSchema } from '../schema/lazy-zod-schema'
-@@ -181,6 +182,7 @@ export const BotUpdate = lazyZodSchema(() =>
+@@ -190,6 +191,7 @@ export const BotUpdate = lazyZodSchema(() =>
          /** One card's answer, merged on the host into what the bot has, so answers on other cards are kept.
           *  Applied inside the host's update queue, so a claim is a compare-and-set. */
          offerAnswer: BotOfferAnswerUpdateSchema.optional(),
@@ -602,7 +605,7 @@ index cd1a9e7e4..816e66b81 100644
          slackMirror: z.boolean().optional()
        })
 diff --git a/src/shared/rpc-contract/bots-params.ts b/src/shared/rpc-contract/bots-params.ts
-index 018f64555..42bc2e6b7 100644
+index 38518fb3c..9f4d1d303 100644
 --- a/src/shared/rpc-contract/bots-params.ts
 +++ b/src/shared/rpc-contract/bots-params.ts
 @@ -5,10 +5,10 @@ import {
@@ -619,7 +622,7 @@ index 018f64555..42bc2e6b7 100644
  } from '../bot-types'
  import { botMembersFullError, planBotMemberAdds } from '../bots/bot-member-capacity'
  import { BotTakeOverSchema } from '../bots/bot-take-over'
-@@ -204,6 +204,7 @@ export function applyBotUpdates(bot: Bot, updates: BotHostUpdates): Bot {
+@@ -216,6 +216,7 @@ export function applyBotUpdates(bot: Bot, updates: BotHostUpdates): Bot {
      cancelledWait,
      lookAtRevision,
      lookAtEpoch,
@@ -627,7 +630,7 @@ index 018f64555..42bc2e6b7 100644
      ...rest
    } = updates
    const next: Bot = { ...bot, ...rest }
-@@ -263,6 +264,11 @@ export function applyBotUpdates(bot: Bot, updates: BotHostUpdates): Bot {
+@@ -290,6 +291,11 @@ export function applyBotUpdates(bot: Bot, updates: BotHostUpdates): Bot {
    } else if (permissionMode !== undefined) {
      next.permissionMode = permissionMode
    }

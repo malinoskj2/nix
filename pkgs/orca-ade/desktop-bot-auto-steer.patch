@@ -1,5 +1,5 @@
 diff --git a/src/cli/bots/bot.ts b/src/cli/bots/bot.ts
-index 78597ac10..fdd672fef 100644
+index b938b0dca..404a138e6 100644
 --- a/src/cli/bots/bot.ts
 +++ b/src/cli/bots/bot.ts
 @@ -130,6 +130,7 @@ export const BOT_HANDLERS: Record<string, CommandHandler> = {
@@ -11,7 +11,7 @@ index 78597ac10..fdd672fef 100644
          text,
          chat: getOptionalStringFlag(flags, 'chat'),
 diff --git a/src/cli/specs/bot.ts b/src/cli/specs/bot.ts
-index 0d109413a..f39c3d878 100644
+index 627376aec..2e5d10f64 100644
 --- a/src/cli/specs/bot.ts
 +++ b/src/cli/specs/bot.ts
 @@ -35,10 +35,10 @@ export const BOT_COMMAND_SPECS: CommandSpec[] = [
@@ -28,38 +28,54 @@ index 0d109413a..f39c3d878 100644
      ]
    },
    {
-diff --git a/src/main/bots/bot-chat-session.ts b/src/main/bots/bot-chat-session.ts
-index cce394773..8f83570a8 100644
---- a/src/main/bots/bot-chat-session.ts
-+++ b/src/main/bots/bot-chat-session.ts
-@@ -19,6 +19,7 @@ import { botStructuredHost, requireStructuredHost } from './bot-structured-host'
- export { requireStructuredHost } from './bot-structured-host'
+diff --git a/src/main/bots/bot-chat-delivery.ts b/src/main/bots/bot-chat-delivery.ts
+index da20efa72..b869de1d7 100644
+--- a/src/main/bots/bot-chat-delivery.ts
++++ b/src/main/bots/bot-chat-delivery.ts
+@@ -2,6 +2,7 @@ import type { AgentMessageSource } from '../../shared/agent-session/journal/agen
+ import { agentSessionSendBodyFingerprint } from '../../shared/agent-session/requests/structured-agent-session-send-mutation'
  import {
    sendAgentTurn,
 +  type AgentTurnDelivery,
    type StructuredAgentTurnHost,
    type StructuredSessionTurnOutcome
  } from '../runtime/orchestration/turn-delivery/send-agent-turn'
-@@ -152,7 +153,8 @@ export function botChatSessions(deps: BotChatDependencies) {
-     text: string,
-     from?: BotChatSender,
-     run?: BotRunFields,
--    requestedOperationId?: string
-+    requestedOperationId?: string,
-+    delivery: AgentTurnDelivery = 'queue'
-   ): Promise<Delivered> => {
-     const sender =
-       from === 'bot-created' || from === 'card-answer'
-@@ -175,7 +177,7 @@ export function botChatSessions(deps: BotChatDependencies) {
-         ...(from ? {} : { personsMessage: true }),
-         operationId,
-         expectedRuntimeFence: host.deps.store.requireWritableRecord(sessionId).lease.runtimeFence,
--        delivery: 'queue',
-+        delivery,
-         // Asked again once a mutation queued ahead of it lets the send run.
-         ...(run?.beforeDelivery ? { beforeRun: () => assertBotRunWanted(run) } : {}),
-         ...botRunAdmission(run, () => assertBotRunWanted(run), sessionId, operationId, body)
-@@ -214,10 +216,11 @@ export function botChatSessions(deps: BotChatDependencies) {
+@@ -40,7 +41,8 @@ export const deliver = async (
+   text: string,
+   from?: BotChatSender,
+   run?: BotRunFields,
+-  requestedOperationId?: string
++  requestedOperationId?: string,
++  delivery: AgentTurnDelivery = 'queue'
+ ): Promise<Delivered> => {
+   const sender =
+     from === 'bot-created' || from === 'card-answer'
+@@ -63,7 +65,7 @@ export const deliver = async (
+       ...(from ? {} : { personsMessage: true }),
+       operationId,
+       expectedRuntimeFence: host.deps.store.requireWritableRecord(sessionId).lease.runtimeFence,
+-      delivery: 'queue',
++      delivery,
+       // Asked again once a mutation queued ahead of it lets the send run.
+       ...(run?.beforeDelivery ? { beforeRun: () => assertBotRunWanted(run) } : {}),
+       ...botRunAdmission(run, () => assertBotRunWanted(run), sessionId, operationId, body)
+diff --git a/src/main/bots/bot-chat-session.ts b/src/main/bots/bot-chat-session.ts
+index 35bcde380..4b6301fe7 100644
+--- a/src/main/bots/bot-chat-session.ts
++++ b/src/main/bots/bot-chat-session.ts
+@@ -26,7 +26,10 @@ import {
+ } from './bot-chat-delivery'
+ export { botMessageBody, type BotChatSender, type BotRunFields } from './bot-chat-delivery'
+ import type { OrcaRuntimeService } from '../runtime/orca-runtime'
+-import type { StructuredAgentTurnHost } from '../runtime/orchestration/turn-delivery/send-agent-turn'
++import type {
++  AgentTurnDelivery,
++  StructuredAgentTurnHost
++} from '../runtime/orchestration/turn-delivery/send-agent-turn'
+ import { mintAgentSessionOperationId } from '../runtime/orchestration/mailbox/structured-pointer/structured-pointer-operation-id'
+ import { createStructuredAgentSessionForWorktree } from '../runtime/rpc/methods/structured-sessions/creation/structured-agent-session-create'
+ import { createBackgroundStructuredAgentSession } from '../runtime/rpc/methods/structured-agent-session-create-background'
+@@ -185,10 +188,11 @@ export function botChatSessions(deps: BotChatDependencies) {
      text: string,
      from?: BotChatSender,
      run?: BotRunFields,
@@ -67,29 +83,30 @@ index cce394773..8f83570a8 100644
 +    operationId?: string,
 +    delivery: AgentTurnDelivery = 'queue'
    ): Promise<Delivered> =>
-     deliverUnderLock(botId, async (host, bot, admitting) =>
--      deliver(host, admitting, botId, await open(host, bot), text, from, run, operationId)
-+      deliver(host, admitting, botId, await open(host, bot), text, from, run, operationId, delivery)
+     deliverUnderLock(homeLockKey(botId, of), botId, async (host, bot, admitting) =>
+-      deliver(host, admitting, botId, await open(host, bot, of), text, from, run, operationId)
++      deliver(host, admitting, botId, await open(host, bot, of), text, from, run, operationId, delivery)
      )
  
    /** As `sendToChat`, into another of the bot's chats the caller already checked takes mail. */
-@@ -227,10 +230,11 @@ export function botChatSessions(deps: BotChatDependencies) {
+@@ -198,11 +202,12 @@ export function botChatSessions(deps: BotChatDependencies) {
      text: string,
      run?: BotRunFields,
      from?: BotChatSender,
 -    operationId?: string
 +    operationId?: string,
 +    delivery: AgentTurnDelivery = 'queue'
-   ): Promise<Delivered> =>
-     deliverUnderLock(botId, async (host, _bot, admitting) =>
+   ): Promise<Delivered> => {
+     const root = botHomeRootOf(await deps.host())(sessionId)
+     return deliverUnderLock(sessionLockKey(botId, root), botId, async (host, _bot, admitting) =>
 -      deliver(host, admitting, botId, sessionId, text, from, run, operationId)
 +      deliver(host, admitting, botId, sessionId, text, from, run, operationId, delivery)
      )
+   }
  
-   /** An owner's card answer into `sessionId`, or into the Chat; `sending` runs as the host's send starts. */
 diff --git a/src/main/bots/desktop-bot-auto-steer.test.ts b/src/main/bots/desktop-bot-auto-steer.test.ts
 new file mode 100644
-index 000000000..40938171a
+index 000000000..5167543cb
 --- /dev/null
 +++ b/src/main/bots/desktop-bot-auto-steer.test.ts
 @@ -0,0 +1,97 @@
@@ -124,7 +141,7 @@ index 000000000..40938171a
 +  await openRigTurnFor(current, opener)
 +  const bot = makeTestBot({ id: 'tohru', chatSessionId: SESSION })
 +  const chats = botChatSessions({
-+    bots: { list: () => [bot], setChatSession: async () => bot },
++    bots: { list: () => [bot], setHome: async () => bot },
 +    host: async () => current.host,
 +    createChat: async () => {
 +      throw new Error('must not create a chat')
@@ -204,12 +221,12 @@ index a1b2b9256..1b259231f 100644
          'claude',
          nixBotCommandSettings('claude', options?.location, bots, {
 diff --git a/src/main/runtime/rpc/methods/bots-desktop-chat.ts b/src/main/runtime/rpc/methods/bots-desktop-chat.ts
-index be92b676b..fd3119c97 100644
+index b0eedfa1b..4db263ab1 100644
 --- a/src/main/runtime/rpc/methods/bots-desktop-chat.ts
 +++ b/src/main/runtime/rpc/methods/bots-desktop-chat.ts
 @@ -11,7 +11,7 @@ export const BOT_DESKTOP_CHAT_METHOD = defineMethod({
    name: 'bots.chat.send',
-   permission: 'workspace',
+   ...notShared('workspace'),
    params: BotChatSend,
 -  handler: async ({ botId, text, chat, operationId }, context) => {
 +  handler: async ({ botId, text, chat, operationId, delivery }, context) => {
@@ -220,9 +237,9 @@ index be92b676b..fd3119c97 100644
      })
      if (!chat) {
        return receipt(
--        chatThatTookIt(await chats.sendToChat(bot.id, text, undefined, undefined, operationId))
+-        chatThatTookIt(await chats.sendToChat(bot.id, 'owner', text, undefined, undefined, operationId))
 +        chatThatTookIt(
-+          await chats.sendToChat(bot.id, text, undefined, undefined, operationId, delivery)
++          await chats.sendToChat(bot.id, 'owner', text, undefined, undefined, operationId, delivery)
 +        )
        )
      }
@@ -245,7 +262,7 @@ index be92b676b..fd3119c97 100644
      )
    }
 diff --git a/src/main/runtime/rpc/methods/nix-desktop-bot.test.ts b/src/main/runtime/rpc/methods/nix-desktop-bot.test.ts
-index ab92aa5c0..4472000f5 100644
+index ab92aa5c0..8e24d7906 100644
 --- a/src/main/runtime/rpc/methods/nix-desktop-bot.test.ts
 +++ b/src/main/runtime/rpc/methods/nix-desktop-bot.test.ts
 @@ -31,5 +31,5 @@ it('delivers unscoped desktop text as an owner turn in the shared Home Chat with
@@ -253,13 +270,13 @@ index ab92aa5c0..4472000f5 100644
    }, { caller: LOCAL_CLI_RPC_CALLER })
    expect(result).toMatchObject({ ok: true, result: { sessionId: 'shared-home', clientMessageId: 'prompt-id' } })
 -  expect(send).toHaveBeenCalledWith(bot.id, '[tohru-desktop:voice]\nHello', undefined, undefined, operationId)
-+  expect(send).toHaveBeenCalledWith(bot.id, '[tohru-desktop:voice]\nHello', undefined, undefined, operationId, 'queue')
++  expect(send).toHaveBeenCalledWith(bot.id, 'owner', '[tohru-desktop:voice]\nHello', undefined, undefined, operationId, 'queue')
  })
 diff --git a/src/shared/rpc-contract/bots-params.ts b/src/shared/rpc-contract/bots-params.ts
-index 24c74ffa6..239df8cbd 100644
+index 3d0266527..a912d2046 100644
 --- a/src/shared/rpc-contract/bots-params.ts
 +++ b/src/shared/rpc-contract/bots-params.ts
-@@ -64,6 +64,7 @@ export const BotChatsSeen = lazyZodSchema(() =>
+@@ -66,6 +66,7 @@ export const BotChatsSeen = lazyZodSchema(() =>
  export const BotChat = lazyZodSchema(() => z.object({ botId: requiredString('Missing bot id') }))
  
  export const BotChatSend = z.object({

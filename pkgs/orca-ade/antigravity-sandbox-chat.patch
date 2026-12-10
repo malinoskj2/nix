@@ -1,29 +1,94 @@
+diff --git a/src/main/acp/discovery/acp-at-rest-commands.ts b/src/main/acp/discovery/acp-at-rest-commands.ts
+index 18b4f88c7..cfcf388e8 100644
+--- a/src/main/acp/discovery/acp-at-rest-commands.ts
++++ b/src/main/acp/discovery/acp-at-rest-commands.ts
+@@ -66,8 +66,10 @@ export class AcpAtRestCommandCatalog extends AtRestCommandCatalog {
+       evictUnreadMs: null,
+       missingWorkspaceIsFailure: true,
+       resolveWorkspacePath: deps.resolveWorkspacePath,
++      // The host program would open a session in a sandboxed chat's worktree.
+       accepts: (record) =>
+         record.provider === spec.agent &&
++        record.sandboxLaunch !== true &&
+         supportsAcpStructuredLocation(
+           spec,
+           record.location,
+diff --git a/src/main/acp/discovery/nix-sandboxed-at-rest-commands.test.ts b/src/main/acp/discovery/nix-sandboxed-at-rest-commands.test.ts
+new file mode 100644
+index 000000000..4c01ea005
+--- /dev/null
++++ b/src/main/acp/discovery/nix-sandboxed-at-rest-commands.test.ts
+@@ -0,0 +1,43 @@
++import { mkdtempSync, rmSync } from 'node:fs'
++import { tmpdir } from 'node:os'
++import { join } from 'node:path'
++import { afterEach, expect, it, vi } from 'vitest'
++import { agentSessionRecordFixture } from '../../native-chat/testing/agent-session-record-test-fixture'
++import { ANTIGRAVITY_LAUNCH_SPEC } from '../../antigravity/antigravity-acp-launch-spec'
++import { AcpAtRestCommandCatalog } from './acp-at-rest-commands'
++
++const roots: string[] = []
++afterEach(() => roots.splice(0).forEach((root) => rmSync(root, { recursive: true, force: true })))
++
++it.each([true, false])(
++  "opens host agy in a chat's worktree only when the chat isn't sandboxed (sandboxed: %s)",
++  async (sandboxLaunch) => {
++    const root = mkdtempSync(join(tmpdir(), 'nix-at-rest-'))
++    roots.push(root)
++    const resolveEnvironment = vi.fn(async () => ({ PATH: '/usr/bin', HOME: root }))
++    const connect = vi.fn(() => {
++      throw new Error('no agy here')
++    })
++    const catalog = new AcpAtRestCommandCatalog(ANTIGRAVITY_LAUNCH_SPEC, {
++      dataDirectory: root,
++      resolveEnvironment,
++      resolveWorkspacePath: async () => root,
++      resolveCommand: () => process.execPath,
++      isWindowsProcessStartTimeAvailable: () => true,
++      probeVersion: async () => ({ version: '1.5.28' }),
++      connect
++    })
++    const record = agentSessionRecordFixture({
++      sessionId: 'resting',
++      provider: 'antigravity',
++      sandboxLaunch,
++      accountHome: { variable: 'GEMINI_HOME', path: join(root, '.gemini') }
++    })
++    try {
++      await catalog.settled(record, 3000, true).catch(() => undefined)
++    } finally {
++      await catalog.closeAll()
++    }
++    expect(resolveEnvironment.mock.calls.length > 0).toBe(!sandboxLaunch)
++  }
++)
 diff --git a/src/main/acp/launch/acp-launch-invocation.ts b/src/main/acp/launch/acp-launch-invocation.ts
-index 25f28103..fe34476e 100644
+index 660f3981d..a58bf4154 100644
 --- a/src/main/acp/launch/acp-launch-invocation.ts
 +++ b/src/main/acp/launch/acp-launch-invocation.ts
-@@ -26,6 +26,8 @@ export type AcpLaunchInvocationDeps = {
+@@ -27,6 +27,9 @@ export type AcpLaunchInvocationDeps = {
    resolveWorkingDirectory?: () => Promise<string> | string
    /** The chat launching: one whose agent the terminal host kept reattaches without its program. */
    chat?: string
-+  /** A chat's own launch, which runs its sandbox Command when its launch is marked sandboxed. */
-+  sandboxChat?: true
++  /** A chat's own launch, which runs its sandbox Command when its launch is marked sandboxed;
++   *  `marked`: its record shows it sandboxed, so it never runs on the host. */
++  sandboxChat?: { marked: boolean }
  } & Pick<
    AcpStructuredLaunchPartDeps,
    'resolveCommand' | 'homePath' | 'inheritedEnv' | 'dataDirectory'
 diff --git a/src/main/acp/launch/acp-structured-launch-resolution.ts b/src/main/acp/launch/acp-structured-launch-resolution.ts
-index 56c3a591..b40b8add 100644
+index 3cd26d910..ba204ad4e 100644
 --- a/src/main/acp/launch/acp-structured-launch-resolution.ts
 +++ b/src/main/acp/launch/acp-structured-launch-resolution.ts
-@@ -53,6 +53,7 @@ import {
+@@ -44,6 +44,7 @@ import {
  } from './acp-visuals-instructions'
  import { withAcpToolFreeFolder } from '../session/acp-tool-free-run'
- import { withoutCallerIdentity } from '../../runtime/agent-session/environment/structured-session-child-env'
+ export { acpProcessEnvironment } from './acp-launch-invocation'
 +import { nixSandboxedAcpSpec } from '../../native-chat/nix-sandboxed-acp-launch'
  
- /** The environment a launch's process gets; see `AcpLaunchSpec.sharedToolProcess`. */
- export function acpProcessEnvironment(
-@@ -156,9 +157,12 @@ async function readAcpLaunchInvocation(
+ export type AcpStructuredLaunch = StructuredAgentCommand &
+   AcpInstructionsLaunchFields &
+@@ -147,9 +148,12 @@ async function readAcpLaunchInvocation(
    )
    const commandSettings = deps.resolveCommandSettings?.()
    const auth = launchAntigravityChatAuth(baseSpec, commandSettings?.antigravityChatAuth)
@@ -32,52 +97,21 @@ index 56c3a591..b40b8add 100644
      ? { ...baseSpec, dialect: baseSpec.dialectForAuth(auth) }
      : baseSpec
 +  const spec = deps.sandboxChat
-+    ? nixSandboxedAcpSpec(authSpec, env, commandSettings, accountHome)
++    ? nixSandboxedAcpSpec(authSpec, env, commandSettings, accountHome, deps.sandboxChat, deps)
 +    : authSpec
    const scrubbed = spec.scrubEnvironment?.(env, deps.inheritedEnv ?? process.env, auth) ?? []
    const authEnv = auth ? await antigravityChatAuthEnvironment(auth, env) : undefined
    if (auth) {
-@@ -204,6 +208,7 @@ export function acpStructuredLaunchPart(
+@@ -195,6 +199,7 @@ export function acpStructuredLaunchPart(
        resolveCommandSettings: basis.commandSettings,
        refreshEnvironmentAfterMiss: basis.refreshAfterMissingProgram,
        resolveWorkingDirectory: basis.launchDirectory,
-+      sandboxChat: true,
++      sandboxChat: { marked: record.sandboxLaunch === true },
        ...(deps.resolveCommand ? { resolveCommand: deps.resolveCommand } : {}),
        ...(deps.homePath ? { homePath: deps.homePath } : {}),
        ...(deps.inheritedEnv ? { inheritedEnv: deps.inheritedEnv } : {}),
-diff --git a/src/main/acp/session/start/acp-structured-spawn.ts b/src/main/acp/session/start/acp-structured-spawn.ts
-index 85147f80..2bbe4ba8 100644
---- a/src/main/acp/session/start/acp-structured-spawn.ts
-+++ b/src/main/acp/session/start/acp-structured-spawn.ts
-@@ -27,6 +27,7 @@ import type { AcpStructuredSessionAdapterDeps } from '../acp-structured-session-
- import { acpRunRequests } from '../acp-tool-free-run'
- import type { AcpStructuredChild } from '../children/acp-structured-child'
- import type { AcpSharedServerPool } from '../../shared-server/acp-shared-server-pool'
-+import { nixSharedServerPool } from '../../../native-chat/nix-sandboxed-acp-launch'
- 
- type SpawnSlot = {
-   lane: AcpStructuredLane | null
-@@ -174,7 +175,8 @@ export async function spawnAcpStructuredConnection(input: {
-             // The last wait before the spawn.
-             const spawning = await currentAcpLaunchAccount(launch, closedBeforeSpawn)
-             let opened: AcpStructuredConnection
--            if (input.sharedServers && !relayed) {
-+            const sharedServers = nixSharedServerPool(input.sharedServers, spec, processLaunch.env)
-+            if (sharedServers && !relayed) {
-               const accountKey = sharedLaunchAccountKey(spawning)
-               const readDirectLoginRevision =
-                 accountKey === '' ? spawning.spec.launchAccount?.directLoginRevision : undefined
-@@ -184,7 +186,7 @@ export async function spawnAcpStructuredConnection(input: {
-               const stripArgs =
-                 typeof spec.sharedServer === 'object' ? spec.sharedServer.stripArgs : undefined
-               try {
--                opened = await input.sharedServers.open({
-+                opened = await sharedServers.open({
-                   launch: { ...processLaunch, cwd },
-                   prefixArgs: spawning.prefixArgs,
-                   stripArgs,
 diff --git a/src/main/native-chat/nix-bot-command-settings.ts b/src/main/native-chat/nix-bot-command-settings.ts
-index af315652..4e95d20c 100644
+index af315652f..4e95d20c3 100644
 --- a/src/main/native-chat/nix-bot-command-settings.ts
 +++ b/src/main/native-chat/nix-bot-command-settings.ts
 @@ -18,7 +18,7 @@ function nixBotHostCommand(
@@ -91,13 +125,13 @@ index af315652..4e95d20c 100644
      !isNativeLocalLocation(location)
 diff --git a/src/main/native-chat/nix-sandboxed-acp-launch.test.ts b/src/main/native-chat/nix-sandboxed-acp-launch.test.ts
 new file mode 100644
-index 00000000..ec4927bb
+index 000000000..f30e31155
 --- /dev/null
 +++ b/src/main/native-chat/nix-sandboxed-acp-launch.test.ts
-@@ -0,0 +1,130 @@
+@@ -0,0 +1,187 @@
 +import { mkdtempSync, rmSync } from 'node:fs'
 +import { tmpdir } from 'node:os'
-+import { join } from 'node:path'
++import { join, relative } from 'node:path'
 +import { afterEach, expect, it, vi } from 'vitest'
 +import type { AgentSessionExecutionLocation } from '../../shared/agent-session/lifecycle/agent-session-record'
 +
@@ -121,7 +155,9 @@ index 00000000..ec4927bb
 +  await import('../acp/launch/acp-structured-launch-resolution')
 +const { nixBotCommandSettings, nixBotLaunchEnvironment } =
 +  await import('./nix-bot-command-settings')
-+const { nixSharedServerPool } = await import('./nix-sandboxed-acp-launch')
++const { resolveAntigravityBrainDir } = await import('../antigravity/antigravity-brain-paths')
++const { nativeChatScratchFolderName } =
++  await import('./conversation-files/native-chat-scratch-folder')
 +
 +const folders: string[] = []
 +afterEach(() => folders.splice(0).forEach((path) => rmSync(path, { recursive: true, force: true })))
@@ -146,7 +182,14 @@ index 00000000..ec4927bb
 +
 +function launch(
 +  location: AgentSessionExecutionLocation,
-+  options: { sandboxChat?: boolean; home?: string; auth?: { method: string } } = {}
++  options: {
++    sandboxChat?: boolean
++    marked?: boolean
++    chat?: string
++    dataDirectory?: string
++    home?: string
++    auth?: { method: string }
++  } = {}
 +) {
 +  const homePath = folder()
 +  const commandSettings = {
@@ -163,30 +206,39 @@ index 00000000..ec4927bb
 +      resolveLaunchEnv: (agent) => nixBotLaunchEnvironment(agent, location, bots, commandSettings),
 +      resolveCommandSettings: () => commandSettings as never,
 +      resolveCommand: (command: string) => (command.startsWith('/') ? command : '/opt/agy/bin/agy'),
-+      ...(options.sandboxChat === false ? {} : { sandboxChat: true as const }),
-+      dataDirectory: folder()
++      ...(options.sandboxChat === false
++        ? {}
++        : { sandboxChat: { marked: options.marked ?? false }, chat: options.chat ?? 'chat-1' }),
++      dataDirectory: options.dataDirectory ?? folder()
 +    }
 +  )
 +}
 +
-+it("runs a project's Antigravity chat through its sandbox Command, in a process of its own", async () => {
++it("runs a project's Antigravity chat through its sandbox Command, never upstream's slot preparation", async () => {
 +  const invocation = await launch(project)
 +  expect(invocation.env.ORCA_SANDBOX_LAUNCH).toBe('1')
 +  expect(invocation.command).toBe(process.execPath)
 +  expect(invocation.prefixArgs).toEqual(['orca-sandbox', 'antigravity'])
-+  expect(invocation.spec.sharedServer).toBeUndefined()
-+  expect(invocation.spec.sharedToolProcess).toBeUndefined()
 +  expect(invocation.spec.ignoreAgentCommandSetting).toBeUndefined()
-+  expect(nixSharedServerPool('pool', invocation.spec, invocation.env)).toBeUndefined()
++  expect(invocation.spec.prepareSessionStore).toBeUndefined()
++  await expect(
++    invocation.spec.prepareCopyStore?.({
++      dataDirectory: folder(),
++      sourceSessionId: 'chat-1',
++      providerSessionId: 'conversation',
++      accountHome: antigravityHostAccountHome(folder()),
++      env: invocation.env,
++      assertCurrent: () => {}
++    })
++  ).rejects.toThrow("can't be copied")
 +})
 +
-+it("keeps a host bot's Antigravity chat on the host's shared agy, marked as host", async () => {
++it("keeps a host bot's Antigravity chat on the host's agy and upstream's own slot, marked as host", async () => {
 +  const invocation = await launch(botHome)
 +  expect(invocation.env.ORCA_SANDBOX_LAUNCH).toBe('0')
 +  expect(invocation.command).toBe('/opt/agy/bin/agy')
 +  expect(invocation.prefixArgs).toEqual([])
-+  expect(invocation.spec.sharedServer).toBeDefined()
-+  expect(nixSharedServerPool('pool', invocation.spec, invocation.env)).toBe('pool')
++  expect(invocation.spec.prepareSessionStore).toBe(ANTIGRAVITY_LAUNCH_SPEC.prepareSessionStore)
 +})
 +
 +it('leaves probes, which start no chat, on the stock command', async () => {
@@ -212,30 +264,78 @@ index 00000000..ec4927bb
 +      resolveLaunchEnv: () => ({ ORCA_SANDBOX_LAUNCH: '1' }),
 +      resolveCommandSettings: () => ({ agentCmdOverrides: { antigravity: '/host/agy' } }),
 +      resolveCommand: () => '/opt/agy/bin/agy',
-+      sandboxChat: true,
++      sandboxChat: { marked: true },
++      chat: 'chat-1',
 +      dataDirectory: folder()
 +    })
 +  ).rejects.toMatchObject({ name: 'AgentSessionPreSpawnError' })
 +})
 +
-+it('never pools a sandboxed launch or a spec that does not share', () => {
-+  const shared = { sharedServer: true as const }
-+  expect(nixSharedServerPool('pool', shared, { ORCA_SANDBOX_LAUNCH: '1' })).toBeUndefined()
-+  expect(nixSharedServerPool('pool', {}, { ORCA_SANDBOX_LAUNCH: '0' })).toBeUndefined()
-+  expect(nixSharedServerPool('pool', shared, { ORCA_SANDBOX_LAUNCH: '0' })).toBe('pool')
-+  expect(nixSharedServerPool('pool', shared, {})).toBe('pool')
++it('gives each sandboxed chat its own agy slot, the same one each time it opens', async () => {
++  const dataDirectory = folder()
++  const slots = await Promise.all(
++    ['chat-1', 'chat-2', 'chat-1'].map(async (chat) => {
++      const invocation = await launch(project, { chat, dataDirectory, marked: true })
++      const args = invocation.spec.args({ fullAccess: true, pluginDirs: [] })
++      const slot = join(dataDirectory, 'agy-sessions', nativeChatScratchFolderName(chat))
++      const geminiDir = join(invocation.env.HOME!, '.gemini')
++      expect(args).toEqual([
++        'acp',
++        '--dangerously-skip-permissions',
++        '--gemini-dir',
++        geminiDir,
++        '--app-data-dir',
++        relative(geminiDir, slot)
++      ])
++      expect(invocation.env.AGENT_SANDBOX_AGY_HOME).toBe(slot)
++      // Orca reads the chat's conversations on the host where the sandbox writes them.
++      expect(resolveAntigravityBrainDir({ args, env: invocation.env })).toBe(join(slot, 'brain'))
++      return slot
++    })
++  )
++  expect(slots[0]).not.toBe(slots[1])
++  expect(slots[0]).toBe(slots[2])
++})
++
++it('refuses a sandboxed chat with no id to key its slot', async () => {
++  await expect(launch(project, { chat: '' })).rejects.toMatchObject({
++    name: 'AgentSessionPreSpawnError',
++    reason: 'agentCommandNotRunnable'
++  })
++})
++
++it('refuses a chat started in a sandbox that would now launch on the host', async () => {
++  await expect(launch(botHome, { marked: true })).rejects.toMatchObject({
++    name: 'AgentSessionPreSpawnError',
++    reason: 'agentCommandNotRunnable'
++  })
++})
++
++it("leaves a host bot's chat without a sandbox store", async () => {
++  const invocation = await launch(botHome)
++  expect(invocation.env.AGENT_SANDBOX_AGY_HOME).toBeUndefined()
++  expect(invocation.spec.args({ fullAccess: true, pluginDirs: [] })).not.toContain('--gemini-dir')
 +})
 diff --git a/src/main/native-chat/nix-sandboxed-acp-launch.ts b/src/main/native-chat/nix-sandboxed-acp-launch.ts
 new file mode 100644
-index 00000000..0c63cb7b
+index 000000000..db18a08d1
 --- /dev/null
 +++ b/src/main/native-chat/nix-sandboxed-acp-launch.ts
-@@ -0,0 +1,61 @@
+@@ -0,0 +1,84 @@
++import { join } from 'node:path'
 +import type { AgentSessionAccountHome } from '../../shared/agent-session/lifecycle/accounts/agent-session-account-home'
 +import type { AcpLaunchSpec } from '../acp/launch/acp-launch-contract'
-+import type { AcpLaunchSettings } from '../acp/launch/acp-launch-invocation'
++import type {
++  AcpLaunchInvocationDeps,
++  AcpLaunchSettings
++} from '../acp/launch/acp-launch-invocation'
 +import { savedChatAuthOverridesAgyHost } from '../antigravity/antigravity-chat-route'
 +import { isAntigravityHostAccountHome } from '../antigravity/antigravity-host-acp'
++import { antigravityUserHome } from '../antigravity/antigravity-chat-user-skills'
++import {
++  antigravitySessionSlotDir,
++  resolveAntigravitySessionSlot
++} from '../antigravity/antigravity-session-store'
 +import { AgentSessionPreSpawnError } from './agent-session-wire/providers/structured-agent-session-adapter-errors'
 +import { nixSandboxLaunchEnvironment } from './nix-sandbox-launch-environment'
 +
@@ -244,17 +344,23 @@ index 00000000..0c63cb7b
 +}
 +
 +/**
-+ * A chat whose launch is marked sandboxed runs its sandbox Command, in a process of its own: a
-+ * server shared between chats starts from the user's home, outside any project's sandbox, and
-+ * would serve host and sandboxed chats alike. What can't run there is refused, never run on the host.
++ * A chat whose launch is marked sandboxed runs its sandbox Command; what can't run there is refused,
++ * never run on the host. Antigravity keeps the chat's own agy slot, at the path upstream gives every
++ * chat, but the sandbox launcher prepares and mounts it: upstream's preparation copies the host's
++ * agy login into the slot and moves the host's conversations into it.
 + */
 +export function nixSandboxedAcpSpec(
 +  spec: AcpLaunchSpec,
 +  env: Readonly<Record<string, string>>,
 +  settings: AcpLaunchSettings | undefined,
-+  accountHome: AgentSessionAccountHome
++  accountHome: AgentSessionAccountHome,
++  sandbox: { marked: boolean },
++  { chat, dataDirectory }: Pick<AcpLaunchInvocationDeps, 'chat' | 'dataDirectory'>
 +): AcpLaunchSpec {
 +  if (env.ORCA_SANDBOX_LAUNCH !== '1') {
++    if (sandbox.marked) {
++      refuse(`This ${spec.agent} chat was started in a sandbox and has no sandbox Command now.`)
++    }
 +    return spec
 +  }
 +  if (nixSandboxLaunchEnvironment(spec.agent, settings ?? {}).ORCA_SANDBOX_LAUNCH !== '1') {
@@ -274,26 +380,34 @@ index 00000000..0c63cb7b
 +      "Antigravity chats in a sandbox sign in with agy's own Google login. Change the account type in Settings."
 +    )
 +  }
++  const geminiDir = join(antigravityUserHome(env), '.gemini')
++  const slot =
++    chat && dataDirectory ? resolveAntigravitySessionSlot(dataDirectory, chat, geminiDir) : null
++  // The launcher mounts only a slot under Orca's own agy-sessions folder.
++  if (!slot || !chat || slot.slotDir !== antigravitySessionSlotDir(dataDirectory, chat)) {
++    refuse('This Antigravity chat has no store of its own to run in the sandbox.')
++  }
 +  const {
 +    ignoreAgentCommandSetting: _command,
-+    sharedServer: _server,
-+    sharedToolProcess: _tools,
++    prepareSessionStore: _store,
 +    ...sandboxed
 +  } = spec
-+  return sandboxed
-+}
-+
-+/** The shared server pool a launch may join: none for a spec that doesn't share or a sandboxed
-+ *  launch, so one process never serves both host and sandboxed chats. */
-+export function nixSharedServerPool<T>(
-+  pool: T | undefined,
-+  spec: Pick<AcpLaunchSpec, 'sharedServer'>,
-+  env: Readonly<Record<string, string | undefined>>
-+): T | undefined {
-+  return spec.sharedServer && env.ORCA_SANDBOX_LAUNCH !== '1' ? pool : undefined
++  return {
++    ...sandboxed,
++    args: (options) => [
++      ...spec.args(options),
++      '--gemini-dir',
++      geminiDir,
++      '--app-data-dir',
++      slot.appDataArg
++    ],
++    prepareCopyStore: () =>
++      Promise.reject(new Error("A sandboxed Antigravity chat's conversation can't be copied.")),
++    env: { ...spec.env, AGENT_SANDBOX_AGY_HOME: slot.slotDir }
++  }
 +}
 diff --git a/src/main/runtime/agent-session/launch/nix-generated-host-bot-launch.test.ts b/src/main/runtime/agent-session/launch/nix-generated-host-bot-launch.test.ts
-index e054f01f..91ffe024 100644
+index e054f01f6..17c1fef4b 100644
 --- a/src/main/runtime/agent-session/launch/nix-generated-host-bot-launch.test.ts
 +++ b/src/main/runtime/agent-session/launch/nix-generated-host-bot-launch.test.ts
 @@ -3,12 +3,18 @@ import { tmpdir } from 'node:os'
@@ -302,7 +416,7 @@ index e054f01f..91ffe024 100644
  import { acpLaunchSpecFor } from '../../../acp/launch/acp-launch-registry'
 +import { resolveAcpLaunchInvocation } from '../../../acp/launch/acp-structured-launch-resolution'
 +import { antigravityHostAccountHome } from '../../../antigravity/antigravity-host-acp'
-+import { nixSharedServerPool } from '../../../native-chat/nix-sandboxed-acp-launch'
++import { nativeChatScratchFolderName } from '../../../native-chat/conversation-files/native-chat-scratch-folder'
  import { nixHostBotCommands } from '../../../../shared/nix-host-bots'
  import { nixGlobalSettings } from '../../../../shared/nix-global-settings'
  import type { GlobalSettings } from '../../../../shared/settings/global-settings-types'
@@ -329,7 +443,7 @@ index e054f01f..91ffe024 100644
      )
    }
  })
-@@ -206,3 +216,45 @@ it.each([
+@@ -206,3 +216,52 @@ it.each([
      }
    }
  )
@@ -357,21 +471,129 @@ index e054f01f..91ffe024 100644
 +      await symlink(process.execPath, sandbox)
 +    }
 +    const sandboxed = !host && sandboxConfigured
-+    const location = { executionHostId: 'local', wslDistro: null, workspaceId, workspaceKind }
++    const location = {
++      executionHostId: 'local' as const,
++      wslDistro: null,
++      workspaceId,
++      workspaceKind
++    }
 +    const commandSettings = nixBotCommandSettings('antigravity', location, bots, settings)
 +    const invocation = await resolveAcpLaunchInvocation(spec, antigravityHostAccountHome(home), {
 +      resolveEnvironment: async () => ({ HOME: home, PATH: '/bin', ORCA_SANDBOX_LAUNCH: '1' }),
 +      resolveLaunchEnv: (agent) => nixBotLaunchEnvironment(agent, location, bots, settings),
 +      resolveCommandSettings: () => commandSettings,
 +      resolveCommand: (command) => (command.startsWith('/') ? command : '/host/agy'),
-+      sandboxChat: true,
++      sandboxChat: { marked: sandboxed },
++      chat: 'chat-1',
 +      dataDirectory: home
 +    })
 +    expect(invocation.env.ORCA_SANDBOX_LAUNCH).toBe(sandboxed ? '1' : '0')
 +    expect(invocation.command).toBe(sandboxed ? sandbox : '/host/agy')
 +    expect(invocation.prefixArgs).toEqual(sandboxed ? ['orca-sandbox', 'antigravity'] : [])
-+    expect(nixSharedServerPool('pool', invocation.spec, invocation.env)).toBe(
-+      sandboxed ? undefined : 'pool'
++    expect(invocation.spec.prepareSessionStore === undefined).toBe(sandboxed)
++    expect(invocation.env.AGENT_SANDBOX_AGY_HOME).toBe(
++      sandboxed ? join(home, 'agy-sessions', nativeChatScratchFolderName('chat-1')) : undefined
 +    )
 +  }
 +)
+diff --git a/src/main/runtime/agent-session/naming/nix-sandboxed-chat-naming.test.ts b/src/main/runtime/agent-session/naming/nix-sandboxed-chat-naming.test.ts
+new file mode 100644
+index 000000000..203d7281b
+--- /dev/null
++++ b/src/main/runtime/agent-session/naming/nix-sandboxed-chat-naming.test.ts
+@@ -0,0 +1,77 @@
++import { beforeEach, expect, it, vi } from 'vitest'
++import { getStructuredAgentSessionHost } from '../../../native-chat/agent-session-wire/host/structured-agent-session-registry'
++import { resolveSourceControlActionRecipe } from '../../../../shared/source-control/ai/source-control-ai-operation-policy'
++import { generateConversationNameFromContext } from '../../../text-generation/commit-message-text-generation'
++import { LOCAL_EXECUTION_HOST_ID } from '../../../../shared/execution-host/execution-host'
++import { structuredChatNamingDeps } from './structured-chat-naming-runtime'
++
++vi.mock('../../../native-chat/agent-session-wire/host/structured-agent-session-registry', () => ({
++  getStructuredAgentSessionHost: vi.fn()
++}))
++vi.mock('../../../../shared/source-control/ai/source-control-ai-operation-policy', () => ({
++  resolveSourceControlActionRecipe: vi.fn()
++}))
++vi.mock('../../../text-generation/commit-message-text-generation', () => ({
++  generateConversationNameFromContext: vi.fn(),
++  resolveCommitMessageSettings: vi.fn(() => ({ ok: true, params: { agentId: 'antigravity' } }))
++}))
++
++const generateText = vi.fn(async () => 'Fix login')
++
++beforeEach(() => {
++  vi.clearAllMocks()
++  // oxlint-disable-next-line typescript/consistent-type-assertions -- SAFETY: naming reads only the adapter's generateText
++  vi.mocked(getStructuredAgentSessionHost).mockReturnValue({
++    deps: { adapter: { generateText } }
++  } as never)
++})
++
++function naming() {
++  return structuredChatNamingDeps(
++    // oxlint-disable-next-line typescript/consistent-type-assertions -- SAFETY: these settings fall back to defaults
++    () => ({ getSettings: () => ({ antigravityChatNaming: true }) }) as never,
++    {
++      resolveWorkspace: async () => ({ path: '/repo', executionHostId: LOCAL_EXECUTION_HOST_ID }),
++      resolveNamingEnvironment: async () => ({}),
++      getAgentEnvResolvers: () => undefined,
++      workerTaskTitle: () => null,
++      retitleOpenTab: () => {}
++    },
++    // oxlint-disable-next-line typescript/consistent-type-assertions -- SAFETY: naming only warns
++    { warn: vi.fn() } as never
++  )
++}
++
++function record(provider: string, sandboxLaunch: boolean) {
++  // oxlint-disable-next-line typescript/consistent-type-assertions -- SAFETY: naming reads only these record fields
++  return {
++    sessionId: 'chat-1',
++    provider,
++    sandboxLaunch,
++    accountHome: { variable: 'GEMINI_HOME', path: '/home/me/.gemini' },
++    location: { workspaceId: 'ws-1', wslDistro: null }
++  } as never
++}
++
++it("never names a sandboxed Antigravity chat with the host's agy", async () => {
++  // oxlint-disable-next-line typescript/consistent-type-assertions -- SAFETY: naming reads only these recipe fields
++  vi.mocked(resolveSourceControlActionRecipe).mockReturnValue({
++    commandInputTemplate: '{{x}}'
++  } as never)
++  expect(await naming().generate(record('antigravity', true), 'from a dispatch')).toBeNull()
++  expect(generateText).not.toHaveBeenCalled()
++  expect(await naming().generate(record('antigravity', false), 'fix login')).toEqual({
++    name: 'Fix login'
++  })
++})
++
++it('never runs a naming agent set to Antigravity for a sandboxed chat', async () => {
++  // oxlint-disable-next-line typescript/consistent-type-assertions -- SAFETY: naming reads only these recipe fields
++  vi.mocked(resolveSourceControlActionRecipe).mockReturnValue({
++    agentId: 'antigravity',
++    commandInputTemplate: '{{x}}'
++  } as never)
++  expect(await naming().generate(record('codex', true), 'from a dispatch')).toBeNull()
++  expect(generateConversationNameFromContext).not.toHaveBeenCalled()
++  expect(generateText).not.toHaveBeenCalled()
++})
+diff --git a/src/main/runtime/agent-session/naming/structured-chat-naming-runtime.ts b/src/main/runtime/agent-session/naming/structured-chat-naming-runtime.ts
+index 0983c3a4f..548214874 100644
+--- a/src/main/runtime/agent-session/naming/structured-chat-naming-runtime.ts
++++ b/src/main/runtime/agent-session/naming/structured-chat-naming-runtime.ts
+@@ -77,6 +77,13 @@ export function structuredChatNamingDeps(
+       })
+       const useChatAgent = !recipe.agentId && !recipe.agentArgs?.trim()
+       const log = { scope: 'conversation-name', sessionId: record.sessionId }
++      // Host agy would read the sandboxed chat's prompt, and the generic run uses its worktree.
++      if (
++        record.sandboxLaunch === true &&
++        (useChatAgent ? record.provider : recipe.agentId) === 'antigravity'
++      ) {
++        return null
++      }
+       // These save every CLI run, so a naming run would sit in the user's own history.
+       if (
+         useChatAgent &&

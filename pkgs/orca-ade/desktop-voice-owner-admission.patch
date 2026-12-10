@@ -1,5 +1,5 @@
 diff --git a/src/cli/arguments/args.test.ts b/src/cli/arguments/args.test.ts
-index 40b0dee9a..7c3716ba9 100644
+index d23bd4f80..e574eca18 100644
 --- a/src/cli/arguments/args.test.ts
 +++ b/src/cli/arguments/args.test.ts
 @@ -1,3 +1,4 @@
@@ -7,8 +7,8 @@ index 40b0dee9a..7c3716ba9 100644
  import { describe, expect, it } from 'vitest'
  
  import { COMMAND_SPECS } from '../specs'
-@@ -48,6 +49,27 @@ describe('parseArgs', () => {
-     )
+@@ -113,6 +114,27 @@ describe('parseArgs', () => {
+     expect(getRepeatedStringFlag(parsed.flags, flag)).toEqual(values)
    })
  
 +  it('parses background admission as a switch on the actual worker command', () => {
@@ -36,10 +36,10 @@ index 40b0dee9a..7c3716ba9 100644
      const parsed = parseArgs(
        ['--environment', 'status', 'worktree', 'list'],
 diff --git a/src/cli/discovery/flag-help-text.ts b/src/cli/discovery/flag-help-text.ts
-index a7f5a8ec0..20823149a 100644
+index 3d7de88d2..182099873 100644
 --- a/src/cli/discovery/flag-help-text.ts
 +++ b/src/cli/discovery/flag-help-text.ts
-@@ -42,6 +42,7 @@ export const FLAG_HELP_TEXT: Record<string, string> = {
+@@ -41,6 +41,7 @@ export const FLAG_HELP_TEXT: Record<string, string> = {
    help: '--help                 Show this help message',
    'include-visual-layouts': '--include-visual-layouts Include tab and pane topology in JSON output',
    interrupt: '--interrupt            Send as an interrupt-style input when supported',
@@ -85,7 +85,7 @@ index 2dd65f517..a15a3c1f6 100644
      }
      const keepOpenState =
 diff --git a/src/cli/specs/orchestration-worker-specs.ts b/src/cli/specs/orchestration-worker-specs.ts
-index 3cb6c60fe..53d4035da 100644
+index 20838bd43..db7aebc88 100644
 --- a/src/cli/specs/orchestration-worker-specs.ts
 +++ b/src/cli/specs/orchestration-worker-specs.ts
 @@ -6,13 +6,14 @@ export const ORCHESTRATION_WORKER_COMMAND_SPECS: CommandSpec[] = [
@@ -116,7 +116,7 @@ index 3cb6c60fe..53d4035da 100644
        '--for <message id> links the worker to a question you took and are starting it to answer. The start never fails on it: the receipt says when the question could not be linked, and why.',
        'With --spec and no bound Run, a coordinator gets a new Run bound to it, named after the Task title; the receipt names the Run it created or joined.',
 diff --git a/src/main/bots/bot-structured-session-wiring.ts b/src/main/bots/bot-structured-session-wiring.ts
-index 9132783f9..2de7d5880 100644
+index 03a080ed4..28b0b78ff 100644
 --- a/src/main/bots/bot-structured-session-wiring.ts
 +++ b/src/main/bots/bot-structured-session-wiring.ts
 @@ -4,7 +4,7 @@ import { BoundedMap } from '../../shared/collections/bounded-map'
@@ -139,8 +139,8 @@ index 9132783f9..2de7d5880 100644
 +} from '../native-chat/agent-session-wire/structured-agent-session-turn-context'
  import type { BotChatJournal } from './bot-turn-rows'
  import type { BotRecentChatsSection } from './bot-recent-chats'
- import { BOT_FIRST_RUN_RULES } from './bot-preamble'
-@@ -262,7 +265,7 @@ export function botStructuredSessionWiring(deps: {
+ import { BOT_FIRST_RUN_RULES, botSessionAgent } from './bot-preamble'
+@@ -310,7 +313,7 @@ export function botStructuredSessionWiring(deps: {
        ...turnContext,
        mentions,
        handedOver: (sessionId, message) => {
@@ -728,7 +728,7 @@ index ef1e88650..3849b3fb5 100644
        return { kind: operation.kind, list: readJournalDomainLatestTaskList(scope) }
      case 'run-mentions':
 diff --git a/src/main/native-chat/agent-session-journal/journal-domain-send-and-prompt-reads.ts b/src/main/native-chat/agent-session-journal/journal-domain-send-and-prompt-reads.ts
-index 4f7ee939f..eb1a2edc0 100644
+index caf82a9cc..32105c1be 100644
 --- a/src/main/native-chat/agent-session-journal/journal-domain-send-and-prompt-reads.ts
 +++ b/src/main/native-chat/agent-session-journal/journal-domain-send-and-prompt-reads.ts
 @@ -19,12 +19,14 @@ import { JOURNAL_ENDED_TURN_COUNTS } from './database/journal-ended-turn-counts'
@@ -748,26 +748,26 @@ index 4f7ee939f..eb1a2edc0 100644
      .get(...scope.prefix)
    return row ? scope.decode<AgentJournalRenderItem>(scope.examined(row).payload_json) : null
 diff --git a/src/main/native-chat/agent-session-journal/journal-sql-reads-types.ts b/src/main/native-chat/agent-session-journal/journal-sql-reads-types.ts
-index a55497162..577219b64 100644
+index 410539d28..8a4470966 100644
 --- a/src/main/native-chat/agent-session-journal/journal-sql-reads-types.ts
 +++ b/src/main/native-chat/agent-session-journal/journal-sql-reads-types.ts
-@@ -62,7 +62,7 @@ export type JournalSqlReads = AgentSessionJournalReads & {
-   ): Promise<JournalOperationWindow>
-   /** Whom a turn acts for, by index over the turn's own rows (never the chat's send history). */
-   turnAttribution(turnId: string, through: number): Promise<JournalTurnAttribution>
+@@ -67,7 +67,7 @@ export type JournalSqlReads = AgentSessionJournalReads & {
+     turnId: string,
+     conversation: { source: string; externalId: string }
+   ): Promise<boolean>
 -  promptItem(end: 'first' | 'last'): Promise<AgentJournalRenderItem | null>
 +  promptItem(end: 'first' | 'last', ownerOnly?: boolean): Promise<AgentJournalRenderItem | null>
    /** The plan last written in the turn of the chat's newest tool call, or null. */
    latestTaskList(): Promise<NativeChatTaskList | null>
    runMentions(
 diff --git a/src/main/native-chat/agent-session-journal/journal-sql-reads.ts b/src/main/native-chat/agent-session-journal/journal-sql-reads.ts
-index e5c64be7a..c0a4feae3 100644
+index 0655e384a..df4c105dc 100644
 --- a/src/main/native-chat/agent-session-journal/journal-sql-reads.ts
 +++ b/src/main/native-chat/agent-session-journal/journal-sql-reads.ts
-@@ -76,7 +76,8 @@ export function journalSqlReads(
-       (await read({ kind: 'operation-window', anchors }, options)).window,
-     turnAttribution: async (turnId, through) =>
+@@ -80,7 +80,8 @@ export function journalSqlReads(
        (await read({ kind: 'turn-attribution', turnId, through })).attribution,
+     turnAnswersConversation: async (turnId, conversation) =>
+       (await read({ kind: 'turn-answers-conversation', turnId, conversation })).answered,
 -    promptItem: async (end) => (await read({ kind: 'prompt-item', end })).item,
 +    promptItem: async (end, ownerOnly) =>
 +      (await read({ kind: 'prompt-item', end, ownerOnly })).item,
@@ -1107,10 +1107,10 @@ index e24359023..3e246ee59 100644
          'dispatch_inactive',
          `Dispatch ${dispatchId} cannot stop from ${worker.state}.`
 diff --git a/src/main/runtime/orchestration/terminal-authority/legacy-worker-runtime-recovery.ts b/src/main/runtime/orchestration/terminal-authority/legacy-worker-runtime-recovery.ts
-index 8289b465d..651f9eada 100644
+index 901dd0d92..f46c666e9 100644
 --- a/src/main/runtime/orchestration/terminal-authority/legacy-worker-runtime-recovery.ts
 +++ b/src/main/runtime/orchestration/terminal-authority/legacy-worker-runtime-recovery.ts
-@@ -269,8 +269,22 @@ export abstract class LegacyWorkerRuntimeRecovery extends RuntimeWorkspaceSessio
+@@ -300,8 +300,22 @@ export abstract class LegacyWorkerRuntimeRecovery extends RuntimeWorkspaceSessio
      return this.legacyWorkerRecovery.reconcile(options)
    }
  
@@ -1854,10 +1854,10 @@ index 000000000..7116a0789
 +  })
 +})
 diff --git a/src/main/runtime/rpc/methods/orchestration/worker/start/local-worker-start-dispatch.ts b/src/main/runtime/rpc/methods/orchestration/worker/start/local-worker-start-dispatch.ts
-index 7cc66d25f..522beda9a 100644
+index 1141e00bb..660c0be55 100644
 --- a/src/main/runtime/rpc/methods/orchestration/worker/start/local-worker-start-dispatch.ts
 +++ b/src/main/runtime/rpc/methods/orchestration/worker/start/local-worker-start-dispatch.ts
-@@ -86,6 +86,7 @@ export function createLocalWorkerStartDispatch(
+@@ -87,6 +87,7 @@ export function createLocalWorkerStartDispatch(
      : []
    const startOptions = {
      worktree: requestedWorktree,
@@ -1866,12 +1866,13 @@ index 7cc66d25f..522beda9a 100644
      resolvedWorktreeId: resolvedWorktreeId ?? null,
      name: params.name ?? null,
 diff --git a/src/main/runtime/rpc/methods/orchestration/worker/start/local-worker-start.ts b/src/main/runtime/rpc/methods/orchestration/worker/start/local-worker-start.ts
-index 4d036aa4f..eea85792e 100644
+index 6bc5aa30a..5cd9df1f2 100644
 --- a/src/main/runtime/rpc/methods/orchestration/worker/start/local-worker-start.ts
 +++ b/src/main/runtime/rpc/methods/orchestration/worker/start/local-worker-start.ts
-@@ -1,5 +1,9 @@
+@@ -1,6 +1,10 @@
 +import { closeStructuredAgentSessionChild } from '../../../../../agent-session/lifecycle/structured-agent-session-close'
  import { createLocalWorkerStartDispatch } from './local-worker-start-dispatch'
+ import type { RpcCallerScope } from '../../../../callers/rpc-caller-scope'
 -import { rememberDesktopVoiceDispatch } from '../../../../../../bots/desktop-voice-continuations'
 +import {
 +  rememberDesktopVoiceDispatch,
@@ -1880,7 +1881,7 @@ index 4d036aa4f..eea85792e 100644
  import { resolveLocalWorkerStartLaunch } from './launch/worker-opencode-model-preflight'
  import type { OrcaRuntimeService } from '../../../../../orca-runtime'
  import type { OrchestrationDb } from '../../../../../orchestration/db/orchestration-db'
-@@ -47,7 +51,10 @@ import {
+@@ -49,7 +53,10 @@ import {
    prepareWorkerStartCard,
    recordWorkerStartOutcome
  } from '../../../../../orchestration/workers/launch/worker-start-card'
@@ -1892,7 +1893,7 @@ index 4d036aa4f..eea85792e 100644
  import { placedWorkerParty, type WorkerFollowUp } from '../follow-up/worker-follow-up-placement'
  
  export async function startLocalWorker(args: {
-@@ -69,6 +76,15 @@ export async function startLocalWorker(args: {
+@@ -73,6 +80,15 @@ export async function startLocalWorker(args: {
    /** Set when a worker starts its own helper; the helper reports to this Dispatch. */
    helperCreator?: DispatchContextRow
    followUp?: WorkerFollowUp
@@ -1908,7 +1909,7 @@ index 4d036aa4f..eea85792e 100644
  }): Promise<unknown> {
    const { runtime, db, coordinator, callerSession, orchestrationMutation, followUp } = args
    const recordStart = prepareWorkerStartCard(runtime, callerSession)
-@@ -147,13 +163,37 @@ export async function startLocalWorker(args: {
+@@ -145,13 +161,37 @@ export async function startLocalWorker(args: {
      agent,
      launchReceipt: launch.receipt
    })
@@ -1949,7 +1950,7 @@ index 4d036aa4f..eea85792e 100644
    let result: unknown
    const failStart = (error: unknown, stage = failedStage): Promise<unknown> =>
      failWorkerStartWithReceipt({
-@@ -170,7 +210,7 @@ export async function startLocalWorker(args: {
+@@ -168,7 +208,7 @@ export async function startLocalWorker(args: {
        mode,
        warning: joinWorkerStartWarnings(retryLaunchWarning, placed?.warning)
      })
@@ -1958,7 +1959,7 @@ index 4d036aa4f..eea85792e 100644
      closeFailedSetupOnceRetryReady(runtime, db, params.retryOf, outcome)
      recordWorkerStartOutcome(recordStart, outcome, {
        reusedTerminal: Boolean(params.terminal),
-@@ -181,8 +221,21 @@ export async function startLocalWorker(args: {
+@@ -179,8 +219,21 @@ export async function startLocalWorker(args: {
        agent: agent ?? null,
        followUp: args.followUp && { of: args.followUp.of, reopened: Boolean(placed?.reopened) }
      })
@@ -1980,23 +1981,23 @@ index 4d036aa4f..eea85792e 100644
      placed = await placeWorkerAgent({
        runtime,
        db,
-@@ -202,6 +255,7 @@ export async function startLocalWorker(args: {
+@@ -200,6 +253,7 @@ export async function startLocalWorker(args: {
        followUp:
          retained && followUp && !terminal ? { ...followUp, reopen: retained.publish } : followUp
      })
 +    assertLaunchActive()
      // New worktrees resolve host support after creation, so the final mode receipt may differ from preflight.
      mode = placed.mode
-     resolvedWorktree = placed.worktree
-@@ -259,6 +313,7 @@ export async function startLocalWorker(args: {
-       })
+     terminalHandle = placed.terminalHandle
+@@ -252,6 +306,7 @@ export async function startLocalWorker(args: {
+       bindTerminal()
      }
      const handOver = async (deliveryDeadline = readinessDeadline): Promise<unknown> => {
 +      assertLaunchActive()
        bindTerminal()
        if (workerChat) {
          rebindReusedStructuredWorker(handle, db)
-@@ -306,8 +361,49 @@ export async function startLocalWorker(args: {
+@@ -300,8 +355,49 @@ export async function startLocalWorker(args: {
        fail: failStart
      })
    } catch (error) {
@@ -2151,10 +2152,10 @@ index 64a7e0f30..ca8d16f12 100644
  
    it('never binds a process that replaced the one the start created', async () => {
 diff --git a/src/main/runtime/rpc/methods/orchestration/worker/start/readiness/worker-start-background-readiness.ts b/src/main/runtime/rpc/methods/orchestration/worker/start/readiness/worker-start-background-readiness.ts
-index 9c8525d51..7c8358dd6 100644
+index 958ad0407..38b88dec9 100644
 --- a/src/main/runtime/rpc/methods/orchestration/worker/start/readiness/worker-start-background-readiness.ts
 +++ b/src/main/runtime/rpc/methods/orchestration/worker/start/readiness/worker-start-background-readiness.ts
-@@ -92,6 +92,8 @@ export type AwaitingWorkerStart = {
+@@ -89,6 +89,8 @@ export type AwaitingWorkerStart = {
    handOver: (ready: RuntimeTerminalWait | Awaited<ReturnType<StructuredSetupWait>>) => Promise<void>
    /** Records the terminal as this worker's own, as a hand-over does first. */
    bindTerminal: () => void
@@ -2163,7 +2164,7 @@ index 9c8525d51..7c8358dd6 100644
    /** Fails the start as the caller's own failure would. */
    fail: (error: unknown, failedStage: string) => Promise<void>
  }
-@@ -142,7 +144,7 @@ async function watch(start: AwaitingWorkerStart, signal: AbortSignal, clock: Rea
+@@ -139,7 +141,7 @@ async function watch(start: AwaitingWorkerStart, signal: AbortSignal, clock: Rea
    const expire = async () => {
      await (clock.setupFailed()
        ? start.fail(new Error('Setup failed, so its agent never started.'), 'setup_wait')
@@ -2172,7 +2173,7 @@ index 9c8525d51..7c8358dd6 100644
    }
    try {
      let blocked = start.blockedReason
-@@ -290,11 +292,10 @@ function readyClock(setupEnd: SetupEndWatch | null, launchedAt: number): ReadyCl
+@@ -287,11 +289,10 @@ function readyClock(setupEnd: SetupEndWatch | null, launchedAt: number): ReadyCl
  }
  
  /** Ten minutes on, the start fails once with what its screen shows; the terminal stays for a look. */
@@ -2186,7 +2187,7 @@ index 9c8525d51..7c8358dd6 100644
      return
    }
    // The terminal stays open, so worker-release must find it as this worker's to close it.
-@@ -308,9 +309,13 @@ async function failNeverReady(start: AwaitingWorkerStart): Promise<void> {
+@@ -305,9 +306,13 @@ async function failNeverReady(start: AwaitingWorkerStart): Promise<void> {
      'agent_readiness',
      `Its agent wasn't ready within ${deadlineText()}, so Orca never typed its brief.`
    )
@@ -2204,20 +2205,20 @@ index 9c8525d51..7c8358dd6 100644
  
  /** Whether the pane still shows a screen only a person can answer: one tail read, no waiter kept. */
 diff --git a/src/main/runtime/rpc/methods/orchestration/worker/start/worker-question-link.ts b/src/main/runtime/rpc/methods/orchestration/worker/start/worker-question-link.ts
-index a4bd30a17..98204862d 100644
+index 764ae17aa..d0a85a3ba 100644
 --- a/src/main/runtime/rpc/methods/orchestration/worker/start/worker-question-link.ts
 +++ b/src/main/runtime/rpc/methods/orchestration/worker/start/worker-question-link.ts
-@@ -30,7 +30,7 @@ export function prepareWorkerQuestionLink(
-   params: WorkerStartInput,
-   caller: OrchestrationCallerIdentity | null
+@@ -32,7 +32,7 @@ export function prepareWorkerQuestionLink(
+   caller: OrchestrationCallerIdentity | null,
+   followUpOf?: string
  ) {
 -  const questionLink =
 +  let questionLink =
      params.forQuestion !== undefined
        ? linkWorkerToQuestion(db, params.forQuestion, caller, params.on !== undefined)
        : undefined
-@@ -39,6 +39,11 @@ export function prepareWorkerQuestionLink(
-   const reminder = params.forQuestion === undefined ? openQuestionReminder(db, caller) : undefined
+@@ -42,6 +42,11 @@ export function prepareWorkerQuestionLink(
+     params.forQuestion === undefined ? findOpenQuestionForReminder(db, caller) : undefined
    return {
      linkedParams,
 +    takeAcceptedQuestion: () => {
@@ -2225,14 +2226,14 @@ index a4bd30a17..98204862d 100644
 +        questionLink = questionLink.take(true)
 +      }
 +    },
-     withLink: <T>(started: T): T =>
-       withOpenQuestion(reminder, withQuestionLink(questionLink, started))
-   }
+     withLink: <T>(started: T): T => {
+       const reminder =
+         open && isQuestionOpen(db, open.id)
 diff --git a/src/main/runtime/rpc/methods/orchestration/worker/stop/single-worker-stop.ts b/src/main/runtime/rpc/methods/orchestration/worker/stop/single-worker-stop.ts
-index b5831e092..4fc8ebc98 100644
+index 9bc3dcfc1..2c0aa6352 100644
 --- a/src/main/runtime/rpc/methods/orchestration/worker/stop/single-worker-stop.ts
 +++ b/src/main/runtime/rpc/methods/orchestration/worker/stop/single-worker-stop.ts
-@@ -149,6 +149,17 @@ export async function stopSingleWorker(
+@@ -150,6 +150,17 @@ export async function stopSingleWorker(
      }
    }
    const handle = begun.worker.agent_terminal_handle
@@ -2251,12 +2252,12 @@ index b5831e092..4fc8ebc98 100644
      return unknownReceipt(
        dispatchId,
 diff --git a/src/main/runtime/rpc/methods/orchestration/worker/worker-start-method.ts b/src/main/runtime/rpc/methods/orchestration/worker/worker-start-method.ts
-index c04c659ad..8aff0bc1f 100644
+index 79b0a4afa..4c147856e 100644
 --- a/src/main/runtime/rpc/methods/orchestration/worker/worker-start-method.ts
 +++ b/src/main/runtime/rpc/methods/orchestration/worker/worker-start-method.ts
-@@ -58,7 +58,25 @@ export const ORCHESTRATION_WORKER_START_METHODS = [
+@@ -57,7 +57,25 @@ export const ORCHESTRATION_WORKER_START_METHODS = [
      requires: ['accounts'],
-     permission: 'workspace',
+     ...notShared('workspace'),
      params: WorkerStartParams,
 -    handler: async (params, ctx) => startWorker(params, ctx)
 +    handler: async (params, ctx) => {
@@ -2281,7 +2282,7 @@ index c04c659ad..8aff0bc1f 100644
    })
  ]
  
-@@ -66,7 +84,8 @@ export const ORCHESTRATION_WORKER_START_METHODS = [
+@@ -65,7 +83,8 @@ export const ORCHESTRATION_WORKER_START_METHODS = [
  export async function startWorker(
    startParams: z.infer<typeof WorkerStartParams>,
    ctx: WorkerStartContext,
@@ -2291,16 +2292,16 @@ index c04c659ad..8aff0bc1f 100644
  ): Promise<unknown> {
    const { runtime, orchestrationMutation, orchestrationCaller } = ctx
    if (startParams.origin !== undefined && startParams.on) {
-@@ -93,7 +112,7 @@ export async function startWorker(
+@@ -92,7 +111,7 @@ export async function startWorker(
    const { params, followUp, coordinator, bindRun, helperCreator, taskDeps, existingTask, withRun } =
      prepared
    const db = runtime.getOrchestrationDb()
--  const { linkedParams, withLink } = prepareWorkerQuestionLink(db, params, coordinator)
-+  const { linkedParams, takeAcceptedQuestion, withLink } = prepareWorkerQuestionLink(db, params, coordinator)
-   const { mode, chatLineage } = decideStartMode(runtime, db, params, orchestrationCaller, followUp)
-   if (params.on) {
-     // Remote workers are terminal-only; carry the mode receipt to explain structured-preference fallback.
-@@ -128,7 +147,14 @@ export async function startWorker(
+-  const { linkedParams, withLink } = prepareWorkerQuestionLink(
++  const { linkedParams, takeAcceptedQuestion, withLink } = prepareWorkerQuestionLink(
+     db,
+     params,
+     coordinator,
+@@ -134,7 +153,14 @@ export async function startWorker(
      parentPermission,
      chatLineage,
      helperCreator,
@@ -2338,10 +2339,10 @@ index 4e5b42abd..d8df46a2e 100644
  type AgentReadEntryBody =
    /** `tools`: the tool calls a transcript message made, folded into its one entry. */
 diff --git a/src/shared/rpc-contract/orchestration/orchestration-worker-start-params.ts b/src/shared/rpc-contract/orchestration/orchestration-worker-start-params.ts
-index 738ce2c23..90db569a9 100644
+index 7aaf61e40..cf4503255 100644
 --- a/src/shared/rpc-contract/orchestration/orchestration-worker-start-params.ts
 +++ b/src/shared/rpc-contract/orchestration/orchestration-worker-start-params.ts
-@@ -36,6 +36,8 @@ export const WorkerStartParams = lazyZodSchema(() =>
+@@ -39,6 +39,8 @@ export const WorkerStartParams = lazyZodSchema(() =>
        effort: OptionalWorkerLaunchPreference,
        retryOf: OptionalString,
        timeoutMs: OptionalFiniteNumber,

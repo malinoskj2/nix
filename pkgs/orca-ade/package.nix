@@ -20,6 +20,9 @@
   gtk3,
   novnc,
   python3,
+  rustPlatform,
+  cargo,
+  rustc,
   wayland,
   vulkan-loader,
   unstable,
@@ -122,18 +125,18 @@ let
     ln -s ${lib.getExe hostTool} $out/gh
     ln -s ${lib.getExe hostTool} $out/glab
   '';
-  sourceCommit = "5c2e28d1e17ae3f61c89ba78c667e685485e3dab";
+  sourceCommit = "e83ff258fc5826a63feb2948c9f6f9b7800d029a";
   arch = stdenv.hostPlatform.node.arch;
 in
 stdenv.mkDerivation (finalAttrs: {
   pname = "orca-ade";
-  version = "1.4.290";
+  version = "1.4.302";
 
   src = fetchFromGitHub {
     owner = "stablyai";
     repo = "orca";
     tag = "v${finalAttrs.version}";
-    hash = "sha256-SmFqDe6aBSADjpM0/c/dx5PD060tdp6Ol0w/uQKFT/g=";
+    hash = "sha256-KiiCJjRrMD+Q533aI49bd/JiGVjAkCZEEGW/5paTY4k=";
   };
 
   patches = [
@@ -295,6 +298,11 @@ stdenv.mkDerivation (finalAttrs: {
       --replace-fail "'build-provider-exec.mjs')," "'build-provider-exec.mjs'), '--host-compiler',"
     substituteInPlace config/electron-builder.config.cjs \
       --replace-fail "glibcFloor: context.electronPlatformName === 'linux' ? 'desktop' : false" "glibcFloor: false"
+    substituteInPlace config/scripts/native-build/rust-binary-build.mjs \
+      --replace-fail "glibcVerification.verifyLinuxGlibcFloor(output, {" "void ({"
+    # Packaged Electron writes no compile cache in the build sandbox; startup skips a missing one.
+    substituteInPlace config/electron-builder.config.cjs \
+      --replace-fail "await generateNodeCompileCache({" "void ({"
     # Upstream builds the Wayland clipboard helper in Docker; buildPhase compiles it instead.
     python3 - <<'PYTHON'
     from pathlib import Path
@@ -316,7 +324,7 @@ stdenv.mkDerivation (finalAttrs: {
     inherit pnpm;
     inherit (finalAttrs) env;
     fetcherVersion = 4;
-    hash = "sha256-D5AUk3mfAJig4BGuKm+eQtkQBd4r7nCHnKzRCcFuj5E=";
+    hash = "sha256-badW9d1IdLeugSKVg6sHHaFl7WCDjwaSNJduia5kr+o=";
   };
 
   mobilePnpmDeps = fetchPnpmDeps {
@@ -325,11 +333,19 @@ stdenv.mkDerivation (finalAttrs: {
     inherit pnpm;
     sourceRoot = "${finalAttrs.src.name}/mobile";
     fetcherVersion = 4;
-    hash = "sha256-v9iP3+gRMjvK9iYXh969P0r+FFM6J5GaZkjtVBeOe38=";
+    hash = "sha256-8FULKJ9YYD24j7/YJFXeJtkGrQglwQIWroCrUurLrTc=";
+  };
+
+  cargoRoot = "native/orca-terminal-host";
+  cargoDeps = rustPlatform.fetchCargoVendor {
+    inherit (finalAttrs) src;
+    sourceRoot = "${finalAttrs.src.name}/${finalAttrs.cargoRoot}";
+    hash = "sha256-IAxSesFG0ZPIt3qjAAjLv/PvTEj5b/qjPL+CX6CVMEI=";
   };
 
   nativeBuildInputs = [
     autoPatchelfHook
+    cargo
     copyDesktopItems
     git
     makeBinaryWrapper
@@ -337,6 +353,8 @@ stdenv.mkDerivation (finalAttrs: {
     pnpm
     pnpmConfigHook
     python3
+    rustc
+    rustPlatform.cargoSetupHook
   ];
 
   buildInputs = [
@@ -381,6 +399,7 @@ stdenv.mkDerivation (finalAttrs: {
       src/main/bots/desktop-voice-side.test.ts \
       src/main/runtime/rpc/methods/bots-voice-side.test.ts \
       src/main/bots/bot-chat-session.test.ts \
+      src/main/bots/nix-bot-chat-operation-id.test.ts \
       src/main/bots/desktop-voice-continuations.test.ts \
       src/main/bots/desktop-voice-task-queue.test.ts \
       src/main/runtime/orchestration/terminal-authority/structured-sessions/structured-chat-worker-start.test.ts \
@@ -399,6 +418,8 @@ stdenv.mkDerivation (finalAttrs: {
       src/cli/orchestration/identity/orchestration-compatibility-envelope.test.ts \
       src/main/native-chat/nix-bot-command-settings.test.ts \
       src/main/native-chat/nix-sandboxed-acp-launch.test.ts \
+      src/main/acp/discovery/nix-sandboxed-at-rest-commands.test.ts \
+      src/main/runtime/agent-session/naming/nix-sandboxed-chat-naming.test.ts \
       src/main/runtime/agent-session/launch/nix-bot-host-launch.test.ts \
       src/main/codex-accounts/runtime-home/routing/runtime-home-sandbox-session-discovery.test.ts \
       src/main/runtime/agent-session/ownership/agent-session-reservation-admission.test.ts \
@@ -413,6 +434,7 @@ stdenv.mkDerivation (finalAttrs: {
       src/renderer/src/components/NixSandboxDisplay.test.tsx \
       src/renderer/src/lib/nix-sandbox-display-open.test.ts \
       src/shared/agent-session/view/structured-agent-session-queued-cards.test.ts \
+      src/shared/agent-session/view/nix-queued-cards-side-voice.test.ts \
       src/main/runtime/orchestration/mailbox/questions/nix-question-background-holds.test.ts \
       src/main/runtime/orchestration/mailbox/questions/question-terminal-facts.test.ts \
       src/renderer/src/components/native-chat/nix-bot-request-card-reread.test.tsx \
@@ -503,7 +525,7 @@ stdenv.mkDerivation (finalAttrs: {
       {
         src = fetchurl {
           url = "https://github.com/stablyai/orca/releases/download/v${finalAttrs.version}/orca-ide_${finalAttrs.version}_amd64.deb";
-          hash = "sha256-uiyNihK4VuQZGY0A9fMurOEeDfzjBz4X9zGQ7Ryh888=";
+          hash = "sha256-OZbwgC/dEQ8HA4cn3mQNd6u/+pGmdwwXQkRW8d2ILAM=";
         };
         nativeBuildInputs = [
           dpkg

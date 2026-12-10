@@ -1257,7 +1257,9 @@ symlinkJoin {
           cp ${./mount-point.mjs} mount-point.mjs
           cp ${./egress.sh} egress.sh
           cp ${./test-launcher-opencode.py} test-launcher-opencode.py
+          cp ${./test-launcher-antigravity-store.py} test-launcher-antigravity-store.py
           python3 -B test-launcher-opencode.py -v
+          python3 -B test-launcher-antigravity-store.py -v
           touch $out
         '';
     codexTests =

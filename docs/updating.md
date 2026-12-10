@@ -335,7 +335,9 @@ Treat a bump as a hardware change and test it on the device.
   `resolveWindowMaterial`, which upstream turns off unless terminals are
   translucent; confirm only the titlebar band shows compositor blur. That band
   is `--app-header-height`, 36px unless Linux tiling window mode shrinks it to
-  the tab row. Rebase
+  the tab row. Since 1.4.292's tab and pane redesign (#57460), split tab groups get the glass only
+  on the strips along the window's top edge (`isTopEdge`), and the right sidebar's
+  panel keeps `bg-app-canvas` below its glass header. Rebase
   [`claude-hooks.patch`](../pkgs/orca-ade/claude-hooks.patch): it keeps Orca out
   of the Nix-managed `~/.claude/settings.json` by writing its hooks to
   `~/.orca/agent-hooks/claude-settings.json` and passing that file with
@@ -421,15 +423,28 @@ Treat a bump as a hardware change and test it on the device.
   `sandbox-display up`. It goes last but one, since it edits files earlier patches add.
   Rebase
   [`antigravity-sandbox-chat.patch`](../pkgs/orca-ade/antigravity-sandbox-chat.patch)
-  after it. Upstream's Antigravity chats ignore the Command setting and share one host
-  `agy acp`, so a project's sandbox override would mark a chat sandboxed while it ran on
-  the host. The patch runs a chat whose launch is marked sandboxed through its sandbox
-  Command, in a process of its own that never joins the shared server pool, and refuses
+  after it. Upstream's Antigravity chats ignore the Command setting and start host `agy acp`,
+  so a project's sandbox override would mark a chat sandboxed while it ran on the host. The
+  patch runs a chat whose launch is marked sandboxed through its sandbox Command, and refuses
   one it can't run there (an API key or Agent Platform account, which use a home under
-  Orca's profile) rather than start it on the host. Host bots' chats keep the host agy
-  through `hostBotCommands`. If upstream adds another launch path for Antigravity chats,
-  or another spec with `sharedServer`, follow it; check that a project's Antigravity chat
-  runs in that project's sandbox container and a Tohru chat runs on the host.
+  Orca's profile) rather than start it on the host, as it does a chat whose record says
+  sandboxed but whose launch no longer is. Since 1.4.295 upstream gives every chat its own
+  `agy acp` and its own store slot, `<Orca state>/agy-sessions/<hash of the chat id>`,
+  passed as `--gemini-dir` and `--app-data-dir`, so concurrent chats never share a writable
+  store. Its slot preparation copies the host's agy sign-in into the slot and moves the
+  host's conversations there, which would put the host login in a sandbox, so a sandboxed
+  chat skips it and can't be copied: the patch passes the same slot as
+  `AGENT_SANDBOX_AGY_HOME`, and the sandbox launcher checks it, copies the sandbox home's
+  sign-in and settings in, links that home's `plugin_data`, `mcp` and `skills`, and mounts
+  it at the same path, so Orca reads the chat's conversation where agy writes it. A
+  sandboxed chat is never named by host agy, and its slash commands are never listed at
+  rest, since both would open host agy on the chat's prompt or worktree. Host bots' chats
+  keep the host agy, with upstream's slot preparation, through `hostBotCommands`. If
+  upstream adds another launch path for Antigravity chats, changes the slot layout
+  (`antigravity-session-store.ts`), or adds another host agy run over a chat's prompt or
+  folder, follow it; check that two Antigravity chats in one project run at once in that
+  project's sandbox, each with its own slot, both reopen with their history, and a Tohru
+  chat runs on the host.
   Rebase
   [`agent-resume-wrapper.patch`](../pkgs/orca-ade/agent-resume-wrapper.patch),
   which runs the Claude, Codex, Muse and Antigravity resumes Orca starts when
@@ -472,10 +487,15 @@ Treat a bump as a hardware change and test it on the device.
   the AppImage's glibc floor check and its downloaded Node runtime, skips the
   Docker build of the Wayland clipboard helper, which `buildPhase` compiles
   instead, builds the provider exec helper and the journal file lock with the
-  host compiler instead of Docker, and makes
+  host compiler instead of Docker, drops the glibc floor check on the Rust
+  terminal host, skips generating the packaged Node compile cache (Electron
+  writes none in the build sandbox, and startup runs without one), and makes
   directories it uploads over SSH writable after they're extracted on the
   remote. Each uses `--replace-fail`, so a moved line fails the build; find
-  where the new release does the same thing. Keep-awake now uses
+  where the new release does the same thing. Packaging requires
+  the `native/orca-terminal-host` crate (since 1.4.300 at the latest), which cargo builds from the vendored
+  `cargoDeps`; refresh their hash with the source and follow `cargoRoot` if
+  upstream moves it. Keep-awake now uses
   `globalSettings.keepComputerAwakeWhileAgentsRun` alongside other declarative
   settings, without a source default substitution. Structured sandbox Command
   overrides use `~/.orca/nix/bin/orca-sandbox-launch orca-sandbox <agent>`, accepted

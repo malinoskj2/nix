@@ -1,6 +1,6 @@
 diff --git a/src/cli/orchestration/agent-view.test.ts b/src/cli/orchestration/agent-view.test.ts
 new file mode 100644
-index 000000000..8f35688e8
+index 000000000..738c973ca
 --- /dev/null
 +++ b/src/cli/orchestration/agent-view.test.ts
 @@ -0,0 +1,280 @@
@@ -239,7 +239,7 @@ index 000000000..8f35688e8
 +      ],
 +      count: 1
 +    })
-+    expect(stdout).toContain('Reply: orca-dev orchestration reply --id msg_q --body "..."')
++    expect(stdout).toContain("Reply: orca-dev orchestration reply --id msg_q --body '...'")
 +    expect(stdout).not.toContain('read-only')
 +    expect(stdout).not.toContain('Next:')
 +  })
@@ -298,10 +298,10 @@ index 2311918ea..feb31da6d 100644
          : isAwaitingAgent(value)
            ? {
 diff --git a/src/main/bots/bot-preamble.ts b/src/main/bots/bot-preamble.ts
-index e2a2ec80f..66853cbca 100644
+index df8cc1ea7..81af0df69 100644
 --- a/src/main/bots/bot-preamble.ts
 +++ b/src/main/bots/bot-preamble.ts
-@@ -19,7 +19,7 @@ export const BOT_ORCA_CLI = process.platform === 'win32' ? 'orca' : ORCA_CLI_SHE
+@@ -29,7 +29,7 @@ const BOT_SCRATCH_FOLDER =
  // Which command does which job, ahead of SOUL.md and MEMORY.md so a remembered listing never outranks it.
  // Workflow only: the soul owns style.
  const BOT_TOOLS = [
@@ -914,7 +914,7 @@ index 1723138c1..9a81a0448 100644
          async () =>
            expect((await readFile(output, 'utf8')).includes('accepted that work')).toBe(true),
 diff --git a/src/main/runtime/rpc/methods/bots-voice.ts b/src/main/runtime/rpc/methods/bots-voice.ts
-index 28bbc644b..72b7eea42 100644
+index 714506392..948e12468 100644
 --- a/src/main/runtime/rpc/methods/bots-voice.ts
 +++ b/src/main/runtime/rpc/methods/bots-voice.ts
 @@ -1,6 +1,9 @@
@@ -926,7 +926,7 @@ index 28bbc644b..72b7eea42 100644
 +  rememberDesktopVoiceDispatch
 +} from '../../../bots/desktop-voice-continuations'
  import { desktopVoiceTasks } from '../../../bots/desktop-voice-task-delivery'
- import { defineMethod, InvalidArgumentError } from '../core'
+ import { defineMethod, InvalidArgumentError, notShared } from '../core'
  
 @@ -46,7 +49,27 @@ export const BOT_VOICE_METHODS = [
        if (!origin || (request !== undefined && request !== origin.request)) {

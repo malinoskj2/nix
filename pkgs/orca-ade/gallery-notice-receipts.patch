@@ -49,7 +49,7 @@ index be5a3cb02..e9fd5c447 100644
           LIMIT ?
         )`
 diff --git a/src/main/runtime/orchestration/db/mutation-receipts/mutation-receipt-store.ts b/src/main/runtime/orchestration/db/mutation-receipts/mutation-receipt-store.ts
-index cc5656cbd..e55d37aba 100644
+index dfbaadf89..afb99064f 100644
 --- a/src/main/runtime/orchestration/db/mutation-receipts/mutation-receipt-store.ts
 +++ b/src/main/runtime/orchestration/db/mutation-receipts/mutation-receipt-store.ts
 @@ -1,7 +1,7 @@
@@ -71,8 +71,28 @@ index cc5656cbd..e55d37aba 100644
      ensureMutationReceiptCapacity(this.db)
      this.db
        .prepare(
+diff --git a/src/main/runtime/rpc/methods/orchestration/messaging/send-dispatch-target.ts b/src/main/runtime/rpc/methods/orchestration/messaging/send-dispatch-target.ts
+index b960afdeb..f897d609b 100644
+--- a/src/main/runtime/rpc/methods/orchestration/messaging/send-dispatch-target.ts
++++ b/src/main/runtime/rpc/methods/orchestration/messaging/send-dispatch-target.ts
+@@ -58,10 +58,13 @@ export function resolveDeliverableLocalDispatch(
+   runtime: OrcaRuntimeService,
+   db: OrchestrationDb,
+   dispatchId: string,
+-  explicitRunId?: string
++  explicitRunId?: string,
++  followsRun = true
+ ): { to: string; runId?: string; warning?: SendRecipientWarning } {
+   assertDispatchMailboxDeliverable(runtime, db, dispatchId)
+-  const runBound = resolveRunBoundDispatchRecipient(runtime, db, dispatchId, explicitRunId)
++  const runBound = followsRun
++    ? resolveRunBoundDispatchRecipient(runtime, db, dispatchId, explicitRunId)
++    : undefined
+   return runBound
+     ? { to: runBound.to, runId: runBound.runId, warning: runBound.warning }
+     : { to: `dispatch:${dispatchId}` }
 diff --git a/src/main/runtime/rpc/methods/orchestration/messaging/send-methods.ts b/src/main/runtime/rpc/methods/orchestration/messaging/send-methods.ts
-index 40e0bff7a..d70e906f9 100644
+index 0098ac5c9..5ce42f17e 100644
 --- a/src/main/runtime/rpc/methods/orchestration/messaging/send-methods.ts
 +++ b/src/main/runtime/rpc/methods/orchestration/messaging/send-methods.ts
 @@ -1,6 +1,8 @@
@@ -84,7 +104,7 @@ index 40e0bff7a..d70e906f9 100644
  import { isGroupAddress } from '../../../../orchestration/addressing/groups/group-addressing'
  import {
    dispatchReportMailbox,
-@@ -85,10 +87,23 @@ export const ORCHESTRATION_SEND_METHODS = [
+@@ -87,10 +89,23 @@ export const ORCHESTRATION_SEND_METHODS = [
          })
        }
        const processIncarnation = () => reporter.processIncarnation() ?? undefined
@@ -109,36 +129,37 @@ index 40e0bff7a..d70e906f9 100644
          return sendRemoteMessage({
            params,
            runtime,
-@@ -233,7 +248,7 @@ export const ORCHESTRATION_SEND_METHODS = [
-             to = `dispatch:${addressedDispatchId}`
-           }
-           assertDispatchMailboxDeliverable(runtime, db, addressedDispatchId)
--          const runBound = resolveRunBoundDispatchRecipient(
-+          const runBound = galleryNotice ? undefined : resolveRunBoundDispatchRecipient(
+@@ -221,7 +236,8 @@ export const ORCHESTRATION_SEND_METHODS = [
              runtime,
              db,
-             addressedDispatchId,
-@@ -280,6 +295,7 @@ export const ORCHESTRATION_SEND_METHODS = [
-           markWorkerDoneMutationEffectFree: context.markWorkerDoneMutationEffectFree,
+             resolved.dispatchId,
+-            params.run
++            params.run,
++            !galleryNotice
+           )
+           addressedDispatchId = resolved.dispatchId
+           to = deliverable.to
+@@ -284,6 +300,7 @@ export const ORCHESTRATION_SEND_METHODS = [
+           takenByWaiter,
            sentSessionRequest: federatedTarget ? null : sentSessionRequest,
            mutationReceiptKey: context.orchestrationMutation,
 +          galleryNotice,
-           withSendWarnings: (sent) =>
-             finished?.receipt(withSendWarnings(sent)) ?? withSendWarnings(sent)
+           withSendWarnings: (s) => finished?.receipt(withSendReceipt(s)) ?? withSendReceipt(s)
          })
+         if (addressedDispatchId && sender.orcaSessionId) {
 diff --git a/src/main/runtime/rpc/methods/orchestration/messaging/send-point-to-point.ts b/src/main/runtime/rpc/methods/orchestration/messaging/send-point-to-point.ts
-index 0a6286829..b03c796cd 100644
+index f51e46349..72428fa99 100644
 --- a/src/main/runtime/rpc/methods/orchestration/messaging/send-point-to-point.ts
 +++ b/src/main/runtime/rpc/methods/orchestration/messaging/send-point-to-point.ts
-@@ -52,6 +52,7 @@ export function sendPointToPointMessage(args: {
-   markWorkerDoneMutationEffectFree: (() => void) | undefined
+@@ -54,6 +54,7 @@ export function sendPointToPointMessage(args: {
+   takenByWaiter: boolean
    sentSessionRequest: CapturedSentSessionRequest | null
    mutationReceiptKey: SentSessionRequestReceiptKey | undefined
 +  galleryNotice?: boolean
    withSendWarnings: SendReceipt
  }): { receipt: unknown; finishPublication?: (receipt: unknown) => Promise<unknown> } {
-   const {
-@@ -70,6 +71,7 @@ export function sendPointToPointMessage(args: {
+   const { params, runtime, db, from, to, dispatchId, messageRunId, senderPaneKey } = args
+@@ -65,6 +66,7 @@ export function sendPointToPointMessage(args: {
      markWorkerDoneMutationEffectFree,
      sentSessionRequest,
      mutationReceiptKey,
@@ -146,7 +167,7 @@ index 0a6286829..b03c796cd 100644
      withSendWarnings
    } = args
    revalidateLegacyCoordinator?.()
-@@ -218,12 +220,13 @@ export function sendPointToPointMessage(args: {
+@@ -213,12 +215,13 @@ export function sendPointToPointMessage(args: {
        notificationId: publication?.messageId
      }
    }
@@ -163,7 +184,7 @@ index 0a6286829..b03c796cd 100644
        : commitMessage()
    if (params.interrupt) {
 diff --git a/src/main/runtime/rpc/methods/orchestration/runs/mutation-request-show.ts b/src/main/runtime/rpc/methods/orchestration/runs/mutation-request-show.ts
-index 7236224f5..c1fa379ff 100644
+index 2515c6209..902256724 100644
 --- a/src/main/runtime/rpc/methods/orchestration/runs/mutation-request-show.ts
 +++ b/src/main/runtime/rpc/methods/orchestration/runs/mutation-request-show.ts
 @@ -5,6 +5,8 @@ import {
@@ -175,7 +196,7 @@ index 7236224f5..c1fa379ff 100644
  export const ORCHESTRATION_MUTATION_REQUEST_METHODS = [
    defineOrchestrationMethod({
      name: 'orchestration.requestShow',
-@@ -20,9 +22,13 @@ export const ORCHESTRATION_MUTATION_REQUEST_METHODS = [
+@@ -21,9 +23,13 @@ export const ORCHESTRATION_MUTATION_REQUEST_METHODS = [
        // Receipt caller keys come from the paired fingerprint or the local mutation identity.
        const callerFingerprint =
          authenticatedCallerFingerprint ?? db.getOrCreateLocalMutationCallerFingerprint()
@@ -189,7 +210,7 @@ index 7236224f5..c1fa379ff 100644
            requestId: params.request,
            state: 'absent',
            interpretation: describeMutationRequestState({
-@@ -32,6 +38,7 @@ export const ORCHESTRATION_MUTATION_REQUEST_METHODS = [
+@@ -33,6 +39,7 @@ export const ORCHESTRATION_MUTATION_REQUEST_METHODS = [
          }
        }
        return {
@@ -198,7 +219,7 @@ index 7236224f5..c1fa379ff 100644
          state: row.state,
          method: row.method,
 diff --git a/src/main/runtime/rpc/orchestration/mutations/orchestration-mutation-executor.ts b/src/main/runtime/rpc/orchestration/mutations/orchestration-mutation-executor.ts
-index 677ea62e4..186c04c24 100644
+index 5a86adc73..b7a1d4c5c 100644
 --- a/src/main/runtime/rpc/orchestration/mutations/orchestration-mutation-executor.ts
 +++ b/src/main/runtime/rpc/orchestration/mutations/orchestration-mutation-executor.ts
 @@ -9,6 +9,7 @@ import {
@@ -209,7 +230,7 @@ index 677ea62e4..186c04c24 100644
  import {
    isReplayOnlyRequest,
    retryNotReplayable
-@@ -93,6 +94,20 @@ export class OrchestrationMutationExecutor {
+@@ -95,6 +96,20 @@ export class OrchestrationMutationExecutor {
        requireExisting,
        callerFingerprintOverride
      )
@@ -230,7 +251,7 @@ index 677ea62e4..186c04c24 100644
      const stableParams = replayStableCallerParams(this.runtime, params, caller, request.method)
      const basePayloadHash = hashCanonical({ method: request.method, params: stableParams })
      const key = `${callerFingerprint}:${requestId}`
-@@ -176,11 +191,14 @@ export class OrchestrationMutationExecutor {
+@@ -182,11 +197,14 @@ export class OrchestrationMutationExecutor {
        pending && CHECKPOINT_RESUMED_METHODS.has(method)
          ? readPendingCheckpoint(begun.row.receipt)
          : undefined
@@ -246,7 +267,7 @@ index 677ea62e4..186c04c24 100644
  
      const running = this.inFlight.get(key)
      if (running && begun.disposition !== 'started') {
-@@ -227,6 +245,9 @@ export class OrchestrationMutationExecutor {
+@@ -233,6 +251,9 @@ export class OrchestrationMutationExecutor {
            { requestId }
          )
        }
@@ -419,10 +440,10 @@ index db0ccdfb1..acc31d241 100644
      const { db, taskId, dispatchId, workerDone, dispatcher, workerMessages } = setupWorker()
  
 diff --git a/src/main/runtime/rpc/responses/rpc-response.ts b/src/main/runtime/rpc/responses/rpc-response.ts
-index dbcd61c7e..9df30dbcc 100644
+index 0ee192b42..21e63a705 100644
 --- a/src/main/runtime/rpc/responses/rpc-response.ts
 +++ b/src/main/runtime/rpc/responses/rpc-response.ts
-@@ -137,6 +137,9 @@ const STRUCTURED_RUNTIME_PASSTHROUGH_CODES: ReadonlySet<string> = new Set([
+@@ -140,6 +140,9 @@ const STRUCTURED_RUNTIME_PASSTHROUGH_CODES: ReadonlySet<string> = new Set([
    'worker_cannot_take_over_run',
    'request_mismatch',
    'mutation_ledger_full',

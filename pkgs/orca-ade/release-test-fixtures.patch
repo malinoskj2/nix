@@ -999,6 +999,18 @@ index 000000000..555d3aa77
 +  return session.journal
 +}
 +export const queuedRows = (sessionId: string) => journalOf(sessionId).queuedMessages.list()
+diff --git a/src/main/runtime/orchestration/terminal-authority/structured-sessions/structured-chat-coordinator-mail-rig.test-fixture.ts b/src/main/runtime/orchestration/terminal-authority/structured-sessions/structured-chat-coordinator-mail-rig.test-fixture.ts
+index 3c90196ae..489490d82 100644
+--- a/src/main/runtime/orchestration/terminal-authority/structured-sessions/structured-chat-coordinator-mail-rig.test-fixture.ts
++++ b/src/main/runtime/orchestration/terminal-authority/structured-sessions/structured-chat-coordinator-mail-rig.test-fixture.ts
+@@ -276,6 +276,7 @@ beforeEach(async () => {
+     stateDirectory: root,
+     hostId: 'local',
+     claimKeyId: 'key-1',
++    teammateHomeBots: () => [],
+     resolveWorkspacePath: async () => root,
+     resolveCodexCommand: () => ({ command: '/usr/local/bin/codex', prefixArgs: [] }),
+     resolveLaunchArgs: () => [],
 diff --git a/src/main/runtime/orchestration/terminal-authority/structured-sessions/structured-chat-coordinator-observation-clock.test-fixture.ts b/src/main/runtime/orchestration/terminal-authority/structured-sessions/structured-chat-coordinator-observation-clock.test-fixture.ts
 new file mode 100644
 index 000000000..0300d523c
@@ -1137,10 +1149,10 @@ index 000000000..0300d523c
 +}
 diff --git a/src/main/runtime/orchestration/terminal-authority/structured-sessions/structured-chat-worker-reuse.test.ts b/src/main/runtime/orchestration/terminal-authority/structured-sessions/structured-chat-worker-reuse.test.ts
 new file mode 100644
-index 000000000..8ffcc5710
+index 000000000..6b6212a28
 --- /dev/null
 +++ b/src/main/runtime/orchestration/terminal-authority/structured-sessions/structured-chat-worker-reuse.test.ts
-@@ -0,0 +1,451 @@
+@@ -0,0 +1,452 @@
 +import { queuedCardTexts } from './structured-chat-coordinator-journal.test-fixture'
 +import { readTestHostJournal } from '../../../../native-chat/agent-session-journal/journal-observation.test-support'
 +// A finished structured worker takes follow-up work in its own chat through worker-start --terminal <handle>, or a send to its Dispatch.
@@ -1254,7 +1266,8 @@ index 000000000..8ffcc5710
 +    runtime,
 +    worktreeId: host.deps.store.getConversation(COORDINATOR)!.location.workspaceId,
 +    agent: 'codex',
-+    dispatchId: started.dispatch.id
++    dispatchId: started.dispatch.id,
++    person: 'owner'
 +  })
 +  db.prepareStartingWorkerAuthority({
 +    dispatchId: started.dispatch.id,
@@ -1854,89 +1867,24 @@ index e81f511d5..89010f036 100644
    it('returns accepted before native worker readiness and replays one durable dispatch', async () => {
      const home = await openChat(COORDINATOR)
      const worker = await openChat(PEER_CHAT)
-diff --git a/src/shared/agent-launch/startup/tui-agent-launch-command-override.test.ts b/src/shared/agent-launch/startup/tui-agent-launch-command-override.test.ts
-new file mode 100644
-index 000000000..3f33e2d41
---- /dev/null
-+++ b/src/shared/agent-launch/startup/tui-agent-launch-command-override.test.ts
-@@ -0,0 +1,80 @@
-+import { planAgentBinary } from './agent-command-plan'
-+import { describe, expect, it } from 'vitest'
-+import { structuredAgentCommandPlan } from './tui-agent-launch-command-override'
-+
-+describe('structured agent command tokens', () => {
-+  it.each([
-+    ['claude-nightly', 'claude-nightly'],
-+    ['/opt/tools/claude', '/opt/tools/claude'],
-+    ['"/opt/my tools/claude"', '/opt/my tools/claude'],
-+    [String.raw`/opt/my\ tools/claude`, '/opt/my tools/claude'],
-+    [
-+      String.raw`"C:\Program Files\Claude\claude.exe"`,
-+      String.raw`C:\Program Files\Claude\claude.exe`
-+    ],
-+    ['~/bin/codex', '~/bin/codex']
-+  ])('accepts one literal executable %s', (input, token) => {
-+    expect(structuredAgentCommandPlan(input)).toEqual({ program: token, prefixArgs: [] })
-+  })
-+
-+  it.each([
-+    'FOO=1 claude',
-+    'env claude | cat',
-+    'env --config=$SECRET claude',
-+    'env `command` claude',
-+    'env claude # comment',
-+    'env * claude',
-+    'claude;codex',
-+    '$CLI',
-+    '"$HOME/bin/claude"',
-+    '`which claude`',
-+    'claude | cat',
-+    'claude\ncodex',
-+    '"unfinished'
-+  ])('rejects shell syntax %s', (command) => {
-+    expect(structuredAgentCommandPlan(command)).toBeNull()
-+  })
-+})
-+
-+it('shares literal prefix splitting while commit messages retain their environment and shell-character acceptance', () => {
-+  expect(
-+    structuredAgentCommandPlan('op run --env-file="work env" -- codex --profile work')
-+  ).toEqual({
-+    program: 'op',
-+    prefixArgs: ['run', '--env-file=work env', '--', 'codex', '--profile', 'work']
-+  })
-+  expect(planAgentBinary('codex', 'FOO=1 launcher "$HOME" "*"')).toEqual({
-+    ok: true,
-+    binary: 'launcher',
-+    prefixArgs: ['$HOME', '*'],
-+    env: { FOO: '1' }
-+  })
-+})
-+
-+it.each([String.raw`"C:\Tools\op.exe"`, String.raw`"\\server\tools\op.exe"`])(
-+  'preserves Windows prefix paths independently of the executable spelling %s',
-+  (program) => {
-+    expect(
-+      structuredAgentCommandPlan(
-+        `${program} run --env-file="C:\\Users\\dev\\work env.env" -- node C:\\Tools\\launcher.mjs codex`,
-+        'win32'
-+      )?.prefixArgs
-+    ).toEqual([
-+      'run',
-+      String.raw`--env-file=C:\Users\dev\work env.env`,
-+      '--',
-+      'node',
-+      String.raw`C:\Tools\launcher.mjs`,
-+      'codex'
-+    ])
-+  }
-+)
-+
-+it('keeps POSIX escaping on a POSIX execution host', () => {
-+  expect(
-+    structuredAgentCommandPlan(String.raw`op run --env-file=work\ env -- codex`, 'linux')
-+  ).toEqual({
-+    program: 'op',
-+    prefixArgs: ['run', '--env-file=work env', '--', 'codex']
-+  })
-+})
+diff --git a/src/main/runtime/rpc/methods/structured-sessions/structured-codex-session-rpc-test-harness.ts b/src/main/runtime/rpc/methods/structured-sessions/structured-codex-session-rpc-test-harness.ts
+index 3fa7b5200..27552ac7a 100644
+--- a/src/main/runtime/rpc/methods/structured-sessions/structured-codex-session-rpc-test-harness.ts
++++ b/src/main/runtime/rpc/methods/structured-sessions/structured-codex-session-rpc-test-harness.ts
+@@ -222,6 +222,7 @@ export async function openStructuredCodexRpcHarness(
+     stateDirectory: root,
+     hostId: 'local',
+     claimKeyId: 'key-1',
++    teammateHomeBots: () => [],
+     resolveWorkspacePath: async (workspaceId) => `/repos/${workspaceId}`,
+     resolveCodexCommand: () => ({ command: '/usr/local/bin/codex', prefixArgs: [] }),
+     resolveLaunchArgs: () => [],
+@@ -237,6 +238,8 @@ export async function openStructuredCodexRpcHarness(
+   })
+   const runtime = {
+     getRuntimeId: () => 'runtime-1',
++    bots: { list: () => [] },
++    teammateChatList: () => null,
+     getClientSettings: () => ({ experimentalStructuredNativeChat: true }),
+     getStructuredAgentSessionCreateSupport: async () => ({ supported: true }),
+     structuredAgentSessionLaunchSeedOptions: () => undefined,

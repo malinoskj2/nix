@@ -1,5 +1,5 @@
 diff --git a/src/main/managed-server/install/orcad-remote-launch.ts b/src/main/managed-server/install/orcad-remote-launch.ts
-index c5251a362..674e3298f 100644
+index ae8531cc9..3ce8ee5d6 100644
 --- a/src/main/managed-server/install/orcad-remote-launch.ts
 +++ b/src/main/managed-server/install/orcad-remote-launch.ts
 @@ -128,6 +128,14 @@ export function orcadLaunchCommand(
@@ -18,7 +18,7 @@ index c5251a362..674e3298f 100644
      `if [ -x ${standalone} ]; then orcad_launch_entry=; orcad_launch_v8_flags=; else orcad_launch_entry=${entry}; orcad_launch_v8_flags=${quotePosixShell(ORCAD_RUNTIME_V8_FLAGS)}; fi &&`,
      // Truncate so relaunch cannot activate on the previous process’s readiness.
 diff --git a/src/shared/remote-runtime/orcad-distribution/orcad-artifacts.ts b/src/shared/remote-runtime/orcad-distribution/orcad-artifacts.ts
-index b1d48fd96..4ea1cd50c 100644
+index 4a48ea0ff..60a910819 100644
 --- a/src/shared/remote-runtime/orcad-distribution/orcad-artifacts.ts
 +++ b/src/shared/remote-runtime/orcad-distribution/orcad-artifacts.ts
 @@ -16,7 +16,7 @@ export const ORCAD_PROVIDER_EXEC_SLOT_FILE = 'provider-exec/orca-provider-exec'

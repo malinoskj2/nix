@@ -967,6 +967,43 @@ if [[ -n $account_variable && -n ${!account_variable:-} ]]; then
   fi
 fi
 
+# A sandboxed Antigravity chat keeps its conversations in a slot of its own under Orca's state,
+# kept for its resumes, since agy processes sharing a store run crash recovery against each other.
+# Orca passes it as agy's app data dir; its sign-in and settings are copied in, and its plugins,
+# MCP servers and skills are the home's.
+if [[ $agent == antigravity && -n ${AGENT_SANDBOX_AGY_HOME:-} ]]; then
+  agy_slot=$AGENT_SANDBOX_AGY_HOME
+  agy_slots=$orca_data/agy-sessions
+  orca_real=$(realpath -m -- "$orca_data")
+  # No symlink below Orca's state, where the sandbox writes, may redirect the slot.
+  under_orca_data() {
+    [[ $(realpath -m -- "$1") == "$orca_real/${1#"$orca_data"/}" ]]
+  }
+  if [[ ${agy_slot%/*} != "$agy_slots" || ! ${agy_slot##*/} =~ ^[0-9a-f]{32}$ ]] ||
+    ! under_orca_data "$agy_slot" || protected_mount "$agy_slot"; then
+    echo 'agent-sandbox: invalid AGENT_SANDBOX_AGY_HOME directory' >&2
+    exit 2
+  fi
+  for dir in "$agy_slots" "$agy_slot"; do
+    if [[ -L $dir ]] || ! { [[ -d $dir ]] || mkdir -m 700 -- "$dir"; } || ! under_orca_data "$dir"; then
+      echo "agent-sandbox: refusing Antigravity slot $dir" >&2
+      exit 2
+    fi
+  done
+  chmod 700 "$agy_slot"
+  for name in antigravity-oauth-token settings.json; do
+    copy_if_newer "$sandbox_home/.gemini/antigravity-cli/$name" "$agy_slot/$name" || exit 2
+  done
+  for name in plugin_data mcp skills; do
+    mkdir -p "$sandbox_home/.gemini/antigravity-cli/$name"
+    if [[ -L $agy_slot/$name || ! -e $agy_slot/$name ]]; then
+      ln -sfn -- "$HOME/.gemini/antigravity-cli/$name" "$agy_slot/$name"
+    fi
+  done
+  orca_mount_point "$agy_slot"
+  args+=(--volume "$agy_slot:$agy_slot")
+fi
+
 # Inline Chat artifacts have a dedicated per-session directory under Orca state.
 if [[ -n ${ORCA_CHAT_SCRATCH_DIR:-} ]]; then
   if [[ $ORCA_CHAT_SCRATCH_DIR != /* || ! -d $ORCA_CHAT_SCRATCH_DIR || $ORCA_CHAT_SCRATCH_DIR == *:* ]] ||

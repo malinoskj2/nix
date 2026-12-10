@@ -1,8 +1,8 @@
 diff --git a/src/main/acp/discovery/acp-model-catalog-probe.ts b/src/main/acp/discovery/acp-model-catalog-probe.ts
-index de1dd7d8d..d35e9decc 100644
+index b3629f90a..607893090 100644
 --- a/src/main/acp/discovery/acp-model-catalog-probe.ts
 +++ b/src/main/acp/discovery/acp-model-catalog-probe.ts
-@@ -77,8 +77,8 @@ export function createAcpModelCatalogProbe(
+@@ -80,8 +80,8 @@ export function createAcpModelCatalogProbe(
      if (discovery.kind === 'unavailable') {
        throw new Error(discovery.reason)
      }

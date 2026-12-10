@@ -1,8 +1,8 @@
 diff --git a/src/renderer/src/assets/main.css b/src/renderer/src/assets/main.css
-index 1bccf4baf..8b218cdc0 100644
+index 92052b650..789cc3713 100644
 --- a/src/renderer/src/assets/main.css
 +++ b/src/renderer/src/assets/main.css
-@@ -1614,6 +1614,20 @@ body[data-modal-overlay-open]
+@@ -2164,6 +2164,20 @@ body[data-modal-overlay-open]
    backdrop-filter: none !important;
  }
  
@@ -23,8 +23,8 @@ index 1bccf4baf..8b218cdc0 100644
  /* Why: native windows have a stable content box and need no wake-time viewport reflow. */
  html.native-shell,
  html.native-shell body,
-@@ -1898,6 +1912,25 @@ html.native-shell .app-layout {
-   background: var(--bg-titlebar, var(--card));
+@@ -2541,6 +2555,25 @@ html.native-shell .app-layout {
+   background: var(--bg-titlebar, var(--app-canvas));
  }
  
 +html.native-shell.dark .titlebar,
@@ -42,7 +42,7 @@ index 1bccf4baf..8b218cdc0 100644
 +  background: linear-gradient(
 +    to bottom,
 +    rgb(17 17 27 / 55%) var(--app-header-height),
-+    var(--sidebar) var(--app-header-height)
++    var(--app-canvas) var(--app-header-height)
 +  );
 +}
 +
@@ -50,97 +50,92 @@ index 1bccf4baf..8b218cdc0 100644
    width: calc(80px / var(--ui-zoom-factor, 1));
    flex-shrink: 0;
 diff --git a/src/renderer/src/components/right-sidebar/RightSidebar.tsx b/src/renderer/src/components/right-sidebar/RightSidebar.tsx
-index 8d8371845..8b1980444 100644
+index f4789b341..7286d47a2 100644
 --- a/src/renderer/src/components/right-sidebar/RightSidebar.tsx
 +++ b/src/renderer/src/components/right-sidebar/RightSidebar.tsx
-@@ -210,7 +210,7 @@ function RightSidebarInner(): React.JSX.Element {
-   )
- 
+@@ -211,7 +211,7 @@ function RightSidebarInner(): React.JSX.Element {
+   const showsPanels = rightSidebarOpen && !creatingWorktree && !pendingBot
+   const shownPluginPanel = shownPluginPanelTab(showsPanels, effectiveTab)
    const panelContent = rightSidebarOpen ? (
 -    <div className="flex flex-col flex-1 min-h-0 overflow-hidden scrollbar-sleek-parent">
-+    <div className="flex flex-col flex-1 min-h-0 overflow-hidden bg-sidebar scrollbar-sleek-parent">
-       {creatingWorktree ? (
-         <div className="flex flex-1 items-center justify-center px-4 text-center text-[11px] text-muted-foreground">
-           {t(
-@@ -318,7 +318,7 @@ function RightSidebarInner(): React.JSX.Element {
-         )}
++    <div className="flex flex-col flex-1 min-h-0 overflow-hidden bg-app-canvas scrollbar-sleek-parent">
+       {pendingBot ? (
+         <RightSidebarPendingBotChats bot={pendingBot} />
+       ) : creatingWorktree ? (
+@@ -339,14 +339,14 @@ function RightSidebarInner(): React.JSX.Element {
        >
          <div
--          className="flex flex-col flex-1 min-w-0 bg-sidebar overflow-hidden"
+           data-right-sidebar-panel-column=""
+-          className="flex flex-col flex-1 min-w-0 bg-app-canvas overflow-hidden"
 +          className="orca-right-sidebar-surface flex flex-col flex-1 min-w-0 overflow-hidden"
            {...seamBand}
-           style={{
-             borderLeft: rightSidebarOpen ? '1px solid var(--sidebar-border)' : 'none'
-@@ -341,7 +341,7 @@ function RightSidebarInner(): React.JSX.Element {
-             />
+         >
+           {activityBarPosition === 'top' ? (
+             <RightSidebarTopActivityBar {...topActivityBarProps} />
            ) : (
              /* The 40px activity bar absorbs part of the 138px window-control overlay; inset the header by the remaining 98px. */
--            <div className="flex h-(--app-header-height) min-h-(--app-header-height) items-center justify-between border-b border-border px-3 right-sidebar-header-side-inset right-sidebar-header-drag">
-+            <div className="orca-titlebar-glass flex h-(--app-header-height) min-h-(--app-header-height) items-center justify-between border-b border-border px-3 right-sidebar-header-side-inset right-sidebar-header-drag">
+-            <div className="flex h-(--app-header-height) min-h-(--app-header-height) items-center justify-between border-b border-sidebar-border px-3 right-sidebar-header-side-inset right-sidebar-header-drag">
++            <div className="orca-titlebar-glass flex h-(--app-header-height) min-h-(--app-header-height) items-center justify-between border-b border-sidebar-border px-3 right-sidebar-header-side-inset right-sidebar-header-drag">
                <span className="min-w-0 truncate text-[11px] font-semibold uppercase tracking-wider text-foreground">
                  {orderedItems.find((item) => item.id === effectiveTab)?.title ?? ''}
                </span>
-@@ -374,7 +374,7 @@ function RightSidebarInner(): React.JSX.Element {
+@@ -385,7 +385,7 @@ function RightSidebarInner(): React.JSX.Element {
                onContextMenu={contextPlugin.onContextMenu}
                onPointerDown={contextPlugin.onPointerDown}
              >
--              <div className="flex flex-col items-center w-10 min-w-[40px] bg-sidebar border-l border-border side-activity-bar-windows-inset">
-+              <div className="orca-right-sidebar-activity-bar flex flex-col items-center w-10 min-w-[40px] border-l border-border side-activity-bar-windows-inset">
+-              <div className="flex flex-col items-center w-10 min-w-[40px] bg-app-canvas side-activity-bar-windows-inset">
++              <div className="orca-right-sidebar-activity-bar flex flex-col items-center w-10 min-w-[40px] side-activity-bar-windows-inset">
                  <TooltipProvider>
                    <SortableContext
                      items={visibleItems.map((item) => item.id)}
 diff --git a/src/renderer/src/components/right-sidebar/activity-bar/right-sidebar-top-activity-bar.tsx b/src/renderer/src/components/right-sidebar/activity-bar/right-sidebar-top-activity-bar.tsx
-index 4ad17f26b..e20a89049 100644
+index 54e74b721..467b860a4 100644
 --- a/src/renderer/src/components/right-sidebar/activity-bar/right-sidebar-top-activity-bar.tsx
 +++ b/src/renderer/src/components/right-sidebar/activity-bar/right-sidebar-top-activity-bar.tsx
-@@ -88,7 +88,7 @@ export function RightSidebarTopActivityBar({
+@@ -91,7 +91,7 @@ export function RightSidebarTopActivityBar({
    )
-   return (
-     <ContextMenu onOpenChange={setContextMenuOpen}>
--      <div className="flex h-(--app-header-height) min-h-(--app-header-height) items-center overflow-hidden border-b border-border right-sidebar-header-inset right-sidebar-header-drag">
-+      <div className="orca-titlebar-glass flex h-(--app-header-height) min-h-(--app-header-height) items-center overflow-hidden border-b border-border right-sidebar-header-inset right-sidebar-header-drag">
-         {!hasDesktopWindowChrome && (
+   if (hasDesktopWindowChrome && placement === 'titlebar') {
+     return (
+-      <div className="flex h-(--app-header-height) min-h-(--app-header-height) items-center overflow-hidden border-b border-sidebar-border right-sidebar-header-inset right-sidebar-header-drag">
++      <div className="orca-titlebar-glass flex h-(--app-header-height) min-h-(--app-header-height) items-center overflow-hidden border-b border-sidebar-border right-sidebar-header-inset right-sidebar-header-drag">
+         <TooltipProvider>
+           <div
+             className={cn(
+@@ -125,7 +125,7 @@ export function RightSidebarTopActivityBar({
+           </ContextMenuTrigger>
+         </TooltipProvider>
+       ) : (
+-        <div className="flex h-(--app-header-height) min-h-(--app-header-height) items-center overflow-hidden border-b border-sidebar-border right-sidebar-header-inset right-sidebar-header-drag">
++        <div className="orca-titlebar-glass flex h-(--app-header-height) min-h-(--app-header-height) items-center overflow-hidden border-b border-sidebar-border right-sidebar-header-inset right-sidebar-header-drag">
            <TooltipProvider>
              <ContextMenuTrigger
+               asChild
 diff --git a/src/renderer/src/components/tab-group/TabGroupPanel.tsx b/src/renderer/src/components/tab-group/TabGroupPanel.tsx
-index 52df171f3..0252a03c1 100644
+index 03e5651ca..0e872f8d0 100644
 --- a/src/renderer/src/components/tab-group/TabGroupPanel.tsx
 +++ b/src/renderer/src/components/tab-group/TabGroupPanel.tsx
-@@ -241,7 +241,7 @@ export default function TabGroupPanel({
+@@ -245,7 +245,7 @@ export default function TabGroupPanel({
          />
        ) : (
          <div
--          className="h-(--workspace-tab-row-height) shrink-0 border-b border-border bg-tab-bar"
-+          className="orca-titlebar-glass h-(--workspace-tab-row-height) shrink-0 border-b border-border"
+-          className={`shrink-0 ${isTopEdge ? 'h-(--app-header-height)' : 'h-(--split-tab-strip-height)'}`}
++          className={`shrink-0 ${isTopEdge ? 'orca-titlebar-glass h-(--app-header-height)' : 'h-(--split-tab-strip-height)'}`}
            aria-hidden="true"
          />
        )}
-diff --git a/src/renderer/src/components/tab-group/TabGroupSplitLayout.tsx b/src/renderer/src/components/tab-group/TabGroupSplitLayout.tsx
-index 06cab31ac..927b426c1 100644
---- a/src/renderer/src/components/tab-group/TabGroupSplitLayout.tsx
-+++ b/src/renderer/src/components/tab-group/TabGroupSplitLayout.tsx
-@@ -24,7 +24,7 @@ export default function TabGroupSplitLayout({
-           className="workspace-sidebar-seam flex flex-col flex-1 min-w-0 min-h-0 overflow-hidden border-l border-worktree-sidebar-border"
-         >
-           <div
--            className="workspace-tab-drag-strip h-[4px] shrink-0 bg-tab-bar"
-+            className="orca-titlebar-glass workspace-tab-drag-strip h-[4px] shrink-0"
-             data-terminal-focus-release-surface="true"
-           />
-           <div className="flex flex-1 min-w-0 min-h-0 overflow-hidden">
 diff --git a/src/renderer/src/components/tab-group/panel/TabGroupHeaderStrip.tsx b/src/renderer/src/components/tab-group/panel/TabGroupHeaderStrip.tsx
-index bf9e642c1..10a4ac736 100644
+index d04ad259f..072cde3b9 100644
 --- a/src/renderer/src/components/tab-group/panel/TabGroupHeaderStrip.tsx
 +++ b/src/renderer/src/components/tab-group/panel/TabGroupHeaderStrip.tsx
-@@ -76,7 +76,7 @@ export function TabGroupHeaderStrip({
+@@ -88,7 +88,7 @@ export function TabGroupHeaderStrip({
  
    return (
      <div
--      className="flex h-(--workspace-tab-row-height) shrink-0 items-stretch border-b border-border bg-tab-bar"
-+      className="orca-titlebar-glass flex h-(--workspace-tab-row-height) shrink-0 items-stretch border-b border-border"
+-      className={`flex shrink-0 items-stretch border-b border-sidebar-border ${isTopEdge ? 'h-(--app-header-height)' : 'h-(--split-tab-strip-height)'}`}
++      className={`flex shrink-0 items-stretch border-b border-sidebar-border ${isTopEdge ? 'orca-titlebar-glass h-(--app-header-height)' : 'h-(--split-tab-strip-height)'}`}
        data-tab-group-strip-id={groupId}
+       data-shell-top-strip={isShellTopStrip ? '' : undefined}
        data-worktree-id={worktreeId}
-       onPointerDownCapture={holdTabStripPointerGesture}
 diff --git a/src/shared/app-lifecycle/windows/window-material.ts b/src/shared/app-lifecycle/windows/window-material.ts
 index f45aa131e..237119258 100644
 --- a/src/shared/app-lifecycle/windows/window-material.ts

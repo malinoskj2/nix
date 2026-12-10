@@ -23,7 +23,7 @@ index 5917698ca..aa07f58f6 100644
            onCommandFinished: (exitCode) =>
              this.emitFact(sessionId, { kind: 'command-finished', exitCode }),
 diff --git a/src/main/providers/pty/events.ts b/src/main/providers/pty/events.ts
-index 5e3f93fca..7e854d8c7 100644
+index 10f36554c..64527325c 100644
 --- a/src/main/providers/pty/events.ts
 +++ b/src/main/providers/pty/events.ts
 @@ -12,6 +12,7 @@ export type PtyDataEvent = {
@@ -100,7 +100,7 @@ index 000000000..3090be925
 +
 +})
 diff --git a/src/main/runtime/terminal/output/terminal-title-tracker.ts b/src/main/runtime/terminal/output/terminal-title-tracker.ts
-index bb07d564e..eef71e671 100644
+index 02d2d5fd8..f3c771d4c 100644
 --- a/src/main/runtime/terminal/output/terminal-title-tracker.ts
 +++ b/src/main/runtime/terminal/output/terminal-title-tracker.ts
 @@ -70,6 +70,9 @@ export abstract class OrcaRuntimeWithGetUnpersistedTrackedTitleForPty extends Or
@@ -114,7 +114,7 @@ index bb07d564e..eef71e671 100644
            const live = this.ptyTitleTrackersByPtyId.get(ptyId)
            const gateKey = this.makeDecorativeTitleGateKey(rawTitle, normalizedTitle)
 diff --git a/src/main/runtime/terminal/output/terminal-transient-facts.ts b/src/main/runtime/terminal/output/terminal-transient-facts.ts
-index 1fba314a0..5b89c6097 100644
+index 9c27c28e6..8e5bf5432 100644
 --- a/src/main/runtime/terminal/output/terminal-transient-facts.ts
 +++ b/src/main/runtime/terminal/output/terminal-transient-facts.ts
 @@ -93,6 +93,15 @@ export abstract class OrcaRuntimeWithEmitDaemonPtyTransientFact extends OrcaRunt
@@ -133,7 +133,7 @@ index 1fba314a0..5b89c6097 100644
        case 'bell':
          this.recordTerminalSideEffectFact(ptyId, { kind: 'bell' })
          return
-@@ -228,7 +237,8 @@ export abstract class OrcaRuntimeWithEmitDaemonPtyTransientFact extends OrcaRunt
+@@ -229,7 +238,8 @@ export abstract class OrcaRuntimeWithEmitDaemonPtyTransientFact extends OrcaRunt
        recordTitle && (normalizedTitle === null || !isCursorNativeAgentTitle(recordTitle))
          ? recordTitle
          : null
@@ -143,7 +143,7 @@ index 1fba314a0..5b89c6097 100644
        return null
      }
      return {
-@@ -236,11 +246,18 @@ export abstract class OrcaRuntimeWithEmitDaemonPtyTransientFact extends OrcaRunt
+@@ -237,11 +247,18 @@ export abstract class OrcaRuntimeWithEmitDaemonPtyTransientFact extends OrcaRunt
        seq: this.ptyOutputSequenceById.get(ptyId) ?? 0,
        replay: true,
        facts: [
@@ -368,7 +368,7 @@ index 000000000..da48ec3a0
 +  return <ContainerBadge names={names} />
 +}
 diff --git a/src/renderer/src/components/dashboard/DashboardAgentRow.tsx b/src/renderer/src/components/dashboard/DashboardAgentRow.tsx
-index 1bec65d26..ebf95052e 100644
+index c5cf3860f..f4332f97b 100644
 --- a/src/renderer/src/components/dashboard/DashboardAgentRow.tsx
 +++ b/src/renderer/src/components/dashboard/DashboardAgentRow.tsx
 @@ -1,3 +1,4 @@
@@ -376,7 +376,7 @@ index 1bec65d26..ebf95052e 100644
  import React, { useState, useCallback } from 'react'
  import { cn } from '@/lib/class-names'
  import {
-@@ -335,6 +336,7 @@ const DashboardAgentRow = React.memo(function DashboardAgentRow({
+@@ -350,6 +351,7 @@ const DashboardAgentRow = React.memo(function DashboardAgentRow({
              <AgentTypeIcon agentType={agent.agentType} size={14} />
            </span>
          )}
@@ -385,7 +385,7 @@ index 1bec65d26..ebf95052e 100644
            // Why: title and chip split only what the fixed controls leave, so neither can push out the Send button.
            <span className="flex min-w-0 flex-1 items-center gap-1.5">
 diff --git a/src/renderer/src/components/sidebar/workspace-card/activity/worktree-card-compact-agent-row.tsx b/src/renderer/src/components/sidebar/workspace-card/activity/worktree-card-compact-agent-row.tsx
-index 48d46bef6..48726f6c7 100644
+index eb1c0f838..997da65d4 100644
 --- a/src/renderer/src/components/sidebar/workspace-card/activity/worktree-card-compact-agent-row.tsx
 +++ b/src/renderer/src/components/sidebar/workspace-card/activity/worktree-card-compact-agent-row.tsx
 @@ -1,3 +1,4 @@
@@ -393,7 +393,7 @@ index 48d46bef6..48726f6c7 100644
  import React, { useCallback, useState } from 'react'
  import { DashboardAgentChildDisclosure } from '@/components/dashboard/rows/DashboardAgentChildDisclosure'
  import { AGENT_ROW_TITLE_BESIDE_MODEL_CHIP } from '@/components/dashboard/rows/agent-row-title-floor'
-@@ -258,6 +259,7 @@ export const CompactAgentRow = React.memo(function CompactAgentRow({
+@@ -284,6 +285,7 @@ export const CompactAgentRow = React.memo(function CompactAgentRow({
              progress={presentation.progress}
              unread={isUnvisited}
            />
@@ -402,7 +402,7 @@ index 48d46bef6..48726f6c7 100644
              <span className="inline-flex shrink-0" title={formatAgentTypeLabel(agent.agentType)}>
                <AgentTypeIcon agentType={agent.agentType} size={13} />
 diff --git a/src/renderer/src/components/tab-bar/terminal-tabs/TerminalSortableTab.tsx b/src/renderer/src/components/tab-bar/terminal-tabs/TerminalSortableTab.tsx
-index 703c0e4a7..a2b4815c7 100644
+index f0bf6620e..93fd95689 100644
 --- a/src/renderer/src/components/tab-bar/terminal-tabs/TerminalSortableTab.tsx
 +++ b/src/renderer/src/components/tab-bar/terminal-tabs/TerminalSortableTab.tsx
 @@ -1,3 +1,4 @@
@@ -410,10 +410,10 @@ index 703c0e4a7..a2b4815c7 100644
  import { useTabAgent } from '@/lib/agent-session/tab-identity/use-tab-agent'
  import SortableTab from './SortableTab'
  import type { SortableTabProps } from './sortable-tab-props'
-@@ -8,5 +9,9 @@ type TerminalSortableTabProps = Omit<SortableTabProps, 'tab' | 'agent'> & { tab:
- /** A terminal pane can change agents, so its identity is inferred from live pane signals. */
- export default function TerminalSortableTab(props: TerminalSortableTabProps): React.JSX.Element {
-   const agent = useTabAgent(props.tab)
+@@ -12,5 +13,9 @@ export default function TerminalSortableTab(props: TerminalSortableTabProps): Re
+       ? { ...props.tab, title: props.signalTitle }
+       : props.tab
+   const agent = useTabAgent(signalTab)
 -  return <SortableTab {...props} agent={agent} />
 +  return (
 +    <TerminalTabContainerContext.Provider value={props.tab.id}>
@@ -422,7 +422,7 @@ index 703c0e4a7..a2b4815c7 100644
 +  )
  }
 diff --git a/src/renderer/src/components/tab-bar/terminal-tabs/TerminalTabLeadingIcon.tsx b/src/renderer/src/components/tab-bar/terminal-tabs/TerminalTabLeadingIcon.tsx
-index ff06ba03d..31029ef54 100644
+index 429394485..ce3627a0f 100644
 --- a/src/renderer/src/components/tab-bar/terminal-tabs/TerminalTabLeadingIcon.tsx
 +++ b/src/renderer/src/components/tab-bar/terminal-tabs/TerminalTabLeadingIcon.tsx
 @@ -1,3 +1,5 @@
@@ -494,7 +494,7 @@ index c13db1c2d..498480895 100644
            }
          })
 diff --git a/src/renderer/src/components/terminal-pane/titles/TerminalPaneHeaderOverlay.tsx b/src/renderer/src/components/terminal-pane/titles/TerminalPaneHeaderOverlay.tsx
-index 57983c314..dfcf33147 100644
+index 4aee51465..88db6a2c8 100644
 --- a/src/renderer/src/components/terminal-pane/titles/TerminalPaneHeaderOverlay.tsx
 +++ b/src/renderer/src/components/terminal-pane/titles/TerminalPaneHeaderOverlay.tsx
 @@ -1,3 +1,4 @@
@@ -502,7 +502,7 @@ index 57983c314..dfcf33147 100644
  import { TerminalPaneRecentImages } from './TerminalRecentImages'
  import { useAppStore } from '@/store'
  import type { PaneTitleOverlayRect } from './pane-title-overlay-rects'
-@@ -196,6 +197,7 @@ export default function TerminalPaneHeaderOverlay({
+@@ -239,6 +240,7 @@ export default function TerminalPaneHeaderOverlay({
                    {title}
                  </button>
                ) : null}
@@ -792,7 +792,7 @@ index 000000000..fad421dbb
 +  }
 +}
 diff --git a/src/shared/terminal/output/terminal-output-side-effects.ts b/src/shared/terminal/output/terminal-output-side-effects.ts
-index 8c11fb476..5abcdae87 100644
+index 44b79115d..453a7db35 100644
 --- a/src/shared/terminal/output/terminal-output-side-effects.ts
 +++ b/src/shared/terminal/output/terminal-output-side-effects.ts
 @@ -16,6 +16,7 @@ import {
@@ -836,7 +836,7 @@ index 8c11fb476..5abcdae87 100644
    const {
      onTitle,
      onAgentBecameIdle,
-@@ -181,6 +194,9 @@ export function createTerminalTitleTracker(
+@@ -174,6 +187,9 @@ export function createTerminalTitleTracker(
    }
  
    function handleChunk(data: string, options: TerminalTitleTrackerChunkOptions = {}): void {
@@ -846,7 +846,7 @@ index 8c11fb476..5abcdae87 100644
      const titleScanData = options.titleScanData ?? data
      // Why: hot path — scan for the OSC introducer once and share it with the bell detector's fast-path gate.
      const containsOscIntroducer = options.containsOscIntroducer ?? data.includes('\x1b]')
-@@ -287,6 +303,8 @@ export function createTerminalTitleTracker(
+@@ -275,6 +291,8 @@ export function createTerminalTitleTracker(
    }
  
    return {
@@ -855,7 +855,7 @@ index 8c11fb476..5abcdae87 100644
      handleChunk,
      applySyntheticTitleFrame,
      endProgramActivity: () => applyProgramActivity(null),
-@@ -312,6 +330,7 @@ export function createTerminalTitleTracker(
+@@ -300,6 +318,7 @@ export function createTerminalTitleTracker(
          return
        }
        transientFactScanningSuppressed = suppressed

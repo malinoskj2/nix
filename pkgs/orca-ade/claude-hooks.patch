@@ -1,5 +1,5 @@
 diff --git a/src/main/claude/child-process/claude-agent-sdk-process-spawn.ts b/src/main/claude/child-process/claude-agent-sdk-process-spawn.ts
-index 69c4b18ad..e9f8aea01 100644
+index c1e02e429..80339e650 100644
 --- a/src/main/claude/child-process/claude-agent-sdk-process-spawn.ts
 +++ b/src/main/claude/child-process/claude-agent-sdk-process-spawn.ts
 @@ -28,6 +28,7 @@ import {

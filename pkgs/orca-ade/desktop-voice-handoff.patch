@@ -1,5 +1,5 @@
 diff --git a/src/cli/specs/bot.ts b/src/cli/specs/bot.ts
-index f39c3d878..7580d808d 100644
+index 2e5d10f64..d62a961bf 100644
 --- a/src/cli/specs/bot.ts
 +++ b/src/cli/specs/bot.ts
 @@ -35,7 +35,7 @@ export const BOT_COMMAND_SPECS: CommandSpec[] = [
@@ -12,10 +12,10 @@ index f39c3d878..7580d808d 100644
      notes: [
        'Owner only. Continues the Home Chat by default; replies stay in the shared chat history. Reuse --request-id only when retrying the same send. --delivery now selects native steering, as the composer Steer action does, preserving approval and provider safety gates.'
 diff --git a/src/main/bots/bot-preamble.ts b/src/main/bots/bot-preamble.ts
-index 66853cbca..342c42729 100644
+index 81af0df69..4e55479f6 100644
 --- a/src/main/bots/bot-preamble.ts
 +++ b/src/main/bots/bot-preamble.ts
-@@ -19,7 +19,7 @@ export const BOT_ORCA_CLI = process.platform === 'win32' ? 'orca' : ORCA_CLI_SHE
+@@ -29,7 +29,7 @@ const BOT_SCRATCH_FOLDER =
  // Which command does which job, ahead of SOUL.md and MEMORY.md so a remembered listing never outranks it.
  // Workflow only: the soul owns style.
  const BOT_TOOLS = [
@@ -562,10 +562,10 @@ index 337b10420..5e11201ab 100644
    }
  }
 diff --git a/src/main/runtime/orchestration/db/schema/create-graph-tables-sql.ts b/src/main/runtime/orchestration/db/schema/create-graph-tables-sql.ts
-index 213da8394..081515711 100644
+index 1c6f629ab..b27f77580 100644
 --- a/src/main/runtime/orchestration/db/schema/create-graph-tables-sql.ts
 +++ b/src/main/runtime/orchestration/db/schema/create-graph-tables-sql.ts
-@@ -231,6 +231,13 @@ CREATE INDEX IF NOT EXISTS idx_dispatch_task ON dispatch_contexts(task_id);
+@@ -235,6 +235,13 @@ CREATE INDEX IF NOT EXISTS idx_dispatch_task ON dispatch_contexts(task_id);
  CREATE INDEX IF NOT EXISTS idx_dispatch_status ON dispatch_contexts(status);
  CREATE INDEX IF NOT EXISTS idx_dispatch_assignee_handle ON dispatch_contexts(assignee_handle);
  
@@ -1164,13 +1164,13 @@ index 000000000..e26be7f7a
 +  )
 +})
 diff --git a/src/main/runtime/rpc/methods/bots-desktop-chat.ts b/src/main/runtime/rpc/methods/bots-desktop-chat.ts
-index fd3119c97..35d123ab1 100644
+index 4db263ab1..e8a7f4a46 100644
 --- a/src/main/runtime/rpc/methods/bots-desktop-chat.ts
 +++ b/src/main/runtime/rpc/methods/bots-desktop-chat.ts
 @@ -6,6 +6,7 @@ import { OWNER_ACTS_FOR } from '../../../../shared/bots/bot-acts-for'
  import { agentJournalSubmissionKey } from '../../../../shared/agent-session/journal/agent-session-journal-item-key'
  import { ownerOnly } from './bots-caller-gates'
- import { defineMethod, InvalidArgumentError } from '../core'
+ import { defineMethod, InvalidArgumentError, notShared } from '../core'
 +import { ensureDesktopVoiceChat } from '../../../bots/desktop-voice-handoff-chat'
  
  export const BOT_DESKTOP_CHAT_METHOD = defineMethod({
@@ -1194,10 +1194,10 @@ index fd3119c97..35d123ab1 100644
        const hex = operationId.slice(14)
        sessionId = `${hex.slice(0, 8)}-${hex.slice(8, 12)}-4${hex.slice(13, 16)}-8${hex.slice(17, 20)}-${hex.slice(20)}`
 diff --git a/src/shared/rpc-contract/bots-params.ts b/src/shared/rpc-contract/bots-params.ts
-index 239df8cbd..018f64555 100644
+index a912d2046..38518fb3c 100644
 --- a/src/shared/rpc-contract/bots-params.ts
 +++ b/src/shared/rpc-contract/bots-params.ts
-@@ -67,7 +67,7 @@ export const BotChatSend = z.object({
+@@ -69,7 +69,7 @@ export const BotChatSend = z.object({
    delivery: z.enum(['queue', 'now']).default('queue'),
    botId: z.string().min(1),
    text: z.string().trim().min(1).max(1000000),

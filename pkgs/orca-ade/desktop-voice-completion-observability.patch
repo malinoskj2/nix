@@ -1,6 +1,8 @@
+diff --git a/src/main/bots/desktop-voice-continuations.ts b/src/main/bots/desktop-voice-continuations.ts
+index 2235f9012..c6fa481d0 100644
 --- a/src/main/bots/desktop-voice-continuations.ts
 +++ b/src/main/bots/desktop-voice-continuations.ts
-@@ -77,6 +77,7 @@
+@@ -77,6 +77,7 @@ export class DesktopVoiceContinuations {
    ): Origin | null {
      const body = prompt.body
      if (body.kind !== 'message' || body.role !== 'user' || body.origin || body.memorySource) {
@@ -8,7 +10,7 @@
        return null
      }
      if (!body.from) {
-@@ -276,15 +277,24 @@
+@@ -276,15 +277,24 @@ export function desktopVoiceSummary(
      turn.body.state !== 'completed' ||
      readAgentJournalTurnOutcome(turn.body) !== 'success'
    ) {
@@ -33,7 +35,7 @@
      return null
    }
    const reply = rows.items.findLast(
-@@ -295,6 +305,7 @@
+@@ -295,6 +305,7 @@ export function desktopVoiceSummary(
        item.body.role === 'assistant'
    )
    if (!reply || reply.body.kind !== 'message') {
@@ -41,7 +43,7 @@
      return null
    }
    const text = reply.body.blocks
-@@ -307,7 +318,14 @@
+@@ -307,7 +318,14 @@ export function desktopVoiceSummary(
      notice?.messages.map((message) => worker(message.messageId)).filter((id) => id !== null)
    )
    const dispatch = dispatches.size === 1 ? [...dispatches][0] : undefined
@@ -57,7 +59,7 @@
      ? {
          origin,
          completion: turn.itemId,
-@@ -330,13 +348,30 @@
+@@ -330,13 +348,30 @@ export async function deliverDesktopVoiceContinuation(
    if (!summary) {
      return
    }
@@ -90,7 +92,7 @@
          task: summary.task,
          sequence: 3,
          kind:
-@@ -350,10 +385,26 @@
+@@ -350,10 +385,26 @@ export async function deliverDesktopVoiceContinuation(
              ? summary.text
              : 'The background work has finished. The verified result is in this conversation.'
        })
@@ -118,9 +120,37 @@
    if (!continuations.claim(summary.completion)) {
      trace('completion_duplicate', { chat, completion: summary.completion })
      return
+diff --git a/src/main/runtime/orchestration/terminal-authority/structured-sessions/structured-chat-coordinator-mail-rig.test-fixture.ts b/src/main/runtime/orchestration/terminal-authority/structured-sessions/structured-chat-coordinator-mail-rig.test-fixture.ts
+index dfdc3abd1..3c079129e 100644
+--- a/src/main/runtime/orchestration/terminal-authority/structured-sessions/structured-chat-coordinator-mail-rig.test-fixture.ts
++++ b/src/main/runtime/orchestration/terminal-authority/structured-sessions/structured-chat-coordinator-mail-rig.test-fixture.ts
+@@ -1,4 +1,7 @@
+-import { desktopVoiceOwnerMessage } from '../../../../bots/desktop-voice-continuations'
++import {
++  desktopVoiceOwnerMessage,
++  desktopVoiceAnswerContext
++} from '../../../../bots/desktop-voice-continuations'
+ import { makeTestBot } from '../../../../bots/bot.test-fixture'
+ import { readTestHostJournal } from '../../../../native-chat/agent-session-journal/journal-observation.test-support'
+ // End-to-end coordinator-mail rig: real session/orchestration state and RPC, fake Codex child. Import registers lifecycle hooks.
+@@ -277,7 +280,11 @@ beforeEach(async () => {
+     resolveClaudeAuthPolicy: () => ({ account: 'managed' }),
+     resolveEnvironment: async () => ({ PATH: '/usr/bin' }),
+     ...scriptedCodexTransport(codex.openConnection),
+-    turnContext: { plan: async () => null, handedOver: desktopVoiceOwnerMessage },
++    turnContext: {
++      plan: async () => null,
++      handedOver: desktopVoiceOwnerMessage,
++      answerEnded: desktopVoiceAnswerContext(runtime)
++    },
+     onRequestFailure: (failure) => runtime.onStructuredRequestFailureForErrorMail(failure),
+     onSessionStatusChanged: (summary) => {
+       runtime.onStructuredSessionStatusForMail(summary)
+diff --git a/src/main/runtime/orchestration/terminal-authority/structured-sessions/structured-chat-worker-start.test.ts b/src/main/runtime/orchestration/terminal-authority/structured-sessions/structured-chat-worker-start.test.ts
+index 9a81a0448..e81f511d5 100644
 --- a/src/main/runtime/orchestration/terminal-authority/structured-sessions/structured-chat-worker-start.test.ts
 +++ b/src/main/runtime/orchestration/terminal-authority/structured-sessions/structured-chat-worker-start.test.ts
-@@ -3,10 +3,7 @@
+@@ -3,10 +3,7 @@ import { join } from 'node:path'
  import { RpcDispatcher } from '../../../rpc/dispatcher'
  import { BOT_VOICE_METHODS } from '../../../rpc/methods/bots-voice'
  import { LOCAL_CLI_RPC_CALLER } from '../../../rpc/callers/rpc-caller-identity'
@@ -132,7 +162,7 @@
  import { readTurnEndedItems } from '../../../../native-chat/agent-session-wire/structured-agent-session-turn-context'
  import { WORKER_START_VIEW } from '../../../../../cli/orchestration/workers/worker-start-agent-view'
  // worker-start adopts a chat through its queued send; Stop and failed start must leave the chat intact.
-@@ -301,8 +298,17 @@
+@@ -301,8 +298,17 @@ describe('worker-start --background durable admission', () => {
              (row) => row.body.kind === 'message' && row.body.role === 'assistant'
            )
          ).toBe(true)
@@ -152,27 +182,3 @@
          const events = (await readFile(output, 'utf8'))
            .trim()
            .split('\n')
---- a/src/main/runtime/orchestration/terminal-authority/structured-sessions/structured-chat-coordinator-mail-rig.test-fixture.ts
-+++ b/src/main/runtime/orchestration/terminal-authority/structured-sessions/structured-chat-coordinator-mail-rig.test-fixture.ts
-@@ -1,4 +1,7 @@
--import { desktopVoiceOwnerMessage } from '../../../../bots/desktop-voice-continuations'
-+import {
-+  desktopVoiceOwnerMessage,
-+  desktopVoiceAnswerContext
-+} from '../../../../bots/desktop-voice-continuations'
- import { makeTestBot } from '../../../../bots/bot.test-fixture'
- import { readTestHostJournal } from '../../../../native-chat/agent-session-journal/journal-observation.test-support'
- // End-to-end coordinator-mail rig: real session/orchestration state and RPC, fake Codex child. Import registers lifecycle hooks.
-@@ -277,7 +280,11 @@
-     resolveClaudeAuthPolicy: () => ({ account: 'managed' }),
-     resolveEnvironment: async () => ({ PATH: '/usr/bin' }),
-     ...scriptedCodexTransport(codex.openConnection),
--    turnContext: { plan: async () => null, handedOver: desktopVoiceOwnerMessage },
-+    turnContext: {
-+      plan: async () => null,
-+      handedOver: desktopVoiceOwnerMessage,
-+      answerEnded: desktopVoiceAnswerContext(runtime)
-+    },
-     onRequestFailure: (failure) => runtime.onStructuredRequestFailureForErrorMail(failure),
-     onSessionStatusChanged: (summary) => {
-       runtime.onStructuredSessionStatusForMail(summary)

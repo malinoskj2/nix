@@ -1,5 +1,5 @@
 diff --git a/src/main/runtime/construction/orca-runtime-agent-questions.ts b/src/main/runtime/construction/orca-runtime-agent-questions.ts
-index ad5b6bbb..a923f660 100644
+index ad5b6bbbd..a923f6603 100644
 --- a/src/main/runtime/construction/orca-runtime-agent-questions.ts
 +++ b/src/main/runtime/construction/orca-runtime-agent-questions.ts
 @@ -9,6 +9,7 @@ import {
@@ -34,7 +34,7 @@ index ad5b6bbb..a923f660 100644
  
 diff --git a/src/main/runtime/orchestration/mailbox/questions/nix-question-background-holds.test.ts b/src/main/runtime/orchestration/mailbox/questions/nix-question-background-holds.test.ts
 new file mode 100644
-index 00000000..b0b76675
+index 000000000..b0b76675c
 --- /dev/null
 +++ b/src/main/runtime/orchestration/mailbox/questions/nix-question-background-holds.test.ts
 @@ -0,0 +1,256 @@
@@ -296,7 +296,7 @@ index 00000000..b0b76675
 +})
 diff --git a/src/main/runtime/orchestration/mailbox/questions/nix-question-background-holds.ts b/src/main/runtime/orchestration/mailbox/questions/nix-question-background-holds.ts
 new file mode 100644
-index 00000000..ef1b5759
+index 000000000..ef1b5759b
 --- /dev/null
 +++ b/src/main/runtime/orchestration/mailbox/questions/nix-question-background-holds.ts
 @@ -0,0 +1,126 @@
@@ -427,7 +427,7 @@ index 00000000..ef1b5759
 +  }
 +}
 diff --git a/src/main/runtime/orchestration/mailbox/questions/question-party-facts.ts b/src/main/runtime/orchestration/mailbox/questions/question-party-facts.ts
-index 8097ba6b..114a18d9 100644
+index 8097ba6be..114a18d90 100644
 --- a/src/main/runtime/orchestration/mailbox/questions/question-party-facts.ts
 +++ b/src/main/runtime/orchestration/mailbox/questions/question-party-facts.ts
 @@ -16,6 +16,8 @@ export type QuestionPartyReads = {
@@ -452,7 +452,7 @@ index 8097ba6b..114a18d9 100644
        const runs = ids.flatMap((id) =>
          isOrcaSessionId(id)
 diff --git a/src/main/runtime/orchestration/mailbox/questions/question-reconciler-install.ts b/src/main/runtime/orchestration/mailbox/questions/question-reconciler-install.ts
-index 3bb2028e..833225ca 100644
+index 3bb2028e2..833225ca5 100644
 --- a/src/main/runtime/orchestration/mailbox/questions/question-reconciler-install.ts
 +++ b/src/main/runtime/orchestration/mailbox/questions/question-reconciler-install.ts
 @@ -12,6 +12,13 @@ import {
@@ -548,7 +548,7 @@ index 3bb2028e..833225ca 100644
        stopChats?.()
      }
 diff --git a/src/main/runtime/rpc/methods/bots-request-outcome.ts b/src/main/runtime/rpc/methods/bots-request-outcome.ts
-index e600ef7f..cb7d659d 100644
+index 37696381f..8e23a6920 100644
 --- a/src/main/runtime/rpc/methods/bots-request-outcome.ts
 +++ b/src/main/runtime/rpc/methods/bots-request-outcome.ts
 @@ -5,6 +5,7 @@ import { parseOrcaSessionAddress } from '../../../../shared/agent-session/identi
@@ -559,7 +559,7 @@ index e600ef7f..cb7d659d 100644
  
  export const BOT_REQUEST_OUTCOME_METHOD = defineMethod({
    name: 'bots.request.outcome',
-@@ -28,14 +29,21 @@ export const BOT_REQUEST_OUTCOME_METHOD = defineMethod({
+@@ -29,14 +30,21 @@ export const BOT_REQUEST_OUTCOME_METHOD = defineMethod({
      const replies = db.getThreadMessagesFor(request.thread_id ?? request.id, request.from_handle)
      // The newest answer: an acceptance first, then the result, which the card shows once it lands.
      const answer = replies.findLast((reply) => isBotAnswerTo(reply.payload, messageId))
@@ -584,7 +584,7 @@ index e600ef7f..cb7d659d 100644
    }
  })
 diff --git a/src/renderer/src/components/native-chat/NativeChatBotRequestCard.tsx b/src/renderer/src/components/native-chat/NativeChatBotRequestCard.tsx
-index eae1e989..9333b18e 100644
+index eae1e989f..9333b18e5 100644
 --- a/src/renderer/src/components/native-chat/NativeChatBotRequestCard.tsx
 +++ b/src/renderer/src/components/native-chat/NativeChatBotRequestCard.tsx
 @@ -42,6 +42,41 @@ const PIECES: Record<keyof typeof COPY, (values?: BotCardCopyValues) => string>
@@ -667,7 +667,7 @@ index eae1e989..9333b18e 100644
            <>
 diff --git a/src/renderer/src/components/native-chat/nix-bot-request-card-reread.test.tsx b/src/renderer/src/components/native-chat/nix-bot-request-card-reread.test.tsx
 new file mode 100644
-index 00000000..15a20d6f
+index 000000000..15a20d6f3
 --- /dev/null
 +++ b/src/renderer/src/components/native-chat/nix-bot-request-card-reread.test.tsx
 @@ -0,0 +1,97 @@
@@ -769,13 +769,13 @@ index 00000000..15a20d6f
 +  expect(host.calls).toBe(settledCalls)
 +})
 diff --git a/src/shared/bots/bot-request-card.ts b/src/shared/bots/bot-request-card.ts
-index e57eca91..ddff8d4b 100644
+index 182cfc61d..8b0f7d702 100644
 --- a/src/shared/bots/bot-request-card.ts
 +++ b/src/shared/bots/bot-request-card.ts
-@@ -54,6 +54,9 @@ export type BotRequestCardReading = {
-   mailIds: string[]
-   /** The receiving bot's chat the request was mailed to; absent from hosts before it. */
+@@ -56,6 +56,9 @@ export type BotRequestCardReading = {
    chatId?: string | null
+   /** An ask to a paired computer's agent: that agent's name as its answer gave it. */
+   botName?: string
 +  /** Unsettled, and the asked chat's turn ended while its own background work runs: what that runs.
 +   *  `ending` once the work ended and the chat may still wake to answer. Absent from other hosts. */
 +  backgroundWait?: { since: number; commands: string[]; ending?: true }

@@ -1,8 +1,8 @@
 diff --git a/src/cli/skills/bundled-skill-guides.ts b/src/cli/skills/bundled-skill-guides.ts
-index 5dcd549c2..ebf4e6d39 100644
+index 1e4600034..b9fb76248 100644
 --- a/src/cli/skills/bundled-skill-guides.ts
 +++ b/src/cli/skills/bundled-skill-guides.ts
-@@ -4720,6 +4720,9 @@ const ORCHESTRATION_MARKDOWN = [
+@@ -4810,6 +4810,9 @@ const ORCHESTRATION_MARKDOWN = [
    "  your answer to its question or handoff (24 hours, or until its item closes),",
    "  a status to it is refused: reply to it instead. A reply can follow an earlier",
    "  acceptance, and each reply wakes the asker.",
@@ -12,26 +12,21 @@ index 5dcd549c2..ebf4e6d39 100644
    "",
    "Never:",
    "",
-diff --git a/src/cli/specs/orchestration.ts b/src/cli/specs/orchestration.ts
-index a8ed7a572..1ecb38547 100644
---- a/src/cli/specs/orchestration.ts
-+++ b/src/cli/specs/orchestration.ts
-@@ -60,11 +60,11 @@ export const ORCHESTRATION_COMMAND_SPECS: CommandSpec[] = [
-     repeatableFlags: ['file'],
-     notes: [
-       `${AGENT_STATUS_RULE} A worker's is task-update --note; a bot's is its item (orca bot item comment). Between a worker and its coordinator, every send wakes the other, status included.`,
--      'Valid --type values: status, dispatch, worker_done, merge_ready, escalation, handoff, decision_gate, question.',
-+      'Valid --type values: status, dispatch, worker_done, merge_ready, escalation, handoff, decision_gate, question, note.',
-       'To answer a worker question, use orchestration reply --id <msg_id> --body <text> with the same Orca CLI executable.',
-       'Group addresses (@all, @idle, @codex, ...) reach the live Dispatches of your own Run; a sender in no Run must use run:<id> or dispatch:<id>. @worktree:<id> names one workspace.',
-       'Run groups exclude their owning coordinator; send to run:<id> to raise something with yours. Nested coordinators receive group mail in their child Run mailbox; @worktree:<id> includes workspace coordinators. On Windows PowerShell, quote group addresses such as --to "@all" or --to "@worktree:<id>".',
--      "--to bot:<name> (or bot:<id>) mails another bot on this computer with --type handoff (it takes over), --type question (it answers you by mail) or --type status. A bot's status to a bot on this computer (another bot or its own other chat) is recorded on an item instead of delivered, so it wakes no one: the item --item names, else the one linking your worker, else the item request that woke your turn, else your chat's one open item; it is refused, with nothing sent, while the other bot waits on your answer (24 hours after its question or handoff to you, unless the item it is about is closed), so you answer with orchestration reply --id <msg>, which wakes it. A question or handoff can take more than one reply (an acceptance, then the result), and each wakes the asker (an older Orca still delivers it as mail, and the receipt says Sent); `orca bot list` prints each command. It carries whom your turn is for, and the bot takes it whoever that is: every bot runs as your owner.",
-+      "--to bot:<name> (or bot:<id>) mails another bot on this computer with --type handoff (it takes over), --type question (it answers you by mail), --type note or --type status. A note is information for that bot, about no item: it is delivered to its chat (the Home Chat unless --chat or --item names another), wants no answer, is never counted as unanswered and brings no notice back; use it instead of a question when you expect nothing back. A note goes only to a bot on this computer. A bot's status to a bot on this computer (another bot or its own other chat) is recorded on an item instead of delivered, so it wakes no one: the item --item names, else the one linking your worker, else the item request that woke your turn, else your chat's one open item; it is refused, with nothing sent, while the other bot waits on your answer (24 hours after its question or handoff to you, unless the item it is about is closed), so you answer with orchestration reply --id <msg>, which wakes it. A question or handoff can take more than one reply (an acceptance, then the result), and each wakes the asker (an older Orca still delivers it as mail, and the receipt says Sent); `orca bot list` prints each command. It carries whom your turn is for, and the bot takes it whoever that is: every bot runs as your owner.",
-       'With --to bot:<name>, --chat <id> (from `orca bot chats`) lands it in that chat of the bot instead of its Home Chat, and --chat new starts a new chat on the bot for a handoff or question, titled from --subject. Without --chat it lands in the Home Chat, whoever your turn is for. All three work for your own bot too; only the chat you send from is refused, and nothing is sent.',
-       "Mail about one of a bot's items goes to the chat that owns it: --item <n> with --to bot:<name> (yours too) lands it there, or in the Home Chat once that chat is gone. --file <path> (repeat it) sends files with it (not with a bot's --type status, which refuses --file), copied to that bot's computer. With --to dispatch:<id> of a worker that has finished, --item <n> starts its follow-up for that item, as worker-start --item does, so its report names the item.",
-       "worker_done is an exact-Dispatch signal and cannot target groups; omit --to to use the Dispatch's Run mailbox. worker_done requires --outcome succeeded or --outcome failed. failed means only that the worker could not finish (e.g. no access to the repo); finished work is succeeded even when results are bad (e.g. tests found bugs), with the problems listed in the body.",
+diff --git a/src/cli/specs/orchestration-send-spec.ts b/src/cli/specs/orchestration-send-spec.ts
+index 41f5764f0..cdc78e70f 100644
+--- a/src/cli/specs/orchestration-send-spec.ts
++++ b/src/cli/specs/orchestration-send-spec.ts
+@@ -16,7 +16,7 @@ export const ORCHESTRATION_SEND_COMMAND_SPEC: CommandSpec = {
+     'To answer a worker question, use orchestration reply --id <msg_id> --body <text> with the same Orca CLI executable.',
+     'Group addresses (@all, @idle, @codex, ...) reach the live Dispatches of your own Run; a sender in no Run must use run:<id> or dispatch:<id>. @worktree:<id> names one workspace.',
+     'Run groups exclude their owning coordinator; send to run:<id> to raise something with yours. Nested coordinators receive group mail in their child Run mailbox; @worktree:<id> includes workspace coordinators. On Windows PowerShell, quote group addresses such as --to "@all" or --to "@worktree:<id>".',
+-    "--to bot:<name> (or bot:<id>) mails another bot on this computer with --type handoff (it takes over), --type question (it answers you by mail) or --type status. A bot's status to a bot on this computer (another bot or its own other chat) is recorded on an item instead of delivered, so it wakes no one: the item --item names, else the one linking your worker, else the item request that woke your turn, else your chat's one open item; it is refused, with nothing sent, while the other bot waits on your answer (24 hours after its question or handoff to you, unless the item it is about is closed), so you answer with orchestration reply --id <msg>, which wakes it. A question or handoff can take more than one reply (an acceptance, then the result), and each wakes the asker (an older Orca still delivers it as mail, and the receipt says Sent); `orca bot list` prints each command. It carries whom your turn is for, and the bot takes it whoever that is: every bot runs as your owner.",
++    "--to bot:<name> (or bot:<id>) mails another bot on this computer with --type handoff (it takes over), --type question (it answers you by mail), --type note or --type status. A note is information for that bot, about no item: it is delivered to its chat (the Home Chat unless --chat or --item names another), wants no answer, is never counted as unanswered and brings no notice back; use it instead of a question when you expect nothing back. A note goes only to a bot on this computer. A bot's status to a bot on this computer (another bot or its own other chat) is recorded on an item instead of delivered, so it wakes no one: the item --item names, else the one linking your worker, else the item request that woke your turn, else your chat's one open item; it is refused, with nothing sent, while the other bot waits on your answer (24 hours after its question or handoff to you, unless the item it is about is closed), so you answer with orchestration reply --id <msg>, which wakes it. A question or handoff can take more than one reply (an acceptance, then the result), and each wakes the asker (an older Orca still delivers it as mail, and the receipt says Sent); `orca bot list` prints each command. It carries whom your turn is for, and the bot takes it whoever that is: every bot runs as your owner.",
+     'With --to bot:<name>, --chat <id> (from `orca bot chats`) lands it in that chat of the bot instead of its Home Chat, and --chat new starts a new chat on the bot for a handoff or question, titled from --subject. Without --chat it lands in the Home Chat, whoever your turn is for. All three work for your own bot too; only the chat you send from is refused, and nothing is sent.',
+     "Mail about one of a bot's items goes to the chat that owns it: --item <n> with --to bot:<name> (yours too) lands it there, or in the Home Chat once that chat is gone. --file <path> (repeat it) sends files with it (not with a bot's --type status, which refuses --file), copied to that bot's computer. With --to dispatch:<id> of a worker that has finished, --item <n> starts its follow-up for that item, as worker-start --item does, so its report names the item.",
+     "worker_done is an exact-Dispatch signal and cannot target groups; omit --to to use the Dispatch's Run mailbox. worker_done requires --outcome succeeded or --outcome failed. failed means only that the worker could not finish (e.g. no access to the repo); finished work is succeeded even when results are bad (e.g. tests found bugs), with the problems listed in the body.",
 diff --git a/src/main/runtime/rpc/methods/orchestration/messaging/bot-chat-address.ts b/src/main/runtime/rpc/methods/orchestration/messaging/bot-chat-address.ts
-index 0f0bad9a1..19349c280 100644
+index 650928ee1..883c7e410 100644
 --- a/src/main/runtime/rpc/methods/orchestration/messaging/bot-chat-address.ts
 +++ b/src/main/runtime/rpc/methods/orchestration/messaging/bot-chat-address.ts
 @@ -43,7 +43,7 @@ export function assertNewChatAddress(to: string, type: string | undefined): void
@@ -43,7 +38,7 @@ index 0f0bad9a1..19349c280 100644
      /** From a paired Orca: files it uploaded to this Orca's store for the item's chat. */
      attachments?: readonly string[]
    }
-@@ -78,6 +78,13 @@ export async function routeBotMail(
+@@ -81,6 +81,13 @@ export async function routeBotMail(
    if (toBot) {
      return { receipt: toBot.receipt }
    }
@@ -57,26 +52,26 @@ index 0f0bad9a1..19349c280 100644
    // Ordinary mail takes no image blocks: its admitted files all go in its body.
    return mail.images === input.images ? { to } : { to, body: itemMailFilesBody(mail) }
  }
-diff --git a/src/main/runtime/rpc/methods/orchestration/messaging/bot-request-send.ts b/src/main/runtime/rpc/methods/orchestration/messaging/bot-request-send.ts
-index c847b1ca8..cdca3e6f5 100644
---- a/src/main/runtime/rpc/methods/orchestration/messaging/bot-request-send.ts
-+++ b/src/main/runtime/rpc/methods/orchestration/messaging/bot-request-send.ts
-@@ -52,7 +52,7 @@ import { groupRequestChat } from './bot-group-request-chat'
+diff --git a/src/main/runtime/rpc/methods/orchestration/messaging/bot-request-send-args.ts b/src/main/runtime/rpc/methods/orchestration/messaging/bot-request-send-args.ts
+index 1a5da541a..5c676297b 100644
+--- a/src/main/runtime/rpc/methods/orchestration/messaging/bot-request-send-args.ts
++++ b/src/main/runtime/rpc/methods/orchestration/messaging/bot-request-send-args.ts
+@@ -8,7 +8,7 @@ import type { SendParams } from './send-params'
  
- type SendParamsInput = Pick<
+ export type SendParamsInput = Pick<
    z.infer<typeof SendParams>,
 -  'subject' | 'body' | 'type' | 'priority' | 'threadId' | 'item'
 +  'subject' | 'body' | 'type' | 'priority' | 'threadId' | 'item' | 'note'
  >
  
- /** Mail that reaches a bot, by any address, is held to who the sending turn is for; null for other mail. */
+ export type SendBotRequestArgs = ActingMail & {
 diff --git a/src/main/runtime/rpc/methods/orchestration/messaging/bot-status-note.ts b/src/main/runtime/rpc/methods/orchestration/messaging/bot-status-note.ts
-index ddc802fa3..0b6f1b8f6 100644
+index cbcccc95a..d205a4375 100644
 --- a/src/main/runtime/rpc/methods/orchestration/messaging/bot-status-note.ts
 +++ b/src/main/runtime/rpc/methods/orchestration/messaging/bot-status-note.ts
 @@ -39,14 +39,14 @@ const CANDIDATES_SHOWN = 6
  const STATUS_FILES_REFUSAL =
-   'A status is recorded on an item, which takes no files this way. Nothing was sent. Attach them with `orca bot item comment <n> --text "..." --file <path>`.'
+   "A status is recorded on an item, which takes no files this way. Nothing was sent. Attach them with `orca bot item comment <n> --text '...' --file <path>`."
  
 -/** Whether a bot's own status send (not an item comment, paired mail or a group room's) is recorded
 - *  instead of sent. */
@@ -213,7 +208,7 @@ index ddc802fa3..0b6f1b8f6 100644
    acting: ActingSender & { bot: Bot; sessionId: string },
 diff --git a/src/main/runtime/rpc/methods/orchestration/messaging/nix-bot-note.test.ts b/src/main/runtime/rpc/methods/orchestration/messaging/nix-bot-note.test.ts
 new file mode 100644
-index 000000000..3a2425ae9
+index 000000000..b026e122b
 --- /dev/null
 +++ b/src/main/runtime/rpc/methods/orchestration/messaging/nix-bot-note.test.ts
 @@ -0,0 +1,177 @@
@@ -263,7 +258,7 @@ index 000000000..3a2425ae9
 +  beforeEach(() => {
 +    mail = setupBotMail(harness)
 +    mail.bots[0]!.chatSessionId = RANGER_THREAD
-+    withChat.mockImplementation((botId, work) =>
++    withChat.mockImplementation((botId, _of, work) =>
 +      work(botId === 'ranger' ? RANGER_THREAD : DOCS_CHAT)
 +    )
 +    items = BotItemsStore.open(':memory:')
@@ -395,7 +390,7 @@ index 000000000..3a2425ae9
 +  })
 +})
 diff --git a/src/main/runtime/rpc/methods/orchestration/messaging/send-params.ts b/src/main/runtime/rpc/methods/orchestration/messaging/send-params.ts
-index 06243d0b2..827d7ad5f 100644
+index 7304130e0..ecc9d0dd2 100644
 --- a/src/main/runtime/rpc/methods/orchestration/messaging/send-params.ts
 +++ b/src/main/runtime/rpc/methods/orchestration/messaging/send-params.ts
 @@ -6,7 +6,7 @@ import {
@@ -407,7 +402,7 @@ index 06243d0b2..827d7ad5f 100644
  import {
    getLifecycleGroupRecipientError,
    isDispatchMutationMessageType,
-@@ -15,8 +15,17 @@ import {
+@@ -17,8 +17,17 @@ import {
  import { lazyZodSchema } from '../../../../../../shared/schema/lazy-zod-schema'
  import { storedSenderName } from '../../../../../../shared/orchestration/mailbox/background-wake-sender'
  
@@ -426,7 +421,7 @@ index 06243d0b2..827d7ad5f 100644
    'To answer a worker question, use the same Orca CLI executable with orchestration reply --id <msg_id> --body <text>.'
  ].join(' ')
  
-@@ -29,7 +38,7 @@ export const SendParams = lazyZodSchema(() =>
+@@ -31,7 +40,7 @@ export const SendParams = lazyZodSchema(() =>
        // Kept as '' until the worker_done check below runs, then normalized to undefined.
        body: OptionalPlainString,
        type: z
@@ -435,7 +430,7 @@ index 06243d0b2..827d7ad5f 100644
            error: SEND_MESSAGE_TYPE_ERROR
          })
          .optional(),
-@@ -58,6 +67,12 @@ export const SendParams = lazyZodSchema(() =>
+@@ -65,6 +74,12 @@ export const SendParams = lazyZodSchema(() =>
        devMode: OptionalBoolean
      })
      .superRefine((params, ctx) => {
@@ -448,7 +443,7 @@ index 06243d0b2..827d7ad5f 100644
        if (isDispatchMutationMessageType(params.type) && params.to && isGroupAddress(params.to)) {
          // Lifecycle authority targets one coordinator; fanout would leak signals to unrelated terminals.
          ctx.addIssue({
-@@ -97,9 +112,15 @@ export const SendParams = lazyZodSchema(() =>
+@@ -126,9 +141,15 @@ export const SendParams = lazyZodSchema(() =>
          })
        }
      })
