@@ -13,19 +13,110 @@ index b3629f90a..607893090 100644
      const { command, prefixArgs, env, envToDelete, antigravityChatAuth, spec } =
        await resolveAcpLaunchInvocation(accountSpec, accountHome, {
          ...deps,
+diff --git a/src/main/opencode/model-launch/nix-opencode-sandbox-model.test.ts b/src/main/opencode/model-launch/nix-opencode-sandbox-model.test.ts
+new file mode 100644
+index 000000000..45ee8350d
+--- /dev/null
++++ b/src/main/opencode/model-launch/nix-opencode-sandbox-model.test.ts
+@@ -0,0 +1,68 @@
++import { beforeEach, describe, expect, it, vi } from 'vitest'
++
++const probe = vi.hoisted(() => vi.fn())
++vi.mock('./opencode-launch-capabilities', () => ({ probeOpenCodeLaunchCapabilities: probe }))
++
++import {
++  prepareOpenCodeModelStartupInputs,
++  resolveOpenCodeModelLaunchRoute
++} from './opencode-model-startup-plan'
++
++const sandboxCommand = '~/.orca/nix/bin/orca-sandbox-launch orca-sandbox opencode'
++
++function inputs(command: string | undefined, model?: string) {
++  return {
++    agent: 'opencode' as const,
++    cmdOverrides: command ? { opencode: command } : {},
++    agentArgs: null,
++    agentEnv: {},
++    platform: 'linux' as const,
++    shell: 'posix' as const,
++    isRemote: false,
++    sessionOptionsOverrideAgentArgs: false,
++    ...(model ? { sessionOptions: { model } } : {})
++  }
++}
++
++describe.runIf(process.platform === 'linux')('sandboxed OpenCode model launches', () => {
++  beforeEach(() => {
++    probe.mockReset()
++    probe.mockResolvedValue({
++      version: '2.5.0',
++      pluginApi: 'v2',
++      promptMode: 'unknown',
++      v1SessionPolicyFiltersTools: false
++    })
++  })
++
++  it('probes the host OpenCode the sandbox runs instead of the launcher', async () => {
++    const route = await resolveOpenCodeModelLaunchRoute({
++      inputs: inputs(sandboxCommand),
++      cwd: '/work'
++    })
++    expect(probe).toHaveBeenCalledWith(expect.objectContaining({ command: 'opencode' }))
++    expect(route).toMatchObject({ command: sandboxCommand, legacy: false })
++  })
++
++  it('keeps probing any other override as configured', async () => {
++    await resolveOpenCodeModelLaunchRoute({ inputs: inputs('my-opencode --flag'), cwd: '/work' })
++    expect(probe).toHaveBeenCalledWith(expect.objectContaining({ command: 'my-opencode --flag' }))
++  })
++
++  it('refuses a model when the host OpenCode is unverified', async () => {
++    probe.mockResolvedValue(null)
++    await expect(
++      resolveOpenCodeModelLaunchRoute({ inputs: inputs(sandboxCommand), cwd: '/work' })
++    ).rejects.toThrow(/cannot safely start with a chosen model/)
++  })
++
++  it('hands the sandbox the model through its startup environment', async () => {
++    const prepared = await prepareOpenCodeModelStartupInputs({
++      inputs: inputs(sandboxCommand, 'venice/kimi-k3'),
++      cwd: '/work'
++    })
++    expect(prepared.inputs.agentEnv).toEqual({ ORCA_OPENCODE_STARTUP_MODEL: 'venice/kimi-k3' })
++    expect(prepared.inputs.sessionOptions).toBeUndefined()
++    expect(prepared.launchConfig?.agentCommand).toBe(sandboxCommand)
++  })
++})
 diff --git a/src/main/opencode/model-launch/opencode-model-startup-plan.ts b/src/main/opencode/model-launch/opencode-model-startup-plan.ts
-index 618e6462c..807c259ad 100644
+index 618e6462c..ba8034cd5 100644
 --- a/src/main/opencode/model-launch/opencode-model-startup-plan.ts
 +++ b/src/main/opencode/model-launch/opencode-model-startup-plan.ts
-@@ -93,6 +93,24 @@ export async function prepareOpenCodeModelStartupInputs(
+@@ -36,6 +36,9 @@ type StartupScope = {
+   signal?: AbortSignal
+ }
+ 
++// The sandbox image runs the same OpenCode package as the host, which its launcher can't report.
++const SANDBOX_OPENCODE_COMMAND = '~/.orca/nix/bin/orca-sandbox-launch orca-sandbox opencode'
++
+ function refuseModel(message = OPENCODE_MODEL_TRANSPORT_REFUSAL): never {
+   throw new OrchestrationError('capability_unsupported', message)
+ }
+@@ -55,7 +58,8 @@ export async function resolveOpenCodeModelLaunchRoute(
+   }
+   applyManagedDataAccountEnvironment(env, { launchAgent: 'opencode' })
+   const capabilities = await probeOpenCodeLaunchCapabilities({
+-    command,
++    command:
++      inputs.platform === 'linux' && command === SANDBOX_OPENCODE_COMMAND ? 'opencode' : command,
+     agent: 'opencode',
+     cwd: options.cwd,
+     env,
+@@ -93,6 +97,21 @@ export async function prepareOpenCodeModelStartupInputs(
    ) {
      refuseModel()
    }
 +  const sandboxCommand = inputs.cmdOverrides.opencode
-+  if (
-+    inputs.platform === 'linux' &&
-+    sandboxCommand === '~/.orca/nix/bin/orca-sandbox-launch orca-sandbox opencode'
-+  ) {
++  if (inputs.platform === 'linux' && sandboxCommand === SANDBOX_OPENCODE_COMMAND) {
 +    return {
 +      inputs: {
 +        ...inputs,

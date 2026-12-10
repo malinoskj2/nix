@@ -196,6 +196,20 @@ Treat a bump as a hardware change and test it on the device.
   `manifest` from
   `https://downloads.claude.ai/claude-code-releases/<version>/manifest.zst.json`,
   and drop it once `nixpkgs-unstable` catches up.
+- **OpenCode.** The `unstable` overlay builds the OpenCode 2 release it names
+  on `nixpkgs-unstable`'s derivation, and points `pkgs.opencode` at it so the
+  release's 1.x is never installed. From 2.5 the build downloads ripgrep to
+  bundle it, so the override passes `--skip-ripgrep`; the wrapper already puts
+  nixpkgs' `rg` on `PATH`. To move it, change `version`, then refresh the
+  source hash and the `node_modules` `outputHash`, and drop the override once
+  `nixpkgs-unstable` catches up. Every `opencode` runs through
+  `qwen-prompt.opencode`, whose wrapper turns a root `--model` (which OpenCode
+  2's TUI refuses) into the config a private server reads, so build
+  `checks.<system>.qwen-prompt`. Orca files OpenCode 2's sessions under its
+  `opencode2` agent: `home` installs `opencode2` as another name for the same
+  wrapper and routes `agentCmdOverrides.opencode2` to the sandbox's `opencode`.
+  Then, in a sandbox, start `opencode --model <provider/model> --prompt ...`,
+  check the session's model, and resume it with `opencode --session <id>`.
 - **Antigravity CLI.** [`pkgs/antigravity-cli/`](../pkgs/antigravity-cli)
   builds the `agy` release it names on `pkgs.unstable`'s derivation, with its
   self-updater off. To move it, read the version from

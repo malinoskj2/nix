@@ -95,6 +95,51 @@ function hasServer(argv: readonly string[]): boolean {
   return false
 }
 
+const SUBCOMMANDS = new Set([
+  'acp', 'api', 'auth', 'debug', 'mcp', 'mini', 'models', 'plugin', 'run', 'serve', 'service', 'session',
+  'stats', 'uninstall', 'update', 'upgrade', 'web',
+])
+const ROOT_VALUE_FLAGS = new Set(['--server', '--session', '-s', '--prompt', '--log-level', '--completions'])
+
+// OpenCode 2's root TUI has no --model; its model comes from the config a private server reads.
+export function rootModelOption(argv: readonly string[]): { argv: string[]; model: string } | undefined {
+  const rest: string[] = []
+  let model: string | undefined
+  let positional = false
+  for (let index = 0; index < argv.length; index += 1) {
+    const arg = argv[index]
+    if (arg === '--') {
+      rest.push(...argv.slice(index))
+      break
+    }
+    if (!arg.startsWith('-')) {
+      // Subcommands such as run and mini take their own --model.
+      if (!positional && SUBCOMMANDS.has(arg)) return undefined
+      positional = true
+      rest.push(arg)
+      continue
+    }
+    const equals = arg.indexOf('=')
+    const option = equals === -1 ? arg : arg.slice(0, equals)
+    if (ROOT_VALUE_FLAGS.has(option)) {
+      rest.push(arg)
+      if (equals === -1 && index + 1 < argv.length) rest.push(argv[++index])
+      continue
+    }
+    const group = /^-([a-zA-Z]*)m$/u.exec(option)
+    if (option !== '--model' && !group) {
+      rest.push(arg)
+      continue
+    }
+    const value = equals === -1 ? argv[++index] : arg.slice(equals + 1)
+    if (!value) throw new Error('OpenCode --model needs a provider/model value')
+    if (model !== undefined && model !== value) throw new Error('OpenCode was given two different --model values')
+    model = value
+    if (group?.[1]) rest.push(`-${group[1]}`)
+  }
+  return model === undefined ? undefined : { argv: rest, model }
+}
+
 function requireMatchingModelOption(argv: readonly string[], model: string | undefined): void {
   if (!model) return
   for (const [index, arg] of argv.entries()) {
@@ -127,11 +172,14 @@ function merged(existing: string | undefined, added: { $schema: string; provider
   return { ...added, ...current, providers: { ...current.providers, ...added.providers } }
 }
 
-export async function runLocalModels(config: Settings, argv: readonly string[]): Promise<number> {
+export async function runLocalModels(config: Settings, given: readonly string[]): Promise<number> {
   const opencode = config.env['QWEN_LOCAL_OPENCODE'] ?? 'opencode'
-  const model = config.env['QWEN_OPENCODE_STARTUP_MODEL']
+  const picked = config.env['QWEN_OPENCODE_STARTUP_MODEL']
   delete process.env['QWEN_OPENCODE_STARTUP_MODEL']
-  requireMatchingModelOption(argv, model)
+  requireMatchingModelOption(given, picked)
+  const root = rootModelOption(given)
+  const model = root?.model ?? picked
+  const argv = root?.argv ?? given
   if (hasServer(argv)) {
     if (model) throw new Error('Select the model in OpenCode when connecting with --server')
     return replaceProcess([opencode, ...argv])
