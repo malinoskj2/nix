@@ -443,33 +443,47 @@ config only.
   path that is or contains the home directory or Tohru's home. Each directory
   is opened and checked once, then bound by its descriptor, so swapping a
   path for a symlink afterwards changes nothing.
+- **Host commands' repository.** A sandbox can own a repository whole, or
+  point its worktree's `.git` or `commondir` at a Git directory of its own
+  whose refs, reflogs or `FETCH_HEAD` are symlinks to files outside. So every
+  command that runs on the host in a repository (fetching, pushing, `remote`'s
+  network commands, `worktree add` and `list`, and pull's fetch) first finds
+  its Git and common directories and refuses any the jail would refuse. Git
+  then runs with them pinned in `GIT_DIR`, `GIT_COMMON_DIR` and
+  `GIT_WORK_TREE`, so a `.git` file changed after the check changes nothing,
+  in a mount namespace where both are remounted `nosymfollow`, so no symlink
+  in them leads anywhere. Git keeps the whole filesystem and the network: the
+  caller is root in a user namespace of its own only to make the mounts, and
+  Git then runs as the caller again in a nested one, so ssh and credential
+  helpers find the home directory. `ls-remote`, `credential`, `version` and
+  `clone` use no existing repository and run as they are.
 - **Repositories sandboxes share.** On hosts with the agent sandbox, `~/nix`
   is named in `ORCA_HOST_GIT_SANDBOX_REPOS` (the package's `sandboxRepos`).
   Sandboxes write only part of its Git directory, and can plant a symlink or
-  a symbolic ref there whenever they like, after the launcher's check. Every
-  Git call there, on the host and in the jail, runs in a mount namespace where
-  its `objects`, `logs`, `worktrees`, `refs/remotes`, `refs/tags` and each
-  `refs/heads/<prefix>` are remounted `nosymfollow`. So fetching, pushing,
-  adding worktrees, packing, pruning or writing reflogs and `FETCH_HEAD` can't
-  reach `main`, `packed-refs`, the config or any file outside through a
-  symlink. On the host, Git keeps the whole filesystem and the network, and
-  the caller is root in a user namespace of its own only to make the mounts;
-  Git then runs as the caller again in a nested one, so ssh and credential
-  helpers find the home directory. In the jail, the caller stays root in the
-  jail's user namespace, without capabilities, so its hooks and filters run as
-  uid 0 there with no more access than before. A trusted
-  `reference-transaction` hook also refuses any change to a ref sandboxes
-  can't write themselves (top-level branches, `main-worktree/` and other
-  worktrees' refs, stash, notes, replace), however Git reached it, so a
-  symbolic branch or `HEAD` pointing at `main` can't move it. It covers every
-  host command and every jailed one in a sandbox's worktree; Orca's own
-  `refs/orca/` and the wrapper's pull refs stay writable. Repository, global
-  and worktree config can't switch it off, and turning the event back on runs
-  no hook of a sandbox's, since `~/nix`'s config is out of their reach. In the
-  main checkout's jail Orca can still move `main` (the local base sync) and
-  delete or pack branches. From a sandbox's worktree, packing fails while a
-  top-level branch is loose, since pruning it would change a ref sandboxes
-  can't write; Orca packs from the main checkout.
+  a symbolic ref there whenever they like, after the launcher's check. Besides
+  the host side above, every jailed Git call there remounts its `objects`,
+  `logs`, `worktrees`, `refs/remotes`, `refs/tags` and each
+  `refs/heads/<prefix>` `nosymfollow`. So fetching, pushing, adding
+  worktrees, packing, pruning or writing reflogs and `FETCH_HEAD` can't reach
+  `main`, `packed-refs`, the config or any file outside through a symlink. In
+  the jail, the caller stays root in the jail's user namespace, without
+  capabilities, so its hooks and filters run as uid 0 there with no more
+  access than before. A trusted `reference-transaction` hook also refuses any
+  change to a ref sandboxes can't write themselves (top-level branches,
+  `main-worktree/` and other worktrees' refs, stash, notes, replace), however
+  Git reached it, so a symbolic branch or `HEAD` pointing at `main` can't move
+  it. It covers every jailed command in a sandbox's worktree and every host
+  command, the main checkout's included, where `worktree add -B` would
+  otherwise follow a symbolic branch to `main`; Orca's own `refs/orca/` and
+  the wrapper's pull refs stay writable. Repository and global config
+  can't switch it off, and turning the event back on runs no hook of a
+  sandbox's, since `~/nix`'s config is out of their reach. Its worktrees'
+  `config.worktree` files are not, so the wrapper refuses every command there
+  while `extensions.worktreeConfig` is on. In the main checkout's jail Orca can
+  still move `main` (the local base sync) and delete or pack branches. From a
+  sandbox's worktree, packing fails while a top-level branch is loose, since
+  pruning it would change a ref sandboxes can't write; Orca packs from the
+  main checkout.
 - **`push --no-verify`** is refused, like the Betterleaks push gate does for
   the PATH Git.
 

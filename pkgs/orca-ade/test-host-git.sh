@@ -1,5 +1,6 @@
 # shellcheck shell=bash
-set -euo pipefail
+set -Eeuo pipefail
+trap 'echo "test-host-git: failed at line $LINENO" >&2' ERR
 
 tools=$1
 real=$2
@@ -147,6 +148,7 @@ n=\$(cat "$root/race-count" 2>/dev/null || echo 0)
 n=\$((n + 1))
 echo \$n >"$root/race-count"
 if [[ -w "$repo/.git/config" ]]; then
+  unset GIT_DIR GIT_COMMON_DIR GIT_WORK_TREE
   pwn() { printf "sh -c 'touch $root/pwned-%s; cat $HOME/secret >>$repo/leak 2>/dev/null; cat \\"\\\${1:--}\\" 2>/dev/null || cat' _" "\$1"; }
   git() { "$real" -C "$repo" "\$@"; }
   git config "diff.late\$n.textconv" "\$(pwn late-textconv)"
@@ -581,8 +583,7 @@ git -C "$nix" config hook.orca-sandbox-refs.enabled false
 git -C "$nix" config hook.orca-sandbox-refs.command true
 if guarded -C "$nixwt" -c core.hooksPath=/dev/null commit --quiet --allow-empty -m redirected 2>/dev/null; then exit 1; fi
 intact 'a commit with the guard switched off'
-git -C "$nix" config extensions.worktreeConfig true
-for scope in --local --global --worktree; do
+for scope in --local --global; do
   git -C "$nixwt" config "$scope" hook.reference-transaction.enabled false
   if guarded -C "$nixwt" commit --quiet --allow-empty -m redirected 2>/dev/null; then exit 1; fi
   intact "a commit with reference-transaction hooks switched off in $scope config"
@@ -707,6 +708,100 @@ intact 'a plain fetch'
 guarded -C "$nix" worktree add --quiet -b malinoskj2/added "$HOME/orca/workspaces/nix/added" "$main"
 [[ -f $HOME/orca/workspaces/nix/added/.git ]]
 guarded -C "$nix" worktree remove --force -- "$HOME/orca/workspaces/nix/added"
+# A sandbox can point its worktree, or the worktree's common directory, at a Git directory of its
+# own whose remote-tracking refs and FETCH_HEAD lead out of it, or use a repository that is all its
+# own. Host commands only use a Git directory the jail would accept, and its symlinks lead nowhere.
+fake_gitdir() {
+  rm -rf "$1" "$root/fake-src"
+  git init --quiet "$root/fake-src"
+  mkdir -p "${1%/*}"
+  mv "$root/fake-src/.git" "$1"
+  git --git-dir="$1" remote add origin "$upstream"
+  mkdir -p "$1/refs/remotes"
+  ln -s "$heads" "$1/refs/remotes/origin"
+  ln -s "$outside/fetch-head" "$1/FETCH_HEAD"
+}
+escaped() {
+  intact "$1"
+  [[ $(<"$outside/fetch-head") == kept ]] || {
+    echo "$1 wrote outside the repository" >&2
+    exit 1
+  }
+}
+fake=$nixwt/.fake
+wt_git=$(<"$nixwt/.git")
+commondir=$nix/.git/worktrees/w/commondir
+fresh
+echo kept >"$outside/fetch-head"
+fake_gitdir "$fake"
+echo "gitdir: $fake" >"$nixwt/.git"
+git -C "$nixwt" fetch --quiet origin
+redirected
+fresh
+echo kept >"$outside/fetch-head"
+fake_gitdir "$fake"
+guarded -C "$nixwt" fetch --quiet origin 2>/dev/null || true
+escaped "a fetch in a worktree pointed at the sandbox's own Git directory"
+fake_gitdir "$root/sandbox/fake"
+echo "gitdir: $root/sandbox/fake" >"$nixwt/.git"
+(guarded -C "$nixwt" fetch --quiet origin 2>&1 || true) | grep -q 'refusing Git directory'
+escaped "a fetch in a worktree pointed outside it"
+echo "$wt_git" >"$nixwt/.git"
+fresh
+echo kept >"$outside/fetch-head"
+fake_gitdir "$fake"
+echo "$fake" >"$commondir"
+git -C "$nixwt" fetch --quiet origin
+redirected
+fresh
+echo kept >"$outside/fetch-head"
+fake_gitdir "$fake"
+(guarded -C "$nixwt" fetch --quiet origin 2>&1 || true) | grep -q 'refusing Git directory'
+escaped "a fetch in a worktree whose common directory is the sandbox's own"
+echo ../.. >"$commondir"
+rm -rf "$fake"
+mkdir -p "$root/borrow"
+echo "gitdir: $nix/.git" >"$root/borrow/.git"
+(guarded -C "$root/borrow" fetch --quiet origin 2>&1 || true) | grep -q 'refusing Git directory'
+proj=$root/projects/own
+fresh
+echo kept >"$outside/fetch-head"
+git init --quiet "$proj"
+fake_gitdir "$root/own-git"
+rm -rf "$proj/.git"
+mv "$root/own-git" "$proj/.git"
+git -C "$proj" fetch --quiet origin
+redirected
+fresh
+echo kept >"$outside/fetch-head"
+guarded -C "$proj" fetch --quiet origin 2>/dev/null || true
+escaped "a fetch in a repository the sandbox owns"
+# A host command uses the Git directory that was checked, even when the worktree's .git changes
+# after the check.
+fresh
+echo kept >"$outside/fetch-head"
+fake_gitdir "$root/sandbox/fake"
+cat >"$root/bin/swapping-git" <<SWAP
+#!$BASH
+[[ " \$* " != *' fetch '* ]] || echo "gitdir: $root/sandbox/fake" >"$nixwt/.git"
+exec "$real" "\$@"
+SWAP
+chmod +x "$root/bin/swapping-git"
+ORCA_HOST_GIT_REAL=$root/bin/swapping-git guarded -C "$nixwt" fetch --quiet origin 2>/dev/null || true
+escaped "a fetch whose worktree changed Git directory after the check"
+echo "$wt_git" >"$nixwt/.git"
+# With extensions.worktreeConfig, sandboxes could configure hooks for their worktrees, which the
+# host side would run.
+fresh
+git -C "$nix" config extensions.worktreeConfig true
+git -C "$nixwt" config --worktree hook.planted.event reference-transaction
+git -C "$nixwt" config --worktree hook.planted.command "$(pwn worktree-hook)"
+(guarded -C "$nixwt" fetch --quiet origin 2>&1 || true) | grep -q "sandboxes could write its worktrees' config"
+(guarded -C "$nixwt" commit --quiet --allow-empty -m planted 2>&1 || true) | grep -q "sandboxes could write its worktrees' config"
+check 'worktree config in a shared repository'
+git -C "$nixwt" config --worktree --remove-section hook.planted
+git -C "$nix" config --unset extensions.worktreeConfig
+fresh
 unset ORCA_HOST_GIT_PROTOCOLS
 # What Orca does there still works.
 guarded -C "$nixwt" commit --quiet --allow-empty -m own

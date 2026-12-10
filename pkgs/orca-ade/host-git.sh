@@ -113,15 +113,21 @@ done
 
 protocols=${ORCA_HOST_GIT_PROTOCOLS:-https:http:ssh}
 
-host_start=()
-host_run() {
+host_run() (
   host_prepare
-  GIT_ALLOW_PROTOCOL=$protocols "${host_start[@]}" --no-pager "${globals[@]}" "${host_overrides[@]}" "$@"
-}
+  export "${host_env[@]}"
+  GIT_ALLOW_PROTOCOL=$protocols exec "${host_start[@]}" "$@"
+)
 
 host() {
   host_prepare
-  GIT_ALLOW_PROTOCOL=$protocols exec "${host_start[@]}" --no-pager "${globals[@]}" "${host_overrides[@]}" "$@"
+  export "${host_env[@]}"
+  GIT_ALLOW_PROTOCOL=$protocols exec "${host_start[@]}" "$@"
+}
+
+# These use no repository, and clone makes its own.
+free() {
+  GIT_ALLOW_PROTOCOL=$protocols exec "$real" --no-pager "${globals[@]}" "${host_overrides[@]}" "$@"
 }
 
 inside() {
@@ -206,24 +212,50 @@ expose() {
   binds+=(--bind-fd "$fd" "$path")
 }
 
+# The repository a command would use, with its paths checked as the jail's mounts are. Paths come
+# back canonical, and expose refuses any that isn't.
+resolve() {
+  local info lines
+  gitdir='' common='' top=''
+  cd -P -- "$cwd" 2>/dev/null || fail "no such directory: $cwd"
+  cwd=$PWD
+  info=$(GIT_ALLOW_PROTOCOL='' "$real" --no-pager "${globals[@]}" "${host_overrides[@]}" rev-parse \
+    --path-format=absolute --git-dir --git-common-dir --is-inside-work-tree --show-toplevel 2>/dev/null) || true
+  mapfile -t lines <<<"$info"
+  ((${#lines[@]} >= 3)) || return 1
+  # A path with a newline in it would shift the rest.
+  [[ ${#lines[@]}:${lines[2]} == 4:true || ${#lines[@]}:${lines[2]} == [34]:false ]] ||
+    fail "can't read the repository's paths"
+  gitdir=${lines[0]}
+  common=${lines[1]}
+  if [[ ${lines[2]} == true ]]; then
+    top=${lines[3]}
+    [[ $top == "$(work_root)" ]] || fail "refusing work tree $top for $cwd"
+    inside "$cwd" "$top" || fail "work tree $top doesn't contain $cwd"
+  else
+    inside "$cwd" "$gitdir" || fail "$gitdir doesn't contain $cwd"
+  fi
+  admin_dir "$gitdir" || fail "refusing Git directory $gitdir"
+  admin_dir "$common" || fail "refusing common directory $common"
+  guarded_path "$gitdir" && fail "refusing Git directory $gitdir"
+  guarded_path "$common" && fail "refusing common directory $common"
+  return 0
+}
+
 # Sandboxes write only parts of these repositories' Git directories (agent-sandbox's
 # nix_repo_mounts), and can plant a symlink or a symbolic ref there at any time. Git would follow
 # such a symlink anywhere it can write, and such a ref to a branch sandboxes can't move. So for
-# these repositories symlinks there lead nowhere, on the host and in the jail, and the ref guard
-# refuses changes to refs sandboxes can't write, wherever a sandbox's ref could steer Git.
-# Repository config is out of sandboxes' reach there, so turning the hook event back on runs no
-# hook of theirs.
-sandbox_dirs() {
-  local common=$1 repo list dir
-  dirs=()
+# these repositories symlinks there lead nowhere, and the ref guard refuses changes to refs
+# sandboxes can't write, wherever a sandbox's ref could steer Git. Repository config is out of
+# sandboxes' reach there, so turning the hook event back on runs no hook of theirs, as long as no
+# worktree reads a config.worktree of its own.
+sandbox_repo_of() {
+  local repo list
   IFS=: read -ra list <<<"${ORCA_HOST_GIT_SANDBOX_REPOS:-}"
   for repo in "${list[@]}"; do
-    [[ -n $repo && $common == "$(physical "$repo")/.git" ]] || continue
-    # Their parents are read-only to sandboxes, so none of these can become a symlink.
-    for dir in "$common"/{objects,logs,worktrees,refs/remotes,refs/tags} "$common"/refs/heads/*/; do
-      dir=${dir%/}
-      [[ -d $dir && ! -L $dir ]] && dirs+=("$dir")
-    done
+    [[ -n $repo && $1 == "$(physical "$repo")/.git" ]] || continue
+    [[ $("$real" config --file "$1/config" --type=bool --get extensions.worktreeConfig 2>/dev/null) == true ]] &&
+      fail "refusing $1: sandboxes could write its worktrees' config"
     return 0
   done
   return 1
@@ -232,34 +264,45 @@ sandbox_dirs() {
 ref_guard=(-c hook.orca-sandbox-refs.event=reference-transaction -c "hook.orca-sandbox-refs.command=$refguard"
   -c hook.orca-sandbox-refs.enabled=true -c hook.reference-transaction.enabled=true)
 
-# The host side keeps the whole filesystem and the network. Root in a user namespace of its own
-# only to mount, Git then runs as the caller again, so ssh and credential helpers find their home.
-host_prepared=''
+# Host commands use only the repository that was checked, and symlinks in its Git directories lead
+# nowhere, since a sandbox may own them whole or have pointed its worktree at one of its own. Root
+# in a user namespace of its own only to mount, Git then runs as the caller again, keeping the whole
+# filesystem and the network, so ssh and credential helpers find their home.
 host_prepare() {
-  local common dirs key gid=''
-  [[ -z $host_prepared ]] || return 0
-  host_prepared=1
+  local dirs key gid='' guard=()
+  host_env=()
   host_start=("$real")
-  common=$(GIT_ALLOW_PROTOCOL="" "$real" --no-pager "${globals[@]}" "${host_overrides[@]}" \
-    rev-parse --path-format=absolute --git-common-dir 2>/dev/null) || return 0
-  sandbox_dirs "$common" || return 0
+  resolve || fail "not a Git repository: $cwd"
+  host_env=(GIT_DIR="$gitdir" GIT_COMMON_DIR="$common")
+  [[ -n $top ]] && host_env+=(GIT_WORK_TREE="$top")
+  dirs=("$common")
+  inside "$gitdir" "$common" || dirs+=("$gitdir")
+  # Unlike in the jail, the main checkout gets the guard too: worktree add -B there would follow a
+  # sandbox's symbolic branch to main.
+  sandbox_repo_of "$common" && guard=("${ref_guard[@]}")
   while read -r key gid _; do
     [[ $key == Gid: ]] && break
   done </proc/self/status
   host_start=("$unshare" --user --map-root-user --mount --propagation private --
     "$BASH" -c "$nosymfollow" orca-host-git "$mount" "${#dirs[@]}" "${dirs[@]}"
-    "$unshare" --user "--map-user=$UID" "--map-group=$gid" -- "$real")
-  host_overrides+=("${ref_guard[@]}")
+    "$unshare" --user "--map-user=$UID" "--map-group=$gid" -- "$real" --no-pager "${globals[@]}"
+    "${host_overrides[@]}" "${guard[@]}")
 }
 
-# In the jail, root in the jail's own user namespace only to mount; Git runs without capabilities.
+# In the jail only the repository is writable, so only the parts sandboxes share lose their
+# symlinks there; root in the jail's own user namespace only to mount, Git runs without
+# capabilities.
 sandbox_repo() {
-  local common=$1 gitdir=$2 dirs
-  sandbox_dirs "$common" || return 0
+  local dir dirs=()
+  sandbox_repo_of "$common" || return 0
+  # Their parents are read-only to sandboxes, so none of these can become a symlink.
+  for dir in "$common"/{objects,logs,worktrees,refs/remotes,refs/tags} "$common"/refs/heads/*/; do
+    dir=${dir%/}
+    [[ -d $dir && ! -L $dir ]] && dirs+=("$dir")
+  done
   args+=(--uid 0 --gid 0 --cap-add CAP_SYS_ADMIN --cap-add CAP_SETPCAP)
   start=("$BASH" -c "$nosymfollow" orca-host-git "$mount" "${#dirs[@]}" "${dirs[@]}"
     "$setpriv" --bounding-set=-all --inh-caps=-all --no-new-privs -- "$real")
-  # The main checkout's own HEAD and branches are out of sandboxes' reach.
   [[ $gitdir == "$common" ]] || overrides+=("${ref_guard[@]}")
 }
 
@@ -278,29 +321,9 @@ exec "$@"'
 # directory, /run or /tmp, and only the repository writable. Its programs then reach nothing a
 # sandbox can't already reach.
 jail() {
-  local info lines top='' gitdir='' common='' path name paths=()
-  cd -P -- "$cwd" 2>/dev/null || fail "no such directory: $cwd"
-  cwd=$PWD
-  # Paths come back canonical, and expose refuses any that isn't.
-  info=$(host_run rev-parse --path-format=absolute --git-dir --git-common-dir --is-inside-work-tree \
-    --show-toplevel 2>/dev/null) || true
-  mapfile -t lines <<<"$info"
-  if ((${#lines[@]} >= 3)); then
-    # A path with a newline in it would shift the rest.
-    [[ ${#lines[@]}:${lines[2]} == 4:true || ${#lines[@]}:${lines[2]} == [34]:false ]] ||
-      fail "can't read the repository's paths"
-    gitdir=${lines[0]}
-    common=${lines[1]}
-    if [[ ${lines[2]} == true ]]; then
-      top=${lines[3]}
-      [[ $top == "$(work_root)" ]] || fail "refusing work tree $top for $cwd"
-      inside "$cwd" "$top" || fail "work tree $top doesn't contain $cwd"
-      paths+=("$top")
-    else
-      inside "$cwd" "$gitdir" || fail "$gitdir doesn't contain $cwd"
-    fi
-    admin_dir "$gitdir" || fail "refusing Git directory $gitdir"
-    admin_dir "$common" || fail "refusing common directory $common"
+  local path name paths=()
+  if resolve; then
+    [[ -n $top ]] && paths+=("$top")
     for path in "$gitdir" "$common"; do
       [[ -n $top ]] && inside "$path" "$top" && continue
       paths+=("$path")
@@ -318,7 +341,9 @@ jail() {
   )
   local hidden=()
   for path in /tmp /var/tmp /run /mnt /media /srv /home "$HOME"; do
-    [[ -d $path ]] && args+=(--tmpfs "$path") && hidden+=("$path")
+    [[ -d $path ]] || continue
+    [[ $path == /var/tmp && -L $path ]] && continue
+    args+=(--tmpfs "$path") && hidden+=("$path")
   done
   args+=(--ro-bind-try /run/current-system /run/current-system)
   local excludes attributes
@@ -344,7 +369,7 @@ jail() {
   done
   args+=(--setenv GIT_ALLOW_PROTOCOL file)
   local start=("$real")
-  [[ -n $common ]] && sandbox_repo "$common" "$gitdir"
+  [[ -n $common ]] && sandbox_repo
   exec "${args[@]}" "${start[@]}" --no-pager "${globals[@]}" "${overrides[@]}" "$@"
 }
 
@@ -465,7 +490,7 @@ clone() {
         ;;
     esac
   done
-  ((checkout)) || host "${args[@]}"
+  ((checkout)) || free "${args[@]}"
   if [[ -z $dest ]]; then
     dest=$source
     while [[ $dest == */ ]]; do
@@ -481,7 +506,7 @@ clone() {
       args+=(-- "$dest")
     fi
   fi
-  host_run clone --no-checkout "${args[@]:1}" || exit
+  (free clone --no-checkout "${args[@]:1}") || exit
   [[ $dest == /* ]] || dest=$cwd/$dest
   checkout_in "$dest"
 }
@@ -693,7 +718,8 @@ case $sub in
     done
     push "$@"
     ;;
-  fetch | ls-remote | credential | version | --version | -v | '') host "$@" ;;
+  fetch) host "$@" ;;
+  ls-remote | credential | version | --version | -v | '') free "$@" ;;
   remote)
     for arg in "${@:2}"; do
       case $arg in
