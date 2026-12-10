@@ -219,6 +219,13 @@ int main(int argc, char **argv) {
     sigaction(SIGINT, &sa, NULL);
     sigaction(SIGHUP, &sa, NULL);
     signal(SIGPIPE, SIG_IGN);
+    // Signals stay blocked except inside ppoll, so one can't land between the flag check and the wait.
+    sigset_t blocked, unblocked;
+    sigemptyset(&blocked);
+    sigaddset(&blocked, SIGTERM);
+    sigaddset(&blocked, SIGINT);
+    sigaddset(&blocked, SIGHUP);
+    sigprocmask(SIG_BLOCK, &blocked, &unblocked);
 
     struct app a;
     memset(&a, 0, sizeof(a));
@@ -265,18 +272,24 @@ int main(int argc, char **argv) {
     size_t used = 0;
     bool running = true;
     while (running && !stop_requested) {
-        while (wl_display_prepare_read(a.display) != 0) wl_display_dispatch_pending(a.display);
+        bool display_failed = false;
+        while (wl_display_prepare_read(a.display) != 0) {
+            if (wl_display_dispatch_pending(a.display) < 0) {
+                display_failed = true;
+                break;
+            }
+        }
+        if (display_failed) break;
         wl_display_flush(a.display);
 
         struct pollfd fds[2] = {{.fd = STDIN_FILENO, .events = POLLIN}, {.fd = wl_fd, .events = POLLIN}};
-        if (poll(fds, 2, -1) < 0) {
+        if (ppoll(fds, 2, NULL, &unblocked) < 0) {
             wl_display_cancel_read(a.display);
             if (errno == EINTR) continue;
             break;
         }
         if (fds[1].revents & POLLIN) {
-            if (wl_display_read_events(a.display) < 0) break;
-            wl_display_dispatch_pending(a.display);
+            if (wl_display_read_events(a.display) < 0 || wl_display_dispatch_pending(a.display) < 0) break;
         } else {
             wl_display_cancel_read(a.display);
         }

@@ -2,7 +2,7 @@ import { timingSafeEqual } from "node:crypto";
 
 export const PREVIEW_PORTS = [8080, 8081, 8082, 8083, 8084] as const;
 export const STREAM = "game";
-const NAME = /^[A-Za-z0-9._:@-]{1,128}$/;
+export const NAME = /^[A-Za-z0-9._:@-]{1,128}$/;
 const IPV4 = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/;
 
 export interface StartOptions {
@@ -164,9 +164,11 @@ export function go2rtcConfig(i: Go2rtcInputs): string {
   const sources = [`exec:${videoCommand(i)}`];
   if (i.audio !== false) sources.push(`exec:${audioCommand({ ...i, audio: i.audio })}`);
   const config = {
+    app: { modules: ["api", "ws", "webrtc", "mp4", "exec", ...(i.audio === false ? [] : ["rtsp"])] },
     log: { level: "info" },
     api: { listen: "", unix_listen: i.socket, allow_paths: ["/api/ws", "/api/streams"] },
-    rtsp: { listen: `127.0.0.1:${i.rtspPort}` },
+    // Exec's {output} needs the RTSP server; video alone is piped.
+    rtsp: { listen: i.audio === false ? "" : `127.0.0.1:${i.rtspPort}` },
     srtp: { listen: "" },
     webrtc: {
       listen: `${i.candidateIp}:${i.webrtcPort}`,
@@ -175,7 +177,6 @@ export function go2rtcConfig(i: Go2rtcInputs): string {
       filters: { ips: [i.candidateIp], networks: ["udp4", "tcp4"] },
     },
     exec: { allow_paths: i.audio === false ? [i.wfRecorder] : [i.wfRecorder, i.ffmpeg] },
-    echo: { allow_paths: [] },
     streams: { [STREAM]: sources },
   };
   return JSON.stringify(config, null, 2) + "\n";
@@ -205,6 +206,8 @@ export interface DisplayOutput {
   name: string;
   width: number;
   height: number;
+  // Millihertz, as sway reports it; absent for Hyprland, whose mode the page never changes.
+  refresh?: number;
   focused: boolean;
 }
 

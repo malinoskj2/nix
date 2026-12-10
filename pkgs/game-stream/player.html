@@ -382,11 +382,13 @@
   transportSel.addEventListener('change', () => connectMedia());
 
   // ---- Media: WebRTC, falling back to MSE over the WebSocket ----
-  let mediaWs = null, pc = null, statsTimer = null, activeMode = 'none';
+  let mediaWs = null, pc = null, statsTimer = null, fallbackTimer = null, activeMode = 'none';
 
   function cleanupMedia() {
     clearInterval(statsTimer);
     statsTimer = null;
+    clearTimeout(fallbackTimer);
+    fallbackTimer = null;
     if (mediaWs) { mediaWs.onclose = null; try { mediaWs.close(); } catch {} mediaWs = null; }
     if (pc) { try { pc.close(); } catch {} pc = null; }
     video.srcObject = null;
@@ -399,7 +401,7 @@
     activeMode = 'webrtc';
     setStatus('warn', 'WebRTC connecting…');
     let connected = false;
-    const fallbackTimer = allowFallback ? setTimeout(() => {
+    fallbackTimer = allowFallback ? setTimeout(() => {
       if (!connected && activeMode === 'webrtc') {
         toast('WebRTC unreachable from here; streaming over WebSocket instead');
         startMSE();

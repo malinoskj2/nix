@@ -111,7 +111,7 @@ describe("config", () => {
     assert.equal(config.api.unix_listen, "/run/x/go2rtc.sock");
     assert.equal(config.api.origin, undefined);
     assert.deepEqual(config.api.allow_paths, ["/api/ws", "/api/streams"]);
-    assert.deepEqual(config.echo.allow_paths, []);
+    assert.deepEqual(config.app.modules, ["api", "ws", "webrtc", "mp4", "exec", "rtsp"]);
     assert.equal(config.srtp.listen, "");
     assert.equal(config.rtsp.listen, "127.0.0.1:40000");
     assert.equal(config.webrtc.listen, "172.22.0.2:8555");
@@ -126,6 +126,8 @@ describe("config", () => {
   test("no audio leaves only the video source", () => {
     const config = JSON.parse(go2rtcConfig({ ...inputs, audio: false }));
     assert.equal(config.streams.game.length, 1);
+    assert.equal(config.rtsp.listen, "");
+    assert.ok(!config.app.modules.includes("rtsp"));
     assert.deepEqual(config.exec.allow_paths, [inputs.wfRecorder]);
   });
 
@@ -231,9 +233,15 @@ process.on("SIGTERM", () => process.exit(0));
   async function upgrade(path: string, headers: Record<string, string>): Promise<{ socket: net.Socket; status: number; rest: Buffer }> {
     const socket = net.connect(port, "127.0.0.1");
     await once(socket, "connect");
-    const lines = [`GET ${path} HTTP/1.1`, `Host: 127.0.0.1:${port}`, "Upgrade: websocket", "Connection: Upgrade",
-      `Sec-WebSocket-Key: ${randomBytes(16).toString("base64")}`, "Sec-WebSocket-Version: 13"];
-    for (const [k, v] of Object.entries(headers)) lines.push(`${k}: ${v}`);
+    const all: Record<string, string> = {
+      Host: `127.0.0.1:${port}`,
+      Upgrade: "websocket",
+      Connection: "Upgrade",
+      "Sec-WebSocket-Key": randomBytes(16).toString("base64"),
+      "Sec-WebSocket-Version": "13",
+      ...headers,
+    };
+    const lines = [`GET ${path} HTTP/1.1`, ...Object.entries(all).map(([k, v]) => `${k}: ${v}`)];
     socket.write(lines.join("\r\n") + "\r\n\r\n");
     let buf = Buffer.alloc(0);
     while (!buf.includes("\r\n\r\n")) {
@@ -339,10 +347,41 @@ process.on("SIGTERM", () => process.exit(0));
     socket.destroy();
   });
 
+  async function raw(request: string, reset = false): Promise<string> {
+    const socket = net.connect(port, "127.0.0.1");
+    await once(socket, "connect");
+    socket.write(request);
+    if (reset) {
+      socket.resetAndDestroy();
+      return "";
+    }
+    let text = "";
+    socket.on("data", (d) => (text += d.toString()));
+    await Promise.race([once(socket, "close"), sleep(2000)]);
+    socket.destroy();
+    return text;
+  }
+
+  test("malformed request targets get 400 and the server stays up", async () => {
+    assert.match(await raw("GET //: HTTP/1.1\r\nHost: x\r\n\r\n"), /^HTTP\/1\.1 400/);
+    const upgrade = `GET //: HTTP/1.1\r\nHost: x\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: ${randomBytes(16).toString("base64")}\r\nSec-WebSocket-Version: 13\r\n\r\n`;
+    assert.match(await raw(upgrade), /^HTTP\/1\.1 400/);
+    for (let i = 0; i < 20; i++) await raw(upgrade, true);
+    await sleep(300);
+    assert.equal(server.exitCode, null);
+    assert.equal((await fetch(`http://127.0.0.1:${port}/`)).status, 200);
+  });
+
+  test("media needs websocket version 13 and a well-formed key", async () => {
+    const bad = await upgrade(`/media?token=${token}`, { ...origin(), "Sec-WebSocket-Version": "8" });
+    assert.equal(bad.status, 400);
+    bad.socket.destroy();
+  });
+
   test("serves the player and nothing else", async () => {
     const page = await fetch(`http://127.0.0.1:${port}/`);
     assert.equal(page.status, 200);
-    assert.match(page.headers.get("content-security-policy") ?? "", /default-src 'none'/);
+    assert.match(page.headers.get("content-security-policy") ?? "", /default-src 'none'.*frame-ancestors 'none'/);
     assert.equal((await fetch(`http://127.0.0.1:${port}/api/streams`)).status, 404);
     assert.equal((await fetch(`http://127.0.0.1:${port}/health`)).status, 404);
   });

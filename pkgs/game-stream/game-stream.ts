@@ -1,7 +1,7 @@
 import { execFile, spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import dgram from "node:dgram";
-import { existsSync, mkdirSync, openSync, readFileSync, rmSync, writeFileSync, closeSync } from "node:fs";
+import { chmodSync, closeSync, existsSync, mkdirSync, openSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import http from "node:http";
 import net from "node:net";
 import { networkInterfaces } from "node:os";
@@ -11,6 +11,7 @@ import { promisify } from "node:util";
 import {
   go2rtcConfig,
   isPrivateIpv4,
+  NAME,
   parseStartArgs,
   pickOutput,
   PREVIEW_PORTS,
@@ -54,6 +55,8 @@ interface State {
   localUrl: string;
   display: string;
   output: string;
+  compositor: "sway" | "hyprland";
+  mode: { width: number; height: number; refresh?: number };
   audio: string | false;
   candidate: string;
   startedAt: string;
@@ -80,7 +83,7 @@ async function swayOutputs(): Promise<DisplayOutput[]> {
   const display = process.env.WAYLAND_DISPLAY || "wayland-1";
   try {
     const { stdout } = await run("swaymsg", ["-r", "-t", "get_outputs"], { timeout: 5000 });
-    type Out = { name: string; active: boolean; focused: boolean; current_mode?: { width: number; height: number } };
+    type Out = { name: string; active: boolean; focused: boolean; current_mode?: { width: number; height: number; refresh: number } };
     return (JSON.parse(stdout) as Out[])
       .filter((o) => o.active && o.current_mode)
       .map((o) => ({
@@ -89,6 +92,7 @@ async function swayOutputs(): Promise<DisplayOutput[]> {
         name: o.name,
         width: o.current_mode!.width,
         height: o.current_mode!.height,
+        refresh: o.current_mode!.refresh,
         focused: o.focused,
       }));
   } catch {
@@ -122,6 +126,7 @@ async function defaultAudioSource(): Promise<string | false> {
     const sink = (await run("pactl", ["get-default-sink"], { timeout: 5000 })).stdout.trim();
     const sources = (await run("pactl", ["list", "short", "sources"], { timeout: 5000 })).stdout;
     const monitor = `${sink}.monitor`;
+    if (!NAME.test(monitor)) return false;
     return sink && sources.split("\n").some((l) => l.split("\t")[1] === monitor) ? monitor : false;
   } catch {
     return false;
@@ -184,6 +189,9 @@ async function start(argv: string[]) {
 
   const outputs = [...(await swayOutputs()), ...(await hyprlandOutputs())];
   const output = pickOutput(outputs, options);
+  if (!NAME.test(output.name) || !NAME.test(output.display)) {
+    throw new UsageError(`output ${JSON.stringify(output.name)} on ${JSON.stringify(output.display)} has an unusable name; pass --output`);
+  }
 
   let port = options.port;
   if (port !== undefined) {
@@ -219,6 +227,7 @@ async function start(argv: string[]) {
   if (options.audio === undefined && audio === false) console.error("game-stream: no default audio sink monitor found; streaming video only");
 
   mkdirSync(dir, { recursive: true, mode: 0o700 });
+  chmodSync(dir, 0o700);
   const p = paths(dir);
   const token = randomBytes(24).toString("base64url");
   writeFileSync(
@@ -270,6 +279,8 @@ async function start(argv: string[]) {
     localUrl: `http://127.0.0.1:${port}/#${token}`,
     display: output.display,
     output: output.name,
+    compositor: output.compositor,
+    mode: { width: output.width, height: output.height, refresh: output.refresh },
     audio,
     candidate: `${candidate}:${webrtcPort}`,
     startedAt: new Date().toISOString(),
@@ -283,9 +294,21 @@ async function start(argv: string[]) {
     if (!alive(server) || current?.error || (current?.listening && current.bridgeReady)) break;
     await sleep(100);
   }
-  if (!alive(server) || !current?.listening || current.error) {
+  // The URL is only worth printing once go2rtc can hand out the stream.
+  let go2rtcReady = false;
+  const readyBy = Date.now() + 10_000;
+  while (alive(server) && !current?.error && Date.now() < readyBy) {
+    if ((await go2rtcStreams(p.go2rtcSocket)) !== null) {
+      go2rtcReady = true;
+      break;
+    }
+    await sleep(200);
+    current = readJson<ServeStatus>(p.status);
+  }
+  if (!alive(server) || !current?.listening || current.error || !go2rtcReady) {
     await stop([]);
-    throw new Error(`game-stream failed to start${current?.error ? `: ${current.error}` : ""}; see ${p.log}`);
+    const reason = current?.error ?? (go2rtcReady ? null : "go2rtc did not answer on its socket");
+    throw new Error(`game-stream failed to start${reason ? `: ${reason}` : ""}; see ${p.log}`);
   }
 
   console.log(`game-stream: streaming ${output.name} on ${output.display} (${output.width}x${output.height}), audio ${audio || "off"}`);
@@ -385,7 +408,19 @@ async function cleanup(dir: string, quiet: boolean) {
   } else if (!quiet) {
     console.log("game-stream: not running");
   }
+  if (state?.compositor === "sway" && state.mode) await restoreMode(state);
   for (const file of [p.state, p.serve, p.status, p.go2rtcConfig, p.go2rtcSocket]) rmSync(file, { force: true });
+}
+
+// The page may have resized sway's output; leave it as start found it.
+async function restoreMode(state: State) {
+  const { width, height, refresh } = state.mode;
+  const mode = refresh ? `${width}x${height}@${(refresh / 1000).toFixed(3)}Hz` : `${width}x${height}`;
+  try {
+    await run("swaymsg", ["output", state.output, "mode", mode], { timeout: 5000 });
+  } catch (err) {
+    console.error(`game-stream: could not restore ${state.output} to ${mode}: ${(err as Error).message}`);
+  }
 }
 
 async function stop(_argv: string[]) {
@@ -424,7 +459,7 @@ async function main() {
 
 main().then(
   () => {
-    if (process.argv[2] === "serve") process.exit(0);
+    if (process.argv[2] === "serve") process.exit();
   },
   (err) => {
     console.error(`game-stream: ${err instanceof Error ? err.message : String(err)}`);

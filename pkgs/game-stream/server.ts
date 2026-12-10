@@ -87,7 +87,18 @@ function prefixed(stream: NodeJS.ReadableStream | null, name: string, sink: Node
   });
 }
 
+const WS_KEY = /^[A-Za-z0-9+/]{22}==$/;
+
+function parseTarget(target: string | undefined): URL | null {
+  try {
+    return new URL(target ?? "/", "http://localhost");
+  } catch {
+    return null;
+  }
+}
+
 export function serve(config: ServeConfig): Promise<void> {
+  process.umask(0o077);
   const player = readFileSync(config.player);
   const status: ServeStatus = {
     pid: process.pid,
@@ -207,7 +218,7 @@ export function serve(config: ServeConfig): Promise<void> {
         writeStatus();
       },
     });
-    if (!self) return;
+    if (!self || self.closed) return;
     // One controller at a time; the newest page takes over and the old one stops reconnecting.
     controller = self;
     if (previous && !previous.closed) {
@@ -236,7 +247,7 @@ export function serve(config: ServeConfig): Promise<void> {
     }
     const key = req.headers["sec-websocket-key"];
     const version = req.headers["sec-websocket-version"];
-    if (typeof key !== "string" || typeof version !== "string" || !/^[A-Za-z0-9+/=]+$/.test(key) || !/^\d+$/.test(version)) {
+    if (typeof key !== "string" || !WS_KEY.test(key) || version !== "13") {
       reject(socket, 400);
       return;
     }
@@ -252,16 +263,34 @@ export function serve(config: ServeConfig): Promise<void> {
     const upstream = net.connect({ path: config.go2rtcSocket }, () => {
       upstream.write(
         `GET /api/ws?src=${STREAM} HTTP/1.1\r\nHost: localhost\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n` +
-          `Sec-WebSocket-Key: ${key}\r\nSec-WebSocket-Version: ${version}\r\n\r\n`,
+          `Sec-WebSocket-Key: ${key}\r\nSec-WebSocket-Version: 13\r\n\r\n`,
       );
-      if (head.length) upstream.write(head);
-      upstream.pipe(socket);
-      socket.pipe(upstream);
+      // Client bytes go upstream only once go2rtc has switched protocols.
+      let response = Buffer.alloc(0);
+      const onResponse = (chunk: Buffer) => {
+        response = Buffer.concat([response, chunk]);
+        const end = response.indexOf("\r\n\r\n");
+        if (end < 0) {
+          if (response.length > 8192) upstream.destroy();
+          return;
+        }
+        upstream.off("data", onResponse);
+        if (!response.subarray(0, 13).toString("latin1").startsWith("HTTP/1.1 101")) {
+          upstream.destroy();
+          reject(socket, 502);
+          return;
+        }
+        socket.write(response);
+        if (head.length) upstream.write(head);
+        upstream.pipe(socket);
+        socket.pipe(upstream);
+      };
+      upstream.on("data", onResponse);
     });
     if ("setNoDelay" in socket && typeof socket.setNoDelay === "function") socket.setNoDelay(true);
     upstream.on("error", () => socket.destroy());
     upstream.on("close", () => {
-      socket.destroy();
+      setTimeout(() => socket.destroy(), 500).unref();
       release();
     });
     socket.on("error", () => upstream.destroy());
@@ -272,12 +301,18 @@ export function serve(config: ServeConfig): Promise<void> {
   }
 
   function reject(socket: Duplex, code: number) {
+    if (socket.destroyed || !socket.writable) return;
     socket.end(`HTTP/1.1 ${code} ${http.STATUS_CODES[code]}\r\nConnection: close\r\nContent-Length: 0\r\n\r\n`);
     setTimeout(() => socket.destroy(), 500).unref();
   }
 
   const server = http.createServer((req, res) => {
-    const url = new URL(req.url ?? "/", "http://localhost");
+    const url = parseTarget(req.url);
+    if (!url) {
+      res.writeHead(400, { "content-type": "text/plain" });
+      res.end("Bad Request\n");
+      return;
+    }
     if (req.method === "GET" && (url.pathname === "/" || url.pathname === "/index.html")) {
       res.writeHead(200, {
         "content-type": "text/html; charset=utf-8",
@@ -285,7 +320,7 @@ export function serve(config: ServeConfig): Promise<void> {
         "referrer-policy": "no-referrer",
         "x-content-type-options": "nosniff",
         "content-security-policy":
-          "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; media-src 'self' blob:; img-src 'self' data:; base-uri 'none'; form-action 'none'",
+          "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; media-src 'self' blob:; img-src 'self' data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
       });
       res.end(player);
       return;
@@ -295,7 +330,12 @@ export function serve(config: ServeConfig): Promise<void> {
   });
 
   server.on("upgrade", (req, socket, head) => {
-    const url = new URL(req.url ?? "/", "http://localhost");
+    socket.on("error", () => socket.destroy());
+    const url = parseTarget(req.url);
+    if (!url) {
+      reject(socket, 400);
+      return;
+    }
     if (!originAllowed(req.headers.origin, req.headers.host) || !tokenMatches(config.token, url.searchParams.get("token"))) {
       reject(socket, 403);
       return;
@@ -310,15 +350,35 @@ export function serve(config: ServeConfig): Promise<void> {
     const shutdown = async () => {
       if (shuttingDown) return;
       shuttingDown = true;
-      toBridge("r");
-      controller?.close(1001, "stopping");
+      try {
+        toBridge("r");
+        controller?.close(1001, "stopping");
+      } catch {
+        // Stopping the children matters more than a clean goodbye.
+      }
       server.close();
       await Promise.all([bridge.stop(2000), go2rtc.stop(3000)]);
       resolve();
     };
+    const crash = (err: unknown) => {
+      console.error(`[game-stream] fatal: ${err instanceof Error ? (err.stack ?? err.message) : String(err)}`);
+      process.exitCode = 1;
+      if (shuttingDown) {
+        for (const child of [bridge.child, go2rtc.child]) child?.kill("SIGKILL");
+        process.exit(1);
+      }
+      try {
+        fail("the stream server crashed; see the log");
+      } catch {
+        // The status file is best effort here.
+      }
+      void shutdown();
+    };
     process.on("SIGTERM", shutdown);
     process.on("SIGINT", shutdown);
     process.on("SIGHUP", shutdown);
+    process.on("uncaughtException", crash);
+    process.on("unhandledRejection", crash);
     server.on("error", (err) => {
       fail(`listen failed: ${err.message}`);
       void Promise.all([bridge.stop(1000), go2rtc.stop(1000)]).then(() => reject_(err));
