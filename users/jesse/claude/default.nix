@@ -82,6 +82,7 @@ in
       agent-mail = ./skills/agent-mail;
       agent-vault = ./skills/agent-vault;
       audio-transcribe = ./skills/audio-transcribe;
+      game-stream = ./skills/game-stream;
       gpu = ./skills/gpu;
       nix-land = ./skills/nix-land;
       qwen-prompt = ./skills/qwen-prompt;

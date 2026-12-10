@@ -5,6 +5,7 @@ let
     "agent-mail"
     "agent-vault"
     "audio-transcribe"
+    "game-stream"
     "gpu"
     "nix-land"
     "qwen-prompt"

@@ -1,0 +1,349 @@
+import assert from "node:assert/strict";
+import { spawn, type ChildProcess } from "node:child_process";
+import { randomBytes } from "node:crypto";
+import { once } from "node:events";
+import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import net from "node:net";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { after, before, describe, test } from "node:test";
+import { setTimeout as sleep } from "node:timers/promises";
+import {
+  go2rtcConfig,
+  isPrivateIpv4,
+  originAllowed,
+  parseStartArgs,
+  pickOutput,
+  tokenMatches,
+  UsageError,
+  type DisplayOutput,
+} from "./config.ts";
+import { parseInputLine } from "./input.ts";
+import { alive, descendants, processRef } from "./processes.ts";
+import { decodeFrames, encodeFrame, FrameError } from "./websocket.ts";
+
+function masked(opcode: number, payload: Buffer, fin = true): Buffer {
+  const mask = randomBytes(4);
+  const len = payload.length;
+  const header = len < 126 ? Buffer.alloc(2) : Buffer.alloc(4);
+  header[0] = (fin ? 0x80 : 0) | opcode;
+  if (len < 126) header[1] = 0x80 | len;
+  else {
+    header[1] = 0x80 | 126;
+    header.writeUInt16BE(len, 2);
+  }
+  const body = Buffer.from(payload.map((b, i) => b ^ mask[i & 3]));
+  return Buffer.concat([header, mask, body]);
+}
+
+describe("input lines", () => {
+  test("accepts and canonicalises the page's commands", () => {
+    assert.deepEqual(parseInputLine("m 1.50 -2"), { kind: "bridge", line: "m 1.5 -2" });
+    assert.deepEqual(parseInputLine("a 10 20 1280 800"), { kind: "bridge", line: "a 10 20 1280 800" });
+    assert.deepEqual(parseInputLine("b 272 1"), { kind: "bridge", line: "b 272 1" });
+    assert.deepEqual(parseInputLine("s 0 -15.0"), { kind: "bridge", line: "s 0 -15" });
+    assert.deepEqual(parseInputLine("k 30 0"), { kind: "bridge", line: "k 30 0" });
+    assert.deepEqual(parseInputLine("r"), { kind: "bridge", line: "r" });
+    assert.deepEqual(parseInputLine("R 1920x1080"), { kind: "resolution", mode: "1920x1080" });
+  });
+
+  test("rejects anything else", () => {
+    for (const line of [
+      "",
+      "x",
+      "m 1",
+      "m 1 2 3",
+      "m 1e9 0",
+      "m NaN 0",
+      "m 99999 0",
+      "a 2000 10 1280 800",
+      "a 1 1 0 800",
+      "a -1 1 10 10",
+      "b 271 1",
+      "b 280 1",
+      "b 272 2",
+      "s 2 1",
+      "k 0 1",
+      "k 512 1",
+      "k 30 1; rm -rf /",
+      "r now",
+      "R 123x456",
+      "R 1920x1080 x",
+    ]) {
+      assert.equal(parseInputLine(line), null, line);
+    }
+  });
+});
+
+describe("websocket frames", () => {
+  test("decodes masked text frames and keeps a partial tail", () => {
+    const one = masked(0x1, Buffer.from("k 30 1\n"));
+    const two = masked(0x1, Buffer.from("k 30 0\n"));
+    const { frames, rest } = decodeFrames(Buffer.concat([one, two.subarray(0, 3)]));
+    assert.equal(frames.length, 1);
+    assert.equal(frames[0].payload.toString(), "k 30 1\n");
+    assert.equal(rest.length, 3);
+  });
+
+  test("refuses unmasked, fragmented and oversized frames", () => {
+    assert.throws(() => decodeFrames(encodeFrame(0x1, Buffer.from("hi"))), FrameError);
+    assert.throws(() => decodeFrames(masked(0x1, Buffer.from("hi"), false)), FrameError);
+    assert.throws(() => decodeFrames(masked(0x1, Buffer.alloc(9000))), FrameError);
+  });
+});
+
+describe("config", () => {
+  const inputs = {
+    socket: "/run/x/go2rtc.sock",
+    rtspPort: 40000,
+    candidateIp: "172.22.0.2",
+    webrtcPort: 8555,
+    output: "HEADLESS-1",
+    fps: 60,
+    audio: "sandbox-speaker.monitor" as string | false,
+    wfRecorder: "/nix/store/w/bin/wf-recorder",
+    ffmpeg: "/nix/store/f/bin/ffmpeg",
+  };
+
+  test("go2rtc keeps its API off TCP and exec to the recorders", () => {
+    const config = JSON.parse(go2rtcConfig(inputs));
+    assert.equal(config.api.listen, "");
+    assert.equal(config.api.unix_listen, "/run/x/go2rtc.sock");
+    assert.equal(config.api.origin, undefined);
+    assert.deepEqual(config.api.allow_paths, ["/api/ws", "/api/streams"]);
+    assert.deepEqual(config.echo.allow_paths, []);
+    assert.equal(config.srtp.listen, "");
+    assert.equal(config.rtsp.listen, "127.0.0.1:40000");
+    assert.equal(config.webrtc.listen, "172.22.0.2:8555");
+    assert.deepEqual(config.webrtc.candidates, ["172.22.0.2:8555"]);
+    assert.deepEqual(config.webrtc.ice_servers, []);
+    assert.deepEqual(config.exec.allow_paths, [inputs.wfRecorder, inputs.ffmpeg]);
+    assert.equal(config.streams.game.length, 2);
+    assert.match(config.streams.game[0], /^exec:\/nix\/store\/w\/bin\/wf-recorder -y -o HEADLESS-1 -D -r 60 /);
+    assert.match(config.streams.game[1], /-i sandbox-speaker\.monitor .* -f rtsp \{output\}$/);
+  });
+
+  test("no audio leaves only the video source", () => {
+    const config = JSON.parse(go2rtcConfig({ ...inputs, audio: false }));
+    assert.equal(config.streams.game.length, 1);
+    assert.deepEqual(config.exec.allow_paths, [inputs.wfRecorder]);
+  });
+
+  test("start options stay on preview ports and plain names", () => {
+    assert.equal(parseStartArgs(["--port", "8083"]).port, 8083);
+    assert.throws(() => parseStartArgs(["--port", "9000"]), UsageError);
+    assert.throws(() => parseStartArgs(["--output", "HEADLESS-1 -f /tmp/x"]), UsageError);
+    assert.throws(() => parseStartArgs(["--audio", "a b"]), UsageError);
+    assert.throws(() => parseStartArgs(["--candidate-ip", "8.8.8.8"]), UsageError);
+    assert.equal(parseStartArgs(["--no-audio"]).audio, false);
+    assert.throws(() => parseStartArgs(["--bogus"]), UsageError);
+  });
+
+  test("private addresses", () => {
+    assert.ok(isPrivateIpv4("172.19.0.4"));
+    assert.ok(isPrivateIpv4("10.0.0.1"));
+    assert.ok(!isPrivateIpv4("172.32.0.1"));
+    assert.ok(!isPrivateIpv4("192.168.1.300"));
+  });
+
+  test("origin must match host", () => {
+    assert.ok(originAllowed("http://192.168.1.131:20300", "192.168.1.131:20300"));
+    assert.ok(!originAllowed("http://evil.example", "192.168.1.131:20300"));
+    assert.ok(!originAllowed(undefined, "192.168.1.131:20300"));
+    assert.ok(!originAllowed("null", "192.168.1.131:20300"));
+  });
+
+  test("token comparison", () => {
+    assert.ok(tokenMatches("abc", "abc"));
+    assert.ok(!tokenMatches("abc", "abd"));
+    assert.ok(!tokenMatches("abc", null));
+    assert.ok(!tokenMatches("abc", "abcd"));
+  });
+
+  test("output selection prefers sway's focused output", () => {
+    const outputs: DisplayOutput[] = [
+      { compositor: "sway", display: "wayland-1", name: "HEADLESS-1", width: 1280, height: 800, focused: false },
+      { compositor: "sway", display: "wayland-1", name: "HEADLESS-2", width: 1280, height: 800, focused: true },
+      { compositor: "hyprland", display: "hyprland-1", name: "NESTED-1", width: 1920, height: 1080, focused: true },
+    ];
+    assert.equal(pickOutput(outputs, {}).name, "HEADLESS-2");
+    assert.equal(pickOutput(outputs, { output: "NESTED-1" }).display, "hyprland-1");
+    assert.equal(pickOutput(outputs, { display: "hyprland-1" }).name, "NESTED-1");
+    assert.throws(() => pickOutput(outputs, { output: "DP-1" }), UsageError);
+    assert.throws(() => pickOutput([], {}), UsageError);
+  });
+});
+
+describe("processes", () => {
+  test("refs survive only for the same process", async () => {
+    const child = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"]);
+    await once(child, "spawn");
+    const ref = processRef(child.pid!)!;
+    assert.ok(alive(ref));
+    assert.ok(!alive({ ...ref, start: "0" }));
+    assert.ok(descendants(process.pid).some((d) => d.pid === child.pid));
+    child.kill();
+    await once(child, "exit");
+    await sleep(50);
+    assert.ok(!alive(ref));
+  });
+});
+
+describe("server", () => {
+  const dir = mkdtempSync(join(tmpdir(), "game-stream-test-"));
+  const token = randomBytes(24).toString("base64url");
+  const bridgeLog = join(dir, "bridge.log");
+  const upstreamLog = join(dir, "upstream.log");
+  let server: ChildProcess;
+  let port: number;
+
+  const node = process.execPath;
+  const fakeBridge = join(dir, "bridge.mjs");
+  writeFileSync(
+    fakeBridge,
+    `#!${node}
+import { appendFileSync } from "node:fs";
+process.stderr.write("wl-input-bridge: ready\\n");
+process.stdin.on("data", (d) => appendFileSync(${JSON.stringify(bridgeLog)}, d));
+process.on("SIGTERM", () => process.exit(0));
+`,
+  );
+  const fakeGo2rtc = join(dir, "go2rtc.mjs");
+  writeFileSync(
+    fakeGo2rtc,
+    `#!${node}
+import { appendFileSync, readFileSync } from "node:fs";
+import net from "node:net";
+const config = JSON.parse(readFileSync(process.argv[3], "utf8"));
+net.createServer((s) => {
+  s.once("data", (d) => {
+    appendFileSync(${JSON.stringify(upstreamLog)}, d.toString().split("\\r\\n")[0] + "\\n");
+    s.write("HTTP/1.1 101 Switching Protocols\\r\\nUpgrade: websocket\\r\\nConnection: Upgrade\\r\\n\\r\\n");
+    s.write(Buffer.from([0x81, 5, ...Buffer.from("hello")]));
+  });
+}).listen(config.api.unix_listen);
+process.on("SIGTERM", () => process.exit(0));
+`,
+  );
+  chmodSync(fakeBridge, 0o755);
+  chmodSync(fakeGo2rtc, 0o755);
+
+  async function upgrade(path: string, headers: Record<string, string>): Promise<{ socket: net.Socket; status: number; rest: Buffer }> {
+    const socket = net.connect(port, "127.0.0.1");
+    await once(socket, "connect");
+    const lines = [`GET ${path} HTTP/1.1`, `Host: 127.0.0.1:${port}`, "Upgrade: websocket", "Connection: Upgrade",
+      `Sec-WebSocket-Key: ${randomBytes(16).toString("base64")}`, "Sec-WebSocket-Version: 13"];
+    for (const [k, v] of Object.entries(headers)) lines.push(`${k}: ${v}`);
+    socket.write(lines.join("\r\n") + "\r\n\r\n");
+    let buf = Buffer.alloc(0);
+    while (!buf.includes("\r\n\r\n")) {
+      const [chunk] = (await once(socket, "data")) as [Buffer];
+      buf = Buffer.concat([buf, chunk]);
+    }
+    const end = buf.indexOf("\r\n\r\n") + 4;
+    return { socket, status: Number(buf.toString().split(" ")[1]), rest: buf.subarray(end) };
+  }
+
+  const origin = () => ({ Origin: `http://127.0.0.1:${port}` });
+  const bridgeLines = () => (existsSync(bridgeLog) ? readFileSync(bridgeLog, "utf8").split("\n").filter(Boolean) : []);
+  async function waitFor(check: () => boolean) {
+    for (let i = 0; i < 50 && !check(); i++) await sleep(50);
+    assert.ok(check());
+  }
+
+  before(async () => {
+    const probe = net.createServer().listen(0, "127.0.0.1");
+    await once(probe, "listening");
+    port = (probe.address() as net.AddressInfo).port;
+    probe.close();
+    const go2rtcConfigPath = join(dir, "go2rtc.yaml");
+    writeFileSync(go2rtcConfigPath, JSON.stringify({ api: { unix_listen: join(dir, "go2rtc.sock") } }));
+    const config = {
+      port,
+      token,
+      display: "wayland-test",
+      output: "HEADLESS-1",
+      compositor: "hyprland",
+      go2rtc: fakeGo2rtc,
+      go2rtcConfig: go2rtcConfigPath,
+      go2rtcSocket: join(dir, "go2rtc.sock"),
+      bridge: fakeBridge,
+      player: new URL("./player.html", import.meta.url).pathname,
+      statusFile: join(dir, "status.json"),
+    };
+    const harness = join(dir, "harness.mjs");
+    writeFileSync(harness, `import { serve } from ${JSON.stringify(new URL("./server.ts", import.meta.url).pathname)};\nawait serve(${JSON.stringify(config)});\nprocess.exit(0);\n`);
+    server = spawn(node, [harness], { stdio: ["ignore", "inherit", "inherit"] });
+    await waitFor(() => {
+      try {
+        const s = JSON.parse(readFileSync(config.statusFile, "utf8"));
+        return s.listening && s.bridgeReady;
+      } catch {
+        return false;
+      }
+    });
+  });
+
+  after(async () => {
+    if (server.exitCode === null && server.signalCode === null) {
+      const exited = once(server, "exit");
+      server.kill("SIGTERM");
+      await exited;
+    }
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  test("refuses upgrades without the token or from another origin", async () => {
+    for (const [path, headers] of [
+      ["/input", origin()],
+      [`/input?token=wrong`, origin()],
+      [`/input?token=${token}`, {}],
+      [`/input?token=${token}`, { Origin: "http://evil.example" }],
+      [`/media?token=wrong`, origin()],
+    ] as const) {
+      const { socket, status } = await upgrade(path, headers);
+      assert.equal(status, 403, path);
+      socket.destroy();
+    }
+    assert.deepEqual(bridgeLines(), []);
+  });
+
+  test("forwards only sanitised input and releases on close", async () => {
+    const { socket, status } = await upgrade(`/input?token=${token}`, origin());
+    assert.equal(status, 101);
+    socket.write(masked(0x1, Buffer.from("k 30 1\nk 30 1; reboot\nb 272 1\nm 1.50 2\n")));
+    await waitFor(() => bridgeLines().includes("m 1.5 2"));
+    socket.destroy();
+    await waitFor(() => bridgeLines().at(-1) === "r");
+    assert.deepEqual(bridgeLines(), ["k 30 1", "b 272 1", "m 1.5 2", "r"]);
+  });
+
+  test("a second page takes over input", async () => {
+    const first = await upgrade(`/input?token=${token}`, origin());
+    const closed = once(first.socket, "close");
+    const before = bridgeLines().length;
+    const second = await upgrade(`/input?token=${token}`, origin());
+    await closed;
+    first.socket.destroy();
+    second.socket.write(masked(0x1, Buffer.from("k 2 1\n")));
+    await waitFor(() => bridgeLines().includes("k 2 1"));
+    assert.ok(bridgeLines().slice(before).includes("r"));
+    second.socket.destroy();
+  });
+
+  test("media goes only to the configured go2rtc stream", async () => {
+    const { socket, status } = await upgrade(`/media?token=${token}&src=exec:rm`, origin());
+    assert.equal(status, 101);
+    await waitFor(() => existsSync(upstreamLog));
+    assert.equal(readFileSync(upstreamLog, "utf8").trim(), "GET /api/ws?src=game HTTP/1.1");
+    socket.destroy();
+  });
+
+  test("serves the player and nothing else", async () => {
+    const page = await fetch(`http://127.0.0.1:${port}/`);
+    assert.equal(page.status, 200);
+    assert.match(page.headers.get("content-security-policy") ?? "", /default-src 'none'/);
+    assert.equal((await fetch(`http://127.0.0.1:${port}/api/streams`)).status, 404);
+    assert.equal((await fetch(`http://127.0.0.1:${port}/health`)).status, 404);
+  });
+});

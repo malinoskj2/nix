@@ -1,0 +1,554 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Game Stream</title>
+<style>
+  :root {
+    --bg: #07090d;
+    --bar: rgba(15, 19, 28, 0.88);
+    --border: rgba(255, 255, 255, 0.12);
+    --text: #e6edf3;
+    --muted: #9aa7b8;
+    --accent: #3b82f6;
+    --ok: #22c55e;
+    --warn: #f59e0b;
+    --err: #ef4444;
+  }
+  * { box-sizing: border-box; user-select: none; -webkit-user-select: none; }
+  html, body {
+    margin: 0; padding: 0; width: 100%; height: 100%;
+    overflow: hidden; background: var(--bg); color: var(--text);
+    font-family: ui-sans-serif, system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
+  }
+  #stage { position: fixed; inset: 0; display: flex; align-items: center; justify-content: center; background: #000; }
+  #video { width: 100%; height: 100%; object-fit: contain; background: #000; outline: none; cursor: pointer; }
+  #video.locked { cursor: none; }
+  #video.cursor-mode { cursor: crosshair; }
+  .pill {
+    position: fixed; left: 50%; transform: translateX(-50%);
+    padding: 7px 14px; border-radius: 999px;
+    background: rgba(15, 19, 28, 0.82); border: 1px solid var(--border);
+    font-size: 12px; color: var(--muted); pointer-events: none; transition: opacity 0.2s ease;
+    max-width: calc(100% - 32px); text-align: center;
+  }
+  #unlockHint { bottom: 18px; z-index: 15; }
+  #unlockHint.hidden, #toast:not(.show) { opacity: 0; }
+  #toast { bottom: 56px; z-index: 25; color: var(--text); }
+  #hud {
+    position: fixed; top: 8px; left: 50%; transform: translateX(-50%);
+    display: flex; align-items: center; gap: 8px; flex-wrap: wrap; justify-content: center;
+    max-width: calc(100% - 16px);
+    padding: 6px 12px; border-radius: 10px;
+    background: var(--bar); border: 1px solid var(--border);
+    font-size: 12px; z-index: 20; transition: opacity 0.2s ease, transform 0.2s ease;
+  }
+  #hud.hidden { opacity: 0; pointer-events: none; transform: translate(-50%, -12px); }
+  .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--warn); display: inline-block; flex-shrink: 0; }
+  .dot.ok { background: var(--ok); }
+  .dot.err { background: var(--err); }
+  button, select {
+    background: rgba(255, 255, 255, 0.08); color: var(--text);
+    border: 1px solid var(--border); border-radius: 6px;
+    padding: 4px 8px; font-size: 12px; cursor: pointer;
+  }
+  button:hover, select:hover { background: rgba(255, 255, 255, 0.16); }
+  button.active { background: var(--accent); border-color: var(--accent); color: #fff; }
+  label.sens { display: inline-flex; align-items: center; gap: 5px; color: var(--muted); }
+  input[type="range"] { width: 72px; accent-color: var(--accent); }
+  #stats { color: var(--muted); font-variant-numeric: tabular-nums; min-width: 105px; }
+  #hudTrigger { position: fixed; top: 0; left: 50%; transform: translateX(-50%); width: 240px; height: 14px; z-index: 19; }
+  [hidden] { display: none !important; }
+</style>
+</head>
+<body>
+  <div id="stage"><video id="video" autoplay playsinline muted tabindex="0"></video></div>
+  <div id="unlockHint" class="pill">Input paused: click the game or press F8 to lock the mouse and play</div>
+  <div id="hudTrigger"></div>
+  <div id="hud">
+    <span class="dot" id="dot"></span>
+    <span id="statusText">Connecting…</span>
+    <button id="lockBtn" title="Lock the mouse and send input (F8)">Lock Mouse (F8)</button>
+    <button id="cursorBtn" title="Send input without pointer lock, for menus">Unlocked Input: Off</button>
+    <button id="audioBtn">Audio: Off</button>
+    <select id="transportSel" title="Stream transport">
+      <option value="auto">Auto</option>
+      <option value="webrtc">WebRTC</option>
+      <option value="mse">MSE (WebSocket)</option>
+    </select>
+    <select id="resSel" title="Output resolution" hidden></select>
+    <label class="sens">Sens
+      <input type="range" id="sensRange" min="0.2" max="2.5" step="0.05" value="1.0" />
+      <span id="sensVal">1.00</span>
+    </label>
+    <button id="fsBtn" title="Fullscreen, which lets Esc reach the game">Fullscreen</button>
+    <button id="reconnectBtn">Reconnect</button>
+    <span id="stats">--</span>
+  </div>
+  <div id="toast" class="pill"></div>
+
+<script>
+(() => {
+  const $ = (id) => document.getElementById(id);
+  const video = $('video'), hud = $('hud'), dot = $('dot'), statusText = $('statusText');
+  const lockBtn = $('lockBtn'), cursorBtn = $('cursorBtn'), unlockHint = $('unlockHint');
+  const audioBtn = $('audioBtn'), transportSel = $('transportSel'), resSel = $('resSel');
+  const sensRange = $('sensRange'), sensVal = $('sensVal'), fsBtn = $('fsBtn');
+  const reconnectBtn = $('reconnectBtn'), statsEl = $('stats'), toastEl = $('toast');
+
+  const token = decodeURIComponent(location.hash.replace(/^#/, ''));
+  const wsBase = `${location.protocol === 'https:' ? 'wss:' : 'ws:'}//${location.host}`;
+  const wsUrl = (path) => `${wsBase}${path}?token=${encodeURIComponent(token)}`;
+
+  const store = {
+    get(key, fallback) { try { return localStorage.getItem(key) ?? fallback; } catch { return fallback; } },
+    set(key, value) { try { localStorage.setItem(key, value); } catch {} },
+  };
+
+  let sensitivity = parseFloat(store.get('gs_sens', '1.0')) || 1;
+  sensRange.value = String(sensitivity);
+  sensVal.textContent = sensitivity.toFixed(2);
+
+  let toastTimer = null;
+  function toast(msg, ms = 2200) {
+    toastEl.textContent = msg;
+    toastEl.classList.add('show');
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => toastEl.classList.remove('show'), ms);
+  }
+  function setStatus(state, text) {
+    dot.className = 'dot ' + (state === 'ok' ? 'ok' : state === 'err' ? 'err' : '');
+    statusText.textContent = text;
+  }
+
+  if (!token) {
+    setStatus('err', 'Missing access key');
+    unlockHint.textContent = 'Open the full URL printed by game-stream start; it ends with #<key>.';
+    return;
+  }
+
+  // ---- Input ----
+  let inputWs = null, inputRetry = null, replaced = false;
+  function connectInput() {
+    clearTimeout(inputRetry);
+    if (inputWs) { inputWs.onclose = null; try { inputWs.close(); } catch {} }
+    replaced = false;
+    const ws = new WebSocket(wsUrl('/input'));
+    inputWs = ws;
+    ws.onopen = () => sendRaw('r');
+    ws.onmessage = (ev) => {
+      if (typeof ev.data !== 'string') return;
+      let msg;
+      try { msg = JSON.parse(ev.data); } catch { return; }
+      if (msg.type === 'hello') applyHello(msg);
+      else if (msg.type === 'resized') setTimeout(connectMedia, 300);
+      else if (msg.type === 'error') toast(msg.value, 4000);
+    };
+    ws.onclose = (ev) => {
+      if (inputWs !== ws) return;
+      inputWs = null;
+      if (ev.code === 4000) {
+        replaced = true;
+        if (isLocked()) document.exitPointerLock();
+        setStatus('warn', 'Input taken over by another tab');
+        toast('Another tab took over input. Press Reconnect to take it back.', 5000);
+        return;
+      }
+      inputRetry = setTimeout(connectInput, 1000);
+    };
+  }
+  function sendRaw(line) {
+    if (inputWs && inputWs.readyState === WebSocket.OPEN) inputWs.send(line + '\n');
+  }
+  function applyHello(msg) {
+    resSel.replaceChildren();
+    if (!msg.resizable) { resSel.hidden = true; return; }
+    const current = msg.size ? `${msg.size.width}x${msg.size.height}` : '';
+    const modes = [...msg.modes];
+    if (current && !modes.includes(current)) modes.unshift(current);
+    for (const mode of modes) {
+      const opt = document.createElement('option');
+      opt.value = mode;
+      opt.textContent = mode.replace('x', '×');
+      resSel.append(opt);
+    }
+    if (current) resSel.value = current;
+    resSel.hidden = false;
+  }
+
+  let pendingDx = 0, pendingDy = 0, pendingFlush = false;
+  function queueRelMove(dx, dy) {
+    pendingDx += dx * sensitivity;
+    pendingDy += dy * sensitivity;
+    if (pendingFlush) return;
+    pendingFlush = true;
+    queueMicrotask(() => {
+      pendingFlush = false;
+      if (pendingDx !== 0 || pendingDy !== 0) {
+        sendRaw(`m ${pendingDx.toFixed(2)} ${pendingDy.toFixed(2)}`);
+        pendingDx = 0;
+        pendingDy = 0;
+      }
+    });
+  }
+
+  // KeyboardEvent.code to Linux evdev key codes.
+  const CODE_TO_EVDEV = {
+    Escape: 1, Digit1: 2, Digit2: 3, Digit3: 4, Digit4: 5, Digit5: 6, Digit6: 7,
+    Digit7: 8, Digit8: 9, Digit9: 10, Digit0: 11, Minus: 12, Equal: 13, Backspace: 14,
+    Tab: 15, KeyQ: 16, KeyW: 17, KeyE: 18, KeyR: 19, KeyT: 20, KeyY: 21, KeyU: 22,
+    KeyI: 23, KeyO: 24, KeyP: 25, BracketLeft: 26, BracketRight: 27, Enter: 28,
+    ControlLeft: 29, KeyA: 30, KeyS: 31, KeyD: 32, KeyF: 33, KeyG: 34, KeyH: 35,
+    KeyJ: 36, KeyK: 37, KeyL: 38, Semicolon: 39, Quote: 40, Backquote: 41,
+    ShiftLeft: 42, Backslash: 43, KeyZ: 44, KeyX: 45, KeyC: 46, KeyV: 47, KeyB: 48,
+    KeyN: 49, KeyM: 50, Comma: 51, Period: 52, Slash: 53, ShiftRight: 54,
+    NumpadMultiply: 55, AltLeft: 56, Space: 57, CapsLock: 58,
+    F1: 59, F2: 60, F3: 61, F4: 62, F5: 63, F6: 64, F7: 65, F9: 67, F10: 68,
+    NumLock: 69, ScrollLock: 70,
+    Numpad7: 71, Numpad8: 72, Numpad9: 73, NumpadSubtract: 74,
+    Numpad4: 75, Numpad5: 76, Numpad6: 77, NumpadAdd: 78,
+    Numpad1: 79, Numpad2: 80, Numpad3: 81, Numpad0: 82, NumpadDecimal: 83,
+    IntlBackslash: 86, F11: 87, F12: 88, NumpadEnter: 96, ControlRight: 97, NumpadDivide: 98,
+    PrintScreen: 99, AltRight: 100, Home: 102, ArrowUp: 103, PageUp: 104,
+    ArrowLeft: 105, ArrowRight: 106, End: 107, ArrowDown: 108, PageDown: 109,
+    Insert: 110, Delete: 111, Pause: 119, MetaLeft: 125, MetaRight: 126, ContextMenu: 127,
+  };
+  const BTN_TO_EVDEV = { 0: 272, 1: 274, 2: 273, 3: 275, 4: 276 };
+
+  const isLocked = () => document.pointerLockElement === video;
+  let unlockedInput = false;
+  const inputActive = () => !replaced && (isLocked() || unlockedInput);
+
+  async function requestLock() {
+    if (replaced) { toast('Press Reconnect to take input back first'); return; }
+    try {
+      await video.requestPointerLock({ unadjustedMovement: true });
+    } catch {
+      try { await video.requestPointerLock(); } catch {}
+    }
+  }
+
+  function updateLockUi() {
+    const locked = isLocked();
+    video.classList.toggle('locked', locked);
+    video.classList.toggle('cursor-mode', !locked && unlockedInput);
+    lockBtn.classList.toggle('active', locked);
+    lockBtn.textContent = locked ? 'Mouse Locked (F8/Esc)' : 'Lock Mouse (F8)';
+    hud.classList.toggle('hidden', locked);
+    unlockHint.classList.toggle('hidden', locked || unlockedInput);
+    if (locked) {
+      toast('Mouse locked: F8 or Esc releases it', 1800);
+      video.focus();
+    } else {
+      sendRaw('r');
+    }
+  }
+
+  cursorBtn.addEventListener('click', () => {
+    unlockedInput = !unlockedInput;
+    cursorBtn.classList.toggle('active', unlockedInput);
+    cursorBtn.textContent = unlockedInput ? 'Unlocked Input: On' : 'Unlocked Input: Off';
+    if (!unlockedInput) sendRaw('r');
+    updateLockUi();
+  });
+
+  document.addEventListener('pointerlockchange', updateLockUi);
+  document.addEventListener('pointerlockerror', () => toast('The browser refused pointer lock; click the video first'));
+  $('hudTrigger').addEventListener('mouseenter', () => { if (!isLocked()) hud.classList.remove('hidden'); });
+
+  function videoContentRect() {
+    const r = video.getBoundingClientRect();
+    const vw = video.videoWidth || 1280, vh = video.videoHeight || 800;
+    const videoAspect = vw / vh, boxAspect = r.width / r.height;
+    let width, height, left, top;
+    if (boxAspect > videoAspect) {
+      height = r.height; width = height * videoAspect; left = r.left + (r.width - width) / 2; top = r.top;
+    } else {
+      width = r.width; height = width / videoAspect; left = r.left; top = r.top + (r.height - height) / 2;
+    }
+    return { left, top, width, height, vw, vh };
+  }
+  function sendAbsPos(e) {
+    const cr = videoContentRect();
+    const nx = Math.max(0, Math.min(1, (e.clientX - cr.left) / cr.width));
+    const ny = Math.max(0, Math.min(1, (e.clientY - cr.top) / cr.height));
+    sendRaw(`a ${Math.round(nx * cr.vw)} ${Math.round(ny * cr.vh)} ${cr.vw} ${cr.vh}`);
+  }
+
+  let rightDraggingUnlocked = false;
+  video.addEventListener('contextmenu', (e) => e.preventDefault());
+  video.addEventListener('mousemove', (e) => {
+    if (!inputActive()) return;
+    if (isLocked() || rightDraggingUnlocked) queueRelMove(e.movementX, e.movementY);
+    else sendAbsPos(e);
+  });
+  video.addEventListener('mousedown', (e) => {
+    e.preventDefault();
+    video.focus();
+    if (audioWanted && video.muted) { video.muted = false; updateAudioBtn(); }
+    if (!inputActive()) {
+      // A click while unlocked takes the lock rather than reaching the game.
+      if (e.button === 0) requestLock();
+      return;
+    }
+    if (!isLocked()) {
+      sendAbsPos(e);
+      if (e.button === 2) rightDraggingUnlocked = true;
+    }
+    const btn = BTN_TO_EVDEV[e.button];
+    if (btn !== undefined) sendRaw(`b ${btn} 1`);
+  });
+  window.addEventListener('mouseup', (e) => {
+    if (e.button === 2) rightDraggingUnlocked = false;
+    if (!inputActive()) return;
+    const btn = BTN_TO_EVDEV[e.button];
+    if (btn !== undefined) sendRaw(`b ${btn} 0`);
+  });
+  video.addEventListener('wheel', (e) => {
+    if (!inputActive()) return;
+    e.preventDefault();
+    const step = (d) => Math.sign(d) * Math.min(30, Math.max(10, Math.abs(d) * 0.15));
+    if (e.deltaY !== 0) sendRaw(`s 0 ${step(e.deltaY).toFixed(1)}`);
+    if (e.deltaX !== 0) sendRaw(`s 1 ${step(e.deltaX).toFixed(1)}`);
+  }, { passive: false });
+
+  window.addEventListener('keydown', (e) => {
+    if (e.code === 'F8') {
+      e.preventDefault();
+      if (isLocked()) document.exitPointerLock();
+      else requestLock();
+      return;
+    }
+    if (!inputActive()) return;
+    const tag = document.activeElement && document.activeElement.tagName;
+    if (!isLocked() && (tag === 'SELECT' || tag === 'INPUT' || tag === 'BUTTON')) return;
+    const code = CODE_TO_EVDEV[e.code];
+    if (code !== undefined) {
+      e.preventDefault();
+      if (!e.repeat) sendRaw(`k ${code} 1`);
+    }
+  });
+  window.addEventListener('keyup', (e) => {
+    if (e.code === 'F8') { e.preventDefault(); return; }
+    if (!inputActive()) return;
+    const code = CODE_TO_EVDEV[e.code];
+    if (code !== undefined) { e.preventDefault(); sendRaw(`k ${code} 0`); }
+  });
+  const releaseAll = () => { rightDraggingUnlocked = false; sendRaw('r'); };
+  window.addEventListener('blur', releaseAll);
+  document.addEventListener('visibilitychange', () => { if (document.hidden) releaseAll(); });
+  window.addEventListener('pagehide', releaseAll);
+
+  // ---- Controls ----
+  let audioWanted = true;
+  function updateAudioBtn() {
+    const on = !video.muted;
+    audioBtn.textContent = on ? 'Audio: On' : 'Audio: Off';
+    audioBtn.classList.toggle('active', on);
+  }
+  audioBtn.addEventListener('click', () => {
+    audioWanted = video.muted;
+    video.muted = !audioWanted;
+    if (audioWanted) video.play().catch(() => {});
+    updateAudioBtn();
+  });
+  lockBtn.addEventListener('click', () => (isLocked() ? document.exitPointerLock() : requestLock()));
+  sensRange.addEventListener('input', () => {
+    sensitivity = parseFloat(sensRange.value);
+    sensVal.textContent = sensitivity.toFixed(2);
+    store.set('gs_sens', String(sensitivity));
+  });
+  fsBtn.addEventListener('click', async () => {
+    if (document.fullscreenElement) { document.exitFullscreen().catch(() => {}); return; }
+    await document.documentElement.requestFullscreen().catch(() => {});
+    if (navigator.keyboard && navigator.keyboard.lock) {
+      navigator.keyboard.lock(['Escape', 'Tab', 'AltLeft', 'MetaLeft']).catch(() => {});
+    }
+    requestLock();
+  });
+  document.addEventListener('fullscreenchange', () => {
+    fsBtn.classList.toggle('active', !!document.fullscreenElement);
+    fsBtn.textContent = document.fullscreenElement ? 'Exit FS' : 'Fullscreen';
+  });
+  resSel.addEventListener('change', () => {
+    setStatus('warn', `Switching to ${resSel.value}…`);
+    sendRaw(`R ${resSel.value}`);
+  });
+  reconnectBtn.addEventListener('click', () => {
+    if (replaced || !inputWs) connectInput();
+    connectMedia();
+  });
+  transportSel.addEventListener('change', () => connectMedia());
+
+  // ---- Media: WebRTC, falling back to MSE over the WebSocket ----
+  let mediaWs = null, pc = null, statsTimer = null, activeMode = 'none';
+
+  function cleanupMedia() {
+    clearInterval(statsTimer);
+    statsTimer = null;
+    if (mediaWs) { mediaWs.onclose = null; try { mediaWs.close(); } catch {} mediaWs = null; }
+    if (pc) { try { pc.close(); } catch {} pc = null; }
+    video.srcObject = null;
+    video.removeAttribute('src');
+    activeMode = 'none';
+  }
+
+  function startWebRTC(allowFallback) {
+    cleanupMedia();
+    activeMode = 'webrtc';
+    setStatus('warn', 'WebRTC connecting…');
+    let connected = false;
+    const fallbackTimer = allowFallback ? setTimeout(() => {
+      if (!connected && activeMode === 'webrtc') {
+        toast('WebRTC unreachable from here; streaming over WebSocket instead');
+        startMSE();
+      }
+    }, 4500) : null;
+
+    const peer = new RTCPeerConnection({ iceServers: [] });
+    pc = peer;
+    const stream = new MediaStream();
+    video.srcObject = stream;
+    peer.ontrack = (ev) => {
+      stream.addTrack(ev.track);
+      if (ev.receiver) {
+        if ('playoutDelayHint' in ev.receiver) ev.receiver.playoutDelayHint = 0;
+        if ('jitterBufferTarget' in ev.receiver) ev.receiver.jitterBufferTarget = 0;
+      }
+      video.play().catch(() => {});
+    };
+    peer.onconnectionstatechange = () => {
+      if (pc !== peer) return;
+      if (peer.connectionState === 'connected') {
+        connected = true;
+        clearTimeout(fallbackTimer);
+        setStatus('ok', 'WebRTC live');
+        startWebRTCStats();
+      } else if (peer.connectionState === 'failed' || peer.connectionState === 'disconnected') {
+        if (allowFallback && !connected) { clearTimeout(fallbackTimer); startMSE(); }
+        else setStatus('err', `WebRTC ${peer.connectionState}`);
+      }
+    };
+    peer.addTransceiver('video', { direction: 'recvonly' });
+    peer.addTransceiver('audio', { direction: 'recvonly' });
+
+    const ws = new WebSocket(wsUrl('/media'));
+    mediaWs = ws;
+    ws.onopen = async () => {
+      const offer = await peer.createOffer();
+      await peer.setLocalDescription(offer);
+      ws.send(JSON.stringify({ type: 'webrtc/offer', value: offer.sdp }));
+    };
+    peer.onicecandidate = (ev) => {
+      if (ws.readyState === WebSocket.OPEN) {
+        ws.send(JSON.stringify({ type: 'webrtc/candidate', value: ev.candidate ? ev.candidate.candidate : '' }));
+      }
+    };
+    ws.onmessage = async (ev) => {
+      if (typeof ev.data !== 'string' || pc !== peer) return;
+      const msg = JSON.parse(ev.data);
+      if (msg.type === 'webrtc/answer') await peer.setRemoteDescription({ type: 'answer', sdp: msg.value });
+      else if (msg.type === 'webrtc/candidate' && msg.value) await peer.addIceCandidate({ candidate: msg.value, sdpMid: '0' }).catch(() => {});
+      else if (msg.type === 'error') setStatus('err', 'Stream error: ' + msg.value);
+    };
+    ws.onerror = () => {
+      if (allowFallback && !connected) { clearTimeout(fallbackTimer); startMSE(); }
+      else if (!connected) setStatus('err', 'Stream refused; is game-stream still running?');
+    };
+  }
+
+  function startWebRTCStats() {
+    clearInterval(statsTimer);
+    let lastFrames = 0, lastTs = performance.now();
+    statsTimer = setInterval(async () => {
+      if (!pc) return;
+      try {
+        const stats = await pc.getStats();
+        let fps = 0, rttMs = null;
+        stats.forEach((s) => {
+          if (s.type === 'inbound-rtp' && s.kind === 'video') {
+            if (typeof s.framesPerSecond === 'number') fps = Math.round(s.framesPerSecond);
+            else if (typeof s.framesDecoded === 'number') {
+              const now = performance.now();
+              fps = Math.round((s.framesDecoded - lastFrames) * 1000 / Math.max(1, now - lastTs));
+              lastFrames = s.framesDecoded; lastTs = now;
+            }
+          }
+          if (s.type === 'candidate-pair' && s.state === 'succeeded' && typeof s.currentRoundTripTime === 'number') {
+            rttMs = Math.round(s.currentRoundTripTime * 1000);
+          }
+        });
+        statsEl.textContent = `${video.videoWidth}×${video.videoHeight} · ${fps}fps` + (rttMs !== null ? ` · ${rttMs}ms` : '');
+      } catch {}
+    }, 1000);
+  }
+
+  function startMSE() {
+    cleanupMedia();
+    activeMode = 'mse';
+    setStatus('warn', 'MSE connecting…');
+    const MS = window.MediaSource || window.ManagedMediaSource;
+    if (!MS) { setStatus('err', 'This browser has no MSE'); return; }
+    const mediaSource = new MS();
+    video.src = URL.createObjectURL(mediaSource);
+    mediaSource.addEventListener('sourceopen', () => {
+      const ws = new WebSocket(wsUrl('/media'));
+      ws.binaryType = 'arraybuffer';
+      mediaWs = ws;
+      let sb = null;
+      const queue = [];
+      const pump = () => {
+        if (!sb || sb.updating || queue.length === 0) return;
+        try { sb.appendBuffer(queue.shift()); } catch { queue.length = 0; }
+      };
+      ws.onopen = () => {
+        const codecs = ['avc1.42E01E', 'avc1.640029', 'mp4a.40.2', 'opus']
+          .filter((c) => MS.isTypeSupported(`video/mp4; codecs="${c}"`) || MS.isTypeSupported(`audio/mp4; codecs="${c}"`))
+          .join(',');
+        ws.send(JSON.stringify({ type: 'mse', value: codecs }));
+      };
+      ws.onmessage = (ev) => {
+        if (typeof ev.data === 'string') {
+          const msg = JSON.parse(ev.data);
+          if (msg.type === 'mse') {
+            sb = mediaSource.addSourceBuffer(msg.value);
+            sb.mode = 'segments';
+            sb.addEventListener('updateend', () => {
+              if (video.buffered.length > 0) {
+                const end = video.buffered.end(video.buffered.length - 1);
+                if (end - video.currentTime > 0.25) video.currentTime = end - 0.05;
+              }
+              pump();
+            });
+            setStatus('ok', 'MSE live');
+            video.play().catch(() => {});
+          } else if (msg.type === 'error') {
+            setStatus('err', 'Stream error: ' + msg.value);
+          }
+        } else {
+          if (queue.length > 20) queue.shift();
+          queue.push(new Uint8Array(ev.data));
+          pump();
+        }
+      };
+      statsTimer = setInterval(() => {
+        const q = video.getVideoPlaybackQuality ? video.getVideoPlaybackQuality() : null;
+        statsEl.textContent = `${video.videoWidth}×${video.videoHeight} · MSE` + (q ? ` · drop ${q.droppedVideoFrames}` : '');
+      }, 1000);
+    });
+  }
+
+  function connectMedia() {
+    const mode = transportSel.value;
+    if (mode === 'mse') startMSE();
+    else startWebRTC(mode === 'auto');
+  }
+
+  connectInput();
+  connectMedia();
+  updateAudioBtn();
+})();
+</script>
+</body>
+</html>

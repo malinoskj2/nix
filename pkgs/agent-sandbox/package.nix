@@ -68,6 +68,7 @@
   frame-interpolation,
   gpu-scheduler,
   host-switch,
+  game-stream,
   gzip,
   htop-vim-navigation,
   hy3dgen,
@@ -765,6 +766,7 @@ let
       antigravity-cli
       blender'
       frame-interpolation
+      game-stream
       ghidra
       gpu-scheduler
       host-switch

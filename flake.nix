@@ -145,6 +145,7 @@
           "discord-context"
           "frame-interpolation"
           "game-latency-check"
+          "game-stream"
           "git-open-branch"
           "git-repo-guard"
           "goose"

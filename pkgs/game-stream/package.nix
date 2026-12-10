@@ -1,0 +1,73 @@
+{
+  esbuild,
+  ffmpeg,
+  go2rtc,
+  lib,
+  libxkbcommon,
+  nodejs-slim,
+  pkg-config,
+  runCommand,
+  runCommandCC,
+  wayland,
+  wayland-scanner,
+  wf-recorder,
+  wlroots,
+  writeShellApplication,
+}:
+let
+  protocols = "${wlroots.src}/protocol";
+
+  bridge =
+    runCommandCC "wl-input-bridge"
+      {
+        nativeBuildInputs = [
+          pkg-config
+          wayland-scanner
+        ];
+        buildInputs = [
+          libxkbcommon
+          wayland
+        ];
+      }
+      ''
+        for proto in wlr-virtual-pointer-unstable-v1 virtual-keyboard-unstable-v1; do
+          wayland-scanner client-header ${protocols}/$proto.xml $proto-client-protocol.h
+          wayland-scanner private-code ${protocols}/$proto.xml $proto-protocol.c
+        done
+        mkdir -p $out/bin
+        $CC -O2 -Wall -Wextra -Werror -I. ${./wl-input-bridge.c} \
+          wlr-virtual-pointer-unstable-v1-protocol.c virtual-keyboard-unstable-v1-protocol.c \
+          $(pkg-config --cflags --libs wayland-client xkbcommon) -o $out/bin/wl-input-bridge
+      '';
+
+  script = runCommand "game-stream-script" { nativeBuildInputs = [ esbuild ]; } ''
+    cd ${./.}
+    esbuild game-stream.ts --bundle --platform=node --target=node24 --format=esm --outfile="$out/game-stream.mjs"
+  '';
+in
+writeShellApplication {
+  name = "game-stream";
+  runtimeEnv = {
+    GAME_STREAM_GO2RTC = lib.getExe go2rtc;
+    GAME_STREAM_WF_RECORDER = lib.getExe wf-recorder;
+    GAME_STREAM_FFMPEG = lib.getExe ffmpeg;
+    GAME_STREAM_BRIDGE = "${bridge}/bin/wl-input-bridge";
+    GAME_STREAM_PLAYER = ./player.html;
+  };
+  text = ''
+    unset NODE_OPTIONS NODE_PATH
+    exec ${lib.getExe nodejs-slim} ${script}/game-stream.mjs "$@"
+  '';
+  passthru = {
+    inherit bridge;
+    tests.unit = runCommand "game-stream-tests" { nativeBuildInputs = [ nodejs-slim ]; } ''
+      cp ${./.}/*.ts ${./.}/player.html .
+      node --test game-stream.test.ts
+      touch "$out"
+    '';
+  };
+  meta = {
+    description = "Stream a sandbox's Wayland output and audio to a browser over WebRTC, with pointer-locked input";
+    platforms = lib.platforms.linux;
+  };
+}
