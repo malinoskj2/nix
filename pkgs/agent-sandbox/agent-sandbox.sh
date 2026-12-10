@@ -332,6 +332,17 @@ configure_claude() {
     sandbox_mount_point "$HOME/.claude/$name"
     mounts+=(--volume "$HOME/.claude/$name:$HOME/.claude/$name")
   done
+  # Host Claude loads the auto-memory and resumes the transcripts kept here for Tohru and Chad.
+  local home project
+  for home in "${protected_homes[@]}"; do
+    project=$HOME/.claude/projects/${home//[^a-zA-Z0-9]/-}
+    if [[ -e $project || -L $project ]] && ! plain_dir "$project"; then
+      echo "agent-sandbox: refusing to start: $project is not a plain directory" >&2
+      exit 2
+    fi
+    mkdir -p "$project"
+    mounts+=(--volume "$project:$project:ro")
+  done
 
   if [[ -d $HOME/.claude/plugins/data ]]; then
     mkdir -p "$data/plugin-data"
@@ -879,8 +890,22 @@ if [[ -n ${ORCA_AGENT_HOOK_SOCKET:-} ]]; then
   args+=(--volume "$hook_dir:$hook_dir")
 fi
 
+# Host Claude in Tohru's and Chad's homes loads CLAUDE.md, rules, skills and commands from every
+# parent directory, so the bots directory itself stays read-only and only the other homes in it
+# are writable.
+bots_dir=$HOME/.orca/bots
 for dir in "${shared[@]}"; do
-  args+=(--volume "$dir:$dir")
+  if [[ $dir == "$bots_dir" ]]; then
+    args+=(--volume "$dir:$dir:ro")
+  else
+    args+=(--volume "$dir:$dir")
+  fi
+done
+for dir in "$bots_dir"/*/; do
+  dir=${dir%/}
+  if [[ $dir != *[:,]* ]] && plain_dir "$dir" && ! protected_path "$dir"; then
+    args+=(--volume "$dir:$dir")
+  fi
 done
 # Sandboxes may change the host's games, such as mods, and its Workshop content.
 if [[ -n $steam ]]; then
