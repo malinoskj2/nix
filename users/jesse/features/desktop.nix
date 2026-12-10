@@ -18,6 +18,10 @@ let
         // lib.optionalAttrs (botId == "3001d2e5-f2ec-4efc-965d-7be4b9e99e02") {
           opencode = lib.getExe config.programs.opencode.package;
         }
+        # Keeps host bots' Antigravity chats off the sandbox override.
+        // lib.optionalAttrs (config.orca.agentResumeWrapper != null) {
+          antigravity = lib.getExe pkgs.antigravity-cli;
+        }
       )
     );
     desktopAssistantCommand =

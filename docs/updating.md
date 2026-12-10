@@ -418,7 +418,18 @@ Treat a bump as a hardware change and test it on the device.
   a chat's provider pid beside `noteAgentProcessChat`, so follow that call if
   upstream moves it, and check that the icon and **Open display** still appear
   for a sandboxed terminal and a sandboxed Native Chat after
-  `sandbox-display up`. It goes last, since it edits files earlier patches add.
+  `sandbox-display up`. It goes last but one, since it edits files earlier patches add.
+  Rebase
+  [`antigravity-sandbox-chat.patch`](../pkgs/orca-ade/antigravity-sandbox-chat.patch)
+  after it. Upstream's Antigravity chats ignore the Command setting and share one host
+  `agy acp`, so a project's sandbox override would mark a chat sandboxed while it ran on
+  the host. The patch runs a chat whose launch is marked sandboxed through its sandbox
+  Command, in a process of its own that never joins the shared server pool, and refuses
+  one it can't run there (an API key or Agent Platform account, which use a home under
+  Orca's profile) rather than start it on the host. Host bots' chats keep the host agy
+  through `hostBotCommands`. If upstream adds another launch path for Antigravity chats,
+  or another spec with `sharedServer`, follow it; check that a project's Antigravity chat
+  runs in that project's sandbox container and a Tohru chat runs on the host.
   Rebase
   [`agent-resume-wrapper.patch`](../pkgs/orca-ade/agent-resume-wrapper.patch),
   which runs the Claude, Codex, Muse and Antigravity resumes Orca starts when

@@ -168,6 +168,7 @@ stdenv.mkDerivation (finalAttrs: {
     ./bot-note.patch
     ./bot-question-background-wait.patch
     ./sandbox-display.patch
+    ./antigravity-sandbox-chat.patch
   ];
 
   postPatch = ''
@@ -397,6 +398,7 @@ stdenv.mkDerivation (finalAttrs: {
       src/main/native-chat/nix-sandbox-launch-environment.test.ts \
       src/cli/orchestration/identity/orchestration-compatibility-envelope.test.ts \
       src/main/native-chat/nix-bot-command-settings.test.ts \
+      src/main/native-chat/nix-sandboxed-acp-launch.test.ts \
       src/main/runtime/agent-session/launch/nix-bot-host-launch.test.ts \
       src/main/codex-accounts/runtime-home/routing/runtime-home-sandbox-session-discovery.test.ts \
       src/main/runtime/agent-session/ownership/agent-session-reservation-admission.test.ts \
