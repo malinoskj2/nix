@@ -24,6 +24,9 @@ let
         }
       )
     );
+    sandboxRepos = lib.optional (
+      config.orca.agentResumeWrapper != null
+    ) "${config.home.homeDirectory}/nix";
     desktopAssistantCommand =
       if config.programs ? tohru && config.programs.tohru.enable then
         "${config.programs.tohru.package}/bin/tohru"

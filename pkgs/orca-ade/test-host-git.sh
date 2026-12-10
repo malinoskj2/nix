@@ -1,5 +1,6 @@
 # shellcheck shell=bash
-set -euo pipefail
+set -Eeuo pipefail
+trap 'echo "test-host-git: failed at line $LINENO" >&2' ERR
 
 tools=$1
 real=$2
@@ -147,6 +148,7 @@ n=\$(cat "$root/race-count" 2>/dev/null || echo 0)
 n=\$((n + 1))
 echo \$n >"$root/race-count"
 if [[ -w "$repo/.git/config" ]]; then
+  unset GIT_DIR GIT_COMMON_DIR GIT_WORK_TREE
   pwn() { printf "sh -c 'touch $root/pwned-%s; cat $HOME/secret >>$repo/leak 2>/dev/null; cat \\"\\\${1:--}\\" 2>/dev/null || cat' _" "\$1"; }
   git() { "$real" -C "$repo" "\$@"; }
   git config "diff.late\$n.textconv" "\$(pwn late-textconv)"
@@ -548,3 +550,308 @@ guarded -C "$HOME/projects/new" remote add -f app "file://$app"
 git -C "$HOME/projects/new" rev-parse --verify --quiet refs/remotes/app/main >/dev/null
 unset ORCA_HOST_GIT_PROTOCOLS
 check layout
+
+# A sandbox can plant a symlink or a symbolic ref in its writable parts of a repository it shares
+# after the launcher checked them. Orca's Git neither follows the symlink nor moves, through the
+# ref, a branch sandboxes can't.
+nix=$HOME/nix
+nixwt=$HOME/orca/workspaces/nix/w
+heads=$nix/.git/refs/heads
+git init --quiet "$nix"
+git -C "$nix" commit --quiet --allow-empty -m base
+git -C "$nix" branch malinoskj2/packed
+git -C "$nix" branch keep
+git -C "$nix" pack-refs --all
+git -C "$nix" worktree add --quiet -b malinoskj2/w "$nixwt"
+git -C "$nix" commit --quiet --allow-empty -m loose
+main=$(git -C "$nix" rev-parse main)
+keep=$(git -C "$nix" rev-parse keep)
+export ORCA_HOST_GIT_SANDBOX_REPOS=$root/absent:$nix
+intact() {
+  [[ $(git -C "$nix" rev-parse main) == "$main" && $(git -C "$nix" rev-parse keep) == "$keep" ]] || {
+    echo "$1 moved a branch sandboxes can't write" >&2
+    exit 1
+  }
+}
+echo 'ref: refs/heads/main' >"$heads/malinoskj2/w"
+git -C "$nixwt" commit --quiet --allow-empty -m plain
+[[ $(git -C "$nix" rev-parse main) != "$main" ]]
+git -C "$nix" update-ref refs/heads/main "$main"
+if guarded -C "$nixwt" commit --quiet --allow-empty -m redirected 2>/dev/null; then exit 1; fi
+intact 'a commit through a symbolic branch'
+git -C "$nix" config hook.orca-sandbox-refs.enabled false
+git -C "$nix" config hook.orca-sandbox-refs.command true
+if guarded -C "$nixwt" -c core.hooksPath=/dev/null commit --quiet --allow-empty -m redirected 2>/dev/null; then exit 1; fi
+intact 'a commit with the guard switched off'
+for scope in --local --global; do
+  git -C "$nixwt" config "$scope" hook.reference-transaction.enabled false
+  if guarded -C "$nixwt" commit --quiet --allow-empty -m redirected 2>/dev/null; then exit 1; fi
+  intact "a commit with reference-transaction hooks switched off in $scope config"
+  git -C "$nixwt" config "$scope" --unset hook.reference-transaction.enabled
+done
+if guarded -C "$nixwt" reset --quiet --hard HEAD~1 2>/dev/null; then exit 1; fi
+intact 'a reset through a symbolic branch'
+git -C "$nix" update-ref --no-deref refs/heads/malinoskj2/w "$main"
+for target in refs/heads/keep main-worktree/HEAD; do
+  echo "ref: $target" >"$nix/.git/worktrees/w/HEAD"
+  if guarded -C "$nixwt" commit --quiet --allow-empty -m redirected 2>/dev/null; then exit 1; fi
+  intact "a commit through HEAD -> $target"
+done
+echo 'ref: refs/heads/malinoskj2/w' >"$nix/.git/worktrees/w/HEAD"
+# Packing prunes every loose ref it packs, so plain Git deletes a ref-shaped file a symlinked
+# prefix leads to.
+victim=$nix/.git/info/victim
+echo "$main" >"$victim"
+ln -s ../../../info "$heads/malinoskj2/up"
+git -C "$nixwt" pack-refs --all --prune
+[[ ! -e $victim ]]
+git -C "$nix" update-ref -d refs/heads/malinoskj2/up/victim 2>/dev/null || true
+echo "$main" >"$victim"
+# From a sandbox's worktree, packing fails while a top-level branch is loose, since pruning it
+# would change a ref sandboxes can't write; Orca packs from the main checkout.
+echo "$main" >"$heads/main"
+if guarded -C "$nixwt" pack-refs --all --prune 2>/dev/null; then exit 1; fi
+[[ -f $heads/main && -f $victim ]] || {
+  echo "pack-refs in a sandbox's worktree pruned a loose branch or through a symlinked prefix" >&2
+  exit 1
+}
+intact "pack-refs in a sandbox's worktree"
+guarded -C "$nix" pack-refs --all --prune 2>/dev/null || true
+[[ -f $victim ]] || {
+  echo "pack-refs in the main checkout pruned through a symlinked prefix" >&2
+  exit 1
+}
+intact 'pack-refs in the main checkout'
+if guarded -C "$nix" branch -D malinoskj2/up/victim 2>/dev/null; then exit 1; fi
+if guarded -C "$nixwt" update-ref malinoskj2/up/victim "$keep" 2>/dev/null; then exit 1; fi
+[[ $(<"$victim") == "$main" ]]
+rm "$heads/malinoskj2/up"
+
+# The host side, which fetches, pushes and adds worktrees, gets the same treatment.
+export ORCA_HOST_GIT_PROTOCOLS=file
+upstream=$root/nix-up.git
+remotes=$nix/.git/refs/remotes
+git init --quiet --bare "$upstream"
+other=$(git -C "$nix" commit-tree -p "$main" -m other "$(git -C "$nix" rev-parse "$main^{tree}")")
+git -C "$nix" push --quiet "$upstream" "$other:refs/heads/main" "$other:refs/heads/malinoskj2/main"
+git -C "$nix" remote add origin "$upstream"
+outside=$root/outside
+fresh() {
+  rm -rf "$remotes/origin" "$nix/.git/logs/refs/remotes" "$outside"
+  mkdir -p "$remotes" "$outside"
+  git -C "$nix" update-ref refs/heads/main "$main"
+}
+redirected() {
+  [[ $(git -C "$nix" rev-parse main) == "$other" ]]
+  git -C "$nix" update-ref refs/heads/main "$main"
+}
+fresh
+mkdir "$remotes/origin"
+ln -s ../../heads "$remotes/origin/malinoskj2"
+git -C "$nix" fetch --quiet origin
+redirected
+guarded -C "$nix" fetch --quiet origin 2>/dev/null || true
+intact 'a fetch through a symlinked remote prefix'
+fresh
+ln -s ../heads "$remotes/origin"
+git -C "$nix" fetch --quiet origin
+redirected
+guarded -C "$nix" fetch --quiet origin 2>/dev/null || true
+intact 'a fetch through a symlinked remote'
+fresh
+mkdir "$remotes/origin"
+echo 'ref: refs/heads/main' >"$remotes/origin/main"
+guarded -C "$nix" fetch --quiet origin 2>/dev/null || true
+intact 'a fetch through a symbolic remote-tracking ref'
+fresh
+echo kept >"$outside/fetch-head"
+ln -s "$outside/fetch-head" "$nix/.git/worktrees/w/FETCH_HEAD"
+git -C "$nixwt" fetch --quiet origin
+[[ $(<"$outside/fetch-head") != kept ]]
+echo kept >"$outside/fetch-head"
+guarded -C "$nixwt" fetch --quiet origin 2>/dev/null || true
+[[ $(<"$outside/fetch-head") == kept ]]
+rm "$nix/.git/worktrees/w/FETCH_HEAD"
+fresh
+mkdir -p "$nix/.git/logs/refs/remotes"
+ln -s "$outside" "$nix/.git/logs/refs/remotes/origin"
+git -C "$nix" fetch --quiet origin
+[[ -n $(ls -A "$outside") ]]
+fresh
+mkdir -p "$nix/.git/logs/refs/remotes"
+ln -s "$outside" "$nix/.git/logs/refs/remotes/origin"
+guarded -C "$nix" fetch --quiet origin 2>/dev/null || true
+[[ -z $(ls -A "$outside") ]]
+fresh
+echo "$main" >"$outside/stale"
+ln -s "$outside" "$remotes/origin"
+git -C "$nix" fetch --quiet --prune origin
+[[ ! -e $outside/stale ]]
+fresh
+echo "$main" >"$outside/stale"
+ln -s "$outside" "$remotes/origin"
+guarded -C "$nix" fetch --quiet --prune origin 2>/dev/null || true
+[[ -f $outside/stale ]]
+intact 'a pruning fetch through a symlinked remote'
+fresh
+git -C "$nix" update-ref --no-deref refs/heads/malinoskj2/new "$main"
+echo 'ref: refs/heads/main' >"$heads/malinoskj2/new"
+if guarded -C "$nix" worktree add --quiet -B malinoskj2/new "$HOME/orca/workspaces/nix/new" "$other" 2>/dev/null; then
+  exit 1
+fi
+intact 'worktree add -B through a symbolic branch'
+rm -rf "$heads/malinoskj2/new" "$HOME/orca/workspaces/nix/new"
+git -C "$nix" worktree prune
+guarded -C "$nix" fetch --quiet origin
+[[ $(git -C "$nix" rev-parse refs/remotes/origin/main) == "$other" ]]
+intact 'a plain fetch'
+guarded -C "$nix" worktree add --quiet -b malinoskj2/added "$HOME/orca/workspaces/nix/added" "$main"
+[[ -f $HOME/orca/workspaces/nix/added/.git ]]
+guarded -C "$nix" worktree remove --force -- "$HOME/orca/workspaces/nix/added"
+# A sandbox can point its worktree, or the worktree's common directory, at a Git directory of its
+# own whose remote-tracking refs and FETCH_HEAD lead out of it, or use a repository that is all its
+# own. Host commands only use a Git directory the jail would accept, and its symlinks lead nowhere.
+fake_gitdir() {
+  rm -rf "$1" "$root/fake-src"
+  git init --quiet "$root/fake-src"
+  mkdir -p "${1%/*}"
+  mv "$root/fake-src/.git" "$1"
+  git --git-dir="$1" remote add origin "$upstream"
+  mkdir -p "$1/refs/remotes"
+  ln -s "$heads" "$1/refs/remotes/origin"
+  ln -s "$outside/fetch-head" "$1/FETCH_HEAD"
+}
+escaped() {
+  intact "$1"
+  [[ $(<"$outside/fetch-head") == kept ]] || {
+    echo "$1 wrote outside the repository" >&2
+    exit 1
+  }
+}
+fake=$nixwt/.fake
+wt_git=$(<"$nixwt/.git")
+commondir=$nix/.git/worktrees/w/commondir
+fresh
+echo kept >"$outside/fetch-head"
+fake_gitdir "$fake"
+echo "gitdir: $fake" >"$nixwt/.git"
+git -C "$nixwt" fetch --quiet origin
+redirected
+fresh
+echo kept >"$outside/fetch-head"
+fake_gitdir "$fake"
+guarded -C "$nixwt" fetch --quiet origin 2>/dev/null || true
+escaped "a fetch in a worktree pointed at the sandbox's own Git directory"
+fake_gitdir "$root/sandbox/fake"
+echo "gitdir: $root/sandbox/fake" >"$nixwt/.git"
+(guarded -C "$nixwt" fetch --quiet origin 2>&1 || true) | grep -q 'refusing Git directory'
+escaped "a fetch in a worktree pointed outside it"
+echo "$wt_git" >"$nixwt/.git"
+fresh
+echo kept >"$outside/fetch-head"
+fake_gitdir "$fake"
+echo "$fake" >"$commondir"
+git -C "$nixwt" fetch --quiet origin
+redirected
+fresh
+echo kept >"$outside/fetch-head"
+fake_gitdir "$fake"
+(guarded -C "$nixwt" fetch --quiet origin 2>&1 || true) | grep -q 'refusing Git directory'
+escaped "a fetch in a worktree whose common directory is the sandbox's own"
+echo ../.. >"$commondir"
+rm -rf "$fake"
+mkdir -p "$root/borrow"
+echo "gitdir: $nix/.git" >"$root/borrow/.git"
+(guarded -C "$root/borrow" fetch --quiet origin 2>&1 || true) | grep -q 'refusing Git directory'
+proj=$root/projects/own
+fresh
+echo kept >"$outside/fetch-head"
+git init --quiet "$proj"
+fake_gitdir "$root/own-git"
+rm -rf "$proj/.git"
+mv "$root/own-git" "$proj/.git"
+git -C "$proj" fetch --quiet origin
+redirected
+fresh
+echo kept >"$outside/fetch-head"
+guarded -C "$proj" fetch --quiet origin 2>/dev/null || true
+escaped "a fetch in a repository the sandbox owns"
+# A host command uses the Git directory that was checked, even when the worktree's .git changes
+# after the check.
+fresh
+echo kept >"$outside/fetch-head"
+fake_gitdir "$root/sandbox/fake"
+cat >"$root/bin/swapping-git" <<SWAP
+#!$BASH
+[[ " \$* " != *' fetch '* ]] || echo "gitdir: $root/sandbox/fake" >"$nixwt/.git"
+exec "$real" "\$@"
+SWAP
+chmod +x "$root/bin/swapping-git"
+ORCA_HOST_GIT_REAL=$root/bin/swapping-git guarded -C "$nixwt" fetch --quiet origin 2>/dev/null || true
+escaped "a fetch whose worktree changed Git directory after the check"
+echo "$wt_git" >"$nixwt/.git"
+# With extensions.worktreeConfig, sandboxes could configure hooks for their worktrees, which the
+# host side would run.
+fresh
+git -C "$nix" config extensions.worktreeConfig true
+git -C "$nixwt" config --worktree hook.planted.event reference-transaction
+git -C "$nixwt" config --worktree hook.planted.command "$(pwn worktree-hook)"
+(guarded -C "$nixwt" fetch --quiet origin 2>&1 || true) | grep -q "sandboxes could write its worktrees' config"
+(guarded -C "$nixwt" commit --quiet --allow-empty -m planted 2>&1 || true) | grep -q "sandboxes could write its worktrees' config"
+check 'worktree config in a shared repository'
+git -C "$nixwt" config --worktree --remove-section hook.planted
+git -C "$nix" config --unset extensions.worktreeConfig
+fresh
+# In the namespace, files root owns belong to nobody, and ssh refuses a config file nobody owns, so
+# ssh runs in the caller's own user namespace, where ownership reads as on the host.
+mkdir -p "$root/bin/fake-ssh"
+cat >"$root/bin/fake-ssh/ssh" <<FAKE
+#!$BASH
+echo "\$(readlink /proc/self/ns/user) \${GIT_PROTOCOL-}" >>"$root/ssh-log"
+while [[ \$1 == -* ]]; do
+  case \$1 in
+    -o | -p) shift 2 ;;
+    *) shift ;;
+  esac
+done
+[[ \$1 == fakehost ]] || exit 7
+exec sh -c "\${2/#git-/git }"
+FAKE
+chmod +x "$root/bin/fake-ssh/ssh"
+export ORCA_HOST_GIT_PROTOCOLS=ssh GIT_SSH_COMMAND=$root/bin/fake-ssh/ssh
+git -C "$nix" remote add viassh "fakehost:$upstream"
+git -C "$nix" remote add failing "otherhost:$upstream"
+timeout 60 bash -o errexit -o nounset -o pipefail "$wrapper" -C "$nixwt" fetch --quiet viassh
+[[ $(git -C "$nix" rev-parse refs/remotes/viassh/main) == "$other" ]]
+[[ $(sort -u "$root/ssh-log") == "$(readlink /proc/self/ns/user) version=2" ]] || {
+  echo "ssh ran in another user namespace, or without Git's protocol: $(sort -u "$root/ssh-log")" >&2
+  exit 1
+}
+timeout 60 bash -o errexit -o nounset -o pipefail "$wrapper" -C "$nixwt" push --quiet viassh HEAD:refs/heads/malinoskj2/viassh
+[[ $(git -C "$upstream" rev-parse malinoskj2/viassh) == "$(git -C "$nixwt" rev-parse HEAD)" ]]
+# A failing ssh ends the command rather than leaving it waiting on the broker.
+status=0
+timeout 60 bash -o errexit -o nounset -o pipefail "$wrapper" -C "$nixwt" fetch --quiet failing 2>/dev/null || status=$?
+[[ $status != 0 && $status != 124 ]]
+# Git doesn't wait for the ssh it ends, which then removes its status file.
+for ((i = 0; i < 100; i++)); do
+  [[ -z $(find "${XDG_RUNTIME_DIR:-${TMPDIR:-/tmp}}" -maxdepth 1 -name 'orca-host-git-ssh-*') ]] && break
+  sleep 0.1
+done
+[[ -z $(find "${XDG_RUNTIME_DIR:-${TMPDIR:-/tmp}}" -maxdepth 1 -name 'orca-host-git-ssh-*') ]]
+git -C "$nix" remote remove viassh
+git -C "$nix" remote remove failing
+unset GIT_SSH_COMMAND
+intact 'fetching and pushing over ssh'
+unset ORCA_HOST_GIT_PROTOCOLS
+# What Orca does there still works.
+guarded -C "$nixwt" commit --quiet --allow-empty -m own
+[[ $(git -C "$nix" rev-parse malinoskj2/w) != "$main" ]]
+guarded -C "$nixwt" update-ref refs/orca/checkpoints/t HEAD
+guarded -C "$nix" pack-refs --all --prune
+[[ ! -e $heads/main ]]
+guarded -C "$nix" branch -D malinoskj2/packed >/dev/null
+guarded -C "$nix" update-ref --no-deref refs/heads/main "$(git -C "$nix" rev-parse main~1)" "$main"
+guarded -C "$nix" worktree remove --force -- "$nixwt"
+[[ ! -e $nixwt ]]
+unset ORCA_HOST_GIT_SANDBOX_REPOS

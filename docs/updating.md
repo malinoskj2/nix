@@ -419,7 +419,11 @@ Treat a bump as a hardware change and test it on the device.
   check that no newly jailed command prunes or repairs other worktrees; the
   wrapper skips `worktree prune`, `gc` and `maintenance`, and turns off
   automatic housekeeping everywhere. A new subcommand that starts gc or
-  maintenance needs the same treatment. The jail is bubblewrap, at least
+  maintenance needs the same treatment. In `~/nix` the wrapper relies on Git
+  listing the ref a symbolic ref leads to, not the symbolic ref, in the
+  `reference-transaction` hook's `prepared` input, and on a new per-worktree
+  ref namespace being added to `host-git-ref-guard.sh`; the test's
+  redirected commits fail if either changes. The jail is bubblewrap, at least
   0.9 for `--bind-fd`, so
   `checks.orca-host-git` runs it in the build. Native per-repository
   `orca repo set-base-ref` replaces the automatic local-default fallback patch:

@@ -6,6 +6,9 @@
   dpkg,
   runCommand,
   bubblewrap,
+  coreutils,
+  socat,
+  util-linux,
   writeShellApplication,
   makeDesktopItem,
   copyDesktopItems,
@@ -42,6 +45,8 @@
   # Forces "Share anonymous usage data" in existing profiles; null keeps the profile's choice.
   telemetryOptedIn ? null,
   desktopAssistantCommand ? "tohru",
+  # Repositories whose Git directories sandboxes can only partly write, such as ~/nix.
+  sandboxRepos ? [ ],
 }:
 
 let
@@ -104,6 +109,19 @@ let
   };
   # Repository hooks are switched off per event, which Git 2.56 added, and the jail binds by
   # descriptor, which bubblewrap 0.9 added.
+  hostGitRefGuard = writeShellApplication {
+    name = "orca-host-git-ref-guard";
+    runtimeInputs = [ coreutils ];
+    text = builtins.readFile ./host-git-ref-guard.sh;
+  };
+  hostGitSsh = writeShellApplication {
+    name = "orca-host-git-ssh";
+    runtimeInputs = [
+      coreutils
+      socat
+    ];
+    text = builtins.readFile ./host-git-ssh.sh;
+  };
   hostGit =
     assert lib.versionAtLeast unstable.git.version "2.56";
     assert lib.versionAtLeast bubblewrap.version "0.9";
@@ -111,8 +129,28 @@ let
       name = "git";
       text =
         builtins.replaceStrings
-          [ "@git@" "@bwrap@" "@prepush@" ]
-          [ (lib.getExe unstable.git) (lib.getExe bubblewrap) "${hostGitHooks}/bin" ]
+          [
+            "@git@"
+            "@bwrap@"
+            "@prepush@"
+            "@mount@"
+            "@setpriv@"
+            "@unshare@"
+            "@refguard@"
+            "@socat@"
+            "@ssh@"
+          ]
+          [
+            (lib.getExe unstable.git)
+            (lib.getExe bubblewrap)
+            "${hostGitHooks}/bin"
+            "${lib.getBin util-linux}/bin/mount"
+            "${lib.getBin util-linux}/bin/setpriv"
+            "${lib.getBin util-linux}/bin/unshare"
+            (lib.getExe hostGitRefGuard)
+            (lib.getExe socat)
+            (lib.getExe hostGitSsh)
+          ]
           (builtins.readFile ./host-git.sh);
     };
   hostTool = writeShellApplication {
@@ -487,6 +525,7 @@ stdenv.mkDerivation (finalAttrs: {
       --prefix XDG_DATA_DIRS : ${glib.getSchemaDataDirPath gsettings-desktop-schemas}:${glib.getSchemaDataDirPath gtk3} \
       --set CHROME_DEVEL_SANDBOX ${electron}/libexec/electron/chrome-sandbox \
       --set ORCA_HOST_GIT_PATH ${hostGitPath} \
+      --set ORCA_HOST_GIT_SANDBOX_REPOS ${lib.escapeShellArg (lib.concatStringsSep ":" sandboxRepos)} \
       --set ORCA_NOVNC_DIR ${novnc}/share/webapps/novnc
     ln -s $out/libexec/orca-ade/resources/bin/orca-ide $out/bin/orca-ide
     # The skills call bare `orca`, which upstream reserves on Linux for the GNOME screen reader.
