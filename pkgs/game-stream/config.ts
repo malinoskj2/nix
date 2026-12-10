@@ -5,6 +5,13 @@ export const STREAM = "game";
 export const NAME = /^[A-Za-z0-9._:@-]{1,128}$/;
 const IPV4 = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/;
 
+// The sandbox lists the ports it publishes; only those of the fixed preview range are ever used.
+export function previewPorts(listed: string | undefined): number[] {
+  if (listed === undefined || !listed.trim()) return [...PREVIEW_PORTS];
+  const wanted = new Set(listed.split(/[\s,]+/).filter(Boolean).map(Number));
+  return PREVIEW_PORTS.filter((p) => wanted.has(p));
+}
+
 export interface StartOptions {
   output?: string;
   display?: string;

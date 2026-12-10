@@ -14,7 +14,8 @@ const MAX_VIEWERS = 4;
 const MAX_LINES_PER_MESSAGE = 64;
 
 export interface ServeConfig {
-  port: number;
+  // Tried in order; the next one is used when listening on one fails because it is taken.
+  ports: number[];
   token: string;
   display: string;
   output: string;
@@ -30,6 +31,7 @@ export interface ServeConfig {
 export interface ServeStatus {
   pid: number;
   listening: boolean;
+  port?: number;
   bridgeReady: boolean;
   inputConnected: boolean;
   viewers: number;
@@ -379,17 +381,33 @@ export function serve(config: ServeConfig): Promise<void> {
     process.on("SIGHUP", shutdown);
     process.on("uncaughtException", crash);
     process.on("unhandledRejection", crash);
-    server.on("error", (err) => {
+    const ports = [...config.ports];
+    let port = ports.shift();
+    server.on("error", (err: NodeJS.ErrnoException) => {
+      if (!status.listening && (err.code === "EADDRINUSE" || err.code === "EACCES") && ports.length) {
+        console.error(`[game-stream] port ${port} unavailable (${err.code}); trying ${ports[0]}`);
+        port = ports.shift();
+        server.close();
+        server.listen(port, "0.0.0.0");
+        return;
+      }
       fail(`listen failed: ${err.message}`);
       void Promise.all([bridge.stop(1000), go2rtc.stop(1000)]).then(() => reject_(err));
     });
+    if (port === undefined) {
+      fail("no preview port to listen on");
+      reject_(new Error("no preview port to listen on"));
+      return;
+    }
     go2rtc.start();
     bridge.start();
     writeStatus();
-    server.listen(config.port, "0.0.0.0", () => {
+    server.once("listening", () => {
       status.listening = true;
+      status.port = port;
       writeStatus();
-      console.log(`[game-stream] listening on 0.0.0.0:${config.port}, output ${config.output} on ${config.display}`);
+      console.log(`[game-stream] listening on 0.0.0.0:${port}, output ${config.output} on ${config.display}`);
     });
+    server.listen(port, "0.0.0.0");
   });
 }

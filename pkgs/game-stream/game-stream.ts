@@ -14,11 +14,13 @@ import {
   NAME,
   parseStartArgs,
   pickOutput,
-  PREVIEW_PORTS,
+  previewPorts,
   STREAM,
   UsageError,
   type DisplayOutput,
+  type StartOptions,
 } from "./config.ts";
+import { acquireLock, LockHeld } from "./lock.ts";
 import { alive, descendants, processRef, signal, waitGone, type ProcessRef } from "./processes.ts";
 import { serve, type ServeConfig, type ServeStatus } from "./server.ts";
 
@@ -69,6 +71,7 @@ const paths = (dir: string) => ({
   go2rtcConfig: join(dir, "go2rtc.yaml"),
   go2rtcSocket: join(dir, "go2rtc.sock"),
   log: join(dir, "game-stream.log"),
+  lock: join(dir, "start.lock"),
 });
 
 function readJson<T>(file: string): T | null {
@@ -179,6 +182,22 @@ function running(dir: string): State | null {
 async function start(argv: string[]) {
   const options = parseStartArgs(argv);
   const dir = stateDir();
+  mkdirSync(dir, { recursive: true, mode: 0o700 });
+  chmodSync(dir, 0o700);
+  const release = acquireLock(paths(dir).lock);
+  try {
+    await startLocked(options, argv, dir);
+  } finally {
+    release();
+  }
+}
+
+function urls(port: number, token: string) {
+  const preview = process.env[`AGENT_PREVIEW_URL_${port}`];
+  return { url: preview ? `${preview}/#${token}` : null, localUrl: `http://127.0.0.1:${port}/#${token}` };
+}
+
+async function startLocked(options: StartOptions, argv: string[], dir: string) {
   const existing = running(dir);
   if (existing) {
     console.log(`game-stream: already running on port ${existing.port}`);
@@ -193,17 +212,16 @@ async function start(argv: string[]) {
     throw new UsageError(`output ${JSON.stringify(output.name)} on ${JSON.stringify(output.display)} has an unusable name; pass --output`);
   }
 
-  let port = options.port;
-  if (port !== undefined) {
-    if (!(await tcpFree(port, "0.0.0.0"))) throw new UsageError(`port ${port} is in use`);
+  const published = previewPorts(process.env.AGENT_PREVIEW_PORTS);
+  let ports: number[];
+  if (options.port !== undefined) {
+    if (!published.includes(options.port)) throw new UsageError(`port ${options.port} is not one of this sandbox's preview ports (${published.join(", ")})`);
+    if (!(await tcpFree(options.port, "0.0.0.0"))) throw new UsageError(`port ${options.port} is in use`);
+    ports = [options.port];
   } else {
-    for (const candidate of PREVIEW_PORTS) {
-      if (await tcpFree(candidate, "0.0.0.0")) {
-        port = candidate;
-        break;
-      }
-    }
-    if (port === undefined) throw new UsageError("every preview port (8080-8084) is in use");
+    ports = [];
+    for (const candidate of published) if (await tcpFree(candidate, "0.0.0.0")) ports.push(candidate);
+    if (!ports.length) throw new UsageError(`every preview port (${published.join(", ") || "none published"}) is in use`);
   }
 
   const candidate = options.candidateIp ?? containerIp();
@@ -226,8 +244,6 @@ async function start(argv: string[]) {
   const audio = options.audio ?? (await defaultAudioSource());
   if (options.audio === undefined && audio === false) console.error("game-stream: no default audio sink monitor found; streaming video only");
 
-  mkdirSync(dir, { recursive: true, mode: 0o700 });
-  chmodSync(dir, 0o700);
   const p = paths(dir);
   const token = randomBytes(24).toString("base64url");
   writeFileSync(
@@ -246,7 +262,7 @@ async function start(argv: string[]) {
     { mode: 0o600 },
   );
   const serveConfig: ServeConfig = {
-    port,
+    ports,
     token,
     display: output.display,
     output: output.name,
@@ -270,13 +286,11 @@ async function start(argv: string[]) {
   const server = child.pid !== undefined ? processRef(child.pid) : null;
   if (!server) throw new Error(`the stream server did not start; see ${p.log}`);
 
-  const preview = process.env[`AGENT_PREVIEW_URL_${port}`];
   const state: State = {
     server,
-    port,
+    port: ports[0],
     token,
-    url: preview ? `${preview}/#${token}` : null,
-    localUrl: `http://127.0.0.1:${port}/#${token}`,
+    ...urls(ports[0], token),
     display: output.display,
     output: output.name,
     compositor: output.compositor,
@@ -309,6 +323,12 @@ async function start(argv: string[]) {
     await stop([]);
     const reason = current?.error ?? (go2rtcReady ? null : "go2rtc did not answer on its socket");
     throw new Error(`game-stream failed to start${reason ? `: ${reason}` : ""}; see ${p.log}`);
+  }
+  const port = current.port ?? ports[0];
+  if (port !== state.port) {
+    Object.assign(state, { port }, urls(port, token));
+    writeFileSync(p.state, JSON.stringify(state, null, 2) + "\n", { mode: 0o600 });
+    console.log(`game-stream: port ${ports[0]} was taken when the server started; using ${port}`);
   }
 
   console.log(`game-stream: streaming ${output.name} on ${output.display} (${output.width}x${output.height}), audio ${audio || "off"}`);
@@ -464,6 +484,6 @@ main().then(
   (err) => {
     console.error(`game-stream: ${err instanceof Error ? err.message : String(err)}`);
     if (err instanceof UsageError) console.error("Run `game-stream --help` for usage.");
-    process.exit(err instanceof UsageError ? 2 : 1);
+    process.exit(err instanceof UsageError ? 2 : err instanceof LockHeld ? 75 : 1);
   },
 );

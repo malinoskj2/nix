@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { spawn, type ChildProcess } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { once } from "node:events";
-import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import net from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -14,11 +14,13 @@ import {
   originAllowed,
   parseStartArgs,
   pickOutput,
+  previewPorts,
   tokenMatches,
   UsageError,
   type DisplayOutput,
 } from "./config.ts";
 import { parseInputLine } from "./input.ts";
+import { acquireLock, LockHeld } from "./lock.ts";
 import { alive, descendants, processRef } from "./processes.ts";
 import { decodeFrames, encodeFrame, FrameError } from "./websocket.ts";
 
@@ -141,6 +143,15 @@ describe("config", () => {
     assert.throws(() => parseStartArgs(["--bogus"]), UsageError);
   });
 
+  test("preview ports come from the sandbox's list, within 8080-8084", () => {
+    assert.deepEqual(previewPorts(undefined), [8080, 8081, 8082, 8083, 8084]);
+    assert.deepEqual(previewPorts(""), [8080, 8081, 8082, 8083, 8084]);
+    assert.deepEqual(previewPorts("8084 8081"), [8081, 8084]);
+    assert.deepEqual(previewPorts("8082,8083"), [8082, 8083]);
+    assert.deepEqual(previewPorts("22 8080 9000"), [8080]);
+    assert.deepEqual(previewPorts("9000"), []);
+  });
+
   test("private addresses", () => {
     assert.ok(isPrivateIpv4("172.19.0.4"));
     assert.ok(isPrivateIpv4("10.0.0.1"));
@@ -191,6 +202,97 @@ describe("processes", () => {
   });
 });
 
+describe("start lock", () => {
+  const dir = mkdtempSync(join(tmpdir(), "game-stream-lock-"));
+  const lock = join(dir, "start.lock");
+  after(() => rmSync(dir, { recursive: true, force: true }));
+
+  async function sleeper() {
+    const child = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"]);
+    await once(child, "spawn");
+    return { child, ref: processRef(child.pid!)! };
+  }
+
+  async function deadRef() {
+    const child = spawn(process.execPath, ["-e", ""]);
+    await once(child, "spawn");
+    const ref = processRef(child.pid!) ?? { pid: child.pid!, start: "1" };
+    await once(child, "exit");
+    await sleep(50);
+    return ref;
+  }
+
+  test("a live holder refuses a second start, and release frees it", async () => {
+    const { child, ref } = await sleeper();
+    try {
+      const release = acquireLock(lock, ref);
+      assert.throws(() => acquireLock(lock), (err) => err instanceof LockHeld && err.holder.pid === ref.pid);
+      assert.ok(existsSync(lock));
+      release();
+      assert.ok(!existsSync(lock));
+      acquireLock(lock)();
+    } finally {
+      child.kill();
+    }
+  });
+
+  test("a dead holder's lock or a corrupt one is taken over", async () => {
+    const dead = await deadRef();
+    writeFileSync(lock, JSON.stringify(dead) + "\n");
+    const release = acquireLock(lock);
+    assert.equal(JSON.parse(readFileSync(lock, "utf8")).pid, process.pid);
+    release();
+    writeFileSync(lock, "{");
+    acquireLock(lock)();
+    assert.ok(!existsSync(lock));
+    assert.deepEqual(readdirSync(dir), []);
+  });
+
+  test("release leaves another holder's lock alone", async () => {
+    const release = acquireLock(lock);
+    const { child, ref } = await sleeper();
+    try {
+      writeFileSync(lock, JSON.stringify(ref) + "\n");
+      release();
+      assert.ok(existsSync(lock));
+    } finally {
+      child.kill();
+      rmSync(lock, { force: true });
+    }
+  });
+
+  test("a second `game-stream start` is refused while one holds the lock", async () => {
+    const runtime = mkdtempSync(join(tmpdir(), "game-stream-runtime-"));
+    const script = new URL("./game-stream.ts", import.meta.url).pathname;
+    const env = { ...process.env, XDG_RUNTIME_DIR: runtime, PATH: "/nonexistent", WAYLAND_DISPLAY: "wayland-test" };
+    const runStart = async () => {
+      const child = spawn(process.execPath, [script, "start", "--no-audio"], { env, stdio: ["ignore", "ignore", "pipe"] });
+      let stderr = "";
+      child.stderr!.on("data", (d) => (stderr += d));
+      const [code] = (await once(child, "exit")) as [number];
+      return { code, stderr };
+    };
+    const { child, ref } = await sleeper();
+    try {
+      const streamDir = join(runtime, "game-stream");
+      mkdirSync(streamDir, { recursive: true });
+      writeFileSync(join(streamDir, "start.lock"), JSON.stringify(ref) + "\n");
+      const held = await runStart();
+      assert.equal(held.code, 75, held.stderr);
+      assert.match(held.stderr, new RegExp(`another game-stream start is running \\(pid ${ref.pid}\\)`));
+
+      writeFileSync(join(streamDir, "start.lock"), JSON.stringify(await deadRef()) + "\n");
+      const stale = await runStart();
+      assert.equal(stale.code, 2, stale.stderr);
+      assert.match(stale.stderr, /no active Wayland output/);
+      assert.ok(!existsSync(join(streamDir, "start.lock")));
+    } finally {
+      child.kill();
+      rmSync(runtime, { recursive: true, force: true });
+    }
+  });
+});
+
 describe("server", () => {
   const dir = mkdtempSync(join(tmpdir(), "game-stream-test-"));
   const token = randomBytes(24).toString("base64url");
@@ -198,6 +300,7 @@ describe("server", () => {
   const upstreamLog = join(dir, "upstream.log");
   let server: ChildProcess;
   let port: number;
+  let busy: net.Server;
 
   const node = process.execPath;
   const fakeBridge = join(dir, "bridge.mjs");
@@ -264,10 +367,13 @@ process.on("SIGTERM", () => process.exit(0));
     await once(probe, "listening");
     port = (probe.address() as net.AddressInfo).port;
     probe.close();
+    busy = net.createServer().listen(0, "0.0.0.0");
+    await once(busy, "listening");
+    const busyPort = (busy.address() as net.AddressInfo).port;
     const go2rtcConfigPath = join(dir, "go2rtc.yaml");
     writeFileSync(go2rtcConfigPath, JSON.stringify({ api: { unix_listen: join(dir, "go2rtc.sock") } }));
     const config = {
-      port,
+      ports: [busyPort, port],
       token,
       display: "wayland-test",
       output: "HEADLESS-1",
@@ -285,7 +391,7 @@ process.on("SIGTERM", () => process.exit(0));
     await waitFor(() => {
       try {
         const s = JSON.parse(readFileSync(config.statusFile, "utf8"));
-        return s.listening && s.bridgeReady;
+        return s.listening && s.bridgeReady && s.port === port;
       } catch {
         return false;
       }
@@ -298,6 +404,7 @@ process.on("SIGTERM", () => process.exit(0));
       server.kill("SIGTERM");
       await exited;
     }
+    busy.close();
     rmSync(dir, { recursive: true, force: true });
   });
 
