@@ -87,21 +87,39 @@ test('shared jobs run together and later jobs wait behind exclusive reservations
   assert.deepEqual(await f.jobs(), [])
 })
 
-test('queued games take priority and cancellation unblocks the queue', async t => {
+test('games skip admission while exclusive leases and unleased VRAM hold the GPU', async t => {
   const f = await fixture(t)
   const active = f.start('active', ['--exclusive'])
   await f.wait(jobs => running(jobs, 'active'))
-  f.start('video', ['--exclusive'])
+  f.put('memory', '32768, 30000\n')
+  const video = f.start('video', ['--exclusive'])
   await f.wait(jobs => jobs.length === 2)
-  const game = f.start('game', [], idle, 'game')
-  await f.wait(jobs => jobs.length === 3)
-  active.child.kill()
-  await limited(active.done)
-  const observed = await f.wait(jobs => running(jobs, 'game'))
+  const game = f.start('game', [], `${fs}
+    fs.writeFileSync(${JSON.stringify(f.marker('lease'))}, process.env.GPU_LEASE_ID ?? ''); ${idle}`, 'game')
+  const second = f.start('second-game', [], idle, 'game')
+  const observed = await f.wait(jobs => running(jobs, 'game') && running(jobs, 'second-game'))
+  assert.equal(observed.find(job => job.label === 'active')?.state, 'running')
   assert.equal(observed.find(job => job.label === 'video')?.state, 'waiting')
+  await f.wait(() => existsSync(f.marker('lease')))
+  assert.equal(f.read('lease'), observed.find(job => job.label === 'game')?.id)
+  f.put('memory', '32768, 1000\n')
+  for (const holder of [active, video]) {
+    holder.child.kill()
+    await limited(holder.done)
+  }
+  const shared = f.start('shared', ['--vram', '1GiB'])
+  await f.wait(jobs => jobs.length === 3)
+  second.child.kill()
+  await limited(second.done)
+  await delay(300)
+  const waiting = (await f.jobs()).find(job => job.label === 'shared')
+  assert.equal(waiting?.state, 'waiting')
+  assert.match(waiting.reason ?? '', /exclusive workload/)
   game.child.kill()
   await limited(game.done)
-  await f.wait(jobs => jobs.length === 1 && running(jobs, 'video'))
+  await f.wait(jobs => jobs.length === 1 && running(jobs, 'shared'))
+  shared.child.kill()
+  await limited(shared.done)
 })
 
 test('dead waiters are reaped', async t => {
@@ -187,18 +205,16 @@ test('exclusive workloads block new decoders', async t => {
   assert.match(result.err, /exclusive workload/)
 })
 
-test('waiting games preempt running decoders', async t => {
+test('games leave running decoders alone', async t => {
   const f = await fixture(t)
-  const decoder = await f.decoder('decoder', [], `${fs}
-    process.on('SIGTERM', () => { fs.writeFileSync(${JSON.stringify(f.marker('terminated'))}, ''); process.exit(0); });
-    ${idle}`)
+  const decoder = await f.decoder('decoder')
   await f.wait(jobs => running(jobs, 'decoder'))
   f.start('game', [], idle, 'game')
-  const result = await limited(decoder.done)
-  assert.equal(result.code, 75)
-  assert.match(result.err, /a game needs the GPU/)
-  await access(f.marker('terminated'))
-  await f.wait(jobs => jobs.length === 1 && running(jobs, 'game'))
+  await f.wait(jobs => running(jobs, 'game'))
+  await delay(1000)
+  assert.ok(running(await f.jobs(), 'decoder'))
+  decoder.child.kill()
+  await limited(decoder.done)
 })
 
 test('decoders stop when their observed use exceeds their reservation', async t => {

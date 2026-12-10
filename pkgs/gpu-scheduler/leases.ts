@@ -108,7 +108,8 @@ export class Scheduler {
       vram_mib: options.vram_mib,
       game: options.game,
       created_ns: linux.realtimeNs(),
-      state: 'waiting',
+      // Games skip admission: owner policy is that a game never waits for the GPU.
+      state: options.game ? 'running' : 'waiting',
     }
     return this.locked(async () => {
       const record = await open(join(this.directory, `${job.id}.json`), 'wx+', 0o600)

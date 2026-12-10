@@ -21,14 +21,14 @@ export const DECODE_UNAVAILABLE = 75
 export const ATTRIBUTION_UNAVAILABLE = 'per-process GPU attribution is unavailable, so the decode budget cannot be enforced'
 
 export function compareQueueOrder(left: Job, right: Job): number {
-  return Number(right.game) - Number(left.game) ||
-    Number(left.created_ns - right.created_ns)
+  return Number(left.created_ns - right.created_ns)
 }
 
 export function admissionReason(
   job: Job, jobs: readonly Job[], [total, used]: GpuMemory,
   { headroom, allocations }: { headroom: number, allocations: Allocations | null },
 ): string | null {
+  if (job.game) return null
   const capacity = total - headroom
   const requested = job.mode === 'exclusive' ? capacity : (job.vram_mib ?? 0)
   if (requested > capacity || capacity <= 0) {
@@ -67,8 +67,7 @@ export function admissionReason(
   return null
 }
 
-export function decodeStopReason(job: Job, jobs: readonly Job[], allocations: Allocations | null): string | null {
-  if (jobs.some(item => item.game && item.id !== job.id)) return 'a game needs the GPU'
+export function decodeStopReason(job: Job, allocations: Allocations | null): string | null {
   if (allocations === null) return ATTRIBUTION_UNAVAILABLE
   const used = allocations[job.id] ?? 0
   if (used > (job.vram_mib ?? 0)) {

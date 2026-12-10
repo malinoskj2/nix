@@ -46,6 +46,7 @@ async function admit(scheduler: Scheduler, job: Job, record: FileHandle, lock: L
 }
 
 async function reserve(scheduler: Scheduler, options: Parameters<Scheduler['enqueue']>[0], timeout?: number) {
+  if (options.game) return scheduler.enqueue(options)
   const controller = new AbortController()
   const { signal } = controller
   const lock = { signal, wait: timeout !== 0 }
@@ -141,9 +142,8 @@ export async function decode(scheduler: Scheduler, args: Decode): Promise<number
     const { code, stopped } = await supervise({
       command: args.command, fd: record.fd, lease: job.id, killAfter: 10,
       watch: async options => {
-        const jobs = await scheduler.locked(() => scheduler.jobs(job.id), options)
         const snapshot = await gpuSnapshot(scheduler.directory, options).catch(() => null)
-        return decodeStopReason(job, jobs, snapshot?.allocations ?? null)
+        return decodeStopReason(job, snapshot?.allocations ?? null)
       },
     })
     if (stopped) {

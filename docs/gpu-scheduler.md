@@ -84,16 +84,25 @@ gpu-game --name "Gears E-Day" -- %command%
 ```
 
 The launcher is installed in Steam's environment. Put it before any existing
-launch wrapper so admission happens before Proton or the game allocates VRAM.
-Games without this launch option do not reserve a slot. GameMode remains
+launch wrapper so the lease exists before Proton or the game allocates VRAM.
+Games without this launch option hold no lease. GameMode remains
 responsible for CPU policy; its hooks cannot gate GPU allocations before launch.
 
 ## Queue and memory policy
 
-- Running work finishes normally. A game request goes ahead of waiting model
-  work, and blocks new model admissions until its turn is over. Games are FIFO
-  among themselves; ordinary requests are FIFO. An exclusive request at the head
-  blocks later shared requests, so a stream of small jobs cannot starve it.
+- A game never waits. `gpu-game` skips admission entirely: desktop headroom,
+  memory outside leases (OpenCode's local models among it), other shared or
+  exclusive leases and the queue are all ignored, so a second game starts too.
+  It still records an exclusive lease, so `gpu-status`, telemetry and
+  `gpu-watch` see it and the game runs supervised with `GPU_LEASE_ID` set.
+  Nothing already running is stopped or touched, decoders included.
+- While a game's lease is held, every other request waits as it would behind
+  an exclusive workload, so models don't load into a game's VRAM. Counting the
+  game as a shared lease would need a VRAM budget nobody can state for a game,
+  and any guess either lets a model squeeze the game or blocks for no reason.
+- Running work finishes normally. Requests are FIFO. An exclusive request at
+  the head blocks later shared requests, so a stream of small jobs cannot
+  starve it.
 - Shared admission counts each active job at the greater of its declared peak
   budget and attributed GPU usage. Unused budget remains reserved for inference,
   even while the model is idle or has not loaded yet. Memory outside active
@@ -326,7 +335,7 @@ nix build '.#nixosConfigurations.home.config.system.build.toplevel'
 ```
 
 Tests use a fake NVIDIA memory probe and real processes and file locks. They
-cover concurrent grants, exclusive barriers, game priority, cancellation,
+cover concurrent grants, exclusive barriers, games skipping admission, cancellation,
 telemetry failure, descendant lifetime and command exit status without loading
 models or allocating GPU memory. `qwen-opencode`'s tests run the real llama-swap
 with fixture commands to cover idle unload, reloading, profile switches, and

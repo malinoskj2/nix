@@ -65,11 +65,15 @@ test('exclusive reservations wait for leases and resident memory', () => {
   assert.equal(reason(exclusive, [exclusive], 1000), null)
 })
 
-test('games prevent new model admissions', () => {
-  const model = job('model')
-  const game = job('game', { mode: 'exclusive', game: true, created_ns: 2n })
-  assert.match(reason(model, [model, game], 1000) ?? '', /behind game/)
-  assert.equal(reason(game, [model, game], 1000), null)
+test('games skip admission and later jobs wait behind them', () => {
+  const holder = job('video', { mode: 'exclusive', vram_mib: null, state: 'running' })
+  const queued = job('model', { created_ns: 1n })
+  const game = job('game', { mode: 'exclusive', vram_mib: null, game: true, created_ns: 2n })
+  assert.equal(reason(game, [holder, queued, game], 30000), null)
+  assert.equal(reason(game, [game], 32768, null), null)
+  game.state = 'running'
+  const later = job('later', { created_ns: 3n })
+  assert.match(reason(later, [game, later], 1000) ?? '', /exclusive workload/)
 })
 
 test('FIFO prevents small jobs starving an exclusive reservation', () => {
@@ -83,19 +87,15 @@ test('rejects oversized reservations', () => {
   assert.throws(() => reason(huge, [huge], 1000), /exceeds usable VRAM/)
 })
 
-test('decoders yield to games and their budget', () => {
+test('decoders stop only for attribution and their budget', () => {
   const decoder = job('decoder', { mode: 'decode', vram_mib: 1536, state: 'running' })
-  assert.equal(decodeStopReason(decoder, [decoder], { decoder: 900 }), null)
-  assert.equal(decodeStopReason(decoder, [decoder], {}), null)
-  assert.equal(decodeStopReason(decoder, [decoder], null), ATTRIBUTION_UNAVAILABLE)
+  assert.equal(decodeStopReason(decoder, { decoder: 900 }), null)
+  assert.equal(decodeStopReason(decoder, {}), null)
+  assert.equal(decodeStopReason(decoder, null), ATTRIBUTION_UNAVAILABLE)
   const waiting = job('waiting', { mode: 'decode', vram_mib: 1536 })
   assert.equal(reason(waiting, [waiting], 1000), ATTRIBUTION_UNAVAILABLE)
   assert.equal(reason(waiting, [waiting], 1000, {}), null)
-  assert.match(decodeStopReason(decoder, [decoder], { decoder: 2000 }) ?? '', /decode budget/)
-  const game = job('game', { mode: 'exclusive', game: true, vram_mib: null })
-  assert.match(decodeStopReason(decoder, [decoder, game], {}) ?? '', /game/)
-  const video = job('video', { mode: 'exclusive', vram_mib: null })
-  assert.equal(decodeStopReason(decoder, [decoder, video], {}), null)
+  assert.match(decodeStopReason(decoder, { decoder: 2000 }) ?? '', /decode budget/)
 })
 
 test('parses memory units', () => {

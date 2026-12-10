@@ -10,7 +10,7 @@ description: Reserve the shared GPU for model loading, inference, GPU rendering,
 - `gpu-run --vram <budget> --name "<job>" -- cmd` for workloads with a known peak. The budget is a conservative estimate of the whole peak: weights, inference/KV caches, activations, temporary working memory and a margin for the chosen context, batch size or resolution, not just the weights. Shared reservations run together when their budgets fit.
 - `gpu-run --exclusive --name "<job>" -- cmd` for video generation or uncertain requirements.
 - Add `--model ALIAS` (repeatable) for each local model the command loads through `local-models run`, so the host copies it to an SSD while the request is queued.
-- `gpu-game --name "<game>" -- cmd` for games. Games take priority over queued model work; active jobs finish normally.
+- `gpu-game --name "<game>" -- cmd` for games. A game is granted at once, whatever else holds the GPU, and never stops running jobs; while it runs, other requests wait as behind an exclusive lease.
 - `gpu-decode -- cmd` for NVDEC decoding (below). NVENC encoding (`*_nvenc`), CUDA filters (`*_cuda`, `*_npp`), other CUDA compute, rendering and models need `gpu-run`.
 - Ordinary browsers and compositors need no reservation. Inside a lease (`GPU_LEASE_ID` set), run commands directly; never nest a reservation.
 
@@ -26,7 +26,7 @@ description: Reserve the shared GPU for model loading, inference, GPU rendering,
 - Decode on NVDEC by default for frame extraction, analysis, thumbnails and montages: `gpu-decode -- ffmpeg -hwaccel cuda -threads 2 -i in.mp4 ...`, or a `*_cuvid` decoder with `-resize WxH` to scale on the decoder. Add `-hwaccel_output_format cuda` only when frames stay on the GPU. Other scaling and filters run on the CPU.
 - In Python, run the script under `gpu-decode` and open videos with PyAV's `av.open(path, hwaccel=av.codec.hwaccel.HWAccel(device_type="cuda"))`, which the sandbox's `python3` has, or another NVDEC reader.
 - `gpu-decode` registers a 1.5 GiB lease per decoder, for one decoder or `--sessions 2`, and runs directly inside an existing lease. Run at most one per agent.
-- It exits 75 when the GPU stays unavailable for `--timeout` seconds (default 120), when a game preempts it, when the scheduler can't attribute VRAM to it, or when its decoders exceed the budget (8K or long-GOP 4K streams can). Then decode on the CPU.
+- It exits 75 when the GPU stays unavailable for `--timeout` seconds (default 120), when the scheduler can't attribute VRAM to it, or when its decoders exceed the budget (8K or long-GOP 4K streams can). Then decode on the CPU.
 - The budget is enforced by detection, not a hard ceiling: VRAM is sampled every 2 seconds, and an over-budget decoder gets SIGTERM, then SIGKILL 10 seconds later.
 - Disposable `sandbox-runner` siblings have no telemetry socket, so `gpu-decode` there always exits 75.
 - CPU fallback: `nice -n 19 ffmpeg -threads 2 ...`, at most two at once per agent, with Python decoders likewise limited to two threads.
