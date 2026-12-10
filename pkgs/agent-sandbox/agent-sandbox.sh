@@ -332,16 +332,28 @@ configure_claude() {
     sandbox_mount_point "$HOME/.claude/$name"
     mounts+=(--volume "$HOME/.claude/$name:$HOME/.claude/$name")
   done
-  # Host Claude loads the auto-memory and resumes the transcripts kept here for Tohru and Chad.
-  local home project
-  for home in "${protected_homes[@]}"; do
+  # Host Claude loads the auto-memory and resumes the transcripts kept here for Tohru and Chad,
+  # and for the human's sessions in ~ and the nix repository, which sandboxes can't write
+  # either. Sandbox sessions there get a copy of their own instead.
+  local home project own
+  for home in "${protected_homes[@]}" "$HOME" "$nix_repo"; do
     project=$HOME/.claude/projects/${home//[^a-zA-Z0-9]/-}
     if [[ -e $project || -L $project ]] && ! plain_dir "$project"; then
       echo "agent-sandbox: refusing to start: $project is not a plain directory" >&2
       exit 2
     fi
     mkdir -p "$project"
-    mounts+=(--volume "$project:$project:ro")
+    if [[ $home == "$HOME" || $home == "$nix_repo" ]]; then
+      own=$data/claude-projects/${project##*/}
+      mkdir -p "$data/claude-projects"
+      if mkdir "$own" 2>/dev/null && [[ -d $project/memory ]]; then
+        mkdir "$own/memory"
+        find "$project/memory" -maxdepth 1 -type f -name '*.md' -exec cp -t "$own/memory" {} +
+      fi
+      mounts+=(--volume "$own:$project")
+    else
+      mounts+=(--volume "$project:$project:ro")
+    fi
   done
 
   if [[ -d $HOME/.claude/plugins/data ]]; then
