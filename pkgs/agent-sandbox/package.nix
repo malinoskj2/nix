@@ -1256,6 +1256,7 @@ symlinkJoin {
           cp ${./claude-credentials.sh} claude-credentials.sh
           cp ${./mount-point.mjs} mount-point.mjs
           cp ${./egress.sh} egress.sh
+          cp ${./steam-workspace.sh} steam-workspace.sh
           cp ${./test-launcher-opencode.py} test-launcher-opencode.py
           cp ${./test-launcher-antigravity-store.py} test-launcher-antigravity-store.py
           python3 -B test-launcher-opencode.py -v

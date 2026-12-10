@@ -37,7 +37,7 @@ fi
 
 # shellcheck source=/dev/null
 source "$AGENT_SANDBOX_STEAM_WORKSPACE_LIB"
-if [[ $bot_status != 0 && ($agent == claude || $agent == codex) ]] &&
+if [[ $bot_status != 0 && $agent != opencode ]] &&
   workspace=$(approved_steam_workspace); then
   if [[ $steam != 1 ]]; then
     launcher_args+=(--steam-workspace "$workspace")

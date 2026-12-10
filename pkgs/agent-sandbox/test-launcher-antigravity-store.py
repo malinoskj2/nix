@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 import importlib.util
 from pathlib import Path
+from socket import AF_UNIX, create_server
 import subprocess
 import unittest
 
@@ -52,6 +53,27 @@ class LauncherAntigravityStore(launcher.LauncherOpenCode):
         self.launched("--antigravity")
         self.assertTrue((self.store / "brain").is_dir())
         self.assertEqual((self.store / "settings.json").read_text(), '{"chat": 1}\n')
+
+    def test_steam_workspace_keeps_the_store_and_signs_in_from_its_private_home(self):
+        scheduler = self.root / "run/gpu-scheduler"
+        scheduler.mkdir()
+        telemetry = create_server(str(scheduler / "telemetry.sock"), family=AF_UNIX)
+        self.addCleanup(telemetry.close)
+        self.env["AGENT_SANDBOX_STEAM_WORKSPACE_LIB"] = str(launcher.HERE / "steam-workspace.sh")
+        config = self.home / ".config/agent-sandbox/steam-worktrees"
+        config.parent.mkdir(parents=True, exist_ok=True)
+        config.write_text(f"{self.home}\n")
+        argv, volumes = self.launched("--steam-workspace", str(self.home), "--antigravity")
+        private_home = Path(volumes[str(self.home)][0])
+        self.assertTrue(private_home.is_relative_to(self.home / ".local/share/agent-sandbox/steam-workspaces"))
+        self.assertIn("AGENT_SANDBOX_STEAM=1", argv)
+        self.assertIn("seccomp=unconfined", argv)
+        self.assertEqual(volumes.get(str(self.store)), (str(self.store), False))
+        self.assertEqual((private_home / ".gemini/antigravity-cli/antigravity-oauth-token").read_text(), "token\n")
+        self.assertEqual((self.store / "antigravity-oauth-token").read_text(), "token\n")
+        self.assertTrue((private_home / ".gemini/antigravity-cli/plugin_data").is_dir())
+        self.assertFalse((self.home / ".local/share/agent-sandbox/home/.gemini/antigravity-cli/plugin_data").exists())
+        self.assertIn("--dangerously-skip-permissions", argv)
 
     def test_other_agents_ignore_the_store(self):
         _, volumes = self.launched("--codex")

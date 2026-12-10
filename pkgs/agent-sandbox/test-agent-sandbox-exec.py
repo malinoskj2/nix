@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Check where agent-sandbox-exec and agent-sandbox-resume run an agent, without containers or Orca."""
 
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -142,7 +143,7 @@ class SandboxAliasTest(Harness):
         config.parent.mkdir(parents=True, exist_ok=True)
         config.write_text(f"{path}\n")
 
-    def test_steam_opt_in_matches_one_worktree_for_claude_and_codex(self):
+    def test_steam_opt_in_matches_one_worktree_for_claude_codex_and_antigravity(self):
         repo = git_init(self.home / "project")
         worktree = self.home / "steam test"
         subprocess.run(
@@ -165,16 +166,34 @@ class SandboxAliasTest(Harness):
         self.allow_steam(worktree)
         subdirectory = worktree / "game"
         subdirectory.mkdir()
-        for agent in ("claude", "codex"):
+        for agent, flag in (
+            ("claude", "claude"),
+            ("codex", "codex"),
+            ("antigravity", "antigravity"),
+            ("agy", "antigravity"),
+        ):
             with self.subTest(agent=agent):
                 selected = self.launch(subdirectory, agent)
                 default = self.launch(repo, agent)
                 self.assertEqual(selected.returncode, 0, selected.stderr)
                 self.assertEqual(default.returncode, 0, default.stderr)
                 self.assertTrue(
-                    selected.stdout.endswith(f" --steam-workspace {worktree} --{agent} --flag\n"), selected.stdout
+                    selected.stdout.endswith(f" --steam-workspace {worktree} --{flag} --flag\n"), selected.stdout
                 )
-                self.assertTrue(default.stdout.endswith(f" --{agent} --flag\n"), default.stdout)
+                self.assertTrue(default.stdout.endswith(f" --{flag} --flag\n"), default.stdout)
+                self.assertNotIn("--steam", default.stdout)
+        opencode = self.launch(subdirectory, "opencode")
+        self.assertEqual(opencode.returncode, 0, opencode.stderr)
+        self.assertTrue(opencode.stdout.endswith(" --opencode --flag\n"), opencode.stdout)
+
+    def test_bot_homes_never_take_steam_mode(self):
+        bot = self.bot("elma")
+        self.allow_steam(self.bots)
+        for agent in ("claude", "codex", "antigravity"):
+            with self.subTest(agent=agent):
+                launch = self.launch(bot, agent)
+                self.assertEqual(launch.returncode, 0, launch.stderr)
+                self.assertNotIn("--steam", launch.stdout)
 
     def test_git_cannot_authorize_a_steam_launch(self):
         approved = git_init(self.home / "approved")
@@ -404,6 +423,24 @@ class ResumeTest(Harness):
         result = self.resume(self.bots / "kanna/outside", "claude", "--resume", "abc")
         self.assertEqual(result.returncode, 2)
         self.assertEqual(result.stdout, "")
+
+    def test_steam_workspace_sessions_resume_in_the_sandbox(self):
+        repo = git_init(self.home / "game")
+        other = git_init(self.home / "other")
+        config = self.home / ".config/agent-sandbox/steam-worktrees"
+        config.parent.mkdir(parents=True, exist_ok=True)
+        config.write_text(f"{repo}\n")
+        key = hashlib.sha256(str(repo).encode()).hexdigest()
+        private = self.data_home / "agent-sandbox/steam-workspaces" / key / "home"
+        sessions = private / ".codex/sessions/2026/12/09"
+        sessions.mkdir(parents=True)
+        (sessions / "rollout-test-abc.jsonl").write_text("{}\n")
+        (private / ".gemini/antigravity-cli/brain/abc").mkdir(parents=True)
+        for agent, args in (("codex", ("resume", "abc")), ("antigravity", ("--conversation", "abc"))):
+            with self.subTest(agent=agent):
+                self.assertEqual(self.where(self.resume(repo, agent, *args))[:2], ("sandbox", str(repo)))
+                self.assertEqual(self.where(self.resume(other, agent, *args))[0], "host")
+                self.assertEqual(self.where(self.resume(repo, agent, *args[:-1], "other"))[0], "host")
 
     def test_other_folders_outside_git_resume_on_the_host(self):
         other = self.home / "other"

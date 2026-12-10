@@ -61,7 +61,7 @@ elif ! started_in_sandbox || ! git rev-parse --show-toplevel >/dev/null 2>&1; th
   # Steam workspaces keep their sandbox transcripts in their own home.
   # shellcheck source=/dev/null
   source "$AGENT_SANDBOX_STEAM_WORKSPACE_LIB"
-  if [[ $agent == codex ]] && workspace=$(approved_steam_workspace); then
+  if [[ $agent == codex || $agent == antigravity ]] && workspace=$(approved_steam_workspace); then
     sandbox_home=$(steam_state_dir "$workspace")/home
   else
     run_on_host "$@"

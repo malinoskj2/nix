@@ -62,8 +62,11 @@ orca orchestration worker-start --environment local --worktree current \
 ```
 
 Run the enrollment command from the worktree root. The allowlist contains
-one canonical directory per line. It applies to new Claude and Codex
-sandbox launches from that physical directory and its descendants. Remove the
+one canonical directory per line. It applies to new Claude, Codex and
+Antigravity sandbox launches from that physical directory and its descendants,
+including Antigravity chats, which keep their per-chat store and take their
+sign-in from the workspace's private home; OpenCode and bot homes keep the
+ordinary sandbox. Remove the
 path after the job so later launches use the ordinary sandbox. The shared Codex
 server used by `codex-image` keeps its ordinary settings.
 
