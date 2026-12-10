@@ -195,7 +195,7 @@ export class Sandboxes {
 
   async launch(request: Request, emit: Emit): Promise<SandboxLaunch> {
     const config = this.engine.config;
-    if (requested(request["steam"]) && config.noSteam) refuse("this host's sandboxes have no Steam support");
+    if (requested(request["steam"]) && config.noSteam) refuse("disposable sandboxes have no Steam support");
     if (requested(request["steam"]) && this.egress !== undefined) {
       refuse(
         "a sandbox behind the egress proxy can't start a Steam sandbox, which would have no proxy; ask the human to start one with sandbox --steam",

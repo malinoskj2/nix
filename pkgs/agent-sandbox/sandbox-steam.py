@@ -11,6 +11,7 @@ import vdf
 LOGIN_USERS = Path.home() / ".local/share/Steam/config/loginusers.vdf"
 TMP = Path("/tmp")
 PROC = Path("/proc")
+PROXY_VARIABLES = {"http_proxy", "https_proxy", "all_proxy", "no_proxy"}
 
 
 def log(message: str) -> None:
@@ -76,8 +77,8 @@ def main() -> None:
     if seccomp_filtered():
         log(
             "this sandbox runs Docker's default seccomp profile, which refuses the user namespaces "
-            "Steam's bubblewrap needs; ask the host owner to allowlist this Orca worktree "
-            "or start a Steam sandbox with `sandbox --steam <agent>`"
+            "Steam's bubblewrap needs; only sandboxes the host launcher starts run Steam, not "
+            "disposable siblings or the work VM's"
         )
         sys.exit(1)
     # Without an explicit DISPLAY, the client that Steam's bootstrap restarts after its first update
@@ -113,10 +114,12 @@ def main() -> None:
                 f"on this sandbox's Orca tab, or a VNC client at {url}, with Remember me checked, then restart it with `sandbox-steam -shutdown` and sandbox-steam to go offline"
             )
 
+    # Steam honours proxy settings only partly, and the sandbox's own bridge reaches its servers directly.
+    env = {name: value for name, value in os.environ.items() if name.lower() not in PROXY_VARIABLES}
     os.execvpe(
         "nix",
         ["nix", "run", "--impure", "nixpkgs#steam", "--", *args],
-        {**os.environ, "DISPLAY": display, "NIXPKGS_ALLOW_UNFREE": "1"},
+        {**env, "DISPLAY": display, "NIXPKGS_ALLOW_UNFREE": "1"},
     )
 
 

@@ -8,8 +8,11 @@ requests for the hosts they are bound to, so a sandbox can use a credential
 without ever holding it. Pushes to GitHub go through a separate push gateway
 that holds a GitHub App key.
 
-`home` enables it. Without the option the launcher keeps Docker's default
-bridge and published ports, as before.
+`home` enables it, but every sandbox the launcher starts there runs Steam, which
+keeps a direct route out ([Steam sandboxes](#steam-sandboxes)); the internal
+network described below holds the work VM's sandboxes, `sandbox-runner`'s
+disposable siblings and the Codex image server. Without the option the launcher
+keeps Docker's default bridge and published ports, as before.
 
 ## How it works
 
@@ -86,8 +89,7 @@ bridge and published ports, as before.
 - **Media galleries.** `media-gallery` trusts the host hub's `hub.json` while
   the hub keeps refreshing it, instead of probing the hub's LAN address.
 - **Disposable sandboxes** from `sandbox-runner` get the same network, their
-  own gate socket and their own ingress forwarders. A sandbox behind the
-  proxy can't start a `--steam` sibling.
+  own gate socket and their own ingress forwarders, and never run Steam.
 - **The Codex image server** that `codex-image` uses runs on the same network
   behind its own gate socket. Its turns default to read-only without
   approvals; a client connecting to its socket could ask for more, which
@@ -295,10 +297,22 @@ secret, so a compromised proxy could read the other services' secrets too.
 
 ## Steam sandboxes
 
-`sandbox --steam` keeps Docker's default bridge, because Steam's client
-honours proxy settings only partly. The launcher says so on stderr, and the
-gate logs an `exception` record. Traffic from a Steam sandbox is neither
-logged nor filtered.
+Every sandbox the launcher starts on `home` runs Steam, whose client honours
+proxy settings only partly, so each gets a Docker bridge of its own with direct
+egress, inter-container traffic off, and Docker's published ports instead of
+ingress forwarders. It still registers with the gate, so it gets its proxy
+socket and certificates, the same proxy variables, the push gateway and a bot's
+mail, vault and GitHub sockets, with `AGENT_SANDBOX_EGRESS=direct`. Tools that
+honour the variables keep going through the proxy, which logs them, adds bound
+credentials and lets them reach other sandboxes' preview URLs, the gallery hub
+and the LAN. Anything that ignores them, Steam among them (`sandbox-steam`
+starts it without the variables), goes out directly, neither logged nor
+filtered, so an enforced allowlist only binds well-behaved clients. A Steam
+sandbox's direct connections to the host's preview ports are dropped by
+`home`'s forward filter, as for any container; it reaches them through the
+proxy. It isn't on the internal network, so it reaches disposable siblings by
+their preview URLs rather than their addresses. Each bridge takes a `/24` from
+the `172.16.0.0/12` pool `home` gives Docker.
 
 ## Push gateway
 
@@ -400,4 +414,5 @@ network they started with until they restart; remove it afterwards with
   reflective; see [Credential injection](#credential-injection).
 - **Log mode.** Until the allowlist is enforced, every public address is
   reachable, and the log only records it.
-- **Steam sandboxes**, which keep the bridge.
+- **Steam sandboxes**, which have their own route out: on `home`, every
+  sandbox an agent runs in.

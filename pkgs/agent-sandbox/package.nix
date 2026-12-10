@@ -453,36 +453,42 @@ let
   prepareOrcaHooks = pythonScript "agent-sandbox-prepare-orca-hooks" python3 ./prepare-orca-hooks.py;
 
   egressProxy = "http://127.0.0.1:3128";
-  egressEnv = writeText "agent-sandbox-egress.env" (
-    lib.concatStrings (
-      lib.mapAttrsToList (name: value: "${name}=${value}\n") (
-        lib.genAttrs [ "HTTP_PROXY" "HTTPS_PROXY" "ALL_PROXY" "http_proxy" "https_proxy" "all_proxy" ] (
-          _: egressProxy
+  # AGENT_SANDBOX_EGRESS is 1 on the internal network, where the proxy is the only way out, and
+  # direct on a Steam sandbox's own bridge.
+  egressEnvFile =
+    name: mode:
+    writeText name (
+      lib.concatStrings (
+        lib.mapAttrsToList (name: value: "${name}=${value}\n") (
+          lib.genAttrs [ "HTTP_PROXY" "HTTPS_PROXY" "ALL_PROXY" "http_proxy" "https_proxy" "all_proxy" ] (
+            _: egressProxy
+          )
+          # Docker's bridge pool: siblings and stacks are reached directly on their internal networks.
+          // lib.genAttrs [ "NO_PROXY" "no_proxy" ] (_: "localhost,127.0.0.1,::1,172.16.0.0/12")
+          # Tools differ in which variable they read, and NIX_SSL_CERT_FILE overrides SSL_CERT_FILE.
+          // lib.genAttrs [
+            "SSL_CERT_FILE"
+            "NIX_SSL_CERT_FILE"
+            "CURL_CA_BUNDLE"
+            "REQUESTS_CA_BUNDLE"
+            "GIT_SSL_CAINFO"
+            "CARGO_HTTP_CAINFO"
+            "PIP_CERT"
+            "CODEX_CA_CERTIFICATE"
+          ] (_: "/run/agent-egress/ca-bundle.crt")
+          // {
+            NODE_EXTRA_CA_CERTS = "/run/agent-egress/ca.pem";
+            NODE_USE_ENV_PROXY = "1";
+            AGENT_SANDBOX_EGRESS = mode;
+            AGENT_PUSH_SOCKET = "/run/agent-push/push.sock";
+            AGENT_MAIL_SOCKET = "/run/agent-mail/mail.sock";
+            AGENT_GITHUB_SOCKET = "/run/agent-github/gh.sock";
+          }
         )
-        # Docker's bridge pool: siblings and stacks are reached directly on their internal networks.
-        // lib.genAttrs [ "NO_PROXY" "no_proxy" ] (_: "localhost,127.0.0.1,::1,172.16.0.0/12")
-        # Tools differ in which variable they read, and NIX_SSL_CERT_FILE overrides SSL_CERT_FILE.
-        // lib.genAttrs [
-          "SSL_CERT_FILE"
-          "NIX_SSL_CERT_FILE"
-          "CURL_CA_BUNDLE"
-          "REQUESTS_CA_BUNDLE"
-          "GIT_SSL_CAINFO"
-          "CARGO_HTTP_CAINFO"
-          "PIP_CERT"
-          "CODEX_CA_CERTIFICATE"
-        ] (_: "/run/agent-egress/ca-bundle.crt")
-        // {
-          NODE_EXTRA_CA_CERTS = "/run/agent-egress/ca.pem";
-          NODE_USE_ENV_PROXY = "1";
-          AGENT_SANDBOX_EGRESS = "1";
-          AGENT_PUSH_SOCKET = "/run/agent-push/push.sock";
-          AGENT_MAIL_SOCKET = "/run/agent-mail/mail.sock";
-          AGENT_GITHUB_SOCKET = "/run/agent-github/gh.sock";
-        }
       )
-    )
-  );
+    );
+  egressEnv = egressEnvFile "agent-sandbox-egress.env" "1";
+  egressDirectEnv = egressEnvFile "agent-sandbox-egress-direct.env" "direct";
 
   runner = writeShellScriptBin "agent-sandbox-runner" ''
     export PATH=${
@@ -844,7 +850,8 @@ let
   caBundle = "${cacert}/etc/ssl/certs/ca-bundle.crt";
 
   # Docker's own default profile, from the engine the host runs, with the additions that tools in
-  # the image were shown to need. Only Steam sandboxes run without seccomp.
+  # the image were shown to need. The work variant's sandboxes and disposable siblings run it;
+  # Steam sandboxes run without seccomp.
   seccompProfile = runCommand "agent-sandbox-seccomp.json" { nativeBuildInputs = [ jq ]; } ''
     jq --slurpfile additions ${./seccomp-additions.json} '.syscalls += $additions[0]' \
       ${docker.moby-src}/vendor/github.com/moby/profiles/seccomp/default.json >$out
@@ -994,6 +1001,7 @@ let
       openssh
       procps
       socat
+      sqlite
       systemd
       util-linux
     ]
@@ -1003,6 +1011,7 @@ let
       AGENT_SANDBOX_DEV_BIN = lib.getExe dev-bin;
       AGENT_SANDBOX_EGRESS_LIB = "${./egress.sh}";
       AGENT_SANDBOX_EGRESS_ENV = egressEnv;
+      AGENT_SANDBOX_EGRESS_DIRECT_ENV = egressDirectEnv;
       AGENT_SANDBOX_EMPTY_DIR = "${emptyDirectory}";
       # The PATH an agent with an Orca hook bridge runs with: the curl shim leads,
       # so hook URLs route through the private relay socket.
@@ -1141,6 +1150,7 @@ symlinkJoin {
               pnpm
               procps
               python3
+              socat
               util-linux
             ];
           }
@@ -1249,6 +1259,7 @@ symlinkJoin {
             jq
             nodejs
             python3
+            sqlite
             util-linux
           ];
         }

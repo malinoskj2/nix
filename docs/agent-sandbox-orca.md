@@ -46,71 +46,69 @@ claude` (or `sandbox --display claude`) brings up sway and the nested Hyprland
 at startup; otherwise agents start them with `sandbox-display up` when a task
 needs one.
 
-## Start a Steam worker
+## Steam
 
-On the Linux execution host, open a host terminal in the existing Orca
-worktree you want to use. Add that worktree's absolute Git root to the host
-allowlist and start a worker there.
-
-```sh
-steam_config="${XDG_CONFIG_HOME:-$HOME/.config}/agent-sandbox"
-mkdir -p "$steam_config"
-pwd -P >> "$steam_config/steam-worktrees"
-orca orchestration worker-start --environment local --worktree current \
-  --agent codex --model gpt-6-luna \
-  --spec "Check Steam and Proton in this sandbox without launching a game."
-```
-
-Run the enrollment command from the worktree root. The allowlist contains
-one canonical directory per line. It applies to new Claude, Codex and
-Antigravity sandbox launches from that physical directory and its descendants,
-including Antigravity chats, which keep their per-chat store and take their
-sign-in from the workspace's private home; OpenCode and bot homes keep the
-ordinary sandbox. Remove the
-path after the job so later launches use the ordinary sandbox. The shared Codex
-server used by `codex-image` keeps its ordinary settings.
+Every sandbox the launcher starts on `home` runs Steam: Orca workers, chats,
+bot homes and `sandbox <agent>` alike, for Claude, Codex, Antigravity and
+OpenCode. `--steam` and `AGENT_SANDBOX_STEAM=1` are still accepted and change
+nothing. The work VM's sandboxes and `sandbox-runner`'s disposable siblings
+don't run Steam.
 
 Steam mode permits unprivileged user namespaces by disabling Docker seccomp and
-system path masking. Each Steam launch gets a dedicated Docker bridge with
-direct network access and host-loopback VNC ports. It can connect to internet
-and LAN destinations reachable from the bridge over TCP or UDP, subject to
-host firewall rules. Its connections bypass the agent proxy's filtering and
-audit. The container drops all capabilities, uses `no-new-privileges`, and
-keeps its own PID and mount namespaces. Disposable siblings use ordinary
-sandbox mode.
+system path masking. Each launch gets a dedicated Docker bridge with direct
+network access and host-loopback VNC ports. It can connect to internet and LAN
+destinations reachable from the bridge over TCP or UDP, subject to host firewall
+rules, and those connections bypass the agent proxy's filtering and audit. The
+proxy, push gateway and bots' broker sockets are still there for the tools that
+use them ([Agent sandbox egress](agent-egress.md#steam-sandboxes)). The
+container drops all capabilities, uses `no-new-privileges`, and keeps its own
+PID and mount namespaces.
 
 Install the game, Proton Hotfix, and Proton Experimental in host Steam first.
 The launcher seeds empty sandbox Proton and runtime directories from installed
-host tools. A Steam sandbox mounts the host's game library,
-`steamapps/common`, read-write, and its Workshop content, `steamapps/workshop`,
-too when it exists, so a worker can install or swap a game's mods itself. Its
-changes reach the games host Steam runs, executables included, so enroll only
-worktrees whose work you would also run on the host. Ordinary sandboxes run no
-Steam and only need to read game files, so they keep the library read-only.
-Each Steam worktree has a private sandbox home and tool copies, mounted over
-the library's Proton, Steam Linux Runtime and Steamworks Shared folders. Its
-Steam client, login, app manifests and compatibility prefixes persist only in
-that worktree's private state. Since the manifests are private, update or
-verify games and install new Proton versions in host Steam, not in the
-sandbox client.
+host tools. Every sandbox mounts the host's game library, `steamapps/common`,
+read-write, and its Workshop content, `steamapps/workshop`, too when it exists,
+so an agent can install or swap a game's mods itself. Its changes reach the
+games host Steam runs, executables included. The sandbox's own copies of the
+library's Proton, Steam Linux Runtime and Steamworks Shared folders are mounted
+over the originals. The Steam client, login, app manifests and compatibility
+prefixes live in the shared sandbox home, so a login saved there is open to
+every sandboxed agent, and the tool copies in
+`~/.local/share/agent-sandbox/steam-workspaces/shared/tools`. Since the
+manifests are private, update or verify games and install new Proton versions
+in host Steam, not in the sandbox client. Run one sandbox Steam client at a
+time: sandboxes sharing the home don't see each other's.
 Proton Hotfix in the sandbox gets
 `PROTON_HIDE_NVIDIA_GPU=1` and `PROTON_DISABLE_NVAPI=1` in `user_settings.py` for
 Gears of War: E-Day. Select Proton Hotfix under the game's **Compatibility**
-settings in the sandbox client. Each workspace can run one Steam sandbox at
-a time.
+settings in the sandbox client.
 
-Inside the worker, run `sandbox-display up` and
+The worktrees listed in `~/.config/agent-sandbox/steam-worktrees`, one
+canonical directory per line, are the ones enrolled while Steam was opt-in.
+Every agent launched from one of them or below it (bot homes aside) keeps that
+worktree's private home and tool copies in
+`steam-workspaces/<hash>`, with its Steam login, prefixes, caches, pnpm store
+and agent sessions, and only one sandbox at a time runs there. The first
+OpenCode launch in one copies OpenCode's sessions from the shared home, where
+OpenCode ran before. Antigravity chats there keep their per-chat store and take
+their sign-in from the private home. New worktrees don't need listing; removing
+a line moves that worktree to the shared home and leaves its private state in
+place.
+
+Inside a sandbox, run `sandbox-display up` and
 `swaymsg exec -- sandbox-steam`. If Steam asks for a login, right-click the
-worker's tab, choose **Open display** ([Sandbox displays](#sandbox-displays))
+agent's tab, choose **Open display** ([Sandbox displays](#sandbox-displays))
 and sign in with **Remember me** checked.
-Quit with `sandbox-steam -shutdown` after saving the login. Do this once per
-Steam worktree. Later launches in that worktree use offline mode by default.
-`sandbox-steam` sets `DISPLAY` to sway's Xwayland itself. For each game,
+Quit with `sandbox-steam -shutdown` after saving the login. Later launches use
+offline mode by default.
+`sandbox-steam` sets `DISPLAY` to sway's Xwayland itself, and starts Steam
+without the proxy variables. For each game,
 set its Steam launch options to
 `sandbox-steam-game --name "Game name" -- %command%` before launching it. It
 runs `gpu-game` with `LD_PRELOAD` cleared, since Steam's overlay library fails
-to load there; it is a static binary, so the preload doesn't reach it either. Steam mode requires the host's
-`gpu-scheduler-telemetry.socket`.
+to load there; it is a static binary, so the preload doesn't reach it either.
+`gpu-game` needs the host's `gpu-scheduler-telemetry.socket`; the launcher
+warns when it isn't running.
 
 ## Sandbox lifetime
 
@@ -133,7 +131,7 @@ directory, sccache, the Unreal shader cache and the package managers' download
 caches (Cargo's `registry/cache` and `git/db`, npm's `_cacache` and pnpm's
 metadata without `dlx`), and empties the sandboxes' `/tmp` root. Each download
 cache then loses entries older than 30 days and, past 10 GiB, its oldest
-entries; a Cargo Git database goes whole. Steam workspaces keep their own
+entries; a Cargo Git database goes whole. Listed Steam worktrees keep their own
 caches, and pnpm store, in their private homes. It refuses while a sandbox is running, apart from the shared Codex
 server, which it stops. The `agent-sandbox-clean` user timer runs it hourly
 once a week has passed since the last clean, so it lands at the first idle

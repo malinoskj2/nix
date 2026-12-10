@@ -49,6 +49,12 @@ for kind in network volume; do
     docker "$kind" rm "${owned[@]}" >/dev/null || true
   fi
 done
+# Each sandbox's own bridge, which a launcher that died hard leaves behind.
+ids=$(docker network ls -q --filter label=agent-sandbox.steam)
+if [[ -n $ids ]]; then
+  mapfile -t networks <<<"$ids"
+  docker network rm "${networks[@]}" >/dev/null || true
+fi
 pkill -f -- "--state-dir $data/runner/" || true
 # Ingress forwarders on the host ports, left by a launcher or runner that died hard; the egress
 # gate drops their registrations once the launcher's pid is gone.
