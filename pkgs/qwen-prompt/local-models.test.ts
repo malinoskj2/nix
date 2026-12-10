@@ -321,6 +321,7 @@ test('a root TUI --model becomes the startup model in a private server config', 
   const model = `local/${modelFixtures.dense.regular[0]}`
   for (const [args, rest] of [
     [['--model', model, '--prompt', '-m'], ['--standalone', '--prompt', '-m']],
+    [['-m', model, '-p', 'run'], ['--standalone', '-p', 'run']],
     [[`--model=${model}`, '--session', 'ses_1'], ['--standalone', '--session', 'ses_1']],
     [['-cm', model, '.'], ['--standalone', '-c', '.']],
   ] as const) {

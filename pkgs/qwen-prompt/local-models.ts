@@ -99,7 +99,7 @@ const SUBCOMMANDS = new Set([
   'acp', 'api', 'auth', 'debug', 'mcp', 'mini', 'models', 'plugin', 'run', 'serve', 'service', 'session',
   'stats', 'uninstall', 'update', 'upgrade', 'web',
 ])
-const ROOT_VALUE_FLAGS = new Set(['--server', '--session', '-s', '--prompt', '--log-level', '--completions'])
+const ROOT_VALUE_FLAGS = new Set(['--server', '--session', '-s', '--prompt', '-p', '--log-level', '--completions'])
 
 // OpenCode 2's root TUI has no --model; its model comes from the config a private server reads.
 export function rootModelOption(argv: readonly string[]): { argv: string[]; model: string } | undefined {
