@@ -16,15 +16,15 @@
 }:
 let
   engine = basalt.overrideAttrs {
-    version = "0.7.1";
+    version = "0.7.2";
     src = fetchFromGitHub {
       owner = "jesdga95";
       repo = "basalt";
-      tag = "v0.7.1";
-      hash = "sha256-+lSzSqlpun/BgdnV71UemH3FIuXPqOOlPs4TZtVDpps=";
+      tag = "v0.7.2";
+      hash = "sha256-XL+FJri0ESYZNHGE+plkNxU4AdAB1q+jVQsAbRKDewY=";
     };
     installCheckPhase = ''
-      $out/bin/basalt --version | grep -Fx v0.7.1
+      $out/bin/basalt --version | grep -Fx v0.7.2
     '';
   };
   source = lib.fileset.toSource {

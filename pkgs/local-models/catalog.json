@@ -11071,7 +11071,7 @@
       "store": "media",
       "dependencies": [],
       "compatibility": "unverified",
-      "loader": "Basalt 0.7.1 qwen4exp; local-models run leases this single pack for the RAM and direct-I/O aliases; no conversion or adapter is applied",
+      "loader": "Basalt 0.7.2 qwen4exp; local-models run leases this single pack for the RAM and direct-I/O aliases; no conversion or adapter is applied",
       "files": [
         {
           "repository": "Shockem/Qwen4-35B-A3B-Uncensored-NVFP4-Basalt",

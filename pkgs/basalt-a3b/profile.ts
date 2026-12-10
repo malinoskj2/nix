@@ -40,7 +40,7 @@ export function engineConfig(root: string, alias: Alias, port: number): object {
     version: 2,
     models: [{
       model: join(root, PACK_ALIAS, PACK_FILE), alias, gpu: '0',
-      'max-context': 262144, kv: 'int8', vision: 'dynamic',
+      'max-context': 262144, 'max-running': 1, kv: 'int8', vision: 'dynamic',
       'ple-io': alias === PACK_ALIAS ? 'ram' : 'direct',
     }],
     engine: { drafter: 'dflash2', 'resident-budget-gib': 2, 'vram-reserve-mib': RESERVE_MIB },
