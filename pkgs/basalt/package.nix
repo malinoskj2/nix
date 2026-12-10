@@ -110,6 +110,12 @@ cudaPackages.backendStdenv.mkDerivation (finalAttrs: {
         [ "$(fingerprint changed)" != "$before" ] || { echo "$changed did not change the fingerprint" >&2; exit 1; }
         rm -rf changed
       done
+      if [ ${finalAttrs.pname}-${finalAttrs.version} = basalt-0.6.2-unstable-2026-12-05 ]; then
+        [ "$(cat ${finalAttrs.passthru.packIdentity})" = basalt-0.6.2-unstable-2026-12-05 ] || {
+          echo "the existing pack's identity changed; it would be converted again" >&2
+          exit 1
+        }
+      fi
       touch "$out"
     '';
   };
