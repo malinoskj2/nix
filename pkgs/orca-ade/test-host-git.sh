@@ -548,3 +548,76 @@ guarded -C "$HOME/projects/new" remote add -f app "file://$app"
 git -C "$HOME/projects/new" rev-parse --verify --quiet refs/remotes/app/main >/dev/null
 unset ORCA_HOST_GIT_PROTOCOLS
 check layout
+
+# A sandbox can plant a symlink or a symbolic ref in its writable parts of a repository it shares
+# after the launcher checked them. Orca's Git neither follows the symlink nor moves, through the
+# ref, a branch sandboxes can't.
+nix=$HOME/nix
+nixwt=$HOME/orca/workspaces/nix/w
+heads=$nix/.git/refs/heads
+git init --quiet "$nix"
+git -C "$nix" commit --quiet --allow-empty -m base
+git -C "$nix" branch malinoskj2/packed
+git -C "$nix" branch keep
+git -C "$nix" pack-refs --all
+git -C "$nix" worktree add --quiet -b malinoskj2/w "$nixwt"
+git -C "$nix" commit --quiet --allow-empty -m loose
+main=$(git -C "$nix" rev-parse main)
+keep=$(git -C "$nix" rev-parse keep)
+export ORCA_HOST_GIT_SANDBOX_REPOS=$root/absent:$nix
+intact() {
+  [[ $(git -C "$nix" rev-parse main) == "$main" && $(git -C "$nix" rev-parse keep) == "$keep" ]] || {
+    echo "$1 moved a branch sandboxes can't write" >&2
+    exit 1
+  }
+}
+echo 'ref: refs/heads/main' >"$heads/malinoskj2/w"
+git -C "$nixwt" commit --quiet --allow-empty -m plain
+[[ $(git -C "$nix" rev-parse main) != "$main" ]]
+git -C "$nix" update-ref refs/heads/main "$main"
+if guarded -C "$nixwt" commit --quiet --allow-empty -m redirected 2>/dev/null; then exit 1; fi
+intact 'a commit through a symbolic branch'
+git -C "$nix" config hook.orca-sandbox-refs.enabled false
+git -C "$nix" config hook.orca-sandbox-refs.command true
+if guarded -C "$nixwt" -c core.hooksPath=/dev/null commit --quiet --allow-empty -m redirected 2>/dev/null; then exit 1; fi
+intact 'a commit with the guard switched off'
+if guarded -C "$nixwt" reset --quiet --hard HEAD~1 2>/dev/null; then exit 1; fi
+intact 'a reset through a symbolic branch'
+git -C "$nix" update-ref --no-deref refs/heads/malinoskj2/w "$main"
+for target in refs/heads/keep main-worktree/HEAD; do
+  echo "ref: $target" >"$nix/.git/worktrees/w/HEAD"
+  if guarded -C "$nixwt" commit --quiet --allow-empty -m redirected 2>/dev/null; then exit 1; fi
+  intact "a commit through HEAD -> $target"
+done
+echo 'ref: refs/heads/malinoskj2/w' >"$nix/.git/worktrees/w/HEAD"
+# Packing prunes every loose ref it packs, so plain Git deletes a ref-shaped file a symlinked
+# prefix leads to.
+victim=$nix/.git/info/victim
+echo "$main" >"$victim"
+ln -s ../../../info "$heads/malinoskj2/up"
+git -C "$nixwt" pack-refs --all --prune
+[[ ! -e $victim ]]
+git -C "$nix" update-ref -d refs/heads/malinoskj2/up/victim 2>/dev/null || true
+echo "$main" >"$victim"
+for dir in "$nix" "$nixwt"; do
+  guarded -C "$dir" pack-refs --all --prune 2>/dev/null || true
+  [[ -f $victim ]] || {
+    echo "pack-refs in $dir pruned through a symlinked prefix" >&2
+    exit 1
+  }
+  intact "pack-refs in $dir"
+done
+if guarded -C "$nix" branch -D malinoskj2/up/victim 2>/dev/null; then exit 1; fi
+if guarded -C "$nixwt" update-ref malinoskj2/up/victim "$keep" 2>/dev/null; then exit 1; fi
+[[ $(<"$victim") == "$main" ]]
+rm "$heads/malinoskj2/up"
+# What Orca does there still works.
+guarded -C "$nixwt" commit --quiet --allow-empty -m own
+[[ $(git -C "$nix" rev-parse malinoskj2/w) != "$main" ]]
+guarded -C "$nixwt" update-ref refs/orca/checkpoints/t HEAD
+guarded -C "$nixwt" pack-refs --all --prune
+guarded -C "$nix" branch -D malinoskj2/packed >/dev/null
+guarded -C "$nix" update-ref --no-deref refs/heads/main "$(git -C "$nix" rev-parse main~1)" "$main"
+guarded -C "$nix" worktree remove --force -- "$nixwt"
+[[ ! -e $nixwt ]]
+unset ORCA_HOST_GIT_SANDBOX_REPOS

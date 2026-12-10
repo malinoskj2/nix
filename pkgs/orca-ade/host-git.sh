@@ -12,6 +12,9 @@ real=$(type -P "${ORCA_HOST_GIT_REAL:-@git@}") || {
   exit 127
 }
 bwrap=${ORCA_HOST_GIT_BWRAP:-@bwrap@}
+mount=@mount@
+setpriv=@setpriv@
+refguard=@refguard@
 pre_push_dir=@prepush@
 
 fail() {
@@ -199,6 +202,43 @@ expose() {
   binds+=(--bind-fd "$fd" "$path")
 }
 
+# Sandboxes write only parts of these repositories' Git directories (agent-sandbox's
+# nix_repo_mounts), and can plant a symlink or a symbolic ref there at any time. Git would follow
+# such a symlink to anything else the jail can write, and such a ref to a branch sandboxes can't
+# move. So in the jail symlinks there lead nowhere, and in a sandbox's worktree no ref changes
+# outside what sandboxes can write.
+sandbox_repo() {
+  local common=$1 gitdir=$2 repo list dir dirs=()
+  IFS=: read -ra list <<<"${ORCA_HOST_GIT_SANDBOX_REPOS:-}"
+  for repo in "${list[@]}"; do
+    [[ -n $repo && $common == "$(physical "$repo")/.git" ]] || continue
+    # Their parents are read-only to sandboxes, so none of these can become a symlink.
+    for dir in "$common"/{objects,logs,worktrees,refs/remotes,refs/tags} "$common"/refs/heads/*/; do
+      dir=${dir%/}
+      [[ -d $dir && ! -L $dir ]] && dirs+=("$dir")
+    done
+    # Root in the jail's own user namespace only to mount; Git runs without capabilities.
+    args+=(--uid 0 --gid 0 --cap-add CAP_SYS_ADMIN --cap-add CAP_SETPCAP)
+    start=("$BASH" -c "$nosymfollow" orca-host-git "$mount" "$setpriv" "${#dirs[@]}" "${dirs[@]}" "$real")
+    if [[ $gitdir != "$common" ]]; then
+      overrides+=(-c hook.orca-sandbox-refs.event=reference-transaction
+        -c "hook.orca-sandbox-refs.command=$refguard" -c hook.orca-sandbox-refs.enabled=true)
+    fi
+    return 0
+  done
+}
+
+# shellcheck disable=SC2016
+nosymfollow='
+mount=$1 setpriv=$2 count=$3
+shift 3
+for dir in "${@:1:count}"; do
+  "$mount" --no-mtab --bind "$dir" "$dir" &&
+    "$mount" --no-mtab -o remount,bind,nosymfollow "$dir" || exit 128
+done
+shift "$count"
+exec "$setpriv" --bounding-set=-all --inh-caps=-all --no-new-privs -- "$@"'
+
 # Anything that can run a filter, diff driver, merge driver or hook runs here: no network, no home
 # directory, /run or /tmp, and only the repository writable. Its programs then reach nothing a
 # sandbox can't already reach.
@@ -268,7 +308,9 @@ jail() {
     [[ -v $name ]] && args+=(--setenv "$name" "${!name}")
   done
   args+=(--setenv GIT_ALLOW_PROTOCOL file)
-  exec "${args[@]}" "$real" --no-pager "${globals[@]}" "${overrides[@]}" "$@"
+  local start=("$real")
+  [[ -n $common ]] && sandbox_repo "$common" "$gitdir"
+  exec "${args[@]}" "${start[@]}" --no-pager "${globals[@]}" "${overrides[@]}" "$@"
 }
 
 # Repository config can't add or change a pre-push hook: the trusted ones run from a fixed hooks

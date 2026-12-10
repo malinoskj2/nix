@@ -443,6 +443,22 @@ config only.
   path that is or contains the home directory or Tohru's home. Each directory
   is opened and checked once, then bound by its descriptor, so swapping a
   path for a symlink afterwards changes nothing.
+- **Repositories sandboxes share.** On hosts with the agent sandbox, `~/nix`
+  is named in `ORCA_HOST_GIT_SANDBOX_REPOS` (the package's `sandboxRepos`).
+  Sandboxes write only part of its Git directory, and can plant a symlink or
+  a symbolic ref there whenever they like, after the launcher's check. In the
+  jail, its `objects`, `logs`, `worktrees`, `refs/remotes`, `refs/tags` and
+  each `refs/heads/<prefix>` are remounted `nosymfollow`, so packing, pruning
+  or updating refs there can't reach `main`, `packed-refs`, the config or
+  anything else through a symlink. The jail maps the caller to root in its
+  own user namespace only to make those mounts, then runs Git without
+  capabilities. In a sandbox's worktree, a trusted `reference-transaction`
+  hook also refuses any change to a ref sandboxes can't write themselves
+  (top-level branches, `main-worktree/` and other worktrees' refs, stash,
+  notes, replace), however Git reached it, so a symbolic branch or `HEAD`
+  pointing at `main` can't move it. Orca's own `refs/orca/` stay writable.
+  Repository config can't switch the hook off. In the main checkout Orca can still move `main` (the local base sync)
+  and delete or pack branches.
 - **`push --no-verify`** is refused, like the Betterleaks push gate does for
   the PATH Git.
 
