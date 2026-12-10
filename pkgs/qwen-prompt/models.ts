@@ -165,8 +165,8 @@ export const BASALT_PACK = 'model.basalt'
 function basaltKind(config: Settings): PackKind {
   const [alias] = QWEN4_CHECKPOINT
   const checkpoint = Object.fromEntries(digests(config, alias).map(file => [file.target, file.digest]))
-  // The store hash changes with any dependency; the converter's output changes only with Basalt's own version.
-  const basalt = basename(build('basalt-server', config.env).root).replace(/^[0-9a-z]{32}-/u, '')
+  const basalt = config.env['QWEN_BASALT_PACK_IDENTITY']
+  if (!basalt) throw new Error('QWEN_BASALT_PACK_IDENTITY is not set')
   return {
     engine: 'basalt', title: 'Basalt', alias, legacy: join(dirname(config.cache), 'basalt', alias),
     source: { checkpoint, basalt }, contents: [BASALT_PACK], json: [], size: '45 GB',

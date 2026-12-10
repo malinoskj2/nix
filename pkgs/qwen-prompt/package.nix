@@ -120,6 +120,8 @@ let
   };
   qwen4Environment = ''
     export QWEN4_LLAMA_SERVER=${lib.getExe' llama-qwen4 "llama-server"}
+    QWEN_BASALT_PACK_IDENTITY=$(<${basalt.packIdentity})
+    export QWEN_BASALT_PACK_IDENTITY
   '';
 in
 symlinkJoin {

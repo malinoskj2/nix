@@ -7,6 +7,7 @@
   python3,
   makeWrapper,
   autoAddDriverRunpath,
+  runCommand,
 }:
 let
   # Basalt's release archives build with CUDA 13.0, and its CMake refuses anything older.
@@ -25,7 +26,7 @@ let
     ]
   );
 in
-cudaPackages.backendStdenv.mkDerivation (_finalAttrs: {
+cudaPackages.backendStdenv.mkDerivation (finalAttrs: {
   pname = "basalt";
   # Qwen4-35B-A3B is only on main after the v0.6.2 tag.
   version = "0.6.2-unstable-2026-12-05";
@@ -82,7 +83,36 @@ cudaPackages.backendStdenv.mkDerivation (_finalAttrs: {
     $out/bin/basalt --version | grep -F 0.6.2
   '';
 
-  passthru = { inherit python; };
+  passthru = {
+    inherit python;
+    # Generated packs record this identity. The converter's sources tell a change under one version
+    # apart, and dependency-only rebuilds keep it. The build that made the packs before the
+    # fingerprint was recorded keeps its bare name.
+    packIdentity = runCommand "basalt-pack-identity" { } ''
+      identity=${finalAttrs.pname}-${finalAttrs.version}
+      fingerprint=$(bash ${./converter-fingerprint.sh} ${finalAttrs.src})
+      if [ "$identity:$fingerprint" != basalt-0.6.2-unstable-2026-12-05:c36328762baa856d ]; then
+        identity+=+convert-$fingerprint
+      fi
+      printf '%s' "$identity" >"$out"
+    '';
+    tests.packIdentity = runCommand "basalt-pack-identity-test" { } ''
+      fingerprint() { bash ${./converter-fingerprint.sh} "$1"; }
+      cp -r --no-preserve=mode ${finalAttrs.src} src
+      before=$(fingerprint src)
+      echo >>src/tools/convert/test_convert.py
+      echo >>src/tools/migrations/basalt_v1_to_v2.py
+      echo >>src/tools/vision/vision.cpp
+      [ "$(fingerprint src)" = "$before" ]
+      for changed in tools/convert/convert.py tools/model_file.py data/draft-vocab/qwen4-mtp.txt; do
+        cp -r --no-preserve=mode ${finalAttrs.src} changed
+        echo >>"changed/$changed"
+        [ "$(fingerprint changed)" != "$before" ] || { echo "$changed did not change the fingerprint" >&2; exit 1; }
+        rm -rf changed
+      done
+      touch "$out"
+    '';
+  };
 
   meta = {
     description = "Basalt: local LLM inference engine for NVIDIA Blackwell GPUs, built for Qwen 4's qwen4exp architecture";

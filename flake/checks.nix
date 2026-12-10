@@ -244,6 +244,7 @@
               '';
           council = self'.packages.council.tests.council;
           qwen-prompt = self'.packages.qwen-prompt.tests.launchers;
+          basalt-pack-identity = self'.packages.basalt.tests.packIdentity;
           agent-sandbox-node = self'.packages.agent-sandbox.nodeTests;
           agent-sandbox-exec = self'.packages.agent-sandbox.execTests;
           agent-sandbox-codex = self'.packages.agent-sandbox.codexTests;

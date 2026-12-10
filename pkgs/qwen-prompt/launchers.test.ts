@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { mkdir, open, readdir, stat, symlink, writeFile } from 'node:fs/promises'
-import { basename, join } from 'node:path'
+import { join } from 'node:path'
 import test from 'node:test'
 
 import { dense, fixture, generatedPrompt, modelFixtures, moe, qwen4Files, until } from './launcher.fixture.ts'
@@ -85,7 +85,8 @@ test('both launchers lease the prepared Basalt pack and serve FP16 KV without a 
   const pack = f.path('selected pack')
   await mkdir(pack, { recursive: true })
   await writeFile(join(pack, 'model.basalt'), 'prepared')
-  await writeFile(join(pack, 'source.json'), JSON.stringify({ checkpoint: {}, basalt: basename(f.root) }))
+  const identity = 'basalt-0.7.2+convert-0123456789abcdef'
+  await writeFile(join(pack, 'source.json'), JSON.stringify({ checkpoint: {}, basalt: identity }))
   f.json('catalog.json', { cacheTiers: {}, defaultStore: 'media', stores: { media: f.path('media') },
     entries: { [alias]: { enabled: true, files: [] } } })
   await writeFile(f.path('bin/local-models'), `#!${process.execPath}
@@ -103,7 +104,7 @@ else {
   process.execve(command, [command, ...args], { ...process.env, MODEL_GENERATED_PATH: selected })
 }
 `, { mode: 0o700 })
-  const result = await f.run('qwen-prompt', oneShot, { SCENARIO: 'one-shot' }).result
+  const result = await f.run('qwen-prompt', oneShot, { SCENARIO: 'one-shot', QWEN_BASALT_PACK_IDENTITY: identity }).result
   assert.equal(result.code, 0, result.stderr)
   const { argv } = JSON.parse(f.read('server.json'))
   assert.equal(option(argv, '--model'), join(pack, 'model.basalt'))
@@ -111,7 +112,8 @@ else {
   assert(f.settled())
   await writeFile(f.path('servers'), '')
   await writeFile(f.path('supervisor.log'), '')
-  const interactive = await f.startInteractive('cycle', [], { EXPECT_MODEL: join(pack, 'model.basalt') }).result
+  const interactive = await f.startInteractive('cycle', [], { EXPECT_MODEL: join(pack, 'model.basalt'),
+    QWEN_BASALT_PACK_IDENTITY: identity }).result
   assert.equal(interactive.code, 0, interactive.stderr)
   assert(f.settled())
 })
