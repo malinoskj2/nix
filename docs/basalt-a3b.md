@@ -35,20 +35,63 @@ The file is `Qwen4-35B-A3B-Uncensored-NVFP4.basalt`,
 `ce2369c08994d2dcd061969daea6cbb1cd082a0a94c84307a7e136dadc616229`.
 No conversion or adapter is applied.
 
-The A3B service builds Basalt 0.7.1 for Blackwell `sm_120` and `qwen4exp`.
+The pack has the MTP layer (`mtp/dense`, `mtp/experts`) and RadixArk's
+DFlash 2 drafter (`dflash2`), but no draft vocabulary: there is no
+`mtp/draft_vocab` section and its meta records `mtp.draft_vocab: false`.
+Both drafters then score the whole 248,320-row head. Basalt's shipped
+`data/draft-vocab/qwen4-mtp.txt` is made for this vocabulary size, and
+appending it as `mtp/draft_vocab` with Basalt's own `append_section` takes
+seconds on a writable copy of the pack. On 0.7.2 that changes nothing
+measurable for DFlash 2, which this profile uses; it makes the MTP drafter
+faster on prose and long context but still slower than DFlash 2 on code
+(see [Speed](#speed)). The pack is therefore used unmodified.
+
+The A3B service builds Basalt 0.7.2 for Blackwell `sm_120` and `qwen4exp`.
 Its source hash is pinned separately from the regular Qwen engine.
 The launcher supplies FFmpeg's shared libraries for Basalt's video decoder.
-The [upstream 0.7.1 release](https://github.com/jesdga95/basalt/releases/tag/v0.7.1)
+The [upstream 0.7.2 release](https://github.com/jesdga95/basalt/releases/tag/v0.7.2)
 retains version 2 packs and configuration files.
 
-Both modes configure DFlash 2, int8 KV, 262,144 context tokens, dynamic
-vision, and a 2 GiB resident RAM budget. OpenCode advertises text, image,
+Both modes configure DFlash 2, int8 KV, 262,144 context tokens, one request
+at a time (`max-running 1`), dynamic vision, and a 2 GiB resident RAM budget.
+`max-running 1` is 0.7.2's default, but the profile states it: before 0.7.2
+the engine reserved 64 batch slots, 3.9 GiB of VRAM that kept two expert
+slots out of the GPU cache. OpenCode advertises text, image,
 and video inputs, reasoning, tools, and up to 32,768 output tokens.
 These declarations describe the intended interface. Runtime validation of
 multimodal inputs is separate from text and file-tool checks.
 The backend enables `image-remote-only` with no file or URL allowlist.
 Media must use inline data URLs. Local paths, `file://` URLs, and arbitrary
 HTTP media URLs are refused even when the proxy forwards a loopback request.
+
+## Speed
+
+Measured on `home`'s RTX 5090 through each build's `basalt-a3b load` behind a
+private llama-swap, with the same client both times: three runs of each case
+after a warm-up request, at temperature 0 and at 0.7 (top-p 0.95). Decode
+tok/s from Basalt's `timings`, the mean of three runs:
+
+| Case | 0.7.1 RAM | 0.7.2 RAM | 0.7.1 NVMe | 0.7.2 NVMe |
+| --- | ---: | ---: | ---: | ---: |
+| Prose, 600 tokens | 411 | 432 | 411 | 431 |
+| Code, 900 tokens | 778 | 773 | 759 | 767 |
+| Agent tool turn, 1.7K prompt | 446 | 529 | 427 | 524 |
+| 31K-token prompt, 600 tokens | 430 | 442 | 401 | 437 |
+| Same, temperature 0.7: prose / code / agent / 31K | 404 / 722 / 414 / 422 | 416 / 757 / 480 / 431 | 353 / 662 / 394 / 404 | 412 / 747 / 475 / 432 |
+
+The 31K-token prompt reads at about 33,000 tok/s on 0.7.2 against 26,000 on
+0.7.1. Run-to-run spread dropped from up to ±66 tok/s to ±1 to 9 at
+temperature 0. On 0.7.2 the RAM and NVMe aliases decode at the same speed.
+
+Drafter and draft-vocabulary variants on 0.7.2, RAM, temperature 0
+(temperature 0.7 in brackets):
+
+| Variant | Prose | Code | Agent | 31K |
+| --- | ---: | ---: | ---: | ---: |
+| DFlash 2, pack as published (the profile) | 432 (416) | 773 (757) | 529 (480) | 442 (431) |
+| MTP, pack as published | 391 | 572 | 449 | 415 |
+| DFlash 2, pack with `mtp/draft_vocab` | 431 (416) | 766 (748) | 524 (477) | 446 (425) |
+| MTP, pack with `mtp/draft_vocab` | 458 (445) | 670 (639) | 528 (511) | 481 (478) |
 
 ## aktor-lab's Qwen 4
 
@@ -61,7 +104,7 @@ RTX 5090 setup, by Maxrio9 and Nipale-ai.
   `63b439c998e2352d31b1dd4d4dc399c2fe787dc2` (branch `qwen4-nvfp4-rtx5090`,
   the commit their `ENGINE_PIN.json` names for the RTX 5090), built for
   `sm_120` and `qwen4exp` with the same Python packages as our Basalt. It is
-  installed next to Basalt 0.7.1, which the other aliases keep using.
+  installed next to Basalt 0.7.2, which the other aliases keep using.
 - Pack: the catalog entry `qwen4-35b-a3b-aktor-bq6k` pins their Pack B-Q6K,
   `aktor-lab/Qwen4-35B-A3B-Basalt-NVFP4` at
   `9425d7907248e95455ed4d54334e140411709d3d`, file
