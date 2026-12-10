@@ -336,11 +336,11 @@ configure_claude() {
   local home project
   for home in "${protected_homes[@]}"; do
     project=$HOME/.claude/projects/${home//[^a-zA-Z0-9]/-}
-    mkdir -p "$project"
-    if ! plain_dir "$project"; then
+    if [[ -e $project || -L $project ]] && ! plain_dir "$project"; then
       echo "agent-sandbox: refusing to start: $project is not a plain directory" >&2
       exit 2
     fi
+    mkdir -p "$project"
     mounts+=(--volume "$project:$project:ro")
   done
 
@@ -903,7 +903,7 @@ for dir in "${shared[@]}"; do
 done
 for dir in "$bots_dir"/*/; do
   dir=${dir%/}
-  if plain_dir "$dir" && ! protected_path "$dir"; then
+  if [[ $dir != *[:,]* ]] && plain_dir "$dir" && ! protected_path "$dir"; then
     args+=(--volume "$dir:$dir")
   fi
 done
