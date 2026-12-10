@@ -5,15 +5,15 @@ import { join } from 'node:path'
 
 import { Interrupted } from './arguments.ts'
 import type { interactiveArguments, Selection } from './arguments.ts'
-import { scheduledModel } from './model-tiers.ts'
-import { BONSAI, BONSAI_LONG, DENSE_LONG, MOE_DEFAULT, MOE_PROFILES, QWEN4_LONG, QWEN4_TITLE, preparedBasaltPack, qwen4Basalt, modelEntry, moeBooking, resolveModel, serverBinary, serverCommand, strataPack } from './models.ts'
+import { stagedModel } from './model-tiers.ts'
+import { BONSAI, BONSAI_LONG, DENSE_LONG, MOE_DEFAULT, MOE_PROFILES, QWEN4_LONG, QWEN4_TITLE, preparedBasaltPack, qwen4Basalt, modelEntry, resolveModel, serverBinary, serverCommand, strataPack } from './models.ts'
 import { checkedOpenCode, configuration, opencodeEnvironment } from './open-code.ts'
 import type { ListedModel } from './open-code.ts'
 import { guarded, requireCommands, send, start, stop, waitFor } from './processes.ts'
 import type { Command, Workload } from './processes.ts'
 import { BoundedLog, sessionLog } from './session-log.ts'
-import { refuseNesting } from './settings.ts'
 import type { Settings } from './settings.ts'
+import { supervised } from './supervisor.ts'
 import { freePort, startSwap, stopSwap, swapConfig, swapModel } from './swap.ts'
 import type { Selector } from './swap.ts'
 
@@ -24,7 +24,6 @@ type Arguments = Extract<ReturnType<typeof interactiveArguments>, { kind: 'run' 
 type Backend = Parameters<typeof serverCommand>[1]
 
 export interface Profile extends ListedModel {
-  booking: readonly string[]
   backend: Backend
 }
 
@@ -73,7 +72,6 @@ async function moeProfiles(config: Settings, model: string): Promise<ProfileSele
       title: profile.title,
       context: profile.context,
       output: 4096,
-      booking: moeBooking(profile),
       backend: { mode: 'moe', profile, pack, env: config.env, name: `strata-${name}` },
     } satisfies Profile]))
   const selectors: Record<string, Selector> = { [ANY_PROFILE]: {
@@ -103,10 +101,8 @@ async function swapModels(entries: Record<string, Entry>, options: {
     const server: Command = bonsai ?
       [...command, '--temp', '1.0', '--top-p', '0.95', '--top-k', '20', '--min-p', '0'] : command
     const paths = (profile.backend.mode === 'moe' || profile.backend.mode === 'basalt') ? { model, pack: profile.backend.pack } : { model }
-    const scheduled = guarded(scheduledModel(config, paths, [
-      'gpu-run', '--kill-after', String(config.stopSeconds), ...profile.booking, '--name', title, '--', ...guarded(server),
-    ]), { lock: moe })
-    swaps[alias] = swapModel(scheduled, { port, title, ttl: Math.ceil(idleMinutes * 60), unloadSeconds: config.unloadSeconds })
+    const staged = guarded(stagedModel(config, paths, supervised(config.stopSeconds, guarded(server))), { lock: moe })
+    swaps[alias] = swapModel(staged, { port, title, ttl: Math.ceil(idleMinutes * 60), unloadSeconds: config.unloadSeconds })
   }
   return swaps
 }
@@ -122,9 +118,8 @@ function interactiveEntries(picked: ProfileSelection, model: string, selection: 
 
 export async function runInteractive(config: Settings, args: Arguments): Promise<number> {
   const { selection, idleMinutes } = args
-  refuseNesting(config)
   const pack = selection.variant === 'regular' && !selection.llama ? preparedBasaltPack(config) : undefined
-  requireCommands(config.env, 'opencode', serverBinary(selection, pack !== undefined), 'gpu-run', 'llama-swap')
+  requireCommands(config.env, 'opencode', serverBinary(selection, pack !== undefined), 'qwen-supervise', 'llama-swap')
   const [alias, filename] = modelEntry(selection)
   const model = pack === undefined ? resolveModel(config, [alias, filename]) : ''
   const major = checkedOpenCode(config.env)

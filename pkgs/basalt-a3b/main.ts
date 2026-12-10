@@ -7,9 +7,7 @@ import { fileURLToPath } from 'node:url'
 import { promisify } from 'node:util'
 
 import { supervise } from '../gpu-scheduler/supervise.ts'
-import { linux } from '../gpu-scheduler/linux.ts'
-import { gpuSnapshot } from '../gpu-scheduler/telemetry.ts'
-import { ALIASES, BOOKING, cachedPack, engineConfig, leaseWatchdog, PACK_ALIAS, PACK_FILE, parseAlias, proxyConfig, stopReason } from './profile.ts'
+import { ALIASES, cachedPack, engineConfig, PACK_ALIAS, PACK_FILE, parseAlias, proxyConfig } from './profile.ts'
 import { serviceKey } from './key.ts'
 import { createBridge } from './bridge.ts'
 
@@ -22,46 +20,39 @@ function parsePort(value: string | undefined): number {
   return number
 }
 
+// OpenCode's local models bypass the GPU scheduler by the owner's decision: a load never
+// waits for, books or is stopped by a reservation, and the engine runs with an empty
+// GPU_LEASE_ID, so its VRAM counts as outside every lease.
 async function load(alias: string | undefined, port: string | undefined): Promise<number> {
   const selected = parseAlias(alias)
   const number = parsePort(port)
-  if (process.env['GPU_LEASE_ID']) throw new Error('The lazy listener must run outside a GPU lease')
   // Preflight is read-only; the host alone publishes and stages catalog weights.
   await execute('local-models', ['preflight', PACK_ALIAS], { timeout: 30000 })
-  return linux.execPath(['gpu-run', '--vram', BOOKING, '--name', `Basalt A3B ${selected}`, '--model', PACK_ALIAS,
-    '--kill-after', '5', '--', 'local-models', 'run', PACK_ALIAS, '--', process.execPath, cli, 'engine', selected, String(number)], [0, 1, 2])
+  await execute('local-models', ['stage', PACK_ALIAS], { timeout: 15000 }).catch((error: unknown) => {
+    process.stderr.write(`basalt-a3b: could not ask for model staging: ${error instanceof Error ? error.message : String(error)}\n`)
+  })
+  const { code } = await supervise({
+    command: ['local-models', 'run', PACK_ALIAS, '--', process.execPath, cli, 'engine', selected, String(number)],
+    fd: 2, lease: '', killAfter: 5,
+  })
+  return code
 }
 
 async function engine(alias: string | undefined, port: string | undefined): Promise<number> {
   const selected = parseAlias(alias)
   const number = parsePort(port)
-  const lease = process.env['GPU_LEASE_ID']
   const root = process.env['MODEL_LOAD_ROOT']
-  if (!lease || !/^[0-9a-f]{32}$/u.test(lease) || !root) throw new Error('Basalt requires GPU and model leases')
+  if (!root) throw new Error('Basalt requires a model lease')
   const path = await realpath(join(root, PACK_ALIAS, PACK_FILE))
   if (!cachedPack(path, process.env['BASALT_A3B_SSD_ROOTS'] ?? '')) throw new Error('Basalt requires a staged shared SSD copy; no media fallback is allowed')
   const pack = await stat(path)
   if (!pack.isFile() || pack.size !== 46795561695) throw new Error('Incomplete Basalt pack')
-  const directory = process.env['GPU_SCHEDULER_DIR'] ?? `/run/user/${String(process.getuid?.())}/gpu-scheduler`
-  const initial = stopReason(await gpuSnapshot(directory), lease, true)
-  if (initial) throw new Error(initial)
   const temporary = await mkdtemp(join(tmpdir(), 'basalt-a3b-engine-'))
   try {
     const config = join(temporary, 'config.json')
     await writeFile(config, JSON.stringify(engineConfig(root, selected, number)), { mode: 0o600 })
-    const watch = leaseWatchdog(lease, performance.now())
-    const result = await supervise({
-      command: ['basalt-server', '--config', config], fd: 2, lease, killAfter: 2,
-      watch: async options => {
-        try {
-          return watch(await gpuSnapshot(directory, options), performance.now())
-        } catch (error) {
-          return `GPU watchdog unavailable: ${error instanceof Error ? error.message : String(error)}`
-        }
-      },
-    })
-    if (result.stopped) process.stderr.write(`basalt-a3b: stopped: ${result.stopped}\n`)
-    return result.stopped ? 75 : result.code
+    const { code } = await supervise({ command: ['basalt-server', '--config', config], fd: 2, lease: '', killAfter: 2 })
+    return code
   } finally {
     await rm(temporary, { recursive: true, force: true })
   }
@@ -87,7 +78,6 @@ async function main(): Promise<number> {
   if (action === 'engine') return engine(alias, port)
   if (action === 'bridge' && alias === undefined) return bridge()
   if (action !== 'serve' || alias !== undefined) throw new Error('Usage: basalt-a3b [serve]')
-  if (process.env['GPU_LEASE_ID']) throw new Error('The lazy listener must run outside a GPU lease')
   const key = await serviceKey(process.env['XDG_RUNTIME_DIR'], true)
   const temporary = await mkdtemp(join(tmpdir(), 'basalt-a3b-proxy-'))
   try {

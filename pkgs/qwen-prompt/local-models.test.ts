@@ -90,10 +90,10 @@ for (const [name, options] of [
   })
 }
 
-test('OpenCode lists IQ2_XS without loading it and routes the first streaming request under one lease', { timeout }, async t => {
+test('OpenCode lists IQ2_XS without loading it and routes the first streaming request to one unscheduled server', { timeout }, async t => {
   const f = fixture(t)
   deepseekFixture(f, { enabled: true, status: 'ready', complete: true })
-  const overrides = { ...local, EXPECT_VRAM: 'exclusive', LOCAL_CHAT_MODEL: DEEPSEEK, STRATA_API_KEY: 'conflicting-key' }
+  const overrides = { ...local, LOCAL_CHAT_MODEL: DEEPSEEK, STRATA_API_KEY: 'conflicting-key' }
   const listing = await f.run('opencode-local', ['models'], overrides).result
   assert.equal(listing.code, 5, listing.stderr)
   assert.partialDeepStrictEqual(JSON.parse(captured(f).content ?? ''), { providers: {
@@ -122,8 +122,8 @@ process.execve(program, [program, ...args], { ...process.env, MODEL_LOAD_ROOT: $
 `, { mode: 0o755 })
   const launch = await f.run('opencode-local', ['run', '--model', `local-strata/${DEEPSEEK}`, 'deepseek fixture'], overrides).result
   assert.equal(launch.code, 5, launch.stderr)
-  assert.deepEqual(f.events(), ['queued', 'acquire', 'release'])
-  assert(f.released())
+  assert.deepEqual(f.events(), ['start', 'stop'])
+  assert(f.settled())
   assert((await stat(f.path('deepseek-server.json'))).isFile())
   const key = await readFile(f.path('deepseek-test-key'), 'utf8')
   assert(!launch.stdout.includes(key) && !launch.stderr.includes(key), 'session key leaked via terminal output')
@@ -178,7 +178,6 @@ function captured(f: ReturnType<typeof fixture>) {
 }
 
 for (const [name, env, argv] of [
-  ['inside a GPU reservation', { GPU_LEASE_ID: 'lease' }, ['./project']],
   ['without a terminal', { OPENCODE_LOCAL_MODELS: undefined }, ['run', 'hi']],
   ['with local models switched off', { OPENCODE_LOCAL_MODELS: '0' }, ['./project']],
 ] as const) {

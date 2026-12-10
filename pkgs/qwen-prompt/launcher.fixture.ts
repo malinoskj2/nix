@@ -92,7 +92,7 @@ interface Fixture {
   run: (name: string, args: readonly string[], overrides?: NodeJS.ProcessEnv, stdin?: 'ignore' | 'pipe') => Pipeline
   startInteractive: (scenario: string, flags?: string[], overrides?: NodeJS.ProcessEnv) => Pipeline
   waitReady: (process: Pipeline) => Promise<void>
-  released: () => boolean
+  settled: () => boolean
 }
 
 export function fixture(t: TestContext): Fixture {
@@ -103,9 +103,9 @@ export function fixture(t: TestContext): Fixture {
   const maybeRead = (name: string) => existsSync(path(name)) ? read(name) : ''
   const tokens = (name: string) => maybeRead(name).split(/\s+/u).filter(Boolean)
   const pids = () => tokens('servers').map(Number)
-  const events = () => tokens('gpu.log').filter((_, index) => index % 2 === 0)
-  const released = () => !pids().some(alive) && events().filter(event => event === 'acquire').length
-    === events().filter(event => event === 'release').length
+  const events = () => tokens('supervisor.log').filter((_, index) => index % 2 === 0)
+  const settled = () => !existsSync(path('gpu-run-called')) && !pids().some(alive) &&
+    events().filter(event => event === 'start').length === events().filter(event => event === 'stop').length
   const bin = path('bin')
   const env = { ...process.env }
   delete env['GPU_LEASE_ID']
@@ -120,7 +120,6 @@ export function fixture(t: TestContext): Fixture {
     XDG_STATE_HOME: path('state'),
     XDG_CONFIG_HOME: path('config'),
     XDG_DATA_HOME: path('data'),
-    EXPECT_VRAM: '27GiB',
     EXPECT_CONTEXT: '262144',
     EXPECT_MODEL: dense[1],
     EXPECT_DEFAULT: 'qwen',
@@ -128,7 +127,7 @@ export function fixture(t: TestContext): Fixture {
 
   mkdirSync(bin)
   mkdirSync(path('session temp'))
-  for (const name of ['gpu-run', 'basalt-server', 'llama-server', 'opencode', 'strata-server', 'strata-pack', 'strata',
+  for (const name of ['gpu-run', 'qwen-supervise', 'basalt-server', 'llama-server', 'opencode', 'strata-server', 'strata-pack', 'strata',
     'strata-dsv41', 'strata-dsv41-pack', 'strata-dsv41-server']) {
     writeFileSync(join(bin, name), `#!${process.execPath}\nimport ${JSON.stringify(new URL('./fake-command.fixture.ts', import.meta.url).href)}\n`, { mode: 0o700 })
   }
@@ -178,7 +177,7 @@ export function fixture(t: TestContext): Fixture {
     return existsSync(path('ready'))
   })
 
-  return { root, path, read, maybeRead, json, tokens, env, pids, events, run, startInteractive, waitReady, released }
+  return { root, path, read, maybeRead, json, tokens, env, pids, events, run, startInteractive, waitReady, settled }
 }
 
 interface PackFixture extends Fixture {

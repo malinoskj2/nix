@@ -6,13 +6,25 @@ import { modelServer, tierCommand } from './model-tiers.ts'
 import { hasModelTiers, modelEntry } from './models.ts'
 import { cli, guard, launcher, replaceProcess } from './processes.ts'
 import { runPrompt } from './run.ts'
-import { refuseNesting, settings } from './settings.ts'
+import { settings } from './settings.ts'
+import { supervise } from '../gpu-scheduler/supervise.ts'
 
 const [, , command, ...argv] = process.argv
+
+async function runSupervisor(): Promise<number> {
+  const [flag, value, separator, program, ...args] = argv
+  const killAfter = Number(value)
+  if (flag !== '--kill-after' || !Number.isFinite(killAfter) || killAfter < 0 || separator !== '--' || !program) {
+    throw new Error('Usage: qwen-supervise --kill-after SECONDS -- COMMAND...')
+  }
+  const { code } = await supervise({ command: [program, ...args], fd: 2, lease: '', killAfter })
+  return code
+}
 
 async function main(): Promise<number> {
   const config = settings(process.env)
   if (command === 'guard') return guard(config, argv)
+  if (command === 'supervise') return runSupervisor()
   if (command === 'deepseek') return runDeepSeek(config, argv)
   if (command === 'model-server') return modelServer(config, argv)
   if (command === 'local') return runLocalModels(config, argv)
@@ -23,7 +35,6 @@ async function main(): Promise<number> {
     const args = interactiveArguments(argv, config.idleMinutes)
     if (args.kind === 'run') {
       if (args.selection.mode === 'moe' && config.env['MODEL_LOAD_ROOT'] === undefined && hasModelTiers(config)) {
-        refuseNesting(config)
         return replaceProcess(tierCommand(config, { alias: modelEntry(args.selection)[0] }, [launcher, cli, 'interactive', ...argv]))
       }
       return runInteractive(config, args)

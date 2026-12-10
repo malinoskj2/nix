@@ -7,7 +7,7 @@ const RUN_USAGE = 'usage: run.py [-h] [--model {regular,uncensored}] --prompt-fi
 const CHAT_USAGE = 'usage: opencode.py [--llama | --bonsai | --uncensored [--moe]] [--idle-minutes N] [opencode args...]'
 
 const RUN_HELP = `${RUN_USAGE}\n\n` +
-  `One scheduled, foreground OpenCode task with a private Basalt, llama.cpp or\nStrata server behind llama-swap.\n\n` +
+  `One foreground OpenCode task with a private Basalt, llama.cpp or\nStrata server behind llama-swap.\n\n` +
   `options:\n  -h, --help            show this help message and exit\n` +
   `  --model {regular,uncensored}\n                        regular selects Qwen 4 35B-A3B on Basalt (default)\n  --prompt-file PROMPT_FILE\n` +
   `  --project PROJECT     Ignored legacy option\n  --timeout TIMEOUT     Execution limit in seconds\n` +
@@ -17,10 +17,9 @@ const RUN_HELP = `${RUN_USAGE}\n\n` +
 
 const CHAT_HELP = `${CHAT_USAGE}\n\n` +
   `Interactive OpenCode on local models, loading on demand and unloading when\n` +
-  `idle. llama-swap serves OpenCode. It starts a model's server under its own\n` +
-  `gpu-run when a request needs it, switches profiles by stopping one before\n` +
-  `starting the next, and stops the server, and so releases the reservation,\n` +
-  `after the idle time.\n\n` +
+  `idle. llama-swap serves OpenCode. It starts a model's server when a request\n` +
+  `needs it, without a GPU reservation, switches profiles by stopping one before\n` +
+  `starting the next, and stops the server after the idle time.\n\n` +
   `The default model is Qwen 4 35B-A3B on Basalt, or on llama.cpp until Basalt's\n` +
   `pack is prepared.\n\n` +
   `options:\n  -h, --help            show this help message and exit\n` +
@@ -34,7 +33,7 @@ const CHAT_HELP = `${CHAT_USAGE}\n\n` +
   `                        12G at 128k or 8G at 64k; picking another one reloads\n` +
   `                        Strata\n` +
   `  --idle-minutes IDLE_MINUTES\n` +
-  `                        Unload the model and release the GPU after this long\n` +
+  `                        Unload the model and free its VRAM after this long\n` +
   `                        without requests (default 5)`
 
 export type Variant = 'regular' | 'uncensored'
@@ -97,7 +96,7 @@ const runOptions = {
   timeout: normalizeTimeout,
   moe: 'flag',
   llama: 'flag',
-  allocated: 'flag',
+  supervised: 'flag',
 } satisfies OptionTable
 
 const chatOptions = {
@@ -180,7 +179,7 @@ interface PromptArguments {
   selection: PromptSelection
   promptFile: string
   timeout: number
-  allocated: boolean
+  supervised: boolean
 }
 
 export function promptArguments(argv: readonly string[]): Help | PromptArguments {
@@ -202,7 +201,7 @@ export function promptArguments(argv: readonly string[]): Help | PromptArguments
   if (llama && variant !== 'regular') throw new UsageError('--llama requires --model regular')
   const selection: PromptSelection = moe ? { mode: 'moe', variant: 'uncensored' } :
     llama ? { mode: 'dense', variant, llama } : { mode: 'dense', variant }
-  return { kind: 'run', selection, promptFile, timeout, allocated: values.has('allocated') }
+  return { kind: 'run', selection, promptFile, timeout, supervised: values.has('supervised') }
 }
 
 function interactivePrefix(argv: readonly string[]): number {

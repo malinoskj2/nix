@@ -126,8 +126,30 @@ Keep the command running until GPU cleanup is complete. Persistent model servers
 must run inside their reservation for their whole resident lifetime. For a
 per-request integration, unload the model before allowing the reserved command
 to exit. Suspending a process does not free VRAM. Unloading is the workload's
-responsibility; `qwen-opencode` below is the one model server here that
-holds a reservation only while it is in use.
+responsibility.
+
+## OpenCode's local models
+
+OpenCode's local model servers are an owner-approved exception to all of the
+above: the plain `opencode` local providers, `qwen-opencode`, `qwen-prompt` and
+the `local-basalt` provider ([Basalt A3B](basalt-a3b.md)) never call `gpu-run`.
+A load starts at once, whatever other leases hold the GPU, exclusive ones and
+games included, and nothing in the scheduler stops it. They still load through
+`local-models run`, and each server runs under a supervisor (`qwen-supervise`,
+or Basalt A3B's own loader) built on `gpu-run`'s: it becomes the subreaper of
+the server's tree, forwards stop signals, kills whatever is left after the
+grace period and exits only once every descendant is gone. The supervisor sets
+an empty `GPU_LEASE_ID`, so a server started inside someone else's reservation
+isn't credited to it.
+
+The scheduler has no way to register external VRAM, and none is needed: the
+host attribution service already counts memory of processes without a running
+lease as use outside leases. Shared admission charges it against the card,
+and exclusive admission waits until it is gone, so other jobs see the VRAM as
+taken while an OpenCode model is loaded. `gpu-watch` only inspects lease
+records, so it never flags or asks anyone to stop these servers. Nothing
+protects a reservation from them either: a job admitted beside a loaded
+OpenCode model, or one an OpenCode model loads beside, can run out of VRAM.
 
 ## Local models
 
@@ -161,21 +183,20 @@ Arguments after the launcher's leading options go to OpenCode unchanged.
 OpenCode talks to [llama-swap](https://github.com/mostlygeek/llama-swap) on a
 loopback port that stays fixed for the session, behind a key of the session's
 own. The model loads on the first request. For Qwen 4, llama-swap starts
-`gpu-run --vram 27GiB -- basalt-server ...`. It holds requests until the server
-is healthy, queueing normally behind games or other work. A streaming request
-that waits gets llama-swap's loading messages in the reasoning stream, so
-OpenCode's header timeout never fires. Listing models doesn't load anything.
-After `--idle-minutes` (default 5, or `QWEN_OPENCODE_IDLE_MINUTES`, rounded up
-to whole seconds) without a request, llama-swap stops gpu-run, which stops
-the model server, frees the VRAM and ends the reservation; OpenCode stays open and
-the next request books the GPU again. Quitting OpenCode, a signal or a crash of
-either process stops the model server and releases the reservation: llama-swap,
-gpu-run and OpenCode are started with a parent-death signal and the model server
-gets one from gpu-run. Each server runs under `gpu-run --kill-after 20`, so a
-server still running 20 seconds after it was asked to stop is killed, with
-every process it started, before gpu-run releases the reservation; llama-swap
-waits 40 seconds before killing gpu-run itself. On exit the launcher unloads
-every model and waits for its gpu-run to finish before stopping llama-swap,
+`qwen-supervise --kill-after 20 -- basalt-server ...`, with no GPU reservation
+(see [OpenCode's local models](#opencodes-local-models)). It holds requests until
+the server is healthy. A streaming request that waits gets llama-swap's loading
+messages in the reasoning stream, so OpenCode's header timeout never fires.
+Listing models doesn't load anything. After `--idle-minutes` (default 5, or
+`QWEN_OPENCODE_IDLE_MINUTES`, rounded up to whole seconds) without a request,
+llama-swap stops the supervisor, which stops the model server and frees the
+VRAM; OpenCode stays open and the next request loads the model again. Quitting
+OpenCode, a signal or a crash of either process stops the model server:
+llama-swap, the supervisor and OpenCode are started with a parent-death signal.
+A server still running 20 seconds after it was asked to stop is killed, with
+every process it started, before its supervisor exits; llama-swap waits 40
+seconds before killing the supervisor itself. On exit the launcher unloads
+every model and waits for its supervisor to finish before stopping llama-swap,
 whose own shutdown would first spend its 30 seconds on open requests. Nothing but the opening line,
 which names the session's log, reaches OpenCode's terminal: llama-swap's own
 log, its access log and the servers' output go to that log under
@@ -188,22 +209,20 @@ Qwen 4 uses Basalt with an FP16 KV cache and a 256k context. On the host,
 `qwen-prompt` prepares the pack from the pinned FP8 checkpoint on first use.
 `qwen-opencode` and the plain OpenCode picker use it once prepared. The
 GGUF fallback uses llama.cpp, Q4_0 KV and MTP. Pass `--llama` to either
-dedicated launcher to select it explicitly. Both backends reserve 27 GiB.
+dedicated launcher to select it explicitly. Long-prompt tests peaked at
+25,756 MiB on Basalt and 26,256 MiB on llama.cpp.
 
 `qwen-opencode --uncensored` serves Qwen3.8 27B Uncensored with its 256k text
-profile, a 4k output limit, a Q4_0 cache, and a 27 GiB reservation. In one run
-with a 261,120-token prompt, GPU usage peaked 23.9 GiB above baseline. The
-one-shot `qwen-prompt --model uncensored` uses a 16k context, an f16 cache, and
-a 26 GiB reservation.
+profile, a 4k output limit and a Q4_0 cache. In one run with a 261,120-token
+prompt, GPU usage peaked 23.9 GiB above baseline. The one-shot
+`qwen-prompt --model uncensored` uses a 16k context and an f16 cache.
 
 `qwen-opencode --bonsai` opens OpenCode with `local-qwen/ternary-bonsai-2.5-27b`.
 It uses the text-only Q2_0 GGUF with full GPU offload, one slot, Flash
 Attention, its native 256k context and a 16k output limit. Its attention cache
 has the same dimensions as dense Qwen. The Q8_0 cache uses 8.5 GiB. In one RTX
 5090 run with a 261,120-token prompt, GPU usage peaked 18.6 GiB above the
-baseline. The 20 GiB booking adds about 1.4 GiB of margin and fits beside the
-7 GiB voice reservation. The model loads on the first request and releases
-the booking when idle.
+baseline. The model loads on the first request and unloads when idle.
 
 `qwen-opencode --uncensored --moe` and `qwen-prompt --model uncensored --moe`
 select SC117’s Qwen3.8-Flash-Next Uncensored GSQ-RCO IQ3_XXS, a 512-expert
@@ -219,12 +238,12 @@ number of the most-used experts and page-locked system RAM holds the rest. The
 of experts taken off the card goes into RAM, so `qwen-opencode --uncensored --moe` offers
 four VRAM profiles as models in OpenCode's model list:
 
-| Model | Context | Booking | Peak VRAM | Pinned RAM | Prompt tok/s | Generation tok/s |
-| --- | --- | --- | --- | --- | --- | --- |
-| `flash-next-20g` (default) | 256k | 23 GiB | 22.0 GiB | 32 + 4 GiB | 5,740 | 80 |
-| `flash-next-16g` | 256k | 17 GiB | 16.0 GiB | 36 + 1 GiB | 4,180 | 40 |
-| `flash-next-12g` | 128k | 13 GiB | 11.6 GiB | 36 + 1 GiB | 3,040 | 45 |
-| `flash-next-8g` | 64k | 9 GiB | 8.0 GiB | 34 + 1 GiB | 980 | 26 |
+| Model | Context | Peak VRAM | Pinned RAM | Prompt tok/s | Generation tok/s |
+| --- | --- | --- | --- | --- | --- |
+| `flash-next-20g` (default) | 256k | 22.0 GiB | 32 + 4 GiB | 5,740 | 80 |
+| `flash-next-16g` | 256k | 16.0 GiB | 36 + 1 GiB | 4,180 | 40 |
+| `flash-next-12g` | 128k | 11.6 GiB | 36 + 1 GiB | 3,040 | 45 |
+| `flash-next-8g` | 64k | 8.0 GiB | 34 + 1 GiB | 980 | 26 |
 
 Pinned RAM is the expert budget plus the parked-conversation cache. Peaks and
 speeds were measured on the regular model with an 8.6k-token prompt and 512
@@ -232,27 +251,25 @@ tokens out; time to the first token was 1.5, 2.1, 2.9 and 8.9 s. The 16G run
 used a 4 GiB conversation cache, which doesn't change VRAM or speed. The KV
 cache for the whole context is allocated at load, so a longer prompt shouldn't
 raise the peak, but full-context prompts and the uncensored model haven't been
-measured; each booking leaves 1 to 1.4 GiB over its measured peak. Each booking is a shared `--vram` request,
-so Flash-Next runs next to other GPU work, but the lower profiles take most of
+measured. Flash-Next runs next to other GPU work, but the lower profiles take most of
 the sandboxes' 64 GiB of RAM. An expert budget short of what the GPU doesn't
 hold reads the rest from the SSD and swaps the host, so the budgets aren't
 trimmed further. `qwen-prompt --model uncensored --moe` uses the default profile at 16k.
 
-Each profile is a llama-swap model with its own gpu-run booking, and llama-swap
+Each profile is a llama-swap model with its own Strata settings, and llama-swap
 runs one at a time. Picking another profile in OpenCode unloads Strata and
-starts it again under the new profile's booking; requests for the new profile
-queue behind the reload, which takes about 20-30 seconds plus any wait for the
-GPU. The `qwen` model, which OpenCode uses as its small model for titles, is a
+starts it again with the new profile; requests for the new profile queue behind
+the reload, which takes about 20-30 seconds. The `qwen` model, which OpenCode uses as its small model for titles, is a
 llama-swap `warm` selector: it takes whichever profile is loaded or loading
 (the default when none is) and has the smallest context, so it never triggers
 a reload. Only one Flash-Next runs at a time
 across all sandboxes, since two would not fit in RAM: each `--moe` server
 holds `~/.cache/qwen-prompt/strata/serve.lock`, and another one waits for it
-before booking the GPU, which is up to `--idle-minutes` after the other one
+before starting, which is up to `--idle-minutes` after the other one
 was last used. The idle unload frees both the VRAM and the pinned RAM.
 
 The first `--moe` launch for a model builds Strata's pack in
-`~/.cache/qwen-prompt/strata/<shard>/`, before booking the GPU: the tensor
+`~/.cache/qwen-prompt/strata/<shard>/`, before starting the server: the tensor
 index, the tokenizer and a 43 GB `experts.bin` the resident mode copies from.
 A build runs once at a time and only publishes a complete pack.
 
@@ -271,10 +288,6 @@ request holds a separate locked JSON record. The launcher supervises its command
 and adopts detached descendants, keeping the reservation until all of them exit.
 The lease descriptor is also inherited by the command. Ordinary interrupts are
 forwarded to the command's process group; its exit status is preserved.
-
-If the allocated one-shot `qwen-prompt` launcher crashes, its detached
-OpenCode process can keep the reservation until that process exits. The
-TypeScript launcher inherits this behavior from the Python launcher.
 
 After a process exits or is killed, records with no surviving lock holders are
 reaped by the next scheduler command. No daemon restart can forget active leases.
@@ -316,9 +329,10 @@ Tests use a fake NVIDIA memory probe and real processes and file locks. They
 cover concurrent grants, exclusive barriers, game priority, cancellation,
 telemetry failure, descendant lifetime and command exit status without loading
 models or allocating GPU memory. `qwen-opencode`'s tests run the real llama-swap
-with fixture commands to cover idle unload, reacquisition, profile switches,
-queued cancellation, and cleanup on exit and signals. Two tests also run
-the packaged gpu-run with temporary telemetry to verify that it reaps a
-server that ignores SIGTERM before releasing the reservation. They exercise
-both idle unload and shutdown with an open request. The one-shot test runs
+with fixture commands to cover idle unload, reloading, profile switches, and
+cleanup on exit and signals; a fake `gpu-run` fails any test that calls it. Two
+tests hold an exclusive lease with the packaged gpu-run and temporary telemetry,
+start a model server beside it without waiting, and check that the packaged
+`qwen-supervise` reaps a server that ignores SIGTERM while the lease stays
+untouched. They exercise both idle unload and shutdown with an open request. The one-shot test runs
 the pinned OpenCode at 256k against a canned loopback API.

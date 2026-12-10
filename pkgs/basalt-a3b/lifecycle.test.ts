@@ -9,8 +9,7 @@ import { test } from 'node:test'
 import { setTimeout as delay } from 'node:timers/promises'
 import { fileURLToPath } from 'node:url'
 import { promisify } from 'node:util'
-import { ALIASES, proxyConfig, stopReason } from './profile.ts'
-import { supervise } from '../gpu-scheduler/supervise.ts'
+import { ALIASES, PACK_ALIAS, proxyConfig } from './profile.ts'
 import { serviceKey } from './key.ts'
 
 const execute = promisify(execFile)
@@ -89,26 +88,41 @@ test('real proxy starts lazy, swaps modes, unloads on idle, reloads, and rejects
   await until(async () => (await readFile(log, 'utf8')).split('\n').filter(line => line.startsWith('stop ')).length === 4)
 })
 
-test('watchdog supervisor kills and reaps a real process on ceiling breach', { timeout: 10000 }, async () => {
-  const result = await supervise({
-    command: [process.execPath, '-e', 'setInterval(() => {}, 1000)'], fd: 2, lease: 'a'.repeat(32), killAfter: 0,
-    watch: async () => stopReason({ memory: [32768, 28000], allocations: { ['a'.repeat(32)]: 28000 } }, 'a'.repeat(32)),
-  })
-  assert.match(result.stopped ?? '', /27 GiB/u)
-  assert.notEqual(result.code, 0)
-})
-
-test('entry point refuses unleased engines and preflight failures never reserve the GPU', async t => {
+test('entry point refuses engines without a model lease and preflight failures start nothing', async t => {
   const main = fileURLToPath(new URL('./main.ts', import.meta.url))
   const env = { ...process.env, GPU_LEASE_ID: '', MODEL_LOAD_ROOT: '' }
-  await assert.rejects(execute(process.execPath, [main, 'engine', ALIASES[0], '12345'], { env }), /requires GPU and model leases/u)
+  await assert.rejects(execute(process.execPath, [main, 'engine', ALIASES[0], '12345'], { env }), /requires a model lease/u)
   const directory = await mkdtemp(join(tmpdir(), 'a3b-preflight-'))
   t.after(() => rm(directory, { recursive: true, force: true }))
   await writeFile(join(directory, 'local-models'), `#!${process.execPath}\nprocess.exit(1)\n`, { mode: 0o700 })
-  const marker = join(directory, 'incorrect-reservation')
+  const marker = join(directory, 'started')
   await writeFile(join(directory, 'gpu-run'), `#!${process.execPath}\nrequire('node:fs').writeFileSync(${JSON.stringify(marker)}, 'bad')\n`, { mode: 0o700 })
   await assert.rejects(execute(process.execPath, [main, 'load', ALIASES[0], '12345'], {
     env: { ...env, PATH: directory },
   }), /local-models preflight/u)
   await assert.rejects(access(marker), { code: 'ENOENT' })
+})
+
+test('a load stages the pack and starts the engine without a GPU reservation, even inside one', async t => {
+  const main = fileURLToPath(new URL('./main.ts', import.meta.url))
+  const directory = await mkdtemp(join(tmpdir(), 'a3b-load-'))
+  t.after(() => rm(directory, { recursive: true, force: true }))
+  const calls = join(directory, 'calls.log')
+  await writeFile(join(directory, 'local-models'), `#!${process.execPath}
+const { appendFileSync } = require('node:fs')
+appendFileSync(${JSON.stringify(calls)}, JSON.stringify({ argv: process.argv.slice(2), lease: process.env.GPU_LEASE_ID ?? null }) + '\\n')
+`, { mode: 0o700 })
+  const scheduler = join(directory, 'gpu-run-called')
+  await writeFile(join(directory, 'gpu-run'), `#!${process.execPath}\nrequire('node:fs').writeFileSync(${JSON.stringify(scheduler)}, 'bad')\nprocess.exit(1)\n`, { mode: 0o700 })
+  const began = performance.now()
+  await execute(process.execPath, [main, 'load', ALIASES[1], '12345'], {
+    env: { ...process.env, GPU_LEASE_ID: 'f'.repeat(32), PATH: directory }, timeout: 10000,
+  })
+  assert(performance.now() - began < 10000)
+  await assert.rejects(access(scheduler), { code: 'ENOENT' })
+  const recorded = (await readFile(calls, 'utf8')).trim().split('\n').map(line => JSON.parse(line) as { argv: string[], lease: string | null })
+  assert.deepEqual(recorded.map(call => call.argv.slice(0, 2)), [['preflight', PACK_ALIAS], ['stage', PACK_ALIAS], ['run', PACK_ALIAS]])
+  assert.deepEqual(recorded[2]?.argv.slice(2, 3), ['--'])
+  assert.deepEqual(recorded[2]?.argv.slice(-3), ['engine', ALIASES[1], '12345'])
+  assert.equal(recorded[2]?.lease, '')
 })

@@ -48,7 +48,7 @@ function read(name: string): string {
 async function until(predicate: () => boolean, ms = 15000): Promise<void> {
   const deadline = performance.now() + ms
   while (!predicate()) {
-    assert(performance.now() < deadline, read('gpu.log'))
+    assert(performance.now() < deadline, read('supervisor.log'))
     await delay(50)
   }
 }
@@ -63,27 +63,24 @@ function alive(pid: number): boolean {
   }
 }
 
-async function fakeGPU(): Promise<number> {
-  if (env['SCENARIO'] === 'booking' || env['SCENARIO'] === 'one-shot') marker('booking.json', JSON.stringify(argv))
-  if (env['SCENARIO'] === 'booking') {
-    if (env['BOOKING_HOLD']) await delay(30000)
+function fakeGPU(): number {
+  marker('gpu-run-called', JSON.stringify(argv))
+  return 1
+}
+
+async function fakeSupervisor(): Promise<number> {
+  if (env['SCENARIO'] === 'supervised' || env['SCENARIO'] === 'one-shot') marker('supervised.json', JSON.stringify(argv))
+  if (env['SCENARIO'] === 'supervised') {
+    if (env['SUPERVISED_HOLD']) await delay(30000)
     return 0
   }
-  const vram = argv.includes('--exclusive') ? 'exclusive' : argument('--vram')
-  if (env['EXPECT_VRAM'] !== 'any') assert.equal(vram, env['EXPECT_VRAM'])
-  log('bookings', vram)
-  const event = (name: string) => log('gpu.log', `${name} ${String(process.pid)}`)
-  const cancel = () => { event('cancel'); process.exit(143) }
-  process.on('SIGTERM', cancel)
-  event('queued')
-  await delay(Number(env['GPU_QUEUE_MS'] ?? '0'))
-  event('acquire')
+  const event = (name: string) => log('supervisor.log', `${name} ${String(process.pid)}`)
+  event('start')
   const [executable, ...args] = argv.slice(argv.indexOf('--') + 1)
   assert(executable)
-  const child = spawn(executable, args, { env: { ...env, GPU_LEASE_ID: 'fake' }, detached: true, stdio: 'inherit' })
+  const child = spawn(executable, args, { env: { ...env, GPU_LEASE_ID: '' }, detached: true, stdio: 'inherit' })
   const pid = child.pid
   assert(pid)
-  process.off('SIGTERM', cancel)
   const grace = Number(argument('--kill-after'))
   let kill: NodeJS.Timeout | undefined
   const forward = (signal: NodeJS.Signals) => {
@@ -96,10 +93,10 @@ async function fakeGPU(): Promise<number> {
   const [code] = await once(child, 'exit')
   clearTimeout(kill)
   if (env['STUBBORN']) {
-    assert(!alive(pid), 'server still exists at release')
+    assert(!alive(pid), 'server still exists at stop')
     log('reaped', String(pid))
   }
-  event('release')
+  event('stop')
   return typeof code === 'number' ? code : 143
 }
 
@@ -168,7 +165,7 @@ function serverContext(args: string[]): string {
 }
 
 function fakeServer(): void {
-  assert(env['GPU_LEASE_ID'])
+  assert(!env['GPU_LEASE_ID'])
   if (env['STUBBORN']) process.on('SIGTERM', () => log('stubborn', 'ignored'))
   const config = command.startsWith('strata-') ? JSON.parse(readFileSync(argument('--config'), 'utf8')) : null
   if (env['SCENARIO'] === 'one-shot') {
@@ -236,7 +233,7 @@ function fakeServer(): void {
 }
 
 function fakeDeepSeekPack(): void {
-  assert(env['GPU_LEASE_ID'])
+  assert(!env['GPU_LEASE_ID'])
   const pack = argument('--out')
   const model = argument('--model')
   const files = argv.slice(argv.indexOf('--shards') + 1, argv.indexOf('--engram'))
@@ -279,7 +276,7 @@ async function fakeInteractive(): Promise<number> {
   assert.deepEqual(config.enabled_providers, ['local-qwen'])
   const base: string = provider.settings.baseURL
   const key = setting('QWEN_LOCAL_API_KEY')
-  const events = (kind: string) => read('gpu.log').split('\n').filter(event => event.startsWith(`${kind} `)).length
+  const events = (kind: string) => read('supervisor.log').split('\n').filter(event => event.startsWith(`${kind} `)).length
   const call = async (path: string, payload?: unknown) => {
     const response = await fetch(base + path, {
       method: payload ? 'POST' : 'GET',
@@ -299,14 +296,14 @@ async function fakeInteractive(): Promise<number> {
   await unauthorized.body?.cancel()
   const found = JSON.parse(await call('/models')).data.map((model: { id: string }) => model.id)
   assert.deepEqual(found.sort(), Object.keys(models).sort())
-  assert.equal(events('acquire'), 0, 'listing models must not load Qwen')
+  assert.equal(events('start'), 0, 'listing models must not load Qwen')
   switch (env['SCENARIO']) {
     case 'cycle': {
       const response = await chat('hello idle world')
       for (const word of ['reasoning', 'HELLO', 'WORLD', '[DONE]']) assert(response.includes(word), response)
-      await until(() => events('release') === 1)
+      await until(() => events('stop') === 1)
       assert.equal(JSON.parse(await chat('again', false)).choices[0].message.content, 'AGAIN')
-      assert.equal(events('acquire'), 2)
+      assert.equal(events('start'), 2)
       return Number(env['EXIT_CODE'] ?? '0')
     }
     case 'reset':
@@ -318,12 +315,12 @@ async function fakeInteractive(): Promise<number> {
       assert((await chat('title', true, 'qwen')).includes('TITLE'))
       assert((await chat('back', false)).includes('BACK'))
       assert((await chat('small', true, 'qwen')).includes('SMALL'))
-      assert.equal(events('acquire'), 2)
-      assert.equal(events('release'), 1)
+      assert.equal(events('start'), 2)
+      assert.equal(events('stop'), 1)
       return 0
     case 'unload':
       await chat('load')
-      if (!env['SCHEDULER_FIXTURE']) await until(() => events('release') === 1)
+      if (!env['SCHEDULER_FIXTURE']) await until(() => events('stop') === 1)
       await until(() => !alive(Number(read('servers').trim())))
       return 0
     case 'active':
@@ -413,7 +410,8 @@ async function fakeOpenCode(): Promise<number> {
 }
 
 switch (command) {
-  case 'gpu-run': process.exitCode = await fakeGPU(); break
+  case 'gpu-run': process.exitCode = fakeGPU(); break
+  case 'qwen-supervise': process.exitCode = await fakeSupervisor(); break
   case 'strata-pack': process.exitCode = fakePack(); break
   case 'strata-dsv41-pack': fakeDeepSeekPack(); break
   case 'opencode': process.exitCode = await fakeOpenCode(); break

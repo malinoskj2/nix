@@ -37,16 +37,19 @@ async function status(signal: AbortSignal): Promise<string> {
   return text
 }
 
-async function unloaded(directory: string, stage: string, signal: AbortSignal): Promise<void> {
+async function unloaded(directory: string, stage: string, key: string, signal: AbortSignal): Promise<void> {
   for (let attempt = 0; attempt < 30; attempt++) {
-    const state = await status(signal)
-    if (!state.includes('Basalt A3B')) {
-      await writeFile(join(directory, `${stage}-gpu.json`), state)
+    const running: unknown = JSON.parse(await request('/running', key, signal))
+    if (typeof running !== 'object' || running === null || !('running' in running) || !Array.isArray(running.running)) {
+      throw new Error('Unexpected llama-swap /running response')
+    }
+    if (running.running.length === 0) {
+      await writeFile(join(directory, `${stage}-gpu.json`), await status(signal))
       return
     }
     await delay(1000, undefined, { signal })
   }
-  throw new Error('Basalt still owns a GPU lease after unload')
+  throw new Error('Basalt is still loaded after unload')
 }
 
 async function main(): Promise<void> {
@@ -56,13 +59,12 @@ async function main(): Promise<void> {
   const directory = resolve(output)
   await runVerification(directory, {
     preflight: async signal => {
-      if (process.env['GPU_LEASE_ID']) throw new Error('Run the verification outside a reservation; each lazy request owns its lease')
       await execute('local-models', ['preflight', PACK_ALIAS], { signal, timeout: 30000 })
-      await unloaded(directory, 'initial', signal)
+      const key = await serviceKey(process.env['XDG_RUNTIME_DIR'])
+      await unloaded(directory, 'initial', key, signal)
       const markerPath = join(directory, 'read-marker.txt')
       const marker = `BASALT_TOOL_READ_OK_${randomBytes(24).toString('hex')}`
       await writeFile(markerPath, `${marker}\n`, { mode: 0o600 })
-      const key = await serviceKey(process.env['XDG_RUNTIME_DIR'])
       const config = await readFile(provider, 'utf8')
       return { key, config, markerPath, marker }
     },
@@ -82,17 +84,17 @@ async function main(): Promise<void> {
         })
       }
       await request('/api/models/unload', key, signal, {})
-      await unloaded(directory, 'manual-unload', signal)
+      await unloaded(directory, 'manual-unload', key, signal)
       await request('/v1/chat/completions', key, signal, { model: ALIASES[1], messages: [{ role: 'user', content: 'Say RELOAD_OK.' }], max_tokens: 256 })
       process.stderr.write('basalt-a3b-verify: waiting for the real 900-second idle unload\n')
       await delay((IDLE_SECONDS + 10) * 1000, undefined, { signal })
-      await unloaded(directory, 'idle-unload', signal)
+      await unloaded(directory, 'idle-unload', key, signal)
       await request('/v1/chat/completions', key, signal, { model: ALIASES[0], messages: [{ role: 'user', content: 'Say RELOADED_AFTER_IDLE.' }], max_tokens: 256 })
     },
     cleanup: async ({ key }) => {
       const signal = AbortSignal.timeout(45000)
       await request('/api/models/unload', key, signal, {})
-      await unloaded(directory, 'cleanup', signal)
+      await unloaded(directory, 'cleanup', key, signal)
     },
   })
 }
