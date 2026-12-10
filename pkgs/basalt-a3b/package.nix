@@ -1,5 +1,6 @@
 {
   basalt,
+  basalt-aktor,
   esbuild,
   fetchFromGitHub,
   ffmpeg,
@@ -65,11 +66,13 @@ writeShellApplication {
   ];
   text = ''
     export BASALT_A3B_SSD_ROOTS="''${BASALT_A3B_SSD_ROOTS:-/mnt/scratch/models/tier-cache:''${XDG_DATA_HOME:-$HOME/.local/share}/model-stores/install/tier-cache}"
+    export BASALT_A3B_AKTOR_SERVER=${basalt-aktor}/bin/basalt-server
     export LD_LIBRARY_PATH="${lib.makeLibraryPath [ ffmpeg ]}''${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
     exec ${lib.getExe nodejs-slim_24} ${runtime}/main.mjs "$@"
   '';
   passthru = {
     inherit engine runtime;
+    aktorEngine = basalt-aktor;
     verify = writeShellApplication {
       name = "basalt-a3b-verify";
       runtimeInputs = [

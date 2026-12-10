@@ -9,7 +9,7 @@ import { test } from 'node:test'
 import { setTimeout as delay } from 'node:timers/promises'
 import { fileURLToPath } from 'node:url'
 import { promisify } from 'node:util'
-import { ALIASES, PACK_ALIAS, proxyConfig } from './profile.ts'
+import { AKTOR_PACK_ALIAS, ALIASES, PACK_ALIAS, proxyConfig } from './profile.ts'
 import { serviceKey } from './key.ts'
 
 const execute = promisify(execFile)
@@ -60,7 +60,7 @@ test('real proxy starts lazy, swaps modes, unloads on idle, reloads, and rejects
   const conflict = spawn('llama-swap', ['-config', config, '-listen', `127.0.0.1:${String(port)}`], { stdio: 'ignore' })
   const [status] = await once(conflict, 'exit')
   assert.notEqual(status, 0)
-  for (const alias of [ALIASES[0], ALIASES[1], ALIASES[0]]) {
+  for (const alias of [ALIASES[0], ALIASES[1], ALIASES[2], ALIASES[1]]) {
     const response = await fetch(`${url}/v1/chat/completions`, {
       method: 'POST', headers: { 'content-type': 'application/json', authorization: `Bearer ${key}` },
       body: JSON.stringify({ model: alias, messages: [{ role: 'user', content: 'test' }] }),
@@ -69,10 +69,11 @@ test('real proxy starts lazy, swaps modes, unloads on idle, reloads, and rejects
     assert.equal(response.status, 200)
     assert.match(await response.text(), new RegExp(alias, 'u'))
   }
-  await until(async () => (await readFile(log, 'utf8')).split('\n').filter(line => line.startsWith('stop ')).length === 3)
+  await until(async () => (await readFile(log, 'utf8')).split('\n').filter(line => line.startsWith('stop ')).length === 4)
   const events = (await readFile(log, 'utf8')).trim().split('\n')
   assert.deepEqual(events.map(line => line.split(' ').slice(0, 2).join(' ')), [
-    `start ${ALIASES[0]}`, `stop ${ALIASES[0]}`, `start ${ALIASES[1]}`, `stop ${ALIASES[1]}`, `start ${ALIASES[0]}`, `stop ${ALIASES[0]}`,
+    `start ${ALIASES[0]}`, `stop ${ALIASES[0]}`, `start ${ALIASES[1]}`, `stop ${ALIASES[1]}`,
+    `start ${ALIASES[2]}`, `stop ${ALIASES[2]}`, `start ${ALIASES[1]}`, `stop ${ALIASES[1]}`,
   ])
   for (const line of events.filter(line => line.startsWith('start '))) {
     assert.throws(() => process.kill(Number(line.split(' ')[2]), 0), { code: 'ESRCH' })
@@ -85,13 +86,14 @@ test('real proxy starts lazy, swaps modes, unloads on idle, reloads, and rejects
   assert.equal(reload.status, 200)
   await reload.body?.cancel()
   assert.equal((await fetch(`${url}/api/models/unload`, { method: 'POST', headers: { authorization: `Bearer ${key}` } })).status, 200)
-  await until(async () => (await readFile(log, 'utf8')).split('\n').filter(line => line.startsWith('stop ')).length === 4)
+  await until(async () => (await readFile(log, 'utf8')).split('\n').filter(line => line.startsWith('stop ')).length === 5)
 })
 
 test('entry point refuses engines without a model lease and preflight failures start nothing', async t => {
   const main = fileURLToPath(new URL('./main.ts', import.meta.url))
   const env = { ...process.env, GPU_LEASE_ID: '', MODEL_LOAD_ROOT: '' }
   await assert.rejects(execute(process.execPath, [main, 'engine', ALIASES[0], '12345'], { env }), /requires a model lease/u)
+  await assert.rejects(execute(process.execPath, [main, 'engine', ALIASES[2], '12345'], { env }), /requires a model lease/u)
   const directory = await mkdtemp(join(tmpdir(), 'a3b-preflight-'))
   t.after(() => rm(directory, { recursive: true, force: true }))
   await writeFile(join(directory, 'local-models'), `#!${process.execPath}\nprocess.exit(1)\n`, { mode: 0o700 })
@@ -103,7 +105,7 @@ test('entry point refuses engines without a model lease and preflight failures s
   await assert.rejects(access(marker), { code: 'ENOENT' })
 })
 
-test('a load stages the pack and starts the engine without a GPU reservation, even inside one', async t => {
+for (const [alias, pack] of [[ALIASES[1], PACK_ALIAS], [ALIASES[2], AKTOR_PACK_ALIAS]] as const) test(`a ${alias} load stages its pack and starts the engine without a GPU reservation, even inside one`, async t => {
   const main = fileURLToPath(new URL('./main.ts', import.meta.url))
   const directory = await mkdtemp(join(tmpdir(), 'a3b-load-'))
   t.after(() => rm(directory, { recursive: true, force: true }))
@@ -115,14 +117,14 @@ appendFileSync(${JSON.stringify(calls)}, JSON.stringify({ argv: process.argv.sli
   const scheduler = join(directory, 'gpu-run-called')
   await writeFile(join(directory, 'gpu-run'), `#!${process.execPath}\nrequire('node:fs').writeFileSync(${JSON.stringify(scheduler)}, 'bad')\nprocess.exit(1)\n`, { mode: 0o700 })
   const began = performance.now()
-  await execute(process.execPath, [main, 'load', ALIASES[1], '12345'], {
+  await execute(process.execPath, [main, 'load', alias, '12345'], {
     env: { ...process.env, GPU_LEASE_ID: 'f'.repeat(32), PATH: directory }, timeout: 10000,
   })
   assert(performance.now() - began < 10000)
   await assert.rejects(access(scheduler), { code: 'ENOENT' })
   const recorded = (await readFile(calls, 'utf8')).trim().split('\n').map(line => JSON.parse(line) as { argv: string[], lease: string | null })
-  assert.deepEqual(recorded.map(call => call.argv.slice(0, 2)), [['preflight', PACK_ALIAS], ['stage', PACK_ALIAS], ['run', PACK_ALIAS]])
+  assert.deepEqual(recorded.map(call => call.argv.slice(0, 2)), [['preflight', pack], ['stage', pack], ['run', pack]])
   assert.deepEqual(recorded[2]?.argv.slice(2, 3), ['--'])
-  assert.deepEqual(recorded[2]?.argv.slice(-3), ['engine', ALIASES[1], '12345'])
+  assert.deepEqual(recorded[2]?.argv.slice(-3), ['engine', alias, '12345'])
   assert.equal(recorded[2]?.lease, '')
 })
