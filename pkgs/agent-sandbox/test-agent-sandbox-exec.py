@@ -143,7 +143,7 @@ class SandboxAliasTest(Harness):
         config.parent.mkdir(parents=True, exist_ok=True)
         config.write_text(f"{path}\n")
 
-    def test_steam_opt_in_matches_one_worktree_for_claude_codex_and_antigravity(self):
+    def test_listed_worktree_keeps_its_private_home_for_every_agent(self):
         repo = git_init(self.home / "project")
         worktree = self.home / "steam test"
         subprocess.run(
@@ -171,6 +171,7 @@ class SandboxAliasTest(Harness):
             ("codex", "codex"),
             ("antigravity", "antigravity"),
             ("agy", "antigravity"),
+            ("opencode", "opencode"),
         ):
             with self.subTest(agent=agent):
                 selected = self.launch(subdirectory, agent)
@@ -182,11 +183,19 @@ class SandboxAliasTest(Harness):
                 )
                 self.assertTrue(default.stdout.endswith(f" --{flag} --flag\n"), default.stdout)
                 self.assertNotIn("--steam", default.stdout)
-        opencode = self.launch(subdirectory, "opencode")
-        self.assertEqual(opencode.returncode, 0, opencode.stderr)
-        self.assertTrue(opencode.stdout.endswith(" --opencode --flag\n"), opencode.stdout)
 
-    def test_bot_homes_never_take_steam_mode(self):
+    def test_steam_flag_and_variable_change_nothing(self):
+        repo = git_init(self.home / "project")
+        for args, extra in ((("--steam", "--display"), {}), ((), {"AGENT_SANDBOX_STEAM": "1"})):
+            with self.subTest(args=args):
+                launch = self.run_script(EXEC, repo, *args, "codex", "--flag", **extra)
+                self.assertEqual(launch.returncode, 0, launch.stderr)
+                self.assertNotIn("--steam", launch.stdout)
+                self.assertTrue(
+                    launch.stdout.endswith(f"{' --display' if args else ''} --codex --flag\n"), launch.stdout
+                )
+
+    def test_bot_homes_keep_the_shared_home(self):
         bot = self.bot("elma")
         self.allow_steam(self.bots)
         for agent in ("claude", "codex", "antigravity"):
@@ -195,7 +204,7 @@ class SandboxAliasTest(Harness):
                 self.assertEqual(launch.returncode, 0, launch.stderr)
                 self.assertNotIn("--steam", launch.stdout)
 
-    def test_git_cannot_authorize_a_steam_launch(self):
+    def test_git_cannot_select_a_private_home(self):
         approved = git_init(self.home / "approved")
         rogue = git_init(self.home / "rogue")
         self.allow_steam(approved)
@@ -210,7 +219,7 @@ class SandboxAliasTest(Harness):
                 self.assertEqual(launch.returncode, 0, launch.stderr)
                 self.assertNotIn("--steam", launch.stdout)
 
-    def test_symlink_out_of_approved_workspace_does_not_enable_steam(self):
+    def test_symlink_out_of_a_listed_workspace_keeps_the_shared_home(self):
         approved = git_init(self.home / "approved")
         outside = git_init(self.home / "outside")
         self.allow_steam(approved)

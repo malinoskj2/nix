@@ -1,12 +1,11 @@
 #!/usr/bin/env bash
 
 launcher_args=()
-steam=${AGENT_SANDBOX_STEAM:-}
+# Every sandbox runs Steam; --steam stays accepted for older commands.
 while [[ ${1:-} == --display || ${1:-} == --steam ]]; do
-  if [[ $1 == --steam ]]; then
-    steam=1
+  if [[ $1 == --display ]]; then
+    launcher_args+=("$1")
   fi
-  launcher_args+=("$1")
   shift
 done
 
@@ -35,14 +34,12 @@ elif [[ $bot_status == 0 ]]; then
   cd "${bot_home#*$'\n'}" || exit 2
 fi
 
+# Workspaces in steam-worktrees keep the private home they had when Steam was opt-in.
 # shellcheck source=/dev/null
 source "$AGENT_SANDBOX_STEAM_WORKSPACE_LIB"
-if [[ $bot_status != 0 && $agent != opencode ]] &&
-  workspace=$(approved_steam_workspace); then
-  if [[ $steam != 1 ]]; then
-    launcher_args+=(--steam-workspace "$workspace")
-  fi
-  steam=1
+workspace=
+if [[ $bot_status != 0 ]] && workspace=$(approved_steam_workspace); then
+  launcher_args+=(--steam-workspace "$workspace")
 fi
 
 if repo_root=$(git rev-parse --show-toplevel 2>/dev/null); then
@@ -141,8 +138,7 @@ start_hook_bridge() {
 
 # Orca may pass a settings file even when the hook bridge is disabled.
 sandbox_home=${XDG_DATA_HOME:-$HOME/.local/share}/agent-sandbox/home
-if [[ $steam == 1 ]]; then
-  workspace=${workspace:-$(approved_steam_workspace || realpath -e -- .)}
+if [[ -n $workspace ]]; then
   state=$(steam_state_dir "$workspace")
   prepare_steam_home "$state"
   sandbox_home=$state/home

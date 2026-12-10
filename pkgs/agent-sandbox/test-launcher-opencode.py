@@ -87,6 +87,7 @@ class LauncherOpenCode(unittest.TestCase):
             "AGENT_SANDBOX_SECCOMP": "/dev/null",
             "AGENT_SANDBOX_INSTRUCTIONS": "/dev/null",
             "AGENT_SANDBOX_MOUNT_POINT": str(HERE / "mount-point.mjs"),
+            "AGENT_SANDBOX_STEAM_WORKSPACE_LIB": str(HERE / "steam-workspace.sh"),
             "AGENT_SANDBOX_ORCA_PATH": "/usr/bin",
             "AGENT_SANDBOX_ORCA_RELAY": str(bin_dir / "orca-relay"),
             "AGENT_SANDBOX_EGRESS_LIB": str(LAUNCHER.with_name("egress.sh")),
@@ -96,10 +97,10 @@ class LauncherOpenCode(unittest.TestCase):
             "AGENT_SANDBOX_EGRESS_ENV": "/dev/null",
         }
 
-    def launched(self, *args):
+    def launched(self, *args, cwd=None):
         result = subprocess.run(
             ["bash", "-o", "errexit", "-o", "nounset", "-o", "pipefail", str(self.script), *args],
-            cwd=self.home,
+            cwd=cwd or self.home,
             env=self.env,
             capture_output=True,
             text=True,
@@ -118,6 +119,82 @@ class LauncherOpenCode(unittest.TestCase):
         argv, _ = self.launched("--opencode", "--session", "abc")
         self.assertEqual(argv[-3:], ["opencode", "--session", "abc"])
         self.assertNotIn("qwen-opencode", argv)
+
+    def test_opencode_runs_steam(self):
+        argv, volumes = self.launched("--opencode")
+        self.assertIn("AGENT_SANDBOX_STEAM=1", argv)
+        self.assertIn("seccomp=unconfined", argv)
+        self.assertEqual(volumes[str(self.home)][0], str(self.home / ".local/share/agent-sandbox/home"))
+
+    def enroll(self):
+        workspace = self.home / "projects/game"
+        workspace.mkdir(parents=True)
+        config = self.home / ".config/agent-sandbox/steam-worktrees"
+        config.parent.mkdir(parents=True)
+        config.write_text(f"{workspace}\n")
+        shared = self.home / ".local/share/agent-sandbox/home/.local/share/opencode"
+        (shared / "snapshot").mkdir(parents=True)
+        (shared / "snapshot/keep").write_text("snapshot\n")
+        subprocess.run(
+            ["sqlite3", str(shared / "opencode.db"), "create table session(id); insert into session values ('abc');"],
+            check=True,
+        )
+        return workspace, shared
+
+    def test_opencode_takes_its_sessions_into_a_private_workspace(self):
+        workspace, shared = self.enroll()
+        _, volumes = self.launched("--steam-workspace", str(workspace), "--opencode", cwd=workspace)
+        private_home = Path(volumes[str(self.home)][0])
+        self.assertTrue(private_home.is_relative_to(self.home / ".local/share/agent-sandbox/steam-workspaces"))
+        copied = private_home / ".local/share/opencode"
+        rows = subprocess.run(
+            ["sqlite3", str(copied / "opencode.db"), "select id from session"],
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        self.assertEqual(rows.stdout, "abc\n")
+        self.assertEqual((copied / "snapshot/keep").read_text(), "snapshot\n")
+        # Later launches keep the private copy.
+        subprocess.run(["sqlite3", str(copied / "opencode.db"), "insert into session values ('def')"], check=True)
+        self.launched("--steam-workspace", str(workspace), "--opencode", cwd=workspace)
+        rows = subprocess.run(
+            ["sqlite3", str(copied / "opencode.db"), "select count(*) from session"], capture_output=True, text=True
+        )
+        self.assertEqual(rows.stdout, "2\n")
+        self.assertTrue((shared / "opencode.db").is_file())
+
+    def test_opencode_copy_refuses_symlinks_in_the_shared_home(self):
+        workspace, shared = self.enroll()
+        secret = self.root / "secret"
+        secret.write_text("host secret\n")
+        (shared / "opencode.db-wal").symlink_to(secret)
+        result = subprocess.run(
+            [
+                "bash",
+                "-o",
+                "errexit",
+                "-o",
+                "nounset",
+                "-o",
+                "pipefail",
+                str(self.script),
+                "--steam-workspace",
+                str(workspace),
+                "--opencode",
+            ],
+            cwd=workspace,
+            env=self.env,
+            capture_output=True,
+            text=True,
+            timeout=60,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("isn't a regular file", result.stderr)
+        self.assertEqual(secret.read_text(), "host secret\n")
+        private_homes = list((self.home / ".local/share/agent-sandbox/steam-workspaces").glob("*/home"))
+        self.assertEqual(len(private_homes), 1)
+        self.assertFalse((private_homes[0] / ".local/share/opencode").exists())
 
     def test_opencode_mounts_filtered_config_read_only(self):
         host_config = {

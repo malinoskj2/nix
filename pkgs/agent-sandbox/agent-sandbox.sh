@@ -19,14 +19,15 @@ if [[ ${AGENT_SANDBOX_VARIANT:-home} == work ]]; then
 fi
 
 # --display brings up the headless displays at startup; without it, agents start them with
-# sandbox-display. --steam (or AGENT_SANDBOX_STEAM=1) loosens seccomp and /proc for Steam and
-# Proton. Without an agent flag, the arguments are the container's command, Claude by default.
+# sandbox-display. Every sandbox but the work variant's runs Steam, so seccomp and /proc are loosened
+# for Steam's and Proton's bubblewrap; --steam is accepted and changes nothing. Without an agent flag,
+# the arguments are the container's command, Claude by default.
 display=
-steam=
-steam_workspace_arg=
-if [[ ${AGENT_SANDBOX_STEAM:-} == 1 ]]; then
-  steam=1
+steam=1
+if [[ -n $work ]]; then
+  steam=
 fi
+steam_workspace_arg=
 agent=
 while [[ $# -gt 0 ]]; do
   case $1 in
@@ -35,11 +36,9 @@ while [[ $# -gt 0 ]]; do
       shift
       ;;
     --steam)
-      steam=1
       shift
       ;;
     --steam-workspace)
-      steam=1
       steam_workspace_arg=${2:?missing Steam workspace path}
       shift 2
       ;;
@@ -55,7 +54,7 @@ while [[ $# -gt 0 ]]; do
     *) break ;;
   esac
 done
-if [[ -n $work && -n $steam ]]; then
+if [[ -n $work && -n $steam_workspace_arg ]]; then
   echo "agent-sandbox: this host's sandbox has no Steam support" >&2
   exit 2
 fi
@@ -63,6 +62,10 @@ fi
 data=${XDG_DATA_HOME:-$HOME/.local/share}/agent-sandbox
 sandbox_home=$data/home
 steam_state_root=$data/steam-workspaces
+# The workspaces listed in steam-worktrees keep the private home and tools they had when Steam was
+# opt-in, with their Steam logins, prefixes and agent sessions. Every other sandbox runs Steam from
+# the shared home, with tool copies of its own.
+steam_workspace=
 if [[ -n $steam ]]; then
   # shellcheck source=/dev/null
   source "$AGENT_SANDBOX_STEAM_WORKSPACE_LIB"
@@ -72,11 +75,13 @@ if [[ -n $steam ]]; then
       echo 'agent-sandbox: the physical launch directory is outside the approved Steam workspace' >&2
       exit 2
     fi
-  else
-    steam_workspace=$(approved_steam_workspace || realpath -e -- .)
   fi
-  steam_state=$(steam_state_dir "$steam_workspace")
-  sandbox_home=$steam_state/home
+  if [[ -n $steam_workspace ]]; then
+    steam_state=$(steam_state_dir "$steam_workspace")
+    sandbox_home=$steam_state/home
+  else
+    steam_state=$steam_state_root/shared
+  fi
   steam_tools=$steam_state/tools
 fi
 model_root=$HOME/.local/share/models
@@ -130,8 +135,7 @@ gpu_lease_dir=$runtime/gpu-scheduler
 model_stage_dir=$runtime/local-models
 basalt_bridge_dir=$runtime/basalt-a3b-bridge
 if [[ -n $steam && ! -S $gpu_lease_dir/telemetry.sock ]]; then
-  echo 'agent-sandbox: start gpu-scheduler-telemetry.socket on the host before launching a Steam sandbox' >&2
-  exit 2
+  echo 'agent-sandbox: gpu-game needs gpu-scheduler-telemetry.socket, which is not running on the host' >&2
 fi
 gallery_registry=$HOME/.local/state/media-gallery
 dev_bin=${DEV_BIN:-$HOME/.local/dev-bin}
@@ -558,16 +562,46 @@ trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' HUP TERM
 
-if [[ -n $steam ]]; then
+if [[ -n $steam_workspace ]]; then
   prepare_steam_home "$steam_state"
   exec 8>"$steam_state_root/.${steam_state##*/}.lock"
   if ! flock -n 8; then
-    echo "agent-sandbox: a Steam sandbox is already running for $steam_workspace" >&2
+    echo "agent-sandbox: a sandbox is already running for $steam_workspace, which keeps its own home" >&2
     exit 2
   fi
-  prepare_mount_point "$steam_state" dir tools
+fi
+if [[ -n $steam ]]; then
+  prepare_mount_point "$data" dir "steam-workspaces/${steam_state##*/}/tools"
+  chmod 700 -- "$steam_state_root" "$steam_state"
 fi
 prepare_mount_point "$sandbox_home" dir .claude .codex .config/git .gemini/antigravity-cli .gemini/config
+# OpenCode ran from the shared home in private workspaces until every agent took their home, so the
+# first OpenCode launch there takes a copy of its sessions. Sandboxes write the shared home, so a
+# symlink in it is refused rather than followed, and SQLite opens the database read-only.
+adopt_opencode_data() {
+  local from=$data/home/.local/share/opencode to=$sandbox_home/.local/share/opencode stage name
+  [[ ! -e $to && ! -L $to ]] && plain_dir "$from" || return 0
+  for name in opencode.db opencode.db-wal opencode.db-shm; do
+    if [[ -L $from/$name ]] || { [[ -e $from/$name ]] && [[ ! -f $from/$name ]]; }; then
+      echo "agent-sandbox: not copying OpenCode's sessions: $from/$name isn't a regular file" >&2
+      return 0
+    fi
+  done
+  [[ -f $from/opencode.db ]] || return 0
+  prepare_mount_point "$sandbox_home" dir .local/share
+  stage=$(mktemp -d "$sandbox_home/.local/share/.opencode.XXXXXXXX")
+  if cp -a --no-dereference -- "$from/." "$stage/" && rm -f -- "$stage"/opencode.db* &&
+    sqlite3 -readonly "$from/opencode.db" ".backup '$stage/opencode.db'"; then
+    mv -T -- "$stage" "$to"
+    echo "agent-sandbox: copied OpenCode's sessions from the shared home" >&2
+  else
+    rm -rf -- "$stage"
+    echo "agent-sandbox: could not copy OpenCode's sessions from the shared home" >&2
+  fi
+}
+if [[ $agent == opencode && -n $steam_workspace ]]; then
+  adopt_opencode_data
+fi
 for dir in "${shared[@]}" "$nix_repo"; do
   mkdir -p "$dir"
   sandbox_mount_point "$dir"
@@ -848,8 +882,7 @@ fi
 for dir in "${shared[@]}"; do
   args+=(--volume "$dir:$dir")
 done
-# Steam workspaces may change the host's games, such as mods, and its Workshop content. Ordinary
-# sandboxes, which run no Steam, only read the games.
+# Sandboxes may change the host's games, such as mods, and its Workshop content.
 if [[ -n $steam ]]; then
   args+=(--volume "$steam_common:$steam_common")
   if plain_dir "$steam_workshop"; then
@@ -865,13 +898,13 @@ if [[ -n $steam ]]; then
     fi
     args+=(--volume "$tool_dir:$dir")
   done
-  # Its caches stay in the private home, pnpm's store too, which would otherwise sit at the root
-  # of the shared project mounts.
-  for name in npm_config_store_dir pnpm_config_store_dir; do
-    args+=(--env "$name=$HOME/.local/share/pnpm/store")
-  done
-elif [[ -z $work ]]; then
-  args+=(--volume "$steam_common:$steam_common:ro")
+  # A private home keeps its caches, pnpm's store too, which would otherwise sit at the root of
+  # the shared project mounts.
+  if [[ -n $steam_workspace ]]; then
+    for name in npm_config_store_dir pnpm_config_store_dir; do
+      args+=(--env "$name=$HOME/.local/share/pnpm/store")
+    done
+  fi
 fi
 nix_repo_mounts
 for dir in "${protected_homes[@]}"; do
@@ -1103,6 +1136,9 @@ if [[ -n $steam ]]; then
   steam_network=$(docker network create --driver bridge --opt com.docker.network.bridge.enable_icc=false \
     --label "agent-sandbox.steam=$sandbox_instance" "$sandbox_instance-steam")
   args+=(--network "$steam_network")
+  # egress_publish registers this network's subnets with the gate.
+  # shellcheck disable=SC2034
+  egress_network=$steam_network
 fi
 "$AGENT_SANDBOX_RUNNER" --owner "$sandbox_instance" --socket "$runner_dir/runner.sock" \
   --state-dir "$data/runner/$(sha256sum <<<"$sandbox_instance" | cut -c1-16)" \

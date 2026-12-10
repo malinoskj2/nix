@@ -98,7 +98,17 @@ class LaunchTest(SandboxSteamTest):
         for patcher in (
             mock.patch.object(self.module.subprocess, "run", run),
             mock.patch.object(self.module.os, "execvpe", execvpe),
-            mock.patch.dict(os.environ, {"DISPLAY": ":7", "LD_PRELOAD": ""}),
+            mock.patch.dict(
+                os.environ,
+                {
+                    "DISPLAY": ":7",
+                    "LD_PRELOAD": "",
+                    "HTTPS_PROXY": "http://127.0.0.1:3128",
+                    "all_proxy": "http://127.0.0.1:3128",
+                    "NO_PROXY": "localhost",
+                    "SSL_CERT_FILE": "/run/agent-egress/ca-bundle.crt",
+                },
+            ),
         ):
             patcher.start()
             self.addCleanup(patcher.stop)
@@ -117,6 +127,8 @@ class LaunchTest(SandboxSteamTest):
         self.assertEqual(args, ["nix", "run", "--impure", "nixpkgs#steam", "--", "-applaunch", "3010850"])
         self.assertEqual(env["DISPLAY"], ":0")
         self.assertEqual(env["NIXPKGS_ALLOW_UNFREE"], "1")
+        self.assertFalse({"HTTPS_PROXY", "all_proxy", "NO_PROXY"} & env.keys())
+        self.assertEqual(env["SSL_CERT_FILE"], "/run/agent-egress/ca-bundle.crt")
         user = self.module.vdf.loads(self.module.LOGIN_USERS.read_text())["users"]["7656"]
         self.assertEqual(user["WantsOfflineMode"], "1")
 

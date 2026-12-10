@@ -16,6 +16,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import unittest
 
@@ -64,6 +65,7 @@ listener.bind(data + "/relay.sock")
 time.sleep(600)
 """,
     "systemctl": "#!/bin/sh\nexit 0\n",
+    "getent": "#!/bin/sh\necho agent-egress:x:4242:\n",
     "systemd-inhibit": '#!/bin/sh\nwhile [ "${1#--}" != "$1" ]; do shift; done\nexec "$@"\n',
     "ip": "#!/bin/sh\nexit 0\n",
     "findmnt": """#!/bin/sh
@@ -209,11 +211,11 @@ class LauncherMounts(unittest.TestCase):
         self.launched(env={"AGENT_SANDBOX_NAME": name, "DISPLAY_STATE": str(state)})
         self.assertNotEqual((self.log / "instance").read_text(), instance)
 
-    def test_steam_launcher_requires_the_scheduler(self):
+    def test_launcher_warns_without_the_scheduler(self):
         result = self.launch("--steam", "--codex")
-        self.assertEqual(result.returncode, 2, result.stderr)
+        self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("gpu-scheduler-telemetry.socket", result.stderr)
-        self.assertFalse((self.log / "create").exists())
+        self.assertIn("seccomp=unconfined", (self.log / "create").read_text().splitlines())
 
     def test_steam_launcher_revalidates_the_approved_directory(self):
         config = self.home / ".config/agent-sandbox/steam-worktrees"
@@ -224,7 +226,7 @@ class LauncherMounts(unittest.TestCase):
         self.assertIn("outside the approved Steam workspace", result.stderr)
         self.assertFalse((self.log / "create").exists())
 
-    def test_steam_launcher_seeds_private_proton_tools_and_keeps_updates(self):
+    def steam_library(self):
         scheduler = self.root / "run/gpu-scheduler"
         scheduler.mkdir()
         telemetry = create_server(str(scheduler / "telemetry.sock"), family=AF_UNIX)
@@ -246,67 +248,80 @@ class LauncherMounts(unittest.TestCase):
             (common.parent / f"appmanifest_{app}.acf").write_text(
                 f'    "installdir" "{name}"\n    "StateFlags" "4"\n    "AutoUpdateBehavior" "0"\n'
             )
+        return scheduler, common, workshop, tools
 
-        argv, ordinary_mounts = self.launched("--codex")
-        self.assertNotIn("seccomp=unconfined", argv)
-        self.assertNotIn("systempaths=unconfined", argv)
-        self.assertEqual(ordinary_mounts[str(common)], (str(common), True))
-        self.assertNotIn(str(workshop), ordinary_mounts)
-        self.assertTrue(all(str(common / name) not in ordinary_mounts for name in tools))
+    def test_every_sandbox_runs_steam_from_the_shared_home(self):
+        scheduler, common, workshop, tools = self.steam_library()
+        shared_tools = self.sandbox_home.parent / "steam-workspaces/shared/tools"
+        for args, cwd in ((("--codex",), self.worktree), (("--steam", "--opencode"), self.nix)):
+            with self.subTest(args=args):
+                argv, mounts = self.launched(*args, cwd=cwd)
+                self.assertIn("AGENT_SANDBOX_STEAM=1", argv)
+                self.assertIn("seccomp=unconfined", argv)
+                self.assertIn("systempaths=unconfined", argv)
+                self.assertIn(f"type=bind,src={scheduler},dst={scheduler}", argv)
+                self.assertEqual(mounts[str(self.home)][0], str(self.sandbox_home))
+                self.assertEqual(mounts[str(common)], (str(common), False))
+                self.assertEqual(mounts[str(workshop)], (str(workshop), False))
+                self.assertFalse([arg for arg in argv if "store_dir=" in arg])
+                self.assertLess(
+                    argv.index(f"{common}:{common}"), argv.index(f"{shared_tools / tools[0]}:{common / tools[0]}")
+                )
+                for app, name in enumerate(tools):
+                    self.assertEqual(mounts[str(common / name)], (str(shared_tools / name), False))
+                    self.assertEqual((shared_tools / name / "proton").read_text(), "host proton")
+                    manifest = self.sandbox_home / f".local/share/Steam/steamapps/appmanifest_{app}.acf"
+                    self.assertIn('"AutoUpdateBehavior" "1"', manifest.read_text())
+                self.assertTrue((self.sandbox_home / ".local/share/Steam/steamapps/workshop").is_dir())
+                self.assertEqual(argv[argv.index("--network") + 1], "steam-test-network")
+                network = (self.log / "network").read_text().splitlines()
+                self.assertIn("com.docker.network.bridge.enable_icc=false", network)
+                self.assertEqual(network[-2:], ["rm", "steam-test-network"])
+                self.assertIn("--no-steam", (self.log / "runner").read_text().splitlines())
+        self.assertEqual(stat.S_IMODE((self.sandbox_home.parent / "steam-workspaces").stat().st_mode), 0o700)
+        settings = (shared_tools / tools[0] / "user_settings.py").read_text()
+        self.assertIn('"PROTON_HIDE_NVIDIA_GPU": "1"', settings)
+        self.assertEqual((common / tools[0] / "user_settings.py").read_text(), "host settings")
+        result = self.launch("--codex", env={"CODEX_HOME": str(shared_tools.parent)})
+        self.assertEqual(result.returncode, 2, result.stderr)
+        self.assertIn("invalid CODEX_HOME directory", result.stderr)
 
+    def test_listed_workspaces_keep_their_private_home_and_tools(self):
+        scheduler, common, workshop, tools = self.steam_library()
         config = self.home / ".config/agent-sandbox/steam-worktrees"
         config.parent.mkdir(parents=True)
         config.write_text(f"{self.worktree}\n")
         egress_config = self.root / "egress.json"
         egress_config.write_text('{"sandbox":{"gate":"/no-such-socket","network":"ordinary-network"}}')
-        argv, first_mounts = self.launched(
-            "--steam-workspace",
-            str(self.worktree),
-            "--codex",
-            env={"AGENT_SANDBOX_EGRESS_CONFIG": str(egress_config), "AGENT_SANDBOX_EGRESS_ENV": "/dev/null"},
-        )
+        argv, first_mounts = self.launched("--steam-workspace", str(self.worktree), "--codex")
         private_home = Path(first_mounts[str(self.home)][0])
         private_tools = private_home.parent / "tools"
-        self.assertIn("AGENT_SANDBOX_STEAM=1", argv)
+        self.assertTrue(private_home.is_relative_to(self.sandbox_home.parent / "steam-workspaces"))
+        self.assertNotEqual(private_home.parent.name, "shared")
         self.assertIn("seccomp=unconfined", argv)
-        self.assertIn("systempaths=unconfined", argv)
-        self.assertIn(f"type=bind,src={scheduler},dst={scheduler}", argv)
-        self.assertIn("AGENT_SANDBOX_RUNNER_SOCKET=/run/agent-sandbox-runner/runner.sock", argv)
-        self.assertEqual(self.runner_flags("--egress-config"), [str(egress_config)])
-        self.assertIn("--no-steam", (self.log / "runner").read_text().splitlines())
         self.assertEqual(first_mounts[str(common)], (str(common), False))
-        self.assertEqual(first_mounts[str(workshop)], (str(workshop), False))
-        self.assertTrue((private_home / ".local/share/Steam/steamapps/workshop").is_dir())
         for name in ("npm_config_store_dir", "pnpm_config_store_dir"):
             self.assertIn(f"{name}={self.home}/.local/share/pnpm/store", argv)
-        # The shared home is writable from every ordinary sandbox, so nothing in it reaches a Steam one.
+        # The shared home is writable from every other sandbox, so nothing in it reaches a private one.
         sources = [Path(source) for source, _ in first_mounts.values()]
         sources += [Path(m.group(1)) for m in re.finditer(r"(?:^|,)src=([^,]+)", "\n".join(argv), re.M)]
         for source in sources:
             self.assertFalse(source.resolve().is_relative_to(self.sandbox_home.resolve()), source)
-        self.assertLess(argv.index(f"{common}:{common}"), argv.index(f"{private_tools / tools[0]}:{common / tools[0]}"))
-        self.assertEqual(argv[argv.index("--network") + 1], "steam-test-network")
-        network = (self.log / "network").read_text().splitlines()
-        self.assertIn("com.docker.network.bridge.enable_icc=false", network)
-        self.assertEqual(network[-2:], ["rm", "steam-test-network"])
         for app, name in enumerate(tools):
             private = private_tools / name
             self.assertEqual(first_mounts[str(common / name)], (str(private), False))
-            self.assertEqual((private / "proton").read_text(), "host proton")
             manifest = private_home / f".local/share/Steam/steamapps/appmanifest_{app}.acf"
             self.assertIn('"AutoUpdateBehavior" "1"', manifest.read_text())
 
         hotfix = private_tools / tools[0]
         settings_file = hotfix / "user_settings.py"
         settings = settings_file.read_text()
-        self.assertIn('"PROTON_HIDE_NVIDIA_GPU": "1"', settings)
         self.assertIn('"PROTON_DISABLE_NVAPI": "1"', settings)
         host_settings = common / tools[0] / "user_settings.py"
-        self.assertEqual(host_settings.read_text(), "host settings")
         (hotfix / "proton").write_text("sandbox update")
         settings_file.unlink()
         settings_file.symlink_to(host_settings)
-        self.launched("--steam", "--claude")
+        self.launched("--steam-workspace", str(self.worktree), "--claude")
         self.assertFalse(settings_file.is_symlink())
         self.assertEqual(settings_file.read_text(), settings)
         self.assertEqual(host_settings.read_text(), "host settings")
@@ -318,35 +333,24 @@ class LauncherMounts(unittest.TestCase):
         login.write_text("first workspace login")
         second = self.worktree.with_name("second")
         second.mkdir()
-        _, second_mounts = self.launched("--steam", "--claude", cwd=second)
-        second_home = Path(second_mounts[str(self.home)][0])
-        self.assertFalse((second_home / login.relative_to(private_home)).exists())
-        self.assertNotEqual(second_home, private_home)
-        second_tool = Path(second_mounts[str(common / tools[0])][0])
-        self.assertEqual((second_tool / "proton").read_text(), "host proton")
-        self.assertNotEqual(second_tool, hotfix)
-
-        argv, ordinary_mounts = self.launched("--codex")
+        argv, ordinary_mounts = self.launched("--claude", cwd=second)
         self.assertEqual(ordinary_mounts[str(self.home)][0], str(self.sandbox_home))
+        self.assertFalse((self.sandbox_home / login.relative_to(private_home)).exists())
+        shared_tool = Path(ordinary_mounts[str(common / tools[0])][0])
+        self.assertEqual((shared_tool / "proton").read_text(), "host proton")
+        self.assertNotEqual(shared_tool, hotfix)
         self.assertFalse([arg for arg in argv if "store_dir=" in arg])
-        for mounts, excluded in (
-            (first_mounts, (second_home.parent,)),
-            (second_mounts, (private_home.parent,)),
-            (ordinary_mounts, (private_home.parent, second_home.parent)),
-        ):
-            for source, _ in mounts.values():
-                source_path = Path(source).resolve()
-                for state in excluded:
-                    self.assertFalse(state.is_relative_to(source_path), (state, source))
-                    self.assertFalse(source_path.is_relative_to(state), (state, source))
-        self.assertEqual(ordinary_mounts[str(common)], (str(common), True))
+        for source, _ in ordinary_mounts.values():
+            source_path = Path(source).resolve()
+            self.assertFalse(private_home.parent.is_relative_to(source_path), source)
+            self.assertFalse(source_path.is_relative_to(private_home.parent), source)
         result = self.launch("--codex", env={"CODEX_HOME": str(private_home)})
         self.assertEqual(result.returncode, 2, result.stderr)
         self.assertIn("invalid CODEX_HOME directory", result.stderr)
 
         private_home.rename(private_home.with_name("old-home"))
-        private_home.symlink_to(second_home, target_is_directory=True)
-        result = self.launch("--steam", "--codex")
+        private_home.symlink_to(self.sandbox_home, target_is_directory=True)
+        result = self.launch("--steam-workspace", str(self.worktree), "--codex")
         self.assertNotEqual(result.returncode, 0, result.stderr)
         self.assertIn("refusing symlink", result.stderr)
 
@@ -517,6 +521,78 @@ class LauncherMounts(unittest.TestCase):
         (self.nix / ".git/refs/heads/evil").symlink_to("../..")
         _, volumes = self.launched()
         self.assertFalse(any("evil" in target for target in volumes))
+
+    def gate(self):
+        requests = []
+        server = create_server(str(self.root / "gate.sock"), family=AF_UNIX)
+        self.addCleanup(server.close)
+        egress_dir = self.root / "egress-dir"
+        egress_dir.mkdir()
+
+        def serve():
+            while True:
+                try:
+                    connection, _ = server.accept()
+                except OSError:
+                    return
+                with connection:
+                    request = json.loads(connection.makefile().readline())
+                    requests.append(request)
+                    connection.sendall(json.dumps({"ok": True, "dir": str(egress_dir)}).encode() + b"\n")
+
+        threading.Thread(target=serve, daemon=True).start()
+        push = self.root / "push"
+        push.mkdir()
+        config = self.root / "egress.json"
+        config.write_text(
+            json.dumps(
+                {
+                    "sandbox": {
+                        "gate": str(self.root / "gate.sock"),
+                        "network": "agent-sandbox",
+                        "bridge": "br-asb",
+                        "group": "agent-egress",
+                        "push": str(push),
+                    }
+                }
+            )
+        )
+        env = {
+            "AGENT_SANDBOX_EGRESS_CONFIG": str(config),
+            "AGENT_SANDBOX_EGRESS_ENV": "/proxy.env",
+            "AGENT_SANDBOX_EGRESS_DIRECT_ENV": "/direct.env",
+        }
+        return requests, egress_dir, push, env
+
+    def test_steam_sandbox_keeps_its_bridge_and_registers_with_the_egress_gate(self):
+        requests, egress_dir, push, env = self.gate()
+        argv, volumes = self.launched("--codex", env=env)
+        self.assertEqual(argv[argv.index("--network") + 1], "steam-test-network")
+        self.assertEqual(argv.count("--network"), 1)
+        self.assertEqual(argv[argv.index("--env-file") + 1], "/direct.env")
+        self.assertEqual(argv[argv.index("--group-add") + 1], "4242")
+        self.assertNotIn("/run/agent-ingress", volumes)
+        self.assertEqual(volumes["/run/agent-egress"], (str(egress_dir), True))
+        self.assertEqual(volumes["/run/agent-push"], (str(push), True))
+        published = [value for flag, value in zip(argv, argv[1:]) if flag == "--publish"]
+        self.assertEqual(len(published), 7)
+        self.assertTrue(all(re.fullmatch(r"(127\.0\.0\.1:)?\d+:\d+", value) for value in published), published)
+        registered = [request for request in requests if request["op"] == "register"]
+        self.assertEqual(len(registered), 1)
+        self.assertEqual(len(registered[0]["preview"]["ports"]), 5)
+        self.assertEqual([request["op"] for request in requests][-1], "unregister")
+        self.assertNotIn("exception", [request["op"] for request in requests])
+        runner = (self.log / "runner").read_text().splitlines()
+        self.assertEqual(runner[runner.index("--egress-env") + 1], "/proxy.env")
+
+    def test_work_sandbox_stays_on_the_internal_network(self):
+        requests, _, _, env = self.gate()
+        argv, volumes = self.launched("--codex", env={**env, "AGENT_SANDBOX_VARIANT": "work"})
+        self.assertEqual(argv[argv.index("--network") + 1], "agent-sandbox")
+        self.assertEqual(argv[argv.index("--env-file") + 1], "/proxy.env")
+        self.assertIn("/run/agent-ingress", volumes)
+        self.assertNotIn("--publish", argv)
+        self.assertIn("register", [request["op"] for request in requests])
 
     def runner_flags(self, name):
         runner = (self.log / "runner").read_text().splitlines()
@@ -1015,11 +1091,14 @@ require('node:module').syncBuiltinESMExports()
 
     def test_work_variant_runs_only_claude_and_codex(self):
         work = {"AGENT_SANDBOX_VARIANT": "work"}
-        for args in (("--opencode",), ("--antigravity",), ("--steam", "--claude")):
+        for args in (("--opencode",), ("--antigravity",), ("--steam-workspace", str(self.worktree), "--claude")):
             result = self.launch(*args, env=work)
             self.assertEqual(result.returncode, 2, args)
             self.assertFalse((self.log / "create").exists(), args)
-        self.launched("--codex", env=work)
+        argv, _ = self.launched("--steam", "--codex", env=work)
+        self.assertIn("seccomp=/dev/null", argv)
+        self.assertIn("AGENT_SANDBOX_STEAM=", argv)
+        self.assertNotIn("--network", argv)
 
     def test_preview_ports_stay_with_the_identity(self):
         first = self.preview_urls("bot:elma")

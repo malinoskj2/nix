@@ -5,6 +5,9 @@
 
 egress_config=${AGENT_SANDBOX_EGRESS_CONFIG:-/etc/agent-broker/egress.json}
 egress=
+# Steam sandboxes keep their own bridge with direct egress, and still get the proxy and the broker's
+# sockets.
+egress_direct=
 egress_args=()
 egress_runner_args=()
 ingress_dir=
@@ -68,28 +71,30 @@ egress_init() {
       docker network inspect "$network" >/dev/null
   fi
   egress_runner_args=(--egress-config "$egress_config" --egress-env "$AGENT_SANDBOX_EGRESS_ENV")
-  if [[ -n $steam ]]; then
-    echo "agent-sandbox: Steam uses a dedicated Docker bridge with direct egress" >&2
-    egress_control "$(jq -nc --arg name "$sandbox_instance" \
-      '{op: "exception", name: $name, reason: "steam sandbox uses a dedicated bridge with direct egress"}')" >/dev/null || true
-    return 0
-  fi
   group=$(jq -r .sandbox.group "$egress_config")
   if ! gid=$(getent group "$group" | cut -d: -f3) || [[ -z $gid ]]; then
     echo "agent-sandbox: group $group is missing" >&2
     exit 1
   fi
   egress=1
-  egress_network=$network
-  ingress_dir=$runtime/agent-sandbox-ingress/$sandbox_instance
-  mkdir -p "$ingress_dir"
-  chmod 700 "$runtime/agent-sandbox-ingress" "$ingress_dir"
-  egress_args=(
-    --network "$network"
-    --group-add "$gid"
-    --env-file "$AGENT_SANDBOX_EGRESS_ENV"
-    --volume "$ingress_dir:/run/agent-ingress"
-  )
+  if [[ -n $steam ]]; then
+    egress_direct=1
+    egress_args=(
+      --group-add "$gid"
+      --env-file "$AGENT_SANDBOX_EGRESS_DIRECT_ENV"
+    )
+  else
+    egress_network=$network
+    ingress_dir=$runtime/agent-sandbox-ingress/$sandbox_instance
+    mkdir -p "$ingress_dir"
+    chmod 700 "$runtime/agent-sandbox-ingress" "$ingress_dir"
+    egress_args=(
+      --network "$network"
+      --group-add "$gid"
+      --env-file "$AGENT_SANDBOX_EGRESS_ENV"
+      --volume "$ingress_dir:/run/agent-ingress"
+    )
+  fi
   local push
   push=$(jq -r '.sandbox.push // empty' "$egress_config")
   if [[ -n $push && -d $push ]]; then
@@ -99,7 +104,7 @@ egress_init() {
 }
 
 # Swaps the --publish entries for host-side forwarders into the sandbox's ingress sockets, as
-# published ports don't reach an internal network, and registers the sandbox with the gate,
+# published ports don't reach an internal network (a direct sandbox keeps them), and registers the sandbox with the gate,
 # which allows it its own preview URLs. Binding here also holds the ports until it starts.
 # Connecting by name from the ingress directory keeps the socket path under its 108-byte limit, and
 # argv[0] names the forwarder for agent-sandbox-kill.
@@ -125,15 +130,21 @@ egress_publish() {
       else
         previews+=("$host_port")
       fi
-      ingress_forward "$bind" "$host_port" "$ingress_dir" "$port"
-      ingress_pids+=($!)
+      if [[ -n $egress_direct ]]; then
+        kept+=("$1" "$2")
+      else
+        ingress_forward "$bind" "$host_port" "$ingress_dir" "$port"
+        ingress_pids+=($!)
+      fi
       shift 2
     else
       kept+=("$1")
       shift
     fi
   done
-  sleep 0.2
+  if ((${#ingress_pids[@]})); then
+    sleep 0.2
+  fi
   for pid in "${ingress_pids[@]}"; do
     if ! kill -0 "$pid" 2>/dev/null; then
       ingress_stop

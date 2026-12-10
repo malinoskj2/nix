@@ -52,6 +52,15 @@ in
     ./scheduler.nix
   ];
 
+  # Every agent sandbox gets a bridge of its own. Docker's default pools hold about 30 networks
+  # and put the rest in 192.168.0.0/16 beside the LAN.
+  virtualisation.docker.daemon.settings.default-address-pools = [
+    {
+      base = "172.16.0.0/12";
+      size = 24;
+    }
+  ];
+
   agentBroker = {
     clients = [ "jesse" ];
     egress = {

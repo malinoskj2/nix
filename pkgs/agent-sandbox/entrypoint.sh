@@ -10,8 +10,9 @@ log_dir=$XDG_RUNTIME_DIR/logs
 mkdir -p "$log_dir"
 
 # On the internal network the broker's egress proxy is the only way out, and published ports
-# arrive as Unix sockets that the host forwards its ports to.
-if [[ ${AGENT_SANDBOX_EGRESS:-} == 1 ]]; then
+# arrive as Unix sockets that the host forwards its ports to. A Steam sandbox's own bridge also
+# routes out directly.
+if [[ ${AGENT_SANDBOX_EGRESS:-} == 1 || ${AGENT_SANDBOX_EGRESS:-} == direct ]]; then
   socat TCP-LISTEN:3128,bind=127.0.0.1,fork,reuseaddr UNIX-CONNECT:/run/agent-egress/proxy.sock \
     >"$log_dir/egress.log" 2>&1 &
 fi
