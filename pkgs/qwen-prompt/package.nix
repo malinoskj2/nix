@@ -16,11 +16,15 @@
 }:
 let
   runtimeSource = lib.fileset.toSource {
-    root = ./.;
-    fileset = lib.fileset.fileFilter (
-      file:
-      file.hasExt "ts" && !lib.hasSuffix ".test.ts" file.name && !lib.hasSuffix ".fixture.ts" file.name
-    ) ./.;
+    root = ../.;
+    fileset = lib.fileset.unions [
+      (lib.fileset.fileFilter (
+        file:
+        file.hasExt "ts" && !lib.hasSuffix ".test.ts" file.name && !lib.hasSuffix ".fixture.ts" file.name
+      ) ./.)
+      ../gpu-scheduler/linux.ts
+      ../gpu-scheduler/supervise.ts
+    ];
   };
   testSource = lib.fileset.toSource {
     root = ./.;
@@ -28,7 +32,7 @@ let
   };
   runtime = runCommand "qwen-prompt-runtime" { nativeBuildInputs = [ esbuild ]; } ''
     mkdir -p "$out"
-    esbuild ${runtimeSource}/main.ts --bundle --platform=node --target=node24 --format=esm --outfile="$out/main.mjs"
+    esbuild ${runtimeSource}/qwen-prompt/main.ts --bundle --platform=node --target=node24 --format=esm --outfile="$out/main.mjs"
     ln -s ${gpu-scheduler.linux} "$out/linux.node"
   '';
   # This shared-model launcher targets home's RTX 5090. Avoid compiling
@@ -82,7 +86,9 @@ let
       exec ${strata.python.interpreter} ${strata}/share/strata/terminal/tools/iq_pack.py "$@"
     '';
   };
+  supervisor = command "qwen-supervise" "supervise" [ ] "";
   runtimeInputs = [
+    supervisor
     basalt
     local-models
     unstable.llama-swap
@@ -108,6 +114,7 @@ let
       (command "qwen-prompt" "prompt" [ ] "")
       (command "qwen-opencode" "interactive" [ ] "")
       (command "qwen-guard" "guard" [ ] "")
+      supervisor
       (command "opencode-local" "local" [ ] "")
     ];
   };
@@ -152,7 +159,7 @@ symlinkJoin {
         touch "$out"
       '';
   meta = {
-    description = "Scheduled local Qwen through OpenCode: one-shot prompts and an idle-unloading interactive session";
+    description = "Local Qwen through OpenCode: one-shot prompts and an idle-unloading interactive session";
     platforms = [ "x86_64-linux" ];
   };
 }

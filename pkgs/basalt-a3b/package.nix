@@ -45,10 +45,8 @@ let
       ./lifecycle.test.ts
       ./fake-engine.fixture.ts
       ./opencode-engine.fixture.ts
-      ../gpu-scheduler/admission.ts
       ../gpu-scheduler/linux.ts
       ../gpu-scheduler/supervise.ts
-      ../gpu-scheduler/telemetry.ts
     ];
   };
   runtime = runCommand "basalt-a3b-runtime" { nativeBuildInputs = [ esbuild ]; } ''
@@ -62,7 +60,6 @@ writeShellApplication {
   name = "basalt-a3b";
   runtimeInputs = [
     engine
-    gpu-scheduler
     local-models
     unstable.llama-swap
   ];
@@ -121,7 +118,7 @@ writeShellApplication {
     touch "$out"
   '';
   meta = {
-    description = "Lazy scheduled Basalt A3B uncensored loopback service";
+    description = "Lazy Basalt A3B uncensored loopback service, outside the GPU scheduler";
     platforms = [ "x86_64-linux" ];
     mainProgram = "basalt-a3b";
   };

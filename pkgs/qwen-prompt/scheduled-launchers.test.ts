@@ -9,8 +9,11 @@ import { setTimeout as delay } from 'node:timers/promises'
 import { alive, fixture, until } from './launcher.fixture.ts'
 
 const scheduler = process.env['QWEN_TEST_SCHEDULER_BIN']
+const launchers = process.env['QWEN_TEST_BIN']
 
-async function scheduledFixture(t: TestContext, bin: string) {
+interface Job { label: string; mode: string; state: string }
+
+async function scheduledFixture(t: TestContext, bin: string, ours: string) {
   const f = fixture(t)
   const directory = f.path('scheduler')
   await mkdir(directory)
@@ -26,8 +29,8 @@ async function scheduledFixture(t: TestContext, bin: string) {
     socket.listen(join(directory, 'telemetry.sock'), resolve)
   })
 
-  await rm(f.path('bin/gpu-run'))
-  await symlink(join(bin, 'gpu-run'), f.path('bin/gpu-run'))
+  await rm(f.path('bin/qwen-supervise'))
+  await symlink(join(ours, 'qwen-supervise'), f.path('bin/qwen-supervise'))
   const env = {
     GPU_SCHEDULER_DIR: directory,
     AGENT_SANDBOX_INSTANCE: undefined,
@@ -40,40 +43,43 @@ async function scheduledFixture(t: TestContext, bin: string) {
     assert.equal(status.code, 0, status.stderr)
     const data: unknown = JSON.parse(status.stdout)
     assert(data && typeof data === 'object' && 'jobs' in data && Array.isArray(data.jobs))
-    assert('memory' in data && data.memory && typeof data.memory === 'object')
-    assert('attribution_available' in data.memory && data.memory.attribution_available === true)
-    return data.jobs as { state: string; vram_mib: number }[]
+    return data.jobs as Job[]
   }
   return { f, env, jobs }
 }
 
 for (const scenario of ['unload', 'active']) {
-  test(`packaged scheduler releases only after reaping a TERM-resistant backend during ${scenario}`, {
-    timeout: 75000, skip: !scheduler && 'Set QWEN_TEST_SCHEDULER_BIN to the packaged scheduler directory',
+  test(`a held exclusive lease neither delays nor sees the model server, which is reaped during ${scenario}`, {
+    timeout: 75000, skip: (!scheduler || !launchers) && 'Set QWEN_TEST_SCHEDULER_BIN and QWEN_TEST_BIN',
   }, async t => {
-    assert(scheduler)
-    const { f, env, jobs } = await scheduledFixture(t, scheduler)
+    assert(scheduler && launchers)
+    const { f, env, jobs } = await scheduledFixture(t, scheduler, launchers)
+    const holder = f.run(join(scheduler, 'gpu-run'), ['--exclusive', '--name', 'held exclusive', '--', 'sleep', '120'], env)
+    const deadline = performance.now() + 15000
+    while (!(await jobs()).some(job => job.state === 'running')) {
+      assert(performance.now() < deadline, holder.stderr())
+      await delay(50)
+    }
+
     const launcher = f.startInteractive(scenario, undefined, env)
     await until(() => f.pids().length === 1, launcher.stderr)
     const [pid] = f.pids()
     assert(pid)
-    const running = await jobs()
-    assert.equal(running.length, 1)
-    assert.equal(running[0]?.state, 'running')
-    assert.equal(running[0]?.vram_mib, 27 * 1024)
+    const held = await jobs()
+    assert.deepEqual(held.map(job => [job.label, job.mode, job.state]), [['held exclusive', 'exclusive', 'running']])
 
     if (scenario === 'active') {
       await f.waitReady(launcher)
       assert(launcher.child.kill('SIGTERM'))
     }
-    const deadline = performance.now() + 30000
-    while ((await jobs()).length) {
-      assert(performance.now() < deadline, launcher.stderr())
-      await delay(50)
-    }
-    assert(!alive(pid), 'the reservation cleared while the server was still alive')
-    assert(f.tokens('stubborn').includes('ignored'))
     const result = await launcher.result
     assert.equal(result.code, scenario === 'active' ? 130 : 0, result.stderr)
+    assert(!alive(pid), 'the supervisor exited while the server was still alive')
+    assert(f.tokens('stubborn').includes('ignored'))
+    assert(!f.maybeRead('gpu-run-called'))
+    assert.deepEqual((await jobs()).map(job => job.label), ['held exclusive'])
+
+    assert(holder.child.kill('SIGTERM'))
+    await holder.result
   })
 }

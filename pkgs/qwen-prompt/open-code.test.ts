@@ -15,9 +15,9 @@ test('accepts the OpenCode version banner when the terminal enables color', () =
   assert.equal(opencodeMajor('\u001b[1mopencode\u001b[0m \u001b[2mv\u001b[0m\u001b[1m2.3.0\u001b[0m\n'), 2)
 })
 
-for (const [[alias, filename], booking, previous] of [
-  [modelFixtures.bonsai, '20GiB', modelFixtures.dense.regular[0]],
-  [modelFixtures.dense.regular, '27GiB', modelFixtures.bonsai[0]],
+for (const [[alias, filename], previous] of [
+  [modelFixtures.bonsai, modelFixtures.dense.regular[0]],
+  [modelFixtures.dense.regular, modelFixtures.bonsai[0]],
 ] as const) {
   test(`the exact picker selection routes the first request to ${alias}`, {
     timeout: 35000, skip: !opencode && 'Set QWEN_TEST_OPENCODE to the installed OpenCode 2.x binary',
@@ -42,14 +42,13 @@ for (const [[alias, filename], booking, previous] of [
       EXPECT_CONTEXT: '262144',
       EXPECT_DEFAULT: alias,
       EXPECT_MODEL: filename,
-      EXPECT_VRAM: booking,
     }).result
     assert.equal(result.code, 0, result.stdout + result.stderr)
     assert(result.stdout.includes(forwardingReply), result.stdout)
     const first: unknown = JSON.parse(f.read('api.ndjson').split('\n', 1)[0] ?? '')
     assert.partialDeepStrictEqual(first, { model: alias })
-    assert.deepEqual(f.tokens('bookings'), [booking])
-    assert(f.released())
+    assert.deepEqual(f.events(), ['start', 'stop'])
+    assert(f.settled())
   })
 }
 
@@ -61,9 +60,8 @@ test('installed qwen-prompt forwards generated stdin and tools through OpenCode 
   const command = f.path('bin/opencode')
   await rm(command)
   await symlink(opencode, command)
-  const result = await f.run('qwen-prompt', ['--model', 'regular', '--prompt-file', 'prompt.txt', '--timeout', '20', '--allocated'], {
+  const result = await f.run('qwen-prompt', ['--model', 'regular', '--prompt-file', 'prompt.txt', '--timeout', '20', '--supervised'], {
     SCENARIO: 'forwarding',
-    GPU_LEASE_ID: 'test-double',
     HOME: f.root,
     OPENCODE_DISABLE_MODELS_FETCH: 'true',
     NO_COLOR: '1',
@@ -94,10 +92,10 @@ test('installed qwen-prompt forwards generated stdin and tools through OpenCode 
   assert(requests.some(request => !isCompactionRequest(request.messages) &&
     Array.isArray(request.tools) && request.tools.length),
     'OpenCode must send coding tools to the backend')
-  assert(f.released())
+  assert(f.settled())
 })
 
-test('installed OpenCode mini sends a matching picker selection to its local backend and releases the reservation', {
+test('installed OpenCode mini sends a matching picker selection to its local backend and stops it on exit', {
   timeout: 60000, skip: (!opencode || !script) && 'Set QWEN_TEST_OPENCODE and QWEN_TEST_SCRIPT',
 }, async t => {
   assert(opencode && script && process.env['QWEN_TEST_BIN'])
@@ -117,7 +115,7 @@ test('installed OpenCode mini sends a matching picker selection to its local bac
     OPENCODE_LOCAL_MODELS: '1', OPENCODE_DISABLE_MODELS_FETCH: 'true',
     OPENCODE_CONFIG_CONTENT: JSON.stringify({ enabled_providers: ['local'], small_model: model, warming: false }),
     HTTP_PROXY: 'http://127.0.0.1:1', HTTPS_PROXY: 'http://127.0.0.1:1', ALL_PROXY: 'http://127.0.0.1:1', NO_PROXY: '127.0.0.1',
-    EXPECT_CONTEXT: String(context), EXPECT_MODEL: filename, EXPECT_DEFAULT: alias, EXPECT_VRAM: 'any',
+    EXPECT_CONTEXT: String(context), EXPECT_MODEL: filename, EXPECT_DEFAULT: alias,
   }, 'pipe')
   let transcript = ''
   launcher.child.stdout?.on('data', (text: string) => { transcript = (transcript + text).slice(-4000) })
@@ -126,10 +124,10 @@ test('installed OpenCode mini sends a matching picker selection to its local bac
   const first: unknown = JSON.parse(f.read('api.ndjson').split('\n', 1)[0] ?? '')
   assert(first && typeof first === 'object' && 'model' in first)
   assert.equal(first.model, alias)
-  assert.deepEqual(f.events(), ['queued', 'acquire'])
+  assert.deepEqual(f.events(), ['start'])
   process.kill(Number(f.read('mini.pid')), 'SIGTERM')
   const result = await launcher.result
   assert.equal(result.code, 130, result.stdout + result.stderr)
-  assert.deepEqual(f.events(), ['queued', 'acquire', 'release'])
-  assert(f.released())
+  assert.deepEqual(f.events(), ['start', 'stop'])
+  assert(f.settled())
 })

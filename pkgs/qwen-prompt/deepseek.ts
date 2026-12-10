@@ -38,7 +38,6 @@ export async function deepseekCommand(
 }
 
 export async function runDeepSeek(config: Settings, argv: readonly string[]): Promise<never> {
-  if (!config.lease) throw new Error('The DeepSeek server requires a GPU reservation')
   const [model, path, port] = argv
   if (!model || !path || !port) throw new Error('Missing DeepSeek server arguments')
   requireCommands(config.env, 'strata-dsv41-pack', 'strata-dsv41-server')

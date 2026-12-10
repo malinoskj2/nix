@@ -93,9 +93,6 @@ export async function guard(config: Settings, args: readonly string[]): Promise<
   const flags = split < 0 ? args.slice(0, args[0] === '--strata-lock' ? 1 : 0) : args.slice(0, split)
   const [program, ...argv] = args.slice(split < 0 ? flags.length : split + 1)
   if (!program) throw new Error('Expected a command')
-  if ((program === 'llama-server' || program === 'strata-server') && !config.lease) {
-    throw new Error('The Qwen server requires a GPU reservation')
-  }
   if (program === 'strata-server' && argv.includes('--config')) delete process.env['STRATA_API_KEY']
   const parent = flags.indexOf('--parent')
   linux.guardParent(parent < 0 ? 0 : Number(flags[parent + 1]), flags.includes('--merge-output'))

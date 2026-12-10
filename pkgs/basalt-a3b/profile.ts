@@ -4,12 +4,8 @@ export const PACK_ALIAS = 'qwen4-35b-a3b-uncensored'
 export const PACK_FILE = 'Qwen4-35B-A3B-Uncensored-NVFP4.basalt'
 export const ALIASES = [PACK_ALIAS, 'qwen4-35b-a3b-uncensored-nvme'] as const
 export type Alias = typeof ALIASES[number]
-export const BOOKING = '26GiB'
-export const MAX_MIB = 27 * 1024
-export const HEADROOM_MIB = 4096
 export const RESERVE_MIB = 6144
 export const IDLE_SECONDS = 900
-export const ATTRIBUTION_STARTUP_MS = 120000
 
 export function cachedPack(path: string, roots: string): boolean {
   return roots.split(':').some(root => {
@@ -33,7 +29,7 @@ export function engineConfig(root: string, alias: Alias, port: number): object {
       'ple-io': alias === PACK_ALIAS ? 'ram' : 'direct',
     }],
     engine: { drafter: 'dflash2', 'resident-budget-gib': 2, 'vram-reserve-mib': RESERVE_MIB },
-    // The outer proxy owns lazy loading and idle teardown, including the lease.
+    // The outer proxy owns lazy loading and idle teardown.
     server: { host: '127.0.0.1', port, lazy: false, 'image-remote-only': true },
   }
 }
@@ -61,24 +57,3 @@ export function proxyConfig(command: readonly string[], key: string, idle = IDLE
   }
 }
 
-interface MemorySnapshot {
-  readonly memory: readonly [number, number]
-  readonly allocations: Readonly<Record<string, number>> | null
-}
-
-export function stopReason(snapshot: MemorySnapshot, lease: string, allowMissing = false): string | null {
-  if (snapshot.allocations === null) return 'GPU allocation attribution unavailable'
-  if (snapshot.memory[0] - snapshot.memory[1] < HEADROOM_MIB) return 'GPU desktop headroom is below 4096 MiB'
-  const allocated = snapshot.allocations[lease]
-  if (allocated === undefined) return allowMissing ? null : 'GPU attributed lease is missing'
-  if (allocated > MAX_MIB) return `Basalt lease uses ${String(allocated)} MiB, above the 27 GiB ceiling`
-  return null
-}
-
-export function leaseWatchdog(lease: string, started: number): (snapshot: MemorySnapshot, now: number) => string | null {
-  let attributed = false
-  return (snapshot, now) => {
-    if (snapshot.allocations?.[lease] !== undefined) attributed = true
-    return stopReason(snapshot, lease, !attributed && now - started < ATTRIBUTION_STARTUP_MS)
-  }
-}

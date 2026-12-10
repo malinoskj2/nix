@@ -20,16 +20,15 @@ export const UNCENSORED = ['qwen3.8-27b-uncensored', 'Qwen3.8-27B-Uncensored-Q5_
 const MOE = ['qwen3.8-flash-next-uncensored', 'Qwen3.8-Flash-Next-GSQ-RCO-abliterated-IQ3_XXS-00001-of-00002.gguf'] as const
 
 export const BONSAI = ['ternary-bonsai-2.5-27b', 'Ternary-Bonsai-2.5-27B-Q2_0.gguf'] as const
-export const DENSE_BOOKING = ['--vram', '26GiB'] as const
 
 // The 16 attention layers need 16 GiB of f16 KV at the native context size.
 // Q4_0 fits alongside the Q5_K_M weights. Bonsai's smaller weights allow Q8_0.
-export const DENSE_LONG = { context: 262144, output: 4096, booking: ['--vram', '27GiB'], backend: { mode: 'dense', kv: 'q4_0' } } as const
-export const BONSAI_LONG = { context: 262144, output: 16384, booking: ['--vram', '20GiB'], backend: { mode: 'dense', kv: 'q8_0' } } as const
+export const DENSE_LONG = { context: 262144, output: 4096, backend: { mode: 'dense', kv: 'q4_0' } } as const
+export const BONSAI_LONG = { context: 262144, output: 16384, backend: { mode: 'dense', kv: 'q8_0' } } as const
 // Long-prompt tests peaked at 25,756 MiB for Basalt FP16 and 26,256 MiB for the llama.cpp profile.
 export const QWEN4_LONG = {
   context: 262144, output: 4096, reasoningEfforts: ['high', 'xhigh', 'low'],
-  booking: ['--vram', '27GiB'], backend: { mode: 'qwen4' },
+  backend: { mode: 'qwen4' },
 } as const
 
 export function qwen4Basalt(pack: string): Omit<typeof QWEN4_LONG, 'backend'> & { backend: { mode: 'basalt'; pack: string } } {
@@ -37,20 +36,16 @@ export function qwen4Basalt(pack: string): Omit<typeof QWEN4_LONG, 'backend'> & 
 }
 
 // Strata sizes resident RAM from the host, so budget it explicitly for each
-// offload profile. GPU bookings add a margin to the measured RTX 5090 peaks.
+// offload profile.
 export const MOE_PROFILES = {
-  'flash-next-20g': { title: 'Flash-Next 20G, 256k', booking: 23, context: 262144, experts: 5200, ram: 32, conversations: 4 },
-  'flash-next-16g': { title: 'Flash-Next 16G, 256k', booking: 17, context: 262144, experts: 2800, ram: 36, conversations: 1 },
-  'flash-next-12g': { title: 'Flash-Next 12G, 128k', booking: 13, context: 131072, experts: 1650, ram: 36, conversations: 1 },
-  'flash-next-8g': { title: 'Flash-Next 8G, 64k', booking: 9, context: 65536, experts: 160, ram: 34, conversations: 1 },
+  'flash-next-20g': { title: 'Flash-Next 20G, 256k', context: 262144, experts: 5200, ram: 32, conversations: 4 },
+  'flash-next-16g': { title: 'Flash-Next 16G, 256k', context: 262144, experts: 2800, ram: 36, conversations: 1 },
+  'flash-next-12g': { title: 'Flash-Next 12G, 128k', context: 131072, experts: 1650, ram: 36, conversations: 1 },
+  'flash-next-8g': { title: 'Flash-Next 8G, 64k', context: 65536, experts: 160, ram: 34, conversations: 1 },
 } as const
 export const MOE_DEFAULT = 'flash-next-20g'
 
 type MoeProfile = typeof MOE_PROFILES[keyof typeof MOE_PROFILES]
-
-export function moeBooking(profile: MoeProfile): readonly [string, string] {
-  return ['--vram', `${String(profile.booking)}GiB`]
-}
 
 export function modelEntry(selection: Selection): readonly [string, string] {
   if (selection.mode === 'moe') return MOE

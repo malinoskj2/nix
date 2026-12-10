@@ -5,12 +5,12 @@ import { join } from 'node:path'
 
 import { Interrupted, UsageError } from './arguments.ts'
 import type { promptArguments } from './arguments.ts'
-import { hasModelTiers, DENSE_BOOKING, MOE_DEFAULT, MOE_PROFILES, QWEN4_LONG, QWEN4_TITLE, modelEntry, moeBooking, qwen4Basalt, qwen4Pack, resolveModel, serverBinary, serverCommand, strataPack } from './models.ts'
+import { hasModelTiers, MOE_DEFAULT, MOE_PROFILES, QWEN4_LONG, QWEN4_TITLE, modelEntry, qwen4Basalt, qwen4Pack, resolveModel, serverBinary, serverCommand, strataPack } from './models.ts'
 import { tierCommand } from './model-tiers.ts'
 import { checkedOpenCode, configuration, opencodeEnvironment } from './open-code.ts'
 import { cli, deadline, guarded, hasCode, holdStrataLock, launcher, replaceProcess, requireCommands, start, stop, waitFor } from './processes.ts'
 import type { Command, Workload } from './processes.ts'
-import { refuseNesting } from './settings.ts'
+import { supervised } from './supervisor.ts'
 import type { Settings } from './settings.ts'
 import { freePort, loadModel, startSwap, stopSwap, swapConfig, swapModel } from './swap.ts'
 
@@ -24,23 +24,16 @@ function hasPromptText(text: string): boolean {
   return false
 }
 
-function schedulerCommand(args: Arguments, stopSeconds: number, promptFile: string, llama: boolean): Command {
+function supervisedCommand(args: Arguments, stopSeconds: number, promptFile: string, llama: boolean): Command {
   const { mode, variant } = args.selection
-  const suffix = mode === 'moe' ? ', moe' : ''
-  const booking = mode === 'moe' ? moeBooking(MOE_PROFILES[MOE_DEFAULT]) :
-    variant === 'regular' ? QWEN4_LONG.booking : DENSE_BOOKING
-  return [
-    'gpu-run', '--kill-after', String(stopSeconds),
-    ...booking,
-    '--name', `Qwen prompt (${variant}${suffix})`, '--',
+  return supervised(stopSeconds, [
     launcher, cli, 'prompt', '--model', variant, '--prompt-file', promptFile,
-    '--timeout', String(args.timeout), ...(mode === 'moe' ? ['--moe'] : []), ...(llama ? ['--llama'] : []), '--allocated',
-  ]
+    '--timeout', String(args.timeout), ...(mode === 'moe' ? ['--moe'] : []), ...(llama ? ['--llama'] : []), '--supervised',
+  ])
 }
 
-async function allocated(config: Settings, args: Arguments, target: { model: string; pack?: string }, prompt: Buffer): Promise<number> {
+async function supervisedPrompt(config: Settings, args: Arguments, target: { model: string; pack?: string }, prompt: Buffer): Promise<number> {
   const { model, pack } = target
-  if (!config.lease) throw new Error('--allocated requires a GPU reservation')
   const major = checkedOpenCode(config.env)
   const controller = new AbortController()
   const interrupted = () => controller.abort(new Interrupted())
@@ -111,17 +104,16 @@ export async function runPrompt(config: Settings, args: Arguments, argv: readonl
   }
   const { selection } = args
   const { mode } = selection
-  if (!args.allocated) refuseNesting(config)
   const regular = mode === 'dense' && selection.variant === 'regular'
   const pack = regular && !selection.llama ? await qwen4Pack(config) : undefined
-  requireCommands(config.env, 'opencode', serverBinary(selection, pack !== undefined), 'gpu-run', 'llama-swap')
+  requireCommands(config.env, 'opencode', serverBinary(selection, pack !== undefined), 'qwen-supervise', 'llama-swap')
   const llama = regular && pack === undefined
   if (pack !== undefined) {
     if (config.env['MODEL_GENERATED_PATH'] === undefined && hasModelTiers(config)) {
       return replaceProcess(tierCommand(config, { pack }, [launcher, cli, 'prompt', ...argv]))
     }
-    if (args.allocated) return allocated(config, args, { model: '', pack }, prompt)
-    return replaceProcess(schedulerCommand(args, config.stopSeconds, await realpath(file), false))
+    if (args.supervised) return supervisedPrompt(config, args, { model: '', pack }, prompt)
+    return replaceProcess(supervisedCommand(args, config.stopSeconds, await realpath(file), false))
   }
   const forward = llama && !selection.llama ? [...argv, '--llama'] : argv
   const selected = modelEntry(selection)
@@ -129,18 +121,18 @@ export async function runPrompt(config: Settings, args: Arguments, argv: readonl
     return replaceProcess(tierCommand(config, { alias: selected[0] }, [launcher, cli, 'prompt', ...forward]))
   }
   const model = resolveModel(config, selected)
-  if (args.allocated) return allocated(config, args, { model }, prompt)
+  if (args.supervised) return supervisedPrompt(config, args, { model }, prompt)
 
-  const command = schedulerCommand(args, config.stopSeconds, await realpath(file), llama)
+  const command = supervisedCommand(args, config.stopSeconds, await realpath(file), llama)
   if (mode === 'dense') return replaceProcess(command)
   const strata = await strataPack(config, model)
   if (config.env['MODEL_GENERATED_PATH'] === undefined && hasModelTiers(config)) {
     return replaceProcess(tierCommand(config, { pack: strata }, [launcher, cli, 'prompt', ...argv]))
   }
-  const reservation = await holdStrataLock(config)
+  const lock = await holdStrataLock(config)
   try {
-    return replaceProcess(command, [reservation.fd])
+    return replaceProcess(command, [lock.fd])
   } finally {
-    await reservation.close()
+    await lock.close()
   }
 }

@@ -46,22 +46,29 @@ The backend enables `image-remote-only` with no file or URL allowlist.
 Media must use inline data URLs. Local paths, `file://` URLs, and arbitrary
 HTTP media URLs are refused even when the proxy forwards a loopback request.
 
-## Process and lease lifetime
+## Process lifetime
 
 The `basalt-a3b.service` user unit runs a loopback-only llama-swap listener.
-An unloaded listener has no GPU reservation and no loaded Basalt process.
+An unloaded listener has no loaded Basalt process.
 The first inference request starts this process chain:
 
 ```text
-llama-swap → profile loader → gpu-run → local-models run → watchdog → Basalt
+llama-swap → profile loader → local-models run → engine supervisor → Basalt
 ```
 
-The reservation covers model loading, requests, and engine teardown.
+Like OpenCode's other local models, it never asks the GPU scheduler: a load
+starts at once even while another job, a sandbox or a game holds a lease,
+exclusive or not ([GPU reservations](gpu-scheduler.md#opencodes-local-models)).
+The loader asks the host to stage the pack (`local-models stage`, at most 15
+seconds, ignoring failure) before `local-models run`, so a first load can read
+from the SSD copy. The loader and the engine supervisor set an empty `GPU_LEASE_ID`,
+so Basalt's VRAM is counted as use outside every lease.
 The proxy's 900-second idle timeout terminates the backend process tree.
-The GPU scheduler reaps descendants before releasing the GPU lease.
+The loader is a subreaper: it forwards the stop, kills what remains after five
+seconds and exits only once every descendant is gone.
 The model storage lease ends with its loader process.
-Basalt's own lazy loading and idle unload are disabled because unloading
-only inside Basalt would leave its outer reservation alive.
+Basalt's own lazy loading and idle unload are disabled so that the proxy
+alone decides when the engine runs.
 
 The aliases belong to one mutually exclusive proxy group. Alternating
 aliases unloads and reloads the engine, even though the pack is shared.
@@ -89,7 +96,7 @@ unload models, read logs or reach llama-swap's upstream and UI routes. It also
 refuses a request whose `Host` isn't `127.0.0.1:8742` or `localhost:8742` or
 that carries an `Origin`, which keeps a web page in the sandbox's browser from
 using it, and bodies over 128 MiB. A sandbox request starts the engine through
-the same `gpu-run` path as a host request.
+the same loader as a host request.
 A sandbox started before the socket keeps working once it starts, since the
 launcher creates the directory.
 
@@ -101,35 +108,24 @@ it through `socat` and the bridge, and checks the refused routes and headers. Th
 
 | Setting | Linux value |
 | --- | --- |
-| Scheduler reservation | 26 GiB |
 | Engine reserve | 6144 MiB |
-| Minimum desktop headroom | 4096 MiB |
-| Watchdog lease ceiling | 27 GiB |
 
 The Windows reference used a 1024 MiB reserve and reported about 29 GB
 of VRAM use. Those values are reference measurements, not Linux defaults.
-The Linux settings above are conservative configuration choices until
+The Linux setting above is a conservative configuration choice until
 real inference measurements are available.
 
 The engine reserve influences allocation planning. It is not a hard limit.
-The watchdog waits two seconds between completed samples of attributed
-lease memory and free VRAM. It stops the engine if attribution is
-unavailable, lease memory exceeds 27 GiB, or free VRAM falls below 4096 MiB.
-The lease may be absent during the first 120 seconds of engine startup.
-After that grace period, a missing lease stops the engine. Once the lease
-has appeared, its disappearance stops the engine without another grace period.
-Telemetry timeouts and process scheduling add detection latency. Termination
-has a two-second grace period before SIGKILL. An overshoot can last through
-those delays, so this check does not enforce an instantaneous memory ceiling.
-If the requested context cannot fit, the request fails. The profile does
+Nothing watches the engine's VRAM or stops it when the card fills, so a load
+never yields to other work. If the requested context cannot fit, the request fails. The profile does
 not silently reduce context or change KV precision.
 
 ## Verification artifacts
 
 `checks.x86_64-linux.basalt-a3b` exercises configuration, real proxy lazy
 startup, conflicting listeners, alias switches, idle unload, reload,
-manual unload, and watchdog process termination with fixture engines.
-These checks load no model and require no GPU reservation.
+manual unload, and a loader that stages the pack and starts the engine
+without calling `gpu-run`, with fixture engines. These checks load no model.
 `checks.x86_64-linux.basalt-a3b-ffmpeg` runs the upstream CPU-only decoder
 library check and requires video support to be available.
 `checks.x86_64-linux.basalt-a3b-media` exercises the upstream remote-only
@@ -148,9 +144,8 @@ remain denied. The proof requires the first and only tool call to read the
 exact absolute marker successfully and return its unpredictable contents.
 Any wrong path, failed read, retry, or other tool request fails verification,
 even when OpenCode denied its execution. Raw client logs stay local.
-It records request timings, OpenCode events, and GPU scheduler samples.
-It must run outside a GPU reservation: the service requests its own lease
-for each backend lifetime. The tool removes an old `PASS` before preflight.
+It records request timings, OpenCode events, and GPU scheduler samples, and
+checks unloads through llama-swap's `/running`. The tool removes an old `PASS` before preflight.
 Sampler failures cancel requests and subprocesses. A new `PASS` appears
 only after requests, final unload, and the telemetry sampler have settled
 successfully. Cleanup and preflight failures leave no success marker.

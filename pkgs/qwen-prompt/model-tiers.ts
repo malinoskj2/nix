@@ -6,6 +6,7 @@ import { BASALT_PACK, QWEN4, QWEN4_MMPROJ, hasModelTiers, resolveModel, strataPa
 import { cli, launcher, replaceProcess } from './processes.ts'
 import type { Command } from './processes.ts'
 import type { Settings } from './settings.ts'
+import { SUPERVISOR } from './supervisor.ts'
 
 export function tierCommand(config: Settings, selection: { alias?: string; pack?: string }, command: Command): Command {
   const { alias, pack } = selection
@@ -15,7 +16,7 @@ export function tierCommand(config: Settings, selection: { alias?: string; pack?
     '--', ...command]
 }
 
-export function scheduledModel(config: Settings, paths: { model: string; pack?: string }, command: Command): Command {
+export function stagedModel(config: Settings, paths: { model: string; pack?: string }, command: Command): Command {
   const { model, pack } = paths
   if (!hasModelTiers(config)) return command
   const alias = model !== '' && config.env['MODEL_LOAD_ROOT'] === undefined ? basename(dirname(model)) : undefined
@@ -27,8 +28,8 @@ export function scheduledModel(config: Settings, paths: { model: string; pack?: 
 }
 
 export async function modelServer(config: Settings, [model, pack, program, ...args]: readonly string[]): Promise<never> {
-  if (model === undefined || pack === undefined || program !== 'gpu-run') {
-    throw new Error('Expected a leased model server command')
+  if (model === undefined || pack === undefined || program !== SUPERVISOR) {
+    throw new Error('Expected a supervised model server command')
   }
   if (model === '' && pack !== '' && args.includes('basalt-server')) {
     const leased = config.env['MODEL_GENERATED_PATH']

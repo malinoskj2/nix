@@ -1,5 +1,5 @@
 import { replaceProcess, requireCommands } from './processes.ts'
-import { BONSAI, BONSAI_LONG, DENSE_LONG, MOE_PROFILES, QWEN4, QWEN4_LONG, QWEN4_TITLE, UNCENSORED, enabledModel, moeBooking, preparedBasaltPack, qwen4Basalt, preparedPack, resolveModel } from './models.ts'
+import { BONSAI, BONSAI_LONG, DENSE_LONG, MOE_PROFILES, QWEN4, QWEN4_LONG, QWEN4_TITLE, UNCENSORED, enabledModel, preparedBasaltPack, qwen4Basalt, preparedPack, resolveModel } from './models.ts'
 import { DEEPSEEK, DEEPSEEK_CONTEXT, DEEPSEEK_FIRST_SHARD, DEEPSEEK_OUTPUT } from './deepseek.ts'
 import { additionalConfiguration, checkedOpenCode, verifyOpenCodeStartupModel, withStartupModel } from './open-code.ts'
 import type { ListedModel } from './open-code.ts'
@@ -56,7 +56,7 @@ export function localEntries(config: Settings): { entries: Record<string, Entry>
         const label = `${short} ${profile.title.replace(/^Flash-Next /u, '')}`
         entries[`${alias}-${name}`] = {
           profile: {
-            title: label, context: profile.context, output: 4096, booking: moeBooking(profile),
+            title: label, context: profile.context, output: 4096,
             provider: 'strata',
             backend: { mode: 'moe', profile, pack, env: config.env, name: `strata-${alias}-${name}` },
           },
@@ -73,7 +73,7 @@ export function localEntries(config: Settings): { entries: Record<string, Entry>
     entries[DEEPSEEK] = {
       profile: {
         title: deepseekTitle, context: DEEPSEEK_CONTEXT, output: DEEPSEEK_OUTPUT,
-        provider: 'strata', reasoningEfforts: ['medium', 'low'], booking: ['--exclusive'], backend: { mode: 'deepseek', env: config.env },
+        provider: 'strata', reasoningEfforts: ['medium', 'low'], backend: { mode: 'deepseek', env: config.env },
       },
       model, title: `OpenCode · ${deepseekTitle}`, bonsai: false, moe: false,
     }
@@ -144,7 +144,7 @@ export async function runLocalModels(config: Settings, argv: readonly string[]):
   }
   const listing = argv[0] === 'models' && !argv.some(arg => INFO_FLAGS.has(arg))
   const acp = argv[0] === 'acp'
-  if ((!listing && !needsLocalModels(argv)) || config.lease
+  if ((!listing && !needsLocalModels(argv))
     || config.env['OPENCODE_LOCAL_MODELS'] === '0'
     || (!listing && !acp && !interactiveTerminal(config))) return plain()
 
@@ -153,7 +153,7 @@ export async function runLocalModels(config: Settings, argv: readonly string[]):
   const internal: Settings = { ...config, env: { ...config.env, PATH: [tools, userPath].filter(Boolean).join(':') } }
   let setup
   try {
-    requireCommands(internal.env, 'llama-server', 'strata-server', 'gpu-run', 'llama-swap')
+    requireCommands(internal.env, 'llama-server', 'strata-server', 'qwen-supervise', 'llama-swap')
     const major = checkedOpenCode(internal.env, opencode)
     const found = localEntries(internal)
     if (Object.keys(found.entries).length === 0) throw new Error('no local model is ready')

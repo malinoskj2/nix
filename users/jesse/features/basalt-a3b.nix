@@ -19,7 +19,7 @@ in
 
   systemd.user.services.basalt-a3b = {
     Unit = {
-      Description = "Lazy scheduled Basalt A3B uncensored (loopback 8742)";
+      Description = "Lazy Basalt A3B uncensored (loopback 8742)";
       After = [ "local-models-stage.socket" ];
       StartLimitIntervalSec = 120;
       StartLimitBurst = 3;
