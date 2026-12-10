@@ -313,6 +313,33 @@ seed_if_empty() {
   fi
 }
 
+# A sandbox's own copy of a host project starts from the host's memory files. It is staged and
+# moved into place whole under a lock, so no launch mounts a half-seeded copy.
+seed_claude_project() (
+  # Called as a condition, so errexit is off here.
+  local project=$1 own=$2 stage dirs
+  mkdir -p "${own%/*}" && exec 9<"${own%/*}" && flock 9 || exit
+  if [[ -e $own || -L $own ]]; then
+    plain_dir "$own" && return 0
+    echo "agent-sandbox: refusing to start: $own is not a plain directory" >&2
+    exit 2
+  fi
+  stage=$(mktemp -d "$own.XXXXXXXX") || exit
+  trap 'rm -rf -- "$stage"' EXIT
+  chmod 755 "$stage" || exit
+  if plain_dir "$project/memory"; then
+    # find refuses -execdir while PATH has a relative entry.
+    local dir path=
+    IFS=: read -ra dirs <<<"$PATH"
+    for dir in "${dirs[@]}"; do
+      [[ $dir == /* ]] && path+=${path:+:}$dir
+    done
+    mkdir "$stage/memory" &&
+      PATH=$path find "$project/memory" -maxdepth 1 -type f -name '*.md' -execdir cp -P -t "$stage/memory" {} + || exit
+  fi
+  mv -T -- "$stage" "$own"
+)
+
 configure_claude() {
   # Its service does the same for running sandboxes.
   if ! timeout --kill-after=5 30 "$AGENT_SANDBOX_SYNC_CREDENTIALS" "$sandbox_home" 8>&-; then
@@ -332,16 +359,24 @@ configure_claude() {
     sandbox_mount_point "$HOME/.claude/$name"
     mounts+=(--volume "$HOME/.claude/$name:$HOME/.claude/$name")
   done
-  # Host Claude loads the auto-memory and resumes the transcripts kept here for Tohru and Chad.
-  local home project
-  for home in "${protected_homes[@]}"; do
+  # Host Claude loads the auto-memory and resumes the transcripts kept here for Tohru and Chad,
+  # and for the human's sessions in ~ and the nix repository, which sandboxes can't write
+  # either. Sandbox sessions there get a copy of their own instead.
+  local home project own
+  for home in "${protected_homes[@]}" "$HOME" "$nix_repo"; do
     project=$HOME/.claude/projects/${home//[^a-zA-Z0-9]/-}
     if [[ -e $project || -L $project ]] && ! plain_dir "$project"; then
       echo "agent-sandbox: refusing to start: $project is not a plain directory" >&2
       exit 2
     fi
     mkdir -p "$project"
-    mounts+=(--volume "$project:$project:ro")
+    if [[ $home == "$HOME" || $home == "$nix_repo" ]]; then
+      own=$data/claude-projects/${project##*/}
+      seed_claude_project "$project" "$own" || exit 2
+      mounts+=(--volume "$own:$project")
+    else
+      mounts+=(--volume "$project:$project:ro")
+    fi
   done
 
   if [[ -d $HOME/.claude/plugins/data ]]; then

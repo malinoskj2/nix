@@ -664,6 +664,97 @@ class LauncherMounts(unittest.TestCase):
             [str(self.tohru), str(self.chad), str(self.sandbox_home.parent / "steam-workspaces")],
         )
 
+    def test_host_projects_for_home_and_nix_are_replaced_by_the_sandboxes_own(self):
+        projects = self.home / ".claude/projects"
+        host = projects / re.sub(r"[^a-zA-Z0-9]", "-", str(self.nix))
+        (host / "memory").mkdir(parents=True)
+        (host / "memory/MEMORY.md").write_text("- host memory\n")
+        (host / "memory/link.md").symlink_to(self.root)
+        (host / "host-session.jsonl").write_text("{}\n")
+        _, volumes = self.launched(env={"PATH": f"{self.env['PATH']}::."})
+        own_root = self.sandbox_home.parent / "claude-projects"
+        for path in (self.home, self.nix):
+            project = projects / re.sub(r"[^a-zA-Z0-9]", "-", str(path))
+            own = own_root / project.name
+            self.assertEqual(volumes[str(project)], (str(own), False))
+            self.assertTrue(project.is_dir())
+        own = own_root / host.name
+        self.assertEqual(sorted(p.name for p in own.rglob("*")), ["MEMORY.md", "memory"])
+        self.assertEqual((own / "memory/MEMORY.md").read_text(), "- host memory\n")
+        (own / "memory/MEMORY.md").write_text("- sandbox memory\n")
+        (host / "memory/MEMORY.md").write_text("- newer host memory\n")
+        self.launched()
+        self.assertEqual((own / "memory/MEMORY.md").read_text(), "- sandbox memory\n")
+
+    def test_a_symlinked_host_memory_directory_is_not_copied(self):
+        projects = self.home / ".claude/projects"
+        host = projects / re.sub(r"[^a-zA-Z0-9]", "-", str(self.nix))
+        host.mkdir(parents=True)
+        elsewhere = self.root / "elsewhere"
+        elsewhere.mkdir()
+        (elsewhere / "MEMORY.md").write_text("- planted\n")
+        (host / "memory").symlink_to(elsewhere)
+        self.launched()
+        own = self.sandbox_home.parent / "claude-projects" / host.name
+        self.assertTrue(own.is_dir())
+        self.assertEqual(list(own.iterdir()), [])
+
+    def test_a_failed_seed_leaves_no_store_and_the_next_launch_seeds_it(self):
+        projects = self.home / ".claude/projects"
+        host = projects / re.sub(r"[^a-zA-Z0-9]", "-", str(self.nix))
+        (host / "memory").mkdir(parents=True)
+        unreadable = host / "memory/MEMORY.md"
+        unreadable.write_text("- host memory\n")
+        unreadable.chmod(0)
+        own_root = self.sandbox_home.parent / "claude-projects"
+        try:
+            result = self.launch()
+        finally:
+            unreadable.chmod(0o644)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertFalse((self.log / "create").exists())
+        self.assertFalse((own_root / host.name).exists())
+        self.assertEqual([p.name for p in own_root.iterdir() if p.name.startswith(host.name)], [])
+        self.launched()
+        self.assertEqual((own_root / host.name / "memory/MEMORY.md").read_text(), "- host memory\n")
+
+    def test_a_concurrent_first_launch_waits_for_the_seed(self):
+        import fcntl
+
+        own_root = self.sandbox_home.parent / "claude-projects"
+        own_root.mkdir(parents=True)
+        lock = os.open(own_root, os.O_RDONLY)
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            process = subprocess.Popen(
+                ["bash", "-o", "errexit", "-o", "nounset", "-o", "pipefail", str(self.script)],
+                cwd=self.worktree,
+                env=self.env,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.PIPE,
+                text=True,
+            )
+            time.sleep(2)
+            self.assertIsNone(process.poll())
+            self.assertEqual(list(own_root.iterdir()), [])
+        finally:
+            fcntl.flock(lock, fcntl.LOCK_UN)
+            os.close(lock)
+        _, stderr = process.communicate(timeout=60)
+        self.assertEqual(process.returncode, 0, stderr)
+        self.assertTrue((own_root / re.sub(r"[^a-zA-Z0-9]", "-", str(self.nix))).is_dir())
+
+    def test_refuses_a_symlinked_claude_project_for_nix(self):
+        projects = self.home / ".claude/projects"
+        projects.mkdir(parents=True, exist_ok=True)
+        (projects / "elsewhere").mkdir()
+        project = projects / re.sub(r"[^a-zA-Z0-9]", "-", str(self.nix))
+        project.symlink_to("elsewhere")
+        result = self.launch()
+        self.assertEqual(result.returncode, 2, result.stderr)
+        self.assertIn("is not a plain directory", result.stderr)
+        self.assertFalse((self.log / "create").exists())
+
     def test_bot_home_symlinks_are_not_mounted_writable(self):
         bots = self.home / ".orca/bots"
         (bots / "alias").symlink_to(self.tohru)
