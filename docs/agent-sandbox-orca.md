@@ -448,14 +448,22 @@ config only.
   whose refs, reflogs or `FETCH_HEAD` are symlinks to files outside. So every
   command that runs on the host in a repository (fetching, pushing, `remote`'s
   network commands, `worktree add` and `list`, and pull's fetch) first finds
-  its Git and common directories and refuses any the jail would refuse. Git
+  its Git and common directories and refuses any the jail would refuse, so,
+  as in the jail, a bare repository is refused unless its directory is `.git`
+  or lies in one; a bare `*.git` or `.bare` repository can't be fetched or
+  pushed through the wrapper. Git
   then runs with them pinned in `GIT_DIR`, `GIT_COMMON_DIR` and
   `GIT_WORK_TREE`, so a `.git` file changed after the check changes nothing,
   in a mount namespace where both are remounted `nosymfollow`, so no symlink
   in them leads anywhere. Git keeps the whole filesystem and the network: the
   caller is root in a user namespace of its own only to make the mounts, and
   Git then runs as the caller again in a nested one, so ssh and credential
-  helpers find the home directory. `ls-remote`, `credential`, `version` and
+  helpers find the home directory. In a user namespace, files root owns
+  belong to nobody, and ssh refuses a config file nobody owns, so Git's ssh
+  runs outside it: Git starts a stand-in that hands its arguments, Git's
+  protocol version and the stream over a private socket to a broker the
+  wrapper started beforehand as the caller, which runs the ssh command Git
+  would have run and reports its exit status. `ls-remote`, `credential`, `version` and
   `clone` use no existing repository and run as they are.
 - **Repositories sandboxes share.** On hosts with the agent sandbox, `~/nix`
   is named in `ORCA_HOST_GIT_SANDBOX_REPOS` (the package's `sandboxRepos`).

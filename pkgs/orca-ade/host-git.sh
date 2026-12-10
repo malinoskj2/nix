@@ -16,6 +16,8 @@ mount=@mount@
 setpriv=@setpriv@
 unshare=@unshare@
 refguard=@refguard@
+socat=@socat@
+sshhelper=@ssh@
 pre_push_dir=@prepush@
 
 fail() {
@@ -280,13 +282,34 @@ host_prepare() {
   # Unlike in the jail, the main checkout gets the guard too: worktree add -B there would follow a
   # sandbox's symbolic branch to main.
   sandbox_repo_of "$common" && guard=("${ref_guard[@]}")
+  ssh_broker
   while read -r key gid _; do
     [[ $key == Gid: ]] && break
   done </proc/self/status
   host_start=("$unshare" --user --map-root-user --mount --propagation private --
     "$BASH" -c "$nosymfollow" orca-host-git "$mount" "${#dirs[@]}" "${dirs[@]}"
     "$unshare" --user "--map-user=$UID" "--map-group=$gid" -- "$real" --no-pager "${globals[@]}"
-    "${host_overrides[@]}" "${guard[@]}")
+    "${host_overrides[@]}" "${ssh_variant[@]}" "${guard[@]}")
+}
+
+# The ssh Git would run, with the variant Git would pick for it, runs outside the namespace, where
+# ownership reads as it does on the host. The broker ends with the command.
+ssh_broker() {
+  local command=${GIT_SSH_COMMAND:-${trusted["core.sshcommand"]-ssh}} word sock
+  ssh_variant=()
+  if [[ -z ${GIT_SSH_VARIANT:-} && -z ${trusted["ssh.variant"]-} ]]; then
+    word=${command%%[[:space:]]*}
+    word=${word##*/}
+    case ${word,,} in
+      ssh | ssh.exe) ssh_variant=(-c ssh.variant=ssh) ;;
+      plink | plink.exe) ssh_variant=(-c ssh.variant=plink) ;;
+      tortoiseplink | tortoiseplink.exe) ssh_variant=(-c ssh.variant=tortoiseplink) ;;
+    esac
+  fi
+  sock=${XDG_RUNTIME_DIR:-${TMPDIR:-/tmp}}/orca-host-git-ssh-$$-$SRANDOM
+  ORCA_HOST_GIT_SSH_SOCKET=$sock ORCA_HOST_GIT_SSH_COMMAND=$command "$setpriv" --pdeathsig TERM -- \
+    "$socat" -t 86400 "UNIX-LISTEN:$sock,fork,umask=077" "EXEC:$sshhelper --serve" </dev/null >/dev/null &
+  host_env+=(GIT_SSH_COMMAND="$sshhelper" ORCA_HOST_GIT_SSH_SOCKET="$sock")
 }
 
 # In the jail only the repository is writable, so only the parts sandboxes share lose their

@@ -802,6 +802,47 @@ check 'worktree config in a shared repository'
 git -C "$nixwt" config --worktree --remove-section hook.planted
 git -C "$nix" config --unset extensions.worktreeConfig
 fresh
+# In the namespace, files root owns belong to nobody, and ssh refuses a config file nobody owns, so
+# ssh runs in the caller's own user namespace, where ownership reads as on the host.
+mkdir -p "$root/bin/fake-ssh"
+cat >"$root/bin/fake-ssh/ssh" <<FAKE
+#!$BASH
+echo "\$(readlink /proc/self/ns/user) \${GIT_PROTOCOL-}" >>"$root/ssh-log"
+while [[ \$1 == -* ]]; do
+  case \$1 in
+    -o | -p) shift 2 ;;
+    *) shift ;;
+  esac
+done
+[[ \$1 == fakehost ]] || exit 7
+exec sh -c "\${2/#git-/git }"
+FAKE
+chmod +x "$root/bin/fake-ssh/ssh"
+export ORCA_HOST_GIT_PROTOCOLS=ssh GIT_SSH_COMMAND=$root/bin/fake-ssh/ssh
+git -C "$nix" remote add viassh "fakehost:$upstream"
+git -C "$nix" remote add failing "otherhost:$upstream"
+timeout 60 bash -o errexit -o nounset -o pipefail "$wrapper" -C "$nixwt" fetch --quiet viassh
+[[ $(git -C "$nix" rev-parse refs/remotes/viassh/main) == "$other" ]]
+[[ $(sort -u "$root/ssh-log") == "$(readlink /proc/self/ns/user) version=2" ]] || {
+  echo "ssh ran in another user namespace, or without Git's protocol: $(sort -u "$root/ssh-log")" >&2
+  exit 1
+}
+timeout 60 bash -o errexit -o nounset -o pipefail "$wrapper" -C "$nixwt" push --quiet viassh HEAD:refs/heads/malinoskj2/viassh
+[[ $(git -C "$upstream" rev-parse malinoskj2/viassh) == "$(git -C "$nixwt" rev-parse HEAD)" ]]
+# A failing ssh ends the command rather than leaving it waiting on the broker.
+status=0
+timeout 60 bash -o errexit -o nounset -o pipefail "$wrapper" -C "$nixwt" fetch --quiet failing 2>/dev/null || status=$?
+[[ $status != 0 && $status != 124 ]]
+# Git doesn't wait for the ssh it ends, which then removes its status file.
+for ((i = 0; i < 100; i++)); do
+  [[ -z $(find "${XDG_RUNTIME_DIR:-${TMPDIR:-/tmp}}" -maxdepth 1 -name 'orca-host-git-ssh-*') ]] && break
+  sleep 0.1
+done
+[[ -z $(find "${XDG_RUNTIME_DIR:-${TMPDIR:-/tmp}}" -maxdepth 1 -name 'orca-host-git-ssh-*') ]]
+git -C "$nix" remote remove viassh
+git -C "$nix" remote remove failing
+unset GIT_SSH_COMMAND
+intact 'fetching and pushing over ssh'
 unset ORCA_HOST_GIT_PROTOCOLS
 # What Orca does there still works.
 guarded -C "$nixwt" commit --quiet --allow-empty -m own

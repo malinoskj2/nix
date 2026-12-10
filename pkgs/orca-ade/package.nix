@@ -7,6 +7,7 @@
   runCommand,
   bubblewrap,
   coreutils,
+  socat,
   util-linux,
   writeShellApplication,
   makeDesktopItem,
@@ -113,6 +114,14 @@ let
     runtimeInputs = [ coreutils ];
     text = builtins.readFile ./host-git-ref-guard.sh;
   };
+  hostGitSsh = writeShellApplication {
+    name = "orca-host-git-ssh";
+    runtimeInputs = [
+      coreutils
+      socat
+    ];
+    text = builtins.readFile ./host-git-ssh.sh;
+  };
   hostGit =
     assert lib.versionAtLeast unstable.git.version "2.56";
     assert lib.versionAtLeast bubblewrap.version "0.9";
@@ -128,6 +137,8 @@ let
             "@setpriv@"
             "@unshare@"
             "@refguard@"
+            "@socat@"
+            "@ssh@"
           ]
           [
             (lib.getExe unstable.git)
@@ -137,6 +148,8 @@ let
             "${lib.getBin util-linux}/bin/setpriv"
             "${lib.getBin util-linux}/bin/unshare"
             (lib.getExe hostGitRefGuard)
+            (lib.getExe socat)
+            (lib.getExe hostGitSsh)
           ]
           (builtins.readFile ./host-git.sh);
     };
