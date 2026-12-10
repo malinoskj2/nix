@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { readFileSync } from 'node:fs'
-import { AKTOR_ALIAS, ALIASES, cachedPack, engineConfig, PACK_ALIAS, PACK_FILE, packOf, parseAlias, proxyConfig } from './profile.ts'
+import { AKTOR_ALIAS, AKTOR_RAM_ALIAS, ALIASES, cachedPack, engineConfig, PACK_ALIAS, PACK_FILE, packOf, parseAlias, proxyConfig } from './profile.ts'
 
 test('only resolved paths inside the configured shared SSD caches can load', () => {
   assert(cachedPack('/ssd/tier-cache/pack/model.basalt', '/other:/ssd/tier-cache'))
@@ -39,24 +39,31 @@ test('the uncensored aliases generate the same engine, proxy and OpenCode config
   assert.throws(() => parseAlias('qwen4-35b-a3b'))
 })
 
-test('the aktor alias serves Pack B-Q6K with the 32gb-5090 recipe at 262,144 tokens and one request', () => {
-  assert.deepEqual(packOf(AKTOR_ALIAS), { alias: 'qwen4-35b-a3b-aktor-bq6k', file: 'Qwen4-35B-A3B-NVFP4.basalt', size: 46176596756 })
-  assert.deepEqual(engineConfig('/leased', AKTOR_ALIAS, 1234), {
-    version: 2,
-    models: [{
-      model: '/leased/qwen4-35b-a3b-aktor-bq6k/Qwen4-35B-A3B-NVFP4.basalt', alias: AKTOR_ALIAS, gpu: '0',
-      'max-context': 262144, 'max-running': 1, kv: 'int8', vision: 'dynamic', 'ple-io': 'direct',
-      'resident-experts': true, 'kv-resident': 0, 'expert-profile': '/leased/qwen4-35b-a3b-aktor-bq6k/qwen4exp-40x256.prof',
-      spec: 8, exp: 'df2_max_t=8,df2_solo_policy=0',
-    }],
-    server: { host: '127.0.0.1', port: 1234, lazy: false, 'image-remote-only': true },
-  })
+const aktorEngine = (alias: string, pleIo: string) => ({
+  version: 2,
+  models: [{
+    model: '/leased/qwen4-35b-a3b-aktor-bq6k/Qwen4-35B-A3B-NVFP4.basalt', alias, gpu: '0',
+    'max-context': 262144, 'max-running': 1, kv: 'int8', vision: 'dynamic', 'ple-io': pleIo,
+    'resident-experts': true, 'kv-resident': 0, 'expert-profile': '/leased/qwen4-35b-a3b-aktor-bq6k/qwen4exp-40x256.prof',
+    spec: 8, exp: 'df2_max_t=8,df2_solo_policy=0',
+  }],
+  server: { host: '127.0.0.1', port: 1234, lazy: false, 'image-remote-only': true },
+})
+
+test('the aktor aliases serve Pack B-Q6K with the 32gb-5090 recipe at 262,144 tokens and one request, differing only in ple-io', () => {
+  for (const alias of [AKTOR_ALIAS, AKTOR_RAM_ALIAS]) {
+    assert.deepEqual(packOf(alias), { alias: 'qwen4-35b-a3b-aktor-bq6k', file: 'Qwen4-35B-A3B-NVFP4.basalt', size: 46176596756 })
+    assert.equal(parseAlias(alias), alias)
+  }
+  assert.deepEqual(engineConfig('/leased', AKTOR_ALIAS, 1234), aktorEngine(AKTOR_ALIAS, 'direct'))
+  assert.deepEqual(engineConfig('/leased', AKTOR_RAM_ALIAS, 1234), aktorEngine(AKTOR_RAM_ALIAS, 'ram'))
   const opencode = JSON.parse(readFileSync(new URL('./opencode.json', import.meta.url), 'utf8')) as
     { providers: { 'local-basalt': { models: Record<string, { name: string }> } } }
   const models = opencode.providers['local-basalt'].models
   assert.deepEqual(Object.keys(models), [...ALIASES])
-  assert.deepEqual({ ...models[AKTOR_ALIAS], name: '' }, { ...models[ALIASES[1]], name: '' })
-  assert.equal(models[AKTOR_ALIAS]?.name, 'LOCAL Basalt aktor · Qwen 4 35B (B-Q6K)')
+  for (const alias of [AKTOR_ALIAS, AKTOR_RAM_ALIAS]) assert.deepEqual({ ...models[alias], name: '' }, { ...models[ALIASES[1]], name: '' })
+  assert.equal(models[AKTOR_ALIAS]?.name, 'LOCAL Basalt aktor NVMe · Qwen 4 35B (B-Q6K)')
+  assert.equal(models[AKTOR_RAM_ALIAS]?.name, 'LOCAL Basalt aktor RAM · Qwen 4 35B (B-Q6K)')
 })
 
 test('unloaded listeners own no engine and every model is mutually exclusive', () => {

@@ -60,7 +60,7 @@ test('real proxy starts lazy, swaps modes, unloads on idle, reloads, and rejects
   const conflict = spawn('llama-swap', ['-config', config, '-listen', `127.0.0.1:${String(port)}`], { stdio: 'ignore' })
   const [status] = await once(conflict, 'exit')
   assert.notEqual(status, 0)
-  for (const alias of [ALIASES[0], ALIASES[1], ALIASES[2], ALIASES[1]]) {
+  for (const alias of [ALIASES[0], ALIASES[1], ALIASES[2], ALIASES[3], ALIASES[1]]) {
     const response = await fetch(`${url}/v1/chat/completions`, {
       method: 'POST', headers: { 'content-type': 'application/json', authorization: `Bearer ${key}` },
       body: JSON.stringify({ model: alias, messages: [{ role: 'user', content: 'test' }] }),
@@ -69,11 +69,12 @@ test('real proxy starts lazy, swaps modes, unloads on idle, reloads, and rejects
     assert.equal(response.status, 200)
     assert.match(await response.text(), new RegExp(alias, 'u'))
   }
-  await until(async () => (await readFile(log, 'utf8')).split('\n').filter(line => line.startsWith('stop ')).length === 4)
+  await until(async () => (await readFile(log, 'utf8')).split('\n').filter(line => line.startsWith('stop ')).length === 5)
   const events = (await readFile(log, 'utf8')).trim().split('\n')
   assert.deepEqual(events.map(line => line.split(' ').slice(0, 2).join(' ')), [
     `start ${ALIASES[0]}`, `stop ${ALIASES[0]}`, `start ${ALIASES[1]}`, `stop ${ALIASES[1]}`,
-    `start ${ALIASES[2]}`, `stop ${ALIASES[2]}`, `start ${ALIASES[1]}`, `stop ${ALIASES[1]}`,
+    `start ${ALIASES[2]}`, `stop ${ALIASES[2]}`, `start ${ALIASES[3]}`, `stop ${ALIASES[3]}`,
+    `start ${ALIASES[1]}`, `stop ${ALIASES[1]}`,
   ])
   for (const line of events.filter(line => line.startsWith('start '))) {
     assert.throws(() => process.kill(Number(line.split(' ')[2]), 0), { code: 'ESRCH' })
@@ -86,7 +87,7 @@ test('real proxy starts lazy, swaps modes, unloads on idle, reloads, and rejects
   assert.equal(reload.status, 200)
   await reload.body?.cancel()
   assert.equal((await fetch(`${url}/api/models/unload`, { method: 'POST', headers: { authorization: `Bearer ${key}` } })).status, 200)
-  await until(async () => (await readFile(log, 'utf8')).split('\n').filter(line => line.startsWith('stop ')).length === 5)
+  await until(async () => (await readFile(log, 'utf8')).split('\n').filter(line => line.startsWith('stop ')).length === 6)
 })
 
 test('entry point refuses engines without a model lease and preflight failures start nothing', async t => {
@@ -94,6 +95,7 @@ test('entry point refuses engines without a model lease and preflight failures s
   const env = { ...process.env, GPU_LEASE_ID: '', MODEL_LOAD_ROOT: '' }
   await assert.rejects(execute(process.execPath, [main, 'engine', ALIASES[0], '12345'], { env }), /requires a model lease/u)
   await assert.rejects(execute(process.execPath, [main, 'engine', ALIASES[2], '12345'], { env }), /requires a model lease/u)
+  await assert.rejects(execute(process.execPath, [main, 'engine', ALIASES[3], '12345'], { env }), /requires a model lease/u)
   const directory = await mkdtemp(join(tmpdir(), 'a3b-preflight-'))
   t.after(() => rm(directory, { recursive: true, force: true }))
   await writeFile(join(directory, 'local-models'), `#!${process.execPath}\nprocess.exit(1)\n`, { mode: 0o700 })
@@ -105,7 +107,7 @@ test('entry point refuses engines without a model lease and preflight failures s
   await assert.rejects(access(marker), { code: 'ENOENT' })
 })
 
-for (const [alias, pack] of [[ALIASES[1], PACK_ALIAS], [ALIASES[2], AKTOR_PACK_ALIAS]] as const) test(`a ${alias} load stages its pack and starts the engine without a GPU reservation, even inside one`, async t => {
+for (const [alias, pack] of [[ALIASES[1], PACK_ALIAS], [ALIASES[2], AKTOR_PACK_ALIAS], [ALIASES[3], AKTOR_PACK_ALIAS]] as const) test(`a ${alias} load stages its pack and starts the engine without a GPU reservation, even inside one`, async t => {
   const main = fileURLToPath(new URL('./main.ts', import.meta.url))
   const directory = await mkdtemp(join(tmpdir(), 'a3b-load-'))
   t.after(() => rm(directory, { recursive: true, force: true }))

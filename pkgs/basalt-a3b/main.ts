@@ -7,7 +7,7 @@ import { fileURLToPath } from 'node:url'
 import { promisify } from 'node:util'
 
 import { supervise } from '../gpu-scheduler/supervise.ts'
-import { AKTOR_ALIAS, ALIASES, cachedPack, engineConfig, packOf, parseAlias, proxyConfig } from './profile.ts'
+import { ALIASES, cachedPack, engineConfig, isAktor, packOf, parseAlias, proxyConfig } from './profile.ts'
 import { serviceKey } from './key.ts'
 import { createBridge } from './bridge.ts'
 
@@ -49,7 +49,7 @@ async function engine(alias: string | undefined, port: string | undefined): Prom
   if (!cachedPack(path, process.env['BASALT_A3B_SSD_ROOTS'] ?? '')) throw new Error('Basalt requires a staged shared SSD copy; no media fallback is allowed')
   const pack = await stat(path)
   if (!pack.isFile() || pack.size !== expected.size) throw new Error('Incomplete Basalt pack')
-  const server = selected === AKTOR_ALIAS ? process.env['BASALT_A3B_AKTOR_SERVER'] : 'basalt-server'
+  const server = isAktor(selected) ? process.env['BASALT_A3B_AKTOR_SERVER'] : 'basalt-server'
   if (!server) throw new Error('The aktor Basalt engine is not configured')
   const temporary = await mkdtemp(join(tmpdir(), 'basalt-a3b-engine-'))
   try {

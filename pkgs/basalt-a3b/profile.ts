@@ -4,18 +4,24 @@ export const PACK_ALIAS = 'qwen4-35b-a3b-uncensored'
 export const PACK_FILE = 'Qwen4-35B-A3B-Uncensored-NVFP4.basalt'
 export const PACK_SIZE = 46795561695
 export const AKTOR_ALIAS = 'qwen4-35b-a3b-aktor'
+export const AKTOR_RAM_ALIAS = 'qwen4-35b-a3b-aktor-ram'
 export const AKTOR_PACK_ALIAS = 'qwen4-35b-a3b-aktor-bq6k'
 export const AKTOR_PACK_FILE = 'Qwen4-35B-A3B-NVFP4.basalt'
 export const AKTOR_PACK_SIZE = 46176596756
 export const AKTOR_PROFILE_FILE = 'qwen4exp-40x256.prof'
-export const ALIASES = [PACK_ALIAS, 'qwen4-35b-a3b-uncensored-nvme', AKTOR_ALIAS] as const
+export const ALIASES = [PACK_ALIAS, 'qwen4-35b-a3b-uncensored-nvme', AKTOR_ALIAS, AKTOR_RAM_ALIAS] as const
 export type Alias = typeof ALIASES[number]
+
+export function isAktor(alias: Alias): alias is typeof AKTOR_ALIAS | typeof AKTOR_RAM_ALIAS {
+  return alias === AKTOR_ALIAS || alias === AKTOR_RAM_ALIAS
+}
+
 export const RESERVE_MIB = 6144
 
 export interface Pack { readonly alias: string; readonly file: string; readonly size: number }
 
 export function packOf(alias: Alias): Pack {
-  return alias === AKTOR_ALIAS
+  return isAktor(alias)
     ? { alias: AKTOR_PACK_ALIAS, file: AKTOR_PACK_FILE, size: AKTOR_PACK_SIZE }
     : { alias: PACK_ALIAS, file: PACK_FILE, size: PACK_SIZE }
 }
@@ -30,12 +36,13 @@ export function cachedPack(path: string, roots: string): boolean {
 }
 
 export function parseAlias(value: string | undefined): Alias {
-  if (value === ALIASES[0] || value === ALIASES[1] || value === ALIASES[2]) return value
+  const alias = ALIASES.find(candidate => candidate === value)
+  if (alias !== undefined) return alias
   throw new Error('Expected a configured Basalt A3B alias')
 }
 
 export function engineConfig(root: string, alias: Alias, port: number): object {
-  if (alias === AKTOR_ALIAS) return aktorConfig(root, port)
+  if (isAktor(alias)) return aktorConfig(root, alias, port)
   return {
     version: 2,
     models: [{
@@ -51,12 +58,14 @@ export function engineConfig(root: string, alias: Alias, port: number): object {
 
 // aktor-lab's tools/start.sh --tier 32gb-5090 serving recipe, with the long context and a single request.
 // The pack's bundled dflash2-nvfp4 drafter is selected by the engine itself under --spec 8.
-function aktorConfig(root: string, port: number): object {
+// The RAM alias stages the n-gram table in anonymous RAM and mlocks it instead of reading it from the SSD.
+function aktorConfig(root: string, alias: typeof AKTOR_ALIAS | typeof AKTOR_RAM_ALIAS, port: number): object {
   return {
     version: 2,
     models: [{
-      model: join(root, AKTOR_PACK_ALIAS, AKTOR_PACK_FILE), alias: AKTOR_ALIAS, gpu: '0',
-      'max-context': 262144, 'max-running': 1, kv: 'int8', vision: 'dynamic', 'ple-io': 'direct',
+      model: join(root, AKTOR_PACK_ALIAS, AKTOR_PACK_FILE), alias, gpu: '0',
+      'max-context': 262144, 'max-running': 1, kv: 'int8', vision: 'dynamic',
+      'ple-io': alias === AKTOR_RAM_ALIAS ? 'ram' : 'direct',
       'resident-experts': true, 'kv-resident': 0, 'expert-profile': join(root, AKTOR_PACK_ALIAS, AKTOR_PROFILE_FILE),
       spec: 8, exp: 'df2_max_t=8,df2_solo_policy=0',
     }],

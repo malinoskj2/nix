@@ -64,7 +64,34 @@
           }
         },
         "qwen4-35b-a3b-aktor": {
-          "name": "LOCAL Basalt aktor · Qwen 4 35B (B-Q6K)",
+          "name": "LOCAL Basalt aktor NVMe · Qwen 4 35B (B-Q6K)",
+          "limit": {
+            "context": 262144,
+            "output": 32768
+          },
+          "capabilities": {
+            "tools": true,
+            "input": [
+              "text",
+              "image",
+              "video"
+            ],
+            "output": [
+              "text"
+            ],
+            "reasoning": {
+              "supported": true,
+              "effort": [
+                "low",
+                "medium",
+                "high",
+                "xhigh"
+              ]
+            }
+          }
+        },
+        "qwen4-35b-a3b-aktor-ram": {
+          "name": "LOCAL Basalt aktor RAM · Qwen 4 35B (B-Q6K)",
           "limit": {
             "context": 262144,
             "output": 32768

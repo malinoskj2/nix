@@ -14,10 +14,11 @@ Restart OpenCode after a complete service stop/start, which replaces the key.
 | `local-basalt/qwen4-35b-a3b-uncensored` | RAM (`ple-io ram`) |
 | `local-basalt/qwen4-35b-a3b-uncensored-nvme` | SSD (`ple-io direct`) |
 | `local-basalt/qwen4-35b-a3b-aktor` | SSD (`ple-io direct`) |
+| `local-basalt/qwen4-35b-a3b-aktor-ram` | RAM (`ple-io ram`) |
 
 The first two aliases use the single catalog entry `qwen4-35b-a3b-uncensored`.
-The aktor alias is a separate option, described in
-[aktor-lab's Qwen 4](#aktor-labs-qwen-4); it serves the regular Qwen 4, not
+The two aktor aliases are a separate option, described in
+[aktor-lab's Qwen 4](#aktor-labs-qwen-4); they serve the regular Qwen 4, not
 the uncensored one.
 `local-models run` leases its selected storage view through `MODEL_LOAD_ROOT`.
 The NVMe alias selects direct I/O. Before loading, both aliases require the
@@ -114,8 +115,9 @@ Drafter and draft-vocabulary variants on 0.7.2, RAM, temperature 0
 
 ## aktor-lab's Qwen 4
 
-`local-basalt/qwen4-35b-a3b-aktor` ("LOCAL Basalt aktor · Qwen 4 35B
-(B-Q6K)") runs the regular, not uncensored, Qwen 4 35B-A3B with
+`local-basalt/qwen4-35b-a3b-aktor` ("LOCAL Basalt aktor NVMe · Qwen 4 35B
+(B-Q6K)") and `local-basalt/qwen4-35b-a3b-aktor-ram` ("LOCAL Basalt aktor
+RAM · Qwen 4 35B (B-Q6K)") run the regular, not uncensored, Qwen 4 35B-A3B with
 [aktor-lab/Qwen4-Basalt-NVFP4](https://github.com/aktor-lab/Qwen4-Basalt-NVFP4)'s
 RTX 5090 setup, by Maxrio9 and Nipale-ai.
 
@@ -133,22 +135,52 @@ RTX 5090 setup, by Maxrio9 and Nipale-ai.
   entry pins their expert profile `configs/profiles/qwen4exp-40x256.prof` at
   repository commit `4a502da0`, 40,980 bytes, SHA-256 `2a49b086…`.
 - Flags: their `tools/start.sh --tier 32gb-5090` serving defaults, with
-  `--expert-profile`, `--resident-experts`, `--kv int8`, `--ple-io direct`,
+  `--expert-profile`, `--resident-experts`, `--kv int8`,
   `--spec 8` (the engine selects the bundled drafter itself) and
   `--exp df2_max_t=8,df2_solo_policy=0`, Basalt's default prefix caching,
   and `--max-context 262144 --max-running 1`. At that context their script
   also adds `--kv-resident 0`, and so does this profile.
 - Differences from their launcher: `--vision dynamic` instead of their
-  `off`, so the OpenCode entry keeps image and video input; the PLE stays
-  `direct` even though their `--ple-io auto` would choose `ram` on `home`.
+  `off`, so the OpenCode entries keep image and video input; and
+  `--ple-io` is fixed per alias instead of their `auto`, which would choose
+  `ram` on `home`: `direct` for `qwen4-35b-a3b-aktor`, `ram` for
+  `qwen4-35b-a3b-aktor-ram`. Nothing else differs between the two.
   No VRAM reserve or resident RAM budget is set, as in their recipe.
 
-The OpenCode entry has the same limits and capabilities as the other two.
-The alias joins the same llama-swap group, so loading it unloads an
-uncensored engine and the other way round; only one Basalt model is ever
-loaded. Key, CORS, loopback binding, the sandbox bridge, staging, the SSD-only
+The OpenCode entries have the same limits and capabilities as the other two.
+Both aliases join the same llama-swap group, so loading one unloads any other
+engine, aktor or uncensored; only one Basalt model is ever loaded. Key, CORS, loopback binding, the sandbox bridge, staging, the SSD-only
 rule, idle unload and the scheduler bypass are the same as for the other
 aliases.
+
+### Host RAM and speed
+
+Both aktor aliases keep every expert resident (`--resident-experts`): the
+18.9 GiB on the GPU and a 14.9 GiB expert complement in host RAM, so the NVMe
+alias's engine holds about 22.6 GiB of RSS. The fork's `--ple-io ram` doesn't
+register the 20.3 GiB n-gram table with `cudaHostRegister` as Basalt 0.7.2
+does: it copies it into anonymous memory (transparent huge pages) and locks
+it with `mlock`. Under the user manager's 8 MiB `LimitMEMLOCK` that lock fails
+("PLE table lock incomplete … anonymous pages remain resident but unlocked"),
+so the table stays in RAM but can be swapped. The RAM alias's engine holds
+about 38 GiB of RSS. On `home`'s 64 GB, loading it pushed about 10 GiB to swap,
+4.3 GiB of it from the table itself.
+
+Measured on `home`'s RTX 5090 through `basalt-a3b load` behind a private
+llama-swap, three runs of each case after a warm-up request, at temperature 0.
+Decode tok/s from Basalt's `timings`, mean (range):
+
+| Case | aktor NVMe | aktor RAM |
+| --- | ---: | ---: |
+| Prose, 600 tokens | 409 (405–414) | 415 (408–421) |
+| Code, 900 tokens | 548 (543–554) | 551 (539–561) |
+| Agent tool turn, 2K prompt | 539 (537–542) | 551 (548–553) |
+| 30K-token prompt, 600 tokens | 515 (495–528) | 525 (522–532) |
+
+The first read of the 30K prompt ran at 12,800 tok/s on NVMe and 16,500 on
+RAM; repeats hit the prefix cache. A cold load took about 65 s on NVMe and
+40 s on RAM from the scratch SSD. Peak GPU memory in use was about 24,900
+MiB on both, of which about 3,300 MiB was there before the load.
 
 ## Process lifetime
 
