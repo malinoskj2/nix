@@ -140,6 +140,7 @@
           "dev-bin"
           "basalt"
           "basalt-a3b"
+          "basalt-aktor"
           "betterleaks-push-gate"
           "bot-sandbox-refresh"
           "discord-context"

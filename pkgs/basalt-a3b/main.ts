@@ -7,7 +7,7 @@ import { fileURLToPath } from 'node:url'
 import { promisify } from 'node:util'
 
 import { supervise } from '../gpu-scheduler/supervise.ts'
-import { ALIASES, cachedPack, engineConfig, PACK_ALIAS, PACK_FILE, parseAlias, proxyConfig } from './profile.ts'
+import { AKTOR_ALIAS, ALIASES, cachedPack, engineConfig, packOf, parseAlias, proxyConfig } from './profile.ts'
 import { serviceKey } from './key.ts'
 import { createBridge } from './bridge.ts'
 
@@ -26,13 +26,14 @@ function parsePort(value: string | undefined): number {
 async function load(alias: string | undefined, port: string | undefined): Promise<number> {
   const selected = parseAlias(alias)
   const number = parsePort(port)
+  const pack = packOf(selected)
   // Preflight is read-only; the host alone publishes and stages catalog weights.
-  await execute('local-models', ['preflight', PACK_ALIAS], { timeout: 30000 })
-  await execute('local-models', ['stage', PACK_ALIAS], { timeout: 15000 }).catch((error: unknown) => {
+  await execute('local-models', ['preflight', pack.alias], { timeout: 30000 })
+  await execute('local-models', ['stage', pack.alias], { timeout: 15000 }).catch((error: unknown) => {
     process.stderr.write(`basalt-a3b: could not ask for model staging: ${error instanceof Error ? error.message : String(error)}\n`)
   })
   const { code } = await supervise({
-    command: ['local-models', 'run', PACK_ALIAS, '--', process.execPath, cli, 'engine', selected, String(number)],
+    command: ['local-models', 'run', pack.alias, '--', process.execPath, cli, 'engine', selected, String(number)],
     fd: 2, lease: '', killAfter: 5,
   })
   return code
@@ -43,15 +44,18 @@ async function engine(alias: string | undefined, port: string | undefined): Prom
   const number = parsePort(port)
   const root = process.env['MODEL_LOAD_ROOT']
   if (!root) throw new Error('Basalt requires a model lease')
-  const path = await realpath(join(root, PACK_ALIAS, PACK_FILE))
+  const expected = packOf(selected)
+  const path = await realpath(join(root, expected.alias, expected.file))
   if (!cachedPack(path, process.env['BASALT_A3B_SSD_ROOTS'] ?? '')) throw new Error('Basalt requires a staged shared SSD copy; no media fallback is allowed')
   const pack = await stat(path)
-  if (!pack.isFile() || pack.size !== 46795561695) throw new Error('Incomplete Basalt pack')
+  if (!pack.isFile() || pack.size !== expected.size) throw new Error('Incomplete Basalt pack')
+  const server = selected === AKTOR_ALIAS ? process.env['BASALT_A3B_AKTOR_SERVER'] : 'basalt-server'
+  if (!server) throw new Error('The aktor Basalt engine is not configured')
   const temporary = await mkdtemp(join(tmpdir(), 'basalt-a3b-engine-'))
   try {
     const config = join(temporary, 'config.json')
     await writeFile(config, JSON.stringify(engineConfig(root, selected, number)), { mode: 0o600 })
-    const { code } = await supervise({ command: ['basalt-server', '--config', config], fd: 2, lease: '', killAfter: 2 })
+    const { code } = await supervise({ command: [server, '--config', config], fd: 2, lease: '', killAfter: 2 })
     return code
   } finally {
     await rm(temporary, { recursive: true, force: true })

@@ -13,8 +13,12 @@ Restart OpenCode after a complete service stop/start, which replaces the key.
 | --- | --- |
 | `local-basalt/qwen4-35b-a3b-uncensored` | RAM (`ple-io ram`) |
 | `local-basalt/qwen4-35b-a3b-uncensored-nvme` | SSD (`ple-io direct`) |
+| `local-basalt/qwen4-35b-a3b-aktor` | SSD (`ple-io direct`) |
 
-Both aliases use the single catalog entry `qwen4-35b-a3b-uncensored`.
+The first two aliases use the single catalog entry `qwen4-35b-a3b-uncensored`.
+The aktor alias is a separate option, described in
+[aktor-lab's Qwen 4](#aktor-labs-qwen-4); it serves the regular Qwen 4, not
+the uncensored one.
 `local-models run` leases its selected storage view through `MODEL_LOAD_ROOT`.
 The NVMe alias selects direct I/O. Before loading, both aliases require the
 resolved pack path to be inside a configured shared SSD cache.
@@ -45,6 +49,44 @@ multimodal inputs is separate from text and file-tool checks.
 The backend enables `image-remote-only` with no file or URL allowlist.
 Media must use inline data URLs. Local paths, `file://` URLs, and arbitrary
 HTTP media URLs are refused even when the proxy forwards a loopback request.
+
+## aktor-lab's Qwen 4
+
+`local-basalt/qwen4-35b-a3b-aktor` ("LOCAL Basalt aktor · Qwen 4 35B
+(B-Q6K)") runs the regular, not uncensored, Qwen 4 35B-A3B with
+[aktor-lab/Qwen4-Basalt-NVFP4](https://github.com/aktor-lab/Qwen4-Basalt-NVFP4)'s
+RTX 5090 setup, by Maxrio9 and Nipale-ai.
+
+- Engine: `basalt-aktor`, their Basalt fork `Maxrio9/basalt` at
+  `63b439c998e2352d31b1dd4d4dc399c2fe787dc2` (branch `qwen4-nvfp4-rtx5090`,
+  the commit their `ENGINE_PIN.json` names for the RTX 5090), built for
+  `sm_120` and `qwen4exp` with the same Python packages as our Basalt. It is
+  installed next to Basalt 0.7.1, which the other aliases keep using.
+- Pack: the catalog entry `qwen4-35b-a3b-aktor-bq6k` pins their Pack B-Q6K,
+  `aktor-lab/Qwen4-35B-A3B-Basalt-NVFP4` at
+  `9425d7907248e95455ed4d54334e140411709d3d`, file
+  `Qwen4-35B-A3B-NVFP4.basalt`, 46,176,596,756 bytes, SHA-256
+  `abb82cb584a0fa8f3a1233e935f22ba8b20c82a6f254a64573e5338733a4ed48`.
+  It carries the `dflash2-nvfp4` drafter and the vision projector. The same
+  entry pins their expert profile `configs/profiles/qwen4exp-40x256.prof` at
+  repository commit `4a502da0`, 40,980 bytes, SHA-256 `2a49b086…`.
+- Flags: their `tools/start.sh --tier 32gb-5090` serving defaults, with
+  `--expert-profile`, `--resident-experts`, `--kv int8`, `--ple-io direct`,
+  `--spec 8` (the engine selects the bundled drafter itself) and
+  `--exp df2_max_t=8,df2_solo_policy=0`, Basalt's default prefix caching,
+  and `--max-context 262144 --max-running 1`. At that context their script
+  also adds `--kv-resident 0`, and so does this profile.
+- Differences from their launcher: `--vision dynamic` instead of their
+  `off`, so the OpenCode entry keeps image and video input; the PLE stays
+  `direct` even though their `--ple-io auto` would choose `ram` on `home`.
+  No VRAM reserve or resident RAM budget is set, as in their recipe.
+
+The OpenCode entry has the same limits and capabilities as the other two.
+The alias joins the same llama-swap group, so loading it unloads an
+uncensored engine and the other way round; only one Basalt model is ever
+loaded. Key, CORS, loopback binding, the sandbox bridge, staging, the SSD-only
+rule, idle unload and the scheduler bypass are the same as for the other
+aliases.
 
 ## Process lifetime
 

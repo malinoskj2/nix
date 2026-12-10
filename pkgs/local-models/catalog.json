@@ -11083,6 +11083,35 @@
         }
       ]
     },
+    "qwen4-35b-a3b-aktor-bq6k": {
+      "enabled": true,
+      "kind": "checkpoint",
+      "store": "media",
+      "dependencies": [],
+      "compatibility": "unverified",
+      "loader": "aktor-lab's Basalt fork 63b439c9 (basalt-aktor) qwen4exp with this expert profile; local-models run leases the pack for the basalt-a3b listener's qwen4-35b-a3b-aktor alias; the pack's bundled dflash2-nvfp4 drafter and vision/mmproj sections are used as shipped",
+      "notes": [
+        "Pack B-Q6K: Enntity/Qwen4-35B-A3B-NVFP4 GPTQ NVFP4 routed experts with a Q6_K dense spine from Qwen/Qwen4-35B-A3B and RadixArk/Qwen4-35B-A3B-Dflash2 bundled. Regular, not uncensored, Qwen 4.",
+        "The expert profile is aktor-lab/Qwen4-Basalt-NVFP4's configs/profiles/qwen4exp-40x256.prof (2a49b086), which its 32gb-5090 tier passes as --expert-profile."
+      ],
+      "files": [
+        {
+          "repository": "aktor-lab/Qwen4-35B-A3B-Basalt-NVFP4",
+          "revision": "9425d7907248e95455ed4d54334e140411709d3d",
+          "path": "Qwen4-35B-A3B-NVFP4.basalt",
+          "target": "Qwen4-35B-A3B-NVFP4.basalt",
+          "size": 46176596756,
+          "sha256": "abb82cb584a0fa8f3a1233e935f22ba8b20c82a6f254a64573e5338733a4ed48"
+        },
+        {
+          "url": "https://raw.githubusercontent.com/aktor-lab/Qwen4-Basalt-NVFP4/4a502da06570d31d6fa351d733c973fa9f1915a8/configs/profiles/qwen4exp-40x256.prof",
+          "path": "qwen4exp-40x256.prof",
+          "target": "qwen4exp-40x256.prof",
+          "size": 40980,
+          "sha256": "2a49b086aafad652b0087044751eb3c7efb4db2c520fb8ab34b9b58723c5e69a"
+        }
+      ]
+    },
     "lumine2": {
       "enabled": true,
       "kind": "checkpoint",

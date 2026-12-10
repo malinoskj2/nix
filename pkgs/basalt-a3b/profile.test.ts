@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { ALIASES, cachedPack, engineConfig, PACK_ALIAS, PACK_FILE, parseAlias, proxyConfig } from './profile.ts'
+import { readFileSync } from 'node:fs'
+import { AKTOR_ALIAS, ALIASES, cachedPack, engineConfig, PACK_ALIAS, PACK_FILE, packOf, parseAlias, proxyConfig } from './profile.ts'
 
 test('only resolved paths inside the configured shared SSD caches can load', () => {
   assert(cachedPack('/ssd/tier-cache/pack/model.basalt', '/other:/ssd/tier-cache'))
@@ -11,23 +12,54 @@ test('only resolved paths inside the configured shared SSD caches can load', () 
   assert.equal(cachedPack('/ssd/pack/model.basalt', 'relative'), false)
 })
 
-test('both aliases read one leased pack with the Windows inference settings', () => {
-  for (const alias of ALIASES) {
-    assert.deepEqual(engineConfig('/leased', alias, 1234), {
-      version: 2,
-      models: [{
-        model: `/leased/${PACK_ALIAS}/${PACK_FILE}`, alias, gpu: '0',
-        'max-context': 262144, kv: 'int8', vision: 'dynamic',
-        'ple-io': alias === PACK_ALIAS ? 'ram' : 'direct',
-      }],
-      engine: { drafter: 'dflash2', 'resident-budget-gib': 2, 'vram-reserve-mib': 6144 },
-      server: { host: '127.0.0.1', port: 1234, lazy: false, 'image-remote-only': true },
-    })
+// Recorded before the aktor model was added: the uncensored aliases must generate exactly these bytes.
+const UNCENSORED_ENGINE = {
+  'qwen4-35b-a3b-uncensored': '{"version":2,"models":[{"model":"/leased/qwen4-35b-a3b-uncensored/Qwen4-35B-A3B-Uncensored-NVFP4.basalt","alias":"qwen4-35b-a3b-uncensored","gpu":"0","max-context":262144,"kv":"int8","vision":"dynamic","ple-io":"ram"}],"engine":{"drafter":"dflash2","resident-budget-gib":2,"vram-reserve-mib":6144},"server":{"host":"127.0.0.1","port":1234,"lazy":false,"image-remote-only":true}}',
+  'qwen4-35b-a3b-uncensored-nvme': '{"version":2,"models":[{"model":"/leased/qwen4-35b-a3b-uncensored/Qwen4-35B-A3B-Uncensored-NVFP4.basalt","alias":"qwen4-35b-a3b-uncensored-nvme","gpu":"0","max-context":262144,"kv":"int8","vision":"dynamic","ple-io":"direct"}],"engine":{"drafter":"dflash2","resident-budget-gib":2,"vram-reserve-mib":6144},"server":{"host":"127.0.0.1","port":1234,"lazy":false,"image-remote-only":true}}',
+} as const
+const UNCENSORED_PROXY = {
+  'qwen4-35b-a3b-uncensored': `{"name":"qwen4-35b-a3b-uncensored","cmd":"'/bin/node' '/runtime/main.mjs' 'load' 'qwen4-35b-a3b-uncensored' '\${PORT}'","proxy":"http://127.0.0.1:\${PORT}","checkEndpoint":"/health","ttl":900,"unloadTimeout":30}`,
+  'qwen4-35b-a3b-uncensored-nvme': `{"name":"qwen4-35b-a3b-uncensored-nvme","cmd":"'/bin/node' '/runtime/main.mjs' 'load' 'qwen4-35b-a3b-uncensored-nvme' '\${PORT}'","proxy":"http://127.0.0.1:\${PORT}","checkEndpoint":"/health","ttl":900,"unloadTimeout":30}`,
+} as const
+const UNCENSORED_OPENCODE = {
+  'qwen4-35b-a3b-uncensored': '{"name":"LOCAL Basalt RAM · Qwen 4 35B Uncensored","limit":{"context":262144,"output":32768},"capabilities":{"tools":true,"input":["text","image","video"],"output":["text"],"reasoning":{"supported":true,"effort":["low","medium","high","xhigh"]}}}',
+  'qwen4-35b-a3b-uncensored-nvme': '{"name":"LOCAL Basalt NVMe · Qwen 4 35B Uncensored","limit":{"context":262144,"output":32768},"capabilities":{"tools":true,"input":["text","image","video"],"output":["text"],"reasoning":{"supported":true,"effort":["low","medium","high","xhigh"]}}}',
+} as const
+
+test('the uncensored aliases generate the same engine, proxy and OpenCode configuration as before', () => {
+  const proxy = proxyConfig(['/bin/node', '/runtime/main.mjs'], 'fixture-key') as { models: Record<string, unknown> }
+  const opencode = JSON.parse(readFileSync(new URL('./opencode.json', import.meta.url), 'utf8')) as
+    { providers: { 'local-basalt': { models: Record<string, unknown> } } }
+  for (const alias of [ALIASES[0], ALIASES[1]]) {
+    assert.equal(JSON.stringify(engineConfig('/leased', alias, 1234)), UNCENSORED_ENGINE[alias])
+    assert.equal(JSON.stringify(proxy.models[alias]), UNCENSORED_PROXY[alias])
+    assert.equal(JSON.stringify(opencode.providers['local-basalt'].models[alias]), UNCENSORED_OPENCODE[alias])
+    assert.deepEqual(packOf(alias), { alias: PACK_ALIAS, file: PACK_FILE, size: 46795561695 })
   }
   assert.throws(() => parseAlias('qwen4-35b-a3b'))
 })
 
-test('unloaded listeners own no engine and both modes are mutually exclusive', () => {
+test('the aktor alias serves Pack B-Q6K with the 32gb-5090 recipe at 262,144 tokens and one request', () => {
+  assert.deepEqual(packOf(AKTOR_ALIAS), { alias: 'qwen4-35b-a3b-aktor-bq6k', file: 'Qwen4-35B-A3B-NVFP4.basalt', size: 46176596756 })
+  assert.deepEqual(engineConfig('/leased', AKTOR_ALIAS, 1234), {
+    version: 2,
+    models: [{
+      model: '/leased/qwen4-35b-a3b-aktor-bq6k/Qwen4-35B-A3B-NVFP4.basalt', alias: AKTOR_ALIAS, gpu: '0',
+      'max-context': 262144, 'max-running': 1, kv: 'int8', vision: 'dynamic', 'ple-io': 'direct',
+      'resident-experts': true, 'kv-resident': 0, 'expert-profile': '/leased/qwen4-35b-a3b-aktor-bq6k/qwen4exp-40x256.prof',
+      spec: 8, exp: 'df2_max_t=8,df2_solo_policy=0',
+    }],
+    server: { host: '127.0.0.1', port: 1234, lazy: false, 'image-remote-only': true },
+  })
+  const opencode = JSON.parse(readFileSync(new URL('./opencode.json', import.meta.url), 'utf8')) as
+    { providers: { 'local-basalt': { models: Record<string, { name: string }> } } }
+  const models = opencode.providers['local-basalt'].models
+  assert.deepEqual(Object.keys(models), [...ALIASES])
+  assert.deepEqual({ ...models[AKTOR_ALIAS], name: '' }, { ...models[ALIASES[1]], name: '' })
+  assert.equal(models[AKTOR_ALIAS]?.name, 'LOCAL Basalt aktor · Qwen 4 35B (B-Q6K)')
+})
+
+test('unloaded listeners own no engine and every model is mutually exclusive', () => {
   const config = proxyConfig(['/bin/node', '/runtime/main.mjs'], 'fixture-key')
   assert.deepEqual(config, {
     healthCheckTimeout: 600, logToStdout: 'proxy,upstream', captureBuffer: 0,
