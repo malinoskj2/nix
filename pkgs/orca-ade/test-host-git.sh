@@ -581,6 +581,13 @@ git -C "$nix" config hook.orca-sandbox-refs.enabled false
 git -C "$nix" config hook.orca-sandbox-refs.command true
 if guarded -C "$nixwt" -c core.hooksPath=/dev/null commit --quiet --allow-empty -m redirected 2>/dev/null; then exit 1; fi
 intact 'a commit with the guard switched off'
+git -C "$nix" config extensions.worktreeConfig true
+for scope in --local --global --worktree; do
+  git -C "$nixwt" config "$scope" hook.reference-transaction.enabled false
+  if guarded -C "$nixwt" commit --quiet --allow-empty -m redirected 2>/dev/null; then exit 1; fi
+  intact "a commit with reference-transaction hooks switched off in $scope config"
+  git -C "$nixwt" config "$scope" --unset hook.reference-transaction.enabled
+done
 if guarded -C "$nixwt" reset --quiet --hard HEAD~1 2>/dev/null; then exit 1; fi
 intact 'a reset through a symbolic branch'
 git -C "$nix" update-ref --no-deref refs/heads/malinoskj2/w "$main"
@@ -599,23 +606,114 @@ git -C "$nixwt" pack-refs --all --prune
 [[ ! -e $victim ]]
 git -C "$nix" update-ref -d refs/heads/malinoskj2/up/victim 2>/dev/null || true
 echo "$main" >"$victim"
-for dir in "$nix" "$nixwt"; do
-  guarded -C "$dir" pack-refs --all --prune 2>/dev/null || true
-  [[ -f $victim ]] || {
-    echo "pack-refs in $dir pruned through a symlinked prefix" >&2
-    exit 1
-  }
-  intact "pack-refs in $dir"
-done
+# From a sandbox's worktree, packing fails while a top-level branch is loose, since pruning it
+# would change a ref sandboxes can't write; Orca packs from the main checkout.
+echo "$main" >"$heads/main"
+if guarded -C "$nixwt" pack-refs --all --prune 2>/dev/null; then exit 1; fi
+[[ -f $heads/main && -f $victim ]] || {
+  echo "pack-refs in a sandbox's worktree pruned a loose branch or through a symlinked prefix" >&2
+  exit 1
+}
+intact "pack-refs in a sandbox's worktree"
+guarded -C "$nix" pack-refs --all --prune 2>/dev/null || true
+[[ -f $victim ]] || {
+  echo "pack-refs in the main checkout pruned through a symlinked prefix" >&2
+  exit 1
+}
+intact 'pack-refs in the main checkout'
 if guarded -C "$nix" branch -D malinoskj2/up/victim 2>/dev/null; then exit 1; fi
 if guarded -C "$nixwt" update-ref malinoskj2/up/victim "$keep" 2>/dev/null; then exit 1; fi
 [[ $(<"$victim") == "$main" ]]
 rm "$heads/malinoskj2/up"
+
+# The host side, which fetches, pushes and adds worktrees, gets the same treatment.
+export ORCA_HOST_GIT_PROTOCOLS=file
+upstream=$root/nix-up.git
+remotes=$nix/.git/refs/remotes
+git init --quiet --bare "$upstream"
+other=$(git -C "$nix" commit-tree -p "$main" -m other "$(git -C "$nix" rev-parse "$main^{tree}")")
+git -C "$nix" push --quiet "$upstream" "$other:refs/heads/main" "$other:refs/heads/malinoskj2/main"
+git -C "$nix" remote add origin "$upstream"
+outside=$root/outside
+fresh() {
+  rm -rf "$remotes/origin" "$nix/.git/logs/refs/remotes" "$outside"
+  mkdir -p "$remotes" "$outside"
+  git -C "$nix" update-ref refs/heads/main "$main"
+}
+redirected() {
+  [[ $(git -C "$nix" rev-parse main) == "$other" ]]
+  git -C "$nix" update-ref refs/heads/main "$main"
+}
+fresh
+mkdir "$remotes/origin"
+ln -s ../../heads "$remotes/origin/malinoskj2"
+git -C "$nix" fetch --quiet origin
+redirected
+guarded -C "$nix" fetch --quiet origin 2>/dev/null || true
+intact 'a fetch through a symlinked remote prefix'
+fresh
+ln -s ../heads "$remotes/origin"
+git -C "$nix" fetch --quiet origin
+redirected
+guarded -C "$nix" fetch --quiet origin 2>/dev/null || true
+intact 'a fetch through a symlinked remote'
+fresh
+mkdir "$remotes/origin"
+echo 'ref: refs/heads/main' >"$remotes/origin/main"
+guarded -C "$nix" fetch --quiet origin 2>/dev/null || true
+intact 'a fetch through a symbolic remote-tracking ref'
+fresh
+echo kept >"$outside/fetch-head"
+ln -s "$outside/fetch-head" "$nix/.git/worktrees/w/FETCH_HEAD"
+git -C "$nixwt" fetch --quiet origin
+[[ $(<"$outside/fetch-head") != kept ]]
+echo kept >"$outside/fetch-head"
+guarded -C "$nixwt" fetch --quiet origin 2>/dev/null || true
+[[ $(<"$outside/fetch-head") == kept ]]
+rm "$nix/.git/worktrees/w/FETCH_HEAD"
+fresh
+mkdir -p "$nix/.git/logs/refs/remotes"
+ln -s "$outside" "$nix/.git/logs/refs/remotes/origin"
+git -C "$nix" fetch --quiet origin
+[[ -n $(ls -A "$outside") ]]
+fresh
+mkdir -p "$nix/.git/logs/refs/remotes"
+ln -s "$outside" "$nix/.git/logs/refs/remotes/origin"
+guarded -C "$nix" fetch --quiet origin 2>/dev/null || true
+[[ -z $(ls -A "$outside") ]]
+fresh
+echo "$main" >"$outside/stale"
+ln -s "$outside" "$remotes/origin"
+git -C "$nix" fetch --quiet --prune origin
+[[ ! -e $outside/stale ]]
+fresh
+echo "$main" >"$outside/stale"
+ln -s "$outside" "$remotes/origin"
+guarded -C "$nix" fetch --quiet --prune origin 2>/dev/null || true
+[[ -f $outside/stale ]]
+intact 'a pruning fetch through a symlinked remote'
+fresh
+git -C "$nix" update-ref --no-deref refs/heads/malinoskj2/new "$main"
+echo 'ref: refs/heads/main' >"$heads/malinoskj2/new"
+if guarded -C "$nix" worktree add --quiet -B malinoskj2/new "$HOME/orca/workspaces/nix/new" "$other" 2>/dev/null; then
+  exit 1
+fi
+intact 'worktree add -B through a symbolic branch'
+rm -rf "$heads/malinoskj2/new" "$HOME/orca/workspaces/nix/new"
+git -C "$nix" worktree prune
+guarded -C "$nix" fetch --quiet origin
+[[ $(git -C "$nix" rev-parse refs/remotes/origin/main) == "$other" ]]
+intact 'a plain fetch'
+guarded -C "$nix" worktree add --quiet -b malinoskj2/added "$HOME/orca/workspaces/nix/added" "$main"
+[[ -f $HOME/orca/workspaces/nix/added/.git ]]
+guarded -C "$nix" worktree remove --force -- "$HOME/orca/workspaces/nix/added"
+unset ORCA_HOST_GIT_PROTOCOLS
 # What Orca does there still works.
 guarded -C "$nixwt" commit --quiet --allow-empty -m own
 [[ $(git -C "$nix" rev-parse malinoskj2/w) != "$main" ]]
 guarded -C "$nixwt" update-ref refs/orca/checkpoints/t HEAD
-guarded -C "$nixwt" pack-refs --all --prune
+guarded -C "$nix" pack-refs --all --prune
+[[ ! -e $heads/main ]]
 guarded -C "$nix" branch -D malinoskj2/packed >/dev/null
 guarded -C "$nix" update-ref --no-deref refs/heads/main "$(git -C "$nix" rev-parse main~1)" "$main"
 guarded -C "$nix" worktree remove --force -- "$nixwt"

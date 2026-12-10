@@ -405,7 +405,7 @@ Treat a bump as a hardware change and test it on the device.
   check that no newly jailed command prunes or repairs other worktrees; the
   wrapper skips `worktree prune`, `gc` and `maintenance`, and turns off
   automatic housekeeping everywhere. A new subcommand that starts gc or
-  maintenance needs the same treatment. In `~/nix` the jail relies on Git
+  maintenance needs the same treatment. In `~/nix` the wrapper relies on Git
   listing the ref a symbolic ref leads to, not the symbolic ref, in the
   `reference-transaction` hook's `prepared` input, and on a new per-worktree
   ref namespace being added to `host-git-ref-guard.sh`; the test's

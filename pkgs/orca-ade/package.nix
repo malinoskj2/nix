@@ -6,6 +6,7 @@
   dpkg,
   runCommand,
   bubblewrap,
+  coreutils,
   util-linux,
   writeShellApplication,
   makeDesktopItem,
@@ -109,6 +110,7 @@ let
   # descriptor, which bubblewrap 0.9 added.
   hostGitRefGuard = writeShellApplication {
     name = "orca-host-git-ref-guard";
+    runtimeInputs = [ coreutils ];
     text = builtins.readFile ./host-git-ref-guard.sh;
   };
   hostGit =
@@ -118,13 +120,22 @@ let
       name = "git";
       text =
         builtins.replaceStrings
-          [ "@git@" "@bwrap@" "@prepush@" "@mount@" "@setpriv@" "@refguard@" ]
+          [
+            "@git@"
+            "@bwrap@"
+            "@prepush@"
+            "@mount@"
+            "@setpriv@"
+            "@unshare@"
+            "@refguard@"
+          ]
           [
             (lib.getExe unstable.git)
             (lib.getExe bubblewrap)
             "${hostGitHooks}/bin"
             "${lib.getBin util-linux}/bin/mount"
             "${lib.getBin util-linux}/bin/setpriv"
+            "${lib.getBin util-linux}/bin/unshare"
             (lib.getExe hostGitRefGuard)
           ]
           (builtins.readFile ./host-git.sh);

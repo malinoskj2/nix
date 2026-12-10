@@ -14,6 +14,7 @@ real=$(type -P "${ORCA_HOST_GIT_REAL:-@git@}") || {
 bwrap=${ORCA_HOST_GIT_BWRAP:-@bwrap@}
 mount=@mount@
 setpriv=@setpriv@
+unshare=@unshare@
 refguard=@refguard@
 pre_push_dir=@prepush@
 
@@ -112,12 +113,15 @@ done
 
 protocols=${ORCA_HOST_GIT_PROTOCOLS:-https:http:ssh}
 
+host_start=()
 host_run() {
-  GIT_ALLOW_PROTOCOL=$protocols "$real" --no-pager "${globals[@]}" "${host_overrides[@]}" "$@"
+  host_prepare
+  GIT_ALLOW_PROTOCOL=$protocols "${host_start[@]}" --no-pager "${globals[@]}" "${host_overrides[@]}" "$@"
 }
 
 host() {
-  GIT_ALLOW_PROTOCOL=$protocols exec "$real" --no-pager "${globals[@]}" "${host_overrides[@]}" "$@"
+  host_prepare
+  GIT_ALLOW_PROTOCOL=$protocols exec "${host_start[@]}" --no-pager "${globals[@]}" "${host_overrides[@]}" "$@"
 }
 
 inside() {
@@ -204,11 +208,14 @@ expose() {
 
 # Sandboxes write only parts of these repositories' Git directories (agent-sandbox's
 # nix_repo_mounts), and can plant a symlink or a symbolic ref there at any time. Git would follow
-# such a symlink to anything else the jail can write, and such a ref to a branch sandboxes can't
-# move. So in the jail symlinks there lead nowhere, and in a sandbox's worktree no ref changes
-# outside what sandboxes can write.
-sandbox_repo() {
-  local common=$1 gitdir=$2 repo list dir dirs=()
+# such a symlink anywhere it can write, and such a ref to a branch sandboxes can't move. So for
+# these repositories symlinks there lead nowhere, on the host and in the jail, and the ref guard
+# refuses changes to refs sandboxes can't write, wherever a sandbox's ref could steer Git.
+# Repository config is out of sandboxes' reach there, so turning the hook event back on runs no
+# hook of theirs.
+sandbox_dirs() {
+  local common=$1 repo list dir
+  dirs=()
   IFS=: read -ra list <<<"${ORCA_HOST_GIT_SANDBOX_REPOS:-}"
   for repo in "${list[@]}"; do
     [[ -n $repo && $common == "$(physical "$repo")/.git" ]] || continue
@@ -217,27 +224,55 @@ sandbox_repo() {
       dir=${dir%/}
       [[ -d $dir && ! -L $dir ]] && dirs+=("$dir")
     done
-    # Root in the jail's own user namespace only to mount; Git runs without capabilities.
-    args+=(--uid 0 --gid 0 --cap-add CAP_SYS_ADMIN --cap-add CAP_SETPCAP)
-    start=("$BASH" -c "$nosymfollow" orca-host-git "$mount" "$setpriv" "${#dirs[@]}" "${dirs[@]}" "$real")
-    if [[ $gitdir != "$common" ]]; then
-      overrides+=(-c hook.orca-sandbox-refs.event=reference-transaction
-        -c "hook.orca-sandbox-refs.command=$refguard" -c hook.orca-sandbox-refs.enabled=true)
-    fi
     return 0
   done
+  return 1
+}
+
+ref_guard=(-c hook.orca-sandbox-refs.event=reference-transaction -c "hook.orca-sandbox-refs.command=$refguard"
+  -c hook.orca-sandbox-refs.enabled=true -c hook.reference-transaction.enabled=true)
+
+# The host side keeps the whole filesystem and the network. Root in a user namespace of its own
+# only to mount, Git then runs as the caller again, so ssh and credential helpers find their home.
+host_prepared=''
+host_prepare() {
+  local common dirs key gid=''
+  [[ -z $host_prepared ]] || return 0
+  host_prepared=1
+  host_start=("$real")
+  common=$(GIT_ALLOW_PROTOCOL="" "$real" --no-pager "${globals[@]}" "${host_overrides[@]}" \
+    rev-parse --path-format=absolute --git-common-dir 2>/dev/null) || return 0
+  sandbox_dirs "$common" || return 0
+  while read -r key gid _; do
+    [[ $key == Gid: ]] && break
+  done </proc/self/status
+  host_start=("$unshare" --user --map-root-user --mount --propagation private --
+    "$BASH" -c "$nosymfollow" orca-host-git "$mount" "${#dirs[@]}" "${dirs[@]}"
+    "$unshare" --user "--map-user=$UID" "--map-group=$gid" -- "$real")
+  host_overrides+=("${ref_guard[@]}")
+}
+
+# In the jail, root in the jail's own user namespace only to mount; Git runs without capabilities.
+sandbox_repo() {
+  local common=$1 gitdir=$2 dirs
+  sandbox_dirs "$common" || return 0
+  args+=(--uid 0 --gid 0 --cap-add CAP_SYS_ADMIN --cap-add CAP_SETPCAP)
+  start=("$BASH" -c "$nosymfollow" orca-host-git "$mount" "${#dirs[@]}" "${dirs[@]}"
+    "$setpriv" --bounding-set=-all --inh-caps=-all --no-new-privs -- "$real")
+  # The main checkout's own HEAD and branches are out of sandboxes' reach.
+  [[ $gitdir == "$common" ]] || overrides+=("${ref_guard[@]}")
 }
 
 # shellcheck disable=SC2016
 nosymfollow='
-mount=$1 setpriv=$2 count=$3
-shift 3
+mount=$1 count=$2
+shift 2
 for dir in "${@:1:count}"; do
   "$mount" --no-mtab --bind "$dir" "$dir" &&
     "$mount" --no-mtab -o remount,bind,nosymfollow "$dir" || exit 128
 done
 shift "$count"
-exec "$setpriv" --bounding-set=-all --inh-caps=-all --no-new-privs -- "$@"'
+exec "$@"'
 
 # Anything that can run a filter, diff driver, merge driver or hook runs here: no network, no home
 # directory, /run or /tmp, and only the repository writable. Its programs then reach nothing a
