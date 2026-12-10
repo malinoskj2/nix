@@ -265,15 +265,12 @@ export class Sandboxes {
     for (const port of excluded) taken.add(port);
     const vnc = await freePort(5900, taken);
     const hyprlandVnc = await freePort(vnc + 1, taken);
-    const novnc = await freePort(6080, taken);
-    const vncUrl = `http://127.0.0.1:${novnc}/vnc.html?autoconnect=1&resize=scale`;
+    const vncUrl = `vnc://127.0.0.1:${vnc}`;
     let publish = [
       "--publish",
       `127.0.0.1:${vnc}:5900`,
       "--publish",
       `127.0.0.1:${hyprlandVnc}:5901`,
-      "--publish",
-      `127.0.0.1:${novnc}:6080`,
       "--env",
       `AGENT_SANDBOX_VNC_URL=${vncUrl}`,
     ];

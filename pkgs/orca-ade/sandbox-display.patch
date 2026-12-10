@@ -1,0 +1,1489 @@
+diff --git a/src/main/native-chat/agent-session-wire/acquisition/structured-agent-session-acquisition.ts b/src/main/native-chat/agent-session-wire/acquisition/structured-agent-session-acquisition.ts
+index 4c21e7e2..e68036f4 100644
+--- a/src/main/native-chat/agent-session-wire/acquisition/structured-agent-session-acquisition.ts
++++ b/src/main/native-chat/agent-session-wire/acquisition/structured-agent-session-acquisition.ts
+@@ -21,6 +21,7 @@ import type { AttachFlowInput } from './structured-agent-session-attach-flow'
+ import '../startup/structured-agent-session-startup-attempt'
+ import { mintStructuredAgentSessionStartupAttempt } from '../startup/structured-agent-session-startup-attempt-mint'
+ import { noteAgentProcessChat } from '../../../memory/agent-process-registry'
++import { noteSandboxDisplayChat } from '../../../nix-sandbox-display/nix-sandbox-display-chats'
+ import { LOCAL_EXECUTION_HOST_ID } from '../../../../shared/execution-host/execution-host'
+ 
+ /** Runtime labels identify the holder, not process identity. */
+@@ -114,6 +115,7 @@ export async function acquireOwner(
+       record.location.wslDistro === null
+     ) {
+       noteAgentProcessChat(acquired.process.pid, record.sessionId)
++      noteSandboxDisplayChat(acquired.process.pid, record.sessionId)
+     }
+     const launchedAccountId = acquired.launchedAccountId ?? acquired.accountKey
+     const proved = await input.store.proveOwner({
+diff --git a/src/main/nix-sandbox-display/nix-sandbox-display-chats.ts b/src/main/nix-sandbox-display/nix-sandbox-display-chats.ts
+new file mode 100644
+index 00000000..17e0e7e3
+--- /dev/null
++++ b/src/main/nix-sandbox-display/nix-sandbox-display-chats.ts
+@@ -0,0 +1,10 @@
++import { SandboxDisplayMonitor, sandboxDisplayRoot } from './nix-sandbox-display-monitor'
++
++export const sandboxDisplayMonitor = new SandboxDisplayMonitor({ root: sandboxDisplayRoot() })
++
++/** Called where a chat acquires its provider process, so its sandbox's display shows on the chat. */
++export function noteSandboxDisplayChat(pid: number, sessionId: string): void {
++  if (process.platform === 'linux') {
++    sandboxDisplayMonitor.noteChatProcess(pid, sessionId)
++  }
++}
+diff --git a/src/main/nix-sandbox-display/nix-sandbox-display-ipc.ts b/src/main/nix-sandbox-display/nix-sandbox-display-ipc.ts
+new file mode 100644
+index 00000000..c47b3793
+--- /dev/null
++++ b/src/main/nix-sandbox-display/nix-sandbox-display-ipc.ts
+@@ -0,0 +1,78 @@
++import { ipcMain, type IpcMainInvokeEvent, type WebContents } from 'electron'
++import {
++  NIX_SANDBOX_DISPLAY_CHANNELS,
++  type NixSandboxDisplay
++} from '../../shared/nix-sandbox-display'
++import { sandboxDisplayMonitor as monitor } from './nix-sandbox-display-chats'
++import { sandboxDisplayRoot } from './nix-sandbox-display-monitor'
++import { SandboxDisplayServer } from './nix-sandbox-display-server'
++
++const SCAN_INTERVAL_MS = 4000
++
++const root = sandboxDisplayRoot()
++let server: SandboxDisplayServer | null = null
++let displays: NixSandboxDisplay[] = []
++let timer: NodeJS.Timeout | null = null
++let scanning: Promise<void> | null = null
++const subscribers = new Set<WebContents>()
++
++function scan(): Promise<void> {
++  scanning ??= monitor
++    .scan()
++    .then((next) => {
++      server?.forgetExcept(monitor.present)
++      if (JSON.stringify(next) === JSON.stringify(displays)) {
++        return
++      }
++      displays = next
++      for (const contents of subscribers) {
++        if (!contents.isDestroyed()) {
++          contents.send(NIX_SANDBOX_DISPLAY_CHANNELS.changed, displays)
++        }
++      }
++    })
++    .catch((error) => console.warn('[sandbox-display] scan failed', error))
++    .finally(() => {
++      scanning = null
++    })
++  return scanning
++}
++
++/** Only Orca's own windows; a guest page in Orca's browser never gets displays or tokens. */
++function fromAppWindow(event: IpcMainInvokeEvent): boolean {
++  return event.sender.getType() === 'window' && event.senderFrame?.parent === null
++}
++
++function unsubscribe(contents: WebContents): void {
++  subscribers.delete(contents)
++  if (subscribers.size === 0 && timer) {
++    clearInterval(timer)
++    timer = null
++  }
++}
++
++export function registerNixSandboxDisplayIpc(): void {
++  ipcMain.handle(NIX_SANDBOX_DISPLAY_CHANNELS.subscribe, async (event) => {
++    if (process.platform !== 'linux' || !fromAppWindow(event)) {
++      return []
++    }
++    const contents = event.sender
++    if (!subscribers.has(contents)) {
++      subscribers.add(contents)
++      contents.once('destroyed', () => unsubscribe(contents))
++    }
++    // Polled only while a window shows the indicators.
++    timer ??= setInterval(() => void scan(), SCAN_INTERVAL_MS)
++    timer.unref?.()
++    await scan()
++    return displays
++  })
++  ipcMain.handle(NIX_SANDBOX_DISPLAY_CHANNELS.url, async (event, name: unknown) => {
++    const novncDir = process.env.ORCA_NOVNC_DIR
++    if (!novncDir || !fromAppWindow(event) || !displays.some((display) => display.name === name)) {
++      return null
++    }
++    server ??= new SandboxDisplayServer({ root, novncDir })
++    return server.url(name as string)
++  })
++}
+diff --git a/src/main/nix-sandbox-display/nix-sandbox-display-monitor.ts b/src/main/nix-sandbox-display/nix-sandbox-display-monitor.ts
+new file mode 100644
+index 00000000..620c827c
+--- /dev/null
++++ b/src/main/nix-sandbox-display/nix-sandbox-display-monitor.ts
+@@ -0,0 +1,153 @@
++import { lstat, readdir, readFile } from 'node:fs/promises'
++import { connect } from 'node:net'
++import { join } from 'node:path'
++import { isSandboxContainerName, type NixSandboxDisplay } from '../../shared/nix-sandbox-display'
++
++const PROBE_TIMEOUT_MS = 1000
++const MAX_ANCESTRY = 64
++const INSTANCE = /^[0-9a-f]{32}$/
++
++/** The agent-sandbox launcher's per-container state: launcher.pid, instance, and display/ that the
++ *  container mounts, where its wayvnc serves vnc.sock. */
++export function sandboxDisplayRoot(uid = process.getuid?.() ?? 0): string {
++  return `/run/user/${uid}/agent-sandbox-display`
++}
++
++export function sandboxVncSocketPath(root: string, name: string): string {
++  return join(root, name, 'display', 'vnc.sock')
++}
++
++/** A nonce the launcher writes outside display/ on every launch, so a recreated sandbox of the same
++ *  name is a different instance. */
++export async function readSandboxInstance(root: string, name: string): Promise<string | null> {
++  const text = await readFile(join(root, name, 'instance'), 'utf8').catch(() => '')
++  return INSTANCE.test(text.trim()) ? text.trim() : null
++}
++
++/** The container writes display/, so a symlink there could point Orca at any socket of the user's. */
++export async function isOwnedSocket(path: string): Promise<boolean> {
++  const info = await lstat(path).catch(() => null)
++  return Boolean(info?.isSocket() && info.uid === process.getuid?.())
++}
++
++/** A connect tells a serving wayvnc from the socket it leaves behind when it exits. */
++export async function probeVncSocket(path: string): Promise<boolean> {
++  if (!(await isOwnedSocket(path))) {
++    return false
++  }
++  return new Promise((resolve) => {
++    const socket = connect(path)
++    const timer = setTimeout(() => {
++      socket.destroy()
++      resolve(false)
++    }, PROBE_TIMEOUT_MS)
++    const finish = (live: boolean): void => {
++      clearTimeout(timer)
++      socket.destroy()
++      resolve(live)
++    }
++    socket.once('connect', () => finish(true))
++    socket.once('error', () => finish(false))
++  })
++}
++
++export async function readParentPid(pid: number): Promise<number | null> {
++  const stat = await readFile(`/proc/${pid}/stat`, 'utf8').catch(() => null)
++  // The command name may hold spaces and parentheses; the fields after its last ')' don't.
++  const fields = stat?.slice(stat.lastIndexOf(')') + 2).split(' ')
++  const parent = Number(fields?.[1])
++  return Number.isInteger(parent) && parent > 0 ? parent : null
++}
++
++function pidAlive(pid: number): boolean {
++  try {
++    process.kill(pid, 0)
++    return true
++  } catch (error) {
++    return (error as NodeJS.ErrnoException).code === 'EPERM'
++  }
++}
++
++export type SandboxDisplayMonitorDeps = {
++  root: string
++  probe?: (path: string) => Promise<boolean>
++  readParent?: (pid: number) => Promise<number | null>
++  isAlive?: (pid: number) => boolean
++}
++
++/** Finds serving displays by reading the launcher's state directory and connecting to each socket:
++ *  no Docker calls, a readdir and one local connect per sandbox. */
++export class SandboxDisplayMonitor {
++  private readonly chatPids = new Map<string, number>()
++  private readonly ancestry = new Map<string, { launcher: number; chain: readonly number[] }>()
++  /** Every sandbox instance the last scan found running, serving a display or not, by name. */
++  present: ReadonlyMap<string, string> = new Map()
++
++  constructor(private readonly deps: SandboxDisplayMonitorDeps) {}
++
++  /** A chat's provider process; the sandbox it launched has it among the launcher's ancestors. */
++  noteChatProcess(pid: number, sessionId: string): void {
++    this.chatPids.set(sessionId, pid)
++  }
++
++  async scan(): Promise<NixSandboxDisplay[]> {
++    const { root } = this.deps
++    const probe = this.deps.probe ?? probeVncSocket
++    const isAlive = this.deps.isAlive ?? pidAlive
++    for (const [sessionId, pid] of this.chatPids) {
++      if (!isAlive(pid)) {
++        this.chatPids.delete(sessionId)
++      }
++    }
++    const present = new Map<string, string>()
++    for (const name of (await readdir(root).catch(() => [] as string[])).sort()) {
++      const instance = isSandboxContainerName(name) ? await readSandboxInstance(root, name) : null
++      if (instance) {
++        present.set(name, instance)
++      }
++    }
++    this.present = present
++    const names = [...present.keys()]
++    for (const name of this.ancestry.keys()) {
++      if (!present.has(name)) {
++        this.ancestry.delete(name)
++      }
++    }
++    const displays: NixSandboxDisplay[] = []
++    for (const name of names) {
++      if (!(await probe(sandboxVncSocketPath(root, name)))) {
++        continue
++      }
++      const chain = await this.launcherAncestry(name)
++      const sessions = [...this.chatPids]
++        .filter(([, pid]) => chain.includes(pid))
++        .map(([sessionId]) => sessionId)
++        .sort()
++      displays.push({ name, sessions })
++    }
++    return displays
++  }
++
++  private async launcherAncestry(name: string): Promise<readonly number[]> {
++    const text = await readFile(join(this.deps.root, name, 'launcher.pid'), 'utf8').catch(() => '')
++    const launcher = Number(text.trim())
++    if (!Number.isInteger(launcher) || launcher <= 1) {
++      return []
++    }
++    const cached = this.ancestry.get(name)
++    if (cached?.launcher === launcher) {
++      return cached.chain
++    }
++    const readParent = this.deps.readParent ?? readParentPid
++    const chain = [launcher]
++    for (let pid: number | null = launcher; chain.length < MAX_ANCESTRY;) {
++      pid = await readParent(pid)
++      if (pid === null || pid <= 1) {
++        break
++      }
++      chain.push(pid)
++    }
++    this.ancestry.set(name, { launcher, chain })
++    return chain
++  }
++}
+diff --git a/src/main/nix-sandbox-display/nix-sandbox-display-server.ts b/src/main/nix-sandbox-display/nix-sandbox-display-server.ts
+new file mode 100644
+index 00000000..0bfc5291
+--- /dev/null
++++ b/src/main/nix-sandbox-display/nix-sandbox-display-server.ts
+@@ -0,0 +1,256 @@
++import { randomBytes, timingSafeEqual } from 'node:crypto'
++import { readFile, realpath } from 'node:fs/promises'
++import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http'
++import { connect, type AddressInfo, type Socket } from 'node:net'
++import { extname, join, sep } from 'node:path'
++import { WebSocketServer, type WebSocket } from 'ws'
++import { isSandboxContainerName } from '../../shared/nix-sandbox-display'
++import {
++  isOwnedSocket,
++  readSandboxInstance,
++  sandboxVncSocketPath
++} from './nix-sandbox-display-monitor'
++
++const CONTENT_TYPES: Record<string, string> = {
++  '.css': 'text/css; charset=utf-8',
++  '.html': 'text/html; charset=utf-8',
++  '.js': 'text/javascript; charset=utf-8',
++  '.json': 'application/json',
++  '.mp3': 'audio/mpeg',
++  '.oga': 'audio/ogg',
++  '.png': 'image/png',
++  '.svg': 'image/svg+xml',
++  '.ico': 'image/x-icon',
++  '.woff': 'font/woff',
++  '.woff2': 'font/woff2'
++}
++const RFB_GREETING = Buffer.from('RFB ')
++
++export type SandboxDisplayServerDeps = {
++  root: string
++  novncDir: string
++  readInstance?: (name: string) => Promise<string | null>
++}
++
++type Grant = {
++  token: Buffer
++  instance: string
++}
++
++/** A client's request target. Node passes absolute and malformed targets through, and an exception
++ *  here would reach the main process's uncaught-exception guard, which quits Orca. */
++function requestTarget(request: IncomingMessage): URL | null {
++  try {
++    return new URL(request.url ?? '/', 'http://127.0.0.1')
++  } catch {
++    return null
++  }
++}
++
++function reject(socket: Socket, status: string): void {
++  socket.end(`HTTP/1.1 ${status}\r\nConnection: close\r\n\r\n`)
++}
++
++/** noVNC and a WebSocket bridge to each sandbox's wayvnc socket, on loopback only. A display opens
++ *  only with the token Orca minted for that launch of the sandbox, which it never hands to one. */
++export class SandboxDisplayServer {
++  private readonly grants = new Map<string, Grant>()
++  private readonly sockets = new WebSocketServer({
++    noServer: true,
++    maxPayload: 1 << 20,
++    handleProtocols: (protocols) => (protocols.has('binary') ? 'binary' : false)
++  })
++  private listening: Promise<number> | null = null
++  private server: Server | null = null
++
++  constructor(private readonly deps: SandboxDisplayServerDeps) {}
++
++  async url(name: string): Promise<string | null> {
++    if (!isSandboxContainerName(name)) {
++      return null
++    }
++    const instance = await this.instance(name)
++    if (!instance) {
++      return null
++    }
++    const port = await this.listen()
++    let grant = this.grants.get(name)
++    if (grant?.instance !== instance) {
++      grant = { token: randomBytes(32), instance }
++      this.grants.set(name, grant)
++    }
++    const path = `websockify?${new URLSearchParams({ sandbox: name, token: grant.token.toString('base64url') })}`
++    const query = new URLSearchParams({ path, autoconnect: '1', reconnect: '1', resize: 'scale' })
++    return `http://127.0.0.1:${port}/vnc.html?${query}`
++  }
++
++  /** Drops the tokens of sandboxes that are gone or were launched again under the same name. */
++  forgetExcept(present: ReadonlyMap<string, string>): void {
++    for (const [name, grant] of this.grants) {
++      if (present.get(name) !== grant.instance) {
++        this.grants.delete(name)
++      }
++    }
++  }
++
++  async close(): Promise<void> {
++    for (const client of this.sockets.clients) {
++      client.terminate()
++    }
++    const server = this.server
++    this.server = null
++    this.listening = null
++    if (server) {
++      server.closeAllConnections()
++      await new Promise<void>((resolve) => {
++        server.close(() => resolve())
++      })
++    }
++  }
++
++  private instance(name: string): Promise<string | null> {
++    return this.deps.readInstance
++      ? this.deps.readInstance(name)
++      : readSandboxInstance(this.deps.root, name)
++  }
++
++  private listen(): Promise<number> {
++    this.listening ??= new Promise((resolve, fail) => {
++      const server = createServer((request, response) => {
++        this.serveFile(request, response).catch(() => {
++          if (response.headersSent) {
++            response.destroy()
++          } else {
++            response.writeHead(500).end()
++          }
++        })
++      })
++      server.on('upgrade', (request, socket, head) => {
++        this.upgrade(request, socket as Socket, head).catch(() => socket.destroy())
++      })
++      server.once('error', fail)
++      server.listen(0, '127.0.0.1', () => {
++        this.server = server
++        resolve((server.address() as AddressInfo).port)
++      })
++    })
++    return this.listening
++  }
++
++  private origin(): string | null {
++    const address = this.server?.address() as AddressInfo | null
++    return address ? `http://127.0.0.1:${address.port}` : null
++  }
++
++  private authorized(request: IncomingMessage, url: URL): { name: string; grant: Grant } | null {
++    const name = url.searchParams.get('sandbox')
++    const offered = Buffer.from(url.searchParams.get('token') ?? '', 'base64url')
++    const grant = name ? this.grants.get(name) : undefined
++    if (
++      !name ||
++      !grant ||
++      url.pathname !== '/websockify' ||
++      offered.length !== grant.token.length ||
++      !timingSafeEqual(offered, grant.token) ||
++      request.headers.origin !== this.origin()
++    ) {
++      return null
++    }
++    return { name, grant }
++  }
++
++  private async upgrade(request: IncomingMessage, socket: Socket, head: Buffer): Promise<void> {
++    socket.on('error', () => socket.destroy())
++    const url = requestTarget(request)
++    if (!url) {
++      reject(socket, '400 Bad Request')
++      return
++    }
++    const authorized = this.authorized(request, url)
++    if (!authorized) {
++      reject(socket, '403 Forbidden')
++      return
++    }
++    // A sandbox stopped and launched again under its name between scans gets a new instance.
++    const { name, grant } = authorized
++    if ((await this.instance(name)) !== grant.instance) {
++      if (this.grants.get(name) === grant) {
++        this.grants.delete(name)
++      }
++      reject(socket, '403 Forbidden')
++      return
++    }
++    this.sockets.handleUpgrade(request, socket, head, (client) => void this.bridge(client, name))
++  }
++
++  private async bridge(client: WebSocket, name: string): Promise<void> {
++    const path = sandboxVncSocketPath(this.deps.root, name)
++    if (!(await isOwnedSocket(path))) {
++      client.close(1011, 'display unavailable')
++      return
++    }
++    const vnc = connect(path)
++    let greeted = false
++    const closeBoth = (): void => {
++      vnc.destroy()
++      if (client.readyState === client.OPEN || client.readyState === client.CONNECTING) {
++        client.close()
++      }
++    }
++    vnc.on('data', (chunk: Buffer) => {
++      // Only a VNC server's greeting is passed on, whatever the path now names.
++      if (!greeted) {
++        if (!chunk.subarray(0, RFB_GREETING.length).equals(RFB_GREETING)) {
++          closeBoth()
++          return
++        }
++        greeted = true
++      }
++      vnc.pause()
++      client.send(chunk, { binary: true }, () => vnc.resume())
++    })
++    vnc.on('error', closeBoth)
++    vnc.on('close', closeBoth)
++    client.on('message', (data: Buffer | ArrayBuffer | Buffer[]) => {
++      if (greeted) {
++        vnc.write(Array.isArray(data) ? Buffer.concat(data) : Buffer.from(data as ArrayBuffer))
++      }
++    })
++    client.on('close', closeBoth)
++    client.on('error', closeBoth)
++  }
++
++  private async staticFile(url: URL): Promise<string | null> {
++    const root = await realpath(this.deps.novncDir).catch(() => null)
++    if (!root) {
++      return null
++    }
++    try {
++      const file = await realpath(join(root, decodeURIComponent(url.pathname)))
++      return file.startsWith(root + sep) ? file : null
++    } catch {
++      return null
++    }
++  }
++
++  private async serveFile(request: IncomingMessage, response: ServerResponse): Promise<void> {
++    const url = requestTarget(request)
++    if (!url) {
++      response.writeHead(400).end()
++      return
++    }
++    const file = request.method === 'GET' ? await this.staticFile(url) : null
++    const body = file ? await readFile(file).catch(() => null) : null
++    if (!file || !body) {
++      response.writeHead(404).end()
++      return
++    }
++    response
++      .writeHead(200, {
++        'Content-Type': CONTENT_TYPES[extname(file)] ?? 'application/octet-stream',
++        'Cache-Control': 'no-store',
++        'Referrer-Policy': 'no-referrer'
++      })
++      .end(body)
++  }
++}
+diff --git a/src/main/nix-sandbox-display/nix-sandbox-display.test.ts b/src/main/nix-sandbox-display/nix-sandbox-display.test.ts
+new file mode 100644
+index 00000000..293b289a
+--- /dev/null
++++ b/src/main/nix-sandbox-display/nix-sandbox-display.test.ts
+@@ -0,0 +1,244 @@
++import { randomBytes } from 'node:crypto'
++import { mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises'
++import { connect, createServer, type Server } from 'node:net'
++import { tmpdir } from 'node:os'
++import { join } from 'node:path'
++import { afterEach, beforeEach, describe, expect, it } from 'vitest'
++import { WebSocket } from 'ws'
++import { SandboxDisplayMonitor, readParentPid } from './nix-sandbox-display-monitor'
++import { SandboxDisplayServer } from './nix-sandbox-display-server'
++
++let root: string
++let novnc: string
++const servers: Server[] = []
++
++beforeEach(async () => {
++  root = await mkdtemp(join(tmpdir(), 'sandbox-display-'))
++  novnc = await mkdtemp(join(tmpdir(), 'novnc-'))
++  await writeFile(join(novnc, 'vnc.html'), '<title>noVNC</title>')
++})
++
++afterEach(async () => {
++  for (const server of servers.splice(0)) {
++    server.close()
++  }
++  await rm(root, { recursive: true, force: true })
++  await rm(novnc, { recursive: true, force: true })
++})
++
++async function sandbox(name: string, launcher: number, instance = 'a'.repeat(32)): Promise<string> {
++  await mkdir(join(root, name, 'display'), { recursive: true })
++  await writeFile(join(root, name, 'launcher.pid'), `${launcher}\n`)
++  await writeFile(join(root, name, 'instance'), instance)
++  return join(root, name, 'display', 'vnc.sock')
++}
++
++function closeServer(server: Server): Promise<void> {
++  return new Promise((resolve) => {
++    server.close(() => resolve())
++  })
++}
++
++/** Sends a raw request, which can carry targets no HTTP or WebSocket client would send. */
++function rawRequest(port: number, head: string): Promise<string> {
++  return new Promise((resolve, reject) => {
++    const socket = connect(port, '127.0.0.1')
++    let reply = ''
++    socket.on('data', (chunk) => {
++      reply += chunk.toString()
++    })
++    socket.on('end', () => resolve(reply))
++    socket.on('error', reject)
++    socket.write(head)
++  })
++}
++
++/** A wayvnc stand-in: greets like an RFB server and echoes what the client sends. */
++async function serveVnc(path: string, greeting = 'RFB 003.008\n'): Promise<Server> {
++  const server = createServer((socket) => {
++    socket.write(greeting)
++    socket.on('data', (data) => socket.write(data))
++    socket.on('error', () => socket.destroy())
++  })
++  servers.push(server)
++  await new Promise<void>((resolve) => {
++    server.listen(path, resolve)
++  })
++  return server
++}
++
++describe('sandbox display detection', () => {
++  const parents: Record<number, number> = { 300: 200, 200: 100, 100: 1, 900: 1 }
++  const monitor = (): SandboxDisplayMonitor =>
++    new SandboxDisplayMonitor({
++      root,
++      readParent: async (pid) => parents[pid] ?? null,
++      isAlive: () => true
++    })
++
++  it('shows only sandboxes whose wayvnc is serving', async () => {
++    await serveVnc(await sandbox('agent-sandbox-live', 300))
++    const stale = await serveVnc(await sandbox('agent-sandbox-stale', 900))
++    await closeServer(stale)
++    await writeFile(join(root, 'agent-sandbox-stale', 'display', 'vnc.sock'), '')
++    await sandbox('agent-sandbox-none', 900)
++    await serveVnc(await sandbox('agent-sandbox-unlaunched', 900, 'not a nonce'))
++    await mkdir(join(root, '..bad'), { recursive: true })
++    const displays = monitor()
++    expect(await displays.scan()).toEqual([{ name: 'agent-sandbox-live', sessions: [] }])
++    expect([...displays.present.keys()]).toEqual([
++      'agent-sandbox-live',
++      'agent-sandbox-none',
++      'agent-sandbox-stale'
++    ])
++  })
++
++  it('ignores a socket the container links to elsewhere', async () => {
++    const elsewhere = join(root, 'elsewhere.sock')
++    await serveVnc(elsewhere)
++    await symlink(elsewhere, await sandbox('agent-sandbox-link', 300))
++    expect(await monitor().scan()).toEqual([])
++  })
++
++  it('ties a sandbox to the chats whose provider process launched it', async () => {
++    await serveVnc(await sandbox('agent-sandbox-chat', 300))
++    await serveVnc(await sandbox('agent-sandbox-other', 900))
++    const displays = monitor()
++    displays.noteChatProcess(200, 'chat-b')
++    displays.noteChatProcess(200, 'chat-a')
++    displays.noteChatProcess(555, 'unrelated')
++    expect(await displays.scan()).toEqual([
++      { name: 'agent-sandbox-chat', sessions: ['chat-a', 'chat-b'] },
++      { name: 'agent-sandbox-other', sessions: [] }
++    ])
++  })
++
++  it('reads a parent pid past a command name with spaces and parentheses', async () => {
++    expect(await readParentPid(process.pid)).toBe(process.ppid)
++  })
++})
++
++describe('sandbox display server', () => {
++  let server: SandboxDisplayServer
++  beforeEach(() => {
++    server = new SandboxDisplayServer({ root, novncDir: novnc })
++  })
++  afterEach(() => server.close())
++
++  function open(url: string, origin: string): Promise<{ data: Buffer[]; socket: WebSocket }> {
++    return new Promise((resolve, reject) => {
++      const socket = new WebSocket(url, ['binary'], { origin })
++      const data: Buffer[] = []
++      socket.on('message', (chunk: Buffer) => {
++        data.push(chunk)
++        resolve({ data, socket })
++      })
++      socket.on('unexpected-response', (_request, response) =>
++        reject(new Error(`HTTP ${response.statusCode}`))
++      )
++      socket.on('error', reject)
++    })
++  }
++
++  function endpoint(page: string): { origin: string; websocket: string } {
++    const url = new URL(page)
++    return {
++      origin: url.origin,
++      websocket: `ws://${url.host}/${url.searchParams.get('path')}`
++    }
++  }
++
++  it('serves noVNC on loopback and bridges the display with its own token', async () => {
++    await serveVnc(await sandbox('agent-sandbox-a', 300))
++    const page = (await server.url('agent-sandbox-a'))!
++    expect(page).toMatch(/^http:\/\/127\.0\.0\.1:\d+\/vnc\.html\?/)
++    expect(await (await fetch(page)).text()).toBe('<title>noVNC</title>')
++    const { origin, websocket } = endpoint(page)
++    const { data, socket } = await open(websocket, origin)
++    expect(Buffer.concat(data).toString()).toBe('RFB 003.008\n')
++    const echoed = new Promise<string>((resolve) => {
++      socket.once('message', (chunk: Buffer) => resolve(chunk.toString()))
++    })
++    socket.send(Buffer.from('RFB 003.008\n'))
++    expect(await echoed).toBe('RFB 003.008\n')
++    socket.close()
++  })
++
++  it("refuses another sandbox's token, a wrong token and a foreign origin", async () => {
++    await serveVnc(await sandbox('agent-sandbox-a', 300))
++    await serveVnc(await sandbox('agent-sandbox-b', 900))
++    const a = endpoint((await server.url('agent-sandbox-a'))!)
++    const b = endpoint((await server.url('agent-sandbox-b'))!)
++    const bToken = new URL(b.websocket).searchParams.get('token')!
++    const crossed = a.websocket.replace(/token=[^&]+/, `token=${bToken}`)
++    await expect(open(crossed, a.origin)).rejects.toThrow('HTTP 403')
++    await expect(open(a.websocket.replace(/token=./, 'token=A'), a.origin)).rejects.toThrow(
++      'HTTP 403'
++    )
++    await expect(open(a.websocket, 'http://evil.example')).rejects.toThrow('HTTP 403')
++    server.forgetExcept(new Map([['agent-sandbox-b', 'a'.repeat(32)]]))
++    await expect(open(a.websocket, a.origin)).rejects.toThrow('HTTP 403')
++  })
++
++  it('refuses an old token once the sandbox is launched again under its name', async () => {
++    const vnc = await serveVnc(await sandbox('agent-sandbox-a', 300, '1'.repeat(32)))
++    const first = endpoint((await server.url('agent-sandbox-a'))!)
++    // wayvnc restarting inside the same launch keeps the token working.
++    await closeServer(vnc)
++    await rm(join(root, 'agent-sandbox-a', 'display', 'vnc.sock'), { force: true })
++    await serveVnc(join(root, 'agent-sandbox-a', 'display', 'vnc.sock'))
++    const { socket } = await open(first.websocket, first.origin)
++    socket.close()
++
++    // Stopped and recreated between scans, with no scan that saw it gone.
++    await rm(join(root, 'agent-sandbox-a'), { recursive: true, force: true })
++    await serveVnc(await sandbox('agent-sandbox-a', 400, '2'.repeat(32)))
++    await expect(open(first.websocket, first.origin)).rejects.toThrow('HTTP 403')
++    const second = endpoint((await server.url('agent-sandbox-a'))!)
++    expect(second.websocket).not.toBe(first.websocket)
++    const { data, socket: replacement } = await open(second.websocket, second.origin)
++    expect(Buffer.concat(data).toString()).toBe('RFB 003.008\n')
++    replacement.close()
++    server.forgetExcept(new Map([['agent-sandbox-a', '3'.repeat(32)]]))
++    await expect(open(second.websocket, second.origin)).rejects.toThrow('HTTP 403')
++  })
++
++  it('answers malformed request targets without throwing', async () => {
++    await serveVnc(await sandbox('agent-sandbox-a', 300))
++    const { port } = new URL((await server.url('agent-sandbox-a'))!)
++    const upgrade = await rawRequest(
++      Number(port),
++      'GET http://[ HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n' +
++        `Sec-WebSocket-Version: 13\r\nSec-WebSocket-Key: ${randomBytes(16).toString('base64')}\r\n\r\n`
++    )
++    expect(upgrade).toMatch(/^HTTP\/1\.1 400 /)
++    const plain = await rawRequest(
++      Number(port),
++      'GET http://[ HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n'
++    )
++    expect(plain).toMatch(/^HTTP\/1\.1 400 /)
++    expect((await fetch(`http://127.0.0.1:${port}/vnc.html`)).status).toBe(200)
++  })
++
++  it('passes on only a VNC greeting and serves nothing outside noVNC', async () => {
++    await serveVnc(await sandbox('agent-sandbox-a', 300), 'HTTP/1.1 400 Bad Request\r\n')
++    const page = (await server.url('agent-sandbox-a'))!
++    const { origin, websocket } = endpoint(page)
++    const socket = new WebSocket(websocket, ['binary'], { origin })
++    const messages: Buffer[] = []
++    socket.on('message', (chunk: Buffer) => messages.push(chunk))
++    await new Promise((resolve) => {
++      socket.once('close', resolve)
++    })
++    expect(messages).toEqual([])
++    const base = new URL(page).origin
++    expect((await fetch(`${base}/..%2f..%2fetc%2fpasswd`)).status).toBe(404)
++    expect((await fetch(`${base}/missing.js`)).status).toBe(404)
++  })
++
++  it('refuses names that are not container names, and sandboxes with no launch instance', async () => {
++    expect(await server.url('../escape')).toBeNull()
++    await serveVnc(await sandbox('agent-sandbox-a', 300, ''))
++    expect(await server.url('agent-sandbox-a')).toBeNull()
++  })
++})
+diff --git a/src/main/startup/main-process-ipc-bootstrap.ts b/src/main/startup/main-process-ipc-bootstrap.ts
+index 9180324b..fc431ff5 100644
+--- a/src/main/startup/main-process-ipc-bootstrap.ts
++++ b/src/main/startup/main-process-ipc-bootstrap.ts
+@@ -7,6 +7,7 @@ import {
+   quitAfterRendererStoppedAllSessions
+ } from './main-window/main-window-actions'
+ import { areHostBotsEnabled } from '../bots/bot-team-policy'
++import { registerNixSandboxDisplayIpc } from '../nix-sandbox-display/nix-sandbox-display-ipc'
+ import {
+   onStructuredAgentSessionsHeldChanged,
+   structuredAgentSessionsHeld
+@@ -14,6 +15,7 @@ import {
+ import { subscribeAgentSessionUploadRemoval } from '../native-chat/agent-session-attachments/agent-session-attachment-store-registry'
+ 
+ export function registerMainProcessIpcHandlers(): void {
++  registerNixSandboxDisplayIpc()
+   ipcMain.handle('app:awaitFirstWindowStartupServices', async () => {
+     await Promise.all([
+       state.firstWindowStartupServicesReady,
+diff --git a/src/preload/api-types.ts b/src/preload/api-types.ts
+index 7c62cd19..01233864 100644
+--- a/src/preload/api-types.ts
++++ b/src/preload/api-types.ts
+@@ -83,6 +83,7 @@ import type { UiCommandEventApi } from './api/window-ui/ui-command-event-api'
+ import type { StartupDraftUiApi } from './api/window-ui/ui-startup-draft-api'
+ import type { UiWindowApi } from './api/window-ui/ui-window-api'
+ import type { BotLinkEventApi } from './api/bot-link-event-api'
++import type { NixSandboxDisplayApi } from './api/nix-sandbox-display-bridge'
+ import type { UpdaterApi } from './api/updater/updater-api'
+ import type { WorkspaceCleanupApi, WorkspaceSpaceApi } from './api/workspaces/workspace-cleanup-api'
+ import type {
+@@ -153,6 +154,8 @@ export type PreloadApi = {
+   computerUsePermissions: ComputerUsePermissionsApi
+   shell: ShellApi
+   botChanges: BotChangesApi
++  /** Desktop on Linux only: agent sandboxes' displays. */
++  nixSandboxDisplay?: NixSandboxDisplayApi
+   googleSetup: GoogleSetupApi
+   slackHandOff: SlackHandOffApi
+   avatarGeneration: AvatarGenerationApi
+diff --git a/src/preload/api/nix-sandbox-display-bridge.ts b/src/preload/api/nix-sandbox-display-bridge.ts
+new file mode 100644
+index 00000000..7487a6d3
+--- /dev/null
++++ b/src/preload/api/nix-sandbox-display-bridge.ts
+@@ -0,0 +1,27 @@
++import { ipcRenderer } from 'electron'
++import type { PreloadApi } from '../api-types'
++import {
++  NIX_SANDBOX_DISPLAY_CHANNELS,
++  type NixSandboxDisplay
++} from '../../shared/nix-sandbox-display'
++
++export type NixSandboxDisplayApi = {
++  /** Calls back with every serving display now and on each change, until unsubscribed. */
++  subscribe: (callback: (displays: readonly NixSandboxDisplay[]) => void) => () => void
++  /** A noVNC page for that sandbox's display, or null when it isn't serving. */
++  url: (name: string) => Promise<string | null>
++}
++
++export const nixSandboxDisplayApi = {
++  subscribe: (callback) => {
++    const listener = (_event: unknown, displays: readonly NixSandboxDisplay[]): void =>
++      callback(displays)
++    ipcRenderer.on(NIX_SANDBOX_DISPLAY_CHANNELS.changed, listener)
++    void ipcRenderer
++      .invoke(NIX_SANDBOX_DISPLAY_CHANNELS.subscribe)
++      .then((displays: readonly NixSandboxDisplay[]) => callback(displays))
++      .catch(() => {})
++    return () => ipcRenderer.removeListener(NIX_SANDBOX_DISPLAY_CHANNELS.changed, listener)
++  },
++  url: (name) => ipcRenderer.invoke(NIX_SANDBOX_DISPLAY_CHANNELS.url, name)
++} satisfies NonNullable<PreloadApi['nixSandboxDisplay']>
+diff --git a/src/preload/index.ts b/src/preload/index.ts
+index e5eb6b5f..185aa53f 100644
+--- a/src/preload/index.ts
++++ b/src/preload/index.ts
+@@ -57,6 +57,7 @@ import { developerPermissionsApi } from './api/desktop-permissions/developer-per
+ import { computerUsePermissionsApi } from './api/desktop-permissions/computer-use-permissions-bridge'
+ import { shellApi } from './api/terminal/shell-bridge'
+ import { botChangesApi } from './api/bot-changes-bridge'
++import { nixSandboxDisplayApi } from './api/nix-sandbox-display-bridge'
+ import { googleSetupApi } from './api/google-setup-bridge'
+ import { slackHandOffApi } from './api/slack-hand-off-bridge'
+ import { avatarGenerationApi } from './api/avatar-generation-bridge'
+@@ -175,6 +176,7 @@ const api = {
+   computerUsePermissions: computerUsePermissionsApi,
+   shell: shellApi,
+   botChanges: botChangesApi,
++  nixSandboxDisplay: nixSandboxDisplayApi,
+   googleSetup: googleSetupApi,
+   slackHandOff: slackHandOffApi,
+   avatarGeneration: avatarGenerationApi,
+diff --git a/src/renderer/src/components/NixSandboxDisplay.test.tsx b/src/renderer/src/components/NixSandboxDisplay.test.tsx
+new file mode 100644
+index 00000000..b3fd9fd8
+--- /dev/null
++++ b/src/renderer/src/components/NixSandboxDisplay.test.tsx
+@@ -0,0 +1,156 @@
++// @vitest-environment happy-dom
++import { act, cleanup, fireEvent, render } from '@testing-library/react'
++import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
++import { TooltipProvider } from './ui/tooltip'
++import { useTerminalContainers } from '@/lib/terminal-container-state'
++import { ensureSandboxDisplayTracking, useSandboxDisplays } from '@/lib/nix-sandbox-display-state'
++import type { NixSandboxDisplay } from '../../../shared/nix-sandbox-display'
++
++const item = vi.hoisted(
++  () =>
++    ({
++      children,
++      onSelect,
++      ...props
++    }: React.PropsWithChildren<{ onSelect: () => void } & Record<string, unknown>>) => (
++      <button type="button" role="menuitem" {...props} onClick={onSelect}>
++        {children}
++      </button>
++    )
++)
++const fixture = vi.hoisted(() => ({
++  state: {} as Record<string, unknown>,
++  opened: [] as [string, string][]
++}))
++vi.mock('@/store', () => ({
++  useAppStore: (selector: (state: unknown) => unknown) => selector(fixture.state)
++}))
++vi.mock('@/lib/nix-sandbox-display-open', () => ({
++  openSandboxDisplay: async (name: string, worktreeId: string) => {
++    fixture.opened.push([name, worktreeId])
++    return true
++  }
++}))
++vi.mock('@/components/ui/context-menu', () => ({ ContextMenuItem: item }))
++vi.mock('@/components/ui/dropdown-menu', () => ({ DropdownMenuItem: item }))
++
++import { SandboxDisplayBadge } from './NixSandboxDisplayBadge'
++import { ContainerBadge } from './TerminalContainerBadge'
++import {
++  TabSandboxDisplayMenuItems,
++  WorktreeSandboxDisplayMenuItems
++} from './NixSandboxDisplayMenuItems'
++
++const NIX = 'agent-sandbox-sandbox-nix-h12-34'
++const OTHER = 'agent-sandbox-sandbox-other-h56-78'
++let subscriber: ((displays: readonly NixSandboxDisplay[]) => void) | null = null
++
++function publish(displays: readonly NixSandboxDisplay[]): void {
++  act(() => subscriber?.(displays))
++}
++
++beforeEach(() => {
++  window.api = {
++    nixSandboxDisplay: {
++      subscribe: (callback: (displays: readonly NixSandboxDisplay[]) => void) => {
++        subscriber = callback
++        return () => {}
++      },
++      url: async () => null
++    }
++  } as unknown as typeof window.api
++  ensureSandboxDisplayTracking()
++  fixture.opened = []
++  fixture.state = {
++    terminalLayoutsByTabId: {},
++    ptyIdsByTabId: { 'term-tab': ['pty-1'], 'plain-tab': ['pty-2'] },
++    tabsByWorktree: { wt: [{ id: 'term-tab' }, { id: 'plain-tab' }] },
++    unifiedTabsByWorktree: {
++      wt: [
++        { id: 'chat-tab', contentType: 'agent-session', entityId: 'chat-1' },
++        { id: 'term-unified', contentType: 'terminal', entityId: 'term-tab' }
++      ]
++    }
++  }
++  useTerminalContainers.setState({
++    reports: { 'pty-1': { seq: 1, name: NIX }, 'pty-2': { seq: 1, name: null } }
++  })
++  publish([])
++})
++
++afterEach(cleanup)
++
++const show = (element: React.ReactNode) => render(<TooltipProvider>{element}</TooltipProvider>)
++
++describe('display-in-use icon', () => {
++  it('follows the terminal container report while its wayvnc serves', () => {
++    const view = show(<ContainerBadge names={[NIX]} />)
++    expect(view.container.querySelector('[data-terminal-container]')).not.toBeNull()
++    expect(view.container.querySelector('[data-sandbox-display]')).toBeNull()
++
++    publish([{ name: NIX, sessions: [] }])
++    const icon = view.container.querySelector('[data-sandbox-display]')
++    expect(icon?.getAttribute('aria-label')).toBe('Display in use: sandbox-nix-h12-34')
++
++    publish([{ name: OTHER, sessions: [] }])
++    expect(view.container.querySelector('[data-sandbox-display]')).toBeNull()
++  })
++
++  it('shows on a chat whose provider launched the sandbox, and not on another chat', () => {
++    publish([{ name: OTHER, sessions: ['chat-1'] }])
++    expect(
++      show(<SandboxDisplayBadge sessions={['chat-1']} />).container.querySelector(
++        `[data-sandbox-display="${OTHER}"]`
++      )
++    ).not.toBeNull()
++    expect(
++      show(<SandboxDisplayBadge sessions={['chat-2']} />).container.querySelector(
++        '[data-sandbox-display]'
++      )
++    ).toBeNull()
++  })
++})
++
++describe('Open display menu items', () => {
++  it("offers a terminal tab's serving display and opens it in the tab's workspace", () => {
++    const view = render(
++      <TabSandboxDisplayMenuItems terminalTabId="term-tab" sessionId={null} worktreeId="wt" />
++    )
++    expect(view.queryAllByRole('menuitem')).toHaveLength(0)
++    publish([{ name: NIX, sessions: [] }])
++    const open = view.getByRole('menuitem')
++    expect(open.textContent).toBe('Open display')
++    fireEvent.click(open)
++    expect(fixture.opened).toEqual([[NIX, 'wt']])
++  })
++
++  it("offers a chat's display only for its own session", () => {
++    publish([{ name: OTHER, sessions: ['chat-1'] }])
++    const mine = render(
++      <TabSandboxDisplayMenuItems terminalTabId={null} sessionId="chat-1" worktreeId="wt" />
++    )
++    expect(mine.getByRole('menuitem').getAttribute('data-sandbox-display-open')).toBe(OTHER)
++    cleanup()
++    const other = render(
++      <TabSandboxDisplayMenuItems terminalTabId={null} sessionId="chat-2" worktreeId="wt" />
++    )
++    expect(other.queryAllByRole('menuitem')).toHaveLength(0)
++  })
++
++  it("lists every display the workspace's terminals and chats use, by name", () => {
++    publish([
++      { name: NIX, sessions: [] },
++      { name: OTHER, sessions: ['chat-1'] },
++      { name: 'agent-sandbox-elsewhere', sessions: ['chat-9'] }
++    ])
++    const view = render(<WorktreeSandboxDisplayMenuItems worktreeId="wt" />)
++    const items = view.getAllByRole('menuitem')
++    expect(items.map((entry) => entry.textContent)).toEqual([
++      'Open display: sandbox-nix-h12-34',
++      'Open display: sandbox-other-h56-78'
++    ])
++    fireEvent.click(items[1]!)
++    expect(fixture.opened).toEqual([[OTHER, 'wt']])
++    expect(useSandboxDisplays.getState().displays).toHaveLength(3)
++  })
++})
+diff --git a/src/renderer/src/components/NixSandboxDisplayBadge.tsx b/src/renderer/src/components/NixSandboxDisplayBadge.tsx
+new file mode 100644
+index 00000000..c136e084
+--- /dev/null
++++ b/src/renderer/src/components/NixSandboxDisplayBadge.tsx
+@@ -0,0 +1,52 @@
++import { useEffect } from 'react'
++import { MonitorPlay } from 'lucide-react'
++import { useShallow } from 'zustand/react/shallow'
++import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
++import {
++  ensureSandboxDisplayTracking,
++  servingDisplays,
++  useSandboxDisplays
++} from '@/lib/nix-sandbox-display-state'
++import { sandboxDisplayLabel } from '../../../shared/nix-sandbox-display'
++
++export function useServingDisplays(
++  containers: readonly (string | null | undefined)[],
++  sessions: readonly (string | null | undefined)[]
++): string[] {
++  useEffect(ensureSandboxDisplayTracking, [])
++  return useSandboxDisplays(
++    useShallow((state) => servingDisplays(state.displays, containers, sessions))
++  )
++}
++
++const NONE: readonly string[] = []
++
++export function SandboxDisplayBadge({
++  containers = NONE,
++  sessions = NONE
++}: {
++  containers?: readonly (string | null | undefined)[]
++  sessions?: readonly (string | null | undefined)[]
++}): React.JSX.Element | null {
++  const names = useServingDisplays(containers, sessions)
++  if (names.length === 0) {
++    return null
++  }
++  const label = `Display in use: ${names.map(sandboxDisplayLabel).join(', ')}`
++  return (
++    <Tooltip>
++      <TooltipTrigger asChild>
++        <span
++          className="inline-flex shrink-0 text-muted-foreground"
++          aria-label={label}
++          data-sandbox-display={names.join(' ')}
++        >
++          <MonitorPlay className="size-3" aria-hidden />
++        </span>
++      </TooltipTrigger>
++      <TooltipContent side="top" sideOffset={4}>
++        {label}
++      </TooltipContent>
++    </Tooltip>
++  )
++}
+diff --git a/src/renderer/src/components/NixSandboxDisplayMenuItems.tsx b/src/renderer/src/components/NixSandboxDisplayMenuItems.tsx
+new file mode 100644
+index 00000000..3cccc7ff
+--- /dev/null
++++ b/src/renderer/src/components/NixSandboxDisplayMenuItems.tsx
+@@ -0,0 +1,78 @@
++import { MonitorPlay } from 'lucide-react'
++import { useShallow } from 'zustand/react/shallow'
++import { ContextMenuItem } from '@/components/ui/context-menu'
++import { DropdownMenuItem } from '@/components/ui/dropdown-menu'
++import { useAppStore } from '@/store'
++import { useTerminalContainers } from '@/lib/terminal-container-state'
++import { openSandboxDisplay } from '@/lib/nix-sandbox-display-open'
++import { workspaceTabs } from '@/lib/agent-session/tab-identity/structured-chat-tab-index'
++import { tabContainerPtys } from './TerminalContainerBadge'
++import { useServingDisplays } from './NixSandboxDisplayBadge'
++import { sandboxDisplayLabel } from '../../../shared/nix-sandbox-display'
++
++function useContainerNames(ptyIds: readonly (string | null)[]): (string | null)[] {
++  return useTerminalContainers(
++    useShallow((state) => ptyIds.map((id) => (id ? (state.reports[id]?.name ?? null) : null)))
++  )
++}
++
++function itemLabel(name: string, count: number): string {
++  return count > 1 ? `Open display: ${sandboxDisplayLabel(name)}` : 'Open display'
++}
++
++/** A terminal tab's panes or a chat's session; a chat has no terminal tab id. */
++export function TabSandboxDisplayMenuItems({
++  terminalTabId,
++  sessionId,
++  worktreeId
++}: {
++  terminalTabId: string | null
++  sessionId: string | null
++  worktreeId: string
++}): React.JSX.Element[] {
++  const ptyIds = useAppStore(
++    useShallow((state) => (terminalTabId ? tabContainerPtys(state, terminalTabId) : []))
++  )
++  const names = useServingDisplays(useContainerNames(ptyIds), [sessionId])
++  return names.map((name) => (
++    <ContextMenuItem
++      key={name}
++      data-sandbox-display-open={name}
++      onSelect={() => void openSandboxDisplay(name, worktreeId)}
++    >
++      <MonitorPlay className="size-3.5 shrink-0" />
++      {itemLabel(name, names.length)}
++    </ContextMenuItem>
++  ))
++}
++
++/** Every display the workspace's terminals and chats are using. */
++export function WorktreeSandboxDisplayMenuItems({
++  worktreeId
++}: {
++  worktreeId: string
++}): React.JSX.Element[] {
++  const ptyIds = useAppStore(
++    useShallow((state) =>
++      (state.tabsByWorktree[worktreeId] ?? []).flatMap((tab) => state.ptyIdsByTabId[tab.id] ?? [])
++    )
++  )
++  const sessions = useAppStore(
++    useShallow((state) =>
++      (workspaceTabs(state.unifiedTabsByWorktree, worktreeId) ?? [])
++        .filter((tab) => tab.contentType === 'agent-session')
++        .map((tab) => tab.entityId)
++    )
++  )
++  const names = useServingDisplays(useContainerNames(ptyIds), sessions)
++  return names.map((name) => (
++    <DropdownMenuItem
++      key={name}
++      data-sandbox-display-open={name}
++      onSelect={() => void openSandboxDisplay(name, worktreeId)}
++    >
++      <MonitorPlay className="size-3.5" />
++      {itemLabel(name, names.length)}
++    </DropdownMenuItem>
++  ))
++}
+diff --git a/src/renderer/src/components/StructuredSessionSandboxBadge.tsx b/src/renderer/src/components/StructuredSessionSandboxBadge.tsx
+index 78020580..25a247e0 100644
+--- a/src/renderer/src/components/StructuredSessionSandboxBadge.tsx
++++ b/src/renderer/src/components/StructuredSessionSandboxBadge.tsx
+@@ -7,6 +7,7 @@ import {
+   structuredAgentSessionTargetForHost
+ } from '@/runtime/native-chat/session-ownership/structured-agent-session-owner'
+ import { getStructuredAgentSessionStatusFeed } from '@/runtime/native-chat/status/structured-agent-session-status-feed'
++import { SandboxDisplayBadge } from './NixSandboxDisplayBadge'
+ 
+ /** Read the session's recorded launch, never today's Command setting or permission mode. */
+ export function StructuredSessionSandboxBadge({
+@@ -38,13 +39,16 @@ export function StructuredSessionSandboxBadge({
+   )
+   if (!sandbox) return null
+   return (
+-    <span
+-      className="mx-1 inline-flex shrink-0 items-center text-muted-foreground"
+-      data-session-environment="sandbox"
+-      title="This session uses the sandbox launcher"
+-      aria-label="Sandbox launch"
+-    >
+-      <Box className="size-3" aria-hidden />
+-    </span>
++    <>
++      <span
++        className="mx-1 inline-flex shrink-0 items-center text-muted-foreground"
++        data-session-environment="sandbox"
++        title="This session uses the sandbox launcher"
++        aria-label="Sandbox launch"
++      >
++        <Box className="size-3" aria-hidden />
++      </span>
++      <SandboxDisplayBadge sessions={[sessionId]} />
++    </>
+   )
+ }
+diff --git a/src/renderer/src/components/TerminalContainerBadge.tsx b/src/renderer/src/components/TerminalContainerBadge.tsx
+index da48ec3a..5485eae7 100644
+--- a/src/renderer/src/components/TerminalContainerBadge.tsx
++++ b/src/renderer/src/components/TerminalContainerBadge.tsx
+@@ -7,6 +7,7 @@ import { parsePaneKey } from '../../../shared/workspace-layout/stable-pane-id'
+ import { collectLeafIds } from '../../../shared/workspace-layout/terminal-topology/terminal-pane-layout-tree'
+ import type { AppState } from '@/store/types'
+ import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
++import { SandboxDisplayBadge } from './NixSandboxDisplayBadge'
+ 
+ export const TerminalTabContainerContext = createContext<string | null>(null)
+ 
+@@ -30,6 +31,13 @@ export function paneContainerPty(state: AppState, paneKey: string): string | nul
+   return ids.length === 1 ? ids[0]! : null
+ }
+ 
++export function tabContainerPtys(state: AppState, tabId: string): (string | null)[] {
++  const layout = state.terminalLayoutsByTabId[tabId]
++  return layout
++    ? collectLeafIds(layout.root).map((id) => paneContainerPty(state, `${tabId}:${id}`))
++    : (state.ptyIdsByTabId[tabId] ?? [])
++}
++
+ export function ContainerBadge({
+   names
+ }: {
+@@ -43,20 +51,23 @@ export function ContainerBadge({
+   const label = `${mixed ? 'Mixed environments. ' : ''}Container: ${containers.join(', ')}${names.includes(null) ? '; other panes: environment not reported' : ''}`
+   const Icon = mixed ? Layers : Box
+   return (
+-    <Tooltip>
+-      <TooltipTrigger asChild>
+-        <span
+-          className="inline-flex shrink-0 text-muted-foreground"
+-          aria-label={label}
+-          data-terminal-container={mixed ? 'mixed' : containers[0]}
+-        >
+-          <Icon className="size-3" aria-hidden />
+-        </span>
+-      </TooltipTrigger>
+-      <TooltipContent side="top" sideOffset={4}>
+-        {label}
+-      </TooltipContent>
+-    </Tooltip>
++    <>
++      <Tooltip>
++        <TooltipTrigger asChild>
++          <span
++            className="inline-flex shrink-0 text-muted-foreground"
++            aria-label={label}
++            data-terminal-container={mixed ? 'mixed' : containers[0]}
++          >
++            <Icon className="size-3" aria-hidden />
++          </span>
++        </TooltipTrigger>
++        <TooltipContent side="top" sideOffset={4}>
++          {label}
++        </TooltipContent>
++      </Tooltip>
++      <SandboxDisplayBadge containers={containers} />
++    </>
+   )
+ }
+ 
+@@ -69,14 +80,7 @@ export function PaneContainerBadge({ paneKey }: { paneKey: string }): React.JSX.
+ }
+ 
+ export function TabContainerBadge({ tabId }: { tabId: string }): React.JSX.Element | null {
+-  const ptyIds = useAppStore(
+-    useShallow((state) => {
+-      const layout = state.terminalLayoutsByTabId[tabId]
+-      return layout
+-        ? collectLeafIds(layout.root).map((id) => paneContainerPty(state, `${tabId}:${id}`))
+-        : (state.ptyIdsByTabId[tabId] ?? [])
+-    })
+-  )
++  const ptyIds = useAppStore(useShallow((state) => tabContainerPtys(state, tabId)))
+   const names = useTerminalContainers(
+     useShallow((state) => ptyIds.map((id) => (id ? (state.reports[id]?.name ?? null) : null)))
+   )
+diff --git a/src/renderer/src/components/sidebar/workspace-actions/context-menu/WorktreeContextMenuPopup.tsx b/src/renderer/src/components/sidebar/workspace-actions/context-menu/WorktreeContextMenuPopup.tsx
+index 398abeb4..76e8705b 100644
+--- a/src/renderer/src/components/sidebar/workspace-actions/context-menu/WorktreeContextMenuPopup.tsx
++++ b/src/renderer/src/components/sidebar/workspace-actions/context-menu/WorktreeContextMenuPopup.tsx
+@@ -28,6 +28,7 @@ import {
+ } from './WorktreeContextMenuSubMenus'
+ import { shouldRevealWorktreeDeveloperMenu } from './worktree-context-menu-policy'
+ import { WorktreeHandToBotMenuItem } from '@/components/bots/hand-to-bot/WorktreeHandToBotMenuItem'
++import { WorktreeSandboxDisplayMenuItems } from '@/components/NixSandboxDisplayMenuItems'
+ import {
+   shouldShowWorktreeContextMenuDeleteShortcut,
+   useWorktreeContextMenuDeleteShortcut
+@@ -164,6 +165,7 @@ export function WorktreeContextMenuPopup({
+           {!isMultiContext && (
+             <WorktreeNotificationMuteMenuItem worktreeId={worktree.id} disabled={isDeleting} />
+           )}
++          {!isMultiContext && <WorktreeSandboxDisplayMenuItems worktreeId={worktree.id} />}
+           {!openedFromAgentRow && (
+             <>
+               <WorktreeContextMenuDeleteItems model={model} />
+diff --git a/src/renderer/src/components/tab-bar/terminal-tabs/SortableTabContextMenu.tsx b/src/renderer/src/components/tab-bar/terminal-tabs/SortableTabContextMenu.tsx
+index 4acbba72..0dd89121 100644
+--- a/src/renderer/src/components/tab-bar/terminal-tabs/SortableTabContextMenu.tsx
++++ b/src/renderer/src/components/tab-bar/terminal-tabs/SortableTabContextMenu.tsx
+@@ -16,6 +16,7 @@ import type { NativeChatTabSession } from '../session-actions/tab-session-histor
+ import { CopyTabIdMenuItem } from '../pane-actions/CopyTabIdMenuItem'
+ import { useAllowAutoClose } from './use-allow-auto-close'
+ import { CloseSplitPaneMenuItem } from '../pane-actions/CloseSplitPaneMenuItem'
++import { TabSandboxDisplayMenuItems } from '@/components/NixSandboxDisplayMenuItems'
+ 
+ const TAB_COLORS = [
+   {
+@@ -217,6 +218,11 @@ export function SortableTabContextMenu({
+           {t('components.tab.bar.SortableTabContextMenu.allowAutoClose', 'Allow Auto-Close')}
+         </ContextMenuItem>
+       ) : null}
++      <TabSandboxDisplayMenuItems
++        terminalTabId={nativeChat ? null : tab.id}
++        sessionId={nativeChat?.sessionId ?? null}
++        worktreeId={tab.worktreeId}
++      />
+       <CopyTabIdMenuItem
+         menuKind="context"
+         reference={{
+diff --git a/src/renderer/src/lib/nix-sandbox-display-open.test.ts b/src/renderer/src/lib/nix-sandbox-display-open.test.ts
+new file mode 100644
+index 00000000..35f771bc
+--- /dev/null
++++ b/src/renderer/src/lib/nix-sandbox-display-open.test.ts
+@@ -0,0 +1,42 @@
++import { beforeEach, expect, it, vi } from 'vitest'
++
++const fixture = vi.hoisted(() => ({
++  createBrowserTab: vi.fn(),
++  activateAndRevealWorktree: vi.fn(),
++  url: vi.fn<(name: string) => Promise<string | null>>()
++}))
++vi.mock('@/store', () => ({
++  useAppStore: { getState: () => ({ createBrowserTab: fixture.createBrowserTab }) }
++}))
++vi.mock('@/lib/workspace/activation/worktree-activation', () => ({
++  activateAndRevealWorktree: fixture.activateAndRevealWorktree
++}))
++import { openSandboxDisplay } from './nix-sandbox-display-open'
++
++beforeEach(() => {
++  vi.clearAllMocks()
++  ;(globalThis as { window?: unknown }).window = {
++    api: { nixSandboxDisplay: { url: fixture.url } }
++  }
++})
++
++it("opens the sandbox's noVNC page in a browser tab of the workspace", async () => {
++  fixture.url.mockResolvedValue('http://127.0.0.1:4100/vnc.html?path=x')
++  expect(await openSandboxDisplay('agent-sandbox-sandbox-nix-h1-2', 'wt')).toBe(true)
++  expect(fixture.url).toHaveBeenCalledWith('agent-sandbox-sandbox-nix-h1-2')
++  expect(fixture.activateAndRevealWorktree).toHaveBeenCalledWith('wt', {
++    providesInitialSurface: true
++  })
++  expect(fixture.createBrowserTab).toHaveBeenCalledWith(
++    'wt',
++    'http://127.0.0.1:4100/vnc.html?path=x',
++    { title: 'Display · sandbox-nix-h1-2', activate: true, browserRuntimeEnvironmentId: null }
++  )
++})
++
++it('opens nothing once the display has stopped', async () => {
++  fixture.url.mockResolvedValue(null)
++  expect(await openSandboxDisplay('agent-sandbox-gone', 'wt')).toBe(false)
++  expect(fixture.createBrowserTab).not.toHaveBeenCalled()
++  expect(fixture.activateAndRevealWorktree).not.toHaveBeenCalled()
++})
+diff --git a/src/renderer/src/lib/nix-sandbox-display-open.ts b/src/renderer/src/lib/nix-sandbox-display-open.ts
+new file mode 100644
+index 00000000..232b35ad
+--- /dev/null
++++ b/src/renderer/src/lib/nix-sandbox-display-open.ts
+@@ -0,0 +1,19 @@
++import { sandboxDisplayLabel } from '../../../shared/nix-sandbox-display'
++import { activateAndRevealWorktree } from '@/lib/workspace/activation/worktree-activation'
++import { useAppStore } from '@/store'
++
++export async function openSandboxDisplay(name: string, worktreeId: string): Promise<boolean> {
++  const url = await window.api?.nixSandboxDisplay?.url(name)
++  if (!url) {
++    return false
++  }
++  // The browser is the surface, so reveal the workspace without seeding a shell.
++  activateAndRevealWorktree(worktreeId, { providesInitialSurface: true })
++  useAppStore.getState().createBrowserTab(worktreeId, url, {
++    title: `Display · ${sandboxDisplayLabel(name)}`,
++    activate: true,
++    // The page is served by this desktop, never a paired runtime.
++    browserRuntimeEnvironmentId: null
++  })
++  return true
++}
+diff --git a/src/renderer/src/lib/nix-sandbox-display-state.ts b/src/renderer/src/lib/nix-sandbox-display-state.ts
+new file mode 100644
+index 00000000..b7b72f92
+--- /dev/null
++++ b/src/renderer/src/lib/nix-sandbox-display-state.ts
+@@ -0,0 +1,34 @@
++import { create } from 'zustand'
++import type { NixSandboxDisplay } from '../../../shared/nix-sandbox-display'
++
++export const useSandboxDisplays = create<{ displays: readonly NixSandboxDisplay[] }>(() => ({
++  displays: []
++}))
++
++let tracking = false
++
++/** Main polls only while a window has subscribed, so tracking starts with the first indicator. */
++export function ensureSandboxDisplayTracking(): void {
++  if (tracking) {
++    return
++  }
++  const api = window.api?.nixSandboxDisplay
++  if (!api) {
++    return
++  }
++  tracking = true
++  api.subscribe((displays) => useSandboxDisplays.setState({ displays }))
++}
++
++/** Containers reported by terminals, plus sandboxes launched by these chats, that serve a display. */
++export function servingDisplays(
++  displays: readonly NixSandboxDisplay[],
++  containers: readonly (string | null | undefined)[],
++  sessions: readonly (string | null | undefined)[]
++): string[] {
++  const named = new Set(containers)
++  const chats = new Set(sessions)
++  return displays
++    .filter((display) => named.has(display.name) || display.sessions.some((id) => chats.has(id)))
++    .map((display) => display.name)
++}
+diff --git a/src/shared/nix-sandbox-display.ts b/src/shared/nix-sandbox-display.ts
+new file mode 100644
+index 00000000..d23886b3
+--- /dev/null
++++ b/src/shared/nix-sandbox-display.ts
+@@ -0,0 +1,20 @@
++/** A sandbox whose wayvnc is serving, with the chats whose provider process launched it. */
++export type NixSandboxDisplay = {
++  name: string
++  sessions: readonly string[]
++}
++
++export const NIX_SANDBOX_DISPLAY_CHANNELS = {
++  subscribe: 'nixSandboxDisplay:subscribe',
++  changed: 'nixSandboxDisplay:changed',
++  url: 'nixSandboxDisplay:url'
++} as const
++
++/** The launcher's container names, as terminal container reports accept them. */
++export function isSandboxContainerName(name: unknown): name is string {
++  return typeof name === 'string' && /^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$/.test(name)
++}
++
++export function sandboxDisplayLabel(name: string): string {
++  return name.replace(/^agent-sandbox-/, '')
++}

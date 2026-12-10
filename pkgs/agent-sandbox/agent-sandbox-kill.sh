@@ -57,7 +57,8 @@ pkill -f -- "^agent-sandbox-ingress $runtime/agent-sandbox-ingress/" || true
 # Forwarders started before they were named connected by absolute path.
 pkill -f -- "UNIX-CONNECT:$data/runner/" || true
 pkill -f -- "UNIX-CONNECT:$runtime/agent-sandbox-ingress/" || true
-rm -rf -- "$runtime"/agent-sandbox-runner/* "$data/runner" "$runtime/agent-sandbox-ingress"
+rm -rf -- "$runtime"/agent-sandbox-runner/* "$data/runner" "$runtime/agent-sandbox-ingress" \
+  "$runtime/agent-sandbox-display"
 
 pkill -f -- "--socket $runtime/agent-sandbox-dev-bin/" || true
 rm -rf -- "$runtime/agent-sandbox-dev-bin" "$runtime/agent-sandbox-dev-bin-logs"

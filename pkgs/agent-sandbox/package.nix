@@ -109,7 +109,6 @@
   nixfmt,
   nmap,
   nodejs,
-  novnc,
   nssTools,
   openssh,
   openssl,
@@ -692,7 +691,6 @@ let
       nmap
       nodejs
       pnpm
-      novnc
       nssTools
       openssh
       orcaCli
@@ -788,7 +786,10 @@ let
 
   sandboxDisplay = writeShellApplication {
     name = "sandbox-display";
-    runtimeInputs = [ util-linux ];
+    runtimeInputs = [
+      socat
+      util-linux
+    ];
     text = builtins.readFile ./sandbox-display.sh;
   };
 
@@ -1188,6 +1189,7 @@ symlinkJoin {
           nativeBuildInputs = [
             bashInteractive
             python3
+            socat
             util-linux
           ];
         }

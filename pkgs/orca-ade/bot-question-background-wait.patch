@@ -1,0 +1,784 @@
+diff --git a/src/main/runtime/construction/orca-runtime-agent-questions.ts b/src/main/runtime/construction/orca-runtime-agent-questions.ts
+index ad5b6bbb..a923f660 100644
+--- a/src/main/runtime/construction/orca-runtime-agent-questions.ts
++++ b/src/main/runtime/construction/orca-runtime-agent-questions.ts
+@@ -9,6 +9,7 @@ import {
+   type QuestionReconcilerInstall
+ } from '../orchestration/mailbox/questions/question-reconciler-install'
+ import type { QuestionReconciler } from '../orchestration/mailbox/questions/question-reconciler'
++import type { QuestionBackgroundHolds } from '../orchestration/mailbox/questions/nix-question-background-holds'
+ import {
+   liveLineageSession,
+   type QuestionPartyReads
+@@ -23,6 +24,8 @@ const OrcaRuntimeSidebarBase: typeof OrcaRuntimeWithAgentTransitions = ORCA_SIDE
+ export abstract class OrcaRuntimeWithAgentQuestions extends OrcaRuntimeSidebarBase {
+   /** Decides when an agent question's asker is told its taker stopped without answering. */
+   questionReconciler: QuestionReconciler | null = null
++  /** Chats whose background work holds the questions they took. */
++  questionBackgroundHolds: QuestionBackgroundHolds | null = null
+   private stopQuestionReconciler: (() => void) | undefined
+ 
+   protected startQuestionReconciler(
+@@ -36,9 +39,11 @@ export abstract class OrcaRuntimeWithAgentQuestions extends OrcaRuntimeSidebarBa
+       sessionParty: (sessionId) => mailTakerKey(sessionMailTaker(sessionId)),
+       terminalOfPty: (ptyId) => this.getOrchestrationMailboxTerminal(ptyId)?.handle ?? null,
+       terminalOfPane: (paneKey) => this.getTerminalHandleForPaneKey(paneKey),
+-      subscribePanes: (listener) => this.agentTransitions.subscribe(listener)
++      subscribePanes: (listener) => this.agentTransitions.subscribe(listener),
++      readPaneRow: (paneKey) => this.agentTransitions.latestRow(paneKey)
+     })
+     this.questionReconciler = installed.reconciler
++    this.questionBackgroundHolds = installed.backgroundHolds
+     this.stopQuestionReconciler = installed.stop
+   }
+ 
+diff --git a/src/main/runtime/orchestration/mailbox/questions/nix-question-background-holds.test.ts b/src/main/runtime/orchestration/mailbox/questions/nix-question-background-holds.test.ts
+new file mode 100644
+index 00000000..b0b76675
+--- /dev/null
++++ b/src/main/runtime/orchestration/mailbox/questions/nix-question-background-holds.test.ts
+@@ -0,0 +1,256 @@
++import { afterEach, beforeEach, describe, expect, it } from 'vitest'
++import { OrchestrationDb } from '../../db/orchestration-db'
++import '../../db/contract-constants'
++import '../../db/messages/mailbox-routing-page'
++import '../../db/dispatch-row-writer'
++import { chatPaneKey } from '../../../../../shared/agent-session/view/chat-pane-address'
++import type { AgentPaneChange } from '../../../../agent-hooks/observations/agent-transition-detector'
++import { reconcileQuestions } from './question-reconcile'
++import { readQuestionPartyFacts, type QuestionPartyReads } from './question-party-facts'
++import {
++  QuestionBackgroundHolds,
++  chatChildWorkWait,
++  type QuestionHoldRow
++} from './nix-question-background-holds'
++
++const SESSION = '00000000-0000-4000-8000-0000000000e1'
++const PANE = chatPaneKey(SESSION)
++const TAKER = `session:${SESSION}`
++const TURN_END = 1_000
++
++type Lead = NonNullable<QuestionHoldRow['mainAgent']>
++
++function row(state: QuestionHoldRow['state'], lead: Lead, commands?: string[]): QuestionHoldRow {
++  const status: QuestionHoldRow = {
++    structuredHost: 'owned',
++    state,
++    agentType: 'claude',
++    mainAgent: lead
++  }
++  return commands ? { ...status, backgroundCommands: commands } : status
++}
++
++const observed = (paneKey: string): AgentPaneChange => ({
++  kind: 'observed',
++  paneKey,
++  workspace: null,
++  phase: 'working',
++  at: 0
++})
++
++const running = () => row('working', { state: 'working', stateStartedAt: 500 })
++const sweeping = () =>
++  row('working', { state: 'done', outcome: 'success', stateStartedAt: TURN_END }, ['bench sweep'])
++const finished = () => row('done', { state: 'done', outcome: 'success', stateStartedAt: TURN_END })
++
++describe('chatChildWorkWait', () => {
++  it('names the background work of a lead turn that ended cleanly', () => {
++    expect(chatChildWorkWait(sweeping())).toEqual({ since: TURN_END, commands: ['bench sweep'] })
++  })
++
++  it('holds a subagent the same way, with nothing to name', () => {
++    const subagent = row('working', { state: 'done', stateStartedAt: TURN_END })
++    expect(chatChildWorkWait(subagent)).toEqual({ since: TURN_END, commands: [] })
++  })
++
++  it('never holds a failed or cut lead turn, a finished chat or a terminal row', () => {
++    const failed = row('working', { state: 'done', outcome: 'failure', stateStartedAt: TURN_END })
++    const cut = row('working', { state: 'done', outcome: 'cancellation', stateStartedAt: TURN_END })
++    expect(chatChildWorkWait(failed)).toBeNull()
++    expect(chatChildWorkWait(cut)).toBeNull()
++    expect(chatChildWorkWait(finished())).toBeNull()
++    expect(chatChildWorkWait({ ...sweeping(), structuredHost: undefined })).toBeNull()
++  })
++})
++
++describe('QuestionBackgroundHolds', () => {
++  let current: QuestionHoldRow | null
++  let released: string[]
++  let timers: { run: () => void; delayMs: number; cancelled: boolean }[]
++  let holds: QuestionBackgroundHolds
++  const observe = (next: QuestionHoldRow | null) => {
++    current = next
++    holds.observe(observed(PANE))
++  }
++
++  beforeEach(() => {
++    current = null
++    released = []
++    timers = []
++    holds = new QuestionBackgroundHolds({
++      readRow: (paneKey) => (paneKey === PANE ? current : null),
++      setTimer: (run, delayMs) => {
++        const timer = { run, delayMs, cancelled: false }
++        timers.push(timer)
++        return { cancel: () => (timer.cancelled = true) }
++      },
++      wakeGraceMs: () => 1_500,
++      released: (sessionId) => released.push(sessionId)
++    })
++  })
++
++  it('holds while the work runs, then for the wake grace, then releases', () => {
++    observe(sweeping())
++    expect(holds.holds(SESSION)).toBe(true)
++    expect(holds.wait(SESSION)).toEqual({ since: TURN_END, commands: ['bench sweep'] })
++    observe(finished())
++    expect(released).toEqual([])
++    expect(holds.wait(SESSION)).toEqual({
++      since: TURN_END,
++      commands: ['bench sweep'],
++      ending: true
++    })
++    expect(timers.map((timer) => timer.delayMs)).toEqual([1_500])
++    timers[0]!.run()
++    expect(released).toEqual([SESSION])
++    expect(holds.holds(SESSION)).toBe(false)
++  })
++
++  it('cancels the grace when the agent wakes itself, and releases at once after that turn', () => {
++    observe(sweeping())
++    observe(finished())
++    observe(running())
++    expect(timers[0]!.cancelled).toBe(true)
++    expect(released).toEqual([])
++    observe(finished())
++    expect(released).toEqual([SESSION])
++  })
++
++  it('holds a turn end its row has not shown yet, releasing without grace once it does', () => {
++    observe(running())
++    expect(holds.holds(SESSION)).toBe(true)
++    expect(holds.wait(SESSION)).toBeNull()
++    observe(finished())
++    expect(released).toEqual([SESSION])
++    expect(timers).toEqual([])
++  })
++
++  it('records a hold a decision reads from a row it never saw change, and releases it', () => {
++    current = sweeping()
++    expect(holds.holds(SESSION)).toBe(true)
++    observe(finished())
++    expect(timers.map((timer) => timer.delayMs)).toEqual([1_500])
++    timers[0]!.run()
++    expect(released).toEqual([SESSION])
++  })
++
++  it('releases a turn end the journal showed before the row, read with no prior observation', () => {
++    current = running()
++    expect(holds.holds(SESSION)).toBe(true)
++    observe(finished())
++    expect(released).toEqual([SESSION])
++    expect(timers).toEqual([])
++  })
++
++  it('releases at once when the chat and its row go away', () => {
++    observe(sweeping())
++    observe(null)
++    expect(released).toEqual([SESSION])
++  })
++
++  it('ignores panes that are not chats', () => {
++    holds.observe(observed('tab-1:pane-1'))
++    expect(released).toEqual([])
++  })
++})
++
++describe("a chat taker's background work", () => {
++  let db: OrchestrationDb
++  let current: QuestionHoldRow | null
++  let released: string[]
++  let graces: (() => void)[]
++  let holds: QuestionBackgroundHolds
++
++  const reads: QuestionPartyReads = {
++    liveSession: (root) => root,
++    chatRunning: async () => false,
++    chatInBackground: (sessionId) => holds.holds(sessionId),
++    chatReceiving: () => null,
++    chatHandingOver: () => false,
++    terminal: () => null,
++    terminalHandingOver: () => false
++  }
++
++  beforeEach(() => {
++    db = new OrchestrationDb(':memory:')
++    current = null
++    released = []
++    graces = []
++    holds = new QuestionBackgroundHolds({
++      readRow: (paneKey) => (paneKey === PANE ? current : null),
++      setTimer: (run) => {
++        graces.push(run)
++        return { cancel: () => undefined }
++      },
++      wakeGraceMs: () => 1_500,
++      released: (sessionId) => released.push(sessionId)
++    })
++  })
++  const rowChanges = (next: QuestionHoldRow | null) => {
++    current = next
++    holds.observe(observed(PANE))
++  }
++  afterEach(() => db.close())
++
++  function takenQuestion(): string {
++    const admitted = db.admitBotRequest({
++      rootKey: 'a',
++      fromBotId: 'tohru',
++      toBotId: 'elma',
++      purpose: 'question',
++      depth: 1,
++      record: '{}',
++      message: {
++        from: 'orca_session_id:asker',
++        to: `orca_session_id:${SESSION}`,
++        subject: 'q',
++        type: 'question'
++      }
++    })
++    const id = admitted.kind === 'sent' ? admitted.message.id : ''
++    db.markAsRead([id], { kind: 'session', sessionId: SESSION })
++    return id
++  }
++
++  async function told(): Promise<string[]> {
++    const facts = await readQuestionPartyFacts(db, reads, [TAKER])
++    return reconcileQuestions(
++      db,
++      facts,
++      (notice) => {
++        db.recordBotRequestOutcome(notice.messageId, 'unanswered')
++        return 'told'
++      },
++      TAKER
++    ).map((notice) => notice.messageId)
++  }
++
++  it('holds the question while the turn that took it left background work running', async () => {
++    current = sweeping()
++    const id = takenQuestion()
++    expect(await told()).toEqual([])
++    expect(db.getBotRequestOutcome(id)).toBeNull()
++  })
++
++  it('tells the asker once that work ended and its wake grace passed with no answer', async () => {
++    current = sweeping()
++    const id = takenQuestion()
++    expect(await told()).toEqual([])
++    rowChanges(finished())
++    expect(released).toEqual([])
++    expect(await told()).toEqual([])
++    graces[0]!()
++    expect(released).toEqual([SESSION])
++    expect(await told()).toEqual([id])
++    expect(db.getBotRequestOutcome(id)).toBe('unanswered')
++  })
++
++  it('tells the asker when the journal ended the turn before the row caught up', async () => {
++    current = running()
++    const id = takenQuestion()
++    expect(await told()).toEqual([])
++    rowChanges(finished())
++    expect(released).toEqual([SESSION])
++    expect(await told()).toEqual([id])
++  })
++})
+diff --git a/src/main/runtime/orchestration/mailbox/questions/nix-question-background-holds.ts b/src/main/runtime/orchestration/mailbox/questions/nix-question-background-holds.ts
+new file mode 100644
+index 00000000..ef1b5759
+--- /dev/null
++++ b/src/main/runtime/orchestration/mailbox/questions/nix-question-background-holds.ts
+@@ -0,0 +1,126 @@
++import type { AgentPaneChange } from '../../../../agent-hooks/observations/agent-transition-detector'
++import type { AgentStatusIpcPayload } from '../../../../../shared/agent-status/contracts/agent-status-ipc-payload'
++import {
++  chatPaneKey,
++  chatPaneKeySessionId
++} from '../../../../../shared/agent-session/view/chat-pane-address'
++
++/** What a hold reads of a chat's status row. */
++export type QuestionHoldRow = Pick<
++  AgentStatusIpcPayload,
++  'structuredHost' | 'state' | 'mainAgent' | 'backgroundCommands' | 'agentType'
++>
++
++export type QuestionBackgroundWait = Readonly<{
++  since: number
++  commands: string[]
++  /** The work ended; the hold lasts until the agent's own wake turn would have started. */
++  ending?: true
++}>
++
++/** The lead's turn ended, neither failed nor cut, while its children keep the chat working. */
++export function chatChildWorkWait(
++  row: QuestionHoldRow | null
++): Omit<QuestionBackgroundWait, 'ending'> | null {
++  const lead = row?.mainAgent
++  if (
++    !row?.structuredHost ||
++    row.state !== 'working' ||
++    lead?.state !== 'done' ||
++    (lead.outcome !== undefined && lead.outcome !== 'success')
++  ) {
++    return null
++  }
++  return { since: lead.stateStartedAt, commands: row.backgroundCommands ?? [] }
++}
++
++/** The chat's row still shows its lead running: a turn end its journal shows first is held until the
++ *  row catches up, so a background wait published just after it is never missed. */
++function rowLeadRunning(row: QuestionHoldRow | null): boolean {
++  return !!row?.structuredHost && row.state === 'working' && row.mainAgent?.state !== 'done'
++}
++
++export type QuestionBackgroundHoldsDeps = Readonly<{
++  readRow: (paneKey: string) => QuestionHoldRow | null
++  setTimer: (run: () => void, delayMs: number) => { cancel: () => void }
++  /** How long a chat whose background work just ended is still held for its own wake turn. */
++  wakeGraceMs: (row: QuestionHoldRow) => number
++  /** A chat's hold ended: its questions are decided again. */
++  released: (sessionId: string) => void
++}>
++
++export class QuestionBackgroundHolds {
++  /** Chats last seen held, by the wait they were held on; null while the row shows the lead running. */
++  private readonly held = new Map<string, Omit<QuestionBackgroundWait, 'ending'> | null>()
++  private readonly ending = new Map<
++    string,
++    { wait: QuestionBackgroundWait; timer: { cancel: () => void } }
++  >()
++
++  constructor(private readonly deps: QuestionBackgroundHoldsDeps) {}
++
++  /** Whether this chat's questions are held now: by its background work, or by a row behind its journal.
++   *  A hold a decision reads is recorded, so the row's next change releases it even when no change
++   *  of this row was observed before (a row that predates this tracker). */
++  holds(sessionId: string): boolean {
++    const row = this.deps.readRow(chatPaneKey(sessionId))
++    return this.track(sessionId, row) || this.ending.has(sessionId)
++  }
++
++  /** The background work holding this chat's questions now, or null when none does. */
++  wait(
++    sessionId: string,
++    row = this.deps.readRow(chatPaneKey(sessionId))
++  ): QuestionBackgroundWait | null {
++    return chatChildWorkWait(row) ?? this.ending.get(sessionId)?.wait ?? null
++  }
++
++  observe(change: AgentPaneChange): void {
++    const sessionId = chatPaneKeySessionId(change.paneKey)
++    if (!sessionId) {
++      return
++    }
++    const row = this.deps.readRow(change.paneKey)
++    if (this.track(sessionId, row) || !this.held.has(sessionId)) {
++      return
++    }
++    const was = this.held.get(sessionId)
++    this.held.delete(sessionId)
++    const grace = was && row?.state === 'done' ? this.deps.wakeGraceMs(row) : 0
++    if (!was || grace === 0) {
++      this.deps.released(sessionId)
++      return
++    }
++    this.stopEnding(sessionId)
++    const timer = this.deps.setTimer(() => {
++      if (this.ending.get(sessionId)?.timer === timer) {
++        this.ending.delete(sessionId)
++        this.deps.released(sessionId)
++      }
++    }, grace)
++    this.ending.set(sessionId, { wait: { ...was, ending: true }, timer })
++  }
++
++  /** Records the row's hold, if it holds; a new hold ends any wake grace. */
++  private track(sessionId: string, row: QuestionHoldRow | null): boolean {
++    const wait = chatChildWorkWait(row)
++    if (!wait && !rowLeadRunning(row)) {
++      return false
++    }
++    this.stopEnding(sessionId)
++    this.held.set(sessionId, wait)
++    return true
++  }
++
++  dispose(): void {
++    for (const sessionId of this.ending.keys()) {
++      this.stopEnding(sessionId)
++    }
++    this.held.clear()
++  }
++
++  private stopEnding(sessionId: string): void {
++    this.ending.get(sessionId)?.timer.cancel()
++    this.ending.delete(sessionId)
++  }
++}
+diff --git a/src/main/runtime/orchestration/mailbox/questions/question-party-facts.ts b/src/main/runtime/orchestration/mailbox/questions/question-party-facts.ts
+index 8097ba6b..114a18d9 100644
+--- a/src/main/runtime/orchestration/mailbox/questions/question-party-facts.ts
++++ b/src/main/runtime/orchestration/mailbox/questions/question-party-facts.ts
+@@ -16,6 +16,8 @@ export type QuestionPartyReads = {
+   liveSession(root: string): string
+   /** Its lead turn runs now; null when the chat isn't loaded here. */
+   chatRunning(sessionId: string): Promise<boolean | null>
++  /** Its lead turn ended cleanly while its own background tasks or subagents still run. */
++  chatInBackground?(sessionId: string): boolean
+   /** The chat a structured delivery pass would send this mailbox's mail to now, if it can take it. */
+   chatReceiving(mailbox: string): string | null
+   chatHandingOver(mailbox: string): boolean
+@@ -54,7 +56,10 @@ export async function readQuestionPartyFacts(
+     if (party.startsWith('session:')) {
+       const root = party.slice('session:'.length)
+       const live = reads.liveSession(root)
+-      running.set(party, (await reads.chatRunning(live)) === true)
++      running.set(
++        party,
++        (await reads.chatRunning(live)) === true || reads.chatInBackground?.(live) === true
++      )
+       const ids = [...new Set([root, live])]
+       const runs = ids.flatMap((id) =>
+         isOrcaSessionId(id)
+diff --git a/src/main/runtime/orchestration/mailbox/questions/question-reconciler-install.ts b/src/main/runtime/orchestration/mailbox/questions/question-reconciler-install.ts
+index 3bb2028e..833225ca 100644
+--- a/src/main/runtime/orchestration/mailbox/questions/question-reconciler-install.ts
++++ b/src/main/runtime/orchestration/mailbox/questions/question-reconciler-install.ts
+@@ -12,6 +12,13 @@ import {
+   chatTurnRunning,
+   type ChatStateReader
+ } from '../../../../native-chat/agent-session-wire/observations/chat-turn-running'
++import type { AgentStatusIpcPayload } from '../../../../../shared/agent-status/contracts/agent-status-ipc-payload'
++import { QuestionBackgroundHolds } from './nix-question-background-holds'
++import {
++  SELF_WAKE_FALLBACK_MS,
++  chatBackgroundExitWake
++} from '../../workers/turn-stops/chat-worker-background-wake'
++import { AGENT_DONE_QUIET_MS } from '../../../../../shared/agent-status/lifecycle/agent-transitions'
+ 
+ export type QuestionReconcilerInstall = Omit<
+   QuestionReconcilerDeps,
+@@ -27,13 +34,20 @@ export type QuestionReconcilerInstall = Omit<
+   terminalOfPty(ptyId: string): string | null
+   terminalOfPane(paneKey: string): string | null
+   subscribePanes(listener: (change: AgentPaneChange) => void): () => void
++  /** A pane's newest status row; with it, a chat's background work holds its questions. */
++  readPaneRow?(paneKey: string): AgentStatusIpcPayload | null
+ }
+ 
+ export function installQuestionReconciler(
+   db: OrchestrationDb,
+   install: QuestionReconcilerInstall
+-): { reconciler: QuestionReconciler; stop: () => void } {
++): {
++  reconciler: QuestionReconciler
++  backgroundHolds: QuestionBackgroundHolds | null
++  stop: () => void
++} {
+   const terminalParty = (handle: string | null) => (handle ? `terminal:${handle}` : null)
++  let backgroundHolds: QuestionBackgroundHolds | null = null
+   let readChat: ChatStateReader | null = null
+   const readChatNow: ChatStateReader = async (sessionId) => (await readChat?.(sessionId)) ?? null
+   const reconciler = new QuestionReconciler(db, {
+@@ -41,6 +55,7 @@ export function installQuestionReconciler(
+     notices: (taker, messageIds) => install.notices(taker, messageIds, readChatNow),
+     reads: {
+       ...install.reads,
++      chatInBackground: (sessionId) => backgroundHolds?.holds(sessionId) === true,
+       // The chat's journal now, never its last event: a take can commit just before its turn shows.
+       chatRunning: async (sessionId) => {
+         const state = await readChatNow(sessionId)
+@@ -49,6 +64,27 @@ export function installQuestionReconciler(
+     },
+     terminalParty: (ptyId) => terminalParty(install.terminalOfPty(ptyId))
+   })
++  const readPaneRow = install.readPaneRow
++  backgroundHolds = readPaneRow
++    ? new QuestionBackgroundHolds({
++        readRow: readPaneRow,
++        setTimer: (run, delayMs) => {
++          const timer = setTimeout(run, delayMs)
++          timer.unref?.()
++          return { cancel: () => clearTimeout(timer) }
++        },
++        // A self-waking agent's wake turn starts after its quiet period, or a fallback agent's later.
++        wakeGraceMs: (row) => {
++          const wake = chatBackgroundExitWake(row.agentType)
++          return wake === 'guaranteed'
++            ? AGENT_DONE_QUIET_MS
++            : wake === 'fallback'
++              ? SELF_WAKE_FALLBACK_MS
++              : 0
++        },
++        released: (sessionId) => reconciler.terminalChanged(install.sessionParty(sessionId), false)
++      })
++    : null
+   const followChats = () => {
+     readChat = null
+     return getStructuredAgentSessionHost()?.subscribeTurnCompletions({
+@@ -67,6 +103,7 @@ export function installQuestionReconciler(
+     reconciler.decideAll()
+   })
+   const stopPanes = install.subscribePanes((change) => {
++    backgroundHolds?.observe(change)
+     const phase = change.kind === 'moved' ? change.to : change.phase
+     if (reconciler.watching()) {
+       const party = terminalParty(install.terminalOfPane(change.paneKey))
+@@ -79,9 +116,11 @@ export function installQuestionReconciler(
+   )
+   return {
+     reconciler,
++    backgroundHolds,
+     stop: () => {
+       stopEdges()
+       stopPanes()
++      backgroundHolds?.dispose()
+       stopHost()
+       stopChats?.()
+     }
+diff --git a/src/main/runtime/rpc/methods/bots-request-outcome.ts b/src/main/runtime/rpc/methods/bots-request-outcome.ts
+index e600ef7f..cb7d659d 100644
+--- a/src/main/runtime/rpc/methods/bots-request-outcome.ts
++++ b/src/main/runtime/rpc/methods/bots-request-outcome.ts
+@@ -5,6 +5,7 @@ import { parseOrcaSessionAddress } from '../../../../shared/agent-session/identi
+ import { defineMethod, InvalidArgumentError } from '../core'
+ import { isBotAnswerTo } from './orchestration/messaging/bot-request-outcome'
+ import { readClientAskOutcome } from './orchestration/messaging/client-ask-card'
++import { liveLineageSession } from '../../orchestration/mailbox/questions/question-party-facts'
+ 
+ export const BOT_REQUEST_OUTCOME_METHOD = defineMethod({
+   name: 'bots.request.outcome',
+@@ -28,14 +29,21 @@ export const BOT_REQUEST_OUTCOME_METHOD = defineMethod({
+     const replies = db.getThreadMessagesFor(request.thread_id ?? request.id, request.from_handle)
+     // The newest answer: an acceptance first, then the result, which the card shows once it lands.
+     const answer = replies.findLast((reply) => isBotAnswerTo(reply.payload, messageId))
++    const outcome = db.getBotRequestOutcome(messageId)
++    const chatId = parseOrcaSessionAddress(request.to_handle)
++    const backgroundWait =
++      outcome === null && chatId
++        ? context.runtime.questionBackgroundHolds?.wait(liveLineageSession(chatId))
++        : null
+     return {
+-      outcome: db.getBotRequestOutcome(messageId),
++      outcome,
+       answer: answer?.body ?? null,
+       // Only a bot's chat (from_bot_id set, see botRequestSender) folds the reply mail into the card; a
+       // project chat keeps it as the rows its agent was woken by, so a late answer lands at the bottom.
+       mailIds: botRequest.from_bot_id ? replies.map((reply) => reply.id) : [],
+       // A request is mailed to the chat it runs in: the bot's Chat, a named one, or one made for it.
+-      chatId: parseOrcaSessionAddress(request.to_handle)
++      chatId,
++      ...(backgroundWait ? { backgroundWait } : {})
+     }
+   }
+ })
+diff --git a/src/renderer/src/components/native-chat/NativeChatBotRequestCard.tsx b/src/renderer/src/components/native-chat/NativeChatBotRequestCard.tsx
+index eae1e989..9333b18e 100644
+--- a/src/renderer/src/components/native-chat/NativeChatBotRequestCard.tsx
++++ b/src/renderer/src/components/native-chat/NativeChatBotRequestCard.tsx
+@@ -42,6 +42,41 @@ const PIECES: Record<keyof typeof COPY, (values?: BotCardCopyValues) => string>
+ }
+ const say: BotRequestCardSay = (id, values) => PIECES[id](values)
+ 
++/** What holds an unsettled request: the asked chat's background work, or its wake after it ended. */
++function backgroundLine(bot: Bot, wait: BotRequestCardReading['backgroundWait']): string | null {
++  if (!wait) {
++    return null
++  }
++  const line = wait.ending
++    ? translate(
++        'components.native-chat.botRequest.backgroundEnded',
++        '{{bot}} finished its background work and may still answer.',
++        { bot: bot.name }
++      )
++    : translate(
++        'components.native-chat.botRequest.inBackground',
++        '{{bot}} is still working in the background.',
++        { bot: bot.name }
++      )
++  return wait.commands.length > 0 ? `${line} ${wait.commands.join(' · ')}` : line
++}
++
++/** How often an unsettled card rereads while its bot works or its background wait shows: neither
++ *  that chat's own changes nor a wake grace's end move the bot's aggregate status. */
++const BOT_REQUEST_WORKING_REREAD_MS = 5_000
++
++function useRereadTick(active: boolean): number {
++  const [tick, setTick] = useState(0)
++  useEffect(() => {
++    if (!active) {
++      return
++    }
++    const timer = setInterval(() => setTick((count) => count + 1), BOT_REQUEST_WORKING_REREAD_MS)
++    return () => clearInterval(timer)
++  }, [active])
++  return tick
++}
++
+ /** Nothing to read for a request Orca refused to send. */
+ function useOutcome(
+   bot: Bot,
+@@ -57,6 +92,9 @@ function useOutcome(
+   const { hostId } = bot
+   // An answer or a dropped request lands as that bot's chat changes, so each change rereads it.
+   const settled = reading.outcome !== null
++  const tick = useRereadTick(
++    !settled && (reading.backgroundWait !== undefined || status === 'working')
++  )
+   useEffect(() => {
+     if (!messageId || !botRequestCardRereads(settled, sentAt, Date.now())) {
+       return
+@@ -75,7 +113,7 @@ function useOutcome(
+     return () => {
+       live = false
+     }
+-  }, [hostId, messageId, settled, sentAt, status, bot.paused, bot.chatSessionId])
++  }, [hostId, messageId, settled, sentAt, status, bot.paused, bot.chatSessionId, tick])
+   return reading
+ }
+ 
+@@ -138,6 +176,7 @@ function KnownBotRequestCard({
+     chatId && chatId !== bot.chatSessionId ? openBotSession(bot, chatId) : void openBotHomeTab(bot)
+   const view = botRequestCardView(card, reading, status, say)
+   const subject = view.sent ? card.subject : ''
++  const background = backgroundLine(bot, reading.backgroundWait)
+   return (
+     <NativeChatEventRow
+       icon={REQUEST_ICON}
+@@ -149,6 +188,8 @@ function KnownBotRequestCard({
+         view.sent ? (
+           view.answer ? (
+             <p className="whitespace-pre-wrap">{view.answer}</p>
++          ) : background ? (
++            <p className="text-chat-foreground-faint">{background}</p>
+           ) : null
+         ) : (
+           <>
+diff --git a/src/renderer/src/components/native-chat/nix-bot-request-card-reread.test.tsx b/src/renderer/src/components/native-chat/nix-bot-request-card-reread.test.tsx
+new file mode 100644
+index 00000000..15a20d6f
+--- /dev/null
++++ b/src/renderer/src/components/native-chat/nix-bot-request-card-reread.test.tsx
+@@ -0,0 +1,97 @@
++// @vitest-environment happy-dom
++import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
++import { afterEach, beforeEach, expect, it, vi } from 'vitest'
++import { TooltipProvider } from '@/components/ui/tooltip'
++import type {
++  BotRequestCard,
++  BotRequestCardReading
++} from '../../../../shared/bots/bot-request-card'
++import { NativeChatBotRequestCard } from './NativeChatBotRequestCard'
++
++const host = vi.hoisted(() => {
++  const reading: BotRequestCardReading = { outcome: null, answer: null, mailIds: [] }
++  return {
++    bot: {
++      hostId: 'local',
++      id: 'elma',
++      name: 'Elma',
++      folderWorkspaceId: 'elma-home',
++      paused: false,
++      chatSessionId: 'elma-chat'
++    },
++    reading,
++    calls: 0
++  }
++})
++vi.mock('@/lib/bot-hosts', () => ({
++  callBotRpc: async () => {
++    host.calls += 1
++    return host.reading
++  }
++}))
++vi.mock('@/lib/bot-catalog', () => ({
++  useBots: () => [host.bot],
++  openBotHomeTab: async () => true
++}))
++vi.mock('@/components/sidebar/workspace-card/activity/use-worktree-activity-status', () => ({
++  useWorktreeActivityStatus: () => 'done'
++}))
++
++const card: BotRequestCard = {
++  toBotId: 'elma',
++  toBotName: 'Elma',
++  purpose: 'question',
++  subject: 'Benchmark results',
++  messageId: 'mail-asked'
++}
++
++const flush = async (ms: number) => {
++  await act(async () => {
++    await vi.advanceTimersByTimeAsync(ms)
++  })
++}
++
++beforeEach(() => {
++  vi.useFakeTimers()
++  host.calls = 0
++  host.reading = {
++    outcome: null,
++    answer: null,
++    mailIds: [],
++    backgroundWait: { since: 1, commands: ['bench sweep'], ending: true }
++  }
++})
++
++afterEach(() => {
++  cleanup()
++  vi.useRealTimers()
++})
++
++it('rereads a background wait on its own and drops it once the grace records no answer', async () => {
++  render(
++    <TooltipProvider>
++      <NativeChatBotRequestCard
++        card={card}
++        cardId="card-1"
++        timestamp={Date.now()}
++        fallback="Asked Elma"
++      />
++    </TooltipProvider>
++  )
++  await flush(0)
++  expect(host.calls).toBe(1)
++  fireEvent.click(screen.getByRole('button', { expanded: false }))
++  expect(screen.getByText(/Elma finished its background work and may still answer\./)).toBeTruthy()
++
++  host.reading = { outcome: 'unanswered', answer: null, mailIds: [] }
++  await flush(4_999)
++  expect(host.calls).toBe(1)
++  await flush(1)
++  expect(host.calls).toBeGreaterThanOrEqual(2)
++  expect(screen.queryByText(/background work/)).toBeNull()
++
++  // Settled, it stops rereading on a schedule.
++  const settledCalls = host.calls
++  await flush(20_000)
++  expect(host.calls).toBe(settledCalls)
++})
+diff --git a/src/shared/bots/bot-request-card.ts b/src/shared/bots/bot-request-card.ts
+index e57eca91..ddff8d4b 100644
+--- a/src/shared/bots/bot-request-card.ts
++++ b/src/shared/bots/bot-request-card.ts
+@@ -54,6 +54,9 @@ export type BotRequestCardReading = {
+   mailIds: string[]
+   /** The receiving bot's chat the request was mailed to; absent from hosts before it. */
+   chatId?: string | null
++  /** Unsettled, and the asked chat's turn ended while its own background work runs: what that runs.
++   *  `ending` once the work ended and the chat may still wake to answer. Absent from other hosts. */
++  backgroundWait?: { since: number; commands: string[]; ending?: true }
+ }
+ 
+ /** The line a client that can't draw the card shows instead. */

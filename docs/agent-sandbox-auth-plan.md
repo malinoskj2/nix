@@ -276,7 +276,7 @@ Placeholder substitution prevents **credential theft** even while outbound netwo
 2. Bypassing the proxy's audit logs or exfiltrating private repo code to arbitrary internet hosts.
 
 ### Phased network plan
-- **Phases 1–4 (Drop-in, zero workflow breakage):** Keep Docker's existing network so VNC (`5900`/`5901`/`6080`), preview ports (`8080`–`8084`), and Steam continue working identically while migrating every credential behind the host proxies.
+- **Phases 1–4 (Drop-in, zero workflow breakage):** Keep Docker's existing network so VNC (`5900`/`5901`), preview ports (`8080`–`8084`), and Steam continue working identically while migrating every credential behind the host proxies.
 - **Phase 5 (Strict egress & LAN isolation):**
   - Put sandboxes on a dedicated Docker `--internal` network (no direct default route to internet or LAN!) **or** add explicit `nftables`/Docker `DOCKER-USER` rules blocking container egress to RFC1918/LAN/host-except-published-ports and forcing all internet HTTP/HTTPS/SSH through the host proxy Unix sockets.
   - **Keep previews & VNC working:** Docker `--publish` works with `DOCKER-USER` egress filtering (allowing `ESTABLISHED,RELATED` inbound replies to published preview/VNC ports while dropping new container-initiated connections to LAN/internet).
@@ -417,7 +417,7 @@ Policies live declaratively in Nix (`users/jesse/agent-sandbox.nix`), referencin
 - Add optional desktop approval flow for mutating actions (`git push`, SSH deploy/diagnostic escalation, package publish).
 - **Verify:**
   - Direct `curl http://<media-ip>` or `nc <host-lan-ip> <port>` from inside the container fails.
-  - Preview URLs (`$AGENT_PREVIEW_URL_8080`) and noVNC (`$AGENT_SANDBOX_VNC_URL`) still open from host and LAN devices.
+  - Preview URLs (`$AGENT_PREVIEW_URL_8080`) still open from host and LAN devices, and VNC (`$AGENT_SANDBOX_VNC_URL`) from the host.
   - `nix flake check` passes and unit/integration tests cover every proxy policy path.
 
 ---

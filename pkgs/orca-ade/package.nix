@@ -18,6 +18,7 @@
   git,
   gsettings-desktop-schemas,
   gtk3,
+  novnc,
   python3,
   wayland,
   vulkan-loader,
@@ -165,6 +166,8 @@ stdenv.mkDerivation (finalAttrs: {
     ./gallery-notice-receipts.patch
     ./tohru-host-opencode.patch
     ./bot-note.patch
+    ./bot-question-background-wait.patch
+    ./sandbox-display.patch
   ];
 
   postPatch = ''
@@ -404,7 +407,13 @@ stdenv.mkDerivation (finalAttrs: {
       src/shared/terminal/output/terminal-container-report.test.ts \
       src/shared/terminal/output/terminal-container-relay.test.ts \
       src/main/runtime/terminal/output/nix-terminal-container-facts.test.ts \
+      src/main/nix-sandbox-display/nix-sandbox-display.test.ts \
+      src/renderer/src/components/NixSandboxDisplay.test.tsx \
+      src/renderer/src/lib/nix-sandbox-display-open.test.ts \
       src/shared/agent-session/view/structured-agent-session-queued-cards.test.ts \
+      src/main/runtime/orchestration/mailbox/questions/nix-question-background-holds.test.ts \
+      src/main/runtime/orchestration/mailbox/questions/question-terminal-facts.test.ts \
+      src/renderer/src/components/native-chat/nix-bot-request-card-reread.test.tsx \
       ${lib.optionalString (
         hostBotCommands != { }
       ) "src/main/runtime/agent-session/launch/nix-generated-host-bot-launch.test.ts"}
@@ -452,7 +461,8 @@ stdenv.mkDerivation (finalAttrs: {
       --set ORCA_DESKTOP_ASSISTANT_COMMAND ${lib.escapeShellArg desktopAssistantCommand} \
       --prefix XDG_DATA_DIRS : ${glib.getSchemaDataDirPath gsettings-desktop-schemas}:${glib.getSchemaDataDirPath gtk3} \
       --set CHROME_DEVEL_SANDBOX ${electron}/libexec/electron/chrome-sandbox \
-      --set ORCA_HOST_GIT_PATH ${hostGitPath}
+      --set ORCA_HOST_GIT_PATH ${hostGitPath} \
+      --set ORCA_NOVNC_DIR ${novnc}/share/webapps/novnc
     ln -s $out/libexec/orca-ade/resources/bin/orca-ide $out/bin/orca-ide
     # The skills call bare `orca`, which upstream reserves on Linux for the GNOME screen reader.
     ln -s $out/libexec/orca-ade/resources/bin/orca-ide $out/bin/orca

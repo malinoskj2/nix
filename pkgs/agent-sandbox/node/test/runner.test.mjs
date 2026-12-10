@@ -681,12 +681,12 @@ for (const shutdown of ["accepted", "refused"]) {
     const forwards = (await readFile(join(fixture.directory, "docker-state/forwards"), "utf8"))
       .trim()
       .split("\n");
-    assert.equal(forwards.length, retry ? 16 : 8);
+    assert.equal(forwards.length, retry ? 14 : 7);
     if (retry) {
-      const rejectedPorts = new Set(forwards.slice(0, 8).map((line) => /TCP-LISTEN:(\d+)/.exec(line)?.[1]));
-      const acceptedPorts = new Set(forwards.slice(8).map((line) => /TCP-LISTEN:(\d+)/.exec(line)?.[1]));
-      assert.equal(rejectedPorts.size, 8);
-      assert.equal(acceptedPorts.size, 8);
+      const rejectedPorts = new Set(forwards.slice(0, 7).map((line) => /TCP-LISTEN:(\d+)/.exec(line)?.[1]));
+      const acceptedPorts = new Set(forwards.slice(7).map((line) => /TCP-LISTEN:(\d+)/.exec(line)?.[1]));
+      assert.equal(rejectedPorts.size, 7);
+      assert.equal(acceptedPorts.size, 7);
       assert.ok([...acceptedPorts].every((port) => !rejectedPorts.has(port)));
       assert.ok(registration.preview.ports.every((port) => acceptedPorts.has(String(port))));
     }
@@ -696,6 +696,7 @@ for (const shutdown of ["accepted", "refused"]) {
     assert.ok(
       forwards.some((line) => line.includes("bind=0.0.0.0") && line.endsWith("UNIX-CONNECT:8080.sock")),
     );
+    assert.ok(!forwards.some((line) => line.endsWith("UNIX-CONNECT:6080.sock")));
     await result(path, { op: "sandbox.rm", id: sandbox.id });
     assert.ok(
       (await fixture.events()).some(({ gate }) => gate?.op === "unregister" && gate.name === sandbox.id),

@@ -379,6 +379,14 @@ Treat a bump as a hardware change and test it on the device.
   status is still recorded on an item; if upstream adds its own note-like type,
   drop the patch and point the rules in
   [`agent-team.md`](../users/jesse/claude/rules/agent-team.md) at it. Rebase
+  [`bot-question-background-wait.patch`](../pkgs/orca-ade/bot-question-background-wait.patch):
+  a chat whose turn ended cleanly while its own background tasks or subagents run
+  keeps the questions it took, so the question reconciler (`mailbox/questions/`)
+  doesn't tell the asker "ended its turn without answering" until that work ends
+  and the agent's own wake turn, if one comes, ends unanswered. The asking chat's
+  request card shows the work meanwhile and rereads the question every five seconds
+  until it settles. If upstream moves the reconciler's party
+  reads or chat status rows, follow them. Rebase
   [`host-git-guard.patch`](../pkgs/orca-ade/host-git-guard.patch), which sends
   Orca's `git`, `gh` and `glab` through the
   [host Git wrapper](agent-sandbox-orca.md#orcas-own-git-on-the-host), and check
@@ -404,6 +412,14 @@ Treat a bump as a hardware change and test it on the device.
   remote repos and other paths are untouched; a state marker preserves later
   resets to inherited defaults. New repos and stale refs use upstream fallback
   behavior rather than automatically preferring their local default. Rebase
+  [`sandbox-display.patch`](../pkgs/orca-ade/sandbox-display.patch), which shows
+  a sandbox's serving display on its tabs and agent rows and opens it through
+  noVNC ([Sandbox displays](agent-sandbox-orca.md#sandbox-displays)). It records
+  a chat's provider pid beside `noteAgentProcessChat`, so follow that call if
+  upstream moves it, and check that the icon and **Open display** still appear
+  for a sandboxed terminal and a sandboxed Native Chat after
+  `sandbox-display up`. It goes last, since it edits files earlier patches add.
+  Rebase
   [`agent-resume-wrapper.patch`](../pkgs/orca-ade/agent-resume-wrapper.patch),
   which runs the Claude, Codex, Muse and Antigravity resumes Orca starts when
   it reopens through `agentResumeWrapper` as `<wrapper> <agent> <args>`, for

@@ -3,7 +3,15 @@
 log_dir=$XDG_RUNTIME_DIR/logs
 nested_socket=$XDG_RUNTIME_DIR/nested-sway.sock
 vnc_port=${SANDBOX_DISPLAY_VNC_PORT:-5900}
-novnc_port=${SANDBOX_DISPLAY_NOVNC_PORT:-6080}
+# The launcher mounts this from the host, where Orca finds wayvnc's socket to show the display.
+display_dir=${SANDBOX_DISPLAY_DIR:-/run/agent-display}
+vnc_socket=$display_dir/vnc.sock
+# Behind the egress proxy the host's ports arrive over ingress sockets to loopback, so nothing
+# listens on the bridge that every sandbox shares. Docker's own publishing needs the bridge address.
+bind=0.0.0.0
+if [[ ${AGENT_SANDBOX_EGRESS:-} == 1 ]]; then
+  bind=127.0.0.1
+fi
 
 usage() {
   echo 'usage: sandbox-display up [--hyprland] | status' >&2
@@ -47,19 +55,37 @@ listening() {
   (: <"/dev/tcp/127.0.0.1/$1") 2>/dev/null
 }
 
-# wayvnc and noVNC can die on their own while sway keeps running, so up checks them every time.
+socket_live() {
+  socat -u OPEN:/dev/null "UNIX-CONNECT:$vnc_socket" 2>/dev/null
+}
+
+display_socket() {
+  [[ -d $display_dir && -w $display_dir ]]
+}
+
+# wayvnc can die on its own while sway keeps running, so up checks it every time.
 start_vnc() {
-  if ! listening "$vnc_port"; then
-    spawn wayvnc.log wayvnc --log-level=warning 0.0.0.0 "$vnc_port"
+  if display_socket; then
+    # wayvnc leaves its socket behind when it exits, and won't bind over it.
+    if ! socket_live; then
+      rm -f -- "$vnc_socket"
+      spawn wayvnc.log wayvnc --log-level=warning -u "$vnc_socket"
+      if ! wait_for_server $! socket_live; then
+        echo "sandbox-display: wayvnc failed to start; see $log_dir/wayvnc.log" >&2
+        return 1
+      fi
+    fi
+    if ! listening "$vnc_port"; then
+      spawn vnc-port.log socat "TCP-LISTEN:$vnc_port,bind=$bind,fork,reuseaddr" "UNIX-CONNECT:$vnc_socket"
+      if ! wait_for_server $! listening "$vnc_port"; then
+        echo "sandbox-display: the VNC port failed to open; see $log_dir/vnc-port.log" >&2
+        return 1
+      fi
+    fi
+  elif ! listening "$vnc_port"; then
+    spawn wayvnc.log wayvnc --log-level=warning "$bind" "$vnc_port"
     if ! wait_for_server $! listening "$vnc_port"; then
       echo "sandbox-display: wayvnc failed to start; see $log_dir/wayvnc.log" >&2
-      return 1
-    fi
-  fi
-  if ! listening "$novnc_port"; then
-    spawn novnc.log novnc --listen "$novnc_port" --vnc "localhost:$vnc_port"
-    if ! wait_for_server $! listening "$novnc_port"; then
-      echo "sandbox-display: noVNC failed to start; see $log_dir/novnc.log" >&2
       return 1
     fi
   fi
@@ -129,15 +155,12 @@ status() {
   else
     echo 'sway: down'
   fi
-  if listening "$vnc_port"; then
+  if display_socket && socket_live && listening "$vnc_port"; then
+    echo "wayvnc: up on container port $vnc_port; Orca shows the display as in use"
+  elif ! display_socket && listening "$vnc_port"; then
     echo "wayvnc: up on container port $vnc_port"
   else
     echo 'wayvnc: down; sandbox-display up restarts it'
-  fi
-  if listening "$novnc_port"; then
-    echo "noVNC: up on container port $novnc_port"
-  else
-    echo 'noVNC: down; sandbox-display up restarts it'
   fi
   if hyprland_ready; then
     echo 'nested Hyprland: up on hyprland-1; VNC on container port 5901'
