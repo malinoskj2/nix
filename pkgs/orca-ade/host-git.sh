@@ -308,7 +308,7 @@ ssh_broker() {
   fi
   sock=${XDG_RUNTIME_DIR:-${TMPDIR:-/tmp}}/orca-host-git-ssh-$$-$SRANDOM
   ORCA_HOST_GIT_SSH_SOCKET=$sock ORCA_HOST_GIT_SSH_COMMAND=$command "$setpriv" --pdeathsig TERM -- \
-    "$socat" -t 86400 "UNIX-LISTEN:$sock,fork,umask=077" "EXEC:$sshhelper --serve" </dev/null >/dev/null &
+    "$socat" -lf /dev/null -t 86400 "UNIX-LISTEN:$sock,fork,umask=077" "EXEC:$sshhelper --serve" </dev/null >/dev/null &
   host_env+=(GIT_SSH_COMMAND="$sshhelper" ORCA_HOST_GIT_SSH_SOCKET="$sock")
 }
 

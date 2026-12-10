@@ -36,6 +36,7 @@ for ((i = 0; i < count; i++)); do
   args+=("$arg")
 done
 command=$ORCA_HOST_GIT_SSH_COMMAND
+[[ $command == *[![:space:]]* ]] || exit 255
 for name in "${!GIT_@}" "${!ORCA_HOST_GIT_SSH_@}"; do
   unset "$name"
 done
