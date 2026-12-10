@@ -1,4 +1,5 @@
 {
+  config,
   lib,
   osConfig,
   pkgs,
@@ -16,6 +17,14 @@ let
   };
 in
 {
+  # Orca's opencode2 agent and its OpenCode 2 session rows run this name.
+  home.packages = [
+    (pkgs.runCommand "opencode2" { } ''
+      mkdir -p $out/bin
+      ln -s ${lib.getExe config.programs.opencode.package} $out/bin/opencode2
+    '')
+  ];
+
   programs.opencode = {
     enable = true;
     package = pkgs.qwen-prompt.opencode;

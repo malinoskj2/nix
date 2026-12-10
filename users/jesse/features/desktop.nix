@@ -65,12 +65,17 @@ let
       };
     }
     // lib.optionalAttrs (config.orca.agentResumeWrapper != null) {
-      agentCmdOverrides = lib.genAttrs [
-        "antigravity"
-        "claude"
-        "codex"
-        "opencode"
-      ] sandboxAgentCommand;
+      agentCmdOverrides =
+        lib.genAttrs [
+          "antigravity"
+          "claude"
+          "codex"
+          "opencode"
+        ] sandboxAgentCommand
+        # Orca files OpenCode 2's sessions under its opencode2 agent, so resuming them needs the same command.
+        // {
+          opencode2 = sandboxAgentCommand "opencode";
+        };
     };
     telemetryOptedIn = false;
     approvedPlugins = lib.optional config.orca.discordPresence.enable "chron0.discord-presence" ++ [

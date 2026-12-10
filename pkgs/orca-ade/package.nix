@@ -418,6 +418,7 @@ stdenv.mkDerivation (finalAttrs: {
       src/cli/orchestration/identity/orchestration-compatibility-envelope.test.ts \
       src/main/native-chat/nix-bot-command-settings.test.ts \
       src/main/native-chat/nix-sandboxed-acp-launch.test.ts \
+      src/main/opencode/model-launch/nix-opencode-sandbox-model.test.ts \
       src/main/acp/discovery/nix-sandboxed-at-rest-commands.test.ts \
       src/main/runtime/agent-session/naming/nix-sandboxed-chat-naming.test.ts \
       src/main/runtime/agent-session/launch/nix-bot-host-launch.test.ts \

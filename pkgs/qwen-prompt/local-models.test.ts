@@ -316,6 +316,29 @@ test('a conflicting CLI model stops before OpenCode starts or books GPU time', {
   assert.deepEqual(f.events(), [])
 })
 
+test('a root TUI --model becomes the startup model in a private server config', { timeout }, async t => {
+  const f = fixture(t)
+  const model = `local/${modelFixtures.dense.regular[0]}`
+  for (const [args, rest] of [
+    [['--model', model, '--prompt', '-m'], ['--standalone', '--prompt', '-m']],
+    [['-m', model, '-p', 'run'], ['--standalone', '-p', 'run']],
+    [[`--model=${model}`, '--session', 'ses_1'], ['--standalone', '--session', 'ses_1']],
+    [['-cm', model, '.'], ['--standalone', '-c', '.']],
+  ] as const) {
+    const result = await f.run('opencode-local', [...args], local).result
+    assert.equal(result.code, 5, result.stderr)
+    const seen = captured(f)
+    assert.deepEqual(seen.argv, rest)
+    assert.equal((JSON.parse(seen.content ?? '{}') as { model?: string }).model, model)
+  }
+  const matching = await f.run('opencode-local', ['-m', model], { ...local, QWEN_OPENCODE_STARTUP_MODEL: model }).result
+  assert.equal(matching.code, 5, matching.stderr)
+  assert.deepEqual(captured(f).argv, ['--standalone'])
+  const twice = await f.run('opencode-local', ['-m', model, '--model', 'venice/kimi-k3'], local).result
+  assert.equal(twice.code, 1)
+  assert.match(twice.stderr, /two different --model values/u)
+})
+
 test('model flags preserve CLI intent without a pick and allow a matching pick or literal prompt', { timeout }, async t => {
   const f = fixture(t)
   for (const noPick of [['run', '-m=venice/qwen3.8-27b', 'prompt'], ['mini', '-m=venice/qwen3.8-27b', '--prompt', 'prompt']]) {
