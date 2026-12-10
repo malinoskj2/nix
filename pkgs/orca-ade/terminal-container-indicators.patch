@@ -282,11 +282,12 @@ new file mode 100644
 index 000000000..da48ec3a0
 --- /dev/null
 +++ b/src/renderer/src/components/TerminalContainerBadge.tsx
-@@ -0,0 +1,84 @@
+@@ -0,0 +1,93 @@
 +import { createContext } from 'react'
 +import { Box, Layers } from 'lucide-react'
 +import { useShallow } from 'zustand/react/shallow'
 +import { useAppStore } from '@/store'
++import { cn } from '@/lib/class-names'
 +import { useTerminalContainers } from '@/lib/terminal-container-state'
 +import { parsePaneKey } from '../../../shared/workspace-layout/stable-pane-id'
 +import { collectLeafIds } from '../../../shared/workspace-layout/terminal-topology/terminal-pane-layout-tree'
@@ -316,9 +317,11 @@ index 000000000..da48ec3a0
 +}
 +
 +export function ContainerBadge({
-+  names
++  names,
++  className
 +}: {
 +  names: readonly (string | null)[]
++  className?: string
 +}): React.JSX.Element | null {
 +  const containers = [...new Set(names.filter((name): name is string => name !== null))]
 +  if (containers.length === 0) {
@@ -331,7 +334,7 @@ index 000000000..da48ec3a0
 +    <Tooltip>
 +      <TooltipTrigger asChild>
 +        <span
-+          className="inline-flex shrink-0 text-muted-foreground"
++          className={cn('inline-flex shrink-0 text-muted-foreground', className)}
 +          aria-label={label}
 +          data-terminal-container={mixed ? 'mixed' : containers[0]}
 +        >
@@ -353,7 +356,13 @@ index 000000000..da48ec3a0
 +  return <ContainerBadge names={[name]} />
 +}
 +
-+export function TabContainerBadge({ tabId }: { tabId: string }): React.JSX.Element | null {
++export function TabContainerBadge({
++  tabId,
++  className
++}: {
++  tabId: string
++  className?: string
++}): React.JSX.Element | null {
 +  const ptyIds = useAppStore(
 +    useShallow((state) => {
 +      const layout = state.terminalLayoutsByTabId[tabId]
@@ -365,7 +374,7 @@ index 000000000..da48ec3a0
 +  const names = useTerminalContainers(
 +    useShallow((state) => ptyIds.map((id) => (id ? (state.reports[id]?.name ?? null) : null)))
 +  )
-+  return <ContainerBadge names={names} />
++  return <ContainerBadge names={names} className={className} />
 +}
 diff --git a/src/renderer/src/components/dashboard/DashboardAgentRow.tsx b/src/renderer/src/components/dashboard/DashboardAgentRow.tsx
 index c5cf3860f..f4332f97b 100644
@@ -441,7 +450,7 @@ index 429394485..ce3627a0f 100644
 +  return (
 +    <>
 +      <TerminalTabIdentityIcon {...props} />
-+      {tabId && <TabContainerBadge tabId={tabId} />}
++      {tabId && <TabContainerBadge tabId={tabId} className="mr-1" />}
 +    </>
 +  )
 +}

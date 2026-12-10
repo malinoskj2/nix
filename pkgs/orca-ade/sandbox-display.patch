@@ -1047,14 +1047,15 @@ index 000000000..b3fd9fd85
 +})
 diff --git a/src/renderer/src/components/NixSandboxDisplayBadge.tsx b/src/renderer/src/components/NixSandboxDisplayBadge.tsx
 new file mode 100644
-index 000000000..c136e084c
+index 00000000..dc3c5aa5
 --- /dev/null
 +++ b/src/renderer/src/components/NixSandboxDisplayBadge.tsx
-@@ -0,0 +1,52 @@
+@@ -0,0 +1,55 @@
 +import { useEffect } from 'react'
 +import { MonitorPlay } from 'lucide-react'
 +import { useShallow } from 'zustand/react/shallow'
 +import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
++import { cn } from '@/lib/class-names'
 +import {
 +  ensureSandboxDisplayTracking,
 +  servingDisplays,
@@ -1076,10 +1077,12 @@ index 000000000..c136e084c
 +
 +export function SandboxDisplayBadge({
 +  containers = NONE,
-+  sessions = NONE
++  sessions = NONE,
++  className
 +}: {
 +  containers?: readonly (string | null | undefined)[]
 +  sessions?: readonly (string | null | undefined)[]
++  className?: string
 +}): React.JSX.Element | null {
 +  const names = useServingDisplays(containers, sessions)
 +  if (names.length === 0) {
@@ -1090,7 +1093,7 @@ index 000000000..c136e084c
 +    <Tooltip>
 +      <TooltipTrigger asChild>
 +        <span
-+          className="inline-flex shrink-0 text-muted-foreground"
++          className={cn('inline-flex shrink-0 text-muted-foreground', className)}
 +          aria-label={label}
 +          data-sandbox-display={names.join(' ')}
 +        >
@@ -1188,10 +1191,10 @@ index 000000000..3cccc7ff1
 +  ))
 +}
 diff --git a/src/renderer/src/components/StructuredSessionSandboxBadge.tsx b/src/renderer/src/components/StructuredSessionSandboxBadge.tsx
-index 780205804..25a247e05 100644
+index b0e5fa0d..71878258 100644
 --- a/src/renderer/src/components/StructuredSessionSandboxBadge.tsx
 +++ b/src/renderer/src/components/StructuredSessionSandboxBadge.tsx
-@@ -7,6 +7,7 @@ import {
+@@ -8,6 +8,7 @@ import {
    structuredAgentSessionTargetForHost
  } from '@/runtime/native-chat/session-ownership/structured-agent-session-owner'
  import { getStructuredAgentSessionStatusFeed } from '@/runtime/native-chat/status/structured-agent-session-status-feed'
@@ -1199,12 +1202,12 @@ index 780205804..25a247e05 100644
  
  /** Read the session's recorded launch, never today's Command setting or permission mode. */
  export function StructuredSessionSandboxBadge({
-@@ -38,13 +39,16 @@ export function StructuredSessionSandboxBadge({
+@@ -41,13 +42,16 @@ export function StructuredSessionSandboxBadge({
    )
    if (!sandbox) return null
    return (
 -    <span
--      className="mx-1 inline-flex shrink-0 items-center text-muted-foreground"
+-      className={cn('inline-flex shrink-0 items-center text-muted-foreground', className)}
 -      data-session-environment="sandbox"
 -      title="This session uses the sandbox launcher"
 -      aria-label="Sandbox launch"
@@ -1213,22 +1216,22 @@ index 780205804..25a247e05 100644
 -    </span>
 +    <>
 +      <span
-+        className="mx-1 inline-flex shrink-0 items-center text-muted-foreground"
++        className={cn('inline-flex shrink-0 items-center text-muted-foreground', className)}
 +        data-session-environment="sandbox"
 +        title="This session uses the sandbox launcher"
 +        aria-label="Sandbox launch"
 +      >
 +        <Box className="size-3" aria-hidden />
 +      </span>
-+      <SandboxDisplayBadge sessions={[sessionId]} />
++      <SandboxDisplayBadge sessions={[sessionId]} className={className} />
 +    </>
    )
  }
 diff --git a/src/renderer/src/components/TerminalContainerBadge.tsx b/src/renderer/src/components/TerminalContainerBadge.tsx
-index da48ec3a0..5485eae76 100644
+index 1f29fabc..b6a668c6 100644
 --- a/src/renderer/src/components/TerminalContainerBadge.tsx
 +++ b/src/renderer/src/components/TerminalContainerBadge.tsx
-@@ -7,6 +7,7 @@ import { parsePaneKey } from '../../../shared/workspace-layout/stable-pane-id'
+@@ -8,6 +8,7 @@ import { parsePaneKey } from '../../../shared/workspace-layout/stable-pane-id'
  import { collectLeafIds } from '../../../shared/workspace-layout/terminal-topology/terminal-pane-layout-tree'
  import type { AppState } from '@/store/types'
  import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
@@ -1236,7 +1239,7 @@ index da48ec3a0..5485eae76 100644
  
  export const TerminalTabContainerContext = createContext<string | null>(null)
  
-@@ -30,6 +31,13 @@ export function paneContainerPty(state: AppState, paneKey: string): string | nul
+@@ -31,6 +32,13 @@ export function paneContainerPty(state: AppState, paneKey: string): string | nul
    return ids.length === 1 ? ids[0]! : null
  }
  
@@ -1248,16 +1251,16 @@ index da48ec3a0..5485eae76 100644
 +}
 +
  export function ContainerBadge({
-   names
- }: {
-@@ -43,20 +51,23 @@ export function ContainerBadge({
+   names,
+   className
+@@ -46,20 +54,23 @@ export function ContainerBadge({
    const label = `${mixed ? 'Mixed environments. ' : ''}Container: ${containers.join(', ')}${names.includes(null) ? '; other panes: environment not reported' : ''}`
    const Icon = mixed ? Layers : Box
    return (
 -    <Tooltip>
 -      <TooltipTrigger asChild>
 -        <span
--          className="inline-flex shrink-0 text-muted-foreground"
+-          className={cn('inline-flex shrink-0 text-muted-foreground', className)}
 -          aria-label={label}
 -          data-terminal-container={mixed ? 'mixed' : containers[0]}
 -        >
@@ -1272,7 +1275,7 @@ index da48ec3a0..5485eae76 100644
 +      <Tooltip>
 +        <TooltipTrigger asChild>
 +          <span
-+            className="inline-flex shrink-0 text-muted-foreground"
++            className={cn('inline-flex shrink-0 text-muted-foreground', className)}
 +            aria-label={label}
 +            data-terminal-container={mixed ? 'mixed' : containers[0]}
 +          >
@@ -1283,15 +1286,15 @@ index da48ec3a0..5485eae76 100644
 +          {label}
 +        </TooltipContent>
 +      </Tooltip>
-+      <SandboxDisplayBadge containers={containers} />
++      <SandboxDisplayBadge containers={containers} className={className} />
 +    </>
    )
  }
  
-@@ -69,14 +80,7 @@ export function PaneContainerBadge({ paneKey }: { paneKey: string }): React.JSX.
- }
- 
- export function TabContainerBadge({ tabId }: { tabId: string }): React.JSX.Element | null {
+@@ -78,14 +89,7 @@ export function TabContainerBadge({
+   tabId: string
+   className?: string
+ }): React.JSX.Element | null {
 -  const ptyIds = useAppStore(
 -    useShallow((state) => {
 -      const layout = state.terminalLayoutsByTabId[tabId]
