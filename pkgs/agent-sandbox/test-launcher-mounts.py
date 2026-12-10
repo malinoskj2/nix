@@ -650,12 +650,38 @@ class LauncherMounts(unittest.TestCase):
         _, volumes = self.launched()
         self.assertEqual(volumes[str(self.tohru)], (str(self.tohru), True))
         self.assertEqual(volumes[str(self.chad)], (str(self.chad), True))
-        self.assertEqual(volumes[str(self.home / ".orca/bots")], (str(self.home / ".orca/bots"), False))
+        bots = self.home / ".orca/bots"
+        self.assertEqual(volumes[str(bots)], (str(bots), True))
+        self.assertEqual(volumes[str(bots / "elma")], (str(bots / "elma"), False))
+        for name in ("tohru", "chad"):
+            project = str(self.home / f".claude/projects/{str(bots / name).replace('/', '-').replace('.', '-')}")
+            self.assertEqual(volumes[project], (project, True))
+        projects = str(self.home / ".claude/projects")
+        self.assertEqual(volumes[projects], (projects, False))
         self.assertNotIn(str(self.nix), self.runner_flags("--root"))
         self.assertEqual(
             self.runner_flags("--deny"),
             [str(self.tohru), str(self.chad), str(self.sandbox_home.parent / "steam-workspaces")],
         )
+
+    def test_bot_home_symlinks_are_not_mounted_writable(self):
+        bots = self.home / ".orca/bots"
+        (bots / "alias").symlink_to(self.tohru)
+        (bots / "outside").symlink_to(self.root)
+        _, volumes = self.launched()
+        self.assertNotIn(str(bots / "alias"), volumes)
+        self.assertNotIn(str(bots / "outside"), volumes)
+        self.assertEqual(volumes[str(self.tohru)], (str(self.tohru), True))
+
+    def test_refuses_a_symlinked_claude_project_for_tohru(self):
+        projects = self.home / ".claude/projects"
+        projects.mkdir(parents=True, exist_ok=True)
+        (projects / "elsewhere").mkdir()
+        (projects / str(self.tohru).replace("/", "-").replace(".", "-")).symlink_to("elsewhere")
+        result = self.launch()
+        self.assertEqual(result.returncode, 2)
+        self.assertIn("is not a plain directory", result.stderr)
+        self.assertFalse((self.log / "create").exists())
 
     def test_refuses_a_symlinked_chad_home(self):
         self.chad.rename(self.home / ".orca/bots/real")
