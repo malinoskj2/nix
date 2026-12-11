@@ -179,7 +179,7 @@ gamemodelist
 id -nG
 getent group gamemode
 journalctl --user -u gamemoded -b --since '10 minutes ago' --no-pager
-systemctl status scx --no-pager
+systemctl status scx_loader --no-pager
 cat /sys/devices/system/cpu/cpufreq/policy*/scaling_governor
 cat /sys/devices/system/cpu/cpufreq/policy*/energy_performance_preference
 vmstat 1 5
