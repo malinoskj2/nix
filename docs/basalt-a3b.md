@@ -244,12 +244,13 @@ it through `socat` and the bridge, and checks the refused routes and headers. Th
 
 | Setting | Linux value |
 | --- | --- |
-| Engine reserve | 6144 MiB |
+| Engine reserve | 2048 MiB |
 
 The Windows reference used a 1024 MiB reserve and reported about 29 GB
 of VRAM use. Those values are reference measurements, not Linux defaults.
-The Linux setting above is a conservative configuration choice until
-real inference measurements are available.
+The earlier 6144 MiB reserve left over 6 GiB of VRAM unused beside a running
+game at long context, while the engine shrank the expert cache and the decode
+hit rate fell.
 
 The engine reserve influences allocation planning. It is not a hard limit.
 Nothing watches the engine's VRAM or stops it when the card fills, so a load

@@ -406,7 +406,7 @@ export async function serverCommand(server: Server, backend: Backend, env: NodeJ
     await writeFile(keyFile, `${key}\n`, { flag: 'wx', mode: 0o600 })
     // On the 32 GiB desktop GPU, leave room for the desktop and long-prompt scratch.
     return ['basalt-server', '--model', join(backend.pack, BASALT_PACK), '--alias', alias, ...listen, '--api-key-file', keyFile,
-      '--max-context', String(context), '--kv', 'fp16', '--vision', 'cpu', '--vram-reserve-mib', '7168', '--reasoning-effort', 'high']
+      '--max-context', String(context), '--kv', 'fp16', '--vision', 'cpu', '--vram-reserve-mib', '2048', '--reasoning-effort', 'high']
   }
   if (backend.mode === 'dense' || backend.mode === 'qwen4') {
     const keyFile = join(directory, `${alias}.key`)

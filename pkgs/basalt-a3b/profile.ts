@@ -16,7 +16,7 @@ export function isAktor(alias: Alias): alias is typeof AKTOR_ALIAS | typeof AKTO
   return alias === AKTOR_ALIAS || alias === AKTOR_RAM_ALIAS
 }
 
-export const RESERVE_MIB = 6144
+export const RESERVE_MIB = 2048
 
 export interface Pack { readonly alias: string; readonly file: string; readonly size: number }
 
