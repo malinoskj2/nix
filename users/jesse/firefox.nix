@@ -129,7 +129,7 @@ in
         "WaveFox.HorizontalTabs.AttachedTabs" = true;
         "toolkit.legacyUserProfileCustomizations.stylesheets" = true;
 
-        # WaveFox 0.9.x targets the Nova UI.
+        # WaveFox targets the Nova UI.
         "browser.nova.enabled" = true;
 
         # Pages get prefers-color-scheme: light while the chrome stays dark.
