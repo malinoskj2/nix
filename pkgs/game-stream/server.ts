@@ -34,6 +34,8 @@ const MAX_LINES_PER_MESSAGE = 64;
 const MAX_SIGNAL_MESSAGE = 64 * 1024;
 const ENCODER_LINGER_MS = 3000;
 const PUBLISH_TIMEOUT_MS = 12_000;
+const NVENC_RETRY_MS = 5 * 60_000;
+const REFUSAL = /^GPU lease refused|gpu-encode: (?:stopped|GPU unavailable)/;
 
 export interface Platform {
   outputs(): Promise<DisplayOutput[]>;
@@ -54,6 +56,8 @@ export interface ServeConfig {
   webrtcPort: number;
   // Everything a viewer started stops this long after the last page leaves.
   idleMs: number;
+  // The next encoder to start asks for NVENC again this long after the scheduler refused it.
+  nvencRetryMs?: number;
   nvenc: boolean;
   tools: {
     mediamtx: string;
@@ -244,6 +248,7 @@ export function serve(config: ServeConfig, platform: Platform): Promise<void> {
   let encoder: EncoderRun | null = null;
   let encoderChange: Promise<void> = Promise.resolve();
   let nvencRefused: string | null = null;
+  let nvencRefusedAt = 0;
   const failedEncoders = new Map<Encoder, string>();
   const viewers = new Set<Viewer>();
   let controller: TextSocket | null = null;
@@ -488,7 +493,10 @@ export function serve(config: ServeConfig, platform: Platform): Promise<void> {
       const wait = /gpu-encode: waiting: (.*)$/.exec(line);
       if (wait) waiting = wait[1];
       const refused = /gpu-encode: (?:GPU unavailable for encoding \((.*)\)|stopped: (.*?);)/.exec(line);
-      if (refused) nvencRefused = waiting ?? refused[1] ?? refused[2];
+      if (refused) {
+        nvencRefused = waiting ?? refused[1] ?? refused[2];
+        nvencRefusedAt = Date.now();
+      }
     });
     child.on("error", (err) => tail.push(err.message));
     child.on("close", (code) => {
@@ -504,6 +512,11 @@ export function serve(config: ServeConfig, platform: Platform): Promise<void> {
   }
 
   async function startEncoder(current: Pipeline, codecs: Codec[][]) {
+    // A retry never jumps the queue: the scheduler still refuses while a request it let through waits or runs.
+    if (nvencRefused && Date.now() - nvencRefusedAt >= (config.nvencRetryMs ?? NVENC_RETRY_MS)) {
+      nvencRefused = null;
+      for (const [choice, why] of failedEncoders) if (REFUSAL.test(why)) failedEncoders.delete(choice);
+    }
     const ladder = encoderLadder(codecs, config.nvenc && nvencRefused === null);
     const notes: string[] = [];
     for (const choice of ladder) {

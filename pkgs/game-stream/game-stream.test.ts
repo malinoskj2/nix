@@ -566,6 +566,7 @@ child.on("exit", (code) => process.exit(code ?? 1));
       candidateIp: "172.22.0.2",
       webrtcPort: 8555,
       idleMs: 400,
+      nvencRetryMs: 1000,
       nvenc: true,
       tools: { mediamtx: fakeMediamtx, ffmpeg: "/nonexistent", bridge: fakeBridge, gpuEncode: fakeGpuEncode, encode: [node, fakeEncode] },
     };
@@ -704,6 +705,27 @@ process.exit(0);
     assert.equal(lines("encoders").at(-1), "libx264 none");
     media.socket.destroy();
     rmSync(refuse);
+    await waitFor(() => status().active === false);
+  });
+
+  test("once the refusal is old, the next encoder to start asks for NVENC again", async () => {
+    const input = await upgrade(`/input?token=${token}`, origin());
+    writeFileSync(refuse, "");
+    const first = await upgrade(`/media?token=${token}`, origin());
+    const seen = messages(first.socket, first.rest);
+    send(first.socket, { type: "hello", codecs: ["av1", "h264"] });
+    await waitFor(() => seen.some((m) => m.type === "stream"), 8000);
+    assert.equal(seen.find((m) => m.type === "stream")!.encoder, "libx264");
+    rmSync(refuse);
+    first.socket.destroy();
+    await waitFor(() => status().encoder === null);
+    const second = await upgrade(`/media?token=${token}`, origin());
+    const later = messages(second.socket, second.rest);
+    send(second.socket, { type: "hello", codecs: ["av1", "h264"] });
+    await waitFor(() => later.some((m) => m.type === "stream"), 8000);
+    assert.equal(later.find((m) => m.type === "stream")!.encoder, "av1_nvenc");
+    second.socket.destroy();
+    input.socket.destroy();
     await waitFor(() => status().active === false);
   });
 
