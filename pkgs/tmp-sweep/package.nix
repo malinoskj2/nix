@@ -7,16 +7,17 @@
   python3,
   rsync,
   runCommand,
+  safe-git,
   writeShellApplication,
   zstd,
 }:
 let
   runtimeInputs = [
     coreutils
-    git
     gnutar
     python3
     rsync
+    safe-git
     zstd
   ];
   app = runCommand "tmp-sweep-app" { } ''
@@ -35,13 +36,22 @@ let
       platforms = lib.platforms.linux;
     };
   };
-  tests = runCommand "tmp-sweep-test" { nativeBuildInputs = runtimeInputs ++ [ nodejs_24 ]; } ''
-    export HOME="$TMPDIR"
-    cp -R ${app}/. .
-    cp ${./tmp-sweep.test.ts} tmp-sweep.test.ts
-    node --test tmp-sweep.test.ts
-    touch "$out"
-  '';
+  tests =
+    runCommand "tmp-sweep-test"
+      {
+        nativeBuildInputs = runtimeInputs ++ [
+          git
+          nodejs_24
+        ];
+        SAFE_GIT_PLANT = safe-git.plant;
+      }
+      ''
+        export HOME="$TMPDIR"
+        cp -R ${app}/. .
+        cp ${./tmp-sweep.test.ts} tmp-sweep.test.ts
+        node --test tmp-sweep.test.ts
+        touch "$out"
+      '';
 in
 package.overrideAttrs (old: {
   passthru = (old.passthru or { }) // {

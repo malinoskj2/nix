@@ -158,6 +158,7 @@
           "game-stream"
           "git-open-branch"
           "git-repo-guard"
+          "safe-git"
           "goose"
           "gpu-scheduler"
           "gpu-watch"

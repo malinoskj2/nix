@@ -89,7 +89,13 @@ identity=$(jq -r '.address.worktree // empty' <<<"$info")
 
 [[ $(jq -r .isMainWorktree <<<"$info") != true ]] || die "$path is a main checkout"
 [[ -d $path ]] || die "$path is missing"
-git -C "$path" rev-parse --is-inside-work-tree >/dev/null 2>&1 || die "$path is not a Git worktree"
+# Sandboxes write worktrees and their main checkouts, so git never runs here with their config.
+repo_id=$(jq -r '.repoId // empty' <<<"$info")
+[[ -n $repo_id ]] || die "Orca names no project for $path"
+repo=$(orca-json repo show --repo "id:$repo_id" --environment local | jq -er '.result.repo.path') ||
+  die "Orca doesn't know the project of $path"
+main=$(safe-git --main "$repo" --main-of "$path") || die "$path is not a worktree of $repo"
+[[ $main != "$(realpath -e -- "$path")" ]] || die "$path is a main checkout"
 case $PWD/ in "$path"/*) die "run this from outside $path; removing it stops its sessions" ;; esac
 original=$path
 
@@ -122,45 +128,41 @@ check_idle() {
 }
 check_idle
 
-common=$(git -C "$path" rev-parse --path-format=absolute --git-common-dir)
-main=$(git -C "$path" worktree list --porcelain | sed -n '1s/^worktree //p')
-[[ -n $main && $common == "$main/.git" ]] || die "can't find the main checkout for $path"
-
 # Rebased or cherry-picked merges leave equivalent patches rather than the same commits.
 merged_into() {
   local ref=$1 status patches merges
-  if git -C "$path" merge-base --is-ancestor HEAD "$ref"; then
+  if safe-git --main "$main" -C "$path" merge-base --is-ancestor HEAD "$ref"; then
     return 0
   else
     status=$?
   fi
   [[ $status == 1 ]] || die "can't compare history in $path with $ref"
-  patches=$(git -C "$path" cherry "$ref" HEAD) || die "can't compare patches in $path with $ref"
-  merges=$(git -C "$path" rev-list --merges -n 1 "$ref..HEAD") || die "can't compare merges in $path with $ref"
+  patches=$(safe-git --main "$main" -C "$path" cherry "$ref" HEAD) || die "can't compare patches in $path with $ref"
+  merges=$(safe-git --main "$main" -C "$path" rev-list --merges -n 1 "$ref..HEAD") || die "can't compare merges in $path with $ref"
   [[ -z $merges && $patches != '+ '* && $patches != *$'\n+ '* ]]
 }
 
 if [[ -z $into && -n $parent_id ]]; then
   if parent_path=$(show "id:$parent_id" | jq -er '.path' 2>/dev/null) &&
-    [[ $(git -C "$parent_path" rev-parse --path-format=absolute --git-common-dir) == "$common" ]] &&
-    parent_head=$(git -C "$parent_path" rev-parse -q --verify 'HEAD^{commit}') &&
+    safe-git --main "$main" --main-of "$parent_path" >/dev/null 2>&1 &&
+    parent_head=$(safe-git --main "$main" -C "$parent_path" rev-parse -q --verify 'HEAD^{commit}') &&
     merged_into "$parent_head"; then
     into=$parent_head
   fi
 fi
 if [[ -z $into ]]; then
-  into=$(git -C "$main" symbolic-ref -q HEAD) || die "main checkout $main has a detached HEAD; pass --into"
+  into=$(safe-git --main "$main" -C "$main" symbolic-ref -q HEAD) || die "main checkout $main has a detached HEAD; pass --into"
 fi
-git -C "$path" rev-parse -q --verify "$into^{commit}" >/dev/null || die "no such ref $into"
-head=$(git -C "$path" rev-parse --verify HEAD) || die "can't read HEAD in $path"
+safe-git --main "$main" -C "$path" rev-parse -q --verify "$into^{commit}" >/dev/null || die "no such ref $into"
+head=$(safe-git --main "$main" -C "$path" rev-parse --verify HEAD) || die "can't read HEAD in $path"
 if ! merged_into "$into"; then
-  die "$path has commits that aren't in $into:"$'\n'"$(git -C "$path" log --oneline -n 20 "$into..HEAD")"
+  die "$path has commits that aren't in $into:"$'\n'"$(safe-git --main "$main" -C "$path" log --oneline -n 20 "$into..HEAD")"
 fi
 check_tracked() {
   local dirty
-  dirty=$(git -C "$path" status --porcelain --untracked-files=no) || die "can't check tracked files in $path"
+  dirty=$(safe-git --main "$main" -C "$path" status --porcelain --untracked-files=no --ignore-submodules=all) || die "can't check tracked files in $path"
   [[ -z $dirty ]] || die "$path has uncommitted changes:"$'\n'"$dirty"
-  [[ $(git -C "$path" rev-parse --verify HEAD) == "$head" ]] || die "HEAD changed in $path; run closeout again"
+  [[ $(safe-git --main "$main" -C "$path" rev-parse --verify HEAD) == "$head" ]] || die "HEAD changed in $path; run closeout again"
 }
 check_tracked
 
@@ -173,7 +175,7 @@ cleanup() {
       if ! mv -T --no-copy --update=none-fail -- "$quarantine/checkout" "$original"; then
         echo "worktree-closeout: couldn't restore $original; the checkout remains at $quarantine/checkout" >&2
         status=1
-      elif git -C "$main" worktree repair -- "$original" >"$scratch/repair.log" 2>&1; then
+      elif safe-git --main "$main" -C "$main" worktree repair -- "$original" >"$scratch/repair.log" 2>&1; then
         # The atomic move restores the files first. Git then fixes the expected stale link.
         sed '/^repair: gitdir incorrect: /d' "$scratch/repair.log" >&2
       else
@@ -203,7 +205,7 @@ trap 'exit 143' TERM
 
 inventory() {
   local stage=$1
-  git -C "$path" ls-files -z --others --exclude-standard | sort -z >"$scratch/$stage.untracked" ||
+  safe-git --main "$main" -C "$path" ls-files -z --others --exclude-standard | sort -z >"$scratch/$stage.untracked" ||
     die "can't list untracked files in $path"
   if [[ -d $path/.tmp || -L $path/.tmp ]]; then
     (cd -- "$path" && find .tmp \( -type f -o -type l \) -print0) | sort -z >"$scratch/$stage.tmp" ||
@@ -242,7 +244,7 @@ find "$path" -name .git -prune -o \( -name node_modules -o -name __pycache__ \) 
   die "can't scan for build outputs in $path"
 while IFS= read -r -d '' dir; do
   build_output "$dir" || continue
-  tracked=$(git -C "$path" --literal-pathspecs ls-files -- "${dir#"$path"/}") || die "can't check tracked files in $dir"
+  tracked=$(safe-git --main "$main" -C "$path" --literal-pathspecs ls-files -- "${dir#"$path"/}") || die "can't check tracked files in $dir"
   [[ -n $tracked ]] || build_dirs+=("$dir")
 done <"$scratch/build-dirs"
 in_build_dir() {
@@ -305,7 +307,7 @@ check_idle
 worktree_birth=$(stat -c %W -- "$path/.git") || worktree_birth=0
 clock_ticks=$(getconf CLK_TCK) || clock_ticks=''
 quarantine=$(mktemp -d -- "$path.closeout.XXXXXXXX")
-git -C "$main" worktree move -- "$path" "$quarantine/checkout" || die "can't quarantine $path"
+safe-git --main "$main" -C "$main" worktree move -- "$path" "$quarantine/checkout" || die "can't quarantine $path"
 path=$quarantine/checkout
 check_processes() {
   node "$WORKTREE_CLOSEOUT_PROC_SCAN" "$path" "$original" "$worktree_birth" "$clock_ticks" "$allow_uninspectable" >>"$scratch/skipped-processes" ||
@@ -326,18 +328,18 @@ done
 
 branch=''
 if [[ -n $delete_branch ]]; then
-  branch=$(git -C "$path" symbolic-ref --quiet HEAD) || [[ $? == 1 ]] || die "can't read branch in $path"
+  branch=$(safe-git --main "$main" -C "$path" symbolic-ref --quiet HEAD) || [[ $? == 1 ]] || die "can't read branch in $path"
 fi
 
 # Orca identifies worktrees by path. Its removal cannot act on this renamed
 # checkout, but Git's registration was updated by worktree move.
-rm_args=(worktree remove)
-((${#untracked[@]})) && rm_args+=(--force)
+# Tracked and untracked files were checked and backed up above; without --force, git would
+# run status inside the checkout.
 check_processes
-git -C "$main" "${rm_args[@]}" -- "$path" ||
+safe-git --main "$main" -C "$main" worktree remove --force -- "$path" ||
   die "Git removal failed and may have partially removed the checkout. The backups in $dest remain."
 [[ ! -e $path && ! -L $path ]] || die "Git reported removal but $path still exists"
-if [[ -n $branch ]] && ! git -C "$main" branch -d -- "${branch#refs/heads/}"; then
+if [[ -n $branch ]] && ! safe-git --main "$main" -C "$main" branch -d -- "${branch#refs/heads/}"; then
   echo "worktree-closeout: removed the worktree and kept branch ${branch#refs/heads/}" >&2
 fi
 echo "removed $original"

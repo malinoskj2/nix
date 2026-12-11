@@ -41,12 +41,12 @@ default_branch() {
     echo "$base"
     return
   fi
-  if ref=$(git -C "$path" symbolic-ref --quiet --short refs/remotes/origin/HEAD 2>/dev/null); then
+  if ref=$(safe-git --main "$path" -C "$path" symbolic-ref --quiet --short refs/remotes/origin/HEAD 2>/dev/null); then
     echo "${ref#origin/}"
     return
   fi
   for ref in main master; do
-    if git -C "$path" show-ref --verify --quiet "refs/heads/$ref"; then
+    if safe-git --main "$path" -C "$path" show-ref --verify --quiet "refs/heads/$ref"; then
       echo "$ref"
       return
     fi
@@ -60,10 +60,15 @@ while IFS=$'\t' read -r id name path base; do
     found=1
     continue
   fi
-  git -C "$path" rev-parse --git-dir >/dev/null 2>&1 || continue
+  # Sandboxes write these checkouts, so git never runs there with their own config.
+  if ! refusal=$(safe-git --main "$path" --main-of "$path" 2>&1 >/dev/null); then
+    printf '%s (%s): not inspected: %s\n' "$name" "$path" "${refusal#safe-git: }"
+    found=1
+    continue
+  fi
   want=$(default_branch "$path" "$base")
-  have=$(git -C "$path" symbolic-ref --quiet --short HEAD 2>/dev/null || echo "detached at $(git -C "$path" rev-parse --short HEAD)")
-  changes=$(git -C "$path" status --porcelain 2>/dev/null)
+  have=$(safe-git --main "$path" -C "$path" symbolic-ref --quiet --short HEAD 2>/dev/null || echo "detached at $(safe-git --main "$path" -C "$path" rev-parse --short HEAD)")
+  changes=$(safe-git --main "$path" -C "$path" status --porcelain --ignore-submodules=all 2>/dev/null)
   problems=()
   if [[ -n $want && $have != "$want" ]]; then
     problems+=("on $have, not $want")
@@ -79,7 +84,7 @@ while IFS=$'\t' read -r id name path base; do
   for problem in "${problems[@]:1}"; do summary+="; $problem"; done
   printf '%s (%s): %s\n' "$name" "$path" "$summary"
 
-  reflog=$(git -C "$path" reflog -1 --date=iso --format='%gd %gs' HEAD 2>/dev/null | sed 's/^HEAD@{\([^}]*\)}/\1/')
+  reflog=$(safe-git --main "$path" -C "$path" reflog -1 --date=iso --format='%gd %gs' HEAD 2>/dev/null | sed 's/^HEAD@{\([^}]*\)}/\1/')
   if [[ -n $reflog ]]; then
     printf '  last git action: %s\n' "$reflog"
   fi

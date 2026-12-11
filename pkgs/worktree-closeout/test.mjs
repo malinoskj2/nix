@@ -10,6 +10,8 @@ import { fileURLToPath } from 'node:url'
 
 const script = resolve(process.argv[2] ?? fileURLToPath(new URL('./worktree-closeout.sh', import.meta.url)))
 const procScan = resolve(process.argv[3] ?? fileURLToPath(new URL('./scan-proc.mjs', import.meta.url)))
+const safeGit = resolve(process.argv[4] ?? fileURLToPath(new URL('../safe-git/safe-git.sh', import.meta.url)))
+const plant = resolve(process.argv[5] ?? fileURLToPath(new URL('../safe-git/plant.sh', import.meta.url)))
 const bash = process.env.TEST_BASH ?? execFileSync('bash', ['-c', 'command -v bash'], { encoding: 'utf8' }).trim()
 const git = execFileSync(bash, ['-c', 'command -v git'], { encoding: 'utf8' }).trim()
 const sha256sum = execFileSync(bash, ['-c', 'command -v sha256sum'], { encoding: 'utf8' }).trim()
@@ -72,12 +74,27 @@ function fixture(t, mode, options = []) {
   gitRun('-C', main, '-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid',
     'commit', '--allow-empty', '-m', 'initial')
   gitRun('-C', main, 'worktree', 'add', '-b', 'fixture', work)
-  writeFileSync(join(work, 'notes.txt'), 'original\n')
+  if (mode !== 'clean') writeFileSync(join(work, 'notes.txt'), 'original\n')
 
   function executable(name, body) {
     writeFileSync(join(bin, name), `#!${bash}\nset -eu\n${body}`, { mode: 0o755 })
   }
-  executable('git', `
+  executable('real-safe-git', `SAFE_GIT_REAL=${git} exec ${bash} -euo pipefail ${safeGit} "$@"\n`)
+  if (mode === 'hostile') {
+    execFileSync(bash, ['-c', 'source "$1"; plant_hostile "$2" "$3" "$4"', '_', plant, main, work, join(dir, 'marker')])
+  }
+  if (mode === 'submodule') {
+    const sub = join(work, 'sub')
+    gitRun('init', '-q', sub)
+    gitRun('-C', sub, '-c', 'user.name=F', '-c', 'user.email=f@f.invalid', 'commit', '-q', '--allow-empty', '-m', 's')
+    const head = execFileSync(git, ['-C', sub, 'rev-parse', 'HEAD'], { encoding: 'utf8' }).trim()
+    execFileSync(bash, ['-c', 'source "$1"; hostile_program "$2" "$3"; hostile_config "$4" "$2"', '_', plant,
+      join(dir, 'run'), join(dir, 'marker'), join(sub, '.git', 'config')])
+    execFileSync(git, ['update-index', '--add', '--cacheinfo', `160000,${head},sub`], {
+      env: { ...process.env, GIT_DIR: join(main, '.git'), GIT_INDEX_FILE: join(main, '.git', 'worktrees', 'work', 'index') },
+    })
+  }
+  executable('safe-git', `
 if [[ " $* " == *" worktree remove "* ]]; then
   printf '%s\\n' "$*" > "$FIXTURE/removal-request"
   [[ ! -e "$FIXTURE/work" ]]
@@ -87,13 +104,15 @@ if [[ "$MODE" == repair-error && " $* " == *" worktree repair "* ]]; then
   exit 1
 fi
 if [[ ( "$MODE" == race || "$MODE" == repair-error ) && " $* " == *" ls-files -z --others "* ]]; then
+  dir='' prev=''
+  for arg; do [[ $prev != -C ]] || dir=$arg; prev=$arg; done
   if [[ -e "$FIXTURE/seen" ]]; then
-    printf 'modified\\n' > "$2/notes.txt"
+    printf 'modified\\n' > "$dir/notes.txt"
   else
     touch "$FIXTURE/seen"
   fi
 fi
-exec "$REAL_GIT" "$@"
+exec "$FIXTURE/bin/real-safe-git" "$@"
 `)
   if (mode.startsWith('unreadable-')) {
     executable('stat', `
@@ -131,7 +150,11 @@ exec "$REAL_SHA256SUM" "$@"
   executable('orca-json', `
 case "$1 $2" in
   'worktree show')
-    jq -n --arg path "$FIXTURE/work" '{result:{worktree:{id:"fixture",path:$path,displayName:"fixture",hostId:"local",address:{worktree:"identity:fixture"}}}}' ;;
+    jq -n --arg path "$FIXTURE/work" '{result:{worktree:{id:"fixture",repoId:"repo",path:$path,displayName:"fixture",hostId:"local",address:{worktree:"identity:fixture"}}}}' ;;
+  'repo show')
+    [[ "$*" == *' --repo id:repo '* ]]
+    mkdir -p "$FIXTURE/other"
+    jq -n --arg path "$FIXTURE/$([[ "$MODE" == other-repo ]] && echo other || echo main)" '{result:{repo:{id:"repo",path:$path}}}' ;;
   'agent list')
     jq -n '{ok:true,result:{truncated:false,hostScope:{hostIds:[],omittedHostIds:["local"]},agents:[]}}' ;;
   'worktree ps')
@@ -163,7 +186,7 @@ esac
   const result = spawnSync(bash, ['-euo', 'pipefail', script, ...options, work], {
     cwd: dir, encoding: 'utf8', timeout: 20_000,
     stdio: fd === undefined ? 'pipe' : ['pipe', 'pipe', 'pipe', fd],
-    env: { ...process.env, ...mockEnv, PATH: `${bin}:${process.env.PATH}`, FIXTURE: dir, REAL_GIT: git,
+    env: { ...process.env, ...mockEnv, PATH: `${bin}:${process.env.PATH}`, FIXTURE: dir,
       REAL_STAT: stat, MODE: mode,
       REAL_SHA256SUM: sha256sum, WORKTREE_CLOSEOUT_PROC_SCAN: procScan },
   })
@@ -281,6 +304,28 @@ test('a local workspace with no attached agents is closed from quarantine using 
   assert.equal(spawnSync(git, ['-C', main, 'show-ref', '--verify', '--quiet', 'refs/heads/fixture']).status, 1)
 })
 
+test('a clean worktree is still removed with --force', (t) => {
+  const { result, work, removal } = fixture(t, 'clean')
+  assert.equal(result.status, 0, result.stderr)
+  assert(!existsSync(work))
+  assert.match(readFileSync(removal, 'utf8'), /worktree remove --force -- .*\.closeout\..*\/checkout/u)
+})
+
+test('a worktree of another project than the one Orca names is refused', (t) => {
+  const { result, work } = fixture(t, 'other-repo')
+  assert.equal(result.status, 1)
+  assert.match(result.stderr, /is not a worktree of .*\/other/u)
+  assert(existsSync(join(work, 'notes.txt')))
+})
+
+test('a worktree that records a submodule is refused and runs nothing', (t) => {
+  const { result, main, work } = fixture(t, 'submodule')
+  assert.notEqual(result.status, 0)
+  assert.match(result.stderr, /records submodules/u)
+  assert(existsSync(join(work, 'notes.txt')))
+  assert.equal(existsSync(join(main, '..', 'marker')), false, 'a planted program ran')
+})
+
 test('finished agent rows do not stop closeout', (t) => {
   for (const mode of ['done', 'settled']) {
     const { result, work, backup } = fixture(t, mode)
@@ -330,4 +375,44 @@ test('the process scan detects a mapping even without a matching cwd or descript
   const result = spawnSync(process.execPath, [procScan, work, join(dir, 'original')], { encoding: 'utf8' })
   assert.equal(result.status, 1)
   assert.match(result.stderr, new RegExp(`PID ${child.pid} \\(mapped bash\\) holds mapping `))
+})
+
+test('a worktree and main checkout that configure programs run none of them', (t) => {
+  const { result, main, work, backup } = fixture(t, 'hostile', ['--delete-branch'])
+  assert.equal(result.status, 0, result.stderr)
+  assert(!existsSync(work))
+  assert.equal(readFileSync(backup, 'utf8'), 'original\n')
+  assert.equal(existsSync(join(main, '..', 'marker')), false, 'a planted program ran')
+  assert.equal(spawnSync(git, ['-C', main, '-c', 'core.fsmonitor=false', 'show-ref', '--verify', '--quiet', 'refs/heads/fixture'],
+    { env: { ...process.env, GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null' } }).status, 1)
+})
+
+test('a worktree pointing at a git directory of its own is refused before git runs', (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'worktree-closeout-rogue-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const main = join(dir, 'main')
+  const work = join(dir, 'work')
+  execFileSync(git, ['init', '-q', '-b', 'main', main])
+  execFileSync(git, ['-C', main, '-c', 'user.name=F', '-c', 'user.email=f@f.invalid', 'commit', '-q', '--allow-empty', '-m', 'i'])
+  execFileSync(git, ['-C', main, 'worktree', 'add', '-q', '-b', 'fixture', work])
+  const marker = join(dir, 'marker')
+  execFileSync(bash, ['-c', 'source "$1"; plant_gitdir "$2" "$3" "$4"', '_', plant, work, join(dir, 'rogue'), marker])
+  const bin = join(dir, 'bin')
+  mkdirSync(bin)
+  writeFileSync(join(bin, 'safe-git'), `#!${bash}\nSAFE_GIT_REAL=${git} exec ${bash} -euo pipefail ${safeGit} "$@"\n`, { mode: 0o755 })
+  writeFileSync(join(bin, 'orca-json'), `#!${bash}
+case "$1 $2" in
+  'worktree show') jq -n --arg path ${JSON.stringify(work)} '{result:{worktree:{id:"fixture",repoId:"repo",path:$path,hostId:"local",address:{worktree:"identity:fixture"}}}}' ;;
+  'repo show') jq -n --arg path ${JSON.stringify(main)} '{result:{repo:{id:"repo",path:$path}}}' ;;
+  *) exit 2 ;;
+esac
+`, { mode: 0o755 })
+  const result = spawnSync(bash, ['-euo', 'pipefail', script, '--skip-idle-check', work], {
+    cwd: dir, encoding: 'utf8', timeout: 20_000,
+    env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, WORKTREE_CLOSEOUT_PROC_SCAN: procScan },
+  })
+  assert.equal(result.status, 1)
+  assert.match(result.stderr, /does not point into a .git\/worktrees directory/u)
+  assert(existsSync(work))
+  assert.equal(existsSync(marker), false, 'a planted program ran')
 })

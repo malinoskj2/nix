@@ -302,3 +302,33 @@ test("rejects bad arguments", () => {
   const r = spawnSync(process.execPath, [path.join(import.meta.dirname, "tmp-sweep.ts"), "--bogus"]);
   assert.equal(r.status, 2);
 });
+
+const PLANT = process.env["SAFE_GIT_PLANT"] ?? new URL("../safe-git/plant.sh", import.meta.url).pathname;
+
+function plant(fn: string, ...args: string[]): void {
+  execFileSync("bash", ["-c", `source "$1"; ${fn} "\${@:2}"`, "_", PLANT, ...args], { stdio: "ignore" });
+}
+
+test("runs nothing a worktree or its main checkout configures", () => {
+  const f = fixture();
+  populate(f);
+  const main = path.join(f.base, "repos", "proj");
+  const marker = path.join(f.base, "marker");
+  plant("plant_hostile", main, f.repo, marker);
+  assert.equal(new Sweeper(options(f)).run(), 0);
+  assert.ok(!fs.existsSync(marker), "a planted program ran");
+  assert.ok(exists(f, "notes/plan.md"), "tracked entry kept");
+  assert.ok(exists(f, "named.png"), "referenced entry kept");
+  assert.ok(!exists(f, "shots"), "stale entry archived");
+  assert.ok(fs.existsSync(path.join(archiveDir(f))), "archived under the main repository's name");
+});
+
+test("keeps everything in a worktree pointing at a git directory of its own", () => {
+  const f = fixture();
+  populate(f);
+  const marker = path.join(f.base, "marker");
+  plant("plant_gitdir", f.repo, path.join(f.base, "rogue"), marker);
+  new Sweeper(options(f)).run();
+  assert.ok(!fs.existsSync(marker), "a planted program ran");
+  for (const kept of ["shots", "fake", "notes/plan.md"]) assert.ok(exists(f, kept), `${kept} kept`);
+});

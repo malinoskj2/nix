@@ -11,6 +11,7 @@
   nodejs-slim,
   orca-json,
   runCommand,
+  safe-git,
   writeShellApplication,
 }:
 
@@ -20,13 +21,13 @@ writeShellApplication {
     coreutils
     diffutils
     findutils
-    git
     glibc.bin
     gnugrep
     gnused
     jq
     nodejs-slim
     orca-json
+    safe-git
   ];
   runtimeEnv.WORKTREE_CLOSEOUT_PROC_SCAN = "${./scan-proc.mjs}";
   text = builtins.readFile ./worktree-closeout.sh;
@@ -47,7 +48,7 @@ writeShellApplication {
         ];
       }
       ''
-        TEST_BASH=${bash}/bin/bash node ${./test.mjs} ${./worktree-closeout.sh} ${./scan-proc.mjs}
+        TEST_BASH=${bash}/bin/bash node ${./test.mjs} ${./worktree-closeout.sh} ${./scan-proc.mjs} ${../safe-git/safe-git.sh} ${safe-git.plant}
         touch "$out"
       '';
   meta.description = "Preserve a merged Orca worktree's .tmp and untracked files, then remove it";

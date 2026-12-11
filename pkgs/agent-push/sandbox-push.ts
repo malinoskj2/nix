@@ -26,8 +26,10 @@ options:
   --repo REPO      owner/name, instead of reading it from the remote
 `;
 
+// Host bots push from checkouts sandboxes write, so git reads only objects and refs there and
+// runs nothing the checkout configures.
 function git(args: readonly string[], options: { readonly allowFailure?: true } = {}) {
-  const result = spawnSync("git", args, { encoding: "utf8", maxBuffer: 8 * 1024 * 1024 });
+  const result = spawnSync("safe-git", ["--bare", "-C", process.cwd(), ...args], { encoding: "utf8", maxBuffer: 8 * 1024 * 1024 });
   if (result.error) throw result.error;
 
   if (!options.allowFailure && result.status !== 0) {
@@ -110,7 +112,10 @@ async function call(request: Record<string, unknown>, bundle?: string): Promise<
 function resolveRepo(repo: string | undefined, remote: string): string {
   if (repo !== undefined && repo.length > 0) return repo;
 
-  const { output: url } = git(["remote", "get-url", remote]);
+  const read = spawnSync("safe-git", ["--get-config", `remote.${remote}.url`, "-C", process.cwd()], { encoding: "utf8" });
+  if (read.error) throw read.error;
+  const url = read.status === 0 ? read.stdout.split("\n")[0] ?? "" : "";
+  if (url === "") throw new Refused(`no URL for remote ${remote}; pass --repo owner/name`);
   const match = GITHUB.exec(url)?.[1];
   if (match === undefined) throw new Refused(`${remote} (${url}) isn't a GitHub repository; pass --repo owner/name`);
   return match;

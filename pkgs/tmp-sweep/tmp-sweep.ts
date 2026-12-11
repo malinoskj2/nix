@@ -328,7 +328,7 @@ function idOf(st: fs.Stats): string {
 }
 
 function trackedUnderTmp(repo: string): string[] | null {
-  const r = spawnSync("git", ["-C", repo, "ls-files", "-z", "--", ".tmp"], { encoding: "utf8" });
+  const r = spawnSync("safe-git", ["-C", repo, "ls-files", "-z", "--", ".tmp"], { encoding: "utf8" });
   if (r.status !== 0) return null;
   return r.stdout
     .split("\0")
@@ -341,7 +341,7 @@ function isTracked(tracked: string[], rel: string): boolean {
 }
 
 function referenced(repo: string, name: string): boolean {
-  const r = spawnSync("git", ["-C", repo, "grep", "-q", "-I", "-F", "-e", `.tmp/${name}`, "--"]);
+  const r = spawnSync("safe-git", ["-C", repo, "grep", "-q", "-I", "-F", "-e", `.tmp/${name}`, "--"]);
   return r.status !== 1;
 }
 
@@ -405,11 +405,9 @@ function helper(args: string[]): { status: number | null; stdout: string; stderr
 }
 
 function mainRepoName(repo: string): string {
-  const r = spawnSync("git", ["-C", repo, "rev-parse", "--path-format=absolute", "--git-common-dir"], {
-    encoding: "utf8",
-  });
-  const common = r.status === 0 ? r.stdout.trim() : "";
-  return common ? path.basename(path.dirname(common)) : path.basename(repo);
+  const r = spawnSync("safe-git", ["--main-of", repo], { encoding: "utf8" });
+  const main = r.status === 0 ? r.stdout.trim() : "";
+  return path.basename(main || repo);
 }
 
 function sha256(file: string): string {
