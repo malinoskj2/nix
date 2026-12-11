@@ -2,7 +2,7 @@
 
 [![Check](https://github.com/malinoskj2/nix/actions/workflows/check.yml/badge.svg)](https://github.com/malinoskj2/nix/actions/workflows/check.yml)
 [![Update](https://github.com/malinoskj2/nix/actions/workflows/update.yml/badge.svg)](https://github.com/malinoskj2/nix/actions/workflows/update.yml)
-[![NixOS 26.05](https://img.shields.io/badge/NixOS-26.05-5277C3?logo=nixos&logoColor=white)](https://nixos.org)
+[![NixOS 26.11](https://img.shields.io/badge/NixOS-26.11-5277C3?logo=nixos&logoColor=white)](https://nixos.org)
 [![Hyprland](https://img.shields.io/badge/Hyprland-Lua-58E1FF?logo=hyprland&logoColor=white)](https://hyprland.org)
 [![Catppuccin](https://img.shields.io/badge/theme-Catppuccin-F5C2E7)](https://catppuccin.com)
 [![License: BSD-2-Clause](https://img.shields.io/badge/license-BSD--2--Clause-blue)](LICENSE)

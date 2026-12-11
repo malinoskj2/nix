@@ -42,7 +42,7 @@ git -C ~/nix push
 ```sh
 brew install --cask vmware-fusion        # or download it from Broadcom
 curl -L -o ~/Downloads/nixos-aarch64.iso \
-  https://channels.nixos.org/nixos-26.05/latest-nixos-minimal-aarch64-linux.iso
+  https://channels.nixos.org/nixos-26.11/latest-nixos-minimal-aarch64-linux.iso
 ```
 
 The ISO must be aarch64; Fusion on Apple silicon doesn't run x86_64 guests.
