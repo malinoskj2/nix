@@ -4,7 +4,8 @@ import type { Duplex } from "node:stream";
 
 const GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
 const MAX_PAYLOAD = 8192;
-const MAX_BUFFERED = 64 * 1024;
+// A slow viewer is dropped rather than queuing video in memory without bound.
+const MAX_OUTGOING = 8 * 1024 * 1024;
 
 export function acceptKey(key: string): string {
   return createHash("sha1").update(key + GUID).digest("base64");
@@ -39,7 +40,7 @@ export class FrameError extends Error {
 }
 
 // Client frames only: masked, unfragmented, small.
-export function decodeFrames(buffer: Buffer): { frames: Frame[]; rest: Buffer } {
+export function decodeFrames(buffer: Buffer, maxPayload = MAX_PAYLOAD): { frames: Frame[]; rest: Buffer } {
   const frames: Frame[] = [];
   let buf = buffer;
   while (buf.length >= 2) {
@@ -56,11 +57,11 @@ export function decodeFrames(buffer: Buffer): { frames: Frame[]; rest: Buffer } 
     } else if (len === 127) {
       if (buf.length < 10) break;
       const big = buf.readBigUInt64BE(2);
-      if (big > BigInt(MAX_PAYLOAD)) throw new FrameError(1009, "frame too large");
+      if (big > BigInt(maxPayload)) throw new FrameError(1009, "frame too large");
       len = Number(big);
       off = 10;
     }
-    if (len > MAX_PAYLOAD) throw new FrameError(1009, "frame too large");
+    if (len > maxPayload) throw new FrameError(1009, "frame too large");
     if (buf.length < off + 4 + len) break;
     const mask = buf.subarray(off, off + 4);
     const payload = Buffer.allocUnsafe(len);
@@ -68,12 +69,13 @@ export function decodeFrames(buffer: Buffer): { frames: Frame[]; rest: Buffer } 
     frames.push({ opcode, payload });
     buf = buf.subarray(off + 4 + len);
   }
-  if (buf.length > MAX_BUFFERED) throw new FrameError(1009, "frame too large");
+  if (buf.length > maxPayload + 14) throw new FrameError(1009, "frame too large");
   return { frames, rest: buf };
 }
 
 export interface TextSocket {
   send(text: string): void;
+  sendBinary(data: Buffer): void;
   close(code?: number, reason?: string): void;
   readonly closed: boolean;
 }
@@ -83,6 +85,7 @@ export function acceptTextSocket(
   socket: Duplex,
   head: Buffer,
   handlers: { onText(text: string): void; onClose(): void },
+  maxPayload = MAX_PAYLOAD,
 ): TextSocket | null {
   const key = req.headers["sec-websocket-key"];
   if (typeof key !== "string" || req.headers["sec-websocket-version"] !== "13") {
@@ -96,7 +99,7 @@ export function acceptTextSocket(
   if ("setNoDelay" in socket && typeof socket.setNoDelay === "function") socket.setNoDelay(true);
 
   let closed = false;
-  let pending = Buffer.from(head);
+  let pending: Buffer = Buffer.from(head);
   let lastSeen = Date.now();
 
   const finish = () => {
@@ -129,7 +132,7 @@ export function acceptTextSocket(
     pending = pending.length ? Buffer.concat([pending, chunk]) : chunk;
     let frames: Frame[];
     try {
-      ({ frames, rest: pending } = decodeFrames(pending));
+      ({ frames, rest: pending } = decodeFrames(pending, maxPayload));
     } catch (err) {
       close(err instanceof FrameError ? err.code : 1002, "protocol error");
       return;
@@ -160,6 +163,14 @@ export function acceptTextSocket(
   return {
     send(text) {
       if (!closed) socket.write(encodeFrame(0x1, Buffer.from(text)));
+    },
+    sendBinary(data) {
+      if (closed) return;
+      if (socket.writableLength > MAX_OUTGOING) {
+        close(1008, "too slow");
+        return;
+      }
+      socket.write(encodeFrame(0x2, data));
     },
     close,
     get closed() {

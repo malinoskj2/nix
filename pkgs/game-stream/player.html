@@ -4,6 +4,7 @@
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1" />
 <title>Game Stream</title>
+<link rel="icon" href="data:," />
 <style>
   :root {
     --bg: #07090d;
@@ -58,6 +59,12 @@
   label.sens { display: inline-flex; align-items: center; gap: 5px; color: var(--muted); }
   input[type="range"] { width: 72px; accent-color: var(--accent); }
   #stats { color: var(--muted); font-variant-numeric: tabular-nums; min-width: 105px; }
+  #notice {
+    position: fixed; top: 50%; left: 50%; transform: translate(-50%, -50%); z-index: 18;
+    max-width: min(460px, calc(100% - 32px)); padding: 14px 18px; border-radius: 12px;
+    background: var(--bar); border: 1px solid var(--border); font-size: 14px; line-height: 1.45;
+    text-align: center; pointer-events: none;
+  }
   #hudTrigger { position: fixed; top: 0; left: 50%; transform: translateX(-50%); width: 240px; height: 14px; z-index: 19; }
   [hidden] { display: none !important; }
 </style>
@@ -87,6 +94,7 @@
     <span id="stats">--</span>
   </div>
   <div id="toast" class="pill"></div>
+  <div id="notice" hidden></div>
 
 <script>
 (() => {
@@ -95,7 +103,7 @@
   const lockBtn = $('lockBtn'), cursorBtn = $('cursorBtn'), unlockHint = $('unlockHint');
   const audioBtn = $('audioBtn'), transportSel = $('transportSel'), resSel = $('resSel');
   const sensRange = $('sensRange'), sensVal = $('sensVal'), fsBtn = $('fsBtn');
-  const reconnectBtn = $('reconnectBtn'), statsEl = $('stats'), toastEl = $('toast');
+  const reconnectBtn = $('reconnectBtn'), statsEl = $('stats'), toastEl = $('toast'), notice = $('notice');
 
   const token = decodeURIComponent(location.hash.replace(/^#/, ''));
   const wsBase = `${location.protocol === 'https:' ? 'wss:' : 'ws:'}//${location.host}`;
@@ -124,7 +132,7 @@
 
   if (!token) {
     setStatus('err', 'Missing access key');
-    unlockHint.textContent = 'Open the full URL printed by game-stream start; it ends with #<key>.';
+    unlockHint.textContent = 'Open the stream from Orca\'s Open game stream, or the full URL game-stream start printed; it ends with #<key>.';
     return;
   }
 
@@ -141,13 +149,14 @@
       if (typeof ev.data !== 'string') return;
       let msg;
       try { msg = JSON.parse(ev.data); } catch { return; }
-      if (msg.type === 'hello') applyHello(msg);
+      if (msg.type === 'hello') { applyHello(msg); showGameState(msg); }
       else if (msg.type === 'resized') setTimeout(connectMedia, 300);
       else if (msg.type === 'error') toast(msg.value, 4000);
     };
     ws.onclose = (ev) => {
       if (inputWs !== ws) return;
       inputWs = null;
+      if (ev.code === 4001) { showStopped(); return; }
       if (ev.code === 4000) {
         replaced = true;
         if (isLocked()) document.exitPointerLock();
@@ -382,32 +391,81 @@
   transportSel.addEventListener('change', () => connectMedia());
 
   // ---- Media: WebRTC, falling back to MSE over the WebSocket ----
-  let mediaWs = null, pc = null, statsTimer = null, fallbackTimer = null, activeMode = 'none';
+  let mediaWs = null, pc = null, statsTimer = null, fallbackTimer = null, retryTimer = null;
+  let activeMode = 'none', streamInfo = null, stopped = false;
+
+  const SIZE = { width: 1920, height: 1080, bitrate: 12e6, framerate: 60 };
+  async function efficient(type, contentType) {
+    try {
+      const info = await navigator.mediaCapabilities.decodingInfo({ type, video: { contentType, ...SIZE } });
+      return info.supported ? info.powerEfficient : null;
+    } catch { return null; }
+  }
+  // AV1 unless only H.264 decodes on this device's GPU; the server picks the encoder from this.
+  async function wantedCodecs(mode) {
+    let av1 = false, h264 = true;
+    if (mode === 'webrtc') {
+      const caps = (window.RTCRtpReceiver && RTCRtpReceiver.getCapabilities && RTCRtpReceiver.getCapabilities('video')) || { codecs: [] };
+      av1 = caps.codecs.some((c) => c.mimeType.toLowerCase() === 'video/av1');
+      h264 = caps.codecs.some((c) => c.mimeType.toLowerCase() === 'video/h264');
+      if (av1 && h264 && (await efficient('webrtc', 'video/AV1')) === false && (await efficient('webrtc', 'video/H264')) === true) av1 = false;
+    } else {
+      const MS = window.MediaSource || window.ManagedMediaSource;
+      av1 = !!MS && MS.isTypeSupported('video/mp4; codecs="av01.0.13M.08"');
+      if (av1 && (await efficient('media-source', 'video/mp4; codecs="av01.0.13M.08"')) === false &&
+          (await efficient('media-source', 'video/mp4; codecs="avc1.640033"')) === true) av1 = false;
+    }
+    return [...(av1 ? ['av1'] : []), ...(h264 ? ['h264'] : [])];
+  }
 
   function cleanupMedia() {
     clearInterval(statsTimer);
     statsTimer = null;
     clearTimeout(fallbackTimer);
     fallbackTimer = null;
+    clearTimeout(retryTimer);
+    retryTimer = null;
     if (mediaWs) { mediaWs.onclose = null; try { mediaWs.close(); } catch {} mediaWs = null; }
     if (pc) { try { pc.close(); } catch {} pc = null; }
     video.srcObject = null;
     video.removeAttribute('src');
     activeMode = 'none';
+    streamInfo = null;
+  }
+
+  // One WebSocket per viewing: capabilities go up, the chosen encoder comes back, then either
+  // the WebRTC offer and answer or MSE fragments. Closing it ends the viewing.
+  function openMedia(mode, onStream, onMessage, onBinary) {
+    const ws = new WebSocket(wsUrl('/media'));
+    ws.binaryType = 'arraybuffer';
+    mediaWs = ws;
+    ws.onopen = async () => ws.send(JSON.stringify({ type: 'hello', codecs: await wantedCodecs(mode) }));
+    ws.onmessage = (ev) => {
+      if (mediaWs !== ws) return;
+      if (typeof ev.data !== 'string') { onBinary && onBinary(ev.data); return; }
+      let msg;
+      try { msg = JSON.parse(ev.data); } catch { return; }
+      if (msg.type === 'stream') { streamInfo = msg; showGameState(msg); onStream(msg); }
+      else if (msg.type === 'state') showGameState(msg);
+      else if (msg.type === 'reconnect') { toast(`Reconnecting: ${msg.reason}`); setTimeout(connectMedia, 300); }
+      else if (msg.type === 'error') setStatus('err', 'Stream error: ' + msg.value);
+      else onMessage && onMessage(msg);
+    };
+    ws.onclose = (ev) => {
+      if (mediaWs !== ws) return;
+      mediaWs = null;
+      if (ev.code === 4001) { showStopped(); return; }
+      setStatus('warn', 'Stream closed; retrying…');
+      retryTimer = setTimeout(connectMedia, 2000);
+    };
+    return ws;
   }
 
   function startWebRTC(allowFallback) {
     cleanupMedia();
     activeMode = 'webrtc';
-    setStatus('warn', 'WebRTC connecting…');
+    setStatus('warn', 'Starting the stream…');
     let connected = false;
-    fallbackTimer = allowFallback ? setTimeout(() => {
-      if (!connected && activeMode === 'webrtc') {
-        toast('WebRTC unreachable from here; streaming over WebSocket instead');
-        startMSE();
-      }
-    }, 4500) : null;
-
     const peer = new RTCPeerConnection({ iceServers: [] });
     pc = peer;
     const stream = new MediaStream();
@@ -429,35 +487,40 @@
         startWebRTCStats();
       } else if (peer.connectionState === 'failed' || peer.connectionState === 'disconnected') {
         if (allowFallback && !connected) { clearTimeout(fallbackTimer); startMSE(); }
-        else setStatus('err', `WebRTC ${peer.connectionState}`);
+        else { setStatus('err', `WebRTC ${peer.connectionState}; retrying…`); retryTimer = setTimeout(connectMedia, 2000); }
       }
     };
     peer.addTransceiver('video', { direction: 'recvonly' });
     peer.addTransceiver('audio', { direction: 'recvonly' });
 
-    const ws = new WebSocket(wsUrl('/media'));
-    mediaWs = ws;
-    ws.onopen = async () => {
+    const ws = openMedia('webrtc', async () => {
+      setStatus('warn', 'WebRTC connecting…');
       const offer = await peer.createOffer();
       await peer.setLocalDescription(offer);
-      ws.send(JSON.stringify({ type: 'webrtc/offer', value: offer.sdp }));
-    };
-    peer.onicecandidate = (ev) => {
-      if (ws.readyState === WebSocket.OPEN) {
-        ws.send(JSON.stringify({ type: 'webrtc/candidate', value: ev.candidate ? ev.candidate.candidate : '' }));
-      }
-    };
-    ws.onmessage = async (ev) => {
-      if (typeof ev.data !== 'string' || pc !== peer) return;
-      const msg = JSON.parse(ev.data);
-      if (msg.type === 'webrtc/answer') await peer.setRemoteDescription({ type: 'answer', sdp: msg.value });
-      else if (msg.type === 'webrtc/candidate' && msg.value) await peer.addIceCandidate({ candidate: msg.value, sdpMid: '0' }).catch(() => {});
-      else if (msg.type === 'error') setStatus('err', 'Stream error: ' + msg.value);
-    };
-    ws.onerror = () => {
-      if (allowFallback && !connected) { clearTimeout(fallbackTimer); startMSE(); }
-      else if (!connected) setStatus('err', 'Stream refused; is game-stream still running?');
-    };
+      ws.send(JSON.stringify({ type: 'webrtc/offer', sdp: offer.sdp }));
+      fallbackTimer = allowFallback ? setTimeout(() => {
+        if (!connected && activeMode === 'webrtc') {
+          toast('WebRTC unreachable from here; streaming over WebSocket instead');
+          startMSE();
+        }
+      }, 6000) : null;
+    }, async (msg) => {
+      if (msg.type === 'webrtc/answer' && pc === peer) await peer.setRemoteDescription({ type: 'answer', sdp: msg.sdp });
+    });
+  }
+
+  const CODEC_NAMES = { 'video/av1': 'AV1', 'video/h264': 'H.264', 'video/vp8': 'VP8', 'video/vp9': 'VP9', 'video/h265': 'H.265' };
+  // Chrome names the decoder only to pages that capture a camera or microphone; otherwise
+  // Media Capabilities says whether this codec decodes power-efficiently, which means on the GPU.
+  const efficiencyCache = {};
+  function decoderLabel(impl, powerEfficient, mime) {
+    if (impl) return `${impl}${powerEfficient === true ? ' (GPU)' : powerEfficient === false ? ' (CPU)' : ''}`;
+    if (!(mime in efficiencyCache)) {
+      efficiencyCache[mime] = undefined;
+      efficient('webrtc', mime).then((v) => { efficiencyCache[mime] = v; });
+    }
+    const guess = efficiencyCache[mime];
+    return guess === true ? 'GPU decode' : guess === false ? 'CPU decode' : 'decoder ?';
   }
 
   function startWebRTCStats() {
@@ -467,21 +530,30 @@
       if (!pc) return;
       try {
         const stats = await pc.getStats();
-        let fps = 0, rttMs = null;
+        let fps = 0, rttMs = null, inbound = null;
         stats.forEach((s) => {
-          if (s.type === 'inbound-rtp' && s.kind === 'video') {
-            if (typeof s.framesPerSecond === 'number') fps = Math.round(s.framesPerSecond);
-            else if (typeof s.framesDecoded === 'number') {
-              const now = performance.now();
-              fps = Math.round((s.framesDecoded - lastFrames) * 1000 / Math.max(1, now - lastTs));
-              lastFrames = s.framesDecoded; lastTs = now;
-            }
-          }
+          if (s.type === 'inbound-rtp' && s.kind === 'video') inbound = s;
           if (s.type === 'candidate-pair' && s.state === 'succeeded' && typeof s.currentRoundTripTime === 'number') {
             rttMs = Math.round(s.currentRoundTripTime * 1000);
           }
         });
-        statsEl.textContent = `${video.videoWidth}×${video.videoHeight} · ${fps}fps` + (rttMs !== null ? ` · ${rttMs}ms` : '');
+        if (!inbound) return;
+        if (typeof inbound.framesPerSecond === 'number') fps = Math.round(inbound.framesPerSecond);
+        else if (typeof inbound.framesDecoded === 'number') {
+          const now = performance.now();
+          fps = Math.round((inbound.framesDecoded - lastFrames) * 1000 / Math.max(1, now - lastTs));
+          lastFrames = inbound.framesDecoded; lastTs = now;
+        }
+        const codec = inbound.codecId && stats.get(inbound.codecId);
+        const name = codec ? (CODEC_NAMES[codec.mimeType.toLowerCase()] || codec.mimeType) : '?';
+        statsEl.textContent = [
+          `${name} ${streamInfo ? streamInfo.encoder : ''}`.trim(),
+          decoderLabel(inbound.decoderImplementation, inbound.powerEfficientDecoder, codec ? codec.mimeType : ''),
+          `${video.videoWidth}×${video.videoHeight}`,
+          `${fps}fps`,
+          ...(rttMs !== null ? [`${rttMs}ms`] : []),
+        ].join(' · ');
+        statsEl.title = streamInfo && streamInfo.note ? `Encoder fallback: ${streamInfo.note}` : '';
       } catch {}
     }, 1000);
   }
@@ -489,62 +561,74 @@
   function startMSE() {
     cleanupMedia();
     activeMode = 'mse';
-    setStatus('warn', 'MSE connecting…');
+    setStatus('warn', 'Starting the stream…');
     const MS = window.MediaSource || window.ManagedMediaSource;
     if (!MS) { setStatus('err', 'This browser has no MSE'); return; }
     const mediaSource = new MS();
     video.src = URL.createObjectURL(mediaSource);
     mediaSource.addEventListener('sourceopen', () => {
-      const ws = new WebSocket(wsUrl('/media'));
-      ws.binaryType = 'arraybuffer';
-      mediaWs = ws;
       let sb = null;
       const queue = [];
       const pump = () => {
         if (!sb || sb.updating || queue.length === 0) return;
         try { sb.appendBuffer(queue.shift()); } catch { queue.length = 0; }
       };
-      ws.onopen = () => {
-        const codecs = ['avc1.42E01E', 'avc1.640029', 'mp4a.40.2', 'opus']
-          .filter((c) => MS.isTypeSupported(`video/mp4; codecs="${c}"`) || MS.isTypeSupported(`audio/mp4; codecs="${c}"`))
-          .join(',');
-        ws.send(JSON.stringify({ type: 'mse', value: codecs }));
-      };
-      ws.onmessage = (ev) => {
-        if (typeof ev.data === 'string') {
-          const msg = JSON.parse(ev.data);
-          if (msg.type === 'mse') {
-            sb = mediaSource.addSourceBuffer(msg.value);
-            sb.mode = 'segments';
-            sb.addEventListener('updateend', () => {
-              if (video.buffered.length > 0) {
-                const end = video.buffered.end(video.buffered.length - 1);
-                if (end - video.currentTime > 0.25) video.currentTime = end - 0.05;
-              }
-              pump();
-            });
-            setStatus('ok', 'MSE live');
-            video.play().catch(() => {});
-          } else if (msg.type === 'error') {
-            setStatus('err', 'Stream error: ' + msg.value);
-          }
-        } else {
-          if (queue.length > 20) queue.shift();
-          queue.push(new Uint8Array(ev.data));
-          pump();
+      const ws = openMedia('mse', (msg) => {
+        try {
+          sb = mediaSource.addSourceBuffer(msg.mime);
+        } catch {
+          setStatus('err', `This browser can't play ${msg.mime}`);
+          return;
         }
-      };
+        sb.mode = 'segments';
+        sb.addEventListener('updateend', () => {
+          if (video.buffered.length > 0) {
+            const end = video.buffered.end(video.buffered.length - 1);
+            if (end - video.currentTime > 0.25) video.currentTime = end - 0.05;
+          }
+          pump();
+        });
+        ws.send(JSON.stringify({ type: 'mse' }));
+        setStatus('ok', 'MSE live');
+        video.play().catch(() => {});
+      }, null, (data) => {
+        if (queue.length > 120) queue.shift();
+        queue.push(new Uint8Array(data));
+        pump();
+      });
       statsTimer = setInterval(() => {
         const q = video.getVideoPlaybackQuality ? video.getVideoPlaybackQuality() : null;
-        statsEl.textContent = `${video.videoWidth}×${video.videoHeight} · MSE` + (q ? ` · drop ${q.droppedVideoFrames}` : '');
+        const codec = streamInfo ? `${streamInfo.codec === 'av1' ? 'AV1' : 'H.264'} ${streamInfo.encoder}` : '?';
+        statsEl.textContent = `${codec} · MSE · ${video.videoWidth}×${video.videoHeight}` + (q ? ` · drop ${q.droppedVideoFrames}` : '');
       }, 1000);
     });
   }
 
   function connectMedia() {
+    if (stopped) return;
     const mode = transportSel.value;
     if (mode === 'mse') startMSE();
     else startWebRTC(mode === 'auto');
+  }
+
+  // ---- What is on screen ----
+  function showGameState(msg) {
+    if (typeof msg.announced !== 'boolean') return;
+    if (msg.announced) { notice.hidden = true; return; }
+    notice.textContent = msg.windows === 0
+      ? 'No game is running in this sandbox, and its desktop is empty. When the agent starts a game it shows up here.'
+      : 'No game is running in this sandbox; this is its desktop. When the agent starts a game it shows up here.';
+    notice.hidden = false;
+  }
+  function showStopped() {
+    stopped = true;
+    cleanupMedia();
+    if (inputWs) { inputWs.onclose = null; try { inputWs.close(); } catch {} inputWs = null; }
+    clearTimeout(inputRetry);
+    if (isLocked()) document.exitPointerLock();
+    setStatus('err', 'Stream stopped');
+    notice.textContent = 'The agent stopped this stream, and this link no longer works. Open game stream from the sandbox tab in Orca to watch again.';
+    notice.hidden = false;
   }
 
   connectInput();

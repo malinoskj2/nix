@@ -1,9 +1,9 @@
 {
   esbuild,
   ffmpeg,
-  go2rtc,
   lib,
   libxkbcommon,
+  mediamtx,
   nodejs-slim,
   pkg-config,
   runCommand,
@@ -48,7 +48,7 @@ in
 writeShellApplication {
   name = "game-stream";
   runtimeEnv = {
-    GAME_STREAM_GO2RTC = lib.getExe go2rtc;
+    GAME_STREAM_MEDIAMTX = lib.getExe mediamtx;
     GAME_STREAM_WF_RECORDER = lib.getExe wf-recorder;
     GAME_STREAM_FFMPEG = lib.getExe ffmpeg;
     GAME_STREAM_BRIDGE = "${bridge}/bin/wl-input-bridge";
@@ -67,7 +67,7 @@ writeShellApplication {
     '';
   };
   meta = {
-    description = "Stream a sandbox's Wayland output and audio to a browser over WebRTC, with pointer-locked input";
+    description = "Serve a sandbox's Wayland output and audio to a browser over WebRTC on demand, encoded with NVENC AV1 where it can, with pointer-locked input";
     platforms = lib.platforms.linux;
   };
 }

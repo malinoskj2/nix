@@ -692,8 +692,9 @@ sandbox's display in an Orca browser tab of the workspace through noVNC. The
 display is read-write: the pointer and keyboard reach the sandbox. Below it,
 **Open game stream** opens the sandbox's
 [`game-stream`](../users/jesse/claude/skills/game-stream/SKILL.md) owner URL
-in a browser tab while a stream runs, and reads **Game stream not running**
-otherwise. Agents start the stream with every game they launch.
+in a browser tab. Every sandbox serves that page on preview port 8084 from
+startup and starts the capture and encoder only when the page is opened with
+its key; agents announce each game they launch with `game-stream start`.
 
 Terminals are matched by their container report. A Native Chat is matched by
 its provider process: the launcher's ancestors include the process Orca
@@ -717,17 +718,17 @@ How it works:
 - **Open display** starts a server in Orca's main process on `127.0.0.1` with
   a random port. It serves noVNC from the Nix store (`ORCA_NOVNC_DIR`) and
   bridges a WebSocket to the sandbox's `vnc.sock`.
-- `game-stream start` writes `{port, token}` to `display/game-stream.json`
-  once the stream serves, and `game-stream stop` removes it. The launcher
+- The sandbox's game-stream listener writes `{port, token}` to
+  `display/game-stream.json` when it starts, and again with a new key on every
+  `game-stream stop`. Each scan reads it for serving displays. The launcher
   writes `preview-origins` beside `instance`, outside `display/`: each preview
   port with the host address `AGENT_PREVIEW_URL_<port>` names. **Open game
   stream** builds `<origin>/#<token>` from the two. Each scan, and each click,
   first asks `<origin>/game-stream-id` for the stream's id, the SHA-256 of
   `game-stream:<token>`, and counts the stream as running only when the answer
-  matches, so a stream that died without `stop`, another server on its port or
-  a stream restarted with a new key reads **Game stream not running**. Probes
-  run in parallel and each gives up after 1.5 seconds however slowly the
-  server answers.
+  matches, so a listener that died, another server on its port or a key
+  replaced by `stop` reads **Game stream not running**. Probes run in parallel
+  and each gives up after 1.5 seconds however slowly the server answers.
 
 Security model:
 

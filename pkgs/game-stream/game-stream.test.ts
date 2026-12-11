@@ -1,24 +1,31 @@
 import assert from "node:assert/strict";
 import { spawn, type ChildProcess } from "node:child_process";
-import { createHash, randomBytes } from "node:crypto";
+import { randomBytes } from "node:crypto";
 import { once } from "node:events";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import http from "node:http";
 import net from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, before, describe, test } from "node:test";
 import { setTimeout as sleep } from "node:timers/promises";
 import {
-  go2rtcConfig,
+  captureArgs,
+  encoderLadder,
   isPrivateIpv4,
+  mediaServerConfig,
+  mseMime,
   originAllowed,
+  parseListenArgs,
   parseStartArgs,
   pickOutput,
-  previewPorts,
+  publishArgs,
+  streamId,
   tokenMatches,
   UsageError,
   type DisplayOutput,
 } from "./config.ts";
+import { parseEncodeInputs } from "./encode.ts";
 import { parseInputLine } from "./input.ts";
 import { acquireLock, LockHeld } from "./lock.ts";
 import { publishStream, unpublishStream } from "./orca.ts";
@@ -96,61 +103,98 @@ describe("websocket frames", () => {
 });
 
 describe("config", () => {
-  const inputs = {
-    socket: "/run/x/go2rtc.sock",
-    rtspPort: 40000,
-    candidateIp: "172.22.0.2",
-    webrtcPort: 8555,
+  const media = { rtspPort: 40000, whepPort: 40001, candidateIp: "172.22.0.2", webrtcPort: 8555, user: "u1", pass: "p1" };
+
+  test("the media server starts nothing, keeps its API off and its listeners private", () => {
+    const config = JSON.parse(mediaServerConfig(media));
+    for (const off of ["api", "metrics", "pprof", "playback", "rtmp", "hls", "srt"]) assert.equal(config[off], false, off);
+    assert.ok(!JSON.stringify(config).includes("runOn"));
+    assert.equal(config.rtspAddress, "127.0.0.1:40000");
+    assert.deepEqual(config.rtspTransports, ["tcp"]);
+    assert.equal(config.webrtcAddress, "127.0.0.1:40001");
+    assert.equal(config.webrtcLocalUDPAddress, "172.22.0.2:8555");
+    assert.equal(config.webrtcLocalTCPAddress, "172.22.0.2:8555");
+    assert.equal(config.webrtcIPsFromInterfaces, false);
+    assert.deepEqual(config.webrtcAdditionalHosts, ["172.22.0.2"]);
+    assert.deepEqual(config.webrtcICEServers2, []);
+    assert.deepEqual(config.authInternalUsers, [
+      {
+        user: "u1",
+        pass: "p1",
+        ips: ["127.0.0.1/32"],
+        permissions: [
+          { action: "publish", path: "game" },
+          { action: "read", path: "game" },
+        ],
+      },
+    ]);
+    assert.deepEqual(Object.keys(config.paths), ["game"]);
+  });
+
+  test("the ladder offers AV1 only when every viewer decodes it, and NVENC only with a GPU", () => {
+    assert.deepEqual(encoderLadder([["av1", "h264"]], true), ["av1_nvenc", "h264_nvenc", "libx264"]);
+    assert.deepEqual(encoderLadder([["av1", "h264"], ["h264"]], true), ["h264_nvenc", "libx264"]);
+    assert.deepEqual(encoderLadder([["av1", "h264"]], false), ["libx264"]);
+  });
+
+  const encodeInputs = {
     output: "HEADLESS-1",
     fps: 60,
     audio: "sandbox-speaker.monitor" as string | false,
+    rtspUrl: "rtsp://u1:p1@127.0.0.1:40000/game",
     wfRecorder: "/nix/store/w/bin/wf-recorder",
     ffmpeg: "/nix/store/f/bin/ffmpeg",
   };
 
-  test("go2rtc keeps its API off TCP and exec to the recorders", () => {
-    const config = JSON.parse(go2rtcConfig(inputs));
-    assert.equal(config.api.listen, "");
-    assert.equal(config.api.unix_listen, "/run/x/go2rtc.sock");
-    assert.equal(config.api.origin, undefined);
-    assert.deepEqual(config.api.allow_paths, ["/api/ws", "/api/streams"]);
-    assert.deepEqual(config.app.modules, ["api", "ws", "webrtc", "mp4", "exec", "rtsp"]);
-    assert.equal(config.srtp.listen, "");
-    assert.equal(config.rtsp.listen, "127.0.0.1:40000");
-    assert.equal(config.webrtc.listen, "172.22.0.2:8555");
-    assert.deepEqual(config.webrtc.candidates, ["172.22.0.2:8555"]);
-    assert.deepEqual(config.webrtc.ice_servers, []);
-    assert.deepEqual(config.exec.allow_paths, [inputs.wfRecorder, inputs.ffmpeg]);
-    assert.equal(config.streams.game.length, 2);
-    assert.match(config.streams.game[0], /^exec:\/nix\/store\/w\/bin\/wf-recorder -y -o HEADLESS-1 -D -r 60 /);
-    assert.match(config.streams.game[1], /-i sandbox-speaker\.monitor .* -f rtsp \{output\}$/);
+  test("every encoder is low-delay with no B-frames and a keyframe each second", () => {
+    for (const encoder of ["av1_nvenc", "h264_nvenc", "libx264"] as const) {
+      const args = captureArgs({ ...encodeInputs, encoder }).join(" ");
+      assert.match(args, new RegExp(`-c ${encoder} `));
+      assert.match(args, / -p bf=0/);
+      assert.match(args, / -p g=60 /);
+      assert.match(args, /-o HEADLESS-1 -D -r 60 /);
+      assert.match(args, /--audio=sandbox-speaker\.monitor -C libopus/);
+      assert.match(args, /-m nut -f pipe:1$/);
+      if (encoder !== "libx264") assert.match(args, /-x bgr0 .*tune=ull.*zerolatency=1/);
+      else assert.match(args, /-x yuv420p .*tune=zerolatency/);
+    }
+    assert.ok(!captureArgs({ ...encodeInputs, encoder: "libx264", audio: false }).some((a) => a.startsWith("--audio")));
+    const publish = publishArgs({ ...encodeInputs, encoder: "av1_nvenc" });
+    assert.deepEqual(publish.slice(publish.indexOf("-c")), ["-c", "copy", "-strict", "experimental", "-f", "rtsp", "-rtsp_transport", "tcp", "-pkt_size", "1200", "rtsp://u1:p1@127.0.0.1:40000/game"]);
   });
 
-  test("no audio leaves only the video source", () => {
-    const config = JSON.parse(go2rtcConfig({ ...inputs, audio: false }));
-    assert.equal(config.streams.game.length, 1);
-    assert.equal(config.rtsp.listen, "");
-    assert.ok(!config.app.modules.includes("rtsp"));
-    assert.deepEqual(config.exec.allow_paths, [inputs.wfRecorder]);
+  test("the encoder refuses anything but its own inputs", () => {
+    const good = { ...encodeInputs, encoder: "av1_nvenc" };
+    assert.equal(parseEncodeInputs(JSON.stringify(good)).encoder, "av1_nvenc");
+    for (const bad of [
+      { ...good, encoder: "libaom-av1" },
+      { ...good, output: "HEADLESS-1 -f /tmp/x" },
+      { ...good, audio: "a;b" },
+      { ...good, fps: 1000 },
+      { ...good, rtspUrl: "rtsp://u:p@10.0.0.1:1/game" },
+      { ...good, rtspUrl: "file:///etc/passwd" },
+    ]) {
+      assert.throws(() => parseEncodeInputs(JSON.stringify(bad)), Error, JSON.stringify(bad));
+    }
   });
 
-  test("start options stay on preview ports and plain names", () => {
-    assert.equal(parseStartArgs(["--port", "8083"]).port, 8083);
-    assert.throws(() => parseStartArgs(["--port", "9000"]), UsageError);
+  test("MSE types follow the encoder", () => {
+    assert.equal(mseMime("av1_nvenc", true), 'video/mp4; codecs="av01.0.13M.08,opus"');
+    assert.equal(mseMime("libx264", false), 'video/mp4; codecs="avc1.640033"');
+  });
+
+  test("start and listen options stay on preview ports and plain names", () => {
+    assert.equal(parseListenArgs([]).port, 8084);
+    assert.equal(parseListenArgs(["--port", "8083"]).port, 8083);
+    assert.throws(() => parseListenArgs(["--port", "9000"]), UsageError);
+    assert.throws(() => parseListenArgs(["--candidate-ip", "8.8.8.8"]), UsageError);
+    assert.equal(parseListenArgs(["--no-nvenc"]).nvenc, false);
     assert.throws(() => parseStartArgs(["--output", "HEADLESS-1 -f /tmp/x"]), UsageError);
     assert.throws(() => parseStartArgs(["--audio", "a b"]), UsageError);
-    assert.throws(() => parseStartArgs(["--candidate-ip", "8.8.8.8"]), UsageError);
+    assert.throws(() => parseStartArgs(["--port", "8080"]), UsageError);
     assert.equal(parseStartArgs(["--no-audio"]).audio, false);
+    assert.equal(parseStartArgs(["--fps", "30"]).fps, 30);
     assert.throws(() => parseStartArgs(["--bogus"]), UsageError);
-  });
-
-  test("preview ports come from the sandbox's list, within 8080-8084", () => {
-    assert.deepEqual(previewPorts(undefined), [8080, 8081, 8082, 8083, 8084]);
-    assert.deepEqual(previewPorts(""), [8080, 8081, 8082, 8083, 8084]);
-    assert.deepEqual(previewPorts("8084 8081"), [8081, 8084]);
-    assert.deepEqual(previewPorts("8082,8083"), [8082, 8083]);
-    assert.deepEqual(previewPorts("22 8080 9000"), [8080]);
-    assert.deepEqual(previewPorts("9000"), []);
   });
 
   test("private addresses", () => {
@@ -262,7 +306,7 @@ describe("start lock", () => {
     }
   });
 
-  test("a second `game-stream start` is refused while one holds the lock", async () => {
+  test("a second `game-stream start` is refused while one holds the lock, and a stale lock starts the listener", async () => {
     const runtime = mkdtempSync(join(tmpdir(), "game-stream-runtime-"));
     const script = new URL("./game-stream.ts", import.meta.url).pathname;
     const env = {
@@ -271,30 +315,48 @@ describe("start lock", () => {
       SANDBOX_DISPLAY_DIR: join(runtime, "display"),
       PATH: "/nonexistent",
       WAYLAND_DISPLAY: "wayland-test",
+      GAME_STREAM_PORT: "8080",
     };
     const runStart = async () => {
-      const child = spawn(process.execPath, [script, "start", "--no-audio"], { env, stdio: ["ignore", "ignore", "pipe"] });
-      let stderr = "";
-      child.stderr!.on("data", (d) => (stderr += d));
+      const child = spawn(process.execPath, [script, "start", "--no-audio"], { env, stdio: ["ignore", "pipe", "pipe"] });
+      let out = "";
+      child.stdout!.on("data", (d) => (out += d));
+      child.stderr!.on("data", (d) => (out += d));
       const [code] = (await once(child, "exit")) as [number];
-      return { code, stderr };
+      return { code, out };
     };
     const { child, ref } = await sleeper();
+    const streamDir = join(runtime, "game-stream");
     try {
-      const streamDir = join(runtime, "game-stream");
       mkdirSync(streamDir, { recursive: true });
       writeFileSync(join(streamDir, "start.lock"), JSON.stringify(ref) + "\n");
       const held = await runStart();
-      assert.equal(held.code, 75, held.stderr);
-      assert.match(held.stderr, new RegExp(`another game-stream start is running \\(pid ${ref.pid}\\)`));
+      assert.equal(held.code, 75, held.out);
+      assert.match(held.out, new RegExp(`another game-stream start is running \\(pid ${ref.pid}\\)`));
 
       writeFileSync(join(streamDir, "start.lock"), JSON.stringify(await deadRef()) + "\n");
+      // Whether the listener can bind 8080 here or not, the dead holder's lock no longer stops it.
       const stale = await runStart();
-      assert.equal(stale.code, 2, stale.stderr);
-      assert.match(stale.stderr, /no active Wayland output/);
+      assert.notEqual(stale.code, 75, stale.out);
+      assert.ok(stale.code === 0 ? /Local URL: +http:\/\/127\.0\.0\.1:8080\/#/.test(stale.out) : /listener did not start/.test(stale.out), stale.out);
       assert.ok(!existsSync(join(streamDir, "start.lock")));
     } finally {
       child.kill();
+      const status = (() => {
+        try {
+          return JSON.parse(readFileSync(join(streamDir, "status.json"), "utf8"));
+        } catch {
+          return null;
+        }
+      })();
+      if (status?.pid) {
+        try {
+          process.kill(status.pid, "SIGTERM");
+        } catch {
+          // Gone already.
+        }
+      }
+      await sleep(200);
       rmSync(runtime, { recursive: true, force: true });
     }
   });
@@ -323,45 +385,97 @@ describe("Orca's Open game stream", () => {
   });
 });
 
-describe("server", () => {
+describe("listener", () => {
   const dir = mkdtempSync(join(tmpdir(), "game-stream-test-"));
-  const token = randomBytes(24).toString("base64url");
-  const bridgeLog = join(dir, "bridge.log");
-  const upstreamLog = join(dir, "upstream.log");
+  const displayDir = join(dir, "display");
+  mkdirSync(displayDir);
+  const log = (name: string) => join(dir, `${name}.log`);
+  const lines = (name: string) => (existsSync(log(name)) ? readFileSync(log(name), "utf8").split("\n").filter(Boolean) : []);
+  const node = process.execPath;
   let server: ChildProcess;
   let port: number;
-  let busy: net.Server;
+  let token: string;
 
-  const node = process.execPath;
-  const fakeBridge = join(dir, "bridge.mjs");
-  writeFileSync(
-    fakeBridge,
-    `#!${node}
-import { appendFileSync } from "node:fs";
+  const write = (name: string, body: string) => {
+    const file = join(dir, name);
+    writeFileSync(file, `#!${node}\n${body}`);
+    chmodSync(file, 0o755);
+    return file;
+  };
+  const fakeBridge = write(
+    "bridge.mjs",
+    `import { appendFileSync } from "node:fs";
+appendFileSync(${JSON.stringify(log("started"))}, "bridge\\n");
 process.stderr.write("wl-input-bridge: ready\\n");
-process.stdin.on("data", (d) => appendFileSync(${JSON.stringify(bridgeLog)}, d));
+process.stdin.on("data", (d) => appendFileSync(${JSON.stringify(log("bridge"))}, d));
 process.on("SIGTERM", () => process.exit(0));
 `,
   );
-  const fakeGo2rtc = join(dir, "go2rtc.mjs");
-  writeFileSync(
-    fakeGo2rtc,
-    `#!${node}
-import { appendFileSync, readFileSync } from "node:fs";
+  // Announces a publisher whenever the encoder connects to its RTSP port, and answers WHEP.
+  const fakeMediamtx = write(
+    "mediamtx.mjs",
+    `import { appendFileSync, readFileSync } from "node:fs";
+import http from "node:http";
 import net from "node:net";
-const config = JSON.parse(readFileSync(process.argv[3], "utf8"));
+appendFileSync(${JSON.stringify(log("started"))}, "mediamtx\\n");
+const config = JSON.parse(readFileSync(process.argv[2], "utf8"));
+const auth = "Basic " + Buffer.from(config.authInternalUsers[0].user + ":" + config.authInternalUsers[0].pass).toString("base64");
+let publishers = 0;
 net.createServer((s) => {
-  s.once("data", (d) => {
-    appendFileSync(${JSON.stringify(upstreamLog)}, d.toString().split("\\r\\n")[0] + "\\n");
-    s.write("HTTP/1.1 101 Switching Protocols\\r\\nUpgrade: websocket\\r\\nConnection: Upgrade\\r\\n\\r\\n");
-    s.write(Buffer.from([0x81, 5, ...Buffer.from("hello")]));
+  publishers++;
+  console.log("INF [RTSP] [session x] is publishing to path 'game'");
+  s.on("close", () => publishers--);
+  s.on("error", () => {});
+}).listen(Number(config.rtspAddress.split(":")[1]), "127.0.0.1");
+http.createServer((req, res) => {
+  let body = "";
+  req.on("data", (d) => (body += d));
+  req.on("end", () => {
+    appendFileSync(${JSON.stringify(log("whep"))}, req.method + " " + req.url + " " + (req.headers.authorization === auth) + "\\n");
+    if (req.headers.authorization !== auth) { res.writeHead(401); res.end(); return; }
+    if (req.method === "POST" && req.url === "/game/whep") {
+      if (!publishers) { res.writeHead(404); res.end("no stream"); return; }
+      res.writeHead(201, { location: "/game/whep/abc" });
+      res.end("answer-for:" + body);
+      return;
+    }
+    res.writeHead(200); res.end();
   });
-}).listen(config.api.unix_listen);
+}).listen(Number(config.webrtcAddress.split(":")[1]), "127.0.0.1");
 process.on("SIGTERM", () => process.exit(0));
 `,
   );
-  chmodSync(fakeBridge, 0o755);
-  chmodSync(fakeGo2rtc, 0o755);
+  // Stands in for \`game-stream encode\`: connects to the RTSP port named in its inputs.
+  const fakeEncode = write(
+    "encode.mjs",
+    `import { appendFileSync } from "node:fs";
+import net from "node:net";
+const i = JSON.parse(process.argv[2]);
+appendFileSync(${JSON.stringify(log("encoders"))}, i.encoder + " " + (process.env.FAKE_LEASE ?? "none") + "\\n");
+const url = new URL(i.rtspUrl);
+const s = net.connect(Number(url.port), "127.0.0.1");
+s.on("error", () => process.exit(1));
+process.on("SIGTERM", () => process.exit(0));
+setInterval(() => {}, 1000);
+`,
+  );
+  // Refuses NVENC leases once the test writes the refuse file, as gpu-run does while a game holds the GPU.
+  const refuse = join(dir, "refuse");
+  const fakeGpuRun = write(
+    "gpu-run.mjs",
+    `import { appendFileSync, existsSync } from "node:fs";
+import { spawn } from "node:child_process";
+appendFileSync(${JSON.stringify(log("gpu-run"))}, process.argv.slice(2, process.argv.indexOf("--")).join(" ") + "\\n");
+if (existsSync(${JSON.stringify(refuse)})) {
+  process.stderr.write("gpu-run: Timed out waiting for a GPU reservation\\n");
+  process.exit(1);
+}
+const command = process.argv.slice(process.argv.indexOf("--") + 1);
+const child = spawn(command[0], command.slice(1), { stdio: "inherit", env: { ...process.env, FAKE_LEASE: "lease" } });
+process.on("SIGTERM", () => child.kill("SIGTERM"));
+child.on("exit", (code) => process.exit(code ?? 1));
+`,
+  );
 
   async function upgrade(path: string, headers: Record<string, string>): Promise<{ socket: net.Socket; status: number; rest: Buffer }> {
     const socket = net.connect(port, "127.0.0.1");
@@ -374,8 +488,8 @@ process.on("SIGTERM", () => process.exit(0));
       "Sec-WebSocket-Version": "13",
       ...headers,
     };
-    const lines = [`GET ${path} HTTP/1.1`, ...Object.entries(all).map(([k, v]) => `${k}: ${v}`)];
-    socket.write(lines.join("\r\n") + "\r\n\r\n");
+    const head = [`GET ${path} HTTP/1.1`, ...Object.entries(all).map(([k, v]) => `${k}: ${v}`)];
+    socket.write(head.join("\r\n") + "\r\n\r\n");
     let buf = Buffer.alloc(0);
     while (!buf.includes("\r\n\r\n")) {
       const [chunk] = (await once(socket, "data")) as [Buffer];
@@ -385,10 +499,38 @@ process.on("SIGTERM", () => process.exit(0));
     return { socket, status: Number(buf.toString().split(" ")[1]), rest: buf.subarray(end) };
   }
 
+  // Text frames from the server, parsed as JSON, as they arrive.
+  function messages(socket: net.Socket, rest: Buffer) {
+    const seen: Array<{ type: string; [k: string]: unknown }> = [];
+    let buf = rest;
+    const take = () => {
+      while (buf.length >= 2) {
+        let len = buf[1] & 0x7f;
+        let off = 2;
+        if (len === 126) {
+          if (buf.length < 4) return;
+          len = buf.readUInt16BE(2);
+          off = 4;
+        }
+        if (buf.length < off + len) return;
+        if ((buf[0] & 0x0f) === 1) seen.push(JSON.parse(buf.subarray(off, off + len).toString()));
+        buf = buf.subarray(off + len);
+      }
+    };
+    take();
+    socket.on("data", (d: Buffer) => {
+      buf = Buffer.concat([buf, d]);
+      take();
+    });
+    return seen;
+  }
+
+  const send = (socket: net.Socket, value: object | string) =>
+    socket.write(masked(0x1, Buffer.from(typeof value === "string" ? value : JSON.stringify(value))));
   const origin = () => ({ Origin: `http://127.0.0.1:${port}` });
-  const bridgeLines = () => (existsSync(bridgeLog) ? readFileSync(bridgeLog, "utf8").split("\n").filter(Boolean) : []);
-  async function waitFor(check: () => boolean) {
-    for (let i = 0; i < 50 && !check(); i++) await sleep(50);
+  const status = () => JSON.parse(readFileSync(join(dir, "state", "status.json"), "utf8"));
+  async function waitFor(check: () => boolean, ms = 5000) {
+    for (let i = 0; i < ms / 50 && !check(); i++) await sleep(50);
     assert.ok(check());
   }
 
@@ -397,35 +539,46 @@ process.on("SIGTERM", () => process.exit(0));
     await once(probe, "listening");
     port = (probe.address() as net.AddressInfo).port;
     probe.close();
-    busy = net.createServer().listen(0, "0.0.0.0");
-    await once(busy, "listening");
-    const busyPort = (busy.address() as net.AddressInfo).port;
-    const go2rtcConfigPath = join(dir, "go2rtc.yaml");
-    writeFileSync(go2rtcConfigPath, JSON.stringify({ api: { unix_listen: join(dir, "go2rtc.sock") } }));
+    mkdirSync(join(dir, "state"), { mode: 0o700 });
     const config = {
-      ports: [busyPort, port],
-      token,
-      display: "wayland-test",
-      output: "HEADLESS-1",
-      compositor: "hyprland",
-      go2rtc: fakeGo2rtc,
-      go2rtcConfig: go2rtcConfigPath,
-      go2rtcSocket: join(dir, "go2rtc.sock"),
-      bridge: fakeBridge,
+      port,
+      stateDir: join(dir, "state"),
+      displayDir,
       player: new URL("./player.html", import.meta.url).pathname,
-      statusFile: join(dir, "status.json"),
+      candidateIp: "172.22.0.2",
+      webrtcPort: 8555,
+      idleMs: 400,
+      nvenc: true,
+      tools: { mediamtx: fakeMediamtx, wfRecorder: "/nonexistent", ffmpeg: "/nonexistent", bridge: fakeBridge, gpuRun: fakeGpuRun, encode: [node, fakeEncode] },
     };
     const harness = join(dir, "harness.mjs");
-    writeFileSync(harness, `import { serve } from ${JSON.stringify(new URL("./server.ts", import.meta.url).pathname)};\nawait serve(${JSON.stringify(config)});\nprocess.exit(0);\n`);
+    writeFileSync(
+      harness,
+      `import { appendFileSync } from "node:fs";
+import { serve, freeLoopbackPort } from ${JSON.stringify(new URL("./server.ts", import.meta.url).pathname)};
+const note = (what) => appendFileSync(${JSON.stringify(log("platform"))}, what + "\\n");
+let up = false;
+await serve(${JSON.stringify(config)}, {
+  outputs: async () => up ? [{ compositor: "hyprland", display: "hyprland-1", name: "NESTED-1", width: 1920, height: 1080, focused: true }] : [],
+  displayUp: async () => { note("display up"); up = true; },
+  audioSource: async () => "sandbox-speaker.monitor",
+  windows: async () => 0,
+  setMode: async (o, m) => note("mode " + o + " " + m),
+  outputSize: async () => null,
+  freePort: freeLoopbackPort,
+});
+process.exit(0);
+`,
+    );
     server = spawn(node, [harness], { stdio: ["ignore", "inherit", "inherit"] });
     await waitFor(() => {
       try {
-        const s = JSON.parse(readFileSync(config.statusFile, "utf8"));
-        return s.listening && s.bridgeReady && s.port === port;
+        return status().listening && status().port === port;
       } catch {
         return false;
       }
     });
+    token = readFileSync(join(dir, "state", "key"), "utf8").trim();
   });
 
   after(async () => {
@@ -434,54 +587,136 @@ process.on("SIGTERM", () => process.exit(0));
       server.kill("SIGTERM");
       await exited;
     }
-    busy.close();
     rmSync(dir, { recursive: true, force: true });
   });
 
-  test("refuses upgrades without the token or from another origin", async () => {
+  test("idle, it serves the page and its id and starts nothing", async () => {
+    const page = await fetch(`http://127.0.0.1:${port}/`);
+    assert.equal(page.status, 200);
+    assert.match(page.headers.get("content-security-policy") ?? "", /default-src 'none'/);
+    assert.match(await page.text(), /<title>Game Stream<\/title>/);
+    const id = await fetch(`http://127.0.0.1:${port}/game-stream-id`);
+    const body = await id.text();
+    assert.equal(body, streamId(token));
+    assert.ok(!body.includes(token));
+    for (const path of ["/api/streams", "/game/whep", "/health"]) assert.equal((await fetch(`http://127.0.0.1:${port}${path}`)).status, 404, path);
+    assert.deepEqual(JSON.parse(readFileSync(join(displayDir, "game-stream.json"), "utf8")), { port, token });
+    assert.equal(status().active, false);
+    assert.deepEqual(status().children, []);
+    assert.deepEqual(lines("started"), []);
+  });
+
+  test("refused upgrades never start anything", async () => {
     for (const [path, headers] of [
       ["/input", origin()],
       [`/input?token=wrong`, origin()],
       [`/input?token=${token}`, {}],
       [`/input?token=${token}`, { Origin: "http://evil.example" }],
       [`/media?token=wrong`, origin()],
+      [`/media?token=${token}`, { Origin: "null" }],
     ] as const) {
-      const { socket, status } = await upgrade(path, headers);
-      assert.equal(status, 403, path);
+      const { socket, status: code } = await upgrade(path, headers);
+      assert.equal(code, 403, path);
       socket.destroy();
     }
-    assert.deepEqual(bridgeLines(), []);
+    await sleep(200);
+    assert.deepEqual(lines("started"), []);
+    assert.deepEqual(lines("platform"), []);
+    assert.equal(status().active, false);
   });
 
-  test("forwards only sanitised input and releases on close", async () => {
-    const { socket, status } = await upgrade(`/input?token=${token}`, origin());
-    assert.equal(status, 101);
-    socket.write(masked(0x1, Buffer.from("k 30 1\nk 30 1; reboot\nb 272 1\nm 1.50 2\n")));
-    await waitFor(() => bridgeLines().includes("m 1.5 2"));
-    socket.destroy();
-    await waitFor(() => bridgeLines().at(-1) === "r");
-    assert.deepEqual(bridgeLines(), ["k 30 1", "b 272 1", "m 1.5 2", "r"]);
-  });
+  test("a viewer brings up the display, media server, bridge and an AV1 NVENC encoder under its own lease", async () => {
+    const input = await upgrade(`/input?token=${token}`, origin());
+    assert.equal(input.status, 101);
+    const inputSeen = messages(input.socket, input.rest);
+    const media = await upgrade(`/media?token=${token}`, origin());
+    assert.equal(media.status, 101);
+    const seen = messages(media.socket, media.rest);
+    send(media.socket, { type: "hello", codecs: ["av1", "h264"] });
+    await waitFor(() => seen.some((m) => m.type === "stream"));
+    const stream = seen.find((m) => m.type === "stream")!;
+    assert.equal(stream.encoder, "av1_nvenc");
+    assert.equal(stream.codec, "av1");
+    assert.equal(stream.announced, false);
+    assert.deepEqual(lines("platform"), ["display up"]);
+    assert.deepEqual(lines("started").sort(), ["bridge", "mediamtx"]);
+    assert.deepEqual(lines("encoders"), ["av1_nvenc lease"]);
+    assert.deepEqual(lines("gpu-run"), ["--vram 1GiB --timeout 5 --name game stream (av1_nvenc)"]);
+    await waitFor(() => inputSeen.some((m) => m.type === "hello"));
+    assert.equal(inputSeen.find((m) => m.type === "hello")!.output, "NESTED-1");
 
-  test("a second page takes over input", async () => {
-    const first = await upgrade(`/input?token=${token}`, origin());
-    const closed = once(first.socket, "close");
-    const before = bridgeLines().length;
-    const second = await upgrade(`/input?token=${token}`, origin());
-    await closed;
-    first.socket.destroy();
-    second.socket.write(masked(0x1, Buffer.from("k 2 1\n")));
-    await waitFor(() => bridgeLines().includes("k 2 1"));
-    assert.ok(bridgeLines().slice(before).includes("r"));
+    send(media.socket, { type: "webrtc/offer", sdp: "v=0 offer" });
+    await waitFor(() => seen.some((m) => m.type === "webrtc/answer"));
+    assert.equal(seen.find((m) => m.type === "webrtc/answer")!.sdp, "answer-for:v=0 offer");
+    assert.deepEqual(lines("whep"), ["POST /game/whep true"]);
+
+    // Input reaches the bridge only rebuilt from parsed numbers.
+    send(input.socket, "k 30 1\nk 30 1; reboot\nb 272 1\nm 1.50 2\n");
+    await waitFor(() => lines("bridge").includes("m 1.5 2"));
+    assert.deepEqual(lines("bridge"), ["k 30 1", "b 272 1", "m 1.5 2"]);
+
+    // A viewer without AV1 moves everyone to H.264 NVENC.
+    const second = await upgrade(`/media?token=${token}`, origin());
+    const secondSeen = messages(second.socket, second.rest);
+    send(second.socket, { type: "hello", codecs: ["h264"] });
+    await waitFor(() => secondSeen.some((m) => m.type === "stream"));
+    assert.equal(secondSeen.find((m) => m.type === "stream")!.encoder, "h264_nvenc");
+    await waitFor(() => seen.some((m) => m.type === "reconnect"));
+    assert.deepEqual(lines("encoders"), ["av1_nvenc lease", "h264_nvenc lease"]);
+
+    media.socket.destroy();
     second.socket.destroy();
+    input.socket.destroy();
+    await waitFor(() => lines("bridge").at(-1) === "r");
+    await waitFor(() => lines("whep").includes("DELETE /game/whep/abc true"));
+    // Everything stops once the last page has been gone for the idle time.
+    await waitFor(() => status().active === false && status().children.length === 0);
+    assert.equal(status().encoder, null);
   });
 
-  test("media goes only to the configured go2rtc stream", async () => {
-    const { socket, status } = await upgrade(`/media?token=${token}&src=exec:rm`, origin());
-    assert.equal(status, 101);
-    await waitFor(() => existsSync(upstreamLog));
-    assert.equal(readFileSync(upstreamLog, "utf8").trim(), "GET /api/ws?src=game HTTP/1.1");
-    socket.destroy();
+  test("with NVENC refused it falls back to x264 without a lease and says why", async () => {
+    writeFileSync(refuse, "");
+    const media = await upgrade(`/media?token=${token}`, origin());
+    const seen = messages(media.socket, media.rest);
+    send(media.socket, { type: "hello", codecs: ["av1", "h264"] });
+    await waitFor(() => seen.some((m) => m.type === "stream"), 8000);
+    const stream = seen.find((m) => m.type === "stream")!;
+    assert.equal(stream.encoder, "libx264");
+    assert.match(String(stream.note), /Timed out waiting for a GPU reservation/);
+    assert.equal(lines("encoders").at(-1), "libx264 none");
+    media.socket.destroy();
+    rmSync(refuse);
+    await waitFor(() => status().active === false);
+  });
+
+  test("stop ends the stream, rotates the key and republishes it; the old key is refused", async () => {
+    const control = (method: string, path: string) =>
+      new Promise<string>((resolve, reject) => {
+        const req = http.request({ socketPath: join(dir, "state", "control.sock"), method, path }, (res) => {
+          let body = "";
+          res.on("data", (d) => (body += d));
+          res.on("end", () => resolve(body));
+        });
+        req.on("error", reject);
+        req.end();
+      });
+    assert.match(await control("POST", "/announce"), /"ok":true/);
+    assert.equal(status().announced, true);
+    const input = await upgrade(`/input?token=${token}`, origin());
+    const closed = once(input.socket, "close");
+    await waitFor(() => status().active === true);
+    assert.match(await control("POST", "/stop"), /"ok":true/);
+    await closed;
+    const fresh = readFileSync(join(dir, "state", "key"), "utf8").trim();
+    assert.notEqual(fresh, token);
+    assert.deepEqual(JSON.parse(readFileSync(join(displayDir, "game-stream.json"), "utf8")), { port, token: fresh });
+    assert.equal(await (await fetch(`http://127.0.0.1:${port}/game-stream-id`)).text(), streamId(fresh));
+    assert.equal(status().announced, false);
+    assert.equal(status().active, false);
+    const old = await upgrade(`/input?token=${token}`, origin());
+    assert.equal(old.status, 403);
+    old.socket.destroy();
+    token = fresh;
   });
 
   async function raw(request: string, reset = false): Promise<string> {
@@ -499,35 +734,16 @@ process.on("SIGTERM", () => process.exit(0));
     return text;
   }
 
-  test("malformed request targets get 400 and the server stays up", async () => {
+  test("malformed requests get 400 and the listener stays up", async () => {
     assert.match(await raw("GET //: HTTP/1.1\r\nHost: x\r\n\r\n"), /^HTTP\/1\.1 400/);
-    const upgrade = `GET //: HTTP/1.1\r\nHost: x\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: ${randomBytes(16).toString("base64")}\r\nSec-WebSocket-Version: 13\r\n\r\n`;
-    assert.match(await raw(upgrade), /^HTTP\/1\.1 400/);
-    for (let i = 0; i < 20; i++) await raw(upgrade, true);
+    const bad = `GET //: HTTP/1.1\r\nHost: x\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: ${randomBytes(16).toString("base64")}\r\nSec-WebSocket-Version: 13\r\n\r\n`;
+    assert.match(await raw(bad), /^HTTP\/1\.1 400/);
+    for (let i = 0; i < 20; i++) await raw(bad, true);
     await sleep(300);
     assert.equal(server.exitCode, null);
+    const version = await upgrade(`/media?token=${token}`, { ...origin(), "Sec-WebSocket-Version": "8" });
+    assert.equal(version.status, 400);
+    version.socket.destroy();
     assert.equal((await fetch(`http://127.0.0.1:${port}/`)).status, 200);
-  });
-
-  test("media needs websocket version 13 and a well-formed key", async () => {
-    const bad = await upgrade(`/media?token=${token}`, { ...origin(), "Sec-WebSocket-Version": "8" });
-    assert.equal(bad.status, 400);
-    bad.socket.destroy();
-  });
-
-  test("serves the player and nothing else", async () => {
-    const page = await fetch(`http://127.0.0.1:${port}/`);
-    assert.equal(page.status, 200);
-    assert.match(page.headers.get("content-security-policy") ?? "", /default-src 'none'.*frame-ancestors 'none'/);
-    assert.equal((await fetch(`http://127.0.0.1:${port}/api/streams`)).status, 404);
-    assert.equal((await fetch(`http://127.0.0.1:${port}/health`)).status, 404);
-  });
-
-  test("names the stream by a hash of its key for Orca's probe", async () => {
-    const id = await fetch(`http://127.0.0.1:${port}/game-stream-id`);
-    assert.equal(id.status, 200);
-    const body = await id.text();
-    assert.equal(body, createHash("sha256").update(`game-stream:${token}`).digest("hex"));
-    assert.ok(!body.includes(token));
   });
 });
