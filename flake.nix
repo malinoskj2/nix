@@ -152,6 +152,7 @@
           "betterleaks-push-gate"
           "bot-sandbox-refresh"
           "discord-context"
+          "firecrawl-local"
           "frame-interpolation"
           "game-latency-check"
           "game-stream"
@@ -198,6 +199,7 @@
           "tmp-sweep"
           "wallpaper-autopause"
           "wallpaper-randomize"
+          "web-mcp"
           "worktree-closeout"
           "zsh-claude-command"
         ];
