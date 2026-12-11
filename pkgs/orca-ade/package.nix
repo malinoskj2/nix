@@ -208,6 +208,7 @@ stdenv.mkDerivation (finalAttrs: {
     ./tohru-host-opencode.patch
     ./bot-note.patch
     ./bot-question-background-wait.patch
+    ./bot-question-nudge.patch
     ./sandbox-display.patch
     ./antigravity-sandbox-chat.patch
   ];
@@ -475,6 +476,7 @@ stdenv.mkDerivation (finalAttrs: {
       src/shared/agent-session/view/structured-agent-session-queued-cards.test.ts \
       src/shared/agent-session/view/nix-queued-cards-side-voice.test.ts \
       src/main/runtime/orchestration/mailbox/questions/nix-question-background-holds.test.ts \
+      src/main/runtime/orchestration/mailbox/questions/nix-question-nudge.test.ts \
       src/main/runtime/orchestration/mailbox/questions/question-terminal-facts.test.ts \
       src/renderer/src/components/native-chat/nix-bot-request-card-reread.test.tsx \
       ${lib.optionalString (

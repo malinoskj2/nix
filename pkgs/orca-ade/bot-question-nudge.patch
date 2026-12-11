@@ -1,0 +1,571 @@
+diff --git a/src/main/bots/bot-request-view.ts b/src/main/bots/bot-request-view.ts
+index 4c25ceacf57..4cc57eb7af1 100644
+--- a/src/main/bots/bot-request-view.ts
++++ b/src/main/bots/bot-request-view.ts
+@@ -313,6 +313,8 @@ export const BOT_REQUEST_DROP_REASONS = [
+ ] as const
+ export type BotRequestNoticeWhy =
+   | 'ended'
++  /** Its turn ended without an answer again after Orca woke it once to answer. */
++  | 'ended-reminded'
+   | 'failed'
+   | 'failed-continues'
+   | (typeof BOT_REQUEST_DROP_REASONS)[number]
+@@ -337,17 +339,19 @@ export function botRequestUnansweredText(
+   const what =
+     why === 'ended'
+       ? `${bot} ended its turn without answering your ${record.purpose}`
+-      : why === 'failed'
+-        ? `${failedTurn} It ended without answering your ${record.purpose}`
+-        : why === 'new-chat'
+-          ? `${bot} started a new Chat before it read your ${record.purpose}`
+-          : why === 'withdrawn'
+-            ? `${bot}'s owner removed your ${record.purpose} before ${bot} read it`
+-            : why === 'chat-deleted'
+-              ? `${bot}'s chat was deleted before it read your ${record.purpose}`
+-              : why === 'unpaired'
+-                ? `${bot}'s owner unpaired its computer from this one before ${bot} answered your ${record.purpose}`
+-                : `${bot} was ${why} before it read your ${record.purpose}`
++      : why === 'ended-reminded'
++        ? `${bot} ended its turn without answering your ${record.purpose}, again after Orca woke it once to answer`
++        : why === 'failed'
++          ? `${failedTurn} It ended without answering your ${record.purpose}`
++          : why === 'new-chat'
++            ? `${bot} started a new Chat before it read your ${record.purpose}`
++            : why === 'withdrawn'
++              ? `${bot}'s owner removed your ${record.purpose} before ${bot} read it`
++              : why === 'chat-deleted'
++                ? `${bot}'s chat was deleted before it read your ${record.purpose}`
++                : why === 'unpaired'
++                  ? `${bot}'s owner unpaired its computer from this one before ${bot} answered your ${record.purpose}`
++                  : `${bot} was ${why} before it read your ${record.purpose}`
+   return record.fromWorker
+     ? `${what}, so do it yourself or tell ${record.fromBotName} that ${bot} couldn't take it.`
+     : `${what}, so do it yourself or tell ${askersOf(record)} that ${bot} couldn't take it.`
+diff --git a/src/main/runtime/construction/orca-runtime-agent-questions.ts b/src/main/runtime/construction/orca-runtime-agent-questions.ts
+index a923f6603be..ef80d5cf9ab 100644
+--- a/src/main/runtime/construction/orca-runtime-agent-questions.ts
++++ b/src/main/runtime/construction/orca-runtime-agent-questions.ts
+@@ -40,7 +40,8 @@ export abstract class OrcaRuntimeWithAgentQuestions extends OrcaRuntimeSidebarBa
+       terminalOfPty: (ptyId) => this.getOrchestrationMailboxTerminal(ptyId)?.handle ?? null,
+       terminalOfPane: (paneKey) => this.getTerminalHandleForPaneKey(paneKey),
+       subscribePanes: (listener) => this.agentTransitions.subscribe(listener),
+-      readPaneRow: (paneKey) => this.agentTransitions.latestRow(paneKey)
++      readPaneRow: (paneKey) => this.agentTransitions.latestRow(paneKey),
++      mailArrived: (mailbox) => this.notifyMessageArrived(mailbox, 'status')
+     })
+     this.questionReconciler = installed.reconciler
+     this.questionBackgroundHolds = installed.backgroundHolds
+diff --git a/src/main/runtime/orchestration/db/messages/message-orca-provenance.ts b/src/main/runtime/orchestration/db/messages/message-orca-provenance.ts
+index 9941a93d517..bdd4b0c0d28 100644
+--- a/src/main/runtime/orchestration/db/messages/message-orca-provenance.ts
++++ b/src/main/runtime/orchestration/db/messages/message-orca-provenance.ts
+@@ -2,8 +2,9 @@ import { OrchestrationError } from '../../orchestration-error'
+ import { BOT_ITEM_MAIL_SENDER } from '../../../../../shared/bots/bot-item-mail-sender'
+ 
+ export const BOT_SIDE_CHAT_NOTICE_SENDER = 'orca:side-chat'
++export const QUESTION_NUDGE_SENDER = 'orca:question-nudge'
+ 
+-export type OrcaAuthoredMail = 'item-mail' | 'bot-request' | 'side-chat-notice'
++export type OrcaAuthoredMail = 'item-mail' | 'bot-request' | 'side-chat-notice' | 'question-nudge'
+ 
+ /** The sender and payload of mail some caller wrote: it may not pose as Orca's own item mail or
+  *  carry a bot request's field, which make a receiver admit the payload's image paths. */
+@@ -13,10 +14,18 @@ export function callerMailProvenance(msg: {
+   orcaAuthored?: OrcaAuthoredMail
+ }): string | undefined {
+   const { from, payload, orcaAuthored } = msg
+-  if (orcaAuthored === 'item-mail' || orcaAuthored === 'side-chat-notice') {
++  if (
++    orcaAuthored === 'item-mail' ||
++    orcaAuthored === 'side-chat-notice' ||
++    orcaAuthored === 'question-nudge'
++  ) {
+     return payload
+   }
+-  if (from === BOT_ITEM_MAIL_SENDER || from === BOT_SIDE_CHAT_NOTICE_SENDER) {
++  if (
++    from === BOT_ITEM_MAIL_SENDER ||
++    from === BOT_SIDE_CHAT_NOTICE_SENDER ||
++    from === QUESTION_NUDGE_SENDER
++  ) {
+     throw new OrchestrationError('invalid_argument', `${from} is Orca's own sender.`)
+   }
+   if (orcaAuthored === 'bot-request' || !payload) {
+diff --git a/src/main/runtime/orchestration/legacy-remote/federation-control-message.ts b/src/main/runtime/orchestration/legacy-remote/federation-control-message.ts
+index 1b81ccd33ad..ea7d1e98f08 100644
+--- a/src/main/runtime/orchestration/legacy-remote/federation-control-message.ts
++++ b/src/main/runtime/orchestration/legacy-remote/federation-control-message.ts
+@@ -2,6 +2,7 @@ import { MESSAGE_TYPES, type MessagePriority, type MessageType } from '../db/orc
+ import { BOT_ITEM_MAIL_SENDER } from '../../../../shared/bots/bot-item-mail-sender'
+ import {
+   BOT_SIDE_CHAT_NOTICE_SENDER,
++  QUESTION_NUDGE_SENDER,
+   callerMailProvenance
+ } from '../db/messages/message-orca-provenance'
+ import type { OrchestrationDb } from '../db/orchestration-db'
+@@ -74,7 +75,9 @@ export function importFederatedControlMessage(
+   const parsed = parseFederatedControlMessage(params.payload)
+   // An older home may have queued the reserved sender; refusing it here would stall the relay behind it.
+   const message =
+-    parsed.from === BOT_ITEM_MAIL_SENDER || parsed.from === BOT_SIDE_CHAT_NOTICE_SENDER
++    parsed.from === BOT_ITEM_MAIL_SENDER ||
++    parsed.from === BOT_SIDE_CHAT_NOTICE_SENDER ||
++    parsed.from === QUESTION_NUDGE_SENDER
+       ? { ...parsed, from: 'unknown' }
+       : parsed
+   const recipient = `dispatch:${params.dispatchId}`
+diff --git a/src/main/runtime/orchestration/mailbox/questions/nix-question-nudge.test.ts b/src/main/runtime/orchestration/mailbox/questions/nix-question-nudge.test.ts
+new file mode 100644
+index 00000000000..c639724500c
+--- /dev/null
++++ b/src/main/runtime/orchestration/mailbox/questions/nix-question-nudge.test.ts
+@@ -0,0 +1,186 @@
++import { afterEach, beforeEach, describe, expect, it } from 'vitest'
++import { OrchestrationDb } from '../../db/orchestration-db'
++import '../../db/contract-constants'
++import '../../db/messages/mailbox-routing-page'
++import '../../db/dispatch-row-writer'
++import { QUESTION_NUDGE_SENDER } from '../../db/messages/message-orca-provenance'
++import { botRequestUnansweredText, type BotRequestRecord } from '../../../../bots/bot-request-view'
++import { reconcileQuestions } from './question-reconcile'
++import { readQuestionPartyFacts, type QuestionPartyReads } from './question-party-facts'
++import { questionNudged, questionNudger } from './nix-question-nudge'
++
++const SESSION = '00000000-0000-4000-8000-0000000000c4'
++const CHAT = `orca_session_id:${SESSION}`
++const TAKER = `session:${SESSION}`
++
++const record = (purpose: BotRequestRecord['purpose']): BotRequestRecord => ({
++  fromBotId: 'tohru',
++  fromBotName: 'Tohru',
++  toBotId: 'chad',
++  toBotName: 'Chad',
++  purpose,
++  depth: 1,
++  askers: [{ kind: 'owner' }],
++  request: null,
++  conversation: null
++})
++
++describe('a question its taker ended a turn on', () => {
++  let db: OrchestrationDb
++  let arrived: string[]
++  let receiving: boolean
++  let background: boolean
++
++  const reads: QuestionPartyReads = {
++    liveSession: (root) => root,
++    chatRunning: async () => false,
++    chatInBackground: () => background,
++    chatReceiving: (mailbox) => (receiving && mailbox === CHAT ? SESSION : null),
++    chatHandingOver: () => false,
++    terminal: () => null,
++    terminalHandingOver: () => false
++  }
++
++  beforeEach(() => {
++    db = new OrchestrationDb(':memory:')
++    arrived = []
++    receiving = true
++    background = false
++  })
++  afterEach(() => db.close())
++
++  function takenRequest(purpose: BotRequestRecord['purpose'] = 'question'): string {
++    const admitted = db.admitBotRequest({
++      rootKey: `root-${purpose}-${Math.random()}`,
++      fromBotId: 'tohru',
++      toBotId: 'chad',
++      purpose,
++      depth: 1,
++      record: JSON.stringify(record(purpose)),
++      message: {
++        from: 'orca_session_id:asker',
++        to: CHAT,
++        subject: 'Security review: probes',
++        type: purpose === 'handoff' ? 'handoff' : 'question'
++      }
++    })
++    const id = admitted.kind === 'sent' ? admitted.message.id : ''
++    db.markAsRead([id], { kind: 'session', sessionId: SESSION })
++    return id
++  }
++
++  async function decide(): Promise<string[]> {
++    const facts = await readQuestionPartyFacts(db, reads, [TAKER])
++    const told = reconcileQuestions(
++      db,
++      facts,
++      (notice) => {
++        db.recordBotRequestOutcome(notice.messageId, 'unanswered')
++        return 'told'
++      },
++      TAKER,
++      questionNudger(db, (mailbox) => arrived.push(mailbox))
++    ).map((notice) => notice.messageId)
++    await Promise.resolve()
++    return told
++  }
++
++  const reminders = () =>
++    db.db
++      .prepare(`SELECT id, to_handle, thread_id, subject, body FROM messages WHERE from_handle = ?`)
++      .all(QUESTION_NUDGE_SENDER)
++      .map((row) => ({
++        id: String(row.id),
++        to_handle: String(row.to_handle),
++        thread_id: String(row.thread_id),
++        subject: String(row.subject),
++        body: String(row.body)
++      }))
++
++  it('wakes the taker once, then tells the asker when the woken turn ends unanswered', async () => {
++    const id = takenRequest()
++    expect(await decide()).toEqual([])
++    const [reminder, ...more] = reminders()
++    expect(more).toEqual([])
++    expect(reminder).toMatchObject({
++      to_handle: CHAT,
++      thread_id: `question-nudge:${id}`,
++      subject: 'Unanswered question: Security review: probes'
++    })
++    expect(reminder!.body).toContain(`orca orchestration reply --id ${id}`)
++    expect(arrived).toEqual([CHAT])
++    expect(questionNudged(db, id)).toBe(true)
++    expect(db.getBotRequestOutcome(id)).toBeNull()
++
++    // The reminder waits in the chat's mailbox: its wake holds the question.
++    expect(await decide()).toEqual([])
++    expect(reminders()).toHaveLength(1)
++
++    // The woken turn read it and ended with no reply.
++    db.markAsRead([reminder!.id], { kind: 'session', sessionId: SESSION })
++    expect(await decide()).toEqual([id])
++    expect(db.getBotRequestOutcome(id)).toBe('unanswered')
++    expect(reminders()).toHaveLength(1)
++    expect(arrived).toEqual([CHAT])
++  })
++
++  it('tells nobody once the woken turn answers', async () => {
++    const id = takenRequest()
++    await decide()
++    db.markAsRead([reminders()[0]!.id], { kind: 'session', sessionId: SESSION })
++    db.recordBotRequestOutcome(id, 'answered')
++    expect(await decide()).toEqual([])
++    expect(db.getBotRequestOutcome(id)).toBe('answered')
++  })
++
++  it('neither reminds nor tells while background work holds the question', async () => {
++    background = true
++    takenRequest()
++    expect(await decide()).toEqual([])
++    expect(reminders()).toEqual([])
++  })
++
++  it('tells at once when the chat cannot take mail to wake it', async () => {
++    receiving = false
++    const id = takenRequest()
++    expect(await decide()).toEqual([id])
++    expect(reminders()).toEqual([])
++  })
++
++  it('never reminds of a handoff, which awaits no answer', async () => {
++    takenRequest('handoff')
++    expect(await decide()).toEqual([])
++    expect(reminders()).toEqual([])
++  })
++
++  it('reminds of a question without telling a handoff taken alongside it', async () => {
++    takenRequest('handoff')
++    const id = takenRequest()
++    expect(await decide()).toEqual([])
++    expect(reminders().map((row) => row.thread_id)).toEqual([`question-nudge:${id}`])
++  })
++
++  it('reminds of every question in one wake', async () => {
++    const first = takenRequest()
++    const second = takenRequest()
++    expect(await decide()).toEqual([])
++    expect(
++      reminders()
++        .map((row) => row.thread_id)
++        .sort()
++    ).toEqual([`question-nudge:${first}`, `question-nudge:${second}`].sort())
++    expect(arrived).toEqual([CHAT])
++  })
++
++  it('refuses a caller posing as the reminder sender', () => {
++    expect(() =>
++      db.insertMessage({ from: QUESTION_NUDGE_SENDER, to: CHAT, subject: 'x', body: 'y' })
++    ).toThrow(/Orca's own sender/)
++  })
++})
++
++it("words the asker's notice after a reminder", () => {
++  expect(botRequestUnansweredText(record('question'), 'ended-reminded')).toBe(
++    "Chad ended its turn without answering your question, again after Orca woke it once to answer, so do it yourself or tell your owner that Chad couldn't take it."
++  )
++})
+diff --git a/src/main/runtime/orchestration/mailbox/questions/nix-question-nudge.ts b/src/main/runtime/orchestration/mailbox/questions/nix-question-nudge.ts
+new file mode 100644
+index 00000000000..4e6e8efc8a9
+--- /dev/null
++++ b/src/main/runtime/orchestration/mailbox/questions/nix-question-nudge.ts
+@@ -0,0 +1,116 @@
++// A bot whose turn ended on a question it took, with nothing left running, is woken once with a
++// reminder before its asker is told it didn't answer. The reminder is Orca's own status mail to the
++// bot's chat, threaded per question, so the thread is also the durable record that it was sent.
++import type { OrchestrationDb } from '../../db/orchestration-db'
++import { runLifecycleWriteTransaction } from '../../db/lifecycle-write-transaction-runner'
++import { QUESTION_NUDGE_SENDER } from '../../db/messages/message-orca-provenance'
++import { ORCA_SESSION_ADDRESS_PREFIX } from '../../../../../shared/agent-session/identity/orca-session-address-prefix'
++import { botRequestView, type BotRequestRecord } from '../../../../bots/bot-request-view'
++import type { QuestionKind } from './question-reconcile'
++
++type HeldQuestion = { messageId: string; kind: QuestionKind }
++
++/** Wakes the taker once per question with a reminder; true when any reminder was sent now, which
++ *  holds every question until the woken turn ends. `held` re-decides a question inside the write. */
++export type QuestionNudger = (
++  taker: string,
++  questions: readonly HeldQuestion[],
++  mailboxes: readonly string[],
++  held: (question: HeldQuestion) => boolean
++) => boolean
++
++const threadOf = (messageId: string) => `question-nudge:${messageId}`
++
++export function questionNudged(db: OrchestrationDb, messageId: string): boolean {
++  return !!db.db
++    .prepare(
++      `SELECT 1 FROM messages INDEXED BY idx_thread WHERE thread_id = ? AND from_handle = ? LIMIT 1`
++    )
++    .get(threadOf(messageId), QUESTION_NUDGE_SENDER)
++}
++
++function readRecord(db: OrchestrationDb, messageId: string): BotRequestRecord | null {
++  const row = db.getBotRequest(messageId)
++  if (!row) {
++    return null
++  }
++  try {
++    // oxlint-disable-next-line typescript/consistent-type-assertions -- SAFETY: only sendBotRequest writes this column, from a BotRequestRecord.
++    return JSON.parse(row.record) as BotRequestRecord
++  } catch {
++    return null
++  }
++}
++
++/** A plain question to one bot, taken by a chat, still unsettled and never reminded. */
++function remindable(db: OrchestrationDb, taker: string, question: HeldQuestion): boolean {
++  if (question.kind !== 'bot' || !taker.startsWith('session:')) {
++    return false
++  }
++  const record = readRecord(db, question.messageId)
++  return (
++    record?.purpose === 'question' &&
++    !record.group &&
++    !record.answersRequest &&
++    db.getBotRequestOutcome(question.messageId) === null &&
++    !questionNudged(db, question.messageId)
++  )
++}
++
++/** The chat mailbox a delivery pass would hand the reminder from: the request's own when it can. */
++function chatMailbox(to: string, mailboxes: readonly string[]): string | null {
++  const chats = mailboxes.filter((mailbox) => mailbox.startsWith(ORCA_SESSION_ADDRESS_PREFIX))
++  return chats.includes(to) ? to : (chats[0] ?? null)
++}
++
++export function questionNudgeText(
++  record: BotRequestRecord,
++  messageId: string,
++  from: string,
++  subject: string
++): string {
++  const view = botRequestView(record, messageId, from)
++  return [
++    `Your turn ended without answering ${view.from}'s question "${subject}" (${messageId}).`,
++    `If you have the answer, send it now: ${view.answer}`,
++    "If you need longer, reply saying what you're still doing; if you can't answer, reply saying why.",
++    `Orca reminds you only once: if this turn also ends without a reply, ${view.from} is told you didn't answer.`
++  ].join('\n')
++}
++
++export function questionNudger(
++  db: OrchestrationDb,
++  arrived: (mailbox: string) => void
++): QuestionNudger {
++  return (taker, questions, mailboxes, held) => {
++    const sent = runLifecycleWriteTransaction(db.db, 'agent_question_nudge', () => {
++      // Decided before any reminder is written: the first one's wake would hold the rest.
++      const due = questions.filter((question) => !held(question) && remindable(db, taker, question))
++      const to: string[] = []
++      for (const question of due) {
++        const request = db.getMessageById(question.messageId)
++        const record = readRecord(db, question.messageId)
++        const mailbox = request && chatMailbox(request.to_handle, mailboxes)
++        if (!request || !record || !mailbox) {
++          continue
++        }
++        db.insertMessage({
++          from: QUESTION_NUDGE_SENDER,
++          to: mailbox,
++          type: 'status',
++          threadId: threadOf(question.messageId),
++          subject: `Unanswered question: ${request.subject}`,
++          body: questionNudgeText(record, question.messageId, request.from_handle, request.subject),
++          orcaAuthored: 'question-nudge'
++        })
++        to.push(mailbox)
++      }
++      return to
++    })
++    // After the write commits: the delivery pass routes mail in a transaction of its own.
++    for (const mailbox of new Set(sent)) {
++      queueMicrotask(() => arrived(mailbox))
++    }
++    return sent.length > 0
++  }
++}
+diff --git a/src/main/runtime/orchestration/mailbox/questions/question-reconcile.ts b/src/main/runtime/orchestration/mailbox/questions/question-reconcile.ts
+index b9583d0d53f..45f90f7a5b6 100644
+--- a/src/main/runtime/orchestration/mailbox/questions/question-reconcile.ts
++++ b/src/main/runtime/orchestration/mailbox/questions/question-reconcile.ts
+@@ -8,6 +8,7 @@ import { runLifecycleWriteTransaction } from '../../db/lifecycle-write-transacti
+ import { ORCA_SESSION_ADDRESS_PREFIX } from '../../../../../shared/agent-session/identity/orca-session-address-prefix'
+ import { mailTakerKey, sessionMailTaker } from '../../db/messages/mail-taker'
+ import { currentRunCoordinatorOrcaSessionId } from '../../db/runs/run-coordinator-orca-session'
++import type { QuestionNudger } from './nix-question-nudge'
+ 
+ /** What a decision reads about a party (a taker key, or a linked worker's), read fresh by the caller. */
+ export type QuestionPartyFacts = {
+@@ -207,23 +208,28 @@ export function reconcileQuestions(
+   db: OrchestrationDb,
+   facts: QuestionPartyFacts,
+   write: QuestionNoticeWriter,
+-  taker: string
++  taker: string,
++  nudge?: QuestionNudger
+ ): QuestionNotice[] {
+   const candidates = awaitingQuestions(db, taker)
+   if (candidates.length === 0 || busy(db, facts, taker)) {
+     return []
+   }
++  const held = ({ messageId, kind }: { messageId: string; kind: QuestionKind }) =>
++    busy(db, facts, taker) ||
++    linkedWorking(db, facts, messageId) ||
++    (kind === 'bot' && passedOnWorking(db, facts, messageId))
++  // A reminder wakes the taker, which holds every question it took until that turn ends.
++  if (nudge?.(taker, candidates, facts.mailboxes(taker), held)) {
++    return []
++  }
+   const told: QuestionNotice[] = []
+   for (const { messageId, kind } of candidates) {
+     const table = QUESTION_TABLE[kind]
+     const notice = runLifecycleWriteTransaction(db.db, 'agent_question_notice', () => {
+       // Decided again inside the write, so a commit that raced the reads above is seen; a worker
+       // ask told just before can have woken the worker started for this one.
+-      if (
+-        busy(db, facts, taker) ||
+-        linkedWorking(db, facts, messageId) ||
+-        (kind === 'bot' && passedOnWorking(db, facts, messageId))
+-      ) {
++      if (held({ messageId, kind })) {
+         return null
+       }
+       const still = db.db
+diff --git a/src/main/runtime/orchestration/mailbox/questions/question-reconciler-install.ts b/src/main/runtime/orchestration/mailbox/questions/question-reconciler-install.ts
+index 833225ca58c..deb02bd4a0d 100644
+--- a/src/main/runtime/orchestration/mailbox/questions/question-reconciler-install.ts
++++ b/src/main/runtime/orchestration/mailbox/questions/question-reconciler-install.ts
+@@ -14,6 +14,7 @@ import {
+ } from '../../../../native-chat/agent-session-wire/observations/chat-turn-running'
+ import type { AgentStatusIpcPayload } from '../../../../../shared/agent-status/contracts/agent-status-ipc-payload'
+ import { QuestionBackgroundHolds } from './nix-question-background-holds'
++import { questionNudger } from './nix-question-nudge'
+ import {
+   SELF_WAKE_FALLBACK_MS,
+   chatBackgroundExitWake
+@@ -22,7 +23,7 @@ import { AGENT_DONE_QUIET_MS } from '../../../../../shared/agent-status/lifecycl
+ 
+ export type QuestionReconcilerInstall = Omit<
+   QuestionReconcilerDeps,
+-  'terminalParty' | 'reads' | 'notices'
++  'terminalParty' | 'reads' | 'notices' | 'nudge'
+ > & {
+   reads: Omit<QuestionPartyReads, 'chatRunning'>
+   /** As the reconciler's, with the chat status reader for the notice's wording. */
+@@ -36,6 +37,8 @@ export type QuestionReconcilerInstall = Omit<
+   subscribePanes(listener: (change: AgentPaneChange) => void): () => void
+   /** A pane's newest status row; with it, a chat's background work holds its questions. */
+   readPaneRow?(paneKey: string): AgentStatusIpcPayload | null
++  /** Mail landed in this mailbox; with it, a taker is woken once to answer before its asker is told. */
++  mailArrived?(mailbox: string): void
+ }
+ 
+ export function installQuestionReconciler(
+@@ -62,7 +65,8 @@ export function installQuestionReconciler(
+         return state ? chatTurnRunning(state) : null
+       }
+     },
+-    terminalParty: (ptyId) => terminalParty(install.terminalOfPty(ptyId))
++    terminalParty: (ptyId) => terminalParty(install.terminalOfPty(ptyId)),
++    ...(install.mailArrived ? { nudge: questionNudger(db, install.mailArrived) } : {})
+   })
+   const readPaneRow = install.readPaneRow
+   backgroundHolds = readPaneRow
+diff --git a/src/main/runtime/orchestration/mailbox/questions/question-reconciler.ts b/src/main/runtime/orchestration/mailbox/questions/question-reconciler.ts
+index 3335ee43152..d8cc530ce62 100644
+--- a/src/main/runtime/orchestration/mailbox/questions/question-reconciler.ts
++++ b/src/main/runtime/orchestration/mailbox/questions/question-reconciler.ts
+@@ -20,6 +20,7 @@ import {
+   readQuestionPartyFacts,
+   type QuestionPartyReads
+ } from './question-party-facts'
++import type { QuestionNudger } from './nix-question-nudge'
+ 
+ export type QuestionReconcilerDeps = {
+   reads: QuestionPartyReads
+@@ -28,6 +29,8 @@ export type QuestionReconcilerDeps = {
+   /** The taker key of a chat or terminal agent, from a live session id or a pty. */
+   sessionParty(sessionId: string): string
+   terminalParty(ptyId: string): string | null
++  /** Wakes a taker once per question before its asker is told. */
++  nudge?: QuestionNudger
+ }
+ 
+ export class QuestionReconciler {
+@@ -242,7 +245,8 @@ export class QuestionReconciler {
+         unverified ||= result === 'unverified'
+         return result
+       },
+-      taker
++      taker,
++      this.deps.nudge
+     )
+     if (unverified) {
+       this.unverified.add(taker)
+diff --git a/src/main/runtime/rpc/methods/orchestration/messaging/bot-question-notices.ts b/src/main/runtime/rpc/methods/orchestration/messaging/bot-question-notices.ts
+index 9012d7c702c..decceacb1ce 100644
+--- a/src/main/runtime/rpc/methods/orchestration/messaging/bot-question-notices.ts
++++ b/src/main/runtime/rpc/methods/orchestration/messaging/bot-question-notices.ts
+@@ -10,6 +10,7 @@ import {
+   type BotRequestNoticeWhy
+ } from '../../../../../bots/bot-request-view'
+ import { ensureSenderRecords, tellSender } from './bot-request-sender-notice'
++import { questionNudged } from '../../../../orchestration/mailbox/questions/nix-question-nudge'
+ 
+ type FailureWords = {
+   requestId: string
+@@ -76,7 +77,8 @@ export async function botQuestionNotices(
+   const outcome = taker.startsWith('dropped:') ? 'dropped' : 'unanswered'
+   return ({ messageId }) => {
+     const message = db.getMessageById(messageId)
+-    return !message || tellSender(runtime, db, message, outcome, why, reason)
++    const worded = why === 'ended' && questionNudged(db, messageId) ? 'ended-reminded' : why
++    return !message || tellSender(runtime, db, message, outcome, worded, reason)
+       ? 'told'
+       : 'unverified'
+   }
