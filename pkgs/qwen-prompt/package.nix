@@ -3,6 +3,7 @@
   gpu-scheduler,
   esbuild,
   lib,
+  llama-cpp-cuda,
   local-models,
   nodejs-slim_24,
   python3,
@@ -35,37 +36,6 @@ let
     esbuild ${runtimeSource}/qwen-prompt/main.ts --bundle --platform=node --target=node24 --format=esm --outfile="$out/main.mjs"
     ln -s ${gpu-scheduler.linux} "$out/linux.node"
   '';
-  # This shared-model launcher targets home's RTX 5090. Avoid compiling
-  # upstream's ten GPU architectures for a workstation-specific runtime.
-  llama-cpp = (unstable.llama-cpp.override { cudaSupport = true; }).overrideAttrs (old: {
-    cmakeFlags =
-      builtins.filter (flag: !(lib.hasPrefix "-DCMAKE_CUDA_ARCHITECTURES" flag)) old.cmakeFlags
-      ++ [ "-DCMAKE_CUDA_ARCHITECTURES=120" ];
-  });
-  llama-qwen4 = llama-cpp.overrideAttrs (old: {
-    version = "1.1.1";
-    src = unstable.fetchFromGitHub {
-      owner = "ggml-org";
-      repo = "llama.cpp";
-      tag = "v1.1.1";
-      hash = "sha256-TbaztJwADE4M3BsdAQ/tz44UuzHWDRU6uWZWInzjgLw=";
-    };
-    # The launcher uses llama-server's API. The embedded web UI is a separate build in 1.1.
-    npmDeps = null;
-    preConfigure = "";
-    buildInputs = old.buildInputs ++ [ (lib.getDev unstable.cudaPackages.cuda_nvml_dev) ];
-    nativeBuildInputs = builtins.filter (
-      input: input != unstable.npmHooks.npmConfigHook && input != unstable.nodejs_latest
-    ) old.nativeBuildInputs;
-    cmakeFlags =
-      builtins.filter (
-        flag: !(lib.hasPrefix "-DLLAMA_BUILD_NUMBER" flag || lib.hasPrefix "-DLLAMA_BUILD_COMMIT" flag)
-      ) old.cmakeFlags
-      ++ [
-        "-DLLAMA_BUILD_UI=OFF"
-        "-DLLAMA_BUILD_COMMIT=1579b02"
-      ];
-  });
   # Strata's Qwen 4 engine is its engine compiled for the q4_lite geometry. Flash-Next stays on the
   # release its prepared pack records.
   strata-qwen4 = strata.overrideAttrs (old: {
@@ -94,7 +64,7 @@ let
     unstable.llama-swap
     python3
     unstable.opencode
-    llama-cpp
+    llama-cpp-cuda
     strata
     strata-pack
   ];
@@ -119,7 +89,7 @@ let
     ];
   };
   qwen4Environment = ''
-    export QWEN4_LLAMA_SERVER=${lib.getExe' llama-qwen4 "llama-server"}
+    export QWEN4_LLAMA_SERVER=${lib.getExe' llama-cpp-cuda "llama-server"}
     QWEN_BASALT_PACK_IDENTITY=$(<${basalt.packIdentity})
     export QWEN_BASALT_PACK_IDENTITY
   '';
@@ -130,7 +100,6 @@ symlinkJoin {
     (command "qwen-prompt" "prompt" runtimeInputs qwen4Environment)
     (command "qwen-opencode" "interactive" runtimeInputs qwen4Environment)
   ];
-  passthru.llama-qwen4 = llama-qwen4;
   passthru.strata-qwen4 = strata-qwen4;
   passthru.opencode = writeShellApplication {
     name = "opencode";

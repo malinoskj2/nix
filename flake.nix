@@ -66,6 +66,13 @@
       repo = "nixpkgs";
       rev = "2786a2a72088ecf32aea5b3ec52099e6a7cff78f";
     };
+    # llama.cpp 1.1 for Qwen 4, until nixpkgs-unstable reaches it.
+    nixpkgs-llama = {
+      type = "github";
+      owner = "nixos";
+      repo = "nixpkgs";
+      rev = "a349d4b3ce421fa2a68b233bf13609665ebf0884";
+    };
     nixpkgs-unstable = {
       type = "github";
       owner = "nixos";

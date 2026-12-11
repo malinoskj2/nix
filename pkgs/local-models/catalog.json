@@ -9348,7 +9348,7 @@
       "store": "media"
     },
     "rife": {
-      "enabled": true,
+      "enabled": false,
       "kind": "checkpoint",
       "files": [
         {
@@ -9399,7 +9399,7 @@
       "store": "media"
     },
     "gmfss-fortuna": {
-      "enabled": true,
+      "enabled": false,
       "kind": "checkpoint",
       "files": [
         {
@@ -9447,7 +9447,7 @@
       "store": "media"
     },
     "film": {
-      "enabled": true,
+      "enabled": false,
       "kind": "checkpoint",
       "files": [
         {
@@ -9465,7 +9465,7 @@
       "store": "media"
     },
     "frame-interpolation": {
-      "enabled": true,
+      "enabled": false,
       "kind": "pipeline",
       "files": [],
       "dependencies": [
@@ -9483,7 +9483,7 @@
       "store": "media"
     },
     "ema-vfi": {
-      "enabled": true,
+      "enabled": false,
       "kind": "checkpoint",
       "files": [
         {
@@ -9511,7 +9511,7 @@
       "store": "media"
     },
     "vfimamba": {
-      "enabled": true,
+      "enabled": false,
       "kind": "checkpoint",
       "files": [
         {

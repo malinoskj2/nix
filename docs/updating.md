@@ -19,9 +19,14 @@ The [update workflow](../.github/workflows/update.yml) runs `nix flake update`
 every week, runs `nix flake check` against the new lock on each system, and
 opens a pull request only when every check passes.
 
-`home` runs up to four Nix builds with 8 cores each, inside nix-daemon's 24G memory limit. The sandbox's Blender also uses
-`WITH_CYCLES_CUDA_BUILD_SERIAL`, because CUDA's split compiler otherwise starts
-extra threads alongside the regular compiler jobs.
+`home` runs up to four Nix builds with 8 cores each, inside nix-daemon's 24G memory limit.
+
+CUDA packages come from `pkgs.pkgsWithCuda`, the release imported with
+`cudaSupport = true`, which `cache.nixos-cuda.org` builds for the release
+branch. Overriding `cudaSupport` on one package, or changing its CUDA
+architectures, gives a derivation that cache never built, and `home` compiles
+it. After a release bump, check with `nix build --dry-run` that Blender,
+torch, ctranslate2 and llama.cpp are fetched rather than built.
 
 ## Inputs that move as a unit
 

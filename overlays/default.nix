@@ -34,6 +34,25 @@ in
       };
     };
 
+  # The release with CUDA on everywhere, as cache.nixos-cuda.org builds it. Overriding cudaSupport
+  # on one package leaves its dependencies without CUDA, so its hash matches nothing in that cache.
+  cuda =
+    final: _prev:
+    let
+      importWithCuda =
+        nixpkgs:
+        import nixpkgs {
+          inherit (final.stdenv.hostPlatform) system;
+          config = final.config // {
+            cudaSupport = true;
+          };
+        };
+    in
+    {
+      pkgsWithCuda = importWithCuda inputs.nixpkgs;
+      llama-cpp-cuda = (importWithCuda inputs.nixpkgs-llama).llama-cpp;
+    };
+
   rust-bin = final: _prev: {
     rust-bin = inputs.rust-overlay.lib.mkRustBin { } final;
   };
