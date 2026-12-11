@@ -696,9 +696,15 @@ Treat a bump as a hardware change and test it on the device.
   hand-offs and `FIRECRAWL_*` settings, and diff `src/cloud.rs`. After a crate
   or SearXNG update, run `web-mcp` against real pages: a search returns results
   (SearXNG's default engines change, and Google and DuckDuckGo often refuse
-  scrapers; the supervisor enables Bing and Mojeek), a scrape of a JavaScript
-  page renders in Chromium, and the supervisor and its services exit after the
-  last session.
+  scrapers, so the supervisor turns them, Brave and Startpage off and enables
+  Bing and Mojeek), a scrape of a JavaScript page renders in Chromium, and the
+  supervisor, its services and their Chromium exit after the last session.
+  Each service runs in its own process group, which the supervisor kills
+  outright five seconds after asking the services to stop, since Firecrawl
+  otherwise waits out running scrapes and leaves Chromium behind. Chromium
+  connects to pages directly, ignoring the egress proxy, so JavaScript scrapes
+  need the direct route: in a sandbox without one, only plain HTTP scrapes and
+  search, which SearXNG sends through the proxy, work.
 
 ## Background game FPS limiting
 

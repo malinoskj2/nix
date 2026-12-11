@@ -1,6 +1,6 @@
 import { spawn, type ChildProcess } from 'node:child_process'
 import { randomBytes } from 'node:crypto'
-import { rmSync } from 'node:fs'
+import { ftruncateSync, rmSync } from 'node:fs'
 import { mkdir, rm, writeFile } from 'node:fs/promises'
 import { once } from 'node:events'
 import { createServer, type AddressInfo, type Socket } from 'node:net'
@@ -13,6 +13,7 @@ const dir = runtimeDirectory(env)
 const grace = milliseconds(env['WEB_MCP_GRACE_MS'], 5000)
 const firstClient = milliseconds(env['WEB_MCP_FIRST_CLIENT_MS'], 30000)
 const startup = milliseconds(env['WEB_MCP_STARTUP_MS'], 60000)
+const killAfter = milliseconds(env['WEB_MCP_KILL_MS'], 5000)
 
 function required(name: string): string {
   const value = env[name]
@@ -35,8 +36,15 @@ async function freePort(): Promise<number> {
 
 // Firecrawl Local hands search, blocked pages and Alexandria to Firecrawl Cloud unless the cloud is off,
 // and the cloud calls carry an install ID. Nothing here sets a key, and the cloud stays off.
+// Scrapes stay limited to public addresses whatever the caller's environment says.
 function serviceEnvironment(extra: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
-  const { FIRECRAWL_API_KEY: _key, FIRECRAWL_API_URL: _url, FIRECRAWL_CLI_CREDENTIALS: _credentials, ...rest } = env
+  const {
+    FIRECRAWL_API_KEY: _key,
+    FIRECRAWL_API_URL: _url,
+    FIRECRAWL_CLI_CREDENTIALS: _credentials,
+    FIRECRAWL_LOCAL_ALLOW_PRIVATE: _private,
+    ...rest
+  } = env
   return { ...rest, ...extra }
 }
 
@@ -62,10 +70,14 @@ function searxngSettings(port: number): object {
     valkey: { url: false },
     ...outgoing(),
     // Google answers scrapers with nothing, and DuckDuckGo, Brave and Startpage soon ask for a CAPTCHA,
-    // so Bing and Mojeek join the default general engines.
+    // so they give way to Bing and Mojeek.
     engines: [
       { name: 'bing', disabled: false },
       { name: 'mojeek', disabled: false },
+      { name: 'google', disabled: true },
+      { name: 'duckduckgo', disabled: true },
+      { name: 'brave', disabled: true },
+      { name: 'startpage', disabled: true },
       // Its infobox lookups only add startup requests that Wikidata often refuses.
       { name: 'wikidata', disabled: true },
     ],
@@ -77,8 +89,10 @@ let stopping = false
 
 function start(name: string, command: string, args: string[], extra: NodeJS.ProcessEnv): ChildProcess {
   const setpriv = required('WEB_MCP_SETPRIV')
-  // A supervisor killed outright still takes its services with it.
+  // A supervisor killed outright still takes its services with it. setpriv execs the service, which then
+  // leads its own process group, so killing the group also reaches Chromium and anything else it started.
   const child = spawn(setpriv, ['--pdeathsig', 'TERM', '--', command, ...args], {
+    detached: true,
     env: serviceEnvironment(extra),
     stdio: ['ignore', 'inherit', 'inherit'],
   })
@@ -158,6 +172,13 @@ const server = createServer(socket => {
   if (hello) socket.write(`${JSON.stringify(hello)}\n`)
 })
 
+function killGroup(child: ChildProcess): void {
+  if (child.pid === undefined) return
+  try {
+    process.kill(-child.pid, 'SIGKILL')
+  } catch { /* the group is already empty */ }
+}
+
 async function shutdown(code: number): Promise<never> {
   if (!stopping) {
     stopping = true
@@ -170,17 +191,21 @@ async function shutdown(code: number): Promise<never> {
     })
     for (const child of children) child.kill('SIGTERM')
     const all = Promise.all(exited)
-    const killed = await Promise.race([all.then(() => false), sleep(5000).then(() => true)])
-    if (killed) {
-      for (const child of children) child.kill('SIGKILL')
-      await all
-    }
+    // Firecrawl drains running scrapes for up to a minute on SIGTERM, for clients that are already gone.
+    await Promise.race([all, sleep(killAfter)])
+    for (const child of children) killGroup(child)
+    await all
     log('stopped')
   }
   process.exit(code)
 }
 
 for (const signal of ['SIGTERM', 'SIGINT', 'SIGHUP'] as const) process.on(signal, () => void shutdown(0))
+
+// Only the lock holder writes the log from here on, so each run starts it afresh instead of growing it in RAM.
+try {
+  ftruncateSync(2, 0)
+} catch { /* stderr is not a file */ }
 
 // flock(1) holds this directory's lock for us, so a socket left behind belongs to a supervisor that is gone.
 rmSync(socketPath(dir), { force: true })

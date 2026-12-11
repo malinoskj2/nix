@@ -6,7 +6,7 @@
     command = [ (lib.getExe web-mcp) ];
     timeout = {
       startup = 30000;
-      execution = 180000;
+      execution = 240000;
     };
   };
 }

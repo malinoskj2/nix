@@ -107,6 +107,19 @@ async function until(check: () => boolean, what: string, limit = 15000): Promise
 
 const count = (f: Fixture, pattern: string): number => events(f).filter(line => line.startsWith(pattern)).length
 
+const pids = (f: Fixture, pattern: string): number[] =>
+  events(f).filter(line => line.startsWith(pattern)).map(line => Number(line.split(' ')[2]))
+
+// A zombie left for a sandbox's init to reap counts as gone.
+function alive(pid: number): boolean {
+  try {
+    return !/^\d+ \(.*\) Z/.test(readFileSync(`/proc/${String(pid)}/stat`, 'utf8'))
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return false
+    throw error
+  }
+}
+
 test('lists the tools without starting anything', { timeout }, async () => {
   const f = fixture()
   const client = new Client(f.env)
@@ -152,6 +165,20 @@ test('sessions share one instance, which stops after the last one exits', { time
   assert.equal(count(f, 'firecrawl start'), 2)
   await third.end()
   await until(() => count(f, 'firecrawl stop') === 2, 'the restarted services to stop')
+  await until(() => pids(f, 'firecrawl helper').concat(pids(f, 'searxng helper')).every(pid => !alive(pid)), 'the helpers to go')
+})
+
+test('a service that ignores SIGTERM is killed with everything it started', { timeout }, async () => {
+  const f = fixture()
+  const env = { ...f.env, FAKE_IGNORE_TERM: 'firecrawl', WEB_MCP_KILL_MS: '500' }
+  const client = new Client(env)
+  assert.equal((await client.tool('search', { query: 'stubborn' })).isError, false)
+  const [service] = pids(f, 'firecrawl start')
+  const [helper] = pids(f, 'firecrawl helper')
+  assert.ok(service !== undefined && helper !== undefined && alive(service) && alive(helper))
+  await client.end()
+  await until(() => !alive(service) && !alive(helper), 'the service and its helper to be killed')
+  assert.equal(count(f, 'firecrawl stop'), 0)
 })
 
 test('reports bad arguments as tool errors', { timeout }, async () => {

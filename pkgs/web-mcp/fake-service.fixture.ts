@@ -1,3 +1,4 @@
+import { spawn } from 'node:child_process'
 import { appendFileSync, readFileSync } from 'node:fs'
 import { createServer } from 'node:http'
 import { number, object, parse, string } from './json.ts'
@@ -54,8 +55,15 @@ const server = createServer((request, response) => {
   response.statusCode = 404
   response.end()
 })
-server.listen(port, '127.0.0.1', () => record('start'))
+server.listen(port, '127.0.0.1', () => {
+  record('start')
+  // Plays Chromium: a helper the service starts and leaves behind when it exits.
+  const helper = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1e6)'], { stdio: 'ignore' })
+  helper.unref()
+  record(`helper ${String(helper.pid)}`)
+})
 process.on('SIGTERM', () => {
+  if (process.env['FAKE_IGNORE_TERM'] === kind) return
   record('stop')
   process.exit(0)
 })
