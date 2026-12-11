@@ -29,6 +29,7 @@ writeShellApplication {
         ];
       }
       ''
+        ulimit -v 4194304
         TEST_BASH=${bash}/bin/bash node ${./test.mjs} ${./target-sweep.sh}
         touch "$out"
       '';

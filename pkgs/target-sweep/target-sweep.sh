@@ -15,7 +15,13 @@ leads back to the repository are swept. Orca is retried
 for TARGET_SWEEP_ORCA_WAIT seconds (default 300) before giving up with exit
 status 75. Prints what it frees and records every run's outcome, failures
 included, in $XDG_STATE_HOME/target-sweep/last, and the last successful run in
-last-ok there.
+last-ok there. Files in worktrees and the repository's worktree admin
+directories are read only TARGET_SWEEP_READ_TIMEOUT seconds (default 5) and
+4096 bytes at a time, since sandboxed agents can write them.
+
+A target directory whose CACHEDIR.TAG is committed is swept like any other once
+the worktree is idle, and the index time the idle test reads can be set back by
+an agent in that worktree's own sandbox.
 USAGE
 }
 
@@ -48,6 +54,7 @@ state_dir=${XDG_STATE_HOME:-$HOME/.local/state}/target-sweep
 proc=${TARGET_SWEEP_PROC:-/proc}
 orca_wait=${TARGET_SWEEP_ORCA_WAIT:-300}
 orca_retry=${TARGET_SWEEP_ORCA_RETRY:-15}
+read_timeout=${TARGET_SWEEP_READ_TIMEOUT:-5}
 cutoff=$(($(date +%s) - days * 86400))
 
 recorded=''
@@ -102,6 +109,12 @@ if ! jq -e '
   <<<"$ps" >/dev/null 2>&1; then
   fail 1 'orca worktree ps reply is malformed; nothing removed'
 fi
+
+# The first line of a file an agent can write, bounded in time and size: it
+# could be a FIFO, or one huge line.
+first_line() {
+  timeout "$read_timeout" head -c 4096 -- "$1" 2>/dev/null | head -n 1
+}
 
 # The working directories of every process this user can see, so a worktree
 # with something running in it is never swept, whatever Orca says.
@@ -161,7 +174,7 @@ active_reason() {
     echo '.git is not a plain file'
     return
   fi
-  line=$(head -n 1 -- "$wt/.git" 2>/dev/null) || line=''
+  line=$(first_line "$wt/.git") || line=''
   gitdir=${line#gitdir: }
   if [[ $line != "gitdir: "* || -z $gitdir ]]; then
     echo '.git names no gitdir'
@@ -189,7 +202,7 @@ while IFS=$'\t' read -r repo; do
   for admin in "$repo"/.git/worktrees/*/; do
     admin=${admin%/}
     [[ -d $admin && ! -L $admin && -f $admin/gitdir ]] || continue
-    wt=$(head -n 1 -- "$admin/gitdir" 2>/dev/null) || continue
+    wt=$(first_line "$admin/gitdir") || continue
     [[ $wt == /*/.git ]] || continue
     wt=${wt%/.git}
     [[ -d $wt && $wt != "$repo" ]] || continue
@@ -197,7 +210,7 @@ while IFS=$'\t' read -r repo; do
     [[ -z $reason ]] || continue
     while IFS= read -r -d '' tag; do
       target=${tag%/CACHEDIR.TAG}
-      [[ $(head -c 43 -- "$tag") == 'Signature: 8a477f597d28d172789f06886806bc55' ]] || continue
+      [[ $(timeout "$read_timeout" head -c 43 -- "$tag" 2>/dev/null) == 'Signature: 8a477f597d28d172789f06886806bc55' ]] || continue
       # Cargo rewrites existing files in place, which leaves their directories' mtimes alone.
       if [[ -n $(find "$target" -newermt "@$cutoff" -print -quit) ]]; then
         continue
@@ -213,7 +226,7 @@ while IFS=$'\t' read -r repo; do
           cd -P -- "${target%/target}" &&
             here=$(pwd -P) &&
             [[ $here == "$wt" || $here == "$wt"/* ]] &&
-            rm -rf -- target
+            rm -rf --one-file-system -- target
         ) || {
           echo "target-sweep: cannot remove $target" >&2
           errors=$((errors + 1))

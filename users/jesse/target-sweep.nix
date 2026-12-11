@@ -17,6 +17,8 @@
       Restart = "on-failure";
       RestartSec = "30min";
       RestartPreventExitStatus = "1 2";
+      TimeoutStartSec = "3h";
+      MemoryMax = "1G";
       Nice = 10;
       IOSchedulingClass = "idle";
     };

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { execFileSync, spawnSync } from 'node:child_process'
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync,
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, truncateSync,
   symlinkSync, utimesSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
@@ -44,6 +44,7 @@ function fixture() {
     TARGET_SWEEP_PROC: proc,
     TARGET_SWEEP_ORCA_WAIT: '3',
     TARGET_SWEEP_ORCA_RETRY: '1',
+    TARGET_SWEEP_READ_TIMEOUT: '1',
   }
   const git = (...args) => execFileSync('git', args, { cwd: repo, env, encoding: 'utf8' })
   git('init', '-q', '-b', 'main')
@@ -91,7 +92,9 @@ esac
     writeFileSync(join(root, 'ps.json'), JSON.stringify({ ok: true, result: { worktrees, ...extra } }))
   }
   function run(...args) {
-    return spawnSync(bash, ['-o', 'errexit', '-o', 'nounset', '-o', 'pipefail', script, ...args], { env, encoding: 'utf8' })
+    // Bound the sweep and everything it starts, in case a read is ever unbounded.
+    return spawnSync(bash, ['-c', 'ulimit -v 2097152 && exec "$@"', 'sweep', bash, '-o', 'errexit', '-o', 'nounset',
+      '-o', 'pipefail', script, ...args], { env, encoding: 'utf8', timeout: 120_000 })
   }
   const state = name => {
     const file = join(home, 'state', 'target-sweep', name)
@@ -390,6 +393,46 @@ exec ${realDu} "$@"`)
     assert.equal(result.status, 0, result.stderr)
     assert.ok(existsSync(join(path, 'target', 'CACHEDIR.TAG')))
     assert.match(result.stdout, /from 0 target dir/u)
+  } finally {
+    f.cleanup()
+  }
+})
+
+test('skips oversized and FIFO gitdir and .git files without hanging', () => {
+  const f = fixture()
+  try {
+    const admin = name => join(f.repo, '.git', 'worktrees', name)
+    // Every git call comes first: git reads each worktree's gitdir file whole.
+    const huge = f.worktree('huge-gitdir')
+    const long = f.worktree('long-gitdir')
+    const fifoGitdir = f.worktree('fifo-gitdir')
+    const fifoDotGit = f.worktree('fifo-dot-git')
+    const hugeDotGit = f.worktree('huge-dot-git')
+    const fifoTag = f.worktree('fifo-tag')
+    const idle = f.worktree('idle')
+    f.writePs()
+    const sparse = join(admin('huge-gitdir'), 'gitdir')
+    writeFileSync(sparse, '/')
+    truncateSync(sparse, 64 << 20)
+    writeFileSync(join(admin('long-gitdir'), 'gitdir'), `${long}/${'a'.repeat(1 << 20)}/.git`)
+    rmSync(join(admin('fifo-gitdir'), 'gitdir'))
+    execFileSync('mkfifo', [join(admin('fifo-gitdir'), 'gitdir')])
+    rmSync(join(fifoDotGit, '.git'))
+    execFileSync('mkfifo', [join(fifoDotGit, '.git')])
+    writeFileSync(join(hugeDotGit, '.git'), 'gitdir: /')
+    truncateSync(join(hugeDotGit, '.git'), 64 << 20)
+    rmSync(join(fifoTag, 'target', 'CACHEDIR.TAG'))
+    execFileSync('mkfifo', [join(fifoTag, 'target', 'CACHEDIR.TAG')])
+    const started = Date.now()
+    const result = f.run()
+    assert.equal(result.status, 0, result.stderr)
+    assert.ok(Date.now() - started < 30_000, 'a read hung')
+    for (const path of [huge, long, fifoGitdir, fifoDotGit, hugeDotGit]) {
+      assert.ok(existsSync(join(path, 'target', 'CACHEDIR.TAG')), `${path}: target/ should be kept`)
+    }
+    assert.ok(existsSync(join(fifoTag, 'target', 'debug', 'build')))
+    assert.ok(!existsSync(join(idle, 'target')))
+    assert.match(result.stdout, /from 1 target dir/u)
   } finally {
     f.cleanup()
   }
