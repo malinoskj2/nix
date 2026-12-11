@@ -28,7 +28,7 @@ writeShellApplication {
     nodejs-slim
     orca-json
   ];
-  runtimeEnv.WORKTREE_CLOSEOUT_PROC_SCAN = ./scan-proc.mjs;
+  runtimeEnv.WORKTREE_CLOSEOUT_PROC_SCAN = "${./scan-proc.mjs}";
   text = builtins.readFile ./worktree-closeout.sh;
   passthru.tests.closeout =
     runCommand "worktree-closeout-tests"

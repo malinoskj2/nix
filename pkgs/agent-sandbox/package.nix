@@ -499,8 +499,8 @@ let
   sandboxSmoke = writeShellApplication {
     name = "sandbox-smoke";
     runtimeEnv = {
-      SANDBOX_SMOKE_BROWSERS = ./smoke/browsers.js;
-      SANDBOX_SMOKE_MCP = ./smoke/mcp.js;
+      SANDBOX_SMOKE_BROWSERS = "${./smoke/browsers.js}";
+      SANDBOX_SMOKE_MCP = "${./smoke/mcp.js}";
       SANDBOX_PLAYWRIGHT_MCP = lib.getExe playwrightMcp;
     };
     text = builtins.readFile ./smoke/sandbox-smoke.sh;
@@ -574,7 +574,7 @@ let
       jq
       wayvnc
     ];
-    runtimeEnv.NESTED_HYPRLAND_CONFIG = ./hyprland.lua;
+    runtimeEnv.NESTED_HYPRLAND_CONFIG = "${./hyprland.lua}";
     text = builtins.readFile ./nested-hyprland.sh;
   };
 
