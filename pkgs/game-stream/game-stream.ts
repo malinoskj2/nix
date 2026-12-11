@@ -21,6 +21,7 @@ import {
   type StartOptions,
 } from "./config.ts";
 import { acquireLock, LockHeld } from "./lock.ts";
+import { displayDir, publishStream, unpublishStream } from "./orca.ts";
 import { alive, descendants, processRef, signal, waitGone, type ProcessRef } from "./processes.ts";
 import { serve, type ServeConfig, type ServeStatus } from "./server.ts";
 
@@ -331,6 +332,8 @@ async function startLocked(options: StartOptions, argv: string[], dir: string) {
     console.log(`game-stream: port ${ports[0]} was taken when the server started; using ${port}`);
   }
 
+  publishStream(displayDir(), port, token);
+
   console.log(`game-stream: streaming ${output.name} on ${output.display} (${output.width}x${output.height}), audio ${audio || "off"}`);
   if (!current.bridgeReady) console.log("game-stream: input bridge is not ready yet; the stream plays, input may not");
   console.log(`Owner URL:  ${state.url ?? `(no AGENT_PREVIEW_URL_${port}; this sandbox has no preview port mapping)`}`);
@@ -428,6 +431,7 @@ async function cleanup(dir: string, quiet: boolean) {
   } else if (!quiet) {
     console.log("game-stream: not running");
   }
+  unpublishStream(displayDir());
   if (state?.compositor === "sway" && state.mode) await restoreMode(state);
   for (const file of [p.state, p.serve, p.status, p.go2rtcConfig, p.go2rtcSocket]) rmSync(file, { force: true });
 }

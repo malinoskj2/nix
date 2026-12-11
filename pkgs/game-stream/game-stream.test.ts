@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { spawn, type ChildProcess } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { once } from "node:events";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import net from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -21,6 +21,7 @@ import {
 } from "./config.ts";
 import { parseInputLine } from "./input.ts";
 import { acquireLock, LockHeld } from "./lock.ts";
+import { publishStream, unpublishStream } from "./orca.ts";
 import { alive, descendants, processRef } from "./processes.ts";
 import { decodeFrames, encodeFrame, FrameError } from "./websocket.ts";
 
@@ -264,7 +265,13 @@ describe("start lock", () => {
   test("a second `game-stream start` is refused while one holds the lock", async () => {
     const runtime = mkdtempSync(join(tmpdir(), "game-stream-runtime-"));
     const script = new URL("./game-stream.ts", import.meta.url).pathname;
-    const env = { ...process.env, XDG_RUNTIME_DIR: runtime, PATH: "/nonexistent", WAYLAND_DISPLAY: "wayland-test" };
+    const env = {
+      ...process.env,
+      XDG_RUNTIME_DIR: runtime,
+      SANDBOX_DISPLAY_DIR: join(runtime, "display"),
+      PATH: "/nonexistent",
+      WAYLAND_DISPLAY: "wayland-test",
+    };
     const runStart = async () => {
       const child = spawn(process.execPath, [script, "start", "--no-audio"], { env, stdio: ["ignore", "ignore", "pipe"] });
       let stderr = "";
@@ -290,6 +297,29 @@ describe("start lock", () => {
       child.kill();
       rmSync(runtime, { recursive: true, force: true });
     }
+  });
+});
+
+describe("Orca's Open game stream", () => {
+  test("publishes the port and key in the display directory and removes them on stop", () => {
+    const dir = mkdtempSync(join(tmpdir(), "game-stream-display-"));
+    try {
+      publishStream(dir, 8081, "k".repeat(32));
+      const file = join(dir, "game-stream.json");
+      assert.deepEqual(JSON.parse(readFileSync(file, "utf8")), { port: 8081, token: "k".repeat(32) });
+      assert.equal(statSync(file).mode & 0o777, 0o600);
+      unpublishStream(dir);
+      assert.ok(!existsSync(file));
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("does nothing without the launcher's display directory", () => {
+    const dir = join(tmpdir(), `game-stream-missing-${process.pid}`);
+    publishStream(dir, 8080, "k".repeat(32));
+    assert.ok(!existsSync(dir));
+    unpublishStream(dir);
   });
 });
 

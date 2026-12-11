@@ -679,7 +679,11 @@ monitor icon beside the container or sandbox icon on the agent's tab, its
 sidebar agent row and its dashboard row. Right-clicking the tab, or the
 workspace card in the sidebar, gives **Open display**, which opens that
 sandbox's display in an Orca browser tab of the workspace through noVNC. The
-display is read-write: the pointer and keyboard reach the sandbox.
+display is read-write: the pointer and keyboard reach the sandbox. Below it,
+**Open game stream** opens the sandbox's
+[`game-stream`](../users/jesse/claude/skills/game-stream/SKILL.md) owner URL
+in a browser tab while a stream runs, and reads **Game stream not running**
+otherwise. Agents start the stream with every game they launch.
 
 Terminals are matched by their container report. A Native Chat is matched by
 its provider process: the launcher's ancestors include the process Orca
@@ -703,6 +707,13 @@ How it works:
 - **Open display** starts a server in Orca's main process on `127.0.0.1` with
   a random port. It serves noVNC from the Nix store (`ORCA_NOVNC_DIR`) and
   bridges a WebSocket to the sandbox's `vnc.sock`.
+- `game-stream start` writes `{port, token}` to `display/game-stream.json`
+  once the stream serves, and `game-stream stop` removes it. Each scan reads it
+  for serving displays. The launcher writes `preview-origins` beside
+  `instance`, outside `display/`: each preview port with the host address
+  `AGENT_PREVIEW_URL_<port>` names. **Open game stream** builds
+  `<origin>/#<token>` from the two, after a GET of the origin answers, so a
+  stream that died without `stop` reads as not running.
 
 Security model:
 
@@ -724,6 +735,15 @@ Security model:
   browser gets nothing.
 - Sandboxes never see a token or the bridge: they can't reach host loopback,
   and only the human opens display tabs.
+- **Open game stream** opens nothing the sandbox couldn't already open with
+  `orca tab create --url $AGENT_PREVIEW_URL_<port>`: the sandbox chooses only
+  a port in 8080-8084 and a key of 16-128 base64url characters, and the
+  address comes from the launcher's `preview-origins`, which the container
+  can't write. The file is read like the socket: a regular file owned by the
+  user, opened with `O_NOFOLLOW`, at most 4 KiB. The key is the stream's own,
+  which the sandbox already holds; Orca keeps it only in the tab's URL. No
+  port is published and no exposure changes: the stream still serves on the
+  sandbox's preview port, as before.
 - The container can write `display/`, so Orca accepts only a real socket owned
   by the user there (`lstat`, never following a symlink), and passes on only
   a connection that opens with an RFB greeting.

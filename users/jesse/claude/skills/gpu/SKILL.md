@@ -10,7 +10,7 @@ description: Reserve the shared GPU for model loading, inference, GPU rendering,
 - `gpu-run --vram <budget> --name "<job>" -- cmd` for workloads with a known peak. The budget is a conservative estimate of the whole peak: weights, inference/KV caches, activations, temporary working memory and a margin for the chosen context, batch size or resolution, not just the weights. Shared reservations run together when their budgets fit.
 - `gpu-run --exclusive --name "<job>" -- cmd` for video generation or uncertain requirements.
 - Add `--model ALIAS` (repeatable) for each local model the command loads through `local-models run`, so the host copies it to an SSD while the request is queued.
-- `gpu-game --name "<game>" -- cmd` for games. A game is granted at once, whatever else holds the GPU, and never stops running jobs; while it runs, other requests wait as behind an exclusive lease.
+- `gpu-game --name "<game>" -- cmd` for games. A game is granted at once, whatever else holds the GPU, and never stops running jobs; while it runs, other requests wait as behind an exclusive lease. In the agent sandbox, start the game stream with every game (the `game-stream` skill).
 - `gpu-decode -- cmd` for NVDEC decoding (below). NVENC encoding (`*_nvenc`), CUDA filters (`*_cuda`, `*_npp`), other CUDA compute, rendering and models need `gpu-run`.
 - Ordinary browsers and compositors need no reservation. Inside a lease (`GPU_LEASE_ID` set), run commands directly; never nest a reservation.
 

@@ -43,7 +43,7 @@ case "$1" in
     printf '%s\n' "$*" >>"$STUB_LOG/start"
     if [ -n "${DISPLAY_STATE:-}" ]; then
       stat -c '%a %n' "$DISPLAY_STATE" "$DISPLAY_STATE/display" >"$STUB_LOG/display-modes"
-      cp "$DISPLAY_STATE/launcher.pid" "$DISPLAY_STATE/instance" "$STUB_LOG/"
+      cp "$DISPLAY_STATE/launcher.pid" "$DISPLAY_STATE/instance" "$DISPLAY_STATE/preview-origins" "$STUB_LOG/"
     fi
     exit "${DOCKER_START_STATUS:-0}" ;;
 esac
@@ -206,6 +206,11 @@ class LauncherMounts(unittest.TestCase):
         self.assertTrue((self.log / "launcher.pid").read_text().strip().isdigit())
         instance = (self.log / "instance").read_text()
         self.assertRegex(instance, r"^[0-9a-f]{32}$")
+        # Open game stream builds its URL from these, outside what the container can write.
+        previews = (self.log / "preview-origins").read_text().splitlines()
+        self.assertEqual([line.split()[0] for line in previews], ["8080", "8081", "8082", "8083", "8084"])
+        for line in previews:
+            self.assertRegex(line, r"^808[0-4] http://[0-9.]+:[0-9]+$")
         self.assertFalse(state.exists())
         # A relaunch under the same name is a new instance, which Orca's old tokens don't open.
         self.launched(env={"AGENT_SANDBOX_NAME": name, "DISPLAY_STATE": str(state)})

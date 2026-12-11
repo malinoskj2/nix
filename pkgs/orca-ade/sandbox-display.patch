@@ -36,18 +36,21 @@ index 000000000..17e0e7e33
 +}
 diff --git a/src/main/nix-sandbox-display/nix-sandbox-display-ipc.ts b/src/main/nix-sandbox-display/nix-sandbox-display-ipc.ts
 new file mode 100644
-index 000000000..c47b3793b
+index 000000000..d2422bd43
 --- /dev/null
 +++ b/src/main/nix-sandbox-display/nix-sandbox-display-ipc.ts
-@@ -0,0 +1,78 @@
+@@ -0,0 +1,97 @@
 +import { ipcMain, type IpcMainInvokeEvent, type WebContents } from 'electron'
 +import {
 +  NIX_SANDBOX_DISPLAY_CHANNELS,
-+  type NixSandboxDisplay
++  sandboxDisplayLabel,
++  type NixSandboxDisplay,
++  type NixSandboxGameStreamResult
 +} from '../../shared/nix-sandbox-display'
 +import { sandboxDisplayMonitor as monitor } from './nix-sandbox-display-chats'
 +import { sandboxDisplayRoot } from './nix-sandbox-display-monitor'
 +import { SandboxDisplayServer } from './nix-sandbox-display-server'
++import { probeSandboxGameStream, readSandboxGameStream } from './nix-sandbox-game-stream'
 +
 +const SCAN_INTERVAL_MS = 4000
 +
@@ -117,17 +120,34 @@ index 000000000..c47b3793b
 +    server ??= new SandboxDisplayServer({ root, novncDir })
 +    return server.url(name as string)
 +  })
++  ipcMain.handle(
++    NIX_SANDBOX_DISPLAY_CHANNELS.streamUrl,
++    async (event, name: unknown): Promise<NixSandboxGameStreamResult> => {
++      const display = displays.find((entry) => entry.name === name)
++      if (!fromAppWindow(event) || !display) {
++        return { url: null, reason: 'That sandbox has no display running.' }
++      }
++      const notRunning = `Game stream isn't running in ${sandboxDisplayLabel(display.name)}. Ask its agent to run game-stream start.`
++      const stream = await readSandboxGameStream(root, display.name)
++      if (!stream || !(await probeSandboxGameStream(stream.origin))) {
++        void scan()
++        return { url: null, reason: notRunning }
++      }
++      return { url: stream.url }
++    }
++  )
 +}
 diff --git a/src/main/nix-sandbox-display/nix-sandbox-display-monitor.ts b/src/main/nix-sandbox-display/nix-sandbox-display-monitor.ts
 new file mode 100644
-index 000000000..620c827ce
+index 000000000..f68d9306d
 --- /dev/null
 +++ b/src/main/nix-sandbox-display/nix-sandbox-display-monitor.ts
-@@ -0,0 +1,153 @@
+@@ -0,0 +1,158 @@
 +import { lstat, readdir, readFile } from 'node:fs/promises'
 +import { connect } from 'node:net'
 +import { join } from 'node:path'
 +import { isSandboxContainerName, type NixSandboxDisplay } from '../../shared/nix-sandbox-display'
++import { readSandboxGameStream } from './nix-sandbox-game-stream'
 +
 +const PROBE_TIMEOUT_MS = 1000
 +const MAX_ANCESTRY = 64
@@ -199,6 +219,7 @@ index 000000000..620c827ce
 +  probe?: (path: string) => Promise<boolean>
 +  readParent?: (pid: number) => Promise<number | null>
 +  isAlive?: (pid: number) => boolean
++  hasStream?: (name: string) => Promise<boolean>
 +}
 +
 +/** Finds serving displays by reading the launcher's state directory and connecting to each socket:
@@ -220,6 +241,9 @@ index 000000000..620c827ce
 +    const { root } = this.deps
 +    const probe = this.deps.probe ?? probeVncSocket
 +    const isAlive = this.deps.isAlive ?? pidAlive
++    const hasStream =
++      this.deps.hasStream ??
++      (async (name: string) => (await readSandboxGameStream(root, name)) !== null)
 +    for (const [sessionId, pid] of this.chatPids) {
 +      if (!isAlive(pid)) {
 +        this.chatPids.delete(sessionId)
@@ -249,7 +273,7 @@ index 000000000..620c827ce
 +        .filter(([, pid]) => chain.includes(pid))
 +        .map(([sessionId]) => sessionId)
 +        .sort()
-+      displays.push({ name, sessions })
++      displays.push({ name, sessions, stream: await hasStream(name) })
 +    }
 +    return displays
 +  }
@@ -541,12 +565,13 @@ index 000000000..0bfc52915
 +}
 diff --git a/src/main/nix-sandbox-display/nix-sandbox-display.test.ts b/src/main/nix-sandbox-display/nix-sandbox-display.test.ts
 new file mode 100644
-index 000000000..e4bcb3d4b
+index 000000000..11f1aefd2
 --- /dev/null
 +++ b/src/main/nix-sandbox-display/nix-sandbox-display.test.ts
-@@ -0,0 +1,244 @@
+@@ -0,0 +1,326 @@
 +import { randomBytes } from 'node:crypto'
 +import { mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises'
++import { createServer as createHttpServer } from 'node:http'
 +import { connect, createServer, type Server } from 'node:net'
 +import { tmpdir } from 'node:os'
 +import { join } from 'node:path'
@@ -554,6 +579,11 @@ index 000000000..e4bcb3d4b
 +import { WebSocket } from 'ws'
 +import { SandboxDisplayMonitor, readParentPid } from './nix-sandbox-display-monitor'
 +import { SandboxDisplayServer } from './nix-sandbox-display-server'
++import {
++  probeSandboxGameStream,
++  readSandboxGameStream,
++  sandboxGameStreamPath
++} from './nix-sandbox-game-stream'
 +
 +let root: string
 +let novnc: string
@@ -632,7 +662,9 @@ index 000000000..e4bcb3d4b
 +    await serveVnc(await sandbox('agent-sandbox-unlaunched', 900, 'not a nonce'))
 +    await mkdir(join(root, '..bad'), { recursive: true })
 +    const displays = monitor()
-+    expect(await displays.scan()).toEqual([{ name: 'agent-sandbox-live', sessions: [] }])
++    expect(await displays.scan()).toEqual([
++      { name: 'agent-sandbox-live', sessions: [], stream: false }
++    ])
 +    expect([...displays.present.keys()]).toEqual([
 +      'agent-sandbox-live',
 +      'agent-sandbox-none',
@@ -655,8 +687,23 @@ index 000000000..e4bcb3d4b
 +    displays.noteChatProcess(200, 'chat-a')
 +    displays.noteChatProcess(555, 'unrelated')
 +    expect(await displays.scan()).toEqual([
-+      { name: 'agent-sandbox-chat', sessions: ['chat-a', 'chat-b'] },
-+      { name: 'agent-sandbox-other', sessions: [] }
++      { name: 'agent-sandbox-chat', sessions: ['chat-a', 'chat-b'], stream: false },
++      { name: 'agent-sandbox-other', sessions: [], stream: false }
++    ])
++  })
++
++  it('marks a display whose game-stream published an owner URL', async () => {
++    await serveVnc(await sandbox('agent-sandbox-game', 300))
++    await serveVnc(await sandbox('agent-sandbox-work', 900))
++    const displays = new SandboxDisplayMonitor({
++      root,
++      readParent: async () => null,
++      isAlive: () => true,
++      hasStream: async (name) => name === 'agent-sandbox-game'
++    })
++    expect(await displays.scan()).toEqual([
++      { name: 'agent-sandbox-game', sessions: [], stream: true },
++      { name: 'agent-sandbox-work', sessions: [], stream: false }
 +    ])
 +  })
 +
@@ -789,6 +836,164 @@ index 000000000..e4bcb3d4b
 +    expect(await server.url('agent-sandbox-a')).toBeNull()
 +  })
 +})
++
++describe('sandbox game stream', () => {
++  const NAME = 'agent-sandbox-game'
++  const TOKEN = 'k'.repeat(32)
++
++  async function launch(
++    origins = '8080 http://192.168.1.5:18080\n8081 http://192.168.1.5:18081\n'
++  ) {
++    await sandbox(NAME, 300)
++    await writeFile(join(root, NAME, 'preview-origins'), origins)
++  }
++
++  it("builds the owner URL from the launcher's origin and the sandbox's port and key", async () => {
++    await launch()
++    await writeFile(sandboxGameStreamPath(root, NAME), JSON.stringify({ port: 8081, token: TOKEN }))
++    expect(await readSandboxGameStream(root, NAME)).toEqual({
++      origin: 'http://192.168.1.5:18081',
++      url: `http://192.168.1.5:18081/#${TOKEN}`
++    })
++  })
++
++  it('refuses ports outside the preview range, malformed keys and ports with no origin', async () => {
++    await launch('8080 http://192.168.1.5:18080\n8082 http://evil.example:80\n')
++    for (const offer of [
++      { port: 22, token: TOKEN },
++      { port: 8080, token: 'short' },
++      { port: 8080, token: `${TOKEN}/../x` },
++      { port: '8080', token: TOKEN },
++      { port: 8081, token: TOKEN },
++      { port: 8082, token: TOKEN }
++    ]) {
++      await writeFile(sandboxGameStreamPath(root, NAME), JSON.stringify(offer))
++      expect(await readSandboxGameStream(root, NAME)).toBeNull()
++    }
++    await writeFile(sandboxGameStreamPath(root, NAME), 'not json')
++    expect(await readSandboxGameStream(root, NAME)).toBeNull()
++  })
++
++  it('ignores a stream file the container links elsewhere', async () => {
++    await launch()
++    const elsewhere = join(root, 'elsewhere.json')
++    await writeFile(elsewhere, JSON.stringify({ port: 8080, token: TOKEN }))
++    await symlink(elsewhere, sandboxGameStreamPath(root, NAME))
++    expect(await readSandboxGameStream(root, NAME)).toBeNull()
++  })
++
++  it('probes the player page so a stale file reads as not running', async () => {
++    const player = createHttpServer((_request, response) => response.writeHead(200).end('<html>'))
++    await new Promise<void>((resolve) => {
++      player.listen(0, '127.0.0.1', resolve)
++    })
++    const { port } = player.address() as { port: number }
++    expect(await probeSandboxGameStream(`http://127.0.0.1:${port}`)).toBe(true)
++    await new Promise<void>((resolve) => {
++      player.close(() => resolve())
++    })
++    expect(await probeSandboxGameStream(`http://127.0.0.1:${port}`)).toBe(false)
++  })
++})
+diff --git a/src/main/nix-sandbox-display/nix-sandbox-game-stream.ts b/src/main/nix-sandbox-display/nix-sandbox-game-stream.ts
+new file mode 100644
+index 000000000..92c814751
+--- /dev/null
++++ b/src/main/nix-sandbox-display/nix-sandbox-game-stream.ts
+@@ -0,0 +1,93 @@
++import { constants } from 'node:fs'
++import { open, readFile, type FileHandle } from 'node:fs/promises'
++import { request } from 'node:http'
++import { join } from 'node:path'
++
++const PREVIEW_PORTS = new Set([8080, 8081, 8082, 8083, 8084])
++const TOKEN = /^[A-Za-z0-9_-]{16,128}$/
++const ORIGIN = /^http:\/\/\d{1,3}(?:\.\d{1,3}){3}:\d{1,5}$/
++const MAX_BYTES = 4096
++const PROBE_TIMEOUT_MS = 1500
++
++export function sandboxGameStreamPath(root: string, name: string): string {
++  return join(root, name, 'display', 'game-stream.json')
++}
++
++/** The container writes display/, so only a small regular file of the user's, never through a link
++ *  or a FIFO. */
++async function readOwnedFile(path: string): Promise<string | null> {
++  let handle: FileHandle | null = null
++  try {
++    handle = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK)
++    const info = await handle.stat()
++    if (!info.isFile() || info.uid !== process.getuid?.() || info.size > MAX_BYTES) {
++      return null
++    }
++    const buffer = Buffer.alloc(MAX_BYTES)
++    const { bytesRead } = await handle.read(buffer, 0, MAX_BYTES, 0)
++    return buffer.subarray(0, bytesRead).toString('utf8')
++  } catch {
++    return null
++  } finally {
++    await handle?.close().catch(() => {})
++  }
++}
++
++/** The launcher writes preview-origins outside display/: `<sandbox port> <host origin>` a line. */
++export async function readPreviewOrigin(
++  root: string,
++  name: string,
++  port: number
++): Promise<string | null> {
++  const text = await readFile(join(root, name, 'preview-origins'), 'utf8').catch(() => '')
++  for (const line of text.split('\n')) {
++    const [sandboxPort, origin] = line.trim().split(/\s+/)
++    if (Number(sandboxPort) === port && origin && ORIGIN.test(origin)) {
++      return origin
++    }
++  }
++  return null
++}
++
++export type SandboxGameStream = { origin: string; url: string }
++
++/** The owner URL game-stream prints. The sandbox names only its preview port and key; the address
++ *  is the launcher's, so the URL can only be that sandbox's own preview. */
++export async function readSandboxGameStream(
++  root: string,
++  name: string
++): Promise<SandboxGameStream | null> {
++  const text = await readOwnedFile(sandboxGameStreamPath(root, name))
++  let parsed: unknown
++  try {
++    parsed = JSON.parse(text ?? '')
++  } catch {
++    return null
++  }
++  const { port, token } = (parsed ?? {}) as { port?: unknown; token?: unknown }
++  if (
++    typeof port !== 'number' ||
++    !PREVIEW_PORTS.has(port) ||
++    typeof token !== 'string' ||
++    !TOKEN.test(token)
++  ) {
++    return null
++  }
++  const origin = await readPreviewOrigin(root, name, port)
++  return origin ? { origin, url: `${origin}/#${token}` } : null
++}
++
++/** A stream killed without `game-stream stop` leaves its file behind; the player page answers only
++ *  while the server runs. */
++export function probeSandboxGameStream(origin: string): Promise<boolean> {
++  return new Promise((resolve) => {
++    const probe = request(`${origin}/`, { timeout: PROBE_TIMEOUT_MS }, (response) => {
++      response.resume()
++      probe.destroy()
++      resolve(response.statusCode === 200)
++    })
++    probe.on('timeout', () => probe.destroy())
++    probe.on('error', () => resolve(false))
++    probe.end()
++  })
++}
 diff --git a/src/main/startup/main-process-ipc-bootstrap.ts b/src/main/startup/main-process-ipc-bootstrap.ts
 index 9180324b0..fc431ff5b 100644
 --- a/src/main/startup/main-process-ipc-bootstrap.ts
@@ -832,15 +1037,16 @@ index a0bd006b4..9f4b43ec1 100644
    oauthLoopback?: OauthLoopbackApi
 diff --git a/src/preload/api/nix-sandbox-display-bridge.ts b/src/preload/api/nix-sandbox-display-bridge.ts
 new file mode 100644
-index 000000000..7487a6d3e
+index 000000000..96dcce9c6
 --- /dev/null
 +++ b/src/preload/api/nix-sandbox-display-bridge.ts
-@@ -0,0 +1,27 @@
+@@ -0,0 +1,31 @@
 +import { ipcRenderer } from 'electron'
 +import type { PreloadApi } from '../api-types'
 +import {
 +  NIX_SANDBOX_DISPLAY_CHANNELS,
-+  type NixSandboxDisplay
++  type NixSandboxDisplay,
++  type NixSandboxGameStreamResult
 +} from '../../shared/nix-sandbox-display'
 +
 +export type NixSandboxDisplayApi = {
@@ -848,6 +1054,8 @@ index 000000000..7487a6d3e
 +  subscribe: (callback: (displays: readonly NixSandboxDisplay[]) => void) => () => void
 +  /** A noVNC page for that sandbox's display, or null when it isn't serving. */
 +  url: (name: string) => Promise<string | null>
++  /** The sandbox's game-stream owner URL, or why it can't be opened. */
++  streamUrl: (name: string) => Promise<NixSandboxGameStreamResult>
 +}
 +
 +export const nixSandboxDisplayApi = {
@@ -861,7 +1069,8 @@ index 000000000..7487a6d3e
 +      .catch(() => {})
 +    return () => ipcRenderer.removeListener(NIX_SANDBOX_DISPLAY_CHANNELS.changed, listener)
 +  },
-+  url: (name) => ipcRenderer.invoke(NIX_SANDBOX_DISPLAY_CHANNELS.url, name)
++  url: (name) => ipcRenderer.invoke(NIX_SANDBOX_DISPLAY_CHANNELS.url, name),
++  streamUrl: (name) => ipcRenderer.invoke(NIX_SANDBOX_DISPLAY_CHANNELS.streamUrl, name)
 +} satisfies NonNullable<PreloadApi['nixSandboxDisplay']>
 diff --git a/src/preload/index.ts b/src/preload/index.ts
 index a806cc00a..a040a0115 100644
@@ -885,10 +1094,10 @@ index a806cc00a..a040a0115 100644
    slackHandOff: slackHandOffApi,
 diff --git a/src/renderer/src/components/NixSandboxDisplay.test.tsx b/src/renderer/src/components/NixSandboxDisplay.test.tsx
 new file mode 100644
-index 000000000..b3fd9fd85
+index 000000000..f070ce197
 --- /dev/null
 +++ b/src/renderer/src/components/NixSandboxDisplay.test.tsx
-@@ -0,0 +1,156 @@
+@@ -0,0 +1,181 @@
 +// @vitest-environment happy-dom
 +import { act, cleanup, fireEvent, render } from '@testing-library/react'
 +import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -911,7 +1120,8 @@ index 000000000..b3fd9fd85
 +)
 +const fixture = vi.hoisted(() => ({
 +  state: {} as Record<string, unknown>,
-+  opened: [] as [string, string][]
++  opened: [] as [string, string][],
++  streams: [] as [string, string][]
 +}))
 +vi.mock('@/store', () => ({
 +  useAppStore: (selector: (state: unknown) => unknown) => selector(fixture.state)
@@ -919,6 +1129,10 @@ index 000000000..b3fd9fd85
 +vi.mock('@/lib/nix-sandbox-display-open', () => ({
 +  openSandboxDisplay: async (name: string, worktreeId: string) => {
 +    fixture.opened.push([name, worktreeId])
++    return true
++  },
++  openSandboxGameStream: async (name: string, worktreeId: string) => {
++    fixture.streams.push([name, worktreeId])
 +    return true
 +  }
 +}))
@@ -952,6 +1166,7 @@ index 000000000..b3fd9fd85
 +  } as unknown as typeof window.api
 +  ensureSandboxDisplayTracking()
 +  fixture.opened = []
++  fixture.streams = []
 +  fixture.state = {
 +    terminalLayoutsByTabId: {},
 +    ptyIdsByTabId: { 'term-tab': ['pty-1'], 'plain-tab': ['pty-2'] },
@@ -979,16 +1194,16 @@ index 000000000..b3fd9fd85
 +    expect(view.container.querySelector('[data-terminal-container]')).not.toBeNull()
 +    expect(view.container.querySelector('[data-sandbox-display]')).toBeNull()
 +
-+    publish([{ name: NIX, sessions: [] }])
++    publish([{ name: NIX, sessions: [], stream: false }])
 +    const icon = view.container.querySelector('[data-sandbox-display]')
 +    expect(icon?.getAttribute('aria-label')).toBe('Display in use: sandbox-nix-h12-34')
 +
-+    publish([{ name: OTHER, sessions: [] }])
++    publish([{ name: OTHER, sessions: [], stream: false }])
 +    expect(view.container.querySelector('[data-sandbox-display]')).toBeNull()
 +  })
 +
 +  it('shows on a chat whose provider launched the sandbox, and not on another chat', () => {
-+    publish([{ name: OTHER, sessions: ['chat-1'] }])
++    publish([{ name: OTHER, sessions: ['chat-1'], stream: false }])
 +    expect(
 +      show(<SandboxDisplayBadge sessions={['chat-1']} />).container.querySelector(
 +        `[data-sandbox-display="${OTHER}"]`
@@ -1008,19 +1223,34 @@ index 000000000..b3fd9fd85
 +      <TabSandboxDisplayMenuItems terminalTabId="term-tab" sessionId={null} worktreeId="wt" />
 +    )
 +    expect(view.queryAllByRole('menuitem')).toHaveLength(0)
-+    publish([{ name: NIX, sessions: [] }])
-+    const open = view.getByRole('menuitem')
-+    expect(open.textContent).toBe('Open display')
-+    fireEvent.click(open)
++    publish([{ name: NIX, sessions: [], stream: false }])
++    const [open, stream] = view.getAllByRole('menuitem')
++    expect(open!.textContent).toBe('Open display')
++    fireEvent.click(open!)
 +    expect(fixture.opened).toEqual([[NIX, 'wt']])
++    expect(stream!.textContent).toBe('Game stream not running')
++    expect(stream!.hasAttribute('disabled')).toBe(true)
++  })
++
++  it('opens the game stream once the sandbox publishes one', () => {
++    const view = render(
++      <TabSandboxDisplayMenuItems terminalTabId="term-tab" sessionId={null} worktreeId="wt" />
++    )
++    publish([{ name: NIX, sessions: [], stream: true }])
++    const stream = view.getAllByRole('menuitem')[1]!
++    expect(stream.textContent).toBe('Open game stream')
++    expect(stream.getAttribute('data-sandbox-game-stream-open')).toBe(NIX)
++    fireEvent.click(stream)
++    expect(fixture.streams).toEqual([[NIX, 'wt']])
++    expect(fixture.opened).toEqual([])
 +  })
 +
 +  it("offers a chat's display only for its own session", () => {
-+    publish([{ name: OTHER, sessions: ['chat-1'] }])
++    publish([{ name: OTHER, sessions: ['chat-1'], stream: false }])
 +    const mine = render(
 +      <TabSandboxDisplayMenuItems terminalTabId={null} sessionId="chat-1" worktreeId="wt" />
 +    )
-+    expect(mine.getByRole('menuitem').getAttribute('data-sandbox-display-open')).toBe(OTHER)
++    expect(mine.getAllByRole('menuitem')[0]!.getAttribute('data-sandbox-display-open')).toBe(OTHER)
 +    cleanup()
 +    const other = render(
 +      <TabSandboxDisplayMenuItems terminalTabId={null} sessionId="chat-2" worktreeId="wt" />
@@ -1030,24 +1260,28 @@ index 000000000..b3fd9fd85
 +
 +  it("lists every display the workspace's terminals and chats use, by name", () => {
 +    publish([
-+      { name: NIX, sessions: [] },
-+      { name: OTHER, sessions: ['chat-1'] },
-+      { name: 'agent-sandbox-elsewhere', sessions: ['chat-9'] }
++      { name: NIX, sessions: [], stream: false },
++      { name: OTHER, sessions: ['chat-1'], stream: true },
++      { name: 'agent-sandbox-elsewhere', sessions: ['chat-9'], stream: false }
 +    ])
 +    const view = render(<WorktreeSandboxDisplayMenuItems worktreeId="wt" />)
 +    const items = view.getAllByRole('menuitem')
 +    expect(items.map((entry) => entry.textContent)).toEqual([
 +      'Open display: sandbox-nix-h12-34',
-+      'Open display: sandbox-other-h56-78'
++      'Game stream not running: sandbox-nix-h12-34',
++      'Open display: sandbox-other-h56-78',
++      'Open game stream: sandbox-other-h56-78'
 +    ])
-+    fireEvent.click(items[1]!)
++    fireEvent.click(items[2]!)
 +    expect(fixture.opened).toEqual([[OTHER, 'wt']])
++    fireEvent.click(items[3]!)
++    expect(fixture.streams).toEqual([[OTHER, 'wt']])
 +    expect(useSandboxDisplays.getState().displays).toHaveLength(3)
 +  })
 +})
 diff --git a/src/renderer/src/components/NixSandboxDisplayBadge.tsx b/src/renderer/src/components/NixSandboxDisplayBadge.tsx
 new file mode 100644
-index 00000000..dc3c5aa5
+index 000000000..dc3c5aa51
 --- /dev/null
 +++ b/src/renderer/src/components/NixSandboxDisplayBadge.tsx
 @@ -0,0 +1,55 @@
@@ -1108,17 +1342,18 @@ index 00000000..dc3c5aa5
 +}
 diff --git a/src/renderer/src/components/NixSandboxDisplayMenuItems.tsx b/src/renderer/src/components/NixSandboxDisplayMenuItems.tsx
 new file mode 100644
-index 000000000..3cccc7ff1
+index 000000000..0bd332297
 --- /dev/null
 +++ b/src/renderer/src/components/NixSandboxDisplayMenuItems.tsx
-@@ -0,0 +1,78 @@
-+import { MonitorPlay } from 'lucide-react'
+@@ -0,0 +1,99 @@
++import { Gamepad2, MonitorPlay } from 'lucide-react'
 +import { useShallow } from 'zustand/react/shallow'
 +import { ContextMenuItem } from '@/components/ui/context-menu'
 +import { DropdownMenuItem } from '@/components/ui/dropdown-menu'
 +import { useAppStore } from '@/store'
 +import { useTerminalContainers } from '@/lib/terminal-container-state'
-+import { openSandboxDisplay } from '@/lib/nix-sandbox-display-open'
++import { openSandboxDisplay, openSandboxGameStream } from '@/lib/nix-sandbox-display-open'
++import { streamingDisplays, useSandboxDisplays } from '@/lib/nix-sandbox-display-state'
 +import { workspaceTabs } from '@/lib/agent-session/tab-identity/structured-chat-tab-index'
 +import { tabContainerPtys } from './TerminalContainerBadge'
 +import { useServingDisplays } from './NixSandboxDisplayBadge'
@@ -1130,8 +1365,46 @@ index 000000000..3cccc7ff1
 +  )
 +}
 +
-+function itemLabel(name: string, count: number): string {
-+  return count > 1 ? `Open display: ${sandboxDisplayLabel(name)}` : 'Open display'
++function useStreaming(): string[] {
++  return useSandboxDisplays(useShallow((state) => streamingDisplays(state.displays)))
++}
++
++function suffix(name: string, count: number): string {
++  return count > 1 ? `: ${sandboxDisplayLabel(name)}` : ''
++}
++
++type MenuItem = typeof ContextMenuItem | typeof DropdownMenuItem
++
++/** Open display, then the game stream: open while it runs, otherwise a disabled line saying so. */
++function displayItems(
++  Item: MenuItem,
++  names: readonly string[],
++  streaming: readonly string[],
++  worktreeId: string
++): React.JSX.Element[] {
++  return names.flatMap((name) => {
++    const label = suffix(name, names.length)
++    const stream = streaming.includes(name)
++    return [
++      <Item
++        key={`display:${name}`}
++        data-sandbox-display-open={name}
++        onSelect={() => void openSandboxDisplay(name, worktreeId)}
++      >
++        <MonitorPlay className="size-3.5 shrink-0" />
++        {`Open display${label}`}
++      </Item>,
++      <Item
++        key={`stream:${name}`}
++        data-sandbox-game-stream-open={name}
++        disabled={!stream}
++        onSelect={() => void openSandboxGameStream(name, worktreeId)}
++      >
++        <Gamepad2 className="size-3.5 shrink-0" />
++        {stream ? `Open game stream${label}` : `Game stream not running${label}`}
++      </Item>
++    ]
++  })
 +}
 +
 +/** A terminal tab's panes or a chat's session; a chat has no terminal tab id. */
@@ -1148,16 +1421,7 @@ index 000000000..3cccc7ff1
 +    useShallow((state) => (terminalTabId ? tabContainerPtys(state, terminalTabId) : []))
 +  )
 +  const names = useServingDisplays(useContainerNames(ptyIds), [sessionId])
-+  return names.map((name) => (
-+    <ContextMenuItem
-+      key={name}
-+      data-sandbox-display-open={name}
-+      onSelect={() => void openSandboxDisplay(name, worktreeId)}
-+    >
-+      <MonitorPlay className="size-3.5 shrink-0" />
-+      {itemLabel(name, names.length)}
-+    </ContextMenuItem>
-+  ))
++  return displayItems(ContextMenuItem, names, useStreaming(), worktreeId)
 +}
 +
 +/** Every display the workspace's terminals and chats are using. */
@@ -1179,19 +1443,10 @@ index 000000000..3cccc7ff1
 +    )
 +  )
 +  const names = useServingDisplays(useContainerNames(ptyIds), sessions)
-+  return names.map((name) => (
-+    <DropdownMenuItem
-+      key={name}
-+      data-sandbox-display-open={name}
-+      onSelect={() => void openSandboxDisplay(name, worktreeId)}
-+    >
-+      <MonitorPlay className="size-3.5" />
-+      {itemLabel(name, names.length)}
-+    </DropdownMenuItem>
-+  ))
++  return displayItems(DropdownMenuItem, names, useStreaming(), worktreeId)
 +}
 diff --git a/src/renderer/src/components/StructuredSessionSandboxBadge.tsx b/src/renderer/src/components/StructuredSessionSandboxBadge.tsx
-index b0e5fa0d..71878258 100644
+index b0e5fa0dc..718782587 100644
 --- a/src/renderer/src/components/StructuredSessionSandboxBadge.tsx
 +++ b/src/renderer/src/components/StructuredSessionSandboxBadge.tsx
 @@ -8,6 +8,7 @@ import {
@@ -1228,7 +1483,7 @@ index b0e5fa0d..71878258 100644
    )
  }
 diff --git a/src/renderer/src/components/TerminalContainerBadge.tsx b/src/renderer/src/components/TerminalContainerBadge.tsx
-index 1f29fabc..b6a668c6 100644
+index 1f29fabcf..b6a668c6a 100644
 --- a/src/renderer/src/components/TerminalContainerBadge.tsx
 +++ b/src/renderer/src/components/TerminalContainerBadge.tsx
 @@ -8,6 +8,7 @@ import { parsePaneKey } from '../../../shared/workspace-layout/stable-pane-id'
@@ -1353,29 +1608,32 @@ index 7cef46e65..84f432524 100644
          reference={{
 diff --git a/src/renderer/src/lib/nix-sandbox-display-open.test.ts b/src/renderer/src/lib/nix-sandbox-display-open.test.ts
 new file mode 100644
-index 000000000..35f771bcf
+index 000000000..4fc525b26
 --- /dev/null
 +++ b/src/renderer/src/lib/nix-sandbox-display-open.test.ts
-@@ -0,0 +1,42 @@
+@@ -0,0 +1,63 @@
 +import { beforeEach, expect, it, vi } from 'vitest'
 +
 +const fixture = vi.hoisted(() => ({
 +  createBrowserTab: vi.fn(),
 +  activateAndRevealWorktree: vi.fn(),
-+  url: vi.fn<(name: string) => Promise<string | null>>()
++  url: vi.fn<(name: string) => Promise<string | null>>(),
++  streamUrl: vi.fn<(name: string) => Promise<{ url: string } | { url: null; reason: string }>>(),
++  toastError: vi.fn()
 +}))
++vi.mock('sonner', () => ({ toast: { error: fixture.toastError } }))
 +vi.mock('@/store', () => ({
 +  useAppStore: { getState: () => ({ createBrowserTab: fixture.createBrowserTab }) }
 +}))
 +vi.mock('@/lib/workspace/activation/worktree-activation', () => ({
 +  activateAndRevealWorktree: fixture.activateAndRevealWorktree
 +}))
-+import { openSandboxDisplay } from './nix-sandbox-display-open'
++import { openSandboxDisplay, openSandboxGameStream } from './nix-sandbox-display-open'
 +
 +beforeEach(() => {
 +  vi.clearAllMocks()
 +  ;(globalThis as { window?: unknown }).window = {
-+    api: { nixSandboxDisplay: { url: fixture.url } }
++    api: { nixSandboxDisplay: { url: fixture.url, streamUrl: fixture.streamUrl } }
 +  }
 +})
 +
@@ -1399,37 +1657,70 @@ index 000000000..35f771bcf
 +  expect(fixture.createBrowserTab).not.toHaveBeenCalled()
 +  expect(fixture.activateAndRevealWorktree).not.toHaveBeenCalled()
 +})
++
++it("opens the sandbox's game stream owner URL in a browser tab of the workspace", async () => {
++  fixture.streamUrl.mockResolvedValue({ url: 'http://192.168.1.5:18080/#key' })
++  expect(await openSandboxGameStream('agent-sandbox-sandbox-nix-h1-2', 'wt')).toBe(true)
++  expect(fixture.createBrowserTab).toHaveBeenCalledWith('wt', 'http://192.168.1.5:18080/#key', {
++    title: 'Game stream · sandbox-nix-h1-2',
++    activate: true,
++    browserRuntimeEnvironmentId: null
++  })
++  expect(fixture.toastError).not.toHaveBeenCalled()
++})
++
++it("says so when the game stream isn't running", async () => {
++  fixture.streamUrl.mockResolvedValue({ url: null, reason: "Game stream isn't running" })
++  expect(await openSandboxGameStream('agent-sandbox-gone', 'wt')).toBe(false)
++  expect(fixture.toastError).toHaveBeenCalledWith("Game stream isn't running")
++  expect(fixture.createBrowserTab).not.toHaveBeenCalled()
++})
 diff --git a/src/renderer/src/lib/nix-sandbox-display-open.ts b/src/renderer/src/lib/nix-sandbox-display-open.ts
 new file mode 100644
-index 000000000..232b35ad2
+index 000000000..e64eb7871
 --- /dev/null
 +++ b/src/renderer/src/lib/nix-sandbox-display-open.ts
-@@ -0,0 +1,19 @@
+@@ -0,0 +1,34 @@
++import { toast } from 'sonner'
 +import { sandboxDisplayLabel } from '../../../shared/nix-sandbox-display'
 +import { activateAndRevealWorktree } from '@/lib/workspace/activation/worktree-activation'
 +import { useAppStore } from '@/store'
++
++function openTab(worktreeId: string, url: string, title: string): void {
++  // The browser is the surface, so reveal the workspace without seeding a shell.
++  activateAndRevealWorktree(worktreeId, { providesInitialSurface: true })
++  useAppStore.getState().createBrowserTab(worktreeId, url, {
++    title,
++    activate: true,
++    // The page is served by this desktop or the sandbox's preview port, never a paired runtime.
++    browserRuntimeEnvironmentId: null
++  })
++}
 +
 +export async function openSandboxDisplay(name: string, worktreeId: string): Promise<boolean> {
 +  const url = await window.api?.nixSandboxDisplay?.url(name)
 +  if (!url) {
 +    return false
 +  }
-+  // The browser is the surface, so reveal the workspace without seeding a shell.
-+  activateAndRevealWorktree(worktreeId, { providesInitialSurface: true })
-+  useAppStore.getState().createBrowserTab(worktreeId, url, {
-+    title: `Display · ${sandboxDisplayLabel(name)}`,
-+    activate: true,
-+    // The page is served by this desktop, never a paired runtime.
-+    browserRuntimeEnvironmentId: null
-+  })
++  openTab(worktreeId, url, `Display · ${sandboxDisplayLabel(name)}`)
++  return true
++}
++
++export async function openSandboxGameStream(name: string, worktreeId: string): Promise<boolean> {
++  const result = await window.api?.nixSandboxDisplay?.streamUrl(name)
++  if (!result || result.url === null) {
++    toast.error(result?.reason ?? "Game stream isn't available.")
++    return false
++  }
++  openTab(worktreeId, result.url, `Game stream · ${sandboxDisplayLabel(name)}`)
 +  return true
 +}
 diff --git a/src/renderer/src/lib/nix-sandbox-display-state.ts b/src/renderer/src/lib/nix-sandbox-display-state.ts
 new file mode 100644
-index 000000000..b7b72f923
+index 000000000..703192075
 --- /dev/null
 +++ b/src/renderer/src/lib/nix-sandbox-display-state.ts
-@@ -0,0 +1,34 @@
+@@ -0,0 +1,38 @@
 +import { create } from 'zustand'
 +import type { NixSandboxDisplay } from '../../../shared/nix-sandbox-display'
 +
@@ -1464,22 +1755,31 @@ index 000000000..b7b72f923
 +    .filter((display) => named.has(display.name) || display.sessions.some((id) => chats.has(id)))
 +    .map((display) => display.name)
 +}
++
++export function streamingDisplays(displays: readonly NixSandboxDisplay[]): string[] {
++  return displays.filter((display) => display.stream).map((display) => display.name)
++}
 diff --git a/src/shared/nix-sandbox-display.ts b/src/shared/nix-sandbox-display.ts
 new file mode 100644
-index 000000000..d23886b39
+index 000000000..70dd45c80
 --- /dev/null
 +++ b/src/shared/nix-sandbox-display.ts
-@@ -0,0 +1,20 @@
-+/** A sandbox whose wayvnc is serving, with the chats whose provider process launched it. */
+@@ -0,0 +1,25 @@
++/** A sandbox whose wayvnc is serving, with the chats whose provider process launched it, and
++ *  whether its game-stream has published an owner URL. */
 +export type NixSandboxDisplay = {
 +  name: string
 +  sessions: readonly string[]
++  stream: boolean
 +}
++
++export type NixSandboxGameStreamResult = { url: string } | { url: null; reason: string }
 +
 +export const NIX_SANDBOX_DISPLAY_CHANNELS = {
 +  subscribe: 'nixSandboxDisplay:subscribe',
 +  changed: 'nixSandboxDisplay:changed',
-+  url: 'nixSandboxDisplay:url'
++  url: 'nixSandboxDisplay:url',
++  streamUrl: 'nixSandboxDisplay:streamUrl'
 +} as const
 +
 +/** The launcher's container names, as terminal container reports accept them. */
