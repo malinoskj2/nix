@@ -53,39 +53,44 @@
           media-web = self'.packages.media-web.tests.stubs;
           devshell = self'.devShells.default;
           # Secrets stay on each host; the repository is public, so not even ciphertext goes in.
-          no-committed-secrets =
-            pkgs.runCommand "no-committed-secrets" { nativeBuildInputs = [ pkgs.ripgrep ]; }
-              ''
-                if rg --files-with-matches --hidden --text \
-                  -e 'ENC\[AES256_GCM,' \
-                  -e '^age-encryption\.org/v1$' \
-                  -e '-{5}BEGIN AGE ENCRYPTED FILE-{5}' \
-                  -e 'AGE-SECRET-KEY-1[0-9A-Z]{58}' \
-                  ${self}; then
-                  echo "these tracked files hold sops or age ciphertext or keys; keep them on the host instead" >&2
-                  exit 1
-                else
-                  status=$?
-                  [ "$status" -eq 1 ] || exit "$status"
-                fi
-                touch "$out"
-              '';
+          no-committed-secrets = import ./unit-checks.nix { inherit lib pkgs; } {
+            name = "no-committed-secrets";
+            nativeBuildInputs = [ pkgs.ripgrep ];
+            script = ''
+              mapfile -t list <<<"$files"
+              if rg --files-with-matches --text \
+                -e 'ENC\[AES256_GCM,' \
+                -e '^age-encryption\.org/v1$' \
+                -e '-{5}BEGIN AGE ENCRYPTED FILE-{5}' \
+                -e 'AGE-SECRET-KEY-1[0-9A-Z]{58}' \
+                -- "''${list[@]}"; then
+                echo "these tracked files hold sops or age ciphertext or keys; keep them on the host instead" >&2
+                exit 1
+              else
+                status=$?
+                [ "$status" -eq 1 ] || exit "$status"
+              fi
+            '';
+          };
           # writeShellApplication stringifies runtimeEnv without copying, so a bare ./file becomes a
           # path inside the whole flake source: it changes on every commit and sits outside the closure.
-          no-bare-runtime-env-paths =
-            pkgs.runCommand "no-bare-runtime-env-paths" { nativeBuildInputs = [ pkgs.ripgrep ]; }
-              ''
-                if rg --pcre2 --multiline --line-number --glob '*.nix' \
-                  -e '(?s)runtimeEnv(\.[\w-]+\s*=\s*\.{1,2}/|\s*=\s*\{(?:(?!\n\s*\};).)*?=\s*\.{1,2}/)' \
-                  ${self}; then
-                  echo 'write runtimeEnv paths as "''${./file}" so only that file is copied' >&2
-                  exit 1
-                else
-                  status=$?
-                  [ "$status" -eq 1 ] || exit "$status"
-                fi
-                touch "$out"
-              '';
+          no-bare-runtime-env-paths = import ./unit-checks.nix { inherit lib pkgs; } {
+            name = "no-bare-runtime-env-paths";
+            include = lib.hasSuffix ".nix";
+            nativeBuildInputs = [ pkgs.ripgrep ];
+            script = ''
+              mapfile -t list <<<"$files"
+              if rg --pcre2 --multiline --line-number \
+                -e '(?s)runtimeEnv(\.[\w-]+\s*=\s*\.{1,2}/|\s*=\s*\{(?:(?!\n\s*\};).)*?=\s*\.{1,2}/)' \
+                -- "''${list[@]}"; then
+                echo 'write runtimeEnv paths as "''${./file}" so only that file is copied' >&2
+                exit 1
+              else
+                status=$?
+                [ "$status" -eq 1 ] || exit "$status"
+              fi
+            '';
+          };
           agent-sandbox-no-secret-mounts =
             pkgs.runCommand "agent-sandbox-no-secret-mounts" { nativeBuildInputs = [ pkgs.ripgrep ]; }
               ''

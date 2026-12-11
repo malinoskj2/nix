@@ -23,6 +23,6 @@ in
       monitors.side
       monitors.main
     ];
-    wallpaper = ../../users/jesse/hyprland-desktop/wallpapers/mojave-night.jpg;
+    wallpaper = "${../../users/jesse/hyprland-desktop/wallpapers/mojave-night.jpg}";
   };
 }
