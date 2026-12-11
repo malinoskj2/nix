@@ -100,6 +100,15 @@ responsible for CPU policy; its hooks cannot gate GPU allocations before launch.
   an exclusive workload, so models don't load into a game's VRAM. Counting the
   game as a shared lease would need a VRAM budget nobody can state for a game,
   and any guess either lets a model squeeze the game or blocks for no reason.
+- The one exception is a game stream's encoder. `gpu-encode`, which only
+  `game-stream` calls, takes a 1 GiB shared lease marked `encode` and runs
+  `game-stream encode` under it, never a command of the caller's. When every
+  exclusive lease running is a game's, it is admitted beside them, ahead of the
+  queue they hold up, if its budget fits; otherwise it waits like any shared
+  lease and doesn't hold up the queue while it waits. One sandbox holds at most
+  one, and at most two run at once. Like a decoder it needs per-process
+  attribution and is stopped past its budget, and the stream then falls back to
+  x264.
 - Running work finishes normally. Requests are FIFO. An exclusive request at
   the head blocks later shared requests, so a stream of small jobs cannot
   starve it.

@@ -31,6 +31,7 @@ function readJob(data: string): Job {
     !('vram_mib' in job) || (job.mode === 'exclusive' ? job.vram_mib !== null :
       typeof job.vram_mib !== 'number' || !Number.isSafeInteger(job.vram_mib) || job.vram_mib <= 0) ||
     !('game' in job) || typeof job.game !== 'boolean' ||
+    ('encode' in job && (typeof job.encode !== 'boolean' || (job.encode && (job.mode !== 'shared' || job.game)))) ||
     !('created_ns' in job) || typeof job.created_ns !== 'bigint' ||
     !('state' in job) || (job.state !== 'waiting' && job.state !== 'running')) {
     throw new Error('Invalid GPU lease record')
@@ -98,7 +99,7 @@ export class Scheduler {
     return jobs
   }
 
-  async enqueue(options: Pick<Job, 'mode' | 'vram_mib' | 'label' | 'game'>, lock?: LockOptions): Promise<{ job: Job, record: FileHandle }> {
+  async enqueue(options: Pick<Job, 'mode' | 'vram_mib' | 'label' | 'game' | 'encode'>, lock?: LockOptions): Promise<{ job: Job, record: FileHandle }> {
     const job: Job = {
       id: randomUUID().replaceAll('-', ''),
       label: options.label,
@@ -107,6 +108,7 @@ export class Scheduler {
       mode: options.mode,
       vram_mib: options.vram_mib,
       game: options.game,
+      ...(options.encode ? { encode: true } : {}),
       created_ns: linux.realtimeNs(),
       // Games skip admission: owner policy is that a game never waits for the GPU.
       state: options.game ? 'running' : 'waiting',

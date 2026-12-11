@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { admissionReason, ATTRIBUTION_UNAVAILABLE, decodeStopReason } from './admission.ts'
+import { admissionReason, ATTRIBUTION_UNAVAILABLE, decodeStopReason, ENCODE_SESSION_MIB } from './admission.ts'
 import type { Allocations, Job } from './admission.ts'
 import { memorySize } from './arguments.ts'
 import { validateSnapshot } from './telemetry.ts'
@@ -96,6 +96,65 @@ test('decoders stop only for attribution and their budget', () => {
   assert.equal(reason(waiting, [waiting], 1000), ATTRIBUTION_UNAVAILABLE)
   assert.equal(reason(waiting, [waiting], 1000, {}), null)
   assert.match(decodeStopReason(decoder, { decoder: 2000 }) ?? '', /decode budget/)
+})
+
+function encoder(label: string, options: Partial<Job> = {}): Job {
+  return job(label, { vram_mib: ENCODE_SESSION_MIB, encode: true, origin: 'sandbox-a', created_ns: 9n, ...options })
+}
+
+test("a game stream's encoder runs beside a game, ahead of the queue the game holds up", () => {
+  const game = job('game', { mode: 'exclusive', vram_mib: null, game: true, state: 'running', created_ns: 1n })
+  const queued = job('model', { created_ns: 2n })
+  const encode = encoder('stream')
+  assert.equal(reason(encode, [game, queued, encode], 12000, { game: 10000 }), null)
+  assert.match(reason(queued, [game, queued, encode], 12000, { game: 10000 }) ?? '', /exclusive workload/)
+})
+
+test('an encoder never jumps an exclusive lease that is not a game, nor one beside a game', () => {
+  const holder = job('model', { mode: 'exclusive', vram_mib: null, state: 'running', created_ns: 1n })
+  const game = job('game', { mode: 'exclusive', vram_mib: null, game: true, state: 'running', created_ns: 2n })
+  const encode = encoder('stream')
+  assert.match(reason(encode, [holder, encode], 9000, { model: 8000 }) ?? '', /exclusive workload/)
+  assert.match(reason(encode, [holder, game, encode], 9000, { model: 8000 }) ?? '', /exclusive workload/)
+})
+
+test('without a game an encoder queues and is accounted like any shared lease', () => {
+  const queued = job('model', { created_ns: 1n })
+  const encode = encoder('stream')
+  assert.match(reason(encode, [queued, encode], 1000, {}) ?? '', /behind model/)
+  assert.equal(reason(encode, [encode], 1000, {}), null)
+  const big = job('big', { vram_mib: 28 * 1024, state: 'running' })
+  assert.match(reason(encode, [big, encode], 1000, {}) ?? '', /insufficient/)
+})
+
+test('beside a game an encoder still needs the VRAM it reserves', () => {
+  const game = job('game', { mode: 'exclusive', vram_mib: null, game: true, state: 'running' })
+  const encode = encoder('stream')
+  assert.match(reason(encode, [game, encode], 28 * 1024, { game: 28 * 1024 }) ?? '', /insufficient/)
+})
+
+test('one encoder per sandbox and two in all, and none without attribution', () => {
+  const game = job('game', { mode: 'exclusive', vram_mib: null, game: true, state: 'running' })
+  const held = encoder('held', { state: 'running' })
+  const again = encoder('again')
+  assert.match(reason(again, [game, held, again], 2000, {}) ?? '', /sandbox-a already holds/)
+  const other = encoder('other', { origin: 'sandbox-b', state: 'running' })
+  const third = encoder('third', { origin: 'sandbox-c' })
+  assert.match(reason(third, [game, held, other, third], 3000, {}) ?? '', /2 game stream encoders/)
+  assert.equal(reason(third, [game, other, third], 3000, {}), null)
+  assert.equal(reason(third, [game, other, third], 3000, null), ATTRIBUTION_UNAVAILABLE)
+})
+
+test('a waiting encoder does not hold up the queue behind it', () => {
+  const encode = encoder('stream', { created_ns: 1n })
+  const later = job('later', { created_ns: 2n })
+  assert.equal(reason(later, [encode, later], 1000, {}), null)
+})
+
+test('encoders stop over their budget', () => {
+  const encode = encoder('stream', { state: 'running' })
+  assert.equal(decodeStopReason(encode, { stream: 600 }), null)
+  assert.match(decodeStopReason(encode, { stream: 1500 }) ?? '', /encode budget/)
 })
 
 test('parses memory units', () => {

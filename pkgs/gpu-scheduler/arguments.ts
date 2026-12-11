@@ -1,7 +1,7 @@
 import { DECODE_MAX_SESSIONS } from './admission.ts'
 
 export type Command = [string, ...string[]]
-type Action = 'run' | 'game' | 'decode' | 'status' | 'serve-telemetry'
+type Action = 'run' | 'game' | 'decode' | 'encode' | 'status' | 'serve-telemetry'
 type Kind = 'flag' | 'text' | 'list' | 'float' | 'integer' | 'size'
 type Option = readonly [name: string, kind: Kind, help?: string]
 
@@ -30,6 +30,10 @@ const options: Record<Action, readonly Option[]> = {
     nameOption,
     ['--sessions', 'integer', `Concurrent decoders, at most ${DECODE_MAX_SESSIONS}`],
     ['--timeout', 'float', 'Finite queue deadline in seconds before exiting 75 (default 120); zero tries once without waiting for a lock'],
+  ],
+  encode: [
+    nameOption,
+    ['--timeout', 'float', 'Finite queue deadline in seconds before exiting 75 (default 5); zero tries once without waiting for a lock'],
   ],
   status: [['--json', 'flag']],
   'serve-telemetry': [],
@@ -76,16 +80,25 @@ export interface Decode extends Work {
   sessions: number
 }
 
-type Args = Reservation | Decode | { action: 'status', json: boolean } | { action: 'serve-telemetry' }
+// Only the game stream's own encoder runs under this lease; the operand is its JSON settings.
+export interface Encode {
+  action: 'encode'
+  label: string
+  timeout: number
+  settings: string
+}
+
+type Args = Reservation | Decode | Encode | { action: 'status', json: boolean } | { action: 'serve-telemetry' }
 type Parsed = { args: Args } | { help: string }
 const programs: Record<Action, string> = {
   run: 'gpu-run',
   game: 'gpu-game',
   decode: 'gpu-decode',
+  encode: 'gpu-encode',
   status: 'gpu-status',
   'serve-telemetry': 'gpu-scheduler-telemetry',
 }
-const usage = 'usage: gpu-scheduler [-h] {run,game,status,decode,serve-telemetry} ...'
+const usage = 'usage: gpu-scheduler [-h] {run,game,status,decode,encode,serve-telemetry} ...'
 const shortNegative = /^-(?:\d+|\d*\.\d+)$/u
 
 function isAction(value: string): value is Action {
@@ -104,16 +117,17 @@ function help(action?: Action): string {
   const helpOption = '  -h, --help  show this help message and exit\n'
   if (!action) {
     return `${usage}\n\nCooperative, single-GPU admission control shared by host and containers.\n\n` +
-      `positional arguments:\n  {run,game,status,decode,serve-telemetry}\n\noptions:\n${helpOption}`
+      `positional arguments:\n  {run,game,status,decode,encode,serve-telemetry}\n\noptions:\n${helpOption}`
   }
   const visible = options[action].filter(([, kind, description]) => kind === 'flag' || description)
   const flags = visible.map(([name, kind]) => kind === 'flag' ? name : `${name} ${name.slice(2).toUpperCase().replaceAll('-', '_')}`)
-  const hasCommand = action === 'run' || action === 'game' || action === 'decode'
+  const hasCommand = action === 'run' || action === 'game' || action === 'decode' || action === 'encode'
   const mode = action === 'run' ? ' (--exclusive | --vram VRAM)' : ''
   const optionUsage = flags.slice(action === 'run' ? 2 : 0).map(flag => ` [${flag}]`).join('')
   const optionHelp = visible.map(([, , description], index) =>
     `  ${flags[index]}${description ? `  ${description}` : ''}\n`).join('')
-  const positionalHelp = hasCommand ? 'positional arguments:\n  command\n\n' : ''
+  const positionalHelp = action === 'encode' ? "positional arguments:\n  settings    game-stream's encoder settings (JSON)\n\n"
+    : hasCommand ? 'positional arguments:\n  command\n\n' : ''
   return `usage: ${programs[action]} [-h]${mode}${optionUsage}${hasCommand ? ' ...' : ''}\n\n${positionalHelp}options:\n${helpOption}${optionHelp}`
 }
 
@@ -228,6 +242,12 @@ export function parseArguments(argv: readonly string[]): Parsed {
     return { args: action === 'status' ? { action, json: flags.has('--json') } : { action } }
   }
 
+  if (action === 'encode') {
+    const operands = remaining[0] === '--' ? remaining.slice(1) : remaining
+    const [settings] = operands
+    if (operands.length !== 1 || settings === undefined) throw new UsageError("supply the encoder's settings as one argument")
+    return { args: { action, label: `game stream encoder${strings.get('--name') ? ` (${strings.get('--name')})` : ''}`, timeout: numbers.get('--timeout') ?? 5, settings } }
+  }
   const vram = numbers.get('--vram') ?? null
   const exclusive = action === 'game' || flags.has('--exclusive')
   if (action === 'run' && (exclusive === (vram !== null))) {

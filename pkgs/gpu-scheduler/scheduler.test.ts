@@ -16,7 +16,7 @@ function running(jobs: ObservedJob[], label?: string): boolean {
 test('help and usage errors identify the installed commands', async t => {
   const f = await fixture(t)
   for (const [action, command] of [
-    ['run', 'gpu-run'], ['game', 'gpu-game'], ['decode', 'gpu-decode'],
+    ['run', 'gpu-run'], ['game', 'gpu-game'], ['decode', 'gpu-decode'], ['encode', 'gpu-encode'],
     ['status', 'gpu-status'], ['serve-telemetry', 'gpu-scheduler-telemetry'],
   ] as const) {
     const result = await limited(f.startCli(action, ['--help']).done)
@@ -442,4 +442,43 @@ fs.appendFileSync(${JSON.stringify(f.marker('stage'))}, process.argv.slice(2).jo
   const invalid = await limited(f.startCli('run', ['--vram', '1GiB', '--model', '../x', '--', 'true']).done)
   assert.equal(invalid.code, 2)
   assert.match(invalid.err, /invalid model alias/u)
+})
+
+test("a game stream's encoder runs beside a game, once per sandbox, and only its own program", async t => {
+  const f = await fixture(t)
+  const game = f.start('game', [], idle, 'game')
+  await f.wait(jobs => running(jobs, 'game'))
+  const queued = f.start('model', ['--vram', '1GiB'])
+  await f.wait(jobs => jobs.length === 2)
+  const encoder = await f.encoder('{"encoder":"av1_nvenc"}', ['--name', 'av1_nvenc'])
+  const observed = await f.wait(jobs => running(jobs, 'game stream encoder (av1_nvenc)'))
+  const lease = observed.find(job => job.label === 'game stream encoder (av1_nvenc)') as ObservedJob & Record<string, unknown>
+  assert.deepEqual([lease['mode'], lease['vram_mib'], lease['encode'], lease['origin']], ['shared', 1024, true, 'sandbox-a'])
+  assert.equal(observed.find(job => job.label === 'model')?.state, 'waiting')
+  await f.wait(() => existsSync(f.marker('encode')))
+  assert.deepEqual(JSON.parse(f.read('encode')), { lease: lease.id, args: ['encode', '{"encoder":"av1_nvenc"}'] })
+
+  const again = await limited((await f.encoder('{}', ['--timeout', '0.3'])).done)
+  assert.equal(again.code, 75)
+  assert.match(again.err, /sandbox-a already holds a game stream encoder/)
+  assert.match(again.err, /encode on the CPU/)
+  const extra = await limited(f.startCli('encode', ['--', '{}', 'nvidia-smi']).done)
+  assert.equal(extra.code, 2)
+
+  for (const holder of [encoder, game, queued]) {
+    holder.child.kill()
+    await limited(holder.done)
+  }
+})
+
+test('an encoder does not jump an exclusive lease that is not a game', async t => {
+  const f = await fixture(t)
+  const holder = f.start('model', ['--exclusive'])
+  await f.wait(jobs => running(jobs, 'model'))
+  const result = await limited((await f.encoder('{}', ['--timeout', '0.3'])).done)
+  assert.equal(result.code, 75)
+  assert.match(result.err, /waiting: an exclusive workload holds the GPU/)
+  assert.ok(!existsSync(f.marker('encode')))
+  holder.child.kill()
+  await limited(holder.done)
 })

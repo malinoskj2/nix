@@ -3,10 +3,10 @@ import type { FileHandle } from 'node:fs/promises'
 import { setTimeout as delay } from 'node:timers/promises'
 import {
   admissionReason, ATTRIBUTION_UNAVAILABLE, decodeStopReason, DECODE_MAX_SESSIONS,
-  DECODE_SESSION_MIB, DECODE_UNAVAILABLE,
+  DECODE_SESSION_MIB, DECODE_UNAVAILABLE, ENCODE_SESSION_MIB, ENCODE_UNAVAILABLE,
 } from './admission.ts'
 import type { Job } from './admission.ts'
-import type { Decode, Reservation } from './arguments.ts'
+import type { Decode, Encode, Reservation } from './arguments.ts'
 import { LockBusy } from './leases.ts'
 import type { LockOptions, Scheduler } from './leases.ts'
 import { linux } from './linux.ts'
@@ -16,7 +16,7 @@ import { gpuSnapshot } from './telemetry.ts'
 class AdmissionTimeout extends Error {}
 
 async function admit(scheduler: Scheduler, job: Job, record: FileHandle, lock: LockOptions): Promise<void> {
-  const program = job.mode === 'decode' ? 'gpu-decode' : 'gpu-run'
+  const program = job.mode === 'decode' ? 'gpu-decode' : job.encode ? 'gpu-encode' : 'gpu-run'
   let lastReason: string | null = null
   for (;;) {
     const reason = await scheduler.locked(async () => {
@@ -149,6 +149,40 @@ export async function decode(scheduler: Scheduler, args: Decode): Promise<number
     if (stopped) {
       process.stderr.write(`gpu-decode: stopped: ${stopped}; decode on the CPU or retry later\n`)
       return DECODE_UNAVAILABLE
+    }
+    return code
+  } finally {
+    await record.close()
+  }
+}
+
+export async function encode(scheduler: Scheduler, args: Encode): Promise<number> {
+  if (process.env['GPU_LEASE_ID']) {
+    throw new Error('Already inside a GPU reservation; the game stream encoder takes its own lease')
+  }
+  const program = process.env['GPU_ENCODE_PROGRAM']
+  if (!program) throw new Error('gpu-encode has no game-stream program configured')
+  const reservation = await reserve(scheduler, {
+    mode: 'shared', vram_mib: ENCODE_SESSION_MIB, label: args.label, game: false, encode: true,
+  }, args.timeout).catch((error: unknown) => {
+    if (!(error instanceof AdmissionTimeout)) throw error
+    process.stderr.write(`gpu-encode: GPU unavailable for encoding (${error.message}); encode on the CPU\n`)
+    return null
+  })
+  if (!reservation) return ENCODE_UNAVAILABLE
+  const { job, record } = reservation
+  try {
+    process.stderr.write(`gpu-encode: granted ${ENCODE_SESSION_MIB} MiB encode reservation for ${args.label}\n`)
+    const { code, stopped } = await supervise({
+      command: [program, 'encode', args.settings], fd: record.fd, lease: job.id, killAfter: 5,
+      watch: async options => {
+        const snapshot = await gpuSnapshot(scheduler.directory, options).catch(() => null)
+        return decodeStopReason(job, snapshot?.allocations ?? null)
+      },
+    })
+    if (stopped) {
+      process.stderr.write(`gpu-encode: stopped: ${stopped}; encode on the CPU\n`)
+      return ENCODE_UNAVAILABLE
     }
     return code
   } finally {

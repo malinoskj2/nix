@@ -40,7 +40,7 @@ function describeJobs(jobs: StatusJob[], snapshot: Observation | Error, headroom
 }
 
 function formatJob(job: StatusJob): string[] {
-  const budget = job.mode === 'exclusive' ? 'exclusive' : `${job.mode === 'decode' ? 'decode ' : ''}${job.vram_mib} MiB`
+  const budget = job.mode === 'exclusive' ? 'exclusive' : `${job.mode === 'decode' ? 'decode ' : job.encode ? 'encode ' : ''}${job.vram_mib} MiB`
   const lines = [`${job.state.padEnd(7)} ${job.id.slice(0, 8)} ${budget.padEnd(12)} ${job.label} (${job.origin}, PID ${job.pid})`]
   if (job.allocated_mib) lines.push(`        ${job.allocated_mib} MiB attributed to this lease`)
   if (job.reason) lines.push(`        ${job.reason}`)

@@ -12,9 +12,9 @@ import { setTimeout as delay } from 'node:timers/promises'
 import { fileURLToPath } from 'node:url'
 import { promisify } from 'node:util'
 
-type Action = 'run' | 'game' | 'status' | 'decode' | 'serve-telemetry'
+type Action = 'run' | 'game' | 'status' | 'decode' | 'encode' | 'serve-telemetry'
 const wrappers: Record<Action, string> = {
-  run: 'gpu-run', game: 'gpu-game', status: 'gpu-status', decode: 'gpu-decode',
+  run: 'gpu-run', game: 'gpu-game', status: 'gpu-status', decode: 'gpu-decode', encode: 'gpu-encode',
   'serve-telemetry': 'gpu-scheduler-telemetry',
 }
 const main = fileURLToPath(new URL('./main.ts', import.meta.url))
@@ -144,7 +144,8 @@ else process.stdout.write((args.includes('query-gpu=uuid') ? 'GPU-test, ' : '') 
   })
 
   const invocation = (action: Action, args: string[]): [string, string[]] => {
-    if (bin) return [join(bin, wrappers[action]), args]
+    // The installed gpu-encode runs the real game-stream, so tests run its action with a stand-in.
+    if (bin && action !== 'encode') return [join(bin, wrappers[action]), args]
     return [process.execPath, [main, action, ...args]]
   }
   const startCli = (action: Action, args: string[], overrides = {}) => {
@@ -191,7 +192,15 @@ else process.stdout.write((args.includes('query-gpu=uuid') ? 'GPU-test, ' : '') 
     if (telemetryEnabled) await serve()
     return start(label, options, code, 'decode')
   }
+  // Records the lease and arguments it runs with, as `game-stream encode` would run under it.
+  const encodeProgram = join(root, 'game-stream')
+  writeFileSync(encodeProgram, `#!${process.execPath}\n${fs}
+fs.writeFileSync(${JSON.stringify(marker('encode'))}, JSON.stringify({ lease: process.env.GPU_LEASE_ID, args: process.argv.slice(2) })); ${idle}`, { mode: 0o700 })
+  const encoder = async (settings: string, options: string[] = [], origin = 'sandbox-a') => {
+    await serve()
+    return startCli('encode', [...options, '--', settings], { GPU_ENCODE_PROGRAM: encodeProgram, AGENT_SANDBOX_INSTANCE: origin })
+  }
   const pidCode = (name: string) =>
     `${fs} fs.writeFileSync(${JSON.stringify(marker(name))}, String(process.pid)); ${idle}`
-  return { root, directory, env, put, read, marker, release, invocation, startCli, start, jobs, wait, activate, serve, decoder, pidCode, processes }
+  return { root, directory, env, put, read, marker, release, invocation, startCli, start, jobs, wait, activate, serve, decoder, encoder, pidCode, processes }
 }

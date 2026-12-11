@@ -24,7 +24,8 @@ async function main(): Promise<number> {
       await status(scheduler, args.json)
       return 0
     }
-    const { run, decode } = await import('./workload.ts')
+    const { run, decode, encode } = await import('./workload.ts')
+    if (args.action === 'encode') return await encode(scheduler, args)
     return await (args.action === 'decode' ? decode(scheduler, args) : run(scheduler, args, process.argv[1] ?? ''))
   } finally {
     await scheduler.close()
