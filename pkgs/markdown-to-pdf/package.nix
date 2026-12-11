@@ -3,7 +3,7 @@
   librsvg,
   mermaid-cli,
   pandoc,
-  texlive,
+  texliveFull,
   writeShellApplication,
 }:
 
@@ -23,7 +23,7 @@ writeShellApplication {
     librsvg
     mermaid-cli
     pandoc
-    texlive.combined.scheme-full
+    texliveFull
   ];
   runtimeEnv.MARKDOWN_TO_PDF_TEMPLATE = "${eisvogel}/template-multi-file/eisvogel.latex";
   text = builtins.readFile ./markdown-to-pdf.sh;
