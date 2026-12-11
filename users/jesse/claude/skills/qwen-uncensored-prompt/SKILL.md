@@ -25,10 +25,10 @@ qwen-prompt --model uncensored --prompt-file /absolute/path/to/prompt.txt
 
 The runner starts at once without a GPU reservation, even while other jobs hold
 the GPU: OpenCode's local models are exempt from the scheduler. It loads the
-catalog's pinned GGUF with llama.cpp, runs `opencode run`, and stops the model
-and harness when it ends. No warm server remains. Do not wrap it in `gpu-run`.
+catalog's pinned Qwen 4 35B-A3B Uncensored Basalt pack with Basalt, runs
+`opencode run`, and stops the model and harness when it ends. No warm server remains. Do not wrap it in `gpu-run`.
 
-The runner currently supports OpenCode 2.x, 16k context, one inference slot,
+The runner currently supports OpenCode 2.x, 256k context, one inference slot,
 and a 30-minute harness limit.
 OpenCode uses `--auto` for unattended tool execution while retaining project
 instructions and explicit deny rules. Invocation authorizes the supplied task,
@@ -45,4 +45,4 @@ its absolute path rather than silently truncating it.
 Wait on the original job; do not resubmit, retry, change models,
 download weights or fall back to cloud inference. If `qwen-prompt` is missing,
 report that the Nix package must be deployed. Model file readiness does not
-establish llama.cpp architecture or tool-call compatibility.
+establish Basalt architecture or tool-call compatibility.

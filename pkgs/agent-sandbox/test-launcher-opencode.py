@@ -247,33 +247,25 @@ class LauncherOpenCode(unittest.TestCase):
         self.assertNotIn(str(self.config), volumes)
         self.assertNotIn(str(self.home / ".local/share/opencode"), volumes)
 
-    def test_passes_only_the_selected_model_and_shares_prepared_packs_read_only(self):
-        packs = self.home / ".cache/qwen-prompt/strata"
-        packs.mkdir(parents=True)
-        self.env["ORCA_OPENCODE_STARTUP_MODEL"] = "local/qwen3.8-27b"
+    def test_passes_only_the_selected_model(self):
+        self.env["ORCA_OPENCODE_STARTUP_MODEL"] = "local/qwen4-35b-a3b-uncensored"
         self.env["OPENCODE_CONFIG_CONTENT"] = '{"host":"private"}'
-        argv, volumes = self.launched("--opencode", "--standalone")
-        self.assertIn("QWEN_OPENCODE_STARTUP_MODEL=local/qwen3.8-27b", argv)
-        self.assertIn("QWEN_SHARED_STRATA_PACKS=/run/host/qwen-strata-packs", argv)
-        self.assertEqual(volumes.get("/run/host/qwen-strata-packs"), (str(packs), True))
+        argv, _ = self.launched("--opencode", "--standalone")
+        self.assertIn("QWEN_OPENCODE_STARTUP_MODEL=local/qwen4-35b-a3b-uncensored", argv)
         self.assertFalse(any("OPENCODE_CONFIG_CONTENT" in arg for arg in argv))
 
     def test_tiered_picker_uses_read_only_canonical_aliases(self):
-        packs = self.home / ".cache/qwen-prompt/strata"
-        packs.mkdir(parents=True)
         registry = self.home / ".config/local-models"
         registry.mkdir(parents=True)
         (registry / "tiered").write_text("1\n")
         root = self.home / ".local/share/models"
         (root / "source-by-name").mkdir(parents=True)
-        self.env["ORCA_OPENCODE_STARTUP_MODEL"] = "local/qwen3.8-27b"
-        argv, volumes = self.launched("--opencode")
+        self.env["ORCA_OPENCODE_STARTUP_MODEL"] = "local/qwen4-35b-a3b"
+        argv, _ = self.launched("--opencode")
         self.assertIn("LOCAL_MODELS_READ_ONLY=1", argv)
-        self.assertIn("QWEN_OPENCODE_STARTUP_MODEL=local/qwen3.8-27b", argv)
+        self.assertIn("QWEN_OPENCODE_STARTUP_MODEL=local/qwen4-35b-a3b", argv)
         mount = f"type=bind,src={root}/source-by-name,dst={root}/by-name,readonly,bind-recursive=disabled"
         self.assertEqual(argv[argv.index(mount) - 1], "--mount")
-        self.assertNotIn("/run/host/qwen-strata-packs", volumes)
-        self.assertFalse(any(arg.startswith("QWEN_SHARED_STRATA_PACKS=") for arg in argv))
 
 
 if __name__ == "__main__":

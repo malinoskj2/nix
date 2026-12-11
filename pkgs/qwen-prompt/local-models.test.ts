@@ -46,13 +46,13 @@ test('local Qwen models offer only the efforts the chat templates accept and def
 test('Strata models get their own provider section served by the same port', () => {
   const config = additionalConfiguration(1234, 2, {
     a: { title: 'A', context: 10, output: 5 },
-    'f-x': { title: 'Flash-Next 20G, 256k', context: 10, output: 5, provider: 'strata' },
+    'f-x': { title: 'DeepSeek V4.1 Flash IQ2_XS', context: 10, output: 5, provider: 'strata' },
   })
   assert.deepEqual(Object.keys(config.providers), ['local', 'local-strata'])
   assert.deepEqual(Object.keys(config.providers.local.models), ['a'])
   assert.equal(config.providers['local-strata']?.name, 'Local - Strata')
   assert.deepEqual(Object.keys(config.providers['local-strata']?.models ?? {}), ['f-x'])
-  assert.equal(config.providers['local-strata']?.models['f-x']?.name, 'Local · Strata · Flash-Next 20G, 256k')
+  assert.equal(config.providers['local-strata']?.models['f-x']?.name, 'Local · Strata · DeepSeek V4.1 Flash IQ2_XS')
   assert.equal(config.providers['local-strata']?.settings.baseURL, config.providers.local.settings.baseURL)
   assert.deepEqual(Object.keys(additionalConfiguration(1, 2, { a: { title: 'A', context: 1, output: 1 } }).providers), ['local'])
 })
@@ -138,13 +138,15 @@ process.execve(program, [program, ...args], { ...process.env, MODEL_LOAD_ROOT: $
   await assert.rejects(stat(pack.pack), { code: 'ENOENT' })
 })
 
-test('ready models are listed and an unbuilt Strata pack is only noted as unbuilt', t => {
+test('ready models are listed with the uncensored Qwen 4 pack on Basalt', t => {
   const f = fixture(t)
-  const { entries, skipped, unbuilt } = localEntries(settings(f.env))
+  const { entries, skipped } = localEntries(settings(f.env))
   assert.deepEqual(Object.keys(entries).sort(), [modelFixtures.dense.regular[0], modelFixtures.dense.uncensored[0], modelFixtures.bonsai[0]].sort())
   assert.equal(entries[modelFixtures.bonsai[0]]?.bonsai, true)
+  const [alias, filename] = modelFixtures.dense.uncensored
+  assert.equal(entries[alias]?.model, f.path(`by-name/${alias}/${filename}`))
+  assert.equal(entries[alias]?.profile.backend.mode, 'basalt-model')
   assert.deepEqual(skipped, [])
-  assert.equal(unbuilt.length, 1)
 })
 
 test('a model that is not ready is skipped by name', t => {
@@ -152,7 +154,7 @@ test('a model that is not ready is skipped by name', t => {
   f.json('readiness.json', { entries: {} })
   const { entries, skipped } = localEntries(settings(f.env))
   assert.deepEqual(Object.keys(entries), [])
-  assert.equal(skipped.length, 4)
+  assert.equal(skipped.length, 3)
 })
 
 test('tiered OpenCode discovery asks the tier probe even with missing readiness and by-name paths', t => {
@@ -229,7 +231,7 @@ test('local models merge into the existing config, keep the user PATH and run st
       venice: { name: 'V' },
       local: { models: {
         [modelFixtures.dense.regular[0]]: { name: 'Local · Qwen 4 35B-A3B', limit: { context: 262144, output: 4096 } },
-        [modelFixtures.dense.uncensored[0]]: { name: 'Local · Qwen3.8 27B Uncensored', limit: { context: 262144, output: 4096 } },
+        [modelFixtures.dense.uncensored[0]]: { name: 'Local · Qwen 4 35B-A3B Uncensored', limit: { context: 262144, output: 4096 } },
         [modelFixtures.bonsai[0]]: { name: 'Local · Ternary Bonsai 2.5 27B', limit: { context: 262144, output: 16384 } },
       } },
     },
@@ -301,11 +303,11 @@ test('a conflicting CLI model stops before OpenCode starts or books GPU time', {
   const f = fixture(t)
   const pick = { ...local, QWEN_OPENCODE_STARTUP_MODEL: 'local/qwen4-35b-a3b' }
   for (const args of [
-    ['run', '--model', 'venice/qwen3.8-27b'],
-    ['run', '--model=venice/qwen3.8-27b'],
-    ['mini', '-m', 'venice/qwen3.8-27b'],
-    ['mini', '-m=venice/qwen3.8-27b'],
-    ['run', '-cm=venice/qwen3.8-27b'],
+    ['run', '--model', 'venice/qwen-3-6-plus'],
+    ['run', '--model=venice/qwen-3-6-plus'],
+    ['mini', '-m', 'venice/qwen-3-6-plus'],
+    ['mini', '-m=venice/qwen-3-6-plus'],
+    ['run', '-cm=venice/qwen-3-6-plus'],
     ['run', '--model'],
   ]) {
     const result = await f.run('opencode-local', args, pick).result
@@ -341,13 +343,13 @@ test('a root TUI --model becomes the startup model in a private server config', 
 
 test('model flags preserve CLI intent without a pick and allow a matching pick or literal prompt', { timeout }, async t => {
   const f = fixture(t)
-  for (const noPick of [['run', '-m=venice/qwen3.8-27b', 'prompt'], ['mini', '-m=venice/qwen3.8-27b', '--prompt', 'prompt']]) {
+  for (const noPick of [['run', '-m=venice/qwen-3-6-plus', 'prompt'], ['mini', '-m=venice/qwen-3-6-plus', '--prompt', 'prompt']]) {
     const unchanged = await f.run('opencode-local', noPick, { ...local, OPENCODE_LOCAL_MODELS: undefined }).result
     assert.equal(unchanged.code, 5, unchanged.stderr)
     assert.deepEqual(captured(f).argv, noPick)
   }
   const model = 'local/qwen4-35b-a3b'
-  for (const args of [['run', `--model=${model}#high`], ['run', '--', '--model=venice/qwen3.8-27b']]) {
+  for (const args of [['run', `--model=${model}#high`], ['run', '--', '--model=venice/qwen-3-6-plus']]) {
     const result = await f.run('opencode-local', args, { ...local, QWEN_OPENCODE_STARTUP_MODEL: model }).result
     assert.equal(result.code, 5, result.stderr)
     assert.deepEqual(captured(f).argv, ['run', '--standalone', ...args.slice(1)])

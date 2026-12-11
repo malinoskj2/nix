@@ -1,8 +1,7 @@
-import { readFile, writeFile } from 'node:fs/promises'
 import { basename, dirname, join } from 'node:path'
 
 import { DEEPSEEK } from './deepseek.ts'
-import { BASALT_PACK, QWEN4, QWEN4_MMPROJ, hasModelTiers, resolveModel, strataPack } from './models.ts'
+import { BASALT_PACK, QWEN4, QWEN4_MMPROJ, hasModelTiers, resolveModel } from './models.ts'
 import { cli, launcher, replaceProcess } from './processes.ts'
 import type { Command } from './processes.ts'
 import type { Settings } from './settings.ts'
@@ -27,7 +26,7 @@ export function stagedModel(config: Settings, paths: { model: string; pack?: str
   }, [launcher, cli, 'model-server', model, pack ?? '', ...command])
 }
 
-export async function modelServer(config: Settings, [model, pack, program, ...args]: readonly string[]): Promise<never> {
+export function modelServer(config: Settings, [model, pack, program, ...args]: readonly string[]): never {
   if (model === undefined || pack === undefined || program !== SUPERVISOR) {
     throw new Error('Expected a supervised model server command')
   }
@@ -42,28 +41,10 @@ export async function modelServer(config: Settings, [model, pack, program, ...ar
   if (alias === DEEPSEEK) {
     return replaceProcess([program, ...args.map(arg => arg === dirname(model) ? dirname(selected) : arg)])
   }
-  if (args.some(arg => basename(arg) === 'llama-server')) {
+  if (args.some(arg => basename(arg) === 'llama-server' || basename(arg) === 'basalt-server')) {
     const paths = new Map([[model, selected]])
     if (alias === QWEN4[0]) paths.set(join(dirname(model), QWEN4_MMPROJ), join(dirname(selected), QWEN4_MMPROJ))
     return replaceProcess([program, ...args.map(arg => paths.get(arg) ?? arg)])
   }
-
-  const server = args.indexOf('strata-server')
-  const configIndex = args.indexOf('--config', server) + 1
-  const file = args[configIndex]
-  if (server < 0 || configIndex === 0 || file === undefined) throw new Error('No Strata server configuration')
-  const source = dirname(model)
-  const destination = dirname(selected)
-  const active = `${file}.active`
-  const content = await readFile(file, 'utf8')
-  // The configuration was generated for this session. Replace model paths,
-  // leaving the pack, executable and session output paths intact.
-  const quoted = (path: string): string => JSON.stringify(path).slice(0, -1)
-  if (pack === '' || config.env['MODEL_GENERATED_PATH'] === undefined) throw new Error('No leased Strata pack')
-  const selectedPack = await strataPack(config, selected)
-  await writeFile(active, content
-    .replaceAll(quoted(`${source}/`), quoted(`${destination}/`))
-    .replaceAll(quoted(pack), quoted(selectedPack)))
-  args[configIndex] = active
-  return replaceProcess([program, ...args])
+  throw new Error('Expected a llama.cpp or Basalt model server')
 }

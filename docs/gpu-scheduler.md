@@ -183,7 +183,7 @@ request only costs the SSD copy. See
 
 ## Interactive Qwen in OpenCode
 
-`qwen-opencode [--llama | --bonsai | --uncensored [--moe]] [--idle-minutes N] [opencode args...]`
+`qwen-opencode [--llama | --bonsai | --uncensored] [--idle-minutes N] [opencode args...]`
 opens the OpenCode TUI (`opencode --standalone`) with a pinned model from the
 shared model catalog. The launcher checks readiness before it starts. Sync
 missing files through the host's [local model service](local-models.md).
@@ -210,7 +210,7 @@ whose own shutdown would first spend its 30 seconds on open requests. Nothing bu
 which names the session's log, reaches OpenCode's terminal: llama-swap's own
 log, its access log and the servers' output go to that log under
 `~/.local/state/qwen-prompt/`, such as
-`qwen-opencode-regular-moe-<date>-<time>-<random>.log`, which moves to a single
+`qwen-opencode-uncensored-<date>-<time>-<random>.log`, which moves to a single
 `.1` backup at 8 MiB. Each launcher keeps its 10 newest session logs, plus any
 older one a running session still holds.
 
@@ -221,10 +221,10 @@ GGUF fallback uses llama.cpp, Q4_0 KV and MTP. Pass `--llama` to either
 dedicated launcher to select it explicitly. Long-prompt tests peaked at
 25,756 MiB on Basalt and 26,256 MiB on llama.cpp.
 
-`qwen-opencode --uncensored` serves Qwen3.8 27B Uncensored with its 256k text
-profile, a 4k output limit and a Q4_0 cache. In one run with a 261,120-token
-prompt, GPU usage peaked 23.9 GiB above baseline. The one-shot
-`qwen-prompt --model uncensored` uses a 16k context and an f16 cache.
+`qwen-opencode --uncensored` and `qwen-prompt --model uncensored` serve Qwen 4
+35B-A3B Uncensored, the catalog's published Basalt pack, with Basalt 0.7.2, a
+256k context, an int8 KV cache and the per-layer embeddings read from the SSD,
+the settings of the `local-basalt` listener's NVMe alias.
 
 `qwen-opencode --bonsai` opens OpenCode with `local-qwen/ternary-bonsai-2.5-27b`.
 It uses the text-only Q2_0 GGUF with full GPU offload, one slot, Flash
@@ -232,55 +232,6 @@ Attention, its native 256k context and a 16k output limit. Its attention cache
 has the same dimensions as dense Qwen. The Q8_0 cache uses 8.5 GiB. In one RTX
 5090 run with a 261,120-token prompt, GPU usage peaked 18.6 GiB above the
 baseline. The model loads on the first request and unloads when idle.
-
-`qwen-opencode --uncensored --moe` and `qwen-prompt --model uncensored --moe`
-select SC117’s Qwen3.8-Flash-Next Uncensored GSQ-RCO IQ3_XXS, a 512-expert
-mixture-of-experts model served through [Strata](https://github.com/Niko1221/Strata).
-It has a native 256k context and keeps an int8 KV cache in VRAM. At 256k the
-12 attention layers' keys and values hold 3 GiB of raw int8 data before
-quantization scales and other runtime buffers.
-
-The 42.9 GB (about 40 GiB) of routed experts don't fit the card, so it runs
-Strata's resident low-RAM mode (`--resident-experts`): the GPU caches a fixed
-number of the most-used experts and page-locked system RAM holds the rest. The
-28.8 GB n-gram table stays on disk and is read a few rows per token. Every GiB
-of experts taken off the card goes into RAM, so `qwen-opencode --uncensored --moe` offers
-four VRAM profiles as models in OpenCode's model list:
-
-| Model | Context | Peak VRAM | Pinned RAM | Prompt tok/s | Generation tok/s |
-| --- | --- | --- | --- | --- | --- |
-| `flash-next-20g` (default) | 256k | 22.0 GiB | 32 + 4 GiB | 5,740 | 80 |
-| `flash-next-16g` | 256k | 16.0 GiB | 36 + 1 GiB | 4,180 | 40 |
-| `flash-next-12g` | 128k | 11.6 GiB | 36 + 1 GiB | 3,040 | 45 |
-| `flash-next-8g` | 64k | 8.0 GiB | 34 + 1 GiB | 980 | 26 |
-
-Pinned RAM is the expert budget plus the parked-conversation cache. Peaks and
-speeds were measured on the regular model with an 8.6k-token prompt and 512
-tokens out; time to the first token was 1.5, 2.1, 2.9 and 8.9 s. The 16G run
-used a 4 GiB conversation cache, which doesn't change VRAM or speed. The KV
-cache for the whole context is allocated at load, so a longer prompt shouldn't
-raise the peak, but full-context prompts and the uncensored model haven't been
-measured. Flash-Next runs next to other GPU work, but the lower profiles take most of
-the sandboxes' 64 GiB of RAM. An expert budget short of what the GPU doesn't
-hold reads the rest from the SSD and swaps the host, so the budgets aren't
-trimmed further. `qwen-prompt --model uncensored --moe` uses the default profile at 16k.
-
-Each profile is a llama-swap model with its own Strata settings, and llama-swap
-runs one at a time. Picking another profile in OpenCode unloads Strata and
-starts it again with the new profile; requests for the new profile queue behind
-the reload, which takes about 20-30 seconds. The `qwen` model, which OpenCode uses as its small model for titles, is a
-llama-swap `warm` selector: it takes whichever profile is loaded or loading
-(the default when none is) and has the smallest context, so it never triggers
-a reload. Only one Flash-Next runs at a time
-across all sandboxes, since two would not fit in RAM: each `--moe` server
-holds `~/.cache/qwen-prompt/strata/serve.lock`, and another one waits for it
-before starting, which is up to `--idle-minutes` after the other one
-was last used. The idle unload frees both the VRAM and the pinned RAM.
-
-The first `--moe` launch for a model builds Strata's pack in
-`~/.cache/qwen-prompt/strata/<shard>/`, before starting the server: the tensor
-index, the tokenizer and a 43 GB `experts.bin` the resident mode copies from.
-A build runs once at a time and only publishes a complete pack.
 
 In Orca's agent picker, OpenCode on `home` runs plain `opencode` in the
 repository's sandbox, with the host's Venice models; run `qwen-opencode` there

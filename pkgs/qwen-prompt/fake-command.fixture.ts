@@ -100,19 +100,15 @@ async function fakeSupervisor(): Promise<number> {
   return typeof code === 'number' ? code : 143
 }
 
-function fakePack(): number {
-  assert(argument('--gguf').endsWith('-00001-of-00002.gguf'))
-  assert(argv.includes('--experts-bin'))
+function fakeConvert(): number {
+  assert.equal(readFileSync(join(argument('--checkpoint'), 'config.json'), 'utf8'), '{}')
+  assert.equal(argument('--workers'), '4')
   const out = argument('--out')
   const mode = env['PACK_MODE'] ?? 'good'
   log('pack.log', mode)
-  mkdirSync(join(out, 'tokenizer'), { recursive: true })
-  writeFileSync(join(out, 'tokenizer', 'vocab.json'), '{"a": 0')
+  writeFileSync(out, '')
   if (mode === 'crash') return 1
-  writeFileSync(join(out, 'tokenizer', 'vocab.json'), '{"a": 0}')
-  writeFileSync(join(out, 'tokenizer', 'tokenizer.json'), '{}')
-  writeFileSync(join(out, 'experts.bin'), 'experts')
-  if (mode === 'good') writeFileSync(join(out, 'native_experts.txt'), '0\n')
+  if (mode === 'good') writeFileSync(out, 'basalt')
   return 0
 }
 
@@ -196,17 +192,6 @@ function fakeServer(): void {
     }
     writeFileSync(join(setting('FIXTURE'), 'deepseek-test-key'), key, { mode: 0o600 })
     marker('deepseek-server.json', JSON.stringify({ port: Number(argument('--port')) }))
-  } else if (config) {
-    const args: string[] = config.args
-    const context = argument('--max-context', args)
-    assert(env['EXPECT_CONTEXT'] === 'any' || context === env['EXPECT_CONTEXT'])
-    assert(argument('--native', args).endsWith(setting('EXPECT_MODEL')))
-    assert.equal(argument('--kv', args), 'int8')
-    assert.equal(config.arch, 'qwen4exp')
-    assert(args.includes('--resident-experts') && args.includes('--ple-gguf'))
-    assert(config.exe.startsWith('/'))
-    assert.equal(JSON.parse(readFileSync(join(config.tokenizer, 'vocab.json'), 'utf8')).a, 0)
-    log('contexts', `${context} ${argument('--expert-cache', args)}`)
   } else {
     assert.equal(serverContext(argv), env['EXPECT_CONTEXT'])
     assert(argument('--model').endsWith(setting('EXPECT_MODEL')))
@@ -259,7 +244,7 @@ async function resetConnections(base: string, key: string): Promise<void> {
   await delay(500)
 }
 
-const forwarded = ['--standalone', 'project-dir', '--prompt', '-h', '--uncensored', '--moe']
+const forwarded = ['--standalone', 'project-dir', '--prompt', '-h', '--uncensored']
 
 async function fakeInteractive(): Promise<number> {
   assert.deepEqual(argv, forwarded)
@@ -310,14 +295,6 @@ async function fakeInteractive(): Promise<number> {
       await resetConnections(base, key)
       assert((await chat('hello', false)).includes('HELLO'))
       return 0
-    case 'switch':
-      assert((await chat('hello', true, 'flash-next-12g')).includes('HELLO'))
-      assert((await chat('title', true, 'qwen')).includes('TITLE'))
-      assert((await chat('back', false)).includes('BACK'))
-      assert((await chat('small', true, 'qwen')).includes('SMALL'))
-      assert.equal(events('start'), 2)
-      assert.equal(events('stop'), 1)
-      return 0
     case 'unload':
       await chat('load')
       if (!env['SCHEDULER_FIXTURE']) await until(() => events('stop') === 1)
@@ -349,7 +326,7 @@ async function fakeOpenCode(): Promise<number> {
         ? (++polls === 1 ? [] : [{ id: 'config' }])
         : request.url?.startsWith('/api/model')
           ? [
-              { providerID: 'venice', id: 'qwen3.8-27b' },
+              { providerID: 'venice', id: 'qwen-3-6-plus' },
               ...(env['OPENCODE_CONFIG_CONTENT']?.includes('"local"')
                 ? [{ providerID: 'local', id: 'qwen4-35b-a3b' }]
                 : []),
@@ -412,11 +389,10 @@ async function fakeOpenCode(): Promise<number> {
 switch (command) {
   case 'gpu-run': process.exitCode = fakeGPU(); break
   case 'qwen-supervise': process.exitCode = await fakeSupervisor(); break
-  case 'strata-pack': process.exitCode = fakePack(); break
+  case 'basalt-convert': process.exitCode = fakeConvert(); break
   case 'strata-dsv41-pack': fakeDeepSeekPack(); break
   case 'opencode': process.exitCode = await fakeOpenCode(); break
   case 'basalt-server':
   case 'llama-server':
-  case 'strata-dsv41-server':
-  case 'strata-server': fakeServer(); break
+  case 'strata-dsv41-server': fakeServer(); break
 }

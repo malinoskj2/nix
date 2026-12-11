@@ -2,9 +2,8 @@ import { help, interactiveArguments, Interrupted, promptArguments, usage, UsageE
 import { runDeepSeek } from './deepseek.ts'
 import { runInteractive } from './interactive.ts'
 import { runLocalModels } from './local-models.ts'
-import { modelServer, tierCommand } from './model-tiers.ts'
-import { hasModelTiers, modelEntry } from './models.ts'
-import { cli, guard, launcher, replaceProcess } from './processes.ts'
+import { modelServer } from './model-tiers.ts'
+import { guard } from './processes.ts'
 import { runPrompt } from './run.ts'
 import { settings } from './settings.ts'
 import { supervise } from '../gpu-scheduler/supervise.ts'
@@ -23,7 +22,7 @@ async function runSupervisor(): Promise<number> {
 
 async function main(): Promise<number> {
   const config = settings(process.env)
-  if (command === 'guard') return guard(config, argv)
+  if (command === 'guard') return guard(argv)
   if (command === 'supervise') return runSupervisor()
   if (command === 'deepseek') return runDeepSeek(config, argv)
   if (command === 'model-server') return modelServer(config, argv)
@@ -33,12 +32,7 @@ async function main(): Promise<number> {
     if (args.kind === 'run') return runPrompt(config, args, argv)
   } else {
     const args = interactiveArguments(argv, config.idleMinutes)
-    if (args.kind === 'run') {
-      if (args.selection.mode === 'moe' && config.env['MODEL_LOAD_ROOT'] === undefined && hasModelTiers(config)) {
-        return replaceProcess(tierCommand(config, { alias: modelEntry(args.selection)[0] }, [launcher, cli, 'interactive', ...argv]))
-      }
-      return runInteractive(config, args)
-    }
+    if (args.kind === 'run') return runInteractive(config, args)
   }
   process.stdout.write(`${help(command === 'prompt' ? 'prompt' : 'interactive')}\n`)
   return 0

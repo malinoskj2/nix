@@ -7,7 +7,16 @@ import { basename, dirname, join, resolve } from 'node:path'
 const modelRoot = '/home/jesse/.local/share/models'
 const media = '/mnt/media-models'
 const scratch = '/mnt/scratch/models'
-const aliases = ['sam2.1', 'sam3', 'wan2.1-flf2v', 'deepseek-v4.1-flash-gguf-iq1s', 'qwen3.8-flash-next']
+const aliases = [
+  'qwen-image-edit-2509',
+  'qwen-image-edit-2509-nf4',
+  'hy-pano-2.0-qwen-lora',
+  'qwen3-vl-8b-instruct',
+  'qwen3.8-27b',
+  'qwen3.8-27b-uncensored',
+  'qwen3.8-flash-next',
+  'qwen3.8-flash-next-uncensored',
+]
 const deployedPath = join(modelRoot, 'catalog.json')
 const [mode, manifest, nextCatalogPath, ...extra] = process.argv.slice(2)
 assert(
@@ -22,10 +31,10 @@ function readReviewed(path, expectedDigest) {
   return JSON.parse(bytes.toString('utf8'))
 }
 
-const catalog = readReviewed(nextCatalogPath ?? deployedPath, '717507dda91779a4a20363188918f90cfe4d1f0b113c5342b40a2202a78e135f')
+const catalog = readReviewed(nextCatalogPath ?? deployedPath, 'b1b57dd330057c5180260c2ff82c9e2b0bfefecba8e139c8b1df79439cb407bd')
 const retainedPath = nextCatalogPath ? join(dirname(nextCatalogPath), 'retained.json') : join(modelRoot, '.state', 'retained.json')
-const retained = readReviewed(retainedPath, 'b3e9ce4b85f3a0a1b153fbbbc46b15bb34031aa707a297c0b7275730bf7aa0fb')
-const items = readReviewed(manifest, '57c4b5cc4a3bd127f7c847711d3c8a1cd151d39290b0f992889859358f1bb45f')
+const retained = readReviewed(retainedPath, '49cd71566ab2e0e5eee9f38f9a95aea63bb270c33c0e8e797722fa64e85cd41a')
+const items = readReviewed(manifest, 'bf3c4afd0cd8f110a87bb6f8da450507dc741051746626f5dcf0077a6e601d63')
 const entries = { ...catalog.entries, ...retained.entries }
 for (const alias of aliases) assert(!Object.hasOwn(catalog.entries, alias), 'Retired alias still in catalog: ' + alias)
 
@@ -143,8 +152,8 @@ for (const [alias, entry] of Object.entries(entries)) {
   }
 }
 
-const uncensored = 'qwen3.8-flash-next-uncensored'
-for (const alias of [uncensored, 'qwen3.8-27b-uncensored', 'sam3.1']) {
+const uncensored = 'qwen4-35b-a3b-uncensored'
+for (const alias of [uncensored, 'qwen4-35b-a3b', 'qwen-image', 'hy-world-2.0']) {
   assert(catalog.entries[alias]?.enabled, 'Expected retained alias ' + alias)
 }
 for (const file of catalog.entries[uncensored].files) {

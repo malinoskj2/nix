@@ -653,7 +653,6 @@ for dir in "${shared[@]}" "$nix_repo"; do
   sandbox_mount_point "$dir"
 done
 mkdir -p "$media"
-strata_packs_mount=
 if [[ -n $work ]]; then
   model_stores=()
 else
@@ -670,11 +669,6 @@ else
     fi
   else
     mount_readonly "$model_root"
-    strata_packs=${XDG_CACHE_HOME:-$HOME/.cache}/qwen-prompt/strata
-    if [[ $strata_packs == "$HOME/"* ]] && plain_dir "$strata_packs" && ! protected_path "$strata_packs"; then
-      strata_packs_mount=/run/host/qwen-strata-packs
-      mount_readonly "$strata_packs" "$strata_packs_mount"
-    fi
   fi
 fi
 # Entering a store triggers its automount. A store that must be a mount is bound only while
@@ -866,9 +860,6 @@ if [[ -z $work ]]; then
     --env SAM="$model_root/by-name/sam3.1"
     --env CUDA_CACHE_MAXSIZE=4294967296
   )
-  if [[ -n $strata_packs_mount ]]; then
-    args+=(--env "QWEN_SHARED_STRATA_PACKS=$strata_packs_mount")
-  fi
   if [[ $tiered_models == 1 ]]; then
     # Read-only still lets the sandbox connect to the host's stage socket, and nothing else.
     args+=(--mount "type=bind,src=$model_stage_dir,dst=$model_stage_dir,readonly")

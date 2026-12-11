@@ -5,10 +5,10 @@ import { join } from 'node:path'
 
 import { Interrupted, UsageError } from './arguments.ts'
 import type { promptArguments } from './arguments.ts'
-import { hasModelTiers, MOE_DEFAULT, MOE_PROFILES, QWEN4_LONG, QWEN4_TITLE, modelEntry, qwen4Basalt, qwen4Pack, resolveModel, serverBinary, serverCommand, strataPack } from './models.ts'
+import { hasModelTiers, QWEN4_LONG, QWEN4_TITLE, UNCENSORED_LONG, UNCENSORED_TITLE, modelEntry, qwen4Basalt, qwen4Pack, resolveModel, serverBinary, serverCommand } from './models.ts'
 import { tierCommand } from './model-tiers.ts'
 import { checkedOpenCode, configuration, opencodeEnvironment } from './open-code.ts'
-import { cli, deadline, guarded, hasCode, holdStrataLock, launcher, replaceProcess, requireCommands, start, stop, waitFor } from './processes.ts'
+import { cli, deadline, guarded, hasCode, launcher, replaceProcess, requireCommands, start, stop, waitFor } from './processes.ts'
 import type { Command, Workload } from './processes.ts'
 import { supervised } from './supervisor.ts'
 import type { Settings } from './settings.ts'
@@ -25,10 +25,9 @@ function hasPromptText(text: string): boolean {
 }
 
 function supervisedCommand(args: Arguments, stopSeconds: number, promptFile: string, llama: boolean): Command {
-  const { mode, variant } = args.selection
   return supervised(stopSeconds, [
-    launcher, cli, 'prompt', '--model', variant, '--prompt-file', promptFile,
-    '--timeout', String(args.timeout), ...(mode === 'moe' ? ['--moe'] : []), ...(llama ? ['--llama'] : []), '--supervised',
+    launcher, cli, 'prompt', '--model', args.selection.variant, '--prompt-file', promptFile,
+    '--timeout', String(args.timeout), ...(llama ? ['--llama'] : []), '--supervised',
   ])
 }
 
@@ -48,15 +47,13 @@ async function supervisedPrompt(config: Settings, args: Arguments, target: { mod
     const key = randomBytes(24).toString('hex')
     const port = await freePort()
     const serverPort = await freePort()
-    const qwen4 = args.selection.mode === 'dense' && args.selection.variant === 'regular'
-    const models = qwen4 ? { qwen: { ...QWEN4_LONG, title: QWEN4_TITLE } } : undefined
-    const env = await opencodeEnvironment(configuration(port, major, models), { directory, key, env: config.env })
+    const qwen4 = args.selection.variant === 'regular'
+    const profile = qwen4 ? { ...QWEN4_LONG, title: QWEN4_TITLE } : { ...UNCENSORED_LONG, title: UNCENSORED_TITLE }
+    const env = await opencodeEnvironment(configuration(port, major, { qwen: profile }), { directory, key, env: config.env })
     const loadTimeout = Math.min(args.timeout, 300)
     const { signal } = controller
-    const backend = args.selection.mode === 'moe'
-      ? { mode: 'moe', profile: MOE_PROFILES[MOE_DEFAULT], pack: await strataPack(config, model, signal), env: config.env } as const
-      : pack !== undefined ? qwen4Basalt(pack).backend : qwen4 ? QWEN4_LONG.backend : { mode: 'dense' } as const
-    const context = qwen4 ? QWEN4_LONG.context : 16384
+    const backend = pack !== undefined ? qwen4Basalt(pack).backend : profile.backend
+    const { context } = profile
     const server = await serverCommand({ model, port: serverPort, key, context, directory, alias: 'qwen' }, backend, config.env)
     const entry = swapModel(guarded(server), { port: serverPort, title: 'Local Qwen', unloadSeconds: config.unloadSeconds })
     swap = await startSwap(swapConfig({ qwen: entry }, { key, loadTimeout, loadingState: false }),
@@ -103,8 +100,7 @@ export async function runPrompt(config: Settings, args: Arguments, argv: readonl
     throw new UsageError('prompt must be nonempty UTF-8 and contain no NUL')
   }
   const { selection } = args
-  const { mode } = selection
-  const regular = mode === 'dense' && selection.variant === 'regular'
+  const regular = selection.variant === 'regular'
   const pack = regular && !selection.llama ? await qwen4Pack(config) : undefined
   requireCommands(config.env, 'opencode', serverBinary(selection, pack !== undefined), 'qwen-supervise', 'llama-swap')
   const llama = regular && pack === undefined
@@ -123,16 +119,5 @@ export async function runPrompt(config: Settings, args: Arguments, argv: readonl
   const model = resolveModel(config, selected)
   if (args.supervised) return supervisedPrompt(config, args, { model }, prompt)
 
-  const command = supervisedCommand(args, config.stopSeconds, await realpath(file), llama)
-  if (mode === 'dense') return replaceProcess(command)
-  const strata = await strataPack(config, model)
-  if (config.env['MODEL_GENERATED_PATH'] === undefined && hasModelTiers(config)) {
-    return replaceProcess(tierCommand(config, { pack: strata }, [launcher, cli, 'prompt', ...argv]))
-  }
-  const lock = await holdStrataLock(config)
-  try {
-    return replaceProcess(command, [lock.fd])
-  } finally {
-    await lock.close()
-  }
+  return replaceProcess(supervisedCommand(args, config.stopSeconds, await realpath(file), llama))
 }
