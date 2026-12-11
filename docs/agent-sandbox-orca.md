@@ -153,8 +153,8 @@ block back. When the block is in use, such as by a second sandbox of the same
 worktree, that launch searches for free ports from `18080` instead, as
 disposable siblings always do. They are published on
 every interface, so any device on the LAN can open a running preview without
-signing in. Agents choose an unused port from `$AGENT_PREVIEW_PORTS` and bind
-the server to `0.0.0.0`. `AGENT_PREVIEW_URL_8080` through
+signing in. Agents choose an unused port from `$AGENT_PREVIEW_PORTS` other than
+`8084`, which the game stream page holds, and bind the server to `0.0.0.0`. `AGENT_PREVIEW_URL_8080` through
 `AGENT_PREVIEW_URL_8084` give the corresponding URLs on the host's LAN address,
 found from its default route when the sandbox starts, or on `127.0.0.1` when
 there is none. The same URLs open in a host browser, Orca's host-side browser,
