@@ -11,6 +11,7 @@ import { promisify } from "node:util";
 const run = promisify(execFile);
 const script = join(import.meta.dirname, "bot-sandbox-refresh.sh");
 const previewPortsScript = join(import.meta.dirname, "../agent-sandbox/agent-sandbox-preview-ports.sh");
+const entrypointScript = join(import.meta.dirname, "../agent-sandbox/entrypoint.sh");
 
 const stubs = {
   docker: `#!/bin/sh
@@ -78,11 +79,18 @@ async function createFixture(t: TestContext) {
 const playwrightMcp =
   "/nix/store/709kghqbswlhrfshjmrh9sn566gjbwdd-nodejs-24.22.1/bin/node " +
   "/nix/store/i5xkpkvsj3s2j4wdhzilsy20mi8kqgic-playwright-mcp-0.0.69/lib/node_modules/cli.js";
+const node = "/nix/store/709kghqbswlhrfshjmrh9sn566gjbwdd-nodejs-24.22.1/bin/node";
+const lazyMcp = (server: string, command: string) =>
+  `${node} /nix/store/yxjn755qcybdgzc11d300jsm4bpmg61i-mcp-lazy/lib/mcp-lazy.mjs ` +
+  `--manifest /nix/store/ra0jr47irlrbnpmjwglkvlp8s1p2bijy-${server}-lazy/share/mcp-lazy/${server}.json -- ${command}`;
+const reaCommand = "/nix/store/s473m1qi0qyxw6q1bi5dx27676v01q3w-rea-7.1.0/bin/rea mcp";
+const reaServer = `${node} /nix/store/s473m1qi0qyxw6q1bi5dx27676v01q3w-rea-7.1.0/lib/node_modules/rea-agents/scripts/rea.mjs mcp`;
 const idleSandbox = [
   "100 50 docker-init /sbin/docker-init -- agent-sandbox-entrypoint claude",
   "101 100 .claude-wrapped claude --plugin-dir x",
   "102 101 socat socat TCP-LISTEN:3128,bind=127.0.0.1,fork,reuseaddr UNIX-CONNECT:/run/agent-egress/proxy.sock",
   "109 102 socat socat TCP-LISTEN:3128,bind=127.0.0.1,fork,reuseaddr UNIX-CONNECT:/run/agent-egress/proxy.sock",
+  "113 101 socat socat TCP-LISTEN:8742,bind=127.0.0.1,fork,reuseaddr UNIX-CONNECT:/run/basalt-a3b-bridge/http.sock",
   "110 101 socat socat UNIX-LISTEN:/run/agent-ingress/8080.sock,fork,mode=600 TCP:127.0.0.1:8080",
   "111 101 socat socat TCP-LISTEN:20475,bind=127.0.0.1,fork,reuseaddr TCP:127.0.0.1:8080",
   "103 101 pipewire pipewire",
@@ -93,6 +101,10 @@ const idleSandbox = [
   "107 101 filmcraft-cli /nix/store/66xzwbavyic3975kmcrac25xmzdj55gd-filmcraft-0.20.1/bin/filmcraft-cli mcp",
   "108 101 .arxiv-mcp-serv /nix/store/kp6p38x6zb21n7gdlnp9nsm2aagq7sg2-python3-3.13.17/bin/python3.13 " +
     "/nix/store/acsapylnkpwpy3ydkjqrcd609g0y13zv-arxiv-mcp-server-0.8.2/bin/.arxiv-mcp-server-wrapped --storage-path x",
+  "114 101 r2mcp /nix/store/q6iji3qhjp90jhq9lrfasjrfk7zw05sa-r2mcp-1.9.0/bin/r2mcp",
+  `115 101 MainThread ${lazyMcp("rea-mcp", reaCommand)}`,
+  `116 115 MainThread ${reaServer}`,
+  `117 101 MainThread ${lazyMcp("ghidra-mcp", "/nix/store/cb9w47fl0sh7qhfd1dfiix5md90hgj0i-pyghidra-mcp-0.3.0/bin/ghidra-mcp")}`,
   "120 100 dbus-daemon dbus-daemon --session",
   "130 100 sway sway",
   "131 130 .swaybg-wrapped swaybg -o HEADLESS-1",
@@ -201,6 +213,11 @@ for (const [what, extra, reason] of [
   ["an MCP name with another invocation", ["199 101 filmcraft-cli /tmp/filmcraft-cli serve"], /keeping elma's notice \(a background job or server \(filmcraft-cli\)\)/],
   ["an sccache server that is compiling", ["60 100 sccache /nix/store/3f9dx2fh65r95i8cwrr1qqsjnqbbgf9w-sccache-0.15.0/bin/sccache", "61 60 rustc rustc --crate-name x"], /keeping elma's notice \(a detached process \(sccache\)\)/],
   ["a detached sccache with another invocation", ["60 100 sccache /tmp/sccache --serve"], /keeping elma's notice \(a detached process \(sccache\)\)/],
+  ["a user-started socat to the Basalt bridge on another port", ["195 101 socat socat TCP-LISTEN:9742,fork UNIX-CONNECT:/run/basalt-a3b-bridge/http.sock"], /keeping elma's notice \(a background job or server \(socat\)\)/],
+  ["an r2mcp with another invocation", ["195 101 r2mcp /tmp/r2mcp --listen 9000"], /keeping elma's notice \(a background job or server \(r2mcp\)\)/],
+  ["a process under a started lazy MCP server", ["195 116 java java -jar ghidra.jar"], /keeping elma's notice \(a background job or server \(java\)\)/],
+  ["an unknown server under mcp-lazy", ["195 117 MainThread node /tmp/server.js"], /keeping elma's notice \(a background job or server \(MainThread\)\)/],
+  ["mcp-lazy wrapping a script outside the store", [`195 101 MainThread ${lazyMcp("x", "/tmp/server.sh")}`], /keeping elma's notice \(a background job or server \(MainThread\)\)/],
   ["an unknown node under an MCP-like name", ["190 101 MainThread node /tmp/server.js"], /keeping elma's notice \(a background job or server \(MainThread\)\)/],
 ] as const) {
   test(`${what} still gets the notice`, async (t) => {
@@ -328,4 +345,17 @@ test("an idle sccache server left by a build restarts without waking the bot", a
   const { stdout, send } = await refresh(fixture);
   assert.match(stdout, /notify elma skipped \(nothing running to lose\)/);
   assert.deepEqual(send, [""]);
+});
+
+test("every fixed socat the entrypoint starts counts as the sandbox's own", async () => {
+  const entrypoint = await readFile(entrypointScript, "utf8");
+  const fixed = entrypoint
+    .split("\n")
+    .map((line) => line.trim().replace(/\s*\\$/, "").replace(/\s*&$/, ""))
+    .filter((line) => line.startsWith("socat TCP-LISTEN:") && !line.includes("$"));
+  assert.ok(fixed.length >= 2, `Found too few fixed socat lines in the entrypoint: ${fixed.join(", ")}`);
+  const known = idleSandbox.map((line) => line.split(" ").slice(3).join(" "));
+  for (const line of fixed) {
+    assert.ok(known.includes(line), `The idle fixture lacks the entrypoint's ${line}`);
+  }
 });

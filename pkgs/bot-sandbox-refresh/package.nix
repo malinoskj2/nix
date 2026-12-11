@@ -48,6 +48,7 @@ writeShellApplication {
         cp ${./bot-sandbox-refresh.test.ts} bot-sandbox-refresh/bot-sandbox-refresh.test.ts
         cp ${./bot-sandbox-refresh.sh} bot-sandbox-refresh/bot-sandbox-refresh.sh
         cp ${../agent-sandbox/agent-sandbox-preview-ports.sh} agent-sandbox/agent-sandbox-preview-ports.sh
+        cp ${../agent-sandbox/entrypoint.sh} agent-sandbox/entrypoint.sh
         node --test bot-sandbox-refresh/bot-sandbox-refresh.test.ts
         touch "$out"
       '';

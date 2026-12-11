@@ -141,7 +141,7 @@ agent_service() {
   local comm=$1 args=$2 bin="(${store}[^/ ]+/bin/)?"
   case $comm in
     socat)
-      [[ $args =~ ^${bin}socat\ (TCP-LISTEN:3128,bind=127\.0\.0\.1,fork,reuseaddr\ UNIX-CONNECT:/run/agent-egress/proxy\.sock|UNIX-LISTEN:/run/agent-ingress/([0-9]+)\.sock,fork,mode=600\ TCP:127\.0\.0\.1:([0-9]+)|TCP-LISTEN:[0-9]+,bind=127\.0\.0\.1,fork,reuseaddr\ TCP:127\.0\.0\.1:808[0-4])$ ]] &&
+      [[ $args =~ ^${bin}socat\ (TCP-LISTEN:3128,bind=127\.0\.0\.1,fork,reuseaddr\ UNIX-CONNECT:/run/agent-egress/proxy\.sock|TCP-LISTEN:8742,bind=127\.0\.0\.1,fork,reuseaddr\ UNIX-CONNECT:/run/basalt-a3b-bridge/http\.sock|UNIX-LISTEN:/run/agent-ingress/([0-9]+)\.sock,fork,mode=600\ TCP:127\.0\.0\.1:([0-9]+)|TCP-LISTEN:[0-9]+,bind=127\.0\.0\.1,fork,reuseaddr\ TCP:127\.0\.0\.1:808[0-4])$ ]] &&
         [[ -z ${BASH_REMATCH[3]} || ${BASH_REMATCH[3]} == "${BASH_REMATCH[4]}" ]] && echo socat
       ;;
     pipewire | pipewire-pulse) [[ $args =~ ^${bin}$comm$ ]] && echo audio ;;
@@ -149,9 +149,20 @@ agent_service() {
     codex-code-mode) [[ $args =~ ^${store}codex-[^/\ ]+/bin/codex-code-mode-host(\ --(listen|otel-trace-listen|otel-trace-exporter)\ [^\ ]+)*$ ]] && echo mcp ;;
     .arxiv-mcp-serv) [[ $args =~ ^${store}python3-[^/\ ]+/bin/python3\.[0-9]+\ ${store}arxiv-mcp-server-[^/\ ]+/bin/\.arxiv-mcp-server-wrapped( |$) ]] && echo mcp ;;
     *craft-cli) [[ $args =~ ^${store}([a-z]+craft)-[^/\ ]+/bin/([a-z]+craft)-cli\ mcp( |$) && ${BASH_REMATCH[1]} == "${BASH_REMATCH[2]}" ]] && echo mcp ;;
-    node | MainThread) [[ $args =~ ^${store}nodejs-[^/\ ]+/bin/node\ ${store}playwright-mcp-[^/\ ]+/ ]] && echo browser ;;
+    r2mcp) [[ $args =~ ^${store}r2mcp-[^/\ ]+/bin/r2mcp$ ]] && echo mcp ;;
+    node | MainThread)
+      if [[ $args =~ ^${store}nodejs-[^/\ ]+/bin/node\ ${store}playwright-mcp-[^/\ ]+/ ]]; then
+        echo browser
+      elif [[ $args =~ ^${store}nodejs-[^/\ ]+/bin/node\ ${store}mcp-lazy/lib/mcp-lazy\.mjs\ --manifest\ ${store}[a-z0-9-]+-lazy/share/mcp-lazy/[a-z0-9-]+\.json\ --\ ${store}[^\ ]+(\ [^\ ]+)*$ ]]; then
+        echo lazy
+      fi
+      ;;
   esac
   return 0
+}
+
+is_lazy_server() {
+  [[ $1 =~ ^(node|MainThread)$ && $2 =~ ^${store}nodejs-[^/\ ]+/bin/node\ ${store}rea-[^/\ ]+/lib/node_modules/rea-agents/scripts/rea\.mjs\ mcp$ ]]
 }
 
 # The sccache server a build leaves behind (SCCACHE_START_SERVER re-runs the binary with
@@ -272,6 +283,8 @@ container_work() {
         ;;
       socat) [[ $comm == socat && $args == "${cmdline[${parent[$pid]}]}" ]] && role[$pid]=socat ;;
       browser) is_browser "$comm" && role[$pid]=browser ;;
+      # The server mcp-lazy started on first use; whatever that server runs in turn is work.
+      lazy) is_lazy_server "$comm" "$args" && role[$pid]=mcp ;;
     esac
     if [[ -z ${role[$pid]:-} ]]; then
       echo "a background job or server ($comm)"
