@@ -57,6 +57,8 @@ in
 
   wallpaper.launcher.enable = true;
 
+  orca.nvidiaVideoDecode = true;
+
   services.gpu-watch.enable = true;
 
   services.local-models = {

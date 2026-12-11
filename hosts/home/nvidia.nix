@@ -1,5 +1,22 @@
 { config, pkgs, ... }:
 {
+  # Chromium decodes on the direct backend from 0.0.18, and 0.0.19 decodes AV1 frames smaller
+  # than the sequence maximum, which a WebRTC stream sends after a resolution change. An overlay,
+  # because the nvidia module installs the driver too.
+  nixpkgs.overlays = [
+    (_: prev: {
+      nvidia-vaapi-driver = prev.nvidia-vaapi-driver.overrideAttrs {
+        version = "0.0.19";
+        src = prev.fetchFromGitHub {
+          owner = "elFarto";
+          repo = "nvidia-vaapi-driver";
+          rev = "v0.0.19";
+          hash = "sha256-UBrQMVqATt/T/gNuPcZN/Z6ftFHIV/WmlQ8Ug43TAo0=";
+        };
+      };
+    })
+  ];
+
   hardware = {
     graphics = {
       enable32Bit = true;

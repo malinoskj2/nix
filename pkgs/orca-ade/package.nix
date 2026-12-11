@@ -47,6 +47,8 @@
   desktopAssistantCommand ? "tohru",
   # Repositories whose Git directories sandboxes can only partly write, such as ~/nix.
   sandboxRepos ? [ ],
+  # Decode video through nvidia-vaapi-driver's direct backend, which the host must install.
+  nvidiaVideoDecode ? false,
 }:
 
 let
@@ -59,6 +61,15 @@ let
     ;
   electron = electron_45;
   pnpm = pnpm_12.override { nodejs-slim = nodejs_24; };
+  # Orca merges these into its own enable-features. NVD_SINGLE_BUFFER keeps Chromium's modifier
+  # check from failing on small YUV surfaces and misleads per-plane importers, so it stays here.
+  nvidiaVideoDecodeArgs = lib.optionals nvidiaVideoDecode [
+    "--set"
+    "NVD_SINGLE_BUFFER"
+    "1"
+    "--add-flags"
+    "--enable-features=AcceleratedVideoDecodeLinuxGL,AcceleratedVideoDecodeLinuxZeroCopyGL,VaapiOnNvidiaGPUs,VaapiIgnoreDriverChecks"
+  ];
   # Keep the desktop bridge independent of Python environments on the user's PATH.
   computerUsePython = stdenv.mkDerivation {
     pname = "orca-computer-python";
@@ -516,7 +527,8 @@ stdenv.mkDerivation (finalAttrs: {
       --set CHROME_DEVEL_SANDBOX ${electron}/libexec/electron/chrome-sandbox \
       --set ORCA_HOST_GIT_PATH ${hostGitPath} \
       --set ORCA_HOST_GIT_SANDBOX_REPOS ${lib.escapeShellArg (lib.concatStringsSep ":" sandboxRepos)} \
-      --set ORCA_NOVNC_DIR ${novnc}/share/webapps/novnc
+      --set ORCA_NOVNC_DIR ${novnc}/share/webapps/novnc \
+      ${lib.escapeShellArgs nvidiaVideoDecodeArgs}
     ln -s $out/libexec/orca-ade/resources/bin/orca-ide $out/bin/orca-ide
     # The skills call bare `orca`, which upstream reserves on Linux for the GNOME screen reader.
     ln -s $out/libexec/orca-ade/resources/bin/orca-ide $out/bin/orca

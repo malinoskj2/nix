@@ -8,6 +8,7 @@ let
   # Both Orca's native parser and terminal shells expand this on the execution host.
   sandboxAgentCommand = agent: "~/.orca/nix/bin/orca-sandbox-launch orca-sandbox ${agent}";
   orca-ade = pkgs.orca-ade.override {
+    inherit (config.orca) nvidiaVideoDecode;
     hostBotCommands = lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux (
       lib.genAttrs (import ../../../pkgs/agent-sandbox/host-bots.nix) (
         botId:
@@ -149,6 +150,8 @@ in
     };
     description = "Initial native worktree base refs, scoped to existing local Orca repositories by exact path; existing persisted choices are preserved.";
   };
+
+  options.orca.nvidiaVideoDecode = lib.mkEnableOption "Orca's VA-API video decode on nvidia-vaapi-driver";
 
   options.orca.codexAccountHomes = lib.mkOption {
     type = lib.types.listOf lib.types.str;
