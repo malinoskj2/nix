@@ -33,7 +33,10 @@ let
   );
   package = writeShellApplication {
     name = "web-mcp";
+    # OpenCode's wrapper prefixes LD_LIBRARY_PATH with libraries from its own nixpkgs, whose glibc
+    # is newer than the one Chromium, Node and SearXNG here load.
     text = ''
+      unset LD_LIBRARY_PATH
       ${exports}
       exec ${lib.getExe nodejs_24} ${app}/mcp.ts "$@"
     '';

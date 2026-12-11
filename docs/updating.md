@@ -693,7 +693,9 @@ Treat a bump as a hardware change and test it on the device.
   nixpkgs' Chromium for JavaScript pages. The crate has no local search, so
   [`pkgs/web-mcp/`](../pkgs/web-mcp), OpenCode's `web` MCP server, searches
   through a private SearXNG and reads pages through `firecrawl-local serve`.
-  The first tool call starts both under one supervisor per user, which every
+  `web-mcp` unsets `LD_LIBRARY_PATH`, which OpenCode's wrapper fills with
+  libraries built against `nixpkgs-unstable`'s newer glibc, so Chromium and
+  the services load only their own. The first tool call starts both under one supervisor per user, which every
   OpenCode session shares and which stops them a few seconds after the last
   session's MCP process exits. To move the crate, change `version` and refresh
   the source and cargo hashes, then check the release's README for new cloud
