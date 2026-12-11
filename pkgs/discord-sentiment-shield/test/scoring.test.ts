@@ -86,6 +86,9 @@ test("a rhetorical \"why don't you\" is not a negation", () => {
 });
 
 test("ordinary negation still flips", () => {
+  assert.ok(chat.score("you're not so smart") < 0);
+  assert.ok(chat.score("not so good") < 0);
+  assert.ok(chat.score("this is not so bad") > 0);
   assert.ok(chat.score("you are not stupid") > 0);
   assert.ok(chat.score("I don't hate you") > 0);
   assert.ok(chat.score("you aren’t stupid") > 0, "curly apostrophes negate too");
@@ -176,6 +179,7 @@ test("supportive negations of threats and dismissals aren't hostile", () => {
   }
   assert.ok(chat.score("don't kill yourself") >= 0);
   assert.ok(chat.score("please don't kys") > 0);
+  assert.ok(chat.score("don't kys suffer") < DEFAULT_SETTINGS.shieldCutoff, "a prohibition ends at what it forbids");
   assert.ok(chat.score("nobody cares about you") < DEFAULT_SETTINGS.shieldCutoff);
   assert.ok(chat.score("nobody's perfect") > 0);
 });
@@ -225,7 +229,7 @@ test("labelled chat corpus keeps its precision and recall at the default cutoffs
   assert.ok(shield.precision >= 0.86, report("Shield", shield));
   assert.ok(shield.recall >= 0.92, report("Shield", shield));
   assert.ok(hide.precision >= 0.9, report("Hide", hide));
-  assert.ok(hide.recall >= 0.35, report("Hide", hide));
+  assert.ok(hide.recall >= 0.36, report("Hide", hide));
   // Reported speech about a death wish reads the same whether it's kind or not.
   const supportive = shield.falsePositives.filter((line) => line.label === "supportive");
   assert.deepEqual(

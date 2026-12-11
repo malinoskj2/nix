@@ -240,13 +240,18 @@ export class ChatScorer {
     const keptLower = kept.map((word) => word.toLowerCase());
     // A forbidden death wish ("please don't kys") is neutral: flipping it positive would
     // outweigh whatever hostile clause follows.
+    const negation = negationBreaks(raw, breaks);
     keptLower.forEach((word, i) => {
-      if (DEATH.has(word) && prohibited(keptLower, i, breaks)) kept[i] = PLACEHOLDER;
+      if (DEATH.has(word) && prohibited(keptLower, i, breaks)) {
+        kept[i] = PLACEHOLDER;
+        // The prohibition ends at the word it forbids: "don't kys suffer".
+        negation.add(i);
+      }
     });
     const fixed = new Set(keptLower.flatMap((word, i) => (DEATH.has(word) ? [i] : [])));
     const flip = this.scopedNegations(keptLower, breaks);
     for (const i of fixed) flip.delete(i);
-    const context = { breaks: negationBreaks(raw, breaks), flip, fixed };
+    const context = { breaks: negation, flip, fixed };
     const score = this.vader.compoundOfTokens(kept, cleaned, context);
 
     // Laughter after an insult mocks rather than softens it.
@@ -337,7 +342,8 @@ function negationBreaks(raw: readonly string[], breaks: ReadonlySet<number>): Se
   const negation = new Set(breaks);
   raw.forEach((token, i) => {
     const next = raw[i + 1]?.toLowerCase();
-    if (next !== undefined && SCOPE_ENDS.has(next)) negation.add(i);
+    // VADER's "not so smart" is one negation.
+    if (next !== undefined && next !== "so" && SCOPE_ENDS.has(next)) negation.add(i);
   });
   return negation;
 }
