@@ -142,8 +142,6 @@ describe("config", () => {
     fps: 60,
     audio: "sandbox-speaker.monitor" as string | false,
     rtspUrl: "rtsp://u1:p1@127.0.0.1:40000/game",
-    wfRecorder: "/nix/store/w/bin/wf-recorder",
-    ffmpeg: "/nix/store/f/bin/ffmpeg",
   };
 
   test("every encoder is low-delay with no B-frames and a keyframe each second", () => {
@@ -173,6 +171,8 @@ describe("config", () => {
       { ...good, fps: 1000 },
       { ...good, rtspUrl: "rtsp://u:p@10.0.0.1:1/game" },
       { ...good, rtspUrl: "file:///etc/passwd" },
+      { ...good, wfRecorder: "/tmp/cuda-job" },
+      { ...good, ffmpeg: "/tmp/cuda-job" },
     ]) {
       assert.throws(() => parseEncodeInputs(JSON.stringify(bad)), Error, JSON.stringify(bad));
     }
@@ -459,19 +459,21 @@ process.on("SIGTERM", () => process.exit(0));
 setInterval(() => {}, 1000);
 `,
   );
-  // Refuses NVENC leases once the test writes the refuse file, as gpu-run does while a game holds the GPU.
+  // Runs the encoder as gpu-encode does, and refuses once the test writes the refuse file, as it
+  // does while an exclusive lease that isn't a game holds the GPU.
   const refuse = join(dir, "refuse");
-  const fakeGpuRun = write(
-    "gpu-run.mjs",
+  const fakeGpuEncode = write(
+    "gpu-encode.mjs",
     `import { appendFileSync, existsSync } from "node:fs";
 import { spawn } from "node:child_process";
-appendFileSync(${JSON.stringify(log("gpu-run"))}, process.argv.slice(2, process.argv.indexOf("--")).join(" ") + "\\n");
+appendFileSync(${JSON.stringify(log("gpu-encode"))}, process.argv.slice(2, process.argv.indexOf("--")).join(" ") + "\\n");
 if (existsSync(${JSON.stringify(refuse)})) {
-  process.stderr.write("gpu-run: Timed out waiting for a GPU reservation\\n");
-  process.exit(1);
+  process.stderr.write("gpu-encode: waiting: an exclusive workload holds the GPU\\n");
+  process.stderr.write("gpu-encode: GPU unavailable for encoding (Admission deadline expired); encode on the CPU\\n");
+  process.exit(75);
 }
-const command = process.argv.slice(process.argv.indexOf("--") + 1);
-const child = spawn(command[0], command.slice(1), { stdio: "inherit", env: { ...process.env, FAKE_LEASE: "lease" } });
+const settings = process.argv.slice(process.argv.indexOf("--") + 1);
+const child = spawn(process.execPath, [${JSON.stringify(fakeEncode)}, ...settings], { stdio: "inherit", env: { ...process.env, FAKE_LEASE: "lease" } });
 process.on("SIGTERM", () => child.kill("SIGTERM"));
 child.on("exit", (code) => process.exit(code ?? 1));
 `,
@@ -549,7 +551,7 @@ child.on("exit", (code) => process.exit(code ?? 1));
       webrtcPort: 8555,
       idleMs: 400,
       nvenc: true,
-      tools: { mediamtx: fakeMediamtx, wfRecorder: "/nonexistent", ffmpeg: "/nonexistent", bridge: fakeBridge, gpuRun: fakeGpuRun, encode: [node, fakeEncode] },
+      tools: { mediamtx: fakeMediamtx, ffmpeg: "/nonexistent", bridge: fakeBridge, gpuEncode: fakeGpuEncode, encode: [node, fakeEncode] },
     };
     const harness = join(dir, "harness.mjs");
     writeFileSync(
@@ -641,7 +643,7 @@ process.exit(0);
     assert.deepEqual(lines("platform"), ["display up"]);
     assert.deepEqual(lines("started").sort(), ["bridge", "mediamtx"]);
     assert.deepEqual(lines("encoders"), ["av1_nvenc lease"]);
-    assert.deepEqual(lines("gpu-run"), ["--vram 1GiB --timeout 5 --name game stream (av1_nvenc)"]);
+    assert.deepEqual(lines("gpu-encode"), ["--timeout 5 --name av1_nvenc"]);
     await waitFor(() => inputSeen.some((m) => m.type === "hello"));
     assert.equal(inputSeen.find((m) => m.type === "hello")!.output, "NESTED-1");
 
@@ -682,7 +684,7 @@ process.exit(0);
     await waitFor(() => seen.some((m) => m.type === "stream"), 8000);
     const stream = seen.find((m) => m.type === "stream")!;
     assert.equal(stream.encoder, "libx264");
-    assert.match(String(stream.note), /Timed out waiting for a GPU reservation/);
+    assert.match(String(stream.note), /an exclusive workload holds the GPU/);
     assert.equal(lines("encoders").at(-1), "libx264 none");
     media.socket.destroy();
     rmSync(refuse);

@@ -190,8 +190,6 @@ export interface EncodeInputs {
   fps: number;
   audio: string | false;
   rtspUrl: string;
-  wfRecorder: string;
-  ffmpeg: string;
 }
 
 // Constant frame rate, no B-frames and a keyframe every second, since WebRTC readers ask for

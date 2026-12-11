@@ -34,7 +34,6 @@ const MAX_LINES_PER_MESSAGE = 64;
 const MAX_SIGNAL_MESSAGE = 64 * 1024;
 const ENCODER_LINGER_MS = 3000;
 const PUBLISH_TIMEOUT_MS = 12_000;
-const ENCODER_VRAM = "1GiB";
 
 export interface Platform {
   outputs(): Promise<DisplayOutput[]>;
@@ -58,10 +57,9 @@ export interface ServeConfig {
   nvenc: boolean;
   tools: {
     mediamtx: string;
-    wfRecorder: string;
     ffmpeg: string;
     bridge: string;
-    gpuRun: string | null;
+    gpuEncode: string | null;
     // Runs `game-stream encode <json>`.
     encode: string[];
   };
@@ -459,25 +457,27 @@ export function serve(config: ServeConfig, platform: Platform): Promise<void> {
       fps: current.fps,
       audio: current.audio,
       rtspUrl: `rtsp://${current.user}:${current.pass}@127.0.0.1:${current.rtspPort}/${STREAM}`,
-      wfRecorder: config.tools.wfRecorder,
-      ffmpeg: config.tools.ffmpeg,
     };
+    const settings = JSON.stringify(inputs);
     const [program, ...args] = config.tools.encode;
-    const argv = [...args, JSON.stringify(inputs)];
-    // NVENC is GPU work, so it runs under its own small lease; x264 needs none.
+    // NVENC runs this package's encoder under the scheduler's encode lease, which a game's lease admits; x264 needs none.
     const child =
-      choice !== "libx264" && config.tools.gpuRun
-        ? spawn(config.tools.gpuRun, ["--vram", ENCODER_VRAM, "--timeout", "5", "--name", `game stream (${choice})`, "--", program, ...argv], {
+      choice !== "libx264" && config.tools.gpuEncode
+        ? spawn(config.tools.gpuEncode, ["--timeout", "5", "--name", choice, "--", settings], {
             env: childEnv(current.output.display),
             stdio: ["ignore", "ignore", "pipe"],
           })
-        : spawn(program, argv, { env: childEnv(current.output.display), stdio: ["ignore", "ignore", "pipe"] });
+        : spawn(program, [...args, settings], { env: childEnv(current.output.display), stdio: ["ignore", "ignore", "pipe"] });
     const run: EncoderRun = { encoder: choice, child, stopping: false };
     const tail: string[] = [];
+    let waiting: string | null = null;
     prefixed(child.stderr, choice, (line) => {
       tail.push(line);
       if (tail.length > 8) tail.shift();
-      if (/gpu-run: .*(Timed out|unavailable|waiting:)/i.test(line)) nvencRefused = line.replace(/^.*gpu-run: /, "");
+      const wait = /gpu-encode: waiting: (.*)$/.exec(line);
+      if (wait) waiting = wait[1];
+      const refused = /gpu-encode: (?:GPU unavailable for encoding \((.*)\)|stopped: (.*?);)/.exec(line);
+      if (refused) nvencRefused = waiting ?? refused[1] ?? refused[2];
     });
     child.on("error", (err) => tail.push(err.message));
     child.on("close", (code) => {

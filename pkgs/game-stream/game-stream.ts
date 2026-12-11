@@ -104,7 +104,7 @@ async function listen(argv: string[]) {
   if (process.env.GAME_STREAM_PORT && !argv.includes("--port")) options.port = parseListenArgs(["--port", process.env.GAME_STREAM_PORT]).port;
   const dir = ensureStateDir();
   delete process.env.GPU_LEASE_ID;
-  const gpuRun = which("gpu-run");
+  const gpuEncode = which("gpu-encode");
   await serve(
     {
       port: options.port,
@@ -114,13 +114,12 @@ async function listen(argv: string[]) {
       candidateIp: options.candidateIp ?? containerIp(),
       webrtcPort: options.webrtcPort,
       idleMs: Number(process.env.GAME_STREAM_IDLE_MS) || 30_000,
-      nvenc: options.nvenc && nvencPossible(gpuRun),
+      nvenc: options.nvenc && nvencPossible(gpuEncode),
       tools: {
         mediamtx: tools.mediamtx,
-        wfRecorder: tools.wfRecorder,
         ffmpeg: tools.ffmpeg,
         bridge: tools.bridge,
-        gpuRun,
+        gpuEncode,
         encode: [process.execPath, process.argv[1], "encode"],
       },
     },
@@ -270,7 +269,7 @@ function listenerRef(pid: number): ProcessRef | null {
 
 async function encodeCommand(argv: string[]) {
   if (argv.length !== 1) throw new UsageError("encode takes one JSON argument");
-  process.exitCode = await encode(parseEncodeInputs(argv[0]));
+  process.exitCode = await encode(parseEncodeInputs(argv[0]), tools);
 }
 
 async function main() {

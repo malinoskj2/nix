@@ -96,8 +96,8 @@ export function containerIp(): string | null {
 }
 
 // NVENC needs the NVIDIA device and the scheduler that grants it.
-export function nvencPossible(gpuRun: string | null): boolean {
-  return gpuRun !== null && existsSync("/dev/nvidia0");
+export function nvencPossible(gpuEncode: string | null): boolean {
+  return gpuEncode !== null && existsSync("/dev/nvidia0");
 }
 
 export async function setSwayMode(output: string, mode: string, env?: NodeJS.ProcessEnv): Promise<void> {

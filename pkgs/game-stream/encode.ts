@@ -1,8 +1,13 @@
 import { spawn, type ChildProcess } from "node:child_process";
 import { captureArgs, isEncoder, NAME, publishArgs, type EncodeInputs } from "./config.ts";
 
+// gpu-encode runs this under the game stream's lease, so the settings name no programs: the
+// capture and publisher are always the package's own.
 export function parseEncodeInputs(text: string): EncodeInputs {
   const i = JSON.parse(text) as EncodeInputs;
+  if (typeof i !== "object" || i === null) throw new Error("invalid settings");
+  const known = new Set(["encoder", "output", "fps", "audio", "rtspUrl"]);
+  if (Object.keys(i).some((key) => !known.has(key))) throw new Error("unknown setting");
   if (!isEncoder(i.encoder)) throw new Error("unknown encoder");
   if (!NAME.test(i.output) || (i.audio !== false && !NAME.test(i.audio))) throw new Error("invalid output or audio name");
   if (!Number.isInteger(i.fps) || i.fps < 10 || i.fps > 144) throw new Error("invalid fps");
@@ -11,9 +16,9 @@ export function parseEncodeInputs(text: string): EncodeInputs {
 }
 
 // The capture and its publisher run as one workload, inside the GPU lease when NVENC encodes.
-export function encode(i: EncodeInputs): Promise<number> {
-  const capture = spawn(i.wfRecorder, captureArgs(i), { stdio: ["ignore", "pipe", "pipe"] });
-  const publish = spawn(i.ffmpeg, publishArgs(i), { stdio: [capture.stdout!, "ignore", "pipe"] });
+export function encode(i: EncodeInputs, tools: { wfRecorder: string; ffmpeg: string }): Promise<number> {
+  const capture = spawn(tools.wfRecorder, captureArgs(i), { stdio: ["ignore", "pipe", "pipe"] });
+  const publish = spawn(tools.ffmpeg, publishArgs(i), { stdio: [capture.stdout!, "ignore", "pipe"] });
   const label = (child: ChildProcess, name: string) =>
     child.stderr?.on("data", (d: Buffer) => {
       for (const line of d.toString().split(/[\r\n]+/)) {
