@@ -342,6 +342,10 @@ stdenv.mkDerivation (finalAttrs: {
     # Packaged Electron writes no compile cache in the build sandbox; startup skips a missing one.
     substituteInPlace config/electron-builder.config.cjs \
       --replace-fail "await generateNodeCompileCache({" "void ({"
+    # Only the desktop app is built: no paired browser client or mobile web bundle.
+    substituteInPlace config/electron-builder.config.cjs \
+      --replace-fail "    assertMobileWebBundleBuilt(mobileWebBundleDir)" "" \
+      --replace-fail "    assertPackagedWebClient(resourcesDir)" ""
     # Upstream builds the Wayland clipboard helper in Docker; buildPhase compiles it instead.
     python3 - <<'PYTHON'
     from pathlib import Path
@@ -364,15 +368,6 @@ stdenv.mkDerivation (finalAttrs: {
     inherit (finalAttrs) env;
     fetcherVersion = 4;
     hash = "sha256-badW9d1IdLeugSKVg6sHHaFl7WCDjwaSNJduia5kr+o=";
-  };
-
-  mobilePnpmDeps = fetchPnpmDeps {
-    pname = "${finalAttrs.pname}-mobile";
-    inherit (finalAttrs) version src;
-    inherit pnpm;
-    sourceRoot = "${finalAttrs.src.name}/mobile";
-    fetcherVersion = 4;
-    hash = "sha256-8FULKJ9YYD24j7/YJFXeJtkGrQglwQIWroCrUurLrTc=";
   };
 
   cargoRoot = "native/orca-terminal-host";
@@ -413,11 +408,6 @@ stdenv.mkDerivation (finalAttrs: {
     # Upstream's pnpmfile otherwise links node_modules into a global store outside the build.
     ORCA_PNPM_GLOBAL_VIRTUAL_STORE = "0";
   };
-
-  postConfigure = ''
-    pnpmDeps=$mobilePnpmDeps pnpmRoot=mobile pnpmConfigHook
-    (cd mobile && pnpm run postinstall)
-  '';
 
   buildPhase = ''
     runHook preBuild
@@ -486,8 +476,6 @@ stdenv.mkDerivation (finalAttrs: {
     node config/scripts/cli-build/verify-cli-bin.mjs --fix-executable --fix-package-json
     pnpm run build:electron-vite
     pnpm run verify:built-skills-cli
-    pnpm run build:web-from-renderer
-    pnpm run build:mobile-web
 
     mkdir -p native/wayland-clipboard/.build/${arch}
     $CC -O2 -Wall -Wextra native/wayland-clipboard/wayland-clipboard.c \
