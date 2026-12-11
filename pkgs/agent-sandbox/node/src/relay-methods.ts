@@ -13,7 +13,8 @@ type Check =
   | "own_inbox"
   | "own_bot"
   | "only_own_bot"
-  | "own_automations";
+  | "own_automations"
+  | "no_live_run";
 
 interface Options {
   callers?: Readonly<Record<string, Caller>>;
@@ -370,7 +371,10 @@ export const methods: ReadonlyMap<string, Method> = new Map<string, Method>([
   ["automation.list", botAutomation([], { check: "own_automations" })],
   ["automation.show", botAutomation([], { targets: { id: "automation" } })],
   ["automation.runs", botAutomation(["limit", "cursor"], { targets: { automationId: "automation" } })],
-  ["automation.runNow", botAutomation(["expectedOwner"], { targets: { id: "automation" } })],
+  [
+    "automation.runNow",
+    botAutomation(["expectedOwner"], { targets: { id: "automation" }, check: "no_live_run" }),
+  ],
   ["connector.react", bot(["emoji"], { callers: { sessionId: "session" } })],
   ["connector.act", bot(["args", "ref", "verb"], { callers: { sessionId: "session" } })],
 ]);

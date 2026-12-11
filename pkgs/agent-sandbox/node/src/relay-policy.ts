@@ -33,6 +33,17 @@ const sandboxAgents = new Set(["antigravity", "claude", "codex", "opencode"]);
 const previewProfileLabel = "Agent sandbox previews";
 const evidenceKeys = new Set(["terminalHandle", "paneKey", "launchToken", "agentSessionId"]);
 const lineageDepth = 8;
+// isFinalAutomationRunStatus in Orca 1.4.302 (out/shared/automations/history/automation-run.js); recheck on Orca bumps.
+const finalRunStatuses = new Set([
+  "completed",
+  "dispatch_failed",
+  "skipped_precheck",
+  "skipped_missed",
+  "skipped_unavailable",
+  "skipped_needs_interactive_auth",
+]);
+const liveRunStatuses = new Set(["pending", "dispatching", "dispatched"]);
+const runStartWindowMs = 60_000;
 
 function optional(value: unknown): boolean {
   return value === undefined || value === null || value === "";
@@ -57,6 +68,7 @@ export class Policy {
   private readonly options: PolicyOptions;
   private readonly pages = new Set<string>();
   private readonly worktrees = new Set<string>();
+  private readonly startingRuns = new Map<string, number>();
   private botId?: string;
   private profileId?: string;
 
@@ -237,6 +249,55 @@ export class Policy {
     }
   }
 
+  // A run appears in Orca's history only once Orca handles runNow, so a run this relay passed
+  // on, or is still checking, counts as live until Orca answers or the window ends.
+  private async checkNoLiveRun(id: unknown): Promise<ResultFilter> {
+    if (typeof id !== "string") throw new Denied("Malformed id.");
+    const now = Date.now();
+    const started = this.startingRuns.get(id);
+    if (started !== undefined && now - started < runStartWindowMs) {
+      throw new Denied(`automation ${id} is already starting a run.`);
+    }
+    this.startingRuns.set(id, now);
+    const release = () => {
+      if (this.startingRuns.get(id) === now) this.startingRuns.delete(id);
+    };
+    try {
+      await this.checkRunsFinished(id);
+    } catch (error) {
+      release();
+      throw error;
+    }
+    return (result) => {
+      release();
+      return result;
+    };
+  }
+
+  private async checkRunsFinished(id: string): Promise<void> {
+    let runs: unknown;
+    try {
+      runs = property(await this.options.upstream("automation.runs", { automationId: id }), "runs");
+    } catch (error) {
+      if (!(error instanceof Unavailable)) throw error;
+      throw new Denied(`automation ${id}'s runs can't be checked: ${errorMessage(error)}`, { cause: error });
+    }
+    if (!Array.isArray(runs)) throw new Denied(`automation ${id}'s runs can't be checked.`);
+    const live = runs.find((run: unknown) => {
+      const status = property(run, "status");
+      return typeof status !== "string" || !finalRunStatuses.has(status);
+    });
+    if (live !== undefined) {
+      const status = property(live, "status");
+      if (typeof status === "string" && liveRunStatuses.has(status)) {
+        throw new Denied(`automation ${id} already has a ${status} run; wait for it to finish.`);
+      }
+      throw new Denied(
+        `automation ${id} has a run in status ${typeof status === "string" ? status : "(none)"} that the relay doesn't recognise as finished.`,
+      );
+    }
+  }
+
   private async ownAutomations(): Promise<ResultFilter> {
     const botId = await this.ownBotId();
     return (result) => {
@@ -389,6 +450,9 @@ export class Policy {
         return;
       case "own_automations":
         admission.onResult = await this.ownAutomations();
+        return;
+      case "no_live_run":
+        admission.onResult = await this.checkNoLiveRun(params["id"]);
         return;
       case "own_bot":
       case "only_own_bot":

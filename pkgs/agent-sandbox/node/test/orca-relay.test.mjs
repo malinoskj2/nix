@@ -59,7 +59,7 @@ const automations = [
   { id: "auto-project", name: "Project", prompt: "project" },
 ];
 
-function fakeOrca() {
+function fakeOrca(runs = new Map()) {
   const profiles = [];
   const parents = new Map([
     ["repo::/mine", "repo::/coord"],
@@ -89,6 +89,8 @@ function fakeOrca() {
         if (automation === undefined) throw new Unavailable("automation_not_found");
         return { automation };
       }
+      case "automation.runs":
+        return { runs: runs.get(params.automationId) ?? [] };
       case "browser.profileList":
         return { profiles };
       case "browser.profileCreate": {
@@ -108,9 +110,11 @@ async function policies(t) {
   const previewFile = join(root, "preview-origins");
   records(database);
   await writeFile(previewFile, preview + "\n");
-  const upstream = fakeOrca();
+  const runs = new Map();
+  const upstream = fakeOrca(runs);
   return {
     database,
+    runs,
     make({ bot = false, env = identityEnv } = {}) {
       const identity = new Identity(env);
       return new Policy({
@@ -427,6 +431,61 @@ test("a bot's sandbox sees and runs only its own automations", async (t) => {
     },
   });
   await assert.rejects(unreachable.admit("automation.runNow", { id: "auto-mine" }), Denied);
+});
+
+test("a bot's sandbox starts an automation only while none of its runs is live", async (t) => {
+  const { make, runs } = await policies(t);
+  const finished = ["completed", "dispatch_failed", "skipped_precheck", "skipped_missed"].map((status) => ({
+    status,
+  }));
+  runs.set("auto-mine", finished);
+  const policy = make({ bot: true });
+  const first = await policy.admit("automation.runNow", { id: "auto-mine" });
+  await assert.rejects(policy.admit("automation.runNow", { id: "auto-mine" }), /already starting/);
+  assert.deepEqual(first.onResult({ run: { id: "run-1" } }), { run: { id: "run-1" } });
+  for (const [status, message] of [
+    ["pending", /wait for it to finish/],
+    ["dispatching", /wait for it to finish/],
+    ["dispatched", /wait for it to finish/],
+    ["paused", /status paused that the relay doesn't recognise as finished/],
+    [undefined, /status \(none\) that the relay doesn't recognise as finished/],
+  ]) {
+    runs.set("auto-mine", [...finished, { status }]);
+    await assert.rejects(policy.admit("automation.runNow", { id: "auto-mine" }), message, String(status));
+  }
+  runs.set("auto-mine", finished);
+  await policy.admit("automation.runNow", { id: "auto-mine" });
+
+  const together = make({ bot: true });
+  const results = await Promise.allSettled([
+    together.admit("automation.runNow", { id: "auto-mine" }),
+    together.admit("automation.runNow", { id: "auto-mine" }),
+  ]);
+  assert.deepEqual(results.map(({ status }) => status).sort(), ["fulfilled", "rejected"]);
+  assert.ok(results.some(({ reason }) => reason instanceof Denied));
+
+  for (const answer of [
+    async () => {
+      throw new Unavailable("automation.runs: error");
+    },
+    async () => ({}),
+    async () => ({ runs: "none" }),
+  ]) {
+    const failing = new Policy({
+      agent: "claude",
+      identity: new Identity(identityEnv),
+      bot: true,
+      ownership: new Ownership(":memory:", new Identity(identityEnv)),
+      upstream: (method, params) =>
+        method === "automation.runs" ? answer() : fakeOrca()(method, params),
+    });
+    await assert.rejects(failing.admit("automation.runNow", { id: "auto-mine" }), Denied);
+  }
+  const refused = make({ bot: true });
+  runs.set("auto-mine", [{ status: "dispatched" }]);
+  await assert.rejects(refused.admit("automation.runNow", { id: "auto-mine" }), Denied);
+  runs.set("auto-mine", []);
+  await refused.admit("automation.runNow", { id: "auto-mine" });
 });
 
 const implementation = nodeProgram("orca-relay");

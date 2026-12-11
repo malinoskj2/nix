@@ -266,6 +266,16 @@ this bot, or if the lookup fails. `runs` therefore needs `--id`, and takes only
 `--limit` and `--cursor` besides. A bot can start its own automation early but
 never create, edit or remove scheduled work, or cancel a run.
 
+`run` starts one run at a time. The relay refuses it while the automation has a
+run that hasn't finished (pending, dispatching or dispatched in its history),
+and if the history can't be read. It can also refuse a `run` made within a
+minute of the last one for the same automation, even when that one failed. A run started this way launches
+where the automation is set to run, not in the calling sandbox: a bot automation
+with a project workspace runs in that project's sandbox. Running a one-time
+wait early runs its prompt as though its event or deadline had come, so the
+message it posts can claim something that hasn't happened; the wait itself
+stays armed, since a manual run doesn't use it up.
+
 Some allowed calls are narrowed on the way:
 
 - Workers and worktree agents start only as Claude, Codex, Antigravity or
