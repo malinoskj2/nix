@@ -8,6 +8,10 @@
 
   time.timeZone = lib.mkDefault "America/New_York";
 
+  # NixOS 26.11 defaults to loose filtering; none of these hosts route
+  # asymmetrically, so keep dropping spoofed sources as before.
+  networking.firewall.checkReversePath = "strict";
+
   environment.systemPackages = with pkgs; [
     git
     vim
