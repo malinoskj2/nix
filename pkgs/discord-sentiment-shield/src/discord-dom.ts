@@ -107,6 +107,20 @@ function ownAuthorId(parts: MessageParts): string | null {
   return reactAuthorId(parts.article, parts.id);
 }
 
+export interface AuthorName {
+  name: string;
+  color: string;
+}
+
+// The display name in a group start's header, with its role colour if it has one.
+export function authorName(parts: MessageParts): AuthorName | null {
+  const header = byId(parts.row, `message-username-${parts.id}`);
+  if (header === null) return null;
+  const named = header.querySelector<HTMLElement>("[data-text]") ?? header;
+  const name = (named.getAttribute("data-text") ?? named.textContent ?? "").trim();
+  return name === "" ? null : { name, color: named.style.color };
+}
+
 // The author of a follow-up message is the author of the nearest group start above it. Discord
 // renders the list contiguously, so if that row isn't rendered the walk reaches the top of the
 // list and gives up rather than borrowing an older group's author.

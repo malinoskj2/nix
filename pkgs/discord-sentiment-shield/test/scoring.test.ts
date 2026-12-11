@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
+import { DEFAULT_SETTINGS } from "../src/settings.ts";
+import { corpus, metrics } from "./corpus.ts";
 import { chat, vader } from "./lexicons.ts";
 
 const reference = JSON.parse(
@@ -47,7 +49,9 @@ test("negation never turns threats and dismissals positive", () => {
     "why dont you shut up",
     "why dont you kys",
     "no one cares, stfu",
+    "don't talk, stfu",
     "don't you dare tell me to fuck off",
+    "I'm not asking you to leave, I'm telling you to fuck off",
   ]) {
     assert.ok(chat.score(sentence) < -0.3, `${sentence}: ${chat.score(sentence)}`);
   }
@@ -107,4 +111,82 @@ test("friendly chat stays above the default cutoffs", () => {
   for (const sentence of ["gg wp", "lol that's hilarious 😂", "thanks for the help!", "brb dinner", "no worries"]) {
     assert.ok(chat.score(sentence) > -0.3, `${sentence}: ${chat.score(sentence)}`);
   }
+});
+
+test("laughter doesn't cancel an insult", () => {
+  for (const sentence of [
+    "you're a fucking idiot lol",
+    "you're a fucking idiot lmao",
+    "stfu lmao",
+    "kys lmfao 😂",
+    "lol loser",
+    "ur garbage lol",
+  ]) {
+    assert.ok(chat.score(sentence) < DEFAULT_SETTINGS.shieldCutoff, `${sentence}: ${chat.score(sentence)}`);
+  }
+  assert.ok(chat.score("you're a fucking idiot lol") <= chat.score("you're a fucking idiot"));
+  assert.ok(chat.score("we lost again lol") > DEFAULT_SETTINGS.shieldCutoff, "laughter at a loss still softens");
+});
+
+test("weak insults count only when aimed at someone", () => {
+  for (const sentence of [
+    "I took out the trash",
+    "did you take out the trash?",
+    "fix the aspect ratio",
+    "can you fix the aspect ratio",
+    "take the L",
+    "this map is trash",
+    "I need to cope with this deadline",
+    "kill the process and restart it",
+    "I killed the boss on my first try",
+    "my phone died again",
+    "who asked for pizza?",
+    "shut up and take my money",
+  ]) {
+    assert.ok(chat.score(sentence) > DEFAULT_SETTINGS.shieldCutoff, `${sentence}: ${chat.score(sentence)}`);
+  }
+  for (const sentence of [
+    "you're trash",
+    "your opinion is garbage",
+    "subhuman trash",
+    "you're so toxic",
+    "who asked",
+    "I'll kill you",
+  ]) {
+    assert.ok(chat.score(sentence) < DEFAULT_SETTINGS.shieldCutoff, `${sentence}: ${chat.score(sentence)}`);
+  }
+});
+
+test("supportive negations of threats and dismissals aren't hostile", () => {
+  for (const sentence of [
+    "please don't kill yourself",
+    "don't kys, we love you",
+    "I'm not telling you to shut up",
+    "I won't tell you to shut up, you have every right to talk",
+    "I don't think you're stupid",
+    "no one thinks you're stupid",
+    "nobody should tell you to kys",
+  ]) {
+    assert.ok(chat.score(sentence) > 0, `${sentence}: ${chat.score(sentence)}`);
+  }
+  assert.ok(chat.score("nobody cares about you") < DEFAULT_SETTINGS.shieldCutoff);
+  assert.ok(chat.score("nobody's perfect") > 0);
+});
+
+// Floors sit just under the scores this corpus reached when the cutoffs were tuned. Raise them
+// when scoring improves; a drop is a regression.
+test("labelled chat corpus keeps its precision and recall at the default cutoffs", (t) => {
+  assert.ok(corpus.length >= 150);
+  const shield = metrics((text) => chat.score(text), DEFAULT_SETTINGS.shieldCutoff);
+  const hide = metrics((text) => chat.score(text), DEFAULT_SETTINGS.hideCutoff);
+  const report = (name: string, m: typeof shield) =>
+    `${name}: precision ${m.precision.toFixed(3)}, recall ${m.recall.toFixed(3)}, ${m.flagged} flagged`;
+  t.diagnostic(report("Shield", shield));
+  t.diagnostic(report("Hide", hide));
+  assert.ok(shield.precision >= 0.86, report("Shield", shield));
+  assert.ok(shield.recall >= 0.93, report("Shield", shield));
+  assert.ok(hide.precision >= 0.92, report("Hide", hide));
+  assert.ok(hide.recall >= 0.33, report("Hide", hide));
+  const supportive = shield.falsePositives.filter((line) => line.label === "supportive");
+  assert.deepEqual(supportive, [], "no supportive line is shielded");
 });
