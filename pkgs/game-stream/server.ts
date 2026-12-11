@@ -240,6 +240,7 @@ export function serve(config: ServeConfig, platform: Platform): Promise<void> {
 
   let pipeline: Pipeline | null = null;
   let activating: Promise<Pipeline> | null = null;
+  let deactivating: Promise<void> | null = null;
   let encoder: EncoderRun | null = null;
   let encoderChange: Promise<void> = Promise.resolve();
   let nvencRefused: string | null = null;
@@ -279,7 +280,7 @@ export function serve(config: ServeConfig, platform: Platform): Promise<void> {
     if (idleTimer) clearTimeout(idleTimer);
     idleTimer = null;
     if (connections() === 0 && (pipeline || activating)) {
-      idleTimer = setTimeout(() => void deactivate("idle"), config.idleMs);
+      idleTimer = setTimeout(() => connections() === 0 && void deactivate("idle"), config.idleMs);
     }
     if (lingerTimer) clearTimeout(lingerTimer);
     lingerTimer = null;
@@ -293,6 +294,8 @@ export function serve(config: ServeConfig, platform: Platform): Promise<void> {
   async function activate(): Promise<Pipeline> {
     if (pipeline) return pipeline;
     activating ??= (async () => {
+      // A page that arrives while the last pipeline is going down waits for it, so the two never share state.
+      while (deactivating) await deactivating;
       const prefs = readPrefs(p.prefs);
       let outputs = await platform.outputs();
       if (!outputs.length) {
@@ -373,6 +376,7 @@ export function serve(config: ServeConfig, platform: Platform): Promise<void> {
       pipeline = next;
       Object.assign(status, { output: output.name, display: output.display, audio, error: undefined });
       writeStatus();
+      touch();
       console.error(`[game-stream] active: ${output.name} on ${output.display} (${output.width}x${output.height}), audio ${audio || "off"}`);
       return next;
     })().finally(() => {
@@ -381,7 +385,14 @@ export function serve(config: ServeConfig, platform: Platform): Promise<void> {
     return activating;
   }
 
-  async function deactivate(reason: string) {
+  function deactivate(reason: string): Promise<void> {
+    deactivating ??= teardown(reason).finally(() => {
+      deactivating = null;
+    });
+    return deactivating;
+  }
+
+  async function teardown(reason: string) {
     if (activating) await activating.catch(() => {});
     const current = pipeline;
     if (!current) return;
@@ -703,6 +714,7 @@ export function serve(config: ServeConfig, platform: Platform): Promise<void> {
     } catch {
       return;
     }
+    if (v.closed) return;
     const current = pipeline ?? (await activate());
     if (v.closed) return;
     if (msg.type === "hello") {
@@ -853,13 +865,18 @@ export function serve(config: ServeConfig, platform: Platform): Promise<void> {
       void (async () => {
         status.announced = false;
         rmSync(p.prefs, { force: true });
-        await deactivate("stopped");
-        for (const v of viewers) closeViewer(v, 4001, "stopped");
-        // Old URLs stop working once their game ends; Orca's menu reads the new key.
+        // Old URLs stop working once their game ends; Orca's menu reads the new key. The key turns
+        // first, so a page retrying with the old one during teardown can't start the pipeline again.
         token = newKey();
         writeFileSync(p.key, token + "\n", { mode: 0o600 });
         status.streamId = streamId(token);
         publishStream(config.displayDir, config.port, token);
+        for (const v of viewers) closeViewer(v, 4001, "stopped");
+        if (controller && !controller.closed) {
+          toBridge(pipeline, "r");
+          controller.close(4001, "stopped");
+        }
+        await deactivate("stopped");
         writeStatus();
         reply(200, { ok: true });
       })().catch((err: Error) => reply(500, { error: err.message }));

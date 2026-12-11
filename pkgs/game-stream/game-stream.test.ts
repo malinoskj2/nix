@@ -402,13 +402,18 @@ describe("listener", () => {
     chmodSync(file, 0o755);
     return file;
   };
+  // Takes its time to stop once the test writes the slow-stop file, so a page can arrive during teardown.
+  const slowStop = join(dir, "slow-stop");
   const fakeBridge = write(
     "bridge.mjs",
-    `import { appendFileSync } from "node:fs";
+    `import { appendFileSync, existsSync } from "node:fs";
 appendFileSync(${JSON.stringify(log("started"))}, "bridge\\n");
 process.stderr.write("wl-input-bridge: ready\\n");
 process.stdin.on("data", (d) => appendFileSync(${JSON.stringify(log("bridge"))}, d));
-process.on("SIGTERM", () => process.exit(0));
+process.on("SIGTERM", () => {
+  appendFileSync(${JSON.stringify(log("stops"))}, "bridge\\n");
+  setTimeout(() => process.exit(0), existsSync(${JSON.stringify(slowStop)}) ? 800 : 0);
+});
 `,
   );
   // Announces a publisher whenever the encoder connects to its RTSP port, and answers WHEP.
@@ -531,6 +536,17 @@ child.on("exit", (code) => process.exit(code ?? 1));
     socket.write(masked(0x1, Buffer.from(typeof value === "string" ? value : JSON.stringify(value))));
   const origin = () => ({ Origin: `http://127.0.0.1:${port}` });
   const status = () => JSON.parse(readFileSync(join(dir, "state", "status.json"), "utf8"));
+  const control = (method: string, path: string) =>
+    new Promise<string>((resolve, reject) => {
+      const req = http.request({ socketPath: join(dir, "state", "control.sock"), method, path }, (res) => {
+        let body = "";
+        res.on("data", (d) => (body += d));
+        res.on("end", () => resolve(body));
+      });
+      req.on("error", reject);
+      req.end();
+    });
+  const mediaStarts = () => lines("started").filter((l) => l === "mediamtx").length;
   async function waitFor(check: () => boolean, ms = 5000) {
     for (let i = 0; i < ms / 50 && !check(); i++) await sleep(50);
     assert.ok(check());
@@ -692,16 +708,6 @@ process.exit(0);
   });
 
   test("stop ends the stream, rotates the key and republishes it; the old key is refused", async () => {
-    const control = (method: string, path: string) =>
-      new Promise<string>((resolve, reject) => {
-        const req = http.request({ socketPath: join(dir, "state", "control.sock"), method, path }, (res) => {
-          let body = "";
-          res.on("data", (d) => (body += d));
-          res.on("end", () => resolve(body));
-        });
-        req.on("error", reject);
-        req.end();
-      });
     assert.match(await control("POST", "/announce"), /"ok":true/);
     assert.equal(status().announced, true);
     const input = await upgrade(`/input?token=${token}`, origin());
@@ -719,6 +725,53 @@ process.exit(0);
     assert.equal(old.status, 403);
     old.socket.destroy();
     token = fresh;
+  });
+
+  test("a page that arrives while the pipeline goes down waits for it and gets a whole new one", async () => {
+    writeFileSync(slowStop, "");
+    const stops = lines("stops").length;
+    const starts = mediaStarts();
+    const first = await upgrade(`/input?token=${token}`, origin());
+    await waitFor(() => status().active === true);
+    first.socket.destroy();
+    await waitFor(() => lines("stops").length > stops);
+    const second = await upgrade(`/input?token=${token}`, origin());
+    assert.equal(second.status, 101);
+    const seen = messages(second.socket, second.rest);
+    await waitFor(() => seen.some((m) => m.type === "hello"));
+    assert.equal(mediaStarts(), starts + 2);
+    // Past the slow stop, so an old teardown still running would have cleared the new pipeline's state by now.
+    await sleep(1200);
+    assert.equal(status().active, true);
+    assert.equal(status().output, "NESTED-1");
+    assert.ok(existsSync(join(dir, "state", "mediamtx.yml")));
+    second.socket.destroy();
+    rmSync(slowStop);
+    await waitFor(() => status().active === false);
+  });
+
+  test("a page retrying with the old key while stop tears down is refused, and nothing starts again", async () => {
+    writeFileSync(slowStop, "");
+    const input = await upgrade(`/input?token=${token}`, origin());
+    const closed = once(input.socket, "close");
+    await waitFor(() => status().active === true);
+    const stops = lines("stops").length;
+    const starts = mediaStarts();
+    const stopped = control("POST", "/stop");
+    await waitFor(() => lines("stops").length > stops);
+    for (const path of ["/input", "/media"]) {
+      const retry = await upgrade(`${path}?token=${token}`, origin());
+      assert.equal(retry.status, 403, path);
+      retry.socket.destroy();
+    }
+    assert.match(await stopped, /"ok":true/);
+    await closed;
+    await sleep(300);
+    assert.equal(status().active, false);
+    assert.equal(mediaStarts(), starts);
+    assert.equal(existsSync(join(dir, "state", "mediamtx.yml")), false);
+    token = readFileSync(join(dir, "state", "key"), "utf8").trim();
+    rmSync(slowStop);
   });
 
   async function raw(request: string, reset = false): Promise<string> {
