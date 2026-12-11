@@ -31,24 +31,6 @@ in
           # TODO: drop the manifest once nixpkgs-unstable reaches 2.1.345.
           manifest = final.lib.importJSON ./claude-code/manifest.zst.json;
         };
-        opencode = unstablePkgs.opencode.overrideAttrs (
-          finalAttrs: old: {
-            version = "2.5.0";
-            src = unstablePkgs.fetchFromGitHub {
-              owner = "anomalyco";
-              repo = "opencode";
-              tag = "v${finalAttrs.version}";
-              hash = "sha256-HhubMIgxMr+1YcE5hbUoVdty13DTB0igYtnf0bSzfnc=";
-            };
-            node_modules = old.node_modules.overrideAttrs {
-              outputHash = "sha256-cM0nT0s68jha7eJYD592eFzkUx5naghpjcbLud/wpT8=";
-            };
-            # 2.5 downloads ripgrep to bundle it; the wrapper already puts nixpkgs' rg on PATH.
-            buildPhase =
-              builtins.replaceStrings [ "--single --skip-install" ] [ "--single --skip-install --skip-ripgrep" ]
-                old.buildPhase;
-          }
-        );
       };
     };
 
