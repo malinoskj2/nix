@@ -126,10 +126,17 @@ function allcapDifferential(words: readonly string[]): boolean {
 export class Vader {
   readonly lexicon: Lexicon;
   readonly emojis: ReadonlyMap<string, string>;
+  // Words whose valence no negation, "no" or "least" may flip; caps and boosters still apply.
+  readonly unnegatable: ReadonlySet<string>;
 
-  constructor(lexicon: Lexicon, emojis: ReadonlyMap<string, string>) {
+  constructor(
+    lexicon: Lexicon,
+    emojis: ReadonlyMap<string, string>,
+    unnegatable: ReadonlySet<string> = new Set(),
+  ) {
     this.lexicon = lexicon;
     this.emojis = emojis;
+    this.unnegatable = unnegatable;
   }
 
   replaceEmojis(text: string): string {
@@ -186,6 +193,7 @@ export class Vader {
     const base = this.lexicon.get(lower);
     if (base === undefined) return 0;
     const lowerAt = (j: number) => words[j]!.toLowerCase();
+    if (this.unnegatable.has(lower)) return this.fixedValence(words, i, base, isCapDiff);
     let valence = base;
     if (lower === "no" && i !== words.length - 1 && this.lexicon.has(lowerAt(i + 1))) {
       valence = 0;
@@ -211,6 +219,21 @@ export class Vader {
       }
     }
     return this.leastCheck(valence, words, i);
+  }
+
+  private fixedValence(words: readonly string[], i: number, base: number, isCapDiff: boolean): number {
+    let valence = base;
+    if (isUpper(words[i]!) && isCapDiff) {
+      valence += valence > 0 ? C_INCR : -C_INCR;
+    }
+    for (let startI = 0; startI < 3; startI++) {
+      const j = i - (startI + 1);
+      if (j >= 0 && !this.lexicon.has(words[j]!.toLowerCase())) {
+        const s = scalarIncDec(words[j]!, valence, isCapDiff);
+        valence += startI === 1 ? s * 0.95 : startI === 2 ? s * 0.9 : s;
+      }
+    }
+    return valence;
   }
 
   private leastCheck(valence: number, words: readonly string[], i: number): number {

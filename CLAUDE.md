@@ -62,10 +62,10 @@ The Home Manager hosts (`home`, `katana`, `mac-vm`) each have a profile at
 and imports `users/jesse/global/` (palette, session and the core program
 modules) plus opt-in `users/jesse/features/`: `admin`, `cli`, `desktop`, `dev`,
 `native`, `personal` and `rust`. `personal` holds what only jesse's own machines
-(`home` and `katana`) get, never the work VM: the Discord bridge and sentiment shield, Zed, Antigravity,
-Unreal MCP, 3D, research, reverse-engineering and home-LAN tools. Only the `home` profile adds `features/rust/mold.nix`
-(mold linker). Single
-programs are flat modules at `users/jesse/<program>.nix` or
+(`home` and `katana`) get, never the work VM: the Discord bridge and sentiment
+shield, Zed, Antigravity, Unreal MCP, 3D, research, reverse-engineering and
+home-LAN tools. Only the `home` profile adds `features/rust/mold.nix` (mold
+linker). Single programs are flat modules at `users/jesse/<program>.nix` or
 `users/jesse/<program>/`, imported by `global/`, a feature or a profile.
 Identity comes from the NixOS account. `users/jesse/hyprland-desktop/` is the
 Hyprland and Tohru desktop, with hyprlock, hypridle, hyprpolkitagent and the video wallpapers, imported by the `home` profile, which

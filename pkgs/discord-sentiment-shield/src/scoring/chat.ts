@@ -49,6 +49,16 @@ export const CHAT_LEXICON: Readonly<Record<string, number>> = {
   screw_you: -2.6,
 };
 
+// Threats and dismissals stay hostile under negation: VADER would read "why don't you kill
+// yourself" as a negated, so positive, "kill yourself".
+const UNNEGATABLE = new Set([
+  ...Object.keys(CHAT_LEXICON).filter((key) => key.includes("_")),
+  "kys",
+  "kms",
+  "stfu",
+  "gtfo",
+]);
+
 const PHRASES = Object.keys(CHAT_LEXICON)
   .filter((key) => key.includes("_"))
   .sort((a, b) => b.length - a.length);
@@ -93,7 +103,7 @@ export class ChatScorer {
     for (const [word, valence] of Object.entries(CHAT_LEXICON)) {
       lexicon.set(word, valence);
     }
-    this.vader = new Vader(lexicon, parseEmojiLexicon(emojiLexicon));
+    this.vader = new Vader(lexicon, parseEmojiLexicon(emojiLexicon), UNNEGATABLE);
   }
 
   // Compound sentiment on VADER's scale: -1 (most negative) to 1 (most positive).

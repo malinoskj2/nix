@@ -40,6 +40,19 @@ test("multi-word phrases are scored once, as a phrase", () => {
   assert.ok(chat.score("SHUT UP already") < chat.score("shut up already"));
 });
 
+test("negation never turns threats and dismissals positive", () => {
+  for (const sentence of [
+    "why don't you kill yourself",
+    "why don't you just kill yourself",
+    "why dont you shut up",
+    "why dont you kys",
+    "no one cares, stfu",
+    "don't you dare tell me to fuck off",
+  ]) {
+    assert.ok(chat.score(sentence) < -0.3, `${sentence}: ${chat.score(sentence)}`);
+  }
+});
+
 test("masked and stretched spellings are recognised", () => {
   assert.equal(chat.score("f*ck you"), chat.score("fuck you"));
   assert.equal(chat.score("you're stuuuupid"), chat.score("you're stupid"));
