@@ -23,7 +23,9 @@ is an empty private file, every GIT_* variable is cleared, replace refs and
 grafts are ignored, no protocol is allowed, and fsmonitor, hooks, the pager,
 the untracked cache and submodule recursion are off. A checkout whose index
 records a submodule is refused, since git would run inside it with its own
-config. Exits 128 when the checkout is refused.
+config, and so is worktree remove without --force. Git reads a private copy of
+the index, so changes a command makes to the index are discarded. Exits 128
+when the checkout is refused.
 USAGE
 }
 
@@ -115,6 +117,9 @@ elif [[ -f $dot ]]; then
   [[ -d $gitdir && ! -L $gitdir ]] || fail "$gitdir is not a directory"
   [[ -d $common && ! -L $common ]] || fail "$common is not a plain directory"
   [[ $main != "$top" ]] || fail "$top points at its own worktrees"
+  [[ -f $gitdir/gitdir && ! -L $gitdir/gitdir ]] || fail "$gitdir has no gitdir file"
+  mapfile -t back <"$gitdir/gitdir" || fail "cannot read $gitdir/gitdir"
+  [[ ${#back[@]} == 1 && ${back[0]} == "$top/.git" ]] || fail "$gitdir belongs to another checkout than $top"
 else
   fail "$top is not a Git checkout"
 fi
@@ -122,6 +127,12 @@ for f in HEAD index; do
   [[ -L $gitdir/$f ]] && fail "$gitdir/$f is a symlink"
 done
 [[ -f $gitdir/HEAD ]] || fail "$gitdir has no HEAD"
+linked=(objects refs packed-refs logs worktrees shallow reftable info info/exclude)
+for name in "${linked[@]}"; do
+  [[ -L $common/$name ]] && fail "$common/$name is a symlink"
+done
+[[ -e $common/objects/info/alternates || -L $common/objects/info/alternates ]] &&
+  fail "$common borrows objects from elsewhere"
 
 if [[ -n $main_arg ]]; then
   want=$(realpath -e -- "$main_arg" 2>/dev/null) || fail "$main_arg does not exist"
@@ -167,7 +178,7 @@ refs=$(extension refstorage)
   fi
 } || fail 'cannot write the private config'
 : >"$shadow/global"
-for name in objects refs packed-refs logs worktrees shallow reftable; do
+for name in "${linked[@]:0:7}"; do
   ln -s -- "$common/$name" "$shadow/$name"
 done
 mkdir "$shadow/info"
@@ -198,10 +209,31 @@ run() {
 }
 
 # A submodule's own git directory and config would decide what runs inside it.
+# A sandbox can rewrite the index at any time, so git reads a private copy, the same one
+# checked here; changes git makes to it are discarded.
 cd -- "$start" || fail "cannot enter $start"
 if [[ -z $bare ]]; then
+  if [[ -e $gitdir/index || -L $gitdir/index ]]; then
+    [[ -f $gitdir/index ]] && cp -P -- "$gitdir/index" "$shadow/index" &&
+      [[ -f $shadow/index && ! -L $shadow/index ]] ||
+      fail "cannot copy the index of $top"
+  fi
+  work_tree+=(GIT_INDEX_FILE="$shadow/index")
   index=$(run ls-files --stage -z :/ | tr '\0' '\n') || fail "cannot read the index of $top"
   [[ $'\n'$index != *$'\n'160000\ * ]] || fail "$top records submodules"
 fi
+
+# Without --force, worktree remove runs status inside the worktree it removes, which
+# follows a gitlink into a submodule with its own config.
+args=("$@")
+for ((i = 0; i + 1 < ${#args[@]}; i++)); do
+  [[ ${args[i]} == worktree && ${args[i + 1]} == remove ]] || continue
+  force=''
+  for arg in "${args[@]:i+2}"; do
+    [[ $arg != -- ]] || break
+    [[ $arg != --force && $arg != -f ]] || force=1
+  done
+  [[ -n $force ]] || fail 'worktree remove needs --force'
+done
 
 run "$@"

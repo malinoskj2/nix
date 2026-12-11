@@ -7,6 +7,7 @@ source "$2"
 export SAFE_GIT_REAL
 SAFE_GIT_REAL=$(command -v git)
 export HOME=${HOME:-$PWD}
+ulimit -v 4194304
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 safe_git() { bash -euo pipefail "$script" "$@"; }
@@ -92,8 +93,20 @@ check 'no planted program ran in the refusals' no_marker
 
 # Submodules would run git with their own config.
 git init -q "$tmp/sub"
-(cd "$tmp/sub" && git -c user.name=t -c user.email=t@t commit -q --allow-empty -m s)
-safe_git -C "$tmp/wt" update-index --add --cacheinfo "160000,$(git -C "$tmp/sub" rev-parse HEAD),sub"
+(
+  cd "$tmp/sub"
+  echo f >f
+  echo '* filter=evil' >.gitattributes
+  git add f .gitattributes
+  git -c user.name=t -c user.email=t@t commit -q -m s
+)
+git init -q "$tmp/clean"
+with_gitlink() {
+  cp "$1" "$2"
+  GIT_DIR=$tmp/clean/.git GIT_INDEX_FILE=$2 git update-index --add --cacheinfo "160000,$(git -C "$tmp/sub" rev-parse HEAD),sub"
+}
+with_gitlink "$tmp/main/.git/worktrees/wt/index" "$tmp/gitlinked"
+cp "$tmp/gitlinked" "$tmp/main/.git/worktrees/wt/index"
 mkdir "$tmp/wt/sub" && cp -a "$tmp/sub/.git" "$tmp/wt/sub/.git"
 hostile_config "$tmp/wt/sub/.git/config" "$tmp/rogue/run"
 rm -f "$marker"
@@ -109,6 +122,64 @@ check '--bare makes a bundle' safe_git --bare -C "$tmp/wt" bundle create -q "$tm
 check '--get-config reads the remote URL' test "$(safe_git --get-config remote.origin.url -C "$tmp/wt/deep")" = https://example.invalid/r.git
 check '--get-config exits 1 for a missing key' bash -c '"$@"; [[ $? == 1 ]]' _ safe_git --get-config remote.nope.url -C "$tmp/wt"
 check 'no planted program ran in bare mode' no_marker
+
+git init -q -b main "$tmp/m2"
+(
+  cd "$tmp/m2"
+  git -c user.name=t -c user.email=t@t commit -q --allow-empty -m one
+  git worktree add -q -b w2 "$tmp/w2"
+)
+w2=$tmp/m2/.git/worktrees/w2
+
+# The index a sandbox swaps in after the submodule check is never read.
+printf '[submodule "sub"]\n\tpath = sub\n\turl = %s\n\tignore = none\n' "$tmp/sub" >"$tmp/w2/.gitmodules"
+cp -a "$tmp/sub" "$tmp/w2/sub"
+hostile_config "$tmp/w2/sub/.git/config" "$tmp/rogue/run"
+echo changed >>"$tmp/w2/sub/f"
+cp "$w2/index" "$tmp/w2-index"
+with_gitlink "$w2/index" "$tmp/racy-index"
+cat >"$tmp/racy-git" <<RACY
+#!$BASH
+'$SAFE_GIT_REAL' "\$@"
+status=\$?
+[[ " \$* " != *" ls-files --stage "* ]] || cp '$tmp/racy-index' '$w2/index'
+exit \$status
+RACY
+chmod +x "$tmp/racy-git"
+rm -f "$marker"
+out=$(SAFE_GIT_REAL=$tmp/racy-git safe_git -C "$tmp/w2" ls-files --stage)
+check 'git reads the index that was checked' bash -c '! grep -q "^160000 " <<<"$1"' _ "$out"
+check 'the index was swapped during the run' cmp -s "$tmp/racy-index" "$w2/index"
+cp "$tmp/w2-index" "$w2/index"
+SAFE_GIT_REAL=$tmp/racy-git safe_git -C "$tmp/w2" status --porcelain >/dev/null 2>&1 || true
+check 'status runs nothing from a swapped-in submodule' no_marker
+(cd "$tmp/w2" && git -c core.fsmonitor=false -c core.hooksPath=/dev/null status --porcelain >/dev/null 2>&1) || true
+check 'plain git runs the swapped-in submodule' test -e "$marker"
+rm -f "$marker"
+cp "$tmp/w2-index" "$w2/index"
+
+printf '%s\n' "$tmp/elsewhere/.git" >"$w2/gitdir.new"
+mv "$w2/gitdir" "$w2/gitdir.real" && mv "$w2/gitdir.new" "$w2/gitdir"
+check 'a gitdir naming another checkout is refused' bash -c '! "$@" 2>/dev/null' _ safe_git -C "$tmp/w2" rev-parse HEAD
+mv "$w2/gitdir.real" "$w2/gitdir"
+check 'the restored gitdir is accepted' safe_git -C "$tmp/w2" rev-parse -q --verify HEAD >/dev/null
+mv "$tmp/m2/.git/logs" "$tmp/m2-logs" && ln -s "$tmp/m2-logs" "$tmp/m2/.git/logs"
+check 'a symlinked logs directory is refused' bash -c '! "$@" 2>/dev/null' _ safe_git -C "$tmp/w2" rev-parse HEAD
+rm "$tmp/m2/.git/logs" && mv "$tmp/m2-logs" "$tmp/m2/.git/logs"
+mv "$tmp/m2/.git/info/exclude" "$tmp/m2-exclude" && ln -s "$tmp/m2-exclude" "$tmp/m2/.git/info/exclude"
+check 'a symlinked info/exclude is refused' bash -c '! "$@" 2>/dev/null' _ safe_git -C "$tmp/m2" rev-parse HEAD
+rm "$tmp/m2/.git/info/exclude" && mv "$tmp/m2-exclude" "$tmp/m2/.git/info/exclude"
+echo "$tmp/sub/.git/objects" >"$tmp/m2/.git/objects/info/alternates"
+check 'alternates are refused' bash -c '! "$@" 2>/dev/null' _ safe_git --bare -C "$tmp/w2" rev-parse HEAD
+rm "$tmp/m2/.git/objects/info/alternates"
+
+# Without --force, worktree remove runs status in the worktree, which enters its submodules.
+cp "$tmp/racy-index" "$w2/index"
+check 'worktree remove without --force is refused' bash -c '! "$@" 2>/dev/null' _ safe_git -C "$tmp/m2" worktree remove -- "$tmp/w2"
+check 'the refused removal ran nothing' no_marker
+check 'worktree remove --force removes a worktree with a submodule' safe_git -C "$tmp/m2" worktree remove --force -- "$tmp/w2"
+check 'the worktree is gone' test ! -e "$tmp/w2"
+check 'no planted program ran in the second repository' no_marker
 
 ((fails == 0)) || {
   echo "$fails failure(s)"
