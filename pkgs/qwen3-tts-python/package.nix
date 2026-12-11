@@ -3,34 +3,23 @@
   cudaPackages,
   fetchPypi,
   fetchurl,
-  lib,
+  pkgsWithCuda,
   python3Packages,
   stdenv,
 }:
 
 let
-  # The RTX 5090 (Blackwell) is the only GPU the CUDA builds target.
-  cudaCapability = "12.0";
-
   torchPackages = python3Packages.overrideScope (
     final: prev: {
       # The wheels stand in for torch and torchvision, so accelerate and the rest don't pull a
       # second torch.
       torch = final.torch-bin;
       torchvision = final.torchvision-bin;
-      # torch-bin links libnvshmem, which nixpkgs builds from source for every CUDA arch plus
-      # tests and examples, nearly exhausting RAM.
+      # Stock libnvshmem from the release with CUDA on, which cache.nixos-cuda.org has; the
+      # release without it gives a different hash, which compiles from source.
       torch-bin = prev.torch-bin.override {
         cudaPackages = cudaPackages.overrideScope (
-          _: prevCuda: {
-            libnvshmem = prevCuda.libnvshmem.overrideAttrs (old: {
-              cmakeFlags = old.cmakeFlags ++ [
-                (lib.cmakeFeature "CMAKE_CUDA_ARCHITECTURES" (cudaPackages.flags.dropDots cudaCapability))
-                (lib.cmakeBool "NVSHMEM_BUILD_TESTS" false)
-                (lib.cmakeBool "NVSHMEM_BUILD_EXAMPLES" false)
-              ];
-            });
-          }
+          _: _: { inherit (pkgsWithCuda.cudaPackages) libnvshmem; }
         );
       };
     }
