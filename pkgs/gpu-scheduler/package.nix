@@ -48,6 +48,7 @@ let
         fi
       ''}
       ${lib.optionalString (action == "encode") ''
+        unset NODE_OPTIONS LD_PRELOAD LD_LIBRARY_PATH
         export GPU_ENCODE_PROGRAM=${lib.getExe game-stream}
       ''}
       exec ${lib.getExe nodejs-slim_24} ${runtime}/main.mjs ${action} "$@"
