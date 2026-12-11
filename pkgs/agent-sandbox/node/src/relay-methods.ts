@@ -1,5 +1,5 @@
 export type Caller = "sender" | "pane" | "session";
-export type Target = "page" | "worktree" | "tasks" | "run" | "dispatch" | "task" | "terminal";
+export type Target = "page" | "worktree" | "tasks" | "run" | "dispatch" | "task" | "terminal" | "automation";
 
 type Check =
   | "check_worker_start"
@@ -12,7 +12,8 @@ type Check =
   | "owned_tasks"
   | "own_inbox"
   | "own_bot"
-  | "only_own_bot";
+  | "only_own_bot"
+  | "own_automations";
 
 interface Options {
   callers?: Readonly<Record<string, Caller>>;
@@ -56,6 +57,10 @@ function bot(keys: string[], options: Options = {}): Method {
     evidence: "session",
     botOnly: true,
   });
+}
+
+function botAutomation(keys: string[], options: Options = {}): Method {
+  return bot(keys, { callers: {}, ...options });
 }
 
 const TERMINAL = { terminal: "terminal" } as const;
@@ -362,11 +367,19 @@ export const methods: ReadonlyMap<string, Method> = new Map<string, Method>([
     "connector.reply",
     bot(["replyId", "text", "review"], { callers: { paneKey: "pane", sessionId: "session" } }),
   ],
+  ["automation.list", botAutomation([], { check: "own_automations" })],
+  ["automation.show", botAutomation([], { targets: { id: "automation" } })],
+  ["automation.runs", botAutomation(["limit", "cursor"], { targets: { automationId: "automation" } })],
+  ["automation.runNow", botAutomation(["expectedOwner"], { targets: { id: "automation" } })],
   ["connector.react", bot(["emoji"], { callers: { sessionId: "session" } })],
   ["connector.act", bot(["args", "ref", "verb"], { callers: { sessionId: "session" } })],
 ]);
 
 export const sessionlessBotMethods: ReadonlySet<string> = new Set([
+  "automation.list",
+  "automation.show",
+  "automation.runs",
+  "automation.runNow",
   "bots.memory.edit",
   "bots.memory.history",
   "bots.memory.undo",

@@ -53,6 +53,12 @@ function records(path) {
   db.close();
 }
 
+const automations = [
+  { id: "auto-mine", name: "Mine", prompt: "mine", bot: { botId: "bot-fixture" } },
+  { id: "auto-other", name: "Other's", prompt: "secret", bot: { botId: "bot-other" } },
+  { id: "auto-project", name: "Project", prompt: "project" },
+];
+
 function fakeOrca() {
   const profiles = [];
   const parents = new Map([
@@ -78,6 +84,11 @@ function fakeOrca() {
             { id: "bot-other", name: "Other" },
           ],
         };
+      case "automation.show": {
+        const automation = automations.find(({ id }) => id === params.id);
+        if (automation === undefined) throw new Unavailable("automation_not_found");
+        return { automation };
+      }
       case "browser.profileList":
         return { profiles };
       case "browser.profileCreate": {
@@ -350,6 +361,72 @@ test("browser and bot actions stay scoped to the launch's preview tabs and bot",
     ["google.drive.upload", {}],
   ])
     await assert.rejects(policy.admit(method, params), Denied);
+});
+
+test("a bot's sandbox sees and runs only its own automations", async (t) => {
+  const { make } = await policies(t);
+  const policy = make({ bot: true });
+  const list = await policy.admit("automation.list", undefined);
+  assert.deepEqual(list.params, {});
+  assert.deepEqual(
+    await list.onResult({
+      automations,
+      items: automations.map(({ id }) => ({ automationId: id, selector: { kind: "self" } })),
+      firedWaits: ["auto-mine", "auto-other"],
+      orphanCount: 3,
+    }),
+    {
+      automations: automations.slice(0, 1),
+      items: [{ automationId: "auto-mine", selector: { kind: "self" } }],
+      firedWaits: ["auto-mine"],
+    },
+  );
+  assert.deepEqual(await list.onResult({ automations }), { automations: automations.slice(0, 1) });
+  assert.throws(() => list.onResult({ items: [] }), TypeError);
+  for (const [method, params] of [
+    ["automation.show", { id: "auto-mine" }],
+    ["automation.runs", { automationId: "auto-mine", limit: 25, cursor: "c" }],
+    ["automation.runNow", { id: "auto-mine", expectedOwner: { selector: { kind: "self" } } }],
+  ]) {
+    const admitted = await policy.admit(method, params);
+    assert.deepEqual(admitted.params, params);
+    await assert.rejects(make().admit(method, params), Denied);
+    await assert.rejects(make({ bot: true, env: {} }).admit(method, params), Denied);
+  }
+  for (const [method, params] of [
+    ["automation.list", { selector: { kind: "self" } }],
+    ["automation.list", { callerSessionId: session }],
+    ["automation.show", {}],
+    ["automation.show", { id: "auto-other" }],
+    ["automation.show", { id: "auto-project" }],
+    ["automation.show", { id: "auto-missing" }],
+    ["automation.show", { id: "auto-mine", expectedOwner: { selector: { kind: "self" } } }],
+    ["automation.runs", {}],
+    ["automation.runs", { limit: 25 }],
+    ["automation.runs", { automationId: "auto-other" }],
+    ["automation.runs", { automationId: "auto-mine", runId: "run" }],
+    ["automation.runs", { automationId: "auto-mine", preview: true }],
+    ["automation.runNow", { id: "auto-other" }],
+    ["automation.runNow", { id: "auto-project" }],
+    ["automation.runNow", { id: "auto-mine", force: true }],
+    ["automation.create", { name: "n", prompt: "p", bot: { botId: "bot-fixture" } }],
+    ["automation.update", { id: "auto-mine", updates: { prompt: "p" } }],
+    ["automation.delete", { id: "auto-mine" }],
+    ["automation.cancelRun", { automationId: "auto-mine", runId: "run" }],
+  ])
+    await assert.rejects(policy.admit(method, params), Denied, `${method} ${JSON.stringify(params)}`);
+  await assert.rejects(make().admit("automation.list", undefined), Denied);
+  const unreachable = new Policy({
+    agent: "claude",
+    identity: new Identity(identityEnv),
+    bot: true,
+    ownership: new Ownership(":memory:", new Identity(identityEnv)),
+    upstream: async (method, params) => {
+      if (method === "automation.show") throw new Unavailable("Could not reach Orca on the host.");
+      return fakeOrca()(method, params);
+    },
+  });
+  await assert.rejects(unreachable.admit("automation.runNow", { id: "auto-mine" }), Denied);
 });
 
 const implementation = nodeProgram("orca-relay");

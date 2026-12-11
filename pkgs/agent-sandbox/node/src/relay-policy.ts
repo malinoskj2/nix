@@ -123,6 +123,9 @@ export class Policy {
         "Name the tab with --page: sandboxed agents manage only the Orca browser tabs they opened.",
       );
     }
+    if (kind === "automation" && (typeof value !== "string" || !value)) {
+      throw new Denied("Name the automation with --id: a sandboxed bot reaches only its own automations.");
+    }
     if (optional(value)) return;
     if (typeof value !== "string") throw new Denied(`Malformed ${key}.`);
     switch (kind) {
@@ -156,7 +159,10 @@ export class Policy {
       }
       case "terminal": {
         await this.checkOwned(key, "terminals", value);
+        return;
       }
+      case "automation":
+        await this.checkAutomation(value);
     }
   }
 
@@ -215,6 +221,42 @@ export class Policy {
       if (!(error instanceof Unavailable)) throw error;
       throw new Denied(`This sandbox's bot can't be identified: ${errorMessage(error)}`, { cause: error });
     }
+  }
+
+  private async checkAutomation(id: string): Promise<void> {
+    const botId = await this.ownBotId();
+    let shown: unknown;
+    try {
+      shown = await this.options.upstream("automation.show", { id });
+    } catch (error) {
+      if (!(error instanceof Unavailable)) throw error;
+      throw new Denied(`automation ${id} can't be checked: ${errorMessage(error)}`, { cause: error });
+    }
+    if (property(property(property(shown, "automation"), "bot"), "botId") !== botId) {
+      throw new Denied(`automation ${id} isn't this bot's own.`);
+    }
+  }
+
+  private async ownAutomations(): Promise<ResultFilter> {
+    const botId = await this.ownBotId();
+    return (result) => {
+      const entries = property(result, "automations");
+      if (!Array.isArray(entries)) throw new TypeError("unexpected automations list");
+      const automations = entries.filter(
+        (entry: unknown) => property(property(entry, "bot"), "botId") === botId,
+      );
+      const ids = new Set(automations.map(recordId));
+      const own = (id: unknown) => typeof id === "string" && ids.has(id);
+      const items = property(result, "items");
+      const fired = property(result, "firedWaits");
+      return {
+        automations,
+        ...(Array.isArray(items)
+          ? { items: items.filter((item) => own(property(item, "automationId"))) }
+          : {}),
+        ...(Array.isArray(fired) ? { firedWaits: fired.filter(own) } : {}),
+      };
+    };
   }
 
   private async previewProfile(): Promise<string> {
@@ -344,6 +386,9 @@ export class Policy {
         return;
       case "own_inbox":
         params["terminal"] = this.identity.terminal || this.identity.sessionAddress;
+        return;
+      case "own_automations":
+        admission.onResult = await this.ownAutomations();
         return;
       case "own_bot":
       case "only_own_bot":

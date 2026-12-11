@@ -234,7 +234,7 @@ is a known method carrying a parameter its entry doesn't list:
 
 | Allowed | Refused |
 | --- | --- |
-| `status`, repo, worktree, project and bot listings, `worktree current`, `skills get` | Settings, accounts, pairing, plugins, automations, skill installs, SSH hosts and updates |
+| `status`, repo, worktree, project and bot listings, `worktree current`, `skills get` | Settings, accounts, pairing, plugins, skill installs, SSH hosts and updates |
 | `worktree create`, without a startup command, startup environment or setup script | `terminal create`, `send`, `split`, `list` and `close`; `agent list`; session listings and transcripts |
 | `worktree set`, `activate` and `rm` on the sandbox's own worktree and its descendants | Every other worktree |
 | `terminal show`, `read` and `wait`, and titles, on the sandbox's own terminal and its workers' | Every other terminal |
@@ -242,6 +242,7 @@ is a known method carrying a parameter its entry doesn't list:
 | `worker-start`, `worker-show`, `read`, `transcript`, `stop`, `release`, `retain` and `abandon` on its own and its workers' Dispatches | Any other Dispatch, active or finished |
 | Opening, navigating, listing and closing its own preview tabs in Orca's browser | Reading, scripting or clicking any page; cookies, profiles, uploads; every other tab |
 | A bot's own chats, items, memory and replies, in that bot's sandbox | Other bots; connector sign-in and keys; Google; file attachments |
+| `automations list`, `show`, `runs` and `run` on a bot's own automations, in that bot's sandbox; `automations trigger-options`, which reads only the bot listing | `automations create`, `watch-pr`, `edit`, `remove` and `cancel-run`; other bots' and project automations; automations from any other sandbox |
 
 Ownership is read from Orca's orchestration database, which the relay opens
 read-only on the host:
@@ -256,6 +257,14 @@ read-only on the host:
 `worker-list` and `task-list` answers keep only owned entries, and `inbox` is
 always this sandbox's own. If the database can't be read, every
 ownership-checked call is refused.
+
+A bot's automations are checked against Orca itself instead. `automations list`
+keeps only the automations that run as this sandbox's bot, so another bot's
+prompts never reach it. `show`, `runs` and `run` must name one automation with
+`--id`; the relay first looks it up on the host and refuses it unless it runs as
+this bot, or if the lookup fails. `runs` therefore needs `--id`, and takes only
+`--limit` and `--cursor` besides. A bot can start its own automation early but
+never create, edit or remove scheduled work, or cancel a run.
 
 Some allowed calls are narrowed on the way:
 
