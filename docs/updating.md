@@ -192,13 +192,14 @@ Treat a bump as a hardware change and test it on the device.
 ## Pins outside `flake.lock`
 
 - **NVIDIA driver on `home`.**
-  [`hosts/home/nvidia.nix`](../hosts/home/nvidia.nix) builds a driver from
-  NVIDIA's New Feature Branch, newer than the release's default. The version
-  and every `sha256` change together. Copy them from the `new_feature` entry of
-  `pkgs/os-specific/linux/nvidia-x11/default.nix` in nixos-unstable. Once
-  NVIDIA's production branch passes the pinned version, move back to the
-  `production` entry. 615 hitches the desktop when the memory clock changes;
-  check a new driver against [nvidia-memory-clock.md](nvidia-memory-clock.md).
+  [`hosts/home/nvidia.nix`](../hosts/home/nvidia.nix) builds the R620
+  production driver, newer than the release's default. The version and every
+  `sha256` change together. Copy them from the `production` entry of
+  `pkgs/os-specific/linux/nvidia-x11/default.nix` in nixos-unstable, or from
+  `new_feature` when a newer branch is wanted. 615 hitches the desktop when the
+  memory clock changes; check a new driver against
+  [nvidia-memory-clock.md](nvidia-memory-clock.md) and for input latency in a
+  game.
   The `cuda` dev shell in [`flake/devshell.nix`](../flake/devshell.nix) takes the
   `cudaPackages` matching the CUDA version `nvidia-smi` reports for the driver;
   move it with the driver, then compile and run a small kernel in it.
@@ -211,6 +212,12 @@ Treat a bump as a hardware change and test it on the device.
   per-plane importers such as mpv. After a driver or Electron update, open a
   game stream in Orca and check its stats line says `GPU decode` and
   `nvidia-smi` lists Orca's GPU process; Firefox's decode is unaffected.
+- **NVIDIA driver on `media`.** [`hosts/media/nvidia.nix`](../hosts/media/nvidia.nix)
+  pins R595 595.112.13 for NVIDIA's CVE-2026-65152 fix, which the release's
+  driver lacks. Drop the pin once the release's `production` entry reaches
+  it. Its settings and persistenced sources aren't tagged on GitHub, so their
+  hashes come from NVIDIA's `XFree86/<repo>/<repo>-<version>.tar.bz2`
+  tarballs.
 - **claude-code.** The `unstable` overlay in
   [`overlays/default.nix`](../overlays/default.nix) builds `nixpkgs-unstable`'s
   claude-code with the release's `alsa-lib`: the wrapper puts it on
