@@ -19,7 +19,7 @@ The [update workflow](../.github/workflows/update.yml) runs `nix flake update`
 every week, runs `nix flake check` against the new lock on each system, and
 opens a pull request only when every check passes.
 
-`home` runs up to four Nix builds with 8 cores each, inside nix-daemon's 24G memory limit.
+`home` runs up to three Nix builds with 4 cores each, so a dozen C++ compilers stay inside nix-daemon's 20G MemoryHigh.
 
 CUDA packages come from `pkgs.pkgsWithCuda`, the release imported with
 `cudaSupport = true`, which `cache.nixos-cuda.org` builds for the release

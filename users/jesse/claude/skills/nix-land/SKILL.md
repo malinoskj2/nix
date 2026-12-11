@@ -7,7 +7,7 @@ description: Tohru only. Merge finished nix-config work to main in /home/jesse/n
 
 Only Tohru (session started by Orca in `/home/jesse/.orca/bots/tohru` with `ORCA_BOT_TOOLS_TOKEN` set) runs any of this. Others commit, build and report.
 
-- `nix-land <branch> --expect <reviewed-sha>` refuses a moved branch and merges the reviewed commit into `main` in a temporary clone (local `main` must equal `origin/main`), runs `nix flake check` and rust-lints on changed Rust, pushes through the Betterleaks gate, runs `host-switch`, restarts idle bots' sandboxes, and ends with `LANDED <sha>` or `FAILED <stage> <reason>`. Send follow-ups only after `LANDED`.
+- `nix-land <branch> --expect <reviewed-sha>` refuses a moved branch and merges the reviewed commit into `main` in a temporary clone (local `main` must equal `origin/main`), runs `nix flake check` (stopping at the first failed build, and retrying once when only VM-test timeouts or orca-ade load timeouts failed) and rust-lints on changed Rust, pushes through the Betterleaks gate, runs `host-switch`, restarts idle bots' sandboxes, and ends with `LANDED <sha>` or `FAILED <stage> <reason>`. Send follow-ups only after `LANDED`.
 - For a sandboxed worker's detached commit: `nix-land --from-worktree <path> --expect <reviewed-sha>`, passing the same full reviewed SHA to the dry run and the landing.
 - `host-switch` activates exactly the head of `main` on `home`, and only once that commit is also `main` on GitHub, so push a manual commit first.
 - Report the commit you switched and its result, and name any other agents' commits on `main` Jesse hasn't seen.

@@ -20,6 +20,24 @@
         import ../pkgs { inherit pkgs; }
       );
       unexported = lib.subtractLists (lib.attrNames self'.packages) (lib.attrNames localPackages);
+      # The driver kills every VM and fails the build at globalTimeout, logging "timeout reached;
+      # test terminating...", which nix-land looks for. Limits are about 3x the slowest run
+      # seen in nix-land's logs on home, and at least 10 minutes. The default 1 GiB, 1-core VM
+      # stalled into hung-task traces while the host swapped, so each node gets 2 GiB and 2
+      # cores unless its test asks for more.
+      vmTest =
+        {
+          minutes ? 10,
+        }:
+        test:
+        pkgs.testers.runNixOSTest {
+          imports = [ test ];
+          globalTimeout = minutes * 60;
+          defaults.virtualisation = {
+            memorySize = lib.mkDefault 2048;
+            cores = lib.mkDefault 2;
+          };
+        };
       hostChecks = lib.mapAttrs' (
         name: host: lib.nameValuePair "host-${name}" host.config.system.build.toplevel
       ) hostsOnSystem;
@@ -134,32 +152,26 @@
         }
         // lib.optionalAttrs (system == "x86_64-linux") {
           secrets-eval = import ../hosts/common/optional/secret-store-eval-test.nix { inherit inputs pkgs; };
-          secrets-vm = pkgs.testers.runNixOSTest (
+          secrets-vm = vmTest { } (
             import ../hosts/common/optional/secret-store-test.nix { inherit inputs pkgs; }
           );
           gdrive-eval = import ../hosts/common/optional/gdrive-eval-test.nix {
             inherit pkgs;
             inherit (self.nixosConfigurations.home) config;
           };
-          gdrive-vm = pkgs.testers.runNixOSTest (
-            import ../hosts/common/optional/gdrive-test.nix { inherit inputs pkgs; }
-          );
-          agent-egress-vm = pkgs.testers.runNixOSTest (
+          gdrive-vm = vmTest { } (import ../hosts/common/optional/gdrive-test.nix { inherit inputs pkgs; });
+          agent-egress-vm = vmTest { } (
             import ../hosts/common/optional/agent-egress-test.nix { inherit inputs pkgs; }
           );
-          agent-vault-vm = pkgs.testers.runNixOSTest (
+          agent-vault-vm = vmTest { } (
             import ../hosts/common/optional/agent-vault-test.nix { inherit inputs pkgs; }
           );
-          crash-core-vm = pkgs.testers.runNixOSTest (
-            import ../hosts/home/crash-core-test.nix { inherit pkgs; }
-          );
-          home-firewall-vm = pkgs.testers.runNixOSTest (
-            import ../hosts/home/firewall-test.nix { inherit pkgs; }
-          );
-          gpu-undervolt-units-vm = pkgs.testers.runNixOSTest (
+          crash-core-vm = vmTest { } (import ../hosts/home/crash-core-test.nix { inherit pkgs; });
+          home-firewall-vm = vmTest { } (import ../hosts/home/firewall-test.nix { inherit pkgs; });
+          gpu-undervolt-units-vm = vmTest { } (
             import ../hosts/home/gpu-undervolt-units-test.nix { inherit pkgs; }
           );
-          gpu-undervolt-sleep-vm = pkgs.testers.runNixOSTest (
+          gpu-undervolt-sleep-vm = vmTest { } (
             import ../hosts/home/gpu-undervolt-sleep-test.nix {
               inherit pkgs;
               suspend = self.nixosConfigurations.home.config.systemd.services.gpu-undervolt-suspend;
@@ -271,9 +283,7 @@
         }
         // lib.optionalAttrs (self'.packages ? host-switch) {
           host-switch = self'.packages.host-switch.tests.protocol;
-          host-switch-vm = pkgs.testers.runNixOSTest (
-            import ../hosts/home/host-switch-test.nix { inherit pkgs; }
-          );
+          host-switch-vm = vmTest { } (import ../hosts/home/host-switch-test.nix { inherit pkgs; });
         };
     };
 }

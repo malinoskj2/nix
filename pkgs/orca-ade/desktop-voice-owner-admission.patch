@@ -1466,7 +1466,7 @@ index 000000000..abc8b638b
 +})
 +
 +// Asynchronous pointer edges need slack under parallel load.
-+export const WAIT = { timeout: 10_000, interval: 10 }
++export const WAIT = { timeout: 120_000, interval: 10 }
 +
 +export { isWholeMail, turnText } from './structured-chat-coordinator-fake-codex-fixture'
 +
