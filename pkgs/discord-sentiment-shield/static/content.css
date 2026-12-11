@@ -2,15 +2,17 @@ li[data-dss-state="blocked"] > :not(.dss-notice) {
   display: none !important;
 }
 
+/* Discord's blocked-messages band (messageGroupBlocked), without its button. */
 .dss-notice {
-  margin: 4px 16px 4px 72px;
-  padding: 4px 10px;
-  border-left: 3px solid var(--background-modifier-accent, #4e5058);
-  border-radius: 4px;
-  background: var(--background-secondary, #2b2d31);
+  margin: 6px 0;
+  padding: 9px 0;
+  background-color: var(--opacity-black-4, rgb(0 0 0 / 0.04));
   color: var(--text-muted, #949ba4);
-  font-size: 0.875rem;
-  font-style: italic;
+  font-family: var(--font-primary, "gg sans", "Noto Sans", sans-serif);
+  font-size: 12px;
+  font-weight: var(--font-weight-medium, 500);
+  line-height: 16px;
+  text-align: center;
   user-select: none;
 }
 
@@ -32,27 +34,48 @@ li[data-dss-state="shielded"] {
   pointer-events: none;
 }
 
+/* Discord's spoiler warning (spoilerWarning on obscureWarning), centred on blurred media the way
+   Discord centres it on a spoilered attachment. Text messages get a line-high version at the
+   start of the text. The script sets left and top from the anchor's box. */
 .dss-reveal {
   position: absolute;
-  top: 50%;
-  right: 64px;
+  left: 72px;
+  top: 0;
   z-index: 1;
-  transform: translateY(-50%);
-  padding: 2px 10px;
-  border: 1px solid var(--background-modifier-accent, #4e5058);
-  border-radius: 12px;
-  background: var(--background-floating, #111214);
-  color: var(--header-primary, #f2f3f5);
-  font: inherit;
-  font-size: 0.75rem;
+  margin: 0;
+  padding: 8px 12px;
+  border: 0;
+  border-radius: 20px;
+  background-color: var(--opacity-black-60, rgb(0 0 0 / 0.6));
+  color: var(--primary-200, #c4c9ce);
+  font-family: var(--font-primary, "gg sans", "Noto Sans", sans-serif);
+  font-size: 15px;
+  font-weight: var(--font-weight-semibold, 600);
+  line-height: 20px;
+  letter-spacing: 0.5px;
+  text-transform: uppercase;
+  white-space: nowrap;
   cursor: pointer;
+  transform: translate(-50%, -50%);
+  user-select: none;
+}
+
+.dss-reveal[data-dss-anchor="text"] {
+  padding: 2px 8px;
+  font-size: 12px;
+  line-height: 16px;
+  transform: translateY(-50%);
 }
 
 .dss-reveal:hover,
 .dss-reveal:focus-visible {
-  background: var(--brand-500, #5865f2);
+  background-color: var(--opacity-black-88, rgb(0 0 0 / 0.88));
+  color: var(--white, #fff);
+}
+
+.dss-reveal:focus-visible {
   outline: 2px solid var(--focus-primary, #00b0f4);
-  outline-offset: 1px;
+  outline-offset: 2px;
 }
 
 [data-dss-reply="shield"] [id^="message-content-"] {

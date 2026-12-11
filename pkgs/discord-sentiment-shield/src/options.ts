@@ -1,6 +1,6 @@
 import { decide } from "./decide.ts";
 import { scorer } from "./scoring/default.ts";
-import { SETTINGS_KEY, normalizeSettings, parseUserIds, type Settings } from "./settings.ts";
+import { SETTINGS_KEY, normalizeSettings, parseUserIds, toxicity, type Settings } from "./settings.ts";
 
 type ListName = "block" | "hide" | "shield";
 const LISTS: readonly ListName[] = ["block", "hide", "shield"];
@@ -48,7 +48,7 @@ function render(): void {
       }),
     );
     if (list !== "block") {
-      const value = settings[CUTOFF_KEY[list]];
+      const value = toxicity(settings[CUTOFF_KEY[list]]);
       const range = document.getElementById(`${list}-cutoff`) as HTMLInputElement;
       const number = document.getElementById(`${list}-cutoff-number`) as HTMLInputElement;
       range.value = String(value);
@@ -73,7 +73,7 @@ function renderTester(): void {
   const onHide = decide({ ...settings, block: [], hide: ["0"], shield: [] }, "0", score).action;
   const onShield = decide({ ...settings, block: [], hide: [], shield: ["0"] }, "0", score).action;
   output.textContent =
-    `Score ${score.toFixed(2)}. From a Hide user: ${onHide === "block" ? "blocked" : "shown"}. ` +
+    `Toxicity ${toxicity(score).toFixed(2)}. From a Hide user: ${onHide === "block" ? "blocked" : "shown"}. ` +
     `From a Shield user: ${onShield === "shield" ? "blurred" : "shown"}.`;
 }
 
@@ -100,7 +100,8 @@ function wire(): void {
     const update = (raw: string): void => {
       const value = Number.parseFloat(raw);
       if (!Number.isFinite(value)) return;
-      void save({ ...settings, [key]: Math.max(-1, Math.min(1, Math.round(value * 100) / 100)) });
+      const shown = Math.max(-1, Math.min(1, Math.round(value * 100) / 100));
+      void save({ ...settings, [key]: toxicity(shown) });
     };
     range.addEventListener("input", () => update(range.value));
     number.addEventListener("input", () => update(number.value));

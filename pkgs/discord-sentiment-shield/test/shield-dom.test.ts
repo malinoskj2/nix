@@ -3,7 +3,17 @@ import { readFileSync } from "node:fs";
 import { afterEach, beforeEach, test } from "node:test";
 import { Window } from "happy-dom";
 import { DEFAULT_SETTINGS, type Settings } from "../src/settings.ts";
-import { BLUR_ATTR, NOTICE_CLASS, REPLY_ATTR, REVEAL_CLASS, STATE_ATTR, Shield } from "../src/shield.ts";
+import { messageParts } from "../src/discord-dom.ts";
+import {
+  ANCHOR_ATTR,
+  BLUR_ATTR,
+  NOTICE_CLASS,
+  placeReveal,
+  REPLY_ATTR,
+  REVEAL_CLASS,
+  STATE_ATTR,
+  Shield,
+} from "../src/shield.ts";
 import { chat } from "./lexicons.ts";
 
 const fixture = readFileSync(new URL("fixtures/discord-channel.html", import.meta.url), "utf8");
@@ -49,6 +59,10 @@ function attachSableFiber(): void {
 
 async function settle(): Promise<void> {
   await new Promise((resolve) => window.setTimeout(resolve, 0));
+}
+
+async function frame(): Promise<void> {
+  await new Promise((resolve) => window.requestAnimationFrame(() => resolve(undefined)));
 }
 
 function followUp(n: number, text: string): string {
@@ -216,10 +230,70 @@ test("a channel switch processes the new list", async () => {
 });
 
 test("processing is idempotent and doesn't feed back into the observer", async () => {
+  await frame();
   const before = document.body.innerHTML;
   shield.processAll();
   await settle();
   await settle();
   assert.equal(document.body.innerHTML, before);
   assert.equal(document.querySelectorAll(`.${NOTICE_CLASS}`).length, 2);
+});
+
+function stubBox(el: Element, left: number, top: number, width: number, height: number): void {
+  (el as unknown as { getBoundingClientRect: () => DOMRect }).getBoundingClientRect = () =>
+    ({ left, top, width, height, right: left + width, bottom: top + height, x: left, y: top }) as DOMRect;
+}
+
+function reveal(n: number): HTMLElement {
+  return row(n).querySelector(`.${REVEAL_CLASS}`) as HTMLElement;
+}
+
+test("the reveal anchors to media when there is any, otherwise to the text", () => {
+  assert.equal(reveal(9).getAttribute(ANCHOR_ATTR), "media", "an embed counts as media");
+  assert.equal(reveal(2).getAttribute(ANCHOR_ATTR), "text");
+  assert.equal(reveal(8).getAttribute(ANCHOR_ATTR), "text");
+});
+
+test("reaction and emoji images don't count as media", async () => {
+  const accessories = document.getElementById(`message-accessories-${mid(2)}`)!;
+  accessories.insertAdjacentHTML(
+    "beforeend",
+    `<div id="message-reactions-${mid(2)}"><div role="button"><img alt="😂" src="https://discord.com/assets/x.svg"></div></div><img class="emoji" alt="🔥" src="https://discord.com/assets/y.svg">`,
+  );
+  await settle();
+  assert.equal(reveal(2).getAttribute(ANCHOR_ATTR), "text");
+  accessories.insertAdjacentHTML("beforeend", `<div><img alt="photo.png" src="https://media.discordapp.net/attachments/1/2/photo.png"></div>`);
+  await settle();
+  assert.equal(reveal(2).getAttribute(ANCHOR_ATTR), "media");
+});
+
+test("media reveals sit at the centre of the media's box, across every attachment", () => {
+  const parts = messageParts(row(2))!;
+  parts.accessories!.innerHTML = '<div><img src="a.png"></div><div><video src="b.mp4"></video></div>';
+  const [image, video] = [...parts.accessories!.querySelectorAll("img, video")];
+  stubBox(parts.row, 0, 1000, 800, 400);
+  stubBox(image!, 72, 1030, 300, 200);
+  stubBox(video!, 72, 1234, 400, 150);
+  assert.deepEqual(placeReveal(parts), { left: 72 + 200, top: 30 + (384 - 30) / 2 });
+});
+
+test("media too small to have loaded falls back to the text's first line", () => {
+  const parts = messageParts(row(2))!;
+  parts.accessories!.innerHTML = '<div><img src="a.png"></div>';
+  stubBox(parts.row, 0, 1000, 800, 120);
+  stubBox(parts.accessories!.querySelector("img")!, 72, 1060, 0, 0);
+  stubBox(parts.content!, 72, 1020, 680, 66);
+  parts.content!.style.lineHeight = "22px";
+  assert.deepEqual(placeReveal(parts), { left: 72, top: 20 + 11 });
+});
+
+test("the reveal is placed on the next frame and follows its row's size", async () => {
+  const parts = messageParts(row(2))!;
+  stubBox(parts.row, 0, 500, 800, 30);
+  stubBox(parts.content!, 72, 504, 680, 22);
+  parts.content!.style.lineHeight = "22px";
+  shield.processAll();
+  await frame();
+  assert.equal(reveal(2).style.left, "72px");
+  assert.equal(reveal(2).style.top, "15px");
 });

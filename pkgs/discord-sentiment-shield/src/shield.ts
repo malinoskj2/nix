@@ -15,6 +15,7 @@ export const BLUR_ATTR = "data-dss-blur";
 export const REPLY_ATTR = "data-dss-reply";
 export const NOTICE_CLASS = "dss-notice";
 export const REVEAL_CLASS = "dss-reveal";
+export const ANCHOR_ATTR = "data-dss-anchor";
 
 const CACHE_LIMIT = 5000;
 
@@ -28,6 +29,9 @@ export class Shield {
   private readonly verdicts = new Map<string, Verdict>();
   private readonly revealed = new Set<string>();
   private observer: MutationObserver | null = null;
+  private resizer: ResizeObserver | null = null;
+  private readonly unplaced = new Set<HTMLElement>();
+  private frame: number | null = null;
 
   constructor(doc: Document, scorer: Scorer, settings: Settings) {
     this.doc = doc;
@@ -40,6 +44,12 @@ export class Shield {
     if (view === null || this.observer !== null) return;
     this.observer = new view.MutationObserver((records) => this.onMutations(records));
     this.observer.observe(this.doc.body, { childList: true, subtree: true, characterData: true });
+    // A shielded row's media loads and the window resizes after the button is placed.
+    if (typeof view.ResizeObserver === "function") {
+      this.resizer = new view.ResizeObserver((entries) => {
+        for (const entry of entries) this.schedulePlace(entry.target as HTMLElement);
+      });
+    }
     this.doc.addEventListener("click", this.onClick, true);
     this.processAll();
   }
@@ -47,6 +57,11 @@ export class Shield {
   stop(): void {
     this.observer?.disconnect();
     this.observer = null;
+    this.resizer?.disconnect();
+    this.resizer = null;
+    if (this.frame !== null) this.doc.defaultView?.cancelAnimationFrame(this.frame);
+    this.frame = null;
+    this.unplaced.clear();
     this.doc.removeEventListener("click", this.onClick, true);
   }
 
@@ -143,6 +158,13 @@ export class Shield {
       created.textContent = "Show message";
       return created;
     });
+    if (button === null) {
+      this.resizer?.unobserve(row);
+    } else {
+      setAttr(button, ANCHOR_ATTR, hasMedia(parts.accessories) ? "media" : "text");
+      this.resizer?.observe(row);
+      this.schedulePlace(row);
+    }
     setAttr(
       button,
       "title",
@@ -185,6 +207,37 @@ export class Shield {
     return created;
   }
 
+  private schedulePlace(row: HTMLElement): void {
+    this.unplaced.add(row);
+    const view = this.doc.defaultView;
+    if (this.frame !== null || view === null) return;
+    this.frame = view.requestAnimationFrame(() => {
+      this.frame = null;
+      this.placeAll();
+    });
+  }
+
+  // Every box is measured before any button moves, so placing many rows lays out once.
+  placeAll(): void {
+    const moves: [Element, Placement][] = [];
+    for (const row of this.unplaced) {
+      const parts = row.isConnected ? messageParts(row) : null;
+      const button = [...row.children].find((child) => child.classList.contains(REVEAL_CLASS));
+      if (parts === null || button === undefined) {
+        this.resizer?.unobserve(row);
+        continue;
+      }
+      const placement = placeReveal(parts);
+      if (placement !== null) moves.push([button, placement]);
+    }
+    this.unplaced.clear();
+    for (const [button, { left, top }] of moves) {
+      const style = (button as HTMLElement).style;
+      if (style.left !== `${left}px`) style.left = `${left}px`;
+      if (style.top !== `${top}px`) style.top = `${top}px`;
+    }
+  }
+
   private readonly onClick = (event: MouseEvent): void => {
     const target = event.target as Element | null;
     const row = target?.closest?.(`li[${STATE_ATTR}="shielded"]`);
@@ -195,6 +248,48 @@ export class Shield {
     const id = messageParts(row as HTMLElement)?.id;
     if (id !== undefined) this.reveal(id);
   };
+}
+
+const MEDIA = "img, video, canvas, article";
+const MIN_MEDIA_SIZE = 48;
+
+function mediaElements(accessories: Element | null): Element[] {
+  if (accessories === null) return [];
+  return [...accessories.querySelectorAll(MEDIA)].filter(
+    (el) => !el.matches(".emoji") && el.closest('[id^="message-reactions-"]') === null,
+  );
+}
+
+export function hasMedia(accessories: Element | null): boolean {
+  return mediaElements(accessories).length > 0;
+}
+
+export interface Placement {
+  left: number;
+  top: number;
+}
+
+// Where the reveal button goes, relative to its row: the centre of the message's media, as
+// Discord places a spoiler's warning, or else the start of the text's first line.
+export function placeReveal(parts: MessageParts): Placement | null {
+  const origin = parts.row.getBoundingClientRect();
+  const boxes = mediaElements(parts.accessories)
+    .map((el) => el.getBoundingClientRect())
+    .filter((r) => r.width >= MIN_MEDIA_SIZE && r.height >= MIN_MEDIA_SIZE);
+  if (boxes.length > 0) {
+    const left = Math.min(...boxes.map((r) => r.left));
+    const right = Math.max(...boxes.map((r) => r.right));
+    const top = Math.min(...boxes.map((r) => r.top));
+    const bottom = Math.max(...boxes.map((r) => r.bottom));
+    return { left: (left + right) / 2 - origin.left, top: (top + bottom) / 2 - origin.top };
+  }
+  const text = parts.content ?? parts.accessories;
+  if (text === null) return null;
+  const box = text.getBoundingClientRect();
+  const view = text.ownerDocument.defaultView;
+  const lineHeight = Number.parseFloat(view?.getComputedStyle(text).lineHeight ?? "");
+  const line = Number.isFinite(lineHeight) && lineHeight > 0 ? Math.min(lineHeight, box.height) : box.height;
+  return { left: box.left - origin.left, top: box.top + line / 2 - origin.top };
 }
 
 function setAttr(el: Element | null, name: string, value: string | null): void {

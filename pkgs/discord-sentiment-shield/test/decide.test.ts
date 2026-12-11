@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { decide } from "../src/decide.ts";
-import { DEFAULT_SETTINGS, normalizeSettings, parseUserIds, type Settings } from "../src/settings.ts";
+import { DEFAULT_SETTINGS, normalizeSettings, parseUserIds, toxicity, type Settings } from "../src/settings.ts";
 
 const A = "111111111111111111";
 const B = "222222222222222222";
@@ -73,4 +73,15 @@ test("stored settings are validated", () => {
 
 test("ID input accepts lists and mentions and reports the rest", () => {
   assert.deepEqual(parseUserIds(`${A}, <@${B}>\n<@!${A}> 12 bob`), { ids: [A, B, A], invalid: ["12", "bob"] });
+});
+
+test("toxicity is the negated score, so a higher cutoff on the page is more hostile", () => {
+  assert.equal(toxicity(DEFAULT_SETTINGS.hideCutoff), 0.6);
+  assert.equal(toxicity(DEFAULT_SETTINGS.shieldCutoff), 0.3);
+  assert.equal(Object.is(toxicity(0), 0), true, "no −0.00 on the page");
+  for (const value of [-1, -0.35, 0.5, 1]) assert.equal(toxicity(toxicity(value)), value);
+  // Shown cutoff 0.3 stores −0.3: toxicity 0.4 (score −0.4) is acted on, toxicity 0.2 is not.
+  const s = settings({ shield: [A], shieldCutoff: toxicity(0.3) });
+  assert.equal(decide(s, A, toxicity(0.4)).action, "shield");
+  assert.equal(decide(s, A, toxicity(0.2)).action, "none");
 });

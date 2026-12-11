@@ -11,9 +11,9 @@
     <header>
       <h1>Discord Sentiment Shield</h1>
       <p class="lead">
-        Messages are scored on this device from −1 (most negative) to 1 (most positive). Nothing
-        leaves the browser. A message is acted on when it scores strictly below a list's cutoff.
-        If an ID is on several lists, Block wins, then Hide, then Shield.
+        Messages are scored for toxicity on this device, from −1 (friendliest) to 1 (most hostile).
+        Nothing leaves the browser. A message is acted on when its toxicity is strictly above a
+        list's cutoff. If an ID is on several lists, Block wins, then Hide, then Shield.
       </p>
     </header>
 
@@ -33,8 +33,8 @@
 
       <section class="list" data-list="hide" aria-labelledby="hide-title">
         <h2 id="hide-title">Hide</h2>
-        <p class="hint">Messages scoring below the cutoff are replaced by “A message was blocked”, with no way to reveal them.</p>
-        <div class="cutoff"><label for="hide-cutoff">Cutoff</label><input type="range" id="hide-cutoff" min="-1" max="1" step="0.05" /><input type="number" id="hide-cutoff-number" min="-1" max="1" step="0.01" aria-label="Hide cutoff" /></div>
+        <p class="hint">Messages more toxic than the cutoff are replaced by “A message was blocked”, with no way to reveal them.</p>
+        <div class="cutoff"><label for="hide-cutoff">Toxicity cutoff</label><input type="range" id="hide-cutoff" min="-1" max="1" step="0.05" /><input type="number" id="hide-cutoff-number" min="-1" max="1" step="0.01" aria-label="Hide: toxicity cutoff" /></div>
         <form class="add"><label class="sr" for="hide-input">User IDs to hide</label><input id="hide-input" placeholder="User ID" autocomplete="off" /><button>Add</button></form>
         <p class="error" role="alert"></p>
         <ul class="ids" aria-label="Hidden user IDs"></ul>
@@ -42,8 +42,8 @@
 
       <section class="list" data-list="shield" aria-labelledby="shield-title">
         <h2 id="shield-title">Shield</h2>
-        <p class="hint">Messages scoring below the cutoff are blurred in place. Click one to read it.</p>
-        <div class="cutoff"><label for="shield-cutoff">Cutoff</label><input type="range" id="shield-cutoff" min="-1" max="1" step="0.05" /><input type="number" id="shield-cutoff-number" min="-1" max="1" step="0.01" aria-label="Shield cutoff" /></div>
+        <p class="hint">Messages more toxic than the cutoff are blurred in place. Click one to read it.</p>
+        <div class="cutoff"><label for="shield-cutoff">Toxicity cutoff</label><input type="range" id="shield-cutoff" min="-1" max="1" step="0.05" /><input type="number" id="shield-cutoff-number" min="-1" max="1" step="0.01" aria-label="Shield: toxicity cutoff" /></div>
         <form class="add"><label class="sr" for="shield-input">User IDs to shield</label><input id="shield-input" placeholder="User ID" autocomplete="off" /><button>Add</button></form>
         <p class="error" role="alert"></p>
         <ul class="ids" aria-label="Shielded user IDs"></ul>
@@ -51,7 +51,7 @@
 
       <section class="tester" aria-labelledby="tester-title">
         <h2 id="tester-title">Try a message</h2>
-        <textarea id="tester-input" rows="2" placeholder="Type a message to see its score"></textarea>
+        <textarea id="tester-input" rows="2" placeholder="Type a message to see its toxicity"></textarea>
         <p id="tester-output" aria-live="polite"></p>
       </section>
     </main>

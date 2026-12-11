@@ -23,6 +23,13 @@ export const DEFAULT_SETTINGS: Readonly<Settings> = Object.freeze({
 
 export const SETTINGS_KEY = "settings";
 
+// The options page shows toxicity, the negated compound score, so a higher number is more
+// hostile. Stored cutoffs stay compound scores; a message is acted on when its toxicity is
+// strictly above the cutoff's toxicity. The map is its own inverse.
+export function toxicity(score: number): number {
+  return score === 0 ? 0 : -score;
+}
+
 const SNOWFLAKE = /^\d{17,20}$/;
 
 export function isUserId(value: string): boolean {
