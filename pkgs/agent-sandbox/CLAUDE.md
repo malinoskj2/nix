@@ -69,7 +69,7 @@ Media galleries don't use these ports: `media-gallery serve` publishes them on t
 
 ## Tools
 
-`codex --cloud` (or `sandbox codex --cloud` on the host) starts Codex with `tui_multi_backend` enabled, so the TUI's Cloud backend (Ctrl-X B, then Ctrl-X E) lists ChatGPT Work cloud environments; it is off otherwise.
+`codex --cloud` (or `sandbox codex --cloud` on the host) opens the session on Codex Cloud, as upstream's flag does, and also enables `tui_multi_backend`, so the TUI's Cloud backend (Ctrl-X B, then Ctrl-X E) lists ChatGPT Work cloud environments; that feature is off otherwise. For that backend without opening the session on Codex Cloud, run `codex --enable tui_multi_backend`.
 
 `tiktok-search` collects TikTok video links and metadata through Chromium, with
 local date and popularity filters. It runs only when invoked; use the
@@ -179,7 +179,7 @@ GCC is not a replacement for Unreal's Linux toolchain.
 
 Claude Code, Codex, Antigravity (`agy`) and OpenCode have an `unreal-mcp` connection configured.
 Codex, `agy` and OpenCode disable it by default. For Unreal work, start the editor, then launch
-`codex -c mcp_servers.unreal-mcp.enabled=true` to enable it for that session, run
+`codex -p unreal` to enable it for that session, run
 `agy mcp enable unreal-mcp` before starting `agy`, or enable it in OpenCode's `/mcps`.
 Start the editor before starting the agent, or reconnect MCP after editor startup
 or restart. A configured connection alone does not prove the engine is available:
