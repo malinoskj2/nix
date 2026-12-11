@@ -1,31 +1,41 @@
 import { createHash, timingSafeEqual } from "node:crypto";
 
 export const PREVIEW_PORTS = [8080, 8081, 8082, 8083, 8084] as const;
+// The always-on page keeps the last preview port, so agents' own servers start from 8080.
+export const STREAM_PORT = 8084;
 export const STREAM = "game";
 export const NAME = /^[A-Za-z0-9._:@-]{1,128}$/;
 const IPV4 = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/;
 
-// The sandbox lists the ports it publishes; only those of the fixed preview range are ever used.
-export function previewPorts(listed: string | undefined): number[] {
-  if (listed === undefined || !listed.trim()) return [...PREVIEW_PORTS];
-  const wanted = new Set(listed.split(/[\s,]+/).filter(Boolean).map(Number));
-  return PREVIEW_PORTS.filter((p) => wanted.has(p));
+export type Codec = "av1" | "h264";
+export type Encoder = "av1_nvenc" | "h264_nvenc" | "libx264";
+export const ENCODER_CODEC: Record<Encoder, Codec> = { av1_nvenc: "av1", h264_nvenc: "h264", libx264: "h264" };
+
+export function isEncoder(value: unknown): value is Encoder {
+  return value === "av1_nvenc" || value === "h264_nvenc" || value === "libx264";
 }
 
-export interface StartOptions {
-  output?: string;
-  display?: string;
-  port?: number;
-  audio?: string | false;
-  fps: number;
-  webrtcPort: number;
-  candidateIp?: string;
+// Best first. AV1 needs a viewer that decodes it; NVENC needs a GPU lease, without which x264 remains.
+export function encoderLadder(viewers: Codec[][], nvenc: boolean): Encoder[] {
+  const all = (codec: Codec) => viewers.every((codecs) => codecs.includes(codec));
+  const ladder: Encoder[] = [];
+  if (nvenc && all("av1")) ladder.push("av1_nvenc");
+  if (nvenc) ladder.push("h264_nvenc");
+  ladder.push("libx264");
+  return ladder;
 }
 
 export class UsageError extends Error {}
 
-export function parseStartArgs(argv: string[]): StartOptions {
-  const options: StartOptions = { fps: 60, webrtcPort: 8555 };
+export interface Preferences {
+  output?: string;
+  display?: string;
+  audio?: string | false;
+  fps: number;
+}
+
+export function parseStartArgs(argv: string[]): Preferences {
+  const options: Preferences = { fps: 60 };
   for (let i = 0; i < argv.length; i++) {
     const flag = argv[i];
     const value = () => {
@@ -40,13 +50,6 @@ export function parseStartArgs(argv: string[]): StartOptions {
       case "--display":
         options.display = checkName(flag, value());
         break;
-      case "--port": {
-        const port = Number(value());
-        if (!PREVIEW_PORTS.includes(port as (typeof PREVIEW_PORTS)[number]))
-          throw new UsageError(`--port must be one of the preview ports ${PREVIEW_PORTS.join(", ")}`);
-        options.port = port;
-        break;
-      }
       case "--audio":
         options.audio = checkName(flag, value());
         break;
@@ -57,6 +60,37 @@ export function parseStartArgs(argv: string[]): StartOptions {
         const fps = Number(value());
         if (!Number.isInteger(fps) || fps < 10 || fps > 144) throw new UsageError("--fps must be 10-144");
         options.fps = fps;
+        break;
+      }
+      default:
+        throw new UsageError(`unknown option ${flag}`);
+    }
+  }
+  return options;
+}
+
+export interface ListenOptions {
+  port: number;
+  webrtcPort: number;
+  candidateIp?: string;
+  nvenc: boolean;
+}
+
+export function parseListenArgs(argv: string[]): ListenOptions {
+  const options: ListenOptions = { port: STREAM_PORT, webrtcPort: 8555, nvenc: true };
+  for (let i = 0; i < argv.length; i++) {
+    const flag = argv[i];
+    const value = () => {
+      const v = argv[++i];
+      if (v === undefined) throw new UsageError(`${flag} needs a value`);
+      return v;
+    };
+    switch (flag) {
+      case "--port": {
+        const port = Number(value());
+        if (!PREVIEW_PORTS.includes(port as (typeof PREVIEW_PORTS)[number]))
+          throw new UsageError(`--port must be one of the preview ports ${PREVIEW_PORTS.join(", ")}`);
+        options.port = port;
         break;
       }
       case "--webrtc-port": {
@@ -71,6 +105,9 @@ export function parseStartArgs(argv: string[]): StartOptions {
         options.candidateIp = ip;
         break;
       }
+      case "--no-nvenc":
+        options.nvenc = false;
+        break;
       default:
         throw new UsageError(`unknown option ${flag}`);
     }
@@ -91,102 +128,166 @@ export function isPrivateIpv4(ip: string): boolean {
   return a === 10 || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168);
 }
 
-export interface Go2rtcInputs {
-  socket: string;
+export interface MediaServerInputs {
   rtspPort: number;
+  whepPort: number;
   candidateIp: string;
   webrtcPort: number;
+  user: string;
+  pass: string;
+}
+
+// MediaMTX reads YAML, of which JSON is a subset. Its API and every hook are off, so it never
+// starts a process; RTSP and WHEP stay on loopback behind a per-run password, and ICE answers
+// only on the container address with no STUN or TURN servers.
+export function mediaServerConfig(i: MediaServerInputs): string {
+  const config = {
+    logLevel: "info",
+    logDestinations: ["stdout"],
+    api: false,
+    metrics: false,
+    pprof: false,
+    playback: false,
+    rtmp: false,
+    hls: false,
+    srt: false,
+    rtsp: true,
+    rtspTransports: ["tcp"],
+    rtspEncryption: "no",
+    rtspAddress: `127.0.0.1:${i.rtspPort}`,
+    rtspAuthMethods: ["basic"],
+    webrtc: true,
+    webrtcAddress: `127.0.0.1:${i.whepPort}`,
+    webrtcEncryption: false,
+    webrtcAllowOrigins: [],
+    webrtcLocalUDPAddress: `${i.candidateIp}:${i.webrtcPort}`,
+    webrtcLocalTCPAddress: `${i.candidateIp}:${i.webrtcPort}`,
+    webrtcIPsFromInterfaces: false,
+    webrtcIPsFromInterfacesList: [],
+    webrtcAdditionalHosts: [i.candidateIp],
+    webrtcICEServers2: [],
+    authMethod: "internal",
+    authInternalUsers: [
+      {
+        user: i.user,
+        pass: i.pass,
+        ips: ["127.0.0.1/32"],
+        permissions: [
+          { action: "publish", path: STREAM },
+          { action: "read", path: STREAM },
+        ],
+      },
+    ],
+    pathDefaults: { source: "publisher", overridePublisher: true },
+    paths: { [STREAM]: {} },
+  };
+  return JSON.stringify(config, null, 2) + "\n";
+}
+
+export interface EncodeInputs {
+  encoder: Encoder;
   output: string;
   fps: number;
   audio: string | false;
-  wfRecorder: string;
-  ffmpeg: string;
+  rtspUrl: string;
 }
 
-export function videoCommand(i: Go2rtcInputs): string {
+// Constant frame rate, no B-frames and a keyframe every second, since WebRTC readers ask for
+// keyframes the publisher can't hear. NVENC takes the capture as BGRx and converts on the GPU.
+export function captureArgs(i: EncodeInputs): string[] {
+  const gop = String(i.fps);
+  const codec: Record<Encoder, string[]> = {
+    av1_nvenc: ["-x", "bgr0", "-p", "preset=p4", "-p", "tune=ull", "-p", "rc=cbr", "-p", "b=12M", "-p", "bufsize=800k"],
+    h264_nvenc: ["-x", "bgr0", "-p", "preset=p4", "-p", "tune=ull", "-p", "rc=cbr", "-p", "b=20M", "-p", "bufsize=1300k", "-p", "profile=high"],
+    libx264: ["-x", "yuv420p", "-p", "preset=ultrafast", "-p", "tune=zerolatency", "-p", "crf=21", "-p", "maxrate=12000k", "-p", "bufsize=3000k"],
+  };
+  const lowDelay = i.encoder === "libx264" ? ["-p", "bf=0"] : ["-p", "bf=0", "-p", "zerolatency=1", "-p", "delay=0"];
+  const audio =
+    i.audio === false
+      ? []
+      : [`--audio=${i.audio}`, "-C", "libopus", "-P", "application=lowdelay", "-P", "frame_duration=10", "-R", "48000"];
   return [
-    i.wfRecorder,
     "-y",
     "-o",
     i.output,
     "-D",
     "-r",
     String(i.fps),
-    "-x",
-    "yuv420p",
     "-c",
-    "libx264",
+    i.encoder,
+    ...codec[i.encoder],
     "-p",
-    "preset=ultrafast",
-    "-p",
-    "tune=zerolatency",
-    "-p",
-    `g=${Math.max(1, Math.round(i.fps / 2))}`,
-    "-p",
-    "crf=21",
-    "-p",
-    "maxrate=12000k",
-    "-p",
-    "bufsize=3000k",
+    `g=${gop}`,
+    ...lowDelay,
+    ...audio,
     "-m",
-    "mpegts",
+    "nut",
     "-f",
-    "/dev/stdout",
-  ].join(" ");
+    // Node's stdio is a socket, which open("/dev/stdout") refuses; FFmpeg's pipe protocol writes fd 1.
+    "pipe:1",
+  ];
 }
 
-export function audioCommand(i: Go2rtcInputs & { audio: string }): string {
+// wf-recorder can't open a network output, so ffmpeg copies its stream to MediaMTX unchanged.
+export function publishArgs(i: EncodeInputs): string[] {
   return [
-    i.ffmpeg,
     "-hide_banner",
     "-loglevel",
     "warning",
+    "-fflags",
+    "nobuffer",
+    "-flags",
+    "low_delay",
+    "-probesize",
+    "32768",
+    "-analyzeduration",
+    "0",
     "-f",
-    "pulse",
-    "-fragment_size",
-    "1920",
+    "nut",
     "-i",
-    i.audio,
-    "-ac",
-    "2",
-    "-ar",
-    "48000",
-    "-c:a",
-    "libopus",
-    "-application",
-    "lowdelay",
-    "-frame_duration",
-    "20",
-    "-b:a",
-    "128k",
+    "pipe:0",
+    "-c",
+    "copy",
+    "-strict",
+    "experimental",
     "-f",
     "rtsp",
-    "{output}",
-  ].join(" ");
+    "-rtsp_transport",
+    "tcp",
+    // Small enough that MediaMTX forwards each packet over WebRTC without splitting it again.
+    "-pkt_size",
+    "1200",
+    i.rtspUrl,
+  ];
 }
 
-// go2rtc reads YAML, of which JSON is a subset. Its HTTP API listens only on a private Unix socket,
-// SRTP is off, RTSP stays on loopback, and exec may only start the two recorders.
-export function go2rtcConfig(i: Go2rtcInputs): string {
-  const sources = [`exec:${videoCommand(i)}`];
-  if (i.audio !== false) sources.push(`exec:${audioCommand({ ...i, audio: i.audio })}`);
-  const config = {
-    app: { modules: ["api", "ws", "webrtc", "mp4", "exec", ...(i.audio === false ? [] : ["rtsp"])] },
-    log: { level: "info" },
-    api: { listen: "", unix_listen: i.socket, allow_paths: ["/api/ws", "/api/streams"] },
-    // Exec's {output} needs the RTSP server; video alone is piped.
-    rtsp: { listen: i.audio === false ? "" : `127.0.0.1:${i.rtspPort}` },
-    srtp: { listen: "" },
-    webrtc: {
-      listen: `${i.candidateIp}:${i.webrtcPort}`,
-      candidates: [`${i.candidateIp}:${i.webrtcPort}`],
-      ice_servers: [],
-      filters: { ips: [i.candidateIp], networks: ["udp4", "tcp4"] },
-    },
-    exec: { allow_paths: i.audio === false ? [i.wfRecorder] : [i.wfRecorder, i.ffmpeg] },
-    streams: { [STREAM]: sources },
-  };
-  return JSON.stringify(config, null, 2) + "\n";
+// Fragmented MP4 for viewers that can't reach the container address, one fragment per frame.
+export function remuxArgs(rtspUrl: string): string[] {
+  return [
+    "-hide_banner",
+    "-loglevel",
+    "warning",
+    "-fflags",
+    "nobuffer",
+    "-flags",
+    "low_delay",
+    "-rtsp_transport",
+    "tcp",
+    "-i",
+    rtspUrl,
+    "-c",
+    "copy",
+    "-f",
+    "mp4",
+    "-movflags",
+    "empty_moov+default_base_moof+frag_every_frame",
+    "pipe:1",
+  ];
+}
+
+export function mseMime(encoder: Encoder, audio: boolean): string {
+  const video = ENCODER_CODEC[encoder] === "av1" ? "av01.0.13M.08" : "avc1.640033";
+  return `video/mp4; codecs="${audio ? `${video},opus` : video}"`;
 }
 
 // Orca's Open game stream checks this before opening the owner URL, so another server on the port,

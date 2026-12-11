@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { admissionReason, ATTRIBUTION_UNAVAILABLE, decodeStopReason } from './admission.ts'
+import { admissionReason, ATTRIBUTION_UNAVAILABLE, decodeStopReason, ENCODE_SESSION_MIB, encodeYieldReason } from './admission.ts'
 import type { Allocations, Job } from './admission.ts'
 import { memorySize } from './arguments.ts'
 import { validateSnapshot } from './telemetry.ts'
@@ -96,6 +96,102 @@ test('decoders stop only for attribution and their budget', () => {
   assert.equal(reason(waiting, [waiting], 1000), ATTRIBUTION_UNAVAILABLE)
   assert.equal(reason(waiting, [waiting], 1000, {}), null)
   assert.match(decodeStopReason(decoder, { decoder: 2000 }) ?? '', /decode budget/)
+})
+
+function encoder(label: string, options: Partial<Job> = {}): Job {
+  return job(label, { vram_mib: ENCODE_SESSION_MIB, encode: true, origin: 'sandbox-a', created_ns: 9n, ...options })
+}
+
+test("a game stream's encoder runs beside a game, ahead of the queue the game holds up", () => {
+  const game = job('game', { mode: 'exclusive', vram_mib: null, game: true, state: 'running', created_ns: 1n })
+  const queued = job('model', { created_ns: 2n })
+  const encode = encoder('stream')
+  assert.equal(reason(encode, [game, queued, encode], 12000, { game: 10000 }), null)
+  assert.match(reason(queued, [game, queued, encode], 12000, { game: 10000 }) ?? '', /exclusive workload/)
+})
+
+test('an encoder never jumps an exclusive lease that is not a game, nor one beside a game', () => {
+  const holder = job('model', { mode: 'exclusive', vram_mib: null, state: 'running', created_ns: 1n })
+  const game = job('game', { mode: 'exclusive', vram_mib: null, game: true, state: 'running', created_ns: 2n })
+  const encode = encoder('stream')
+  assert.match(reason(encode, [holder, encode], 9000, { model: 8000 }) ?? '', /exclusive workload/)
+  assert.match(reason(encode, [holder, game, encode], 9000, { model: 8000 }) ?? '', /exclusive workload/)
+})
+
+test('without a game an encoder queues and is accounted like any shared lease', () => {
+  const queued = job('model', { created_ns: 1n })
+  const encode = encoder('stream')
+  assert.match(reason(encode, [queued, encode], 1000, {}) ?? '', /behind model/)
+  assert.equal(reason(encode, [encode], 1000, {}), null)
+  const big = job('big', { vram_mib: 28 * 1024, state: 'running' })
+  assert.match(reason(encode, [big, encode], 1000, {}) ?? '', /insufficient/)
+})
+
+test('beside a game an encoder still needs the VRAM it reserves', () => {
+  const game = job('game', { mode: 'exclusive', vram_mib: null, game: true, state: 'running' })
+  const encode = encoder('stream')
+  assert.match(reason(encode, [game, encode], 28 * 1024, { game: 28 * 1024 }) ?? '', /insufficient/)
+})
+
+test('one encoder per sandbox and two in all, and none without attribution', () => {
+  const game = job('game', { mode: 'exclusive', vram_mib: null, game: true, state: 'running' })
+  const held = encoder('held', { state: 'running' })
+  const again = encoder('again')
+  assert.match(reason(again, [game, held, again], 2000, {}) ?? '', /sandbox-a already holds/)
+  const other = encoder('other', { origin: 'sandbox-b', state: 'running' })
+  const third = encoder('third', { origin: 'sandbox-c' })
+  assert.match(reason(third, [game, held, other, third], 3000, {}) ?? '', /2 game stream encoders/)
+  assert.equal(reason(third, [game, other, third], 3000, {}), null)
+  assert.equal(reason(third, [game, other, third], 3000, null), ATTRIBUTION_UNAVAILABLE)
+})
+
+test('a waiting encoder does not hold up the queue behind it', () => {
+  const encode = encoder('stream', { created_ns: 1n })
+  const later = job('later', { created_ns: 2n })
+  assert.equal(reason(later, [encode, later], 1000, {}), null)
+})
+
+test('encoders stop over their budget', () => {
+  const encode = encoder('stream', { state: 'running' })
+  assert.equal(decodeStopReason(encode, { stream: 600 }), null)
+  assert.match(decodeStopReason(encode, { stream: 1500 }) ?? '', /encode budget/)
+})
+
+function yields(encode: Job, jobs: Job[], used: number, allocations: Allocations): string | null {
+  return encodeYieldReason(encode, jobs, [32768, used], { headroom: 4096, allocations })
+}
+
+test('an encoder outliving its game gives way to the exclusive request it alone holds up', () => {
+  const game = job('game', { mode: 'exclusive', vram_mib: null, game: true, state: 'running', created_ns: 1n })
+  const exclusive = job('model', { mode: 'exclusive', vram_mib: null, created_ns: 2n })
+  const encode = encoder('stream', { state: 'running' })
+  assert.equal(yields(encode, [game, exclusive, encode], 12000, { game: 10000, stream: 540 }), null)
+  assert.match(yields(encode, [exclusive, encode], 2500, { stream: 540 }) ?? '', /model is waiting/)
+  assert.equal(yields(encode, [encode], 2500, { stream: 540 }), null)
+})
+
+test('an encoder keeps its lease when the queue waits on something else', () => {
+  const exclusive = job('model', { mode: 'exclusive', vram_mib: null, created_ns: 2n })
+  const shared = job('other', { state: 'running', vram_mib: 2048, created_ns: 1n })
+  const encode = encoder('stream', { state: 'running' })
+  assert.equal(yields(encode, [shared, exclusive, encode], 3000, { other: 1500, stream: 540 }), null)
+  const fits = job('small', { vram_mib: 2048, created_ns: 2n })
+  assert.equal(yields(encode, [fits, encode], 2500, { stream: 540 }), null)
+})
+
+test('an encoder gives way to a shared request its memory keeps out', () => {
+  const big = job('big', { vram_mib: 27 * 1024 + 512, created_ns: 2n })
+  const encode = encoder('stream', { state: 'running' })
+  assert.match(reason(big, [big, encode], 1000, { stream: 540 }) ?? '', /insufficient/)
+  assert.match(yields(encode, [big, encode], 1000, { stream: 540 }) ?? '', /big is waiting/)
+})
+
+test('after giving way an encoder waits behind the request it let through', () => {
+  const exclusive = job('model', { mode: 'exclusive', vram_mib: null, created_ns: 2n })
+  const again = encoder('stream again', { created_ns: 3n })
+  assert.match(reason(again, [exclusive, again], 2000, {}) ?? '', /behind model/)
+  const running = job('model', { mode: 'exclusive', vram_mib: null, created_ns: 2n, state: 'running' })
+  assert.match(reason(again, [running, again], 9000, { model: 7000 }) ?? '', /exclusive workload/)
 })
 
 test('parses memory units', () => {

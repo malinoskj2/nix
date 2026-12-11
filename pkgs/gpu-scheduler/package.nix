@@ -1,6 +1,7 @@
 {
   lib,
   esbuild,
+  game-stream,
   nodejs-slim_24,
   runCommand,
   stdenv,
@@ -46,6 +47,10 @@ let
           export GPU_DECODE_INHERITED_FDS
         fi
       ''}
+      ${lib.optionalString (action == "encode") ''
+        unset NODE_OPTIONS LD_PRELOAD LD_LIBRARY_PATH
+        export GPU_ENCODE_PROGRAM=${lib.getExe game-stream}
+      ''}
       exec ${lib.getExe nodejs-slim_24} ${runtime}/main.mjs ${action} "$@"
     '';
 in
@@ -58,6 +63,7 @@ lib.fix (
       (command "gpu-game" "game")
       (command "gpu-status" "status")
       (command "gpu-decode" "decode")
+      (command "gpu-encode" "encode")
       (command "gpu-scheduler-telemetry" "serve-telemetry")
     ];
     passthru.linux = "${runtime}/linux.node";

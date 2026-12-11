@@ -202,6 +202,15 @@ Treat a bump as a hardware change and test it on the device.
   The `cuda` dev shell in [`flake/devshell.nix`](../flake/devshell.nix) takes the
   `cudaPackages` matching the CUDA version `nvidia-smi` reports for the driver;
   move it with the driver, then compile and run a small kernel in it.
+- **nvidia-vaapi-driver on `home`.** [`hosts/home/nvidia.nix`](../hosts/home/nvidia.nix)
+  builds 0.0.19, newer than the release's, for Chromium's decode on the direct
+  backend and AV1 streams that change resolution. Drop the override once the
+  release reaches it. Orca's wrapper (`nvidiaVideoDecode` in
+  [`pkgs/orca-ade/`](../pkgs/orca-ade)) adds upstream's Chrome features and
+  `NVD_SINGLE_BUFFER=1`, which stays out of the session because it misleads
+  per-plane importers such as mpv. After a driver or Electron update, open a
+  game stream in Orca and check its stats line says `GPU decode` and
+  `nvidia-smi` lists Orca's GPU process; Firefox's decode is unaffected.
 - **claude-code.** The `unstable` overlay in
   [`overlays/default.nix`](../overlays/default.nix) builds `nixpkgs-unstable`'s
   claude-code with the release's `alsa-lib`: the wrapper puts it on
@@ -453,8 +462,9 @@ Treat a bump as a hardware change and test it on the device.
   a chat's provider pid beside `noteAgentProcessChat`, so follow that call if
   upstream moves it, and check that the icon and **Open display** still appear
   for a sandboxed terminal and a sandboxed Native Chat after
-  `sandbox-display up`, and that **Open game stream** opens a running
-  `game-stream` and reads **Game stream not running** after `game-stream stop`.
+  `sandbox-display up`, that **Open game stream** opens the sandbox's
+  stream page, and opens it with the new key after `game-stream stop`, and
+  that a sandbox without a display offers **Open game stream** alone.
   It goes last but one, since it edits files earlier patches add.
   Rebase
   [`antigravity-sandbox-chat.patch`](../pkgs/orca-ade/antigravity-sandbox-chat.patch)

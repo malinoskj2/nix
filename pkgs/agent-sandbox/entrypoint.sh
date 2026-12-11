@@ -75,6 +75,13 @@ done
 wireplumber --profile sandbox >"$log_dir/wireplumber.log" 2>&1 &
 pipewire-pulse >"$log_dir/pipewire-pulse.log" 2>&1 &
 
+# The game stream page answers on 8084 from the start; the display, capture and encoder start
+# only when a page with the key opens it.
+if [[ " ${AGENT_PREVIEW_PORTS:-} " == *" 8084 "* ]]; then
+  install -d -m 700 "$XDG_RUNTIME_DIR/game-stream"
+  game-stream listen >>"$XDG_RUNTIME_DIR/game-stream/game-stream.log" 2>&1 &
+fi
+
 # Answer each preview port's host URL here too, so one link works in the sandbox and on the host.
 for preview_port in ${AGENT_PREVIEW_PORTS:-}; do
   preview_url_var=AGENT_PREVIEW_URL_$preview_port
