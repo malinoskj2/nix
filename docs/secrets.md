@@ -153,7 +153,7 @@ The secrets are locked whenever the unwrapped host key isn't in memory:
 - **At boot** nothing is deployed. Every consumer, host or broker, stays
   stopped, and switches still succeed.
 - **At login** on the Tohru greeter (greetd) or a text console (`login`),
-  unlocking takes two PAM steps. While you authenticate, a hook reads the
+  unlocking takes two PAM steps, both in `login`'s stack, which greetd runs. While you authenticate, a hook reads the
   password you typed and unwraps the key into a staging directory under
   `/run/secrets-key` that only root can read. Only when PAM has accepted the
   login, password and account checks both, and opens the session does a

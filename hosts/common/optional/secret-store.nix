@@ -202,11 +202,8 @@ in
       };
       pamServices = lib.mkOption {
         type = lib.types.listOf lib.types.str;
-        default = [
-          "greetd"
-          "login"
-        ];
-        description = "Login services whose password unlocks the key. Screen lockers, sudo and SSH stay out.";
+        default = [ "login" ];
+        description = "Login services whose password unlocks the key. greetd runs login's stack, so it is covered. Screen lockers, sudo and SSH stay out.";
       };
     };
     appEnv.owner = lib.mkOption {
