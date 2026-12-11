@@ -6,7 +6,7 @@ import { join } from 'node:path'
 import { Interrupted } from './arguments.ts'
 import type { interactiveArguments, Selection } from './arguments.ts'
 import { stagedModel } from './model-tiers.ts'
-import { BONSAI, BONSAI_LONG, DENSE_LONG, MOE_DEFAULT, MOE_PROFILES, QWEN4_LONG, QWEN4_TITLE, preparedBasaltPack, qwen4Basalt, modelEntry, resolveModel, serverBinary, serverCommand, strataPack } from './models.ts'
+import { BONSAI, BONSAI_LONG, QWEN4_LONG, QWEN4_TITLE, UNCENSORED_LONG, UNCENSORED_TITLE, preparedBasaltPack, qwen4Basalt, modelEntry, resolveModel, serverBinary, serverCommand } from './models.ts'
 import { checkedOpenCode, configuration, opencodeEnvironment } from './open-code.ts'
 import type { ListedModel } from './open-code.ts'
 import { guarded, requireCommands, send, start, stop, waitFor } from './processes.ts'
@@ -15,7 +15,6 @@ import { BoundedLog, sessionLog } from './session-log.ts'
 import type { Settings } from './settings.ts'
 import { supervised } from './supervisor.ts'
 import { freePort, startSwap, stopSwap, swapConfig, swapModel } from './swap.ts'
-import type { Selector } from './swap.ts'
 
 const LOAD_TIMEOUT = 24 * 60 * 60
 const ANY_PROFILE = 'qwen'
@@ -32,12 +31,10 @@ export interface Entry {
   model: string
   title: string
   bonsai: boolean
-  moe: boolean
 }
 
 export interface Plan {
   entries: Record<string, Entry>
-  selectors?: Record<string, Selector> | undefined
   idleMinutes: number
   logName: string
   announce?: string
@@ -51,7 +48,6 @@ export interface Plan {
 interface ProfileSelection {
   name: string
   profiles: Record<string, Profile>
-  selectors?: Record<string, Selector>
 }
 
 function denseProfiles(selection: Selection, pack: string | undefined): ProfileSelection {
@@ -59,35 +55,10 @@ function denseProfiles(selection: Selection, pack: string | undefined): ProfileS
   const name = bonsai ? BONSAI[0] : ANY_PROFILE
   const regular = selection.variant === 'regular'
   const profiles: Record<string, Profile> = { [name]: {
-    ...(pack !== undefined ? qwen4Basalt(pack) : bonsai ? BONSAI_LONG : regular ? QWEN4_LONG : DENSE_LONG),
-    title: bonsai ? 'Ternary Bonsai 2.5 27B, 256k' : regular ? QWEN4_TITLE : 'Local Qwen',
+    ...(pack !== undefined ? qwen4Basalt(pack) : bonsai ? BONSAI_LONG : regular ? QWEN4_LONG : UNCENSORED_LONG),
+    title: bonsai ? 'Ternary Bonsai 2.5 27B, 256k' : regular ? QWEN4_TITLE : UNCENSORED_TITLE,
   } }
   return { name, profiles }
-}
-
-async function moeProfiles(config: Settings, model: string): Promise<ProfileSelection> {
-  const pack = await strataPack(config, model)
-  const profiles: Record<string, Profile> = Object.fromEntries(Object.entries(MOE_PROFILES).map(([name, profile]) =>
-    [name, {
-      title: profile.title,
-      context: profile.context,
-      output: 4096,
-      backend: { mode: 'moe', profile, pack, env: config.env, name: `strata-${name}` },
-    } satisfies Profile]))
-  const selectors: Record<string, Selector> = { [ANY_PROFILE]: {
-    strategy: 'warm', targets: [MOE_DEFAULT, ...Object.keys(profiles).filter(name => name !== MOE_DEFAULT)],
-    name: 'Flash-Next, loaded profile',
-  } }
-  return { name: MOE_DEFAULT, profiles, selectors }
-}
-
-function listedModels(profiles: Record<string, Profile>, selectors?: Record<string, Selector>): Record<string, ListedModel> {
-  const any = selectors?.[ANY_PROFILE]
-  if (!any) return profiles
-  const models = Object.values(profiles)
-  return { ...profiles, [ANY_PROFILE]: {
-    title: any.name, context: Math.min(...models.map(model => model.context)), output: Math.min(...models.map(model => model.output)),
-  } }
 }
 
 async function swapModels(entries: Record<string, Entry>, options: {
@@ -95,24 +66,22 @@ async function swapModels(entries: Record<string, Entry>, options: {
 }) {
   const { key, directory, idleMinutes, config } = options
   const swaps: Record<string, ReturnType<typeof swapModel>> = {}
-  for (const [alias, { profile, model, title, bonsai, moe }] of Object.entries(entries)) {
+  for (const [alias, { profile, model, title, bonsai }] of Object.entries(entries)) {
     const port = await freePort()
     const command = await serverCommand({ model, port, key, context: profile.context, directory, alias }, profile.backend, config.env)
     const server: Command = bonsai ?
       [...command, '--temp', '1.0', '--top-p', '0.95', '--top-k', '20', '--min-p', '0'] : command
-    const paths = (profile.backend.mode === 'moe' || profile.backend.mode === 'basalt') ? { model, pack: profile.backend.pack } : { model }
-    const staged = guarded(stagedModel(config, paths, supervised(config.stopSeconds, guarded(server))), { lock: moe })
+    const paths = profile.backend.mode === 'basalt' ? { model, pack: profile.backend.pack } : { model }
+    const staged = guarded(stagedModel(config, paths, supervised(config.stopSeconds, guarded(server))))
     swaps[alias] = swapModel(staged, { port, title, ttl: Math.ceil(idleMinutes * 60), unloadSeconds: config.unloadSeconds })
   }
   return swaps
 }
 
 function interactiveEntries(picked: ProfileSelection, model: string, selection: Selection): Record<string, Entry> {
-  const label = selection.variant === 'bonsai' ? 'Ternary Bonsai 2.5 27B OpenCode' :
-    `Qwen OpenCode (${selection.variant}${selection.mode === 'moe' ? ', moe' : ''})`
+  const label = selection.variant === 'bonsai' ? 'Ternary Bonsai 2.5 27B OpenCode' : `Qwen OpenCode (${selection.variant})`
   return Object.fromEntries(Object.entries(picked.profiles).map(([alias, profile]) => [alias, {
-    profile, model, bonsai: selection.variant === 'bonsai', moe: selection.mode === 'moe',
-    title: selection.mode === 'moe' ? `${label}, ${profile.title}` : label,
+    profile, model, bonsai: selection.variant === 'bonsai', title: label,
   }]))
 }
 
@@ -123,22 +92,19 @@ export async function runInteractive(config: Settings, args: Arguments): Promise
   const [alias, filename] = modelEntry(selection)
   const model = pack === undefined ? resolveModel(config, [alias, filename]) : ''
   const major = checkedOpenCode(config.env)
-  const picked = selection.mode === 'moe' ? await moeProfiles(config, model) : denseProfiles(selection, pack)
-  const { selectors } = picked
-  const suffix = selection.mode === 'moe' ? '-moe' : ''
+  const picked = denseProfiles(selection, pack)
   return serveOpenCode(config, {
     entries: interactiveEntries(picked, model, selection),
-    selectors,
     idleMinutes,
-    logName: `qwen-opencode-${selection.variant}${suffix}`,
+    logName: `qwen-opencode-${selection.variant}`,
     announce: `qwen-opencode: ${alias}`,
     harness: ['--standalone', ...args.forward],
-    configure: port => configuration(port, major, listedModels(picked.profiles, selectors), picked.name),
+    configure: port => configuration(port, major, picked.profiles, picked.name),
   })
 }
 
 export async function serveOpenCode(config: Settings, plan: Plan): Promise<number> {
-  const { idleMinutes, selectors } = plan
+  const { idleMinutes } = plan
   const controller = new AbortController()
   let harness: Workload | undefined
   const interrupted = (signal: NodeJS.Signals) => {
@@ -168,7 +134,7 @@ export async function serveOpenCode(config: Settings, plan: Plan): Promise<numbe
     const models = await swapModels(plan.entries, { key, directory, idleMinutes, config })
     const port = await freePort()
     const { signal } = controller
-    swap = await startSwap(swapConfig(models, { key, loadTimeout: LOAD_TIMEOUT, loadingState: true, selectors }),
+    swap = await startSwap(swapConfig(models, { key, loadTimeout: LOAD_TIMEOUT, loadingState: true }),
       { directory, port, signal, settings: config, follow: log.follow.bind(log) })
     const env = {
       ...await opencodeEnvironment(plan.configure(port), { directory, key, env: config.env }, { file: plan.ownConfigFile ?? true }),

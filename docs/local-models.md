@@ -44,8 +44,8 @@ Limits use decimal GB. The cache keeps 10 GB free on each local filesystem
 after staging a copy. A composite alias counts the full size of its files
 and nested views. DeepSeek V4.1 Flash IQ2_XS loads directly from media
 on every launch. Its catalog policy excludes it from both host caches,
-including manual placement. Flash-Next weights
-and generated Strata packs are eligible for the scratch SSD only.
+including manual placement. Generated Strata packs are eligible for the
+scratch SSD only.
 
 Use `local-models run ALIAS -- COMMAND` for host and sandbox loads. It chooses the fastest
 available copy and holds a lease until the command exits. Name the same aliases
@@ -340,7 +340,6 @@ the Nix store or model storage. Accept access to:
 - [LTX-2.5](https://huggingface.co/Lightricks/LTX-2.5)
 - [Pixel upscaler LoRA](https://huggingface.co/Lightricks/LTX-2.5-22b-IC-LoRA-Pixel-Spatial-Upscaler)
 - [SAM 3.1](https://huggingface.co/facebook/sam3.1)
-- [Qwen3.8-27B Uncensored GGUF](https://huggingface.co/orcarouter/Qwen3.8-27B-Uncensored-GGUF)
 - [DeepSeek V4.1 Flash abliterated GGUF](https://huggingface.co/orcarouter/DeepSeek-V4.1-Flash-1017-abliterated-GGUF)
 
 The user unit uses `LoadCredential` with a non-secret `SetCredential=hf-token:unconfigured` fallback. This
@@ -366,7 +365,7 @@ catalog, `readiness.json` and the Nix repository's catalog, and changes
 nothing. It works on the host and in sandboxes.
 
 ```sh
-local-models preflight hy-world-2.0 Qwen/Qwen-Image-Edit-2509 VGG16_Weights.IMAGENET1K_V1
+local-models preflight hy-world-2.0 Qwen/Qwen-Image-2.1 VGG16_Weights.IMAGENET1K_V1
 local-models preflight --scan tools --scan .tmp/hyworld-upstream
 local-models preflight --json --scan . > .tmp/preflight.json
 ```
@@ -376,7 +375,7 @@ It accepts these references, in any mix:
 | Reference | Example |
 | --- | --- |
 | Alias | `sam3-transformers` |
-| Hub repository, with an optional `@revision` and path | `Qwen/Qwen-Image-Edit-2509`, `tencent/HY-World-2.0/HY-WorldMirror-2.0`, `org/repo@<commit>/config.json` |
+| Hub repository, with an optional `@revision` and path | `Qwen/Qwen-Image-2.1`, `tencent/HY-World-2.0/HY-WorldMirror-2.0`, `org/repo@<commit>/config.json` |
 | Hub URL | `https://huggingface.co/org/repo/resolve/main/model.safetensors` |
 | Other URL | `https://download.pytorch.org/models/vgg16-397923af.pth` |
 | torchvision weights | `VGG16_Weights.IMAGENET1K_V1`, `torchvision:vgg16.IMAGENET1K_V1` |
@@ -468,10 +467,10 @@ outside sandbox mounts.
 | Transcription | `media-transcribe` loads `$MODEL_ROOT/by-name/whisper-large-v3-turbo` with `local_files_only=True` by default. It is dropbox-dash's (formerly mobiuslabsgmbh) CTranslate2 conversion, which faster-whisper's `large-v3-turbo` name resolves to. While the alias isn't ready, the command says so and falls back to downloading into `~/.cache/faster-whisper`. |
 | Voice service | Run `voice-compose-local COMPOSE_FILE` with any existing GPU reservation and Compose `up` options. It mounts the leased `voices` view read-only and holds its lease for the attached session. |
 | ComfyUI | Put `comfyui-local` before your usual foreground ComfyUI command. It leases H3, the LTX upscaler, and the voice adapter and supplies a config using the selected paths. |
-| Qwen 4 35B-A3B | `by-name/qwen4-35b-a3b/` contains both Unsloth UD-Q4_K_XL GGUF shards and `mmproj-BF16.gguf`. It replaces `qwen3.8-27b` as the default for `qwen-prompt` and `qwen-opencode`. On `home`, plain `opencode` lists the ready model as **Local · Qwen 4 35B-A3B** beside Venice. Run `qwen-prompt` once on the host to prepare the 42.3 GiB Basalt pack from the pinned `qwen4-35b-a3b-fp8` checkpoint. Qwen uses the prepared pack with FP16 KV and a 256k context. While the pack is unavailable, or with `--llama`, the dedicated launchers use llama.cpp 1.1.1 with Q4_0 KV and MTP. The second shard holds the n-gram table, which llama.cpp memory-maps and reads on demand without moving it to the GPU. [Pinned Unsloth release](https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF/tree/85a51187d937d87d799be9a10fa30732ee31432c) · [Interactive Qwen in OpenCode](gpu-scheduler.md#interactive-qwen-in-opencode) |
+| Qwen 4 35B-A3B | `by-name/qwen4-35b-a3b/` contains both Unsloth UD-Q4_K_XL GGUF shards and `mmproj-BF16.gguf`. It is the default for `qwen-prompt` and `qwen-opencode`, and the vision model for HY-World 2.0's WorldNav and trajectory captions: serve it with llama-server and `--mmproj mmproj-BF16.gguf`, since images need the projector. On `home`, plain `opencode` lists the ready model as **Local · Qwen 4 35B-A3B** beside Venice. Run `qwen-prompt` once on the host to prepare the 42.3 GiB Basalt pack from the pinned `qwen4-35b-a3b-fp8` checkpoint. Qwen uses the prepared pack with FP16 KV and a 256k context. While the pack is unavailable, or with `--llama`, the dedicated launchers use llama.cpp 1.1.1 with Q4_0 KV and MTP. The second shard holds the n-gram table, which llama.cpp memory-maps and reads on demand without moving it to the GPU. [Pinned Unsloth release](https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF/tree/85a51187d937d87d799be9a10fa30732ee31432c) · [Interactive Qwen in OpenCode](gpu-scheduler.md#interactive-qwen-in-opencode) |
 | Ternary Bonsai 2.5 27B | `by-name/ternary-bonsai-2.5-27b/Ternary-Bonsai-2.5-27B-Q2_0.gguf`. Launch `qwen-opencode --bonsai` for the 256k text profile (Q8_0 KV cache). The public Apache 2.0 release uses stock llama.cpp b11556 or newer for Q2_0. The separate PTQ1_0 and PQ2_0 packings use Prism ML's fork. [Prism ML release](https://huggingface.co/prism-ml/Ternary-Bonsai-2.5-27B-GGUF) |
-| Qwen3.8 uncensored | `by-name/qwen3.8-27b-uncensored/Qwen3.8-27B-Uncensored-Q5_K_M.gguf`. Use `qwen-opencode --uncensored` for the 256k text profile. The alias also includes `mmproj-Qwen3.8-27B-Uncensored-f16.gguf` for vision. Host sync requires gated Hub access. |
-| Qwen3.8-Flash-Next Uncensored (Strata) | Use `qwen-opencode --uncensored --moe` or `qwen-prompt --model uncensored --moe`. The catalog pins SC117's IQ3_XXS checkpoint and MTP draft pack, and uses the byte-identical 28.8 GB n-gram shard from ISTA-DASLab. |
+| Qwen 4 35B-A3B Uncensored | `by-name/qwen4-35b-a3b-uncensored/Qwen4-35B-A3B-Uncensored-NVFP4.basalt`, a published Basalt 0.7 pack with its vision tower. `qwen-opencode --uncensored` and `qwen-prompt --model uncensored` serve it privately with Basalt 0.7.2 at 256k (int8 KV, per-layer embeddings streamed from the SSD). The `local-basalt` provider serves the same pack through the shared listener ([Basalt A3B](basalt-a3b.md)). |
+| Qwen-Image 2.1 | `by-name/qwen-image` is Qwen/Qwen-Image-2.1 for generation and editing, loaded with Diffusers `QwenImage21Pipeline`; img2video composes and cuts layers with it. `by-name/qwen-image-2.1-turbo` is the official 8-step distillation, with its own weights and a saved sigma schedule that needs Diffusers with pipeline-configured sigmas. Both are under the Qwen Research License (non-commercial). |
 | SAM 3.1 | The sandbox provides `sam3-python` with Meta’s pinned implementation and bundled BPE. Pass `$SAM/sam3.1_multiplex.pt` explicitly. |
 | BiRefNet | Snapshot includes pinned custom code/configuration. Review that code in a separate runtime; verify offline loading does not fetch a pretrained backbone. No automatic requirements installation. |
 | SkinTokens / UniRig / Diff3F | Catalog files are available through aliases; configure upstream local paths and validate separate Python/CUDA/Blender environments. SkinTokens preserves `models/Qwen3-0.6B/`; UniRig includes OPT-350m configuration only, with `llm.pretrained_model_name_or_path` pointing at its `opt-350m/` view. Diff3F remains unresolved until DINOv2's published artifact is verified. |

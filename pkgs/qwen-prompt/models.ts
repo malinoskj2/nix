@@ -1,13 +1,13 @@
 import { createHash } from 'node:crypto'
 import { execFileSync } from 'node:child_process'
-import { readFileSync, realpathSync, statSync } from 'node:fs'
+import { readFileSync, statSync } from 'node:fs'
 import { mkdir, mkdtemp, readdir, rename, rm, writeFile } from 'node:fs/promises'
 import { basename, dirname, join } from 'node:path'
 import { isDeepStrictEqual } from 'node:util'
 
 import type { Selection } from './arguments.ts'
 import { deepseekCommand } from './deepseek.ts'
-import { hasCode, lockFile, start, stop, waitFor, which } from './processes.ts'
+import { hasCode, lockFile, start, stop, waitFor } from './processes.ts'
 import type { Command } from './processes.ts'
 import type { Settings } from './settings.ts'
 
@@ -15,15 +15,11 @@ export const QWEN4 = ['qwen4-35b-a3b', 'Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.
 export const QWEN4_TITLE = 'Qwen 4 35B-A3B'
 export const QWEN4_MMPROJ = 'mmproj-BF16.gguf'
 export const QWEN4_CHECKPOINT = ['qwen4-35b-a3b-fp8', 'config.json'] as const
-export const UNCENSORED = ['qwen3.8-27b-uncensored', 'Qwen3.8-27B-Uncensored-Q5_K_M.gguf'] as const
-
-const MOE = ['qwen3.8-flash-next-uncensored', 'Qwen3.8-Flash-Next-GSQ-RCO-abliterated-IQ3_XXS-00001-of-00002.gguf'] as const
+export const UNCENSORED = ['qwen4-35b-a3b-uncensored', 'Qwen4-35B-A3B-Uncensored-NVFP4.basalt'] as const
+export const UNCENSORED_TITLE = 'Qwen 4 35B-A3B Uncensored'
 
 export const BONSAI = ['ternary-bonsai-2.5-27b', 'Ternary-Bonsai-2.5-27B-Q2_0.gguf'] as const
 
-// The 16 attention layers need 16 GiB of f16 KV at the native context size.
-// Q4_0 fits alongside the Q5_K_M weights. Bonsai's smaller weights allow Q8_0.
-export const DENSE_LONG = { context: 262144, output: 4096, backend: { mode: 'dense', kv: 'q4_0' } } as const
 export const BONSAI_LONG = { context: 262144, output: 16384, backend: { mode: 'dense', kv: 'q8_0' } } as const
 // Long-prompt tests peaked at 25,756 MiB for Basalt FP16 and 26,256 MiB for the llama.cpp profile.
 export const QWEN4_LONG = {
@@ -31,30 +27,20 @@ export const QWEN4_LONG = {
   backend: { mode: 'qwen4' },
 } as const
 
+// The uncensored pack is a published Basalt 0.7 pack, served with basalt-a3b's engine settings.
+export const UNCENSORED_LONG = { ...QWEN4_LONG, backend: { mode: 'basalt-model' } } as const
+
 export function qwen4Basalt(pack: string): Omit<typeof QWEN4_LONG, 'backend'> & { backend: { mode: 'basalt'; pack: string } } {
   return { ...QWEN4_LONG, backend: { mode: 'basalt', pack } } as const
 }
 
-// Strata sizes resident RAM from the host, so budget it explicitly for each
-// offload profile.
-export const MOE_PROFILES = {
-  'flash-next-20g': { title: 'Flash-Next 20G, 256k', context: 262144, experts: 5200, ram: 32, conversations: 4 },
-  'flash-next-16g': { title: 'Flash-Next 16G, 256k', context: 262144, experts: 2800, ram: 36, conversations: 1 },
-  'flash-next-12g': { title: 'Flash-Next 12G, 128k', context: 131072, experts: 1650, ram: 36, conversations: 1 },
-  'flash-next-8g': { title: 'Flash-Next 8G, 64k', context: 65536, experts: 160, ram: 34, conversations: 1 },
-} as const
-export const MOE_DEFAULT = 'flash-next-20g'
-
-type MoeProfile = typeof MOE_PROFILES[keyof typeof MOE_PROFILES]
-
 export function modelEntry(selection: Selection): readonly [string, string] {
-  if (selection.mode === 'moe') return MOE
   if (selection.variant === 'bonsai') return BONSAI
   return selection.variant === 'regular' ? QWEN4 : UNCENSORED
 }
 
 export function serverBinary(selection: Selection, basalt = false): string {
-  if (selection.mode === 'moe') return 'strata-server'
+  if (selection.variant === 'uncensored') return 'basalt-server'
   return basalt && selection.variant === 'regular' ? 'basalt-server' : 'llama-server'
 }
 
@@ -118,22 +104,12 @@ function probe(config: Settings, args: readonly string[]): string {
   }).trimEnd()
 }
 
-function build(command: string, env: NodeJS.ProcessEnv) {
-  const executable = which(command, env) ?? command
-  const path = statSync(executable, { throwIfNoEntry: false }) ? realpathSync(executable) : join(process.cwd(), executable)
-  return { executable, root: dirname(dirname(path)) }
-}
-
-function strataBuild(env: NodeJS.ProcessEnv) {
-  return build('strata', env)
-}
-
 function digests(config: Settings, alias: string) {
   return files(entries(join(config.models, 'catalog.json'))[alias])
 }
 
 interface PackKind {
-  readonly engine: 'strata' | 'basalt'
+  readonly engine: 'basalt'
   readonly title: string
   readonly alias: string
   readonly legacy: string
@@ -142,22 +118,6 @@ interface PackKind {
   readonly json: readonly string[]
   readonly size: string
   readonly populate: (config: Settings, path: string, signal?: AbortSignal) => Promise<void>
-}
-
-function strataKind(config: Settings, model: string): PackKind {
-  const stem = basename(model).split('-00001-of-')[0]
-  const shards = Object.fromEntries(digests(config, basename(dirname(model)))
-    .filter(file => file.target.startsWith(`${stem}-`) && /^\d{5}-of-\d{5}\.gguf$/u.test(file.target.slice((stem ?? '').length + 1)))
-    .map(file => [file.target, file.digest]))
-  return {
-    engine: 'strata', title: 'Strata', alias: basename(dirname(model)), legacy: join(config.cache, basename(model)),
-    source: { shards, strata: basename(strataBuild(config.env).root) },
-    contents: ['native_experts.txt', 'experts.bin'], json: ['tokenizer/vocab.json', 'tokenizer/tokenizer.json'], size: '43 GB',
-    populate: async (settings, path, signal) => {
-      const code = await packCommand(settings, ['strata-pack', '--gguf', model, '--out', path, '--experts-bin'], signal)
-      if (code !== 0) throw new Error(`strata-pack exited with code ${String(code)}`)
-    },
-  }
 }
 
 export const BASALT_PACK = 'model.basalt'
@@ -299,13 +259,10 @@ async function buildPack(config: Settings, options: PackBuild): Promise<void> {
   }
 }
 
-function prepared(config: Settings, kind: PackKind, shared?: string): string | undefined {
+function prepared(config: Settings, kind: PackKind): string | undefined {
   const paths = packDestination(config, kind)
   if (paths.media !== undefined) return existingPack(config, paths, kind) ? paths.final : undefined
-  if (packComplete(paths.legacy, kind)) return paths.legacy
-  if (shared === undefined || shared === '') return undefined
-  const pack = join(shared, basename(paths.legacy))
-  return packComplete(pack, kind) ? pack : undefined
+  return packComplete(paths.legacy, kind) ? paths.legacy : undefined
 }
 
 async function preparePack(config: Settings, kind: PackKind, signal?: AbortSignal): Promise<string> {
@@ -326,14 +283,6 @@ async function preparePack(config: Settings, kind: PackKind, signal?: AbortSigna
   } finally {
     await lock.close()
   }
-}
-
-export function preparedPack(config: Settings, model: string): string | undefined {
-  return prepared(config, strataKind(config, model), config.env['QWEN_SHARED_STRATA_PACKS'])
-}
-
-export async function strataPack(config: Settings, model: string, signal?: AbortSignal): Promise<string> {
-  return preparePack(config, strataKind(config, model), signal)
 }
 
 export class BasaltUnavailable extends Error {}
@@ -395,7 +344,7 @@ interface Server {
 type Backend = { mode: 'dense'; kv?: 'q4_0' | 'q8_0' }
   | { mode: 'qwen4' }
   | { mode: 'basalt'; pack: string }
-  | { mode: 'moe'; profile: MoeProfile; pack: string; env: NodeJS.ProcessEnv; name?: string }
+  | { mode: 'basalt-model' }
   | { mode: 'deepseek'; env: NodeJS.ProcessEnv }
 
 export async function serverCommand(server: Server, backend: Backend, env: NodeJS.ProcessEnv = process.env): Promise<Command> {
@@ -407,6 +356,15 @@ export async function serverCommand(server: Server, backend: Backend, env: NodeJ
     // On the 32 GiB desktop GPU, leave room for the desktop and long-prompt scratch.
     return ['basalt-server', '--model', join(backend.pack, BASALT_PACK), '--alias', alias, ...listen, '--api-key-file', keyFile,
       '--max-context', String(context), '--kv', 'fp16', '--vision', 'cpu', '--vram-reserve-mib', '2048', '--reasoning-effort', 'high']
+  }
+  if (backend.mode === 'basalt-model') {
+    const keyFile = join(directory, `${alias}.key`)
+    await writeFile(keyFile, `${key}\n`, { flag: 'wx', mode: 0o600 })
+    // The 47 GB pack exceeds the GPU, so its per-layer embeddings stream from the SSD as basalt-a3b's NVMe alias does.
+    return [env['QWEN_UNCENSORED_BASALT_SERVER'] ?? 'basalt-server', '--model', model, '--alias', alias, ...listen,
+      '--api-key-file', keyFile, '--max-context', String(context), '--max-running', '1', '--kv', 'int8', '--vision', 'cpu',
+      '--ple-io', 'direct', '--drafter', 'dflash2', '--resident-budget-gib', '2', '--vram-reserve-mib', '2048',
+      '--reasoning-effort', 'high']
   }
   if (backend.mode === 'dense' || backend.mode === 'qwen4') {
     const keyFile = join(directory, `${alias}.key`)
@@ -427,28 +385,5 @@ export async function serverCommand(server: Server, backend: Backend, env: NodeJ
     ]
   }
 
-  if (backend.mode === 'deepseek') return deepseekCommand(server, backend.env)
-  const { profile, pack } = backend
-  const { executable, root } = strataBuild(backend.env)
-  const share = join(root, 'share', 'strata', 'terminal')
-  const name = backend.name ?? 'strata'
-  const path = join(directory, `${name}.json`)
-  const ple = join(dirname(model), basename(model).replaceAll('-00001-of-', '-00002-of-'))
-  await writeFile(path, JSON.stringify({
-    arch: 'qwen4exp',
-    exe: executable,
-    cwd: share,
-    model_name: 'qwen',
-    api_key: key,
-    tokenizer: join(pack, 'tokenizer'),
-    log: join(directory, `${name}-engine.log`),
-    args: [
-      '--pack', pack, '--native', model, '--ple-gguf', ple, '--expert-profile', join(share, 'data', 'expert-profile.bin'),
-      '--expert-cache', String(profile.experts), '--prefill', 'auto', '--spec', '4', '--spec-min-p', '0.5',
-      '--mtp', join(dirname(model), 'mtp', 'rt'), '--max-context', String(context), '--kv', 'int8',
-      '--resident-experts', '--resident-budget-gib', String(profile.ram), '--conversation-cache-mib',
-      String(profile.conversations * 1024), '--ple-io', 'direct',
-    ],
-  }), { flag: 'wx', mode: 0o600 })
-  return ['strata-server', '--engine', 'strata', '--config', path, ...listen, '--offline']
+  return deepseekCommand(server, backend.env)
 }

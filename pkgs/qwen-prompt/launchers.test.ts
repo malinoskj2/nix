@@ -1,17 +1,13 @@
 import assert from 'node:assert/strict'
-import { mkdir, open, readdir, stat, symlink, writeFile } from 'node:fs/promises'
+import { mkdir, readdir, stat, symlink, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import test from 'node:test'
 
-import { dense, fixture, generatedPrompt, modelFixtures, moe, qwen4Files, until } from './launcher.fixture.ts'
-import { hasCode, linux } from './processes.ts'
-import { setTimeout as delay } from 'node:timers/promises'
+import { dense, fixture, generatedPrompt, modelFixtures, qwen4Files, until } from './launcher.fixture.ts'
+import { hasCode } from './processes.ts'
 
 const timeout = 75000
 const oneShot = ['--model', 'regular', '--prompt-file', 'prompt.txt']
-const moeOneShot = ['--model', 'uncensored', '--prompt-file', 'prompt.txt', '--moe']
-const moeFlags = ['--uncensored', '--moe']
-const moeEnv = { EXPECT_CONTEXT: '262144', EXPECT_MODEL: moe[1], EXPECT_DEFAULT: 'flash-next-20g' }
 
 async function present(path: string): Promise<boolean> {
   try {
@@ -23,23 +19,21 @@ async function present(path: string): Promise<boolean> {
   }
 }
 
-test('the one-shot CLI rejects Bonsai in dense and MoE modes', { timeout }, async t => {
+test('the one-shot CLI rejects Bonsai', { timeout }, async t => {
   const f = fixture(t)
-  for (const mode of [[], ['--moe']]) {
-    const result = await f.run('qwen-prompt', ['--model', 'bonsai', '--prompt-file', 'unused', ...mode]).result
-    assert.equal(result.code, 2, result.stderr)
-    assert.match(result.stderr, /invalid choice: 'bonsai'/u)
-  }
+  const result = await f.run('qwen-prompt', ['--model', 'bonsai', '--prompt-file', 'unused']).result
+  assert.equal(result.code, 2, result.stderr)
+  assert.match(result.stderr, /invalid choice: 'bonsai'/u)
 })
 
-test('both launchers require explicit uncensored selection for MoE', { timeout }, async t => {
+test('both launchers refuse the retired --moe before starting a server', { timeout }, async t => {
   const f = fixture(t)
-  const prompt = await f.run('qwen-prompt', [...oneShot, '--moe']).result
+  const prompt = await f.run('qwen-prompt', ['--model', 'uncensored', '--prompt-file', 'prompt.txt', '--moe']).result
   assert.equal(prompt.code, 2, prompt.stderr)
-  assert.match(prompt.stderr, /--moe requires --model uncensored/u)
-  const chat = await f.run('qwen-opencode', ['--moe']).result
+  assert.match(prompt.stderr, /unrecognized arguments: --moe/u)
+  const chat = await f.run('qwen-opencode', ['--uncensored', '--moe']).result
   assert.equal(chat.code, 2, chat.stderr)
-  assert.match(chat.stderr, /--moe requires --uncensored/u)
+  assert.match(chat.stderr, /--moe is gone: use --uncensored/u)
   assert.equal(f.pids().length, 0)
 })
 
@@ -125,73 +119,47 @@ function option(args: string[], name: string): string {
   return value
 }
 
-function checkStrata(config: { args: string[]; arch: string }, file: string, cache: string): void {
-  const args = config.args
-  const expected = {
-    '--native': file,
-    '--ple-gguf': file.replace('-00001-of-', '-00002-of-'),
-    '--mtp': join(file, '../mtp/rt'),
-    '--pack': cache,
-    '--max-context': '16384',
-    '--kv': 'int8',
-    '--expert-cache': '5200',
-    '--resident-budget-gib': '32',
-    '--conversation-cache-mib': '4096',
-    '--ple-io': 'direct',
-  }
-  for (const [key, value] of Object.entries(expected)) assert.equal(option(args, key), value)
-  assert(args.includes('--resident-experts'))
-  assert.equal(config.arch, 'qwen4exp')
-}
-
-for (const { mode, variant, exit } of [
-  { mode: 'dense', variant: 'regular', exit: 0 },
-  { mode: 'dense', variant: 'uncensored', exit: 7 },
-  { mode: 'moe', variant: 'uncensored', exit: 5 },
+for (const { variant, exit } of [
+  { variant: 'regular', exit: 0 },
+  { variant: 'uncensored', exit: 7 },
 ] as const) {
-  test(`one shot preserves stdin, backend arguments, status and cleanup for ${variant} ${mode}`, { timeout }, async t => {
+  test(`one shot preserves stdin, backend arguments, status and cleanup for ${variant}`, { timeout }, async t => {
     const f = fixture(t)
-    const [alias, filename] = mode === 'moe' ? moe : modelFixtures.dense[variant]
+    const [alias, filename] = modelFixtures.dense[variant]
     const file = f.path(`by-name/${alias}/${filename}`)
-    const result = await f.run('qwen-prompt',
-      ['--model', variant, '--prompt-file', 'prompt.txt', '--supervised', ...(mode === 'moe' ? ['--moe'] : [])],
+    const result = await f.run('qwen-prompt', ['--model', variant, '--prompt-file', 'prompt.txt', '--supervised'],
       { SCENARIO: 'one-shot', EXIT_CODE: String(exit) }).result
     assert.equal(result.code, exit, result.stderr)
     assert.equal(result.stdout, '{"type":"text","part":{"text":"response"}}\n')
     assert.equal(f.read('prompt.capture'), generatedPrompt)
-    const { argv, config } = JSON.parse(f.read('server.json'))
-    if (mode === 'moe') {
-      checkStrata(config, file, f.path(`cache/qwen-prompt/strata/${filename}`))
-      assert(argv.includes('--offline'))
-    } else {
-      assert.equal(option(argv, '--ctx-size'), variant === 'regular' ? '262144' : '16384')
-      assert.equal(option(argv, '--model'), file)
+    const { argv } = JSON.parse(f.read('server.json'))
+    assert.equal(option(argv, '--model'), file)
+    if (variant === 'regular') {
+      assert.equal(option(argv, '--ctx-size'), '262144')
       assert.equal(option(argv, '--parallel'), '1')
       assert.equal(option(argv, '--n-gpu-layers'), '99')
+    } else {
+      assert.equal(option(argv, '--max-context'), '262144')
+      assert.equal(option(argv, '--kv'), 'int8')
+      assert.equal(option(argv, '--max-running'), '1')
     }
     assert.equal(f.pids().length, 1)
     assert(f.settled(), 'a one-shot server survived its launcher')
   })
 }
 
-for (const mode of ['dense', 'moe'] as const) {
-  test(`the one-shot launcher runs ${mode} under its own supervisor without a GPU reservation`, { timeout }, async t => {
-    const f = fixture(t)
-    const result = await f.run('qwen-prompt',
-      [...(mode === 'moe' ? moeOneShot : oneShot), '--project', '/legacy'], { SCENARIO: 'supervised' }).result
-    assert.equal(result.code, 0, result.stderr)
-    const argv: string[] = JSON.parse(f.read('supervised.json'))
-    assert(!argv.includes('--vram') && !argv.includes('--exclusive'))
-    assert(!f.maybeRead('gpu-run-called'))
-    assert.equal(option(argv, '--kill-after'), '20')
-    assert.equal(option(argv, '--timeout'), '1800')
-    assert.equal(option(argv, '--prompt-file'), f.path('prompt.txt'))
-    assert.equal(argv.includes('--moe'), mode === 'moe')
-    assert(argv.includes('--supervised'))
-    const filename = mode === 'moe' ? moe[1] : modelFixtures.dense.regular[1]
-    assert.equal((await present(f.path(`cache/qwen-prompt/strata/${filename}`))), mode === 'moe')
-  })
-}
+test('the one-shot launcher runs under its own supervisor without a GPU reservation', { timeout }, async t => {
+  const f = fixture(t)
+  const result = await f.run('qwen-prompt', [...oneShot, '--project', '/legacy'], { SCENARIO: 'supervised' }).result
+  assert.equal(result.code, 0, result.stderr)
+  const argv: string[] = JSON.parse(f.read('supervised.json'))
+  assert(!argv.includes('--vram') && !argv.includes('--exclusive'))
+  assert(!f.maybeRead('gpu-run-called'))
+  assert.equal(option(argv, '--kill-after'), '20')
+  assert.equal(option(argv, '--timeout'), '1800')
+  assert.equal(option(argv, '--prompt-file'), f.path('prompt.txt'))
+  assert(argv.includes('--supervised'))
+})
 
 test('the supervised launcher verifies the OpenCode version before starting a backend', { timeout }, async t => {
   const f = fixture(t)
@@ -224,7 +192,7 @@ for (const [filename, inputTimeout, expectedTimeout] of [
     const { argv } = JSON.parse(f.read('server.json'))
     assert.equal(option(argv, '--model'), f.path(join('by-name', ...dense)))
     assert.equal(option(argv, '--alias'), 'qwen')
-    assert.equal(option(argv, '--ctx-size'), '16384')
+    assert.equal(option(argv, '--max-context'), '262144')
     assert.equal(f.pids().length, 1)
     assert(f.settled())
   })
@@ -284,21 +252,6 @@ test('an earlier recognized option error takes precedence over help', { timeout 
   }
 })
 
-test('the one-shot Flash-Next serve lock survives exec into the supervisor', { timeout }, async t => {
-  const f = fixture(t)
-  const child = f.run('qwen-prompt', moeOneShot, { SCENARIO: 'supervised', SUPERVISED_HOLD: 'yes' })
-  await until(() => Boolean(f.maybeRead('supervised.json')), child.stderr)
-  const file = await open(f.path('cache/qwen-prompt/strata/serve.lock'), 'r+')
-  try {
-    assert.equal(linux.lockFile(file.fd, true), false)
-    assert(child.child.kill('SIGTERM'))
-    assert.equal((await child.result).signal, 'SIGTERM')
-    assert(linux.lockFile(file.fd, true))
-  } finally {
-    await file.close()
-  }
-})
-
 test('one-shot execution timeout stops the harness and backend', { timeout }, async t => {
   const f = fixture(t)
   const result = await f.run('qwen-prompt', [...oneShot, '--supervised', '--timeout', '1'], {
@@ -329,29 +282,6 @@ test('the default interactive launcher uses Qwen 4', { timeout }, async t => {
   assert(f.settled())
 })
 
-test('interactive MoE serves the default profile and reuses the pack across sessions', { timeout }, async t => {
-  const f = fixture(t)
-  for (let index = 0; index < 2; index++) {
-    await writeFile(f.path('supervisor.log'), '')
-    await writeFile(f.path('servers'), '')
-    const result = await f.startInteractive('cycle', moeFlags, moeEnv).result
-    assert.equal(result.code, 0, result.stderr)
-    assert(result.stderr.includes(moe[0]))
-    assert(f.settled())
-    assert.equal(f.events().filter(event => event === 'start').length, 2)
-  }
-  assert.deepEqual(f.tokens('pack.log'), ['good'])
-  assert.deepEqual(f.tokens('contexts').slice(0, 2), ['262144', '5200'])
-})
-
-test('switching profile restarts Strata and the small model uses the warm profile', { timeout }, async t => {
-  const f = fixture(t)
-  const result = await f.startInteractive('switch', moeFlags, { ...moeEnv, EXPECT_CONTEXT: 'any' }).result
-  assert.equal(result.code, 0, result.stderr)
-  assert(f.settled())
-  assert.deepEqual(f.tokens('contexts'), ['131072', '1650', '262144', '5200'])
-})
-
 test('Bonsai uses llama.cpp, unloads when idle and keeps its larger output limit', { timeout }, async t => {
   const f = fixture(t)
   const [alias, filename] = modelFixtures.bonsai
@@ -378,45 +308,23 @@ test('client resets after keep-alive model listing stay out of terminal output',
   assert.doesNotMatch(log, /Traceback/u)
 })
 
-test('Flash-Next admission waits for another server to unlock', { timeout }, async t => {
-  const f = fixture(t)
-  const cache = f.path('cache/qwen-prompt/strata')
-  await mkdir(cache, { recursive: true })
-  const lock = await open(join(cache, 'serve.lock'), 'w')
-  try {
-    assert(linux.lockFile(lock.fd, true))
-    const waiter = f.run('qwen-guard', ['--strata-lock', 'true'])
-    await until(() => waiter.stderr().includes('Waiting for another Flash-Next to unload'))
-    await delay(150)
-    assert.equal(waiter.child.exitCode, null)
-    linux.lockFile(lock.fd, false)
-    const result = await waiter.result
-    assert.equal(result.code, 0, result.stderr)
-  } finally {
-    await lock.close()
-  }
-})
-
 test('interactive rejects the retired --strata flag before starting a server', { timeout }, async t => {
   const f = fixture(t)
   const result = await f.startInteractive('cycle', ['--strata']).result
   assert.equal(result.code, 2, result.stderr)
-  assert.match(result.stderr, /--moe/u)
+  assert.match(result.stderr, /--strata is gone: use --uncensored/u)
   assert.deepEqual(f.events(), [])
 })
 
-for (const mode of ['dense', 'moe'] as const) {
-  test(`unready ${mode} starts and builds nothing`, { timeout }, async t => {
-    const f = fixture(t)
-    const alias = mode === 'dense' ? dense[0] : moe[0]
-    f.json('readiness.json', { entries: { [alias]: { status: 'missing' } } })
-    const result = await f.startInteractive('cycle', mode === 'dense' ? undefined : moeFlags).result
-    assert.equal(result.code, 1, result.stderr)
-    assert.match(result.stderr, /not ready; no download or fallback attempted/u)
-    assert.deepEqual(f.events(), [])
-    assert(!(await present(f.path('pack.log'))))
-  })
-}
+test('unready uncensored starts and builds nothing', { timeout }, async t => {
+  const f = fixture(t)
+  f.json('readiness.json', { entries: { [dense[0]]: { status: 'missing' } } })
+  const result = await f.startInteractive('cycle').result
+  assert.equal(result.code, 1, result.stderr)
+  assert.match(result.stderr, /not ready; no download or fallback attempted/u)
+  assert.deepEqual(f.events(), [])
+  assert(!(await present(f.path('pack.log'))))
+})
 
 for (const signal of ['SIGTERM', 'SIGHUP', 'SIGKILL'] as const) {
   test(`interactive ${signal} stops the active workload and closes OpenCode`, { timeout }, async t => {

@@ -1,5 +1,6 @@
 {
   basalt,
+  basalt-a3b,
   gpu-scheduler,
   esbuild,
   lib,
@@ -8,7 +9,6 @@
   nodejs-slim_24,
   python3,
   runCommand,
-  strata,
   strata-dsv41,
   symlinkJoin,
   unstable,
@@ -36,26 +36,6 @@ let
     esbuild ${runtimeSource}/qwen-prompt/main.ts --bundle --platform=node --target=node24 --format=esm --outfile="$out/main.mjs"
     ln -s ${gpu-scheduler.linux} "$out/linux.node"
   '';
-  # Strata's Qwen 4 engine is its engine compiled for the q4_lite geometry. Flash-Next stays on the
-  # release its prepared pack records.
-  strata-qwen4 = strata.overrideAttrs (old: {
-    pname = "strata-qwen4";
-    version = "0.2.28";
-    src = unstable.fetchFromGitHub {
-      owner = "Niko1221";
-      repo = "Strata";
-      rev = "e654c31512de7dce66cd767c210ffb28d8e26fb9";
-      hash = "sha256-0X94bRnm2u/CIrDXGJoCuWJQqWCAlrHiUMyR97yHFgI=";
-    };
-    cmakeFlags = old.cmakeFlags ++ [ (lib.cmakeFeature "STRATA_GEOMETRY" "q4_lite") ];
-  });
-  # Strata's preparation tool for Flash-Next's pack; it reads GGUFs with its own reader, so nothing is fetched.
-  strata-pack = writeShellApplication {
-    name = "strata-pack";
-    text = ''
-      exec ${strata.python.interpreter} ${strata}/share/strata/terminal/tools/iq_pack.py "$@"
-    '';
-  };
   supervisor = command "qwen-supervise" "supervise" [ ] "";
   runtimeInputs = [
     supervisor
@@ -65,8 +45,6 @@ let
     python3
     unstable.opencode
     llama-cpp-cuda
-    strata
-    strata-pack
   ];
   command =
     name: action: inputs: environment:
@@ -92,6 +70,7 @@ let
     export QWEN4_LLAMA_SERVER=${lib.getExe' llama-cpp-cuda "llama-server"}
     QWEN_BASALT_PACK_IDENTITY=$(<${basalt.packIdentity})
     export QWEN_BASALT_PACK_IDENTITY
+    export QWEN_UNCENSORED_BASALT_SERVER=${lib.getExe' basalt-a3b.engine "basalt-server"}
   '';
 in
 symlinkJoin {
@@ -100,7 +79,6 @@ symlinkJoin {
     (command "qwen-prompt" "prompt" runtimeInputs qwen4Environment)
     (command "qwen-opencode" "interactive" runtimeInputs qwen4Environment)
   ];
-  passthru.strata-qwen4 = strata-qwen4;
   passthru.opencode = writeShellApplication {
     name = "opencode";
     text = ''

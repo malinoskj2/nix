@@ -165,7 +165,7 @@ void test('scans Python for Hub, URL, torch.hub and torchvision loads', async (t
     '    a = Sam3Model.from_pretrained(SAM_REPO)',
     '    b = MoGeModel.from_pretrained(MOGE_ID).to("cuda")',
     '    c = DiffusionPipeline.from_pretrained(',
-    '        "Qwen/Qwen-Image-Edit-2509",  # the edit model',
+    '        "Qwen/Qwen-Image-2.1",  # the edit model',
     '        subfolder="transformer", revision="main",',
     '    )',
     '    d = hf_hub_download("ewrfcas/Uni3C", filename="controlnet.pth")',
@@ -185,7 +185,7 @@ void test('scans Python for Hub, URL, torch.hub and torchvision loads', async (t
   const found = findings.map((finding) => `${referenceKey(finding.reference)} ${finding.line}`).sort()
   assert.deepEqual(found, [
     'hf:IDEA-Research/grounding-dino-tiny 12',
-    'hf:Qwen/Qwen-Image-Edit-2509:transformer 15',
+    'hf:Qwen/Qwen-Image-2.1:transformer 15',
     'hf:Ruicheng/moge-2-vitl-normal 14',
     'hf:ewrfcas/Uni3C:controlnet.pth 19',
     'hf:facebook/sam3 13',

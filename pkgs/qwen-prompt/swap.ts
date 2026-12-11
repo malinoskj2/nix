@@ -47,23 +47,16 @@ export function swapModel(command: Command, options: { port: number; title: stri
   }
 }
 
-export interface Selector {
-  strategy: 'warm'
-  targets: string[]
-  name: string
-}
-
 interface SwapConfig {
   apiKeys: readonly [string]
   healthCheckTimeout: number
   sendLoadingState: boolean
   logToStdout: string
   models: Record<string, SwapModel>
-  selectors?: Record<string, Selector>
 }
 
 export function swapConfig(models: SwapConfig['models'], options: {
-  key: string; loadTimeout: number; loadingState: boolean; selectors?: Record<string, Selector> | undefined
+  key: string; loadTimeout: number; loadingState: boolean
 }): SwapConfig {
   return {
     apiKeys: [options.key],
@@ -71,7 +64,6 @@ export function swapConfig(models: SwapConfig['models'], options: {
     sendLoadingState: options.loadingState,
     logToStdout: 'proxy,upstream,http',
     models,
-    ...(options.selectors ? { selectors: options.selectors } : {}),
   }
 }
 

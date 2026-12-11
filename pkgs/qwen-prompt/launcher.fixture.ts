@@ -3,7 +3,7 @@ import { spawn } from 'node:child_process'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { basename, join, resolve } from 'node:path'
+import { dirname, join, resolve } from 'node:path'
 import type { TestContext } from 'node:test'
 import { setTimeout as delay } from 'node:timers/promises'
 
@@ -14,20 +14,16 @@ const executable = process.env['QWEN_TEST_BIN']
 export const modelFixtures = {
   dense: {
     regular: ['qwen4-35b-a3b', 'Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf'],
-    uncensored: ['qwen3.8-27b-uncensored', 'Qwen3.8-27B-Uncensored-Q5_K_M.gguf'],
-  },
-  moe: {
-    uncensored: ['qwen3.8-flash-next-uncensored', 'Qwen3.8-Flash-Next-GSQ-RCO-abliterated-IQ3_XXS-00001-of-00002.gguf'],
+    uncensored: ['qwen4-35b-a3b-uncensored', 'Qwen4-35B-A3B-Uncensored-NVFP4.basalt'],
   },
   bonsai: ['ternary-bonsai-2.5-27b', 'Ternary-Bonsai-2.5-27B-Q2_0.gguf'],
 } as const
 
 export const dense = modelFixtures.dense.uncensored
-export const moe = modelFixtures.moe.uncensored
 export const qwen4Files = [
   modelFixtures.dense.regular[1], 'Qwen4-35B-A3B-UD-Q4_K_XL-00002-of-00002.gguf', 'mmproj-BF16.gguf',
 ]
-const forwarded = ['project-dir', '--prompt', '-h', '--uncensored', '--moe']
+const forwarded = ['project-dir', '--prompt', '-h', '--uncensored']
 export const generatedPrompt = '  --literal $(touch SHOULD_NOT_EXIST) "\' \u0060echo test\u0060\nQuotes: "hello" λ\r\n\n'
 
 export function alive(pid: number): boolean {
@@ -127,11 +123,11 @@ export function fixture(t: TestContext): Fixture {
 
   mkdirSync(bin)
   mkdirSync(path('session temp'))
-  for (const name of ['gpu-run', 'qwen-supervise', 'basalt-server', 'llama-server', 'opencode', 'strata-server', 'strata-pack', 'strata',
+  for (const name of ['gpu-run', 'qwen-supervise', 'basalt-server', 'basalt-convert', 'llama-server', 'opencode',
     'strata-dsv41', 'strata-dsv41-pack', 'strata-dsv41-server']) {
     writeFileSync(join(bin, name), `#!${process.execPath}\nimport ${JSON.stringify(new URL('./fake-command.fixture.ts', import.meta.url).href)}\n`, { mode: 0o700 })
   }
-  const models = [...Object.values(modelFixtures.dense), ...Object.values(modelFixtures.moe), modelFixtures.bonsai]
+  const models = [...Object.values(modelFixtures.dense), modelFixtures.bonsai]
   for (const [alias, filename] of models) {
     mkdirSync(path(`by-name/${alias}`), { recursive: true })
     for (const file of alias === modelFixtures.dense.regular[0] ? qwen4Files : [filename]) {
@@ -181,7 +177,6 @@ export function fixture(t: TestContext): Fixture {
 }
 
 interface PackFixture extends Fixture {
-  model: string
   catalog: (digest: string) => void
   config: ReturnType<typeof settings>
   pack: string
@@ -189,15 +184,15 @@ interface PackFixture extends Fixture {
 
 export function packFixture(t: TestContext): PackFixture {
   const f = fixture(t)
-  const model = f.path('by-name/flash/model-00001-of-00002.gguf')
-  mkdirSync(join(f.root, 'by-name', 'flash'))
-  writeFileSync(model, '')
-  const catalog = (digest: string) => f.json('catalog.json', { entries: { flash: { files: [
-    { target: basename(model), size: 0, sha256: digest },
-    { target: 'model-00002-of-00002.gguf', size: 0, sha256: 'b'.repeat(64) },
-    { target: 'mtp/rt/experts.bin', size: 0, sha256: 'c'.repeat(64) },
+  const alias = 'qwen4-35b-a3b-fp8'
+  mkdirSync(join(f.root, 'by-name', alias))
+  writeFileSync(f.path(`by-name/${alias}/config.json`), '{}')
+  const catalog = (digest: string) => f.json('catalog.json', { entries: { [alias]: { enabled: true, files: [
+    { target: 'config.json', size: 2, sha256: digest },
   ] } } })
   catalog('a'.repeat(64))
-  const config = settings(f.env)
-  return { ...f, model, catalog, config, pack: join(config.cache, basename(model)) }
+  f.json('readiness.json', { entries: { [alias]: { status: 'ready' } } })
+  const env = { ...f.env, QWEN_BASALT_PACK_IDENTITY: 'basalt-test' }
+  const config = settings(env)
+  return { ...f, env, catalog, config, pack: join(dirname(config.cache), 'basalt', alias) }
 }

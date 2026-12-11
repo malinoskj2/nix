@@ -2,15 +2,13 @@ import { spawn } from 'node:child_process'
 import type { ChildProcess, SpawnOptions } from 'node:child_process'
 import { X_OK } from 'node:constants'
 import { accessSync, statSync } from 'node:fs'
-import { mkdir, open } from 'node:fs/promises'
+import { open } from 'node:fs/promises'
 import type { FileHandle } from 'node:fs/promises'
 import { createRequire } from 'node:module'
 import { constants } from 'node:os'
-import { join, resolve } from 'node:path'
+import { resolve } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import { fileURLToPath } from 'node:url'
-
-import type { Settings } from './settings.ts'
 
 interface Linux {
   lockFile: (fd: number, lock: boolean) => boolean
@@ -30,12 +28,11 @@ export function replaceProcess(command: Command, extraFds: number[] = []): never
 export const launcher = process.execPath
 export const cli = fileURLToPath(new URL('./main.mjs', import.meta.url))
 
-export function guarded(command: Command, flags: { lock?: boolean; ownChild?: boolean; mergeOutput?: boolean } = {}): Command {
+export function guarded(command: Command, flags: { ownChild?: boolean; mergeOutput?: boolean } = {}): Command {
   return [
     launcher, cli, 'guard',
     ...(flags.ownChild ? ['--parent', String(process.pid)] : []),
     ...(flags.mergeOutput ? ['--merge-output'] : []),
-    ...(flags.lock ? ['--strata-lock'] : []),
     '--', ...command,
   ]
 }
@@ -81,28 +78,14 @@ export async function lockFile(path: string, options: { waiting?: () => void; si
   }
 }
 
-export async function holdStrataLock(config: Settings): Promise<FileHandle> {
-  await mkdir(config.cache, { recursive: true })
-  return lockFile(join(config.cache, 'serve.lock'), {
-    waiting: () => process.stderr.write('Waiting for another Flash-Next to unload ...\n'),
-  })
-}
-
-export async function guard(config: Settings, args: readonly string[]): Promise<never> {
+export function guard(args: readonly string[]): never {
   const split = args.indexOf('--')
-  const flags = split < 0 ? args.slice(0, args[0] === '--strata-lock' ? 1 : 0) : args.slice(0, split)
-  const [program, ...argv] = args.slice(split < 0 ? flags.length : split + 1)
+  const flags = split < 0 ? [] : args.slice(0, split)
+  const [program, ...argv] = args.slice(split + 1)
   if (!program) throw new Error('Expected a command')
-  if (program === 'strata-server' && argv.includes('--config')) delete process.env['STRATA_API_KEY']
   const parent = flags.indexOf('--parent')
   linux.guardParent(parent < 0 ? 0 : Number(flags[parent + 1]), flags.includes('--merge-output'))
-  if (!flags.includes('--strata-lock')) return replaceProcess([program, ...argv])
-  const reservation = await holdStrataLock(config)
-  try {
-    return replaceProcess([program, ...argv], [reservation.fd])
-  } finally {
-    await reservation.close()
-  }
+  return replaceProcess([program, ...argv])
 }
 
 export interface Workload {

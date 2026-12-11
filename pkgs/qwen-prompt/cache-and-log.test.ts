@@ -1,12 +1,12 @@
 import assert from 'node:assert/strict'
 import { existsSync, readFileSync, readdirSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs'
-import { mkdir, readFile, rename, stat, writeFile } from 'node:fs/promises'
+import { mkdir, readFile, stat, writeFile } from 'node:fs/promises'
 import { basename, dirname, join } from 'node:path'
 import { Readable } from 'node:stream'
 import test from 'node:test'
 
 import { fixture, modelFixtures, packFixture, temp } from './launcher.fixture.ts'
-import { MOE_DEFAULT, MOE_PROFILES, preparedPack, resolveModel, serverCommand, strataPack } from './models.ts'
+import { BASALT_PACK, UNCENSORED_LONG, basaltPack, preparedBasaltPack, resolveModel, serverCommand } from './models.ts'
 import { BoundedLog, sessionLog } from './session-log.ts'
 import { settings } from './settings.ts'
 
@@ -15,7 +15,7 @@ const logName = 'qwen-opencode-regular'
 
 test('readiness needs every file of the selected model', t => {
   const f = fixture(t)
-  const entry = modelFixtures.moe.uncensored
+  const entry = modelFixtures.dense.regular
   const [alias, first] = entry
   const second = first.replace('-00001-of-', '-00002-of-')
   f.json('catalog.json', { entries: { [alias]: { files: [first, second].map(target => ({ target, size: 4 })) } } })
@@ -29,42 +29,36 @@ test('readiness needs every file of the selected model', t => {
 type Pack = ReturnType<typeof packFixture>
 
 function assertOnlyPack(f: Pack, expected: string[]): void {
-  assert.deepEqual(readdirSync(f.config.cache).filter(name => !name.endsWith('.lock')), expected)
+  assert.deepEqual(readdirSync(dirname(f.pack)).filter(name => !name.endsWith('.lock')), expected)
 }
 
-function build(f: Pack, mode = 'good'): Promise<string> {
-  return strataPack({ ...f.config, env: { ...f.env, PACK_MODE: mode } }, f.model)
+function build(f: Pack, mode = 'good', env: NodeJS.ProcessEnv = {}): Promise<string> {
+  return basaltPack({ ...f.config, env: { ...f.env, PACK_MODE: mode, ...env } })
 }
 
-test('legacy picker discovers the shared Strata pack while tiered discovery requires the media probe', { timeout }, async t => {
+test('tiered Basalt discovery requires the media probe', { timeout }, async t => {
   const f = packFixture(t)
   assert.equal(await build(f), f.pack)
-  const shared = f.path('shared')
-  await mkdir(shared)
-  const oldPack = join(shared, basename(f.pack))
-  await rename(f.pack, oldPack)
-  const config = { ...f.config, env: { ...f.env, QWEN_SHARED_STRATA_PACKS: shared } }
-  assert.equal(preparedPack(config, f.model), oldPack)
-
+  assert.equal(preparedBasaltPack(f.config), f.pack)
   const catalog: unknown = JSON.parse(f.read('catalog.json'))
   assert(catalog !== null && typeof catalog === 'object')
   const media = f.path('media')
   f.json('catalog.json', { ...catalog, cacheTiers: {}, defaultStore: 'media', stores: { media } })
   const probe = f.path('bin/local-models')
   await writeFile(probe, `#!${process.execPath}\nprocess.exitCode = 1\n`, { mode: 0o755 })
-  assert.equal(preparedPack(config, f.model), undefined)
+  assert.equal(preparedBasaltPack(f.config), undefined)
   await writeFile(probe, `#!${process.execPath}
 const [, , action, rootFlag, root, packFlag, pack] = process.argv
 if (action !== 'probe' || rootFlag !== '--root' || root !== process.env.FIXTURE ||
-    packFlag !== '--generated' || !pack.startsWith(root + '/media/generated/strata/flash/')) process.exitCode = 1
-else process.stdout.write(${JSON.stringify(oldPack)} + '\\n')
+    packFlag !== '--generated' || !pack.startsWith(root + '/media/generated/basalt/qwen4-35b-a3b-fp8/')) process.exitCode = 1
+else process.stdout.write(${JSON.stringify(f.pack)} + '\\n')
 `)
-  assert.match(preparedPack(config, f.model) ?? '', /\/media\/generated\/strata\/flash\/[a-f0-9]{64}$/u)
+  assert.match(preparedBasaltPack(f.config) ?? '', /\/media\/generated\/basalt\/qwen4-35b-a3b-fp8\/[a-f0-9]{64}$/u)
 })
 
 test('failed pack builds publish nothing and a retry builds once', { timeout }, async t => {
   const f = packFixture(t)
-  await assert.rejects(build(f, 'crash'), /strata-pack exited with code 1/u)
+  await assert.rejects(build(f, 'crash'), /basalt-convert exited with code 1/u)
   assertOnlyPack(f, [])
   assert.equal(await build(f), f.pack)
   assert.equal(await build(f), f.pack)
@@ -80,10 +74,10 @@ test('a partial pack with successful status is refused', { timeout }, async t =>
 
 test('a preexisting incomplete pack is rebuilt', { timeout }, async t => {
   const f = packFixture(t)
-  await mkdir(join(f.pack, 'tokenizer'), { recursive: true })
-  await writeFile(join(f.pack, 'tokenizer', 'vocab.json'), '{"a": 0}')
+  await mkdir(f.pack, { recursive: true })
+  await writeFile(join(f.pack, BASALT_PACK), '')
   const pack = await build(f)
-  assert((await stat(join(pack, 'native_experts.txt'))).isFile())
+  assert((await stat(join(pack, BASALT_PACK))).size > 0)
   assertOnlyPack(f, [basename(f.pack)])
   assert.deepEqual(f.tokens('pack.log'), ['good'])
 })
@@ -93,55 +87,57 @@ test('concurrent requests all return a complete pack built once', { timeout }, a
   const results = await Promise.all([build(f), build(f), build(f), build(f)])
   for (const pack of results) {
     assert.equal(pack, f.pack)
-    assert((await stat(join(pack, 'native_experts.txt'))).size > 0)
-    assert((await stat(join(pack, 'experts.bin'))).size > 0)
-    assert.deepEqual(JSON.parse(await readFile(join(pack, 'tokenizer', 'tokenizer.json'), 'utf8')), {})
+    assert.equal(await readFile(join(pack, BASALT_PACK), 'utf8'), 'basalt')
   }
   assertOnlyPack(f, [basename(f.pack)])
   assert.deepEqual(f.tokens('pack.log'), ['good'])
 })
 
-test('replacing a shard and its digest rebuilds the cached pack', { timeout }, async t => {
+test('replacing the checkpoint digest rebuilds the cached pack', { timeout }, async t => {
   const f = packFixture(t)
   await build(f)
-  await writeFile(f.model, 'replaced')
   f.catalog('d'.repeat(64))
   const pack = await build(f)
   const source = JSON.parse(await readFile(join(pack, 'source.json'), 'utf8'))
-  assert.equal(source.shards[basename(f.model)], 'd'.repeat(64))
+  assert.equal(source.checkpoint['config.json'], 'd'.repeat(64))
   assertOnlyPack(f, [basename(f.pack)])
   assert.deepEqual(f.tokens('pack.log'), ['good', 'good'])
 })
 
-test('switching Strata builds invalidates the cached pack', { timeout }, async t => {
+test('switching Basalt builds invalidates the cached pack', { timeout }, async t => {
   const f = packFixture(t)
   await build(f)
-  const bin = f.path('other/bin')
-  await mkdir(bin, { recursive: true })
-  await writeFile(join(bin, 'strata'), '', { mode: 0o700 })
-  await strataPack({ ...f.config, env: { ...f.env, PATH: `${bin}:${f.env['PATH'] ?? ''}` } }, f.model)
+  await build(f, 'good', { QWEN_BASALT_PACK_IDENTITY: 'basalt-other' })
   assert.deepEqual(f.tokens('pack.log'), ['good', 'good'])
 })
 
 test('the next pack build removes staging from a killed build', { timeout }, async t => {
   const f = packFixture(t)
-  const leftover = join(f.config.cache, `.${basename(f.pack)}.killed/pack`)
+  const leftover = join(dirname(f.pack), `.${basename(f.pack)}.killed/pack`)
   await mkdir(leftover, { recursive: true })
-  await writeFile(join(leftover, 'experts.bin'), 'partial')
+  await writeFile(join(leftover, BASALT_PACK), 'partial')
   await build(f)
   assertOnlyPack(f, [basename(f.pack)])
 })
 
-test('the Strata server runs offline', { timeout }, async t => {
-  const f = packFixture(t)
-  const command = await serverCommand({ model: f.model, key: 'key', port: 1, directory: f.root, context: 4096, alias: 'qwen' },
-    { mode: 'moe', profile: MOE_PROFILES[MOE_DEFAULT], env: f.env, pack: await build(f) })
-  assert(command.includes('--offline'))
+test('the uncensored server loads its catalog pack with int8 KV and streamed embeddings', async t => {
+  const f = fixture(t)
+  const model = f.path('by-name/qwen4-35b-a3b-uncensored/Qwen4-35B-A3B-Uncensored-NVFP4.basalt')
+  const server = { model, key: 'key', port: 1, directory: f.root, context: UNCENSORED_LONG.context, alias: 'qwen' }
+  const command = await serverCommand(server, UNCENSORED_LONG.backend, { QWEN_UNCENSORED_BASALT_SERVER: '/basalt-0.7/bin/basalt-server' })
+  const option = (name: string) => command[command.indexOf(name) + 1]
+  assert.equal(command[0], '/basalt-0.7/bin/basalt-server')
+  assert.equal(option('--model'), model)
+  assert.equal(option('--max-context'), '262144')
+  assert.equal(option('--kv'), 'int8')
+  assert.equal(option('--ple-io'), 'direct')
+  assert.equal(option('--api-key-file'), join(f.root, 'qwen.key'))
+  assert(!command.includes('key'))
 })
 
 test('the dense server quantizes both KV caches only when asked', async t => {
-  const f = packFixture(t)
-  const server = { model: f.model, key: 'key', port: 1, directory: f.root, context: 262144, alias: 'qwen' }
+  const f = fixture(t)
+  const server = { model: f.path('model.gguf'), key: 'key', port: 1, directory: f.root, context: 262144, alias: 'qwen' }
   const plain = await serverCommand(server, { mode: 'dense' })
   const quantized = await serverCommand({ ...server, alias: 'quantized-qwen' }, { mode: 'dense', kv: 'q4_0' })
   assert(!plain.includes('--cache-type-k'))
