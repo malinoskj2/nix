@@ -1278,6 +1278,7 @@ for _ in {1..5}; do
     preview_base=
   fi
   preview_origins=()
+  display_previews=()
   for preview_port in {8080..8084}; do
     if [[ -z $stable_preview ]] && ! preview_host_port=$(free_port "$preview_host_port" 20999); then
       echo "agent-sandbox: no free preview ports in 18080-20999" >&2
@@ -1288,6 +1289,7 @@ for _ in {1..5}; do
       --env "AGENT_PREVIEW_URL_$preview_port=http://$preview_address:$preview_host_port"
     )
     preview_origins+=("http://$preview_address:$preview_host_port")
+    display_previews+=("$preview_port http://$preview_address:$preview_host_port")
     preview_host_port=$((preview_host_port + 1))
   done
   if [[ -n $egress ]] && ! egress_publish "${publish_args[@]}"; then
@@ -1309,6 +1311,8 @@ if [[ -z $cid ]]; then
 fi
 # The relay lets Orca's browser open only this sandbox's own preview addresses.
 printf '%s\n' "${preview_origins[@]}" >"$orca_relay/preview-origins"
+# Orca's Open game stream takes the address from here and only the port and key from the sandbox.
+printf '%s\n' "${display_previews[@]}" >"$display_state/preview-origins"
 
 echo "agent-sandbox: VNC on 127.0.0.1:$vnc_port, nested Hyprland on 127.0.0.1:$hyprland_vnc_port" >&2
 if [[ -z $display ]]; then
