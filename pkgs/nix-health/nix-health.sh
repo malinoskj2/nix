@@ -177,9 +177,11 @@ disk_numbers() {
 sweep() {
   local day time status message when
   [[ -r $sweep_dir/last ]] || return 0
+  day='' time='' status='' message=''
   read -r day time status message <"$sweep_dir/last" || true
-  if ! when=$(date -d "$day $time" +%s 2>/dev/null); then
-    echo "cannot read $sweep_dir/last"
+  if ! [[ $day =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}$ && $time =~ ^[0-9]{2}:[0-9]{2}:[0-9]{2}$ ]] ||
+    ! when=$(date -d "$day $time" +%s 2>/dev/null); then
+    echo "last run failed: $sweep_dir/last is empty or unreadable"
     return
   fi
   if [[ $status == failed ]]; then

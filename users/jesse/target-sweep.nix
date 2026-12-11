@@ -4,7 +4,9 @@
     Unit = {
       Description = "Remove Cargo target directories of idle Orca worktrees";
       # Orca is often not up yet when the timer catches up after boot: retry
-      # every half hour for up to twelve hours before the unit fails.
+      # every half hour. Each run also waits five minutes for Orca, so the 24
+      # starts a day, timer starts included, last about 14 hours before the
+      # unit fails.
       StartLimitIntervalSec = "1d";
       StartLimitBurst = 24;
     };

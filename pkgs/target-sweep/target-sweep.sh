@@ -92,18 +92,39 @@ done
 if [[ $(jq -r '.result.truncated // false' <<<"$ps") != false ]]; then
   fail 1 'orca worktree ps was truncated; nothing removed'
 fi
+if ! jq -e '
+  def time: type == "number" or type == "null";
+  .result.worktrees | type == "array" and all(.[];
+    type == "object" and (.path | type == "string") and (.lastActivityAt | time)
+    and (.agents // [] | type == "array" and all(.[]; type == "object" and (.updatedAt | time))))' \
+  <<<"$ps" >/dev/null 2>&1; then
+  fail 1 'orca worktree ps reply is malformed; nothing removed'
+fi
 
 # The working directories of every process this user can see, so a worktree
 # with something running in it is never swept, whatever Orca says.
-mapfile -t cwds < <(for p in "$proc"/[0-9]*; do readlink -- "$p/cwd" 2>/dev/null || true; done)
+cwds() {
+  local p
+  for p in "$proc"/[0-9]*; do readlink -- "$p/cwd" 2>/dev/null || true; done
+}
+process_in() {
+  local wt=$1 cwd
+  while IFS= read -r cwd; do
+    [[ $cwd == "$wt" || $cwd == "$wt"/* ]] && return 0
+  done < <(cwds)
+  return 1
+}
+if ! readlink -- "$proc/self/cwd" >/dev/null 2>&1 || [[ -z $(cwds) ]]; then
+  fail 75 'cannot read the working directories of processes; nothing removed'
+fi
 
 # Prints why the worktree is active, or nothing when it is idle. A worktree
 # Orca doesn't list is treated as active: its activity can't be established.
 # An agent's state alone doesn't count: an interrupted or unreleased agent
 # keeps a state other than done long after anything ran there.
 active_reason() {
-  local wt=$1 index cwd
-  jq -r --arg p "$wt" --argjson cutoff "$cutoff" '
+  local wt=$1 index out
+  out=$(jq -r --arg p "$wt" --argjson cutoff "$cutoff" '
     [.result.worktrees[] | select(.path == $p)][0]
     | if . == null then "not listed by Orca"
       elif .isMainWorktree or .botHome then "main checkout or bot home"
@@ -113,13 +134,22 @@ active_reason() {
       elif any(.agents[]?; .state != "done" and .updatedAt == null) then "agent with unknown activity"
       elif any(.agents[]?; ((.updatedAt // 0) / 1000) >= $cutoff) then "recent agent activity"
       elif ((.lastActivityAt // 0) / 1000) >= $cutoff then "Orca activity"
-      else empty end' <<<"$ps"
-  for cwd in "${cwds[@]}"; do
-    if [[ $cwd == "$wt" || $cwd == "$wt"/* ]]; then
-      echo 'live process'
-      return
-    fi
-  done
+      else empty end' <<<"$ps") || {
+    echo 'cannot read Orca row'
+    return
+  }
+  if [[ -n $out ]]; then
+    echo "$out"
+    return
+  fi
+  if [[ $(realpath -e -- "$wt" 2>/dev/null) != "$wt" ]]; then
+    echo 'path does not resolve to itself'
+    return
+  fi
+  if process_in "$wt"; then
+    echo 'live process'
+    return
+  fi
   index=$(git -C "$wt" rev-parse --path-format=absolute --git-path index 2>/dev/null) || {
     echo 'not a git worktree'
     return
@@ -150,7 +180,17 @@ while IFS=$'\t' read -r repo; do
       fi
       size=$(du -sb -- "$target" | cut -f1)
       if [[ -z $dry_run ]]; then
-        rm -rf -- "$target" || {
+        if process_in "$wt"; then
+          continue
+        fi
+        # A process in the worktree can swap a directory for a symlink at any
+        # time, so remove through the resolved parent, checked to be inside.
+        (
+          cd -P -- "${target%/target}" &&
+            here=$(pwd -P) &&
+            [[ $here == "$wt" || $here == "$wt"/* ]] &&
+            rm -rf -- target
+        ) || {
           echo "target-sweep: cannot remove $target" >&2
           errors=$((errors + 1))
           continue

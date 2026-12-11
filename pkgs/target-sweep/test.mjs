@@ -27,6 +27,10 @@ function fixture() {
   const proc = join(root, 'proc')
   const bin = join(root, 'bin')
   for (const dir of [home, repo, proc, bin]) mkdirSync(dir, { recursive: true })
+  for (const pid of ['self', '1']) {
+    mkdirSync(join(proc, pid))
+    symlinkSync(home, join(proc, pid, 'cwd'))
+  }
   const env = {
     PATH: `${bin}:${process.env.PATH}`,
     HOME: home,
@@ -93,8 +97,10 @@ esac
     const file = join(home, 'state', 'target-sweep', name)
     return existsSync(file) ? readFileSync(file, 'utf8') : undefined
   }
-  return { root, proc, worktree, writePs, run, state, cleanup: () => rmSync(root, { recursive: true, force: true }) }
+  return { root, proc, bin, worktree, writePs, run, state, cleanup: () => rmSync(root, { recursive: true, force: true }) }
 }
+
+const realDu = execFileSync(bash, ['-c', 'command -v du'], { encoding: 'utf8' }).trim()
 
 const agent = (fields) => ({ agentType: 'claude', state: 'done', updatedAt: old.getTime(), ...fields })
 
@@ -216,6 +222,81 @@ test('records a truncated listing as a failure without retrying', () => {
     assert.ok(existsSync(join(path, 'target', 'CACHEDIR.TAG')))
     assert.match(f.state('last'), / failed orca worktree ps was truncated; nothing removed\n$/u)
     assert.equal(f.state('last-ok'), undefined)
+  } finally {
+    f.cleanup()
+  }
+})
+
+test('rejects a ps reply without a worktrees array', () => {
+  const f = fixture()
+  try {
+    const path = f.worktree('idle')
+    writeFileSync(join(f.root, 'ps.json'), JSON.stringify({ ok: true, result: { rows: [] } }))
+    const result = f.run()
+    assert.equal(result.status, 1)
+    assert.ok(existsSync(join(path, 'target', 'CACHEDIR.TAG')))
+    assert.match(f.state('last'), / failed orca worktree ps reply is malformed; nothing removed\n$/u)
+  } finally {
+    f.cleanup()
+  }
+})
+
+test('rejects a ps reply with a non-numeric agent time', () => {
+  const f = fixture()
+  try {
+    const path = f.worktree('idle', { agents: [agent({ state: 'working', updatedAt: '2026-12-01T00:00:00Z' })] })
+    f.writePs()
+    const result = f.run()
+    assert.equal(result.status, 1)
+    assert.ok(existsSync(join(path, 'target', 'CACHEDIR.TAG')))
+    assert.match(f.state('last'), / failed orca worktree ps reply is malformed/u)
+  } finally {
+    f.cleanup()
+  }
+})
+
+test('exits 75 when no process working directory can be read', () => {
+  const f = fixture()
+  try {
+    const path = f.worktree('idle')
+    f.writePs()
+    rmSync(join(f.proc, 'self'), { recursive: true })
+    rmSync(join(f.proc, '1'), { recursive: true })
+    const result = f.run()
+    assert.equal(result.status, 75)
+    assert.ok(existsSync(join(path, 'target', 'CACHEDIR.TAG')))
+    assert.match(f.state('last'), / failed cannot read the working directories of processes; nothing removed\n$/u)
+  } finally {
+    f.cleanup()
+  }
+})
+
+test('never follows a directory swapped for a symlink before removal', () => {
+  const f = fixture()
+  try {
+    const path = f.worktree('race')
+    const outside = join(f.root, 'outside')
+    mkdirSync(join(outside, 'target'), { recursive: true })
+    writeFileSync(join(outside, 'target', 'CACHEDIR.TAG'), signature)
+    mkdirSync(join(path, 'crate', 'target'), { recursive: true })
+    writeFileSync(join(path, 'crate', 'target', 'CACHEDIR.TAG'), signature)
+    setOld(join(path, 'crate'))
+    f.writePs()
+    // du runs between the checks and the removal: swap crate/ for a symlink out of the worktree there.
+    writeFileSync(join(f.bin, 'du'), `#!${bash}
+crate=${JSON.stringify(join(path, 'crate'))}
+if [[ "\${@: -1}" == "$crate/target" && ! -L $crate ]]; then
+  rm -rf -- "$crate"
+  ln -s ${JSON.stringify(outside)} "$crate"
+fi
+exec ${realDu} "$@"
+`)
+    chmodSync(join(f.bin, 'du'), 0o755)
+    const result = f.run()
+    assert.equal(result.status, 1, result.stderr)
+    assert.ok(existsSync(join(outside, 'target', 'CACHEDIR.TAG')), 'the target outside the worktree must survive')
+    assert.ok(!existsSync(join(path, 'target')))
+    assert.match(f.state('last'), / failed freed \S+ from 1 target dir\(s\) idle 14\+ days, but 1 could not be removed\n$/u)
   } finally {
     f.cleanup()
   }

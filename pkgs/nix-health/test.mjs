@@ -87,8 +87,10 @@ test('reports a sweep that has not run for 8 days', () => {
   assert.equal(health({ last: `${when} ok freed 0B from 0 target dir(s) idle 14+ days\n` }).section, `no run since ${when}`)
 })
 
-test('reports an unreadable state file', () => {
-  assert.match(health({ last: 'garbage\n' }).section, /^cannot read .*target-sweep\/last$/u)
+test('reports a garbled or empty state file as a failure', () => {
+  for (const last of ['garbage\n', '', 'now ok freed 0B\n']) {
+    assert.match(health({ last }).section, /^last run failed: .*target-sweep\/last is empty or unreadable$/u, JSON.stringify(last))
+  }
 })
 
 test('a sweep that never ran is not a problem', () => {
