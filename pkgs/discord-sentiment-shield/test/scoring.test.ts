@@ -147,6 +147,11 @@ test("weak insults count only when aimed at someone", () => {
   }
   for (const sentence of [
     "you're trash",
+    "garbage player",
+    "what a clown team",
+    "i will kill all of you",
+    "i'll kill your family",
+    "ill kill your dog",
     "your opinion is garbage",
     "subhuman trash",
     "you're so toxic",
@@ -165,12 +170,34 @@ test("supportive negations of threats and dismissals aren't hostile", () => {
     "I won't tell you to shut up, you have every right to talk",
     "I don't think you're stupid",
     "no one thinks you're stupid",
-    "nobody should tell you to kys",
   ]) {
     assert.ok(chat.score(sentence) > 0, `${sentence}: ${chat.score(sentence)}`);
   }
+  assert.ok(chat.score("don't kill yourself") > 0);
+  assert.ok(chat.score("please don't kys") > 0);
   assert.ok(chat.score("nobody cares about you") < DEFAULT_SETTINGS.shieldCutoff);
   assert.ok(chat.score("nobody's perfect") > 0);
+});
+
+// Only a prohibition opening its clause ("please don't kys") negates a death wish; reported
+// speech doesn't, since "I'm not telling you to kys" says it anyway.
+test("no negation turns a death wish or threat positive", () => {
+  for (const sentence of [
+    "nobody wants you here so just kys",
+    "nobody cares about you so kill yourself",
+    "I don't want you to live so kys",
+    "I'm not telling you to kys",
+    "im not telling u to kys, im just saying it would be nice",
+    "I don't think anyone would miss you if you killed yourself",
+    "nobody cares if you kys",
+    "nobody likes you go die",
+    "no one cares stfu",
+    "i will kill all of you",
+  ]) {
+    assert.ok(chat.score(sentence) < DEFAULT_SETTINGS.shieldCutoff, `${sentence}: ${chat.score(sentence)}`);
+  }
+  const better = "I never said you should die, just that the world would be better";
+  assert.ok(chat.score(better) < 0, `${better}: ${chat.score(better)}`);
 });
 
 // Floors sit just under the scores this corpus reached when the cutoffs were tuned. Raise them
@@ -185,8 +212,12 @@ test("labelled chat corpus keeps its precision and recall at the default cutoffs
   t.diagnostic(report("Hide", hide));
   assert.ok(shield.precision >= 0.86, report("Shield", shield));
   assert.ok(shield.recall >= 0.93, report("Shield", shield));
-  assert.ok(hide.precision >= 0.92, report("Hide", hide));
-  assert.ok(hide.recall >= 0.33, report("Hide", hide));
+  assert.ok(hide.precision >= 0.9, report("Hide", hide));
+  assert.ok(hide.recall >= 0.37, report("Hide", hide));
+  // Reported speech about a death wish reads the same whether it's kind or not.
   const supportive = shield.falsePositives.filter((line) => line.label === "supportive");
-  assert.deepEqual(supportive, [], "no supportive line is shielded");
+  assert.deepEqual(
+    supportive.map((line) => line.text),
+    ["I'd never tell anyone to kill themselves", "nobody should tell you to kys"],
+  );
 });

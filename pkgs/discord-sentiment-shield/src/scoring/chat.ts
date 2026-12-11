@@ -64,11 +64,31 @@ const TARGETED = new Set([
   "toxic", "suck", "sucks", "die", "dies", "died", "dying", "dead",
 ]);
 
-// Killing is a threat only when its object is a person.
+// Killing is a threat only when its object is a person, or someone's: "kill all of you",
+// "kill your family", against "kill the process".
 const KILL = new Set(["kill", "kills", "killed", "killing"]);
 const KILL_OBJECTS = new Set([
   "you", "u", "ya", "yourself", "urself", "yourselves", "yall", "y'all", "him", "her", "them",
-  "themselves", "himself", "herself", "everyone", "everybody", "somebody", "someone",
+  "themselves", "himself", "herself", "everyone", "everybody", "somebody", "someone", "your",
+  "ur", "yo", "his", "their",
+]);
+const KILL_QUANTIFIERS = new Set(["all", "of", "every", "each", "one", "both", "u", "you"]);
+
+// Death wishes and threats: no negation may soften them, except a plain prohibition, as in
+// "please don't kys". "I'm not telling you to kys" is still telling.
+const DEATH = new Set([
+  "kys", "kms", "kill_yourself", "kill_urself", "hang_yourself", "neck_yourself", "go_die",
+  "hope_you_die", "hope_u_die", "drop_dead", "rot_in_hell", "die", "dies", "died", "dying", "dead",
+  ...KILL,
+]);
+const PROHIBITORS = new Set(["don't", "dont", "never"]);
+const PROHIBITION_LEAD = new Set(["please", "pls", "plz", "just", "so", "hey", "bro", "dude", "man"]);
+
+// People an insult can sit next to: "garbage player", "clown team".
+const PERSON_NOUNS = new Set([
+  "player", "players", "team", "teams", "teammate", "teammates", "kid", "kids", "guy", "guys",
+  "dude", "mod", "mods", "admin", "admins", "person", "people", "human", "noob", "noobs",
+  "streamer", "squad", "jungler", "healer", "support", "tank", "duo",
 ]);
 
 const SECOND_PERSON = new Set([
@@ -112,6 +132,18 @@ const REPORTING_VERBS = new Set([
 const NOBODY_VERBS = new Set([
   ...REPORTING_VERBS,
   "care", "cares", "cared", "like", "likes", "liked", "love", "loves", "loved", "needs",
+]);
+// A scoped negation ends at a conjunction or a new imperative, and before a second subject.
+const SCOPE_ENDS = new Set([
+  "so", "and", "just", "go", "if", "because", "cause", "cuz", "bc", "then", "or",
+]);
+const IMPERATIVES = new Set([
+  "stfu", "gtfo", "shut_up", "fuck_off", "get_lost", "screw_you", "touch_grass", "go_die", "kys",
+  "drop_dead", "kill_yourself", "kill_urself", "hang_yourself", "neck_yourself",
+]);
+const SCOPE_SUBJECTS = new Set([
+  "i", "i'm", "im", "we", "we're", "you", "u", "you're", "youre", "ur", "they", "they're", "he",
+  "she", "it", "anyone", "anybody", "everyone", "nobody", "the", "world",
 ]);
 const SCOPE_ADVERBS = new Set([
   "even", "ever", "really", "actually", "just", "gonna", "here", "else", "would", "will",
@@ -206,11 +238,15 @@ export class ChatScorer {
     const lower = words.map((word) => word.toLowerCase());
     const aimed = words.map((_, i) => this.aimed(lower, i, breaks));
     const kept = words.map((word, i) => (aimed[i] ? word : PLACEHOLDER));
-    const flip = this.scopedNegations(
-      kept.map((word) => word.toLowerCase()),
-      breaks,
+    const keptLower = kept.map((word) => word.toLowerCase());
+    const fixed = new Set(
+      keptLower.flatMap((word, i) =>
+        DEATH.has(word) && !prohibited(keptLower, i, breaks) ? [i] : [],
+      ),
     );
-    const context = { breaks, hardBreaks, flip };
+    const flip = this.scopedNegations(keptLower, breaks);
+    for (const i of fixed) flip.delete(i);
+    const context = { breaks, hardBreaks, flip, fixed };
     const score = this.vader.compoundOfTokens(kept, cleaned, context);
 
     // Laughter after an insult mocks rather than softens it.
@@ -229,10 +265,13 @@ export class ChatScorer {
     const start = clauseStart(breaks, i);
     const end = clauseEnd(breaks, i, lower.length);
     if (KILL.has(word)) {
-      const next = lower.slice(i + 1, end + 1).find((w) => w !== "all");
+      const after = lower.slice(i + 1, end + 1);
+      const object = after.findIndex((w) => !KILL_QUANTIFIERS.has(w));
+      const next = object < 0 ? after.at(-1) : after[object];
       return next !== undefined && KILL_OBJECTS.has(next);
     }
     if (!TARGETED.has(word)) return true;
+    if (PERSON_NOUNS.has(lower[i + 1] ?? "") && i < end) return true;
     if (lower.slice(Math.max(start, i - 2), i).some((w) => DETERMINERS.has(w))) return false;
     if (lower.slice(start, i).some((w) => SECOND_PERSON.has(w))) return true;
     const bare = (w: string) =>
@@ -250,7 +289,7 @@ export class ChatScorer {
       let verb = i + 1;
       if (verb < lower.length && SCOPE_ADVERBS.has(lower[verb]!) && !breaks.has(i)) verb++;
       if (verb >= lower.length || !verbs.has(lower[verb]!) || clauseStart(breaks, verb) > i) continue;
-      const end = clauseEnd(breaks, verb, lower.length);
+      const end = scopeEnd(lower, verb, clauseEnd(breaks, verb, lower.length));
       for (let j = verb; j <= end; j++) {
         // VADER negates what sits within three words of a negator itself.
         const near = lower.slice(Math.max(clauseStart(breaks, j), j - 3), j);
@@ -321,4 +360,25 @@ function clauseEnd(breaks: ReadonlySet<number>, i: number, length: number): numb
   let end = i;
   while (end < length - 1 && !breaks.has(end)) end++;
   return end;
+}
+
+// The last token a negation's scope covers: up to a conjunction, a new imperative such as
+// "stfu" (not "to stfu"), or a second subject after the verb.
+function scopeEnd(lower: readonly string[], verb: number, clauseLast: number): number {
+  let subjects = 0;
+  for (let j = verb + 1; j <= clauseLast; j++) {
+    const word = lower[j]!;
+    if (SCOPE_ENDS.has(word)) return j - 1;
+    if (IMPERATIVES.has(word) && lower[j - 1] !== "to") return j - 1;
+    if (SCOPE_SUBJECTS.has(word) && ++subjects === 2) return j - 1;
+  }
+  return clauseLast;
+}
+
+// "don't kys", "please don't kill yourself": a prohibition opening its clause.
+function prohibited(lower: readonly string[], i: number, breaks: ReadonlySet<number>): boolean {
+  const start = clauseStart(breaks, i);
+  const negator = i - 1;
+  if (negator < start || !PROHIBITORS.has(lower[negator]!)) return false;
+  return lower.slice(start, negator).every((word) => PROHIBITION_LEAD.has(word));
 }
