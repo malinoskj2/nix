@@ -13,7 +13,7 @@
       type = "github";
       owner = "catppuccin";
       repo = "nix";
-      ref = "release-26.05";
+      ref = "release-26.11";
       inputs.nixpkgs.follows = "nixpkgs";
     };
     catppuccin-palette = {
@@ -32,7 +32,7 @@
       type = "github";
       owner = "nix-community";
       repo = "home-manager";
-      ref = "release-26.05";
+      ref = "release-26.11";
       inputs.nixpkgs.follows = "nixpkgs";
     };
     nix-index-database = {
@@ -52,7 +52,7 @@
       type = "github";
       owner = "nixos";
       repo = "nixpkgs";
-      ref = "nixos-26.05";
+      ref = "nixos-26.11";
     };
     nixpkgs-firefox = {
       type = "github";
