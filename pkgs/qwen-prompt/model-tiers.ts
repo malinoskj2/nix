@@ -1,6 +1,5 @@
 import { basename, dirname, join } from 'node:path'
 
-import { DEEPSEEK } from './deepseek.ts'
 import { BASALT_PACK, QWEN4, QWEN4_MMPROJ, hasModelTiers, resolveModel } from './models.ts'
 import { cli, launcher, replaceProcess } from './processes.ts'
 import type { Command } from './processes.ts'
@@ -38,9 +37,6 @@ export function modelServer(config: Settings, [model, pack, program, ...args]: r
   if (!config.env['MODEL_LOAD_ROOT']) throw new Error('Expected a leased model directory')
   const alias = basename(dirname(model))
   const selected = resolveModel(config, [alias, basename(model)])
-  if (alias === DEEPSEEK) {
-    return replaceProcess([program, ...args.map(arg => arg === dirname(model) ? dirname(selected) : arg)])
-  }
   if (args.some(arg => basename(arg) === 'llama-server' || basename(arg) === 'basalt-server')) {
     const paths = new Map([[model, selected]])
     if (alias === QWEN4[0]) paths.set(join(dirname(model), QWEN4_MMPROJ), join(dirname(selected), QWEN4_MMPROJ))

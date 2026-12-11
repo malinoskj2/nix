@@ -6,7 +6,6 @@ import { basename, dirname, join } from 'node:path'
 import { isDeepStrictEqual } from 'node:util'
 
 import type { Selection } from './arguments.ts'
-import { deepseekCommand } from './deepseek.ts'
 import { hasCode, lockFile, start, stop, waitFor } from './processes.ts'
 import type { Command } from './processes.ts'
 import type { Settings } from './settings.ts'
@@ -345,7 +344,6 @@ type Backend = { mode: 'dense'; kv?: 'q4_0' | 'q8_0' }
   | { mode: 'qwen4' }
   | { mode: 'basalt'; pack: string }
   | { mode: 'basalt-model' }
-  | { mode: 'deepseek'; env: NodeJS.ProcessEnv }
 
 export async function serverCommand(server: Server, backend: Backend, env: NodeJS.ProcessEnv = process.env): Promise<Command> {
   const { model, port, key, context, directory, alias } = server
@@ -366,24 +364,20 @@ export async function serverCommand(server: Server, backend: Backend, env: NodeJ
       '--ple-io', 'direct', '--drafter', 'dflash2', '--resident-budget-gib', '2', '--vram-reserve-mib', '2048',
       '--reasoning-effort', 'high']
   }
-  if (backend.mode === 'dense' || backend.mode === 'qwen4') {
-    const keyFile = join(directory, `${alias}.key`)
-    await writeFile(keyFile, `${key}\n`, { flag: 'wx', mode: 0o600 })
-    const kv = backend.mode === 'qwen4' ? 'q4_0' : backend.kv
-    const executable = backend.mode === 'qwen4' ? env['QWEN4_LLAMA_SERVER'] ?? 'llama-server' : 'llama-server'
-    return [executable, '--model', model, '--alias', alias, ...listen, '--api-key-file', keyFile, '--ctx-size', String(context),
-      '--parallel', '1', '--threads', '4', '--n-gpu-layers', '99', '--jinja',
-      ...(kv ? ['--flash-attn', 'on', '--cache-type-k', kv, '--cache-type-v', kv] : []),
-      ...(backend.mode === 'qwen4' ? [
-        '--fit', 'off', '--mmproj', join(dirname(model), QWEN4_MMPROJ), '--no-mmproj-offload',
-        '--load-mode', 'mmap', '--lazy-mode', 'on', '-ot', 'per_layer_token_embd=CPU', '--n-cpu-moe', '3',
-        '--spec-type', 'draft-mtp', '--spec-draft-n-max', '3', '--spec-draft-n-ubatch', '64',
-        '--spec-draft-type-k', 'q4_0', '--spec-draft-type-v', 'q4_0',
-        '--temp', '1.0', '--top-p', '0.95', '--top-k', '20', '--min-p', '0.0',
-        '--presence-penalty', '0.0', '--repeat-penalty', '1.0',
-      ] : []),
-    ]
-  }
-
-  return deepseekCommand(server, backend.env)
+  const keyFile = join(directory, `${alias}.key`)
+  await writeFile(keyFile, `${key}\n`, { flag: 'wx', mode: 0o600 })
+  const kv = backend.mode === 'qwen4' ? 'q4_0' : backend.kv
+  const executable = backend.mode === 'qwen4' ? env['QWEN4_LLAMA_SERVER'] ?? 'llama-server' : 'llama-server'
+  return [executable, '--model', model, '--alias', alias, ...listen, '--api-key-file', keyFile, '--ctx-size', String(context),
+    '--parallel', '1', '--threads', '4', '--n-gpu-layers', '99', '--jinja',
+    ...(kv ? ['--flash-attn', 'on', '--cache-type-k', kv, '--cache-type-v', kv] : []),
+    ...(backend.mode === 'qwen4' ? [
+      '--fit', 'off', '--mmproj', join(dirname(model), QWEN4_MMPROJ), '--no-mmproj-offload',
+      '--load-mode', 'mmap', '--lazy-mode', 'on', '-ot', 'per_layer_token_embd=CPU', '--n-cpu-moe', '3',
+      '--spec-type', 'draft-mtp', '--spec-draft-n-max', '3', '--spec-draft-n-ubatch', '64',
+      '--spec-draft-type-k', 'q4_0', '--spec-draft-type-v', 'q4_0',
+      '--temp', '1.0', '--top-p', '0.95', '--top-k', '20', '--min-p', '0.0',
+      '--presence-penalty', '0.0', '--repeat-penalty', '1.0',
+    ] : []),
+  ]
 }

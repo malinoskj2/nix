@@ -10,7 +10,6 @@ export interface ListedModel {
   title: string
   context: number
   output: number
-  provider?: 'strata'
   reasoningEfforts?: readonly [string, ...string[]]
 }
 
@@ -192,12 +191,9 @@ export function additionalConfiguration(port: number, major: number, models: Rec
   providers: Record<string, OpenCodeConfiguration['providers']['local-qwen']>
 } {
   if (major !== 2) throw new Error(`OpenCode major version ${String(major)} has not been validated by this runner`)
-  const only = (provider?: ListedModel['provider']) => Object.fromEntries(Object.entries(models).filter(([, model]) => model.provider === provider))
   const providers: Record<string, OpenCodeConfiguration['providers']['local-qwen']> = {
-    local: { ...localProvider(port, only(), 'Local · '), name: 'Local' },
+    local: { ...localProvider(port, models, 'Local · '), name: 'Local' },
   }
-  const strata = only('strata')
-  if (Object.keys(strata).length) providers['local-strata'] = { ...localProvider(port, strata, 'Local · Strata · '), name: 'Local - Strata' }
   return { $schema: 'https://opencode.ai/config.json', providers }
 }
 

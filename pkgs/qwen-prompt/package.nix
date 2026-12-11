@@ -1,6 +1,5 @@
 {
   basalt,
-  basalt-a3b,
   gpu-scheduler,
   esbuild,
   lib,
@@ -9,7 +8,6 @@
   nodejs-slim_24,
   python3,
   runCommand,
-  strata-dsv41,
   symlinkJoin,
   unstable,
   util-linux,
@@ -70,7 +68,7 @@ let
     export QWEN4_LLAMA_SERVER=${lib.getExe' llama-cpp-cuda "llama-server"}
     QWEN_BASALT_PACK_IDENTITY=$(<${basalt.packIdentity})
     export QWEN_BASALT_PACK_IDENTITY
-    export QWEN_UNCENSORED_BASALT_SERVER=${lib.getExe' basalt-a3b.engine "basalt-server"}
+    export QWEN_UNCENSORED_BASALT_SERVER=${lib.getExe' basalt "basalt-server"}
   '';
 in
 symlinkJoin {
@@ -83,7 +81,7 @@ symlinkJoin {
     name = "opencode";
     text = ''
       ${qwen4Environment}
-      export QWEN_LOCAL_TOOLS=${lib.makeBinPath (runtimeInputs ++ [ strata-dsv41 ])}
+      export QWEN_LOCAL_TOOLS=${lib.makeBinPath runtimeInputs}
       export QWEN_LOCAL_OPENCODE=${lib.getExe unstable.opencode}
       exec ${lib.getExe nodejs-slim_24} ${runtime}/main.mjs local "$@"
     '';

@@ -1,5 +1,4 @@
 import { help, interactiveArguments, Interrupted, promptArguments, usage, UsageError } from './arguments.ts'
-import { runDeepSeek } from './deepseek.ts'
 import { runInteractive } from './interactive.ts'
 import { runLocalModels } from './local-models.ts'
 import { modelServer } from './model-tiers.ts'
@@ -24,7 +23,6 @@ async function main(): Promise<number> {
   const config = settings(process.env)
   if (command === 'guard') return guard(argv)
   if (command === 'supervise') return runSupervisor()
-  if (command === 'deepseek') return runDeepSeek(config, argv)
   if (command === 'model-server') return modelServer(config, argv)
   if (command === 'local') return runLocalModels(config, argv)
   if (command === 'prompt') {
