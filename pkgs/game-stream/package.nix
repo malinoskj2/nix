@@ -52,7 +52,7 @@ writeShellApplication {
     GAME_STREAM_WF_RECORDER = lib.getExe wf-recorder;
     GAME_STREAM_FFMPEG = lib.getExe ffmpeg;
     GAME_STREAM_BRIDGE = "${bridge}/bin/wl-input-bridge";
-    GAME_STREAM_PLAYER = ./player.html;
+    GAME_STREAM_PLAYER = "${./player.html}";
   };
   text = ''
     unset NODE_OPTIONS NODE_PATH

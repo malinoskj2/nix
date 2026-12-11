@@ -52,6 +52,22 @@
                 fi
                 touch "$out"
               '';
+          # writeShellApplication stringifies runtimeEnv without copying, so a bare ./file becomes a
+          # path inside the whole flake source: it changes on every commit and sits outside the closure.
+          no-bare-runtime-env-paths =
+            pkgs.runCommand "no-bare-runtime-env-paths" { nativeBuildInputs = [ pkgs.ripgrep ]; }
+              ''
+                if rg --pcre2 --multiline --line-number --glob '*.nix' \
+                  -e '(?s)runtimeEnv(\.[\w-]+\s*=\s*\.{1,2}/|\s*=\s*\{(?:(?!\n\s*\};).)*?=\s*\.{1,2}/)' \
+                  ${self}; then
+                  echo 'write runtimeEnv paths as "''${./file}" so only that file is copied' >&2
+                  exit 1
+                else
+                  status=$?
+                  [ "$status" -eq 1 ] || exit "$status"
+                fi
+                touch "$out"
+              '';
           agent-sandbox-no-secret-mounts =
             pkgs.runCommand "agent-sandbox-no-secret-mounts" { nativeBuildInputs = [ pkgs.ripgrep ]; }
               ''

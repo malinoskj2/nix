@@ -25,8 +25,8 @@ writeShellApplication {
     openssh
   ];
   runtimeEnv = {
-    MEDIA_WEB_DISCOVER = ./discover.sh;
-    MEDIA_WEB_PROBE = ./probe.sh;
+    MEDIA_WEB_DISCOVER = "${./discover.sh}";
+    MEDIA_WEB_PROBE = "${./probe.sh}";
   };
   text = builtins.readFile ./media-web.sh;
   passthru.tests.stubs =
