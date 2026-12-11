@@ -13,6 +13,10 @@ in
     startup_timeout_sec = 30;
     tool_timeout_sec = 120;
   };
+  home.file.".codex/unreal.config.toml".text = ''
+    [mcp_servers.unreal-mcp]
+    enabled = true
+  '';
   programs.opencode.settings.mcp.servers.unreal-mcp = {
     type = "remote";
     disabled = true;

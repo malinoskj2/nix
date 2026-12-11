@@ -1,4 +1,5 @@
 # shellcheck shell=bash
+features=()
 args=()
 while (($#)); do
   case $1 in
@@ -7,10 +8,13 @@ while (($#)); do
       break
       ;;
     # Lets the TUI's Cloud backend (Ctrl-X B, then Ctrl-X E) see ChatGPT Work cloud environments.
-    --cloud) args=(--enable tui_multi_backend "${args[@]}") ;;
+    --cloud)
+      features=(--enable tui_multi_backend)
+      args+=("$1")
+      ;;
     *) args+=("$1") ;;
   esac
   shift
 done
 
-exec "$CODEX" "${args[@]}"
+exec "$CODEX" "${features[@]}" "${args[@]}"

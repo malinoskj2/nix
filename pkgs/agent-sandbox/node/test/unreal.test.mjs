@@ -49,6 +49,8 @@ test("refresh changes only Unreal TOML fields, retains trivia and modes, and is 
       "unreal-mcp": { disabled: true, serverUrl: configUrl, timeoutSeconds: 120 },
     },
   });
+  const profile = getStaticTOMLValue(parseTOML(await readFile(join(home, ".codex/unreal.config.toml"), "utf8")));
+  assert.deepEqual(profile, { mcp_servers: { "unreal-mcp": { enabled: true } } });
   const before = await stat(config);
   assert.equal(before.mode & 0o777, 0o640);
   assert.equal((await stat(gemini)).mode & 0o777, 0o600);

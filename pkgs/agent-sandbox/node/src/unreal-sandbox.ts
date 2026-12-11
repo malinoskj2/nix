@@ -67,10 +67,13 @@ function writeJson(path: string, value: Record<string, unknown>): void {
   write(path, `${asciiJson(value, 2)}\n`);
 }
 
+const unrealCodexProfile = "[mcp_servers.unreal-mcp]\nenabled = true\n";
+
 async function syncHarnesses(): Promise<void> {
   const { refreshCodexConfig } = await import("./unreal-codex-config.js");
   const codex = join(homedir(), ".codex/config.toml");
   write(codex, refreshCodexConfig(read(codex) ?? "", url));
+  write(join(homedir(), ".codex/unreal.config.toml"), unrealCodexProfile);
 
   const gemini = join(homedir(), ".gemini/config/mcp_config.json");
   const config = json(gemini);

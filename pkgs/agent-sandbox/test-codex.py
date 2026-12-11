@@ -34,10 +34,28 @@ class Cloud(unittest.TestCase):
     def test_no_arguments(self):
         self.assertEqual(self.run_wrapper(), [])
 
-    def test_cloud_enables_feature_and_is_stripped(self):
+    def test_cloud_enables_feature_and_is_kept(self):
         self.assertEqual(
             self.run_wrapper("--dangerously-bypass-approvals-and-sandbox", "--cloud", "hi there"),
-            ["--enable", "tui_multi_backend", "--dangerously-bypass-approvals-and-sandbox", "hi there"],
+            [
+                "--enable",
+                "tui_multi_backend",
+                "--dangerously-bypass-approvals-and-sandbox",
+                "--cloud",
+                "hi there",
+            ],
+        )
+
+    def test_subcommand_cloud_keeps_its_place(self):
+        self.assertEqual(
+            self.run_wrapper("resume", "--cloud", "--last"),
+            ["--enable", "tui_multi_backend", "resume", "--cloud", "--last"],
+        )
+
+    def test_repeated_cloud_enables_feature_once(self):
+        self.assertEqual(
+            self.run_wrapper("--cloud", "resume", "--cloud"),
+            ["--enable", "tui_multi_backend", "--cloud", "resume", "--cloud"],
         )
 
     def test_after_double_dash_is_untouched(self):

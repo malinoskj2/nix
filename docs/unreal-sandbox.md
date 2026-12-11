@@ -63,10 +63,12 @@ published from Docker.
 
 Codex keeps this connection disabled by default, both on the host and in the
 sandbox, so ordinary sessions do not try to contact an absent editor. After
-starting the editor, enable it for an Unreal session with:
+starting the editor, enable it for an Unreal session with the `unreal` profile,
+`~/.codex/unreal.config.toml`, which Home Manager installs on the host and the
+sandbox writes on startup:
 
 ```sh
-codex -c mcp_servers.unreal-mcp.enabled=true
+codex -p unreal
 ```
 
 Start the editor before the agent, or reconnect the agent's MCP after startup.
