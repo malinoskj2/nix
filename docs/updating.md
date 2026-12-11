@@ -462,8 +462,9 @@ Treat a bump as a hardware change and test it on the device.
   a chat's provider pid beside `noteAgentProcessChat`, so follow that call if
   upstream moves it, and check that the icon and **Open display** still appear
   for a sandboxed terminal and a sandboxed Native Chat after
-  `sandbox-display up`, and that **Open game stream** opens the sandbox's
-  stream page, and opens it with the new key after `game-stream stop`.
+  `sandbox-display up`, that **Open game stream** opens the sandbox's
+  stream page, and opens it with the new key after `game-stream stop`, and
+  that a sandbox without a display offers **Open game stream** alone.
   It goes last but one, since it edits files earlier patches add.
   Rebase
   [`antigravity-sandbox-chat.patch`](../pkgs/orca-ade/antigravity-sandbox-chat.patch)

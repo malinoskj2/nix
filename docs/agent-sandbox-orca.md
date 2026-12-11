@@ -693,8 +693,10 @@ display is read-write: the pointer and keyboard reach the sandbox. Below it,
 **Open game stream** opens the sandbox's
 [`game-stream`](../users/jesse/claude/skills/game-stream/SKILL.md) owner URL
 in a browser tab. Every sandbox serves that page on preview port 8084 from
-startup and starts the capture and encoder only when the page is opened with
-its key; agents announce each game they launch with `game-stream start`.
+startup and starts the display, capture and encoder only when the page is
+opened with its key, so the menu offers **Open game stream** alone for a
+sandbox whose display isn't serving yet, without the monitor icon; agents
+announce each game they launch with `game-stream start`.
 
 Terminals are matched by their container report. A Native Chat is matched by
 its provider process: the launcher's ancestors include the process Orca
