@@ -11,7 +11,12 @@
   writeShellApplication,
 }:
 let
-  python = python3.withPackages (ps: [ ps.mitmproxy ]);
+  # mitmproxy pins aioquic 1.2; nixpkgs' own mitmproxy application does the same.
+  mitmPython = python3.override {
+    self = mitmPython;
+    packageOverrides = final: _prev: { aioquic = final.aioquic_1_2; };
+  };
+  python = mitmPython.withPackages (ps: [ ps.mitmproxy ]);
 
   proxy = writeShellApplication {
     name = "agent-egress-proxy";
