@@ -13,7 +13,9 @@ note, which asks for no reply, with its preview URLs only when the restart cost 
 something: a background job, server or preview, an app on its display, another
 session in the container or an active worker in its home, or when it can't tell.
 A note Orca refuses, such as to a bot waiting on the sender's answer, is logged
-and skipped. Otherwise the restart would only wake its idle chat, so no note is
+and skipped. A bot that got the same notice, with the same preview URLs, within
+the last BOT_SANDBOX_REFRESH_NOTICE_WINDOW seconds (default 3600) isn't sent it
+again. Otherwise the restart would only wake its idle chat, so no note is
 sent. A bot Orca can't name is logged and skipped.
 USAGE
 }
@@ -35,6 +37,9 @@ esac
 orca=${ORCA_CLI_COMMAND:-orca-ide}
 bots_dir=${BOT_SANDBOX_REFRESH_BOTS:-$HOME/.orca/bots}
 current=${AGENT_SANDBOX_IMAGE_REF:?}
+state_dir=${BOT_SANDBOX_REFRESH_STATE:-${XDG_STATE_HOME:-$HOME/.local/state}/bot-sandbox-refresh}
+notice_window=${BOT_SANDBOX_REFRESH_NOTICE_WINDOW:-3600}
+[[ $notice_window =~ ^[0-9]+$ ]] || notice_window=3600
 
 declare -A containers=()
 while read -r name image; do
@@ -90,7 +95,7 @@ block_free() {
 # only if they are free then, so the mail names them only once the stopped sandbox has let
 # go of every one, and leaves the session's AGENT_PREVIEW_URL_* as the final word.
 notify() {
-  local bot=$1 name base port urls body free='' sent
+  local bot=$1 name base port urls body free='' sent digest now state_file last last_digest
   if [[ -z $bot_names ]]; then
     bot_names=$("$orca" bot list --json 2>/dev/null | jq -r '.result.bots[].name' 2>/dev/null) || bot_names=
   fi
@@ -118,9 +123,20 @@ $urls"
   else
     body+=" Your usual preview ports weren't free yet, so the new session may have others: use AGENT_PREVIEW_URL_* there."
   fi
+  digest=$(sha256sum <<<"$body") && digest=${digest%% *}
+  now=$(date +%s)
+  state_file=$state_dir/$bot
+  if read -r last last_digest <"$state_file" 2>/dev/null && [[ $last =~ ^[0-9]+$ && $last_digest == "$digest" ]] &&
+    ((now - last < notice_window)); then
+    echo "notify $bot skipped (sent the same notice $((now - last))s ago)"
+    return 0
+  fi
   if sent=$("$orca" orchestration send --to "bot:$name" --type note \
     --subject 'Sandbox restarted' --body "$body" 2>&1); then
     echo "notified $bot"
+    if mkdir -p -- "$state_dir" 2>/dev/null; then
+      printf '%s %s\n' "$now" "$digest" >"$state_file.tmp" && mv -f -- "$state_file.tmp" "$state_file" || true
+    fi
   else
     sent=$(tr -s '[:space:][:cntrl:]' ' ' <<<"$sent")
     echo "notify $bot failed (orca orchestration send: ${sent:0:400})"
@@ -141,7 +157,7 @@ agent_service() {
   local comm=$1 args=$2 bin="(${store}[^/ ]+/bin/)?"
   case $comm in
     socat)
-      [[ $args =~ ^${bin}socat\ (TCP-LISTEN:3128,bind=127\.0\.0\.1,fork,reuseaddr\ UNIX-CONNECT:/run/agent-egress/proxy\.sock|UNIX-LISTEN:/run/agent-ingress/([0-9]+)\.sock,fork,mode=600\ TCP:127\.0\.0\.1:([0-9]+)|TCP-LISTEN:[0-9]+,bind=127\.0\.0\.1,fork,reuseaddr\ TCP:127\.0\.0\.1:808[0-4])$ ]] &&
+      [[ $args =~ ^${bin}socat\ (TCP-LISTEN:3128,bind=127\.0\.0\.1,fork,reuseaddr\ UNIX-CONNECT:/run/agent-egress/proxy\.sock|TCP-LISTEN:8742,bind=127\.0\.0\.1,fork,reuseaddr\ UNIX-CONNECT:/run/basalt-a3b-bridge/http\.sock|UNIX-LISTEN:/run/agent-ingress/([0-9]+)\.sock,fork,mode=600\ TCP:127\.0\.0\.1:([0-9]+)|TCP-LISTEN:[0-9]+,bind=127\.0\.0\.1,fork,reuseaddr\ TCP:127\.0\.0\.1:808[0-4])$ ]] &&
         [[ -z ${BASH_REMATCH[3]} || ${BASH_REMATCH[3]} == "${BASH_REMATCH[4]}" ]] && echo socat
       ;;
     pipewire | pipewire-pulse) [[ $args =~ ^${bin}$comm$ ]] && echo audio ;;
@@ -149,9 +165,20 @@ agent_service() {
     codex-code-mode) [[ $args =~ ^${store}codex-[^/\ ]+/bin/codex-code-mode-host(\ --(listen|otel-trace-listen|otel-trace-exporter)\ [^\ ]+)*$ ]] && echo mcp ;;
     .arxiv-mcp-serv) [[ $args =~ ^${store}python3-[^/\ ]+/bin/python3\.[0-9]+\ ${store}arxiv-mcp-server-[^/\ ]+/bin/\.arxiv-mcp-server-wrapped( |$) ]] && echo mcp ;;
     *craft-cli) [[ $args =~ ^${store}([a-z]+craft)-[^/\ ]+/bin/([a-z]+craft)-cli\ mcp( |$) && ${BASH_REMATCH[1]} == "${BASH_REMATCH[2]}" ]] && echo mcp ;;
-    node | MainThread) [[ $args =~ ^${store}nodejs-[^/\ ]+/bin/node\ ${store}playwright-mcp-[^/\ ]+/ ]] && echo browser ;;
+    r2mcp) [[ $args =~ ^${store}r2mcp-[^/\ ]+/bin/r2mcp$ ]] && echo mcp ;;
+    node | MainThread)
+      if [[ $args =~ ^${store}nodejs-[^/\ ]+/bin/node\ ${store}playwright-mcp-[^/\ ]+/ ]]; then
+        echo browser
+      elif [[ $args =~ ^${store}nodejs-[^/\ ]+/bin/node\ ${store}mcp-lazy/lib/mcp-lazy\.mjs\ --manifest\ ${store}[a-z0-9-]+-lazy/share/mcp-lazy/[a-z0-9-]+\.json\ --\ ${store}[^\ ]+(\ [^\ ]+)*$ ]]; then
+        echo lazy
+      fi
+      ;;
   esac
   return 0
+}
+
+is_lazy_server() {
+  [[ $1 =~ ^(node|MainThread)$ && $2 =~ ^${store}nodejs-[^/\ ]+/bin/node\ ${store}rea-[^/\ ]+/lib/node_modules/rea-agents/scripts/rea\.mjs\ mcp$ ]]
 }
 
 # The sccache server a build leaves behind (SCCACHE_START_SERVER re-runs the binary with
@@ -272,6 +299,8 @@ container_work() {
         ;;
       socat) [[ $comm == socat && $args == "${cmdline[${parent[$pid]}]}" ]] && role[$pid]=socat ;;
       browser) is_browser "$comm" && role[$pid]=browser ;;
+      # The server mcp-lazy started on first use; whatever that server runs in turn is work.
+      lazy) is_lazy_server "$comm" "$args" && role[$pid]=mcp ;;
     esac
     if [[ -z ${role[$pid]:-} ]]; then
       echo "a background job or server ($comm)"
