@@ -414,6 +414,17 @@ Treat a bump as a hardware change and test it on the device.
   request card shows the work meanwhile and rereads the question every five seconds
   until it settles. If upstream moves the reconciler's party
   reads or chat status rows, follow them. Rebase
+  [`bot-question-nudge.patch`](../pkgs/orca-ade/bot-question-nudge.patch) after it: when
+  a bot's chat ends a successful turn on a question it took, with nothing left running and a
+  mailbox Orca can deliver to, the reconciler first sends that chat one status from
+  `orca:question-nudge` naming the question and how to answer it, and tells the asker only
+  after the woken turn also ends unanswered, worded as such once the bot read the reminder.
+  A cancelled, failed or unreadable turn is told at once. The reminder's payload names the
+  question, so its banner's reply hint answers the question rather than the reminder; if
+  upstream changes how `message-formatting.ts` picks the reply id, follow it. The reminder's thread,
+  `question-nudge:<message id>`, records that it was sent, so a question is reminded at
+  most once, across restarts too. Handoffs, group questions and questions passed on to
+  another chat of the same bot are told as before. Rebase
   [`host-git-guard.patch`](../pkgs/orca-ade/host-git-guard.patch), which sends
   Orca's `git`, `gh` and `glab` through the
   [host Git wrapper](agent-sandbox-orca.md#orcas-own-git-on-the-host), and check
