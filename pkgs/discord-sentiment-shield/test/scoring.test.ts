@@ -53,6 +53,27 @@ test("negation never turns threats and dismissals positive", () => {
   }
 });
 
+test("a rhetorical \"why don't you\" is not a negation", () => {
+  for (const sentence of [
+    "why don't you die",
+    "why don't you just die",
+    "why dont u die",
+    "why do not you die",
+    "why not just die",
+    "why don't you kill your self",
+    "why don't you hang yourself",
+  ]) {
+    assert.ok(chat.score(sentence) < -0.3, `${sentence}: ${chat.score(sentence)}`);
+  }
+  assert.ok(chat.score("why don't you rot") <= 0);
+  assert.ok(chat.score("why don't you rot in hell") < -0.3);
+});
+
+test("ordinary negation still flips", () => {
+  assert.ok(chat.score("you are not stupid") > 0);
+  assert.ok(chat.score("I don't hate you") > 0);
+});
+
 test("masked and stretched spellings are recognised", () => {
   assert.equal(chat.score("f*ck you"), chat.score("fuck you"));
   assert.equal(chat.score("you're stuuuupid"), chat.score("you're stupid"));

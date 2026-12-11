@@ -36,6 +36,8 @@ export const CHAT_LEXICON: Readonly<Record<string, number>> = {
   shut_up: -2.0,
   kill_yourself: -3.9,
   kill_urself: -3.9,
+  hang_yourself: -3.9,
+  rot_in_hell: -3.4,
   neck_yourself: -3.9,
   go_die: -3.5,
   drop_dead: -3.0,
@@ -87,6 +89,19 @@ const ALIASES: Readonly<Record<string, string>> = {
   stoopid: "stupid",
 };
 
+// "why don't you die" is a suggestion, not a negation, and VADER would flip "die" positive.
+// Drop the negator in that construct, and in "why not", before VADER sees it.
+const RHETORICAL_WHY = /\b(why)\s+(?:don'?t|do\s+not|dont)\s+(you|u|ya)\b/gi;
+const WHY_NOT = /\b(why)\s+not\b/gi;
+const SPLIT_SELF = /\b(your|ur)\s+(self|selves)\b/gi;
+
+export function normalizeConstructs(text: string): string {
+  return text
+    .replace(RHETORICAL_WHY, "$1 $2")
+    .replace(WHY_NOT, "$1")
+    .replace(SPLIT_SELF, "$1$2");
+}
+
 function joinPhrases(text: string): string {
   return text.replace(PHRASE_PATTERN, (match) => {
     const joined = match.split(/\s+/).join("_");
@@ -108,7 +123,7 @@ export class ChatScorer {
 
   // Compound sentiment on VADER's scale: -1 (most negative) to 1 (most positive).
   score(text: string): number {
-    const cleaned = joinPhrases(this.vader.replaceEmojis(text));
+    const cleaned = joinPhrases(normalizeConstructs(this.vader.replaceEmojis(text)));
     const words = this.vader.tokenize(cleaned).map((token) => this.canonical(token));
     return this.vader.compoundOfTokens(words, cleaned);
   }
