@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { admissionReason, ATTRIBUTION_UNAVAILABLE, decodeStopReason, ENCODE_SESSION_MIB } from './admission.ts'
+import { admissionReason, ATTRIBUTION_UNAVAILABLE, decodeStopReason, ENCODE_SESSION_MIB, encodeYieldReason } from './admission.ts'
 import type { Allocations, Job } from './admission.ts'
 import { memorySize } from './arguments.ts'
 import { validateSnapshot } from './telemetry.ts'
@@ -155,6 +155,43 @@ test('encoders stop over their budget', () => {
   const encode = encoder('stream', { state: 'running' })
   assert.equal(decodeStopReason(encode, { stream: 600 }), null)
   assert.match(decodeStopReason(encode, { stream: 1500 }) ?? '', /encode budget/)
+})
+
+function yields(encode: Job, jobs: Job[], used: number, allocations: Allocations): string | null {
+  return encodeYieldReason(encode, jobs, [32768, used], { headroom: 4096, allocations })
+}
+
+test('an encoder outliving its game gives way to the exclusive request it alone holds up', () => {
+  const game = job('game', { mode: 'exclusive', vram_mib: null, game: true, state: 'running', created_ns: 1n })
+  const exclusive = job('model', { mode: 'exclusive', vram_mib: null, created_ns: 2n })
+  const encode = encoder('stream', { state: 'running' })
+  assert.equal(yields(encode, [game, exclusive, encode], 12000, { game: 10000, stream: 540 }), null)
+  assert.match(yields(encode, [exclusive, encode], 2500, { stream: 540 }) ?? '', /model is waiting/)
+  assert.equal(yields(encode, [encode], 2500, { stream: 540 }), null)
+})
+
+test('an encoder keeps its lease when the queue waits on something else', () => {
+  const exclusive = job('model', { mode: 'exclusive', vram_mib: null, created_ns: 2n })
+  const shared = job('other', { state: 'running', vram_mib: 2048, created_ns: 1n })
+  const encode = encoder('stream', { state: 'running' })
+  assert.equal(yields(encode, [shared, exclusive, encode], 3000, { other: 1500, stream: 540 }), null)
+  const fits = job('small', { vram_mib: 2048, created_ns: 2n })
+  assert.equal(yields(encode, [fits, encode], 2500, { stream: 540 }), null)
+})
+
+test('an encoder gives way to a shared request its memory keeps out', () => {
+  const big = job('big', { vram_mib: 27 * 1024 + 512, created_ns: 2n })
+  const encode = encoder('stream', { state: 'running' })
+  assert.match(reason(big, [big, encode], 1000, { stream: 540 }) ?? '', /insufficient/)
+  assert.match(yields(encode, [big, encode], 1000, { stream: 540 }) ?? '', /big is waiting/)
+})
+
+test('after giving way an encoder waits behind the request it let through', () => {
+  const exclusive = job('model', { mode: 'exclusive', vram_mib: null, created_ns: 2n })
+  const again = encoder('stream again', { created_ns: 3n })
+  assert.match(reason(again, [exclusive, again], 2000, {}) ?? '', /behind model/)
+  const running = job('model', { mode: 'exclusive', vram_mib: null, created_ns: 2n, state: 'running' })
+  assert.match(reason(again, [running, again], 9000, { model: 7000 }) ?? '', /exclusive workload/)
 })
 
 test('parses memory units', () => {

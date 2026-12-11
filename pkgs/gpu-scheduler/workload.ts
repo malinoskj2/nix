@@ -3,7 +3,7 @@ import type { FileHandle } from 'node:fs/promises'
 import { setTimeout as delay } from 'node:timers/promises'
 import {
   admissionReason, ATTRIBUTION_UNAVAILABLE, decodeStopReason, DECODE_MAX_SESSIONS,
-  DECODE_SESSION_MIB, DECODE_UNAVAILABLE, ENCODE_SESSION_MIB, ENCODE_UNAVAILABLE,
+  DECODE_SESSION_MIB, DECODE_UNAVAILABLE, ENCODE_SESSION_MIB, ENCODE_UNAVAILABLE, encodeYieldReason,
 } from './admission.ts'
 import type { Job } from './admission.ts'
 import type { Decode, Encode, Reservation } from './arguments.ts'
@@ -177,7 +177,12 @@ export async function encode(scheduler: Scheduler, args: Encode): Promise<number
       command: [program, 'encode', args.settings], fd: record.fd, lease: job.id, killAfter: 5,
       watch: async options => {
         const snapshot = await gpuSnapshot(scheduler.directory, options).catch(() => null)
-        return decodeStopReason(job, snapshot?.allocations ?? null)
+        const overBudget = decodeStopReason(job, snapshot?.allocations ?? null)
+        if (overBudget || !snapshot) return overBudget
+        const jobs = await scheduler.locked(() => scheduler.jobs(job.id), { signal: options.signal, wait: false })
+          .catch(() => null)
+        if (!jobs) return null
+        return encodeYieldReason(job, jobs, snapshot.memory, { headroom: scheduler.headroom, allocations: snapshot.allocations })
       },
     })
     if (stopped) {

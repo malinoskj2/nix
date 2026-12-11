@@ -471,6 +471,29 @@ test("a game stream's encoder runs beside a game, once per sandbox, and only its
   }
 })
 
+test('an encoder left from a game gives way to the exclusive request it holds up, then waits behind it', async t => {
+  const f = await fixture(t)
+  const game = f.start('game', [], idle, 'game')
+  await f.wait(jobs => running(jobs, 'game'))
+  const encoder = await f.encoder('{}', ['--name', 'av1_nvenc'])
+  await f.wait(jobs => running(jobs, 'game stream encoder (av1_nvenc)'))
+  const model = f.start('model', ['--exclusive'])
+  await f.wait(jobs => jobs.some(job => job.label === 'model'))
+  await delay(2500)
+  assert.ok(running(await f.jobs(), 'game stream encoder (av1_nvenc)'))
+  game.child.kill()
+  await limited(game.done)
+  const stopped = await limited(encoder.done, 15000)
+  assert.equal(stopped.code, 75)
+  assert.match(stopped.err, /gpu-encode: stopped: model is waiting for the GPU the encoder holds; encode on the CPU/)
+  await f.wait(jobs => running(jobs, 'model'))
+  const again = await limited((await f.encoder('{}', ['--timeout', '0.3'])).done)
+  assert.equal(again.code, 75)
+  assert.match(again.err, /waiting: an exclusive workload holds the GPU/)
+  model.child.kill()
+  await limited(model.done)
+})
+
 test('an encoder does not jump an exclusive lease that is not a game', async t => {
   const f = await fixture(t)
   const holder = f.start('model', ['--exclusive'])

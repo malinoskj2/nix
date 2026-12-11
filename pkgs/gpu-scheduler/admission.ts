@@ -91,3 +91,23 @@ export function decodeStopReason(job: Job, allocations: Allocations | null): str
   }
   return null
 }
+
+// An encoder admitted beside a game outlives it. Once the request heading the queue waits on the encoder
+// alone, counting the memory it holds, the encoder gives way and its stream falls back to the CPU.
+export function encodeYieldReason(
+  job: Job, jobs: readonly Job[], [total, used]: GpuMemory,
+  options: { headroom: number, allocations: Allocations | null },
+): string | null {
+  const head = jobs.filter(item => item.state === 'waiting' && !item.encode).sort((left, right) =>
+    compareQueueOrder(left, right) || left.id.localeCompare(right.id))[0]
+  if (!head) return null
+  const others = jobs.filter(item => item.id !== job.id)
+  const freed = options.allocations?.[job.id] ?? 0
+  try {
+    if (admissionReason(head, jobs, [total, used], options) === null) return null
+    if (admissionReason(head, others, [total, used - freed], options) !== null) return null
+  } catch {
+    return null
+  }
+  return `${head.label} is waiting for the GPU the encoder holds`
+}

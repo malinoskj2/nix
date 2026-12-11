@@ -108,7 +108,9 @@ responsible for CPU policy; its hooks cannot gate GPU allocations before launch.
   lease and doesn't hold up the queue while it waits. One sandbox holds at most
   one, and at most two run at once. Like a decoder it needs per-process
   attribution and is stopped past its budget, and the stream then falls back to
-  x264.
+  x264. It outlives the game it was admitted beside, so it is also stopped once
+  the request heading the queue would be admitted without it, counting the
+  memory it holds; asking again, it waits behind that request.
 - Running work finishes normally. Requests are FIFO. An exclusive request at
   the head blocks later shared requests, so a stream of small jobs cannot
   starve it.
