@@ -13,9 +13,7 @@ note, which asks for no reply, with its preview URLs only when the restart cost 
 something: a background job, server or preview, an app on its display, another
 session in the container or an active worker in its home, or when it can't tell.
 A note Orca refuses, such as to a bot waiting on the sender's answer, is logged
-and skipped. A bot that got the same notice, with the same preview URLs, within
-the last BOT_SANDBOX_REFRESH_NOTICE_WINDOW seconds (default 3600) isn't sent it
-again. Otherwise the restart would only wake its idle chat, so no note is
+and skipped. Otherwise the restart would only wake its idle chat, so no note is
 sent. A bot Orca can't name is logged and skipped.
 USAGE
 }
@@ -37,9 +35,6 @@ esac
 orca=${ORCA_CLI_COMMAND:-orca-ide}
 bots_dir=${BOT_SANDBOX_REFRESH_BOTS:-$HOME/.orca/bots}
 current=${AGENT_SANDBOX_IMAGE_REF:?}
-state_dir=${BOT_SANDBOX_REFRESH_STATE:-${XDG_STATE_HOME:-$HOME/.local/state}/bot-sandbox-refresh}
-notice_window=${BOT_SANDBOX_REFRESH_NOTICE_WINDOW:-3600}
-[[ $notice_window =~ ^[0-9]+$ ]] || notice_window=3600
 
 declare -A containers=()
 while read -r name image; do
@@ -95,7 +90,7 @@ block_free() {
 # only if they are free then, so the mail names them only once the stopped sandbox has let
 # go of every one, and leaves the session's AGENT_PREVIEW_URL_* as the final word.
 notify() {
-  local bot=$1 name base port urls body free='' sent digest now state_file last last_digest
+  local bot=$1 name base port urls body free='' sent
   if [[ -z $bot_names ]]; then
     bot_names=$("$orca" bot list --json 2>/dev/null | jq -r '.result.bots[].name' 2>/dev/null) || bot_names=
   fi
@@ -123,20 +118,9 @@ $urls"
   else
     body+=" Your usual preview ports weren't free yet, so the new session may have others: use AGENT_PREVIEW_URL_* there."
   fi
-  digest=$(sha256sum <<<"$body") && digest=${digest%% *}
-  now=$(date +%s)
-  state_file=$state_dir/$bot
-  if read -r last last_digest <"$state_file" 2>/dev/null && [[ $last =~ ^[0-9]+$ && $last_digest == "$digest" ]] &&
-    ((now - last < notice_window)); then
-    echo "notify $bot skipped (sent the same notice $((now - last))s ago)"
-    return 0
-  fi
   if sent=$("$orca" orchestration send --to "bot:$name" --type note \
     --subject 'Sandbox restarted' --body "$body" 2>&1); then
     echo "notified $bot"
-    if mkdir -p -- "$state_dir" 2>/dev/null; then
-      printf '%s %s\n' "$now" "$digest" >"$state_file.tmp" && mv -f -- "$state_file.tmp" "$state_file" || true
-    fi
   else
     sent=$(tr -s '[:space:][:cntrl:]' ' ' <<<"$sent")
     echo "notify $bot failed (orca orchestration send: ${sent:0:400})"

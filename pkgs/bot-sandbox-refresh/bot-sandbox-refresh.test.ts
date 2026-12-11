@@ -64,7 +64,6 @@ async function createFixture(t: TestContext) {
     ORCA_CLI_COMMAND: join(bin, "orca"),
     BOT_SANDBOX_REFRESH_BOTS: bots,
     BOT_SANDBOX_REFRESH_PORT_WAIT: "0.01",
-    BOT_SANDBOX_REFRESH_STATE: join(root, "notices"),
     AGENT_SANDBOX_IMAGE_REF: "new",
     AGENT_SANDBOX_PREVIEW_PORTS_TOOL: previewPorts,
     AGENT_SANDBOX_PREVIEW_STATE: join(root, "state"),
@@ -359,59 +358,4 @@ test("every fixed socat the entrypoint starts counts as the sandbox's own", asyn
   for (const line of fixed) {
     assert.ok(known.includes(line), `The idle fixture lacks the entrypoint's ${line}`);
   }
-});
-
-test("a repeated restart in the window sends the same notice once", async (t) => {
-  const fixture = await createFixture(t);
-  await setProcesses(fixture.root, backgroundJob);
-  const first = await refresh(fixture);
-  assert.match(first.stdout, /notified elma/);
-  await rm(join(fixture.log, "send"));
-  const second = await refresh(fixture);
-  assert.match(second.stdout, /notify elma skipped \(sent the same notice \d+s ago\)/);
-  assert.deepEqual(second.send, [""]);
-});
-
-test("a notice is sent again once the window has passed", async (t) => {
-  const fixture = await createFixture(t);
-  await setProcesses(fixture.root, backgroundJob);
-  await refresh(fixture);
-  await rm(join(fixture.log, "send"));
-  const second = await refresh({ ...fixture, env: { ...fixture.env, BOT_SANDBOX_REFRESH_NOTICE_WINDOW: "0" } });
-  assert.match(second.stdout, /notified elma/);
-});
-
-test("a notice with different preview URLs is not deduplicated", async (t) => {
-  const fixture = await createFixture(t);
-  await setProcesses(fixture.root, backgroundJob);
-  await refresh(fixture);
-  await rm(join(fixture.log, "send"));
-  const held = createServer();
-  t.after(() => held[Symbol.asyncDispose]());
-  await once(held.listen(fixture.base + 1, "127.0.0.1"), "listening");
-  const second = await refresh(fixture);
-  assert.match(second.stdout, /notified elma/);
-  assert.match(notificationBody(second.send), /use AGENT_PREVIEW_URL_\* there/);
-});
-
-test("a refused note is not remembered", async (t) => {
-  const fixture = await createFixture(t);
-  await setProcesses(fixture.root, backgroundJob);
-  await writeFile(join(fixture.root, "send-fails"), "");
-  await refresh(fixture);
-  await rm(join(fixture.root, "send-fails"));
-  const second = await refresh(fixture);
-  assert.match(second.stdout, /notified elma/);
-});
-
-test("an unwritable notice state still sends the notice", async (t) => {
-  const fixture = await createFixture(t);
-  await setProcesses(fixture.root, backgroundJob);
-  await writeFile(join(fixture.root, "blocker"), "");
-  const env = { ...fixture.env, BOT_SANDBOX_REFRESH_STATE: join(fixture.root, "blocker", "notices") };
-  const first = await refresh({ ...fixture, env });
-  assert.match(first.stdout, /notified elma/);
-  await rm(join(fixture.log, "send"));
-  const second = await refresh({ ...fixture, env });
-  assert.match(second.stdout, /notified elma/);
 });

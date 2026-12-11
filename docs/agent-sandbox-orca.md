@@ -175,10 +175,10 @@ processes with `docker top` and its sockets from the host's `/proc` before
 stopping it, and sends the note whenever it can't tell. Otherwise the note
 would only wake an idle chat, so none is sent. A note Orca refuses, such as one
 to a bot waiting on the sender's answer, is logged with Orca's error and
-skipped. A bot that got the same notice, with the same preview URLs, within
-the past hour isn't sent it again (`BOT_SANDBOX_REFRESH_NOTICE_WINDOW` sets the
-window in seconds); the refresher keeps the last notice per bot in
-`~/.local/state/bot-sandbox-refresh/`. A new service the entrypoint starts, or a
+skipped. MCP servers count as the sandbox's own even when they hold state, such
+as the binaries r2mcp or a started REA has open, the craft apps' documents or
+the Playwright server's browser: an idle bot's session starts them again, and a
+notice for each would wake every idle bot that used one. A new service the entrypoint starts, or a
 new MCP server every session runs, has to be added to the refresher's list of
 the sandbox's own processes, or every idle bot gets a notice. The message lists the
 usual preview URLs if the refresher can confirm all five ports are free.
