@@ -88,7 +88,7 @@
       type = "github";
       owner = "malinoskj2";
       repo = "tohru";
-      rev = "fa8b0ef722a7b990b5ac25ee8eae0d9c4a8920d9";
+      rev = "79e58a4173f5b5ad058aae8bda14ec98158e7038";
       # Its plugin must build against the same Hyprland as the desktop.
       inputs.hyprland-nixpkgs.follows = "nixpkgs-hyprland";
     };
