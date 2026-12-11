@@ -570,10 +570,10 @@ index 000000000..0bfc52915
 +}
 diff --git a/src/main/nix-sandbox-display/nix-sandbox-display.test.ts b/src/main/nix-sandbox-display/nix-sandbox-display.test.ts
 new file mode 100644
-index 000000000..9db2bf62d
+index 000000000..b131dfd15
 --- /dev/null
 +++ b/src/main/nix-sandbox-display/nix-sandbox-display.test.ts
-@@ -0,0 +1,395 @@
+@@ -0,0 +1,425 @@
 +import { createHash, randomBytes } from 'node:crypto'
 +import { mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises'
 +import {
@@ -581,7 +581,7 @@ index 000000000..9db2bf62d
 +  type IncomingMessage,
 +  type ServerResponse
 +} from 'node:http'
-+import { connect, createServer, type Server } from 'node:net'
++import { connect, createServer, type Server, type Socket } from 'node:net'
 +import { tmpdir } from 'node:os'
 +import { join } from 'node:path'
 +import { afterEach, beforeEach, describe, expect, it } from 'vitest'
@@ -944,6 +944,36 @@ index 000000000..9db2bf62d
 +    expect(await probeSandboxGameStream(local(long))).toBe(false)
 +  })
 +
++  it('reads a refused connection, a port out of range and a silent server as not running', async () => {
++    const refused = await gameStream()
++    await closeServer(servers.pop()!)
++    expect(await probeSandboxGameStream(local(refused))).toBe(false)
++    expect(await probeSandboxGameStream(local(70000))).toBe(false)
++    const silent = createServer(() => {})
++    servers.push(silent)
++    await new Promise<void>((resolve) => {
++      silent.listen(0, '127.0.0.1', resolve)
++    })
++    const address = silent.address()
++    if (!address || typeof address === 'string') {
++      throw new Error('the test server has no port')
++    }
++    expect(await probeSandboxGameStream(local(address.port))).toBe(false)
++  })
++
++  it('closes its connection once the probe settles', async () => {
++    const port = await gameStream()
++    const [server] = servers.slice(-1)
++    const connected = new Promise<Socket>((resolve) => {
++      server.once('connection', resolve)
++    })
++    expect(await probeSandboxGameStream(local(port))).toBe(true)
++    const socket = await connected
++    if (!socket.destroyed) {
++      await new Promise((resolve) => socket.once('close', resolve))
++    }
++  })
++
 +  it('gives up on a server that trickles its answer', async () => {
 +    const port = await serveHttp((request, response) => {
 +      response.writeHead(200)
@@ -971,14 +1001,14 @@ index 000000000..9db2bf62d
 +})
 diff --git a/src/main/nix-sandbox-display/nix-sandbox-game-stream.ts b/src/main/nix-sandbox-display/nix-sandbox-game-stream.ts
 new file mode 100644
-index 000000000..498812407
+index 000000000..a52ec61b7
 --- /dev/null
 +++ b/src/main/nix-sandbox-display/nix-sandbox-game-stream.ts
-@@ -0,0 +1,119 @@
+@@ -0,0 +1,127 @@
 +import { createHash } from 'node:crypto'
 +import { constants } from 'node:fs'
 +import { open, readFile, type FileHandle } from 'node:fs/promises'
-+import { request } from 'node:http'
++import { request, type ClientRequest } from 'node:http'
 +import { join } from 'node:path'
 +
 +const PREVIEW_PORTS = new Set([8080, 8081, 8082, 8083, 8084])
@@ -1062,6 +1092,14 @@ index 000000000..498812407
 +export function probeSandboxGameStream(stream: SandboxGameStream): Promise<boolean> {
 +  const expected = createHash('sha256').update(`game-stream:${stream.token}`).digest('hex')
 +  return new Promise((resolve) => {
++    let probe: ClientRequest
++    try {
++      // Its own connection, so destroy() closes it and no kept-alive socket outlives the probe.
++      probe = request(`${stream.origin}${STREAM_ID_PATH}`, { agent: false })
++    } catch {
++      resolve(false)
++      return
++    }
 +    let settled = false
 +    const finish = (live: boolean): void => {
 +      if (settled) {
@@ -1074,7 +1112,7 @@ index 000000000..498812407
 +    }
 +    // The request's own timeout is an idle timeout, which a server trickling bytes never trips.
 +    const deadline = setTimeout(() => finish(false), PROBE_TIMEOUT_MS)
-+    const probe = request(`${stream.origin}${STREAM_ID_PATH}`, (response) => {
++    probe.on('response', (response) => {
 +      if (response.statusCode !== 200) {
 +        finish(false)
 +        return
