@@ -227,6 +227,15 @@ Treat a bump as a hardware change and test it on the device.
   `manifest` from
   `https://downloads.claude.ai/claude-code-releases/<version>/manifest.zst.json`,
   and drop it once `nixpkgs-unstable` catches up.
+- **Codex.** The `unstable` overlay replaces `pkgs.unstable.codex` with
+  OpenAI's static musl release build ([`overlays/codex/`](../overlays/codex)):
+  the release's `codex` tarball plus its `codex-code-mode-host`, which code
+  mode needs beside it. Nothing is patched, so it runs without daemon packaging
+  or voice. To move it, change `version` and copy each asset's `sha256` from the
+  GitHub release (`nix hash convert --to sri`). Every Codex change rebuilds Orca,
+  which records the host bots' `codex` path. Check `codex --version` and that
+  `codex debug models` lists the new models. Drop the override for nixpkgs'
+  source build once `nixpkgs-unstable` catches up.
 - **OpenCode.** The `unstable` overlay points `pkgs.opencode` at
   `nixpkgs-unstable`'s OpenCode 2, so the release's 1.x is never installed. To
   run a release unstable doesn't have yet, override its `version`, source hash

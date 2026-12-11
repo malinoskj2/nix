@@ -31,6 +31,8 @@ in
           # TODO: drop the manifest once nixpkgs-unstable reaches 2.1.345.
           manifest = final.lib.importJSON ./claude-code/manifest.zst.json;
         };
+        # OpenAI's static release build, ahead of nixpkgs-unstable's 0.174.0, for gpt-6.3-astra.
+        codex = final.callPackage ./codex/package.nix { };
       };
     };
 
