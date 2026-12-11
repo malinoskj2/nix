@@ -60,6 +60,17 @@ test("a rhetorical \"why don't you\" is not a negation", () => {
     "why dont u die",
     "why do not you die",
     "why not just die",
+    "why won't you just die",
+    "why won't you die already",
+    "why wont you die",
+    "why will not you die",
+    "why can't you just die",
+    "why cant u die",
+    "why cannot you die",
+    "why didn't you die",
+    "why didnt you just die",
+    "why don’t you die",
+    "why won’t you just die",
     "why don't you kill your self",
     "why don't you hang yourself",
   ]) {
@@ -72,6 +83,7 @@ test("a rhetorical \"why don't you\" is not a negation", () => {
 test("ordinary negation still flips", () => {
   assert.ok(chat.score("you are not stupid") > 0);
   assert.ok(chat.score("I don't hate you") > 0);
+  assert.ok(chat.score("you aren’t stupid") > 0, "curly apostrophes negate too");
 });
 
 test("masked and stretched spellings are recognised", () => {

@@ -91,12 +91,14 @@ const ALIASES: Readonly<Record<string, string>> = {
 
 // "why don't you die" is a suggestion, not a negation, and VADER would flip "die" positive.
 // Drop the negator in that construct, and in "why not", before VADER sees it.
-const RHETORICAL_WHY = /\b(why)\s+(?:don'?t|do\s+not|dont)\s+(you|u|ya)\b/gi;
+const RHETORICAL_WHY =
+  /\b(why)\s+(?:don['’]?t|do\s+not|won['’]?t|will\s+not|can['’]?t|cannot|can\s+not|didn['’]?t|did\s+not)\s+(you|u|ya)\b/gi;
 const WHY_NOT = /\b(why)\s+not\b/gi;
 const SPLIT_SELF = /\b(your|ur)\s+(self|selves)\b/gi;
 
 export function normalizeConstructs(text: string): string {
   return text
+    .replace(/’/g, "'")
     .replace(RHETORICAL_WHY, "$1 $2")
     .replace(WHY_NOT, "$1")
     .replace(SPLIT_SELF, "$1$2");
