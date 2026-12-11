@@ -5,6 +5,7 @@
   lib,
   nodejs-slim,
   runCommand,
+  safe-git,
   stdenv,
   symlinkJoin,
   unstable,
@@ -49,7 +50,7 @@ let
 
   client = writeShellApplication {
     name = "sandbox-push";
-    runtimeInputs = [ git ];
+    runtimeInputs = [ safe-git ];
     text = ''
       unset NODE_OPTIONS NODE_PATH NODE_COMPILE_CACHE NODE_V8_COVERAGE NODE_CHANNEL_FD NODE_CHANNEL_SERIALIZATION_MODE NODE_REDIRECT_WARNINGS
       exec ${lib.getExe nodejs-slim} ${scripts.client}/sandbox-push.mjs "$@"
@@ -75,6 +76,7 @@ symlinkJoin {
             stdenv.cc
             client
           ];
+          SAFE_GIT_PLANT = safe-git.plant;
         }
         ''
           cc ${./mdwe-exec.c} -o mdwe-exec

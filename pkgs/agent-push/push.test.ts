@@ -453,3 +453,21 @@ await test("refusal arrives before any bundle bytes or client EOF", { timeout: 1
   assert.match(reply.error, /isn't set up yet/);
   assert.equal(f.calls.length, 0);
 });
+
+await test("client runs nothing the checkout configures, even for objects it lacks", { timeout: 60_000 }, async (t) => {
+  const f = await fixture(t);
+  f.configure();
+  f.branch("feature-hostile");
+  const tip = f.commit("h.txt", "h\n");
+  const tree = git(f.remote, "rev-parse", "trunk^{tree}");
+  const unknown = git(f.remote, "commit-tree", "-p", "trunk", "-m", "only on the remote", tree);
+  git(f.remote, "update-ref", "refs/heads/elsewhere", unknown);
+  const marker = join(f.root, "planted-ran");
+  const plant = process.env["SAFE_GIT_PLANT"] ?? new URL("../safe-git/plant.sh", import.meta.url).pathname;
+  execFileSync("bash", ["-c", 'source "$1"; plant_hostile "$2" "" "$3"', "_", plant, f.work, marker]);
+
+  const result = await f.client();
+  assert.equal(result.code, 0, result.stderr);
+  assert.equal(f.remoteHead("feature-hostile"), tip);
+  await assert.rejects(stat(marker), "a planted program ran");
+});

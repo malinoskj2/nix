@@ -129,6 +129,7 @@
           secrets-unlock = self'.packages.secret.tests.unlock;
           worktree-closeout = self'.packages.worktree-closeout.tests.closeout;
           tmp-sweep = self'.packages.tmp-sweep.tests.sweep;
+          main-checkout-report = self'.packages.main-checkout-report.tests.report;
           zsh-claude-command = self'.packages.zsh-claude-command.tests.widget;
         }
         // lib.optionalAttrs (system == "x86_64-linux") {
@@ -261,6 +262,7 @@
           agent-sandbox-launcher = self'.packages.agent-sandbox.launcherTests;
           agent-sandbox-preview-ports = self'.packages.agent-sandbox.previewPortsTests;
           git-repo-guard = self'.packages.git-repo-guard.tests.guard;
+          safe-git = self'.packages.safe-git.tests.safe-git;
           nix-land = self'.packages.nix-land.tests.landing;
           repo-land = self'.packages.repo-land.tests.landing;
           bot-sandbox-refresh = self'.packages.bot-sandbox-refresh.tests.notify;
