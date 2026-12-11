@@ -28,14 +28,13 @@ let
 in
 cudaPackages.backendStdenv.mkDerivation (finalAttrs: {
   pname = "basalt";
-  # Qwen4-35B-A3B is only on main after the v0.6.2 tag.
-  version = "0.6.2-unstable-2026-12-05";
+  version = "0.7.2";
 
   src = fetchFromGitHub {
     owner = "jesdga95";
     repo = "basalt";
-    rev = "23aeb8e02fb6e87525892d00ccc547fbdacd7153";
-    hash = "sha256-J7A9FDOAiawx/DgT40zRtOQKbiT4sfon26x48I5V9cQ=";
+    tag = "v0.7.2";
+    hash = "sha256-XL+FJri0ESYZNHGE+plkNxU4AdAB1q+jVQsAbRKDewY=";
   };
 
   nativeBuildInputs = [
@@ -80,21 +79,16 @@ cudaPackages.backendStdenv.mkDerivation (finalAttrs: {
 
   doInstallCheck = true;
   installCheckPhase = ''
-    $out/bin/basalt --version | grep -F 0.6.2
+    $out/bin/basalt --version | grep -Fx v0.7.2
   '';
 
   passthru = {
     inherit python;
     # Generated packs record this identity. The converter's sources tell a change under one version
-    # apart, and dependency-only rebuilds keep it. The build that made the packs before the
-    # fingerprint was recorded keeps its bare name.
+    # apart, and dependency-only rebuilds keep it.
     packIdentity = runCommand "basalt-pack-identity" { } ''
-      identity=${finalAttrs.pname}-${finalAttrs.version}
       fingerprint=$(bash ${./converter-fingerprint.sh} ${finalAttrs.src})
-      if [ "$identity:$fingerprint" != basalt-0.6.2-unstable-2026-12-05:c36328762baa856d ]; then
-        identity+=+convert-$fingerprint
-      fi
-      printf '%s' "$identity" >"$out"
+      printf '%s' "${finalAttrs.pname}-${finalAttrs.version}+convert-$fingerprint" >"$out"
     '';
     tests.packIdentity = runCommand "basalt-pack-identity-test" { } ''
       fingerprint() { bash ${./converter-fingerprint.sh} "$1"; }
@@ -110,12 +104,6 @@ cudaPackages.backendStdenv.mkDerivation (finalAttrs: {
         [ "$(fingerprint changed)" != "$before" ] || { echo "$changed did not change the fingerprint" >&2; exit 1; }
         rm -rf changed
       done
-      if [ ${finalAttrs.pname}-${finalAttrs.version} = basalt-0.6.2-unstable-2026-12-05 ]; then
-        [ "$(cat ${finalAttrs.passthru.packIdentity})" = basalt-0.6.2-unstable-2026-12-05 ] || {
-          echo "the existing pack's identity changed; it would be converted again" >&2
-          exit 1
-        }
-      fi
       touch "$out"
     '';
   };

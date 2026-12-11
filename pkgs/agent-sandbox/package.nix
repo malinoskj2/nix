@@ -69,7 +69,6 @@
   game-stream,
   gzip,
   htop-vim-navigation,
-  hy3dgen,
   hyprland,
   imagemagick,
   inotify-tools,
@@ -686,15 +685,11 @@ let
       procps
       pipewire
       pulseaudio
-      (python3.withPackages (
-        ps:
-        [
-          ps.av
-          ps.pygobject3
-          ps.tomli-w
-        ]
-        ++ lib.optional full hy3dgen
-      ))
+      (python3.withPackages (ps: [
+        ps.av
+        ps.pygobject3
+        ps.tomli-w
+      ]))
       redis
       ripgrep
       agent-mail.client

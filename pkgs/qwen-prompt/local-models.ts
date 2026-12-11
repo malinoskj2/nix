@@ -1,6 +1,5 @@
 import { replaceProcess, requireCommands } from './processes.ts'
-import { BONSAI, BONSAI_LONG, QWEN4, QWEN4_LONG, QWEN4_TITLE, UNCENSORED, UNCENSORED_LONG, UNCENSORED_TITLE, enabledModel, preparedBasaltPack, qwen4Basalt, resolveModel } from './models.ts'
-import { DEEPSEEK, DEEPSEEK_CONTEXT, DEEPSEEK_FIRST_SHARD, DEEPSEEK_OUTPUT } from './deepseek.ts'
+import { BONSAI, BONSAI_LONG, QWEN4, QWEN4_LONG, QWEN4_TITLE, UNCENSORED, UNCENSORED_LONG, UNCENSORED_TITLE, preparedBasaltPack, qwen4Basalt, resolveModel } from './models.ts'
 import { additionalConfiguration, checkedOpenCode, verifyOpenCodeStartupModel, withStartupModel } from './open-code.ts'
 import type { ListedModel } from './open-code.ts'
 import { serveOpenCode } from './interactive.ts'
@@ -38,19 +37,6 @@ export function localEntries(config: Settings): { entries: Record<string, Entry>
   dense(QWEN4, QWEN4_TITLE, basalt === undefined ? QWEN4_LONG : qwen4Basalt(basalt))
   dense(UNCENSORED, UNCENSORED_TITLE, UNCENSORED_LONG)
   dense(BONSAI, 'Ternary Bonsai 2.5 27B', BONSAI_LONG)
-  const deepseekTitle = 'DeepSeek V4.1 Flash IQ2_XS'
-  attempt(deepseekTitle, () => {
-    if (!enabledModel(config, DEEPSEEK)) return
-    const model = resolveModel(config, [DEEPSEEK, DEEPSEEK_FIRST_SHARD])
-    requireCommands(config.env, 'strata-dsv41', 'strata-dsv41-pack', 'strata-dsv41-server')
-    entries[DEEPSEEK] = {
-      profile: {
-        title: deepseekTitle, context: DEEPSEEK_CONTEXT, output: DEEPSEEK_OUTPUT,
-        provider: 'strata', reasoningEfforts: ['medium', 'low'], backend: { mode: 'deepseek', env: config.env },
-      },
-      model, title: `OpenCode · ${deepseekTitle}`, bonsai: false,
-    }
-  })
   return { entries, skipped }
 }
 

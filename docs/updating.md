@@ -34,9 +34,9 @@ torch, ctranslate2 and llama.cpp are fetched rather than built.
 
 `nixpkgs`, `home-manager` and `catppuccin` all follow
 branches for the same NixOS release. To change release, move all three to the new
-release's branches in one commit. A new release can also break the hy3dgen and
-Eisvogel pins in [Pins outside `flake.lock`](#pins-outside-flakelock), which
-depend on its Python and TeX Live.
+release's branches in one commit. A new release can also break the Eisvogel pin
+in [Pins outside `flake.lock`](#pins-outside-flakelock), which depends on its
+TeX Live.
 
 Firefox's Catppuccin theme is a copy of the catppuccin port's mocha/mauve
 theme in [`users/jesse/catppuccin-firefox/`](../users/jesse/catppuccin-firefox),
@@ -615,18 +615,9 @@ Treat a bump as a hardware change and test it on the device.
   newest Eisvogel tag and refresh its hash. Then run `markdown-to-pdf` on a file
   with a code block, a table and a Mermaid diagram, and check the PDF's fonts
   and layout.
-- **hy3dgen.** [`pkgs/hy3dgen/`](../pkgs/hy3dgen) builds one Hunyuan3D-2 commit
-  for the agent sandbox. Its xatlas dependency is a prebuilt wheel, because the
-  sdist needs a git submodule, and the wheel is `cp313`: it only loads while
-  the release's `python3` is 3.13. When a release moves `python3`, replace the
-  wheel's URL and hash with the matching `cp3xx` manylinux x86_64 wheel from
-  `https://pypi.org/pypi/xatlas/json`, taking a newer xatlas if 0.0.11 has none.
-  To move Hunyuan3D-2, change `rev`, refresh its hash and check that the
-  `postPatch` that lets diffusers load its local pipeline still applies. Either
-  way, build `hy3dgen`: its import checks load xatlas and the compiled
-  extensions.
 - **qwen3-tts-python.** [`pkgs/qwen3-tts-python/`](../pkgs/qwen3-tts-python)
-  is Tohru's high-VRAM voice interpreter: hy3dgen's CUDA `torch-bin` scope with
+  is Tohru's high-VRAM voice interpreter: a CUDA `torch-bin` scope (with
+  `libnvshmem` built for the RTX 5090 only, without tests or examples) and
   faster-qwen3-tts 0.5.4 and qwen-tts-hf as wheels. They need transformers
   5.15.1 or newer, whose import check wants safetensors 0.8, so both come from
   wheels until the release has them; `sox` is packaged from its sdist because

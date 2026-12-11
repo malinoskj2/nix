@@ -2,7 +2,6 @@
   basalt,
   basalt-aktor,
   esbuild,
-  fetchFromGitHub,
   ffmpeg,
   gpu-scheduler,
   lib,
@@ -15,18 +14,7 @@
   writeShellApplication,
 }:
 let
-  engine = basalt.overrideAttrs {
-    version = "0.7.2";
-    src = fetchFromGitHub {
-      owner = "jesdga95";
-      repo = "basalt";
-      tag = "v0.7.2";
-      hash = "sha256-XL+FJri0ESYZNHGE+plkNxU4AdAB1q+jVQsAbRKDewY=";
-    };
-    installCheckPhase = ''
-      $out/bin/basalt --version | grep -Fx v0.7.2
-    '';
-  };
+  engine = basalt;
   source = lib.fileset.toSource {
     root = ../.;
     fileset = lib.fileset.unions [

@@ -12,6 +12,9 @@ basalt.overrideAttrs (old: {
     rev = "63b439c998e2352d31b1dd4d4dc399c2fe787dc2";
     hash = "sha256-HYkSNIutHioYhge4u4agNFO2mvsKMcGsYSL6RcRiQeQ=";
   };
+  installCheckPhase = ''
+    $out/bin/basalt --version | grep -F 0.6.2
+  '';
   meta = old.meta // {
     description = "aktor-lab's Basalt fork for Qwen 4 NVFP4 on the RTX 5090 (sm_120)";
     homepage = "https://github.com/Maxrio9/basalt/tree/qwen4-nvfp4-rtx5090";

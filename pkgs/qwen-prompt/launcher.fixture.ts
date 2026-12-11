@@ -123,8 +123,7 @@ export function fixture(t: TestContext): Fixture {
 
   mkdirSync(bin)
   mkdirSync(path('session temp'))
-  for (const name of ['gpu-run', 'qwen-supervise', 'basalt-server', 'basalt-convert', 'llama-server', 'opencode',
-    'strata-dsv41', 'strata-dsv41-pack', 'strata-dsv41-server']) {
+  for (const name of ['gpu-run', 'qwen-supervise', 'basalt-server', 'basalt-convert', 'llama-server', 'opencode']) {
     writeFileSync(join(bin, name), `#!${process.execPath}\nimport ${JSON.stringify(new URL('./fake-command.fixture.ts', import.meta.url).href)}\n`, { mode: 0o700 })
   }
   const models = [...Object.values(modelFixtures.dense), modelFixtures.bonsai]

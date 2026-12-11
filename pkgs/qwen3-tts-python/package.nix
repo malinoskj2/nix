@@ -1,14 +1,42 @@
 {
   autoPatchelfHook,
+  cudaPackages,
   fetchPypi,
   fetchurl,
-  hy3dgen,
+  lib,
+  python3Packages,
   stdenv,
 }:
 
 let
-  # Reuses hy3dgen's CUDA torch-bin, so the GPU stack is the one the sandbox already builds.
-  pythonPackages = hy3dgen.pythonPackages.overrideScope (
+  # The RTX 5090 (Blackwell) is the only GPU the CUDA builds target.
+  cudaCapability = "12.0";
+
+  torchPackages = python3Packages.overrideScope (
+    final: prev: {
+      # The wheels stand in for torch and torchvision, so accelerate and the rest don't pull a
+      # second torch.
+      torch = final.torch-bin;
+      torchvision = final.torchvision-bin;
+      # torch-bin links libnvshmem, which nixpkgs builds from source for every CUDA arch plus
+      # tests and examples, nearly exhausting RAM.
+      torch-bin = prev.torch-bin.override {
+        cudaPackages = cudaPackages.overrideScope (
+          _: prevCuda: {
+            libnvshmem = prevCuda.libnvshmem.overrideAttrs (old: {
+              cmakeFlags = old.cmakeFlags ++ [
+                (lib.cmakeFeature "CMAKE_CUDA_ARCHITECTURES" (cudaPackages.flags.dropDots cudaCapability))
+                (lib.cmakeBool "NVSHMEM_BUILD_TESTS" false)
+                (lib.cmakeBool "NVSHMEM_BUILD_EXAMPLES" false)
+              ];
+            });
+          }
+        );
+      };
+    }
+  );
+
+  pythonPackages = torchPackages.overrideScope (
     final: _prev: {
       # faster-qwen3-tts needs transformers >= 5.15.1, whose import-time check wants safetensors >= 0.8.
       safetensors = final.buildPythonPackage rec {
