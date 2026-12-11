@@ -3,6 +3,7 @@
   gpu-scheduler,
   esbuild,
   lib,
+  llama-cpp-cuda,
   local-models,
   nodejs-slim_24,
   python3,
@@ -35,7 +36,6 @@ let
     esbuild ${runtimeSource}/qwen-prompt/main.ts --bundle --platform=node --target=node24 --format=esm --outfile="$out/main.mjs"
     ln -s ${gpu-scheduler.linux} "$out/linux.node"
   '';
-  llama-cpp = unstable.llama-cpp.override { cudaSupport = true; };
   # Strata's Qwen 4 engine is its engine compiled for the q4_lite geometry. Flash-Next stays on the
   # release its prepared pack records.
   strata-qwen4 = strata.overrideAttrs (old: {
@@ -64,7 +64,7 @@ let
     unstable.llama-swap
     python3
     unstable.opencode
-    llama-cpp
+    llama-cpp-cuda
     strata
     strata-pack
   ];
@@ -89,7 +89,7 @@ let
     ];
   };
   qwen4Environment = ''
-    export QWEN4_LLAMA_SERVER=${lib.getExe' llama-cpp "llama-server"}
+    export QWEN4_LLAMA_SERVER=${lib.getExe' llama-cpp-cuda "llama-server"}
     QWEN_BASALT_PACK_IDENTITY=$(<${basalt.packIdentity})
     export QWEN_BASALT_PACK_IDENTITY
   '';
