@@ -712,8 +712,10 @@ How it works:
   for serving displays. The launcher writes `preview-origins` beside
   `instance`, outside `display/`: each preview port with the host address
   `AGENT_PREVIEW_URL_<port>` names. **Open game stream** builds
-  `<origin>/#<token>` from the two, after a GET of the origin answers, so a
-  stream that died without `stop` reads as not running.
+  `<origin>/#<token>` from the two, after a GET of the origin answers. A
+  stream that died without `stop` leaves its file, so the item stays enabled,
+  and clicking it shows a notice that the stream isn't running instead of
+  opening a tab.
 
 Security model:
 
