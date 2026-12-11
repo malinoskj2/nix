@@ -6,7 +6,8 @@ Usage: nix-health [--precheck]
 Check home's health: failed system and user units, free disk on /, /home,
 /mnt/scratch and the model stores, Orca workers stuck or stopped without
 worker_done, Orca workspaces with no activity for 3 days, and dirty or
-off-branch main checkouts (main-checkout-report). Prints only problems,
+off-branch main checkouts (main-checkout-report), and a target-sweep whose last
+run failed or that hasn't run for 8 days. Prints only problems,
 then the disk, sccache and last target-sweep numbers, then HEALTHY or
 UNHEALTHY <sections with problems> as the last line. Exits 0 when healthy, 1
 when not.
@@ -16,7 +17,8 @@ when not.
 
 Environment: NIX_HEALTH_MIN_FREE_GIB (default 50), NIX_HEALTH_MAX_USE_PCT
 (default 90), NIX_HEALTH_STALE_DAYS (default 3), NIX_HEALTH_STUCK_HOURS
-(default 24), NIX_HEALTH_LONG_LIVED (workspace names never reported as stale).
+(default 24), NIX_HEALTH_SWEEP_DAYS (default 8), NIX_HEALTH_LONG_LIVED
+(workspace names never reported as stale).
 USAGE
 }
 
@@ -47,6 +49,8 @@ stuck_hours=${NIX_HEALTH_STUCK_HOURS:-24}
 long_lived=${NIX_HEALTH_LONG_LIVED:-}
 model_root=${MODEL_ROOT:-$HOME/.local/share/models}
 model_stores=${NIX_HEALTH_MODEL_STORES:-$HOME/.local/share/model-stores/install}
+sweep_days=${NIX_HEALTH_SWEEP_DAYS:-8}
+sweep_dir=${XDG_STATE_HOME:-$HOME/.local/state}/target-sweep
 
 problems=0
 section() {
@@ -161,11 +165,34 @@ disk_numbers() {
     size=$(timeout 120 du -sh -- "$dir" 2>/dev/null | cut -f1) || size=unknown
     echo "sccache $dir: $size"
   done
-  local sweep=${XDG_STATE_HOME:-$HOME/.local/state}/target-sweep/last
-  if [[ -r $sweep ]]; then
-    echo "last target-sweep: $(<"$sweep")"
+  if [[ -r $sweep_dir/last ]]; then
+    echo "last target-sweep: $(<"$sweep_dir/last")"
   else
     echo 'last target-sweep: never'
+  fi
+}
+
+# The sweep records every run as "<date> <time> ok|failed <message>"; older
+# releases wrote "<date> <time> freed ..." for successes only.
+sweep() {
+  local day time status message when
+  [[ -r $sweep_dir/last ]] || return 0
+  day='' time='' status='' message=''
+  read -r day time status message <"$sweep_dir/last" || true
+  if ! [[ $day =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}$ && $time =~ ^[0-9]{2}:[0-9]{2}:[0-9]{2}$ ]] ||
+    ! when=$(date -d "$day $time" +%s 2>/dev/null); then
+    echo "last run failed: $sweep_dir/last is empty or unreadable"
+    return
+  fi
+  if [[ $status == failed ]]; then
+    echo "last run $day $time failed: $message"
+    if [[ -r $sweep_dir/last-ok ]]; then
+      echo "last successful run: $(cut -d ' ' -f 1,2 "$sweep_dir/last-ok")"
+    else
+      echo 'last successful run: none recorded'
+    fi
+  elif (($(date +%s) - when > sweep_days * 86400)); then
+    echo "no run since $day $time"
   fi
 }
 
@@ -184,6 +211,7 @@ section 'Low disk' "$(disks)"
 section 'Orca workers' "$(workers)"
 section "No activity for $stale_days days" "$(stale)"
 section 'Main checkouts' "$(checkouts)"
+section 'Target sweep' "$(sweep)"
 
 printf '## Disk\n%s\n\n' "$(disk_numbers)"
 if ((problems)); then

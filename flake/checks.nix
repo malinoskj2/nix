@@ -103,6 +103,8 @@
           reddit-answers = self'.packages.reddit-answers.tests.cli;
           agent-push = self'.packages.agent-push.tests.push;
           dev-bin = self'.packages.dev-bin.tests.install;
+          target-sweep = self'.packages.target-sweep.tests.sweep;
+          nix-health = self'.packages.nix-health.tests.sweep;
           game-stream = self'.packages.game-stream.tests.unit;
           betterleaks-allowlist = self'.packages.betterleaks-push-gate.tests.allowlist;
           rust-deny-template =
