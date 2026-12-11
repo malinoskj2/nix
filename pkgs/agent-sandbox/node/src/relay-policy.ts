@@ -33,6 +33,7 @@ const sandboxAgents = new Set(["antigravity", "claude", "codex", "opencode"]);
 const previewProfileLabel = "Agent sandbox previews";
 const evidenceKeys = new Set(["terminalHandle", "paneKey", "launchToken", "agentSessionId"]);
 const lineageDepth = 8;
+// isFinalAutomationRunStatus in Orca 1.4.302 (out/shared/automations/history/automation-run.js); recheck on Orca bumps.
 const finalRunStatuses = new Set([
   "completed",
   "dispatch_failed",
@@ -41,6 +42,7 @@ const finalRunStatuses = new Set([
   "skipped_unavailable",
   "skipped_needs_interactive_auth",
 ]);
+const liveRunStatuses = new Set(["pending", "dispatching", "dispatched"]);
 const runStartWindowMs = 60_000;
 
 function optional(value: unknown): boolean {
@@ -287,8 +289,11 @@ export class Policy {
     });
     if (live !== undefined) {
       const status = property(live, "status");
+      if (typeof status === "string" && liveRunStatuses.has(status)) {
+        throw new Denied(`automation ${id} already has a ${status} run; wait for it to finish.`);
+      }
       throw new Denied(
-        `automation ${id} already has a ${typeof status === "string" ? status : "unfinished"} run; wait for it to finish.`,
+        `automation ${id} has a run in status ${typeof status === "string" ? status : "(none)"} that the relay doesn't recognise as finished.`,
       );
     }
   }

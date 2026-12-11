@@ -443,9 +443,15 @@ test("a bot's sandbox starts an automation only while none of its runs is live",
   const first = await policy.admit("automation.runNow", { id: "auto-mine" });
   await assert.rejects(policy.admit("automation.runNow", { id: "auto-mine" }), /already starting/);
   assert.deepEqual(first.onResult({ run: { id: "run-1" } }), { run: { id: "run-1" } });
-  for (const status of ["pending", "dispatching", "dispatched", "paused", undefined]) {
+  for (const [status, message] of [
+    ["pending", /wait for it to finish/],
+    ["dispatching", /wait for it to finish/],
+    ["dispatched", /wait for it to finish/],
+    ["paused", /status paused that the relay doesn't recognise as finished/],
+    [undefined, /status \(none\) that the relay doesn't recognise as finished/],
+  ]) {
     runs.set("auto-mine", [...finished, { status }]);
-    await assert.rejects(policy.admit("automation.runNow", { id: "auto-mine" }), Denied, String(status));
+    await assert.rejects(policy.admit("automation.runNow", { id: "auto-mine" }), message, String(status));
   }
   runs.set("auto-mine", finished);
   await policy.admit("automation.runNow", { id: "auto-mine" });
