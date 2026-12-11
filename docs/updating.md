@@ -650,7 +650,7 @@ Treat a bump as a hardware change and test it on the device.
   REA's Ghidra 12.2, but JPype loads the JVM into the release's Python, so it
   takes the release's `openjdk25`: unstable's needs a newer glibc. Ghidra 12.2
   refuses project paths with a dot-prefixed element, so the launcher keeps
-  projects under `$TMPDIR`. It packages `ghidrecomp` inline. To move either,
+  projects in `~/ghidra-mcp`, or `/var/tmp` when the home path has one. It packages `ghidrecomp` inline. To move either,
   change `version` and refresh its hash, then rebase
   [`stdio-stdout.patch`](../pkgs/pyghidra-mcp/stdio-stdout.patch): ghidrecomp
   and Ghidra print to stdout, so in stdio mode the patch gives the MCP stream

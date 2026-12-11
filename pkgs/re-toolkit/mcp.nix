@@ -49,8 +49,17 @@ in
       command = reaFull;
       startup_timeout_sec = 30;
       tool_timeout_sec = 450;
-    }
-    // lib.optionalAttrs (codexEnvVars != [ ]) { env_vars = codexEnvVars; };
+      env_vars = [
+        "HTTP_PROXY"
+        "HTTPS_PROXY"
+        "ALL_PROXY"
+        "NO_PROXY"
+        "SSL_CERT_FILE"
+        "NIX_SSL_CERT_FILE"
+        "NODE_EXTRA_CA_CERTS"
+      ]
+      ++ codexEnvVars;
+    };
     ghidra = {
       command = ghidra;
       startup_timeout_sec = 30;

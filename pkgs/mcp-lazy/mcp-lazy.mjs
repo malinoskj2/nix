@@ -18,9 +18,28 @@ const listings = {
 };
 
 const send = (stream, message) => stream.write(`${JSON.stringify(message)}\n`);
+const killGraceMs = 5000;
+
+// The server runs in its own process group, so a signal also reaches what it started, such as
+// REA's Ghidra JVM.
+function signalGroup(child, signal) {
+  try {
+    process.kill(-child.pid, signal);
+  } catch {}
+}
+
+// A server that ignores its signal or closed stdin is killed, so no JVM outlives the session.
+function stopServer(child, signal) {
+  if (signal !== undefined) signalGroup(child, signal);
+  setTimeout(() => signalGroup(child, "SIGKILL"), killGraceMs).unref();
+}
 
 function startServer(onMessage) {
-  const child = spawn(command, args, { stdio: ["pipe", "pipe", "inherit"] });
+  const child = spawn(command, args, { stdio: ["pipe", "pipe", "inherit"], detached: true });
+  child.on("error", (error) => {
+    process.stderr.write(`mcp-lazy: cannot start ${command}: ${error.message}\n`);
+    process.exit(1);
+  });
   createInterface({ input: child.stdout, crlfDelay: Infinity }).on("line", (line) => {
     if (line.trim() === "") return;
     onMessage(line);
@@ -78,7 +97,7 @@ if (mode === "--capture") {
     if (initialize.capabilities?.[capability]) await collect(method, key);
   }
   writeFileSync(file, JSON.stringify(manifest));
-  child.kill("SIGTERM");
+  signalGroup(child, "SIGKILL");
   process.exit(0);
 }
 
@@ -87,6 +106,7 @@ const newest = manifest.initialize.protocolVersion;
 let clientInitialize;
 let server;
 let ready = false;
+let inputClosed = false;
 const queued = [];
 
 const respond = (id, result) => send(process.stdout, { jsonrpc: "2.0", id, result });
@@ -110,19 +130,28 @@ function start() {
       if (message.id === initId) {
         if (message.error) {
           process.stderr.write(`mcp-lazy: server refused initialize: ${JSON.stringify(message.error)}\n`);
-          server.kill("SIGTERM");
+          stopServer(server, "SIGTERM");
           return;
         }
         send(server.stdin, { jsonrpc: "2.0", method: "notifications/initialized" });
         ready = true;
         for (const pendingLine of queued.splice(0)) server.stdin.write(`${pendingLine}\n`);
+        if (inputClosed) closeServerInput();
         return;
       }
     }
     process.stdout.write(`${line}\n`);
   });
-  server.on("exit", (code, signal) => process.exit(code ?? (signal ? 1 : 0)));
+  server.on("exit", (code, signal) => {
+    signalGroup(server, "SIGKILL");
+    process.exit(code ?? (signal ? 1 : 0));
+  });
   send(server.stdin, { jsonrpc: "2.0", id: initId, method: "initialize", params: clientInitialize });
+}
+
+function closeServerInput() {
+  server.stdin.end();
+  stopServer(server);
 }
 
 const input = createInterface({ input: process.stdin, crlfDelay: Infinity });
@@ -150,7 +179,7 @@ input.on("line", (line) => {
     respond(id, {});
   } else if (id === undefined) {
     // Notifications before the server runs concern nothing it holds.
-  } else if (manifest.results[method] !== undefined && params?.cursor === undefined) {
+  } else if (Object.hasOwn(manifest.results, method) && params?.cursor === undefined) {
     respond(id, manifest.results[method]);
   } else {
     start();
@@ -159,11 +188,12 @@ input.on("line", (line) => {
 });
 input.on("close", () => {
   if (server === undefined) process.exit(0);
-  server.stdin.end();
+  inputClosed = true;
+  if (ready) closeServerInput();
 });
 for (const signal of ["SIGINT", "SIGTERM"]) {
   process.on(signal, () => {
     if (server === undefined) process.exit(0);
-    server.kill(signal);
+    stopServer(server, signal);
   });
 }

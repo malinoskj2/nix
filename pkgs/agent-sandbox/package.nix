@@ -875,6 +875,8 @@ let
     ''
     + lib.optionalString full ''
       ln -s ${opencodeSystemConfig} etc/opencode/opencode.json
+      # REA's firmware and process tools take ps only from fixed system paths, never PATH.
+      ln -s ${procps}/bin/ps bin/ps
     ''
     + ''
       echo 'hosts: files dns' > etc/nsswitch.conf
@@ -948,7 +950,7 @@ let
         // lib.optionalAttrs full {
           UNREAL_MCP_URL = unrealMcp.url;
           # Chromium's sandbox can't start in the container; REA launches it for site analysis.
-          REA_BROWSER_NO_SANDBOX = "1";
+          REA_BROWSER_NO_SANDBOX = "true";
         }
       );
     };

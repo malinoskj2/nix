@@ -105,6 +105,8 @@ stdenv.mkDerivation (finalAttrs: {
       --set-default REA_TSHARK_COMMAND ${lib.getExe' wireshark-cli "tshark"} \
       --set-default REA_TSHARK_PRLIMIT_COMMAND ${prlimit} \
       --set-default REA_EVM_PRLIMIT_COMMAND ${prlimit} \
+      --set-default REA_FIRMWARE_PRLIMIT_COMMAND ${prlimit} \
+      --set-default REA_JAVASCRIPT_PRLIMIT_COMMAND ${prlimit} \
       --set-default REA_SIGROK_PRLIMIT_COMMAND ${prlimit} \
       --set-default REA_WABT_BIN_DIRECTORY ${wabt}/bin
 
