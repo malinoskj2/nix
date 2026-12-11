@@ -322,8 +322,11 @@ Treat a bump as a hardware change and test it on the device.
   of custom priorities when updating the 1.8.2 version assertion.
 - **Orca.** [`pkgs/orca-ade/`](../pkgs/orca-ade) builds one stablyai/orca
   release tag from source against `pkgs.unstable`'s Electron 43, Node 24 and
-  pnpm 11. To move it, change `version`, then refresh the source hash and both
-  pnpm dependency hashes (the root and `mobile/` lockfiles). Set
+  pnpm 11. It builds only the desktop app: not the paired browser client or
+  the mobile web bundle, whose packaging checks `postPatch` removes from
+  `electron-builder.config.cjs`, so Orca serves no page to paired browsers or
+  phones. To move it, change `version`, then refresh the source hash and the
+  root lockfile's pnpm dependency hash. Set
   `sourceCommit` to the commit the tag points at (`git ls-remote
   https://github.com/stablyai/orca 'refs/tags/v<version>^{}'`): the build pins
   official skill installs to it and upstream reads it from a git checkout.
