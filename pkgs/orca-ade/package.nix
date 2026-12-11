@@ -61,6 +61,8 @@ let
     ;
   electron = electron_45;
   pnpm = pnpm_12.override { nodejs-slim = nodejs_24; };
+  # Chromium dlopens libva by soname, and Electron's RUNPATH doesn't carry it.
+  libvaPath = "${lib.getLib unstable.libva}/lib";
   # Orca merges these into its own enable-features. NVD_SINGLE_BUFFER keeps Chromium's modifier
   # check from failing on small YUV surfaces and misleads per-plane importers, so it stays here.
   # The CLI runs this same binary with ELECTRON_RUN_AS_NODE, where Node rejects Chromium switches.
@@ -560,6 +562,14 @@ stdenv.mkDerivation (finalAttrs: {
         exit 1
       fi
     done
+  ''
+  + lib.optionalString nvidiaVideoDecode ''
+    if ! readelf -d $out/libexec/orca-ade/.orca-ide-wrapped | grep RUNPATH | grep -qF ${libvaPath}; then
+      echo ".orca-ide-wrapped's RUNPATH lacks ${libvaPath}" >&2
+      exit 1
+    fi
+  ''
+  + ''
     runHook postInstallCheck
   '';
 
@@ -572,6 +582,9 @@ stdenv.mkDerivation (finalAttrs: {
         gtk3
       ]
     } $out/libexec/orca-ade/resources/bin/orca-wayland-clipboard
+  ''
+  + lib.optionalString nvidiaVideoDecode ''
+    patchelf --add-rpath ${libvaPath} $out/libexec/orca-ade/.orca-ide-wrapped
   '';
 
   passthru.computerUsePython = computerUsePython;
