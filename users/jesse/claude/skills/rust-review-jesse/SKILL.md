@@ -60,7 +60,11 @@ restructuring or treat a suitable alternative as a defect.
    rules; `unsafe` sits in boundary modules with owning types and checked
    layouts; hand-written code duplicating an established crate, or a newly
    added little-adopted crate, is a finding.
-6. **Tests and observability:** tests cover the behavior and material failure
+6. **Nix packaging:** a flake that packages Rust with
+   `rustPlatform.buildRustPackage` is a finding; it should use crane with
+   `craneLib.buildDepsOnly` artifacts shared as `cargoArtifacts` by the package
+   and its clippy, test and doc checks.
+7. **Tests and observability:** tests cover the behavior and material failure
    paths at the right boundary (parser tests for CLI grammar, process tests only
    for exit and output contracts); diagnostics are actionable and expose no
    secrets.

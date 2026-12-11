@@ -22,6 +22,10 @@ where that removes a real class of mistakes, and place each boundary (parsing,
 persistence, transactions, task ownership, `unsafe`) with the operation whose
 invariant it protects. Avoid speculative interfaces.
 
+When the design involves packaging in a Nix flake, use crane with
+`craneLib.buildDepsOnly` artifacts reused by the package and its clippy, test and
+doc checks (see `rust-build-jesse/SKILL.md`, `## Nix packaging`).
+
 Explain the recommended shape, the invariants it owns and the obligations left
 to callers. Name any unresolved product decision that would materially change
 the design.

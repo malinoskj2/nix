@@ -121,6 +121,16 @@ promising one with its evidence and proceed without it unless approved. Add only
 the crates and features needed, and do not migrate suitable existing choices as
 unrelated work.
 
+## Nix packaging
+
+Package a Rust project in a Nix flake with
+[crane](https://github.com/ipetkov/crane), never `rustPlatform.buildRustPackage`.
+Build the dependencies once with `craneLib.buildDepsOnly` and pass the result as
+`cargoArtifacts` to the package (`craneLib.buildPackage`) and to the
+`craneLib.cargoClippy`, `cargoTest` and `cargoDoc` checks, so a code-only change
+does not recompile every dependency. Give all of them the same `src`, toolchain
+and build arguments, or the artifacts are not reused.
+
 ## Errors
 
 `thiserror` and `anyhow` are required, even where existing code does otherwise.
