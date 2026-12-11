@@ -4,7 +4,7 @@ import http from "node:http";
 import net from "node:net";
 import type { Duplex } from "node:stream";
 import { promisify } from "node:util";
-import { originAllowed, STREAM, tokenMatches } from "./config.ts";
+import { originAllowed, STREAM, STREAM_ID_PATH, streamId, tokenMatches } from "./config.ts";
 import { parseInputLine, RESOLUTIONS } from "./input.ts";
 import { processRef, type ProcessRef } from "./processes.ts";
 import { acceptTextSocket, type TextSocket } from "./websocket.ts";
@@ -325,6 +325,11 @@ export function serve(config: ServeConfig): Promise<void> {
           "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; media-src 'self' blob:; img-src 'self' data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
       });
       res.end(player);
+      return;
+    }
+    if (req.method === "GET" && url.pathname === STREAM_ID_PATH) {
+      res.writeHead(200, { "content-type": "text/plain", "cache-control": "no-store", "x-content-type-options": "nosniff" });
+      res.end(streamId(config.token));
       return;
     }
     res.writeHead(404, { "content-type": "text/plain" });

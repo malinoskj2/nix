@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawn, type ChildProcess } from "node:child_process";
-import { randomBytes } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { once } from "node:events";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import net from "node:net";
@@ -521,5 +521,13 @@ process.on("SIGTERM", () => process.exit(0));
     assert.match(page.headers.get("content-security-policy") ?? "", /default-src 'none'.*frame-ancestors 'none'/);
     assert.equal((await fetch(`http://127.0.0.1:${port}/api/streams`)).status, 404);
     assert.equal((await fetch(`http://127.0.0.1:${port}/health`)).status, 404);
+  });
+
+  test("names the stream by a hash of its key for Orca's probe", async () => {
+    const id = await fetch(`http://127.0.0.1:${port}/game-stream-id`);
+    assert.equal(id.status, 200);
+    const body = await id.text();
+    assert.equal(body, createHash("sha256").update(`game-stream:${token}`).digest("hex"));
+    assert.ok(!body.includes(token));
   });
 });

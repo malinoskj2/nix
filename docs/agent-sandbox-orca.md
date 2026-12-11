@@ -708,14 +708,16 @@ How it works:
   a random port. It serves noVNC from the Nix store (`ORCA_NOVNC_DIR`) and
   bridges a WebSocket to the sandbox's `vnc.sock`.
 - `game-stream start` writes `{port, token}` to `display/game-stream.json`
-  once the stream serves, and `game-stream stop` removes it. Each scan reads it
-  for serving displays. The launcher writes `preview-origins` beside
-  `instance`, outside `display/`: each preview port with the host address
-  `AGENT_PREVIEW_URL_<port>` names. **Open game stream** builds
-  `<origin>/#<token>` from the two, after a GET of the origin answers. A
-  stream that died without `stop` leaves its file, so the item stays enabled,
-  and clicking it shows a notice that the stream isn't running instead of
-  opening a tab.
+  once the stream serves, and `game-stream stop` removes it. The launcher
+  writes `preview-origins` beside `instance`, outside `display/`: each preview
+  port with the host address `AGENT_PREVIEW_URL_<port>` names. **Open game
+  stream** builds `<origin>/#<token>` from the two. Each scan, and each click,
+  first asks `<origin>/game-stream-id` for the stream's id, the SHA-256 of
+  `game-stream:<token>`, and counts the stream as running only when the answer
+  matches, so a stream that died without `stop`, another server on its port or
+  a stream restarted with a new key reads **Game stream not running**. Probes
+  run in parallel and each gives up after 1.5 seconds however slowly the
+  server answers.
 
 Security model:
 

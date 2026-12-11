@@ -1,4 +1,4 @@
-import { timingSafeEqual } from "node:crypto";
+import { createHash, timingSafeEqual } from "node:crypto";
 
 export const PREVIEW_PORTS = [8080, 8081, 8082, 8083, 8084] as const;
 export const STREAM = "game";
@@ -187,6 +187,14 @@ export function go2rtcConfig(i: Go2rtcInputs): string {
     streams: { [STREAM]: sources },
   };
   return JSON.stringify(config, null, 2) + "\n";
+}
+
+// Orca's Open game stream checks this before opening the owner URL, so another server on the port,
+// or a stream started since with another key, reads as not running.
+export const STREAM_ID_PATH = "/game-stream-id";
+
+export function streamId(token: string): string {
+  return createHash("sha256").update(`game-stream:${token}`).digest("hex");
 }
 
 export function tokenMatches(expected: string, given: string | null): boolean {
