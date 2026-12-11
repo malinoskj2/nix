@@ -532,6 +532,7 @@ child.on("exit", (code) => process.exit(code ?? 1));
     return seen;
   }
 
+  const failSize = join(dir, "fail-size");
   const send = (socket: net.Socket, value: object | string) =>
     socket.write(masked(0x1, Buffer.from(typeof value === "string" ? value : JSON.stringify(value))));
   const origin = () => ({ Origin: `http://127.0.0.1:${port}` });
@@ -573,7 +574,7 @@ child.on("exit", (code) => process.exit(code ?? 1));
     const harness = join(dir, "harness.mjs");
     writeFileSync(
       harness,
-      `import { appendFileSync } from "node:fs";
+      `import { appendFileSync, existsSync } from "node:fs";
 import { serve, freeLoopbackPort } from ${JSON.stringify(new URL("./server.ts", import.meta.url).pathname)};
 const note = (what) => appendFileSync(${JSON.stringify(log("platform"))}, what + "\\n");
 let up = false;
@@ -583,7 +584,10 @@ await serve(${JSON.stringify(config)}, {
   audioSource: async () => "sandbox-speaker.monitor",
   windows: async () => 0,
   setMode: async (o, m) => note("mode " + o + " " + m),
-  outputSize: async () => null,
+  outputSize: async () => {
+    if (existsSync(${JSON.stringify(failSize)})) throw new Error("the compositor did not answer");
+    return null;
+  },
   freePort: freeLoopbackPort,
 });
 process.exit(0);
@@ -726,6 +730,20 @@ process.exit(0);
     assert.equal(later.find((m) => m.type === "stream")!.encoder, "av1_nvenc");
     second.socket.destroy();
     input.socket.destroy();
+    await waitFor(() => status().active === false);
+  });
+
+  test("a page whose setup fails gets an error and the listener stays up", async () => {
+    writeFileSync(failSize, "");
+    const input = await upgrade(`/input?token=${token}`, origin());
+    const seen = messages(input.socket, input.rest);
+    await waitFor(() => seen.some((m) => m.type === "error"));
+    assert.match(String(seen.find((m) => m.type === "error")!.value), /compositor did not answer/);
+    rmSync(failSize);
+    input.socket.destroy();
+    await sleep(200);
+    assert.equal(server.exitCode, null);
+    assert.equal((await fetch(`http://127.0.0.1:${port}/`)).status, 200);
     await waitFor(() => status().active === false);
   });
 

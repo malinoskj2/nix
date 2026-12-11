@@ -285,7 +285,9 @@ export function serve(config: ServeConfig, platform: Platform): Promise<void> {
     if (idleTimer) clearTimeout(idleTimer);
     idleTimer = null;
     if (connections() === 0 && (pipeline || activating)) {
-      idleTimer = setTimeout(() => connections() === 0 && void deactivate("idle"), config.idleMs);
+      idleTimer = setTimeout(() => {
+        if (connections() === 0) deactivate("idle").catch((err: Error) => fail(`stopping the idle pipeline: ${err.message}`));
+      }, config.idleMs);
     }
     if (lingerTimer) clearTimeout(lingerTimer);
     lingerTimer = null;
@@ -654,16 +656,20 @@ export function serve(config: ServeConfig, platform: Platform): Promise<void> {
       return;
     }
     if (self.closed) return;
-    self.send(
-      JSON.stringify({
-        type: "hello",
-        output: current.output.name,
-        resizable: current.output.compositor === "sway",
-        modes: RESOLUTIONS,
-        size: await platform.outputSize(current.output.name),
-        ...(await pageState(current)),
-      }),
-    );
+    try {
+      self.send(
+        JSON.stringify({
+          type: "hello",
+          output: current.output.name,
+          resizable: current.output.compositor === "sway",
+          modes: RESOLUTIONS,
+          size: await platform.outputSize(current.output.name),
+          ...(await pageState(current)),
+        }),
+      );
+    } catch (err) {
+      self.send(JSON.stringify({ type: "error", value: (err as Error).message }));
+    }
   }
 
   function closeViewer(v: Viewer, code: number, reason: string) {
@@ -671,7 +677,7 @@ export function serve(config: ServeConfig, platform: Platform): Promise<void> {
     v.closed = true;
     viewers.delete(v);
     v.socket.close(code, reason);
-    void endViewerMedia(v);
+    void endViewerMedia(v).catch(() => {});
   }
 
   async function endViewerMedia(v: Viewer) {
@@ -791,10 +797,12 @@ export function serve(config: ServeConfig, platform: Platform): Promise<void> {
           if (v.closed) return;
           v.closed = true;
           viewers.delete(v);
-          void endViewerMedia(v).then(() => {
-            writeStatus();
-            touch();
-          });
+          void endViewerMedia(v)
+            .catch(() => {})
+            .then(() => {
+              writeStatus();
+              touch();
+            });
         },
       },
       MAX_SIGNAL_MESSAGE,
@@ -852,9 +860,16 @@ export function serve(config: ServeConfig, platform: Platform): Promise<void> {
       reject(socket, 403);
       return;
     }
-    if (url.pathname === "/input") void attachInput(req, socket, head);
-    else if (url.pathname === "/media") void attachMedia(req, socket, head);
-    else reject(socket, 404);
+    // A page that fails here loses its socket, never the listener.
+    const attach = url.pathname === "/input" ? attachInput : url.pathname === "/media" ? attachMedia : null;
+    if (!attach) {
+      reject(socket, 404);
+      return;
+    }
+    attach(req, socket, head).catch((err: Error) => {
+      console.error(`[game-stream] ${url.pathname}: ${err.message}`);
+      socket.destroy();
+    });
   });
 
   // `game-stream start` and `stop` talk to the listener here; the directory is private.
