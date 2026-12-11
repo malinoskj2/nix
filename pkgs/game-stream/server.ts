@@ -35,6 +35,7 @@ const MAX_SIGNAL_MESSAGE = 64 * 1024;
 const ENCODER_LINGER_MS = 3000;
 const PUBLISH_TIMEOUT_MS = 12_000;
 const NVENC_RETRY_MS = 5 * 60_000;
+const MEDIA_SERVER_START_MS = 10_000;
 const REFUSAL = /^GPU lease refused|gpu-encode: (?:stopped|GPU unavailable)/;
 
 export interface Platform {
@@ -135,6 +136,23 @@ class Supervised {
     this.stopping = true;
     await stopChild(this.child, ms);
   }
+}
+
+async function portListening(port: number, ms: number): Promise<boolean> {
+  const deadline = Date.now() + ms;
+  while (Date.now() < deadline) {
+    const open = await new Promise<boolean>((resolve) => {
+      const socket = net.connect(port, "127.0.0.1");
+      socket.once("connect", () => {
+        socket.destroy();
+        resolve(true);
+      });
+      socket.once("error", () => resolve(false));
+    });
+    if (open) return true;
+    await new Promise((resolve) => setTimeout(resolve, 50));
+  }
+  return false;
 }
 
 async function stopChild(child: ChildProcess | null, ms: number) {
@@ -380,6 +398,11 @@ export function serve(config: ServeConfig, platform: Platform): Promise<void> {
       );
       next.mediaServer.start();
       next.bridge.start();
+      // An encoder that connects before the media server listens exits at once and drops down the ladder.
+      if (!(await portListening(next.rtspPort, MEDIA_SERVER_START_MS))) {
+        await Promise.all([next.bridge.stop(2000), next.mediaServer.stop(3000)]);
+        throw new Error("the media server did not start");
+      }
       pipeline = next;
       Object.assign(status, { output: output.name, display: output.display, audio, error: undefined });
       writeStatus();

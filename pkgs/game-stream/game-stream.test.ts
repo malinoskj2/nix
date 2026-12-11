@@ -416,7 +416,7 @@ process.on("SIGTERM", () => {
 });
 `,
   );
-  // Announces a publisher whenever the encoder connects to its RTSP port, and answers WHEP.
+  // Announces a publisher once an encoder sends on its RTSP port, as a bare connection doesn't publish, and answers WHEP.
   const fakeMediamtx = write(
     "mediamtx.mjs",
     `import { appendFileSync, readFileSync } from "node:fs";
@@ -427,9 +427,11 @@ const config = JSON.parse(readFileSync(process.argv[2], "utf8"));
 const auth = "Basic " + Buffer.from(config.authInternalUsers[0].user + ":" + config.authInternalUsers[0].pass).toString("base64");
 let publishers = 0;
 net.createServer((s) => {
-  publishers++;
-  console.log("INF [RTSP] [session x] is publishing to path 'game'");
-  s.on("close", () => publishers--);
+  s.once("data", () => {
+    publishers++;
+    console.log("INF [RTSP] [session x] is publishing to path 'game'");
+    s.on("close", () => publishers--);
+  });
   s.on("error", () => {});
 }).listen(Number(config.rtspAddress.split(":")[1]), "127.0.0.1");
 http.createServer((req, res) => {
@@ -458,7 +460,7 @@ import net from "node:net";
 const i = JSON.parse(process.argv[2]);
 appendFileSync(${JSON.stringify(log("encoders"))}, i.encoder + " " + (process.env.FAKE_LEASE ?? "none") + "\\n");
 const url = new URL(i.rtspUrl);
-const s = net.connect(Number(url.port), "127.0.0.1");
+const s = net.connect(Number(url.port), "127.0.0.1", () => s.write("RECORD\\n"));
 s.on("error", () => process.exit(1));
 process.on("SIGTERM", () => process.exit(0));
 setInterval(() => {}, 1000);
@@ -779,7 +781,7 @@ process.exit(0);
     assert.equal(second.status, 101);
     const seen = messages(second.socket, second.rest);
     await waitFor(() => seen.some((m) => m.type === "hello"));
-    assert.equal(mediaStarts(), starts + 2);
+    await waitFor(() => mediaStarts() === starts + 2);
     // Past the slow stop, so an old teardown still running would have cleared the new pipeline's state by now.
     await sleep(1200);
     assert.equal(status().active, true);
