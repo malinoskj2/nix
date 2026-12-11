@@ -882,6 +882,12 @@ if [[ -n $steam ]]; then
   # Steam's FHS wrapper and Proton's pressure-vessel run bubblewrap, which needs
   # unprivileged user namespaces and an unmasked /proc to mount a fresh one.
   args+=(--security-opt seccomp=unconfined --security-opt systempaths=unconfined)
+  # The container has no capabilities, so packet capture runs in a network namespace of its own,
+  # which pasta connects through a tun device it creates there. Creating one needs CAP_NET_ADMIN
+  # over the namespace, which a process has only in namespaces its own user namespace owns.
+  if [[ -c /dev/net/tun ]]; then
+    args+=(--device /dev/net/tun)
+  fi
 else
   args+=(--security-opt "seccomp=$AGENT_SANDBOX_SECCOMP")
 fi

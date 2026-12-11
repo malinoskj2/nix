@@ -259,6 +259,7 @@ class LauncherMounts(unittest.TestCase):
                 self.assertIn("AGENT_SANDBOX_STEAM=1", argv)
                 self.assertIn("seccomp=unconfined", argv)
                 self.assertIn("systempaths=unconfined", argv)
+                self.assertEqual("/dev/net/tun" in argv, Path("/dev/net/tun").is_char_device())
                 self.assertIn(f"type=bind,src={scheduler},dst={scheduler}", argv)
                 self.assertEqual(mounts[str(self.home)][0], str(self.sandbox_home))
                 self.assertEqual(mounts[str(common)], (str(common), False))

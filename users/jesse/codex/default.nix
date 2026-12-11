@@ -103,7 +103,7 @@ in
   programs.codex = {
     enable = true;
     package = pkgs.unstable.codex;
-    inherit (shared) skills;
+    skills = shared.skillSet;
     settings =
       modelSettings
       // {

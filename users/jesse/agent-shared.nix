@@ -12,6 +12,16 @@ let
     "qwen-uncensored-prompt"
     "youtube-video-summary"
   ];
+  skills =
+    if isHome then
+      ./claude/skills
+    else
+      builtins.path {
+        name = "skills";
+        path = ./claude/skills;
+        filter =
+          path: _: !(dirOf path == toString ./claude/skills && lib.elem (baseNameOf path) homeSkills);
+      };
 in
 {
   context = lib.concatMapStringsSep "\n" builtins.readFile (
@@ -37,14 +47,10 @@ in
     ]
   );
 
-  skills =
-    if isHome then
-      ./claude/skills
-    else
-      builtins.path {
-        name = "skills";
-        path = ./claude/skills;
-        filter =
-          path: _: !(dirOf path == toString ./claude/skills && lib.elem (baseNameOf path) homeSkills);
-      };
+  inherit skills;
+
+  # One entry per skill, so a feature can add its own next to them.
+  skillSet = lib.mapAttrs (name: _: skills + "/${name}") (
+    lib.filterAttrs (_: type: type == "directory") (builtins.readDir skills)
+  );
 }

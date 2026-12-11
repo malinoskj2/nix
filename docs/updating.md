@@ -617,19 +617,50 @@ Treat a bump as a hardware change and test it on the device.
   wheel and `requires_dist` from PyPI and adjust the overrides. Then load
   `voice-tomoko` under `gpu-run` with `generate_custom_voice_streaming` and
   speaker `kuroki_tomoko`, as Tohru's worker does.
-- **pyghidra-mcp.** [`pkgs/pyghidra-mcp/`](../pkgs/pyghidra-mcp) is the Ghidra
-  MCP server for Claude Code and Codex on the host and in the agent sandbox,
-  run over stdio by its `ghidra-mcp` launcher. It is disabled by default in
-  Codex; opt in with `codex -c mcp_servers.ghidra.enabled=true`. Claude Code
-  does not register it by default; add it explicitly for projects that need it.
-  It packages `ghidrecomp` inline. To move either, change `version` and refresh
-  its hash, then rebase
+- **REA.** [`pkgs/rea/`](../pkgs/rea) installs one `rea-agents` release from
+  the npm registry tarball, which bundles its dependencies with prebuilt addons
+  for every platform; the package keeps the Linux x64 ones and patches them.
+  The tarball leaves out the optional Frida bindings, so the package adds
+  `frida` and its five dependencies from the versions and hashes in the
+  tarball's `npm-shrinkwrap.json`, and Frida's prebuilt N-API addon from its
+  GitHub release for the same version. REA's Ghidra bridge needs Ghidra 12.2 or
+  newer and JDK 25, so it takes `ghidra` and `openjdk25` from `pkgs.unstable`
+  until the release has them; drop that then. The wrapper turns off the update
+  notice (`NO_UPDATE_NOTIFIER`) and points REA's optional providers (tshark,
+  binwalk, ILSpy, apktool, WABT, pwntools, Chromium, `prlimit`) at Nix paths.
+  REA never runs `rea setup` here: [`pkgs/re-toolkit/mcp.nix`](../pkgs/re-toolkit/mcp.nix)
+  registers it for Claude Code, Codex and OpenCode on the host and in the agent
+  sandbox, and `features/personal.nix` installs its `reverse-engineer-anything`
+  skill. `rea doctor` therefore reports the skill as unmanaged and the host as
+  an unrecognized distribution; neither affects the server. To move it, change
+  `version` and the tarball's `sha512`, then compare the new shrinkwrap's
+  `frida`, `bindings`, `file-uri-to-path`, `minimatch`, `brace-expansion` and
+  `balanced-match` entries, Frida's version, and the bundled addon directories.
+  Run `rea doctor --json` (every `ghidra-*` check passes) and, over MCP,
+  `open_binary` and `procedure_pseudo_code` on a small binary.
+- **mcp-lazy.** [`pkgs/mcp-lazy/`](../pkgs/mcp-lazy) fronts REA's and
+  pyghidra-mcp's stdio servers, which every agent session starts: it answers
+  `initialize`, `ping` and the tool, prompt and resource listings from a
+  capture its `wrap` takes while building, and starts the real server on the
+  first other request. A new release of either server is captured on the next
+  build, with the environment `wrap` also sets at runtime.
+- **pyghidra-mcp.** [`pkgs/pyghidra-mcp/`](../pkgs/pyghidra-mcp) is the
+  `ghidra` MCP server for Claude Code, Codex and OpenCode on the host and in
+  the agent sandbox, run over stdio by its `ghidra-mcp` launcher. It shares
+  REA's Ghidra 12.2, but JPype loads the JVM into the release's Python, so it
+  takes the release's `openjdk25`: unstable's needs a newer glibc. Ghidra 12.2
+  refuses project paths with a dot-prefixed element, so the launcher keeps
+  projects under `$TMPDIR`. It packages `ghidrecomp` inline. To move either,
+  change `version` and refresh its hash, then rebase
   [`stdio-stdout.patch`](../pkgs/pyghidra-mcp/stdio-stdout.patch): ghidrecomp
   and Ghidra print to stdout, so in stdio mode the patch gives the MCP stream
   its own copy of stdout and points fd 1 at stderr. Check it by importing a
   binary, decompiling a function and running `gen_callgraph` over stdio, with
   nothing but JSON-RPC on stdout. LaurieWired's GhidraMCP needs the exact
   Ghidra version it was built for, which nixpkgs may not have.
+- **r2mcp.** [`pkgs/r2mcp/`](../pkgs/r2mcp) builds one radareorg/radare2-mcp
+  tag against nixpkgs' radare2. Move it with radare2's major version, then
+  check `tools/list` and an `open_file` and `list_functions` call over stdio.
 
 ## Background game FPS limiting
 

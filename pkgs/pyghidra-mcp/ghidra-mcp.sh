@@ -3,8 +3,9 @@ set -euo pipefail
 
 # Ghidra locks an open project, so each concurrent session in the same
 # directory takes the next free slot; slots keep their analysis between runs.
+# Ghidra 12.2 refuses project paths with a dot-prefixed element, such as ~/.cache.
 directory_hash=$(printf %s "$PWD" | sha256sum | cut -c1-8)
-root=${XDG_CACHE_HOME:-$HOME/.cache}/pyghidra-mcp/$(basename "$PWD")-$directory_hash
+root=${TMPDIR:-/tmp}/pyghidra-mcp-$(id -u)/$(basename "$PWD")-$directory_hash
 for ((slot = 1; ; slot++)); do
   project=$root/$slot
   mkdir -p "$project"

@@ -50,7 +50,6 @@
   foot,
   gawk,
   gcc,
-  ghidra,
   getent,
   git,
   git-open-branch,
@@ -127,9 +126,9 @@
   postgresql,
   procps,
   pulseaudio,
-  pyghidra-mcp,
   python3,
   redis,
+  re-toolkit,
   replaceVars,
   ripgrep,
   runCommand,
@@ -202,7 +201,7 @@ let
   nodeTools = callPackage ./node/package.nix { };
   unreal = callPackage ./unreal.nix { inherit nodeTools; };
   unrealMcp = import ./unreal-mcp.nix;
-  ghidraMcp = import ./ghidra-mcp.nix;
+  reMcp = callPackage ../re-toolkit/mcp.nix { codexEnvVars = [ "REA_BROWSER_NO_SANDBOX" ]; };
   # cudaSupport enables Cycles' CUDA and OptiX devices. Blender compiles CUDA kernels for every
   # architecture by default; the RTX 5090 only needs sm_120.
   blender' = (blender.override { cudaSupport = true; }).overrideAttrs (old: {
@@ -305,6 +304,7 @@ let
           // lib.optionalAttrs full (
             arxiv.stdio
             // artcraft.stdio
+            // reMcp.claude
             // {
               unreal-mcp = {
                 type = "http";
@@ -367,17 +367,8 @@ let
           oauth = false;
           timeout.execution = 120000;
         };
-        ghidra = {
-          type = "local";
-          command = [ (lib.getExe pyghidra-mcp) ];
-          disabled = !ghidraMcp.enabled;
-          timeout = {
-            startup = ghidraMcp.startup_timeout_sec * 1000;
-            execution = ghidraMcp.tool_timeout_sec * 1000;
-          };
-        };
       }
-      // lib.optionalAttrs full arxiv.opencode
+      // lib.optionalAttrs full (arxiv.opencode // reMcp.opencode)
       // artcraft.toOpenCode artcraft.stdio;
     }
   );
@@ -386,25 +377,15 @@ let
   # changes never reach it. MCP servers go in as -c overrides, which apply on every launch.
   codexMcpOverrides = lib.optionals full (
     lib.concatLists (
-      lib.mapAttrsToList
-        (
-          server: settings:
-          lib.concatLists (
-            lib.mapAttrsToList (name: value: [
-              "-c"
-              "mcp_servers.${server}.${name}=${builtins.toJSON value}"
-            ]) settings
-          )
+      lib.mapAttrsToList (
+        server: settings:
+        lib.concatLists (
+          lib.mapAttrsToList (name: value: [
+            "-c"
+            "mcp_servers.${server}.${name}=${builtins.toJSON value}"
+          ]) settings
         )
-        (
-          arxiv.codex
-          // artcraft.stdio
-          // {
-            ghidra = ghidraMcp // {
-              command = lib.getExe pyghidra-mcp;
-            };
-          }
-        )
+      ) (arxiv.codex // artcraft.stdio // reMcp.codex)
     )
   );
 
@@ -773,7 +754,6 @@ let
       blender'
       frame-interpolation
       game-stream
-      ghidra
       gpu-scheduler
       host-switch
       last30days
@@ -781,6 +761,7 @@ let
       media-transcribe
       qwen-prompt.opencode
       qwen-prompt
+      re-toolkit
       reddit-answers
       sandboxSteam
       sandboxSteamGame
@@ -966,6 +947,8 @@ let
         // packageManagerEnv
         // lib.optionalAttrs full {
           UNREAL_MCP_URL = unrealMcp.url;
+          # Chromium's sandbox can't start in the container; REA launches it for site analysis.
+          REA_BROWSER_NO_SANDBOX = "1";
         }
       );
     };

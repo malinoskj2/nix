@@ -28,7 +28,8 @@ in
   programs.opencode = {
     enable = true;
     package = pkgs.qwen-prompt.opencode;
-    inherit (shared) context skills;
+    inherit (shared) context;
+    skills = shared.skillSet;
 
     # The package starts llama-swap per session and adds the local provider; qwen-opencode's own config hides Venice.
     settings = {

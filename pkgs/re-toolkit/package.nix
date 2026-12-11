@@ -1,0 +1,96 @@
+{
+  binwalk,
+  bingrep,
+  buildEnv,
+  cabextract,
+  capstone,
+  checksec,
+  detect-it-easy,
+  elfutils,
+  frida-tools,
+  gdb,
+  gef,
+  hexyl,
+  ilspycmd,
+  imhex,
+  innoextract,
+  lldb,
+  ltrace,
+  mitmproxy,
+  ngrep,
+  osslsigncode,
+  passt,
+  patchelf,
+  pe-bear,
+  pev,
+  protontricks,
+  pyghidra-mcp,
+  r2mcp,
+  radare2,
+  rea,
+  rizin,
+  ropgadget,
+  strace,
+  tcpdump,
+  uftrace,
+  upx,
+  wabt,
+  wireshark-cli,
+  yara,
+  yara-x,
+}:
+buildEnv {
+  name = "re-toolkit";
+  paths = [
+    binwalk
+    bingrep
+    cabextract
+    capstone
+    checksec
+    detect-it-easy
+    elfutils
+    frida-tools
+    # nixpkgs builds gdb with every target.
+    gdb
+    gef
+    rea.ghidra
+    hexyl
+    ilspycmd
+    imhex
+    innoextract
+    lldb
+    ltrace
+    mitmproxy
+    ngrep
+    osslsigncode
+    passt
+    patchelf
+    pe-bear
+    pev
+    protontricks
+    pyghidra-mcp
+    r2mcp
+    radare2
+    rea
+    rizin
+    ropgadget
+    strace
+    tcpdump
+    uftrace
+    upx
+    wabt
+    wireshark-cli
+    yara
+    yara-x
+  ];
+  pathsToLink = [
+    "/bin"
+    "/share/applications"
+    "/share/icons"
+    "/share/man"
+  ];
+  meta = {
+    description = "Reverse-engineering tools shared by the desktop and the agent sandbox";
+    platforms = [ "x86_64-linux" ];
+  };
+}

@@ -1,6 +1,6 @@
-{ lib, pkgs, ... }:
+{ pkgs, ... }:
 let
-  ghidraMcp = import ../../../pkgs/agent-sandbox/ghidra-mcp.nix;
+  reMcp = pkgs.callPackage ../../../pkgs/re-toolkit/mcp.nix { };
 in
 {
   # jesse's own machines (home and katana) only, never the work Mac's VM: the Discord bridge,
@@ -23,7 +23,6 @@ in
 
   home.packages = with pkgs; [
     blender
-    ghidra
     ktx-tools
     last30days
     media-transcribe
@@ -34,19 +33,15 @@ in
     yt-dlp
 
     media-web
+    re-toolkit
     smartmontools
   ];
 
-  programs.codex.settings.mcp_servers.ghidra = ghidraMcp // {
-    command = lib.getExe pkgs.pyghidra-mcp;
-  };
-  programs.opencode.settings.mcp.servers.ghidra = {
-    type = "local";
-    command = [ (lib.getExe pkgs.pyghidra-mcp) ];
-    disabled = !ghidraMcp.enabled;
-    timeout = {
-      startup = ghidraMcp.startup_timeout_sec * 1000;
-      execution = ghidraMcp.tool_timeout_sec * 1000;
-    };
-  };
+  programs.claude-code.mcpServers = reMcp.claude;
+  programs.codex.settings.mcp_servers = reMcp.codex;
+  programs.opencode.settings.mcp.servers = reMcp.opencode;
+
+  programs.claude-code.skills.reverse-engineer-anything = pkgs.rea.skill;
+  programs.codex.skills.reverse-engineer-anything = pkgs.rea.skill;
+  programs.opencode.skills.reverse-engineer-anything = pkgs.rea.skill;
 }

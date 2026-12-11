@@ -2,14 +2,17 @@
   bash,
   coreutils,
   fetchPypi,
-  ghidra,
   lib,
-  openjdk21,
+  openjdk25,
   python3Packages,
+  rea,
   util-linux,
 }:
 
 let
+  # REA needs Ghidra 12.2, so both servers share that installation. JPype loads the JVM into
+  # this Python, so it takes the release's JDK, built against the same glibc.
+  inherit (rea) ghidra;
   ghidrecomp = python3Packages.buildPythonPackage rec {
     pname = "ghidrecomp";
     version = "0.5.9";
@@ -55,8 +58,8 @@ python3Packages.buildPythonApplication rec {
 
   makeWrapperArgs = [
     "--set-default GHIDRA_INSTALL_DIR ${ghidra}/lib/ghidra"
-    "--set-default JAVA_HOME ${openjdk21}"
-    "--prefix PATH : ${lib.makeBinPath [ openjdk21 ]}"
+    "--set-default JAVA_HOME ${openjdk25}"
+    "--prefix PATH : ${lib.makeBinPath [ openjdk25 ]}"
   ];
 
   # patchShebangs takes the launcher's bash from here.

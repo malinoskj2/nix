@@ -1,0 +1,84 @@
+{
+  lib,
+  mcp-lazy,
+  pyghidra-mcp,
+  r2mcp,
+  rea,
+  # Codex starts MCP servers with a filtered environment, so variables the agent sandbox's image
+  # sets for REA, such as REA_BROWSER_NO_SANDBOX, are passed on by name.
+  codexEnvVars ? [ ],
+}:
+let
+  # Every agent session starts these servers. Behind mcp-lazy, REA's 210 MB Node process and
+  # pyghidra-mcp's 440 MB JVM start only when a session first calls one of their tools.
+  reaServer =
+    profile:
+    lib.getExe (
+      mcp-lazy.wrap {
+        name = "rea-mcp";
+        command = lib.getExe rea;
+        args = [ "mcp" ];
+        env.REA_MCP_TOOL_CATALOG_PROFILE = profile;
+      }
+    );
+  ghidra = lib.getExe (
+    mcp-lazy.wrap {
+      name = "ghidra-mcp";
+      command = lib.getExe pyghidra-mcp;
+    }
+  );
+  radare2 = lib.getExe r2mcp;
+
+  # Claude Code and Codex defer MCP tool definitions behind tool search, so they get REA's full
+  # catalog of about 290 tools and 460 KB.
+  reaFull = reaServer "full";
+  # OpenCode sends every definition with each request; hot-cold advertises five tools and loads
+  # the rest through discover_tools.
+  reaHotCold = reaServer "hot-cold";
+in
+{
+  claude = {
+    rea.command = reaFull;
+    ghidra.command = ghidra;
+    radare2.command = radare2;
+  };
+
+  # REA asks for its 330-second cold Ghidra start plus 120 seconds of headroom per call.
+  codex = {
+    rea = {
+      command = reaFull;
+      startup_timeout_sec = 30;
+      tool_timeout_sec = 450;
+    }
+    // lib.optionalAttrs (codexEnvVars != [ ]) { env_vars = codexEnvVars; };
+    ghidra = {
+      command = ghidra;
+      startup_timeout_sec = 30;
+      tool_timeout_sec = 300;
+    };
+    radare2.command = radare2;
+  };
+
+  opencode = {
+    rea = {
+      type = "local";
+      command = [ reaHotCold ];
+      timeout = {
+        startup = 30000;
+        execution = 450000;
+      };
+    };
+    ghidra = {
+      type = "local";
+      command = [ ghidra ];
+      timeout = {
+        startup = 30000;
+        execution = 300000;
+      };
+    };
+    radare2 = {
+      type = "local";
+      command = [ radare2 ];
+    };
+  };
+}
