@@ -256,9 +256,12 @@ known_flake() {
         END { exit !found }' "$check_log"
       ;;
     orca-ade-*)
+      # A flake only when every error in vitest's failures sections is a load timeout or teardown.
       LC_ALL=C awk '/^orca-ade> .*Failed (Tests|Suites) [0-9]/ { failures = 1 }
-        failures && /^orca-ade> (Error: (Test|Hook) timed out in|Error: agent session host teardown phase did not finish|AgentSessionJournalError: (journal SQL reader is closed|queued delivery was cancelled))/ { found = 1 }
-        END { exit !found }' "$check_log"
+        !failures { next }
+        /^orca-ade> (Error: (Test|Hook) timed out in|Error: agent session host teardown phase did not finish|AgentSessionJournalError: (journal SQL reader is closed|queued delivery was cancelled))/ { found = 1; next }
+        /^orca-ade> [A-Za-z]*Error[:[]/ || /AssertionError/ { other = 1 }
+        END { exit !(found && !other) }' "$check_log"
       ;;
     *) return 1 ;;
   esac

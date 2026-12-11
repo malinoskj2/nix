@@ -269,6 +269,19 @@ expect_failure flake-check
 [[ $(wc -l <check-runs) == 1 ]]
 
 check_case
+{
+  echo 'orca-ade> ⎯⎯⎯⎯⎯⎯⎯ Failed Tests 2 ⎯⎯⎯⎯⎯⎯⎯'
+  echo 'orca-ade>  FAIL   node  src/a.test.ts > waits'
+  echo 'orca-ade> Error: Test timed out in 30000ms.'
+  echo 'orca-ade>  FAIL   node  src/b.test.ts > counts'
+  echo 'orca-ade> AssertionError: expected 1 to be 2'
+  failed_check orca-ade-1.4.302 'builder failed with exit code 1.'
+} >checks/1
+expect_failure flake-check
+[[ $(wc -l <check-runs) == 1 ]]
+grep -q 'failed builds: orca-ade-1.4.302' stderr
+
+check_case
 echo 'error: attribute missing' >checks/1
 expect_failure flake-check
 [[ $(wc -l <check-runs) == 1 ]]

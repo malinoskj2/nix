@@ -8,10 +8,15 @@
       globs = lib.concatMap (formatter: formatter.includes or [ ]) (
         lib.attrValues config.treefmt.settings.formatter
       );
-      # treefmt's globs: "*.ext" matches in any directory, anything else the whole path.
+      # treefmt's "*" also crosses directories, so "*.ext" matches in any directory.
       matches =
         path: glob:
-        if lib.hasPrefix "*" glob then lib.hasSuffix (lib.removePrefix "*" glob) path else path == glob;
+        let
+          regex = lib.concatMapStrings (c: if c == "*" then ".*" else lib.escapeRegex c) (
+            lib.stringToCharacters glob
+          );
+        in
+        builtins.match regex path != null;
       shellScript = path: lib.hasSuffix ".sh" path || lib.hasSuffix ".bash" path;
       scriptScope =
         path:
