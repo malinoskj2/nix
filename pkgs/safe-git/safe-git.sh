@@ -219,6 +219,9 @@ if [[ -z $bare ]]; then
       fail "cannot copy the index of $top"
   fi
   work_tree+=(GIT_INDEX_FILE="$shadow/index")
+  # A split index reads its shared part from the repository again; fold it into the copy once.
+  [[ ! -e $shadow/index ]] || run update-index --no-split-index ||
+    fail "cannot read the index of $top"
   index=$(run ls-files --stage -z :/ | tr '\0' '\n') || fail "cannot read the index of $top"
   [[ $'\n'$index != *$'\n'160000\ * ]] || fail "$top records submodules"
 fi
@@ -231,7 +234,10 @@ for ((i = 0; i + 1 < ${#args[@]}; i++)); do
   force=''
   for arg in "${args[@]:i+2}"; do
     [[ $arg != -- ]] || break
-    [[ $arg != --force && $arg != -f ]] || force=1
+    case $arg in
+      --force | -f) force=1 ;;
+      --no-force) force='' ;;
+    esac
   done
   [[ -n $force ]] || fail 'worktree remove needs --force'
 done

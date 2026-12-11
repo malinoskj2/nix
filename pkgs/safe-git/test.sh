@@ -158,6 +158,29 @@ check 'plain git runs the swapped-in submodule' test -e "$marker"
 rm -f "$marker"
 cp "$tmp/w2-index" "$w2/index"
 
+# A split index's shared part is read once, into the copy, before the check.
+(cd "$tmp/w2" && git -c core.hooksPath=/dev/null update-index --split-index)
+shared=$(find "$tmp/m2/.git" "$w2" -maxdepth 1 -name 'sharedindex.*' | head -n 1)
+[[ -n $shared ]]
+cp "$shared" "$tmp/forged"
+GIT_DIR=$tmp/clean/.git GIT_INDEX_FILE=$tmp/forged git -c core.splitIndex=false update-index --add --cacheinfo "160000,$(git -C "$tmp/sub" rev-parse HEAD),sub"
+size=$(stat -c %s "$tmp/forged")
+tail -c 20 "$shared" | dd of="$tmp/forged" bs=1 seek=$((size - 20)) conv=notrunc status=none
+cat >"$tmp/shared-git" <<SHARED
+#!$BASH
+'$SAFE_GIT_REAL' "\$@"
+status=\$?
+[[ " \$* " != *" ls-files --stage -z "* ]] || cp '$tmp/forged' '$shared'
+exit \$status
+SHARED
+chmod +x "$tmp/shared-git"
+cp "$shared" "$tmp/shared-orig"
+out=$(SAFE_GIT_REAL=$tmp/shared-git safe_git -C "$tmp/w2" ls-files --stage)
+check 'git never rereads a swapped shared index' bash -c '! grep -q "^160000 " <<<"$1"' _ "$out"
+check 'plain git reads the swapped shared index' bash -c 'cd "$1" && git -c core.hooksPath=/dev/null ls-files --stage | grep -q "^160000 "' _ "$tmp/w2"
+cp "$tmp/shared-orig" "$shared"
+cp "$tmp/w2-index" "$w2/index"
+
 printf '%s\n' "$tmp/elsewhere/.git" >"$w2/gitdir.new"
 mv "$w2/gitdir" "$w2/gitdir.real" && mv "$w2/gitdir.new" "$w2/gitdir"
 check 'a gitdir naming another checkout is refused' bash -c '! "$@" 2>/dev/null' _ safe_git -C "$tmp/w2" rev-parse HEAD
@@ -177,6 +200,7 @@ rm "$tmp/m2/.git/objects/info/alternates"
 cp "$tmp/racy-index" "$w2/index"
 check 'worktree remove without --force is refused' bash -c '! "$@" 2>/dev/null' _ safe_git -C "$tmp/m2" worktree remove -- "$tmp/w2"
 check 'the refused removal ran nothing' no_marker
+check 'worktree remove --force --no-force is refused' bash -c 'out=$("$@" 2>&1 >/dev/null) && exit 1; grep -q "needs --force" <<<"$out"' _ safe_git -C "$tmp/m2" worktree remove --force --no-force -- "$tmp/w2"
 check 'worktree remove --force removes a worktree with a submodule' safe_git -C "$tmp/m2" worktree remove --force -- "$tmp/w2"
 check 'the worktree is gone' test ! -e "$tmp/w2"
 check 'no planted program ran in the second repository' no_marker
