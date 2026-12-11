@@ -7,7 +7,7 @@ li[data-dss-state="blocked"] > :not(.dss-notice) {
   margin: 6px 0;
   padding: 9px 0;
   background-color: var(--opacity-black-4, rgb(0 0 0 / 0.04));
-  color: var(--text-muted, #949ba4);
+  color: var(--interactive-text-default, #b5bac1);
   font-family: var(--font-primary, "gg sans", "Noto Sans", sans-serif);
   font-size: 12px;
   font-weight: var(--font-weight-medium, 500);
@@ -67,9 +67,16 @@ li[data-dss-state="shielded"] {
   transform: translateY(-50%);
 }
 
+/* Discord lights the warning while the pointer is anywhere on the hidden content. */
+li[data-dss-state="shielded"]:has([data-dss-blur]:hover) > .dss-reveal,
 .dss-reveal:hover,
 .dss-reveal:focus-visible {
   background-color: var(--opacity-black-88, rgb(0 0 0 / 0.88));
+  color: var(--white, #fff);
+}
+
+/* Over light text rather than media, primary-200 on the pill falls below 4.5:1. */
+.theme-light .dss-reveal[data-dss-anchor="text"] {
   color: var(--white, #fff);
 }
 
