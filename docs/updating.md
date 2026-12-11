@@ -682,6 +682,23 @@ Treat a bump as a hardware change and test it on the device.
 - **r2mcp.** [`pkgs/r2mcp/`](../pkgs/r2mcp) builds one radareorg/radare2-mcp
   tag against nixpkgs' radare2. Move it with radare2's major version, then
   check `tools/list` and an `open_file` and `list_functions` call over stdio.
+- **Firecrawl Local and the web MCP.** [`pkgs/firecrawl-local/`](../pkgs/firecrawl-local)
+  builds one `firecrawl-local` crate release. Its wrapper defaults
+  `FIRECRAWL_CLOUD` to `off`, since search, blocked pages and Alexandria
+  otherwise go to Firecrawl Cloud with an install ID, and points it at
+  nixpkgs' Chromium for JavaScript pages. The crate has no local search, so
+  [`pkgs/web-mcp/`](../pkgs/web-mcp), OpenCode's `web` MCP server, searches
+  through a private SearXNG and reads pages through `firecrawl-local serve`.
+  The first tool call starts both under one supervisor per user, which every
+  OpenCode session shares and which stops them a few seconds after the last
+  session's MCP process exits. To move the crate, change `version` and refresh
+  the source and cargo hashes, then check the release's README for new cloud
+  hand-offs and `FIRECRAWL_*` settings, and diff `src/cloud.rs`. After a crate
+  or SearXNG update, run `web-mcp` against real pages: a search returns results
+  (SearXNG's default engines change, and Google and DuckDuckGo often refuse
+  scrapers; the supervisor enables Bing and Mojeek), a scrape of a JavaScript
+  page renders in Chromium, and the supervisor and its services exit after the
+  last session.
 
 ## Background game FPS limiting
 

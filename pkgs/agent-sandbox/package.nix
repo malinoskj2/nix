@@ -201,6 +201,7 @@ let
   nodeTools = callPackage ./node/package.nix { };
   unreal = callPackage ./unreal.nix { inherit nodeTools; };
   unrealMcp = import ./unreal-mcp.nix;
+  webMcp = callPackage ../web-mcp/settings.nix { };
   reMcp = callPackage ../re-toolkit/mcp.nix { codexEnvVars = [ "REA_BROWSER_NO_SANDBOX" ]; };
   # cudaSupport enables Cycles' CUDA and OptiX devices. Blender compiles CUDA kernels for every
   # architecture by default; the RTX 5090 only needs sm_120.
@@ -368,6 +369,7 @@ let
           timeout.execution = 120000;
         };
       }
+      // webMcp.opencode
       // lib.optionalAttrs full (arxiv.opencode // reMcp.opencode)
       // artcraft.toOpenCode artcraft.stdio;
     }

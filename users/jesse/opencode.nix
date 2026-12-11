@@ -11,6 +11,7 @@ let
     isHome = (osConfig.networking.hostName or null) == "home";
   };
   veniceKey = osConfig.secrets.host.venice-api-key.path;
+  web = pkgs.callPackage ../../pkgs/web-mcp/settings.nix { };
   model = name: context: output: {
     name = "Venice · ${name}";
     limit = { inherit context output; };
@@ -34,6 +35,7 @@ in
     # The package starts llama-swap per session and adds the local provider; qwen-opencode's own config hides Venice.
     settings = {
       update = "disable";
+      mcp.servers = web.opencode;
       providers.venice = {
         # A missing file reads as an empty key: OpenCode still starts, and Venice requests fail as unauthenticated.
         settings.apiKey = "{file:${veniceKey}}";
