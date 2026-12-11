@@ -1,11 +1,13 @@
 import { decide, type Verdict } from "./decide.ts";
 import {
+  authorName,
   isOwn,
   messageParts,
   messageRows,
   messageText,
   replyParts,
   resolveAuthorId,
+  type AuthorName,
   type MessageParts,
 } from "./discord-dom.ts";
 import type { Settings } from "./settings.ts";
@@ -16,6 +18,7 @@ export const REPLY_ATTR = "data-dss-reply";
 export const NOTICE_CLASS = "dss-notice";
 export const REVEAL_CLASS = "dss-reveal";
 export const ANCHOR_ATTR = "data-dss-anchor";
+export const AUTHOR_CLASS = "dss-author";
 
 const CACHE_LIMIT = 5000;
 
@@ -110,8 +113,10 @@ export class Shield {
   }
 
   // Message rows are processed in document order so a follow-up message sees the verdict of
-  // the replies and group start above it.
+  // the replies and group start above it. When a notice replaces a group start, its header goes
+  // with it, so the group's first shown follow-up gets the author's name instead.
   private processRows(rows: readonly HTMLElement[]): void {
+    let headless: AuthorName | null = null;
     for (const row of rows) {
       const parts = messageParts(row);
       if (parts === null) continue;
@@ -120,7 +125,31 @@ export class Shield {
       this.verdicts.set(parts.id, verdict);
       this.apply(parts, verdict);
       this.applyReply(parts);
+      if (parts.groupStart) headless = null;
+      const blocked = verdict.action === "block";
+      this.applyAuthor(parts, blocked ? null : headless);
+      if (parts.groupStart && blocked) headless = authorName(parts);
+      else if (!blocked) headless = null;
     }
+  }
+
+  private applyAuthor(parts: MessageParts, author: AuthorName | null): void {
+    const existing = parts.row.querySelector<HTMLElement>(`.${AUTHOR_CLASS}`);
+    const anchor = parts.content ?? parts.accessories;
+    if (author === null || anchor === null) {
+      existing?.remove();
+      return;
+    }
+    if (existing?.textContent === author.name && existing.nextElementSibling === anchor) {
+      if (existing.style.color !== author.color) existing.style.color = author.color;
+      return;
+    }
+    existing?.remove();
+    const label = this.doc.createElement("div");
+    label.className = AUTHOR_CLASS;
+    label.textContent = author.name;
+    label.style.color = author.color;
+    anchor.before(label);
   }
 
   private verdictFor(parts: MessageParts): Verdict {

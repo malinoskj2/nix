@@ -6,6 +6,7 @@ import { DEFAULT_SETTINGS, type Settings } from "../src/settings.ts";
 import { messageParts } from "../src/discord-dom.ts";
 import {
   ANCHOR_ATTR,
+  AUTHOR_CLASS,
   BLUR_ATTR,
   NOTICE_CLASS,
   placeReveal,
@@ -237,6 +238,59 @@ test("processing is idempotent and doesn't feed back into the observer", async (
   await settle();
   assert.equal(document.body.innerHTML, before);
   assert.equal(document.querySelectorAll(`.${NOTICE_CLASS}`).length, 2);
+});
+
+function authorLabel(n: number): HTMLElement | null {
+  return row(n).querySelector(`.${AUTHOR_CLASS}`);
+}
+
+test("a shown follow-up under a blocked group start is labelled with its author", async () => {
+  row(7).insertAdjacentHTML("afterend", followUp(14, "anyway, good game"));
+  row(14).insertAdjacentHTML("afterend", followUp(15, "see you all tomorrow"));
+  shield.setSettings({ ...SETTINGS, block: [], hide: [QUILL], shield: [QUILL] });
+  content(7).textContent = "you're all pathetic losers, uninstall";
+  await settle();
+  assert.equal(state(7), "blocked", "Hide replaced the group start and its header");
+  assert.equal(state(14), null);
+  const label = authorLabel(14);
+  assert.equal(label?.textContent, "Quill");
+  assert.equal(label?.nextElementSibling, content(14), "the label sits where the header's name was");
+  assert.equal(authorLabel(15), null, "only the first shown follow-up needs it");
+  assert.equal(authorLabel(7), null);
+
+  content(14).textContent = "honestly you're all braindead clowns";
+  await settle();
+  assert.equal(state(14), "shielded");
+  assert.equal(authorLabel(14)?.textContent, "Quill", "a shielded follow-up keeps its label");
+  assert.equal(authorLabel(14)?.hasAttribute(BLUR_ATTR), false, "the name isn't blurred");
+
+  content(14).textContent = "you're a pathetic loser, uninstall";
+  await settle();
+  assert.equal(state(14), "blocked");
+  assert.equal(authorLabel(14), null);
+  assert.equal(authorLabel(15)?.textContent, "Quill", "the label moves past a blocked follow-up");
+
+  content(7).textContent = "gg everyone";
+  content(14).textContent = "anyway, good game";
+  await settle();
+  assert.equal(state(7), null);
+  assert.equal(authorLabel(14), null, "the label goes once the header is back");
+  assert.equal(authorLabel(15), null);
+  assert.equal(document.querySelectorAll(`.${AUTHOR_CLASS}`).length, 0);
+});
+
+test("a follow-up under a Block-listed author's notice is labelled too, idempotently", async () => {
+  row(7).insertAdjacentHTML("afterend", followUp(14, "anyway, good game"));
+  await settle();
+  assert.equal(state(7), "blocked");
+  assert.equal(state(14), "blocked", "Block covers the whole group");
+  shield.setSettings({ ...SETTINGS, block: [], hide: [QUILL] });
+  content(7).textContent = "shut up, nobody asked, loser";
+  await settle();
+  assert.equal(authorLabel(14)?.textContent, "Quill");
+  const before = document.body.innerHTML;
+  shield.processAll();
+  assert.equal(document.body.innerHTML, before, "relabelling is idempotent");
 });
 
 function stubBox(el: Element, left: number, top: number, width: number, height: number): void {

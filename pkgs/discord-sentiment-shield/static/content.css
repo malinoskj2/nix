@@ -100,3 +100,17 @@ li[data-dss-state="shielded"]:has([data-dss-blur]:hover) > .dss-reveal,
   font-size: 0.875rem;
   font-style: italic;
 }
+
+/* A follow-up whose group start a notice replaced would read as part of the group above. Its
+   label takes the header's username style, without the avatar or timestamp. */
+.dss-author {
+  color: var(--header-primary, #f2f3f5);
+  font-family: var(--font-primary, "gg sans", "Noto Sans", sans-serif);
+  font-size: 1rem;
+  font-weight: var(--font-weight-medium, 500);
+  line-height: 1.375rem;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  user-select: text;
+}

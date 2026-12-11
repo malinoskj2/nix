@@ -56,6 +56,15 @@ const PUNCTUATION = "!\"#$%&'()*+,-./:;<=>?@[\\]^_`{|}~";
 
 export type Lexicon = ReadonlyMap<string, number>;
 
+// Breaks are token indices a clause ends after; negations, boosters, "no" and "least" reach a
+// word only from inside its clause. Flipped tokens are negated as if a negator stood right
+// before them; fixed tokens are never negated, though caps and boosters apply.
+export interface TokenContext {
+  breaks?: ReadonlySet<number>;
+  flip?: ReadonlySet<number>;
+  fixed?: ReadonlySet<number>;
+}
+
 export function parseLexicon(text: string): Map<string, number> {
   const lexicon = new Map<string, number>();
   for (const line of text.split("\n")) {
@@ -101,7 +110,7 @@ function normalize(score: number, alpha = 15): number {
   return Math.max(-1, Math.min(1, norm));
 }
 
-function negatedWord(word: string): boolean {
+export function negatedWord(word: string): boolean {
   const lower = word.toLowerCase();
   return NEGATE.has(lower) || lower.includes("n't");
 }
@@ -126,17 +135,10 @@ function allcapDifferential(words: readonly string[]): boolean {
 export class Vader {
   readonly lexicon: Lexicon;
   readonly emojis: ReadonlyMap<string, string>;
-  // Words whose valence no negation, "no" or "least" may flip; caps and boosters still apply.
-  readonly unnegatable: ReadonlySet<string>;
 
-  constructor(
-    lexicon: Lexicon,
-    emojis: ReadonlyMap<string, string>,
-    unnegatable: ReadonlySet<string> = new Set(),
-  ) {
+  constructor(lexicon: Lexicon, emojis: ReadonlyMap<string, string>) {
     this.lexicon = lexicon;
     this.emojis = emojis;
-    this.unnegatable = unnegatable;
   }
 
   replaceEmojis(text: string): string {
@@ -168,7 +170,7 @@ export class Vader {
     return this.compoundOfTokens(this.tokenize(cleaned), cleaned);
   }
 
-  compoundOfTokens(words: readonly string[], text: string): number {
+  compoundOfTokens(words: readonly string[], text: string, context: TokenContext = {}): number {
     const isCapDiff = allcapDifferential(words);
     let sentiments: number[] = [];
     for (let i = 0; i < words.length; i++) {
@@ -181,10 +183,29 @@ export class Vader {
         sentiments.push(0);
         continue;
       }
-      sentiments.push(this.valence(words, i, isCapDiff));
+      if (context.fixed?.has(i)) {
+        sentiments.push(this.fixedValence(words, i, isCapDiff));
+        continue;
+      }
+      const valence = this.clauseValence(words, i, isCapDiff, context.breaks);
+      sentiments.push(context.flip?.has(i) ? valence * N_SCALAR : valence);
     }
     sentiments = butCheck(words, sentiments);
     return this.scoreValence(sentiments, text);
+  }
+
+  private clauseValence(
+    words: readonly string[],
+    i: number,
+    isCapDiff: boolean,
+    breaks: ReadonlySet<number> | undefined,
+  ): number {
+    if (breaks !== undefined) {
+      let start = i;
+      while (start > 0 && !breaks.has(start - 1)) start--;
+      if (start > 0) return this.valence(words.slice(start), i - start, isCapDiff);
+    }
+    return this.valence(words, i, isCapDiff);
   }
 
   private valence(words: readonly string[], i: number, isCapDiff: boolean): number {
@@ -193,7 +214,6 @@ export class Vader {
     const base = this.lexicon.get(lower);
     if (base === undefined) return 0;
     const lowerAt = (j: number) => words[j]!.toLowerCase();
-    if (this.unnegatable.has(lower)) return this.fixedValence(words, i, base, isCapDiff);
     let valence = base;
     if (lower === "no" && i !== words.length - 1 && this.lexicon.has(lowerAt(i + 1))) {
       valence = 0;
@@ -221,8 +241,9 @@ export class Vader {
     return this.leastCheck(valence, words, i);
   }
 
-  private fixedValence(words: readonly string[], i: number, base: number, isCapDiff: boolean): number {
-    let valence = base;
+  private fixedValence(words: readonly string[], i: number, isCapDiff: boolean): number {
+    let valence = this.lexicon.get(words[i]!.toLowerCase()) ?? 0;
+    if (valence === 0) return 0;
     if (isUpper(words[i]!) && isCapDiff) {
       valence += valence > 0 ? C_INCR : -C_INCR;
     }
