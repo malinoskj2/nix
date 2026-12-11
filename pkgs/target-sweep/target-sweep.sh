@@ -5,12 +5,15 @@ Usage: target-sweep [--dry-run] [--days <n>]
 
 Remove the Cargo target directories (those holding a valid CACHEDIR.TAG) of linked
 worktrees of every Orca git project that have been idle for <n> days (default
-14). A worktree is idle when Orca shows no activity, live terminal or unfinished
-agent in it for that long, its git index hasn't changed, and nothing in the
-target directory was built in that time. Main checkouts and bot homes are never
-touched, nor any worktree Orca doesn't list, and nothing is removed when Orca
-can't be read in full. Prints what it frees
-and records the summary in $XDG_STATE_HOME/target-sweep/last.
+14). A worktree is idle when, for that long, Orca shows no activity in it and
+none of its agents has been updated, it has no live terminal, agent or process,
+its git index hasn't changed, and nothing in the target directory was built.
+Main checkouts and bot homes are never touched, nor any worktree Orca doesn't
+list, and nothing is removed when Orca can't be read in full. Orca is retried
+for TARGET_SWEEP_ORCA_WAIT seconds (default 300) before giving up with exit
+status 75. Prints what it frees and records every run's outcome, failures
+included, in $XDG_STATE_HOME/target-sweep/last, and the last successful run in
+last-ok there.
 USAGE
 }
 
@@ -40,29 +43,83 @@ done
 
 orca=${ORCA_CLI_COMMAND:-orca-ide}
 state_dir=${XDG_STATE_HOME:-$HOME/.local/state}/target-sweep
+proc=${TARGET_SWEEP_PROC:-/proc}
+orca_wait=${TARGET_SWEEP_ORCA_WAIT:-300}
+orca_retry=${TARGET_SWEEP_ORCA_RETRY:-15}
 cutoff=$(($(date +%s) - days * 86400))
 
-if ! repos=$("$orca" repo list --json 2>/dev/null) || ! ps=$("$orca" worktree ps --json --limit 1000 2>/dev/null); then
-  echo 'target-sweep: cannot read Orca; nothing removed' >&2
-  exit 1
-fi
+recorded=''
+record() {
+  local status=$1 message=$2 line
+  recorded=1
+  [[ -z $dry_run ]] || return 0
+  line="$(date '+%F %T') $status $message"
+  mkdir -p "$state_dir"
+  echo "$line" >"$state_dir/last.tmp"
+  mv -f "$state_dir/last.tmp" "$state_dir/last"
+  if [[ $status == ok ]]; then
+    echo "$line" >"$state_dir/last-ok.tmp"
+    mv -f "$state_dir/last-ok.tmp" "$state_dir/last-ok"
+  fi
+}
+fail() {
+  local code=$1 message=$2
+  echo "target-sweep: $message" >&2
+  record failed "$message"
+  exit "$code"
+}
+on_exit() {
+  local status=$?
+  ((status != 0)) && [[ -z $recorded ]] || return 0
+  record failed "exited with status $status"
+}
+trap on_exit EXIT
+
+read_orca() {
+  repos=$(timeout 60 "$orca" repo list --json 2>/dev/null) &&
+    jq -e '.ok != false' <<<"$repos" >/dev/null 2>&1 &&
+    ps=$(timeout 120 "$orca" worktree ps --json --limit 1000 2>/dev/null) &&
+    jq -e '.ok != false' <<<"$ps" >/dev/null 2>&1
+}
+
+deadline=$((SECONDS + orca_wait))
+until read_orca; do
+  if ((SECONDS + orca_retry > deadline)); then
+    fail 75 "cannot read Orca after ${orca_wait} s; nothing removed"
+  fi
+  sleep "$orca_retry"
+done
 if [[ $(jq -r '.result.truncated // false' <<<"$ps") != false ]]; then
-  echo 'target-sweep: orca worktree ps was truncated; nothing removed' >&2
-  exit 1
+  fail 1 'orca worktree ps was truncated; nothing removed'
 fi
+
+# The working directories of every process this user can see, so a worktree
+# with something running in it is never swept, whatever Orca says.
+mapfile -t cwds < <(for p in "$proc"/[0-9]*; do readlink -- "$p/cwd" 2>/dev/null || true; done)
 
 # Prints why the worktree is active, or nothing when it is idle. A worktree
 # Orca doesn't list is treated as active: its activity can't be established.
+# An agent's state alone doesn't count: an interrupted or unreleased agent
+# keeps a state other than done long after anything ran there.
 active_reason() {
-  local wt=$1 index
+  local wt=$1 index cwd
   jq -r --arg p "$wt" --argjson cutoff "$cutoff" '
     [.result.worktrees[] | select(.path == $p)][0]
     | if . == null then "not listed by Orca"
       elif .isMainWorktree or .botHome then "main checkout or bot home"
-      elif (.liveTerminalCount // 0) > 0 then "live terminal"
-      elif any(.agents[]?; .state != "done") then "agent not done"
+      elif (.liveTerminalCount // 0) > 0 or .terminalVerdict == "live" then "live terminal"
+      elif .terminalVerdict == "unverifiable" then "terminals unverifiable"
+      elif any(.agents[]?; .hasLivePty == true) then "live agent"
+      elif any(.agents[]?; .state != "done" and .updatedAt == null) then "agent with unknown activity"
+      elif any(.agents[]?; ((.updatedAt // 0) / 1000) >= $cutoff) then "recent agent activity"
       elif ((.lastActivityAt // 0) / 1000) >= $cutoff then "Orca activity"
       else empty end' <<<"$ps"
+  for cwd in "${cwds[@]}"; do
+    if [[ $cwd == "$wt" || $cwd == "$wt"/* ]]; then
+      echo 'live process'
+      return
+    fi
+  done
   index=$(git -C "$wt" rev-parse --path-format=absolute --git-path index 2>/dev/null) || {
     echo 'not a git worktree'
     return
@@ -73,7 +130,8 @@ active_reason() {
   return 0
 }
 
-total=0 count=0
+repo_paths=$(jq -r '.result.repos[] | select(.kind == "git") | .path' <<<"$repos")
+total=0 count=0 errors=0
 lines=()
 while IFS=$'\t' read -r repo; do
   [[ -d $repo ]] || continue
@@ -94,6 +152,7 @@ while IFS=$'\t' read -r repo; do
       if [[ -z $dry_run ]]; then
         rm -rf -- "$target" || {
           echo "target-sweep: cannot remove $target" >&2
+          errors=$((errors + 1))
           continue
         }
       fi
@@ -103,14 +162,14 @@ while IFS=$'\t' read -r repo; do
     done < <(find "$wt" -maxdepth 4 \( -name .git -o -name node_modules -o -name .tmp \) -prune -o \
       -type f -name CACHEDIR.TAG -path '*/target/CACHEDIR.TAG' -print0 2>/dev/null)
   done
-done < <(jq -r '.result.repos[] | select(.kind == "git") | .path' <<<"$repos")
+done <<<"$repo_paths"
 
 verb=freed
 [[ -z $dry_run ]] || verb='would free'
-summary="$(date '+%F %T') $verb $(numfmt --to=iec --suffix=B "$total") from $count target dir(s) idle ${days}+ days"
+summary="$verb $(numfmt --to=iec --suffix=B "$total") from $count target dir(s) idle ${days}+ days"
 ((${#lines[@]} == 0)) || printf '%s\n' "${lines[@]}"
-echo "$summary"
-if [[ -z $dry_run ]]; then
-  mkdir -p "$state_dir"
-  echo "$summary" >"$state_dir/last"
+echo "$(date '+%F %T') $summary"
+if ((errors)); then
+  fail 1 "$summary, but $errors could not be removed"
 fi
+record ok "$summary"
