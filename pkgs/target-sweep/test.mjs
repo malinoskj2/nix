@@ -97,10 +97,16 @@ esac
     const file = join(home, 'state', 'target-sweep', name)
     return existsSync(file) ? readFileSync(file, 'utf8') : undefined
   }
-  return { root, proc, bin, worktree, writePs, run, state, cleanup: () => rmSync(root, { recursive: true, force: true }) }
+  return { root, repo, env, rows: worktrees, proc, bin, worktree, writePs, run, state, cleanup: () => rmSync(root, { recursive: true, force: true }) }
 }
 
 const realDu = execFileSync(bash, ['-c', 'command -v du'], { encoding: 'utf8' }).trim()
+const realJq = execFileSync(bash, ['-c', 'command -v jq'], { encoding: 'utf8' }).trim()
+
+function stub(f, name, body) {
+  writeFileSync(join(f.bin, name), `#!${bash}\n${body}\n`)
+  chmodSync(join(f.bin, name), 0o755)
+}
 
 const agent = (fields) => ({ agentType: 'claude', state: 'done', updatedAt: old.getTime(), ...fields })
 
@@ -297,6 +303,93 @@ exec ${realDu} "$@"
     assert.ok(existsSync(join(outside, 'target', 'CACHEDIR.TAG')), 'the target outside the worktree must survive')
     assert.ok(!existsSync(join(path, 'target')))
     assert.match(f.state('last'), / failed freed \S+ from 1 target dir\(s\) idle 14\+ days, but 1 could not be removed\n$/u)
+  } finally {
+    f.cleanup()
+  }
+})
+
+test('never runs git, even through a planted gitdir or repository config', () => {
+  const f = fixture()
+  try {
+    const marker = join(f.root, 'marker')
+    const evil = join(f.root, 'evil')
+    const fsmonitor = `touch ${marker}; false`
+    execFileSync('git', ['init', '-q', evil], { env: f.env })
+    execFileSync('git', ['-C', evil, 'commit', '-q', '--allow-empty', '-m', 'x'], { env: f.env })
+    execFileSync('git', ['-C', evil, 'config', 'core.fsmonitor', fsmonitor], { env: f.env })
+    execFileSync('git', ['-C', f.repo, 'config', 'core.fsmonitor', fsmonitor], { env: f.env })
+    const planted = f.worktree('planted')
+    writeFileSync(join(planted, '.git'), `gitdir: ${join(evil, '.git')}\n`)
+    const linked = f.worktree('linked')
+    rmSync(join(linked, '.git'))
+    symlinkSync(join(evil, '.git'), join(linked, '.git'))
+    const idle = f.worktree('idle')
+    f.writePs()
+    // The planted gitdir does run its fsmonitor under git.
+    spawnSync('git', ['-C', planted, 'ls-files'], { env: f.env })
+    assert.ok(existsSync(marker), 'the fixture should reproduce the fsmonitor hook')
+    rmSync(marker)
+
+    const result = f.run()
+    assert.equal(result.status, 0, result.stderr)
+    assert.ok(!existsSync(marker), 'target-sweep ran git')
+    assert.ok(existsSync(join(planted, 'target', 'CACHEDIR.TAG')), 'a gitdir outside the repository pins the worktree')
+    assert.ok(existsSync(join(linked, 'target', 'CACHEDIR.TAG')), 'a .git symlink pins the worktree')
+    assert.ok(!existsSync(join(idle, 'target')))
+  } finally {
+    f.cleanup()
+  }
+})
+
+test('pins a worktree whose path does not resolve to itself', () => {
+  const f = fixture()
+  try {
+    const path = f.worktree('aliased')
+    const alias = join(f.root, 'alias')
+    symlinkSync(f.root, alias)
+    const listed = join(alias, 'aliased')
+    writeFileSync(join(f.repo, '.git', 'worktrees', 'aliased', 'gitdir'), `${listed}/.git\n`)
+    f.rows.find(row => row.path === path).path = listed
+    f.writePs()
+    const result = f.run()
+    assert.equal(result.status, 0, result.stderr)
+    assert.ok(existsSync(join(path, 'target', 'CACHEDIR.TAG')))
+    assert.match(result.stdout, /from 0 target dir/u)
+  } finally {
+    f.cleanup()
+  }
+})
+
+test('pins a worktree whose Orca row jq cannot read', () => {
+  const f = fixture()
+  try {
+    const pinned = f.worktree('pinned')
+    const idle = f.worktree('idle')
+    f.writePs()
+    stub(f, 'jq', `for a in "$@"; do [[ $a == ${JSON.stringify(pinned)} ]] && exit 5; done
+exec ${realJq} "$@"`)
+    const result = f.run()
+    assert.equal(result.status, 0, result.stderr)
+    assert.ok(existsSync(join(pinned, 'target', 'CACHEDIR.TAG')))
+    assert.ok(!existsSync(join(idle, 'target')))
+  } finally {
+    f.cleanup()
+  }
+})
+
+test('rescans processes just before removing', () => {
+  const f = fixture()
+  try {
+    const path = f.worktree('late')
+    f.writePs()
+    // du runs after the activity checks: a process starts in the worktree there.
+    stub(f, 'du', `mkdir -p ${JSON.stringify(join(f.proc, '777'))}
+ln -sfn ${JSON.stringify(path)} ${JSON.stringify(join(f.proc, '777', 'cwd'))}
+exec ${realDu} "$@"`)
+    const result = f.run()
+    assert.equal(result.status, 0, result.stderr)
+    assert.ok(existsSync(join(path, 'target', 'CACHEDIR.TAG')))
+    assert.match(result.stdout, /from 0 target dir/u)
   } finally {
     f.cleanup()
   }

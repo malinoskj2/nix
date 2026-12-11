@@ -3,7 +3,6 @@
   coreutils,
   findutils,
   git,
-  gnused,
   jq,
   nodejs-slim,
   runCommand,
@@ -15,8 +14,6 @@ writeShellApplication {
   runtimeInputs = [
     coreutils
     findutils
-    git
-    gnused
     jq
   ];
   text = builtins.readFile ./target-sweep.sh;
@@ -27,7 +24,6 @@ writeShellApplication {
           coreutils
           findutils
           git
-          gnused
           jq
           nodejs-slim
         ];

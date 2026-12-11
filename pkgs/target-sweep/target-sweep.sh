@@ -9,7 +9,9 @@ worktrees of every Orca git project that have been idle for <n> days (default
 none of its agents has been updated, it has no live terminal, agent or process,
 its git index hasn't changed, and nothing in the target directory was built.
 Main checkouts and bot homes are never touched, nor any worktree Orca doesn't
-list, and nothing is removed when Orca can't be read in full. Orca is retried
+list, and nothing is removed when Orca can't be read in full. Git is never
+run: worktrees are read from their files, and only those whose .git file
+leads back to the repository are swept. Orca is retried
 for TARGET_SWEEP_ORCA_WAIT seconds (default 300) before giving up with exit
 status 75. Prints what it frees and records every run's outcome, failures
 included, in $XDG_STATE_HOME/target-sweep/last, and the last successful run in
@@ -122,8 +124,13 @@ fi
 # Orca doesn't list is treated as active: its activity can't be established.
 # An agent's state alone doesn't count: an interrupted or unreleased agent
 # keeps a state other than done long after anything ran there.
+#
+# Git never runs here: worktrees are writable by sandboxed agents, and a
+# gitdir or config they plant could make git run a program on the host. The
+# worktree is read from plain files instead, and only when its .git file leads
+# back to its admin directory in the repository.
 active_reason() {
-  local wt=$1 index out
+  local wt=$1 admin=$2 out line gitdir
   out=$(jq -r --arg p "$wt" --argjson cutoff "$cutoff" '
     [.result.worktrees[] | select(.path == $p)][0]
     | if . == null then "not listed by Orca"
@@ -150,11 +157,25 @@ active_reason() {
     echo 'live process'
     return
   fi
-  index=$(git -C "$wt" rev-parse --path-format=absolute --git-path index 2>/dev/null) || {
-    echo 'not a git worktree'
+  if [[ -L $wt/.git || ! -f $wt/.git ]]; then
+    echo '.git is not a plain file'
     return
-  }
-  if [[ -e $index ]] && (($(stat -c %Y "$index") >= cutoff)); then
+  fi
+  line=$(head -n 1 -- "$wt/.git" 2>/dev/null) || line=''
+  gitdir=${line#gitdir: }
+  if [[ $line != "gitdir: "* || -z $gitdir ]]; then
+    echo '.git names no gitdir'
+    return
+  fi
+  [[ $gitdir == /* ]] || gitdir=$wt/$gitdir
+  if [[ $(realpath -e -- "$gitdir" 2>/dev/null) != "$(realpath -e -- "$admin")" ]]; then
+    echo '.git does not lead back to the repository'
+    return
+  fi
+  # The index changes with every git operation in the worktree, including one
+  # that tracks files under target/, so an old index also means nothing there
+  # was added recently.
+  if [[ -e $admin/index ]] && (($(stat -c %Y "$admin/index") >= cutoff)); then
     echo 'recent git activity'
   fi
   return 0
@@ -164,16 +185,19 @@ repo_paths=$(jq -r '.result.repos[] | select(.kind == "git") | .path' <<<"$repos
 total=0 count=0 errors=0
 lines=()
 while IFS=$'\t' read -r repo; do
-  [[ -d $repo ]] || continue
-  mapfile -t worktrees < <(git -C "$repo" worktree list --porcelain 2>/dev/null | sed -n 's/^worktree //p' | tail -n +2)
-  for wt in "${worktrees[@]}"; do
+  [[ -d $repo && -d $repo/.git && ! -L $repo/.git ]] || continue
+  for admin in "$repo"/.git/worktrees/*/; do
+    admin=${admin%/}
+    [[ -d $admin && ! -L $admin && -f $admin/gitdir ]] || continue
+    wt=$(head -n 1 -- "$admin/gitdir" 2>/dev/null) || continue
+    [[ $wt == /*/.git ]] || continue
+    wt=${wt%/.git}
     [[ -d $wt && $wt != "$repo" ]] || continue
-    reason=$(active_reason "$wt")
+    reason=$(active_reason "$wt" "$admin")
     [[ -z $reason ]] || continue
     while IFS= read -r -d '' tag; do
       target=${tag%/CACHEDIR.TAG}
       [[ $(head -c 43 -- "$tag") == 'Signature: 8a477f597d28d172789f06886806bc55' ]] || continue
-      [[ -z $(git -C "$wt" ls-files -- "${target#"$wt"/}" | head -n 1) ]] || continue
       # Cargo rewrites existing files in place, which leaves their directories' mtimes alone.
       if [[ -n $(find "$target" -newermt "@$cutoff" -print -quit) ]]; then
         continue
