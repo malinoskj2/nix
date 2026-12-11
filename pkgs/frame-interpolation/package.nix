@@ -1,47 +1,20 @@
 {
   applyPatches,
-  cudaPackages,
   fetchFromGitHub,
-  hy3dgen,
   lib,
   makeWrapper,
+  pkgsWithCuda,
   stdenvNoCC,
 }:
 
 let
-  pythonPackages = hy3dgen.pythonPackages.overrideScope (
-    final: prev: {
-      # torch-bin brings its own triton; a second one fails the closure conflict check.
-      triton = final.triton-bin;
-      # Needs Inductor's C compiler, which the build sandbox lacks.
-      timm = prev.timm.overridePythonAttrs (old: {
-        disabledTests = (old.disabledTests or [ ]) ++ [ "test_kron" ];
-      });
-    }
-  );
+  pythonPackages = pkgsWithCuda.python3Packages;
+  inherit (pkgsWithCuda) cudaPackages;
 
-  cudaOverrides = {
-    cudaSupport = true;
-    buildPythonPackage = pythonPackages.buildPythonPackage.override {
-      stdenv = cudaPackages.backendStdenv;
-    };
+  # nvcc needs a host compiler it supports, older than the default stdenv's.
+  buildCudaPythonPackage = pythonPackages.buildPythonPackage.override {
+    stdenv = cudaPackages.backendStdenv;
   };
-
-  buildThreads = 6;
-
-  # The daemon's core count applies to untrusted clients, so the cap lives in the builds.
-  capThreads =
-    pkg:
-    pkg.overridePythonAttrs (old: {
-      preConfigure = ''
-        export NIX_BUILD_CORES=${toString buildThreads}
-      ''
-      + (old.preConfigure or "");
-      env = (old.env or { }) // {
-        MAX_JOBS = toString buildThreads;
-        CUPY_NUM_BUILD_JOBS = toString buildThreads;
-      };
-    });
 
   # Each upstream builds kernels for a fixed list that lacks the RTX 5090's sm_120.
   onlySm120 =
@@ -67,10 +40,15 @@ let
       };
     });
 
-  causal-conv1d = capThreads (onlySm120 (pythonPackages.causal-conv1d.override cudaOverrides));
+  causal-conv1d = onlySm120 (
+    pythonPackages.causal-conv1d.override { buildPythonPackage = buildCudaPythonPackage; }
+  );
   mamba-ssm =
-    (capThreads (
-      onlySm120 (pythonPackages.mamba-ssm.override (cudaOverrides // { inherit causal-conv1d; }))
+    (onlySm120 (
+      pythonPackages.mamba-ssm.override {
+        inherit causal-conv1d;
+        buildPythonPackage = buildCudaPythonPackage;
+      }
     )).overridePythonAttrs
       (old: {
         # transformers 5 merged the greedy and sample outputs into one class.
@@ -80,18 +58,16 @@ let
             "GenerateDecoderOnlyOutput as GreedySearchDecoderOnlyOutput, GenerateDecoderOnlyOutput as SampleDecoderOnlyOutput, TextStreamer"
         '';
       });
-  cupy = capThreads pythonPackages.cupy;
 
   python = pythonPackages.python.withPackages (
     _ps:
     [
-      hy3dgen
       causal-conv1d
-      cupy
       mamba-ssm
     ]
     ++ (with pythonPackages; [
       av
+      cupy
       einops
       ftfy
       imageio
