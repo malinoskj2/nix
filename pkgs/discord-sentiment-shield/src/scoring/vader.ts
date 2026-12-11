@@ -56,12 +56,11 @@ const PUNCTUATION = "!\"#$%&'()*+,-./:;<=>?@[\\]^_`{|}~";
 
 export type Lexicon = ReadonlyMap<string, number>;
 
-// Breaks are token indices a clause ends after: `breaks` bound only the clause-bound words,
-// `hardBreaks` every word. Flipped tokens are negated as if a negator stood right before them;
-// fixed tokens are never negated, by "no" or "least" either, though caps and boosters apply.
+// Breaks are token indices a clause ends after; negations, boosters, "no" and "least" reach a
+// word only from inside its clause. Flipped tokens are negated as if a negator stood right
+// before them; fixed tokens are never negated, though caps and boosters apply.
 export interface TokenContext {
   breaks?: ReadonlySet<number>;
-  hardBreaks?: ReadonlySet<number>;
   flip?: ReadonlySet<number>;
   fixed?: ReadonlySet<number>;
 }
@@ -136,17 +135,10 @@ function allcapDifferential(words: readonly string[]): boolean {
 export class Vader {
   readonly lexicon: Lexicon;
   readonly emojis: ReadonlyMap<string, string>;
-  // Words that negations, boosters, "no" and "least" reach only from inside their own clause.
-  readonly clauseBound: ReadonlySet<string>;
 
-  constructor(
-    lexicon: Lexicon,
-    emojis: ReadonlyMap<string, string>,
-    clauseBound: ReadonlySet<string> = new Set(),
-  ) {
+  constructor(lexicon: Lexicon, emojis: ReadonlyMap<string, string>) {
     this.lexicon = lexicon;
     this.emojis = emojis;
-    this.clauseBound = clauseBound;
   }
 
   replaceEmojis(text: string): string {
@@ -195,8 +187,7 @@ export class Vader {
         sentiments.push(this.fixedValence(words, i, isCapDiff));
         continue;
       }
-      const bound = this.clauseBound.has(lower) ? context.breaks : context.hardBreaks;
-      const valence = this.clauseValence(words, i, isCapDiff, bound);
+      const valence = this.clauseValence(words, i, isCapDiff, context.breaks);
       sentiments.push(context.flip?.has(i) ? valence * N_SCALAR : valence);
     }
     sentiments = butCheck(words, sentiments);

@@ -51,11 +51,10 @@ export const CHAT_LEXICON: Readonly<Record<string, number>> = {
   piece_of_shit: -3.5,
   fuck_off: -3.0,
   screw_you: -2.6,
+  better_without_you: -2.6,
+  better_off_without_you: -2.6,
+  better_without_u: -2.6,
 };
-
-// Chat words and phrases are negated only from inside their own clause: in "don't talk, stfu"
-// the "don't" belongs to "talk".
-const CLAUSE_BOUND = new Set(Object.keys(CHAT_LEXICON));
 
 // Words that are insults only when aimed at someone, and ordinary words otherwise: "you're
 // trash" against "I took out the trash", "ratio" against "the aspect ratio".
@@ -105,7 +104,8 @@ const DETERMINERS = new Set([
 const BARE_CLAUSE_WORDS = new Set([
   "a", "an", "absolute", "absolutely", "total", "totally", "complete", "completely", "such", "so",
   "what", "why", "just", "please", "pure", "utter", "utterly", "actual", "actually", "literal",
-  "literally", "fucking", "fking", "effing", "big", "huge", "and", "go", "already", "bro", "dude",
+  "literally", "fucking", "fking", "effing", "big", "huge", "and", "go", "already", "slowly", "now",
+  "rn", "tho", "pls", "plz", "bro", "dude",
   "man", "honestly", "tbh", "ngl", "fr", "af", "imo", "lol", "lmao", "lmfao", "haha", "_",
 ]);
 
@@ -223,7 +223,7 @@ export class ChatScorer {
     for (const [word, valence] of Object.entries(CHAT_LEXICON)) {
       lexicon.set(word, valence);
     }
-    this.vader = new Vader(lexicon, parseEmojiLexicon(emojiLexicon), CLAUSE_BOUND);
+    this.vader = new Vader(lexicon, parseEmojiLexicon(emojiLexicon));
   }
 
   // Compound sentiment on VADER's scale: -1 (most negative) to 1 (most positive).
@@ -233,20 +233,20 @@ export class ChatScorer {
     );
     const raw = cleaned.split(/\s+/).filter((token) => token.length > 0);
     const breaks = clauseBreaks(raw);
-    const hardBreaks = sentenceBreaks(raw);
     const words = this.vader.tokenize(cleaned).map((token) => this.canonical(token));
     const lower = words.map((word) => word.toLowerCase());
     const aimed = words.map((_, i) => this.aimed(lower, i, breaks));
     const kept = words.map((word, i) => (aimed[i] ? word : PLACEHOLDER));
     const keptLower = kept.map((word) => word.toLowerCase());
-    const fixed = new Set(
-      keptLower.flatMap((word, i) =>
-        DEATH.has(word) && !prohibited(keptLower, i, breaks) ? [i] : [],
-      ),
-    );
+    // A forbidden death wish ("please don't kys") is neutral: flipping it positive would
+    // outweigh whatever hostile clause follows.
+    keptLower.forEach((word, i) => {
+      if (DEATH.has(word) && prohibited(keptLower, i, breaks)) kept[i] = PLACEHOLDER;
+    });
+    const fixed = new Set(keptLower.flatMap((word, i) => (DEATH.has(word) ? [i] : [])));
     const flip = this.scopedNegations(keptLower, breaks);
     for (const i of fixed) flip.delete(i);
-    const context = { breaks, hardBreaks, flip, fixed };
+    const context = { breaks: negationBreaks(raw, breaks), flip, fixed };
     const score = this.vader.compoundOfTokens(kept, cleaned, context);
 
     // Laughter after an insult mocks rather than softens it.
@@ -331,23 +331,15 @@ function clauseBreaks(raw: readonly string[]): Set<number> {
   return breaks;
 }
 
-const SUBJECTS = new Set([
-  "i", "i'm", "im", "we", "we're", "you", "u", "you're", "youre", "ur", "they", "they're", "he",
-  "she", "it", "it's", "that's", "everyone", "nobody",
-]);
-
-// VADER negates across commas, as in "not smart, handsome, nor funny", so every word's clause
-// ends only at a sentence's end or a comma that starts a new subject, as in "don't go, we'd
-// miss you".
-function sentenceBreaks(raw: readonly string[]): Set<number> {
-  const breaks = new Set<number>();
+// In "don't kys yet, suffer first" the "don't" belongs to its own clause, which also ends
+// before a conjunction or a new imperative.
+function negationBreaks(raw: readonly string[], breaks: ReadonlySet<number>): Set<number> {
+  const negation = new Set(breaks);
   raw.forEach((token, i) => {
-    const next = raw[i + 1]?.toLowerCase().replace(/[^\p{L}']/gu, "");
-    if (/[.;!?]$/.test(token) || (token.endsWith(",") && next !== undefined && SUBJECTS.has(next))) {
-      breaks.add(i);
-    }
+    const next = raw[i + 1]?.toLowerCase();
+    if (next !== undefined && SCOPE_ENDS.has(next)) negation.add(i);
   });
-  return breaks;
+  return negation;
 }
 
 function clauseStart(breaks: ReadonlySet<number>, i: number): number {
