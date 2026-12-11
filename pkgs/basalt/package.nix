@@ -47,7 +47,7 @@ cudaPackages.backendStdenv.mkDerivation (finalAttrs: {
   ];
   buildInputs = with cudaPackages; [
     cuda_cudart
-    cuda_cccl
+    cccl
     libcublas
   ];
 
