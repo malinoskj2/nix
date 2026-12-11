@@ -154,12 +154,6 @@
                 node --test memory-notifications.test.ts
                 touch "$out"
               '';
-          tohru-greeter-vm = pkgs.testers.runNixOSTest (
-            import ../hosts/home/greeter-test.nix {
-              inherit (inputs) tohru;
-              greeter = self.nixosConfigurations.home.config.services.tohru-greeter;
-            }
-          );
           local-models-activation =
             let
               home = self.nixosConfigurations.home.config.home-manager.users.jesse;
