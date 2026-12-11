@@ -12,9 +12,17 @@ git config --global hook.betterleaks-push-gate.event pre-push
 git config --global hook.betterleaks-push-gate.command true
 git config --global url."$root/origin.git".insteadOf git@example.com:nix.git
 printf '#!/bin/sh\nexit 0\n' >stubs/bot-sandbox-refresh
-# The lint build reports LINT_STATUS, or fails to build when it is "error".
+# The lint build reports LINT_STATUS, or fails to build when it is "error". The Nth flake
+# check prints checks/N and fails when it exists.
 cat >stubs/nix <<STUB
 #!/bin/sh
+if [ "\$1" = flake ]; then
+  echo "\$*" >>"$root/check-runs"
+  n=\$(wc -l <"$root/check-runs")
+  [ -f "$root/checks/\$n" ] || exit 0
+  cat "$root/checks/\$n"
+  exit 1
+fi
 [ "\$1" = build ] || exit 0
 echo "\$@" >>"$root/lint-builds"
 [ "\$LINT_STATUS" = error ] && { echo 'error: build failed' >&2; exit 1; }
@@ -192,3 +200,89 @@ out=$(land --no-switch --from-worktree "$root/detached worker" --expect "$advanc
 [[ $out == "LANDED $advanced" ]]
 [[ $(git -C origin.git rev-parse main) == "$advanced" ]]
 [[ ! -e switched ]]
+
+failed_check() {
+  local name=$1 reason=$2
+  printf "error: Cannot build '/nix/store/00000000000000000000000000000000-%s.drv'.\n       Reason: %s\n" "$name" "$reason"
+}
+vm_timeout() {
+  echo 'vm-test-run-secret-unlock> timeout reached; test terminating...'
+  failed_check vm-test-run-secret-unlock 'builder failed with exit code 1.'
+}
+orca_timeout() {
+  echo 'orca-ade>   error: AgentSessionJournalError: journal SQL reader is closed'
+  echo 'orca-ade> ⎯⎯⎯⎯⎯⎯⎯ Failed Tests 1 ⎯⎯⎯⎯⎯⎯⎯'
+  echo 'orca-ade>  FAIL   node  src/a.test.ts > waits'
+  echo 'orca-ade> Error: Hook timed out in 60000ms.'
+  failed_check orca-ade-1.4.302 'builder failed with exit code 1.'
+  failed_check orca-ide '1 dependency failed.'
+}
+check_case() {
+  setup
+  rm -rf checks check-runs
+  mkdir checks
+}
+
+check_case
+orca_timeout >checks/1
+out=$(land --no-switch work --expect "$(work_sha)")
+[[ $out == LANDED* ]] || {
+  echo "a retried orca-ade timeout did not land: $out" >&2
+  cat stderr >&2
+  exit 1
+}
+[[ $(wc -l <check-runs) == 2 ]]
+if grep -q -- --keep-going check-runs; then
+  echo 'the flake check still keeps going after a failure' >&2
+  exit 1
+fi
+grep -q 'passed on its retry, after known flakes in: orca-ade-1.4.302' stderr
+
+check_case
+vm_timeout >checks/1
+{
+  echo 'vm-test-run-secret-unlock> !!! RequestedAssertionFailed: action timed out after 90.12 seconds (timeout=90)'
+  failed_check vm-test-run-secret-unlock 'builder failed with exit code 1.'
+} >checks/2
+expect_failure flake-check
+[[ $(wc -l <check-runs) == 2 ]]
+grep -q 'failed on its retry after known flakes in vm-test-run-secret-unlock: failed builds: vm-test-run-secret-unlock' stderr
+[[ $(git -C origin.git rev-parse main) == $(git -C nix rev-parse main) ]]
+
+check_case
+{
+  vm_timeout
+  failed_check hello-2.12 'builder failed with exit code 2.'
+} >checks/1
+expect_failure flake-check
+[[ $(wc -l <check-runs) == 1 ]]
+grep -q 'failed builds: hello-2.12, vm-test-run-secret-unlock' stderr
+
+check_case
+{
+  echo 'orca-ade> ⎯⎯⎯⎯⎯⎯⎯ Failed Tests 1 ⎯⎯⎯⎯⎯⎯⎯'
+  echo 'orca-ade> AssertionError: expected 1 to be 2'
+  echo 'orca-ade>   error: AgentSessionJournalError: journal SQL reader is closed'
+  failed_check orca-ade-1.4.302 'builder failed with exit code 1.'
+} >checks/1
+expect_failure flake-check
+[[ $(wc -l <check-runs) == 1 ]]
+
+check_case
+{
+  echo 'orca-ade> ⎯⎯⎯⎯⎯⎯⎯ Failed Tests 2 ⎯⎯⎯⎯⎯⎯⎯'
+  echo 'orca-ade>  FAIL   node  src/a.test.ts > waits'
+  echo 'orca-ade> Error: Test timed out in 30000ms.'
+  echo 'orca-ade>  FAIL   node  src/b.test.ts > counts'
+  echo 'orca-ade> AssertionError: expected 1 to be 2'
+  failed_check orca-ade-1.4.302 'builder failed with exit code 1.'
+} >checks/1
+expect_failure flake-check
+[[ $(wc -l <check-runs) == 1 ]]
+grep -q 'failed builds: orca-ade-1.4.302' stderr
+
+check_case
+echo 'error: attribute missing' >checks/1
+expect_failure flake-check
+[[ $(wc -l <check-runs) == 1 ]]
+grep -q 'no build failed; error: attribute missing' stderr

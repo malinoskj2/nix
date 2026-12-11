@@ -20,6 +20,24 @@
         import ../pkgs { inherit pkgs; }
       );
       unexported = lib.subtractLists (lib.attrNames self'.packages) (lib.attrNames localPackages);
+      # The driver kills every VM and fails the build at globalTimeout, logging "timeout reached;
+      # test terminating...", which nix-land looks for. Limits are about 3x the slowest run
+      # seen in nix-land's logs on home, and at least 10 minutes. The default 1 GiB, 1-core VM
+      # stalled into hung-task traces while the host swapped, so each node gets 2 GiB and 2
+      # cores unless its test asks for more.
+      vmTest =
+        {
+          minutes ? 10,
+        }:
+        test:
+        pkgs.testers.runNixOSTest {
+          imports = [ test ];
+          globalTimeout = minutes * 60;
+          defaults.virtualisation = {
+            memorySize = lib.mkDefault 2048;
+            cores = lib.mkDefault 2;
+          };
+        };
       hostChecks = lib.mapAttrs' (
         name: host: lib.nameValuePair "host-${name}" host.config.system.build.toplevel
       ) hostsOnSystem;
@@ -35,39 +53,44 @@
           media-web = self'.packages.media-web.tests.stubs;
           devshell = self'.devShells.default;
           # Secrets stay on each host; the repository is public, so not even ciphertext goes in.
-          no-committed-secrets =
-            pkgs.runCommand "no-committed-secrets" { nativeBuildInputs = [ pkgs.ripgrep ]; }
-              ''
-                if rg --files-with-matches --hidden --text \
-                  -e 'ENC\[AES256_GCM,' \
-                  -e '^age-encryption\.org/v1$' \
-                  -e '-{5}BEGIN AGE ENCRYPTED FILE-{5}' \
-                  -e 'AGE-SECRET-KEY-1[0-9A-Z]{58}' \
-                  ${self}; then
-                  echo "these tracked files hold sops or age ciphertext or keys; keep them on the host instead" >&2
-                  exit 1
-                else
-                  status=$?
-                  [ "$status" -eq 1 ] || exit "$status"
-                fi
-                touch "$out"
-              '';
+          no-committed-secrets = import ./unit-checks.nix { inherit lib pkgs; } {
+            name = "no-committed-secrets";
+            nativeBuildInputs = [ pkgs.ripgrep ];
+            script = ''
+              mapfile -t list <<<"$files"
+              if rg --files-with-matches --text \
+                -e 'ENC\[AES256_GCM,' \
+                -e '^age-encryption\.org/v1$' \
+                -e '-{5}BEGIN AGE ENCRYPTED FILE-{5}' \
+                -e 'AGE-SECRET-KEY-1[0-9A-Z]{58}' \
+                -- "''${list[@]}"; then
+                echo "these tracked files hold sops or age ciphertext or keys; keep them on the host instead" >&2
+                exit 1
+              else
+                status=$?
+                [ "$status" -eq 1 ] || exit "$status"
+              fi
+            '';
+          };
           # writeShellApplication stringifies runtimeEnv without copying, so a bare ./file becomes a
           # path inside the whole flake source: it changes on every commit and sits outside the closure.
-          no-bare-runtime-env-paths =
-            pkgs.runCommand "no-bare-runtime-env-paths" { nativeBuildInputs = [ pkgs.ripgrep ]; }
-              ''
-                if rg --pcre2 --multiline --line-number --glob '*.nix' \
-                  -e '(?s)runtimeEnv(\.[\w-]+\s*=\s*\.{1,2}/|\s*=\s*\{(?:(?!\n\s*\};).)*?=\s*\.{1,2}/)' \
-                  ${self}; then
-                  echo 'write runtimeEnv paths as "''${./file}" so only that file is copied' >&2
-                  exit 1
-                else
-                  status=$?
-                  [ "$status" -eq 1 ] || exit "$status"
-                fi
-                touch "$out"
-              '';
+          no-bare-runtime-env-paths = import ./unit-checks.nix { inherit lib pkgs; } {
+            name = "no-bare-runtime-env-paths";
+            include = lib.hasSuffix ".nix";
+            nativeBuildInputs = [ pkgs.ripgrep ];
+            script = ''
+              mapfile -t list <<<"$files"
+              if rg --pcre2 --multiline --line-number \
+                -e '(?s)runtimeEnv(\.[\w-]+\s*=\s*\.{1,2}/|\s*=\s*\{(?:(?!\n\s*\};).)*?=\s*\.{1,2}/)' \
+                -- "''${list[@]}"; then
+                echo 'write runtimeEnv paths as "''${./file}" so only that file is copied' >&2
+                exit 1
+              else
+                status=$?
+                [ "$status" -eq 1 ] || exit "$status"
+              fi
+            '';
+          };
           agent-sandbox-no-secret-mounts =
             pkgs.runCommand "agent-sandbox-no-secret-mounts" { nativeBuildInputs = [ pkgs.ripgrep ]; }
               ''
@@ -135,32 +158,26 @@
         }
         // lib.optionalAttrs (system == "x86_64-linux") {
           secrets-eval = import ../hosts/common/optional/secret-store-eval-test.nix { inherit inputs pkgs; };
-          secrets-vm = pkgs.testers.runNixOSTest (
+          secrets-vm = vmTest { } (
             import ../hosts/common/optional/secret-store-test.nix { inherit inputs pkgs; }
           );
           gdrive-eval = import ../hosts/common/optional/gdrive-eval-test.nix {
             inherit pkgs;
             inherit (self.nixosConfigurations.home) config;
           };
-          gdrive-vm = pkgs.testers.runNixOSTest (
-            import ../hosts/common/optional/gdrive-test.nix { inherit inputs pkgs; }
-          );
-          agent-egress-vm = pkgs.testers.runNixOSTest (
+          gdrive-vm = vmTest { } (import ../hosts/common/optional/gdrive-test.nix { inherit inputs pkgs; });
+          agent-egress-vm = vmTest { } (
             import ../hosts/common/optional/agent-egress-test.nix { inherit inputs pkgs; }
           );
-          agent-vault-vm = pkgs.testers.runNixOSTest (
+          agent-vault-vm = vmTest { } (
             import ../hosts/common/optional/agent-vault-test.nix { inherit inputs pkgs; }
           );
-          crash-core-vm = pkgs.testers.runNixOSTest (
-            import ../hosts/home/crash-core-test.nix { inherit pkgs; }
-          );
-          home-firewall-vm = pkgs.testers.runNixOSTest (
-            import ../hosts/home/firewall-test.nix { inherit pkgs; }
-          );
-          gpu-undervolt-units-vm = pkgs.testers.runNixOSTest (
+          crash-core-vm = vmTest { } (import ../hosts/home/crash-core-test.nix { inherit pkgs; });
+          home-firewall-vm = vmTest { } (import ../hosts/home/firewall-test.nix { inherit pkgs; });
+          gpu-undervolt-units-vm = vmTest { } (
             import ../hosts/home/gpu-undervolt-units-test.nix { inherit pkgs; }
           );
-          gpu-undervolt-sleep-vm = pkgs.testers.runNixOSTest (
+          gpu-undervolt-sleep-vm = vmTest { } (
             import ../hosts/home/gpu-undervolt-sleep-test.nix {
               inherit pkgs;
               suspend = self.nixosConfigurations.home.config.systemd.services.gpu-undervolt-suspend;
@@ -273,9 +290,7 @@
         }
         // lib.optionalAttrs (self'.packages ? host-switch) {
           host-switch = self'.packages.host-switch.tests.protocol;
-          host-switch-vm = pkgs.testers.runNixOSTest (
-            import ../hosts/home/host-switch-test.nix { inherit pkgs; }
-          );
+          host-switch-vm = vmTest { } (import ../hosts/home/host-switch-test.nix { inherit pkgs; });
         };
     };
 }

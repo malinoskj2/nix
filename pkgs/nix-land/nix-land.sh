@@ -9,6 +9,9 @@ temporary clone, run `nix flake check` and rust-lints on any Rust the branch cha
 then bot-sandbox-refresh. It prunes stale remote-tracking refs, which sandboxes can't. Local main must equal origin/main, and the repository
 must pass git-repo-guard; git runs without the repository's hooks or fsmonitor.
 
+The flake check stops at its first failed build. When the only failures are VM tests that
+timed out or orca-ade tests that timed out under load, it runs once more.
+
   --dry-run     merge and check only; push, main, switch and refresh are skipped
   --no-switch   stop after pushing and moving main
   --no-refresh  skip restarting idle bots' sandboxes after the switch
@@ -91,8 +94,9 @@ git() {
     -c gc.auto=0 -c maintenance.auto=false "$@"
 }
 
-wt=''
+wt='' check_log=''
 cleanup() {
+  [[ -n $check_log ]] && rm -f -- "$check_log"
   if [[ -n $wt && -d $wt ]]; then
     chmod -R u+w -- "$wt" 2>/dev/null || true
     rm -rf -- "$wt"
@@ -232,8 +236,71 @@ for manifest in "${manifests[@]}"; do
 done
 ((${#manifests[@]})) || say 'no changed Rust'
 
-say "nix flake check (log: $log)"
-nix flake check --keep-going --print-build-logs >>"$log" 2>&1 || fail flake-check "nix flake check failed: $(grep -m1 -E '^error' "$log" | cut -c1-200)"
+# Names of the derivations whose own builder failed, not those that only lost a dependency.
+failed_builds() {
+  LC_ALL=C awk -v q="'" '
+    (i = index($0, "Cannot build " q)) { split(substr($0, i + 14), f, q); drv = f[1]; next }
+    drv != "" && /^ *Reason: builder failed/ { print drv }
+    { drv = "" }
+    index($0, "error: builder for " q) == 1 { split($0, f, q); print f[2] }
+  ' "$1" | sed -E 's|^.*/[0-9a-z]{32}-||; s|\.drv$||' | sort -u
+}
+
+# A VM test that hit its driver's globalTimeout or a step's timeout, or orca-ade's vitest stage failing on the
+# timeouts and closed-journal errors that a loaded machine produces.
+known_flake() {
+  local name=$1 check_log=$2
+  case $name in
+    vm-test-run-*)
+      LC_ALL=C awk -v p="$name> " 'index($0, p) == 1 && (index($0, "timeout reached; test terminating") || index($0, "action timed out after")) { found = 1 }
+        END { exit !found }' "$check_log"
+      ;;
+    orca-ade-*)
+      # A flake only when every error in vitest's failures sections is a load timeout or teardown.
+      LC_ALL=C awk '/^orca-ade> .*Failed (Tests|Suites) [0-9]/ { failures = 1 }
+        !failures { next }
+        /^orca-ade> (Error: (Test|Hook) timed out in|Error: agent session host teardown phase did not finish|AgentSessionJournalError: (journal SQL reader is closed|queued delivery was cancelled))/ { found = 1; next }
+        /^orca-ade> [A-Za-z]*Error[:[]/ || /AssertionError/ { other = 1 }
+        END { exit !(found && !other) }' "$check_log"
+      ;;
+    *) return 1 ;;
+  esac
+}
+
+# No --keep-going: the first failed build stops the check, so a broken landing gives the lock
+# back instead of building everything else first.
+check_log=$(mktemp "${TMPDIR:-/tmp}/nix-land-check.XXXXXX") || fail flake-check 'cannot create a temporary log'
+retried=''
+for attempt in 1 2; do
+  say "nix flake check, attempt $attempt (log: $log)"
+  echo "nix-land: nix flake check, attempt $attempt" >>"$log"
+  if nix flake check --print-build-logs >"$check_log" 2>&1; then
+    cat "$check_log" >>"$log"
+    break
+  fi
+  cat "$check_log" >>"$log"
+  mapfile -t failed < <(failed_builds "$check_log")
+  if ((${#failed[@]})); then
+    summary="failed builds: $(printf '%s\n' "${failed[@]}" | paste -sd, - | sed 's/,/, /g')"
+  else
+    summary="no build failed; $(grep -m1 -E '^error: .' "$check_log" | cut -c1-200 || true)"
+  fi
+  grep -E '^error: (Cannot build|builder for)|^ *Reason: builder|timeout reached; test terminating|^[^ ]+>  FAIL |^[^ ]+> Error: (Test|Hook) timed out' "$check_log" |
+    head -n 40 >&2 || true
+  flaky=$((${#failed[@]} > 0))
+  for name in "${failed[@]}"; do
+    known_flake "$name" "$check_log" || flaky=0
+  done
+  if ((attempt == 1 && flaky)); then
+    say "only known flakes failed (${failed[*]}); retrying the flake check once"
+    retried=${failed[*]}
+    continue
+  fi
+  fail flake-check "nix flake check failed${retried:+ on its retry after known flakes in $retried}: $summary"
+done
+if [[ -n $retried ]]; then
+  say "nix flake check passed on its retry, after known flakes in: $retried"
+fi
 
 if [[ -n $dry_run ]]; then
   say "dry run: not pushing $merged"

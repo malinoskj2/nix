@@ -339,6 +339,13 @@ stdenv.mkDerivation (finalAttrs: {
       --replace-fail "glibcFloor: context.electronPlatformName === 'linux' ? 'desktop' : false" "glibcFloor: false"
     substituteInPlace config/scripts/native-build/rust-binary-build.mjs \
       --replace-fail "glibcVerification.verifyLinuxGlibcFloor(output, {" "void ({"
+    # The build shares the machine with other Nix builds, which can slow it by 40x: size the
+    # workers from Nix's core share and give tests and hooks room. A passing test waits no longer.
+    substituteInPlace config/vitest.config.ts \
+      --replace-fail 'Math.floor(availableParallelism() / 2)' \
+        'Math.floor((Number(process.env.NIX_BUILD_CORES) || availableParallelism()) / 2)' \
+      --replace-fail 'hookTimeout: 60_000,' 'hookTimeout: 600_000,' \
+      --replace-fail 'testTimeout: 30_000,' 'testTimeout: 300_000,'
     # Packaged Electron writes no compile cache in the build sandbox; startup skips a missing one.
     substituteInPlace config/electron-builder.config.cjs \
       --replace-fail "await generateNodeCompileCache({" "void ({"

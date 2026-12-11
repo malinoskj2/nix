@@ -151,9 +151,12 @@ in
   };
 
   nix.settings = {
-    # Peak build memory scales with max-jobs × cores, which nix-daemon's limits bound.
-    max-jobs = 4;
-    cores = 8;
+    # Up to max-jobs × cores = 12 compilers at once. A heavy C++ unit (OpenUSD, LLVM) peaks at
+    # about 1.5-2G, so 12 of them stay near nix-daemon's 20G MemoryHigh, where 4 × 8 = 32 ran
+    # into it and crawled through swap. Three jobs also leave room for three VM tests (up to
+    # 6G each) in a flake check.
+    max-jobs = 3;
+    cores = 4;
   };
 
   # Every agent sandbox holds nix-daemon's socket as jesse. A trusted client can turn off the build
