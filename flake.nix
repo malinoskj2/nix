@@ -138,6 +138,7 @@
           "ai-usage"
           "antigravity-cli"
           "dev-bin"
+          "discord-sentiment-shield"
           "basalt"
           "basalt-a3b"
           "basalt-aktor"

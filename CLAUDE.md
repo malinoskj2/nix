@@ -62,7 +62,7 @@ The Home Manager hosts (`home`, `katana`, `mac-vm`) each have a profile at
 and imports `users/jesse/global/` (palette, session and the core program
 modules) plus opt-in `users/jesse/features/`: `admin`, `cli`, `desktop`, `dev`,
 `native`, `personal` and `rust`. `personal` holds what only jesse's own machines
-(`home` and `katana`) get, never the work VM: the Discord bridge, Zed, Antigravity,
+(`home` and `katana`) get, never the work VM: the Discord bridge and sentiment shield, Zed, Antigravity,
 Unreal MCP, 3D, research, reverse-engineering and home-LAN tools. Only the `home` profile adds `features/rust/mold.nix`
 (mold linker). Single
 programs are flat modules at `users/jesse/<program>.nix` or

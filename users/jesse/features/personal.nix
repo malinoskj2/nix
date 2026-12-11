@@ -4,11 +4,13 @@ let
   reRule = ../claude/rules/reverse-engineering.md;
 in
 {
-  # jesse's own machines (home and katana) only, never the work Mac's VM: the Discord bridge,
-  # Zed, Antigravity and Unreal MCP, 3D, research, reverse-engineering and home-LAN tools.
+  # jesse's own machines (home and katana) only, never the work Mac's VM: the Discord bridge and
+  # sentiment shield, Zed, Antigravity and Unreal MCP, 3D, research, reverse-engineering and
+  # home-LAN tools.
   imports = [
     ../antigravity
     ../arrpc
+    ../discord-sentiment-shield
     ../zed.nix
     ./unreal-mcp.nix
   ];

@@ -1,0 +1,60 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Discord Sentiment Shield</title>
+    <link rel="stylesheet" href="options.css" />
+    <script src="options.js" defer></script>
+  </head>
+  <body>
+    <header>
+      <h1>Discord Sentiment Shield</h1>
+      <p class="lead">
+        Messages are scored on this device from −1 (most negative) to 1 (most positive). Nothing
+        leaves the browser. A message is acted on when it scores strictly below a list's cutoff.
+        If an ID is on several lists, Block wins, then Hide, then Shield.
+      </p>
+    </header>
+
+    <main>
+      <section class="list" data-list="block" aria-labelledby="block-title">
+        <h2 id="block-title">Block</h2>
+        <p class="hint">Applies to every message from these users, whatever it says.</p>
+        <fieldset class="style">
+          <legend>Show their messages as</legend>
+          <label><input type="radio" name="block-style" value="notice" /> “A message was blocked” (no name, avatar or text)</label>
+          <label><input type="radio" name="block-style" value="blur" /> Blurred, click to reveal (name and avatar visible)</label>
+        </fieldset>
+        <form class="add"><label class="sr" for="block-input">User IDs to block</label><input id="block-input" placeholder="User ID, e.g. 123456789012345678" autocomplete="off" /><button>Add</button></form>
+        <p class="error" role="alert"></p>
+        <ul class="ids" aria-label="Blocked user IDs"></ul>
+      </section>
+
+      <section class="list" data-list="hide" aria-labelledby="hide-title">
+        <h2 id="hide-title">Hide</h2>
+        <p class="hint">Messages scoring below the cutoff are replaced by “A message was blocked”, with no way to reveal them.</p>
+        <div class="cutoff"><label for="hide-cutoff">Cutoff</label><input type="range" id="hide-cutoff" min="-1" max="1" step="0.05" /><input type="number" id="hide-cutoff-number" min="-1" max="1" step="0.01" aria-label="Hide cutoff" /></div>
+        <form class="add"><label class="sr" for="hide-input">User IDs to hide</label><input id="hide-input" placeholder="User ID" autocomplete="off" /><button>Add</button></form>
+        <p class="error" role="alert"></p>
+        <ul class="ids" aria-label="Hidden user IDs"></ul>
+      </section>
+
+      <section class="list" data-list="shield" aria-labelledby="shield-title">
+        <h2 id="shield-title">Shield</h2>
+        <p class="hint">Messages scoring below the cutoff are blurred in place. Click one to read it.</p>
+        <div class="cutoff"><label for="shield-cutoff">Cutoff</label><input type="range" id="shield-cutoff" min="-1" max="1" step="0.05" /><input type="number" id="shield-cutoff-number" min="-1" max="1" step="0.01" aria-label="Shield cutoff" /></div>
+        <form class="add"><label class="sr" for="shield-input">User IDs to shield</label><input id="shield-input" placeholder="User ID" autocomplete="off" /><button>Add</button></form>
+        <p class="error" role="alert"></p>
+        <ul class="ids" aria-label="Shielded user IDs"></ul>
+      </section>
+
+      <section class="tester" aria-labelledby="tester-title">
+        <h2 id="tester-title">Try a message</h2>
+        <textarea id="tester-input" rows="2" placeholder="Type a message to see its score"></textarea>
+        <p id="tester-output" aria-live="polite"></p>
+      </section>
+    </main>
+    <p class="help">Find a user ID in Discord with Developer Mode on (Settings → Advanced), then right-click a name → Copy User ID.</p>
+  </body>
+</html>

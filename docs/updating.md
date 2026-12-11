@@ -142,6 +142,17 @@ Discord's Flux dispatcher by its class's methods, because Discord's i18n
 messages Proxy answers every property and wins upstream's duck-typed search.
 That failure is silent too: the activity reaches the tab and shows nowhere.
 
+[`users/jesse/discord-sentiment-shield/`](../users/jesse/discord-sentiment-shield)
+installs the unsigned [Discord Sentiment Shield](../pkgs/discord-sentiment-shield)
+extension through AutoConfig as a built-in add-on: it maps a `resource:` URL to the
+package's extension directory and calls `AddonManager.maybeInstallBuiltinAddon` on
+`final-ui-startup`, which skips the signature check only for that add-on. Bump the
+version in its `package.json` whenever its manifest changes, since Firefox reinstalls a
+built-in add-on only when the version does. After a Firefox update, check that
+about:addons lists it as enabled and that a discord.com tab blurs a message from a
+Shield user; a renamed or removed `maybeInstallBuiltinAddon` fails silently, leaving the
+add-on missing.
+
 ### sops-nix
 
 `sops-nix` follows its default branch with the release's nixpkgs, and moves
