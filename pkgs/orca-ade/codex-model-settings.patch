@@ -1,0 +1,99 @@
+diff --git a/src/main/codex/structured/threads/codex-structured-thread-open.ts b/src/main/codex/structured/threads/codex-structured-thread-open.ts
+index bb3db8a9..f244f52b 100644
+--- a/src/main/codex/structured/threads/codex-structured-thread-open.ts
++++ b/src/main/codex/structured/threads/codex-structured-thread-open.ts
+@@ -16,6 +16,7 @@ import {
+ } from '../../app-server/codex-thread-closings'
+ import type { CodexStructuredPermissionPolicy } from '../../../../shared/agent-launch/permissions/codex-permission-policy'
+ import { readCodexThreadId } from '../../app-server/codex-structured-thread-facts'
++import { nixCodexModelSettings } from '../../../../shared/nix-codex-model-settings'
+ import {
+   readCodexSandboxPolicy,
+   type CodexSandboxPolicy
+@@ -109,7 +110,14 @@ export async function openCodexThread(
+   signal?: AbortSignal
+ ): Promise<CodexOpenedThread> {
+   const resumeThreadId = launch.resumeThreadId
+-  const config = { ...launch.threadConfig, ...shellEnvironmentSetConfig(launch.commandEnv) }
++  // Codex has no per-model settings, so a thread opened on a model that has its own gets them
++  // as defaults under the launch's thread config.
++  const modelSettings = launch.model ? nixCodexModelSettings[launch.model] : undefined
++  const config = {
++    ...modelSettings,
++    ...launch.threadConfig,
++    ...shellEnvironmentSetConfig(launch.commandEnv)
++  }
+   const threadSettings = {
+     cwd: launch.cwd,
+     ...launch.permissionPolicy,
+diff --git a/src/main/codex/structured/threads/nix-codex-model-settings.test.ts b/src/main/codex/structured/threads/nix-codex-model-settings.test.ts
+new file mode 100644
+index 00000000..e04d6375
+--- /dev/null
++++ b/src/main/codex/structured/threads/nix-codex-model-settings.test.ts
+@@ -0,0 +1,65 @@
++import { expect, it, vi } from 'vitest'
++import { openCodexThread } from './codex-structured-thread-open'
++
++vi.mock('../../../../shared/nix-codex-model-settings', () => ({
++  nixCodexModelSettings: {
++    'gpt-6.3-astra': { model_context_window: 872000, model_auto_compact_token_limit: 400000 }
++  }
++}))
++
++function connection() {
++  const requests: { method: string; params: Record<string, unknown> }[] = []
++  return {
++    requests,
++    request: async (method: string, params: unknown) => {
++      requests.push({ method, params: params as Record<string, unknown> })
++      return { thread: { id: (params as { threadId?: string }).threadId ?? 'new-thread' } }
++    }
++  }
++}
++
++it('gives a thread started on a configured model its settings', async () => {
++  const server = connection()
++  await openCodexThread(server, { cwd: '/w', resumeThreadId: null, model: 'gpt-6.3-astra' }, 1000)
++  expect(server.requests[0]).toMatchObject({
++    method: 'thread/start',
++    params: {
++      model: 'gpt-6.3-astra',
++      config: { model_context_window: 872000, model_auto_compact_token_limit: 400000 }
++    }
++  })
++})
++
++it('gives a resumed thread on a configured model its settings', async () => {
++  const server = connection()
++  await openCodexThread(server, { cwd: '/w', resumeThreadId: 't1', model: 'gpt-6.3-astra' }, 1000)
++  expect(server.requests[0]).toMatchObject({
++    method: 'thread/resume',
++    params: { config: { model_context_window: 872000, model_auto_compact_token_limit: 400000 } }
++  })
++})
++
++it('lets the launch thread config override the model settings', async () => {
++  const server = connection()
++  await openCodexThread(
++    server,
++    {
++      cwd: '/w',
++      resumeThreadId: null,
++      model: 'gpt-6.3-astra',
++      threadConfig: { model_auto_compact_token_limit: 300000, 'mcp_servers.x.enabled': false }
++    },
++    1000
++  )
++  expect(server.requests[0]?.params.config).toEqual({
++    model_context_window: 872000,
++    model_auto_compact_token_limit: 300000,
++    'mcp_servers.x.enabled': false
++  })
++})
++
++it.each([{ model: 'gpt-6.2-sol' }, {}])('leaves other models on their defaults (%o)', async (model) => {
++  const server = connection()
++  await openCodexThread(server, { cwd: '/w', resumeThreadId: null, ...model }, 1000)
++  expect(server.requests[0]?.params).not.toHaveProperty('config')
++})

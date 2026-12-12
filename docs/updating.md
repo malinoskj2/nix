@@ -249,6 +249,23 @@ Treat a bump as a hardware change and test it on the device.
   which records the host bots' `codex` path. Check `codex --version` and that
   `codex debug models` lists the new models. Drop the override for nixpkgs'
   source build once `nixpkgs-unstable` catches up.
+
+  Codex has no per-model settings: `model_context_window` and
+  `model_auto_compact_token_limit` apply to whatever model a session runs, and
+  `model_catalog_json` replaces the account's whole model list. So
+  [`codex-model-config.nix`](../pkgs/agent-sandbox/codex-model-config.nix) lists
+  settings by model (GPT-6.3 Astra's 872k window, compacting at 400k), and they
+  reach a session on that model three ways: the host's and the sandbox's
+  `codex` wrappers ([`codex-model.sh`](../pkgs/agent-sandbox/codex-model.sh)) add
+  them as `-c` overrides when the launch's `-m`/`--model`/`-c model=`, or else
+  `config.toml`'s top-level `model`, names it, leaving `app-server` alone; and
+  Orca's Chat adds them to the thread config of a thread it opens on that model
+  (`codex-model-settings.patch`). A session that switches model with `/model`
+  or the Chat picker keeps the settings it started with. After a Codex update,
+  check in a trace log (`RUST_LOG=codex_core::session::turn=trace`, then
+  `logs_2.sqlite`'s `post sampling token usage` line) that an Astra turn shows
+  `auto_compact_scope_limit=Some(400000)` and a Sol turn its catalog default,
+  and drop all three once Codex can scope settings to a model.
 - **OpenCode.** The `unstable` overlay points `pkgs.opencode` at
   `nixpkgs-unstable`'s OpenCode 2, so the release's 1.x is never installed. To
   run a release unstable doesn't have yet, override its `version`, source hash
@@ -528,7 +545,7 @@ Treat a bump as a hardware change and test it on the device.
   project's sandbox, each with its own slot, both reopen with their history, and a Tohru
   chat runs on the host.
   Rebase
-  [`codex-model-list.patch`](../pkgs/orca-ade/codex-model-list.patch) last: a
+  [`codex-model-list.patch`](../pkgs/orca-ade/codex-model-list.patch) last but one: a
   terminal-backed native Codex chat only asks for models when Codex's catalog has a
   `listModels`, which upstream's lacks, so its picker shows only the release's seed. The patch
   adds a placeholder one: only its presence counts, and the listing itself is main's
@@ -538,6 +555,10 @@ Treat a bump as a hardware change and test it on the device.
   reasoning efforts it advertises, keeping only ids that are safe as a
   `-c model_reasoning_effort=` value. Refresh the seed's models from `codex debug models`
   when Codex moves; if upstream adds a Codex listing of its own, drop the patch.
+  Rebase [`codex-model-settings.patch`](../pkgs/orca-ade/codex-model-settings.patch)
+  last: `openCodexThread` puts `codexModelSettings` for the launch's model under the
+  thread config of `thread/start` and `thread/resume` (see Codex above). If upstream
+  opens Chat threads somewhere else, follow it.
   Rebase
   [`agent-resume-wrapper.patch`](../pkgs/orca-ade/agent-resume-wrapper.patch),
   which runs the Claude, Codex, Muse and Antigravity resumes Orca starts when
