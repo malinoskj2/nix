@@ -53,7 +53,7 @@ export NIX_LAND_PURITY_PROBE=set
 
 # nix-land's listing, as it runs it: pure, and blind to both probes.
 listing=$(nix eval --max-jobs 1 --json --pure-eval --no-update-lock-file \
-  --expr "($(<"$structure")) { flake = \"$flake\"; system = \"x86_64-linux\"; }")
+  --expr "($(<"$structure")"$'\n'") { flake = \"$flake\"; system = \"x86_64-linux\"; }")
 [[ $(jq -c .checks <<<"$listing") == '["host-home","nix-land"]' ]] || {
   echo "the pure listing saw outside the flake: $listing" >&2
   exit 1
@@ -77,7 +77,7 @@ git -C nix switch --quiet -c lazy
 write_flake '{ broken = throw "host evaluated"; }' '{ broken = throw "check evaluated"; }'
 git -C nix commit --quiet -am lazy
 lazy=$(nix eval --max-jobs 1 --json --pure-eval --no-update-lock-file \
-  --expr "($(<"$structure")) { flake = \"git+file://$root/nix?rev=$(git -C nix rev-parse HEAD)\"; system = \"x86_64-linux\"; }")
+  --expr "($(<"$structure")"$'\n'") { flake = \"git+file://$root/nix?rev=$(git -C nix rev-parse HEAD)\"; system = \"x86_64-linux\"; }")
 [[ $(jq -c '[.checks, .hosts]' <<<"$lazy") == '[["broken","host-home","nix-land"],["broken","home","pi"]]' ]] || {
   echo "the lazy listing failed: $lazy" >&2
   exit 1

@@ -89,13 +89,13 @@ esac
 STUB
 printf '#!/bin/sh\nexec bash %s/nix-stub.bash "$@"\n' "$root" >stubs/nix
 export NIX_LAND_TEST_ROOT=$root NIX_LAND_LINT=$root/lint.nix NIX_LAND_STRUCTURE=$root/structure.nix LINT_STATUS=0
-echo '{ flake, system }: "structure-marker"' >structure.nix
+echo '{ flake, system }: "structure-marker" # last line' >structure.nix
 export NIX_LAND_MEMINFO=$root/meminfo NIX_LAND_MEMORY_WAIT=0
 plenty_of_memory() { printf 'MemTotal:       67108864 kB\nMemAvailable:   %s kB\n' "${1:-33554432}" >meminfo; }
 plenty_of_memory
 default_structure() {
   cat >structure.json <<'JSON'
-{"problems":[],"checks":["host-home","nix-land","unit"],"packages":["a","b"],"devShells":["default"],"apps":["run"],"hosts":["home","pi"],"formatter":true}
+{"problems":[],"checks":["host-home","host-switch","host-switch-vm","nix-land","unit"],"packages":["a","b"],"devShells":["default"],"apps":["run"],"hosts":["home","pi"],"formatter":true}
 JSON
 }
 default_structure
@@ -390,13 +390,34 @@ eval --max-jobs 1 --raw --pure-eval --no-update-lock-file FLAKE#devShells.x86_64
 eval --max-jobs 1 --raw --pure-eval --no-update-lock-file FLAKE#apps.x86_64-linux.run
 eval --max-jobs 1 --raw --pure-eval --no-update-lock-file FLAKE#formatter.x86_64-linux.drvPath
 eval --max-jobs 1 --raw --pure-eval --no-update-lock-file FLAKE#nixosConfigurations.pi
+build --max-jobs 1 --no-link --print-build-logs --pure-eval --no-update-lock-file FLAKE#checks.x86_64-linux.host-switch
+build --max-jobs 1 --no-link --print-build-logs --pure-eval --no-update-lock-file FLAKE#checks.x86_64-linux.host-switch-vm
 build --max-jobs 1 --no-link --print-build-logs --pure-eval --no-update-lock-file FLAKE#checks.x86_64-linux.nix-land
 build --max-jobs 1 --no-link --print-build-logs --pure-eval --no-update-lock-file FLAKE#checks.x86_64-linux.unit
 build --max-jobs 1 --no-link --print-build-logs --pure-eval --no-update-lock-file FLAKE#checks.x86_64-linux.host-home
 EOF
-# The listing is the packaged expression's text applied to the pinned flake, not a file Nix reads.
-grep -qxF "eval --max-jobs 1 --json --pure-eval --no-update-lock-file --expr ({ flake, system }: \"structure-marker\") { flake = \"git+file://$wt_root?rev=$merged\"; system = \"x86_64-linux\"; }" \
+# The listing is the packaged expression's text applied to the pinned flake, not a file Nix reads,
+# with a newline before the arguments, so a comment on the expression's last line can't swallow them.
+grep -qxF "eval --max-jobs 1 --json --pure-eval --no-update-lock-file --expr ({ flake, system }: \"structure-marker\" # last line\\n) { flake = \"git+file://$wt_root?rev=$merged\"; system = \"x86_64-linux\"; }" \
   <(sed -E "s|git\\+file://$root/tmp/nix-land\\.[A-Za-z0-9]+\\?|git+file://$wt_root?|" nix-calls)
+
+# Host checks are host-NAME for the listed hosts and run last, in the hosts' order; a check that
+# only starts with host- is not one.
+setup
+echo '{"problems":[],"checks":["host-home","host-pi","host-switch","host-x","nix-land"],"packages":[],"devShells":[],"apps":[],"hosts":["pi","home"],"formatter":false}' >structure.json
+out=$(land --dry-run work --expect "$(work_sha)")
+[[ $out == CHECKED* ]] || {
+  echo "the dry run failed: $out" >&2
+  cat stderr >&2
+  exit 1
+}
+diff -u - check-runs <<'EOF'
+host-switch
+host-x
+nix-land
+host-pi
+host-home
+EOF
 
 setup
 mv structure.nix structure.nix.saved
@@ -446,7 +467,7 @@ grep -q 'evaluating nixosConfigurations.pi failed: error: Failed assertions' std
 setup
 echo x86_64-linux >host-system/pi
 structure_failure
-grep -q 'host pi builds for x86_64-linux, but checks.x86_64-linux.host-pi is missing' stderr
+grep -qF 'host pi builds for x86_64-linux, but checks.x86_64-linux.host-pi is missing: nixosHosts in flake.nix leaves pi out or declares another system for it; set pi = "x86_64-linux" there' stderr
 
 setup
 plenty_of_memory 8388608

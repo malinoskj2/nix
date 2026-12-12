@@ -23,7 +23,9 @@ the exported package list, and imports the single-concern modules in `flake/`:
   arguments and the configuration revision.
 - `checks.nix`: `host-<name>` for each host on the system `nixosHosts` in
   `flake.nix` declares for it (listing a system's checks never evaluates a
-  host, and the check fails if the host builds for another system), `devshell`,
+  host, and the check fails if the host builds for another system; `host-checks.nix`
+  refuses a host missing from `nixosHosts` and a host check whose name another
+  check also takes), `devshell`,
   and the Unreal sandbox test on x86_64. Host closures build the packages they use.
   Evaluation fails if a package in `pkgs/` is missing from `flake.nix`'s `exportedPackages`.
 - `formatting.nix`: treefmt-nix.

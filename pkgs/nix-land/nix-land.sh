@@ -341,7 +341,7 @@ system=$(<"$step_out")
 listing=$(<"$NIX_LAND_STRUCTURE") || fail flake-check "cannot read $NIX_LAND_STRUCTURE"
 say "listing the flake's outputs for $system"
 step "listing the flake's outputs" eval --json --pure-eval --no-update-lock-file \
-  --expr "($listing) { flake = \"$flake\"; system = \"$system\"; }"
+  --expr "($listing"$'\n'") { flake = \"$flake\"; system = \"$system\"; }"
 structure=$(<"$step_out")
 printf '%s\n' "$structure" >>"$log"
 jq -e '([.problems, .checks, .packages, .devShells, .apps, .hosts] | all(type == "array" and all(type == "string")))
@@ -383,13 +383,27 @@ for host in "${hosts[@]}"; do
     --apply 'host: "${host.pkgs.stdenv.hostPlatform.system} ${host.config.system.build.toplevel.type}"'
   result=$(<"$step_out")
   [[ ${result#* } == derivation ]] || fail flake-check "nixosConfigurations.$host's toplevel is not a derivation"
-  [[ ${result%% *} != "$system" ]] || fail flake-check "host $host builds for $system, but checks.$system.host-$host is missing"
+  [[ ${result%% *} != "$system" ]] ||
+    fail flake-check "host $host builds for $system, but checks.$system.host-$host is missing: nixosHosts in flake.nix leaves $host out or declares another system for it; set $host = \"$system\" there"
 done
 
 # Hosts go last, so the small checks fail sooner. The first failure stops the landing and gives
 # the lock back instead of building everything else first.
-mapfile -t ordered < <(printf '%s\n' "${checks[@]}" | grep -v '^host-' || true)
-mapfile -t -O "${#ordered[@]}" ordered < <(printf '%s\n' "${checks[@]}" | grep '^host-' || true)
+# A host check is host-NAME for a host NAME, not any check whose name starts with host-, such as
+# host-switch-vm.
+declare -A host_check=()
+for host in "${hosts[@]}"; do
+  host_check["host-$host"]=1
+done
+ordered=()
+for name in "${checks[@]}"; do
+  [[ -n ${host_check[$name]-} ]] || ordered+=("$name")
+done
+for host in "${hosts[@]}"; do
+  if has_check "host-$host"; then
+    ordered+=("host-$host")
+  fi
+done
 check_log=$(mktemp "${TMPDIR:-/tmp}/nix-land-check.XXXXXX") || fail flake-check 'cannot create a temporary log'
 retried='' retried_check=''
 for name in "${ordered[@]}"; do
