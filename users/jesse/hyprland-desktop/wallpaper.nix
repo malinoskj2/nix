@@ -30,6 +30,14 @@ in
   };
 
   config = lib.mkMerge [
+    {
+      assertions = [
+        {
+          assertion = !(cfg.enable && config.wallpaper.still != null);
+          message = "wallpaper.still and wallpaper.launcher.enable both draw swaybg wallpapers, which would stack; set only one.";
+        }
+      ];
+    }
     (lib.mkIf cfg.enable {
       home.packages = [ randomize ];
 
@@ -41,6 +49,7 @@ in
           directory = "${./wallpapers}";
           inherit assignments;
           executable = lib.getExe pkgs.mpvpaper-vk;
+          still_executable = lib.getExe pkgs.swaybg;
           # mpvpaper-vk splits these on spaces. The owner passes --no-config, so the high-quality
           # profile mpv.conf used to supply is named here. wallpaper-autopause decides when they
           # play, so nothing plays unseen behind windows or the lock screen. mpv 0.42 left Vulkan
