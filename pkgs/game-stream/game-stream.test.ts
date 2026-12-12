@@ -850,6 +850,28 @@ process.exit(0);
     rmSync(slowStop);
   });
 
+  test("a page that authenticated before stop and waits out an idle teardown starts nothing after it", async () => {
+    writeFileSync(slowStop, "");
+    const starts = mediaStarts();
+    const first = await upgrade(`/input?token=${token}`, origin());
+    await waitFor(() => status().active === true);
+    const stops = lines("stops").length;
+    first.socket.destroy();
+    await waitFor(() => lines("stops").length > stops);
+    const waiting = await upgrade(`/input?token=${token}`, origin());
+    assert.equal(waiting.status, 101);
+    const closed = once(waiting.socket, "close");
+    assert.match(await control("POST", "/stop"), /"ok":true/);
+    await closed;
+    // Past the slow stop, so a pipeline brought up for the waiting page would have started by now.
+    await sleep(1200);
+    assert.equal(mediaStarts(), starts + 1);
+    assert.equal(status().active, false);
+    assert.equal(existsSync(join(dir, "state", "mediamtx.yml")), false);
+    token = readFileSync(join(dir, "state", "key"), "utf8").trim();
+    rmSync(slowStop);
+  });
+
   async function raw(request: string, reset = false): Promise<string> {
     const socket = net.connect(port, "127.0.0.1");
     await once(socket, "connect");

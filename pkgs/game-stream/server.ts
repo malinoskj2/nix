@@ -216,6 +216,7 @@ interface Viewer {
   whep: string | null;
   remux: ChildProcess | null;
   closed: boolean;
+  streamKey: string;
 }
 
 interface Pipeline {
@@ -266,6 +267,7 @@ export function serve(config: ServeConfig, platform: Platform): Promise<void> {
 
   let pipeline: Pipeline | null = null;
   let activating: Promise<Pipeline> | null = null;
+  let activatingKey: string | null = null;
   let deactivating: Promise<void> | null = null;
   let encoder: EncoderRun | null = null;
   let encoderChange: Promise<void> = Promise.resolve();
@@ -321,11 +323,19 @@ export function serve(config: ServeConfig, platform: Platform): Promise<void> {
     }
   }
 
-  async function activate(): Promise<Pipeline> {
+  // `key` is the one the page authenticated with: once stop turns it, that page starts nothing.
+  async function activate(key: string): Promise<Pipeline> {
+    const stopped = () => new Error("the stream was stopped");
+    if (key !== token) throw stopped();
     if (pipeline) return pipeline;
+    // One started for an older key fails once it has waited out the teardown; this page then starts its own.
+    while (activating && activatingKey !== key) await activating.catch(() => {});
+    if (pipeline) return pipeline;
+    activatingKey = key;
     activating ??= (async () => {
       // A page that arrives while the last pipeline is going down waits for it, so the two never share state.
       while (deactivating) await deactivating;
+      if (key !== token) throw stopped();
       const prefs = readPrefs(p.prefs);
       let outputs = await platform.outputs();
       if (!outputs.length) {
@@ -656,7 +666,7 @@ export function serve(config: ServeConfig, platform: Platform): Promise<void> {
     }
   }
 
-  async function attachInput(req: http.IncomingMessage, socket: Duplex, head: Buffer) {
+  async function attachInput(req: http.IncomingMessage, socket: Duplex, head: Buffer, streamKey: string) {
     const previous = controller;
     let current: Pipeline | null = null;
     const self = acceptTextSocket(req, socket, head, {
@@ -690,7 +700,7 @@ export function serve(config: ServeConfig, platform: Platform): Promise<void> {
     touch();
     writeStatus();
     try {
-      current = await activate();
+      current = await activate(streamKey);
     } catch (err) {
       self.send(JSON.stringify({ type: "error", value: (err as Error).message }));
       self.close(1011, "could not start");
@@ -775,7 +785,7 @@ export function serve(config: ServeConfig, platform: Platform): Promise<void> {
       return;
     }
     if (v.closed) return;
-    const current = pipeline ?? (await activate());
+    const current = await activate(v.streamKey);
     if (v.closed) return;
     if (msg.type === "hello") {
       const codecs = Array.isArray(msg.codecs) ? msg.codecs.filter((c): c is Codec => c === "av1" || c === "h264") : [];
@@ -813,7 +823,7 @@ export function serve(config: ServeConfig, platform: Platform): Promise<void> {
     }
   }
 
-  async function attachMedia(req: http.IncomingMessage, socket: Duplex, head: Buffer) {
+  async function attachMedia(req: http.IncomingMessage, socket: Duplex, head: Buffer, streamKey: string) {
     if (viewers.size >= MAX_VIEWERS) {
       reject(socket, 503);
       return;
@@ -823,7 +833,7 @@ export function serve(config: ServeConfig, platform: Platform): Promise<void> {
       reject(socket, 400);
       return;
     }
-    const v: Viewer = { socket: null as unknown as TextSocket, codecs: null, whep: null, remux: null, closed: false };
+    const v: Viewer = { socket: null as unknown as TextSocket, codecs: null, whep: null, remux: null, closed: false, streamKey };
     const sock = acceptTextSocket(
       req,
       socket,
@@ -907,7 +917,7 @@ export function serve(config: ServeConfig, platform: Platform): Promise<void> {
       reject(socket, 404);
       return;
     }
-    attach(req, socket, head).catch((err: Error) => {
+    attach(req, socket, head, token).catch((err: Error) => {
       console.error(`[game-stream] ${url.pathname}: ${err.message}`);
       socket.destroy();
     });
