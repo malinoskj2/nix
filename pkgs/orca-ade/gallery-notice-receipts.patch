@@ -1,5 +1,5 @@
 diff --git a/src/main/runtime/orchestration/db/mutation-receipts/mutation-receipt-capacity.ts b/src/main/runtime/orchestration/db/mutation-receipts/mutation-receipt-capacity.ts
-index be5a3cb02..e9fd5c447 100644
+index be5a3cb02ad..e9fd5c447ef 100644
 --- a/src/main/runtime/orchestration/db/mutation-receipts/mutation-receipt-capacity.ts
 +++ b/src/main/runtime/orchestration/db/mutation-receipts/mutation-receipt-capacity.ts
 @@ -1,3 +1,4 @@
@@ -49,7 +49,7 @@ index be5a3cb02..e9fd5c447 100644
           LIMIT ?
         )`
 diff --git a/src/main/runtime/orchestration/db/mutation-receipts/mutation-receipt-store.ts b/src/main/runtime/orchestration/db/mutation-receipts/mutation-receipt-store.ts
-index dfbaadf89..afb99064f 100644
+index dfbaadf8936..afb99064f78 100644
 --- a/src/main/runtime/orchestration/db/mutation-receipts/mutation-receipt-store.ts
 +++ b/src/main/runtime/orchestration/db/mutation-receipts/mutation-receipt-store.ts
 @@ -1,7 +1,7 @@
@@ -72,7 +72,7 @@ index dfbaadf89..afb99064f 100644
      this.db
        .prepare(
 diff --git a/src/main/runtime/rpc/methods/orchestration/messaging/send-dispatch-target.ts b/src/main/runtime/rpc/methods/orchestration/messaging/send-dispatch-target.ts
-index b960afdeb..f897d609b 100644
+index b960afdebc0..f897d609bb8 100644
 --- a/src/main/runtime/rpc/methods/orchestration/messaging/send-dispatch-target.ts
 +++ b/src/main/runtime/rpc/methods/orchestration/messaging/send-dispatch-target.ts
 @@ -58,10 +58,13 @@ export function resolveDeliverableLocalDispatch(
@@ -92,7 +92,7 @@ index b960afdeb..f897d609b 100644
      ? { to: runBound.to, runId: runBound.runId, warning: runBound.warning }
      : { to: `dispatch:${dispatchId}` }
 diff --git a/src/main/runtime/rpc/methods/orchestration/messaging/send-methods.ts b/src/main/runtime/rpc/methods/orchestration/messaging/send-methods.ts
-index 0098ac5c9..5ce42f17e 100644
+index 0098ac5c9b4..5ce42f17e9c 100644
 --- a/src/main/runtime/rpc/methods/orchestration/messaging/send-methods.ts
 +++ b/src/main/runtime/rpc/methods/orchestration/messaging/send-methods.ts
 @@ -1,6 +1,8 @@
@@ -148,7 +148,7 @@ index 0098ac5c9..5ce42f17e 100644
          })
          if (addressedDispatchId && sender.orcaSessionId) {
 diff --git a/src/main/runtime/rpc/methods/orchestration/messaging/send-point-to-point.ts b/src/main/runtime/rpc/methods/orchestration/messaging/send-point-to-point.ts
-index f51e46349..72428fa99 100644
+index f51e46349a1..72428fa997a 100644
 --- a/src/main/runtime/rpc/methods/orchestration/messaging/send-point-to-point.ts
 +++ b/src/main/runtime/rpc/methods/orchestration/messaging/send-point-to-point.ts
 @@ -54,6 +54,7 @@ export function sendPointToPointMessage(args: {
@@ -184,7 +184,7 @@ index f51e46349..72428fa99 100644
        : commitMessage()
    if (params.interrupt) {
 diff --git a/src/main/runtime/rpc/methods/orchestration/runs/mutation-request-show.ts b/src/main/runtime/rpc/methods/orchestration/runs/mutation-request-show.ts
-index 2515c6209..902256724 100644
+index 2515c620941..90225672442 100644
 --- a/src/main/runtime/rpc/methods/orchestration/runs/mutation-request-show.ts
 +++ b/src/main/runtime/rpc/methods/orchestration/runs/mutation-request-show.ts
 @@ -5,6 +5,8 @@ import {
@@ -219,7 +219,7 @@ index 2515c6209..902256724 100644
          state: row.state,
          method: row.method,
 diff --git a/src/main/runtime/rpc/orchestration/mutations/orchestration-mutation-executor.ts b/src/main/runtime/rpc/orchestration/mutations/orchestration-mutation-executor.ts
-index 5a86adc73..b7a1d4c5c 100644
+index 5a86adc73ba..b7a1d4c5c71 100644
 --- a/src/main/runtime/rpc/orchestration/mutations/orchestration-mutation-executor.ts
 +++ b/src/main/runtime/rpc/orchestration/mutations/orchestration-mutation-executor.ts
 @@ -9,6 +9,7 @@ import {
@@ -278,7 +278,7 @@ index 5a86adc73..b7a1d4c5c 100644
          const recovery = getPendingWorkerStartRecovery(method, begun.row.receipt)
          throw new OrchestrationError(
 diff --git a/src/main/runtime/rpc/orchestration/mutations/orchestration-timeout-retry-receipt.test.ts b/src/main/runtime/rpc/orchestration/mutations/orchestration-timeout-retry-receipt.test.ts
-index db0ccdfb1..acc31d241 100644
+index db0ccdfb12f..acc31d241f9 100644
 --- a/src/main/runtime/rpc/orchestration/mutations/orchestration-timeout-retry-receipt.test.ts
 +++ b/src/main/runtime/rpc/orchestration/mutations/orchestration-timeout-retry-receipt.test.ts
 @@ -1,4 +1,7 @@
@@ -440,10 +440,10 @@ index db0ccdfb1..acc31d241 100644
      const { db, taskId, dispatchId, workerDone, dispatcher, workerMessages } = setupWorker()
  
 diff --git a/src/main/runtime/rpc/responses/rpc-response.ts b/src/main/runtime/rpc/responses/rpc-response.ts
-index 0ee192b42..21e63a705 100644
+index a2e333529f7..d2d073c6c68 100644
 --- a/src/main/runtime/rpc/responses/rpc-response.ts
 +++ b/src/main/runtime/rpc/responses/rpc-response.ts
-@@ -140,6 +140,9 @@ const STRUCTURED_RUNTIME_PASSTHROUGH_CODES: ReadonlySet<string> = new Set([
+@@ -142,6 +142,9 @@ const STRUCTURED_RUNTIME_PASSTHROUGH_CODES: ReadonlySet<string> = new Set([
    'worker_cannot_take_over_run',
    'request_mismatch',
    'mutation_ledger_full',
@@ -454,7 +454,7 @@ index 0ee192b42..21e63a705 100644
    RETRY_NOT_REPLAYABLE_CODE,
    'legacy_read_only',
 diff --git a/src/shared/orchestration/orchestration-mutation-request.ts b/src/shared/orchestration/orchestration-mutation-request.ts
-index 691ccdeb1..e05a982ec 100644
+index 691ccdeb123..e05a982ec02 100644
 --- a/src/shared/orchestration/orchestration-mutation-request.ts
 +++ b/src/shared/orchestration/orchestration-mutation-request.ts
 @@ -7,6 +7,7 @@ export type OrchestrationMutationRequestState = (typeof MUTATION_REQUEST_STATES)

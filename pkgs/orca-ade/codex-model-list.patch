@@ -1,5 +1,5 @@
 diff --git a/src/renderer/src/components/native-chat/session/options/catalog/native-chat-session-option-discovery.ts b/src/renderer/src/components/native-chat/session/options/catalog/native-chat-session-option-discovery.ts
-index e5b665cb..c6cba848 100644
+index e5b665cbe89..c6cba848678 100644
 --- a/src/renderer/src/components/native-chat/session/options/catalog/native-chat-session-option-discovery.ts
 +++ b/src/renderer/src/components/native-chat/session/options/catalog/native-chat-session-option-discovery.ts
 @@ -1,4 +1,5 @@
@@ -21,10 +21,10 @@ index e5b665cb..c6cba848 100644
  }
  
 diff --git a/src/shared/agent-session/options/agent-session-option-catalog.ts b/src/shared/agent-session/options/agent-session-option-catalog.ts
-index 5c94ce43..53af5699 100644
+index 47a0e5124a5..105cc4ce174 100644
 --- a/src/shared/agent-session/options/agent-session-option-catalog.ts
 +++ b/src/shared/agent-session/options/agent-session-option-catalog.ts
-@@ -71,7 +71,7 @@ export function mergeCatalogModels(
+@@ -72,7 +72,7 @@ export function mergeCatalogModels(
    return [...merged, ...discoveredById.values()]
  }
  
@@ -33,7 +33,7 @@ index 5c94ce43..53af5699 100644
  export function mergeDiscoveredAuthoritativeModels(
    seed: readonly CatalogModel[],
    discovered: readonly CatalogModel[]
-@@ -79,9 +79,10 @@ export function mergeDiscoveredAuthoritativeModels(
+@@ -80,9 +80,10 @@ export function mergeDiscoveredAuthoritativeModels(
    const inheritedOptions = (seed.find((model) => model.isDefault) ?? seed[0])?.options ?? []
    return discovered.map((disc) => {
      const seedMatch = seed.find((model) => model.id === disc.id)
@@ -47,7 +47,7 @@ index 5c94ce43..53af5699 100644
      return disc.isDefault ? { ...merged, isDefault: true } : merged
    })
 diff --git a/src/shared/agent-session/options/catalog-providers/agent-session-option-catalog-claude-codex.ts b/src/shared/agent-session/options/catalog-providers/agent-session-option-catalog-claude-codex.ts
-index 6dc05720..0c3a6f6b 100644
+index 6dc05720d7e..0c3a6f6b61c 100644
 --- a/src/shared/agent-session/options/catalog-providers/agent-session-option-catalog-claude-codex.ts
 +++ b/src/shared/agent-session/options/catalog-providers/agent-session-option-catalog-claude-codex.ts
 @@ -4,6 +4,7 @@ import type {
@@ -161,7 +161,7 @@ index 6dc05720..0c3a6f6b 100644
  }
 diff --git a/src/shared/agent-session/options/catalog-providers/agent-session-option-catalog-codex-models.ts b/src/shared/agent-session/options/catalog-providers/agent-session-option-catalog-codex-models.ts
 new file mode 100644
-index 00000000..a8cfc291
+index 00000000000..a8cfc29129a
 --- /dev/null
 +++ b/src/shared/agent-session/options/catalog-providers/agent-session-option-catalog-codex-models.ts
 @@ -0,0 +1,76 @@
@@ -243,7 +243,7 @@ index 00000000..a8cfc291
 +}
 diff --git a/src/shared/agent-session/options/catalog-providers/nix-codex-model-catalog.test.ts b/src/shared/agent-session/options/catalog-providers/nix-codex-model-catalog.test.ts
 new file mode 100644
-index 00000000..d2a18e01
+index 00000000000..d2a18e01919
 --- /dev/null
 +++ b/src/shared/agent-session/options/catalog-providers/nix-codex-model-catalog.test.ts
 @@ -0,0 +1,96 @@
@@ -344,7 +344,7 @@ index 00000000..d2a18e01
 +  })
 +})
 diff --git a/src/shared/native-chat/input/session-options/native-chat-discovered-catalog-models.ts b/src/shared/native-chat/input/session-options/native-chat-discovered-catalog-models.ts
-index 40d66d94..ca16101a 100644
+index 40d66d942af..ca16101ae5f 100644
 --- a/src/shared/native-chat/input/session-options/native-chat-discovered-catalog-models.ts
 +++ b/src/shared/native-chat/input/session-options/native-chat-discovered-catalog-models.ts
 @@ -1,4 +1,5 @@
@@ -368,7 +368,7 @@ index 40d66d94..ca16101a 100644
  }
  
 diff --git a/src/shared/native-chat/input/session-options/native-chat-session-option-values-without-model.test.ts b/src/shared/native-chat/input/session-options/native-chat-session-option-values-without-model.test.ts
-index cc68ba9c..9c7526ee 100644
+index cc68ba9c751..9c7526ee100 100644
 --- a/src/shared/native-chat/input/session-options/native-chat-session-option-values-without-model.test.ts
 +++ b/src/shared/native-chat/input/session-options/native-chat-session-option-values-without-model.test.ts
 @@ -48,11 +48,11 @@ function launched(

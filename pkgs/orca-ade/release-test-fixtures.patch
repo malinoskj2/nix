@@ -1,6 +1,6 @@
 diff --git a/src/cli/orchestration/orchestration-handler-test-context.ts b/src/cli/orchestration/orchestration-handler-test-context.ts
 new file mode 100644
-index 000000000..72b16bd66
+index 00000000000..72b16bd66ad
 --- /dev/null
 +++ b/src/cli/orchestration/orchestration-handler-test-context.ts
 @@ -0,0 +1,15 @@
@@ -21,7 +21,7 @@ index 000000000..72b16bd66
 +}
 diff --git a/src/main/codex/structured/journal/codex-turn-lifecycle-fake.ts b/src/main/codex/structured/journal/codex-turn-lifecycle-fake.ts
 new file mode 100644
-index 000000000..3d2632fe0
+index 00000000000..3d2632fe0d9
 --- /dev/null
 +++ b/src/main/codex/structured/journal/codex-turn-lifecycle-fake.ts
 @@ -0,0 +1,178 @@
@@ -205,10 +205,10 @@ index 000000000..3d2632fe0
 +}
 diff --git a/src/main/codex/structured/session-lifecycle/codex-structured-session-adapter-fixture.ts b/src/main/codex/structured/session-lifecycle/codex-structured-session-adapter-fixture.ts
 new file mode 100644
-index 000000000..f995d284a
+index 00000000000..cb7c3e9b050
 --- /dev/null
 +++ b/src/main/codex/structured/session-lifecycle/codex-structured-session-adapter-fixture.ts
-@@ -0,0 +1,238 @@
+@@ -0,0 +1,241 @@
 +import type {
 +  StructuredAgentSessionAcquireInput,
 +  StructuredAgentSessionOptionsReportedEvent
@@ -351,7 +351,10 @@ index 000000000..f995d284a
 +        return Promise.race([answer, exited])
 +      },
 +      notify: () => {},
-+      respond: (id, result) => connection.replies.push({ id, result }),
++      respond: (id, result) => {
++        connection.replies.push({ id, result })
++        return true
++      },
 +      respondWithError: (id, code, message) => connection.replies.push({ id, code, message }),
 +      // Match the real connection's synchronous exit report during close.
 +      close: async () => {
@@ -449,7 +452,7 @@ index 000000000..f995d284a
 +}
 diff --git a/src/main/codex/structured/turns/codex-structured-dispatch-test-support.ts b/src/main/codex/structured/turns/codex-structured-dispatch-test-support.ts
 new file mode 100644
-index 000000000..0ce5ae8c3
+index 00000000000..671525811f5
 --- /dev/null
 +++ b/src/main/codex/structured/turns/codex-structured-dispatch-test-support.ts
 @@ -0,0 +1,199 @@
@@ -523,7 +526,7 @@ index 000000000..0ce5ae8c3
 +        return result
 +      },
 +      notify: () => {},
-+      respond: () => {},
++      respond: () => true,
 +      respondWithError: () => {},
 +      close: async () => {
 +        connection.closed = true
@@ -654,7 +657,7 @@ index 000000000..0ce5ae8c3
 +}
 diff --git a/src/main/managed-server/install/orcad-remote-launch-file-modes.test.ts b/src/main/managed-server/install/orcad-remote-launch-file-modes.test.ts
 new file mode 100644
-index 000000000..65572fa58
+index 00000000000..65572fa583d
 --- /dev/null
 +++ b/src/main/managed-server/install/orcad-remote-launch-file-modes.test.ts
 @@ -0,0 +1,64 @@
@@ -724,7 +727,7 @@ index 000000000..65572fa58
 +})
 diff --git a/src/main/native-chat/agent-session-journal/journal-domain-lifecycle.test-fixture.ts b/src/main/native-chat/agent-session-journal/journal-domain-lifecycle.test-fixture.ts
 new file mode 100644
-index 000000000..8a9ec6629
+index 00000000000..8a9ec6629b3
 --- /dev/null
 +++ b/src/main/native-chat/agent-session-journal/journal-domain-lifecycle.test-fixture.ts
 @@ -0,0 +1,76 @@
@@ -806,7 +809,7 @@ index 000000000..8a9ec6629
 +}
 diff --git a/src/main/native-chat/agent-session-journal/journal-snapshot-read.test-fixture.ts b/src/main/native-chat/agent-session-journal/journal-snapshot-read.test-fixture.ts
 new file mode 100644
-index 000000000..d6e477bef
+index 00000000000..d6e477befd4
 --- /dev/null
 +++ b/src/main/native-chat/agent-session-journal/journal-snapshot-read.test-fixture.ts
 @@ -0,0 +1,37 @@
@@ -849,7 +852,7 @@ index 000000000..d6e477bef
 +}
 diff --git a/src/main/native-chat/agent-session-wire/host/testing/structured-agent-session-queued-rig-turn.test-fixture.ts b/src/main/native-chat/agent-session-wire/host/testing/structured-agent-session-queued-rig-turn.test-fixture.ts
 new file mode 100644
-index 000000000..07a3401f4
+index 00000000000..07a3401f43c
 --- /dev/null
 +++ b/src/main/native-chat/agent-session-wire/host/testing/structured-agent-session-queued-rig-turn.test-fixture.ts
 @@ -0,0 +1,47 @@
@@ -902,7 +905,7 @@ index 000000000..07a3401f4
 +}
 diff --git a/src/main/native-chat/agent-session-wire/structured-agent-session-host-status.test-fixture.ts b/src/main/native-chat/agent-session-wire/structured-agent-session-host-status.test-fixture.ts
 new file mode 100644
-index 000000000..d5decd0e3
+index 00000000000..d5decd0e3df
 --- /dev/null
 +++ b/src/main/native-chat/agent-session-wire/structured-agent-session-host-status.test-fixture.ts
 @@ -0,0 +1,44 @@
@@ -952,7 +955,7 @@ index 000000000..d5decd0e3
 +}
 diff --git a/src/main/runtime/agent-session/testing/scripted-codex-transport.test-fixture.ts b/src/main/runtime/agent-session/testing/scripted-codex-transport.test-fixture.ts
 new file mode 100644
-index 000000000..ea61e86c7
+index 00000000000..ea61e86c740
 --- /dev/null
 +++ b/src/main/runtime/agent-session/testing/scripted-codex-transport.test-fixture.ts
 @@ -0,0 +1,17 @@
@@ -975,7 +978,7 @@ index 000000000..ea61e86c7
 +}
 diff --git a/src/main/runtime/orchestration/terminal-authority/structured-sessions/structured-chat-coordinator-journal.test-fixture.ts b/src/main/runtime/orchestration/terminal-authority/structured-sessions/structured-chat-coordinator-journal.test-fixture.ts
 new file mode 100644
-index 000000000..555d3aa77
+index 00000000000..555d3aa7789
 --- /dev/null
 +++ b/src/main/runtime/orchestration/terminal-authority/structured-sessions/structured-chat-coordinator-journal.test-fixture.ts
 @@ -0,0 +1,20 @@
@@ -1000,7 +1003,7 @@ index 000000000..555d3aa77
 +}
 +export const queuedRows = (sessionId: string) => journalOf(sessionId).queuedMessages.list()
 diff --git a/src/main/runtime/orchestration/terminal-authority/structured-sessions/structured-chat-coordinator-mail-rig.test-fixture.ts b/src/main/runtime/orchestration/terminal-authority/structured-sessions/structured-chat-coordinator-mail-rig.test-fixture.ts
-index 3c90196ae..489490d82 100644
+index eb6c59da1b4..097a231056a 100644
 --- a/src/main/runtime/orchestration/terminal-authority/structured-sessions/structured-chat-coordinator-mail-rig.test-fixture.ts
 +++ b/src/main/runtime/orchestration/terminal-authority/structured-sessions/structured-chat-coordinator-mail-rig.test-fixture.ts
 @@ -276,6 +276,7 @@ beforeEach(async () => {
@@ -1013,7 +1016,7 @@ index 3c90196ae..489490d82 100644
      resolveLaunchArgs: () => [],
 diff --git a/src/main/runtime/orchestration/terminal-authority/structured-sessions/structured-chat-coordinator-observation-clock.test-fixture.ts b/src/main/runtime/orchestration/terminal-authority/structured-sessions/structured-chat-coordinator-observation-clock.test-fixture.ts
 new file mode 100644
-index 000000000..0300d523c
+index 00000000000..0300d523ccb
 --- /dev/null
 +++ b/src/main/runtime/orchestration/terminal-authority/structured-sessions/structured-chat-coordinator-observation-clock.test-fixture.ts
 @@ -0,0 +1,130 @@
@@ -1149,7 +1152,7 @@ index 000000000..0300d523c
 +}
 diff --git a/src/main/runtime/orchestration/terminal-authority/structured-sessions/structured-chat-worker-reuse.test.ts b/src/main/runtime/orchestration/terminal-authority/structured-sessions/structured-chat-worker-reuse.test.ts
 new file mode 100644
-index 000000000..6b6212a28
+index 00000000000..6b6212a2876
 --- /dev/null
 +++ b/src/main/runtime/orchestration/terminal-authority/structured-sessions/structured-chat-worker-reuse.test.ts
 @@ -0,0 +1,452 @@
@@ -1607,7 +1610,7 @@ index 000000000..6b6212a28
 +})
 diff --git a/src/main/runtime/orchestration/terminal-authority/structured-sessions/structured-chat-worker-start-unknown.test.ts b/src/main/runtime/orchestration/terminal-authority/structured-sessions/structured-chat-worker-start-unknown.test.ts
 new file mode 100644
-index 000000000..22242c8b3
+index 00000000000..22242c8b3b3
 --- /dev/null
 +++ b/src/main/runtime/orchestration/terminal-authority/structured-sessions/structured-chat-worker-start-unknown.test.ts
 @@ -0,0 +1,206 @@
@@ -1818,7 +1821,7 @@ index 000000000..22242c8b3
 +  }
 +)
 diff --git a/src/main/runtime/orchestration/terminal-authority/structured-sessions/structured-chat-worker-start.test.ts b/src/main/runtime/orchestration/terminal-authority/structured-sessions/structured-chat-worker-start.test.ts
-index e81f511d5..89010f036 100644
+index e81f511d579..89010f0367c 100644
 --- a/src/main/runtime/orchestration/terminal-authority/structured-sessions/structured-chat-worker-start.test.ts
 +++ b/src/main/runtime/orchestration/terminal-authority/structured-sessions/structured-chat-worker-start.test.ts
 @@ -22,6 +22,7 @@ import {
@@ -1868,10 +1871,10 @@ index e81f511d5..89010f036 100644
      const home = await openChat(COORDINATOR)
      const worker = await openChat(PEER_CHAT)
 diff --git a/src/main/runtime/rpc/methods/structured-sessions/structured-codex-session-rpc-test-harness.ts b/src/main/runtime/rpc/methods/structured-sessions/structured-codex-session-rpc-test-harness.ts
-index 3fa7b5200..27552ac7a 100644
+index e9c6a72860a..76f3209d91f 100644
 --- a/src/main/runtime/rpc/methods/structured-sessions/structured-codex-session-rpc-test-harness.ts
 +++ b/src/main/runtime/rpc/methods/structured-sessions/structured-codex-session-rpc-test-harness.ts
-@@ -222,6 +222,7 @@ export async function openStructuredCodexRpcHarness(
+@@ -225,6 +225,7 @@ export async function openStructuredCodexRpcHarness(
      stateDirectory: root,
      hostId: 'local',
      claimKeyId: 'key-1',
@@ -1879,7 +1882,7 @@ index 3fa7b5200..27552ac7a 100644
      resolveWorkspacePath: async (workspaceId) => `/repos/${workspaceId}`,
      resolveCodexCommand: () => ({ command: '/usr/local/bin/codex', prefixArgs: [] }),
      resolveLaunchArgs: () => [],
-@@ -237,6 +238,8 @@ export async function openStructuredCodexRpcHarness(
+@@ -240,6 +241,8 @@ export async function openStructuredCodexRpcHarness(
    })
    const runtime = {
      getRuntimeId: () => 'runtime-1',

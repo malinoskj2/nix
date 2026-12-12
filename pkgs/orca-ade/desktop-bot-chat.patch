@@ -1,41 +1,40 @@
 diff --git a/src/cli/agents/agent-conversations.ts b/src/cli/agents/agent-conversations.ts
-index a4aafac0d..7b2eedc14 100644
+index a306eee783e..361ed9f4679 100644
 --- a/src/cli/agents/agent-conversations.ts
 +++ b/src/cli/agents/agent-conversations.ts
 @@ -71,6 +71,7 @@ export const AGENT_CONVERSATION_HANDLERS: Record<string, CommandHandler> = {
      }
      const result = await callAgentMethod<AgentReadResult>(client, 'agent.read', {
-       id: resolveAgentId(getRequiredStringFlag(flags, 'id')),
+       id: normalizeAgentReference(getRequiredStringFlag(flags, 'id')),
 +      ...(flags.has('ids') ? { includeIds: true } : {}),
        ...(limit !== undefined ? { limit } : {})
      })
      printResult(result, json, formatAgentRead)
 diff --git a/src/cli/bots/bot-handler-groups.ts b/src/cli/bots/bot-handler-groups.ts
-index 4341795b7..b67fe9dd3 100644
+index c97eed22504..06e39318811 100644
 --- a/src/cli/bots/bot-handler-groups.ts
 +++ b/src/cli/bots/bot-handler-groups.ts
-@@ -3,7 +3,7 @@ import type { HandlerGroup } from '../dispatch/handler-group-manifest'
- export const BOT_HANDLER_GROUPS: HandlerGroup[] = [
-   {
-     name: 'bot',
--    keys: ['bot list', 'bot chats', 'bot chats open', 'bot new-chat', 'bot memory forget'],
-+    keys: ['bot list', 'bot chats', 'bot chats open', 'bot send', 'bot new-chat', 'bot memory forget'],
-     load: async () => (await import('./bot.js')).BOT_HANDLERS
-   },
-   {
+@@ -8,6 +8,7 @@ export const BOT_HANDLER_GROUPS: HandlerGroup[] = [
+       'bot chats',
+       'bot asks',
+       'bot chats open',
++      'bot send',
+       'bot new-chat',
+       'bot memory forget'
+     ],
 diff --git a/src/cli/bots/bot.ts b/src/cli/bots/bot.ts
-index dbddca771..895d76377 100644
+index 408d8c2fa7f..31f4c9fa86d 100644
 --- a/src/cli/bots/bot.ts
 +++ b/src/cli/bots/bot.ts
-@@ -15,6 +15,7 @@ import { RuntimeClientError } from '../runtime/connection/types'
- import { callerChat } from '../automations/automation-caller-chat'
- import { formatBotChats, type BotChatsResult } from './bot-chats-format'
+@@ -17,6 +17,7 @@ import { formatBotChats, type BotChatsResult } from './bot-chats-format'
+ import { formatBotAsks, type BotAsksResult } from './bot-asks-format'
+ import { readInjectedBotToken } from '../../shared/agent-session/lifecycle/launch/agent-session-caller-env'
  import { orcaCloudNeedsSignIn } from '../../shared/bots/host-orca-sign-in'
 +import { readMessageText } from '../slack/slack-action-args'
  
  export function formatBot(bot: Bot): string {
    return `${bot.name} (${bot.agent}${bot.paused ? ', paused' : ''})  id: ${bot.id}`
-@@ -83,6 +84,19 @@ export async function findBot(
+@@ -85,6 +86,19 @@ export async function findBot(
  }
  
  export const BOT_HANDLERS: Record<string, CommandHandler> = {
@@ -53,10 +52,10 @@ index dbddca771..895d76377 100644
 +    printResult(result, json, (value) => `Sent to ${value.sessionId}`)
 +  },
    'bot new-chat': async ({ flags, client, json }) => {
-     const selector = getOptionalStringFlag(flags, 'bot')
+     const selector = getPresentStringFlag(flags, 'bot')
      const botId = selector ? (await findBot(client, selector)).id : undefined
 diff --git a/src/cli/specs/agent-conversations.ts b/src/cli/specs/agent-conversations.ts
-index 20017c8c3..cf573e496 100644
+index 20017c8c386..cf573e49654 100644
 --- a/src/cli/specs/agent-conversations.ts
 +++ b/src/cli/specs/agent-conversations.ts
 @@ -32,12 +32,13 @@ export const AGENT_CONVERSATION_COMMAND_SPECS: CommandSpec[] = [
@@ -76,7 +75,7 @@ index 20017c8c3..cf573e496 100644
        'A terminal agent can be read while Orca knows where its transcript is: while it is open, or asleep in a workspace. On Windows, a sleeping agent that ran in WSL can be read once its tab is reopened.'
      ],
 diff --git a/src/cli/specs/bot.ts b/src/cli/specs/bot.ts
-index ea0f5cf27..54e6afb59 100644
+index 243a277e0a7..f771a85ca5b 100644
 --- a/src/cli/specs/bot.ts
 +++ b/src/cli/specs/bot.ts
 @@ -10,6 +10,13 @@ import { SLACK_MARKDOWN, SLACK_MENTION, TEXT_FILE } from './slack'
@@ -94,7 +93,7 @@ index ea0f5cf27..54e6afb59 100644
      path: ['bot', 'create'],
      summary:
 diff --git a/src/main/bots/bot-chat-delivery.ts b/src/main/bots/bot-chat-delivery.ts
-index c4c3f8536..da20efa72 100644
+index c4c3f8536cd..da20efa728e 100644
 --- a/src/main/bots/bot-chat-delivery.ts
 +++ b/src/main/bots/bot-chat-delivery.ts
 @@ -39,7 +39,8 @@ export const deliver = async (
@@ -117,10 +116,10 @@ index c4c3f8536..da20efa72 100644
    const outcome = await sendAgentTurn({
      kind: 'structured-session',
 diff --git a/src/main/bots/bot-chat-session.ts b/src/main/bots/bot-chat-session.ts
-index 2097734bd..35bcde380 100644
+index 49f2e6d5749..82082068070 100644
 --- a/src/main/bots/bot-chat-session.ts
 +++ b/src/main/bots/bot-chat-session.ts
-@@ -184,10 +184,11 @@ export function botChatSessions(deps: BotChatDependencies) {
+@@ -200,10 +200,11 @@ export function botChatSessions(deps: BotChatDependencies) {
      of: BotHomeOf,
      text: string,
      from?: BotChatSender,
@@ -134,7 +133,7 @@ index 2097734bd..35bcde380 100644
      )
  
    /** As `sendToChat`, into another of the bot's chats the caller already checked takes mail. */
-@@ -196,11 +197,12 @@ export function botChatSessions(deps: BotChatDependencies) {
+@@ -212,11 +213,12 @@ export function botChatSessions(deps: BotChatDependencies) {
      sessionId: string,
      text: string,
      run?: BotRunFields,
@@ -150,7 +149,7 @@ index 2097734bd..35bcde380 100644
    }
  
 diff --git a/src/main/bots/bot-structured-session-wiring.ts b/src/main/bots/bot-structured-session-wiring.ts
-index bfb663319..03a080ed4 100644
+index bfb66331939..03a080ed473 100644
 --- a/src/main/bots/bot-structured-session-wiring.ts
 +++ b/src/main/bots/bot-structured-session-wiring.ts
 @@ -4,6 +4,7 @@ import { BoundedMap } from '../../shared/collections/bounded-map'
@@ -192,7 +191,7 @@ index bfb663319..03a080ed4 100644
          deps.requestTurnEnded?.(sessionId, turnId, ended)
 diff --git a/src/main/bots/desktop-voice-continuations.test.ts b/src/main/bots/desktop-voice-continuations.test.ts
 new file mode 100644
-index 000000000..3997a6daf
+index 00000000000..3997a6daf51
 --- /dev/null
 +++ b/src/main/bots/desktop-voice-continuations.test.ts
 @@ -0,0 +1,71 @@
@@ -269,7 +268,7 @@ index 000000000..3997a6daf
 +})
 diff --git a/src/main/bots/desktop-voice-continuations.ts b/src/main/bots/desktop-voice-continuations.ts
 new file mode 100644
-index 000000000..71eea150d
+index 00000000000..71eea150d58
 --- /dev/null
 +++ b/src/main/bots/desktop-voice-continuations.ts
 @@ -0,0 +1,142 @@
@@ -417,7 +416,7 @@ index 000000000..71eea150d
 +}
 diff --git a/src/main/bots/nix-bot-chat-operation-id.test.ts b/src/main/bots/nix-bot-chat-operation-id.test.ts
 new file mode 100644
-index 000000000..4bb534fb9
+index 00000000000..4bb534fb955
 --- /dev/null
 +++ b/src/main/bots/nix-bot-chat-operation-id.test.ts
 @@ -0,0 +1,25 @@
@@ -447,10 +446,10 @@ index 000000000..4bb534fb9
 +  }
 +})
 diff --git a/src/main/native-chat/agent-session-wire/host/structured-agent-session-conversation-reads.ts b/src/main/native-chat/agent-session-wire/host/structured-agent-session-conversation-reads.ts
-index ec14d3cc2..e3eaf1943 100644
+index 950a4f0bdae..31f9021fa5e 100644
 --- a/src/main/native-chat/agent-session-wire/host/structured-agent-session-conversation-reads.ts
 +++ b/src/main/native-chat/agent-session-wire/host/structured-agent-session-conversation-reads.ts
-@@ -103,7 +103,7 @@ export function createStructuredAgentSessionConversationReads(context: () => Rea
+@@ -106,7 +106,7 @@ export function createStructuredAgentSessionConversationReads(context: () => Rea
      automationRun: async (sessionId: string, messageId: string, inputIds: readonly string[]) =>
        (await journalOf(sessionId)).reads.automationRun(messageId, inputIds),
      /** Opened at rest; pending prompts wait only while the conversation can answer them. */
@@ -459,7 +458,7 @@ index ec14d3cc2..e3eaf1943 100644
        const journal = await journalOf(sessionId)
        const { deps, sessions } = context()
        const work = await hostStructuredAgentSessionCurrentWork(
-@@ -113,7 +113,7 @@ export function createStructuredAgentSessionConversationReads(context: () => Rea
+@@ -116,7 +116,7 @@ export function createStructuredAgentSessionConversationReads(context: () => Rea
        const actionable = work ? new Set(work.actionablePromptIds()) : null
        const page = await readAgentJournalPage(
          journal,
@@ -469,19 +468,10 @@ index ec14d3cc2..e3eaf1943 100644
        )
        const record = deps.store.getRecord(sessionId)
 diff --git a/src/main/native-chat/agent-session-wire/observations/structured-agent-session-turn-completion-feed.ts b/src/main/native-chat/agent-session-wire/observations/structured-agent-session-turn-completion-feed.ts
-index 1a400bfde..3a1d45ca4 100644
+index 3c73bb67cac..5e7eb7bbb53 100644
 --- a/src/main/native-chat/agent-session-wire/observations/structured-agent-session-turn-completion-feed.ts
 +++ b/src/main/native-chat/agent-session-wire/observations/structured-agent-session-turn-completion-feed.ts
-@@ -32,6 +32,8 @@ export type StructuredAgentSessionTurnCompletionSubscriber = {
-   /** When set, only this session's completions, prompts and callbacks reach this subscriber. */
-   sessionId?: string
-   emit: (event: AgentSessionTurnCompletionEvent) => void
-+  /** Turn contexts react to the agent's own answer, even while other delegated work continues. */
-+  completionScope?: 'turn'
-   /** Older clients misread prompt arms, so delivery requires opt-in. */
-   includePrompts?: boolean
-   /** Also hears an end live work holds, when it ends, and not again when it is announced. */
-@@ -88,6 +90,7 @@ function settledMark(request: StructuredAgentSessionLatestRequest | null): Reque
+@@ -73,6 +73,7 @@ function settledMark(request: StructuredAgentSessionLatestRequest | null): Reque
  export class StructuredAgentSessionTurnCompletionFeed {
    private readonly subscribers = new TurnCompletionSubscriberRegistry()
    private readonly baselines = new Map<string, SessionBaseline>()
@@ -489,7 +479,7 @@ index 1a400bfde..3a1d45ca4 100644
    private readonly promptHoldGate = new PromptHoldGate()
  
    constructor(private readonly deps: StructuredAgentSessionTurnCompletionFeedDeps) {}
-@@ -115,7 +118,9 @@ export class StructuredAgentSessionTurnCompletionFeed {
+@@ -100,7 +101,9 @@ export class StructuredAgentSessionTurnCompletionFeed {
    /** A closed session: its reattachment baselines silently instead of announcing old work. */
    forget(sessionId: string): void {
      this.promptHoldGate.delete(this.baselines.get(sessionId)?.promptHolds)
@@ -499,7 +489,7 @@ index 1a400bfde..3a1d45ca4 100644
      this.subscribers.notifyClosed(sessionId)
    }
  
-@@ -126,6 +131,7 @@ export class StructuredAgentSessionTurnCompletionFeed {
+@@ -111,6 +114,7 @@ export class StructuredAgentSessionTurnCompletionFeed {
    clear(): void {
      this.promptHoldGate.stop()
      this.baselines.clear()
@@ -507,12 +497,12 @@ index 1a400bfde..3a1d45ca4 100644
    }
  
    /** When prompt and clean completion coincide, keep prompt identity; send completion only to legacy clients.
-@@ -162,17 +168,22 @@ export class StructuredAgentSessionTurnCompletionFeed {
-     session: CompletionFeedSession,
+@@ -151,17 +155,22 @@ export class StructuredAgentSessionTurnCompletionFeed {
      cursor: CompletionFeedCursor,
      state: StructuredAgentSessionStatusState,
--    options?: { historical?: boolean }
-+    options?: { historical?: boolean },
+     options?: { historical?: boolean },
+-    usageLimitCut: HostUsageLimitCut | null = null
++    usageLimitCut: HostUsageLimitCut | null = null,
 +    completionScope: 'work' | 'turn' = 'work'
    ): void {
 -    if (this.subscribers.hasObserved()) {
@@ -521,7 +511,7 @@ index 1a400bfde..3a1d45ca4 100644
 +      if (this.subscribers.hasObserved()) {
 +        this.subscribers.notifyObserved(sessionId, chatTurnRunning(state))
 +      }
-+      this.observeState(sessionId, session, cursor, state, options, 'turn')
++      this.observeState(sessionId, session, cursor, state, options, usageLimitCut, 'turn')
      }
 +    const baselines = completionScope === 'turn' ? this.turnBaselines : this.baselines
      const request = state.latestRequest
@@ -535,7 +525,7 @@ index 1a400bfde..3a1d45ca4 100644
      }
      if (!baseline || options?.historical) {
        this.promptHoldGate.delete(baseline?.promptHolds)
-@@ -184,13 +195,13 @@ export class StructuredAgentSessionTurnCompletionFeed {
+@@ -173,13 +182,13 @@ export class StructuredAgentSessionTurnCompletionFeed {
          asksOnlyQuestions,
          latestState: state,
          promptHolds: this.promptHoldGate.create({
@@ -551,13 +541,12 @@ index 1a400bfde..3a1d45ca4 100644
                ? structuredAgentSessionTurnHold(
                    latest,
                    latest.latestRequest,
-@@ -198,10 +209,11 @@ export class StructuredAgentSessionTurnCompletionFeed {
-                   () => this.deps.readAsyncQuestionsSkippedThrough?.(sessionId)
+@@ -188,10 +197,10 @@ export class StructuredAgentSessionTurnCompletionFeed {
                  )
                : null,
--          broadcastPromptAware: (event, heard) => this.broadcast(event, 'prompt-aware', heard)
-+          broadcastPromptAware: (event, heard) =>
-+            this.broadcast(event, 'prompt-aware', heard, completionScope)
+           broadcastPromptAware: (event, heard) =>
+-            this.subscribers.broadcast(event, 'prompt-aware', heard)
++            this.subscribers.broadcast(event, 'prompt-aware', completionScope, heard)
          })
        }
 -      this.baselines.set(sessionId, next)
@@ -565,34 +554,46 @@ index 1a400bfde..3a1d45ca4 100644
        return
      }
      if (baseline.epoch !== cursor.epoch || cursor.sequence < baseline.sequence) {
-@@ -221,14 +233,14 @@ export class StructuredAgentSessionTurnCompletionFeed {
+@@ -211,14 +220,26 @@ export class StructuredAgentSessionTurnCompletionFeed {
      baseline.prompts = prompts
      baseline.asksOnlyQuestions = asksOnlyQuestions
      baseline.latestState = state
--    const settled = this.settledCompletion(sessionId, session, state, baseline)
-+    const settled = this.settledCompletion(sessionId, session, state, baseline, completionScope)
+-    const settled = this.settledCompletion(sessionId, session, state, baseline, usageLimitCut)
++    const settled = this.settledCompletion(
++      sessionId,
++      session,
++      state,
++      baseline,
++      usageLimitCut,
++      completionScope
++    )
      if (settled) {
        const { completion, held, heard } = settled
        completion.journalCursor = cursor
        const restatesPrompt = completion.awaitingUser === true && completion.outcome === 'success'
        const audience = held ? 'held-aware' : restatesPrompt ? 'legacy' : 'all'
        // A held end goes only to those who hear held ends, and not to them again once announced.
--      this.broadcast({ type: 'completion', completion }, audience, held ?? heard)
-+      this.broadcast({ type: 'completion', completion }, audience, held ?? heard, completionScope)
+-      this.subscribers.broadcast({ type: 'completion', completion }, audience, held ?? heard)
++      this.subscribers.broadcast(
++        { type: 'completion', completion },
++        audience,
++        completionScope,
++        held ?? heard
++      )
        if (!held && !restatesPrompt) {
          baseline.promptHolds.clearOwed()
          baseline.promptHolds.prune(prompts)
-@@ -261,7 +273,8 @@ export class StructuredAgentSessionTurnCompletionFeed {
-     sessionId: string,
+@@ -252,7 +273,8 @@ export class StructuredAgentSessionTurnCompletionFeed {
      session: CompletionFeedSession,
      state: StructuredAgentSessionStatusState,
--    baseline: SessionBaseline
-+    baseline: SessionBaseline,
+     baseline: SessionBaseline,
+-    usageLimitCut: HostUsageLimitCut | null
++    usageLimitCut: HostUsageLimitCut | null,
 +    completionScope: 'work' | 'turn'
    ): {
      completion: AgentSessionTurnCompletion
      held?: Set<string>
-@@ -275,7 +288,7 @@ export class StructuredAgentSessionTurnCompletionFeed {
+@@ -267,7 +289,7 @@ export class StructuredAgentSessionTurnCompletionFeed {
        baseline.promptHolds.clearOwed()
        return null
      }
@@ -601,32 +602,33 @@ index 1a400bfde..3a1d45ca4 100644
        baseline.promptHolds.clearOwed()
        return null
      }
-@@ -287,7 +300,7 @@ export class StructuredAgentSessionTurnCompletionFeed {
-     }
-     // Live work defers this end. One running workers hold is news now to those who hear held ends:
-     // its words are sent with it. A continuing goal's is not, as its later turns finish the answer.
+@@ -280,7 +302,11 @@ export class StructuredAgentSessionTurnCompletionFeed {
+     const switchCut =
+       usageLimitCut ??
+       (sameMark(baseline.switchHeld ?? null, request) ? baseline.switchHeld!.cut : null)
 -    const hold = structuredAgentSessionTurnHold(
-+    const hold = completionScope === 'work' && structuredAgentSessionTurnHold(
++    // Live work defers this end. One running workers hold is news now to those who hear held ends:
++    // its words are sent with it. A continuing goal's is not, as its later turns finish the answer.
++    const hold =
++      completionScope === 'work' &&
++      structuredAgentSessionTurnHold(
        state,
        request,
        () => this.deps.readChildWork(sessionId),
-@@ -343,8 +356,9 @@ export class StructuredAgentSessionTurnCompletionFeed {
-   private broadcast(
-     event: AgentSessionAttentionEdge,
-     audience: TurnCompletionAudience,
--    heard?: Set<string>
-+    heard: Set<string> | undefined,
-+    completionScope: 'work' | 'turn'
-   ): void {
--    this.subscribers.broadcast(event, audience, heard)
-+    this.subscribers.broadcast(event, audience, completionScope, heard)
-   }
- }
 diff --git a/src/main/native-chat/agent-session-wire/observations/structured-agent-session-turn-completion-subscribers.ts b/src/main/native-chat/agent-session-wire/observations/structured-agent-session-turn-completion-subscribers.ts
-index 8792c15f3..b105780fb 100644
+index 7a84965a198..6320ba9901a 100644
 --- a/src/main/native-chat/agent-session-wire/observations/structured-agent-session-turn-completion-subscribers.ts
 +++ b/src/main/native-chat/agent-session-wire/observations/structured-agent-session-turn-completion-subscribers.ts
-@@ -116,6 +116,7 @@ export class TurnCompletionSubscriberRegistry {
+@@ -16,6 +16,8 @@ export type StructuredAgentSessionTurnCompletionSubscriber = {
+   /** When set, only this session's completions, prompts and callbacks reach this subscriber. */
+   sessionId?: string
+   emit: (event: AgentSessionTurnCompletionEvent) => void
++  /** Turn contexts react to the agent's own answer, even while other delegated work continues. */
++  completionScope?: 'turn'
+   /** Older clients misread prompt arms, so delivery requires opt-in. */
+   includePrompts?: boolean
+   /** Also hears an end live work holds, when it ends, and not again when it is announced. */
+@@ -136,6 +138,7 @@ export class TurnCompletionSubscriberRegistry {
    broadcast(
      event: AgentSessionAttentionEdge,
      audience: TurnCompletionAudience,
@@ -634,7 +636,7 @@ index 8792c15f3..b105780fb 100644
      heard?: Set<string>
    ): void {
      const recording = audience === 'held-aware'
-@@ -123,6 +124,7 @@ export class TurnCompletionSubscriberRegistry {
+@@ -143,6 +146,7 @@ export class TurnCompletionSubscriberRegistry {
        event.type === 'completion' ? event.completion.sessionId : event.prompt.sessionId
      const deliver = (subscriber: StructuredAgentSessionTurnCompletionSubscriber): void => {
        if (
@@ -644,7 +646,7 @@ index 8792c15f3..b105780fb 100644
        ) {
 diff --git a/src/main/native-chat/agent-session-wire/publication/history/agent-read-journal-page.test.ts b/src/main/native-chat/agent-session-wire/publication/history/agent-read-journal-page.test.ts
 new file mode 100644
-index 000000000..78adfb96d
+index 00000000000..78adfb96dbe
 --- /dev/null
 +++ b/src/main/native-chat/agent-session-wire/publication/history/agent-read-journal-page.test.ts
 @@ -0,0 +1,325 @@
@@ -974,7 +976,7 @@ index 000000000..78adfb96d
 +  }
 +)
 diff --git a/src/main/native-chat/agent-session-wire/publication/history/agent-read-journal-page.ts b/src/main/native-chat/agent-session-wire/publication/history/agent-read-journal-page.ts
-index 199d6ae14..b499aecb2 100644
+index 199d6ae14c6..b499aecb2bc 100644
 --- a/src/main/native-chat/agent-session-wire/publication/history/agent-read-journal-page.ts
 +++ b/src/main/native-chat/agent-session-wire/publication/history/agent-read-journal-page.ts
 @@ -25,7 +25,7 @@ export type AgentReadJournalPage = {
@@ -1034,10 +1036,10 @@ index 199d6ae14..b499aecb2 100644
      return shown
    }
 diff --git a/src/main/native-chat/agent-session-wire/structured-agent-session-turn-context.ts b/src/main/native-chat/agent-session-wire/structured-agent-session-turn-context.ts
-index 20ec45175..337b10420 100644
+index c9492a75c99..441898eb8f6 100644
 --- a/src/main/native-chat/agent-session-wire/structured-agent-session-turn-context.ts
 +++ b/src/main/native-chat/agent-session-wire/structured-agent-session-turn-context.ts
-@@ -49,6 +49,8 @@ export type StructuredAgentSessionTurnContext = {
+@@ -50,6 +50,8 @@ export type StructuredAgentSessionTurnContext = {
    mentions?: (sessionId: string, message: AgentJournalMessageItem) => Promise<string | null>
    /** A person's message started a turn, whether or not it carries the plan (attachments don't). */
    handedOver?: (sessionId: string, message: AgentJournalMessageItem) => void
@@ -1048,7 +1050,7 @@ index 20ec45175..337b10420 100644
      sessionId: string,
 diff --git a/src/main/native-chat/agent-session-wire/structured-agent-session-turn-scope.test.ts b/src/main/native-chat/agent-session-wire/structured-agent-session-turn-scope.test.ts
 new file mode 100644
-index 000000000..5f98b6cc6
+index 00000000000..5f98b6cc6be
 --- /dev/null
 +++ b/src/main/native-chat/agent-session-wire/structured-agent-session-turn-scope.test.ts
 @@ -0,0 +1,49 @@
@@ -1102,7 +1104,7 @@ index 000000000..5f98b6cc6
 +  })
 +})
 diff --git a/src/main/runtime/agent-conversations/agent-conversation-read.ts b/src/main/runtime/agent-conversations/agent-conversation-read.ts
-index 4df475fa3..b9c850a81 100644
+index 4df475fa3c7..b9c850a81ac 100644
 --- a/src/main/runtime/agent-conversations/agent-conversation-read.ts
 +++ b/src/main/runtime/agent-conversations/agent-conversation-read.ts
 @@ -29,7 +29,7 @@ import {
@@ -1142,10 +1144,10 @@ index 4df475fa3..b9c850a81 100644
      orcaSessionId,
      kind: 'chat',
 diff --git a/src/main/runtime/agent-session/installation/structured-agent-session-host-assembly.ts b/src/main/runtime/agent-session/installation/structured-agent-session-host-assembly.ts
-index 0b9cfcca5..4272a2cba 100644
+index 52b7dbe2b19..c10af40c079 100644
 --- a/src/main/runtime/agent-session/installation/structured-agent-session-host-assembly.ts
 +++ b/src/main/runtime/agent-session/installation/structured-agent-session-host-assembly.ts
-@@ -170,11 +170,15 @@ export async function installOnJournal(
+@@ -180,11 +180,15 @@ export async function installOnJournal(
        onState: delivery.reconcile
      })
    }
@@ -1165,7 +1167,7 @@ index 0b9cfcca5..4272a2cba 100644
          if (event.type === 'completion') {
            const { sessionId, turnId, outcome } = event.completion
 diff --git a/src/main/runtime/orca-runtime-bot-session-host.ts b/src/main/runtime/orca-runtime-bot-session-host.ts
-index 73288cd57..bbe5ee4e1 100644
+index 742e04b1d0e..743d865cb30 100644
 --- a/src/main/runtime/orca-runtime-bot-session-host.ts
 +++ b/src/main/runtime/orca-runtime-bot-session-host.ts
 @@ -1,3 +1,4 @@
@@ -1173,7 +1175,7 @@ index 73288cd57..bbe5ee4e1 100644
  import { botGroupSessionMembershipCurrent } from '../bots/bot-group-session-access'
  import type { OrcaRuntimeService } from './orca-runtime'
  import { sessionRepliesInSlack } from '../external-conversations/external-conversation-links'
-@@ -61,6 +62,7 @@ export abstract class OrcaRuntimeWithBotSessionHost extends OrcaRuntimeWithBots
+@@ -62,6 +63,7 @@ export abstract class OrcaRuntimeWithBotSessionHost extends OrcaRuntimeWithBots
          requestTurnEnded: (sessionId, turnId, ended) =>
            this.botSessions.turnEnded(sessionId, turnId, ended),
          turnReplied: (sessionId, turnId) => this.botSessions.turnReplied(sessionId, turnId),
@@ -1182,10 +1184,10 @@ index 73288cd57..bbe5ee4e1 100644
          unansweredQuestionNote: (...args) => this.botSessions.unansweredQuestionNote(...args),
          botChats: (bot, sessionId) => this.botSessions.chatsOf(bot, sessionId),
 diff --git a/src/main/runtime/rpc/methods/bots.ts b/src/main/runtime/rpc/methods/bots.ts
-index c68c97480..4da226521 100644
+index 29ecdcdf9e3..e3c8aa55da0 100644
 --- a/src/main/runtime/rpc/methods/bots.ts
 +++ b/src/main/runtime/rpc/methods/bots.ts
-@@ -4,6 +4,7 @@ import {
+@@ -6,6 +6,7 @@ import {
    BotAvatarRead,
    BotAvatarUpload,
    BotChatReset,
@@ -1193,7 +1195,7 @@ index c68c97480..4da226521 100644
    BotDelete,
    BotRoster,
    BotSessionStart,
-@@ -45,6 +46,9 @@ import { orcaSignInServer } from '../../../bots/orca-sign-in-server'
+@@ -49,6 +50,9 @@ import { orcaSignInServer } from '../../../bots/orca-sign-in-server'
  import { botShareScopeOf, emptyChatReusableBy } from '../../../bots/team-share/bot-share-chats'
  import { startBotShareSession } from '../../../bots/team-share/bot-share-session-start'
  import { botShareScopedView } from '../../../bots/team-share/bot-share-scoped-view'
@@ -1203,7 +1205,7 @@ index c68c97480..4da226521 100644
  
  /** New Home Chat: from Orca, a script, or the bot's own Home Chat, whatever started its turn. */
  async function newHomeChat(params: BotChatResetParams, context: RpcContext) {
-@@ -65,6 +69,44 @@ async function newHomeChat(params: BotChatResetParams, context: RpcContext) {
+@@ -69,6 +73,44 @@ async function newHomeChat(params: BotChatResetParams, context: RpcContext) {
  
  // Off, nothing creates a bot or opens its Chat; listing, editing and deleting stay.
  export const BOT_METHODS = [
@@ -1250,7 +1252,7 @@ index c68c97480..4da226521 100644
      permission: 'workspace',
 diff --git a/src/main/runtime/rpc/methods/nix-desktop-bot.test.ts b/src/main/runtime/rpc/methods/nix-desktop-bot.test.ts
 new file mode 100644
-index 000000000..ab92aa5c0
+index 00000000000..ab92aa5c090
 --- /dev/null
 +++ b/src/main/runtime/rpc/methods/nix-desktop-bot.test.ts
 @@ -0,0 +1,35 @@
@@ -1290,7 +1292,7 @@ index 000000000..ab92aa5c0
 +  expect(send).toHaveBeenCalledWith(bot.id, '[tohru-desktop:voice]\nHello', undefined, undefined, operationId)
 +})
 diff --git a/src/main/runtime/rpc/methods/orchestration/messaging/send-methods.ts b/src/main/runtime/rpc/methods/orchestration/messaging/send-methods.ts
-index bf1baa1e1..0098ac5c9 100644
+index bf1baa1e19a..0098ac5c9b4 100644
 --- a/src/main/runtime/rpc/methods/orchestration/messaging/send-methods.ts
 +++ b/src/main/runtime/rpc/methods/orchestration/messaging/send-methods.ts
 @@ -1,4 +1,5 @@
@@ -1312,7 +1314,7 @@ index bf1baa1e1..0098ac5c9 100644
        }
        return sendGroupMessage({
 diff --git a/src/main/runtime/rpc/methods/orchestration/worker/start/local-worker-start.ts b/src/main/runtime/rpc/methods/orchestration/worker/start/local-worker-start.ts
-index 6dff020fa..6bc5aa30a 100644
+index 462ea934d92..cb78f3a8958 100644
 --- a/src/main/runtime/rpc/methods/orchestration/worker/start/local-worker-start.ts
 +++ b/src/main/runtime/rpc/methods/orchestration/worker/start/local-worker-start.ts
 @@ -1,5 +1,6 @@
@@ -1322,7 +1324,7 @@ index 6dff020fa..6bc5aa30a 100644
  import { resolveLocalWorkerStartLaunch } from './launch/worker-opencode-model-preflight'
  import type { OrcaRuntimeService } from '../../../../../orca-runtime'
  import type { OrchestrationDb } from '../../../../../orchestration/db/orchestration-db'
-@@ -144,6 +145,7 @@ export async function startLocalWorker(args: {
+@@ -146,6 +147,7 @@ export async function startLocalWorker(args: {
      agent,
      launchReceipt: launch.receipt
    })
@@ -1331,7 +1333,7 @@ index 6dff020fa..6bc5aa30a 100644
    const task = started.task
    let terminalHandle = params.terminal
 diff --git a/src/shared/agent-conversations/agent-conversation-contracts.ts b/src/shared/agent-conversations/agent-conversation-contracts.ts
-index 87a6d159c..4e5b42abd 100644
+index 87a6d159c4a..4e5b42abd61 100644
 --- a/src/shared/agent-conversations/agent-conversation-contracts.ts
 +++ b/src/shared/agent-conversations/agent-conversation-contracts.ts
 @@ -39,7 +39,7 @@ export type AgentShowResult = {
@@ -1344,7 +1346,7 @@ index 87a6d159c..4e5b42abd 100644
  type AgentReadEntryBody =
    /** `tools`: the tool calls a transcript message made, folded into its one entry. */
 diff --git a/src/shared/rpc-contract/agent-conversation-params.ts b/src/shared/rpc-contract/agent-conversation-params.ts
-index f259091c1..91fdcd536 100644
+index f259091c1fd..91fdcd53674 100644
 --- a/src/shared/rpc-contract/agent-conversation-params.ts
 +++ b/src/shared/rpc-contract/agent-conversation-params.ts
 @@ -25,6 +25,7 @@ export const AgentShowParams = lazyZodSchema(() =>
@@ -1356,10 +1358,10 @@ index f259091c1..91fdcd536 100644
    })
  )
 diff --git a/src/shared/rpc-contract/bots-params.ts b/src/shared/rpc-contract/bots-params.ts
-index 00d5ddfd0..3d0266527 100644
+index 28aadcd52b0..6755c525083 100644
 --- a/src/shared/rpc-contract/bots-params.ts
 +++ b/src/shared/rpc-contract/bots-params.ts
-@@ -65,6 +65,13 @@ export const BotChatsSeen = lazyZodSchema(() =>
+@@ -66,6 +66,13 @@ export const BotChatsSeen = lazyZodSchema(() =>
  /** The bot's Chat: open it (created on first use), or reset it to a new conversation. */
  export const BotChat = lazyZodSchema(() => z.object({ botId: requiredString('Missing bot id') }))
  
@@ -1374,7 +1376,7 @@ index 00d5ddfd0..3d0266527 100644
  export const BotChatReset = lazyZodSchema(() =>
    z.object({
 diff --git a/src/shared/rpc-contract/rpc-params-catalog.generated.ts b/src/shared/rpc-contract/rpc-params-catalog.generated.ts
-index d3fbb4c67..05ea95e23 100644
+index 5695a4e0165..a5b1827852f 100644
 --- a/src/shared/rpc-contract/rpc-params-catalog.generated.ts
 +++ b/src/shared/rpc-contract/rpc-params-catalog.generated.ts
 @@ -1,6 +1,7 @@
@@ -1385,11 +1387,11 @@ index d3fbb4c67..05ea95e23 100644
  import { AntigravityChatAuthConfigSchema } from '../agent-accounts/antigravity/antigravity-chat-auth-config'
  import { HostAccountLaunchEnvParams } from '../agent-launch/startup/host-account-launch-env'
  import {
-@@ -1411,6 +1412,7 @@ export const RPC_PARAMS_BY_METHOD = {
+@@ -1450,6 +1451,7 @@ export const RPC_PARAMS_BY_METHOD = {
    'bots.avatar.upload': BotAvatarUpload,
    'bots.chat.open': BotChat,
    'bots.chat.reset': BotChatReset,
 +  'bots.chat.send': BotChatSend,
    'bots.chatTree': BotChatTreeRead,
    'bots.chats': BotChats,
-   'bots.chats.open': BotChatOpen,
+   'bots.chats.adoptContinuedHome': BotChatAdoptContinuedHome,

@@ -1,8 +1,8 @@
 diff --git a/config/main-blocking-helper-baseline.txt b/config/main-blocking-helper-baseline.txt
-index 2790580f11d..4588cb11b68 100644
+index bc12a7afa37..f08c6eac2bf 100644
 --- a/config/main-blocking-helper-baseline.txt
 +++ b/config/main-blocking-helper-baseline.txt
-@@ -1166,7 +1166,7 @@
+@@ -1144,7 +1144,7 @@
  1 src/main/runtime/orchestration/legacy-remote/federation-relay-enqueue.ts # its own transaction became savepoint-aware so a worker report and its record commit together; no new statements
  2 src/main/runtime/orchestration/legacy-remote/legacy-remote-db-methods.ts
  3 src/main/runtime/orchestration/legacy-remote/remote-dispatch-attachment-create.ts
@@ -12,7 +12,7 @@ index 2790580f11d..4588cb11b68 100644
  2 src/main/runtime/orchestration/workers/lifecycle/context-only-dispatch-release.ts
  1 src/main/runtime/orchestration/workers/turn-stops/worker-presence-report.ts # one savepoint per real worker presence change, around orchestration DB writes that were already synchronous, so the report and its record commit together
 diff --git a/src/main/bots/bot-request-view.ts b/src/main/bots/bot-request-view.ts
-index 4c25ceacf57..4cc57eb7af1 100644
+index 9e99f16d8f0..1317e36f17e 100644
 --- a/src/main/bots/bot-request-view.ts
 +++ b/src/main/bots/bot-request-view.ts
 @@ -313,6 +313,8 @@ export const BOT_REQUEST_DROP_REASONS = [
@@ -24,34 +24,34 @@ index 4c25ceacf57..4cc57eb7af1 100644
    | 'failed'
    | 'failed-continues'
    | (typeof BOT_REQUEST_DROP_REASONS)[number]
-@@ -337,17 +339,19 @@ export function botRequestUnansweredText(
+@@ -340,17 +342,19 @@ export function botRequestUnansweredText(
    const what =
      why === 'ended'
        ? `${bot} ended its turn without answering your ${record.purpose}`
 -      : why === 'failed'
 -        ? `${failedTurn} It ended without answering your ${record.purpose}`
 -        : why === 'new-chat'
--          ? `${bot} started a new Chat before it read your ${record.purpose}`
+-          ? `${bot} started a new Chat before it ${verb} your ${record.purpose}`
 -          : why === 'withdrawn'
--            ? `${bot}'s owner removed your ${record.purpose} before ${bot} read it`
+-            ? `${bot}'s owner removed your ${record.purpose} before ${bot} ${verb} it`
 -            : why === 'chat-deleted'
--              ? `${bot}'s chat was deleted before it read your ${record.purpose}`
+-              ? `${bot}'s chat was deleted before it ${verb} your ${record.purpose}`
 -              : why === 'unpaired'
 -                ? `${bot}'s owner unpaired its computer from this one before ${bot} answered your ${record.purpose}`
--                : `${bot} was ${why} before it read your ${record.purpose}`
+-                : `${bot} was ${why} before it ${verb} your ${record.purpose}`
 +      : why === 'ended-reminded'
 +        ? `${bot} ended its turn without answering your ${record.purpose}, again after Orca woke it once to answer`
 +        : why === 'failed'
 +          ? `${failedTurn} It ended without answering your ${record.purpose}`
 +          : why === 'new-chat'
-+            ? `${bot} started a new Chat before it read your ${record.purpose}`
++            ? `${bot} started a new Chat before it ${verb} your ${record.purpose}`
 +            : why === 'withdrawn'
-+              ? `${bot}'s owner removed your ${record.purpose} before ${bot} read it`
++              ? `${bot}'s owner removed your ${record.purpose} before ${bot} ${verb} it`
 +              : why === 'chat-deleted'
-+                ? `${bot}'s chat was deleted before it read your ${record.purpose}`
++                ? `${bot}'s chat was deleted before it ${verb} your ${record.purpose}`
 +                : why === 'unpaired'
 +                  ? `${bot}'s owner unpaired its computer from this one before ${bot} answered your ${record.purpose}`
-+                  : `${bot} was ${why} before it read your ${record.purpose}`
++                  : `${bot} was ${why} before it ${verb} your ${record.purpose}`
    return record.fromWorker
      ? `${what}, so do it yourself or tell ${record.fromBotName} that ${bot} couldn't take it.`
      : `${what}, so do it yourself or tell ${askersOf(record)} that ${bot} couldn't take it.`
@@ -677,10 +677,10 @@ index 00000000000..699f8493815
 +      : null
 +}
 diff --git a/src/main/runtime/orchestration/mailbox/questions/question-reconcile.ts b/src/main/runtime/orchestration/mailbox/questions/question-reconcile.ts
-index b9583d0d53f..5a9b0c78f36 100644
+index 3e614ec0791..826a07207e5 100644
 --- a/src/main/runtime/orchestration/mailbox/questions/question-reconcile.ts
 +++ b/src/main/runtime/orchestration/mailbox/questions/question-reconcile.ts
-@@ -8,6 +8,7 @@ import { runLifecycleWriteTransaction } from '../../db/lifecycle-write-transacti
+@@ -11,6 +11,7 @@ import { runLifecycleWriteTransaction } from '../../db/lifecycle-write-transacti
  import { ORCA_SESSION_ADDRESS_PREFIX } from '../../../../../shared/agent-session/identity/orca-session-address-prefix'
  import { mailTakerKey, sessionMailTaker } from '../../db/messages/mail-taker'
  import { currentRunCoordinatorOrcaSessionId } from '../../db/runs/run-coordinator-orca-session'
@@ -688,7 +688,7 @@ index b9583d0d53f..5a9b0c78f36 100644
  
  /** What a decision reads about a party (a taker key, or a linked worker's), read fresh by the caller. */
  export type QuestionPartyFacts = {
-@@ -207,23 +208,33 @@ export function reconcileQuestions(
+@@ -242,23 +243,33 @@ export function reconcileQuestions(
    db: OrchestrationDb,
    facts: QuestionPartyFacts,
    write: QuestionNoticeWriter,
@@ -773,7 +773,7 @@ index 833225ca58c..8588d97ce18 100644
    const readPaneRow = install.readPaneRow
    backgroundHolds = readPaneRow
 diff --git a/src/main/runtime/orchestration/mailbox/questions/question-reconciler.ts b/src/main/runtime/orchestration/mailbox/questions/question-reconciler.ts
-index 3335ee43152..5f37daf9c15 100644
+index 571e86aef6f..ebf2f9a9e0b 100644
 --- a/src/main/runtime/orchestration/mailbox/questions/question-reconciler.ts
 +++ b/src/main/runtime/orchestration/mailbox/questions/question-reconciler.ts
 @@ -20,6 +20,7 @@ import {
@@ -794,15 +794,19 @@ index 3335ee43152..5f37daf9c15 100644
  }
  
  export class QuestionReconciler {
-@@ -202,6 +206,7 @@ export class QuestionReconciler {
-     const parties = [taker, ...workers, ...passedOn]
-     // Wording first, so nothing is awaited between the facts and the write.
-     const write = await this.deps.notices(taker, questions)
-+    const nudge = (await this.deps.nudge?.(taker)) ?? undefined
+@@ -205,9 +209,11 @@ export class QuestionReconciler {
      const changes = new Set<string>()
      this.changing.add(changes)
+     let write: QuestionNoticeWriter
++    let nudge: QuestionNudger | undefined
      let facts: QuestionPartyFacts
-@@ -225,14 +230,19 @@ export class QuestionReconciler {
+     try {
+       write = await this.deps.notices(taker, questions)
++      nudge = (await this.deps.nudge?.(taker)) ?? undefined
+       facts = await readQuestionPartyFacts(this.db, this.deps.reads, parties)
+     } finally {
+       this.changing.delete(changes)
+@@ -227,14 +233,19 @@ export class QuestionReconciler {
      if (changedWhileRead('party')) {
        this.request(taker)
      } else if (!changedWhileRead('running')) {
@@ -824,7 +828,7 @@ index 3335ee43152..5f37daf9c15 100644
      let unverified = false
      reconcileQuestions(
        this.db,
-@@ -242,7 +252,8 @@ export class QuestionReconciler {
+@@ -244,7 +255,8 @@ export class QuestionReconciler {
          unverified ||= result === 'unverified'
          return result
        },
@@ -835,24 +839,25 @@ index 3335ee43152..5f37daf9c15 100644
      if (unverified) {
        this.unverified.add(taker)
 diff --git a/src/main/runtime/rpc/methods/orchestration/messaging/bot-question-notices.ts b/src/main/runtime/rpc/methods/orchestration/messaging/bot-question-notices.ts
-index 9012d7c702c..66eee895e74 100644
+index f0d8a3a2d1c..ecf58e388e7 100644
 --- a/src/main/runtime/rpc/methods/orchestration/messaging/bot-question-notices.ts
 +++ b/src/main/runtime/rpc/methods/orchestration/messaging/bot-question-notices.ts
-@@ -10,6 +10,7 @@ import {
+@@ -13,6 +13,7 @@ import {
    type BotRequestNoticeWhy
  } from '../../../../../bots/bot-request-view'
- import { ensureSenderRecords, tellSender } from './bot-request-sender-notice'
+ import { ensureSenderRecords, tellSender, tellSenderHeld } from './bot-request-sender-notice'
 +import { questionNudgeRead } from '../../../../orchestration/mailbox/questions/nix-question-nudge'
  
  type FailureWords = {
    requestId: string
-@@ -76,7 +77,8 @@ export async function botQuestionNotices(
-   const outcome = taker.startsWith('dropped:') ? 'dropped' : 'unanswered'
-   return ({ messageId }) => {
-     const message = db.getMessageById(messageId)
--    return !message || tellSender(runtime, db, message, outcome, why, reason)
-+    const worded = why === 'ended' && questionNudgeRead(db, messageId) ? 'ended-reminded' : why
-+    return !message || tellSender(runtime, db, message, outcome, worded, reason)
+@@ -94,7 +95,9 @@ export async function botQuestionNotices(
+     if (held) {
+       return held === 'unverified' ? 'unverified' : 'held'
+     }
+-    return tellSender(runtime, db, message, outcome, words.why, words.reason)
++    const worded =
++      words.why === 'ended' && questionNudgeRead(db, messageId) ? 'ended-reminded' : words.why
++    return tellSender(runtime, db, message, outcome, worded, words.reason)
        ? 'told'
        : 'unverified'
    }

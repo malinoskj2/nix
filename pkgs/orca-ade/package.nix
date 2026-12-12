@@ -180,25 +180,24 @@ let
     ln -s ${lib.getExe hostTool} $out/gh
     ln -s ${lib.getExe hostTool} $out/glab
   '';
-  sourceCommit = "e83ff258fc5826a63feb2948c9f6f9b7800d029a";
+  sourceCommit = "793dd75aa78902f328be633ec0dff17550b74cb3";
   arch = stdenv.hostPlatform.node.arch;
 in
 stdenv.mkDerivation (finalAttrs: {
   pname = "orca-ade";
-  version = "1.4.302";
+  version = "1.4.308";
 
   src = fetchFromGitHub {
     owner = "stablyai";
     repo = "orca";
     tag = "v${finalAttrs.version}";
-    hash = "sha256-KiiCJjRrMD+Q533aI49bd/JiGVjAkCZEEGW/5paTY4k=";
+    hash = "sha256-RMl47rp8n8X/un3et/+A+mhzLlwPWIktyzf7wqywOi0=";
   };
 
   patches = [
     ./catppuccin-security.patch
     ./glass-titlebar.patch
     ./claude-hooks.patch
-    ./open-video-externally.patch
     ./clipboard-shared-media.patch
     ./approved-plugins.patch
     ./sandbox-wrapper-deployment.patch
@@ -376,9 +375,8 @@ stdenv.mkDerivation (finalAttrs: {
     # Packaged Electron writes no compile cache in the build sandbox; startup skips a missing one.
     substituteInPlace config/electron-builder.config.cjs \
       --replace-fail "await generateNodeCompileCache({" "void ({"
-    # Only the desktop app is built: no paired browser client or mobile web bundle.
+    # The paired browser client isn't built; the phone's mobile web bundle is.
     substituteInPlace config/electron-builder.config.cjs \
-      --replace-fail "    assertMobileWebBundleBuilt(mobileWebBundleDir)" "" \
       --replace-fail "    assertPackagedWebClient(resourcesDir)" ""
     # Upstream builds the Wayland clipboard helper in Docker; buildPhase compiles it instead.
     python3 - <<'PYTHON'
@@ -401,7 +399,18 @@ stdenv.mkDerivation (finalAttrs: {
     inherit pnpm;
     inherit (finalAttrs) env;
     fetcherVersion = 4;
-    hash = "sha256-badW9d1IdLeugSKVg6sHHaFl7WCDjwaSNJduia5kr+o=";
+    hash = "sha256-2ZmFTUMgsQgYq48WtlzGC/gsxOyChhE4YjtUZuYSL/8=";
+  };
+
+  # The phone app draws a computer's pages from the bundle the computer serves, and refuses a
+  # computer that offers none. mobile/ is its own pnpm workspace with its own lockfile.
+  mobilePnpmDeps = fetchPnpmDeps {
+    pname = "${finalAttrs.pname}-mobile";
+    inherit (finalAttrs) version src env;
+    inherit pnpm;
+    sourceRoot = "${finalAttrs.src.name}/mobile";
+    fetcherVersion = 4;
+    hash = "sha256-nZ6E1Ss+q8gRsjWcBm+BcgDRsxpbM1behHuqwmyNdHI=";
   };
 
   cargoRoot = "native/orca-terminal-host";
@@ -516,6 +525,16 @@ stdenv.mkDerivation (finalAttrs: {
     node config/scripts/cli-build/verify-cli-bin.mjs --fix-executable --fix-package-json
     pnpm run build:electron-vite
     pnpm run verify:built-skills-cli
+
+    pnpmDeps=$mobilePnpmDeps pnpmRoot=mobile pnpmConfigHook
+    (
+      cd mobile
+      node scripts/build-terminal-webview-engine.mjs
+      node scripts/build-katex-page-style.mjs
+      node scripts/build-terminal-document-script.mjs
+      node scripts/build-compressed-locale-catalogs.mjs
+    )
+    pnpm run build:mobile-web
 
     mkdir -p native/wayland-clipboard/.build/${arch}
     $CC -O2 -Wall -Wextra native/wayland-clipboard/wayland-clipboard.c \
@@ -643,7 +662,7 @@ stdenv.mkDerivation (finalAttrs: {
       {
         src = fetchurl {
           url = "https://github.com/stablyai/orca/releases/download/v${finalAttrs.version}/orca-ide_${finalAttrs.version}_amd64.deb";
-          hash = "sha256-OZbwgC/dEQ8HA4cn3mQNd6u/+pGmdwwXQkRW8d2ILAM=";
+          hash = "sha256-RIDxM9sgz3I0yJIj6JfSBeaZ5mta2upw8gyF8Y4yjgo=";
         };
         nativeBuildInputs = [
           dpkg

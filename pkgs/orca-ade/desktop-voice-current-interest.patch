@@ -1,6 +1,6 @@
 diff --git a/src/cli/orchestration/agent-view.test.ts b/src/cli/orchestration/agent-view.test.ts
 new file mode 100644
-index 000000000..738c973ca
+index 00000000000..738c973cab5
 --- /dev/null
 +++ b/src/cli/orchestration/agent-view.test.ts
 @@ -0,0 +1,280 @@
@@ -285,7 +285,7 @@ index 000000000..738c973ca
 +  })
 +})
 diff --git a/src/cli/orchestration/workers/worker-start-agent-view.ts b/src/cli/orchestration/workers/worker-start-agent-view.ts
-index 2311918ea..feb31da6d 100644
+index 2311918eabd..feb31da6dc3 100644
 --- a/src/cli/orchestration/workers/worker-start-agent-view.ts
 +++ b/src/cli/orchestration/workers/worker-start-agent-view.ts
 @@ -130,7 +130,7 @@ export const WORKER_START_VIEW: OrchestrationAgentView<WorkerStartAgentReceipt,
@@ -298,7 +298,7 @@ index 2311918ea..feb31da6d 100644
          : isAwaitingAgent(value)
            ? {
 diff --git a/src/main/bots/bot-preamble.ts b/src/main/bots/bot-preamble.ts
-index df8cc1ea7..81af0df69 100644
+index fbe06a9f5a5..864317883b8 100644
 --- a/src/main/bots/bot-preamble.ts
 +++ b/src/main/bots/bot-preamble.ts
 @@ -29,7 +29,7 @@ const BOT_SCRATCH_FOLDER =
@@ -311,7 +311,7 @@ index df8cc1ea7..81af0df69 100644
    // A bot's home is on this computer, so its agent's shell is native Windows here.
    ...(process.platform === 'win32'
 diff --git a/src/main/bots/desktop-voice-continuations.ts b/src/main/bots/desktop-voice-continuations.ts
-index a8e59864d..2235f9012 100644
+index a8e59864d50..2235f9012fb 100644
 --- a/src/main/bots/desktop-voice-continuations.ts
 +++ b/src/main/bots/desktop-voice-continuations.ts
 @@ -201,15 +201,18 @@ function workerOf(
@@ -335,7 +335,7 @@ index a8e59864d..2235f9012 100644
    trace('dispatch_origin', {
      chat,
 diff --git a/src/main/native-chat/agent-session-wire/publication/history/agent-read-journal-page.test.ts b/src/main/native-chat/agent-session-wire/publication/history/agent-read-journal-page.test.ts
-index 84543fd98..c5164b2e4 100644
+index 84543fd98c4..c5164b2e42f 100644
 --- a/src/main/native-chat/agent-session-wire/publication/history/agent-read-journal-page.test.ts
 +++ b/src/main/native-chat/agent-session-wire/publication/history/agent-read-journal-page.test.ts
 @@ -190,6 +190,44 @@ it('keeps the accepted owner request through actual queued-card consumption and
@@ -384,7 +384,7 @@ index 84543fd98..c5164b2e4 100644
    const f = fixture()
    f.seedItem({
 diff --git a/src/main/native-chat/agent-session-wire/publication/history/agent-read-journal-page.ts b/src/main/native-chat/agent-session-wire/publication/history/agent-read-journal-page.ts
-index 54281fb68..493d52816 100644
+index 54281fb68ad..493d52816e7 100644
 --- a/src/main/native-chat/agent-session-wire/publication/history/agent-read-journal-page.ts
 +++ b/src/main/native-chat/agent-session-wire/publication/history/agent-read-journal-page.ts
 @@ -66,17 +66,17 @@ export async function readAgentJournalPage(
@@ -412,7 +412,7 @@ index 54281fb68..493d52816 100644
            readAgentJournalTurnOutcome(turn.body) === 'success' &&
 diff --git a/src/main/runtime/orchestration/terminal-authority/structured-sessions/structured-chat-coordinator-fake-codex-fixture.ts b/src/main/runtime/orchestration/terminal-authority/structured-sessions/structured-chat-coordinator-fake-codex-fixture.ts
 new file mode 100644
-index 000000000..51b6b004f
+index 00000000000..9e630a1827a
 --- /dev/null
 +++ b/src/main/runtime/orchestration/terminal-authority/structured-sessions/structured-chat-coordinator-fake-codex-fixture.ts
 @@ -0,0 +1,201 @@
@@ -543,7 +543,7 @@ index 000000000..51b6b004f
 +        return {}
 +      },
 +      notify: () => {},
-+      respond: () => {},
++      respond: () => true,
 +      respondWithError: () => {},
 +      close: async () => {
 +        connection.closed = true
@@ -618,7 +618,7 @@ index 000000000..51b6b004f
 +    : ''
 +}
 diff --git a/src/main/runtime/orchestration/terminal-authority/structured-sessions/structured-chat-coordinator-mail-rig.test-fixture.ts b/src/main/runtime/orchestration/terminal-authority/structured-sessions/structured-chat-coordinator-mail-rig.test-fixture.ts
-index abc8b638b..dfdc3abd1 100644
+index a9e48f9710e..33631f48ace 100644
 --- a/src/main/runtime/orchestration/terminal-authority/structured-sessions/structured-chat-coordinator-mail-rig.test-fixture.ts
 +++ b/src/main/runtime/orchestration/terminal-authority/structured-sessions/structured-chat-coordinator-mail-rig.test-fixture.ts
 @@ -95,8 +95,11 @@ export async function call(
@@ -654,7 +654,7 @@ index abc8b638b..dfdc3abd1 100644
  }
  
 diff --git a/src/main/runtime/orchestration/terminal-authority/structured-sessions/structured-chat-worker-start.test.ts b/src/main/runtime/orchestration/terminal-authority/structured-sessions/structured-chat-worker-start.test.ts
-index 1723138c1..9a81a0448 100644
+index 1723138c1bb..9a81a04484a 100644
 --- a/src/main/runtime/orchestration/terminal-authority/structured-sessions/structured-chat-worker-start.test.ts
 +++ b/src/main/runtime/orchestration/terminal-authority/structured-sessions/structured-chat-worker-start.test.ts
 @@ -3,7 +3,12 @@ import { join } from 'node:path'
@@ -914,7 +914,7 @@ index 1723138c1..9a81a0448 100644
          async () =>
            expect((await readFile(output, 'utf8')).includes('accepted that work')).toBe(true),
 diff --git a/src/main/runtime/rpc/methods/bots-voice.ts b/src/main/runtime/rpc/methods/bots-voice.ts
-index 714506392..948e12468 100644
+index 714506392d5..948e1246886 100644
 --- a/src/main/runtime/rpc/methods/bots-voice.ts
 +++ b/src/main/runtime/rpc/methods/bots-voice.ts
 @@ -1,6 +1,9 @@

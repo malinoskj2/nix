@@ -1,5 +1,5 @@
 diff --git a/src/main/acp/discovery/acp-at-rest-commands.ts b/src/main/acp/discovery/acp-at-rest-commands.ts
-index 18b4f88c7..cfcf388e8 100644
+index 18b4f88c79c..cfcf388e88f 100644
 --- a/src/main/acp/discovery/acp-at-rest-commands.ts
 +++ b/src/main/acp/discovery/acp-at-rest-commands.ts
 @@ -66,8 +66,10 @@ export class AcpAtRestCommandCatalog extends AtRestCommandCatalog {
@@ -15,7 +15,7 @@ index 18b4f88c7..cfcf388e8 100644
            record.location,
 diff --git a/src/main/acp/discovery/nix-sandboxed-at-rest-commands.test.ts b/src/main/acp/discovery/nix-sandboxed-at-rest-commands.test.ts
 new file mode 100644
-index 000000000..4c01ea005
+index 00000000000..4c01ea005d3
 --- /dev/null
 +++ b/src/main/acp/discovery/nix-sandboxed-at-rest-commands.test.ts
 @@ -0,0 +1,43 @@
@@ -63,7 +63,7 @@ index 000000000..4c01ea005
 +  }
 +)
 diff --git a/src/main/acp/launch/acp-launch-invocation.ts b/src/main/acp/launch/acp-launch-invocation.ts
-index 660f3981d..a58bf4154 100644
+index 660f3981da9..a58bf415473 100644
 --- a/src/main/acp/launch/acp-launch-invocation.ts
 +++ b/src/main/acp/launch/acp-launch-invocation.ts
 @@ -27,6 +27,9 @@ export type AcpLaunchInvocationDeps = {
@@ -77,18 +77,18 @@ index 660f3981d..a58bf4154 100644
    AcpStructuredLaunchPartDeps,
    'resolveCommand' | 'homePath' | 'inheritedEnv' | 'dataDirectory'
 diff --git a/src/main/acp/launch/acp-structured-launch-resolution.ts b/src/main/acp/launch/acp-structured-launch-resolution.ts
-index 3cd26d910..ba204ad4e 100644
+index 180dbd93434..03a5cb0279d 100644
 --- a/src/main/acp/launch/acp-structured-launch-resolution.ts
 +++ b/src/main/acp/launch/acp-structured-launch-resolution.ts
-@@ -44,6 +44,7 @@ import {
+@@ -43,6 +43,7 @@ import {
  } from './acp-visuals-instructions'
  import { withAcpToolFreeFolder } from '../session/acp-tool-free-run'
  export { acpProcessEnvironment } from './acp-launch-invocation'
 +import { nixSandboxedAcpSpec } from '../../native-chat/nix-sandboxed-acp-launch'
  
  export type AcpStructuredLaunch = StructuredAgentCommand &
-   AcpInstructionsLaunchFields &
-@@ -147,9 +148,12 @@ async function readAcpLaunchInvocation(
+   AcpVisualsLaunchFields &
+@@ -150,9 +151,12 @@ async function readAcpLaunchInvocation(
    )
    const commandSettings = deps.resolveCommandSettings?.()
    const auth = launchAntigravityChatAuth(baseSpec, commandSettings?.antigravityChatAuth)
@@ -102,7 +102,7 @@ index 3cd26d910..ba204ad4e 100644
    const scrubbed = spec.scrubEnvironment?.(env, deps.inheritedEnv ?? process.env, auth) ?? []
    const authEnv = auth ? await antigravityChatAuthEnvironment(auth, env) : undefined
    if (auth) {
-@@ -195,6 +199,7 @@ export function acpStructuredLaunchPart(
+@@ -198,6 +202,7 @@ export function acpStructuredLaunchPart(
        resolveCommandSettings: basis.commandSettings,
        refreshEnvironmentAfterMiss: basis.refreshAfterMissingProgram,
        resolveWorkingDirectory: basis.launchDirectory,
@@ -111,7 +111,7 @@ index 3cd26d910..ba204ad4e 100644
        ...(deps.homePath ? { homePath: deps.homePath } : {}),
        ...(deps.inheritedEnv ? { inheritedEnv: deps.inheritedEnv } : {}),
 diff --git a/src/main/native-chat/nix-bot-command-settings.ts b/src/main/native-chat/nix-bot-command-settings.ts
-index af315652f..4e95d20c3 100644
+index af315652f1c..4e95d20c3fd 100644
 --- a/src/main/native-chat/nix-bot-command-settings.ts
 +++ b/src/main/native-chat/nix-bot-command-settings.ts
 @@ -18,7 +18,7 @@ function nixBotHostCommand(
@@ -125,7 +125,7 @@ index af315652f..4e95d20c3 100644
      !isNativeLocalLocation(location)
 diff --git a/src/main/native-chat/nix-sandboxed-acp-launch.test.ts b/src/main/native-chat/nix-sandboxed-acp-launch.test.ts
 new file mode 100644
-index 000000000..f30e31155
+index 00000000000..f30e311555e
 --- /dev/null
 +++ b/src/main/native-chat/nix-sandboxed-acp-launch.test.ts
 @@ -0,0 +1,187 @@
@@ -318,7 +318,7 @@ index 000000000..f30e31155
 +})
 diff --git a/src/main/native-chat/nix-sandboxed-acp-launch.ts b/src/main/native-chat/nix-sandboxed-acp-launch.ts
 new file mode 100644
-index 000000000..db18a08d1
+index 00000000000..db18a08d1e0
 --- /dev/null
 +++ b/src/main/native-chat/nix-sandboxed-acp-launch.ts
 @@ -0,0 +1,84 @@
@@ -407,7 +407,7 @@ index 000000000..db18a08d1
 +  }
 +}
 diff --git a/src/main/runtime/agent-session/launch/nix-generated-host-bot-launch.test.ts b/src/main/runtime/agent-session/launch/nix-generated-host-bot-launch.test.ts
-index e054f01f6..17c1fef4b 100644
+index e054f01f64f..17c1fef4b12 100644
 --- a/src/main/runtime/agent-session/launch/nix-generated-host-bot-launch.test.ts
 +++ b/src/main/runtime/agent-session/launch/nix-generated-host-bot-launch.test.ts
 @@ -3,12 +3,18 @@ import { tmpdir } from 'node:os'
@@ -498,7 +498,7 @@ index e054f01f6..17c1fef4b 100644
 +)
 diff --git a/src/main/runtime/agent-session/naming/nix-sandboxed-chat-naming.test.ts b/src/main/runtime/agent-session/naming/nix-sandboxed-chat-naming.test.ts
 new file mode 100644
-index 000000000..203d7281b
+index 00000000000..203d7281b4a
 --- /dev/null
 +++ b/src/main/runtime/agent-session/naming/nix-sandboxed-chat-naming.test.ts
 @@ -0,0 +1,77 @@
@@ -580,7 +580,7 @@ index 000000000..203d7281b
 +  expect(generateText).not.toHaveBeenCalled()
 +})
 diff --git a/src/main/runtime/agent-session/naming/structured-chat-naming-runtime.ts b/src/main/runtime/agent-session/naming/structured-chat-naming-runtime.ts
-index 0983c3a4f..548214874 100644
+index 37deb540af8..af1964c9122 100644
 --- a/src/main/runtime/agent-session/naming/structured-chat-naming-runtime.ts
 +++ b/src/main/runtime/agent-session/naming/structured-chat-naming-runtime.ts
 @@ -77,6 +77,13 @@ export function structuredChatNamingDeps(

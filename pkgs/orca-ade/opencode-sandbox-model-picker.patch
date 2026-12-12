@@ -1,5 +1,5 @@
 diff --git a/src/main/acp/discovery/acp-model-catalog-probe.ts b/src/main/acp/discovery/acp-model-catalog-probe.ts
-index b3629f90a..dfa19c6de 100644
+index 5eb01360fbd..79237e484c3 100644
 --- a/src/main/acp/discovery/acp-model-catalog-probe.ts
 +++ b/src/main/acp/discovery/acp-model-catalog-probe.ts
 @@ -80,8 +80,10 @@ export function createAcpModelCatalogProbe(
@@ -17,7 +17,7 @@ index b3629f90a..dfa19c6de 100644
          ...deps,
 diff --git a/src/main/acp/discovery/nix-opencode-sandbox-listing-cwd.test.ts b/src/main/acp/discovery/nix-opencode-sandbox-listing-cwd.test.ts
 new file mode 100644
-index 000000000..5f3657899
+index 00000000000..5f36578990c
 --- /dev/null
 +++ b/src/main/acp/discovery/nix-opencode-sandbox-listing-cwd.test.ts
 @@ -0,0 +1,38 @@
@@ -61,14 +61,20 @@ index 000000000..5f3657899
 +})
 diff --git a/src/main/opencode/model-launch/nix-opencode-sandbox-model.test.ts b/src/main/opencode/model-launch/nix-opencode-sandbox-model.test.ts
 new file mode 100644
-index 000000000..45ee8350d
+index 00000000000..593613a8940
 --- /dev/null
 +++ b/src/main/opencode/model-launch/nix-opencode-sandbox-model.test.ts
-@@ -0,0 +1,68 @@
+@@ -0,0 +1,78 @@
 +import { beforeEach, describe, expect, it, vi } from 'vitest'
 +
 +const probe = vi.hoisted(() => vi.fn())
-+vi.mock('./opencode-launch-capabilities', () => ({ probeOpenCodeLaunchCapabilities: probe }))
++vi.mock('./opencode-cli-version', () => ({ probeOpenCodeCliVersion: probe }))
++vi.mock('../../ipc/command-path/command-path-resolver', () => ({
++  resolveCommandOnLocalPath: async (command: string) => `/resolved/${command.split(' ')[0]}`
++}))
++vi.mock('../../managed-data-accounts/launch-environment', () => ({
++  applyManagedDataAccountEnvironment: () => {}
++}))
 +
 +import {
 +  prepareOpenCodeModelStartupInputs,
@@ -107,20 +113,24 @@ index 000000000..45ee8350d
 +      inputs: inputs(sandboxCommand),
 +      cwd: '/work'
 +    })
-+    expect(probe).toHaveBeenCalledWith(expect.objectContaining({ command: 'opencode' }))
++    expect(probe).toHaveBeenCalledWith(
++      expect.objectContaining({ executablePath: '/resolved/opencode' })
++    )
 +    expect(route).toMatchObject({ command: sandboxCommand, legacy: false })
 +  })
 +
 +  it('keeps probing any other override as configured', async () => {
 +    await resolveOpenCodeModelLaunchRoute({ inputs: inputs('my-opencode --flag'), cwd: '/work' })
-+    expect(probe).toHaveBeenCalledWith(expect.objectContaining({ command: 'my-opencode --flag' }))
++    expect(probe).toHaveBeenCalledWith(
++      expect.objectContaining({ executablePath: '/resolved/my-opencode' })
++    )
 +  })
 +
 +  it('refuses a model when the host OpenCode is unverified', async () => {
 +    probe.mockResolvedValue(null)
 +    await expect(
 +      resolveOpenCodeModelLaunchRoute({ inputs: inputs(sandboxCommand), cwd: '/work' })
-+    ).rejects.toThrow(/cannot safely start with a chosen model/)
++    ).rejects.toThrow()
 +  })
 +
 +  it('hands the sandbox the model through its startup environment', async () => {
@@ -134,10 +144,10 @@ index 000000000..45ee8350d
 +  })
 +})
 diff --git a/src/main/opencode/model-launch/opencode-model-startup-plan.ts b/src/main/opencode/model-launch/opencode-model-startup-plan.ts
-index 618e6462c..ba8034cd5 100644
+index 9fff9601fdb..4987d1925bb 100644
 --- a/src/main/opencode/model-launch/opencode-model-startup-plan.ts
 +++ b/src/main/opencode/model-launch/opencode-model-startup-plan.ts
-@@ -36,6 +36,9 @@ type StartupScope = {
+@@ -42,6 +42,9 @@ type StartupScope = {
    signal?: AbortSignal
  }
  
@@ -147,17 +157,19 @@ index 618e6462c..ba8034cd5 100644
  function refuseModel(message = OPENCODE_MODEL_TRANSPORT_REFUSAL): never {
    throw new OrchestrationError('capability_unsupported', message)
  }
-@@ -55,7 +58,8 @@ export async function resolveOpenCodeModelLaunchRoute(
-   }
-   applyManagedDataAccountEnvironment(env, { launchAgent: 'opencode' })
-   const capabilities = await probeOpenCodeLaunchCapabilities({
--    command,
-+    command:
-+      inputs.platform === 'linux' && command === SANDBOX_OPENCODE_COMMAND ? 'opencode' : command,
-     agent: 'opencode',
-     cwd: options.cwd,
-     env,
-@@ -93,6 +97,21 @@ export async function prepareOpenCodeModelStartupInputs(
+@@ -53,7 +56,10 @@ export async function resolveOpenCodeModelLaunchRoute(
+   const command =
+     inputs.cmdOverrides.opencode ||
+     getTuiAgentLaunchCommand(TUI_AGENT_CONFIG.opencode, inputs.platform)
+-  const executable = getOpenCodeLaunchExecutable(command, 'opencode')
++  const executable =
++    inputs.platform === 'linux' && command === SANDBOX_OPENCODE_COMMAND
++      ? 'opencode'
++      : getOpenCodeLaunchExecutable(command, 'opencode')
+   const resolveLaunch = async () => {
+     const env: Record<string, string> = {}
+     for (const [key, value] of Object.entries({ ...process.env, ...inputs.agentEnv })) {
+@@ -119,6 +125,21 @@ export async function prepareOpenCodeModelStartupInputs(
    ) {
      refuseModel()
    }

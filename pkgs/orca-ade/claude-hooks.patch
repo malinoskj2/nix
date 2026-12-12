@@ -1,16 +1,16 @@
 diff --git a/src/main/claude/child-process/claude-agent-sdk-process-spawn.ts b/src/main/claude/child-process/claude-agent-sdk-process-spawn.ts
-index c1e02e429..80339e650 100644
+index e9431eea586..338900e0621 100644
 --- a/src/main/claude/child-process/claude-agent-sdk-process-spawn.ts
 +++ b/src/main/claude/child-process/claude-agent-sdk-process-spawn.ts
-@@ -28,6 +28,7 @@ import {
-   createClaudeChildTreeReaper,
+@@ -30,6 +30,7 @@ import {
    type ClaudeChildTreeReaper
  } from './claude-agent-sdk-exit-proof'
+ import { claudeAgentEndedCanUseTool } from '../claude-agent-ended-abort'
 +import { claudeSessionSettingsArgs } from '../session-settings'
  
  export type ClaudeCodeProcessSpawn = {
    /** SDK spawn hook; Orca retains process ownership. */
-@@ -97,7 +98,7 @@ export function createClaudeCodeProcessSpawn(
+@@ -101,7 +102,7 @@ export function createClaudeCodeProcessSpawn(
    let bound: Promise<void> = Promise.resolve()
    return {
      spawn: (options) => {
@@ -20,7 +20,7 @@ index c1e02e429..80339e650 100644
        const script = launch && /\.(?:js|mjs|ts|tsx|jsx)$/.test(launch.pathToClaudeCodeExecutable)
        args.splice(script ? 1 : 0, 0, ...(launch?.prefixArgs ?? []))
 diff --git a/src/main/claude/hook-service.ts b/src/main/claude/hook-service.ts
-index 18800767c..25b59cfdb 100644
+index 18800767c58..25b59cfdbfc 100644
 --- a/src/main/claude/hook-service.ts
 +++ b/src/main/claude/hook-service.ts
 @@ -20,6 +20,7 @@ import {
@@ -155,7 +155,7 @@ index 18800767c..25b59cfdb 100644
      const config = readHooksJson(configPath)
      if (!config) {
 diff --git a/src/main/claude/hooks/statusline-install.ts b/src/main/claude/hooks/statusline-install.ts
-index 890fd7198..d138f45a7 100644
+index 890fd7198c2..d138f45a70e 100644
 --- a/src/main/claude/hooks/statusline-install.ts
 +++ b/src/main/claude/hooks/statusline-install.ts
 @@ -1,9 +1,11 @@
@@ -194,7 +194,7 @@ index 890fd7198..d138f45a7 100644
    config: HooksConfig,
 diff --git a/src/main/claude/session-settings.ts b/src/main/claude/session-settings.ts
 new file mode 100644
-index 000000000..f830ee53f
+index 00000000000..f830ee53f19
 --- /dev/null
 +++ b/src/main/claude/session-settings.ts
 @@ -0,0 +1,52 @@
@@ -252,7 +252,7 @@ index 000000000..f830ee53f
 +}
 \ No newline at end of file
 diff --git a/src/main/ipc/pty/host-env/assembly.ts b/src/main/ipc/pty/host-env/assembly.ts
-index 0e5f5766a..08b8cfa89 100644
+index 0e5f5766acb..08b8cfa89af 100644
 --- a/src/main/ipc/pty/host-env/assembly.ts
 +++ b/src/main/ipc/pty/host-env/assembly.ts
 @@ -1,3 +1,5 @@

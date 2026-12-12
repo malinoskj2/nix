@@ -1,5 +1,5 @@
 diff --git a/src/main/bots/bot-preamble.ts b/src/main/bots/bot-preamble.ts
-index 1b253c2e9..df8cc1ea7 100644
+index 5f846139751..fbe06a9f5a5 100644
 --- a/src/main/bots/bot-preamble.ts
 +++ b/src/main/bots/bot-preamble.ts
 @@ -29,7 +29,7 @@ const BOT_SCRATCH_FOLDER =
@@ -12,7 +12,7 @@ index 1b253c2e9..df8cc1ea7 100644
    // A bot's home is on this computer, so its agent's shell is native Windows here.
    ...(process.platform === 'win32'
 diff --git a/src/main/runtime/orchestration/terminal-authority/structured-sessions/structured-chat-worker-start.test.ts b/src/main/runtime/orchestration/terminal-authority/structured-sessions/structured-chat-worker-start.test.ts
-index 7116a0789..1723138c1 100644
+index 7116a0789bc..1723138c1bb 100644
 --- a/src/main/runtime/orchestration/terminal-authority/structured-sessions/structured-chat-worker-start.test.ts
 +++ b/src/main/runtime/orchestration/terminal-authority/structured-sessions/structured-chat-worker-start.test.ts
 @@ -103,9 +103,11 @@ describe('worker-start --background durable admission', () => {

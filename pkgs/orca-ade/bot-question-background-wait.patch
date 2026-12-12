@@ -1,5 +1,5 @@
 diff --git a/src/main/runtime/construction/orca-runtime-agent-questions.ts b/src/main/runtime/construction/orca-runtime-agent-questions.ts
-index ad5b6bbbd..a923f6603 100644
+index ad5b6bbbd93..a923f6603be 100644
 --- a/src/main/runtime/construction/orca-runtime-agent-questions.ts
 +++ b/src/main/runtime/construction/orca-runtime-agent-questions.ts
 @@ -9,6 +9,7 @@ import {
@@ -34,7 +34,7 @@ index ad5b6bbbd..a923f6603 100644
  
 diff --git a/src/main/runtime/orchestration/mailbox/questions/nix-question-background-holds.test.ts b/src/main/runtime/orchestration/mailbox/questions/nix-question-background-holds.test.ts
 new file mode 100644
-index 000000000..b0b76675c
+index 00000000000..b0b76675c9e
 --- /dev/null
 +++ b/src/main/runtime/orchestration/mailbox/questions/nix-question-background-holds.test.ts
 @@ -0,0 +1,256 @@
@@ -296,7 +296,7 @@ index 000000000..b0b76675c
 +})
 diff --git a/src/main/runtime/orchestration/mailbox/questions/nix-question-background-holds.ts b/src/main/runtime/orchestration/mailbox/questions/nix-question-background-holds.ts
 new file mode 100644
-index 000000000..ef1b5759b
+index 00000000000..ef1b5759b6f
 --- /dev/null
 +++ b/src/main/runtime/orchestration/mailbox/questions/nix-question-background-holds.ts
 @@ -0,0 +1,126 @@
@@ -427,7 +427,7 @@ index 000000000..ef1b5759b
 +  }
 +}
 diff --git a/src/main/runtime/orchestration/mailbox/questions/question-party-facts.ts b/src/main/runtime/orchestration/mailbox/questions/question-party-facts.ts
-index 8097ba6be..114a18d90 100644
+index 8097ba6bef9..114a18d9063 100644
 --- a/src/main/runtime/orchestration/mailbox/questions/question-party-facts.ts
 +++ b/src/main/runtime/orchestration/mailbox/questions/question-party-facts.ts
 @@ -16,6 +16,8 @@ export type QuestionPartyReads = {
@@ -452,7 +452,7 @@ index 8097ba6be..114a18d90 100644
        const runs = ids.flatMap((id) =>
          isOrcaSessionId(id)
 diff --git a/src/main/runtime/orchestration/mailbox/questions/question-reconciler-install.ts b/src/main/runtime/orchestration/mailbox/questions/question-reconciler-install.ts
-index 3bb2028e2..833225ca5 100644
+index 3bb2028e2a2..833225ca58c 100644
 --- a/src/main/runtime/orchestration/mailbox/questions/question-reconciler-install.ts
 +++ b/src/main/runtime/orchestration/mailbox/questions/question-reconciler-install.ts
 @@ -12,6 +12,13 @@ import {
@@ -548,7 +548,7 @@ index 3bb2028e2..833225ca5 100644
        stopChats?.()
      }
 diff --git a/src/main/runtime/rpc/methods/bots-request-outcome.ts b/src/main/runtime/rpc/methods/bots-request-outcome.ts
-index 37696381f..8e23a6920 100644
+index c4184e87a95..ae4033fb8bb 100644
 --- a/src/main/runtime/rpc/methods/bots-request-outcome.ts
 +++ b/src/main/runtime/rpc/methods/bots-request-outcome.ts
 @@ -5,6 +5,7 @@ import { parseOrcaSessionAddress } from '../../../../shared/agent-session/identi
@@ -559,32 +559,32 @@ index 37696381f..8e23a6920 100644
  
  export const BOT_REQUEST_OUTCOME_METHOD = defineMethod({
    name: 'bots.request.outcome',
-@@ -29,14 +30,21 @@ export const BOT_REQUEST_OUTCOME_METHOD = defineMethod({
+@@ -34,6 +35,11 @@ export const BOT_REQUEST_OUTCOME_METHOD = defineMethod({
      const replies = db.getThreadMessagesFor(request.thread_id ?? request.id, request.from_handle)
      // The newest answer: an acceptance first, then the result, which the card shows once it lands.
      const answer = replies.findLast((reply) => isBotAnswerTo(reply.payload, messageId))
-+    const outcome = db.getBotRequestOutcome(messageId)
 +    const chatId = parseOrcaSessionAddress(request.to_handle)
 +    const backgroundWait =
 +      outcome === null && chatId
 +        ? context.runtime.questionBackgroundHolds?.wait(liveLineageSession(chatId))
 +        : null
      return {
--      outcome: db.getBotRequestOutcome(messageId),
-+      outcome,
+       outcome,
        answer: answer?.body ?? null,
-       // Only a bot's chat (from_bot_id set, see botRequestSender) folds the reply mail into the card; a
+@@ -41,8 +47,9 @@ export const BOT_REQUEST_OUTCOME_METHOD = defineMethod({
        // project chat keeps it as the rows its agent was woken by, so a late answer lands at the bottom.
        mailIds: botRequest.from_bot_id ? replies.map((reply) => reply.id) : [],
        // A request is mailed to the chat it runs in: the bot's Chat, a named one, or one made for it.
--      chatId: parseOrcaSessionAddress(request.to_handle)
+-      chatId: parseOrcaSessionAddress(request.to_handle),
+-      delivered: true
 +      chatId,
++      delivered: true,
 +      ...(backgroundWait ? { backgroundWait } : {})
      }
    }
  })
 diff --git a/src/renderer/src/components/native-chat/NativeChatBotRequestCard.tsx b/src/renderer/src/components/native-chat/NativeChatBotRequestCard.tsx
-index eae1e989f..9333b18e5 100644
+index eae1e989f3e..9333b18e5d9 100644
 --- a/src/renderer/src/components/native-chat/NativeChatBotRequestCard.tsx
 +++ b/src/renderer/src/components/native-chat/NativeChatBotRequestCard.tsx
 @@ -42,6 +42,41 @@ const PIECES: Record<keyof typeof COPY, (values?: BotCardCopyValues) => string>
@@ -667,7 +667,7 @@ index eae1e989f..9333b18e5 100644
            <>
 diff --git a/src/renderer/src/components/native-chat/nix-bot-request-card-reread.test.tsx b/src/renderer/src/components/native-chat/nix-bot-request-card-reread.test.tsx
 new file mode 100644
-index 000000000..15a20d6f3
+index 00000000000..15a20d6f317
 --- /dev/null
 +++ b/src/renderer/src/components/native-chat/nix-bot-request-card-reread.test.tsx
 @@ -0,0 +1,97 @@
@@ -769,13 +769,13 @@ index 000000000..15a20d6f3
 +  expect(host.calls).toBe(settledCalls)
 +})
 diff --git a/src/shared/bots/bot-request-card.ts b/src/shared/bots/bot-request-card.ts
-index 182cfc61d..8b0f7d702 100644
+index f6c7829465a..da8e5032268 100644
 --- a/src/shared/bots/bot-request-card.ts
 +++ b/src/shared/bots/bot-request-card.ts
-@@ -56,6 +56,9 @@ export type BotRequestCardReading = {
-   chatId?: string | null
-   /** An ask to a paired computer's agent: that agent's name as its answer gave it. */
+@@ -58,6 +58,9 @@ export type BotRequestCardReading = {
    botName?: string
+   /** Receiving host confirmed the request was admitted into its bot mailbox; absent from older hosts. */
+   delivered?: boolean
 +  /** Unsettled, and the asked chat's turn ended while its own background work runs: what that runs.
 +   *  `ending` once the work ended and the chat may still wake to answer. Absent from other hosts. */
 +  backgroundWait?: { since: number; commands: string[]; ending?: true }

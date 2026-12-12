@@ -1,8 +1,8 @@
 diff --git a/src/main/native-chat/agent-session-wire/observations/structured-agent-session-saved-status.ts b/src/main/native-chat/agent-session-wire/observations/structured-agent-session-saved-status.ts
-index f9d30d977..74a38fc0c 100644
+index 4d5f680528d..4ececd128ae 100644
 --- a/src/main/native-chat/agent-session-wire/observations/structured-agent-session-saved-status.ts
 +++ b/src/main/native-chat/agent-session-wire/observations/structured-agent-session-saved-status.ts
-@@ -55,6 +55,7 @@ export function savedStructuredAgentSessionStatus(
+@@ -59,6 +59,7 @@ export function savedStructuredAgentSessionStatus(
      ...(isAgentChatPermissionMode(record.permissionMode)
        ? { permissionMode: record.permissionMode }
        : {}),
@@ -11,7 +11,7 @@ index f9d30d977..74a38fc0c 100644
      ...structuredSummaryHostProgram(record),
      ...structuredSummaryConversationNaming(record, undefined),
 diff --git a/src/main/native-chat/agent-session-wire/observations/structured-agent-session-status-summary-equality.ts b/src/main/native-chat/agent-session-wire/observations/structured-agent-session-status-summary-equality.ts
-index 84d3f8708..1a5a24338 100644
+index 7d1f0adda36..ade91532d7a 100644
 --- a/src/main/native-chat/agent-session-wire/observations/structured-agent-session-status-summary-equality.ts
 +++ b/src/main/native-chat/agent-session-wire/observations/structured-agent-session-status-summary-equality.ts
 @@ -12,6 +12,7 @@ export function structuredStatusSummariesEqual(
@@ -23,10 +23,10 @@ index 84d3f8708..1a5a24338 100644
      a.usageLimitContinue?.resetsAt === b.usageLimitContinue?.resetsAt &&
      a.usageLimitContinue?.state === b.usageLimitContinue?.state &&
 diff --git a/src/main/native-chat/agent-session-wire/observations/structured-agent-session-status-summary.ts b/src/main/native-chat/agent-session-wire/observations/structured-agent-session-status-summary.ts
-index 53dde1268..45f6beb08 100644
+index ec66d841d5e..01fb16e0d03 100644
 --- a/src/main/native-chat/agent-session-wire/observations/structured-agent-session-status-summary.ts
 +++ b/src/main/native-chat/agent-session-wire/observations/structured-agent-session-status-summary.ts
-@@ -77,6 +77,7 @@ export function structuredAgentSessionStatusSummary({
+@@ -78,6 +78,7 @@ export function structuredAgentSessionStatusSummary({
    const launchDirectory = record ? agentSessionPinnedLaunchDirectory(record) : undefined
    return {
      sessionId,
@@ -36,7 +36,7 @@ index 53dde1268..45f6beb08 100644
      agent: session.params.provider,
 diff --git a/src/main/native-chat/nix-sandbox-launch-environment.test.ts b/src/main/native-chat/nix-sandbox-launch-environment.test.ts
 new file mode 100644
-index 000000000..b1eb52b43
+index 00000000000..b1eb52b43df
 --- /dev/null
 +++ b/src/main/native-chat/nix-sandbox-launch-environment.test.ts
 @@ -0,0 +1,22 @@
@@ -64,7 +64,7 @@ index 000000000..b1eb52b43
 +})
 diff --git a/src/main/native-chat/nix-sandbox-launch-environment.ts b/src/main/native-chat/nix-sandbox-launch-environment.ts
 new file mode 100644
-index 000000000..67b46ac2f
+index 00000000000..67b46ac2fbd
 --- /dev/null
 +++ b/src/main/native-chat/nix-sandbox-launch-environment.ts
 @@ -0,0 +1,18 @@
@@ -88,7 +88,7 @@ index 000000000..67b46ac2f
 +}
 diff --git a/src/main/runtime/agent-session/installation/nix-sandbox-launch-integration.test.ts b/src/main/runtime/agent-session/installation/nix-sandbox-launch-integration.test.ts
 new file mode 100644
-index 000000000..48009a902
+index 00000000000..48009a902c3
 --- /dev/null
 +++ b/src/main/runtime/agent-session/installation/nix-sandbox-launch-integration.test.ts
 @@ -0,0 +1,28 @@
@@ -121,7 +121,7 @@ index 000000000..48009a902
 +  })
 +})
 diff --git a/src/main/runtime/agent-session/installation/runtime-structured-agent-host.ts b/src/main/runtime/agent-session/installation/runtime-structured-agent-host.ts
-index 33ac343ca..91883ffd0 100644
+index cefd27dce8c..a6110d59d91 100644
 --- a/src/main/runtime/agent-session/installation/runtime-structured-agent-host.ts
 +++ b/src/main/runtime/agent-session/installation/runtime-structured-agent-host.ts
 @@ -7,6 +7,9 @@ import {
@@ -134,7 +134,7 @@ index 33ac343ca..91883ffd0 100644
  import { ensureStructuredAgentModelCatalogOwner } from '../model-catalog/structured-agent-model-catalog-wiring'
  import type { StructuredAgentModelCatalogDeps } from './structured-agent-runtime-registration-types'
  import { resolveStructuredCodexAccountKind } from '../environment/structured-agent-account-home'
-@@ -82,9 +85,14 @@ export abstract class RuntimeStructuredAgentHost extends OrcaRuntimeWithStartTui
+@@ -87,9 +90,14 @@ export abstract class RuntimeStructuredAgentHost extends OrcaRuntimeWithStartTui
    /** Apply the host-owning desktop's account overlay to configured agent environment. */
    protected structuredAgentLaunchEnv(
      agent: StructuredAgentId,
@@ -152,10 +152,10 @@ index 33ac343ca..91883ffd0 100644
  
    protected structuredAgentCatalogDependencies(): StructuredAgentModelCatalogDeps &
 diff --git a/src/main/runtime/agent-session/installation/structured-agent-session-host-assembly.ts b/src/main/runtime/agent-session/installation/structured-agent-session-host-assembly.ts
-index 8614e5a70..0b9cfcca5 100644
+index 57d471d27a4..52b7dbe2b19 100644
 --- a/src/main/runtime/agent-session/installation/structured-agent-session-host-assembly.ts
 +++ b/src/main/runtime/agent-session/installation/structured-agent-session-host-assembly.ts
-@@ -109,6 +109,7 @@ export async function installOnJournal(
+@@ -115,6 +115,7 @@ export async function installOnJournal(
      ...(deps.canSwitchAntigravityAccount
        ? { canSwitchAntigravityAccount: deps.canSwitchAntigravityAccount }
        : {}),
@@ -164,7 +164,7 @@ index 8614e5a70..0b9cfcca5 100644
      ...(deps.onRequestFailure ? { onRequestFailure: deps.onRequestFailure } : {}),
      ...(deps.onIdleProviderDeath ? { onIdleProviderDeath: deps.onIdleProviderDeath } : {}),
 diff --git a/src/main/runtime/agent-session/launch/structured-agent-launch-support.ts b/src/main/runtime/agent-session/launch/structured-agent-launch-support.ts
-index efe2cbf67..4b2d32b96 100644
+index 3a9fb55e320..5c2030f6ce8 100644
 --- a/src/main/runtime/agent-session/launch/structured-agent-launch-support.ts
 +++ b/src/main/runtime/agent-session/launch/structured-agent-launch-support.ts
 @@ -1,3 +1,4 @@
@@ -172,7 +172,7 @@ index efe2cbf67..4b2d32b96 100644
  import type { AgentSessionExecutionLocation } from '../../../../shared/agent-session/lifecycle/agent-session-record'
  import type { StructuredAgentId } from '../../../../shared/agent-session/lifecycle/provider-handles/agent-session-provider-handle'
  import type { GlobalSettings } from '../../../../shared/settings/global-settings-types'
-@@ -147,7 +148,11 @@ export async function resolveHostStructuredAgentLaunchEnvironment(
+@@ -151,7 +152,11 @@ export async function resolveHostStructuredAgentLaunchEnvironment(
            policy: nativeChatShellEnvironmentPolicy(settings)
          })
        : await resolveHostAgentBaseEnvironment(settings),
@@ -187,7 +187,7 @@ index efe2cbf67..4b2d32b96 100644
  }
 diff --git a/src/main/runtime/agent-session/ownership/agent-session-reservation-admission.test.ts b/src/main/runtime/agent-session/ownership/agent-session-reservation-admission.test.ts
 new file mode 100644
-index 000000000..b81509466
+index 00000000000..b815094663d
 --- /dev/null
 +++ b/src/main/runtime/agent-session/ownership/agent-session-reservation-admission.test.ts
 @@ -0,0 +1,259 @@
@@ -451,7 +451,7 @@ index 000000000..b81509466
 +  expect(resumed.record.sandboxLaunch).toBe(false)
 +})
 diff --git a/src/main/runtime/agent-session/ownership/agent-session-reservation-admission.ts b/src/main/runtime/agent-session/ownership/agent-session-reservation-admission.ts
-index 4a0dd920a..e91d1161a 100644
+index 4a0dd920a6b..e91d1161ac4 100644
 --- a/src/main/runtime/agent-session/ownership/agent-session-reservation-admission.ts
 +++ b/src/main/runtime/agent-session/ownership/agent-session-reservation-admission.ts
 @@ -327,6 +327,13 @@ function reserveWithOperationRow(
@@ -470,10 +470,10 @@ index 4a0dd920a..e91d1161a 100644
    return { ...result, operationRow: row }
 diff --git a/src/main/runtime/rpc/methods/structured-sessions/structured-codex-session-rpc-test-harness.ts b/src/main/runtime/rpc/methods/structured-sessions/structured-codex-session-rpc-test-harness.ts
 new file mode 100644
-index 000000000..3fa7b5200
+index 00000000000..e9c6a72860a
 --- /dev/null
 +++ b/src/main/runtime/rpc/methods/structured-sessions/structured-codex-session-rpc-test-harness.ts
-@@ -0,0 +1,297 @@
+@@ -0,0 +1,300 @@
 +// Drive shipped RPC/schemas/stores/lease/adapter with fake Codex JSON-RPC; tests inject notifications, blocking requests and exit through its handlers.
 +
 +import { mkdtemp, rm } from 'node:fs/promises'
@@ -585,7 +585,10 @@ index 000000000..3fa7b5200
 +        return {}
 +      },
 +      notify: () => {},
-+      respond: (id, result) => connection.replies.push({ id, result }),
++      respond: (id, result) => {
++        connection.replies.push({ id, result })
++        return true
++      },
 +      respondWithError: (id, code) => connection.replies.push({ id, code }),
 +      close: async () => {
 +        connection.closed = true
@@ -773,7 +776,7 @@ index 000000000..3fa7b5200
 +}
 diff --git a/src/renderer/src/components/StructuredSessionSandboxBadge.test.tsx b/src/renderer/src/components/StructuredSessionSandboxBadge.test.tsx
 new file mode 100644
-index 000000000..07e81031f
+index 00000000000..07e81031f27
 --- /dev/null
 +++ b/src/renderer/src/components/StructuredSessionSandboxBadge.test.tsx
 @@ -0,0 +1,58 @@
@@ -837,7 +840,7 @@ index 000000000..07e81031f
 +})
 diff --git a/src/renderer/src/components/StructuredSessionSandboxBadge.tsx b/src/renderer/src/components/StructuredSessionSandboxBadge.tsx
 new file mode 100644
-index 000000000..780205804
+index 00000000000..b0e5fa0dc5d
 --- /dev/null
 +++ b/src/renderer/src/components/StructuredSessionSandboxBadge.tsx
 @@ -0,0 +1,53 @@
@@ -895,7 +898,7 @@ index 000000000..780205804
 +  )
 +}
 diff --git a/src/renderer/src/components/dashboard/DashboardAgentRow.tsx b/src/renderer/src/components/dashboard/DashboardAgentRow.tsx
-index f4332f97b..da26dd255 100644
+index f4332f97b45..da26dd25517 100644
 --- a/src/renderer/src/components/dashboard/DashboardAgentRow.tsx
 +++ b/src/renderer/src/components/dashboard/DashboardAgentRow.tsx
 @@ -1,3 +1,4 @@
@@ -918,7 +921,7 @@ index f4332f97b..da26dd255 100644
            // Why: title and chip split only what the fixed controls leave, so neither can push out the Send button.
            <span className="flex min-w-0 flex-1 items-center gap-1.5">
 diff --git a/src/renderer/src/components/sidebar/workspace-card/activity/worktree-card-compact-agent-row.tsx b/src/renderer/src/components/sidebar/workspace-card/activity/worktree-card-compact-agent-row.tsx
-index 997da65d4..535f6309a 100644
+index 997da65d48b..535f6309a7a 100644
 --- a/src/renderer/src/components/sidebar/workspace-card/activity/worktree-card-compact-agent-row.tsx
 +++ b/src/renderer/src/components/sidebar/workspace-card/activity/worktree-card-compact-agent-row.tsx
 @@ -1,3 +1,4 @@
@@ -944,7 +947,7 @@ index 997da65d4..535f6309a 100644
              <span className="inline-flex shrink-0" title={formatAgentTypeLabel(agent.agentType)}>
                <AgentTypeIcon agentType={agent.agentType} size={13} />
 diff --git a/src/renderer/src/components/tab-bar/terminal-tabs/SortableTab.tsx b/src/renderer/src/components/tab-bar/terminal-tabs/SortableTab.tsx
-index cf16aad53..08e595c61 100644
+index d16a3000394..0dd3f3949bf 100644
 --- a/src/renderer/src/components/tab-bar/terminal-tabs/SortableTab.tsx
 +++ b/src/renderer/src/components/tab-bar/terminal-tabs/SortableTab.tsx
 @@ -1,3 +1,4 @@
@@ -952,7 +955,7 @@ index cf16aad53..08e595c61 100644
  import { ContextMenu, ContextMenuTrigger } from '@/components/ui/context-menu'
  import { chatPaneAddressTabId } from '../../../../../shared/agent-session/view/structured-agent-session-projection'
  import React, { useCallback, useEffect } from 'react'
-@@ -244,6 +245,13 @@ export default function SortableTab({
+@@ -245,6 +246,13 @@ export default function SortableTab({
          />
        )}
        <TabLeadingIcon spec={leadingIcon} isActive={isActive} />
@@ -967,10 +970,10 @@ index cf16aad53..08e595c61 100644
          <TabRenameInput
            ref={setRenameInputElement}
 diff --git a/src/shared/agent-session/agent-session-wire.ts b/src/shared/agent-session/agent-session-wire.ts
-index 2ac27e152..1a0d30a1f 100644
+index af28564e1ef..0d426813b4a 100644
 --- a/src/shared/agent-session/agent-session-wire.ts
 +++ b/src/shared/agent-session/agent-session-wire.ts
-@@ -298,6 +298,8 @@ export type AgentSessionStatusSummary = {
+@@ -300,6 +300,8 @@ export type AgentSessionStatusSummary = {
    /** The chat runs on the host program's own login, which the sign-in method saved in Orca
     *  doesn't change (an Antigravity chat on agy's own home). Absent from older hosts. */
    ownLogin?: true
@@ -980,7 +983,7 @@ index 2ac27e152..1a0d30a1f 100644
     *  (a floating chat's pinned folder). Absent means resolve the workspace id; older hosts omit it. */
    launchDirectory?: string
 diff --git a/src/shared/agent-session/lifecycle/agent-session-record.ts b/src/shared/agent-session/lifecycle/agent-session-record.ts
-index 6dce3abd6..8668bb219 100644
+index f226e8f23ca..ea8d74dfeef 100644
 --- a/src/shared/agent-session/lifecycle/agent-session-record.ts
 +++ b/src/shared/agent-session/lifecycle/agent-session-record.ts
 @@ -139,6 +139,8 @@ export type AgentSessionRecord = AgentSessionProviderSwitchFields & {
@@ -992,7 +995,7 @@ index 6dce3abd6..8668bb219 100644
    launchDirectory?: string
    /** Provider options the user chose, replayed whenever a new owner starts the session. */
    options?: Record<string, string>
-@@ -334,6 +336,7 @@ export function isPersistedAgentSessionObservationRecord(
+@@ -335,6 +337,7 @@ export function isPersistedAgentSessionObservationRecord(
        (record.conversationCommand === undefined ||
          isAgentSessionConversationCommandRecord(record.conversationCommand)) &&
        hasValidOptionalConversationNamingFields(record) &&

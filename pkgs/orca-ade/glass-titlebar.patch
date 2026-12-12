@@ -1,8 +1,8 @@
 diff --git a/src/renderer/src/assets/main.css b/src/renderer/src/assets/main.css
-index 92052b650..789cc3713 100644
+index 8fc1f2ebd4a..616a6a8ef17 100644
 --- a/src/renderer/src/assets/main.css
 +++ b/src/renderer/src/assets/main.css
-@@ -2164,6 +2164,20 @@ body[data-modal-overlay-open]
+@@ -2177,6 +2177,20 @@ body[data-modal-overlay-open]
    backdrop-filter: none !important;
  }
  
@@ -23,7 +23,7 @@ index 92052b650..789cc3713 100644
  /* Why: native windows have a stable content box and need no wake-time viewport reflow. */
  html.native-shell,
  html.native-shell body,
-@@ -2541,6 +2555,25 @@ html.native-shell .app-layout {
+@@ -2581,6 +2595,25 @@ html.native-shell .app-layout {
    background: var(--bg-titlebar, var(--app-canvas));
  }
  
@@ -50,7 +50,7 @@ index 92052b650..789cc3713 100644
    width: calc(80px / var(--ui-zoom-factor, 1));
    flex-shrink: 0;
 diff --git a/src/renderer/src/components/right-sidebar/RightSidebar.tsx b/src/renderer/src/components/right-sidebar/RightSidebar.tsx
-index f4789b341..7286d47a2 100644
+index cf22bf945f5..87898de6272 100644
 --- a/src/renderer/src/components/right-sidebar/RightSidebar.tsx
 +++ b/src/renderer/src/components/right-sidebar/RightSidebar.tsx
 @@ -211,7 +211,7 @@ function RightSidebarInner(): React.JSX.Element {
@@ -79,7 +79,7 @@ index f4789b341..7286d47a2 100644
                <span className="min-w-0 truncate text-[11px] font-semibold uppercase tracking-wider text-foreground">
                  {orderedItems.find((item) => item.id === effectiveTab)?.title ?? ''}
                </span>
-@@ -385,7 +385,7 @@ function RightSidebarInner(): React.JSX.Element {
+@@ -383,7 +383,7 @@ function RightSidebarInner(): React.JSX.Element {
                onContextMenu={contextPlugin.onContextMenu}
                onPointerDown={contextPlugin.onPointerDown}
              >
@@ -89,7 +89,7 @@ index f4789b341..7286d47a2 100644
                    <SortableContext
                      items={visibleItems.map((item) => item.id)}
 diff --git a/src/renderer/src/components/right-sidebar/activity-bar/right-sidebar-top-activity-bar.tsx b/src/renderer/src/components/right-sidebar/activity-bar/right-sidebar-top-activity-bar.tsx
-index 54e74b721..467b860a4 100644
+index 54e74b721c8..467b860a417 100644
 --- a/src/renderer/src/components/right-sidebar/activity-bar/right-sidebar-top-activity-bar.tsx
 +++ b/src/renderer/src/components/right-sidebar/activity-bar/right-sidebar-top-activity-bar.tsx
 @@ -91,7 +91,7 @@ export function RightSidebarTopActivityBar({
@@ -111,7 +111,7 @@ index 54e74b721..467b860a4 100644
              <ContextMenuTrigger
                asChild
 diff --git a/src/renderer/src/components/tab-group/TabGroupPanel.tsx b/src/renderer/src/components/tab-group/TabGroupPanel.tsx
-index 03e5651ca..0e872f8d0 100644
+index 03e5651ca4b..0e872f8d0b7 100644
 --- a/src/renderer/src/components/tab-group/TabGroupPanel.tsx
 +++ b/src/renderer/src/components/tab-group/TabGroupPanel.tsx
 @@ -245,7 +245,7 @@ export default function TabGroupPanel({
@@ -124,7 +124,7 @@ index 03e5651ca..0e872f8d0 100644
          />
        )}
 diff --git a/src/renderer/src/components/tab-group/panel/TabGroupHeaderStrip.tsx b/src/renderer/src/components/tab-group/panel/TabGroupHeaderStrip.tsx
-index d04ad259f..072cde3b9 100644
+index d04ad259f10..072cde3b9b7 100644
 --- a/src/renderer/src/components/tab-group/panel/TabGroupHeaderStrip.tsx
 +++ b/src/renderer/src/components/tab-group/panel/TabGroupHeaderStrip.tsx
 @@ -88,7 +88,7 @@ export function TabGroupHeaderStrip({
@@ -137,7 +137,7 @@ index d04ad259f..072cde3b9 100644
        data-shell-top-strip={isShellTopStrip ? '' : undefined}
        data-worktree-id={worktreeId}
 diff --git a/src/shared/app-lifecycle/windows/window-material.ts b/src/shared/app-lifecycle/windows/window-material.ts
-index f45aa131e..237119258 100644
+index f45aa131e67..23711925813 100644
 --- a/src/shared/app-lifecycle/windows/window-material.ts
 +++ b/src/shared/app-lifecycle/windows/window-material.ts
 @@ -74,7 +74,8 @@ export function resolveWindowMaterial(
