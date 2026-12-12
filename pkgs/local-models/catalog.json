@@ -5434,7 +5434,13 @@
           "gitSha1": "65d507740b0ae63baacdcc501b35ee1ffa5d1226",
           "imports": []
         }
-      ]
+      ],
+      "extras": {
+        "usage": "usage/h3-controlnet-union-2.0.md",
+        "sources": [
+          "aigc-apps/VideoX-Fun"
+        ]
+      }
     },
     "open-h3-regenerate-2k": {
       "enabled": true,
@@ -6101,7 +6107,13 @@
       ],
       "dependencies": [],
       "compatibility": "unverified",
-      "loader": "NVlabs/Sana Open-H3-Regenerate-2K infer.py --weights PROJECT_WEIGHTS; link to $MODEL_ROOT/by-name/open-h3-regenerate-2k and prepare the local text-encoder index and Sharp curve as described in docs/local-models.md"
+      "loader": "NVlabs/Sana Open-H3-Regenerate-2K infer.py --weights PROJECT_WEIGHTS; link to $MODEL_ROOT/by-name/open-h3-regenerate-2k and prepare the local text-encoder index and Sharp curve as described in docs/local-models.md",
+      "extras": {
+        "usage": "usage/open-h3-regenerate-2k.md",
+        "sources": [
+          "NVlabs/Sana"
+        ]
+      }
     },
     "open-h3-regenerate-2k-ic": {
       "enabled": true,
@@ -6750,7 +6762,13 @@
       ],
       "dependencies": [],
       "compatibility": "unverified",
-      "loader": "NVlabs/Sana Open-H3-Regenerate-2K/IC infer.py --weights PROJECT_WEIGHTS; link to $MODEL_ROOT/by-name/open-h3-regenerate-2k-ic and prepare sharp/lms_curve.bin as described in docs/local-models.md"
+      "loader": "NVlabs/Sana Open-H3-Regenerate-2K/IC infer.py --weights PROJECT_WEIGHTS; link to $MODEL_ROOT/by-name/open-h3-regenerate-2k-ic and prepare sharp/lms_curve.bin as described in docs/local-models.md",
+      "extras": {
+        "usage": "usage/open-h3-regenerate-2k.md",
+        "sources": [
+          "NVlabs/Sana"
+        ]
+      }
     },
     "umt5-xxl-tokenizer": {
       "enabled": true,
@@ -10187,6 +10205,7 @@
     "NVlabs/Sana": "1006b6a219b48e5798eec89478e7d12c101de661",
     "nv-tlabs/lyra": "9fffc9adc37004091ecf26ef03abfb3abdf4d59a",
     "o-l-l-i/ComfyUI-Olm-Open-H3-Regenerate-2K": "29e5ca9680648797011c4ddc06d38b7f04f1f78d",
-    "LumineResearch/Lumine2": "3a6d6deecbdd5551ef72eac1b79e667fedd8d9ce"
+    "LumineResearch/Lumine2": "3a6d6deecbdd5551ef72eac1b79e667fedd8d9ce",
+    "aigc-apps/VideoX-Fun": "2f62475b6843ab68d3fdbd66d046b578a2d08c25"
   }
 }

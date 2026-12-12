@@ -3,6 +3,7 @@ import { z } from 'zod'
 
 import { fingerprint, isPackaged, isStandalone, repoFolder } from './catalog.ts'
 import type { Catalog, Entry, ModelFile, Retained } from './catalog.ts'
+import { extrasPath, sourcePath } from './sources.ts'
 
 export type Reference =
   | { readonly kind: 'alias'; readonly alias: string }
@@ -13,10 +14,19 @@ export type Reference =
 
 export type Status = 'ready' | 'pending' | 'failed' | 'disabled' | 'missing'
 
+export interface RunnerSource {
+  readonly repository: string
+  readonly revision: string
+  readonly path: string
+  readonly status: 'ready' | 'pending'
+}
+
 export interface AliasStatus {
   readonly alias: string
   readonly status: Exclude<Status, 'missing'>
   readonly reason?: string
+  readonly usage?: string
+  readonly runnerSources?: readonly RunnerSource[]
 }
 
 export interface Source {
@@ -41,6 +51,7 @@ export const readinessReport = z.object({
     reason: z.string().optional(),
     files: z.array(z.object({ target: z.string(), path: z.string().optional() }).loose()).optional(),
   }).loose()),
+  sources: z.record(z.string(), z.object({ revision: z.string(), status: z.string() }).loose()).optional(),
 }).loose()
 export type Readiness = z.infer<typeof readinessReport>
 
@@ -54,6 +65,7 @@ export interface Catalogs {
   readonly readiness?: Readiness
   readonly retained?: Retained
   readonly source?: Catalog
+  readonly root?: string
 }
 
 const repositoryPattern = /^[A-Za-z0-9][\w.-]{0,95}\/[A-Za-z0-9][\w.-]{0,95}$/u
@@ -284,11 +296,33 @@ export class Preflight {
     }
   }
 
+  #extras(alias: string): Pick<AliasStatus, 'usage' | 'runnerSources'> {
+    const { deployed, readiness, root } = this.#catalogs
+    const extras = deployed.entries[alias]?.extras
+    if (extras === undefined || root === undefined) return {}
+    const runnerSources = (extras.sources ?? []).flatMap((repository): RunnerSource[] => {
+      const revision = deployed.runtimeSources?.[repository]
+      if (revision === undefined) return []
+      const synced = readiness?.sources?.[repository]
+      return [{
+        repository,
+        revision,
+        path: sourcePath(root, repository, revision),
+        status: synced?.revision === revision && synced.status === 'ready' ? 'ready' : 'pending',
+      }]
+    })
+    return {
+      ...(extras.usage === undefined ? {} : { usage: join(extrasPath(root, alias), 'USAGE.md') }),
+      ...(runnerSources.length ? { runnerSources } : {}),
+    }
+  }
+
   check(reference: Reference, sources: readonly Source[] = []): Result {
     const { aliases, note } = this.#resolve(reference)
     const statuses = aliases
       .map((alias) => this.aliasStatus(alias))
       .filter((status): status is AliasStatus => status !== undefined)
+      .map((status) => ({ ...status, ...this.#extras(status.alias) }))
       .sort((a, b) => rank[a.status] - rank[b.status] || a.alias.localeCompare(b.alias))
     const best = statuses[0]?.status ?? 'missing'
     return {
@@ -344,6 +378,11 @@ function renderResult(result: Result): string[] {
   const detail = [aliases, reason, result.note].filter((part) => part !== undefined && part !== '').join(' — ')
   return [
     `${result.status.toUpperCase().padEnd(9)}${result.reference.padEnd(56)} ${detail}`.trimEnd(),
+    ...result.aliases.flatMap((alias) => [
+      ...(alias.usage === undefined ? [] : [`         read before the job: ${alias.usage}`]),
+      ...(alias.runnerSources ?? []).map((source) =>
+        `         runner source ${source.repository}@${source.revision.slice(0, 12)}: ${source.path}${source.status === 'ready' ? '' : ' (not synced yet)'}`),
+    ]),
     ...result.sources.slice(0, 3).map((source) => `         used at ${source.file}:${source.line}`),
     ...(result.sources.length > 3 ? [`         and ${result.sources.length - 3} more`] : []),
   ]

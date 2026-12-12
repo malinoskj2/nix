@@ -1,0 +1,159 @@
+import assert from 'node:assert/strict'
+import { execFileSync } from 'node:child_process'
+import { access, constants, lstat, mkdir, mkdtemp, readdir, readFile, readlink, rm, stat } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { pathToFileURL } from 'node:url'
+import { test } from 'node:test'
+import type { TestContext } from 'node:test'
+import { z } from 'zod'
+
+import { catalogSchema, split, validate } from '../catalog.ts'
+import type { Catalog } from '../catalog.ts'
+import { fingerprint } from '../catalog.ts'
+import { knownAliases, parseReference, Preflight, renderText } from '../preflight.ts'
+import { sourcePath, writeExtras } from '../sources.ts'
+import { catalog, entry, file, fixture, reconcile, write } from './fixtures.ts'
+
+const gitEnv = {
+  PATH: process.env['PATH'] ?? '',
+  GIT_CONFIG_NOSYSTEM: '1',
+  GIT_CONFIG_GLOBAL: '/dev/null',
+  GIT_AUTHOR_NAME: 'fixture',
+  GIT_AUTHOR_EMAIL: 'fixture@example.invalid',
+  GIT_COMMITTER_NAME: 'fixture',
+  GIT_COMMITTER_EMAIL: 'fixture@example.invalid',
+}
+
+function git(cwd: string, ...args: string[]): string {
+  return execFileSync('git', args, { cwd, env: gitEnv, encoding: 'utf8' }).trim()
+}
+
+async function upstream(t: TestContext): Promise<{ base: URL; commits: string[] }> {
+  const area = await mkdtemp(join(tmpdir(), 'local-models-upstream-'))
+  t.after(async () => rm(area, { recursive: true, force: true }))
+  const work = join(area, 'work')
+  await mkdir(work)
+  git(work, 'init', '--quiet', '-b', 'main')
+  await write(join(work, 'run.py'), 'print("first")\n')
+  await write(join(work, 'config/model.yaml'), 'blocks: 10\n')
+  await write(join(work, '.gitattributes'), '* filter=planted\n')
+  git(work, 'add', '-A')
+  git(work, 'commit', '--quiet', '-m', 'first')
+  const first = git(work, 'rev-parse', 'HEAD')
+  await write(join(work, 'run.py'), 'print("second")\n')
+  git(work, 'commit', '--quiet', '-am', 'second')
+  const second = git(work, 'rev-parse', 'HEAD')
+  await mkdir(join(area, 'remotes/org'), { recursive: true })
+  git(area, 'clone', '--quiet', '--bare', work, 'remotes/org/runner.git')
+  git(join(area, 'remotes/org/runner.git'), 'config', 'uploadpack.allowAnySHA1InWant', 'true')
+  return { base: pathToFileURL(`${join(area, 'remotes')}/`), commits: [first, second] }
+}
+
+function withExtras(revision: string, overrides: Partial<Catalog> = {}): Catalog {
+  return catalog({
+    base: entry([file()], { extras: { usage: 'usage/base.md', sources: ['org/runner'] } }),
+  }, { runtimeSources: { 'org/runner': revision, 'org/unused': 'c'.repeat(40) }, ...overrides })
+}
+
+const readinessSources = z.object({
+  complete: z.boolean(),
+  sources: z.record(z.string(), z.object({ revision: z.string(), path: z.string(), status: z.string(), reason: z.string().optional() })),
+})
+
+void test('validation keeps extras inside usage/ and on pinned runtime sources', () => {
+  const revision = 'd'.repeat(40)
+  assert.doesNotThrow(() => validate(catalogSchema.parse(withExtras(revision))))
+  assert.throws(() => validate(catalogSchema.parse(catalog({ base: entry([file()], { extras: { sources: ['org/runner'] } }) }))),
+    /missing from runtimeSources/u)
+  for (const usage of ['../usage/base.md', 'usage/../x.md', 'docs/base.md', 'usage/base.txt']) {
+    assert.throws(() => catalogSchema.parse(catalog({ base: entry([file()], { extras: { usage } }) })), Error, usage)
+  }
+  assert.throws(() => catalogSchema.parse(withExtras('main')))
+  assert.throws(() => catalogSchema.parse(catalog({ base: entry([file()], { extras: { usage: 'usage/base.md', run: 'x' } as never }) })))
+  assert.throws(() => validate(catalogSchema.parse(catalog({
+    base: entry([file()], { extras: { sources: ['a/runner', 'b/Runner'] } }),
+  }, { runtimeSources: { 'a/runner': revision, 'b/Runner': revision } }))), /share a folder name/u)
+})
+
+void test('split publishes usage notes and source links for enabled entries only', async (t) => {
+  const area = await mkdtemp(join(tmpdir(), 'local-models-extras-'))
+  t.after(async () => rm(area, { recursive: true, force: true }))
+  const revision = 'd'.repeat(40)
+  await write(join(area, 'usage/base.md'), '# Base\n')
+  const value = withExtras(revision)
+  value.entries['off'] = entry([file('off.bin')], { enabled: false, extras: { usage: 'usage/missing.md' } })
+  const { consumer } = split(catalogSchema.parse(value))
+  await writeExtras({ catalog: consumer, usageDirectory: join(area, 'usage'), root: '/models', output: join(area, 'out') })
+  assert.equal(await readFile(join(area, 'out/extras/base/USAGE.md'), 'utf8'), '# Base\n')
+  assert.equal((await stat(join(area, 'out/extras/base/USAGE.md'))).mode & 0o222, 0)
+  assert.equal(await readlink(join(area, 'out/extras/base/sources/runner')), `/models/sources/org/runner/${revision}`)
+  await assert.rejects(lstat(join(area, 'out/extras/off')))
+
+  await assert.rejects(writeExtras({ catalog: consumer, usageDirectory: undefined, root: '/models', output: join(area, 'out2') }),
+    /--usage-dir/u)
+  const missing = catalogSchema.parse(catalog({ base: entry([file()], { extras: { usage: 'usage/none.md' } }) }))
+  await assert.rejects(writeExtras({ catalog: missing, usageDirectory: join(area, 'usage'), root: '/m', output: join(area, 'out3') }))
+})
+
+void test('sync checks out the pinned runner commit read-only and reports it', async (t) => {
+  let root = ''
+  t.after(() => {
+    if (root !== '') execFileSync('chmod', ['-R', 'u+w', root])
+  })
+  const f = await fixture(t)
+  root = f.root
+  const { base, commits: [first = '', second = ''] } = await upstream(t)
+  assert(await reconcile(f, withExtras(first), { sourceBase: base }), f.logs.join("\n"))
+  const checkout = sourcePath(f.root, 'org/runner', first)
+  assert.equal(await readFile(join(checkout, 'run.py'), 'utf8'), 'print("first")\n')
+  assert.equal(await readFile(join(checkout, 'config/model.yaml'), 'utf8'), 'blocks: 10\n')
+  await assert.rejects(access(join(checkout, 'run.py'), constants.W_OK))
+  await assert.rejects(access(checkout, constants.W_OK))
+  await assert.rejects(lstat(join(checkout, '.git')))
+  let readiness = readinessSources.parse(JSON.parse(await readFile(join(f.root, 'readiness.json'), 'utf8')))
+  assert.deepEqual(readiness.sources['org/runner'], { revision: first, path: checkout, status: 'ready' })
+  assert.equal(readiness.sources['org/unused'], undefined)
+  assert(readiness.complete)
+
+  assert(await reconcile(f, withExtras(second), { sourceBase: base }))
+  assert.equal(await readFile(join(sourcePath(f.root, 'org/runner', second), 'run.py'), 'utf8'), 'print("second")\n')
+  await assert.rejects(lstat(checkout))
+
+  const absent = 'e'.repeat(40)
+  assert.equal(await reconcile(f, withExtras(absent), { sourceBase: base }), false)
+  readiness = readinessSources.parse(JSON.parse(await readFile(join(f.root, 'readiness.json'), 'utf8')))
+  assert.equal(readiness.sources['org/runner']?.status, 'missing')
+  assert.equal(readiness.complete, false)
+  assert.equal(await readFile(join(sourcePath(f.root, 'org/runner', second), 'run.py'), 'utf8'), 'print("second")\n')
+  assert.deepEqual(await readdir(join(f.root, 'sources/.tmp')), [])
+
+  assert.equal(await reconcile(f, withExtras(first), { sourceBase: new URL('http://127.0.0.1/') }), false)
+  assert.match(f.logs.join('\n'), /Unsupported source protocol http/u)
+})
+
+void test('preflight names the usage notes and runner checkout for each alias', () => {
+  const revision = 'd'.repeat(40)
+  const deployed = catalogSchema.parse(split(catalogSchema.parse(withExtras(revision))).consumer)
+  const catalogs = {
+    deployed,
+    root: '/models',
+    readiness: {
+      catalogFingerprint: fingerprint(deployed),
+      complete: true,
+      entries: { base: { status: 'ready' } },
+      sources: { 'org/runner': { revision, status: 'ready' } },
+    },
+  }
+  const result = new Preflight(catalogs).check(parseReference('base', knownAliases(catalogs)))
+  assert.equal(result.aliases[0]?.usage, '/models/extras/base/USAGE.md')
+  assert.deepEqual(result.aliases[0]?.runnerSources, [{
+    repository: 'org/runner', revision, path: `/models/sources/org/runner/${revision}`, status: 'ready',
+  }])
+  const text = renderText({ readiness: { current: true, complete: true }, results: [result], unresolved: [] })
+  assert.match(text, /^ +read before the job: \/models\/extras\/base\/USAGE\.md$/mu)
+  assert.match(text, /^ +runner source org\/runner@dddddddddddd: \/models\/sources\/org\/runner\/d+$/mu)
+  const stale = new Preflight({ ...catalogs, readiness: { ...catalogs.readiness, sources: {} } })
+    .check(parseReference('base', knownAliases(catalogs)))
+  assert.equal(stale.aliases[0]?.runnerSources?.[0]?.status, 'pending')
+})

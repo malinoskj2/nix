@@ -1,6 +1,8 @@
 {
   buildNpmPackage,
   coreutils,
+  git,
+  gnutar,
   lib,
   makeWrapper,
   nodejs_24,
@@ -28,6 +30,7 @@ buildNpmPackage {
       ./prune.ts
       ./reference.ts
       ./scan.ts
+      ./sources.ts
       ./stage-commands.ts
       ./stage-service.ts
       ./staging.ts
@@ -47,6 +50,8 @@ buildNpmPackage {
   npmDepsHash = "sha256-92WN3QBifXdif8nXc4AdVCwAEovaENY0czKlt/2aghk=";
   nativeBuildInputs = [
     coreutils
+    git
+    gnutar
     makeWrapper
     rsync
     util-linux
@@ -68,6 +73,8 @@ buildNpmPackage {
     wrapProgram "$out/bin/local-models" --prefix PATH : "${
       lib.makeBinPath [
         coreutils
+        git
+        gnutar
         rsync
         util-linux
       ]

@@ -136,7 +136,8 @@ let
   );
   # Disabled entries leave the consumer catalog; their files are only retained.
   catalog = pkgs.runCommand "local-models-catalog" { } ''
-    ${executable} split ${sourceCatalog} "$out"
+    ${executable} split ${sourceCatalog} "$out" \
+      --usage-dir ${../../../pkgs/local-models/usage} --root ${lib.escapeShellArg root}
   '';
 in
 {
@@ -411,6 +412,7 @@ in
         run ln -sfn ${catalog}/catalog.json ${root}/catalog.json
         run ln -sfn ${catalog}/retained.json ${root}/.state/retained.json
         run ln -sfn ${../../../docs/local-models.md} ${root}/README.md
+        run ln -sfn ${catalog}/extras ${root}/extras
         ${lib.optionalString cfg.autoSync ''
           run ${executable} request --root ${root}
           # Units have been linked and the user manager reloaded.
