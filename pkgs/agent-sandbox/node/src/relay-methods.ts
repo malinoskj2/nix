@@ -422,8 +422,8 @@ export const methods: ReadonlyMap<string, Method> = new Map<string, Method>([
   ],
   [
     "orchestration.taskUpdate",
-    orchestration(["status", "result"], {
-      callers: { callerTerminalHandle: "sender" },
+    orchestration(["status", "result", "note"], {
+      callers: { callerTerminalHandle: "sender", senderPaneKey: "pane" },
       targets: { id: "task", run: "run" },
     }),
   ],
@@ -449,6 +449,8 @@ export const methods: ReadonlyMap<string, Method> = new Map<string, Method>([
         "timeoutMs",
         "origin",
         "devMode",
+        "background",
+        "forQuestion",
       ],
       {
         callers: { from: "sender" },

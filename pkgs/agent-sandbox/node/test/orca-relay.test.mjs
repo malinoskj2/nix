@@ -281,6 +281,62 @@ test("relay ownership limits dispatches, runs, terminals, task lists and destruc
   await assert.rejects(make().admit("orchestration.workerRead", { dispatch: "ctx_child" }), Unavailable);
 });
 
+test("a dispatched worker runs the orchestration skill's worker commands on its own task and dispatch", async (t) => {
+  const { make } = await policies(t);
+  const pane = "structured-agent-session-fixture_session:1";
+  const policy = make({ env: { ...identityEnv, ORCA_PANE_KEY: pane } });
+  const note = { id: "task_mine", note: "halfway", callerTerminalHandle: terminal, senderPaneKey: pane };
+  const updated = await policy.admit("orchestration.taskUpdate", note);
+  assert.deepEqual(updated.params, note);
+  assert.deepEqual(updated.evidence, { ...evidence, paneKey: pane });
+  await policy.admit("orchestration.taskUpdate", { note: "no id" });
+  await policy.admit("orchestration.taskUpdate", { id: "task_mine", status: "completed", result: "r" });
+  for (const params of [
+    { id: "task_sibling", note: "x" },
+    { id: "task_coord", note: "x" },
+    { id: "task_other", note: "x" },
+    { id: "task_mine", note: "x", senderPaneKey: "foreign-pane" },
+    { id: "task_mine", note: "x", callerTerminalHandle: "sibling" },
+  ])
+    await assert.rejects(policy.admit("orchestration.taskUpdate", params), Denied, JSON.stringify(params));
+
+  const done = {
+    from: identityEnv.ORCA_AGENT_SESSION_ID,
+    type: "worker_done",
+    subject: "done",
+    body: "b",
+    senderPaneKey: pane,
+    waitForLifecycleSettlement: true,
+    payload: JSON.stringify({ taskId: "task_mine", dispatchId: "ctx_mine", outcome: "succeeded" }),
+  };
+  await policy.admit("orchestration.send", done);
+  await policy.admit("orchestration.send", { ...done, type: "escalation", waitForLifecycleSettlement: undefined });
+  await policy.admit("orchestration.send", { ...done, type: "heartbeat", waitForLifecycleSettlement: undefined });
+  await policy.admit("orchestration.ask", { from: identityEnv.ORCA_AGENT_SESSION_ID, question: "q", wait: false });
+  await policy.admit("orchestration.reply", { from: identityEnv.ORCA_AGENT_SESSION_ID, id: "msg_1", body: "a" });
+  await policy.admit("orchestration.check", { terminal, terminalPaneKey: pane, unread: true, wait: true, timeoutMs: 5 });
+  await policy.admit("orchestration.check", { terminal, compatibilityQuestionAck: "{}" });
+  await policy.admit("orchestration.dispatchShow", { from: terminal, task: "task_mine", preamble: true });
+  await policy.admit("orchestration.callerShow", null);
+  await policy.admit("orchestration.inbox", {});
+  await policy.admit("orchestration.workerStart", {
+    spec: "helper",
+    from: terminal,
+    worktree: "current",
+    background: true,
+    forQuestion: "msg_1",
+  });
+  for (const [method, params] of [
+    ["orchestration.ask", { from: "sibling", question: "q" }],
+    ["orchestration.reply", { from: "sibling", id: "msg_1", body: "a" }],
+    ["orchestration.check", { terminal, terminalPaneKey: "foreign-pane" }],
+    ["orchestration.dispatchShow", { task: "task_sibling" }],
+    ["orchestration.send", { ...done, from: "sibling" }],
+    ["orchestration.workerStart", { spec: "x", on: "paired" }],
+  ])
+    await assert.rejects(policy.admit(method, params), Denied, method);
+});
+
 test("worker and worktree creation force safe agents and setup, and validate lineage", async (t) => {
   const policy = (await policies(t)).make();
   const start = await policy.admit("orchestration.workerStart", {
