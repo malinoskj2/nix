@@ -785,7 +785,10 @@ Treat a bump as a hardware change and test it on the device.
   section is missing or a `forma` link is left. `skills/goal-planner/SKILL.md`
   is ours, from the planner's README, so compare it when the planner changes.
   The planner's wrapper gives each connection a directory that it deletes on
-  exit, and prunes ones older than a week. Jolteon's Blender bridge caches in
+  exit and whose `.lock` it holds while the connection lasts. At startup it
+  deletes session directories at least a week old whose lock it can take, so
+  a long connection keeps its directory and folders without a `.lock` are
+  left alone. Jolteon's Blender bridge caches in
   `JOLTEON_CACHE_DIR` (patched; upstream uses the working directory), which
   the wrappers set under `~/.cache/jolteon`. Jolteon builds with its
   Vulkan backend and a patch that makes the CPU its default, and

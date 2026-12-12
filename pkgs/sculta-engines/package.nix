@@ -10,6 +10,7 @@
   python3,
   runCommand,
   runtimeShell,
+  util-linux,
   vulkan-loader,
   writeShellApplication,
 }:
@@ -152,14 +153,23 @@ let
       coreutils
       findutils
       python3
+      util-linux
     ]
     ++ lib.attrValues engines;
     text = ''
       export STACK_REPOS=''${STACK_REPOS:-/var/empty}
       output=''${SCULTA_GOAL_PLANNER_OUTPUT:-''${XDG_CACHE_HOME:-$HOME/.cache}/sculta-goal-planner}
       mkdir -p -- "$output"
-      find "$output" -mindepth 1 -maxdepth 1 -name 'session-*' -mtime +7 -exec rm -rf -- {} + || true
+      # A session's lock is held for its connection's life, so a long one is never pruned, and
+      # a directory without a lock isn't one of ours.
+      while IFS= read -r -d "" stale; do
+        if [[ -f $stale/.lock ]]; then
+          flock -n "$stale/.lock" rm -rf -- "$stale" || true
+        fi
+      done < <(find "$output" -mindepth 1 -maxdepth 1 -type d -name 'session-*' -mtime +6 -print0)
       session=$(mktemp -d -- "$output/session-XXXXXXXX")
+      exec {lock}>"$session/.lock"
+      flock -n "$lock"
       child=
       # shellcheck disable=SC2329 # run by the EXIT trap
       cleanup() {
