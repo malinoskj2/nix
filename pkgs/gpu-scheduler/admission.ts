@@ -101,15 +101,27 @@ export function encodeYieldReason(
   const head = jobs.filter(item => item.state === 'waiting' && !item.encode).sort((left, right) =>
     compareQueueOrder(left, right) || left.id.localeCompare(right.id))[0]
   if (!head) return null
-  // Every running encoder gives way together, or two of them would each wait for the other.
+  // Encoders give way oldest first, then by id, until the head fits. The order ignores live allocations, which
+  // each encoder samples on its own, so every encoder computes the same order and they never each wait for the
+  // other; none gives way when the ones ahead of it free enough.
+  const allocated = (item: Job) => options.allocations?.[item.id] ?? 0
   const encoders = jobs.filter(item => item.encode && item.state === 'running')
-  const others = jobs.filter(item => !encoders.includes(item))
-  const freed = encoders.reduce((sum, item) => sum + (options.allocations?.[item.id] ?? 0), 0)
+    .sort((left, right) => compareQueueOrder(left, right) || left.id.localeCompare(right.id))
+  const position = encoders.findIndex(item => item.id === job.id)
+  if (position < 0) return null
   try {
     if (admissionReason(head, jobs, [total, used], options) === null) return null
-    if (admissionReason(head, others, [total, used - freed], options) !== null) return null
+    let freed = 0
+    for (const [index, encoder] of encoders.entries()) {
+      freed += allocated(encoder)
+      const yielding = new Set(encoders.slice(0, index + 1))
+      const others = jobs.filter(item => !yielding.has(item))
+      if (admissionReason(head, others, [total, used - freed], options) === null) {
+        return position <= index ? `${head.label} is waiting for the GPU the encoder holds` : null
+      }
+    }
   } catch {
     return null
   }
-  return `${head.label} is waiting for the GPU the encoder holds`
+  return null
 }
