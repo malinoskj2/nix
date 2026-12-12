@@ -10,6 +10,7 @@ import { join } from "node:path";
 import { after, before, describe, test } from "node:test";
 import { setTimeout as sleep } from "node:timers/promises";
 import {
+  audioArgs,
   captureArgs,
   encoderLadder,
   isPrivateIpv4,
@@ -20,6 +21,7 @@ import {
   parseStartArgs,
   pickOutput,
   publishArgs,
+  remuxArgs,
   streamId,
   tokenMatches,
   UsageError,
@@ -125,10 +127,12 @@ describe("config", () => {
         permissions: [
           { action: "publish", path: "game" },
           { action: "read", path: "game" },
+          { action: "publish", path: "game-audio" },
+          { action: "read", path: "game-audio" },
         ],
       },
     ]);
-    assert.deepEqual(Object.keys(config.paths), ["game"]);
+    assert.deepEqual(Object.keys(config.paths), ["game", "game-audio"]);
   });
 
   test("the ladder offers AV1 only when every viewer decodes it, and NVENC only with a GPU", () => {
@@ -144,21 +148,35 @@ describe("config", () => {
     rtspUrl: "rtsp://u1:p1@127.0.0.1:40000/game",
   };
 
-  test("every encoder is low-delay with no B-frames and a keyframe each second", () => {
+  test("every encoder is low-delay with no B-frames, a keyframe each second and a one-frame VBV", () => {
     for (const encoder of ["av1_nvenc", "h264_nvenc", "libx264"] as const) {
       const args = captureArgs({ ...encodeInputs, encoder }).join(" ");
       assert.match(args, new RegExp(`-c ${encoder} `));
       assert.match(args, / -p bf=0/);
       assert.match(args, / -p g=60 /);
-      assert.match(args, /-o HEADLESS-1 -D -r 60 /);
-      assert.match(args, /--audio=sandbox-speaker\.monitor -C libopus/);
+      // No fps filter at the output's own rate: it holds every frame until the next arrives.
+      assert.match(args, /-o HEADLESS-1 -D -B 60 -F settb=1\/60,setpts=N /);
+      assert.ok(!args.includes("--audio"));
       assert.match(args, /-m nut -f pipe:1$/);
-      if (encoder !== "libx264") assert.match(args, /-x bgr0 .*tune=ull.*zerolatency=1/);
+      if (encoder !== "libx264") assert.match(args, /-x bgr0 .*preset=p1 -p tune=ull.*zerolatency=1/);
       else assert.match(args, /-x yuv420p .*tune=zerolatency/);
     }
-    assert.ok(!captureArgs({ ...encodeInputs, encoder: "libx264", audio: false }).some((a) => a.startsWith("--audio")));
+    assert.match(captureArgs({ ...encodeInputs, encoder: "av1_nvenc" }).join(" "), /b=12M -p bufsize=300k/);
+    assert.match(captureArgs({ ...encodeInputs, encoder: "libx264", fps: 30 }).join(" "), /-D -r 30 .*bufsize=600k/);
+  });
+
+  test("the publisher copies the video, and audio goes to its own path from its own process", () => {
+    const rtsp = (url: string) => ["-strict", "experimental", "-f", "rtsp", "-rtsp_transport", "tcp", "-pkt_size", "1200", url];
     const publish = publishArgs({ ...encodeInputs, encoder: "av1_nvenc" });
-    assert.deepEqual(publish.slice(publish.indexOf("-c")), ["-c", "copy", "-strict", "experimental", "-f", "rtsp", "-rtsp_transport", "tcp", "-pkt_size", "1200", "rtsp://u1:p1@127.0.0.1:40000/game"]);
+    assert.deepEqual(publish.slice(publish.indexOf("-c")), ["-c", "copy", ...rtsp("rtsp://u1:p1@127.0.0.1:40000/game")]);
+    assert.ok(!publish.includes("pulse"));
+    const audio = audioArgs({ ...encodeInputs, encoder: "av1_nvenc" })!;
+    assert.deepEqual(audio.slice(audio.indexOf("pulse") - 1, audio.indexOf("pulse") + 7), ["-f", "pulse", "-fragment_size", "1920", "-name", "game-stream", "-i", "sandbox-speaker.monitor"]);
+    assert.ok(audio.includes("libopus"));
+    assert.deepEqual(audio.slice(-9), rtsp("rtsp://u1:p1@127.0.0.1:40000/game-audio"));
+    assert.equal(audioArgs({ ...encodeInputs, encoder: "av1_nvenc", audio: false }), null);
+    assert.ok(remuxArgs("rtsp://u1:p1@127.0.0.1:40000/game", true).includes("rtsp://u1:p1@127.0.0.1:40000/game-audio"));
+    assert.ok(!remuxArgs("rtsp://u1:p1@127.0.0.1:40000/game", false).includes("rtsp://u1:p1@127.0.0.1:40000/game-audio"));
   });
 
   test("the encoder refuses anything but its own inputs", () => {
@@ -430,6 +448,7 @@ net.createServer((s) => {
   s.once("data", () => {
     publishers++;
     console.log("INF [RTSP] [session x] is publishing to path 'game'");
+    console.log("INF [RTSP] [session y] is publishing to path 'game-audio'");
     s.on("close", () => publishers--);
   });
   s.on("error", () => {});
@@ -440,9 +459,9 @@ http.createServer((req, res) => {
   req.on("end", () => {
     appendFileSync(${JSON.stringify(log("whep"))}, req.method + " " + req.url + " " + (req.headers.authorization === auth) + "\\n");
     if (req.headers.authorization !== auth) { res.writeHead(401); res.end(); return; }
-    if (req.method === "POST" && req.url === "/game/whep") {
+    if (req.method === "POST" && (req.url === "/game/whep" || req.url === "/game-audio/whep")) {
       if (!publishers) { res.writeHead(404); res.end("no stream"); return; }
-      res.writeHead(201, { location: "/game/whep/abc" });
+      res.writeHead(201, { location: req.url === "/game/whep" ? "/game/whep/abc" : "/game-audio/whep/def" });
       res.end("answer-for:" + body);
       return;
     }
@@ -690,10 +709,16 @@ process.exit(0);
     await waitFor(() => inputSeen.some((m) => m.type === "hello"));
     assert.equal(inputSeen.find((m) => m.type === "hello")!.output, "NESTED-1");
 
-    send(media.socket, { type: "webrtc/offer", sdp: "v=0 offer" });
+    assert.equal(stream.audio, true);
+    send(media.socket, { type: "webrtc/offer", track: "video", sdp: "v=0 offer" });
     await waitFor(() => seen.some((m) => m.type === "webrtc/answer"));
     assert.equal(seen.find((m) => m.type === "webrtc/answer")!.sdp, "answer-for:v=0 offer");
     assert.deepEqual(lines("whep"), ["POST /game/whep true"]);
+    // Audio gets its own WHEP session on its own path.
+    send(media.socket, { type: "webrtc/offer", track: "audio", sdp: "v=0 audio" });
+    await waitFor(() => seen.some((m) => m.type === "webrtc/answer" && m.track === "audio"));
+    assert.equal(seen.find((m) => m.track === "audio")!.sdp, "answer-for:v=0 audio");
+    assert.deepEqual(lines("whep"), ["POST /game/whep true", "POST /game-audio/whep true"]);
 
     // Input reaches the bridge only rebuilt from parsed numbers.
     send(input.socket, "k 30 1\nk 30 1; reboot\nb 272 1\nm 1.50 2\n");
@@ -713,7 +738,7 @@ process.exit(0);
     second.socket.destroy();
     input.socket.destroy();
     await waitFor(() => lines("bridge").at(-1) === "r");
-    await waitFor(() => lines("whep").includes("DELETE /game/whep/abc true"));
+    await waitFor(() => lines("whep").includes("DELETE /game/whep/abc true") && lines("whep").includes("DELETE /game-audio/whep/def true"));
     // Everything stops once the last page has been gone for the idle time.
     await waitFor(() => status().active === false && status().children.length === 0);
     assert.equal(status().encoder, null);

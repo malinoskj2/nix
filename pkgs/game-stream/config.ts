@@ -4,6 +4,9 @@ export const PREVIEW_PORTS = [8080, 8081, 8082, 8083, 8084] as const;
 // The always-on page keeps the last preview port, so agents' own servers start from 8080.
 export const STREAM_PORT = 8084;
 export const STREAM = "game";
+// Audio travels on its own path and peer connection: muxed with the video, every video packet waited
+// for audio of a later timestamp, and the browser held video back to lip-sync it with audio's deeper buffer.
+export const AUDIO_STREAM = "game-audio";
 export const NAME = /^[A-Za-z0-9._:@-]{1,128}$/;
 const IPV4 = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/;
 
@@ -172,14 +175,14 @@ export function mediaServerConfig(i: MediaServerInputs): string {
         user: i.user,
         pass: i.pass,
         ips: ["127.0.0.1/32"],
-        permissions: [
-          { action: "publish", path: STREAM },
-          { action: "read", path: STREAM },
-        ],
+        permissions: [STREAM, AUDIO_STREAM].flatMap((path) => [
+          { action: "publish", path },
+          { action: "read", path },
+        ]),
       },
     ],
     pathDefaults: { source: "publisher", overridePublisher: true },
-    paths: { [STREAM]: {} },
+    paths: { [STREAM]: {}, [AUDIO_STREAM]: {} },
   };
   return JSON.stringify(config, null, 2) + "\n";
 }
@@ -192,34 +195,35 @@ export interface EncodeInputs {
   rtspUrl: string;
 }
 
-// Constant frame rate, no B-frames and a keyframe every second, since WebRTC readers ask for
-// keyframes the publisher can't hear. NVENC takes the capture as BGRx and converts on the GPU.
+// No B-frames and a keyframe every second, since WebRTC readers ask for keyframes the publisher
+// can't hear. NVENC takes the capture as BGRx and converts on the GPU. Each encoder's VBV holds
+// about one frame, so a burst of motion is spread over the next frames instead of queueing.
+//
+// wf-recorder captures every frame the output draws. Its -r adds FFmpeg's fps filter, which holds
+// each frame until the next one arrives, so it's only used to lower the rate below the output's 60 Hz.
+// Otherwise the frames are numbered in a 1/fps time base, which rate control needs and which passes
+// each frame straight on. Audio goes through the publisher instead (publishArgs).
 export function captureArgs(i: EncodeInputs): string[] {
   const gop = String(i.fps);
   const codec: Record<Encoder, string[]> = {
-    av1_nvenc: ["-x", "bgr0", "-p", "preset=p4", "-p", "tune=ull", "-p", "rc=cbr", "-p", "b=12M", "-p", "bufsize=800k"],
-    h264_nvenc: ["-x", "bgr0", "-p", "preset=p4", "-p", "tune=ull", "-p", "rc=cbr", "-p", "b=20M", "-p", "bufsize=1300k", "-p", "profile=high"],
-    libx264: ["-x", "yuv420p", "-p", "preset=ultrafast", "-p", "tune=zerolatency", "-p", "crf=21", "-p", "maxrate=12000k", "-p", "bufsize=3000k"],
+    av1_nvenc: ["-x", "bgr0", "-p", "preset=p1", "-p", "tune=ull", "-p", "rc=cbr", "-p", "b=12M", "-p", `bufsize=${vbv(12_000, i.fps)}k`],
+    h264_nvenc: ["-x", "bgr0", "-p", "preset=p1", "-p", "tune=ull", "-p", "rc=cbr", "-p", "b=20M", "-p", `bufsize=${vbv(20_000, i.fps)}k`, "-p", "profile=high"],
+    libx264: ["-x", "yuv420p", "-p", "preset=ultrafast", "-p", "tune=zerolatency", "-p", "crf=21", "-p", "maxrate=12000k", "-p", `bufsize=${vbv(12_000, i.fps)}k`],
   };
   const lowDelay = i.encoder === "libx264" ? ["-p", "bf=0"] : ["-p", "bf=0", "-p", "zerolatency=1", "-p", "delay=0"];
-  const audio =
-    i.audio === false
-      ? []
-      : [`--audio=${i.audio}`, "-C", "libopus", "-P", "application=lowdelay", "-P", "frame_duration=10", "-R", "48000"];
+  const rate = i.fps < OUTPUT_HZ ? ["-r", String(i.fps)] : ["-B", String(i.fps), "-F", `settb=1/${i.fps},setpts=N`];
   return [
     "-y",
     "-o",
     i.output,
     "-D",
-    "-r",
-    String(i.fps),
+    ...rate,
     "-c",
     i.encoder,
     ...codec[i.encoder],
     "-p",
     `g=${gop}`,
     ...lowDelay,
-    ...audio,
     "-m",
     "nut",
     "-f",
@@ -227,6 +231,20 @@ export function captureArgs(i: EncodeInputs): string[] {
     "pipe:1",
   ];
 }
+
+// The sandbox's outputs refresh at 60 Hz, which sets the most frames a capture can get.
+const OUTPUT_HZ = 60;
+
+function vbv(kbps: number, fps: number): number {
+  return Math.ceil((kbps * 1.5) / Math.min(fps, OUTPUT_HZ));
+}
+
+export function audioRtspUrl(rtspUrl: string): string {
+  return rtspUrl.replace(new RegExp(`/${STREAM}$`), `/${AUDIO_STREAM}`);
+}
+
+// Packets small enough that MediaMTX forwards each one over WebRTC without splitting it again.
+const rtspOut = (url: string) => ["-strict", "experimental", "-f", "rtsp", "-rtsp_transport", "tcp", "-pkt_size", "1200", url];
 
 // wf-recorder can't open a network output, so ffmpeg copies its stream to MediaMTX unchanged.
 export function publishArgs(i: EncodeInputs): string[] {
@@ -248,33 +266,52 @@ export function publishArgs(i: EncodeInputs): string[] {
     "pipe:0",
     "-c",
     "copy",
-    "-strict",
-    "experimental",
-    "-f",
-    "rtsp",
-    "-rtsp_transport",
-    "tcp",
-    // Small enough that MediaMTX forwards each packet over WebRTC without splitting it again.
-    "-pkt_size",
-    "1200",
-    i.rtspUrl,
+    ...rtspOut(i.rtspUrl),
   ];
 }
 
-// Fragmented MP4 for viewers that can't reach the container address, one fragment per frame.
-export function remuxArgs(rtspUrl: string): string[] {
+// Audio is captured, encoded and published by a process of its own, to its own path: an FFmpeg
+// with both inputs paces one by the other's timestamps, and a muxer with both streams holds each
+// video packet until audio with a later timestamp has arrived.
+export function audioArgs(i: EncodeInputs): string[] | null {
+  if (i.audio === false) return null;
   return [
     "-hide_banner",
     "-loglevel",
     "warning",
-    "-fflags",
-    "nobuffer",
-    "-flags",
-    "low_delay",
-    "-rtsp_transport",
-    "tcp",
+    "-f",
+    "pulse",
+    "-fragment_size",
+    "1920",
+    "-name",
+    "game-stream",
     "-i",
-    rtspUrl,
+    i.audio,
+    "-c:a",
+    "libopus",
+    "-application",
+    "lowdelay",
+    "-frame_duration",
+    "10",
+    "-b:a",
+    "128k",
+    "-ar",
+    "48000",
+    "-ac",
+    "2",
+    ...rtspOut(audioRtspUrl(i.rtspUrl)),
+  ];
+}
+
+// Fragmented MP4 for viewers that can't reach the container address, one fragment per frame.
+export function remuxArgs(rtspUrl: string, audio: boolean): string[] {
+  const input = (url: string) => ["-fflags", "nobuffer", "-flags", "low_delay", "-rtsp_transport", "tcp", "-i", url];
+  return [
+    "-hide_banner",
+    "-loglevel",
+    "warning",
+    ...input(rtspUrl),
+    ...(audio ? [...input(audioRtspUrl(rtspUrl)), "-map", "0:v", "-map", "1:a"] : []),
     "-c",
     "copy",
     "-f",

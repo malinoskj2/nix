@@ -6,6 +6,7 @@ import net from "node:net";
 import { join } from "node:path";
 import type { Duplex } from "node:stream";
 import {
+  AUDIO_STREAM,
   ENCODER_CODEC,
   encoderLadder,
   mediaServerConfig,
@@ -231,6 +232,7 @@ interface Viewer {
   socket: TextSocket;
   codecs: Codec[] | null;
   whep: string | null;
+  whepAudio: string | null;
   remux: ChildProcess | null;
   closed: boolean;
   streamKey: string;
@@ -247,6 +249,7 @@ interface Pipeline {
   mediaServer: Supervised;
   bridge: Supervised;
   publishing: number;
+  audioPublishing: number;
   publishWaiters: Set<() => void>;
 }
 
@@ -375,6 +378,7 @@ export function serve(config: ServeConfig, platform: Platform): Promise<void> {
         mediaServer: null as unknown as Supervised,
         bridge: null as unknown as Supervised,
         publishing: 0,
+        audioPublishing: 0,
         publishWaiters: new Set(),
       };
       writeFileSync(
@@ -395,10 +399,10 @@ export function serve(config: ServeConfig, platform: Platform): Promise<void> {
         () => {
           const child = spawn(config.tools.mediamtx, [p.mediaConfig], { env, stdio: ["ignore", "pipe", "pipe"] });
           const onLine = (line: string) => {
-            if (line.includes(`is publishing to path '${STREAM}'`)) {
-              next.publishing++;
-              for (const wake of next.publishWaiters) wake();
-            }
+            if (line.includes(`is publishing to path '${STREAM}'`)) next.publishing++;
+            else if (line.includes(`is publishing to path '${AUDIO_STREAM}'`)) next.audioPublishing++;
+            else return;
+            for (const wake of next.publishWaiters) wake();
           };
           prefixed(child.stdout, "mediamtx", onLine);
           prefixed(child.stderr, "mediamtx", onLine);
@@ -507,8 +511,10 @@ export function serve(config: ServeConfig, platform: Platform): Promise<void> {
     writeStatus();
   }
 
-  function waitPublishing(current: Pipeline, after: number, ms: number, run?: EncoderRun): Promise<boolean> {
-    if (current.publishing > after) return Promise.resolve(true);
+  type Published = "publishing" | "audioPublishing";
+
+  function waitPublishing(current: Pipeline, after: number, ms: number, run?: EncoderRun, path: Published = "publishing"): Promise<boolean> {
+    if (current[path] > after) return Promise.resolve(true);
     return new Promise((resolve) => {
       const done = (ok: boolean) => {
         clearTimeout(timer);
@@ -516,7 +522,7 @@ export function serve(config: ServeConfig, platform: Platform): Promise<void> {
         run?.child.off("close", gone);
         resolve(ok);
       };
-      const wake = () => current.publishing > after && done(true);
+      const wake = () => current[path] > after && done(true);
       const gone = () => done(false);
       const timer = setTimeout(() => done(false), ms);
       current.publishWaiters.add(wake);
@@ -749,22 +755,25 @@ export function serve(config: ServeConfig, platform: Platform): Promise<void> {
   }
 
   async function endViewerMedia(v: Viewer) {
-    const whep = v.whep;
+    const sessions = [v.whep, v.whepAudio];
     v.whep = null;
+    v.whepAudio = null;
     if (v.remux) await stopChild(v.remux, 1000);
     v.remux = null;
     const current = pipeline;
-    if (whep && current) {
-      await fetch(`http://127.0.0.1:${current.whepPort}${whep}`, { method: "DELETE", headers: { authorization: basic(current) } }).catch(() => {});
-    }
+    if (current) await Promise.all(sessions.map((whep) => whep && endWhep(current, whep)));
   }
+
+  const endWhep = (current: Pipeline, location: string) =>
+    fetch(`http://127.0.0.1:${current.whepPort}${location}`, { method: "DELETE", headers: { authorization: basic(current) } }).catch(() => {});
 
   const basic = (current: Pipeline) => `Basic ${Buffer.from(`${current.user}:${current.pass}`).toString("base64")}`;
 
-  async function whepAnswer(current: Pipeline, offer: string): Promise<{ sdp: string; location: string | null }> {
+  async function whepAnswer(current: Pipeline, offer: string, path: string): Promise<{ sdp: string; location: string | null }> {
     const deadline = Date.now() + PUBLISH_TIMEOUT_MS;
+    const counter: Published = path === AUDIO_STREAM ? "audioPublishing" : "publishing";
     for (;;) {
-      const res = await fetch(`http://127.0.0.1:${current.whepPort}/${STREAM}/whep`, {
+      const res = await fetch(`http://127.0.0.1:${current.whepPort}/${path}/whep`, {
         method: "POST",
         headers: { "content-type": "application/sdp", authorization: basic(current) },
         body: offer,
@@ -774,7 +783,7 @@ export function serve(config: ServeConfig, platform: Platform): Promise<void> {
       if (res.status === 201) return { sdp: body, location: res.headers.get("location") };
       // Between encoders the path has no publisher for a moment.
       if (res.status === 404 && Date.now() < deadline) {
-        await waitPublishing(current, current.publishing, Math.max(0, deadline - Date.now()));
+        await waitPublishing(current, current[counter], Math.max(0, deadline - Date.now()), undefined, counter);
         continue;
       }
       throw new Error(`media server answered ${res.status}: ${body.slice(0, 200)}`);
@@ -783,7 +792,7 @@ export function serve(config: ServeConfig, platform: Platform): Promise<void> {
 
   function startRemux(v: Viewer, current: Pipeline) {
     const url = `rtsp://${current.user}:${current.pass}@127.0.0.1:${current.rtspPort}/${STREAM}`;
-    const child = spawn(config.tools.ffmpeg, remuxArgs(url), { stdio: ["ignore", "pipe", "pipe"] });
+    const child = spawn(config.tools.ffmpeg, remuxArgs(url, current.audio !== false), { stdio: ["ignore", "pipe", "pipe"] });
     v.remux = child;
     prefixed(child.stderr, "mse");
     child.stdout?.on("data", (chunk: Buffer) => v.socket.sendBinary(chunk));
@@ -795,7 +804,7 @@ export function serve(config: ServeConfig, platform: Platform): Promise<void> {
   }
 
   async function onMediaMessage(v: Viewer, text: string) {
-    let msg: { type?: unknown; codecs?: unknown; sdp?: unknown };
+    let msg: { type?: unknown; codecs?: unknown; sdp?: unknown; track?: unknown };
     try {
       msg = JSON.parse(text);
     } catch {
@@ -820,22 +829,29 @@ export function serve(config: ServeConfig, platform: Platform): Promise<void> {
           codec: ENCODER_CODEC[encoder.encoder],
           note: status.encoderNote,
           mime: mseMime(encoder.encoder, current.audio !== false),
+          audio: current.audio !== false,
           ...(await pageState(current)),
         }),
       );
-    } else if (msg.type === "webrtc/offer" && typeof msg.sdp === "string" && !v.whep && !v.remux) {
+    } else if (msg.type === "webrtc/offer" && typeof msg.sdp === "string" && !v.remux) {
+      const audio = msg.track === "audio";
+      if (audio ? v.whepAudio || current.audio === false : v.whep) return;
+      const path = audio ? AUDIO_STREAM : STREAM;
       try {
-        const { sdp, location } = await whepAnswer(current, msg.sdp);
+        const { sdp, location } = await whepAnswer(current, msg.sdp, path);
+        const session = location && location.startsWith(`/${path}/whep/`) ? location : null;
         if (v.closed) {
-          if (location) await fetch(`http://127.0.0.1:${current.whepPort}${location}`, { method: "DELETE", headers: { authorization: basic(current) } }).catch(() => {});
+          if (session) await endWhep(current, session);
           return;
         }
-        v.whep = location && location.startsWith(`/${STREAM}/whep/`) ? location : null;
-        v.socket.send(JSON.stringify({ type: "webrtc/answer", sdp }));
+        if (audio) v.whepAudio = session;
+        else v.whep = session;
+        v.socket.send(JSON.stringify({ type: "webrtc/answer", track: audio ? "audio" : "video", sdp }));
       } catch (err) {
-        v.socket.send(JSON.stringify({ type: "error", value: (err as Error).message }));
+        // A page plays the video without sound rather than lose it over the audio path.
+        v.socket.send(JSON.stringify(audio ? { type: "audio-error", value: (err as Error).message } : { type: "error", value: (err as Error).message }));
       }
-    } else if (msg.type === "mse" && !v.whep && !v.remux) {
+    } else if (msg.type === "mse" && !v.whep && !v.whepAudio && !v.remux) {
       startRemux(v, current);
     }
   }
@@ -850,7 +866,7 @@ export function serve(config: ServeConfig, platform: Platform): Promise<void> {
       reject(socket, 400);
       return;
     }
-    const v: Viewer = { socket: null as unknown as TextSocket, codecs: null, whep: null, remux: null, closed: false, streamKey };
+    const v: Viewer = { socket: null as unknown as TextSocket, codecs: null, whep: null, whepAudio: null, remux: null, closed: false, streamKey };
     const sock = acceptTextSocket(
       req,
       socket,

@@ -1,5 +1,5 @@
 import { spawn, type ChildProcess } from "node:child_process";
-import { captureArgs, isEncoder, NAME, publishArgs, type EncodeInputs } from "./config.ts";
+import { audioArgs, captureArgs, isEncoder, NAME, publishArgs, type EncodeInputs } from "./config.ts";
 
 // gpu-encode runs this under the game stream's lease, so the settings name no programs: the
 // capture and publisher are always the package's own.
@@ -15,10 +15,13 @@ export function parseEncodeInputs(text: string): EncodeInputs {
   return i;
 }
 
-// The capture and its publisher run as one workload, inside the GPU lease when NVENC encodes.
+// The capture, its publisher and the audio run as one workload, inside the GPU lease when NVENC
+// encodes, and stop together.
 export function encode(i: EncodeInputs, tools: { wfRecorder: string; ffmpeg: string }): Promise<number> {
   const capture = spawn(tools.wfRecorder, captureArgs(i), { stdio: ["ignore", "pipe", "pipe"] });
   const publish = spawn(tools.ffmpeg, publishArgs(i), { stdio: [capture.stdout!, "ignore", "pipe"] });
+  const audio = audioArgs(i);
+  const sound = audio && spawn(tools.ffmpeg, audio, { stdio: ["ignore", "ignore", "pipe"] });
   const label = (child: ChildProcess, name: string) =>
     child.stderr?.on("data", (d: Buffer) => {
       for (const line of d.toString().split(/[\r\n]+/)) {
@@ -28,9 +31,10 @@ export function encode(i: EncodeInputs, tools: { wfRecorder: string; ffmpeg: str
     });
   label(capture, "capture");
   label(publish, "publish");
+  if (sound) label(sound, "audio");
   return new Promise((resolve) => {
     let code: number | null = null;
-    const children = [capture, publish];
+    const children = sound ? [capture, publish, sound] : [capture, publish];
     // wf-recorder can hang after a failed open and ignore SIGTERM.
     const stop = () => {
       for (const child of children) if (child.exitCode === null && child.signalCode === null) child.kill("SIGTERM");

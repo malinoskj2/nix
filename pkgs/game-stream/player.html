@@ -391,7 +391,7 @@
   transportSel.addEventListener('change', () => connectMedia());
 
   // ---- Media: WebRTC, falling back to MSE over the WebSocket ----
-  let mediaWs = null, pc = null, statsTimer = null, fallbackTimer = null, retryTimer = null;
+  let mediaWs = null, pc = null, audioPc = null, statsTimer = null, fallbackTimer = null, retryTimer = null;
   let activeMode = 'none', streamInfo = null, stopped = false;
 
   const SIZE = { width: 1920, height: 1080, bitrate: 12e6, framerate: 60 };
@@ -427,6 +427,7 @@
     retryTimer = null;
     if (mediaWs) { mediaWs.onclose = null; try { mediaWs.close(); } catch {} mediaWs = null; }
     if (pc) { try { pc.close(); } catch {} pc = null; }
+    if (audioPc) { try { audioPc.close(); } catch {} audioPc = null; }
     video.srcObject = null;
     video.removeAttribute('src');
     activeMode = 'none';
@@ -470,7 +471,7 @@
     pc = peer;
     const stream = new MediaStream();
     video.srcObject = stream;
-    peer.ontrack = (ev) => {
+    const onTrack = (ev) => {
       stream.addTrack(ev.track);
       if (ev.receiver) {
         if ('playoutDelayHint' in ev.receiver) ev.receiver.playoutDelayHint = 0;
@@ -478,6 +479,7 @@
       }
       video.play().catch(() => {});
     };
+    peer.ontrack = onTrack;
     peer.onconnectionstatechange = () => {
       if (pc !== peer) return;
       if (peer.connectionState === 'connected') {
@@ -491,13 +493,25 @@
       }
     };
     peer.addTransceiver('video', { direction: 'recvonly' });
-    peer.addTransceiver('audio', { direction: 'recvonly' });
 
-    const ws = openMedia('webrtc', async () => {
+    // Sound comes on a peer connection of its own, so the browser never holds video back to
+    // line it up with audio, whose buffer runs deeper.
+    async function startAudio() {
+      const audioPeer = new RTCPeerConnection({ iceServers: [] });
+      audioPc = audioPeer;
+      audioPeer.ontrack = onTrack;
+      audioPeer.addTransceiver('audio', { direction: 'recvonly' });
+      const offer = await audioPeer.createOffer();
+      await audioPeer.setLocalDescription(offer);
+      if (audioPc === audioPeer) ws.send(JSON.stringify({ type: 'webrtc/offer', track: 'audio', sdp: offer.sdp }));
+    }
+
+    const ws = openMedia('webrtc', async (info) => {
       setStatus('warn', 'WebRTC connecting…');
       const offer = await peer.createOffer();
       await peer.setLocalDescription(offer);
-      ws.send(JSON.stringify({ type: 'webrtc/offer', sdp: offer.sdp }));
+      ws.send(JSON.stringify({ type: 'webrtc/offer', track: 'video', sdp: offer.sdp }));
+      if (info.audio) startAudio().catch(() => {});
       fallbackTimer = allowFallback ? setTimeout(() => {
         if (!connected && activeMode === 'webrtc') {
           toast('WebRTC unreachable from here; streaming over WebSocket instead');
@@ -505,7 +519,13 @@
         }
       }, 6000) : null;
     }, async (msg) => {
-      if (msg.type === 'webrtc/answer' && pc === peer) await peer.setRemoteDescription({ type: 'answer', sdp: msg.sdp });
+      if (msg.type === 'webrtc/answer' && pc === peer) {
+        const target = msg.track === 'audio' ? audioPc : peer;
+        if (target) await target.setRemoteDescription({ type: 'answer', sdp: msg.sdp });
+      } else if (msg.type === 'audio-error') {
+        if (audioPc) { try { audioPc.close(); } catch {} audioPc = null; }
+        toast('No sound: ' + msg.value, 4000);
+      }
     });
   }
 
@@ -525,7 +545,7 @@
 
   function startWebRTCStats() {
     clearInterval(statsTimer);
-    let lastFrames = 0, lastTs = performance.now();
+    let lastFrames = 0, lastTs = performance.now(), prev = null;
     statsTimer = setInterval(async () => {
       if (!pc) return;
       try {
@@ -538,6 +558,12 @@
           }
         });
         if (!inbound) return;
+        // Per-second averages: time in the jitter buffer and in the decoder, which RTT leaves out.
+        const delta = (key) => (inbound[key] || 0) - ((prev && prev[key]) || 0);
+        const emitted = delta('jitterBufferEmittedCount'), decoded = delta('framesDecoded');
+        const bufferMs = emitted > 0 ? Math.round(delta('jitterBufferDelay') * 1000 / emitted) : null;
+        const decodeMs = decoded > 0 ? delta('totalDecodeTime') * 1000 / decoded : null;
+        prev = inbound;
         if (typeof inbound.framesPerSecond === 'number') fps = Math.round(inbound.framesPerSecond);
         else if (typeof inbound.framesDecoded === 'number') {
           const now = performance.now();
@@ -551,7 +577,9 @@
           decoderLabel(inbound.decoderImplementation, inbound.powerEfficientDecoder, codec ? codec.mimeType : ''),
           `${video.videoWidth}×${video.videoHeight}`,
           `${fps}fps`,
-          ...(rttMs !== null ? [`${rttMs}ms`] : []),
+          ...(bufferMs !== null ? [`buffer ${bufferMs}ms`] : []),
+          ...(decodeMs !== null ? [`decode ${decodeMs.toFixed(1)}ms`] : []),
+          ...(rttMs !== null ? [`rtt ${rttMs}ms`] : []),
         ].join(' · ');
         statsEl.title = streamInfo && streamInfo.note ? `Encoder fallback: ${streamInfo.note}` : '';
       } catch {}
