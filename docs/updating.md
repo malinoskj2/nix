@@ -262,10 +262,11 @@ Treat a bump as a hardware change and test it on the device.
   Orca's Chat adds them to the thread config of a thread it opens on that model
   (`codex-model-settings.patch`). A session that switches model with `/model`
   or the Chat picker keeps the settings it started with. After a Codex update,
-  check in a trace log (`RUST_LOG=codex_core::session::turn=trace`, then
-  `logs_2.sqlite`'s `post sampling token usage` line) that an Astra turn shows
-  `auto_compact_scope_limit=Some(400000)` and a Sol turn its catalog default,
-  and drop all three once Codex can scope settings to a model.
+  run a one-word `codex -m <model> exec` with
+  `RUST_LOG=codex_core::session::turn=trace` and check its stderr's `post sampling
+  token usage` line: Astra shows `auto_compact_scope_limit=Some(400000)` and
+  `full_context_window_limit=Some(828400)`, Sol its catalog defaults. Drop all three
+  once Codex can scope settings to a model.
 - **OpenCode.** The `unstable` overlay points `pkgs.opencode` at
   `nixpkgs-unstable`'s OpenCode 2, so the release's 1.x is never installed. To
   run a release unstable doesn't have yet, override its `version`, source hash
