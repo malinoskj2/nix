@@ -208,8 +208,10 @@ export interface EncodeInputs {
 //
 // wf-recorder captures every frame the output draws. Its -r adds FFmpeg's fps filter, which holds
 // each frame until the next one arrives, so it's only used to lower the rate below the output's refresh.
-// Otherwise the frames are numbered in a 1/fps time base, which rate control needs and which passes
-// each frame straight on. Audio goes through the publisher instead (publishArgs).
+// Otherwise each frame is passed straight on with its capture time rounded to a 1/fps grid, the time
+// base rate control needs. Rounding the capture time rather than counting frames keeps video on the
+// wall clock, and so in step with audio, after frames the capture drops; a frame landing in a slot
+// already taken goes in the next one. Audio goes through the publisher instead (publishArgs).
 export function captureArgs(i: EncodeInputs): string[] {
   const fps = Math.min(i.fps, i.outputHz);
   const gop = String(fps);
@@ -220,7 +222,7 @@ export function captureArgs(i: EncodeInputs): string[] {
     libx264: ["-x", "yuv420p", "-p", "preset=ultrafast", "-p", "tune=zerolatency", "-p", "crf=21", "-p", `maxrate=${kbps(12_000)}k`, "-p", `bufsize=${vbv(kbps(12_000), fps)}k`],
   };
   const lowDelay = i.encoder === "libx264" ? ["-p", "bf=0"] : ["-p", "bf=0", "-p", "zerolatency=1", "-p", "delay=0"];
-  const rate = fps < i.outputHz ? ["-r", String(fps)] : ["-B", String(fps), "-F", `settb=1/${fps},setpts=N`];
+  const rate = fps < i.outputHz ? ["-r", String(fps)] : ["-B", String(fps), "-F", frameGrid(fps)];
   return [
     "-y",
     "-o",
@@ -239,6 +241,10 @@ export function captureArgs(i: EncodeInputs): string[] {
     // Node's stdio is a socket, which open("/dev/stdout") refuses; FFmpeg's pipe protocol writes fd 1.
     "pipe:1",
   ];
+}
+
+function frameGrid(fps: number): string {
+  return `settb=1/${fps},setpts='if(isnan(PREV_OUTPTS),0,max(PREV_OUTPTS+1,round((T-STARTT)*${fps})))'`;
 }
 
 // Pixels a second each encoder keeps up with alongside a game: half of what NVENC managed alone on
