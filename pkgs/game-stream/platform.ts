@@ -33,7 +33,7 @@ export async function hyprlandOutputs(): Promise<DisplayOutput[]> {
   if (!runtime || !existsSync(join(runtime, "hyprland-1"))) return [];
   try {
     const { stdout } = await run("hyprctl", ["monitors", "-j"], { timeout: 5000 });
-    type Mon = { name: string; width: number; height: number; focused: boolean; disabled?: boolean };
+    type Mon = { name: string; width: number; height: number; refreshRate?: number; focused: boolean; disabled?: boolean };
     return (JSON.parse(stdout) as Mon[])
       .filter((m) => !m.disabled)
       .map((m) => ({
@@ -42,6 +42,7 @@ export async function hyprlandOutputs(): Promise<DisplayOutput[]> {
         name: m.name,
         width: m.width,
         height: m.height,
+        ...(m.refreshRate ? { refresh: Math.round(m.refreshRate * 1000) } : {}),
         focused: m.focused,
       }));
   } catch {
