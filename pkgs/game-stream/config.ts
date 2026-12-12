@@ -37,8 +37,13 @@ export interface Preferences {
   fps: number;
 }
 
+// The owner's monitors refresh at 144 Hz and above; 120 halves the frame interval of 60 for each
+// stage that waits a frame (the game's present, sway's repaint, the capture) at a modest GPU cost.
+export const DEFAULT_FPS = 120;
+export const MAX_FPS = 144;
+
 export function parseStartArgs(argv: string[]): Preferences {
-  const options: Preferences = { fps: 60 };
+  const options: Preferences = { fps: DEFAULT_FPS };
   for (let i = 0; i < argv.length; i++) {
     const flag = argv[i];
     const value = () => {
@@ -61,7 +66,7 @@ export function parseStartArgs(argv: string[]): Preferences {
         break;
       case "--fps": {
         const fps = Number(value());
-        if (!Number.isInteger(fps) || fps < 10 || fps > 144) throw new UsageError("--fps must be 10-144");
+        if (!Number.isInteger(fps) || fps < 10 || fps > MAX_FPS) throw new UsageError(`--fps must be 10-${MAX_FPS}`);
         options.fps = fps;
         break;
       }
@@ -190,7 +195,9 @@ export function mediaServerConfig(i: MediaServerInputs): string {
 export interface EncodeInputs {
   encoder: Encoder;
   output: string;
+  // The effective rate (effectiveFps), and the output's refresh, which bounds it.
   fps: number;
+  outputHz: number;
   audio: string | false;
   rtspUrl: string;
 }
@@ -200,19 +207,20 @@ export interface EncodeInputs {
 // about one frame, so a burst of motion is spread over the next frames instead of queueing.
 //
 // wf-recorder captures every frame the output draws. Its -r adds FFmpeg's fps filter, which holds
-// each frame until the next one arrives, so it's only used to lower the rate below the output's 60 Hz.
+// each frame until the next one arrives, so it's only used to lower the rate below the output's refresh.
 // Otherwise the frames are numbered in a 1/fps time base, which rate control needs and which passes
 // each frame straight on. Audio goes through the publisher instead (publishArgs).
 export function captureArgs(i: EncodeInputs): string[] {
-  const fps = effectiveFps(i.fps);
+  const fps = Math.min(i.fps, i.outputHz);
   const gop = String(fps);
+  const kbps = (base: number) => bitrate(base, fps);
   const codec: Record<Encoder, string[]> = {
-    av1_nvenc: ["-x", "bgr0", "-p", "preset=p1", "-p", "tune=ull", "-p", "rc=cbr", "-p", "b=12M", "-p", `bufsize=${vbv(12_000, fps)}k`],
-    h264_nvenc: ["-x", "bgr0", "-p", "preset=p1", "-p", "tune=ull", "-p", "rc=cbr", "-p", "b=20M", "-p", `bufsize=${vbv(20_000, fps)}k`, "-p", "profile=high"],
-    libx264: ["-x", "yuv420p", "-p", "preset=ultrafast", "-p", "tune=zerolatency", "-p", "crf=21", "-p", "maxrate=12000k", "-p", `bufsize=${vbv(12_000, fps)}k`],
+    av1_nvenc: ["-x", "bgr0", "-p", "preset=p1", "-p", "tune=ull", "-p", "rc=cbr", "-p", `b=${kbps(12_000)}k`, "-p", `bufsize=${vbv(kbps(12_000), fps)}k`],
+    h264_nvenc: ["-x", "bgr0", "-p", "preset=p1", "-p", "tune=ull", "-p", "rc=cbr", "-p", `b=${kbps(20_000)}k`, "-p", `bufsize=${vbv(kbps(20_000), fps)}k`, "-p", "profile=high"],
+    libx264: ["-x", "yuv420p", "-p", "preset=ultrafast", "-p", "tune=zerolatency", "-p", "crf=21", "-p", `maxrate=${kbps(12_000)}k`, "-p", `bufsize=${vbv(kbps(12_000), fps)}k`],
   };
   const lowDelay = i.encoder === "libx264" ? ["-p", "bf=0"] : ["-p", "bf=0", "-p", "zerolatency=1", "-p", "delay=0"];
-  const rate = fps < OUTPUT_HZ ? ["-r", String(fps)] : ["-B", String(fps), "-F", `settb=1/${fps},setpts=N`];
+  const rate = fps < i.outputHz ? ["-r", String(fps)] : ["-B", String(fps), "-F", `settb=1/${fps},setpts=N`];
   return [
     "-y",
     "-o",
@@ -233,12 +241,28 @@ export function captureArgs(i: EncodeInputs): string[] {
   ];
 }
 
-// The sandbox's outputs refresh at 60 Hz, which sets the most frames a capture can get. Asking for
-// more would number 60 real frames a second in a finer time base: slow motion at half the bitrate.
-const OUTPUT_HZ = 60;
+// Pixels a second each encoder keeps up with alongside a game: half of what NVENC managed alone on
+// the RTX 5090 at 1920x1080 from system memory, preset p1 (AV1 473 fps, H.264 487 fps), so the rate
+// a size gets stays real-time.
+const ENCODER_PIXEL_RATE: Record<Encoder, number> = {
+  av1_nvenc: 1920 * 1080 * 236,
+  h264_nvenc: 1920 * 1080 * 243,
+  // x264 shares the CPU with the game, so it never spends more than it does on 1920x1080 at 60.
+  libx264: 1920 * 1080 * 60,
+};
 
-export function effectiveFps(fps: number): number {
-  return Math.min(fps, OUTPUT_HZ);
+// The output's refresh sets the most frames a capture can get: asking for more would number the
+// real frames in a finer time base, which plays slow at a fraction of the bitrate. The encoder's
+// throughput at the stream's size caps it too.
+export function effectiveFps(requested: number, outputHz: number, encoder: Encoder, width: number, height: number): number {
+  const encodable = Math.floor(ENCODER_PIXEL_RATE[encoder] / Math.max(1, width * height));
+  return Math.max(10, Math.min(requested, outputHz, encodable));
+}
+
+// Rate control spends the budget per frame, so a faster stream gets more bits a second, though not
+// in proportion: consecutive frames differ less.
+function bitrate(kbpsAt60: number, fps: number): number {
+  return Math.round((kbpsAt60 * Math.sqrt(Math.max(fps, 60) / 60)) / 100) * 100;
 }
 
 function vbv(kbps: number, fps: number): number {
@@ -365,9 +389,18 @@ export interface DisplayOutput {
   name: string;
   width: number;
   height: number;
-  // Millihertz, as sway reports it; absent for Hyprland, whose mode the page never changes.
+  // Millihertz; absent when the compositor doesn't say, which reads as 60 Hz.
   refresh?: number;
   focused: boolean;
+}
+
+export function outputHz(o: DisplayOutput): number {
+  return o.refresh ? Math.round(o.refresh / 1000) : 60;
+}
+
+// sway's headless outputs take any refresh, so one slower than the stream is raised for it.
+export function raisedMode(o: DisplayOutput, fps: number): string | null {
+  return o.compositor === "sway" && outputHz(o) < fps ? `${o.width}x${o.height}@${fps}Hz` : null;
 }
 
 export function pickOutput(

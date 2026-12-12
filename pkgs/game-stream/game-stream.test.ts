@@ -20,8 +20,10 @@ import {
   originAllowed,
   parseListenArgs,
   parseStartArgs,
+  outputHz,
   pickOutput,
   publishArgs,
+  raisedMode,
   remuxArgs,
   streamId,
   tokenMatches,
@@ -145,6 +147,7 @@ describe("config", () => {
   const encodeInputs = {
     output: "HEADLESS-1",
     fps: 60,
+    outputHz: 60,
     audio: "sandbox-speaker.monitor" as string | false,
     rtspUrl: "rtsp://u1:p1@127.0.0.1:40000/game",
   };
@@ -162,17 +165,49 @@ describe("config", () => {
       if (encoder !== "libx264") assert.match(args, /-x bgr0 .*preset=p1 -p tune=ull.*zerolatency=1/);
       else assert.match(args, /-x yuv420p .*tune=zerolatency/);
     }
-    assert.match(captureArgs({ ...encodeInputs, encoder: "av1_nvenc" }).join(" "), /b=12M -p bufsize=300k/);
+    assert.match(captureArgs({ ...encodeInputs, encoder: "av1_nvenc" }).join(" "), /b=12000k -p bufsize=300k/);
     assert.match(captureArgs({ ...encodeInputs, encoder: "libx264", fps: 30 }).join(" "), /-D -r 30 .*bufsize=600k/);
   });
 
   test("a rate above the output's refresh runs at the refresh, with the budget, VBV and GOP for that rate", () => {
-    assert.equal(effectiveFps(120), 60);
-    assert.equal(effectiveFps(30), 30);
-    const args = captureArgs({ ...encodeInputs, encoder: "av1_nvenc", fps: 120 }).join(" ");
+    assert.equal(effectiveFps(120, 60, "av1_nvenc", 1280, 800), 60);
+    assert.equal(effectiveFps(30, 120, "av1_nvenc", 1280, 800), 30);
+    assert.equal(effectiveFps(144, 144, "av1_nvenc", 1920, 1080), 144);
+    const args = captureArgs({ ...encodeInputs, encoder: "av1_nvenc", fps: 120, outputHz: 60 }).join(" ");
     assert.match(args, /-D -B 60 -F settb=1\/60,setpts=N /);
     assert.match(args, / -p g=60 /);
-    assert.match(args, /b=12M -p bufsize=300k/);
+    assert.match(args, /b=12000k -p bufsize=300k/);
+  });
+
+  test("at 120 Hz each frame is numbered in 1/120 s, keyframes stay a second apart, and the budget grows by the square root", () => {
+    const at120 = { ...encodeInputs, fps: 120, outputHz: 120 };
+    const av1 = captureArgs({ ...at120, encoder: "av1_nvenc" }).join(" ");
+    assert.match(av1, /-D -B 120 -F settb=1\/120,setpts=N /);
+    assert.match(av1, / -p g=120 /);
+    assert.match(av1, /b=17000k -p bufsize=213k/);
+    assert.match(captureArgs({ ...at120, encoder: "h264_nvenc" }).join(" "), /b=28300k -p bufsize=354k/);
+    assert.match(captureArgs({ ...at120, encoder: "libx264" }).join(" "), /maxrate=17000k -p bufsize=213k/);
+    // Below the output's refresh, the fps filter lowers the rate.
+    assert.match(captureArgs({ ...at120, fps: 60, encoder: "av1_nvenc" }).join(" "), /-D -r 60 .* -p g=60 /);
+  });
+
+  test("the encoder's throughput at the stream's size caps the rate", () => {
+    assert.ok(effectiveFps(144, 144, "libx264", 2560, 1440) < 144);
+    assert.ok(effectiveFps(144, 144, "libx264", 2560, 1440) >= 10);
+    assert.equal(effectiveFps(144, 144, "h264_nvenc", 1920, 1080), 144);
+    assert.equal(effectiveFps(144, 144, "av1_nvenc", 1920, 1080), 144);
+    assert.equal(effectiveFps(144, 144, "av1_nvenc", 2560, 1440), 132);
+    assert.equal(effectiveFps(144, 144, "h264_nvenc", 2560, 1440), 136);
+  });
+
+  test("a sway output slower than the stream is raised to its rate; others are left alone", () => {
+    const sway: DisplayOutput = { compositor: "sway", display: "wayland-1", name: "HEADLESS-1", width: 1280, height: 800, refresh: 60000, focused: true };
+    assert.equal(raisedMode(sway, 120), "1280x800@120Hz");
+    assert.equal(raisedMode({ ...sway, refresh: 120000 }, 120), null);
+    assert.equal(raisedMode({ ...sway, refresh: 144000 }, 120), null);
+    assert.equal(raisedMode({ ...sway, compositor: "hyprland", refresh: undefined }, 120), null);
+    assert.equal(outputHz({ ...sway, refresh: 119_998 }), 120);
+    assert.equal(outputHz({ ...sway, refresh: undefined }), 60);
   });
 
   test("the publisher copies the video, and audio goes to its own path from its own process", () => {
@@ -197,6 +232,8 @@ describe("config", () => {
       { ...good, output: "HEADLESS-1 -f /tmp/x" },
       { ...good, audio: "a;b" },
       { ...good, fps: 1000 },
+      { ...good, fps: 145 },
+      { ...good, outputHz: "120; rm" },
       { ...good, rtspUrl: "rtsp://u:p@10.0.0.1:1/game" },
       { ...good, rtspUrl: "file:///etc/passwd" },
       { ...good, wfRecorder: "/tmp/cuda-job" },
@@ -222,6 +259,9 @@ describe("config", () => {
     assert.throws(() => parseStartArgs(["--port", "8080"]), UsageError);
     assert.equal(parseStartArgs(["--no-audio"]).audio, false);
     assert.equal(parseStartArgs(["--fps", "30"]).fps, 30);
+    assert.equal(parseStartArgs([]).fps, 120);
+    assert.equal(parseStartArgs(["--fps", "144"]).fps, 144);
+    assert.throws(() => parseStartArgs(["--fps", "145"]), UsageError);
     assert.throws(() => parseStartArgs(["--bogus"]), UsageError);
   });
 
@@ -288,7 +328,7 @@ process.on("SIGTERM", () => process.exit(0));`,
     try {
       let ended: number | null = null;
       const run = encode(
-        { encoder: "libx264", output: "HEADLESS-1", fps: 60, audio: "sandbox-speaker.monitor", rtspUrl: "rtsp://u1:p1@127.0.0.1:40000/game" },
+        { encoder: "libx264", output: "HEADLESS-1", fps: 60, outputHz: 60, audio: "sandbox-speaker.monitor", rtspUrl: "rtsp://u1:p1@127.0.0.1:40000/game" },
         { wfRecorder, ffmpeg },
         { firstMs: 20, maxMs: 80, healthyMs: 10_000 },
       ).then((code) => (ended = code));

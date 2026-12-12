@@ -1,16 +1,17 @@
 import { spawn, type ChildProcess } from "node:child_process";
-import { audioArgs, captureArgs, isEncoder, NAME, publishArgs, type EncodeInputs } from "./config.ts";
+import { audioArgs, captureArgs, isEncoder, MAX_FPS, NAME, publishArgs, type EncodeInputs } from "./config.ts";
 
 // gpu-encode runs this under the game stream's lease, so the settings name no programs: the
 // capture and publisher are always the package's own.
 export function parseEncodeInputs(text: string): EncodeInputs {
   const i = JSON.parse(text) as EncodeInputs;
   if (typeof i !== "object" || i === null) throw new Error("invalid settings");
-  const known = new Set(["encoder", "output", "fps", "audio", "rtspUrl"]);
+  const known = new Set(["encoder", "output", "fps", "outputHz", "audio", "rtspUrl"]);
   if (Object.keys(i).some((key) => !known.has(key))) throw new Error("unknown setting");
   if (!isEncoder(i.encoder)) throw new Error("unknown encoder");
   if (!NAME.test(i.output) || (i.audio !== false && !NAME.test(i.audio))) throw new Error("invalid output or audio name");
-  if (!Number.isInteger(i.fps) || i.fps < 10 || i.fps > 144) throw new Error("invalid fps");
+  if (!Number.isInteger(i.fps) || i.fps < 10 || i.fps > MAX_FPS) throw new Error("invalid fps");
+  if (!Number.isInteger(i.outputHz) || i.outputHz < 1 || i.outputHz > 1000) throw new Error("invalid output refresh");
   if (!/^rtsp:\/\/[A-Za-z0-9]+:[A-Za-z0-9]+@127\.0\.0\.1:\d+\/game$/.test(i.rtspUrl)) throw new Error("invalid RTSP URL");
   return i;
 }

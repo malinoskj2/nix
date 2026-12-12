@@ -7,6 +7,7 @@ import { join } from "node:path";
 import type { Duplex } from "node:stream";
 import {
   AUDIO_STREAM,
+  DEFAULT_FPS,
   effectiveFps,
   ENCODER_CODEC,
   encoderLadder,
@@ -14,7 +15,9 @@ import {
   mseMime,
   NAME,
   originAllowed,
+  outputHz,
   pickOutput,
+  raisedMode,
   remuxArgs,
   STREAM,
   STREAM_ID_PATH,
@@ -245,9 +248,14 @@ interface Viewer {
 }
 
 interface Pipeline {
+  // As the first viewer found it; teardown puts it back.
   output: DisplayOutput;
   audio: string | false;
+  // Asked for; each encoder runs at effectiveFps of it.
   fps: number;
+  hz: number;
+  width: number;
+  height: number;
   user: string;
   pass: string;
   rtspPort: number;
@@ -317,6 +325,7 @@ export function serve(config: ServeConfig, platform: Platform): Promise<void> {
     status.viewers = [...viewers].filter((v) => !v.closed).length;
     status.active = pipeline !== null;
     status.encoder = encoder?.encoder ?? null;
+    if (!encoder) status.fps = null;
     const tmp = `${p.status}.tmp`;
     writeFileSync(tmp, JSON.stringify(status) + "\n", { mode: 0o600 });
     renameSync(tmp, p.status);
@@ -376,10 +385,21 @@ export function serve(config: ServeConfig, platform: Platform): Promise<void> {
       if (!NAME.test(output.name) || !NAME.test(output.display)) throw new Error(`output ${JSON.stringify(output.name)} has an unusable name`);
       const audio = prefs?.audio ?? (await platform.audioSource());
       if (!config.candidateIp) throw new Error("no private IPv4 address for WebRTC");
+      const fps = prefs?.fps ?? DEFAULT_FPS;
+      let hz = outputHz(output);
+      const mode = raisedMode(output, fps);
+      if (mode) {
+        await platform.setMode(output.name, mode).catch((err: Error) => console.error(`[game-stream] could not set ${output.name} to ${mode}: ${err.message}`));
+        const now = (await platform.outputs()).find((o) => o.name === output.name && o.display === output.display);
+        if (now) hz = outputHz(now);
+      }
       const next: Pipeline = {
         output,
         audio,
-        fps: prefs?.fps ?? 60,
+        fps,
+        hz,
+        width: output.width,
+        height: output.height,
         user: randomBytes(9).toString("hex"),
         pass: randomBytes(18).toString("hex"),
         rtspPort: await platform.freePort(),
@@ -458,10 +478,10 @@ export function serve(config: ServeConfig, platform: Platform): Promise<void> {
         throw new Error("the media server did not start");
       }
       pipeline = next;
-      Object.assign(status, { output: output.name, display: output.display, audio, fps: effectiveFps(next.fps), error: undefined });
+      Object.assign(status, { output: output.name, display: output.display, audio, fps: null, error: undefined });
       writeStatus();
       touch();
-      console.error(`[game-stream] active: ${output.name} on ${output.display} (${output.width}x${output.height}), audio ${audio || "off"}`);
+      console.error(`[game-stream] active: ${output.name} on ${output.display} (${output.width}x${output.height}@${hz}Hz), audio ${audio || "off"}`);
       return next;
     })().finally(() => {
       activating = null;
@@ -491,12 +511,12 @@ export function serve(config: ServeConfig, platform: Platform): Promise<void> {
     status.inputConnected = false;
     await (encoderChange = encoderChange.then(stopEncoder));
     await Promise.all([current.bridge.stop(2000), current.mediaServer.stop(3000)]);
-    // The page may have resized sway's output; leave it as the first viewer found it.
+    // The page may have resized sway's output, and the stream raised its refresh; leave it as the first viewer found it.
     const { output } = current;
     if (output.compositor === "sway") {
       const mode = `${output.width}x${output.height}${output.refresh ? `@${(output.refresh / 1000).toFixed(3)}Hz` : ""}`;
-      const size = await platform.outputSize(output.name);
-      if (size && (size.width !== output.width || size.height !== output.height)) {
+      const now = (await platform.outputs().catch(() => [])).find((o) => o.name === output.name && o.display === output.display);
+      if (now && (now.width !== output.width || now.height !== output.height || outputHz(now) !== outputHz(output))) {
         await platform.setMode(output.name, mode).catch((err: Error) => console.error(`[game-stream] could not restore ${output.name} to ${mode}: ${err.message}`));
       }
     }
@@ -549,10 +569,13 @@ export function serve(config: ServeConfig, platform: Platform): Promise<void> {
   }
 
   function launchEncoder(current: Pipeline, choice: Encoder): EncoderRun {
+    const fps = effectiveFps(current.fps, current.hz, choice, current.width, current.height);
+    status.fps = fps;
     const inputs: EncodeInputs = {
       encoder: choice,
       output: current.output.name,
-      fps: current.fps,
+      fps,
+      outputHz: current.hz,
       audio: current.audio,
       rtspUrl: `rtsp://${current.user}:${current.pass}@127.0.0.1:${current.rtspPort}/${STREAM}`,
     };
@@ -671,6 +694,8 @@ export function serve(config: ServeConfig, platform: Platform): Promise<void> {
       } catch (err) {
         failure = err;
       }
+      const size = await platform.outputSize(current.output.name).catch(() => null);
+      if (size) Object.assign(current, size);
       if (!keep || pipeline !== current) return;
       const before = current.publishing;
       const run = launchEncoder(current, keep);
@@ -697,7 +722,7 @@ export function serve(config: ServeConfig, platform: Platform): Promise<void> {
     if (!current || current.output.compositor !== "sway" || resizing) return;
     resizing = true;
     try {
-      await restartEncoder(current, () => platform.setMode(current.output.name, `${mode}@60Hz`));
+      await restartEncoder(current, () => platform.setMode(current.output.name, `${mode}@${current.hz}Hz`));
       socket.send(JSON.stringify({ type: "resized", size: await platform.outputSize(current.output.name) }));
       broadcast({ type: "reconnect", reason: "resized" });
     } catch (err) {
