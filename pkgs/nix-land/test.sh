@@ -90,17 +90,28 @@ STUB
 printf '#!/bin/sh\nexec bash %s/nix-stub.bash "$@"\n' "$root" >stubs/nix
 export NIX_LAND_TEST_ROOT=$root NIX_LAND_LINT=$root/lint.nix NIX_LAND_STRUCTURE=$root/structure.nix LINT_STATUS=0
 echo '{ flake, system }: "structure-marker" # last line' >structure.nix
-export NIX_LAND_MEMINFO=$root/meminfo NIX_LAND_AGENT_CGROUP=$root/agent.slice NIX_LAND_MEMORY_WAIT=0
-# agent.slice: a 74 GiB limit, CURRENT bytes charged (40 GiB) and INACTIVE bytes of them reclaimable.
-agent_slice() {
-  mkdir -p agent.slice
-  echo "${1:-79456894976}" >agent.slice/memory.max
-  echo "${2:-42949672960}" >agent.slice/memory.current
-  printf 'anon 8751828992\nfile 38239846400\ninactive_file %s\n' "${3:-0}" >agent.slice/memory.stat
+export NIX_LAND_MEMINFO=$root/meminfo NIX_LAND_CGROUP_ROOT=$root/cgroup NIX_LAND_MEMORY_WAIT=0
+# A cgroup LEVEL under cgroup/ with memory.high HIGH, memory.max MAX, CURRENT bytes charged and
+# INACTIVE bytes of them reclaimable.
+cgroup_level() {
+  mkdir -p "cgroup/$1"
+  echo "$2" >"cgroup/$1/memory.high"
+  echo "$3" >"cgroup/$1/memory.max"
+  echo "$4" >"cgroup/$1/memory.current"
+  printf 'anon 1\nfile 1\ninactive_file %s\n' "${5:-0}" >"cgroup/$1/memory.stat"
+}
+daemon=agent.slice/agent-nix.slice/nix-daemon.service
+# home's caps: agent.slice 74G, agent-nix.slice uncapped, nix-daemon 20G high and 24G max, with
+# 40 GiB charged to agent.slice and 2 GiB to the daemon.
+cgroups() {
+  rm -rf cgroup
+  cgroup_level agent.slice max 79456894976 42949672960
+  cgroup_level agent.slice/agent-nix.slice max max 2147483648
+  cgroup_level $daemon 21474836480 25769803776 2147483648
 }
 plenty_of_memory() {
   printf 'MemTotal:       67108864 kB\nMemAvailable:   %s kB\n' "${1:-33554432}" >meminfo
-  agent_slice
+  cgroups
 }
 plenty_of_memory
 default_structure() {
@@ -118,7 +129,7 @@ chmod +x stubs/*
 export PATH=$root/stubs:$PATH
 
 setup() {
-  rm -rf origin.git nix switched nix-calls check-runs checks eval-fail host-system structure-error agent.slice
+  rm -rf origin.git nix switched nix-calls check-runs checks eval-fail host-system structure-error cgroup
   mkdir checks eval-fail host-system
   default_structure
   plenty_of_memory
@@ -505,37 +516,73 @@ grep -q 'cannot read MemAvailable' stderr
 # agent.slice with 14 GiB under its limit and 1 GiB of it reclaimable is short, though the
 # machine has 32 GiB available; with 2 GiB reclaimable it has the 16 GiB.
 setup
-agent_slice 79456894976 64424509440 1073741824
+cgroup_level agent.slice max 79456894976 64424509440 1073741824
 expect_failure memory
-grep -q 'only 15 GiB left under agent.slice.s limit before reading the local system' stderr
+grep -q "only 15 GiB left under agent.slice's limit, which needs 16 before reading the local system" stderr
 [[ ! -e nix-calls ]]
 
 setup
-agent_slice 79456894976 64424509440 2147483648
+cgroup_level agent.slice max 79456894976 64424509440 2147483648
 out=$(land --dry-run work --expect "$(work_sha)")
 [[ $out == CHECKED* ]]
 
-# Both short: the failure names both.
+# nix-daemon.service is measured against memory.high, not memory.max: 13 GiB charged leaves 7
+# under its 20 GiB, though 11 under its 24 GiB max, and it needs 8. 12 GiB charged leaves 8.
+setup
+cgroup_level $daemon 21474836480 25769803776 13958643712
+expect_failure memory
+grep -q "only 7 GiB left under nix-daemon.service's limit, which needs 8 before reading the local system" stderr
+[[ ! -e nix-calls ]]
+
+setup
+cgroup_level $daemon 21474836480 25769803776 12884901888
+out=$(land --dry-run work --expect "$(work_sha)")
+[[ $out == CHECKED* ]]
+
+# Without a memory.high, memory.max is the limit.
+setup
+cgroup_level $daemon max 25769803776 18253611008
+expect_failure memory
+grep -q "only 7 GiB left under nix-daemon.service's limit" stderr
+
+# A capped agent-nix.slice needs 16 GiB.
+setup
+cgroup_level agent.slice/agent-nix.slice max 25769803776 10737418240
+expect_failure memory
+grep -q "only 14 GiB left under agent-nix.slice's limit, which needs 16" stderr
+
+# Every short level and MemAvailable are named together.
 setup
 plenty_of_memory 8388608
-agent_slice 79456894976 79456894976
+cgroup_level agent.slice max 79456894976 79456894976
+cgroup_level $daemon 21474836480 25769803776 21474836480
 expect_failure memory
-grep -q 'only 8 GiB available and only 0 GiB left under agent.slice.s limit before reading the local system' stderr
+grep -q "only 8 GiB available and only 0 GiB left under nix-daemon.service's limit, which needs 8 and only 0 GiB left under agent.slice's limit, which needs 16 before reading the local system" stderr
 
-# An uncapped or absent agent.slice leaves MemAvailable alone to decide.
+# Uncapped levels leave MemAvailable alone to decide.
 setup
-agent_slice max 79456894976
-out=$(land --dry-run work --expect "$(work_sha)")
-[[ $out == CHECKED* ]]
-setup
-rm -r agent.slice
+cgroup_level agent.slice max max 79456894976
+cgroup_level $daemon max max 79456894976
 out=$(land --dry-run work --expect "$(work_sha)")
 [[ $out == CHECKED* ]]
 
+# Absent levels are skipped, and the log says so once per level.
 setup
-printf 'anon 1\n' >agent.slice/memory.stat
+rm -r cgroup
+out=$(land --dry-run work --expect "$(work_sha)")
+[[ $out == CHECKED* ]]
+[[ $(grep -c 'no cgroup agent.slice/agent-nix.slice/nix-daemon.service; its memory limit is not checked' stderr) == 1 ]]
+[[ $(grep -c 'no cgroup agent.slice; its memory limit is not checked' stderr) == 1 ]]
+
+# Unreadable levels fail closed.
+setup
+printf 'anon 1\n' >cgroup/$daemon/memory.stat
 expect_failure memory
-grep -q "cannot read agent.slice's memory" stderr
+grep -q "cannot read the memory of nix-daemon.service" stderr
+setup
+rm cgroup/agent.slice/memory.high
+expect_failure memory
+grep -q "cannot read the memory of agent.slice" stderr
 
 setup
 out=$(NIX_LAND_MEMORY_WAIT=soon land work --expect "$(work_sha)") && exit 1
