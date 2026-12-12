@@ -35,6 +35,13 @@ let
     rustc = toolchain;
   };
 
+  # The cargo setup hook sets LIBGIT2_NO_VENDOR, so libgit2-sys links the system libgit2.
+  libgit2Inputs = [
+    libgit2
+    openssl
+    zlib
+  ];
+
   dylintCrate =
     pname: hash: cargoHash:
     let
@@ -47,12 +54,7 @@ let
       inherit pname src cargoHash;
       version = dylintVersion;
       nativeBuildInputs = [ pkg-config ];
-      buildInputs = [
-        libgit2
-        openssl
-        zlib
-      ];
-      env.LIBGIT2_NO_VENDOR = "1";
+      buildInputs = libgit2Inputs;
       preBuild = vendoredDylint;
       doCheck = false;
     };
@@ -100,7 +102,11 @@ let
     version = dylintVersion;
     src = ./driver;
     cargoLock.lockFile = ./driver/Cargo.lock;
-    nativeBuildInputs = [ git ];
+    nativeBuildInputs = [
+      git
+      pkg-config
+    ];
+    buildInputs = libgit2Inputs;
     env = {
       RUSTUP_TOOLCHAIN = toolchainName;
       RUSTFLAGS = "-C link-args=-Wl,-rpath,${toolchain}/lib";
@@ -119,7 +125,11 @@ let
     version = "0.1.0";
     src = ./lints;
     cargoLock.lockFile = ./lints/Cargo.lock;
-    nativeBuildInputs = [ dylint-link ];
+    nativeBuildInputs = [
+      dylint-link
+      pkg-config
+    ];
+    buildInputs = libgit2Inputs;
     env = {
       RUSTUP_TOOLCHAIN = toolchainName;
       DYLINT_DRIVER_PATH = driver;
