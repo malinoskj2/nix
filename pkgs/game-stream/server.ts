@@ -35,6 +35,7 @@ const MAX_SIGNAL_MESSAGE = 64 * 1024;
 const ENCODER_LINGER_MS = 3000;
 const PUBLISH_TIMEOUT_MS = 12_000;
 const NVENC_RETRY_MS = 5 * 60_000;
+const ENCODER_HEALTHY_MS = 10_000;
 const MEDIA_SERVER_START_MS = 10_000;
 const REFUSAL = /^GPU lease refused|gpu-encode: (?:stopped|GPU unavailable)/;
 
@@ -59,6 +60,7 @@ export interface ServeConfig {
   idleMs: number;
   // The next encoder to start asks for NVENC again this long after the scheduler refused it.
   nvencRetryMs?: number;
+  encoderHealthyMs?: number;
   nvenc: boolean;
   tools: {
     mediamtx: string;
@@ -234,6 +236,8 @@ interface EncoderRun {
   encoder: Encoder;
   child: ChildProcess;
   stopping: boolean;
+  retry: boolean;
+  publishedAt: number | null;
 }
 
 export function serve(config: ServeConfig, platform: Platform): Promise<void> {
@@ -268,6 +272,7 @@ export function serve(config: ServeConfig, platform: Platform): Promise<void> {
   let nvencRefused: string | null = null;
   let nvencRefusedAt = 0;
   const failedEncoders = new Map<Encoder, string>();
+  let retryEncoder: Encoder | null = null;
   const viewers = new Set<Viewer>();
   let controller: TextSocket | null = null;
   let resizing = false;
@@ -448,6 +453,7 @@ export function serve(config: ServeConfig, platform: Platform): Promise<void> {
     }
     rmSync(p.mediaConfig, { force: true });
     failedEncoders.clear();
+    retryEncoder = null;
     nvencRefused = null;
     Object.assign(status, { output: null, display: null, audio: null, encoderNote: null, bridgeReady: false });
     writeStatus();
@@ -509,9 +515,11 @@ export function serve(config: ServeConfig, platform: Platform): Promise<void> {
             stdio: ["ignore", "ignore", "pipe"],
           })
         : spawn(program, [...args, settings], { env: childEnv(current.output.display), stdio: ["ignore", "ignore", "pipe"] });
-    const run: EncoderRun = { encoder: choice, child, stopping: false };
+    const run: EncoderRun = { encoder: choice, child, stopping: false, retry: retryEncoder === choice, publishedAt: null };
+    retryEncoder = null;
     const tail: string[] = [];
     let waiting: string | null = null;
+    let refusedHere = false;
     prefixed(child.stderr, choice, (line) => {
       tail.push(line);
       if (tail.length > 8) tail.shift();
@@ -521,6 +529,7 @@ export function serve(config: ServeConfig, platform: Platform): Promise<void> {
       if (refused) {
         nvencRefused = waiting ?? refused[1] ?? refused[2];
         nvencRefusedAt = Date.now();
+        refusedHere = true;
       }
     });
     child.on("error", (err) => tail.push(err.message));
@@ -528,9 +537,17 @@ export function serve(config: ServeConfig, platform: Platform): Promise<void> {
       if (encoder !== run || run.stopping) return;
       encoder = null;
       writeStatus();
-      console.error(`[game-stream] ${choice} exited (${code}) while streaming`);
-      failedEncoders.set(choice, tail.at(-1) ?? `exited ${code}`);
-      // Pages reconnect and ask for the stream again, which restarts the next encoder down the ladder.
+      // wf-recorder ends cleanly when its output changes size, so a clean exit or a long healthy run gets
+      // one restart of the same encoder; a restart that dies before it settles goes down the ladder.
+      const healthy = run.publishedAt !== null && Date.now() - run.publishedAt >= (config.encoderHealthyMs ?? ENCODER_HEALTHY_MS);
+      if (!refusedHere && (healthy || (code === 0 && run.publishedAt !== null && !run.retry))) {
+        console.error(`[game-stream] ${choice} exited (${code}) while streaming; restarting it`);
+        retryEncoder = choice;
+      } else {
+        console.error(`[game-stream] ${choice} exited (${code}) while streaming`);
+        failedEncoders.set(choice, tail.at(-1) ?? `exited ${code}`);
+      }
+      // Pages reconnect and ask for the stream again, which starts that encoder or the next one down the ladder.
       broadcast({ type: "reconnect", reason: `${choice} stopped` });
     });
     return run;
@@ -557,6 +574,7 @@ export function serve(config: ServeConfig, platform: Platform): Promise<void> {
       encoder = run;
       writeStatus();
       if (await waitPublishing(current, before, PUBLISH_TIMEOUT_MS, run)) {
+        run.publishedAt = Date.now();
         status.encoderNote = notes.length ? notes.join("; ") : nvencRefused && choice === "libx264" ? `NVENC: ${nvencRefused}` : null;
         if (!config.nvenc && choice === "libx264") status.encoderNote = "no NVENC in this sandbox";
         writeStatus();
@@ -607,7 +625,7 @@ export function serve(config: ServeConfig, platform: Platform): Promise<void> {
       const run = launchEncoder(current, keep);
       encoder = run;
       writeStatus();
-      await waitPublishing(current, before, PUBLISH_TIMEOUT_MS, run);
+      if (await waitPublishing(current, before, PUBLISH_TIMEOUT_MS, run)) run.publishedAt = Date.now();
     });
     await encoderChange;
     if (failure) throw failure;
