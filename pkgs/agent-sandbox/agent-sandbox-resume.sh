@@ -57,7 +57,7 @@ if [[ $bot_status == 0 ]]; then
   fi
   cd "${bot_home#*$'\n'}" || exit 2
 # agent-sandbox-exec names any other sandbox after the Git repository it runs in.
-elif ! started_in_sandbox || ! git rev-parse --show-toplevel >/dev/null 2>&1; then
+elif ! started_in_sandbox || ! safe-git --top-of . >/dev/null 2>&1; then
   # Steam workspaces keep their sandbox transcripts in their own home.
   # shellcheck source=/dev/null
   source "$AGENT_SANDBOX_STEAM_WORKSPACE_LIB"

@@ -1,7 +1,7 @@
 import { execFileSync, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import {
-  closeSync, mkdirSync, openSync, readdirSync, readFileSync, readlinkSync, realpathSync,
+  closeSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, readlinkSync, realpathSync,
   renameSync, rmSync, statSync, writeFileSync,
 } from 'node:fs';
 import { homedir } from 'node:os';
@@ -147,11 +147,13 @@ function resolveMissing(path: string, links: Set<string>): string {
   }
 }
 
+// Found without git, which would read a checkout's config, which can move the top elsewhere,
+// and block on a FIFO planted where it expects a file.
 export function repoRoot(cwd = process.cwd()): string {
-  try {
-    return execFileSync('git', ['rev-parse', '--show-toplevel'], { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim();
-  } catch {
-    return resolvedPath(cwd);
+  const start = resolvedPath(cwd);
+  for (let dir = start; ; dir = dirname(dir)) {
+    if (lstatSync(join(dir, '.git'), { throwIfNoEntry: false })) return dir;
+    if (dirname(dir) === dir) return start;
   }
 }
 

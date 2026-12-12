@@ -42,12 +42,14 @@ if [[ $bot_status != 0 ]] && workspace=$(approved_steam_workspace); then
   launcher_args+=(--steam-workspace "$workspace")
 fi
 
-if repo_root=$(git rev-parse --show-toplevel 2>/dev/null); then
+# The checkout and its git files are sandbox-writable: git would read their config, which can
+# move the top elsewhere, and block on a FIFO. safe-git finds the top without reading anything.
+if repo_root=$(safe-git --top-of . 2>/dev/null); then
   identity=$repo_root
-  # Linked worktrees use the main repository's name, regardless of their directory.
-  git_common_dir=$(git rev-parse --path-format=absolute --git-common-dir)
-  if [[ $(basename "$git_common_dir") == .git ]]; then
-    repo_root=$(dirname "$git_common_dir")
+  # Linked worktrees use the main repository's name, regardless of their directory. Their own
+  # .git names it, so it only labels the container.
+  if main=$(safe-git --main-of "$repo_root" 2>/dev/null); then
+    repo_root=$main
   fi
   alias=sandbox-$(basename "$repo_root")
 elif [[ $bot_status == 0 ]]; then

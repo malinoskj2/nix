@@ -136,6 +136,7 @@
   rust-lints,
   rustc,
   rustfmt,
+  safe-git,
   sccache,
   socat,
   sops,
@@ -1075,8 +1076,8 @@ let
     runtimeInputs = [
       botHome
       coreutils
-      git
       nodejs
+      safe-git
     ];
     runtimeEnv = {
       AGENT_SANDBOX_HOOK_PROXY = lib.getExe hookProxy;
@@ -1094,8 +1095,8 @@ let
       botHome
       coreutils
       execAgent
-      git
       jq
+      safe-git
     ];
     runtimeEnv = {
       AGENT_SANDBOX_HOST_BOT_IDS = lib.concatStringsSep " " (import ./host-bots.nix);
@@ -1221,7 +1222,7 @@ symlinkJoin {
           cp ${./steam-workspace.sh} steam-workspace.sh
           cp ${./prepare-orca-hooks.py} prepare-orca-hooks.py
           cp ${./test-agent-sandbox-exec.py} test-agent-sandbox-exec.py
-          python3 -B test-agent-sandbox-exec.py -v
+          SAFE_GIT_SCRIPT=${../safe-git/safe-git.sh} python3 -B test-agent-sandbox-exec.py -v
           touch $out
         '';
     launcherOpencodeTests =

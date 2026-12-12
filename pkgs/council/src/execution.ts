@@ -1,16 +1,19 @@
-import { spawn, spawnSync } from "node:child_process";
+import { spawn } from "node:child_process";
 import type { ChildProcess } from "node:child_process";
-import { argv, env } from "node:process";
+import { lstatSync, realpathSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { argv, cwd, env } from "node:process";
 import { Readable } from "node:stream";
 
 const helper = argv.at(2);
 
+// Found without git, which would read a checkout's config, which can move the top elsewhere,
+// and block on a FIFO planted where it expects a file.
 export function gitRoot(): string | undefined {
-  if (helper === undefined) throw new Error("Missing council exec helper");
-  const git = spawnSync(helper, ["git", "rev-parse", "--show-toplevel"], {
-    encoding: "utf8", stdio: ["ignore", "pipe", "pipe", "pipe"],
-  });
-  return git.status === 0 ? git.stdout : undefined;
+  for (let dir = realpathSync(cwd()); ; dir = dirname(dir)) {
+    if (lstatSync(join(dir, ".git"), { throwIfNoEntry: false })) return dir;
+    if (dirname(dir) === dir) return undefined;
+  }
 }
 
 export function spawnBackend(command: [string, ...string[]], stdio: [number, number, number]): ChildProcess {

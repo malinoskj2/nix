@@ -205,6 +205,42 @@ check 'worktree remove --force removes a worktree with a submodule' safe_git -C 
 check 'the worktree is gone' test ! -e "$tmp/w2"
 check 'no planted program ran in the second repository' no_marker
 
+# A FIFO where git expects a file would block it forever.
+git init -q -b main "$tmp/m3"
+git -C "$tmp/m3" -c user.name=t -c user.email=t@t commit -q --allow-empty -m one
+git -C "$tmp/m3" worktree add -q -b w3 "$tmp/w3"
+a3=$tmp/m3/.git/worktrees/w3
+bounded() { timeout --kill-after=2 30 bash -c '"$@"' _ "$@"; }
+refused() { bounded bash -c '! "$@" 2>/dev/null' _ "$@"; }
+export -f bounded refused
+fifo_at() {
+  mv "$1" "$1.real"
+  mkfifo "$1"
+}
+unfifo() {
+  rm "$1"
+  mv "$1.real" "$1"
+}
+for f in "$a3/index" "$tmp/m3/.git/packed-refs" "$tmp/m3/.git/info/exclude" "$tmp/m3/.git/config" "$a3/gitdir" "$tmp/w3/.git"; do
+  [[ -e $f ]] || : >"$f"
+  fifo_at "$f"
+  check "a FIFO at ${f#"$tmp"/} is refused" refused safe_git -C "$tmp/w3" status --porcelain
+  check "--main-of refuses a FIFO at ${f#"$tmp"/}" bash -c '[[ $1 == */config || $1 == */index || $1 == */packed-refs || $1 == */exclude ]] || refused safe_git --main-of "$2"' _ "$f" "$tmp/w3"
+  unfifo "$f"
+done
+check 'the checkout works again' bounded safe_git -C "$tmp/w3" status --porcelain
+mkfifo "$tmp/w3/.gitignore"
+out=$(bounded safe_git --timeout 2 -C "$tmp/w3" status --porcelain 2>&1) && status=0 || status=$?
+check 'git is stopped when it opens a FIFO the checks could not see' test "$status" = 128
+check 'the stop names the timeout' grep -q 'timed out' <<<"$out"
+rm "$tmp/w3/.gitignore"
+check 'a bad --timeout is refused' refused safe_git --timeout 0 -C "$tmp/w3" status
+check '--top-of names the checkout from a subdirectory' test "$(mkdir -p "$tmp/w3/d/e" && safe_git --top-of "$tmp/w3/d/e")" = "$tmp/w3"
+fifo_at "$tmp/w3/.git"
+check '--top-of reads nothing' test "$(bounded safe_git --top-of "$tmp/w3")" = "$tmp/w3"
+unfifo "$tmp/w3/.git"
+check '--top-of refuses a directory outside Git' refused safe_git --top-of /
+
 ((fails == 0)) || {
   echo "$fails failure(s)"
   exit 1

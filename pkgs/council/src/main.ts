@@ -9,7 +9,7 @@ import { runMember } from "./member.ts";
 import type { Member } from "./arguments.ts";
 import type { MemberResult } from "./member.ts";
 import { report } from "./report.ts";
-import { readText, trim } from "./text.ts";
+import { readText } from "./text.ts";
 
 const PREAMBLE = `You are one member of a review council. Two other models answer the same request independently, and the caller weighs all three.
 Work read-only: never edit, create or delete files, commit, push or change any state. Reading files and running read-only commands is fine.
@@ -32,8 +32,7 @@ async function buildPrompt(promptFile: string, contextFiles: readonly string[]):
 }
 
 function defaultParent(): string {
-  const root = gitRoot();
-  return join(root === undefined ? cwd() : trim(root), ".tmp", "council");
+  return join(gitRoot() ?? cwd(), ".tmp", "council");
 }
 
 async function newRunDirectory(parent: string): Promise<string> {

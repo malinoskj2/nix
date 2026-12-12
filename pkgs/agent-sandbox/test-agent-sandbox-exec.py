@@ -19,6 +19,7 @@ PREPARE_HOOKS = HERE / "prepare-orca-hooks.py"
 RESUME = HERE / "agent-sandbox-resume.sh"
 BOT_HOME = HERE / "agent-sandbox-bot-home.sh"
 TOHRU = "3001d2e5-f2ec-4efc-965d-7be4b9e99e02"
+SAFE_GIT = Path(os.environ.get("SAFE_GIT_SCRIPT", HERE.parent / "safe-git" / "safe-git.sh"))
 
 
 def git_init(path):
@@ -36,6 +37,7 @@ class Harness(unittest.TestCase):
         self.bin = self.home / "bin"
         self.bin.mkdir()
         self.script("agent-sandbox-bot-home", f'exec bash "{BOT_HOME}"')
+        self.script("safe-git", f'SAFE_GIT_REAL="$(command -v git)" exec bash -euo pipefail "{SAFE_GIT}" "$@"')
         self.prepare_hooks = self.script(
             "agent-sandbox-prepare-orca-hooks", f'exec {shlex.join([sys.executable, str(PREPARE_HOOKS)])} "$@"'
         )
@@ -287,6 +289,41 @@ class SandboxAliasTest(Harness):
                 result = self.launch(cwd, **extra)
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertEqual(result.stdout.strip(), identity)
+
+    def test_checkout_config_and_fifos_cannot_move_or_stall_the_launch(self):
+        self.script("launcher", 'echo "$AGENT_SANDBOX_NAME $AGENT_SANDBOX_IDENTITY"')
+        repo = git_init(self.home / "projects/app")
+        other = git_init(self.home / "projects/other")
+        worktree = self.home / "orca/workspaces/app/feature"
+        git = ["git", "-C", str(repo), "-c", "user.name=t", "-c", "user.email=t@t"]
+        subprocess.run([*git, "commit", "-q", "--allow-empty", "-m", "base"], check=True)
+        subprocess.run([*git, "worktree", "add", "-q", "-b", "feature", str(worktree)], check=True)
+        subprocess.run(["git", "-C", str(worktree), "config", "core.worktree", str(other)], check=True)
+        result = self.launch(worktree)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        name, identity = result.stdout.split()
+        self.assertRegex(name, r"^agent-sandbox-sandbox-app-h")
+        self.assertEqual(identity, str(worktree))
+        admin = repo / ".git/worktrees/feature"
+        for fifo in (admin / "gitdir", worktree / ".git"):
+            with self.subTest(fifo=fifo):
+                fifo.rename(fifo.with_name(fifo.name + ".real"))
+                os.mkfifo(fifo)
+                # run_script's timeout fails the test if the launch blocks on the FIFO.
+                result = self.launch(worktree)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                name, identity = result.stdout.split()
+                self.assertRegex(name, r"^agent-sandbox-sandbox-feature-h")
+                self.assertEqual(identity, str(worktree))
+                resumed = self.resume_here(worktree)
+                self.assertEqual(resumed.returncode, 0, resumed.stderr)
+                self.assertEqual(resumed.stdout.strip(), "sandbox")
+                fifo.unlink()
+                fifo.with_name(fifo.name + ".real").rename(fifo)
+
+    def resume_here(self, cwd):
+        self.script("agent-sandbox-exec", "echo sandbox")
+        return self.run_script(RESUME, cwd, "claude", "--resume", "x", AGENT_SANDBOX_HOST_BOT_IDS=TOHRU)
 
     def test_bots_root_and_other_folders_still_need_git(self):
         for cwd in (self.bots, self.home / "elsewhere"):
