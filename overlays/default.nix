@@ -68,7 +68,8 @@ in
     in
     {
       pkgsWithCuda = importWithCuda inputs.nixpkgs;
-      llama-cpp-cuda = (importWithCuda inputs.nixpkgs-llama).llama-cpp;
+      # llama.cpp 1.1 for Qwen 4, which the release lacks.
+      llama-cpp-cuda = (importWithCuda inputs.nixpkgs-unstable).llama-cpp;
       # The CUDA code we compile ourselves builds for home's RTX 5090 (12.0) alone, without PTX:
       # each further capability is another full compile. Take cudaPackages and its flags from here.
       pkgsForGpu = importWith inputs.nixpkgs {

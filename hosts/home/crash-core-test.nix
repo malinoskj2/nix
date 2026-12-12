@@ -78,7 +78,7 @@ in
 
   nodes.machine = {
     imports = [ ./crash-core.nix ];
-    boot.kernelPackages = pkgs.linuxPackages_6_18;
+    boot.kernelPackages = pkgs.linuxPackages_7_3;
     virtualisation.cores = 2;
     environment.systemPackages = [
       abortSelf

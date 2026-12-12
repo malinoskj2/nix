@@ -198,6 +198,15 @@ Treat a bump as a hardware change and test it on the device.
 
 ## Pins outside `flake.lock`
 
+- **Kernel on `home`.** [`hosts/home/scheduler.nix`](../hosts/home/scheduler.nix)
+  takes one kernel series, `linuxPackages_7_3`, rather than `linuxPackages_latest`,
+  and the crash-core VM test in [`crash-core-test.nix`](../hosts/home/crash-core-test.nix)
+  uses the same series, since its bpftrace probes run on `home`'s kernel. Move both
+  together, to a maintained stable or longterm series on kernel.org (never an RC),
+  once the NVIDIA open module and `ryzen_smu` build against it, and keep the previous
+  generation in Limine until the new one has booted. The scheduler is the kernel's own
+  EEVDF; nothing loads a sched_ext scheduler, so `/sys/kernel/sched_ext/state` reads
+  `disabled`. The other hosts keep their release default or hardware kernels.
 - **NVIDIA driver on `home`.**
   [`hosts/home/nvidia.nix`](../hosts/home/nvidia.nix) builds the R620
   production driver, newer than the release's default. The version and every

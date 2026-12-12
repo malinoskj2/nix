@@ -69,6 +69,8 @@
             enable = true;
             # Simplifying would unquote the expansions that the scripts quote inside [[ ]].
             simplify = false;
+            # The flags below make shfmt ignore .editorconfig, and the module no longer defaults to 2.
+            indent_size = 2;
           };
           statix.enable = true;
           stylua.enable = true;

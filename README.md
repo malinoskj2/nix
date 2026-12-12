@@ -19,7 +19,7 @@ imported as-is. Borrow whatever's useful.
   shared by every themed app
 - 🤖 **Every host built in CI** on native x86_64-linux and aarch64-linux runners,
   with weekly auto-updates
-- ⚡ **sched_ext tuning** for the 9950X3D in [`scheduler.nix`](hosts/home/scheduler.nix)
+- ⚡ **V-Cache-first EEVDF scheduling** for the 9950X3D in [`scheduler.nix`](hosts/home/scheduler.nix)
 
 ## 🚀 Usage
 
