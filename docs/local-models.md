@@ -459,6 +459,7 @@ outside sandbox mounts.
 | Site cutouts and Tohru part tracking | Under a GPU reservation, run `local-models run sam3.1 -- sam3-python SCRIPT ...`. The launcher sets `SAM` to the leased checkpoint directory. |
 | H3 | Run the job under `local-models run h3 -- COMMAND` and pass `--models "$MODEL_LOAD_ROOT/h3"` to `scripts/run-h3.py` inside the command. The separate `h3-fl2va` alias supplies the pinned FL2VA NVFP4 checkpoint with shared encoder/VAEs for native ComfyUI first/last-frame conditioning. NVFP4 requires Blackwell. Runners and the ComfyUI environment remain in their projects. |
 | Open-H3 Regenerate 2K | Use `by-name/open-h3-regenerate-2k` for FL2VA refinement and `by-name/open-h3-regenerate-2k-ic` for in-context Ref2VA refinement. Each alias mirrors the directory layout expected by its upstream `infer.py --weights` loader. See [Open-H3 refiner preparation](#open-h3-refiner-preparation). |
+| H3 ControlNet Union 2.0 | Run VideoX-Fun's `predict_v2v_control.py` under `local-models run open-h3-regenerate-2k h3-controlnet-union-2.0`, with `model_name` at the refiner's `base_model` and `transformer_path` at this alias's checkpoint. See [H3 ControlNet Union 2.0](#h3-controlnet-union-20). |
 | Lyra 2.0 | Run the job under `local-models run lyra-2.0 umt5-xxl-tokenizer da3nested-giant-large-1.1 -- COMMAND`. Inside the command, link the runtime's `checkpoints/` to `$MODEL_LOAD_ROOT/lyra-2.0/checkpoints` and pass `--checkpoint_dir checkpoints/model`. Set `LYRA_TOKENIZER` to `$MODEL_LOAD_ROOT/umt5-xxl-tokenizer` and `LYRA_DA3_BASE` to `$MODEL_LOAD_ROOT/da3nested-giant-large-1.1`. Install MoGe or VIPE as required by the chosen pipeline. NVIDIA licenses Lyra 2.0 for internal scientific research and development. [Upstream inference guide](https://github.com/nv-tlabs/lyra/blob/9fffc9adc37004091ecf26ef03abfb3abdf4d59a/Lyra-2/README.md) · [Model license](https://huggingface.co/nvidia/Lyra-2.0/blob/c178c3fcf12b63cf98f6749999e6ecb63901669f/README.md#licenseterms-of-use) |
 | Torchvision VGG16 (LPIPS) | `torchvision-vgg16-imagenet1k-v1` holds `vgg16-397923af.pth` (553 MB, SHA-256 `397923af…`), the file `VGG16_Weights.IMAGENET1K_V1` downloads, at `hub/checkpoints/` so torch.hub finds it without a download. Under `local-models run torchvision-vgg16-imagenet1k-v1 -- COMMAND`, link it into a writable cache: `mkdir -p "$TORCH_HOME/hub/checkpoints" && ln -sf "$MODEL_LOAD_ROOT/torchvision-vgg16-imagenet1k-v1/hub/checkpoints/vgg16-397923af.pth" "$TORCH_HOME/hub/checkpoints/"`. Setting `TORCH_HOME="$MODEL_LOAD_ROOT/torchvision-vgg16-imagenet1k-v1"` also works when nothing else in the process downloads through torch.hub. HY-World 2.0's 3DGS trainer (`world_gs_trainer`, a dependency of `hy-world-2.0`) builds torchmetrics' LPIPS VGG even with a zero LPIPS weight; the LPIPS linear layers ship inside torchmetrics and the `lpips` wheel, so only this backbone is catalogued. |
 | Speech research | `WhisperModel("$MODEL_ROOT/by-name/whisper-tiny.en", local_files_only=True)` using an expanded environment path. |
@@ -513,6 +514,23 @@ FL2VA's Sharp tensor from the local INT8 Ref2VA file with
 `fetch_sharp_table.py --source-model`. Prepare IC's `ic_time.safetensors` from
 the original `base_model/transformer_ref` shards using Olm's helper. Runtime
 compatibility on the 5090 remains unverified. [Pinned Olm setup](https://github.com/o-l-l-i/ComfyUI-Olm-Open-H3-Regenerate-2K/blob/29e5ca9680648797011c4ddc06d38b7f04f1f78d/README.md)
+
+### H3 ControlNet Union 2.0
+
+The `h3-controlnet-union-2.0` alias holds Alibaba PAI's 13.5 GB control branch
+for the MiniMax H3 FL2VA transformer from the `media` store. One checkpoint
+covers Canny, depth, HED, MLSD, pose, scribble, layout, grayscale and
+inpainting. It contains only `control_proj_in` and 10 `control_blocks`. Its
+base is the `base_model` directory of `open-h3-regenerate-2k`, which is
+byte-identical to the diffusers root of the official MiniMax H3 release, apart
+from `transformer_ref`. Point VideoX-Fun's `model_name` there and its
+`transformer_path` at this alias's checkpoint. Set `config_path` to
+`config/minimax_h3/minimax_h3_control_inpaint_post_norm.yaml`, because the v1
+`minimax_h3_control.yaml` loads without error but drops half the control branch.
+Keep `guidance_scale` at 1.0. The bf16 transformer and Qwen3-VL encoder are
+about 62 GB each, so a 32 GB card needs `model_group_offload` or a qfloat8
+mode. Runtime compatibility on the 5090 remains unverified. The MiniMax H3
+Community License applies. [Model card](https://huggingface.co/alibaba-pai/MiniMax-H3-Fun-Controlnet-Union-2.0/blob/7d2c95de2e351ed6a0b360af45f62daa04c26f88/README.md) · [VideoX-Fun control example](https://github.com/aigc-apps/VideoX-Fun/blob/2f62475b6843ab68d3fdbd66d046b578a2d08c25/examples/minimax_h3_fun/predict_v2v_control.py)
 
 ## Validation and rollout
 

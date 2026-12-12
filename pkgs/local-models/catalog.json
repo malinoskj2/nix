@@ -5383,6 +5383,59 @@
       "compatibility": "unverified",
       "loader": "Olm Open-H3 IC Loader (Ref2VA): use this pruned INT8 ConvRot checkpoint with the open-h3-regenerate-2k-ic adapter bundle and BF16 upscaler, plus the Qwen AWQ encoder and FP16 video VAE from h3. Prepare ic_time.safetensors in the runtime project."
     },
+    "h3-controlnet-union-2.0": {
+      "enabled": true,
+      "kind": "adapter",
+      "store": "media",
+      "dependencies": [
+        "open-h3-regenerate-2k"
+      ],
+      "compatibility": "unverified",
+      "loader": "VideoX-Fun examples/minimax_h3_fun/predict_v2v_control.py (predict_v2v_control_inpaint.py for inpainting) under local-models run open-h3-regenerate-2k h3-controlnet-union-2.0: model_name = $MODEL_LOAD_ROOT/open-h3-regenerate-2k/base_model, transformer_path = $MODEL_LOAD_ROOT/h3-controlnet-union-2.0/MiniMax-H3-Fun-Controlnet-Union-2.0.safetensors, config_path = config/minimax_h3/minimax_h3_control_inpaint_post_norm.yaml, guidance_scale = 1.0. The v1 minimax_h3_control.yaml loads silently with half the control branch.",
+      "base": "open-h3-regenerate-2k",
+      "baseSources": [
+        {
+          "repository": "Efficient-Large-Model/Open-H3-Regenerate-2K",
+          "revision": "50c09cf1df5f9262b9279868c1c666bd5fe3476b"
+        },
+        {
+          "repository": "Efficient-Large-Model/Open-H3-Regenerate-2K-IC",
+          "revision": "54a7104b204fb46486cf85c2f600942118186d57"
+        }
+      ],
+      "notes": [
+        "Control branch only (control_proj_in and 10 control_blocks) for the MiniMax-H3 FL2VA transformer. The base_model directory of open-h3-regenerate-2k is byte-identical to the MiniMaxAI/MiniMax-H3 diffusers root at 12253298adb81e36757eabebb81d2ba1c0cc70cc apart from transformer_ref. MiniMax H3 Community License; not gated."
+      ],
+      "files": [
+        {
+          "repository": "alibaba-pai/MiniMax-H3-Fun-Controlnet-Union-2.0",
+          "revision": "7d2c95de2e351ed6a0b360af45f62daa04c26f88",
+          "path": "MiniMax-H3-Fun-Controlnet-Union-2.0.safetensors",
+          "target": "MiniMax-H3-Fun-Controlnet-Union-2.0.safetensors",
+          "size": 13551637688,
+          "sha256": "ecaf457aacc18ca6ed9889a276a36722e88c09962549bcd9e153b97e35ea921e",
+          "imports": []
+        },
+        {
+          "repository": "alibaba-pai/MiniMax-H3-Fun-Controlnet-Union-2.0",
+          "revision": "7d2c95de2e351ed6a0b360af45f62daa04c26f88",
+          "path": "LICENSE",
+          "target": "LICENSE",
+          "size": 17604,
+          "gitSha1": "c389b45855337ccec8ddeb389f4fe902abcd0b19",
+          "imports": []
+        },
+        {
+          "repository": "alibaba-pai/MiniMax-H3-Fun-Controlnet-Union-2.0",
+          "revision": "7d2c95de2e351ed6a0b360af45f62daa04c26f88",
+          "path": "NOTICE",
+          "target": "NOTICE",
+          "size": 121,
+          "gitSha1": "65d507740b0ae63baacdcc501b35ee1ffa5d1226",
+          "imports": []
+        }
+      ]
+    },
     "open-h3-regenerate-2k": {
       "enabled": true,
       "kind": "pipeline",
