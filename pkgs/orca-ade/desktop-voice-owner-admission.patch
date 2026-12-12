@@ -1,5 +1,5 @@
 diff --git a/src/cli/arguments/args.test.ts b/src/cli/arguments/args.test.ts
-index d23bd4f80..e574eca18 100644
+index d23bd4f80d6..e574eca1825 100644
 --- a/src/cli/arguments/args.test.ts
 +++ b/src/cli/arguments/args.test.ts
 @@ -1,3 +1,4 @@
@@ -36,10 +36,10 @@ index d23bd4f80..e574eca18 100644
      const parsed = parseArgs(
        ['--environment', 'status', 'worktree', 'list'],
 diff --git a/src/cli/discovery/flag-help-text.ts b/src/cli/discovery/flag-help-text.ts
-index 3d7de88d2..182099873 100644
+index 760f14c8aad..ca4b1c7fe0b 100644
 --- a/src/cli/discovery/flag-help-text.ts
 +++ b/src/cli/discovery/flag-help-text.ts
-@@ -41,6 +41,7 @@ export const FLAG_HELP_TEXT: Record<string, string> = {
+@@ -39,6 +39,7 @@ export const FLAG_HELP_TEXT: Record<string, string> = {
    help: '--help                 Show this help message',
    'include-visual-layouts': '--include-visual-layouts Include tab and pane topology in JSON output',
    interrupt: '--interrupt            Send as an interrupt-style input when supported',
@@ -48,7 +48,7 @@ index 3d7de88d2..182099873 100644
    'spec-file': '--spec-file <path|->  Read the spec from a file or stdin',
    id: '--id <id>             Identifier for a target item or permission',
 diff --git a/src/cli/orchestration/workers/worker-launch-handler.ts b/src/cli/orchestration/workers/worker-launch-handler.ts
-index 2dd65f517..a15a3c1f6 100644
+index f4e21e7c234..791176596a9 100644
 --- a/src/cli/orchestration/workers/worker-launch-handler.ts
 +++ b/src/cli/orchestration/workers/worker-launch-handler.ts
 @@ -35,6 +35,12 @@ export const ORCHESTRATION_WORKER_LAUNCH_HANDLER: Record<string, CommandHandler>
@@ -64,7 +64,7 @@ index 2dd65f517..a15a3c1f6 100644
      const terminal = getPresentStringFlag(flags, 'terminal')
      const model = getOptionalStringFlag(flags, 'model')
      const effort = getOptionalStringFlag(flags, 'effort')
-@@ -60,6 +66,7 @@ export const ORCHESTRATION_WORKER_LAUNCH_HANDLER: Record<string, CommandHandler>
+@@ -61,6 +67,7 @@ export const ORCHESTRATION_WORKER_LAUNCH_HANDLER: Record<string, CommandHandler>
      const forQuestion = getOptionalStringFlag(flags, 'for')
      const params = {
        task,
@@ -72,7 +72,7 @@ index 2dd65f517..a15a3c1f6 100644
        ...(spec ? { spec } : {}),
        ...(taskTitle ? { taskTitle } : {}),
        ...(deps ? { deps } : {}),
-@@ -106,7 +113,10 @@ export const ORCHESTRATION_WORKER_LAUNCH_HANDLER: Record<string, CommandHandler>
+@@ -108,7 +115,10 @@ export const ORCHESTRATION_WORKER_LAUNCH_HANDLER: Record<string, CommandHandler>
            process.stderr.write(`${wakeNote}\n`)
          }
        })
@@ -85,7 +85,7 @@ index 2dd65f517..a15a3c1f6 100644
      }
      const keepOpenState =
 diff --git a/src/cli/specs/orchestration-worker-specs.ts b/src/cli/specs/orchestration-worker-specs.ts
-index 20838bd43..db7aebc88 100644
+index 20838bd434a..db7aebc8896 100644
 --- a/src/cli/specs/orchestration-worker-specs.ts
 +++ b/src/cli/specs/orchestration-worker-specs.ts
 @@ -6,13 +6,14 @@ export const ORCHESTRATION_WORKER_COMMAND_SPECS: CommandSpec[] = [
@@ -116,7 +116,7 @@ index 20838bd43..db7aebc88 100644
        '--for <message id> links the worker to a question you took and are starting it to answer. The start never fails on it: the receipt says when the question could not be linked, and why.',
        'With --spec and no bound Run, a coordinator gets a new Run bound to it, named after the Task title; the receipt names the Run it created or joined.',
 diff --git a/src/main/bots/bot-structured-session-wiring.ts b/src/main/bots/bot-structured-session-wiring.ts
-index 03a080ed4..28b0b78ff 100644
+index 03a080ed473..28b0b78ff2a 100644
 --- a/src/main/bots/bot-structured-session-wiring.ts
 +++ b/src/main/bots/bot-structured-session-wiring.ts
 @@ -4,7 +4,7 @@ import { BoundedMap } from '../../shared/collections/bounded-map'
@@ -150,7 +150,7 @@ index 03a080ed4..28b0b78ff 100644
          turnContext.handedOver?.(sessionId, message)
        },
 diff --git a/src/main/bots/desktop-voice-continuations.test.ts b/src/main/bots/desktop-voice-continuations.test.ts
-index 3997a6daf..5bb8bd1d1 100644
+index 3997a6daf51..5bb8bd1d1d2 100644
 --- a/src/main/bots/desktop-voice-continuations.test.ts
 +++ b/src/main/bots/desktop-voice-continuations.test.ts
 @@ -4,13 +4,38 @@ import { DesktopVoiceContinuations, desktopVoiceSummary } from './desktop-voice-
@@ -292,7 +292,7 @@ index 3997a6daf..5bb8bd1d1 100644
    })
  })
 diff --git a/src/main/bots/desktop-voice-continuations.ts b/src/main/bots/desktop-voice-continuations.ts
-index b2ad2f315..a8e59864d 100644
+index b2ad2f315e1..a8e59864d50 100644
 --- a/src/main/bots/desktop-voice-continuations.ts
 +++ b/src/main/bots/desktop-voice-continuations.ts
 @@ -1,4 +1,7 @@
@@ -491,7 +491,7 @@ index b2ad2f315..a8e59864d 100644
      trace('completion_duplicate', { chat, completion: summary.completion })
      return
 diff --git a/src/main/bots/desktop-voice-task-queue.test.ts b/src/main/bots/desktop-voice-task-queue.test.ts
-index e2855396f..b479d4fcf 100644
+index e2855396f09..b479d4fcfd4 100644
 --- a/src/main/bots/desktop-voice-task-queue.test.ts
 +++ b/src/main/bots/desktop-voice-task-queue.test.ts
 @@ -69,7 +69,7 @@ it('fences in-flight delivery and readiness when the owner supersedes a request'
@@ -573,7 +573,7 @@ index e2855396f..b479d4fcf 100644
 +  expect(delivered).toEqual(['orca:voice-request:ack', 'orca:new-voice-request:ack'])
 +})
 diff --git a/src/main/bots/desktop-voice-task-queue.ts b/src/main/bots/desktop-voice-task-queue.ts
-index c7715422e..2e2269234 100644
+index c7715422e3c..2e226923456 100644
 --- a/src/main/bots/desktop-voice-task-queue.ts
 +++ b/src/main/bots/desktop-voice-task-queue.ts
 @@ -3,11 +3,13 @@ import type {
@@ -703,10 +703,10 @@ index c7715422e..2e2269234 100644
        }
        // Consume before IPC: a failed process may already have delivered its payload.
 diff --git a/src/main/native-chat/agent-session-journal/journal-domain-consumer-reads.ts b/src/main/native-chat/agent-session-journal/journal-domain-consumer-reads.ts
-index ef1e88650..3849b3fb5 100644
+index d9cd9b4277e..2be847f080d 100644
 --- a/src/main/native-chat/agent-session-journal/journal-domain-consumer-reads.ts
 +++ b/src/main/native-chat/agent-session-journal/journal-domain-consumer-reads.ts
-@@ -47,7 +47,7 @@ export type JournalConsumerRead =
+@@ -48,7 +48,7 @@ export type JournalConsumerRead =
    | { kind: 'automation-result-notes' }
    | { kind: 'operation-window'; anchors: JournalOperationWindowAnchors }
    | { kind: 'turn-attribution'; turnId: string; through: number }
@@ -715,7 +715,7 @@ index ef1e88650..3849b3fb5 100644
    | { kind: 'latest-task-list' }
    | { kind: 'run-mentions'; runId: string }
    | { kind: 'turn-ran-since'; openedAt: number | null }
-@@ -121,7 +121,10 @@ export function readJournalDomainConsumer(
+@@ -124,7 +124,10 @@ export function readJournalDomainConsumer(
          window: readJournalDomainOperationWindow(scope, operation.anchors)
        }
      case 'prompt-item':
@@ -728,7 +728,7 @@ index ef1e88650..3849b3fb5 100644
        return { kind: operation.kind, list: readJournalDomainLatestTaskList(scope) }
      case 'run-mentions':
 diff --git a/src/main/native-chat/agent-session-journal/journal-domain-send-and-prompt-reads.ts b/src/main/native-chat/agent-session-journal/journal-domain-send-and-prompt-reads.ts
-index caf82a9cc..32105c1be 100644
+index 658062220f8..8e3c0adbb59 100644
 --- a/src/main/native-chat/agent-session-journal/journal-domain-send-and-prompt-reads.ts
 +++ b/src/main/native-chat/agent-session-journal/journal-domain-send-and-prompt-reads.ts
 @@ -19,12 +19,14 @@ import { JOURNAL_ENDED_TURN_COUNTS } from './database/journal-ended-turn-counts'
@@ -748,10 +748,10 @@ index caf82a9cc..32105c1be 100644
      .get(...scope.prefix)
    return row ? scope.decode<AgentJournalRenderItem>(scope.examined(row).payload_json) : null
 diff --git a/src/main/native-chat/agent-session-journal/journal-sql-reads-types.ts b/src/main/native-chat/agent-session-journal/journal-sql-reads-types.ts
-index 410539d28..8a4470966 100644
+index 5e2266f0825..0d3986cd3e6 100644
 --- a/src/main/native-chat/agent-session-journal/journal-sql-reads-types.ts
 +++ b/src/main/native-chat/agent-session-journal/journal-sql-reads-types.ts
-@@ -67,7 +67,7 @@ export type JournalSqlReads = AgentSessionJournalReads & {
+@@ -70,7 +70,7 @@ export type JournalSqlReads = AgentSessionJournalReads & {
      turnId: string,
      conversation: { source: string; externalId: string }
    ): Promise<boolean>
@@ -761,10 +761,10 @@ index 410539d28..8a4470966 100644
    latestTaskList(): Promise<NativeChatTaskList | null>
    runMentions(
 diff --git a/src/main/native-chat/agent-session-journal/journal-sql-reads.ts b/src/main/native-chat/agent-session-journal/journal-sql-reads.ts
-index 0655e384a..df4c105dc 100644
+index 1b911f75ed0..d41aa5b31e4 100644
 --- a/src/main/native-chat/agent-session-journal/journal-sql-reads.ts
 +++ b/src/main/native-chat/agent-session-journal/journal-sql-reads.ts
-@@ -80,7 +80,8 @@ export function journalSqlReads(
+@@ -81,7 +81,8 @@ export function journalSqlReads(
        (await read({ kind: 'turn-attribution', turnId, through })).attribution,
      turnAnswersConversation: async (turnId, conversation) =>
        (await read({ kind: 'turn-answers-conversation', turnId, conversation })).answered,
@@ -775,7 +775,7 @@ index 0655e384a..df4c105dc 100644
      runMentions: async (runId) => {
        const { items, sent } = await read({ kind: 'run-mentions', runId })
 diff --git a/src/main/native-chat/agent-session-wire/publication/history/agent-read-journal-page.test.ts b/src/main/native-chat/agent-session-wire/publication/history/agent-read-journal-page.test.ts
-index 78adfb96d..84543fd98 100644
+index 78adfb96dbe..84543fd98c4 100644
 --- a/src/main/native-chat/agent-session-wire/publication/history/agent-read-journal-page.test.ts
 +++ b/src/main/native-chat/agent-session-wire/publication/history/agent-read-journal-page.test.ts
 @@ -1,14 +1,20 @@
@@ -962,7 +962,7 @@ index 78adfb96d..84543fd98 100644
    f.seedItem({
      ...message(2, ''),
 diff --git a/src/main/native-chat/agent-session-wire/publication/history/agent-read-journal-page.ts b/src/main/native-chat/agent-session-wire/publication/history/agent-read-journal-page.ts
-index b499aecb2..54281fb68 100644
+index b499aecb2bc..54281fb68ad 100644
 --- a/src/main/native-chat/agent-session-wire/publication/history/agent-read-journal-page.ts
 +++ b/src/main/native-chat/agent-session-wire/publication/history/agent-read-journal-page.ts
 @@ -6,6 +6,7 @@ import {
@@ -1090,7 +1090,7 @@ index b499aecb2..54281fb68 100644
      return shown
    }
 diff --git a/src/main/runtime/orchestration/db/worker-dispatch/worker-dispatch-stop.ts b/src/main/runtime/orchestration/db/worker-dispatch/worker-dispatch-stop.ts
-index e24359023..3e246ee59 100644
+index e24359023b5..3e246ee5975 100644
 --- a/src/main/runtime/orchestration/db/worker-dispatch/worker-dispatch-stop.ts
 +++ b/src/main/runtime/orchestration/db/worker-dispatch/worker-dispatch-stop.ts
 @@ -88,7 +88,11 @@ export function beginWorkerStop(
@@ -1107,7 +1107,7 @@ index e24359023..3e246ee59 100644
          'dispatch_inactive',
          `Dispatch ${dispatchId} cannot stop from ${worker.state}.`
 diff --git a/src/main/runtime/orchestration/terminal-authority/legacy-worker-runtime-recovery.ts b/src/main/runtime/orchestration/terminal-authority/legacy-worker-runtime-recovery.ts
-index 901dd0d92..f46c666e9 100644
+index 901dd0d9299..f46c666e9bc 100644
 --- a/src/main/runtime/orchestration/terminal-authority/legacy-worker-runtime-recovery.ts
 +++ b/src/main/runtime/orchestration/terminal-authority/legacy-worker-runtime-recovery.ts
 @@ -300,8 +300,22 @@ export abstract class LegacyWorkerRuntimeRecovery extends RuntimeWorkspaceSessio
@@ -1137,7 +1137,7 @@ index 901dd0d92..f46c666e9 100644
    protected updateLegacyWorkerTerminalRecoveryRetry(
 diff --git a/src/main/runtime/orchestration/terminal-authority/structured-sessions/structured-chat-coordinator-mail-rig.test-fixture.ts b/src/main/runtime/orchestration/terminal-authority/structured-sessions/structured-chat-coordinator-mail-rig.test-fixture.ts
 new file mode 100644
-index 000000000..abc8b638b
+index 00000000000..a9e48f9710e
 --- /dev/null
 +++ b/src/main/runtime/orchestration/terminal-authority/structured-sessions/structured-chat-coordinator-mail-rig.test-fixture.ts
 @@ -0,0 +1,333 @@
@@ -1476,7 +1476,7 @@ index 000000000..abc8b638b
 +}
 diff --git a/src/main/runtime/orchestration/terminal-authority/structured-sessions/structured-chat-worker-start.test.ts b/src/main/runtime/orchestration/terminal-authority/structured-sessions/structured-chat-worker-start.test.ts
 new file mode 100644
-index 000000000..7116a0789
+index 00000000000..7116a0789bc
 --- /dev/null
 +++ b/src/main/runtime/orchestration/terminal-authority/structured-sessions/structured-chat-worker-start.test.ts
 @@ -0,0 +1,373 @@
@@ -1854,7 +1854,7 @@ index 000000000..7116a0789
 +  })
 +})
 diff --git a/src/main/runtime/rpc/methods/orchestration/worker/start/local-worker-start-dispatch.ts b/src/main/runtime/rpc/methods/orchestration/worker/start/local-worker-start-dispatch.ts
-index 1141e00bb..660c0be55 100644
+index 1141e00bb7a..660c0be555a 100644
 --- a/src/main/runtime/rpc/methods/orchestration/worker/start/local-worker-start-dispatch.ts
 +++ b/src/main/runtime/rpc/methods/orchestration/worker/start/local-worker-start-dispatch.ts
 @@ -87,6 +87,7 @@ export function createLocalWorkerStartDispatch(
@@ -1866,7 +1866,7 @@ index 1141e00bb..660c0be55 100644
      resolvedWorktreeId: resolvedWorktreeId ?? null,
      name: params.name ?? null,
 diff --git a/src/main/runtime/rpc/methods/orchestration/worker/start/local-worker-start.ts b/src/main/runtime/rpc/methods/orchestration/worker/start/local-worker-start.ts
-index 6bc5aa30a..5cd9df1f2 100644
+index cb78f3a8958..fcc07f54bd2 100644
 --- a/src/main/runtime/rpc/methods/orchestration/worker/start/local-worker-start.ts
 +++ b/src/main/runtime/rpc/methods/orchestration/worker/start/local-worker-start.ts
 @@ -1,6 +1,10 @@
@@ -1909,7 +1909,7 @@ index 6bc5aa30a..5cd9df1f2 100644
  }): Promise<unknown> {
    const { runtime, db, coordinator, callerSession, orchestrationMutation, followUp } = args
    const recordStart = prepareWorkerStartCard(runtime, callerSession)
-@@ -145,13 +161,37 @@ export async function startLocalWorker(args: {
+@@ -147,13 +163,37 @@ export async function startLocalWorker(args: {
      agent,
      launchReceipt: launch.receipt
    })
@@ -1950,7 +1950,7 @@ index 6bc5aa30a..5cd9df1f2 100644
    let result: unknown
    const failStart = (error: unknown, stage = failedStage): Promise<unknown> =>
      failWorkerStartWithReceipt({
-@@ -168,7 +208,7 @@ export async function startLocalWorker(args: {
+@@ -170,7 +210,7 @@ export async function startLocalWorker(args: {
        mode,
        warning: joinWorkerStartWarnings(retryLaunchWarning, placed?.warning)
      })
@@ -1959,7 +1959,7 @@ index 6bc5aa30a..5cd9df1f2 100644
      closeFailedSetupOnceRetryReady(runtime, db, params.retryOf, outcome)
      recordWorkerStartOutcome(recordStart, outcome, {
        reusedTerminal: Boolean(params.terminal),
-@@ -179,8 +219,21 @@ export async function startLocalWorker(args: {
+@@ -181,8 +221,21 @@ export async function startLocalWorker(args: {
        agent: agent ?? null,
        followUp: args.followUp && { of: args.followUp.of, reopened: Boolean(placed?.reopened) }
      })
@@ -1981,7 +1981,7 @@ index 6bc5aa30a..5cd9df1f2 100644
      placed = await placeWorkerAgent({
        runtime,
        db,
-@@ -200,6 +253,7 @@ export async function startLocalWorker(args: {
+@@ -202,6 +255,7 @@ export async function startLocalWorker(args: {
        followUp:
          retained && followUp && !terminal ? { ...followUp, reopen: retained.publish } : followUp
      })
@@ -1989,7 +1989,7 @@ index 6bc5aa30a..5cd9df1f2 100644
      // New worktrees resolve host support after creation, so the final mode receipt may differ from preflight.
      mode = placed.mode
      terminalHandle = placed.terminalHandle
-@@ -252,6 +306,7 @@ export async function startLocalWorker(args: {
+@@ -254,6 +308,7 @@ export async function startLocalWorker(args: {
        bindTerminal()
      }
      const handOver = async (deliveryDeadline = readinessDeadline): Promise<unknown> => {
@@ -1997,7 +1997,7 @@ index 6bc5aa30a..5cd9df1f2 100644
        bindTerminal()
        if (workerChat) {
          rebindReusedStructuredWorker(handle, db)
-@@ -300,8 +355,49 @@ export async function startLocalWorker(args: {
+@@ -302,8 +357,49 @@ export async function startLocalWorker(args: {
        fail: failStart
      })
    } catch (error) {
@@ -2050,7 +2050,7 @@ index 6bc5aa30a..5cd9df1f2 100644
    return result
  }
 diff --git a/src/main/runtime/rpc/methods/orchestration/worker/start/readiness/placed-worker-readiness.ts b/src/main/runtime/rpc/methods/orchestration/worker/start/readiness/placed-worker-readiness.ts
-index 8e61cb57a..2c2efbee1 100644
+index 8e61cb57a62..2c2efbee1c4 100644
 --- a/src/main/runtime/rpc/methods/orchestration/worker/start/readiness/placed-worker-readiness.ts
 +++ b/src/main/runtime/rpc/methods/orchestration/worker/start/readiness/placed-worker-readiness.ts
 @@ -40,7 +40,7 @@ export async function handOverWhenReady(
@@ -2078,7 +2078,7 @@ index 8e61cb57a..2c2efbee1 100644
    })
  }
 diff --git a/src/main/runtime/rpc/methods/orchestration/worker/start/readiness/worker-start-background-readiness.test.ts b/src/main/runtime/rpc/methods/orchestration/worker/start/readiness/worker-start-background-readiness.test.ts
-index 64a7e0f30..ca8d16f12 100644
+index 64a7e0f301e..ca8d16f120f 100644
 --- a/src/main/runtime/rpc/methods/orchestration/worker/start/readiness/worker-start-background-readiness.test.ts
 +++ b/src/main/runtime/rpc/methods/orchestration/worker/start/readiness/worker-start-background-readiness.test.ts
 @@ -13,6 +13,8 @@ import {
@@ -2152,7 +2152,7 @@ index 64a7e0f30..ca8d16f12 100644
  
    it('never binds a process that replaced the one the start created', async () => {
 diff --git a/src/main/runtime/rpc/methods/orchestration/worker/start/readiness/worker-start-background-readiness.ts b/src/main/runtime/rpc/methods/orchestration/worker/start/readiness/worker-start-background-readiness.ts
-index 958ad0407..38b88dec9 100644
+index 958ad0407ec..38b88dec9c4 100644
 --- a/src/main/runtime/rpc/methods/orchestration/worker/start/readiness/worker-start-background-readiness.ts
 +++ b/src/main/runtime/rpc/methods/orchestration/worker/start/readiness/worker-start-background-readiness.ts
 @@ -89,6 +89,8 @@ export type AwaitingWorkerStart = {
@@ -2205,7 +2205,7 @@ index 958ad0407..38b88dec9 100644
  
  /** Whether the pane still shows a screen only a person can answer: one tail read, no waiter kept. */
 diff --git a/src/main/runtime/rpc/methods/orchestration/worker/start/worker-question-link.ts b/src/main/runtime/rpc/methods/orchestration/worker/start/worker-question-link.ts
-index 764ae17aa..d0a85a3ba 100644
+index 764ae17aa8e..d0a85a3bad3 100644
 --- a/src/main/runtime/rpc/methods/orchestration/worker/start/worker-question-link.ts
 +++ b/src/main/runtime/rpc/methods/orchestration/worker/start/worker-question-link.ts
 @@ -32,7 +32,7 @@ export function prepareWorkerQuestionLink(
@@ -2230,7 +2230,7 @@ index 764ae17aa..d0a85a3ba 100644
        const reminder =
          open && isQuestionOpen(db, open.id)
 diff --git a/src/main/runtime/rpc/methods/orchestration/worker/stop/single-worker-stop.ts b/src/main/runtime/rpc/methods/orchestration/worker/stop/single-worker-stop.ts
-index 9bc3dcfc1..2c0aa6352 100644
+index 9bc3dcfc13c..2c0aa635291 100644
 --- a/src/main/runtime/rpc/methods/orchestration/worker/stop/single-worker-stop.ts
 +++ b/src/main/runtime/rpc/methods/orchestration/worker/stop/single-worker-stop.ts
 @@ -150,6 +150,17 @@ export async function stopSingleWorker(
@@ -2252,7 +2252,7 @@ index 9bc3dcfc1..2c0aa6352 100644
      return unknownReceipt(
        dispatchId,
 diff --git a/src/main/runtime/rpc/methods/orchestration/worker/worker-start-method.ts b/src/main/runtime/rpc/methods/orchestration/worker/worker-start-method.ts
-index 79b0a4afa..4c147856e 100644
+index ad29ffc7126..04bac982869 100644
 --- a/src/main/runtime/rpc/methods/orchestration/worker/worker-start-method.ts
 +++ b/src/main/runtime/rpc/methods/orchestration/worker/worker-start-method.ts
 @@ -57,7 +57,25 @@ export const ORCHESTRATION_WORKER_START_METHODS = [
@@ -2318,7 +2318,7 @@ index 79b0a4afa..4c147856e 100644
    await stopHelperAfterStart(runtime, receipt, orchestrationMutation)
    const note = { itemUid: checked?.itemUid, chatLineage, terminal: params.terminal }
 diff --git a/src/shared/agent-conversations/agent-conversation-contracts.ts b/src/shared/agent-conversations/agent-conversation-contracts.ts
-index 4e5b42abd..d8df46a2e 100644
+index 4e5b42abd61..d8df46a2ef5 100644
 --- a/src/shared/agent-conversations/agent-conversation-contracts.ts
 +++ b/src/shared/agent-conversations/agent-conversation-contracts.ts
 @@ -39,7 +39,15 @@ export type AgentShowResult = {
@@ -2339,7 +2339,7 @@ index 4e5b42abd..d8df46a2e 100644
  type AgentReadEntryBody =
    /** `tools`: the tool calls a transcript message made, folded into its one entry. */
 diff --git a/src/shared/rpc-contract/orchestration/orchestration-worker-start-params.ts b/src/shared/rpc-contract/orchestration/orchestration-worker-start-params.ts
-index 7aaf61e40..cf4503255 100644
+index 7aaf61e400e..cf450325524 100644
 --- a/src/shared/rpc-contract/orchestration/orchestration-worker-start-params.ts
 +++ b/src/shared/rpc-contract/orchestration/orchestration-worker-start-params.ts
 @@ -39,6 +39,8 @@ export const WorkerStartParams = lazyZodSchema(() =>

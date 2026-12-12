@@ -385,23 +385,28 @@ Treat a bump as a hardware change and test it on the device.
   best-effort priority zero. Check boost/restore across threads and preservation
   of custom priorities when updating the 1.8.2 version assertion.
 - **Orca.** [`pkgs/orca-ade/`](../pkgs/orca-ade) builds one stablyai/orca
-  release tag from source against `pkgs.unstable`'s Electron 43, Node 24 and
-  pnpm 11. It builds only the desktop app: not the paired browser client or
-  the mobile web bundle, whose packaging checks `postPatch` removes from
-  `electron-builder.config.cjs`, so Orca serves no page to paired browsers or
-  phones. To move it, change `version`, then refresh the source hash and the
-  root lockfile's pnpm dependency hash. Set
+  release tag from source against `pkgs.unstable`'s Electron 45, Node 24 and
+  pnpm 12. It builds the desktop app and the mobile web bundle, but not the
+  paired browser client, whose packaging check `postPatch` removes from
+  `electron-builder.config.cjs`, so Orca serves no page to paired browsers.
+  The phone app draws a computer's pages from the bundle that computer serves:
+  without the `mobileWeb.bundle.v1` capability, which Orca reports only when
+  the bundle is packaged, it shows "This phone needs a newer Orca there". The
+  bundle is built from `mobile/`, its own pnpm workspace, so it has its own
+  dependency hash (`mobilePnpmDeps`), and `buildPhase` runs `mobile/`'s
+  postinstall generators before `build:mobile-web`; if upstream changes that
+  `postinstall` line, follow it. To move it, change `version`, then refresh the
+  source hash, the root and `mobile/` lockfiles' pnpm dependency hashes and the
+  cargo vendor hash. Set
   `sourceCommit` to the commit the tag points at (`git ls-remote
   https://github.com/stablyai/orca 'refs/tags/v<version>^{}'`): the build pins
   official skill installs to it and upstream reads it from a git checkout.
   Since 1.4.225 every SSH and WSL host runs orcad from a deployment template
   with prebuilt addons for each remote target, which only upstream's release
   pipeline builds, so `passthru.orcadTemplate` extracts it from the release's
-  amd64 `.deb`; refresh that hash too. Keep `electron_43`
+  amd64 `.deb`; refresh that hash too. Keep `electron_45`
   and `nodejs_24` on the majors the release's `package.json` names in
-  `electron` and `engines.node`. Its `packageManager` is pnpm 12, which
-  `nixpkgs-unstable` doesn't have yet, so `pnpm_11` builds it until `pnpm_12`
-  lands. The Vulkan transcription backend also needs `vulkan-loader` during
+  `electron` and `engines.node`, and `pnpm_12` on its `packageManager`. The Vulkan transcription backend also needs `vulkan-loader` during
   ELF fixup; discard Koffi's bundled musl variant on these glibc systems.
   The package build runs the sandbox launch, container indicator, theme and
   runtime tests before packaging. Tests the patches add on their own go in
@@ -438,9 +443,6 @@ Treat a bump as a hardware change and test it on the device.
   comes unpatched from the template, so it doesn't add the flag itself.
   Upstream Claude launches move often, so check every one still gets the flag,
   not just the build. Also rebase
-  [`open-video-externally.patch`](../pkgs/orca-ade/open-video-externally.patch),
-  which opens a clicked video path with the system default (mpv) instead of
-  Orca's editor,
   [`pending-below-main.patch`](../pkgs/orca-ade/pending-below-main.patch),
   which puts a workspace being created below its project's main worktree
   instead of above it,
@@ -664,8 +666,8 @@ Treat a bump as a hardware change and test it on the device.
     open a file and a diff to check the Catppuccin Monaco theme;
   - run `orca-ide agent hooks status --json` and check that Claude reports
     `installed`;
-  - click a video path in a chat tab and in a terminal, locally and in a
-    sandbox workspace, and check that it opens in a floating mpv;
+  - on the phone app, open the paired computer and check that its pages load
+    instead of "This phone needs a newer Orca there";
   - check that `~/.claude/settings.json` is unchanged and that a plain
     `claude` outside Orca has no Orca hooks;
   - check that Settings → Plugins lists Discord Rich Presence as Bundled and

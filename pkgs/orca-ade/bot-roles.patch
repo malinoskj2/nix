@@ -1,8 +1,8 @@
 diff --git a/src/main/bots/bot-home.ts b/src/main/bots/bot-home.ts
-index 6ca739a8e..9baf68d1d 100644
+index dfdaef1f2b8..7261bd48602 100644
 --- a/src/main/bots/bot-home.ts
 +++ b/src/main/bots/bot-home.ts
-@@ -188,6 +188,7 @@ export function generatedBotHomeFiles(bot: Bot): BotHomeFile[] {
+@@ -167,6 +167,7 @@ export function generatedBotHomeFiles(bot: Bot): BotHomeFile[] {
            // the two is still at least every revision a write acknowledged.
            ...(bot.avatarRevision ? { avatarRevision: bot.avatarRevision } : {}),
            members: bot.members,
@@ -12,7 +12,7 @@ index 6ca739a8e..9baf68d1d 100644
          null,
 diff --git a/src/main/bots/nix-bot-role.test.ts b/src/main/bots/nix-bot-role.test.ts
 new file mode 100644
-index 000000000..19e3a1507
+index 00000000000..19e3a150779
 --- /dev/null
 +++ b/src/main/bots/nix-bot-role.test.ts
 @@ -0,0 +1,73 @@
@@ -90,7 +90,7 @@ index 000000000..19e3a1507
 +  })
 +})
 diff --git a/src/main/bots/paired-bot-rosters.ts b/src/main/bots/paired-bot-rosters.ts
-index fc9b12b3d..4f33b0c62 100644
+index fc9b12b3d9d..4f33b0c62ea 100644
 --- a/src/main/bots/paired-bot-rosters.ts
 +++ b/src/main/bots/paired-bot-rosters.ts
 @@ -1,6 +1,7 @@
@@ -110,7 +110,7 @@ index fc9b12b3d..4f33b0c62 100644
      linked: z.array(z.string())
    })
 diff --git a/src/renderer/src/components/bots/BotNameInlineEdit.tsx b/src/renderer/src/components/bots/BotNameInlineEdit.tsx
-index 523adcc82..ff01492d0 100644
+index 523adcc82c5..ff01492d0bd 100644
 --- a/src/renderer/src/components/bots/BotNameInlineEdit.tsx
 +++ b/src/renderer/src/components/bots/BotNameInlineEdit.tsx
 @@ -9,6 +9,7 @@ import { useBlurSaveOnUnmount } from '@/lib/text-input/focus/use-blur-save-on-un
@@ -133,7 +133,7 @@ index 523adcc82..ff01492d0 100644
            aria-hidden
            className={cn('size-3 shrink-0 text-muted-foreground', BOT_EDIT_HINT)}
 diff --git a/src/renderer/src/components/bots/BotPanelHeader.tsx b/src/renderer/src/components/bots/BotPanelHeader.tsx
-index 72f152aed..f8df4e96c 100644
+index 72f152aed96..f8df4e96c64 100644
 --- a/src/renderer/src/components/bots/BotPanelHeader.tsx
 +++ b/src/renderer/src/components/bots/BotPanelHeader.tsx
 @@ -36,6 +36,7 @@ import { formatWaitTime } from './bot-wait-copy'
@@ -156,7 +156,7 @@ index 72f152aed..f8df4e96c 100644
            <BotNowLine
              bot={bot}
 diff --git a/src/renderer/src/components/bots/BotRow.tsx b/src/renderer/src/components/bots/BotRow.tsx
-index ff24e90f7..34ff43662 100644
+index ff24e90f703..34ff43662b7 100644
 --- a/src/renderer/src/components/bots/BotRow.tsx
 +++ b/src/renderer/src/components/bots/BotRow.tsx
 @@ -106,6 +106,7 @@ export function BotRow({
@@ -168,7 +168,7 @@ index ff24e90f7..34ff43662 100644
          workspaceId={workspaceId}
          hostId={bot.hostId}
 diff --git a/src/renderer/src/components/bots/BotSearchResultRow.tsx b/src/renderer/src/components/bots/BotSearchResultRow.tsx
-index 18df93e95..ad1278024 100644
+index 18df93e9508..ad127802449 100644
 --- a/src/renderer/src/components/bots/BotSearchResultRow.tsx
 +++ b/src/renderer/src/components/bots/BotSearchResultRow.tsx
 @@ -24,6 +24,7 @@ import {
@@ -203,7 +203,7 @@ index 18df93e95..ad1278024 100644
            <span className="truncate text-xs leading-4 text-muted-foreground">
              {paused ? t('bots.row.paused', 'Paused') : null}
 diff --git a/src/renderer/src/components/bots/BotSidebarRow.tsx b/src/renderer/src/components/bots/BotSidebarRow.tsx
-index 529aacc11..cdc579632 100644
+index 529aacc1153..cdc57963238 100644
 --- a/src/renderer/src/components/bots/BotSidebarRow.tsx
 +++ b/src/renderer/src/components/bots/BotSidebarRow.tsx
 @@ -9,6 +9,7 @@ import type { WorktreeStatus } from '../../../../shared/worktree/row-display/wor
@@ -293,7 +293,7 @@ index 529aacc11..cdc579632 100644
                      {age ? (
 diff --git a/src/renderer/src/components/bots/bot-role.tsx b/src/renderer/src/components/bots/bot-role.tsx
 new file mode 100644
-index 000000000..18a0db527
+index 00000000000..18a0db5270b
 --- /dev/null
 +++ b/src/renderer/src/components/bots/bot-role.tsx
 @@ -0,0 +1,82 @@
@@ -381,7 +381,7 @@ index 000000000..18a0db527
 +}
 diff --git a/src/renderer/src/components/bots/nix-bot-role.test.tsx b/src/renderer/src/components/bots/nix-bot-role.test.tsx
 new file mode 100644
-index 000000000..b18f9ae9e
+index 00000000000..b18f9ae9e18
 --- /dev/null
 +++ b/src/renderer/src/components/bots/nix-bot-role.test.tsx
 @@ -0,0 +1,34 @@
@@ -421,7 +421,7 @@ index 000000000..b18f9ae9e
 +})
 diff --git a/src/renderer/src/components/bots/settings-view/BotRoleSettingsRow.tsx b/src/renderer/src/components/bots/settings-view/BotRoleSettingsRow.tsx
 new file mode 100644
-index 000000000..a7b579a49
+index 00000000000..a7b579a494b
 --- /dev/null
 +++ b/src/renderer/src/components/bots/settings-view/BotRoleSettingsRow.tsx
 @@ -0,0 +1,57 @@
@@ -483,7 +483,7 @@ index 000000000..a7b579a49
 +  )
 +}
 diff --git a/src/renderer/src/components/bots/settings-view/BotSettingsRoot.tsx b/src/renderer/src/components/bots/settings-view/BotSettingsRoot.tsx
-index f21f13f28..5f88118bc 100644
+index f21f13f28e8..5f88118bce9 100644
 --- a/src/renderer/src/components/bots/settings-view/BotSettingsRoot.tsx
 +++ b/src/renderer/src/components/bots/settings-view/BotSettingsRoot.tsx
 @@ -56,6 +56,7 @@ import type { BotSettingsPage } from './bot-settings-place'
@@ -503,7 +503,7 @@ index f21f13f28..5f88118bc 100644
            icon={<BotIcon />}
            title={t('settings.bots.agent', 'Agent')}
 diff --git a/src/shared/bot-roster.ts b/src/shared/bot-roster.ts
-index 8ea1731a0..d02e8ae0a 100644
+index d4803974773..d693c4e96f5 100644
 --- a/src/shared/bot-roster.ts
 +++ b/src/shared/bot-roster.ts
 @@ -9,6 +9,7 @@ import {
@@ -553,7 +553,7 @@ index 8ea1731a0..d02e8ae0a 100644
    return [
      entry.server
 diff --git a/src/shared/bots/bot-record-schemas.ts b/src/shared/bots/bot-record-schemas.ts
-index 9759565fd..cff9f39b6 100644
+index 7ef09c871b7..00b406604fe 100644
 --- a/src/shared/bots/bot-record-schemas.ts
 +++ b/src/shared/bots/bot-record-schemas.ts
 @@ -1,3 +1,4 @@
@@ -561,7 +561,7 @@ index 9759565fd..cff9f39b6 100644
  import * as z from 'zod'
  import { BotImportedFromSchema } from './bot-import'
  import { BotSharedFromSchema } from './bot-shared-from'
-@@ -165,6 +166,7 @@ export const BotSchema = lazyZodSchema(() =>
+@@ -163,6 +164,7 @@ export const BotSchema = lazyZodSchema(() =>
      agent: z.enum(BOT_AGENTS),
      avatar: z.string().nullable(),
      /** The mascot's tile color; absent or null, its own sky blue. Older hosts drop it. */
@@ -571,7 +571,7 @@ index 9759565fd..cff9f39b6 100644
       *  as none (wornBotOutfit) but survives a save, for the version that added it. */
 diff --git a/src/shared/bots/bot-role.ts b/src/shared/bots/bot-role.ts
 new file mode 100644
-index 000000000..70cdfdc70
+index 00000000000..70cdfdc709d
 --- /dev/null
 +++ b/src/shared/bots/bot-role.ts
 @@ -0,0 +1,12 @@
@@ -588,7 +588,7 @@ index 000000000..70cdfdc70
 +export const BotRoleSchema = z.enum(BOT_ROLES)
 +export type BotRole = z.infer<typeof BotRoleSchema>
 diff --git a/src/shared/rpc-contract/bots-lifecycle-params.ts b/src/shared/rpc-contract/bots-lifecycle-params.ts
-index 3f142d3b3..d0bf4002a 100644
+index b33d4c86e09..921062fc692 100644
 --- a/src/shared/rpc-contract/bots-lifecycle-params.ts
 +++ b/src/shared/rpc-contract/bots-lifecycle-params.ts
 @@ -1,3 +1,4 @@
@@ -596,16 +596,16 @@ index 3f142d3b3..d0bf4002a 100644
  import { TIDY_UP_EVERY_CHOICES } from '../bots/bot-tidy-up'
  import * as z from 'zod'
  import { lazyZodSchema } from '../schema/lazy-zod-schema'
-@@ -190,6 +191,7 @@ export const BotUpdate = lazyZodSchema(() =>
+@@ -194,6 +195,7 @@ export const BotUpdate = lazyZodSchema(() =>
          /** One card's answer, merged on the host into what the bot has, so answers on other cards are kept.
           *  Applied inside the host's update queue, so a claim is a compare-and-set. */
          offerAnswer: BotOfferAnswerUpdateSchema.optional(),
 +        role: BotRoleSchema.nullable().optional(),
          itemsStale: BotItemsStaleSchema.optional(),
-         slackMirror: z.boolean().optional()
-       })
+         slackMirror: z.boolean().optional(),
+         telegramMirror: z.boolean().optional()
 diff --git a/src/shared/rpc-contract/bots-params.ts b/src/shared/rpc-contract/bots-params.ts
-index 38518fb3c..9f4d1d303 100644
+index 65b6953c1b9..2df0d504d3b 100644
 --- a/src/shared/rpc-contract/bots-params.ts
 +++ b/src/shared/rpc-contract/bots-params.ts
 @@ -5,10 +5,10 @@ import {
@@ -622,7 +622,7 @@ index 38518fb3c..9f4d1d303 100644
  } from '../bot-types'
  import { botMembersFullError, planBotMemberAdds } from '../bots/bot-member-capacity'
  import { BotTakeOverSchema } from '../bots/bot-take-over'
-@@ -216,6 +216,7 @@ export function applyBotUpdates(bot: Bot, updates: BotHostUpdates): Bot {
+@@ -234,6 +234,7 @@ export function applyBotUpdates(bot: Bot, updates: BotHostUpdates): Bot {
      cancelledWait,
      lookAtRevision,
      lookAtEpoch,
@@ -630,7 +630,7 @@ index 38518fb3c..9f4d1d303 100644
      ...rest
    } = updates
    const next: Bot = { ...bot, ...rest }
-@@ -290,6 +291,11 @@ export function applyBotUpdates(bot: Bot, updates: BotHostUpdates): Bot {
+@@ -328,6 +329,11 @@ export function applyBotUpdates(bot: Bot, updates: BotHostUpdates): Bot {
    } else if (permissionMode !== undefined) {
      next.permissionMode = permissionMode
    }

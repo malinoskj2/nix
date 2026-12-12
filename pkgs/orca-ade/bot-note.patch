@@ -1,8 +1,8 @@
 diff --git a/src/cli/skills/bundled-skill-guides.ts b/src/cli/skills/bundled-skill-guides.ts
-index 1e4600034..b9fb76248 100644
+index c226d707f26..a3a456b4f38 100644
 --- a/src/cli/skills/bundled-skill-guides.ts
 +++ b/src/cli/skills/bundled-skill-guides.ts
-@@ -4810,6 +4810,9 @@ const ORCHESTRATION_MARKDOWN = [
+@@ -4814,6 +4814,9 @@ const ORCHESTRATION_MARKDOWN = [
    "  your answer to its question or handoff (24 hours, or until its item closes),",
    "  a status to it is refused: reply to it instead. A reply can follow an earlier",
    "  acceptance, and each reply wakes the asker.",
@@ -13,7 +13,7 @@ index 1e4600034..b9fb76248 100644
    "Never:",
    "",
 diff --git a/src/cli/specs/orchestration-send-spec.ts b/src/cli/specs/orchestration-send-spec.ts
-index 41f5764f0..cdc78e70f 100644
+index 58826ae7986..5fa1853f4c8 100644
 --- a/src/cli/specs/orchestration-send-spec.ts
 +++ b/src/cli/specs/orchestration-send-spec.ts
 @@ -16,7 +16,7 @@ export const ORCHESTRATION_SEND_COMMAND_SPEC: CommandSpec = {
@@ -26,7 +26,7 @@ index 41f5764f0..cdc78e70f 100644
      "Mail about one of a bot's items goes to the chat that owns it: --item <n> with --to bot:<name> (yours too) lands it there, or in the Home Chat once that chat is gone. --file <path> (repeat it) sends files with it (not with a bot's --type status, which refuses --file), copied to that bot's computer. With --to dispatch:<id> of a worker that has finished, --item <n> starts its follow-up for that item, as worker-start --item does, so its report names the item.",
      "worker_done is an exact-Dispatch signal and cannot target groups; omit --to to use the Dispatch's Run mailbox. worker_done requires --outcome succeeded or --outcome failed. failed means only that the worker could not finish (e.g. no access to the repo); finished work is succeeded even when results are bad (e.g. tests found bugs), with the problems listed in the body.",
 diff --git a/src/main/runtime/rpc/methods/orchestration/messaging/bot-chat-address.ts b/src/main/runtime/rpc/methods/orchestration/messaging/bot-chat-address.ts
-index 650928ee1..883c7e410 100644
+index 650928ee1b4..883c7e41089 100644
 --- a/src/main/runtime/rpc/methods/orchestration/messaging/bot-chat-address.ts
 +++ b/src/main/runtime/rpc/methods/orchestration/messaging/bot-chat-address.ts
 @@ -43,7 +43,7 @@ export function assertNewChatAddress(to: string, type: string | undefined): void
@@ -53,7 +53,7 @@ index 650928ee1..883c7e410 100644
    return mail.images === input.images ? { to } : { to, body: itemMailFilesBody(mail) }
  }
 diff --git a/src/main/runtime/rpc/methods/orchestration/messaging/bot-request-send-args.ts b/src/main/runtime/rpc/methods/orchestration/messaging/bot-request-send-args.ts
-index 1a5da541a..5c676297b 100644
+index 1a5da541ae2..5c676297b28 100644
 --- a/src/main/runtime/rpc/methods/orchestration/messaging/bot-request-send-args.ts
 +++ b/src/main/runtime/rpc/methods/orchestration/messaging/bot-request-send-args.ts
 @@ -8,7 +8,7 @@ import type { SendParams } from './send-params'
@@ -66,7 +66,7 @@ index 1a5da541a..5c676297b 100644
  
  export type SendBotRequestArgs = ActingMail & {
 diff --git a/src/main/runtime/rpc/methods/orchestration/messaging/bot-status-note.ts b/src/main/runtime/rpc/methods/orchestration/messaging/bot-status-note.ts
-index cbcccc95a..d205a4375 100644
+index baa21409dfd..c259670b9d3 100644
 --- a/src/main/runtime/rpc/methods/orchestration/messaging/bot-status-note.ts
 +++ b/src/main/runtime/rpc/methods/orchestration/messaging/bot-status-note.ts
 @@ -39,14 +39,14 @@ const CANDIDATES_SHOWN = 6
@@ -131,9 +131,9 @@ index cbcccc95a..d205a4375 100644
      return refuse(refusal ?? botNotFound(receiving.bot.name, runtime.bots.list()))
    }
 -  const sameBot = target.id === bot.id
--  // A worker reports to its creator, which can reply to the bot request.
--  const askerSessionId = sameBot && !acting.worker ? (receiving.chat ?? target.chatSessionId) : null
--  if (!sameBot || askerSessionId) {
+-  const askerSessionId = sameBot ? (receiving.chat ?? target.chatSessionId) : null
+-  // Only the creator can reply to an ask (reply-follow-up), so asks hold its status, never its worker's.
+-  if (!acting.worker && (!sameBot || askerSessionId)) {
 -    const store = runtime.botItems.store()
 -    const named = mail.params.item
 -      ? await resolveItem(store, mail.params.item).catch(() => null)
@@ -185,9 +185,9 @@ index cbcccc95a..d205a4375 100644
 +  item: string | undefined
 +): Promise<void> {
 +  const sameBot = target.id === acting.bot.id
-+  // A worker reports to its creator, which can reply to the bot request.
-+  const askerSessionId = sameBot && !acting.worker ? (receiving.chat ?? target.chatSessionId) : null
-+  if (sameBot && !askerSessionId) {
++  const askerSessionId = sameBot ? (receiving.chat ?? target.chatSessionId) : null
++  // Only the creator can reply to an ask (reply-follow-up), so asks hold its status, never its worker's.
++  if (acting.worker || (sameBot && !askerSessionId)) {
 +    return
 +  }
 +  const store = runtime.botItems.store()
@@ -208,7 +208,7 @@ index cbcccc95a..d205a4375 100644
    acting: ActingSender & { bot: Bot; sessionId: string },
 diff --git a/src/main/runtime/rpc/methods/orchestration/messaging/nix-bot-note.test.ts b/src/main/runtime/rpc/methods/orchestration/messaging/nix-bot-note.test.ts
 new file mode 100644
-index 000000000..b026e122b
+index 00000000000..b026e122beb
 --- /dev/null
 +++ b/src/main/runtime/rpc/methods/orchestration/messaging/nix-bot-note.test.ts
 @@ -0,0 +1,177 @@
@@ -390,7 +390,7 @@ index 000000000..b026e122b
 +  })
 +})
 diff --git a/src/main/runtime/rpc/methods/orchestration/messaging/send-params.ts b/src/main/runtime/rpc/methods/orchestration/messaging/send-params.ts
-index 7304130e0..ecc9d0dd2 100644
+index 7304130e0a2..ecc9d0dd2fc 100644
 --- a/src/main/runtime/rpc/methods/orchestration/messaging/send-params.ts
 +++ b/src/main/runtime/rpc/methods/orchestration/messaging/send-params.ts
 @@ -6,7 +6,7 @@ import {

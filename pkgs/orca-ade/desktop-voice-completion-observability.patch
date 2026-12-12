@@ -1,5 +1,5 @@
 diff --git a/src/main/bots/desktop-voice-continuations.ts b/src/main/bots/desktop-voice-continuations.ts
-index 2235f9012..c6fa481d0 100644
+index 2235f9012fb..c6fa481d09c 100644
 --- a/src/main/bots/desktop-voice-continuations.ts
 +++ b/src/main/bots/desktop-voice-continuations.ts
 @@ -77,6 +77,7 @@ export class DesktopVoiceContinuations {
@@ -121,7 +121,7 @@ index 2235f9012..c6fa481d0 100644
      trace('completion_duplicate', { chat, completion: summary.completion })
      return
 diff --git a/src/main/runtime/orchestration/terminal-authority/structured-sessions/structured-chat-coordinator-mail-rig.test-fixture.ts b/src/main/runtime/orchestration/terminal-authority/structured-sessions/structured-chat-coordinator-mail-rig.test-fixture.ts
-index dfdc3abd1..3c079129e 100644
+index 33631f48ace..5bc1744978d 100644
 --- a/src/main/runtime/orchestration/terminal-authority/structured-sessions/structured-chat-coordinator-mail-rig.test-fixture.ts
 +++ b/src/main/runtime/orchestration/terminal-authority/structured-sessions/structured-chat-coordinator-mail-rig.test-fixture.ts
 @@ -1,4 +1,7 @@
@@ -147,7 +147,7 @@ index dfdc3abd1..3c079129e 100644
      onSessionStatusChanged: (summary) => {
        runtime.onStructuredSessionStatusForMail(summary)
 diff --git a/src/main/runtime/orchestration/terminal-authority/structured-sessions/structured-chat-worker-start.test.ts b/src/main/runtime/orchestration/terminal-authority/structured-sessions/structured-chat-worker-start.test.ts
-index 9a81a0448..e81f511d5 100644
+index 9a81a04484a..e81f511d579 100644
 --- a/src/main/runtime/orchestration/terminal-authority/structured-sessions/structured-chat-worker-start.test.ts
 +++ b/src/main/runtime/orchestration/terminal-authority/structured-sessions/structured-chat-worker-start.test.ts
 @@ -3,10 +3,7 @@ import { join } from 'node:path'

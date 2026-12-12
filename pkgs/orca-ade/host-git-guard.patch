@@ -1,8 +1,8 @@
 diff --git a/src/main/git/command-runner/host-routing/wsl-command-resolution.ts b/src/main/git/command-runner/host-routing/wsl-command-resolution.ts
-index 8520b4974..403b500cf 100644
+index 98c6df7934a..eb0ca1a8fae 100644
 --- a/src/main/git/command-runner/host-routing/wsl-command-resolution.ts
 +++ b/src/main/git/command-runner/host-routing/wsl-command-resolution.ts
-@@ -157,7 +157,12 @@ export function resolveCommand(
+@@ -156,7 +156,12 @@ export function resolveCommand(
    } = {}
  ): ResolvedCommand {
    if (process.platform !== 'win32') {
@@ -15,4 +15,4 @@ index 8520b4974..403b500cf 100644
 +    return { binary, command, args, cwd, wsl: null, wslMode: null }
    }
  
-   // Distro hints route global CLI calls that have no cwd to identify a WSL guest.
+   // Every Git/gh/glab run in an offline bridge project stops here, user act or not (slice 10):

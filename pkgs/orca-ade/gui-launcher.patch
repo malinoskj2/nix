@@ -1,7 +1,8 @@
-diff -ruN a/src/cli/runtime/launch.ts b/src/cli/runtime/launch.ts
+diff --git a/src/cli/runtime/launch.ts b/src/cli/runtime/launch.ts
+index 97b2ae937ba..4c5b9639a31 100644
 --- a/src/cli/runtime/launch.ts
 +++ b/src/cli/runtime/launch.ts
-@@ -66,6 +66,7 @@
+@@ -67,6 +67,7 @@ import {
    shouldRedactSupervisedStdout,
    type ServeSpawnChild
  } from './serve/startup/serve-pairing-redaction'
@@ -9,7 +10,7 @@ diff -ruN a/src/cli/runtime/launch.ts b/src/cli/runtime/launch.ts
  
  const STARTUP_ABORT_MS = 30_000
  
-@@ -104,12 +105,15 @@
+@@ -105,12 +106,15 @@ export function launchOrcaApp(): void {
        }
      }
  
@@ -27,7 +28,9 @@ diff -ruN a/src/cli/runtime/launch.ts b/src/cli/runtime/launch.ts
      return
    }
  
-diff -ruN a/src/cli/runtime/nix-gui-launcher.test.ts b/src/cli/runtime/nix-gui-launcher.test.ts
+diff --git a/src/cli/runtime/nix-gui-launcher.test.ts b/src/cli/runtime/nix-gui-launcher.test.ts
+new file mode 100644
+index 00000000000..2491c975fa1
 --- /dev/null
 +++ b/src/cli/runtime/nix-gui-launcher.test.ts
 @@ -0,0 +1,53 @@
@@ -84,7 +87,9 @@ diff -ruN a/src/cli/runtime/nix-gui-launcher.test.ts b/src/cli/runtime/nix-gui-l
 +    expect(spawnMock.mock.calls[0][0]).toBe('/opt/orca/orca')
 +  })
 +})
-diff -ruN a/src/cli/runtime/nix-gui-launcher.ts b/src/cli/runtime/nix-gui-launcher.ts
+diff --git a/src/cli/runtime/nix-gui-launcher.ts b/src/cli/runtime/nix-gui-launcher.ts
+new file mode 100644
+index 00000000000..4c045aa9279
 --- /dev/null
 +++ b/src/cli/runtime/nix-gui-launcher.ts
 @@ -0,0 +1 @@
