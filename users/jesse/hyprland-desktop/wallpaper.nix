@@ -43,8 +43,9 @@ in
           executable = lib.getExe pkgs.mpvpaper-vk;
           # mpvpaper-vk splits these on spaces. The owner passes --no-config, so the high-quality
           # profile mpv.conf used to supply is named here. wallpaper-autopause decides when they
-          # play, so nothing plays unseen behind windows or the lock screen.
-          options = "loop-file=inf panscan=1.0 no-audio hwdec=auto profile=high-quality pause=yes quiet";
+          # play, so nothing plays unseen behind windows or the lock screen. mpv 0.42 left Vulkan
+          # out of hwdec=auto, which then decodes through CUDA at almost twice the VRAM.
+          options = "loop-file=inf panscan=1.0 no-audio hwdec=vulkan,auto profile=high-quality pause=yes quiet";
         };
       };
 
