@@ -232,9 +232,11 @@ Treat a bump as a hardware change and test it on the device.
 - **claude-code.** The `unstable` overlay in
   [`overlays/default.nix`](../overlays/default.nix) builds `nixpkgs-unstable`'s
   claude-code with the release's `alsa-lib`: the wrapper puts it on
-  `LD_LIBRARY_PATH`, every command Claude runs inherits that, and unstable's
-  build needs a newer glibc than release programs that load libasound, such as
-  mpv. To run a release unstable doesn't have yet, give the override a
+  `LD_LIBRARY_PATH`, every command Claude runs inherits that, and once unstable
+  moves to a newer glibc than the release's, its libasound fails to load in
+  release programs such as mpv. Right after a release, both share a glibc and
+  the override changes nothing, but keep it: unstable's next glibc brings the
+  failure back. To run a release unstable doesn't have yet, give the override a
   `manifest` from
   `https://downloads.claude.ai/claude-code-releases/<version>/manifest.zst.json`,
   and drop it once `nixpkgs-unstable` catches up.
