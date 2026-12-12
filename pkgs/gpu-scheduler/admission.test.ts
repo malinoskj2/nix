@@ -197,6 +197,22 @@ test('an encoder gives way to a shared request its memory keeps out', () => {
   assert.match(yields(encode, [big, encode], 1000, { stream: 540 }) ?? '', /big is waiting/)
 })
 
+test('only the encoders a shared request needs give way, largest first and then by id', () => {
+  const big = job('big', { vram_mib: 27 * 1024, created_ns: 2n })
+  const orphan = encoder('stream a', { state: 'running' })
+  const beside = encoder('stream b', { state: 'running', origin: 'sandbox-b' })
+  const jobs = [big, orphan, beside]
+  const allocations = { 'stream a': 600, 'stream b': 540 }
+  assert.match(yields(orphan, jobs, 1500, allocations) ?? '', /big is waiting/)
+  assert.equal(yields(beside, jobs, 1500, allocations), null)
+  const even = { 'stream a': 540, 'stream b': 540 }
+  assert.match(yields(orphan, jobs, 1500, even) ?? '', /big is waiting/)
+  assert.equal(yields(beside, jobs, 1500, even), null)
+  const bigger = job('bigger', { vram_mib: 28 * 1024, created_ns: 2n })
+  assert.match(yields(orphan, [bigger, orphan, beside], 1500, allocations) ?? '', /bigger is waiting/)
+  assert.match(yields(beside, [bigger, orphan, beside], 1500, allocations) ?? '', /bigger is waiting/)
+})
+
 test('after giving way an encoder waits behind the request it let through', () => {
   const exclusive = job('model', { mode: 'exclusive', vram_mib: null, created_ns: 2n })
   const again = encoder('stream again', { created_ns: 3n })

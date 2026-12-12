@@ -166,13 +166,30 @@ async function stopChild(child: ChildProcess | null, ms: number) {
   clearTimeout(timer);
 }
 
+const MAX_LINE = 64 * 1024;
+
 function prefixed(stream: NodeJS.ReadableStream | null, name: string, onLine?: (line: string) => void) {
-  stream?.on("data", (d: Buffer) => {
-    for (const line of d.toString().split("\n")) {
-      if (!line) continue;
-      process.stderr.write(`[${name}] ${line}\n`);
-      onLine?.(line);
+  if (!stream) return;
+  const emit = (line: string) => {
+    if (!line) return;
+    process.stderr.write(`[${name}] ${line}\n`);
+    onLine?.(line);
+  };
+  // A line can arrive across chunks; keep the unfinished end until its newline comes.
+  let partial = "";
+  stream.setEncoding("utf8");
+  stream.on("data", (d: string) => {
+    const lines = (partial + d).split("\n");
+    partial = lines.pop() ?? "";
+    for (const line of lines) emit(line);
+    if (partial.length > MAX_LINE) {
+      emit(partial);
+      partial = "";
     }
+  });
+  stream.on("end", () => {
+    emit(partial);
+    partial = "";
   });
 }
 
