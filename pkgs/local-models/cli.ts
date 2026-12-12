@@ -18,6 +18,7 @@ import { idleDaysSchema, rebalanceCommand, serveStage, stageCommand, tierStatus 
 import { cacheModel, cacheTierName, probeModels, sandboxModels, sandboxStores } from './tier-cache.ts'
 import type { SandboxStoreIdentities } from './tier-cache.ts'
 import { stalledExit, Watch } from './transfer.ts'
+import { writeExtras } from './sources.ts'
 
 const usage = `Usage: local-models {sync,import-only,request,status,validate,prune,split,run,probe,publish-pack,cache,preflight,stage,stage-service,rebalance}
   --root DIRECTORY       Model root (defaults to MODEL_ROOT)
@@ -34,7 +35,9 @@ const usage = `Usage: local-models {sync,import-only,request,status,validate,pru
   status [--idle-days N] Readiness, then what each SSD tier holds and why
   cache ALIAS --tier scratch|install
                          Copy a ready model into the requested host cache and print its path
-  split SOURCE OUTPUT    Generate consumer and retained catalogs
+  split SOURCE OUTPUT [--usage-dir DIR --root ROOT]
+                         Generate consumer and retained catalogs, and the extras tree of usage notes
+                         and runner source links
   preflight [REF...] [--scan PATH]... [--json] [--source-catalog FILE]
                          Report whether aliases, Hub repositories or files, URLs and
                          torchvision weights are catalogued and ready`
@@ -157,7 +160,7 @@ async function readDeployment(deployment: Deployment, options: {
   }
 }
 
-async function splitCatalog(args: string[]): Promise<number> {
+async function splitCatalog(args: string[], usageDirectory: string | undefined, root: string | undefined): Promise<number> {
   const [source, output, ...rest] = args
   if (source === undefined || output === undefined || rest.length > 0)
     throw new Error('split needs SOURCE and OUTPUT')
@@ -165,6 +168,7 @@ async function splitCatalog(args: string[]): Promise<number> {
   await mkdir(output, { recursive: true })
   await atomicJson(join(output, 'catalog.json'), consumer)
   await atomicJson(join(output, 'retained.json'), retained)
+  await writeExtras({ catalog: consumer, usageDirectory, root: root === undefined ? undefined : resolve(root), output })
   return 0
 }
 
@@ -302,6 +306,7 @@ async function preflight(options: {
     ...(readiness === undefined ? {} : { readiness }),
     ...(retained === undefined ? {} : { retained }),
     ...(source === undefined ? {} : { source }),
+    root: options.root,
   }
   const checker = new Preflight(catalogs)
   const aliases = knownAliases(catalogs)
@@ -345,6 +350,7 @@ function checkCommandOptions(command: z.infer<typeof commandSchema>, options: {
   readonly 'source-catalog'?: string
   readonly 'idle-days'?: string
   readonly socket?: string
+  readonly 'usage-dir'?: string
 }): void {
   if (options['dry-run'] && command !== 'prune' && command !== 'publish-pack')
     throw new Error('--dry-run is supported by prune and publish-pack')
@@ -355,6 +361,7 @@ function checkCommandOptions(command: z.infer<typeof commandSchema>, options: {
     throw new Error('--idle-days is supported by stage-service, rebalance and status')
   }
   if (options.socket !== undefined && command !== 'stage-service') throw new Error('--socket is supported by stage-service')
+  if (options['usage-dir'] !== undefined && command !== 'split') throw new Error('--usage-dir is supported by split')
 }
 
 async function main(): Promise<number> {
@@ -375,6 +382,7 @@ async function main(): Promise<number> {
       'source-catalog': { type: 'string' },
       'idle-days': { type: 'string' },
       socket: { type: 'string' },
+      'usage-dir': { type: 'string' },
       help: { type: 'boolean', short: 'h' },
     },
   })
@@ -385,7 +393,7 @@ async function main(): Promise<number> {
   const [commandArg, ...operands] = positionals
   const command = commandSchema.parse(commandArg)
   checkCommandOptions(command, values)
-  if (command === 'split') return splitCatalog(operands)
+  if (command === 'split') return splitCatalog(operands, values['usage-dir'], values.root)
   const root = resolve(values.root ?? env['MODEL_ROOT'] ?? join(homedir(), '.local/share/models'))
   const state = join(root, '.state')
   const requestLock = join(state, 'request.lock')

@@ -18,8 +18,10 @@ const relativePath = z
     'Unsafe relative path',
   )
 const storePath = z.string().refine((path) => isAbsolute(path) && !path.includes('\0'))
+export const repositoryName = z.string().regex(/^\w[\w.-]*\/\w[\w.-]*$/u)
+  .refine((name) => !name.split('/').some((part) => /^\.+$/u.test(part)), 'Unsafe repository name')
 const source = z.object({
-  repository: z.string().regex(/^\w[\w.-]*\/\w[\w.-]*$/u),
+  repository: repositoryName,
   revision: gitSha1,
 })
 const target = z.object({ target: relativePath })
@@ -63,6 +65,12 @@ const reference = z
     textFile: relativePath,
   })
   .loose()
+const extras = z
+  .object({
+    usage: relativePath.refine((path) => /^usage\/[\w.-]+\.md$/u.test(path), 'Usage notes live in usage/*.md').optional(),
+    sources: z.array(repositoryName).optional(),
+  })
+  .strict()
 const entry = z
   .object({
     kind: z.string(),
@@ -80,6 +88,7 @@ const entry = z
     baseSources: z.array(source.loose()).optional(),
     views: z.record(relativePath, aliasName).optional(),
     referencePreparation: reference.optional(),
+    extras: extras.optional(),
   })
   .loose()
 const entries = z.record(aliasName, entry)
@@ -109,6 +118,7 @@ export const catalogSchema = z
     importCaches: z.array(z.string()).optional(),
     generation: z.string().optional(),
     cacheTiers: z.object({ scratch: cacheTier, install: cacheTier }).optional(),
+    runtimeSources: z.record(repositoryName, gitSha1).optional(),
   })
   .loose()
 export const retainedSchema = z.object({ entries, generation: z.string().optional() }).loose()
@@ -121,6 +131,7 @@ export type RemoteFile = z.infer<typeof hub> | z.infer<typeof standalone>
 export type HubFile = z.infer<typeof hub>
 export type TierConfig = z.infer<typeof cacheTier>
 export type ReferenceSpec = z.infer<typeof reference>
+export type Extras = z.infer<typeof extras>
 
 export const packEngines = { strata: 'Strata', basalt: 'Basalt' } as const
 export type PackEngine = keyof typeof packEngines
@@ -218,6 +229,14 @@ export function validate(catalog: Catalog): ReadonlyMap<string, Entry> {
     }
     if (Object.values(catalog.entries).some((model) => model.store !== undefined && model.store !== catalog.defaultStore))
       throw new Error('Cache-enabled catalogs must place every model in the default source store')
+  }
+
+  for (const [alias, model] of Object.entries(catalog.entries)) {
+    const sources = model.extras?.sources ?? []
+    if (sources.some((name) => !Object.hasOwn(catalog.runtimeSources ?? {}, name)))
+      throw new Error(`Extras name a source missing from runtimeSources: ${alias}`)
+    const names = sources.map((name) => name.split('/')[1]?.toLowerCase())
+    if (new Set(names).size !== names.length) throw new Error(`Extras sources share a folder name: ${alias}`)
   }
 
   const entries = new Map(Object.entries(catalog.entries))

@@ -7,6 +7,8 @@ import { fingerprint, isPackaged, isStandalone, validate, viewIdentity, wantedAl
 import type { Catalog, Entry, ModelFile, Retained } from './catalog.ts'
 import { prune } from './prune.ts'
 import { prepareReference } from './reference.ts'
+import { reconcileSources, wantedSources } from './sources.ts'
+import type { SourceReport } from './sources.ts'
 import { atomicJson, errorName, link, mountIdentity, readJson, statIfPresent, stampsSchema, Stores, within } from './storage.ts'
 import type { Signature } from './storage.ts'
 import { HttpTransferError } from './transfer.ts'
@@ -66,6 +68,8 @@ export interface SyncSettings {
   readonly log: (message: string) => void
   readonly mountIdentity?: typeof mountIdentity
   readonly beforeRemoval?: () => Promise<void>
+  readonly sourceBase?: URL
+  readonly sourceDeadlineMs?: number
 }
 
 async function legacyMediaStamps(catalog: Catalog, settings: SyncSettings): Promise<Record<string, Signature>> {
@@ -298,11 +302,13 @@ export class Sync {
     const mode = options.mode ?? 'sync'
     if (mode === 'import-only' && !this.#tiered) throw new Error('Import-only requires a tiered deployment')
     const report = new Map<string, Result>()
+    let sources: Record<string, SourceReport> = {}
     const save = async ({ complete }: { complete: boolean }): Promise<void> =>
       atomicJson(join(root, 'readiness.json'), {
         catalogFingerprint: this.#fingerprint,
         updatedAt: Date.now() / 1000,
         entries: Object.fromEntries(report),
+        sources,
         complete,
       })
 
@@ -318,9 +324,17 @@ export class Sync {
     if (this.#tiered) await this.#importRetained()
     if (failures.length) log(`Sync failed for ${failures.length} entries: ${failures.join(', ')}`)
     await this.cache.save()
-    await save({ complete })
+    sources = mode === 'import-only' ? {} : await reconcileSources({
+      root,
+      wanted: wantedSources(this.#catalog, [...this.#order].filter(([alias]) => this.#wanted.has(alias))),
+      baseUrl: this.#settings.sourceBase ?? new URL('https://github.com/'),
+      log,
+      ...(this.#settings.sourceDeadlineMs === undefined ? {} : { deadlineMs: this.#settings.sourceDeadlineMs }),
+    })
+    const sourcesReady = Object.values(sources).every(item => item.status === 'ready')
+    await save({ complete: complete && sourcesReady })
     const pruned = options.pruneAfter && !this.#tiered ? await this.prune('apply', log) : true
-    return !failures.length && pruned
+    return !failures.length && sourcesReady && pruned
   }
 
   async #importRetained(): Promise<void> {

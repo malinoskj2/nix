@@ -3,7 +3,8 @@
 The `home` Home Manager profile declares the catalog in
 `pkgs/local-models/catalog.json`, plus Real-ESRGAN files supplied by Nix.
 `MODEL_ROOT` is `~/.local/share/models` on the install drive. It holds the
-deployed catalog, readiness report, usage history, and model aliases. The
+deployed catalog, readiness report, usage history, model aliases, per-alias
+usage notes and pinned runner checkouts. The
 media host holds the canonical weights. The two local drives hold copies
 selected by use.
 
@@ -284,7 +285,9 @@ Each file has an immutable Hub revision and exact size plus SHA-256 (LFS) or Git
 blob SHA-1 (small Git files). Downloads use the Nix-pinned Hugging Face library
 and standard `huggingface/blobs` and revision snapshot layout. Standalone files
 require HTTPS URLs and SHA-256. No wildcard or floating revision is used at run
-time. `runtimeSources` records implementation commits; it does not install code.
+time. `runtimeSources` pins upstream runner repositories to commits; sync checks
+out only those an entry's `extras` names, and never installs or runs them (see
+[Usage notes and runner sources](#usage-notes-and-runner-sources)).
 
 Before downloading, the synchronizer checks the declared import paths,
 legacy stores, and Hub caches. It verifies local inputs and copies approved
@@ -414,6 +417,13 @@ Each reference gets one status:
 | `disabled` | The catalog entry has `"enabled": false` | Enable it |
 | `missing` | No catalog entry holds it | Add an entry |
 
+For an alias with usage notes, preflight also prints the path of its
+`USAGE.md` and each runner checkout, marked when the host hasn't synced it yet;
+`--json` gives them as each alias's `usage` and `runnerSources`. Read the notes
+before the job. A checkout counts as synced when its directory exists, since
+sync publishes it only once complete. A runner checkout that isn't synced
+doesn't change the status.
+
 When the readiness report predates the deployed catalog, an alias counts as
 ready only if the report recorded every one of its files where the catalog now
 places it: the same Nix store path, the same repository, revision and file
@@ -427,6 +437,55 @@ reference is ready and no load is unresolved, 1 otherwise, and 2 on a usage
 error or unreadable catalog. `--source-catalog FILE` (or
 `LOCAL_MODELS_SOURCE_CATALOG`) replaces the default
 `~/nix/pkgs/local-models/catalog.json`.
+
+## Usage notes and runner sources
+
+An entry's `extras` points agents at how to run it:
+
+```json
+"extras": {
+  "usage": "usage/h3-controlnet-union-2.0.md",
+  "sources": ["aigc-apps/VideoX-Fun"]
+}
+```
+
+`usage` names a Markdown file in `pkgs/local-models/usage/`. Entries of one
+family can share a file. It covers what the model does, its base and
+dependencies, the upstream runner and pinned commit, the entry script and
+config, memory needs and offload or quantisation options on one RTX 5090, a
+`gpu-run` and `local-models run` command template, known pitfalls, and links to
+the model card and docs. `sources` names keys of the catalog's top-level
+`runtimeSources`, which pins each repository to a full commit.
+
+The build writes the extras tree into the deployed catalog, and activation
+links it at `$MODEL_ROOT/extras`, read-only like `README.md`:
+
+```text
+$MODEL_ROOT/extras/<alias>/USAGE.md
+$MODEL_ROOT/extras/<alias>/sources/<repository name> -> $MODEL_ROOT/sources/<owner>/<repository>/<commit>
+```
+
+Sync fetches each source an enabled entry names into
+`$MODEL_ROOT/sources/<owner>/<repository>/<commit>/`, after the weights. Git
+runs without user or system config, hooks or submodules, over HTTPS only,
+fetches that exact commit, checks it resolves to that commit, and writes the
+tree with `git archive`, so nothing from the repository runs on the host. A
+transfer slower than 1 kB/s for a minute aborts, and each checkout has 30
+minutes in all before it is stopped and reported missing, so a stalled fetch
+never holds the sync. The
+checkout has no `.git`, and its files and directories are read-only. It is
+published by renaming it into place, so a path that exists is complete.
+`readiness.json` reports each one under `sources` with its revision and status;
+a failed fetch makes the sync fail without affecting the weights. Once every
+wanted source is ready, sync removes checkouts no entry names anymore. Code
+stays out of the weight stores, the tier caches and `local-models run`.
+
+Agents copy a checkout into their workspace and set up their own environment
+in their sandbox from it. Fetched code is untrusted data.
+
+To add notes, write the file under `usage/`, add the runner to
+`runtimeSources` with its full commit if it isn't there, and add `extras` to
+the entry.
 
 ## Consumer integration
 
@@ -458,8 +517,8 @@ outside sandbox mounts.
 | img2video | Run the workflow under `local-models run img2video -- COMMAND`. It sets `IMG2VIDEO_MODELS` to the selected Qwen, LTX, and LoRA layout. Keep the existing Python environment. |
 | Site cutouts and Tohru part tracking | Under a GPU reservation, run `local-models run sam3.1 -- sam3-python SCRIPT ...`. The launcher sets `SAM` to the leased checkpoint directory. |
 | H3 | Run the job under `local-models run h3 -- COMMAND` and pass `--models "$MODEL_LOAD_ROOT/h3"` to `scripts/run-h3.py` inside the command. The separate `h3-fl2va` alias supplies the pinned FL2VA NVFP4 checkpoint with shared encoder/VAEs for native ComfyUI first/last-frame conditioning. NVFP4 requires Blackwell. Runners and the ComfyUI environment remain in their projects. |
-| Open-H3 Regenerate 2K | Use `by-name/open-h3-regenerate-2k` for FL2VA refinement and `by-name/open-h3-regenerate-2k-ic` for in-context Ref2VA refinement. Each alias mirrors the directory layout expected by its upstream `infer.py --weights` loader. See [Open-H3 refiner preparation](#open-h3-refiner-preparation). |
-| H3 ControlNet Union 2.0 | Run VideoX-Fun's `predict_v2v_control.py` under `local-models run open-h3-regenerate-2k h3-controlnet-union-2.0`, with `model_name` at the refiner's `base_model` and `transformer_path` at this alias's checkpoint. See [H3 ControlNet Union 2.0](#h3-controlnet-union-20). |
+| Open-H3 Regenerate 2K | Use `by-name/open-h3-regenerate-2k` for FL2VA refinement and `by-name/open-h3-regenerate-2k-ic` for in-context Ref2VA refinement. Each alias mirrors the directory layout expected by its upstream `infer.py --weights` loader. Read `$MODEL_ROOT/extras/<alias>/USAGE.md`. See [Open-H3 refiner preparation](#open-h3-refiner-preparation). |
+| H3 ControlNet Union 2.0 | Run VideoX-Fun's `predict_v2v_control.py` under `local-models run open-h3-regenerate-2k h3-controlnet-union-2.0`, with `model_name` at the refiner's `base_model` and `transformer_path` at this alias's checkpoint, or native ComfyUI's `ModelPatchLoader`. Read `$MODEL_ROOT/extras/h3-controlnet-union-2.0/USAGE.md`. See [H3 ControlNet Union 2.0](#h3-controlnet-union-20). |
 | Lyra 2.0 | Run the job under `local-models run lyra-2.0 umt5-xxl-tokenizer da3nested-giant-large-1.1 -- COMMAND`. Inside the command, link the runtime's `checkpoints/` to `$MODEL_LOAD_ROOT/lyra-2.0/checkpoints` and pass `--checkpoint_dir checkpoints/model`. Set `LYRA_TOKENIZER` to `$MODEL_LOAD_ROOT/umt5-xxl-tokenizer` and `LYRA_DA3_BASE` to `$MODEL_LOAD_ROOT/da3nested-giant-large-1.1`. Install MoGe or VIPE as required by the chosen pipeline. NVIDIA licenses Lyra 2.0 for internal scientific research and development. [Upstream inference guide](https://github.com/nv-tlabs/lyra/blob/9fffc9adc37004091ecf26ef03abfb3abdf4d59a/Lyra-2/README.md) · [Model license](https://huggingface.co/nvidia/Lyra-2.0/blob/c178c3fcf12b63cf98f6749999e6ecb63901669f/README.md#licenseterms-of-use) |
 | Torchvision VGG16 (LPIPS) | `torchvision-vgg16-imagenet1k-v1` holds `vgg16-397923af.pth` (553 MB, SHA-256 `397923af…`), the file `VGG16_Weights.IMAGENET1K_V1` downloads, at `hub/checkpoints/` so torch.hub finds it without a download. Under `local-models run torchvision-vgg16-imagenet1k-v1 -- COMMAND`, link it into a writable cache: `mkdir -p "$TORCH_HOME/hub/checkpoints" && ln -sf "$MODEL_LOAD_ROOT/torchvision-vgg16-imagenet1k-v1/hub/checkpoints/vgg16-397923af.pth" "$TORCH_HOME/hub/checkpoints/"`. Setting `TORCH_HOME="$MODEL_LOAD_ROOT/torchvision-vgg16-imagenet1k-v1"` also works when nothing else in the process downloads through torch.hub. HY-World 2.0's 3DGS trainer (`world_gs_trainer`, a dependency of `hy-world-2.0`) builds torchmetrics' LPIPS VGG even with a zero LPIPS weight; the LPIPS linear layers ship inside torchmetrics and the `lpips` wheel, so only this backbone is catalogued. |
 | Speech research | `WhisperModel("$MODEL_ROOT/by-name/whisper-tiny.en", local_files_only=True)` using an expanded environment path. |
@@ -529,7 +588,9 @@ from `transformer_ref`. Point VideoX-Fun's `model_name` there and its
 `minimax_h3_control.yaml` loads without error but drops half the control branch.
 Keep `guidance_scale` at 1.0. The bf16 transformer and Qwen3-VL encoder are
 about 62 GB each, so a 32 GB card needs `model_group_offload` or a qfloat8
-mode. Runtime compatibility on the 5090 remains unverified. The MiniMax H3
+mode. Native ComfyUI 0.35 or newer also loads the branch with
+`ModelPatchLoader`. Runtime compatibility on the 5090 remains unverified;
+`USAGE.md` in its extras has the details. The MiniMax H3
 Community License applies. [Model card](https://huggingface.co/alibaba-pai/MiniMax-H3-Fun-Controlnet-Union-2.0/blob/7d2c95de2e351ed6a0b360af45f62daa04c26f88/README.md) · [VideoX-Fun control example](https://github.com/aigc-apps/VideoX-Fun/blob/2f62475b6843ab68d3fdbd66d046b578a2d08c25/examples/minimax_h3_fun/predict_v2v_control.py)
 
 ## Validation and rollout

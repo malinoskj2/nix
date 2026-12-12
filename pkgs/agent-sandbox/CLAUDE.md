@@ -228,7 +228,8 @@ shows what each SSD holds and why.
 Direct `$MODEL_ROOT/by-name` aliases read from media. `MODEL_ROOT`,
 `HF_HUB_CACHE`, `IMG2VIDEO_MODELS`, and `SAM` are set explicitly. Put runtime
 and compilation caches outside the model mounts.
-Read `$MODEL_ROOT/catalog.json`, `readiness.json` and `README.md` before use.
+Read `$MODEL_ROOT/catalog.json`, `readiness.json`, `README.md` and the model's
+`$MODEL_ROOT/extras/<alias>/USAGE.md` before use.
 Host synchronization is asynchronous; catalog membership is not installation.
 Existing containers must be recreated to receive this mount. If the catalog is
 absent, the host integration has not been deployed. Request missing aliases with
