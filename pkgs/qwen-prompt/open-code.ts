@@ -168,7 +168,7 @@ export function configuration(port: number, major: number,
   }
 }
 
-export function localProvider(port: number, models: Record<string, ListedModel>, prefix = ''): OpenCodeConfiguration['providers']['local-qwen'] {
+export function localProvider(port: number, models: Record<string, ListedModel>): OpenCodeConfiguration['providers']['local-qwen'] {
   return {
     package: '@opencode/ai/providers/openai-compatible',
     name: 'Local Qwen',
@@ -177,7 +177,7 @@ export function localProvider(port: number, models: Record<string, ListedModel>,
     models: Object.fromEntries(Object.entries(models).map(([name, model]) => {
       const efforts = model.reasoningEfforts ?? REASONING_EFFORTS
       return [name, {
-        name: `${prefix}${model.title}`,
+        name: model.title,
         limit: { context: model.context, output: model.output },
         settings: { reasoningEffort: efforts[0] },
         capabilities: { reasoning: { supported: true, effort: [...efforts].reverse() } },
@@ -192,7 +192,7 @@ export function additionalConfiguration(port: number, major: number, models: Rec
 } {
   if (major !== 2) throw new Error(`OpenCode major version ${String(major)} has not been validated by this runner`)
   const providers: Record<string, OpenCodeConfiguration['providers']['local-qwen']> = {
-    local: { ...localProvider(port, models, 'Local · '), name: 'Local' },
+    local: { ...localProvider(port, models), name: 'Local' },
   }
   return { $schema: 'https://opencode.ai/config.json', providers }
 }

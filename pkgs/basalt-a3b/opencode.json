@@ -1,7 +1,7 @@
 {
   "providers": {
     "local-basalt": {
-      "name": "Local (Basalt on RTX 5090)",
+      "name": "Basalt",
       "package": "@opencode/ai/providers/openai-compatible",
       "settings": {
         "baseURL": "http://127.0.0.1:8742/v1",
@@ -10,7 +10,7 @@
       },
       "models": {
         "qwen4-35b-a3b-uncensored": {
-          "name": "LOCAL Basalt RAM · Qwen 4 35B Uncensored",
+          "name": "Qwen 4 Uncensored RAM",
           "limit": {
             "context": 262144,
             "output": 32768
@@ -37,7 +37,7 @@
           }
         },
         "qwen4-35b-a3b-uncensored-nvme": {
-          "name": "LOCAL Basalt NVMe · Qwen 4 35B Uncensored",
+          "name": "Qwen 4 Uncensored NVMe",
           "limit": {
             "context": 262144,
             "output": 32768
@@ -64,7 +64,7 @@
           }
         },
         "qwen4-35b-a3b-aktor": {
-          "name": "LOCAL Basalt aktor NVMe · Qwen 4 35B (B-Q6K)",
+          "name": "aktor NVMe",
           "limit": {
             "context": 262144,
             "output": 32768
@@ -91,7 +91,61 @@
           }
         },
         "qwen4-35b-a3b-aktor-ram": {
-          "name": "LOCAL Basalt aktor RAM · Qwen 4 35B (B-Q6K)",
+          "name": "aktor RAM",
+          "limit": {
+            "context": 262144,
+            "output": 32768
+          },
+          "capabilities": {
+            "tools": true,
+            "input": [
+              "text",
+              "image",
+              "video"
+            ],
+            "output": [
+              "text"
+            ],
+            "reasoning": {
+              "supported": true,
+              "effort": [
+                "low",
+                "medium",
+                "high",
+                "xhigh"
+              ]
+            }
+          }
+        },
+        "qwen4-35b-a3b-uncensored-nvme-12g": {
+          "name": "Qwen 4 Uncensored NVMe 12G",
+          "limit": {
+            "context": 262144,
+            "output": 32768
+          },
+          "capabilities": {
+            "tools": true,
+            "input": [
+              "text",
+              "image",
+              "video"
+            ],
+            "output": [
+              "text"
+            ],
+            "reasoning": {
+              "supported": true,
+              "effort": [
+                "low",
+                "medium",
+                "high",
+                "xhigh"
+              ]
+            }
+          }
+        },
+        "qwen4-35b-a3b-aktor-12g": {
+          "name": "aktor NVMe 12G",
           "limit": {
             "context": 262144,
             "output": 32768

@@ -1,5 +1,5 @@
 import { replaceProcess, requireCommands } from './processes.ts'
-import { BONSAI, BONSAI_LONG, QWEN4, QWEN4_LONG, QWEN4_TITLE, UNCENSORED, UNCENSORED_LONG, UNCENSORED_TITLE, preparedBasaltPack, qwen4Basalt, resolveModel } from './models.ts'
+import { BONSAI, BONSAI_LONG, QWEN4, QWEN4_LONG, UNCENSORED, UNCENSORED_LONG, preparedBasaltPack, qwen4Basalt, resolveModel } from './models.ts'
 import { additionalConfiguration, checkedOpenCode, verifyOpenCodeStartupModel, withStartupModel } from './open-code.ts'
 import type { ListedModel } from './open-code.ts'
 import { serveOpenCode } from './interactive.ts'
@@ -34,9 +34,9 @@ export function localEntries(config: Settings): { entries: Record<string, Entry>
     })
 
   const basalt = preparedBasaltPack(config)
-  dense(QWEN4, QWEN4_TITLE, basalt === undefined ? QWEN4_LONG : qwen4Basalt(basalt))
-  dense(UNCENSORED, UNCENSORED_TITLE, UNCENSORED_LONG)
-  dense(BONSAI, 'Ternary Bonsai 2.5 27B', BONSAI_LONG)
+  dense(QWEN4, 'Qwen 4 35B', basalt === undefined ? QWEN4_LONG : qwen4Basalt(basalt))
+  dense(UNCENSORED, 'Qwen 4 35B Uncensored', UNCENSORED_LONG)
+  dense(BONSAI, 'Bonsai 2.5 27B', BONSAI_LONG)
   return { entries, skipped }
 }
 

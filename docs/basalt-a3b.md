@@ -1,7 +1,7 @@
 # Basalt A3B uncensored profile
 
-The `home` profile provides the `local-basalt` OpenCode provider at
-`http://127.0.0.1:8742/v1`. The regular Qwen provider remains available.
+The `home` profile provides the `local-basalt` OpenCode provider, listed as
+**Basalt** in the model picker, at `http://127.0.0.1:8742/v1`. The regular Qwen provider remains available.
 The service generates a random API key at `$XDG_RUNTIME_DIR/basalt-a3b/key`
 with mode 0600 inside a mode 0700 directory. OpenCode reads the key through
 its file substitution. The service never logs the key, and the old `local`
@@ -9,15 +9,19 @@ key is rejected. CORS accepts only the local UI origins. Authentication
 remains necessary because CORS alone does not prevent DNS rebinding.
 Restart OpenCode after a complete service stop/start, which replaces the key.
 
-| OpenCode model | Per-layer data |
-| --- | --- |
-| `local-basalt/qwen4-35b-a3b-uncensored` | RAM (`ple-io ram`) |
-| `local-basalt/qwen4-35b-a3b-uncensored-nvme` | SSD (`ple-io direct`) |
-| `local-basalt/qwen4-35b-a3b-aktor` | SSD (`ple-io direct`) |
-| `local-basalt/qwen4-35b-a3b-aktor-ram` | RAM (`ple-io ram`) |
+| OpenCode model | Picker name | Per-layer data |
+| --- | --- | --- |
+| `local-basalt/qwen4-35b-a3b-uncensored` | Qwen 4 Uncensored RAM | RAM (`ple-io ram`) |
+| `local-basalt/qwen4-35b-a3b-uncensored-nvme` | Qwen 4 Uncensored NVMe | SSD (`ple-io direct`) |
+| `local-basalt/qwen4-35b-a3b-uncensored-nvme-12g` | Qwen 4 Uncensored NVMe 12G | SSD (`ple-io direct`) |
+| `local-basalt/qwen4-35b-a3b-aktor` | aktor NVMe | SSD (`ple-io direct`) |
+| `local-basalt/qwen4-35b-a3b-aktor-ram` | aktor RAM | RAM (`ple-io ram`) |
+| `local-basalt/qwen4-35b-a3b-aktor-12g` | aktor NVMe 12G | SSD (`ple-io direct`) |
 
-The first two aliases use the single catalog entry `qwen4-35b-a3b-uncensored`.
-The two aktor aliases are a separate option, described in
+The 12G aliases are described in [Half-VRAM aliases](#half-vram-aliases).
+
+The uncensored aliases use the single catalog entry `qwen4-35b-a3b-uncensored`.
+The aktor aliases are a separate option, described in
 [aktor-lab's Qwen 4](#aktor-labs-qwen-4); they serve the regular Qwen 4, not
 the uncensored one.
 `local-models run` leases its selected storage view through `MODEL_LOAD_ROOT`.
@@ -115,9 +119,8 @@ Drafter and draft-vocabulary variants on 0.7.2, RAM, temperature 0
 
 ## aktor-lab's Qwen 4
 
-`local-basalt/qwen4-35b-a3b-aktor` ("LOCAL Basalt aktor NVMe · Qwen 4 35B
-(B-Q6K)") and `local-basalt/qwen4-35b-a3b-aktor-ram` ("LOCAL Basalt aktor
-RAM · Qwen 4 35B (B-Q6K)") run the regular, not uncensored, Qwen 4 35B-A3B with
+`local-basalt/qwen4-35b-a3b-aktor` ("aktor NVMe") and
+`local-basalt/qwen4-35b-a3b-aktor-ram` ("aktor RAM") run the regular, not uncensored, Qwen 4 35B-A3B with
 [aktor-lab/Qwen4-Basalt-NVFP4](https://github.com/aktor-lab/Qwen4-Basalt-NVFP4)'s
 RTX 5090 setup, by Maxrio9 and Nipale-ai.
 
@@ -181,6 +184,38 @@ The first read of the 30K prompt ran at 12,800 tok/s on NVMe and 16,500 on
 RAM; repeats hit the prefix cache. A cold load took about 65 s on NVMe and
 40 s on RAM from the scratch SSD. Peak GPU memory in use was about 24,900
 MiB on both, of which about 3,300 MiB was there before the load.
+
+## Half-VRAM aliases
+
+`qwen4-35b-a3b-uncensored-nvme-12g` and `qwen4-35b-a3b-aktor-12g` are
+`qwen4-35b-a3b-uncensored-nvme` and `qwen4-35b-a3b-aktor` with two engine
+settings added, for when a game or another job needs half the card. Pack,
+engine, drafter, int8 KV, 262,144 context tokens, vision and `ple-io` stay
+the same.
+
+- `expert-cache 2048` keeps 2,048 of the 10,240 NVFP4 experts on the GPU, in
+  the order the expert profile ranks them. The rest are computed on the CPU
+  pool, from page-locked RAM (aktor's `resident-experts`) or from the 2 GiB
+  resident budget and the pack file (uncensored). Basalt 0.7.2 and the aktor
+  fork have no VRAM cap, but honour an exact count or refuse to start; they
+  never trim it.
+- `prefill-cpu-share 0` reads prompts on the GPU: the prompt path borrows
+  expert-cache slots for the experts it streams, so it takes no more VRAM.
+  aktor-lab's 16 GB tier sets the same.
+
+The count comes from a 12 GiB target, with 13 GiB as the ceiling:
+
+| Part | GiB |
+| --- | ---: |
+| Weights other than experts, and the DFlash 2 drafter | 4.5 |
+| int8 KV at 262,144 tokens (about 11 KB a token) | 2.75 |
+| CUDA context, graphs and request scratch | 1.25 |
+| 2,048 expert slots at about 1.69 MiB | 3.4 |
+| Total | 11.9 |
+
+These are estimates; the peak still needs measuring at load and after a
+long prompt. Decode is slower than the full-VRAM aliases, since most routed
+experts miss the GPU, and uses more CPU.
 
 ## Process lifetime
 

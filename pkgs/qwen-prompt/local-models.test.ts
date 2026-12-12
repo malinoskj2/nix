@@ -20,11 +20,11 @@ test('only chat-shaped invocations start the local models', () => {
   }
 })
 
-test('the local provider prefixes every model name and leaves the rest of the config alone', () => {
+test('the local provider lists each model by its own name and leaves the rest of the config alone', () => {
   const config = additionalConfiguration(1234, 2, { a: { title: 'A', context: 10, output: 5 } })
   assert.deepEqual(Object.keys(config), ['$schema', 'providers'])
   assert.equal(config.providers.local.name, 'Local')
-  assert.equal(config.providers.local.models['a']?.name, 'Local · A')
+  assert.equal(config.providers.local.models['a']?.name, 'A')
   assert.throws(() => additionalConfiguration(1234, 3, {}), /not been validated/u)
 })
 
@@ -133,9 +133,9 @@ test('local models merge into the existing config, keep the user PATH and run st
     providers: {
       venice: { name: 'V' },
       local: { models: {
-        [modelFixtures.dense.regular[0]]: { name: 'Local · Qwen 4 35B-A3B', limit: { context: 262144, output: 4096 } },
-        [modelFixtures.dense.uncensored[0]]: { name: 'Local · Qwen 4 35B-A3B Uncensored', limit: { context: 262144, output: 4096 } },
-        [modelFixtures.bonsai[0]]: { name: 'Local · Ternary Bonsai 2.5 27B', limit: { context: 262144, output: 16384 } },
+        [modelFixtures.dense.regular[0]]: { name: 'Qwen 4 35B', limit: { context: 262144, output: 4096 } },
+        [modelFixtures.dense.uncensored[0]]: { name: 'Qwen 4 35B Uncensored', limit: { context: 262144, output: 4096 } },
+        [modelFixtures.bonsai[0]]: { name: 'Bonsai 2.5 27B', limit: { context: 262144, output: 16384 } },
       } },
     },
   })

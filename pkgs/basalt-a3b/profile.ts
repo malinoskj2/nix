@@ -5,16 +5,26 @@ export const PACK_FILE = 'Qwen4-35B-A3B-Uncensored-NVFP4.basalt'
 export const PACK_SIZE = 46795561695
 export const AKTOR_ALIAS = 'qwen4-35b-a3b-aktor'
 export const AKTOR_RAM_ALIAS = 'qwen4-35b-a3b-aktor-ram'
+export const NVME_12G_ALIAS = 'qwen4-35b-a3b-uncensored-nvme-12g'
+export const AKTOR_12G_ALIAS = 'qwen4-35b-a3b-aktor-12g'
 export const AKTOR_PACK_ALIAS = 'qwen4-35b-a3b-aktor-bq6k'
 export const AKTOR_PACK_FILE = 'Qwen4-35B-A3B-NVFP4.basalt'
 export const AKTOR_PACK_SIZE = 46176596756
 export const AKTOR_PROFILE_FILE = 'qwen4exp-40x256.prof'
-export const ALIASES = [PACK_ALIAS, 'qwen4-35b-a3b-uncensored-nvme', AKTOR_ALIAS, AKTOR_RAM_ALIAS] as const
+export const ALIASES = [PACK_ALIAS, 'qwen4-35b-a3b-uncensored-nvme', AKTOR_ALIAS, AKTOR_RAM_ALIAS, NVME_12G_ALIAS, AKTOR_12G_ALIAS] as const
 export type Alias = typeof ALIASES[number]
+type AktorAlias = typeof AKTOR_ALIAS | typeof AKTOR_RAM_ALIAS | typeof AKTOR_12G_ALIAS
 
-export function isAktor(alias: Alias): alias is typeof AKTOR_ALIAS | typeof AKTOR_RAM_ALIAS {
-  return alias === AKTOR_ALIAS || alias === AKTOR_RAM_ALIAS
+export function isAktor(alias: Alias): alias is AktorAlias {
+  return alias === AKTOR_ALIAS || alias === AKTOR_RAM_ALIAS || alias === AKTOR_12G_ALIAS
 }
+
+// The 12G aliases keep this many NVFP4 expert slots (about 1.69 MiB each) on the GPU and compute the rest on the CPU
+// pool, so the engine peaks near 12 GiB at full context: 4.5 GiB of other weights and drafter, 2.75 GiB of int8 KV,
+// about 1.25 GiB of context, graphs and scratch, and 3.4 GiB of experts. An exact count is never trimmed: a start that
+// can't fit it fails.
+export const EXPERT_SLOTS_12G = 2048
+const LOW_VRAM = { 'expert-cache': EXPERT_SLOTS_12G, 'prefill-cpu-share': 0 }
 
 export const RESERVE_MIB = 2048
 
@@ -49,6 +59,7 @@ export function engineConfig(root: string, alias: Alias, port: number): object {
       model: join(root, PACK_ALIAS, PACK_FILE), alias, gpu: '0',
       'max-context': 262144, 'max-running': 1, kv: 'int8', vision: 'dynamic',
       'ple-io': alias === PACK_ALIAS ? 'ram' : 'direct',
+      ...(alias === NVME_12G_ALIAS ? LOW_VRAM : {}),
     }],
     engine: { drafter: 'dflash2', 'resident-budget-gib': 2, 'vram-reserve-mib': RESERVE_MIB },
     // The outer proxy owns lazy loading and idle teardown.
@@ -59,7 +70,7 @@ export function engineConfig(root: string, alias: Alias, port: number): object {
 // aktor-lab's tools/start.sh --tier 32gb-5090 serving recipe, with the long context and a single request.
 // The pack's bundled dflash2-nvfp4 drafter is selected by the engine itself under --spec 8.
 // The RAM alias stages the n-gram table in anonymous RAM and mlocks it instead of reading it from the SSD.
-function aktorConfig(root: string, alias: typeof AKTOR_ALIAS | typeof AKTOR_RAM_ALIAS, port: number): object {
+function aktorConfig(root: string, alias: AktorAlias, port: number): object {
   return {
     version: 2,
     models: [{
@@ -68,6 +79,7 @@ function aktorConfig(root: string, alias: typeof AKTOR_ALIAS | typeof AKTOR_RAM_
       'ple-io': alias === AKTOR_RAM_ALIAS ? 'ram' : 'direct',
       'resident-experts': true, 'kv-resident': 0, 'expert-profile': join(root, AKTOR_PACK_ALIAS, AKTOR_PROFILE_FILE),
       spec: 8, exp: 'df2_max_t=8,df2_solo_policy=0',
+      ...(alias === AKTOR_12G_ALIAS ? LOW_VRAM : {}),
     }],
     server: { host: '127.0.0.1', port, lazy: false, 'image-remote-only': true },
   }
