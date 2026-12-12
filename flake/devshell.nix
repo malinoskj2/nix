@@ -33,7 +33,7 @@
           CUDA_PATH = cuda.cudatoolkit;
           CUDA_ROOT = cuda.cudatoolkit;
           CUDA_TOOLKIT_ROOT_DIR = cuda.cudatoolkit;
-          CUDA_COMPUTE_CAP = "120";
+          CUDA_COMPUTE_CAP = pkgs.pkgsForGpu.cudaPackages.flags.cmakeCudaArchitecturesString;
           LD_LIBRARY_PATH = "/run/opengl-driver/lib:${cuda.cudatoolkit}/lib";
         };
       };

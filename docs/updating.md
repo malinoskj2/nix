@@ -28,6 +28,13 @@ architectures, gives a derivation that cache never built, and `home` compiles
 it. After a release bump, check with `nix build --dry-run` that Blender,
 torch, ctranslate2 and llama.cpp are fetched rather than built.
 
+CUDA code this repository compiles itself (Basalt and its aktor fork) takes
+`cudaPackages` and its `flags` from `pkgs.pkgsForGpu`, the release imported
+with `cudaCapabilities = [ "12.0" ]` and no forward-compatible PTX, so it builds
+for the RTX 5090 alone. The `cuda` dev shell's `CUDA_COMPUTE_CAP` comes from
+the same place. Point any new CUDA package we build at it rather than setting
+architectures in the package.
+
 ## Inputs that move as a unit
 
 ### The release

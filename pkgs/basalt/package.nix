@@ -1,7 +1,7 @@
 {
   lib,
   fetchFromGitHub,
-  cudaPackages_13_0,
+  pkgsForGpu,
   cmake,
   ninja,
   python3,
@@ -11,7 +11,7 @@
 }:
 let
   # Basalt's release archives build with CUDA 13.0, and its CMake refuses anything older.
-  cudaPackages = cudaPackages_13_0;
+  cudaPackages = pkgsForGpu.cudaPackages_13_0;
   python = python3.withPackages (
     ps: with ps; [
       numpy
@@ -54,7 +54,7 @@ cudaPackages.backendStdenv.mkDerivation (finalAttrs: {
   # Only Qwen 4's architecture: every other model's kernels are most of the build time.
   cmakeFlags = [
     (lib.cmakeFeature "BASALT_MODELS" "qwen4exp")
-    (lib.cmakeFeature "CMAKE_CUDA_ARCHITECTURES" "120")
+    (lib.cmakeFeature "CMAKE_CUDA_ARCHITECTURES" cudaPackages.flags.cmakeCudaArchitecturesString)
     (lib.cmakeBool "BUILD_TESTING" false)
     (lib.cmakeBool "BASALT_NVTX" false)
   ];

@@ -58,18 +58,23 @@ in
   cuda =
     final: _prev:
     let
-      importWithCuda =
-        nixpkgs:
+      importWith =
+        nixpkgs: config:
         import nixpkgs {
           inherit (final.stdenv.hostPlatform) system;
-          config = final.config // {
-            cudaSupport = true;
-          };
+          config = final.config // config;
         };
+      importWithCuda = nixpkgs: importWith nixpkgs { cudaSupport = true; };
     in
     {
       pkgsWithCuda = importWithCuda inputs.nixpkgs;
       llama-cpp-cuda = (importWithCuda inputs.nixpkgs-llama).llama-cpp;
+      # The CUDA code we compile ourselves builds for home's RTX 5090 (12.0) alone, without PTX:
+      # each further capability is another full compile. Take cudaPackages and its flags from here.
+      pkgsForGpu = importWith inputs.nixpkgs {
+        cudaCapabilities = [ "12.0" ];
+        cudaForwardCompat = false;
+      };
     };
 
   rust-bin = final: _prev: {
