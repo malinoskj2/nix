@@ -244,6 +244,7 @@ export class Annotator {
     const unit = this.#unit;
     const h = UNITS * this.#ratio;
     svg.replaceChildren();
+    svg.style.setProperty('--u', String(unit));
     const shapes = this.#draft ? [...this.#shapes, this.#draft] : this.#shapes;
     for (const shape of shapes) {
       const group = el('g', { class: shape === this.#draft ? 'mark draft' : 'mark' }, svg);
@@ -436,7 +437,7 @@ svg.marks .halo { fill: none; stroke: rgba(20,18,14,.8); vector-effect: none; st
 svg.marks .ink { fill: none; stroke: #ff6a1a; stroke-linecap: round; stroke-linejoin: round; }
 svg.marks .head.halo { fill: rgba(20,18,14,.8); }
 svg.marks .head.ink { fill: #ff6a1a; }
-svg.marks .draft .ink { stroke-dasharray: 2 1.5; }
+svg.marks .draft .ink { stroke-dasharray: calc(var(--u, 1) * 6) calc(var(--u, 1) * 6); }
 svg.marks .pin { fill: #ff6a1a; stroke: rgba(20,18,14,.85); }
 svg.marks .pin-number { fill: #14120e; font-family: system-ui, sans-serif; font-weight: 600; text-anchor: middle; }
 svg.marks .mark-label { fill: #fff; stroke: rgba(20,18,14,.85); paint-order: stroke; font-family: system-ui, sans-serif; font-weight: 500; }
