@@ -1,6 +1,7 @@
 import { spawn } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
-import { chmod, copyFile, lstat, mkdir, readdir, realpath, rename, rm, symlink } from 'node:fs/promises'
+import type { Dirent, Stats } from 'node:fs'
+import { chmod, copyFile, lstat, mkdir, readdir, readlink, realpath, rename, rm, symlink, unlink } from 'node:fs/promises'
 import { join } from 'node:path'
 
 import type { Catalog, Entry } from './catalog.ts'
@@ -69,27 +70,124 @@ function git(args: readonly string[], options: { readonly protocol: string; read
 }
 
 export const sourceDeadlineMs = 30 * 60 * 1000
+export const sourceMaxBytes = 2 * 1024 * 1024 * 1024
 
-// sync.lock is held throughout, so every step has a hard deadline.
-async function finished(child: ReturnType<typeof spawn>, label: string, deadlineMs: number): Promise<string> {
+interface Limit {
+  readonly path: string
+  readonly maxBytes: number
+}
+
+// Paths stay Buffers wherever names come from upstream, so a name that isn't valid UTF-8 is
+// never decoded to U+FFFD and mistaken for another entry.
+const slash = Buffer.from('/')
+
+function child(parent: Buffer, name: Buffer): Buffer {
+  return Buffer.concat([parent, slash, name])
+}
+
+async function lstatIfPresent(path: Buffer): Promise<Stats | undefined> {
+  try {
+    return await lstat(path)
+  } catch (error) {
+    if (hasCode(error, 'ENOENT', 'ENOTDIR')) return undefined
+    throw error
+  }
+}
+
+async function entries(path: Buffer): Promise<Dirent<Buffer>[]> {
+  return readdir(path, { encoding: 'buffer', withFileTypes: true })
+}
+
+const minimumEntryBytes = 4096
+
+// What an entry costs on disk, at least a block, so millions of empty files count too.
+function entryBytes(info: Stats): number {
+  return Math.max(minimumEntryBytes, info.size, info.blocks * 512)
+}
+
+async function treeBytes(path: Buffer, stop: number): Promise<number> {
+  let total = 0
+  const pending = [path]
+  while (pending.length) {
+    const current = pending.pop() ?? path
+    let items
+    try {
+      items = await entries(current)
+    } catch (error) {
+      if (hasCode(error, 'ENOENT', 'ENOTDIR')) continue
+      throw error
+    }
+    for (const item of items) {
+      const path = child(current, item.name)
+      const info = await lstatIfPresent(path)
+      if (info === undefined) continue
+      total += entryBytes(info)
+      if (total > stop) return total
+      if (info.isDirectory()) pending.push(path)
+    }
+  }
+  return total
+}
+
+export async function fileOrTreeBytes(path: string, stop: number): Promise<number> {
+  const target = Buffer.from(path)
+  const info = await lstatIfPresent(target)
+  if (info === undefined) return 0
+  return info.isDirectory() ? treeBytes(target, stop) : entryBytes(info)
+}
+
+function overLimit(label: string, limit: Limit): Error {
+  return new Error(`${label} exceeded its ${String(limit.maxBytes)} byte limit`)
+}
+
+function stop(child: ReturnType<typeof spawn>): void {
+  try {
+    if (child.pid !== undefined) process.kill(-child.pid, 'SIGKILL')
+  } catch {
+    child.kill('SIGKILL')
+  }
+}
+
+// sync.lock is held throughout, so every step has a hard deadline, and a step that writes
+// upstream data has a byte limit on what it writes.
+async function finished(child: ReturnType<typeof spawn>, label: string, deadlineMs: number, limit?: Limit): Promise<string> {
   let expired = false
+  let oversized = false
+  let done = false
   const timer = setTimeout(() => {
     expired = true
-    try {
-      if (child.pid !== undefined) process.kill(-child.pid, 'SIGKILL')
-    } catch {
-      child.kill('SIGKILL')
-    }
+    if (!done) stop(child)
   }, deadlineMs)
+  let polling = false
+  const poll = limit === undefined ? undefined : setInterval(() => {
+    if (polling || oversized) return
+    polling = true
+    fileOrTreeBytes(limit.path, limit.maxBytes).then((bytes) => {
+      if (bytes > limit.maxBytes && !done) {
+        oversized = true
+        stop(child)
+      }
+    }, () => undefined).finally(() => {
+      polling = false
+    })
+  }, 250)
+  const failure = (error: unknown): unknown => {
+    if (oversized && limit !== undefined) return overLimit(label, limit)
+    if (expired) return new Error(`${label} exceeded its ${Math.round(deadlineMs / 1000)} s deadline`)
+    return error
+  }
   try {
-    const output = await collect(child, label)
-    if (expired) throw new Error(`${label} exceeded its ${Math.round(deadlineMs / 1000)} s deadline`)
+    const output = await collect(child, label).finally(() => {
+      done = true
+    })
+    if (oversized || expired) throw failure(undefined)
+    if (limit !== undefined && await fileOrTreeBytes(limit.path, limit.maxBytes) > limit.maxBytes) throw overLimit(label, limit)
     return output
   } catch (error) {
-    if (expired) throw new Error(`${label} exceeded its ${Math.round(deadlineMs / 1000)} s deadline`)
-    throw error
+    throw failure(error)
   } finally {
     clearTimeout(timer)
+    if (poll !== undefined) clearInterval(poll)
   }
 }
 
@@ -108,23 +206,108 @@ async function collect(child: ReturnType<typeof spawn>, label: string): Promise<
   return output
 }
 
-async function readOnly(path: string): Promise<void> {
+const maxLinkHops = 40
+
+const dot = Buffer.from('.')
+const dotDot = Buffer.from('..')
+
+function components(path: Buffer): Buffer[] {
+  const parts: Buffer[] = []
+  let start = 0
+  for (;;) {
+    const end = path.indexOf(0x2f, start)
+    const part = path.subarray(start, end === -1 ? undefined : end)
+    if (part.length && !part.equals(dot)) parts.push(part)
+    if (end === -1) return parts
+    start = end + 1
+  }
+}
+
+function under(root: Buffer, parts: readonly Buffer[]): Buffer {
+  return parts.reduce((path, part) => child(path, part), root)
+}
+
+// Whether a symlink inside root resolves, through any chain of links, to a path inside root.
+// A link that dangles inside root counts as contained; nothing outside root is ever read.
+async function linkStaysInside(root: Buffer, parents: readonly Buffer[], link: Buffer): Promise<boolean> {
+  let hops = 0
+  const resolved = [...parents]
+  const first = await readlink(link, { encoding: 'buffer' })
+  if (first[0] === 0x2f) return false
+  const pending = components(first)
+  while (pending.length) {
+    const part = pending.shift() ?? dot
+    if (part.equals(dotDot)) {
+      if (!resolved.length) return false
+      resolved.pop()
+      continue
+    }
+    resolved.push(part)
+    const path = under(root, resolved)
+    const info = await lstatIfPresent(path)
+    if (!info?.isSymbolicLink()) continue
+    if (++hops > maxLinkHops) return false
+    const target = await readlink(path, { encoding: 'buffer' })
+    if (target[0] === 0x2f) return false
+    resolved.pop()
+    pending.unshift(...components(target))
+  }
+  return true
+}
+
+// A path for logs: lossy, and without control characters.
+export function displayPath(path: Buffer): string {
+  return path.toString('utf8').replaceAll(/[\p{C}]/gu, '?')
+}
+
+// Drops every symlink whose target leaves root, so nothing that follows a link from the
+// checkout reaches the host's files. Every link is judged before any is dropped, since
+// dropping one would turn a chain through it into an in-tree dangling link.
+// Returns the dropped links relative to root.
+export async function dropEscapingLinks(rootPath: string | Buffer): Promise<Buffer[]> {
+  const root = Buffer.from(rootPath)
+  const escaping: { readonly directory: Buffer; readonly path: Buffer; readonly relative: Buffer }[] = []
+  const visit = async (parents: readonly Buffer[]): Promise<void> => {
+    const directory = under(root, parents)
+    for (const item of await entries(directory)) {
+      const path = child(directory, item.name)
+      if (item.isDirectory()) await visit([...parents, item.name])
+      else if (item.isSymbolicLink() && !(await linkStaysInside(root, parents, path))) {
+        escaping.push({ directory, path, relative: Buffer.concat([...parents, item.name].flatMap((part, index) => index ? [slash, part] : [part])) })
+      }
+    }
+  }
+  await visit([])
+  for (const { directory, path } of escaping) {
+    const mode = (await lstat(directory)).mode & 0o7777
+    if (!(mode & 0o200)) await chmod(directory, mode | 0o200)
+    try {
+      await unlink(path)
+    } finally {
+      if (!(mode & 0o200)) await chmod(directory, mode)
+    }
+  }
+  return escaping.map((item) => item.relative)
+}
+
+async function readOnly(path: Buffer): Promise<void> {
   const info = await lstat(path)
   if (info.isSymbolicLink()) return
   if (info.isDirectory()) {
-    for (const name of await readdir(path)) await readOnly(join(path, name))
+    for (const item of await entries(path)) await readOnly(child(path, item.name))
     await chmod(path, 0o555)
   } else {
     await chmod(path, info.mode & 0o111 ? 0o555 : 0o444)
   }
 }
 
-async function removeTree(path: string): Promise<void> {
-  const info = await statIfPresent(path, { follow: false })
+async function removeTree(target: string | Buffer): Promise<void> {
+  const path = Buffer.from(target)
+  const info = await lstatIfPresent(path)
   if (info === undefined) return
-  if (info.isDirectory() && !info.isSymbolicLink()) {
+  if (info.isDirectory()) {
     await chmod(path, 0o755)
-    for (const name of await readdir(path)) await removeTree(join(path, name))
+    for (const item of await entries(path)) await removeTree(child(path, item.name))
   }
   await rm(path, { recursive: true, force: true })
 }
@@ -135,12 +318,23 @@ export async function fetchSource(options: {
   readonly revision: string
   readonly baseUrl: URL
   readonly deadlineMs?: number
+  readonly maxBytes?: number
+  readonly log?: (message: string) => void
 }): Promise<string> {
   const { root, repository, revision, baseUrl } = options
+  const maxBytes = options.maxBytes ?? sourceMaxBytes
+  const dropped = async (path: string): Promise<void> => {
+    for (const link of await dropEscapingLinks(path)) {
+      options.log?.(`source ${repository}@${revision}: dropped symlink ${displayPath(link)}, which leaves the checkout`)
+    }
+  }
   const deadline = Date.now() + (options.deadlineMs ?? sourceDeadlineMs)
   const left = (): number => Math.max(1, deadline - Date.now())
   const final = sourcePath(root, repository, revision)
-  if ((await statIfPresent(final, { follow: false }))?.isDirectory()) return final
+  if ((await statIfPresent(final, { follow: false }))?.isDirectory()) {
+    await dropped(final)
+    return final
+  }
   const protocol = baseUrl.protocol.replace(/:$/u, '')
   if (protocol !== 'https' && protocol !== 'file') throw new Error(`Unsupported source protocol ${protocol}`)
   const scratch = join(root, 'sources', '.tmp', randomUUID())
@@ -154,6 +348,7 @@ export async function fetchSource(options: {
       git(['-C', repo, 'fetch', '--quiet', '--depth', '1', '--no-tags', '--no-recurse-submodules', url.href, revision], { protocol }),
       `fetch ${repository}`,
       left(),
+      { path: repo, maxBytes },
     )
     const fetched = (await finished(
       git(['-C', repo, 'rev-parse', '--verify', '--end-of-options', `${revision}^{commit}`], { protocol, stdout: 'pipe' }),
@@ -162,13 +357,16 @@ export async function fetchSource(options: {
     )).trim()
     if (fetched !== revision) throw new Error(`${repository} resolved to ${fetched}, not ${revision}`)
     const tarball = join(scratch, 'tree.tar')
-    await finished(git(['-C', repo, 'archive', '--format=tar', `--output=${tarball}`, revision], { protocol }), 'git archive', left())
+    await finished(git(['-C', repo, 'archive', '--format=tar', `--output=${tarball}`, revision], { protocol }), 'git archive', left(), { path: tarball, maxBytes })
+    await removeTree(repo)
     await finished(spawn('tar', ['-x', '-f', tarball, '-C', tree, '--no-same-owner', '--no-same-permissions'], {
       stdio: ['ignore', 'ignore', 'pipe'],
       env: { PATH: process.env['PATH'] ?? '' },
       detached: true,
-    }), 'tar', left())
-    for (const name of await readdir(tree)) await readOnly(join(tree, name))
+    }), 'tar', left(), { path: tree, maxBytes })
+    await rm(tarball, { force: true })
+    await dropped(tree)
+    for (const item of await entries(Buffer.from(tree))) await readOnly(child(Buffer.from(tree), item.name))
     await mkdir(join(final, '..'), { recursive: true })
     // Renaming a directory needs write access to it, so it closes once in place.
     await rename(tree, final)
@@ -185,6 +383,7 @@ export async function reconcileSources(options: {
   readonly baseUrl: URL
   readonly log: (message: string) => void
   readonly deadlineMs?: number
+  readonly maxBytes?: number
 }): Promise<Record<string, SourceReport>> {
   const { root, wanted, baseUrl, log } = options
   const report: Record<string, SourceReport> = {}
@@ -192,7 +391,11 @@ export async function reconcileSources(options: {
   for (const [repository, revision] of wanted) {
     const path = sourcePath(root, repository, revision)
     try {
-      await fetchSource({ root, repository, revision, baseUrl, ...(options.deadlineMs === undefined ? {} : { deadlineMs: options.deadlineMs }) })
+      await fetchSource({
+        root, repository, revision, baseUrl, log,
+        ...(options.deadlineMs === undefined ? {} : { deadlineMs: options.deadlineMs }),
+        ...(options.maxBytes === undefined ? {} : { maxBytes: options.maxBytes }),
+      })
       report[repository] = { revision, path, status: 'ready' }
     } catch (error) {
       const reason = error instanceof Error ? error.message.replaceAll(/[\p{C}]/gu, '?').slice(0, 256) : errorName(error)
