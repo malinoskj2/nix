@@ -233,7 +233,28 @@ mkfifo "$tmp/w3/.gitignore"
 out=$(bounded safe_git --timeout 2 -C "$tmp/w3" status --porcelain 2>&1) && status=0 || status=$?
 check 'git is stopped when it opens a FIFO the checks could not see' test "$status" = 128
 check 'the stop names the timeout' grep -q 'timed out' <<<"$out"
+# Ctrl-C on a terminal reaches git, which a timeout in its own process group would hide. The
+# terminal stays open until safe-git exits, so only the interrupt can stop it.
+{
+  sleep 2
+  printf '\003'
+  for ((i = 0; i < 300; i++)); do
+    [[ ! -e $tmp/interrupted ]] || break
+    sleep .05
+  done
+} | timeout --kill-after=2 30 script -qec "trap : INT; bash -euo pipefail '$script' -C '$tmp/w3' status --porcelain; touch '$tmp/interrupted'" /dev/null >/dev/null 2>&1 || true
+check 'Ctrl-C on a terminal stops git blocked on a FIFO' test -e "$tmp/interrupted"
 rm "$tmp/w3/.gitignore"
+cat >"$tmp/stubborn-git" <<STUBBORN
+#!$BASH
+[[ \$1 == --no-pager && \$2 == -c ]] || exec '$SAFE_GIT_REAL' "\$@"
+trap '' TERM
+sleep 30
+STUBBORN
+chmod +x "$tmp/stubborn-git"
+out=$(SAFE_GIT_REAL=$tmp/stubborn-git bounded safe_git --bare --timeout 1 -C "$tmp/w3" rev-parse HEAD 2>&1) && status=0 || status=$?
+check 'git that ignores the stop signal is killed and reported as timed out' test "$status" = 128
+check 'the kill names the timeout' grep -q 'timed out' <<<"$out"
 check 'a bad --timeout is refused' refused safe_git --timeout 0 -C "$tmp/w3" status
 check '--top-of names the checkout from a subdirectory' test "$(mkdir -p "$tmp/w3/d/e" && safe_git --top-of "$tmp/w3/d/e")" = "$tmp/w3"
 fifo_at "$tmp/w3/.git"

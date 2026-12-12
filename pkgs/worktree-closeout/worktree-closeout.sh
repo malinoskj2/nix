@@ -33,8 +33,14 @@ die() {
 }
 
 # A sandbox can swap a FIFO in for a file after it was checked, and opening one blocks.
+# Without --foreground, timeout moves the command out of the terminal's process group, and
+# Ctrl-C would leave it running.
 bounded() {
-  timeout --kill-after=5 "$1" "${@:2}"
+  if [[ -t 0 ]]; then
+    timeout --foreground --kill-after=5 "$1" "${@:2}"
+  else
+    timeout --kill-after=5 "$1" "${@:2}"
+  fi
 }
 
 into='' delete_branch='' dry_run='' skip_idle_check='' allow_uninspectable='' selector=''
@@ -100,6 +106,12 @@ repo_id=$(jq -r '.repoId // empty' <<<"$info")
 repo=$(orca-json repo show --repo "id:$repo_id" --environment local | jq -er '.result.repo.path') ||
   die "Orca doesn't know the project of $path"
 main=$(safe-git --main "$repo" --main-of "$path") || die "$path is not a worktree of $repo"
+admin=$(safe-git --main "$main" --bare -C "$path" rev-parse --absolute-git-dir) || die "can't find the Git directory of $path"
+# worktree move and remove read the worktree's index, where a sandbox can swap in a FIFO.
+check_index() {
+  [[ ! -e $admin/index && ! -L $admin/index ]] || [[ -f $admin/index && ! -L $admin/index ]] ||
+    die "$admin/index is not a regular file"
+}
 [[ $main != "$(realpath -e -- "$path")" ]] || die "$path is a main checkout"
 case $PWD/ in "$path"/*) die "run this from outside $path; removing it stops its sessions" ;; esac
 original=$path
@@ -313,7 +325,8 @@ check_idle
 worktree_birth=$(stat -c %W -- "$path/.git") || worktree_birth=0
 clock_ticks=$(getconf CLK_TCK) || clock_ticks=''
 quarantine=$(mktemp -d -- "$path.closeout.XXXXXXXX")
-safe-git --main "$main" --timeout 3600 -C "$main" worktree move -- "$path" "$quarantine/checkout" || die "can't quarantine $path"
+check_index
+safe-git --main "$main" -C "$main" worktree move -- "$path" "$quarantine/checkout" || die "can't quarantine $path"
 path=$quarantine/checkout
 check_processes() {
   node "$WORKTREE_CLOSEOUT_PROC_SCAN" "$path" "$original" "$worktree_birth" "$clock_ticks" "$allow_uninspectable" >>"$scratch/skipped-processes" ||
@@ -342,6 +355,7 @@ fi
 # Tracked and untracked files were checked and backed up above; without --force, git would
 # run status inside the checkout.
 check_processes
+check_index
 safe-git --main "$main" --timeout 3600 -C "$main" worktree remove --force -- "$path" ||
   die "Git removal failed and may have partially removed the checkout. The backups in $dest remain."
 [[ ! -e $path && ! -L $path ]] || die "Git reported removal but $path still exists"

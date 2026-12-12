@@ -12,6 +12,7 @@
   orca-json,
   runCommand,
   safe-git,
+  util-linux,
   writeShellApplication,
 }:
 
@@ -45,9 +46,11 @@ writeShellApplication {
           gnused
           jq
           nodejs-slim
+          util-linux
         ];
       }
       ''
+        ulimit -v 4194304
         TEST_BASH=${bash}/bin/bash node ${./test.mjs} ${./worktree-closeout.sh} ${./scan-proc.mjs} ${../safe-git/safe-git.sh} ${safe-git.plant}
         touch "$out"
       '';
