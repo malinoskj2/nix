@@ -21,7 +21,53 @@ let
   evalFails =
     modules: attr: !(builtins.tryEval (builtins.deepSeq (attr (evaluate modules)) true)).success;
 
+  greetd =
+    extra:
+    [
+      {
+        secrets.unlock = {
+          enable = true;
+          user = "jesse";
+        };
+        services.greetd = {
+          enable = true;
+          settings.default_session.command = "true";
+        };
+      }
+    ]
+    ++ extra;
+  greetdNoSession = {
+    security.pam.services.greetd.rules.session.login.enable = false;
+  };
+
   cases = {
+    greetd-clean = failures (greetd [ ]) == [ ];
+    greetd-skips-login = fails "no longer runs login's" (greetd [ greetdNoSession ]);
+    greetd-text-override = fails "remove the text override" (greetd [
+      { security.pam.services.greetd.text = lib.mkForce "auth substack login\n"; }
+    ]);
+    greetd-early-exit = fails "order it after the login substack" (greetd [
+      {
+        security.pam.services.greetd.rules.auth.permit = {
+          order = 100;
+          control = "sufficient";
+          modulePath = "pam_permit.so";
+        };
+      }
+    ]);
+    greetd-listed-remedy =
+      failures (greetd [
+        greetdNoSession
+        { secrets.unlock.pamServices = [ "greetd" ]; }
+      ]) == [ ];
+    greetd-listed-twice = fails "would unlock twice" (greetd [
+      {
+        secrets.unlock.pamServices = [
+          "login"
+          "greetd"
+        ];
+      }
+    ]);
     valid =
       failures [
         {

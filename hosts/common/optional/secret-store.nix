@@ -9,6 +9,65 @@ let
   cfg = config.secrets;
   helper = cfg.unlock.helper;
   pamExec = "${config.security.pam.package}/lib/security/pam_exec.so";
+  # Display managers whose PAM service nixpkgs builds from login's stack rather than its own.
+  displayManagerPam = lib.filter (service: service != null) [
+    (if config.services.greetd.enable then "greetd" else null)
+    (if config.services.displayManager.gdm.enable then "gdm-password" else null)
+  ];
+  # /etc/pam.d comes from `text`, which only defaults to the rendered rules, so both are checked.
+  # An early exit is checked in the text alone: every enabled rule ends up there unless `text`
+  # is overridden, and then the text is what PAM runs.
+  loginStack =
+    service:
+    let
+      svc = config.security.pam.services.${service};
+      ruleRunsLogin =
+        stack:
+        lib.any (rule: rule.enable && rule.modulePath == "login") (lib.attrValues svc.rules.${stack});
+      lines = lib.splitString "\n" (if svc.text == null then "" else svc.text);
+      textRunsLogin =
+        stack: lib.any (line: builtins.match "${stack} (substack|include) login( .*)?" line != null) lines;
+      authControls = lib.concatMap (
+        line:
+        let
+          m = builtins.match "auth (\\[[^]]*]|[^ ]+) ([^ ]+).*" line;
+        in
+        lib.optional (m != null) {
+          control = lib.elemAt m 0;
+          login = lib.elemAt m 1 == "login";
+        }
+      ) lines;
+      beforeLogin = lib.take (lib.lists.findFirstIndex (rule: rule.login) 0 authControls) authControls;
+      # sufficient, include, substack and bracketed controls can end the stack or skip the login
+      # substack before the unlock hook in it runs.
+      noEarlyExit = lib.all (
+        rule:
+        lib.elem rule.control [
+          "required"
+          "requisite"
+          "optional"
+        ]
+      ) beforeLogin;
+    in
+    {
+      rules = ruleRunsLogin "auth" && ruleRunsLogin "session";
+      textAuth = textRunsLogin "auth";
+      textSession = textRunsLogin "session";
+      inherit noEarlyExit;
+    };
+  # A service hooked on its own puts the hook beside pam_unix, or beside its login substack when
+  # it has no pam_unix rule, as greetd and GDM don't.
+  anchorOrder =
+    service: stack:
+    let
+      rules = config.security.pam.services.${service}.rules.${stack};
+    in
+    if rules.unix.enable or false then
+      rules.unix.order
+    else if rules ? login then
+      rules.login.order
+    else
+      throw "secrets.unlock.pamServices: ${service} has neither a pam_unix nor a login ${stack} rule to hook beside";
   manifest = config.system.build.sops-nix-manifest;
   storeSecrets = lib.filterAttrs (_: s: s.sopsFile == cfg.file) config.sops.secrets;
   keys = lib.mapAttrsToList (_: s: s.key) storeSecrets;
@@ -203,7 +262,7 @@ in
       pamServices = lib.mkOption {
         type = lib.types.listOf lib.types.str;
         default = [ "login" ];
-        description = "Login services whose password unlocks the key. greetd runs login's stack, so it is covered. Screen lockers, sudo and SSH stay out.";
+        description = "Login services whose password unlocks the key. greetd and GDM run login's stacks, which an assertion checks, so they are covered. Screen lockers, sudo and SSH stay out.";
       };
     };
     appEnv.owner = lib.mkOption {
@@ -345,7 +404,34 @@ in
           assertion = lib.hasPrefix "/run/" cfg.keyFile;
           message = "secrets.unlock keeps the unwrapped key in memory, so secrets.keyFile must be under /run";
         }
-      ];
+      ]
+      ++ lib.concatMap (
+        service:
+        let
+          stack = loginStack service;
+          loginHooked = lib.elem "login" cfg.unlock.pamServices;
+          listed = lib.elem service cfg.unlock.pamServices;
+          text = stack.textAuth && stack.textSession;
+          coveredByLogin = loginHooked && stack.rules && text && stack.noEarlyExit;
+          skips = "so a login there would skip unlocking";
+        in
+        [
+          {
+            assertion = listed || coveredByLogin;
+            message =
+              if !loginHooked || !stack.rules then
+                "secrets.unlock: the ${service} PAM service no longer runs login's auth and session stacks, ${skips}; add it to secrets.unlock.pamServices"
+              else if !text then
+                "secrets.unlock: security.pam.services.${service}.text overrides the rules and no longer runs login's auth and session stacks, ${skips}; remove the text override"
+              else
+                "secrets.unlock: an auth rule in ${service} that can end or skip the stack runs before login's substack, ${skips}; remove it or order it after the login substack";
+          }
+          {
+            assertion = !(listed && loginHooked && (stack.textAuth || stack.textSession));
+            message = "secrets.unlock: ${service} still runs login's stack, which is already hooked, so listing it too would unlock twice; remove it from secrets.unlock.pamServices";
+          }
+        ]
+      ) displayManagerPam;
 
       # ramfs never swaps, unlike tmpfs.
       systemd.mounts = [
@@ -370,9 +456,9 @@ in
       security.pam.services = lib.mkMerge (
         map (service: {
           ${service}.rules = {
-            # Stages the unwrapped key: before pam_unix, which ends the stack on success.
+            # Stages the unwrapped key: before pam_unix (or the login substack), which ends the stack on success.
             auth.secrets-unlock = {
-              order = config.security.pam.services.${service}.rules.auth.unix.order - 10;
+              order = anchorOrder service "auth" - 10;
               control = "optional";
               modulePath = pamExec;
               args = [
@@ -385,7 +471,7 @@ in
             };
             # The session stack only runs for a login that passed authentication and the account checks.
             session.secrets-unlock = {
-              order = config.security.pam.services.${service}.rules.session.unix.order + 10;
+              order = anchorOrder service "session" + 10;
               control = "optional";
               modulePath = pamExec;
               args = [

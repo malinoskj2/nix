@@ -153,22 +153,22 @@ The secrets are locked whenever the unwrapped host key isn't in memory:
 - **At boot** nothing is deployed. Every consumer, host or broker, stays
   stopped, and switches still succeed.
 - **At login** on the Tohru greeter (greetd) or a text console (`login`),
-  unlocking takes two PAM steps, both in `login`'s stack, which greetd runs. While you authenticate, a hook reads the
-  password you typed and unwraps the key into a staging directory under
-  `/run/secrets-key` that only root can read. Only when PAM has accepted the
-  login, password and account checks both, and opens the session does a
-  second hook move it into place and deploy the secrets; consumers start a
-  moment later. A rejected login, such as an old password after a change, or
-  a locked or expired account, never opens a session, so its staged key is
-  discarded within a minute and nothing deploys. The greeter only preselects
-  jesse, it never logs in on its own, so this happens only when you type the
-  password. The hooks never affect whether the login succeeds or make it
-  wait: any failure in them just leaves the secrets locked, they give up after
-  30 seconds, and while a `secret` command is working on the key (say a
-  `secret rewrap` that hasn't finished) the login skips unlocking rather than
-  waiting for it. A `secret` command sitting at its password prompt doesn't
-  hold the key, so it doesn't get in the way. They never log, store or pass on the
-  password.
+  unlocking takes two PAM steps, both in `login`'s stack, which greetd runs.
+  While you authenticate, a hook reads the password you typed and unwraps the
+  key into a staging directory under `/run/secrets-key` that only root can read.
+  Only when PAM has accepted the login, password and account checks both, and
+  opens the session does a second hook move it into place and deploy the
+  secrets; consumers start a moment later. A rejected login, such as an old
+  password after a change, or a locked or expired account, never opens a
+  session, so its staged key is discarded within a minute and nothing deploys.
+  The greeter only preselects jesse, it never logs in on its own, so this
+  happens only when you type the password. The hooks never affect whether the
+  login succeeds or make it wait: any failure in them just leaves the secrets
+  locked, they give up after 30 seconds, and while a `secret` command is working
+  on the key (say a `secret rewrap` that hasn't finished) the login skips
+  unlocking rather than waiting for it. A `secret` command sitting at its
+  password prompt doesn't hold the key, so it doesn't get in the way. They never
+  log, store or pass on the password.
 - **The screen locker, `sudo` and SSH** don't unlock. SSH logins use keys,
   with no password to unwrap with.
 - **Logging out** keeps the secrets unlocked until the next reboot.
@@ -295,12 +295,14 @@ passphrase load at login. Each encrypted private key stays encrypted on disk.
 Auto-loaded keys have a 52-week lifetime, effectively for the session.
 Manually added keys have a 24-hour default lifetime.
 
-Declare each passphrase as `secrets.host.ssh-passphrase-<keyfile>.owner = "jesse"`
-in [`hosts/home/configuration.nix`](../hosts/home/configuration.nix). Use the
+Declare each passphrase as
+`secrets.host.ssh-passphrase-<keyfile>.owner = "jesse"` in
+[`hosts/home/configuration.nix`](../hosts/home/configuration.nix). Use the
 private key's filename, such as `github2`. If the filename starts with `sha256-`
 or contains any character outside `A-Z`, `a-z`, `0-9`, `_`, and `-`, replace the
 filename in the secret name with `sha256-` followed by its SHA-256 hex digest.
-For example, get the digest of `work.key` with `printf '%s' work.key | sha256sum`.
+For example, get the digest of `work.key` with
+`printf '%s' work.key | sha256sum`.
 
 On `home`, run `secret unlock` first if the store is locked. Run `secret add`
 with the declared secret name and enter that key's current passphrase at
@@ -372,14 +374,15 @@ either way.
 `home` declares two Fastmail API tokens, split like Venice's keys so each can
 be rotated and revoked on its own:
 
-- `secrets.host.fastmail-token`, owned by jesse at `/run/secrets/fastmail-token`,
-  for host programs, which send it as `Authorization: Bearer <token>`.
+- `secrets.host.fastmail-token`, owned by jesse at
+  `/run/secrets/fastmail-token`, for host programs, which send it as
+  `Authorization: Bearer <token>`.
 - `agentBroker.secrets.fastmail-token-agent`, which only the
   [mail broker](agent-mail.md) reads. The egress proxy doesn't inject it:
   a raw token in a sandbox could read the whole account and send as anyone.
 
-The broker also reads `agentBroker.secrets.fastmail-domain-agent`, the agents' mail
-domain on one line, which stays out of the public repository.
+The broker also reads `agentBroker.secrets.fastmail-domain-agent`, the agents'
+mail domain on one line, which stays out of the public repository.
 
 Create each token in Fastmail's settings with only the scopes it needs (the
 agents' token needs mail and submission), then:
@@ -458,10 +461,10 @@ secret backup /mnt/media3/backups/secrets
 ```
 
 `import` reads `NAME=value` lines, with optional `export`, `#` comments, and
-single- or double-quoted values (double quotes understand `\n`, `\t`, `\"`
-and `\\`). `${VAR}` references are stored literally. Every name must be
-`UPPER_SNAKE_CASE` starting with a letter, so that it maps to one secret name and
-back.
+single- or double-quoted values (double quotes understand `\n`, `\t`, `\"` and
+`\\`). `${VAR}` references are stored literally. Every name must be
+`UPPER_SNAKE_CASE` starting with a letter, so that it maps to one secret name
+and back.
 
 If an app's variables repeat its own name, such as social-hub's
 `SOCIAL_HUB_ENCRYPTION_KEY`, `--var-prefix SOCIAL_HUB_` stores those as
@@ -470,11 +473,12 @@ If an app's variables repeat its own name, such as social-hub's
 name, so `env` and `run` give `SOCIAL_HUB_ENCRYPTION_KEY` back, while variables
 without the prefix, such as `DATABASE_URL`, are stored and given as usual.
 Without the flag nothing is stripped. A variable that would share its secret
-name or its env name with another in the profile is refused. A bad line, a repeated name, a multi-line value or a name that is
-already in the file stops the import before anything is written; errors name
-the line and variable, never the value. `--replace` overwrites names already
-in the file, and `-` reads the file from stdin. Add a multi-line value on its
-own with `secret add social-hub-dev-<var> --file PATH`.
+name or its env name with another in the profile is refused. A bad line, a
+repeated name, a multi-line value or a name that is already in the file stops
+the import before anything is written; errors name the line and variable, never
+the value. `--replace` overwrites names already in the file, and `-` reads the
+file from stdin. Add a multi-line value on its own with
+`secret add social-hub-dev-<var> --file PATH`.
 
 To add one variable later, prompting for its value without echo:
 
@@ -509,19 +513,19 @@ fails and says which.
 
 ### Shipping a production env file
 
-`secret env social-hub prod` prints the profile's variables as dotenv on
-stdout and nothing else, ready for a file or a pipe. Every value is printed
-so that Node's `dotenv`, python-dotenv and Docker Compose's `env_file` all
-read it back byte for byte: made only of letters, digits and
-`_./:@%+,=-`, it prints bare; otherwise it is single-quoted, which all three
-read literally, `$` and newlines included; a value holding a single quote is
-double-quoted, as long as it has no `"`, `$` or newline. A value holding a
-backslash, which Compose and python-dotenv read as an escape even in single
-quotes, or one that fits none of these, has no quoting all three agree on, so
-`env` fails, naming the variable and printing nothing. The VM test reads the
-output back with Compose and python-dotenv. `secret run` passes any value unchanged. A deploy script streams it to the server, so
-the plaintext exists only in the script's memory, the pipe and the server's
-file, never in git or a local file:
+`secret env social-hub prod` prints the profile's variables as dotenv on stdout
+and nothing else, ready for a file or a pipe. Every value is printed so that
+Node's `dotenv`, python-dotenv and Docker Compose's `env_file` all read it back
+byte for byte: made only of letters, digits and `_./:@%+,=-`, it prints bare;
+otherwise it is single-quoted, which all three read literally, `$` and newlines
+included; a value holding a single quote is double-quoted, as long as it has no
+`"`, `$` or newline. A value holding a backslash, which Compose and
+python-dotenv read as an escape even in single quotes, or one that fits none of
+these, has no quoting all three agree on, so `env` fails, naming the variable
+and printing nothing. The VM test reads the output back with Compose and
+python-dotenv. `secret run` passes any value unchanged. A deploy script streams
+it to the server, so the plaintext exists only in the script's memory, the pipe
+and the server's file, never in git or a local file:
 
 ```sh
 prod_env=$(secret env social-hub prod) || exit 1
@@ -607,6 +611,36 @@ To replace the host key, for example because it may have leaked, use
 `secret reset-key` with your recovery key, as in
 [Locked and unlocked](#locked-and-unlocked), then rotate the secrets it could
 decrypt.
+
+### Post-quantum keys
+
+Every key here is a classic X25519 age key (`age1…`), made with
+`age-keygen -pq=false`, and `secret` refuses any other recipient. age 1.4 makes
+post-quantum hybrid keys (`age1pq1…`, about 2,000 characters) by default, and
+sops 3.13 and sops-nix decrypt with them, but they aren't used yet:
+
+- age itself refuses to mix post-quantum and classic recipients in one file.
+  sops doesn't: it wraps the data key for each recipient separately, so a file
+  with one classic recipient left is only as strong as that recipient. The
+  host key, every recovery key and the agent vault's own identity therefore
+  have to move together.
+- `secret`'s recipient check, the agent vault's host-recipient check and the
+  `-pq=false` in every key it generates accept only classic keys, and there is
+  no check yet that refuses a mix.
+
+Moving takes a change that accepts `age1pq1…` recipients, refuses any file
+whose recipients aren't all one kind, and generates post-quantum host and vault
+keys. Then, on every host: a new post-quantum recovery key, `secret reset-key`,
+a `secret rekey` that drops the old recovery key, and
+`sops rotate -i /var/lib/secrets/secrets.yaml`, which replaces the data key,
+since a rekey only rewraps the old one for the new recipients.
+
+None of that protects what was already encrypted to X25519. Anyone who keeps a
+classic copy of a file, from git history, a backup or a copied disk, can read
+the values it held once X25519 is broken. Rotate every long-lived value after
+the move, at the service that issued it, as in
+[Rotating a secret](#rotating-a-secret); until then the old copies stay open to
+harvest-now attacks.
 
 ## How consumers use secrets
 
@@ -695,8 +729,9 @@ from an adversarial agent on the host that uses them:
 
 - **The `docker` group.** It is root-equivalent (`docker run -v /:/host`),
   and you chose to keep it. Any agent on the host as jesse can use it.
-- **jesse's passwordless sudo for `nixos-rebuild` and `switch-to-configuration`.**
-  Activating a configuration runs arbitrary code as root.
+- **jesse's passwordless sudo for `nixos-rebuild` and
+  `switch-to-configuration`.** Activating a configuration runs arbitrary code as
+  root.
 - **jesse's sudo password**, for anyone who has it. It is also the login
   password that unwraps the host key, so it guards both; anything that can
   capture it as you type it, such as a malicious program in your desktop
@@ -725,9 +760,9 @@ credential, since its old value was readable by agents.
 
 Each configured bot has its own entries and a persistent browser profile. The
 broker generates passwords and keeps credential values in
-`/var/lib/agent-broker-vault/agents.yaml`. Only the vault service writes this SOPS
-file. The host age key and a vault-only identity can decrypt it. The host's primary
-SOPS file stays under its existing permissions.
+`/var/lib/agent-broker-vault/agents.yaml`. Only the vault service writes this
+SOPS file. The host age key and a vault-only identity can decrypt it. The host's
+primary SOPS file stays under its existing permissions.
 
 ### Authorize an account
 
@@ -740,10 +775,10 @@ secret agent-vault grant-list
 secret agent-vault grant-revoke kanna https://example.com
 ```
 
-The bot uses `agent-vault create` to consume the grant. The entry can be used after
-the grant expires. The browser fills values only in the entry's exact origin.
-A different login subdomain needs its own entry and grant. Browser connections
-use public IPv4 HTTPS on port 443.
+The bot uses `agent-vault create` to consume the grant. The entry can be used
+after the grant expires. The browser fills values only in the entry's exact
+origin. A different login subdomain needs its own entry and grant. Browser
+connections use public IPv4 HTTPS on port 443.
 
 ### Manage entries and help with a sign-in
 

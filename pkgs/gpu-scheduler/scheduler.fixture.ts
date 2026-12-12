@@ -71,6 +71,10 @@ export function launch(
   program: string, args: string[], env: NodeJS.ProcessEnv, extra: number | StdioOptions = [],
 ): { child: ChildProcess, done: Promise<Result> } {
   const inherited = Array.isArray(extra) ? extra : [extra]
+  // libuv 1.53's posix_spawn aborts the parent without an error when a created pipe lands on
+  // a stdio index above the pipe's own fd, so only index 3 may create one.
+  assert.ok(inherited.slice(1).every(entry => !['pipe', 'overlapped', 'ipc'].includes(String(entry))),
+    'pass a FIFO fd instead of a created pipe above stdio index 3')
   const child = spawn(program, args, { env, stdio: ['ignore', 'pipe', 'pipe', ...inherited] })
   let out = ''
   let err = ''

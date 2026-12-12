@@ -158,11 +158,12 @@ in
       }
     ];
 
-    # The release's 0.9 takes NVIDIA curve points as absolute clocks; 0.10 takes the
-    # per-point offsets written here.
     services.lact = {
       enable = true;
-      package = pkgs.unstable.lact;
+      # 0.9 took NVIDIA curve points as absolute clocks; 0.10 takes the per-point offsets written here.
+      package =
+        assert lib.versionAtLeast pkgs.lact.version "0.10";
+        pkgs.lact;
       settings = {
         version = 7;
         daemon = {

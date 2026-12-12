@@ -1,7 +1,7 @@
 # The config directory is versioned, so its name is derived from the installed package.
 { lib, pkgs, ... }:
 let
-  datagrip = pkgs.unstable.jetbrains.datagrip;
+  datagrip = pkgs.unstable.datagrip;
   configDir = "JetBrains/DataGrip${lib.versions.majorMinor datagrip.version}";
 in
 {
