@@ -1228,7 +1228,11 @@ fi
 # on the host and forwards the runtime methods agents need. The container sees
 # a profile of its own at Orca's path, naming the relay's socket and no token.
 # It names this sandbox to Orca from the launch's own ORCA_* variables in its environment.
-orca_relay_args=(--agent "$agent")
+orca_relay_args=(--agent "$agent" --stage-dir "$orca_relay/staged")
+# Files attached with --file come only from directories the container shares with the host at the same path.
+for dir in "${shared[@]}" "$nix_repo"; do
+  orca_relay_args+=(--file-root "$dir")
+done
 if [[ $workdir == "$HOME/.orca/bots"/* ]]; then
   orca_relay_args+=(--bot)
 fi

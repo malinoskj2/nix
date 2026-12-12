@@ -213,7 +213,9 @@ or `deny-internal`.
 
 The host's own addresses open only for previews: every registered sandbox
 may reach every running sandbox's preview ports, and the ports in
-`agentBroker.egress.hostPorts` (`home` lists the gallery hub's `8070` and `8071`), on
+`agentBroker.egress.hostPorts` (single ports or `"low-high"` ranges; `home` lists the
+gallery hub's `8070` and `8071` and the LAN preview range `18080-20999`, where host-run
+test fixtures listen), on
 the address the launchers register for preview URLs. Other ports there, and
 every other host address such as the Docker bridge gateways, stay refused.
 

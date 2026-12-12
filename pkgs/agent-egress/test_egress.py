@@ -584,6 +584,16 @@ class Internal(unittest.TestCase):
         self.assertFalse(policy.allowed("s", "192.168.1.10", 22))
         self.assertFalse(policy.allowed("unregistered", "192.168.1.10", 18080))
 
+    def test_host_port_ranges_open_host_services_on_the_preview_address(self):
+        broker = self.broker([], host_ports=[8070, "19000-19999"])
+        policy = broker.policy
+        for port, allowed in ((19000, True), (19092, True), (19999, True), (20000, False), (18999, False)):
+            self.assertEqual(policy.allowed("s", "192.168.1.10", port), allowed, port)
+        self.assertFalse(policy.allowed("unregistered", "192.168.1.10", 19092))
+        self.assertFalse(policy.allowed("s", "192.168.1.20", 19092))
+        for entries in (["19092"], ["x-y"], [True], ["19100-19000"]):
+            self.assertFalse(load_addon().port_listed(19092, entries), entries)
+
     def test_ipv6_forms_of_host_addresses_are_refused(self):
         local = {"192.168.1.10", "172.17.0.23"}
         for host in (

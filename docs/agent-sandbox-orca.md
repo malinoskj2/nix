@@ -234,15 +234,15 @@ is a known method carrying a parameter its entry doesn't list:
 
 | Allowed | Refused |
 | --- | --- |
-| `status`, repo, worktree, project and bot listings, `worktree current`, `skills get` | Settings, accounts, pairing, plugins, skill installs, SSH hosts and updates |
+| `status`, repo, worktree, project and bot listings, `worktree current` and `ps`, `skills get` | Settings, accounts, pairing, plugins, skill installs, SSH hosts and updates |
 | `worktree create`, without a startup command, startup environment or setup script | `terminal create`, `send`, `split`, `list` and `close`; `agent list`; session listings and transcripts |
-| `worktree set`, `activate` and `rm` on the sandbox's own worktree and its descendants | Every other worktree |
+| `worktree set`, `activate` and `rm` on the sandbox's own worktree and its descendants; `worktree set --parent-worktree <its own>` on any worktree, which takes it over | Every other change to another worktree |
 | `terminal show`, `read` and `wait`, and titles, on the sandbox's own terminal and its workers' | Every other terminal |
-| Mail (`check`, `send`, `ask`, `reply`, `inbox`) as the sandbox itself; Runs, Tasks and gates it coordinates | `orchestration dispatch`, `reset` and `run-list`; typing into a worker's terminal; peer methods; `send --file` |
-| `worker-start`, `worker-show`, `read`, `transcript`, `stop`, `release`, `retain` and `abandon` on its own and its workers' Dispatches | Any other Dispatch, active or finished |
-| Opening, navigating, listing and closing its own preview tabs in Orca's browser | Reading, scripting or clicking any page; cookies, profiles, uploads; every other tab |
-| A bot's own chats, items, memory and replies, in that bot's sandbox | Other bots; connector sign-in and keys; Google; file attachments |
-| `automations list`, `show`, `runs` and `run` on a bot's own automations, in that bot's sandbox; `automations trigger-options`, which reads only the bot listing | `automations create`, `watch-pr`, `edit`, `remove` and `cancel-run`; other bots' and project automations; automations from any other sandbox |
+| Mail (`check`, `send`, `ask`, `reply`, `inbox`) as the sandbox itself, with `send --chat`, `--item` and `--file`; Runs, Tasks and gates it coordinates | `orchestration dispatch`, `reset` and `run-list`; typing into a worker's terminal; peer methods and paired servers (`--on`) |
+| `worker-start`, `worker-show`, `read`, `transcript`, `stop`, `release`, `retain`, `keep-open` and `abandon` on its own and its workers' Dispatches | Any other Dispatch, active or finished |
+| Opening, navigating, listing and closing its own preview tabs in Orca's browser, and reading, scripting and driving them (`screenshot`, `snapshot`, `eval`, `click`, `fill`, `wait`, console and network reads and the rest) while they show its preview | Uploads, downloads, clipboard, cookies, storage, interception, credentials, profiles; every other tab |
+| A bot's own chats, items (with `--file`, `--expected-version`, `--force`, `reassign`), work list, memory, connectors, tool list and replies, in that bot's sandbox | Other bots; connector sign-in and keys; adding or connecting bot tools; Google, Slack, Linear and Composio |
+| `automations list`, `show`, `runs`, `run`, `create`, `edit`, `remove` and `cancel-run` on a bot's own automations, in that bot's sandbox, and `webhooks list`, `calls` and `check` on its own hooks; `automations trigger-options`, which reads only the bot listing | Automations with a project, workspace, extra agent arguments, launch setup or another agent pinned; other bots' and project automations and hooks; automations from any other sandbox |
 
 Ownership is read from Orca's orchestration database, which the relay opens
 read-only on the host:
@@ -263,8 +263,12 @@ keeps only the automations that run as this sandbox's bot, so another bot's
 prompts never reach it. `show`, `runs` and `run` must name one automation with
 `--id`; the relay first looks it up on the host and refuses it unless it runs as
 this bot, or if the lookup fails. `runs` therefore needs `--id`, and takes only
-`--limit` and `--cursor` besides. A bot can start its own automation early but
-never create, edit or remove scheduled work, or cancel a run.
+`--limit` and `--cursor` besides. `create` and `edit` must name the bot itself
+as `--bot`, run in its own chats on this computer, and use the bot's own agent:
+a project, workspace, extra agent arguments, launch setup or pinned agent is
+refused, since those would start an agent outside the bot's sandbox. `remove`
+and `cancel-run` take only its own automations, and the webhook commands only
+the hooks `webhooks list` shows for it.
 
 `run` starts one run at a time. The relay refuses it while the automation has a
 run that hasn't finished (pending, dispatching or dispatched in its history),
@@ -284,31 +288,47 @@ Some allowed calls are narrowed on the way:
 - New worktrees skip setup scripts, and `worktree rm` skips archive hooks,
   since a repository's committed `orca.yaml` would otherwise run on the host.
 
-Orca's browser is there for one job: showing the human a sandbox's preview.
-`tab create` and `goto` take only this sandbox's `$AGENT_PREVIEW_URL_*`
-addresses. `goto` and `tab close` must name, with `--page`, a tab the sandbox
-opened; without one Orca would act on the user's current tab. Tabs open in an
-isolated profile, *Agent sandbox previews*, with no sign-ins; the relay creates
-it once with Orca's own profile call. Every command that reads or drives a page
-is refused, since the relay can't hold an open page to its origin. Agents test
-pages with the Chromium and Playwright in their sandbox.
+Orca's browser shows the human a sandbox's preview, and lets a bot check how
+it renders there. `tab create` and `goto` take only this sandbox's
+`$AGENT_PREVIEW_URL_*` addresses. `goto` and `tab close` must name, with
+`--page`, a tab the sandbox opened; without one Orca would act on the user's
+current tab. Tabs open in an isolated profile, *Agent sandbox previews*, with
+no sign-ins; the relay creates it once with Orca's own profile call.
 
-The relay checks only the address a tab opens at. A served preview page can
-still redirect itself, or be clicked through, to any other site; it gets there
-with the isolated profile's empty cookie jar, never the user's.
+Commands that read or drive a page (`screenshot`, `snapshot`, `eval`, `click`
+and the rest) work on a tab the sandbox opened; without `--page` they take the
+last one it opened. Before each, the relay looks the tab up in Orca and refuses
+unless it still shows one of the sandbox's preview origins or `about:blank`.
+A preview page can redirect itself, or be clicked through, to any other site,
+with the isolated profile's empty cookie jar, never the user's; the check keeps
+a sandbox from reading such a page back, apart from a redirect landing between
+the check and the command. Uploads, downloads, the clipboard, cookies, storage,
+interception and credentials stay refused, since they reach the host's files
+or the profile.
+
+Files attached with `--file` (`bot item set` and `comment`, `orchestration
+send`) are read by Orca on the host, so the relay stages them: it opens each
+path without following a final symlink, checks the file's real path is inside a
+directory the sandbox shares with the host at the same path (`~/projects`,
+`~/projects-archive`, `~/Downloads`, `~/orca/workspaces`, `~/.orca/bots`,
+`~/nix` and, outside the work variant, the Unreal and img2char3d directories),
+copies it, up to 64 MiB and 32 files, into a directory only the relay and Orca
+can read, and passes Orca that copy. A file elsewhere, such as the sandbox's
+`/tmp`, has to be copied into the worktree first.
 
 ### What sandboxed agents can't do through Orca
 
 These are deliberate limits, not faults:
 
-- Google: every `google.*` method (Gmail, Calendar, Drive, Docs, Sheets,
-  contacts) is refused, for bots too.
-- Bot and mail attachments: `orchestration send --file`, and files on bot
-  item writes and comments, are refused, since Orca would read those paths on
-  the host. Text-only items, comments and replies work.
-- Browser inspection: snapshots, screenshots, `eval`, clicks, typing, console
-  and network reads, cookies, profiles, uploads and the current tab are all
-  refused. Only the preview tabs above can be opened, navigated, listed and closed.
+- Anything that runs a command on the host: terminals, `agent launch`,
+  plugins, bot tools started from a command line, automations outside the
+  bot's own chats. Any of them would reach host switching, `main` merges and
+  the secret store, which stay with Tohru on the host.
+- Services that act with the owner's stored credentials: every `google.*`
+  method (Gmail, Calendar, Drive, Docs, Sheets, contacts), Slack, Linear and
+  Composio, for bots too.
+- Attachments from outside the shared directories, and browser uploads,
+  downloads, clipboard, cookies and storage.
 - Listings of other agents: `terminal list`, `agent list`, session listings
   and transcripts, `run-list` and other parties' inboxes.
 

@@ -408,11 +408,13 @@ try {
       agent: { type: "string", default: "" },
       bot: { type: "boolean", default: false },
       "preview-file": { type: "string" },
+      "file-root": { type: "string", multiple: true, default: [] },
+      "stage-dir": { type: "string" },
       help: { short: "h", type: "boolean" },
     },
   });
   const usage =
-    "usage: orca-relay --host-data PATH --data PATH --container-data PATH [--agent name] [--bot] [--preview-file PATH]";
+    "usage: orca-relay --host-data PATH --data PATH --container-data PATH [--agent name] [--bot] [--preview-file PATH] [--file-root DIR]... [--stage-dir DIR]";
   const {
     "host-data": hostData,
     data,
@@ -420,6 +422,8 @@ try {
     agent,
     bot,
     "preview-file": previewFile,
+    "file-root": fileRoots,
+    "stage-dir": stageDir,
   } = values;
   if (values.help) process.stdout.write(`${usage}\n`);
   else if (hostData === undefined || data === undefined || containerData === undefined) {
@@ -434,6 +438,8 @@ try {
       bot,
       identity: new Identity(process.env),
       ...(previewFile === undefined ? {} : { previewFile }),
+      fileRoots,
+      ...(stageDir === undefined ? {} : { stageDir }),
     });
     await relay.serve();
   }

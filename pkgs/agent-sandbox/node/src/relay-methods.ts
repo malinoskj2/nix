@@ -1,6 +1,57 @@
 export type Caller = "sender" | "pane" | "session";
 export type Target = "page" | "worktree" | "tasks" | "run" | "dispatch" | "task" | "terminal" | "automation";
 
+// Every page command takes these; own_page fills in a missing page and checks the tab still shows a preview.
+const PAGE = ["worktree", "page", "expectUrl"];
+
+// Commands on a tab the sandbox opened. Left out: those that read or write host files (upload,
+// download), the host clipboard, cookies and storage, request interception and credentials.
+const pageMethods: Readonly<Record<string, string[]>> = {
+  "browser.screenshot": ["format", "ifChanged", "annotate"],
+  "browser.fullScreenshot": ["format"],
+  "browser.snapshot": ["interactive", "compact", "depth", "selector", "urls", "delta", "full"],
+  "browser.pdf": [],
+  "browser.tabShow": [],
+  "browser.tabAnnotations": [],
+  "browser.console": ["limit"],
+  "browser.network": ["limit"],
+  "browser.reload": ["ignoreCache"],
+  "browser.back": [],
+  "browser.forward": [],
+  "browser.wait": ["selector", "timeout", "text", "url", "load", "fn", "state"],
+  "browser.click": ["element"],
+  "browser.dblclick": ["element"],
+  "browser.hover": ["element"],
+  "browser.focus": ["element"],
+  "browser.clear": ["element"],
+  "browser.selectAll": ["element"],
+  "browser.scrollIntoView": ["element"],
+  "browser.fill": ["element", "value"],
+  "browser.type": ["input"],
+  "browser.select": ["element", "value"],
+  "browser.check": ["element", "checked"],
+  "browser.scroll": ["direction", "amount"],
+  "browser.keypress": ["key"],
+  "browser.keyboardInsertText": ["text"],
+  "browser.drag": ["from", "to"],
+  "browser.mouseClick": ["x", "y", "button", "modifiers", "radius"],
+  "browser.mouseMove": ["x", "y"],
+  "browser.mouseDown": ["x", "y", "button", "modifiers"],
+  "browser.mouseUp": ["x", "y", "button", "modifiers"],
+  "browser.mouseWheel": ["dx", "dy", "x", "y"],
+  "browser.get": ["what", "selector"],
+  "browser.is": ["what", "selector"],
+  "browser.find": ["locator", "value", "action", "text"],
+  "browser.highlight": ["selector"],
+  "browser.eval": ["expression"],
+  "browser.viewport": ["width", "height", "deviceScaleFactor", "mobile"],
+  "browser.setDevice": ["name"],
+  "browser.dialogAccept": ["text"],
+  "browser.dialogDismiss": [],
+  "browser.capture.start": [],
+  "browser.capture.stop": [],
+};
+
 type Check =
   | "check_worker_start"
   | "check_worktree_create"
@@ -14,7 +65,14 @@ type Check =
   | "own_bot"
   | "only_own_bot"
   | "own_automations"
-  | "no_live_run";
+  | "no_live_run"
+  | "stage_files"
+  | "own_page"
+  | "check_worktree_set"
+  | "own_automation_create"
+  | "own_automation_update"
+  | "own_webhooks"
+  | "own_hook";
 
 interface Options {
   callers?: Readonly<Record<string, Caller>>;
@@ -75,6 +133,10 @@ export const methods: ReadonlyMap<string, Method> = new Map<string, Method>([
   ["worktree.list", spec(["limit", "repo"])],
   ["worktree.show", spec(["worktree", "matchFolderWorkspaces"])],
   ["worktree.lineageList", spec([], { nullParams: true })],
+  [
+    "worktree.ps",
+    spec(["limit", "afterSnapshotId", "acceptRowDelta", "supportsWorktreeVisibilitySourceDefaults", "includeAgentWait"]),
+  ],
   ["folderWorkspace.list", spec([], { nullParams: true })],
   ["projectGroup.list", spec([], { nullParams: true })],
   [
@@ -107,8 +169,11 @@ export const methods: ReadonlyMap<string, Method> = new Map<string, Method>([
         "linkedPR",
         "acknowledgeAttention",
         "matchFolderWorkspaces",
+        "worktree",
+        "parentWorktree",
+        "noParent",
       ],
-      { targets: { worktree: "worktree" } },
+      { check: "check_worktree_set" },
     ),
   ],
   ["worktree.activate", owned(["navigation", "notifyClients"], { targets: { worktree: "worktree" } })],
@@ -200,8 +265,14 @@ export const methods: ReadonlyMap<string, Method> = new Map<string, Method>([
         "payload",
         "waitForLifecycleSettlement",
         "devMode",
+        "chat",
+        "item",
+        "forQuestion",
+        "files",
+        "interrupt",
+        "delivery",
       ],
-      { callers: { from: "sender", senderPaneKey: "pane" }, targets: { run: "run" } },
+      { callers: { from: "sender", senderPaneKey: "pane" }, targets: { run: "run" }, check: "stage_files" },
     ),
   ],
   [
@@ -301,6 +372,7 @@ export const methods: ReadonlyMap<string, Method> = new Map<string, Method>([
   ["orchestration.workerStop", orchestration([], { targets: DISPATCH })],
   ["orchestration.workerRelease", orchestration([], { targets: DISPATCH })],
   ["orchestration.workerRetain", orchestration([], { targets: DISPATCH })],
+  ["orchestration.workerKeepOpen", orchestration([], { targets: DISPATCH })],
   ["orchestration.workerAbandon", orchestration([], { targets: DISPATCH })],
   [
     "orchestration.approvalAnswer",
@@ -329,10 +401,15 @@ export const methods: ReadonlyMap<string, Method> = new Map<string, Method>([
   ["browser.tabList", spec(["worktree"], { check: "own_tabs" })],
   ["browser.goto", spec(["url", "worktree"], { targets: { page: "page" }, check: "check_goto" })],
   ["browser.tabClose", spec(["worktree"], { targets: { page: "page" } })],
+  ...Object.entries(pageMethods).map(
+    ([method, keys]): [string, Method] => [method, spec([...PAGE, ...keys], { check: "own_page" })],
+  ),
   ["bots.chats", bot(["all", "botId"], { check: "own_bot" })],
   [
     "bots.items.list",
-    bot(["all", "botId", "chat", "cursor", "here", "limit", "link", "statuses"], { check: "own_bot" }),
+    bot(["all", "botId", "chat", "cursor", "everyone", "here", "limit", "link", "statuses"], {
+      check: "own_bot",
+    }),
   ],
   ["bots.items.show", bot(["after", "botId", "item", "limit"], { check: "own_bot" })],
   [
@@ -343,23 +420,35 @@ export const methods: ReadonlyMap<string, Method> = new Map<string, Method>([
   ],
   [
     "bots.items.set",
-    bot([
-      "ask",
-      "comment",
-      "description",
-      "doneMeans",
-      "item",
-      "note",
-      "reason",
-      "status",
-      "title",
-      "retryRequest",
-    ]),
+    bot(
+      [
+        "ask",
+        "comment",
+        "description",
+        "doneMeans",
+        "expectedVersion",
+        "files",
+        "force",
+        "item",
+        "note",
+        "reason",
+        "status",
+        "title",
+        "retryRequest",
+      ],
+      { check: "stage_files" },
+    ),
   ],
-  ["bots.items.comment", bot(["item", "text", "retryRequest"])],
-  ["bots.items.done", bot(["item", "note", "retryRequest"])],
-  ["bots.items.cancel", bot(["item", "reason", "retryRequest"])],
-  ["bots.items.link", bot(["item", "refs", "retryRequest"])],
+  ["bots.items.comment", bot(["item", "text", "files", "retryRequest"], { check: "stage_files" })],
+  ["bots.items.done", bot(["item", "note", "force", "reason", "retryRequest"])],
+  ["bots.items.cancel", bot(["item", "reason", "force", "retryRequest"])],
+  ["bots.items.link", bot(["item", "refs", "check", "retryRequest"])],
+  ["bots.items.reassign", bot(["item", "to", "chat", "note", "expectedVersion", "retryRequest"])],
+  ["bots.work.list", bot(["botId"], { check: "own_bot" })],
+  ["bots.work.forget", bot([])],
+  ["bots.connectors", bot([])],
+  ["bots.connector.offer", bot(["source", "workspace"])],
+  ["bots.tools.list", bot(["botId"], { check: "own_bot" })],
   ["bots.memory.edit", bot(["fact", "text", "botId"], { check: "only_own_bot" })],
   ["bots.memory.forget", bot(["fact", "botId"], { check: "only_own_bot" })],
   ["bots.memory.history", bot(["botId"], { check: "only_own_bot" })],
@@ -376,6 +465,50 @@ export const methods: ReadonlyMap<string, Method> = new Map<string, Method>([
     botAutomation(["expectedOwner"], { targets: { id: "automation" }, check: "no_live_run" }),
   ],
   ["connector.react", bot(["emoji"], { callers: { sessionId: "session" } })],
+  ["connector.leaveThread", bot([], { callers: { sessionId: "session" } })],
+  [
+    "automation.create",
+    botAutomation(
+      [
+        "creationKey",
+        "name",
+        "prompt",
+        "precheck",
+        "agentId",
+        "bot",
+        "on",
+        "once",
+        "workspaceMode",
+        "timezone",
+        "timezoneExplicit",
+        "rrule",
+        "dtstart",
+        "enabled",
+        "missedRunGraceMinutes",
+        "destination",
+        "callerSessionId",
+        "runsInDefault",
+        "waitInCallerChat",
+      ],
+      { check: "own_automation_create" },
+    ),
+  ],
+  [
+    "automation.update",
+    botAutomation(["updates", "expectedOwner", "destination", "callerSessionId", "expectedWorkspaceMode"], {
+      targets: { id: "automation" },
+      check: "own_automation_update",
+    }),
+  ],
+  ["automation.delete", botAutomation(["expectedOwner"], { targets: { id: "automation" } })],
+  [
+    "automation.cancelRun",
+    botAutomation(["runId", "expectedOwner"], { targets: { automationId: "automation" } }),
+  ],
+  ["webhooks.list", botAutomation(["botId"], { check: "own_webhooks" })],
+  ["webhooks.calls", botAutomation(["hookId"], { check: "own_hook" })],
+  ["webhooks.call", botAutomation(["hookId", "callId"], { check: "own_hook" })],
+  ["webhooks.check", botAutomation(["hookId", "filters"], { check: "own_hook" })],
   ["connector.act", bot(["args", "ref", "verb"], { callers: { sessionId: "session" } })],
 ]);
 

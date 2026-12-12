@@ -101,12 +101,16 @@ in
       '';
     };
     hostPorts = lib.mkOption {
-      type = lib.types.listOf lib.types.port;
+      type = lib.types.listOf (lib.types.either lib.types.port (lib.types.strMatching "[0-9]+-[0-9]+"));
       default = [ ];
-      example = [ 8070 ];
+      example = [
+        8070
+        "19000-19999"
+      ];
       description = ''
         Ports on the host's LAN address, the one preview links use, that every sandbox may reach
-        through the proxy, besides every running sandbox's preview ports.
+        through the proxy, besides every running sandbox's preview ports. An entry is a port or an
+        inclusive "low-high" range.
       '';
     };
     inspect = lib.mkOption {

@@ -309,9 +309,15 @@ let
             // reMcp.claude
             // scultaMcp.claude
             // {
+              # Quiet and lazy: the editor's server is usually not running.
               unreal-mcp = {
-                type = "http";
-                inherit (unrealMcp) url;
+                command = lib.getExe mcpLazyHttp;
+                args = [
+                  "--name"
+                  "unreal-mcp"
+                  "--url"
+                  unrealMcp.url
+                ];
               };
             }
           );
@@ -439,6 +445,9 @@ let
 
   hookProxy = writeShellScriptBin "agent-sandbox-hook-proxy" ''
     exec ${lib.getExe nodejs} -- ${nodeTools}/lib/agent-sandbox/dist/hook-proxy.js "$@"
+  '';
+  mcpLazyHttp = writeShellScriptBin "agent-sandbox-mcp-lazy-http" ''
+    exec ${lib.getExe nodejs} -- ${nodeTools}/lib/agent-sandbox/dist/mcp-lazy-http.js "$@"
   '';
   orcaRelay = writeShellScriptBin "agent-sandbox-orca-relay" ''
     exec ${lib.getExe nodejs} --disable-warning=ExperimentalWarning -- ${nodeTools}/lib/agent-sandbox/dist/orca-relay.js "$@"
@@ -810,7 +819,12 @@ let
   # the LSP tool, and each sandbox's rust-analyzer held several GB.
   claudeManagedSettings = writeText "managed-settings.json" (
     builtins.toJSON {
-      enabledPlugins."rust-analyzer-lsp@claude-plugins-official" = false;
+      enabledPlugins = {
+        "rust-analyzer-lsp@claude-plugins-official" = false;
+        # Home Manager's MCP plugin, which ~/.claude/skills carries in: every server it adds is
+        # already in the sandbox's own plugin, except the host-only discord-context.
+        "hm@skills-dir" = false;
+      };
     }
   );
 

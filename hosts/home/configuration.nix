@@ -72,10 +72,11 @@ in
         "models.opencode.ai"
       ];
       allowPrivate = [ "192.168.1.200:18765" ]; # Media host HTTP
-      # The media-gallery hub.
+      # The media-gallery hub, and services the host runs in the LAN preview range, such as test fixtures.
       hostPorts = [
         8070
         8071
+        "18080-20999"
       ];
     };
     # Sandboxed OpenCode holds a placeholder; the egress proxy adds this one for Venice.

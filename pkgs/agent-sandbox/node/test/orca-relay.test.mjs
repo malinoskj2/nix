@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { once } from "node:events";
-import { mkdir, readFile, stat, unlink, writeFile } from "node:fs/promises";
+import { mkdir, readFile, readdir, stat, symlink, unlink, writeFile } from "node:fs/promises";
 import { createServer } from "node:net";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
@@ -59,6 +59,8 @@ const automations = [
   { id: "auto-project", name: "Project", prompt: "project" },
 ];
 
+const pageUrls = new Map();
+
 function fakeOrca(runs = new Map()) {
   const profiles = [];
   const parents = new Map([
@@ -91,6 +93,10 @@ function fakeOrca(runs = new Map()) {
       }
       case "automation.runs":
         return { runs: runs.get(params.automationId) ?? [] };
+      case "webhooks.list":
+        return { hooks: params.botId === "bot-fixture" ? [{ hookId: "hook-mine", botId: "bot-fixture" }] : [] };
+      case "browser.tabList":
+        return { tabs: [...pageUrls].map(([browserPageId, url]) => ({ browserPageId, url })) };
       case "browser.profileList":
         return { profiles };
       case "browser.profileCreate": {
@@ -114,14 +120,17 @@ async function policies(t) {
   const upstream = fakeOrca(runs);
   return {
     database,
+    root,
     runs,
-    make({ bot = false, env = identityEnv } = {}) {
+    make({ bot = false, env = identityEnv, fileRoots, stageDir } = {}) {
       const identity = new Identity(env);
       return new Policy({
         agent: "claude",
         identity,
         bot,
         previewFile,
+        ...(fileRoots === undefined ? {} : { fileRoots }),
+        ...(stageDir === undefined ? {} : { stageDir }),
         ownership: new Ownership(database, identity),
         upstream,
       });
@@ -170,8 +179,6 @@ test("relay admission rejects disabled methods, possible host side effects and i
     ["status.get", ["x"]],
     ["orchestration.send", { to: "other", files: ["/synthetic/host-file"] }],
     ["orchestration.send", { on: "paired" }],
-    ["orchestration.send", { to: "bot:Docs", type: "note", chat: "new" }],
-    ["orchestration.send", { to: "bot:Docs", type: "note", chat: "chat-id" }],
     ["orchestration.send", { from: "orca_session_id:" + rootSession }],
     ["orchestration.send", { from: "sibling" }],
     ["orchestration.send", { senderPaneKey: "foreign-pane" }],
@@ -192,6 +199,12 @@ test("relay admission rejects disabled methods, possible host side effects and i
   }
   const note = { from: terminal, to: "bot:Docs", type: "note", subject: "FYI", body: "b" };
   assert.deepEqual((await policy.admit("orchestration.send", note)).evidence, evidence);
+  for (const extra of [{ chat: "new" }, { chat: "chat-id" }, { item: "7" }]) {
+    assert.deepEqual((await policy.admit("orchestration.send", { ...note, ...extra })).params, {
+      ...note,
+      ...extra,
+    });
+  }
   assert.deepEqual(await policy.admit("orchestration.callerShow", null), { params: null, evidence });
   const unknown = make({ env: {} });
   await unknown.admit("status.get", {});
@@ -413,10 +426,22 @@ test("a bot's sandbox sees and runs only its own automations", async (t) => {
     ["automation.runNow", { id: "auto-other" }],
     ["automation.runNow", { id: "auto-project" }],
     ["automation.runNow", { id: "auto-mine", force: true }],
-    ["automation.create", { name: "n", prompt: "p", bot: { botId: "bot-fixture" } }],
-    ["automation.update", { id: "auto-mine", updates: { prompt: "p" } }],
-    ["automation.delete", { id: "auto-mine" }],
-    ["automation.cancelRun", { automationId: "auto-mine", runId: "run" }],
+    ["automation.create", { name: "n", prompt: "p", bot: { botId: "bot-other" } }],
+    ["automation.create", { name: "n", prompt: "p" }],
+    ["automation.create", { name: "n", prompt: "p", bot: { botId: "bot-fixture", agentSetup: {} } }],
+    ["automation.create", { name: "n", prompt: "p", bot: { botId: "bot-fixture" }, agentId: "shell" }],
+    ["automation.create", { name: "n", prompt: "p", bot: { botId: "bot-fixture" }, extraAgentArgs: "-x" }],
+    ["automation.create", { name: "n", prompt: "p", bot: { botId: "bot-fixture" }, repo: "nix" }],
+    ["automation.create", { name: "n", prompt: "p", bot: { botId: "bot-fixture" }, workspaceMode: "new_per_run" }],
+    [
+      "automation.create",
+      { name: "n", prompt: "p", bot: { botId: "bot-fixture" }, destination: { selector: { kind: "ssh" } } },
+    ],
+    ["automation.update", { id: "auto-other", updates: { prompt: "p" } }],
+    ["automation.update", { id: "auto-mine", updates: { launchSetupPatch: {} } }],
+    ["automation.update", { id: "auto-mine", updates: { bot: { botId: "bot-other" } } }],
+    ["automation.delete", { id: "auto-other" }],
+    ["automation.cancelRun", { automationId: "auto-project", runId: "run" }],
   ])
     await assert.rejects(policy.admit(method, params), Denied, `${method} ${JSON.stringify(params)}`);
   await assert.rejects(make().admit("automation.list", undefined), Denied);
@@ -673,4 +698,89 @@ test("relay process synthesizes private metadata and carries authorized NDJSON w
   broken.write("broken JSON\n");
   assert.equal(JSON.parse(await readAll(broken)).error.code, "bad_request");
   broken.destroy();
+});
+
+test("a bot's sandbox attaches shared files, drives its own preview tabs and takes over workspaces", async (t) => {
+  const { make, root } = await policies(t);
+  const shared = join(root, "shared");
+  const secret = join(root, "secret");
+  const stageDir = join(root, "staged");
+  await mkdir(shared);
+  await mkdir(secret);
+  await writeFile(join(shared, "evidence.png"), "png");
+  await writeFile(join(secret, "key"), "secret");
+  await symlink(join(secret, "key"), join(shared, "link"));
+  await symlink(secret, join(shared, "dir-link"));
+  const policy = make({ bot: true, fileRoots: [shared], stageDir });
+
+  const comment = await policy.admit("bots.items.comment", {
+    item: "7",
+    text: "",
+    files: [join(shared, "evidence.png")],
+  });
+  const [copy] = comment.params.files;
+  assert.ok(copy.startsWith(stageDir + "/"));
+  assert.equal(await readFile(copy, "utf8"), "png");
+  await comment.onResult({ ok: true });
+  assert.deepEqual(await readdir(stageDir), []);
+  const set = await policy.admit("bots.items.set", { item: "7", expectedVersion: 3, status: "done", force: true });
+  assert.equal(set.params.expectedVersion, 3);
+  for (const files of [
+    [join(shared, "link")],
+    [join(shared, "dir-link", "key")],
+    [join(secret, "key")],
+    ["relative.png"],
+    [join(shared, "missing")],
+    [shared],
+    "not-a-list",
+  ])
+    await assert.rejects(policy.admit("bots.items.comment", { item: "7", text: "", files }), Denied, String(files));
+  assert.deepEqual(await readdir(stageDir), []);
+  await assert.rejects(
+    make({ bot: true }).admit("bots.items.comment", { item: "7", text: "", files: [join(shared, "evidence.png")] }),
+    Denied,
+  );
+  const sent = await policy.admit("orchestration.send", {
+    to: "bot:Docs",
+    chat: "new",
+    files: [join(shared, "evidence.png")],
+  });
+  assert.ok(sent.params.files[0].startsWith(stageDir + "/"));
+
+  const work = await policy.admit("bots.work.list", {});
+  assert.equal(work.params.callerSessionId, session);
+  await assert.rejects(policy.admit("bots.work.list", { botId: "bot-other" }), Denied);
+  await policy.admit("bots.items.reassign", { item: "7", to: "bot:Docs", expectedVersion: 2 });
+  await policy.admit("bots.connectors", {});
+  await policy.admit("webhooks.calls", { hookId: "hook-mine" });
+  await assert.rejects(policy.admit("webhooks.calls", { hookId: "hook-other" }), Denied);
+  assert.equal((await policy.admit("webhooks.list", {})).params.botId, "bot-fixture");
+  await policy.admit("automation.create", { name: "n", prompt: "p", bot: { botId: "bot-fixture" }, agentId: "claude" });
+  await policy.admit("automation.update", { id: "auto-mine", updates: { prompt: "p", enabled: false } });
+  await policy.admit("automation.delete", { id: "auto-mine" });
+  await policy.admit("automation.cancelRun", { automationId: "auto-mine", runId: "run" });
+
+  await assert.rejects(policy.admit("browser.screenshot", {}), Denied);
+  const tab = await policy.admit("browser.tabCreate", { url: preview, worktree: "id:repo::/mine" });
+  tab.onResult({ browserPageId: "elma-tab" });
+  pageUrls.set("elma-tab", preview + "/index.html");
+  pageUrls.set("other-tab", preview + "/index.html");
+  assert.equal((await policy.admit("browser.screenshot", {})).params.page, "elma-tab");
+  await policy.admit("browser.screenshot", { page: "elma-tab", format: "png" });
+  await policy.admit("browser.click", { page: "elma-tab", element: "@e1" });
+  await policy.admit("browser.eval", { page: "elma-tab", expression: "1" });
+  await assert.rejects(policy.admit("browser.screenshot", { page: "other-tab" }), Denied);
+  await assert.rejects(policy.admit("browser.upload", { page: "elma-tab", element: "@e1", files: ["/x"] }), Denied);
+  await assert.rejects(policy.admit("browser.clipboardRead", { page: "elma-tab" }), Denied);
+  pageUrls.set("elma-tab", "http://127.0.0.1:6768/");
+  await assert.rejects(policy.admit("browser.screenshot", { page: "elma-tab" }), Denied);
+  pageUrls.clear();
+
+  await policy.admit("worktree.set", { worktree: "id:repo::/mine", comment: "c" });
+  await policy.admit("worktree.set", { worktree: "id:repo::/sibling", parentWorktree: "id:repo::/mine" });
+  await assert.rejects(policy.admit("worktree.set", { worktree: "id:repo::/sibling", comment: "c" }), Denied);
+  await assert.rejects(
+    policy.admit("worktree.set", { worktree: "id:repo::/mine", parentWorktree: "id:repo::/sibling" }),
+    Denied,
+  );
 });

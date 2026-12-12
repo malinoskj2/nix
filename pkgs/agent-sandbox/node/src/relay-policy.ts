@@ -1,4 +1,7 @@
-import { readFile } from "node:fs/promises";
+import { constants } from "node:fs";
+import { mkdir, open, readFile, readlink, realpath, rm } from "node:fs/promises";
+import { basename, join, sep } from "node:path";
+import { randomUUID } from "node:crypto";
 import { isObject, errorMessage, hasText } from "./json-object.js";
 import { methods, sessionlessBotMethods } from "./relay-methods.js";
 import type { Caller, Method, Target } from "./relay-methods.js";
@@ -25,6 +28,8 @@ export interface PolicyOptions {
   identity: Identity;
   bot: boolean;
   previewFile?: string;
+  fileRoots?: readonly string[];
+  stageDir?: string;
   ownership: Ownership;
   upstream: Upstream;
 }
@@ -44,6 +49,24 @@ const finalRunStatuses = new Set([
 ]);
 const liveRunStatuses = new Set(["pending", "dispatching", "dispatched"]);
 const runStartWindowMs = 60_000;
+const maxStagedFile = 64 * 1024 * 1024;
+const maxStagedFiles = 32;
+const stagedLifetimeMs = 10 * 60_000;
+const automationUpdateKeys = new Set([
+  "name",
+  "prompt",
+  "precheck",
+  "agentId",
+  "bot",
+  "on",
+  "once",
+  "timezone",
+  "timezoneExplicit",
+  "rrule",
+  "dtstart",
+  "enabled",
+  "missedRunGraceMinutes",
+]);
 
 function optional(value: unknown): boolean {
   return value === undefined || value === null || value === "";
@@ -67,6 +90,9 @@ export class Policy {
   readonly identity: Identity;
   private readonly options: PolicyOptions;
   private readonly pages = new Set<string>();
+  private readonly pageWorktrees = new Map<string, string>();
+  private lastPage?: string;
+  private roots?: Promise<string[]>;
   private readonly worktrees = new Set<string>();
   private readonly startingRuns = new Map<string, number>();
   private botId?: string;
@@ -77,7 +103,7 @@ export class Policy {
     this.identity = options.identity;
   }
 
-  private async checkUrl(value: unknown): Promise<void> {
+  private async previewOrigins(): Promise<Set<string | undefined>> {
     let contents = "";
     const previewFile = this.options.previewFile;
     if (previewFile !== undefined) {
@@ -87,12 +113,203 @@ export class Policy {
         // A removed or unreadable preview reservation grants no browser access.
       }
     }
+    return new Set(
+      contents
+        .split(/\r?\n/)
+        .map((line) => origin(line.trim()))
+        .filter((value) => value !== undefined),
+    );
+  }
+
+  private async checkUrl(value: unknown): Promise<void> {
     const requested = typeof value === "string" ? origin(value) : undefined;
-    if (
-      requested === undefined ||
-      !contents.split(/\r?\n/).some((line) => origin(line.trim()) === requested)
-    ) {
+    if (requested === undefined || !(await this.previewOrigins()).has(requested)) {
       throw new Denied("Orca's browser opens only this sandbox's $AGENT_PREVIEW_URL_* addresses.");
+    }
+  }
+
+  // A page can navigate itself anywhere, so a command that reads or drives it runs only while the
+  // tab still shows one of this sandbox's previews.
+  private async checkOwnPage(params: Params): Promise<void> {
+    if (optional(params["page"])) {
+      if (this.lastPage === undefined) {
+        throw new Denied("Open a preview with `orca tab create` first, or name the tab with --page.");
+      }
+      params["page"] = this.lastPage;
+    }
+    const page = params["page"];
+    if (typeof page !== "string" || !this.pages.has(page)) {
+      throw new Denied("Sandboxed agents manage only the Orca browser tabs they opened.");
+    }
+    const worktree = this.pageWorktrees.get(page);
+    let listed: unknown;
+    try {
+      listed = await this.options.upstream("browser.tabList", worktree === undefined ? {} : { worktree });
+    } catch (error) {
+      if (!(error instanceof Unavailable)) throw error;
+      throw new Denied(`The tab can't be checked: ${errorMessage(error)}`, { cause: error });
+    }
+    const tabs = property(listed, "tabs");
+    const tab = Array.isArray(tabs) ? tabs.find((entry) => property(entry, "browserPageId") === page) : undefined;
+    const url = property(tab, "url");
+    if (typeof url !== "string") throw new Denied("The tab can't be found.");
+    if (url === "about:blank" || (await this.previewOrigins()).has(origin(url))) return;
+    throw new Denied("The tab has left this sandbox's preview; `orca goto` it back first.");
+  }
+
+  private async fileRoots(): Promise<string[]> {
+    this.roots ??= Promise.all(
+      (this.options.fileRoots ?? []).map(async (root) => {
+        try {
+          return await realpath(root);
+        } catch {
+          return undefined;
+        }
+      }),
+    ).then((roots) => roots.filter((root) => root !== undefined));
+    return this.roots;
+  }
+
+  // Orca copies attached files from the host's own disk, where a sandbox's symlink could point
+  // anywhere. Each file is opened without following its last component, its real path checked
+  // against the directories the sandbox shares with the host, and Orca gets a private copy.
+  private async stageFiles(params: Params): Promise<ResultFilter | undefined> {
+    const files = params["files"];
+    if (optional(files)) return undefined;
+    if (!Array.isArray(files) || files.length > maxStagedFiles) throw new Denied("Malformed files.");
+    const stageDir = this.options.stageDir;
+    const roots = await this.fileRoots();
+    if (stageDir === undefined || roots.length === 0) {
+      throw new Denied("This sandbox's relay was started without a place to stage files.");
+    }
+    const batch = join(stageDir, randomUUID());
+    const cleanup = () => rm(batch, { recursive: true, force: true });
+    try {
+      await mkdir(batch, { recursive: true, mode: 0o700 });
+      const staged: string[] = [];
+      for (const [index, file] of files.entries()) {
+        staged.push(await this.stageFile(file, roots, join(batch, String(index))));
+      }
+      params["files"] = staged;
+    } catch (error) {
+      await cleanup();
+      throw error;
+    }
+    setTimeout(() => void cleanup(), stagedLifetimeMs).unref();
+    return async (result) => {
+      await cleanup();
+      return result;
+    };
+  }
+
+  private async stageFile(file: unknown, roots: readonly string[], dir: string): Promise<string> {
+    if (typeof file !== "string" || !file.startsWith("/") || file.includes("\0")) {
+      throw new Denied("Attach files by absolute path.");
+    }
+    let handle;
+    try {
+      handle = await open(file, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+    } catch (error) {
+      throw new Denied(`Can't open ${file}: ${errorMessage(error)}`, { cause: error });
+    }
+    try {
+      const real = await readlink(`/proc/self/fd/${handle.fd}`);
+      if (!roots.some((root) => real === root || real.startsWith(root + sep))) {
+        throw new Denied(
+          `${file} isn't in a directory this sandbox shares with the host (${roots.join(", ")}); copy it into the worktree first.`,
+        );
+      }
+      const info = await handle.stat();
+      if (!info.isFile()) throw new Denied(`${file} isn't a regular file.`);
+      if (info.size > maxStagedFile) throw new Denied(`${file} is larger than ${maxStagedFile} bytes.`);
+      const bytes = await handle.readFile();
+      await mkdir(dir, { mode: 0o700 });
+      const target = join(dir, basename(real));
+      const out = await open(target, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL, 0o600);
+      try {
+        await out.writeFile(bytes);
+      } finally {
+        await out.close();
+      }
+      return target;
+    } finally {
+      await handle.close();
+    }
+  }
+
+  private async ownsWorktree(selector: unknown): Promise<boolean> {
+    try {
+      await this.checkWorktree(selector);
+      return true;
+    } catch (error) {
+      if (error instanceof Denied) return false;
+      throw error;
+    }
+  }
+
+  // Taking over a workspace the owner hands a bot: any worktree may be moved under one of the
+  // sandbox's own, after which it is the sandbox's descendant.
+  private async checkWorktreeSet(params: Params): Promise<void> {
+    const parent = params["parentWorktree"];
+    if (!optional(parent)) await this.checkWorktree(parent);
+    if (await this.ownsWorktree(params["worktree"])) return;
+    if (optional(parent)) {
+      throw new Denied(
+        `worktree ${String(params["worktree"])} isn't this sandbox's own; take it over with --parent-worktree <one of yours>.`,
+      );
+    }
+  }
+
+  private async checkOwnBotTarget(target: unknown): Promise<void> {
+    if (!isObject(target) || target["botId"] !== (await this.ownBotId())) {
+      throw new Denied("A sandboxed bot's automations run only as itself: --bot <your name>.");
+    }
+    if (target["agentSetup"] !== undefined) {
+      throw new Denied("A sandboxed bot's automations use the bot's own agent; drop --agent.");
+    }
+  }
+
+  private checkDestination(params: Params): void {
+    const destination = params["destination"];
+    if (optional(destination)) return;
+    if (property(property(destination, "selector"), "kind") !== "self") {
+      throw new Denied("A sandboxed bot's automations stay on this computer.");
+    }
+  }
+
+  private async checkAutomationCreate(params: Params): Promise<void> {
+    await this.checkOwnBotTarget(params["bot"]);
+    this.checkAgent(params["agentId"]);
+    this.checkDestination(params);
+    if (!optional(params["workspaceMode"]) && params["workspaceMode"] !== "existing") {
+      throw new Denied("A sandboxed bot's automations run in its own chats.");
+    }
+  }
+
+  private async checkAutomationUpdate(params: Params): Promise<void> {
+    const updates = params["updates"];
+    if (!isObject(updates)) throw new Denied("Malformed updates.");
+    const unknown = Object.keys(updates).filter((key) => !automationUpdateKeys.has(key));
+    if (unknown.length > 0) {
+      throw new Denied(`A sandboxed bot can't change an automation's ${unknown.sort().join(", ")}.`);
+    }
+    if (updates["bot"] !== undefined) await this.checkOwnBotTarget(updates["bot"]);
+    this.checkAgent(updates["agentId"]);
+    this.checkDestination(params);
+  }
+
+  private async checkOwnHook(params: Params): Promise<void> {
+    const hookId = params["hookId"];
+    let listed: unknown;
+    try {
+      listed = await this.options.upstream("webhooks.list", { botId: await this.ownBotId() });
+    } catch (error) {
+      if (!(error instanceof Unavailable)) throw error;
+      throw new Denied(`webhook ${String(hookId)} can't be checked: ${errorMessage(error)}`, { cause: error });
+    }
+    const hooks = property(listed, "hooks");
+    if (typeof hookId !== "string" || !Array.isArray(hooks) || !hooks.some((hook) => property(hook, "hookId") === hookId)) {
+      throw new Denied(`webhook ${String(hookId)} isn't this bot's own.`);
     }
   }
 
@@ -428,7 +645,11 @@ export class Policy {
         params["profileId"] = await this.previewProfile();
         admission.onResult = (result) => {
           const id = property(result, "browserPageId");
-          if (typeof id === "string") this.pages.add(id);
+          if (typeof id === "string") {
+            this.pages.add(id);
+            this.lastPage = id;
+            if (typeof params["worktree"] === "string") this.pageWorktrees.set(id, params["worktree"]);
+          }
           return result;
         };
         return;
@@ -457,6 +678,29 @@ export class Policy {
       case "own_bot":
       case "only_own_bot":
         await this.checkBot(params, check === "only_own_bot");
+        return;
+      case "stage_files": {
+        const filter = await this.stageFiles(params);
+        if (filter !== undefined) admission.onResult = filter;
+        return;
+      }
+      case "own_page":
+        await this.checkOwnPage(params);
+        return;
+      case "check_worktree_set":
+        await this.checkWorktreeSet(params);
+        return;
+      case "own_automation_create":
+        await this.checkAutomationCreate(params);
+        return;
+      case "own_automation_update":
+        await this.checkAutomationUpdate(params);
+        return;
+      case "own_webhooks":
+        await this.checkBot(params, true);
+        return;
+      case "own_hook":
+        await this.checkOwnHook(params);
     }
   }
 
