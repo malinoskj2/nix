@@ -43,7 +43,7 @@ index 51f8f5e..ce4cb74 100644
  
  static void check_stoplist() {
 diff --git a/src/main.c b/src/main.c
-index 762f239..5e9a16f 100644
+index 762f239..1012bad 100644
 --- a/src/main.c
 +++ b/src/main.c
 @@ -15,13 +15,12 @@
@@ -182,10 +182,11 @@ index 762f239..5e9a16f 100644
  
      // Convenience options passed for slideshow mode
      if (SLIDESHOW_TIME != 0) {
-@@ -511,20 +513,6 @@ static void set_init_mpv_options(const struct wl_state *state) {
+@@ -510,21 +512,6 @@ static void set_init_mpv_options(const struct wl_state *state) {
+     }
  }
  
- // Sync fence tracking wrapper to resolve libmpv memory/descriptor leaks by returning NULL
+-// Sync fence tracking wrapper to resolve libmpv memory/descriptor leaks by returning NULL
 -static GLsync APIENTRY wrap_glFenceSync(GLenum condition, GLbitfield flags) {
 -    (void)condition;
 -    (void)flags;
@@ -203,7 +204,7 @@ index 762f239..5e9a16f 100644
  static void render_update_callback(void *callback_ctx) {
      (void)callback_ctx;
      uint64_t inc = 1;
-@@ -564,18 +552,18 @@ static void init_mpv(const struct wl_state *state) {
+@@ -564,18 +551,18 @@ static void init_mpv(const struct wl_state *state) {
      }
      mpv_free(vo_option);
  
@@ -227,7 +228,7 @@ index 762f239..5e9a16f 100644
          exit_mpvpaper(EXIT_FAILURE);
      }
  
-@@ -630,70 +618,6 @@ static void init_mpv(const struct wl_state *state) {
+@@ -630,70 +617,6 @@ static void init_mpv(const struct wl_state *state) {
      mpv_render_context_set_update_callback(mpv_glcontext, render_update_callback, NULL);
  }
  
@@ -298,7 +299,7 @@ index 762f239..5e9a16f 100644
  static struct toplevel_handle_state *match_toplevel_handle(struct wl_state *wl_state,
          struct zwlr_foreign_toplevel_handle_v1 *toplevel_handle) {
  
-@@ -842,10 +766,9 @@ static void destroy_display_output(struct display_output *output) {
+@@ -842,10 +765,9 @@ static void destroy_display_output(struct display_output *output) {
      if (!output) return;
  
      wl_list_remove(&output->link);
@@ -312,7 +313,7 @@ index 762f239..5e9a16f 100644
      if (output->layer_surface != NULL)
          zwlr_layer_surface_v1_destroy(output->layer_surface);
      if (output->surface != NULL)
-@@ -871,31 +794,36 @@ static void layer_surface_configure(void *data, struct zwlr_layer_surface_v1 *su
+@@ -871,31 +793,36 @@ static void layer_surface_configure(void *data, struct zwlr_layer_surface_v1 *su
      // Ignore bad surfaces
      if (width == 0 || height == 0) return;
  
@@ -367,7 +368,7 @@ index 762f239..5e9a16f 100644
      }
  }
  
-@@ -1407,12 +1335,11 @@ int main(int argc, char **argv) {
+@@ -1407,12 +1334,11 @@ int main(int argc, char **argv) {
      if (VERBOSE)
          cflp_success("Connected to Wayland compositor");
  
@@ -383,7 +384,7 @@ index 762f239..5e9a16f 100644
          init_mpv(&state);
          init_threads();
          if (VERBOSE)
-@@ -1489,7 +1416,7 @@ int main(int argc, char **argv) {
+@@ -1489,7 +1415,7 @@ int main(int argc, char **argv) {
                  // Redraw immediately if not waiting for frame callback
                  if (output->frame_callback == NULL) {
                      // Avoid crash when output is destroyed

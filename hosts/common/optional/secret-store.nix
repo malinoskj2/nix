@@ -9,6 +9,19 @@ let
   cfg = config.secrets;
   helper = cfg.unlock.helper;
   pamExec = "${config.security.pam.package}/lib/security/pam_exec.so";
+  # Display managers whose PAM service nixpkgs builds from login's stack rather than its own.
+  displayManagerPam = lib.filter (service: service != null) [
+    (if config.services.greetd.enable then "greetd" else null)
+    (if config.services.displayManager.gdm.enable then "gdm-password" else null)
+  ];
+  runsLogin =
+    service:
+    let
+      rules = config.security.pam.services.${service}.rules;
+      hasLogin =
+        stack: lib.any (rule: rule.enable && rule.modulePath == "login") (lib.attrValues rules.${stack});
+    in
+    hasLogin "auth" && hasLogin "session";
   manifest = config.system.build.sops-nix-manifest;
   storeSecrets = lib.filterAttrs (_: s: s.sopsFile == cfg.file) config.sops.secrets;
   keys = lib.mapAttrsToList (_: s: s.key) storeSecrets;
@@ -203,7 +216,7 @@ in
       pamServices = lib.mkOption {
         type = lib.types.listOf lib.types.str;
         default = [ "login" ];
-        description = "Login services whose password unlocks the key. greetd runs login's stack, so it is covered. Screen lockers, sudo and SSH stay out.";
+        description = "Login services whose password unlocks the key. greetd and GDM run login's stacks, which an assertion checks, so they are covered. Screen lockers, sudo and SSH stay out.";
       };
     };
     appEnv.owner = lib.mkOption {
@@ -345,7 +358,13 @@ in
           assertion = lib.hasPrefix "/run/" cfg.keyFile;
           message = "secrets.unlock keeps the unwrapped key in memory, so secrets.keyFile must be under /run";
         }
-      ];
+      ]
+      ++ map (service: {
+        assertion =
+          lib.elem service cfg.unlock.pamServices
+          || (lib.elem "login" cfg.unlock.pamServices && runsLogin service);
+        message = "secrets.unlock: the ${service} PAM service no longer runs login's auth and session stacks, so a login there would skip unlocking; add it to secrets.unlock.pamServices";
+      }) displayManagerPam;
 
       # ramfs never swaps, unlike tmpfs.
       systemd.mounts = [

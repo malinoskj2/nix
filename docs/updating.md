@@ -357,7 +357,7 @@ Treat a bump as a hardware change and test it on the device.
   is `vulkan`, playback continues past the loop point, pause and seek work,
   SIGTERM exits promptly and `nvidia-smi` shows about 250 MiB per instance.
 - **LACT and the RTX 5090 curve.** [`hosts/home/gpu-undervolt.nix`](../hosts/home/gpu-undervolt.nix)
-  takes `lact` from `pkgs.unstable`, since the release's 0.9 stores NVIDIA curves as
+  takes the release's `lact`, asserting at least 0.10, since 0.9 stored NVIDIA curves as
   absolute clocks, and stores the card's factory V/F curve as read on driver 615.78.08.
   After a driver, VBIOS or LACT update, follow
   [After a driver or VBIOS change](gpu-undervolt.md#after-a-driver-or-vbios-change).

@@ -18,7 +18,7 @@ and a card 4–5 °C cooler.
 
 [`hosts/home/gpu-undervolt.nix`](../hosts/home/gpu-undervolt.nix) configures
 [LACT](https://github.com/ilya-zlobintsev/LACT) through nixpkgs' `services.lact`
-module, with `pkgs.unstable.lact` (0.10.1). Its root daemon, `lactd`, applies the
+module, with the release's `lact` (0.10.1). Its root daemon, `lactd`, applies the
 settings at boot and after every resume (see [Sleep](#sleep)), and resets the card to
 stock when it stops.
 LACT edits the same NvAPI V/F curve Afterburner edits on Windows, so the curve is
