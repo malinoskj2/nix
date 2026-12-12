@@ -1,8 +1,11 @@
 import { execFile } from 'node:child_process';
 import { config, GalleryError } from './config.ts';
 import { isRecord } from './manifest.ts';
-import { candidateNoticeId, claimNotice, dispatchId, grantWorkerNotice, receiptLedger, recordNotice, ReviewError, workerNoticeState } from './reviews.ts';
-import type { ChangeKey, NoticeOutcome, ReviewNotice } from './reviews.ts';
+import { feedbackNotices } from './feedback.ts';
+import { candidateNoticeId, claimNotice, dispatchId, grantWorkerNotice, receiptLedger, recordNotice, workerNoticeState } from './notices.ts';
+import type { Notice, NoticeOutcome, NoticeRef } from './notices.ts';
+import { ReviewError } from './review-error.ts';
+import { reviewNotices } from './reviews.ts';
 
 export async function callOrca(executable: string, args: string[], body?: string): Promise<{ stdout: string; stderr: string; ok: boolean }> {
   return new Promise(resolve => {
@@ -28,7 +31,7 @@ async function hostOrca(args: string[]) {
   return callOrca(config.reviewOrca, [...args, '--environment', 'local']);
 }
 
-async function dispatchState(dispatch: string): Promise<'active' | 'inactive' | 'unknown'> {
+export async function dispatchState(dispatch: string): Promise<'active' | 'inactive' | 'unknown'> {
   const reply = await hostOrca(['worker-show', '--dispatch', dispatch, '--json', '--full']);
   const result = decoded(reply.stdout)?.['result'];
   const worker = isRecord(result) ? result['dispatch'] : undefined;
@@ -83,7 +86,7 @@ async function hostReceipt(id: string, dispatch: string) {
   return lookupNotice(config.reviewOrca, id, dispatch, ['--environment', 'local']);
 }
 
-function receiptOutcome(notice: ReviewNotice, receipt: Receipt): NoticeOutcome {
+function receiptOutcome(notice: Notice, receipt: Receipt): NoticeOutcome {
   if (notice.identity === undefined || receipt.ledger === notice.identity.ledger) {
     if (receipt.state === 'accepted' && (notice.identity === undefined ||
       (receipt.subject === notice.message.subject && receipt.body === notice.message.body && receipt.type === 'question'))) {
@@ -94,23 +97,24 @@ function receiptOutcome(notice: ReviewNotice, receipt: Receipt): NoticeOutcome {
   return { kind: notice.expired ? 'unknown' : 'retry', code: 'acceptance_unconfirmed' };
 }
 
-async function reconcileNotice(notice: ReviewNotice): Promise<NoticeOutcome> {
+async function reconcileNotice(notice: Notice): Promise<NoticeOutcome> {
   if (!notice.mayHaveSent) return { kind: 'undeliverable', code: notice.legacy ? 'legacy_sender_unsupported' : 'delivery_window_expired' };
   return receiptOutcome(notice, await hostReceipt(notice.identity?.requestId ?? notice.round, notice.dispatch));
 }
 
-export async function workerNoticeAction(key: ChangeKey, round: string, dispatch: string, action: 'claim' | 'reconcile'): Promise<object> {
-  const notice = workerNoticeState(key, round, dispatch);
+export async function workerNoticeAction(ref: NoticeRef, action: 'claim' | 'reconcile'): Promise<object> {
+  const { id: round, dispatch } = ref;
+  const notice = workerNoticeState(ref);
   if ('state' in notice) return notice;
 
   if (!notice.mayHaveSent && (action === 'reconcile' || notice.expired)) return { state: 'pending' };
   const previousAttempt = notice.mayHaveSent && notice.identity === undefined;
-  const id = previousAttempt ? round : (notice.identity?.requestId ?? candidateNoticeId(key, round, dispatch));
+  const id = previousAttempt ? round : (notice.identity?.requestId ?? candidateNoticeId(ref));
   const receipt = await hostReceipt(id, dispatch);
   if (notice.mayHaveSent) {
     const outcome = receiptOutcome(notice, receipt);
     recordNotice(notice, outcome);
-    const updated = workerNoticeState(key, round, dispatch);
+    const updated = workerNoticeState(ref);
     if ('state' in updated) return updated;
   }
   if (action === 'reconcile' || notice.expired || previousAttempt) return { state: 'pending' };
@@ -118,7 +122,7 @@ export async function workerNoticeAction(key: ChangeKey, round: string, dispatch
   return authorizeGrant(notice, id, receipt);
 }
 
-async function authorizeGrant(notice: ReviewNotice, id: string, receipt: Receipt): Promise<object> {
+async function authorizeGrant(notice: Notice, id: string, receipt: Receipt): Promise<object> {
   const { dispatch } = notice;
   // Only the patched Orca ledger can distinguish a recent absent receipt from a pruned one.
   if (receipt.ledger === undefined) {
@@ -143,12 +147,12 @@ export function startDelivery(): () => void {
 
   async function tick(): Promise<void> {
     try {
-      const notice = claimNotice(Date.now());
+      const notice = claimNotice([reviewNotices, feedbackNotices], Date.now());
       if (notice !== undefined) {
         const outcome = await reconcileNotice(notice);
         recordNotice(notice, outcome);
         if (outcome.kind !== 'delivered') {
-          process.stderr.write(`media-gallery: review notice ${notice.round}, attempt ${notice.attempts}: ${outcome.code}\n`);
+          process.stderr.write(`media-gallery: ${notice.source.name} notice ${notice.round}, attempt ${notice.attempts}: ${outcome.code}\n`);
         }
       }
     } catch (error) {

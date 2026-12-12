@@ -4,10 +4,12 @@ import { statuses } from './manifest.ts';
 import type { Status } from './manifest.ts';
 
 const commands = ['init', 'batch', 'add', 'mark', 'edit', 'remove', 'section', 'list', 'serve', 'url', 'stop', 'hub',
-  'review-submit', 'review-result', 'review-access', '_run', 'review-ticket', 'review-notify'] as const;
+  'review-submit', 'review-result', 'review-access', '_run', 'review-ticket', 'review-notify', 'link', 'feedback-result',
+  'feedback-notify'] as const;
 type Command = typeof commands[number];
 type Scope = 'main' | Command;
-type Option = 'caption' | 'note' | 'ask' | 'section' | Status | 'dir' | 'title' | 'section-note' | 'all' | 'local' | 'port' | 'bind' | 'url' | 'discover';
+type Option = 'caption' | 'note' | 'ask' | 'section' | Status | 'dir' | 'title' | 'section-note' | 'all' | 'local' | 'port' | 'bind' | 'url' | 'discover'
+  | 'generation' | 'model' | 'prompt' | 'seed' | 'gallery';
 
 interface OptionSpec {
   name: Option;
@@ -26,6 +28,10 @@ interface Spec {
 const value = (name: Option, text?: string): OptionSpec => ({ name, kind: 'value', ...(text === undefined ? {} : { text }) });
 const flag = (name: Option, text?: string): OptionSpec => ({ name, kind: 'flag', ...(text === undefined ? {} : { text }) });
 const group = (name: Option, text?: string): OptionSpec => ({ ...flag(name, text), kind: 'group' });
+const generationOptions = [
+  value('generation', 'generation metadata as a JSON object or a JSON file: model, prompt, negative_prompt, seed, width, height, duration, parameters'),
+  value('model', 'model name (not a path)'), value('prompt', 'generation prompt'), value('seed', 'exact seed'),
+];
 
 const specs: Record<Scope, Spec> = {
   main: {
@@ -35,7 +41,7 @@ const specs: Record<Scope, Spec> = {
   init: { options: [value('title')], summary: 'start a fresh gallery, dropping all items' },
   batch: {
     summary: 'start a new batch from a JSON spec, marking earlier review and new items done',
-    description: 'Spec: {"title": str, "keep": bool, "sections": {name: note}, "items": [{"path", "status" (review|new|done), "section", "caption", "note", "ask"}]}. Paths are relative to the working directory.',
+    description: 'Spec: {"title": str, "keep": bool, "sections": {name: note}, "items": [{"path", "status" (review|new|done), "section", "caption", "note", "ask", "generation"}]}. Paths are relative to the working directory.',
     positional: { name: 'file', min: 0, max: 1, text: 'spec file (default: stdin)' },
   },
   add: {
@@ -43,13 +49,14 @@ const specs: Record<Scope, Spec> = {
     options: [value('section', "group heading (default: the item's current one, else Media)"),
       value('section-note', 'text shown under the section heading'), group('review', 'pin under Needs review'),
       group('done', 'plain item'), value('caption'), value('note', 'longer context shown in the viewer'),
-      value('ask', 'question or request for the human, shown under the item'), value('title', 'gallery title')],
+      value('ask', 'question or request for the human, shown under the item'), value('title', 'gallery title'),
+      ...generationOptions],
     positional: { name: 'files', min: 1, max: Infinity },
   },
   mark: { options: [flag('all'), ...statuses.map(status => group(status))], positional: { name: 'ids', min: 0, max: Infinity },
     summary: "change items' status" },
-  edit: { options: [value('caption'), value('note'), value('ask'), value('section')], positional: { name: 'id', min: 1, max: 1 },
-    summary: "change an item's caption, note or section" },
+  edit: { options: [value('caption'), value('note'), value('ask'), value('section'), ...generationOptions],
+    positional: { name: 'id', min: 1, max: 1 }, summary: "change an item's caption, note, section or generation details" },
   remove: { positional: { name: 'ids', min: 1, max: Infinity }, summary: 'drop items from the gallery (files stay)' },
   section: { options: [value('note')], positional: { name: 'name', min: 1, max: 1 }, summary: 'create a section or set its note' },
   list: { summary: 'print every item' },
@@ -63,8 +70,12 @@ const specs: Record<Scope, Spec> = {
     summary: 'publish a durable review round and print its receipt' },
   'review-result': { positional: { name: 'receipt', min: 1, max: 1 }, summary: 'read the decision for a review round' },
   'review-access': { summary: 'print the reviewer access link on the host' },
-  'review-ticket': { positional: { name: 'repo/change dispatch', min: 2, max: 2 }, summary: 'issue a scoped publisher ticket on the host' },
+  'review-ticket': { positional: { name: 'repo/change dispatch', min: 2, max: 2 }, summary: 'issue a scoped publisher ticket on the host',
+    options: [value('gallery', 'gallery directory this dispatch may link for feedback')] },
   'review-notify': { positional: { name: 'receipt', min: 1, max: 1 }, summary: 'resume decision notifications in the submitting Orca dispatch' },
+  link: { summary: "link the gallery to this dispatch's publisher ticket so the human can send feedback to you" },
+  'feedback-result': { positional: { name: 'feedback', min: 1, max: 1 }, summary: 'read feedback sent from a linked gallery' },
+  'feedback-notify': { summary: 'resume gallery feedback notifications in the linked Orca dispatch' },
   _run: { options: [{ ...value('port'), required: true }] },
 };
 

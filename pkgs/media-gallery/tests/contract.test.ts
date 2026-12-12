@@ -28,9 +28,9 @@ void test('help and error usage follow terminal width with stable CLI diagnostic
     await run(f, ['add'], '', { code: 2, stderr: String(expected['error']) });
   }
   f.env['COLUMNS'] = '80';
-  const rootUsage = 'usage: media-gallery [-h] [--dir DIR]\n                     {init,batch,add,mark,edit,remove,section,list,serve,url,stop,hub,review-submit,review-result,review-access,_run,review-ticket,review-notify} ...\n';
+  const rootUsage = 'usage: media-gallery [-h] [--dir DIR]\n                     {init,batch,add,mark,edit,remove,section,list,serve,url,stop,hub,review-submit,review-result,review-access,_run,review-ticket,review-notify,link,feedback-result,feedback-notify} ...\n';
   await run(f, ['not-a-command'], '', { code: 2,
-    stderr: `${rootUsage}media-gallery: error: argument command: invalid choice: 'not-a-command' (choose from 'init', 'batch', 'add', 'mark', 'edit', 'remove', 'section', 'list', 'serve', 'url', 'stop', 'hub', 'review-submit', 'review-result', 'review-access', '_run', 'review-ticket', 'review-notify')\n` });
+    stderr: `${rootUsage}media-gallery: error: argument command: invalid choice: 'not-a-command' (choose from 'init', 'batch', 'add', 'mark', 'edit', 'remove', 'section', 'list', 'serve', 'url', 'stop', 'hub', 'review-submit', 'review-result', 'review-access', '_run', 'review-ticket', 'review-notify', 'link', 'feedback-result', 'feedback-notify')\n` });
   await run(f, ['list', '--bad'], '', { code: 2, stderr: `${rootUsage}media-gallery: error: unrecognized arguments: --bad\n` });
   await run(f, ['list', '--', '--foo'], '', { code: 2, stderr: `${rootUsage}media-gallery: error: unrecognized arguments: -- --foo\n` });
   await run(f, ['mark', '--done'], '', { code: 2, stderr: `${rootUsage}media-gallery: error: mark needs item ids or --all\n` });

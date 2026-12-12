@@ -1,14 +1,14 @@
-import { announcement, append, mediaUrl, node } from "./shared-review-dom.js";
+import { copyText, describe } from './annotate.js';
+import {
+  announcement, append, forgetControl, mediaUrl, node, noticeLabels, postJson, rememberKey, reviewerKey,
+} from './shared-review-dom.js';
 import { compare } from './shared-compare.js';
 
 const main = document.querySelector('#main');
 const segments = location.pathname.split('/').filter(Boolean).slice(1);
-const keySlot = 'gallery-review-key';
-const initialKey = new URLSearchParams(location.hash.slice(1)).get('key');
-if (initialKey) {
-  sessionStorage.setItem(keySlot, initialKey);
-  history.replaceState(null, '', location.pathname);
-}
+rememberKey();
+const forget = forgetControl(() => void refresh(true));
+if (forget) document.querySelector('.topbar nav')?.append(forget);
 
 const link = (text, href, className = '') => node('a', text, { href, className });
 const section = (className = '') => node('section', '', { className });
@@ -22,15 +22,41 @@ const labels = { pending: 'Needs review', approved: 'Approved', changes: 'Change
 const status = round => round.decision?.kind ?? 'pending';
 
 async function request(url, payload) {
-  const options = payload === undefined ? {} : {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${sessionStorage.getItem(keySlot) ?? ''}` },
-    body: JSON.stringify(payload),
-  };
-  const response = await fetch(url, options);
+  if (payload !== undefined) return postJson(url, payload);
+  const response = await fetch(url);
   const data = await response.json();
   if (!response.ok) throw new Error(data.error ?? 'Could not load the review.');
   return data;
+}
+
+const seconds = value => value < 60 ? `${Number(value.toFixed(value < 10 ? 2 : 1))} s` : `${Math.floor(value / 60)} min ${Math.round(value % 60)} s`;
+
+function copyButton(text, label) {
+  const control = button('Copy', { className: 'copy-button', ariaLabel: `Copy ${label}` });
+  control.addEventListener('click', async () => {
+    control.textContent = await copyText(text) ? 'Copied' : 'Copy failed';
+    setTimeout(() => { control.textContent = 'Copy'; }, 1600);
+  });
+  return control;
+}
+
+function generationDetails(generation) {
+  const details = node('details', '', { className: 'generation' });
+  details.append(append(node('summary', 'Generation '), node('b', generation.model ?? '')));
+  const list = node('dl');
+  const row = (label, value, copy) => list.append(node('dt', label), append(node('dd'), value, ...(copy ? [copy] : [])));
+  if (generation.model) row('Model', node('span', generation.model));
+  if (generation.prompt) row('Prompt', node('span', generation.prompt), copyButton(generation.prompt, 'prompt'));
+  if (generation.negative_prompt) row('Negative', node('span', generation.negative_prompt), copyButton(generation.negative_prompt, 'negative prompt'));
+  if (generation.seed !== undefined) row('Seed', node('code', generation.seed), copyButton(generation.seed, 'seed'));
+  if (generation.width && generation.height) row('Requested', node('span', `${generation.width}×${generation.height}`));
+  if (generation.duration !== undefined) row('Took', node('span', seconds(generation.duration)));
+  const parameters = Object.entries(generation.parameters ?? {});
+  if (parameters.length) {
+    row('Settings', append(node('div', '', { className: 'params' }), ...parameters.flatMap(([name, value]) => [node('span', name), node('span', String(value))])));
+  }
+  details.append(list);
+  return details;
 }
 
 function badge(kind) {
@@ -91,7 +117,15 @@ function preview(review, round, asset) {
   const href = mediaUrl(review, round, asset);
   const viewer = asset.kind === 'image' ? node('img', '', { src: href, alt: asset.name, loading: 'lazy' })
     : node('video', '', { src: href, controls: true, preload: 'none', playsInline: true });
-  return append(node('div', '', { className: 'asset' }), viewer, link(asset.name, href));
+  const size = node('small', '', { className: 'dimensions' });
+  viewer.addEventListener(asset.kind === 'image' ? 'load' : 'loadedmetadata', () => {
+    const width = viewer.naturalWidth || viewer.videoWidth;
+    const height = viewer.naturalHeight || viewer.videoHeight;
+    if (width && height) size.textContent = `${width}×${height}`;
+  }, { once: true });
+  const box = append(node('div', '', { className: 'asset' }), viewer, append(node('div', '', { className: 'asset-line' }), link(asset.name, href), size));
+  if (asset.generation) box.append(generationDetails(asset.generation));
+  return box;
 }
 
 function optionCard(review, round, option) {
@@ -103,7 +137,7 @@ function optionCard(review, round, option) {
 
 function decisionForm(review, round) {
   const box = section('controls');
-  if (!sessionStorage.getItem(keySlot)) {
+  if (!reviewerKey()) {
     return append(box, node('p', 'Open your reviewer access link to leave a decision.', { className: 'muted' }));
   }
   const form = node('form');
@@ -139,7 +173,27 @@ function decisionForm(review, round) {
   return append(box, append(form, fields, append(node('div', '', { className: 'actions' }), approve, changes), error));
 }
 
-function decisionCard(round, navigation) {
+function noteWhere(round, note) {
+  const option = round.options.find(entry => entry.id === note.option);
+  const asset = option?.assets.find(entry => entry.file === note.asset);
+  const marks = note.shapes?.length ? `${note.shapes.length} mark${note.shapes.length === 1 ? '' : 's'}` : '';
+  return [option?.label ?? 'Media', asset?.name, note.time === undefined ? '' : `${note.time.toFixed(3)} s`, marks].filter(Boolean).join(' · ');
+}
+
+function decisionText(review, round) {
+  const choice = round.decision;
+  const selected = round.options.find(entry => entry.id === (choice.option ?? choice.preferred));
+  const lines = [`${choice.kind === 'approved' ? 'Approved' : 'Changes requested'}: ${review.repo}/${review.change} “${round.title}” ${location.origin}${reviewUrl(review, `#round-${round.id}`)}`];
+  if (selected) lines.push(`${choice.kind === 'approved' ? 'Approved option' : 'Preferred starting option'}: ${selected.label}`);
+  if (choice.feedback) lines.push(`Feedback: ${choice.feedback}`);
+  for (const note of round.notes.filter(entry => (choice.notes ?? []).includes(entry.id))) {
+    lines.push(`- ${noteWhere(round, note)}${note.text ? `: ${note.text}` : ''}`);
+    (note.shapes ?? []).forEach((shape, index) => lines.push(`    ${index + 1}. ${describe(shape)}`));
+  }
+  return lines.join('\n');
+}
+
+function decisionCard(review, round, navigation) {
   const choice = round.decision;
   const selected = round.options.find(entry => entry.id === (choice.option ?? choice.preferred));
   const headline = choice.kind === 'approved' ? `Approved · ${selected.label}` : 'Changes requested';
@@ -148,6 +202,11 @@ function decisionCard(round, navigation) {
   if (choice.kind === 'changes' && selected) box.append(node('p', `Preferred starting option · ${selected.label}`));
   if (navigation) box.append(append(node('div', '', { className: 'actions' }), navigation));
   if (choice.feedback) box.append(copy(choice.feedback));
+  const sent = (choice.notes ?? []).length;
+  if (sent) box.append(node('small', `Sent with ${sent} note${sent === 1 ? '' : 's'}`));
+  const notice = round.notice ?? { state: 'unregistered' };
+  const state = node('span', `${noticeLabels[notice.state] ?? notice.state}${notice.error ? ` (${notice.error})` : ''}`, { className: `badge notice ${notice.state}` });
+  box.append(append(node('div', '', { className: 'notice-row' }), state, copyButton(decisionText(review, round), 'decision')));
   return box;
 }
 
@@ -159,15 +218,16 @@ function roundCard(review, round, number, navigation) {
   box.append(append(node('header', '', { className: 'split' }), details, badge(status(round))));
   if (round.text) box.append(copy(round.text));
   box.append(append(node('div', '', { className: 'options' }), ...round.options.map(option => optionCard(review, round, option))));
-  box.append(round.decision ? decisionCard(round, navigation) : decisionForm(review, round));
+  box.append(round.decision ? decisionCard(review, round, navigation) : decisionForm(review, round));
   if (round.notes.length) {
     const list = node('ul');
     for (const note of round.notes) {
-      const option = round.options.find(entry => entry.id === note.option);
-      const noteLink = link(`${option?.label ?? 'Clip'} · ${note.time.toFixed(3)} s`, `#note-${note.id}`);
-      list.append(append(node('li', '', { className: 'note', id: `note-${note.id}` }), noteLink, copy(note.text)));
+      const item = append(node('li', '', { className: 'note', id: `note-${note.id}` }), link(noteWhere(round, note), `#note-${note.id}`));
+      if (note.text) item.append(copy(note.text));
+      if (note.shapes?.length) item.append(append(node('ol', '', { className: 'marks-list' }), ...note.shapes.map(shape => node('li', describe(shape)))));
+      list.append(item);
     }
-    box.append(append(section('controls'), node('h3', 'Frame notes'), list));
+    box.append(append(section('controls'), node('h3', 'Notes'), list));
   }
   return box;
 }
@@ -186,7 +246,7 @@ function renderReview(review, index) {
   header.append(append(node('div', '', { className: 'actions' }),
     latest.decision ? link('Needs review', '/reviews/', 'button') : nextAction()));
   workspace = compare(review, {
-    editable: Boolean(sessionStorage.getItem(keySlot)),
+    editable: Boolean(reviewerKey()),
     save: async (round, payload) => {
       const note = await request(apiUrl(review, `/${round}/notes`), payload);
       history.replaceState(null, '', `#note-${note.id}`);
