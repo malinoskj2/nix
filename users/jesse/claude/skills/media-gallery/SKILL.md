@@ -163,9 +163,12 @@ mark up, use **Copy feedback** or download a marked PNG, and paste it into chat.
 
 Marks are saved in the human's browser against the item's file. Re-rendering
 an item to the same path hides marks made on the old render, so a sent note
-always describes the file you published. The gallery drops a draft once the hub
-has saved exactly that draft; a draft that was canceled, failed or edited
-since stays. Marks are numbered in drawing order, whatever their kind, on the
+always describes the file you published; the human can list them, show them
+over the new render, keep them on it or discard them. The gallery drops a draft
+once the hub has saved exactly that draft since it was last edited, so a
+draft that was canceled, failed or edited since stays, and so does the same
+feedback written again after an earlier send. Clearing or discarding drafts
+can be undone. Marks are numbered in drawing order, whatever their kind, on the
 image, the marked PNG, copied text and the notice.
 
 ### Generation details

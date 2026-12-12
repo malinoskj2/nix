@@ -233,6 +233,7 @@ function feedbackItems(gallery: Gallery, value: unknown): FeedbackItem[] {
 }
 
 const itemKeys = (entry: FeedbackEntry): string[] => entry.items.map(item => draftKey(item));
+interface SentKey { entry: string; key: string }
 
 // The page names the link it showed the human; a relink since then means a different recipient, so refuse rather than
 // send to an agent the human never saw. Call it again right before saving: it reads the records afresh.
@@ -299,11 +300,11 @@ export function feedbackResult(slug: string, id: string): object | undefined {
 }
 
 // What the plain-HTTP gallery page may know: who would receive feedback, whether they're listening, and keys for the
-// drafts the hub has saved, so the page can drop exactly those. No dispatch, ticket or reviewer key.
-export function feedbackLink(slug: string): { slug: string; sent: string[]; id?: string; scope?: string; origin?: string; listening?: boolean } | undefined {
+// drafts the hub has saved with the entry that saved each, so the page can drop exactly those. No dispatch, ticket or reviewer key.
+export function feedbackLink(slug: string): { slug: string; sent: SentKey[]; id?: string; scope?: string; origin?: string; listening?: boolean } | undefined {
   if (!gallerySlug.test(slug)) return undefined;
   const verified = verifiedLink(slug);
-  const sent = readFeedback(slug).entries.slice(-sentLimit).flatMap(itemKeys);
+  const sent = readFeedback(slug).entries.slice(-sentLimit).flatMap(entry => itemKeys(entry).map(key => ({ entry: entry.id, key })));
   if (!verified && sent.length === 0) return undefined;
   if (!verified) return { slug, sent };
   const { link } = verified;
