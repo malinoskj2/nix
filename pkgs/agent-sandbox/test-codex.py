@@ -135,6 +135,13 @@ class ModelOverrides(unittest.TestCase):
         )
         self.assertEqual(self.run_wrapper("resume", "--last", config='model = "gpt-6.2-sol"\n'), ["resume", "--last"])
 
+    def test_config_without_trailing_newline(self):
+        self.assertEqual(self.run_wrapper("resume", config='model = "gpt-6.3-astra"'), OVERRIDES + ["resume"])
+        self.assertEqual(
+            self.run_wrapper("-p", "astra", config="", profiles={"astra": 'model = "gpt-6.3-astra"'}),
+            OVERRIDES + ["-p", "astra"],
+        )
+
     def test_config_tables_ignored(self):
         config = 'model_reasoning_effort = "low"\n[profiles.x]\nmodel = "gpt-6.3-astra"\n'
         self.assertEqual(self.run_wrapper(config=config), [])

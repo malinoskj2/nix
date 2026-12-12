@@ -19,7 +19,7 @@ codex_file_model() {
   file_model=
   [[ -f $1 && -r $1 ]] || return 0
   {
-    while IFS= read -r line; do
+    while IFS= read -r line || [[ -n $line ]]; do
       [[ $line =~ ^[[:space:]]*\[ ]] && break
       if [[ $line =~ ^[[:space:]]*model[[:space:]]*=(.*)$ ]]; then
         file_model=${BASH_REMATCH[1]}
