@@ -74,7 +74,7 @@
         machine.succeed("test \"$(stat -c '%U %a' /var/cache/gdrive/cache.img)\" = 'root 600'")
         machine.succeed("test \"$(stat -c '%U %G %a' /var/cache/gdrive)\" = 'root gdrive 750'")
 
-    machine.succeed("age-keygen -o /root/recovery.txt")
+    machine.succeed("age-keygen -pq=false -o /root/recovery.txt")
     machine.succeed("secret init \"$(age-keygen -y /root/recovery.txt)\"")
     machine.succeed("printf 'fake-id.apps.googleusercontent.com' | secret add gdrive-client-id")
     machine.succeed("printf 'fake-client-secret' | secret add gdrive-client-secret")

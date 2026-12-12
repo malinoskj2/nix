@@ -119,7 +119,7 @@ export function openVault(directory: string, recipientFile: string): Vault {
   const key = join(directory, 'vault.age-key');
   const host = readFileSync(recipientFile, 'utf8').trim();
   if (!/^age1[0-9a-z]{58}$/.test(host)) throw new Error('invalid host recipient');
-  if (!existsSync(key)) writeAtomic(directory, 'vault.age-key', command('age-keygen', []));
+  if (!existsSync(key)) writeAtomic(directory, 'vault.age-key', command('age-keygen', ['-pq=false']));
   const recipient = command('age-keygen', ['-y', key]).trim();
   const sops = ['--config', '/dev/null'];
   let state: State = { entries: [], grants: [] };

@@ -101,7 +101,7 @@
         assert "agent-broker" not in groups and "keys" not in groups, groups
         assert "agent-broker-clients" in groups, groups
 
-    machine.succeed("age-keygen -o /root/recovery.txt")
+    machine.succeed("age-keygen -pq=false -o /root/recovery.txt")
     machine.succeed("secret init \"$(age-keygen -y /root/recovery.txt)\"")
     machine.succeed("stat -c '%U %a' /var/lib/sops-nix/key.txt | grep -qx 'root 600'")
     machine.succeed("printf 'fake-test-value' | secret add test-token")

@@ -99,7 +99,7 @@ in
 
     machine.wait_for_unit("multi-user.target")
     machine.fail("test -S /run/agent-broker/vault/owner.sock")
-    machine.succeed("age-keygen -o /var/lib/sops-nix/key.txt")
+    machine.succeed("age-keygen -pq=false -o /var/lib/sops-nix/key.txt")
     machine.succeed("systemctl start agent-broker-vault.service")
     machine.wait_for_unit("agent-broker-vault.service")
     machine.wait_until_succeeds("test -S /run/agent-broker/vault/agent/kanna/vault.sock")

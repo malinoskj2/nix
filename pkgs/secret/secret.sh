@@ -178,6 +178,7 @@ if ((EUID != 0)) && [[ ! -w $dir ]]; then
 fi
 export SOPS_AGE_KEY_FILE=$key
 
+# X25519 only: age 1.4's keygen makes post-quantum keys unless given -pq=false.
 recipient_pattern='^age1[02-9ac-hj-np-z]{58}$'
 
 valid_name() {
@@ -390,11 +391,11 @@ case $cmd in
       [[ -e $sealed ]] && die "$sealed exists; use rewrap to change its password"
       mkdir -p "$(dirname "$sealed")"
       chmod 0700 "$(dirname "$sealed")"
-      [[ -s $key ]] || age-keygen -o "$key" 2>/dev/null
+      [[ -s $key ]] || age-keygen -pq=false -o "$key" 2>/dev/null
       secret-unlock init || die "the host key isn't wrapped yet; run init again"
       echo "Created the host key, wrapped in $sealed" >&2
     elif [[ ! -s $key ]]; then
-      age-keygen -o "$key" 2>/dev/null
+      age-keygen -pq=false -o "$key" 2>/dev/null
       echo "Created the host key $key" >&2
     fi
     host=$(age-keygen -y "$key")
@@ -638,7 +639,7 @@ case $cmd in
     # Staged on the key's ramfs; the live key, wrap, rules and file stay until everything checks out.
     stage=$(mktemp -d "$keydir/reset.XXXXXX")
     trap 'rm -rf -- "$stage"' EXIT
-    age-keygen -o "$stage/key.txt" 2>/dev/null
+    age-keygen -pq=false -o "$stage/key.txt" 2>/dev/null
     secret-unlock wrap-into "$stage/key.txt" "$stage/key.sealed" || die "not wrapped; nothing was changed"
     old_host=$(yq -r '.creation_rules[0].age' "$rules" | cut -d, -f1)
     new_host=$(age-keygen -y "$stage/key.txt")

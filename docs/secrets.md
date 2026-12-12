@@ -75,7 +75,7 @@ Each file is encrypted to two age keys:
 1. On a trusted machine, create your recovery key and note its public half:
 
    ```sh
-   nix shell 'nixpkgs#age' -c age-keygen
+   nix shell 'nixpkgs#age' -c age-keygen -pq=false
    ```
 
    It prints a `# public key: age1…` line and an `AGE-SECRET-KEY-1…` line.
