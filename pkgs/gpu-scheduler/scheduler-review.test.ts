@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import type { StdioOptions } from 'node:child_process'
+import { execFileSync } from 'node:child_process'
 import { existsSync, readFileSync } from 'node:fs'
 import { access, mkdir, open, readdir, readlink, stat, unlink, writeFile } from 'node:fs/promises'
 import { createConnection, createServer } from 'node:net'
@@ -671,4 +672,29 @@ test('a telemetry client can close its write half and still read the whole reply
   } finally {
     client.destroy()
   }
+})
+
+test('gpu-encode starts node without the caller\'s loader environment', async t => {
+  if (!bin) return t.skip('Requires the packaged wrapper')
+  const f = await fixture(t)
+  const source = f.marker('audit.c')
+  const library = f.marker('audit.so')
+  const seen = f.marker('audited')
+  await writeFile(source, `
+    #include <fcntl.h>
+    #include <link.h>
+    #include <unistd.h>
+    unsigned int la_version(unsigned int version) {
+      char exe[4096];
+      ssize_t length = readlink("/proc/self/exe", exe, sizeof exe - 1);
+      int fd = open(${JSON.stringify(seen)}, O_WRONLY | O_CREAT | O_APPEND, 0600);
+      if (fd >= 0 && length > 0) { exe[length] = '\\n'; write(fd, exe, (size_t)length + 1); close(fd); }
+      return version;
+    }`)
+  execFileSync(process.env['CC'] ?? 'cc', ['-shared', '-fPIC', source, '-o', library])
+  const result = await limited(launch(join(bin, 'gpu-encode'), ['--help'], { ...f.env, LD_AUDIT: library }).done)
+  assert.equal(result.code, 0, result.err)
+  assert.ok(existsSync(seen), 'the wrapper shell itself loads the audit library')
+  const programs = readFileSync(seen, 'utf8').trim().split('\n')
+  assert.ok(programs.every(program => !program.endsWith('/node')), programs.join(', '))
 })
