@@ -27,20 +27,8 @@ let
 
   pythonPackages = torchPackages.overrideScope (
     final: _prev: {
-      # faster-qwen3-tts needs transformers >= 5.15.1, whose import-time check wants safetensors >= 0.8.
-      safetensors = final.buildPythonPackage rec {
-        pname = "safetensors";
-        version = "0.8.0";
-        format = "wheel";
-        src = fetchurl {
-          url = "https://files.pythonhosted.org/packages/28/50/f203ff3a3ddfe19308efc83c5a3a29ed02bf786732ec35e68bf9162f3365/safetensors-${version}-cp310-abi3-manylinux_2_17_x86_64.manylinux2014_x86_64.whl";
-          hash = "sha256-/W8/k8mgp8wniO5j+3YzU9S9LomwdRvHj8992gC+p3Q=";
-        };
-        nativeBuildInputs = [ autoPatchelfHook ];
-        buildInputs = [ stdenv.cc.cc.lib ];
-        pythonImportsCheck = [ "safetensors" ];
-      };
-
+      # qwen-tts-hf subclasses MimiModel as transformers 5.15 lays it out; later releases split it
+      # into encoder and decoder models. 5.15 needs huggingface-hub and tokenizers below 2 and 0.23.
       transformers = final.buildPythonPackage rec {
         pname = "transformers";
         version = "5.15.1";
@@ -60,6 +48,42 @@ let
           tqdm
           typer
         ];
+      };
+
+      huggingface-hub = final.buildPythonPackage rec {
+        pname = "huggingface-hub";
+        version = "1.33.0";
+        format = "wheel";
+        src = fetchurl {
+          url = "https://files.pythonhosted.org/packages/fc/16/963096d224b80909432dc16561a615fd33d2d13beef3ce4c63fa25e40867/huggingface_hub-${version}-py3-none-any.whl";
+          hash = "sha256-BOQ0sG4QDt286aboF9cmk6eISxCnm9Z6tICA1cB+uJk=";
+        };
+        dependencies = with final; [
+          click
+          filelock
+          fsspec
+          hf-xet
+          httpx
+          packaging
+          pyyaml
+          tqdm
+          typing-extensions
+        ];
+        pythonImportsCheck = [ "huggingface_hub" ];
+      };
+
+      tokenizers = final.buildPythonPackage rec {
+        pname = "tokenizers";
+        version = "0.22.2";
+        format = "wheel";
+        src = fetchurl {
+          url = "https://files.pythonhosted.org/packages/2e/76/932be4b50ef6ccedf9d3c6639b056a967a86258c6d9200643f01269211ca/tokenizers-${version}-cp39-abi3-manylinux_2_17_x86_64.manylinux2014_x86_64.whl";
+          hash = "sha256-NpzJ/IzBDLJBQ4c6DZVDi7juJXu4DHGYnj7ikOjXLGc=";
+        };
+        nativeBuildInputs = [ autoPatchelfHook ];
+        buildInputs = [ stdenv.cc.cc.lib ];
+        dependencies = [ final.huggingface-hub ];
+        pythonImportsCheck = [ "tokenizers" ];
       };
 
       sox = final.buildPythonPackage rec {
