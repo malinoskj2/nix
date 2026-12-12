@@ -83,6 +83,7 @@
       <option value="auto">Auto</option>
       <option value="webrtc">WebRTC</option>
       <option value="mse">MSE (WebSocket)</option>
+      <option value="webcodecs">WebCodecs (WebSocket, test)</option>
     </select>
     <select id="resSel" title="Output resolution" hidden></select>
     <label class="sens">Sens
@@ -392,6 +393,7 @@
 
   // ---- Media: WebRTC, falling back to MSE over the WebSocket ----
   let mediaWs = null, pc = null, audioPc = null, statsTimer = null, fallbackTimer = null, retryTimer = null;
+  let wcDecoder = null, wcTrack = null;
   let activeMode = 'none', streamInfo = null, stopped = false;
 
   const SIZE = { width: 1920, height: 1080, bitrate: 12e6, framerate: 60 };
@@ -409,6 +411,12 @@
       av1 = caps.codecs.some((c) => c.mimeType.toLowerCase() === 'video/av1');
       h264 = caps.codecs.some((c) => c.mimeType.toLowerCase() === 'video/h264');
       if (av1 && h264 && (await efficient('webrtc', 'video/AV1')) === false && (await efficient('webrtc', 'video/H264')) === true) av1 = false;
+    } else if (mode === 'webcodecs') {
+      const ok = async (codec, hardwareAcceleration) => {
+        try { return (await VideoDecoder.isConfigSupported({ codec, hardwareAcceleration })).supported === true; } catch { return false; }
+      };
+      av1 = !!window.VideoDecoder && (await ok('av01.0.13M.08', 'no-preference'));
+      if (av1 && !(await ok('av01.0.13M.08', 'prefer-hardware')) && (await ok('avc1.640033', 'prefer-hardware'))) av1 = false;
     } else {
       const MS = window.MediaSource || window.ManagedMediaSource;
       av1 = !!MS && MS.isTypeSupported('video/mp4; codecs="av01.0.13M.08"');
@@ -428,6 +436,8 @@
     if (mediaWs) { mediaWs.onclose = null; try { mediaWs.close(); } catch {} mediaWs = null; }
     if (pc) { try { pc.close(); } catch {} pc = null; }
     if (audioPc) { try { audioPc.close(); } catch {} audioPc = null; }
+    if (wcDecoder) { try { wcDecoder.close(); } catch {} wcDecoder = null; }
+    if (wcTrack) { wcTrack.stop(); wcTrack = null; }
     video.srcObject = null;
     video.removeAttribute('src');
     activeMode = 'none';
@@ -494,31 +504,12 @@
     };
     peer.addTransceiver('video', { direction: 'recvonly' });
 
-    // Sound comes on a peer connection of its own, so the browser never holds video back to
-    // line it up with audio, whose buffer runs deeper.
-    async function startAudio() {
-      const audioPeer = new RTCPeerConnection({ iceServers: [] });
-      audioPc = audioPeer;
-      audioPeer.ontrack = onTrack;
-      // Losing the sound leaves the video playing; the page says so, as it does when the server can't answer.
-      audioPeer.onconnectionstatechange = () => {
-        if (audioPc !== audioPeer || audioPeer.connectionState !== 'failed') return;
-        try { audioPeer.close(); } catch {}
-        audioPc = null;
-        toast('No sound: the audio connection failed', 4000);
-      };
-      audioPeer.addTransceiver('audio', { direction: 'recvonly' });
-      const offer = await audioPeer.createOffer();
-      await audioPeer.setLocalDescription(offer);
-      if (audioPc === audioPeer) ws.send(JSON.stringify({ type: 'webrtc/offer', track: 'audio', sdp: offer.sdp }));
-    }
-
     const ws = openMedia('webrtc', async (info) => {
       setStatus('warn', 'WebRTC connecting…');
       const offer = await peer.createOffer();
       await peer.setLocalDescription(offer);
       ws.send(JSON.stringify({ type: 'webrtc/offer', track: 'video', sdp: offer.sdp }));
-      if (info.audio) startAudio().catch(() => {});
+      if (info.audio) startAudio(ws, onTrack).catch(() => {});
       fallbackTimer = allowFallback ? setTimeout(() => {
         if (!connected && activeMode === 'webrtc') {
           toast('WebRTC unreachable from here; streaming over WebSocket instead');
@@ -526,14 +517,113 @@
         }
       }, 6000) : null;
     }, async (msg) => {
-      if (msg.type === 'webrtc/answer' && pc === peer) {
-        const target = msg.track === 'audio' ? audioPc : peer;
-        if (target) await target.setRemoteDescription({ type: 'answer', sdp: msg.sdp });
-      } else if (msg.type === 'audio-error') {
-        if (audioPc) { try { audioPc.close(); } catch {} audioPc = null; }
-        toast('No sound: ' + msg.value, 4000);
-      }
+      if (msg.type === 'webrtc/answer' && msg.track !== 'audio' && pc === peer) await peer.setRemoteDescription({ type: 'answer', sdp: msg.sdp });
+      else await audioMessage(msg);
     });
+  }
+
+  // Sound comes on a peer connection of its own, so the browser never holds video back to
+  // line it up with audio, whose buffer runs deeper.
+  async function startAudio(ws, onTrack) {
+    const audioPeer = new RTCPeerConnection({ iceServers: [] });
+    audioPc = audioPeer;
+    audioPeer.ontrack = onTrack;
+    // Losing the sound leaves the video playing; the page says so, as it does when the server can't answer.
+    audioPeer.onconnectionstatechange = () => {
+      if (audioPc !== audioPeer || audioPeer.connectionState !== 'failed') return;
+      try { audioPeer.close(); } catch {}
+      audioPc = null;
+      toast('No sound: the audio connection failed', 4000);
+    };
+    audioPeer.addTransceiver('audio', { direction: 'recvonly' });
+    const offer = await audioPeer.createOffer();
+    await audioPeer.setLocalDescription(offer);
+    if (audioPc === audioPeer) ws.send(JSON.stringify({ type: 'webrtc/offer', track: 'audio', sdp: offer.sdp }));
+  }
+
+  async function audioMessage(msg) {
+    if (msg.type === 'webrtc/answer' && msg.track === 'audio') {
+      if (audioPc) await audioPc.setRemoteDescription({ type: 'answer', sdp: msg.sdp });
+    } else if (msg.type === 'audio-error') {
+      if (audioPc) { try { audioPc.close(); } catch {} audioPc = null; }
+      toast('No sound: ' + msg.value, 4000);
+    }
+  }
+
+  // Video frames arrive whole over the media WebSocket, one message each, and go straight to a
+  // VideoDecoder with no jitter buffer; decoded frames feed a track the video element plays.
+  function startWebCodecs() {
+    cleanupMedia();
+    activeMode = 'webcodecs';
+    setStatus('warn', 'Starting the stream…');
+    if (!window.VideoDecoder || !window.MediaStreamTrackGenerator) { setStatus('err', 'This browser has no WebCodecs video track; pick WebRTC'); return; }
+    const track = new MediaStreamTrackGenerator({ kind: 'video' });
+    wcTrack = track;
+    const writer = track.writable.getWriter();
+    const stream = new MediaStream([track]);
+    video.srcObject = stream;
+    const onTrack = (ev) => { stream.addTrack(ev.track); video.play().catch(() => {}); };
+    let decoder = null, codec = '', waitingForKey = true, lastTs = 0;
+    let decoded = 0, decodeMs = 0, skipped = 0, hw = '';
+    const started = new Map();
+    const ws = openMedia('webcodecs', (info) => {
+      ws.send(JSON.stringify({ type: 'webcodecs' }));
+      if (info.audio) startAudio(ws, onTrack).catch(() => {});
+    }, async (msg) => {
+      if (msg.type !== 'webcodecs/config') { await audioMessage(msg); return; }
+      if (decoder) { try { decoder.close(); } catch {} }
+      const self = new VideoDecoder({
+        output(frame) {
+          const t0 = started.get(frame.timestamp);
+          started.delete(frame.timestamp);
+          if (t0 !== undefined) { decoded++; decodeMs += performance.now() - t0; }
+          if (wcTrack !== track) { frame.close(); return; }
+          writer.write(frame).catch(() => frame.close());
+        },
+        error(e) {
+          if (wcDecoder !== self) return;
+          setStatus('err', 'Decoder error: ' + e.message + '; retrying…');
+          retryTimer = setTimeout(connectMedia, 2000);
+        },
+      });
+      decoder = wcDecoder = self;
+      codec = msg.codec;
+      const config = { codec: msg.codec, codedWidth: msg.width, codedHeight: msg.height, optimizeForLatency: true, hardwareAcceleration: 'no-preference' };
+      if (msg.description) config.description = Uint8Array.from(atob(msg.description), (ch) => ch.charCodeAt(0));
+      const hwSupport = await VideoDecoder.isConfigSupported({ ...config, hardwareAcceleration: 'prefer-hardware' }).catch(() => null);
+      hw = hwSupport && hwSupport.supported ? 'GPU decode' : 'CPU decode';
+      self.configure(config);
+      waitingForKey = true;
+      setStatus('ok', 'WebCodecs live');
+      video.play().catch(() => {});
+    }, (data) => {
+      if (!decoder || decoder.state !== 'configured') return;
+      const bytes = new Uint8Array(data);
+      const key = (bytes[0] & 1) === 1;
+      // Frames still queued in the decoder are latency; skip to the next keyframe instead.
+      if (!key && (waitingForKey || decoder.decodeQueueSize > 2)) { waitingForKey = true; skipped++; return; }
+      waitingForKey = false;
+      const ts = Math.max(lastTs + 1, Math.round(performance.now() * 1000));
+      lastTs = ts;
+      started.set(ts, performance.now());
+      if (started.size > 64) started.delete(started.keys().next().value);
+      decoder.decode(new EncodedVideoChunk({ type: key ? 'key' : 'delta', timestamp: ts, data: bytes.subarray(1) }));
+    });
+    let lastDecoded = 0, lastTime = performance.now();
+    statsTimer = setInterval(() => {
+      const now = performance.now();
+      const fps = Math.round((decoded - lastDecoded) * 1000 / Math.max(1, now - lastTime));
+      const avg = decoded > lastDecoded ? decodeMs / (decoded - lastDecoded) : null;
+      lastDecoded = decoded; lastTime = now; decodeMs = 0;
+      const name = codec.startsWith('av01') ? 'AV1' : codec.startsWith('avc1') ? 'H.264' : '?';
+      statsEl.textContent = [
+        `${name} ${streamInfo ? streamInfo.encoder : ''}`.trim(), 'WebCodecs', hw,
+        `${video.videoWidth}×${video.videoHeight}`, `${fps}fps`,
+        ...(avg !== null ? [`decode ${avg.toFixed(1)}ms`] : []),
+        ...(skipped ? [`skipped ${skipped}`] : []),
+      ].join(' · ');
+      statsEl.title = streamInfo && streamInfo.note ? `Encoder fallback: ${streamInfo.note}` : '';
+    }, 1000);
   }
 
   const CODEC_NAMES = { 'video/av1': 'AV1', 'video/h264': 'H.264', 'video/vp8': 'VP8', 'video/vp9': 'VP9', 'video/h265': 'H.265' };
@@ -643,6 +733,7 @@
     if (stopped) return;
     const mode = transportSel.value;
     if (mode === 'mse') startMSE();
+    else if (mode === 'webcodecs') startWebCodecs();
     else startWebRTC(mode === 'auto');
   }
 

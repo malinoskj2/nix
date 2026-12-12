@@ -352,6 +352,34 @@ export function remuxArgs(rtspUrl: string, audio: boolean): string[] {
   ];
 }
 
+// The WebCodecs page's video: AV1 as IVF, written as each packet arrives; H.264 as the MSE remux's
+// fragments, which IVF can't carry.
+export function webcodecsArgs(rtspUrl: string, codec: Codec): string[] {
+  if (codec === "h264") return remuxArgs(rtspUrl, false);
+  return [
+    "-hide_banner",
+    "-loglevel",
+    "warning",
+    "-fflags",
+    "nobuffer",
+    "-flags",
+    "low_delay",
+    "-rtsp_transport",
+    "tcp",
+    "-i",
+    rtspUrl,
+    "-map",
+    "0:v",
+    "-c",
+    "copy",
+    "-flush_packets",
+    "1",
+    "-f",
+    "ivf",
+    "pipe:1",
+  ];
+}
+
 export function mseMime(encoder: Encoder, audio: boolean): string {
   const video = ENCODER_CODEC[encoder] === "av1" ? "av01.0.13M.08" : "avc1.640033";
   return `video/mp4; codecs="${audio ? `${video},opus` : video}"`;

@@ -26,11 +26,13 @@ import {
   raisedMode,
   remuxArgs,
   streamId,
+  webcodecsArgs,
   tokenMatches,
   UsageError,
   type DisplayOutput,
 } from "./config.ts";
 import { encode, parseEncodeInputs } from "./encode.ts";
+import { av1Key, FragmentSplitter, IvfSplitter, type VideoConfig, type VideoSample } from "./webcodecs.ts";
 import { parseInputLine } from "./input.ts";
 import { acquireLock, LockHeld } from "./lock.ts";
 import { publishStream, unpublishStream } from "./orca.ts";
@@ -348,6 +350,133 @@ process.on("SIGTERM", () => process.exit(0));`,
   });
 });
 
+// A fragmented MP4 as the remux writes it: an init segment, then one fragment per frame.
+const box = (type: string, ...parts: Buffer[]) => {
+  const body = Buffer.concat(parts);
+  const head = Buffer.alloc(8);
+  head.writeUInt32BE(8 + body.length);
+  head.write(type, 4, "latin1");
+  return Buffer.concat([head, body]);
+};
+const u32 = (...values: number[]) => {
+  const b = Buffer.alloc(4 * values.length);
+  values.forEach((v, i) => b.writeUInt32BE(v >>> 0, 4 * i));
+  return b;
+};
+function fmp4(codec: "avc1" | "av01", frames: Array<{ key: boolean; data: Buffer; via?: "first" | "default" }>): Buffer {
+  const fixed = Buffer.alloc(78);
+  fixed.writeUInt16BE(1, 6);
+  fixed.writeUInt16BE(1920, 24);
+  fixed.writeUInt16BE(1080, 26);
+  const config = codec === "avc1" ? box("avcC", Buffer.from([1, 0x64, 0x00, 0x1f, 0xff, 0xe0, 0x00])) : box("av1C", Buffer.from([0x81, 0x08, 0x0c, 0x00]));
+  const stsd = box("stsd", u32(0, 1), box(codec, fixed, config));
+  const moov = box("moov", box("mvhd", Buffer.alloc(100)), box("trak", box("mdia", box("minf", box("stbl", stsd)))), box("mvex", box("trex", u32(0, 1, 1, 0, 0, 0x10000))));
+  const fragments = frames.map((f, i) => {
+    const flags = f.key ? 0x2000000 : 0x1010000;
+    // Sync flags come per sample, as the first sample's, or as the fragment's default.
+    const traf =
+      f.via === "first"
+        ? box("traf", box("tfhd", u32(0x020000, 1)), box("trun", u32(0x205, 1, 0, flags, f.data.length)))
+        : f.via === "default"
+          ? box("traf", box("tfhd", u32(0x020020, 1, flags)), box("trun", u32(0x201, 1, 0, f.data.length)))
+          : box("traf", box("tfhd", u32(0x020000, 1)), box("trun", u32(0x601, 1, 0, f.data.length, flags)));
+    return Buffer.concat([box("moof", box("mfhd", u32(0, i + 1)), traf), box("mdat", f.data)]);
+  });
+  return Buffer.concat([box("ftyp", Buffer.from("isom")), moov, ...fragments]);
+}
+
+// AV1 temporal units: a sequence header and a key frame, or an inter frame alone.
+const AV1_KEY = Buffer.from([0x0a, 1, 0x00, 0x32, 2, 0x10, 0xaa]);
+const AV1_INTER = Buffer.from([0x32, 2, 0x30, 0xbb]);
+function ivf(frames: Buffer[]): Buffer {
+  const head = Buffer.alloc(32);
+  head.write("DKIF", 0, "latin1");
+  head.writeUInt16LE(32, 6);
+  head.write("AV01", 8, "latin1");
+  head.writeUInt16LE(1920, 12);
+  head.writeUInt16LE(1080, 14);
+  return Buffer.concat([
+    head,
+    ...frames.map((f, i) => {
+      const h = Buffer.alloc(12);
+      h.writeUInt32LE(f.length, 0);
+      h.writeUInt32LE(i, 4);
+      return Buffer.concat([h, f]);
+    }),
+  ]);
+}
+
+describe("IVF to WebCodecs", () => {
+  test("a temporal unit is a key frame only with a sequence header and a KEY_FRAME header", () => {
+    assert.equal(av1Key(AV1_KEY), true);
+    assert.equal(av1Key(AV1_INTER), false);
+    assert.equal(av1Key(Buffer.from([0x32, 2, 0x10, 0xaa])), false);
+    assert.equal(av1Key(Buffer.alloc(0)), false);
+  });
+
+  test("every frame comes out whole and flagged however the bytes arrive", () => {
+    for (const step of [1, 5, 4096]) {
+      const configs: VideoConfig[] = [];
+      const samples: VideoSample[] = [];
+      const splitter = new IvfSplitter("av01.0.13M.08", (c) => configs.push(c), (x) => samples.push(x));
+      const bytes = ivf([AV1_KEY, AV1_INTER, AV1_INTER, AV1_KEY]);
+      for (let i = 0; i < bytes.length; i += step) splitter.push(bytes.subarray(i, i + step));
+      assert.deepEqual(configs, [{ codec: "av01.0.13M.08", width: 1920, height: 1080 }]);
+      assert.deepEqual(samples.map((x) => x.key), [true, false, false, true]);
+      assert.deepEqual(samples[1].data, AV1_INTER);
+    }
+    assert.throws(() => new IvfSplitter("av01", () => {}, () => {}).push(Buffer.alloc(32)), /not an AV1 IVF stream/);
+  });
+
+  test("AV1 is copied to IVF and flushed per packet; H.264 uses the MSE remux without sound", () => {
+    const url = "rtsp://u1:p1@127.0.0.1:40000/game";
+    const av1 = webcodecsArgs(url, "av1");
+    assert.deepEqual(av1.slice(-9), ["-map", "0:v", "-c", "copy", "-flush_packets", "1", "-f", "ivf", "pipe:1"]);
+    assert.deepEqual(webcodecsArgs(url, "h264"), remuxArgs(url, false));
+  });
+});
+
+describe("fragmented MP4 to WebCodecs", () => {
+  const frames = [
+    { key: true, data: Buffer.from("key-frame") },
+    { key: false, data: Buffer.from("delta-1") },
+    { key: false, data: Buffer.from("delta-2"), via: "first" as const },
+    { key: true, data: Buffer.from("key-again"), via: "first" as const },
+    { key: false, data: Buffer.from("delta-3"), via: "default" as const },
+  ];
+  const split = (bytes: Buffer, step: number) => {
+    const configs: VideoConfig[] = [];
+    const samples: VideoSample[] = [];
+    const splitter = new FragmentSplitter((c) => configs.push(c), (x) => samples.push(x));
+    for (let i = 0; i < bytes.length; i += step) splitter.push(bytes.subarray(i, i + step));
+    return { configs, samples };
+  };
+
+  test("H.264: the codec and avcC come from the init segment, and every frame keeps its sync flag however the bytes arrive", () => {
+    for (const step of [1, 7, 4096]) {
+      const { configs, samples } = split(fmp4("avc1", frames), step);
+      assert.equal(configs.length, 1);
+      assert.equal(configs[0].codec, "avc1.64001f");
+      assert.deepEqual([configs[0].width, configs[0].height], [1920, 1080]);
+      assert.deepEqual([...configs[0].description!], [1, 0x64, 0x00, 0x1f, 0xff, 0xe0, 0x00]);
+      assert.deepEqual(samples.map((x) => [x.key, x.data.toString()]), frames.map((f) => [f.key, f.data.toString()]));
+    }
+  });
+
+  test("AV1: the codec string carries profile, level, tier and depth, with no description", () => {
+    const { configs, samples } = split(fmp4("av01", frames.slice(0, 2)), 4096);
+    assert.equal(configs[0].codec, "av01.0.08M.08");
+    assert.equal(configs[0].description, undefined);
+    assert.deepEqual(samples.map((x) => x.key), [true, false]);
+  });
+
+  test("a stream that isn't MP4 is refused", () => {
+    const splitter = new FragmentSplitter(() => {}, () => {});
+    assert.throws(() => splitter.push(Buffer.from([0, 0, 0, 2, 0x6d, 0x6f, 0x6f, 0x66])), /bad MP4 box size/);
+    assert.throws(() => new FragmentSplitter(() => {}, () => {}).push(box("moov", box("trak"))), /no AV1 or H.264 track/);
+  });
+});
+
 describe("processes", () => {
   test("refs survive only for the same process", async () => {
     const child = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"]);
@@ -578,6 +707,20 @@ process.on("SIGTERM", () => process.exit(0));
   // Stands in for \`game-stream encode\`: connects to the RTSP port named in its inputs, and exits
   // cleanly, as wf-recorder does when its output changes size, once the test writes the clean-exit file.
   const cleanExit = join(dir, "clean-exit");
+  // Stands in for the remux: writes a fragmented MP4 of three frames and waits to be stopped.
+  const remuxFile = join(dir, "remux.mp4");
+  writeFileSync(remuxFile, fmp4("avc1", [{ key: false, data: Buffer.from("orphan") }, { key: true, data: Buffer.from("key") }, { key: false, data: Buffer.from("delta") }]));
+  const ivfFile = join(dir, "remux.ivf");
+  writeFileSync(ivfFile, ivf([AV1_INTER, AV1_KEY, AV1_INTER]));
+  const fakeFfmpeg = write(
+    "ffmpeg.mjs",
+    `import { appendFileSync, readFileSync } from "node:fs";
+appendFileSync(${JSON.stringify(log("ffmpeg"))}, process.argv.slice(2).join(" ") + "\\n");
+process.stdout.write(readFileSync(process.argv.includes("ivf") ? ${JSON.stringify(ivfFile)} : ${JSON.stringify(remuxFile)}));
+setInterval(() => {}, 1000);
+process.on("SIGTERM", () => process.exit(0));
+`,
+  );
   const fakeEncode = write(
     "encode.mjs",
     `import { appendFileSync, existsSync, rmSync } from "node:fs";
@@ -665,6 +808,7 @@ setInterval(() => {
         }
         if (buf.length < off + len) return;
         if ((buf[0] & 0x0f) === 1) seen.push(JSON.parse(buf.subarray(off, off + len).toString()));
+        else if ((buf[0] & 0x0f) === 2) seen.push({ type: "binary", data: Buffer.from(buf.subarray(off, off + len)) });
         buf = buf.subarray(off + len);
       }
     };
@@ -714,7 +858,7 @@ setInterval(() => {
       nvencRetryMs: 1000,
       encoderHealthyMs: 300,
       nvenc: true,
-      tools: { mediamtx: fakeMediamtx, ffmpeg: "/nonexistent", bridge: fakeBridge, gpuEncode: fakeGpuEncode, encode: [node, fakeEncode] },
+      tools: { mediamtx: fakeMediamtx, ffmpeg: fakeFfmpeg, bridge: fakeBridge, gpuEncode: fakeGpuEncode, encode: [node, fakeEncode] },
     };
     const harness = join(dir, "harness.mjs");
     writeFileSync(
@@ -866,6 +1010,46 @@ process.exit(0);
     first.socket.destroy();
     second.socket.destroy();
     await waitFor(() => status().active === false);
+  });
+
+  test("a WebCodecs page gets the codec, then one binary message per frame from the first keyframe, and its sound over WebRTC", async () => {
+    const media = await upgrade(`/media?token=${token}`, origin());
+    const seen = messages(media.socket, media.rest);
+    send(media.socket, { type: "hello", codecs: ["h264"] });
+    await waitFor(() => seen.some((m) => m.type === "stream"));
+    send(media.socket, { type: "webcodecs" });
+    await waitFor(() => seen.filter((m) => m.type === "binary").length === 2);
+    const config = seen.find((m) => m.type === "webcodecs/config")!;
+    assert.equal(config.codec, "avc1.64001f");
+    assert.equal(Buffer.from(String(config.description), "base64").length, 7);
+    const binary = seen.filter((m) => m.type === "binary").map((m) => m.data as Buffer);
+    assert.deepEqual(binary.map((b) => [b[0], b.subarray(1).toString()]), [[1, "key"], [0, "delta"]]);
+    assert.ok(!lines("ffmpeg").at(-1)!.includes("/game-audio"));
+    // Video stays on the WebSocket; audio still gets its WHEP session.
+    const wheps = lines("whep").length;
+    send(media.socket, { type: "webrtc/offer", track: "video", sdp: "v=0 video" });
+    send(media.socket, { type: "webrtc/offer", track: "audio", sdp: "v=0 audio" });
+    await waitFor(() => seen.some((m) => m.type === "webrtc/answer"));
+    assert.deepEqual(lines("whep").slice(wheps), ["POST /game-audio/whep true"]);
+    assert.equal(seen.filter((m) => m.type === "webrtc/answer").length, 1);
+    media.socket.destroy();
+    await waitFor(() => status().active === false && status().children.length === 0);
+  });
+
+  test("an AV1 WebCodecs page gets IVF frames from the first keyframe", async () => {
+    const media = await upgrade(`/media?token=${token}`, origin());
+    const seen = messages(media.socket, media.rest);
+    send(media.socket, { type: "hello", codecs: ["av1", "h264"] });
+    await waitFor(() => seen.some((m) => m.type === "stream"));
+    send(media.socket, { type: "webcodecs" });
+    await waitFor(() => seen.filter((m) => m.type === "binary").length === 2);
+    assert.deepEqual(seen.find((m) => m.type === "webcodecs/config"), { type: "webcodecs/config", codec: "av01.0.13M.08", width: 1920, height: 1080, description: null });
+    const binary = seen.filter((m) => m.type === "binary").map((m) => m.data as Buffer);
+    assert.deepEqual(binary.map((b) => b[0]), [1, 0]);
+    assert.deepEqual(binary[0].subarray(1), AV1_KEY);
+    assert.match(lines("ffmpeg").at(-1)!, / -f ivf pipe:1$/);
+    media.socket.destroy();
+    await waitFor(() => status().active === false && status().children.length === 0);
   });
 
   test("with NVENC refused it falls back to x264 without a lease and says why", async () => {

@@ -20,6 +20,7 @@ import {
   raisedMode,
   remuxArgs,
   STREAM,
+  webcodecsArgs,
   STREAM_ID_PATH,
   streamId,
   tokenMatches,
@@ -29,6 +30,7 @@ import {
   type EncodeInputs,
   type Preferences,
 } from "./config.ts";
+import { FragmentSplitter, IvfSplitter, type VideoConfig, type VideoSample } from "./webcodecs.ts";
 import { parseInputLine, RESOLUTIONS } from "./input.ts";
 import { publishStream } from "./orca.ts";
 import { processRef, type ProcessRef } from "./processes.ts";
@@ -43,6 +45,10 @@ const NVENC_RETRY_MS = 5 * 60_000;
 const ENCODER_HEALTHY_MS = 10_000;
 const MEDIA_SERVER_START_MS = 10_000;
 const AUDIO_PUBLISH_WAIT_MS = 2000;
+// About half a second of frames at the stream's bitrate; past it a WebCodecs page skips to the next keyframe.
+const WEBCODECS_BACKLOG = 1024 * 1024;
+// Main profile, level 5.1, 8-bit: what NVENC sends up to 4K at 60, and what the page checks it decodes.
+const AV1_CODEC = "av01.0.13M.08";
 const REFUSAL = /^GPU lease refused|gpu-encode: (?:stopped|GPU unavailable)/;
 
 export interface Platform {
@@ -243,6 +249,8 @@ interface Viewer {
   remux: ChildProcess | null;
   // Whether this page's MSE stream carries sound, decided when it was told the stream's type.
   mseAudio: boolean;
+  // The remux feeds this page's VideoDecoder one frame per message, and sound comes over WebRTC.
+  webcodecs: boolean;
   closed: boolean;
   streamKey: string;
 }
@@ -846,6 +854,40 @@ export function serve(config: ServeConfig, platform: Platform): Promise<void> {
     writeStatus();
   }
 
+  // Each frame goes out as one binary message: a flags byte (1 for a keyframe), then the frame as the
+  // fragment carries it. A page that falls behind gets nothing more until the next keyframe.
+  function startWebCodecs(v: Viewer, current: Pipeline, run: EncoderRun) {
+    const url = `rtsp://${current.user}:${current.pass}@127.0.0.1:${current.rtspPort}/${STREAM}`;
+    const codec = ENCODER_CODEC[run.encoder];
+    const child = spawn(config.tools.ffmpeg, webcodecsArgs(url, codec), { stdio: ["ignore", "pipe", "pipe"] });
+    v.remux = child;
+    v.webcodecs = true;
+    prefixed(child.stderr, "webcodecs");
+    let waitingForKey = true;
+    const onConfig = (c: VideoConfig) =>
+      v.socket.send(JSON.stringify({ type: "webcodecs/config", codec: c.codec, width: c.width, height: c.height, description: c.description?.toString("base64") ?? null }));
+    const onSample = (sample: VideoSample) => {
+      if (v.socket.buffered > WEBCODECS_BACKLOG) waitingForKey = true;
+      if (waitingForKey && !sample.key) return;
+      waitingForKey = false;
+      v.socket.sendBinary(Buffer.concat([Buffer.from([sample.key ? 1 : 0]), sample.data]));
+    };
+    const splitter = codec === "av1" ? new IvfSplitter(AV1_CODEC, onConfig, onSample) : new FragmentSplitter(onConfig, onSample);
+    child.stdout?.on("data", (chunk: Buffer) => {
+      try {
+        splitter.push(chunk);
+      } catch (err) {
+        console.error(`[webcodecs] ${(err as Error).message}`);
+        child.kill("SIGTERM");
+      }
+    });
+    child.on("error", () => {});
+    child.on("close", () => {
+      if (v.remux === child && !v.closed) closeViewer(v, 1011, "remux ended");
+    });
+    writeStatus();
+  }
+
   async function onMediaMessage(v: Viewer, text: string) {
     let msg: { type?: unknown; codecs?: unknown; sdp?: unknown; track?: unknown };
     try {
@@ -883,7 +925,7 @@ export function serve(config: ServeConfig, platform: Platform): Promise<void> {
           ...(await pageState(current)),
         }),
       );
-    } else if (msg.type === "webrtc/offer" && typeof msg.sdp === "string" && !v.remux) {
+    } else if (msg.type === "webrtc/offer" && typeof msg.sdp === "string" && (!v.remux || (v.webcodecs && msg.track === "audio"))) {
       const audio = msg.track === "audio";
       if (audio ? v.whepAudio || current.audio === false : v.whep) return;
       const path = audio ? AUDIO_STREAM : STREAM;
@@ -903,6 +945,8 @@ export function serve(config: ServeConfig, platform: Platform): Promise<void> {
       }
     } else if (msg.type === "mse" && !v.whep && !v.whepAudio && !v.remux) {
       startRemux(v, current);
+    } else if (msg.type === "webcodecs" && !v.whep && !v.remux && encoder) {
+      startWebCodecs(v, current, encoder);
     }
   }
 
@@ -916,7 +960,7 @@ export function serve(config: ServeConfig, platform: Platform): Promise<void> {
       reject(socket, 400);
       return;
     }
-    const v: Viewer = { socket: null as unknown as TextSocket, codecs: null, whep: null, whepAudio: null, remux: null, mseAudio: false, closed: false, streamKey };
+    const v: Viewer = { socket: null as unknown as TextSocket, codecs: null, whep: null, whepAudio: null, remux: null, mseAudio: false, webcodecs: false, closed: false, streamKey };
     const sock = acceptTextSocket(
       req,
       socket,

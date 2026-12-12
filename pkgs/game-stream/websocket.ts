@@ -78,6 +78,8 @@ export interface TextSocket {
   sendBinary(data: Buffer): void;
   close(code?: number, reason?: string): void;
   readonly closed: boolean;
+  // Bytes written but not yet sent.
+  readonly buffered: number;
 }
 
 export function acceptTextSocket(
@@ -175,6 +177,9 @@ export function acceptTextSocket(
     close,
     get closed() {
       return closed;
+    },
+    get buffered() {
+      return socket.writableLength;
     },
   };
 }
