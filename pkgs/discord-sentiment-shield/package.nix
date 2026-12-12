@@ -24,7 +24,7 @@ buildNpmPackage {
     ];
   };
   nodejs = nodejs_24;
-  npmDepsHash = "sha256-r4v16SGG5pHFKinxPgKK97SfP49t/svwlyu51/0cEQ8=";
+  npmDepsHash = "sha256-fwU3wXGSeeRySNKLD8mr5D2Ev8DJ/m9HXLoI6RcqtEc=";
   nativeBuildInputs = [ zip ];
   doCheck = true;
   checkPhase = ''

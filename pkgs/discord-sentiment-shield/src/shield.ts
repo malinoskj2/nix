@@ -16,8 +16,6 @@ export const STATE_ATTR = "data-dss-state";
 export const BLUR_ATTR = "data-dss-blur";
 export const REPLY_ATTR = "data-dss-reply";
 export const NOTICE_CLASS = "dss-notice";
-export const REVEAL_CLASS = "dss-reveal";
-export const ANCHOR_ATTR = "data-dss-anchor";
 export const AUTHOR_CLASS = "dss-author";
 
 const CACHE_LIMIT = 5000;
@@ -32,9 +30,6 @@ export class Shield {
   private readonly verdicts = new Map<string, Verdict>();
   private readonly revealed = new Set<string>();
   private observer: MutationObserver | null = null;
-  private resizer: ResizeObserver | null = null;
-  private readonly unplaced = new Set<HTMLElement>();
-  private frame: number | null = null;
 
   constructor(doc: Document, scorer: Scorer, settings: Settings) {
     this.doc = doc;
@@ -47,25 +42,17 @@ export class Shield {
     if (view === null || this.observer !== null) return;
     this.observer = new view.MutationObserver((records) => this.onMutations(records));
     this.observer.observe(this.doc.body, { childList: true, subtree: true, characterData: true });
-    // A shielded row's media loads and the window resizes after the button is placed.
-    if (typeof view.ResizeObserver === "function") {
-      this.resizer = new view.ResizeObserver((entries) => {
-        for (const entry of entries) this.schedulePlace(entry.target as HTMLElement);
-      });
-    }
+    // Capturing on the document runs before Discord's React root sees the event.
     this.doc.addEventListener("click", this.onClick, true);
+    this.doc.addEventListener("keydown", this.onKeyDown, true);
     this.processAll();
   }
 
   stop(): void {
     this.observer?.disconnect();
     this.observer = null;
-    this.resizer?.disconnect();
-    this.resizer = null;
-    if (this.frame !== null) this.doc.defaultView?.cancelAnimationFrame(this.frame);
-    this.frame = null;
-    this.unplaced.clear();
     this.doc.removeEventListener("click", this.onClick, true);
+    this.doc.removeEventListener("keydown", this.onKeyDown, true);
   }
 
   setSettings(settings: Settings): void {
@@ -166,10 +153,18 @@ export class Shield {
     setAttr(row, STATE_ATTR, state ?? (this.revealed.has(parts.id) ? "revealed" : null));
 
     const blurred = verdict.action === "shield";
+    // The blurred block is the reveal control, as a Discord spoiler is: the text, or the media
+    // when there is no text. Any other blurred part stays hidden from assistive technology.
+    const control = blurred ? (parts.content ?? parts.accessories) : null;
     for (const el of [parts.content, parts.accessories]) {
       if (el === null) continue;
+      const isControl = el === control;
       setAttr(el, BLUR_ATTR, blurred ? "" : null);
-      setAttr(el, "aria-hidden", blurred || verdict.action === "block" ? "true" : null);
+      setAttr(el, "aria-hidden", (blurred && !isControl) || verdict.action === "block" ? "true" : null);
+      setAttr(el, "role", isControl ? "button" : null);
+      setAttr(el, "tabindex", isControl ? "0" : null);
+      setAttr(el, "aria-label", isControl ? revealLabel(verdict) : null);
+      setAttr(el, "title", isControl ? revealTitle(verdict) : null);
     }
     setAttr(parts.article, "aria-hidden", verdict.action === "block" ? "true" : null);
 
@@ -180,27 +175,6 @@ export class Shield {
       notice.textContent = "A message was blocked";
       return notice;
     });
-    const button = this.ensureChild(row, REVEAL_CLASS, blurred, () => {
-      const created = this.doc.createElement("button");
-      created.type = "button";
-      created.className = REVEAL_CLASS;
-      created.textContent = "Show message";
-      return created;
-    });
-    if (button === null) {
-      this.resizer?.unobserve(row);
-    } else {
-      setAttr(button, ANCHOR_ATTR, hasMedia(parts.accessories) ? "media" : "text");
-      this.resizer?.observe(row);
-      this.schedulePlace(row);
-    }
-    setAttr(
-      button,
-      "title",
-      verdict.action === "shield" && verdict.list === "block"
-        ? "This message is from a blocked user. Show it."
-        : "This message was shielded for its tone. Show it.",
-    );
   }
 
   private applyReply(parts: MessageParts): void {
@@ -219,106 +193,59 @@ export class Shield {
     if (reply.preview !== null) setAttr(reply.preview, "aria-hidden", mode === null ? null : "true");
   }
 
-  private ensureChild(
-    row: HTMLElement,
-    className: string,
-    wanted: boolean,
-    create: () => HTMLElement,
-  ): Element | null {
+  private ensureChild(row: HTMLElement, className: string, wanted: boolean, create: () => HTMLElement): void {
     const existing = [...row.children].find((child) => child.classList.contains(className));
-    if (!wanted) {
-      existing?.remove();
-      return null;
-    }
-    if (existing !== undefined) return existing;
-    const created = create();
-    row.append(created);
-    return created;
+    if (!wanted) existing?.remove();
+    else if (existing === undefined) row.append(create());
   }
 
-  private schedulePlace(row: HTMLElement): void {
-    this.unplaced.add(row);
-    const view = this.doc.defaultView;
-    if (this.frame !== null || view === null) return;
-    this.frame = view.requestAnimationFrame(() => {
-      this.frame = null;
-      this.placeAll();
-    });
-  }
-
-  // Every box is measured before any button moves, so placing many rows lays out once.
-  placeAll(): void {
-    const moves: [Element, Placement][] = [];
-    for (const row of this.unplaced) {
-      const parts = row.isConnected ? messageParts(row) : null;
-      const button = [...row.children].find((child) => child.classList.contains(REVEAL_CLASS));
-      if (parts === null || button === undefined) {
-        this.resizer?.unobserve(row);
-        continue;
-      }
-      const placement = placeReveal(parts);
-      if (placement !== null) moves.push([button, placement]);
-    }
-    this.unplaced.clear();
-    for (const [button, { left, top }] of moves) {
-      const style = (button as HTMLElement).style;
-      if (style.left !== `${left}px`) style.left = `${left}px`;
-      if (style.top !== `${top}px`) style.top = `${top}px`;
-    }
-  }
-
+  // Only the click that reveals is taken from Discord, so it can't also open the image viewer,
+  // follow a link or jump to a reply. Once revealed, the content behaves as Discord's own.
   private readonly onClick = (event: MouseEvent): void => {
-    const target = event.target as Element | null;
-    const row = target?.closest?.(`li[${STATE_ATTR}="shielded"]`);
-    if (!row) return;
-    if (!target?.closest(`.${REVEAL_CLASS}, [${BLUR_ATTR}]`)) return;
+    const row = this.shieldedRowOf(event.target);
+    if (row === null) return;
     event.preventDefault();
     event.stopPropagation();
-    const id = messageParts(row as HTMLElement)?.id;
-    if (id !== undefined) this.reveal(id);
+    this.revealRow(row);
   };
-}
 
-const MEDIA = "img, video, canvas, article";
-const MIN_MEDIA_SIZE = 48;
+  private readonly onKeyDown = (event: KeyboardEvent): void => {
+    if (event.key !== "Enter" && event.key !== " ") return;
+    if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+    const row = this.shieldedRowOf(event.target);
+    if (row === null) return;
+    event.preventDefault();
+    event.stopPropagation();
+    this.revealRow(row);
+    // The control stops being focusable once revealed; keep focus on the message.
+    const focusable = row.querySelector<HTMLElement>('[role="article"][tabindex]') ?? row;
+    focusable.focus({ preventScroll: true });
+  };
 
-function mediaElements(accessories: Element | null): Element[] {
-  if (accessories === null) return [];
-  return [...accessories.querySelectorAll(MEDIA)].filter(
-    (el) => !el.matches(".emoji") && el.closest('[id^="message-reactions-"]') === null,
-  );
-}
-
-export function hasMedia(accessories: Element | null): boolean {
-  return mediaElements(accessories).length > 0;
-}
-
-export interface Placement {
-  left: number;
-  top: number;
-}
-
-// Where the reveal button goes, relative to its row: the centre of the message's media, as
-// Discord places a spoiler's warning, or else the start of the text's first line.
-export function placeReveal(parts: MessageParts): Placement | null {
-  const origin = parts.row.getBoundingClientRect();
-  const boxes = mediaElements(parts.accessories)
-    .map((el) => el.getBoundingClientRect())
-    .filter((r) => r.width >= MIN_MEDIA_SIZE && r.height >= MIN_MEDIA_SIZE);
-  if (boxes.length > 0) {
-    const left = Math.min(...boxes.map((r) => r.left));
-    const right = Math.max(...boxes.map((r) => r.right));
-    const top = Math.min(...boxes.map((r) => r.top));
-    const bottom = Math.max(...boxes.map((r) => r.bottom));
-    return { left: (left + right) / 2 - origin.left, top: (top + bottom) / 2 - origin.top };
+  private shieldedRowOf(target: EventTarget | null): HTMLElement | null {
+    const el = target as Element | null;
+    if (typeof el?.closest !== "function") return null;
+    const row = el.closest<HTMLElement>(`li[${STATE_ATTR}="shielded"]`);
+    if (row === null || el.closest(`[${BLUR_ATTR}]`) === null) return null;
+    return row;
   }
-  const text = parts.content ?? parts.accessories;
-  if (text === null) return null;
-  const box = text.getBoundingClientRect();
-  const view = text.ownerDocument.defaultView;
-  const lineHeight = Number.parseFloat(view?.getComputedStyle(text).lineHeight ?? "");
-  const line = Number.isFinite(lineHeight) && lineHeight > 0 ? Math.min(lineHeight, box.height) : box.height;
-  return { left: box.left - origin.left, top: box.top + line / 2 - origin.top };
+
+  private revealRow(row: HTMLElement): void {
+    const id = messageParts(row)?.id;
+    if (id !== undefined) this.reveal(id);
+  }
+}
+
+function revealLabel(verdict: Verdict): string {
+  return verdict.action === "shield" && verdict.list === "block"
+    ? "Hidden message from a blocked user. Press Enter or click to show it."
+    : "Message hidden for its tone. Press Enter or click to show it.";
+}
+
+function revealTitle(verdict: Verdict): string {
+  return verdict.action === "shield" && verdict.list === "block"
+    ? "This message is from a blocked user. Click to show it."
+    : "This message was shielded for its tone. Click to show it.";
 }
 
 function setAttr(el: Element | null, name: string, value: string | null): void {

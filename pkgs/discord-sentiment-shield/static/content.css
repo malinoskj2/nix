@@ -24,65 +24,33 @@ li[data-dss-state="shielded"] {
   position: relative;
 }
 
+/* Like a Discord spoiler, the blurred content itself is what you click to reveal. */
 [data-dss-blur] {
   filter: blur(7px);
+  border-radius: 4px;
   user-select: none !important;
   cursor: pointer;
+  transition: background-color 0.1s ease;
 }
 
 [data-dss-blur] * {
   pointer-events: none;
 }
 
-/* Discord's spoiler warning (spoilerWarning on obscureWarning), centred on blurred media the way
-   Discord centres it on a spoilered attachment. Text messages get a line-high version at the
-   start of the text. The script sets left and top from the anchor's box. */
-.dss-reveal {
-  position: absolute;
-  left: 72px;
-  top: 0;
-  z-index: 1;
-  margin: 0;
-  padding: 8px 12px;
-  border: 0;
-  border-radius: 20px;
-  background-color: var(--opacity-black-60, rgb(0 0 0 / 0.6));
-  color: var(--primary-200, #c4c9ce);
-  font-family: var(--font-primary, "gg sans", "Noto Sans", sans-serif);
-  font-size: 15px;
-  font-weight: var(--font-weight-semibold, 600);
-  line-height: 20px;
-  letter-spacing: 0.5px;
-  text-transform: uppercase;
-  white-space: nowrap;
-  cursor: pointer;
-  transform: translate(-50%, -50%);
-  user-select: none;
+/* Discord darkens a hidden spoiler while the pointer is anywhere on it. */
+li[data-dss-state="shielded"]:has([data-dss-blur]:hover) [data-dss-blur] {
+  background-color: var(--background-modifier-active, rgb(78 80 88 / 0.48));
 }
 
-.dss-reveal[data-dss-anchor="text"] {
-  padding: 2px 8px;
-  font-size: 12px;
-  line-height: 16px;
-  transform: translateY(-50%);
+/* The blur would soften a ring drawn on the content itself, so the row carries it. */
+[data-dss-blur]:focus {
+  outline: none;
 }
 
-/* Discord lights the warning while the pointer is anywhere on the hidden content. */
-li[data-dss-state="shielded"]:has([data-dss-blur]:hover) > .dss-reveal,
-.dss-reveal:hover,
-.dss-reveal:focus-visible {
-  background-color: var(--opacity-black-88, rgb(0 0 0 / 0.88));
-  color: var(--white, #fff);
-}
-
-/* Over light text rather than media, primary-200 on the pill falls below 4.5:1. */
-.theme-light .dss-reveal[data-dss-anchor="text"] {
-  color: var(--white, #fff);
-}
-
-.dss-reveal:focus-visible {
+li[data-dss-state="shielded"]:has([data-dss-blur]:focus-visible) {
   outline: 2px solid var(--focus-primary, #00b0f4);
-  outline-offset: 2px;
+  outline-offset: -2px;
+  border-radius: 4px;
 }
 
 [data-dss-reply="shield"] [id^="message-content-"] {

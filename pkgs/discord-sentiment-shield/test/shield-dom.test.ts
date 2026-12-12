@@ -3,18 +3,7 @@ import { readFileSync } from "node:fs";
 import { afterEach, beforeEach, test } from "node:test";
 import { Window } from "happy-dom";
 import { DEFAULT_SETTINGS, type Settings } from "../src/settings.ts";
-import { messageParts } from "../src/discord-dom.ts";
-import {
-  ANCHOR_ATTR,
-  AUTHOR_CLASS,
-  BLUR_ATTR,
-  NOTICE_CLASS,
-  placeReveal,
-  REPLY_ATTR,
-  REVEAL_CLASS,
-  STATE_ATTR,
-  Shield,
-} from "../src/shield.ts";
+import { AUTHOR_CLASS, BLUR_ATTR, NOTICE_CLASS, REPLY_ATTR, STATE_ATTR, Shield } from "../src/shield.ts";
 import { chat } from "./lexicons.ts";
 
 const fixture = readFileSync(new URL("fixtures/discord-channel.html", import.meta.url), "utf8");
@@ -62,8 +51,20 @@ async function settle(): Promise<void> {
   await new Promise((resolve) => window.setTimeout(resolve, 0));
 }
 
-async function frame(): Promise<void> {
-  await new Promise((resolve) => window.requestAnimationFrame(() => resolve(undefined)));
+function accessories(n: number): HTMLElement {
+  return document.getElementById(`message-accessories-${mid(n)}`) as unknown as HTMLElement;
+}
+
+function click(el: Element): MouseEvent {
+  const event = new window.MouseEvent("click", { bubbles: true, cancelable: true }) as unknown as MouseEvent;
+  el.dispatchEvent(event);
+  return event;
+}
+
+function press(el: Element, key: string): KeyboardEvent {
+  const event = new window.KeyboardEvent("keydown", { key, bubbles: true, cancelable: true }) as unknown as KeyboardEvent;
+  el.dispatchEvent(event);
+  return event;
 }
 
 function followUp(n: number, text: string): string {
@@ -97,14 +98,36 @@ test("shielded messages blur text and embeds but keep the author visible", () =>
   const nine = row(9);
   assert.equal(state(9), "shielded");
   assert.ok(content(9).hasAttribute(BLUR_ATTR));
-  assert.equal(content(9).getAttribute("aria-hidden"), "true");
-  const accessories = document.getElementById(`message-accessories-${mid(9)}`)!;
-  assert.ok(accessories.hasAttribute(BLUR_ATTR));
+  assert.ok(accessories(9).hasAttribute(BLUR_ATTR));
   assert.equal(nine.querySelector(`#message-username-${mid(9)}`)?.textContent, "Maple");
   assert.equal(nine.querySelector('[role="article"]')?.hasAttribute("aria-hidden"), false);
-  const button = nine.querySelector(`.${REVEAL_CLASS}`) as HTMLButtonElement | null;
-  assert.ok(button);
-  assert.equal(button.tagName, "BUTTON");
+  assert.equal(nine.querySelector("button"), null, "there is no reveal button");
+});
+
+test("the blurred text is the reveal control, and the rest is hidden from assistive technology", () => {
+  const text = content(9);
+  assert.equal(text.getAttribute("role"), "button");
+  assert.equal(text.getAttribute("tabindex"), "0");
+  assert.equal(text.getAttribute("aria-label"), "Message hidden for its tone. Press Enter or click to show it.");
+  assert.equal(text.hasAttribute("aria-hidden"), false);
+  assert.equal(accessories(9).getAttribute("aria-hidden"), "true");
+  assert.equal(accessories(9).hasAttribute("role"), false);
+  assert.equal(accessories(9).hasAttribute("tabindex"), false);
+});
+
+test("a media-only message makes its blurred media the control", async () => {
+  content(2).remove();
+  accessories(2).innerHTML = '<div><img src="https://media.discordapp.net/attachments/1/2/photo.png" alt="photo.png"></div>';
+  shield.setSettings({ ...SETTINGS, block: [MAPLE], blockStyle: "blur" });
+  assert.equal(state(2), "shielded");
+  assert.equal(accessories(2).getAttribute("role"), "button");
+  assert.equal(accessories(2).getAttribute("tabindex"), "0");
+  assert.equal(
+    accessories(2).getAttribute("aria-label"),
+    "Hidden message from a blocked user. Press Enter or click to show it.",
+  );
+  click(accessories(2).querySelector("img")!);
+  assert.equal(state(2), "revealed");
 });
 
 test("hidden and blocked messages show only a neutral notice", () => {
@@ -123,8 +146,7 @@ test("Block's blur style blurs in place, can be revealed, and switches live", ()
   assert.equal(row(7).querySelector(`.${NOTICE_CLASS}`), null);
   assert.ok(content(7).hasAttribute(BLUR_ATTR));
   assert.equal(row(7).querySelector(`#message-username-${mid(7)}`)?.textContent, "Quill");
-  const button = row(7).querySelector(`.${REVEAL_CLASS}`) as HTMLElement;
-  button.dispatchEvent(new window.MouseEvent("click", { bubbles: true, cancelable: true }) as unknown as Event);
+  click(content(7));
   assert.equal(state(7), "revealed");
 
   shield.setSettings({ ...SETTINGS, blockStyle: "notice" });
@@ -156,12 +178,12 @@ test("replies to a hidden message hide the quoted preview", () => {
 });
 
 test("revealing a shielded message unblurs it and it stays revealed", async () => {
-  const button = row(2).querySelector(`.${REVEAL_CLASS}`) as HTMLElement;
-  button.dispatchEvent(new window.MouseEvent("click", { bubbles: true, cancelable: true }) as unknown as Event);
+  click(content(2));
   assert.equal(state(2), "revealed");
   assert.equal(content(2).hasAttribute(BLUR_ATTR), false);
-  assert.equal(content(2).hasAttribute("aria-hidden"), false);
-  assert.equal(row(2).querySelector(`.${REVEAL_CLASS}`), null);
+  for (const attr of ["aria-hidden", "role", "tabindex", "aria-label", "title"]) {
+    assert.equal(content(2).hasAttribute(attr), false, `${attr} goes with the blur`);
+  }
 
   content(2).textContent = "honestly you're all braindead clowns, edited";
   await settle();
@@ -169,9 +191,40 @@ test("revealing a shielded message unblurs it and it stays revealed", async () =
   assert.equal(state(2), "revealed");
 });
 
-test("clicking the blurred text reveals it", () => {
-  content(8).dispatchEvent(new window.MouseEvent("click", { bubbles: true, cancelable: true }) as unknown as Event);
+test("the reveal click doesn't reach Discord, but later clicks do", () => {
+  let reached = 0;
+  row(9).querySelector('[role="article"]')!.addEventListener("click", () => reached++);
+  const reveal = click(accessories(9).querySelector("article")!);
+  assert.equal(state(9), "revealed");
+  assert.equal(reveal.defaultPrevented, true);
+  assert.equal(reached, 0, "the reveal click stops at the shield");
+  const later = click(accessories(9).querySelector("article")!);
+  assert.equal(later.defaultPrevented, false);
+  assert.equal(reached, 1);
+});
+
+test("clicks outside the blurred content are left to Discord", () => {
+  const event = click(row(9).querySelector(`#message-username-${mid(9)}`)!);
+  assert.equal(event.defaultPrevented, false);
+  assert.equal(state(9), "shielded");
+});
+
+test("Enter and Space on the focused control reveal it and keep focus on the message", () => {
+  const article = row(8).querySelector<HTMLElement>('[role="article"]')!;
+  content(8).focus();
+  const enter = press(content(8), "Enter");
+  assert.equal(enter.defaultPrevented, true);
   assert.equal(state(8), "revealed");
+  assert.equal(document.activeElement, article);
+
+  const space = press(content(9), " ");
+  assert.equal(space.defaultPrevented, true);
+  assert.equal(state(9), "revealed");
+
+  const other = press(content(2), "a");
+  assert.equal(other.defaultPrevented, false);
+  assert.equal(state(2), "shielded");
+  assert.equal(press(content(2), "Enter").defaultPrevented, true);
 });
 
 test("live messages are processed as they arrive, including follow-ups", async () => {
@@ -198,7 +251,7 @@ test("edits are rescored", async () => {
   content(3).textContent = "never mind, see you tonight";
   await settle();
   assert.equal(state(3), null);
-  assert.equal(row(3).querySelector(`.${REVEAL_CLASS}`), null);
+  assert.equal(content(3).hasAttribute("tabindex"), false);
 });
 
 test("settings apply live", () => {
@@ -222,7 +275,7 @@ test("a channel switch processes the new list", async () => {
   for (const el of next.querySelectorAll(`[${STATE_ATTR}], [${BLUR_ATTR}], [${REPLY_ATTR}], [aria-hidden]`)) {
     for (const attr of [STATE_ATTR, BLUR_ATTR, REPLY_ATTR]) el.removeAttribute(attr);
   }
-  for (const el of next.querySelectorAll(`.${NOTICE_CLASS}, .${REVEAL_CLASS}`)) el.remove();
+  for (const el of next.querySelectorAll(`.${NOTICE_CLASS}`)) el.remove();
   assert.equal(next.querySelector(`[${STATE_ATTR}]`), null);
   list.replaceWith(next);
   await settle();
@@ -231,7 +284,6 @@ test("a channel switch processes the new list", async () => {
 });
 
 test("processing is idempotent and doesn't feed back into the observer", async () => {
-  await frame();
   const before = document.body.innerHTML;
   shield.processAll();
   await settle();
@@ -291,63 +343,4 @@ test("a follow-up under a Block-listed author's notice is labelled too, idempote
   const before = document.body.innerHTML;
   shield.processAll();
   assert.equal(document.body.innerHTML, before, "relabelling is idempotent");
-});
-
-function stubBox(el: Element, left: number, top: number, width: number, height: number): void {
-  (el as unknown as { getBoundingClientRect: () => DOMRect }).getBoundingClientRect = () =>
-    ({ left, top, width, height, right: left + width, bottom: top + height, x: left, y: top }) as DOMRect;
-}
-
-function reveal(n: number): HTMLElement {
-  return row(n).querySelector(`.${REVEAL_CLASS}`) as HTMLElement;
-}
-
-test("the reveal anchors to media when there is any, otherwise to the text", () => {
-  assert.equal(reveal(9).getAttribute(ANCHOR_ATTR), "media", "an embed counts as media");
-  assert.equal(reveal(2).getAttribute(ANCHOR_ATTR), "text");
-  assert.equal(reveal(8).getAttribute(ANCHOR_ATTR), "text");
-});
-
-test("reaction and emoji images don't count as media", async () => {
-  const accessories = document.getElementById(`message-accessories-${mid(2)}`)!;
-  accessories.insertAdjacentHTML(
-    "beforeend",
-    `<div id="message-reactions-${mid(2)}"><div role="button"><img alt="😂" src="https://discord.com/assets/x.svg"></div></div><img class="emoji" alt="🔥" src="https://discord.com/assets/y.svg">`,
-  );
-  await settle();
-  assert.equal(reveal(2).getAttribute(ANCHOR_ATTR), "text");
-  accessories.insertAdjacentHTML("beforeend", `<div><img alt="photo.png" src="https://media.discordapp.net/attachments/1/2/photo.png"></div>`);
-  await settle();
-  assert.equal(reveal(2).getAttribute(ANCHOR_ATTR), "media");
-});
-
-test("media reveals sit at the centre of the media's box, across every attachment", () => {
-  const parts = messageParts(row(2))!;
-  parts.accessories!.innerHTML = '<div><img src="a.png"></div><div><video src="b.mp4"></video></div>';
-  const [image, video] = [...parts.accessories!.querySelectorAll("img, video")];
-  stubBox(parts.row, 0, 1000, 800, 400);
-  stubBox(image!, 72, 1030, 300, 200);
-  stubBox(video!, 72, 1234, 400, 150);
-  assert.deepEqual(placeReveal(parts), { left: 72 + 200, top: 30 + (384 - 30) / 2 });
-});
-
-test("media too small to have loaded falls back to the text's first line", () => {
-  const parts = messageParts(row(2))!;
-  parts.accessories!.innerHTML = '<div><img src="a.png"></div>';
-  stubBox(parts.row, 0, 1000, 800, 120);
-  stubBox(parts.accessories!.querySelector("img")!, 72, 1060, 0, 0);
-  stubBox(parts.content!, 72, 1020, 680, 66);
-  parts.content!.style.lineHeight = "22px";
-  assert.deepEqual(placeReveal(parts), { left: 72, top: 20 + 11 });
-});
-
-test("the reveal is placed on the next frame and follows its row's size", async () => {
-  const parts = messageParts(row(2))!;
-  stubBox(parts.row, 0, 500, 800, 30);
-  stubBox(parts.content!, 72, 504, 680, 22);
-  parts.content!.style.lineHeight = "22px";
-  shield.processAll();
-  await frame();
-  assert.equal(reveal(2).style.left, "72px");
-  assert.equal(reveal(2).style.top, "15px");
 });
