@@ -394,6 +394,8 @@ let
     )
   );
 
+  codexModelConfig = import ./codex-model-config.nix { inherit lib; };
+
   codex' = writeShellApplication {
     name = "codex";
     # The container provides isolation. Set this before app-server startup checks, too.
@@ -409,6 +411,8 @@ let
         -c 'sandbox_mode="danger-full-access"' -c 'approval_policy="never"' \
         ${lib.escapeShellArgs codexMcpOverrides} "$@"
     ''
+    + codexModelConfig.shellFunction
+    + builtins.readFile ./codex-model.sh
     + builtins.readFile ./codex.sh;
   };
 
@@ -1272,6 +1276,7 @@ symlinkJoin {
         }
         ''
           cp ${./codex.sh} codex.sh
+          cp ${./codex-model.sh} codex-model.sh
           cp ${./test-codex.py} test-codex.py
           python3 -B test-codex.py -v
           touch $out

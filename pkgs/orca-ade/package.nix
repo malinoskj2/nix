@@ -39,6 +39,8 @@
   agentResumeWrapper ? null,
   # Additional local account homes whose transcripts may be discovered and resumed.
   codexAccountHomes ? [ ],
+  # Codex thread config for Chat threads opened on a model, keyed by model ID.
+  codexModelSettings ? { },
   # Native chats in these exact bots' registered homes run these host commands,
   # keyed by bot ID then agent. Project worktrees and terminal agents keep their normal launch policy.
   hostBotCommands ? { },
@@ -228,6 +230,7 @@ stdenv.mkDerivation (finalAttrs: {
     ./sandbox-display.patch
     ./antigravity-sandbox-chat.patch
     ./codex-model-list.patch
+    ./codex-model-settings.patch
   ];
 
   postPatch = ''
@@ -246,6 +249,9 @@ stdenv.mkDerivation (finalAttrs: {
     EOF
     cat > src/shared/nix-codex-account-homes.ts <<'EOF'
     export const nixCodexAccountHomes: readonly string[] = ${builtins.toJSON codexAccountHomes}
+    EOF
+    cat > src/shared/nix-codex-model-settings.ts <<'EOF'
+    export const nixCodexModelSettings: Readonly<Record<string, Readonly<Record<string, unknown>>>> = ${builtins.toJSON codexModelSettings}
     EOF
     # `orca open` starts a cold GUI through the same launcher as the desktop entry.
     cat > src/cli/runtime/nix-gui-launcher.ts <<'EOF'
@@ -501,6 +507,7 @@ stdenv.mkDerivation (finalAttrs: {
       src/main/runtime/orchestration/mailbox/questions/question-terminal-facts.test.ts \
       src/renderer/src/components/native-chat/nix-bot-request-card-reread.test.tsx \
       src/shared/agent-session/options/catalog-providers/nix-codex-model-catalog.test.ts \
+      src/main/codex/structured/threads/nix-codex-model-settings.test.ts \
       src/shared/native-chat/input/session-options/native-chat-session-option-values-without-model.test.ts \
       ${lib.optionalString (
         hostBotCommands != { }

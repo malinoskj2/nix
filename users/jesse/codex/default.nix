@@ -81,6 +81,19 @@ let
     };
     plugins."pstack@pstack-claude".enabled = true;
   };
+  codexModelConfig = import ../../../pkgs/agent-sandbox/codex-model-config.nix { inherit lib; };
+  codex = pkgs.unstable.codex;
+  codexWrapper = pkgs.writeShellApplication {
+    name = "codex";
+    text = ''
+      CODEX=${lib.getExe codex}
+    ''
+    + codexModelConfig.shellFunction
+    + builtins.readFile ../../../pkgs/agent-sandbox/codex-model.sh
+    + ''
+      exec "$CODEX" "$@"
+    '';
+  };
   settings = tomlFormat.generate "codex-settings.toml" config.programs.codex.settings;
   # The container provides isolation; Codex should not add another sandbox inside it.
   sandboxSettings = tomlFormat.generate "codex-sandbox-settings.toml" (
@@ -102,7 +115,14 @@ in
 {
   programs.codex = {
     enable = true;
-    package = pkgs.unstable.codex;
+    package = pkgs.symlinkJoin {
+      name = "codex-${codex.version}";
+      inherit (codex) version meta;
+      paths = [
+        codexWrapper
+        codex
+      ];
+    };
     skills = shared.skillSet;
     settings =
       modelSettings

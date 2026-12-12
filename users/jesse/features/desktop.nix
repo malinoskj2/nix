@@ -88,6 +88,8 @@ let
     # Generic keeps workspace, branch and machine names out of the activity.
     discordPresenceSettings.detailLevel = "generic";
     inherit (config.orca) agentResumeWrapper codexAccountHomes usageInsightsSettings;
+    codexModelSettings =
+      (import ../../../pkgs/agent-sandbox/codex-model-config.nix { inherit lib; }).settings;
   };
   orcaSetup = pkgs.writeText "orca-declarative-setup.json" (
     builtins.toJSON {
