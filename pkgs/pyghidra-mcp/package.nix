@@ -57,9 +57,16 @@ python3Packages.buildPythonApplication rec {
     ++ mcp.optional-dependencies.cli;
 
   makeWrapperArgs = [
-    "--set-default GHIDRA_INSTALL_DIR ${ghidra}/lib/ghidra"
-    "--set-default JAVA_HOME ${openjdk25}"
-    "--prefix PATH : ${lib.makeBinPath [ openjdk25 ]}"
+    "--set-default"
+    "GHIDRA_INSTALL_DIR"
+    "${ghidra}/lib/ghidra"
+    "--set-default"
+    "JAVA_HOME"
+    "${openjdk25}"
+    "--prefix"
+    "PATH"
+    ":"
+    (lib.makeBinPath [ openjdk25 ])
   ];
 
   # patchShebangs takes the launcher's bash from here.
