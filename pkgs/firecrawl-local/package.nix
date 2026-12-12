@@ -1,10 +1,13 @@
 {
+  aws-lc,
   cacert,
   chromium,
   fetchCrate,
   lib,
   makeBinaryWrapper,
+  pkg-config,
   rustPlatform,
+  zstd,
 }:
 rustPlatform.buildRustPackage (finalAttrs: {
   pname = "firecrawl-local";
@@ -17,7 +20,15 @@ rustPlatform.buildRustPackage (finalAttrs: {
 
   cargoHash = "sha256-aX5ratj+E3t2lG0iHTzjjlGl/FgA+4vFuHWabLPYXdI=";
 
-  nativeBuildInputs = [ makeBinaryWrapper ];
+  nativeBuildInputs = [
+    makeBinaryWrapper
+    pkg-config
+  ];
+
+  buildInputs = [
+    aws-lc
+    zstd
+  ];
 
   # reqwest's rustls verifier refuses to build a client without system CA certificates.
   nativeCheckInputs = [ cacert ];
