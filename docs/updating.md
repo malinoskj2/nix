@@ -526,6 +526,15 @@ Treat a bump as a hardware change and test it on the device.
   project's sandbox, each with its own slot, both reopen with their history, and a Tohru
   chat runs on the host.
   Rebase
+  [`codex-model-list.patch`](../pkgs/orca-ade/codex-model-list.patch) last: upstream's
+  Codex catalog has no `listModels`, so a terminal-backed native Codex chat never asks the
+  host for models and its picker shows only the release's seed. The patch gives it one, which
+  turns on the same app-server `model/list` discovery the commit-message picker uses, run
+  through the chat's own command (the sandbox's `codex` and account on `home`), makes that
+  listing decide which models appear, and gives each listed model the reasoning efforts
+  it advertises. Refresh the seed's models from `codex debug models` when Codex moves; if
+  upstream adds a Codex listing of its own, drop the patch.
+  Rebase
   [`agent-resume-wrapper.patch`](../pkgs/orca-ade/agent-resume-wrapper.patch),
   which runs the Claude, Codex, Muse and Antigravity resumes Orca starts when
   it reopens through `agentResumeWrapper` as `<wrapper> <agent> <args>`, for

@@ -227,6 +227,7 @@ stdenv.mkDerivation (finalAttrs: {
     ./bot-question-nudge.patch
     ./sandbox-display.patch
     ./antigravity-sandbox-chat.patch
+    ./codex-model-list.patch
   ];
 
   postPatch = ''
@@ -498,6 +499,8 @@ stdenv.mkDerivation (finalAttrs: {
       src/main/runtime/orchestration/mailbox/questions/nix-question-nudge.test.ts \
       src/main/runtime/orchestration/mailbox/questions/question-terminal-facts.test.ts \
       src/renderer/src/components/native-chat/nix-bot-request-card-reread.test.tsx \
+      src/shared/agent-session/options/catalog-providers/nix-codex-model-catalog.test.ts \
+      src/shared/native-chat/input/session-options/native-chat-session-option-values-without-model.test.ts \
       ${lib.optionalString (
         hostBotCommands != { }
       ) "src/main/runtime/agent-session/launch/nix-generated-host-bot-launch.test.ts"}
