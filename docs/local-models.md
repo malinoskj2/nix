@@ -420,7 +420,9 @@ Each reference gets one status:
 For an alias with usage notes, preflight also prints the path of its
 `USAGE.md` and each runner checkout, marked when the host hasn't synced it yet;
 `--json` gives them as each alias's `usage` and `runnerSources`. Read the notes
-before the job. A runner checkout that isn't synced doesn't change the status.
+before the job. A checkout counts as synced when its directory exists, since
+sync publishes it only once complete. A runner checkout that isn't synced
+doesn't change the status.
 
 When the readiness report predates the deployed catalog, an alias counts as
 ready only if the report recorded every one of its files where the catalog now
@@ -467,7 +469,10 @@ Sync fetches each source an enabled entry names into
 `$MODEL_ROOT/sources/<owner>/<repository>/<commit>/`, after the weights. Git
 runs without user or system config, hooks or submodules, over HTTPS only,
 fetches that exact commit, checks it resolves to that commit, and writes the
-tree with `git archive`, so nothing from the repository runs on the host. The
+tree with `git archive`, so nothing from the repository runs on the host. A
+transfer slower than 1 kB/s for a minute aborts, and each checkout has 30
+minutes in all before it is stopped and reported missing, so a stalled fetch
+never holds the sync. The
 checkout has no `.git`, and its files and directories are read-only. It is
 published by renaming it into place, so a path that exists is complete.
 `readiness.json` reports each one under `sources` with its revision and status;

@@ -157,3 +157,45 @@ void test('preflight names the usage notes and runner checkout for each alias', 
     .check(parseReference('base', knownAliases(catalogs)))
   assert.equal(stale.aliases[0]?.runnerSources?.[0]?.status, 'pending')
 })
+
+void test('preflight counts a published checkout as ready while the report lacks it', async (t) => {
+  const area = await mkdtemp(join(tmpdir(), 'local-models-published-'))
+  t.after(async () => rm(area, { recursive: true, force: true }))
+  const revision = 'd'.repeat(40)
+  const deployed = catalogSchema.parse(split(catalogSchema.parse(withExtras(revision))).consumer)
+  const catalogs = {
+    deployed,
+    root: area,
+    readiness: { catalogFingerprint: fingerprint(deployed), complete: false, entries: { base: { status: 'ready' } } },
+  }
+  const status = (): string | undefined =>
+    new Preflight(catalogs).check(parseReference('base', knownAliases(catalogs))).aliases[0]?.runnerSources?.[0]?.status
+  assert.equal(status(), 'pending')
+  await mkdir(sourcePath(area, 'org/runner', revision), { recursive: true })
+  assert.equal(status(), 'ready')
+})
+
+void test('a fetch past its deadline is stopped, reported missing and leaves the sync to finish', async (t) => {
+  let root = ''
+  t.after(() => {
+    if (root !== '') execFileSync('chmod', ['-R', 'u+w', root])
+  })
+  const f = await fixture(t)
+  root = f.root
+  const bin = f.sibling('bin')
+  await write(join(bin, 'git'), `#!/bin/sh\ncase " $* " in *" fetch "*) exec sleep 600 ;; esac\nexec ${execFileSync('sh', ['-c', 'command -v git'], { encoding: 'utf8' }).trim()} "$@"\n`)
+  execFileSync('chmod', ['+x', join(bin, 'git')])
+  const path = process.env['PATH']
+  process.env['PATH'] = `${bin}:${path ?? ''}`
+  t.after(() => {
+    process.env['PATH'] = path
+  })
+  const started = Date.now()
+  const ok = await reconcile(f, withExtras('d'.repeat(40)), { sourceBase: new URL('file:///nonexistent/'), sourceDeadlineMs: 500 })
+  assert.equal(ok, false)
+  assert(Date.now() - started < 30_000)
+  assert.match(f.logs.join('\n'), /fetch org\/runner exceeded its \d+ s deadline/u)
+  const readiness = readinessSources.parse(JSON.parse(await readFile(join(f.root, 'readiness.json'), 'utf8')))
+  assert.equal(readiness.sources['org/runner']?.status, 'missing')
+  assert.deepEqual(await readdir(join(f.root, 'sources/.tmp')), [])
+})

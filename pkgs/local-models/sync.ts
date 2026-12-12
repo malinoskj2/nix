@@ -69,6 +69,7 @@ export interface SyncSettings {
   readonly mountIdentity?: typeof mountIdentity
   readonly beforeRemoval?: () => Promise<void>
   readonly sourceBase?: URL
+  readonly sourceDeadlineMs?: number
 }
 
 async function legacyMediaStamps(catalog: Catalog, settings: SyncSettings): Promise<Record<string, Signature>> {
@@ -328,6 +329,7 @@ export class Sync {
       wanted: wantedSources(this.#catalog, [...this.#order].filter(([alias]) => this.#wanted.has(alias))),
       baseUrl: this.#settings.sourceBase ?? new URL('https://github.com/'),
       log,
+      ...(this.#settings.sourceDeadlineMs === undefined ? {} : { deadlineMs: this.#settings.sourceDeadlineMs }),
     })
     const sourcesReady = Object.values(sources).every(item => item.status === 'ready')
     await save({ complete: complete && sourcesReady })

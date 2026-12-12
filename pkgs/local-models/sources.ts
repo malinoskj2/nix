@@ -46,9 +46,13 @@ function git(args: readonly string[], options: { readonly protocol: string; read
     '-c', `protocol.${options.protocol}.allow=always`,
     '-c', 'fetch.recurseSubmodules=false',
     '-c', 'transfer.fsckObjects=true',
+    '-c', 'http.lowSpeedLimit=1000',
+    '-c', 'http.lowSpeedTime=60',
     ...args,
   ], {
     stdio: ['ignore', options.stdout ?? 'ignore', 'pipe'],
+    // Its own process group, so a deadline also stops the remote helpers it starts.
+    detached: true,
     env: {
       PATH: process.env['PATH'] ?? '',
       GIT_CONFIG_NOSYSTEM: '1',
@@ -64,7 +68,32 @@ function git(args: readonly string[], options: { readonly protocol: string; read
   })
 }
 
-async function finished(child: ReturnType<typeof spawn>, label: string): Promise<string> {
+export const sourceDeadlineMs = 30 * 60 * 1000
+
+// sync.lock is held throughout, so every step has a hard deadline.
+async function finished(child: ReturnType<typeof spawn>, label: string, deadlineMs: number): Promise<string> {
+  let expired = false
+  const timer = setTimeout(() => {
+    expired = true
+    try {
+      if (child.pid !== undefined) process.kill(-child.pid, 'SIGKILL')
+    } catch {
+      child.kill('SIGKILL')
+    }
+  }, deadlineMs)
+  try {
+    const output = await collect(child, label)
+    if (expired) throw new Error(`${label} exceeded its ${Math.round(deadlineMs / 1000)} s deadline`)
+    return output
+  } catch (error) {
+    if (expired) throw new Error(`${label} exceeded its ${Math.round(deadlineMs / 1000)} s deadline`)
+    throw error
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
+async function collect(child: ReturnType<typeof spawn>, label: string): Promise<string> {
   let output = ''
   child.stdout?.setEncoding('utf8')
   child.stdout?.on('data', (chunk: string) => { output += chunk })
@@ -105,8 +134,11 @@ export async function fetchSource(options: {
   readonly repository: string
   readonly revision: string
   readonly baseUrl: URL
+  readonly deadlineMs?: number
 }): Promise<string> {
   const { root, repository, revision, baseUrl } = options
+  const deadline = Date.now() + (options.deadlineMs ?? sourceDeadlineMs)
+  const left = (): number => Math.max(1, deadline - Date.now())
   const final = sourcePath(root, repository, revision)
   if ((await statIfPresent(final, { follow: false }))?.isDirectory()) return final
   const protocol = baseUrl.protocol.replace(/:$/u, '')
@@ -116,23 +148,26 @@ export async function fetchSource(options: {
   const tree = join(scratch, 'tree')
   try {
     await mkdir(tree, { recursive: true })
-    await finished(git(['init', '--quiet', '--bare', repo], { protocol }), 'git init')
+    await finished(git(['init', '--quiet', '--bare', repo], { protocol }), 'git init', left())
     const url = new URL(`${repository}.git`, baseUrl.href.endsWith('/') ? baseUrl : new URL(`${baseUrl.href}/`))
     await finished(
       git(['-C', repo, 'fetch', '--quiet', '--depth', '1', '--no-tags', '--no-recurse-submodules', url.href, revision], { protocol }),
       `fetch ${repository}`,
+      left(),
     )
     const fetched = (await finished(
       git(['-C', repo, 'rev-parse', '--verify', '--end-of-options', `${revision}^{commit}`], { protocol, stdout: 'pipe' }),
       'rev-parse',
+      left(),
     )).trim()
     if (fetched !== revision) throw new Error(`${repository} resolved to ${fetched}, not ${revision}`)
     const tarball = join(scratch, 'tree.tar')
-    await finished(git(['-C', repo, 'archive', '--format=tar', `--output=${tarball}`, revision], { protocol }), 'git archive')
+    await finished(git(['-C', repo, 'archive', '--format=tar', `--output=${tarball}`, revision], { protocol }), 'git archive', left())
     await finished(spawn('tar', ['-x', '-f', tarball, '-C', tree, '--no-same-owner', '--no-same-permissions'], {
       stdio: ['ignore', 'ignore', 'pipe'],
       env: { PATH: process.env['PATH'] ?? '' },
-    }), 'tar')
+      detached: true,
+    }), 'tar', left())
     for (const name of await readdir(tree)) await readOnly(join(tree, name))
     await mkdir(join(final, '..'), { recursive: true })
     // Renaming a directory needs write access to it, so it closes once in place.
@@ -149,6 +184,7 @@ export async function reconcileSources(options: {
   readonly wanted: ReadonlyMap<string, string>
   readonly baseUrl: URL
   readonly log: (message: string) => void
+  readonly deadlineMs?: number
 }): Promise<Record<string, SourceReport>> {
   const { root, wanted, baseUrl, log } = options
   const report: Record<string, SourceReport> = {}
@@ -156,7 +192,7 @@ export async function reconcileSources(options: {
   for (const [repository, revision] of wanted) {
     const path = sourcePath(root, repository, revision)
     try {
-      await fetchSource({ root, repository, revision, baseUrl })
+      await fetchSource({ root, repository, revision, baseUrl, ...(options.deadlineMs === undefined ? {} : { deadlineMs: options.deadlineMs }) })
       report[repository] = { revision, path, status: 'ready' }
     } catch (error) {
       const reason = error instanceof Error ? error.message.replaceAll(/[\p{C}]/gu, '?').slice(0, 256) : errorName(error)

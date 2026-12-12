@@ -1,3 +1,4 @@
+import { statSync } from 'node:fs'
 import { basename, join } from 'node:path'
 import { z } from 'zod'
 
@@ -166,6 +167,14 @@ function fileCurrent(file: ModelFile, recorded: string | undefined): boolean {
   return recordedAt(recorded, join('huggingface', repoFolder(file), 'snapshots', file.revision, file.path))
 }
 
+function isDirectory(path: string): boolean {
+  try {
+    return statSync(path, { throwIfNoEntry: false })?.isDirectory() ?? false
+  } catch {
+    return false
+  }
+}
+
 export class Preflight {
   readonly #catalogs: Catalogs
   readonly #entries: Map<string, Entry>
@@ -304,11 +313,14 @@ export class Preflight {
       const revision = deployed.runtimeSources?.[repository]
       if (revision === undefined) return []
       const synced = readiness?.sources?.[repository]
+      const path = sourcePath(root, repository, revision)
+      // Sync publishes a checkout by renaming it into place, so one that exists is complete.
+      const published = isDirectory(path)
       return [{
         repository,
         revision,
-        path: sourcePath(root, repository, revision),
-        status: synced?.revision === revision && synced.status === 'ready' ? 'ready' : 'pending',
+        path,
+        status: published || (synced?.revision === revision && synced.status === 'ready') ? 'ready' : 'pending',
       }]
     })
     return {
