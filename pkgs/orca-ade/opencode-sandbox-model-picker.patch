@@ -1,18 +1,64 @@
 diff --git a/src/main/acp/discovery/acp-model-catalog-probe.ts b/src/main/acp/discovery/acp-model-catalog-probe.ts
-index b3629f90a..607893090 100644
+index b3629f90a..dfa19c6de 100644
 --- a/src/main/acp/discovery/acp-model-catalog-probe.ts
 +++ b/src/main/acp/discovery/acp-model-catalog-probe.ts
-@@ -80,8 +80,8 @@ export function createAcpModelCatalogProbe(
+@@ -80,8 +80,10 @@ export function createAcpModelCatalogProbe(
      if (discovery.kind === 'unavailable') {
        throw new Error(discovery.reason)
      }
 -    // Start in home; only explicit chat-folder discovery reads project config.
 -    const cwd = deps.homePath ?? homedir()
-+    // The OpenCode sandbox command needs a checkout even for its version probe.
-+    const cwd = (accountSpec.agent === 'opencode' && workspace) || deps.homePath || homedir()
++    // The OpenCode sandbox command needs a checkout even for its version probe; OpenCode 2
++    // chats run as opencode2 through the same command.
++    const sandboxedOpenCode = accountSpec.agent === 'opencode' || accountSpec.agent === 'opencode2'
++    const cwd = (sandboxedOpenCode && workspace) || deps.homePath || homedir()
      const { command, prefixArgs, env, envToDelete, antigravityChatAuth, spec } =
        await resolveAcpLaunchInvocation(accountSpec, accountHome, {
          ...deps,
+diff --git a/src/main/acp/discovery/nix-opencode-sandbox-listing-cwd.test.ts b/src/main/acp/discovery/nix-opencode-sandbox-listing-cwd.test.ts
+new file mode 100644
+index 000000000..5f3657899
+--- /dev/null
++++ b/src/main/acp/discovery/nix-opencode-sandbox-listing-cwd.test.ts
+@@ -0,0 +1,38 @@
++import { mkdtemp, rm } from 'node:fs/promises'
++import { tmpdir } from 'node:os'
++import { join } from 'node:path'
++import { afterEach, describe, expect, it } from 'vitest'
++import { COPILOT_LAUNCH_SPEC } from '../../copilot/copilot-acp-launch-spec'
++import { ACP_LAUNCH_SPECS } from '../launch/acp-launch-registry'
++import { createAcpModelCatalogProbe } from './acp-model-catalog-probe'
++
++const roots: string[] = []
++
++afterEach(async () => {
++  for (const root of roots.splice(0)) {
++    await rm(root, { recursive: true, force: true })
++  }
++})
++
++// The sandbox launcher refuses to start outside a checkout, so the listing runs in the chat's.
++describe.each(['opencode', 'opencode2'])('%s model listing', (agent) => {
++  it('runs in the chat checkout rather than the home folder', async () => {
++    const home = await mkdtemp(join(tmpdir(), 'orca-opencode-listing-'))
++    roots.push(home)
++    const spec = ACP_LAUNCH_SPECS.find((row) => row.agent === agent)!
++    const probe = createAcpModelCatalogProbe(
++      { ...spec, account: COPILOT_LAUNCH_SPEC.account },
++      {
++        dataDirectory: home,
++        homePath: home,
++        resolveEnvironment: async () => ({ PATH: '/usr/bin' }),
++        resolveCommand: () => '/usr/bin/opencode'
++      }
++    )
++    const resolved = await probe.resolve!(
++      { variable: 'COPILOT_HOME', path: home },
++      '/work/user-repo'
++    )
++    expect(resolved.identity).toMatchObject({ cwd: '/work/user-repo' })
++  })
++})
 diff --git a/src/main/opencode/model-launch/nix-opencode-sandbox-model.test.ts b/src/main/opencode/model-launch/nix-opencode-sandbox-model.test.ts
 new file mode 100644
 index 000000000..45ee8350d
