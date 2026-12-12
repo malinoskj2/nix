@@ -1,5 +1,5 @@
 diff --git a/src/renderer/src/components/native-chat/session/options/catalog/native-chat-session-option-discovery.ts b/src/renderer/src/components/native-chat/session/options/catalog/native-chat-session-option-discovery.ts
-index e5b665cbe..c6cba8486 100644
+index e5b665cb..c6cba848 100644
 --- a/src/renderer/src/components/native-chat/session/options/catalog/native-chat-session-option-discovery.ts
 +++ b/src/renderer/src/components/native-chat/session/options/catalog/native-chat-session-option-discovery.ts
 @@ -1,4 +1,5 @@
@@ -21,7 +21,7 @@ index e5b665cbe..c6cba8486 100644
  }
  
 diff --git a/src/shared/agent-session/options/agent-session-option-catalog.ts b/src/shared/agent-session/options/agent-session-option-catalog.ts
-index 5c94ce433..53af56994 100644
+index 5c94ce43..53af5699 100644
 --- a/src/shared/agent-session/options/agent-session-option-catalog.ts
 +++ b/src/shared/agent-session/options/agent-session-option-catalog.ts
 @@ -71,7 +71,7 @@ export function mergeCatalogModels(
@@ -47,14 +47,14 @@ index 5c94ce433..53af56994 100644
      return disc.isDefault ? { ...merged, isDefault: true } : merged
    })
 diff --git a/src/shared/agent-session/options/catalog-providers/agent-session-option-catalog-claude-codex.ts b/src/shared/agent-session/options/catalog-providers/agent-session-option-catalog-claude-codex.ts
-index 6dc05720d..2d916e51c 100644
+index 6dc05720..0c3a6f6b 100644
 --- a/src/shared/agent-session/options/catalog-providers/agent-session-option-catalog-claude-codex.ts
 +++ b/src/shared/agent-session/options/catalog-providers/agent-session-option-catalog-claude-codex.ts
 @@ -4,6 +4,7 @@ import type {
    CatalogOption
  } from './agent-session-option-catalog-types'
  import { agentChoiceCliApply } from '../../../agent-launch/choices/agent-choice-cli-apply'
-+import { codexEffort, parseCodexCatalogModels } from './agent-session-option-catalog-codex-models'
++import { codexEffort } from './agent-session-option-catalog-codex-models'
  import {
    CLAUDE_MODEL_LIST_ARGS,
    CLAUDE_MODEL_LIST_STDIN,
@@ -153,19 +153,19 @@ index 6dc05720d..2d916e51c 100644
    // New models may support max/ultra; unsupported efforts fall back to the model default instead of failing.
 -  unknownModelOptions: [codexEffort('ultra'), CODEX_SERVICE_TIER]
 +  unknownModelOptions: [codexEffort('ultra'), CODEX_SERVICE_TIER],
-+  // Main lists Codex's models over its app-server `model/list`, through the chat's own command.
++  // Only its presence counts: it turns on main's app-server `model/list` listing (codex-model-list-discovery.ts) through the chat's command.
 +  listModels: {
 +    command: 'codex app-server',
-+    parse: parseCodexCatalogModels
++    parse: () => []
 +  }
  }
 diff --git a/src/shared/agent-session/options/catalog-providers/agent-session-option-catalog-codex-models.ts b/src/shared/agent-session/options/catalog-providers/agent-session-option-catalog-codex-models.ts
 new file mode 100644
-index 000000000..06e9a712a
+index 00000000..a8cfc291
 --- /dev/null
 +++ b/src/shared/agent-session/options/catalog-providers/agent-session-option-catalog-codex-models.ts
-@@ -0,0 +1,168 @@
-+import type { CatalogModel, CatalogOption } from './agent-session-option-catalog-types'
+@@ -0,0 +1,76 @@
++import type { CatalogOption } from './agent-session-option-catalog-types'
 +import { agentChoiceCliApply } from '../../../agent-launch/choices/agent-choice-cli-apply'
 +
 +const CODEX_EFFORT_CHOICES = [
@@ -225,206 +225,36 @@ index 000000000..06e9a712a
 +  }
 +}
 +
++// A listed effort becomes `-c model_reasoning_effort=<value>`, so only plain ids pass.
++const CODEX_EFFORT_ID = /^[a-z][a-z0-9_-]{0,31}$/
++
 +/** A listed Codex model's options: exactly the efforts its listing advertises. */
 +export function createCodexCatalogOptions(args: {
 +  effortLevelIds: readonly string[]
 +  defaultEffort?: string
 +}): CatalogOption[] {
-+  const choices = [...new Set(args.effortLevelIds)].map((value) => ({
-+    value,
-+    label: codexEffortLabel(value)
-+  }))
++  const choices = [...new Set(args.effortLevelIds)]
++    .filter((value) => CODEX_EFFORT_ID.test(value))
++    .map((value) => ({
++      value,
++      label: codexEffortLabel(value)
++    }))
 +  return choices.length > 0 ? [codexEffortWithChoices(choices, args.defaultEffort ?? 'medium')] : []
-+}
-+
-+function record(value: unknown): Record<string, unknown> | null {
-+  return typeof value === 'object' && value !== null && !Array.isArray(value)
-+    ? (value as Record<string, unknown>)
-+    : null
-+}
-+
-+function text(value: unknown): string | undefined {
-+  return typeof value === 'string' && value.trim() ? value.trim() : undefined
-+}
-+
-+function codexListedEfforts(row: Record<string, unknown>): string[] {
-+  const levels = Array.isArray(row.supportedReasoningEfforts)
-+    ? row.supportedReasoningEfforts
-+    : Array.isArray(row.supported_reasoning_levels)
-+      ? row.supported_reasoning_levels
-+      : []
-+  return levels
-+    .map((level) => {
-+      const entry = record(level)
-+      return text(entry?.reasoningEffort) ?? text(entry?.effort) ?? text(level)
-+    })
-+    .filter((effort): effort is string => effort !== undefined)
-+}
-+
-+function codexCatalogModel(value: unknown): CatalogModel | null {
-+  const row = record(value)
-+  if (
-+    !row ||
-+    row.hidden === true ||
-+    (row.visibility !== undefined && row.visibility !== 'list') ||
-+    row.supported_in_api === false
-+  ) {
-+    return null
-+  }
-+  const id = text(row.model) ?? text(row.slug) ?? text(row.id)
-+  if (!id) {
-+    return null
-+  }
-+  const description = text(row.description)
-+  return {
-+    id,
-+    label: text(row.displayName) ?? text(row.display_name) ?? id,
-+    ...(description ? { description } : {}),
-+    ...(row.isDefault === true ? { isDefault: true } : {}),
-+    options: createCodexCatalogOptions({
-+      effortLevelIds: codexListedEfforts(row),
-+      defaultEffort: text(row.defaultReasoningEffort) ?? text(row.default_reasoning_level)
-+    })
-+  }
-+}
-+
-+function codexListedRows(parsed: unknown): unknown[] {
-+  if (Array.isArray(parsed)) {
-+    return parsed
-+  }
-+  const root = record(parsed)
-+  const result = record(root?.result) ?? root
-+  if (Array.isArray(result?.data)) {
-+    return result.data
-+  }
-+  // The cache lists in its own priority order, which the picker keeps.
-+  return Array.isArray(result?.models)
-+    ? result.models
-+        .map((row, index) => ({ row, index, priority: Number(record(row)?.priority) }))
-+        .sort(
-+          (a, b) =>
-+            (Number.isFinite(a.priority) ? a.priority : Infinity) -
-+              (Number.isFinite(b.priority) ? b.priority : Infinity) || a.index - b.index
-+        )
-+        .map(({ row }) => row)
-+    : []
-+}
-+
-+function parseJson(text: string): unknown {
-+  try {
-+    return JSON.parse(text)
-+  } catch {
-+    return undefined
-+  }
-+}
-+
-+/** Visible models from app-server `model/list` (its result, or its JSON-RPC responses one per line) or `models_cache.json`. */
-+export function parseCodexCatalogModels(stdout: string): CatalogModel[] {
-+  const whole = parseJson(stdout)
-+  const documents = whole === undefined ? stdout.split('\n').map(parseJson) : [whole]
-+  const models: CatalogModel[] = []
-+  const seen = new Set<string>()
-+  for (const row of documents.flatMap(codexListedRows)) {
-+    const model = codexCatalogModel(row)
-+    if (model && !seen.has(model.id)) {
-+      seen.add(model.id)
-+      models.push(model)
-+    }
-+  }
-+  return models
 +}
 diff --git a/src/shared/agent-session/options/catalog-providers/nix-codex-model-catalog.test.ts b/src/shared/agent-session/options/catalog-providers/nix-codex-model-catalog.test.ts
 new file mode 100644
-index 000000000..d7619693b
+index 00000000..d2a18e01
 --- /dev/null
 +++ b/src/shared/agent-session/options/catalog-providers/nix-codex-model-catalog.test.ts
-@@ -0,0 +1,219 @@
+@@ -0,0 +1,96 @@
 +import { describe, expect, it } from 'vitest'
 +import { getAgentSessionOptionCatalog } from '../agent-session-option-catalog'
 +import type { CatalogModel } from './agent-session-option-catalog-types'
++import { createCodexCatalogOptions } from './agent-session-option-catalog-codex-models'
 +import {
 +  catalogModelsFromModelDiscovery,
 +  mergeDiscoveredCatalogModels
 +} from '../../../native-chat/input/session-options/native-chat-discovered-catalog-models'
-+
-+// Trimmed from Codex 0.177.3's app-server `model/list`.
-+const MODEL_LIST_RESULT = {
-+  data: [
-+    {
-+      id: 'gpt-6.3-astra',
-+      model: 'gpt-6.3-astra',
-+      displayName: 'GPT-6.3-Astra',
-+      description: 'Frontier agentic coding model.',
-+      hidden: false,
-+      isDefault: true,
-+      defaultReasoningEffort: 'medium',
-+      supportedReasoningEfforts: [
-+        { reasoningEffort: 'low', description: 'Fast' },
-+        { reasoningEffort: 'medium', description: 'Balanced' },
-+        { reasoningEffort: 'high', description: 'Deep' },
-+        { reasoningEffort: 'xhigh', description: 'Deeper' },
-+        { reasoningEffort: 'max', description: 'Deepest' },
-+        { reasoningEffort: 'ultra', description: 'Longest' },
-+        { reasoningEffort: 'persistent', description: 'Keeps going' }
-+      ]
-+    },
-+    {
-+      id: 'gpt-6.2-sol',
-+      model: 'gpt-6.2-sol',
-+      displayName: 'GPT-6.2-Sol',
-+      hidden: false,
-+      isDefault: false,
-+      defaultReasoningEffort: 'low',
-+      supportedReasoningEfforts: [
-+        { reasoningEffort: 'low' },
-+        { reasoningEffort: 'medium' },
-+        { reasoningEffort: 'high' }
-+      ]
-+    },
-+    {
-+      id: 'gpt-reserve',
-+      model: 'gpt-reserve',
-+      displayName: 'GPT-Reserve',
-+      hidden: true,
-+      isDefault: false,
-+      supportedReasoningEfforts: []
-+    }
-+  ],
-+  nextCursor: null
-+}
-+
-+// Trimmed from $CODEX_HOME/models_cache.json, whose rows are snake_case and ordered by priority.
-+const MODELS_CACHE = {
-+  client_version: '0.177.3',
-+  models: [
-+    {
-+      slug: 'gpt-6-luna',
-+      display_name: 'GPT-6-Luna',
-+      visibility: 'list',
-+      supported_in_api: true,
-+      priority: 9,
-+      default_reasoning_level: 'medium',
-+      supported_reasoning_levels: [{ effort: 'low' }, { effort: 'medium' }, { effort: 'max' }]
-+    },
-+    {
-+      slug: 'codex-auto-review',
-+      display_name: 'Codex Auto Review',
-+      visibility: 'hide',
-+      supported_in_api: true,
-+      priority: 13,
-+      supported_reasoning_levels: [{ effort: 'low' }]
-+    },
-+    {
-+      slug: 'gpt-6.3-astra',
-+      display_name: 'GPT-6.3-Astra',
-+      visibility: 'list',
-+      supported_in_api: true,
-+      priority: 1,
-+      default_reasoning_level: 'medium',
-+      supported_reasoning_levels: [{ effort: 'low' }, { effort: 'medium' }, { effort: 'ultra' }]
-+    }
-+  ]
-+}
 +
 +function effortMenu(model: CatalogModel | undefined) {
 +  const effort = model?.options.find((option) => option.id === 'effort')
@@ -440,8 +270,7 @@ index 000000000..d7619693b
 +
 +describe('Codex model catalog listing', () => {
 +  it('declares a listing, which turns on native chat discovery, and lets it decide membership', () => {
-+    expect(codex.listModels?.command).toBe('codex app-server')
-+    expect(codex.listModels?.parse).toBeTypeOf('function')
++    expect(codex.listModels).toBeDefined()
 +    expect(codex.discoveredModelsAreAuthoritative).toBe(true)
 +  })
 +
@@ -451,59 +280,15 @@ index 000000000..d7619693b
 +    expect(ids).not.toContain('gpt-5.2-codex')
 +  })
 +
-+  it('parses a model/list result into visible models with their listed efforts', () => {
-+    const models = codex.listModels!.parse(JSON.stringify(MODEL_LIST_RESULT))
-+    expect(models.map((model) => [model.id, model.label, model.isDefault ?? false])).toEqual([
-+      ['gpt-6.3-astra', 'GPT-6.3-Astra', true],
-+      ['gpt-6.2-sol', 'GPT-6.2-Sol', false]
-+    ])
-+    expect(models[0]?.description).toBe('Frontier agentic coding model.')
-+    expect(effortMenu(models[0])).toEqual({
-+      choices: [
-+        ['low', 'Low'],
-+        ['medium', 'Medium'],
-+        ['high', 'High'],
-+        ['xhigh', 'Extra high'],
-+        ['max', 'Max'],
-+        ['ultra', 'Ultra'],
-+        ['persistent', 'Persistent']
-+      ],
-+      defaultValue: 'medium'
++  it('offers only effort ids that are safe as a config value', () => {
++    const [effort] = createCodexCatalogOptions({
++      effortLevelIds: ['low', 'medium', 'x high', 'max"; rm', 'High', 'ultra_2'],
++      defaultEffort: 'medium'
 +    })
-+    expect(effortMenu(models[1])).toEqual({
-+      choices: [
-+        ['low', 'Low'],
-+        ['medium', 'Medium'],
-+        ['high', 'High']
-+      ],
-+      defaultValue: 'low'
-+    })
-+  })
-+
-+  it('parses app-server JSON-RPC responses one per line', () => {
-+    const stdout = [
-+      JSON.stringify({ id: 1, result: { userAgent: 'codex' } }),
-+      JSON.stringify({ id: 2, result: MODEL_LIST_RESULT }),
-+      ''
-+    ].join('\n')
-+    expect(codex.listModels!.parse(stdout).map((model) => model.id)).toEqual([
-+      'gpt-6.3-astra',
-+      'gpt-6.2-sol'
-+    ])
-+  })
-+
-+  it('parses models_cache.json, dropping hidden rows and keeping priority order', () => {
-+    const models = codex.listModels!.parse(JSON.stringify(MODELS_CACHE))
-+    expect(models.map((model) => [model.id, model.label])).toEqual([
-+      ['gpt-6.3-astra', 'GPT-6.3-Astra'],
-+      ['gpt-6-luna', 'GPT-6-Luna']
-+    ])
-+    expect(effortMenu(models[1])?.choices.map(([value]) => value)).toEqual(['low', 'medium', 'max'])
-+  })
-+
-+  it('lists nothing from output that is not a listing', () => {
-+    expect(codex.listModels!.parse('')).toEqual([])
-+    expect(codex.listModels!.parse('error: not signed in')).toEqual([])
++    expect(effort?.kind.type === 'select' && effort.kind.choices.map(({ value }) => value)).toEqual(
++      ['low', 'medium', 'ultra_2']
++    )
++    expect(createCodexCatalogOptions({ effortLevelIds: ['--config=x'] })).toEqual([])
 +  })
 +
 +  it('replaces the seed with the host listing and keeps each model’s listed efforts', () => {
@@ -559,7 +344,7 @@ index 000000000..d7619693b
 +  })
 +})
 diff --git a/src/shared/native-chat/input/session-options/native-chat-discovered-catalog-models.ts b/src/shared/native-chat/input/session-options/native-chat-discovered-catalog-models.ts
-index 40d66d942..ca16101ae 100644
+index 40d66d94..ca16101a 100644
 --- a/src/shared/native-chat/input/session-options/native-chat-discovered-catalog-models.ts
 +++ b/src/shared/native-chat/input/session-options/native-chat-discovered-catalog-models.ts
 @@ -1,4 +1,5 @@
@@ -583,7 +368,7 @@ index 40d66d942..ca16101ae 100644
  }
  
 diff --git a/src/shared/native-chat/input/session-options/native-chat-session-option-values-without-model.test.ts b/src/shared/native-chat/input/session-options/native-chat-session-option-values-without-model.test.ts
-index cc68ba9c7..9c7526ee1 100644
+index cc68ba9c..9c7526ee 100644
 --- a/src/shared/native-chat/input/session-options/native-chat-session-option-values-without-model.test.ts
 +++ b/src/shared/native-chat/input/session-options/native-chat-session-option-values-without-model.test.ts
 @@ -48,11 +48,11 @@ function launched(
