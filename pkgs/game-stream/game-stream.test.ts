@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { spawn, type ChildProcess } from "node:child_process";
+import { spawn, spawnSync, type ChildProcess } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { once } from "node:events";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
@@ -161,7 +161,7 @@ describe("config", () => {
       assert.match(args, / -p bf=0/);
       assert.match(args, / -p g=60 /);
       // No fps filter at the output's own rate: it holds every frame until the next arrives.
-      assert.match(args, /-o HEADLESS-1 -D -B 60 -F settb=1\/60,setpts=N /);
+      assert.match(args, /-o HEADLESS-1 -D -B 60 -F settb=1\/60,setpts='if\(isnan\(PREV_OUTPTS\),0,max\(PREV_OUTPTS\+1,round\(\(T-STARTT\)\*60\)\)\)' /);
       assert.ok(!args.includes("--audio"));
       assert.match(args, /-m nut -f pipe:1$/);
       if (encoder !== "libx264") assert.match(args, /-x bgr0 .*preset=p1 -p tune=ull.*zerolatency=1/);
@@ -176,7 +176,7 @@ describe("config", () => {
     assert.equal(effectiveFps(30, 120, "av1_nvenc", 1280, 800), 30);
     assert.equal(effectiveFps(144, 144, "av1_nvenc", 1920, 1080), 144);
     const args = captureArgs({ ...encodeInputs, encoder: "av1_nvenc", fps: 120, outputHz: 60 }).join(" ");
-    assert.match(args, /-D -B 60 -F settb=1\/60,setpts=N /);
+    assert.match(args, /-D -B 60 -F settb=1\/60,setpts='if\(isnan\(PREV_OUTPTS\),0,max\(PREV_OUTPTS\+1,round\(\(T-STARTT\)\*60\)\)\)' /);
     assert.match(args, / -p g=60 /);
     assert.match(args, /b=12000k -p bufsize=300k/);
   });
@@ -184,13 +184,38 @@ describe("config", () => {
   test("at 120 Hz each frame is numbered in 1/120 s, keyframes stay a second apart, and the budget grows by the square root", () => {
     const at120 = { ...encodeInputs, fps: 120, outputHz: 120 };
     const av1 = captureArgs({ ...at120, encoder: "av1_nvenc" }).join(" ");
-    assert.match(av1, /-D -B 120 -F settb=1\/120,setpts=N /);
+    assert.match(av1, /-D -B 120 -F settb=1\/120,setpts='if\(isnan\(PREV_OUTPTS\),0,max\(PREV_OUTPTS\+1,round\(\(T-STARTT\)\*120\)\)\)' /);
     assert.match(av1, / -p g=120 /);
     assert.match(av1, /b=17000k -p bufsize=213k/);
     assert.match(captureArgs({ ...at120, encoder: "h264_nvenc" }).join(" "), /b=28300k -p bufsize=354k/);
     assert.match(captureArgs({ ...at120, encoder: "libx264" }).join(" "), /maxrate=17000k -p bufsize=213k/);
     // Below the output's refresh, the fps filter lowers the rate.
     assert.match(captureArgs({ ...at120, fps: 60, encoder: "av1_nvenc" }).join(" "), /-D -r 60 .* -p g=60 /);
+  });
+
+  test("frames keep their capture time on the 1/fps grid after drops, and never share or go back a slot", () => {
+    const args = captureArgs({ ...encodeInputs, encoder: "libx264" });
+    const grid = args[args.indexOf("-F") + 1];
+    // wf-recorder's µs timestamps at 60 Hz with ±2 ms jitter; frames 10-12 dropped, frame 21 4 ms after frame 20.
+    const capture = "settb=1/1000000,setpts='round(N*1000000/60)+if(eq(N\\,21)\\,-12667\\,if(mod(N\\,2)\\,-2000\\,2000))',select='not(between(n\\,10\\,12))'";
+    const run = spawnSync(
+      "ffmpeg",
+      ["-hide_banner", "-nostdin", "-f", "lavfi", "-i", "testsrc=size=16x16:rate=60", "-frames:v", "27", "-vf", `${capture},showinfo,${grid},showinfo`, "-f", "null", "-"],
+      { encoding: "utf8" },
+    );
+    assert.equal(run.status, 0, run.stderr);
+    const seen: Record<string, number[]> = {};
+    for (const [, filter, pts] of run.stderr.matchAll(/Parsed_showinfo_(\d+).* n: *\d+ pts: *(\d+)/g)) (seen[filter] ??= []).push(Number(pts));
+    const [inUs, out] = Object.keys(seen).sort((a, b) => Number(a) - Number(b)).map((k) => seen[k].slice(0, 27));
+    let prev = -1;
+    for (const [n, us] of inUs.entries()) {
+      const slot = Math.round(((us - inUs[0]) * 60) / 1e6);
+      assert.equal(out[n], Math.max(prev + 1, slot), `frame ${n} at ${us} µs`);
+      prev = out[n];
+    }
+    assert.equal(out[10], 13);
+    assert.equal(out[18], 21);
+    assert.equal(out.at(-1), Math.round(((inUs.at(-1)! - inUs[0]) * 60) / 1e6));
   });
 
   test("the encoder's throughput at the stream's size caps the rate", () => {

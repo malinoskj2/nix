@@ -60,11 +60,19 @@ writeShellApplication {
   '';
   passthru = {
     inherit bridge;
-    tests.unit = runCommand "game-stream-tests" { nativeBuildInputs = [ nodejs-slim ]; } ''
-      cp ${./.}/*.ts ${./.}/player.html .
-      node --test game-stream.test.ts
-      touch "$out"
-    '';
+    tests.unit =
+      runCommand "game-stream-tests"
+        {
+          nativeBuildInputs = [
+            ffmpeg
+            nodejs-slim
+          ];
+        }
+        ''
+          cp ${./.}/*.ts ${./.}/player.html .
+          node --test game-stream.test.ts
+          touch "$out"
+        '';
   };
   meta = {
     description = "Serve a sandbox's Wayland output and audio to a browser over WebRTC on demand, encoded with NVENC AV1 where it can, with pointer-locked input";
