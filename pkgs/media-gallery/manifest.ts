@@ -39,7 +39,7 @@ export interface Item extends Annotations, MediaInfo {
   history: number[];
   kind: Kind;
   status: Status;
-  added: number;
+  added?: number;
   batch: number;
   section?: string;
 }
@@ -55,7 +55,8 @@ export interface Manifest {
   items: Item[];
 }
 
-type ItemView = Omit<Item, 'path' | keyof Annotations | 'section' | keyof MediaInfo> & Record<keyof Required<Annotations> | 'section', string | null> & {
+type ItemView = Omit<Item, 'path' | 'added' | keyof Annotations | 'section' | keyof MediaInfo> & Record<keyof Required<Annotations> | 'section', string | null> & {
+  added: number | null;
   width: number | undefined;
   height: number | undefined;
   duration: number | undefined;
@@ -187,7 +188,7 @@ function isItem(value: unknown): value is Item {
   value['history'] ??= [];
   return typeof value['id'] === 'string' && typeof value['path'] === 'string' &&
     (value['kind'] === 'image' || value['kind'] === 'video') && isStatus(value['status']) &&
-    typeof value['added'] === 'number' && typeof value['batch'] === 'number' &&
+    (value['added'] === undefined || typeof value['added'] === 'number') && typeof value['batch'] === 'number' &&
     (value['section'] === undefined || typeof value['section'] === 'string') &&
     annotations.every(key => value[key] === undefined || typeof value[key] === 'string') &&
     ['width', 'height', 'duration'].every(key => value[key] === undefined || typeof value[key] === 'number') &&
@@ -295,15 +296,16 @@ function viewItem(item: Item): ItemView {
   const { id, kind, section, status, caption, note, ask, added, batch, history, width, height, duration } = item;
   const name = basename(item.path);
   const entry = { id, kind, section: section ?? null, status, caption: caption ?? null, note: note ?? null,
-    ask: ask ?? null, added, batch, history, width, height, duration };
+    ask: ask ?? null, added: added ?? null, batch, history, width, height, duration };
   let view: ItemView;
   try {
     const stat = statSync(item.path, { bigint: true });
-    view = { ...entry, name, size: Number(stat.size), v: stat.mtimeNs, missing: false };
+    view = { ...entry, added: added ?? Number(stat.mtimeNs / 1000n) / 1e6, name, size: Number(stat.size), v: stat.mtimeNs, missing: false };
   } catch {
     view = { ...entry, name, size: null, v: 0, missing: true };
   }
   copyNumbers(item, view);
+  if (added === undefined && view.added !== null) setFloat(view, 'added');
   return view;
 }
 

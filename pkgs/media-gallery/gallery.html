@@ -125,6 +125,7 @@ section.group:first-child { border-top: 0; }
 .thumb {
   position: relative; display: block; width: 100%; aspect-ratio: 1; padding: 0; overflow: hidden;
   border: 1px solid var(--rule-strong); border-radius: 4px; background: var(--paper-bright); cursor: zoom-in;
+  color: inherit; text-decoration: none;
 }
 .thumb img, .thumb video { width: 100%; height: 100%; object-fit: cover; display: block; pointer-events: none; }
 body.fit .thumb img, body.fit .thumb video { object-fit: contain; }
@@ -181,6 +182,7 @@ body.fit .thumb img, body.fit .thumb video { object-fit: contain; }
 .cap { font-weight: 600; font-size: 0.9rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .sub { color: var(--ink-soft); font: 400 0.68rem/1.5 var(--mono); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .sub b { color: var(--accent); font-weight: 500; }
+.when { display: block; color: var(--ink-faint); font: 400 0.68rem/1.5 var(--mono); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .empty { padding: 4rem 0; color: var(--ink-soft); font: italic 400 1.4rem/1.3 var(--serif); }
 
 .colophon {
@@ -248,7 +250,7 @@ body.fit .thumb img, body.fit .thumb video { object-fit: contain; }
 .vcap { font: 400 1.35rem/1.15 var(--serif); letter-spacing: -0.01em; }
 .vnote { color: var(--ink-soft); font-size: 0.92rem; line-height: 1.55; margin-top: 0.3rem; white-space: pre-wrap; max-height: 22vh; overflow: auto; }
 .vmeta { display: flex; flex-wrap: wrap; gap: 0.35rem; margin-top: 0.6rem; }
-.vmeta span {
+.vmeta span, .vmeta time {
   padding: 0.05rem 0.4rem; border: 1px solid var(--rule-strong); border-radius: 4px; background: var(--paper-bright);
   font: 500 0.68rem/1.5 var(--mono); color: var(--ink-soft);
 }
@@ -328,6 +330,15 @@ function icon(name) {
 }
 const fmtDur = (s) => { s = Math.round(s); return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`; };
 const fmtSize = (b) => b == null ? "" : b < 1024 * 1024 ? `${Math.max(1, Math.round(b / 1024))} KB` : `${(b / 1024 / 1024).toFixed(1)} MB`;
+const sameYear = (d) => d.getFullYear() === new Date().getFullYear();
+function fmtWhen(t) {
+  const d = new Date(t * 1000);
+  return d.toLocaleString(undefined, { month: "short", day: "numeric", ...(sameYear(d) ? {} : { year: "numeric" }), hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
+}
+const fmtWhenFull = (t) => new Date(t * 1000).toLocaleString(undefined, { dateStyle: "full", timeStyle: "long" });
+function when(t, cls, prefix = "") {
+  return h("time", { class: cls, datetime: new Date(t * 1000).toISOString(), title: `Added ${fmtWhenFull(t)}`, text: prefix + fmtWhen(t) });
+}
 function ago(t) {
   const s = Math.max(0, Date.now() / 1000 - t);
   if (s < 45) return "just now";
@@ -396,7 +407,9 @@ function sectionNote(name) {
 
 function buildCard(it, group) {
   const unseen = seen[it.id] !== it.v;
-  const thumb = h("button", { class: "thumb", type: "button", "aria-label": `Open #${it.id}`, "data-open": it.id, "data-group": group.key });
+  const thumb = it.missing
+    ? h("button", { class: "thumb", type: "button", "aria-label": `Open #${it.id}`, "data-open": it.id, "data-group": group.key })
+    : h("a", { class: "thumb", href: mediaUrl(it), target: "_blank", rel: "noopener", "aria-label": `Open #${it.id}`, "data-open": it.id, "data-group": group.key });
   if (it.missing) thumb.append(h("span", { class: "missing", text: "File missing" }));
   else {
     const img = h("img", { src: thumbUrl(it), alt: it.caption || it.name, loading: "lazy", decoding: "async" });
@@ -416,7 +429,7 @@ function buildCard(it, group) {
     thumb.append(h("span", { class: "tag kind image" }, icon("image"), "Image"));
   }
   const sub = h("div", { class: "sub" }, h("b", { text: `#${it.id}` }), ` — ${it.name}`);
-  const info = h("div", { class: "info" }, h("div", { class: "cap", text: it.caption || it.name }), sub);
+  const info = h("div", { class: "info" }, h("div", { class: "cap", text: it.caption || it.name }), sub, it.added == null ? null : when(it.added, "when"));
   if (it.ask) info.append(h("p", { class: "ask", text: it.ask }));
   if (!it.missing) {
     info.append(h("a", { class: "download", href: downloadUrl(it), download: it.name,
@@ -553,7 +566,10 @@ $("main").addEventListener("click", (e) => {
   const toggle = e.target.closest("[data-toggle]");
   if (toggle) return toggleBatch(Number(toggle.dataset.toggle));
   const t = e.target.closest("[data-open]");
-  if (t) openViewer(t.dataset.open, t.dataset.group);
+  if (!t) return;
+  if (t.href && (e.button !== 0 || e.ctrlKey || e.metaKey || e.shiftKey || e.altKey)) return;
+  e.preventDefault();
+  openViewer(t.dataset.open, t.dataset.group);
 });
 
 const fitPref = store.get("mg:fit", false);
@@ -727,8 +743,9 @@ function show(direction) {
   $("vnote").hidden = !it.note;
   $("vprompt").textContent = it.ask || "";
   $("vprompt").hidden = !it.ask;
-  const meta = [it.kind === "video" ? "Video" : "Image", it.section, it.width && it.height ? `${it.width}×${it.height}` : "", it.duration ? fmtDur(it.duration) : "", fmtSize(it.size), `added ${ago(it.added)}`].filter(Boolean);
-  $("vmeta").replaceChildren(...meta.map((m, i) => h("span", { class: i === 0 ? "kind" : null, text: m })));
+  const meta = [it.kind === "video" ? "Video" : "Image", it.section, it.width && it.height ? `${it.width}×${it.height}` : "", it.duration ? fmtDur(it.duration) : "", fmtSize(it.size)].filter(Boolean);
+  $("vmeta").replaceChildren(...meta.map((m, i) => h("span", { class: i === 0 ? "kind" : null, text: m })),
+    it.added == null ? [] : when(it.added, "vwhen", "added "));
   $("vask").textContent = it.status === "review" ? "Needs review" : it.status === "new" ? "New" : "";
   $("vask").hidden = it.status === "done";
   $("prev").disabled = viewer.index === 0;

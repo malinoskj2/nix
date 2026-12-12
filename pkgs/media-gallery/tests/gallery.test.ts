@@ -117,6 +117,33 @@ void test('a manifest written before batches were introduced can still be read',
   assert.deepEqual(view.map(i => [i.batch, i.history]), [[1, []]]);
 });
 
+void test('items without an added time fall back to the file mtime and keep loading', async t => {
+  const f = await fixture(t);
+  await run(f, 'add', f.png, f.mp4);
+  await utimes(f.png, 1_700_000_000, 1_700_000_000.5);
+  const data = await readObject(f.manifest);
+  const [first, second] = entries(data['items']);
+  assert.ok(first && second);
+  delete first['added'];
+  const kept = second['added'];
+  await writeFile(f.manifest, JSON.stringify(data));
+  const view = new Gallery(f.dir).view().items;
+  assert.deepEqual(view.map(i => i.added), [1_700_000_000.5, kept]);
+  await rm(f.png);
+  assert.equal(new Gallery(f.dir).view().items[0]?.added, null);
+  await run(f, 'mark', '#2', '--done');
+  assert.equal(entries((await readObject(f.manifest))['items'])[0]?.['added'], undefined);
+});
+
+void test('the gallery page links each thumbnail to its original and shows when it was added', async () => {
+  const page = await readFile(join(import.meta.dirname, '../gallery.html'), 'utf8');
+  assert.match(page, /h\("a", \{ class: "thumb", href: mediaUrl\(it\), target: "_blank"/u);
+  assert.match(page, /if \(t\.href && \(e\.button !== 0 \|\| e\.ctrlKey \|\| e\.metaKey \|\| e\.shiftKey \|\| e\.altKey\)\) return;/u);
+  assert.doesNotMatch(page, /contextmenu/u);
+  assert.match(page, /when\(it\.added, "when"\)/u);
+  assert.match(page, /when\(it\.added, "vwhen", "added "\)/u);
+});
+
 void test('range parsing supports suffixes, open ends, clipping and unsatisfiable ranges', () => {
   assert.equal(parseRange(undefined, 100), undefined);
   assert.deepEqual(parseRange('bytes=0-', 100), [0, 99]);
