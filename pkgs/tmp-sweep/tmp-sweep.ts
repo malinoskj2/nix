@@ -23,7 +23,9 @@ each root (default ~/orca/workspaces and ~/projects):
 - archives every other top-level .tmp/ entry untouched (modified or read) for
   --archive-days (default 30) to <archive-root>/<repo>/tmp-sweep/<checkout>/
   (default /mnt/media3/agent) as a .tar.zst with a manifest beside it, then
-  removes only the files whose content matches the archive.
+  removes only the files whose content matches the archive. <repo> is the
+  name of the repository Orca records the checkout under, or the checkout's
+  own name when Orca records it under none or several.
 
 Never touched: anything tracked by Git or named in a tracked file, nested Git
 checkouts, entries holding a ${KEEP_MARKER} file (one in .tmp/ itself pins the
@@ -98,9 +100,10 @@ export class Sweeper {
 
   run(): number {
     const live = this.liveCheckouts();
+    const names = live === null ? new Map<string, string>() : this.repoNames();
     for (const repo of this.repos()) {
       const plan = this.plan(repo, live);
-      if (plan) this.execute(plan);
+      if (plan) this.execute(plan, names.get(repo) ?? path.basename(repo));
     }
     this.log(`done: ${this.failures} failure(s)`);
     if (!this.opts.dryRun) this.writeLog();
@@ -163,6 +166,41 @@ export class Sweeper {
     return new Set(busy.map((w) => w.path));
   }
 
+  // The main repository's name for each checkout Orca records under exactly one repository. A
+  // checkout's own .git pointer can't name it: a sandbox writes both it and the repository it
+  // would claim.
+  private repoNames(): Map<string, string> {
+    const names = new Map<string, string>();
+    const repos = this.orcaJson(["repo", "list", "--json"]);
+    const list = this.orcaJson(["worktree", "list", "--json", "--limit", "100000"]);
+    if (!isRecord(repos?.result) || !Array.isArray(repos.result.repos) || !isRecord(list?.result)) return names;
+    if (list.result.truncated === true || !Array.isArray(list.result.worktrees)) return names;
+    const repoPaths = new Map<string, string>();
+    for (const r of repos.result.repos) {
+      if (isRecord(r) && typeof r.id === "string" && typeof r.path === "string") repoPaths.set(r.id, r.path);
+    }
+    const claims = new Map<string, Set<string>>();
+    for (const w of list.result.worktrees) {
+      if (!isRecord(w) || typeof w.path !== "string" || typeof w.repoId !== "string") continue;
+      const repoPath = repoPaths.get(w.repoId);
+      if (repoPath === undefined) continue;
+      claims.set(w.path, (claims.get(w.path) ?? new Set()).add(path.basename(repoPath)));
+    }
+    for (const [checkout, claimed] of claims) if (claimed.size === 1) names.set(checkout, [...claimed][0]);
+    return names;
+  }
+
+  private orcaJson(args: string[]): Record<string, unknown> | null {
+    const r = spawnSync(this.opts.orca, args, { encoding: "utf8" });
+    if (r.status !== 0) return null;
+    try {
+      const parsed: unknown = JSON.parse(r.stdout);
+      return isRecord(parsed) ? parsed : null;
+    } catch {
+      return null;
+    }
+  }
+
   plan(repo: string, live: Set<string> | null): RepoPlan | null {
     const tmp = path.join(repo, ".tmp");
     const st = lstatOrNull(tmp);
@@ -208,9 +246,9 @@ export class Sweeper {
     return live.has(repo) ? "live Orca terminal or agent" : null;
   }
 
-  execute(plan: RepoPlan): void {
+  execute(plan: RepoPlan, repoName: string): void {
     for (const c of plan.caches) this.removeCache(plan, c);
-    if (plan.units.length > 0) this.archive(plan);
+    if (plan.units.length > 0) this.archive(plan, repoName);
   }
 
   private removeCache(plan: RepoPlan, cache: Planned): void {
@@ -226,8 +264,7 @@ export class Sweeper {
     if (r.status !== 0) this.fail(`${abs}: ${r.stderr.trim()}`);
   }
 
-  private archive(plan: RepoPlan): void {
-    const repoName = mainRepoName(plan.repo);
+  private archive(plan: RepoPlan, repoName: string): void {
     const relDest = path.join(repoName, "tmp-sweep", path.basename(plan.repo));
     const destDir = path.join(this.opts.archiveRoot, relDest);
     const bytes = plan.units.reduce((n, u) => n + u.bytes, 0);
@@ -353,8 +390,10 @@ function pinReason(names: string[]): string | null {
 function isValidCacheTag(dir: string): boolean {
   const tag = path.join(dir, "CACHEDIR.TAG");
   if (!lstatOrNull(tag)?.isFile()) return false;
-  const fd = fs.openSync(tag, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW);
+  // A FIFO swapped in after the check would block a plain open.
+  const fd = fs.openSync(tag, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK);
   try {
+    if (!fs.fstatSync(fd).isFile()) return false;
     const buf = Buffer.alloc(CACHEDIR_SIGNATURE.length);
     fs.readSync(fd, buf, 0, buf.length, 0);
     return buf.toString("latin1") === CACHEDIR_SIGNATURE;
@@ -402,12 +441,6 @@ function manifestText(repo: string, archive: string, listing: string): string {
 
 function helper(args: string[]): { status: number | null; stdout: string; stderr: string } {
   return spawnSync("python3", ["-I", HELPER, ...args], { encoding: "utf8" });
-}
-
-function mainRepoName(repo: string): string {
-  const r = spawnSync("safe-git", ["--main-of", repo], { encoding: "utf8" });
-  const main = r.status === 0 ? r.stdout.trim() : "";
-  return path.basename(main || repo);
 }
 
 function sha256(file: string): string {

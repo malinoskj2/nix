@@ -221,9 +221,12 @@ class Remover:
                 return self.keep(member, "link target changed")
             os.unlink(name, dir_fd=dir_fd)
             return None
-        fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC, dir_fd=dir_fd)
+        # A FIFO swapped in after the scan would block a plain open.
+        fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC | os.O_NONBLOCK, dir_fd=dir_fd)
         try:
             before = os.fstat(fd)
+            if not stat.S_ISREG(before.st_mode):
+                return self.keep(member, "no longer a regular file")
             if before.st_size != entry[1] or hash_fd(fd) != entry[2]:
                 return self.keep(member, "content differs from the archive")
             after = os.stat(name, dir_fd=dir_fd, follow_symlinks=False)

@@ -83,6 +83,13 @@ function fixture(t, mode, options = []) {
   if (mode === 'hostile') {
     execFileSync(bash, ['-c', 'source "$1"; plant_hostile "$2" "$3" "$4"', '_', plant, main, work, join(dir, 'marker')])
   }
+  if (mode.startsWith('fifo-')) {
+    const file = { 'fifo-index': join(main, '.git', 'worktrees', 'work', 'index'),
+      'fifo-packed-refs': join(main, '.git', 'packed-refs'), 'fifo-exclude': join(main, '.git', 'info', 'exclude'),
+      'fifo-gitdir': join(main, '.git', 'worktrees', 'work', 'gitdir') }[mode]
+    rmSync(file, { force: true })
+    execFileSync('mkfifo', [file])
+  }
   if (mode === 'submodule') {
     const sub = join(work, 'sub')
     gitRun('init', '-q', sub)
@@ -132,7 +139,7 @@ if [[ "$MODE" == retained-fd && -e "$FIXTURE/hashed" ]]; then
   printf 'modified\\n' >&3
 fi
 if [[ "$MODE" == late-cwd && ! -e "$FIXTURE/hashed" ]]; then
-  path=$(readlink "/proc/$$/fd/0")
+  path=$(realpath -- "${'$'}{!#}")
   (
     cd -- "${'$'}{path%/*}"
     printf '%s\\n' "$BASHPID" > "$FIXTURE/writer"
@@ -415,4 +422,14 @@ esac
   assert.match(result.stderr, /does not point into a .git\/worktrees directory/u)
   assert(existsSync(work))
   assert.equal(existsSync(marker), false, 'a planted program ran')
+})
+
+test('a FIFO at a git file the worktree or its main checkout reads is refused without hanging', (t) => {
+  for (const mode of ['fifo-index', 'fifo-packed-refs', 'fifo-exclude', 'fifo-gitdir']) {
+    const { result, work } = fixture(t, mode, ['--skip-idle-check'])
+    assert.equal(result.error, undefined, `${mode}: closeout hung`)
+    assert.equal(result.status, 1, `${mode}: ${result.stderr}`)
+    assert.match(result.stderr, /is not a regular file|cannot read|has no gitdir file/u, mode)
+    assert(existsSync(join(work, 'notes.txt')), mode)
+  }
 })

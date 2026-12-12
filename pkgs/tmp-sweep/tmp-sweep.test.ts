@@ -46,10 +46,19 @@ function fixture(orcaJson = '{"result":{"worktrees":[]}}') {
   git(main, "worktree", "add", "-q", "-b", "wt", repo);
   const orca = path.join(base, "orca");
   fs.writeFileSync(path.join(base, "orca.json"), orcaJson.replaceAll("REPO", repo));
-  fs.writeFileSync(orca, `#!/bin/sh\ncat '${path.join(base, "orca.json")}'\n`, { mode: 0o755 });
+  fs.writeFileSync(path.join(base, "repos.json"), JSON.stringify({ result: { repos: [{ id: "proj-id", path: main }] } }));
+  fs.writeFileSync(
+    path.join(base, "list.json"),
+    JSON.stringify({ result: { truncated: false, worktrees: [{ path: repo, repoId: "proj-id" }] } }),
+  );
+  fs.writeFileSync(
+    orca,
+    `#!/bin/sh\ncd '${base}'\ncase "$1 $2" in\n"repo list") cat repos.json ;;\n"worktree list") cat list.json ;;\n*) cat orca.json ;;\nesac\n`,
+    { mode: 0o755 },
+  );
   const tmp = path.join(repo, ".tmp");
   fs.mkdirSync(tmp);
-  return { base, root, archive, repo, tmp, orca };
+  return { base, root, archive, main, repo, tmp, orca };
 }
 
 type Fixture = ReturnType<typeof fixture>;
@@ -331,4 +340,79 @@ test("keeps everything in a worktree pointing at a git directory of its own", ()
   new Sweeper(options(f)).run();
   assert.ok(!fs.existsSync(marker), "a planted program ran");
   for (const kept of ["shots", "fake", "notes/plan.md"]) assert.ok(exists(f, kept), `${kept} kept`);
+});
+
+function stale(f: Fixture): void {
+  put(path.join(f.tmp, "shots/old.png"), "old", 45);
+  ageTree(path.join(f.tmp, "shots"), 45);
+}
+
+function archivedUnder(f: Fixture): string[] {
+  return fs.readdirSync(f.archive);
+}
+
+test("names the archive after Orca's repository, not the checkout's .git pointer", () => {
+  const f = fixture();
+  stale(f);
+  // A sandbox writes both checkouts, so it can make the worktree a valid-looking worktree of another.
+  const other = path.join(f.base, "repos", "other");
+  fs.mkdirSync(other, { recursive: true });
+  git(other, "init", "-q");
+  const admin = fs.readFileSync(path.join(f.repo, ".git"), "utf8").trim().replace(/^gitdir: /, "");
+  const forged = path.join(other, ".git", "worktrees", "wt");
+  fs.cpSync(admin, forged, { recursive: true });
+  fs.writeFileSync(path.join(f.repo, ".git"), `gitdir: ${forged}\n`);
+  const claimed = spawnSync("safe-git", ["--main-of", f.repo], { encoding: "utf8" });
+  assert.equal(claimed.stdout.trim(), other, "the forged pointer passes safe-git's checks");
+  assert.equal(new Sweeper(options(f)).run(), 0);
+  assert.ok(!exists(f, "shots"), "stale entry archived");
+  assert.deepEqual(archivedUnder(f), ["proj"]);
+});
+
+test("names a checkout Orca doesn't record, or records twice, after itself", () => {
+  for (const worktrees of [[], [{ path: "REPO", repoId: "proj-id" }, { path: "REPO", repoId: "other-id" }]]) {
+    const f = fixture();
+    stale(f);
+    fs.writeFileSync(
+      path.join(f.base, "repos.json"),
+      JSON.stringify({ result: { repos: [{ id: "proj-id", path: f.main }, { id: "other-id", path: "/x/other" }] } }),
+    );
+    fs.writeFileSync(
+      path.join(f.base, "list.json"),
+      JSON.stringify({ result: { worktrees } }).replaceAll("REPO", f.repo),
+    );
+    assert.equal(new Sweeper(options(f)).run(), 0);
+    assert.deepEqual(archivedUnder(f), ["wt"]);
+  }
+});
+
+test("a FIFO at a checkout's git files neither hangs the sweep nor loses anything", () => {
+  const admin = (f: Fixture) => fs.readFileSync(path.join(f.repo, ".git"), "utf8").trim().replace(/^gitdir: /, "");
+  for (const target of [
+    (f: Fixture) => path.join(admin(f), "index"),
+    (f: Fixture) => path.join(f.main, ".git", "packed-refs"),
+    (f: Fixture) => path.join(f.main, ".git", "info", "exclude"),
+    (f: Fixture) => path.join(admin(f), "gitdir"),
+    (f: Fixture) => path.join(f.repo, ".git"),
+  ]) {
+    const f = fixture();
+    stale(f);
+    const file = target(f);
+    fs.rmSync(file, { force: true });
+    execFileSync("mkfifo", [file]);
+    // The sweep runs in a child so a hang fails the test instead of blocking it.
+    const r = spawnSync(
+      "bash",
+      ["-c", 'ulimit -v 4194304; exec timeout --kill-after=5 60 "$@"', "_", process.execPath, path.join(import.meta.dirname, "tmp-sweep.ts"),
+        "--root", f.root, "--archive-root", f.archive],
+      {
+        encoding: "utf8",
+        env: { ...process.env, HOME: f.base, TMP_SWEEP_REQUIRE_NFS: "0", TMP_SWEEP_NOW: new Date(NOW).toISOString(), ORCA_CLI_COMMAND: f.orca },
+      },
+    );
+    assert.notEqual(r.status, 124, `the sweep hung on ${file}`);
+    assert.equal(r.status, 1, `${file}: ${r.stdout}${r.stderr}`);
+    assert.ok(exists(f, "shots/old.png"), "nothing archived from a refused checkout");
+    assert.deepEqual(archivedUnder(f), []);
+  }
 });

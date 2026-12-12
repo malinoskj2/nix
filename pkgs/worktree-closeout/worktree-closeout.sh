@@ -32,6 +32,11 @@ die() {
   exit 1
 }
 
+# A sandbox can swap a FIFO in for a file after it was checked, and opening one blocks.
+bounded() {
+  timeout --kill-after=5 "$1" "${@:2}"
+}
+
 into='' delete_branch='' dry_run='' skip_idle_check='' allow_uninspectable='' selector=''
 while (($#)); do
   case $1 in
@@ -231,9 +236,9 @@ build_output() {
       ;;
     *)
       if [[ -f $dir/CACHEDIR.TAG ]]; then
-        [[ $(head -c 43 -- "$dir/CACHEDIR.TAG") == 'Signature: 8a477f597d28d172789f06886806bc55' ]]
+        [[ $(bounded 10 head -c 43 -- "$dir/CACHEDIR.TAG") == 'Signature: 8a477f597d28d172789f06886806bc55' ]]
       else
-        [[ -f $dir/pyvenv.cfg && -x $dir/bin/python ]] && grep -q '^home *=' -- "$dir/pyvenv.cfg"
+        [[ -f $dir/pyvenv.cfg && -x $dir/bin/python ]] && bounded 10 grep -q '^home *=' -- "$dir/pyvenv.cfg"
       fi
       ;;
   esac
@@ -280,8 +285,8 @@ matches_copy() {
     source_value=$(stat -c '%s' -- "$src") || return 1
     target_value=$(stat -c '%s' -- "$target") || return 1
     [[ $source_value == "$target_value" ]] || return 1
-    source_value=$(sha256sum <"$src") || return 1
-    target_value=$(sha256sum <"$target") || return 1
+    source_value=$(bounded 3600 sha256sum -- "$src" | cut -d' ' -f1) || return 1
+    target_value=$(bounded 3600 sha256sum -- "$target" | cut -d' ' -f1) || return 1
   fi
   [[ $source_value == "$target_value" ]]
 }
@@ -300,14 +305,15 @@ fi
 
 for i in "${!sources[@]}"; do
   mkdir -p "$(dirname -- "${targets[i]}")"
-  cp -aT --reflink=auto --update=none -- "$path/${sources[i]}" "${targets[i]}"
+  bounded 3600 cp -aT --reflink=auto --update=none -- "$path/${sources[i]}" "${targets[i]}" ||
+    die "can't copy $path/${sources[i]}"
 done
 
 check_idle
 worktree_birth=$(stat -c %W -- "$path/.git") || worktree_birth=0
 clock_ticks=$(getconf CLK_TCK) || clock_ticks=''
 quarantine=$(mktemp -d -- "$path.closeout.XXXXXXXX")
-safe-git --main "$main" -C "$main" worktree move -- "$path" "$quarantine/checkout" || die "can't quarantine $path"
+safe-git --main "$main" --timeout 3600 -C "$main" worktree move -- "$path" "$quarantine/checkout" || die "can't quarantine $path"
 path=$quarantine/checkout
 check_processes() {
   node "$WORKTREE_CLOSEOUT_PROC_SCAN" "$path" "$original" "$worktree_birth" "$clock_ticks" "$allow_uninspectable" >>"$scratch/skipped-processes" ||
@@ -336,7 +342,7 @@ fi
 # Tracked and untracked files were checked and backed up above; without --force, git would
 # run status inside the checkout.
 check_processes
-safe-git --main "$main" -C "$main" worktree remove --force -- "$path" ||
+safe-git --main "$main" --timeout 3600 -C "$main" worktree remove --force -- "$path" ||
   die "Git removal failed and may have partially removed the checkout. The backups in $dest remain."
 [[ ! -e $path && ! -L $path ]] || die "Git reported removal but $path still exists"
 if [[ -n $branch ]] && ! safe-git --main "$main" -C "$main" branch -d -- "${branch#refs/heads/}"; then

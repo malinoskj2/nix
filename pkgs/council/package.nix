@@ -18,6 +18,7 @@ let
     root = ./.;
     fileset = lib.fileset.unions [
       ./package.json
+      ./src
       ./tests
     ];
   };
