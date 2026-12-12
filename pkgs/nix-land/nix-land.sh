@@ -10,7 +10,7 @@ then bot-sandbox-refresh. It prunes stale remote-tracking refs, which sandboxes 
 must pass git-repo-guard; git runs without the repository's hooks or fsmonitor.
 
 The checks replace `nix flake check`, which evaluated every host and check at once: one
-command lists the flake's outputs and checks their structure, then every package, shell, app
+pure evaluation of the pinned merge lists the flake's outputs and checks their structure, then every package, shell, app
 and formatter of this system and every host without a check here is evaluated, and every
 check of this system built (hosts last), each in its own Nix command with --max-jobs 1, and only while
 MemAvailable is at least 16 GiB (it waits up to NIX_LAND_MEMORY_WAIT seconds, 1800 by
@@ -332,13 +332,16 @@ step() {
   fi
 }
 
-step 'reading the local system' eval --raw --impure --expr builtins.currentSystem
+step 'reading the local system' config show system
 system=$(<"$step_out")
 [[ $system =~ ^[a-z0-9_]+-[a-z0-9_]+$ ]] || fail flake-check "unexpected local system $system"
 
+# Pure evaluation cannot import even a store path, so the packaged expression goes in as text,
+# and the listing reads nothing but the pinned flake and its locked inputs.
+listing=$(<"$NIX_LAND_STRUCTURE") || fail flake-check "cannot read $NIX_LAND_STRUCTURE"
 say "listing the flake's outputs for $system"
-step "listing the flake's outputs" eval --json --no-update-lock-file -f "$NIX_LAND_STRUCTURE" \
-  --apply "f: f { flake = \"$flake\"; system = \"$system\"; }"
+step "listing the flake's outputs" eval --json --pure-eval --no-update-lock-file \
+  --expr "($listing) { flake = \"$flake\"; system = \"$system\"; }"
 structure=$(<"$step_out")
 printf '%s\n' "$structure" >>"$log"
 jq -e '([.problems, .checks, .packages, .devShells, .apps, .hosts] | all(type == "array" and all(type == "string")))
@@ -359,24 +362,24 @@ has_check nix-land || fail flake-check "checks.$system.nix-land is missing, so t
 # and every NixOS configuration; the host checks build the hosts of this system.
 say "evaluating ${#packages[@]} package(s), ${#dev_shells[@]} shell(s) and ${#apps[@]} app(s), one at a time"
 for name in "${packages[@]}"; do
-  step "evaluating packages.$system.$name" eval --raw --no-update-lock-file "$flake#packages.$system.$name.drvPath"
+  step "evaluating packages.$system.$name" eval --raw --pure-eval --no-update-lock-file "$flake#packages.$system.$name.drvPath"
 done
 for name in "${dev_shells[@]}"; do
-  step "evaluating devShells.$system.$name" eval --raw --no-update-lock-file "$flake#devShells.$system.$name.drvPath"
+  step "evaluating devShells.$system.$name" eval --raw --pure-eval --no-update-lock-file "$flake#devShells.$system.$name.drvPath"
 done
 for name in "${apps[@]}"; do
-  step "evaluating apps.$system.$name" eval --raw --no-update-lock-file "$flake#apps.$system.$name" \
+  step "evaluating apps.$system.$name" eval --raw --pure-eval --no-update-lock-file "$flake#apps.$system.$name" \
     --apply 'app: if app.type == "app" && builtins.isString app.program then "app" else "other"'
   [[ $(<"$step_out") == app ]] || fail flake-check "apps.$system.$name is not an app with a program"
 done
 if [[ $(jq -r .formatter <<<"$structure") == true ]]; then
-  step "evaluating formatter.$system" eval --raw --no-update-lock-file "$flake#formatter.$system.drvPath"
+  step "evaluating formatter.$system" eval --raw --pure-eval --no-update-lock-file "$flake#formatter.$system.drvPath"
 fi
 for host in "${hosts[@]}"; do
   has_check "host-$host" && continue
   say "evaluating host $host"
   # shellcheck disable=SC2016
-  step "evaluating nixosConfigurations.$host" eval --raw --no-update-lock-file "$flake#nixosConfigurations.$host" \
+  step "evaluating nixosConfigurations.$host" eval --raw --pure-eval --no-update-lock-file "$flake#nixosConfigurations.$host" \
     --apply 'host: "${host.pkgs.stdenv.hostPlatform.system} ${host.config.system.build.toplevel.type}"'
   result=$(<"$step_out")
   [[ ${result#* } == derivation ]] || fail flake-check "nixosConfigurations.$host's toplevel is not a derivation"
@@ -395,7 +398,7 @@ for name in "${ordered[@]}"; do
     memory_gate "checks.$system.$name"
     say "building checks.$system.$name, attempt $attempt"
     echo "nix-land: checks.$system.$name, attempt $attempt" >>"$log"
-    if nix_one build --no-link --print-build-logs --no-update-lock-file "$flake#checks.$system.$name" >"$check_log" 2>&1; then
+    if nix_one build --no-link --print-build-logs --pure-eval --no-update-lock-file "$flake#checks.$system.$name" >"$check_log" 2>&1; then
       cat "$check_log" >>"$log"
       break
     fi

@@ -15,10 +15,12 @@ printf '#!/bin/sh\nexit 0\n' >stubs/bot-sandbox-refresh
 # The lint build reports LINT_STATUS, or fails to build when it is "error". Each build of a
 # check NAME prints checks/NAME.N and fails when it exists, N counting that check's builds.
 # Evaluations fail with eval-fail/ATTR's text, and a host evaluates to host-system/HOST's
-# system, aarch64-linux by default. Every call is recorded in nix-calls.
+# system, aarch64-linux by default. Every call is recorded in nix-calls, and any evaluation
+# other than the lint build that isn't explicitly pure fails.
 cat >nix-stub.bash <<'STUB'
 set -u
-printf '%s\n' "$*" >>"$NIX_LAND_TEST_ROOT/nix-calls"
+all="$*"
+printf '%s\n' "${all//$'\n'/\\n}" >>"$NIX_LAND_TEST_ROOT/nix-calls"
 root=$NIX_LAND_TEST_ROOT
 command=$1
 shift
@@ -26,11 +28,19 @@ target=''
 for arg in "$@"; do
   case $arg in *'#'*) target=${arg#*#} ;; esac
 done
+if [[ $command == eval || ($command == build && " $* " != *" -f $NIX_LAND_LINT "*) ]]; then
+  if [[ " $* " != *' --pure-eval '* || " $* " == *' --impure '* || " $* " == *' -f '* || " $* " == *' --file '* ]]; then
+    echo "error: impure nix $command: $*" >&2
+    exit 1
+  fi
+fi
 case $command in
+  config)
+    [[ $* == '--max-jobs 1 show system' ]] || exit 1
+    printf x86_64-linux
+    ;;
   eval)
-    if [[ " $* " == *' builtins.currentSystem '* ]]; then
-      printf x86_64-linux
-    elif [[ " $* " == *' -f '* ]]; then
+    if [[ " $* " == *' --expr '* ]]; then
       if [[ -f $root/structure-error ]]; then
         cat "$root/structure-error" >&2
         exit 1
@@ -79,6 +89,7 @@ esac
 STUB
 printf '#!/bin/sh\nexec bash %s/nix-stub.bash "$@"\n' "$root" >stubs/nix
 export NIX_LAND_TEST_ROOT=$root NIX_LAND_LINT=$root/lint.nix NIX_LAND_STRUCTURE=$root/structure.nix LINT_STATUS=0
+echo '{ flake, system }: "structure-marker"' >structure.nix
 export NIX_LAND_MEMINFO=$root/meminfo NIX_LAND_MEMORY_WAIT=0
 plenty_of_memory() { printf 'MemTotal:       67108864 kB\nMemAvailable:   %s kB\n' "${1:-33554432}" >meminfo; }
 plenty_of_memory
@@ -360,6 +371,7 @@ out=$(land --dry-run work --expect "$(work_sha)")
 }
 merged=${out#CHECKED }
 flake="git\+file://[^ #]*\?rev=$merged"
+wt_root=$root/tmp/CLONE
 if grep -v -- '--max-jobs 1' nix-calls; then
   echo 'a Nix command ran without --max-jobs 1' >&2
   exit 1
@@ -368,21 +380,30 @@ if grep -E '^flake |nixosConfigurations\.[a-z-]+.*nixosConfigurations\.|host-[a-
   echo 'a Nix command checked the whole flake or more than one host' >&2
   exit 1
 fi
-sed -E "s|$flake|FLAKE|g; s|-f [^ ]+ --apply .*|-f STRUCTURE|; s|--apply .*||; s| +$||" nix-calls >calls
+sed -E "s|$flake|FLAKE|g; s|--expr .*|--expr LISTING|; s|--apply .*||; s| +$||" nix-calls >calls
 diff -u - calls <<'EOF'
-eval --max-jobs 1 --raw --impure --expr builtins.currentSystem
-eval --max-jobs 1 --json --no-update-lock-file -f STRUCTURE
-eval --max-jobs 1 --raw --no-update-lock-file FLAKE#packages.x86_64-linux.a.drvPath
-eval --max-jobs 1 --raw --no-update-lock-file FLAKE#packages.x86_64-linux.b.drvPath
-eval --max-jobs 1 --raw --no-update-lock-file FLAKE#devShells.x86_64-linux.default.drvPath
-eval --max-jobs 1 --raw --no-update-lock-file FLAKE#apps.x86_64-linux.run
-eval --max-jobs 1 --raw --no-update-lock-file FLAKE#formatter.x86_64-linux.drvPath
-eval --max-jobs 1 --raw --no-update-lock-file FLAKE#nixosConfigurations.pi
-build --max-jobs 1 --no-link --print-build-logs --no-update-lock-file FLAKE#checks.x86_64-linux.nix-land
-build --max-jobs 1 --no-link --print-build-logs --no-update-lock-file FLAKE#checks.x86_64-linux.unit
-build --max-jobs 1 --no-link --print-build-logs --no-update-lock-file FLAKE#checks.x86_64-linux.host-home
+config --max-jobs 1 show system
+eval --max-jobs 1 --json --pure-eval --no-update-lock-file --expr LISTING
+eval --max-jobs 1 --raw --pure-eval --no-update-lock-file FLAKE#packages.x86_64-linux.a.drvPath
+eval --max-jobs 1 --raw --pure-eval --no-update-lock-file FLAKE#packages.x86_64-linux.b.drvPath
+eval --max-jobs 1 --raw --pure-eval --no-update-lock-file FLAKE#devShells.x86_64-linux.default.drvPath
+eval --max-jobs 1 --raw --pure-eval --no-update-lock-file FLAKE#apps.x86_64-linux.run
+eval --max-jobs 1 --raw --pure-eval --no-update-lock-file FLAKE#formatter.x86_64-linux.drvPath
+eval --max-jobs 1 --raw --pure-eval --no-update-lock-file FLAKE#nixosConfigurations.pi
+build --max-jobs 1 --no-link --print-build-logs --pure-eval --no-update-lock-file FLAKE#checks.x86_64-linux.nix-land
+build --max-jobs 1 --no-link --print-build-logs --pure-eval --no-update-lock-file FLAKE#checks.x86_64-linux.unit
+build --max-jobs 1 --no-link --print-build-logs --pure-eval --no-update-lock-file FLAKE#checks.x86_64-linux.host-home
 EOF
-grep -q "f: f { flake = \"git+file://$root/tmp/nix-land\.[A-Za-z0-9]*?rev=$merged\"; system = \"x86_64-linux\"; }" nix-calls
+# The listing is the packaged expression's text applied to the pinned flake, not a file Nix reads.
+grep -qxF "eval --max-jobs 1 --json --pure-eval --no-update-lock-file --expr ({ flake, system }: \"structure-marker\") { flake = \"git+file://$wt_root?rev=$merged\"; system = \"x86_64-linux\"; }" \
+  <(sed -E "s|git\\+file://$root/tmp/nix-land\\.[A-Za-z0-9]+\\?|git+file://$wt_root?|" nix-calls)
+
+setup
+mv structure.nix structure.nix.saved
+out=$(land --dry-run work --expect "$(work_sha)") && exit 1
+mv structure.nix.saved structure.nix
+[[ $out == "FAILED flake-check cannot read $root/structure.nix" ]]
+[[ ! -e nix-calls ]] || ! grep -q -- --expr nix-calls
 
 structure_failure() {
   expect_failure flake-check
@@ -437,7 +458,7 @@ grep -q 'only 8 GiB available before reading the local system' stderr
 setup
 cat >stubs/nix <<EOF
 #!/bin/sh
-case "\$*" in *' -f '*) printf 'MemAvailable: 1048576 kB\n' >"$root/meminfo" ;; esac
+case "\$*" in *' --expr '*) printf 'MemAvailable: 1048576 kB\n' >"$root/meminfo" ;; esac
 exec bash $root/nix-stub.bash "\$@"
 EOF
 expect_failure memory
