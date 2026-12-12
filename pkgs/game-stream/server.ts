@@ -397,7 +397,8 @@ export function serve(config: ServeConfig, platform: Platform): Promise<void> {
       next.mediaServer = new Supervised(
         "mediamtx",
         () => {
-          const child = spawn(config.tools.mediamtx, [p.mediaConfig], { env, stdio: ["ignore", "pipe", "pipe"] });
+          // MediaMTX writes a self-signed auto.crt and auto.key into its working directory.
+          const child = spawn(config.tools.mediamtx, [p.mediaConfig], { env, cwd: config.stateDir, stdio: ["ignore", "pipe", "pipe"] });
           const onLine = (line: string) => {
             if (line.includes(`is publishing to path '${STREAM}'`)) next.publishing++;
             else if (line.includes(`is publishing to path '${AUDIO_STREAM}'`)) next.audioPublishing++;
