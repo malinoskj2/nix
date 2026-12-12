@@ -590,12 +590,14 @@
       codec = msg.codec;
       const config = { codec: msg.codec, codedWidth: msg.width, codedHeight: msg.height, optimizeForLatency: true, hardwareAcceleration: 'no-preference' };
       if (msg.description) config.description = Uint8Array.from(atob(msg.description), (ch) => ch.charCodeAt(0));
-      const hwSupport = await VideoDecoder.isConfigSupported({ ...config, hardwareAcceleration: 'prefer-hardware' }).catch(() => null);
-      hw = hwSupport && hwSupport.supported ? 'GPU decode' : 'CPU decode';
+      // The keyframe follows this message at once, so the decoder takes it before the GPU check returns.
       self.configure(config);
       waitingForKey = true;
       setStatus('ok', 'WebCodecs live');
       video.play().catch(() => {});
+      hw = '';
+      const hwSupport = await VideoDecoder.isConfigSupported({ ...config, hardwareAcceleration: 'prefer-hardware' }).catch(() => null);
+      if (wcDecoder === self) hw = hwSupport && hwSupport.supported ? 'GPU decode' : 'CPU decode';
     }, (data) => {
       if (!decoder || decoder.state !== 'configured') return;
       const bytes = new Uint8Array(data);

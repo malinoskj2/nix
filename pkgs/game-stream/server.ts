@@ -30,7 +30,7 @@ import {
   type EncodeInputs,
   type Preferences,
 } from "./config.ts";
-import { FragmentSplitter, IvfSplitter, type VideoConfig, type VideoSample } from "./webcodecs.ts";
+import { FragmentSplitter, IvfSplitter, KeyframeGate, type VideoConfig, type VideoSample } from "./webcodecs.ts";
 import { parseInputLine, RESOLUTIONS } from "./input.ts";
 import { publishStream } from "./orca.ts";
 import { processRef, type ProcessRef } from "./processes.ts";
@@ -378,6 +378,8 @@ export function serve(config: ServeConfig, platform: Platform): Promise<void> {
     while (activating && activatingKey !== key) await activating.catch(() => {});
     if (pipeline) return pipeline;
     activatingKey = key;
+    // A refresh the stream raised goes back down when it never starts, as it does at teardown.
+    let raised: DisplayOutput | null = null;
     activating ??= (async () => {
       // A page that arrives while the last pipeline is going down waits for it, so the two never share state.
       while (deactivating) await deactivating;
@@ -397,6 +399,7 @@ export function serve(config: ServeConfig, platform: Platform): Promise<void> {
       let hz = outputHz(output);
       const mode = raisedMode(output, fps);
       if (mode) {
+        raised = output;
         await platform.setMode(output.name, mode).catch((err: Error) => console.error(`[game-stream] could not set ${output.name} to ${mode}: ${err.message}`));
         const now = (await platform.outputs()).find((o) => o.name === output.name && o.display === output.display);
         if (now) hz = outputHz(now);
@@ -491,9 +494,14 @@ export function serve(config: ServeConfig, platform: Platform): Promise<void> {
       touch();
       console.error(`[game-stream] active: ${output.name} on ${output.display} (${output.width}x${output.height}@${hz}Hz), audio ${audio || "off"}`);
       return next;
-    })().finally(() => {
-      activating = null;
-    });
+    })()
+      .catch(async (err) => {
+        if (raised) await restoreOutput(raised);
+        throw err;
+      })
+      .finally(() => {
+        activating = null;
+      });
     return activating;
   }
 
@@ -519,21 +527,24 @@ export function serve(config: ServeConfig, platform: Platform): Promise<void> {
     status.inputConnected = false;
     await (encoderChange = encoderChange.then(stopEncoder));
     await Promise.all([current.bridge.stop(2000), current.mediaServer.stop(3000)]);
-    // The page may have resized sway's output, and the stream raised its refresh; leave it as the first viewer found it.
-    const { output } = current;
-    if (output.compositor === "sway") {
-      const mode = `${output.width}x${output.height}${output.refresh ? `@${(output.refresh / 1000).toFixed(3)}Hz` : ""}`;
-      const now = (await platform.outputs().catch(() => [])).find((o) => o.name === output.name && o.display === output.display);
-      if (now && (now.width !== output.width || now.height !== output.height || outputHz(now) !== outputHz(output))) {
-        await platform.setMode(output.name, mode).catch((err: Error) => console.error(`[game-stream] could not restore ${output.name} to ${mode}: ${err.message}`));
-      }
-    }
+    // The page may have resized sway's output, and the stream raised its refresh.
+    await restoreOutput(current.output);
     rmSync(p.mediaConfig, { force: true });
     failedEncoders.clear();
     retryEncoder = null;
     nvencRefused = null;
     Object.assign(status, { output: null, display: null, audio: null, fps: null, encoderNote: null, bridgeReady: false });
     writeStatus();
+  }
+
+  // Leaves a sway output as the first viewer found it.
+  async function restoreOutput(output: DisplayOutput) {
+    if (output.compositor !== "sway") return;
+    const mode = `${output.width}x${output.height}${output.refresh ? `@${(output.refresh / 1000).toFixed(3)}Hz` : ""}`;
+    const now = (await platform.outputs().catch(() => [])).find((o) => o.name === output.name && o.display === output.display);
+    if (now && (now.width !== output.width || now.height !== output.height || outputHz(now) !== outputHz(output))) {
+      await platform.setMode(output.name, mode).catch((err: Error) => console.error(`[game-stream] could not restore ${output.name} to ${mode}: ${err.message}`));
+    }
   }
 
   function fail(message: string) {
@@ -863,13 +874,11 @@ export function serve(config: ServeConfig, platform: Platform): Promise<void> {
     v.remux = child;
     v.webcodecs = true;
     prefixed(child.stderr, "webcodecs");
-    let waitingForKey = true;
+    const gate = new KeyframeGate(WEBCODECS_BACKLOG);
     const onConfig = (c: VideoConfig) =>
       v.socket.send(JSON.stringify({ type: "webcodecs/config", codec: c.codec, width: c.width, height: c.height, description: c.description?.toString("base64") ?? null }));
     const onSample = (sample: VideoSample) => {
-      if (v.socket.buffered > WEBCODECS_BACKLOG) waitingForKey = true;
-      if (waitingForKey && !sample.key) return;
-      waitingForKey = false;
+      if (!gate.pass(sample.key, v.socket.buffered)) return;
       v.socket.sendBinary(Buffer.concat([Buffer.from([sample.key ? 1 : 0]), sample.data]));
     };
     const splitter = codec === "av1" ? new IvfSplitter(AV1_CODEC, onConfig, onSample) : new FragmentSplitter(onConfig, onSample);
@@ -945,8 +954,9 @@ export function serve(config: ServeConfig, platform: Platform): Promise<void> {
       }
     } else if (msg.type === "mse" && !v.whep && !v.whepAudio && !v.remux) {
       startRemux(v, current);
-    } else if (msg.type === "webcodecs" && !v.whep && !v.remux && encoder) {
-      startWebCodecs(v, current, encoder);
+    } else if (msg.type === "webcodecs" && !v.whep && !v.remux) {
+      if (encoder) startWebCodecs(v, current, encoder);
+      else v.socket.send(JSON.stringify({ type: "error", value: status.error ?? "no encoder is running" }));
     }
   }
 

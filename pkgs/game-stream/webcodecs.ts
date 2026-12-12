@@ -242,3 +242,24 @@ export class IvfSplitter {
     }
   }
 }
+
+// Whether each frame goes to a page: none while more than `backlog` bytes wait to reach it, keyframes
+// included, and after that only from the next keyframe.
+export class KeyframeGate {
+  private waiting = true;
+  private readonly backlog: number;
+
+  constructor(backlog: number) {
+    this.backlog = backlog;
+  }
+
+  pass(key: boolean, buffered: number): boolean {
+    if (buffered > this.backlog) {
+      this.waiting = true;
+      return false;
+    }
+    if (this.waiting && !key) return false;
+    this.waiting = false;
+    return true;
+  }
+}

@@ -32,7 +32,7 @@ import {
   type DisplayOutput,
 } from "./config.ts";
 import { encode, parseEncodeInputs } from "./encode.ts";
-import { av1Key, FragmentSplitter, IvfSplitter, type VideoConfig, type VideoSample } from "./webcodecs.ts";
+import { av1Key, FragmentSplitter, IvfSplitter, KeyframeGate, type VideoConfig, type VideoSample } from "./webcodecs.ts";
 import { parseInputLine } from "./input.ts";
 import { acquireLock, LockHeld } from "./lock.ts";
 import { publishStream, unpublishStream } from "./orca.ts";
@@ -502,6 +502,16 @@ describe("fragmented MP4 to WebCodecs", () => {
   });
 });
 
+describe("WebCodecs backlog", () => {
+  test("a page past the backlog gets nothing, keyframes included, and resumes from the next keyframe once it drains", () => {
+    const gate = new KeyframeGate(100);
+    const sent = (frames: Array<[boolean, number]>) => frames.map(([key, buffered]) => gate.pass(key, buffered));
+    assert.deepEqual(sent([[false, 0], [true, 0], [false, 50]]), [false, true, true]);
+    assert.deepEqual(sent([[false, 101], [true, 101], [true, 5000], [false, 101]]), [false, false, false, false]);
+    assert.deepEqual(sent([[false, 0], [true, 0], [false, 0]]), [false, true, true]);
+  });
+});
+
 describe("processes", () => {
   test("refs survive only for the same process", async () => {
     const child = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"]);
@@ -846,6 +856,9 @@ setInterval(() => {
   }
 
   const failSize = join(dir, "fail-size");
+  // With the sway file the display is a 60 Hz sway output, which the stream raises; with fail-port activation fails after that.
+  const swayOutput = join(dir, "sway");
+  const failPort = join(dir, "fail-port");
   const send = (socket: net.Socket, value: object | string) =>
     socket.write(masked(0x1, Buffer.from(typeof value === "string" ? value : JSON.stringify(value))));
   const origin = () => ({ Origin: `http://127.0.0.1:${port}` });
@@ -892,17 +905,28 @@ setInterval(() => {
 import { serve, freeLoopbackPort } from ${JSON.stringify(new URL("./server.ts", import.meta.url).pathname)};
 const note = (what) => appendFileSync(${JSON.stringify(log("platform"))}, what + "\\n");
 let up = false;
+let swayHz = 60;
 await serve(${JSON.stringify(config)}, {
-  outputs: async () => up ? [{ compositor: "hyprland", display: "hyprland-1", name: "NESTED-1", width: 1920, height: 1080, focused: true }] : [],
+  outputs: async () => {
+    if (existsSync(${JSON.stringify(swayOutput)})) return [{ compositor: "sway", display: "wayland-1", name: "HEADLESS-1", width: 1280, height: 800, refresh: swayHz * 1000, focused: true }];
+    return up ? [{ compositor: "hyprland", display: "hyprland-1", name: "NESTED-1", width: 1920, height: 1080, focused: true }] : [];
+  },
   displayUp: async () => { note("display up"); up = true; },
   audioSource: async () => "sandbox-speaker.monitor",
   windows: async () => 0,
-  setMode: async (o, m) => note("mode " + o + " " + m),
+  setMode: async (o, m) => {
+    note("mode " + o + " " + m);
+    const hz = /@([0-9.]+)Hz$/.exec(m);
+    if (hz) swayHz = Math.round(Number(hz[1]));
+  },
   outputSize: async () => {
     if (existsSync(${JSON.stringify(failSize)})) throw new Error("the compositor did not answer");
     return null;
   },
-  freePort: freeLoopbackPort,
+  freePort: async () => {
+    if (existsSync(${JSON.stringify(failPort)})) throw new Error("no free port");
+    return freeLoopbackPort();
+  },
 });
 process.exit(0);
 `,
@@ -1074,6 +1098,33 @@ process.exit(0);
     assert.deepEqual(binary[0].subarray(1), AV1_KEY);
     assert.match(lines("ffmpeg").at(-1)!, / -f ivf pipe:1$/);
     media.socket.destroy();
+    await waitFor(() => status().active === false && status().children.length === 0);
+  });
+
+  test("a WebCodecs request with no encoder running gets an error", async () => {
+    const media = await upgrade(`/media?token=${token}`, origin());
+    const seen = messages(media.socket, media.rest);
+    send(media.socket, { type: "webcodecs" });
+    await waitFor(() => seen.some((m) => m.type === "error"));
+    assert.match(String(seen.find((m) => m.type === "error")!.value), /no encoder is running/);
+    assert.ok(!seen.some((m) => m.type === "webcodecs/config" || m.type === "binary"));
+    media.socket.destroy();
+    await waitFor(() => status().active === false && status().children.length === 0);
+  });
+
+  test("an activation that fails after raising a sway output's refresh puts it back", async () => {
+    writeFileSync(swayOutput, "");
+    writeFileSync(failPort, "");
+    const before = lines("platform").length;
+    const media = await upgrade(`/media?token=${token}`, origin());
+    const seen = messages(media.socket, media.rest);
+    send(media.socket, { type: "hello", codecs: ["h264"] });
+    await waitFor(() => seen.some((m) => m.type === "error"));
+    assert.match(String(seen.find((m) => m.type === "error")!.value), /no free port/);
+    assert.deepEqual(lines("platform").slice(before), ["mode HEADLESS-1 1280x800@120Hz", "mode HEADLESS-1 1280x800@60.000Hz"]);
+    media.socket.destroy();
+    rmSync(failPort);
+    rmSync(swayOutput);
     await waitFor(() => status().active === false && status().children.length === 0);
   });
 
