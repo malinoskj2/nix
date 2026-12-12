@@ -63,9 +63,10 @@ failed request leaves the stored definitions and cache unchanged.
 
 Nix installs the planner as `sculta-goal-planner`, with all five engines on its PATH, on the host
 and in every agent sandbox, registered as the `goal-planner` MCP server for Claude Code, Codex
-and OpenCode. Outputs go under `$XDG_CACHE_HOME/sculta-goal-planner` (one directory per
-connection) unless `SCULTA_GOAL_PLANNER_OUTPUT` names another folder; copy what you keep into
-the project, such as its `.tmp/`. Jolteon renders on the CPU here, so planner renders never
+and OpenCode. Each connection writes its outputs to its own directory under
+`$XDG_CACHE_HOME/sculta-goal-planner` (or `SCULTA_GOAL_PLANNER_OUTPUT`), which is deleted when
+the connection closes, so copy what you keep into the project, such as its `.tmp/`, as soon as
+a receipt names it. Jolteon renders on the CPU here, so planner renders never
 need a GPU lease.
 
 Upstream's guide: https://github.com/wrong-nebula/sculta/blob/main/examples/goal-planner/README.md

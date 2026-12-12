@@ -15,7 +15,13 @@
   ...
 }@args:
 rustPlatform.buildRustPackage (
-  removeAttrs args [
+  {
+    cargoBuildFlags = lib.concatMap (p: [
+      "-p"
+      p
+    ]) packages;
+  }
+  // removeAttrs args [
     "rev"
     "hash"
     "packages"
@@ -31,14 +37,6 @@ rustPlatform.buildRustPackage (
     };
 
     inherit cargoHash;
-    cargoBuildFlags = lib.concatMap (p: [
-      "-p"
-      p
-    ]) packages;
-
-    # Upstream's suites write fixtures beside the sources and some drive Blender; the smoke tests in
-    # the sandbox cover the installed binaries instead.
-    doCheck = false;
 
     meta = {
       inherit description license mainProgram;

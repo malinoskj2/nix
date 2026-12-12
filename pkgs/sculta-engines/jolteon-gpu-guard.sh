@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # The build defaults to the CPU. A GPU backend needs the shared scheduler's lease: without one,
 # auto (which RootCause asks for) renders on the CPU and gpu or vulkan refuses to start.
+export JOLTEON_CACHE_DIR=${JOLTEON_CACHE_DIR:-${XDG_CACHE_HOME:-$HOME/.cache}/jolteon}
 args=()
 while (($#)); do
   if [[ $1 == --backend && $# -ge 2 && -z ${GPU_LEASE_ID:-} ]]; then

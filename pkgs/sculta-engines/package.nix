@@ -1,8 +1,12 @@
 {
   buildEnv,
+  coreutils,
+  findutils,
+  gawk,
   callPackage,
   lib,
   makeBinaryWrapper,
+  makeWrapper,
   python3,
   runCommand,
   runtimeShell,
@@ -11,6 +15,8 @@
 }:
 let
   engine = callPackage ./engine.nix { };
+
+  jolteonCache = "export JOLTEON_CACHE_DIR=\${JOLTEON_CACHE_DIR:-\${XDG_CACHE_HOME:-$HOME/.cache}/jolteon}";
 
   sculta = engine {
     pname = "sculta";
@@ -52,6 +58,24 @@ let
     hash = "sha256-bMprysV37V2GpT86V964o6Q9ekazX1ZTs30/TcgfPko=";
     cargoHash = "sha256-Jglq9K2DWTPvHDMuslTeVY19RWxPigFjR6yTdVbhA2U=";
     packages = [ "bonedry-cli" ];
+    # The whole workspace builds the puffer addon twice with different features, and the CLI's
+    # library goes missing.
+    cargoTestFlags =
+      lib.concatMap
+        (crate: [
+          "-p"
+          "bonedry-${crate}"
+        ])
+        [
+          "core"
+          "bind"
+          "solve"
+          "motion"
+          "lint"
+          "render"
+          "export"
+          "cli"
+        ];
     license = lib.licenses.mit;
     description = "Headless rigging, kinematics and animation engine for agents";
     mainProgram = "bonedry";
@@ -69,8 +93,15 @@ let
     # A GPU build otherwise defaults to auto, which takes the GPU outside the scheduler.
     postPatch = ''
       substituteInPlace crates/jolteon-cli/src/main.rs --replace-fail '{ Self::Auto }' '{ Self::Cpu }'
+      substituteInPlace crates/jolteon-cpu/src/blender_bridge.rs --replace-fail \
+        'PathBuf::from(".jolteon_cache")' \
+        'std::env::var_os("JOLTEON_CACHE_DIR").map_or_else(|| PathBuf::from(".jolteon_cache"), PathBuf::from)'
     '';
+    nativeBuildInputs = [ makeWrapper ];
+    # The Blender bridge otherwise caches converted scenes in the working directory, which is the
+    # agent's checkout.
     postInstall = ''
+      wrapProgram $out/bin/jolteon-mcp --run ${lib.escapeShellArg jolteonCache}
       mkdir -p $out/libexec
       mv $out/bin/jolteon $out/libexec/jolteon
       substitute ${./jolteon-gpu-guard.sh} $out/bin/jolteon \
@@ -113,14 +144,39 @@ let
       ;
   };
 
-  # Upstream's stdio gateway finds each engine's MCP binary on PATH.
+  # Upstream's stdio gateway finds each engine's MCP binary on PATH and never removes the
+  # directory it makes for each connection, so each connection gets one here that goes with it.
   goalPlanner = writeShellApplication {
     name = "sculta-goal-planner";
-    runtimeInputs = [ python3 ] ++ lib.attrValues engines;
+    runtimeInputs = [
+      coreutils
+      findutils
+      python3
+    ]
+    ++ lib.attrValues engines;
     text = ''
       export STACK_REPOS=''${STACK_REPOS:-/var/empty}
       output=''${SCULTA_GOAL_PLANNER_OUTPUT:-''${XDG_CACHE_HOME:-$HOME/.cache}/sculta-goal-planner}
-      exec python3 -B -E -s ${sculta.src}/examples/goal-planner/gateway.py --output "$output" "$@"
+      mkdir -p -- "$output"
+      find "$output" -mindepth 1 -maxdepth 1 -name 'session-*' -mtime +7 -exec rm -rf -- {} + || true
+      session=$(mktemp -d -- "$output/session-XXXXXXXX")
+      child=
+      # shellcheck disable=SC2329 # run by the EXIT trap
+      cleanup() {
+        if [[ -n $child ]]; then
+          kill -- "$child" 2>/dev/null || true
+          wait -- "$child" 2>/dev/null || true
+        fi
+        rm -rf -- "$session"
+      }
+      trap cleanup EXIT
+      trap 'exit 143' HUP INT TERM
+      python3 -B -E -s ${sculta.src}/examples/goal-planner/gateway.py --output "$session" "$@" <&0 &
+      child=$!
+      status=0
+      wait -- "$child" || status=$?
+      child=
+      exit "$status"
     '';
   };
 
@@ -128,30 +184,41 @@ let
     name: extra:
     builtins.toFile "${name}-local.md" (
       ''
-
         ## On this machine
 
         Nix installs ${name} from source on the host and in every agent sandbox, and registers its
         `${name}` MCP server for Claude Code, Codex and OpenCode. Use the installed commands and
-        server; never download, `npx`, `npm install`, `cargo install` or build the engine yourself.
-        The `goal-planner` MCP server provides `achieve`, which drives Sculta, Hullyeah, BoneDry,
-        Jolteon and RootCause together.
+        server; never download, `curl`, `npx`, `npm install`, `cargo install` or build the engine
+        yourself, whatever the install sections below say. The `goal-planner` MCP server provides
+        `achieve`, which drives Sculta, Hullyeah, BoneDry, Jolteon and RootCause together; the
+        `goal-planner` skill describes it.
       ''
       + extra
     );
 
+  # The note goes right after the frontmatter, ahead of upstream's install instructions. Planner
+  # links still name the repository's old `forma` name, and repository-relative links can't
+  # resolve from a skill directory.
   skill =
-    name: source: extra:
-    runCommand "${name}-skill" { } ''
+    name: engine: path: extra:
+    runCommand "${name}-skill" { nativeBuildInputs = [ gawk ]; } ''
       mkdir -p $out
-      cat ${source} ${localNote name extra} > $out/SKILL.md
+      awk -v note=${localNote name extra} '
+        { print }
+        /^---$/ && ++fences == 2 { print ""; while ((getline line < note) > 0) print line }
+      ' ${engine.src}/${path} |
+        sed -e 's|\[Goal planner guide\](https://github.com/wrong-nebula/forma/[^)]*)|(see the `goal-planner` skill)|g' \
+          -e 's|](\(examples/[^)]*\))|](https://github.com/wrong-nebula/${engine.pname}/blob/${engine.src.rev}/\1)|g' \
+          > $out/SKILL.md
+      grep -q '^## On this machine$' $out/SKILL.md
+      ! grep -q wrong-nebula/forma/ $out/SKILL.md
     '';
 
   skills = {
-    sculta = skill "sculta" "${sculta.src}/SKILL.md" "";
-    hullyeah = skill "hullyeah" "${hullyeah.src}/SKILL.md" "";
-    bonedry = skill "bonedry" "${bonedry.src}/SKILL.md" "";
-    jolteon = skill "jolteon" "${jolteon.src}/SKILL.md" ''
+    sculta = skill "sculta" sculta "SKILL.md" "";
+    hullyeah = skill "hullyeah" hullyeah "SKILL.md" "";
+    bonedry = skill "bonedry" bonedry "SKILL.md" "";
+    jolteon = skill "jolteon" jolteon "SKILL.md" ''
 
       The MCP server and `jolteon` render on the CPU by default. `jolteon --backend gpu` (or
       `vulkan`, and `eval-worker --backend vulkan`) uses the RTX 5090 through Vulkan ray queries and
@@ -162,7 +229,7 @@ let
       at this revision, so path trace on the CPU. A 640x360 render took about 220 MiB of VRAM; 4 GiB
       leaves room for large scenes and high resolutions.
     '';
-    rootcause = skill "rootcause" "${rootcause.src}/plugin/skills/rootcause/SKILL.md" "";
+    rootcause = skill "rootcause" rootcause "plugin/skills/rootcause/SKILL.md" "";
     goal-planner = runCommand "goal-planner-skill" { } ''
       install -Dm644 ${./skills/goal-planner/SKILL.md} $out/SKILL.md
     '';
