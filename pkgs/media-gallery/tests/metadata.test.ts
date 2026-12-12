@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict';
-import { readFile } from 'node:fs/promises';
+import { readFile, writeFile } from 'node:fs/promises';
 import { test } from 'node:test';
 import { describeShape, parseShapes } from '../annotations.ts';
-import { parseGeneration } from '../generation.ts';
+import { mergeGeneration, parseGeneration } from '../generation.ts';
+import { json, parseJson } from '../json.ts';
 import { cli, entries, fixture, get, launchHub, object } from './fixture.ts';
 
 void test('generation metadata keeps exact seeds and refuses private fields and local paths', () => {
@@ -24,6 +25,51 @@ void test('generation metadata keeps exact seeds and refuses private fields and 
     [{ width: 0 }, /width/u],
     [{ duration: -1 }, /duration/u],
   ] as const) assert.throws(() => parseGeneration(value, 'item'), message);
+});
+
+void test('generation numbers are kept exactly as given, or refused when they cannot be', () => {
+  const given = parseGeneration(parseJson('{"duration": 12.0, "parameters": {"cfg": 7.0, "steps": 30, "eta": 0.1, "scale": 1e20}}'), 'item');
+  assert.equal(json(given), '{"duration": 12.0, "parameters": {"cfg": 7.0, "steps": 30, "eta": 0.1, "scale": 1e+20}}');
+  const merged = mergeGeneration(given, parseGeneration(parseJson('{"seed": 7, "parameters": {"denoise": 1.0}}'), 'edit'));
+  assert.equal(json(merged), '{"duration": 12.0, "parameters": {"cfg": 7.0, "steps": 30, "eta": 0.1, "scale": 1e+20, "denoise": 1.0}, "seed": "7"}');
+  assert.equal(json(mergeGeneration(parseGeneration(parseJson('{"parameters": {"cfg": 7.0}}'), 'item'),
+    parseGeneration(parseJson('{"parameters": {"cfg": 7}}'), 'edit'))), '{"parameters": {"cfg": 7}}');
+  for (const text of ['{"parameters": {"seed2": 12345678901234567890}}', '{"parameters": {"eta": 0.10000000000000000001}}',
+    '{"parameters": {"eta": 1e400}}', '{"duration": 1.00000000000000000001}']) {
+    assert.throws(() => parseGeneration(parseJson(text), 'item'), /can't be kept exactly as a number; pass it as text/u, text);
+  }
+  assert.deepEqual(parseGeneration(parseJson('{"parameters": {"seed2": "12345678901234567890", "eta": 0.10, "big": 1.5e300}}'), 'item'),
+    { parameters: { seed2: '12345678901234567890', eta: 0.1, big: 1.5e300 } });
+});
+
+void test('one invalid stored generation is flagged without hiding the gallery, and an edit replaces it', async t => {
+  const f = await fixture(t);
+  assert.equal((await cli(f, ['add', f.png, '--model', 'flux-dev', '--generation', '{"parameters":{"cfg":7.0}}'])).code, 0);
+  assert.equal((await cli(f, ['add', f.mp4, '--model', 'sdxl'])).code, 0);
+  assert.match(await readFile(f.manifest, 'utf8'), /"cfg": 7\.0/u);
+  const broken = (await readFile(f.manifest, 'utf8')).replace('"model": "sdxl"', '"model": "sdxl", "seed": 1.5');
+  await writeFile(f.manifest, broken);
+
+  const listed = await cli(f, ['list']);
+  assert.equal(listed.code, 0, listed.stderr);
+  const hub = await launchHub(t, f);
+  const served = await cli(f, ['serve']);
+  assert.equal(served.code, 0, served.stderr);
+  const page = new URL(served.stdout.trim()).pathname;
+  const items = entries(object((await get(hub.base, `${page}api/gallery`)).body)['items']);
+  assert.deepEqual(items.find(item => item['name'] === 'a.png')?.['generation'], { model: 'flux-dev', parameters: { cfg: 7 } });
+  const flagged = items.find(item => item['name'] === 'b.mp4') ?? assert.fail('No video');
+  assert.equal('generation' in flagged, false);
+  assert.match(String(flagged['generation_error']), /^item 2: generation seed must be an integer/u);
+
+  assert.equal((await cli(f, ['edit', '2', '--caption', 'kept'])).code, 0);
+  assert.match(await readFile(f.manifest, 'utf8'), /"seed": 1\.5/u);
+  const replaced = await cli(f, ['edit', '2', '--seed', '9']);
+  assert.equal(replaced.code, 0, replaced.stderr);
+  assert.match(replaced.stdout, /^dropped invalid generation details \(item 2: generation seed must be an integer/mu);
+  const stored = entries(object(await readFile(f.manifest))['items']).find(item => item['id'] === '2');
+  assert.deepEqual(stored?.['generation'], { seed: '9' });
+  assert.match(await readFile(f.manifest, 'utf8'), /"cfg": 7\.0/u);
 });
 
 void test('annotation shapes are bounded fractions with readable descriptions', () => {

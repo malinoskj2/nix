@@ -5,7 +5,7 @@ import { extname, join } from 'node:path';
 import { isShapes, marksText, parseShapes, ShapeError } from './annotations.ts';
 import type { Shape } from './annotations.ts';
 import { config, GalleryError } from './config.ts';
-import { isGeneration, parseGeneration } from './generation.ts';
+import { parseGeneration, storedGeneration } from './generation.ts';
 import type { Generation } from './generation.ts';
 import { hasCode, isRecord } from './manifest.ts';
 import { clipTimeline, contentType } from './media.ts';
@@ -27,7 +27,7 @@ interface ReviewAsset {
   file: string;
   name: string;
   kind: Kind;
-  generation?: Generation;
+  generation?: unknown;
 }
 
 interface ReviewOption {
@@ -154,8 +154,7 @@ function manifestFile(key: ChangeKey): string {
 
 function reviewAssetRecord(value: unknown): value is ReviewAsset {
   return isRecord(value) && typeof value['file'] === 'string' && assetFile.test(value['file'])
-    && typeof value['name'] === 'string' && (value['kind'] === 'image' || value['kind'] === 'video')
-    && (value['generation'] === undefined || isGeneration(value['generation']));
+    && typeof value['name'] === 'string' && (value['kind'] === 'image' || value['kind'] === 'video');
 }
 
 function reviewOptionRecord(value: unknown): value is ReviewOption {
@@ -237,8 +236,12 @@ export function publicReview(key: ChangeKey): object | undefined {
   if (review === undefined) return undefined;
   return {
     ...review,
-    rounds: review.rounds.map(({ recipient: _recipient, delivery: _delivery, ...round }) =>
-      ({ ...round, notice: publicDelivery({ id: round.id, recipient: _recipient, delivery: _delivery }) })),
+    rounds: review.rounds.map(({ recipient: _recipient, delivery: _delivery, options, ...round }) => ({
+      ...round,
+      options: options.map(option => ({ ...option, assets: option.assets.map(({ generation, ...asset }) =>
+        ({ ...asset, ...storedGeneration(generation, `round ${round.id} ${asset.name}`) })) })),
+      notice: publicDelivery({ id: round.id, recipient: _recipient, delivery: _delivery }),
+    })),
   };
 }
 

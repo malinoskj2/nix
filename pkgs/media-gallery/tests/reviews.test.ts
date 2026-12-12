@@ -546,6 +546,17 @@ void test('review generation details and marked image notes reach the decision n
   const asset = entries(entries(entries(page['rounds'])[0]?.['options'])[0]?.['assets'])[0];
   assert.deepEqual(asset?.['generation'], { model: 'flux-dev', prompt: 'a red fox', seed: '18446744073709551617', parameters: { steps: 30 } });
 
+  const stored = join(f.root, 'review-state', 'reviews', 'dragon', scope, 'review.json');
+  const review = object(await readFile(stored));
+  const video = entries(entries(entries(review['rounds'])[0]?.['options'])[1]?.['assets'])[0] ?? assert.fail('No video asset');
+  video['generation'] = { seed: 1.5 };
+  await writeFile(stored, JSON.stringify(review));
+  const flagged = entries(object((await secure.get(api)).body)['rounds'])[0];
+  const assets = entries(entries(flagged?.['options']).flatMap(option => entries(option['assets'])));
+  assert.deepEqual(assets[0]?.['generation'], asset['generation']);
+  assert.equal('generation' in (assets[1] ?? {}), false);
+  assert.match(String(assets[1]?.['generation_error']), /seed must be an integer/u);
+
   const notes = `${api}/${round}/notes`;
   const shapes = [{ type: 'circle', x: .25, y: .4, rx: .1, ry: .1 }, { type: 'arrow', x1: .1, y1: .1, x2: .3, y2: .3 }];
   const imageNote = { option: 'a', asset: '0-0.png', shapes, text: 'Fix the ear' };
@@ -623,6 +634,13 @@ void test('gallery feedback goes only to the dispatch the host granted the galle
   assert.equal((await secure.get(send, { payload: { ...linkedDraft, link: undefined }, token: key })).status, 409);
   const stale = { ...linkedDraft, items: [{ ...draft.items[0], rev: '1-1' }] };
   assert.equal((await secure.get(send, { payload: stale, token: key })).status, 409);
+  const note = { type: 'note', x: .5, y: .5, text: '雪'.repeat(500) };
+  const large = { ...stale, items: [{ ...stale.items[0], comment: '雪'.repeat(8000), shapes: Array.from({ length: 40 }, () => note) }] };
+  assert.ok(Buffer.byteLength(JSON.stringify(large)) > 65_536);
+  assert.equal((await secure.get(send, { payload: large, token: key })).status, 409);
+  const huge = await secure.get(send, { payload: { ...linkedDraft, message: 'x'.repeat(1_000_000) }, token: key });
+  assert.equal(huge.status, 413);
+  assert.match(huge.body.toString(), /at most 50 items with 60000 characters of text in all/u);
   assert.equal((await secure.get(send, { payload: { ...linkedDraft, items: [{ ...draft.items[0], id: 999 }] }, token: key })).status, 400);
   assert.equal((await secure.get(send, { payload: { link: first['id'], items: [] }, token: key })).status, 400);
   const twice = await secure.get(send, { payload: { ...linkedDraft, items: [draft.items[0], draft.items[0]] }, token: key });

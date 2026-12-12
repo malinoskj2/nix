@@ -2,7 +2,7 @@ import { readFile } from 'node:fs/promises';
 import type { IncomingMessage } from 'node:http';
 import { join } from 'node:path';
 import type { Response } from './http.ts';
-import { checkedRecipient, feedbackNotices, feedbackResult, linkGallery, pollFeedback, publicFeedback, sendFeedback } from './feedback.ts';
+import { checkedRecipient, feedbackBodyLimit, feedbackNotices, feedbackResult, feedbackTooLarge, linkGallery, pollFeedback, publicFeedback, sendFeedback } from './feedback.ts';
 import { authorizePublisher, authorizeReviewer } from './review-access.ts';
 import { dispatchState, requirePublishingDispatch, workerNoticeAction } from './review-delivery.ts';
 import { receiveReview } from './review-upload.ts';
@@ -25,9 +25,9 @@ const clientFiles = new Map([
 ]);
 const pagePolicy = "default-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'";
 
-async function body(req: IncomingMessage): Promise<unknown> {
+async function body(req: IncomingMessage, limit = { bytes: limits.body, message: 'Decision is too large.' }): Promise<unknown> {
   if (req.headers['content-type'] !== 'application/json') throw new ReviewError('Expected application/json.', 415);
-  if (Number(req.headers['content-length']) > limits.body) throw new ReviewError('Decision is too large.', 413);
+  if (Number(req.headers['content-length']) > limit.bytes) throw new ReviewError(limit.message, 413);
 
   const chunks: Buffer[] = [];
   let bytes = 0;
@@ -35,7 +35,7 @@ async function body(req: IncomingMessage): Promise<unknown> {
   for await (const chunk of req.iterator({ destroyOnReturn: false })) {
     if (!Buffer.isBuffer(chunk)) throw new ReviewError('Invalid decision body.');
     bytes += chunk.length;
-    if (bytes > limits.body) throw new ReviewError('Decision is too large.', 413);
+    if (bytes > limit.bytes) throw new ReviewError(limit.message, 413);
     chunks.push(chunk);
   }
   try {
@@ -103,13 +103,13 @@ function readFeedback(res: Response, parts: string[]): void {
 
 async function postFeedback(req: IncomingMessage, res: Response, slug: string): Promise<void> {
   if (!authorizeReviewer(req.headers.authorization)) throw new ReviewError('Open the reviewer access link to send feedback.', 403);
-  const value = await body(req);
+  const value = await body(req, { bytes: feedbackBodyLimit, message: feedbackTooLarge });
   if (!isRecord(value)) throw new ReviewError('Expected gallery feedback.');
   const { link } = checkedRecipient(slug, value['link']);
   const state = await dispatchState(link.dispatch);
   if (state === 'inactive') throw new ReviewError('The agent that linked this gallery has finished. Copy the feedback instead.', 409);
   if (state === 'unknown') throw new ReviewError('Orca could not confirm the agent is still working. Try again or copy the feedback.', 503);
-  const { created, entry } = sendFeedback(slug, value);
+  const { created, entry } = sendFeedback(slug, value, link);
   res.bytes(JSON.stringify(entry), json, { ...fresh, status: created ? 201 : 200 });
 }
 

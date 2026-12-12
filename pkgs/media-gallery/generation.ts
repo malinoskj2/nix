@@ -1,4 +1,5 @@
 import { GalleryError } from './config.ts';
+import { isFloat, isRounded, setFloat } from './json.ts';
 import { isRecord } from './manifest.ts';
 
 export interface Generation {
@@ -51,6 +52,24 @@ function dimension(where: string, field: string, value: unknown): number {
   return number;
 }
 
+// A float stays a float when the gallery manifest is written back, so 7.0 isn't saved as 7.
+function keepFloats<T extends object>(target: T, ...sources: (object | undefined)[]): T {
+  for (const key of Object.keys(target)) {
+    const owner = sources.findLast(source => source !== undefined && Object.hasOwn(source, key));
+    if (owner !== undefined && isFloat(owner, key)) setFloat(target, key);
+  }
+  return target;
+}
+
+// The pages read numbers as doubles, so an integer beyond 2^53 or a decimal with more digits than a double holds
+// would show changed; refuse it rather than round it or quietly turn it into text.
+function exactNumber(where: string, field: string, value: number | bigint, rounded: boolean): number {
+  if (typeof value === 'bigint' || !Number.isFinite(value) || rounded) {
+    fail(where, `generation ${field} can't be kept exactly as a number; pass it as text`);
+  }
+  return value;
+}
+
 function duration(where: string, value: unknown): number {
   if (typeof value !== 'number' || !Number.isFinite(value) || value < 0 || value > 31 * 86_400) {
     fail(where, 'generation duration must be the number of seconds the generation took');
@@ -67,11 +86,11 @@ function parameters(where: string, value: unknown): Record<string, string | numb
     if (!parameterKey.test(name)) fail(where, `generation parameter name ${JSON.stringify(name)} is not allowed`);
     if (privateKey.test(name)) fail(where, `generation parameter ${JSON.stringify(name)} looks private; leave it out`);
     const entry = value[name];
-    if (typeof entry === 'boolean' || (typeof entry === 'number' && Number.isFinite(entry))) result[name] = entry;
-    else if (typeof entry === 'bigint') result[name] = entry.toString();
+    if (typeof entry === 'boolean') result[name] = entry;
+    else if (typeof entry === 'number' || typeof entry === 'bigint') result[name] = exactNumber(where, `parameter ${name}`, entry, isRounded(value, name));
     else result[name] = publicText(where, entry, { field: `parameter ${name}`, max: 500, paths: 'refuse' });
   }
-  return result;
+  return keepFloats(result, value);
 }
 
 export function parseGeneration(value: unknown, where: string): Generation | undefined {
@@ -95,18 +114,23 @@ export function parseGeneration(value: unknown, where: string): Generation | und
   if (width !== undefined) result.width = width;
   const height = given('height', entry => dimension(where, 'height', entry));
   if (height !== undefined) result.height = height;
-  const took = given('duration', entry => duration(where, entry));
+  const took = given('duration', entry => exactNumber(where, 'duration', duration(where, entry), isRounded(value, 'duration')));
   if (took !== undefined) result.duration = took;
   const settings = given('parameters', entry => parameters(where, entry));
   if (settings !== undefined) result.parameters = settings;
-  return Object.keys(result).length ? result : undefined;
+  return Object.keys(result).length ? keepFloats(result, value) : undefined;
 }
 
-export function isGeneration(value: unknown): value is Generation {
+export interface StoredGeneration { generation?: Generation; generation_error?: string }
+
+// One record whose generation details no longer pass, from an older release or a hand edit, keeps the rest of its
+// gallery or review readable: the details are left out of the view and flagged, and the file keeps them as they were.
+export function storedGeneration(value: unknown, where: string): StoredGeneration {
   try {
-    return parseGeneration(value, 'stored') !== undefined;
+    const generation = parseGeneration(value, where);
+    return generation === undefined ? {} : { generation };
   } catch (error) {
-    if (error instanceof GalleryError) return false;
+    if (error instanceof GalleryError) return { generation_error: error.message };
     throw error;
   }
 }
@@ -114,6 +138,7 @@ export function isGeneration(value: unknown): value is Generation {
 export function mergeGeneration(base: Generation | undefined, overrides: Generation | undefined): Generation | undefined {
   if (!base) return overrides;
   if (!overrides) return base;
-  const parameters = base.parameters || overrides.parameters ? { ...base.parameters, ...overrides.parameters } : undefined;
-  return { ...base, ...overrides, ...(parameters && { parameters }) };
+  const parameters = base.parameters || overrides.parameters
+    ? keepFloats({ ...base.parameters, ...overrides.parameters }, base.parameters, overrides.parameters) : undefined;
+  return keepFloats({ ...base, ...overrides, ...(parameters && { parameters }) }, base, overrides);
 }
