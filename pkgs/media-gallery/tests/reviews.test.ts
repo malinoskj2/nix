@@ -645,10 +645,11 @@ void test('gallery feedback goes only to the dispatch the host granted the galle
   assert.equal(second.status, 201);
   assert.notEqual(object(second.body)['id'], id);
   assert.equal((await secure.get(`${send}/${id}/notice`, { payload: { action: 'claim' }, token: otherToken })).status, 403);
-  const sentKeys = (await link())['sent'];
-  assert.ok(Array.isArray(sentKeys));
-  assert.ok(sentKeys.includes(draftKey({ id: String(item['id']), rev, comment: 'Ear is clipped', shapes: parseShapes(shapes) })));
-  assert.ok(sentKeys.includes(draftKey({ id: String(item['id']), rev, comment: 'Ear is still clipped', shapes: parseShapes(shapes) })));
+  const sentKeys = entries((await link())['sent']);
+  const firstKey = draftKey({ id: String(item['id']), rev, comment: 'Ear is clipped', shapes: parseShapes(shapes) });
+  assert.deepEqual(sentKeys.filter(sent => sent['key'] === firstKey).map(sent => sent['entry']), [id]);
+  const secondKey = draftKey({ id: String(item['id']), rev, comment: 'Ear is still clipped', shapes: parseShapes(shapes) });
+  assert.deepEqual(sentKeys.filter(sent => sent['key'] === secondKey).map(sent => sent['entry']), [object(second.body)['id']]);
 
   await waitFor(async () => (await lines(runtime.delivery)).length === 2);
   const delivered = (await lines(runtime.delivery))[0] ?? assert.fail('No delivery');

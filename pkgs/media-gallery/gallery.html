@@ -264,9 +264,9 @@ body.fit .thumb img, body.fit .thumb video { object-fit: contain; }
 .vgen summary::before { content: "▸"; color: var(--accent); transition: transform .15s; }
 .vgen[open] summary::before { transform: rotate(90deg); }
 .vgen summary b { color: var(--ink); font-weight: 500; text-transform: none; letter-spacing: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
-.vgen dl { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 0.35rem 0.9rem; margin: 0 0 0.4rem; max-height: 34vh; overflow: auto; }
-.vgen dt { color: var(--ink-faint); font: 500 0.68rem/1.9 var(--mono); letter-spacing: 0.05em; text-transform: uppercase; }
-.vgen dd { margin: 0; min-width: 0; display: flex; align-items: flex-start; gap: 0.5rem; font-size: 0.88rem; }
+.vgen dl { display: grid; grid-template-columns: max-content minmax(0, 1fr); align-items: baseline; gap: 0.45rem 0.9rem; margin: 0 0 0.4rem; max-height: 34vh; overflow: auto; }
+.vgen dt { color: var(--ink-faint); font: 500 0.68rem/1.5 var(--mono); letter-spacing: 0.05em; text-transform: uppercase; }
+.vgen dd { margin: 0; min-width: 0; display: flex; align-items: baseline; gap: 0.5rem; font-size: 0.88rem; line-height: 1.5; }
 .vgen dd > span, .vgen dd > code { min-width: 0; overflow-wrap: anywhere; white-space: pre-wrap; }
 .vgen code { font: 400 0.8rem/1.5 var(--mono); }
 .vgen .copy { flex: none; height: 1.8rem; margin-left: auto; }
@@ -276,7 +276,8 @@ body.fit .thumb img, body.fit .thumb video { object-fit: contain; }
 .vactions[hidden], .atools[hidden], .anote[hidden], .vcomment[hidden], .stale[hidden], .key[hidden] { display: none; }
 .vactions .key, .atools .key, .anote .key { height: 2.4rem; min-width: 2.75rem; }
 .atools .key[aria-pressed="true"] { background: var(--ink); color: var(--paper-bright); }
-.atools .sep { width: 1px; align-self: stretch; background: var(--rule-strong); margin: 0 0.15rem; }
+.atools .tgroup { display: inline-flex; flex-wrap: nowrap; gap: 0.45rem; margin-right: 0.45rem; }
+.atools #adone { margin-left: auto; }
 .vactions .count { color: var(--ink-soft); font: 400 0.72rem/1.4 var(--mono); }
 .recipient, .drafts .recipient { flex-basis: 100%; color: var(--ink-soft); font: 400 0.72rem/1.4 var(--mono); }
 .recipient[hidden] { display: none; }
@@ -287,11 +288,31 @@ body.fit .thumb img, body.fit .thumb video { object-fit: contain; }
 .vcomment { display: block; width: 100%; margin-top: 0.5rem; resize: vertical; min-height: 2.6rem; }
 .stale { margin-top: 0.5rem; padding: 0.4rem 0.6rem; border-left: 2px solid var(--accent); background: var(--paper-deep); font: 400 0.76rem/1.5 var(--mono); color: var(--ink-soft); display: flex; gap: 0.6rem; align-items: center; flex-wrap: wrap; }
 .stale .key { height: 2rem; }
+.stale ol { flex-basis: 100%; margin: 0; padding-left: 1.4rem; color: var(--ink); font: 400 0.76rem/1.5 var(--sans); max-height: 7.5rem; overflow: auto; }
+.stale ol:empty { display: none; }
+.stale .said { flex-basis: 100%; margin: 0; color: var(--ink); font: 400 0.8rem/1.45 var(--sans); white-space: pre-wrap; overflow-wrap: anywhere; }
+.stale .said:empty { display: none; }
+svg.marks.preview { opacity: 0.75; }
+svg.marks.preview .ink { stroke-dasharray: 6 4; }
 .viewer.annotating .vnote, .viewer.annotating .vgen, .viewer.annotating .vmeta, .viewer.annotating .vprompt { display: none; }
 .drafts { display: flex; flex-wrap: wrap; align-items: center; gap: 0.6rem; padding: 0.8rem 0; border-top: 1px solid var(--rule); }
 .drafts[hidden] { display: none; }
 .drafts .key { height: 2.2rem; }
 .drafts span { color: var(--ink); font: 500 0.76rem/1.5 var(--mono); }
+.viewer.open:not(.bare) ~ .toast { bottom: calc(var(--vbottom, 0px) + 10px); }
+@media (orientation: landscape) and (max-height: 32rem) {
+  .viewer { --sheet-w: min(24rem, 44vw); }
+  .sheet {
+    top: 0; left: auto; width: var(--sheet-w); overflow-y: auto; overscroll-behavior: contain;
+    border-radius: 14px 0 0 14px; border-top: 0; border-left: 1px solid var(--rule-strong);
+    padding-top: calc(env(safe-area-inset-top) + 0.8rem);
+  }
+  .vbar { right: var(--sheet-w); }
+  .stage .slot { padding: var(--vtop, 0) calc(var(--sheet-w) + 0.5rem) 0.5rem max(0.5rem, env(safe-area-inset-left)); }
+  .nav.next { right: calc(var(--sheet-w) + 0.8rem); }
+  .vgen dl, .vnote { max-height: none; }
+  .viewer.open:not(.bare) ~ .toast { left: calc((100vw - var(--sheet-w)) / 2); bottom: calc(env(safe-area-inset-bottom) + 12px); max-width: calc(100vw - var(--sheet-w) - 24px); }
+}
 @media (prefers-reduced-motion: reduce) { *, *::before, *::after { transition: none !important; animation: none !important; } }
 </style>
 <style id="mark-styles"></style>
@@ -338,7 +359,14 @@ body.fit .thumb img, body.fit .thumb video { object-fit: contain; }
       <div class="vnote" id="vnote"></div>
       <div class="vmeta" id="vmeta"></div>
       <details class="vgen" id="vgen" hidden><summary>Generation <b id="vgen-model"></b></summary><dl id="vgen-list"></dl></details>
-      <div class="stale" id="stale" hidden><span>Your marks were on an earlier version of this item, so they're hidden.</span><button class="key" id="stale-discard" type="button">Discard them</button></div>
+      <div class="stale" id="stale" hidden>
+        <span>Your marks were on an earlier version of this item, so they're hidden:</span>
+        <p class="said" id="stale-comment"></p>
+        <ol id="stale-list"></ol>
+        <button class="key" id="stale-show" type="button" aria-pressed="false">Show on image</button>
+        <button class="key" id="stale-keep" type="button">Keep on this version</button>
+        <button class="key" id="stale-discard" type="button">Discard</button>
+      </div>
       <div class="vactions" id="vactions">
         <button class="key" id="markup" type="button" aria-pressed="false">✎ Mark up</button>
         <button class="key" id="vcopy" type="button">Copy feedback</button>
@@ -348,12 +376,15 @@ body.fit .thumb img, body.fit .thumb video { object-fit: contain; }
         <span class="recipient" id="vrecipient" hidden></span>
       </div>
       <div class="atools" id="atools" hidden role="toolbar" aria-label="Mark-up tools">
-        <button class="key" type="button" data-tool="circle" aria-pressed="false">◯ Circle</button>
-        <button class="key" type="button" data-tool="arrow" aria-pressed="false">↗ Arrow</button>
-        <button class="key" type="button" data-tool="note" aria-pressed="false">✎ Note</button>
-        <span class="sep"></span>
-        <button class="key" id="aundo" type="button">Undo</button>
-        <button class="key" id="aclear" type="button">Clear</button>
+        <span class="tgroup">
+          <button class="key" type="button" data-tool="circle" aria-pressed="false">◯ Circle</button>
+          <button class="key" type="button" data-tool="arrow" aria-pressed="false">↗ Arrow</button>
+          <button class="key" type="button" data-tool="note" aria-pressed="false">✎ Note</button>
+        </span>
+        <span class="tgroup">
+          <button class="key" id="aundo" type="button">Undo</button>
+          <button class="key" id="aclear" type="button">Clear</button>
+        </span>
         <button class="key" id="adone" type="button">Done</button>
       </div>
       <form class="anote" id="anote" hidden>
@@ -734,9 +765,9 @@ document.addEventListener("visibilitychange", () => { if (!document.hidden) poll
 setInterval(updateMeta, 30000);
 
 const chromeSize = new ResizeObserver(() => {
-  const v = $("viewer");
-  v.style.setProperty("--vtop", `${document.querySelector(".vbar").offsetHeight}px`);
-  v.style.setProperty("--vbottom", `${$("sheet").offsetHeight + 8}px`);
+  const root = document.documentElement.style;
+  root.setProperty("--vtop", `${document.querySelector(".vbar").offsetHeight}px`);
+  root.setProperty("--vbottom", `${$("sheet").offsetHeight + 8}px`);
 });
 chromeSize.observe(document.querySelector(".vbar"));
 chromeSize.observe($("sheet"));
@@ -767,6 +798,7 @@ function openViewer(id, groupKey, fromHash) {
 
 function closeViewer(fromPop) {
   if (!viewer.open) return;
+  viewer.preview = false;
   setMarking(false);
   viewer.annotator?.destroy();
   viewer.annotator = null;
@@ -800,6 +832,7 @@ function show(direction) {
   markSeen(it);
   if (!same) {
     resetZoom();
+    viewer.preview = false;
     setMarking(false);
     viewer.annotator?.destroy();
     viewer.annotator = null;
@@ -1054,9 +1087,9 @@ function renderGeneration(it) {
   box.hidden = !g;
   if (!g) return;
   $("vgen-model").textContent = g.model || "";
+  $("vgen-model").title = g.model || "";
   const rows = [];
   const row = (label, value, copy) => rows.push(h("dt", { text: label }), h("dd", {}, value, copy || null));
-  if (g.model) row("Model", h("span", { text: g.model }));
   if (g.prompt) row("Prompt", h("span", { text: g.prompt }), copyButton(g.prompt, "Prompt"));
   if (g.negative_prompt) row("Negative", h("span", { text: g.negative_prompt }), copyButton(g.negative_prompt, "Negative prompt"));
   if (g.seed !== undefined) row("Seed", h("code", { text: g.seed }), copyButton(g.seed, "Seed"));
@@ -1080,24 +1113,40 @@ function saveDrafts() {
   updateDraftsBar();
 }
 
+const keyOf = (id, d) => draftKey({ id, rev: d.rev, comment: d.comment, shapes: d.shapes });
+const sentAs = (key) => (data.feedback?.sent || []).filter((s) => s.key === key).map((s) => s.entry);
+
+// A draft remembers the saved entries it already matched when it was last edited, so writing the same feedback
+// again after an earlier send is a new draft rather than one the hub has already saved.
 function updateDraft(it, change) {
   const current = draftFor(it) || { rev: revOf(it), shapes: [], comment: "" };
-  drafts[it.id] = { ...current, ...change };
+  const next = { ...current, ...change };
+  drafts[it.id] = { ...next, seen: sentAs(keyOf(it.id, next)) };
   saveDrafts();
   if (viewer.item?.id === it.id) renderFeedback(it);
 }
 
-// Drop a draft only once the hub has saved exactly it; an edited, cancelled or failed one stays.
+// Drop a draft only once the hub has saved exactly it since it was last edited; an edited, cancelled or failed one stays.
 function reconcileDrafts() {
-  const sent = new Set(data.feedback?.sent || []);
-  if (!sent.size) return;
+  if (!data.feedback?.sent?.length) return;
   let changed = false;
   for (const [id, d] of Object.entries(drafts)) {
-    if (sent.has(draftKey({ id, rev: d.rev, comment: d.comment, shapes: d.shapes }))) { delete drafts[id]; changed = true; }
+    const seen = new Set(d.seen || []);
+    if (sentAs(keyOf(id, d)).some((entry) => !seen.has(entry))) { delete drafts[id]; changed = true; }
   }
   if (!changed) return;
   if (marksKey) store.set(marksKey, drafts);
   if (viewer.open && viewer.item && !drafts[viewer.item.id]) viewer.annotator?.setShapes([]);
+}
+
+function restoreDrafts(saved) {
+  Object.assign(drafts, saved);
+  saveDrafts();
+  if (viewer.open && viewer.item) {
+    if (viewer.preview) showStale(false);
+    else viewer.annotator?.setShapes(draftFor(viewer.item)?.shapes || []);
+    renderFeedback(viewer.item);
+  }
 }
 
 function recipient() {
@@ -1144,9 +1193,11 @@ function sendFeedback(items) {
 }
 
 function clearDrafts(items) {
+  const saved = Object.fromEntries(items.map((it) => [it.id, drafts[it.id]]));
   for (const it of items) delete drafts[it.id];
   saveDrafts();
   if (viewer.open && viewer.item) { viewer.annotator?.setShapes([]); renderFeedback(viewer.item); }
+  toast(`Cleared the marks and comments on ${counted(items.length, "item")}`, "Undo", () => restoreDrafts(saved));
 }
 
 function updateDraftsBar() {
@@ -1166,11 +1217,19 @@ $("drafts-clear").addEventListener("click", () => clearDrafts(readyDrafts()));
 
 function renderFeedback(it) {
   const d = draftFor(it);
-  const stale = drafts[it.id] && !d;
+  const old = !d ? drafts[it.id] : null;
   const image = it.kind === "image" && !it.missing;
   const marks = d ? d.shapes.length : 0;
-  $("stale").hidden = !stale;
-  $("markup").hidden = !image;
+  $("stale").hidden = !old;
+  if (old) {
+    $("stale-comment").textContent = old.comment ? `“${old.comment}”` : "";
+    $("stale-list").replaceChildren(...old.shapes.map((shape) => h("li", { text: describe(shape) })));
+    $("stale-show").hidden = !image || !old.shapes.length;
+    $("stale-show").setAttribute("aria-pressed", String(Boolean(viewer.preview)));
+    $("stale-show").textContent = viewer.preview ? "Hide from image" : "Show on image";
+    $("stale-keep").hidden = !image && !old.comment;
+  }
+  $("markup").hidden = !image || Boolean(viewer.preview);
   $("vexport").hidden = !image || !marks;
   const to = recipient();
   $("vsend").hidden = !to;
@@ -1185,7 +1244,16 @@ function renderFeedback(it) {
   $("aclear").disabled = !marks;
 }
 
+function showStale(on) {
+  const old = viewer.item && !draftFor(viewer.item) ? drafts[viewer.item.id] : null;
+  viewer.preview = Boolean(on && old);
+  viewer.annotator?.element.classList.toggle("preview", viewer.preview);
+  viewer.annotator?.setShapes(viewer.preview ? old.shapes : draftFor(viewer.item)?.shapes || []);
+  if (viewer.item) renderFeedback(viewer.item);
+}
+
 function setMarking(on) {
+  if (on) { showStale(false); $("toast").classList.remove("show"); }
   viewer.marking = on;
   $("viewer").classList.toggle("annotating", on);
   $("markup").setAttribute("aria-pressed", String(on));
@@ -1226,7 +1294,28 @@ $("anote").addEventListener("submit", (e) => {
 $("anote-cancel").addEventListener("click", () => { viewer.pendingNote = null; $("anote").hidden = true; });
 $("anote-text").addEventListener("keydown", (e) => { if (e.key === "Escape") { e.preventDefault(); $("anote-cancel").click(); } });
 $("vcomment").addEventListener("input", () => { if (viewer.item) updateDraft(viewer.item, { comment: $("vcomment").value }); });
-$("stale-discard").addEventListener("click", () => { if (viewer.item) { delete drafts[viewer.item.id]; saveDrafts(); renderFeedback(viewer.item); } });
+$("stale-show").addEventListener("click", () => showStale(!viewer.preview));
+$("stale-keep").addEventListener("click", () => {
+  const it = viewer.item;
+  const old = it && drafts[it.id];
+  if (!old) return;
+  showStale(false);
+  delete drafts[it.id];
+  updateDraft(it, { shapes: old.shapes, comment: old.comment });
+  viewer.annotator?.setShapes(old.shapes);
+  renderFeedback(it);
+  toast("Kept your marks on this version; check they still point at the right places");
+});
+$("stale-discard").addEventListener("click", () => {
+  const it = viewer.item;
+  if (!it || !drafts[it.id]) return;
+  const saved = { [it.id]: drafts[it.id] };
+  showStale(false);
+  delete drafts[it.id];
+  saveDrafts();
+  renderFeedback(it);
+  toast("Discarded the marks from the earlier version", "Undo", () => restoreDrafts(saved));
+});
 $("vcopy").addEventListener("click", () => {
   const it = viewer.item;
   copyFeedback(it && draftFor(it) ? [it] : readyDrafts());

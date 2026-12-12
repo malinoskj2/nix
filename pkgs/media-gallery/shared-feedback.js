@@ -112,13 +112,15 @@ function draftForm(info, draft) {
       history.replaceState(null, '', `#feedback-${entry.id}`);
       await load();
     } catch (error) {
-      status.textContent = `Not sent: ${error.message} Your draft is kept; you can copy the feedback instead.`;
+      // Most refusals already say to copy the feedback; only add it where they don't.
+      status.textContent = `Not sent: ${error.message} Your draft is kept${/\bcopy\b/iu.test(error.message) ? '.' : '; you can copy the feedback instead.'}`;
       send.disabled = false;
     } finally {
       sending = false;
     }
   });
   discard.addEventListener('click', () => {
+    discarded = { ...draft, message: message.value };
     sessionStorage.removeItem(draftSlot);
     void load();
   });
@@ -151,6 +153,20 @@ function entryBlock(info, entry) {
 }
 
 let timer;
+let discarded = null;
+
+function undoBlock() {
+  const box = node('section', '', { className: 'round' });
+  const undo = button('Undo', { className: 'primary' });
+  undo.addEventListener('click', () => {
+    sessionStorage.setItem(draftSlot, JSON.stringify(discarded));
+    discarded = null;
+    void load();
+  });
+  const what = discarded.message.trim() ? 'Discarded the draft and your message.' : 'Discarded the draft.';
+  box.append(node('p', `${what} Your marks are still in the gallery.`, { role: 'status' }), append(node('div', '', { className: 'actions' }), undo));
+  return box;
+}
 
 async function load() {
   clearTimeout(timer);
@@ -165,7 +181,10 @@ async function load() {
     : info.link.listening ? node('p', `Sends to the agent working on ${info.link.scope}.`, { className: 'destination' })
       : node('p', `The agent working on ${info.link.scope} isn’t listening right now. Copy the feedback and paste it into chat.`, { className: 'destination unlinked' });
   const parts = [header, destination];
-  if (draft?.items?.length) parts.push(draftForm(info, draft));
+  if (draft?.items?.length) {
+    discarded = null;
+    parts.push(draftForm(info, draft));
+  } else if (discarded) parts.push(undoBlock());
   if (info.entries.length) {
     const history = append(node('section'), node('h2', 'Sent'), ...[...info.entries].reverse().map(entry => entryBlock(info, entry)));
     parts.push(history);

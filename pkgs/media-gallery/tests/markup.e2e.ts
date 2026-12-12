@@ -7,7 +7,7 @@ import { test } from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
 import { cli, entries, fixture, launchHub, object, reservePort, runTool } from './fixture.ts';
 import type { Fixture } from './fixture.ts';
-import { badgeAt } from '../annotate.js';
+import { badges } from '../annotate.js';
 
 interface Box { x: number; y: number; width: number; height: number }
 interface Locator {
@@ -164,26 +164,36 @@ async function secureJson(f: Fixture, url: string): Promise<Record<string, unkno
   });
 }
 
-// Every circle's number badge, with its outline, must sit clear of the circle's halo and inside the image.
+// Every circle's number badge, with its outline, must sit clear of every circle's halo, its own and its neighbours',
+// and whole inside the image.
 async function badgesClear(page: Page): Promise<void> {
-  const found = await page.evaluate(`[...document.querySelectorAll('#slot svg.marks g.mark:not(.draft)')].filter(g => g.querySelector('ellipse')).map(g => {
-    const [, , w, h] = document.querySelector('#slot svg.marks').getAttribute('viewBox').split(' ').map(Number);
+  const found = await page.evaluate(`(() => {
+    const svg = document.querySelector('#slot svg.marks');
+    const [, , w, h] = svg.getAttribute('viewBox').split(' ').map(Number);
     const n = (node, name) => Number(node.getAttribute(name));
-    const e = g.querySelector('ellipse.halo');
-    const pin = g.querySelector('circle.pin');
-    const [cx, cy, rx, ry, px, py] = [n(e, 'cx'), n(e, 'cy'), n(e, 'rx'), n(e, 'ry'), n(pin, 'cx'), n(pin, 'cy')];
-    let gap = Infinity;
-    for (let i = 0; i < 2048; i++) {
-      const t = i / 2048 * Math.PI * 2;
-      gap = Math.min(gap, Math.hypot(cx + rx * Math.cos(t) - px, cy + ry * Math.sin(t) - py));
-    }
-    const radius = n(pin, 'r') + n(pin, 'stroke-width') / 2;
-    return { width: rx * 2 / w, gap, need: radius + n(e, 'stroke-width') / 2, inside: px >= radius * .85 && px <= w - radius * .85 && py >= radius * .85 && py <= h - radius * .85 };
-  })`);
+    const marks = [...svg.querySelectorAll('g.mark:not(.draft)')];
+    const rings = marks.map(g => g.querySelector('ellipse.halo')).filter(Boolean);
+    return [...svg.querySelectorAll('g.badge:not(.draft) circle.pin')].map((pin, index) => {
+      const [px, py] = [n(pin, 'cx'), n(pin, 'cy')];
+      const radius = n(pin, 'r') + n(pin, 'stroke-width') / 2;
+      let worst = Infinity;
+      for (const e of rings) {
+        const [cx, cy, rx, ry] = [n(e, 'cx'), n(e, 'cy'), n(e, 'rx'), n(e, 'ry')];
+        let gap = Infinity;
+        for (let i = 0; i < 2048; i++) {
+          const t = i / 2048 * Math.PI * 2;
+          gap = Math.min(gap, Math.hypot(cx + rx * Math.cos(t) - px, cy + ry * Math.sin(t) - py));
+        }
+        worst = Math.min(worst, gap - radius - n(e, 'stroke-width') / 2);
+      }
+      return { index, circle: Boolean(marks[index]?.querySelector('ellipse')), worst,
+        inside: px >= radius - 0.5 && px <= w - radius + 0.5 && py >= radius - 0.5 && py <= h - radius + 0.5 };
+    }).filter(badge => badge.circle);
+  })()`);
   if (!Array.isArray(found) || found.length === 0) assert.fail('No circle badges');
   for (const badge of found) {
-    const { gap, need, inside } = object(JSON.stringify(badge));
-    assert.ok(Number(gap) >= Number(need) - 0.01 && inside === true, JSON.stringify(badge));
+    const { worst, inside } = object(JSON.stringify(badge));
+    assert.ok(Number(worst) >= -0.01 && inside === true, JSON.stringify(badge));
   }
 }
 
@@ -193,7 +203,32 @@ async function pixel(path: string, x: number, y: number): Promise<number[]> {
 }
 
 async function pins(page: Page): Promise<unknown> {
-  return page.evaluate(`[...document.querySelectorAll('#slot svg.marks g.mark:not(.draft) .pin-number')].map(n => n.textContent)`);
+  return page.evaluate(`[...document.querySelectorAll('#slot svg.marks g.badge:not(.draft) .pin-number')].map(n => n.textContent)`);
+}
+
+// Each Copy button sits on its own row's first line, and the toast it raises stays off the sheet.
+async function copyRows(page: Page): Promise<void> {
+  const rows = await page.evaluate(`[...document.querySelectorAll('#vgen-list dd:has(.copy)')].map(dd => {
+    const range = document.createRange();
+    range.selectNodeContents(dd.firstElementChild);
+    const line = range.getClientRects()[0];
+    const button = dd.querySelector('.copy').getBoundingClientRect();
+    const label = dd.previousElementSibling.getBoundingClientRect();
+    return { line: (line.top + line.bottom) / 2, top: button.top, bottom: button.bottom, label: (label.top + label.bottom) / 2 };
+  })`);
+  if (!Array.isArray(rows) || rows.length === 0) assert.fail('No copy rows');
+  for (const row of rows) {
+    const { line, top, bottom, label } = object(JSON.stringify(row));
+    assert.ok(Number(top) <= Number(line) && Number(line) <= Number(bottom), JSON.stringify(row));
+    assert.ok(Math.abs(Number(label) - Number(line)) < 6, JSON.stringify(row));
+  }
+}
+
+async function overlaps(page: Page, a: string, b: string): Promise<boolean> {
+  return await page.evaluate(`(() => {
+    const [p, q] = [${JSON.stringify(a)}, ${JSON.stringify(b)}].map(selector => document.querySelector(selector).getBoundingClientRect());
+    return p.left < q.right && q.left < p.right && p.top < q.bottom && q.top < p.bottom;
+  })()`) === true;
 }
 
 const markCount = async (page: Page): Promise<number> => page.locator('#slot svg.marks g.mark:not(.draft)').count();
@@ -220,13 +255,20 @@ void test('viewer details, mark-up on desktop and mobile, drafts bound to the re
   await page.locator('#vgen summary').click();
   const details = await page.locator('#vgen-list').textContent() ?? '';
   for (const text of [seed, 'a lighthouse at dusk', '1600×900', '42.5 s', 'steps', 'euler']) assert.ok(details.includes(text), `${text} in ${details}`);
+  assert.deepEqual(await page.evaluate(`[...document.querySelectorAll('#vgen-list dt')].map(dt => dt.textContent)`),
+    ['Prompt', 'Seed', 'Requested', 'Took', 'Settings']);
+  await copyRows(page);
   await page.locator('#vgen-list dd:has(code) button').first().click();
   assert.equal(await page.evaluate('navigator.clipboard.readText()'), seed);
+  await page.locator('#toast.show').waitFor();
+  await page.evaluate('new Promise(done => setTimeout(done, 300))');
+  assert.equal(await overlaps(page, '#toast', '#sheet'), false);
   assert.equal(await page.locator('#vsend').isVisible(), false);
   await shot(page, 'details-desktop.png');
 
   await page.locator('#markup').click();
   await page.locator('#atools').waitFor();
+  assert.equal(await page.locator('#toast.show').count(), 0);
   await aligned(page);
   await page.locator('[data-tool="circle"]').click();
   await drag(page, [0.3, 0.3], [0.5, 0.55]);
@@ -300,16 +342,18 @@ void test('viewer details, mark-up on desktop and mobile, drafts bound to the re
   await (await smallDownload).saveAs(marked);
   if (shots !== undefined) await copyFile(marked, join(shots, 'small-circles-marked.png'));
   const shapes = object(String(await page.evaluate(`JSON.stringify({ shapes: JSON.parse(Object.entries(localStorage).find(([key]) => key.startsWith('mg:marks:'))?.[1] ?? '{}')['2']?.shapes ?? [] })`)));
-  const small = entries(shapes['shapes']).slice(1);
-  assert.equal(small.length, 2);
+  const circles = entries(shapes['shapes']).map(shape =>
+    ({ type: 'circle' as const, x: Number(shape['x']), y: Number(shape['y']), rx: Number(shape['rx']), ry: Number(shape['ry']) }));
+  assert.equal(circles.length, 3);
   const [w, h, line] = [900, 1200, 4];
-  for (const shape of small) {
-    const circle = { type: 'circle' as const, x: Number(shape['x']), y: Number(shape['y']), rx: Number(shape['rx']), ry: Number(shape['ry']) };
+  const spots = badges(circles, w, h, { radius: line * 5 + line / 4, clear: line * 5 + line * 2.5 });
+  for (const [index, circle] of circles.entries()) {
+    if (index === 0) continue;
     assert.ok(circle.rx < 0.03, JSON.stringify(circle));
     const centre = await pixel(marked, circle.x * w, circle.y * h);
     const original = await pixel(join(f.root, 'render-2.png'), circle.x * w, circle.y * h);
     assert.ok(centre.every((value, i) => Math.abs(value - (original[i] ?? 0)) < 12), `centre ${String(centre)} vs ${String(original)}`);
-    const badge = badgeAt(circle, w, h, line * 5 + line * 2.5);
+    const badge = spots[index] ?? assert.fail('No badge');
     const ink = await pixel(marked, badge.x + line * 3.5, badge.y);
     assert.ok(Math.abs((ink[0] ?? 0) - 0xff) < 12 && Math.abs((ink[1] ?? 0) - 0x6a) < 24, `badge ${String(ink)}`);
   }
@@ -348,6 +392,12 @@ void test('viewer details, mark-up on desktop and mobile, drafts bound to the re
   await send.waitForLoadState();
   await send.locator('.destination:has-text("Sends to the agent working on dragon/gallery-art")').waitFor();
   await send.locator('textarea').first().fill('Two fixes before the next render.');
+  await send.locator('button:has-text("Discard draft")').click();
+  await send.locator('text=Discarded the draft and your message.').waitFor();
+  await shot(send, 'send-page-discarded.png');
+  await send.locator('button:has-text("Undo")').click();
+  await send.locator('textarea').first().waitFor();
+  assert.equal(await send.evaluate(`document.querySelector('textarea').value`), 'Two fixes before the next render.');
   await page.goto(`${hub.base}${gallery}#1`);
   await page.locator('#viewer.open').waitFor();
   await page.locator('#vcomment').fill('Keep the warm rim light, and thin the fog');
@@ -408,22 +458,76 @@ void test('viewer details, mark-up on desktop and mobile, drafts bound to the re
   assert.deepEqual(await pins(mobile), ['1', '2', '3']);
   await badgesClear(mobile);
   await shot(mobile, 'markup-mobile.png');
+  const rowOf = async (selector: string) => (await mobile.locator(selector).boundingBox() ?? assert.fail(`No ${selector}`)).y;
+  assert.equal(await rowOf('#aundo'), await rowOf('#aclear'));
+  assert.equal(await rowOf('#aclear'), await rowOf('#adone'));
   await mobile.locator('#aclear').click();
   assert.equal(await markCount(mobile), 0);
   await mobile.locator('#aundo').click();
   assert.equal(await markCount(mobile), 3);
   await mobile.locator('#adone').click();
+  await shot(mobile, 'viewer-mobile.png');
   await mobile.setViewportSize({ width: 844, height: 390 });
   await mobile.evaluate('new Promise(done => setTimeout(done, 300))');
   await aligned(mobile);
   await shot(mobile, 'markup-mobile-landscape.png');
+  await mobile.goto(`${hub.base}${gallery}#1`);
+  await mobile.locator('#viewer.open').waitFor();
+  await mobile.evaluate(`document.querySelector('#slot img')?.decode().catch(() => undefined)`);
+  if (await mobile.evaluate(`document.querySelector('#vgen').open`) !== true) await mobile.locator('#vgen summary').click();
+  await mobile.evaluate('new Promise(done => setTimeout(done, 300))');
+  const landscape = await imageBox(mobile);
+  assert.ok(landscape.width >= 400 && landscape.height >= 220, `landscape image ${JSON.stringify(landscape)}`);
+  await shot(mobile, 'details-mobile-landscape.png');
+  await mobile.locator('#markup').click();
+  await mobile.evaluate('new Promise(done => setTimeout(done, 300))');
+  const drawing = await imageBox(mobile);
+  assert.ok(drawing.width >= 400 && drawing.height >= 220, `landscape drawing ${JSON.stringify(drawing)}`);
+  await aligned(mobile);
+  await shot(mobile, 'markup-mobile-landscape-tools.png');
+  await mobile.locator('#adone').click();
+  await mobile.setViewportSize({ width: 390, height: 844 });
+  await mobile.locator('#vgen-list dd:has(code) button').first().click();
+  await mobile.locator('#toast.show').waitFor();
+  await mobile.evaluate('new Promise(done => setTimeout(done, 300))');
+  assert.equal(await overlaps(mobile, '#toast', '#sheet'), false);
+  await copyRows(mobile);
+  await shot(mobile, 'details-mobile.png');
+  await mobile.goto(`${hub.base}${gallery}#2`);
+  await mobile.locator('#viewer.open').waitFor();
 
   await runTool('magick', ['-size', '900x1200', 'gradient:#16a34a-#f5f2eb', join(f.root, 'render-2.png')]);
   await mobile.reload();
   await mobile.locator('#viewer.open').waitFor();
   await mobile.locator('#stale').waitFor();
   assert.equal(await markCount(mobile), 0);
+  assert.equal(await mobile.locator('#stale-list li').count(), 3);
+  await mobile.evaluate(`document.querySelector('#slot img')?.decode().catch(() => undefined)`);
+  await mobile.locator('#stale-show').click();
+  assert.equal(await markCount(mobile), 3);
+  assert.equal(await mobile.evaluate(`document.querySelector('#slot svg.marks').classList.contains('preview')`), true);
+  assert.equal(await mobile.locator('#markup').isVisible(), false);
   await shot(mobile, 'stale-mobile.png');
+  await mobile.locator('#stale-discard').click();
+  assert.equal(await markCount(mobile), 0);
+  assert.equal(await mobile.locator('#stale').isVisible(), false);
+  assert.equal(await mobile.locator('#toast-btn').textContent(), 'Undo');
+  await mobile.locator('#toast-btn').click();
+  await mobile.locator('#stale').waitFor();
+  await mobile.locator('#stale-keep').click();
+  assert.equal(await markCount(mobile), 3);
+  assert.equal(await mobile.locator('#stale').isVisible(), false);
+  assert.equal(await mobile.locator('#vcount').textContent(), '3 marks');
+  await mobile.reload();
+  await mobile.locator('#viewer.open').waitFor();
+  assert.equal(await markCount(mobile), 3);
+  await mobile.locator('#close').click();
+  await mobile.locator('#drafts-clear').click();
+  await mobile.locator('#drafts').waitFor({ state: 'hidden' });
+  assert.equal(await mobile.locator('#toast-btn').textContent(), 'Undo');
+  await shot(mobile, 'drafts-cleared-undo.png');
+  await mobile.locator('#toast-btn').click();
+  await mobile.locator('#drafts').waitFor();
   await phone.close();
 
   const again = await browser.newContext({ viewport: { width: 390, height: 844 }, deviceScaleFactor: 2, isMobile: true, hasTouch: true,
@@ -465,5 +569,10 @@ void test('viewer details, mark-up on desktop and mobile, drafts bound to the re
   const notice = String((await secureJson(f, `${feedbackApi}/${String(latest['id'])}`))['text']);
   assert.match(notice, /#2 render-2\.png/u);
   assert.doesNotMatch(notice, /#1 /u);
+  await mark(1);
+  await resend.evaluate('new Promise(done => setTimeout(done, 6000))');
+  assert.equal(await resend.locator('#vcount').textContent(), '1 mark');
+  assert.equal(await resend.evaluate(`document.querySelector('#drafts').hidden`), false);
+  await shot(resend, 'redraft-kept.png');
   await again.close();
 });
