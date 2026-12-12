@@ -630,10 +630,17 @@ sops 3.13 and sops-nix decrypt with them, but they aren't used yet:
 
 Moving takes a change that accepts `age1pq1…` recipients, refuses any file
 whose recipients aren't all one kind, and generates post-quantum host and vault
-keys, followed by a new post-quantum recovery key, `secret reset-key` and a
-`secret rekey` that drops the old recovery key on every host. Until then,
-recorded files stay readable to anyone who keeps a copy and later breaks
-X25519.
+keys. Then, on every host: a new post-quantum recovery key, `secret reset-key`,
+a `secret rekey` that drops the old recovery key, and
+`sops rotate -i /var/lib/secrets/secrets.yaml`, which replaces the data key,
+since a rekey only rewraps the old one for the new recipients.
+
+None of that protects what was already encrypted to X25519. Anyone who keeps a
+classic copy of a file, from git history, a backup or a copied disk, can read
+the values it held once X25519 is broken. Rotate every long-lived value after
+the move, at the service that issued it, as in
+[Rotating a secret](#rotating-a-secret); until then the old copies stay open to
+harvest-now attacks.
 
 ## How consumers use secrets
 
