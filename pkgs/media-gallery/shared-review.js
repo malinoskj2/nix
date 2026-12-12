@@ -40,11 +40,12 @@ function copyButton(text, label) {
   return control;
 }
 
-function generationDetails(generation) {
+function generationDetails(generation, error) {
   const details = node('details', '', { className: 'generation' });
-  details.append(append(node('summary', 'Generation '), node('b', generation.model ?? '')));
+  details.append(append(node('summary', 'Generation '), node('b', generation.model ?? (error ? 'unreadable' : ''))));
   const list = node('dl');
   const row = (label, value, copy) => list.append(node('dt', label), append(node('dd'), value, ...(copy ? [copy] : [])));
+  if (error) row('Not shown', node('span', error));
   if (generation.model) row('Model', node('span', generation.model));
   if (generation.prompt) row('Prompt', node('span', generation.prompt), copyButton(generation.prompt, 'prompt'));
   if (generation.negative_prompt) row('Negative', node('span', generation.negative_prompt), copyButton(generation.negative_prompt, 'negative prompt'));
@@ -124,7 +125,7 @@ function preview(review, round, asset) {
     if (width && height) size.textContent = `${width}×${height}`;
   }, { once: true });
   const box = append(node('div', '', { className: 'asset' }), viewer, append(node('div', '', { className: 'asset-line' }), link(asset.name, href), size));
-  if (asset.generation) box.append(generationDetails(asset.generation));
+  if (asset.generation || asset.generation_error) box.append(generationDetails(asset.generation ?? {}, asset.generation_error));
   return box;
 }
 

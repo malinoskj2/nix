@@ -1,6 +1,7 @@
 interface Shape {
   keys: string[];
   numbers: Map<string, 'integer' | 'float'>;
+  rounded?: Set<string>;
 }
 
 const shapes = new WeakMap<object, Shape>();
@@ -23,9 +24,37 @@ export function setFloat(owner: object, key: string): void {
   shapes.set(owner, shape);
 }
 
+export function isFloat(owner: object, key: string): boolean {
+  return shapes.get(owner)?.numbers.get(key) === 'float';
+}
+
+// A decimal literal that no double holds, such as 0.1000000000000000001, reads as the nearest double, which writes
+// back as different digits.
+export function isRounded(owner: object, key: string): boolean {
+  return shapes.get(owner)?.rounded?.has(key) ?? false;
+}
+
+function decimal(text: string): string {
+  const match = /^(-?)(\d+)(?:\.(\d+))?(?:e([+-]?\d+))?$/iu.exec(text);
+  if (!match) return text;
+  const [, sign = '', whole = '', fraction = '', exponent = '0'] = match;
+  const digits = `${whole}${fraction}`.replace(/^0+/u, '');
+  if (digits === '') return '0';
+  const significant = digits.replace(/0+$/u, '');
+  return `${sign}${significant}e${Number(exponent) - fraction.length + digits.length - significant.length}`;
+}
+
 interface Token {
   value: unknown;
   numeric?: 'integer' | 'float';
+  rounded?: boolean;
+}
+
+function remember(shape: Shape, key: string, { numeric, rounded }: Token): void {
+  if (numeric === undefined) shape.numbers.delete(key);
+  else shape.numbers.set(key, numeric);
+  if (rounded === true) shape.rounded?.add(key);
+  else shape.rounded?.delete(key);
 }
 
 class JsonReader {
@@ -75,7 +104,7 @@ class JsonReader {
     if (literal === undefined) this.#fail('Expecting value');
     this.#offset += literal.length;
     const value = Number(literal);
-    if (/[.e]/iu.test(literal)) return { value, numeric: 'float' };
+    if (/[.e]/iu.test(literal)) return { value, numeric: 'float', rounded: decimal(literal) !== decimal(String(value)) };
     return { value: Number.isSafeInteger(value) ? (value === 0 ? 0 : value) : BigInt(literal), numeric: 'integer' };
   }
 
@@ -123,7 +152,7 @@ class JsonReader {
   #object(depth: number): Record<string, unknown> {
     this.#offset += 1;
     const result: Record<string, unknown> = {};
-    const shape: Shape = { keys: [], numbers: new Map() };
+    const shape: Shape = { keys: [], numbers: new Map(), rounded: new Set() };
     shapes.set(result, shape);
     if (this.#end('}')) return result;
     for (;;) {
@@ -132,11 +161,10 @@ class JsonReader {
       this.#spaces();
       if (this.#input[this.#offset] !== ':') this.#fail("Expecting ':' delimiter");
       this.#offset += 1;
-      const { value, numeric } = this.#value(depth + 1);
+      const token = this.#value(depth + 1);
       if (!Object.hasOwn(result, key)) shape.keys.push(key);
-      Object.defineProperty(result, key, { value, enumerable: true, writable: true, configurable: true });
-      if (numeric === undefined) shape.numbers.delete(key);
-      else shape.numbers.set(key, numeric);
+      Object.defineProperty(result, key, { value: token.value, enumerable: true, writable: true, configurable: true });
+      remember(shape, key, token);
       if (this.#end('}')) return result;
       this.#comma('}');
     }

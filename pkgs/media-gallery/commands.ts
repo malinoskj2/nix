@@ -2,7 +2,7 @@ import { existsSync, readdirSync, readFileSync, rmSync } from 'node:fs';
 import { basename, isAbsolute, join } from 'node:path';
 import { stdout } from 'node:process';
 import { GalleryError } from './config.ts';
-import { mergeGeneration, parseGeneration } from './generation.ts';
+import { mergeGeneration, parseGeneration, storedGeneration } from './generation.ts';
 import type { Generation } from './generation.ts';
 import { orderedKeys, parseJson, setFloat } from './json.ts';
 import { annotations, defaultSection, emptyManifest, expandUser, isRecord, isStatus, now, statuses } from './manifest.ts';
@@ -211,7 +211,12 @@ export function edit(gallery: Gallery, id: string, options: ItemOptions): void {
       const value = options[key];
       if (value !== undefined) item[key] = value;
     }
-    if (options.generation) item.generation = mergeGeneration(item.generation, options.generation);
+    if (options.generation) {
+      // Details that no longer pass are replaced rather than merged into.
+      const stored = storedGeneration(item.generation, `item ${item.id}`);
+      if (stored.generation_error !== undefined) print(`dropped invalid generation details (${stored.generation_error})`);
+      item.generation = mergeGeneration(stored.generation, options.generation);
+    }
     ensureSection(data, item.section ?? defaultSection);
     print(describe(item));
   });

@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { mkdirSync, readdirSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs';
 import { basename, join } from 'node:path';
-import { isShapes, marksText, parseShapes, ShapeError } from './annotations.ts';
+import { isShapes, marksText, parseShapes, shapeLimit, ShapeError } from './annotations.ts';
 import type { Shape } from './annotations.ts';
 import { config } from './config.ts';
 import { draftKey } from './draft-key.js';
@@ -16,6 +16,11 @@ const feedbackId = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/u;
 const scopeId = /^[a-z0-9][a-z0-9-]{0,63}$/u;
 const itemLimit = 50;
 const textLimit = 8000;
+const totalTextLimit = 60_000;
+// Room for any feedback within the limits above: every character of text escaped as \uXXXX, and each item's id,
+// revision and marks with their coordinates as a browser writes them.
+export const feedbackBodyLimit = 6 * totalTextLimit + itemLimit * (512 + shapeLimit * 192) + 2048;
+export const feedbackTooLarge = `Feedback may cover at most ${itemLimit} items with ${totalTextLimit} characters of text in all.`;
 const listenWindow = 30_000;
 const sentLimit = 50;
 const resendWindow = 120_000;
@@ -232,6 +237,14 @@ function feedbackItems(gallery: Gallery, value: unknown): FeedbackItem[] {
   });
 }
 
+function checkTotalText(message: string, items: FeedbackItem[]): void {
+  const notes = items.flatMap(item => item.shapes).reduce((sum, shape) => sum + (shape.type === 'note' ? shape.text.length : 0), 0);
+  const total = message.length + items.reduce((sum, item) => sum + item.comment.length, 0) + notes;
+  if (total > totalTextLimit) {
+    throw new ReviewError(`${feedbackTooLarge} This has ${total} across the message, comments and notes.`, 413);
+  }
+}
+
 const itemKeys = (entry: FeedbackEntry): string[] => entry.items.map(item => draftKey(item));
 interface SentKey { entry: string; key: string }
 
@@ -246,14 +259,28 @@ export function checkedRecipient(slug: string, expected: unknown, now = Date.now
   return verified;
 }
 
-export function sendFeedback(slug: string, value: unknown): { created: boolean; entry: ReturnType<typeof publicEntry> } {
+const sameRecipient = (a: GalleryLink, b: GalleryLink): boolean => a.id === b.id && a.origin === b.origin && sameScope(a, b);
+
+// confirmed is the link the caller already checked with Orca; the feedback is saved only for that same recipient.
+export function sendFeedback(slug: string, value: unknown, confirmed?: GalleryLink): { created: boolean; entry: ReturnType<typeof publicEntry> } {
   if (!isRecord(value)) throw new ReviewError('Expected gallery feedback.');
-  const { link, gallery } = checkedRecipient(slug, value['link']);
+  const recipient = (expected: GalleryLink | undefined): { link: GalleryLink; gallery: Gallery } => {
+    const verified = checkedRecipient(slug, value['link']);
+    if (expected && !sameRecipient(expected, verified.link)) {
+      throw new ReviewError('The agent receiving this gallery\'s feedback changed. Reload to see who will receive it.', 409);
+    }
+    return verified;
+  };
+  const first = recipient(confirmed);
+  const { gallery } = first;
   const message = text(value['message'], 'The message', textLimit);
   const items = feedbackItems(gallery, value['items'] ?? []);
   if (message === '' && !items.some(item => item.comment !== '' || item.shapes.length > 0)) {
     throw new ReviewError('Write a message or mark an item before sending.');
   }
+  checkTotalText(message, items);
+  // Read the link and grant again after checking the items, which another process may have changed meanwhile.
+  const { link } = recipient(first.link);
   const submission = typeof value['submission'] === 'string' && feedbackId.test(value['submission']) ? value['submission'] : undefined;
   const file = readFeedback(slug);
   const keys = JSON.stringify(items.map(item => draftKey(item)));

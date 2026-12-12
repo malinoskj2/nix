@@ -1095,14 +1095,16 @@ function copyButton(text, label) {
 }
 
 function renderGeneration(it) {
-  const g = it.generation;
+  const error = it.generation_error;
+  const g = it.generation || (error ? {} : null);
   const box = $("vgen");
   box.hidden = !g;
   if (!g) return;
-  $("vgen-model").textContent = g.model || "";
+  $("vgen-model").textContent = g.model || (error ? "unreadable" : "");
   $("vgen-model").title = g.model || "";
   const rows = [];
   const row = (label, value, copy) => rows.push(h("dt", { text: label }), h("dd", {}, value, copy || null));
+  if (error) row("Not shown", h("span", { text: error }));
   if (g.prompt) row("Prompt", h("span", { text: g.prompt }), copyButton(g.prompt, "Prompt"));
   if (g.negative_prompt) row("Negative", h("span", { text: g.negative_prompt }), copyButton(g.negative_prompt, "Negative prompt"));
   if (g.seed !== undefined) row("Seed", h("code", { text: g.seed }), copyButton(g.seed, "Seed"));
