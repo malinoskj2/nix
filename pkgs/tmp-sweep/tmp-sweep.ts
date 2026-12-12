@@ -1,4 +1,4 @@
-import { spawnSync } from "node:child_process";
+import { type SpawnSyncReturns, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import * as fs from "node:fs";
 import * as os from "node:os";
@@ -11,6 +11,8 @@ const CACHE_NAMES = new Set(["__pycache__", ".pytest_cache", ".mypy_cache", ".ru
 const CACHEDIR_SIGNATURE = "Signature: 8a477f597d28d172789f06886806bc55";
 const KEEP_MARKER = ".tmp-sweep-keep";
 const HELPER = path.join(import.meta.dirname, "tmp-sweep-fs.py");
+const MAX_OUTPUT = 64 * 1024 * 1024;
+const ORCA_TIMEOUT_MS = 120_000;
 
 const USAGE = `Usage: tmp-sweep [--dry-run] [--root <dir>]... [--archive-root <dir>]
                  [--junk-days <n>] [--archive-days <n>]
@@ -31,9 +33,10 @@ Never touched: anything tracked by Git or named in a tracked file, nested Git
 checkouts, entries holding a ${KEEP_MARKER} file (one in .tmp/ itself pins the
 whole checkout), and anything outside .tmp/. Nothing is archived from a checkout
 with a live Orca terminal or unfinished agent, when Orca can't be read, or when
-the archive root isn't a mounted NFS share. Each run's actions are appended to
-$XDG_STATE_HOME/tmp-sweep/log (default ~/.local/state/tmp-sweep/log); a dry run
-prints the same plan without changing anything.`;
+the archive root isn't a mounted NFS share. The rest of a checkout is kept once
+git times out there, as it does on a FIFO a sandbox planted. Each run's actions
+are appended to $XDG_STATE_HOME/tmp-sweep/log (default ~/.local/state/tmp-sweep/log);
+a dry run prints the same plan without changing anything.`;
 
 export interface Options {
   dryRun: boolean;
@@ -45,6 +48,7 @@ export interface Options {
   stagingDir: string;
   requireNfs: boolean;
   orca: string;
+  gitTimeout: number;
   now: number;
 }
 
@@ -69,6 +73,9 @@ interface Scan {
   pinned: string | null;
   caches: Planned[];
 }
+
+// Git stalled in a checkout; every later git call there would wait out the same timeout.
+class GitTimeout extends Error {}
 
 type Target = { ok: true; dev: number } | { ok: false; reason: string };
 
@@ -102,8 +109,13 @@ export class Sweeper {
     const live = this.liveCheckouts();
     const names = live === null ? new Map<string, string>() : this.repoNames();
     for (const repo of this.repos()) {
-      const plan = this.plan(repo, live);
-      if (plan) this.execute(plan, names.get(repo) ?? path.basename(repo));
+      try {
+        const plan = this.plan(repo, live);
+        if (plan) this.execute(plan, names.get(repo) ?? path.basename(repo));
+      } catch (error) {
+        if (!(error instanceof GitTimeout)) throw error;
+        this.log(`keep ${repo}: ${error.message}`);
+      }
     }
     this.log(`done: ${this.failures} failure(s)`);
     if (!this.opts.dryRun) this.writeLog();
@@ -146,7 +158,7 @@ export class Sweeper {
 
   // Checkouts where Orca shows a live terminal or unfinished agent, or null when Orca can't be read.
   private liveCheckouts(): Set<string> | null {
-    const r = spawnSync(this.opts.orca, ["worktree", "ps", "--json", "--limit", "1000"], { encoding: "utf8" });
+    const r = this.orca(["worktree", "ps", "--json", "--limit", "1000"]);
     let parsed: unknown = null;
     if (r.status === 0) {
       try {
@@ -173,8 +185,16 @@ export class Sweeper {
     const names = new Map<string, string>();
     const repos = this.orcaJson(["repo", "list", "--json"]);
     const list = this.orcaJson(["worktree", "list", "--json", "--limit", "100000"]);
-    if (!isRecord(repos?.result) || !Array.isArray(repos.result.repos) || !isRecord(list?.result)) return names;
-    if (list.result.truncated === true || !Array.isArray(list.result.worktrees)) return names;
+    if (
+      !isRecord(repos?.result) ||
+      !Array.isArray(repos.result.repos) ||
+      !isRecord(list?.result) ||
+      list.result.truncated === true ||
+      !Array.isArray(list.result.worktrees)
+    ) {
+      this.log("cannot read Orca's repository names: archives are named after their checkouts");
+      return names;
+    }
     const repoPaths = new Map<string, string>();
     for (const r of repos.result.repos) {
       if (isRecord(r) && typeof r.id === "string" && typeof r.path === "string") repoPaths.set(r.id, r.path);
@@ -190,8 +210,18 @@ export class Sweeper {
     return names;
   }
 
+  private orca(args: string[]): SpawnSyncReturns<string> {
+    return spawnSync(this.opts.orca, args, {
+      encoding: "utf8",
+      maxBuffer: MAX_OUTPUT,
+      timeout: ORCA_TIMEOUT_MS,
+      killSignal: "SIGKILL",
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+  }
+
   private orcaJson(args: string[]): Record<string, unknown> | null {
-    const r = spawnSync(this.opts.orca, args, { encoding: "utf8" });
+    const r = this.orca(args);
     if (r.status !== 0) return null;
     try {
       const parsed: unknown = JSON.parse(r.stdout);
@@ -211,7 +241,7 @@ export class Sweeper {
       this.log(`keep ${tmp}: ${pinned}`);
       return null;
     }
-    const tracked = trackedUnderTmp(repo);
+    const tracked = this.trackedUnderTmp(repo);
     if (tracked === null) {
       this.fail(`${repo}: git ls-files failed`);
       return null;
@@ -229,7 +259,7 @@ export class Sweeper {
     const unit = scanEntry(tmp, name);
     const caches = unit.caches.filter((c) => c.newest <= junkCutoff && !isTracked(tracked, c.rel));
     if (caches.length === 0 && unit.newest > archiveCutoff) return;
-    if (referenced(repo, name)) {
+    if (this.referenced(repo, name)) {
       this.log(`keep ${path.join(tmp, name)}: named in a tracked file`);
       return;
     }
@@ -255,7 +285,7 @@ export class Sweeper {
     const abs = path.join(plan.tmp, cache.rel);
     this.log(`delete cache ${abs} (${formatBytes(cache.bytes)})`);
     if (this.opts.dryRun) return;
-    const tracked = trackedUnderTmp(plan.repo);
+    const tracked = this.trackedUnderTmp(plan.repo);
     if (tracked === null || isTracked(tracked, cache.rel)) {
       this.log(`kept ${abs}: tracked by git or index unreadable`);
       return;
@@ -279,6 +309,7 @@ export class Sweeper {
     try {
       this.transfer(plan, staging, relDest, target.dev);
     } catch (error) {
+      if (error instanceof GitTimeout) throw error;
       this.fail(`archiving ${plan.tmp}, originals kept: ${(error as Error).message}`);
     } finally {
       fs.rmSync(staging, { recursive: true, force: true });
@@ -298,10 +329,17 @@ export class Sweeper {
     this.requireSameTarget(dev);
     const put = helper(["put", this.opts.archiveRoot, String(dev), relDest, archive, manifest]);
     if (put.status !== 0) throw new Error(`transfer: ${put.stderr.trim()}`);
-    this.log(`archived to ${path.join(this.opts.archiveRoot, relDest, path.basename(archive))}`);
+    const written = path.join(this.opts.archiveRoot, relDest, path.basename(archive));
+    this.log(`archived to ${written}`);
 
     this.requireSameTarget(dev);
-    const tracked = trackedUnderTmp(plan.repo);
+    let tracked: string[] | null;
+    try {
+      tracked = this.trackedUnderTmp(plan.repo);
+    } catch (error) {
+      if (error instanceof GitTimeout) this.fail(`archiving ${plan.tmp}, originals kept beside ${written}: ${error.message}`);
+      throw error;
+    }
     if (tracked === null) throw new Error("git ls-files failed before removal");
     const trackedFile = path.join(staging, "tracked");
     fs.writeFileSync(trackedFile, tracked.map((t) => `.tmp/${t}\n`).join(""));
@@ -312,6 +350,29 @@ export class Sweeper {
     }
     if (removal.status !== 0) throw new Error(`removing originals: ${removal.stderr.trim()}`);
     this.log(`removed archived originals from ${plan.tmp}`);
+  }
+
+  private safeGit(repo: string, args: string[]): SpawnSyncReturns<string> {
+    const r = spawnSync("safe-git", ["--timeout", String(this.opts.gitTimeout), "-C", repo, ...args], {
+      encoding: "utf8",
+      maxBuffer: MAX_OUTPUT,
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+    if (r.status === 128 && r.stderr.includes("timed out")) throw new GitTimeout(r.stderr.trim());
+    return r;
+  }
+
+  private trackedUnderTmp(repo: string): string[] | null {
+    const r = this.safeGit(repo, ["ls-files", "-z", "--", ".tmp"]);
+    if (r.status !== 0) return null;
+    return r.stdout
+      .split("\0")
+      .filter(Boolean)
+      .map((p) => p.replace(/^\.tmp\//, ""));
+  }
+
+  private referenced(repo: string, name: string): boolean {
+    return this.safeGit(repo, ["grep", "-q", "-I", "-F", "-e", `.tmp/${name}`, "--"]).status !== 1;
   }
 
   private requireSameTarget(dev: number): void {
@@ -364,22 +425,8 @@ function idOf(st: fs.Stats): string {
   return `${st.dev}:${st.ino}`;
 }
 
-function trackedUnderTmp(repo: string): string[] | null {
-  const r = spawnSync("safe-git", ["-C", repo, "ls-files", "-z", "--", ".tmp"], { encoding: "utf8" });
-  if (r.status !== 0) return null;
-  return r.stdout
-    .split("\0")
-    .filter(Boolean)
-    .map((p) => p.replace(/^\.tmp\//, ""));
-}
-
 function isTracked(tracked: string[], rel: string): boolean {
   return tracked.some((t) => t === rel || t.startsWith(`${rel}/`));
-}
-
-function referenced(repo: string, name: string): boolean {
-  const r = spawnSync("safe-git", ["-C", repo, "grep", "-q", "-I", "-F", "-e", `.tmp/${name}`, "--"]);
-  return r.status !== 1;
 }
 
 function pinReason(names: string[]): string | null {
@@ -497,6 +544,7 @@ export function parseArgs(argv: string[], env: NodeJS.ProcessEnv = process.env):
     stagingDir: path.join(cache, "tmp-sweep"),
     requireNfs: env.TMP_SWEEP_REQUIRE_NFS !== "0",
     orca: env.ORCA_CLI_COMMAND || "orca-ide",
+    gitTimeout: env.TMP_SWEEP_GIT_TIMEOUT && /^[1-9]\d{0,5}$/.test(env.TMP_SWEEP_GIT_TIMEOUT) ? Number(env.TMP_SWEEP_GIT_TIMEOUT) : 300,
     now: env.TMP_SWEEP_NOW ? Date.parse(env.TMP_SWEEP_NOW) : Date.now(),
   };
   const days = (v: string | undefined): number => {

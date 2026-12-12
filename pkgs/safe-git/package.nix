@@ -4,6 +4,7 @@
   git,
   lib,
   runCommand,
+  util-linux,
   writeShellApplication,
 }:
 
@@ -21,6 +22,7 @@ let
               bash
               coreutils
               git
+              util-linux
             ];
           }
           ''

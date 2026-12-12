@@ -119,6 +119,9 @@ if [[ ( "$MODE" == race || "$MODE" == repair-error ) && " $* " == *" ls-files -z
     touch "$FIXTURE/seen"
   fi
 fi
+if [[ "$MODE" == interrupt-git && " $* " == *" worktree move "* ]]; then
+  SAFE_GIT_REAL="$FIXTURE/bin/sleepy-git" exec ${bash} -euo pipefail ${safeGit} "$@"
+fi
 exec "$FIXTURE/bin/real-safe-git" "$@"
 `)
   if (mode.startsWith('unreadable-')) {
@@ -132,6 +135,23 @@ if [[ "$*" == "-c %W -- $FIXTURE/work/.git" ]]; then
 else
   exec "$REAL_STAT" "$@"
 fi
+`)
+  }
+  if (mode.startsWith('interrupt-')) {
+    const cp = execFileSync(bash, ['-c', 'command -v cp'], { encoding: 'utf8' }).trim()
+    executable('cp', `
+if [[ "$MODE" == interrupt-cp && "$1" == -aT ]]; then
+  printf '%s\\n' "$$" > "$FIXTURE/blocked"
+  exec sleep 60
+fi
+exec ${cp} "$@"
+`)
+    executable('sleepy-git', `
+if [[ " $* " == *" worktree move "* ]]; then
+  printf '%s\\n' "$$" > '${dir}/blocked'
+  exec sleep 60
+fi
+exec ${git} "$@"
 `)
   }
   executable('sha256sum', `
@@ -176,6 +196,13 @@ case "$1 $2" in
       {ok:true,result:{worktrees:(if $mode == "unknown-agents" then [] else [{worktreeId:"fixture",hostId:"local",agents:agents}] end)}}
     ' ;;
   'terminal list')
+    if [[ "$MODE" == late-fifo-index ]]; then
+      if [[ -e "$FIXTURE/listed" ]]; then
+        rm -f -- "$FIXTURE/main/.git/worktrees/work/index"
+        mkfifo -- "$FIXTURE/main/.git/worktrees/work/index"
+      fi
+      touch "$FIXTURE/listed"
+    fi
     jq -n --arg mode "$MODE" '{ok:true,result:{truncated:false,hostScope:{hostIds:["local"],omittedHostIds:[]},terminals:(if $mode == "terminal" then [{}] else [] end)}}' ;;
   'worktree rm')
     printf '%s\\n' "$*" > "$FIXTURE/orca-removal-request"
@@ -190,7 +217,15 @@ esac
     CLOCK_TICKS: execFileSync('getconf', ['CLK_TCK'], { encoding: 'utf8' }).trim(),
   } : {}
   const writer = join(dir, 'writer')
-  const result = spawnSync(bash, ['-euo', 'pipefail', script, ...options, work], {
+  // Ctrl-C reaches the terminal's foreground process group once the copy or move blocks. The
+  // terminal stays open until closeout exits, so only the interrupt can stop it.
+  const interactive = `trap : INT; ${bash} -euo pipefail '${script}' ${options.join(' ')} '${work}'; echo $? > '${dir}/status'`
+  const args = mode.startsWith('interrupt-') ? ['-c', `{
+  for ((i = 0; i < 300; i++)); do [[ ! -s "$FIXTURE/blocked" ]] || break; sleep .05; done
+  printf '\\003'
+  for ((i = 0; i < 300; i++)); do [[ ! -s "$FIXTURE/status" ]] || break; sleep .05; done
+} | script -qec "$1" /dev/null`, '_', interactive] : ['-euo', 'pipefail', script, ...options, work]
+  const result = spawnSync(bash, args, {
     cwd: dir, encoding: 'utf8', timeout: 20_000,
     stdio: fd === undefined ? 'pipe' : ['pipe', 'pipe', 'pipe', fd],
     env: { ...process.env, ...mockEnv, PATH: `${bin}:${process.env.PATH}`, FIXTURE: dir,
@@ -201,7 +236,9 @@ esac
   if (writerPid !== undefined) t.after(() => process.kill(writerPid))
   return { result, main, work, backup: join(main, '.tmp/fixture/untracked/notes.txt'),
     removal: join(dir, 'removal-request'), orcaRemoval: join(dir, 'orca-removal-request'),
-    hashed: existsSync(join(dir, 'hashed')), writerPid }
+    hashed: existsSync(join(dir, 'hashed')), writerPid,
+    blockedPid: existsSync(join(dir, 'blocked')) ? Number(readFileSync(join(dir, 'blocked'), 'utf8')) : undefined,
+    interactiveStatus: existsSync(join(dir, 'status')) ? Number(readFileSync(join(dir, 'status'), 'utf8')) : undefined }
 }
 
 test('an existing file edited during final inventory is restored with the worktree', (t) => {
@@ -430,6 +467,32 @@ test('a FIFO at a git file the worktree or its main checkout reads is refused wi
     assert.equal(result.error, undefined, `${mode}: closeout hung`)
     assert.equal(result.status, 1, `${mode}: ${result.stderr}`)
     assert.match(result.stderr, /is not a regular file|cannot read|has no gitdir file/u, mode)
+    assert(existsSync(join(work, 'notes.txt')), mode)
+  }
+})
+
+test('a FIFO swapped in for the index before the move is refused without hanging', (t) => {
+  const { result, work } = fixture(t, 'late-fifo-index')
+  assert.equal(result.error, undefined, 'closeout hung')
+  assert.equal(result.status, 1, result.stderr)
+  assert.match(result.stderr, /index is not a regular file/u)
+  assert(existsSync(join(work, 'notes.txt')))
+})
+
+test('Ctrl-C on an interactive closeout stops the running git or cp', (t) => {
+  for (const mode of ['interrupt-git', 'interrupt-cp']) {
+    const { result, work, blockedPid, interactiveStatus } = fixture(t, mode, ['--skip-idle-check'])
+    assert.equal(result.error, undefined, `${mode}: the test runner hung`)
+    assert.notEqual(blockedPid, undefined, `${mode}: nothing blocked: ${result.stdout}${result.stderr}`)
+    let alive = true
+    try {
+      process.kill(blockedPid, 0)
+    } catch {
+      alive = false
+    }
+    if (alive) process.kill(blockedPid, 'SIGKILL')
+    assert.equal(alive, false, `${mode}: the blocked command outlived Ctrl-C`)
+    assert.equal(interactiveStatus, 130, `${mode}: closeout didn't stop on Ctrl-C: ${result.stdout}`)
     assert(existsSync(join(work, 'notes.txt')), mode)
   }
 })

@@ -34,7 +34,8 @@ the index, so changes a command makes to the index are discarded.
 A FIFO or device where git expects a file would block git forever: the files
 this tool and git read first must be regular, and git is stopped after
 --timeout seconds (300 by default) for whatever else it opens. Exits 128 when
-the checkout is refused or git times out.
+the checkout is refused or git times out. When it runs on a terminal, git stays
+in the terminal's foreground, so Ctrl-C stops it.
 USAGE
 }
 
@@ -102,6 +103,16 @@ done
 
 real_git=${SAFE_GIT_REAL:-@git@}
 
+# Without --foreground, timeout moves the command out of the terminal's process group, and
+# Ctrl-C would leave it running.
+bounded() {
+  if [[ -t 0 || -t 1 || -t 2 ]]; then
+    timeout --foreground "$@"
+  else
+    timeout "$@"
+  fi
+}
+
 # The checkout itself may sit below a symlink the caller trusts; nothing the checkout
 # chooses may.
 start=$(realpath -e -- "$checkout" 2>/dev/null) && [[ -d $start ]] || fail "$checkout is not a directory"
@@ -119,7 +130,7 @@ fi
 # would block, so every read is bounded.
 read_small() {
   [[ -f $1 && ! -L $1 ]] || return 1
-  timeout --kill-after=1 10 head -c 65536 -- "$1"
+  bounded --kill-after=1 10 head -c 65536 -- "$1"
 }
 no_symlinks() {
   local lexical real
@@ -184,8 +195,8 @@ trap 'rm -rf -- "$shadow"' EXIT
 # The repository config is only parsed, from a fixed directory, for the two extensions that
 # change how its files are read.
 clean_git() {
-  (cd / && env -i PATH="$PATH" HOME=/nonexistent GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null GIT_PAGER=cat \
-    timeout --kill-after=1 10 "$real_git" --no-pager "$@")
+  (cd / && bounded --kill-after=1 10 env -i PATH="$PATH" HOME=/nonexistent GIT_CONFIG_NOSYSTEM=1 \
+    GIT_CONFIG_GLOBAL=/dev/null GIT_PAGER=cat "$real_git" --no-pager "$@")
 }
 if [[ -n $get_config ]]; then
   [[ -f $common/config && ! -L $common/config ]] || exit 1
@@ -235,7 +246,7 @@ overrides=(
 work_tree=(GIT_WORK_TREE="$top")
 [[ -z $bare ]] || work_tree=()
 run() {
-  timeout --kill-after=5 "$git_timeout" env -i "${keep[@]}" GIT_DIR="$gitdir" GIT_COMMON_DIR="$shadow" "${work_tree[@]}" \
+  bounded --kill-after=5 "$git_timeout" env -i "${keep[@]}" GIT_DIR="$gitdir" GIT_COMMON_DIR="$shadow" "${work_tree[@]}" \
     GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL="$shadow/global" GIT_ATTR_NOSYSTEM=1 \
     GIT_NO_REPLACE_OBJECTS=1 GIT_NO_LAZY_FETCH=1 GIT_ALLOW_PROTOCOL= GIT_OPTIONAL_LOCKS=0 \
     GIT_TERMINAL_PROMPT=0 GIT_PAGER=cat PAGER=cat GIT_EDITOR=: GIT_SEQUENCE_EDITOR=: \
@@ -248,7 +259,7 @@ run() {
 cd -- "$start" || fail "cannot enter $start"
 if [[ -z $bare ]]; then
   if [[ -e $gitdir/index || -L $gitdir/index ]]; then
-    [[ -f $gitdir/index ]] && timeout --kill-after=1 60 cp -P -- "$gitdir/index" "$shadow/index" &&
+    [[ -f $gitdir/index ]] && bounded --kill-after=1 60 cp -P -- "$gitdir/index" "$shadow/index" &&
       [[ -f $shadow/index && ! -L $shadow/index ]] ||
       fail "cannot copy the index of $top"
   fi
@@ -279,4 +290,6 @@ done
 status=0
 run "$@" || status=$?
 ((status != 124)) || fail "git $1 timed out after ${git_timeout}s"
+# 137 is timeout's status after git ignored the first signal, and also a git killed otherwise.
+((status != 137)) || fail "git $1 timed out or was killed"
 exit "$status"

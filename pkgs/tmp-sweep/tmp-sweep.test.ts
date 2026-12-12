@@ -416,3 +416,86 @@ test("a FIFO at a checkout's git files neither hangs the sweep nor loses anythin
     assert.deepEqual(archivedUnder(f), []);
   }
 });
+
+function sweepChild(f: Fixture, env: NodeJS.ProcessEnv = {}) {
+  const started = Date.now();
+  const r = spawnSync(
+    "bash",
+    ["-c", 'ulimit -v 4194304; exec timeout --kill-after=5 120 "$@"', "_", process.execPath, path.join(import.meta.dirname, "tmp-sweep.ts"),
+      "--root", f.root, "--archive-root", f.archive],
+    {
+      encoding: "utf8",
+      env: { ...process.env, HOME: f.base, TMP_SWEEP_REQUIRE_NFS: "0", TMP_SWEEP_NOW: new Date(NOW).toISOString(), ORCA_CLI_COMMAND: f.orca, ...env },
+    },
+  );
+  return { ...r, seconds: (Date.now() - started) / 1000 };
+}
+
+test("a FIFO .gitattributes stops checking its checkout after the first git timeout", () => {
+  const f = fixture();
+  for (const name of ["a", "b", "c", "d", "e", "f"]) {
+    put(path.join(f.tmp, `${name}/old.png`), "old", 45);
+    ageTree(path.join(f.tmp, name), 45);
+  }
+  execFileSync("mkfifo", [path.join(f.repo, ".gitattributes")]);
+  const r = sweepChild(f, { TMP_SWEEP_GIT_TIMEOUT: "2" });
+  assert.equal(r.status, 0, `${r.stdout}${r.stderr}`);
+  assert.equal(r.stdout.match(/timed out/g)?.length, 1, r.stdout);
+  assert.match(r.stdout, new RegExp(`keep ${f.repo}: safe-git: git grep timed out`));
+  assert.ok(r.seconds < 6 * 2, `the sweep waited out a timeout per entry (${r.seconds}s)`);
+  for (const name of ["a", "b", "c", "d", "e", "f"]) assert.ok(exists(f, `${name}/old.png`), `${name} kept`);
+  assert.deepEqual(archivedUnder(f), []);
+});
+
+test("reads Orca's names past the default output buffer, and says once when it can't", () => {
+  const f = fixture();
+  stale(f);
+  const filler = Array.from({ length: 40_000 }, (_, i) => ({ path: `/nowhere/${"x".repeat(40)}/${i}`, repoId: "none" }));
+  fs.writeFileSync(
+    path.join(f.base, "list.json"),
+    JSON.stringify({ result: { truncated: false, worktrees: [...filler, { path: f.repo, repoId: "proj-id" }] } }),
+  );
+  assert.ok(fs.statSync(path.join(f.base, "list.json")).size > 2 * 1024 * 1024);
+  const s = new Sweeper(options(f));
+  assert.equal(s.run(), 0);
+  assert.deepEqual(archivedUnder(f), ["proj"]);
+  assert.ok(!s.lines.some((l) => l.includes("repository names")));
+
+  const g = fixture();
+  stale(g);
+  fs.writeFileSync(path.join(g.base, "repos.json"), "not json");
+  const t = new Sweeper(options(g));
+  assert.equal(t.run(), 0);
+  assert.deepEqual(archivedUnder(g), ["wt"]);
+  assert.equal(t.lines.filter((l) => l.includes("cannot read Orca's repository names")).length, 1);
+});
+
+test("a git timeout after the archive is written counts as a failure and keeps the originals", () => {
+  const f = fixture();
+  stale(f);
+  const real = execFileSync("bash", ["-c", "command -v safe-git"], { encoding: "utf8" }).trim();
+  const bin = path.join(f.base, "bin");
+  const flag = path.join(f.base, "stall");
+  fs.mkdirSync(bin);
+  fs.writeFileSync(
+    path.join(bin, "safe-git"),
+    `#!/bin/sh\nif [ -e '${flag}' ]; then echo 'safe-git: git ls-files timed out after 2s' >&2; exit 128; fi\nexec '${real}' "$@"\n`,
+    { mode: 0o755 },
+  );
+  const savedPath = process.env.PATH;
+  process.env.PATH = `${bin}:${savedPath}`;
+  try {
+    const s = new Sweeper(options(f));
+    const log = s.log.bind(s);
+    s.log = (line: string): void => {
+      log(line);
+      if (line.startsWith("archived to ")) fs.writeFileSync(flag, "");
+    };
+    assert.equal(s.run(), 1);
+    assert.ok(s.lines.some((l) => /^error archiving .*originals kept beside .*\.tar\.zst: .*timed out/.test(l)), s.lines.join("\n"));
+    assert.ok(s.lines.some((l) => l.startsWith(`keep ${f.repo}: `)));
+  } finally {
+    process.env.PATH = savedPath;
+  }
+  assert.ok(exists(f, "shots/old.png"));
+});
