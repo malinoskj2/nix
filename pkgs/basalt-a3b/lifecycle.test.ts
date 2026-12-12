@@ -77,7 +77,16 @@ test('real proxy starts lazy, swaps modes, unloads on idle, reloads, and rejects
     `start ${ALIASES[1]}`, `stop ${ALIASES[1]}`,
   ])
   for (const line of events.filter(line => line.startsWith('start '))) {
-    assert.throws(() => process.kill(Number(line.split(' ')[2]), 0), { code: 'ESRCH' })
+    // The fixture logs `stop` on SIGTERM, before it exits and llama-swap reaps it.
+    await until(async () => {
+      try {
+        process.kill(Number(line.split(' ')[2]), 0)
+        return false
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code === 'ESRCH') return true
+        throw error
+      }
+    })
   }
   const reload = await fetch(`${url}/v1/chat/completions`, {
     method: 'POST', headers: { 'content-type': 'application/json', authorization: `Bearer ${key}` },
