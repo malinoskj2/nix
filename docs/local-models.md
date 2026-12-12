@@ -472,9 +472,15 @@ fetches that exact commit, checks it resolves to that commit, and writes the
 tree with `git archive`, so nothing from the repository runs on the host. A
 transfer slower than 1 kB/s for a minute aborts, and each checkout has 30
 minutes in all before it is stopped and reported missing, so a stalled fetch
-never holds the sync. The
+never holds the sync. The fetched objects, the archive and the extracted tree
+are each limited to 2 GiB; past that the step is stopped, the scratch copy is
+removed and the source is reported missing. The
 checkout has no `.git`, and its files and directories are read-only. It is
-published by renaming it into place, so a path that exists is complete.
+published by renaming it into place, so a path that exists is complete. Sync
+drops every symlink whose target leaves the checkout, an absolute target or a
+`..` that climbs out, directly or through other links, before publishing it,
+and checks checkouts already in place the same way on each sync without
+fetching them again.
 `readiness.json` reports each one under `sources` with its revision and status;
 a failed fetch makes the sync fail without affecting the weights. Once every
 wanted source is ready, sync removes checkouts no entry names anymore. Code
