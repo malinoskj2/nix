@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
 import { randomBytes } from 'node:crypto'
-import { access, constants, lstat, mkdir, mkdtemp, readdir, readFile, readlink, rm, stat, symlink } from 'node:fs/promises'
+import { access, constants, lstat, mkdir, mkdtemp, readdir, readFile, readlink, rm, stat, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
@@ -13,7 +13,7 @@ import { catalogSchema, split, validate } from '../catalog.ts'
 import type { Catalog } from '../catalog.ts'
 import { fingerprint } from '../catalog.ts'
 import { knownAliases, parseReference, Preflight, renderText } from '../preflight.ts'
-import { sourcePath, writeExtras } from '../sources.ts'
+import { displayPath, dropEscapingLinks, fileOrTreeBytes, sourcePath, writeExtras } from '../sources.ts'
 import { catalog, entry, file, fixture, reconcile, write } from './fixtures.ts'
 
 const gitEnv = {
@@ -302,4 +302,33 @@ void test('a fetch past its byte limit fails and leaves no checkout behind', asy
 
   assert(await reconcile(f, withExtras(revision), { sourceBase: base }), f.logs.join('\n'))
   assert.equal(await readFile(join(sourcePath(f.root, 'org/runner', revision), 'run.py'), 'utf8'), 'print("linked")\n')
+})
+
+void test('names that are not UTF-8 are judged and dropped by their exact bytes', async (t) => {
+  const area = await mkdtemp(join(tmpdir(), 'local-models-bytes-'))
+  t.after(async () => rm(area, { recursive: true, force: true }))
+  const base = Buffer.from(area)
+  const at = (...bytes: number[]): Buffer => Buffer.concat([base, Buffer.from('/'), Buffer.from(bytes)])
+  await symlink('.', at(0xef, 0xbf, 0xbd))
+  await symlink('/etc', at(0xff))
+  const dropped = await dropEscapingLinks(area)
+  assert.deepEqual(dropped, [Buffer.from([0xff])])
+  await assert.rejects(lstat(at(0xff)), { code: 'ENOENT' })
+  assert.equal((await readlink(at(0xef, 0xbf, 0xbd))), '.')
+  assert.equal(displayPath(Buffer.from([0x61, 0xff, 0x1b, 0x0a])), 'a�??')
+})
+
+void test('the byte limit counts content under non-UTF-8 names and a block per entry', async (t) => {
+  const area = await mkdtemp(join(tmpdir(), 'local-models-size-'))
+  t.after(async () => rm(area, { recursive: true, force: true }))
+  const hidden = Buffer.concat([Buffer.from(area), Buffer.from([0x2f, 0xff])])
+  await mkdir(hidden)
+  await writeFile(Buffer.concat([hidden, Buffer.from('/weights.bin')]), Buffer.alloc(1024 * 1024, 1))
+  assert(await fileOrTreeBytes(area, Number.MAX_SAFE_INTEGER) >= 1024 * 1024)
+
+  const empty = join(area, 'empty')
+  await mkdir(empty)
+  for (let index = 0; index < 1000; index++) await writeFile(join(empty, String(index)), '')
+  assert(await fileOrTreeBytes(empty, Number.MAX_SAFE_INTEGER) >= 1000 * 4096)
+  assert(await fileOrTreeBytes(empty, 64 * 1024) > 64 * 1024)
 })

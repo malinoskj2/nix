@@ -473,7 +473,8 @@ tree with `git archive`, so nothing from the repository runs on the host. A
 transfer slower than 1 kB/s for a minute aborts, and each checkout has 30
 minutes in all before it is stopped and reported missing, so a stalled fetch
 never holds the sync. The fetched objects, the archive and the extracted tree
-are each limited to 2 GiB; past that the step is stopped, the scratch copy is
+are each limited to 2 GiB, counting every file and directory as at least
+4 KiB; past that the step is stopped, the scratch copy is
 removed and the source is reported missing. The
 checkout has no `.git`, and its files and directories are read-only. It is
 published by renaming it into place, so a path that exists is complete. Sync
