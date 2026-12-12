@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdir, readFile, writeFile } from 'node:fs/promises';
+import { copyFile, mkdir, readFile, writeFile } from 'node:fs/promises';
 import { request } from 'node:https';
 import { createRequire } from 'node:module';
 import { join } from 'node:path';
@@ -298,6 +298,7 @@ void test('viewer details, mark-up on desktop and mobile, drafts bound to the re
   await page.locator('#vexport').click();
   const marked = join(f.root, 'marked-2.png');
   await (await smallDownload).saveAs(marked);
+  if (shots !== undefined) await copyFile(marked, join(shots, 'small-circles-marked.png'));
   const shapes = object(String(await page.evaluate(`JSON.stringify({ shapes: JSON.parse(Object.entries(localStorage).find(([key]) => key.startsWith('mg:marks:'))?.[1] ?? '{}')['2']?.shapes ?? [] })`)));
   const small = entries(shapes['shapes']).slice(1);
   assert.equal(small.length, 2);
