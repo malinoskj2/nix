@@ -539,6 +539,20 @@ cgroup_level $daemon 21474836480 25769803776 12884901888
 out=$(land --dry-run work --expect "$(work_sha)")
 [[ $out == CHECKED* ]]
 
+# With both set, the lower is the limit: a memory.max of 16 GiB under a 20 GiB high leaves 6 with
+# 10 GiB charged.
+setup
+cgroup_level $daemon 21474836480 17179869184 10737418240
+expect_failure memory
+grep -q "only 6 GiB left under nix-daemon.service's limit, which needs 8" stderr
+
+# A daemon throttled over its memory.high shows 0 GiB left, never a negative number.
+setup
+cgroup_level $daemon 21474836480 25769803776 23622320128
+expect_failure memory
+grep -q "only 0 GiB left under nix-daemon.service's limit, which needs 8" stderr
+if grep -q 'only -' stderr; then exit 1; fi
+
 # Without a memory.high, memory.max is the limit.
 setup
 cgroup_level $daemon max 25769803776 18253611008

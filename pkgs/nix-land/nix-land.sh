@@ -151,14 +151,15 @@ declare -A cgroup_absent_said=()
 memory_wait=${NIX_LAND_MEMORY_WAIT:-1800}
 memory_poll=30
 [[ $memory_wait =~ ^[0-9]+$ ]] || fail usage 'NIX_LAND_MEMORY_WAIT must be a number of seconds'
-# Room under a cgroup's limit: memory.high where set, else memory.max, less memory.current, plus
+# Room under a cgroup's limit: the lower of memory.high and memory.max that is set, less memory.current, plus
 # the inactive page cache it can reclaim. Prints nothing for an uncapped cgroup.
 cgroup_headroom_kib() {
   local dir=$1 high max limit current inactive
   high=$(<"$dir/memory.high") || return 1
   max=$(<"$dir/memory.max") || return 1
+  [[ ($high == max || $high =~ ^[0-9]+$) && ($max == max || $max =~ ^[0-9]+$) ]] || return 1
   limit=$high
-  [[ $limit == max ]] && limit=$max
+  [[ $limit == max || ($max != max && $max -lt $limit) ]] && limit=$max
   [[ $limit == max ]] && return 0
   current=$(<"$dir/memory.current") || return 1
   inactive=$(awk '$1 == "inactive_file" && $2 ~ /^[0-9]+$/ { print $2; found = 1; exit } END { exit !found }' "$dir/memory.stat" 2>/dev/null) || return 1
@@ -184,6 +185,7 @@ memory_gate() {
       headroom=$(cgroup_headroom_kib "$cgroup_root/$path" 2>/dev/null) ||
         fail memory "cannot read the memory of ${path##*/} from $cgroup_root/$path before $what"
       if [[ -n $headroom ]] && ((headroom < need)); then
+        ((headroom < 0)) && headroom=0
         short="${short:+$short and }only $((headroom / 1048576)) GiB left under ${path##*/}'s limit, which needs $((need / 1048576))"
       fi
     done
