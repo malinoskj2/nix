@@ -101,11 +101,12 @@ export function encodeYieldReason(
   const head = jobs.filter(item => item.state === 'waiting' && !item.encode).sort((left, right) =>
     compareQueueOrder(left, right) || left.id.localeCompare(right.id))[0]
   if (!head) return null
-  // Encoders give way largest first, then by id, until the head fits. Every encoder computes the same order,
-  // so they never each wait for the other, and none gives way when the ones ahead of it free enough.
+  // Encoders give way oldest first, then by id, until the head fits. The order ignores live allocations, which
+  // each encoder samples on its own, so every encoder computes the same order and they never each wait for the
+  // other; none gives way when the ones ahead of it free enough.
   const allocated = (item: Job) => options.allocations?.[item.id] ?? 0
   const encoders = jobs.filter(item => item.encode && item.state === 'running')
-    .sort((left, right) => allocated(right) - allocated(left) || left.id.localeCompare(right.id))
+    .sort((left, right) => compareQueueOrder(left, right) || left.id.localeCompare(right.id))
   const position = encoders.findIndex(item => item.id === job.id)
   if (position < 0) return null
   try {

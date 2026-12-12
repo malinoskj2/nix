@@ -197,17 +197,17 @@ test('an encoder gives way to a shared request its memory keeps out', () => {
   assert.match(yields(encode, [big, encode], 1000, { stream: 540 }) ?? '', /big is waiting/)
 })
 
-test('only the encoders a shared request needs give way, largest first and then by id', () => {
+test('only the encoders a shared request needs give way, oldest first and then by id', () => {
   const big = job('big', { vram_mib: 27 * 1024, created_ns: 2n })
   const orphan = encoder('stream a', { state: 'running' })
   const beside = encoder('stream b', { state: 'running', origin: 'sandbox-b' })
-  const jobs = [big, orphan, beside]
-  const allocations = { 'stream a': 600, 'stream b': 540 }
+  const jobs = [big, beside, orphan]
+  const allocations = { 'stream a': 540, 'stream b': 600 }
   assert.match(yields(orphan, jobs, 1500, allocations) ?? '', /big is waiting/)
   assert.equal(yields(beside, jobs, 1500, allocations), null)
-  const even = { 'stream a': 540, 'stream b': 540 }
-  assert.match(yields(orphan, jobs, 1500, even) ?? '', /big is waiting/)
-  assert.equal(yields(beside, jobs, 1500, even), null)
+  const older = encoder('stream c', { state: 'running', origin: 'sandbox-c', created_ns: 1n })
+  assert.match(yields(older, [big, orphan, older], 1500, allocations) ?? '', /big is waiting/)
+  assert.equal(yields(orphan, [big, orphan, older], 1500, allocations), null)
   const bigger = job('bigger', { vram_mib: 28 * 1024, created_ns: 2n })
   assert.match(yields(orphan, [bigger, orphan, beside], 1500, allocations) ?? '', /bigger is waiting/)
   assert.match(yields(beside, [bigger, orphan, beside], 1500, allocations) ?? '', /bigger is waiting/)
