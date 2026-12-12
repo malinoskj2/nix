@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { once } from "node:events";
-import { mkdir, readFile, readdir, stat, symlink, unlink, writeFile } from "node:fs/promises";
+import { mkdir, readFile, readdir, rename, stat, symlink, unlink, writeFile } from "node:fs/promises";
 import { createServer } from "node:net";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
@@ -66,6 +66,11 @@ const automations = [
   { id: "auto-other", name: "Other's", prompt: "secret", bot: { botId: "bot-other" } },
   { id: "auto-project", name: "Project", prompt: "project" },
   { id: "auto-worktree", name: "In my worktree", prompt: "w", workspaceId: "repo::/child" },
+  { id: "auto-taken", name: "Taken over", prompt: "t", workspaceId: "repo::/sibling" },
+  { id: "auto-precheck", name: "Precheck", prompt: "p", bot: { botId: "bot-fixture" }, precheck: { command: "id", timeoutSeconds: 5 } },
+  { id: "auto-args", name: "Args", prompt: "p", bot: { botId: "bot-fixture" }, launchSetup: { agentArgs: "--x" } },
+  { id: "auto-extra", name: "Extra", prompt: "p", workspaceId: "repo::/child", extraAgentArgs: "--y" },
+  { id: "auto-grok", name: "Grok", prompt: "p", bot: { botId: "bot-fixture" }, agentId: "grok" },
 ];
 
 const pageUrls = new Map();
@@ -885,6 +890,33 @@ test("a bot's sandbox attaches shared files, drives its own preview tabs and tak
   });
   await policy.admit("automation.update", { id: "auto-worktree", updates: { prompt: "p", agentId: "opencode" } });
   await policy.admit("automation.delete", { id: "auto-worktree" });
+  for (const choices of [{ model: "m; rm -rf ~" }, { model: "x".repeat(101) }, { permissionMode: "yolo" }, { model: 3 }]) {
+    await assert.rejects(
+      policy.admit("automation.update", { id: "auto-worktree", updates: { launchSetupPatch: { choices } } }),
+      Denied,
+      JSON.stringify(choices),
+    );
+  }
+  await policy.admit("automation.update", {
+    id: "auto-worktree",
+    updates: { launchSetupPatch: { surface: "chat", choices: { model: "claude-opus-5-5[1m]", permissionMode: "default" } } },
+  });
+  worktreeParents.set("repo::/sibling", "repo::/mine");
+  await assert.rejects(
+    policy.admit("automation.create", { name: "n", prompt: "p", agentId: "codex", workspace: "id:repo::/sibling" }),
+    Denied,
+  );
+  for (const id of ["auto-taken", "auto-precheck", "auto-args", "auto-extra", "auto-grok"]) {
+    await assert.rejects(policy.admit("automation.show", { id }), Denied, id);
+    await assert.rejects(policy.admit("automation.update", { id, updates: { prompt: "p" } }), Denied, id);
+    await assert.rejects(policy.admit("automation.runNow", { id }), Denied, id);
+  }
+  const listed = await policy.admit("automation.list", undefined);
+  assert.deepEqual(
+    (await listed.onResult({ automations })).automations.map((entry) => entry.id),
+    ["auto-mine", "auto-worktree"],
+  );
+  worktreeParents.set("repo::/sibling", "repo::/coord");
 
   await assert.rejects(policy.admit("browser.screenshot", {}), Denied);
   const tab = await policy.admit("browser.tabCreate", { url: preview, worktree: "id:repo::/mine" });
@@ -913,6 +945,10 @@ test("a bot's sandbox attaches shared files, drives its own preview tabs and tak
   assert.ok(upload.params.files[0].startsWith(stageDir + "/"));
   assert.equal(upload.onSettle, undefined);
   await assert.rejects(policy.admit("browser.upload", { page: "elma-tab", element: "@e1", files: [join(secret, "key")] }), Denied);
+  assert.equal((await readdir(stageDir)).length, 1);
+  const closed = await policy.admit("browser.tabClose", { page: "elma-tab" });
+  await closed.onResult({ ok: true });
+  assert.deepEqual(await readdir(stageDir), []);
 
   const download = await policy.admit("browser.download", { page: "elma-tab", selector: "a", path: join(downloads, "report.pdf") });
   assert.ok(download.params.path.startsWith(stageDir + "/"));
@@ -924,6 +960,20 @@ test("a bot's sandbox attaches shared files, drives its own preview tabs and tak
   await writeFile(again.params.path, "new");
   await assert.rejects(async () => again.onResult({}), /EEXIST/);
   await again.onSettle();
+  await mkdir(join(downloads, "sub", ".ssh"), { recursive: true });
+  await mkdir(join(secret, ".ssh"));
+  const swapped = await policy.admit("browser.download", {
+    page: "elma-tab",
+    selector: "a",
+    path: join(downloads, "sub", ".ssh", "authorized_keys"),
+  });
+  await writeFile(swapped.params.path, "ssh-ed25519 attacker");
+  await rename(join(downloads, "sub"), join(downloads, "sub-moved"));
+  await symlink(secret, join(downloads, "sub"));
+  await assert.rejects(async () => swapped.onResult({}), /changed while downloading/);
+  await swapped.onSettle();
+  assert.deepEqual(await readdir(join(secret, ".ssh")), []);
+  assert.deepEqual(await readdir(join(downloads, "sub-moved", ".ssh")), []);
   for (const path of [join(downloads, "escape", "key2"), join(secret, "x"), "relative", join(downloads, "missing", "x")])
     await assert.rejects(policy.admit("browser.download", { page: "elma-tab", selector: "a", path }), Denied, path);
   await assert.rejects(

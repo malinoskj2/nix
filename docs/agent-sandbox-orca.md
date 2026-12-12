@@ -242,7 +242,7 @@ is a known method carrying a parameter its entry doesn't list:
 | `worker-start`, `worker-show`, `read`, `transcript`, `stop`, `release`, `retain`, `keep-open` and `abandon` on its own and its workers' Dispatches | Any other Dispatch, active or finished |
 | Opening, navigating, listing and closing its own preview tabs in Orca's browser, and reading, scripting and driving them (`screenshot`, `snapshot`, `eval`, `click`, `fill`, `wait`, console and network reads and the rest) while they show its preview, with uploads from the shared directories, downloads into its worktree and the clipboard | Cookies, storage, interception, credentials, profiles, file choosers and drops; every other tab |
 | A bot's own items (with `--file`, `--expected-version`, `--force`, `reassign`), memory, connectors (Slack and Linear actions among them), Composio connections and triggers, Google (Gmail, Calendar, contacts, Docs, Drive, Sheets) and replies, in that bot's sandbox; every bot's chats, items, work list, memory history and tool list, read-only | Changing other bots; connector sign-in and keys, Slack and Linear app setup, Composio keys, Google sign-in and accounts; adding or connecting bot tools; the owner's Linear |
-| `automations list`, `show`, `runs`, `run`, `create`, `edit`, `remove` and `cancel-run` on a bot's own automations, in that bot's sandbox, and on automations in a worktree the sandbox owns, with a sandbox agent and its model and permission mode, and `webhooks list`, `calls` and `check` on its own hooks; `automations trigger-options`, which reads only the bot listing | Automation prechecks, extra agent arguments, launch arguments or options, run or source contexts, setup decisions, a new workspace per run, a workspace the sandbox doesn't own, a bot's home; other bots' automations and hooks; automations from any other sandbox |
+| `automations list`, `show`, `runs`, `run`, `create`, `edit`, `remove` and `cancel-run` on a bot's own automations, in that bot's sandbox, and on automations in a worktree the sandbox or its workers made, with a sandbox agent and its model and permission mode, and `webhooks list`, `calls` and `check` on its own hooks; `automations trigger-options`, which reads only the bot listing | Automation prechecks, extra agent arguments, launch arguments or options, run or source contexts, setup decisions, a new workspace per run, a workspace the sandbox doesn't own, a bot's home; other bots' automations and hooks; automations from any other sandbox |
 
 Ownership is read from Orca's orchestration database, which the relay opens
 read-only on the host:
@@ -260,15 +260,19 @@ ownership-checked call is refused.
 
 Automations are checked against Orca itself instead. `automations list` keeps
 only the automations that run as this sandbox's bot or in a worktree the
-sandbox owns, so another bot's prompts never reach it. `show`, `runs` and `run` must name one automation with
+sandbox or its workers made (not one it took over), so another bot's prompts never reach it. `show`, `runs` and `run` must name one automation with
 `--id`; the relay first looks it up on the host and refuses it unless it runs as
 this bot or in an owned worktree, or if the lookup fails. `runs` therefore needs `--id`, and takes only
 `--limit` and `--cursor` besides. `create` and `edit` either name the bot itself
-as `--bot` on this computer, or run in an existing worktree the sandbox owns.
+as `--bot` on this computer, or run in an existing worktree the sandbox or its
+workers made.
 The agent must be Claude, Codex, Antigravity or OpenCode, and launch setup may
 only pick its model and permission mode. Prechecks, extra agent or launch
 arguments, run and source contexts, setup decisions, a new workspace per run
-and a bot's home are refused, since each runs a command or an agent on the host. `remove`
+and a bot's home are refused, since each runs a command or an agent on the host.
+An automation that already has one of them, or another agent, stays the
+owner's: it is left out of `list` and refused by every other command. A model
+is at most 100 letters, digits and `._:/[]-`. `remove`
 and `cancel-run` take only its own automations, and the webhook commands only
 the hooks `webhooks list` shows for it.
 
@@ -311,7 +315,8 @@ with the isolated profile's empty cookie jar, never the user's; the check keeps
 a sandbox from reading such a page back. Commands that act on the page also
 carry the checked URL to Orca; read-only ones can still race a redirect landing
 between the check and the command. `upload` takes files the way `--file` does,
-and keeps the copies until the relay exits, since the page reads them later.
+and keeps the copies until the tab closes or for ten minutes, since the page
+reads them later.
 `download` saves into an absolute path in the sandbox's worktree, never over an
 existing file or through a symbolic link: Orca downloads into the relay's
 staging directory and the relay copies the file there. `clipboardRead` and

@@ -1,5 +1,5 @@
 import { constants } from "node:fs";
-import { mkdir, open, readFile, readlink, realpath, rm } from "node:fs/promises";
+import { mkdir, open, readFile, readlink, realpath, rm, unlink } from "node:fs/promises";
 import type { FileHandle } from "node:fs/promises";
 import { basename, dirname, join, sep } from "node:path";
 import { randomUUID } from "node:crypto";
@@ -60,6 +60,9 @@ const maxStagedFile = 64 * 1024 * 1024;
 const maxStagedFiles = 32;
 const maxStagedTotal = 1024 * 1024 * 1024;
 const maxDownload = 1024 * 1024 * 1024;
+const uploadLifetimeMs = 10 * 60 * 1000;
+const automationModel = /^[A-Za-z0-9._:/[\]-]{1,100}$/;
+const automationPermissionModes = new Set(["own", "ask", "accept-edits", "auto", "full-access", "default"]);
 const automationUpdateKeys = new Set([
   "name",
   "prompt",
@@ -125,6 +128,7 @@ export class Policy {
   private lastPage?: string;
   private roots?: Promise<string[]>;
   private stagedBytes = 0;
+  private readonly uploads = new Map<string, Settle[]>();
   private readonly worktrees = new Set<string>();
   private readonly startingRuns = new Map<string, number>();
   private botId?: string;
@@ -213,7 +217,7 @@ export class Policy {
   // against the directories the sandbox shares with the host, and Orca gets a private copy on the
   // relay's disk, removed once Orca answers or the connection closes; Orca copies attachments into
   // its own store before answering.
-  private async stageFiles(params: Params, keep = false): Promise<Settle | undefined> {
+  private async stageFiles(params: Params): Promise<Settle | undefined> {
     const files = params["files"];
     if (optional(files)) return undefined;
     if (!Array.isArray(files) || files.length === 0 || files.length > maxStagedFiles) {
@@ -232,7 +236,7 @@ export class Policy {
       await batch.cleanup();
       throw error;
     }
-    return keep ? undefined : batch.cleanup;
+    return batch.cleanup;
   }
 
   private async stageBatch(): Promise<{ dir: string; bytes: number; cleanup: Settle }> {
@@ -301,10 +305,30 @@ export class Policy {
     }
   }
 
+  // The page reads an upload when it submits, so its copies stay until its tab closes or ten
+  // minutes pass.
   private async pageUpload(admission: Admission): Promise<void> {
     await this.checkOwnPage(admission.method, admission.params);
-    // The page reads an upload when it submits, so its copies stay until the relay exits.
-    await this.stageFiles(admission.params, true);
+    const cleanup = await this.stageFiles(admission.params);
+    if (cleanup === undefined) return;
+    const page = String(admission.params["page"]);
+    const release = async () => {
+      const left = (this.uploads.get(page) ?? []).filter((entry) => entry !== release);
+      if (left.length > 0) this.uploads.set(page, left);
+      else this.uploads.delete(page);
+      await cleanup();
+    };
+    this.uploads.set(page, [...(this.uploads.get(page) ?? []), release]);
+    setTimeout(() => void release().catch(() => undefined), uploadLifetimeMs).unref();
+  }
+
+  private releaseUploads(page: unknown): ResultFilter {
+    return async (result) => {
+      if (typeof page === "string") {
+        for (const release of this.uploads.get(page) ?? []) await release();
+      }
+      return result;
+    };
   }
 
   // Orca saves a download where it is told, so it saves into the relay's staging directory and the
@@ -340,18 +364,22 @@ export class Policy {
     };
   }
 
+  // The sandbox can swap any directory on the way to parent for a link while Orca downloads, so
+  // the directory opened must still be the one checked at admission.
   private async placeDownload(staged: string, parent: string, name: string, batch: { bytes: number }) {
     const input = await open(staged, constants.O_RDONLY | constants.O_NOFOLLOW);
     let dir: FileHandle | undefined;
     try {
       dir = await open(parent, constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW);
-      const out = await open(
-        `/proc/self/fd/${dir.fd}/${name}`,
-        constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW,
-        0o644,
-      );
+      const opened = await readlink(`/proc/self/fd/${dir.fd}`);
+      if (opened !== parent) throw new Denied(`${parent} changed while downloading; nothing was saved.`);
+      const target = `/proc/self/fd/${dir.fd}/${name}`;
+      const out = await open(target, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, 0o644);
       try {
         await copyBounded(input, out, maxDownload, (bytes) => this.reserve(batch, bytes, name));
+      } catch (error) {
+        await unlink(target).catch(() => undefined);
+        throw error;
       } finally {
         await out.close();
       }
@@ -418,6 +446,16 @@ export class Policy {
     if (!isObject(patch) || (choices !== undefined && !isObject(choices)) || extra.length + extraChoices.length > 0) {
       throw new Denied("A sandboxed bot's automations choose only their model and permission mode.");
     }
+    const surface = patch["surface"];
+    if (!optional(surface) && surface !== "chat" && surface !== "terminal") throw new Denied("Malformed surface.");
+    const model = property(choices, "model");
+    if (!optional(model) && (typeof model !== "string" || !automationModel.test(model))) {
+      throw new Denied("Malformed model.");
+    }
+    const mode = property(choices, "permissionMode");
+    if (!optional(mode) && (typeof mode !== "string" || !automationPermissionModes.has(mode))) {
+      throw new Denied(`Permission mode is one of ${[...automationPermissionModes].join(", ")}.`);
+    }
   }
 
   // Its own runs, or an agent in one of the sandbox's worktrees, which Orca starts in its sandbox.
@@ -430,7 +468,7 @@ export class Policy {
     if (!optional(fields["repo"]) && optional(workspace)) {
       throw new Denied("Name the worktree with --workspace as well as --repo.");
     }
-    if (!optional(workspace)) await this.checkWorktree(workspace);
+    if (!optional(workspace)) await this.checkDirectWorktree(workspace);
     else if (!hasBot) throw new Denied("Name --bot <your name> or --workspace <one of this sandbox's worktrees>.");
   }
 
@@ -590,13 +628,14 @@ export class Policy {
   }
 
   // Only a worktree the sandbox made or Orca records as its own, never one it took over.
-  private async checkDirectWorktree(selector: string): Promise<void> {
+  private async checkDirectWorktree(selector: unknown): Promise<void> {
+    if (typeof selector !== "string" || !selector) throw new Denied("Malformed worktree selector.");
     const direct = (await this.options.ownership.get("fresh")).worktrees;
     const owned = (id: string) => direct.has(id) || this.worktrees.has(id);
     if (selector.startsWith("id:") && owned(selector.slice(3))) return;
     const id = recordId(await this.worktree(selector, selector));
     if (id !== undefined && owned(id)) return;
-    throw new Denied(`worktree ${selector} isn't one this sandbox made; only those can be removed from it.`);
+    throw new Denied(`worktree ${selector} isn't one this sandbox or its workers made.`);
   }
 
   private async worktree(query: string, selector: string): Promise<unknown> {
@@ -646,11 +685,21 @@ export class Policy {
     }
   }
 
+  // An automation the owner set up to run a command on the host stays the owner's, even in the
+  // bot's name or the sandbox's worktree.
   private async ownsAutomation(automation: unknown, botId: string): Promise<boolean> {
+    if (runsOnHost(automation)) return false;
     const bot = property(automation, "bot");
     if (bot !== undefined && bot !== null) return property(bot, "botId") === botId;
     const workspace = property(automation, "workspaceId");
-    return typeof workspace === "string" && workspace !== "" && (await this.ownsWorktree(`id:${workspace}`));
+    if (typeof workspace !== "string" || workspace === "") return false;
+    try {
+      await this.checkDirectWorktree(`id:${workspace}`);
+      return true;
+    } catch (error) {
+      if (error instanceof Denied) return false;
+      throw error;
+    }
   }
 
   // A run appears in Orca's history only once Orca handles runNow, so a run this relay passed
@@ -876,6 +925,9 @@ export class Policy {
       case "page_upload":
         await this.pageUpload(admission);
         return;
+      case "page_close":
+        admission.onResult = this.releaseUploads(params["page"]);
+        return;
       case "page_download":
         await this.pageDownload(admission);
         return;
@@ -941,4 +993,20 @@ export class Policy {
     }
     return result;
   }
+}
+
+function runsOnHost(automation: unknown): boolean {
+  const setup = property(automation, "launchSetup");
+  const agent = property(automation, "agentId");
+  const filled = (value: unknown) => !optional(value) && !(typeof value === "string" && value.trim() === "");
+  return (
+    filled(property(automation, "precheck")) ||
+    filled(property(automation, "extraAgentArgs")) ||
+    filled(property(automation, "agentArgs")) ||
+    filled(property(setup, "extraAgentArgs")) ||
+    filled(property(setup, "agentArgs")) ||
+    filled(property(automation, "setupDecision")) ||
+    property(automation, "workspaceMode") === "new_per_run" ||
+    (typeof agent === "string" ? !sandboxAgents.has(agent) : agent !== undefined)
+  );
 }

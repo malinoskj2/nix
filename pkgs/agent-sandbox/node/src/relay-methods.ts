@@ -165,6 +165,7 @@ type Check =
   | "own_hook"
   | "own_bot_hook"
   | "page_upload"
+  | "page_close"
   | "page_download"
   | "bot_google";
 
@@ -498,7 +499,7 @@ export const methods: ReadonlyMap<string, Method> = new Map<string, Method>([
   ],
   ["browser.tabList", spec(["worktree"], { check: "own_tabs" })],
   ["browser.goto", spec(["url", "worktree"], { targets: { page: "page" }, check: "check_goto" })],
-  ["browser.tabClose", spec(["worktree"], { targets: { page: "page" } })],
+  ["browser.tabClose", spec(["worktree"], { targets: { page: "page" }, check: "page_close" })],
   ...Object.entries(pageMethods).map(
     ([method, keys]): [string, Method] => [
       method,
