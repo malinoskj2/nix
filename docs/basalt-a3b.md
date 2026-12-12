@@ -14,9 +14,9 @@ Restart OpenCode after a complete service stop/start, which replaces the key.
 | `local-basalt/qwen4-35b-a3b-uncensored` | Qwen 4 Uncensored RAM | RAM (`ple-io ram`) |
 | `local-basalt/qwen4-35b-a3b-uncensored-nvme` | Qwen 4 Uncensored NVMe | SSD (`ple-io direct`) |
 | `local-basalt/qwen4-35b-a3b-uncensored-nvme-12g` | Qwen 4 Uncensored NVMe 12G | SSD (`ple-io direct`) |
-| `local-basalt/qwen4-35b-a3b-aktor` | aktor NVMe | SSD (`ple-io direct`) |
-| `local-basalt/qwen4-35b-a3b-aktor-ram` | aktor RAM | RAM (`ple-io ram`) |
-| `local-basalt/qwen4-35b-a3b-aktor-12g` | aktor NVMe 12G | SSD (`ple-io direct`) |
+| `local-basalt/qwen4-35b-a3b-aktor` | Qwen 4 aktor NVMe | SSD (`ple-io direct`) |
+| `local-basalt/qwen4-35b-a3b-aktor-ram` | Qwen 4 aktor RAM | RAM (`ple-io ram`) |
+| `local-basalt/qwen4-35b-a3b-aktor-12g` | Qwen 4 aktor NVMe 12G | SSD (`ple-io direct`) |
 
 The 12G aliases are described in [Half-VRAM aliases](#half-vram-aliases).
 
@@ -119,8 +119,8 @@ Drafter and draft-vocabulary variants on 0.7.2, RAM, temperature 0
 
 ## aktor-lab's Qwen 4
 
-`local-basalt/qwen4-35b-a3b-aktor` ("aktor NVMe") and
-`local-basalt/qwen4-35b-a3b-aktor-ram` ("aktor RAM") run the regular, not uncensored, Qwen 4 35B-A3B with
+`local-basalt/qwen4-35b-a3b-aktor` ("Qwen 4 aktor NVMe") and
+`local-basalt/qwen4-35b-a3b-aktor-ram` ("Qwen 4 aktor RAM") run the regular, not uncensored, Qwen 4 35B-A3B with
 [aktor-lab/Qwen4-Basalt-NVFP4](https://github.com/aktor-lab/Qwen4-Basalt-NVFP4)'s
 RTX 5090 setup, by Maxrio9 and Nipale-ai.
 
@@ -173,7 +173,7 @@ Measured on `home`'s RTX 5090 through `basalt-a3b load` behind a private
 llama-swap, three runs of each case after a warm-up request, at temperature 0.
 Decode tok/s from Basalt's `timings`, mean (range):
 
-| Case | aktor NVMe | aktor RAM |
+| Case | Qwen 4 aktor NVMe | Qwen 4 aktor RAM |
 | --- | ---: | ---: |
 | Prose, 600 tokens | 409 (405–414) | 415 (408–421) |
 | Code, 900 tokens | 548 (543–554) | 551 (539–561) |

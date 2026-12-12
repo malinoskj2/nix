@@ -63,8 +63,8 @@ test('the aktor aliases serve Pack B-Q6K with the 32gb-5090 recipe at 262,144 to
   const models = opencode.providers['local-basalt'].models
   assert.deepEqual(Object.keys(models), [...ALIASES])
   for (const alias of [AKTOR_ALIAS, AKTOR_RAM_ALIAS]) assert.deepEqual({ ...models[alias], name: '' }, { ...models[ALIASES[1]], name: '' })
-  assert.equal(models[AKTOR_ALIAS]?.name, 'aktor NVMe')
-  assert.equal(models[AKTOR_RAM_ALIAS]?.name, 'aktor RAM')
+  assert.equal(models[AKTOR_ALIAS]?.name, 'Qwen 4 aktor NVMe')
+  assert.equal(models[AKTOR_RAM_ALIAS]?.name, 'Qwen 4 aktor RAM')
 })
 
 test('each 12G alias is its NVMe alias with an exact 2,048-slot expert cache and GPU-only prompt reading', () => {

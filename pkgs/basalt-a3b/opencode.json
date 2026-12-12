@@ -64,7 +64,7 @@
           }
         },
         "qwen4-35b-a3b-aktor": {
-          "name": "aktor NVMe",
+          "name": "Qwen 4 aktor NVMe",
           "limit": {
             "context": 262144,
             "output": 32768
@@ -91,7 +91,7 @@
           }
         },
         "qwen4-35b-a3b-aktor-ram": {
-          "name": "aktor RAM",
+          "name": "Qwen 4 aktor RAM",
           "limit": {
             "context": 262144,
             "output": 32768
@@ -145,7 +145,7 @@
           }
         },
         "qwen4-35b-a3b-aktor-12g": {
-          "name": "aktor NVMe 12G",
+          "name": "Qwen 4 aktor NVMe 12G",
           "limit": {
             "context": 262144,
             "output": 32768
