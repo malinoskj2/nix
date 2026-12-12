@@ -235,7 +235,7 @@ buildNpmPackage (finalAttrs: {
           ${finalAttrs.finalPackage}/bin/rust-lints --offline --json --manifest-path fixture/Cargo.toml > config-error.json || status=$?
           test "$status" = 2
           jq -e '.status == "failed"
-            and (.errors | any(contains("DisallowedPathEnum")))
+            and (.errors | any(contains("clippy-conf/clippy.toml")))
             and (.passes.clippy > 0 and .passes.dylint == 0)
             and (.findings | any(.tool == "dylint"))' config-error.json
 
