@@ -7,7 +7,7 @@
 }:
 
 let
-  # The stable package set has MCP 1.26, below this release's minimum.
+  # This release needs MCP 1.27 or newer within 1.x, and the stable package set has 2.x.
   mcp = python3Packages.mcp.overridePythonAttrs (
     finalAttrs: _: {
       version = "1.27.0";
@@ -17,6 +17,26 @@ let
         tag = "v${finalAttrs.version}";
         hash = "sha256-qvbGyF0PVC626yCgUqOYmA1zOmvI3/bC7l7HhfOtKH8=";
       };
+      dependencies =
+        with python3Packages;
+        [
+          anyio
+          httpx
+          httpx-sse
+          jsonschema
+          pydantic
+          pydantic-settings
+          pyjwt
+          python-multipart
+          sse-starlette
+          starlette
+          typing-extensions
+          typing-inspection
+          uvicorn
+        ]
+        ++ pyjwt.optional-dependencies.crypto;
+      # The package set's test exclusions are written for 2.x.
+      doCheck = false;
     }
   );
   server = python3Packages.buildPythonApplication {
