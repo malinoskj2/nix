@@ -10,3 +10,7 @@ This sandbox runs on the work Mac's NixOS VM (`mac-vm`, aarch64), not on `home`.
 - `$AGENT_SANDBOX_EGRESS` is `1` here: the sandbox sits on the proxy's internal network with no direct route out. Outside names don't resolve, so use tools that honour the proxy variables; a client that ignores them fails rather than going out directly. Reach disposable siblings directly at the addresses `sandbox-runner` prints.
 - `sandbox-runner sandbox launch` starts siblings without a GPU, and refuses `--steam`.
 - Memory is much tighter than above. Read the limits from `/run/agent-sandbox-cgroup` and `/run/agent-cgroup` rather than assuming 64G and 74G, and start another cargo build or test only when both leave 4G by the same measure.
+
+### Account sign-ups and logins
+
+The `signup` MCP is only for flows with no password or TOTP the agent would know (SSO, email or magic-link sign-ins, sessions the human sets up on the display) and for browsing as a profile that is already signed in. In Claude Code, run `sandbox-display up` and open it. Reuse its Chrome profile and let the human take over on the display when the site asks for verification.

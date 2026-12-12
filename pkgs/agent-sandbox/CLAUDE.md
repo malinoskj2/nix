@@ -16,6 +16,12 @@ You are running inside a Docker sandbox. You may read anything you can find in t
 
 The rest of the home directory belongs to the sandbox, not the host. Apart from logins, sccache, the Unreal shader cache and the package download caches, the shared ordinary home is wiped about once a week. A few worktrees enrolled before every sandbox ran Steam keep a persistent private home of their own instead. The NVIDIA GPU is available (`nvidia-smi`).
 
+## Account sign-ups and logins
+
+Any account with a password or TOTP the bot would know is created and used only through `agent-vault` (the `agent-vault` skill), after Jesse grants that website. The `signup` MCP is only for flows with no bot-held secret, such as SSO, email or magic-link sign-ins and sessions Jesse sets up by taking over the display, and for browsing as a profile that is already signed in. Never type a password or TOTP code into it.
+
+Run `sandbox-display up` before opening the `signup` MCP. It launches headed Google Chrome and reuses the same profile on subsequent launches. For a bot sandbox the profile lives at `~/projects/.signup-profiles/<bot>`; a disposable sandbox keeps its profile in its own home. If the site asks for human verification, share the sandbox display so the human can take over.
+
 ## Display
 
 The displays below aren't running unless the sandbox was launched with `--display`. Before anything that needs one (`swaymsg`, `grim`, a window, the Playwright MCP's browser, Steam), run `sandbox-display up`, or `sandbox-display up --hyprland` for the nested Hyprland too; the `sandbox-wayland-display` skill covers it. It does nothing when they're already up, and `sandbox-display status` reports them. The Unreal editor wrapper starts the sway display itself.

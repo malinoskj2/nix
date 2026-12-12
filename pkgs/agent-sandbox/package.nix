@@ -23,6 +23,7 @@
   cargo-deny,
   cargo-nextest,
   chromium,
+  google-chrome,
   clang,
   claude-code,
   clippy,
@@ -125,6 +126,7 @@
   postgresql,
   procps,
   pulseaudio,
+  signup-browser,
   python3,
   redis,
   re-toolkit,
@@ -208,6 +210,7 @@ let
 
   # Chromium's setuid and user-namespace sandboxes can't start inside the container.
   chromium' = chromium.override { commandLineArgs = "--no-sandbox --test-type"; };
+  signupChrome = google-chrome.override { commandLineArgs = "--no-sandbox --disable-dev-shm-usage"; };
 
   # Playwright's headless shell always renders with SwiftShader. Its "chromium" channel runs the
   # full browser in new headless mode, which renders on the GPU through ANGLE's Vulkan backend,
@@ -281,12 +284,15 @@ let
     text = builtins.readFile ./playwright/playwright-mcp.sh;
   };
 
+  signupMcp = signup-browser.override { chrome = signupChrome; };
+
   claudePlugin =
     let
       manifest = writeText "plugin.json" (builtins.toJSON { name = "agent-sandbox"; });
       mcp = writeText "mcp.json" (
         builtins.toJSON {
           mcpServers = {
+            signup.command = lib.getExe signupMcp;
             playwright = {
               command = lib.getExe playwrightMcp;
               args = [
@@ -346,6 +352,10 @@ let
       # Never the real key: the egress proxy replaces this header for api.venice.ai.
       providers.venice.settings.apiKey = "agent-egress-placeholder";
       mcp.servers = {
+        signup = {
+          type = "local";
+          command = [ (lib.getExe signupMcp) ];
+        };
         playwright = {
           type = "local";
           command = [
