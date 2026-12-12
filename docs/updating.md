@@ -266,11 +266,22 @@ Treat a bump as a hardware change and test it on the device.
   settings by model (GPT-6.3 Astra's 872k window, compacting at 400k), and they
   reach a session on that model three ways: the host's and the sandbox's
   `codex` wrappers ([`codex-model.sh`](../pkgs/agent-sandbox/codex-model.sh)) add
-  them as `-c` overrides when the launch's `-m`/`--model`/`-c model=`, or else
-  `config.toml`'s top-level `model`, names it, leaving `app-server` alone; and
-  Orca's Chat adds them to the thread config of a thread it opens on that model
+  them as `-c` overrides when the model Codex will pick names it: `-m`/`--model`,
+  else `-c model=`, else the `-p`/`--profile` file `<name>.config.toml`, else
+  `config.toml`'s top-level `model` (an unreadable file counts as no model). They
+  leave a launch alone whose first word that isn't an option or an option's value
+  is `app-server` or `mcp-server`, so the wrapper must know which options take a
+  value: add any new top-level one to its list. Orca's Chat adds them to the
+  thread config of a thread it opens on its record's model
   (`codex-model-settings.patch`). A session that switches model with `/model`
-  or the Chat picker keeps the settings it started with. After a Codex update,
+  or the Chat picker keeps the settings it started with. Resuming follows the
+  same rules, which match Codex's: `codex resume` and `codex exec resume` run on
+  the launch's model, not the one the session was recorded with (Codex only
+  warns), so they get the settings exactly when that model is Astra. App-server
+  `thread/resume` without a model keeps the thread's own model; Orca passes its
+  record's model and the settings with it, but a chat whose record names no model
+  gets no settings, on start or resume, even when its thread runs on Astra by
+  default. After a Codex update,
   run a one-word `codex -m <model> exec` with
   `RUST_LOG=codex_core::session::turn=trace` and check its stderr's `post sampling
   token usage` line: Astra shows `auto_compact_scope_limit=Some(400000)` and

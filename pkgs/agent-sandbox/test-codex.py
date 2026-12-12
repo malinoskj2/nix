@@ -85,9 +85,11 @@ class ModelOverrides(unittest.TestCase):
             + 'for a; do echo "$a"; done\n'
         )
 
-    def run_wrapper(self, *args, config=None):
+    def run_wrapper(self, *args, config=None, profiles=None):
         if config is not None:
             (self.home / "config.toml").write_text(config)
+        for name, text in (profiles or {}).items():
+            (self.home / f"{name}.config.toml").write_text(text)
         result = subprocess.run(
             ["bash", str(self.script), *args],
             env={**os.environ, "CODEX_HOME": str(self.home)},
@@ -107,6 +109,11 @@ class ModelOverrides(unittest.TestCase):
             ["-c", 'model="gpt-6.3-astra"'],
             ["-c", "model = 'gpt-6.3-astra'"],
             ["--config=model=gpt-6.3-astra"],
+            ["-c=model=gpt-6.3-astra"],
+            ["-cmodel=gpt-6.3-astra"],
+            ["--config", "model=gpt-6.3-astra"],
+            ["-m=gpt-6.3-astra"],
+            ["resume", "--last", "-m", "gpt-6.3-astra"],
         ):
             with self.subTest(args=args):
                 self.assertEqual(self.run_wrapper(*args), OVERRIDES + args)
@@ -146,6 +153,86 @@ class ModelOverrides(unittest.TestCase):
             self.run_wrapper("-m", "gpt-6.3-astra", "app-server", config='model = "gpt-6.3-astra"\n'),
             ["-m", "gpt-6.3-astra", "app-server"],
         )
+
+    def test_model_flag_beats_config_override(self):
+        for args in (
+            ["-m", "gpt-6.3-astra", "-c", 'model="gpt-6.2-sol"'],
+            ["-c", 'model="gpt-6.2-sol"', "--model=gpt-6.3-astra"],
+        ):
+            with self.subTest(args=args):
+                self.assertEqual(self.run_wrapper(*args), OVERRIDES + args)
+        for args in (
+            ["-m", "gpt-6.2-sol", "-c", 'model="gpt-6.3-astra"'],
+            ["--config=model=gpt-6.3-astra", "-mgpt-6.2-sol"],
+        ):
+            with self.subTest(args=args):
+                self.assertEqual(self.run_wrapper(*args), args)
+
+    def test_config_override_beats_files(self):
+        args = ["-c", 'model="gpt-6.2-sol"', "-p", "astra"]
+        self.assertEqual(
+            self.run_wrapper(
+                *args, config='model = "gpt-6.3-astra"\n', profiles={"astra": 'model = "gpt-6.3-astra"\n'}
+            ),
+            args,
+        )
+
+    def test_profile_file(self):
+        profiles = {"astra": 'model = "gpt-6.3-astra"\n', "sol": 'model = "gpt-6.2-sol"\n', "bare": "[x]\n"}
+        for args in (["-p", "astra"], ["--profile", "astra"], ["--profile=astra"], ["-pastra"], ["-p=astra"]):
+            with self.subTest(args=args):
+                self.assertEqual(
+                    self.run_wrapper(*args, config='model = "gpt-6.2-sol"\n', profiles=profiles), OVERRIDES + args
+                )
+        self.assertEqual(
+            self.run_wrapper("-p", "sol", config='model = "gpt-6.3-astra"\n', profiles=profiles), ["-p", "sol"]
+        )
+        self.assertEqual(
+            self.run_wrapper("-p", "bare", config='model = "gpt-6.3-astra"\n', profiles=profiles),
+            OVERRIDES + ["-p", "bare"],
+        )
+        self.assertEqual(
+            self.run_wrapper("-p", "missing", config='model = "gpt-6.3-astra"\n'), OVERRIDES + ["-p", "missing"]
+        )
+
+    def test_profile_name_is_not_a_subcommand(self):
+        self.assertEqual(
+            self.run_wrapper("-p", "app-server", config='model = "gpt-6.3-astra"\n'),
+            OVERRIDES + ["-p", "app-server"],
+        )
+
+    def test_prompt_naming_a_server_is_not_a_subcommand(self):
+        for args in (
+            ["-m", "gpt-6.3-astra", "explain app-server"],
+            ["-m", "gpt-6.3-astra", "fix it", "app-server"],
+            ["exec", "-m", "gpt-6.3-astra", "mcp-server"],
+            ["-m", "gpt-6.3-astra", "--add-dir", "app-server", "hi"],
+            ["-s", "danger-full-access", "-m", "gpt-6.3-astra", "hi", "mcp-server"],
+        ):
+            with self.subTest(args=args):
+                self.assertEqual(self.run_wrapper(*args), OVERRIDES + args)
+
+    def test_servers_after_options_left_alone(self):
+        for args in (
+            ["-c", 'model="gpt-6.3-astra"', "--enable", "x", "app-server"],
+            ["--model=gpt-6.3-astra", "-s", "read-only", "mcp-server"],
+        ):
+            with self.subTest(args=args):
+                self.assertEqual(self.run_wrapper(*args), args)
+
+    def test_unreadable_config_falls_back(self):
+        if os.geteuid() == 0:
+            self.skipTest("root reads any file")
+        self.run_wrapper(config='model = "gpt-6.3-astra"\n', profiles={"astra": 'model = "gpt-6.3-astra"\n'})
+        (self.home / "config.toml").chmod(0)
+        (self.home / "astra.config.toml").chmod(0)
+        self.assertEqual(self.run_wrapper("resume", "--last"), ["resume", "--last"])
+        self.assertEqual(self.run_wrapper("-p", "astra"), ["-p", "astra"])
+        self.assertEqual(self.run_wrapper("-m", "gpt-6.3-astra"), OVERRIDES + ["-m", "gpt-6.3-astra"])
+
+    def test_config_directory_falls_back(self):
+        (self.home / "config.toml").mkdir()
+        self.assertEqual(self.run_wrapper("resume"), ["resume"])
 
     def test_after_double_dash_is_untouched(self):
         self.assertEqual(self.run_wrapper("exec", "--", "-m", "gpt-6.3-astra"), ["exec", "--", "-m", "gpt-6.3-astra"])
