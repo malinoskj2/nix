@@ -773,6 +773,34 @@ Treat a bump as a hardware change and test it on the device.
 - **r2mcp.** [`pkgs/r2mcp/`](../pkgs/r2mcp) builds one radareorg/radare2-mcp
   tag against nixpkgs' radare2. Move it with radare2's major version, then
   check `tools/list` and an `open_file` and `list_functions` call over stdio.
+- **Sculta and its sister engines.** [`pkgs/sculta-engines/`](../pkgs/sculta-engines)
+  builds Sculta, Hullyeah, BoneDry, Jolteon and RootCause from source, each at
+  one wrong-nebula commit, plus Sculta's Python goal planner
+  (`sculta-goal-planner`, `examples/goal-planner`), which finds the engines'
+  MCP binaries on its PATH. To move an engine, change its `rev`, `version` and
+  source hash, then its `cargoHash`; each build runs upstream's tests (BoneDry's
+  by crate, since its whole workspace doesn't build under `cargo test`). Each
+  skill is the repository's `SKILL.md` (RootCause's is
+  `plugin/skills/rootcause/SKILL.md`) with a local section inserted after the
+  frontmatter, its old `forma` planner links pointed at the goal-planner skill
+  and its repository-relative links made absolute; the build fails if the
+  section is missing or a `forma` link is left. `skills/goal-planner/SKILL.md`
+  is ours, from the planner's README, so compare it when the planner changes.
+  The planner's wrapper gives each connection a directory that it deletes on
+  exit and whose `.lock` it holds while the connection lasts. At startup it
+  deletes session directories at least a week old whose lock it can take, so
+  a long connection keeps its directory and folders without a `.lock` are
+  left alone. Jolteon's Blender bridge caches in
+  `JOLTEON_CACHE_DIR` (patched; upstream uses the working directory), which
+  the wrappers set under `~/.cache/jolteon`. Jolteon builds with its
+  Vulkan backend and a patch that makes the CPU its default, and
+  `jolteon-gpu-guard.sh` refuses `--backend gpu` or `vulkan` outside a
+  `gpu-run` lease and turns `auto` into `cpu`; follow upstream if it renames
+  `--backend` or adds another way to pick a GPU, and check that
+  `jolteon-mcp` still never opens one. Then, over stdio, list each server's
+  tools, evaluate and export a small model in each, run the planner's
+  two-engine poster example, and render once with `--backend gpu` under
+  `gpu-run`.
 - **Firecrawl Local and the web MCP.** [`pkgs/firecrawl-local/`](../pkgs/firecrawl-local)
   builds one `firecrawl-local` crate release. Its wrapper defaults
   `FIRECRAWL_CLOUD` to `off`, since search, blocked pages and Alexandria

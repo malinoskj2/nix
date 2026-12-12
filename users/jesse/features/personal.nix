@@ -11,6 +11,7 @@ in
     ../antigravity
     ../arrpc
     ../discord-sentiment-shield
+    ../sculta-engines.nix
     ../zed.nix
     ./unreal-mcp.nix
   ];

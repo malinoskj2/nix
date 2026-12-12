@@ -138,6 +138,7 @@
   rust-lints,
   rustc,
   rustfmt,
+  sculta-engines,
   safe-git,
   sccache,
   socat,
@@ -205,6 +206,7 @@ let
   unrealMcp = import ./unreal-mcp.nix;
   webMcp = callPackage ../web-mcp/settings.nix { };
   reMcp = callPackage ../re-toolkit/mcp.nix { codexEnvVars = [ "REA_BROWSER_NO_SANDBOX" ]; };
+  scultaMcp = callPackage ../sculta-engines/mcp.nix { };
   # CUDA builds enable Cycles' CUDA and OptiX devices.
   blender' = pkgsWithCuda.blender;
 
@@ -305,6 +307,7 @@ let
             arxiv.stdio
             // artcraft.stdio
             // reMcp.claude
+            // scultaMcp.claude
             // {
               unreal-mcp = {
                 type = "http";
@@ -373,7 +376,7 @@ let
         };
       }
       // webMcp.opencode
-      // lib.optionalAttrs full (arxiv.opencode // reMcp.opencode)
+      // lib.optionalAttrs full (arxiv.opencode // reMcp.opencode // scultaMcp.opencode)
       // artcraft.toOpenCode artcraft.stdio;
     }
   );
@@ -390,7 +393,7 @@ let
             "mcp_servers.${server}.${name}=${builtins.toJSON value}"
           ]) settings
         )
-      ) (arxiv.codex // artcraft.stdio // reMcp.codex)
+      ) (arxiv.codex // artcraft.stdio // reMcp.codex // scultaMcp.codex)
     )
   );
 
@@ -770,6 +773,7 @@ let
       reddit-answers
       sandboxSteam
       sandboxSteamGame
+      sculta-engines
       source2viewer-cli
       tiktok-search
       unreal.tools
