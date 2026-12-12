@@ -771,6 +771,23 @@ Treat a bump as a hardware change and test it on the device.
 - **r2mcp.** [`pkgs/r2mcp/`](../pkgs/r2mcp) builds one radareorg/radare2-mcp
   tag against nixpkgs' radare2. Move it with radare2's major version, then
   check `tools/list` and an `open_file` and `list_functions` call over stdio.
+- **Sculta and its sister engines.** [`pkgs/sculta-engines/`](../pkgs/sculta-engines)
+  builds Sculta, Hullyeah, BoneDry, Jolteon and RootCause from source, each at
+  one wrong-nebula commit, plus Sculta's Python goal planner
+  (`sculta-goal-planner`, `examples/goal-planner`), which finds the engines'
+  MCP binaries on its PATH. To move an engine, change its `rev`, `version` and
+  source hash, then its `cargoHash`. Each skill is the repository's
+  `SKILL.md` (RootCause's is `plugin/skills/rootcause/SKILL.md`) with a local
+  section appended; `skills/goal-planner/SKILL.md` is ours, from the planner's
+  README, so compare it when the planner changes. Jolteon builds with its
+  Vulkan backend and a patch that makes the CPU its default, and
+  `jolteon-gpu-guard.sh` refuses `--backend gpu` or `vulkan` outside a
+  `gpu-run` lease and turns `auto` into `cpu`; follow upstream if it renames
+  `--backend` or adds another way to pick a GPU, and check that
+  `jolteon-mcp` still never opens one. Then, over stdio, list each server's
+  tools, evaluate and export a small model in each, run the planner's
+  two-engine poster example, and render once with `--backend gpu` under
+  `gpu-run`.
 - **Firecrawl Local and the web MCP.** [`pkgs/firecrawl-local/`](../pkgs/firecrawl-local)
   builds one `firecrawl-local` crate release. Its wrapper defaults
   `FIRECRAWL_CLOUD` to `off`, since search, blocked pages and Alexandria
