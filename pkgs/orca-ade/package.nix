@@ -200,6 +200,7 @@ stdenv.mkDerivation (finalAttrs: {
     ./clipboard-shared-media.patch
     ./approved-plugins.patch
     ./sandbox-wrapper-deployment.patch
+    ./gui-launcher.patch
     ./opencode-sandbox-model-picker.patch
     ./agent-resume-wrapper.patch
     ./sandbox-codex-history.patch
@@ -244,6 +245,10 @@ stdenv.mkDerivation (finalAttrs: {
     EOF
     cat > src/shared/nix-codex-account-homes.ts <<'EOF'
     export const nixCodexAccountHomes: readonly string[] = ${builtins.toJSON codexAccountHomes}
+    EOF
+    # `orca open` starts a cold GUI through the same launcher as the desktop entry.
+    cat > src/cli/runtime/nix-gui-launcher.ts <<'EOF'
+    export const nixGuiLauncher: string | null = ${builtins.toJSON "${placeholder "out"}/libexec/orca-ade/orca-ide"}
     EOF
     cat > src/shared/nix-host-bots.ts <<'EOF'
     export const nixHostBotCommands: Readonly<Record<string, Readonly<Partial<Record<string, string>>>>> = ${builtins.toJSON hostBotCommands}
@@ -458,6 +463,8 @@ stdenv.mkDerivation (finalAttrs: {
       src/main/runtime/orchestration/terminal-authority/structured-sessions/structured-chat-worker-reuse.test.ts \
       src/main/runtime/rpc/methods/orchestration/worker/start/readiness/worker-start-background-readiness.test.ts \
       src/cli/arguments/args.test.ts \
+      src/cli/runtime/launch.test.ts \
+      src/cli/runtime/nix-gui-launcher.test.ts \
       src/cli/orchestration/agent-view.test.ts \
       src/main/runtime/rpc/orchestration/mutations/orchestration-timeout-retry-receipt.test.ts \
       src/main/runtime/rpc/orchestration/callers/orchestration-session-voice-caller.test.ts \
@@ -562,6 +569,25 @@ stdenv.mkDerivation (finalAttrs: {
         exit 1
       fi
     done
+  ''
+  + lib.optionalString nvidiaVideoDecode ''
+    # Replay the GUI launch through a copy of the launcher that prints what Electron would get.
+    cat > $TMPDIR/record-electron <<'SH'
+    #!${stdenv.shell}
+    printf 'argv %s\n' "$@"
+    env | sed 's/^/env /'
+    SH
+    chmod +x $TMPDIR/record-electron
+    sed "s|$out/libexec/orca-ade/.orca-ide-env|$TMPDIR/record-electron|" \
+      $out/libexec/orca-ade/orca-ide > $TMPDIR/replay-launcher
+    chmod +x $TMPDIR/replay-launcher
+  ''
+  + ''
+    env -u ORCA_OPEN_COMMAND -u ORCA_APP_EXECUTABLE -u ORCA_CLI_COMMAND HOME="$TMPDIR" \
+      ORCA_USER_DATA_PATH="$TMPDIR/orca-profile" ELECTRON_RUN_AS_NODE=1 \
+      $out/libexec/orca-ade/orca-ide ${./gui-launch-probe.js} \
+      $out/libexec/orca-ade/resources/app.asar.unpacked/out/cli/runtime/launch.js \
+      $out/libexec/orca-ade/orca-ide ${lib.optionalString nvidiaVideoDecode "$TMPDIR/replay-launcher"}
   ''
   + lib.optionalString nvidiaVideoDecode ''
     if ! readelf -d $out/libexec/orca-ade/.orca-ide-wrapped | grep RUNPATH | grep -qF ${libvaPath}; then

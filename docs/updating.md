@@ -209,7 +209,11 @@ Treat a bump as a hardware change and test it on the device.
   release reaches it. Orca's wrapper (`nvidiaVideoDecode` in
   [`pkgs/orca-ade/`](../pkgs/orca-ade)) adds upstream's Chrome features and
   `NVD_SINGLE_BUFFER=1`, which stays out of the session because it misleads
-  per-plane importers such as mpv. After a driver or Electron update, open a
+  per-plane importers such as mpv. A GUI that `orca open` starts cold gets them
+  too: [`gui-launcher.patch`](../pkgs/orca-ade/gui-launcher.patch) has the CLI
+  spawn that wrapper rather than the bare Electron binary it runs as, and the
+  install check replays that launch. If upstream adds another way for the CLI
+  to start the GUI, route it the same way. After a driver or Electron update, open a
   game stream in Orca and check its stats line says `GPU decode` and
   `nvidia-smi` lists Orca's GPU process; Firefox's decode is unaffected.
 - **NVIDIA driver on `media`.** [`hosts/media/nvidia.nix`](../hosts/media/nvidia.nix)

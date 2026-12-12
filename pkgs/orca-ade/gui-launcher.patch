@@ -1,0 +1,91 @@
+diff -ruN a/src/cli/runtime/launch.ts b/src/cli/runtime/launch.ts
+--- a/src/cli/runtime/launch.ts
++++ b/src/cli/runtime/launch.ts
+@@ -66,6 +66,7 @@
+   shouldRedactSupervisedStdout,
+   type ServeSpawnChild
+ } from './serve/startup/serve-pairing-redaction'
++import { nixGuiLauncher } from './nix-gui-launcher'
+ 
+ const STARTUP_ABORT_MS = 30_000
+ 
+@@ -104,12 +105,15 @@
+       }
+     }
+ 
++    // The packaged launcher gives the GUI its switches and environment; the bare Electron
++    // binary this CLI runs as has neither.
++    const executable = process.platform === 'linux' && nixGuiLauncher ? nixGuiLauncher : process.execPath
+     const pinned = pinLaunchUserDataPath(
+-      [...getExecutableAppArgs(process.execPath), BACKGROUND_OPEN_ARG],
++      [...getExecutableAppArgs(executable), BACKGROUND_OPEN_ARG],
+       appLaunchEnv(),
+       userDataPath
+     )
+-    spawnDetached(process.execPath, pinned.args, { env: pinned.env })
++    spawnDetached(executable, pinned.args, { env: pinned.env })
+     return
+   }
+ 
+diff -ruN a/src/cli/runtime/nix-gui-launcher.test.ts b/src/cli/runtime/nix-gui-launcher.test.ts
+--- /dev/null
++++ b/src/cli/runtime/nix-gui-launcher.test.ts
+@@ -0,0 +1,53 @@
++import type * as ChildProcess from 'node:child_process'
++import { afterEach, describe, expect, it, vi } from 'vitest'
++
++const spawnMock = vi.hoisted(() =>
++  vi.fn((_command: string, _args: string[], _options: { env?: NodeJS.ProcessEnv }) => ({
++    once: vi.fn(),
++    unref: vi.fn()
++  }))
++)
++vi.mock('node:child_process', async (importOriginal) => ({
++  ...(await importOriginal<typeof ChildProcess>()),
++  spawn: spawnMock
++}))
++vi.mock('./nix-gui-launcher', () => ({ nixGuiLauncher: '/nix/store/orca/libexec/orca-ade/orca-ide' }))
++
++import { BACKGROUND_OPEN_ARG } from '../../shared/app-lifecycle/launch/background-open-argv'
++import { launchOrcaApp } from './launch'
++
++describe('launchOrcaApp from the packaged CLI', () => {
++  afterEach(() => {
++    vi.unstubAllEnvs()
++    spawnMock.mockClear()
++  })
++
++  it.runIf(process.platform === 'linux')(
++    'starts a cold GUI through the packaged launcher, not the bare Electron binary',
++    () => {
++      vi.stubEnv('ORCA_OPEN_COMMAND', '')
++      vi.stubEnv('ORCA_APP_EXECUTABLE', '')
++      vi.stubEnv('ELECTRON_RUN_AS_NODE', '1')
++      vi.stubEnv('ORCA_USER_DATA_PATH', '/tmp/orca-nix-gui-launcher-profile')
++
++      launchOrcaApp()
++
++      expect(spawnMock).toHaveBeenCalledTimes(1)
++      const [command, args, options] = spawnMock.mock.calls[0]
++      expect(command).toBe('/nix/store/orca/libexec/orca-ade/orca-ide')
++      expect(args).toContain(BACKGROUND_OPEN_ARG)
++      // The launcher adds the GUI's switches only outside Node mode.
++      expect(options.env).not.toHaveProperty('ELECTRON_RUN_AS_NODE')
++    }
++  )
++
++  it('keeps an explicit ORCA_APP_EXECUTABLE', () => {
++    vi.stubEnv('ORCA_OPEN_COMMAND', '')
++    vi.stubEnv('ORCA_APP_EXECUTABLE', '/opt/orca/orca')
++    vi.stubEnv('ORCA_USER_DATA_PATH', '/tmp/orca-nix-gui-launcher-profile')
++
++    launchOrcaApp()
++
++    expect(spawnMock.mock.calls[0][0]).toBe('/opt/orca/orca')
++  })
++})
+diff -ruN a/src/cli/runtime/nix-gui-launcher.ts b/src/cli/runtime/nix-gui-launcher.ts
+--- /dev/null
++++ b/src/cli/runtime/nix-gui-launcher.ts
+@@ -0,0 +1 @@
++export const nixGuiLauncher: string | null = null
