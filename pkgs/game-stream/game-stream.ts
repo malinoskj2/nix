@@ -196,6 +196,7 @@ async function status(argv: string[]) {
     output: s.output,
     display: s.display,
     audio: s.audio,
+    fps: s.fps ?? null,
     encoder: s.encoder,
     encoderNote: s.encoderNote,
     viewers: s.viewers,
@@ -214,7 +215,7 @@ async function status(argv: string[]) {
   console.log(`  Owner URL:  ${report.url ?? "(no preview URL)"}`);
   console.log(`  Local URL:  ${report.localUrl}`);
   if (s.active) {
-    console.log(`  Output:     ${report.output} on ${report.display}; audio ${report.audio || "off"}`);
+    console.log(`  Output:     ${report.output} on ${report.display} at ${report.fps ?? "?"} fps; audio ${report.audio || "off"}`);
     console.log(`  Viewers:    ${report.viewers} page(s); input ${report.inputConnected ? "held by a page" : "free"}, bridge ${report.inputBridgeReady ? "ready" : "not ready"}`);
   }
   if (report.encoderNote) console.log(`  Encoder:    ${report.encoderNote}`);

@@ -204,14 +204,15 @@ export interface EncodeInputs {
 // Otherwise the frames are numbered in a 1/fps time base, which rate control needs and which passes
 // each frame straight on. Audio goes through the publisher instead (publishArgs).
 export function captureArgs(i: EncodeInputs): string[] {
-  const gop = String(i.fps);
+  const fps = effectiveFps(i.fps);
+  const gop = String(fps);
   const codec: Record<Encoder, string[]> = {
-    av1_nvenc: ["-x", "bgr0", "-p", "preset=p1", "-p", "tune=ull", "-p", "rc=cbr", "-p", "b=12M", "-p", `bufsize=${vbv(12_000, i.fps)}k`],
-    h264_nvenc: ["-x", "bgr0", "-p", "preset=p1", "-p", "tune=ull", "-p", "rc=cbr", "-p", "b=20M", "-p", `bufsize=${vbv(20_000, i.fps)}k`, "-p", "profile=high"],
-    libx264: ["-x", "yuv420p", "-p", "preset=ultrafast", "-p", "tune=zerolatency", "-p", "crf=21", "-p", "maxrate=12000k", "-p", `bufsize=${vbv(12_000, i.fps)}k`],
+    av1_nvenc: ["-x", "bgr0", "-p", "preset=p1", "-p", "tune=ull", "-p", "rc=cbr", "-p", "b=12M", "-p", `bufsize=${vbv(12_000, fps)}k`],
+    h264_nvenc: ["-x", "bgr0", "-p", "preset=p1", "-p", "tune=ull", "-p", "rc=cbr", "-p", "b=20M", "-p", `bufsize=${vbv(20_000, fps)}k`, "-p", "profile=high"],
+    libx264: ["-x", "yuv420p", "-p", "preset=ultrafast", "-p", "tune=zerolatency", "-p", "crf=21", "-p", "maxrate=12000k", "-p", `bufsize=${vbv(12_000, fps)}k`],
   };
   const lowDelay = i.encoder === "libx264" ? ["-p", "bf=0"] : ["-p", "bf=0", "-p", "zerolatency=1", "-p", "delay=0"];
-  const rate = i.fps < OUTPUT_HZ ? ["-r", String(i.fps)] : ["-B", String(i.fps), "-F", `settb=1/${i.fps},setpts=N`];
+  const rate = fps < OUTPUT_HZ ? ["-r", String(fps)] : ["-B", String(fps), "-F", `settb=1/${fps},setpts=N`];
   return [
     "-y",
     "-o",
@@ -232,11 +233,16 @@ export function captureArgs(i: EncodeInputs): string[] {
   ];
 }
 
-// The sandbox's outputs refresh at 60 Hz, which sets the most frames a capture can get.
+// The sandbox's outputs refresh at 60 Hz, which sets the most frames a capture can get. Asking for
+// more would number 60 real frames a second in a finer time base: slow motion at half the bitrate.
 const OUTPUT_HZ = 60;
 
+export function effectiveFps(fps: number): number {
+  return Math.min(fps, OUTPUT_HZ);
+}
+
 function vbv(kbps: number, fps: number): number {
-  return Math.ceil((kbps * 1.5) / Math.min(fps, OUTPUT_HZ));
+  return Math.ceil((kbps * 1.5) / fps);
 }
 
 export function audioRtspUrl(rtspUrl: string): string {

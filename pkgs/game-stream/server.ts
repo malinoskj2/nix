@@ -7,6 +7,7 @@ import { join } from "node:path";
 import type { Duplex } from "node:stream";
 import {
   AUDIO_STREAM,
+  effectiveFps,
   ENCODER_CODEC,
   encoderLadder,
   mediaServerConfig,
@@ -38,6 +39,7 @@ const PUBLISH_TIMEOUT_MS = 12_000;
 const NVENC_RETRY_MS = 5 * 60_000;
 const ENCODER_HEALTHY_MS = 10_000;
 const MEDIA_SERVER_START_MS = 10_000;
+const AUDIO_PUBLISH_WAIT_MS = 2000;
 const REFUSAL = /^GPU lease refused|gpu-encode: (?:stopped|GPU unavailable)/;
 
 export interface Platform {
@@ -83,6 +85,8 @@ export interface ServeStatus {
   output: string | null;
   display: string | null;
   audio: string | false | null;
+  // The rate the capture and encoder run at, which the output's refresh caps.
+  fps: number | null;
   encoder: Encoder | null;
   encoderNote: string | null;
   viewers: number;
@@ -234,6 +238,8 @@ interface Viewer {
   whep: string | null;
   whepAudio: string | null;
   remux: ChildProcess | null;
+  // Whether this page's MSE stream carries sound, decided when it was told the stream's type.
+  mseAudio: boolean;
   closed: boolean;
   streamKey: string;
 }
@@ -250,6 +256,8 @@ interface Pipeline {
   bridge: Supervised;
   publishing: number;
   audioPublishing: number;
+  // MediaMTX sessions publishing sound now; the MSE remux leaves audio out while there are none.
+  audioSessions: Set<string>;
   publishWaiters: Set<() => void>;
 }
 
@@ -277,6 +285,7 @@ export function serve(config: ServeConfig, platform: Platform): Promise<void> {
     output: null,
     display: null,
     audio: null,
+    fps: null,
     encoder: null,
     encoderNote: null,
     viewers: 0,
@@ -379,6 +388,7 @@ export function serve(config: ServeConfig, platform: Platform): Promise<void> {
         bridge: null as unknown as Supervised,
         publishing: 0,
         audioPublishing: 0,
+        audioSessions: new Set(),
         publishWaiters: new Set(),
       };
       writeFileSync(
@@ -398,11 +408,18 @@ export function serve(config: ServeConfig, platform: Platform): Promise<void> {
         "mediamtx",
         () => {
           // MediaMTX writes a self-signed auto.crt and auto.key into its working directory.
+          next.audioSessions.clear();
           const child = spawn(config.tools.mediamtx, [p.mediaConfig], { env, cwd: config.stateDir, stdio: ["ignore", "pipe", "pipe"] });
           const onLine = (line: string) => {
+            const session = /\[session ([0-9a-f]+)\]/.exec(line)?.[1];
             if (line.includes(`is publishing to path '${STREAM}'`)) next.publishing++;
-            else if (line.includes(`is publishing to path '${AUDIO_STREAM}'`)) next.audioPublishing++;
-            else return;
+            else if (line.includes(`is publishing to path '${AUDIO_STREAM}'`)) {
+              next.audioPublishing++;
+              if (session) next.audioSessions.add(session);
+            } else if (session && / destroyed: /.test(line)) {
+              next.audioSessions.delete(session);
+              return;
+            } else return;
             for (const wake of next.publishWaiters) wake();
           };
           prefixed(child.stdout, "mediamtx", onLine);
@@ -441,7 +458,7 @@ export function serve(config: ServeConfig, platform: Platform): Promise<void> {
         throw new Error("the media server did not start");
       }
       pipeline = next;
-      Object.assign(status, { output: output.name, display: output.display, audio, error: undefined });
+      Object.assign(status, { output: output.name, display: output.display, audio, fps: effectiveFps(next.fps), error: undefined });
       writeStatus();
       touch();
       console.error(`[game-stream] active: ${output.name} on ${output.display} (${output.width}x${output.height}), audio ${audio || "off"}`);
@@ -487,7 +504,7 @@ export function serve(config: ServeConfig, platform: Platform): Promise<void> {
     failedEncoders.clear();
     retryEncoder = null;
     nvencRefused = null;
-    Object.assign(status, { output: null, display: null, audio: null, encoderNote: null, bridgeReady: false });
+    Object.assign(status, { output: null, display: null, audio: null, fps: null, encoderNote: null, bridgeReady: false });
     writeStatus();
   }
 
@@ -793,7 +810,7 @@ export function serve(config: ServeConfig, platform: Platform): Promise<void> {
 
   function startRemux(v: Viewer, current: Pipeline) {
     const url = `rtsp://${current.user}:${current.pass}@127.0.0.1:${current.rtspPort}/${STREAM}`;
-    const child = spawn(config.tools.ffmpeg, remuxArgs(url, current.audio !== false), { stdio: ["ignore", "pipe", "pipe"] });
+    const child = spawn(config.tools.ffmpeg, remuxArgs(url, v.mseAudio), { stdio: ["ignore", "pipe", "pipe"] });
     v.remux = child;
     prefixed(child.stderr, "mse");
     child.stdout?.on("data", (chunk: Buffer) => v.socket.sendBinary(chunk));
@@ -823,13 +840,20 @@ export function serve(config: ServeConfig, platform: Platform): Promise<void> {
         v.socket.send(JSON.stringify({ type: "error", value: status.error ?? "no encoder is running" }));
         return;
       }
+      // The audio publishes beside the video and may lag it by a moment; a remux reading a path with
+      // no publisher ends at once, so MSE carries sound only while it's published.
+      if (current.audio !== false && current.audioSessions.size === 0) {
+        await waitPublishing(current, current.audioPublishing, AUDIO_PUBLISH_WAIT_MS, undefined, "audioPublishing");
+        if (v.closed || !encoder) return;
+      }
+      v.mseAudio = current.audio !== false && current.audioSessions.size > 0;
       v.socket.send(
         JSON.stringify({
           type: "stream",
           encoder: encoder.encoder,
           codec: ENCODER_CODEC[encoder.encoder],
           note: status.encoderNote,
-          mime: mseMime(encoder.encoder, current.audio !== false),
+          mime: mseMime(encoder.encoder, v.mseAudio),
           audio: current.audio !== false,
           ...(await pageState(current)),
         }),
@@ -867,7 +891,7 @@ export function serve(config: ServeConfig, platform: Platform): Promise<void> {
       reject(socket, 400);
       return;
     }
-    const v: Viewer = { socket: null as unknown as TextSocket, codecs: null, whep: null, whepAudio: null, remux: null, closed: false, streamKey };
+    const v: Viewer = { socket: null as unknown as TextSocket, codecs: null, whep: null, whepAudio: null, remux: null, mseAudio: false, closed: false, streamKey };
     const sock = acceptTextSocket(
       req,
       socket,

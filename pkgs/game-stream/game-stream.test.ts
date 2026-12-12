@@ -12,6 +12,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 import {
   audioArgs,
   captureArgs,
+  effectiveFps,
   encoderLadder,
   isPrivateIpv4,
   mediaServerConfig,
@@ -27,7 +28,7 @@ import {
   UsageError,
   type DisplayOutput,
 } from "./config.ts";
-import { parseEncodeInputs } from "./encode.ts";
+import { encode, parseEncodeInputs } from "./encode.ts";
 import { parseInputLine } from "./input.ts";
 import { acquireLock, LockHeld } from "./lock.ts";
 import { publishStream, unpublishStream } from "./orca.ts";
@@ -165,6 +166,15 @@ describe("config", () => {
     assert.match(captureArgs({ ...encodeInputs, encoder: "libx264", fps: 30 }).join(" "), /-D -r 30 .*bufsize=600k/);
   });
 
+  test("a rate above the output's refresh runs at the refresh, with the budget, VBV and GOP for that rate", () => {
+    assert.equal(effectiveFps(120), 60);
+    assert.equal(effectiveFps(30), 30);
+    const args = captureArgs({ ...encodeInputs, encoder: "av1_nvenc", fps: 120 }).join(" ");
+    assert.match(args, /-D -B 60 -F settb=1\/60,setpts=N /);
+    assert.match(args, / -p g=60 /);
+    assert.match(args, /b=12M -p bufsize=300k/);
+  });
+
   test("the publisher copies the video, and audio goes to its own path from its own process", () => {
     const rtsp = (url: string) => ["-strict", "experimental", "-f", "rtsp", "-rtsp_transport", "tcp", "-pkt_size", "1200", url];
     const publish = publishArgs({ ...encodeInputs, encoder: "av1_nvenc" });
@@ -247,6 +257,54 @@ describe("config", () => {
     assert.equal(pickOutput(outputs, { display: "hyprland-1" }).name, "NESTED-1");
     assert.throws(() => pickOutput(outputs, { output: "DP-1" }), UsageError);
     assert.throws(() => pickOutput([], {}), UsageError);
+  });
+});
+
+describe("encode", () => {
+  test("the audio dying never stops the video: it restarts with a growing delay until the capture ends", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "game-stream-encode-"));
+    const log = join(dir, "log");
+    const script = (name: string, body: string) => {
+      const file = join(dir, name);
+      writeFileSync(file, `#!${process.execPath}\nimport { appendFileSync } from "node:fs";\n${body}`);
+      chmodSync(file, 0o755);
+      return file;
+    };
+    const wfRecorder = script(
+      "wf-recorder.mjs",
+      `appendFileSync(${JSON.stringify(log)}, "capture " + process.pid + "\\n");
+const t = setInterval(() => process.stdout.write("frame"), 10);
+process.on("SIGTERM", () => { clearInterval(t); process.exit(0); });`,
+    );
+    // The audio exits at once, as it does when its pulse source is missing; the publisher runs until stopped.
+    const ffmpeg = script(
+      "ffmpeg.mjs",
+      `if (process.argv.includes("pulse")) { appendFileSync(${JSON.stringify(log)}, "audio\\n"); process.exit(1); }
+appendFileSync(${JSON.stringify(log)}, "publish\\n");
+process.stdin.resume();
+process.on("SIGTERM", () => process.exit(0));`,
+    );
+    const entries = () => (existsSync(log) ? readFileSync(log, "utf8").split("\n").filter(Boolean) : []);
+    try {
+      let ended: number | null = null;
+      const run = encode(
+        { encoder: "libx264", output: "HEADLESS-1", fps: 60, audio: "sandbox-speaker.monitor", rtspUrl: "rtsp://u1:p1@127.0.0.1:40000/game" },
+        { wfRecorder, ffmpeg },
+        { firstMs: 20, maxMs: 80, healthyMs: 10_000 },
+      ).then((code) => (ended = code));
+      for (let i = 0; i < 100 && entries().filter((e) => e === "audio").length < 4; i++) await sleep(20);
+      assert.ok(entries().filter((e) => e === "audio").length >= 4);
+      assert.equal(ended, null);
+      const others = entries().filter((e) => e !== "audio");
+      assert.deepEqual(others.map((e) => e.split(" ")[0]).sort(), ["capture", "publish"]);
+      process.kill(Number(others.find((e) => e.startsWith("capture "))!.split(" ")[1]), "SIGTERM");
+      assert.equal(await run, 0);
+      const audios = entries().filter((e) => e === "audio").length;
+      await sleep(200);
+      assert.equal(entries().filter((e) => e === "audio").length, audios);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });
 
@@ -435,9 +493,10 @@ process.on("SIGTERM", () => {
 `,
   );
   // Announces a publisher once an encoder sends on its RTSP port, as a bare connection doesn't publish, and answers WHEP.
+  const audioGone = join(dir, "audio-gone");
   const fakeMediamtx = write(
     "mediamtx.mjs",
-    `import { appendFileSync, readFileSync } from "node:fs";
+    `import { appendFileSync, existsSync, readFileSync, rmSync } from "node:fs";
 import http from "node:http";
 import net from "node:net";
 appendFileSync(${JSON.stringify(log("started"))}, "mediamtx\\n");
@@ -447,12 +506,17 @@ let publishers = 0;
 net.createServer((s) => {
   s.once("data", () => {
     publishers++;
-    console.log("INF [RTSP] [session x] is publishing to path 'game'");
-    console.log("INF [RTSP] [session y] is publishing to path 'game-audio'");
+    console.log("INF [RTSP] [session 0a] is publishing to path 'game'");
+    console.log("INF [RTSP] [session 0b] is publishing to path 'game-audio'");
     s.on("close", () => publishers--);
   });
   s.on("error", () => {});
 }).listen(Number(config.rtspAddress.split(":")[1]), "127.0.0.1");
+setInterval(() => {
+  if (!existsSync(${JSON.stringify(audioGone)})) return;
+  rmSync(${JSON.stringify(audioGone)}, { force: true });
+  console.log("INF [RTSP] [session 0b] destroyed: not in use");
+}, 20);
 http.createServer((req, res) => {
   let body = "";
   req.on("data", (d) => (body += d));
@@ -710,6 +774,8 @@ process.exit(0);
     assert.equal(inputSeen.find((m) => m.type === "hello")!.output, "NESTED-1");
 
     assert.equal(stream.audio, true);
+    assert.equal(stream.mime, 'video/mp4; codecs="av01.0.13M.08,opus"');
+    assert.equal(status().fps, 60);
     send(media.socket, { type: "webrtc/offer", track: "video", sdp: "v=0 offer" });
     await waitFor(() => seen.some((m) => m.type === "webrtc/answer"));
     assert.equal(seen.find((m) => m.type === "webrtc/answer")!.sdp, "answer-for:v=0 offer");
@@ -742,6 +808,24 @@ process.exit(0);
     // Everything stops once the last page has been gone for the idle time.
     await waitFor(() => status().active === false && status().children.length === 0);
     assert.equal(status().encoder, null);
+  });
+
+  test("once the audio publisher is gone, a page's MSE stream leaves the sound out", async () => {
+    const first = await upgrade(`/media?token=${token}`, origin());
+    const seen = messages(first.socket, first.rest);
+    send(first.socket, { type: "hello", codecs: ["av1", "h264"] });
+    await waitFor(() => seen.some((m) => m.type === "stream"));
+    assert.equal(seen.find((m) => m.type === "stream")!.mime, 'video/mp4; codecs="av01.0.13M.08,opus"');
+    writeFileSync(audioGone, "");
+    await waitFor(() => !existsSync(audioGone));
+    const second = await upgrade(`/media?token=${token}`, origin());
+    const later = messages(second.socket, second.rest);
+    send(second.socket, { type: "hello", codecs: ["av1", "h264"] });
+    await waitFor(() => later.some((m) => m.type === "stream"));
+    assert.equal(later.find((m) => m.type === "stream")!.mime, 'video/mp4; codecs="av01.0.13M.08"');
+    first.socket.destroy();
+    second.socket.destroy();
+    await waitFor(() => status().active === false);
   });
 
   test("with NVENC refused it falls back to x264 without a lease and says why", async () => {
