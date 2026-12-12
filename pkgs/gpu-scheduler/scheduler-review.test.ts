@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import type { StdioOptions } from 'node:child_process'
 import { execFileSync } from 'node:child_process'
-import { existsSync, readFileSync } from 'node:fs'
+import { constants, existsSync, readFileSync } from 'node:fs'
 import { access, mkdir, open, readdir, readlink, stat, unlink, writeFile } from 'node:fs/promises'
 import { createConnection, createServer } from 'node:net'
 import type { Socket } from 'node:net'
@@ -423,30 +423,38 @@ test('nested decode preserves a high fd, unlinked file identity and pipe', async
   const f = await fixture(t)
   const name = f.marker('deleted')
   const output = await open(name, 'w+')
+  // libuv 1.53's posix_spawn aborts the parent when a created 'pipe' lands on a stdio
+  // index above its own fd number, so the pipe is a FIFO passed in like the file.
+  const fifo = f.marker('fifo')
+  execFileSync('mkfifo', [fifo])
+  const reader = await open(fifo, constants.O_RDONLY | constants.O_NONBLOCK)
+  const writer = await open(fifo, 'w')
   try {
     const original = await output.stat()
     await unlink(name)
     const code = `${fs}
       const stat = fs.fstatSync(27);
       fs.writeSync(27, 'unlinked');
-      fs.writeSync(28, JSON.stringify({ ino: stat.ino, dev: stat.dev, pid: process.pid }));
+      fs.writeSync(28, JSON.stringify({ ino: stat.ino, dev: stat.dev, pid: process.pid, fifo: fs.fstatSync(28).isFIFO() }));
       fs.writeSync(1, fs.readlinkSync('/proc/self/fd/27'));`
     const [program, argv] = f.invocation('decode', ['--', process.execPath, '-e', code])
     const skippedFds: StdioOptions = Array.from({ length: 24 }, () => 'ignore')
-    const passed = launch(program, argv, { ...f.env, GPU_LEASE_ID: '0'.repeat(32) }, [...skippedFds, output.fd, 'pipe'])
-    const pipe = passed.child.stdio.at(28)
-    assert.ok(pipe && 'readable' in pipe && pipe.readable)
-    let data = ''
-    pipe.on('data', (chunk: Buffer) => { data += chunk.toString() })
+    const passed = launch(program, argv, { ...f.env, GPU_LEASE_ID: '0'.repeat(32) }, [...skippedFds, output.fd, writer.fd])
+    await writer.close()
     const result = await limited(passed.done)
     assert.equal(result.code, 0, result.err)
     assert.match(result.out, /deleted \(deleted\)$/)
-    assert.deepEqual(JSON.parse(data), { ino: original.ino, dev: original.dev, pid: passed.child.pid })
+    const { bytesRead, buffer: data } = await reader.read(Buffer.alloc(4096), 0, 4096, null)
+    assert.deepEqual(JSON.parse(data.toString('utf8', 0, bytesRead)), {
+      ino: original.ino, dev: original.dev, pid: passed.child.pid, fifo: true,
+    })
     const buffer = Buffer.alloc(8)
     await output.read(buffer, 0, buffer.length, 0)
     assert.equal(buffer.toString(), 'unlinked')
   } finally {
     await output.close()
+    await writer.close().catch(() => undefined)
+    await reader.close()
   }
 })
 
