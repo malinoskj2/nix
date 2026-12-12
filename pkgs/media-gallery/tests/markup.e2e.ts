@@ -7,6 +7,7 @@ import { test } from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
 import { cli, entries, fixture, launchHub, object, reservePort, runTool } from './fixture.ts';
 import type { Fixture } from './fixture.ts';
+import { badgeAt } from '../annotate.js';
 
 interface Box { x: number; y: number; width: number; height: number }
 interface Locator {
@@ -21,7 +22,7 @@ interface Locator {
   isVisible: () => Promise<boolean>;
   boundingBox: () => Promise<Box | null>;
 }
-interface Download { suggestedFilename: () => string }
+interface Download { suggestedFilename: () => string; saveAs: (path: string) => Promise<void> }
 interface Page {
   goto: (url: string) => Promise<unknown>;
   reload: () => Promise<unknown>;
@@ -163,6 +164,34 @@ async function secureJson(f: Fixture, url: string): Promise<Record<string, unkno
   });
 }
 
+// Every circle's number badge, with its outline, must sit clear of the circle's halo and inside the image.
+async function badgesClear(page: Page): Promise<void> {
+  const found = await page.evaluate(`[...document.querySelectorAll('#slot svg.marks g.mark:not(.draft)')].filter(g => g.querySelector('ellipse')).map(g => {
+    const [, , w, h] = document.querySelector('#slot svg.marks').getAttribute('viewBox').split(' ').map(Number);
+    const n = (node, name) => Number(node.getAttribute(name));
+    const e = g.querySelector('ellipse.halo');
+    const pin = g.querySelector('circle.pin');
+    const [cx, cy, rx, ry, px, py] = [n(e, 'cx'), n(e, 'cy'), n(e, 'rx'), n(e, 'ry'), n(pin, 'cx'), n(pin, 'cy')];
+    let gap = Infinity;
+    for (let i = 0; i < 2048; i++) {
+      const t = i / 2048 * Math.PI * 2;
+      gap = Math.min(gap, Math.hypot(cx + rx * Math.cos(t) - px, cy + ry * Math.sin(t) - py));
+    }
+    const radius = n(pin, 'r') + n(pin, 'stroke-width') / 2;
+    return { width: rx * 2 / w, gap, need: radius + n(e, 'stroke-width') / 2, inside: px >= radius * .85 && px <= w - radius * .85 && py >= radius * .85 && py <= h - radius * .85 };
+  })`);
+  if (!Array.isArray(found) || found.length === 0) assert.fail('No circle badges');
+  for (const badge of found) {
+    const { gap, need, inside } = object(JSON.stringify(badge));
+    assert.ok(Number(gap) >= Number(need) - 0.01 && inside === true, JSON.stringify(badge));
+  }
+}
+
+async function pixel(path: string, x: number, y: number): Promise<number[]> {
+  const value = await runTool('magick', [path, '-format', `%[fx:int(255*p{${String(Math.round(x))},${String(Math.round(y))}}.r)],%[fx:int(255*p{${String(Math.round(x))},${String(Math.round(y))}}.g)],%[fx:int(255*p{${String(Math.round(x))},${String(Math.round(y))}}.b)]`, 'info:']);
+  return value.trim().split(',').map(Number);
+}
+
 async function pins(page: Page): Promise<unknown> {
   return page.evaluate(`[...document.querySelectorAll('#slot svg.marks g.mark:not(.draft) .pin-number')].map(n => n.textContent)`);
 }
@@ -258,8 +287,31 @@ void test('viewer details, mark-up on desktop and mobile, drafts bound to the re
   await page.locator('#markup').click();
   await page.locator('[data-tool="circle"]').click();
   await drag(page, [0.4, 0.4], [0.6, 0.6]);
+  await drag(page, [0.33, 0.42], [0.36, 0.44]);
+  await drag(page, [0.004, 0.004], [0.03, 0.025]);
   await page.locator('#adone').click();
-  assert.equal(await markCount(page), 1);
+  assert.equal(await markCount(page), 3);
+  assert.deepEqual(await pins(page), ['1', '2', '3']);
+  await badgesClear(page);
+  await shot(page, 'small-circles-desktop.png');
+  const smallDownload = page.waitForEvent('download');
+  await page.locator('#vexport').click();
+  const marked = join(f.root, 'marked-2.png');
+  await (await smallDownload).saveAs(marked);
+  const shapes = object(String(await page.evaluate(`JSON.stringify({ shapes: JSON.parse(Object.entries(localStorage).find(([key]) => key.startsWith('mg:marks:'))?.[1] ?? '{}')['2']?.shapes ?? [] })`)));
+  const small = entries(shapes['shapes']).slice(1);
+  assert.equal(small.length, 2);
+  const [w, h, line] = [900, 1200, 4];
+  for (const shape of small) {
+    const circle = { type: 'circle' as const, x: Number(shape['x']), y: Number(shape['y']), rx: Number(shape['rx']), ry: Number(shape['ry']) };
+    assert.ok(circle.rx < 0.03, JSON.stringify(circle));
+    const centre = await pixel(marked, circle.x * w, circle.y * h);
+    const original = await pixel(join(f.root, 'render-2.png'), circle.x * w, circle.y * h);
+    assert.ok(centre.every((value, i) => Math.abs(value - (original[i] ?? 0)) < 12), `centre ${String(centre)} vs ${String(original)}`);
+    const badge = badgeAt(circle, w, h, line * 5 + line * 2.5);
+    const ink = await pixel(marked, badge.x + line * 3.5, badge.y);
+    assert.ok(Math.abs((ink[0] ?? 0) - 0xff) < 12 && Math.abs((ink[1] ?? 0) - 0x6a) < 24, `badge ${String(ink)}`);
+  }
 
   const ticket = await cli(f, ['review-ticket', 'dragon/gallery-art', 'ctx_owner', '--gallery', f.dir]);
   assert.equal(ticket.code, 0, ticket.stderr);
@@ -347,13 +399,18 @@ void test('viewer details, mark-up on desktop and mobile, drafts bound to the re
   await mobile.locator('[data-tool="circle"]').click();
   await mobile.touchscreen.tap(phoneBox.x + phoneBox.width * 0.4, phoneBox.y + phoneBox.height * 0.3);
   await mobile.locator('[data-tool="arrow"]').click();
-  await touchDrag(await phone.newCDPSession(mobile), mobile, [0.2, 0.8], [0.4, 0.35]);
-  assert.equal(await markCount(mobile), 2);
+  const cdp = await phone.newCDPSession(mobile);
+  await touchDrag(cdp, mobile, [0.2, 0.8], [0.4, 0.35]);
+  await mobile.locator('[data-tool="circle"]').click();
+  await touchDrag(cdp, mobile, [0.96, 0.02], [0.995, 0.04]);
+  assert.equal(await markCount(mobile), 3);
+  assert.deepEqual(await pins(mobile), ['1', '2', '3']);
+  await badgesClear(mobile);
   await shot(mobile, 'markup-mobile.png');
   await mobile.locator('#aclear').click();
   assert.equal(await markCount(mobile), 0);
   await mobile.locator('#aundo').click();
-  assert.equal(await markCount(mobile), 2);
+  assert.equal(await markCount(mobile), 3);
   await mobile.locator('#adone').click();
   await mobile.setViewportSize({ width: 844, height: 390 });
   await mobile.evaluate('new Promise(done => setTimeout(done, 300))');

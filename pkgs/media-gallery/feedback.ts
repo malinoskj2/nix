@@ -18,6 +18,7 @@ const itemLimit = 50;
 const textLimit = 8000;
 const listenWindow = 30_000;
 const sentLimit = 50;
+const resendWindow = 120_000;
 
 // The host coordinator names the gallery directory a dispatch may link when it issues that dispatch's ticket. The
 // shared registry and the slug are both writable or guessable from a sandbox, so a link counts only while the
@@ -255,8 +256,12 @@ export function sendFeedback(slug: string, value: unknown): { created: boolean; 
   const submission = typeof value['submission'] === 'string' && feedbackId.test(value['submission']) ? value['submission'] : undefined;
   const file = readFeedback(slug);
   const keys = JSON.stringify(items.map(item => draftKey(item)));
-  const earlier = file.entries.find(entry => (submission !== undefined && entry.submission === submission)
-    || (entry.link === link.id && entry.message === message && JSON.stringify(itemKeys(entry)) === keys));
+  const now = Date.now();
+  // A retry carries the same submission; identical content is a double send only while the first is still pending or
+  // recent, so a deliberate resend later reaches the agent again.
+  const earlier = file.entries.find(entry => entry.link === link.id && ((submission !== undefined && entry.submission === submission)
+    || (entry.message === message && JSON.stringify(itemKeys(entry)) === keys
+      && (entry.delivery?.state === 'pending' || now - Date.parse(entry.at) < resendWindow))));
   if (earlier) return { created: false, entry: publicEntry(earlier) };
   const at = new Date().toISOString();
   const entry: FeedbackEntry = {

@@ -13,12 +13,30 @@ export function describe(shape) {
   return `note at ${point(shape.x, shape.y)}: ${shape.text}`;
 }
 
-// Where a mark's number sits: a note's pin is its number, a circle's sits on its upper-left edge and an arrow's on
-// its tail, so the numbers on the image match the numbered lists.
-export function badgeAt(shape) {
-  if (shape.type === 'circle') return { x: clamp(shape.x - shape.rx * Math.SQRT1_2), y: clamp(shape.y - shape.ry * Math.SQRT1_2) };
-  if (shape.type === 'arrow') return { x: shape.x1, y: shape.y1 };
-  return { x: shape.x, y: shape.y };
+const sides = [[-1, -1], [1, -1], [-1, 1], [1, 1], [-1, 0], [1, 0], [0, -1], [0, 1]];
+
+// Where a mark's number sits, in the drawing's own units (width w, height h): a note's pin is its number and an
+// arrow's sits on its tail. A circle's sits just outside its stroke, offset along the outline's outward normal by
+// `clear` (the badge's radius plus the stroke's half-width and a gap), so even a tiny circle stays visible. It tries
+// the upper-left first and moves to another side when the badge wouldn't fit inside the image.
+export function badgeAt(shape, w = 1, h = 1, clear = 0) {
+  if (shape.type === 'arrow') return { x: shape.x1 * w, y: shape.y1 * h };
+  if (shape.type !== 'circle') return { x: shape.x * w, y: shape.y * h };
+  const [cx, cy, a, b] = [shape.x * w, shape.y * h, Math.max(shape.rx * w, 1e-6), Math.max(shape.ry * h, 1e-6)];
+  const at = ([sx, sy], outward) => {
+    const t = Math.atan2(sy * a, sx * b);
+    const [nx, ny] = [b * Math.cos(t), a * Math.sin(t)];
+    const length = Math.hypot(nx, ny) * outward;
+    return { x: cx + a * Math.cos(t) + clear * nx / length, y: cy + b * Math.sin(t) + clear * ny / length };
+  };
+  const inside = ({ x, y }, r) => x >= r && x <= w - r && y >= r && y <= h - r;
+  const margin = clear * 0.7;
+  for (const side of sides) {
+    const spot = at(side, 1);
+    if (inside(spot, margin)) return spot;
+  }
+  const inner = at(sides[0], -1);
+  return { x: Math.min(w - margin, Math.max(margin, inner.x)), y: Math.min(h - margin, Math.max(margin, inner.y)) };
 }
 
 function el(tag, attributes = {}, parent) {
@@ -163,8 +181,7 @@ export class Annotator {
         strokes('line', { x1, y1, x2, y2 });
         strokes('polygon', { points: arrowHead(x1, y1, x2, y2, 16 * unit), class: 'head' });
       }
-      const badge = badgeAt(shape);
-      const [bx, by] = [badge.x * UNITS, badge.y * h];
+      const { x: bx, y: by } = badgeAt(shape, UNITS, h, 19 * unit);
       el('circle', { cx: bx, cy: by, r: 12 * unit, class: 'pin', 'stroke-width': 2 * unit }, group);
       el('text', { x: bx, y: by, 'font-size': 13 * unit, class: 'pin-number', dy: '.35em' }, group).textContent = String(index + 1);
       if (shape.type === 'note') {
@@ -278,9 +295,9 @@ export async function composite(image, shapes) {
         context.lineTo(head[2][0], head[2][1]);
       });
     }
-    const badge = badgeAt(shape);
+    const badge = badgeAt(shape, w, h, radius + line * 2.5);
     context.beginPath();
-    context.arc(badge.x * w, badge.y * h, radius, 0, Math.PI * 2);
+    context.arc(badge.x, badge.y, radius, 0, Math.PI * 2);
     context.fillStyle = '#ff6a1a';
     context.fill();
     context.lineWidth = Math.max(1, line / 2);
@@ -290,7 +307,7 @@ export async function composite(image, shapes) {
     context.textAlign = 'center';
     context.textBaseline = 'middle';
     context.fillStyle = '#14120e';
-    context.fillText(String(index + 1), badge.x * w, badge.y * h);
+    context.fillText(String(index + 1), badge.x, badge.y);
     if (shape.type === 'note') {
       context.font = `500 ${radius * 1.2}px system-ui, sans-serif`;
       const flip = shape.x > 0.6;
