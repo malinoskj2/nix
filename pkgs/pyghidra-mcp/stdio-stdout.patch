@@ -12,7 +12,7 @@
  
  import click
  import pyghidra
-@@ -273,6 +277,26 @@
+@@ -273,6 +277,27 @@
      return mcp
  
  
@@ -28,18 +28,19 @@
 +
 +
 +async def run_stdio_server(mcp: MCPServer) -> None:
++    lowlevel = getattr(mcp, "_lowlevel_server", None) or mcp._mcp_server
 +    async with stdio_server(stdout=anyio.wrap_file(_stdio_protocol)) as (read_stream, write_stream):
-+        await mcp._mcp_server.run(
++        await lowlevel.run(
 +            read_stream,
 +            write_stream,
-+            mcp._mcp_server.create_initialization_options(),
++            lowlevel.create_initialization_options(),
 +        )
 +
 +
  def run_mcp_server(
      mcp: MCPServer,
      transport: str,
-@@ -280,7 +304,7 @@
+@@ -280,7 +305,7 @@
      port: int = 8000,
  ) -> None:
      if transport == "stdio":
@@ -48,7 +49,7 @@
      elif transport in ["streamable-http", "http"]:
          run_server(mcp, "streamable-http", host, port)
      elif transport == "sse":
-@@ -620,6 +644,10 @@
+@@ -620,6 +645,10 @@
          )
          return
  
