@@ -30,12 +30,17 @@ revisions, or keep links after a worktree is removed.
      "title": "Idle animation framing",
      "text": "Choose the framing that leaves room for the tail on mobile.",
      "options": [
-       {"id": "tight", "label": "Tight crop", "assets": [".tmp/tight.mp4"]},
-       {"id": "wide", "label": "Wide crop", "text": "Adds room on the left.", "assets": [".tmp/wide.mp4"]}
+       {"id": "tight", "label": "Tight crop", "assets": [".tmp/tight.mp4"],
+        "generation": {"model": "wan-2.2", "seed": "18446744073709551617", "duration": 84.2}},
+       {"id": "wide", "label": "Wide crop", "text": "Adds room on the left.",
+        "assets": [{"path": ".tmp/wide.mp4", "generation": {"prompt": "dragon idle, wide shot", "seed": 7}}]}
      ]
    }
    ```
 
+   An option's `generation` applies to all its assets, and an asset written
+   as `{"path", "generation"}` adds to or overrides it. See
+   [Generation details](#generation-details).
 4. Give the human the printed review URL. Keep the printed receipt.
    The hub copies the assets into its own storage. Within an Orca
    dispatch, the CLI starts a watcher that receives the decision and
@@ -64,8 +69,14 @@ permissions.
 Open **Needs review** for all pending rounds, or choose a repository to see its
 changes. Select an option to approve it. To request changes, enter feedback and
 select a preferred starting option if you have one. Use **Next review** to
-advance. Open **Compare media or annotate a clip** to compare stills at the same
-zoom, play clips together, or save a link to a paused frame.
+advance. Open **Compare, mark up an image or annotate a clip** to compare stills
+at the same zoom, play clips together, save a link to a paused frame, or draw
+circles, arrows and pinned notes on an image or paused frame. Saved notes and
+their marks are frozen into the decision, listed in the notice the worker
+receives (positions as percentages across and down) and in `review-result`.
+
+The access link stores the reviewer key in that browser until **Forget this
+device** removes it, so later review and feedback pages need no new link.
 
 ### Configure project reviews on the host
 
@@ -98,7 +109,10 @@ zoom, play clips together, or save a link to a paused frame.
        {"path": ".tmp/hero-a.png", "status": "review", "section": "Hero shots",
         "caption": "Tight crop", "note": "Cropped 10% closer than pass 1", "ask": "Which crop?"},
        {"path": ".tmp/hero-b.png", "status": "review", "section": "Hero shots",
-        "caption": "Wide crop", "ask": "Which crop?"},
+        "caption": "Wide crop", "ask": "Which crop?",
+        "generation": {"model": "flux-dev", "prompt": "hero on a cliff, golden hour", "seed": 1234,
+                       "width": 1600, "height": 1200, "duration": 41.5,
+                       "parameters": {"steps": 30, "cfg": 3.5, "sampler": "euler"}}},
        {"path": ".tmp/walk.mp4", "section": "Walk cycle", "caption": "Loop at 24 fps"}
      ]
    }
@@ -107,19 +121,57 @@ zoom, play clips together, or save a link to a paused frame.
 
    - `title` names the batch and heads the page. `sections` sets notes shown under section headings.
    - `status`: `review` for anything the human must look at or decide on (the pinned **Needs review** section); `new` (the default) for work worth seeing without a decision; `done` for context or references.
-   - `section` groups items by what they are; `caption` is a short label; `note` is the context for judging it: what changed, what to compare, the prompt or parameters.
+   - `section` groups items by what they are; `caption` is a short label; `note` is the context for judging it: what changed and what to compare.
+   - `generation` records how generated media was made; give it for every generated item. See [Generation details](#generation-details).
    - `ask` is the question or request shown under the item in the grid and the viewer. Give every `review` item one, so the human knows what to judge.
    - A batch marks every earlier review and new item done, so the top of the page only holds the current batch. Earlier batches stay below as collapsed groups. Set `"keep": true` only when earlier questions are still open, such as when the human hasn't answered the previous batch yet.
    - Re-rendering to an earlier path keeps that item's `#id` and moves it into the new batch; its old batch links to it.
    - Paths are relative to the working directory. The command prints each item's `#id`.
 4. `media-gallery serve` publishes the gallery on the hub and prints its URL. Don't start any other server for it. Give the human that exact URL and say what you want from them, e.g. "#1 and #2 need a pick". Then end your turn. Later batches in the same gallery keep the same link.
 5. When the human replies, map their `#id`s with `media-gallery list`.
-6. For a small fix within the current batch, such as one re-render, `media-gallery add <file> --review` (with `--caption`, `--note`, `--ask`, `--section`) adds to or refreshes it in the current batch without retiring anything. `media-gallery mark <ids> --done` settles items within a batch.
+6. For a small fix within the current batch, such as one re-render, `media-gallery add <file> --review` (with `--caption`, `--note`, `--ask`, `--section`, and `--model`, `--prompt`, `--seed` or `--generation`) adds to or refreshes it in the current batch without retiring anything. `media-gallery mark <ids> --done` settles items within a batch.
+
+### Let the human send marked-up feedback
+
+In an Orca dispatch with a publisher ticket (`MEDIA_GALLERY_REVIEW_TICKET`, see
+[Submit a project review](#submit-a-project-review)), run `media-gallery link`
+after `serve`. It links the gallery to your dispatch and starts a watcher, like
+`review-submit` does. The viewer then shows **Send to agent…**. The human marks
+items up, opens the HTTPS send page, checks the draft and sends it with their
+reviewer key. You get one Orca notice per sending, listing each item, its marks
+and comment; `media-gallery feedback-result SLUG/ID` prints the full record. If
+the watcher stops, run `media-gallery feedback-notify` in the same dispatch.
+
+Only the dispatch that linked a gallery receives its feedback; another active
+dispatch can't take the link over, and once yours ends, sending is refused and
+the page offers copying instead. Without a link, the human can still mark up,
+use **Copy feedback** or download a marked PNG, and paste it into chat.
+
+Marks are saved in the human's browser against the item's file. Re-rendering
+an item to the same path hides marks made on the old render, so a sent note
+always describes the file you published.
+
+### Generation details
+
+`generation` is optional and shown in a collapsed **Generation** panel with copy
+buttons for the prompt and seed. Fields: `model`, `prompt`, `negative_prompt`,
+`seed` (exact: pass seeds above 2^53 as a string of digits), `width` and
+`height` (the requested size, in pixels), `duration` (seconds the generation
+took), and `parameters` (up to 32 short names mapped to text, numbers or
+booleans). Unknown keys fail the command. The viewer also shows the media's
+natural size, for items without generation details too.
+
+Everything here is public on the LAN. The CLI refuses a `model` or parameter
+value that looks like a local path and parameter names that look like
+credentials or sessions, but check the rest yourself. Files are served
+unchanged, including embedded metadata such as a ComfyUI workflow in PNG text
+chunks or EXIF; strip it (`magick in.png -strip out.png`, `exiftool -all=`)
+before publishing anything that may carry private data.
 
 ## Other commands
 
 - `media-gallery list`: every item with its id, status, batch and section.
-- `media-gallery edit <id> --caption/--note/--ask/--section`, `media-gallery remove <ids>`.
+- `media-gallery edit <id> --caption/--note/--ask/--section`, `media-gallery remove <ids>`. `edit` with `--model/--prompt/--seed/--generation` merges into the item's generation details; `batch` replaces them.
 - `media-gallery section <name> --note <text>`.
 - `media-gallery url` prints the link again; `media-gallery stop` unpublishes the gallery (its files stay).
 - `--dir <path>` before the command uses another gallery directory, for a separate gallery in the same repo.
@@ -130,4 +182,5 @@ zoom, play clips together, or save a link to a paused frame.
 - If the hub isn't running, `serve` warns and falls back to a server of its own on a preview port (`$AGENT_PREVIEW_URL_*` in the sandbox), whose link dies with your session. Tell the human the link is temporary and that `systemctl --user start media-gallery` on the host restores the hub. `serve --local` forces that fallback.
 - Browsers can't play every format. Prefer H.264 `.mp4` (`-pix_fmt yuv420p`) or `.webm` for video, and PNG, JPEG or WebP for images.
 - Every item has a download button in the grid and the viewer.
+- In the viewer, **Mark up** draws circles, arrows and pinned notes on images, with undo and clear, on desktop and touch; marks stay on the image through zoom and resizing.
 - Use the gallery instead of listing file paths. Still mention the files' absolute paths once if the human may want them on disk.

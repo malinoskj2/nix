@@ -8,6 +8,7 @@ import type { Server as TlsServer, ServerOptions } from 'node:https';
 import { basename, join } from 'node:path';
 import { pipeline } from 'node:stream/promises';
 import { config } from './config.ts';
+import { feedbackLink } from './feedback.ts';
 import { errorHtml, installRequestRejection, unsupportedBody, unsupportedMessage } from './http-rejection.ts';
 import { json } from './json.ts';
 import { hasCode, isFile, registered, registeredGalleries, sha1 } from './manifest.ts';
@@ -179,6 +180,7 @@ interface Request {
   readonly query: URLSearchParams;
   readonly match: string | undefined;
   readonly response: Response;
+  readonly reviewOrigin?: string | undefined;
 }
 
 async function sendItem(gallery: Gallery, target: { id: string; kind: 'media' | 'thumb' }, request: Request, thumbs: Thumbnails): Promise<void> {
@@ -202,26 +204,35 @@ async function sendItem(gallery: Gallery, target: { id: string; kind: 'media' | 
   else response.error(404, 'no thumbnail');
 }
 
+async function galleryPage(name: string | undefined, response: Response): Promise<boolean> {
+  if (name === undefined || name === 'index.html') response.bytes(await readFile(config.template), html, { cache: 'no-cache' });
+  else if (name === 'favicon.ico') response.bytes('', 'image/x-icon');
+  else if (name === 'annotate.js') {
+    response.bytes(await readFile(join(import.meta.dirname, 'annotate.js')), 'text/javascript; charset=utf-8', { cache: 'no-cache' });
+  } else return false;
+  return true;
+}
+
+function galleryApi(gallery: Gallery, { match, response, reviewOrigin }: Request): void {
+  const view = gallery.view();
+  const link = reviewOrigin === undefined ? undefined : feedbackLink(gallery.slug);
+  if (link) Object.assign(view, { feedback: { ...link, slug: gallery.slug } });
+  const payload = json(view);
+  const etag = `"${sha1(payload)}"`;
+  if (match === etag) response.empty(304, { ETag: etag });
+  else response.bytes(payload, 'application/json', { cache: 'no-cache', etag });
+}
+
 async function galleryRoute(gallery: Gallery, request: Request, thumbs: Thumbnails): Promise<void> {
-  const { parts, match, response } = request;
+  const { parts, response } = request;
   const [kind, id] = parts;
-  if (parts.length === 0 || (parts.length === 1 && kind === 'index.html')) {
-    response.bytes(await readFile(config.template), html, { cache: 'no-cache' });
-    return;
-  }
-  if (parts.length === 1 && kind === 'favicon.ico') {
-    response.bytes('', 'image/x-icon');
-    return;
-  }
+  if (parts.length < 2 && await galleryPage(kind, response)) return;
   if (parts.length !== 2 || id === undefined) {
     response.error(404, 'not found');
     return;
   }
   if (kind === 'api' && id === 'gallery') {
-    const payload = json(gallery.view());
-    const etag = `"${sha1(payload)}"`;
-    if (match === etag) response.empty(304, { ETag: etag });
-    else response.bytes(payload, 'application/json', { cache: 'no-cache', etag });
+    galleryApi(gallery, request);
     return;
   }
   if (kind === 'media' || kind === 'thumb') {
@@ -268,7 +279,7 @@ async function route(req: IncomingMessage, response: Response, { thumbs, local, 
   const found = kind === 'g' && slug !== undefined ? registered(slug) : undefined;
   if (found) {
     if (!rest.length && !path.endsWith('/')) response.empty(301, { Location: `/g/${slug}/` });
-    else await galleryRoute(found, { parts: rest, query, match, response }, thumbs);
+    else await galleryRoute(found, { parts: rest, query, match, response, reviewOrigin }, thumbs);
   } else if (kind === 'favicon.ico' && parts.length === 1) response.bytes('', 'image/x-icon');
   else response.error(404, 'not found');
 }

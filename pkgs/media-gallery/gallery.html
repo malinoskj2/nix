@@ -254,8 +254,44 @@ body.fit .thumb img, body.fit .thumb video { object-fit: contain; }
   padding: 0.05rem 0.4rem; border: 1px solid var(--rule-strong); border-radius: 4px; background: var(--paper-bright);
   font: 500 0.68rem/1.5 var(--mono); color: var(--ink-soft);
 }
+.vgen { margin-top: 0.6rem; border-top: 1px solid var(--rule); }
+.vgen summary {
+  display: flex; align-items: center; gap: 0.5rem; min-height: 44px; cursor: pointer; list-style: none;
+  font: 500 0.72rem/1.4 var(--mono); letter-spacing: 0.06em; text-transform: uppercase; color: var(--ink-soft);
+}
+.vgen summary::-webkit-details-marker { display: none; }
+.vgen summary::before { content: "▸"; color: var(--accent); transition: transform .15s; }
+.vgen[open] summary::before { transform: rotate(90deg); }
+.vgen summary b { color: var(--ink); font-weight: 500; text-transform: none; letter-spacing: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+.vgen dl { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 0.35rem 0.9rem; margin: 0 0 0.4rem; max-height: 34vh; overflow: auto; }
+.vgen dt { color: var(--ink-faint); font: 500 0.68rem/1.9 var(--mono); letter-spacing: 0.05em; text-transform: uppercase; }
+.vgen dd { margin: 0; min-width: 0; display: flex; align-items: flex-start; gap: 0.5rem; font-size: 0.88rem; }
+.vgen dd > span, .vgen dd > code { min-width: 0; overflow-wrap: anywhere; white-space: pre-wrap; }
+.vgen code { font: 400 0.8rem/1.5 var(--mono); }
+.vgen .copy { flex: none; height: 1.8rem; margin-left: auto; }
+.vgen .params { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 0.1rem 0.7rem; font: 400 0.78rem/1.5 var(--mono); }
+.vgen .params span:nth-child(odd) { color: var(--ink-soft); }
+.vactions, .atools, .anote { display: flex; flex-wrap: wrap; align-items: center; gap: 0.45rem; margin-top: 0.6rem; }
+.vactions[hidden], .atools[hidden], .anote[hidden], .vcomment[hidden], .stale[hidden], .key[hidden] { display: none; }
+.vactions .key, .atools .key, .anote .key { height: 2.4rem; min-width: 2.75rem; }
+.atools .key[aria-pressed="true"] { background: var(--ink); color: var(--paper-bright); }
+.atools .sep { width: 1px; align-self: stretch; background: var(--rule-strong); margin: 0 0.15rem; }
+.vactions .count { color: var(--ink-soft); font: 400 0.72rem/1.4 var(--mono); }
+.anote input, .vcomment {
+  flex: 1; min-width: 10rem; min-height: 2.4rem; padding: 0.4rem 0.6rem; border: 1px solid var(--rule-strong); border-radius: 6px;
+  background: var(--paper-bright); color: var(--ink); font: 400 0.9rem/1.4 var(--sans);
+}
+.vcomment { display: block; width: 100%; margin-top: 0.5rem; resize: vertical; min-height: 2.6rem; }
+.stale { margin-top: 0.5rem; padding: 0.4rem 0.6rem; border-left: 2px solid var(--accent); background: var(--paper-deep); font: 400 0.76rem/1.5 var(--mono); color: var(--ink-soft); display: flex; gap: 0.6rem; align-items: center; flex-wrap: wrap; }
+.stale .key { height: 2rem; }
+.viewer.annotating .vnote, .viewer.annotating .vgen, .viewer.annotating .vmeta, .viewer.annotating .vprompt { display: none; }
+.drafts { display: flex; flex-wrap: wrap; align-items: center; gap: 0.6rem; padding: 0.8rem 0; border-top: 1px solid var(--rule); }
+.drafts[hidden] { display: none; }
+.drafts .key { height: 2.2rem; }
+.drafts span { color: var(--ink); font: 500 0.76rem/1.5 var(--mono); }
 @media (prefers-reduced-motion: reduce) { *, *::before, *::after { transition: none !important; animation: none !important; } }
 </style>
+<style id="mark-styles"></style>
 </head>
 <body>
 <header class="masthead wrap">
@@ -269,8 +305,14 @@ body.fit .thumb img, body.fit .thumb video { object-fit: contain; }
 <div class="chipbar" id="chipbar"><nav class="chips wrap" id="chips" aria-label="Sections"></nav></div>
 <main id="main" class="wrap"></main>
 <footer class="colophon wrap">
+  <div class="drafts" id="drafts" hidden>
+    <span id="drafts-count"></span>
+    <button class="key" id="drafts-copy" type="button">Copy feedback</button>
+    <button class="key" id="drafts-send" type="button" hidden>Send to agent…</button>
+    <button class="key" id="drafts-clear" type="button">Clear marks</button>
+  </div>
   <p>Tap an item for the full view. Swipe to move, swipe down to close, pinch or double-tap to zoom.</p>
-  <p>Tell the agent what you think in chat; refer to items by their #number.</p>
+  <p>Mark up an image with circles, arrows and notes, then copy the feedback into chat or send it to the agent; refer to items by their #number.</p>
 </footer>
 
 <div class="viewer" id="viewer" role="dialog" aria-modal="true" aria-label="Media viewer">
@@ -291,15 +333,40 @@ body.fit .thumb img, body.fit .thumb video { object-fit: contain; }
       <div class="vcap" id="vcap"></div>
       <div class="vnote" id="vnote"></div>
       <div class="vmeta" id="vmeta"></div>
+      <details class="vgen" id="vgen" hidden><summary>Generation <b id="vgen-model"></b></summary><dl id="vgen-list"></dl></details>
+      <div class="stale" id="stale" hidden><span>Your marks were on an earlier version of this item, so they're hidden.</span><button class="key" id="stale-discard" type="button">Discard them</button></div>
+      <div class="vactions" id="vactions">
+        <button class="key" id="markup" type="button" aria-pressed="false">✎ Mark up</button>
+        <button class="key" id="vcopy" type="button">Copy feedback</button>
+        <button class="key" id="vexport" type="button" hidden>↓ Marked PNG</button>
+        <button class="key" id="vsend" type="button" hidden>Send to agent…</button>
+        <span class="count" id="vcount"></span>
+      </div>
+      <div class="atools" id="atools" hidden role="toolbar" aria-label="Mark-up tools">
+        <button class="key" type="button" data-tool="circle" aria-pressed="false">◯ Circle</button>
+        <button class="key" type="button" data-tool="arrow" aria-pressed="false">↗ Arrow</button>
+        <button class="key" type="button" data-tool="note" aria-pressed="false">✎ Note</button>
+        <span class="sep"></span>
+        <button class="key" id="aundo" type="button">Undo</button>
+        <button class="key" id="aclear" type="button">Clear</button>
+        <button class="key" id="adone" type="button">Done</button>
+      </div>
+      <form class="anote" id="anote" hidden>
+        <input id="anote-text" maxlength="500" placeholder="Note at the pin" aria-label="Note text" autocomplete="off">
+        <button class="key" type="submit">Add</button>
+        <button class="key" id="anote-cancel" type="button">Cancel</button>
+      </form>
+      <textarea class="vcomment" id="vcomment" rows="1" maxlength="8000" placeholder="Comment for the agent on this item (optional)" hidden></textarea>
     </div>
   </div>
 </div>
 
 <div class="toast" id="toast" role="status"><span id="toast-text"></span><button class="key" id="toast-btn" type="button"></button></div>
 
-<script>
-"use strict";
+<script type="module">
+import { Annotator, composite, copyText, describe, markStyles } from "./annotate.js";
 const $ = (id) => document.getElementById(id);
+$("mark-styles").textContent = markStyles;
 const store = {
   get(key, fallback) { try { const v = localStorage.getItem(key); return v === null ? fallback : JSON.parse(v); } catch { return fallback; } },
   set(key, value) { try { localStorage.setItem(key, JSON.stringify(value)); } catch {} },
@@ -349,6 +416,8 @@ function ago(t) {
 const mediaUrl = (it) => `media/${encodeURIComponent(it.id)}?v=${it.v}`;
 const downloadUrl = (it) => `${mediaUrl(it)}&dl=1`;
 const thumbUrl = (it) => `thumb/${encodeURIComponent(it.id)}?v=${it.v}`;
+// The server derives the same revision from the file's mtime and size, so feedback is checked against the version it was drawn on.
+const revOf = (it) => it.missing ? null : `${it.v}-${it.size}`;
 
 let data = null;
 let etag = null;
@@ -359,6 +428,8 @@ let seenKey = null;
 let currentChip = null;
 let openBatches = new Set();
 let openKey = null;
+let marksKey = null;
+let drafts = {};
 const cards = new Map();
 const sections = new Map();
 
@@ -482,6 +553,7 @@ function render() {
   if (!groups.length && !empty) main.append(h("p", { class: "empty", text: "Nothing here yet. What the agent adds will appear on its own." }));
   else if (groups.length && empty) empty.remove();
   renderChips(groups);
+  updateDraftsBar();
   if (viewer.open) refreshViewer();
 }
 
@@ -610,6 +682,8 @@ function apply(next) {
     seen = store.get(key, {});
     openKey = `mg:open:${location.host}:${data.created}`;
     openBatches = new Set(store.get(openKey, []));
+    marksKey = `mg:marks:${location.host}${location.pathname}:${data.created}`;
+    drafts = store.get(marksKey, {});
   }
   render();
   observeSections();
@@ -682,6 +756,9 @@ function openViewer(id, groupKey, fromHash) {
 
 function closeViewer(fromPop) {
   if (!viewer.open) return;
+  setMarking(false);
+  viewer.annotator?.destroy();
+  viewer.annotator = null;
   viewer.open = false;
   viewer.item = null;
   $("viewer").classList.remove("open");
@@ -712,12 +789,23 @@ function show(direction) {
   markSeen(it);
   if (!same) {
     resetZoom();
+    setMarking(false);
+    viewer.annotator?.destroy();
+    viewer.annotator = null;
     const slot = $("slot");
     let el;
     if (it.missing) el = h("div", { class: "missing", text: "This file no longer exists." });
     else if (it.kind === "video") el = h("video", { src: mediaUrl(it), controls: true, playsinline: true, autoplay: true, muted: true, loop: true, preload: "auto" });
     else el = h("img", { src: mediaUrl(it), alt: it.caption || it.name, draggable: "false" });
     slot.replaceChildren(el);
+    if (!it.missing) el.addEventListener(it.kind === "video" ? "loadedmetadata" : "load", () => naturalSize(it, el), { once: true });
+    if (it.kind === "image" && !it.missing) {
+      viewer.annotator = new Annotator(el, {
+        shapes: draftFor(it)?.shapes || [],
+        onChange: (shapes) => updateDraft(it, { shapes }),
+        onNote: (at) => askNote(at),
+      });
+    }
     slot.style.transition = "none";
     slot.style.transform = direction ? `translateX(${direction * 40}px)` : "";
     slot.style.opacity = direction ? "0.4" : "1";
@@ -743,9 +831,15 @@ function show(direction) {
   $("vnote").hidden = !it.note;
   $("vprompt").textContent = it.ask || "";
   $("vprompt").hidden = !it.ask;
-  const meta = [it.kind === "video" ? "Video" : "Image", it.section, it.width && it.height ? `${it.width}×${it.height}` : "", it.duration ? fmtDur(it.duration) : "", fmtSize(it.size)].filter(Boolean);
-  $("vmeta").replaceChildren(...meta.map((m, i) => h("span", { class: i === 0 ? "kind" : null, text: m })),
+  const meta = [it.kind === "video" ? "Video" : "Image", it.section, it.duration ? fmtDur(it.duration) : "", fmtSize(it.size)].filter(Boolean);
+  const dims = h("span", { id: "vdims", text: it.width && it.height ? `${it.width}×${it.height}` : "" });
+  dims.hidden = !dims.textContent;
+  if (dims.hidden) naturalSize(it, $("slot").querySelector("img, video"));
+  $("vmeta").replaceChildren(...meta.slice(0, 2).map((m, i) => h("span", { class: i === 0 ? "kind" : null, text: m })), dims,
+    ...meta.slice(2).map((m) => h("span", { text: m })),
     it.added == null ? [] : when(it.added, "vwhen", "added "));
+  renderGeneration(it);
+  renderFeedback(it);
   $("vask").textContent = it.status === "review" ? "Needs review" : it.status === "new" ? "New" : "";
   $("vask").hidden = it.status === "done";
   $("prev").disabled = viewer.index === 0;
@@ -786,6 +880,8 @@ $("next").addEventListener("click", () => go(1));
 
 document.addEventListener("keydown", (e) => {
   if (!viewer.open) return;
+  if (e.target.closest && e.target.closest("input, textarea, select")) return;
+  if (e.key === "Escape" && viewer.marking) { setMarking(false); return; }
   if (e.key === "Escape") closeViewer();
   else if (e.key === "ArrowLeft") go(-1);
   else if (e.key === "ArrowRight") go(1);
@@ -797,6 +893,7 @@ function applyZoom(animate) {
   if (!img) return;
   img.style.transition = animate ? "transform .2s ease" : "none";
   img.style.transform = `translate(${gesture.x}px, ${gesture.y}px) scale(${gesture.scale})`;
+  viewer.annotator?.sync();
 }
 function resetZoom() { gesture.scale = 1; gesture.x = 0; gesture.y = 0; }
 function clampPan() {
@@ -856,6 +953,7 @@ stage.addEventListener("pointermove", (e) => {
   const dx = e.clientX - drag.x0, dy = e.clientY - drag.y0;
   if (!drag.moved && Math.hypot(dx, dy) > 8) drag.moved = true;
   if (!drag.moved) return;
+  if (viewer.marking && gesture.scale === 1) return;
   if (gesture.scale > 1) {
     gesture.x = drag.gx + dx; gesture.y = drag.gy + dy;
     clampPan();
@@ -884,7 +982,8 @@ function endPointer(e) {
   const dt = Math.max(1, performance.now() - drag.t0);
   const slot = $("slot");
   $("backdrop").style.opacity = "";
-  if (!drag.moved) { tap(e); drag = null; return; }
+  if (!drag.moved) { if (!viewer.marking) tap(e); drag = null; return; }
+  if (viewer.marking) { drag = null; return; }
   if (gesture.scale === 1 && drag.axis === "x" && (Math.abs(dx) > innerWidth * 0.18 || Math.abs(dx) / dt > 0.5)) {
     if (!go(dx < 0 ? 1 : -1)) { slot.style.transition = "transform .2s ease"; slot.style.transform = ""; }
   } else if (gesture.scale === 1 && drag.axis === "y" && (dy > 120 || (dy > 40 && dy / dt > 0.6))) {
@@ -917,6 +1016,195 @@ stage.addEventListener("wheel", (e) => {
   zoomAt(gesture.scale * Math.exp(-e.deltaY / 300), e.clientX, e.clientY);
   applyZoom(false);
 }, { passive: false });
+
+function naturalSize(it, el) {
+  const dims = $("vdims");
+  if (!dims || !el || viewer.item?.id !== it.id || (it.width && it.height)) return;
+  const width = el.naturalWidth || el.videoWidth;
+  const height = el.naturalHeight || el.videoHeight;
+  if (!width || !height) return;
+  dims.textContent = `${width}×${height}`;
+  dims.title = "Read from the file in this browser";
+  dims.hidden = false;
+}
+
+const fmtSeconds = (s) => s < 60 ? `${Number(s.toFixed(s < 10 ? 2 : 1))} s` : `${Math.floor(s / 60)} min ${Math.round(s % 60)} s`;
+
+function copyButton(text, label) {
+  return h("button", { class: "key copy", type: "button", "aria-label": `Copy ${label}`, text: "Copy", onclick: async (e) => {
+    e.stopPropagation();
+    toast(await copyText(text) ? `${label} copied` : `Couldn't copy the ${label.toLowerCase()}`);
+  } });
+}
+
+function renderGeneration(it) {
+  const g = it.generation;
+  const box = $("vgen");
+  box.hidden = !g;
+  if (!g) return;
+  $("vgen-model").textContent = g.model || "";
+  const rows = [];
+  const row = (label, value, copy) => rows.push(h("dt", { text: label }), h("dd", {}, value, copy || null));
+  if (g.model) row("Model", h("span", { text: g.model }));
+  if (g.prompt) row("Prompt", h("span", { text: g.prompt }), copyButton(g.prompt, "Prompt"));
+  if (g.negative_prompt) row("Negative", h("span", { text: g.negative_prompt }), copyButton(g.negative_prompt, "Negative prompt"));
+  if (g.seed !== undefined) row("Seed", h("code", { text: g.seed }), copyButton(g.seed, "Seed"));
+  if (g.width && g.height) row("Requested", h("span", { text: `${g.width}×${g.height}` }));
+  if (g.duration !== undefined) row("Took", h("span", { text: fmtSeconds(g.duration) }));
+  const params = Object.entries(g.parameters || {});
+  if (params.length) row("Settings", h("div", { class: "params" }, params.flatMap(([k, v]) => [h("span", { text: k }), h("span", { text: String(v) })])));
+  $("vgen-list").replaceChildren(...rows);
+  box.open = store.get("mg:gen-open", false);
+}
+$("vgen").addEventListener("toggle", () => { if (!$("vgen").hidden) store.set("mg:gen-open", $("vgen").open); });
+
+function draftFor(it) {
+  const d = drafts[it.id];
+  return d && d.rev === revOf(it) ? d : null;
+}
+
+function saveDrafts() {
+  for (const [id, d] of Object.entries(drafts)) if (!d.shapes.length && !d.comment) delete drafts[id];
+  if (marksKey) store.set(marksKey, drafts);
+  updateDraftsBar();
+}
+
+function updateDraft(it, change) {
+  const current = draftFor(it) || { rev: revOf(it), shapes: [], comment: "" };
+  drafts[it.id] = { ...current, ...change };
+  saveDrafts();
+  if (viewer.item?.id === it.id) renderFeedback(it);
+}
+
+function readyDrafts() {
+  return data.items.filter((it) => { const d = draftFor(it); return d && (d.shapes.length || d.comment); });
+}
+
+function feedbackText(items) {
+  const lines = [`Feedback on “${data.title}” ${location.origin}${location.pathname}`];
+  for (const it of items) {
+    const d = draftFor(it);
+    lines.push(`#${it.id} ${it.name}${it.caption ? ` (${it.caption})` : ""}, revision ${d.rev}${d.comment ? `: ${d.comment}` : ""}`);
+    for (const shape of d.shapes) lines.push(`  - ${describe(shape)}`);
+  }
+  return lines.join("\n");
+}
+
+function sendUrl(items) {
+  const fb = data.feedback;
+  const payload = { title: data.title, items: items.map((it) => { const d = draftFor(it); return { id: it.id, rev: d.rev, shapes: d.shapes, comment: d.comment }; }) };
+  const bytes = new TextEncoder().encode(JSON.stringify(payload));
+  let binary = "";
+  for (const byte of bytes) binary += String.fromCharCode(byte);
+  const encoded = btoa(binary).replaceAll("+", "-").replaceAll("/", "_").replace(/=+$/, "");
+  return `${fb.origin}/gallery-feedback/${encodeURIComponent(fb.slug)}/#draft=${encoded}`;
+}
+
+async function copyFeedback(items) {
+  if (!items.length) { toast("Mark an item or write a comment first"); return; }
+  toast(await copyText(feedbackText(items)) ? "Feedback copied; paste it into chat" : "Couldn't copy; your browser blocked the clipboard");
+}
+
+function sendFeedback(items) {
+  if (!items.length) { toast("Mark an item or write a comment first"); return; }
+  window.open(sendUrl(items), "_blank", "noopener");
+  toast("Check and send it on the review page", "Clear marks", () => clearDrafts(items));
+}
+
+function clearDrafts(items) {
+  for (const it of items) delete drafts[it.id];
+  saveDrafts();
+  if (viewer.open && viewer.item) { viewer.annotator?.setShapes([]); renderFeedback(viewer.item); }
+}
+
+function updateDraftsBar() {
+  if (!data) return;
+  const ready = readyDrafts();
+  $("drafts").hidden = !ready.length;
+  $("drafts-count").textContent = `${counted(ready.length, "item")} marked`;
+  $("drafts-send").hidden = !data.feedback;
+}
+$("drafts-copy").addEventListener("click", () => copyFeedback(readyDrafts()));
+$("drafts-send").addEventListener("click", () => sendFeedback(readyDrafts()));
+$("drafts-clear").addEventListener("click", () => clearDrafts(readyDrafts()));
+
+function renderFeedback(it) {
+  const d = draftFor(it);
+  const stale = drafts[it.id] && !d;
+  const image = it.kind === "image" && !it.missing;
+  const marks = d ? d.shapes.length : 0;
+  $("stale").hidden = !stale;
+  $("markup").hidden = !image;
+  $("vexport").hidden = !image || !marks;
+  $("vsend").hidden = !data.feedback;
+  $("vcount").textContent = marks ? counted(marks, "mark") : "";
+  const comment = $("vcomment");
+  if (document.activeElement !== comment) comment.value = d ? d.comment : "";
+  comment.hidden = !viewer.marking && !(d && d.comment);
+  $("aundo").disabled = !viewer.annotator?.canUndo;
+  $("aclear").disabled = !marks;
+}
+
+function setMarking(on) {
+  viewer.marking = on;
+  $("viewer").classList.toggle("annotating", on);
+  $("markup").setAttribute("aria-pressed", String(on));
+  $("atools").hidden = !on;
+  $("anote").hidden = true;
+  viewer.pendingNote = null;
+  if (on) $("viewer").classList.remove("bare");
+  setTool(on ? (viewer.lastTool || "circle") : null);
+  if (viewer.item) renderFeedback(viewer.item);
+  requestAnimationFrame(() => viewer.annotator?.sync());
+}
+
+function setTool(tool) {
+  if (tool) viewer.lastTool = tool;
+  viewer.annotator?.setTool(tool);
+  for (const b of $("atools").querySelectorAll("[data-tool]")) b.setAttribute("aria-pressed", String(b.dataset.tool === tool));
+}
+
+function askNote(at) {
+  viewer.pendingNote = at;
+  $("anote").hidden = false;
+  $("anote-text").value = "";
+  $("anote-text").focus();
+}
+
+$("markup").addEventListener("click", () => setMarking(!viewer.marking));
+$("atools").addEventListener("click", (e) => { const b = e.target.closest("[data-tool]"); if (b) setTool(b.dataset.tool); });
+$("aundo").addEventListener("click", () => viewer.annotator?.undo());
+$("aclear").addEventListener("click", () => viewer.annotator?.clear());
+$("adone").addEventListener("click", () => setMarking(false));
+$("anote").addEventListener("submit", (e) => {
+  e.preventDefault();
+  const text = $("anote-text").value.trim();
+  if (text && viewer.pendingNote) viewer.annotator?.add({ type: "note", ...viewer.pendingNote, text });
+  viewer.pendingNote = null;
+  $("anote").hidden = true;
+});
+$("anote-cancel").addEventListener("click", () => { viewer.pendingNote = null; $("anote").hidden = true; });
+$("anote-text").addEventListener("keydown", (e) => { if (e.key === "Escape") { e.preventDefault(); $("anote-cancel").click(); } });
+$("vcomment").addEventListener("input", () => { if (viewer.item) updateDraft(viewer.item, { comment: $("vcomment").value }); });
+$("stale-discard").addEventListener("click", () => { if (viewer.item) { delete drafts[viewer.item.id]; saveDrafts(); renderFeedback(viewer.item); } });
+$("vcopy").addEventListener("click", () => {
+  const it = viewer.item;
+  copyFeedback(it && draftFor(it) ? [it] : readyDrafts());
+});
+$("vsend").addEventListener("click", () => sendFeedback(readyDrafts()));
+$("vexport").addEventListener("click", async () => {
+  const it = viewer.item;
+  const img = $("slot").querySelector("img");
+  const d = it && draftFor(it);
+  if (!img || !d) return;
+  const blob = await composite(img, d.shapes);
+  if (!blob) { toast("Couldn't draw the marked copy"); return; }
+  const link = h("a", { href: URL.createObjectURL(blob), download: `${it.name.replace(/\.[^.]+$/, "")}-marked.png` });
+  document.body.append(link);
+  link.click();
+  link.remove();
+  setTimeout(() => URL.revokeObjectURL(link.href), 10000);
+});
 
 poll();
 </script>

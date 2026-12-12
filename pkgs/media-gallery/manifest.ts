@@ -7,6 +7,8 @@ import {
 import { homedir } from 'node:os';
 import { basename, dirname, isAbsolute, join, resolve } from 'node:path';
 import { config } from './config.ts';
+import { isGeneration } from './generation.ts';
+import type { Generation } from './generation.ts';
 import { copyNumbers, json, parseJson, setFloat } from './json.ts';
 
 export const statuses = ['review', 'new', 'done'] as const;
@@ -42,6 +44,7 @@ export interface Item extends Annotations, MediaInfo {
   added?: number;
   batch: number;
   section?: string;
+  generation?: Generation | undefined;
 }
 
 export interface Manifest {
@@ -55,8 +58,9 @@ export interface Manifest {
   items: Item[];
 }
 
-type ItemView = Omit<Item, 'path' | 'added' | keyof Annotations | 'section' | keyof MediaInfo> & Record<keyof Required<Annotations> | 'section', string | null> & {
+type ItemView = Omit<Item, 'path' | 'added' | keyof Annotations | 'section' | keyof MediaInfo | 'generation'> & Record<keyof Required<Annotations> | 'section', string | null> & {
   added: number | null;
+  generation?: Generation;
   width: number | undefined;
   height: number | undefined;
   duration: number | undefined;
@@ -192,6 +196,7 @@ function isItem(value: unknown): value is Item {
     (value['section'] === undefined || typeof value['section'] === 'string') &&
     annotations.every(key => value[key] === undefined || typeof value[key] === 'string') &&
     ['width', 'height', 'duration'].every(key => value[key] === undefined || typeof value[key] === 'number') &&
+    (value['generation'] === undefined || isGeneration(value['generation'])) &&
     Array.isArray(value['history']) && value['history'].every((id: unknown) => typeof id === 'number');
 }
 
@@ -292,11 +297,17 @@ export class Gallery {
   }
 }
 
+// Names one version of an item's file, so feedback drawn on it can be told apart from a re-render at the same path.
+// The page derives the same text from the v and size it receives: v reaches the browser as a double, so round it here too.
+export function revision(mtimeNs: bigint, size: bigint): string {
+  return `${Number(mtimeNs)}-${size}`;
+}
+
 function viewItem(item: Item): ItemView {
-  const { id, kind, section, status, caption, note, ask, added, batch, history, width, height, duration } = item;
+  const { id, kind, section, status, caption, note, ask, added, batch, history, width, height, duration, generation } = item;
   const name = basename(item.path);
   const entry = { id, kind, section: section ?? null, status, caption: caption ?? null, note: note ?? null,
-    ask: ask ?? null, added: added ?? null, batch, history, width, height, duration };
+    ask: ask ?? null, added: added ?? null, batch, history, width, height, duration, ...(generation && { generation }) };
   let view: ItemView;
   try {
     const stat = statSync(item.path, { bigint: true });

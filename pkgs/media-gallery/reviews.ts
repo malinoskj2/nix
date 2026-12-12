@@ -2,10 +2,21 @@ import { randomUUID } from 'node:crypto';
 import { mkdirSync, readdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { mkdir, mkdtemp, rm } from 'node:fs/promises';
 import { extname, join } from 'node:path';
+import { describeShape, isShapes, parseShapes, ShapeError } from './annotations.ts';
+import type { Shape } from './annotations.ts';
 import { config, GalleryError } from './config.ts';
+import { isGeneration, parseGeneration } from './generation.ts';
+import type { Generation } from './generation.ts';
 import { hasCode, isRecord } from './manifest.ts';
 import { clipTimeline, contentType } from './media.ts';
 import type { Kind } from './manifest.ts';
+import { deliveryRecord, pendingDelivery, publicDelivery, recipientRecord } from './notices.ts';
+import type { Delivery, NoticeEntry, NoticeSource, ReviewRecipient } from './notices.ts';
+import { ReviewError } from './review-error.ts';
+
+export { ReviewError } from './review-error.ts';
+export { dispatchId, receiptLedger, recipientRecord, scopedRequestId } from './notices.ts';
+export type { ReviewRecipient } from './notices.ts';
 
 export interface ChangeKey {
   repo: string;
@@ -16,6 +27,7 @@ interface ReviewAsset {
   file: string;
   name: string;
   kind: Kind;
+  generation?: Generation;
 }
 
 interface ReviewOption {
@@ -27,26 +39,16 @@ interface ReviewOption {
 
 type Choice = { kind: 'approved'; option: string; feedback: string }
   | { kind: 'changes'; preferred: string | null; feedback: string };
-type Decision = Choice & { at: string };
-
-export interface ReviewRecipient {
-  dispatch: string;
-  sender?: string;
-  origin: string;
-}
-
-type NoticeMailType = 'question' | 'escalation';
-interface NoticeIdentity { requestId: string; ledger: string }
-type Delivery = { identity?: NoticeIdentity | undefined } & ({ state: 'pending'; attempts: number; next: number; mayHaveSent?: boolean; mailType?: NoticeMailType; error?: string }
-  | { state: 'delivered'; attempts: number; message: string }
-  | { state: 'undeliverable' | 'unknown'; attempts: number; error: string });
+// notes lists the notes the reviewer had saved when deciding, so the notice stays the same if more are added later.
+type Decision = Choice & { at: string; notes?: string[] };
 
 interface FrameNote {
   id: string;
   option: string;
   asset: string;
-  time: number;
+  time?: number;
   text: string;
+  shapes?: Shape[];
 }
 
 interface Round {
@@ -72,44 +74,9 @@ export interface ReviewSummary extends ChangeKey {
   status: 'pending' | Choice['kind'];
 }
 
-export class ReviewError extends GalleryError {
-  readonly status: number;
-
-  constructor(message: string, status = 400) {
-    super(message);
-    this.status = status;
-  }
-}
-
-const deliveryWindow = 24 * 60 * 60_000;
 const identifier = /^[a-z0-9][a-z0-9-]{0,63}$/u;
-const roundId = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/u;
-export const receiptLedger = /^[0-9a-f]{64}$/u;
-export const scopedRequestId = /^[0-9a-f]{8}-6d67-f[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/u;
+export const roundId = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/u;
 const assetFile = /^\d+-\d+\.[a-z0-9]{1,8}$/u;
-export const dispatchId = /^ctx_[a-z0-9]+$/u;
-
-export function recipientRecord(value: unknown): value is ReviewRecipient {
-  return isRecord(value) && typeof value['dispatch'] === 'string' && dispatchId.test(value['dispatch'])
-    && (value['sender'] === undefined || (typeof value['sender'] === 'string' && /^orca_session_id:[0-9a-f-]{36}$/u.test(value['sender'])))
-    && typeof value['origin'] === 'string' && value['origin'].startsWith('https://');
-}
-
-function deliveryRecord(value: unknown): value is Delivery {
-  if (!isRecord(value) || typeof value['attempts'] !== 'number' || !Number.isSafeInteger(value['attempts'])) return false;
-  const identity = value['identity'];
-  if (identity !== undefined && (!isRecord(identity) || typeof identity['requestId'] !== 'string'
-    || !scopedRequestId.test(identity['requestId']) || typeof identity['ledger'] !== 'string'
-    || !receiptLedger.test(identity['ledger']))) return false;
-  if (value['state'] === 'pending') {
-    return typeof value['next'] === 'number' && Number.isFinite(value['next'])
-      && (value['mayHaveSent'] === undefined || typeof value['mayHaveSent'] === 'boolean')
-      && (value['mailType'] === undefined || value['mailType'] === 'question' || value['mailType'] === 'escalation')
-      && (value['error'] === undefined || typeof value['error'] === 'string');
-  }
-  return (value['state'] === 'delivered' && typeof value['message'] === 'string')
-    || ((value['state'] === 'undeliverable' || value['state'] === 'unknown') && typeof value['error'] === 'string');
-}
 
 export function reviewKey(repo: unknown, change: unknown): ChangeKey {
   if (!validId(repo) || !validId(change)) throw new ReviewError('Use lowercase letters, digits and hyphens for repo and change.');
@@ -144,16 +111,26 @@ interface Submission<T> {
   options: (Omit<ReviewOption, 'assets'> & { assets: T[] })[];
 }
 
-export function parseSubmission<T>(value: unknown, asset: (input: unknown) => T): Submission<T> {
+export function submissionGeneration(value: unknown, where: string): Generation | undefined {
+  try {
+    return parseGeneration(value, where);
+  } catch (error) {
+    if (error instanceof GalleryError) throw new ReviewError(error.message);
+    throw error;
+  }
+}
+
+export function parseSubmission<T>(value: unknown, asset: (input: unknown, generation: Generation | undefined) => T): Submission<T> {
   if (!isRecord(value)) throw new ReviewError('Expected a JSON review submission.');
   const key = reviewKey(value['repo'], value['change']);
   const options = entries(value['options'], 'options', 16).map(option => {
     if (!isRecord(option) || !validId(option['id'])) throw new ReviewError('Each option needs a lowercase id.');
+    const generation = submissionGeneration(option['generation'], `option ${option['id']}`);
     return {
       id: option['id'],
       label: string(option['label'], 'option label', 160),
       text: string(option['text'], 'option text', 8000, 'optional'),
-      assets: entries(option['assets'], 'option assets', 16).map(asset),
+      assets: entries(option['assets'], 'option assets', 16).map(entry => asset(entry, generation)),
     };
   });
   if (new Set(options.map(option => option.id)).size !== options.length) throw new ReviewError('Option ids must be unique.');
@@ -177,7 +154,8 @@ function manifestFile(key: ChangeKey): string {
 
 function reviewAssetRecord(value: unknown): value is ReviewAsset {
   return isRecord(value) && typeof value['file'] === 'string' && assetFile.test(value['file'])
-    && typeof value['name'] === 'string' && (value['kind'] === 'image' || value['kind'] === 'video');
+    && typeof value['name'] === 'string' && (value['kind'] === 'image' || value['kind'] === 'video')
+    && (value['generation'] === undefined || isGeneration(value['generation']));
 }
 
 function reviewOptionRecord(value: unknown): value is ReviewOption {
@@ -188,11 +166,14 @@ function reviewOptionRecord(value: unknown): value is ReviewOption {
 function frameNoteRecord(value: unknown): value is FrameNote {
   return isRecord(value) && typeof value['id'] === 'string' && roundId.test(value['id'])
     && validId(value['option']) && typeof value['asset'] === 'string' && assetFile.test(value['asset'])
-    && typeof value['time'] === 'number' && Number.isFinite(value['time']) && typeof value['text'] === 'string';
+    && (value['time'] === undefined || (typeof value['time'] === 'number' && Number.isFinite(value['time'])))
+    && typeof value['text'] === 'string' && (value['shapes'] === undefined || isShapes(value['shapes']));
 }
 
 function decisionRecord(value: unknown): value is Decision {
   if (!isRecord(value) || typeof value['at'] !== 'string' || typeof value['feedback'] !== 'string') return false;
+  const notes = value['notes'];
+  if (notes !== undefined && !(Array.isArray(notes) && notes.every(id => typeof id === 'string' && roundId.test(id)))) return false;
   return value['kind'] === 'approved' ? validId(value['option'])
     : value['kind'] === 'changes' && (value['preferred'] === null || validId(value['preferred']));
 }
@@ -225,10 +206,16 @@ export function readReview(key: ChangeKey): Review | undefined {
   }
 }
 
+function decisionNotes(round: Round): FrameNote[] {
+  const included = round.decision?.notes;
+  return included === undefined ? [] : round.notes.filter(note => included.includes(note.id));
+}
+
 function roundResult(round: Round) {
   const choice = round.decision;
   const selected = choice?.kind === 'approved' ? choice.option : choice?.preferred;
   const { identity, ...delivery } = round.delivery ?? {};
+  const notes = decisionNotes(round);
   return {
     title: round.title,
     decision: choice,
@@ -236,6 +223,7 @@ function roundResult(round: Round) {
     delivery: round.delivery
       ? { ...delivery, ...(identity && { requestId: identity.requestId }) }
       : { state: round.recipient === undefined ? 'unregistered' : 'waiting' },
+    ...(notes.length > 0 && { notes }),
   };
 }
 
@@ -247,8 +235,13 @@ export function reviewResult(key: ChangeKey, id: string): ReturnType<typeof roun
 export function publicReview(key: ChangeKey): object | undefined {
   const review = readReview(key);
   if (review === undefined) return undefined;
-  return { ...review, rounds: review.rounds.map(({ recipient: _recipient, delivery: _delivery, ...round }) => round) };
+  return {
+    ...review,
+    rounds: review.rounds.map(({ recipient: _recipient, delivery: _delivery, ...round }) =>
+      ({ ...round, notice: publicDelivery({ id: round.id, recipient: _recipient, delivery: _delivery }) })),
+  };
 }
+
 function writeReview(key: ChangeKey, review: Review): void {
   const file = manifestFile(key);
   const pending = `${file}.tmp`;
@@ -256,17 +249,18 @@ function writeReview(key: ChangeKey, review: Review): void {
   renameSync(pending, file);
 }
 
-export function uploadedAsset(name: string, index: string): ReviewAsset {
+export function uploadedAsset(name: string, index: string, generation?: Generation): ReviewAsset {
   const file = `${index}${extname(name).toLowerCase()}`;
   const type = contentType(file);
   const kind = type.startsWith('image/') ? 'image' : type.startsWith('video/') ? 'video' : undefined;
   if (!assetFile.test(file) || kind === undefined) throw new ReviewError(`Unsupported review asset: ${name}`);
-  return { file, name, kind };
+  return { file, name, kind, ...(generation && { generation }) };
 }
 
 export interface IncomingAsset {
   name: string;
   size: number;
+  generation?: Generation | undefined;
 }
 
 interface Upload {
@@ -311,7 +305,7 @@ export async function storeReview({ draft, recipient, save, finish }: Upload): P
     for (const [index, { assets, ...option }] of options.entries()) {
       const captured: ReviewAsset[] = [];
       for (const [assetIndex, asset] of assets.entries()) {
-        const entry = uploadedAsset(asset.name, `${index}-${assetIndex}`);
+        const entry = uploadedAsset(asset.name, `${index}-${assetIndex}`, asset.generation);
         await save(join(stage, entry.file), asset.size);
         captured.push(entry);
       }
@@ -384,10 +378,9 @@ export function decideReview(key: ChangeKey, id: string, value: unknown): Decisi
   const round = review?.rounds.at(-1);
   if (!review || !round) throw new ReviewError('Review not found.', 404);
   if (round.id !== id || round.decision) throw new ReviewError('This round has already been reviewed or replaced.', 409);
-  round.decision = { ...parseChoice(value, round), at: new Date().toISOString() };
-  if (round.recipient !== undefined) round.delivery = {
-    state: 'pending', attempts: 0, next: round.recipient.sender === undefined ? Date.parse(round.decision.at) + deliveryWindow : Date.now(), mayHaveSent: false,
-  };
+  round.decision = { ...parseChoice(value, round), at: new Date().toISOString(), notes: round.notes.map(note => note.id) };
+  if (round.recipient !== undefined) round.delivery = round.recipient.sender === undefined
+    ? pendingDelivery(round.decision.at) : { state: 'pending', attempts: 0, next: Date.now(), mayHaveSent: false };
   writeReview(key, review);
   return round.decision;
 }
@@ -399,102 +392,56 @@ export function reviewAsset(key: ChangeKey, id: string, file: string): { path: s
   return asset && { path: join(changeDir(key), id, file), asset };
 }
 
+function noteShapes(value: unknown): Shape[] {
+  try {
+    return parseShapes(value);
+  } catch (error) {
+    if (error instanceof ShapeError) throw new ReviewError(error.message);
+    throw error;
+  }
+}
+
+async function noteTime(path: string, kind: ReviewAsset['kind'], time: unknown): Promise<number | undefined> {
+  if (kind === 'image') {
+    if (time !== undefined) throw new ReviewError('An image note has no frame time.');
+    return undefined;
+  }
+  if (typeof time !== 'number' || !Number.isFinite(time) || time < 0) throw new ReviewError('Invalid frame time.');
+  const timeline = await clipTimeline(path);
+  if (timeline === undefined || time < timeline.start || time >= timeline.end) {
+    throw new ReviewError('Frame time must fall within the clip’s video timeline.');
+  }
+  return time;
+}
+
 export async function addFrameNote(key: ChangeKey, id: string, value: unknown): Promise<FrameNote> {
   if (!isRecord(value)) throw new ReviewError('Expected a frame note.');
-  const time = value['time'];
-  if (typeof time !== 'number' || !Number.isFinite(time) || time < 0) throw new ReviewError('Invalid frame time.');
-  const text = string(value['text'], 'frame note', 8000);
+  const shapes = noteShapes(value['shapes']);
+  const text = string(value['text'], 'note', 8000, shapes.length ? 'optional' : 'required');
   const round = readReview(key)?.rounds.find(entry => entry.id === id);
   if (!round) throw new ReviewError('Round not found.', 404);
   const option = currentOption(round, value['option']);
   const asset = option.assets.find(entry => entry.file === value['asset']);
-  if (asset?.kind !== 'video') throw new ReviewError('Select a frame from this option’s clip.');
-  const timeline = await clipTimeline(join(changeDir(key), id, asset.file));
-  if (timeline === undefined || time < timeline.start || time >= timeline.end) {
-    throw new ReviewError('Frame time must fall within the clip’s video timeline.');
-  }
+  if (!asset) throw new ReviewError('Select media from this option.');
+  const time = await noteTime(join(changeDir(key), id, asset.file), asset.kind, value['time']);
+  if (asset.kind === 'image' && !shapes.length) throw new ReviewError('Mark the image before saving a note on it.');
 
   const review = readReview(key);
   const current = review?.rounds.find(entry => entry.id === id);
   if (!review || !current) throw new ReviewError('Round not found.', 404);
-  const note = { id: randomUUID(), option: option.id, asset: asset.file, time, text };
+  const note: FrameNote = { id: randomUUID(), option: option.id, asset: asset.file, text,
+    ...(time !== undefined && { time }), ...(shapes.length > 0 && { shapes }) };
   current.notes.push(note);
   writeReview(key, review);
   return note;
 }
 
-export interface ReviewNotice {
-  key: ChangeKey;
-  round: string;
-  attempts: number;
-  mayHaveSent: boolean;
-  expired: boolean;
-  dispatch: string;
-  identity?: NoticeIdentity | undefined;
-  legacy: boolean;
-  message: { subject: string; body: string };
-}
-
-export function claimNotice(now: number): ReviewNotice | undefined {
-  for (const review of storedReviews()) {
-    const key = { repo: review.repo, change: review.change };
-    for (const round of review.rounds) {
-      const { delivery } = round;
-      if (delivery?.state !== 'pending' || delivery.next > now) continue;
-      const notice = noticeFor(key, round, delivery, now);
-      if (!notice) continue;
-      const { mayHaveSent } = notice;
-      const attempts = mayHaveSent ? delivery.attempts + 1 : delivery.attempts;
-      const backoff = Math.min(60_000, 1000 * 2 ** Math.min(attempts, 6));
-      round.delivery = { ...delivery, attempts, next: now + backoff, mayHaveSent };
-      writeReview(key, review);
-      return { ...notice, attempts };
-    }
-  }
-  return undefined;
-}
-
-export type NoticeOutcome = { kind: 'delivered'; message: string }
-  | { kind: 'retry' | 'undeliverable' | 'unknown'; code: string };
-
-function updateNotice(notice: ReviewNotice, update: (delivery: Extract<Delivery, { state: 'pending' }>) => Delivery): void {
-  const review = readReview(notice.key);
-  const round = review?.rounds.find(entry => entry.id === notice.round);
-  if (!review || !round || round.delivery?.state !== 'pending' || round.delivery.attempts !== notice.attempts) return;
-  const updated = update(round.delivery);
-  if (updated === round.delivery) return;
-  round.delivery = updated;
-  writeReview(notice.key, review);
-}
-
-
-export function recordNotice(notice: ReviewNotice, outcome: NoticeOutcome): void {
-  updateNotice(notice, delivery => {
-    const { attempts, identity } = delivery;
-    if (outcome.kind === 'delivered') return { state: 'delivered', attempts, identity, message: outcome.message };
-    if (outcome.kind !== 'retry') return { state: outcome.kind, attempts, identity, error: outcome.code };
-    return delivery.error === outcome.code ? delivery : { ...delivery, error: outcome.code };
-  });
-}
-
-function noticeFor(key: ChangeKey, round: Round, delivery: Extract<Delivery, { state: 'pending' }>, now: number): ReviewNotice | undefined {
-  const { recipient, decision } = round;
-  if (!recipient || !decision) return undefined;
-  return {
-    key, round: round.id, attempts: delivery.attempts, identity: delivery.identity,
-    dispatch: recipient.dispatch, legacy: recipient.sender !== undefined,
-    message: workerMessage(key, round, decision),
-    mayHaveSent: delivery.mayHaveSent === true || delivery.attempts > 0,
-    expired: now - Date.parse(decision.at) >= deliveryWindow,
-  };
-}
-
-function workerRound(key: ChangeKey, id: string, dispatch: string): { review: Review; round: Round } {
-  const review = readReview(key);
-  const round = review?.rounds.find(entry => entry.id === id);
-  if (!review || !round || round.recipient?.dispatch !== dispatch) throw new ReviewError('The ticket does not cover this round.', 403);
-  if (round.recipient.sender !== undefined) throw new ReviewError('Historical notice is lookup-only. Use review-result.', 409);
-  return { review, round };
+function noteLine(round: Round, note: FrameNote, link: string): string {
+  const option = round.options.find(entry => entry.id === note.option);
+  const asset = option?.assets.find(entry => entry.file === note.asset);
+  const where = [option?.label, asset?.name, note.time === undefined ? undefined : `${note.time.toFixed(3)} s`].filter(Boolean).join(' · ');
+  const marks = (note.shapes ?? []).map(shape => `\n    - ${describeShape(shape)}`).join('');
+  return `\n  - ${where}${note.text === '' ? '' : `: ${note.text}`} (${link}#note-${note.id})${marks}`;
 }
 
 function workerMessage(key: ChangeKey, round: Round, decision: Decision): { subject: string; body: string } {
@@ -502,39 +449,44 @@ function workerMessage(key: ChangeKey, round: Round, decision: Decision): { subj
   const label = roundResult(round).label;
   const selected = label === undefined ? '' : `\n${approved ? 'Approved option' : 'Preferred starting option'}: ${label}`;
   const feedback = decision.feedback === '' ? '' : `\nFeedback: ${decision.feedback}`;
+  const link = `${round.recipient?.origin ?? ''}${reviewPath(key)}`;
+  const notes = decisionNotes(round);
+  const shown = notes.slice(0, 12).map(note => noteLine(round, note, link)).join('');
+  const more = notes.length > 12 ? `\n  - ${notes.length - 12} more on the review page` : '';
   return {
     subject: approved ? 'Gallery review approved' : 'Gallery changes requested',
-    body: `Review: ${round.recipient?.origin ?? ''}${reviewPath(key, round.id)}${selected}${feedback}`,
+    body: `Review: ${round.recipient?.origin ?? ''}${reviewPath(key, round.id)}${selected}${feedback}${notes.length ? `\nNotes:${shown}${more}` : ''}`,
   };
 }
 
-export function workerNoticeState(key: ChangeKey, id: string, dispatch: string): ReviewNotice | { state: 'waiting' | 'closed' } {
-  const { round } = workerRound(key, id, dispatch);
-  const { delivery, decision } = round;
-  if (decision === null) return { state: 'waiting' };
-  if (delivery?.state !== 'pending') return { state: 'closed' };
-  return noticeFor(key, round, delivery, Date.now()) ?? { state: 'closed' };
+function reviewContainer(container: string): ChangeKey {
+  const [repo, change] = container.split('/');
+  return reviewKey(repo, change);
 }
 
-export function candidateNoticeId(key: ChangeKey, id: string, dispatch: string): string {
-  const { round } = workerRound(key, id, dispatch);
-  if (!round.decision) throw new ReviewError('This round is waiting for a decision.', 409);
-  const deadline = Math.floor((Date.parse(round.decision.at) + deliveryWindow) / 1000).toString(16);
-  return `${deadline}-6d67-f${id.slice(15)}`;
-}
+export const reviewNotices: NoticeSource = {
+  name: 'review',
+  *containers() {
+    for (const review of storedReviews()) yield `${review.repo}/${review.change}`;
+  },
+  open: container => {
+    const key = reviewContainer(container);
+    const review = readReview(key);
+    if (!review) return undefined;
+    const round = (entry: NoticeEntry): Round | undefined => review.rounds.find(candidate => candidate === entry);
+    return {
+      entries: review.rounds,
+      save: () => { writeReview(key, review); },
+      raised: entry => round(entry)?.decision?.at,
+      message: entry => {
+        const found = round(entry);
+        if (!found?.decision) throw new ReviewError('This round is waiting for a decision.', 409);
+        return workerMessage(key, found, found.decision);
+      },
+    };
+  },
+};
 
-export function grantWorkerNotice(notice: ReviewNotice, identity: NoticeIdentity): object {
-  const { review, round } = workerRound(notice.key, notice.round, notice.dispatch);
-  const { decision, delivery } = round;
-  if (!decision || delivery?.state !== 'pending') return { state: 'closed' };
-  if (Date.now() - Date.parse(decision.at) >= deliveryWindow) return { state: 'pending' };
-  if (delivery.identity === undefined) {
-    // A previous-version attempt must only be looked up under its original ID.
-    if (delivery.mayHaveSent === true || delivery.attempts > 0) return { state: 'pending' };
-    round.delivery = { ...delivery, identity, mayHaveSent: true, attempts: delivery.attempts + 1, next: Date.now() };
-    writeReview(notice.key, review);
-  } else if (delivery.identity.requestId !== identity.requestId || delivery.identity.ledger !== identity.ledger) {
-    return { state: 'pending' };
-  }
-  return { state: 'send', ...identity, ...workerMessage(notice.key, round, decision) };
+export function reviewContainerOf(key: ChangeKey): string {
+  return `${key.repo}/${key.change}`;
 }

@@ -5,10 +5,13 @@ import type { IncomingMessage } from 'node:http';
 import { basename } from 'node:path';
 import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
+import { mergeGeneration } from './generation.ts';
+import type { Generation } from './generation.ts';
+import { parseJson as parseExactJson } from './json.ts';
 import { isRecord } from './manifest.ts';
 import { authorizePublisher } from './review-access.ts';
 import { requirePublishingDispatch } from './review-delivery.ts';
-import { parseSubmission, ReviewError, storeReview, uploadedAsset } from './reviews.ts';
+import { parseSubmission, ReviewError, storeReview, submissionGeneration, uploadedAsset } from './reviews.ts';
 import type { IncomingAsset } from './reviews.ts';
 
 const contentType = 'application/vnd.media-gallery.round';
@@ -16,9 +19,19 @@ const metadataLimit = 256 * 1024;
 const uploadLimit = 4 * 1024 ** 3;
 const uploadTimeout = 10 * 60_000;
 
-function localPath(value: unknown): string {
-  if (typeof value !== 'string' || value.length === 0 || value.length > 4096) throw new ReviewError('Invalid asset path.');
-  return value;
+interface LocalAsset {
+  path: string;
+  generation: Generation | undefined;
+}
+
+function localPath(value: unknown, generation: Generation | undefined): LocalAsset {
+  const path = isRecord(value) ? value['path'] : value;
+  if (typeof path !== 'string' || path.length === 0 || path.length > 4096) throw new ReviewError('Invalid asset path.');
+  if (isRecord(value) && Object.keys(value).some(key => key !== 'path' && key !== 'generation')) {
+    throw new ReviewError('An asset is a path or {"path", "generation"}.');
+  }
+  const own = isRecord(value) ? submissionGeneration(value['generation'], basename(path)) : undefined;
+  return { path, generation: mergeGeneration(generation, own) };
 }
 
 function assetDescription(value: unknown): IncomingAsset {
@@ -29,12 +42,13 @@ function assetDescription(value: unknown): IncomingAsset {
     || typeof size !== 'number' || !Number.isSafeInteger(size) || size < 1 || size > uploadLimit) {
     throw new ReviewError('An asset needs a filename and a valid byte count.');
   }
-  return { name, size };
+  const generation = submissionGeneration(value['generation'], name);
+  return { name, size, ...(generation && { generation }) };
 }
 
 function parseJson(bytes: Buffer): unknown {
   try {
-    return JSON.parse(bytes.toString('utf8'));
+    return parseExactJson(bytes.toString('utf8'));
   } catch {
     throw new ReviewError('Invalid JSON submission.');
   }
@@ -66,13 +80,13 @@ export async function uploadReview(ticket: { origin: string; token: string }, da
   const serialized = [];
   for (const { assets, ...option } of options) {
     const files: IncomingAsset[] = [];
-    for (const path of assets) {
+    for (const { path, generation } of assets) {
       const name = basename(path);
       uploadedAsset(name, '0-0');
       const file = await stat(path);
       if (!file.isFile() || file.size === 0) throw new ReviewError(`Invalid media file: ${path}`);
       paths.push(path);
-      files.push({ name, size: file.size });
+      files.push({ name, size: file.size, ...(generation && { generation }) });
     }
     serialized.push({ ...option, assets: files });
   }

@@ -2,6 +2,8 @@ import { existsSync, readdirSync, readFileSync, rmSync } from 'node:fs';
 import { basename, isAbsolute, join } from 'node:path';
 import { stdout } from 'node:process';
 import { GalleryError } from './config.ts';
+import { mergeGeneration, parseGeneration } from './generation.ts';
+import type { Generation } from './generation.ts';
 import { orderedKeys, parseJson, setFloat } from './json.ts';
 import { annotations, defaultSection, emptyManifest, expandUser, isRecord, isStatus, now, statuses } from './manifest.ts';
 import type { Annotations, Gallery, Item, Manifest, Status } from './manifest.ts';
@@ -10,6 +12,7 @@ import type { Media } from './media.ts';
 
 interface ItemOptions extends Annotations {
   section?: string;
+  generation?: Generation | undefined;
 }
 
 interface AddOptions extends ItemOptions {
@@ -73,6 +76,7 @@ export function add(gallery: Gallery, files: string[], options: AddOptions): voi
     for (const file of media) {
       const item = putItem(data, file, options, current.id);
       for (const key of annotations) item[key] = options[key] ?? item[key] ?? '';
+      if (options.generation) item.generation = options.generation;
       ensureSection(data, item.section, options.sectionNote);
       print(`${describe(item)} (${options.status})`);
     }
@@ -80,12 +84,12 @@ export function add(gallery: Gallery, files: string[], options: AddOptions): voi
 }
 
 const batchKeys = ['title', 'keep', 'sections', 'items'];
-const itemKeys = ['path', 'status', 'section', ...annotations];
+const itemKeys = ['path', 'status', 'section', 'generation', ...annotations];
 const fields = ['section', ...annotations] as const;
 
 interface BatchEntry {
   media: Media;
-  options: { status: Status; section: string } & Required<Annotations>;
+  options: { status: Status; section: string; generation: Generation | undefined } & Required<Annotations>;
 }
 
 function unknownKeys(record: Record<string, unknown>, allowed: readonly string[]): string {
@@ -99,7 +103,7 @@ function batchEntry(entry: unknown, index: number): BatchEntry {
   if (unknown) throw new GalleryError(`${item}: unknown keys: ${unknown}`);
   const status = 'status' in entry ? entry['status'] : 'new';
   if (!isStatus(status)) throw new GalleryError(`${item}: status must be one of ${statuses.join(', ')}`);
-  const options = { status, section: '', caption: '', note: '', ask: '' };
+  const options = { status, section: '', caption: '', note: '', ask: '', generation: parseGeneration(entry['generation'], item) };
   for (const key of fields) {
     const value = key in entry ? entry[key] : '';
     if (typeof value !== 'string') throw new GalleryError(`${item}: ${key} must be a string`);
@@ -177,6 +181,7 @@ export function batch(gallery: Gallery, file: string | undefined): void {
     for (const { media, options } of entries) {
       const item = putItem(data, media, options, id);
       for (const key of annotations) item[key] = options[key];
+      item.generation = options.generation;
       ensureSection(data, item.section);
       print(`${options.status.padEnd(6)} ${describe(item)}`);
     }
@@ -206,6 +211,7 @@ export function edit(gallery: Gallery, id: string, options: ItemOptions): void {
       const value = options[key];
       if (value !== undefined) item[key] = value;
     }
+    if (options.generation) item.generation = mergeGeneration(item.generation, options.generation);
     ensureSection(data, item.section ?? defaultSection);
     print(describe(item));
   });
@@ -229,4 +235,29 @@ export function list(gallery: Gallery): void {
   for (const item of data.items) {
     print(`${item.status.padEnd(6)} b${String(item.batch).padEnd(3)} ${describe(item)}`);
   }
+}
+
+export interface GenerationFlags {
+  generation?: string | undefined;
+  model?: string | undefined;
+  prompt?: string | undefined;
+  seed?: string | undefined;
+}
+
+export function generationOption(flags: GenerationFlags): Generation | undefined {
+  let base: unknown;
+  const spec = flags.generation;
+  if (spec !== undefined) {
+    const text = spec.trimStart().startsWith('{') ? spec : readFileSync(spec === '-' ? 0 : expandUser(spec), 'utf8');
+    try {
+      base = parseJson(text);
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      throw new GalleryError(`--generation is not valid JSON: ${message}`, { cause: error });
+    }
+  }
+  const named = { model: flags.model, prompt: flags.prompt, seed: flags.seed };
+  const overrides = Object.fromEntries(Object.entries(named).filter(([, value]) => value !== undefined));
+  return mergeGeneration(parseGeneration(base, '--generation'),
+    parseGeneration(Object.keys(overrides).length ? overrides : undefined, 'generation flags'));
 }

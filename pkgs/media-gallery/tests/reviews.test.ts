@@ -520,3 +520,116 @@ void test('a publisher cannot attest a receipt, reset a grant or substitute a di
   assert.equal((await lines(runtime.attempts)).length, 0);
   assert.equal((await deliveryStatus(secure.get, round))['state'], 'pending');
 });
+
+void test('review generation details and marked image notes reach the decision notice', async t => {
+  const f = await fixture(t);
+  const secure = await secureFixture(f);
+  const runtime = await fakeRuntime(f);
+  await launchHub(t, f);
+  const key = await access(f);
+  const publisher = await subscriber(f, 'dragon', 'marks');
+  const submission = { ...spec(f, 'dragon'), options: [
+    { id: 'a', label: 'Candidate A', generation: { model: 'flux-dev', seed: 18_446_744_073_709_551_617n },
+      assets: [{ path: f.png, generation: { prompt: 'a red fox', parameters: { steps: 30 } } }] },
+    { id: 'b', label: 'Candidate B', assets: [f.mp4] }] };
+  const json = JSON.stringify(submission, (_, value: unknown) => typeof value === 'bigint' ? `@@${value.toString()}@@` : value)
+    .replaceAll(/"@@(\d+)@@"/gu, '$1');
+  const submitted = await cli(publisher, ['review-submit'], { stdin: json });
+  assert.equal(submitted.code, 0, submitted.stderr);
+  const receipt = /^Receipt: (.+)$/mu.exec(submitted.stdout)?.[1] ?? assert.fail('No receipt');
+  const round = receipt.split('/').at(-1) ?? assert.fail('No round');
+  const api = `/api/reviews/dragon/${scope}`;
+  const page = object((await secure.get(api)).body);
+  const asset = entries(entries(entries(page['rounds'])[0]?.['options'])[0]?.['assets'])[0];
+  assert.deepEqual(asset?.['generation'], { model: 'flux-dev', prompt: 'a red fox', seed: '18446744073709551617', parameters: { steps: 30 } });
+
+  const notes = `${api}/${round}/notes`;
+  const shapes = [{ type: 'circle', x: .25, y: .4, rx: .1, ry: .1 }, { type: 'arrow', x1: .1, y1: .1, x2: .3, y2: .3 }];
+  const imageNote = { option: 'a', asset: '0-0.png', shapes, text: 'Fix the ear' };
+  assert.equal((await secure.get(notes, { payload: imageNote })).status, 403);
+  assert.equal((await secure.get(notes, { payload: { ...imageNote, time: 1 }, token: key })).status, 400);
+  assert.equal((await secure.get(notes, { payload: { ...imageNote, shapes: [{ type: 'circle', x: 2, y: 0, rx: .1, ry: .1 }] }, token: key })).status, 400);
+  assert.equal((await secure.get(notes, { payload: imageNote, token: key })).status, 201);
+  assert.equal((await secure.get(notes, { payload: { option: 'b', asset: '1-0.mp4', time: .5, shapes: [shapes[0]] }, token: key })).status, 201);
+  assert.equal((await secure.get(`${api}/${round}/decision`, { payload: { kind: 'approved', option: 'a' }, token: key })).status, 201);
+  const decided = entries(object((await secure.get(api)).body)['rounds'])[0];
+  assert.equal(entries(decided?.['notes']).length, 2);
+  assert.equal(object(JSON.stringify(decided?.['notice']))['state'], 'waiting');
+
+  const watcher = await cli(workerContext(publisher), ['review-notify', receipt]);
+  assert.equal(watcher.code, 0, watcher.stderr);
+  const body = String((await lines(runtime.delivery))[0]?.['body']);
+  assert.match(body, /Approved option: Candidate A/u);
+  assert.match(body, /Notes:\n.*Candidate A.*Fix the ear.*circle around \(25% across, 40% down\)/su);
+  assert.match(body, /arrow from/u);
+  const result = object((await cli(publisher, ['review-result', receipt])).stdout);
+  assert.equal(entries(result['notes']).length, 2);
+});
+
+void test('gallery feedback goes only to the dispatch that linked it, with a reviewer key over HTTPS', async t => {
+  const f = await fixture(t);
+  const secure = await secureFixture(f);
+  const runtime = await fakeRuntime(f);
+  const hub = await launchHub(t, f);
+  const key = await access(f);
+  assert.equal((await cli(f, ['add', f.png, '--model', 'flux-dev', '--seed', '42'])).code, 0);
+  const served = await cli(f, ['serve']);
+  assert.equal(served.code, 0, served.stderr);
+  const gallery = new URL(served.stdout.trim()).pathname;
+  const slug = gallery.split('/').filter(Boolean).at(-1) ?? assert.fail('No slug');
+  const view = async () => object((await get(hub.base, `${gallery}api/gallery`)).body);
+  assert.equal('feedback' in await view(), false);
+  const item = entries((await view())['items'])[0] ?? assert.fail('No item');
+  const rev = `${String(item['v'])}-${String(item['size'])}`;
+  const send = `/api/gallery-feedback/${slug}`;
+  const draft = { message: 'Tighten the crop', items: [{ id: item['id'], rev, comment: 'Ear is clipped',
+    shapes: [{ type: 'circle', x: .5, y: .2, rx: .1, ry: .1 }, { type: 'note', x: .5, y: .3, text: 'here' }] }] };
+  assert.equal((await secure.get(send, { payload: draft, token: key })).status, 409);
+
+  const owner = await subscriber(f, 'dragon', 'owner');
+  const linked = await cli(owner, ['link']);
+  assert.equal(linked.code, 0, linked.stderr);
+  assert.match(linked.stdout, new RegExp(`^linked ${slug} to dragon/${scope}\nfeedback: ${secure.origin}/gallery-feedback/${slug}/\n$`, 'u'));
+  const intruder = await subscriber(f, 'nix', 'intruder');
+  const hijack = await cli(intruder, ['link']);
+  assert.equal(hijack.code, 1);
+  assert.match(hijack.stderr, /Another active dispatch has linked this gallery/u);
+  assert.deepEqual((await view())['feedback'], { scope: `dragon/${scope}`, origin: secure.origin, slug });
+
+  assert.equal((await secure.get(send, { payload: draft })).status, 403);
+  assert.equal((await secure.get(send, { payload: draft, token: String(object(await readFile(join(f.root, 'ticket-owner')))['token']) })).status, 403);
+  assert.ok((await get(hub.base, send, { 'Content-Type': 'application/json' }, 'POST')).status >= 400);
+  const stale = { ...draft, items: [{ ...draft.items[0], rev: '1-1' }] };
+  assert.equal((await secure.get(send, { payload: stale, token: key })).status, 409);
+  assert.equal((await secure.get(send, { payload: { ...draft, items: [{ ...draft.items[0], id: 999 }] }, token: key })).status, 400);
+  assert.equal((await secure.get(send, { payload: { items: [] }, token: key })).status, 400);
+  const sent = await secure.get(send, { payload: draft, token: key });
+  assert.equal(sent.status, 201, sent.body.toString());
+  const id = String(object(sent.body)['id']);
+  const pending = `${send}/pending`;
+  const intruderToken = String(object(await readFile(join(f.root, 'ticket-intruder')))['token']);
+  assert.deepEqual(object((await secure.get(pending, { payload: {}, token: intruderToken })).body), { state: 'closed' });
+  assert.equal((await secure.get(`${send}/${id}/notice`, { payload: { action: 'claim' }, token: intruderToken })).status, 403);
+
+  const watcher = spawnCli(workerContext(owner), ['feedback-notify']);
+  t.after(async () => stopWatcher(watcher));
+  await waitFor(async () => (await lines(runtime.delivery)).length === 1);
+  const delivered = (await lines(runtime.delivery))[0] ?? assert.fail('No delivery');
+  assert.equal(delivered['to'], 'dispatch:ctx_owner');
+  assert.match(String(delivered['body']), /Tighten the crop/u);
+  assert.match(String(delivered['body']), /Ear is clipped/u);
+  assert.match(String(delivered['body']), /circle around \(50% across, 20% down\)/u);
+  assert.match(String(delivered['body']), new RegExp(`media-gallery feedback-result ${slug}/${id}`, 'u'));
+  await waitFor(async () => {
+    const entry = entries(object((await secure.get(send)).body)['entries'])[0];
+    return object(JSON.stringify(entry?.['notice']))['state'] === 'delivered';
+  });
+  const result = await cli(owner, ['feedback-result', `${slug}/${id}`]);
+  assert.equal(result.code, 0, result.stderr);
+  assert.equal(entries(object(result.stdout)['items'])[0]?.['comment'], 'Ear is clipped');
+
+  await writeFile(join(f.root, 'ctx_owner-settled'), '');
+  assert.equal((await secure.get(send, { payload: draft, token: key })).status, 409);
+  if (watcher.exitCode === null) await once(watcher, 'exit');
+  assert.equal((await lines(runtime.delivery)).length, 1);
+});

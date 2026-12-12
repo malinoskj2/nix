@@ -1,3 +1,4 @@
+import { Annotator, describe } from './annotate.js';
 import { announcement, append, mediaUrl, node } from './shared-review-dom.js';
 
 const wrap = (className, ...children) => append(node('div', '', { className }), ...children);
@@ -17,7 +18,85 @@ function entries(review) {
   })))).reverse();
 }
 
-function stills(pair) {
+function markup(controls, current) {
+  const tools = ['circle', 'arrow', 'note'].map(tool => button({ circle: '◯ Circle', arrow: '↗ Arrow', note: '✎ Note' }[tool], { value: tool, ariaPressed: 'false' }));
+  const undo = button('Undo');
+  const clear = button('Clear');
+  const pin = node('input', '', { maxLength: 500, placeholder: 'Note at the pin', autocomplete: 'off' });
+  pin.setAttribute('aria-label', 'Pin note');
+  const add = button('Add pin note');
+  const pinForm = append(node('div', '', { className: 'pin-form', hidden: true }), pin, add);
+  const text = node('textarea', '', { maxLength: 8000, rows: 2, placeholder: 'What should change? (optional when the marks say it)' });
+  const submit = button('Save marked note', { type: 'submit', className: 'primary' });
+  const message = announcement();
+  const listing = node('ol', '', { className: 'marks-list' });
+  const form = append(node('form', '', { className: 'fields markup-form' }),
+    append(node('div', '', { className: 'toolbar', role: 'toolbar', ariaLabel: 'Mark-up tools' }), ...tools, undo, clear),
+    pinForm, listing, append(node('label', 'Note for the agent'), text), wrap('actions', submit), message);
+  let pending;
+
+  function refresh() {
+    const annotator = current();
+    const shapes = annotator?.shapes ?? [];
+    listing.replaceChildren(...shapes.map(shape => node('li', describe(shape))));
+    undo.disabled = !annotator?.canUndo;
+    clear.disabled = submit.disabled = !shapes.length;
+  }
+  function select(tool) {
+    current()?.setTool(tool);
+    for (const control of tools) control.setAttribute('aria-pressed', String(control.value === tool));
+  }
+  for (const control of tools) control.addEventListener('click', () => select(control.value));
+  undo.addEventListener('click', () => current()?.undo());
+  clear.addEventListener('click', () => current()?.clear());
+  function placePin() {
+    if (pending && pin.value.trim()) current()?.add({ type: 'note', ...pending, text: pin.value.trim() });
+    pending = undefined;
+    pinForm.hidden = true;
+  }
+  add.addEventListener('click', placePin);
+  pin.addEventListener('keydown', event => {
+    if (event.key === 'Enter') {
+      event.preventDefault();
+      placePin();
+    } else if (event.key === 'Escape') {
+      pending = undefined;
+      pinForm.hidden = true;
+    }
+  });
+  form.addEventListener('submit', async event => {
+    event.preventDefault();
+    if (event.submitter !== submit) return;
+    const annotator = current();
+    if (!annotator?.shapes.length) return;
+    submit.disabled = true;
+    message.textContent = '';
+    try {
+      await controls.save(annotator.shapes, text.value);
+      text.value = '';
+    } catch (error) {
+      message.textContent = error.message;
+      submit.disabled = false;
+    }
+  });
+  return {
+    element: form,
+    attach: annotator => {
+      select(tools.find(control => control.getAttribute('aria-pressed') === 'true')?.value ?? 'circle');
+      refresh();
+      return annotator;
+    },
+    changed: refresh,
+    askNote: at => {
+      pending = at;
+      pin.value = '';
+      pinForm.hidden = false;
+      pin.focus();
+    },
+  };
+}
+
+function stills(pair, controls, shown) {
   const stage = wrap('still-stage');
   const zoom = node('select');
   for (const value of [.5, 1, 1.5, 2, 3, 4]) {
@@ -39,6 +118,11 @@ function stills(pair) {
     output.textContent = `${Math.round(scale * 100)}% of original size`;
   }
 
+  let annotator;
+  const editing = controls.editable && !shown ? markup({
+    save: (shapes, text) => controls.save(pair[selected].round.id, { option: pair[selected].option.id, asset: pair[selected].asset.file, shapes, text }),
+  }, () => annotator) : undefined;
+
   function show(index) {
     const image = images[index];
     if (!image) return;
@@ -46,7 +130,14 @@ function stills(pair) {
     const left = stage.scrollLeft + stage.clientWidth / 2 - current.offsetWidth / 2;
     const top = stage.scrollTop + stage.clientHeight / 2 - current.offsetHeight / 2;
     selected = index;
+    annotator?.destroy();
     stage.replaceChildren(image);
+    annotator = new Annotator(image, {
+      shapes: shown ?? [],
+      onChange: () => editing?.changed(),
+      onNote: at => editing?.askNote(at),
+    });
+    editing?.attach(annotator);
     stage.scrollLeft = left - stage.clientWidth / 2 + image.offsetWidth / 2;
     stage.scrollTop = top - stage.clientHeight / 2 + image.offsetHeight / 2;
     buttons.forEach((control, choice) => control.setAttribute('aria-pressed', String(choice === index)));
@@ -58,9 +149,15 @@ function stills(pair) {
   buttons.forEach((control, index) => control.addEventListener('click', () => show(index)));
   zoom.addEventListener('change', layout);
   show(0);
+  const element = wrap('', wrap('toolbar', ...buttons, append(node('label', 'Zoom '), zoom), output), stage);
+  if (editing) element.append(editing.element);
+  else if (shown) element.append(node('p', 'Showing the marks saved with this note.', { className: 'muted' }));
   return {
-    element: wrap('', wrap('toolbar', ...buttons, append(node('label', 'Zoom '), zoom), output), stage),
-    close: () => observer.disconnect(),
+    element,
+    close: () => {
+      observer.disconnect();
+      annotator?.destroy();
+    },
   };
 }
 
@@ -220,11 +317,11 @@ export function compare(review, controls) {
   const b = picker('B', assets, 'No second asset');
   b.select.value = assets.find(entry => entry !== assets[0] && entry.asset.kind === assets[0].asset.kind)?.key ?? '';
   const panel = node('div');
-  const element = append(node('details', '', { className: 'compare' }), node('summary', 'Compare media or annotate a clip'),
+  const element = append(node('details', '', { className: 'compare' }), node('summary', 'Compare, mark up an image or annotate a clip'),
     wrap('compare-select', a.element, b.element), panel);
   let active;
 
-  function render(time) {
+  function render(time, shapes) {
     active?.close();
     active = undefined;
     panel.replaceChildren();
@@ -242,7 +339,7 @@ export function compare(review, controls) {
       panel.append(clock.element);
       if (controls.editable) panel.append(frameNote(pair, clock, controls.save));
     } else {
-      active = stills(pair);
+      active = stills(pair, controls, shapes);
       panel.append(active.element);
     }
   }
@@ -258,7 +355,7 @@ export function compare(review, controls) {
       a.select.value = note.key;
       b.select.value = '';
       element.open = true;
-      render(note.time);
+      render(note.time, note.shapes);
       return true;
     },
     close: () => active?.close(),

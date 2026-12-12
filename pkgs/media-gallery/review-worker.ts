@@ -2,7 +2,8 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { config } from './config.ts';
 import { isRecord } from './manifest.ts';
 import { callOrca, decoded, lookupNotice } from './review-delivery.ts';
-import { dispatchId, receiptLedger, ReviewError, scopedRequestId } from './reviews.ts';
+import { dispatchId, receiptLedger, scopedRequestId } from './notices.ts';
+import { ReviewError } from './review-error.ts';
 import { enableWorkerProxy } from './review-upload.ts';
 
 interface WorkerClaim {
@@ -29,7 +30,7 @@ async function authenticatedDispatch(cli: string): Promise<string> {
   return id;
 }
 
-async function requestNotice(notice: WorkerNotice, value: object): Promise<Record<string, unknown>> {
+async function requestNotice(notice: Omit<WorkerNotice, 'cli'>, value: object): Promise<Record<string, unknown>> {
   const response = await fetch(notice.endpoint, {
     method: 'POST', redirect: 'error', signal: AbortSignal.timeout(20_000),
     headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${notice.token}` },
@@ -88,4 +89,26 @@ async function notifyOnce(notice: WorkerNotice): Promise<boolean> {
   await send(notice, claimed(reply));
   const reconciled = await requestNotice(notice, { action: 'reconcile' });
   return reconciled['state'] === 'closed';
+}
+
+export async function feedbackNotifier(settings: { origin: string; token: string; slug: string }): Promise<void> {
+  const cli = config.workerOrca;
+  if (cli === undefined) throw new ReviewError('Run feedback-notify inside the Orca dispatch that linked the gallery.');
+  const dispatch = await authenticatedDispatch(cli);
+  enableWorkerProxy();
+  const base = `${settings.origin}/api/gallery-feedback/${settings.slug}`;
+  const deadline = Date.now() + 7 * 24 * 60 * 60_000;
+  while (Date.now() < deadline) {
+    try {
+      const listed = await requestNotice({ endpoint: `${base}/pending`, token: settings.token, dispatch }, {});
+      if (listed['state'] === 'closed') return;
+      const pending = Array.isArray(listed['pending']) ? listed['pending'].filter(id => typeof id === 'string') : [];
+      for (const id of pending) {
+        await notifyOnce({ endpoint: `${base}/${encodeURIComponent(id)}/notice`, token: settings.token, cli, dispatch });
+      }
+    } catch (error) {
+      if (!(error instanceof ReviewError) || error.status !== 503) throw error;
+    }
+    await delay(3000);
+  }
 }
