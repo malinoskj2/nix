@@ -34,10 +34,10 @@ index 0000000..e332a09
 +
 +#endif
 diff --git a/meson.build b/meson.build
-index fb10be5..40872f3 100644
+index b15f310..5921e5b 100644
 --- a/meson.build
 +++ b/meson.build
-@@ -1319,7 +1319,8 @@ if features['vulkan'] and features['android']
+@@ -1364,7 +1364,8 @@ if features['vulkan'] and features['android']
  endif
  
  if features['vulkan'] and features['wayland']
@@ -47,22 +47,21 @@ index fb10be5..40872f3 100644
  endif
  
  if features['vulkan'] and features['win32-desktop']
-@@ -1796,7 +1797,8 @@ if get_option('libmpv')
-                  description: 'mpv media player client library')
+@@ -1852,7 +1853,7 @@ if get_option('libmpv')
  
      headers = ['include/mpv/client.h', 'include/mpv/render.h',
--               'include/mpv/render_gl.h', 'include/mpv/stream_cb.h']
-+               'include/mpv/render_gl.h', 'include/mpv/render_vk.h',
-+               'include/mpv/stream_cb.h']
+                'include/mpv/render_d3d11.h', 'include/mpv/render_gl.h',
+-               'include/mpv/stream_cb.h']
++               'include/mpv/render_vk.h', 'include/mpv/stream_cb.h']
      install_headers(headers, subdir: 'mpv')
  
      # Allow projects to build with libmpv by cloning into ./subprojects/mpv
 diff --git a/video/out/gpu/libmpv_gpu.c b/video/out/gpu/libmpv_gpu.c
-index 1b13c79..62c07f0 100644
+index 2d8f442..2748459 100644
 --- a/video/out/gpu/libmpv_gpu.c
 +++ b/video/out/gpu/libmpv_gpu.c
-@@ -8,6 +8,9 @@
- static const struct libmpv_gpu_context_fns *context_backends[] = {
+@@ -11,6 +11,9 @@ static const struct libmpv_gpu_context_fns *context_backends[] = {
+ #endif
  #if HAVE_GL
      &libmpv_gpu_context_gl,
 +#endif
@@ -72,19 +71,19 @@ index 1b13c79..62c07f0 100644
      NULL
  };
 diff --git a/video/out/gpu/libmpv_gpu.h b/video/out/gpu/libmpv_gpu.h
-index 497dcc3..2b25502 100644
+index fad1a00..0731de5 100644
 --- a/video/out/gpu/libmpv_gpu.h
 +++ b/video/out/gpu/libmpv_gpu.h
-@@ -38,3 +38,4 @@ struct libmpv_gpu_context_fns {
- };
+@@ -39,3 +39,4 @@ struct libmpv_gpu_context_fns {
  
  extern const struct libmpv_gpu_context_fns libmpv_gpu_context_gl;
+ extern const struct libmpv_gpu_context_fns libmpv_gpu_context_d3d11;
 +extern const struct libmpv_gpu_context_fns libmpv_gpu_context_vk;
 diff --git a/video/out/gpu/video.c b/video/out/gpu/video.c
-index c0a1be8..7938013 100644
+index 6122e51..48e0a0a 100644
 --- a/video/out/gpu/video.c
 +++ b/video/out/gpu/video.c
-@@ -3540,6 +3540,13 @@ done:
+@@ -3677,6 +3677,13 @@ done:
          p->ra->fns->clear(p->ra, fbo->tex, color, &target_rc);
      }
  
@@ -99,10 +98,10 @@ index c0a1be8..7938013 100644
      pass_report_performance(p);
  }
 diff --git a/video/out/vulkan/context.c b/video/out/vulkan/context.c
-index 7c196eb..a5d6a33 100644
+index 892396f..ac56488 100644
 --- a/video/out/vulkan/context.c
 +++ b/video/out/vulkan/context.c
-@@ -143,7 +143,7 @@ static const struct ra_swapchain_fns vulkan_swapchain;
+@@ -155,7 +155,7 @@ static const struct ra_swapchain_fns vulkan_swapchain;
  struct mpvk_ctx *ra_vk_ctx_get(struct ra_ctx *ctx)
  {
      if (!ctx->swapchain || ctx->swapchain->fns != &vulkan_swapchain)

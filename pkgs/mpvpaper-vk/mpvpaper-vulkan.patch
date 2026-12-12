@@ -1,5 +1,5 @@
 diff --git a/meson.build b/meson.build
-index 7c6ed15..97c3603 100644
+index e6f1257..d66c79b 100644
 --- a/meson.build
 +++ b/meson.build
 @@ -1,11 +1,11 @@
@@ -17,7 +17,7 @@ index 7c6ed15..97c3603 100644
  mpv=dependency('mpv')
  threads=dependency('threads')
  
-@@ -25,9 +25,9 @@ protocols_headers=[
+@@ -27,9 +27,9 @@ protocols_headers=[
  lib_protocols=static_library('protocols',protocols_src+protocols_headers,dependencies: wl_client)
  protocols_dep=declare_dependency(link_with: lib_protocols,sources: protocols_headers)
  
@@ -30,10 +30,10 @@ index 7c6ed15..97c3603 100644
  shm_dep = cc.find_library('rt', required : false)
  executable(meson.project_name() + '-holder', ['src/holder.c'],
 diff --git a/src/holder.c b/src/holder.c
-index 6151b45..76e5061 100644
+index 51f8f5e..ce4cb74 100644
 --- a/src/holder.c
 +++ b/src/holder.c
-@@ -56,7 +56,7 @@ static void revive_mpvpaper() {
+@@ -66,7 +66,7 @@ static void revive_mpvpaper() {
          }
      }
  
@@ -43,12 +43,12 @@ index 6151b45..76e5061 100644
  
  static void check_stoplist() {
 diff --git a/src/main.c b/src/main.c
-index d97fb95..56ec9ea 100644
+index 762f239..5e9a16f 100644
 --- a/src/main.c
 +++ b/src/main.c
-@@ -13,13 +13,12 @@
- 
+@@ -15,13 +15,12 @@
  #include "wlr-layer-shell-unstable-v1-client-protocol.h"
+ #include "wlr-foreign-toplevel-management-unstable-v1-client-protocol.h"
  #include <wayland-client.h>
 -#include <wayland-egl.h>
  
@@ -63,7 +63,7 @@ index d97fb95..56ec9ea 100644
  
  #include <cflogprinter.h>
  
-@@ -43,8 +42,8 @@ struct display_output {
+@@ -46,8 +45,8 @@ struct display_output {
      struct wl_state *state;
      struct wl_surface *surface;
      struct zwlr_layer_surface_v1 *layer_surface;
@@ -74,8 +74,8 @@ index d97fb95..56ec9ea 100644
  
      uint32_t width, height;
      uint32_t scale;
-@@ -55,9 +54,8 @@ struct display_output {
-     bool redraw_needed;
+@@ -66,9 +65,8 @@ struct toplevel_handle_state {
+     struct wl_list link;
  };
  
 -static EGLConfig egl_config;
@@ -86,7 +86,7 @@ index d97fb95..56ec9ea 100644
  
  static mpv_handle *mpv;
  static mpv_render_context *mpv_glcontext;
-@@ -105,13 +103,22 @@ static void exit_cleanup() {
+@@ -123,16 +121,23 @@ static void exit_cleanup() {
              pthread_cancel(threads[i]);
      }
  
@@ -106,13 +106,16 @@ index d97fb95..56ec9ea 100644
          mpv_render_context_free(mpv_glcontext);
      if (mpv)
          mpv_terminate_destroy(mpv);
--
+ 
 -    if (egl_context)
 -        eglDestroyContext(egl_display, egl_context);
+-    if (egl_display)
+-        eglTerminate(egl_display);
+-
+     if (wakeup_fd >= 0)
+         close(wakeup_fd);
  }
- 
- static void exit_mpvpaper(int reason) {
-@@ -136,24 +143,20 @@ static void handle_signal(int signum) {
+@@ -159,24 +164,20 @@ static void handle_signal(int signum) {
  const static struct wl_callback_listener wl_surface_frame_listener;
  
  static void render(struct display_output *output) {
@@ -145,19 +148,23 @@ index d97fb95..56ec9ea 100644
      // Render frame
      int mpv_err = mpv_render_context_render(mpv_glcontext, render_params);
      if (mpv_err < 0)
-@@ -165,8 +168,9 @@ static void render(struct display_output *output) {
+@@ -188,11 +189,10 @@ static void render(struct display_output *output) {
      output->redraw_needed = false;
  
      // Display frame
 -    if (!eglSwapBuffers(egl_display, output->egl_surface))
 -        cflp_error("Failed to swap egl buffers %s", eglGetErrorString(eglGetError()));
-+    if (!pl_swapchain_submit_frame(output->swapchain))
+-    else {
+-        // Inform libmpv that the buffer has been presented so it can release any
+-        // associated GL fence objects and resources
++    if (!pl_swapchain_submit_frame(output->swapchain)) {
 +        cflp_error("Failed to submit a swapchain frame for %s", output->name);
-+    pl_swapchain_swap_buffers(output->swapchain);
- }
- 
- static void frame_handle_done(void *data, struct wl_callback *callback, uint32_t frame_time) {
-@@ -228,7 +232,7 @@ static void stop_mpvpaper() {
++    } else {
++        pl_swapchain_swap_buffers(output->swapchain);
+         if (mpv_glcontext)
+             mpv_render_context_report_swap(mpv_glcontext);
+     }
+@@ -259,7 +259,7 @@ static void stop_mpvpaper() {
      exit_cleanup();
  
      // Start holder script
@@ -166,7 +173,7 @@ index d97fb95..56ec9ea 100644
  
      cflp_error("Failed to stop mpvpaper");
      exit(EXIT_FAILURE);
-@@ -419,6 +423,8 @@ static void set_init_mpv_options(const struct wl_state *state) {
+@@ -482,6 +482,8 @@ static void set_init_mpv_options(const struct wl_state *state) {
      mpv_set_option_string(mpv, "terminal", "yes");
      mpv_set_option_string(mpv, "config", "yes");
      mpv_set_option_string(mpv, "background-color", "#00000000");
@@ -175,21 +182,30 @@ index d97fb95..56ec9ea 100644
  
      // Convenience options passed for slideshow mode
      if (SLIDESHOW_TIME != 0) {
-@@ -447,11 +453,6 @@ static void set_init_mpv_options(const struct wl_state *state) {
-     }
+@@ -511,20 +513,6 @@ static void set_init_mpv_options(const struct wl_state *state) {
  }
  
+ // Sync fence tracking wrapper to resolve libmpv memory/descriptor leaks by returning NULL
+-static GLsync APIENTRY wrap_glFenceSync(GLenum condition, GLbitfield flags) {
+-    (void)condition;
+-    (void)flags;
+-    return NULL;
+-}
+-
 -static void *get_proc_address_mpv(void *ctx, const char *name) {
 -    (void)ctx;
+-    if (strcmp(name, "glFenceSync") == 0) {
+-        return (void *)wrap_glFenceSync; // Redirect to wrapper returning NULL
+-    }
 -    return eglGetProcAddress(name);
 -}
 -
  static void render_update_callback(void *callback_ctx) {
      (void)callback_ctx;
-     uint8_t tmp = 0;
-@@ -489,18 +490,18 @@ static void init_mpv(const struct wl_state *state) {
-         mpv_set_option_string(mpv, "vo", "libmpv");
+     uint64_t inc = 1;
+@@ -564,18 +552,18 @@ static void init_mpv(const struct wl_state *state) {
      }
+     mpv_free(vo_option);
  
 -    // Have mpv render onto egl context
 +    // Have mpv create the Vulkan device and render onto its textures
@@ -211,7 +227,7 @@ index d97fb95..56ec9ea 100644
          exit_mpvpaper(EXIT_FAILURE);
      }
  
-@@ -553,82 +554,17 @@ static void init_mpv(const struct wl_state *state) {
+@@ -630,70 +618,6 @@ static void init_mpv(const struct wl_state *state) {
      mpv_render_context_set_update_callback(mpv_glcontext, render_update_callback, NULL);
  }
  
@@ -279,27 +295,26 @@ index d97fb95..56ec9ea 100644
 -    }
 -}
 -
- static void destroy_display_output(struct display_output *output) {
-     if (!output)
-         return;
+ static struct toplevel_handle_state *match_toplevel_handle(struct wl_state *wl_state,
+         struct zwlr_foreign_toplevel_handle_v1 *toplevel_handle) {
+ 
+@@ -842,10 +766,9 @@ static void destroy_display_output(struct display_output *output) {
+     if (!output) return;
+ 
      wl_list_remove(&output->link);
+-    if (output->egl_surface)
+-        eglDestroySurface(egl_display, output->egl_surface);
+-    if (output->egl_window)
+-        wl_egl_window_destroy(output->egl_window);
 +    pl_swapchain_destroy(&output->swapchain);
 +    if (output->vk_surface)
 +        vkDestroySurfaceKHR(vk_device->instance, output->vk_surface, NULL);
      if (output->layer_surface != NULL)
          zwlr_layer_surface_v1_destroy(output->layer_surface);
      if (output->surface != NULL)
-         wl_surface_destroy(output->surface);
--    if (output->egl_surface)
--        eglDestroySurface(egl_display, output->egl_surface);
--    if (output->egl_window)
--        wl_egl_window_destroy(output->egl_window);
-     wl_output_destroy(output->wl_output);
- 
-     free(output->name);
-@@ -645,31 +581,36 @@ static void layer_surface_configure(void *data, struct zwlr_layer_surface_v1 *su
-     zwlr_layer_surface_v1_ack_configure(surface, serial);
-     wl_surface_set_buffer_scale(output->surface, output->scale);
+@@ -871,31 +794,36 @@ static void layer_surface_configure(void *data, struct zwlr_layer_surface_v1 *su
+     // Ignore bad surfaces
+     if (width == 0 || height == 0) return;
  
 -    if (!output->egl_window) {
 -        output->egl_window = wl_egl_window_create(output->surface, output->width * output->scale,
@@ -352,7 +367,7 @@ index d97fb95..56ec9ea 100644
      }
  }
  
-@@ -1096,12 +1037,11 @@ int main(int argc, char **argv) {
+@@ -1407,12 +1335,11 @@ int main(int argc, char **argv) {
      if (VERBOSE)
          cflp_success("Connected to Wayland compositor");
  
@@ -368,7 +383,7 @@ index d97fb95..56ec9ea 100644
          init_mpv(&state);
          init_threads();
          if (VERBOSE)
-@@ -1178,7 +1118,7 @@ int main(int argc, char **argv) {
+@@ -1489,7 +1416,7 @@ int main(int argc, char **argv) {
                  // Redraw immediately if not waiting for frame callback
                  if (output->frame_callback == NULL) {
                      // Avoid crash when output is destroyed
