@@ -35,6 +35,17 @@ for the RTX 5090 alone. The `cuda` dev shell's `CUDA_COMPUTE_CAP` comes from
 the same place. Point any new CUDA package we build at it rather than setting
 architectures in the package.
 
+`llama-cpp-cuda`, which serves Qwen 4's llama.cpp fallback, is
+`nixpkgs-unstable`'s llama.cpp built with CUDA, so any update that moves
+`nixpkgs-unstable` can move it. `checks.<system>.qwen-prompt` only builds it:
+a release that renames or drops the MTP draft, `--mmproj` or Q4_0 KV cache
+arguments in [`pkgs/qwen-prompt/models.ts`](../pkgs/qwen-prompt/models.ts)
+fails only once Qwen 4 loads. After such an update, load it on llama.cpp with
+a one-line prompt, `qwen-prompt --llama --prompt-file <file>`, and check that
+it answers; a failed load leaves llama-server's error in the session log under
+`~/.local/state/qwen-prompt/`. The launcher starts its server without a GPU
+reservation, by the owner's exception, so don't wrap it in `gpu-run`.
+
 ## Inputs that move as a unit
 
 ### The release
