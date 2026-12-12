@@ -158,6 +158,9 @@ let
       must run under the shared GPU scheduler, for example
       `gpu-run --vram 4GiB --name jolteon -- jolteon eval scene.jolt --backend gpu --out out.png`.
       Without a lease, `--backend auto` falls back to the CPU and `gpu` or `vulkan` refuses to start.
+      On Vulkan, `realtime` and `fast` work, but `engine="pt"` fails with "invalid Vulkan pass layout"
+      at this revision, so path trace on the CPU. A 640x360 render took about 220 MiB of VRAM; 4 GiB
+      leaves room for large scenes and high resolutions.
     '';
     rootcause = skill "rootcause" "${rootcause.src}/plugin/skills/rootcause/SKILL.md" "";
     goal-planner = runCommand "goal-planner-skill" { } ''
