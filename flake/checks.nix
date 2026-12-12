@@ -144,7 +144,7 @@
                 cargo new --quiet --vcs none $TMPDIR/fixture
                 cd $TMPDIR/fixture
                 cargo generate-lockfile --offline
-                cargo deny --offline check --config ${../users/jesse/claude/skills/rust-build-jesse/deny.toml} bans
+                cargo deny --offline --config ${../users/jesse/claude/skills/rust-build-jesse/deny.toml} check bans
                 touch "$out"
               '';
           rust-lints-library = self'.packages.rust-lints.lintLibrary;
