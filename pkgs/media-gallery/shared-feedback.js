@@ -68,8 +68,12 @@ function itemBlock(info, item) {
   const box = append(node('div', '', { className: `draft-item${stale || !current ? ' stale' : ''}` }), node('strong', itemLabel(info, item.id)));
   if (!current) box.append(node('p', 'This item is no longer in the gallery.'));
   else if (stale) box.append(node('p', 'This item was re-rendered after you marked it. Go back to the gallery and check your marks.'));
-  if (item.comment) box.append(node('p', item.comment, { className: 'copy' }));
-  if (item.shapes.length) box.append(append(node('ol', '', { className: 'marks-list' }), ...item.shapes.map(shape => node('li', describe(shape)))));
+  if (item.comment || item.shapes.length) {
+    const imported = append(node('div', '', { className: 'imported' }), node('span', 'From the link', { className: 'badge imported-tag' }));
+    if (item.comment) imported.append(node('p', item.comment, { className: 'copy' }));
+    if (item.shapes.length) imported.append(append(node('ol', '', { className: 'marks-list' }), ...item.shapes.map(shape => node('li', describe(shape)))));
+    box.append(imported);
+  }
   return box;
 }
 
@@ -87,6 +91,9 @@ function draftForm(info, draft) {
   box.append(node('h2', 'Ready to send'));
   if (info.link && draft.link && draft.link !== info.link.id) {
     box.append(node('p', `The agent receiving this gallery’s feedback changed after you opened it. It now goes to the agent working on ${info.link.scope}.`, { className: 'notice-change' }));
+  }
+  if (draft.items.some(item => item.comment || item.shapes.length)) {
+    box.append(node('p', 'Comments and marks tagged “From the link” came in the address that opened this page, not from this page. Check they’re what you wrote before sending.', { className: 'imported-note' }));
   }
   for (const item of draft.items) box.append(itemBlock(info, item));
   const message = node('textarea', '', { maxLength: 8000, value: draft.message ?? '' });
@@ -124,7 +131,7 @@ function draftForm(info, draft) {
     sessionStorage.removeItem(draftSlot);
     void load();
   });
-  const fields = append(node('div', '', { className: 'fields' }), append(node('label', 'Message for the agent'), message));
+  const fields = append(node('div', '', { className: 'fields' }), append(node('label', 'Your message for the agent, written here'), message));
   const actions = append(node('div', '', { className: 'actions' }), send,
     copyControl(() => feedbackText(info, draft.items, message.value)), discard);
   box.append(fields, actions);

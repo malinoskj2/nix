@@ -80,6 +80,29 @@ down) and in `review-result`.
 The access link stores the reviewer key in that browser until **Forget this
 device** removes it, so later review and feedback pages need no new link.
 
+### Who can read reviews and feedback, and reviewer access
+
+- Anyone who can reach the HTTPS service can read every review round, decision
+  and frame note, and every gallery's sent feedback (its message, comments and
+  marks) on `/gallery-feedback/<slug>/`, without a key. The plain-HTTP gallery
+  page only learns which agent would receive feedback, whether it is listening
+  and which drafts were sent. Unsent marks and comments stay in the reviewer's
+  browser.
+- The hub keeps sent feedback and decisions in
+  `~/.local/state/media-gallery-reviews/` (`gallery-feedback/` and `reviews/`).
+  They don't expire.
+- There is one reviewer key per host, and it doesn't expire. Whoever holds the
+  access link, or uses a browser that opened it, can approve, request changes,
+  save frame notes and send gallery feedback until the key is revoked.
+- **Forget this device** removes the key from that browser only. To revoke it
+  everywhere, delete `~/.local/state/media-gallery-reviews/reviewer-key-https`
+  on the host. The hub checks the file on every request, so old links and
+  remembered keys stop working at once, without a restart. The next
+  `media-gallery review-access` prints a link with a new key; open it on each
+  device you still review from.
+- The ordinary review URL and the gallery link carry no key, so sharing them
+  grants nothing beyond what anyone reaching the service can already read.
+
 ### Configure project reviews on the host
 
 1. Install the LAN hostname's certificate chain and private key as
@@ -151,7 +174,10 @@ offers sending only while a watcher has checked in within the last 30 seconds.
 The viewer and the drafts bar name the agent that will receive the feedback
 and show **Send to agent…**, disabled while that agent isn't listening. The
 human marks items up, opens the HTTPS send page, checks the draft and its
-recipient and sends it with their reviewer key. If the recipient changed after
+recipient and sends it with their reviewer key. The draft travels in the
+address of the send page, so the page tags each comment and mark that came with
+it **From the link**, apart from the message the human writes there, since
+someone else could send them a link with words that aren't theirs. If the recipient changed after
 the page opened, sending is refused and the page shows the new one. You get one
 Orca notice per sending, listing each item, its numbered marks and comment;
 `media-gallery feedback-result SLUG/ID` prints the full record.
