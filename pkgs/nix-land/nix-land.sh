@@ -12,9 +12,10 @@ must pass git-repo-guard; git runs without the repository's hooks or fsmonitor.
 The checks replace `nix flake check`, which evaluated every host and check at once: one
 pure evaluation of the pinned merge lists the flake's outputs and checks their structure, then every package, shell, app
 and formatter of this system and every host without a check here is evaluated, and every
-check of this system built (hosts last), each in its own Nix command with --max-jobs 1, and only while
-MemAvailable is at least 16 GiB (it waits up to NIX_LAND_MEMORY_WAIT seconds, 1800 by
-default, then fails at stage memory). The first failure stops the landing. When the only
+check of this system built (hosts last), each in its own Nix command with --max-jobs 1 and
+--cores 4, and only while MemAvailable and the headroom under agent.slice's memory limit are
+each at least 16 GiB (it waits up to NIX_LAND_MEMORY_WAIT seconds, 1800 by default, then fails
+at stage memory). The first failure stops the landing. When the only
 failures are VM tests that timed out or orca-ade tests that timed out under load, that check
 runs once more, once per landing.
 
@@ -126,23 +127,49 @@ fail() {
 say() { echo "nix-land: $*" >&2; }
 
 # Every evaluation and build runs alone, one target per command and one build job at a time,
-# and only while the machine has 16 GiB available: home ran out of memory once with several
-# hosts and every check in flight together.
+# and only while the machine and agent.slice each have 16 GiB available: home ran out of memory
+# once with several hosts and every check in flight together. Builds run in nix-daemon's cgroup,
+# not this process's, so the limits nix-land can set on a build are its job and core counts.
+# With one job on 4 cores a derivation runs at most 4 compilers, about 8 GiB at the heaviest
+# C++ or Rust units, inside the 16 GiB floor; the core count is pinned here so a change to the
+# daemon's default can't widen it.
 min_available_kib=$((16 * 1024 * 1024))
+build_cores=4
 meminfo=${NIX_LAND_MEMINFO:-/proc/meminfo}
+agent_cgroup=${NIX_LAND_AGENT_CGROUP:-/sys/fs/cgroup/agent.slice}
 memory_wait=${NIX_LAND_MEMORY_WAIT:-1800}
 memory_poll=30
 [[ $memory_wait =~ ^[0-9]+$ ]] || fail usage 'NIX_LAND_MEMORY_WAIT must be a number of seconds'
+# agent.slice holds the sandboxes and nix-daemon, so its cap is what a build meets first once
+# the cap is below the machine's RAM: memory.max - memory.current, plus the inactive page
+# cache it can reclaim. Prints nothing when the slice is absent or uncapped.
+agent_headroom_kib() {
+  local max current inactive
+  [[ -d $agent_cgroup ]] || return 0
+  max=$(<"$agent_cgroup/memory.max") || return 1
+  [[ $max == max ]] && return 0
+  current=$(<"$agent_cgroup/memory.current") || return 1
+  inactive=$(awk '$1 == "inactive_file" && $2 ~ /^[0-9]+$/ { print $2; found = 1; exit } END { exit !found }' "$agent_cgroup/memory.stat" 2>/dev/null) || return 1
+  [[ $max =~ ^[0-9]+$ && $current =~ ^[0-9]+$ ]] || return 1
+  echo $(((max - current + inactive) / 1024))
+}
 memory_gate() {
-  local what=$1 waited=0 available
+  local what=$1 waited=0 available headroom short
   while :; do
     available=$(awk '$1 == "MemAvailable:" && $2 ~ /^[0-9]+$/ { print $2; found = 1; exit } END { exit !found }' "$meminfo" 2>/dev/null) ||
       fail memory "cannot read MemAvailable from $meminfo before $what"
-    ((available >= min_available_kib)) && return 0
-    if ((waited >= memory_wait)); then
-      fail memory "only $((available / 1048576)) GiB available before $what after waiting ${waited}s; nix-land needs 16 GiB"
+    headroom=$(agent_headroom_kib 2>/dev/null) ||
+      fail memory "cannot read agent.slice's memory from $agent_cgroup before $what"
+    short=''
+    ((available >= min_available_kib)) || short="only $((available / 1048576)) GiB available"
+    if [[ -n $headroom ]] && ((headroom < min_available_kib)); then
+      short="${short:+$short and }only $((headroom / 1048576)) GiB left under agent.slice's limit"
     fi
-    say "waiting for 16 GiB available before $what ($((available / 1048576)) GiB now)"
+    [[ -z $short ]] && return 0
+    if ((waited >= memory_wait)); then
+      fail memory "$short before $what after waiting ${waited}s; nix-land needs 16 GiB"
+    fi
+    say "waiting for 16 GiB before $what ($short now)"
     sleep "$memory_poll"
     waited=$((waited + memory_poll))
   done
@@ -151,7 +178,7 @@ memory_gate() {
 nix_one() {
   local command=$1
   shift
-  nix "$command" --max-jobs 1 "$@"
+  nix "$command" --max-jobs 1 --cores "$build_cores" "$@"
 }
 
 # The first error a step wrote, from its own log rather than the landing's whole log.

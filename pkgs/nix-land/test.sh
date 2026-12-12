@@ -36,7 +36,7 @@ if [[ $command == eval || ($command == build && " $* " != *" -f $NIX_LAND_LINT "
 fi
 case $command in
   config)
-    [[ $* == '--max-jobs 1 show system' ]] || exit 1
+    [[ $* == '--max-jobs 1 --cores 4 show system' ]] || exit 1
     printf x86_64-linux
     ;;
   eval)
@@ -90,8 +90,18 @@ STUB
 printf '#!/bin/sh\nexec bash %s/nix-stub.bash "$@"\n' "$root" >stubs/nix
 export NIX_LAND_TEST_ROOT=$root NIX_LAND_LINT=$root/lint.nix NIX_LAND_STRUCTURE=$root/structure.nix LINT_STATUS=0
 echo '{ flake, system }: "structure-marker" # last line' >structure.nix
-export NIX_LAND_MEMINFO=$root/meminfo NIX_LAND_MEMORY_WAIT=0
-plenty_of_memory() { printf 'MemTotal:       67108864 kB\nMemAvailable:   %s kB\n' "${1:-33554432}" >meminfo; }
+export NIX_LAND_MEMINFO=$root/meminfo NIX_LAND_AGENT_CGROUP=$root/agent.slice NIX_LAND_MEMORY_WAIT=0
+# agent.slice: a 74 GiB limit, CURRENT bytes charged (40 GiB) and INACTIVE bytes of them reclaimable.
+agent_slice() {
+  mkdir -p agent.slice
+  echo "${1:-79456894976}" >agent.slice/memory.max
+  echo "${2:-42949672960}" >agent.slice/memory.current
+  printf 'anon 8751828992\nfile 38239846400\ninactive_file %s\n' "${3:-0}" >agent.slice/memory.stat
+}
+plenty_of_memory() {
+  printf 'MemTotal:       67108864 kB\nMemAvailable:   %s kB\n' "${1:-33554432}" >meminfo
+  agent_slice
+}
 plenty_of_memory
 default_structure() {
   cat >structure.json <<'JSON'
@@ -108,7 +118,7 @@ chmod +x stubs/*
 export PATH=$root/stubs:$PATH
 
 setup() {
-  rm -rf origin.git nix switched nix-calls check-runs checks eval-fail host-system structure-error
+  rm -rf origin.git nix switched nix-calls check-runs checks eval-fail host-system structure-error agent.slice
   mkdir checks eval-fail host-system
   default_structure
   plenty_of_memory
@@ -372,8 +382,8 @@ out=$(land --dry-run work --expect "$(work_sha)")
 merged=${out#CHECKED }
 flake="git\+file://[^ #]*\?rev=$merged"
 wt_root=$root/tmp/CLONE
-if grep -v -- '--max-jobs 1' nix-calls; then
-  echo 'a Nix command ran without --max-jobs 1' >&2
+if grep -v -- '--max-jobs 1 --cores 4' nix-calls; then
+  echo 'a Nix command ran without --max-jobs 1 --cores 4' >&2
   exit 1
 fi
 if grep -E '^flake |nixosConfigurations\.[a-z-]+.*nixosConfigurations\.|host-[a-z]+.*host-' nix-calls; then
@@ -382,23 +392,23 @@ if grep -E '^flake |nixosConfigurations\.[a-z-]+.*nixosConfigurations\.|host-[a-
 fi
 sed -E "s|$flake|FLAKE|g; s|--expr .*|--expr LISTING|; s|--apply .*||; s| +$||" nix-calls >calls
 diff -u - calls <<'EOF'
-config --max-jobs 1 show system
-eval --max-jobs 1 --json --pure-eval --no-update-lock-file --expr LISTING
-eval --max-jobs 1 --raw --pure-eval --no-update-lock-file FLAKE#packages.x86_64-linux.a.drvPath
-eval --max-jobs 1 --raw --pure-eval --no-update-lock-file FLAKE#packages.x86_64-linux.b.drvPath
-eval --max-jobs 1 --raw --pure-eval --no-update-lock-file FLAKE#devShells.x86_64-linux.default.drvPath
-eval --max-jobs 1 --raw --pure-eval --no-update-lock-file FLAKE#apps.x86_64-linux.run
-eval --max-jobs 1 --raw --pure-eval --no-update-lock-file FLAKE#formatter.x86_64-linux.drvPath
-eval --max-jobs 1 --raw --pure-eval --no-update-lock-file FLAKE#nixosConfigurations.pi
-build --max-jobs 1 --no-link --print-build-logs --pure-eval --no-update-lock-file FLAKE#checks.x86_64-linux.host-switch
-build --max-jobs 1 --no-link --print-build-logs --pure-eval --no-update-lock-file FLAKE#checks.x86_64-linux.host-switch-vm
-build --max-jobs 1 --no-link --print-build-logs --pure-eval --no-update-lock-file FLAKE#checks.x86_64-linux.nix-land
-build --max-jobs 1 --no-link --print-build-logs --pure-eval --no-update-lock-file FLAKE#checks.x86_64-linux.unit
-build --max-jobs 1 --no-link --print-build-logs --pure-eval --no-update-lock-file FLAKE#checks.x86_64-linux.host-home
+config --max-jobs 1 --cores 4 show system
+eval --max-jobs 1 --cores 4 --json --pure-eval --no-update-lock-file --expr LISTING
+eval --max-jobs 1 --cores 4 --raw --pure-eval --no-update-lock-file FLAKE#packages.x86_64-linux.a.drvPath
+eval --max-jobs 1 --cores 4 --raw --pure-eval --no-update-lock-file FLAKE#packages.x86_64-linux.b.drvPath
+eval --max-jobs 1 --cores 4 --raw --pure-eval --no-update-lock-file FLAKE#devShells.x86_64-linux.default.drvPath
+eval --max-jobs 1 --cores 4 --raw --pure-eval --no-update-lock-file FLAKE#apps.x86_64-linux.run
+eval --max-jobs 1 --cores 4 --raw --pure-eval --no-update-lock-file FLAKE#formatter.x86_64-linux.drvPath
+eval --max-jobs 1 --cores 4 --raw --pure-eval --no-update-lock-file FLAKE#nixosConfigurations.pi
+build --max-jobs 1 --cores 4 --no-link --print-build-logs --pure-eval --no-update-lock-file FLAKE#checks.x86_64-linux.host-switch
+build --max-jobs 1 --cores 4 --no-link --print-build-logs --pure-eval --no-update-lock-file FLAKE#checks.x86_64-linux.host-switch-vm
+build --max-jobs 1 --cores 4 --no-link --print-build-logs --pure-eval --no-update-lock-file FLAKE#checks.x86_64-linux.nix-land
+build --max-jobs 1 --cores 4 --no-link --print-build-logs --pure-eval --no-update-lock-file FLAKE#checks.x86_64-linux.unit
+build --max-jobs 1 --cores 4 --no-link --print-build-logs --pure-eval --no-update-lock-file FLAKE#checks.x86_64-linux.host-home
 EOF
 # The listing is the packaged expression's text applied to the pinned flake, not a file Nix reads,
 # with a newline before the arguments, so a comment on the expression's last line can't swallow them.
-grep -qxF "eval --max-jobs 1 --json --pure-eval --no-update-lock-file --expr ({ flake, system }: \"structure-marker\" # last line\\n) { flake = \"git+file://$wt_root?rev=$merged\"; system = \"x86_64-linux\"; }" \
+grep -qxF "eval --max-jobs 1 --cores 4 --json --pure-eval --no-update-lock-file --expr ({ flake, system }: \"structure-marker\" # last line\\n) { flake = \"git+file://$wt_root?rev=$merged\"; system = \"x86_64-linux\"; }" \
   <(sed -E "s|git\\+file://$root/tmp/nix-land\\.[A-Za-z0-9]+\\?|git+file://$wt_root?|" nix-calls)
 
 # Host checks are host-NAME for the listed hosts and run last, in the hosts' order; a check that
@@ -491,6 +501,41 @@ setup
 echo 'MemTotal: 1 kB' >meminfo
 expect_failure memory
 grep -q 'cannot read MemAvailable' stderr
+
+# agent.slice with 14 GiB under its limit and 1 GiB of it reclaimable is short, though the
+# machine has 32 GiB available; with 2 GiB reclaimable it has the 16 GiB.
+setup
+agent_slice 79456894976 64424509440 1073741824
+expect_failure memory
+grep -q 'only 15 GiB left under agent.slice.s limit before reading the local system' stderr
+[[ ! -e nix-calls ]]
+
+setup
+agent_slice 79456894976 64424509440 2147483648
+out=$(land --dry-run work --expect "$(work_sha)")
+[[ $out == CHECKED* ]]
+
+# Both short: the failure names both.
+setup
+plenty_of_memory 8388608
+agent_slice 79456894976 79456894976
+expect_failure memory
+grep -q 'only 8 GiB available and only 0 GiB left under agent.slice.s limit before reading the local system' stderr
+
+# An uncapped or absent agent.slice leaves MemAvailable alone to decide.
+setup
+agent_slice max 79456894976
+out=$(land --dry-run work --expect "$(work_sha)")
+[[ $out == CHECKED* ]]
+setup
+rm -r agent.slice
+out=$(land --dry-run work --expect "$(work_sha)")
+[[ $out == CHECKED* ]]
+
+setup
+printf 'anon 1\n' >agent.slice/memory.stat
+expect_failure memory
+grep -q "cannot read agent.slice's memory" stderr
 
 setup
 out=$(NIX_LAND_MEMORY_WAIT=soon land work --expect "$(work_sha)") && exit 1
