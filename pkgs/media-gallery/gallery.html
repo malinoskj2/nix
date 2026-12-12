@@ -192,17 +192,20 @@ body.fit .thumb img, body.fit .thumb video { object-fit: contain; }
 }
 .colophon p { margin: 0; }
 
+.toasts {
+  position: fixed; left: 50%; bottom: calc(env(safe-area-inset-bottom) + 18px); z-index: 80; transform: translateX(-50%);
+  display: flex; flex-direction: column; align-items: center; gap: 0.5rem; width: calc(100vw - 32px);
+  pointer-events: none;
+}
 .toast {
-  position: fixed; left: 50%; bottom: calc(env(safe-area-inset-bottom) + 18px); z-index: 80;
-  display: flex; align-items: center; gap: 0.9rem; width: max-content; max-width: calc(100vw - 32px);
+  display: flex; align-items: center; gap: 0.9rem; width: max-content; max-width: 100%;
   padding: 0.55rem 0.55rem 0.55rem 1rem; border-radius: 8px; background: var(--ink); color: var(--paper-bright);
   box-shadow: 0 18px 40px -16px rgb(20 14 4 / 0.6); font: 400 0.8rem/1.4 var(--mono);
-  transform: translate(-50%, 24px); opacity: 0; visibility: hidden; pointer-events: none;
-  transition: transform .25s ease, opacity .25s ease, visibility 0s .25s;
+  transform: translateY(24px); opacity: 0; pointer-events: none; transition: transform .25s ease, opacity .25s ease;
 }
-.toast.show { transform: translate(-50%, 0); opacity: 1; visibility: visible; pointer-events: auto; transition: transform .25s ease, opacity .25s ease; }
+.toast.show { transform: none; opacity: 1; pointer-events: auto; }
+.toast:not(:has(.key)) { padding-right: 1rem; }
 .toast .key { height: 2rem; color: var(--ink); box-shadow: 0 2px 0 var(--paper-deep); border-color: var(--paper-deep); }
-.toast .key:empty { display: none; }
 
 .viewer { position: fixed; inset: 0; z-index: 50; display: none; background: var(--darkroom); color: var(--paper-bright); overscroll-behavior: contain; }
 .viewer.open { display: block; }
@@ -224,7 +227,7 @@ body.fit .thumb img, body.fit .thumb video { object-fit: contain; }
 }
 .vtitle { flex: 1; min-width: 0; text-align: center; font: 500 0.72rem/1.5 var(--mono); letter-spacing: 0.06em; text-transform: uppercase; }
 .vtitle b { display: block; font-weight: 500; color: var(--paper-bright); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; text-transform: none; letter-spacing: 0; font-size: 0.8rem; }
-.vtitle span { color: var(--ink-faint); }
+.vtitle > span { display: block; color: var(--ink-faint); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .vtitle span .index { color: var(--accent); }
 .ibtn {
   flex: none; width: 2.75rem; height: 2.75rem; border-radius: 50%; display: grid; place-items: center;
@@ -299,7 +302,7 @@ svg.marks.preview .ink { stroke-dasharray: calc(var(--u, 1) * 7) calc(var(--u, 1
 .drafts[hidden] { display: none; }
 .drafts .key { height: 2.2rem; }
 .drafts span { color: var(--ink); font: 500 0.76rem/1.5 var(--mono); }
-.viewer.open:not(.bare) ~ .toast { bottom: calc(var(--vbottom, 0px) + 10px); }
+.viewer.open:not(.bare) ~ .toasts { bottom: calc(var(--vbottom, 0px) + 10px); }
 @media (orientation: landscape) and (max-height: 32rem) {
   :root { --sheet-w: min(24rem, 44vw); }
   .sheet {
@@ -311,7 +314,7 @@ svg.marks.preview .ink { stroke-dasharray: calc(var(--u, 1) * 7) calc(var(--u, 1
   .stage .slot { padding: var(--vtop, 0) calc(var(--sheet-w) + 0.5rem) 0.5rem max(0.5rem, env(safe-area-inset-left)); }
   .nav.next { right: calc(var(--sheet-w) + 0.8rem); }
   .vgen dl, .vnote { max-height: none; }
-  .viewer.open:not(.bare) ~ .toast { left: calc((100vw - var(--sheet-w)) / 2); bottom: calc(env(safe-area-inset-bottom) + 12px); max-width: calc(100vw - var(--sheet-w) - 24px); }
+  .viewer.open:not(.bare) ~ .toasts { left: calc((100vw - var(--sheet-w)) / 2); bottom: calc(env(safe-area-inset-bottom) + 12px); width: calc(100vw - var(--sheet-w) - 24px); }
 }
 @media (prefers-reduced-motion: reduce) { *, *::before, *::after { transition: none !important; animation: none !important; } }
 </style>
@@ -397,7 +400,7 @@ svg.marks.preview .ink { stroke-dasharray: calc(var(--u, 1) * 7) calc(var(--u, 1
   </div>
 </div>
 
-<div class="toast" id="toast" role="status"><span id="toast-text"></span><button class="key" id="toast-btn" type="button"></button></div>
+<div class="toasts" id="toasts" role="status"></div>
 
 <script type="module">
 import { Annotator, composite, copyText, describe, markStyles } from "./annotate.js";
@@ -692,15 +695,25 @@ $("fit").addEventListener("click", () => {
   store.set("mg:fit", on);
 });
 
-let toastTimer = null;
+function dismiss(el) {
+  clearTimeout(el.timer);
+  el.classList.remove("show", "current");
+  setTimeout(() => el.remove(), 260);
+}
+
+// A newer message replaces a plain one, but a toast with an action such as Undo stays until it times out or is used.
+function dismissToasts() {
+  for (const el of $("toasts").querySelectorAll(".toast.current:not([data-action])")) dismiss(el);
+}
+
 function toast(text, action, onAction) {
-  $("toast-text").textContent = text;
-  const btn = $("toast-btn");
-  btn.textContent = action || "";
-  btn.onclick = () => { $("toast").classList.remove("show"); onAction && onAction(); };
-  $("toast").classList.add("show");
-  clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => $("toast").classList.remove("show"), action ? 6000 : 2600);
+  dismissToasts();
+  const el = h("div", { class: "toast", "data-action": action ? "1" : null }, h("span", { text }),
+    action ? h("button", { class: "key", type: "button", text: action, onclick: () => { dismiss(el); onAction && onAction(); } }) : null);
+  $("toasts").append(el);
+  requestAnimationFrame(() => requestAnimationFrame(() => el.classList.add("show")));
+  el.classList.add("current");
+  el.timer = setTimeout(() => dismiss(el), action ? 6000 : 2600);
 }
 
 function markSeen(it) {
@@ -1253,7 +1266,7 @@ function showStale(on) {
 }
 
 function setMarking(on) {
-  if (on) { showStale(false); $("toast").classList.remove("show"); }
+  if (on) { showStale(false); dismissToasts(); }
   viewer.marking = on;
   $("viewer").classList.toggle("annotating", on);
   $("markup").setAttribute("aria-pressed", String(on));

@@ -123,7 +123,7 @@ button:disabled { opacity: .5; cursor: default; }
 .destination { padding: .8rem 1rem; border-left: 2px solid var(--accent); background: var(--panel); margin-bottom: 1.2rem; }
 .destination.unlinked { border-left-color: var(--pending); }
 .notice-change { color: var(--pending); }
-svg.marks { position: absolute; overflow: visible; pointer-events: none; transform-origin: center center; touch-action: none; }
+svg.marks { position: absolute; overflow: hidden; pointer-events: none; transform-origin: center center; touch-action: none; }
 svg.marks.drawing { pointer-events: auto; cursor: crosshair; }
 svg.marks .halo { fill: none; stroke: rgba(20,18,14,.8); vector-effect: none; stroke-linecap: round; stroke-linejoin: round; }
 svg.marks .ink { fill: none; stroke: #ff6a1a; stroke-linecap: round; stroke-linejoin: round; }

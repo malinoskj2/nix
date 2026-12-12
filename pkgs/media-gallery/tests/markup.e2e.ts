@@ -260,15 +260,15 @@ void test('viewer details, mark-up on desktop and mobile, drafts bound to the re
   await copyRows(page);
   await page.locator('#vgen-list dd:has(code) button').first().click();
   assert.equal(await page.evaluate('navigator.clipboard.readText()'), seed);
-  await page.locator('#toast.show').waitFor();
+  await page.locator('.toast.current.show').waitFor();
   await page.evaluate('new Promise(done => setTimeout(done, 300))');
-  assert.equal(await overlaps(page, '#toast', '#sheet'), false);
+  assert.equal(await overlaps(page, '.toast.current', '#sheet'), false);
   assert.equal(await page.locator('#vsend').isVisible(), false);
   await shot(page, 'details-desktop.png');
 
   await page.locator('#markup').click();
   await page.locator('#atools').waitFor();
-  assert.equal(await page.locator('#toast.show').count(), 0);
+  assert.equal(await page.locator('.toast.current').count(), 0);
   await aligned(page);
   await page.locator('[data-tool="circle"]').click();
   await drag(page, [0.3, 0.3], [0.5, 0.55]);
@@ -387,8 +387,8 @@ void test('viewer details, mark-up on desktop and mobile, drafts bound to the re
   const opened = context.waitForEvent('page');
   await page.locator('#drafts-send').click();
   const send = await opened;
-  assert.equal(await page.locator('#toast-text').textContent(), 'Check the recipient and send it on the review page');
-  assert.equal(await page.locator('#toast-btn').textContent(), '');
+  assert.equal(await page.locator('.toast.current span').textContent(), 'Check the recipient and send it on the review page');
+  assert.equal(await page.locator('.toast.current .key').count(), 0);
   await send.waitForLoadState();
   await send.locator('.destination:has-text("Sends to the agent working on dragon/gallery-art")').waitFor();
   await send.locator('textarea').first().fill('Two fixes before the next render.');
@@ -467,6 +467,7 @@ void test('viewer details, mark-up on desktop and mobile, drafts bound to the re
   assert.equal(await markCount(mobile), 3);
   await mobile.locator('#adone').click();
   await shot(mobile, 'viewer-mobile.png');
+  assert.equal(await mobile.evaluate(`(() => { const n = document.querySelector('#vpos'); return n.scrollHeight <= parseFloat(getComputedStyle(n).lineHeight) * 1.2; })()`), true);
   await mobile.setViewportSize({ width: 844, height: 390 });
   await mobile.evaluate('new Promise(done => setTimeout(done, 300))');
   await aligned(mobile);
@@ -479,6 +480,19 @@ void test('viewer details, mark-up on desktop and mobile, drafts bound to the re
   const landscape = await imageBox(mobile);
   assert.ok(landscape.width >= 400 && landscape.height >= 220, `landscape image ${JSON.stringify(landscape)}`);
   await shot(mobile, 'details-mobile-landscape.png');
+  await mobile.locator('#vgen-list dd:has(code) button').first().click();
+  await mobile.locator('.toast.current.show').waitFor();
+  await mobile.evaluate('new Promise(done => setTimeout(done, 300))');
+  const placed = object(String(await mobile.evaluate(`JSON.stringify((() => {
+    const t = document.querySelector('.toast.current').getBoundingClientRect();
+    const i = document.querySelector('#slot img').getBoundingClientRect();
+    return { left: t.left, right: t.right, top: t.top, bottom: t.bottom, imageLeft: i.left, imageRight: i.right, width: innerWidth, height: innerHeight };
+  })())`)));
+  const at = (key: string) => Number(placed[key]);
+  assert.ok(at('left') >= 0 && at('right') <= at('width') && at('top') >= 0 && at('bottom') <= at('height'), `on screen ${JSON.stringify(placed)}`);
+  assert.ok(at('left') >= at('imageLeft') && at('right') <= at('imageRight'), `over the image ${JSON.stringify(placed)}`);
+  assert.equal(await overlaps(mobile, '.toast.current', '#sheet'), false);
+  await shot(mobile, 'toast-mobile-landscape.png');
   await mobile.locator('#markup').click();
   await mobile.evaluate('new Promise(done => setTimeout(done, 300))');
   const drawing = await imageBox(mobile);
@@ -488,9 +502,9 @@ void test('viewer details, mark-up on desktop and mobile, drafts bound to the re
   await mobile.locator('#adone').click();
   await mobile.setViewportSize({ width: 390, height: 844 });
   await mobile.locator('#vgen-list dd:has(code) button').first().click();
-  await mobile.locator('#toast.show').waitFor();
+  await mobile.locator('.toast.current.show').waitFor();
   await mobile.evaluate('new Promise(done => setTimeout(done, 300))');
-  assert.equal(await overlaps(mobile, '#toast', '#sheet'), false);
+  assert.equal(await overlaps(mobile, '.toast.current', '#sheet'), false);
   await copyRows(mobile);
   await shot(mobile, 'details-mobile.png');
   await mobile.goto(`${hub.base}${gallery}#2`);
@@ -511,8 +525,13 @@ void test('viewer details, mark-up on desktop and mobile, drafts bound to the re
   await mobile.locator('#stale-discard').click();
   assert.equal(await markCount(mobile), 0);
   assert.equal(await mobile.locator('#stale').isVisible(), false);
-  assert.equal(await mobile.locator('#toast-btn').textContent(), 'Undo');
-  await mobile.locator('#toast-btn').click();
+  assert.equal(await mobile.locator('.toast.current .key').textContent(), 'Undo');
+  await mobile.locator('#vcopy').click();
+  await mobile.locator('.toast.current:not([data-action])').waitFor();
+  assert.equal(await mobile.locator('.toast.current').count(), 2);
+  await mobile.evaluate('new Promise(done => setTimeout(done, 300))');
+  await shot(mobile, 'toast-stack-mobile.png');
+  await mobile.locator('.toast.current .key').click();
   await mobile.locator('#stale').waitFor();
   await mobile.locator('#stale-keep').click();
   assert.equal(await markCount(mobile), 3);
@@ -524,9 +543,11 @@ void test('viewer details, mark-up on desktop and mobile, drafts bound to the re
   await mobile.locator('#close').click();
   await mobile.locator('#drafts-clear').click();
   await mobile.locator('#drafts').waitFor({ state: 'hidden' });
-  assert.equal(await mobile.locator('#toast-btn').textContent(), 'Undo');
+  assert.equal(await mobile.locator('.toast.current .key').textContent(), 'Undo');
+  await mobile.locator('.toast.current.show').waitFor();
+  await mobile.evaluate('new Promise(done => setTimeout(done, 300))');
   await shot(mobile, 'drafts-cleared-undo.png');
-  await mobile.locator('#toast-btn').click();
+  await mobile.locator('.toast.current .key').click();
   await mobile.locator('#drafts').waitFor();
   await phone.close();
 

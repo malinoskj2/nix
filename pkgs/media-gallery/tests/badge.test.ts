@@ -114,3 +114,15 @@ void test('an arrow drawn from a note’s pin moves its number back off the pin,
   const lone = badges([arrow(0.1, 0.2, 0.5, 0.5)], 1000, 500, { radius: 13, clear: 19 });
   assert.deepEqual(lone, [{ x: 100, y: 100 }]);
 });
+
+void test('a shape being drawn places only its own number, avoiding the numbers already laid out', () => {
+  const size = { radius: 13, clear: 18 };
+  const committed = [circle(0.5, 0.5, 0.1, 0.1), circle(0.345, 0.43, 0.015, 0.01)];
+  const fixed = badges(committed, 1000, 1000, size);
+  const draft = circle(0.33, 0.39, 0.012, 0.012);
+  const spots = badges([...committed, draft], 1000, 1000, size, fixed);
+  assert.deepEqual(spots.slice(0, 2), fixed);
+  const own = spots[2] ?? assert.fail('No draft badge');
+  for (const at of fixed) assert.ok(Math.hypot(own.x - at.x, own.y - at.y) >= size.radius * 2, JSON.stringify(own));
+  assert.ok(gap(draft, 1000, 1000, own) >= 13 + 3 - 0.01);
+});

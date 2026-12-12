@@ -51,12 +51,13 @@ function normalSpot(shape, w, h, [sx, sy], offset) {
 // A note's pin is its number. An arrow's sits on its tail, or just behind it when that spot would cover another mark.
 // A circle's sits just outside its own stroke, trying the upper-left first. Every badge stays whole inside the image
 // and avoids the other marks' strokes and the numbers already placed; when nothing fits, the spot that comes closest
-// wins, so a mark mostly off the image still gets a number near its visible part.
-export function badges(shapes, w = 1, h = 1, { radius = 0, clear = radius } = {}) {
+// wins, so a mark mostly off the image still gets a number near its visible part. `fixed` holds numbers already
+// placed for the leading shapes, which stay put while the rest avoid them.
+export function badges(shapes, w = 1, h = 1, { radius = 0, clear = radius } = {}, fixed = []) {
   const gap = Math.max(0, clear - radius) / 3;
   const ring = clear - gap;
   const inset = point => ({ x: Math.min(w - radius, Math.max(radius, point.x)), y: Math.min(h - radius, Math.max(radius, point.y)) });
-  const placed = new Array(shapes.length).fill(null);
+  const placed = shapes.map((_, index) => fixed[index] ?? null);
   const slack = (index, point) => {
     let worst = Infinity;
     for (const [other, shape] of shapes.entries()) {
@@ -84,9 +85,10 @@ export function badges(shapes, w = 1, h = 1, { radius = 0, clear = radius } = {}
     return best.point;
   };
   for (const [index, shape] of shapes.entries()) {
-    if (shape.type === 'note') placed[index] = inset({ x: shape.x * w, y: shape.y * h });
+    if (shape.type === 'note' && !placed[index]) placed[index] = inset({ x: shape.x * w, y: shape.y * h });
   }
   for (const [index, shape] of shapes.entries()) {
+    if (placed[index]) continue;
     if (shape.type === 'arrow') {
       const [x1, y1, x2, y2] = [shape.x1 * w, shape.y1 * h, shape.x2 * w, shape.y2 * h];
       const length = Math.hypot(x2 - x1, y2 - y1) || 1;
@@ -145,6 +147,7 @@ export class Annotator {
   #observer;
   #onChange;
   #onNote;
+  #layout = null;
 
   constructor(image, { shapes = [], onChange = () => {}, onNote = () => {} } = {}) {
     this.#image = image;
@@ -249,19 +252,25 @@ export class Annotator {
     for (const shape of shapes) {
       const group = el('g', { class: shape === this.#draft ? 'mark draft' : 'mark' }, svg);
       const strokes = (tag, attributes) => {
-        el(tag, { ...attributes, class: 'halo', 'stroke-width': 6 * unit }, group);
-        el(tag, { ...attributes, class: 'ink', 'stroke-width': 3 * unit }, group);
+        const kind = attributes.class ? `${attributes.class} ` : '';
+        el(tag, { ...attributes, class: `${kind}halo`, 'stroke-width': 6 * unit }, group);
+        el(tag, { ...attributes, class: `${kind}ink`, 'stroke-width': 3 * unit }, group);
       };
       if (shape.type === 'circle') {
         strokes('ellipse', { cx: shape.x * UNITS, cy: shape.y * h, rx: shape.rx * UNITS, ry: shape.ry * h });
       } else if (shape.type === 'arrow') {
         const [x1, y1, x2, y2] = [shape.x1 * UNITS, shape.y1 * h, shape.x2 * UNITS, shape.y2 * h];
         strokes('line', { x1, y1, x2, y2 });
-        strokes('polygon', { points: arrowHead(x1, y1, x2, y2, 16 * unit), class: 'head' });
+        strokes('polygon', { points: arrowHead(x1, y1, x2, y2, 18 * unit), class: 'head' });
       }
     }
     const layer = el('g', { class: 'badges' }, svg);
-    const spots = badges(shapes, UNITS, h, { radius: 13 * unit, clear: 19 * unit });
+    const size = { radius: 13 * unit, clear: 18 * unit };
+    const cached = this.#layout;
+    if (cached?.shapes !== this.#shapes || cached.h !== h || cached.unit !== unit) {
+      this.#layout = { shapes: this.#shapes, h, unit, spots: badges(this.#shapes, UNITS, h, size) };
+    }
+    const spots = this.#draft ? badges(shapes, UNITS, h, size, this.#layout.spots) : this.#layout.spots;
     for (const [index, shape] of shapes.entries()) {
       const { x, y } = spots[index];
       const group = el('g', { class: shape === this.#draft ? 'badge draft' : 'badge' }, layer);
@@ -371,10 +380,18 @@ export async function composite(image, shapes) {
         context.beginPath();
         context.moveTo(x1, y1);
         context.lineTo(x2, y2);
-        context.moveTo(head[1][0], head[1][1]);
-        context.lineTo(head[0][0], head[0][1]);
-        context.lineTo(head[2][0], head[2][1]);
       });
+      const triangle = () => {
+        context.beginPath();
+        context.moveTo(head[0][0], head[0][1]);
+        context.lineTo(head[1][0], head[1][1]);
+        context.lineTo(head[2][0], head[2][1]);
+        context.closePath();
+      };
+      stroke(triangle);
+      triangle();
+      context.fillStyle = '#ff6a1a';
+      context.fill();
     }
   }
   const outline = Math.max(1, line / 2);
@@ -431,7 +448,7 @@ export async function copyText(text) {
 }
 
 export const markStyles = `
-svg.marks { position: absolute; overflow: visible; pointer-events: none; transform-origin: center center; touch-action: none; }
+svg.marks { position: absolute; overflow: hidden; pointer-events: none; transform-origin: center center; touch-action: none; }
 svg.marks.drawing { pointer-events: auto; cursor: crosshair; }
 svg.marks .halo { fill: none; stroke: rgba(20,18,14,.8); vector-effect: none; stroke-linecap: round; stroke-linejoin: round; }
 svg.marks .ink { fill: none; stroke: #ff6a1a; stroke-linecap: round; stroke-linejoin: round; }
