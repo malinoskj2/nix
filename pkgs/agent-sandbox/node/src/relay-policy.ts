@@ -1,9 +1,10 @@
 import { constants } from "node:fs";
 import { mkdir, open, readFile, readlink, realpath, rm } from "node:fs/promises";
-import { basename, join, sep } from "node:path";
+import type { FileHandle } from "node:fs/promises";
+import { basename, dirname, join, sep } from "node:path";
 import { randomUUID } from "node:crypto";
 import { isObject, errorMessage, hasText } from "./json-object.js";
-import { methods, sessionlessBotMethods } from "./relay-methods.js";
+import { expectUrlMethods, methods, sessionlessBotMethods } from "./relay-methods.js";
 import type { Caller, Method, Target } from "./relay-methods.js";
 import { Denied, Unavailable } from "./relay-ownership.js";
 import type { Identity, Ownership, OwnershipBucket } from "./relay-ownership.js";
@@ -11,15 +12,19 @@ import type { Identity, Ownership, OwnershipBucket } from "./relay-ownership.js"
 type Params = Record<string, unknown>;
 export type Upstream = (method: string, params: Params | null) => Promise<unknown>;
 export type ResultFilter = (result: unknown) => unknown;
+export type Settle = () => Promise<void>;
 
 interface Admission {
+  method: string;
   params: Params;
   onResult?: ResultFilter;
+  onSettle?: Settle;
 }
 
 interface Forwarded {
   params: Params | null;
   onResult?: ResultFilter;
+  onSettle?: Settle;
   evidence?: Record<string, string>;
 }
 
@@ -29,7 +34,9 @@ export interface PolicyOptions {
   bot: boolean;
   previewFile?: string;
   fileRoots?: readonly string[];
+  downloadRoot?: string;
   stageDir?: string;
+  botToken?: string;
   ownership: Ownership;
   upstream: Upstream;
 }
@@ -51,15 +58,20 @@ const liveRunStatuses = new Set(["pending", "dispatching", "dispatched"]);
 const runStartWindowMs = 60_000;
 const maxStagedFile = 64 * 1024 * 1024;
 const maxStagedFiles = 32;
-const stagedLifetimeMs = 10 * 60_000;
+const maxStagedTotal = 1024 * 1024 * 1024;
+const maxDownload = 1024 * 1024 * 1024;
 const automationUpdateKeys = new Set([
   "name",
   "prompt",
-  "precheck",
   "agentId",
+  "launchSetupPatch",
   "bot",
   "on",
   "once",
+  "repo",
+  "workspace",
+  "workspaceMode",
+  "reuseSession",
   "timezone",
   "timezoneExplicit",
   "rrule",
@@ -81,6 +93,25 @@ function recordId(value: unknown): string | undefined {
   return typeof id === "string" ? id : undefined;
 }
 
+// Reads at most `limit` bytes plus one, so a file that grows while it is copied is still refused.
+async function copyBounded(
+  input: FileHandle,
+  output: FileHandle,
+  limit: number,
+  reserve: (bytes: number) => void,
+): Promise<void> {
+  const buffer = Buffer.alloc(1024 * 1024);
+  let total = 0;
+  for (;;) {
+    const { bytesRead } = await input.read(buffer, 0, Math.min(buffer.length, limit + 1 - total), null);
+    if (bytesRead === 0) return;
+    total += bytesRead;
+    if (total > limit) throw new Denied(`The file is larger than ${limit} bytes.`);
+    reserve(bytesRead);
+    await output.write(buffer, 0, bytesRead);
+  }
+}
+
 function origin(url: string): string | undefined {
   if (!/^https?:\/\//i.test(url)) return undefined;
   return URL.parse(url)?.origin;
@@ -93,6 +124,7 @@ export class Policy {
   private readonly pageWorktrees = new Map<string, string>();
   private lastPage?: string;
   private roots?: Promise<string[]>;
+  private stagedBytes = 0;
   private readonly worktrees = new Set<string>();
   private readonly startingRuns = new Map<string, number>();
   private botId?: string;
@@ -130,7 +162,7 @@ export class Policy {
 
   // A page can navigate itself anywhere, so a command that reads or drives it runs only while the
   // tab still shows one of this sandbox's previews.
-  private async checkOwnPage(params: Params): Promise<void> {
+  private async checkOwnPage(method: string, params: Params): Promise<void> {
     if (optional(params["page"])) {
       if (this.lastPage === undefined) {
         throw new Denied("Open a preview with `orca tab create` first, or name the tab with --page.");
@@ -153,8 +185,14 @@ export class Policy {
     const tab = Array.isArray(tabs) ? tabs.find((entry) => property(entry, "browserPageId") === page) : undefined;
     const url = property(tab, "url");
     if (typeof url !== "string") throw new Denied("The tab can't be found.");
-    if (url === "about:blank" || (await this.previewOrigins()).has(origin(url))) return;
-    throw new Denied("The tab has left this sandbox's preview; `orca goto` it back first.");
+    if (url !== "about:blank" && !(await this.previewOrigins()).has(origin(url))) {
+      throw new Denied("The tab has left this sandbox's preview; `orca goto` it back first.");
+    }
+    if (!expectUrlMethods.has(method)) return;
+    if (!optional(params["expectUrl"]) && params["expectUrl"] !== url) {
+      throw new Denied(`The tab shows ${url}, not ${String(params["expectUrl"])}.`);
+    }
+    params["expectUrl"] = url;
   }
 
   private async fileRoots(): Promise<string[]> {
@@ -172,37 +210,64 @@ export class Policy {
 
   // Orca copies attached files from the host's own disk, where a sandbox's symlink could point
   // anywhere. Each file is opened without following its last component, its real path checked
-  // against the directories the sandbox shares with the host, and Orca gets a private copy.
-  private async stageFiles(params: Params): Promise<ResultFilter | undefined> {
+  // against the directories the sandbox shares with the host, and Orca gets a private copy on the
+  // relay's disk, removed once Orca answers or the connection closes; Orca copies attachments into
+  // its own store before answering.
+  private async stageFiles(params: Params, keep = false): Promise<Settle | undefined> {
     const files = params["files"];
     if (optional(files)) return undefined;
-    if (!Array.isArray(files) || files.length > maxStagedFiles) throw new Denied("Malformed files.");
-    const stageDir = this.options.stageDir;
-    const roots = await this.fileRoots();
-    if (stageDir === undefined || roots.length === 0) {
-      throw new Denied("This sandbox's relay was started without a place to stage files.");
+    if (!Array.isArray(files) || files.length === 0 || files.length > maxStagedFiles) {
+      throw new Denied("Malformed files.");
     }
-    const batch = join(stageDir, randomUUID());
-    const cleanup = () => rm(batch, { recursive: true, force: true });
+    const roots = await this.fileRoots();
+    if (roots.length === 0) throw new Denied("This sandbox's relay was started without files to share.");
+    const batch = await this.stageBatch();
     try {
-      await mkdir(batch, { recursive: true, mode: 0o700 });
       const staged: string[] = [];
       for (const [index, file] of files.entries()) {
-        staged.push(await this.stageFile(file, roots, join(batch, String(index))));
+        staged.push(await this.stageFile(file, roots, join(batch.dir, String(index)), batch));
       }
       params["files"] = staged;
     } catch (error) {
-      await cleanup();
+      await batch.cleanup();
       throw error;
     }
-    setTimeout(() => void cleanup(), stagedLifetimeMs).unref();
-    return async (result) => {
-      await cleanup();
-      return result;
-    };
+    return keep ? undefined : batch.cleanup;
   }
 
-  private async stageFile(file: unknown, roots: readonly string[], dir: string): Promise<string> {
+  private async stageBatch(): Promise<{ dir: string; bytes: number; cleanup: Settle }> {
+    const stageDir = this.options.stageDir;
+    if (stageDir === undefined) throw new Denied("This sandbox's relay was started without a place to stage files.");
+    const dir = join(stageDir, randomUUID());
+    await mkdir(dir, { recursive: true, mode: 0o700 });
+    let done = false;
+    const batch = {
+      dir,
+      bytes: 0,
+      cleanup: async () => {
+        if (done) return;
+        done = true;
+        this.stagedBytes -= batch.bytes;
+        await rm(dir, { recursive: true, force: true });
+      },
+    };
+    return batch;
+  }
+
+  private reserve(batch: { bytes: number }, bytes: number, what: string): void {
+    if (this.stagedBytes + bytes > maxStagedTotal) {
+      throw new Denied(`${what} doesn't fit: this sandbox already has ${this.stagedBytes} bytes staged on the host.`);
+    }
+    this.stagedBytes += bytes;
+    batch.bytes += bytes;
+  }
+
+  private async stageFile(
+    file: unknown,
+    roots: readonly string[],
+    dir: string,
+    batch: { bytes: number },
+  ): Promise<string> {
     if (typeof file !== "string" || !file.startsWith("/") || file.includes("\0")) {
       throw new Denied("Attach files by absolute path.");
     }
@@ -222,18 +287,77 @@ export class Policy {
       const info = await handle.stat();
       if (!info.isFile()) throw new Denied(`${file} isn't a regular file.`);
       if (info.size > maxStagedFile) throw new Denied(`${file} is larger than ${maxStagedFile} bytes.`);
-      const bytes = await handle.readFile();
       await mkdir(dir, { mode: 0o700 });
       const target = join(dir, basename(real));
       const out = await open(target, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL, 0o600);
       try {
-        await out.writeFile(bytes);
+        await copyBounded(handle, out, maxStagedFile, (bytes) => this.reserve(batch, bytes, file));
       } finally {
         await out.close();
       }
       return target;
     } finally {
       await handle.close();
+    }
+  }
+
+  private async pageUpload(admission: Admission): Promise<void> {
+    await this.checkOwnPage(admission.method, admission.params);
+    // The page reads an upload when it submits, so its copies stay until the relay exits.
+    await this.stageFiles(admission.params, true);
+  }
+
+  // Orca saves a download where it is told, so it saves into the relay's staging directory and the
+  // relay moves the file into the sandbox's own directory without following a link there.
+  private async pageDownload(admission: Admission): Promise<void> {
+    const { params } = admission;
+    await this.checkOwnPage(admission.method, params);
+    const requested = params["path"];
+    const root = this.options.downloadRoot === undefined ? undefined : await realpath(this.options.downloadRoot).catch(() => undefined);
+    if (root === undefined) throw new Denied("This sandbox's relay was started without a download directory.");
+    if (typeof requested !== "string" || !requested.startsWith("/") || requested.includes("\0")) {
+      throw new Denied("Name the download's absolute path in this sandbox's worktree.");
+    }
+    const name = basename(requested);
+    if (!name || name === "." || name === "..") throw new Denied("Name the download's file.");
+    let parent: string;
+    try {
+      parent = await realpath(dirname(requested));
+    } catch (error) {
+      throw new Denied(`Can't use ${dirname(requested)}: ${errorMessage(error)}`, { cause: error });
+    }
+    if (parent !== root && !parent.startsWith(root + sep)) {
+      throw new Denied(`Downloads go into this sandbox's worktree, ${root}.`);
+    }
+    const batch = await this.stageBatch();
+    params["path"] = join(batch.dir, name);
+    admission.onSettle = batch.cleanup;
+    let placed: Promise<void> | undefined;
+    admission.onResult = async (result) => {
+      placed ??= this.placeDownload(join(batch.dir, name), parent, name, batch);
+      await placed;
+      return isObject(result) ? { ...result, path: join(parent, name) } : result;
+    };
+  }
+
+  private async placeDownload(staged: string, parent: string, name: string, batch: { bytes: number }) {
+    const input = await open(staged, constants.O_RDONLY | constants.O_NOFOLLOW);
+    let dir: FileHandle | undefined;
+    try {
+      dir = await open(parent, constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW);
+      const out = await open(
+        `/proc/self/fd/${dir.fd}/${name}`,
+        constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW,
+        0o644,
+      );
+      try {
+        await copyBounded(input, out, maxDownload, (bytes) => this.reserve(batch, bytes, name));
+      } finally {
+        await out.close();
+      }
+    } finally {
+      await dir?.close();
+      await input.close();
     }
   }
 
@@ -251,6 +375,9 @@ export class Policy {
   // sandbox's own, after which it is the sandbox's descendant.
   private async checkWorktreeSet(params: Params): Promise<void> {
     const parent = params["parentWorktree"];
+    if (!optional(parent) && optional(params["worktree"])) {
+      throw new Denied("Name the worktree to take over with --worktree.");
+    }
     if (!optional(parent)) await this.checkWorktree(parent);
     if (await this.ownsWorktree(params["worktree"])) return;
     if (optional(parent)) {
@@ -264,8 +391,11 @@ export class Policy {
     if (!isObject(target) || target["botId"] !== (await this.ownBotId())) {
       throw new Denied("A sandboxed bot's automations run only as itself: --bot <your name>.");
     }
-    if (target["agentSetup"] !== undefined) {
-      throw new Denied("A sandboxed bot's automations use the bot's own agent; drop --agent.");
+    if (!optional(target["home"])) throw new Denied("A sandboxed bot's automations act for their owner.");
+    const setup = target["agentSetup"];
+    const agent = property(setup, "agent");
+    if (setup !== undefined && (typeof agent !== "string" || !sandboxAgents.has(agent))) {
+      throw new Denied(`A sandboxed bot's automations start only ${[...sandboxAgents].join(", ")}.`);
     }
   }
 
@@ -277,13 +407,39 @@ export class Policy {
     }
   }
 
-  private async checkAutomationCreate(params: Params): Promise<void> {
-    await this.checkOwnBotTarget(params["bot"]);
-    this.checkAgent(params["agentId"]);
-    this.checkDestination(params);
-    if (!optional(params["workspaceMode"]) && params["workspaceMode"] !== "existing") {
-      throw new Denied("A sandboxed bot's automations run in its own chats.");
+  // A model and permission mode only: launch arguments run on the agent's command line.
+  private checkLaunchSetupPatch(patch: unknown): void {
+    if (patch === undefined) return;
+    const extra = isObject(patch) ? Object.keys(patch).filter((key) => key !== "surface" && key !== "choices") : [];
+    const choices = property(patch, "choices");
+    const extraChoices = isObject(choices)
+      ? Object.keys(choices).filter((key) => key !== "model" && key !== "permissionMode")
+      : [];
+    if (!isObject(patch) || (choices !== undefined && !isObject(choices)) || extra.length + extraChoices.length > 0) {
+      throw new Denied("A sandboxed bot's automations choose only their model and permission mode.");
     }
+  }
+
+  // Its own runs, or an agent in one of the sandbox's worktrees, which Orca starts in its sandbox.
+  private async checkAutomationPlace(fields: Params, hasBot: boolean): Promise<void> {
+    const mode = fields["workspaceMode"];
+    if (!optional(mode) && mode !== "existing") {
+      throw new Denied("A sandboxed bot's automations run in an existing worktree of its own, not a new one each run.");
+    }
+    const workspace = fields["workspace"];
+    if (!optional(fields["repo"]) && optional(workspace)) {
+      throw new Denied("Name the worktree with --workspace as well as --repo.");
+    }
+    if (!optional(workspace)) await this.checkWorktree(workspace);
+    else if (!hasBot) throw new Denied("Name --bot <your name> or --workspace <one of this sandbox's worktrees>.");
+  }
+
+  private async checkAutomationCreate(params: Params): Promise<void> {
+    if (params["bot"] !== undefined) await this.checkOwnBotTarget(params["bot"]);
+    this.checkAgent(params["agentId"]);
+    this.checkLaunchSetupPatch(params["launchSetupPatch"]);
+    this.checkDestination(params);
+    await this.checkAutomationPlace(params, params["bot"] !== undefined);
   }
 
   private async checkAutomationUpdate(params: Params): Promise<void> {
@@ -295,7 +451,17 @@ export class Policy {
     }
     if (updates["bot"] !== undefined) await this.checkOwnBotTarget(updates["bot"]);
     this.checkAgent(updates["agentId"]);
+    this.checkLaunchSetupPatch(updates["launchSetupPatch"]);
     this.checkDestination(params);
+    await this.checkAutomationPlace(updates, true);
+  }
+
+  private checkBotGoogle(params: Params): void {
+    const token = this.options.botToken;
+    if (token === undefined || token === "") {
+      throw new Denied("This sandbox's relay has no bot token, so Google would act as the owner.");
+    }
+    params["botToken"] = token;
   }
 
   private async checkOwnHook(params: Params): Promise<void> {
@@ -366,6 +532,10 @@ export class Policy {
         await this.checkWorktree(value);
         return;
       }
+      case "own_worktree": {
+        await this.checkDirectWorktree(value);
+        return;
+      }
       case "tasks":
         for (const task of value
           .split(",")
@@ -419,6 +589,16 @@ export class Policy {
     throw new Denied(`worktree ${selector} isn't this sandbox's own worktree or one of its descendants.`);
   }
 
+  // Only a worktree the sandbox made or Orca records as its own, never one it took over.
+  private async checkDirectWorktree(selector: string): Promise<void> {
+    const direct = (await this.options.ownership.get("fresh")).worktrees;
+    const owned = (id: string) => direct.has(id) || this.worktrees.has(id);
+    if (selector.startsWith("id:") && owned(selector.slice(3))) return;
+    const id = recordId(await this.worktree(selector, selector));
+    if (id !== undefined && owned(id)) return;
+    throw new Denied(`worktree ${selector} isn't one this sandbox made; only those can be removed from it.`);
+  }
+
   private async worktree(query: string, selector: string): Promise<unknown> {
     try {
       return property(await this.options.upstream("worktree.show", { worktree: query }), "worktree");
@@ -461,9 +641,16 @@ export class Policy {
       if (!(error instanceof Unavailable)) throw error;
       throw new Denied(`automation ${id} can't be checked: ${errorMessage(error)}`, { cause: error });
     }
-    if (property(property(property(shown, "automation"), "bot"), "botId") !== botId) {
+    if (!(await this.ownsAutomation(property(shown, "automation"), botId))) {
       throw new Denied(`automation ${id} isn't this bot's own.`);
     }
+  }
+
+  private async ownsAutomation(automation: unknown, botId: string): Promise<boolean> {
+    const bot = property(automation, "bot");
+    if (bot !== undefined && bot !== null) return property(bot, "botId") === botId;
+    const workspace = property(automation, "workspaceId");
+    return typeof workspace === "string" && workspace !== "" && (await this.ownsWorktree(`id:${workspace}`));
   }
 
   // A run appears in Orca's history only once Orca handles runNow, so a run this relay passed
@@ -517,12 +704,11 @@ export class Policy {
 
   private async ownAutomations(): Promise<ResultFilter> {
     const botId = await this.ownBotId();
-    return (result) => {
+    return async (result) => {
       const entries = property(result, "automations");
       if (!Array.isArray(entries)) throw new TypeError("unexpected automations list");
-      const automations = entries.filter(
-        (entry: unknown) => property(property(entry, "bot"), "botId") === botId,
-      );
+      const owned = await Promise.all(entries.map((entry: unknown) => this.ownsAutomation(entry, botId)));
+      const automations = entries.filter((_entry: unknown, index) => owned[index]);
       const ids = new Set(automations.map(recordId));
       const own = (id: unknown) => typeof id === "string" && ids.has(id);
       const items = property(result, "items");
@@ -680,12 +866,25 @@ export class Policy {
         await this.checkBot(params, check === "only_own_bot");
         return;
       case "stage_files": {
-        const filter = await this.stageFiles(params);
-        if (filter !== undefined) admission.onResult = filter;
+        const settle = await this.stageFiles(params);
+        if (settle !== undefined) admission.onSettle = settle;
         return;
       }
       case "own_page":
-        await this.checkOwnPage(params);
+        await this.checkOwnPage(admission.method, params);
+        return;
+      case "page_upload":
+        await this.pageUpload(admission);
+        return;
+      case "page_download":
+        await this.pageDownload(admission);
+        return;
+      case "bot_google":
+        this.checkBotGoogle(params);
+        return;
+      case "own_bot_hook":
+        await this.checkBot(params, true);
+        await this.checkOwnHook(params);
         return;
       case "check_worktree_set":
         await this.checkWorktreeSet(params);
@@ -709,7 +908,7 @@ export class Policy {
     if (!isObject(params)) throw new Denied("Malformed params.");
     const keys = Object.keys(params);
     if (spec.nullParams && keys.length > 0) throw new Denied(`'${method}' takes no params.`);
-    const unknown = keys.filter((key) => !spec.keys.has(key)).sort();
+    const unknown = spec.openKeys ? [] : keys.filter((key) => !spec.keys.has(key)).sort();
     if (unknown.length > 0) throw new Denied(`'${method}' from a sandbox can't set ${unknown.join(", ")}.`);
     for (const [key, kind] of Object.entries(spec.callers ?? {})) this.checkCaller(key, kind, params[key]);
     for (const [key, kind] of Object.entries(spec.targets ?? {}))
@@ -725,7 +924,7 @@ export class Policy {
     if (spec.needsIdentity && !this.identity.known) {
       throw new Denied("This sandbox was started without an Orca session, so it can't act as one.");
     }
-    const admission: Admission = { params: await this.checkedParams(method, spec, raw) };
+    const admission: Admission = { method, params: await this.checkedParams(method, spec, raw) };
     if (spec.botOnly && !sessionlessBotMethods.has(method))
       admission.params["callerSessionId"] = this.identity.sessionId;
     if (method.startsWith("connector.")) {
@@ -734,7 +933,8 @@ export class Policy {
     }
     Object.assign(admission.params, spec.force);
     if (spec.check !== undefined) await this.applyCheck(admission, spec.check);
-    const result: Forwarded = { ...admission, params: spec.nullParams ? null : admission.params };
+    const { method: _method, ...admitted } = admission;
+    const result: Forwarded = { ...admitted, params: spec.nullParams ? null : admitted.params };
     if (spec.evidence === "orchestration") result.evidence = this.identity.evidence();
     else if ((spec.evidence === "session" || method.startsWith("browser.")) && this.identity.sessionId) {
       result.evidence = { agentSessionId: this.identity.sessionId };

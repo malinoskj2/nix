@@ -594,6 +594,9 @@ cleanup() {
   if [[ -n ${orca_relay:-} ]]; then
     rm -rf -- "$orca_relay"
   fi
+  if [[ -n ${orca_relay_staged:-} ]]; then
+    rm -rf -- "$orca_relay_staged"
+  fi
   if [[ -n ${display_state:-} ]]; then
     rm -rf -- "$display_state"
   fi
@@ -689,9 +692,11 @@ for store in "${model_stores[@]}"; do
     mount_readonly "$store"
   fi
 done
-mkdir -p "$orca_relay_dir" "$orca_relays"
-chmod 700 "$orca_relay_dir" "$orca_relays"
-for dir in "$orca_relays"/relay.*/; do
+# Files the relay stages for Orca go on disk, not in the runtime directory's memory.
+orca_staged=$data/orca-staged
+mkdir -p "$orca_relay_dir" "$orca_relays" "$orca_staged"
+chmod 700 "$orca_relay_dir" "$orca_relays" "$orca_staged"
+for dir in "$orca_relays"/relay.*/ "$orca_staged"/relay.*/; do
   dir=${dir%/}
   pid=${dir##*/relay.}
   if [[ -d $dir && (! $pid =~ ^[0-9]+$ || ! -d /proc/$pid) ]]; then
@@ -699,7 +704,8 @@ for dir in "$orca_relays"/relay.*/; do
   fi
 done
 orca_relay=$orca_relays/relay.$$
-rm -rf -- "$orca_relay"
+orca_relay_staged=$orca_staged/relay.$$
+rm -rf -- "$orca_relay" "$orca_relay_staged"
 mkdir -m 700 "$orca_relay" "$orca_relay/data"
 mkdir -p "$gpu_lease_dir"
 chmod 700 "$gpu_lease_dir"
@@ -1228,11 +1234,16 @@ fi
 # on the host and forwards the runtime methods agents need. The container sees
 # a profile of its own at Orca's path, naming the relay's socket and no token.
 # It names this sandbox to Orca from the launch's own ORCA_* variables in its environment.
-orca_relay_args=(--agent "$agent" --stage-dir "$orca_relay/staged")
+orca_relay_args=(--agent "$agent" --stage-dir "$orca_relay_staged")
 # Files attached with --file come only from directories the container shares with the host at the same path.
 for dir in "${shared[@]}" "$nix_repo"; do
   orca_relay_args+=(--file-root "$dir")
 done
+# Browser downloads land in the sandbox's own directory, never one it can only read.
+if [[ $workdir != "$nix_repo" && $workdir != "$nix_repo"/* && $workdir != "$HOME/.orca/bots" ]] &&
+  ! protected_mount "$workdir"; then
+  orca_relay_args+=(--download-root "$workdir")
+fi
 if [[ $workdir == "$HOME/.orca/bots"/* ]]; then
   orca_relay_args+=(--bot)
 fi

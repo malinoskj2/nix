@@ -1,11 +1,53 @@
 export type Caller = "sender" | "pane" | "session";
-export type Target = "page" | "worktree" | "tasks" | "run" | "dispatch" | "task" | "terminal" | "automation";
+export type Target =
+  | "page"
+  | "worktree"
+  | "own_worktree"
+  | "tasks"
+  | "run"
+  | "dispatch"
+  | "task"
+  | "terminal"
+  | "automation";
 
-// Every page command takes these; own_page fills in a missing page and checks the tab still shows a preview.
-const PAGE = ["worktree", "page", "expectUrl"];
+const PAGE = ["worktree", "page"];
 
-// Commands on a tab the sandbox opened. Left out: those that read or write host files (upload,
-// download), the host clipboard, cookies and storage, request interception and credentials.
+// The page commands whose Orca 1.4.308 schema takes expectUrl, which Orca checks against the live
+// page at each step; own_page pins it to the preview URL it just checked.
+export const expectUrlMethods: ReadonlySet<string> = new Set([
+  "browser.reload",
+  "browser.back",
+  "browser.forward",
+  "browser.click",
+  "browser.dblclick",
+  "browser.hover",
+  "browser.focus",
+  "browser.clear",
+  "browser.selectAll",
+  "browser.scrollIntoView",
+  "browser.fill",
+  "browser.type",
+  "browser.select",
+  "browser.check",
+  "browser.scroll",
+  "browser.keypress",
+  "browser.keyboardInsertText",
+  "browser.drag",
+  "browser.mouseClick",
+  "browser.mouseMove",
+  "browser.mouseDown",
+  "browser.mouseUp",
+  "browser.mouseWheel",
+  "browser.find",
+  "browser.eval",
+  "browser.dialogAccept",
+  "browser.dialogDismiss",
+  "browser.upload",
+  "browser.download",
+]);
+
+// Commands on a tab the sandbox opened. Left out: cookies and storage, request interception,
+// credentials, profiles and extensions.
 const pageMethods: Readonly<Record<string, string[]>> = {
   "browser.screenshot": ["format", "ifChanged", "annotate"],
   "browser.fullScreenshot": ["format"],
@@ -50,7 +92,55 @@ const pageMethods: Readonly<Record<string, string[]>> = {
   "browser.dialogDismiss": [],
   "browser.capture.start": [],
   "browser.capture.stop": [],
+  "browser.clipboardRead": [],
+  "browser.clipboardWrite": ["text"],
+  "browser.upload": ["element", "files"],
+  "browser.download": ["selector", "path"],
 };
+
+const pageChecks: Readonly<Record<string, Check>> = {
+  "browser.upload": "page_upload",
+  "browser.download": "page_download",
+};
+
+// Google as the bot's own Google access, which Orca decides from the bot token the relay adds.
+// Left out: sign-in, the OAuth client, disconnecting and the default account, which are the owner's.
+const googleMethods = [
+  "google.status",
+  "google.gmail.search",
+  "google.gmail.read",
+  "google.gmail.attachment",
+  "google.gmail.draft",
+  "google.gmail.modify",
+  "google.gmail.send",
+  "google.calendar.list",
+  "google.calendar.calendars",
+  "google.calendar.get",
+  "google.calendar.create",
+  "google.calendar.update",
+  "google.calendar.delete",
+  "google.calendar.respond",
+  "google.calendar.suggestTime",
+  "google.contacts.find",
+  "google.docs.read",
+  "google.docs.create",
+  "google.docs.append",
+  "google.docs.replace",
+  "google.docs.comment",
+  "google.drive.list",
+  "google.drive.search",
+  "google.drive.read",
+  "google.drive.download",
+  "google.drive.upload",
+  "google.drive.mkdir",
+  "google.drive.move",
+  "google.drive.share",
+  "google.sheets.read",
+  "google.sheets.create",
+  "google.sheets.append",
+  "google.sheets.write",
+  "google.sheets.upsert",
+];
 
 type Check =
   | "check_worker_start"
@@ -72,7 +162,11 @@ type Check =
   | "own_automation_create"
   | "own_automation_update"
   | "own_webhooks"
-  | "own_hook";
+  | "own_hook"
+  | "own_bot_hook"
+  | "page_upload"
+  | "page_download"
+  | "bot_google";
 
 interface Options {
   callers?: Readonly<Record<string, Caller>>;
@@ -83,6 +177,8 @@ interface Options {
   needsIdentity?: boolean;
   botOnly?: boolean;
   evidence?: "orchestration" | "session";
+  // Orca's schema for these takes no path or command, so any key passes but those the relay sets.
+  openKeys?: boolean;
 }
 
 export interface Method extends Options {
@@ -189,7 +285,7 @@ export const methods: ReadonlyMap<string, Method> = new Map<string, Method>([
         "allowFailedArchiveHook",
         "hostId",
       ],
-      { targets: { worktree: "worktree" }, force: { runHooks: false }, check: "local_host" },
+      { targets: { worktree: "own_worktree" }, force: { runHooks: false }, check: "local_host" },
     ),
   ],
   [
@@ -271,6 +367,8 @@ export const methods: ReadonlyMap<string, Method> = new Map<string, Method>([
         "files",
         "interrupt",
         "delivery",
+        "on",
+        "onClient",
       ],
       { callers: { from: "sender", senderPaneKey: "pane" }, targets: { run: "run" }, check: "stage_files" },
     ),
@@ -293,7 +391,7 @@ export const methods: ReadonlyMap<string, Method> = new Map<string, Method>([
   ],
   [
     "orchestration.reply",
-    orchestration(["id", "body"], { callers: { from: "sender" }, targets: { run: "run" } }),
+    orchestration(["id", "body", "on"], { callers: { from: "sender" }, targets: { run: "run" } }),
   ],
   [
     "orchestration.inbox",
@@ -402,16 +500,17 @@ export const methods: ReadonlyMap<string, Method> = new Map<string, Method>([
   ["browser.goto", spec(["url", "worktree"], { targets: { page: "page" }, check: "check_goto" })],
   ["browser.tabClose", spec(["worktree"], { targets: { page: "page" } })],
   ...Object.entries(pageMethods).map(
-    ([method, keys]): [string, Method] => [method, spec([...PAGE, ...keys], { check: "own_page" })],
+    ([method, keys]): [string, Method] => [
+      method,
+      spec([...PAGE, ...(expectUrlMethods.has(method) ? ["expectUrl"] : []), ...keys], {
+        check: pageChecks[method] ?? "own_page",
+      }),
+    ],
   ),
-  ["bots.chats", bot(["all", "botId"], { check: "own_bot" })],
-  [
-    "bots.items.list",
-    bot(["all", "botId", "chat", "cursor", "everyone", "here", "limit", "link", "statuses"], {
-      check: "own_bot",
-    }),
-  ],
-  ["bots.items.show", bot(["after", "botId", "item", "limit"], { check: "own_bot" })],
+  ["bots.chats", bot(["all", "botId"])],
+  ["bots.chats.search", bot(["botId", "limit", "person", "query"])],
+  ["bots.items.list", bot(["all", "botId", "chat", "cursor", "everyone", "here", "limit", "link", "statuses"])],
+  ["bots.items.show", bot(["after", "botId", "item", "limit"])],
   [
     "bots.items.add",
     bot(["bot", "chat", "description", "doneMeans", "forBot", "links", "status", "title", "retryRequest"], {
@@ -444,14 +543,14 @@ export const methods: ReadonlyMap<string, Method> = new Map<string, Method>([
   ["bots.items.cancel", bot(["item", "reason", "force", "retryRequest"])],
   ["bots.items.link", bot(["item", "refs", "check", "retryRequest"])],
   ["bots.items.reassign", bot(["item", "to", "chat", "note", "expectedVersion", "retryRequest"])],
-  ["bots.work.list", bot(["botId"], { check: "own_bot" })],
+  ["bots.work.list", bot(["botId"])],
   ["bots.work.forget", bot([])],
   ["bots.connectors", bot([])],
   ["bots.connector.offer", bot(["source", "workspace"])],
-  ["bots.tools.list", bot(["botId"], { check: "own_bot" })],
+  ["bots.tools.list", bot(["botId"])],
   ["bots.memory.edit", bot(["fact", "text", "botId"], { check: "only_own_bot" })],
   ["bots.memory.forget", bot(["fact", "botId"], { check: "only_own_bot" })],
-  ["bots.memory.history", bot(["botId"], { check: "only_own_bot" })],
+  ["bots.memory.history", bot(["botId"])],
   ["bots.memory.undo", bot(["id", "botId"], { check: "only_own_bot" })],
   [
     "connector.reply",
@@ -473,12 +572,15 @@ export const methods: ReadonlyMap<string, Method> = new Map<string, Method>([
         "creationKey",
         "name",
         "prompt",
-        "precheck",
         "agentId",
+        "launchSetupPatch",
         "bot",
         "on",
         "once",
+        "repo",
+        "workspace",
         "workspaceMode",
+        "reuseSession",
         "timezone",
         "timezoneExplicit",
         "rrule",
@@ -509,10 +611,49 @@ export const methods: ReadonlyMap<string, Method> = new Map<string, Method>([
   ["webhooks.calls", botAutomation(["hookId"], { check: "own_hook" })],
   ["webhooks.call", botAutomation(["hookId", "callId"], { check: "own_hook" })],
   ["webhooks.check", botAutomation(["hookId", "filters"], { check: "own_hook" })],
+  ["bots.composio.status", bot(["botId"], { callers: {}, check: "only_own_bot" })],
+  ["bots.composio.connections", bot(["botId"], { callers: {}, check: "only_own_bot" })],
+  ["bots.composio.add", bot(["botId"], { callers: {}, check: "only_own_bot" })],
+  ["bots.composio.remove", bot(["botId"], { callers: {}, check: "only_own_bot" })],
+  ["bots.composio.apps", bot(["botId", "search", "cursor"], { callers: {}, check: "only_own_bot" })],
+  ["bots.composio.app", bot(["botId", "app"], { callers: {}, check: "only_own_bot" })],
+  ["bots.composio.connect", bot(["botId", "app", "card"], { callers: {}, check: "only_own_bot" })],
+  ["bots.composio.cancelConnect", bot(["botId", "app"], { callers: {}, check: "only_own_bot" })],
+  ["bots.composio.disconnect", bot(["botId", "accountId"], { callers: {}, check: "only_own_bot" })],
+  ["bots.composio.checkLimit", bot([], { callers: {}, nullParams: true })],
+  [
+    "bots.composio.events",
+    bot(["botId", "hookId", "trigger", "config"], { check: "own_bot_hook" }),
+  ],
+  ["bots.composio.eventsStatus", bot(["botId", "hookId", "trigger"], { callers: {}, check: "own_bot_hook" })],
+  ["bots.composio.eventsByHand", bot(["botId", "hookId"], { callers: {}, check: "own_bot_hook" })],
+  [
+    "bots.composio.setUpEvents",
+    bot(["botId", "hookId", "trigger", "config", "replace", "byHand"], { callers: {}, check: "own_bot_hook" }),
+  ],
+  ...googleMethods.map(
+    (method): [string, Method] => [
+      method,
+      bot([], { callers: { callerSessionId: "session" }, openKeys: true, check: "bot_google" }),
+    ],
+  ),
   ["connector.act", bot(["args", "ref", "verb"], { callers: { sessionId: "session" } })],
 ]);
 
 export const sessionlessBotMethods: ReadonlySet<string> = new Set([
+  "bots.composio.status",
+  "bots.composio.connections",
+  "bots.composio.add",
+  "bots.composio.remove",
+  "bots.composio.apps",
+  "bots.composio.app",
+  "bots.composio.connect",
+  "bots.composio.cancelConnect",
+  "bots.composio.disconnect",
+  "bots.composio.checkLimit",
+  "bots.composio.eventsStatus",
+  "bots.composio.eventsByHand",
+  "bots.composio.setUpEvents",
   "automation.list",
   "automation.show",
   "automation.runs",

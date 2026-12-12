@@ -109,14 +109,18 @@ async function main(): Promise<void> {
     }
   });
   server.setRequestHandler(CallToolRequestSchema, async (request): Promise<CallToolResult> => {
+    const down: CallToolResult = {
+      isError: true,
+      content: [{ type: "text", text: `${values.name} isn't running at ${url.href}; start it, then retry.` }],
+    };
     const client = await backend.get();
-    if (client === undefined) {
-      return {
-        isError: true,
-        content: [{ type: "text", text: `${values.name} isn't running at ${url.href}; start it, then retry.` }],
-      };
+    if (client === undefined) return down;
+    try {
+      return (await client.callTool(request.params, undefined, { timeout: requestTimeout })) as CallToolResult;
+    } catch {
+      backend.drop(client);
+      return down;
     }
-    return (await client.callTool(request.params, undefined, { timeout: requestTimeout })) as CallToolResult;
   });
   server.onerror = () => undefined;
   await server.connect(new StdioServerTransport());
