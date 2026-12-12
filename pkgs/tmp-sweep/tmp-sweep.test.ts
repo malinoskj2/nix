@@ -469,3 +469,33 @@ test("reads Orca's names past the default output buffer, and says once when it c
   assert.deepEqual(archivedUnder(g), ["wt"]);
   assert.equal(t.lines.filter((l) => l.includes("cannot read Orca's repository names")).length, 1);
 });
+
+test("a git timeout after the archive is written counts as a failure and keeps the originals", () => {
+  const f = fixture();
+  stale(f);
+  const real = execFileSync("bash", ["-c", "command -v safe-git"], { encoding: "utf8" }).trim();
+  const bin = path.join(f.base, "bin");
+  const flag = path.join(f.base, "stall");
+  fs.mkdirSync(bin);
+  fs.writeFileSync(
+    path.join(bin, "safe-git"),
+    `#!/bin/sh\nif [ -e '${flag}' ]; then echo 'safe-git: git ls-files timed out after 2s' >&2; exit 128; fi\nexec '${real}' "$@"\n`,
+    { mode: 0o755 },
+  );
+  const savedPath = process.env.PATH;
+  process.env.PATH = `${bin}:${savedPath}`;
+  try {
+    const s = new Sweeper(options(f));
+    const log = s.log.bind(s);
+    s.log = (line: string): void => {
+      log(line);
+      if (line.startsWith("archived to ")) fs.writeFileSync(flag, "");
+    };
+    assert.equal(s.run(), 1);
+    assert.ok(s.lines.some((l) => /^error archiving .*originals kept beside .*\.tar\.zst: .*timed out/.test(l)), s.lines.join("\n"));
+    assert.ok(s.lines.some((l) => l.startsWith(`keep ${f.repo}: `)));
+  } finally {
+    process.env.PATH = savedPath;
+  }
+  assert.ok(exists(f, "shots/old.png"));
+});

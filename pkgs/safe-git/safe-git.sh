@@ -34,7 +34,7 @@ the index, so changes a command makes to the index are discarded.
 A FIFO or device where git expects a file would block git forever: the files
 this tool and git read first must be regular, and git is stopped after
 --timeout seconds (300 by default) for whatever else it opens. Exits 128 when
-the checkout is refused or git times out. When stdin is a terminal, git stays
+the checkout is refused or git times out. When it runs on a terminal, git stays
 in the terminal's foreground, so Ctrl-C stops it.
 USAGE
 }
@@ -106,7 +106,7 @@ real_git=${SAFE_GIT_REAL:-@git@}
 # Without --foreground, timeout moves the command out of the terminal's process group, and
 # Ctrl-C would leave it running.
 bounded() {
-  if [[ -t 0 ]]; then
+  if [[ -t 0 || -t 1 || -t 2 ]]; then
     timeout --foreground "$@"
   else
     timeout "$@"
@@ -289,6 +289,7 @@ done
 
 status=0
 run "$@" || status=$?
-# 137 is timeout's status after git ignored the first signal and was killed.
-((status != 124 && status != 137)) || fail "git $1 timed out after ${git_timeout}s"
+((status != 124)) || fail "git $1 timed out after ${git_timeout}s"
+# 137 is timeout's status after git ignored the first signal, and also a git killed otherwise.
+((status != 137)) || fail "git $1 timed out or was killed"
 exit "$status"

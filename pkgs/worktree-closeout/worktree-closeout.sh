@@ -36,7 +36,7 @@ die() {
 # Without --foreground, timeout moves the command out of the terminal's process group, and
 # Ctrl-C would leave it running.
 bounded() {
-  if [[ -t 0 ]]; then
+  if [[ -t 0 || -t 1 || -t 2 ]]; then
     timeout --foreground --kill-after=5 "$1" "${@:2}"
   else
     timeout --kill-after=5 "$1" "${@:2}"

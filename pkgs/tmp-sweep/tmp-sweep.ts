@@ -329,10 +329,17 @@ export class Sweeper {
     this.requireSameTarget(dev);
     const put = helper(["put", this.opts.archiveRoot, String(dev), relDest, archive, manifest]);
     if (put.status !== 0) throw new Error(`transfer: ${put.stderr.trim()}`);
-    this.log(`archived to ${path.join(this.opts.archiveRoot, relDest, path.basename(archive))}`);
+    const written = path.join(this.opts.archiveRoot, relDest, path.basename(archive));
+    this.log(`archived to ${written}`);
 
     this.requireSameTarget(dev);
-    const tracked = this.trackedUnderTmp(plan.repo);
+    let tracked: string[] | null;
+    try {
+      tracked = this.trackedUnderTmp(plan.repo);
+    } catch (error) {
+      if (error instanceof GitTimeout) this.fail(`archiving ${plan.tmp}, originals kept beside ${written}: ${error.message}`);
+      throw error;
+    }
     if (tracked === null) throw new Error("git ls-files failed before removal");
     const trackedFile = path.join(staging, "tracked");
     fs.writeFileSync(trackedFile, tracked.map((t) => `.tmp/${t}\n`).join(""));
