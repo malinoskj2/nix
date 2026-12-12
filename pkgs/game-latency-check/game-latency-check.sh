@@ -189,7 +189,7 @@ sample_presentation() {
     if monitors=$(hypr monitors) && active=$(hypr activewindow) && clients=$(hypr clients); then queried=1; fi
     while IFS= read -r window; do
       scope=game-$(jq -r .address <<<"$window")
-      if ((!queried)); then
+      if ((! queried)); then
         sample='{"error":"Presentation query unavailable or timed out"}'
       elif ! sample=$(jq -cn --argjson clients "$clients" --argjson monitors "$monitors" --argjson active "$active" \
         --argjson window "$window" --argjson now "$(date +%s.%N)" -f "$filter_file"); then

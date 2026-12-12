@@ -580,7 +580,7 @@ worktree() {
     add)
       for ((i = 3; i <= $#; i++)); do
         arg=${!i}
-        if ((!ended)); then
+        if ((! ended)); then
           case $arg in
             --no-checkout)
               checkout=0
@@ -619,7 +619,7 @@ worktree() {
       local first=1
       for ((i = 3; i <= $#; i++)); do
         [[ ${!i} == -- ]] && ended=1 && continue
-        if ((!ended)) && [[ ${!i} == --reason ]]; then
+        if ((! ended)) && [[ ${!i} == --reason ]]; then
           i=$((i + 1))
           continue
         fi
@@ -658,7 +658,7 @@ init() {
   local i arg opts=() dir='' ended=0
   for ((i = 2; i <= $#; i++)); do
     arg=${!i}
-    if ((!ended)); then
+    if ((! ended)); then
       case $arg in
         --) ended=1 && continue ;;
         --separate-git-dir | --separate-git-dir=*) fail "init --separate-git-dir isn't supported" ;;
