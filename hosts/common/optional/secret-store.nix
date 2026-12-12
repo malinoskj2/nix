@@ -17,7 +17,7 @@ let
   # /etc/pam.d comes from `text`, which only defaults to the rendered rules, so both are checked.
   # An early exit is checked in the text alone: every enabled rule ends up there unless `text`
   # is overridden, and then the text is what PAM runs.
-  runsLogin =
+  loginStack =
     service:
     let
       svc = config.security.pam.services.${service};
@@ -49,11 +49,12 @@ let
         ]
       ) beforeLogin;
     in
-    ruleRunsLogin "auth"
-    && ruleRunsLogin "session"
-    && textRunsLogin "auth"
-    && textRunsLogin "session"
-    && noEarlyExit;
+    {
+      rules = ruleRunsLogin "auth" && ruleRunsLogin "session";
+      textAuth = textRunsLogin "auth";
+      textSession = textRunsLogin "session";
+      inherit noEarlyExit;
+    };
   # A service hooked on its own puts the hook beside pam_unix, or beside its login substack when
   # it has no pam_unix rule, as greetd and GDM don't.
   anchorOrder =
@@ -407,17 +408,27 @@ in
       ++ lib.concatMap (
         service:
         let
-          coveredByLogin = lib.elem "login" cfg.unlock.pamServices && runsLogin service;
+          stack = loginStack service;
+          loginHooked = lib.elem "login" cfg.unlock.pamServices;
           listed = lib.elem service cfg.unlock.pamServices;
+          text = stack.textAuth && stack.textSession;
+          coveredByLogin = loginHooked && stack.rules && text && stack.noEarlyExit;
+          skips = "so a login there would skip unlocking";
         in
         [
           {
             assertion = listed || coveredByLogin;
-            message = "secrets.unlock: the ${service} PAM service no longer runs login's auth and session stacks without an early exit, so a login there would skip unlocking; add it to secrets.unlock.pamServices";
+            message =
+              if !loginHooked || !stack.rules then
+                "secrets.unlock: the ${service} PAM service no longer runs login's auth and session stacks, ${skips}; add it to secrets.unlock.pamServices"
+              else if !text then
+                "secrets.unlock: security.pam.services.${service}.text overrides the rules and no longer runs login's auth and session stacks, ${skips}; remove the text override"
+              else
+                "secrets.unlock: an auth rule in ${service} that can end or skip the stack runs before login's substack, ${skips}; remove it or order it after the login substack";
           }
           {
-            assertion = !(listed && coveredByLogin);
-            message = "secrets.unlock: ${service} runs login's stack, which is already hooked, so listing it too would unlock twice; remove it from secrets.unlock.pamServices";
+            assertion = !(listed && loginHooked && (stack.textAuth || stack.textSession));
+            message = "secrets.unlock: ${service} still runs login's stack, which is already hooked, so listing it too would unlock twice; remove it from secrets.unlock.pamServices";
           }
         ]
       ) displayManagerPam;

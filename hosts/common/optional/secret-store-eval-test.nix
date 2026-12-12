@@ -43,10 +43,10 @@ let
   cases = {
     greetd-clean = failures (greetd [ ]) == [ ];
     greetd-skips-login = fails "no longer runs login's" (greetd [ greetdNoSession ]);
-    greetd-text-override = fails "no longer runs login's" (greetd [
+    greetd-text-override = fails "remove the text override" (greetd [
       { security.pam.services.greetd.text = lib.mkForce "auth substack login\n"; }
     ]);
-    greetd-early-exit = fails "no longer runs login's" (greetd [
+    greetd-early-exit = fails "order it after the login substack" (greetd [
       {
         security.pam.services.greetd.rules.auth.permit = {
           order = 100;
@@ -58,12 +58,7 @@ let
     greetd-listed-remedy =
       failures (greetd [
         greetdNoSession
-        {
-          secrets.unlock.pamServices = [
-            "login"
-            "greetd"
-          ];
-        }
+        { secrets.unlock.pamServices = [ "greetd" ]; }
       ]) == [ ];
     greetd-listed-twice = fails "would unlock twice" (greetd [
       {
