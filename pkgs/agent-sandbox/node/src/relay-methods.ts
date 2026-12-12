@@ -451,6 +451,7 @@ export const methods: ReadonlyMap<string, Method> = new Map<string, Method>([
         "devMode",
         "background",
         "forQuestion",
+        "retryRequest",
       ],
       {
         callers: { from: "sender" },
