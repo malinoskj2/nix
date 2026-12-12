@@ -8,7 +8,7 @@ import { parseArgs } from "node:util";
 import { errorCode, errorMessage, isObject, hasText } from "./json-object.js";
 import { Identity, Denied, Ownership, Unavailable } from "./relay-ownership.js";
 import { Policy } from "./relay-policy.js";
-import type { PolicyOptions, ResultFilter } from "./relay-policy.js";
+import type { PolicyOptions, ResultFilter, Settle } from "./relay-policy.js";
 import { BadFrame, connectUnix, encode, frames, send } from "./socket-frames.js";
 
 const dummyToken = "agent-sandbox-relay";
@@ -25,6 +25,19 @@ type JsonObject = Record<string, unknown>;
 interface Pending {
   id: string;
   filter?: ResultFilter;
+  settle?: Settle;
+}
+
+// Once, on Orca's first answer to the request or when its connection closes.
+async function settle(job: { settle?: Settle | undefined } | undefined): Promise<void> {
+  const cleanup = job?.settle;
+  if (job === undefined || cleanup === undefined) return;
+  delete job.settle;
+  try {
+    await cleanup();
+  } catch (error) {
+    log(`couldn't clean up after a request: ${errorMessage(error)}`);
+  }
 }
 
 interface RelayOptions extends Omit<PolicyOptions, "upstream" | "ownership"> {
@@ -216,7 +229,7 @@ class Relay {
     if (admitted.evidence && Object.keys(admitted.evidence).length > 0) {
       outgoing["orchestrationCompatibilityEvidence"] = admitted.evidence;
     }
-    return { outgoing, method, filter: admitted.onResult };
+    return { outgoing, method, filter: admitted.onResult, settle: admitted.onSettle };
   }
 
   private async rewrite(
@@ -228,7 +241,16 @@ class Relay {
     if (!Object.hasOwn(frame, "id")) return frame["_keepalive"] === true ? line : undefined;
     const id = frame["id"];
     const job = typeof id === "string" ? pending.get(id) : undefined;
-    if (job === undefined) return undefined;
+    if (job === undefined || typeof id !== "string") return undefined;
+    if (!Object.hasOwn(frame, "ok")) return this.answer(frame, job);
+    try {
+      return await this.answer(frame, job);
+    } finally {
+      await settle(job);
+    }
+  }
+
+  private async answer(frame: JsonObject, job: Pending): Promise<Buffer | string> {
     frame["id"] = job.id;
     if (job.filter === undefined || frame["ok"] !== true) return encode(frame);
     try {
@@ -246,7 +268,7 @@ class Relay {
     }
   }
 
-  private async pump(upstream: Socket, client: Socket, pending: ReadonlyMap<string, Pending>): Promise<void> {
+  private async pump(upstream: Socket, client: Socket, pending: Map<string, Pending>): Promise<void> {
     try {
       for await (const line of frames(upstream, maxResponse)) {
         const rewritten = await this.rewrite(line, pending);
@@ -317,11 +339,15 @@ class Relay {
     prepared: Extract<Awaited<ReturnType<Relay["prepare"]>>, { kind: "forward" }>,
   ): Promise<boolean> {
     const { requestId, runtimeId, outgoing, filter, method } = prepared;
+    const job: Pending = { id: requestId };
+    if (filter !== undefined) job.filter = filter;
+    if (prepared.settle !== undefined) job.settle = prepared.settle;
     if (pending.size >= maxInFlight) {
+      await settle(job);
       await send(client, refusal(requestId, "bad_request", "Too many requests", runtimeId));
       return false;
     }
-    pending.set(outgoing.id, filter === undefined ? { id: requestId } : { id: requestId, filter });
+    pending.set(outgoing.id, job);
     await send(upstream, encode(outgoing));
     log(method);
     return true;
@@ -342,15 +368,25 @@ class Relay {
           if (prepared.kind === "close") return;
           continue;
         }
-        if (client.destroyed) return;
+        if (client.destroyed) {
+          await settle(prepared);
+          return;
+        }
         upstream ??= await this.connectUpstream(client, pending, prepared);
-        if (upstream === undefined || !(await this.forward(client, upstream, pending, prepared))) return;
+        if (upstream === undefined) {
+          await settle(prepared);
+          return;
+        }
+        if (!(await this.forward(client, upstream, pending, prepared))) return;
       }
     } catch (error) {
       if (!(error instanceof BadFrame)) log(errorMessage(error));
     } finally {
       upstream?.destroy();
       client.end();
+      const left = [...pending.values()];
+      pending.clear();
+      await Promise.all(left.map(settle));
     }
   }
 
@@ -408,11 +444,14 @@ try {
       agent: { type: "string", default: "" },
       bot: { type: "boolean", default: false },
       "preview-file": { type: "string" },
+      "file-root": { type: "string", multiple: true, default: [] },
+      "stage-dir": { type: "string" },
+      "download-root": { type: "string" },
       help: { short: "h", type: "boolean" },
     },
   });
   const usage =
-    "usage: orca-relay --host-data PATH --data PATH --container-data PATH [--agent name] [--bot] [--preview-file PATH]";
+    "usage: orca-relay --host-data PATH --data PATH --container-data PATH [--agent name] [--bot] [--preview-file PATH] [--file-root DIR]... [--stage-dir DIR] [--download-root DIR]";
   const {
     "host-data": hostData,
     data,
@@ -420,7 +459,11 @@ try {
     agent,
     bot,
     "preview-file": previewFile,
+    "file-root": fileRoots,
+    "stage-dir": stageDir,
+    "download-root": downloadRoot,
   } = values;
+  const botToken = bot ? process.env["ORCA_BOT_TOOLS_TOKEN"]?.trim() : undefined;
   if (values.help) process.stdout.write(`${usage}\n`);
   else if (hostData === undefined || data === undefined || containerData === undefined) {
     process.stderr.write(`${usage}\n`);
@@ -434,6 +477,10 @@ try {
       bot,
       identity: new Identity(process.env),
       ...(previewFile === undefined ? {} : { previewFile }),
+      fileRoots,
+      ...(stageDir === undefined ? {} : { stageDir }),
+      ...(downloadRoot === undefined ? {} : { downloadRoot }),
+      ...(botToken ? { botToken } : {}),
     });
     await relay.serve();
   }

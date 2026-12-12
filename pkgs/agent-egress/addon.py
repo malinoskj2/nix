@@ -58,6 +58,19 @@ def entry_matches(entry, host, port, default=WEB_PORTS):
     return want == "*" or int(want) == port
 
 
+def port_listed(port, entries):
+    """Whether port is one of entries, each a port or an inclusive "low-high" range."""
+    for entry in entries:
+        if isinstance(entry, int) and not isinstance(entry, bool):
+            if port == entry:
+                return True
+        elif isinstance(entry, str):
+            low, sep, high = entry.partition("-")
+            if sep and low.isdigit() and high.isdigit() and int(low) <= port <= int(high):
+                return True
+    return False
+
+
 def norm_host(host):
     return (host or "").lower().rstrip(".").strip("[]")
 
@@ -251,9 +264,9 @@ class Policy:
         port on a preview address, which every registered sandbox may reach."""
         if sandbox not in self.peers:
             return False
-        host_ports = self.config.get("hostPorts", [])
+        host_port = port_listed(port, self.config.get("hostPorts", []))
         for own, ports in self.previews():
-            if (port in ports or port in host_ports) and (
+            if (port in ports or host_port) and (
                 address == own if isinstance(address, str) else address == parse_ip(own)
             ):
                 return True

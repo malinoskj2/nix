@@ -54,8 +54,10 @@ RunUAT BuildCookRun -project=/absolute/path/Game.uproject \
 
 ## Agents and verification
 
-Claude Code's sandbox plugin and Codex configure `unreal-mcp` at
-`http://127.0.0.1:8000/mcp`. Codex's persistent config refreshes the managed
+Codex configures `unreal-mcp` at `http://127.0.0.1:8000/mcp`. Claude Code's
+sandbox plugin reaches the same URL through `agent-sandbox-mcp-lazy-http`, a
+stdio bridge that starts without error when no editor runs, lists no tools
+until the server answers, then announces them with `list_changed`. Codex's persistent config refreshes the managed
 entry on container startup, preserving other servers and agent settings. Home
 Manager also configures the connection for each host harness; host loopback
 refers to a host editor, not an editor inside Docker. No Unreal port is
