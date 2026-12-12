@@ -452,10 +452,12 @@ http.createServer((req, res) => {
 process.on("SIGTERM", () => process.exit(0));
 `,
   );
-  // Stands in for \`game-stream encode\`: connects to the RTSP port named in its inputs.
+  // Stands in for \`game-stream encode\`: connects to the RTSP port named in its inputs, and exits
+  // cleanly, as wf-recorder does when its output changes size, once the test writes the clean-exit file.
+  const cleanExit = join(dir, "clean-exit");
   const fakeEncode = write(
     "encode.mjs",
-    `import { appendFileSync } from "node:fs";
+    `import { appendFileSync, existsSync, rmSync } from "node:fs";
 import net from "node:net";
 const i = JSON.parse(process.argv[2]);
 appendFileSync(${JSON.stringify(log("encoders"))}, i.encoder + " " + (process.env.FAKE_LEASE ?? "none") + "\\n");
@@ -463,7 +465,11 @@ const url = new URL(i.rtspUrl);
 const s = net.connect(Number(url.port), "127.0.0.1", () => s.write("RECORD\\n"));
 s.on("error", () => process.exit(1));
 process.on("SIGTERM", () => process.exit(0));
-setInterval(() => {}, 1000);
+setInterval(() => {
+  if (!existsSync(${JSON.stringify(cleanExit)})) return;
+  rmSync(${JSON.stringify(cleanExit)}, { force: true });
+  process.exit(0);
+}, 20);
 `,
   );
   // Runs the encoder as gpu-encode does, and refuses once the test writes the refuse file, as it
@@ -570,6 +576,7 @@ child.on("exit", (code) => process.exit(code ?? 1));
       webrtcPort: 8555,
       idleMs: 400,
       nvencRetryMs: 1000,
+      encoderHealthyMs: 300,
       nvenc: true,
       tools: { mediamtx: fakeMediamtx, ffmpeg: "/nonexistent", bridge: fakeBridge, gpuEncode: fakeGpuEncode, encode: [node, fakeEncode] },
     };
@@ -735,6 +742,33 @@ process.exit(0);
     await waitFor(() => status().active === false);
   });
 
+  test("an encoder that exits cleanly or after a healthy run restarts instead of going down the ladder", async () => {
+    const input = await upgrade(`/input?token=${token}`, origin());
+    const encoders = lines("encoders").length;
+    let media = await upgrade(`/media?token=${token}`, origin());
+    let seen = messages(media.socket, media.rest);
+    send(media.socket, { type: "hello", codecs: ["av1", "h264"] });
+    await waitFor(() => seen.some((m) => m.type === "stream"));
+    assert.equal(seen.find((m) => m.type === "stream")!.encoder, "av1_nvenc");
+    // A clean exit right after starting, then two more after it has run a while, as repeated mode changes do.
+    for (const pause of [0, 500, 500]) {
+      await sleep(pause);
+      writeFileSync(cleanExit, "");
+      await waitFor(() => seen.some((m) => m.type === "reconnect"));
+      media.socket.destroy();
+      media = await upgrade(`/media?token=${token}`, origin());
+      seen = messages(media.socket, media.rest);
+      send(media.socket, { type: "hello", codecs: ["av1", "h264"] });
+      await waitFor(() => seen.some((m) => m.type === "stream"));
+      assert.equal(seen.find((m) => m.type === "stream")!.encoder, "av1_nvenc");
+      assert.equal(seen.find((m) => m.type === "stream")!.note, null);
+    }
+    assert.deepEqual(lines("encoders").slice(encoders), Array(4).fill("av1_nvenc lease"));
+    media.socket.destroy();
+    input.socket.destroy();
+    await waitFor(() => status().active === false);
+  });
+
   test("a page whose setup fails gets an error and the listener stays up", async () => {
     writeFileSync(failSize, "");
     const input = await upgrade(`/input?token=${token}`, origin());
@@ -811,6 +845,28 @@ process.exit(0);
     await sleep(300);
     assert.equal(status().active, false);
     assert.equal(mediaStarts(), starts);
+    assert.equal(existsSync(join(dir, "state", "mediamtx.yml")), false);
+    token = readFileSync(join(dir, "state", "key"), "utf8").trim();
+    rmSync(slowStop);
+  });
+
+  test("a page that authenticated before stop and waits out an idle teardown starts nothing after it", async () => {
+    writeFileSync(slowStop, "");
+    const starts = mediaStarts();
+    const first = await upgrade(`/input?token=${token}`, origin());
+    await waitFor(() => status().active === true);
+    const stops = lines("stops").length;
+    first.socket.destroy();
+    await waitFor(() => lines("stops").length > stops);
+    const waiting = await upgrade(`/input?token=${token}`, origin());
+    assert.equal(waiting.status, 101);
+    const closed = once(waiting.socket, "close");
+    assert.match(await control("POST", "/stop"), /"ok":true/);
+    await closed;
+    // Past the slow stop, so a pipeline brought up for the waiting page would have started by now.
+    await sleep(1200);
+    assert.equal(mediaStarts(), starts + 1);
+    assert.equal(status().active, false);
     assert.equal(existsSync(join(dir, "state", "mediamtx.yml")), false);
     token = readFileSync(join(dir, "state", "key"), "utf8").trim();
     rmSync(slowStop);

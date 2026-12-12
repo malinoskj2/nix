@@ -92,8 +92,8 @@ export function decodeStopReason(job: Job, allocations: Allocations | null): str
   return null
 }
 
-// An encoder admitted beside a game outlives it. Once the request heading the queue waits on the encoder
-// alone, counting the memory it holds, the encoder gives way and its stream falls back to the CPU.
+// An encoder admitted beside a game outlives it. Once the request heading the queue waits on the running
+// encoders alone, counting the memory they hold, the encoder gives way and its stream falls back to the CPU.
 export function encodeYieldReason(
   job: Job, jobs: readonly Job[], [total, used]: GpuMemory,
   options: { headroom: number, allocations: Allocations | null },
@@ -101,8 +101,10 @@ export function encodeYieldReason(
   const head = jobs.filter(item => item.state === 'waiting' && !item.encode).sort((left, right) =>
     compareQueueOrder(left, right) || left.id.localeCompare(right.id))[0]
   if (!head) return null
-  const others = jobs.filter(item => item.id !== job.id)
-  const freed = options.allocations?.[job.id] ?? 0
+  // Every running encoder gives way together, or two of them would each wait for the other.
+  const encoders = jobs.filter(item => item.encode && item.state === 'running')
+  const others = jobs.filter(item => !encoders.includes(item))
+  const freed = encoders.reduce((sum, item) => sum + (options.allocations?.[item.id] ?? 0), 0)
   try {
     if (admissionReason(head, jobs, [total, used], options) === null) return null
     if (admissionReason(head, others, [total, used - freed], options) !== null) return null

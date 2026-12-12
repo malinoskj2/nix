@@ -35,6 +35,7 @@ const MAX_SIGNAL_MESSAGE = 64 * 1024;
 const ENCODER_LINGER_MS = 3000;
 const PUBLISH_TIMEOUT_MS = 12_000;
 const NVENC_RETRY_MS = 5 * 60_000;
+const ENCODER_HEALTHY_MS = 10_000;
 const MEDIA_SERVER_START_MS = 10_000;
 const REFUSAL = /^GPU lease refused|gpu-encode: (?:stopped|GPU unavailable)/;
 
@@ -59,6 +60,7 @@ export interface ServeConfig {
   idleMs: number;
   // The next encoder to start asks for NVENC again this long after the scheduler refused it.
   nvencRetryMs?: number;
+  encoderHealthyMs?: number;
   nvenc: boolean;
   tools: {
     mediamtx: string;
@@ -214,6 +216,7 @@ interface Viewer {
   whep: string | null;
   remux: ChildProcess | null;
   closed: boolean;
+  streamKey: string;
 }
 
 interface Pipeline {
@@ -234,6 +237,8 @@ interface EncoderRun {
   encoder: Encoder;
   child: ChildProcess;
   stopping: boolean;
+  retry: boolean;
+  publishedAt: number | null;
 }
 
 export function serve(config: ServeConfig, platform: Platform): Promise<void> {
@@ -262,12 +267,14 @@ export function serve(config: ServeConfig, platform: Platform): Promise<void> {
 
   let pipeline: Pipeline | null = null;
   let activating: Promise<Pipeline> | null = null;
+  let activatingKey: string | null = null;
   let deactivating: Promise<void> | null = null;
   let encoder: EncoderRun | null = null;
   let encoderChange: Promise<void> = Promise.resolve();
   let nvencRefused: string | null = null;
   let nvencRefusedAt = 0;
   const failedEncoders = new Map<Encoder, string>();
+  let retryEncoder: Encoder | null = null;
   const viewers = new Set<Viewer>();
   let controller: TextSocket | null = null;
   let resizing = false;
@@ -316,11 +323,19 @@ export function serve(config: ServeConfig, platform: Platform): Promise<void> {
     }
   }
 
-  async function activate(): Promise<Pipeline> {
+  // `key` is the one the page authenticated with: once stop turns it, that page starts nothing.
+  async function activate(key: string): Promise<Pipeline> {
+    const stopped = () => new Error("the stream was stopped");
+    if (key !== token) throw stopped();
     if (pipeline) return pipeline;
+    // One started for an older key fails once it has waited out the teardown; this page then starts its own.
+    while (activating && activatingKey !== key) await activating.catch(() => {});
+    if (pipeline) return pipeline;
+    activatingKey = key;
     activating ??= (async () => {
       // A page that arrives while the last pipeline is going down waits for it, so the two never share state.
       while (deactivating) await deactivating;
+      if (key !== token) throw stopped();
       const prefs = readPrefs(p.prefs);
       let outputs = await platform.outputs();
       if (!outputs.length) {
@@ -448,6 +463,7 @@ export function serve(config: ServeConfig, platform: Platform): Promise<void> {
     }
     rmSync(p.mediaConfig, { force: true });
     failedEncoders.clear();
+    retryEncoder = null;
     nvencRefused = null;
     Object.assign(status, { output: null, display: null, audio: null, encoderNote: null, bridgeReady: false });
     writeStatus();
@@ -509,9 +525,11 @@ export function serve(config: ServeConfig, platform: Platform): Promise<void> {
             stdio: ["ignore", "ignore", "pipe"],
           })
         : spawn(program, [...args, settings], { env: childEnv(current.output.display), stdio: ["ignore", "ignore", "pipe"] });
-    const run: EncoderRun = { encoder: choice, child, stopping: false };
+    const run: EncoderRun = { encoder: choice, child, stopping: false, retry: retryEncoder === choice, publishedAt: null };
+    retryEncoder = null;
     const tail: string[] = [];
     let waiting: string | null = null;
+    let refusedHere = false;
     prefixed(child.stderr, choice, (line) => {
       tail.push(line);
       if (tail.length > 8) tail.shift();
@@ -521,6 +539,7 @@ export function serve(config: ServeConfig, platform: Platform): Promise<void> {
       if (refused) {
         nvencRefused = waiting ?? refused[1] ?? refused[2];
         nvencRefusedAt = Date.now();
+        refusedHere = true;
       }
     });
     child.on("error", (err) => tail.push(err.message));
@@ -528,9 +547,17 @@ export function serve(config: ServeConfig, platform: Platform): Promise<void> {
       if (encoder !== run || run.stopping) return;
       encoder = null;
       writeStatus();
-      console.error(`[game-stream] ${choice} exited (${code}) while streaming`);
-      failedEncoders.set(choice, tail.at(-1) ?? `exited ${code}`);
-      // Pages reconnect and ask for the stream again, which restarts the next encoder down the ladder.
+      // wf-recorder ends cleanly when its output changes size, so a clean exit or a long healthy run gets
+      // one restart of the same encoder; a restart that dies before it settles goes down the ladder.
+      const healthy = run.publishedAt !== null && Date.now() - run.publishedAt >= (config.encoderHealthyMs ?? ENCODER_HEALTHY_MS);
+      if (!refusedHere && (healthy || (code === 0 && run.publishedAt !== null && !run.retry))) {
+        console.error(`[game-stream] ${choice} exited (${code}) while streaming; restarting it`);
+        retryEncoder = choice;
+      } else {
+        console.error(`[game-stream] ${choice} exited (${code}) while streaming`);
+        failedEncoders.set(choice, tail.at(-1) ?? `exited ${code}`);
+      }
+      // Pages reconnect and ask for the stream again, which starts that encoder or the next one down the ladder.
       broadcast({ type: "reconnect", reason: `${choice} stopped` });
     });
     return run;
@@ -557,6 +584,7 @@ export function serve(config: ServeConfig, platform: Platform): Promise<void> {
       encoder = run;
       writeStatus();
       if (await waitPublishing(current, before, PUBLISH_TIMEOUT_MS, run)) {
+        run.publishedAt = Date.now();
         status.encoderNote = notes.length ? notes.join("; ") : nvencRefused && choice === "libx264" ? `NVENC: ${nvencRefused}` : null;
         if (!config.nvenc && choice === "libx264") status.encoderNote = "no NVENC in this sandbox";
         writeStatus();
@@ -607,7 +635,7 @@ export function serve(config: ServeConfig, platform: Platform): Promise<void> {
       const run = launchEncoder(current, keep);
       encoder = run;
       writeStatus();
-      await waitPublishing(current, before, PUBLISH_TIMEOUT_MS, run);
+      if (await waitPublishing(current, before, PUBLISH_TIMEOUT_MS, run)) run.publishedAt = Date.now();
     });
     await encoderChange;
     if (failure) throw failure;
@@ -638,7 +666,7 @@ export function serve(config: ServeConfig, platform: Platform): Promise<void> {
     }
   }
 
-  async function attachInput(req: http.IncomingMessage, socket: Duplex, head: Buffer) {
+  async function attachInput(req: http.IncomingMessage, socket: Duplex, head: Buffer, streamKey: string) {
     const previous = controller;
     let current: Pipeline | null = null;
     const self = acceptTextSocket(req, socket, head, {
@@ -672,7 +700,7 @@ export function serve(config: ServeConfig, platform: Platform): Promise<void> {
     touch();
     writeStatus();
     try {
-      current = await activate();
+      current = await activate(streamKey);
     } catch (err) {
       self.send(JSON.stringify({ type: "error", value: (err as Error).message }));
       self.close(1011, "could not start");
@@ -757,7 +785,7 @@ export function serve(config: ServeConfig, platform: Platform): Promise<void> {
       return;
     }
     if (v.closed) return;
-    const current = pipeline ?? (await activate());
+    const current = await activate(v.streamKey);
     if (v.closed) return;
     if (msg.type === "hello") {
       const codecs = Array.isArray(msg.codecs) ? msg.codecs.filter((c): c is Codec => c === "av1" || c === "h264") : [];
@@ -795,7 +823,7 @@ export function serve(config: ServeConfig, platform: Platform): Promise<void> {
     }
   }
 
-  async function attachMedia(req: http.IncomingMessage, socket: Duplex, head: Buffer) {
+  async function attachMedia(req: http.IncomingMessage, socket: Duplex, head: Buffer, streamKey: string) {
     if (viewers.size >= MAX_VIEWERS) {
       reject(socket, 503);
       return;
@@ -805,7 +833,7 @@ export function serve(config: ServeConfig, platform: Platform): Promise<void> {
       reject(socket, 400);
       return;
     }
-    const v: Viewer = { socket: null as unknown as TextSocket, codecs: null, whep: null, remux: null, closed: false };
+    const v: Viewer = { socket: null as unknown as TextSocket, codecs: null, whep: null, remux: null, closed: false, streamKey };
     const sock = acceptTextSocket(
       req,
       socket,
@@ -889,7 +917,7 @@ export function serve(config: ServeConfig, platform: Platform): Promise<void> {
       reject(socket, 404);
       return;
     }
-    attach(req, socket, head).catch((err: Error) => {
+    attach(req, socket, head, token).catch((err: Error) => {
       console.error(`[game-stream] ${url.pathname}: ${err.message}`);
       socket.destroy();
     });

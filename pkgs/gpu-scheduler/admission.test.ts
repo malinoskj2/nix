@@ -170,6 +170,17 @@ test('an encoder outliving its game gives way to the exclusive request it alone 
   assert.equal(yields(encode, [encode], 2500, { stream: 540 }), null)
 })
 
+test('two encoders outliving their game both give way to the exclusive request they hold up', () => {
+  const exclusive = job('model', { mode: 'exclusive', vram_mib: null, created_ns: 2n })
+  const first = encoder('stream a', { state: 'running' })
+  const second = encoder('stream b', { state: 'running', origin: 'sandbox-b' })
+  const jobs = [exclusive, first, second]
+  const allocations = { 'stream a': 540, 'stream b': 540 }
+  assert.match(yields(first, jobs, 3000, allocations) ?? '', /model is waiting/)
+  assert.match(yields(second, jobs, 3000, allocations) ?? '', /model is waiting/)
+  assert.equal(reason(exclusive, [exclusive], 1920, {}), null)
+})
+
 test('an encoder keeps its lease when the queue waits on something else', () => {
   const exclusive = job('model', { mode: 'exclusive', vram_mib: null, created_ns: 2n })
   const shared = job('other', { state: 'running', vram_mib: 2048, created_ns: 1n })
