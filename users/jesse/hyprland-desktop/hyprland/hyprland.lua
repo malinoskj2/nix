@@ -8,14 +8,12 @@ local CHROME = "google-chrome-stable"
 local DB_CLIENT = "datagrip"
 local TERMINAL = "alacritty"
 
--- Chrome's Vulkan WebGPU backend needs X11, so this profile runs under XWayland.
+-- WebGPU gets the NVIDIA adapter on Wayland only with the GPU sandbox off; otherwise it falls back to SwiftShader.
 local CHROME_WEBGPU = table.concat({
   CHROME,
   "--class=chrome-webgpu",
   "--user-data-dir=$HOME/.cache/chrome-webgpu",
-  "--ozone-platform=x11",
   "--enable-unsafe-webgpu",
-  "--enable-features=Vulkan",
   "--ignore-gpu-blocklist",
   "--disable-gpu-sandbox",
 }, " ")
