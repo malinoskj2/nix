@@ -1,15 +1,14 @@
 import { spawn } from 'node:child_process';
 import { readFile } from 'node:fs/promises';
 import { config } from './config.ts';
-import { isRecord, registerIfPossible } from './manifest.ts';
+import { Gallery, isRecord, registerIfPossible } from './manifest.ts';
 import { grantPublisher, reviewerKey } from './review-access.ts';
 import { requireDispatch } from './review-delivery.ts';
 import { httpsOrigin, requireReviewEndpoint } from './review-endpoint.ts';
 import { enableWorkerProxy, uploadReview } from './review-upload.ts';
 import { feedbackNotifier, workerNotifier } from './review-worker.ts';
 import { ReviewError, reviewKey, reviewPath } from './reviews.ts';
-import { feedbackReceipt } from './feedback.ts';
-import type { Gallery } from './manifest.ts';
+import { feedbackReceipt, grantGallery } from './feedback.ts';
 
 function receipt(value: string) {
   const [repo, change, round, extra] = value.split('/');
@@ -47,19 +46,19 @@ async function watchDecision(value: string): Promise<void> {
   await startWatcher(['review-notify', value], `media-gallery review-notify ${value}`, 'decision');
 }
 
-async function startWatcher(args: string[], resume: string, what: string): Promise<void> {
+async function startWatcher(args: string[], resume: string, what: string): Promise<boolean> {
   const script = process.argv[1];
-  if (script === undefined) return;
+  if (script === undefined) return false;
   const child = spawn(process.execPath, [...process.execArgv, script, ...args], { detached: true, stdio: 'ignore' });
-  await new Promise<void>(resolve => {
+  return new Promise<boolean>(resolve => {
     child.once('error', () => {
       process.stderr.write(`Could not start the Orca watcher. Run ${resume} in the submitting dispatch.\n`);
-      resolve();
+      resolve(false);
     });
     child.once('spawn', () => {
       child.unref();
       process.stdout.write(`To resume the ${what} watcher, run ${resume} in this dispatch.\n`);
-      resolve();
+      resolve(true);
     });
   });
 }
@@ -79,8 +78,11 @@ export async function linkCommand(gallery: Gallery): Promise<void> {
     throw new ReviewError(isRecord(reply) && typeof reply['error'] === 'string' ? reply['error'] : 'The hub refused the link.', response.status);
   }
   process.stdout.write(`linked ${gallery.slug} to ${reply['scope']}\nfeedback: ${reply['page']}\n`);
-  const dir = ['--dir', gallery.root];
-  if (config.workerOrca !== undefined) await startWatcher([...dir, 'feedback-notify'], `media-gallery --dir ${gallery.root} feedback-notify`, 'feedback');
+  const resume = `media-gallery --dir ${gallery.root} feedback-notify`;
+  const watching = config.workerOrca !== undefined && await startWatcher(['--dir', gallery.root, 'feedback-notify'], resume, 'feedback');
+  if (!watching) {
+    process.stderr.write(`No feedback watcher is running, so the gallery shows the agent as unavailable and offers only copying. Run ${resume} in this Orca dispatch to receive feedback.\n`);
+  }
 }
 
 export async function feedbackNotifyCommand(gallery: Gallery): Promise<void> {
@@ -120,13 +122,18 @@ export function printReviewAccess(): void {
   process.stdout.write(`${requireReviewEndpoint().origin}/reviews/#key=${reviewerKey()}\n`);
 }
 
-export async function printPublisherTicket(value: string, dispatch: string): Promise<void> {
+export async function printPublisherTicket(value: string, dispatch: string, galleryDir?: string): Promise<void> {
   const [repo, change, extra] = value.split('/');
   if (extra !== undefined) throw new ReviewError('Expected a publisher scope in repo/change form.');
   const key = reviewKey(repo, change);
   const { origin } = requireReviewEndpoint();
   await requireDispatch(dispatch);
-  const token = grantPublisher({ key, recipient: { dispatch, origin } });
+  const publisher = { key, recipient: { dispatch, origin } };
+  const token = grantPublisher(publisher);
+  if (galleryDir !== undefined) {
+    const grant = grantGallery(new Gallery(galleryDir), publisher);
+    process.stderr.write(`Granted gallery ${grant.slug} (${grant.root}) to ${dispatch}.\n`);
+  }
   process.stdout.write(`${JSON.stringify({ origin, token })}\n`);
 }
 

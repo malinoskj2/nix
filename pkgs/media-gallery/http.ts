@@ -207,8 +207,8 @@ async function sendItem(gallery: Gallery, target: { id: string; kind: 'media' | 
 async function galleryPage(name: string | undefined, response: Response): Promise<boolean> {
   if (name === undefined || name === 'index.html') response.bytes(await readFile(config.template), html, { cache: 'no-cache' });
   else if (name === 'favicon.ico') response.bytes('', 'image/x-icon');
-  else if (name === 'annotate.js') {
-    response.bytes(await readFile(join(import.meta.dirname, 'annotate.js')), 'text/javascript; charset=utf-8', { cache: 'no-cache' });
+  else if (name === 'annotate.js' || name === 'draft-key.js') {
+    response.bytes(await readFile(join(import.meta.dirname, name)), 'text/javascript; charset=utf-8', { cache: 'no-cache' });
   } else return false;
   return true;
 }
@@ -216,7 +216,7 @@ async function galleryPage(name: string | undefined, response: Response): Promis
 function galleryApi(gallery: Gallery, { match, response, reviewOrigin }: Request): void {
   const view = gallery.view();
   const link = reviewOrigin === undefined ? undefined : feedbackLink(gallery.slug);
-  if (link) Object.assign(view, { feedback: { ...link, slug: gallery.slug } });
+  if (link) Object.assign(view, { feedback: link });
   const payload = json(view);
   const etag = `"${sha1(payload)}"`;
   if (match === etag) response.empty(304, { ETag: etag });

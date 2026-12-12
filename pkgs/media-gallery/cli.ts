@@ -41,7 +41,7 @@ async function main(): Promise<void> {
   }
   if (command === 'review-ticket') {
     const [scope = '', dispatch = ''] = positionals;
-    await printPublisherTicket(scope, dispatch);
+    await printPublisherTicket(scope, dispatch, values.gallery);
     return;
   }
   const gallery = new Gallery(directory ?? config.directory ?? join(repoRoot(), '.tmp', 'gallery'));

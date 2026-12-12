@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { mkdirSync, readdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { mkdir, mkdtemp, rm } from 'node:fs/promises';
 import { extname, join } from 'node:path';
-import { describeShape, isShapes, parseShapes, ShapeError } from './annotations.ts';
+import { isShapes, marksText, parseShapes, ShapeError } from './annotations.ts';
 import type { Shape } from './annotations.ts';
 import { config, GalleryError } from './config.ts';
 import { isGeneration, parseGeneration } from './generation.ts';
@@ -440,7 +440,7 @@ function noteLine(round: Round, note: FrameNote, link: string): string {
   const option = round.options.find(entry => entry.id === note.option);
   const asset = option?.assets.find(entry => entry.file === note.asset);
   const where = [option?.label, asset?.name, note.time === undefined ? undefined : `${note.time.toFixed(3)} s`].filter(Boolean).join(' · ');
-  const marks = (note.shapes ?? []).map(shape => `\n    - ${describeShape(shape)}`).join('');
+  const marks = marksText(note.shapes ?? [], '\n    ').join('');
   return `\n  - ${where}${note.text === '' ? '' : `: ${note.text}`} (${link}#note-${note.id})${marks}`;
 }
 

@@ -2,7 +2,7 @@ import { readFile } from 'node:fs/promises';
 import type { IncomingMessage } from 'node:http';
 import { join } from 'node:path';
 import type { Response } from './http.ts';
-import { feedbackNotices, feedbackResult, linkGallery, pendingFeedback, publicFeedback, readLink, sendFeedback } from './feedback.ts';
+import { checkedRecipient, feedbackNotices, feedbackResult, linkGallery, pollFeedback, publicFeedback, sendFeedback } from './feedback.ts';
 import { authorizePublisher, authorizeReviewer } from './review-access.ts';
 import { dispatchState, requirePublishingDispatch, workerNoticeAction } from './review-delivery.ts';
 import { receiveReview } from './review-upload.ts';
@@ -90,7 +90,7 @@ async function publisherDispatch(req: IncomingMessage): Promise<{ publisher: Non
 async function link(req: IncomingMessage, res: Response): Promise<void> {
   const { publisher, value } = await publisherDispatch(req);
   await requirePublishingDispatch(publisher.recipient.dispatch);
-  const linked = await linkGallery(publisher, value, async dispatch => await dispatchState(dispatch) !== 'inactive');
+  const linked = linkGallery(publisher, value);
   res.bytes(JSON.stringify(linked), json, { ...fresh, status: 201 });
 }
 
@@ -104,22 +104,21 @@ function readFeedback(res: Response, parts: string[]): void {
 async function postFeedback(req: IncomingMessage, res: Response, slug: string): Promise<void> {
   if (!authorizeReviewer(req.headers.authorization)) throw new ReviewError('Open the reviewer access link to send feedback.', 403);
   const value = await body(req);
-  const target = readLink(slug);
-  if (!target) throw new ReviewError('This gallery is not linked to an agent. Copy the feedback instead.', 409);
-  const state = await dispatchState(target.dispatch);
+  if (!isRecord(value)) throw new ReviewError('Expected gallery feedback.');
+  const { link } = checkedRecipient(slug, value['link']);
+  const state = await dispatchState(link.dispatch);
   if (state === 'inactive') throw new ReviewError('The agent that linked this gallery has finished. Copy the feedback instead.', 409);
   if (state === 'unknown') throw new ReviewError('Orca could not confirm the agent is still working. Try again or copy the feedback.', 503);
-  res.bytes(JSON.stringify(sendFeedback(slug, value)), json, { ...fresh, status: 201 });
+  const { created, entry } = sendFeedback(slug, value);
+  res.bytes(JSON.stringify(entry), json, { ...fresh, status: created ? 201 : 200 });
 }
 
 async function feedbackWorker(req: IncomingMessage, res: Response, [slug, id, action]: [string, string, string | undefined]): Promise<void> {
   const { publisher, value } = await publisherDispatch(req);
   const { dispatch } = publisher.recipient;
   if (id === 'pending' && action === undefined) {
-    const target = readLink(slug);
-    const current = target?.dispatch === dispatch && target.repo === publisher.key.repo && target.change === publisher.key.change
-      && await dispatchState(dispatch) !== 'inactive';
-    res.bytes(JSON.stringify(current ? { state: 'linked', pending: pendingFeedback(slug, dispatch) } : { state: 'closed' }), json, fresh);
+    const poll = await dispatchState(dispatch) === 'inactive' ? { state: 'closed' } : pollFeedback(slug, publisher);
+    res.bytes(JSON.stringify(poll), json, fresh);
     return;
   }
   const notice = value['action'];

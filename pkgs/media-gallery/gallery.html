@@ -54,6 +54,7 @@ button { font: inherit; color: inherit; cursor: pointer; }
 }
 .key:active { transform: translateY(2px); box-shadow: 0 0 0 var(--ink); }
 .key.on { transform: translateY(2px); color: var(--paper-bright); }
+.key:disabled { opacity: .45; cursor: not-allowed; transform: none; }
 
 .masthead { padding: calc(env(safe-area-inset-top) + 1.25rem) 0 1.4rem; border-bottom: 1px solid var(--rule); }
 .kicker {
@@ -277,6 +278,8 @@ body.fit .thumb img, body.fit .thumb video { object-fit: contain; }
 .atools .key[aria-pressed="true"] { background: var(--ink); color: var(--paper-bright); }
 .atools .sep { width: 1px; align-self: stretch; background: var(--rule-strong); margin: 0 0.15rem; }
 .vactions .count { color: var(--ink-soft); font: 400 0.72rem/1.4 var(--mono); }
+.recipient, .drafts .recipient { flex-basis: 100%; color: var(--ink-soft); font: 400 0.72rem/1.4 var(--mono); }
+.recipient[hidden] { display: none; }
 .anote input, .vcomment {
   flex: 1; min-width: 10rem; min-height: 2.4rem; padding: 0.4rem 0.6rem; border: 1px solid var(--rule-strong); border-radius: 6px;
   background: var(--paper-bright); color: var(--ink); font: 400 0.9rem/1.4 var(--sans);
@@ -310,6 +313,7 @@ body.fit .thumb img, body.fit .thumb video { object-fit: contain; }
     <button class="key" id="drafts-copy" type="button">Copy feedback</button>
     <button class="key" id="drafts-send" type="button" hidden>Send to agent…</button>
     <button class="key" id="drafts-clear" type="button">Clear marks</button>
+    <span class="recipient" id="drafts-recipient" hidden></span>
   </div>
   <p>Tap an item for the full view. Swipe to move, swipe down to close, pinch or double-tap to zoom.</p>
   <p>Mark up an image with circles, arrows and notes, then copy the feedback into chat or send it to the agent; refer to items by their #number.</p>
@@ -341,6 +345,7 @@ body.fit .thumb img, body.fit .thumb video { object-fit: contain; }
         <button class="key" id="vexport" type="button" hidden>↓ Marked PNG</button>
         <button class="key" id="vsend" type="button" hidden>Send to agent…</button>
         <span class="count" id="vcount"></span>
+        <span class="recipient" id="vrecipient" hidden></span>
       </div>
       <div class="atools" id="atools" hidden role="toolbar" aria-label="Mark-up tools">
         <button class="key" type="button" data-tool="circle" aria-pressed="false">◯ Circle</button>
@@ -365,6 +370,7 @@ body.fit .thumb img, body.fit .thumb video { object-fit: contain; }
 
 <script type="module">
 import { Annotator, composite, copyText, describe, markStyles } from "./annotate.js";
+import { draftKey } from "./draft-key.js";
 const $ = (id) => document.getElementById(id);
 $("mark-styles").textContent = markStyles;
 const store = {
@@ -685,7 +691,12 @@ function apply(next) {
     marksKey = `mg:marks:${location.host}${location.pathname}:${data.created}`;
     drafts = store.get(marksKey, {});
   }
+  reconcileDrafts();
   render();
+  if (viewer.open && viewer.item) {
+    const current = data.items.find((it) => it.id === viewer.item.id);
+    if (current) renderFeedback(current);
+  }
   observeSections();
   if (prevIds) {
     const added = data.items.filter((it) => !prevIds.has(it.id) || prevV.get(it.id) !== it.v);
@@ -1076,6 +1087,26 @@ function updateDraft(it, change) {
   if (viewer.item?.id === it.id) renderFeedback(it);
 }
 
+// Drop a draft only once the hub has saved exactly it; an edited, cancelled or failed one stays.
+function reconcileDrafts() {
+  const sent = new Set(data.feedback?.sent || []);
+  if (!sent.size) return;
+  let changed = false;
+  for (const [id, d] of Object.entries(drafts)) {
+    if (sent.has(draftKey({ id, rev: d.rev, comment: d.comment, shapes: d.shapes }))) { delete drafts[id]; changed = true; }
+  }
+  if (!changed) return;
+  if (marksKey) store.set(marksKey, drafts);
+  if (viewer.open && viewer.item && !drafts[viewer.item.id]) viewer.annotator?.setShapes([]);
+}
+
+function recipient() {
+  const fb = data.feedback;
+  if (!fb?.scope) return null;
+  return fb.listening ? { ready: true, text: `Sends to the agent on ${fb.scope}` }
+    : { ready: false, text: `The agent on ${fb.scope} isn't listening; copy the feedback instead` };
+}
+
 function readyDrafts() {
   return data.items.filter((it) => { const d = draftFor(it); return d && (d.shapes.length || d.comment); });
 }
@@ -1085,14 +1116,14 @@ function feedbackText(items) {
   for (const it of items) {
     const d = draftFor(it);
     lines.push(`#${it.id} ${it.name}${it.caption ? ` (${it.caption})` : ""}, revision ${d.rev}${d.comment ? `: ${d.comment}` : ""}`);
-    for (const shape of d.shapes) lines.push(`  - ${describe(shape)}`);
+    d.shapes.forEach((shape, index) => lines.push(`  ${index + 1}. ${describe(shape)}`));
   }
   return lines.join("\n");
 }
 
 function sendUrl(items) {
   const fb = data.feedback;
-  const payload = { title: data.title, items: items.map((it) => { const d = draftFor(it); return { id: it.id, rev: d.rev, shapes: d.shapes, comment: d.comment }; }) };
+  const payload = { title: data.title, link: fb.id, scope: fb.scope, items: items.map((it) => { const d = draftFor(it); return { id: it.id, rev: d.rev, shapes: d.shapes, comment: d.comment }; }) };
   const bytes = new TextEncoder().encode(JSON.stringify(payload));
   let binary = "";
   for (const byte of bytes) binary += String.fromCharCode(byte);
@@ -1107,8 +1138,9 @@ async function copyFeedback(items) {
 
 function sendFeedback(items) {
   if (!items.length) { toast("Mark an item or write a comment first"); return; }
+  if (!recipient()?.ready) { toast("The agent isn't listening; copy the feedback instead"); return; }
   window.open(sendUrl(items), "_blank", "noopener");
-  toast("Check and send it on the review page", "Clear marks", () => clearDrafts(items));
+  toast("Check the recipient and send it on the review page");
 }
 
 function clearDrafts(items) {
@@ -1122,7 +1154,11 @@ function updateDraftsBar() {
   const ready = readyDrafts();
   $("drafts").hidden = !ready.length;
   $("drafts-count").textContent = `${counted(ready.length, "item")} marked`;
-  $("drafts-send").hidden = !data.feedback;
+  const to = recipient();
+  $("drafts-send").hidden = !to;
+  $("drafts-send").disabled = !to?.ready;
+  $("drafts-recipient").hidden = !to;
+  $("drafts-recipient").textContent = to ? to.text : "";
 }
 $("drafts-copy").addEventListener("click", () => copyFeedback(readyDrafts()));
 $("drafts-send").addEventListener("click", () => sendFeedback(readyDrafts()));
@@ -1136,7 +1172,11 @@ function renderFeedback(it) {
   $("stale").hidden = !stale;
   $("markup").hidden = !image;
   $("vexport").hidden = !image || !marks;
-  $("vsend").hidden = !data.feedback;
+  const to = recipient();
+  $("vsend").hidden = !to;
+  $("vsend").disabled = !to?.ready;
+  $("vrecipient").hidden = !to;
+  $("vrecipient").textContent = to ? to.text : "";
   $("vcount").textContent = marks ? counted(marks, "mark") : "";
   const comment = $("vcomment");
   if (document.activeElement !== comment) comment.value = d ? d.comment : "";

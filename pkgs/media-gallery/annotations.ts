@@ -65,3 +65,10 @@ export function describeShape(mark: Shape): string {
   if (mark.type === 'arrow') return `arrow from ${point(mark.x1, mark.y1)} to ${point(mark.x2, mark.y2)}`;
   return `note at ${point(mark.x, mark.y)}: ${mark.text}`;
 }
+
+// Numbered as the overlay, the marked PNG and every list number them: by position in the list, whatever the kind.
+export function marksText(shapes: readonly Shape[], indent: string, limit = Infinity): string[] {
+  const lines = shapes.slice(0, limit).map((shape, index) => `${indent}${index + 1}. ${describeShape(shape)}`);
+  if (shapes.length > limit) lines.push(`${indent}${shapes.length - limit} more marks`);
+  return lines;
+}

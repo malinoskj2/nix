@@ -1,14 +1,17 @@
 import assert from 'node:assert/strict';
-import { mkdir, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, writeFile } from 'node:fs/promises';
+import { request } from 'node:https';
 import { createRequire } from 'node:module';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { cli, fixture, launchHub, reservePort, runTool } from './fixture.ts';
+import { setTimeout as delay } from 'node:timers/promises';
+import { cli, entries, fixture, launchHub, object, reservePort, runTool } from './fixture.ts';
 import type { Fixture } from './fixture.ts';
 
 interface Box { x: number; y: number; width: number; height: number }
 interface Locator {
   first: () => Locator;
+  nth: (index: number) => Locator;
   selectOption: (value: object) => Promise<unknown>;
   click: (options?: object) => Promise<void>;
   fill: (value: string) => Promise<void>;
@@ -32,6 +35,8 @@ interface Page {
   touchscreen: { tap: (x: number, y: number) => Promise<void> };
   setViewportSize: (size: { width: number; height: number }) => Promise<void>;
   evaluate: (script: string) => Promise<unknown>;
+  waitForFunction: (script: string) => Promise<unknown>;
+  close: () => Promise<void>;
 }
 interface Context {
   newPage: () => Promise<Page>;
@@ -126,6 +131,42 @@ async function touchDrag(cdp: Cdp, page: Page, from: [number, number], to: [numb
   await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
 }
 
+// Stands in for the linked dispatch's feedback-notify watcher, whose pending polls show the agent is listening.
+function listen(f: Fixture, slug: string, ticket: { origin: string; token: string }): () => void {
+  const stopped = new AbortController();
+  const once = async () => {
+    const ca = await readFile(join(f.root, 'review-state', 'https-cert.pem'));
+    await new Promise<void>(done => {
+      const req = request(`${ticket.origin}/api/gallery-feedback/${slug}/pending`, { method: 'POST', ca, agent: false,
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${ticket.token}` } }, res => { res.resume(); res.once('end', done); });
+      req.once('error', () => { done(); });
+      req.end('{}');
+    });
+  };
+  void (async () => {
+    while (!stopped.signal.aborted) {
+      await once();
+      await delay(3000);
+    }
+  })();
+  return () => { stopped.abort(); };
+}
+
+async function secureJson(f: Fixture, url: string): Promise<Record<string, unknown>> {
+  const ca = await readFile(join(f.root, 'review-state', 'https-cert.pem'));
+  return new Promise((done, fail) => {
+    request(url, { ca, agent: false }, res => {
+      const chunks: Buffer[] = [];
+      res.on('data', (chunk: Buffer) => { chunks.push(chunk); });
+      res.once('end', () => { done(object(Buffer.concat(chunks))); });
+    }).once('error', fail).end();
+  });
+}
+
+async function pins(page: Page): Promise<unknown> {
+  return page.evaluate(`[...document.querySelectorAll('#slot svg.marks g.mark:not(.draft) .pin-number')].map(n => n.textContent)`);
+}
+
 const markCount = async (page: Page): Promise<number> => page.locator('#slot svg.marks g.mark:not(.draft)').count();
 
 void test('viewer details, mark-up on desktop and mobile, drafts bound to the revision, and the HTTPS send page', async t => {
@@ -179,6 +220,8 @@ void test('viewer details, mark-up on desktop and mobile, drafts bound to the re
   await page.locator('#anote-text').fill('Fog is too dense here');
   await page.keyboard.press('Enter');
   assert.equal(await markCount(page), 3);
+  assert.deepEqual(await pins(page), ['1', '2', '3']);
+  assert.equal(await page.evaluate(`getComputedStyle(document.querySelector('#slot svg.marks .mark-label')).textTransform`), 'none');
   await page.locator('#vcomment').fill('Keep the warm rim light');
   await shot(page, 'markup-desktop.png');
 
@@ -202,35 +245,71 @@ void test('viewer details, mark-up on desktop and mobile, drafts bound to the re
   await page.locator('#vcopy').click();
   const copied = String(await page.evaluate('navigator.clipboard.readText()'));
   assert.match(copied, /render-1\.png/u);
-  assert.match(copied, /circle around/u);
-  assert.match(copied, /note at .*: Fog is too dense here/u);
+  assert.match(copied, /\n {2}1\. circle around/u);
+  assert.match(copied, /\n {2}2\. arrow from/u);
+  assert.match(copied, /\n {2}3\. note at .*: Fog is too dense here/u);
   assert.match(copied, /Keep the warm rim light/u);
   const download = page.waitForEvent('download');
   await page.locator('#vexport').click();
   assert.match((await download).suggestedFilename(), /render-1.*marked\.png$/u);
 
-  const ticket = await cli(f, ['review-ticket', 'dragon/gallery-art', 'ctx_owner']);
+  await page.goto(`${hub.base}${gallery}#2`);
+  await page.locator('#viewer.open').waitFor();
+  await page.locator('#markup').click();
+  await page.locator('[data-tool="circle"]').click();
+  await drag(page, [0.4, 0.4], [0.6, 0.6]);
+  await page.locator('#adone').click();
+  assert.equal(await markCount(page), 1);
+
+  const ticket = await cli(f, ['review-ticket', 'dragon/gallery-art', 'ctx_owner', '--gallery', f.dir]);
   assert.equal(ticket.code, 0, ticket.stderr);
+  assert.match(ticket.stderr, /Granted gallery /u);
   await writeFile(join(f.root, 'ticket'), ticket.stdout, { mode: 0o600 });
   const linked = await cli({ ...f, env: { ...f.env, MEDIA_GALLERY_REVIEW_TICKET: join(f.root, 'ticket') } }, ['link']);
   assert.equal(linked.code, 0, linked.stderr);
+  assert.match(linked.stderr, /No feedback watcher is running/u);
   const access = await cli(f, ['review-access']);
   await page.goto(access.stdout.trim());
   await page.goto(`${hub.base}${gallery}#1`);
   await page.locator('#viewer.open').waitFor();
   await page.locator('#vsend').waitFor();
+  assert.equal(await page.evaluate(`document.querySelector('#vsend').disabled`), true);
+  assert.match(await page.locator('#vrecipient').textContent() ?? '', /agent on dragon\/gallery-art isn.t listening/u);
+  await shot(page, 'send-unavailable.png');
+  const slug = gallery.split('/').filter(Boolean).at(-1) ?? assert.fail('No slug');
+  const issued = object(ticket.stdout);
+  const stop = listen(f, slug, { origin: String(issued['origin']), token: String(issued['token']) });
+  t.after(stop);
+  await page.waitForFunction(`!document.querySelector('#vsend').disabled`);
+  assert.equal(await page.locator('#vrecipient').textContent(), 'Sends to the agent on dragon/gallery-art');
+  assert.match(await page.locator('#drafts-count').textContent() ?? '', /2 items/u);
+  await page.keyboard.press('Escape');
+  await page.locator('#viewer.open').waitFor({ state: 'detached' });
+  assert.equal(await page.locator('#drafts-recipient').textContent(), 'Sends to the agent on dragon/gallery-art');
+  await shot(page, 'drafts-listening.png');
   const opened = context.waitForEvent('page');
-  await page.locator('#vsend').click();
+  await page.locator('#drafts-send').click();
   const send = await opened;
+  assert.equal(await page.locator('#toast-text').textContent(), 'Check the recipient and send it on the review page');
+  assert.equal(await page.locator('#toast-btn').textContent(), '');
   await send.waitForLoadState();
-  await send.locator('text=dragon/gallery-art').first().waitFor();
+  await send.locator('.destination:has-text("Sends to the agent working on dragon/gallery-art")').waitFor();
   await send.locator('textarea').first().fill('Two fixes before the next render.');
+  await page.goto(`${hub.base}${gallery}#1`);
+  await page.locator('#viewer.open').waitFor();
+  await page.locator('#vcomment').fill('Keep the warm rim light, and thin the fog');
   await shot(send, 'send-page.png');
   await send.locator('button:has-text("Send")').first().click();
   await send.locator('.badge').first().waitFor();
+  await send.locator('text=to the agent working on dragon/gallery-art').first().waitFor();
+  assert.equal(await send.locator('.destination').count(), 1);
   await shot(send, 'send-page-sent.png');
   await send.locator('text=Two fixes before the next render.').first().waitFor();
   assert.doesNotMatch(String(await send.evaluate('location.hash')), /draft=/u);
+  await page.waitForFunction(`document.querySelector('#drafts-count').textContent.startsWith('1 item ')`);
+  assert.equal(await markCount(page), 3);
+  assert.equal(await page.evaluate(`document.querySelector('#vcomment').value`), 'Keep the warm rim light, and thin the fog');
+  await shot(page, 'drafts-reconciled.png');
 
   const submission = { repo: 'dragon', change: 'gallery-art', title: 'Grade', options: [
     { id: 'a', label: 'Warm', assets: [{ path: join(f.root, 'render-1.png'), generation: { model: 'flux-dev', seed } }] },
@@ -288,4 +367,45 @@ void test('viewer details, mark-up on desktop and mobile, drafts bound to the re
   assert.equal(await markCount(mobile), 0);
   await shot(mobile, 'stale-mobile.png');
   await phone.close();
+
+  const again = await browser.newContext({ viewport: { width: 390, height: 844 }, deviceScaleFactor: 2, isMobile: true, hasTouch: true,
+    ignoreHTTPSErrors: true, locale: 'en-US', timezoneId: 'UTC' });
+  const resend = await again.newPage();
+  await resend.goto(access.stdout.trim());
+  const mark = async (id: number) => {
+    await resend.goto(`${hub.base}${gallery}#${id}`);
+    await resend.locator('#viewer.open').waitFor();
+    await resend.evaluate(`document.querySelector('#slot img')?.decode().catch(() => undefined)`);
+    await resend.locator('#markup').click();
+    const at = await imageBox(resend);
+    await resend.locator('[data-tool="circle"]').click();
+    await resend.touchscreen.tap(at.x + at.width * 0.5, at.y + at.height * 0.5);
+    await resend.locator('#adone').click();
+    await resend.waitForFunction(`!document.querySelector('#vsend').disabled`);
+  };
+  const sendDraft = async (expected: string[]) => {
+    const tab = again.waitForEvent('page');
+    await resend.locator('#vsend').click();
+    const page = await tab;
+    await page.waitForLoadState();
+    await page.locator('.round .draft-item').first().waitFor();
+    assert.deepEqual(await page.evaluate(`[...document.querySelectorAll('.round .draft-item strong')].map(n => n.textContent.split(' ')[0])`), expected);
+    const before = await page.locator('article.entry').count();
+    await page.locator('button:has-text("Send")').first().click();
+    await page.locator('article.entry').nth(before).waitFor();
+    await page.close();
+  };
+  const feedbackApi = `${String(object(ticket.stdout)['origin'])}/api/gallery-feedback/${slug}`;
+  await mark(1);
+  await sendDraft(['#1']);
+  await resend.waitForFunction(`document.querySelector('#drafts').hidden && !document.querySelector('#vcount').textContent`);
+  await mark(2);
+  await shot(resend, 'resend-mobile.png');
+  await sendDraft(['#2']);
+  const latest = entries((await secureJson(f, feedbackApi))['entries']).at(-1) ?? assert.fail('No entry');
+  assert.deepEqual(entries(latest['items']).map(item => item['id']), ['2']);
+  const notice = String((await secureJson(f, `${feedbackApi}/${String(latest['id'])}`))['text']);
+  assert.match(notice, /#2 render-2\.png/u);
+  assert.doesNotMatch(notice, /#1 /u);
+  await again.close();
 });

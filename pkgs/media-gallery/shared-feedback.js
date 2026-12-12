@@ -31,7 +31,9 @@ function takeDraft() {
         id: String(item.id ?? ''), rev: String(item.rev ?? ''), comment: typeof item.comment === 'string' ? item.comment.slice(0, 8000) : '',
         shapes: Array.isArray(item.shapes) ? item.shapes.slice(0, LIMIT) : [],
       })) : [];
-      sessionStorage.setItem(draftSlot, JSON.stringify({ items, message: '' }));
+      const link = typeof value.link === 'string' ? value.link : null;
+      const scope = typeof value.scope === 'string' ? value.scope : null;
+      sessionStorage.setItem(draftSlot, JSON.stringify({ items, message: '', link, scope, submission: crypto.randomUUID() }));
     } catch {
       sessionStorage.removeItem(draftSlot);
     }
@@ -55,7 +57,7 @@ function feedbackText(info, items, message) {
   for (const item of items) {
     const label = item.name ? `#${item.id} ${item.name}${item.caption ? ` (${item.caption})` : ''}` : itemLabel(info, item.id);
     lines.push(`${label}, revision ${item.rev}${item.comment ? `: ${item.comment}` : ''}`);
-    for (const shape of item.shapes) lines.push(`  - ${describe(shape)}`);
+    item.shapes.forEach((shape, index) => lines.push(`  ${index + 1}. ${describe(shape)}`));
   }
   return lines.join('\n');
 }
@@ -83,28 +85,37 @@ function copyControl(text, label = 'Copy feedback') {
 function draftForm(info, draft) {
   const box = node('section', '', { className: 'round' });
   box.append(node('h2', 'Ready to send'));
+  if (info.link && draft.link && draft.link !== info.link.id) {
+    box.append(node('p', `The agent receiving this gallery’s feedback changed after you opened it. It now goes to the agent working on ${info.link.scope}.`, { className: 'notice-change' }));
+  }
   for (const item of draft.items) box.append(itemBlock(info, item));
   const message = node('textarea', '', { maxLength: 8000, value: draft.message ?? '' });
   message.addEventListener('input', () => sessionStorage.setItem(draftSlot, JSON.stringify({ ...draft, message: message.value })));
   const status = announcement();
   const send = button('Send to agent', { className: 'primary' });
   const discard = button('Discard draft');
-  const blocked = !info.link ? 'This gallery isn’t linked to an agent, so copy the feedback and paste it into chat.'
+  const blocked = !info.link ? 'This gallery isn’t linked to an agent the host authorized, so copy the feedback and paste it into chat.'
+    : !info.link.listening ? 'The agent isn’t listening for feedback right now. Copy the feedback and paste it into chat, or try again later.'
     : !reviewerKey() ? 'Open your reviewer access link on this device to send. You can still copy the feedback.'
     : draft.items.some(item => info.items.find(entry => entry.id === item.id)?.rev !== item.rev) ? 'Some marks are on an older version. Recheck them in the gallery before sending.'
     : '';
   send.disabled = Boolean(blocked);
+  let sending = false;
   send.addEventListener('click', async () => {
+    if (sending) return;
+    sending = true;
     send.disabled = true;
-    status.textContent = 'Sending…';
+    status.textContent = `Sending to the agent working on ${info.link.scope}…`;
     try {
-      const entry = await postJson(api, { message: message.value, items: draft.items });
+      const entry = await postJson(api, { message: message.value, items: draft.items, link: info.link.id, submission: draft.submission });
       sessionStorage.removeItem(draftSlot);
       history.replaceState(null, '', `#feedback-${entry.id}`);
       await load();
     } catch (error) {
-      status.textContent = `${error.message} You can copy the feedback instead.`;
+      status.textContent = `Not sent: ${error.message} Your draft is kept; you can copy the feedback instead.`;
       send.disabled = false;
+    } finally {
+      sending = false;
     }
   });
   discard.addEventListener('click', () => {
@@ -124,7 +135,7 @@ function entryBlock(info, entry) {
   const box = node('article', '', { className: 'entry', id: `feedback-${entry.id}` });
   const notice = entry.notice;
   const state = node('span', `${noticeLabels[notice.state] ?? notice.state}${notice.error ? ` (${notice.error})` : ''}`, { className: `badge notice ${notice.state}` });
-  box.append(append(node('div', '', { className: 'split' }), node('strong', `Sent ${timestamp(entry.at)}`), state));
+  box.append(append(node('div', '', { className: 'split' }), node('strong', `Sent ${timestamp(entry.at)}${entry.to ? ` to the agent working on ${entry.to}` : ''}`), state));
   if (entry.message) box.append(node('p', entry.message, { className: 'copy' }));
   for (const item of entry.items) {
     const block = append(node('div', '', { className: 'draft-item' }), node('strong', `#${item.id} ${item.name}${item.caption ? ` (${item.caption})` : ''}`));
@@ -149,9 +160,10 @@ async function load() {
   document.title = `Feedback · ${info.title}`;
   const draft = takeDraft();
   const header = append(node('section', '', { className: 'hero' }), node('p', 'Gallery feedback', { className: 'eyebrow' }), node('h1', info.title));
-  const destination = info.link
-    ? node('p', `Sends to the agent working on ${info.link.scope}.`, { className: 'destination' })
-    : node('p', 'Not linked to an agent. Copy the feedback and paste it into chat.', { className: 'destination unlinked' });
+  const destination = !info.link
+    ? node('p', 'Not linked to an agent the host authorized. Copy the feedback and paste it into chat.', { className: 'destination unlinked' })
+    : info.link.listening ? node('p', `Sends to the agent working on ${info.link.scope}.`, { className: 'destination' })
+      : node('p', `The agent working on ${info.link.scope} isn’t listening right now. Copy the feedback and paste it into chat.`, { className: 'destination unlinked' });
   const parts = [header, destination];
   if (draft?.items?.length) parts.push(draftForm(info, draft));
   if (info.entries.length) {

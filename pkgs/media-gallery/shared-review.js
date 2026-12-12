@@ -188,7 +188,7 @@ function decisionText(review, round) {
   if (choice.feedback) lines.push(`Feedback: ${choice.feedback}`);
   for (const note of round.notes.filter(entry => (choice.notes ?? []).includes(entry.id))) {
     lines.push(`- ${noteWhere(round, note)}${note.text ? `: ${note.text}` : ''}`);
-    for (const shape of note.shapes ?? []) lines.push(`    - ${describe(shape)}`);
+    (note.shapes ?? []).forEach((shape, index) => lines.push(`    ${index + 1}. ${describe(shape)}`));
   }
   return lines.join('\n');
 }

@@ -122,6 +122,7 @@ button:disabled { opacity: .5; cursor: default; }
 .entry:target { outline: 1px solid var(--accent); outline-offset: .35rem; }
 .destination { padding: .8rem 1rem; border-left: 2px solid var(--accent); background: var(--panel); margin-bottom: 1.2rem; }
 .destination.unlinked { border-left-color: var(--pending); }
+.notice-change { color: var(--pending); }
 svg.marks { position: absolute; overflow: visible; pointer-events: none; transform-origin: center center; touch-action: none; }
 svg.marks.drawing { pointer-events: auto; cursor: crosshair; }
 svg.marks .halo { fill: none; stroke: rgba(20,18,14,.8); vector-effect: none; stroke-linecap: round; stroke-linejoin: round; }
@@ -131,4 +132,4 @@ svg.marks .head.ink { fill: #ff6a1a; }
 svg.marks .draft .ink { stroke-dasharray: 2 1.5; }
 svg.marks .pin { fill: #ff6a1a; stroke: rgba(20,18,14,.85); }
 svg.marks .pin-number { fill: #14120e; font-family: system-ui, sans-serif; font-weight: 600; text-anchor: middle; }
-svg.marks .label { fill: #fff; stroke: rgba(20,18,14,.85); paint-order: stroke; font-family: system-ui, sans-serif; font-weight: 500; }
+svg.marks .mark-label { fill: #fff; stroke: rgba(20,18,14,.85); paint-order: stroke; font-family: system-ui, sans-serif; font-weight: 500; }

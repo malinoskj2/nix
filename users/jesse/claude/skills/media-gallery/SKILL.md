@@ -70,10 +70,12 @@ Open **Needs review** for all pending rounds, or choose a repository to see its
 changes. Select an option to approve it. To request changes, enter feedback and
 select a preferred starting option if you have one. Use **Next review** to
 advance. Open **Compare, mark up an image or annotate a clip** to compare stills
-at the same zoom, play clips together, save a link to a paused frame, or draw
-circles, arrows and pinned notes on an image or paused frame. Saved notes and
+at the same zoom, play clips together, save a link to a paused frame, draw
+circles, arrows and pinned notes on a still image, or write a text note at a
+paused frame of a clip. Saved notes and
 their marks are frozen into the decision, listed in the notice the worker
-receives (positions as percentages across and down) and in `review-result`.
+receives (marks numbered as on the image, positions as percentages across and
+down) and in `review-result`.
 
 The access link stores the reviewer key in that browser until **Forget this
 device** removes it, so later review and feedback pages need no new link.
@@ -92,7 +94,11 @@ device** removes it, so later review and feedback pages need no new link.
    the host.
 4. From the host, issue each active worker its ticket with
    `media-gallery review-ticket REPO/CHANGE DISPATCH`. Give the ticket
-   only to the worker assigned to that change.
+   only to the worker assigned to that change. To let that worker receive
+   feedback from a gallery, add `--gallery <worktree>/.tmp/gallery`: the
+   host records that gallery, by its directory, as granted to that dispatch.
+   A later grant of the same gallery to another dispatch moves its feedback
+   there.
 
 ### Publish a gallery for chat feedback
 
@@ -133,23 +139,34 @@ device** removes it, so later review and feedback pages need no new link.
 
 ### Let the human send marked-up feedback
 
-In an Orca dispatch with a publisher ticket (`MEDIA_GALLERY_REVIEW_TICKET`, see
-[Submit a project review](#submit-a-project-review)), run `media-gallery link`
-after `serve`. It links the gallery to your dispatch and starts a watcher, like
-`review-submit` does. The viewer then shows **Send to agent…**. The human marks
-items up, opens the HTTPS send page, checks the draft and sends it with their
-reviewer key. You get one Orca notice per sending, listing each item, its marks
-and comment; `media-gallery feedback-result SLUG/ID` prints the full record. If
-the watcher stops, run `media-gallery feedback-notify` in the same dispatch.
+In an Orca dispatch whose publisher ticket (`MEDIA_GALLERY_REVIEW_TICKET`, see
+[Submit a project review](#submit-a-project-review)) the coordinator issued with
+`--gallery` for this gallery, run `media-gallery link` after `serve`. It links
+the gallery to your dispatch and starts a watcher, like `review-submit` does.
+Without that grant the link is refused; ask your coordinator for a ticket issued
+with `--gallery <your worktree>/.tmp/gallery`. If no watcher starts, `link` says
+so: run `media-gallery feedback-notify` in the same dispatch, since the gallery
+offers sending only while a watcher has checked in within the last 30 seconds.
 
-Only the dispatch that linked a gallery receives its feedback; another active
-dispatch can't take the link over, and once yours ends, sending is refused and
-the page offers copying instead. Without a link, the human can still mark up,
-use **Copy feedback** or download a marked PNG, and paste it into chat.
+The viewer and the drafts bar name the agent that will receive the feedback
+and show **Send to agent…**, disabled while that agent isn't listening. The
+human marks items up, opens the HTTPS send page, checks the draft and its
+recipient and sends it with their reviewer key. If the recipient changed after
+the page opened, sending is refused and the page shows the new one. You get one
+Orca notice per sending, listing each item, its numbered marks and comment;
+`media-gallery feedback-result SLUG/ID` prints the full record.
+
+Only the dispatch the host granted the gallery to receives its feedback, and
+once yours ends, sending is refused and the page offers copying instead.
+Without a verified link, or while no watcher is listening, the human can still
+mark up, use **Copy feedback** or download a marked PNG, and paste it into chat.
 
 Marks are saved in the human's browser against the item's file. Re-rendering
 an item to the same path hides marks made on the old render, so a sent note
-always describes the file you published.
+always describes the file you published. The gallery drops a draft once the hub
+has saved exactly that draft; a draft that was canceled, failed or edited
+since stays. Marks are numbered in drawing order, whatever their kind, on the
+image, the marked PNG, copied text and the notice.
 
 ### Generation details
 

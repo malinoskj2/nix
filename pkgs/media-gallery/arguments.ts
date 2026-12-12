@@ -9,7 +9,7 @@ const commands = ['init', 'batch', 'add', 'mark', 'edit', 'remove', 'section', '
 type Command = typeof commands[number];
 type Scope = 'main' | Command;
 type Option = 'caption' | 'note' | 'ask' | 'section' | Status | 'dir' | 'title' | 'section-note' | 'all' | 'local' | 'port' | 'bind' | 'url' | 'discover'
-  | 'generation' | 'model' | 'prompt' | 'seed';
+  | 'generation' | 'model' | 'prompt' | 'seed' | 'gallery';
 
 interface OptionSpec {
   name: Option;
@@ -70,7 +70,8 @@ const specs: Record<Scope, Spec> = {
     summary: 'publish a durable review round and print its receipt' },
   'review-result': { positional: { name: 'receipt', min: 1, max: 1 }, summary: 'read the decision for a review round' },
   'review-access': { summary: 'print the reviewer access link on the host' },
-  'review-ticket': { positional: { name: 'repo/change dispatch', min: 2, max: 2 }, summary: 'issue a scoped publisher ticket on the host' },
+  'review-ticket': { positional: { name: 'repo/change dispatch', min: 2, max: 2 }, summary: 'issue a scoped publisher ticket on the host',
+    options: [value('gallery', 'gallery directory this dispatch may link for feedback')] },
   'review-notify': { positional: { name: 'receipt', min: 1, max: 1 }, summary: 'resume decision notifications in the submitting Orca dispatch' },
   link: { summary: "link the gallery to this dispatch's publisher ticket so the human can send feedback to you" },
   'feedback-result': { positional: { name: 'feedback', min: 1, max: 1 }, summary: 'read feedback sent from a linked gallery' },

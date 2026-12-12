@@ -1,10 +1,12 @@
 import { randomUUID } from 'node:crypto';
 import { mkdirSync, readdirSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs';
 import { basename, join } from 'node:path';
-import { describeShape, isShapes, parseShapes, ShapeError } from './annotations.ts';
+import { isShapes, marksText, parseShapes, ShapeError } from './annotations.ts';
 import type { Shape } from './annotations.ts';
 import { config } from './config.ts';
+import { draftKey } from './draft-key.js';
 import { hasCode, isRecord, registered, revision } from './manifest.ts';
+import type { Gallery } from './manifest.ts';
 import { deliveryRecord, pendingDelivery, publicDelivery, recipientRecord } from './notices.ts';
 import type { Delivery, NoticeEntry, NoticeSource, ReviewRecipient } from './notices.ts';
 import { ReviewError } from './review-error.ts';
@@ -14,14 +16,23 @@ const feedbackId = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/u;
 const scopeId = /^[a-z0-9][a-z0-9-]{0,63}$/u;
 const itemLimit = 50;
 const textLimit = 8000;
+const listenWindow = 30_000;
+const sentLimit = 50;
 
-// Feedback goes only to the dispatch named in the host-issued ticket that linked the gallery, never to anything
-// the gallery's own files say.
-interface GalleryLink {
+// The host coordinator names the gallery directory a dispatch may link when it issues that dispatch's ticket. The
+// shared registry and the slug are both writable or guessable from a sandbox, so a link counts only while the
+// registry still points the slug at the directory the host granted, to the dispatch it granted it to.
+interface GalleryGrant {
   slug: string;
+  root: string;
   repo: string;
   change: string;
   dispatch: string;
+  granted: string;
+}
+
+interface GalleryLink extends Omit<GalleryGrant, 'granted'> {
+  id: string;
   origin: string;
   linked: string;
 }
@@ -42,6 +53,9 @@ interface FeedbackEntry {
   items: FeedbackItem[];
   recipient: ReviewRecipient;
   delivery?: Delivery;
+  scope?: string;
+  link?: string;
+  submission?: string;
 }
 
 interface FeedbackFile {
@@ -50,6 +64,7 @@ interface FeedbackFile {
 }
 
 const linkDir = (): string => join(config.reviewState, 'gallery-links');
+const grantDir = (): string => join(config.reviewState, 'gallery-grants');
 const feedbackDir = (): string => join(config.reviewState, 'gallery-feedback');
 
 function slugOf(value: unknown): string {
@@ -74,17 +89,28 @@ function writeRecord(directory: string, name: string, value: object): void {
   renameSync(pending, file);
 }
 
+function scoped(value: Record<string, unknown>, slug: string): boolean {
+  return value['slug'] === slug && typeof value['root'] === 'string' && typeof value['repo'] === 'string' && scopeId.test(value['repo'])
+    && typeof value['change'] === 'string' && scopeId.test(value['change']) && typeof value['dispatch'] === 'string';
+}
+
+function grantRecord(value: unknown, slug: string): value is GalleryGrant {
+  return isRecord(value) && scoped(value, slug) && typeof value['granted'] === 'string';
+}
+
 function linkRecord(value: unknown, slug: string): value is GalleryLink {
-  return isRecord(value) && value['slug'] === slug && typeof value['repo'] === 'string' && scopeId.test(value['repo'])
-    && typeof value['change'] === 'string' && scopeId.test(value['change'])
+  return isRecord(value) && scoped(value, slug) && typeof value['id'] === 'string' && feedbackId.test(value['id'])
     && recipientRecord({ dispatch: value['dispatch'], origin: value['origin'] }) && typeof value['linked'] === 'string';
+}
+
+function readGrant(slug: string): GalleryGrant | undefined {
+  const value = readRecord(join(grantDir(), `${slugOf(slug)}.json`));
+  return grantRecord(value, slug) ? value : undefined;
 }
 
 export function readLink(slug: string): GalleryLink | undefined {
   const value = readRecord(join(linkDir(), `${slugOf(slug)}.json`));
-  if (value === undefined) return undefined;
-  if (!linkRecord(value, slug)) throw new Error(`invalid gallery link: ${slug}`);
-  return value;
+  return linkRecord(value, slug) ? value : undefined;
 }
 
 interface Publisher {
@@ -92,18 +118,50 @@ interface Publisher {
   recipient: ReviewRecipient;
 }
 
-export async function linkGallery(publisher: Publisher, value: unknown, active: (dispatch: string) => Promise<boolean>): Promise<object> {
+// Runs on the host, from review-ticket --gallery: the coordinator's explicit choice of gallery for one dispatch.
+// A later grant for the same gallery replaces it, which retires the earlier dispatch's link.
+export function grantGallery(gallery: Gallery, publisher: Publisher): GalleryGrant {
+  const grant: GalleryGrant = { slug: gallery.slug, root: gallery.root, repo: publisher.key.repo, change: publisher.key.change,
+    dispatch: publisher.recipient.dispatch, granted: new Date().toISOString() };
+  writeRecord(grantDir(), `${grant.slug}.json`, grant);
+  return grant;
+}
+
+function sameScope(a: Omit<GalleryGrant, 'granted'>, b: Omit<GalleryGrant, 'granted'>): boolean {
+  return a.root === b.root && a.repo === b.repo && a.change === b.change && a.dispatch === b.dispatch;
+}
+
+export function verifiedLink(slug: string): { link: GalleryLink; gallery: Gallery } | undefined {
+  if (!gallerySlug.test(slug)) return undefined;
+  const link = readLink(slug);
+  const grant = readGrant(slug);
+  const gallery = registered(slug);
+  if (!link || !grant || !gallery) return undefined;
+  if (gallery.root !== grant.root || !sameScope(link, grant)) return undefined;
+  return { link, gallery };
+}
+
+const listeners = new Map<string, { id: string; dispatch: string; at: number }>();
+
+export function listening(link: GalleryLink, now = Date.now()): boolean {
+  const heard = listeners.get(link.slug);
+  return heard?.id === link.id && heard.dispatch === link.dispatch && now - heard.at < listenWindow;
+}
+
+export function linkGallery(publisher: Publisher, value: unknown): object {
   if (!isRecord(value)) throw new ReviewError('Expected a gallery link request.');
   const slug = slugOf(value['slug']);
   const gallery = registered(slug);
   if (!gallery) throw new ReviewError('The hub has no gallery by that name. Run media-gallery serve first.', 404);
-  const current = readLink(slug);
+  const grant = readGrant(slug);
   const { dispatch, origin } = publisher.recipient;
-  if (current && current.dispatch !== dispatch && await active(current.dispatch)) {
-    throw new ReviewError('Another active dispatch has linked this gallery.', 409);
+  const asked = { root: gallery.root, repo: publisher.key.repo, change: publisher.key.change, dispatch };
+  if (!grant || !sameScope({ slug, ...asked }, grant)) {
+    throw new ReviewError('The host has not granted this gallery to this dispatch. Ask the coordinator for a ticket issued with --gallery for it.', 403);
   }
-  const link: GalleryLink = { slug, repo: publisher.key.repo, change: publisher.key.change, dispatch, origin, linked: new Date().toISOString() };
+  const link: GalleryLink = { slug, ...asked, id: randomUUID(), origin, linked: new Date().toISOString() };
   writeRecord(linkDir(), `${slug}.json`, link);
+  listeners.delete(slug);
   return { slug, scope: `${link.repo}/${link.change}`, title: gallery.read().title, page: `${origin}${feedbackPath(slug)}` };
 }
 
@@ -141,16 +199,15 @@ function text(value: unknown, field: string, max: number): string {
   return value.trim();
 }
 
-function feedbackItems(slug: string, value: unknown): FeedbackItem[] {
+function feedbackItems(gallery: Gallery, value: unknown): FeedbackItem[] {
   if (!Array.isArray(value) || value.length > itemLimit) throw new ReviewError(`Send feedback on at most ${itemLimit} items.`);
-  const gallery = registered(slug);
-  if (!gallery) throw new ReviewError('The hub has no gallery by that name.', 404);
   const items = gallery.read().items;
   const seen = new Set<string>();
   return value.map((entry: unknown) => {
     if (!isRecord(entry) || typeof entry['id'] !== 'string') throw new ReviewError('Each feedback item names a gallery item.');
     const item = items.find(candidate => candidate.id === entry['id']);
-    if (!item || seen.has(item.id)) throw new ReviewError(`#${entry['id']} is not in this gallery.`);
+    if (seen.has(entry['id'])) throw new ReviewError(`#${entry['id']} is listed twice; send each item once.`);
+    if (!item) throw new ReviewError(`#${entry['id']} is not in this gallery.`);
     seen.add(item.id);
     let rev: string;
     try {
@@ -174,40 +231,60 @@ function feedbackItems(slug: string, value: unknown): FeedbackItem[] {
   });
 }
 
-export function sendFeedback(slug: string, value: unknown): ReturnType<typeof publicEntry> {
+const itemKeys = (entry: FeedbackEntry): string[] => entry.items.map(item => draftKey(item));
+
+// The page names the link it showed the human; a relink since then means a different recipient, so refuse rather than
+// send to an agent the human never saw. Call it again right before saving: it reads the records afresh.
+export function checkedRecipient(slug: string, expected: unknown, now = Date.now()): { link: GalleryLink; gallery: Gallery } {
+  const verified = verifiedLink(slugOf(slug));
+  if (!verified) throw new ReviewError('This gallery is not linked to an agent the host authorized. Copy the feedback instead.', 409);
+  const { link } = verified;
+  if (expected !== link.id) throw new ReviewError('The agent receiving this gallery\'s feedback changed. Reload to see who will receive it.', 409);
+  if (!listening(link, now)) throw new ReviewError('The agent isn\'t listening for feedback right now. Copy the feedback instead, or try again later.', 503);
+  return verified;
+}
+
+export function sendFeedback(slug: string, value: unknown): { created: boolean; entry: ReturnType<typeof publicEntry> } {
   if (!isRecord(value)) throw new ReviewError('Expected gallery feedback.');
-  const link = readLink(slugOf(slug));
-  if (!link) throw new ReviewError('This gallery is not linked to an agent. Copy the feedback instead.', 409);
+  const { link, gallery } = checkedRecipient(slug, value['link']);
   const message = text(value['message'], 'The message', textLimit);
-  const items = feedbackItems(slug, value['items'] ?? []);
+  const items = feedbackItems(gallery, value['items'] ?? []);
   if (message === '' && !items.some(item => item.comment !== '' || item.shapes.length > 0)) {
     throw new ReviewError('Write a message or mark an item before sending.');
   }
+  const submission = typeof value['submission'] === 'string' && feedbackId.test(value['submission']) ? value['submission'] : undefined;
+  const file = readFeedback(slug);
+  const keys = JSON.stringify(items.map(item => draftKey(item)));
+  const earlier = file.entries.find(entry => (submission !== undefined && entry.submission === submission)
+    || (entry.link === link.id && entry.message === message && JSON.stringify(itemKeys(entry)) === keys));
+  if (earlier) return { created: false, entry: publicEntry(earlier) };
   const at = new Date().toISOString();
   const entry: FeedbackEntry = {
     id: randomUUID(), at, message, items, recipient: { dispatch: link.dispatch, origin: link.origin }, delivery: pendingDelivery(at),
+    scope: `${link.repo}/${link.change}`, link: link.id, ...(submission !== undefined && { submission }),
   };
-  const file = readFeedback(slug);
   file.entries.push(entry);
   writeFeedback(file);
-  return publicEntry(entry);
+  return { created: true, entry: publicEntry(entry) };
 }
 
-function publicEntry({ recipient: _recipient, delivery: _delivery, ...entry }: FeedbackEntry) {
-  return { ...entry, notice: publicDelivery({ id: entry.id, recipient: _recipient, delivery: _delivery }) };
+function publicEntry({ recipient, delivery, scope, link: _link, submission: _submission, ...entry }: FeedbackEntry) {
+  return { ...entry, to: scope ?? null, notice: publicDelivery({ id: entry.id, recipient, delivery }) };
 }
 
 export function publicFeedback(slug: string): object {
-  const gallery = registered(slugOf(slug));
-  const link = readLink(slug);
-  if (!gallery && !link) throw new ReviewError('Unknown gallery.', 404);
+  const verified = verifiedLink(slugOf(slug));
+  const gallery = registered(slug);
+  const entries = readFeedback(slug).entries;
+  if (!gallery && entries.length === 0) throw new ReviewError('Unknown gallery.', 404);
+  const shown = verified?.gallery ?? gallery;
   return {
     slug,
-    title: gallery?.read().title ?? slug,
-    items: gallery?.view().items.map(({ id, name, caption, kind, v, size }) =>
+    title: shown?.read().title ?? slug,
+    items: shown?.view().items.map(({ id, name, caption, kind, v, size }) =>
       ({ id, name, caption, kind, rev: size === null ? null : revision(BigInt(v), BigInt(size)) })) ?? [],
-    link: link ? { scope: `${link.repo}/${link.change}` } : null,
-    entries: readFeedback(slug).entries.map(publicEntry),
+    link: verified ? { id: verified.link.id, scope: `${verified.link.repo}/${verified.link.change}`, listening: listening(verified.link) } : null,
+    entries: entries.map(publicEntry),
   };
 }
 
@@ -216,30 +293,42 @@ export function feedbackResult(slug: string, id: string): object | undefined {
   return entry && { ...publicEntry(entry), text: feedbackMessage(slug, entry).body };
 }
 
-export function feedbackLink(slug: string): { scope: string; origin: string } | undefined {
-  try {
-    const link = readLink(slug);
-    return link && { scope: `${link.repo}/${link.change}`, origin: link.origin };
-  } catch (error) {
-    if (error instanceof ReviewError) return undefined;
-    throw error;
-  }
+// What the plain-HTTP gallery page may know: who would receive feedback, whether they're listening, and keys for the
+// drafts the hub has saved, so the page can drop exactly those. No dispatch, ticket or reviewer key.
+export function feedbackLink(slug: string): { slug: string; sent: string[]; id?: string; scope?: string; origin?: string; listening?: boolean } | undefined {
+  if (!gallerySlug.test(slug)) return undefined;
+  const verified = verifiedLink(slug);
+  const sent = readFeedback(slug).entries.slice(-sentLimit).flatMap(itemKeys);
+  if (!verified && sent.length === 0) return undefined;
+  if (!verified) return { slug, sent };
+  const { link } = verified;
+  return { slug, sent, id: link.id, scope: `${link.repo}/${link.change}`, origin: link.origin, listening: listening(link) };
 }
 
-export function pendingFeedback(slug: string, dispatch: string): string[] {
+// A pending poll from the linked dispatch's watcher is what shows the agent is listening.
+export function pollFeedback(slug: string, publisher: Publisher): { state: 'linked'; pending: string[] } | { state: 'closed' } {
+  const verified = verifiedLink(slugOf(slug));
+  const { dispatch } = publisher.recipient;
+  if (!verified) return { state: 'closed' };
+  const { link } = verified;
+  if (link.dispatch !== dispatch || link.repo !== publisher.key.repo || link.change !== publisher.key.change) return { state: 'closed' };
+  listeners.set(slug, { id: link.id, dispatch, at: Date.now() });
+  return { state: 'linked', pending: pendingFeedback(slug, dispatch) };
+}
+
+function pendingFeedback(slug: string, dispatch: string): string[] {
   return readFeedback(slugOf(slug)).entries
     .filter(entry => entry.recipient.dispatch === dispatch && entry.delivery?.state === 'pending')
     .map(entry => entry.id);
 }
 
 function feedbackMessage(slug: string, entry: FeedbackEntry): { subject: string; body: string } {
-  const lines = [`Gallery feedback: ${entry.recipient.origin}${feedbackPath(slug, entry.id)}`];
+  const lines = [`Gallery feedback${entry.scope === undefined ? '' : ` for ${entry.scope}`}: ${entry.recipient.origin}${feedbackPath(slug, entry.id)}`];
   if (entry.message !== '') lines.push(`Message: ${entry.message}`);
   for (const item of entry.items.slice(0, 20)) {
     const label = item.caption === '' ? item.name : `${item.name} (${item.caption})`;
     lines.push(`#${item.id} ${label}, revision ${item.rev}${item.comment === '' ? '' : `: ${item.comment}`}`);
-    for (const shape of item.shapes.slice(0, 12)) lines.push(`  - ${describeShape(shape)}`);
-    if (item.shapes.length > 12) lines.push(`  - ${item.shapes.length - 12} more marks`);
+    lines.push(...marksText(item.shapes, '  ', 12));
   }
   if (entry.items.length > 20) lines.push(`${entry.items.length - 20} more items on the feedback page`);
   lines.push(`Full record: media-gallery feedback-result ${slug}/${entry.id}`);

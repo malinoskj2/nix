@@ -13,6 +13,14 @@ export function describe(shape) {
   return `note at ${point(shape.x, shape.y)}: ${shape.text}`;
 }
 
+// Where a mark's number sits: a note's pin is its number, a circle's sits on its upper-left edge and an arrow's on
+// its tail, so the numbers on the image match the numbered lists.
+export function badgeAt(shape) {
+  if (shape.type === 'circle') return { x: clamp(shape.x - shape.rx * Math.SQRT1_2), y: clamp(shape.y - shape.ry * Math.SQRT1_2) };
+  if (shape.type === 'arrow') return { x: shape.x1, y: shape.y1 };
+  return { x: shape.x, y: shape.y };
+}
+
 function el(tag, attributes = {}, parent) {
   const node = document.createElementNS(SVG, tag);
   for (const [key, value] of Object.entries(attributes)) node.setAttribute(key, String(value));
@@ -142,8 +150,7 @@ export class Annotator {
     const h = UNITS * this.#ratio;
     svg.replaceChildren();
     const shapes = this.#draft ? [...this.#shapes, this.#draft] : this.#shapes;
-    let number = 0;
-    for (const shape of shapes) {
+    for (const [index, shape] of shapes.entries()) {
       const group = el('g', { class: shape === this.#draft ? 'mark draft' : 'mark' }, svg);
       const strokes = (tag, attributes) => {
         el(tag, { ...attributes, class: 'halo', 'stroke-width': 6 * unit }, group);
@@ -155,14 +162,16 @@ export class Annotator {
         const [x1, y1, x2, y2] = [shape.x1 * UNITS, shape.y1 * h, shape.x2 * UNITS, shape.y2 * h];
         strokes('line', { x1, y1, x2, y2 });
         strokes('polygon', { points: arrowHead(x1, y1, x2, y2, 16 * unit), class: 'head' });
-      } else {
-        number += 1;
-        const [x, y] = [shape.x * UNITS, shape.y * h];
-        el('circle', { cx: x, cy: y, r: 12 * unit, class: 'pin', 'stroke-width': 2 * unit }, group);
-        el('text', { x, y, 'font-size': 13 * unit, class: 'pin-number', dy: '.35em' }, group).textContent = String(number);
+      }
+      const badge = badgeAt(shape);
+      const [bx, by] = [badge.x * UNITS, badge.y * h];
+      el('circle', { cx: bx, cy: by, r: 12 * unit, class: 'pin', 'stroke-width': 2 * unit }, group);
+      el('text', { x: bx, y: by, 'font-size': 13 * unit, class: 'pin-number', dy: '.35em' }, group).textContent = String(index + 1);
+      if (shape.type === 'note') {
+        const [x, y] = [bx, by];
         const label = shape.text.length > 48 ? `${shape.text.slice(0, 47)}…` : shape.text;
         const flip = shape.x > 0.6;
-        const text = el('text', { x: x + (flip ? -18 : 18) * unit, y, dy: '.35em', 'font-size': 14 * unit, class: 'label',
+        const text = el('text', { x: x + (flip ? -18 : 18) * unit, y, dy: '.35em', 'font-size': 14 * unit, class: 'mark-label',
           'text-anchor': flip ? 'end' : 'start', 'stroke-width': 4 * unit }, group);
         text.textContent = label;
       }
@@ -252,9 +261,9 @@ export async function composite(image, shapes) {
     draw();
     context.stroke();
   };
-  let number = 0;
   context.lineJoin = context.lineCap = 'round';
-  for (const shape of shapes) {
+  const radius = line * 5;
+  for (const [index, shape] of shapes.entries()) {
     if (shape.type === 'circle') {
       stroke(() => { context.beginPath(); context.ellipse(shape.x * w, shape.y * h, shape.rx * w, shape.ry * h, 0, 0, Math.PI * 2); });
     } else if (shape.type === 'arrow') {
@@ -268,18 +277,21 @@ export async function composite(image, shapes) {
         context.lineTo(head[0][0], head[0][1]);
         context.lineTo(head[2][0], head[2][1]);
       });
-    } else {
-      number += 1;
-      const radius = line * 5;
-      context.beginPath();
-      context.arc(shape.x * w, shape.y * h, radius, 0, Math.PI * 2);
-      context.fillStyle = '#ff6a1a';
-      context.fill();
-      context.font = `600 ${radius * 1.1}px system-ui, sans-serif`;
-      context.textAlign = 'center';
-      context.textBaseline = 'middle';
-      context.fillStyle = '#14120e';
-      context.fillText(String(number), shape.x * w, shape.y * h);
+    }
+    const badge = badgeAt(shape);
+    context.beginPath();
+    context.arc(badge.x * w, badge.y * h, radius, 0, Math.PI * 2);
+    context.fillStyle = '#ff6a1a';
+    context.fill();
+    context.lineWidth = Math.max(1, line / 2);
+    context.strokeStyle = 'rgba(20,18,14,.85)';
+    context.stroke();
+    context.font = `600 ${radius * 1.1}px system-ui, sans-serif`;
+    context.textAlign = 'center';
+    context.textBaseline = 'middle';
+    context.fillStyle = '#14120e';
+    context.fillText(String(index + 1), badge.x * w, badge.y * h);
+    if (shape.type === 'note') {
       context.font = `500 ${radius * 1.2}px system-ui, sans-serif`;
       const flip = shape.x > 0.6;
       context.textAlign = flip ? 'right' : 'left';
@@ -322,5 +334,5 @@ svg.marks .head.ink { fill: #ff6a1a; }
 svg.marks .draft .ink { stroke-dasharray: 2 1.5; }
 svg.marks .pin { fill: #ff6a1a; stroke: rgba(20,18,14,.85); }
 svg.marks .pin-number { fill: #14120e; font-family: system-ui, sans-serif; font-weight: 600; text-anchor: middle; }
-svg.marks .label { fill: #fff; stroke: rgba(20,18,14,.85); paint-order: stroke; font-family: system-ui, sans-serif; font-weight: 500; }
+svg.marks .mark-label { fill: #fff; stroke: rgba(20,18,14,.85); paint-order: stroke; font-family: system-ui, sans-serif; font-weight: 500; }
 `;
