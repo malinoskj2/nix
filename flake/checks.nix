@@ -1,6 +1,7 @@
 {
   inputs,
   lib,
+  nixosHostSystems,
   self,
   ...
 }:
@@ -14,7 +15,7 @@
     }:
     let
       hostsOnSystem = lib.filterAttrs (
-        _: host: host.pkgs.stdenv.hostPlatform.system == system
+        name: _: nixosHostSystems.${name} == system
       ) self.nixosConfigurations;
       localPackages = lib.filterAttrs (_: lib.meta.availableOn pkgs.stdenv.hostPlatform) (
         import ../pkgs { inherit pkgs; }
@@ -39,7 +40,12 @@
           };
         };
       hostChecks = lib.mapAttrs' (
-        name: host: lib.nameValuePair "host-${name}" host.config.system.build.toplevel
+        name: host:
+        lib.nameValuePair "host-${name}" (
+          assert lib.assertMsg (host.pkgs.stdenv.hostPlatform.system == system)
+            "nixosHosts in flake.nix declares ${name} as ${system}, but it builds for ${host.pkgs.stdenv.hostPlatform.system}";
+          host.config.system.build.toplevel
+        )
       ) hostsOnSystem;
     in
     {

@@ -4,13 +4,19 @@ usage() {
 Usage: nix-land [--dry-run] [--no-switch] [--no-refresh] <branch|--from-worktree PATH> --expect SHA
 
 Merge the reviewed commit SHA of <branch> into main of the nix repository in a
-temporary clone, run `nix flake check` and rust-lints on any Rust the branch changes, push main
+temporary clone, check it one target at a time and run rust-lints on any Rust the branch changes, push main
 (through the Betterleaks push gate), move the local main, run host-switch and
 then bot-sandbox-refresh. It prunes stale remote-tracking refs, which sandboxes can't. Local main must equal origin/main, and the repository
 must pass git-repo-guard; git runs without the repository's hooks or fsmonitor.
 
-The flake check stops at its first failed build. When the only failures are VM tests that
-timed out or orca-ade tests that timed out under load, it runs once more.
+The checks replace `nix flake check`, which evaluated every host and check at once: one
+command lists the flake's outputs and checks their structure, then every package, shell, app
+and formatter of this system and every host without a check here is evaluated, and every
+check of this system built (hosts last), each in its own Nix command with --max-jobs 1, and only while
+MemAvailable is at least 16 GiB (it waits up to NIX_LAND_MEMORY_WAIT seconds, 1800 by
+default, then fails at stage memory). The first failure stops the landing. When the only
+failures are VM tests that timed out or orca-ade tests that timed out under load, that check
+runs once more, once per landing.
 
   --dry-run     merge and check only; push, main, switch and refresh are skipped
   --no-switch   stop after pushing and moving main
@@ -94,9 +100,12 @@ git() {
     -c gc.auto=0 -c maintenance.auto=false "$@"
 }
 
-wt='' check_log=''
+wt='' check_log='' step_log='' step_out=''
 cleanup() {
-  [[ -n $check_log ]] && rm -f -- "$check_log"
+  local file
+  for file in "$check_log" "$step_log" "$step_out"; do
+    [[ -n $file ]] && rm -f -- "$file"
+  done
   if [[ -n $wt && -d $wt ]]; then
     chmod -R u+w -- "$wt" 2>/dev/null || true
     rm -rf -- "$wt"
@@ -115,6 +124,38 @@ fail() {
 }
 
 say() { echo "nix-land: $*" >&2; }
+
+# Every evaluation and build runs alone, one target per command and one build job at a time,
+# and only while the machine has 16 GiB available: home ran out of memory once with several
+# hosts and every check in flight together.
+min_available_kib=$((16 * 1024 * 1024))
+meminfo=${NIX_LAND_MEMINFO:-/proc/meminfo}
+memory_wait=${NIX_LAND_MEMORY_WAIT:-1800}
+memory_poll=30
+[[ $memory_wait =~ ^[0-9]+$ ]] || fail usage 'NIX_LAND_MEMORY_WAIT must be a number of seconds'
+memory_gate() {
+  local what=$1 waited=0 available
+  while :; do
+    available=$(awk '$1 == "MemAvailable:" && $2 ~ /^[0-9]+$/ { print $2; found = 1; exit } END { exit !found }' "$meminfo" 2>/dev/null) ||
+      fail memory "cannot read MemAvailable from $meminfo before $what"
+    ((available >= min_available_kib)) && return 0
+    if ((waited >= memory_wait)); then
+      fail memory "only $((available / 1048576)) GiB available before $what after waiting ${waited}s; nix-land needs 16 GiB"
+    fi
+    say "waiting for 16 GiB available before $what ($((available / 1048576)) GiB now)"
+    sleep "$memory_poll"
+    waited=$((waited + memory_poll))
+  done
+}
+
+nix_one() {
+  local command=$1
+  shift
+  nix "$command" --max-jobs 1 "$@"
+}
+
+# The first error a step wrote, from its own log rather than the landing's whole log.
+first_error() { grep -m1 -E '^error' "$step_log" | cut -c1-200 || true; }
 
 guard_out=$(git-repo-guard "$repo" 2>&1) || fail preflight "${guard_out//$'\n'/; }"
 git -C "$repo" rev-parse --git-dir >/dev/null 2>&1 || fail preflight "$repo is not a git repository"
@@ -220,13 +261,18 @@ for file in "${rust_files[@]}"; do
   manifest=${manifest#./}
   [[ " ${manifests[*]} " == *" $manifest "* ]] || manifests+=("$manifest")
 done
+step_log=$(mktemp "${TMPDIR:-/tmp}/nix-land-step.XXXXXX") || fail preflight 'cannot create a temporary log'
+step_out=$(mktemp "${TMPDIR:-/tmp}/nix-land-out.XXXXXX") || fail preflight 'cannot create a temporary file'
 for manifest in "${manifests[@]}"; do
   say "rust-lints on $manifest, in a Nix build"
   [[ -f $(dirname "$manifest")/Cargo.lock ]] || fail rust-lints "$manifest has no Cargo.lock next to it to vendor its crates from"
-  report=$(nix build --impure --no-link --print-out-paths --print-build-logs -f "$NIX_LAND_LINT" \
-    --argstr src "$wt" --argstr rev "$merged" --argstr manifest "$manifest" 2>>"$log") ||
-    fail rust-lints "could not run rust-lints for $manifest in a Nix build: $(grep -m1 -E '^error' "$log" | cut -c1-200)"
-  cat "$report/log" >>"$log"
+  memory_gate "rust-lints on $manifest"
+  if ! report=$(nix_one build --impure --no-link --print-out-paths --print-build-logs -f "$NIX_LAND_LINT" \
+    --argstr src "$wt" --argstr rev "$merged" --argstr manifest "$manifest" 2>"$step_log"); then
+    cat "$step_log" >>"$log"
+    fail rust-lints "could not run rust-lints for $manifest in a Nix build: $(first_error)"
+  fi
+  cat "$step_log" "$report/log" >>"$log"
   lint_status=$(<"$report/status")
   case $lint_status in
     0) ;;
@@ -267,39 +313,119 @@ known_flake() {
   esac
 }
 
-# No --keep-going: the first failed build stops the check, so a broken landing gives the lock
-# back instead of building everything else first.
-check_log=$(mktemp "${TMPDIR:-/tmp}/nix-land-check.XXXXXX") || fail flake-check 'cannot create a temporary log'
-retried=''
-for attempt in 1 2; do
-  say "nix flake check, attempt $attempt (log: $log)"
-  echo "nix-land: nix flake check, attempt $attempt" >>"$log"
-  if nix flake check --print-build-logs >"$check_log" 2>&1; then
-    cat "$check_log" >>"$log"
-    break
-  fi
-  cat "$check_log" >>"$log"
-  mapfile -t failed < <(failed_builds "$check_log")
-  if ((${#failed[@]})); then
-    summary="failed builds: $(printf '%s\n' "${failed[@]}" | paste -sd, - | sed 's/,/, /g')"
+# Every Nix command below names one target of the merged commit itself, so nothing evaluates
+# all checks or more than one host at once, as nix flake check did.
+[[ $wt =~ ^[A-Za-z0-9/._-]+$ ]] || fail flake-check "the temporary clone's path $wt has characters nix-land won't quote"
+flake="git+file://$wt?rev=$merged"
+# Runs in this shell, not a command substitution, so its failure ends the landing; the output
+# goes to $step_out.
+step() {
+  local what=$1
+  shift
+  memory_gate "$what"
+  echo "nix-land: $what" >>"$log"
+  if nix_one "$@" >"$step_out" 2>"$step_log"; then
+    cat "$step_log" >>"$log"
   else
-    summary="no build failed; $(grep -m1 -E '^error: .' "$check_log" | cut -c1-200 || true)"
+    cat "$step_log" >>"$log"
+    fail flake-check "$what failed: $(first_error)"
   fi
-  grep -E '^error: (Cannot build|builder for)|^ *Reason: builder|timeout reached; test terminating|^[^ ]+>  FAIL |^[^ ]+> Error: (Test|Hook) timed out' "$check_log" |
-    head -n 40 >&2 || true
-  flaky=$((${#failed[@]} > 0))
-  for name in "${failed[@]}"; do
-    known_flake "$name" "$check_log" || flaky=0
+}
+
+step 'reading the local system' eval --raw --impure --expr builtins.currentSystem
+system=$(<"$step_out")
+[[ $system =~ ^[a-z0-9_]+-[a-z0-9_]+$ ]] || fail flake-check "unexpected local system $system"
+
+say "listing the flake's outputs for $system"
+step "listing the flake's outputs" eval --json --no-update-lock-file -f "$NIX_LAND_STRUCTURE" \
+  --apply "f: f { flake = \"$flake\"; system = \"$system\"; }"
+structure=$(<"$step_out")
+printf '%s\n' "$structure" >>"$log"
+jq -e '([.problems, .checks, .packages, .devShells, .apps, .hosts] | all(type == "array" and all(type == "string")))
+  and (.formatter | type == "boolean")' <<<"$structure" >/dev/null 2>&1 || fail flake-check "the flake's output listing is incomplete"
+names() { jq -r --arg kind "$1" '.[$kind][]' <<<"$structure"; }
+mapfile -t problems < <(names problems)
+((${#problems[@]} == 0)) || fail flake-check "flake structure: $(printf '%s; ' "${problems[@]}" | sed 's/; $//')"
+mapfile -t checks < <(names checks)
+mapfile -t packages < <(names packages)
+mapfile -t dev_shells < <(names devShells)
+mapfile -t apps < <(names apps)
+mapfile -t hosts < <(names hosts)
+has_check() { [[ " ${checks[*]} " == *" $1 "* ]]; }
+# A listing that lost its checks would pass everything; nix-land's own check is always there.
+has_check nix-land || fail flake-check "checks.$system.nix-land is missing, so the flake's checks were not found"
+
+# nix flake check also evaluated every package, shell and app and the formatter for this system,
+# and every NixOS configuration; the host checks build the hosts of this system.
+say "evaluating ${#packages[@]} package(s), ${#dev_shells[@]} shell(s) and ${#apps[@]} app(s), one at a time"
+for name in "${packages[@]}"; do
+  step "evaluating packages.$system.$name" eval --raw --no-update-lock-file "$flake#packages.$system.$name.drvPath"
+done
+for name in "${dev_shells[@]}"; do
+  step "evaluating devShells.$system.$name" eval --raw --no-update-lock-file "$flake#devShells.$system.$name.drvPath"
+done
+for name in "${apps[@]}"; do
+  step "evaluating apps.$system.$name" eval --raw --no-update-lock-file "$flake#apps.$system.$name" \
+    --apply 'app: if app.type == "app" && builtins.isString app.program then "app" else "other"'
+  [[ $(<"$step_out") == app ]] || fail flake-check "apps.$system.$name is not an app with a program"
+done
+if [[ $(jq -r .formatter <<<"$structure") == true ]]; then
+  step "evaluating formatter.$system" eval --raw --no-update-lock-file "$flake#formatter.$system.drvPath"
+fi
+for host in "${hosts[@]}"; do
+  has_check "host-$host" && continue
+  say "evaluating host $host"
+  # shellcheck disable=SC2016
+  step "evaluating nixosConfigurations.$host" eval --raw --no-update-lock-file "$flake#nixosConfigurations.$host" \
+    --apply 'host: "${host.pkgs.stdenv.hostPlatform.system} ${host.config.system.build.toplevel.type}"'
+  result=$(<"$step_out")
+  [[ ${result#* } == derivation ]] || fail flake-check "nixosConfigurations.$host's toplevel is not a derivation"
+  [[ ${result%% *} != "$system" ]] || fail flake-check "host $host builds for $system, but checks.$system.host-$host is missing"
+done
+
+# Hosts go last, so the small checks fail sooner. The first failure stops the landing and gives
+# the lock back instead of building everything else first.
+mapfile -t ordered < <(printf '%s\n' "${checks[@]}" | grep -v '^host-' || true)
+mapfile -t -O "${#ordered[@]}" ordered < <(printf '%s\n' "${checks[@]}" | grep '^host-' || true)
+check_log=$(mktemp "${TMPDIR:-/tmp}/nix-land-check.XXXXXX") || fail flake-check 'cannot create a temporary log'
+retried='' retried_check=''
+for name in "${ordered[@]}"; do
+  attempt=1
+  while :; do
+    memory_gate "checks.$system.$name"
+    say "building checks.$system.$name, attempt $attempt"
+    echo "nix-land: checks.$system.$name, attempt $attempt" >>"$log"
+    if nix_one build --no-link --print-build-logs --no-update-lock-file "$flake#checks.$system.$name" >"$check_log" 2>&1; then
+      cat "$check_log" >>"$log"
+      break
+    fi
+    cat "$check_log" >>"$log"
+    mapfile -t failed < <(failed_builds "$check_log")
+    if ((${#failed[@]})); then
+      summary="failed builds: $(printf '%s\n' "${failed[@]}" | paste -sd, - | sed 's/,/, /g')"
+    else
+      summary="no build failed; $(grep -m1 -E '^error: .' "$check_log" | cut -c1-200 || true)"
+    fi
+    grep -E '^error: (Cannot build|builder for)|^ *Reason: builder|timeout reached; test terminating|^[^ ]+>  FAIL |^[^ ]+> Error: (Test|Hook) timed out' "$check_log" |
+      head -n 40 >&2 || true
+    flaky=$((${#failed[@]} > 0))
+    for failed_name in "${failed[@]}"; do
+      known_flake "$failed_name" "$check_log" || flaky=0
+    done
+    # One retry per landing, as when the whole flake check ran once more.
+    if [[ -z $retried ]] && ((flaky)); then
+      say "only known flakes failed (${failed[*]}); retrying checks.$system.$name once"
+      retried=${failed[*]} retried_check=$name attempt=2
+      continue
+    fi
+    if [[ $name == "$retried_check" ]]; then
+      fail flake-check "checks.$system.$name failed on its retry after known flakes in $retried: $summary"
+    fi
+    fail flake-check "checks.$system.$name failed: $summary"
   done
-  if ((attempt == 1 && flaky)); then
-    say "only known flakes failed (${failed[*]}); retrying the flake check once"
-    retried=${failed[*]}
-    continue
-  fi
-  fail flake-check "nix flake check failed${retried:+ on its retry after known flakes in $retried}: $summary"
 done
 if [[ -n $retried ]]; then
-  say "nix flake check passed on its retry, after known flakes in: $retried"
+  say "checks.$system.$retried_check passed on its retry, after known flakes in: $retried"
 fi
 
 if [[ -n $dry_run ]]; then

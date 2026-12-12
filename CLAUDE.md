@@ -21,8 +21,10 @@ the exported package list, and imports the single-concern modules in `flake/`:
   overlays.
 - `hosts.nix`: `mkHost.nixos`, which builds a NixOS host with the Linux nixpkgs
   arguments and the configuration revision.
-- `checks.nix`: `host-<name>` for each host on its system, `devshell`, and the
-  Unreal sandbox test on x86_64. Host closures build the packages they use.
+- `checks.nix`: `host-<name>` for each host on the system `nixosHosts` in
+  `flake.nix` declares for it (listing a system's checks never evaluates a
+  host, and the check fails if the host builds for another system), `devshell`,
+  and the Unreal sandbox test on x86_64. Host closures build the packages they use.
   Evaluation fails if a package in `pkgs/` is missing from `flake.nix`'s `exportedPackages`.
 - `formatting.nix`: treefmt-nix.
 - `devshell.nix`: treefmt, nh, nixd, nvd and the formatters.

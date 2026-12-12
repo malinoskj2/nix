@@ -123,13 +123,14 @@
           "aarch64-linux"
           "x86_64-linux"
         ];
-        nixosHosts = [
-          "home"
-          "katana"
-          "mac-vm"
-          "media"
-          "pi"
-        ];
+        # Each host's system, declared so listing a system's checks never evaluates a host.
+        nixosHosts = {
+          home = "x86_64-linux";
+          katana = "x86_64-linux";
+          mac-vm = "aarch64-linux";
+          media = "x86_64-linux";
+          pi = "aarch64-linux";
+        };
         exportedPackages = [
           "24-freeze"
           "corecycler"
@@ -217,7 +218,9 @@
           ./flake/nixpkgs.nix
         ];
 
-        flake.nixosConfigurations = lib.genAttrs nixosHosts mkHost.nixos;
+        _module.args.nixosHostSystems = nixosHosts;
+
+        flake.nixosConfigurations = lib.mapAttrs (name: _: mkHost.nixos name) nixosHosts;
 
         perSystem =
           { pkgs, ... }:

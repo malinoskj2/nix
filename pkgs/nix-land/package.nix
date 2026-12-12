@@ -7,6 +7,7 @@
   gnugrep,
   gnused,
   host-switch,
+  jq,
   path,
   replaceVars,
   runCommand,
@@ -26,11 +27,15 @@ writeShellApplication {
     gnugrep
     gnused
     host-switch
+    jq
     util-linux
   ];
-  runtimeEnv.NIX_LAND_LINT = replaceVars ./lint.nix {
-    nixpkgs = path;
-    rustLints = rust-lints;
+  runtimeEnv = {
+    NIX_LAND_LINT = replaceVars ./lint.nix {
+      nixpkgs = path;
+      rustLints = rust-lints;
+    };
+    NIX_LAND_STRUCTURE = "${./structure.nix}";
   };
   text = builtins.readFile ./nix-land.sh;
   passthru.tests.landing =
@@ -44,6 +49,7 @@ writeShellApplication {
           git-repo-guard
           gnugrep
           gnused
+          jq
           util-linux
         ];
       }

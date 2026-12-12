@@ -3,8 +3,8 @@ set -euo pipefail
 
 script=$1
 root=$PWD
-export HOME=$root/home GIT_CONFIG_NOSYSTEM=1
-mkdir -p "$HOME" stubs
+export HOME=$root/home GIT_CONFIG_NOSYSTEM=1 TMPDIR=$root/tmp
+mkdir -p "$HOME" "$TMPDIR" stubs
 git config --global user.name test
 git config --global user.email test@example.com
 git config --global init.defaultBranch main
@@ -12,26 +12,82 @@ git config --global hook.betterleaks-push-gate.event pre-push
 git config --global hook.betterleaks-push-gate.command true
 git config --global url."$root/origin.git".insteadOf git@example.com:nix.git
 printf '#!/bin/sh\nexit 0\n' >stubs/bot-sandbox-refresh
-# The lint build reports LINT_STATUS, or fails to build when it is "error". The Nth flake
-# check prints checks/N and fails when it exists.
-cat >stubs/nix <<STUB
-#!/bin/sh
-if [ "\$1" = flake ]; then
-  echo "\$*" >>"$root/check-runs"
-  n=\$(wc -l <"$root/check-runs")
-  [ -f "$root/checks/\$n" ] || exit 0
-  cat "$root/checks/\$n"
-  exit 1
-fi
-[ "\$1" = build ] || exit 0
-echo "\$@" >>"$root/lint-builds"
-[ "\$LINT_STATUS" = error ] && { echo 'error: build failed' >&2; exit 1; }
-mkdir -p "$root/report"
-echo "\$LINT_STATUS" >"$root/report/status"
-: >"$root/report/log"
-echo "$root/report"
+# The lint build reports LINT_STATUS, or fails to build when it is "error". Each build of a
+# check NAME prints checks/NAME.N and fails when it exists, N counting that check's builds.
+# Evaluations fail with eval-fail/ATTR's text, and a host evaluates to host-system/HOST's
+# system, aarch64-linux by default. Every call is recorded in nix-calls.
+cat >nix-stub.bash <<'STUB'
+set -u
+printf '%s\n' "$*" >>"$NIX_LAND_TEST_ROOT/nix-calls"
+root=$NIX_LAND_TEST_ROOT
+command=$1
+shift
+target=''
+for arg in "$@"; do
+  case $arg in *'#'*) target=${arg#*#} ;; esac
+done
+case $command in
+  eval)
+    if [[ " $* " == *' builtins.currentSystem '* ]]; then
+      printf x86_64-linux
+    elif [[ " $* " == *' -f '* ]]; then
+      if [[ -f $root/structure-error ]]; then
+        cat "$root/structure-error" >&2
+        exit 1
+      fi
+      cat "$root/structure.json"
+    elif [[ -f $root/eval-fail/$target ]]; then
+      cat "$root/eval-fail/$target" >&2
+      exit 1
+    else
+      case $target in
+        nixosConfigurations.*)
+          host=${target#nixosConfigurations.}
+          system=aarch64-linux
+          [[ -f $root/host-system/$host ]] && system=$(<"$root/host-system/$host")
+          printf '%s derivation' "$system"
+          ;;
+        apps.*) printf app ;;
+        *) printf /nix/store/00000000000000000000000000000000-x.drv ;;
+      esac
+    fi
+    ;;
+  build)
+    if [[ $target == checks.* ]]; then
+      name=${target#checks.*.}
+      echo "$name" >>"$root/check-runs"
+      n=$(grep -cxF -- "$name" "$root/check-runs")
+      [[ -f $root/checks/$name.$n ]] || exit 0
+      cat "$root/checks/$name.$n"
+      exit 1
+    fi
+    echo "$command $*" >>"$root/lint-builds"
+    if [[ $LINT_STATUS == error ]]; then
+      echo 'error: build failed' >&2
+      exit 1
+    fi
+    mkdir -p "$root/report"
+    echo "$LINT_STATUS" >"$root/report/status"
+    : >"$root/report/log"
+    echo "$root/report"
+    ;;
+  *)
+    echo "unexpected nix $command" >&2
+    exit 1
+    ;;
+esac
 STUB
-export NIX_LAND_LINT=$root/lint.nix LINT_STATUS=0
+printf '#!/bin/sh\nexec bash %s/nix-stub.bash "$@"\n' "$root" >stubs/nix
+export NIX_LAND_TEST_ROOT=$root NIX_LAND_LINT=$root/lint.nix NIX_LAND_STRUCTURE=$root/structure.nix LINT_STATUS=0
+export NIX_LAND_MEMINFO=$root/meminfo NIX_LAND_MEMORY_WAIT=0
+plenty_of_memory() { printf 'MemTotal:       67108864 kB\nMemAvailable:   %s kB\n' "${1:-33554432}" >meminfo; }
+plenty_of_memory
+default_structure() {
+  cat >structure.json <<'JSON'
+{"problems":[],"checks":["host-home","nix-land","unit"],"packages":["a","b"],"devShells":["default"],"apps":["run"],"hosts":["home","pi"],"formatter":true}
+JSON
+}
+default_structure
 cat >stubs/host-switch <<EOF
 #!/bin/sh
 echo "\$@" >"$root/switched"
@@ -41,7 +97,10 @@ chmod +x stubs/*
 export PATH=$root/stubs:$PATH
 
 setup() {
-  rm -rf origin.git nix switched
+  rm -rf origin.git nix switched nix-calls check-runs checks eval-fail host-system structure-error
+  mkdir checks eval-fail host-system
+  default_structure
+  plenty_of_memory
   git init --quiet --bare origin.git
   git init --quiet nix
   git -C nix commit --quiet --allow-empty -m base
@@ -219,43 +278,46 @@ orca_timeout() {
 }
 check_case() {
   setup
-  rm -rf checks check-runs
-  mkdir checks
 }
 
 check_case
-orca_timeout >checks/1
+orca_timeout >checks/unit.1
 out=$(land --no-switch work --expect "$(work_sha)")
 [[ $out == LANDED* ]] || {
   echo "a retried orca-ade timeout did not land: $out" >&2
   cat stderr >&2
   exit 1
 }
-[[ $(wc -l <check-runs) == 2 ]]
-if grep -q -- --keep-going check-runs; then
-  echo 'the flake check still keeps going after a failure' >&2
-  exit 1
-fi
-grep -q 'passed on its retry, after known flakes in: orca-ade-1.4.302' stderr
+[[ $(grep -cx unit check-runs) == 2 ]]
+grep -q 'checks.x86_64-linux.unit passed on its retry, after known flakes in: orca-ade-1.4.302' stderr
 
 check_case
-vm_timeout >checks/1
+vm_timeout >checks/unit.1
 {
   echo 'vm-test-run-secret-unlock> !!! RequestedAssertionFailed: action timed out after 90.12 seconds (timeout=90)'
   failed_check vm-test-run-secret-unlock 'builder failed with exit code 1.'
-} >checks/2
+} >checks/unit.2
 expect_failure flake-check
-[[ $(wc -l <check-runs) == 2 ]]
-grep -q 'failed on its retry after known flakes in vm-test-run-secret-unlock: failed builds: vm-test-run-secret-unlock' stderr
+[[ $(grep -cx unit check-runs) == 2 ]]
+grep -q 'checks.x86_64-linux.unit failed on its retry after known flakes in vm-test-run-secret-unlock: failed builds: vm-test-run-secret-unlock' stderr
+grep -qx host-home check-runs && exit 1
 [[ $(git -C origin.git rev-parse main) == $(git -C nix rev-parse main) ]]
+
+# One retry per landing: a second check's known flake fails the landing.
+check_case
+vm_timeout >checks/nix-land.1
+vm_timeout >checks/unit.1
+expect_failure flake-check
+grep -q 'flake-check failed: checks.x86_64-linux.unit failed: failed builds: vm-test-run-secret-unlock$' stderr
+[[ $(grep -cx unit check-runs) == 1 ]]
 
 check_case
 {
   vm_timeout
   failed_check hello-2.12 'builder failed with exit code 2.'
-} >checks/1
+} >checks/unit.1
 expect_failure flake-check
-[[ $(wc -l <check-runs) == 1 ]]
+[[ $(grep -cx unit check-runs) == 1 ]]
 grep -q 'failed builds: hello-2.12, vm-test-run-secret-unlock' stderr
 
 check_case
@@ -264,9 +326,9 @@ check_case
   echo 'orca-ade> AssertionError: expected 1 to be 2'
   echo 'orca-ade>   error: AgentSessionJournalError: journal SQL reader is closed'
   failed_check orca-ade-1.4.302 'builder failed with exit code 1.'
-} >checks/1
+} >checks/unit.1
 expect_failure flake-check
-[[ $(wc -l <check-runs) == 1 ]]
+[[ $(grep -cx unit check-runs) == 1 ]]
 
 check_case
 {
@@ -276,13 +338,118 @@ check_case
   echo 'orca-ade>  FAIL   node  src/b.test.ts > counts'
   echo 'orca-ade> AssertionError: expected 1 to be 2'
   failed_check orca-ade-1.4.302 'builder failed with exit code 1.'
-} >checks/1
+} >checks/unit.1
 expect_failure flake-check
-[[ $(wc -l <check-runs) == 1 ]]
+[[ $(grep -cx unit check-runs) == 1 ]]
 grep -q 'failed builds: orca-ade-1.4.302' stderr
 
 check_case
-echo 'error: attribute missing' >checks/1
+echo "error: flake does not provide attribute 'checks.x86_64-linux.unit'" >checks/unit.1
 expect_failure flake-check
-[[ $(wc -l <check-runs) == 1 ]]
-grep -q 'no build failed; error: attribute missing' stderr
+[[ $(grep -cx unit check-runs) == 1 ]]
+grep -q "no build failed; error: flake does not provide attribute 'checks.x86_64-linux.unit'" stderr
+
+# Each Nix command names one target, with one build job, in order: the listing, the evaluations,
+# then the checks with hosts last. Nothing runs nix flake check or evaluates two hosts at once.
+setup
+out=$(land --dry-run work --expect "$(work_sha)")
+[[ $out == CHECKED* ]] || {
+  echo "the dry run failed: $out" >&2
+  cat stderr >&2
+  exit 1
+}
+merged=${out#CHECKED }
+flake="git\+file://[^ #]*\?rev=$merged"
+if grep -v -- '--max-jobs 1' nix-calls; then
+  echo 'a Nix command ran without --max-jobs 1' >&2
+  exit 1
+fi
+if grep -E '^flake |nixosConfigurations\.[a-z-]+.*nixosConfigurations\.|host-[a-z]+.*host-' nix-calls; then
+  echo 'a Nix command checked the whole flake or more than one host' >&2
+  exit 1
+fi
+sed -E "s|$flake|FLAKE|g; s|-f [^ ]+ --apply .*|-f STRUCTURE|; s|--apply .*||; s| +$||" nix-calls >calls
+diff -u - calls <<'EOF'
+eval --max-jobs 1 --raw --impure --expr builtins.currentSystem
+eval --max-jobs 1 --json --no-update-lock-file -f STRUCTURE
+eval --max-jobs 1 --raw --no-update-lock-file FLAKE#packages.x86_64-linux.a.drvPath
+eval --max-jobs 1 --raw --no-update-lock-file FLAKE#packages.x86_64-linux.b.drvPath
+eval --max-jobs 1 --raw --no-update-lock-file FLAKE#devShells.x86_64-linux.default.drvPath
+eval --max-jobs 1 --raw --no-update-lock-file FLAKE#apps.x86_64-linux.run
+eval --max-jobs 1 --raw --no-update-lock-file FLAKE#formatter.x86_64-linux.drvPath
+eval --max-jobs 1 --raw --no-update-lock-file FLAKE#nixosConfigurations.pi
+build --max-jobs 1 --no-link --print-build-logs --no-update-lock-file FLAKE#checks.x86_64-linux.nix-land
+build --max-jobs 1 --no-link --print-build-logs --no-update-lock-file FLAKE#checks.x86_64-linux.unit
+build --max-jobs 1 --no-link --print-build-logs --no-update-lock-file FLAKE#checks.x86_64-linux.host-home
+EOF
+grep -q "f: f { flake = \"git+file://$root/tmp/nix-land\.[A-Za-z0-9]*?rev=$merged\"; system = \"x86_64-linux\"; }" nix-calls
+
+structure_failure() {
+  expect_failure flake-check
+  [[ ! -e check-runs ]] || {
+    echo 'a check was built after a failed listing or evaluation' >&2
+    exit 1
+  }
+}
+
+setup
+echo '{"problems":["unknown flake output hydraJobs, which nix-land cannot check"],"checks":["nix-land"],"packages":[],"devShells":[],"apps":[],"hosts":[],"formatter":false}' >structure.json
+structure_failure
+grep -q 'flake structure: unknown flake output hydraJobs' stderr
+
+setup
+echo '{"problems":[],"checks":["unit"],"packages":[],"devShells":[],"apps":[],"hosts":[],"formatter":false}' >structure.json
+structure_failure
+grep -q 'checks.x86_64-linux.nix-land is missing' stderr
+
+setup
+echo '{"problems":[],"checks":["nix-land"],"packages":[],"apps":[],"hosts":[],"formatter":false}' >structure.json
+structure_failure
+grep -q "output listing is incomplete" stderr
+
+setup
+echo 'error: getFlake failed' >structure-error
+structure_failure
+grep -q "listing the flake's outputs failed: error: getFlake failed" stderr
+
+setup
+echo 'error: boom in b' >eval-fail/packages.x86_64-linux.b.drvPath
+structure_failure
+grep -q 'evaluating packages.x86_64-linux.b failed: error: boom in b' stderr
+
+setup
+echo "error: Failed assertions: pi is broken" >eval-fail/nixosConfigurations.pi
+structure_failure
+grep -q 'evaluating nixosConfigurations.pi failed: error: Failed assertions' stderr
+
+setup
+echo x86_64-linux >host-system/pi
+structure_failure
+grep -q 'host pi builds for x86_64-linux, but checks.x86_64-linux.host-pi is missing' stderr
+
+setup
+plenty_of_memory 8388608
+expect_failure memory
+grep -q 'only 8 GiB available before reading the local system' stderr
+[[ ! -e nix-calls ]]
+
+# Memory drops below 16 GiB after the listing: nothing further runs.
+setup
+cat >stubs/nix <<EOF
+#!/bin/sh
+case "\$*" in *' -f '*) printf 'MemAvailable: 1048576 kB\n' >"$root/meminfo" ;; esac
+exec bash $root/nix-stub.bash "\$@"
+EOF
+expect_failure memory
+grep -q 'only 1 GiB available before evaluating packages.x86_64-linux.a' stderr
+[[ ! -e check-runs ]]
+printf '#!/bin/sh\nexec bash %s/nix-stub.bash "$@"\n' "$root" >stubs/nix
+
+setup
+echo 'MemTotal: 1 kB' >meminfo
+expect_failure memory
+grep -q 'cannot read MemAvailable' stderr
+
+setup
+out=$(NIX_LAND_MEMORY_WAIT=soon land work --expect "$(work_sha)") && exit 1
+[[ $out == 'FAILED usage NIX_LAND_MEMORY_WAIT'* ]]
