@@ -240,7 +240,15 @@ Treat a bump as a hardware change and test it on the device.
   `nixpkgs-unstable`'s OpenCode 2, so the release's 1.x is never installed. To
   run a release unstable doesn't have yet, override its `version`, source hash
   and `node_modules` `outputHash`, and drop the override once
-  `nixpkgs-unstable` catches up. Every `opencode` runs through
+  `nixpkgs-unstable` catches up. Upstream's wrapper puts the libraries
+  OpenCode dlopens (libstdc++, Wayland, ALSA, PulseAudio, libxcb) on
+  `LD_LIBRARY_PATH`, which every shell, tool and MCP server it starts would
+  inherit, and their `nixpkgs-unstable` glibc breaks release programs such as
+  Chromium. The overlay drops that from the wrapper and writes the same path
+  into the executable's `DT_RPATH`, so it fails to build when upstream changes
+  that wrapper line; follow it there. After an update, check that `echo
+  $LD_LIBRARY_PATH` in an OpenCode shell holds no unstable paths and that the
+  TUI process still maps `libwayland-client`. Every `opencode` runs through
   `qwen-prompt.opencode`, whose wrapper turns a root `--model` (which OpenCode
   2's TUI refuses) into the config a private server reads, so build
   `checks.<system>.qwen-prompt`. Orca files OpenCode 2's sessions under its
@@ -702,9 +710,7 @@ Treat a bump as a hardware change and test it on the device.
   nixpkgs' Chromium for JavaScript pages. The crate has no local search, so
   [`pkgs/web-mcp/`](../pkgs/web-mcp), OpenCode's `web` MCP server, searches
   through a private SearXNG and reads pages through `firecrawl-local serve`.
-  `web-mcp` unsets `LD_LIBRARY_PATH`, which OpenCode's wrapper fills with
-  libraries built against `nixpkgs-unstable`'s newer glibc, so Chromium and
-  the services load only their own. The first tool call starts both under one supervisor per user, which every
+  The first tool call starts both under one supervisor per user, which every
   OpenCode session shares and which stops them a few seconds after the last
   session's MCP process exits. To move the crate, change `version` and refresh
   the source and cargo hashes, then check the release's README for new cloud

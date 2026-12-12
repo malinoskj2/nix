@@ -24,6 +24,23 @@ in
       # The release's OpenCode is 1.x; every consumer runs 2.
       inherit (final.unstable) opencode;
       unstable = unstablePkgs // {
+        opencode = unstablePkgs.opencode.overrideAttrs (
+          old:
+          let
+            wrapperLibraryPath = "wrapArgs+=(--prefix LD_LIBRARY_PATH : ";
+          in
+          final.lib.optionalAttrs final.stdenv.hostPlatform.isLinux {
+            # The wrapper's LD_LIBRARY_PATH reaches every command OpenCode runs, and its glibc is
+            # newer than release programs load. The executable's DT_RPATH carries those libraries
+            # instead; unlike RUNPATH, it also serves the dlopen calls of the libraries Bun extracts.
+            installPhase =
+              assert final.lib.hasInfix wrapperLibraryPath old.installPhase;
+              builtins.replaceStrings [ wrapperLibraryPath ] [ "opencodeRpath=(" ] old.installPhase;
+            postFixup = (old.postFixup or "") + ''
+              patchelf --force-rpath --set-rpath "$opencodeRpath" "$out/bin/.opencode-wrapped"
+            '';
+          }
+        );
         claude-code = unstablePkgs.claude-code.override {
           # The wrapper puts alsa-lib on LD_LIBRARY_PATH, which every command Claude runs inherits.
           # Unstable's build needs a newer glibc than release programs that load libasound have.
