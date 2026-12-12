@@ -1152,8 +1152,9 @@ function reconcileDrafts() {
   if (viewer.open && viewer.item && !drafts[viewer.item.id]) viewer.annotator?.setShapes([]);
 }
 
+// Undo brings back only drafts still cleared, so marks drawn since the clear aren't overwritten.
 function restoreDrafts(saved) {
-  Object.assign(drafts, saved);
+  for (const [id, d] of Object.entries(saved)) if (!(id in drafts)) drafts[id] = d;
   saveDrafts();
   if (viewer.open && viewer.item) {
     if (viewer.preview) showStale(false);

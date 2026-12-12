@@ -549,6 +549,25 @@ void test('viewer details, mark-up on desktop and mobile, drafts bound to the re
   await shot(mobile, 'drafts-cleared-undo.png');
   await mobile.locator('.toast.current .key').click();
   await mobile.locator('#drafts').waitFor();
+  await mobile.locator('#drafts-clear').click();
+  await mobile.locator('#drafts').waitFor({ state: 'hidden' });
+  await mobile.evaluate(`history.pushState(null, '', '#2'); dispatchEvent(new PopStateEvent('popstate'))`);
+  await mobile.locator('#viewer.open').waitFor();
+  await mobile.evaluate(`document.querySelector('#slot img')?.decode().catch(() => undefined)`);
+  assert.equal(await markCount(mobile), 0);
+  await mobile.locator('#markup').click();
+  const redraw = await imageBox(mobile);
+  await mobile.locator('[data-tool="circle"]').click();
+  await mobile.touchscreen.tap(redraw.x + redraw.width * 0.5, redraw.y + redraw.height * 0.5);
+  await mobile.locator('#adone').click();
+  assert.equal(await markCount(mobile), 1);
+  assert.equal(await mobile.locator('.toast.current .key').textContent(), 'Undo');
+  await mobile.locator('.toast.current .key').click();
+  assert.equal(await markCount(mobile), 1);
+  assert.equal(await mobile.locator('#vcount').textContent(), '1 mark');
+  await mobile.reload();
+  await mobile.locator('#viewer.open').waitFor();
+  assert.equal(await markCount(mobile), 1);
   await phone.close();
 
   const again = await browser.newContext({ viewport: { width: 390, height: 844 }, deviceScaleFactor: 2, isMobile: true, hasTouch: true,
