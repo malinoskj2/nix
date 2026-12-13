@@ -28,6 +28,7 @@
   claude-code,
   clippy,
   codex,
+  colab-cli,
   coreutils,
   curl,
   dbus,
@@ -643,6 +644,7 @@ let
       clippy
       codex'
       codexImage
+      colab-cli
       coreutils
       curl
       dbus

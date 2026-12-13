@@ -38,7 +38,10 @@ in
     ../youtube-context
   ];
 
-  home.packages = [ pkgs.monitor-recorder ];
+  home.packages = [
+    pkgs.colab-cli
+    pkgs.monitor-recorder
+  ];
 
   # The side monitor stands portrait on the left, so the main monitor starts at its rotated width.
   desktop.monitors = {
