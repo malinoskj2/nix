@@ -1,11 +1,9 @@
 {
-  autoPatchelfHook,
   cudaPackages,
   fetchPypi,
   fetchurl,
   pkgsWithCuda,
   python3Packages,
-  stdenv,
 }:
 
 let
@@ -27,65 +25,6 @@ let
 
   pythonPackages = torchPackages.overrideScope (
     final: _prev: {
-      # qwen-tts-hf subclasses MimiModel as transformers 5.15 lays it out; later releases split it
-      # into encoder and decoder models. 5.15 needs huggingface-hub and tokenizers below 2 and 0.23.
-      transformers = final.buildPythonPackage rec {
-        pname = "transformers";
-        version = "5.15.1";
-        format = "wheel";
-        src = fetchurl {
-          url = "https://files.pythonhosted.org/packages/41/c4/a12e1d9b387fb0c40a57116db82b457e8c771cb419163cda29204d74a595/transformers-${version}-py3-none-any.whl";
-          hash = "sha256-t83yOP9YPjpY28f6NNoarwkc4GMUH2WjBTgWC9Wv6T8=";
-        };
-        dependencies = with final; [
-          huggingface-hub
-          numpy
-          packaging
-          pyyaml
-          regex
-          safetensors
-          tokenizers
-          tqdm
-          typer
-        ];
-      };
-
-      huggingface-hub = final.buildPythonPackage rec {
-        pname = "huggingface-hub";
-        version = "1.33.0";
-        format = "wheel";
-        src = fetchurl {
-          url = "https://files.pythonhosted.org/packages/fc/16/963096d224b80909432dc16561a615fd33d2d13beef3ce4c63fa25e40867/huggingface_hub-${version}-py3-none-any.whl";
-          hash = "sha256-BOQ0sG4QDt286aboF9cmk6eISxCnm9Z6tICA1cB+uJk=";
-        };
-        dependencies = with final; [
-          click
-          filelock
-          fsspec
-          hf-xet
-          httpx
-          packaging
-          pyyaml
-          tqdm
-          typing-extensions
-        ];
-        pythonImportsCheck = [ "huggingface_hub" ];
-      };
-
-      tokenizers = final.buildPythonPackage rec {
-        pname = "tokenizers";
-        version = "0.22.2";
-        format = "wheel";
-        src = fetchurl {
-          url = "https://files.pythonhosted.org/packages/2e/76/932be4b50ef6ccedf9d3c6639b056a967a86258c6d9200643f01269211ca/tokenizers-${version}-cp39-abi3-manylinux_2_17_x86_64.manylinux2014_x86_64.whl";
-          hash = "sha256-NpzJ/IzBDLJBQ4c6DZVDi7juJXu4DHGYnj7ikOjXLGc=";
-        };
-        nativeBuildInputs = [ autoPatchelfHook ];
-        buildInputs = [ stdenv.cc.cc.lib ];
-        dependencies = [ final.huggingface-hub ];
-        pythonImportsCheck = [ "tokenizers" ];
-      };
-
       sox = final.buildPythonPackage rec {
         pname = "sox";
         version = "1.5.0";
@@ -113,6 +52,14 @@ let
         # Only the demo uses gradio.
         pythonRemoveDeps = [ "gradio" ];
         pythonRelaxDeps = [ "accelerate" ];
+        # The 12 Hz tokenizer subclassed MimiModel as Transformers 5.15 laid it out; this vendors Mimi's encoder
+        # half with the same parameter names, so its checkpoint loads on any 5.x.
+        postInstall = ''
+          patch -p1 -d $out/${final.python.sitePackages} < ${./mimi-encoder.patch}
+          # librosa's numba functions cache next to their source, which the import check can't write.
+          export NUMBA_CACHE_DIR=$TMPDIR/numba
+        '';
+        pythonImportsCheck = [ "qwen_tts.core.tokenizer_12hz.modeling_qwen3_tts_tokenizer_v2" ];
         dependencies = with final; [
           accelerate
           einops
@@ -130,6 +77,8 @@ let
         pname = "faster-qwen3-tts";
         version = "0.5.4";
         format = "wheel";
+        # It asks for huggingface-hub 1.x but uses only Transformers' API.
+        pythonRelaxDeps = [ "huggingface-hub" ];
         src = fetchurl {
           url = "https://files.pythonhosted.org/packages/b3/e5/074b3ca7bb05f2d3564a456bc7620c24e65edeb1288c118a4b0506d55f11/faster_qwen3_tts-${version}-py3-none-any.whl";
           hash = "sha256-cUv7bQpw+sF36sSLCnUOBL1ZermqhtNcQnGqFdDRtxY=";

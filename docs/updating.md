@@ -734,11 +734,13 @@ Treat a bump as a hardware change and test it on the device.
 - **qwen3-tts-python.** [`pkgs/qwen3-tts-python/`](../pkgs/qwen3-tts-python)
   is Tohru's high-VRAM voice interpreter: a CUDA `torch-bin` scope (with
   `libnvshmem` built for the RTX 5090 only, without tests or examples) and
-  faster-qwen3-tts 0.5.4 and qwen-tts-hf as wheels. qwen-tts-hf's 12 Hz
-  tokenizer subclasses `MimiModel` as transformers 5.15 lays it out, and later
-  releases split it into encoder and decoder models, so transformers 5.15.1
-  comes from a wheel, with the last huggingface-hub 1.x and tokenizers 0.22 wheels
-  it accepts; safetensors is the release's. `sox` is packaged from its sdist
+  faster-qwen3-tts 0.5.4 and qwen-tts-hf as wheels, on the release's
+  transformers. qwen-tts-hf's 12 Hz tokenizer subclassed `MimiModel` as
+  transformers 5.15 laid it out, which later releases split into encoder and
+  decoder models, so [`mimi-encoder.patch`](../pkgs/qwen3-tts-python/mimi-encoder.patch)
+  vendors Mimi's encoder half in plain torch with the same parameter names,
+  reading only `MimiConfig`'s fields. Its codes match 5.15's bit for bit; if a
+  qwen-tts-hf release drops `MimiModel` itself, drop the patch. `sox` is packaged from its sdist
   because the 25 Hz tokenizer imports it at load. To move faster-qwen3-tts, take its
   wheel and `requires_dist` from PyPI and adjust the overrides. Then load
   `voice-tomoko` under `gpu-run` with `generate_custom_voice_streaming` and
