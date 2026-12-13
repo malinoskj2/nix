@@ -878,25 +878,18 @@ export class Policy {
         if (optional(selector) || selector === "active" || selector === "current") {
           throw new Denied("Name one of this sandbox's worktrees with --worktree, by id, path, name or branch.");
         }
-        params["worktree"] = `id:${await this.checkWorktree(selector)}`;
+        const worktree = await this.checkWorktree(selector);
+        params["worktree"] = `id:${worktree}`;
+        // worktree-closeout reads an empty list as idle, so a row it can't attribute withholds the
+        // whole answer rather than vanishing from it.
         admission.onResult = async (result) => {
           if (!isObject(result) || !Array.isArray(result["terminals"])) throw new TypeError("unexpected terminal list");
-          const verdicts = new Map<string, Promise<boolean>>();
-          const owns = (id: unknown) => {
-            if (typeof id !== "string" || !id) return Promise.resolve(false);
-            let verdict = verdicts.get(id);
-            if (verdict === undefined) {
-              verdict = this.ownsWorktree(`id:${id}`);
-              verdicts.set(id, verdict);
-            }
-            return verdict;
-          };
-          const kept = [];
           for (const terminal of result["terminals"]) {
-            if (await owns(property(terminal, "worktreeId"))) kept.push(terminal);
+            const id = property(terminal, "worktreeId");
+            if (id !== worktree) throw new TypeError(`terminal list row for worktree ${String(id)}, not ${worktree}`);
           }
           const { visualLayouts: _layouts, ...rest } = result;
-          return { ...rest, terminals: kept };
+          return rest;
         };
         return;
       }

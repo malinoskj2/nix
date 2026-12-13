@@ -389,17 +389,41 @@ test("worker and worktree creation force safe agents and setup, and validate lin
   const collided = await policy.admit("terminal.list", { worktree: "name:dup" });
   worktreeNames.set("dup", "repo::/sibling");
   assert.equal(collided.params.worktree, "id:repo::/child");
-  const rows = await collided.onResult({
-    terminals: [
-      { handle: "a", worktreeId: "repo::/child", preview: "mine" },
-      { handle: "b", worktreeId: "repo::/sibling", preview: "secret" },
-      { handle: "c", preview: "unknown" },
-      { handle: "d", worktreeId: "repo::/missing" },
-    ],
-    visualLayouts: [{ worktreeId: "repo::/sibling" }],
-    truncated: false,
+  // Orca's rows name their worktree as <repoId>::<worktreePath>, the id the check resolved.
+  const row = (handle, worktreeId) => ({
+    branch: "refs/heads/child",
+    connected: true,
+    executionHostId: "local",
+    handle,
+    incarnationId: "i",
+    lastOutputAt: 0,
+    leafId: "l",
+    orphaned: false,
+    preview: "output",
+    ptyId: "p",
+    tabId: "t",
+    title: "shell",
+    ...(worktreeId === undefined ? {} : { worktreeId, worktreePath: worktreeId.split("::")[1] }),
+    writable: true,
   });
-  assert.deepEqual(rows, { terminals: [{ handle: "a", worktreeId: "repo::/child", preview: "mine" }], truncated: false });
+  assert.deepEqual(
+    await collided.onResult({
+      terminals: [row("a", "repo::/child")],
+      visualLayouts: [{ worktreeId: "repo::/child" }],
+      truncated: false,
+    }),
+    { terminals: [row("a", "repo::/child")], truncated: false },
+  );
+  assert.deepEqual(await collided.onResult({ terminals: [], truncated: false }), { terminals: [], truncated: false });
+  // A row the relay can't attribute to the checked worktree withholds the whole answer, so
+  // worktree-closeout refuses instead of reading an empty list as idle.
+  for (const other of [row("b", "repo::/sibling"), row("c"), row("d", "repo::/nested"), row("e", "/child")])
+    await assert.rejects(
+      collided.onResult({ terminals: [row("a", "repo::/child"), other], truncated: false }),
+      TypeError,
+      other.handle,
+    );
+  await assert.rejects(collided.onResult({ truncated: false }), TypeError);
   worktreeNames.clear();
   for (const worktree of ["id:repo::/nested", "path:/nested"]) {
     await assert.rejects(policy.admit("worktree.rm", { worktree }), Denied);
