@@ -9,6 +9,10 @@ fi
 log_dir=$XDG_RUNTIME_DIR/logs
 mkdir -p "$log_dir"
 
+# Helpers outlive the agent's turn; started in the worktree, they would hold it against closeout.
+workdir=$PWD
+cd /
+
 # On the internal network the broker's egress proxy is the only way out, and published ports
 # arrive as Unix sockets that the host forwards its ports to. A Steam sandbox's own bridge also
 # routes out directly.
@@ -121,4 +125,5 @@ if [[ -z ${ORCA_STRUCTURED_SESSION:-} && -n ${ORCA_PANE_KEY:-} && ${AGENT_SANDBO
   printf '\033]777;orca-container;name=%s\033\134' "$AGENT_SANDBOX_INSTANCE"
 fi
 exec 1>&3 3>&-
+cd "$workdir" || exit
 exec "$@"

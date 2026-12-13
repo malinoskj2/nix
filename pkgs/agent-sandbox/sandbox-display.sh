@@ -24,7 +24,7 @@ usage() {
 spawn() {
   local log=$1
   shift
-  setsid "$@" </dev/null >"$log_dir/$log" 2>&1 9>&- &
+  (cd / && exec setsid "$@" </dev/null >"$log_dir/$log" 2>&1 9>&-) &
 }
 
 wait_for_server() {

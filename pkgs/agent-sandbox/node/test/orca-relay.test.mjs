@@ -154,7 +154,6 @@ test("relay admission rejects disabled methods, possible host side effects and i
   const disabled = [
     "terminal.create",
     "terminal.send",
-    "terminal.list",
     "computer.click",
     "settings.get",
     "accounts.list",
@@ -361,6 +360,10 @@ test("worker and worktree creation force safe agents and setup, and validate lin
     const remove = await policy.admit("worktree.rm", { worktree, runHooks: true });
     assert.equal(remove.params.runHooks, false);
   }
+  for (const worktree of ["id:repo::/mine", "id:repo::/child", "id:repo::/nested"])
+    await policy.admit("terminal.list", { worktree, limit: 1, includeVisualLayouts: false });
+  for (const params of [{}, { limit: 1 }, { worktree: "id:repo::/sibling" }, { worktree: "id:repo::/child", terminal: "t" }])
+    await assert.rejects(policy.admit("terminal.list", params), Denied, JSON.stringify(params));
   for (const worktree of ["id:repo::/nested", "path:/nested"]) {
     await assert.rejects(policy.admit("worktree.rm", { worktree }), Denied);
     await policy.admit("worktree.set", { worktree, comment: "fixture" });

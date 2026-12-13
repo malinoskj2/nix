@@ -146,6 +146,7 @@ type Check =
   | "check_worker_start"
   | "check_worktree_create"
   | "local_host"
+  | "named_worktree"
   | "check_tab_create"
   | "check_goto"
   | "own_tabs"
@@ -245,6 +246,11 @@ export const methods: ReadonlyMap<string, Method> = new Map<string, Method>([
   ["skills.discover", spec([])],
   ["bots.list", spec([], { nullParams: true })],
   ["bots.roster", spec(["allComputers", "withoutChats"], { callers: { callerSessionId: "session" } })],
+  // worktree-closeout checks a worktree it may remove for attached terminals.
+  [
+    "terminal.list",
+    owned(["limit", "includeVisualLayouts"], { targets: { worktree: "worktree" }, check: "named_worktree" }),
+  ],
   ["terminal.read", owned(["cursor", "limit", "screen"], { targets: TERMINAL })],
   ["terminal.show", owned([], { targets: TERMINAL })],
   ["terminal.wait", owned(["for", "timeoutMs"], { targets: TERMINAL })],

@@ -235,9 +235,9 @@ is a known method carrying a parameter its entry doesn't list:
 | Allowed | Refused |
 | --- | --- |
 | `status`, repo, worktree, project and bot listings, `worktree current` and `ps`, `skills get` | Settings, accounts, pairing, plugins, skill installs, SSH hosts and updates |
-| `worktree create`, without a startup command, startup environment or setup script | `terminal create`, `send`, `split`, `list` and `close`; `agent list`; session listings and transcripts |
+| `worktree create`, without a startup command, startup environment or setup script | `terminal create`, `send`, `split` and `close`; `terminal list` without `--worktree`; `agent list`; session listings and transcripts |
 | `worktree set` and `activate` on the sandbox's own worktree and its descendants; `worktree set --parent-worktree <its own>` with `--worktree` on any worktree, which takes it over; `worktree rm` only on the sandbox's own and its workers' worktrees | Every other change to another worktree; removing one it took over |
-| `terminal show`, `read` and `wait`, and titles, on the sandbox's own terminal and its workers' | Every other terminal |
+| `terminal show`, `read` and `wait`, and titles, on the sandbox's own terminal and its workers'; `terminal list --worktree` on its own worktree and its descendants, which `worktree-closeout` reads | Every other terminal |
 | Mail (`check`, `send`, `ask`, `reply`, `inbox`) as the sandbox itself, with `send --chat`, `--item` and `--file`, and `send` and `reply` to paired servers (`--on`); a worker's own Task and Dispatch (`task-update`, including `--note`, `dispatch-show`, and `send --type worker_done`, `escalation` or `heartbeat`); Runs, Tasks and gates it coordinates | `orchestration dispatch`, `reset` and `run-list`; typing into a worker's terminal; peer methods |
 | `worker-start` (with `--background` and `--for`), `worker-show`, `read`, `transcript`, `stop`, `release`, `retain`, `keep-open` and `abandon` on its own and its workers' Dispatches | Any other Dispatch, active or finished; `worker-start --terminal` and `--on` |
 | Opening, navigating, listing and closing its own preview tabs in Orca's browser, and reading, scripting and driving them (`screenshot`, `snapshot`, `eval`, `click`, `fill`, `wait`, console and network reads and the rest) while they show its preview, with uploads from the shared directories, downloads into its worktree and the clipboard | Cookies, storage, interception, credentials, profiles, file choosers and drops; every other tab |
@@ -629,8 +629,17 @@ permission errors block closeout unless the process clearly started before
 the checkout's `.git` file was created. Closeout lists the same-UID processes
 it skipped. `--allow-uninspectable` also skips unreadable entries for newer
 processes even if they still hold files in the checkout. Readable references
-always block removal.
+always block removal, except that a sandbox's own helpers (socat port
+bridges, docker-init, D-Bus, PipeWire, sway, wayvnc and Xwayland) whose
+only reference is their working directory are listed as skipped: a sandbox
+whose agent has finished keeps them until it stops, and sandboxes now start
+them from `/`.
 `--skip-idle-check` bypasses the Orca session checks only.
+
+A sandboxed agent closes out the worktrees it and its workers made the same
+way, from its own worktree: the relay answers closeout's `terminal list`
+for any worktree the sandbox owns. Its process scan sees only its own
+sandbox's processes; Orca's agent and terminal checks cover the others.
 
 A refusal before Git removal triggers an attempt to restore the original
 path. After SIGKILL, look for the checkout under

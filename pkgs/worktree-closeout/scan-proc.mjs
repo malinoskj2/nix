@@ -83,12 +83,42 @@ function inside(target, boundaries) {
   return boundaries.some(root => target === root || target.startsWith(`${root}/`) || target === `${root} (deleted)`)
 }
 
-function findReference(directory, process, skipUnreadable) {
+// A sandbox's port bridges and session daemons start in its worktree and run until the
+// sandbox stops. A working directory alone doesn't stop Git removing the checkout.
+const helpers = new Set([
+  'socat',
+  'socat1',
+  'docker-init',
+  'tini',
+  'dbus-daemon',
+  'pipewire',
+  'pipewire-pulse',
+  'wireplumber',
+  'wayvnc',
+  'sway',
+  'Xwayland',
+])
+
+function helperName(directory) {
+  try {
+    const name = basename(readlinkSync(`${directory}/exe`))
+    return helpers.has(name) ? name : undefined
+  } catch {
+    return undefined
+  }
+}
+
+function findReference(directory, process, skipUnreadable, onHelperCwd) {
   const read = (operation, options) => readEntry(directory, process, operation, skipUnreadable, options)
   const readLink = (name, options) =>
     read(() => readlinkSync(`${directory}/${name}`), options)
   const cwd = readLink('cwd')
-  if (cwd !== undefined && inside(cwd, roots)) return `cwd ${JSON.stringify(cwd)}`
+  let helperCwd
+  if (cwd !== undefined && inside(cwd, roots)) {
+    const helper = helperName(directory)
+    if (helper === undefined) return `cwd ${JSON.stringify(cwd)}`
+    helperCwd = helper
+  }
 
   const descriptors = read(() => readdirSync(`${directory}/fd`)) ?? []
   for (const fd of descriptors) {
@@ -102,6 +132,7 @@ function findReference(directory, process, skipUnreadable) {
     const path = /^\S+\s+\S+\s+\S+\s+\S+\s+\d+\s+(\/.*)$/u.exec(line)?.[1]
     if (path !== undefined && inside(path, mapRoots)) return `mapping ${JSON.stringify(path)}`
   }
+  if (helperCwd !== undefined) onHelperCwd(helperCwd)
 }
 
 for (const pid of readdirSync('/proc')) {
@@ -128,6 +159,8 @@ for (const pid of readdirSync('/proc')) {
         skipped.set(pid, `${pid} (${JSON.stringify(commandName(directory, command))}, ${reason})`)
       }
       return true
+    }, helper => {
+      skipped.set(pid, `${pid} (${JSON.stringify(helper)}, sandbox helper with only its working directory in the checkout)`)
     })
     if (reference === undefined) continue
     process.stderr.write(`worktree-closeout: PID ${pid} (${commandName(directory, command)}) holds ${reference}\n`)

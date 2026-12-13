@@ -421,6 +421,41 @@ test('the process scan detects a mapping even without a matching cwd or descript
   assert.match(result.stderr, new RegExp(`PID ${child.pid} \\(mapped bash\\) holds mapping `))
 })
 
+test('a sandbox helper holding only its cwd in the checkout is skipped, and still blocks with a descriptor', async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'worktree-closeout-helper-'))
+  const work = join(dir, 'checkout')
+  mkdirSync(work)
+  const helper = join(dir, 'socat')
+  copyFileSync(bash, helper)
+  chmodSync(helper, 0o755)
+  const children = []
+  t.after(async () => {
+    for (const child of children) {
+      if (child.exitCode === null && child.signalCode === null) {
+        child.kill()
+        await once(child, 'close')
+      }
+    }
+    rmSync(dir, { recursive: true, force: true })
+  })
+  async function start(command) {
+    const child = spawn(helper, ['-c', command], { cwd: work, stdio: ['pipe', 'pipe', 'pipe'] })
+    children.push(child)
+    const [ready] = await once(child.stdout, 'data')
+    assert.equal(ready.toString(), 'ready\n')
+    return child
+  }
+  const quiet = await start('printf "ready\\n"; read -r reply')
+  let result = spawnSync(process.execPath, [procScan, work, join(dir, 'original')], { encoding: 'utf8' })
+  assert.equal(result.status, 0, result.stderr)
+  assert.match(result.stdout, new RegExp(`${quiet.pid} \\("socat", sandbox helper`))
+  const writer = await start('exec 9>notes.txt; printf "ready\\n"; read -r reply')
+  result = spawnSync(process.execPath, [procScan, work, join(dir, 'original')], { encoding: 'utf8' })
+  assert.equal(result.status, 1)
+  assert.match(result.stderr, new RegExp(`PID ${writer.pid} \\(socat\\) holds fd 9 `))
+  assert.doesNotMatch(result.stderr, new RegExp(`PID ${quiet.pid} `))
+})
+
 test('a worktree and main checkout that configure programs run none of them', (t) => {
   const { result, main, work, backup } = fixture(t, 'hostile', ['--delete-branch'])
   assert.equal(result.status, 0, result.stderr)

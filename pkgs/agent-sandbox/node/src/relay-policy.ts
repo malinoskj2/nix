@@ -870,6 +870,9 @@ export class Policy {
       case "check_worktree_create":
         admission.onResult = await this.checkWorktreeCreate(admission);
         return;
+      case "named_worktree":
+        if (optional(params["worktree"])) throw new Denied("Name one of this sandbox's worktrees with --worktree.");
+        return;
       case "local_host":
         if (params["hostId"] !== undefined && params["hostId"] !== null && params["hostId"] !== "local") {
           throw new Denied("Sandboxes act only on this machine's own worktrees.");
