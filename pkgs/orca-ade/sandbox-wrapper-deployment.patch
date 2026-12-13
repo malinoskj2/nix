@@ -18,19 +18,19 @@ index ae8531cc9c3..3ce8ee5d662 100644
      `if [ -x ${standalone} ]; then orcad_launch_entry=; orcad_launch_v8_flags=; else orcad_launch_entry=${entry}; orcad_launch_v8_flags=${quotePosixShell(ORCAD_RUNTIME_V8_FLAGS)}; fi &&`,
      // Truncate so relaunch cannot activate on the previous process’s readiness.
 diff --git a/src/shared/remote-runtime/orcad-distribution/orcad-artifacts.ts b/src/shared/remote-runtime/orcad-distribution/orcad-artifacts.ts
-index d6a1991c89b..e53f47518ce 100644
+index 20c6ab0f09c..107981ce0e1 100644
 --- a/src/shared/remote-runtime/orcad-distribution/orcad-artifacts.ts
 +++ b/src/shared/remote-runtime/orcad-distribution/orcad-artifacts.ts
-@@ -18,7 +18,7 @@ export const ORCAD_PROVIDER_EXEC_SLOT_FILE = 'provider-exec/orca-provider-exec'
+@@ -22,7 +22,7 @@ export const orcadTargetShipsTerminalHost = (target: string): boolean =>
  
  /** Files every install path must mark executable; SFTP and plain copies drop the mode. */
- export function isOrcadExecutableArtifact(filename: string): boolean {
--  return /(?:^|\/)(?:orcad|rg|spawn-helper|orca-provider-exec|journal-file-lock|orca-terminal-host|orca-sidecar)$/.test(
-+  return /(?:^|\/)(?:orcad|rg|spawn-helper|orca-provider-exec|journal-file-lock|orca-terminal-host|orca-sidecar|orca-sandbox-launch)$/.test(
+ export const isOrcadExecutableArtifact = (filename: string): boolean =>
+-  /(?:^|\/)(?:orcad|rg|spawn-helper|orca-provider-exec|journal-file-lock|orca-terminal-host|orca-sidecar)$/.test(
++  /(?:^|\/)(?:orcad|rg|spawn-helper|orca-provider-exec|journal-file-lock|orca-terminal-host|orca-sidecar|orca-sandbox-launch)$/.test(
      filename
    )
- }
-@@ -246,6 +246,7 @@ export type OrcadArtifact = {
+ 
+@@ -247,6 +247,7 @@ export type OrcadArtifact = {
  }
  
  export const ORCAD_ARTIFACTS: readonly OrcadArtifact[] = [

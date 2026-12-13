@@ -100,10 +100,10 @@ index 81b284c27db..7079a53db44 100644
          ? { [params.accountHome.variable]: params.accountHome.path }
          : {})
 diff --git a/src/main/native-chat/agent-session-wire/host/structured-agent-session-host-types.ts b/src/main/native-chat/agent-session-wire/host/structured-agent-session-host-types.ts
-index 322c9617a1e..94dae255f99 100644
+index 6ec164fe50c..0f0d80f08d5 100644
 --- a/src/main/native-chat/agent-session-wire/host/structured-agent-session-host-types.ts
 +++ b/src/main/native-chat/agent-session-wire/host/structured-agent-session-host-types.ts
-@@ -208,7 +208,8 @@ export type StructuredAgentSessionHostDeps = {
+@@ -210,7 +210,8 @@ export type StructuredAgentSessionHostDeps = {
      provider: AgentSessionRecord['provider']
    ) => Promise<string[] | undefined> | string[] | undefined
    resolveLaunchEnv?: (
@@ -232,7 +232,7 @@ index 00000000000..b978fb73e9f
 +    : settings
 +}
 diff --git a/src/main/runtime/agent-session/installation/runtime-structured-agent-host.ts b/src/main/runtime/agent-session/installation/runtime-structured-agent-host.ts
-index a6110d59d91..40a56ca1d2b 100644
+index 6faf2829b4b..dd5cb684dca 100644
 --- a/src/main/runtime/agent-session/installation/runtime-structured-agent-host.ts
 +++ b/src/main/runtime/agent-session/installation/runtime-structured-agent-host.ts
 @@ -7,6 +7,8 @@ import {
@@ -244,7 +244,7 @@ index a6110d59d91..40a56ca1d2b 100644
  import { nixSandboxLaunchEnvironment } from '../../../native-chat/nix-sandbox-launch-environment'
  import { overlayEnvironmentVariables } from '../../../../shared/shell/launch/environment-overlay'
  import type { GlobalSettings } from '../../../../shared/settings/global-settings-types'
-@@ -91,8 +93,15 @@ export abstract class RuntimeStructuredAgentHost extends OrcaRuntimeWithStartTui
+@@ -92,8 +94,15 @@ export abstract class RuntimeStructuredAgentHost extends OrcaRuntimeWithStartTui
    protected structuredAgentLaunchEnv(
      agent: StructuredAgentId,
      settings: Partial<StructuredAgentLaunchEnvSettings> &
@@ -261,7 +261,7 @@ index a6110d59d91..40a56ca1d2b 100644
      return overlayEnvironmentVariables(
        structuredAgentLaunchEnv(agent, settings, this.accounts.hostLaunchEnvFor(agent)),
        nixSandboxLaunchEnvironment(agent, settings),
-@@ -110,18 +119,36 @@ export abstract class RuntimeStructuredAgentHost extends OrcaRuntimeWithStartTui
+@@ -111,18 +120,36 @@ export abstract class RuntimeStructuredAgentHost extends OrcaRuntimeWithStartTui
          return resolved.worktree.taskFolderRoot ?? resolved.worktree.path
        },
        resolveClaudeCommand: (options) =>
@@ -303,7 +303,7 @@ index a6110d59d91..40a56ca1d2b 100644
        resolveAgentCommandSettings: () => this.requireStore().getSettings(),
        resolveCodexAccountKind: (home) =>
 diff --git a/src/main/runtime/agent-session/installation/structured-agent-session-runtime-contract.ts b/src/main/runtime/agent-session/installation/structured-agent-session-runtime-contract.ts
-index 9acac053d57..1cf6c3fb34f 100644
+index b7328fbeeea..338f3454c32 100644
 --- a/src/main/runtime/agent-session/installation/structured-agent-session-runtime-contract.ts
 +++ b/src/main/runtime/agent-session/installation/structured-agent-session-runtime-contract.ts
 @@ -39,11 +39,13 @@ export type StructuredAgentSessionRuntimeDeps = StructuredAgentSessionTransportO

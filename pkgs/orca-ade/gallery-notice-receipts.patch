@@ -148,10 +148,10 @@ index 0098ac5c9b4..5ce42f17e9c 100644
          })
          if (addressedDispatchId && sender.orcaSessionId) {
 diff --git a/src/main/runtime/rpc/methods/orchestration/messaging/send-point-to-point.ts b/src/main/runtime/rpc/methods/orchestration/messaging/send-point-to-point.ts
-index f51e46349a1..72428fa997a 100644
+index 24caf6df763..6875da0b3b1 100644
 --- a/src/main/runtime/rpc/methods/orchestration/messaging/send-point-to-point.ts
 +++ b/src/main/runtime/rpc/methods/orchestration/messaging/send-point-to-point.ts
-@@ -54,6 +54,7 @@ export function sendPointToPointMessage(args: {
+@@ -57,6 +57,7 @@ export function sendPointToPointMessage(args: {
    takenByWaiter: boolean
    sentSessionRequest: CapturedSentSessionRequest | null
    mutationReceiptKey: SentSessionRequestReceiptKey | undefined
@@ -159,7 +159,7 @@ index f51e46349a1..72428fa997a 100644
    withSendWarnings: SendReceipt
  }): { receipt: unknown; finishPublication?: (receipt: unknown) => Promise<unknown> } {
    const { params, runtime, db, from, to, dispatchId, messageRunId, senderPaneKey } = args
-@@ -65,6 +66,7 @@ export function sendPointToPointMessage(args: {
+@@ -68,6 +69,7 @@ export function sendPointToPointMessage(args: {
      markWorkerDoneMutationEffectFree,
      sentSessionRequest,
      mutationReceiptKey,
@@ -167,7 +167,7 @@ index f51e46349a1..72428fa997a 100644
      withSendWarnings
    } = args
    revalidateLegacyCoordinator?.()
-@@ -213,12 +215,13 @@ export function sendPointToPointMessage(args: {
+@@ -214,12 +216,13 @@ export function sendPointToPointMessage(args: {
        notificationId: publication?.messageId
      }
    }

@@ -1,8 +1,8 @@
 diff --git a/config/main-blocking-helper-baseline.txt b/config/main-blocking-helper-baseline.txt
-index bc12a7afa37..f08c6eac2bf 100644
+index 02d4143dbef..efa04cce9c3 100644
 --- a/config/main-blocking-helper-baseline.txt
 +++ b/config/main-blocking-helper-baseline.txt
-@@ -1144,7 +1144,7 @@
+@@ -1135,7 +1135,7 @@
  1 src/main/runtime/orchestration/legacy-remote/federation-relay-enqueue.ts # its own transaction became savepoint-aware so a worker report and its record commit together; no new statements
  2 src/main/runtime/orchestration/legacy-remote/legacy-remote-db-methods.ts
  3 src/main/runtime/orchestration/legacy-remote/remote-dispatch-attachment-create.ts
@@ -12,10 +12,10 @@ index bc12a7afa37..f08c6eac2bf 100644
  2 src/main/runtime/orchestration/workers/lifecycle/context-only-dispatch-release.ts
  1 src/main/runtime/orchestration/workers/turn-stops/worker-presence-report.ts # one savepoint per real worker presence change, around orchestration DB writes that were already synchronous, so the report and its record commit together
 diff --git a/src/main/bots/bot-request-view.ts b/src/main/bots/bot-request-view.ts
-index 9e99f16d8f0..1317e36f17e 100644
+index 5d2c8cc4326..6746dbf8652 100644
 --- a/src/main/bots/bot-request-view.ts
 +++ b/src/main/bots/bot-request-view.ts
-@@ -313,6 +313,8 @@ export const BOT_REQUEST_DROP_REASONS = [
+@@ -314,6 +314,8 @@ export const BOT_REQUEST_DROP_REASONS = [
  ] as const
  export type BotRequestNoticeWhy =
    | 'ended'
@@ -24,7 +24,7 @@ index 9e99f16d8f0..1317e36f17e 100644
    | 'failed'
    | 'failed-continues'
    | (typeof BOT_REQUEST_DROP_REASONS)[number]
-@@ -340,17 +342,19 @@ export function botRequestUnansweredText(
+@@ -341,17 +343,19 @@ export function botRequestUnansweredText(
    const what =
      why === 'ended'
        ? `${bot} ended its turn without answering your ${record.purpose}`
@@ -70,10 +70,11 @@ index a923f6603be..ef80d5cf9ab 100644
      this.questionReconciler = installed.reconciler
      this.questionBackgroundHolds = installed.backgroundHolds
 diff --git a/src/main/runtime/orchestration/db/messages/message-orca-provenance.ts b/src/main/runtime/orchestration/db/messages/message-orca-provenance.ts
-index 9941a93d517..7cd777ee9a4 100644
+index 031e9efc03a..bd8a8929c3e 100644
 --- a/src/main/runtime/orchestration/db/messages/message-orca-provenance.ts
 +++ b/src/main/runtime/orchestration/db/messages/message-orca-provenance.ts
-@@ -1,9 +1,12 @@
+@@ -1,10 +1,13 @@
+ import type { WorkerSettings } from '../../../../../shared/orchestration/workers/worker-settings'
  import { OrchestrationError } from '../../orchestration-error'
  import { BOT_ITEM_MAIL_SENDER } from '../../../../../shared/bots/bot-item-mail-sender'
 +import { QUESTION_NUDGE_SENDER } from '../../../../../shared/orchestration/mailbox/nix-question-nudge-sender'
@@ -87,27 +88,18 @@ index 9941a93d517..7cd777ee9a4 100644
  
  /** The sender and payload of mail some caller wrote: it may not pose as Orca's own item mail or
   *  carry a bot request's field, which make a receiver admit the payload's image paths. */
-@@ -13,10 +16,18 @@ export function callerMailProvenance(msg: {
-   orcaAuthored?: OrcaAuthoredMail
- }): string | undefined {
-   const { from, payload, orcaAuthored } = msg
--  if (orcaAuthored === 'item-mail' || orcaAuthored === 'side-chat-notice') {
-+  if (
-+    orcaAuthored === 'item-mail' ||
-+    orcaAuthored === 'side-chat-notice' ||
-+    orcaAuthored === 'question-nudge'
-+  ) {
-     return payload
-   }
--  if (from === BOT_ITEM_MAIL_SENDER || from === BOT_SIDE_CHAT_NOTICE_SENDER) {
-+  if (
-+    from === BOT_ITEM_MAIL_SENDER ||
-+    from === BOT_SIDE_CHAT_NOTICE_SENDER ||
-+    from === QUESTION_NUDGE_SENDER
-+  ) {
+@@ -18,7 +21,10 @@ export function callerMailProvenance(msg: {
+   if (
+     orcaAuthored !== 'item-mail' &&
+     orcaAuthored !== 'side-chat-notice' &&
+-    (from === BOT_ITEM_MAIL_SENDER || from === BOT_SIDE_CHAT_NOTICE_SENDER)
++    orcaAuthored !== 'question-nudge' &&
++    (from === BOT_ITEM_MAIL_SENDER ||
++      from === BOT_SIDE_CHAT_NOTICE_SENDER ||
++      from === QUESTION_NUDGE_SENDER)
+   ) {
      throw new OrchestrationError('invalid_argument', `${from} is Orca's own sender.`)
    }
-   if (orcaAuthored === 'bot-request' || !payload) {
 diff --git a/src/main/runtime/orchestration/legacy-remote/federation-control-message.ts b/src/main/runtime/orchestration/legacy-remote/federation-control-message.ts
 index 1b81ccd33ad..ea7d1e98f08 100644
 --- a/src/main/runtime/orchestration/legacy-remote/federation-control-message.ts
@@ -132,36 +124,29 @@ index 1b81ccd33ad..ea7d1e98f08 100644
        : parsed
    const recipient = `dispatch:${params.dispatchId}`
 diff --git a/src/main/runtime/orchestration/mailbox/formatting/message-formatting.ts b/src/main/runtime/orchestration/mailbox/formatting/message-formatting.ts
-index 7421ba8ac18..0336ba29442 100644
+index 9983e1acc0c..dd75fbbf54b 100644
 --- a/src/main/runtime/orchestration/mailbox/formatting/message-formatting.ts
 +++ b/src/main/runtime/orchestration/mailbox/formatting/message-formatting.ts
-@@ -12,6 +12,7 @@ import type { OrchestrationCliCommand } from '../../workers/launch/orchestration
+@@ -11,6 +11,7 @@ import { ORCHESTRATION_LEGACY_RUN_ID } from '../../../../../shared/orchestration
+ import type { OrchestrationCliCommand } from '../../workers/launch/orchestration-cli-command'
  import type { OrchestrationMailContent } from '../../../../../shared/agent-session/journal/agent-session-message-source'
- import { BOT_ITEM_MAIL_SENDER } from '../../../../../shared/bots/bot-item-mail-sender'
- import { isBackgroundWakeSender } from '../../../../../shared/orchestration/mailbox/background-wake-sender'
+ import { offersReplyHint } from '../../../../../shared/orchestration/mailbox/background-wake-sender'
 +import { questionNudgeTarget } from '../../../../../shared/orchestration/mailbox/nix-question-nudge-sender'
  import {
    formatReportFollowUpLine,
    type ReportFollowUpAction
-@@ -186,14 +187,16 @@ export function formatMessageBannerWithContent(
+@@ -177,8 +178,10 @@ export function formatMessageBannerWithContent(
        msg.to_handle.startsWith('run:') || msg.to_handle.startsWith('dispatch:')
          ? ''
          : ` --from ${msg.to_handle}`
 +    // A reminder to answer a question is answered on that question, never on the reminder.
-     const replyId =
--      botRequest?.fromBotId &&
-+      questionNudgeTarget(msg) ??
-+      (botRequest?.fromBotId &&
-       botRequest.fromBotId === botRequest.toBotId &&
-       botRequest.purpose === 'handoff' &&
-       botRequest.answersRequest &&
-       options.peerMail?.getBotRequest(botRequest.answersRequest)?.purpose === 'question'
-         ? botRequest.answersRequest
--        : msg.id
-+        : msg.id)
++    const replyId = questionNudgeTarget(msg) ?? msg.id
      lines.push(
-       `[Reply: ${options.cliCommand ?? 'orca'} orchestration reply --id ${replyId}${explicitFrom} --body '...']`
+-      `[Reply: ${options.cliCommand ?? 'orca'} orchestration reply --id ${msg.id}${explicitFrom} --body '...']`
++      `[Reply: ${options.cliCommand ?? 'orca'} orchestration reply --id ${replyId}${explicitFrom} --body '...']`
      )
+   }
+   if (authority === 'current' && options.reportItem) {
 diff --git a/src/main/runtime/orchestration/mailbox/questions/nix-question-nudge.test.ts b/src/main/runtime/orchestration/mailbox/questions/nix-question-nudge.test.ts
 new file mode 100644
 index 00000000000..d30a753d251
@@ -677,7 +662,7 @@ index 00000000000..699f8493815
 +      : null
 +}
 diff --git a/src/main/runtime/orchestration/mailbox/questions/question-reconcile.ts b/src/main/runtime/orchestration/mailbox/questions/question-reconcile.ts
-index 3e614ec0791..826a07207e5 100644
+index dc4f4bd4fe3..8be97c0e682 100644
 --- a/src/main/runtime/orchestration/mailbox/questions/question-reconcile.ts
 +++ b/src/main/runtime/orchestration/mailbox/questions/question-reconcile.ts
 @@ -11,6 +11,7 @@ import { runLifecycleWriteTransaction } from '../../db/lifecycle-write-transacti
@@ -688,7 +673,7 @@ index 3e614ec0791..826a07207e5 100644
  
  /** What a decision reads about a party (a taker key, or a linked worker's), read fresh by the caller. */
  export type QuestionPartyFacts = {
-@@ -242,23 +243,33 @@ export function reconcileQuestions(
+@@ -260,23 +261,33 @@ export function reconcileQuestions(
    db: OrchestrationDb,
    facts: QuestionPartyFacts,
    write: QuestionNoticeWriter,

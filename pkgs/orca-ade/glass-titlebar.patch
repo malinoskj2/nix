@@ -1,8 +1,8 @@
 diff --git a/src/renderer/src/assets/main.css b/src/renderer/src/assets/main.css
-index 8fc1f2ebd4a..616a6a8ef17 100644
+index bd0926e433c..d5a4023dea5 100644
 --- a/src/renderer/src/assets/main.css
 +++ b/src/renderer/src/assets/main.css
-@@ -2177,6 +2177,20 @@ body[data-modal-overlay-open]
+@@ -2221,6 +2221,20 @@ body[data-modal-overlay-open]
    backdrop-filter: none !important;
  }
  
@@ -23,7 +23,7 @@ index 8fc1f2ebd4a..616a6a8ef17 100644
  /* Why: native windows have a stable content box and need no wake-time viewport reflow. */
  html.native-shell,
  html.native-shell body,
-@@ -2581,6 +2595,25 @@ html.native-shell .app-layout {
+@@ -2625,6 +2639,25 @@ html.native-shell .app-layout {
    background: var(--bg-titlebar, var(--app-canvas));
  }
  
@@ -50,10 +50,10 @@ index 8fc1f2ebd4a..616a6a8ef17 100644
    width: calc(80px / var(--ui-zoom-factor, 1));
    flex-shrink: 0;
 diff --git a/src/renderer/src/components/right-sidebar/RightSidebar.tsx b/src/renderer/src/components/right-sidebar/RightSidebar.tsx
-index cf22bf945f5..87898de6272 100644
+index c6ccb15bf15..4f62ef72de2 100644
 --- a/src/renderer/src/components/right-sidebar/RightSidebar.tsx
 +++ b/src/renderer/src/components/right-sidebar/RightSidebar.tsx
-@@ -211,7 +211,7 @@ function RightSidebarInner(): React.JSX.Element {
+@@ -212,7 +212,7 @@ function RightSidebarInner(): React.JSX.Element {
    const showsPanels = rightSidebarOpen && !creatingWorktree && !pendingBot
    const shownPluginPanel = shownPluginPanelTab(showsPanels, effectiveTab)
    const panelContent = rightSidebarOpen ? (
@@ -62,7 +62,7 @@ index cf22bf945f5..87898de6272 100644
        {pendingBot ? (
          <RightSidebarPendingBotChats bot={pendingBot} />
        ) : creatingWorktree ? (
-@@ -339,14 +339,14 @@ function RightSidebarInner(): React.JSX.Element {
+@@ -340,14 +340,14 @@ function RightSidebarInner(): React.JSX.Element {
        >
          <div
            data-right-sidebar-panel-column=""
@@ -79,7 +79,7 @@ index cf22bf945f5..87898de6272 100644
                <span className="min-w-0 truncate text-[11px] font-semibold uppercase tracking-wider text-foreground">
                  {orderedItems.find((item) => item.id === effectiveTab)?.title ?? ''}
                </span>
-@@ -383,7 +383,7 @@ function RightSidebarInner(): React.JSX.Element {
+@@ -384,7 +384,7 @@ function RightSidebarInner(): React.JSX.Element {
                onContextMenu={contextPlugin.onContextMenu}
                onPointerDown={contextPlugin.onPointerDown}
              >

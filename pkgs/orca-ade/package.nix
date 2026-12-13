@@ -59,10 +59,20 @@ let
     fetchPnpmDeps
     nodejs_24
     pnpmConfigHook
-    pnpm_12
     ;
   electron = electron_45;
-  pnpm = pnpm_12.override { nodejs-slim = nodejs_24; };
+  # The release's packageManager. mobile/'s lockfile records addMissingPeerTypes peers, which
+  # nixpkgs' pnpm 12.9 doesn't add, so it refuses that lockfile as outdated.
+  pnpm =
+    (unstable.callPackage (unstable.path + "/pkgs/development/tools/pnpm/generic-rust.nix") {
+      version = "12.18.0";
+      srcHash = "sha256-4mN9hcQVZcOU8A7pU4FTRR+m6U1NJHKSs/AY+drZD3w=";
+      cargoHash = "sha256-zz3ypFc8XRkxeZf7x+cMXuMMdm9GGgFeilDE/4mh5D0=";
+      nodejs-slim = nodejs_24;
+    }).overrideAttrs
+      (old: {
+        buildInputs = old.buildInputs ++ [ unstable.zstd ];
+      });
   # Chromium dlopens libva by soname, and Electron's RUNPATH doesn't carry it.
   libvaPath = "${lib.getLib unstable.libva}/lib";
   # Orca merges these into its own enable-features. NVD_SINGLE_BUFFER keeps Chromium's modifier
@@ -180,18 +190,18 @@ let
     ln -s ${lib.getExe hostTool} $out/gh
     ln -s ${lib.getExe hostTool} $out/glab
   '';
-  sourceCommit = "793dd75aa78902f328be633ec0dff17550b74cb3";
+  sourceCommit = "6c21a7f1b26fa222553c9dbaffd73342982b6369";
   arch = stdenv.hostPlatform.node.arch;
 in
 stdenv.mkDerivation (finalAttrs: {
   pname = "orca-ade";
-  version = "1.4.308";
+  version = "1.4.309";
 
   src = fetchFromGitHub {
     owner = "stablyai";
     repo = "orca";
     tag = "v${finalAttrs.version}";
-    hash = "sha256-RMl47rp8n8X/un3et/+A+mhzLlwPWIktyzf7wqywOi0=";
+    hash = "sha256-x3QC529JacoLHLqA9y6dnSwV1vGrcgdsW6YFa0W78+g=";
   };
 
   patches = [
@@ -399,7 +409,7 @@ stdenv.mkDerivation (finalAttrs: {
     inherit pnpm;
     inherit (finalAttrs) env;
     fetcherVersion = 4;
-    hash = "sha256-2ZmFTUMgsQgYq48WtlzGC/gsxOyChhE4YjtUZuYSL/8=";
+    hash = "sha256-LOWuYMG8u+r7I6yOZYc3QND5sxG82xHTzEFjKY9wsh8=";
   };
 
   # The phone app draws a computer's pages from the bundle the computer serves, and refuses a
@@ -410,7 +420,7 @@ stdenv.mkDerivation (finalAttrs: {
     inherit pnpm;
     sourceRoot = "${finalAttrs.src.name}/mobile";
     fetcherVersion = 4;
-    hash = "sha256-nZ6E1Ss+q8gRsjWcBm+BcgDRsxpbM1behHuqwmyNdHI=";
+    hash = "sha256-jFAHsXwwrp7emot5RP0jIGtvcrSYXnxWnNiVrpwdi0k=";
   };
 
   cargoRoot = "native/orca-terminal-host";
@@ -527,13 +537,7 @@ stdenv.mkDerivation (finalAttrs: {
     pnpm run verify:built-skills-cli
 
     pnpmDeps=$mobilePnpmDeps pnpmRoot=mobile pnpmConfigHook
-    (
-      cd mobile
-      node scripts/build-terminal-webview-engine.mjs
-      node scripts/build-katex-page-style.mjs
-      node scripts/build-terminal-document-script.mjs
-      node scripts/build-compressed-locale-catalogs.mjs
-    )
+    pnpm --dir mobile run postinstall
     pnpm run build:mobile-web
 
     mkdir -p native/wayland-clipboard/.build/${arch}
@@ -662,7 +666,7 @@ stdenv.mkDerivation (finalAttrs: {
       {
         src = fetchurl {
           url = "https://github.com/stablyai/orca/releases/download/v${finalAttrs.version}/orca-ide_${finalAttrs.version}_amd64.deb";
-          hash = "sha256-RIDxM9sgz3I0yJIj6JfSBeaZ5mta2upw8gyF8Y4yjgo=";
+          hash = "sha256-YgB/8PE510QiyhLKHkxLpy2MfL4/KKqPqonPIUIPwSs=";
         };
         nativeBuildInputs = [
           dpkg

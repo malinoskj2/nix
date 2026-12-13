@@ -407,17 +407,16 @@ Treat a bump as a hardware change and test it on the device.
   best-effort priority zero. Check boost/restore across threads and preservation
   of custom priorities when updating the 1.8.2 version assertion.
 - **Orca.** [`pkgs/orca-ade/`](../pkgs/orca-ade) builds one stablyai/orca
-  release tag from source against `pkgs.unstable`'s Electron 45, Node 24 and
-  pnpm 12. It builds the desktop app and the mobile web bundle, but not the
+  release tag from source against `pkgs.unstable`'s Electron 45 and Node 24,
+  with the exact pnpm release the tag's `packageManager` names. It builds the desktop app and the mobile web bundle, but not the
   paired browser client, whose packaging check `postPatch` removes from
   `electron-builder.config.cjs`, so Orca serves no page to paired browsers.
   The phone app draws a computer's pages from the bundle that computer serves:
   without the `mobileWeb.bundle.v1` capability, which Orca reports only when
   the bundle is packaged, it shows "This phone needs a newer Orca there". The
   bundle is built from `mobile/`, its own pnpm workspace, so it has its own
-  dependency hash (`mobilePnpmDeps`), and `buildPhase` runs `mobile/`'s
-  postinstall generators before `build:mobile-web`; if upstream changes that
-  `postinstall` line, follow it. To move it, change `version`, then refresh the
+  dependency hash (`mobilePnpmDeps`), and `buildPhase` runs `mobile/`'s own
+  `postinstall` script before `build:mobile-web`. To move it, change `version`, then refresh the
   source hash, the root and `mobile/` lockfiles' pnpm dependency hashes and the
   cargo vendor hash. Set
   `sourceCommit` to the commit the tag points at (`git ls-remote
@@ -428,7 +427,11 @@ Treat a bump as a hardware change and test it on the device.
   pipeline builds, so `passthru.orcadTemplate` extracts it from the release's
   amd64 `.deb`; refresh that hash too. Keep `electron_45`
   and `nodejs_24` on the majors the release's `package.json` names in
-  `electron` and `engines.node`, and `pnpm_12` on its `packageManager`. The Vulkan transcription backend also needs `vulkan-loader` during
+  `electron` and `engines.node`. pnpm is built from `pkgs.unstable`'s
+  `generic-rust.nix` at the `packageManager` version, with its source and cargo
+  hashes: `mobile/`'s lockfile records the `addMissingPeerTypes` peers that
+  nixpkgs' older pnpm 12 doesn't add, so that pnpm refuses it as outdated. Drop
+  the override once `pkgs.unstable.pnpm_12` reaches that version. The Vulkan transcription backend also needs `vulkan-loader` during
   ELF fixup; discard Koffi's bundled musl variant on these glibc systems.
   The package build runs the sandbox launch, container indicator, theme and
   runtime tests before packaging. Tests the patches add on their own go in

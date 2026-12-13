@@ -285,10 +285,10 @@ index 00000000000..738c973cab5
 +  })
 +})
 diff --git a/src/cli/orchestration/workers/worker-start-agent-view.ts b/src/cli/orchestration/workers/worker-start-agent-view.ts
-index 2311918eabd..feb31da6dc3 100644
+index c31c8975e6f..508f22ee5a2 100644
 --- a/src/cli/orchestration/workers/worker-start-agent-view.ts
 +++ b/src/cli/orchestration/workers/worker-start-agent-view.ts
-@@ -130,7 +130,7 @@ export const WORKER_START_VIEW: OrchestrationAgentView<WorkerStartAgentReceipt,
+@@ -134,7 +134,7 @@ export const WORKER_START_VIEW: OrchestrationAgentView<WorkerStartAgentReceipt,
          ? `${formatLinkedItem(linkedItem)}\n${formatAgentFieldsText(fields)}`
          : formatAgentFieldsText(fields),
      failure: (value) =>
@@ -298,10 +298,10 @@ index 2311918eabd..feb31da6dc3 100644
          : isAwaitingAgent(value)
            ? {
 diff --git a/src/main/bots/bot-preamble.ts b/src/main/bots/bot-preamble.ts
-index fbe06a9f5a5..864317883b8 100644
+index 7b53f25c689..991868d9719 100644
 --- a/src/main/bots/bot-preamble.ts
 +++ b/src/main/bots/bot-preamble.ts
-@@ -29,7 +29,7 @@ const BOT_SCRATCH_FOLDER =
+@@ -30,7 +30,7 @@ const BOT_SCRATCH_FOLDER =
  // Which command does which job, ahead of SOUL.md and MEMORY.md so a remembered listing never outranks it.
  // Workflow only: the soul owns style.
  const BOT_TOOLS = [

@@ -1,8 +1,8 @@
 diff --git a/src/main/bots/bot-home.ts b/src/main/bots/bot-home.ts
-index dfdaef1f2b8..7261bd48602 100644
+index 372be4d280c..6b22e4a1c1c 100644
 --- a/src/main/bots/bot-home.ts
 +++ b/src/main/bots/bot-home.ts
-@@ -167,6 +167,7 @@ export function generatedBotHomeFiles(bot: Bot): BotHomeFile[] {
+@@ -171,6 +171,7 @@ export function generatedBotHomeFiles(bot: Bot): BotHomeFile[] {
            // the two is still at least every revision a write acknowledged.
            ...(bot.avatarRevision ? { avatarRevision: bot.avatarRevision } : {}),
            members: bot.members,
@@ -133,7 +133,7 @@ index 523adcc82c5..ff01492d0bd 100644
            aria-hidden
            className={cn('size-3 shrink-0 text-muted-foreground', BOT_EDIT_HINT)}
 diff --git a/src/renderer/src/components/bots/BotPanelHeader.tsx b/src/renderer/src/components/bots/BotPanelHeader.tsx
-index 72f152aed96..f8df4e96c64 100644
+index bfac265b0f3..4be8adbd07e 100644
 --- a/src/renderer/src/components/bots/BotPanelHeader.tsx
 +++ b/src/renderer/src/components/bots/BotPanelHeader.tsx
 @@ -36,6 +36,7 @@ import { formatWaitTime } from './bot-wait-copy'
@@ -142,9 +142,9 @@ index 72f152aed96..f8df4e96c64 100644
  import { UsageLimitStopMark } from './BotUsageLimitMark'
 +import { BotNameWithRole } from './bot-role'
  import { folderWorkspaceKey } from '../../../../shared/workspace/identity/workspace-scope'
+ import { appStoreActions } from '@/store/actions'
  
- type BotNowCounts = Pick<BotNow, 'needsYou' | 'working'>
-@@ -205,7 +206,9 @@ export function BotPanelHeader({
+@@ -206,7 +207,9 @@ export function BotPanelHeader({
          </BotPictureButton>
        </fieldset>
        <div className="min-w-0 flex-1">
@@ -483,18 +483,18 @@ index 00000000000..a7b579a494b
 +  )
 +}
 diff --git a/src/renderer/src/components/bots/settings-view/BotSettingsRoot.tsx b/src/renderer/src/components/bots/settings-view/BotSettingsRoot.tsx
-index f21f13f28e8..5f88118bce9 100644
+index 129425ef2cf..fdd6cf1ff7f 100644
 --- a/src/renderer/src/components/bots/settings-view/BotSettingsRoot.tsx
 +++ b/src/renderer/src/components/bots/settings-view/BotSettingsRoot.tsx
-@@ -56,6 +56,7 @@ import type { BotSettingsPage } from './bot-settings-place'
- import { SettingsControlsOffContext, SettingsInsetGroup, SettingsInsetRow } from './BotSettingsRows'
+@@ -57,6 +57,7 @@ import { SettingsControlsOffContext, SettingsInsetGroup, SettingsInsetRow } from
  import { BotItemsSettingsGroup } from './BotItemsSettingsGroup'
  import { BotProjectBindingGroup } from './BotProjectBindingGroup'
+ import { appStoreActions } from '@/store/actions'
 +import { BotRoleSettingsRow } from './BotRoleSettingsRow'
  
  type Update = (updates: BotUpdateParams['updates']) => Promise<Bot | null>
  
-@@ -332,6 +333,7 @@ export function BotSettingsRoot({
+@@ -333,6 +334,7 @@ export function BotSettingsRoot({
          </div>
        </div>
        <SettingsInsetGroup title={t('settings.bots.agent', 'Agent')}>
@@ -503,18 +503,18 @@ index f21f13f28e8..5f88118bce9 100644
            icon={<BotIcon />}
            title={t('settings.bots.agent', 'Agent')}
 diff --git a/src/shared/bot-roster.ts b/src/shared/bot-roster.ts
-index d4803974773..d693c4e96f5 100644
+index 4a752029217..d45249804d4 100644
 --- a/src/shared/bot-roster.ts
 +++ b/src/shared/bot-roster.ts
-@@ -9,6 +9,7 @@ import {
-   type BotAgent
- } from './bot-types'
- import { soulDescription } from './bot-soul'
+@@ -13,6 +13,7 @@ import {
+   quotePosixDoubleQuotedUnlessPlain,
+   quotePosixShellUnlessPlainNoAt
+ } from './shell/launch/shell-argument-quoting'
 +import type { BotRole } from './bots/bot-role'
  
  /** `--to bot:<name>` or `--to bot:<id>` mails that bot. */
  export const BOT_ADDRESS_PREFIX = 'bot:'
-@@ -20,6 +21,7 @@ export type BotRosterEntry = {
+@@ -24,6 +25,7 @@ export type BotRosterEntry = {
    name: string
    agent: BotAgent
    paused: boolean
@@ -538,7 +538,7 @@ index d4803974773..d693c4e96f5 100644
      linked: botLinkedPlaces(bot)
    }
  }
-@@ -150,7 +154,12 @@ function chatsLine(entry: BotRosterEntry): string | null {
+@@ -152,7 +156,12 @@ function chatsLine(entry: BotRosterEntry): string | null {
  }
  
  export function formatBotRosterEntry(entry: BotRosterEntry): string {
@@ -553,7 +553,7 @@ index d4803974773..d693c4e96f5 100644
    return [
      entry.server
 diff --git a/src/shared/bots/bot-record-schemas.ts b/src/shared/bots/bot-record-schemas.ts
-index 7ef09c871b7..00b406604fe 100644
+index 63dace9564b..c0f7cfc3a51 100644
 --- a/src/shared/bots/bot-record-schemas.ts
 +++ b/src/shared/bots/bot-record-schemas.ts
 @@ -1,3 +1,4 @@
@@ -588,15 +588,15 @@ index 00000000000..70cdfdc709d
 +export const BotRoleSchema = z.enum(BOT_ROLES)
 +export type BotRole = z.infer<typeof BotRoleSchema>
 diff --git a/src/shared/rpc-contract/bots-lifecycle-params.ts b/src/shared/rpc-contract/bots-lifecycle-params.ts
-index b33d4c86e09..921062fc692 100644
+index e9baa1be468..159dac99eb4 100644
 --- a/src/shared/rpc-contract/bots-lifecycle-params.ts
 +++ b/src/shared/rpc-contract/bots-lifecycle-params.ts
 @@ -1,3 +1,4 @@
 +import { BotRoleSchema } from '../bots/bot-role'
- import { TIDY_UP_EVERY_CHOICES } from '../bots/bot-tidy-up'
+ import { TIDY_UP_EVERY_CHOICES, TidyUpTimeSchema } from '../bots/bot-tidy-up'
  import * as z from 'zod'
  import { lazyZodSchema } from '../schema/lazy-zod-schema'
-@@ -194,6 +195,7 @@ export const BotUpdate = lazyZodSchema(() =>
+@@ -198,6 +199,7 @@ export const BotUpdate = lazyZodSchema(() =>
          /** One card's answer, merged on the host into what the bot has, so answers on other cards are kept.
           *  Applied inside the host's update queue, so a claim is a compare-and-set. */
          offerAnswer: BotOfferAnswerUpdateSchema.optional(),

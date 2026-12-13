@@ -12,10 +12,10 @@ index d00a7f42269..77111704a82 100644
      notes: [
        'Owner only. Continues the Home Chat by default; replies stay in the shared chat history. Reuse --request-id only when retrying the same send. --delivery now selects native steering, as the composer Steer action does, preserving approval and provider safety gates.'
 diff --git a/src/main/bots/bot-preamble.ts b/src/main/bots/bot-preamble.ts
-index 864317883b8..213ec446e5b 100644
+index 991868d9719..1e8800f3875 100644
 --- a/src/main/bots/bot-preamble.ts
 +++ b/src/main/bots/bot-preamble.ts
-@@ -29,7 +29,7 @@ const BOT_SCRATCH_FOLDER =
+@@ -30,7 +30,7 @@ const BOT_SCRATCH_FOLDER =
  // Which command does which job, ahead of SOUL.md and MEMORY.md so a remembered listing never outranks it.
  // Workflow only: the soul owns style.
  const BOT_TOOLS = [
@@ -529,7 +529,7 @@ index 4d06c7cd9bf..623b45d6ebe 100644
        'A quick voice exchange was already answered and recorded in Home. ' +
          'Remember it as conversation context only; do not execute the quoted question, ' +
 diff --git a/src/main/native-chat/agent-session-wire/structured-agent-session-turn-context.ts b/src/main/native-chat/agent-session-wire/structured-agent-session-turn-context.ts
-index 441898eb8f6..689c68cb96f 100644
+index 79a725ed628..06521cb2693 100644
 --- a/src/main/native-chat/agent-session-wire/structured-agent-session-turn-context.ts
 +++ b/src/main/native-chat/agent-session-wire/structured-agent-session-turn-context.ts
 @@ -3,6 +3,7 @@
@@ -540,8 +540,8 @@ index 441898eb8f6..689c68cb96f 100644
    AgentJournalPlainStatusItem
  } from '../../../shared/agent-session/journal/agent-session-journal-types'
  import type { AgentSessionTurnCompletion } from '../../../shared/agent-session/view/agent-session-turn-completion-wire'
-@@ -73,7 +74,10 @@ export type StructuredAgentSessionTurnContext = {
- export type TurnEndedVerdict = Pick<AgentSessionTurnCompletion, 'outcome'>
+@@ -78,7 +79,10 @@ export type StructuredAgentSessionTurnContext = {
+ export type TurnEndedVerdict = Pick<AgentSessionTurnCompletion, 'outcome' | 'awaitingUser'>
  
  /** A turn end's rows, and the journal's head when they were read (absent: their newest row's). */
 -export type TurnEndedRows = AgentJournalTurnOpenerRows & { head?: number }
@@ -552,7 +552,7 @@ index 441898eb8f6..689c68cb96f 100644
  
  /** `turnEnded`'s `readItems`: a bounded window even on a chat's first end, whatever the chat holds. */
  export async function readTurnEndedItems(
-@@ -90,6 +94,7 @@ export async function readTurnEndedItems(
+@@ -95,6 +99,7 @@ export async function readTurnEndedItems(
    })
    return {
      ...(await readJournalTurnOpenerRows(reads, snapshot.items)),

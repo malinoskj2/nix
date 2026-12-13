@@ -1,5 +1,5 @@
 diff --git a/src/cli/skills/bundled-skill-guides.ts b/src/cli/skills/bundled-skill-guides.ts
-index c226d707f26..a3a456b4f38 100644
+index cf497974af2..19dc72baf28 100644
 --- a/src/cli/skills/bundled-skill-guides.ts
 +++ b/src/cli/skills/bundled-skill-guides.ts
 @@ -4814,6 +4814,9 @@ const ORCHESTRATION_MARKDOWN = [
@@ -26,10 +26,10 @@ index 58826ae7986..5fa1853f4c8 100644
      "Mail about one of a bot's items goes to the chat that owns it: --item <n> with --to bot:<name> (yours too) lands it there, or in the Home Chat once that chat is gone. --file <path> (repeat it) sends files with it (not with a bot's --type status, which refuses --file), copied to that bot's computer. With --to dispatch:<id> of a worker that has finished, --item <n> starts its follow-up for that item, as worker-start --item does, so its report names the item.",
      "worker_done is an exact-Dispatch signal and cannot target groups; omit --to to use the Dispatch's Run mailbox. worker_done requires --outcome succeeded or --outcome failed. failed means only that the worker could not finish (e.g. no access to the repo); finished work is succeeded even when results are bad (e.g. tests found bugs), with the problems listed in the body.",
 diff --git a/src/main/runtime/rpc/methods/orchestration/messaging/bot-chat-address.ts b/src/main/runtime/rpc/methods/orchestration/messaging/bot-chat-address.ts
-index 650928ee1b4..883c7e41089 100644
+index 22b6b809ea6..05fe5bbce46 100644
 --- a/src/main/runtime/rpc/methods/orchestration/messaging/bot-chat-address.ts
 +++ b/src/main/runtime/rpc/methods/orchestration/messaging/bot-chat-address.ts
-@@ -43,7 +43,7 @@ export function assertNewChatAddress(to: string, type: string | undefined): void
+@@ -44,7 +44,7 @@ export function assertNewChatAddress(to: string, type: string | undefined): void
  export async function routeBotMail(
    context: Parameters<typeof sendToBot>[0],
    input: Omit<Parameters<typeof sendToBot>[1], 'newChat' | 'chatPicked'> & {
@@ -38,7 +38,7 @@ index 650928ee1b4..883c7e41089 100644
      /** From a paired Orca: files it uploaded to this Orca's store for the item's chat. */
      attachments?: readonly string[]
    }
-@@ -81,6 +81,13 @@ export async function routeBotMail(
+@@ -82,6 +82,13 @@ export async function routeBotMail(
    if (toBot) {
      return { receipt: toBot.receipt }
    }
