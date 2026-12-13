@@ -58,9 +58,12 @@ elif [[ $bot_status == 0 ]]; then
   alias=sandbox-bot-${bot_home%%$'\n'*}
   identity=bot:${bot_home%%$'\n'*}
 elif [[ $agent == codex && -n ${CODEX_HOME:-} ]] ||
-  [[ $agent == claude && -n ${CLAUDE_CONFIG_DIR:-} ]]; then
+  [[ $agent == claude && -n ${CLAUDE_CONFIG_DIR:-} ]] ||
+  [[ $agent == opencode && ${OPENCODE_CLIENT:-} == acp ]]; then
   # Chat's model/account probes run from its account directory, outside Git.
   # They still need the sandbox and the selected account, never a host fallback.
+  # OpenCode has no account directory: its chats and model listings, which Orca
+  # marks as ACP clients, start in the chat's folder, which needn't be a checkout.
   alias=sandbox-$agent-chat
   identity=$alias
 else

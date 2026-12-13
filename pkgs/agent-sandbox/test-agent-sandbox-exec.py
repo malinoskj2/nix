@@ -62,7 +62,7 @@ class Harness(unittest.TestCase):
             key: value
             for key, value in os.environ.items()
             if not key.startswith(("ORCA_", "GIT_", "AGENT_SANDBOX_"))
-            and key not in ("CODEX_HOME", "CLAUDE_CONFIG_DIR")
+            and key not in ("CODEX_HOME", "CLAUDE_CONFIG_DIR", "OPENCODE_CLIENT")
         }
         env.update(
             HOME=str(self.home),
@@ -270,6 +270,16 @@ class SandboxAliasTest(Harness):
         account = self.home / ".claude"
         alias, _, _ = self.alias(self.launch(account, CLAUDE_CONFIG_DIR=str(account)))
         self.assertEqual(alias, "sandbox-claude-chat")
+
+    def test_opencode_chat_outside_git_keeps_chat_sandbox(self):
+        # Orca lists OpenCode 2's models in the chat's folder, such as the home folder project.
+        alias, _, _ = self.alias(self.launch(self.home, "opencode", OPENCODE_CLIENT="acp"))
+        self.assertEqual(alias, "sandbox-opencode-chat")
+
+    def test_opencode_terminal_outside_git_still_needs_git(self):
+        result = self.launch(self.home, "opencode")
+        self.assertEqual(result.returncode, 2)
+        self.assertIn("inside a Git repository", result.stderr)
 
     def test_preview_identity_is_the_bot_chat_or_worktree(self):
         self.script("launcher", 'echo "$AGENT_SANDBOX_IDENTITY"')

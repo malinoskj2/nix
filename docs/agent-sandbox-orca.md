@@ -695,7 +695,10 @@ Claude.
 
 Model/account probes may run outside a Git repository. When they supply an
 account directory, the launcher gives them a fresh `sandbox-codex-chat` or
-`sandbox-claude-chat` instance; it never falls back to running the agent on the
+`sandbox-claude-chat` instance. OpenCode has no account directory, so its chats
+and model listings, which Orca starts with `OPENCODE_CLIENT=acp`, get a
+`sandbox-opencode-chat` instance in a folder outside Git, such as the home
+folder project. The launcher never falls back to running the agent on the
 host. Closing or cancelling the provider process removes its container.
 Container badges remain a terminal integration; Chat does not receive terminal
 escape sequences.
