@@ -97,6 +97,7 @@ const helpers = new Set([
   'wayvnc',
   'sway',
   'Xwayland',
+  '.swaybg-wrapped',
 ])
 
 function helperName(directory) {

@@ -609,17 +609,20 @@ export class Policy {
     }
   }
 
-  private async checkWorktree(selector: unknown): Promise<void> {
+  // Returns the id the selector resolved to, which may differ from a later resolution of it.
+  private async checkWorktree(selector: unknown): Promise<string> {
     if (typeof selector !== "string" || !selector) throw new Denied("Malformed worktree selector.");
     const direct = (await this.options.ownership.get("fresh")).worktrees;
     const owned = (id: string) => direct.has(id) || this.worktrees.has(id);
     let query = selector;
+    let resolved: string | undefined;
     for (let depth = 0; depth < lineageDepth; depth++) {
-      if (query.startsWith("id:") && owned(query.slice(3))) return;
+      if (query.startsWith("id:") && owned(query.slice(3))) return resolved ?? query.slice(3);
       const tree = await this.worktree(query, selector);
       const id = recordId(tree);
       if (id === undefined) break;
-      if (owned(id)) return;
+      resolved ??= id;
+      if (owned(id)) return resolved;
       const parent = property(tree, "parentWorktreeId");
       if (typeof parent !== "string" || !parent) break;
       query = `id:${parent}`;
@@ -870,9 +873,33 @@ export class Policy {
       case "check_worktree_create":
         admission.onResult = await this.checkWorktreeCreate(admission);
         return;
-      case "named_worktree":
-        if (optional(params["worktree"])) throw new Denied("Name one of this sandbox's worktrees with --worktree.");
+      case "named_worktree": {
+        const selector = params["worktree"];
+        if (optional(selector) || selector === "active" || selector === "current") {
+          throw new Denied("Name one of this sandbox's worktrees with --worktree, by id, path, name or branch.");
+        }
+        params["worktree"] = `id:${await this.checkWorktree(selector)}`;
+        admission.onResult = async (result) => {
+          if (!isObject(result) || !Array.isArray(result["terminals"])) throw new TypeError("unexpected terminal list");
+          const verdicts = new Map<string, Promise<boolean>>();
+          const owns = (id: unknown) => {
+            if (typeof id !== "string" || !id) return Promise.resolve(false);
+            let verdict = verdicts.get(id);
+            if (verdict === undefined) {
+              verdict = this.ownsWorktree(`id:${id}`);
+              verdicts.set(id, verdict);
+            }
+            return verdict;
+          };
+          const kept = [];
+          for (const terminal of result["terminals"]) {
+            if (await owns(property(terminal, "worktreeId"))) kept.push(terminal);
+          }
+          const { visualLayouts: _layouts, ...rest } = result;
+          return { ...rest, terminals: kept };
+        };
         return;
+      }
       case "local_host":
         if (params["hostId"] !== undefined && params["hostId"] !== null && params["hostId"] !== "local") {
           throw new Denied("Sandboxes act only on this machine's own worktrees.");

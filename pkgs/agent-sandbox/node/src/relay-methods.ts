@@ -249,7 +249,7 @@ export const methods: ReadonlyMap<string, Method> = new Map<string, Method>([
   // worktree-closeout checks a worktree it may remove for attached terminals.
   [
     "terminal.list",
-    owned(["limit", "includeVisualLayouts"], { targets: { worktree: "worktree" }, check: "named_worktree" }),
+    owned(["limit", "worktree"], { force: { includeVisualLayouts: false }, check: "named_worktree" }),
   ],
   ["terminal.read", owned(["cursor", "limit", "screen"], { targets: TERMINAL })],
   ["terminal.show", owned([], { targets: TERMINAL })],

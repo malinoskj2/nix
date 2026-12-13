@@ -18,6 +18,8 @@ const worktreeParents = new Map([
   ["repo::/coord", null],
 ]);
 
+const worktreeNames = new Map();
+
 const session = "fixture_session";
 const terminal = "fixture-mine";
 const rootSession = "fixture-root";
@@ -81,7 +83,9 @@ function fakeOrca(runs = new Map()) {
   return async (method, params) => {
     switch (method) {
       case "worktree.show": {
-        const selector = params.worktree.replace(/^id:/, "").replace(/^path:/, "repo::");
+        const named = params.worktree.startsWith("name:") ? worktreeNames.get(params.worktree.slice(5)) : undefined;
+        const selector =
+          named ?? params.worktree.replace(/^id:/, "").replace(/^(path|identity):/, "repo::");
         if (!parents.has(selector)) throw new Unavailable("worktree_not_found");
         return { worktree: { id: selector, parentWorktreeId: parents.get(selector) } };
       }
@@ -360,10 +364,43 @@ test("worker and worktree creation force safe agents and setup, and validate lin
     const remove = await policy.admit("worktree.rm", { worktree, runHooks: true });
     assert.equal(remove.params.runHooks, false);
   }
-  for (const worktree of ["id:repo::/mine", "id:repo::/child", "id:repo::/nested"])
-    await policy.admit("terminal.list", { worktree, limit: 1, includeVisualLayouts: false });
-  for (const params of [{}, { limit: 1 }, { worktree: "id:repo::/sibling" }, { worktree: "id:repo::/child", terminal: "t" }])
+  for (const [worktree, id] of [
+    ["id:repo::/mine", "repo::/mine"],
+    ["id:repo::/child", "repo::/child"],
+    ["id:repo::/nested", "repo::/nested"],
+    ["identity:/child", "repo::/child"],
+    ["path:/nested", "repo::/nested"],
+  ]) {
+    const list = await policy.admit("terminal.list", { worktree, limit: 1, includeVisualLayouts: true });
+    assert.deepEqual(list.params, { worktree: `id:${id}`, limit: 1, includeVisualLayouts: false });
+  }
+  for (const params of [
+    {},
+    { limit: 1 },
+    { worktree: "active" },
+    { worktree: "current" },
+    { worktree: "id:repo::/sibling" },
+    { worktree: "id:repo::/child", terminal: "t" },
+  ])
     await assert.rejects(policy.admit("terminal.list", params), Denied, JSON.stringify(params));
+  // A name the sandbox points at its own worktree is pinned to that id, even if Orca would
+  // resolve it to another worktree on the forwarded call, and other worktrees' rows are dropped.
+  worktreeNames.set("dup", "repo::/child");
+  const collided = await policy.admit("terminal.list", { worktree: "name:dup" });
+  worktreeNames.set("dup", "repo::/sibling");
+  assert.equal(collided.params.worktree, "id:repo::/child");
+  const rows = await collided.onResult({
+    terminals: [
+      { handle: "a", worktreeId: "repo::/child", preview: "mine" },
+      { handle: "b", worktreeId: "repo::/sibling", preview: "secret" },
+      { handle: "c", preview: "unknown" },
+      { handle: "d", worktreeId: "repo::/missing" },
+    ],
+    visualLayouts: [{ worktreeId: "repo::/sibling" }],
+    truncated: false,
+  });
+  assert.deepEqual(rows, { terminals: [{ handle: "a", worktreeId: "repo::/child", preview: "mine" }], truncated: false });
+  worktreeNames.clear();
   for (const worktree of ["id:repo::/nested", "path:/nested"]) {
     await assert.rejects(policy.admit("worktree.rm", { worktree }), Denied);
     await policy.admit("worktree.set", { worktree, comment: "fixture" });
