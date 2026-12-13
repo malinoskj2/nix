@@ -155,10 +155,10 @@ index f771a85ca5b..0a1c088016b 100644
    {
      path: ['bot', 'create'],
 diff --git a/src/main/bots/bot-preamble.ts b/src/main/bots/bot-preamble.ts
-index d87f3c8663f..5f846139751 100644
+index 363eaf7dafe..2eddf46753b 100644
 --- a/src/main/bots/bot-preamble.ts
 +++ b/src/main/bots/bot-preamble.ts
-@@ -29,6 +29,7 @@ const BOT_SCRATCH_FOLDER =
+@@ -30,6 +30,7 @@ const BOT_SCRATCH_FOLDER =
  // Which command does which job, ahead of SOUL.md and MEMORY.md so a remembered listing never outranks it.
  // Workflow only: the soul owns style.
  const BOT_TOOLS = [
@@ -1092,7 +1092,7 @@ index 00000000000..7a0bb299dde
 +export type DesktopVoiceTask = Omit<z.infer<typeof BotVoiceTask>, 'callerSessionId' | 'request'>
 +export type DesktopVoiceOrigin = z.infer<typeof BotVoiceReady>
 diff --git a/src/shared/rpc-contract/rpc-params-catalog.generated.ts b/src/shared/rpc-contract/rpc-params-catalog.generated.ts
-index a5b1827852f..b0c83293cd7 100644
+index b8869b7acf0..38b3b0ade1e 100644
 --- a/src/shared/rpc-contract/rpc-params-catalog.generated.ts
 +++ b/src/shared/rpc-contract/rpc-params-catalog.generated.ts
 @@ -1,7 +1,6 @@
@@ -1103,7 +1103,7 @@ index a5b1827852f..b0c83293cd7 100644
  import { AntigravityChatAuthConfigSchema } from '../agent-accounts/antigravity/antigravity-chat-auth-config'
  import { HostAccountLaunchEnvParams } from '../agent-launch/startup/host-account-launch-env'
  import {
-@@ -173,6 +172,7 @@ import {
+@@ -174,6 +173,7 @@ import {
    AutomationRuns,
    AutomationUpdate
  } from './automations/automation-params'
@@ -1111,7 +1111,7 @@ index a5b1827852f..b0c83293cd7 100644
  import {
    BotAvatarRead,
    BotAvatarUpload,
-@@ -289,6 +289,7 @@ import {
+@@ -291,6 +291,7 @@ import {
    BotChatOpen,
    BotChatReset,
    BotChatSearch,
@@ -1119,7 +1119,7 @@ index a5b1827852f..b0c83293cd7 100644
    BotChatTreeRead,
    BotChats,
    BotChatsOwn,
-@@ -1631,6 +1632,8 @@ export const RPC_PARAMS_BY_METHOD = {
+@@ -1643,6 +1644,8 @@ export const RPC_PARAMS_BY_METHOD = {
    'bots.upNext.seen': BotUpNextSeen,
    'bots.upNext.unseen': null,
    'bots.update': BotUpdate,

@@ -784,7 +784,7 @@ index 00000000000..983d1f3f5c3
 +  expect(held.map((card) => [card.messageId, card.hold])).toEqual([['note', 'paused']])
 +})
 diff --git a/src/shared/agent-session/view/structured-agent-session-queued-cards.ts b/src/shared/agent-session/view/structured-agent-session-queued-cards.ts
-index 70294e20e02..ba4a0792813 100644
+index 480aec2c097..8b3f0698c6d 100644
 --- a/src/shared/agent-session/view/structured-agent-session-queued-cards.ts
 +++ b/src/shared/agent-session/view/structured-agent-session-queued-cards.ts
 @@ -37,6 +37,7 @@ import {
@@ -795,7 +795,7 @@ index 70294e20e02..ba4a0792813 100644
  
  export type QueuedMessageCardHold =
    /** Plainly queued, also behind an open question: the question already says the agent waits. */
-@@ -226,7 +227,12 @@ export function queuedMessageShowsAsCard(
+@@ -229,7 +230,12 @@ export function queuedMessageShowsAsCard(
  
  function isOrcaNoticeSend(body: AgentSessionQueuedMessage['body']): boolean {
    return (
@@ -847,10 +847,10 @@ index 00000000000..399513106ac
 +  })
 +])
 diff --git a/src/shared/rpc-contract/rpc-params-catalog.generated.ts b/src/shared/rpc-contract/rpc-params-catalog.generated.ts
-index b0c83293cd7..f23e70de62c 100644
+index 38b3b0ade1e..e0b776d9388 100644
 --- a/src/shared/rpc-contract/rpc-params-catalog.generated.ts
 +++ b/src/shared/rpc-contract/rpc-params-catalog.generated.ts
-@@ -173,6 +173,7 @@ import {
+@@ -174,6 +174,7 @@ import {
    AutomationUpdate
  } from './automations/automation-params'
  import { BotVoiceReady, BotVoiceTask } from './bot-voice-params'
@@ -858,7 +858,7 @@ index b0c83293cd7..f23e70de62c 100644
  import {
    BotAvatarRead,
    BotAvatarUpload,
-@@ -1633,6 +1634,7 @@ export const RPC_PARAMS_BY_METHOD = {
+@@ -1645,6 +1646,7 @@ export const RPC_PARAMS_BY_METHOD = {
    'bots.upNext.unseen': null,
    'bots.update': BotUpdate,
    'bots.voice.ready': BotVoiceReady,

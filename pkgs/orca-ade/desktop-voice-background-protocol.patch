@@ -1,8 +1,8 @@
 diff --git a/src/main/bots/bot-preamble.ts b/src/main/bots/bot-preamble.ts
-index 5f846139751..fbe06a9f5a5 100644
+index 2eddf46753b..7b53f25c689 100644
 --- a/src/main/bots/bot-preamble.ts
 +++ b/src/main/bots/bot-preamble.ts
-@@ -29,7 +29,7 @@ const BOT_SCRATCH_FOLDER =
+@@ -30,7 +30,7 @@ const BOT_SCRATCH_FOLDER =
  // Which command does which job, ahead of SOUL.md and MEMORY.md so a remembered listing never outranks it.
  // Workflow only: the soul owns style.
  const BOT_TOOLS = [

@@ -1,5 +1,5 @@
 diff --git a/src/main/git/command-runner/host-routing/wsl-command-resolution.ts b/src/main/git/command-runner/host-routing/wsl-command-resolution.ts
-index 98c6df7934a..eb0ca1a8fae 100644
+index 38a47792812..6fd7f295e81 100644
 --- a/src/main/git/command-runner/host-routing/wsl-command-resolution.ts
 +++ b/src/main/git/command-runner/host-routing/wsl-command-resolution.ts
 @@ -156,7 +156,12 @@ export function resolveCommand(

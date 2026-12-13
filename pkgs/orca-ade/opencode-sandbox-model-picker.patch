@@ -1,8 +1,8 @@
 diff --git a/src/main/acp/discovery/acp-model-catalog-probe.ts b/src/main/acp/discovery/acp-model-catalog-probe.ts
-index 5eb01360fbd..79237e484c3 100644
+index f0d02991796..498a9755e21 100644
 --- a/src/main/acp/discovery/acp-model-catalog-probe.ts
 +++ b/src/main/acp/discovery/acp-model-catalog-probe.ts
-@@ -80,8 +80,10 @@ export function createAcpModelCatalogProbe(
+@@ -81,8 +81,10 @@ export function createAcpModelCatalogProbe(
      if (discovery.kind === 'unavailable') {
        throw new Error(discovery.reason)
      }
@@ -61,10 +61,10 @@ index 00000000000..5f36578990c
 +})
 diff --git a/src/main/opencode/model-launch/nix-opencode-sandbox-model.test.ts b/src/main/opencode/model-launch/nix-opencode-sandbox-model.test.ts
 new file mode 100644
-index 00000000000..593613a8940
+index 00000000000..6fa8a1b4173
 --- /dev/null
 +++ b/src/main/opencode/model-launch/nix-opencode-sandbox-model.test.ts
-@@ -0,0 +1,78 @@
+@@ -0,0 +1,82 @@
 +import { beforeEach, describe, expect, it, vi } from 'vitest'
 +
 +const probe = vi.hoisted(() => vi.fn())
@@ -76,6 +76,7 @@ index 00000000000..593613a8940
 +  applyManagedDataAccountEnvironment: () => {}
 +}))
 +
++import { OPENCODE_MODEL_VERSION_UNREADABLE_REFUSAL } from '../../../shared/agent-launch/choices/agent-launch-model-preferences'
 +import {
 +  prepareOpenCodeModelStartupInputs,
 +  resolveOpenCodeModelLaunchRoute
@@ -130,7 +131,10 @@ index 00000000000..593613a8940
 +    probe.mockResolvedValue(null)
 +    await expect(
 +      resolveOpenCodeModelLaunchRoute({ inputs: inputs(sandboxCommand), cwd: '/work' })
-+    ).rejects.toThrow()
++    ).rejects.toMatchObject({
++      code: 'capability_unsupported',
++      message: OPENCODE_MODEL_VERSION_UNREADABLE_REFUSAL
++    })
 +  })
 +
 +  it('hands the sandbox the model through its startup environment', async () => {

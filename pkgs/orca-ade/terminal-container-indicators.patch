@@ -377,7 +377,7 @@ index 00000000000..1f29fabcfed
 +  return <ContainerBadge names={names} className={className} />
 +}
 diff --git a/src/renderer/src/components/dashboard/DashboardAgentRow.tsx b/src/renderer/src/components/dashboard/DashboardAgentRow.tsx
-index c5cf3860f35..f4332f97b45 100644
+index 50e1225b3e6..8db6063d08c 100644
 --- a/src/renderer/src/components/dashboard/DashboardAgentRow.tsx
 +++ b/src/renderer/src/components/dashboard/DashboardAgentRow.tsx
 @@ -1,3 +1,4 @@
@@ -385,7 +385,7 @@ index c5cf3860f35..f4332f97b45 100644
  import React, { useState, useCallback } from 'react'
  import { cn } from '@/lib/class-names'
  import {
-@@ -350,6 +351,7 @@ const DashboardAgentRow = React.memo(function DashboardAgentRow({
+@@ -353,6 +354,7 @@ const DashboardAgentRow = React.memo(function DashboardAgentRow({
              <AgentTypeIcon agentType={agent.agentType} size={14} />
            </span>
          )}
@@ -394,7 +394,7 @@ index c5cf3860f35..f4332f97b45 100644
            // Why: title and chip split only what the fixed controls leave, so neither can push out the Send button.
            <span className="flex min-w-0 flex-1 items-center gap-1.5">
 diff --git a/src/renderer/src/components/sidebar/workspace-card/activity/worktree-card-compact-agent-row.tsx b/src/renderer/src/components/sidebar/workspace-card/activity/worktree-card-compact-agent-row.tsx
-index eb1c0f83814..997da65d48b 100644
+index f1dcbd132ec..5930bbe7947 100644
 --- a/src/renderer/src/components/sidebar/workspace-card/activity/worktree-card-compact-agent-row.tsx
 +++ b/src/renderer/src/components/sidebar/workspace-card/activity/worktree-card-compact-agent-row.tsx
 @@ -1,3 +1,4 @@
@@ -402,7 +402,7 @@ index eb1c0f83814..997da65d48b 100644
  import React, { useCallback, useState } from 'react'
  import { DashboardAgentChildDisclosure } from '@/components/dashboard/rows/DashboardAgentChildDisclosure'
  import { AGENT_ROW_TITLE_BESIDE_MODEL_CHIP } from '@/components/dashboard/rows/agent-row-title-floor'
-@@ -284,6 +285,7 @@ export const CompactAgentRow = React.memo(function CompactAgentRow({
+@@ -286,6 +287,7 @@ export const CompactAgentRow = React.memo(function CompactAgentRow({
              progress={presentation.progress}
              unread={isUnvisited}
            />
@@ -503,7 +503,7 @@ index c13db1c2db5..4984808955c 100644
            }
          })
 diff --git a/src/renderer/src/components/terminal-pane/titles/TerminalPaneHeaderOverlay.tsx b/src/renderer/src/components/terminal-pane/titles/TerminalPaneHeaderOverlay.tsx
-index 4aee5146562..88db6a2c896 100644
+index 40a8a3b2921..836a03e5541 100644
 --- a/src/renderer/src/components/terminal-pane/titles/TerminalPaneHeaderOverlay.tsx
 +++ b/src/renderer/src/components/terminal-pane/titles/TerminalPaneHeaderOverlay.tsx
 @@ -1,3 +1,4 @@

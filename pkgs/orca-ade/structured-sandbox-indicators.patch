@@ -121,7 +121,7 @@ index 00000000000..48009a902c3
 +  })
 +})
 diff --git a/src/main/runtime/agent-session/installation/runtime-structured-agent-host.ts b/src/main/runtime/agent-session/installation/runtime-structured-agent-host.ts
-index cefd27dce8c..a6110d59d91 100644
+index 5314f4eac89..6faf2829b4b 100644
 --- a/src/main/runtime/agent-session/installation/runtime-structured-agent-host.ts
 +++ b/src/main/runtime/agent-session/installation/runtime-structured-agent-host.ts
 @@ -7,6 +7,9 @@ import {
@@ -134,7 +134,7 @@ index cefd27dce8c..a6110d59d91 100644
  import { ensureStructuredAgentModelCatalogOwner } from '../model-catalog/structured-agent-model-catalog-wiring'
  import type { StructuredAgentModelCatalogDeps } from './structured-agent-runtime-registration-types'
  import { resolveStructuredCodexAccountKind } from '../environment/structured-agent-account-home'
-@@ -87,9 +90,14 @@ export abstract class RuntimeStructuredAgentHost extends OrcaRuntimeWithStartTui
+@@ -88,9 +91,14 @@ export abstract class RuntimeStructuredAgentHost extends OrcaRuntimeWithStartTui
    /** Apply the host-owning desktop's account overlay to configured agent environment. */
    protected structuredAgentLaunchEnv(
      agent: StructuredAgentId,
@@ -152,10 +152,10 @@ index cefd27dce8c..a6110d59d91 100644
  
    protected structuredAgentCatalogDependencies(): StructuredAgentModelCatalogDeps &
 diff --git a/src/main/runtime/agent-session/installation/structured-agent-session-host-assembly.ts b/src/main/runtime/agent-session/installation/structured-agent-session-host-assembly.ts
-index 57d471d27a4..52b7dbe2b19 100644
+index e5f0e33a91a..7cc8c2001d4 100644
 --- a/src/main/runtime/agent-session/installation/structured-agent-session-host-assembly.ts
 +++ b/src/main/runtime/agent-session/installation/structured-agent-session-host-assembly.ts
-@@ -115,6 +115,7 @@ export async function installOnJournal(
+@@ -118,6 +118,7 @@ export async function installOnJournal(
      ...(deps.canSwitchAntigravityAccount
        ? { canSwitchAntigravityAccount: deps.canSwitchAntigravityAccount }
        : {}),
@@ -164,7 +164,7 @@ index 57d471d27a4..52b7dbe2b19 100644
      ...(deps.onRequestFailure ? { onRequestFailure: deps.onRequestFailure } : {}),
      ...(deps.onIdleProviderDeath ? { onIdleProviderDeath: deps.onIdleProviderDeath } : {}),
 diff --git a/src/main/runtime/agent-session/launch/structured-agent-launch-support.ts b/src/main/runtime/agent-session/launch/structured-agent-launch-support.ts
-index 3a9fb55e320..5c2030f6ce8 100644
+index 5619c9306b4..be39d43f912 100644
 --- a/src/main/runtime/agent-session/launch/structured-agent-launch-support.ts
 +++ b/src/main/runtime/agent-session/launch/structured-agent-launch-support.ts
 @@ -1,3 +1,4 @@
@@ -172,7 +172,7 @@ index 3a9fb55e320..5c2030f6ce8 100644
  import type { AgentSessionExecutionLocation } from '../../../../shared/agent-session/lifecycle/agent-session-record'
  import type { StructuredAgentId } from '../../../../shared/agent-session/lifecycle/provider-handles/agent-session-provider-handle'
  import type { GlobalSettings } from '../../../../shared/settings/global-settings-types'
-@@ -151,7 +152,11 @@ export async function resolveHostStructuredAgentLaunchEnvironment(
+@@ -160,7 +161,11 @@ export async function resolveHostStructuredAgentLaunchEnvironment(
            policy: nativeChatShellEnvironmentPolicy(settings)
          })
        : await resolveHostAgentBaseEnvironment(settings),
@@ -898,7 +898,7 @@ index 00000000000..b0e5fa0dc5d
 +  )
 +}
 diff --git a/src/renderer/src/components/dashboard/DashboardAgentRow.tsx b/src/renderer/src/components/dashboard/DashboardAgentRow.tsx
-index f4332f97b45..da26dd25517 100644
+index 8db6063d08c..6a6a098e703 100644
 --- a/src/renderer/src/components/dashboard/DashboardAgentRow.tsx
 +++ b/src/renderer/src/components/dashboard/DashboardAgentRow.tsx
 @@ -1,3 +1,4 @@
@@ -906,7 +906,7 @@ index f4332f97b45..da26dd25517 100644
  import { PaneContainerBadge } from '@/components/TerminalContainerBadge'
  import React, { useState, useCallback } from 'react'
  import { cn } from '@/lib/class-names'
-@@ -351,7 +352,12 @@ const DashboardAgentRow = React.memo(function DashboardAgentRow({
+@@ -354,7 +355,12 @@ const DashboardAgentRow = React.memo(function DashboardAgentRow({
              <AgentTypeIcon agentType={agent.agentType} size={14} />
            </span>
          )}
@@ -921,7 +921,7 @@ index f4332f97b45..da26dd25517 100644
            // Why: title and chip split only what the fixed controls leave, so neither can push out the Send button.
            <span className="flex min-w-0 flex-1 items-center gap-1.5">
 diff --git a/src/renderer/src/components/sidebar/workspace-card/activity/worktree-card-compact-agent-row.tsx b/src/renderer/src/components/sidebar/workspace-card/activity/worktree-card-compact-agent-row.tsx
-index 997da65d48b..535f6309a7a 100644
+index 5930bbe7947..14893c34556 100644
 --- a/src/renderer/src/components/sidebar/workspace-card/activity/worktree-card-compact-agent-row.tsx
 +++ b/src/renderer/src/components/sidebar/workspace-card/activity/worktree-card-compact-agent-row.tsx
 @@ -1,3 +1,4 @@
@@ -929,7 +929,7 @@ index 997da65d48b..535f6309a7a 100644
  import { PaneContainerBadge } from '@/components/TerminalContainerBadge'
  import React, { useCallback, useState } from 'react'
  import { DashboardAgentChildDisclosure } from '@/components/dashboard/rows/DashboardAgentChildDisclosure'
-@@ -285,7 +286,15 @@ export const CompactAgentRow = React.memo(function CompactAgentRow({
+@@ -287,7 +288,15 @@ export const CompactAgentRow = React.memo(function CompactAgentRow({
              progress={presentation.progress}
              unread={isUnvisited}
            />
@@ -947,7 +947,7 @@ index 997da65d48b..535f6309a7a 100644
              <span className="inline-flex shrink-0" title={formatAgentTypeLabel(agent.agentType)}>
                <AgentTypeIcon agentType={agent.agentType} size={13} />
 diff --git a/src/renderer/src/components/tab-bar/terminal-tabs/SortableTab.tsx b/src/renderer/src/components/tab-bar/terminal-tabs/SortableTab.tsx
-index d16a3000394..0dd3f3949bf 100644
+index b7a236f644a..b3a9f7ef58e 100644
 --- a/src/renderer/src/components/tab-bar/terminal-tabs/SortableTab.tsx
 +++ b/src/renderer/src/components/tab-bar/terminal-tabs/SortableTab.tsx
 @@ -1,3 +1,4 @@
@@ -955,7 +955,7 @@ index d16a3000394..0dd3f3949bf 100644
  import { ContextMenu, ContextMenuTrigger } from '@/components/ui/context-menu'
  import { chatPaneAddressTabId } from '../../../../../shared/agent-session/view/structured-agent-session-projection'
  import React, { useCallback, useEffect } from 'react'
-@@ -245,6 +246,13 @@ export default function SortableTab({
+@@ -243,6 +244,13 @@ export default function SortableTab({
          />
        )}
        <TabLeadingIcon spec={leadingIcon} isActive={isActive} />
