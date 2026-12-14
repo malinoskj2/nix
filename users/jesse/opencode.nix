@@ -43,6 +43,31 @@ in
           deepseek-v4-1-flash-uncensored = model "DeepSeek V4.1 Flash Uncensored" 1000000 131072;
           deepseek-v4-1-flash-1017-uncensored = model "DeepSeek V4.1 Flash 1017 Uncensored" 1000000 131072;
           deepseek-v4-1-flash = model "DeepSeek V4.1 Flash" 1000000 262144;
+          deepseek-v4-1-flash-1214 = model "DeepSeek V4.1 Flash 1214" 1000000 262144 // {
+            capabilities = {
+              input = [
+                "text"
+                "image"
+              ];
+              output = [ "text" ];
+              tools = true;
+              reasoning = {
+                supported = true;
+                effort = [
+                  "none"
+                  "low"
+                  "high"
+                  "max"
+                ];
+              };
+            };
+            settings.reasoningEffort = "high";
+            cost = {
+              input = 0.15;
+              cache.read = 0.0075;
+              output = 0.60;
+            };
+          };
           deepseek-v4-pro = model "DeepSeek V4 Pro" 1000000 262144;
           deepseek-v4-pro-0813 = model "DeepSeek V4 Pro 0813" 1000000 262144;
           glm-5-3-flash-uncensored = model "GLM 5.3 Flash Uncensored" 1048576 131072;
