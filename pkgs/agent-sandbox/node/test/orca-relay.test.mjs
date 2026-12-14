@@ -489,6 +489,23 @@ test("a structured chat owns the worktree Orca's session record runs it in", asy
     await assert.rejects(make(id).admit("worktree.create", { parentWorktree: "id:repo::/coord" }), Denied, id);
   }
   await make("other-chat").admit("worktree.create", { parentWorktree: "id:repo::/sibling" });
+  // A session database that can't be read refuses rather than answering without it.
+  const unreadable = join(root, "unreadable.db");
+  const broken = new DatabaseSync(unreadable);
+  broken.exec("CREATE TABLE unrelated (x)");
+  broken.close();
+  await assert.rejects(
+    make(chat, unreadable).admit("worktree.create", { parentWorktree: "id:repo::/coord" }),
+    Unavailable,
+  );
+  // A terminal launched with a worktree never reads the session database.
+  const terminalIdentity = new Identity({
+    ORCA_AGENT_SESSION_ID: "orca_session_id:" + chat,
+    ORCA_TERMINAL_HANDLE: "chat-terminal",
+    ORCA_WORKTREE_ID: "repo::/sibling",
+  });
+  const terminalOwned = await new Ownership(database, terminalIdentity, unreadable).get("fresh");
+  assert.deepEqual([...terminalOwned.worktrees], ["repo::/sibling"]);
   // A profile without a session database still answers from the orchestration records.
   await assert.rejects(
     make(chat, join(root, "absent.db")).admit("worktree.create", { parentWorktree: "id:repo::/coord" }),

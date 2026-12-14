@@ -97,7 +97,8 @@ export class Ownership {
         const worker = new Worker(new URL("./relay-ownership-query.js", import.meta.url), {
           workerData: {
             database: this.database,
-            sessions: this.sessions,
+            // A terminal's worktree comes from its launch, so only a Chat reads the session records.
+            sessions: this.identity.worktreeId ? "" : this.sessions,
             handles: JSON.stringify(this.identity.handles().sort()),
             session,
             pane: this.identity.paneKey,

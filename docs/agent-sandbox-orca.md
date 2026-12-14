@@ -262,7 +262,8 @@ read-only on the host:
 `worker-list` and `task-list` answers keep only owned entries, and `inbox` is
 always this sandbox's own. If the database can't be read, every
 ownership-checked call is refused; a profile with no session database yet
-simply has no Chat worktree.
+simply has no Chat worktree. Only a launch without `ORCA_WORKTREE_ID` reads
+the session database, so its errors never refuse a terminal agent.
 
 Automations are checked against Orca itself instead. `automations list` keeps
 only the automations that run as this sandbox's bot or in a worktree the
