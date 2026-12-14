@@ -17,8 +17,7 @@ check of this system built (hosts last), each in its own Nix command with --max-
 agent-nix.slice's memory limits are each at least 16 GiB and the room under
 nix-daemon.service's is at least 8 GiB (it waits up to NIX_LAND_MEMORY_WAIT seconds, 1800
 by default, then fails at stage memory). The first failure stops the landing. When the only
-failures are VM tests that timed out or orca-ade tests that timed out under load, that check
-runs once more, once per landing.
+failures are known orca-ade test flakes under load, that check runs once more, once per landing.
 
   --dry-run     merge and check only; push, main, switch and refresh are skipped
   --no-switch   stop after pushing and moving main
@@ -343,15 +342,10 @@ failed_builds() {
   ' "$1" | sed -E 's|^.*/[0-9a-z]{32}-||; s|\.drv$||' | sort -u
 }
 
-# A VM test that hit its driver's globalTimeout or a step's timeout, or orca-ade's vitest stage failing on the
-# timeouts and closed-journal errors that a loaded machine produces.
+# Recognize timeouts and closed-journal errors in orca-ade's vitest failures under load.
 known_flake() {
   local name=$1 check_log=$2
   case $name in
-    vm-test-run-*)
-      LC_ALL=C awk -v p="$name> " 'index($0, p) == 1 && (index($0, "timeout reached; test terminating") || index($0, "action timed out after")) { found = 1 }
-        END { exit !found }' "$check_log"
-      ;;
     orca-ade-*)
       # A flake only when every error in vitest's failures sections is a load timeout or teardown.
       LC_ALL=C awk '/^orca-ade> .*Failed (Tests|Suites) [0-9]/ { failures = 1 }
@@ -440,8 +434,8 @@ done
 
 # Hosts go last, so the small checks fail sooner. The first failure stops the landing and gives
 # the lock back instead of building everything else first.
-# A host check is host-NAME for a host NAME, not any check whose name starts with host-, such as
-# host-switch-vm.
+# Only checks named host-NAME for a declared host go last. The host-switch protocol check runs
+# with the other checks.
 declare -A host_check=()
 for host in "${hosts[@]}"; do
   host_check["host-$host"]=1
@@ -474,7 +468,7 @@ for name in "${ordered[@]}"; do
     else
       summary="no build failed; $(grep -m1 -E '^error: .' "$check_log" | cut -c1-200 || true)"
     fi
-    grep -E '^error: (Cannot build|builder for)|^ *Reason: builder|timeout reached; test terminating|^[^ ]+>  FAIL |^[^ ]+> Error: (Test|Hook) timed out' "$check_log" |
+    grep -E '^error: (Cannot build|builder for)|^ *Reason: builder|^[^ ]+>  FAIL |^[^ ]+> Error: (Test|Hook) timed out' "$check_log" |
       head -n 40 >&2 || true
     flaky=$((${#failed[@]} > 0))
     for failed_name in "${failed[@]}"; do

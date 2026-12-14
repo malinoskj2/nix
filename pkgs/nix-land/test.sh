@@ -116,7 +116,7 @@ plenty_of_memory() {
 plenty_of_memory
 default_structure() {
   cat >structure.json <<'JSON'
-{"problems":[],"checks":["host-home","host-switch","host-switch-vm","nix-land","unit"],"packages":["a","b"],"devShells":["default"],"apps":["run"],"hosts":["home","pi"],"formatter":true}
+{"problems":[],"checks":["host-home","host-switch","nix-land","unit"],"packages":["a","b"],"devShells":["default"],"apps":["run"],"hosts":["home","pi"],"formatter":true}
 JSON
 }
 default_structure
@@ -296,10 +296,6 @@ failed_check() {
   local name=$1 reason=$2
   printf "error: Cannot build '/nix/store/00000000000000000000000000000000-%s.drv'.\n       Reason: %s\n" "$name" "$reason"
 }
-vm_timeout() {
-  echo 'vm-test-run-secret-unlock> timeout reached; test terminating...'
-  failed_check vm-test-run-secret-unlock 'builder failed with exit code 1.'
-}
 orca_timeout() {
   echo 'orca-ade>   error: AgentSessionJournalError: journal SQL reader is closed'
   echo 'orca-ade> ⎯⎯⎯⎯⎯⎯⎯ Failed Tests 1 ⎯⎯⎯⎯⎯⎯⎯'
@@ -324,33 +320,30 @@ out=$(land --no-switch work --expect "$(work_sha)")
 grep -q 'checks.x86_64-linux.unit passed on its retry, after known flakes in: orca-ade-1.4.302' stderr
 
 check_case
-vm_timeout >checks/unit.1
-{
-  echo 'vm-test-run-secret-unlock> !!! RequestedAssertionFailed: action timed out after 90.12 seconds (timeout=90)'
-  failed_check vm-test-run-secret-unlock 'builder failed with exit code 1.'
-} >checks/unit.2
+orca_timeout >checks/unit.1
+cp checks/unit.1 checks/unit.2
 expect_failure flake-check
 [[ $(grep -cx unit check-runs) == 2 ]]
-grep -q 'checks.x86_64-linux.unit failed on its retry after known flakes in vm-test-run-secret-unlock: failed builds: vm-test-run-secret-unlock' stderr
+grep -q 'checks.x86_64-linux.unit failed on its retry after known flakes in orca-ade-1.4.302: failed builds: orca-ade-1.4.302' stderr
 grep -qx host-home check-runs && exit 1
 [[ $(git -C origin.git rev-parse main) == $(git -C nix rev-parse main) ]]
 
 # One retry per landing: a second check's known flake fails the landing.
 check_case
-vm_timeout >checks/nix-land.1
-vm_timeout >checks/unit.1
+orca_timeout >checks/nix-land.1
+orca_timeout >checks/unit.1
 expect_failure flake-check
-grep -q 'flake-check failed: checks.x86_64-linux.unit failed: failed builds: vm-test-run-secret-unlock$' stderr
+grep -q 'flake-check failed: checks.x86_64-linux.unit failed: failed builds: orca-ade-1.4.302$' stderr
 [[ $(grep -cx unit check-runs) == 1 ]]
 
 check_case
 {
-  vm_timeout
+  orca_timeout
   failed_check hello-2.12 'builder failed with exit code 2.'
 } >checks/unit.1
 expect_failure flake-check
 [[ $(grep -cx unit check-runs) == 1 ]]
-grep -q 'failed builds: hello-2.12, vm-test-run-secret-unlock' stderr
+grep -q 'failed builds: hello-2.12, orca-ade-1.4.302' stderr
 
 check_case
 {
@@ -412,7 +405,6 @@ eval --max-jobs 1 --cores 4 --raw --pure-eval --no-update-lock-file FLAKE#apps.x
 eval --max-jobs 1 --cores 4 --raw --pure-eval --no-update-lock-file FLAKE#formatter.x86_64-linux.drvPath
 eval --max-jobs 1 --cores 4 --raw --pure-eval --no-update-lock-file FLAKE#nixosConfigurations.pi
 build --max-jobs 1 --cores 4 --no-link --print-build-logs --pure-eval --no-update-lock-file FLAKE#checks.x86_64-linux.host-switch
-build --max-jobs 1 --cores 4 --no-link --print-build-logs --pure-eval --no-update-lock-file FLAKE#checks.x86_64-linux.host-switch-vm
 build --max-jobs 1 --cores 4 --no-link --print-build-logs --pure-eval --no-update-lock-file FLAKE#checks.x86_64-linux.nix-land
 build --max-jobs 1 --cores 4 --no-link --print-build-logs --pure-eval --no-update-lock-file FLAKE#checks.x86_64-linux.unit
 build --max-jobs 1 --cores 4 --no-link --print-build-logs --pure-eval --no-update-lock-file FLAKE#checks.x86_64-linux.host-home
