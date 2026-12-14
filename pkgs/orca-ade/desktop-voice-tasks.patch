@@ -155,7 +155,7 @@ index f771a85ca5b..0a1c088016b 100644
    {
      path: ['bot', 'create'],
 diff --git a/src/main/bots/bot-preamble.ts b/src/main/bots/bot-preamble.ts
-index 363eaf7dafe..2eddf46753b 100644
+index 37e5bb13a45..faf5aa8e019 100644
 --- a/src/main/bots/bot-preamble.ts
 +++ b/src/main/bots/bot-preamble.ts
 @@ -30,6 +30,7 @@ const BOT_SCRATCH_FOLDER =
@@ -1092,7 +1092,7 @@ index 00000000000..7a0bb299dde
 +export type DesktopVoiceTask = Omit<z.infer<typeof BotVoiceTask>, 'callerSessionId' | 'request'>
 +export type DesktopVoiceOrigin = z.infer<typeof BotVoiceReady>
 diff --git a/src/shared/rpc-contract/rpc-params-catalog.generated.ts b/src/shared/rpc-contract/rpc-params-catalog.generated.ts
-index b8869b7acf0..38b3b0ade1e 100644
+index 7decf229284..4ccc0639232 100644
 --- a/src/shared/rpc-contract/rpc-params-catalog.generated.ts
 +++ b/src/shared/rpc-contract/rpc-params-catalog.generated.ts
 @@ -1,7 +1,6 @@
@@ -1119,7 +1119,7 @@ index b8869b7acf0..38b3b0ade1e 100644
    BotChatTreeRead,
    BotChats,
    BotChatsOwn,
-@@ -1643,6 +1644,8 @@ export const RPC_PARAMS_BY_METHOD = {
+@@ -1658,6 +1659,8 @@ export const RPC_PARAMS_BY_METHOD = {
    'bots.upNext.seen': BotUpNextSeen,
    'bots.upNext.unseen': null,
    'bots.update': BotUpdate,

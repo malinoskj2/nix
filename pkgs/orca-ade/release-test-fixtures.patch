@@ -1871,7 +1871,7 @@ index e81f511d579..89010f0367c 100644
      const home = await openChat(COORDINATOR)
      const worker = await openChat(PEER_CHAT)
 diff --git a/src/main/runtime/rpc/methods/structured-sessions/structured-codex-session-rpc-test-harness.ts b/src/main/runtime/rpc/methods/structured-sessions/structured-codex-session-rpc-test-harness.ts
-index e9c6a72860a..76f3209d91f 100644
+index e9c6a72860a..6cf89cd464a 100644
 --- a/src/main/runtime/rpc/methods/structured-sessions/structured-codex-session-rpc-test-harness.ts
 +++ b/src/main/runtime/rpc/methods/structured-sessions/structured-codex-session-rpc-test-harness.ts
 @@ -225,6 +225,7 @@ export async function openStructuredCodexRpcHarness(
@@ -1882,10 +1882,15 @@ index e9c6a72860a..76f3209d91f 100644
      resolveWorkspacePath: async (workspaceId) => `/repos/${workspaceId}`,
      resolveCodexCommand: () => ({ command: '/usr/local/bin/codex', prefixArgs: [] }),
      resolveLaunchArgs: () => [],
-@@ -240,6 +241,8 @@ export async function openStructuredCodexRpcHarness(
+@@ -240,6 +241,13 @@ export async function openStructuredCodexRpcHarness(
    })
    const runtime = {
      getRuntimeId: () => 'runtime-1',
++    // Layout-write methods answer through the runtime; this harness has no frames.
++    answerLayoutWrite: async (request: () => Promise<object>) => ({
++      ...(await request()),
++      frameSeq: 0
++    }),
 +    bots: { list: () => [] },
 +    teammateChatList: () => null,
      getClientSettings: () => ({ experimentalStructuredNativeChat: true }),

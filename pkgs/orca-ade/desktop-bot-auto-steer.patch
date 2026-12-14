@@ -106,10 +106,10 @@ index 82082068070..c276b055c65 100644
  
 diff --git a/src/main/bots/desktop-bot-auto-steer.test.ts b/src/main/bots/desktop-bot-auto-steer.test.ts
 new file mode 100644
-index 00000000000..5167543cb7b
+index 00000000000..9c6585914bd
 --- /dev/null
 +++ b/src/main/bots/desktop-bot-auto-steer.test.ts
-@@ -0,0 +1,97 @@
+@@ -0,0 +1,98 @@
 +import { afterEach, expect, it } from 'vitest'
 +import { botChatSessions } from './bot-chat-session'
 +import { makeTestBot } from './bot.test-fixture'
@@ -197,7 +197,8 @@ index 00000000000..5167543cb7b
 +  const page = await readAgentJournalPage(
 +    journal,
 +    { sessionId: SESSION, limit: 100, includeIds: true },
-+    () => false
++    () => false,
++    () => []
 +  )
 +  expect(
 +    page.entries.find(

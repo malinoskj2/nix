@@ -403,42 +403,46 @@ Treat a bump as a hardware change and test it on the device.
   of custom priorities when updating the 1.8.2 version assertion.
 - **Orca.** [`pkgs/orca-ade/`](../pkgs/orca-ade) builds one stablyai/orca
   release tag from source against `pkgs.unstable`'s Electron 45 and Node 24,
-  with the exact pnpm release the tag's `packageManager` names. It builds the desktop app and the mobile web bundle, but not the
-  paired browser client, whose packaging check `postPatch` removes from
-  `electron-builder.config.cjs`, so Orca serves no page to paired browsers.
-  The phone app draws a computer's pages from the bundle that computer serves:
-  without the `mobileWeb.bundle.v1` capability, which Orca reports only when
-  the bundle is packaged, it shows "This phone needs a newer Orca there". The
-  bundle is built from `mobile/`, its own pnpm workspace, so it has its own
-  dependency hash (`mobilePnpmDeps`), and `buildPhase` runs `mobile/`'s own
-  `postinstall` script before `build:mobile-web`. To move it, change `version`, then refresh the
-  source hash, the root and `mobile/` lockfiles' pnpm dependency hashes and the
-  cargo vendor hash. Set
-  `sourceCommit` to the commit the tag points at (`git ls-remote
-  https://github.com/stablyai/orca 'refs/tags/v<version>^{}'`): the build pins
-  official skill installs to it and upstream reads it from a git checkout.
-  Since 1.4.225 every SSH and WSL host runs orcad from a deployment template
-  with prebuilt addons for each remote target, which only upstream's release
-  pipeline builds, so `passthru.orcadTemplate` extracts it from the release's
-  amd64 `.deb`; refresh that hash too. Keep `electron_45`
-  and `nodejs_24` on the majors the release's `package.json` names in
-  `electron` and `engines.node`. pnpm is built from `pkgs.unstable`'s
-  `generic-rust.nix` at the `packageManager` version, with its source and cargo
-  hashes: `mobile/`'s lockfile records the `addMissingPeerTypes` peers that
-  nixpkgs' older pnpm 12 doesn't add, so that pnpm refuses it as outdated. Drop
-  the override once `pkgs.unstable.pnpm_12` reaches that version. The Vulkan transcription backend also needs `vulkan-loader` during
-  ELF fixup; discard Koffi's bundled musl variant on these glibc systems.
+  with the exact pnpm release the tag's `packageManager` names. It builds the
+  desktop app and the mobile web bundle, but not the paired browser client,
+  whose packaging check `postPatch` removes from `electron-builder.config.cjs`,
+  so Orca serves no page to paired browsers. The phone app draws a computer's
+  pages from the bundle that computer serves: without the `mobileWeb.bundle.v1`
+  capability, which Orca reports only when the bundle is packaged, it shows
+  "This phone needs a newer Orca there". The bundle is built from `mobile/`, its
+  own pnpm workspace, so it has its own dependency hash (`mobilePnpmDeps`), and
+  `buildPhase` runs `mobile/`'s own `postinstall` script before
+  `build:mobile-web`. To move it, change `version`, then refresh the source
+  hash, the root and `mobile/` lockfiles' pnpm dependency hashes and the cargo
+  vendor hash. Set `sourceCommit` to the commit the tag points at (`git
+  ls-remote https://github.com/stablyai/orca 'refs/tags/v<version>^{}'`): the
+  build pins official skill installs to it and upstream reads it from a git
+  checkout. Since 1.4.225 every SSH and WSL host runs orcad from a deployment
+  template with prebuilt addons for each remote target, which only upstream's
+  release pipeline builds, so `passthru.orcadTemplate` extracts it from the
+  release's amd64 `.deb`; refresh that hash too. Keep `electron_45` and
+  `nodejs_24` on the majors the release's `package.json` names in `electron` and
+  `engines.node`. pnpm is built from `pkgs.unstable`'s `generic-rust.nix` at the
+  `packageManager` version, with its source and cargo hashes: `mobile/`'s
+  lockfile records the `addMissingPeerTypes` peers that nixpkgs' older pnpm 12
+  doesn't add, so that pnpm refuses it as outdated. Its `Cargo.lock` still pins
+  `webpki-roots` 1.0.8, so
+  [`pnpm-webpki-roots.patch`](../pkgs/orca-ade/pnpm-webpki-roots.patch) moves it
+  to 1.0.10, as nixpkgs does for its pnpm 12; drop the patch once a pnpm release
+  locks 1.0.10 or newer, and the override once `pkgs.unstable.pnpm_12` reaches
+  that version. The Vulkan transcription backend also needs `vulkan-loader`
+  during ELF fixup; discard Koffi's bundled musl variant on these glibc systems.
   The package build runs the sandbox launch, container indicator, theme and
   runtime tests before packaging. Tests the patches add on their own go in
-  `nix-` files, so upstream can move or rewrite its own test files freely. Build the configured Home Manager package
-  as well as the default package to check declarative settings and plugins.
-  Maintain
-  the data-only [`catppuccin/`](../pkgs/orca-ade/catppuccin) theme plugin. Its
-  public app tokens and TextMate `tokenColors` cover the app, editor and Markdown;
-  validate with `orca plugin validate pkgs/orca-ade/catppuccin --json` against
-  the pinned release. Native `pluginAppThemeDark` and `editorThemeDark` select it,
-  while the terminal keeps its built-in Catppuccin Mocha palette. Protected trust
-  and approval colors remain in the narrowly scoped
+  `nix-` files, so upstream can move or rewrite its own test files freely. Build
+  the configured Home Manager package as well as the default package to check
+  declarative settings and plugins. Maintain the data-only
+  [`catppuccin/`](../pkgs/orca-ade/catppuccin) theme plugin. Its public app
+  tokens and TextMate `tokenColors` cover the app, editor and Markdown; validate
+  with `orca plugin validate pkgs/orca-ade/catppuccin --json` against the pinned
+  release. Native `pluginAppThemeDark` and `editorThemeDark` select it, while
+  the terminal keeps its built-in Catppuccin Mocha palette. Protected trust and
+  approval colors remain in the narrowly scoped
   [`catppuccin-security.patch`](../pkgs/orca-ade/catppuccin-security.patch).
   Public themes cannot override private status/title colors, Monaco's individual
   widget/find colors, or force a sidebar surface over a saved Match terminal or
@@ -451,156 +455,163 @@ Treat a bump as a hardware change and test it on the device.
   `resolveWindowMaterial`, which upstream turns off unless terminals are
   translucent; confirm only the titlebar band shows compositor blur. That band
   is `--app-header-height`, 36px unless Linux tiling window mode shrinks it to
-  the tab row. Since 1.4.292's tab and pane redesign (#57460), split tab groups get the glass only
-  on the strips along the window's top edge (`isTopEdge`), and the right sidebar's
-  panel keeps `bg-app-canvas` below its glass header. Rebase
-  [`claude-hooks.patch`](../pkgs/orca-ade/claude-hooks.patch): it keeps Orca out
-  of the Nix-managed `~/.claude/settings.json` by writing its hooks to
-  `~/.orca/agent-hooks/claude-settings.json` and passing that file with
-  `--settings`. Claude account profiles, each with its own
-  `CLAUDE_CONFIG_DIR`, share that file. Over SSH it writes the same file on the
-  remote, which the agent sandbox's `claude` wrapper loads; the remote's orcad
-  comes unpatched from the template, so it doesn't add the flag itself.
-  Upstream Claude launches move often, so check every one still gets the flag,
-  not just the build. Also rebase
-  [`pending-below-main.patch`](../pkgs/orca-ade/pending-below-main.patch),
-  which puts a workspace being created below its project's main worktree
-  instead of above it,
-  and [`approved-plugins.patch`](../pkgs/orca-ade/approved-plugins.patch), which
+  the tab row. Since 1.4.292's tab and pane redesign (#57460), split tab groups
+  get the glass only on the strips along the window's top edge (`isTopEdge`),
+  and the right sidebar's panel keeps `bg-app-canvas` below its glass header.
+  Since 1.4.310 a bot, project, workspace or tab can open in its own window:
+  `app-window-factory.ts` gives those full windows the same
+  `resolveWindowMaterial` and renderer, so they get the glass too, and companion
+  windows stay opaque; check a popped-out window's titlebar as well as the main
+  one's. Rebase [`claude-hooks.patch`](../pkgs/orca-ade/claude-hooks.patch): it
+  keeps Orca out of the Nix-managed `~/.claude/settings.json` by writing its
+  hooks to `~/.orca/agent-hooks/claude-settings.json` and passing that file with
+  `--settings`. Claude account profiles, each with its own `CLAUDE_CONFIG_DIR`,
+  share that file. Over SSH it writes the same file on the remote, which the
+  agent sandbox's `claude` wrapper loads; the remote's orcad comes unpatched
+  from the template, so it doesn't add the flag itself. Upstream Claude launches
+  move often, so check every one still gets the flag, not just the build. Also
+  rebase
+  [`pending-below-main.patch`](../pkgs/orca-ade/pending-below-main.patch), which
+  puts a workspace being created below its project's main worktree instead of
+  above it, and
+  [`approved-plugins.patch`](../pkgs/orca-ade/approved-plugins.patch), which
   treats the plugins in `approvedPlugins` as consented. Rebase
-  [`bot-roles.patch`](../pkgs/orca-ade/bot-roles.patch), which adds a bot's
-  role (Manager, Reviewer, Quality Assurance, Operations or Researcher), chosen
-  in the bot's settings and shown in smaller, dim italics after its name on
-  the Bots sidebar's cards and search results, the bot panel's header and the
+  [`bot-roles.patch`](../pkgs/orca-ade/bot-roles.patch), which adds a bot's role
+  (Manager, Reviewer, Quality Assurance, Operations or Researcher), chosen in
+  the bot's settings and shown in smaller, dim italics after its name on the
+  Bots sidebar's cards and search results, the bot panel's header and the
   settings card. A role that doesn't fit whole is hidden, never truncated, and
   moves to the name's tooltip. Unfolded bot rows also drop the fold strip's
   width at rest at every width, as upstream does only below 15rem; the role's
   fit counts the strip's hover width (`foldStripReserve` in `BotRow.tsx`), so
   check a role neither appears nor hides on hover when Orca changes that strip.
-  The patch also moves `applyBotMemberUpdates` into `bot-member-capacity.ts`
-  to keep `bots-params.ts` under upstream's line limit.
-  It is saved as `role` on the bot in Orca's profile and in the home's
-  `bot.json`; a missing or unknown role reads as none. An upstream build drops the field when it next saves the bot, so
-  check the roles survive an upgrade. Rebase
-  [`bot-note.patch`](../pkgs/orca-ade/bot-note.patch), which adds
-  `orchestration send --type note`: information from a bot to another bot (or
-  another of its own chats) that Orca delivers to that chat as a status, instead
-  of recording it on an item as a bot's `--type status` is. It wants no answer,
-  so it is never counted as unanswered and brings no notice back. Like a
-  status, it is refused while the other bot waits on the sender's answer, and it
-  goes only to a bot on this computer. It changes no schema: the message and its bot
-  request are stored as `status`, so an upstream build reads them as delivered
+  The patch also moves `applyBotMemberUpdates` into `bot-member-capacity.ts` to
+  keep `bots-params.ts` under upstream's line limit. It is saved as `role` on
+  the bot in Orca's profile and in the home's `bot.json`; a missing or unknown
+  role reads as none. An upstream build drops the field when it next saves the
+  bot, so check the roles survive an upgrade. Rebase
+  [`bot-note.patch`](../pkgs/orca-ade/bot-note.patch), which adds `orchestration
+  send --type note`: information from a bot to another bot (or another of its
+  own chats) that Orca delivers to that chat as a status, instead of recording
+  it on an item as a bot's `--type status` is. It wants no answer, so it is
+  never counted as unanswered and brings no notice back. Like a status, it is
+  refused while the other bot waits on the sender's answer, and it goes only to
+  a bot on this computer. It changes no schema: the message and its bot request
+  are stored as `status`, so an upstream build reads them as delivered
   information. Its test, `nix-bot-note.test.ts`, also checks that a plain bot
   status is still recorded on an item; if upstream adds its own note-like type,
   drop the patch and point the rules in
   [`agent-team.md`](../users/jesse/claude/rules/agent-team.md) at it. Rebase
   [`bot-question-background-wait.patch`](../pkgs/orca-ade/bot-question-background-wait.patch):
-  a chat whose turn ended cleanly while its own background tasks or subagents run
-  keeps the questions it took, so the question reconciler (`mailbox/questions/`)
-  doesn't tell the asker "ended its turn without answering" until that work ends
-  and the agent's own wake turn, if one comes, ends unanswered. The asking chat's
-  request card shows the work meanwhile and rereads the question every five seconds
-  until it settles. If upstream moves the reconciler's party
-  reads or chat status rows, follow them. Rebase
-  [`bot-question-nudge.patch`](../pkgs/orca-ade/bot-question-nudge.patch) after it: when
-  a bot's chat ends a successful turn on a question it took, with nothing left running and a
-  mailbox Orca can deliver to, the reconciler first sends that chat one status from
-  `orca:question-nudge` naming the question and how to answer it, and tells the asker only
-  after the woken turn also ends unanswered, worded as such once the bot read the reminder.
-  A cancelled, failed or unreadable turn is told at once. The reminder's payload names the
-  question, so its banner's reply hint answers the question rather than the reminder; if
-  upstream changes how `message-formatting.ts` picks the reply id, follow it. The reminder's thread,
-  `question-nudge:<message id>`, records that it was sent, so a question is reminded at
-  most once, across restarts too. Handoffs, group questions and questions passed on to
-  another chat of the same bot are told as before. Rebase
+  a chat whose turn ended cleanly while its own background tasks or subagents
+  run keeps the questions it took, so the question reconciler
+  (`mailbox/questions/`) doesn't tell the asker "ended its turn without
+  answering" until that work ends and the agent's own wake turn, if one comes,
+  ends unanswered. The asking chat's request card shows the work meanwhile and
+  rereads the question every five seconds until it settles. If upstream moves
+  the reconciler's party reads or chat status rows, follow them. Rebase
+  [`bot-question-nudge.patch`](../pkgs/orca-ade/bot-question-nudge.patch) after
+  it: when a bot's chat ends a successful turn on a question it took, with
+  nothing left running and a mailbox Orca can deliver to, the reconciler first
+  sends that chat one status from `orca:question-nudge` naming the question and
+  how to answer it, and tells the asker only after the woken turn also ends
+  unanswered, worded as such once the bot read the reminder. A cancelled, failed
+  or unreadable turn is told at once. The reminder's payload names the question,
+  so its banner's reply hint answers the question rather than the reminder; if
+  upstream changes how `message-formatting.ts` picks the reply id, follow it.
+  The reminder's thread, `question-nudge:<message id>`, records that it was
+  sent, so a question is reminded at most once, across restarts too. Handoffs,
+  group questions and questions passed on to another chat of the same bot are
+  told as before. Rebase
   [`host-git-guard.patch`](../pkgs/orca-ade/host-git-guard.patch), which sends
-  Orca's `git`, `gh` and `glab` through the
-  [host Git wrapper](agent-sandbox-orca.md#orcas-own-git-on-the-host), and check
-  that no new code spawns them without `resolveCommand` in
-  `wsl-command-resolution.ts`:
-  `rg -n "(spawn|execFile)(Sync)?\(\s*'(git|gh|glab)'" src --glob '!*.test*' --glob '!*.spec.ts' --glob '!*-ssh-shim.cjs'`
-  should list nothing. A new Git option that runs a program goes in
-  `host-git.sh` and its test. The wrapper runs `pkgs.unstable.git`, since it
-  switches hooks off per event, which needs Git 2.56; after a Git update,
-  compare its `events` list with githooks(5) and check new
-  commands against its host list, which must only hold commands that need the
-  network or the credential helpers and never read attributes, format commits
-  or start help. The jail hides worktrees outside the repository, so also
-  check that no newly jailed command prunes or repairs other worktrees; the
+  Orca's `git`, `gh` and `glab` through the [host Git
+  wrapper](agent-sandbox-orca.md#orcas-own-git-on-the-host), and check that no
+  new code spawns them without `resolveCommand` in `wsl-command-resolution.ts`:
+  `rg -n "(spawn|execFile)(Sync)?\(\s*'(git|gh|glab)'" src --glob '!*.test*'
+  --glob '!*.spec.ts' --glob '!*-ssh-shim.cjs'` should list nothing. A new Git
+  option that runs a program goes in `host-git.sh` and its test. The wrapper
+  runs `pkgs.unstable.git`, since it switches hooks off per event, which needs
+  Git 2.56; after a Git update, compare its `events` list with githooks(5) and
+  check new commands against its host list, which must only hold commands that
+  need the network or the credential helpers and never read attributes, format
+  commits or start help. The jail hides worktrees outside the repository, so
+  also check that no newly jailed command prunes or repairs other worktrees; the
   wrapper skips `worktree prune`, `gc` and `maintenance`, and turns off
   automatic housekeeping everywhere. A new subcommand that starts gc or
   maintenance needs the same treatment. In `~/nix` the wrapper relies on Git
   listing the ref a symbolic ref leads to, not the symbolic ref, in the
-  `reference-transaction` hook's `prepared` input, and on a new per-worktree
-  ref namespace being added to `host-git-ref-guard.sh`; the test's
-  redirected commits fail if either changes. The jail is bubblewrap, at least
-  0.9 for `--bind-fd`, so
-  `checks.orca-host-git` runs it in the build. Native per-repository
-  `orca repo set-base-ref` replaces the automatic local-default fallback patch:
-  `orca.localBaseRefs` seeds `main` only for an existing local `/home/jesse/nix`
-  repo with no persisted choice and an existing local branch. Custom choices,
-  remote repos and other paths are untouched; a state marker preserves later
-  resets to inherited defaults. New repos and stale refs use upstream fallback
-  behavior rather than automatically preferring their local default. Rebase
+  `reference-transaction` hook's `prepared` input, and on a new per-worktree ref
+  namespace being added to `host-git-ref-guard.sh`; the test's redirected
+  commits fail if either changes. The jail is bubblewrap, at least 0.9 for
+  `--bind-fd`, so `checks.orca-host-git` runs it in the build. Native
+  per-repository `orca repo set-base-ref` replaces the automatic local-default
+  fallback patch: `orca.localBaseRefs` seeds `main` only for an existing local
+  `/home/jesse/nix` repo with no persisted choice and an existing local branch.
+  Custom choices, remote repos and other paths are untouched; a state marker
+  preserves later resets to inherited defaults. New repos and stale refs use
+  upstream fallback behavior rather than automatically preferring their local
+  default. Rebase
   [`sandbox-display.patch`](../pkgs/orca-ade/sandbox-display.patch), which shows
   a sandbox's serving display on its tabs and agent rows and opens it through
   noVNC ([Sandbox displays](agent-sandbox-orca.md#sandbox-displays)). It records
   a chat's provider pid beside `noteAgentProcessChat`, so follow that call if
   upstream moves it, and check that the icon and **Open display** still appear
-  for a sandboxed terminal and a sandboxed Native Chat after
-  `sandbox-display up`, that **Open game stream** opens the sandbox's
-  stream page, and opens it with the new key after `game-stream stop`, and
-  that a sandbox without a display offers **Open game stream** alone.
-  It goes last but one, since it edits files earlier patches add.
-  Rebase
+  for a sandboxed terminal and a sandboxed Native Chat after `sandbox-display
+  up`, that **Open game stream** opens the sandbox's stream page, and opens it
+  with the new key after `game-stream stop`, and that a sandbox without a
+  display offers **Open game stream** alone. It goes last but one, since it
+  edits files earlier patches add. Rebase
   [`antigravity-sandbox-chat.patch`](../pkgs/orca-ade/antigravity-sandbox-chat.patch)
-  after it. Upstream's Antigravity chats ignore the Command setting and start host `agy acp`,
-  so a project's sandbox override would mark a chat sandboxed while it ran on the host. The
-  patch runs a chat whose launch is marked sandboxed through its sandbox Command, and refuses
-  one it can't run there (an API key or Agent Platform account, which use a home under
-  Orca's profile) rather than start it on the host, as it does a chat whose record says
-  sandboxed but whose launch no longer is. Since 1.4.295 upstream gives every chat its own
-  `agy acp` and its own store slot, `<Orca state>/agy-sessions/<hash of the chat id>`,
-  passed as `--gemini-dir` and `--app-data-dir`, so concurrent chats never share a writable
-  store. Its slot preparation copies the host's agy sign-in into the slot and moves the
-  host's conversations there, which would put the host login in a sandbox, so a sandboxed
-  chat skips it and can't be copied: the patch passes the same slot as
-  `AGENT_SANDBOX_AGY_HOME`, and the sandbox launcher checks it, copies the sandbox home's
-  sign-in and settings in, links that home's `plugin_data`, `mcp` and `skills`, and mounts
-  it at the same path, so Orca reads the chat's conversation where agy writes it. A
-  sandboxed chat is never named by host agy, and its slash commands are never listed at
-  rest, since both would open host agy on the chat's prompt or worktree. Host bots' chats
-  keep the host agy, with upstream's slot preparation, through `hostBotCommands`. If
-  upstream adds another launch path for Antigravity chats, changes the slot layout
-  (`antigravity-session-store.ts`), or adds another host agy run over a chat's prompt or
-  folder, follow it; check that two Antigravity chats in one project run at once in that
-  project's sandbox, each with its own slot, both reopen with their history, and a Tohru
-  chat runs on the host.
-  Rebase
-  [`codex-model-list.patch`](../pkgs/orca-ade/codex-model-list.patch) last but one: a
-  terminal-backed native Codex chat only asks for models when Codex's catalog has a
-  `listModels`, which upstream's lacks, so its picker shows only the release's seed. The patch
-  adds a placeholder one: only its presence counts, and the listing itself is main's
-  app-server `model/list` discovery (`codex-model-list-discovery.ts`, also behind the
-  commit-message picker), run through the chat's own command (the sandbox's `codex` and
-  account on `home`). The listing then decides which models appear, and each gets the
-  reasoning efforts it advertises, keeping only ids that are safe as a
-  `-c model_reasoning_effort=` value. Refresh the seed's models from `codex debug models`
-  when Codex moves; if upstream adds a Codex listing of its own, drop the patch.
-  Rebase [`codex-model-settings.patch`](../pkgs/orca-ade/codex-model-settings.patch)
-  last: `openCodexThread` puts `codexModelSettings` for the launch's model under the
-  thread config of `thread/start` and `thread/resume` (see Codex above). If upstream
-  opens Chat threads somewhere else, follow it.
-  Rebase
+  after it. Upstream's Antigravity chats ignore the Command setting and start
+  host `agy acp`, so a project's sandbox override would mark a chat sandboxed
+  while it ran on the host. The patch runs a chat whose launch is marked
+  sandboxed through its sandbox Command, and refuses one it can't run there (an
+  API key or Agent Platform account, which use a home under Orca's profile)
+  rather than start it on the host, as it does a chat whose record says
+  sandboxed but whose launch no longer is. Since 1.4.295 upstream gives every
+  chat its own `agy acp` and its own store slot, `<Orca
+  state>/agy-sessions/<hash of the chat id>`, passed as `--gemini-dir` and
+  `--app-data-dir`, so concurrent chats never share a writable store. Its slot
+  preparation copies the host's agy sign-in into the slot and moves the host's
+  conversations there, which would put the host login in a sandbox, so a
+  sandboxed chat skips it and can't be copied: the patch passes the same slot as
+  `AGENT_SANDBOX_AGY_HOME`, and the sandbox launcher checks it, copies the
+  sandbox home's sign-in and settings in, links that home's `plugin_data`, `mcp`
+  and `skills`, and mounts it at the same path, so Orca reads the chat's
+  conversation where agy writes it. A sandboxed chat is never named by host agy,
+  and its slash commands are never listed at rest, since both would open host
+  agy on the chat's prompt or worktree. Host bots' chats keep the host agy, with
+  upstream's slot preparation, through `hostBotCommands`. If upstream adds
+  another launch path for Antigravity chats, changes the slot layout
+  (`antigravity-session-store.ts`), or adds another host agy run over a chat's
+  prompt or folder, follow it; check that two Antigravity chats in one project
+  run at once in that project's sandbox, each with its own slot, both reopen
+  with their history, and a Tohru chat runs on the host. Rebase
+  [`codex-model-list.patch`](../pkgs/orca-ade/codex-model-list.patch) last but
+  one: a terminal-backed native Codex chat only asks for models when Codex's
+  catalog has a `listModels`, which upstream's lacks, so its picker shows only
+  the release's seed. The patch adds a placeholder one: only its presence
+  counts, and the listing itself is main's app-server `model/list` discovery
+  (`codex-model-list-discovery.ts`, also behind the commit-message picker), run
+  through the chat's own command (the sandbox's `codex` and account on `home`).
+  The listing then decides which models appear, and each gets the reasoning
+  efforts it advertises, keeping only ids that are safe as a `-c
+  model_reasoning_effort=` value. Refresh the seed's models from `codex debug
+  models` when Codex moves; if upstream adds a Codex listing of its own, drop
+  the patch. Rebase
+  [`codex-model-settings.patch`](../pkgs/orca-ade/codex-model-settings.patch)
+  last: `openCodexThread` puts `codexModelSettings` for the launch's model under
+  the thread config of `thread/start` and `thread/resume` (see Codex above). If
+  upstream opens Chat threads somewhere else, follow it. Rebase
   [`agent-resume-wrapper.patch`](../pkgs/orca-ade/agent-resume-wrapper.patch),
-  which runs the Claude, Codex, Muse and Antigravity resumes Orca starts when
-  it reopens through `agentResumeWrapper` as `<wrapper> <agent> <args>`, for
-  local workspaces only. `home` sets it to
-  `agent-sandbox-resume` (`orca.agentResumeWrapper` in
+  which runs the Claude, Codex, Muse and Antigravity resumes Orca starts when it
+  reopens through `agentResumeWrapper` as `<wrapper> <agent> <args>`, for local
+  workspaces only. `home` sets it to `agent-sandbox-resume`
+  (`orca.agentResumeWrapper` in
   [`agent-sandbox.nix`](../users/jesse/agent-sandbox.nix)), which resumes in a
   sandbox the sessions a sandbox started; other hosts leave it unset. Upstream
-  may add another automatic resume path besides the pane cold restore. The
-  build stages jondmarien/orca-discord-presence and Etherll/orca-usage-insights
+  may add another automatic resume path besides the pane cold restore. The build
+  stages jondmarien/orca-discord-presence and Etherll/orca-usage-insights
   outside the official launch bundles, under `share/orca-ade/plugins`. They keep
   their pinned commits and declared `chron0.discord-presence` /
   `etherll.usage-insights` identities. In 1.4.268 local-folder installs preserve
@@ -609,61 +620,60 @@ Treat a bump as a hardware change and test it on the device.
   The Home Manager `orca-declarative-setup` timer installs these folders through
   the native CLI after a runtime becomes available, including exact returned
   consent fingerprints for only these pinned plugins. It skips an already
-  installed source, disabled plugins and development overrides.
-  On startup, [the folder migration](../pkgs/orca-ade/nix-plugin-folder-migration.ts)
-  adopts the exact installed bytes of the two former Nix bundles before upstream
-  retirement can delete them. Each profile retains its storage, approval fingerprint
-  and disabled choices. Profiles with the entire plugin system disabled migrate when
-  it is turned on. Keep this migration available while old profiles may still open.
-  A generation change migrates to its new immutable store folder. Each plugin has
-  an inert `nix-installation.json` naming that folder: native same-byte installs
-  otherwise retain their previous provenance, causing the timer to repeatedly
-  reinstall a changed source path. Native updates
-  from a local folder keep that pinned source rather than following a catalog.
-  Builds and activation do not contact Orca or start its UI. Inspect failures with
-  `journalctl --user -u orca-declarative-setup` and retry with
-  `systemctl --user start orca-declarative-setup` when the runtime is running.
-  To move a plugin, change `rev`, refresh its hash and review the new source's
-  fetches, spawns and writes. Existing `discordPresenceSettings` merging, URL/token
-  fallbacks and the generic "Working in Orca ADE" detail remain unchanged.
-  `usageInsightsSettings` becomes the
-  manifest's setting defaults, and an unknown key fails the build. `home` adds
-  the sandbox's Codex home there, since sandboxed Claude already shares
-  `~/.claude/projects`. The `postPatch` also edits upstream source in place: it drops
-  the AppImage's glibc floor check and its downloaded Node runtime, skips the
-  Docker build of the Wayland clipboard helper, which `buildPhase` compiles
-  instead, builds the provider exec helper and the journal file lock with the
-  host compiler instead of Docker, drops the glibc floor check on the Rust
-  terminal host, skips generating the packaged Node compile cache (Electron
-  writes none in the build sandbox, and startup runs without one), and makes
-  directories it uploads over SSH writable after they're extracted on the
-  remote. Each uses `--replace-fail`, so a moved line fails the build; find
-  where the new release does the same thing. Packaging requires
-  the `native/orca-terminal-host` crate (since 1.4.300 at the latest), which cargo builds from the vendored
-  `cargoDeps`; refresh their hash with the source and follow `cargoRoot` if
-  upstream moves it. Keep-awake now uses
+  installed source, disabled plugins and development overrides. On startup, [the
+  folder migration](../pkgs/orca-ade/nix-plugin-folder-migration.ts) adopts the
+  exact installed bytes of the two former Nix bundles before upstream retirement
+  can delete them. Each profile retains its storage, approval fingerprint and
+  disabled choices. Profiles with the entire plugin system disabled migrate when
+  it is turned on. Keep this migration available while old profiles may still
+  open. A generation change migrates to its new immutable store folder. Each
+  plugin has an inert `nix-installation.json` naming that folder: native
+  same-byte installs otherwise retain their previous provenance, causing the
+  timer to repeatedly reinstall a changed source path. Native updates from a
+  local folder keep that pinned source rather than following a catalog. Builds
+  and activation do not contact Orca or start its UI. Inspect failures with
+  `journalctl --user -u orca-declarative-setup` and retry with `systemctl --user
+  start orca-declarative-setup` when the runtime is running. To move a plugin,
+  change `rev`, refresh its hash and review the new source's fetches, spawns and
+  writes. Existing `discordPresenceSettings` merging, URL/token fallbacks and
+  the generic "Working in Orca ADE" detail remain unchanged.
+  `usageInsightsSettings` becomes the manifest's setting defaults, and an
+  unknown key fails the build. `home` adds the sandbox's Codex home there, since
+  sandboxed Claude already shares `~/.claude/projects`. The `postPatch` also
+  edits upstream source in place: it drops the AppImage's glibc floor check and
+  its downloaded Node runtime, skips the Docker build of the Wayland clipboard
+  helper, which `buildPhase` compiles instead, builds the provider exec helper
+  and the journal file lock with the host compiler instead of Docker, drops the
+  glibc floor check on the Rust terminal host, skips generating the packaged
+  Node compile cache (Electron writes none in the build sandbox, and startup
+  runs without one), and makes directories it uploads over SSH writable after
+  they're extracted on the remote. Each uses `--replace-fail`, so a moved line
+  fails the build; find where the new release does the same thing. Packaging
+  requires the `native/orca-terminal-host` crate (since 1.4.300 at the latest),
+  which cargo builds from the vendored `cargoDeps`; refresh their hash with the
+  source and follow `cargoRoot` if upstream moves it. Keep-awake now uses
   `globalSettings.keepComputerAwakeWhileAgentsRun` alongside other declarative
   settings, without a source default substitution. Structured sandbox Command
-  overrides use `~/.orca/nix/bin/orca-sandbox-launch orca-sandbox <agent>`, accepted
-  by the native literal parser; automatic resume routing is unchanged. The portable
-  [`sandbox-launch.sh`](../pkgs/orca-ade/sandbox-launch.sh) strips the provenance
-  marker, then preserves Darwin's first executable `sandbox-*` in PATH and Linux's
-  `agent-sandbox-exec` selection, passing every remaining argument unchanged.
-  Home Manager installs the local executable; the narrowly scoped
+  overrides use `~/.orca/nix/bin/orca-sandbox-launch orca-sandbox <agent>`,
+  accepted by the native literal parser; automatic resume routing is unchanged.
+  The portable [`sandbox-launch.sh`](../pkgs/orca-ade/sandbox-launch.sh) strips
+  the provenance marker, then preserves Darwin's first executable `sandbox-*` in
+  PATH and Linux's `agent-sandbox-exec` selection, passing every remaining
+  argument unchanged. Home Manager installs the local executable; the narrowly
+  scoped
   [`sandbox-wrapper-deployment.patch`](../pkgs/orca-ade/sandbox-wrapper-deployment.patch)
-  includes it in verified template artifacts, preserves its mode, and installs it
-  into the remote user's same home-relative path before a POSIX orcad launch.
+  includes it in verified template artifacts, preserves its mode, and installs
+  it into the remote user's same home-relative path before a POSIX orcad launch.
   This avoids relying on remote login PATH or Nix store paths. The template adds
   only that resource and its hash; its release runtime bytes remain unchanged.
   Test Darwin/Linux dispatch and a simulated local deployment on upgrades;
   actual SSH-host execution still needs an explicit runtime smoke test.
-  `telemetryOptedIn` forces only
-  `telemetry.optedIn` when a profile loads, since that block also holds the
-  install ID and cohorts. Nothing is sent either way: telemetry needs the
-  PostHog key and build identity that only upstream's CI compiles in, and
-  this build and the release's orcad template both leave them unset; check
-  that `orcad-server.js` still reads `ORCA_POSTHOG_WRITE_KEY` as an unset
-  global. Crashpad keeps its dumps local. Then, in Orca:
+  `telemetryOptedIn` forces only `telemetry.optedIn` when a profile loads, since
+  that block also holds the install ID and cohorts. Nothing is sent either way:
+  telemetry needs the PostHog key and build identity that only upstream's CI
+  compiles in, and this build and the release's orcad template both leave them
+  unset; check that `orcad-server.js` still reads `ORCA_POSTHOG_WRITE_KEY` as an
+  unset global. Crashpad keeps its dumps local. Then, in Orca:
   - connect a sandbox workspace over SSH and check that orcad deploys and its
     terminals open;
   - copy text from a terminal and the editor and paste it into another

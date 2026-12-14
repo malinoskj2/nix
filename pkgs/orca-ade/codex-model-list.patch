@@ -1,5 +1,5 @@
 diff --git a/src/renderer/src/components/native-chat/session/options/catalog/native-chat-session-option-discovery.ts b/src/renderer/src/components/native-chat/session/options/catalog/native-chat-session-option-discovery.ts
-index acfa0ac311c..6907fa4ddbe 100644
+index d3e4f285a37..3f6f42476cb 100644
 --- a/src/renderer/src/components/native-chat/session/options/catalog/native-chat-session-option-discovery.ts
 +++ b/src/renderer/src/components/native-chat/session/options/catalog/native-chat-session-option-discovery.ts
 @@ -1,4 +1,5 @@
@@ -8,7 +8,7 @@ index acfa0ac311c..6907fa4ddbe 100644
  import { catalogModelsFromModelDiscovery } from '../../../../../../../shared/native-chat/input/session-options/native-chat-discovered-catalog-models'
  import {
    getCommitMessageModelDiscoveryHostKeyForLocalRuntime,
-@@ -108,7 +109,10 @@ function catalogModelsFromHostCatalog(
+@@ -109,7 +110,10 @@ function catalogModelsFromHostCatalog(
                ? { supportsFastMode: model.supportsFastMode }
                : {})
            })
@@ -20,6 +20,64 @@ index acfa0ac311c..6907fa4ddbe 100644
    }))
  }
  
+diff --git a/src/renderer/src/components/native-chat/session/options/catalog/native-chat-session-option-enrichment.test.ts b/src/renderer/src/components/native-chat/session/options/catalog/native-chat-session-option-enrichment.test.ts
+index 54c0badc81c..3a86ddf7b53 100644
+--- a/src/renderer/src/components/native-chat/session/options/catalog/native-chat-session-option-enrichment.test.ts
++++ b/src/renderer/src/components/native-chat/session/options/catalog/native-chat-session-option-enrichment.test.ts
+@@ -529,25 +529,41 @@ describe('TUI native chat model catalog enrichment', () => {
+       agentCmdOverrides: { codex: '/custom/codex' }
+     })
+ 
+-    // Codex on SSH/WSL/paired/custom-command makes zero probes.
+-    for (const [hostKey, ctx] of [
++    // Codex lists models through its app-server, so each SSH/WSL/paired/custom-command host
++    // is probed once over the CLI path and never again on picker open or expiry.
++    const codexHosts = [
+       ['ssh:conn-1', localContext()],
+       ['wsl:Ubuntu', localContext()],
+       ['runtime:env-1', localContext()],
+       [LOCAL_COMMIT_MESSAGE_HOST_KEY, customCmdContext]
+-    ] as const) {
+-      ensureNativeChatModelEnrichment({
+-        agent: 'codex',
+-        hostKey,
+-        usesHostCatalog: usesLocalHostModelCatalog('codex', ctx, hostKey),
+-        refreshOnDemand: true,
+-        discover: (callbacks) =>
+-          startNativeChatCatalogModelDiscovery('codex', ctx, hostKey, callbacks)
+-      })
++    ] as const
++    mockDiscoverRuntimeCommitMessageModels.mockResolvedValue({
++      success: true,
++      catalogOrigin: 'probe',
++      models: [{ id: 'gpt-6.2-sol', label: 'GPT-6.2 Sol' }]
++    })
++    const ensureCodex = (): void => {
++      for (const [hostKey, ctx] of codexHosts) {
++        ensureNativeChatModelEnrichment({
++          agent: 'codex',
++          hostKey,
++          usesHostCatalog: usesLocalHostModelCatalog('codex', ctx, hostKey),
++          refreshOnDemand: true,
++          discover: (callbacks) =>
++            startNativeChatCatalogModelDiscovery('codex', ctx, hostKey, callbacks)
++        })
++      }
+     }
++    ensureCodex()
+     await flushMicrotasks()
+     expect(mockCallStructuredAgentSession).not.toHaveBeenCalled()
+-    expect(mockDiscoverRuntimeCommitMessageModels).not.toHaveBeenCalled()
++    expect(mockDiscoverRuntimeCommitMessageModels).toHaveBeenCalledTimes(codexHosts.length)
++    ensureCodex()
++    vi.advanceTimersByTime(EXPIRING_AGENT_MODEL_LISTING_TTL_MS * 2)
++    ensureCodex()
++    await flushMicrotasks()
++    expect(mockDiscoverRuntimeCommitMessageModels).toHaveBeenCalledTimes(codexHosts.length)
++    mockDiscoverRuntimeCommitMessageModels.mockReset()
+ 
+     // Claude on WSL (listModels enabled, non-host-catalog) probes at most once and never re-probes.
+     mockDiscoverRuntimeCommitMessageModels.mockResolvedValueOnce({
 diff --git a/src/shared/agent-session/options/agent-session-option-catalog.ts b/src/shared/agent-session/options/agent-session-option-catalog.ts
 index 47a0e5124a5..105cc4ce174 100644
 --- a/src/shared/agent-session/options/agent-session-option-catalog.ts
@@ -47,7 +105,7 @@ index 47a0e5124a5..105cc4ce174 100644
      return disc.isDefault ? { ...merged, isDefault: true } : merged
    })
 diff --git a/src/shared/agent-session/options/catalog-providers/agent-session-option-catalog-claude-codex.ts b/src/shared/agent-session/options/catalog-providers/agent-session-option-catalog-claude-codex.ts
-index a2bfc33516b..dc324dbed08 100644
+index dfd6cebfa45..e70a349e37c 100644
 --- a/src/shared/agent-session/options/catalog-providers/agent-session-option-catalog-claude-codex.ts
 +++ b/src/shared/agent-session/options/catalog-providers/agent-session-option-catalog-claude-codex.ts
 @@ -5,6 +5,7 @@ import type {
@@ -58,7 +116,7 @@ index a2bfc33516b..dc324dbed08 100644
  import {
    CLAUDE_MODEL_LIST_ARGS,
    CLAUDE_MODEL_LIST_STDIN,
-@@ -163,48 +164,6 @@ export const CLAUDE_SESSION_OPTION_CATALOG: AgentSessionOptionCatalog = {
+@@ -164,48 +165,6 @@ export const CLAUDE_SESSION_OPTION_CATALOG: AgentSessionOptionCatalog = {
    }
  }
  
@@ -107,7 +165,7 @@ index a2bfc33516b..dc324dbed08 100644
  const CODEX_SERVICE_TIER: CatalogOption = {
    id: 'serviceTier',
    label: 'Speed',
-@@ -220,28 +179,28 @@ const CODEX_SERVICE_TIER: CatalogOption = {
+@@ -221,28 +180,28 @@ const CODEX_SERVICE_TIER: CatalogOption = {
  export const CODEX_SESSION_OPTION_CATALOG: AgentSessionOptionCatalog = {
    supportsWorkerLaunchPreferences: true,
    hostListingNamesConfiguredModel: true,
@@ -149,7 +207,7 @@ index a2bfc33516b..dc324dbed08 100644
      }
    ],
    modelApply: {
-@@ -261,7 +220,12 @@ export const CODEX_SESSION_OPTION_CATALOG: AgentSessionOptionCatalog = {
+@@ -262,7 +221,12 @@ export const CODEX_SESSION_OPTION_CATALOG: AgentSessionOptionCatalog = {
      midSession: { kind: 'agent-picker', command: '/model', delivery: 'type' }
    },
    // New models may support efforts up to persistent; unsupported efforts fall back to the model default instead of failing.
@@ -349,26 +407,27 @@ index 00000000000..d2a18e01919
 +  })
 +})
 diff --git a/src/shared/native-chat/input/session-options/native-chat-discovered-catalog-models.ts b/src/shared/native-chat/input/session-options/native-chat-discovered-catalog-models.ts
-index 40d66d942af..ca16101ae5f 100644
+index 2e8e1f61363..831bfa0d6cd 100644
 --- a/src/shared/native-chat/input/session-options/native-chat-discovered-catalog-models.ts
 +++ b/src/shared/native-chat/input/session-options/native-chat-discovered-catalog-models.ts
-@@ -1,4 +1,5 @@
+@@ -1,5 +1,6 @@
  import { createClaudeCatalogOptions } from '../../../agent-session/options/catalog-providers/agent-session-option-catalog-claude-codex'
+ import { optionCatalogAgent } from '../../../agent-session/options/option-catalog-agent'
 +import { createCodexCatalogOptions } from '../../../agent-session/options/catalog-providers/agent-session-option-catalog-codex-models'
  import {
    getAgentSessionOptionCatalog,
    mergeCatalogModels,
 @@ -48,7 +49,12 @@ export function catalogModelsFromModelDiscovery(
-             effortLevelIds: model.thinkingLevels?.map(({ id }) => id) ?? [],
-             supportsFastMode: model.supportsFastMode
-           })
--        : []
-+        : agent === 'codex'
-+          ? createCodexCatalogOptions({
-+              effortLevelIds: model.thinkingLevels?.map(({ id }) => id) ?? [],
-+              ...(model.defaultThinkingLevel ? { defaultEffort: model.defaultThinkingLevel } : {})
-+            })
-+          : []
+           effortLevelIds: model.thinkingLevels?.map(({ id }) => id) ?? [],
+           supportsFastMode: model.supportsFastMode
+         })
+-      : []
++      : agent === 'codex'
++        ? createCodexCatalogOptions({
++            effortLevelIds: model.thinkingLevels?.map(({ id }) => id) ?? [],
++            ...(model.defaultThinkingLevel ? { defaultEffort: model.defaultThinkingLevel } : {})
++          })
++        : []
    }))
  }
  

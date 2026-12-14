@@ -140,10 +140,10 @@ index c6fa481d09c..b0e0c429898 100644
      trace('launch_speech_dropped', { dispatch, state })
 diff --git a/src/main/bots/desktop-voice-side.test.ts b/src/main/bots/desktop-voice-side.test.ts
 new file mode 100644
-index 00000000000..b94fbbbc1ef
+index 00000000000..bc08a331baf
 --- /dev/null
 +++ b/src/main/bots/desktop-voice-side.test.ts
-@@ -0,0 +1,208 @@
+@@ -0,0 +1,216 @@
 +import { afterEach, expect, it } from 'vitest'
 +import { DesktopVoiceSide } from './desktop-voice-side'
 +import { desktopVoiceOwnerTurn } from './desktop-voice-continuations'
@@ -202,7 +202,8 @@ index 00000000000..b94fbbbc1ef
 +  const page = await readAgentJournalPage(
 +    journal,
 +    { sessionId: SESSION, limit: 100, includeIds: true },
-+    () => false
++    () => false,
++    () => []
 +  )
 +  expect(page.entries.slice(-2)).toMatchObject([
 +    { role: 'user', text: 'What time is it?', interaction: { kind: 'internal' } },
@@ -237,7 +238,8 @@ index 00000000000..b94fbbbc1ef
 +  const page = await readAgentJournalPage(
 +    journal,
 +    { sessionId: SESSION, limit: 100, includeIds: true },
-+    () => false
++    () => false,
++    () => []
 +  )
 +  expect(page.entries.slice(-2)).toMatchObject([
 +    { role: 'user', text: 'How is the build?', interaction: { kind: 'internal' } },
@@ -313,7 +315,12 @@ index 00000000000..b94fbbbc1ef
 +  ).toEqual({ recorded: true })
 +  expect(operations[0]).toBe(operations[1])
 +  const { journal } = await current.host.conversation(SESSION)
-+  const page = await readAgentJournalPage(journal, { sessionId: SESSION, limit: 100 }, () => false)
++  const page = await readAgentJournalPage(
++    journal,
++    { sessionId: SESSION, limit: 100 },
++    () => false,
++    () => []
++  )
 +  expect(
 +    page.entries.filter((entry) => entry.kind === 'message' && entry.text === 'Yes.')
 +  ).toHaveLength(1)
@@ -342,7 +349,8 @@ index 00000000000..b94fbbbc1ef
 +  const page = await readAgentJournalPage(
 +    journal,
 +    { sessionId: SESSION, limit: 100, includeIds: true },
-+    () => false
++    () => false,
++    () => []
 +  )
 +  expect(page.entries.slice(-2)).toMatchObject([
 +    { role: 'user', text: 'Schedule that work', interaction: { kind: 'internal' } },
@@ -354,10 +362,10 @@ index 00000000000..b94fbbbc1ef
 +})
 diff --git a/src/main/bots/desktop-voice-side.ts b/src/main/bots/desktop-voice-side.ts
 new file mode 100644
-index 00000000000..4d06c7cd9bf
+index 00000000000..2b313b58eee
 --- /dev/null
 +++ b/src/main/bots/desktop-voice-side.ts
-@@ -0,0 +1,172 @@
+@@ -0,0 +1,173 @@
 +import type { StructuredAgentSessionHost } from '../native-chat/agent-session-wire/host/structured-agent-session-host'
 +import { desktopVoiceTasks } from './desktop-voice-task-delivery'
 +import { agentJournalItemKey } from '../../shared/agent-session/journal/agent-session-journal-item-key'
@@ -431,7 +439,8 @@ index 00000000000..4d06c7cd9bf
 +      const history = await readAgentJournalPage(
 +        journal,
 +        { sessionId: chat, limit: 100, includeIds: true },
-+        () => false
++        () => false,
++        () => []
 +      )
 +      const work = await host.currentWorkAtRest(chat)
 +      const busy = Boolean(work?.working() || work?.hasActionablePrompt())
@@ -531,10 +540,32 @@ index 00000000000..4d06c7cd9bf
 +
 +export const desktopVoiceSide = new DesktopVoiceSide()
 diff --git a/src/main/native-chat/agent-session-wire/publication/history/agent-read-journal-page.test.ts b/src/main/native-chat/agent-session-wire/publication/history/agent-read-journal-page.test.ts
-index c5164b2e42f..8fdeea171e7 100644
+index c5164b2e42f..e2c85b25eb3 100644
 --- a/src/main/native-chat/agent-session-wire/publication/history/agent-read-journal-page.test.ts
 +++ b/src/main/native-chat/agent-session-wire/publication/history/agent-read-journal-page.test.ts
-@@ -371,6 +371,35 @@ function reply(sequence: number, text: string): AgentJournalRenderItem {
+@@ -27,9 +27,10 @@ function fixture() {
+   const f = messageFixture()
+   databases.push(f.db)
+   let beforeHistory = () => {}
+-  const journal: Pick<SqlAgentSessionJournal, 'history'> & {
++  const journal: Pick<SqlAgentSessionJournal, 'history' | 'cursor'> & {
+     reads: SqlAgentSessionJournal['reads']
+   } = {
++    cursor: () => ({ epoch: 'chat-epoch', sequence: 0 }),
+     reads: journalSqlReads(
+       { point: async (request) => readJournalSqlPoint(f.db, request) },
+       'chat'
+@@ -60,7 +61,8 @@ function fixture() {
+         // oxlint-disable-next-line typescript/consistent-type-assertions -- SAFETY: the adapter uses only these real SQLite-backed reads.
+         journal as SqlAgentSessionJournal,
+         { sessionId: 'chat', limit, includeIds },
+-        waiting
++        waiting,
++        () => []
+       )
+   }
+ }
+@@ -371,6 +373,35 @@ function reply(sequence: number, text: string): AgentJournalRenderItem {
    return { ...message(sequence, text), turnScope: { kind: 'turn', turnItemId: 'turn-1' } }
  }
  
@@ -571,10 +602,10 @@ index c5164b2e42f..8fdeea171e7 100644
    const f = fixture()
    f.seedItem({
 diff --git a/src/main/native-chat/agent-session-wire/publication/history/agent-read-journal-page.ts b/src/main/native-chat/agent-session-wire/publication/history/agent-read-journal-page.ts
-index 493d52816e7..a6d872a48f0 100644
+index 2759735c57e..71eb5626c2d 100644
 --- a/src/main/native-chat/agent-session-wire/publication/history/agent-read-journal-page.ts
 +++ b/src/main/native-chat/agent-session-wire/publication/history/agent-read-journal-page.ts
-@@ -51,7 +51,9 @@ export async function readAgentJournalPage(
+@@ -62,7 +62,9 @@ export async function readAgentJournalPage(
        if (entry.kind !== 'message' || !entry.itemId) continue
        const item = page.items.find((item) => item.itemId === entry.itemId)
        if (!item || item.body.kind !== 'message') continue
@@ -847,7 +878,7 @@ index 00000000000..399513106ac
 +  })
 +])
 diff --git a/src/shared/rpc-contract/rpc-params-catalog.generated.ts b/src/shared/rpc-contract/rpc-params-catalog.generated.ts
-index 38b3b0ade1e..e0b776d9388 100644
+index 4ccc0639232..954b4878619 100644
 --- a/src/shared/rpc-contract/rpc-params-catalog.generated.ts
 +++ b/src/shared/rpc-contract/rpc-params-catalog.generated.ts
 @@ -174,6 +174,7 @@ import {
@@ -858,7 +889,7 @@ index 38b3b0ade1e..e0b776d9388 100644
  import {
    BotAvatarRead,
    BotAvatarUpload,
-@@ -1645,6 +1646,7 @@ export const RPC_PARAMS_BY_METHOD = {
+@@ -1660,6 +1661,7 @@ export const RPC_PARAMS_BY_METHOD = {
    'bots.upNext.unseen': null,
    'bots.update': BotUpdate,
    'bots.voice.ready': BotVoiceReady,

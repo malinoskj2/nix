@@ -1,5 +1,5 @@
 diff --git a/src/cli/agents/agent-conversations.ts b/src/cli/agents/agent-conversations.ts
-index a306eee783e..361ed9f4679 100644
+index f852e927d6d..44b40155987 100644
 --- a/src/cli/agents/agent-conversations.ts
 +++ b/src/cli/agents/agent-conversations.ts
 @@ -71,6 +71,7 @@ export const AGENT_CONVERSATION_HANDLERS: Record<string, CommandHandler> = {
@@ -446,7 +446,7 @@ index 00000000000..4bb534fb955
 +  }
 +})
 diff --git a/src/main/native-chat/agent-session-wire/host/structured-agent-session-conversation-reads.ts b/src/main/native-chat/agent-session-wire/host/structured-agent-session-conversation-reads.ts
-index a886c5854f2..5e202701006 100644
+index d2bdb9b0942..5f075e66b0d 100644
 --- a/src/main/native-chat/agent-session-wire/host/structured-agent-session-conversation-reads.ts
 +++ b/src/main/native-chat/agent-session-wire/host/structured-agent-session-conversation-reads.ts
 @@ -107,7 +107,7 @@ export function createStructuredAgentSessionConversationReads(context: () => Rea
@@ -456,7 +456,7 @@ index a886c5854f2..5e202701006 100644
 -    agentReadPage: async (sessionId: string, limit: number): Promise<AgentReadJournalPage> => {
 +    agentReadPage: async (sessionId: string, limit: number, includeIds = false): Promise<AgentReadJournalPage> => {
        const journal = await journalOf(sessionId)
-       const { deps, sessions } = context()
+       const { deps, sessions, runtimeState } = context()
        const work = await hostStructuredAgentSessionCurrentWork(
 @@ -117,7 +117,7 @@ export function createStructuredAgentSessionConversationReads(context: () => Rea
        const actionable = work ? new Set(work.actionablePromptIds()) : null
@@ -464,9 +464,9 @@ index a886c5854f2..5e202701006 100644
          journal,
 -        { sessionId, limit },
 +        { sessionId, limit, includeIds },
-         (itemId) => actionable?.has(itemId) ?? true
+         (itemId) => actionable?.has(itemId) ?? true,
+         (readers) => runtimeState.currentEventSink(sessionId)?.liveText(readers) ?? []
        )
-       const record = deps.store.getRecord(sessionId)
 diff --git a/src/main/native-chat/agent-session-wire/observations/structured-agent-session-turn-completion-feed.ts b/src/main/native-chat/agent-session-wire/observations/structured-agent-session-turn-completion-feed.ts
 index 77b61f4c386..42763d3fa6b 100644
 --- a/src/main/native-chat/agent-session-wire/observations/structured-agent-session-turn-completion-feed.ts
@@ -978,28 +978,28 @@ index 00000000000..78adfb96dbe
 +  }
 +)
 diff --git a/src/main/native-chat/agent-session-wire/publication/history/agent-read-journal-page.ts b/src/main/native-chat/agent-session-wire/publication/history/agent-read-journal-page.ts
-index 199d6ae14c6..b499aecb2bc 100644
+index 9006d92c6cf..9c6bf0b06f0 100644
 --- a/src/main/native-chat/agent-session-wire/publication/history/agent-read-journal-page.ts
 +++ b/src/main/native-chat/agent-session-wire/publication/history/agent-read-journal-page.ts
-@@ -25,7 +25,7 @@ export type AgentReadJournalPage = {
+@@ -28,7 +28,7 @@ export type AgentReadJournalPage = {
   *  divider; sparse non-entry rows spend the window too, so they cannot cause an unbounded walk. */
  export async function readAgentJournalPage(
    journal: SqlAgentSessionJournal,
 -  request: { sessionId: string; limit: number },
 +  request: { sessionId: string; limit: number; includeIds?: boolean },
-   waiting: (itemId: string) => boolean
+   waiting: (itemId: string) => boolean,
+   readLive: LiveTextRead
  ): Promise<AgentReadJournalPage> {
-   const frame = await readAgentSessionHistoryFrame(
-@@ -38,7 +38,7 @@ export async function readAgentJournalPage(
-     { scope: 'own-agent', acceptedUnopened: true }
-   )
-   const { page } = frame.result
--  const shown = pageEntries(page.items, page.hasOlder, request.limit, waiting)
-+  const shown = pageEntries(page.items, page.hasOlder, request.limit, waiting, request.includeIds === true)
+@@ -55,7 +55,7 @@ export async function readAgentJournalPage(
+           null
+         )
+       : page.items
+-  const shown = pageEntries(items, page.hasOlder, request.limit, waiting)
++  const shown = pageEntries(items, page.hasOlder, request.limit, waiting, request.includeIds === true)
    const state = journalTurnState(
      page.latestTurn,
      frame.acceptedUnopened === true,
-@@ -58,7 +58,8 @@ function pageEntries(
+@@ -75,7 +75,8 @@ function pageEntries(
    items: readonly AgentJournalRenderItem[],
    hasOlder: boolean,
    limit: number,
@@ -1009,7 +1009,7 @@ index 199d6ae14c6..b499aecb2bc 100644
  ): ShownEntries {
    const page = new PageBudget(limit)
    const newestFirst: AgentReadEntry[] = []
-@@ -70,7 +71,7 @@ function pageEntries(
+@@ -87,7 +88,7 @@ function pageEntries(
      ...(newest ? { newest } : {})
    })
    for (const item of items.toReversed()) {
@@ -1018,7 +1018,7 @@ index 199d6ae14c6..b499aecb2bc 100644
      if (entry) {
        if (!page.admit(entry)) {
          return shown(true)
-@@ -117,7 +118,8 @@ function journalTurnState(
+@@ -134,7 +135,8 @@ function journalTurnState(
   *  too-large marker, said by Orca rather than the agent. */
  function entryOf(
    item: AgentJournalRenderItem,
@@ -1028,7 +1028,7 @@ index 199d6ae14c6..b499aecb2bc 100644
  ): AgentReadEntry | null {
    const entry: AgentReadEntry | null =
      item.body.kind === 'status' && item.body.presentation === 'history-item-too-large'
-@@ -126,7 +128,7 @@ function entryOf(
+@@ -143,7 +145,7 @@ function entryOf(
    if (!entry) {
      return null
    }
@@ -1386,7 +1386,7 @@ index 28aadcd52b0..6755c525083 100644
  export const BotChatReset = lazyZodSchema(() =>
    z.object({
 diff --git a/src/shared/rpc-contract/rpc-params-catalog.generated.ts b/src/shared/rpc-contract/rpc-params-catalog.generated.ts
-index f541f16f663..b8869b7acf0 100644
+index fc3ca175d79..7decf229284 100644
 --- a/src/shared/rpc-contract/rpc-params-catalog.generated.ts
 +++ b/src/shared/rpc-contract/rpc-params-catalog.generated.ts
 @@ -1,6 +1,7 @@
@@ -1397,7 +1397,7 @@ index f541f16f663..b8869b7acf0 100644
  import { AntigravityChatAuthConfigSchema } from '../agent-accounts/antigravity/antigravity-chat-auth-config'
  import { HostAccountLaunchEnvParams } from '../agent-launch/startup/host-account-launch-env'
  import {
-@@ -1461,6 +1462,7 @@ export const RPC_PARAMS_BY_METHOD = {
+@@ -1476,6 +1477,7 @@ export const RPC_PARAMS_BY_METHOD = {
    'bots.avatar.upload': BotAvatarUpload,
    'bots.chat.open': BotChat,
    'bots.chat.reset': BotChatReset,

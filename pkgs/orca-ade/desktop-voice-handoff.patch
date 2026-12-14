@@ -12,7 +12,7 @@ index d00a7f42269..77111704a82 100644
      notes: [
        'Owner only. Continues the Home Chat by default; replies stay in the shared chat history. Reuse --request-id only when retrying the same send. --delivery now selects native steering, as the composer Steer action does, preserving approval and provider safety gates.'
 diff --git a/src/main/bots/bot-preamble.ts b/src/main/bots/bot-preamble.ts
-index 991868d9719..1e8800f3875 100644
+index f3cbf3b368c..04903d9dcc8 100644
 --- a/src/main/bots/bot-preamble.ts
 +++ b/src/main/bots/bot-preamble.ts
 @@ -30,7 +30,7 @@ const BOT_SCRATCH_FOLDER =
@@ -487,10 +487,10 @@ index 00000000000..f54f52fe672
 +  }
 +}
 diff --git a/src/main/bots/desktop-voice-side.ts b/src/main/bots/desktop-voice-side.ts
-index 4d06c7cd9bf..623b45d6ebe 100644
+index 2b313b58eee..79fd5e11086 100644
 --- a/src/main/bots/desktop-voice-side.ts
 +++ b/src/main/bots/desktop-voice-side.ts
-@@ -119,6 +119,27 @@ export class DesktopVoiceSide {
+@@ -120,6 +120,27 @@ export class DesktopVoiceSide {
      })
    }
  
@@ -518,7 +518,7 @@ index 4d06c7cd9bf..623b45d6ebe 100644
    async finish(
      host: StructuredAgentSessionHost,
      chat: string,
-@@ -154,8 +175,7 @@ export class DesktopVoiceSide {
+@@ -155,8 +176,7 @@ export class DesktopVoiceSide {
      }
      // A persistent provider does not reread its journal. This internal input gives it the
      // whole exchange; it is never owner authority, a task request, or a speech origin.
@@ -621,10 +621,10 @@ index 5bc1744978d..eb6c59da1b4 100644
        handedOver: desktopVoiceOwnerMessage,
 diff --git a/src/main/runtime/orchestration/terminal-authority/structured-sessions/structured-chat-voice-handoff-recovery.test.ts b/src/main/runtime/orchestration/terminal-authority/structured-sessions/structured-chat-voice-handoff-recovery.test.ts
 new file mode 100644
-index 00000000000..e86b3744b7d
+index 00000000000..9bedf705fc5
 --- /dev/null
 +++ b/src/main/runtime/orchestration/terminal-authority/structured-sessions/structured-chat-voice-handoff-recovery.test.ts
-@@ -0,0 +1,303 @@
+@@ -0,0 +1,304 @@
 +// @orca-isolated-worker -- The coordinator rig owns its SQL worker bundle.
 +import { expect, it, vi } from 'vitest'
 +import { formatOrcaSessionAddress } from '../../../../../shared/agent-session/identity/orca-session-address'
@@ -736,7 +736,8 @@ index 00000000000..e86b3744b7d
 +  const page = await readAgentJournalPage(
 +    journal,
 +    { sessionId: COORDINATOR, limit: 100, includeIds: true },
-+    () => false
++    () => false,
++    () => []
 +  )
 +  return page.entries.flatMap((entry) =>
 +    entry.kind === 'message' && entry.interaction?.kind === 'internal'
@@ -930,10 +931,10 @@ index 00000000000..e86b3744b7d
 +})
 diff --git a/src/main/runtime/orchestration/terminal-authority/structured-sessions/structured-chat-voice-handoff.test.ts b/src/main/runtime/orchestration/terminal-authority/structured-sessions/structured-chat-voice-handoff.test.ts
 new file mode 100644
-index 00000000000..e26be7f7a33
+index 00000000000..fdc5945aeb1
 --- /dev/null
 +++ b/src/main/runtime/orchestration/terminal-authority/structured-sessions/structured-chat-voice-handoff.test.ts
-@@ -0,0 +1,229 @@
+@@ -0,0 +1,230 @@
 +// @orca-isolated-worker -- The coordinator rig owns its SQL worker bundle.
 +import { setTimeout as wait } from 'node:timers/promises'
 +import { expect, it, vi } from 'vitest'
@@ -1102,7 +1103,8 @@ index 00000000000..e26be7f7a33
 +  const history = await readAgentJournalPage(
 +    journal,
 +    { sessionId: COORDINATOR, limit: 100, includeIds: true },
-+    () => false
++    () => false,
++    () => []
 +  )
 +  expect(history.entries).toEqual(
 +    expect.arrayContaining([

@@ -12,15 +12,15 @@ index 372be4d280c..6b22e4a1c1c 100644
          null,
 diff --git a/src/main/bots/nix-bot-role.test.ts b/src/main/bots/nix-bot-role.test.ts
 new file mode 100644
-index 00000000000..19e3a150779
+index 00000000000..389ef978c0a
 --- /dev/null
 +++ b/src/main/bots/nix-bot-role.test.ts
-@@ -0,0 +1,73 @@
+@@ -0,0 +1,80 @@
 +import { describe, expect, it } from 'vitest'
 +import * as z from 'zod'
 +import { botRosterFields } from '../../shared/bot-roster'
 +import { BotRoleSchema } from '../../shared/bots/bot-role'
-+import { normalizePersistedBots } from '../../shared/bot-types'
++import { partitionPersistedBots } from '../../shared/bot-types'
 +import { applyBotUpdates, BotUpdate } from '../../shared/rpc-contract/bots-params'
 +import { generatedBotHomeFiles } from './bot-home'
 +import { makeTestBot } from './bot.test-fixture'
@@ -35,11 +35,18 @@ index 00000000000..19e3a150779
 +
 +describe('a bot role', () => {
 +  it('loads a saved role, reads a missing one as none and an unknown one as none without losing the bot', () => {
-+    const [kanna, plain, future] = normalizePersistedBots([
-+      { ...makeTestBot({ id: 'b1', name: 'Kanna' }), role: 'reviewer' },
-+      makeTestBot({ id: 'b2', name: 'Elma' }),
-+      { ...makeTestBot({ id: 'b3', name: 'Lucoa' }), role: 'astronaut' }
-+    ])
++    const {
++      bots: [kanna, plain, future],
++      unreadable
++    } = partitionPersistedBots(
++      [
++        { ...makeTestBot({ id: 'b1', name: 'Kanna' }), role: 'reviewer' },
++        makeTestBot({ id: 'b2', name: 'Elma' }),
++        { ...makeTestBot({ id: 'b3', name: 'Lucoa' }), role: 'astronaut' }
++      ],
++      []
++    )
++    expect(unreadable).toEqual([])
 +    expect(kanna?.role).toBe('reviewer')
 +    expect(plain).toBeDefined()
 +    expect(plain?.role).toBeUndefined()
@@ -156,57 +163,57 @@ index bfac265b0f3..4be8adbd07e 100644
            <BotNowLine
              bot={bot}
 diff --git a/src/renderer/src/components/bots/BotRow.tsx b/src/renderer/src/components/bots/BotRow.tsx
-index ff24e90f703..34ff43662b7 100644
+index 0764e530fde..bda62e1aab6 100644
 --- a/src/renderer/src/components/bots/BotRow.tsx
 +++ b/src/renderer/src/components/bots/BotRow.tsx
-@@ -106,6 +106,7 @@ export function BotRow({
+@@ -126,6 +126,7 @@ export function BotRow({
        <BotSidebarRow
          avatar={<BotAvatar bot={bot} className="size-8 rounded-md text-sm" />}
          name={bot.name}
 +        role={bot.role}
          nameMark={shareLine ? <BotShareMark line={shareLine} /> : null}
-         workspaceId={workspaceId}
-         hostId={bot.hostId}
+         windowBadge={
+           isMarker && windowMarkerKey ? (
 diff --git a/src/renderer/src/components/bots/BotSearchResultRow.tsx b/src/renderer/src/components/bots/BotSearchResultRow.tsx
-index 18df93e9508..ad127802449 100644
+index a80ae82c44a..25dfad05524 100644
 --- a/src/renderer/src/components/bots/BotSearchResultRow.tsx
 +++ b/src/renderer/src/components/bots/BotSearchResultRow.tsx
-@@ -24,6 +24,7 @@ import {
- } from './bot-avatar-status-badge'
- import { BotAvatar } from './BotAvatar'
- import { BotGroupFaces } from './BotGroupFaces'
+@@ -37,6 +37,7 @@ import { BotGroupFaces } from './BotGroupFaces'
+ import { BotGroupContextMenuBody, BotRowContextMenuBody } from './BotRowContextMenu'
+ import { botSidebarEntryKey } from './bot-sidebar-entry-keys'
+ import { BotTeamShareDialogHost } from './team-share/BotTeamShareDialogHost'
 +import { BotNameWithRole } from './bot-role'
  
  export type BotSearchEntry =
    | { kind: 'bot'; id: string; bot: Bot; home: FolderWorkspace }
-@@ -125,14 +126,15 @@ export const BotSearchResultRow = memo(function BotSearchResultRow({
-       )}
+@@ -193,14 +194,15 @@ export const BotSearchResultRow = memo(function BotSearchResultRow({
        <span className="flex min-w-0 flex-1 flex-col">
          {/* Paused reads in words and a muted color, not opacity, so its marks keep full contrast. */}
--        <span
--          className={cn(
--            'truncate text-[13px] leading-5',
--            paused ? 'text-muted-foreground' : 'text-foreground'
--          )}
-+        <BotNameWithRole
-+          role={entry.kind === 'bot' ? entry.bot.role : undefined}
-+          roleClassName="text-[11px] leading-5"
-+          className={paused ? 'text-muted-foreground' : 'text-foreground'}
-         >
--          <Marked text={name} ranges={nameRanges} />
--        </span>
-+          <span className="min-w-0 truncate text-[13px] leading-5">
-+            <Marked text={name} ranges={nameRanges} />
-+          </span>
-+        </BotNameWithRole>
-         {paused || detail ? (
-           <span className="truncate text-xs leading-4 text-muted-foreground">
-             {paused ? t('bots.row.paused', 'Paused') : null}
+         <span className="flex min-w-0 items-center gap-1.5">
+-          <span
+-            className={cn(
+-              'min-w-0 truncate text-[13px] leading-5',
+-              paused ? 'text-muted-foreground' : 'text-foreground'
+-            )}
++          <BotNameWithRole
++            role={entry.kind === 'bot' ? entry.bot.role : undefined}
++            roleClassName="text-[11px] leading-5"
++            className={paused ? 'text-muted-foreground' : 'text-foreground'}
+           >
+-            <Marked text={name} ranges={nameRanges} />
+-          </span>
++            <span className="min-w-0 truncate text-[13px] leading-5">
++              <Marked text={name} ranges={nameRanges} />
++            </span>
++          </BotNameWithRole>
+           {markerWindowKey ? (
+             <span className="ml-auto flex shrink-0 items-center">
+               <WindowMarkerBadge windowKey={markerWindowKey} variant="icon" />
 diff --git a/src/renderer/src/components/bots/BotSidebarRow.tsx b/src/renderer/src/components/bots/BotSidebarRow.tsx
-index 529aacc1153..cdc57963238 100644
+index 68475b5c11f..660d5420300 100644
 --- a/src/renderer/src/components/bots/BotSidebarRow.tsx
 +++ b/src/renderer/src/components/bots/BotSidebarRow.tsx
-@@ -9,6 +9,7 @@ import type { WorktreeStatus } from '../../../../shared/worktree/row-display/wor
+@@ -10,6 +10,7 @@ import type { WorktreeStatus } from '../../../../shared/worktree/row-display/wor
  import { cn } from '@/lib/class-names'
  import StatusIndicator from '@/components/sidebar/workspace-card/surface/StatusIndicator'
  import { getWorktreeStatusLabel } from '@/lib/workspace/activity/worktree-status'
@@ -214,38 +221,38 @@ index 529aacc1153..cdc57963238 100644
  import type { ExecutionHostId } from '../../../../shared/execution-host/execution-host'
  import {
    BotAvatarStatusBadge,
-@@ -17,6 +18,7 @@ import {
- } from './bot-avatar-status-badge'
+@@ -20,6 +21,7 @@ import { BotBatchContextMenuContent } from './BotBatchContextMenu'
  import { BotSidebarRowMenuContent } from './BotRowContextMenu'
+ import type { BotSidebarRowSelection, BotSidebarSelectionEntry } from './use-bot-sidebar-selection'
  import type { UsageLimitStopBadgeTip } from './BotUsageLimitMark'
 +import { BotNameWithRole } from './bot-role'
  
- /** One row of the Bots section, a bot's or a group's: picture, name and time, then its newest line. */
- export type BotSidebarRowProps = {
-@@ -25,6 +27,7 @@ export type BotSidebarRowProps = {
-   name: string
-   /** A mark right after the name, such as a shared agent's people icon. */
-   nameMark?: React.ReactNode
+ export type { BotSidebarRowSelection }
+ 
+@@ -34,6 +36,7 @@ export type BotSidebarRowProps = {
+   windowBadge?: React.ReactNode
+   /** Set when this row is a marker for a bot owned by another window. */
+   windowMarkerKey?: string | null
 +  role?: BotRole
    /** Its home's key: the status and unread mark are the home's. */
    workspaceId: string
    hostId: ExecutionHostId
-@@ -92,6 +95,7 @@ export function BotSidebarRow({
-   avatar,
-   name,
+@@ -112,6 +115,7 @@ export function BotSidebarRow({
    nameMark = null,
+   windowBadge = null,
+   windowMarkerKey = null,
 +  role,
    workspaceId,
    hostId,
    status,
-@@ -181,28 +185,30 @@ export function BotSidebarRow({
+@@ -236,28 +240,30 @@ export function BotSidebarRow({
                >
                  <div className="flex min-w-0 flex-1 flex-col justify-center">
                    <div className="flex min-w-0 items-center gap-1.5">
 -                    <WorktreeTitleInlineRename
 -                      displayName={name}
--                      showUnreadEmphasis={isUnread}
--                      dimReadTitle
+-                      showUnreadEmphasis={!isWindowMarker && isUnread}
+-                      dimReadTitle={!isWindowMarker}
 -                      className="text-[13px] leading-5"
 -                      editingClassName="flex-1"
 -                      onEditingChange={(editing) => {
@@ -267,8 +274,8 @@ index 529aacc1153..cdc57963238 100644
 +                    <BotNameWithRole role={role} roleClassName="text-[11px] leading-5">
 +                      <WorktreeTitleInlineRename
 +                        displayName={name}
-+                        showUnreadEmphasis={isUnread}
-+                        dimReadTitle
++                        showUnreadEmphasis={!isWindowMarker && isUnread}
++                        dimReadTitle={!isWindowMarker}
 +                        className="text-[13px] leading-5"
 +                        editingClassName="flex-1"
 +                        onEditingChange={(editing) => {
@@ -290,7 +297,7 @@ index 529aacc1153..cdc57963238 100644
 +                    </BotNameWithRole>
                      {nameMark}
                      <WorktreeCardNotificationsMutedBadge worktreeId={workspaceId} />
-                     {age ? (
+                     {windowBadge ? (
 diff --git a/src/renderer/src/components/bots/bot-role.tsx b/src/renderer/src/components/bots/bot-role.tsx
 new file mode 100644
 index 00000000000..18a0db5270b
