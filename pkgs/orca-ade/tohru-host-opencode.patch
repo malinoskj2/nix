@@ -121,10 +121,10 @@ index dd5cb684dca..bb68da71a4b 100644
          resolveStructuredCodexAccountKind(home, this.requireStore().getSettings()),
        bindClaudeRateLimits: (home, accountId) =>
 diff --git a/src/main/runtime/agent-session/installation/structured-agent-session-runtime-contract.ts b/src/main/runtime/agent-session/installation/structured-agent-session-runtime-contract.ts
-index 338f3454c32..113cae03c99 100644
+index 46d8422b5ef..4bee66be36c 100644
 --- a/src/main/runtime/agent-session/installation/structured-agent-session-runtime-contract.ts
 +++ b/src/main/runtime/agent-session/installation/structured-agent-session-runtime-contract.ts
-@@ -86,7 +86,10 @@ export type StructuredAgentSessionRuntimeDeps = StructuredAgentSessionTransportO
+@@ -88,7 +88,10 @@ export type StructuredAgentSessionRuntimeDeps = StructuredAgentSessionTransportO
    /** Optional per-session env defaults (e.g. Project envVars & granted secrets for a Bot). */
    resolveSessionEnv?: (record: AgentSessionRecord) => Promise<Record<string, string>>
    /** The settings a per-agent Command override is read from, for the same agents. */

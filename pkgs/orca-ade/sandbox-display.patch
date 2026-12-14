@@ -1156,10 +1156,10 @@ index 00000000000..a52ec61b768
 +  })
 +}
 diff --git a/src/main/startup/main-process-ipc-bootstrap.ts b/src/main/startup/main-process-ipc-bootstrap.ts
-index 9180324b033..fc431ff5b42 100644
+index 396a81c27b7..6ea1f266f60 100644
 --- a/src/main/startup/main-process-ipc-bootstrap.ts
 +++ b/src/main/startup/main-process-ipc-bootstrap.ts
-@@ -7,6 +7,7 @@ import {
+@@ -11,6 +11,7 @@ import {
    quitAfterRendererStoppedAllSessions
  } from './main-window/main-window-actions'
  import { areHostBotsEnabled } from '../bots/bot-team-policy'
@@ -1167,7 +1167,7 @@ index 9180324b033..fc431ff5b42 100644
  import {
    onStructuredAgentSessionsHeldChanged,
    structuredAgentSessionsHeld
-@@ -14,6 +15,7 @@ import {
+@@ -18,6 +19,7 @@ import {
  import { subscribeAgentSessionUploadRemoval } from '../native-chat/agent-session-attachments/agent-session-attachment-store-registry'
  
  export function registerMainProcessIpcHandlers(): void {
@@ -1176,18 +1176,18 @@ index 9180324b033..fc431ff5b42 100644
      await Promise.all([
        state.firstWindowStartupServicesReady,
 diff --git a/src/preload/api-types.ts b/src/preload/api-types.ts
-index 37daeb7af30..ccce91189cb 100644
+index 6d94a5b1b16..c102f5a25fc 100644
 --- a/src/preload/api-types.ts
 +++ b/src/preload/api-types.ts
-@@ -87,6 +87,7 @@ import type { HistorySwipeUiApi } from './api/window-ui/ui-history-swipe-api'
- import type { StartupDraftUiApi } from './api/window-ui/ui-startup-draft-api'
+@@ -88,6 +88,7 @@ import type { StartupDraftUiApi } from './api/window-ui/ui-startup-draft-api'
  import type { UiWindowApi } from './api/window-ui/ui-window-api'
+ import type { WindowOwnershipApi } from './api/window-ui/ownership-api'
  import type { BotLinkEventApi } from './api/bot-link-event-api'
 +import type { NixSandboxDisplayApi } from './api/nix-sandbox-display-bridge'
  import type { UpdaterApi } from './api/updater/updater-api'
  import type { WorkspaceCleanupApi, WorkspaceSpaceApi } from './api/workspaces/workspace-cleanup-api'
  import type {
-@@ -158,6 +159,8 @@ export type PreloadApi = {
+@@ -159,6 +160,8 @@ export type PreloadApi = {
    computerUsePermissions: ComputerUsePermissionsApi
    shell: ShellApi
    botChanges: BotChangesApi
@@ -1234,10 +1234,10 @@ index 00000000000..96dcce9c66b
 +  streamUrl: (name) => ipcRenderer.invoke(NIX_SANDBOX_DISPLAY_CHANNELS.streamUrl, name)
 +} satisfies NonNullable<PreloadApi['nixSandboxDisplay']>
 diff --git a/src/preload/index.ts b/src/preload/index.ts
-index 6d8a9f921bc..a881c81dde0 100644
+index debd8772b86..8c8b55bf9a9 100644
 --- a/src/preload/index.ts
 +++ b/src/preload/index.ts
-@@ -58,6 +58,7 @@ import { developerPermissionsApi } from './api/desktop-permissions/developer-per
+@@ -57,6 +57,7 @@ import { developerPermissionsApi } from './api/desktop-permissions/developer-per
  import { computerUsePermissionsApi } from './api/desktop-permissions/computer-use-permissions-bridge'
  import { shellApi } from './api/terminal/shell-bridge'
  import { botChangesApi } from './api/bot-changes-bridge'
@@ -1755,10 +1755,10 @@ index 1f29fabcfed..b6a668c6acd 100644
      useShallow((state) => ptyIds.map((id) => (id ? (state.reports[id]?.name ?? null) : null)))
    )
 diff --git a/src/renderer/src/components/sidebar/workspace-actions/context-menu/WorktreeContextMenuPopup.tsx b/src/renderer/src/components/sidebar/workspace-actions/context-menu/WorktreeContextMenuPopup.tsx
-index ca7299a0917..b3a986b3430 100644
+index 00af7b7d3f1..d3de856a8a0 100644
 --- a/src/renderer/src/components/sidebar/workspace-actions/context-menu/WorktreeContextMenuPopup.tsx
 +++ b/src/renderer/src/components/sidebar/workspace-actions/context-menu/WorktreeContextMenuPopup.tsx
-@@ -29,6 +29,7 @@ import {
+@@ -33,6 +33,7 @@ import {
  } from './WorktreeContextMenuSubMenus'
  import { shouldRevealWorktreeDeveloperMenu } from './worktree-context-menu-policy'
  import { WorktreeHandToBotMenuItem } from '@/components/bots/hand-to-bot/WorktreeHandToBotMenuItem'
@@ -1766,7 +1766,7 @@ index ca7299a0917..b3a986b3430 100644
  import {
    shouldShowWorktreeContextMenuDeleteShortcut,
    useWorktreeContextMenuDeleteShortcut
-@@ -175,6 +176,7 @@ export function WorktreeContextMenuPopup({
+@@ -185,6 +186,7 @@ export function WorktreeContextMenuPopup({
            {!isMultiContext && (
              <WorktreeNotificationMuteMenuItem worktreeId={worktree.id} disabled={isDeleting} />
            )}

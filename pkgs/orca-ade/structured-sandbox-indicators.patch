@@ -1,8 +1,8 @@
 diff --git a/src/main/native-chat/agent-session-wire/observations/structured-agent-session-saved-status.ts b/src/main/native-chat/agent-session-wire/observations/structured-agent-session-saved-status.ts
-index 4d5f680528d..4ececd128ae 100644
+index dc607a97b0f..f211c295770 100644
 --- a/src/main/native-chat/agent-session-wire/observations/structured-agent-session-saved-status.ts
 +++ b/src/main/native-chat/agent-session-wire/observations/structured-agent-session-saved-status.ts
-@@ -59,6 +59,7 @@ export function savedStructuredAgentSessionStatus(
+@@ -62,6 +62,7 @@ export function savedStructuredAgentSessionStatus(
      ...(isAgentChatPermissionMode(record.permissionMode)
        ? { permissionMode: record.permissionMode }
        : {}),
@@ -11,10 +11,10 @@ index 4d5f680528d..4ececd128ae 100644
      ...structuredSummaryHostProgram(record),
      ...structuredSummaryConversationNaming(record, undefined),
 diff --git a/src/main/native-chat/agent-session-wire/observations/structured-agent-session-status-summary-equality.ts b/src/main/native-chat/agent-session-wire/observations/structured-agent-session-status-summary-equality.ts
-index 7d1f0adda36..ade91532d7a 100644
+index 4eb80ff3113..5e894173b12 100644
 --- a/src/main/native-chat/agent-session-wire/observations/structured-agent-session-status-summary-equality.ts
 +++ b/src/main/native-chat/agent-session-wire/observations/structured-agent-session-status-summary-equality.ts
-@@ -12,6 +12,7 @@ export function structuredStatusSummariesEqual(
+@@ -13,6 +13,7 @@ export function structuredStatusSummariesEqual(
  ): boolean {
    return (
      a.workspaceId === b.workspaceId &&
@@ -23,7 +23,7 @@ index 7d1f0adda36..ade91532d7a 100644
      a.usageLimitContinue?.resetsAt === b.usageLimitContinue?.resetsAt &&
      a.usageLimitContinue?.state === b.usageLimitContinue?.state &&
 diff --git a/src/main/native-chat/agent-session-wire/observations/structured-agent-session-status-summary.ts b/src/main/native-chat/agent-session-wire/observations/structured-agent-session-status-summary.ts
-index ec66d841d5e..01fb16e0d03 100644
+index d1625da9819..7b58dfc96fe 100644
 --- a/src/main/native-chat/agent-session-wire/observations/structured-agent-session-status-summary.ts
 +++ b/src/main/native-chat/agent-session-wire/observations/structured-agent-session-status-summary.ts
 @@ -78,6 +78,7 @@ export function structuredAgentSessionStatusSummary({
@@ -970,10 +970,10 @@ index b7a236f644a..b3a9f7ef58e 100644
          <TabRenameInput
            ref={setRenameInputElement}
 diff --git a/src/shared/agent-session/agent-session-wire.ts b/src/shared/agent-session/agent-session-wire.ts
-index af28564e1ef..0d426813b4a 100644
+index 9692c6f3240..056cee32e7b 100644
 --- a/src/shared/agent-session/agent-session-wire.ts
 +++ b/src/shared/agent-session/agent-session-wire.ts
-@@ -300,6 +300,8 @@ export type AgentSessionStatusSummary = {
+@@ -303,6 +303,8 @@ export type AgentSessionStatusSummary = {
    /** The chat runs on the host program's own login, which the sign-in method saved in Orca
     *  doesn't change (an Antigravity chat on agy's own home). Absent from older hosts. */
    ownLogin?: true

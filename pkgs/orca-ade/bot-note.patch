@@ -1,5 +1,5 @@
 diff --git a/src/cli/skills/bundled-skill-guides.ts b/src/cli/skills/bundled-skill-guides.ts
-index cf497974af2..19dc72baf28 100644
+index ed48238040a..23557bf038a 100644
 --- a/src/cli/skills/bundled-skill-guides.ts
 +++ b/src/cli/skills/bundled-skill-guides.ts
 @@ -4814,6 +4814,9 @@ const ORCHESTRATION_MARKDOWN = [

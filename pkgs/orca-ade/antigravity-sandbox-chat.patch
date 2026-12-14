@@ -580,7 +580,7 @@ index 00000000000..203d7281b4a
 +  expect(generateText).not.toHaveBeenCalled()
 +})
 diff --git a/src/main/runtime/agent-session/naming/structured-chat-naming-runtime.ts b/src/main/runtime/agent-session/naming/structured-chat-naming-runtime.ts
-index 37deb540af8..af1964c9122 100644
+index 91ccf99eb5e..b0557871b51 100644
 --- a/src/main/runtime/agent-session/naming/structured-chat-naming-runtime.ts
 +++ b/src/main/runtime/agent-session/naming/structured-chat-naming-runtime.ts
 @@ -77,6 +77,13 @@ export function structuredChatNamingDeps(

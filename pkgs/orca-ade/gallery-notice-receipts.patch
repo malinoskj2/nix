@@ -440,10 +440,10 @@ index db0ccdfb12f..acc31d241f9 100644
      const { db, taskId, dispatchId, workerDone, dispatcher, workerMessages } = setupWorker()
  
 diff --git a/src/main/runtime/rpc/responses/rpc-response.ts b/src/main/runtime/rpc/responses/rpc-response.ts
-index a2e333529f7..d2d073c6c68 100644
+index 549fa3926d3..1bd53606385 100644
 --- a/src/main/runtime/rpc/responses/rpc-response.ts
 +++ b/src/main/runtime/rpc/responses/rpc-response.ts
-@@ -142,6 +142,9 @@ const STRUCTURED_RUNTIME_PASSTHROUGH_CODES: ReadonlySet<string> = new Set([
+@@ -144,6 +144,9 @@ const STRUCTURED_RUNTIME_PASSTHROUGH_CODES: ReadonlySet<string> = new Set([
    'worker_cannot_take_over_run',
    'request_mismatch',
    'mutation_ledger_full',

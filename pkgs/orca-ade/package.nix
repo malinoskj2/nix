@@ -67,7 +67,9 @@ let
     (unstable.callPackage (unstable.path + "/pkgs/development/tools/pnpm/generic-rust.nix") {
       version = "12.18.0";
       srcHash = "sha256-4mN9hcQVZcOU8A7pU4FTRR+m6U1NJHKSs/AY+drZD3w=";
-      cargoHash = "sha256-zz3ypFc8XRkxeZf7x+cMXuMMdm9GGgFeilDE/4mh5D0=";
+      cargoHash = "sha256-3Wvpz7OzX0vRoACeEPnQkBHfuu5LF14WJG9Q18OHI9E=";
+      # 12.18 still locks webpki-roots 1.0.8; nixpkgs moves its pnpm 12 to 1.0.10.
+      cargoPatches = [ ./pnpm-webpki-roots.patch ];
       nodejs-slim = nodejs_24;
     }).overrideAttrs
       (old: {
@@ -190,18 +192,18 @@ let
     ln -s ${lib.getExe hostTool} $out/gh
     ln -s ${lib.getExe hostTool} $out/glab
   '';
-  sourceCommit = "6c21a7f1b26fa222553c9dbaffd73342982b6369";
+  sourceCommit = "7c936cc5dd3f0223d0841aba906aa9f738243b04";
   arch = stdenv.hostPlatform.node.arch;
 in
 stdenv.mkDerivation (finalAttrs: {
   pname = "orca-ade";
-  version = "1.4.309";
+  version = "1.4.310";
 
   src = fetchFromGitHub {
     owner = "stablyai";
     repo = "orca";
     tag = "v${finalAttrs.version}";
-    hash = "sha256-x3QC529JacoLHLqA9y6dnSwV1vGrcgdsW6YFa0W78+g=";
+    hash = "sha256-ledVNo6zIggAE9TlP5ePwePuyX5PfIvQSS6UxxPi3no=";
   };
 
   patches = [
@@ -666,7 +668,7 @@ stdenv.mkDerivation (finalAttrs: {
       {
         src = fetchurl {
           url = "https://github.com/stablyai/orca/releases/download/v${finalAttrs.version}/orca-ide_${finalAttrs.version}_amd64.deb";
-          hash = "sha256-YgB/8PE510QiyhLKHkxLpy2MfL4/KKqPqonPIUIPwSs=";
+          hash = "sha256-FbsIzZbQgzaX2GXU7QLKDRFl0P05O9p7McMDTZmUBx8=";
         };
         nativeBuildInputs = [
           dpkg

@@ -36,11 +36,11 @@ index d23bd4f80d6..e574eca1825 100644
      const parsed = parseArgs(
        ['--environment', 'status', 'worktree', 'list'],
 diff --git a/src/cli/discovery/flag-help-text.ts b/src/cli/discovery/flag-help-text.ts
-index 760f14c8aad..ca4b1c7fe0b 100644
+index 2f256a26254..09938468d0b 100644
 --- a/src/cli/discovery/flag-help-text.ts
 +++ b/src/cli/discovery/flag-help-text.ts
-@@ -39,6 +39,7 @@ export const FLAG_HELP_TEXT: Record<string, string> = {
-   help: '--help                 Show this help message',
+@@ -42,6 +42,7 @@ export const FLAG_HELP_TEXT: Record<string, string> = {
+   'include-wsl': '--include-wsl         Ask paired desktops for their WSL hosts',
    'include-visual-layouts': '--include-visual-layouts Include tab and pane topology in JSON output',
    interrupt: '--interrupt            Send as an interrupt-style input when supported',
 +  background: '--background          Return durable local job acceptance before readiness',
@@ -761,7 +761,7 @@ index 5e2266f0825..0d3986cd3e6 100644
    latestTaskList(): Promise<NativeChatTaskList | null>
    runMentions(
 diff --git a/src/main/native-chat/agent-session-journal/journal-sql-reads.ts b/src/main/native-chat/agent-session-journal/journal-sql-reads.ts
-index 1b911f75ed0..d41aa5b31e4 100644
+index 89e34d3ae24..080b97fb3f0 100644
 --- a/src/main/native-chat/agent-session-journal/journal-sql-reads.ts
 +++ b/src/main/native-chat/agent-session-journal/journal-sql-reads.ts
 @@ -81,7 +81,8 @@ export function journalSqlReads(
@@ -962,7 +962,7 @@ index 78adfb96dbe..84543fd98c4 100644
    f.seedItem({
      ...message(2, ''),
 diff --git a/src/main/native-chat/agent-session-wire/publication/history/agent-read-journal-page.ts b/src/main/native-chat/agent-session-wire/publication/history/agent-read-journal-page.ts
-index b499aecb2bc..54281fb68ad 100644
+index 9c6bf0b06f0..ab4d76a1c8c 100644
 --- a/src/main/native-chat/agent-session-wire/publication/history/agent-read-journal-page.ts
 +++ b/src/main/native-chat/agent-session-wire/publication/history/agent-read-journal-page.ts
 @@ -6,6 +6,7 @@ import {
@@ -973,18 +973,10 @@ index b499aecb2bc..54281fb68ad 100644
  import type { AgentStatusState } from '../../../../../shared/agent-status/contracts/agent-status-types'
  import { readAgentJournalTurnOutcome } from '../../../../../shared/agent-session/lifecycle/records/agent-session-turn-record'
  import type { SqlAgentSessionJournal } from '../../../agent-session-journal/journal-sql-store'
-@@ -38,7 +39,73 @@ export async function readAgentJournalPage(
-     { scope: 'own-agent', acceptedUnopened: true }
-   )
-   const { page } = frame.result
--  const shown = pageEntries(page.items, page.hasOlder, request.limit, waiting, request.includeIds === true)
-+  const shown = pageEntries(
-+    page.items,
-+    page.hasOlder,
-+    request.limit,
-+    waiting,
-+    request.includeIds === true
-+  )
+@@ -56,6 +57,66 @@ export async function readAgentJournalPage(
+         )
+       : page.items
+   const shown = pageEntries(items, page.hasOlder, request.limit, waiting, request.includeIds === true)
 +  if (request.includeIds) {
 +    for (const entry of shown.entries) {
 +      if (entry.kind !== 'message' || !entry.itemId) continue
@@ -1048,7 +1040,7 @@ index b499aecb2bc..54281fb68ad 100644
    const state = journalTurnState(
      page.latestTurn,
      frame.acceptedUnopened === true,
-@@ -52,6 +119,27 @@ export async function readAgentJournalPage(
+@@ -69,6 +130,27 @@ export async function readAgentJournalPage(
    return { entries: shown.entries, limited: shown.limited, ...(state ? { state } : {}) }
  }
  
@@ -1076,7 +1068,7 @@ index b499aecb2bc..54281fb68ad 100644
  type ShownEntries = { entries: AgentReadEntry[]; limited: boolean; newest?: AgentJournalRenderItem }
  
  function pageEntries(
-@@ -128,7 +216,11 @@ function entryOf(
+@@ -145,7 +227,11 @@ function entryOf(
    if (!entry) {
      return null
    }

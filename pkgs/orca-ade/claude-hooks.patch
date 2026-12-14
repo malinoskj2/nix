@@ -252,7 +252,7 @@ index 00000000000..f830ee53f19
 +}
 \ No newline at end of file
 diff --git a/src/main/ipc/pty/host-env/assembly.ts b/src/main/ipc/pty/host-env/assembly.ts
-index 0e5f5766acb..08b8cfa89af 100644
+index 4f370f67eba..5078c4655bc 100644
 --- a/src/main/ipc/pty/host-env/assembly.ts
 +++ b/src/main/ipc/pty/host-env/assembly.ts
 @@ -1,3 +1,5 @@
@@ -283,9 +283,9 @@ index 0e5f5766acb..08b8cfa89af 100644
      const wslHookRelay =
        opts.isWsl === true ? (opts.wslHookRelay ?? getLoadedWslHookRelayManager()) : null
      if (opts.isWsl === true && wslHookRelay) {
-@@ -310,6 +309,19 @@ export function buildPtyHostEnv(
+@@ -312,6 +311,19 @@ export function buildPtyHostEnv(
+     includeCodexAppFallback: !opts.isWsl
    })
-   appendManagedAgentDirsToChildPath(baseEnv)
  
 +  const claudeShimDir =
 +    opts.agentStatusHooksEnabled &&
