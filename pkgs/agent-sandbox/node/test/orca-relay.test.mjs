@@ -446,6 +446,56 @@ test("worker and worktree creation force safe agents and setup, and validate lin
   await policy.admit("worktree.rm", { worktree: "id:repo::/new" });
 });
 
+test("a structured chat owns the worktree Orca's session record runs it in", async (t) => {
+  const { database, root } = await policies(t);
+  const sessions = join(root, "agent-session-domain.db");
+  const chat = "chat-session";
+  const record = (sessionId, location) =>
+    JSON.stringify({
+      schemaVersion: 2,
+      sessionId,
+      location: { executionHostId: "local", wslDistro: null, workspaceKind: "git-worktree", ...location },
+    });
+  const db = new DatabaseSync(sessions);
+  db.exec("CREATE TABLE agent_session_records (session_id TEXT PRIMARY KEY, record_json TEXT NOT NULL)");
+  const insert = db.prepare("INSERT INTO agent_session_records VALUES (?, ?)");
+  insert.run(chat, record(chat, { workspaceId: "repo::/coord" }));
+  insert.run("other-chat", record("other-chat", { workspaceId: "repo::/sibling" }));
+  insert.run("ssh-chat", record("ssh-chat", { executionHostId: "ssh:box", workspaceId: "repo::/coord" }));
+  insert.run("wsl-chat", record("wsl-chat", { wslDistro: "Ubuntu", workspaceId: "repo::/coord" }));
+  insert.run("forged-chat", record("chat-session", { workspaceId: "repo::/coord" }));
+  insert.run("broken-chat", "{");
+  db.close();
+  // Orca strips a chat's pane, terminal and worktree identity, leaving only its session id.
+  const make = (id, path = sessions) => {
+    const identity = new Identity({ ORCA_AGENT_SESSION_ID: "orca_session_id:" + id, ORCA_STRUCTURED_SESSION: "1" });
+    return new Policy({
+      agent: "codex",
+      identity,
+      bot: false,
+      previewFile: join(root, "preview-origins"),
+      ownership: new Ownership(database, identity, path),
+      upstream: fakeOrca(),
+    });
+  };
+  const policy = make(chat);
+  for (const parentWorktree of ["id:repo::/coord", "id:repo::/mine", "id:repo::/sibling", "path:/nested"]) {
+    const create = await policy.admit("worktree.create", { parentWorktree });
+    assert.equal(create.params.parentWorktree, parentWorktree);
+  }
+  await policy.admit("worktree.rm", { worktree: "id:repo::/coord" });
+  await policy.admit("terminal.list", { worktree: "id:repo::/sibling" });
+  for (const id of ["other-chat", "ssh-chat", "wsl-chat", "forged-chat", "broken-chat", "missing-chat"]) {
+    await assert.rejects(make(id).admit("worktree.create", { parentWorktree: "id:repo::/coord" }), Denied, id);
+  }
+  await make("other-chat").admit("worktree.create", { parentWorktree: "id:repo::/sibling" });
+  // A profile without a session database still answers from the orchestration records.
+  await assert.rejects(
+    make(chat, join(root, "absent.db")).admit("worktree.create", { parentWorktree: "id:repo::/coord" }),
+    Denied,
+  );
+});
+
 test("browser and bot actions stay scoped to the launch's preview tabs and bot", async (t) => {
   const { make } = await policies(t);
   const policy = make({ bot: true });

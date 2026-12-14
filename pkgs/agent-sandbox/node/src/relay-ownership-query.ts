@@ -1,3 +1,4 @@
+import { existsSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 import { parentPort, workerData } from "node:worker_threads";
 import { object } from "./json-object.js";
@@ -45,10 +46,24 @@ UNION SELECT 'worktrees', worktree_id FROM worker_dispatches
          AND (dispatch_id IN (SELECT id FROM created) OR dispatch_id IN (SELECT id FROM mine))
 `;
 
+// Orca strips ORCA_WORKTREE_ID from structured chats, so a chat's worktree is the one its own
+// session record runs in, as Orca recorded it for this machine.
+const sessionWorktreeSql = String.raw`
+SELECT 'worktrees' AS bucket, json_extract(record_json, '$.location.workspaceId') AS id
+  FROM agent_session_records
+ WHERE session_id = :session
+   AND json_valid(record_json)
+   AND json_extract(record_json, '$.sessionId') = :session
+   AND json_extract(record_json, '$.location.executionHostId') = 'local'
+   AND json_extract(record_json, '$.location.wslDistro') IS NULL
+   AND json_extract(record_json, '$.location.workspaceKind') IN ('git-worktree', 'folder')
+`;
+
 const request = object(workerData);
-const { database, handles, session, pane, panePattern } = request;
+const { database, sessions, handles, session, pane, panePattern } = request;
 if (
   typeof database !== "string" ||
+  typeof sessions !== "string" ||
   typeof handles !== "string" ||
   typeof session !== "string" ||
   typeof pane !== "string" ||
@@ -57,10 +72,11 @@ if (
 ) {
   throw new Error("Invalid ownership query");
 }
+const rows: unknown[] = [];
 const db = new DatabaseSync(database, { readOnly: true, timeout: 5000 });
 try {
-  parentPort.postMessage(
-    db.prepare(ownershipSql).all({
+  rows.push(
+    ...db.prepare(ownershipSql).all({
       handles,
       session,
       pane,
@@ -70,3 +86,13 @@ try {
 } finally {
   db.close();
 }
+// A profile that has never opened a chat has no session database.
+if (sessions && session && existsSync(sessions)) {
+  const records = new DatabaseSync(sessions, { readOnly: true, timeout: 5000 });
+  try {
+    rows.push(...records.prepare(sessionWorktreeSql).all({ session }));
+  } finally {
+    records.close();
+  }
+}
+parentPort.postMessage(rows);

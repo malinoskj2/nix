@@ -114,7 +114,11 @@ class Relay {
     this.path = join(options.data, "relay.sock");
     this.policy = new Policy({
       ...options,
-      ownership: new Ownership(join(options.hostData, "orchestration.db"), options.identity),
+      ownership: new Ownership(
+        join(options.hostData, "orchestration.db"),
+        options.identity,
+        join(options.hostData, "agent-session-domain.db"),
+      ),
       upstream: async (method, params) => this.call(method, params),
     });
   }

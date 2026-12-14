@@ -75,11 +75,13 @@ export class Ownership {
   private pending: Promise<Owned> | undefined;
   private cached?: { since: number; owned: Owned };
   private readonly database: string;
+  private readonly sessions: string;
   private readonly identity: Identity;
 
-  constructor(database: string, identity: Identity) {
+  constructor(database: string, identity: Identity, sessions = "") {
     this.database = database;
     this.identity = identity;
+    this.sessions = sessions;
   }
 
   private async query(): Promise<Owned> {
@@ -95,6 +97,7 @@ export class Ownership {
         const worker = new Worker(new URL("./relay-ownership-query.js", import.meta.url), {
           workerData: {
             database: this.database,
+            sessions: this.sessions,
             handles: JSON.stringify(this.identity.handles().sort()),
             session,
             pane: this.identity.paneKey,

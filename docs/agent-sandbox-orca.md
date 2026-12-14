@@ -252,11 +252,17 @@ read-only on the host:
   through its workers' workers.
 - Owned Tasks and terminals are those Dispatches' Tasks and terminals.
 - Owned worktrees are the sandbox's own worktree, its workers' worktrees, and
-  any worktree whose chain of parents reaches one of them.
+  any worktree whose chain of parents reaches one of them. A terminal's own
+  worktree is the `ORCA_WORKTREE_ID` Orca launched it with. Orca strips that
+  from Chat sessions, so a Chat's own worktree (or folder) is the local
+  workspace its session record in `agent-session-domain.db` names, looked up
+  by the `ORCA_AGENT_SESSION_ID` Orca launched it with; a record for an SSH,
+  runtime or WSL host owns nothing.
 
 `worker-list` and `task-list` answers keep only owned entries, and `inbox` is
 always this sandbox's own. If the database can't be read, every
-ownership-checked call is refused.
+ownership-checked call is refused; a profile with no session database yet
+simply has no Chat worktree.
 
 Automations are checked against Orca itself instead. `automations list` keeps
 only the automations that run as this sandbox's bot or in a worktree the
