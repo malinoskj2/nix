@@ -154,8 +154,7 @@ in
   nix.settings = {
     # Up to max-jobs × cores = 12 compilers at once. A heavy C++ unit (OpenUSD, LLVM) peaks at
     # about 1.5-2G, so 12 of them stay near nix-daemon's 20G MemoryHigh, where 4 × 8 = 32 ran
-    # into it and crawled through swap. Three jobs also leave room for three VM tests (up to
-    # 6G each) in a flake check.
+    # into it and crawled through swap.
     max-jobs = 3;
     cores = 4;
   };

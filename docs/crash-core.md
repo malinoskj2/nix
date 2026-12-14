@@ -92,9 +92,4 @@ confirms it.
 The service runs as root with only `CAP_BPF` and `CAP_PERFMON`, no network,
 a read-only filesystem, a system call filter and no W+X memory (Node runs
 `--jitless`), and restarts five seconds after any exit. While it restarts, crashes
-go unrecorded. The `crash-core-vm` check boots it, aborts and segfaults test
-programs and checks the lines, including the container flag; that an external
-`kill -ABRT` and a blocked SIGABRT consumed with `sigwait` aren't logged, nor
-is another process's SIGABRT that follows a consumed one; that a
-recovered SIGSEGV doesn't attach to a later process with the same PID; and that
-the service restarts when bpftrace dies.
+go unrecorded.

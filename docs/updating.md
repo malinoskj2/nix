@@ -185,11 +185,8 @@ with `nix flake update`. [Secrets](secrets.md) depend on its
 `hosts/common/optional/secret-store.nix` gives the unit an `ExecCondition`, so
 a missing file or key withdraws everything instead of failing the switch, and
 replaces its `ExecStart` with a wrapper that deploys only the secrets present
-in the file. After an update, build `checks.x86_64-linux.secrets-vm`
-and `secrets-eval`: they boot without the file, add, rotate and remove secrets
-with `secret`, check the decrypted files' owners and modes, and check that the
-declaration rules fail evaluation. A renamed option, a moved unit or a changed
-manifest fails them.
+in the file. After an update, build `checks.x86_64-linux.secrets-eval` to verify
+that invalid secret declarations fail evaluation.
 
 ## Inputs pinned to a commit
 
@@ -210,10 +207,8 @@ Treat a bump as a hardware change and test it on the device.
 ## Pins outside `flake.lock`
 
 - **Kernel on `home`.** [`hosts/home/scheduler.nix`](../hosts/home/scheduler.nix)
-  takes one kernel series, `linuxPackages_7_3`, rather than `linuxPackages_latest`,
-  and the crash-core VM test in [`crash-core-test.nix`](../hosts/home/crash-core-test.nix)
-  uses the same series, since its bpftrace probes run on `home`'s kernel. Move both
-  together, to a maintained stable or longterm series on kernel.org (never an RC),
+  takes one kernel series, `linuxPackages_7_3`, rather than `linuxPackages_latest`.
+  Move it to a maintained stable or longterm series on kernel.org (never an RC),
   once the NVIDIA open module and `ryzen_smu` build against it, and keep the previous
   generation in Limine until the new one has booted. The scheduler is the kernel's own
   EEVDF; nothing loads a sched_ext scheduler, so `/sys/kernel/sched_ext/state` reads
