@@ -98,6 +98,25 @@ function fixture(t, mode, options = []) {
     'commit', '--allow-empty', '-m', 'initial')
   gitRun('-C', main, 'worktree', 'add', '-b', 'fixture', work)
   if (mode !== 'clean') writeFileSync(join(work, 'notes.txt'), 'original\n')
+  if (mode === 'ignored-dist' || mode === 'ignored-build') {
+    writeFileSync(join(main, '.git', 'info', 'exclude'), 'dist/\nnode_modules/\n.tmp/\n')
+    mkdirSync(join(work, '.tmp'))
+    writeFileSync(join(work, '.tmp', 'kept.txt'), 'kept\n')
+  }
+  if (mode === 'ignored-dist') {
+    mkdirSync(join(work, 'dist'))
+    writeFileSync(join(work, 'dist', 'app.js'), 'built\n')
+  }
+  if (mode === 'ignored-build') {
+    writeFileSync(join(work, 'package.json'), '{}\n')
+    mkdirSync(join(work, 'node_modules', 'dep'), { recursive: true })
+    writeFileSync(join(work, 'node_modules', 'dep', 'index.js'), 'dep\n')
+  }
+  if (mode === 'readonly-tmp') {
+    mkdirSync(join(work, '.tmp', 'locked'), { recursive: true })
+    writeFileSync(join(work, '.tmp', 'locked', 'kept.txt'), 'kept\n')
+    chmodSync(join(work, '.tmp', 'locked'), 0o555)
+  }
 
   function executable(name, body) {
     writeFileSync(join(bin, name), `#!${bash}\nset -eu\n${body}`, { mode: 0o755 })
@@ -428,6 +447,68 @@ test('a clean worktree is still removed with --force', (t) => {
   assert.equal(result.status, 0, result.stderr)
   assert(!existsSync(work))
   assert.match(readFileSync(removal, 'utf8'), /worktree remove --force -- .*\.closeout\..*\/checkout/u)
+})
+
+test('ignored files outside .tmp are listed by --dry-run and refused before anything is copied', (t) => {
+  const dry = fixture(t, 'ignored-dist', ['--dry-run'])
+  assert.equal(dry.result.status, 1, dry.result.stderr)
+  assert.match(dry.result.stdout, /^would refuse: ignored outside \.tmp\/: .*\/work\/dist$/mu)
+  assert.match(dry.result.stdout, /^would copy: .*\/work\/\.tmp\/kept\.txt -> /mu)
+  assert.doesNotMatch(dry.result.stdout, /\.tmp\/: .*\.tmp/u)
+  assert(!existsSync(dry.backup))
+
+  const { result, main, work, backup, removal } = fixture(t, 'ignored-dist')
+  assert.equal(result.status, 1)
+  assert.match(result.stderr, /ignored outside \.tmp\/: .*\/work\/dist$/mu)
+  assert.match(result.stderr, /nothing was copied or removed.*--discard-ignored/u)
+  assert.equal(readFileSync(join(work, 'dist', 'app.js'), 'utf8'), 'built\n')
+  assert.equal(readFileSync(join(work, 'notes.txt'), 'utf8'), 'original\n')
+  assert(!existsSync(backup))
+  assert(!existsSync(join(main, '.tmp')))
+  assert(!existsSync(removal))
+
+  const discarded = fixture(t, 'ignored-dist', ['--discard-ignored'])
+  assert.equal(discarded.result.status, 0, discarded.result.stderr)
+  assert(!existsSync(discarded.work))
+  assert.equal(readFileSync(discarded.backup, 'utf8'), 'original\n')
+  assert.equal(readFileSync(join(discarded.main, '.tmp', 'fixture', 'kept.txt'), 'utf8'), 'kept\n')
+  assert(!existsSync(join(discarded.main, '.tmp', 'fixture', 'untracked', 'dist')))
+})
+
+test('an ignored build output beside its manifest does not block closeout', (t) => {
+  const { result, main, work, backup } = fixture(t, 'ignored-build')
+  assert.equal(result.status, 0, result.stderr)
+  assert(!existsSync(work))
+  assert.equal(readFileSync(backup, 'utf8'), 'original\n')
+  assert.equal(readFileSync(join(main, '.tmp', 'fixture', 'untracked', 'package.json'), 'utf8'), '{}\n')
+  assert(!existsSync(join(main, '.tmp', 'fixture', 'untracked', 'node_modules')))
+})
+
+test('a read-only directory in .tmp is listed by --dry-run and refused before anything is copied', (t) => {
+  const dry = fixture(t, 'readonly-tmp', ['--dry-run'])
+  chmodSync(join(dry.work, '.tmp', 'locked'), 0o755)
+  assert.equal(dry.result.status, 1, dry.result.stderr)
+  assert.match(dry.result.stdout, /^would refuse: read-only directory: .*\/work\/\.tmp\/locked$/mu)
+
+  const { result, main, work, backup, removal } = fixture(t, 'readonly-tmp')
+  chmodSync(join(work, '.tmp', 'locked'), 0o755)
+  assert.equal(result.status, 1)
+  assert.match(result.stderr, /read-only directory: .*\/work\/\.tmp\/locked$/mu)
+  assert.match(result.stderr, /chmod -R u\+rwX/u)
+  assert.equal(readFileSync(join(work, '.tmp', 'locked', 'kept.txt'), 'utf8'), 'kept\n')
+  assert.equal(readFileSync(join(work, 'notes.txt'), 'utf8'), 'original\n')
+  assert(!existsSync(backup))
+  assert(!existsSync(join(main, '.tmp')))
+  assert(!existsSync(removal))
+})
+
+test('a clean dry run exits 0 and refuses nothing', (t) => {
+  const { result, work, backup } = fixture(t, 'idle', ['--dry-run'])
+  assert.equal(result.status, 0, result.stderr)
+  assert.doesNotMatch(result.stdout, /would refuse/u)
+  assert.match(result.stdout, /^would copy: .*\/work\/notes\.txt -> /mu)
+  assert(existsSync(join(work, 'notes.txt')))
+  assert(!existsSync(backup))
 })
 
 test('a worktree of another project than the one Orca names is refused', (t) => {
