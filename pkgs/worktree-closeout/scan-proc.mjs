@@ -27,7 +27,9 @@ function processStatus(directory) {
   // Proc inode ownership can be root even for a nondumpable process running as this user.
   const owned = uids.slice(1).some(uid => callerUids.has(Number(uid)))
   const exited = /^State:\t[ZX]\b/mu.test(status) && /^Threads:\t1$/mu.test(status)
-  return { name, owned, exited }
+  const noNewPrivs = /^NoNewPrivs:\t1$/mu.test(status)
+  const seccomp = /^Seccomp:\t2$/mu.test(status)
+  return { name, owned, exited, noNewPrivs, seccomp }
 }
 
 function commandName(directory, fallback) {
@@ -100,6 +102,96 @@ const helpers = new Set([
   '.swaybg-wrapped',
 ])
 
+const passtName = /^(?:passt|pasta)(?:\.[a-z0-9_+-]+)?$/u
+const passtPathLongOptions = new Set([
+  '--pcap',
+  '--log-file',
+  '--pid',
+  '--socket',
+  '--socket-path',
+  '--conf-path',
+  '--repair-path',
+  '--netns',
+  '--userns',
+])
+const passtPathShortOptions = new Set(['p', 'l', 'P', 's', 'c'])
+
+function pathOutsideRoots(value) {
+  if (!value || !value.startsWith('/')) return false
+  if (value.split('/').includes('..')) return false
+  const normalized = value.replace(/\/+$/u, '') || '/'
+  return !inside(normalized, roots)
+}
+
+function hasIsolatedEmptyRoot(directory) {
+  let mountinfo
+  try {
+    mountinfo = readFileSync(`${directory}/mountinfo`, 'utf8').trim()
+  } catch {
+    return false
+  }
+  const lines = mountinfo ? mountinfo.split('\n') : []
+  if (lines.length !== 1) return false
+  const separator = lines[0].indexOf(' - ')
+  if (separator < 0) return false
+  const before = lines[0].slice(0, separator).split(' ')
+  const after = lines[0].slice(separator + 3).split(' ')
+  if (before.length < 6 || after.length < 3) return false
+  const mountPoint = before[4]
+  const mountOptions = before[5].split(',')
+  const fsType = after[0]
+  const superOptions = after[2].split(',')
+  return (
+    mountPoint === '/' &&
+    mountOptions.includes('ro') &&
+    fsType === 'tmpfs' &&
+    superOptions.includes('ro') &&
+    (superOptions.includes('size=0k') || superOptions.includes('nr_inodes=2'))
+  )
+}
+
+function passtCmdlineSafe(directory) {
+  let raw
+  try {
+    raw = readFileSync(`${directory}/cmdline`, 'utf8')
+  } catch {
+    return false
+  }
+  const args = raw.endsWith('\0') ? raw.slice(0, -1).split('\0') : raw.split('\0')
+  if (!args[0] || !passtName.test(basename(args[0]))) return false
+  for (let i = 1; i < args.length; i += 1) {
+    const arg = args[i]
+    if (arg === '--') break
+    if (arg.startsWith('--')) {
+      const eq = arg.indexOf('=')
+      const flag = eq < 0 ? arg : arg.slice(0, eq)
+      if (!passtPathLongOptions.has(flag)) continue
+      const value = eq < 0 ? args[++i] : arg.slice(eq + 1)
+      if (!pathOutsideRoots(value)) return false
+    } else if (arg.startsWith('-') && arg.length > 1) {
+      for (let j = 1; j < arg.length; j += 1) {
+        if (!passtPathShortOptions.has(arg[j])) continue
+        const value = j + 1 < arg.length ? arg.slice(j + 1) : args[++i]
+        if (!pathOutsideRoots(value)) return false
+        break
+      }
+    }
+  }
+  return true
+}
+
+// pasta/passt isolates itself in a user namespace with an empty read-only tmpfs root and
+// seccomp filter, making /proc/<pid>/{cwd,fd,maps} EACCES to host processes of the same UID.
+function isolatedPasst(directory, status) {
+  return (
+    passtName.test(status.name) &&
+    status.noNewPrivs &&
+    status.seccomp &&
+    hasIsolatedEmptyRoot(directory) &&
+    passtCmdlineSafe(directory)
+  )
+}
+
 function helperName(directory) {
   try {
     const name = basename(readlinkSync(`${directory}/exe`))
@@ -145,6 +237,7 @@ for (const pid of readdirSync('/proc')) {
     if (!status || status.exited) continue
     command = status.name
     let older
+    let passt
     const reference = findReference(directory, status, error => {
       if (!status.owned) {
         skipped.set(pid, pid)
@@ -153,10 +246,17 @@ for (const pid of readdirSync('/proc')) {
       if (!allowUninspectable) {
         if (error.code !== 'EACCES' && error.code !== 'EPERM') return false
         older ??= predatesCheckout(directory)
-        if (!older) return false
+        if (!older) {
+          passt ??= isolatedPasst(directory, status)
+          if (!passt) return false
+        }
       }
       if (!skipped.has(pid)) {
-        const reason = allowUninspectable ? '--allow-uninspectable' : 'older than the worktree'
+        const reason = allowUninspectable
+          ? '--allow-uninspectable'
+          : older
+            ? 'older than the worktree'
+            : 'isolated passt helper'
         skipped.set(pid, `${pid} (${JSON.stringify(commandName(directory, command))}, ${reason})`)
       }
       return true

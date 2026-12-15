@@ -30,6 +30,9 @@ const directories = pids.map(pid => '/proc/' + pid)
 fs.readdirSync = (path, ...args) => {
   if (path === '/proc') return pids
   if (directories.some(directory => path === directory + '/fd')) {
+    if (mode === 'unreadable-passt-fd-eacces') {
+      throw Object.assign(new Error('permission denied for ' + path), { code: 'EACCES' })
+    }
     return mode.endsWith('-reference') ? ['9'] : []
   }
   return readdirSync(path, ...args)
@@ -39,13 +42,32 @@ fs.readFileSync = (path, ...args) => {
   for (const directory of directories) {
     if (path === directory + '/status') {
       const namespacePids = mode === 'unreadable-sandbox' ? directory.slice(6) + '\\t1' : directory.slice(6)
-      return 'Name:\\tprivate process\\nState:\\tS (sleeping)\\nUid:\\t' +
-        uids.join('\\t') + '\\nNSpid:\\t' + namespacePids + '\\nThreads:\\t1\\n'
+      const isPasst = mode.startsWith('unreadable-passt')
+      const name = isPasst ? 'passt.avx2' : 'private process'
+      const seccomp = isPasst && mode !== 'unreadable-passt-no-seccomp' ? 'NoNewPrivs:\\t1\\nSeccomp:\\t2\\n' : ''
+      return 'Name:\\t' + name + '\\nState:\\tS (sleeping)\\nUid:\\t' +
+        uids.join('\\t') + '\\nNSpid:\\t' + namespacePids + '\\nThreads:\\t1\\n' + seccomp
     }
     if (path === directory + '/stat') {
-      const start = mode.startsWith('unreadable-new') || mode === 'unreadable-sandbox' ? 120 : 10
+      const start = mode.startsWith('unreadable-new') || mode === 'unreadable-sandbox' || mode.startsWith('unreadable-passt') ? 120 : 10
       return directory.slice(6) + ' (private ) process) S ' + Array(18).fill('0').join(' ') + ' ' +
         start * Number(process.env.CLOCK_TICKS) + ' 0\\n'
+    }
+    if (path === directory + '/mountinfo') {
+      if (mode === 'unreadable-passt-host-mount') {
+        return '25 1 0:20 / / rw,relatime - ext4 /dev/sda1 rw\\n'
+      }
+      if (mode.startsWith('unreadable-passt')) {
+        return '2584 2387 0:171 / / ro,nosuid,nodev,noexec,relatime - tmpfs  ro,size=0k,nr_inodes=2,uid=' + uid + ',gid=100\\n'
+      }
+      return ''
+    }
+    if (path === directory + '/cmdline') {
+      if (mode === 'unreadable-passt-pcap-relative') return ['pasta', '--config-net', '--pcap', 'out.pcap', '--', 'sleep', '2'].join('\\0') + '\\0'
+      if (mode === 'unreadable-passt-pcap-inside') return ['pasta', '--config-net', '--pcap', process.argv[3] + '/out.pcap', '--', 'sleep', '2'].join('\\0') + '\\0'
+      if (mode === 'unreadable-passt-pcap-outside') return ['pasta', '--config-net', '--pcap', '/tmp/out.pcap', '--', 'sleep', '2'].join('\\0') + '\\0'
+      if (mode.startsWith('unreadable-passt')) return ['pasta', '--config-net', '--', 'sleep', '2'].join('\\0') + '\\0'
+      return ''
     }
     if (path === directory + '/maps') return ''
   }
@@ -53,6 +75,7 @@ fs.readFileSync = (path, ...args) => {
 }
 fs.readlinkSync = (path, ...args) => {
   if (directories.some(directory => path === directory + '/cwd')) {
+    if (mode === 'unreadable-passt-fd-eacces') return '/'
     if (mode === 'unreadable-own-io') throw Object.assign(new Error('I/O error for ' + path), { code: 'EIO' })
     throw Object.assign(new Error('permission denied for ' + path), { code: 'EACCES' })
   }
@@ -183,7 +206,21 @@ case "$1 $2" in
     mkdir -p "$FIXTURE/other"
     jq -n --arg path "$FIXTURE/$([[ "$MODE" == other-repo ]] && echo other || echo main)" '{result:{repo:{id:"repo",path:$path}}}' ;;
   'agent list')
-    jq -n '{ok:true,result:{truncated:false,hostScope:{hostIds:[],omittedHostIds:["local"]},agents:[]}}' ;;
+    jq -n --arg mode "$MODE" '
+      if $mode == "hidden-idle" then
+        {ok:true,result:{truncated:false,hostScope:{hostIds:["local"],omittedHostIds:[]},agents:[]}}
+      elif $mode == "hidden-done" then
+        {ok:true,result:{truncated:false,hostScope:{hostIds:["local"],omittedHostIds:[]},agents:[{worktreeId:"fixture",hostId:"local",state:"done"}]}}
+      elif $mode == "hidden-live" then
+        {ok:true,result:{truncated:false,hostScope:{hostIds:["local"],omittedHostIds:[]},agents:[{worktreeId:"fixture",hostId:"local",state:"working"}]}}
+      elif $mode == "hidden-other-worktree" then
+        {ok:true,result:{truncated:false,hostScope:{hostIds:["local"],omittedHostIds:[]},agents:[{worktreeId:"other",hostId:"local",state:"done"}]}}
+      elif $mode == "hidden-truncated" then
+        {ok:true,result:{truncated:true,hostScope:{hostIds:["local"],omittedHostIds:[]},agents:[]}}
+      else
+        {ok:true,result:{truncated:false,hostScope:{hostIds:[],omittedHostIds:["local"]},agents:[]}}
+      end
+    ' ;;
   'worktree ps')
     jq -n --arg mode "$MODE" '
       def agents:
@@ -193,7 +230,7 @@ case "$1 $2" in
         elif $mode == "unknown-state" then [{state:"done"}, {state:"unrecognized"}]
         else []
         end;
-      {ok:true,result:{worktrees:(if $mode == "unknown-agents" then [] else [{worktreeId:"fixture",hostId:"local",agents:agents}] end)}}
+      {ok:true,result:{worktrees:(if $mode == "unknown-agents" or ($mode | startswith("hidden-")) then [] else [{worktreeId:"fixture",hostId:"local",agents:agents}] end)}}
     ' ;;
   'terminal list')
     if [[ "$MODE" == late-fifo-index ]]; then
@@ -316,12 +353,43 @@ test('--allow-uninspectable reports skipped processes and still refuses readable
   assert.equal(readFileSync(join(blocked.work, 'notes.txt'), 'utf8'), 'original\n')
 })
 
+test('isolated passt/pasta helpers are skipped without --allow-uninspectable unless they may hold checkout files', (t) => {
+  for (const mode of ['unreadable-passt', 'unreadable-passt-fd-eacces', 'unreadable-passt-pcap-outside']) {
+    const { result, work, backup } = fixture(t, mode)
+    assert.equal(result.status, 0, `${mode}: ${result.stderr}`)
+    assert.match(result.stdout, /999999997 \("passt\.avx2", isolated passt helper\)/u, mode)
+    assert(!existsSync(work), mode)
+    assert.equal(readFileSync(backup, 'utf8'), 'original\n', mode)
+  }
+
+  for (const mode of [
+    'unreadable-passt-pcap-relative',
+    'unreadable-passt-pcap-inside',
+    'unreadable-passt-host-mount',
+    'unreadable-passt-no-seccomp',
+  ]) {
+    const { result, work, removal } = fixture(t, mode)
+    assert.equal(result.status, 1, `${mode}: expected refusal`)
+    assert.match(result.stderr, /cannot inspect PID 999999997/u, mode)
+    assert(!existsSync(removal), mode)
+    assert.equal(readFileSync(join(work, 'notes.txt'), 'utf8'), 'original\n', mode)
+  }
+
+  const ref = fixture(t, 'unreadable-passt-reference')
+  assert.equal(ref.result.status, 1)
+  assert.match(ref.result.stderr, /PID 999999997 \(passt\.avx2\) holds fd 9 /u)
+  assert(!existsSync(ref.removal))
+})
+
 test('attached agents and terminals prevent closeout unless explicitly bypassed', (t) => {
   for (const [mode, error] of [
     ['live', /attached Orca agents/u],
     ['terminal', /attached Orca terminals/u],
-    ['unknown-agents', /worktree ps didn't return its local agent inventory/u],
+    ['unknown-agents', /neither worktree ps nor agent list returned its local agent inventory/u],
     ['unknown-state', /attached Orca agents/u],
+    ['hidden-live', /attached Orca agents/u],
+    ['hidden-other-worktree', /neither worktree ps nor agent list returned its local agent inventory/u],
+    ['hidden-truncated', /neither worktree ps nor agent list returned its local agent inventory/u],
   ]) {
     const { result, work, backup, removal } = fixture(t, mode)
     assert.equal(result.status, 1)
@@ -329,6 +397,13 @@ test('attached agents and terminals prevent closeout unless explicitly bypassed'
     assert(existsSync(work))
     assert(!existsSync(backup))
     assert(!existsSync(removal))
+  }
+
+  for (const mode of ['hidden-idle', 'hidden-done']) {
+    const { result, work, backup } = fixture(t, mode)
+    assert.equal(result.status, 0, `${mode}: ${result.stderr}`)
+    assert(!existsSync(work), mode)
+    assert.equal(readFileSync(backup, 'utf8'), 'original\n', mode)
   }
 
   const { result, work, backup, removal } = fixture(t, 'live', ['--skip-idle-check'])

@@ -16,7 +16,8 @@ bypassed. The worktree is moved aside and its copies are verified before Git
 removes the quarantined checkout, forced only when untracked files would block
 removal. The process scan skips and counts unreadable processes with other
 UIDs. For the caller's UID, permission errors block closeout unless the
-process clearly predates the worktree. --skip-idle-check applies only to
+process clearly predates the worktree or is an isolated passt/pasta network
+helper with no checkout file options. --skip-idle-check applies only to
 the Orca session checks.
 --allow-uninspectable skips unreadable entries for the caller's UID even
 when a process may still hold checkout files. Readable references still
@@ -118,7 +119,7 @@ original=$path
 
 check_idle() {
   [[ -z $skip_idle_check ]] || return 0
-  local attached_count
+  local attached_count ps_json agent_json
   [[ $identity == identity:* && $(jq -r '.hostId' <<<"$info") == local ]] ||
     die "can't verify the local Orca identity for $path"
   orca-json terminal list --limit 1 --worktree "$identity" --environment local |
@@ -129,9 +130,10 @@ check_idle() {
       (.result.terminals | type == "array" and length == 0)
     ' >/dev/null || die "attached Orca terminals or unavailable terminal inventory for $path"
 
-  # An empty agent list can also mean Orca omitted the checkout from the scan.
-  attached_count=$(
-    orca-json worktree ps --limit 10000 --environment local |
+  # Sidebar-hidden worktrees (for example externalWorktreeVisibility: "hide") are omitted
+  # from worktree ps, so fall back to agent list --worktree, which includes hidden checkouts.
+  if ps_json=$(orca-json worktree ps --limit 10000 --environment local) &&
+    attached_count=$(
       jq -er --arg id "$id" '
         select(.ok == true and (.result.worktrees | type == "array"))
         | [.result.worktrees[] | select(.worktreeId == $id and .hostId == "local")]
@@ -139,8 +141,29 @@ check_idle() {
         | .[0].agents
         | map(select(.state | IN("done", "exited", "failed", "completed", "succeeded", "stopped", "abandoned") | not))
         | length
-      '
-  ) || die "can't verify agents for $path because worktree ps didn't return its local agent inventory"
+      ' <<<"$ps_json"
+    ); then
+    :
+  elif agent_json=$(orca-json agent list --worktree "$identity" --environment local) &&
+    attached_count=$(
+      jq -er --arg id "$id" '
+        select(
+          .ok == true and
+          .result.truncated == false and
+          (.result.hostScope.hostIds | type == "array" and index("local") != null) and
+          (.result.hostScope.omittedHostIds | type == "array" and index("local") == null) and
+          (.result.agents | type == "array") and
+          (.result.agents | all(.worktreeId == $id and (.hostId == null or .hostId == "local")))
+        )
+        | .result.agents
+        | map(select(.state | IN("done", "exited", "failed", "completed", "succeeded", "stopped", "abandoned") | not))
+        | length
+      ' <<<"$agent_json"
+    ); then
+    :
+  else
+    die "can't verify agents for $path because neither worktree ps nor agent list returned its local agent inventory"
+  fi
   [[ $attached_count == 0 ]] || die "attached Orca agents for $path"
 }
 check_idle
