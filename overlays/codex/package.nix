@@ -9,41 +9,34 @@ let
   version = "0.177.3";
   target = stdenvNoCC.hostPlatform.rust.rustcTargetSpec;
   hashes = {
-    x86_64-linux = {
-      codex = "sha256-vZg/KgUlzvc2KH6G7Mx0G1GGclLuqJHswpZ61sg+GRo=";
-      codex-code-mode-host = "sha256-86BtbLsJN5anuwXk/Vv0mDD09PfBrRNwvz1qGRMlEs4=";
-    };
-    aarch64-linux = {
-      codex = "sha256-iNtZaVyM+WN66ayZeOA32WnRHB2GL34mhHr0SAN0YIA=";
-      codex-code-mode-host = "sha256-LpCtrgotSMRSe7DWamzXz32Vl+xshBQXdzcAM80BTb4=";
-    };
+    x86_64-linux = "sha256-OFrSO6blyD/s09uo4B8Dsao/htGD4IKKDnr4aZ8NuFA=";
+    aarch64-linux = "sha256-osyAy4T3KSFtDFIwSss1jN5vCJmxUwa7yB6ZXs7lUAI=";
   };
   muslTarget = builtins.replaceStrings [ "-gnu" ] [ "-musl" ] target;
-  fetchAsset =
-    name:
-    fetchurl {
-      url = "https://github.com/openai/codex/releases/download/rust-v${version}/${name}-${muslTarget}.tar.gz";
-      hash = hashes.${stdenvNoCC.hostPlatform.system}.${name};
-    };
-  codex = fetchAsset "codex";
-  codeModeHost = fetchAsset "codex-code-mode-host";
+  src = fetchurl {
+    url = "https://github.com/openai/codex/releases/download/rust-v${version}/codex-package-${muslTarget}.tar.gz";
+    hash = hashes.${stdenvNoCC.hostPlatform.system};
+  };
 in
 stdenvNoCC.mkDerivation {
   pname = "codex";
-  inherit version;
+  inherit version src;
 
   dontUnpack = true;
-  dontStrip = true;
+  # Codex checks the voice runtime's files against the sha256 sums in its
+  # runtime.json, so the package has to stay byte for byte as released.
+  dontFixup = true;
 
   nativeBuildInputs = [ installShellFiles ];
 
-  # Static musl executables: nothing to patch.
+  # Codex finds codex-package.json, codex-path and codex-resources next to the
+  # bin/ that /proc/self/exe is in, so the package's layout is $out itself.
   installPhase = ''
     runHook preInstall
-    install -d $out/bin
-    tar -xzf ${codex} -O > $out/bin/codex
-    tar -xzf ${codeModeHost} -O > $out/bin/codex-code-mode-host
-    chmod 755 $out/bin/codex $out/bin/codex-code-mode-host
+    install -d $out
+    tar -xzf $src -C $out --no-same-owner
+    grep -q '"version": "${version}"' $out/codex-package.json
+    grep -q '"target": "${muslTarget}"' $out/codex-package.json
     installShellCompletion --cmd codex \
       --bash <($out/bin/codex completion bash) \
       --fish <($out/bin/codex completion fish) \
