@@ -40,6 +40,11 @@ let
           $(pkg-config --cflags --libs wayland-client xkbcommon) -o $out/bin/wl-input-bridge
       '';
 
+  tcpNoDelay = runCommandCC "game-stream-tcp-nodelay" { } ''
+    mkdir -p $out/lib
+    $CC -O2 -Wall -Wextra -Werror -shared -fPIC ${./tcp-nodelay.c} -o $out/lib/tcp-nodelay.so
+  '';
+
   script = runCommand "game-stream-script" { nativeBuildInputs = [ esbuild ]; } ''
     cd ${./.}
     esbuild game-stream.ts --bundle --platform=node --target=node24 --format=esm --outfile="$out/game-stream.mjs"
@@ -52,6 +57,7 @@ writeShellApplication {
     GAME_STREAM_WF_RECORDER = lib.getExe wf-recorder;
     GAME_STREAM_FFMPEG = lib.getExe ffmpeg;
     GAME_STREAM_BRIDGE = "${bridge}/bin/wl-input-bridge";
+    GAME_STREAM_TCP_NODELAY = "${tcpNoDelay}/lib/tcp-nodelay.so";
     GAME_STREAM_PLAYER = "${./player.html}";
   };
   text = ''
@@ -59,7 +65,7 @@ writeShellApplication {
     exec ${lib.getExe nodejs-slim} ${script}/game-stream.mjs "$@"
   '';
   passthru = {
-    inherit bridge;
+    inherit bridge tcpNoDelay;
     tests.unit =
       runCommand "game-stream-tests"
         {

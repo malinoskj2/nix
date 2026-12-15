@@ -331,6 +331,7 @@ describe("encode", () => {
   test("the audio dying never stops the video: it restarts with a growing delay until the capture ends", async () => {
     const dir = mkdtempSync(join(tmpdir(), "game-stream-encode-"));
     const log = join(dir, "log");
+    const preloads = join(dir, "preloads");
     const script = (name: string, body: string) => {
       const file = join(dir, name);
       writeFileSync(file, `#!${process.execPath}\nimport { appendFileSync } from "node:fs";\n${body}`);
@@ -346,7 +347,8 @@ process.on("SIGTERM", () => { clearInterval(t); process.exit(0); });`,
     // The audio exits at once, as it does when its pulse source is missing; the publisher runs until stopped.
     const ffmpeg = script(
       "ffmpeg.mjs",
-      `if (process.argv.includes("pulse")) { appendFileSync(${JSON.stringify(log)}, "audio\\n"); process.exit(1); }
+      `appendFileSync(${JSON.stringify(preloads)}, (process.env.LD_PRELOAD ?? "none") + "\\n");
+if (process.argv.includes("pulse")) { appendFileSync(${JSON.stringify(log)}, "audio\\n"); process.exit(1); }
 appendFileSync(${JSON.stringify(log)}, "publish\\n");
 process.stdin.resume();
 process.on("SIGTERM", () => process.exit(0));`,
@@ -356,7 +358,7 @@ process.on("SIGTERM", () => process.exit(0));`,
       let ended: number | null = null;
       const run = encode(
         { encoder: "libx264", output: "HEADLESS-1", fps: 60, outputHz: 60, audio: "sandbox-speaker.monitor", rtspUrl: "rtsp://u1:p1@127.0.0.1:40000/game" },
-        { wfRecorder, ffmpeg },
+        { wfRecorder, ffmpeg, tcpNoDelay: "/nix/store/x-tcp-nodelay/lib/tcp-nodelay.so" },
         { firstMs: 20, maxMs: 80, healthyMs: 10_000 },
       ).then((code) => (ended = code));
       for (let i = 0; i < 100 && entries().filter((e) => e === "audio").length < 4; i++) await sleep(20);
@@ -369,6 +371,9 @@ process.on("SIGTERM", () => process.exit(0));`,
       const audios = entries().filter((e) => e === "audio").length;
       await sleep(200);
       assert.equal(entries().filter((e) => e === "audio").length, audios);
+      // Both publishers connect to MediaMTX with Nagle off.
+      const preloaded = new Set(readFileSync(preloads, "utf8").split("\n").filter(Boolean));
+      assert.deepEqual([...preloaded], ["/nix/store/x-tcp-nodelay/lib/tcp-nodelay.so"]);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

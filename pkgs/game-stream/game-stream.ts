@@ -35,6 +35,7 @@ const tools = {
   mediamtx: process.env.GAME_STREAM_MEDIAMTX ?? "mediamtx",
   wfRecorder: process.env.GAME_STREAM_WF_RECORDER ?? "wf-recorder",
   ffmpeg: process.env.GAME_STREAM_FFMPEG ?? "ffmpeg",
+  tcpNoDelay: process.env.GAME_STREAM_TCP_NODELAY,
   bridge: process.env.GAME_STREAM_BRIDGE ?? "wl-input-bridge",
   player: process.env.GAME_STREAM_PLAYER ?? new URL("./player.html", import.meta.url).pathname,
 };
