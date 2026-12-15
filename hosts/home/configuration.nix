@@ -1,6 +1,7 @@
 {
   config,
   inputs,
+  lib,
   pkgs,
   ...
 }:
@@ -145,11 +146,23 @@ in
   };
 
   boot.kernel.sysctl = {
+    # Every agent sandbox runs as UID 1000 alongside Orca and the desktop and shares the
+    # per-UID inotify watch limit. Exhausting the 524288 default starves systemd --user
+    # and causes dbus-broker-launch reloads to fail with ENOSPC.
+    "fs.inotify.max_user_watches" = 2097152;
     "vm.swappiness" = 180;
     "vm.page-cluster" = 0;
     "vm.watermark_boost_factor" = 0;
     "vm.watermark_scale_factor" = 125;
   };
+
+  # Guard against sd-event permanently disabling SIGHUP/dirwatch after a transient ENOSPC.
+  services.dbus.brokerPackage =
+    assert lib.assertMsg (pkgs.dbus-broker.version == "37")
+      "The dbus-broker ENOSPC reload patch requires review for dbus-broker ${pkgs.dbus-broker.version}.";
+    pkgs.dbus-broker.overrideAttrs (old: {
+      patches = (old.patches or [ ]) ++ [ ./dbus-broker-sighup-enospc.patch ];
+    });
 
   nix.settings = {
     # Up to max-jobs × cores = 12 compilers at once. A heavy C++ unit (OpenUSD, LLVM) peaks at

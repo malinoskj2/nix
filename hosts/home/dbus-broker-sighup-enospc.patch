@@ -1,0 +1,36 @@
+Keep dbus-broker-launch's SIGHUP and dirwatch sd-event sources armed after a
+transient ENOSPC (inotify watch exhaustion) during config reload.
+
+Returning a negative error from an sd-event signal/IO callback disables that
+event source while leaving the event loop running. After a single ENOSPC in
+dirwatch_add(), dbus-broker-launch stopped handling SIGHUP for the rest of the
+boot, causing every subsequent `systemctl --user reload dbus-broker.service`
+(Type=notify-reload) to time out after 90 s.
+--- a/src/launch/launcher.c
++++ b/src/launch/launcher.c
+@@ -122,6 +122,12 @@ static int launcher_on_sighup(sd_event_source *s, const struct signalfd_siginfo
+                         r = log_commitf(&launcher->log, "Invalid configuration, ignored.\n");
+                         if (r)
+                                 return error_fold(r);
++                } else if (r == -ENOSPC) {
++                        log_append_here(&launcher->log, LOG_WARNING, ENOSPC, NULL);
++
++                        r = log_commitf(&launcher->log, "Reload failed (ENOSPC), keeping SIGHUP armed.\n");
++                        if (r)
++                                return error_fold(r);
+                 } else {
+                         return error_fold(r);
+                 }
+@@ -152,6 +158,12 @@ static int launcher_on_dirwatch(sd_event_source *s, int fd, uint32_t revents, vo
+                         r = log_commitf(&launcher->log, "Invalid configuration, ignored.\n");
+                         if (r)
+                                 return error_fold(r);
++                } else if (r == -ENOSPC) {
++                        log_append_here(&launcher->log, LOG_WARNING, ENOSPC, NULL);
++
++                        r = log_commitf(&launcher->log, "Reload failed (ENOSPC), keeping dirwatch armed.\n");
++                        if (r)
++                                return error_fold(r);
+                 } else {
+                         return error_fold(r);
+                 }
