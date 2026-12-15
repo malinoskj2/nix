@@ -2,7 +2,8 @@
 usage() {
   cat <<'USAGE'
 Usage: worktree-closeout [--into <ref>] [--delete-branch] [--dry-run]
-                         [--skip-idle-check] [--allow-uninspectable] <worktree>
+                         [--skip-idle-check] [--allow-uninspectable]
+                         [--discard-ignored] <worktree>
 
 Close out a finished Orca worktree. <worktree> is an Orca selector (path:, name:,
 branch:, id:...) or a path. Its HEAD must be merged into <ref>, by default its
@@ -11,7 +12,11 @@ tracked changes. Its .tmp/ and untracked files are copied, never overwriting,
 into the main checkout's .tmp/<worktree-name>/ (untracked files under
 untracked/), except build outputs (directories with a valid CACHEDIR.TAG such
 as Cargo targets, virtualenvs, node_modules, bytecode-only __pycache__), which
-are deleted. Live Orca agents and attached terminals block closeout unless explicitly
+are deleted. Ignored files outside .tmp/ and directories the caller can't
+read, enter or write anywhere in the checkout block closeout before anything
+is copied or removed; --dry-run lists them and exits 1. Move ignored files
+into .tmp/ to keep them, or pass --discard-ignored to delete them with the
+worktree; make directories writable with chmod -R u+rwX. Live Orca agents and attached terminals block closeout unless explicitly
 bypassed. The worktree is moved aside and its copies are verified before Git
 removes the quarantined checkout, forced only when untracked files would block
 removal. The process scan skips and counts unreadable processes with other
@@ -44,7 +49,7 @@ bounded() {
   fi
 }
 
-into='' delete_branch='' dry_run='' skip_idle_check='' allow_uninspectable='' selector=''
+into='' delete_branch='' dry_run='' skip_idle_check='' allow_uninspectable='' discard_ignored='' selector=''
 while (($#)); do
   case $1 in
     --into)
@@ -66,6 +71,10 @@ while (($#)); do
       ;;
     --allow-uninspectable)
       allow_uninspectable=1
+      shift
+      ;;
+    --discard-ignored)
+      discard_ignored=1
       shift
       ;;
     -h | --help)
@@ -248,11 +257,16 @@ inventory() {
   safe-git --main "$main" -C "$path" ls-files -z --others --exclude-standard | sort -z >"$scratch/$stage.untracked" ||
     die "can't list untracked files in $path"
   if [[ -d $path/.tmp || -L $path/.tmp ]]; then
-    (cd -- "$path" && find .tmp \( -type f -o -type l \) -print0) | sort -z >"$scratch/$stage.tmp" ||
+    (cd -- "$path" && find .tmp -type d \( ! -readable -o ! -executable \) -prune -o \( -type f -o -type l \) -print0) | sort -z >"$scratch/$stage.tmp" ||
       die "can't list files in $path/.tmp"
   else
     : >"$scratch/$stage.tmp"
   fi
+  safe-git --main "$main" -C "$path" ls-files -z --ignored --others --exclude-standard --directory --no-empty-directory |
+    sort -z >"$scratch/$stage.ignored" || die "can't list ignored files in $path"
+  # Git removal can't empty a directory it can't read, enter or write.
+  (cd -- "$path" && find . -type d \( ! -readable -o ! -executable \) -prune -print0 -o -type d ! -writable -print0) |
+    sort -z >"$scratch/$stage.readonly" || die "can't scan $path for read-only directories"
 }
 inventory before
 mapfile -d '' untracked <"$scratch/before.untracked"
@@ -279,7 +293,7 @@ build_output() {
   esac
 }
 build_dirs=()
-find "$path" -name .git -prune -o \( -name node_modules -o -name __pycache__ \) -type d -prune -print0 -o \
+find "$path" -name .git -prune -o -type d \( ! -readable -o ! -executable \) -prune -o \( -name node_modules -o -name __pycache__ \) -type d -prune -print0 -o \
   -type f \( -name CACHEDIR.TAG -o -name pyvenv.cfg \) -printf '%h\0' | sort -zu >"$scratch/build-dirs" ||
   die "can't scan for build outputs in $path"
 while IFS= read -r -d '' dir; do
@@ -293,6 +307,38 @@ in_build_dir() {
     [[ $1 == "$dir"/* ]] && return 0
   done
   return 1
+}
+
+# .tmp/ is preserved whole, and build outputs are regenerable and deleted anyway.
+is_build_dir() {
+  local dir
+  for dir in "${build_dirs[@]}"; do
+    [[ $1 == "$dir" ]] && return 0
+  done
+  return 1
+}
+ignored=()
+while IFS= read -r -d '' file; do
+  file=${file%/}
+  [[ $file == .tmp || $file == .tmp/* ]] && continue
+  is_build_dir "$path/$file" || in_build_dir "$path/$file" || ignored+=("$file")
+done <"$scratch/before.ignored"
+mapfile -d '' readonly_dirs <"$scratch/before.readonly"
+blockers=()
+if [[ -z $discard_ignored ]]; then
+  for file in "${ignored[@]}"; do
+    blockers+=("ignored outside .tmp/: $path/$file")
+  done
+fi
+for dir in "${readonly_dirs[@]}"; do
+  blockers+=("read-only directory: $path/${dir#./}")
+done
+refuse_blockers() {
+  local blocker
+  for blocker in "${blockers[@]}"; do
+    echo "worktree-closeout: $blocker" >&2
+  done
+  die "refusing to close out $path; nothing was copied or removed. Move ignored files you want into .tmp/ (or pass --discard-ignored to delete them) and make directories writable with chmod -R u+rwX"
 }
 
 sources=() targets=()
@@ -335,8 +381,18 @@ if [[ -n $dry_run ]]; then
   for dir in "${build_dirs[@]}"; do
     echo "would delete build output: $dir ($(du -sh -- "$dir" | cut -f1))"
   done
+  if [[ -n $discard_ignored ]]; then
+    for file in "${ignored[@]}"; do
+      echo "would delete ignored: $path/$file"
+    done
+  fi
+  for blocker in "${blockers[@]}"; do
+    echo "would refuse: $blocker"
+  done
+  ((${#blockers[@]} == 0)) || exit 1
   exit 0
 fi
+((${#blockers[@]} == 0)) || refuse_blockers
 
 for i in "${!sources[@]}"; do
   mkdir -p "$(dirname -- "${targets[i]}")"
@@ -358,7 +414,7 @@ check_processes() {
 check_processes
 check_tracked
 inventory after
-for list in untracked tmp; do
+for list in untracked tmp ignored readonly; do
   cmp -s -- "$scratch/before.$list" "$scratch/after.$list" ||
     die "file inventory changed in $original; nothing was removed"
 done
