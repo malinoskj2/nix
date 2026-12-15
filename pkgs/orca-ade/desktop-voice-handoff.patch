@@ -490,7 +490,7 @@ diff --git a/src/main/bots/desktop-voice-side.ts b/src/main/bots/desktop-voice-s
 index 2b313b58eee..79fd5e11086 100644
 --- a/src/main/bots/desktop-voice-side.ts
 +++ b/src/main/bots/desktop-voice-side.ts
-@@ -120,6 +120,27 @@ export class DesktopVoiceSide {
+@@ -114,6 +114,27 @@ export class DesktopVoiceSide {
      })
    }
  
@@ -518,7 +518,7 @@ index 2b313b58eee..79fd5e11086 100644
    async finish(
      host: StructuredAgentSessionHost,
      chat: string,
-@@ -155,8 +176,7 @@ export class DesktopVoiceSide {
+@@ -149,8 +170,7 @@ export class DesktopVoiceSide {
      }
      // A persistent provider does not reread its journal. This internal input gives it the
      // whole exchange; it is never owner authority, a task request, or a speech origin.

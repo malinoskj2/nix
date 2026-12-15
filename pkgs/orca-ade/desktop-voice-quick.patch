@@ -143,21 +143,32 @@ new file mode 100644
 index 00000000000..bc08a331baf
 --- /dev/null
 +++ b/src/main/bots/desktop-voice-side.test.ts
-@@ -0,0 +1,216 @@
+@@ -0,0 +1,271 @@
 +import { afterEach, expect, it } from 'vitest'
 +import { DesktopVoiceSide } from './desktop-voice-side'
 +import { desktopVoiceOwnerTurn } from './desktop-voice-continuations'
 +import { desktopVoiceTasks } from './desktop-voice-task-delivery'
 +import {
++  AGENT_JOURNAL_THREAD_SCOPE,
++  type AgentJournalItemBody
++} from '../../shared/agent-session/journal/agent-session-journal-types'
++import { StructuredAgentSessionLiveTextRows } from '../native-chat/agent-session-wire/journal-ingress/structured-agent-session-live-text-rows'
++import {
 +  createQueuedMessageTestRig,
 +  type QueuedMessageTestRig
 +} from '../native-chat/agent-session-wire/host/testing/structured-agent-session-queued-message-rig.test-fixture'
 +import { openRigTurnFor } from '../native-chat/agent-session-wire/host/testing/structured-agent-session-queued-rig-turn.test-fixture'
-+import { HOST_TEST_SESSION as SESSION } from '../native-chat/agent-session-wire/host/testing/structured-agent-session-host-test-data.test-fixture'
++import {
++  HOST_TEST_SESSION as SESSION,
++  HOST_TEST_THREAD as THREAD
++} from '../native-chat/agent-session-wire/host/testing/structured-agent-session-host-test-data.test-fixture'
 +import { readAgentJournalPage } from '../native-chat/agent-session-wire/publication/history/agent-read-journal-page'
 +
 +let rig: QueuedMessageTestRig | undefined
++let live: StructuredAgentSessionLiveTextRows | undefined
 +afterEach(async () => {
++  live?.dispose()
++  live = undefined
 +  await rig?.dispose()
 +  rig = undefined
 +})
@@ -360,18 +371,61 @@ index 00000000000..bc08a331baf
 +    route: 'side'
 +  })
 +})
++
++it('includes live streamed text of the in-progress reply in begin() history', async () => {
++  rig = await createQueuedMessageTestRig({ agent: 'claude' })
++  const send = await rig.workingSend()
++  await rig.settleAccepted(send, 'stream-turn')
++  const events = rig.providerEvents()
++  events.appendItem(
++    { provider: 'claude', sessionId: THREAD, uuid: 'stream-turn' },
++    { kind: 'turn', turnId: 'stream-turn', state: 'running' },
++    { turnScope: AGENT_JOURNAL_THREAD_SCOPE }
++  )
++  const body = (value: string): AgentJournalItemBody => ({
++    kind: 'message',
++    role: 'assistant',
++    blocks: [{ type: 'text', text: value }]
++  })
++  let text = 'Saved prefix.'
++  live = new StructuredAgentSessionLiveTextRows(
++    events,
++    (_key, maxLength) => (text.length <= maxLength ? text : undefined),
++    (_key, value) => body(value)
++  )
++  events.appendItem(
++    { provider: 'claude', sessionId: THREAD, uuid: 'streamed-reply' },
++    body(text),
++    { turnScope: AGENT_JOURNAL_THREAD_SCOPE },
++    live.committed('reply')
++  )
++  expect(await events.written!()).toEqual({ ok: true })
++  text = 'Saved prefix. Live streamed continuation.'
++  const admission = await new DesktopVoiceSide().begin(
++    rig.host,
++    SESSION,
++    REQUEST,
++    'What are you doing?'
++  )
++  expect(admission).toMatchObject({ route: 'side', chat: SESSION, request: REQUEST, busy: true })
++  if (admission.route !== 'side') throw new Error('expected side route')
++  expect(admission.history.entries.at(-1)).toMatchObject({
++    kind: 'message',
++    role: 'assistant',
++    text: 'Saved prefix. Live streamed continuation.'
++  })
++})
 diff --git a/src/main/bots/desktop-voice-side.ts b/src/main/bots/desktop-voice-side.ts
 new file mode 100644
 index 00000000000..2b313b58eee
 --- /dev/null
 +++ b/src/main/bots/desktop-voice-side.ts
-@@ -0,0 +1,173 @@
+@@ -0,0 +1,167 @@
 +import type { StructuredAgentSessionHost } from '../native-chat/agent-session-wire/host/structured-agent-session-host'
 +import { desktopVoiceTasks } from './desktop-voice-task-delivery'
 +import { agentJournalItemKey } from '../../shared/agent-session/journal/agent-session-journal-item-key'
 +import { AGENT_JOURNAL_THREAD_SCOPE } from '../../shared/agent-session/journal/agent-session-journal-types'
 +import type { AgentJournalMessageItem } from '../../shared/agent-session/journal/agent-session-journal-types'
-+import { readAgentJournalPage } from '../native-chat/agent-session-wire/publication/history/agent-read-journal-page'
 +import { SIDE_VOICE_SOURCE } from '../../shared/bots/bot-voice-methods'
 +
 +export { SIDE_VOICE_SOURCE }
@@ -435,13 +489,8 @@ index 00000000000..2b313b58eee
 +    return host.serialize(chat, async () => {
 +      const { journal } = await host.conversation(chat)
 +      const record = host.deps.store.requireWritableRecord(chat)
-+      // History's state includes accepted unopened input and unresolved approvals.
-+      const history = await readAgentJournalPage(
-+        journal,
-+        { sessionId: chat, limit: 100, includeIds: true },
-+        () => false,
-+        () => []
-+      )
++      // History's state includes accepted unopened input, unresolved approvals, and live streamed text.
++      const history = await host.reads.agentReadPage(chat, 100, true)
 +      const work = await host.currentWorkAtRest(chat)
 +      const busy = Boolean(work?.working() || work?.hasActionablePrompt())
 +      if (!busy && !always) return { route: 'home' as const }
