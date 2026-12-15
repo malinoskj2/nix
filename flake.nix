@@ -45,7 +45,7 @@
       type = "github";
       owner = "nixos";
       repo = "nixos-hardware";
-      rev = "d40fd26f323c898b0c195d41aa5efadd85f57832";
+      rev = "30df15cf202a5afb53eb10139ae6b8dc7ab2c920";
       inputs.nixpkgs.follows = "nixpkgs";
     };
     nixpkgs = {
