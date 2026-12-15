@@ -1,5 +1,9 @@
 { lib, pkgs, ... }:
 {
+  imports = [
+    ./security-wrappers.nix
+  ];
+
   # The order reaches nix.conf, so this list stays unsorted.
   nix.settings.experimental-features = [
     "nix-command"
