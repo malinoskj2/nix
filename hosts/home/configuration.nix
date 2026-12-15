@@ -48,6 +48,7 @@ in
     ./host-switch.nix
     ./scratch-ssd.nix
     ./media-share.nix
+    ./nic.nix
     ./nvidia.nix
     ./obs.nix
     ./scheduler.nix
