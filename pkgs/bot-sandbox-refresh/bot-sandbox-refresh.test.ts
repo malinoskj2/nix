@@ -268,6 +268,35 @@ test("an idle Codex sandbox restarts without waking the bot", async (t) => {
   assert.deepEqual(send, [""]);
 });
 
+const codexDaemon = "/home/jesse/.codex/packages/app-server-daemon/releases/0.177.3-x86_64-unknown-linux-musl/bin";
+const codexDaemons = [
+  `90 100 codex ${codexDaemon}/codex app-server --listen unix:// --analytics`,
+  `91 90 codex-code-mode ${codexDaemon}/codex-code-mode-host --listen grpc+stdio://`,
+  `92 100 codex ${codexDaemon}/codex app-server daemon pid-update-loop`,
+];
+
+test("Codex's own app-server daemon and update loop don't hold an idle sandbox", async (t) => {
+  const fixture = await createFixture(t);
+  await setCodexProcesses(fixture.root, codexDaemons);
+  const { stdout, send } = await refresh(fixture);
+  assert.match(stdout, /notify elma skipped \(nothing running to lose\)/);
+  assert.deepEqual(send, [""]);
+});
+
+for (const [what, extra, reason] of [
+  ["a job under Codex's daemon", [...codexDaemons, "93 90 bash bash -c cargo build"], /a background job or server \(bash\)/],
+  ["a daemon-named process outside Codex's staged package", ["90 100 codex /tmp/codex app-server --listen unix://"], /a detached process \(codex\)/],
+  ["Codex's daemon with another invocation", [`90 100 codex ${codexDaemon}/codex exec rm -rf x`], /a detached process \(codex\)/],
+] as const) {
+  test(`${what} still gets the notice`, async (t) => {
+    const fixture = await createFixture(t);
+    await setCodexProcesses(fixture.root, [...extra]);
+    const { stdout } = await refresh(fixture);
+    assert.match(stdout, new RegExp(`keeping elma's notice \\(${reason.source}`));
+    assert.match(stdout, /notified elma/);
+  });
+}
+
 for (const [what, extra] of [
   ["a non-shell server child under Codex", ["110 101 node node server.js"]],
   ["a server under the Codex runtime wrapper", ["110 102 node node server.js"]],

@@ -257,13 +257,24 @@ Treat a bump as a hardware change and test it on the device.
   and drop it once `nixpkgs-unstable` catches up.
 - **Codex.** The `unstable` overlay replaces `pkgs.unstable.codex` with
   OpenAI's static musl release build ([`overlays/codex/`](../overlays/codex)):
-  the release's `codex` tarball plus its `codex-code-mode-host`, which code
-  mode needs beside it. Nothing is patched, so it runs without daemon packaging
-  or voice. To move it, change `version` and copy each asset's `sha256` from the
-  GitHub release (`nix hash convert --to sri`). Every Codex change rebuilds Orca,
-  which records the host bots' `codex` path. Check `codex --version` and that
-  `codex debug models` lists the new models. Drop the override for nixpkgs'
-  source build once `nixpkgs-unstable` catches up.
+  the release's `codex-package-<musl target>.tar.gz`, unpacked as `$out` itself
+  and left byte for byte as released (no fixup), since Codex finds
+  `codex-package.json`, `codex-path/` and `codex-resources/` next to the `bin/`
+  its `/proc/self/exe` is in, and checks the voice runtime against the hashes in
+  its `runtime.json`. Every wrapper must `exec` the store's `bin/codex`, never a
+  copy. The app-server daemon (`daemon_auto_start`) refuses to start from a CLI
+  without that package; it copies it to
+  `$CODEX_HOME/packages/app-server-daemon/releases/` and runs from there, with a
+  `pid-update-loop` that outlives `codex app-server daemon stop`.
+  [`bot-sandbox-refresh`](../pkgs/bot-sandbox-refresh) counts both, and
+  `codex-code-mode-host` under them, as Codex's own; follow their command lines
+  if a release changes them. To move it, change `version` and copy each
+  package's `sha256` from the GitHub release (`nix hash convert --to sri`).
+  Every Codex change rebuilds Orca, which records the host bots' `codex` path.
+  Check `codex --version`, that `codex debug models` lists the new models, and
+  that `codex app-server daemon start` and `stop` work with a scratch
+  `CODEX_HOME` outside `/tmp`. Drop the override for nixpkgs' source build
+  once `nixpkgs-unstable` catches up.
 
   Codex has no per-model settings: `model_context_window` and
   `model_auto_compact_token_limit` apply to whatever model a session runs, and

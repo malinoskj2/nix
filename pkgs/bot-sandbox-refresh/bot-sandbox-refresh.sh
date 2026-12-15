@@ -133,6 +133,14 @@ is_agent_runtime() {
 }
 
 store='/nix/store/[a-z0-9]{32}-'
+codex_daemon_release='/[^ ]+/packages/app-server-daemon/releases/[^/ ]+'
+
+# Codex's app-server daemon and its update loop, which outlive the session that
+# started them and run from the copy of the package Codex stages in its home.
+# A later session starts them again and resumes the turns they were running.
+is_codex_daemon() {
+  [[ $1 == codex && $2 =~ ^${codex_daemon_release}/bin/codex\ app-server(\ --listen\ unix://(\ --[a-z-]+)*|\ daemon\ pid-update-loop)$ ]]
+}
 
 # Prints the role of one of the sandbox's own services or MCP servers, which the
 # next session starts again, from the invocation the entrypoint or the agent's
@@ -146,7 +154,7 @@ agent_service() {
       ;;
     pipewire | pipewire-pulse) [[ $args =~ ^${bin}$comm$ ]] && echo audio ;;
     wireplumber) [[ $args =~ ^${bin}wireplumber\ --profile\ sandbox$ ]] && echo audio ;;
-    codex-code-mode) [[ $args =~ ^${store}codex-[^/\ ]+/bin/codex-code-mode-host(\ --(listen|otel-trace-listen|otel-trace-exporter)\ [^\ ]+)*$ ]] && echo mcp ;;
+    codex-code-mode) [[ $args =~ ^(${store}codex-[^/\ ]+|${codex_daemon_release})/bin/codex-code-mode-host(\ --(listen|otel-trace-listen|otel-trace-exporter)\ [^\ ]+)*$ ]] && echo mcp ;;
     .arxiv-mcp-serv) [[ $args =~ ^${store}python3-[^/\ ]+/bin/python3\.[0-9]+\ ${store}arxiv-mcp-server-[^/\ ]+/bin/\.arxiv-mcp-server-wrapped( |$) ]] && echo mcp ;;
     *craft-cli) [[ $args =~ ^${store}([a-z]+craft)-[^/\ ]+/bin/([a-z]+craft)-cli\ mcp( |$) && ${BASH_REMATCH[1]} == "${BASH_REMATCH[2]}" ]] && echo mcp ;;
     r2mcp) [[ $args =~ ^${store}r2mcp-[^/\ ]+/bin/r2mcp$ ]] && echo mcp ;;
@@ -205,7 +213,7 @@ preview_listener() {
 # top and the container's /proc, so nothing runs inside the container; names there
 # are the agent's to choose, which only lets it decline its own mail.
 container_work() {
-  local container=$1 init top pid ppid comm args agent='' child stack listener
+  local container=$1 init top pid ppid comm args agent='' daemons='' child stack listener
   local -A parent=() name=() cmdline=() children=() role=()
   init=$(docker inspect --format '{{.State.Pid}}' "$container" 2>/dev/null) && [[ $init =~ ^[1-9][0-9]*$ ]] || {
     echo 'cannot inspect the container'
@@ -243,7 +251,13 @@ container_work() {
   for child in ${children[$init]:-}; do
     case ${name[$child]} in
       dbus-daemon | wayvnc | novnc | sway | sccache) ;;
-      *) if [[ -z $agent ]] || ((child < agent)); then agent=$child; fi ;;
+      *)
+        if is_codex_daemon "${name[$child]}" "${cmdline[$child]}"; then
+          daemons+="$child "
+        elif [[ -z $agent ]] || ((child < agent)); then
+          agent=$child
+        fi
+        ;;
     esac
   done
   for child in ${children[$init]:-}; do
@@ -260,16 +274,18 @@ container_work() {
         done
         ;;
       *)
-        if [[ $child != "$agent" ]] && ! is_idle_sccache "${name[$child]}" "${cmdline[$child]}" "${children[$child]:-}"; then
+        if [[ $child != "$agent" && " $daemons" != *" $child "* ]] && ! is_idle_sccache "${name[$child]}" "${cmdline[$child]}" "${children[$child]:-}"; then
           echo "a detached process (${name[$child]})"
           return
         fi
         ;;
     esac
   done
-  [[ -n $agent ]] || return 0
-  role[$agent]=runtime
-  stack=${children[$agent]:-}
+  stack=
+  for pid in $agent $daemons; do
+    role[$pid]=runtime
+    stack+=" ${children[$pid]:-}"
+  done
   while read -r pid stack <<<"$stack" && [[ -n $pid ]]; do
     comm=${name[$pid]}
     args=${cmdline[$pid]}
