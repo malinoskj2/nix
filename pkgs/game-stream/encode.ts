@@ -22,11 +22,12 @@ export function parseEncodeInputs(text: string): EncodeInputs {
 // restarts with a growing delay instead, and the page plays the video without sound meanwhile.
 export function encode(
   i: EncodeInputs,
-  tools: { wfRecorder: string; ffmpeg: string },
+  tools: { wfRecorder: string; ffmpeg: string; tcpNoDelay?: string },
   audioRetry: { firstMs: number; maxMs: number; healthyMs: number } = { firstMs: 1000, maxMs: 30_000, healthyMs: 30_000 },
 ): Promise<number> {
   const capture = spawn(tools.wfRecorder, captureArgs(i), { stdio: ["ignore", "pipe", "pipe"] });
-  const publish = spawn(tools.ffmpeg, publishArgs(i), { stdio: [capture.stdout!, "ignore", "pipe"] });
+  const publisherEnv = tools.tcpNoDelay ? { ...process.env, LD_PRELOAD: tools.tcpNoDelay } : process.env;
+  const publish = spawn(tools.ffmpeg, publishArgs(i), { env: publisherEnv, stdio: [capture.stdout!, "ignore", "pipe"] });
   // The publisher has the pipe now; the capture's "close" waits for this end to close too.
   capture.stdout!.destroy();
   const label = (child: ChildProcess, name: string) =>
@@ -47,7 +48,7 @@ export function encode(
   const startSound = () => {
     soundTimer = null;
     if (stopping || !audio) return;
-    const child = spawn(tools.ffmpeg, audio, { stdio: ["ignore", "ignore", "pipe"] });
+    const child = spawn(tools.ffmpeg, audio, { env: publisherEnv, stdio: ["ignore", "ignore", "pipe"] });
     const startedAt = Date.now();
     sound = child;
     label(child, "audio");
