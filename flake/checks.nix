@@ -134,6 +134,7 @@
             worktree-closeout = self'.packages.worktree-closeout.tests.closeout;
             tmp-sweep = self'.packages.tmp-sweep.tests.sweep;
             main-checkout-report = self'.packages.main-checkout-report.tests.report;
+            orca-patch-report = self'.packages.orca-patch-report.tests.report;
             zsh-claude-command = self'.packages.zsh-claude-command.tests.widget;
           }
           // lib.optionalAttrs (system == "x86_64-linux") {

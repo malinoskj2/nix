@@ -176,6 +176,7 @@
           "nix-land"
           "orca-ade"
           "orca-json"
+          "orca-patch-report"
           "patchright-mcp"
           "signup-browser"
           "playwright-browsers"

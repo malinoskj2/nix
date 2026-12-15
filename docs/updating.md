@@ -412,7 +412,10 @@ Treat a bump as a hardware change and test it on the device.
   "This phone needs a newer Orca there". The bundle is built from `mobile/`, its
   own pnpm workspace, so it has its own dependency hash (`mobilePnpmDeps`), and
   `buildPhase` runs `mobile/`'s own `postinstall` script before
-  `build:mobile-web`. To move it, change `version`, then refresh the source
+  `build:mobile-web`. Before moving it, `nix run .#orca-patch-report --
+  <version>` applies the patches to that release in order and lists which
+  apply cleanly, moved (with offset or fuzz) or fail, by hunk; it exits 1 when
+  any fails. To move it, change `version`, then refresh the source
   hash, the root and `mobile/` lockfiles' pnpm dependency hashes and the cargo
   vendor hash. Set `sourceCommit` to the commit the tag points at (`git
   ls-remote https://github.com/stablyai/orca 'refs/tags/v<version>^{}'`): the
