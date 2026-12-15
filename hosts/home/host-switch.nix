@@ -25,6 +25,7 @@ in
   config = {
     environment.systemPackages = [ pkgs.host-switch ];
     environment.etc."host-switch/client-timeout".text = "${toString (cfg.buildTimeout + 15 * 60)}\n";
+    environment.etc."host-switch/prepared-build-v1".text = "1\n";
 
     systemd.tmpfiles.rules = [
       "d ${dir} 0755 root root -"
@@ -62,6 +63,7 @@ in
             config.networking.hostName
             (lib.getExe pkgs.git-repo-guard)
             (toString cfg.buildTimeout)
+            pkgs.stdenv.hostPlatform.system
           ]
         }";
         StandardOutput = "journal";

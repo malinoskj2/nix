@@ -2,6 +2,7 @@
 set -euo pipefail
 
 script=$1
+captured_structure=${2:-}
 root=$PWD
 export HOME=$root/home GIT_CONFIG_NOSYSTEM=1 TMPDIR=$root/tmp
 mkdir -p "$HOME" "$TMPDIR" stubs
@@ -14,8 +15,7 @@ git config --global url."$root/origin.git".insteadOf git@example.com:nix.git
 printf '#!/bin/sh\nexit 0\n' >stubs/bot-sandbox-refresh
 # The lint build reports LINT_STATUS, or fails to build when it is "error". Each build of a
 # check NAME prints checks/NAME.N and fails when it exists, N counting that check's builds.
-# Evaluations fail with eval-fail/ATTR's text, and a host evaluates to host-system/HOST's
-# system, aarch64-linux by default. Every call is recorded in nix-calls, and any evaluation
+# Evaluations fail with eval-fail/ATTR's text. Every call is recorded in nix-calls, and any evaluation
 # other than the lint build that isn't explicitly pure fails.
 cat >nix-stub.bash <<'STUB'
 set -u
@@ -51,12 +51,7 @@ case $command in
       exit 1
     else
       case $target in
-        nixosConfigurations.*)
-          host=${target#nixosConfigurations.}
-          system=aarch64-linux
-          [[ -f $root/host-system/$host ]] && system=$(<"$root/host-system/$host")
-          printf '%s derivation' "$system"
-          ;;
+        nixosConfigurations.*) exit 99 ;;
         apps.*) printf app ;;
         *) printf /nix/store/00000000000000000000000000000000-x.drv ;;
       esac
@@ -116,21 +111,37 @@ plenty_of_memory() {
 plenty_of_memory
 default_structure() {
   cat >structure.json <<'JSON'
-{"problems":[],"checks":["host-home","host-switch","nix-land","unit"],"packages":["a","b"],"devShells":["default"],"apps":["run"],"hosts":["home","pi"],"formatter":true}
+{"problems":[],"checks":["host-check-mapping","host-home","host-katana","host-media","host-switch","nix-land","unit"],"packages":["a","b"],"devShells":["default"],"apps":["run"],"hosts":["home","katana","mac-vm","media","pi"],"formatter":true}
 JSON
 }
 default_structure
 cat >stubs/host-switch <<EOF
 #!/bin/sh
-echo "\$@" >"$root/switched"
-echo "host-switch: switched to \$2"
+case \$1 in
+  --supports-prepare) test -f "$root/supports-prepare" ;;
+  --prepare)
+    git -C "$root/nix" rev-parse --verify refs/nix-land/prepare >"$root/prepared"
+    test "\$(cat "$root/prepared")" = "\$2" || exit 99
+    test "\$(git -C "$root/origin.git" rev-parse main)" != "\$2" || exit 99
+    if test -f "$root/fail-prepare"; then
+      echo 'fixture preparation failed' >&2
+      exit 1
+    fi
+    echo 00000000-0000-0000-0000-000000000001
+    ;;
+  --expect|--activate-prepared)
+    echo "\$@" >"$root/switched"
+    echo "host-switch: switched to \$2"
+    ;;
+  *) exit 99 ;;
+esac
 EOF
 chmod +x stubs/*
 export PATH=$root/stubs:$PATH
 
 setup() {
-  rm -rf origin.git nix switched nix-calls check-runs checks eval-fail host-system structure-error cgroup
-  mkdir checks eval-fail host-system
+  rm -rf origin.git nix switched nix-calls check-runs checks eval-fail structure-error cgroup supports-prepare prepared fail-prepare
+  mkdir checks eval-fail
   default_structure
   plenty_of_memory
   git init --quiet --bare origin.git
@@ -173,7 +184,7 @@ reviewed=$(work_sha)
 git -C nix update-ref refs/heads/work "$(git -C nix commit-tree -p "$reviewed" -m 'moved after review' "$reviewed^{tree}")"
 moved=$(work_sha)
 out=$(land --no-switch work --expect "$reviewed") && exit 1
-[[ $out == "FAILED preflight expected reviewed commit $reviewed, found $moved in refs/heads/work" ]]
+[[ $out == "FAILED preflight expected pinned commit $reviewed, found $moved in refs/heads/work" ]]
 [[ $(git -C origin.git rev-parse main) == $(git -C nix rev-parse main) ]]
 
 setup
@@ -192,10 +203,31 @@ if git -C nix rev-parse --verify --quiet refs/remotes/origin/gone; then
 fi
 [[ $(<switched) == "--expect $merged" ]]
 git -C nix merge-base --is-ancestor "$reviewed" "$merged"
+[[ $(grep -cx host-home check-runs) == 1 ]]
 if git -C nix worktree list --porcelain | grep -v "^worktree $root/nix$" | grep -q '^worktree '; then
   echo 'the landing left a worktree behind' >&2
   exit 1
 fi
+
+setup
+touch supports-prepare
+out=$(land work --expect "$(work_sha)")
+merged=$(git -C nix rev-parse main)
+[[ $out == "LANDED $merged" && $(<prepared) == "$merged" ]]
+[[ $(<switched) == "--activate-prepared $merged 00000000-0000-0000-0000-000000000001" ]]
+if grep -qx host-home check-runs || git -C nix rev-parse --verify --quiet refs/nix-land/prepare; then exit 1; fi
+
+setup
+touch supports-prepare fail-prepare
+expect_failure flake-check
+grep -q 'fixture preparation failed' stderr
+[[ ! -e switched && $(git -C origin.git rev-parse main) == $(git -C nix rev-parse main) ]]
+if grep -qx host-home check-runs || git -C nix rev-parse --verify --quiet refs/nix-land/prepare; then exit 1; fi
+
+setup
+touch supports-prepare
+out=$(land --no-switch work --expect "$(work_sha)")
+[[ $out == LANDED* && ! -e prepared && ! -e switched && $(grep -cx host-home check-runs) == 1 ]]
 
 setup
 git -C nix commit --quiet --allow-empty -m unpushed
@@ -280,7 +312,7 @@ out=$(land --dry-run --from-worktree "$root/detached worker") && exit 1
 git -C 'detached worker' commit --quiet --allow-empty -m 'unreviewed advance'
 advanced=$(git -C 'detached worker' rev-parse HEAD)
 out=$(land --no-switch --from-worktree "$root/detached worker" --expect "$worker_sha") && exit 1
-[[ $out == "FAILED preflight expected reviewed commit $worker_sha, found $advanced"* ]]
+[[ $out == "FAILED preflight expected pinned commit $worker_sha, found $advanced"* ]]
 [[ $(git -C origin.git rev-parse main) == "$old_main" ]]
 if ! git -C nix show-ref --verify --quiet refs/remotes/origin/gone; then
   echo 'SHA mismatch fetched origin before refusing the landing' >&2
@@ -403,7 +435,7 @@ eval --max-jobs 1 --cores 4 --raw --pure-eval --no-update-lock-file FLAKE#packag
 eval --max-jobs 1 --cores 4 --raw --pure-eval --no-update-lock-file FLAKE#devShells.x86_64-linux.default.drvPath
 eval --max-jobs 1 --cores 4 --raw --pure-eval --no-update-lock-file FLAKE#apps.x86_64-linux.run
 eval --max-jobs 1 --cores 4 --raw --pure-eval --no-update-lock-file FLAKE#formatter.x86_64-linux.drvPath
-eval --max-jobs 1 --cores 4 --raw --pure-eval --no-update-lock-file FLAKE#nixosConfigurations.pi
+build --max-jobs 1 --cores 4 --no-link --print-build-logs --pure-eval --no-update-lock-file FLAKE#checks.x86_64-linux.host-check-mapping
 build --max-jobs 1 --cores 4 --no-link --print-build-logs --pure-eval --no-update-lock-file FLAKE#checks.x86_64-linux.host-switch
 build --max-jobs 1 --cores 4 --no-link --print-build-logs --pure-eval --no-update-lock-file FLAKE#checks.x86_64-linux.nix-land
 build --max-jobs 1 --cores 4 --no-link --print-build-logs --pure-eval --no-update-lock-file FLAKE#checks.x86_64-linux.unit
@@ -414,9 +446,9 @@ EOF
 grep -qxF "eval --max-jobs 1 --cores 4 --json --pure-eval --no-update-lock-file --expr ({ flake, system }: \"structure-marker\" # last line\\n) { flake = \"git+file://$wt_root?rev=$merged\"; system = \"x86_64-linux\"; }" \
   <(sed -E "s|git\\+file://$root/tmp/nix-land\\.[A-Za-z0-9]+\\?|git+file://$wt_root?|" nix-calls)
 
-# Host checks are host-NAME for the listed hosts and run last, in the hosts' order; a check that
-# only starts with host- is not one.
+# Exclude host-NAME only when NAME is a declared host. Build home last.
 setup
+touch supports-prepare
 echo '{"problems":[],"checks":["host-home","host-pi","host-switch","host-x","nix-land"],"packages":[],"devShells":[],"apps":[],"hosts":["pi","home"],"formatter":false}' >structure.json
 out=$(land --dry-run work --expect "$(work_sha)")
 [[ $out == CHECKED* ]] || {
@@ -428,9 +460,24 @@ diff -u - check-runs <<'EOF'
 host-switch
 host-x
 nix-land
-host-pi
 host-home
 EOF
+[[ ! -e prepared && ! -e switched ]]
+
+if [[ -n $captured_structure ]]; then
+  setup
+  cp -- "$captured_structure" structure.json
+  jq -r '
+    [.hosts[] | "host-" + .] as $hosts |
+    (.checks - $hosts)[], "host-home"
+  ' structure.json >expected-checks
+  [[ $(wc -l <expected-checks) == 59 ]]
+  out=$(land --dry-run work --expect "$(work_sha)")
+  [[ $out == CHECKED* ]]
+  diff -u expected-checks check-runs
+  if grep -q '#nixosConfigurations\.' nix-calls; then exit 1; fi
+  echo 'captured inventory: 58 non-host checks, one home build, no separate host evaluations'
+fi
 
 setup
 mv structure.nix structure.nix.saved
@@ -473,14 +520,9 @@ structure_failure
 grep -q 'evaluating packages.x86_64-linux.b failed: error: boom in b' stderr
 
 setup
-echo "error: Failed assertions: pi is broken" >eval-fail/nixosConfigurations.pi
+echo '{"problems":[],"checks":["nix-land"],"packages":[],"devShells":[],"apps":[],"hosts":["home"],"formatter":false}' >structure.json
 structure_failure
-grep -q 'evaluating nixosConfigurations.pi failed: error: Failed assertions' stderr
-
-setup
-echo x86_64-linux >host-system/pi
-structure_failure
-grep -qF 'host pi builds for x86_64-linux, but checks.x86_64-linux.host-pi is missing: nixosHosts in flake.nix leaves pi out or declares another system for it; set pi = "x86_64-linux" there' stderr
+grep -qF 'nixosConfigurations.home and checks.x86_64-linux.host-home are required' stderr
 
 setup
 plenty_of_memory 8388608

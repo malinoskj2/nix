@@ -3,16 +3,16 @@ usage() {
   cat <<'USAGE'
 Usage: nix-land [--dry-run] [--no-switch] [--no-refresh] <branch|--from-worktree PATH> --expect SHA
 
-Merge the reviewed commit SHA of <branch> into main of the nix repository in a
+Merge the pinned commit SHA of <branch> into main of the nix repository in a
 temporary clone, check it one target at a time and run rust-lints on any Rust the branch changes, push main
 (through the Betterleaks push gate), move the local main, run host-switch and
 then bot-sandbox-refresh. It prunes stale remote-tracking refs, which sandboxes can't. Local main must equal origin/main, and the repository
 must pass git-repo-guard; git runs without the repository's hooks or fsmonitor.
 
 The checks replace `nix flake check`, which evaluated every host and check at once: one
-pure evaluation of the pinned merge lists the flake's outputs and checks their structure, then every package, shell, app
-and formatter of this system and every host without a check here is evaluated, and every
-check of this system built (hosts last), each in its own Nix command with --max-jobs 1 and
+pure evaluation of the pinned merge lists the flake's outputs and checks their structure.
+Then each package, shell, app and formatter of this system is evaluated, each non-host
+check is built, and home is built last, each in its own Nix command with --max-jobs 1 and
 --cores 4, and only while MemAvailable and the room under agent.slice's and
 agent-nix.slice's memory limits are each at least 16 GiB and the room under
 nix-daemon.service's is at least 8 GiB (it waits up to NIX_LAND_MEMORY_WAIT seconds, 1800
@@ -23,7 +23,7 @@ failures are known orca-ade test flakes under load, that check runs once more, o
   --no-switch   stop after pushing and moving main
   --no-refresh  skip restarting idle bots' sandboxes after the switch
   --from-worktree PATH  land the committed HEAD of a linked nix worktree, including a detached HEAD
-  --expect SHA         the full reviewed commit ID; required, and the branch or worktree HEAD
+  --expect SHA         the full commit ID; required, and the branch or worktree HEAD
                        must still point at it
 
 The last line of output is LANDED <sha>, CHECKED <sha> after a dry run, or
@@ -82,15 +82,15 @@ if [[ -z $branch && -z $source_worktree ]]; then
   echo 'FAILED usage give a branch or --from-worktree PATH'
   exit 2
 fi
-# Sandboxes can move branches, so only the reviewed commit lands.
+# Sandboxes can move branches, so only the pinned commit lands.
 if [[ -z $expected_sha ]]; then
-  echo 'FAILED usage --expect SHA is required: pass the full reviewed commit ID'
+  echo 'FAILED usage --expect SHA is required: pass the full commit ID'
   exit 2
 fi
 
 # The push gate's bypass belongs to the human; never inherit it.
 unset BETTERLEAKS_PUSH_BYPASS
-export GIT_TERMINAL_PROMPT=0
+export GIT_TERMINAL_PROMPT=0 GIT_NO_REPLACE_OBJECTS=1
 
 # Sandboxes write objects, branches and worktree admin directories into the repository, so no
 # hook, fsmonitor or other repository-controlled program runs here. The push gate is a global
@@ -101,7 +101,7 @@ git() {
     -c gc.auto=0 -c maintenance.auto=false "$@"
 }
 
-wt='' check_log='' step_log='' step_out=''
+wt='' check_log='' step_log='' step_out='' prepare_ref=''
 cleanup() {
   local file
   for file in "$check_log" "$step_log" "$step_out"; do
@@ -110,6 +110,9 @@ cleanup() {
   if [[ -n $wt && -d $wt ]]; then
     chmod -R u+w -- "$wt" 2>/dev/null || true
     rm -rf -- "$wt"
+  fi
+  if [[ -n $prepare_ref ]]; then
+    git -C "$repo" update-ref -d "$prepare_ref" "$merged" 2>/dev/null || true
   fi
 }
 trap cleanup EXIT
@@ -241,7 +244,7 @@ fi
 branch_sha=$(git -C "$repo" rev-parse --verify --quiet "$source_ref^{commit}") ||
   fail preflight "cannot resolve $source_ref to a commit"
 if [[ $branch_sha != "$expected_sha" ]]; then
-  fail preflight "expected reviewed commit $expected_sha, found $branch_sha in ${source_worktree:-$source_ref}"
+  fail preflight "expected pinned commit $expected_sha, found $branch_sha in ${source_worktree:-$source_ref}"
 fi
 log=$log_dir/$(date +%Y%m%dT%H%M%S)-${branch//\//_}.log
 : >"$log"
@@ -267,7 +270,7 @@ say "$branch at ${branch_sha:0:12}, main at ${main_old:0:12}, branch is $behind 
 # A clone outside every sandbox mount: a linked worktree's admin directory would sit in
 # .git/worktrees, which sandboxes write. Fetching also checks every object's hash.
 wt=$(mktemp -d "${TMPDIR:-/tmp}/nix-land.XXXXXX")
-# Import the reviewed object ID, not the ref a sandbox could move meanwhile, and create the
+# Import the pinned object ID, which remains fixed if the branch moves, and create the
 # landing branch only inside the host-owned temporary clone.
 {
   git init --quiet --template= "$wt" &&
@@ -402,9 +405,10 @@ mapfile -t hosts < <(names hosts)
 has_check() { [[ " ${checks[*]} " == *" $1 "* ]]; }
 # A listing that lost its checks would pass everything; nix-land's own check is always there.
 has_check nix-land || fail flake-check "checks.$system.nix-land is missing, so the flake's checks were not found"
+has_check host-home && [[ " ${hosts[*]} " == *" home "* ]] ||
+  fail flake-check "nixosConfigurations.home and checks.$system.host-home are required"
 
-# nix flake check also evaluated every package, shell and app and the formatter for this system,
-# and every NixOS configuration; the host checks build the hosts of this system.
+# Evaluate each package, shell, app and formatter of this system.
 say "evaluating ${#packages[@]} package(s), ${#dev_shells[@]} shell(s) and ${#apps[@]} app(s), one at a time"
 for name in "${packages[@]}"; do
   step "evaluating packages.$system.$name" eval --raw --pure-eval --no-update-lock-file "$flake#packages.$system.$name.drvPath"
@@ -420,22 +424,8 @@ done
 if [[ $(jq -r .formatter <<<"$structure") == true ]]; then
   step "evaluating formatter.$system" eval --raw --pure-eval --no-update-lock-file "$flake#formatter.$system.drvPath"
 fi
-for host in "${hosts[@]}"; do
-  has_check "host-$host" && continue
-  say "evaluating host $host"
-  # shellcheck disable=SC2016
-  step "evaluating nixosConfigurations.$host" eval --raw --pure-eval --no-update-lock-file "$flake#nixosConfigurations.$host" \
-    --apply 'host: "${host.pkgs.stdenv.hostPlatform.system} ${host.config.system.build.toplevel.type}"'
-  result=$(<"$step_out")
-  [[ ${result#* } == derivation ]] || fail flake-check "nixosConfigurations.$host's toplevel is not a derivation"
-  [[ ${result%% *} != "$system" ]] ||
-    fail flake-check "host $host builds for $system, but checks.$system.host-$host is missing: nixosHosts in flake.nix leaves $host out or declares another system for it; set $host = \"$system\" there"
-done
-
-# Hosts go last, so the small checks fail sooner. The first failure stops the landing and gives
-# the lock back instead of building everything else first.
-# Only checks named host-NAME for a declared host go last. The host-switch protocol check runs
-# with the other checks.
+# Only checks named host-NAME for a declared host are host builds. This keeps
+# host-switch and host-check-mapping in the ordinary check sequence.
 declare -A host_check=()
 for host in "${hosts[@]}"; do
   host_check["host-$host"]=1
@@ -443,11 +433,6 @@ done
 ordered=()
 for name in "${checks[@]}"; do
   [[ -n ${host_check[$name]-} ]] || ordered+=("$name")
-done
-for host in "${hosts[@]}"; do
-  if has_check "host-$host"; then
-    ordered+=("host-$host")
-  fi
 done
 check_log=$(mktemp "${TMPDIR:-/tmp}/nix-land-check.XXXXXX") || fail flake-check 'cannot create a temporary log'
 retried='' retried_check=''
@@ -488,6 +473,29 @@ for name in "${ordered[@]}"; do
 done
 if [[ -n $retried ]]; then
   say "checks.$system.$retried_check passed on its retry, after known flakes in: $retried"
+fi
+
+prepared=''
+if [[ -z $dry_run && -n $switch ]] && host-switch --supports-prepare >/dev/null 2>&1; then
+  # Import just the checked commit into a fixed ref the system service can read.
+  # The service pins the revision itself and returns a request ID, never a store path.
+  prepare_ref=refs/nix-land/prepare
+  git -C "$repo" fetch --quiet --no-tags --no-write-fetch-head "$wt" "+$merged:$prepare_ref" >>"$log" 2>&1 ||
+    fail flake-check "cannot import $merged for the home build"
+  memory_gate "building home"
+  say "preparing home at $merged"
+  if ! host-switch --prepare "$merged" >"$step_out" 2>"$step_log"; then
+    cat "$step_out" "$step_log" >>"$log"
+    fail flake-check "home preparation failed for $merged: $(tail -n 1 "$step_log")"
+  fi
+  cat "$step_out" "$step_log" >>"$log"
+  prepared=$(<"$step_out")
+  [[ $prepared =~ ^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$ ]] ||
+    fail flake-check "host-switch did not return a preparation ID for $merged"
+else
+  say "building checks.$system.host-home"
+  step "checks.$system.host-home" build --no-link --print-build-logs --pure-eval --no-update-lock-file \
+    "$flake#checks.$system.host-home"
 fi
 
 if [[ -n $dry_run ]]; then
@@ -544,7 +552,13 @@ fi
 [[ $(git -C "$repo" rev-parse refs/heads/main) == "$merged" ]] ||
   fail switch "main moved past $merged before the switch; nothing was switched"
 say 'host-switch'
-switch_out=$(host-switch --expect "$merged" 2>&1) || {
+switch_args=(--expect "$merged")
+if [[ -n $prepared ]]; then
+  switch_args=(--activate-prepared "$merged" "$prepared")
+else
+  memory_gate "building home with the installed host-switch"
+fi
+switch_out=$(host-switch "${switch_args[@]}" 2>&1) || {
   printf '%s\n' "$switch_out" >>"$log"
   fail switch "host-switch failed for $merged: ${switch_out##*$'\n'}"
 }

@@ -13,7 +13,8 @@ repo="$fixture/repo"
 origin="$fixture/origin"
 runtime="$fixture/run"
 legacy="$repo/.tmp/host-switch"
-export TEST_TOPLEVEL="$fixture/toplevel" TEST_ACTIVATIONS="$fixture/activations"
+export TEST_TOPLEVEL="$fixture/store/00000000000000000000000000000000-system" TEST_ACTIVATIONS="$fixture/activations"
+export TEST_BUILDS="$fixture/builds"
 export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null
 mkdir -p "$runtime/inbox" "$fixture/stubs" "$TEST_TOPLEVEL/bin"
 touch "$runtime/client.lock"
@@ -27,7 +28,9 @@ unpublished=$(git -C "$repo" rev-parse HEAD)
 git -C "$repo" reset -q --hard "$commit"
 
 sed -e "s|^dir=/run/host-switch$|dir='$runtime'|" -e "s|^repo=/home/jesse/nix$|repo='$repo'|" \
+  -e "s|^prepare_marker=.*|prepare_marker='$runtime/prepare-v1'|" \
   "$src/host-switch.sh" >"$fixture/client"
+sed "s|^store=/nix/store$|store='$fixture/store'|" "$src/service.sh" >"$fixture/service"
 grep -Fxq "dir='$runtime'" "$fixture/client" || fail 'client did not get the fixture runtime directory'
 cat >"$fixture/stubs/runuser" <<'STUB'
 #!/usr/bin/env bash
@@ -37,7 +40,20 @@ exec "$@"
 STUB
 cat >"$fixture/stubs/nix" <<'STUB'
 #!/usr/bin/env bash
-[[ $* == "build --no-link --print-out-paths git+file://$TEST_REPO?ref=main&rev=$TEST_COMMIT#nixosConfigurations.home.config.system.build.toplevel" ]] || exit 99
+set -eu
+[[ ${*:1:10} == 'build --max-jobs 1 --cores 4 --pure-eval --no-update-lock-file --no-accept-flake-config --print-out-paths --out-link' ]] || exit 99
+[[ ${11} == */.build.*/system ]] || exit 99
+rev=${TEST_BUILD_REV:-$TEST_COMMIT}
+case ${12} in
+  --expr)
+    [[ ${13} == *"builtins.getFlake \"git+file://$TEST_REPO?ref=refs/nix-land/prepare&rev=$rev\";"* &&
+      ${13} == *'flake.checks."x86_64-linux"."host-home";'* &&
+      ${13} == *'assert check.drvPath == toplevel.drvPath;'* ]] || exit 99
+    ;;
+  "git+file://$TEST_REPO?ref=main&rev=$rev#nixosConfigurations.home.config.system.build.toplevel") ;;
+  *) exit 99 ;;
+esac
+echo "$rev" >>"$TEST_BUILDS"
 if [[ ${TEST_BLOCK_BUILD:-} == 1 ]]; then
   trap '' TERM
   touch "$TEST_BUILD_STARTED"
@@ -46,7 +62,22 @@ fi
 if [[ ${TEST_SLOW_BUILD:-} == 1 ]]; then
   sleep 3
 fi
+if [[ -n ${TEST_MOVE_REMOTE:-} ]]; then
+  git -C "$TEST_ORIGIN" update-ref refs/heads/main "$TEST_MOVE_REMOTE"
+fi
+ln -s -- "${TEST_LINK_TARGET:-$TEST_TOPLEVEL}" "${11}"
 printf '%s\n' "$TEST_TOPLEVEL"
+STUB
+cat >"$fixture/stubs/chown" <<'STUB'
+#!/usr/bin/env bash
+[[ $* == 'jesse -- '* ]]
+STUB
+cat >"$fixture/stubs/nix-store" <<'STUB'
+#!/usr/bin/env bash
+set -eu
+[[ $1 == --realise && $2 == "$TEST_TOPLEVEL" && $3 == --add-root && $4 == "$TEST_RUNTIME/prepared-system" ]]
+[[ -z ${TEST_FAIL_PIN:-} ]] || exit 97
+ln -s -- "$2" "$4"
 STUB
 export TEST_BUILD_STARTED="$fixture/build-started" TEST_TIMEOUT
 TEST_TIMEOUT=$(command -v timeout)
@@ -77,9 +108,9 @@ for stub in "$fixture/stubs/"* "$TEST_TOPLEVEL/bin/switch-to-configuration"; do
   sed -i "1c #!$BASH" "$stub"
   chmod +x "$stub"
 done
-export PATH="$fixture/stubs:$PATH" TEST_REPO="$repo" TEST_COMMIT="$commit"
+export PATH="$fixture/stubs:$PATH" TEST_REPO="$repo" TEST_COMMIT="$commit" TEST_ORIGIN="$origin" TEST_RUNTIME="$runtime"
 serve() {
-  timeout 12 bash "$src/service.sh" "$runtime" "$repo" "$origin" home "$(command -v true)" "${1:-10800}"
+  timeout 12 bash "$fixture/service" "$runtime" "$repo" "$origin" home "$(command -v true)" "${1:-10800}" x86_64-linux
 }
 
 # A blocked Git must release the client lock and leave the inbox empty.
@@ -190,4 +221,61 @@ printf '%s %s\n' "$old_id" "$commit" >"$runtime/inbox/request"
 TEST_SLOW_BUILD=1 serve 14400
 [[ $(cat "$runtime/status") == "$old_id $commit done 0" ]] ||
   fail 'the longer configured build timed out'
+
+if bash "$fixture/client" --supports-prepare; then fail 'legacy service advertised preparation'; fi
+touch "$runtime/prepare-v1"
+bash "$fixture/client" --supports-prepare
+git -C "$repo" update-ref refs/nix-land/prepare "$unpublished"
+builds_before=$(wc -l <"$TEST_BUILDS")
+activations_before=$(wc -l <"$TEST_ACTIVATIONS")
+HOST_SWITCH_TIMEOUT=15 bash "$fixture/client" --prepare "$unpublished" >"$fixture/prepare-id" 2>"$fixture/prepare.log" &
+preparer=$!
+wait_for_file "$runtime/inbox/request"
+TEST_BUILD_REV="$unpublished" TEST_LINK_TARGET=/tmp/forged serve
+wait "$preparer" || fail "$(cat "$fixture/prepare.log")"
+prepared=$(<"$fixture/prepare-id")
+[[ $(<"$runtime/prepared") == "$prepared $unpublished" && $(readlink "$runtime/prepared-system") == "$TEST_TOPLEVEL" ]]
+[[ $(wc -l <"$TEST_BUILDS") == "$((builds_before + 1))" && $(wc -l <"$TEST_ACTIVATIONS") == "$activations_before" ]]
+
+request() {
+  printf '%s\n' "$*" >"$runtime/inbox/request"
+  serve
+}
+request "$old_id" "$unpublished" activate "$prepared"
+[[ $(<"$runtime/status") == "$old_id $unpublished refused 6" ]]
+request "$old_id" "$commit" activate "$prepared"
+[[ $(<"$runtime/status") == "$old_id $commit refused 7" ]]
+request "$old_id" "$unpublished" activate "$TEST_TOPLEVEL"
+[[ $(<"$runtime/status") == "$old_id invalid refused 2" ]]
+git -C "$repo" update-ref refs/heads/main "$unpublished"
+git -C "$repo" push --quiet "$origin" main
+git -C "$repo" update-ref refs/heads/main "$commit"
+request "$old_id" "$unpublished" activate "$prepared"
+[[ $(<"$runtime/status") == "$old_id $unpublished refused 3" ]]
+git -C "$repo" update-ref refs/heads/main "$unpublished"
+HOST_SWITCH_TIMEOUT=15 bash "$fixture/client" --activate-prepared "$unpublished" "$prepared" >"$fixture/activate.log" 2>&1 &
+activator=$!
+wait_for_file "$runtime/inbox/request"
+serve
+wait "$activator" || fail "$(cat "$fixture/activate.log")"
+[[ $(wc -l <"$TEST_BUILDS") == "$((builds_before + 1))" && $(wc -l <"$TEST_ACTIVATIONS") == "$((activations_before + 1))" ]]
+[[ ! -e $runtime/prepared && ! -L $runtime/prepared-system ]]
+request "$old_id" "$unpublished" activate "$prepared"
+[[ $(<"$runtime/status") == "$old_id $unpublished refused 7" ]]
+
+# A failed GC registration leaves no receipt. A missing root also fails
+# without evaluating or activating a replacement.
+TEST_BUILD_REV="$unpublished" TEST_FAIL_PIN=1 request "$old_id" "$unpublished" prepare
+[[ $(<"$runtime/status") == "$old_id $unpublished failed 97" && ! -e $runtime/prepared ]]
+TEST_BUILD_REV="$unpublished" request "$old_id" "$unpublished" prepare
+rm "$runtime/prepared-system"
+request "$old_id" "$unpublished" activate "$old_id"
+[[ $(<"$runtime/status") == "$old_id $unpublished refused 7" ]]
+request "$old_id" "$commit" prepare
+[[ $(<"$runtime/status") == "$old_id $commit refused 8" ]]
+
+# A standalone build must check again if published main moves during the build.
+TEST_BUILD_REV="$unpublished" TEST_MOVE_REMOTE="$commit" request "$old_id" "$unpublished"
+[[ $(<"$runtime/status") == "$old_id $unpublished refused 6" && $(wc -l <"$TEST_ACTIVATIONS") == "$((activations_before + 1))" ]]
+echo 'prepared landing: one home build, zero activation builds'
 echo 'host-switch fixtures passed'

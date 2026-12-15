@@ -615,12 +615,14 @@ worktree's own `malinoskj2/<x>`, but not `main`, other top-level branches or
 `packed-refs`. Commit on the worktree's branch and give Tohru the branch name
 and the committed SHA.
 
-Any sandbox can move any prefixed branch, so `nix-land` lands only a reviewed
-commit: check it on the host with `nix-land --dry-run BRANCH --expect SHA`, and
-pass the same full reviewed SHA on the actual landing command. Both commands
+Any sandbox can move any prefixed branch, so `nix-land` requires a pinned
+commit. Check it on the host with `nix-land --dry-run BRANCH --expect SHA`, and
+pass the same full SHA on the actual landing command. Both commands
 stop if the branch no longer points at that SHA, and merge the SHA itself, not
 whatever the branch points at later. A worktree with a detached HEAD lands
-with `--from-worktree PATH --expect SHA` instead.
+with `--from-worktree PATH --expect SHA` instead. Both run the non-host checks
+and build only `home`. During a normal landing, the switch service keeps the
+pre-push build and activates it after it verifies the published commit.
 
 From the bot chat that owns an item, run `item-close NUMBER`. The command
 marks the item done and lists linked worker worktrees for explicit closeout.

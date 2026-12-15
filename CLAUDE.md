@@ -113,12 +113,14 @@ another host, with `--target-host` (`docs/bootstrap.md`). No host needs
 Tohru, the Orca bot started in `/home/jesse/.orca/bots/tohru`, merges finished
 work to `main` and switches `home` when it judges the switch safe, without asking again. Every other agent,
 including Orca workers and sandboxed agents, commits on its branch and reports
-instead. To land a branch, Tohru runs `nix-land <branch> --expect <reviewed-sha>` (merge, checks, push,
+instead. Jesse requests agent reviews of this repository only when he explicitly asks for one.
+Automated checks still apply. To land a branch, Tohru runs `nix-land <branch> --expect <sha>` (merge, checks, push,
 `host-switch`, idle bot sandbox restarts; last line `LANDED <sha>` or
 `FAILED <stage> <reason>`). To switch by hand, Tohru commits on `main`, pushes it, builds the
-host, then runs `host-switch`. Root's `host-switch` service on `home` builds and activates
-exactly the head of `main`, never a working tree or another branch, and only when that commit
-is also `main` on GitHub and `git-repo-guard ~/nix` passes, since sandboxes can write parts of
+host, then runs `host-switch`. Each landing builds only `home` and runs the non-host checks.
+Root's `host-switch` service prepares the pinned home build before the push and reuses it at activation.
+Activation requires that commit to be the head of local and GitHub `main` and
+`git-repo-guard ~/nix` to pass, since sandboxes can write parts of
 `~/nix/.git` but not push. `nix-land` likewise requires local `main` to equal `origin/main`,
 and both run git without the repository's hooks or fsmonitor.
 The command waits and prints the result. To see the service log, run
