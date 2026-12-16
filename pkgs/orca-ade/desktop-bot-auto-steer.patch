@@ -11,10 +11,10 @@ index a02504df6da..fa6802cc9a4 100644
          text,
          chat: getOptionalStringFlag(flags, 'chat'),
 diff --git a/src/cli/specs/bot.ts b/src/cli/specs/bot.ts
-index 70c25128620..d00a7f42269 100644
+index ec70fa9dd19..e47d7bed2dd 100644
 --- a/src/cli/specs/bot.ts
 +++ b/src/cli/specs/bot.ts
-@@ -35,10 +35,10 @@ export const BOT_COMMAND_SPECS: CommandSpec[] = [
+@@ -36,10 +36,10 @@ export const BOT_COMMAND_SPECS: CommandSpec[] = [
      path: ['bot', 'send'],
      summary: 'Send your own message directly into a bot chat',
      usage:
@@ -60,7 +60,7 @@ index da20efa728e..b869de1d7bd 100644
        ...(run?.beforeDelivery ? { beforeRun: () => assertBotRunWanted(run) } : {}),
        ...botRunAdmission(run, () => assertBotRunWanted(run), sessionId, operationId, body)
 diff --git a/src/main/bots/bot-chat-session.ts b/src/main/bots/bot-chat-session.ts
-index 82082068070..c276b055c65 100644
+index b6f316266cb..224b3ab2a60 100644
 --- a/src/main/bots/bot-chat-session.ts
 +++ b/src/main/bots/bot-chat-session.ts
 @@ -26,7 +26,10 @@ import {
@@ -75,7 +75,7 @@ index 82082068070..c276b055c65 100644
  import { mintAgentSessionOperationId } from '../runtime/orchestration/mailbox/structured-pointer/structured-pointer-operation-id'
  import { createStructuredAgentSessionForWorktree } from '../runtime/rpc/methods/structured-sessions/creation/structured-agent-session-create'
  import { createBackgroundStructuredAgentSession } from '../runtime/rpc/methods/structured-agent-session-create-background'
-@@ -201,10 +204,11 @@ export function botChatSessions(deps: BotChatDependencies) {
+@@ -202,10 +205,11 @@ export function botChatSessions(deps: BotChatDependencies) {
      text: string,
      from?: BotChatSender,
      run?: BotRunFields,
@@ -89,7 +89,7 @@ index 82082068070..c276b055c65 100644
      )
  
    /** As `sendToChat`, into another of the bot's chats the caller already checked takes mail. */
-@@ -214,11 +218,12 @@ export function botChatSessions(deps: BotChatDependencies) {
+@@ -215,11 +219,12 @@ export function botChatSessions(deps: BotChatDependencies) {
      text: string,
      run?: BotRunFields,
      from?: BotChatSender,

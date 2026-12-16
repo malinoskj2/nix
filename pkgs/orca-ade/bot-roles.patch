@@ -140,10 +140,10 @@ index 523adcc82c5..ff01492d0bd 100644
            aria-hidden
            className={cn('size-3 shrink-0 text-muted-foreground', BOT_EDIT_HINT)}
 diff --git a/src/renderer/src/components/bots/BotPanelHeader.tsx b/src/renderer/src/components/bots/BotPanelHeader.tsx
-index bfac265b0f3..4be8adbd07e 100644
+index 71e0c9be2d5..24fc7a45085 100644
 --- a/src/renderer/src/components/bots/BotPanelHeader.tsx
 +++ b/src/renderer/src/components/bots/BotPanelHeader.tsx
-@@ -36,6 +36,7 @@ import { formatWaitTime } from './bot-wait-copy'
+@@ -37,6 +37,7 @@ import { formatWaitTime } from './bot-wait-copy'
  import { useBotStatusWorkerWorkspaces } from './use-bot-worker-statuses'
  import { useBotUsageLimitStops } from './use-bot-usage-limit-stops'
  import { UsageLimitStopMark } from './BotUsageLimitMark'
@@ -151,7 +151,7 @@ index bfac265b0f3..4be8adbd07e 100644
  import { folderWorkspaceKey } from '../../../../shared/workspace/identity/workspace-scope'
  import { appStoreActions } from '@/store/actions'
  
-@@ -206,7 +207,9 @@ export function BotPanelHeader({
+@@ -207,7 +208,9 @@ export function BotPanelHeader({
          </BotPictureButton>
        </fieldset>
        <div className="min-w-0 flex-1">
@@ -490,7 +490,7 @@ index 00000000000..a7b579a494b
 +  )
 +}
 diff --git a/src/renderer/src/components/bots/settings-view/BotSettingsRoot.tsx b/src/renderer/src/components/bots/settings-view/BotSettingsRoot.tsx
-index 129425ef2cf..fdd6cf1ff7f 100644
+index 8ce6a5fe54b..70f63d0e1dc 100644
 --- a/src/renderer/src/components/bots/settings-view/BotSettingsRoot.tsx
 +++ b/src/renderer/src/components/bots/settings-view/BotSettingsRoot.tsx
 @@ -57,6 +57,7 @@ import { SettingsControlsOffContext, SettingsInsetGroup, SettingsInsetRow } from
@@ -501,7 +501,7 @@ index 129425ef2cf..fdd6cf1ff7f 100644
  
  type Update = (updates: BotUpdateParams['updates']) => Promise<Bot | null>
  
-@@ -333,6 +334,7 @@ export function BotSettingsRoot({
+@@ -334,6 +335,7 @@ export function BotSettingsRoot({
          </div>
        </div>
        <SettingsInsetGroup title={t('settings.bots.agent', 'Agent')}>

@@ -63,10 +63,10 @@ index 00000000000..4c01ea005d3
 +  }
 +)
 diff --git a/src/main/acp/launch/acp-launch-invocation.ts b/src/main/acp/launch/acp-launch-invocation.ts
-index 660f3981da9..a58bf415473 100644
+index a8eb587c437..0a949a77895 100644
 --- a/src/main/acp/launch/acp-launch-invocation.ts
 +++ b/src/main/acp/launch/acp-launch-invocation.ts
-@@ -27,6 +27,9 @@ export type AcpLaunchInvocationDeps = {
+@@ -31,6 +31,9 @@ export type AcpLaunchInvocationDeps = {
    resolveWorkingDirectory?: () => Promise<string> | string
    /** The chat launching: one whose agent the terminal host kept reattaches without its program. */
    chat?: string
@@ -77,18 +77,18 @@ index 660f3981da9..a58bf415473 100644
    AcpStructuredLaunchPartDeps,
    'resolveCommand' | 'homePath' | 'inheritedEnv' | 'dataDirectory'
 diff --git a/src/main/acp/launch/acp-structured-launch-resolution.ts b/src/main/acp/launch/acp-structured-launch-resolution.ts
-index 180dbd93434..03a5cb0279d 100644
+index 9262822ef52..f65348bdc01 100644
 --- a/src/main/acp/launch/acp-structured-launch-resolution.ts
 +++ b/src/main/acp/launch/acp-structured-launch-resolution.ts
-@@ -43,6 +43,7 @@ import {
- } from './acp-visuals-instructions'
+@@ -44,6 +44,7 @@ import {
  import { withAcpToolFreeFolder } from '../session/acp-tool-free-run'
+ export type { AcpToolFreeStore } from '../session/acp-tool-free-run'
  export { acpProcessEnvironment } from './acp-launch-invocation'
 +import { nixSandboxedAcpSpec } from '../../native-chat/nix-sandboxed-acp-launch'
  
  export type AcpStructuredLaunch = StructuredAgentCommand &
    AcpVisualsLaunchFields &
-@@ -150,9 +151,12 @@ async function readAcpLaunchInvocation(
+@@ -151,9 +152,12 @@ async function readAcpLaunchInvocation(
    )
    const commandSettings = deps.resolveCommandSettings?.()
    const auth = launchAntigravityChatAuth(baseSpec, commandSettings?.antigravityChatAuth)
@@ -102,7 +102,7 @@ index 180dbd93434..03a5cb0279d 100644
    const scrubbed = spec.scrubEnvironment?.(env, deps.inheritedEnv ?? process.env, auth) ?? []
    const authEnv = auth ? await antigravityChatAuthEnvironment(auth, env) : undefined
    if (auth) {
-@@ -198,6 +202,7 @@ export function acpStructuredLaunchPart(
+@@ -199,6 +203,7 @@ export function acpStructuredLaunchPart(
        resolveCommandSettings: basis.commandSettings,
        refreshEnvironmentAfterMiss: basis.refreshAfterMissingProgram,
        resolveWorkingDirectory: basis.launchDirectory,
@@ -580,10 +580,10 @@ index 00000000000..203d7281b4a
 +  expect(generateText).not.toHaveBeenCalled()
 +})
 diff --git a/src/main/runtime/agent-session/naming/structured-chat-naming-runtime.ts b/src/main/runtime/agent-session/naming/structured-chat-naming-runtime.ts
-index 91ccf99eb5e..b0557871b51 100644
+index 2e23e5893bd..7093bf36902 100644
 --- a/src/main/runtime/agent-session/naming/structured-chat-naming-runtime.ts
 +++ b/src/main/runtime/agent-session/naming/structured-chat-naming-runtime.ts
-@@ -77,6 +77,13 @@ export function structuredChatNamingDeps(
+@@ -86,6 +86,13 @@ export function structuredChatNamingDeps(
        })
        const useChatAgent = !recipe.agentId && !recipe.agentArgs?.trim()
        const log = { scope: 'conversation-name', sessionId: record.sessionId }

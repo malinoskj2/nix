@@ -1,5 +1,5 @@
 diff --git a/src/main/bots/bot-preamble.ts b/src/main/bots/bot-preamble.ts
-index faf5aa8e019..eeccd57656e 100644
+index 08d209f5e22..24e90901fa9 100644
 --- a/src/main/bots/bot-preamble.ts
 +++ b/src/main/bots/bot-preamble.ts
 @@ -30,7 +30,7 @@ const BOT_SCRATCH_FOLDER =

@@ -74,7 +74,7 @@ index b978fb73e9f..af315652f1c 100644
 +    : environment
 +}
 diff --git a/src/main/runtime/agent-session/installation/runtime-structured-agent-host.ts b/src/main/runtime/agent-session/installation/runtime-structured-agent-host.ts
-index dd5cb684dca..bb68da71a4b 100644
+index 7de5c28af4b..fc2783e30c5 100644
 --- a/src/main/runtime/agent-session/installation/runtime-structured-agent-host.ts
 +++ b/src/main/runtime/agent-session/installation/runtime-structured-agent-host.ts
 @@ -7,9 +7,8 @@ import {
@@ -121,7 +121,7 @@ index dd5cb684dca..bb68da71a4b 100644
          resolveStructuredCodexAccountKind(home, this.requireStore().getSettings()),
        bindClaudeRateLimits: (home, accountId) =>
 diff --git a/src/main/runtime/agent-session/installation/structured-agent-session-runtime-contract.ts b/src/main/runtime/agent-session/installation/structured-agent-session-runtime-contract.ts
-index 46d8422b5ef..4bee66be36c 100644
+index 82e31f5bf3f..a49c1a73cb0 100644
 --- a/src/main/runtime/agent-session/installation/structured-agent-session-runtime-contract.ts
 +++ b/src/main/runtime/agent-session/installation/structured-agent-session-runtime-contract.ts
 @@ -88,7 +88,10 @@ export type StructuredAgentSessionRuntimeDeps = StructuredAgentSessionTransportO

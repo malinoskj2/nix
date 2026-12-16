@@ -1,8 +1,8 @@
 diff --git a/src/cli/skills/bundled-skill-guides.ts b/src/cli/skills/bundled-skill-guides.ts
-index ed48238040a..23557bf038a 100644
+index 6fd2f3f328d..f162fa67483 100644
 --- a/src/cli/skills/bundled-skill-guides.ts
 +++ b/src/cli/skills/bundled-skill-guides.ts
-@@ -4814,6 +4814,9 @@ const ORCHESTRATION_MARKDOWN = [
+@@ -4817,6 +4817,9 @@ const ORCHESTRATION_MARKDOWN = [
    "  your answer to its question or handoff (24 hours, or until its item closes),",
    "  a status to it is refused: reply to it instead. A reply can follow an earlier",
    "  acceptance, and each reply wakes the asker.",
@@ -53,10 +53,10 @@ index 22b6b809ea6..05fe5bbce46 100644
    return mail.images === input.images ? { to } : { to, body: itemMailFilesBody(mail) }
  }
 diff --git a/src/main/runtime/rpc/methods/orchestration/messaging/bot-request-send-args.ts b/src/main/runtime/rpc/methods/orchestration/messaging/bot-request-send-args.ts
-index 1a5da541ae2..5c676297b28 100644
+index a72d13e45e5..8bbfe9f6cad 100644
 --- a/src/main/runtime/rpc/methods/orchestration/messaging/bot-request-send-args.ts
 +++ b/src/main/runtime/rpc/methods/orchestration/messaging/bot-request-send-args.ts
-@@ -8,7 +8,7 @@ import type { SendParams } from './send-params'
+@@ -7,7 +7,7 @@ import type { SendParams } from './send-params'
  
  export type SendParamsInput = Pick<
    z.infer<typeof SendParams>,

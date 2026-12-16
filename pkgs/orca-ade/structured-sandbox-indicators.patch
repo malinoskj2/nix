@@ -11,7 +11,7 @@ index dc607a97b0f..f211c295770 100644
      ...structuredSummaryHostProgram(record),
      ...structuredSummaryConversationNaming(record, undefined),
 diff --git a/src/main/native-chat/agent-session-wire/observations/structured-agent-session-status-summary-equality.ts b/src/main/native-chat/agent-session-wire/observations/structured-agent-session-status-summary-equality.ts
-index 4eb80ff3113..5e894173b12 100644
+index 90b8ddb3c17..9976642557d 100644
 --- a/src/main/native-chat/agent-session-wire/observations/structured-agent-session-status-summary-equality.ts
 +++ b/src/main/native-chat/agent-session-wire/observations/structured-agent-session-status-summary-equality.ts
 @@ -13,6 +13,7 @@ export function structuredStatusSummariesEqual(
@@ -23,10 +23,10 @@ index 4eb80ff3113..5e894173b12 100644
      a.usageLimitContinue?.resetsAt === b.usageLimitContinue?.resetsAt &&
      a.usageLimitContinue?.state === b.usageLimitContinue?.state &&
 diff --git a/src/main/native-chat/agent-session-wire/observations/structured-agent-session-status-summary.ts b/src/main/native-chat/agent-session-wire/observations/structured-agent-session-status-summary.ts
-index d1625da9819..7b58dfc96fe 100644
+index 75d94d1b4f6..a3453a1d0d1 100644
 --- a/src/main/native-chat/agent-session-wire/observations/structured-agent-session-status-summary.ts
 +++ b/src/main/native-chat/agent-session-wire/observations/structured-agent-session-status-summary.ts
-@@ -78,6 +78,7 @@ export function structuredAgentSessionStatusSummary({
+@@ -80,6 +80,7 @@ export function structuredAgentSessionStatusSummary({
    const launchDirectory = record ? agentSessionPinnedLaunchDirectory(record) : undefined
    return {
      sessionId,
@@ -121,7 +121,7 @@ index 00000000000..48009a902c3
 +  })
 +})
 diff --git a/src/main/runtime/agent-session/installation/runtime-structured-agent-host.ts b/src/main/runtime/agent-session/installation/runtime-structured-agent-host.ts
-index 5314f4eac89..6faf2829b4b 100644
+index 8fb56b0a431..edaf6a3f384 100644
 --- a/src/main/runtime/agent-session/installation/runtime-structured-agent-host.ts
 +++ b/src/main/runtime/agent-session/installation/runtime-structured-agent-host.ts
 @@ -7,6 +7,9 @@ import {
@@ -152,10 +152,10 @@ index 5314f4eac89..6faf2829b4b 100644
  
    protected structuredAgentCatalogDependencies(): StructuredAgentModelCatalogDeps &
 diff --git a/src/main/runtime/agent-session/installation/structured-agent-session-host-assembly.ts b/src/main/runtime/agent-session/installation/structured-agent-session-host-assembly.ts
-index e5f0e33a91a..7cc8c2001d4 100644
+index 06ef4b909db..58fae90cb15 100644
 --- a/src/main/runtime/agent-session/installation/structured-agent-session-host-assembly.ts
 +++ b/src/main/runtime/agent-session/installation/structured-agent-session-host-assembly.ts
-@@ -118,6 +118,7 @@ export async function installOnJournal(
+@@ -117,6 +117,7 @@ export async function installOnJournal(
      ...(deps.canSwitchAntigravityAccount
        ? { canSwitchAntigravityAccount: deps.canSwitchAntigravityAccount }
        : {}),
@@ -947,7 +947,7 @@ index 5930bbe7947..14893c34556 100644
              <span className="inline-flex shrink-0" title={formatAgentTypeLabel(agent.agentType)}>
                <AgentTypeIcon agentType={agent.agentType} size={13} />
 diff --git a/src/renderer/src/components/tab-bar/terminal-tabs/SortableTab.tsx b/src/renderer/src/components/tab-bar/terminal-tabs/SortableTab.tsx
-index b7a236f644a..b3a9f7ef58e 100644
+index be72765e133..7104b7d3268 100644
 --- a/src/renderer/src/components/tab-bar/terminal-tabs/SortableTab.tsx
 +++ b/src/renderer/src/components/tab-bar/terminal-tabs/SortableTab.tsx
 @@ -1,3 +1,4 @@
@@ -955,7 +955,7 @@ index b7a236f644a..b3a9f7ef58e 100644
  import { ContextMenu, ContextMenuTrigger } from '@/components/ui/context-menu'
  import { chatPaneAddressTabId } from '../../../../../shared/agent-session/view/structured-agent-session-projection'
  import React, { useCallback, useEffect } from 'react'
-@@ -243,6 +244,13 @@ export default function SortableTab({
+@@ -245,6 +246,13 @@ export default function SortableTab({
          />
        )}
        <TabLeadingIcon spec={leadingIcon} isActive={isActive} />
@@ -970,10 +970,10 @@ index b7a236f644a..b3a9f7ef58e 100644
          <TabRenameInput
            ref={setRenameInputElement}
 diff --git a/src/shared/agent-session/agent-session-wire.ts b/src/shared/agent-session/agent-session-wire.ts
-index 9692c6f3240..056cee32e7b 100644
+index ab1f36c769c..13ca7cf4a22 100644
 --- a/src/shared/agent-session/agent-session-wire.ts
 +++ b/src/shared/agent-session/agent-session-wire.ts
-@@ -303,6 +303,8 @@ export type AgentSessionStatusSummary = {
+@@ -305,6 +305,8 @@ export type AgentSessionStatusSummary = {
    /** The chat runs on the host program's own login, which the sign-in method saved in Orca
     *  doesn't change (an Antigravity chat on agy's own home). Absent from older hosts. */
    ownLogin?: true
@@ -983,7 +983,7 @@ index 9692c6f3240..056cee32e7b 100644
     *  (a floating chat's pinned folder). Absent means resolve the workspace id; older hosts omit it. */
    launchDirectory?: string
 diff --git a/src/shared/agent-session/lifecycle/agent-session-record.ts b/src/shared/agent-session/lifecycle/agent-session-record.ts
-index f226e8f23ca..ea8d74dfeef 100644
+index 3978659f3ac..c3046ca7ad1 100644
 --- a/src/shared/agent-session/lifecycle/agent-session-record.ts
 +++ b/src/shared/agent-session/lifecycle/agent-session-record.ts
 @@ -139,6 +139,8 @@ export type AgentSessionRecord = AgentSessionProviderSwitchFields & {
@@ -995,11 +995,11 @@ index f226e8f23ca..ea8d74dfeef 100644
    launchDirectory?: string
    /** Provider options the user chose, replayed whenever a new owner starts the session. */
    options?: Record<string, string>
-@@ -335,6 +337,7 @@ export function isPersistedAgentSessionObservationRecord(
-       (record.conversationCommand === undefined ||
-         isAgentSessionConversationCommandRecord(record.conversationCommand)) &&
-       hasValidOptionalConversationNamingFields(record) &&
-+      (record.sandboxLaunch === undefined || typeof record.sandboxLaunch === 'boolean') &&
-       (record.launchArgs === undefined || isAgentSessionLaunchArgs(record.launchArgs)) &&
-       hasValidOptionalProviderSwitchFields(record) &&
-       !Object.hasOwn(record, 'launchEnv') &&
+@@ -334,6 +336,7 @@ export function isPersistedAgentSessionObservationRecord(
+     (record.conversationCommand === undefined ||
+       isAgentSessionConversationCommandRecord(record.conversationCommand)) &&
+     hasValidOptionalConversationNamingFields(record) &&
++    (record.sandboxLaunch === undefined || typeof record.sandboxLaunch === 'boolean') &&
+     (record.launchArgs === undefined || isAgentSessionLaunchArgs(record.launchArgs)) &&
+     hasValidOptionalProviderSwitchFields(record) &&
+     !Object.hasOwn(record, 'launchEnv') &&

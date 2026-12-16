@@ -1,8 +1,8 @@
 diff --git a/src/cli/runtime/launch.ts b/src/cli/runtime/launch.ts
-index 97b2ae937ba..4c5b9639a31 100644
+index a19149367f9..fd7348f9bca 100644
 --- a/src/cli/runtime/launch.ts
 +++ b/src/cli/runtime/launch.ts
-@@ -67,6 +67,7 @@ import {
+@@ -66,6 +66,7 @@ import {
    shouldRedactSupervisedStdout,
    type ServeSpawnChild
  } from './serve/startup/serve-pairing-redaction'
@@ -10,7 +10,7 @@ index 97b2ae937ba..4c5b9639a31 100644
  
  const STARTUP_ABORT_MS = 30_000
  
-@@ -105,12 +106,15 @@ export function launchOrcaApp(): void {
+@@ -104,12 +105,15 @@ export function launchOrcaApp(): void {
        }
      }
  

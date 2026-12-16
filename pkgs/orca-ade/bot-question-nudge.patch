@@ -1,8 +1,8 @@
 diff --git a/config/main-blocking-helper-baseline.txt b/config/main-blocking-helper-baseline.txt
-index 03c36fa45a1..6f886fe996c 100644
+index dfc5ec2a480..3ba76752d23 100644
 --- a/config/main-blocking-helper-baseline.txt
 +++ b/config/main-blocking-helper-baseline.txt
-@@ -1136,7 +1136,7 @@
+@@ -1134,7 +1134,7 @@
  1 src/main/runtime/orchestration/legacy-remote/federation-relay-enqueue.ts # its own transaction became savepoint-aware so a worker report and its record commit together; no new statements
  2 src/main/runtime/orchestration/legacy-remote/legacy-remote-db-methods.ts
  3 src/main/runtime/orchestration/legacy-remote/remote-dispatch-attachment-create.ts
@@ -12,10 +12,10 @@ index 03c36fa45a1..6f886fe996c 100644
  2 src/main/runtime/orchestration/workers/lifecycle/context-only-dispatch-release.ts
  1 src/main/runtime/orchestration/workers/turn-stops/worker-presence-report.ts # one savepoint per real worker presence change, around orchestration DB writes that were already synchronous, so the report and its record commit together
 diff --git a/src/main/bots/bot-request-view.ts b/src/main/bots/bot-request-view.ts
-index 5d2c8cc4326..6746dbf8652 100644
+index 0f413006cdc..04b7120a155 100644
 --- a/src/main/bots/bot-request-view.ts
 +++ b/src/main/bots/bot-request-view.ts
-@@ -314,6 +314,8 @@ export const BOT_REQUEST_DROP_REASONS = [
+@@ -315,6 +315,8 @@ export const BOT_REQUEST_DROP_REASONS = [
  ] as const
  export type BotRequestNoticeWhy =
    | 'ended'
@@ -24,7 +24,7 @@ index 5d2c8cc4326..6746dbf8652 100644
    | 'failed'
    | 'failed-continues'
    | (typeof BOT_REQUEST_DROP_REASONS)[number]
-@@ -341,17 +343,19 @@ export function botRequestUnansweredText(
+@@ -343,17 +345,19 @@ export function botRequestUnansweredText(
    const what =
      why === 'ended'
        ? `${bot} ended its turn without answering your ${record.purpose}`

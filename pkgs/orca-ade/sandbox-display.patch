@@ -1,5 +1,5 @@
 diff --git a/src/main/native-chat/agent-session-wire/acquisition/structured-agent-session-acquisition.ts b/src/main/native-chat/agent-session-wire/acquisition/structured-agent-session-acquisition.ts
-index 94b7d688921..4dc6f18bf3b 100644
+index d2b9d9e22ab..5ba8fd70ff4 100644
 --- a/src/main/native-chat/agent-session-wire/acquisition/structured-agent-session-acquisition.ts
 +++ b/src/main/native-chat/agent-session-wire/acquisition/structured-agent-session-acquisition.ts
 @@ -21,6 +21,7 @@ import type { AttachFlowInput } from './structured-agent-session-attach-flow'
@@ -1156,7 +1156,7 @@ index 00000000000..a52ec61b768
 +  })
 +}
 diff --git a/src/main/startup/main-process-ipc-bootstrap.ts b/src/main/startup/main-process-ipc-bootstrap.ts
-index 396a81c27b7..6ea1f266f60 100644
+index 2f1a15e5293..fbb45be2645 100644
 --- a/src/main/startup/main-process-ipc-bootstrap.ts
 +++ b/src/main/startup/main-process-ipc-bootstrap.ts
 @@ -11,6 +11,7 @@ import {
@@ -1775,7 +1775,7 @@ index 00af7b7d3f1..d3de856a8a0 100644
              <>
                <WorktreeContextMenuDeleteItems model={model} />
 diff --git a/src/renderer/src/components/tab-bar/terminal-tabs/SortableTabContextMenu.tsx b/src/renderer/src/components/tab-bar/terminal-tabs/SortableTabContextMenu.tsx
-index 7cef46e65f2..84f4325245b 100644
+index 33bcba97aaf..0dd2bf196b9 100644
 --- a/src/renderer/src/components/tab-bar/terminal-tabs/SortableTabContextMenu.tsx
 +++ b/src/renderer/src/components/tab-bar/terminal-tabs/SortableTabContextMenu.tsx
 @@ -16,6 +16,7 @@ import { CopyTabIdMenuItem } from '../pane-actions/CopyTabIdMenuItem'
@@ -1786,7 +1786,7 @@ index 7cef46e65f2..84f4325245b 100644
  
  type SortableTabContextMenuProps = {
    tab: Pick<TerminalTab, 'id' | 'worktreeId' | 'color'>
-@@ -151,6 +152,11 @@ export function SortableTabContextMenu({
+@@ -150,6 +151,11 @@ export function SortableTabContextMenu({
            {t('components.tab.bar.SortableTabContextMenu.allowAutoClose', 'Allow Auto-Close')}
          </ContextMenuItem>
        ) : null}

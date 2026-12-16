@@ -584,7 +584,7 @@ index c4184e87a95..ae4033fb8bb 100644
    }
  })
 diff --git a/src/renderer/src/components/native-chat/NativeChatBotRequestCard.tsx b/src/renderer/src/components/native-chat/NativeChatBotRequestCard.tsx
-index eae1e989f3e..9333b18e5d9 100644
+index c897b2a1528..c292ac28916 100644
 --- a/src/renderer/src/components/native-chat/NativeChatBotRequestCard.tsx
 +++ b/src/renderer/src/components/native-chat/NativeChatBotRequestCard.tsx
 @@ -42,6 +42,41 @@ const PIECES: Record<keyof typeof COPY, (values?: BotCardCopyValues) => string>

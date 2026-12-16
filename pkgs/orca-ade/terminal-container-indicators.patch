@@ -503,15 +503,15 @@ index c13db1c2db5..4984808955c 100644
            }
          })
 diff --git a/src/renderer/src/components/terminal-pane/titles/TerminalPaneHeaderOverlay.tsx b/src/renderer/src/components/terminal-pane/titles/TerminalPaneHeaderOverlay.tsx
-index 40a8a3b2921..836a03e5541 100644
+index 8f2c9a0d1bb..650c660a61e 100644
 --- a/src/renderer/src/components/terminal-pane/titles/TerminalPaneHeaderOverlay.tsx
 +++ b/src/renderer/src/components/terminal-pane/titles/TerminalPaneHeaderOverlay.tsx
 @@ -1,3 +1,4 @@
 +import { PaneContainerBadge } from '@/components/TerminalContainerBadge'
  import { TerminalPaneRecentImages } from './TerminalRecentImages'
- import { useAppStore } from '@/store'
+ import { useAppStoreKey } from '@/store/use-app-store-keys'
  import type { PaneTitleOverlayRect } from './pane-title-overlay-rects'
-@@ -239,6 +240,7 @@ export default function TerminalPaneHeaderOverlay({
+@@ -238,6 +239,7 @@ export default function TerminalPaneHeaderOverlay({
                    {title}
                  </button>
                ) : null}

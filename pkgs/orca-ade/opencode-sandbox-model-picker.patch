@@ -1,5 +1,5 @@
 diff --git a/src/main/acp/discovery/acp-model-catalog-probe.ts b/src/main/acp/discovery/acp-model-catalog-probe.ts
-index f0d02991796..498a9755e21 100644
+index 87dd28f5c54..80275b9a69c 100644
 --- a/src/main/acp/discovery/acp-model-catalog-probe.ts
 +++ b/src/main/acp/discovery/acp-model-catalog-probe.ts
 @@ -81,8 +81,10 @@ export function createAcpModelCatalogProbe(

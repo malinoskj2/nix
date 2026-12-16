@@ -116,7 +116,7 @@ index 45b9321937d..8e94499d8ab 100644
    ...CONNECTOR_POST_METHOD_NAMES
  ])
 diff --git a/src/cli/specs/bot.ts b/src/cli/specs/bot.ts
-index f771a85ca5b..0a1c088016b 100644
+index 7a1c43068e8..a27006448fb 100644
 --- a/src/cli/specs/bot.ts
 +++ b/src/cli/specs/bot.ts
 @@ -10,12 +10,32 @@ import { SLACK_MARKDOWN, SLACK_MENTION, TEXT_FILE } from './slack'
@@ -155,7 +155,7 @@ index f771a85ca5b..0a1c088016b 100644
    {
      path: ['bot', 'create'],
 diff --git a/src/main/bots/bot-preamble.ts b/src/main/bots/bot-preamble.ts
-index 37e5bb13a45..faf5aa8e019 100644
+index 3145ee94182..08d209f5e22 100644
 --- a/src/main/bots/bot-preamble.ts
 +++ b/src/main/bots/bot-preamble.ts
 @@ -30,6 +30,7 @@ const BOT_SCRATCH_FOLDER =
@@ -918,7 +918,7 @@ index 00000000000..714506392d5
 +  })
 +]
 diff --git a/src/main/runtime/rpc/methods/bots.ts b/src/main/runtime/rpc/methods/bots.ts
-index e3c8aa55da0..629e94855f9 100644
+index 456ce628a0b..04ab9c3344f 100644
 --- a/src/main/runtime/rpc/methods/bots.ts
 +++ b/src/main/runtime/rpc/methods/bots.ts
 @@ -1,12 +1,12 @@
@@ -1092,7 +1092,7 @@ index 00000000000..7a0bb299dde
 +export type DesktopVoiceTask = Omit<z.infer<typeof BotVoiceTask>, 'callerSessionId' | 'request'>
 +export type DesktopVoiceOrigin = z.infer<typeof BotVoiceReady>
 diff --git a/src/shared/rpc-contract/rpc-params-catalog.generated.ts b/src/shared/rpc-contract/rpc-params-catalog.generated.ts
-index 7decf229284..4ccc0639232 100644
+index afc8d591b15..b25750babe4 100644
 --- a/src/shared/rpc-contract/rpc-params-catalog.generated.ts
 +++ b/src/shared/rpc-contract/rpc-params-catalog.generated.ts
 @@ -1,7 +1,6 @@
@@ -1119,7 +1119,7 @@ index 7decf229284..4ccc0639232 100644
    BotChatTreeRead,
    BotChats,
    BotChatsOwn,
-@@ -1658,6 +1659,8 @@ export const RPC_PARAMS_BY_METHOD = {
+@@ -1661,6 +1662,8 @@ export const RPC_PARAMS_BY_METHOD = {
    'bots.upNext.seen': BotUpNextSeen,
    'bots.upNext.unseen': null,
    'bots.update': BotUpdate,

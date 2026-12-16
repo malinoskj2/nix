@@ -29,10 +29,10 @@ index 38d77a6b666..35c36859f50 100644
    }
    const invocation = deps.resolveCommand
 diff --git a/src/main/claude/structured/launch/claude-structured-launch-resolution.ts b/src/main/claude/structured/launch/claude-structured-launch-resolution.ts
-index 6e6c1044aeb..52d04bc6019 100644
+index 0fd0e171305..e57df8f4edb 100644
 --- a/src/main/claude/structured/launch/claude-structured-launch-resolution.ts
 +++ b/src/main/claude/structured/launch/claude-structured-launch-resolution.ts
-@@ -141,6 +141,7 @@ export function claudeStructuredLaunchPart(
+@@ -144,6 +144,7 @@ export function claudeStructuredLaunchPart(
      const cwd = await basis.launchDirectory()
      const envDeps: ClaudeEnvDeps & Pick<ClaudeStructuredLaunchPartDeps, 'resolveAuthPolicy'> = {
        ...(deps.resolveCommand ? { resolveCommand: deps.resolveCommand } : {}),
@@ -41,7 +41,7 @@ index 6e6c1044aeb..52d04bc6019 100644
        resolveInheritedEnv: basis.baseEnvironment,
        refreshEnvironmentAfterMiss: basis.refreshAfterMissingProgram,
 diff --git a/src/main/codex/structured/launch/codex-structured-launch-resolution.ts b/src/main/codex/structured/launch/codex-structured-launch-resolution.ts
-index 28d3aa47315..417008ab1b3 100644
+index 9f3143764b7..4a845a2db09 100644
 --- a/src/main/codex/structured/launch/codex-structured-launch-resolution.ts
 +++ b/src/main/codex/structured/launch/codex-structured-launch-resolution.ts
 @@ -58,6 +58,7 @@ export type CodexStructuredLaunchPartDeps = {
@@ -68,7 +68,7 @@ index 28d3aa47315..417008ab1b3 100644
      ...(homePath ? { homePath } : {}),
      ...(signal ? { signal } : {})
    }
-@@ -148,6 +151,7 @@ export function codexStructuredLaunchPart(
+@@ -167,6 +170,7 @@ export function codexStructuredLaunchPart(
      const recordHome = requireLegacyAgentSessionAccountHome(record.accountHome)
      const { command, prefixArgs, configuredProgram } = await resolveCodexStructuredInvocation({
        ...(deps.resolveCommand ? { resolveCommand: deps.resolveCommand } : {}),
@@ -100,10 +100,10 @@ index 81b284c27db..7079a53db44 100644
          ? { [params.accountHome.variable]: params.accountHome.path }
          : {})
 diff --git a/src/main/native-chat/agent-session-wire/host/structured-agent-session-host-types.ts b/src/main/native-chat/agent-session-wire/host/structured-agent-session-host-types.ts
-index 5d266b2afa2..02b9ada63e4 100644
+index f09d036beb4..70e248d3435 100644
 --- a/src/main/native-chat/agent-session-wire/host/structured-agent-session-host-types.ts
 +++ b/src/main/native-chat/agent-session-wire/host/structured-agent-session-host-types.ts
-@@ -212,7 +212,8 @@ export type StructuredAgentSessionHostDeps = {
+@@ -211,7 +211,8 @@ export type StructuredAgentSessionHostDeps = {
      provider: AgentSessionRecord['provider']
    ) => Promise<string[] | undefined> | string[] | undefined
    resolveLaunchEnv?: (
@@ -232,7 +232,7 @@ index 00000000000..b978fb73e9f
 +    : settings
 +}
 diff --git a/src/main/runtime/agent-session/installation/runtime-structured-agent-host.ts b/src/main/runtime/agent-session/installation/runtime-structured-agent-host.ts
-index 6faf2829b4b..dd5cb684dca 100644
+index edaf6a3f384..7de5c28af4b 100644
 --- a/src/main/runtime/agent-session/installation/runtime-structured-agent-host.ts
 +++ b/src/main/runtime/agent-session/installation/runtime-structured-agent-host.ts
 @@ -7,6 +7,8 @@ import {
@@ -303,7 +303,7 @@ index 6faf2829b4b..dd5cb684dca 100644
        resolveAgentCommandSettings: () => this.requireStore().getSettings(),
        resolveCodexAccountKind: (home) =>
 diff --git a/src/main/runtime/agent-session/installation/structured-agent-session-runtime-contract.ts b/src/main/runtime/agent-session/installation/structured-agent-session-runtime-contract.ts
-index f742e6aa72f..46d8422b5ef 100644
+index 1c853e7c20e..82e31f5bf3f 100644
 --- a/src/main/runtime/agent-session/installation/structured-agent-session-runtime-contract.ts
 +++ b/src/main/runtime/agent-session/installation/structured-agent-session-runtime-contract.ts
 @@ -39,11 +39,13 @@ export type StructuredAgentSessionRuntimeDeps = StructuredAgentSessionTransportO
