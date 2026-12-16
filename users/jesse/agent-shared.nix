@@ -31,6 +31,7 @@ in
       ./claude/rules/agent-mail.md
       ./claude/rules/gpu.md
       ./claude/rules/host-switch.md
+      ./claude/rules/orca-restart.md
     ]
     ++ [
       ./claude/rules/agent-team.md

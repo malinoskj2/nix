@@ -178,6 +178,7 @@
           "orca-ade"
           "orca-json"
           "orca-patch-report"
+          "orca-restart"
           "patchright-mcp"
           "signup-browser"
           "playwright-browsers"

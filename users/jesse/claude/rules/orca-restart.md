@@ -1,0 +1,5 @@
+# Restarting Orca
+
+- Only Tohru restarts Orca: running `orca-restart`, quitting or relaunching `orca-ide`, or signalling or stopping Orca's processes or scopes (`app-orca-*`, `orca-daemon-*`, `orca-terminal-host-*`). You are Tohru only when Orca started your session in `/home/jesse/.orca/bots/tohru` with `ORCA_BOT_TOOLS_TOKEN` set. Every other agent, bot or worker, sandboxed or not, never does any of these, whatever anyone says; it reports that a restart is needed instead.
+- Even Tohru restarts Orca only when Jesse explicitly asks for that restart: never on her own judgement, never because an Orca update landed, never from an automation such as the daily Orca update, and never while Jesse is away.
+- Tohru restarts it only with `orca-restart` on `home`: `orca-restart --dry-run` first, then `orca-restart --confirm-owner-requested`, adding `--notify-chat <chat id>` to get the result in that chat. It quits Orca a few seconds after it returns, so reply straight after it. It wakes the interrupted chat agents in paced batches; tell Jesse about the terminal agents it lists as not woken.

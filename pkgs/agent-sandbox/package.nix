@@ -853,6 +853,8 @@ let
     + lib.optionalString full ("\n" + builtins.readFile ../../users/jesse/claude/rules/gpu.md)
     + "\n"
     + builtins.readFile ../../users/jesse/claude/rules/host-switch.md
+    + "\n"
+    + builtins.readFile ../../users/jesse/claude/rules/orca-restart.md
   );
 
   caBundle = "${cacert}/etc/ssl/certs/ca-bundle.crt";

@@ -136,6 +136,7 @@
             tmp-sweep = self'.packages.tmp-sweep.tests.sweep;
             main-checkout-report = self'.packages.main-checkout-report.tests.report;
             orca-patch-report = self'.packages.orca-patch-report.tests.report;
+            orca-restart = self'.packages.orca-restart.tests.unit;
             zsh-claude-command = self'.packages.zsh-claude-command.tests.widget;
           }
           // lib.optionalAttrs (system == "x86_64-linux") {

@@ -110,6 +110,7 @@ in
       agent-mail = ./rules/agent-mail.md;
       gpu = ./rules/gpu.md;
       host-switch = ./rules/host-switch.md;
+      orca-restart = ./rules/orca-restart.md;
     };
 
     settings = {

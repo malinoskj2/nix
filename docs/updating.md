@@ -687,7 +687,14 @@ Treat a bump as a hardware change and test it on the device.
   telemetry needs the PostHog key and build identity that only upstream's CI
   compiles in, and this build and the release's orcad template both leave them
   unset; check that `orcad-server.js` still reads `ORCA_POSTHOG_WRITE_KEY` as an
-  unset global. Crashpad keeps its dumps local. Then, in Orca:
+  unset global. Crashpad keeps its dumps local. A switch leaves the running
+  Orca on the old release until it restarts, and only Jesse decides when: Tohru
+  restarts it with [`orca-restart`](../pkgs/orca-restart) when he asks, never
+  after an update or from an automation
+  ([orca-restart.md](../users/jesse/claude/rules/orca-restart.md)). It quits
+  Orca from a transient user unit, leaves the terminal daemon for the new Orca
+  to reattach, relaunches with `orca-ide open` and wakes the chat agents the
+  restart interrupted in paced batches. Then, in Orca:
   - connect a sandbox workspace over SSH and check that orcad deploys and its
     terminals open;
   - copy text from a terminal and the editor and paste it into another
