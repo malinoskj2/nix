@@ -35,6 +35,12 @@
       ref = "release-26.11";
       inputs.nixpkgs.follows = "nixpkgs";
     };
+    iets = {
+      type = "github";
+      owner = "numtide";
+      repo = "iets";
+      inputs.nixpkgs.follows = "nixpkgs-unstable";
+    };
     nix-index-database = {
       type = "github";
       owner = "nix-community";

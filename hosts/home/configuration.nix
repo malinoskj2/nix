@@ -47,6 +47,7 @@ in
     ./gpu-undervolt.nix
     ./greeter.nix
     ./host-switch.nix
+    ./iets.nix
     ./scratch-ssd.nix
     ./media-share.nix
     ./nic.nix

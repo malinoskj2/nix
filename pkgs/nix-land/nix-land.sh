@@ -34,6 +34,10 @@ Environment: NIX_LAND_REPO (default /home/jesse/nix).
 USAGE
 }
 
+# Under iets's classic mode, run the real Nix behind it: the checks gate on what the daemon's Nix
+# evaluates, not on iets's divergences.
+export IETS_NIX_FALLBACK=always
+
 repo=${NIX_LAND_REPO:-/home/jesse/nix}
 dry_run='' switch=1 refresh=1 branch='' source_worktree='' expected_sha=''
 while (($#)); do
