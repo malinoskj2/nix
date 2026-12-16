@@ -1,0 +1,549 @@
+{
+  "report": {
+    "id": 584603,
+    "global_id": "Z2lkOi8vaGFja2Vyb25lL1JlcG9ydC81ODQ2MDM=",
+    "url": "https://hackerone.com/reports/584603",
+    "title": "RCE on CS:GO client using unsanitized entity ID in EntityMsg message",
+    "state": "Closed",
+    "substate": "resolved",
+    "severity_rating": "critical",
+    "readable_substate": "Resolved",
+    "created_at": "2019-05-19T17:49:21.166Z",
+    "submitted_at": "2019-05-19T17:49:21.166Z",
+    "is_member_of_team?": false,
+    "is_organization_group_member?": false,
+    "is_triager?": false,
+    "reporter": {
+      "disabled": false,
+      "username": "teapotd",
+      "url": "/teapotd",
+      "profile_picture_urls": null,
+      "is_me?": false,
+      "cleared": false,
+      "verified": false,
+      "hackerone_triager": false,
+      "hacker_mediation": false
+    },
+    "team": {
+      "id": 23363,
+      "url": "https://hackerone.com/valve",
+      "handle": "valve",
+      "profile_picture_urls": null,
+      "permissions": [],
+      "submission_state": "open",
+      "default_currency": "usd",
+      "awards_miles": false,
+      "offers_bounties": true,
+      "state": "public_mode",
+      "only_cleared_hackers": false,
+      "pentest_feature_enabled?": false,
+      "pentest_retesting_ends_at": null,
+      "profile": {
+        "name": "Valve",
+        "twitter_handle": "",
+        "website": "https://www.valvesoftware.com",
+        "about": ""
+      }
+    },
+    "has_bounty?": true,
+    "can_view_team": true,
+    "can_view_report": true,
+    "is_external_bug": false,
+    "is_published": false,
+    "is_participant": false,
+    "has_collaborators": false,
+    "submitted_by_team_member": false,
+    "submitted_with_assistant": false,
+    "stage": 4,
+    "public": true,
+    "visibility": "no-content",
+    "cve_ids": [],
+    "singular_disclosure_disabled": true,
+    "disclosed_at": "2021-05-27T16:54:18.221Z",
+    "bug_reporter_agreed_on_going_public_at": "2021-05-04T05:04:37.779Z",
+    "team_member_agreed_on_going_public_at": "2021-05-27T16:54:18.030Z",
+    "comments_closed?": false,
+    "facebook_team?": false,
+    "team_private?": false,
+    "vulnerability_information": "",
+    "bounty_amount": "9000.0",
+    "formatted_bounty": "$9,000",
+    "weakness": {
+      "id": 8,
+      "name": "Out-of-bounds Read"
+    },
+    "original_report_id": null,
+    "original_report_url": null,
+    "attachments": [],
+    "allow_singular_disclosure_at": null,
+    "vote_count": 210,
+    "voters": [
+      "drauschkolb",
+      "fr1nge",
+      "jorgectf",
+      "aagat_sh",
+      "taha",
+      "arm4nd0",
+      "battle_angel",
+      "mr-k0anti",
+      "fqdn",
+      "mvc",
+      "and 200 more..."
+    ],
+    "severity": {
+      "rating": "critical",
+      "score": 9.6,
+      "author_type": "Team",
+      "metrics": {
+        "attack_vector": "network",
+        "attack_complexity": "low",
+        "privileges_required": "none",
+        "user_interaction": "required",
+        "scope": "changed",
+        "confidentiality": "high",
+        "integrity": "high",
+        "availability": "high"
+      }
+    },
+    "structured_scope": {
+      "databaseId": 1286,
+      "asset_type": "DOWNLOADABLE_EXECUTABLES",
+      "asset_identifier": "csgo.exe",
+      "max_severity": "critical"
+    },
+    "abilities": {
+      "assignable_team_members": [],
+      "assignable_team_member_groups": [],
+      "can_view_ave_report?": false
+    },
+    "is_exploit_agent_supported?": false,
+    "is_linear_agent_ui_supported?": false,
+    "summaries": [
+      {
+        "id": 56475,
+        "category": "team",
+        "content": "Title:         RCE on CS:GO client using unsanitized entity ID in EntityMsg message\nScope:         csgo.exe\nWeakness:      Out-of-bounds Read\nSeverity:      Critical (9.6)\nLink:          https://hackerone.com/reports/584603\nDate:          2019-05-19 17:49:21 +0000\nBy:            @chaynik\n\nDetails:\nVulnerability\n-------------\n\n`CSVCMsg_EntityMsg` message is used by server to notify client about generic actions regarding entities. The message is described using the following Protocol Buffer:\n\n```\nmessage CSVCMsg_EntityMsg {\n    optional int32 ent_index = 1;\n    optional int32 class_id = 2;\n    optional bytes ent_data = 3;\n}\n```\n\nThe pseudocode of function handling this message:\n\n```cpp\nvoid ProcessEntityMessage(CSVCMsg_EntityMsg *msg) {\n    IClientNetworkable *entity = entitylist->GetClientNetworkable(msg->ent_index);\n    if (entity) {\n        ...\n        entity->ReceiveMessage(...);\n        ...\n    }\n    ...\n}\n```\n\nNeither handler nor `GetClientNetworkable` check if entity index is valid - an arbitrary integer can be passed. This can lead to memory access outside of entity list and then to virtual function call on invalid object. By careful manipulation it can be used to divert control flow to attacker's payload.\n\nExploitation\n------------\n\nThe exploit is based on assumption that `client_panorama.dll` base address is known to the attacker. It can be procured using additional memory disclousure vulnerability, like #581774. Alternatively, in case of distributed attack guessing address may be viable (32-bit ASLR has low entropy).\n\nThe first stage is to find a variable with known address that can be controlled by server. For example, I chose to use map name because its copy is stored in a global variable somewhere in `client_panorama.dll`. Note that it's expected behavior and not a vulnerability.\n\nThen I crafted a payload containing ROP chain and fake `IClientNetworkable` object. The payload is sent to server as map name. Obviously, map name is a string and cannot contain null characters, but there's easy way to bypass this limitation by overwriting it several times.\n\nThe final step is to use the vulnerability to trick client into executing virtual function on the fake object. Entity list is a statically allocated array inside `client_panorama.dll`, so the offset to the payload is constant. An appropriate entity index is calculated from the offset and message is sent.\n\nThe ROP chain goal is to run Calculator app. Luckily, `client_panorama.dll` imports `IProcessUtils` interface from `tier0.dll` which can be used to start processes. It simplifies ROP chain considerably.\n\nProof of Concept\n----------------\n\nThe PoC script is demonstrating RCE capability on CS:GO client for Windows (version 13696, 2019-05-16 stable release).\n\n1. Download attached script: F492694\n2. Start CS:GO client\n3. Use a debugger to get the base address of `client_panorama.dll` and set `CLIENT_BASE` variable in downloaded script\n4. Run attached Python 3 script (possibly on another host)  \n**Note:** If you run this script on the same host as client you might need to change the default `PORT` (because for some reason CS:GO client uses it).\n5. Connect to the malicious server and wait for `calc.exe` to pop up\n\n{F492696}\n\nSimilarly as in #470520, Steam browser protocol can be used to launch an attack from web browser:\n\n1. Follow steps 1-4 as above\n2. Download attached HTML file (F492697) and set IP in iframe URL to malicious server\n3. Open downloaded HTML file and wait for `calc.exe` to pop up\n\n{F492695}\n\n## Impact\n\nAn attacker can execute arbitrary code on the computer of anyone who attempts to connect to the server. After succesful exploitation an attacker can gain control over victim's computer and do whatever they want.\n\nThe connection to the server can be initiated manually by the victim or automatically using Steam browser protocol on malicious web site.\n\nThe likelihood of victim joining the server via in-game server browser can be greatly improved by faking high player count and further social engineering. Many players sort server list by player amount.\n\nIn case of an attack from web browser many users don't need to click `Open steam` and this method requires no further interaction from user - connection will be initiated without confirmation (even CS:GO client will be started if it's not running).\n\n",
+        "updated_at": "2021-05-27T16:54:08.186Z",
+        "can_view?": true,
+        "can_create?": false,
+        "attachments": [],
+        "user": {
+          "id": 300268,
+          "username": "mcjohn",
+          "name": "mcjohn",
+          "bio": null,
+          "cleared": false,
+          "verified": false,
+          "website": null,
+          "location": null,
+          "created_at": "2018-06-30T00:26:54.841Z",
+          "url": "https://hackerone.com/mcjohn",
+          "hackerone_triager": false,
+          "hackerone_employee": false,
+          "user_type": "company",
+          "profile_picture_urls": null
+        }
+      },
+      {
+        "category": "researcher",
+        "can_view?": true,
+        "can_create?": false
+      }
+    ]
+  },
+  "activities": [
+    {
+      "__typename": "ActivitiesBugFiled",
+      "_id": "4876491",
+      "message": null,
+      "created_at": "2019-05-19T21:24:27.378Z",
+      "internal": null,
+      "actor": {
+        "__typename": "User",
+        "username": "teapotd",
+        "name": "teapotd"
+      },
+      "attachments": []
+    },
+    {
+      "__typename": "ActivitiesComment",
+      "_id": "4895331",
+      "message": null,
+      "created_at": "2019-05-21T16:25:17.887Z",
+      "internal": null,
+      "actor": {
+        "__typename": "User",
+        "username": "h1_analyst_fernando",
+        "name": ""
+      },
+      "attachments": []
+    },
+    {
+      "__typename": "ActivitiesComment",
+      "_id": "5014235",
+      "message": null,
+      "created_at": "2019-06-06T08:47:05.030Z",
+      "internal": null,
+      "actor": {
+        "__typename": "User",
+        "username": "teapotd",
+        "name": "teapotd"
+      },
+      "attachments": []
+    },
+    {
+      "__typename": "ActivitiesComment",
+      "_id": "5060060",
+      "message": null,
+      "created_at": "2019-06-11T23:22:11.106Z",
+      "internal": null,
+      "actor": {
+        "__typename": "User",
+        "username": "h1_analyst_fernando",
+        "name": ""
+      },
+      "attachments": []
+    },
+    {
+      "__typename": "ActivitiesComment",
+      "_id": "5491625",
+      "message": null,
+      "created_at": "2019-08-02T20:23:13.037Z",
+      "internal": null,
+      "actor": {
+        "__typename": "User",
+        "username": "teapotd",
+        "name": "teapotd"
+      },
+      "attachments": []
+    },
+    {
+      "__typename": "ActivitiesComment",
+      "_id": "5621283",
+      "message": null,
+      "created_at": "2019-08-20T20:21:27.477Z",
+      "internal": null,
+      "actor": {
+        "__typename": "User",
+        "username": "h1_analyst_oceana",
+        "name": "h1_analyst_oceana"
+      },
+      "attachments": []
+    },
+    {
+      "__typename": "ActivitiesBugNeedsMoreInfo",
+      "_id": "5631762",
+      "message": null,
+      "created_at": "2019-08-21T20:56:29.115Z",
+      "internal": null,
+      "actor": {
+        "__typename": "User",
+        "username": "h1_analyst_oceana",
+        "name": "h1_analyst_oceana"
+      },
+      "attachments": []
+    },
+    {
+      "__typename": "ActivitiesBugNew",
+      "_id": "5632614",
+      "message": null,
+      "created_at": "2019-08-21T21:34:54.216Z",
+      "internal": null,
+      "actor": {
+        "__typename": "User",
+        "username": "teapotd",
+        "name": "teapotd"
+      },
+      "attachments": []
+    },
+    {
+      "__typename": "ActivitiesComment",
+      "_id": "5643329",
+      "message": null,
+      "created_at": "2019-08-22T21:15:53.522Z",
+      "internal": null,
+      "actor": {
+        "__typename": "User",
+        "username": "teapotd",
+        "name": "teapotd"
+      },
+      "attachments": []
+    },
+    {
+      "__typename": "ActivitiesBugTriaged",
+      "_id": "5649128",
+      "message": null,
+      "created_at": "2019-08-23T15:18:38.549Z",
+      "internal": null,
+      "actor": {
+        "__typename": "User",
+        "username": "h1_analyst_oceana",
+        "name": "h1_analyst_oceana"
+      },
+      "attachments": []
+    },
+    {
+      "__typename": "ActivitiesComment",
+      "_id": "5649256",
+      "message": null,
+      "created_at": "2019-08-23T15:30:54.678Z",
+      "internal": null,
+      "actor": {
+        "__typename": "User",
+        "username": "teapotd",
+        "name": "teapotd"
+      },
+      "attachments": []
+    },
+    {
+      "__typename": "ActivitiesReportSeverityUpdated",
+      "_id": "5649290",
+      "message": null,
+      "created_at": "2019-08-23T15:35:52.635Z",
+      "internal": null,
+      "actor": {
+        "__typename": "User",
+        "username": "h1_analyst_oceana",
+        "name": "h1_analyst_oceana"
+      },
+      "attachments": [],
+      "old_severity": {
+        "rating": "critical",
+        "score": null
+      },
+      "new_severity": {
+        "rating": "critical",
+        "score": 9.6
+      }
+    },
+    {
+      "__typename": "ActivitiesBountyAwarded",
+      "_id": "5733226",
+      "message": null,
+      "created_at": "2019-09-05T00:20:58.383Z",
+      "internal": null,
+      "actor": {
+        "__typename": "User",
+        "username": "percybysshe",
+        "name": "Percy"
+      },
+      "attachments": [],
+      "bounty": {
+        "amount": "9000.00",
+        "bonus_amount": "0.00",
+        "awarded_amount": "9000.00",
+        "awarded_bonus_amount": "0.00",
+        "awarded_currency": "USD"
+      }
+    },
+    {
+      "__typename": "ActivitiesComment",
+      "_id": "5736953",
+      "message": null,
+      "created_at": "2019-09-05T09:28:16.445Z",
+      "internal": null,
+      "actor": {
+        "__typename": "User",
+        "username": "teapotd",
+        "name": "teapotd"
+      },
+      "attachments": []
+    },
+    {
+      "__typename": "ActivitiesComment",
+      "_id": "6561278",
+      "message": null,
+      "created_at": "2019-12-16T17:45:10.362Z",
+      "internal": null,
+      "actor": {
+        "__typename": "User",
+        "username": "teapotd",
+        "name": "teapotd"
+      },
+      "attachments": []
+    },
+    {
+      "__typename": "ActivitiesComment",
+      "_id": "6613123",
+      "message": null,
+      "created_at": "2019-12-23T16:00:46.991Z",
+      "internal": null,
+      "actor": {
+        "__typename": "User",
+        "username": "h1_analyst_oceana",
+        "name": "h1_analyst_oceana"
+      },
+      "attachments": []
+    },
+    {
+      "__typename": "ActivitiesComment",
+      "_id": "8565133",
+      "message": null,
+      "created_at": "2020-07-10T22:21:29.557Z",
+      "internal": null,
+      "actor": {
+        "__typename": "User",
+        "username": "teapotd",
+        "name": "teapotd"
+      },
+      "attachments": []
+    },
+    {
+      "__typename": "ActivitiesComment",
+      "_id": "8609022",
+      "message": null,
+      "created_at": "2020-07-15T15:23:53.097Z",
+      "internal": null,
+      "actor": {
+        "__typename": "User",
+        "username": "h1_analyst_oceana",
+        "name": "h1_analyst_oceana"
+      },
+      "attachments": []
+    },
+    {
+      "__typename": "ActivitiesComment",
+      "_id": "9229739",
+      "message": null,
+      "created_at": "2020-09-15T18:12:30.811Z",
+      "internal": null,
+      "actor": {
+        "__typename": "User",
+        "username": "teapotd",
+        "name": "teapotd"
+      },
+      "attachments": []
+    },
+    {
+      "__typename": "ActivitiesComment",
+      "_id": "11425975",
+      "message": null,
+      "created_at": "2021-04-17T17:29:45.819Z",
+      "internal": null,
+      "actor": {
+        "__typename": "User",
+        "username": "teapotd",
+        "name": "teapotd"
+      },
+      "attachments": []
+    },
+    {
+      "__typename": "ActivitiesComment",
+      "_id": "11445233",
+      "message": null,
+      "created_at": "2021-04-19T20:34:16.970Z",
+      "internal": null,
+      "actor": {
+        "__typename": "User",
+        "username": "h1_analyst_oceana",
+        "name": "h1_analyst_oceana"
+      },
+      "attachments": []
+    },
+    {
+      "__typename": "ActivitiesComment",
+      "_id": "11584865",
+      "message": null,
+      "created_at": "2021-04-30T23:25:09.888Z",
+      "internal": null,
+      "actor": {
+        "__typename": "User",
+        "username": "mcjohn",
+        "name": "mcjohn"
+      },
+      "attachments": []
+    },
+    {
+      "__typename": "ActivitiesComment",
+      "_id": "11587436",
+      "message": null,
+      "created_at": "2021-05-01T11:13:04.827Z",
+      "internal": null,
+      "actor": {
+        "__typename": "User",
+        "username": "teapotd",
+        "name": "teapotd"
+      },
+      "attachments": []
+    },
+    {
+      "__typename": "ActivitiesComment",
+      "_id": "11605708",
+      "message": null,
+      "created_at": "2021-05-04T00:02:25.853Z",
+      "internal": null,
+      "actor": {
+        "__typename": "User",
+        "username": "mcjohn",
+        "name": "mcjohn"
+      },
+      "attachments": []
+    },
+    {
+      "__typename": "ActivitiesBugResolved",
+      "_id": "11605709",
+      "message": null,
+      "created_at": "2021-05-04T00:02:53.683Z",
+      "internal": null,
+      "actor": {
+        "__typename": "User",
+        "username": "mcjohn",
+        "name": "mcjohn"
+      },
+      "attachments": []
+    },
+    {
+      "__typename": "ActivitiesAgreedOnGoingPublic",
+      "_id": "11607363",
+      "message": null,
+      "created_at": "2021-05-04T05:04:37.801Z",
+      "internal": null,
+      "actor": {
+        "__typename": "User",
+        "username": "teapotd",
+        "name": "teapotd"
+      },
+      "attachments": []
+    },
+    {
+      "__typename": "ActivitiesComment",
+      "_id": "11831941",
+      "message": null,
+      "created_at": "2021-05-21T08:29:55.298Z",
+      "internal": null,
+      "actor": {
+        "__typename": "User",
+        "username": "teapotd",
+        "name": "teapotd"
+      },
+      "attachments": []
+    },
+    {
+      "__typename": "ActivitiesAgreedOnGoingPublic",
+      "_id": "11905822",
+      "message": null,
+      "created_at": "2021-05-27T16:54:18.066Z",
+      "internal": null,
+      "actor": {
+        "__typename": "User",
+        "username": "mcjohn",
+        "name": "mcjohn"
+      },
+      "attachments": []
+    },
+    {
+      "__typename": "ActivitiesReportBecamePublic",
+      "_id": "11905823",
+      "message": null,
+      "created_at": "2021-05-27T16:54:18.278Z",
+      "internal": null,
+      "actor": {
+        "__typename": "User",
+        "username": "mcjohn",
+        "name": "mcjohn"
+      },
+      "attachments": []
+    }
+  ],
+  "activitiesTotal": 29
+}

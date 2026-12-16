@@ -27,6 +27,7 @@ in
 
   home.packages = with pkgs; [
     blender
+    h1-reports
     ktx-tools
     last30days
     media-transcribe

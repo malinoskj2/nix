@@ -56,6 +56,7 @@ in
       council = ./skills/council;
       game-latency = ./skills/game-latency;
       gauntlet = ./skills/gauntlet;
+      h1-reports = ./skills/h1-reports;
       laravel-build-jesse = ./skills/laravel-build-jesse;
       laravel-orchestrator = ./skills/laravel-orchestrator;
       laravel-review-jesse = ./skills/laravel-review-jesse;

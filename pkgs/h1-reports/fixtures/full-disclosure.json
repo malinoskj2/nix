@@ -1,0 +1,42 @@
+{
+  "report": {
+    "id": 1000001,
+    "url": "https://hackerone.com/reports/1000001",
+    "title": "Stored XSS | in <profile> name",
+    "state": "Closed",
+    "substate": "resolved",
+    "readable_substate": "Resolved",
+    "created_at": "2023-01-02T03:04:05.000Z",
+    "submitted_at": "2023-01-02T03:04:05.000Z",
+    "disclosed_at": "2023-03-04T05:06:07.000Z",
+    "reporter": { "username": "alice" },
+    "team": { "handle": "example", "url": "https://hackerone.com/example", "profile": { "name": "Example Corp" } },
+    "visibility": "full",
+    "public": true,
+    "cve_ids": ["CVE-2023-0001"],
+    "vulnerability_information": "## Summary\nThe `name` field is reflected.\n\nSteps\n-----\n\n```html\n<script>alert(1)</script>\n## not a heading\nF77\n```\n\nSee {F77} and F78.\n\n```js\nunterminated();",
+    "bounty_amount": "1500.0",
+    "formatted_bounty": "$1,500",
+    "weakness": { "id": 60, "name": "Cross-site Scripting (XSS) - Stored" },
+    "attachments": [
+      { "id": 77, "file_name": "poc.png", "expiring_url": "https://example.invalid/poc.png", "file_size": 1234, "type": "image/png" }
+    ],
+    "vote_count": 3,
+    "severity": { "rating": "high", "score": 7.1, "author_type": "Team", "metrics": { "attack_vector": "network", "attack_complexity": "low", "privileges_required": "low", "user_interaction": "required", "scope": "changed", "confidentiality": "high", "integrity": "low", "availability": "none" } },
+    "structured_scope": { "asset_type": "URL", "asset_identifier": "app.example.com" },
+    "summaries": [
+      { "category": "team", "content": "Fixed by encoding output.", "updated_at": "2023-03-04T05:00:00.000Z", "user": { "username": "bob" } },
+      { "category": "researcher", "content": "Thanks for the quick fix!", "user": { "username": "alice" } }
+    ]
+  },
+  "activities": [
+    { "__typename": "ActivitiesBountyAwarded", "_id": "5", "message": "Nice find.", "created_at": "2023-02-01T00:00:00.000Z", "actor": { "__typename": "Team", "handle": "example", "name": "Example Corp" }, "attachments": [], "bounty": { "amount": "1000.00", "bonus_amount": "500.00", "awarded_amount": "1000.00", "awarded_bonus_amount": "500.00", "awarded_currency": "USD" } },
+    { "__typename": "ActivitiesBugFiled", "_id": "1", "message": "", "created_at": "2023-01-02T03:04:05.000Z", "actor": { "__typename": "User", "username": "alice" }, "attachments": [] },
+    { "__typename": "ActivitiesComment", "_id": "2", "message": "Can you share a video?\n```\nopen fence", "created_at": "2023-01-03T00:00:00.000Z", "actor": { "__typename": "User", "username": "triager_tom" }, "attachments": [] },
+    { "__typename": "ActivitiesComment", "_id": "3", "message": "Here: {F78}", "created_at": "2023-01-04T00:00:00.000Z", "actor": { "__typename": "User", "username": "alice" }, "attachments": [ { "_id": "78", "file_name": "video.mp4", "content_type": "video/mp4", "expiring_url": "https://example.invalid/video.mp4", "file_size": 999 } ] },
+    { "__typename": "ActivitiesReportSeverityUpdated", "_id": "4", "message": null, "created_at": "2023-01-05T00:00:00.000Z", "actor": { "__typename": "User", "username": "triager_tom" }, "old_severity": { "rating": "medium", "score": 5 }, "new_severity": { "rating": "high", "score": 7.1 } },
+    { "__typename": "ActivitiesBugDuplicate", "_id": "6", "message": null, "created_at": "2023-02-02T00:00:00.000Z", "actor": { "__typename": "User", "username": "triager_tom" }, "original_report_id": 42 },
+    { "__typename": "ActivitiesSomethingNew", "_id": "7", "message": "future type", "created_at": "2023-02-03T00:00:00.000Z", "actor": null }
+  ],
+  "activitiesTotal": 8
+}

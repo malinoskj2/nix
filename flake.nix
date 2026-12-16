@@ -158,6 +158,7 @@
           "goose"
           "gpu-scheduler"
           "gpu-watch"
+          "h1-reports"
           "host-switch"
           "htop-vim-navigation"
           "item-close"

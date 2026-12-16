@@ -84,6 +84,8 @@ local date and popularity filters. It runs only when invoked; use the
 `tiktok-search` skill for limits, browser-session requirements and coverage.
 `reddit-answers` asks Reddit Answers, Reddit's AI search, signed out over plain
 HTTP and prints the answer with its cited threads; use the `reddit-answers` skill.
+`h1-reports` lists, fetches and exports publicly disclosed HackerOne Hacktivity
+reports to Markdown; use the `h1-reports` skill.
 `last30days` provides YouTube research and optional paid TikTok search;
 an existing host `~/.config/last30days/.env` is mounted read-only for API keys.
 `yt-dlp` downloads videos with FFmpeg and its JavaScript runtime supplied by Nix.

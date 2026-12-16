@@ -67,6 +67,7 @@
   grim,
   frame-interpolation,
   gpu-scheduler,
+  h1-reports,
   host-switch,
   game-stream,
   gzip,
@@ -774,6 +775,7 @@ let
       frame-interpolation
       game-stream
       gpu-scheduler
+      h1-reports
       host-switch
       last30days
       local-models
