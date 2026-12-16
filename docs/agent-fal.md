@@ -1,0 +1,73 @@
+# Agent fal broker
+
+Agents on `home`, on the host and in every agent sandbox, run [fal.ai](https://fal.ai)
+models through `agent-broker-fal`, a host broker that holds the fal key
+(`fal-api-key-agent`, a [broker secret](secrets.md)) and calls fal's
+[queue API](https://fal.ai/docs/documentation/model-apis/inference/queue). The
+`fal` command is the client; the `fal` skill and shared rule tell agents to use
+it only when the user asks for fal in that request.
+
+## Setting it up
+
+`home` sets `agentBroker.fal.enable = true`. Add the key, then deploy it:
+
+```sh
+secret add fal-api-key-agent --file <file holding only the key>   # or: secret add fal-api-key-agent (prompts)
+secret apply
+```
+
+Until the key is deployed, the broker stays stopped and `fal` says there is no
+broker. Sandboxes started before the switch don't have the socket; restart them.
+
+## Reaching it
+
+The broker listens on `/run/agent-broker/fal/fal.sock`, which `agentBroker.clients`
+(jesse) can connect to. The sandbox launcher mounts that directory read-only at
+`/run/agent-fal` in every sandbox, workers' and disposable siblings' included, and
+sets `AGENT_FAL_SOCKET`. Every caller shares the socket and the caps. The client
+sends its working directory, worktree root and host name, which the ledger records
+with the connecting process's host pid; that identity is self-reported.
+
+## What the broker allows
+
+- **Endpoints.** Only the ids in `agentBroker.fal.endpoints`, each with a worst-case
+  `price` in USD per unit, and optionally a `unitField` (such as `num_images`) and
+  its `maxUnits`. Check new ids and prices on `https://fal.ai/models/<id>/llms.txt`.
+- **Caps.** A request counts `price` times its units, or fal's
+  [estimate](https://fal.ai/docs/platform-apis) for that input when it is higher.
+  `limits.perRequestUsd` (2), `limits.perDayUsd` (10) and `limits.perDayRequests`
+  (60) refuse anything past them. Days are UTC, and every agent shares them.
+- **Submits.** Before calling fal, the broker durably records the submit and its cost
+  in `/var/lib/agent-broker-fal/ledger.json`. A clear 4xx from fal releases the
+  cost. No answer, a 5xx, a 408 or a response without a request id leaves it
+  `uncertain`: counted, never retried, and an identical input is refused afterwards.
+  So is an identical input submitted within the last day, unless the caller passes
+  `--resubmit`. A submit the broker was in the middle of when it stopped becomes
+  `uncertain` on restart.
+- **Following URLs.** Status, result and cancel requests go only to the URLs fal
+  returned at submit, and only if they are on `https://queue.fal.run`; only requests
+  submitted through the broker can be queried. The key goes only to
+  `queue.fal.run`, `rest.fal.ai` (uploads) and `api.fal.ai` (estimates).
+- **Outputs.** The broker downloads every HTTPS URL in a result that is on
+  `outputHosts` (`fal.media`, `fal.run`, `fal.ai` and their subdomains), without
+  the key, following redirects only within those hosts, up to 16 files and 512 MiB,
+  and streams them to the client. Other URLs are listed but not fetched.
+- **Uploads.** The client reads files and the broker uploads them to fal's CDN, whose
+  presigned upload URL must be on `uploadHosts`; the key never goes there.
+- **Paths.** The client, running as the caller, reads inputs and writes outputs only
+  inside the caller's Git worktree (or working directory), by default to
+  `.tmp/fal/<request-id>/`, and never overwrites a file. The broker never touches
+  callers' files.
+- **Logging.** Submits, outcomes, results and refusals go to the journal
+  (`journalctl -u agent-broker-fal`), with the caller and cost; never inputs or the key.
+
+## Checking it
+
+```sh
+systemctl status agent-broker-fal
+fal models
+fal list
+journalctl -u agent-broker-fal -n 20
+```
+
+A 403 mentioning an exhausted balance means the fal account needs credits.

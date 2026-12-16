@@ -3,6 +3,7 @@
   agent-github,
   agent-vault,
   agent-push,
+  agent-fal,
   dev-bin,
   media-inspect,
   antigravity-cli,
@@ -485,6 +486,7 @@ let
             NODE_USE_ENV_PROXY = "1";
             AGENT_SANDBOX_EGRESS = mode;
             AGENT_PUSH_SOCKET = "/run/agent-push/push.sock";
+            AGENT_FAL_SOCKET = "/run/agent-fal/fal.sock";
             AGENT_MAIL_SOCKET = "/run/agent-mail/mail.sock";
             AGENT_GITHUB_SOCKET = "/run/agent-github/gh.sock";
           }
@@ -726,6 +728,7 @@ let
       agent-github.client
       agent-vault
       agent-push.client
+      agent-fal.client
       dev-bin
       media-inspect
       runnerClient

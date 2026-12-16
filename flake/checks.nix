@@ -107,6 +107,7 @@
             h1-reports = self'.packages.h1-reports.tests.unit;
             web-mcp = self'.packages.web-mcp.tests.lifecycle;
             agent-push = self'.packages.agent-push.tests.push;
+            agent-fal = self'.packages.agent-fal.tests.fal;
             dev-bin = self'.packages.dev-bin.tests.install;
             target-sweep = self'.packages.target-sweep.tests.sweep;
             nix-health = self'.packages.nix-health.tests.sweep;

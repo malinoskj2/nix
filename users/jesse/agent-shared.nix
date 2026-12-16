@@ -5,6 +5,7 @@ let
     "agent-mail"
     "agent-vault"
     "audio-transcribe"
+    "fal"
     "game-stream"
     "gpu"
     "nix-land"
@@ -29,6 +30,7 @@ in
     ++ lib.optionals isHome [
       ./claude/rules/agent-github.md
       ./claude/rules/agent-mail.md
+      ./claude/rules/fal.md
       ./claude/rules/gpu.md
       ./claude/rules/host-switch.md
       ./claude/rules/orca-restart.md

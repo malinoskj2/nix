@@ -54,6 +54,7 @@ let
     "/var/lib/agent-broker-vault"
     "/var/lib/agent-vault-browser"
     "/var/lib/agent-broker-mail"
+    "/var/lib/agent-broker-fal"
     "/var/lib/sbctl"
     "/var/lib/nixos"
     orcaSnapshots

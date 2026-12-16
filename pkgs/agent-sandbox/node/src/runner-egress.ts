@@ -187,6 +187,13 @@ export class Egress {
       });
       if (info?.isDirectory()) args.push("--volume", `${push}:/run/agent-push:ro`);
     }
+    const fal = this.config["fal"];
+    if (typeof fal === "string") {
+      const info = await stat(fal).catch((error: unknown) => {
+        if (errorCode(error) !== "ENOENT") throw error;
+      });
+      if (info?.isDirectory()) args.push("--volume", `${fal}:/run/agent-fal:ro`);
+    }
     return args;
   }
 

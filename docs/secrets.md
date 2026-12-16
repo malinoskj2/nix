@@ -397,6 +397,19 @@ secret apply
 Until both broker secrets are deployed, `agent-broker-mail` stays stopped and
 `agent-mail` reports that the broker isn't running.
 
+### The fal key
+
+`agentBroker.secrets.fal-api-key-agent` is the fal.ai key the
+[fal broker](agent-fal.md) reads. No host program or sandbox sees it:
+
+```sh
+secret add fal-api-key-agent   # or --file with a file holding only the key; or rotate
+secret apply
+```
+
+Until it is deployed, `agent-broker-fal` stays stopped and `fal` reports that the
+broker isn't there.
+
 ### Google Drive
 
 `home` mounts Google Drive at `/mnt/gdrive` from three host secrets owned by

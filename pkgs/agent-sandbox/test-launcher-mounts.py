@@ -549,6 +549,7 @@ class LauncherMounts(unittest.TestCase):
         threading.Thread(target=serve, daemon=True).start()
         push = self.root / "push"
         push.mkdir()
+        (self.root / "fal").mkdir()
         config = self.root / "egress.json"
         config.write_text(
             json.dumps(
@@ -559,6 +560,7 @@ class LauncherMounts(unittest.TestCase):
                         "bridge": "br-asb",
                         "group": "agent-egress",
                         "push": str(push),
+                        "fal": str(self.root / "fal"),
                     }
                 }
             )
@@ -580,6 +582,7 @@ class LauncherMounts(unittest.TestCase):
         self.assertNotIn("/run/agent-ingress", volumes)
         self.assertEqual(volumes["/run/agent-egress"], (str(egress_dir), True))
         self.assertEqual(volumes["/run/agent-push"], (str(push), True))
+        self.assertEqual(volumes["/run/agent-fal"], (str(self.root / "fal"), True))
         published = [value for flag, value in zip(argv, argv[1:]) if flag == "--publish"]
         self.assertEqual(len(published), 7)
         self.assertTrue(all(re.fullmatch(r"(127\.0\.0\.1:)?\d+:\d+", value) for value in published), published)

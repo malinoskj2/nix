@@ -88,6 +88,7 @@ in
       enable = true;
       viewers = [ "jesse" ];
     };
+    fal.enable = true;
     github = {
       enable = true;
       evidence.repo = "malinoskj2/agent-evidence";

@@ -1,0 +1,71 @@
+{
+  lib,
+  esbuild,
+  nodejs-slim,
+  runCommand,
+  stdenv,
+  symlinkJoin,
+  writeShellApplication,
+}:
+let
+  sources = builtins.path {
+    name = "agent-fal-typescript";
+    path = ./.;
+    filter =
+      path: type: type == "regular" && (lib.hasSuffix ".ts" path || baseNameOf path == "package.json");
+  };
+
+  unsetNode = "unset NODE_OPTIONS NODE_PATH NODE_COMPILE_CACHE NODE_V8_COVERAGE NODE_CHANNEL_FD NODE_CHANNEL_SERIALIZATION_MODE NODE_REDIRECT_WARNINGS";
+
+  programs =
+    runCommand "agent-fal-programs"
+      {
+        nativeBuildInputs = [
+          esbuild
+          stdenv.cc
+        ];
+      }
+      ''
+        esbuild ${sources}/{broker,client}.ts --bundle --platform=node --format=esm --target=node24 \
+          --out-extension:.js=.mjs --outdir="$out"
+        cc -shared -fPIC -I ${lib.getDev nodejs-slim}/include/node \
+          ${../agent-push/unix-socket.c} -o "$out/unix-socket.node"
+      '';
+
+  server = writeShellApplication {
+    name = "agent-fal-broker";
+    text = ''
+      ${unsetNode} NODE_USE_ENV_PROXY
+      exec ${lib.getExe nodejs-slim} --jitless --use-openssl-ca ${programs}/broker.mjs "$@"
+    '';
+  };
+
+  client = writeShellApplication {
+    name = "fal";
+    text = ''
+      ${unsetNode}
+      exec ${lib.getExe nodejs-slim} ${programs}/client.mjs "$@"
+    '';
+  };
+in
+symlinkJoin {
+  name = "agent-fal";
+  paths = [
+    server
+    client
+  ];
+  passthru = {
+    inherit client;
+    tests.fal = runCommand "agent-fal-tests" { nativeBuildInputs = [ nodejs-slim ]; } ''
+      export FAL_TEST_CLIENT=${lib.getExe client}
+      cp ${sources}/*.ts .
+      HOME=$TMPDIR node --test fal.test.ts
+      touch "$out"
+    '';
+  };
+  meta = {
+    description = "Host broker that runs allowlisted fal.ai models for agents within spend caps, and its client";
+    platforms = lib.platforms.linux;
+    mainProgram = "fal";
+  };
+}

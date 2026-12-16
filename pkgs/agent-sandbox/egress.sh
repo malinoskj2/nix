@@ -95,10 +95,14 @@ egress_init() {
       --volume "$ingress_dir:/run/agent-ingress"
     )
   fi
-  local push
+  local push fal
   push=$(jq -r '.sandbox.push // empty' "$egress_config")
   if [[ -n $push && -d $push ]]; then
     egress_args+=(--volume "$push:/run/agent-push:ro")
+  fi
+  fal=$(jq -r '.sandbox.fal // empty' "$egress_config")
+  if [[ -n $fal && -d $fal ]]; then
+    egress_args+=(--volume "$fal:/run/agent-fal:ro")
   fi
   bot_socket_mounts
 }
