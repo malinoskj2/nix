@@ -213,6 +213,19 @@ Treat a bump as a hardware change and test it on the device.
   generation in Limine until the new one has booted. The scheduler is the kernel's own
   EEVDF; nothing loads a sched_ext scheduler, so `/sys/kernel/sched_ext/state` reads
   `disabled`. The other hosts keep their release default or hardware kernels.
+- **Nix and iets on `home`.** [`hosts/home/iets.nix`](../hosts/home/iets.nix) runs
+  [iets](https://github.com/numtide/iets) in classic mode: `nix`, `nix-build`,
+  `nix-instantiate`, `nix-shell` and `nix-eval-jobs` are iets, which runs the real Nix for
+  anything it doesn't implement, and the daemon and every other command are
+  `iets.classic.nix`, the release's `nixVersions.nix_2_36`. Move that to a newer
+  `nixVersions` attribute only once iets names that release as its reference Nix
+  (`referenceNix` in its `flake.nix`), since its fallback and divergence rules are written
+  against one Nix release. The `iets` input follows `nixpkgs-unstable` and moves with
+  `nix flake update`; iets builds from source, as `cache.numtide.com` isn't a substituter here.
+  `nix-land`, `host-switch` and nix-daemon set `IETS_NIX_FALLBACK=always`, so landing and
+  switching evaluate with the real Nix. After an update, compare
+  `nixosConfigurations.home.config.system.build.toplevel.drvPath` from iets's `nix eval`
+  and from the real Nix (`$(cat <classic>/share/iets/real-nix-bin)/nix`): they must match.
 - **NVIDIA driver on `home`.**
   [`hosts/home/nvidia.nix`](../hosts/home/nvidia.nix) builds the R620
   production driver, newer than the release's default. The version and every
