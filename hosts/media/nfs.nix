@@ -4,16 +4,17 @@ let
   client = "192.168.1.131";
   nfsRule = "-i ${lanInterface} -s ${client} -p tcp --dport 2049 -j nixos-fw-accept";
   options = "rw,sync,no_subtree_check,root_squash,sec=sys";
-  # Every client user, root included, acts as jesse, so home can't reach the backup repository
-  # by sending another uid.
-  media3Options = "rw,sync,no_subtree_check,all_squash,anonuid=${toString config.users.users.jesse.uid},anongid=${toString config.users.groups.users.gid},sec=sys";
+  # Map all client users to jesse so server-side permissions apply regardless of client UID.
+  diskOptions = "rw,sync,no_subtree_check,all_squash,anonuid=${toString config.users.users.jesse.uid},anongid=${toString config.users.groups.users.gid},sec=sys";
 in
 {
   services.nfs = {
     server = {
       enable = true;
+      # Export the mounted disk without crossing the legacy bind mounts below it.
       exports = ''
-        /mnt/media3 ${client}(${media3Options})
+        /mnt/media3 ${client}(${diskOptions})
+        /media ${client}(${diskOptions},mountpoint)
         /media/models ${client}(${options})
       '';
     };

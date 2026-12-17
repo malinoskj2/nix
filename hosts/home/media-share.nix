@@ -1,7 +1,7 @@
 { lib, ... }:
 let
   # Mounted on first access, so boot never waits for the media host.
-  # Both shares accept writes, so mounted clients retry through server outages.
+  # The shares accept writes, so mounted clients retry through server outages.
   share = export: {
     device = "192.168.1.200:${export}";
     fsType = "nfs";
@@ -20,10 +20,11 @@ let
   };
 in
 {
-  # Both mounts use NFSv4.2 over TCP 2049, including locking and callbacks.
+  # The mounts use NFSv4.2 over TCP 2049, including locking and callbacks.
   services.rpcbind.enable = lib.mkForce false;
 
   fileSystems = {
+    "/mnt/media" = share "/media";
     "/mnt/media3" = share "/mnt/media3";
     "/mnt/media-models" = share "/media/models";
   };
