@@ -36,7 +36,10 @@ with the connecting process's host pid; that identity is self-reported.
   one of its `fields` is set (to anything but false, 0, null, "" or []), or only to
   one of its `values`, or per list item with `perItem`. The list lives in
   `hosts/common/optional/agent-fal-endpoints.nix`. Check new ids and prices on
-  `https://fal.ai/models/<id>/llms.txt`.
+  `https://fal.ai/models/<id>/llms.txt`. `node pkgs/agent-fal/catalog-diff.ts
+  [category...]` lists the 3D models (or those in the categories given) in fal's
+  public catalog that the list leaves out, and the listed ids fal has deprecated,
+  removed or no longer lists; it needs no key, and exits 1 for the latter.
 - **Caps.** A request counts `price` plus its surcharges, times its units, or fal's
   [estimate](https://fal.ai/docs/platform-apis) for that input when it is higher.
   `limits.perRequestUsd` (10), `limits.perDayUsd` (10) and `limits.perDayRequests`

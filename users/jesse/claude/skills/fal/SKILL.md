@@ -1,6 +1,6 @@
 ---
 name: fal
-description: Run fal.ai models (FLUX and Nano Banana images; Tripo, Meshy, Hunyuan3D, TRELLIS, Rodin and Seed3D image or text to 3D; mesh retexturing, PBR materials, low-poly meshes, rigging, motion and SAM 3D object meshes) through the host's fal broker with the `fal` command, within its spend caps. Use only when the user explicitly asks for fal or a fal-hosted model in the current request; every request is billed.
+description: Run fal.ai models (FLUX and Nano Banana images; Tripo, Meshy, Hunyuan3D, TRELLIS, Rodin, Seed3D, Hi3D and Idol image or text to 3D; mesh retexturing, remeshing and splitting, PBR materials, low-poly meshes, rigging, motion and SAM 3D object and body meshes) through the host's fal broker with the `fal` command, within its spend caps. Use only when the user explicitly asks for fal or a fal-hosted model in the current request; every request is billed.
 ---
 
 # fal
@@ -37,17 +37,21 @@ at `https://fal.ai/models/<endpoint-id>/llms.txt` before building an input.
 | Purpose | Endpoints |
 | --- | --- |
 | Images | `fal-ai/flux/schnell`, `fal-ai/flux-pro/v1.1`, `fal-ai/nano-banana`, `fal-ai/nano-banana/edit` |
-| Image to 3D | `tripo3d/h3.5/image-to-3d` (up to 8K textures), `tripo3d/h3.1/image-to-3d`, `tripo3d/tripo/v2.5/image-to-3d`, `fal-ai/hunyuan-3d/v3.1/pro/image-to-3d`, `hunyuan-3d/v3.6/image-to-3d`, `fal-ai/trellis-2`, `fal-ai/trellis` (cheap draft), `fal-ai/meshy/v6/image-to-3d`, `fal-ai/hyper3d/rodin/v2.5`, `bytedance/seed3d/v3` |
-| Several views to 3D | `tripo3d/h3.5/multiview-to-3d`, `tripo3d/h3.1/multiview-to-3d` (front, left, back, right), `meshy/v7.5/multi-image-to-3d`, Hunyuan 3.1 Pro's `*_image_url` views, Hunyuan 3.6's `view_images`, Rodin and Seed3D's image lists |
-| Text to 3D | `tripo3d/h3.1/text-to-3d`, `meshy/v7.5/text-to-3d`, `fal-ai/hunyuan-3d/v3.1/pro/text-to-3d`, `fal-ai/hyper3d/rodin/v2.5` |
-| Retexture an existing mesh | `meshy/v7/retexture` (text or a style image, optional PBR), `meshy/n1/retexture` (1-4 reference views) |
+| Cheap drafts | `fal-ai/trellis`, `fal-ai/trellis/multi` (several images), `fal-ai/hyper3d/rodin/v2.5/fast`, `fal-ai/hyper3d/rodin/v2.5/text-to-3d/fast`, `speridlabs/idol/max/turbo`, `fal-ai/hunyuan-3d/v3.1/rapid/image-to-3d` and `/text-to-3d` |
+| Image to 3D | `tripo3d/h3.5/image-to-3d` (up to 8K textures), `tripo3d/h3.1/image-to-3d`, `tripo3d/p1/image-to-3d`, `tripo3d/tripo/v2.5/image-to-3d`, `meshy/v7.5/image-to-3d`, `fal-ai/meshy/v6/image-to-3d`, `fal-ai/hunyuan-3d/v3.1/pro/image-to-3d`, `hunyuan-3d/v3.6/image-to-3d`, `fal-ai/trellis-2`, `fal-ai/hyper3d/rodin/v2.5`, `bytedance/seed3d/v3`, `hitem3d/hi3d/v3.0/image-to-3d` (`2048master` costs $9.10), `speridlabs/idol/max` (30k-tri game mesh, optional rig and walk, run, jump, idle clips) |
+| Several views to 3D | `tripo3d/h3.5/multiview-to-3d`, `tripo3d/h3.1/multiview-to-3d` (front, left, back, right), `meshy/v7.5/multi-image-to-3d`, `hitem3d/hi3d/v3.0/multi-view-to-3d`, `fal-ai/trellis/multi`, Hunyuan 3.1 Pro's `*_image_url` views, Hunyuan 3.6's `view_images`, Rodin and Seed3D's image lists |
+| Text to 3D | `tripo3d/h3.5/text-to-3d`, `tripo3d/h3.1/text-to-3d`, `tripo3d/p1/text-to-3d`, `meshy/v7.5/text-to-3d`, `fal-ai/hunyuan-3d/v3.1/pro/text-to-3d`, `hunyuan-3d/v3.6/text-to-3d`, `fal-ai/hyper3d/rodin/v2.5/text-to-3d`, `fal-ai/hyper3d/rodin/v2.5` |
+| Retexture an existing mesh | `meshy/v7/retexture` (text or a style image, optional PBR), `meshy/n1/retexture` (1-4 reference views), `fal-ai/trellis-2/retexture` (an image), `bytedance/seed3d/v3/texture` (1-6 views, PBR up to 8K, `preserve_uv`), `hitem3d/hi3d/texture` (an image, optional PBR) |
 | PBR material or tiling texture | `fal-ai/patina/material/extract` (seamless texture with basecolor, normal, roughness, metalness and height maps) |
-| Low-poly or clean topology | `meshy/t2.5/image-to-3d`, `hyper3d/lowpoly/image-to-3d`, `tripo3d/p2/image-to-3d`, `add_low_poly` and `geometry_resolution` on Meshy 7.5, `quad` on Tripo H3.1 |
-| Rigging and animation | `meshy/rigging`, `meshy/rigging/multi-animation` (humanoid GLB), `hyper3d/rigging` (any creature; +Y up, +Z forward), `fal-ai/hunyuan-motion` (text to FBX human motion) |
-| Split objects into meshes | `fal-ai/sam-3/3d-objects` (SAM 3D, from an image and masks or prompts) |
+| Low-poly or clean topology | `meshy/t2.5/image-to-3d`, `meshy/t2.5/text-to-3d`, `hyper3d/lowpoly/image-to-3d`, `hyper3d/lowpoly/text-to-3d`, `tripo3d/p2/image-to-3d`, `tripo3d/p2/text-to-3d`, `add_low_poly` and `geometry_resolution` on Meshy 7.5, `quad` on Tripo H3.1 and P2 |
+| Remesh an existing mesh | `tripo3d/tripo/remesh` (500-20000 tris or quads, bakes textures), `hyper3d/lowpoly/mesh-to-3d` (quad, tris or n-gons, bakes textures, optional rig) |
+| Split a mesh into parts | `tripo3d/tripo/segment` (semantic parts, whose names `tripo3d/tripo/remesh` can keep), `hitem3d/hi3d/split` (printable parts with joints) |
+| Rigging and animation | `meshy/rigging`, `meshy/rigging/multi-animation` (humanoid GLB), `hyper3d/rigging` (any creature; +Y up, +Z forward), rig options on Meshy 7.5, Meshy T2.5, Hyper3D low-poly and Idol Max, `fal-ai/hunyuan-motion` and `fal-ai/hunyuan-motion/fast` (text to FBX human motion) |
+| From a photo of a scene | `fal-ai/sam-3/3d-objects` (objects as separate meshes, from masks or prompts), `fal-ai/sam-3/3d-body` (a person's body mesh and pose), `fal-ai/sam-3/3d-align` (places those meshes together in the scene) |
+| Printing and reliefs | `meshy/relief` (embossed or engraved plaque from an image), `hitem3d/hi3d/multicolor` (few-color mesh for multicolor printing) |
 
-fal has no standalone remesh endpoint, nor Tripo rigging or retexturing; for mesh
-cleanup, decimation and LODs use the local `hullyeah` skill.
+There is no Tripo rigging or retexturing; for local mesh cleanup, decimation and LODs
+use the `hullyeah` skill.
 
 ## Running a model
 
