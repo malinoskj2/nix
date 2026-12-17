@@ -1,0 +1,72 @@
+--- a/skills/last30days/scripts/lib/youtube_yt.py
++++ b/skills/last30days/scripts/lib/youtube_yt.py
+@@ -291,7 +291,8 @@
+ # yt-dlp text for "stop calling YouTube for transcripts this search".
+ # Timeouts are not included: one slow video is not a block.
+ _YOUTUBE_BLOCK_RE = re.compile(
+-    r"429|too many requests|sign in to confirm(?! your age)|not a bot|bot-gate",
++    r"\b429\b|too many requests|sign in to confirm(?! your age)|not a bot|bot-gate|"
++    r"requiring a captcha challenge|has been rate-limited by YouTube",
+     re.IGNORECASE,
+ )
+
+@@ -897,6 +898,24 @@
+     return items
+
+
++def _run_ytdlp_metadata(cmd: List[str], *, timeout: float) -> subproc.SubprocResult:
++    result = _run_ytdlp(cmd, timeout=timeout)
++    # yt-dlp can downgrade access failures to warnings along with format errors.
++    # Keep the warning visible and stop the search fallback when access is blocked.
++    lines = (result.stderr or "").splitlines()
++    if result.returncode != 0:
++        # Keep actual errors ahead of warnings in the reported diagnostic.
++        lines.sort(key=lambda line: line.startswith("WARNING: "))
++        return subproc.SubprocResult(result.returncode, result.stdout, "\n".join(lines))
++    for line in lines:
++        if line.startswith("WARNING: [youtube"):
++            warning = line.split("] ", 1)[-1]
++            warning = re.sub(r"^[\w-]{11}: ", "", warning)
++            if _is_youtube_bot_or_rate_limit(warning):
++                return subproc.SubprocResult(1, "", line)
++    return result
++
++
+ def _search_recent_uploads(
+     core_topic: str, count: int, sp: str, timeout: float,
+ ) -> Tuple[List[Dict[str, Any]], Optional[str]]:
+@@ -919,11 +938,11 @@
+         "--playlist-end",
+         str(count),
+         "--dump-json",
+-        "--no-warnings",
+-        "--no-download",
++        "--skip-download",
++        "--ignore-no-formats-error",
+     ]
+     try:
+-        result = _run_ytdlp(_wrap_ytdlp_cmd(cmd), timeout=timeout)
++        result = _run_ytdlp_metadata(_wrap_ytdlp_cmd(cmd), timeout=timeout)
+     except subproc.SubprocTimeout:
+         _log(f"YouTube upload-date search timed out ({timeout:g}s)")
+         return [], f"Upload-date search timed out after {timeout:g}s"
+@@ -990,8 +1009,8 @@
+         "--no-cookies-from-browser",
+         f"ytsearch{count}:{core_topic}",
+         "--dump-json",
+-        "--no-warnings",
+-        "--no-download",
++        "--skip-download",
++        "--ignore-no-formats-error",
+     ]
+     cmd = _wrap_ytdlp_cmd(cmd)
+     ssh_host = _ytdlp_ssh_host()
+@@ -999,7 +1018,7 @@
+     published: Dict[str, Any] | None = None
+     try:
+         try:
+-            result = _run_ytdlp(cmd, timeout=timeout)
++            result = _run_ytdlp_metadata(cmd, timeout=timeout)
+         except subproc.SubprocTimeout:
+             _log(f"YouTube search timed out ({timeout:g}s)")
+             published = _publish(
