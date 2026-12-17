@@ -1,6 +1,174 @@
 {
   "schemaVersion": 1,
   "entries": {
+    "abot-world-iris-5b": {
+      "enabled": true,
+      "kind": "checkpoint",
+      "store": "media",
+      "dependencies": [],
+      "compatibility": "unverified",
+      "loader": "amap-cvlab/ABot-World web_client/run.sh with the Iris alias linked at checkpoints/ABot-World-0-5-5B-Iris as described in the usage notes.",
+      "extras": {
+        "usage": "usage/abot-world-iris-5b.md",
+        "sources": [
+          "amap-cvlab/ABot-World"
+        ]
+      },
+      "files": [
+        {
+          "repository": "acvlab/ABot-World-0-5-5B-Iris",
+          "revision": "bb6056bdd91c28d490a974add591bb3cc3de3fa9",
+          "path": "FantasyDecoder/model.pt",
+          "target": "FantasyDecoder/model.pt",
+          "size": 3053642406,
+          "sha256": "4a1ddda36b4dc3e26f321c816f082920586c7677f43c0c11b876dd61ef899fb8"
+        },
+        {
+          "repository": "acvlab/ABot-World-0-5-5B-Iris",
+          "revision": "bb6056bdd91c28d490a974add591bb3cc3de3fa9",
+          "path": "LICENSE",
+          "target": "LICENSE",
+          "size": 11357,
+          "gitSha1": "261eeb9e9f8b2b4b0d119366dda99c6fd7d35c64"
+        },
+        {
+          "repository": "acvlab/ABot-World-0-5-5B-Iris",
+          "revision": "bb6056bdd91c28d490a974add591bb3cc3de3fa9",
+          "path": "NOTICE",
+          "target": "NOTICE",
+          "size": 229,
+          "gitSha1": "67af8ba324a5d447a517f1466f2f25dfc70cef25"
+        },
+        {
+          "repository": "acvlab/ABot-World-0-5-5B-Iris",
+          "revision": "bb6056bdd91c28d490a974add591bb3cc3de3fa9",
+          "path": "README.md",
+          "target": "README.md",
+          "size": 8934,
+          "gitSha1": "2fc265ea42390237905d35904ad1639d75256b8e"
+        },
+        {
+          "repository": "acvlab/ABot-World-0-5-5B-Iris",
+          "revision": "bb6056bdd91c28d490a974add591bb3cc3de3fa9",
+          "path": "THIRD_PARTY_NOTICES.md",
+          "target": "THIRD_PARTY_NOTICES.md",
+          "size": 1654,
+          "gitSha1": "54b95a5866c064891248a62b5de1071ad8b87f66"
+        },
+        {
+          "repository": "acvlab/ABot-World-0-5-5B-Iris",
+          "revision": "bb6056bdd91c28d490a974add591bb3cc3de3fa9",
+          "path": "Wan2.2_VAE.pth",
+          "target": "Wan2.2_VAE.pth",
+          "size": 2818839170,
+          "sha256": "20eb789667fa5e60e7516bf509512f6cb61f01b0aa0695eadaea930c13892b36"
+        },
+        {
+          "repository": "acvlab/ABot-World-0-5-5B-Iris",
+          "revision": "bb6056bdd91c28d490a974add591bb3cc3de3fa9",
+          "path": "config.json",
+          "target": "config.json",
+          "size": 393,
+          "gitSha1": "b30472e6f37a18b36b3925eb348ca4fd9f5b4361"
+        },
+        {
+          "repository": "acvlab/ABot-World-0-5-5B-Iris",
+          "revision": "bb6056bdd91c28d490a974add591bb3cc3de3fa9",
+          "path": "configuration.json",
+          "target": "configuration.json",
+          "size": 43,
+          "gitSha1": "d64db5cb6ceecfb2c7f0929427dc5f48bc4b7f37"
+        },
+        {
+          "repository": "acvlab/ABot-World-0-5-5B-Iris",
+          "revision": "bb6056bdd91c28d490a974add591bb3cc3de3fa9",
+          "path": "diffusion_pytorch_model.safetensors",
+          "target": "diffusion_pytorch_model.safetensors",
+          "size": 10540744264,
+          "sha256": "b703b8413cb973a456211258c85f706b8d2e63b41ed86cb6fd11f3aed2079f97"
+        },
+        {
+          "repository": "acvlab/ABot-World-0-5-5B-Iris",
+          "revision": "bb6056bdd91c28d490a974add591bb3cc3de3fa9",
+          "path": "export_manifest.json",
+          "target": "export_manifest.json",
+          "size": 561,
+          "gitSha1": "0a971785eb101c8fc10d7c9aad225ad1a846f62a"
+        },
+        {
+          "repository": "acvlab/ABot-World-0-5-5B-Iris",
+          "revision": "bb6056bdd91c28d490a974add591bb3cc3de3fa9",
+          "path": "google/umt5-xxl/special_tokens_map.json",
+          "target": "google/umt5-xxl/special_tokens_map.json",
+          "size": 6623,
+          "gitSha1": "14855e7052ffbb595057dfd791d293c1c940db2c"
+        },
+        {
+          "repository": "acvlab/ABot-World-0-5-5B-Iris",
+          "revision": "bb6056bdd91c28d490a974add591bb3cc3de3fa9",
+          "path": "google/umt5-xxl/spiece.model",
+          "target": "google/umt5-xxl/spiece.model",
+          "size": 4548313,
+          "sha256": "e3909a67b780650b35cf529ac782ad2b6b26e6d1f849d3fbb6a872905f452458"
+        },
+        {
+          "repository": "acvlab/ABot-World-0-5-5B-Iris",
+          "revision": "bb6056bdd91c28d490a974add591bb3cc3de3fa9",
+          "path": "google/umt5-xxl/tokenizer.json",
+          "target": "google/umt5-xxl/tokenizer.json",
+          "size": 16837417,
+          "sha256": "6e197b4d3dbd71da14b4eb255f4fa91c9c1f2068b20a2de2472967ca3d22602b"
+        },
+        {
+          "repository": "acvlab/ABot-World-0-5-5B-Iris",
+          "revision": "bb6056bdd91c28d490a974add591bb3cc3de3fa9",
+          "path": "google/umt5-xxl/tokenizer_config.json",
+          "target": "google/umt5-xxl/tokenizer_config.json",
+          "size": 61728,
+          "gitSha1": "4e1cc1cd85599ce0b47fd0a746af188fe4043ff2"
+        },
+        {
+          "repository": "acvlab/ABot-World-0-5-5B-Iris",
+          "revision": "bb6056bdd91c28d490a974add591bb3cc3de3fa9",
+          "path": "iris.yaml",
+          "target": "iris.yaml",
+          "size": 823,
+          "gitSha1": "983ba99b1c044ff6b0aae7c513994e332c37f766"
+        },
+        {
+          "repository": "acvlab/ABot-World-0-5-5B-Iris",
+          "revision": "bb6056bdd91c28d490a974add591bb3cc3de3fa9",
+          "path": "manifest.json",
+          "target": "manifest.json",
+          "size": 3086,
+          "gitSha1": "da1fdbd0c7769a612031e2c233393930d717a016"
+        },
+        {
+          "repository": "acvlab/ABot-World-0-5-5B-Iris",
+          "revision": "bb6056bdd91c28d490a974add591bb3cc3de3fa9",
+          "path": "model_inference_iris.yaml",
+          "target": "model_inference_iris.yaml",
+          "size": 620,
+          "gitSha1": "c3e1d55be8e820738699469ffb4e93a449758aa2"
+        },
+        {
+          "repository": "acvlab/ABot-World-0-5-5B-Iris",
+          "revision": "bb6056bdd91c28d490a974add591bb3cc3de3fa9",
+          "path": "models_t5_umt5-xxl-enc-bf16.pth",
+          "target": "models_t5_umt5-xxl-enc-bf16.pth",
+          "size": 11361920418,
+          "sha256": "7cace0da2b446bbbbc57d031ab6cf163a3d59b366da94e5afe36745b746fd81d"
+        },
+        {
+          "repository": "acvlab/ABot-World-0-5-5B-Iris",
+          "revision": "bb6056bdd91c28d490a974add591bb3cc3de3fa9",
+          "path": "taew2_2.pth",
+          "target": "taew2_2.pth",
+          "size": 22884021,
+          "sha256": "d053e216ca50e2bb837bbcd79b85f0366bea00e5938025572382a773b74c559a"
+        }
+      ]
+    },
     "hy-pano-2.0": {
       "enabled": true,
       "kind": "checkpoint",
@@ -10194,6 +10362,7 @@
     }
   },
   "runtimeSources": {
+    "amap-cvlab/ABot-World": "e24bcac801eba30f993829259faef749529049fe",
     "Tencent-Hunyuan/HY-World-2.0": "df9988efb87bfc0f4947eb3889411cf957478b06",
     "ZiYang-xie/WorldGen": "7ce7b2767fdf31e2727b69a2e61e2e950e3a017f",
     "EnVision-Research/DA-2": "d659838585f2bc9967c7e9367af573795271dbbb",
