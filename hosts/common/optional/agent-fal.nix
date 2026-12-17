@@ -67,7 +67,7 @@ in
     limits = {
       perRequestUsd = lib.mkOption {
         type = lib.types.numbers.positive;
-        default = 2;
+        default = 10;
       };
       perDayUsd = lib.mkOption {
         type = lib.types.numbers.positive;

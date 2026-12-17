@@ -171,7 +171,7 @@ in
     # $0.10 + $0.02/MP + $0.01/MP per map, plus upscaling; base covers 1.5 MP with every map.
     price = 0.25;
     unitField = "num_images";
-    maxUnits = 2;
+    maxUnits = 4;
     surcharges = [
       (when [ "image_size" ] 0.3)
       (whenValue "upscale_factor" [ "2" ] 0.15)

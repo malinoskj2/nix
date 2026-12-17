@@ -24,8 +24,10 @@ Each endpoint has a worst-case price per unit, plus surcharges for options that 
 more (`fal models` shows them, such as `+$0.20 texture_resolution=8k`). A request
 counts that price and the surcharges its input sets (times `num_images` where the
 endpoint has one), or fal's own estimate when it is higher.
-The broker refuses a request over the per-request cap, past the day's spend or
-request cap (per UTC day, across every agent), or to an endpoint not on the list.
+The broker refuses a request over the per-request cap (10 USD), past the day's spend
+or request cap (10 USD and 60 requests per UTC day, across every agent), or to an
+endpoint not on the list. One expensive request can use up the whole day's budget,
+so pick the cheapest options that do the job.
 Don't try to get around a refusal, for example by splitting work across requests to
 dodge a cap; tell the user what was refused and why. Read the model's input schema
 at `https://fal.ai/models/<endpoint-id>/llms.txt` before building an input.

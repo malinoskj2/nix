@@ -39,7 +39,7 @@ with the connecting process's host pid; that identity is self-reported.
   `https://fal.ai/models/<id>/llms.txt`.
 - **Caps.** A request counts `price` plus its surcharges, times its units, or fal's
   [estimate](https://fal.ai/docs/platform-apis) for that input when it is higher.
-  `limits.perRequestUsd` (2), `limits.perDayUsd` (10) and `limits.perDayRequests`
+  `limits.perRequestUsd` (10), `limits.perDayUsd` (10) and `limits.perDayRequests`
   (60) refuse anything past them. Days are UTC, and every agent shares them.
 - **Submits.** Before calling fal, the broker durably records the submit and its cost
   in `/var/lib/agent-broker-fal/ledger.json`. A clear 4xx from fal releases the
