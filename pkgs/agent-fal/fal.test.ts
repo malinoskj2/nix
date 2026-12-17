@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
-import { execFile } from "node:child_process";
-import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
+import { execFile, spawn } from "node:child_process";
+import { createServer as createHttpsServer } from "node:https";
+import type { AddressInfo } from "node:net";
+import { access, mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -74,6 +76,16 @@ function config(keyFile: string, overrides: JsonObject = {}): Config {
       "fal-ai/flux/schnell": { price: 0.01, unitField: "num_images", maxUnits: 4 },
       "tripo3d/tripo/v2.5/image-to-3d": { price: 0.5 },
       "fal-ai/meshy/v6/image-to-3d": { price: 0.8 },
+      "meshy/v7.5/multi-image-to-3d": {
+        price: 0.6,
+        surcharges: [
+          { fields: ["texture_resolution"], values: ["8K"], add: 0.2 },
+          { fields: ["add_low_poly"], add: 0.4 },
+          { fields: ["left_image_url", "back_image_url"], add: 0.15 },
+        ],
+      },
+      "meshy/rigging/multi-animation": { price: 0.2, surcharges: [{ fields: ["animation_action_ids"], add: 0.12, perItem: true }] },
+      "meshy/v7/retexture": { price: 0.3 },
     },
     limits: { perRequestUsd: 1, perDayUsd: 2, perDayRequests: 5 },
     ...overrides,
@@ -324,4 +336,158 @@ test("the client writes outputs into the caller's worktree and nowhere else", as
   const models = await runClient(worktree, socket, ["models"]);
   assert.match(models.stdout, /tripo3d\/tripo\/v2\.5\/image-to-3d/);
   assert.ok(!models.stdout.includes(KEY));
+});
+
+test("surcharges price the options a request sets", async (t) => {
+  const { fake, fal } = await setup(t, { limits: { perRequestUsd: 1, perDayUsd: 5, perDayRequests: 10 } });
+  let n = 0;
+  const accept = () => accepted(`20000000-0000-0000-0000-00000000000${n++}`, "meshy/v7.5");
+  fake.route("POST", "https://queue.fal.run/meshy/v7.5/multi-image-to-3d", accept);
+  fake.route("POST", "https://queue.fal.run/meshy/rigging/multi-animation", accept);
+  const cost = async (endpoint: string, input: JsonObject) => (await fal.submit({ endpoint, input }, who))["costUsd"];
+  assert.equal(await cost("meshy/v7.5/multi-image-to-3d", { image_urls: ["https://e/a.png"], texture_resolution: "2k", add_low_poly: false }), 0.6);
+  assert.equal(await cost("meshy/v7.5/multi-image-to-3d", {
+    image_urls: ["https://e/b.png"], texture_resolution: "8k", left_image_url: "x", back_image_url: "y",
+  }), 0.95);
+  await refusal(fal.submit({ endpoint: "meshy/v7.5/multi-image-to-3d", input: {
+    image_urls: ["https://e/c.png"], texture_resolution: "8k", add_low_poly: true, left_image_url: "x",
+  } }, who), /\$1\.35, over the \$1\.00 per-request cap/);
+  assert.equal(await cost("meshy/rigging/multi-animation", { model_url: "https://e/m.glb", animation_action_ids: [1, 2, 3] }), 0.56);
+  await refusal(fal.submit({ endpoint: "meshy/rigging/multi-animation", input: { model_url: "https://e/n.glb", animation_action_ids: [1, 2, 3, 4, 5, 6, 7] } }, who), /\$1\.04, over the \$1\.00 per-request cap/);
+});
+
+test("the client uploads meshes from the worktree as model inputs", async (t) => {
+  const { dir, fake, fal } = await setup(t);
+  const worktree = join(dir, "worktree");
+  await mkdir(join(worktree, ".git"), { recursive: true });
+  await writeFile(join(worktree, "mesh.glb"), "glTF");
+  await writeFile(join(worktree, "mesh.fbx"), "FBX");
+  const socket = join(dir, "fal.sock");
+  const server = createListener(fal, () => undefined, () => null);
+  await listen(server, socket);
+  t.after(() => server.close());
+  const types: string[] = [];
+  fake.route("POST", "https://rest.fal.ai/storage/upload/initiate?storage_type=fal-cdn-v3", (call) => {
+    const { content_type, file_name } = object(JSON.parse(call.body!));
+    types.push(`${String(file_name)} ${String(content_type)}`);
+    return json({ upload_url: `https://v3.fal.media/upload/${String(file_name)}`, file_url: `https://v3.fal.media/files/${String(file_name)}` });
+  });
+  fake.route("PUT", "https://v3.fal.media/upload/mesh.glb", () => new Response(null, { status: 200 }));
+  fake.route("PUT", "https://v3.fal.media/upload/mesh.fbx", () => new Response(null, { status: 200 }));
+  fake.route("POST", "https://queue.fal.run/meshy/v7/retexture", (call) => {
+    assert.equal(object(JSON.parse(call.body!))["model_url"], "https://v3.fal.media/files/mesh.glb");
+    return accepted("30000000-0000-0000-0000-000000000000", "meshy/v7");
+  });
+  const out = await runClient(worktree, socket, ["submit", "meshy/v7/retexture", "--file", "model_url=mesh.glb", "--set", "text_style_prompt=rusty"]);
+  assert.equal(out.code, 0, out.stderr);
+  assert.deepEqual(types, ["mesh.glb model/gltf-binary"]);
+  const models = await runClient(worktree, socket, ["models"]);
+  assert.match(models.stdout, /meshy\/rigging\/multi-animation {2}\$0\.20 \(\+\$0\.12 each animation_action_ids\)/);
+});
+
+test("internal errors reach the client and the journal with their cause, never the key", async (t) => {
+  const { dir, fake, fal, ledger } = await setup(t);
+  const plain = join(dir, "plain");
+  await mkdir(plain);
+  await writeFile(join(plain, "chest.png"), "PNG");
+  const logs: JsonObject[] = [];
+  const socket = join(dir, "fal.sock");
+  const server = createListener(fal, (record) => logs.push(record), () => null);
+  await listen(server, socket);
+  t.after(() => server.close());
+  fake.route("POST", "https://rest.fal.ai/storage/upload/initiate?storage_type=fal-cdn-v3", () => {
+    throw new TypeError("fetch failed", { cause: new Error(`WebAssembly is not defined (Authorization: Key ${KEY})`) });
+  });
+
+  const out = await runClient(plain, socket, ["run", "tripo3d/tripo/v2.5/image-to-3d", "--file", "image_url=chest.png"]);
+  assert.equal(out.code, 1);
+  assert.match(out.stderr, /internal error: TypeError: fetch failed <- Error: WebAssembly is not defined \(Authorization: Key \[redacted\]\)/);
+  const record = logs.find((entry) => entry["event"] === "refused");
+  assert.ok(record !== undefined);
+  assert.match(String(record["error"]), /fetch failed <- Error: WebAssembly is not defined/);
+  assert.match(String(record["stack"]), /TypeError: fetch failed\n\s+at /);
+  assert.ok(!JSON.stringify(logs).includes("test-key-secret") && !out.stderr.includes("test-key-secret"));
+  assert.equal(fake.submits().length, 0);
+  assert.equal(ledger.spent("2026-12-16").requests, 0);
+});
+
+async function command(program: string, args: string[]): Promise<void> {
+  await new Promise<void>((resolve, reject) => {
+    execFile(program, args, (error, _stdout, stderr) => error === null ? resolve() : reject(new Error(`${program} failed: ${stderr}`)));
+  });
+}
+
+test("the built broker uploads, submits and downloads over https under --jitless", {
+  skip: process.env["FAL_TEST_BROKER"] === undefined && "set FAL_TEST_BROKER to a bundled broker.mjs",
+}, async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), "fal-https-"));
+  t.after(async () => rm(dir, { recursive: true, force: true }));
+  const [tlsKey, tlsCert] = [join(dir, "tls.key"), join(dir, "tls.crt")];
+  await command("openssl", ["req", "-x509", "-newkey", "rsa:2048", "-nodes", "-subj", "/CN=localhost",
+    "-addext", "subjectAltName=DNS:localhost", "-days", "1", "-keyout", tlsKey, "-out", tlsCert]);
+
+  const seen: string[] = [];
+  let uploaded = "";
+  const app = "tripo3d/tripo";
+  const httpsServer = createHttpsServer({ key: await readFile(tlsKey), cert: await readFile(tlsCert) }, (req, res) => {
+    const chunks: Buffer[] = [];
+    req.on("data", (chunk: Buffer) => chunks.push(chunk));
+    req.on("end", () => {
+      const path = req.url ?? "";
+      seen.push(`${req.method} ${path} ${req.headers.authorization ?? "-"}`);
+      const send = (status: number, value?: unknown, headers: Record<string, string> = {}) => {
+        res.writeHead(status, { "content-type": "application/json", ...headers });
+        res.end(value === undefined ? undefined : typeof value === "string" ? value : JSON.stringify(value));
+      };
+      const route = `${req.method} ${path}`;
+      if (route === "POST /storage/upload/initiate?storage_type=fal-cdn-v3") send(200, { upload_url: `${base}/upload/1`, file_url: `${base}/files/in.png` });
+      else if (route === "PUT /upload/1") {
+        uploaded = Buffer.concat(chunks).toString("utf8");
+        send(200);
+      } else if (route === "POST /tripo3d/tripo/v2.5/image-to-3d") {
+        send(200, { request_id: ID, status_url: `${base}/${app}/requests/${ID}/status`, response_url: `${base}/${app}/requests/${ID}`, cancel_url: `${base}/${app}/requests/${ID}/cancel` });
+      } else if (route === `GET /${app}/requests/${ID}/status`) send(200, { status: "COMPLETED" });
+      else if (route === `GET /${app}/requests/${ID}`) send(200, { model_mesh: { url: `${base}/files/model.glb` } });
+      else if (route === "GET /files/model.glb") send(302, "", { location: "/files/real.glb" });
+      else if (route === "GET /files/real.glb") send(200, "glTF-binary");
+      else send(404, { detail: "no route" });
+    });
+  });
+  await new Promise<void>((resolve) => httpsServer.listen(0, resolve));
+  t.after(() => httpsServer.close());
+  const base = `https://localhost:${(httpsServer.address() as AddressInfo).port}`;
+
+  const keyFile = join(dir, "key");
+  await writeFile(keyFile, `${KEY}\n`);
+  const configFile = join(dir, "fal.json");
+  await writeFile(configFile, JSON.stringify({
+    keyFile, queueUrl: base, restUrl: base, apiUrl: base, outputHosts: [base.slice(8)], uploadHosts: [base.slice(8)],
+    endpoints: { "tripo3d/tripo/v2.5/image-to-3d": { price: 0.5 } },
+    limits: { perRequestUsd: 2, perDayUsd: 10, perDayRequests: 60 },
+  }));
+  const socket = join(dir, "fal.sock");
+  const broker = spawn(process.execPath, ["--jitless", "--use-openssl-ca", process.env["FAL_TEST_BROKER"]!,
+    "--config", configFile, "--socket", socket, "--state", join(dir, "ledger.json")], {
+    env: { ...process.env, SSL_CERT_FILE: tlsCert, NODE_EXTRA_CA_CERTS: tlsCert },
+    stdio: ["ignore", "pipe", "inherit"],
+  });
+  let journal = "";
+  broker.stdout.on("data", (chunk: Buffer) => { journal += chunk.toString("utf8"); });
+  t.after(() => broker.kill());
+  for (let tries = 0; await access(socket).then(() => false, () => true); tries++) {
+    assert.ok(tries < 100 && broker.exitCode === null, `the broker didn't start: ${journal}`);
+    await new Promise((resolve) => setTimeout(resolve, 100));
+  }
+
+  const plain = join(dir, "plain");
+  await mkdir(plain);
+  await writeFile(join(plain, "chest.png"), "PNG");
+  const out = await runClient(plain, socket, ["run", "tripo3d/tripo/v2.5/image-to-3d", "--file", "image_url=chest.png", "--out", "out", "--timeout", "60"]);
+  assert.equal(out.code, 0, `${out.stderr}\n${journal}`);
+  assert.equal(await readFile(join(plain, "out", "model.glb"), "utf8"), "glTF-binary");
+  assert.equal(uploaded, "PNG");
+  const auth = `Key ${KEY}`;
+  assert.ok(seen.includes(`POST /tripo3d/tripo/v2.5/image-to-3d ${auth}`), seen.join("\n"));
+  assert.ok(seen.includes("PUT /upload/1 -") && seen.includes("GET /files/real.glb -"), seen.join("\n"));
+  assert.ok(!journal.includes("test-key-secret"));
 });

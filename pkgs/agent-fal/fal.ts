@@ -88,6 +88,7 @@ export class Fal {
   private readonly http: Http;
   private readonly log: Log;
   private readonly now: () => number;
+  private keys = new Set<string>();
 
   constructor(config: Config, ledger: Ledger, http: Http, log: Log, now: () => number = Date.now) {
     this.config = config;
@@ -100,7 +101,14 @@ export class Fal {
   private async key(): Promise<string> {
     const key = (await readFile(this.config.keyFile, "utf8")).trim();
     if (key === "" || /\s/.test(key)) throw new Refused("the fal key isn't deployed; ask Jesse to add it with secret add");
+    this.keys.add(key);
     return key;
+  }
+
+  redact(text: string): string {
+    let result = text.replaceAll(/\bKey\s+[^\s"',)]+/g, "Key [redacted]");
+    for (const key of this.keys) result = result.replaceAll(key, "[redacted]");
+    return result;
   }
 
   private queueUrl(value: unknown): string | null {
@@ -162,6 +170,24 @@ export class Fal {
     return value;
   }
 
+  // Options that cost extra add to the base price; a set field counts unless it is false, null, 0, "" or [].
+  private configuredCost(endpoint: string, input: JsonObject): number {
+    const { price, surcharges } = this.config.endpoints[endpoint]!;
+    let total = price;
+    for (const { fields, values, add, perItem } of surcharges) {
+      let count = 0;
+      for (const field of fields) {
+        const value = input[field];
+        const items = Array.isArray(value) ? value : [value];
+        const matching = items.filter((item) => item !== undefined && item !== null && item !== false && item !== 0 && item !== ""
+          && (values === null || values.includes(String(item).toLowerCase()))).length;
+        count = perItem ? count + matching : Math.max(count, Math.min(matching, 1));
+      }
+      total += add * count;
+    }
+    return total * this.units(endpoint, input);
+  }
+
   // fal's estimate only ever raises the configured worst case.
   private async estimate(endpoint: string, input: JsonObject): Promise<number | null> {
     try {
@@ -179,6 +205,7 @@ export class Fal {
       return item["status"] === "complete" && Number.isFinite(total) && total >= 0 ? total : null;
     } catch (error) {
       if (error instanceof Refused && /key isn't deployed/.test(error.message)) throw error;
+      this.log({ event: "estimate-failed", endpoint, error: this.redact(String(error instanceof Error ? `${error.message} ${String(error.cause ?? "")}` : error)).slice(0, 300) });
       return null;
     }
   }
@@ -239,7 +266,7 @@ export class Fal {
       }
       const size = Math.floor(data.length * 3 / 4);
       total += size;
-      if (size > MAX_UPLOAD || total > MAX_UPLOAD_TOTAL) throw new Refused("uploads are limited to 20 MiB each and 40 MiB in all");
+      if (size > MAX_UPLOAD || total > MAX_UPLOAD_TOTAL) throw new Refused(`uploads are limited to ${MAX_UPLOAD >> 20} MiB each and ${MAX_UPLOAD_TOTAL >> 20} MiB in all`);
       return { name, contentType, data };
     });
   }
@@ -266,8 +293,7 @@ export class Fal {
     const input = request["input"];
     if (!isObject(input)) throw new Refused("the input must be a JSON object");
     const uploads = this.checkUploads(request["uploads"]);
-    const units = this.units(endpoint, input);
-    const configured = money(this.config.endpoints[endpoint]!.price * units);
+    const configured = money(this.configuredCost(endpoint, input));
     const resubmit = request["resubmit"] === true;
     const inputHash = sha256(`${endpoint}\n${canonical(input)}\n${uploads.map((file) => sha256(Buffer.from(file.data, "base64"))).join(",")}`);
 

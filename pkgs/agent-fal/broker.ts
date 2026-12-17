@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { parseArgs } from "node:util";
 import { readConfig } from "./config.ts";
 import { Fal } from "./fal.ts";
+import { nodeHttp } from "./http.ts";
 import { Ledger } from "./ledger.ts";
 import type { Log } from "./protocol.ts";
 import { createListener, listen } from "./socket-server.ts";
@@ -30,6 +31,6 @@ const log: Log = (record) => {
   process.stdout.write(`${JSON.stringify({ ts: Date.now() / 1000, ...record })}\n`);
 };
 const config = readConfig(values.config);
-const fal = new Fal(config, new Ledger(values.state), async (url, init) => fetch(url, init), log);
+const fal = new Fal(config, new Ledger(values.state), nodeHttp, log);
 await listen(createListener(fal, log, peerPid), values.socket);
 log({ event: "start", endpoints: Object.keys(config.endpoints).sort(), limits: config.limits });

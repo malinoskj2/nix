@@ -1,11 +1,30 @@
 import { readFileSync } from "node:fs";
 import { ENDPOINT, isObject, object } from "./protocol.ts";
 
+export interface Surcharge {
+  fields: string[];
+  values: string[] | null;
+  add: number;
+  perItem: boolean;
+}
+
 export interface Endpoint {
   description: string;
   price: number;
   unitField: string | null;
   maxUnits: number;
+  surcharges: Surcharge[];
+}
+
+function surcharge(value: unknown, id: string): Surcharge {
+  const { fields, values = null, add, perItem = false } = object(value);
+  const strings = (list: unknown): list is string[] => Array.isArray(list) && list.length > 0 && list.every((item) => typeof item === "string");
+  if (!strings(fields) || (values !== null && !strings(values)) || typeof perItem !== "boolean") {
+    throw new TypeError(`bad surcharge for ${id}`);
+  }
+  return {
+    fields, values: values === null ? null : values.map((item) => item.toLowerCase()), add: positive(add, `surcharge for ${id}`), perItem,
+  };
 }
 
 export interface Config {
@@ -34,8 +53,8 @@ function origin(value: unknown, fallback: string): string {
 
 function hosts(value: unknown, fallback: string[]): string[] {
   const list = value === undefined ? fallback : value;
-  if (!Array.isArray(list) || !list.every((host) => typeof host === "string" && /^[a-z0-9.-]+$/.test(host))) {
-    throw new TypeError("fal config hosts must be lowercase host names");
+  if (!Array.isArray(list) || !list.every((host) => typeof host === "string" && /^[a-z0-9.-]+(:[0-9]{1,5})?$/.test(host))) {
+    throw new TypeError("fal config hosts must be lowercase host names, with a port only to allow that exact host and port");
   }
   return list as string[];
 }
@@ -47,12 +66,16 @@ export function parseConfig(raw: unknown): Config {
   const endpoints: Config["endpoints"] = {};
   for (const [id, entry] of Object.entries(raw["endpoints"])) {
     if (!ENDPOINT.test(id)) throw new TypeError(`bad fal endpoint id ${id}`);
-    const { description = "", price, unitField = null, maxUnits = 1 } = object(entry);
+    const { description = "", price, unitField = null, maxUnits = 1, surcharges = [] } = object(entry);
     if (typeof description !== "string" || (unitField !== null && typeof unitField !== "string")) {
       throw new TypeError(`bad fal endpoint ${id}`);
     }
     if (typeof maxUnits !== "number" || !Number.isInteger(maxUnits) || maxUnits < 1) throw new TypeError(`bad maxUnits for ${id}`);
-    endpoints[id] = { description, price: positive(price, `price for ${id}`), unitField, maxUnits };
+    if (!Array.isArray(surcharges)) throw new TypeError(`bad surcharges for ${id}`);
+    endpoints[id] = {
+      description, price: positive(price, `price for ${id}`), unitField, maxUnits,
+      surcharges: surcharges.map((entry: unknown) => surcharge(entry, id)),
+    };
   }
   const limits = object(raw["limits"]);
   return {
@@ -78,6 +101,7 @@ export function readConfig(path: string): Config {
 }
 
 export function hostAllowed(url: URL, allowed: readonly string[]): boolean {
-  if (url.protocol !== "https:" || url.username !== "" || url.password !== "" || url.port !== "") return false;
+  if (url.protocol !== "https:" || url.username !== "" || url.password !== "") return false;
+  if (url.port !== "") return allowed.includes(url.host);
   return allowed.some((host) => url.hostname === host || url.hostname.endsWith(`.${host}`));
 }

@@ -77,6 +77,15 @@ async function sendResult(socket: Socket, result: ResultReply): Promise<void> {
   }
 }
 
+function describe(error: unknown): string {
+  const parts: string[] = [];
+  for (let current = error, depth = 0; current !== undefined && current !== null && depth < 4; depth++) {
+    parts.push(current instanceof Error ? `${current.name}: ${current.message}` : String(current));
+    current = current instanceof Error ? current.cause : undefined;
+  }
+  return parts.join(" <- ");
+}
+
 async function dispatch(fal: Fal, request: JsonObject, pid: number | null): Promise<JsonObject | ResultReply> {
   switch (request["op"]) {
     case "models": return fal.models();
@@ -112,8 +121,12 @@ export function createListener(fal: Fal, log: Log, peerPid: (socket: Socket) => 
       if ("cleanup" in reply) await sendResult(socket, reply as ResultReply);
       else respond(reply);
     }).catch((error: unknown) => {
-      const reason = error instanceof Refused ? error.message : `internal error${error instanceof Error ? `: ${error.name}` : ""}`;
-      log({ event: "refused", op: clip(request["op"], 20), pid, error: clip(reason, 300) });
+      const internal = !(error instanceof Refused);
+      const reason = internal ? `internal error: ${fal.redact(describe(error))}` : (error as Refused).message;
+      log({
+        event: "refused", op: clip(request["op"], 20), pid, error: clip(reason, 600),
+        ...(internal && error instanceof Error && error.stack ? { stack: fal.redact(error.stack).slice(0, 4000) } : {}),
+      });
       if (!socket.destroyed) respond({ ok: false, error: reason });
     }).finally(() => {
       active--;

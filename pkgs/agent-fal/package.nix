@@ -1,6 +1,7 @@
 {
   lib,
   esbuild,
+  openssl,
   nodejs-slim,
   runCommand,
   stdenv,
@@ -56,12 +57,20 @@ symlinkJoin {
   ];
   passthru = {
     inherit client;
-    tests.fal = runCommand "agent-fal-tests" { nativeBuildInputs = [ nodejs-slim ]; } ''
-      export FAL_TEST_CLIENT=${lib.getExe client}
-      cp ${sources}/*.ts .
-      HOME=$TMPDIR node --test fal.test.ts
-      touch "$out"
-    '';
+    tests.fal =
+      runCommand "agent-fal-tests"
+        {
+          nativeBuildInputs = [
+            nodejs-slim
+            openssl
+          ];
+        }
+        ''
+              export FAL_TEST_CLIENT=${lib.getExe client} FAL_TEST_BROKER=${programs}/broker.mjs
+          cp ${sources}/*.ts .
+          HOME=$TMPDIR node --test fal.test.ts
+          touch "$out"
+        '';
   };
   meta = {
     description = "Host broker that runs allowlisted fal.ai models for agents within spend caps, and its client";

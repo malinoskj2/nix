@@ -1,6 +1,6 @@
-export const MAX_REQUEST = 64 * 1024 * 1024;
-export const MAX_UPLOAD = 20 * 1024 * 1024;
-export const MAX_UPLOAD_TOTAL = 40 * 1024 * 1024;
+export const MAX_REQUEST = 96 * 1024 * 1024;
+export const MAX_UPLOAD = 48 * 1024 * 1024;
+export const MAX_UPLOAD_TOTAL = 64 * 1024 * 1024;
 export const MAX_UPLOADS = 8;
 export const REQUEST_ID = /^[A-Za-z0-9][A-Za-z0-9-]{7,63}$/;
 export const ENDPOINT = /^[a-z0-9][a-z0-9._-]*(?:\/[a-z0-9][a-z0-9._-]*){1,5}$/;

@@ -31,9 +31,13 @@ with the connecting process's host pid; that identity is self-reported.
 ## What the broker allows
 
 - **Endpoints.** Only the ids in `agentBroker.fal.endpoints`, each with a worst-case
-  `price` in USD per unit, and optionally a `unitField` (such as `num_images`) and
-  its `maxUnits`. Check new ids and prices on `https://fal.ai/models/<id>/llms.txt`.
-- **Caps.** A request counts `price` times its units, or fal's
+  `price` in USD per unit, optionally a `unitField` (such as `num_images`) and
+  its `maxUnits`, and `surcharges` for options that cost extra: each adds `add` when
+  one of its `fields` is set (to anything but false, 0, null, "" or []), or only to
+  one of its `values`, or per list item with `perItem`. The list lives in
+  `hosts/common/optional/agent-fal-endpoints.nix`. Check new ids and prices on
+  `https://fal.ai/models/<id>/llms.txt`.
+- **Caps.** A request counts `price` plus its surcharges, times its units, or fal's
   [estimate](https://fal.ai/docs/platform-apis) for that input when it is higher.
   `limits.perRequestUsd` (2), `limits.perDayUsd` (10) and `limits.perDayRequests`
   (60) refuse anything past them. Days are UTC, and every agent shares them.
@@ -53,13 +57,18 @@ with the connecting process's host pid; that identity is self-reported.
   the key, following redirects only within those hosts, up to 16 files and 512 MiB,
   and streams them to the client. Other URLs are listed but not fetched.
 - **Uploads.** The client reads files and the broker uploads them to fal's CDN, whose
-  presigned upload URL must be on `uploadHosts`; the key never goes there.
+  presigned upload URL must be on `uploadHosts`; the key never goes there. Uploads
+  are at most 48 MiB each and 64 MiB per request.
+- **Transport.** The broker runs Node with `--jitless`, which leaves out WebAssembly,
+  so it talks HTTPS through `node:https` rather than `fetch`, whose HTTP parser needs it.
 - **Paths.** The client, running as the caller, reads inputs and writes outputs only
   inside the caller's Git worktree (or working directory), by default to
   `.tmp/fal/<request-id>/`, and never overwrites a file. The broker never touches
   callers' files.
 - **Logging.** Submits, outcomes, results and refusals go to the journal
   (`journalctl -u agent-broker-fal`), with the caller and cost; never inputs or the key.
+  An internal error is logged with its message, causes and stack, and the client gets
+  the message, with the key and any `Key ...` header value redacted.
 
 ## Checking it
 

@@ -40,7 +40,9 @@ directory outside one). Outputs go to <worktree>/.tmp/fal/<request-id>/ by defau
 const TYPES: Record<string, string> = {
   ".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".webp": "image/webp", ".gif": "image/gif",
   ".mp4": "video/mp4", ".webm": "video/webm", ".mov": "video/quicktime", ".wav": "audio/wav", ".mp3": "audio/mpeg",
-  ".glb": "model/gltf-binary", ".obj": "model/obj", ".txt": "text/plain", ".json": "application/json",
+  ".glb": "model/gltf-binary", ".gltf": "model/gltf+json", ".obj": "model/obj", ".fbx": "application/octet-stream",
+  ".stl": "model/stl", ".usdz": "model/vnd.usdz+zip", ".usd": "application/octet-stream", ".usda": "application/octet-stream", ".usdc": "application/octet-stream",
+  ".mtl": "text/plain", ".txt": "text/plain", ".json": "application/json",
 };
 
 class Usage extends Error {}
@@ -80,7 +82,7 @@ async function allowedFile(path: string, { root }: Roots): Promise<string> {
   if (!inside(real, root)) throw new Refused(`${path} is outside ${root}; fal only uploads files from your own worktree`);
   const info = await lstat(real);
   if (!info.isFile()) throw new Refused(`${path} isn't a regular file`);
-  if (info.size > MAX_UPLOAD) throw new Refused(`${path} is over 20 MiB`);
+  if (info.size > MAX_UPLOAD) throw new Refused(`${path} is over ${MAX_UPLOAD >> 20} MiB`);
   return real;
 }
 
@@ -354,7 +356,14 @@ async function main(argv: string[]): Promise<number> {
       for (const entry of Array.isArray(reply["endpoints"]) ? reply["endpoints"] : []) {
         const e = object(entry);
         const unit = typeof e["unitField"] === "string" ? ` per ${e["unitField"]} (max ${String(e["maxUnits"])})` : "";
-        process.stdout.write(`${string(e["id"])}  up to ${usd(Number(e["price"]))}${unit}  ${string(e["description"])}\n`);
+        const extras = (Array.isArray(e["surcharges"]) ? e["surcharges"] : []).map((entry) => {
+          const s = object(entry);
+          const fields = (Array.isArray(s["fields"]) ? s["fields"] : []).join("|");
+          const values = Array.isArray(s["values"]) ? `=${s["values"].join("|")}` : "";
+          return `+${usd(Number(s["add"]))}${s["perItem"] === true ? " each" : ""} ${fields}${values}`;
+        });
+        const surcharges = extras.length > 0 ? ` (${extras.join(", ")})` : "";
+        process.stdout.write(`${string(e["id"])}  ${usd(Number(e["price"]))}${surcharges}${unit}  ${string(e["description"])}\n`);
       }
       return 0;
     }
