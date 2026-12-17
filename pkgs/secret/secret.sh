@@ -6,12 +6,16 @@ Usage: secret <command> [args]
   agent-vault --help        Manage agent entries and account grants
 
   init <recovery-recipient>  Create the host key and .sops.yaml for this host
-  list                       Show each name, its consumer kind, and whether it's
-                             in the file and deployed
-  add <name> [--file PATH] [--env <app> <profile>]
+  list                       Show each name, its consumer kind, whether it's in
+                             the file and deployed, and whether agents may read it
+  add <name> [--file PATH] [--env <app> <profile>] [--allow-agents]
                              Add a secret, read from PATH, stdin or a prompt;
                              --env makes <app>-<profile>-<var> one of the app
-                             profile's variables
+                             profile's variables; --allow-agents also mirrors it
+                             read-only to agent sandboxes on the next apply
+  allow-agents <name>        Mirror a secret read-only to /run/secrets-agents,
+                             which agent sandboxes mount
+  deny-agents <name>         Stop mirroring a secret and delete its copy now
   rotate <name> [--file PATH]
                              Replace an existing secret's value
   remove <name>              Delete a secret from the file
@@ -30,7 +34,8 @@ Usage: secret <command> [args]
   recipients                 Print the public keys the file is encrypted to
   recipient-add <recipient>  Add an age public key, then re-encrypt
   rekey [--identity PATH]    Re-encrypt to the recipients in .sops.yaml
-  apply                      Decrypt the file into /run/secrets now
+  apply                      Decrypt the file into /run/secrets now, and mirror
+                             the secrets agents may read
   unlock                     Unwrap the host key with the login password, then apply
   lock                       Forget the unwrapped key and withdraw every secret
   rewrap                     Wrap the host key with a new login password
@@ -66,7 +71,11 @@ if [[ -r $config ]]; then
   unlock=$(jq -r '.unlock.enable' "$config")
   sealed=$(jq -r '.unlock.sealedKeyFile' "$config")
   vault_enabled=$(jq -r '.vaultEnabled // false' "$config")
+  agents_dir=$(jq -r '.agents.dir // empty' "$config")
+  agents_owner=$(jq -r '.agents.owner // empty' "$config")
 else
+  agents_dir=
+  agents_owner=
   unlock=false
   sealed=
   file=/var/lib/secrets/secrets.yaml
@@ -184,6 +193,7 @@ recipient_pattern='^age1[02-9ac-hj-np-z]{58}$'
 valid_name() {
   [[ $1 =~ ^[A-Za-z0-9_-]+$ && $1 != sops ]] || die "invalid name '$1': use letters, digits, - and _"
   [[ $1 != app-env ]] || die "app-env is reserved for the app env registry"
+  [[ $1 != agent-access ]] || die "agent-access is reserved for the list of secrets agents may read"
 }
 
 has_key() {
@@ -209,6 +219,7 @@ do_apply() {
       systemctl start "$unit" || echo "secret: $unit didn't start; see journalctl -u $unit" >&2
     done
   fi
+  sync_agents
 }
 
 need_rules() {
@@ -280,7 +291,7 @@ declared_json() {
 
 present_json() {
   if [[ -s $file ]]; then
-    yq -o json -I0 '[keys | .[] | select(. != "sops" and . != "app-env")]' "$file"
+    yq -o json -I0 '[keys | .[] | select(. != "sops" and . != "app-env" and . != "agent-access")]' "$file"
   else
     echo '[]'
   fi
@@ -302,6 +313,79 @@ save_registry() {
     'include "app-env"; register($app; $profile; $add; $drop)' | jq -Rs 'rtrimstr("\n")' | store_json app-env
 }
 
+# The names agents may read, as a JSON array; empty while locked.
+agents_json() {
+  if [[ -s $key ]] && has_key agent-access; then
+    sops decrypt --extract '["agent-access"]' "$file" || die "couldn't decrypt the list of secrets agents may read"
+  else
+    echo '[]'
+  fi
+}
+
+save_agents() {
+  printf '%s' "$1" | jq -c 'unique' | jq -Rs 'rtrimstr("\n")' | store_json agent-access
+}
+
+need_agents() {
+  [[ -n $agents_dir ]] || die "this host doesn't mirror secrets for agents; set secrets.agents.owner"
+}
+
+# The mirror itself is never replaced, since each sandbox mounts that directory.
+agents_dir_ok() {
+  [[ -n $agents_dir && -d $agents_dir && ! -L $agents_dir ]]
+}
+
+clear_agents() {
+  agents_dir_ok || return 0
+  find "$agents_dir" -mindepth 1 -maxdepth 1 -exec rm -rf -- {} +
+}
+
+# Takes a name valid_name accepted, so it is one plain path component.
+drop_agent() {
+  agents_dir_ok || return 0
+  rm -rf -- "${agents_dir:?}/$1"
+}
+
+# Mirrors exactly the opted-in secrets that are in the file, and deletes everything else there.
+sync_agents() {
+  [[ -n $agents_dir ]] || return 0
+  agents_dir_ok || die "$agents_dir is missing or a link; it comes from secrets.agents in the host's configuration"
+  if [[ ! -s $key || ! -s $file ]]; then
+    clear_agents
+    return 0
+  fi
+  local allowed path name tmp
+  local -a keep
+  local -A wanted=()
+  allowed=$(agents_json)
+  mapfile -t keep < <(jq -nr --argjson allowed "$allowed" --argjson present "$(present_json)" \
+    '$allowed[] | strings | select(test("^[A-Za-z0-9_-]+$")) | select(. as $n | $present | index($n))')
+  for name in "${keep[@]}"; do
+    wanted[$name]=1
+  done
+  while IFS= read -r -d '' path; do
+    name=${path##*/}
+    if [[ -z ${wanted[$name]-} || -L $path || ! -f $path ]]; then
+      rm -rf -- "$path"
+    fi
+  done < <(find "$agents_dir" -mindepth 1 -maxdepth 1 -print0)
+  for name in "${keep[@]}"; do
+    tmp=$(mktemp "$agents_dir/.$name.XXXXXX")
+    if ! sops decrypt --extract "[\"$name\"]" "$file" >"$tmp"; then
+      rm -f -- "$tmp"
+      rm -f -- "${agents_dir:?}/$name"
+      echo "secret: couldn't decrypt $name, so agents can't read it" >&2
+      continue
+    fi
+    chown -- "$agents_owner" "$tmp"
+    chmod 0400 "$tmp"
+    mv -fT -- "$tmp" "$agents_dir/$name"
+  done
+  if ((${#keep[@]})); then
+    echo "Mirrored for agents to $agents_dir: ${keep[*]}" >&2
+  fi
+}
+
 # Prints the app env classification of the given names, as JSON lines.
 classify() {
   local present registry declared
@@ -317,8 +401,13 @@ parse_source() {
   identity=
   env_app=
   env_profile=
+  allow_agents=false
   while (($#)); do
     case $1 in
+      --allow-agents)
+        allow_agents=true
+        shift
+        ;;
       --file)
         source=${2:?--file needs a path}
         shift 2
@@ -416,9 +505,24 @@ case $cmd in
     fi
     present=()
     if [[ -s $file ]]; then
-      mapfile -t present < <(yq -r 'keys | .[] | select(. != "sops" and . != "app-env")' "$file")
+      mapfile -t present < <(yq -r 'keys | .[] | select(. != "sops" and . != "app-env" and . != "agent-access")' "$file")
     fi
-    printf '%-32s %-7s %-8s %s\n' NAME KIND IN-FILE DEPLOYED
+    declare -A agent_ok=()
+    agents_state=-
+    if [[ -n $agents_dir ]]; then
+      if [[ -s $key ]]; then
+        agents_state=no
+        while read -r name; do
+          agent_ok[$name]=1
+        done < <(agents_json | jq -r '.[]')
+      else
+        agents_state='?'
+      fi
+    fi
+    agents_of() {
+      if [[ -n ${agent_ok[$1]-} ]]; then echo yes; else echo "$agents_state"; fi
+    }
+    printf '%-32s %-7s %-8s %-8s %s\n' NAME KIND IN-FILE DEPLOYED AGENTS
     declare -A seen=()
     while read -r name app profile var; do
       seen[$name]=1
@@ -426,7 +530,7 @@ case $cmd in
       [[ $app != - && -e $app_env_dir/$app/$profile/$var ]] && deployed=yes
       kind="env"
       [[ $app == - ]] && kind=invalid
-      printf '%-32s %-7s %-8s %s\n' "$name" "$kind" yes "$deployed"
+      printf '%-32s %-7s %-8s %-8s %s\n' "$name" "$kind" yes "$deployed" "$(agents_of "$name")"
     done < <(classify "$(present_json)" | jq -r 'select(.declared | not) | select(.skip | not) // {name, app: "-", profile: "-", var: "-"} | "\(.name) \(.app) \(.profile) \(.var)"')
     for entry in "${declared[@]}"; do
       read -r name kind path <<<"$entry"
@@ -436,19 +540,20 @@ case $cmd in
       has_key "$name" && in_file=yes
       deployed=no
       [[ -e $path ]] && deployed=yes
-      printf '%-32s %-7s %-8s %s\n' "$name" "$kind" "$in_file" "$deployed"
+      printf '%-32s %-7s %-8s %-8s %s\n' "$name" "$kind" "$in_file" "$deployed" "$(agents_of "$name")"
     done
     for name in "${present[@]}"; do
-      [[ -n ${seen[$name]-} ]] || printf '%-32s %-7s %-8s %s\n' "$name" - yes -
+      [[ -n ${seen[$name]-} ]] || printf '%-32s %-7s %-8s %-8s %s\n' "$name" - yes - "$(agents_of "$name")"
     done
     ;;
   add)
     need_unlocked
-    name=${1:?usage: secret add <name> [--file PATH]}
+    name=${1:?usage: secret add <name> [--file PATH] [--env <app> <profile>] [--allow-agents]}
     shift
     valid_name "$name"
     parse_source "$@"
     has_key "$name" && die "$name exists; use rotate"
+    $allow_agents && need_agents
     if [[ -n $env_app ]]; then
       need_app_profile "$env_app" "$env_profile"
       rest=${name#"$env_app-$env_profile-"}
@@ -468,6 +573,10 @@ case $cmd in
     else
       echo "Added $name to $file" >&2
     fi
+    if $allow_agents; then
+      save_agents "$(agents_json | jq -c --arg n "$name" '. + [$n]')"
+      echo "Agents may read $name once it is applied, at $agents_dir/$name" >&2
+    fi
     remind_apply
     ;;
   rotate)
@@ -476,6 +585,7 @@ case $cmd in
     shift
     valid_name "$name"
     parse_source "$@"
+    $allow_agents && die "use secret allow-agents $name"
     has_key "$name" || die "$name isn't in $file; use add"
     set_value "$name" "$source"
     echo "Replaced $name. Revoke the old value at its provider once the new one works." >&2
@@ -493,8 +603,39 @@ case $cmd in
       'include "app-env"; [.[] | prefix_of as $p | (.vars // {} | keys[]) | $p + .] | index($n)' >/dev/null; then
       save_registry - - '{}' "[\"$name\"]"
     fi
+    drop_agent "$name"
+    agents=$(agents_json)
+    if printf '%s' "$agents" | jq -e --arg n "$name" 'index($n)' >/dev/null; then
+      save_agents "$(printf '%s' "$agents" | jq -c --arg n "$name" '. - [$n]')"
+    fi
     echo "Removed $name. Remove its declaration from the flake too, or its services stay stopped." >&2
     remind_apply
+    ;;
+  allow-agents)
+    name=${1:?usage: secret allow-agents <name>}
+    (($# == 1)) || die "usage: secret allow-agents <name>"
+    valid_name "$name"
+    need_agents
+    need_unlocked
+    has_key "$name" || die "$name isn't in $file"
+    save_agents "$(agents_json | jq -c --arg n "$name" '. + [$n]')"
+    sync_agents
+    echo "Agents may read $name at $agents_dir/$name" >&2
+    ;;
+  deny-agents)
+    name=${1:?usage: secret deny-agents <name>}
+    (($# == 1)) || die "usage: secret deny-agents <name>"
+    valid_name "$name"
+    need_agents
+    drop_agent "$name"
+    need_unlocked
+    agents=$(agents_json)
+    if printf '%s' "$agents" | jq -e --arg n "$name" 'index($n)' >/dev/null; then
+      save_agents "$(printf '%s' "$agents" | jq -c --arg n "$name" '. - [$n]')"
+      echo "Agents can no longer read $name" >&2
+    else
+      echo "Agents weren't allowed to read $name" >&2
+    fi
     ;;
   show)
     name=${1:?usage: secret show <name>}
@@ -621,6 +762,7 @@ case $cmd in
     if [[ $vault_enabled == true ]]; then
       systemctl stop agent-broker-vault.service agent-vault-browser.service
     fi
+    clear_agents
     secret-unlock lock
     systemctl restart sops-install-secrets.service || true
     echo "Locked: every secret is withdrawn until the next login or 'secret unlock'" >&2

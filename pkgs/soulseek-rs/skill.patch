@@ -1,0 +1,140 @@
+--- a/SKILL.md
++++ b/SKILL.md
+@@ -1,11 +1,11 @@
+ ---
+ name: soulseek-rs
+ description: >-
+-  Search for, download, and share files on the Soulseek peer-to-peer network
++  Search for and download files on the Soulseek peer-to-peer network
+   using the soulseek-rs command-line client. Use when the user wants to find or
+   fetch music or other files from Soulseek, list what a peer shares, check
+   whether a peer is online, read or post in Soulseek chat rooms, send private
+-  messages, stay online serving uploads, or run soulseek-rs as a background
++  messages, or run soulseek-rs as a background
+   service that several commands share.
+ ---
+ 
+@@ -59,9 +59,45 @@
+ only when you deliberately want an isolated session, and expect to justify it.
+ 
+ Two things change while a daemon is running: files land in the *daemon's*
+-download directory (`daemon status` reports which), and `shares add` or
+-`config set download_dir` update it straight away rather than at its next
+-start.
++download directory (`daemon status` reports which), and `config set
++download_dir` updates it straight away rather than at its next start.
++
++## Stop the daemon when you are done
++
++**Always run `soulseek-rs daemon stop` once your downloads have finished**, and
++also when they failed, timed out or you gave up. Put it in a trap so an error
++cannot skip it:
++
++```bash
++trap 'soulseek-rs daemon stop >/dev/null 2>&1' EXIT
++```
++
++Never leave a daemon running after the task. As a safety net, this install runs
++every `soulseek-rs daemon` under a watchdog that stops it after 2 minutes with
++no queued or running download and no other client attached; do not rely on it
++in place of `daemon stop`.
++
++## Destination and credentials
++
++Save files where the user asked. With the daemon, set its download folder
++before queueing anything, and check it took:
++
++```bash
++soulseek-rs config set download_dir /path/the/user/named
++soulseek-rs daemon status --json | jq -r .download_dir
++```
++
++In a one-shot run (`--no-daemon`), pass `--download-dir /path/the/user/named`
++instead; a client's `--download-dir` does not reach a running daemon.
++
++Credentials are already wired up: the username comes from
++`/run/secrets-agents/soulseek-username` and the password is read from
++`/run/secrets-agents/soulseek-password` through `SOULSEEK_PASSWORD_CMD`. Never
++pass `--username` or `--password`, and never put a password in argv. If a
++command says those files are missing, tell the user to run
++`secret add soulseek-username --allow-agents`,
++`secret add soulseek-password --allow-agents` and `secret apply`; do not look
++for another way in.
+ 
+ ## The contract
+ 
+@@ -189,7 +225,8 @@
+ **`message read`** — streams `timestamp`, `user`, `message`.
+ **`message send <user> <message>`** — prints nothing; exit 0 is the confirmation.
+ 
+-**`serve`** — stay online sharing files, one object per upload change: `user`,
++**`serve`** — never run it here; this install shares nothing on purpose. It
++stays online sharing files, one object per upload change: `user`,
+ `path`, `size`, `bytes_sent`, `speed`, `status`
+ (`queued`/`uploading`/`completed`/`cancelled`/`failed`), `reason`. A `queued`
+ record's `reason` is its place in the queue. `--upload-slots N` sets how many
+@@ -225,8 +262,9 @@
+ write.
+ 
+ **`shares list`** — one object per configured folder: `directory`, `usable`.
+-**`shares add <directory>`** and **`shares remove <directory>`** — change the
+-config file; they print nothing. With a daemon running they also update it in
++**`shares add <directory>`** and **`shares remove <directory>`** — never call
++them; sharing stays off unless the user changes it themselves. They change the
++config file and print nothing. With a daemon running they also update it in
+ place, so the folder is on the network at once rather than after a restart.
+ **`shares status`** and **`shares reindex`** — `folders`, `files`,
+ `directories`, counted by logging in and scanning.
+@@ -331,8 +369,7 @@
+ A track that survives all four rungs with nothing plausible is genuinely not
+ there *today*. Say so and move on rather than inventing more spellings, and
+ offer to put it on the wishlist: `wish add <query>` keeps looking on the
+-server's own schedule, and `serve --wishlist` or `wish run` reports what turns
+-up later. That is the right home for the one white label in a set that nobody
++server's own schedule, and `wish run` reports what turns up later. That is the right home for the one white label in a set that nobody
+ is sharing this afternoon.
+ 
+ ## Downloading a list of tracks
+@@ -345,17 +382,11 @@
+ of commands or for millions of tokens, and the difference is how much of each
+ result set you read. Narrow first, then read what is left.
+ 
+-### Before you start: are you sharing anything?
+-
+-```bash
+-soulseek-rs shares status --json
+-```
++### Sharing is off on purpose
+ 
+-If `files` is 0, **stop and tell the user before downloading anything**. Sharing
+-nothing is the single most common reason to get banned on Soulseek: plenty of
+-users block non-sharers on sight, and some clients do it automatically. One
+-line is enough ("you're not sharing anything, which gets you blocked; point
+-`shares add` at a folder first"), then let them decide.
++This install seeds `config.toml` with `shared_dirs = []`, so it shares nothing.
++That is intentional: do not check `shares status` to warn about it, and never
++run `shares add` or `serve`.
+ 
+ ### Search, narrow, then judge
+ 
+@@ -549,6 +580,8 @@
+ - **`daemon` never returns either.** It is a service: background it
+   (`soulseek-rs daemon &`) and check it with `daemon status`. Running it in the
+   foreground will hang you until the timeout.
++- **Always `soulseek-rs daemon stop` when you finish**, whether the downloads
++  worked, failed or timed out. The 2-minute idle watchdog is only a safety net.
+ - **Every wait is bounded.** `--timeout` per command, `--search-timeout` for
+   searches. There is no unbounded form.
+ - **Exit 4 is not a failure.** A search that finds nothing usually means the
+@@ -562,9 +595,8 @@
+   Use `--password-stdin`, the OS keychain, or `SOULSEEK_PASSWORD_CMD`.
+ - **Downloading pulls a file off a stranger's machine.** Confirm with the user
+   before `get --pick all` or any fetch whose size is not known up front.
+-- **Sharing nothing gets the user banned.** Check `shares status` before a
+-  batch; if `files` is 0, say so before downloading. Users block leechers, and
+-  some clients do it without being asked.
++- **Sharing is off on purpose.** `shared_dirs = []` is this install's default.
++  Never call `shares add` or `serve`, and do not warn about sharing nothing.
+ - **At most three files at a time from any one peer.** Their queue is per-user
+   and they can see it. A pile of simultaneous transfers from one person reads
+   as abuse and is answered with a ban. Twenty transfers is fine; twenty

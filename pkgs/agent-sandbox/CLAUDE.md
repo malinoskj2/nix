@@ -20,6 +20,8 @@ The rest of the home directory belongs to the sandbox, not the host. Apart from 
 
 Any account with a password or TOTP the bot would know is created and used only through `agent-vault` (the `agent-vault` skill), after Jesse grants that website. The `signup` MCP is only for flows with no bot-held secret, such as SSO, email or magic-link sign-ins and sessions Jesse sets up by taking over the display, and for browsing as a profile that is already signed in. Never type a password or TOTP code into it.
 
+`/run/secrets-agents`, read-only, holds only the secrets Jesse opted in for agents with `secret allow-agents`, one file per secret; it is empty until he does, and `/run/secrets` is never mounted. Read a file there only for the tool it belongs to, and never print, copy or pass its value in argv. `soulseek-rs` reads its Soulseek login from there on its own (the `soulseek-rs` skill).
+
 Run `sandbox-display up` before opening the `signup` MCP. It launches headed Google Chrome and reuses the same profile on subsequent launches. For a bot sandbox the profile lives at `~/projects/.signup-profiles/<bot>`; a disposable sandbox keeps its profile in its own home. If the site asks for human verification, share the sandbox display so the human can take over.
 
 ## Display

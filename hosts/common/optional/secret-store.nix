@@ -69,6 +69,7 @@ let
     else
       throw "secrets.unlock.pamServices: ${service} has neither a pam_unix nor a login ${stack} rule to hook beside";
   manifest = config.system.build.sops-nix-manifest;
+  agentsDir = "/run/secrets-agents";
   storeSecrets = lib.filterAttrs (_: s: s.sopsFile == cfg.file) config.sops.secrets;
   keys = lib.mapAttrsToList (_: s: s.key) storeSecrets;
   # sops-install-secrets joins the name onto /run/secrets, so it must stay one plain component.
@@ -109,6 +110,16 @@ let
       rm -rf -- /run/secrets.d/*/app-env
     }
 
+    # Empties the agent mirror, but keeps the directory each sandbox mounts.
+    withdraw_agents() {
+      ${lib.optionalString (cfg.agents.owner != null) ''
+        if [[ -d ${agentsDir} && ! -L ${agentsDir} ]]; then
+          find ${agentsDir} -mindepth 1 -maxdepth 1 -exec rm -rf -- {} +
+        fi
+      ''}
+      :
+    }
+
     store_names() {
       jq -r --arg file "$file" '.secrets[] | select(.sopsFile == $file) | .name' "$manifest"
     }
@@ -119,6 +130,7 @@ let
     name = "secrets-ready";
     runtimeInputs = [
       pkgs.coreutils
+      pkgs.findutils
       pkgs.jq
       config.systemd.package
     ];
@@ -133,6 +145,7 @@ let
         mapfile -t names < <(store_names)
         withdraw "''${names[@]}"
         withdraw_app_env
+        withdraw_agents
         exit 1
       fi
     '';
@@ -275,6 +288,16 @@ in
         with mode 0400 for `secret env` and `secret run`. Null deploys none.
       '';
     };
+    agents.owner = lib.mkOption {
+      type = lib.types.nullOr lib.types.str;
+      default = null;
+      example = "jesse";
+      description = ''
+        User the agent sandboxes run as. The secrets `secret allow-agents` opts in are decrypted to
+        `${agentsDir}/<name>` with mode 0400 for this user, on a ramfs that every agent sandbox
+        mounts read-only; every other secret stays out. Null mirrors none.
+      '';
+    };
     host = lib.mkOption {
       type = lib.types.attrsOf hostSecretType;
       default = { };
@@ -314,6 +337,14 @@ in
         {
           assertion = !(storeSecrets ? app-env);
           message = "secrets: app-env is reserved for the app env registry";
+        }
+        {
+          assertion = !(storeSecrets ? agent-access);
+          message = "secrets: agent-access is reserved for the list of secrets agents may read";
+        }
+        {
+          assertion = cfg.agents.owner != "root" && cfg.agents.owner != "agent-broker";
+          message = "secrets.agents.owner must be the user the agent sandboxes run as";
         }
         {
           assertion = cfg.appEnv.owner != "agent-broker";
@@ -358,6 +389,14 @@ in
         };
         secrets = cfg.catalog;
         units = lib.unique cfg.startUnits;
+        agents =
+          if cfg.agents.owner == null then
+            null
+          else
+            {
+              dir = agentsDir;
+              inherit (cfg.agents) owner;
+            };
       };
 
       systemd.tmpfiles.rules = [
@@ -395,6 +434,34 @@ in
         };
         # secret apply restarts it on demand.
         unitConfig.StartLimitIntervalSec = 0;
+      };
+    })
+
+    (lib.mkIf (cfg.agents.owner != null) {
+      # ramfs never swaps. Sandboxes bind the directory itself, so it stays in place, empty while
+      # no secret is opted in or the store is locked.
+      systemd.mounts = [
+        {
+          what = "ramfs";
+          where = agentsDir;
+          type = "ramfs";
+          options = "mode=0500";
+          wantedBy = [ "local-fs.target" ];
+        }
+      ];
+      # ramfs takes no uid option, and tmpfiles may run before the mount on a switch.
+      systemd.services.secrets-agents-dir = {
+        description = "Hand the agent secret mirror to the sandbox user";
+        wantedBy = [ "multi-user.target" ];
+        unitConfig.RequiresMountsFor = agentsDir;
+        serviceConfig = {
+          Type = "oneshot";
+          RemainAfterExit = true;
+          ExecStart = [
+            "${pkgs.coreutils}/bin/chown ${cfg.agents.owner}:root ${agentsDir}"
+            "${pkgs.coreutils}/bin/chmod 0500 ${agentsDir}"
+          ];
+        };
       };
     })
 

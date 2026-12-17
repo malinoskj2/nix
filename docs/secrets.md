@@ -51,6 +51,7 @@ broker secrets and services on top.
 | Host decryption key, while unlocked | `/run/secrets-key/key.txt` (ramfs) | root, `0600`, directory `0700` |
 | Decrypted values | `/run/secrets/<name>` (ramfs, never on disk) | broker: `agent-broker`, `0400`; host: as declared |
 | App environment variables | `/run/secrets/app-env/<app>/<profile>/<VAR>` | `secrets.appEnv.owner` (jesse on `home`), `0400`, directory `0500` |
+| Secrets agents may read | `/run/secrets-agents/<name>` (ramfs, mounted read-only in every agent sandbox) | `secrets.agents.owner` (jesse on `home`), `0400`, directory `0500` |
 | Broker sockets | `/run/agent-broker/<service>/` | `agent-broker:agent-broker-clients`, `2750` |
 | Your recovery key | offline, in your password manager | you |
 
@@ -699,10 +700,36 @@ agentBroker.services.proxy = {
   group through `docker run --group-add`, which dockerd applies whatever
   groups the launching session has.
 
+## Secrets agents may read
+
+Every secret is kept from agent sandboxes unless you opt it in. On a host that
+sets `secrets.agents.owner` (`"jesse"` on `home`), an opted-in secret is also
+decrypted to `/run/secrets-agents/<name>`, which every agent sandbox mounts
+read-only at the same path:
+
+```sh
+secret add soulseek-password --allow-agents   # a new secret, mirrored on the next apply
+secret allow-agents soulseek-username         # an existing one, mirrored at once
+secret deny-agents soulseek-username          # deletes the copy at once
+secret apply
+```
+
+`secret list` shows `yes` under AGENTS for an opted-in secret, and `?` while
+the store is locked. The list of names lives in the reserved `agent-access`
+key of the encrypted file, so backups carry it. `secret apply` and
+`secret unlock` write exactly the opted-in secrets that are in the file and
+delete anything else in the directory, links included; `secret lock` and a
+withdrawal empty it, and `secret remove` deletes the secret's copy and its
+opt-in. The directory is a ramfs that exists even while it is empty, so a
+sandbox mount never fails, and nothing replaces it, so running sandboxes see
+changes at once. An opted-in secret is readable by every sandbox and by every
+agent on the host as jesse, so opt in only what you would hand to an agent.
+
 ## What agents can and can't see
 
 **Sandboxed agents** see none of these values, of either kind, nor any app
-environment variable. The launcher
+environment variable, apart from the secrets you opted in, under
+`/run/secrets-agents`. The launcher
 never mounts `/run/secrets`, `/var/lib/secrets` or `/var/lib/sops-nix`, and the
 `agent-sandbox-no-secret-mounts` flake check fails if its source ever names
 those paths or binds all of `/run` or `/var`. That check reads the launcher's

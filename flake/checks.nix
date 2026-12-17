@@ -74,8 +74,8 @@
             agent-sandbox-no-secret-mounts =
               pkgs.runCommand "agent-sandbox-no-secret-mounts" { nativeBuildInputs = [ pkgs.ripgrep ]; }
                 ''
-                  if rg --line-number --glob '*.{sh,py,nix}' \
-                    -e '/run/secrets' \
+                  if rg --pcre2 --line-number --glob '*.{sh,py,nix}' \
+                    -e '/run/secrets(?!-agents\b)' \
                     -e '/run/agent-broker-' \
                     -e '/var/lib/(secrets|sops-nix)' \
                     -e '/mnt/gdrive' \
@@ -133,6 +133,7 @@
             rust-lints-fixture = self'.packages.rust-lints.tests.fixture;
             ts-lints = self'.packages.ts-lints;
             secrets-unlock = self'.packages.secret.tests.unlock;
+            secrets-agents = self'.packages.secret.tests.agents;
             worktree-closeout = self'.packages.worktree-closeout.tests.closeout;
             tmp-sweep = self'.packages.tmp-sweep.tests.sweep;
             main-checkout-report = self'.packages.main-checkout-report.tests.report;
@@ -142,6 +143,7 @@
           }
           // lib.optionalAttrs (system == "x86_64-linux") {
             secrets-eval = import ../hosts/common/optional/secret-store-eval-test.nix { inherit inputs pkgs; };
+            soulseek-rs = self'.packages.soulseek-rs.tests.watchdog;
             gdrive-eval = import ../hosts/common/optional/gdrive-eval-test.nix {
               inherit pkgs;
               inherit (self.nixosConfigurations.home) config;

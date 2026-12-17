@@ -1002,6 +1002,11 @@ media_status=/mnt/media3/.media-inspect
 if timeout 5 test -d "$media_status" && findmnt -rn -T "$media_status" -t nfs,nfs4 >/dev/null; then
   args+=(--mount "type=bind,src=$media_status,dst=/run/media-inspect,readonly")
 fi
+# Only the secrets the owner opted in with `secret allow-agents`, mode 0400 for this user.
+agent_secrets=/run/secrets-agents
+if plain_dir "$agent_secrets"; then
+  args+=(--mount "type=bind,src=$agent_secrets,dst=$agent_secrets,readonly")
+fi
 # The NVIDIA CDI spec mounts only the 64-bit driver; Steam's 32-bit client needs the other half.
 if [[ -e /run/opengl-driver-32 ]]; then
   args+=(--volume /run/opengl-driver-32:/run/opengl-driver-32:ro)

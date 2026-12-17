@@ -200,6 +200,7 @@
           "repo-land"
           "rust-lints"
           "sculta-engines"
+          "soulseek-rs"
           "ts-lints"
           "switch-and-reset-sandboxes"
           "target-sweep"

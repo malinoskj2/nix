@@ -142,6 +142,7 @@
   rustc,
   rustfmt,
   sculta-engines,
+  soulseek-rs,
   safe-git,
   sccache,
   socat,
@@ -790,6 +791,7 @@ let
       sandboxSteam
       sandboxSteamGame
       sculta-engines
+      soulseek-rs
       source2viewer-cli
       tiktok-search
       unreal.tools

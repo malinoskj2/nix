@@ -763,6 +763,21 @@ Treat a bump as a hardware change and test it on the device.
   upstream's `flake.nix` for new runtime tools. Its NixOS module isn't used,
   because `home` already loads `ryzen_smu`; `hosts/home/corecycler.nix` carries
   its device-access rules. Run `corecycler doctor` after an update.
+- **soulseek-rs.** [`pkgs/soulseek-rs/`](../pkgs/soulseek-rs) installs one
+  release's static musl binary for x86_64 as `soulseek-rs-unwrapped`, behind a
+  Node wrapper that seeds `config.toml` with `shared_dirs = []`, reads the
+  login from `/run/secrets-agents/soulseek-{username,password}` (the password
+  through `SOULSEEK_PASSWORD_CMD`, never argv) and runs `soulseek-rs daemon`
+  under a watchdog that calls `daemon.stop` after two minutes with no queued
+  or running download and no other client. The watchdog speaks daemon
+  protocol 2 (`docs/daemon-protocol.md` upstream still shows 1), counts its own
+  connection in `clients`, and lists the global options that take a value; check
+  the release's `src/daemon/proto/` and `--help` for changes. The skill is the
+  release's `soulseek-rs/src/SKILL.md` with
+  [`skill.patch`](../pkgs/soulseek-rs/skill.patch). To move it, change `version`,
+  copy the tarball's digest from the release's `.sha256` asset, refresh the
+  skill's hash and rebase the patch, then build `checks.x86_64-linux.soulseek-rs`
+  and run a real `soulseek-rs daemon` until the watchdog stops it.
 - **Eisvogel.** [`pkgs/markdown-to-pdf/`](../pkgs/markdown-to-pdf) typesets
   with the Eisvogel LaTeX template at `v3.4.0`. Eisvogel 3.5.0 moved from the
   `sourcesanspro` TeX Live package to `sourcesans`, which nixpkgs doesn't

@@ -5,13 +5,14 @@ let
 in
 {
   # jesse's own machines (home and katana) only, never the work Mac's VM: the Discord bridge and
-  # sentiment shield, Zed, Antigravity and Unreal MCP, 3D, research, reverse-engineering and
-  # home-LAN tools.
+  # sentiment shield, Zed, Antigravity and Unreal MCP, 3D, research, reverse-engineering,
+  # Soulseek and home-LAN tools.
   imports = [
     ../antigravity
     ../arrpc
     ../discord-sentiment-shield
     ../sculta-engines.nix
+    ../soulseek-rs.nix
     ../zed.nix
     ./unreal-mcp.nix
   ];

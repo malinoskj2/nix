@@ -2,6 +2,7 @@
   age,
   agent-vault,
   coreutils,
+  findutils,
   gnugrep,
   jq,
   lib,
@@ -86,23 +87,53 @@ let
           ${unlockFixture}/bin/secret-unlock
         touch "$out"
       '';
-  cli = writeShellApplication {
-    name = "secret";
-    runtimeInputs = [
-      age
-      coreutils
-      gnugrep
-      jq
-      sops
-      systemd
-      unlock
-      util-linux
-      yq-go
-    ];
-    text =
-      builtins.replaceStrings [ "@jqLib@" "@agentVault@" ] [ "${jqLib}" (lib.getExe agent-vault) ]
-        (builtins.readFile ./secret.sh);
-  };
+  mkCli =
+    extraInputs:
+    writeShellApplication {
+      name = "secret";
+      runtimeInputs = [
+        age
+        coreutils
+        findutils
+        gnugrep
+        jq
+        sops
+        util-linux
+        yq-go
+      ]
+      ++ extraInputs;
+      text =
+        builtins.replaceStrings [ "@jqLib@" "@agentVault@" ] [ "${jqLib}" (lib.getExe agent-vault) ]
+          (builtins.readFile ./secret.sh);
+    };
+  cli = mkCli [
+    systemd
+    unlock
+  ];
+  # systemctl, journalctl and secret-unlock act on the host, so the test stands in for them.
+  stubs = runCommand "secret-test-stubs" { } ''
+    mkdir -p "$out/bin"
+    printf '#!/bin/sh\nexit 0\n' >"$out/bin/systemctl"
+    printf '#!/bin/sh\nexit 0\n' >"$out/bin/journalctl"
+    cat >"$out/bin/secret-unlock" <<'EOF'
+    #!/bin/sh
+    case $1 in
+      lock) rm -f "$SECRET_TEST_KEY" ;;
+      unlock) cp "$SECRET_TEST_KEY.saved" "$SECRET_TEST_KEY" ;;
+    esac
+    EOF
+    chmod +x "$out/bin/"*
+  '';
+  agentsTest =
+    runCommand "secret-agents-test"
+      {
+        nativeBuildInputs = [ age ];
+      }
+      ''
+        export HOME=$TMPDIR
+        ${lib.getExe nodejs-slim_24} ${./secret-agents.test.mts} ${mkCli [ stubs ]}/bin/secret
+        touch "$out"
+      '';
 in
 symlinkJoin {
   name = "secret";
@@ -113,6 +144,7 @@ symlinkJoin {
   passthru = {
     inherit jqLib;
     tests.unlock = unlockTest;
+    tests.agents = agentsTest;
   };
   meta = {
     description = "Manage the host's sops-encrypted secrets";

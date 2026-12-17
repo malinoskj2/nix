@@ -116,6 +116,7 @@ in
   secrets.host.fastmail-token.owner = "jesse";
   secrets.host.ssh-passphrase-github2.owner = "jesse";
   secrets.appEnv.owner = "jesse";
+  secrets.agents.owner = "jesse";
   gdrive = {
     enable = true;
     user = "jesse";
