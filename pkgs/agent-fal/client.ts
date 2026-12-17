@@ -12,12 +12,12 @@ import type { FileFrame, JsonObject } from "./protocol.ts";
 
 const HELP = `usage: fal <command> [options]
 
-Run allowlisted fal.ai models through the host's fal broker, which holds the key
-and enforces the spend caps. Use fal only when the user asked for fal or a
+Run fal.ai models through the host's fal broker, which holds the key, prices each
+request and enforces the spend caps. Use fal only when the user asked for fal or a
 fal-hosted model in this request.
 
 commands:
-  models                                list allowed endpoints, prices and today's spend
+  models                                list known prices, caps and today's spend
   run <endpoint> [input options] [--out DIR] [--timeout S] [--resubmit]
                                         submit, wait, then download the outputs
   submit <endpoint> [input options] [--resubmit]
@@ -365,6 +365,7 @@ async function main(argv: string[]): Promise<number> {
         const surcharges = extras.length > 0 ? ` (${extras.join(", ")})` : "";
         process.stdout.write(`${string(e["id"])}  ${usd(Number(e["price"]))}${surcharges}${unit}  ${string(e["description"])}\n`);
       }
+      if (typeof reply["others"] === "string") process.stdout.write(`${reply["others"]}\n`);
       return 0;
     }
     case "list": {

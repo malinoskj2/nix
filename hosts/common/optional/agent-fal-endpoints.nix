@@ -1,3 +1,4 @@
+# Known prices; agents may call other endpoints when fal's estimate prices them.
 # Prices are USD from each endpoint's https://fal.ai/models/<id>/llms.txt, at the worst case of
 # the options a request leaves at their defaults. A request with every surcharge can pass the
 # per-request cap; the broker then refuses it.

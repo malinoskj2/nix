@@ -1,4 +1,4 @@
-// Compares the broker's allowlist with fal's public model catalog, which needs no key.
+// Lists fal catalog models without a known price in the broker's table; fal's catalog needs no key.
 // node pkgs/agent-fal/catalog-diff.ts [category...]   (default: image-to-3d text-to-3d 3d-to-3d)
 import { execFileSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
@@ -34,20 +34,20 @@ async function category(name: string): Promise<Model[]> {
   return models;
 }
 
-const allowed = Object.keys(JSON.parse(execFileSync("nix", ["eval", "--json", "--file", endpointsFile], { encoding: "utf8" })) as object);
+const known = Object.keys(JSON.parse(execFileSync("nix", ["eval", "--json", "--file", endpointsFile], { encoding: "utf8" })) as object);
 const seen = new Map<string, Model>();
 for (const name of categories) for (const model of await category(name)) seen.set(model.id, model);
-for (const id of allowed.filter((id) => !seen.has(id))) {
+for (const id of known.filter((id) => !seen.has(id))) {
   const match = (await page({ keywords: id, limit: "50" })).items.find((model) => model.id === id);
   if (match) seen.set(id, match);
 }
 
 const flag = (model: Model) => model.removed ? "removed" : model.deprecated ? "deprecated" : model.status !== "public" ? model.status : "";
-const missing = [...seen.values()].filter((model) => !allowed.includes(model.id) && !model.removed)
+const missing = [...seen.values()].filter((model) => !known.includes(model.id) && !model.removed)
   .sort((a, b) => a.category.localeCompare(b.category) || a.id.localeCompare(b.id));
-console.log(`Not allowlisted (${categories.join(", ")}):`);
+console.log(`Without a known price (${categories.join(", ")}); fal's estimate must price these:`);
 for (const model of missing) console.log(`  ${model.id}\t${model.category}\t${model.title}${flag(model) ? `\t[${flag(model)}]` : ""}`);
-const stale = allowed.map((id) => ({ id, model: seen.get(id) })).filter(({ model }) => !model || flag(model));
-console.log("Allowlisted but missing, deprecated or removed:");
+const stale = known.map((id) => ({ id, model: seen.get(id) })).filter(({ model }) => !model || flag(model));
+console.log("Known prices for endpoints fal no longer lists, or deprecated or removed:");
 for (const { id, model } of stale) console.log(`  ${id}\t${model ? flag(model) : "not in catalog"}`);
 if (stale.length) process.exitCode = 1;

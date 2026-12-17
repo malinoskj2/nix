@@ -73,7 +73,7 @@ symlinkJoin {
         '';
   };
   meta = {
-    description = "Host broker that runs allowlisted fal.ai models for agents within spend caps, and its client";
+    description = "Host broker that runs fal.ai models for agents within spend caps, and its client";
     platforms = lib.platforms.linux;
     mainProgram = "fal";
   };

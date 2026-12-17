@@ -30,18 +30,24 @@ with the connecting process's host pid; that identity is self-reported.
 
 ## What the broker allows
 
-- **Endpoints.** Only the ids in `agentBroker.fal.endpoints`, each with a worst-case
-  `price` in USD per unit, optionally a `unitField` (such as `num_images`) and
+- **Endpoints.** Any fal endpoint id (`owner/model[/task...]`, lowercase). The ids in
+  `agentBroker.fal.endpoints` have a known worst-case `price` in USD per unit, optionally a `unitField` (such as `num_images`) and
   its `maxUnits`, and `surcharges` for options that cost extra: each adds `add` when
   one of its `fields` is set (to anything but false, 0, null, "" or []), or only to
-  one of its `values`, or per list item with `perItem`. The list lives in
-  `hosts/common/optional/agent-fal-endpoints.nix`. Check new ids and prices on
-  `https://fal.ai/models/<id>/llms.txt`. `node pkgs/agent-fal/catalog-diff.ts
-  [category...]` lists the 3D models (or those in the categories given) in fal's
-  public catalog that the list leaves out, and the listed ids fal has deprecated,
-  removed or no longer lists; it needs no key, and exits 1 for the latter.
+  one of its `values`, or per list item with `perItem`. The table lives in
+  `hosts/common/optional/agent-fal-endpoints.nix`; take prices from
+  `https://fal.ai/models/<id>/llms.txt`. Any other endpoint is priced only by fal's
+  [estimate](https://fal.ai/docs/platform-apis/v1/models/pricing/estimate.md) for
+  that input. When fal can't price it completely (`not_supported`, a `partial`
+  estimate, or no answer), the broker refuses it before submitting, quoting fal's
+  unit price from its [pricing API](https://fal.ai/docs/platform-apis/v1/models/pricing.md)
+  when there is one, and the endpoint needs a table entry. `node
+  pkgs/agent-fal/catalog-diff.ts [category...]` lists the 3D models (or those in the
+  categories given) in fal's public catalog without a known price, and the known ids
+  fal has deprecated, removed or no longer lists; it needs no key, and exits 1 for
+  the latter.
 - **Caps.** A request counts `price` plus its surcharges, times its units, or fal's
-  [estimate](https://fal.ai/docs/platform-apis) for that input when it is higher.
+  estimate for that input (the larger of its list price and total) when it is higher.
   `limits.perRequestUsd` (10), `limits.perDayUsd` (10) and `limits.perDayRequests`
   (60) refuse anything past them. Days are UTC, and every agent shares them.
 - **Submits.** Before calling fal, the broker durably records the submit and its cost

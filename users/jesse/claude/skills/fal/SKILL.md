@@ -5,8 +5,8 @@ description: Run fal.ai models (FLUX and Nano Banana images; Tripo, Meshy, Hunyu
 
 # fal
 
-The `fal` command reaches a broker on the host that holds the fal key, allows only
-the endpoints the owner configured and enforces spend caps. It works the same on the
+The `fal` command reaches a broker on the host that holds the fal key, prices every
+request and enforces spend caps. It works the same on the
 host and in every agent sandbox. Use only it: never a raw key, `FAL_KEY`, fal's
 SDKs, CLI or MCP server.
 
@@ -17,22 +17,26 @@ count.
 ## Endpoints and caps
 
 ```sh
-fal models     # allowed endpoint ids, worst-case price, caps, today's spend
+fal models     # endpoints with a known price, caps, today's spend
 ```
 
-Each endpoint has a worst-case price per unit, plus surcharges for options that cost
-more (`fal models` shows them, such as `+$0.20 texture_resolution=8k`). A request
-counts that price and the surcharges its input sets (times `num_images` where the
-endpoint has one), or fal's own estimate when it is higher.
-The broker refuses a request over the per-request cap (10 USD), past the day's spend
-or request cap (10 USD and 60 requests per UTC day, across every agent), or to an
-endpoint not on the list. One expensive request can use up the whole day's budget,
+Any fal endpoint can be called. Endpoints `fal models` lists have a known worst-case
+price per unit, plus surcharges for options that cost more (such as
+`+$0.20 texture_resolution=8k`). A request to one counts that price and the
+surcharges its input sets (times `num_images` where the endpoint has one), or fal's
+own estimate when it is higher. A request to any other endpoint counts fal's
+estimate for that input; when fal can't price it, the broker refuses it, and the
+endpoint needs a price entry from the owner. Prefer the listed endpoints below.
+The broker refuses a request over the per-request cap (10 USD) or past the day's
+spend or request cap (10 USD and 60 requests per UTC day, across every agent). One expensive request can use up the whole day's budget,
 so pick the cheapest options that do the job.
 Don't try to get around a refusal, for example by splitting work across requests to
 dodge a cap; tell the user what was refused and why. Read the model's input schema
 at `https://fal.ai/models/<endpoint-id>/llms.txt` before building an input.
 
 ## What the models are for
+
+These have known prices; other fal models work too when fal can price them.
 
 | Purpose | Endpoints |
 | --- | --- |

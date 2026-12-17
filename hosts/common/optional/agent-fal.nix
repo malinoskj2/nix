@@ -11,12 +11,13 @@ let
 in
 {
   options.agentBroker.fal = {
-    enable = lib.mkEnableOption "the fal broker, which runs allowlisted fal.ai models for agents within spend caps";
+    enable = lib.mkEnableOption "the fal broker, which runs fal.ai models for agents within spend caps";
     endpoints = lib.mkOption {
       description = ''
-        fal endpoint ids agents may call. A request counts `price`, the worst case of the
-        options it leaves at their defaults, plus each matching surcharge, times its
+        Known prices of fal endpoints. A request to one counts `price`, the worst case of
+        the options it leaves at their defaults, plus each matching surcharge, times its
         `unitField` value (1 without one), or fal's own estimate when that is higher.
+        Agents may call any other endpoint that fal's estimate can price.
       '';
       type = lib.types.attrsOf (
         lib.types.submodule {

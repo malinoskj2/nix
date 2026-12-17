@@ -112,11 +112,57 @@ async function refusal(promise: Promise<unknown>, pattern: RegExp): Promise<void
   await assert.rejects(promise, (error: unknown) => error instanceof Refused && pattern.test(error.message));
 }
 
-test("endpoints off the allowlist never reach fal", async (t) => {
+const ESTIMATE = "https://api.fal.ai/v1/models/pricing/estimate";
+
+test("malformed endpoint ids never reach fal", async (t) => {
   const { fake, fal } = await setup(t);
-  await refusal(fal.submit({ endpoint: "fal-ai/flux-pro/v1.1-ultra", input: { prompt: "x" } }, who), /allowlist/);
-  await refusal(fal.submit({ endpoint: "constructor", input: {} }, who), /allowlist/);
+  await refusal(fal.submit({ endpoint: "constructor", input: {} }, who), /isn't a fal endpoint id/);
+  await refusal(fal.submit({ endpoint: "fal-ai/../../v1/keys", input: {} }, who), /isn't a fal endpoint id/);
+  await refusal(fal.submit({ endpoint: "https://evil.example/x", input: {} }, who), /isn't a fal endpoint id/);
   assert.equal(fake.calls.length, 0);
+});
+
+test("an endpoint without a known price is priced by fal's estimate", async (t) => {
+  const { fake, fal, ledger } = await setup(t);
+  fake.route("POST", ESTIMATE, (call) => {
+    const item = object((object(JSON.parse(call.body!))["items"] as unknown[])[0]);
+    assert.equal(item["endpoint_id"], "fal-ai/flux-pro/v1.1-ultra");
+    assert.deepEqual(item["input"], { prompt: "x" });
+    return json({ items: [{ status: "complete", cost_subtotal: "0.060000000", cost_total: "0.060000000" }] });
+  });
+  fake.route("POST", "https://queue.fal.run/fal-ai/flux-pro/v1.1-ultra", () => accepted(ID, "fal-ai/flux-pro"));
+  const reply = await fal.submit({ endpoint: "fal-ai/flux-pro/v1.1-ultra", input: { prompt: "x" } }, who);
+  assert.equal(reply["costUsd"], 0.06);
+  assert.equal(ledger.spent("2026-12-16").usd, 0.06);
+  assert.match(String(fal.models()["others"]), /any other endpoint/);
+});
+
+test("an endpoint fal can't price and the table doesn't know is refused", async (t) => {
+  const { fake, fal } = await setup(t);
+  fake.route("POST", ESTIMATE, () => json({ items: [{ status: "error", error: { type: "not_supported" }, cost_subtotal: null, cost_total: null }] }));
+  fake.route("GET", "https://api.fal.ai/v1/models/pricing?endpoint_id=acme%2Fmystery%2Fv1", () => json({ prices: [{ endpoint_id: "acme/mystery/v1", unit_price: 0.02, unit: "unit", currency: "USD" }] }));
+  await refusal(fal.submit({ endpoint: "acme/mystery/v1", input: { x: 1 } }, who),
+    /can't price acme\/mystery\/v1 for this input \(not_supported\).*fal lists 0\.02 USD per unit\. It needs a price entry/);
+  fake.route("POST", ESTIMATE, () => json({ items: [{ status: "partial", warnings: ["quantity_unavailable"], cost_subtotal: "0.01", cost_total: "0.01" }] }));
+  await refusal(fal.submit({ endpoint: "acme/mystery/v1", input: { x: 2 } }, who), /needs a price entry/);
+  fake.routes.delete(`POST ${ESTIMATE}`);
+  await refusal(fal.submit({ endpoint: "acme/mystery/v2", input: { x: 3 } }, who), /estimate API answered 404.*needs a price entry/);
+  assert.equal(fake.submits().length, 0);
+});
+
+test("caps hold for endpoints priced by fal's estimate", async (t) => {
+  const { fake, fal, ledger } = await setup(t);
+  fake.route("POST", ESTIMATE, () => json({ items: [{ status: "complete", cost_subtotal: "1.5", cost_total: "1.2" }] }));
+  await refusal(fal.submit({ endpoint: "acme/big/v1", input: { x: 1 } }, who), /\$1\.50, over the \$1\.00 per-request cap/);
+  fake.route("POST", ESTIMATE, () => json({ items: [{ status: "complete", cost_subtotal: "0.9", cost_total: "0.9" }] }));
+  let n = 0;
+  fake.route("POST", "https://queue.fal.run/acme/big/v1", () => accepted(`20000000-0000-0000-0000-00000000000${n++}`, "acme/big"));
+  await fal.submit({ endpoint: "acme/big/v1", input: { x: 2 } }, who);
+  await fal.submit({ endpoint: "acme/big/v1", input: { x: 3 } }, who);
+  await refusal(fal.submit({ endpoint: "acme/big/v1", input: { x: 4 } }, who), /today's \$2\.00 fal cap/);
+  await refusal(fal.submit({ endpoint: "acme/big/v1", input: { x: 2 } }, who), /--resubmit/);
+  assert.equal(fake.submits().length, 2);
+  assert.equal(ledger.spent("2026-12-16").usd, 1.8);
 });
 
 test("per-request caps count units and refuse before submitting", async (t) => {
@@ -381,8 +427,16 @@ test("the client uploads meshes from the worktree as model inputs", async (t) =>
   const out = await runClient(worktree, socket, ["submit", "meshy/v7/retexture", "--file", "model_url=mesh.glb", "--set", "text_style_prompt=rusty"]);
   assert.equal(out.code, 0, out.stderr);
   assert.deepEqual(types, ["mesh.glb model/gltf-binary"]);
+  fake.route("POST", ESTIMATE, () => json({ items: [{ status: "complete", cost_subtotal: "0.3", cost_total: "0.3" }] }));
+  fake.route("POST", "https://queue.fal.run/acme/remesh/v1", (call) => {
+    assert.equal(object(JSON.parse(call.body!))["mesh_url"], "https://v3.fal.media/files/mesh.fbx");
+    return accepted("30000000-0000-0000-0000-000000000001", "acme/remesh");
+  });
+  const unknown = await runClient(worktree, socket, ["submit", "acme/remesh/v1", "--file", "mesh_url=mesh.fbx"]);
+  assert.equal(unknown.code, 0, unknown.stderr);
   const models = await runClient(worktree, socket, ["models"]);
   assert.match(models.stdout, /meshy\/rigging\/multi-animation {2}\$0\.20 \(\+\$0\.12 each animation_action_ids\)/);
+  assert.match(models.stdout, /any other endpoint is allowed/);
 });
 
 test("internal errors reach the client and the journal with their cause, never the key", async (t) => {

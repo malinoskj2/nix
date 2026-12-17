@@ -7,7 +7,7 @@ import type { Config } from "./config.ts";
 import { Ledger, utcDay } from "./ledger.ts";
 import type { SubmitRecord } from "./ledger.ts";
 import {
-  clip, isObject, MAX_UPLOAD, MAX_UPLOAD_TOTAL, MAX_UPLOADS, money, object, Refused, REQUEST_ID, string, UPLOAD_REF, usd,
+  clip, ENDPOINT, isObject, MAX_UPLOAD, MAX_UPLOAD_TOTAL, MAX_UPLOADS, money, object, Refused, REQUEST_ID, string, UPLOAD_REF, usd,
 } from "./protocol.ts";
 import type { Caller, FileFrame, JsonObject, Log } from "./protocol.ts";
 
@@ -143,6 +143,7 @@ export class Fal {
     return {
       ok: true,
       endpoints: Object.entries(this.config.endpoints).map(([id, endpoint]) => ({ id, ...endpoint })),
+      others: "any other endpoint is allowed when fal's pricing estimate can price the request",
       limits: this.config.limits,
       today: { spentUsd: spent.usd, requests: spent.requests },
     };
@@ -188,8 +189,8 @@ export class Fal {
     return total * this.units(endpoint, input);
   }
 
-  // fal's estimate only ever raises the configured worst case.
-  private async estimate(endpoint: string, input: JsonObject): Promise<number | null> {
+  // fal's estimate only ever raises a known worst case, and prices endpoints without one.
+  private async estimate(endpoint: string, input: JsonObject): Promise<{ cost: number | null; reason: string }> {
     try {
       const response = await this.http(`${this.config.apiUrl}/v1/models/pricing/estimate`, {
         method: "POST",
@@ -198,15 +199,44 @@ export class Fal {
         redirect: "error",
         signal: AbortSignal.timeout(15_000),
       });
-      if (!response.ok) return null;
+      if (!response.ok) return { cost: null, reason: `the estimate API answered ${response.status}` };
       const body = object(await readJson(response));
       const item = object((Array.isArray(body["items"]) ? body["items"] : [])[0]);
-      const total = Number(item["cost_total"] ?? body["cost_total"]);
-      return item["status"] === "complete" && Number.isFinite(total) && total >= 0 ? total : null;
+      // A partial estimate leaves out what it can't predict, so it is no price at all.
+      if (item["status"] !== "complete") {
+        const error = object(item["error"]);
+        return { cost: null, reason: clip(string(error["type"]) || string(error["code"]) || string(error["message"]) || string(item["status"]) || "no estimate", 120) };
+      }
+      const amounts = [item["cost_subtotal"], item["cost_total"]].filter((value) => value !== null && value !== undefined).map(Number);
+      if (amounts.length === 0 || !amounts.every((value) => Number.isFinite(value) && value >= 0)) {
+        return { cost: null, reason: "the estimate had no usable amount" };
+      }
+      return { cost: Math.max(...amounts), reason: "" };
     } catch (error) {
       if (error instanceof Refused && /key isn't deployed/.test(error.message)) throw error;
-      this.log({ event: "estimate-failed", endpoint, error: this.redact(String(error instanceof Error ? `${error.message} ${String(error.cause ?? "")}` : error)).slice(0, 300) });
-      return null;
+      const message = this.redact(String(error instanceof Error ? `${error.message} ${String(error.cause ?? "")}` : error)).slice(0, 300);
+      this.log({ event: "estimate-failed", endpoint, error: message });
+      return { cost: null, reason: "the estimate API didn't answer" };
+    }
+  }
+
+  // Only to tell the caller what fal lists; a unit price without the request's quantity is no price.
+  private async listPrice(endpoint: string): Promise<string> {
+    try {
+      const response = await this.http(`${this.config.apiUrl}/v1/models/pricing?${new URLSearchParams({ endpoint_id: endpoint }).toString()}`, {
+        method: "GET",
+        headers: { Authorization: `Key ${await this.key()}`, Accept: "application/json" },
+        redirect: "error",
+        signal: AbortSignal.timeout(15_000),
+      });
+      if (!response.ok) return "";
+      const body = object(await readJson(response));
+      const price = object((Array.isArray(body["prices"]) ? body["prices"] : []).find((entry) => object(entry)["endpoint_id"] === endpoint));
+      const unitPrice = Number(price["unit_price"]);
+      if (!Number.isFinite(unitPrice)) return "";
+      return ` fal lists ${String(unitPrice)} ${clip(string(price["currency"]) || "USD", 8)} per ${clip(string(price["unit"]) || "unit", 40)}.`;
+    } catch {
+      return "";
     }
   }
 
@@ -287,13 +317,12 @@ export class Fal {
 
   async submit(request: JsonObject, caller: Caller): Promise<JsonObject> {
     const endpoint = string(request["endpoint"]);
-    if (!Object.hasOwn(this.config.endpoints, endpoint)) {
-      throw new Refused(`${endpoint || "that endpoint"} isn't on the fal allowlist; fal models lists the allowed ones`);
-    }
+    if (!ENDPOINT.test(endpoint)) throw new Refused(`${clip(endpoint, 120) || "that"} isn't a fal endpoint id, such as owner/model/task`);
+    const known = Object.hasOwn(this.config.endpoints, endpoint);
     const input = request["input"];
     if (!isObject(input)) throw new Refused("the input must be a JSON object");
     const uploads = this.checkUploads(request["uploads"]);
-    const configured = money(this.configuredCost(endpoint, input));
+    const configured = known ? money(this.configuredCost(endpoint, input)) : 0;
     const resubmit = request["resubmit"] === true;
     const inputHash = sha256(`${endpoint}\n${canonical(input)}\n${uploads.map((file) => sha256(Buffer.from(file.data, "base64"))).join(",")}`);
 
@@ -315,7 +344,10 @@ export class Fal {
     if (used.size !== uploads.length) throw new Refused("every upload must be referenced in the input");
 
     const estimated = await this.estimate(endpoint, object(payload));
-    const cost = money(Math.max(configured, estimated ?? 0));
+    if (!known && estimated.cost === null) {
+      throw new Refused(`fal can't price ${endpoint} for this input (${estimated.reason}), and it has no known price, so it wasn't submitted.${await this.listPrice(endpoint)} It needs a price entry in agentBroker.fal.endpoints (hosts/common/optional/agent-fal-endpoints.nix); ask the user`);
+    }
+    const cost = money(Math.max(configured, estimated.cost ?? 0));
 
     const record = await this.ledger.withLock(() => {
       guard();
