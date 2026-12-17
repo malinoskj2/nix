@@ -20,6 +20,8 @@ stdenvNoCC.mkDerivation (finalAttrs: {
     hash = "sha256-gBOUNxI1hE5SkjmZAF27uSM6fx5WodGn2nVtwdVMVsg=";
   };
 
+  patches = [ ./youtube-metadata-formats.patch ];
+
   nativeBuildInputs = [ makeWrapper ];
   dontBuild = true;
 
@@ -41,7 +43,13 @@ stdenvNoCC.mkDerivation (finalAttrs: {
   '';
 
   passthru.tests.search =
-    runCommand "last30days-search-test" { nativeBuildInputs = [ finalAttrs.finalPackage ]; }
+    runCommand "last30days-search-test"
+      {
+        nativeBuildInputs = [
+          finalAttrs.finalPackage
+          yt-dlp
+        ];
+      }
       ''
         export HOME="$TMPDIR" LAST30DAYS_CONFIG_DIR="" LAST30DAYS_SKIP_KEYCHAIN=1
         last30days --help >/dev/null
@@ -61,6 +69,8 @@ stdenvNoCC.mkDerivation (finalAttrs: {
         assert sys.argv[1] in report["source_status"], report
         ' "$source"
         done
+        PYTHONPATH="${finalAttrs.finalPackage}/share/last30days/skills/last30days/scripts" \
+          ${lib.getExe python3} ${./test-youtube-metadata.py}
         touch "$out"
       '';
 
