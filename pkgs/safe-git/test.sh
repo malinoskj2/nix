@@ -23,6 +23,35 @@ check() {
 marker=$tmp/marker
 no_marker() { [[ ! -e $marker ]]; }
 
+# A report may honor core.filemode, but cleanup callers must still see mode changes.
+git init -q -b main "$tmp/modes"
+echo a >"$tmp/modes/a"
+git -C "$tmp/modes" add a
+git -C "$tmp/modes" -c user.name=t -c user.email=t@t commit -qm one
+chmod +x "$tmp/modes/a"
+config=$tmp/modes/.git/config
+mode_status() { safe_git --respect-filemode -C "$tmp/modes" status --porcelain; }
+git config --file "$config" core.filemode OFF
+out=$(safe_git -C "$tmp/modes" status --porcelain)
+check 'default callers still see the executable bit' test "$out" = ' M a'
+out=$(mode_status)
+check 'Git boolean off suppresses only the mode change' test -z "$out"
+git config --file "$config" core.filemode true
+printf '[core]\n\tfilemode = false\n' >"$tmp/included"
+git config --file "$config" include.path "$tmp/included"
+out=$(mode_status)
+check 'explicit true wins over an ignored include' test "$out" = ' M a'
+git config --file "$config" core.filemode $'false\ncore.fsmonitor = bad'
+out=$(mode_status)
+check 'an invalid boolean cannot hide a mode change' test "$out" = ' M a'
+git config --file "$config" --unset core.filemode
+out=$(mode_status)
+check 'absent filemode keeps mode changes visible' test "$out" = ' M a'
+git config --file "$config" core.filemode false
+echo changed >>"$tmp/modes/a"
+out=$(mode_status)
+check 'false still reports content changes' test "$out" = ' M a'
+
 git init -q -b main "$tmp/main"
 (
   cd "$tmp/main"

@@ -26,10 +26,14 @@ esac
 
 orca=${ORCA_CLI_COMMAND:-orca-ide}
 
-repos=$("$orca" repo list --json 2>/dev/null) || {
+repos=$("$orca" repo list --json 2>/dev/null | jq -er '
+  .result.repos | select(type == "array") |
+  map(select(.kind == "git") | [.id, .displayName, .path, (.worktreeBaseRef // "")] | @tsv) |
+  join("\n")') || {
   echo 'main-checkout-report: orca repo list failed' >&2
   exit 2
 }
+[[ -n $repos ]] || exit 0
 agents=$("$orca" agent list --json 2>/dev/null || echo '{}')
 
 default_branch() {
@@ -66,9 +70,20 @@ while IFS=$'\t' read -r id name path base; do
     found=1
     continue
   fi
+  if ! changes=$(safe-git --main "$path" --respect-filemode -C "$path" status --porcelain --ignore-submodules=all); then
+    printf '%s (%s): not inspected: git status failed\n' "$name" "$path"
+    found=1
+    continue
+  fi
   want=$(default_branch "$path" "$base")
-  have=$(safe-git --main "$path" -C "$path" symbolic-ref --quiet --short HEAD 2>/dev/null || echo "detached at $(safe-git --main "$path" -C "$path" rev-parse --short HEAD)")
-  changes=$(safe-git --main "$path" -C "$path" status --porcelain --ignore-submodules=all 2>/dev/null)
+  if ! have=$(safe-git --main "$path" -C "$path" symbolic-ref --quiet --short HEAD); then
+    if ! commit=$(safe-git --main "$path" -C "$path" rev-parse --short HEAD); then
+      printf '%s (%s): not inspected: cannot read HEAD\n' "$name" "$path"
+      found=1
+      continue
+    fi
+    have="detached at $commit"
+  fi
   problems=()
   if [[ -n $want && $have != "$want" ]]; then
     problems+=("on $have, not $want")
@@ -84,26 +99,30 @@ while IFS=$'\t' read -r id name path base; do
   for problem in "${problems[@]:1}"; do summary+="; $problem"; done
   printf '%s (%s): %s\n' "$name" "$path" "$summary"
 
-  reflog=$(safe-git --main "$path" -C "$path" reflog -1 --date=iso --format='%gd %gs' HEAD 2>/dev/null | sed 's/^HEAD@{\([^}]*\)}/\1/')
-  if [[ -n $reflog ]]; then
+  if ! reflog=$(safe-git --main "$path" -C "$path" reflog -1 --date=iso --format='%gd %gs' HEAD 2>/dev/null | sed 's/^HEAD@{\([^}]*\)}/\1/'); then
+    printf '  last git action: reflog unavailable\n'
+  elif [[ -n $reflog ]]; then
     printf '  last git action: %s\n' "$reflog"
   fi
   if [[ -n $changes ]]; then
-    newest=$(cut -c4- <<<"$changes" | sed 's/.* -> //; s/^"//; s/"$//' | while read -r file; do
+    # Drain sort even after the first line. An early reader exit can SIGPIPE sort under pipefail.
+    if ! newest=$(cut -c4- <<<"$changes" | sed 's/.* -> //; s/^"//; s/"$//' | while read -r file; do
       if [[ -e $path/$file ]]; then
-        stat -c '%Y %n' -- "$path/$file"
+        stat -c '%Y %n' -- "$path/$file" || exit 1
       fi
-    done | sort -rn | head -n 1)
-    if [[ -n $newest ]]; then
+    done | sort -rn | sed -n '1p'); then
+      printf '  newest change: lookup failed\n'
+    elif [[ -n $newest ]]; then
       printf '  newest change: %s at %s\n' "${newest#* "$path"/}" "$(date -d "@${newest%% *}" '+%F %T')"
     fi
   fi
-  agent=$(jq -r --arg wt "$id::$path" '
+  if ! agent=$(jq -r --arg wt "$id::$path" '
     [.result.agents[]? | select(.worktreeId == $wt)] | max_by(.updatedAt) // empty
-    | "\(.agent) \(.kind) \(.orcaSessionId) (\(.state), \(.updatedAt / 1000 | strflocaltime("%F %T")))"' <<<"$agents" 2>/dev/null)
-  if [[ -n $agent ]]; then
+    | "\(.agent) \(.kind) \(.orcaSessionId) (\(.state), \(.updatedAt / 1000 | strflocaltime("%F %T")))"' <<<"$agents" 2>/dev/null); then
+    printf '  last Orca agent there: lookup failed\n'
+  elif [[ -n $agent ]]; then
     printf '  last Orca agent there: %s\n' "$agent"
   fi
-done < <(jq -r '.result.repos[] | select(.kind == "git") | [.id, .displayName, .path, (.worktreeBaseRef // "")] | @tsv' <<<"$repos")
+done <<<"$repos"
 
 exit "$found"

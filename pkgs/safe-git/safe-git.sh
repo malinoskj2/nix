@@ -1,7 +1,7 @@
 # shellcheck shell=bash
 usage() {
   cat <<'USAGE'
-Usage: safe-git [--main <checkout>] [--bare] [--timeout <seconds>] -C <directory> [--] <git arguments>...
+Usage: safe-git [--main <checkout>] [--bare] [--respect-filemode] [--timeout <seconds>] -C <directory> [--] <git arguments>...
        safe-git [--main <checkout>] --main-of <directory>
        safe-git --top-of <directory>
        safe-git [--main <checkout>] --get-config <key> -C <directory>
@@ -19,6 +19,8 @@ for .git without reading anything.
 --bare runs git without the work tree or index, for commands that only read
 objects and refs. --get-config prints the values of one key from the
 repository's own config file, parsed without includes and never evaluated.
+--respect-filemode honors the repository's core.filemode boolean. By default
+executable-bit changes stay visible even if the checkout asks to hide them.
 
 Git never reads the repository's config, config.worktree, hooks, info/attributes
 or modules: it runs against a private common directory whose config this tool
@@ -44,7 +46,7 @@ fail() {
   exit 128
 }
 
-main_arg='' checkout='' main_of='' top_of='' bare='' get_config='' git_timeout=300
+main_arg='' checkout='' main_of='' top_of='' bare='' get_config='' respect_filemode='' git_timeout=300
 while (($#)); do
   case $1 in
     --main)
@@ -74,6 +76,10 @@ while (($#)); do
       ;;
     --bare)
       bare=1
+      shift
+      ;;
+    --respect-filemode)
+      respect_filemode=1
       shift
       ;;
     --get-config)
@@ -192,8 +198,7 @@ fi
 shadow=$(mktemp -d "${TMPDIR:-/tmp}/safe-git.XXXXXX") || fail 'cannot create a private directory'
 trap 'rm -rf -- "$shadow"' EXIT
 
-# The repository config is only parsed, from a fixed directory, for the two extensions that
-# change how its files are read.
+# Parse individual settings from a fixed directory, without following includes.
 clean_git() {
   (cd / && bounded --kill-after=1 10 env -i PATH="$PATH" HOME=/nonexistent GIT_CONFIG_NOSYSTEM=1 \
     GIT_CONFIG_GLOBAL=/dev/null GIT_PAGER=cat "$real_git" --no-pager "$@")
@@ -242,6 +247,13 @@ overrides=(
   -c status.submoduleSummary=false -c fetch.recurseSubmodules=false
   -c gc.auto=0 -c maintenance.auto=false -c log.showSignature=false
 )
+
+# Only a successful boolean parse can suppress mode changes. Never forward raw config.
+if [[ -n $respect_filemode && -f $common/config && ! -L $common/config ]] &&
+  filemode=$(clean_git config --file "$common/config" --no-includes --type=bool --get core.filemode 2>/dev/null) &&
+  [[ $filemode == false ]]; then
+  overrides+=(-c core.filemode=false)
+fi
 
 work_tree=(GIT_WORK_TREE="$top")
 [[ -z $bare ]] || work_tree=()
