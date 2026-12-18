@@ -31,8 +31,9 @@ each root (default ~/orca/workspaces and ~/projects):
 
 Never touched: anything tracked by Git or named in a tracked file, nested Git
 checkouts, entries holding a ${KEEP_MARKER} file (one in .tmp/ itself pins the
-whole checkout), and anything outside .tmp/. Nothing is archived from a checkout
-with a live Orca terminal or unfinished agent, when Orca can't be read, or when
+whole checkout), and anything outside .tmp/. If inspection fails anywhere in a
+top-level entry, the whole entry and its caches are kept. Nothing is archived
+from a checkout with a live Orca terminal or unfinished agent, when Orca can't be read, or when
 the archive root isn't a mounted NFS share. The rest of a checkout is kept once
 git times out there, as it does on a FIFO a sandbox planted. Each run's actions
 are appended to $XDG_STATE_HOME/tmp-sweep/log (default ~/.local/state/tmp-sweep/log);
@@ -68,6 +69,7 @@ interface RepoPlan {
 }
 
 interface Scan {
+  id: string;
   newest: number;
   bytes: number;
   pinned: string | null;
@@ -131,7 +133,8 @@ export class Sweeper {
   repos(): string[] {
     const found: string[] = [];
     const walk = (dir: string, depth: number): void => {
-      const entries = this.readDir(dir);
+      const entries = this.inspect(dir, () => fs.readdirSync(dir, { withFileTypes: true }));
+      if (!entries) return;
       if (entries.some((e) => e.name === ".git")) {
         found.push(dir);
         return;
@@ -142,17 +145,20 @@ export class Sweeper {
       }
     };
     for (const root of this.opts.roots) {
-      if (lstatOrNull(root)?.isDirectory()) walk(root, 0);
+      if (this.inspect(root, () => lstatOrNull(root))?.isDirectory()) walk(root, 0);
     }
     return found.sort();
   }
 
-  private readDir(dir: string): fs.Dirent[] {
+  private inspect<T>(entry: string, read: () => T): T | null {
     try {
-      return fs.readdirSync(dir, { withFileTypes: true });
+      return read();
     } catch (error) {
-      this.log(`skip unreadable ${dir}: ${(error as Error).message}`);
-      return [];
+      if (!(error instanceof Error) || !("syscall" in error) || !("code" in error)) throw error;
+      const reason = `keep ${entry}: ${error.message}`;
+      if (error.code === "EACCES" || error.code === "EPERM") this.log(reason);
+      else this.fail(reason);
+      return null;
     }
   }
 
@@ -233,9 +239,10 @@ export class Sweeper {
 
   plan(repo: string, live: Set<string> | null): RepoPlan | null {
     const tmp = path.join(repo, ".tmp");
-    const st = lstatOrNull(tmp);
+    const st = this.inspect(tmp, () => lstatOrNull(tmp));
     if (!st?.isDirectory()) return null;
-    const names = fs.readdirSync(tmp);
+    const names = this.inspect(tmp, () => fs.readdirSync(tmp));
+    if (!names) return null;
     const pinned = pinReason(names);
     if (pinned) {
       this.log(`keep ${tmp}: ${pinned}`);
@@ -256,7 +263,9 @@ export class Sweeper {
     const { repo, tmp } = plan;
     const junkCutoff = this.opts.now - this.opts.junkDays * DAY_MS;
     const archiveCutoff = this.opts.now - this.opts.archiveDays * DAY_MS;
-    const unit = scanEntry(tmp, name);
+    // Publish no candidates, even descendant caches, until the whole scan completes.
+    const unit = this.inspect(path.join(tmp, name), () => scanEntry(tmp, name));
+    if (!unit) return;
     const caches = unit.caches.filter((c) => c.newest <= junkCutoff && !isTracked(tracked, c.rel));
     if (caches.length === 0 && unit.newest > archiveCutoff) return;
     if (this.referenced(repo, name)) {
@@ -268,7 +277,7 @@ export class Sweeper {
     if (unit.caches.some((c) => c.rel === name)) return;
     const blocker = unit.pinned ?? (isTracked(tracked, name) ? "holds files tracked by git" : archiving);
     if (blocker) this.log(`keep ${path.join(tmp, name)}: ${blocker}`);
-    else plan.units.push({ rel: name, id: idOf(fs.lstatSync(path.join(tmp, name))), bytes: unit.bytes, newest: unit.newest });
+    else plan.units.push({ rel: name, id: unit.id, bytes: unit.bytes, newest: unit.newest });
   }
 
   private archiveBlocker(repo: string, live: Set<string> | null): string | null {
@@ -455,10 +464,10 @@ function scanEntry(base: string, rel: string): Scan {
   const abs = path.join(base, rel);
   const st = fs.lstatSync(abs);
   if (!st.isDirectory()) {
-    return { newest: Math.max(st.mtimeMs, st.atimeMs), bytes: st.size, pinned: null, caches: [] };
+    return { id: idOf(st), newest: Math.max(st.mtimeMs, st.atimeMs), bytes: st.size, pinned: null, caches: [] };
   }
   const names = fs.readdirSync(abs);
-  const scan: Scan = { newest: st.mtimeMs, bytes: 0, pinned: pinReason(names), caches: [] };
+  const scan: Scan = { id: idOf(st), newest: st.mtimeMs, bytes: 0, pinned: pinReason(names), caches: [] };
   if (scan.pinned) return scan;
   if (names.length > 0) scan.newest = 0;
   for (const name of names) {
@@ -469,7 +478,7 @@ function scanEntry(base: string, rel: string): Scan {
     scan.caches.push(...child.caches);
   }
   if (!scan.pinned && (CACHE_NAMES.has(path.basename(rel)) || isValidCacheTag(abs))) {
-    scan.caches = [{ rel, id: idOf(st), bytes: scan.bytes, newest: scan.newest }];
+    scan.caches = [{ rel, id: scan.id, bytes: scan.bytes, newest: scan.newest }];
   }
   return scan;
 }
