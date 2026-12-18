@@ -147,6 +147,84 @@ test("dry run changes nothing and plans what the real run does", () => {
   assert.deepEqual(strip(dry.lines), strip(real.lines));
 });
 
+test("an unreadable private overlay keeps the whole unit and its caches, even in a dry run", () => {
+  const f = fixture();
+  const seat = path.join(f.tmp, "seat");
+  const overlay = path.join(seat, "work/work");
+  const hidden = put(path.join(overlay, "private"), "private", 60);
+  const cache = put(path.join(seat, "__pycache__/old.pyc"), "cache", 60);
+  const sibling = put(path.join(f.tmp, "shots/old.png"), "old", 60);
+  const other = path.join(f.root, "proj/zz");
+  git(f.main, "worktree", "add", "-q", "-b", "zz", other);
+  const junk = put(path.join(other, ".tmp/.pytest_cache/old"), "old", 60);
+
+  fs.chmodSync(overlay, 0);
+  try {
+    const dry = new Sweeper(options(f, ["--dry-run"]));
+    assert.equal(dry.run(), 0);
+    assert.ok(dry.lines.some((l) => l.includes(`keep ${seat}:`) && l.includes("EACCES") && l.includes(overlay)));
+    assert.ok(!dry.lines.some((l) => l.includes(`archive ${seat}`) || l.includes(`delete cache ${seat}/`)));
+    assert.ok(dry.lines.some((l) => l.includes(`archive ${f.tmp}/shots`)));
+    assert.ok(dry.lines.some((l) => l.includes(`delete cache ${other}/.tmp/.pytest_cache`)));
+    assert.ok(fs.existsSync(sibling) && fs.existsSync(junk));
+    assert.deepEqual(fs.readdirSync(f.archive), []);
+
+    const real = new Sweeper(options(f));
+    assert.equal(real.run(), 0);
+    assert.deepEqual(strip(real.lines), strip(dry.lines));
+    assert.ok(!fs.existsSync(sibling) && !fs.existsSync(junk));
+    assert.doesNotMatch(members(f), /seat/);
+  } finally {
+    fs.chmodSync(overlay, 0o700);
+  }
+  assert.ok(fs.existsSync(cache) && fs.existsSync(hidden));
+});
+
+test("an unreadable cache tag discards descendant caches already scanned", () => {
+  const f = fixture();
+  const tag = put(path.join(f.tmp, "build/CACHEDIR.TAG"), TAG, 60);
+  const child = put(path.join(f.tmp, "build/sub/__pycache__/old.pyc"), "cache", 60);
+  fs.chmodSync(tag, 0);
+  try {
+    const s = new Sweeper(options(f));
+    assert.equal(s.run(), 0);
+    assert.ok(s.lines.some((l) => l.includes(`keep ${f.tmp}/build:`) && l.includes(tag)));
+    assert.ok(fs.existsSync(child));
+    assert.deepEqual(fs.readdirSync(f.archive), []);
+  } finally {
+    fs.chmodSync(tag, 0o600);
+  }
+});
+
+test("an unreadable .tmp keeps its checkout and lets the next one run", () => {
+  const f = fixture();
+  const kept = put(path.join(f.tmp, "__pycache__/old.pyc"), "old", 60);
+  const other = path.join(f.root, "proj/zz");
+  git(f.main, "worktree", "add", "-q", "-b", "zz", other);
+  const safe = put(path.join(other, ".tmp/__pycache__/old.pyc"), "old", 60);
+  fs.chmodSync(f.tmp, 0);
+  try {
+    const s = new Sweeper(options(f));
+    assert.equal(s.run(), 0);
+    assert.ok(s.lines.some((l) => l.startsWith(`keep ${f.tmp}:`) && l.includes("EACCES")));
+    assert.ok(!fs.existsSync(safe));
+  } finally {
+    fs.chmodSync(f.tmp, 0o700);
+  }
+  assert.ok(fs.existsSync(kept));
+});
+
+test("an unexpected scan error fails the run without hiding later plans", () => {
+  const f = fixture();
+  stale(f);
+  const opts = options(f, ["--dry-run"]);
+  opts.roots.unshift(path.join(f.root, "x".repeat(256)));
+  const s = new Sweeper(opts);
+  assert.equal(s.run(), 1);
+  assert.ok(s.lines.some((l) => l.includes("error ") && l.includes("ENAMETOOLONG")));
+  assert.ok(s.lines.some((l) => l.includes(`archive ${f.tmp}/shots`)));
+});
+
 test("deletes only real caches and archives the rest of what is stale", () => {
   const f = fixture();
   populate(f);
