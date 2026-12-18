@@ -75,6 +75,9 @@ in
 
   systemd.services.below-sensors = {
     description = "Sample GPU, CPU and DIMM telemetry for Below";
+    # Allow one start per second plus headroom for a manual sample or restart.
+    startLimitIntervalSec = 10;
+    startLimitBurst = 15;
     serviceConfig = unprivileged // {
       Type = "oneshot";
       ProtectSystem = "strict";

@@ -2,14 +2,15 @@
 
 Below records every second in `/var/log/below/store`. It uses zstd
 compression and targets seven days in UTC day shards, with a 32 GiB size limit
-enforced at rollover. At one-second resolution the size limit may shorten history. The active shard and the oldest partial day can extend
-the size and age past those limits until a rollover. Disk, cgroup I/O, eBPF
+enforced at rollover. At one-second resolution the size limit may shorten history.
+The active shard and the oldest partial day can extend the size and age past
+those limits until a rollover. Disk, cgroup I/O, eBPF
 exit stats, ethtool and traffic-control stats are enabled. The recorder checks
 for Btrfs, KSM and resctrl at startup. An unsupported exitstats probe is
 reported by Below while periodic recording continues.
 
-The separate `below-sensors` timer runs every second and captures CPU and DIMM temperatures from
-hwmon, plus NVIDIA GPU power, temperature, VRAM usage and utilization. Each
+The separate `below-sensors` timer runs every second and captures CPU and DIMM
+temperatures from hwmon, plus NVIDIA GPU power, temperature, VRAM usage and utilization. Each
 line in `sensors_*.jsonl` is one sample with a UTC timestamp. Unavailable
 NVIDIA fields are `null`, and query errors appear in the `gpus` field.
 
