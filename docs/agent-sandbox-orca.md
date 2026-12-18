@@ -628,6 +628,15 @@ From the bot chat that owns an item, run `item-close NUMBER`. The command
 marks the item done and lists linked worker worktrees for explicit closeout.
 Check that the worktree is idle before running
 `worktree-closeout 'id:<worktree-id>'` from outside that worktree.
+For a supervised worker, run closeout from the coordinator's original Run.
+In a bot chat, Orca links that Run and the original task to the checkout
+instance even when the coordinator has no terminal. Closeout checks every
+worker in that checkout, including follow-ups. Each must have finished,
+exited and been released with a captured or empty terminal archive. If
+automatic release is pending, retry after it completes. Closeout never
+clears keep-open or stops a worker. The legacy `--skip-idle-check` option
+is still accepted and all safety checks still run.
+
 Closeout copies the untracked files and `.tmp/`, then moves the worktree
 to a sibling quarantine directory while it verifies the backup. It checks
 for processes that still hold a working directory, file descriptor, or
@@ -643,7 +652,6 @@ bridges, docker-init, D-Bus, PipeWire, sway, swaybg, wayvnc and Xwayland) whose
 only reference is their working directory are listed as skipped: a sandbox
 whose agent has finished keeps them until it stops, and sandboxes now start
 them from `/`.
-`--skip-idle-check` bypasses the Orca session checks only.
 
 A sandboxed agent closes out the worktrees it and its workers made the same
 way, from its own worktree: the relay answers closeout's `terminal list`
