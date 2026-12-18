@@ -12,6 +12,7 @@ const script = resolve(process.argv[2] ?? fileURLToPath(new URL('./worktree-clos
 const procScan = resolve(process.argv[3] ?? fileURLToPath(new URL('./scan-proc.mjs', import.meta.url)))
 const safeGit = resolve(process.argv[4] ?? fileURLToPath(new URL('../safe-git/safe-git.sh', import.meta.url)))
 const plant = resolve(process.argv[5] ?? fileURLToPath(new URL('../safe-git/plant.sh', import.meta.url)))
+const workers = resolve(process.argv[6] ?? fileURLToPath(new URL('./check-workers.mjs', import.meta.url)))
 const bash = process.env.TEST_BASH ?? execFileSync('bash', ['-c', 'command -v bash'], { encoding: 'utf8' }).trim()
 const git = execFileSync(bash, ['-c', 'command -v git'], { encoding: 'utf8' }).trim()
 const sha256sum = execFileSync(bash, ['-c', 'command -v sha256sum'], { encoding: 'utf8' }).trim()
@@ -85,9 +86,17 @@ fs.readlinkSync = (path, ...args) => {
 syncBuiltinESMExports()
 `).toString('base64')
 
-function fixture(t, mode, options = []) {
+function page(rows, scope = { source: 'all' }, total = rows.length, nextCursor = null) {
+  return { ok: true, result: { scope, workers: rows, page: { total, nextCursor, hasMore: nextCursor !== null } } }
+}
+
+function fixture(t, mode, options = [], accounting = { initial: { 'worker-list': { first: page([]) } } }) {
   const dir = mkdtempSync(join(tmpdir(), 'worktree-closeout-'))
-  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  t.after(() => {
+    const mutated = existsSync(join(dir, 'unexpected-mutation'))
+    rmSync(dir, { recursive: true, force: true })
+    assert(!mutated, 'closeout attempted a live Orca mutation')
+  })
   const main = join(dir, 'main')
   const work = join(dir, 'work')
   const bin = join(dir, 'bin')
@@ -98,6 +107,13 @@ function fixture(t, mode, options = []) {
     'commit', '--allow-empty', '-m', 'initial')
   gitRun('-C', main, 'worktree', 'add', '-b', 'fixture', work)
   if (mode !== 'clean') writeFileSync(join(work, 'notes.txt'), 'original\n')
+  if (mode === 'dirty' || mode === 'unmerged') {
+    gitRun('-C', work, 'add', 'notes.txt')
+    if (mode === 'unmerged') {
+      gitRun('-C', work, '-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid',
+        'commit', '-m', 'unique work')
+    }
+  }
   if (mode === 'ignored-dist' || mode === 'ignored-build') {
     writeFileSync(join(main, '.git', 'info', 'exclude'), 'dist/\nnode_modules/\n.tmp/\n')
     mkdirSync(join(work, '.tmp'))
@@ -219,7 +235,15 @@ exec "$REAL_SHA256SUM" "$@"
   executable('orca-json', `
 case "$1 $2" in
   'worktree show')
-    jq -n --arg path "$FIXTURE/work" '{result:{worktree:{id:"fixture",repoId:"repo",path:$path,displayName:"fixture",hostId:"local",address:{worktree:"identity:fixture"}}}}' ;;
+    identity=identity:fixture
+    if [[ "$MODE" == replaced-tree && -e "$FIXTURE/main/.tmp/fixture/untracked/notes.txt" ]]; then
+      identity=identity:replacement
+    fi
+    jq -n --arg path "$FIXTURE/work" --arg identity "$identity" --arg mode "$MODE" '
+      {result:{worktree:{id:"fixture",repoId:"repo",path:$path,displayName:"fixture",hostId:"local",address:{worktree:$identity}}}}
+      | if $mode == "missing-worker" then .result.worktree.workspaceLineage =
+          {origin:"orchestration", orchestrationRunId:"run_owner", taskId:"task_worker"}
+        else . end' ;;
   'repo show')
     [[ "$*" == *' --repo id:repo '* ]]
     mkdir -p "$FIXTURE/other"
@@ -260,6 +284,22 @@ case "$1 $2" in
       touch "$FIXTURE/listed"
     fi
     jq -n --arg mode "$MODE" '{ok:true,result:{truncated:false,hostScope:{hostIds:["local"],omittedHostIds:[]},terminals:(if $mode == "terminal" then [{}] else [] end)}}' ;;
+  'orchestration worker-list'|'orchestration run-current'|'orchestration worker-show')
+    [[ "$*" == *' --full --environment local' ]]
+    if [[ "$2" == worker-list && "$MODE" == incompatible ]]; then exit 2; fi
+    stage=initial
+    if [[ ! -d "$FIXTURE/work" ]]; then stage=quarantine
+    elif [[ -e "$FIXTURE/main/.tmp/fixture/untracked/notes.txt" ]]; then stage=copied
+    fi
+    page=first
+    if [[ "$*" == *' --cursor next:page '* ]]; then page=second; fi
+    if [[ "$2" == worker-show ]]; then [[ "$3 $4" == '--dispatch ctx_worker' ]]; fi
+    jq -ce --arg stage "$stage" --arg command "$2" --arg page "$page" '
+      .[$stage] // .initial | .[$command] | if $command == "worker-list" then .[$page] else . end
+    ' <<<"$ACCOUNTING" ;;
+  'orchestration '*|'terminal close')
+    echo "$*" >> "$FIXTURE/unexpected-mutation"
+    exit 2 ;;
   'worktree rm')
     printf '%s\\n' "$*" > "$FIXTURE/orca-removal-request"
     exit 2 ;;
@@ -281,16 +321,18 @@ esac
   printf '\\003'
   for ((i = 0; i < 300; i++)); do [[ ! -s "$FIXTURE/status" ]] || break; sleep .05; done
 } | script -qec "$1" /dev/null`, '_', interactive] : ['-euo', 'pipefail', script, ...options, work]
-  const result = spawnSync(bash, args, {
+  const run = (accounting) => spawnSync(bash, args, {
     cwd: dir, encoding: 'utf8', timeout: 20_000,
     stdio: fd === undefined ? 'pipe' : ['pipe', 'pipe', 'pipe', fd],
     env: { ...process.env, ...mockEnv, PATH: `${bin}:${process.env.PATH}`, FIXTURE: dir,
-      REAL_STAT: stat, MODE: mode,
+      REAL_STAT: stat, MODE: mode, WORKTREE_CLOSEOUT_WORKERS: workers,
+      ORCA_AGENT_SESSION_ID: 'coordinator', ACCOUNTING: JSON.stringify(accounting),
       REAL_SHA256SUM: sha256sum, WORKTREE_CLOSEOUT_PROC_SCAN: procScan },
   })
+  const result = run(accounting)
   const writerPid = existsSync(writer) ? Number(readFileSync(writer, 'utf8')) : undefined
   if (writerPid !== undefined) t.after(() => process.kill(writerPid))
-  return { result, main, work, backup: join(main, '.tmp/fixture/untracked/notes.txt'),
+  return { result, run, main, work, backup: join(main, '.tmp/fixture/untracked/notes.txt'),
     removal: join(dir, 'removal-request'), orcaRemoval: join(dir, 'orca-removal-request'),
     hashed: existsSync(join(dir, 'hashed')), writerPid,
     blockedPid: existsSync(join(dir, 'blocked')) ? Number(readFileSync(join(dir, 'blocked'), 'utf8')) : undefined,
@@ -400,7 +442,7 @@ test('isolated passt/pasta helpers are skipped without --allow-uninspectable unl
   assert(!existsSync(ref.removal))
 })
 
-test('attached agents and terminals prevent closeout unless explicitly bypassed', (t) => {
+test('attached agents and terminals prevent closeout even with the legacy bypass', (t) => {
   for (const [mode, error] of [
     ['live', /attached Orca agents/u],
     ['terminal', /attached Orca terminals/u],
@@ -425,11 +467,10 @@ test('attached agents and terminals prevent closeout unless explicitly bypassed'
     assert.equal(readFileSync(backup, 'utf8'), 'original\n', mode)
   }
 
-  const { result, work, backup, removal } = fixture(t, 'live', ['--skip-idle-check'])
-  assert.equal(result.status, 0, result.stderr)
-  assert(!existsSync(work))
-  assert.equal(readFileSync(backup, 'utf8'), 'original\n')
-  assert.match(readFileSync(removal, 'utf8'), /worktree remove --force -- .*\.closeout\..*\/checkout/u)
+  const { result, work } = fixture(t, 'live', ['--skip-idle-check'])
+  assert.equal(result.status, 1)
+  assert.match(result.stderr, /attached Orca agents/u)
+  assert(existsSync(work))
 })
 
 test('a local workspace with no attached agents is closed from quarantine using Git', (t) => {
@@ -685,5 +726,138 @@ test('Ctrl-C on an interactive closeout stops the running git or cp', (t) => {
     assert.equal(alive, false, `${mode}: the blocked command outlived Ctrl-C`)
     assert.equal(interactiveStatus, 130, `${mode}: closeout didn't stop on Ctrl-C: ${result.stdout}`)
     assert(existsSync(join(work, 'notes.txt')), mode)
+  }
+})
+
+function workerAccounting(change = () => {}) {
+  const scope = { source: 'bound', run: 'run_owner' }
+  const resource = {
+    id: 'resource1', worktreeId: 'fixture', originDispatchId: 'ctx_worker', ownerDispatchId: 'ctx_worker',
+    priorOwnerDispatchIds: [], terminalHandle: 'terminal1', ownershipState: 'released', releaseState: 'released',
+    retainedReason: null, releaseError: null, archive: { status: 'captured' },
+  }
+  const identity = { dispatchId: 'ctx_worker', taskId: 'task_worker', runId: scope.run }
+  const projection = {
+    ...identity, workspace: { id: 'fixture' }, host: { kind: 'local', id: 'local' },
+    resource: { state: 'released' }, outcome: 'succeeded', liveness: { verdict: 'exited', source: 'resource_release' },
+  }
+  const row = {
+    ...identity, workerState: 'succeeded', dispatchStatus: 'completed', terminalState: 'released',
+    resource, projection,
+  }
+  const show = {
+    dispatch: { ...identity, id: identity.dispatchId, status: row.dispatchStatus, processIncarnation: 'first' },
+    worker: { dispatchId: row.dispatchId, worktreeId: 'fixture', state: row.workerState },
+    observation: { status: 'missing' }, terminalResource: structuredClone(resource),
+    projection: structuredClone(projection),
+  }
+  const run = { id: scope.run, coordinator_handle: 'orca_session_id:coordinator' }
+  const other = { dispatchId: 'ctx_other', runId: scope.run, projection: { workspace: { id: 'other' } } }
+  const pages = { first: page([other], scope, 2, 'next:page'), second: page([row], scope, 2) }
+  change({ row, resource, show, run, pages })
+  return {
+    'worker-list': pages, 'worker-show': { ok: true, result: show }, 'run-current': { ok: true, result: { run } },
+  }
+}
+
+test('only confirmed release allows a settled worker checkout to be archived and removed', (t) => {
+  for (const failed of [false, true]) {
+    const initial = workerAccounting(({ row, show }) => {
+      if (failed) {
+        row.workerState = row.dispatchStatus = row.projection.outcome = 'failed'
+        show.dispatch.status = show.worker.state = show.projection.outcome = 'failed'
+      }
+    })
+    const { result, run, work, backup } = fixture(t, 'idle', [], { initial })
+    assert.equal(result.status, 0, result.stderr)
+    assert(!existsSync(work))
+    assert.equal(run({ initial }).status, 1, 'a second closeout must report the missing checkout')
+    assert.equal(readFileSync(backup, 'utf8'), 'original\n')
+  }
+})
+
+test('release cannot override Git protections, a missing original worker or a replaced worktree', (t) => {
+  for (const [mode, error] of [
+    ['dirty', /uncommitted changes/u],
+    ['unmerged', /commits that aren't in/u],
+    ['replaced-tree', /Orca identity changed/u],
+    ['missing-worker', /original task and Run/u],
+  ]) {
+    const accounting = mode === 'missing-worker' ? undefined : { initial: workerAccounting() }
+    const { result, work, removal } = fixture(t, mode, [], accounting)
+    assert.equal(result.status, 1, mode)
+    assert.match(result.stderr, error)
+    assert(!existsSync(removal))
+    assert.equal(readFileSync(join(work, 'notes.txt'), 'utf8'), 'original\n')
+  }
+})
+
+test('missing, retained, uncertain and foreign worker resources block even a forced idle bypass', (t) => {
+  for (const [reason, change] of Object.entries({
+    dispatched: ({ row }) => { row.dispatchStatus = 'dispatched' },
+    active: ({ row }) => { row.projection.liveness.verdict = 'live' },
+    unknown: ({ show }) => { show.observation.status = 'unverifiable' },
+    missing: ({ show }) => { delete show.projection.liveness.source },
+    archive: ({ resource }) => { resource.archive.status = 'unavailable' },
+    kept: ({ resource }) => { resource.retainedReason = 'user_requested' },
+    operator: ({ resource }) => { resource.ownershipState = 'user_owned' },
+    reused: ({ resource }) => { resource.priorOwnerDispatchIds.push('ctx_earlier') },
+    transferred: ({ resource }) => { resource.ownerDispatchId = 'ctx_later' },
+    remote: ({ row }) => { row.projection.host.kind = 'remote' },
+    federated: ({ row }) => { row.coordinatedFrom = 'elsewhere' },
+    context: ({ row }) => { row.workerState = 'unsupervised'; row.resource = null },
+    owner: ({ run }) => { run.coordinator_handle = 'orca_session_id:other' },
+    workspace: ({ show }) => { show.worker.worktreeId = 'other' },
+    replaced: ({ show }) => { show.terminalResource.id = 'replacement' },
+    pending: ({ row }) => { row.terminalState = 'release_pending' },
+    release_unknown: ({ row }) => { row.terminalState = 'release_unknown' },
+    noAutoRelease: ({ row }) => { row.terminalState = 'reclaimable' },
+    noRelease: ({ row }) => { delete row.terminalState; delete row.resource },
+    incomplete: ({ pages }) => { pages.second.result.workers = [] },
+    cursorLoop: ({ pages }) => { pages.second.result.page = pages.first.result.page },
+  })) {
+    const { result, work, backup } = fixture(t, 'idle', ['--skip-idle-check'], { initial: workerAccounting(change) })
+    assert.equal(result.status, 1, reason)
+    assert.match(result.stderr, /cannot verify Orca worker accounting/u, reason)
+    assert.equal(readFileSync(join(work, 'notes.txt'), 'utf8'), 'original\n')
+    assert(!existsSync(backup))
+  }
+  const unsupported = fixture(t, 'incompatible')
+  assert.equal(unsupported.result.status, 1)
+  assert.match(unsupported.result.stderr, /cannot verify Orca worker accounting/u)
+  assert(existsSync(unsupported.work))
+})
+
+test('scheduled release is not completion, later confirmed release permits retry', (t) => {
+  const initial = workerAccounting(({ row, resource }) => {
+    row.terminalState = 'reclaimable'
+    resource.autoReleaseAt = 123456
+  })
+  const { result, run, work } = fixture(t, 'idle', [], { initial })
+  assert.equal(result.status, 1)
+  assert.match(result.stderr, /retry after automatic release/u)
+  assert(existsSync(work))
+  const retry = run({ initial: workerAccounting() })
+  assert.equal(retry.status, 0, retry.stderr)
+  assert(!existsSync(work))
+})
+
+test('worker changes before the move or during quarantine preserve evidence and allow recovery', (t) => {
+  for (const [stage, change] of [
+    ['copied', ({ run }) => { run.coordinator_handle = 'other' }],
+    ['quarantine', ({ show }) => { show.dispatch.processIncarnation = 'replacement' }],
+    ['quarantine', ({ row }) => { row.dispatchStatus = 'dispatched' }],
+    ['quarantine', ({ resource }) => { resource.retainedReason = 'user_requested' }],
+  ]) {
+    const initial = workerAccounting()
+    const { result, run, work, backup, removal } = fixture(t, 'idle', [], { initial, [stage]: workerAccounting(change) })
+    assert.equal(result.status, 1)
+    assert.match(result.stderr, /Orca worker/u)
+    assert(!existsSync(removal))
+    assert.equal(readFileSync(join(work, 'notes.txt'), 'utf8'), 'original\n')
+    assert.equal(readFileSync(backup, 'utf8'), 'original\n')
+    const retry = run({ initial })
+    assert.equal(retry.status, 0, retry.stderr)
+    assert(!existsSync(work))
   }
 })

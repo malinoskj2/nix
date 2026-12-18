@@ -16,14 +16,17 @@ are deleted. Ignored files outside .tmp/ and directories the caller can't
 read, enter or write anywhere in the checkout block closeout before anything
 is copied or removed; --dry-run lists them and exits 1. Move ignored files
 into .tmp/ to keep them, or pass --discard-ignored to delete them with the
-worktree; make directories writable with chmod -R u+rwX. Live Orca agents and attached terminals block closeout unless explicitly
-bypassed. The worktree is moved aside and its copies are verified before Git
-removes the quarantined checkout, forced only when untracked files would block
+worktree; make directories writable with chmod -R u+rwX. Live Orca agents and
+attached terminals block closeout. Supervised workers must have settled,
+exited and been released by Orca. Retry after automatic release. Closeout
+never clears keep-open or stops processes. The worktree is moved aside and
+its copies are verified before Git removes the quarantined checkout, forced
+only when untracked files would block
 removal. The process scan skips and counts unreadable processes with other
 UIDs. For the caller's UID, permission errors block closeout unless the
 process clearly predates the worktree or is an isolated passt/pasta network
-helper with no checkout file options. --skip-idle-check applies only to
-the Orca session checks.
+helper with no checkout file options. --skip-idle-check is accepted for
+compatibility and no longer bypasses the safety checks.
 --allow-uninspectable skips unreadable entries for the caller's UID even
 when a process may still hold checkout files. Readable references still
 block removal.
@@ -49,7 +52,7 @@ bounded() {
   fi
 }
 
-into='' delete_branch='' dry_run='' skip_idle_check='' allow_uninspectable='' discard_ignored='' selector=''
+into='' delete_branch='' dry_run='' allow_uninspectable='' discard_ignored='' selector=''
 while (($#)); do
   case $1 in
     --into)
@@ -66,7 +69,6 @@ while (($#)); do
       shift
       ;;
     --skip-idle-check)
-      skip_idle_check=1
       shift
       ;;
     --allow-uninspectable)
@@ -126,11 +128,27 @@ check_index() {
 case $PWD/ in "$path"/*) die "run this from outside $path; removing it stops its sessions" ;; esac
 original=$path
 
+worker_snapshot=''
+check_workers() {
+  local snapshot
+  snapshot=$(bounded 60 node "$WORKTREE_CLOSEOUT_WORKERS" <<<"$info") ||
+    die "cannot verify Orca worker accounting for $original"
+  [[ -n $snapshot && ( -z $worker_snapshot || $snapshot == "$worker_snapshot" ) ]] ||
+    die "Orca worker inventory changed for $original"
+  worker_snapshot=$snapshot
+}
+
 check_idle() {
-  [[ -z $skip_idle_check ]] || return 0
-  local attached_count ps_json agent_json
+  local attached_count ps_json agent_json current
   [[ $identity == identity:* && $(jq -r '.hostId' <<<"$info") == local ]] ||
     die "can't verify the local Orca identity for $path"
+  check_workers
+  current=$(show "$identity") || die "lost the Orca identity for $original"
+  jq -e --argjson before "$info" '
+    def identity: {id, path, repoId, hostId, instanceId, isMainWorktree, worktree: .address.worktree,
+                   orchestrationRunId, taskId, lineage, workspaceLineage};
+    identity == ($before | identity)
+  ' <<<"$current" >/dev/null || die "Orca identity changed for $original"
   orca-json terminal list --limit 1 --worktree "$identity" --environment local |
     jq -e '
       .ok == true and .result.truncated == false and
@@ -412,6 +430,9 @@ check_processes() {
     die "process scan blocked removal of $original"
 }
 check_processes
+# The original identity can disappear from worktree show after the move.
+# Recheck its Dispatches before the final file inventory and verification.
+check_workers
 check_tracked
 inventory after
 for list in untracked tmp ignored readonly; do
