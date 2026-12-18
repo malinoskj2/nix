@@ -28,6 +28,25 @@ sets `AGENT_FAL_SOCKET`. Every caller shares the socket and the caps. The client
 sends its working directory, worktree root and host name, which the ledger records
 with the connecting process's host pid; that identity is self-reported.
 
+## Recovering large results
+
+If the outputs together exceed 512 MiB, keep the paid request ID. List the
+outputs, then fetch each file you need by its number. This example gets
+output 2 from a completed request.
+
+```sh
+fal result "$id" --manifest
+fal result "$id" --output 2
+```
+
+`--manifest` saves the full `result.json` without fetching assets. It numbers
+distinct URLs from 1 in response order, including URLs outside the allowed
+hosts. Each `--output` call reads the result again, applies the same host and
+redirect checks, and downloads just that file (up to 2 GiB). Check the saved
+result if the provider changes the order. Neither command submits a job.
+If a sandbox's `fal --help` lacks these options after a host update, use the
+updated host client from the same worktree or start a fresh sandbox.
+
 ## What the broker allows
 
 - **Endpoints.** Any fal endpoint id (`owner/model[/task...]`, lowercase). The ids in
@@ -63,8 +82,10 @@ with the connecting process's host pid; that identity is self-reported.
   `queue.fal.run`, `rest.fal.ai` (uploads) and `api.fal.ai` (estimates).
 - **Outputs.** The broker downloads every HTTPS URL in a result that is on
   `outputHosts` (`fal.media`, `fal.run`, `fal.ai` and their subdomains), without
-  the key, following redirects only within those hosts, up to 16 files and 512 MiB,
-  and streams them to the client. Other URLs are listed but not fetched.
+  the key, following redirects only within those hosts, up to 16 files and 512 MiB
+  combined by default. A single numbered output reserves four of the eight
+  download slots, keeping total staging space at most 4 GiB. The broker streams
+  files to the client. Other URLs are listed but not fetched.
 - **Uploads.** The client reads files and the broker uploads them to fal's CDN, whose
   presigned upload URL must be on `uploadHosts`; the key never goes there. Uploads
   are at most 48 MiB each and 64 MiB per request.

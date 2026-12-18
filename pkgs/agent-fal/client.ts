@@ -1,6 +1,6 @@
 import { once } from "node:events";
 import { existsSync, readFileSync } from "node:fs";
-import { lstat, mkdir, open, readFile, realpath, writeFile } from "node:fs/promises";
+import { lstat, mkdir, open, readFile, realpath } from "node:fs/promises";
 import { createConnection } from "node:net";
 import type { Socket } from "node:net";
 import { hostname } from "node:os";
@@ -24,6 +24,8 @@ commands:
                                         submit and print the request id
   status <request-id> [--logs]          the request's queue state
   result <request-id> [--out DIR]       download a finished request's outputs
+    --manifest                          save result.json and list numbered URLs without downloads
+    --output N                          download only URL N from the result (numbered from 1)
   cancel <request-id>                   cancel a queued request
   list [--limit N]                      recent submits through the broker
 
@@ -161,13 +163,14 @@ class Reader {
   private buffer = Buffer.alloc(0);
   private ended = false;
   private waiter: (() => void) | null = null;
+  private readonly socket: Socket;
 
   constructor(socket: Socket) {
+    this.socket = socket;
     socket.on("data", (chunk: Buffer) => {
       this.buffer = Buffer.concat([this.buffer, chunk]);
       socket.pause();
       this.wake();
-      setImmediate(() => socket.resume());
     });
     socket.on("end", () => {
       this.ended = true;
@@ -189,6 +192,7 @@ class Reader {
     if (this.ended) throw new Refused("the fal broker closed the connection early");
     await new Promise<void>((done) => {
       this.waiter = done;
+      this.socket.resume();
     });
   }
 
@@ -254,16 +258,19 @@ async function writeUnique(dir: string, name: string): Promise<{ path: string; h
   throw new Refused(`couldn't find a free name for ${name} in ${dir}`);
 }
 
-async function fetchResult(requestId: string, out: string | undefined, where: Roots): Promise<void> {
+async function fetchResult(requestId: string, out: string | undefined, where: Roots, options: { manifest?: boolean; output?: string } = {}): Promise<void> {
   const dir = await allowedDir(out ?? join(where.root, ".tmp", "fal", requestId), where);
   const written: string[] = [];
-  const reply = await call({ op: "result", requestId }, async (header, reader) => {
+  const request = options.output === undefined
+    ? { op: options.manifest ? "manifest" : "result", requestId }
+    : { op: "output", requestId, index: Number(options.output) };
+  const reply = await call(request, async (header, reader) => {
     const files = Array.isArray(header["files"]) ? header["files"] as FileFrame[] : [];
     for (const file of files) {
       const name = /^[A-Za-z0-9][A-Za-z0-9._-]{0,119}$/.test(string(file.name)) ? file.name : "output";
       const { path, handle } = await writeUnique(dir, name);
       try {
-        for await (const chunk of reader.bytes(Number(file.size))) await handle.write(chunk);
+        for await (const chunk of reader.bytes(Number(file.size))) await handle.writeFile(chunk);
       } finally {
         await handle.close();
       }
@@ -271,9 +278,15 @@ async function fetchResult(requestId: string, out: string | undefined, where: Ro
     }
   });
   const { path: resultPath, handle } = await writeUnique(dir, "result.json");
-  await handle.close();
-  await writeFile(resultPath, `${JSON.stringify(reply["result"], null, 2)}\n`);
+  try {
+    await handle.writeFile(`${JSON.stringify(reply["result"], null, 2)}\n`);
+  } finally {
+    await handle.close();
+  }
   process.stdout.write(`result: ${resultPath}\n`);
+  if (Array.isArray(reply["outputs"])) {
+    for (const [index, url] of reply["outputs"].entries()) process.stdout.write(`output ${index + 1}: ${string(url)}\n`);
+  }
   for (const path of written) process.stdout.write(`file: ${path}\n`);
   for (const skipped of Array.isArray(reply["skipped"]) ? reply["skipped"] : []) {
     process.stdout.write(`not downloaded (${string(object(skipped)["reason"])}): ${string(object(skipped)["url"])}\n`);
@@ -324,6 +337,8 @@ async function main(argv: string[]): Promise<number> {
       file: { type: "string", multiple: true },
       set: { type: "string", multiple: true },
       out: { type: "string" },
+      manifest: { type: "boolean" },
+      output: { type: "string" },
       timeout: { type: "string", default: "1200" },
       resubmit: { type: "boolean", default: false },
       logs: { type: "boolean", default: false },
@@ -341,6 +356,9 @@ async function main(argv: string[]): Promise<number> {
     if (argument === undefined || argument === "") throw new Usage(`${command} needs ${what}`);
     return argument;
   };
+  if ((values.manifest || values.output !== undefined) && command !== "result") throw new Usage("--manifest and --output require result");
+  if (values.manifest && values.output !== undefined) throw new Usage("choose either --manifest or --output N");
+  if (values.output !== undefined && (!/^[1-9]\d*$/.test(values.output) || !Number.isSafeInteger(Number(values.output)))) throw new Usage("--output needs a positive integer");
   const where = await roots();
 
   switch (command) {
@@ -397,7 +415,7 @@ async function main(argv: string[]): Promise<number> {
       return 0;
     }
     case "result":
-      await fetchResult(needs("a request id"), values.out, where);
+      await fetchResult(needs("a request id"), values.out, where, values);
       return 0;
     case "cancel":
       printJson(await call({ op: "cancel", requestId: needs("a request id") }));

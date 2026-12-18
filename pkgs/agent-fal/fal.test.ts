@@ -304,6 +304,7 @@ test("downloads don't follow redirects off fal's output hosts", async (t) => {
   fake.route("GET", `https://queue.fal.run/fal-ai/flux/requests/${ID}`, () => json({ images: [{ url: "https://v3b.fal.media/files/b/a.png" }] }));
   fake.route("GET", "https://v3b.fal.media/files/b/a.png", () => new Response(null, { status: 302, headers: { location: "https://169.254.169.254/latest" } }));
   await refusal(fal.result({ requestId: ID }), /redirected off fal's output hosts/);
+  await refusal(fal.result({ op: "output", requestId: ID, index: 1 }), /redirected off fal's output hosts/);
 });
 
 test("uploads go to fal's presigned URL without the key, and only to fal hosts", async (t) => {
@@ -339,6 +340,97 @@ async function runClient(cwd: string, socket: string, args: string[]): Promise<{
     });
   });
 }
+
+test("two selected files reserve the full staging budget until delivery", { timeout: 10000 }, async (t) => {
+  const { dir, fake, fal, keyFile } = await setup(t);
+  assert.equal(config(keyFile).maxDownloadBytes, 512 * 1024 ** 2);
+  assert.equal(config(keyFile).maxOutputBytes, 2 * 1024 ** 3);
+  const socket = join(dir, "fal.sock");
+  const server = createListener(fal, () => undefined, () => null);
+  await listen(server, socket);
+  t.after(() => server.close());
+  const model = "https://v3.fal.media/model.glb";
+  fake.route("POST", "https://queue.fal.run/fal-ai/flux/schnell", () => accepted());
+  await fal.submit({ endpoint: "fal-ai/flux/schnell", input: {} }, who);
+  fake.route("GET", `https://queue.fal.run/fal-ai/flux/requests/${ID}`, () => json({ model }));
+  const full = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  t.after(() => release.resolve());
+  let downloads = 0;
+  fake.route("GET", model, async () => {
+    if (++downloads === 2) full.resolve();
+    await release.promise;
+    return new Response("glTF");
+  });
+  const select = () => runClient(dir, socket, ["result", ID, "--output", "1"]);
+  const pending = Promise.all([select(), select()]);
+  try {
+    await full.promise;
+    assert.match((await select()).stderr, /broker is busy/);
+  } finally {
+    release.resolve();
+  }
+  for (const result of await pending) assert.equal(result.code, 0, result.stderr);
+  assert.equal((await select()).code, 0);
+});
+
+test("an oversized bundle can be listed and recovered one output at a time", async (t) => {
+  const mesh = Buffer.alloc(256 * 1024 + 1, 0xab);
+  const { dir, fake, fal } = await setup(t, { maxDownloadBytes: mesh.length });
+  const socket = join(dir, "fal.sock");
+  const server = createListener(fal, () => undefined, () => null);
+  await listen(server, socket);
+  t.after(() => server.close());
+  const client = (...args: string[]) => runClient(dir, socket, ["result", ID, ...args]);
+  const outputs = join(dir, ".tmp", "fal", ID);
+  const model = "https://v3.fal.media/model.glb";
+  const texture = "https://v3.fal.media/base.png";
+  const preview = "https://v3.fal.media/preview.mp4";
+  const body = { model, mesh: { url: model }, textures: [{ texture }], preview, other: "https://evil.example/out" };
+  fake.route("POST", "https://queue.fal.run/fal-ai/flux/schnell", () => accepted());
+  await fal.submit({ endpoint: "fal-ai/flux/schnell", input: {} }, who);
+  fake.route("GET", `https://queue.fal.run/fal-ai/flux/requests/${ID}`, () => json(body));
+  fake.route("GET", model, () => new Response(mesh));
+  fake.route("GET", texture, () => new Response("PNG"));
+  fake.route("GET", preview, () => new Response("MP4"));
+
+  const bundle = await client();
+  assert.equal(bundle.code, 1);
+  assert.match(bundle.stderr, /262145 byte download limit.*--manifest.*--output/);
+  assert.deepEqual(await readdir(outputs), []);
+  fake.calls.length = 0;
+  const manifest = await client("--manifest");
+  assert.equal(manifest.code, 0, manifest.stderr);
+  assert.match(manifest.stdout, /output 1: .*model\.glb\noutput 2: .*base\.png\noutput 3: .*preview\.mp4/);
+  assert.deepEqual(JSON.parse(await readFile(join(outputs, "result.json"), "utf8")), body);
+  assert.equal(fake.calls.length, 1);
+  for (const index of [2, 1, 3]) {
+    const selected = await client("--output", String(index));
+    assert.equal(selected.code, 0, selected.stderr);
+  }
+  assert.deepEqual(await readFile(join(outputs, "model.glb")), mesh);
+  assert.equal(await readFile(join(outputs, "base.png"), "utf8"), "PNG");
+  assert.equal(await readFile(join(outputs, "preview.mp4"), "utf8"), "MP4");
+  assert.match((await client("--output", "4")).stderr, /not on a fal output host/);
+  assert.match((await client("--output", "5")).stderr, /no such output/);
+  assert.equal((await client("--output", "0")).code, 2);
+  assert.equal((await client("--manifest", "--output", "1")).code, 2);
+  assert.deepEqual(fake.calls.filter((call) => !call.url.startsWith("https://queue.fal.run/"))
+    .map(({ url, auth }) => [url, auth]), [[texture, null], [model, null], [preview, null]]);
+  assert.ok(fake.calls.every((call) => call.method === "GET"));
+
+  fake.route("GET", model, () => new Response(new ReadableStream({
+    start(controller) {
+      controller.enqueue(mesh);
+      controller.enqueue(Buffer.of(1));
+      controller.close();
+    },
+  })));
+  const tooBig = await client("--output", "1");
+  assert.equal(tooBig.code, 1);
+  assert.match(tooBig.stderr, /262145 byte download limit/);
+  assert.ok(!(await readdir(outputs)).includes("1-model.glb"));
+});
 
 test("the client writes outputs into the caller's worktree and nowhere else", async (t) => {
   const { dir, fake, fal } = await setup(t);

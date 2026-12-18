@@ -446,11 +446,32 @@ export class Fal {
     return { ok: status < 500, requestId: record.requestId, httpStatus: status, status: clip(object(body)["status"], 40) };
   }
 
-  async result(request: JsonObject): Promise<ResultReply> {
+  private async fetchResult(request: JsonObject) {
     const record = this.known(request);
     const { status, body } = await this.queue(record.responseUrl, "GET", "fetch the result of");
     if (status < 200 || status >= 300) throw new Refused(falError(status, body));
-    const urls = outputUrls(body);
+    return { ok: true, requestId: record.requestId, endpoint: record.endpoint, result: body };
+  }
+
+  async manifest(request: JsonObject): Promise<JsonObject> {
+    const reply = await this.fetchResult(request);
+    const outputs = outputUrls(reply.result).map((url) => clip(url, 500));
+    this.log({ event: "manifest", requestId: reply.requestId, outputs: outputs.length });
+    return { ...reply, outputs };
+  }
+
+  async result(request: JsonObject): Promise<ResultReply> {
+    const reply = await this.fetchResult(request);
+    let urls = outputUrls(reply.result);
+    const single = request["op"] === "output";
+    if (single) {
+      const index = request["index"];
+      if (typeof index !== "number" || !Number.isInteger(index) || index < 1 || index > urls.length) {
+        throw new Refused(`no such output. List outputs with fal result ${reply.requestId} --manifest`);
+      }
+      urls = [urls[index - 1]!];
+    }
+    const limit = single ? this.config.maxOutputBytes : this.config.maxDownloadBytes;
     const directory = await mkdtemp(join(tmpdir(), "fal-result-"));
     const cleanup = async () => rm(directory, { recursive: true, force: true });
     const files: Download[] = [];
@@ -461,6 +482,7 @@ export class Fal {
       for (const raw of urls) {
         const url = URL.parse(raw);
         if (url === null || !hostAllowed(url, this.config.outputHosts)) {
+          if (single) throw new Refused("the selected output is not on a fal output host");
           skipped.push({ url: clip(raw, 500), reason: "not on a fal output host" });
           continue;
         }
@@ -470,7 +492,11 @@ export class Fal {
         }
         const name = safeName(url, files.length, names);
         const path = join(directory, `${files.length}`);
-        const size = await this.download(url, path, this.config.maxDownloadBytes - total);
+        const size = await this.download(url, path, limit - total);
+        if (size === null) {
+          const hint = single ? "" : `. Use fal result ${reply.requestId} --manifest then --output N for one file at a time`;
+          throw new Refused(`the outputs exceed the broker's ${limit} byte download limit${hint}`);
+        }
         total += size;
         files.push({ name, size, url: url.href, path });
       }
@@ -478,16 +504,16 @@ export class Fal {
       await cleanup();
       throw error;
     }
-    this.log({ event: "result", requestId: record.requestId, files: files.length, bytes: total, skipped: skipped.length });
+    this.log({ event: "result", requestId: reply.requestId, files: files.length, bytes: total, skipped: skipped.length });
     return {
-      reply: { ok: true, requestId: record.requestId, endpoint: record.endpoint, result: body, skipped },
+      reply: { ...reply, skipped },
       files,
       cleanup,
     };
   }
 
   // Output hosts get no key, and a redirect is followed only to another output host.
-  private async download(start: URL, path: string, budget: number): Promise<number> {
+  private async download(start: URL, path: string, budget: number): Promise<number | null> {
     let url = start;
     for (let hop = 0; hop < 4; hop++) {
       const response = await this.http(url.href, { method: "GET", redirect: "manual", signal: AbortSignal.timeout(DOWNLOAD_TIMEOUT) });
@@ -504,8 +530,8 @@ export class Fal {
       try {
         for await (const chunk of response.body as unknown as AsyncIterable<Uint8Array>) {
           size += chunk.length;
-          if (size > budget) throw new Refused("the outputs are larger than the broker's download limit");
-          await file.write(chunk);
+          if (size > budget) return null;
+          await file.writeFile(chunk);
         }
       } finally {
         await file.close();

@@ -27,6 +27,10 @@ function surcharge(value: unknown, id: string): Surcharge {
   };
 }
 
+// A selected file reserves this many regular downloads' worth of staging space.
+export const OUTPUT_SLOTS = 4;
+const RESULT_BYTES = 512 * 1024 * 1024;
+
 export interface Config {
   keyFile: string;
   queueUrl: string;
@@ -37,6 +41,7 @@ export interface Config {
   endpoints: Record<string, Endpoint>;
   limits: { perRequestUsd: number; perDayUsd: number; perDayRequests: number };
   maxDownloadBytes: number;
+  maxOutputBytes: number;
   maxFiles: number;
 }
 
@@ -91,7 +96,8 @@ export function parseConfig(raw: unknown): Config {
       perDayUsd: positive(limits["perDayUsd"], "limits.perDayUsd"),
       perDayRequests: positive(limits["perDayRequests"], "limits.perDayRequests"),
     },
-    maxDownloadBytes: positive(raw["maxDownloadBytes"] ?? 512 * 1024 * 1024, "maxDownloadBytes"),
+    maxDownloadBytes: positive(raw["maxDownloadBytes"] ?? RESULT_BYTES, "maxDownloadBytes"),
+    maxOutputBytes: positive(raw["maxDownloadBytes"] ?? RESULT_BYTES * OUTPUT_SLOTS, "maxDownloadBytes"),
     maxFiles: positive(raw["maxFiles"] ?? 16, "maxFiles"),
   };
 }

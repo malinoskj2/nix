@@ -3,6 +3,7 @@ import { chmod, unlink } from "node:fs/promises";
 import { createServer } from "node:net";
 import type { Server, Socket } from "node:net";
 import { pipeline } from "node:stream/promises";
+import { OUTPUT_SLOTS } from "./config.ts";
 import type { Fal, ResultReply } from "./fal.ts";
 import { caller, clip, isObject, MAX_REQUEST, Refused } from "./protocol.ts";
 import type { JsonObject, Log } from "./protocol.ts";
@@ -92,6 +93,8 @@ async function dispatch(fal: Fal, request: JsonObject, pid: number | null): Prom
     case "list": return fal.list(request["limit"]);
     case "submit": return fal.submit(request, caller(request["caller"], pid));
     case "status": return fal.status(request);
+    case "manifest": return fal.manifest(request);
+    case "output":
     case "result": return fal.result(request);
     case "cancel": return fal.cancel(request);
     default: throw new Refused(`unknown op ${clip(request["op"], 20)}`);
@@ -100,6 +103,7 @@ async function dispatch(fal: Fal, request: JsonObject, pid: number | null): Prom
 
 export function createListener(fal: Fal, log: Log, peerPid: (socket: Socket) => number | null, deadline = READ_DEADLINE): Server {
   let active = 0;
+  let staging = 0;
   return createServer({ allowHalfOpen: true }, (socket) => {
     const destroy = () => {
       socket.destroy();
@@ -112,11 +116,18 @@ export function createListener(fal: Fal, log: Log, peerPid: (socket: Socket) => 
       respond({ ok: false, error: "the fal broker is busy; try again shortly" });
       return;
     }
+    let slots = 0;
     active++;
     let request: JsonObject = {};
     const pid = peerPid(socket);
     void readRequest(socket, deadline).then(async (parsed) => {
       request = parsed;
+      if (parsed["op"] === "output" || parsed["op"] === "result") {
+        const needed = parsed["op"] === "output" ? OUTPUT_SLOTS : 1;
+        if (staging + needed > MAX_ACTIVE) throw new Refused("the fal broker is busy. Try again shortly");
+        slots = needed;
+        staging += slots;
+      }
       const reply = await dispatch(fal, parsed, pid);
       if ("cleanup" in reply) await sendResult(socket, reply as ResultReply);
       else respond(reply);
@@ -129,6 +140,7 @@ export function createListener(fal: Fal, log: Log, peerPid: (socket: Socket) => 
       });
       if (!socket.destroyed) respond({ ok: false, error: reason });
     }).finally(() => {
+      staging -= slots;
       active--;
     });
   });
