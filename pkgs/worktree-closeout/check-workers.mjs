@@ -17,21 +17,45 @@ function present(value) {
   return typeof value === 'string' && value.length > 0
 }
 
+// Orca counts this page's Dispatches in the advisory, even after page one.
+// Only a verified continuation can carry it. Other warnings still block.
+function validWarnings(warnings = [], count, total, more) {
+  if (!Array.isArray(warnings)) return false
+  if (warnings.length === 0) return true
+  return more && warnings.length === 1 && warnings[0] ===
+    `Showing ${count} of ${total} Dispatches, newest first; more are on later pages. Follow page.nextCursor with --cursor.`
+}
+
 function inventory() {
   const rows = new Map()
   const cursors = new Set()
-  let scope, total, cursor
+  let scope, total, limit, cursor
   for (let i = 0; i < 100; i++) {
     const result = inspect('worker-list', '--limit', '100', ...(cursor ? ['--cursor', cursor] : []))
     const { workers, page } = result
     if (i === 0) {
       scope = result.scope
       total = page?.total
+      limit = page?.limit
     }
     if (!(scope?.source === 'all' || (scope?.source === 'bound' && present(scope.run))) ||
         !isDeepStrictEqual(scope, result.scope) || !Array.isArray(workers) ||
-        !Number.isSafeInteger(total) || total !== page?.total ||
-        result.warnings?.length || result.partialHostErrors?.length || result.truncated || result.partial) {
+        !Number.isSafeInteger(total) || total < 0 || total !== page?.total || limit !== page.limit ||
+        (limit !== undefined && (!Number.isInteger(limit) || limit < 1 || limit > 100)) ||
+        (result.partialHostErrors !== undefined && !isDeepStrictEqual(result.partialHostErrors, [])) ||
+        (result.truncated !== undefined && result.truncated !== false) ||
+        (result.partial !== undefined && result.partial !== false)) {
+      throw Error('incomplete or incompatible worker-list accounting')
+    }
+    // Relay filtering can shrink a page without changing the inventory total.
+    const count = workers.length
+    const remaining = total - rows.size
+    const more = count < remaining
+    cursor = page.nextCursor
+    if (count > remaining || count > 100 || (count === 0 && total !== 0) ||
+        (limit !== undefined && count !== Math.min(limit, remaining)) ||
+        page.hasMore !== more || (more ? !present(cursor) || !cursor.trim() || cursors.has(cursor) : cursor !== null) ||
+        !validWarnings(result.warnings, count, total, more)) {
       throw Error('incomplete or incompatible worker-list accounting')
     }
     for (const row of workers) {
@@ -41,12 +65,7 @@ function inventory() {
       }
       rows.set(row.dispatchId, row)
     }
-    // The sandbox relay can filter rows without changing the inventory total.
-    if (page.hasMore === false && page.nextCursor === null && rows.size === total) {
-      return { scope, rows: [...rows.values()] }
-    }
-    cursor = page.nextCursor
-    if (page.hasMore !== true || !present(cursor) || cursors.has(cursor)) break
+    if (!more) return { scope, rows: [...rows.values()] }
     cursors.add(cursor)
   }
   throw Error('incomplete or filtered worker-list inventory')

@@ -293,7 +293,7 @@ case "$1 $2" in
     elif [[ -e "$FIXTURE/main/.tmp/fixture/untracked/notes.txt" ]]; then stage=copied
     fi
     page=first
-    if [[ "$*" == *' --cursor next:page '* ]]; then page=second; fi
+    if [[ "$2" == worker-list && "$5" == --cursor ]]; then page=$6; fi
     if [[ "$2" == worker-show ]]; then [[ "$3" == '--dispatch' ]]; fi
     jq -ce --arg stage "$stage" --arg command "$2" --arg page "$page" --arg dispatch "$4" '
       .[$stage] // .initial | .[$command]
@@ -757,7 +757,7 @@ function workerAccounting(change = () => {}) {
   }
   const run = { id: scope.run, coordinator_handle: 'orca_session_id:coordinator' }
   const other = { dispatchId: 'ctx_other', runId: scope.run, projection: { workspace: { id: 'other' } } }
-  const pages = { first: page([other], scope, 2, 'next:page'), second: page([row], scope, 2) }
+  const pages = { first: page([other], scope, 2, 'second'), second: page([row], scope, 2) }
   change({ row, resource, show, run, pages })
   return {
     'worker-list': pages, 'worker-show': { ctx_worker: { ok: true, result: show } },
@@ -1001,6 +1001,86 @@ function transferredAccounting(length, change = () => {}) {
   page.page.total = page.workers.length
   return data
 }
+
+function pagedAccounting(limit, change = () => {}) {
+  const data = transferredAccounting(4)
+  const { scope, workers } = data['worker-list'].first.result
+  const rows = Array.from({ length: 104 }, (_, i) => ({
+    dispatchId: 'unrelated' + i, runId: scope.run, projection: { workspace: { id: 'other' } },
+  }))
+  for (const [i, position] of [0, 26, 75, 103].entries()) rows[position] = workers[i]
+  const pages = {}
+  let cursor = 'first'
+  for (let offset = 0; offset < rows.length; offset += limit) {
+    const batch = rows.slice(offset, offset + limit)
+    const next = offset + limit < rows.length ? 'opaque:page/' + (offset + limit) + '=' : null
+    const reply = page(batch, scope, rows.length, next)
+    reply.result.page.limit = limit
+    if (next) {
+      reply.result.warnings = [
+        `Showing ${limit} of 104 Dispatches, newest first; more are on later pages. Follow page.nextCursor with --cursor.`,
+      ]
+    }
+    pages[cursor] = reply
+    cursor = next
+  }
+  change(Object.values(pages).map(reply => reply.result))
+  data['worker-list'] = pages
+  return data
+}
+
+test('standard worker-list paging warnings permit a fully released transfer across 104 rows', (t) => {
+  for (const limit of [100, 25]) {
+    const initial = pagedAccounting(limit)
+    const dry = fixture(t, 'idle', ['--dry-run'], { initial })
+    assert.equal(dry.result.status, 0, dry.result.stderr)
+    assert(existsSync(dry.work))
+    assert(!existsSync(dry.backup))
+    const { result, work, backup } = fixture(t, 'idle', [], { initial })
+    assert.equal(result.status, 0, result.stderr)
+    assert(!existsSync(work))
+    assert.equal(readFileSync(backup, 'utf8'), 'original\n')
+  }
+})
+
+test('worker-list paging fails closed on other warnings or contradictory pages', (t) => {
+  for (const [reason, change] of Object.entries({
+    other: ([p]) => { p.warnings = ['worker inventory incomplete'] },
+    additional: ([, p]) => { p.warnings.push('partial result') },
+    repeated: ([p]) => { p.warnings.push(p.warnings[0]) },
+    malformed: ([p]) => { p.warnings = { length: 0 } },
+    suffix: ([p]) => { p.warnings[0] += ' ' },
+    cumulative: ([, p]) => { p.warnings[0] = p.warnings[0].replace('25', '50') },
+    total: ([p]) => { p.warnings[0] = p.warnings[0].replace('104', '105') },
+    finalAdvisory: pages => { pages.at(-1).warnings = [pages[0].warnings[0].replace('25', '4')] },
+    changedTotal: ([, p]) => { p.page.total++ },
+    changedLimit: ([, p]) => { p.page.limit++ },
+    missingPage: ([, p]) => { delete p.page },
+    changedScope: ([, p]) => { p.scope = { source: 'all' } },
+    earlyEnd: ([, p]) => { p.page.hasMore = false },
+    noCursor: ([p]) => { p.page.nextCursor = null },
+    emptyCursor: ([p]) => { p.page.nextCursor = '  ' },
+    repeatedCursor: ([first, p]) => { p.page.nextCursor = first.page.nextCursor },
+    missingRow: ([, p]) => { p.workers.pop() },
+    emptyPage: ([, p]) => { p.workers = [] },
+    duplicateRow: ([first, p]) => { p.workers[0] = first.workers[4] },
+    partial: ([, p]) => { p.partial = true },
+    malformedPartial: ([, p]) => { p.partial = null },
+    truncated: ([p]) => { p.truncated = true },
+    hostErrors: ([p]) => { p.partialHostErrors = ['local'] },
+    malformedErrors: ([p]) => { p.partialHostErrors = {} },
+    finalCursor: pages => { pages.at(-1).page.nextCursor = 'extra' },
+    activeOnLastPage: pages => { pages.at(-1).workers.at(-1).dispatchStatus = 'dispatched' },
+  })) {
+    const initial = pagedAccounting(25, change)
+    const { result, work, backup, removal } = fixture(t, 'idle', [], { initial })
+    assert.equal(result.status, 1, reason)
+    assert.match(result.stderr, /cannot verify Orca worker accounting/u, reason)
+    assert(existsSync(work))
+    assert(!existsSync(backup))
+    assert(!existsSync(removal))
+  }
+})
 
 test('a complete released transfer permits a dry run and closeout across two or more Dispatches', (t) => {
   for (const length of [2, 4]) {
