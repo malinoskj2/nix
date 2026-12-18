@@ -1,6 +1,10 @@
 # RTX 5090 undervolt
 
-`home` runs its RTX 5090 Founders Edition on the core undervolt tuned on Windows with
+`home` currently runs its RTX 5090 Founders Edition at stock settings.
+The saved profile is disabled with `gpuUndervolt.enable = false`. On a live switch,
+the reset helper clears any remaining clock lock after verifying the factory curve.
+
+The profile uses the core undervolt tuned on Windows with
 MSI Afterburner 4.6.6 (driver 621.40, 2026-11-28, Afterburner profile 5):
 
 - the core at 2895 MHz at 900 mV, with every curve point above 900 mV flattened to

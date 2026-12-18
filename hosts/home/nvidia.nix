@@ -48,7 +48,8 @@
   };
 
   gpuUndervolt = {
-    enable = true;
+    # Retain the tuned profile for comparison while running at stock.
+    enable = false;
     memoryOffset = 6000;
   };
 

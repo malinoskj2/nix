@@ -6,7 +6,7 @@
 }:
 let
   cfg = config.services.below;
-  interval = 5;
+  interval = 1;
   retention = 7 * 24 * 60 * 60;
   node = lib.getExe pkgs.nodejs-slim;
   helpers = builtins.path {
@@ -89,7 +89,7 @@ in
     timerConfig = {
       OnBootSec = "10s";
       OnUnitActiveSec = "${toString interval}s";
-      AccuracySec = "1s";
+      AccuracySec = "50ms";
     };
   };
 
@@ -113,8 +113,8 @@ in
     wantedBy = [ "timers.target" ];
     timerConfig = {
       OnBootSec = "20s";
-      OnUnitInactiveSec = "10s";
-      AccuracySec = "1s";
+      OnUnitInactiveSec = "2s";
+      AccuracySec = "50ms";
     };
   };
 }

@@ -1,21 +1,21 @@
 # Crash monitoring on home
 
-Below records every five seconds in `/var/log/below/store`. It uses zstd
-compression and keeps seven days in UTC day shards, with a 32 GiB size limit
-enforced at rollover. The active shard and the oldest partial day can extend
+Below records every second in `/var/log/below/store`. It uses zstd
+compression and targets seven days in UTC day shards, with a 32 GiB size limit
+enforced at rollover. At one-second resolution the size limit may shorten history. The active shard and the oldest partial day can extend
 the size and age past those limits until a rollover. Disk, cgroup I/O, eBPF
 exit stats, ethtool and traffic-control stats are enabled. The recorder checks
 for Btrfs, KSM and resctrl at startup. An unsupported exitstats probe is
 reported by Below while periodic recording continues.
 
-The separate `below-sensors` timer captures CPU and DIMM temperatures from
+The separate `below-sensors` timer runs every second and captures CPU and DIMM temperatures from
 hwmon, plus NVIDIA GPU power, temperature, VRAM usage and utilization. Each
 line in `sensors_*.jsonl` is one sample with a UTC timestamp. Unavailable
 NVIDIA fields are `null`, and query errors appear in the `gpus` field.
 
-The mirror wakes ten seconds after each completed pass. It sends new bytes
+The mirror wakes two seconds after each completed pass. It sends new bytes
 to `/mnt/media/below/home/store` after verifying the existing NFSv4 mount
-from `192.168.1.200:/media`. In steady state the target is roughly 10–15
+from `192.168.1.200:/media`. In steady state the target is a few
 seconds of lag. Initial sync and outage recovery can take longer. The
 mirror expires complete day shards after seven days and uses its records in
 `/var/lib/below-mirror` to identify the files it created. Keep that state

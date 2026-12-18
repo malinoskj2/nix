@@ -85,58 +85,8 @@ let
   );
 
   tool = pkgs.callPackage ./gpu-undervolt/package.nix { inherit expected; };
-in
-{
-  options.gpuUndervolt = {
-    enable = lib.mkEnableOption "the RTX 5090's undervolt through LACT";
 
-    gpuId = lib.mkOption {
-      type = lib.types.str;
-      default = "10DE:2B85-10DE:2057-0000:01:00.0";
-      description = "LACT's ID for the card: PCI device, subsystem and slot.";
-    };
-
-    capVoltage = lib.mkOption {
-      type = lib.types.int;
-      default = 900;
-      description = ''
-        Curve point in mV meant to be the operating point under load: it and every point
-        above it are set to coreClock, and the clock is locked at coreClock, so the driver
-        picks this point for that clock. It isn't an enforced voltage ceiling; check the
-        real voltage under load.
-      '';
-    };
-
-    coreClock = lib.mkOption {
-      type = lib.types.int;
-      default = 2895;
-      description = "Core clock in MHz at capVoltage and every point above it, and the locked maximum.";
-    };
-
-    coreOffset = lib.mkOption {
-      type = lib.types.int;
-      default = 390;
-      description = "Core clock offset in MHz for the curve points below capVoltage.";
-    };
-
-    memoryOffset = lib.mkOption {
-      type = lib.types.int;
-      default = 0;
-      description = ''
-        NVML memory clock offset in MHz, written to P0; the driver reports it for every
-        P-state. NVML counts twice Afterburner's units on driver 615.78.08: +500 raised P0's
-        memory clock by 250 MHz.
-      '';
-    };
-
-    powerLimit = lib.mkOption {
-      type = lib.types.float;
-      default = 575.0;
-      description = "Power limit in W.";
-    };
-  };
-
-  config = lib.mkIf cfg.enable {
+  tuned = {
     environment.systemPackages = [ tool ];
 
     assertions = [
@@ -269,4 +219,67 @@ in
     };
     system.activationScripts.gpu-undervolt-manual-reset = "rm -f ${manualReset}";
   };
+in
+{
+  options.gpuUndervolt = {
+    enable = lib.mkEnableOption "the RTX 5090's undervolt through LACT";
+
+    gpuId = lib.mkOption {
+      type = lib.types.str;
+      default = "10DE:2B85-10DE:2057-0000:01:00.0";
+      description = "LACT's ID for the card: PCI device, subsystem and slot.";
+    };
+
+    capVoltage = lib.mkOption {
+      type = lib.types.int;
+      default = 900;
+      description = ''
+        Curve point in mV meant to be the operating point under load: it and every point
+        above it are set to coreClock, and the clock is locked at coreClock, so the driver
+        picks this point for that clock. It isn't an enforced voltage ceiling; check the
+        real voltage under load.
+      '';
+    };
+
+    coreClock = lib.mkOption {
+      type = lib.types.int;
+      default = 2895;
+      description = "Core clock in MHz at capVoltage and every point above it, and the locked maximum.";
+    };
+
+    coreOffset = lib.mkOption {
+      type = lib.types.int;
+      default = 390;
+      description = "Core clock offset in MHz for the curve points below capVoltage.";
+    };
+
+    memoryOffset = lib.mkOption {
+      type = lib.types.int;
+      default = 0;
+      description = ''
+        NVML memory clock offset in MHz, written to P0; the driver reports it for every
+        P-state. NVML counts twice Afterburner's units on driver 615.78.08: +500 raised P0's
+        memory clock by 250 MHz.
+      '';
+    };
+
+    powerLimit = lib.mkOption {
+      type = lib.types.float;
+      default = 575.0;
+      description = "Power limit in W.";
+    };
+  };
+
+  config = lib.mkMerge [
+    (lib.mkIf cfg.enable tuned)
+    (lib.mkIf (!cfg.enable) {
+      # The clock lock outlives lactd on a live switch. The helper checks the
+      # factory curve before unlocking. Fresh boots have no lock to clear.
+      system.activationScripts.gpu-undervolt-stock = ''
+        if [ -f "${runDir}/lock" ]; then
+          ${lib.getExe tool} --systemctl ${lib.getExe' config.systemd.package "systemctl"} --run-dir ${runDir} reset
+        fi
+      '';
+    })
+  ];
 }
