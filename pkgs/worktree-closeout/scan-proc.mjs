@@ -1,4 +1,4 @@
-import { readdirSync, readFileSync, readlinkSync } from 'node:fs'
+import { readdirSync, readFileSync, readlinkSync, statSync } from 'node:fs'
 import { basename } from 'node:path'
 
 const [, , quarantine, original, created, tickRate, allow] = process.argv
@@ -12,12 +12,21 @@ function vanished(error) {
   return error.code === 'ENOENT' || error.code === 'ESRCH'
 }
 
+function processInode(directory) {
+  try {
+    return statSync(directory, { bigint: true }).ino
+  } catch (error) {
+    if (vanished(error)) return undefined
+    throw error
+  }
+}
+
 function processStatus(directory) {
   let status
   try {
     status = readFileSync(`${directory}/status`, 'utf8')
   } catch (error) {
-    if (vanished(error)) return undefined
+    if (vanished(error) && processInode(directory) === undefined) return undefined
     throw error
   }
   const name = /^Name:\t(.+)$/mu.exec(status)?.[1]
@@ -68,16 +77,24 @@ function predatesCheckout(directory) {
 }
 
 function readEntry(directory, process, read, skipUnreadable, { descriptor = false } = {}) {
-  try {
-    return read()
-  } catch (error) {
-    if (vanished(error)) {
-      if (descriptor || !process.owned) return undefined
-      const current = processStatus(directory)
-      if (!current || current.exited) return undefined
+  for (let attempt = 0; ; attempt++) {
+    try {
+      return read()
+    } catch (error) {
+      if (vanished(error)) {
+        if (descriptor || !process.owned) return undefined
+        const current = processStatus(directory)
+        if (!current || current.exited) return undefined
+        // exit_fs can drop cwd before the task becomes a zombie. Give it one
+        // short grace period, then require a readable entry or evidence of exit.
+        if (attempt === 0) {
+          Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 10)
+          continue
+        }
+      }
+      if (skipUnreadable(error)) return undefined
+      throw error
     }
-    if (skipUnreadable(error)) return undefined
-    throw error
   }
 }
 
@@ -233,12 +250,15 @@ for (const pid of readdirSync('/proc')) {
   const directory = `/proc/${pid}`
   let command = 'command unavailable'
   try {
+    // A reused PID gets a new proc directory even within the same clock tick.
+    const inode = processInode(directory)
+    if (inode === undefined) continue
     const status = processStatus(directory)
-    if (!status || status.exited) continue
+    if (!status) continue
     command = status.name
     let older
     let passt
-    const reference = findReference(directory, status, error => {
+    const reference = status.exited ? undefined : findReference(directory, status, error => {
       if (!status.owned) {
         skipped.set(pid, pid)
         return true
@@ -263,6 +283,8 @@ for (const pid of readdirSync('/proc')) {
     }, helper => {
       skipped.set(pid, `${pid} (${JSON.stringify(helper)}, sandbox helper with only its working directory in the checkout)`)
     })
+    const current = processInode(directory)
+    if (current !== undefined && current !== inode) throw new Error('PID changed during inspection')
     if (reference === undefined) continue
     process.stderr.write(`worktree-closeout: PID ${pid} (${commandName(directory, command)}) holds ${reference}\n`)
     process.exitCode = 1

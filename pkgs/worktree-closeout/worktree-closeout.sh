@@ -21,8 +21,9 @@ attached terminals block closeout. Supervised workers must have settled,
 exited and been released by Orca. Retry after automatic release. Closeout
 never clears keep-open or stops processes. The worktree is moved aside and
 its copies are verified before Git removes the quarantined checkout, forced
-only when untracked files would block
-removal. The process scan skips and counts unreadable processes with other
+only when untracked files would block removal. Processes are checked during
+--dry-run, before moving the checkout and again in quarantine.
+The process scan skips and counts unreadable processes with other
 UIDs. For the caller's UID, permission errors block closeout unless the
 process clearly predates the worktree or is an isolated passt/pasta network
 helper with no checkout file options. --skip-idle-check is accepted for
@@ -390,6 +391,13 @@ matches_copy() {
   [[ $source_value == "$target_value" ]]
 }
 
+worktree_birth=$(stat -c %W -- "$path/.git") || worktree_birth=0
+clock_ticks=$(getconf CLK_TCK) || clock_ticks=''
+check_processes() {
+  node "$WORKTREE_CLOSEOUT_PROC_SCAN" "$path" "$original" "$worktree_birth" "$clock_ticks" "$allow_uninspectable" >>"$scratch/skipped-processes" ||
+    die "process scan blocked removal of $original"
+}
+
 if [[ -n $dry_run ]]; then
   echo "worktree: $path ($id)"
   echo "merged into: $into"
@@ -408,6 +416,7 @@ if [[ -n $dry_run ]]; then
     echo "would refuse: $blocker"
   done
   ((${#blockers[@]} == 0)) || exit 1
+  check_processes
   exit 0
 fi
 ((${#blockers[@]} == 0)) || refuse_blockers
@@ -418,17 +427,13 @@ for i in "${!sources[@]}"; do
     die "can't copy $path/${sources[i]}"
 done
 
+# Even a restored move can cost Orca the original workspace lineage.
+check_processes
 check_idle
-worktree_birth=$(stat -c %W -- "$path/.git") || worktree_birth=0
-clock_ticks=$(getconf CLK_TCK) || clock_ticks=''
 quarantine=$(mktemp -d -- "$path.closeout.XXXXXXXX")
 check_index
 safe-git --main "$main" -C "$main" worktree move -- "$path" "$quarantine/checkout" || die "can't quarantine $path"
 path=$quarantine/checkout
-check_processes() {
-  node "$WORKTREE_CLOSEOUT_PROC_SCAN" "$path" "$original" "$worktree_birth" "$clock_ticks" "$allow_uninspectable" >>"$scratch/skipped-processes" ||
-    die "process scan blocked removal of $original"
-}
 check_processes
 # The original identity can disappear from worktree show after the move.
 # Recheck its Dispatches before the final file inventory and verification.

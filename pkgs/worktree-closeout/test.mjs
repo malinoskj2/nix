@@ -21,13 +21,23 @@ const stat = execFileSync(bash, ['-c', 'command -v stat'], { encoding: 'utf8' })
 const mockProc = Buffer.from(`
 import fs from 'node:fs'
 import { syncBuiltinESMExports } from 'node:module'
-const { readFileSync, readdirSync, readlinkSync } = fs
+const { readFileSync, readdirSync, readlinkSync, statSync } = fs
 const uid = process.getuid()
 const mode = process.env.MODE
 const otherUid = uid === 0 ? 1000 : 0
 const uids = mode.startsWith('unreadable-setuid') ? [uid, otherUid, otherUid, otherUid] : [uid, uid, uid, uid]
-const pids = ['999999997', '999999998']
+const race = mode.startsWith('unreadable-race-') && mode.slice('unreadable-race-'.length)
+const pids = race ? ['999999997'] : ['999999997', '999999998']
 const directories = pids.map(pid => '/proc/' + pid)
+let attempts = 0
+function missing(path) {
+  throw Object.assign(new Error('ENOENT: no such file or directory, readlink ' + path), { code: 'ENOENT' })
+}
+fs.statSync = (path, ...args) => {
+  if (!directories.includes(path)) return statSync(path, ...args)
+  if (race === 'exit' && attempts > 1) missing(path)
+  return { ino: race === 'reuse' && attempts ? 2n : 1n }
+}
 fs.readdirSync = (path, ...args) => {
   if (path === '/proc') return pids
   if (directories.some(directory => path === directory + '/fd')) {
@@ -42,12 +52,14 @@ fs.readFileSync = (path, ...args) => {
   if (path === '/proc/stat') return 'btime 1700000000\\n'
   for (const directory of directories) {
     if (path === directory + '/status') {
+      if ((race === 'unknown' && attempts) || (race === 'exit' && attempts > 1)) missing(path)
       const namespacePids = mode === 'unreadable-sandbox' ? directory.slice(6) + '\\t1' : directory.slice(6)
       const isPasst = mode.startsWith('unreadable-passt')
       const name = isPasst ? 'passt.avx2' : 'private process'
       const seccomp = isPasst && mode !== 'unreadable-passt-no-seccomp' ? 'NoNewPrivs:\\t1\\nSeccomp:\\t2\\n' : ''
-      return 'Name:\\t' + name + '\\nState:\\tS (sleeping)\\nUid:\\t' +
-        uids.join('\\t') + '\\nNSpid:\\t' + namespacePids + '\\nThreads:\\t1\\n' + seccomp
+      const state = attempts > 1 && (race === 'zombie' || race === 'threads') ? 'Z (zombie)' : 'S (sleeping)'
+      return 'Name:\\t' + name + '\\nState:\\t' + state + '\\nUid:\\t' +
+        uids.join('\\t') + '\\nNSpid:\\t' + namespacePids + '\\nThreads:\\t' + (race === 'threads' ? 2 : 1) + '\\n' + seccomp
     }
     if (path === directory + '/stat') {
       const start = mode.startsWith('unreadable-new') || mode === 'unreadable-sandbox' || mode.startsWith('unreadable-passt') ? 120 : 10
@@ -76,6 +88,14 @@ fs.readFileSync = (path, ...args) => {
 }
 fs.readlinkSync = (path, ...args) => {
   if (directories.some(directory => path === directory + '/cwd')) {
+    if (race) {
+      if (race === 'quarantine') return process.argv[2] === process.argv[3] ? '/' : process.argv[2]
+      if (race === 'exit' && !fs.existsSync(process.env.FIXTURE + '/hashed')) return '/'
+      attempts++
+      if (attempts > 1 && race === 'reference') return process.argv[2]
+      if (attempts > 1 && (race === 'clear' || race === 'reuse')) return '/'
+      missing(path)
+    }
     if (mode === 'unreadable-passt-fd-eacces') return '/'
     if (mode === 'unreadable-own-io') throw Object.assign(new Error('I/O error for ' + path), { code: 'EIO' })
     throw Object.assign(new Error('permission denied for ' + path), { code: 'EACCES' })
@@ -160,6 +180,7 @@ function fixture(t, mode, options = [], accounting = { initial: { 'worker-list':
     })
   }
   executable('safe-git', `
+if [[ " $* " == *" worktree move "* ]]; then touch "$FIXTURE/moved"; fi
 if [[ " $* " == *" worktree remove "* ]]; then
   printf '%s\\n' "$*" > "$FIXTURE/removal-request"
   [[ ! -e "$FIXTURE/work" ]]
@@ -338,7 +359,7 @@ esac
   if (writerPid !== undefined) t.after(() => process.kill(writerPid))
   return { result, run, main, work, backup: join(main, '.tmp/fixture/untracked/notes.txt'),
     removal: join(dir, 'removal-request'), orcaRemoval: join(dir, 'orca-removal-request'),
-    hashed: existsSync(join(dir, 'hashed')), writerPid,
+    moved: existsSync(join(dir, 'moved')), hashed: existsSync(join(dir, 'hashed')), writerPid,
     blockedPid: existsSync(join(dir, 'blocked')) ? Number(readFileSync(join(dir, 'blocked'), 'utf8')) : undefined,
     interactiveStatus: existsSync(join(dir, 'status')) ? Number(readFileSync(join(dir, 'status'), 'utf8')) : undefined }
 }
@@ -392,6 +413,40 @@ test('newer same-UID processes and non-permission errors block closeout', (t) =>
     assert.equal(readFileSync(join(work, 'notes.txt'), 'utf8'), 'original\n')
     execFileSync(git, ['-C', work, 'status', '--porcelain'])
   }
+})
+
+test('process churn tolerates a delayed exit or a successful cwd retry', (t) => {
+  for (const race of ['exit', 'zombie', 'clear']) {
+    const { result, work, backup } = fixture(t, 'unreadable-race-' + race, [], { initial: chatAccounting() })
+    assert.equal(result.status, 0, result.stderr)
+    assert(!existsSync(work))
+    assert.equal(readFileSync(backup, 'utf8'), 'original\n')
+    assert.doesNotMatch(result.stdout, /skipped unreadable/u)
+  }
+})
+
+test('process churn blocks live, unknown and reused PIDs before moving the checkout', (t) => {
+  for (const race of ['live', 'threads', 'unknown', 'reuse', 'reference']) {
+    const { result, moved, work } = fixture(t, 'unreadable-race-' + race)
+    assert.equal(result.status, 1, race)
+    assert.match(result.stderr, race === 'reference' ? /holds cwd/u : /cannot inspect PID 999999997/u, race)
+    if (race === 'reuse') assert.match(result.stderr, /PID changed during inspection/u)
+    assert.equal(moved, false, race)
+    assert(existsSync(work))
+  }
+})
+
+test('process scans block a preview and catch references acquired on the move before hashing', (t) => {
+  const dry = fixture(t, 'unreadable-race-live', ['--dry-run'])
+  assert.equal(dry.result.status, 1)
+  assert.match(dry.result.stderr, /cannot inspect PID 999999997/u)
+  assert(!existsSync(dry.backup))
+
+  const { result, moved, hashed, work, removal } = fixture(t, 'unreadable-race-quarantine')
+  assert.equal(result.status, 1)
+  assert.match(result.stderr, /holds cwd/u)
+  assert(moved && !hashed && !existsSync(removal))
+  assert.equal(readFileSync(join(work, 'notes.txt'), 'utf8'), 'original\n')
 })
 
 test('a readable descriptor blocks removal even when the cwd is exempt', (t) => {
