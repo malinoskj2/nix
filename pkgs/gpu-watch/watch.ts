@@ -105,15 +105,17 @@ export function evaluate(observation: Observation, prior: State, now: number): {
   const keys: string[] = []
   const live = new Set(['monitor', ...observation.leases.map(lease => lease.id)])
   const alerts = Object.fromEntries(Object.entries(prior.alerts).filter(([id, at]) => live.has(id) && now >= at && now - at < cooldown))
-  const consider = ({ id, phase, activity, threshold, message }: {
-    id: string, phase: string, activity: Activity | null, threshold: number, message: string
+  const consider = ({ id, phase, activity, threshold, message, label }: {
+    id: string, phase: string, activity: Activity | null, threshold: number, message: string, label?: string
   }): void => {
     const old = previous.history.find(item => item.id === id)
     const since = old?.phase === phase ? old.since : now
     history.push({ id, phase, since, activity })
-    lines.push(`${id}: ${phase}`)
     const key = id
-    if (now - since >= threshold && alerts[key] === undefined) {
+    const alert = now - since >= threshold && alerts[key] === undefined
+    // Direct bot chat speaks as the owner. Keep untrusted labels and errors in the journal.
+    lines.push(`${id}: ${phase}${alert && label ? ' ' + JSON.stringify(label) : ''}`)
+    if (alert) {
       keys.push(key)
       anomalies.push(message)
     }
@@ -124,12 +126,12 @@ export function evaluate(observation: Observation, prior: State, now: number): {
     const phase = phaseOf(lease, observation, activity, old)
     const suspect = phase === 'inactive' || phase === 'no visible workload'
     const label = lease.label.length > 128 ? `${lease.label.slice(0, 128)}…` : lease.label
-    consider({ id: lease.id, phase, activity, threshold: suspect ? staleAfter : Infinity,
-      message: `${lease.id} ${JSON.stringify(label)}: ${phase} for at least 60 minutes; possible stall or idle resident service, inspect owner and workload before acting` })
+    consider({ id: lease.id, phase, activity, label, threshold: suspect ? staleAfter : Infinity,
+      message: `${lease.id}: ${phase} for at least 60 minutes; possible stall or idle resident service, inspect owner and workload before acting` })
   }
   const issues = [...observation.issues, ...(observation.gpuBusy === null ? ['GPU activity unavailable'] : [])]
   if (issues.length > 0) consider({ id: 'monitor', phase: 'observation unavailable', activity: null, threshold: 30 * minute,
-    message: `GPU watch cannot establish health for at least 30 minutes: ${issues.join('; ')}` })
+    message: 'GPU watch cannot establish health for at least 30 minutes. Inspect journalctl --user -u gpu-watch.service.' })
   if (observation.leases.length === 0) lines.push('idle: no lease records')
   return { state: { at: now, history, alerts }, lines, anomalies, keys }
 }

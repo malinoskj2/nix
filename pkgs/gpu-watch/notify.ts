@@ -1,3 +1,4 @@
+import { randomBytes } from 'node:crypto'
 import { mkdir, rename, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { boundedRead, commandLimits, execute } from './observe.ts'
@@ -21,16 +22,27 @@ function recipient(value: unknown): { target: string, on: string | null } {
   const server = bot['server']
   const on = typeof server === 'object' && server !== null && 'on' in server ? server.on : null
   if (on !== null && on !== undefined && typeof on !== 'string') throw new Error('Invalid bot server selector')
-  return { target: `bot:${bot.id}`, on: on ?? null }
+  return { target: bot.id, on: on ?? null }
 }
 
 export async function notify(cli: string, body: string): Promise<void> {
   const { stdout } = await execute(cli, ['bot', 'list', '--json'], commandLimits)
   const roster: unknown = JSON.parse(stdout)
   const { target, on } = recipient(roster)
-  const delivery = await execute(cli, ['orchestration', 'send', ...on !== null ? ['--on', on] : [], '--to', target, '--chat', 'new', '--type', 'question', '--subject', 'GPU watch: inspection needed', '--body', body, '--json'], commandLimits)
+  // The systemd user service has no orchestration sender. Direct bot chat requires
+  // an operation ID consisting of epoch milliseconds and 16 random bytes in hex.
+  const request = `${Date.now()}-${randomBytes(16).toString('hex')}`
+  const delivery = await execute(cli, [
+    'bot', 'send', ...on !== null ? ['--environment', on] : [],
+    '--bot', target, '--chat', 'new', '--text', body, '--request-id', request, '--json',
+  ], commandLimits)
   const receipt: unknown = JSON.parse(delivery.stdout)
-  if (typeof receipt !== 'object' || receipt === null || !('ok' in receipt) || receipt.ok !== true) throw new Error('Notification delivery failed')
+  if (typeof receipt !== 'object' || receipt === null || !('ok' in receipt) || receipt.ok !== true ||
+    !('result' in receipt) || typeof receipt.result !== 'object' || receipt.result === null ||
+    !('sessionId' in receipt.result) || typeof receipt.result.sessionId !== 'string' || !receipt.result.sessionId ||
+    !('clientMessageId' in receipt.result) || typeof receipt.result.clientMessageId !== 'string' || !receipt.result.clientMessageId) {
+    throw new Error('Notification delivery failed: missing Orca chat receipt')
+  }
 }
 
 async function failureCooldown(path: string): Promise<number> {
