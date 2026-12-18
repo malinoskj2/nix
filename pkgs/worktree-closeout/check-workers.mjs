@@ -98,6 +98,39 @@ function released(row, id) {
     pane: dispatch.assigneePaneKey, runtime: worker.runtimeEpoch }
 }
 
+function coordinator(scope, worktree) {
+  const current = inspect('run-current').run
+  if (scope.source !== 'bound' || current?.id !== scope.run) {
+    throw Error('worker inventory is not bound to the current Run')
+  }
+
+  const lineage = worktree.workspaceLineage ?? worktree.lineage
+  const handle = current.coordinator_handle
+  if (lineage?.coordinatorHandle != null && lineage.coordinatorHandle !== handle) {
+    throw Error('worktree coordinator differs from the current Run')
+  }
+  if (present(handle)) {
+    const session = process.env.ORCA_AGENT_SESSION_ID?.replace(/^orca_session_id:/, '')
+    if (handle === process.env.ORCA_TERMINAL_HANDLE || (session && handle === 'orca_session_id:' + session)) {
+      return handle
+    }
+  }
+
+  // A Home chat can lack a terminal handle. The CLI resolves both calls from
+  // the caller, without --from or --run. Tie that binding to the original
+  // task and this exact checkout instance, not just a reusable path.
+  const link = worktree.workspaceLineage
+  if (handle === null && current.legacy === 0 && link?.origin === 'orchestration' &&
+      link.capture?.source === 'orchestration-context' && link.capture.confidence === 'explicit' &&
+      link.orchestrationRunId === scope.run && present(link.taskId) &&
+      present(worktree.id) && link.childWorkspaceKey === 'worktree:' + worktree.id &&
+      present(worktree.instanceId) && link.childInstanceId === worktree.instanceId &&
+      (worktree.lineage?.worktreeInstanceId == null || worktree.lineage.worktreeInstanceId === worktree.instanceId)) {
+    return { run: scope.run, task: link.taskId, instance: link.childInstanceId }
+  }
+  throw Error('cannot verify this coordinator owns the worker Run')
+}
+
 function check(worktree) {
   const { scope, rows } = inventory()
   const lineage = worktree.workspaceLineage ?? worktree.lineage
@@ -111,22 +144,25 @@ function check(worktree) {
       key?.endsWith('::' + worktree.path))
   })
   if ((run || task || lineage?.origin === 'orchestration') &&
-      (!present(run) || !present(task) || !matches.some(row => row.runId === run && row.taskId === task))) {
+      (!present(run) || !present(task) ||
+       (lineage?.taskId != null && lineage.taskId !== task) ||
+       (lineage?.orchestrationRunId != null && lineage.orchestrationRunId !== run) ||
+       !matches.some(row => row.runId === run && row.taskId === task))) {
     throw Error('worker inventory does not include the worktree’s original task and Run')
   }
   if (!matches.length && scope.source !== 'all') {
     throw Error('a Run-scoped list cannot prove this worktree has no workers')
   }
   if (matches.length) {
-    const current = inspect('run-current').run
-    const session = process.env.ORCA_AGENT_SESSION_ID?.replace(/^orca_session_id:/, '')
-    const callers = [process.env.ORCA_TERMINAL_HANDLE, session && 'orca_session_id:' + session].filter(present)
-    if (scope.source !== 'bound' || current?.id !== scope.run || !callers.includes(current.coordinator_handle) ||
-        (lineage?.coordinatorHandle && lineage.coordinatorHandle !== current.coordinator_handle)) {
-      throw Error('cannot verify this coordinator owns the worker Run')
-    }
+    const owner = coordinator(scope, worktree)
+    // A follow-up can have a new task ID. Check every Dispatch, including
+    // earlier ones, and reject conflicting claims to one terminal resource.
     const workers = matches.map(row => released(row, worktree.id))
-    return { scope, coordinator: current.coordinator_handle, workers }
+    const resources = new Set(workers.map(worker => worker.resource.id))
+    if (rows.filter(row => resources.has(row.resource?.id)).length !== resources.size) {
+      throw Error('ambiguous worker terminal resource ownership')
+    }
+    return { scope, coordinator: owner, workers }
   }
   return { scope, workers: [] }
 }

@@ -239,8 +239,9 @@ case "$1 $2" in
     if [[ "$MODE" == replaced-tree && -e "$FIXTURE/main/.tmp/fixture/untracked/notes.txt" ]]; then
       identity=identity:replacement
     fi
-    jq -n --arg path "$FIXTURE/work" --arg identity "$identity" --arg mode "$MODE" '
+    jq -n --arg path "$FIXTURE/work" --arg identity "$identity" --arg mode "$MODE" --argjson data "$ACCOUNTING" '
       {result:{worktree:{id:"fixture",repoId:"repo",path:$path,displayName:"fixture",hostId:"local",address:{worktree:$identity}}}}
+      | .result.worktree += ($data.initial.tree // {})
       | if $mode == "missing-worker" then .result.worktree.workspaceLineage =
           {origin:"orchestration", orchestrationRunId:"run_owner", taskId:"task_worker"}
         else . end' ;;
@@ -293,9 +294,12 @@ case "$1 $2" in
     fi
     page=first
     if [[ "$*" == *' --cursor next:page '* ]]; then page=second; fi
-    if [[ "$2" == worker-show ]]; then [[ "$3 $4" == '--dispatch ctx_worker' ]]; fi
-    jq -ce --arg stage "$stage" --arg command "$2" --arg page "$page" '
-      .[$stage] // .initial | .[$command] | if $command == "worker-list" then .[$page] else . end
+    if [[ "$2" == worker-show ]]; then [[ "$3" == '--dispatch' ]]; fi
+    jq -ce --arg stage "$stage" --arg command "$2" --arg page "$page" --arg dispatch "$4" '
+      .[$stage] // .initial | .[$command]
+      | if $command == "worker-list" then .[$page]
+        elif $command == "worker-show" then .[$dispatch]
+        else . end
     ' <<<"$ACCOUNTING" ;;
   'orchestration '*|'terminal close')
     echo "$*" >> "$FIXTURE/unexpected-mutation"
@@ -326,7 +330,7 @@ esac
     stdio: fd === undefined ? 'pipe' : ['pipe', 'pipe', 'pipe', fd],
     env: { ...process.env, ...mockEnv, PATH: `${bin}:${process.env.PATH}`, FIXTURE: dir,
       REAL_STAT: stat, MODE: mode, WORKTREE_CLOSEOUT_WORKERS: workers,
-      ORCA_AGENT_SESSION_ID: 'coordinator', ACCOUNTING: JSON.stringify(accounting),
+      ORCA_AGENT_SESSION_ID: 'coordinator', ORCA_TERMINAL_HANDLE: '', ACCOUNTING: JSON.stringify(accounting),
       REAL_SHA256SUM: sha256sum, WORKTREE_CLOSEOUT_PROC_SCAN: procScan },
   })
   const result = run(accounting)
@@ -756,9 +760,103 @@ function workerAccounting(change = () => {}) {
   const pages = { first: page([other], scope, 2, 'next:page'), second: page([row], scope, 2) }
   change({ row, resource, show, run, pages })
   return {
-    'worker-list': pages, 'worker-show': { ok: true, result: show }, 'run-current': { ok: true, result: { run } },
+    'worker-list': pages, 'worker-show': { ctx_worker: { ok: true, result: show } },
+    'run-current': { ok: true, result: { run } },
   }
 }
+
+function chatAccounting(change = () => {}) {
+  const data = workerAccounting()
+  const run = data['run-current'].result.run
+  run.coordinator_handle = null
+  run.legacy = 0
+  const lineage = {
+    origin: 'orchestration', capture: { source: 'orchestration-context', confidence: 'explicit' },
+    orchestrationRunId: run.id, taskId: 'task_worker',
+    childWorkspaceKey: 'worktree:fixture', childInstanceId: 'instance1',
+  }
+  data.tree = { instanceId: 'instance1', workspaceLineage: lineage }
+  const { scope, workers: [original] } = data['worker-list'].second.result
+  const follow = structuredClone(original)
+  const identity = { dispatchId: 'ctx_follow', taskId: 'task_follow' }
+  Object.assign(follow, identity)
+  Object.assign(follow.projection, identity)
+  Object.assign(follow.resource, {
+    id: 'resource2', ownerDispatchId: identity.dispatchId, originDispatchId: identity.dispatchId,
+    terminalHandle: 'terminal2',
+  })
+  const show = structuredClone(data['worker-show'].ctx_worker.result)
+  Object.assign(show.dispatch, identity, { id: identity.dispatchId, followUpOf: original.dispatchId })
+  show.worker.dispatchId = identity.dispatchId
+  show.projection = structuredClone(follow.projection)
+  show.terminalResource = structuredClone(follow.resource)
+  data['worker-show'].ctx_follow = { ok: true, result: show }
+  const others = Array.from({ length: 81 }, (_, index) => ({
+    dispatchId: 'other' + index, runId: run.id, projection: { workspace: { id: 'other' } },
+  }))
+  const rows = [follow, ...others, original]
+  change({ run, scope, tree: data.tree, lineage, original, follow, show, rows })
+  data['worker-list'] = { first: page(rows, scope) }
+  return data
+}
+
+test('a bound bot chat can close out the original task and its independently released follow-up', (t) => {
+  const initial = chatAccounting()
+  const dry = fixture(t, 'idle', ['--dry-run'], { initial })
+  assert.equal(dry.result.status, 0, dry.result.stderr)
+  assert(existsSync(dry.work))
+  assert(!existsSync(dry.backup))
+  const { result, work, backup } = fixture(t, 'idle', [], { initial })
+  assert.equal(result.status, 0, result.stderr)
+  assert(!existsSync(work))
+  assert.equal(readFileSync(backup, 'utf8'), 'original\n')
+})
+
+test('a missing coordinator handle requires an explicit link to the same Run and checkout', (t) => {
+  for (const [reason, change] of Object.entries({
+    unbound: ({ scope }) => { scope.source = 'all' },
+    legacy: ({ run }) => { run.legacy = 1 },
+    missingHandle: ({ run }) => { delete run.coordinator_handle },
+    differentRun: ({ run }) => { run.id = 'other' },
+    differentOwner: ({ lineage }) => { lineage.coordinatorHandle = 'elsewhere' },
+    missingLineage: ({ tree }) => { delete tree.workspaceLineage },
+    wrongOrigin: ({ lineage }) => { lineage.origin = 'manual' },
+    inferred: ({ lineage }) => { lineage.capture.confidence = 'inferred' },
+    wrongSource: ({ lineage }) => { lineage.capture.source = 'manual-action' },
+    wrongRun: ({ lineage }) => { lineage.orchestrationRunId = 'run_other' },
+    wrongTask: ({ lineage }) => { lineage.taskId = 'task_other' },
+    conflictingTask: ({ tree }) => { tree.taskId = 'task_follow' },
+    wrongWorkspace: ({ lineage }) => { lineage.childWorkspaceKey = 'worktree:other' },
+    wrongInstance: ({ tree }) => { tree.instanceId = 'instance2' },
+    conflictingInstance: ({ tree }) => { tree.lineage = { worktreeInstanceId: 'other' } },
+    missingInstance: ({ tree, lineage }) => { tree.instanceId = lineage.childInstanceId = null },
+    missingOriginal: ({ rows }) => { rows.pop() },
+    duplicate: ({ rows, original }) => { rows.push(original) },
+    sharedResource: ({ original, follow, show }) => {
+      follow.resource.id = show.terminalResource.id = original.resource.id
+    },
+    activeFollowUp: ({ follow }) => { follow.dispatchStatus = 'dispatched' },
+    unarchivedOriginal: ({ original }) => { original.resource.archive.status = 'unavailable' },
+    transferred: ({ show }) => { show.handedOnTo = 'ctx_other' },
+  })) {
+    const { result, work, backup } = fixture(t, 'idle', [], { initial: chatAccounting(change) })
+    assert.equal(result.status, 1, reason)
+    assert.match(result.stderr, /cannot verify Orca worker accounting/u, reason)
+    assert(existsSync(work))
+    assert(!existsSync(backup))
+  }
+})
+
+test('a bot chat losing its bound Run in quarantine keeps the checkout and backup', (t) => {
+  const initial = chatAccounting()
+  const quarantine = chatAccounting(({ run }) => { run.id = 'run_elsewhere' })
+  const { result, work, backup, removal } = fixture(t, 'idle', [], { initial, quarantine })
+  assert.equal(result.status, 1)
+  assert.match(result.stderr, /not bound to the current Run/u)
+  assert(!existsSync(removal))
+  assert.equal(readFileSync(join(work, 'notes.txt'), 'utf8'), 'original\n')
+  assert.equal(readFileSync(backup, 'utf8'), 'original\n')
+})
 
 test('only confirmed release allows a settled worker checkout to be archived and removed', (t) => {
   for (const failed of [false, true]) {
