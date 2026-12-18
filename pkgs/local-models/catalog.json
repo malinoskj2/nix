@@ -10679,6 +10679,256 @@
           "gitSha1": "209a6f89cc83989746f2f62c7c089e5a9f068115"
         }
       ]
+    },
+    "dinov2-large-transformers": {
+      "enabled": true,
+      "kind": "component",
+      "store": "media",
+      "dependencies": [],
+      "compatibility": "unverified",
+      "gated": false,
+      "loader": "VecShape conditioning.model via Transformers AutoModel. The runner preprocesses images itself.",
+      "notes": [
+        "Apache-2.0. ViT-L/14 for the coarse mesh."
+      ],
+      "extras": {
+        "usage": "usage/direct3d-v3-1.1.md"
+      },
+      "files": [
+        {
+          "repository": "facebook/dinov2-large",
+          "revision": "47b73eefe95e8d44ec3623f8890bd894b6ea2d6c",
+          "path": "config.json",
+          "target": "config.json",
+          "size": 549,
+          "gitSha1": "5def28dd2a0ecb2561a4649703f13c4dc595ee95"
+        },
+        {
+          "repository": "facebook/dinov2-large",
+          "revision": "47b73eefe95e8d44ec3623f8890bd894b6ea2d6c",
+          "path": "model.safetensors",
+          "target": "model.safetensors",
+          "size": 1217522888,
+          "sha256": "399fba97a95f22c36834418bc69373364a99af3a1153da1c0fb31db567c92e23"
+        }
+      ]
+    },
+    "dinov3-vith16plus": {
+      "enabled": true,
+      "kind": "component",
+      "store": "media",
+      "dependencies": [],
+      "compatibility": "unverified",
+      "gated": true,
+      "loader": "Pass the local ViT-H+ directory as image_encoder to Direct3DV3Pipeline.from_pretrained.",
+      "notes": [
+        "DINOv3 License. Hugging Face access requires approval for this repository."
+      ],
+      "extras": {
+        "usage": "usage/direct3d-v3-1.1.md"
+      },
+      "files": [
+        {
+          "repository": "facebook/dinov3-vith16plus-pretrain-lvd1689m",
+          "revision": "c807c9eeea853df70aec4069e6f56b28ddc82acc",
+          "path": "LICENSE.md",
+          "target": "LICENSE.md",
+          "size": 7503,
+          "gitSha1": "f531b1e6b5ab2318957bbf8ad1bda9f800a23e17"
+        },
+        {
+          "repository": "facebook/dinov3-vith16plus-pretrain-lvd1689m",
+          "revision": "c807c9eeea853df70aec4069e6f56b28ddc82acc",
+          "path": "config.json",
+          "target": "config.json",
+          "size": 744,
+          "gitSha1": "136174e19cf92f5af441d1b42b4534a81e831b97"
+        },
+        {
+          "repository": "facebook/dinov3-vith16plus-pretrain-lvd1689m",
+          "revision": "c807c9eeea853df70aec4069e6f56b28ddc82acc",
+          "path": "model.safetensors",
+          "target": "model.safetensors",
+          "size": 3362432800,
+          "sha256": "3e1d4d18b9bfa9f28fad8e9de6a783f1313532d3460efa4cd0b12521d81d1a4d"
+        }
+      ]
+    },
+    "vecshape": {
+      "enabled": true,
+      "kind": "pipeline",
+      "store": "media",
+      "dependencies": [
+        "dinov2-large-transformers",
+        "birefnet"
+      ],
+      "compatibility": "unverified",
+      "gated": false,
+      "loader": "VecShapePipeline.from_pretrained with local DINOv2 Large and BiRefNet for RGB foreground extraction.",
+      "notes": [
+        "MIT weights. The runner includes FlashVDM code under separate community terms. Read its NOTICE before use."
+      ],
+      "extras": {
+        "usage": "usage/direct3d-v3-1.1.md",
+        "sources": [
+          "DreamTechAI/VecShape"
+        ]
+      },
+      "files": [
+        {
+          "repository": "wushuang98/VecShape",
+          "revision": "91ce3b055dd3564e5db9f519e5a63195ce640050",
+          "path": "LICENSE",
+          "target": "LICENSE",
+          "size": 1078,
+          "gitSha1": "20da5ec3ce773d39bc6941e47cad6c85bfffefcf"
+        },
+        {
+          "repository": "wushuang98/VecShape",
+          "revision": "91ce3b055dd3564e5db9f519e5a63195ce640050",
+          "path": "config.json",
+          "target": "config.json",
+          "size": 40,
+          "gitSha1": "e955b2d031871e960597bbf21687f8c042ad0a01"
+        },
+        {
+          "repository": "wushuang98/VecShape",
+          "revision": "91ce3b055dd3564e5db9f519e5a63195ce640050",
+          "path": "model_index.json",
+          "target": "model_index.json",
+          "size": 294,
+          "gitSha1": "82e162047ab5a033c22d97cfae285551187c1b92"
+        },
+        {
+          "repository": "wushuang98/VecShape",
+          "revision": "91ce3b055dd3564e5db9f519e5a63195ce640050",
+          "path": "dit/config.json",
+          "target": "dit/config.json",
+          "size": 113,
+          "gitSha1": "af94a1beb117d903e8cdd187a68302a1055655a4"
+        },
+        {
+          "repository": "wushuang98/VecShape",
+          "revision": "91ce3b055dd3564e5db9f519e5a63195ce640050",
+          "path": "dit/model.safetensors",
+          "target": "dit/model.safetensors",
+          "size": 15055389024,
+          "sha256": "771b2267d7612ab94a4ef5add30ba6108c649334312f2f563e5735a000bcc7f6"
+        },
+        {
+          "repository": "wushuang98/VecShape",
+          "revision": "91ce3b055dd3564e5db9f519e5a63195ce640050",
+          "path": "vae_decoder/config.json",
+          "target": "vae_decoder/config.json",
+          "size": 498,
+          "gitSha1": "3c5ea6b4288e97702045c321709ded6a36dccaba"
+        },
+        {
+          "repository": "wushuang98/VecShape",
+          "revision": "91ce3b055dd3564e5db9f519e5a63195ce640050",
+          "path": "vae_decoder/model.safetensors",
+          "target": "vae_decoder/model.safetensors",
+          "size": 2380264316,
+          "sha256": "4d80fd3c9aeaa65641b2de51aaea55e986a85ed584a43d9f03527cb649df17dd"
+        }
+      ]
+    },
+    "direct3d-v3-1.1": {
+      "enabled": true,
+      "kind": "pipeline",
+      "store": "media",
+      "dependencies": [
+        "vecshape",
+        "dinov3-vith16plus",
+        "birefnet"
+      ],
+      "compatibility": "unverified",
+      "gated": false,
+      "loader": "Direct3DV3Pipeline.from_pretrained for image-to-mesh with VecShape, local DINOv3 ViT-H+ and BiRefNet. Disable optional Qwen enhancement.",
+      "notes": [
+        "MIT weights. Version 1.1 has three FP32 checkpoints with BF16 inference by default. The separate DINOv3 encoder is gated."
+      ],
+      "extras": {
+        "usage": "usage/direct3d-v3-1.1.md",
+        "sources": [
+          "DreamTechAI/VecShape",
+          "DreamTechAI/Direct3D-V3"
+        ]
+      },
+      "files": [
+        {
+          "repository": "wushuang98/Direct3D-V3-1.1",
+          "revision": "3df0baaf29128ec512e878e4d630489aec72a85d",
+          "path": "LICENSE",
+          "target": "LICENSE",
+          "size": 1081,
+          "gitSha1": "e1faaded6e36b103b1a5c4c7fb55014089df7412"
+        },
+        {
+          "repository": "wushuang98/Direct3D-V3-1.1",
+          "revision": "3df0baaf29128ec512e878e4d630489aec72a85d",
+          "path": "config.json",
+          "target": "config.json",
+          "size": 40,
+          "gitSha1": "e955b2d031871e960597bbf21687f8c042ad0a01"
+        },
+        {
+          "repository": "wushuang98/Direct3D-V3-1.1",
+          "revision": "3df0baaf29128ec512e878e4d630489aec72a85d",
+          "path": "model_index.json",
+          "target": "model_index.json",
+          "size": 308,
+          "gitSha1": "14887e8c784c5da89f5c480a783e4b6f18a41438"
+        },
+        {
+          "repository": "wushuang98/Direct3D-V3-1.1",
+          "revision": "3df0baaf29128ec512e878e4d630489aec72a85d",
+          "path": "shape_transformers_512/config.json",
+          "target": "shape_transformers_512/config.json",
+          "size": 560,
+          "gitSha1": "53abfd193874491564b946d153c0f4cab37656d2"
+        },
+        {
+          "repository": "wushuang98/Direct3D-V3-1.1",
+          "revision": "3df0baaf29128ec512e878e4d630489aec72a85d",
+          "path": "shape_transformers_512/model.safetensors",
+          "target": "shape_transformers_512/model.safetensors",
+          "size": 6083724604,
+          "sha256": "338598e2c0ea429e708f0747c3a9f00cf7055d17384a953da9578b1d96c4c63a"
+        },
+        {
+          "repository": "wushuang98/Direct3D-V3-1.1",
+          "revision": "3df0baaf29128ec512e878e4d630489aec72a85d",
+          "path": "shape_transformers_1024/config.json",
+          "target": "shape_transformers_1024/config.json",
+          "size": 562,
+          "gitSha1": "62c92d317ab2c0a6475b7c7203e19cecc0779f62"
+        },
+        {
+          "repository": "wushuang98/Direct3D-V3-1.1",
+          "revision": "3df0baaf29128ec512e878e4d630489aec72a85d",
+          "path": "shape_transformers_1024/model.safetensors",
+          "target": "shape_transformers_1024/model.safetensors",
+          "size": 6083724604,
+          "sha256": "15914219ec0da7ec0d6bef11eeeb3a0f8159b8d61d4f8725220a7ccddeb6028f"
+        },
+        {
+          "repository": "wushuang98/Direct3D-V3-1.1",
+          "revision": "3df0baaf29128ec512e878e4d630489aec72a85d",
+          "path": "shape_transformers_1536/config.json",
+          "target": "shape_transformers_1536/config.json",
+          "size": 562,
+          "gitSha1": "ebeaffd66f91c7bd7bf4b9a36a9e097e89ee7207"
+        },
+        {
+          "repository": "wushuang98/Direct3D-V3-1.1",
+          "revision": "3df0baaf29128ec512e878e4d630489aec72a85d",
+          "path": "shape_transformers_1536/model.safetensors",
+          "target": "shape_transformers_1536/model.safetensors",
+          "size": 6083724604,
+          "sha256": "1fc5d6b326e2c92ca15289cdb06bc2f415898f1259b599624768dbb9db541744"
+        }
+      ]
     }
   },
   "runtimeSources": {
@@ -10696,6 +10946,8 @@
     "nv-tlabs/lyra": "9fffc9adc37004091ecf26ef03abfb3abdf4d59a",
     "o-l-l-i/ComfyUI-Olm-Open-H3-Regenerate-2K": "29e5ca9680648797011c4ddc06d38b7f04f1f78d",
     "LumineResearch/Lumine2": "3a6d6deecbdd5551ef72eac1b79e667fedd8d9ce",
-    "aigc-apps/VideoX-Fun": "2f62475b6843ab68d3fdbd66d046b578a2d08c25"
+    "aigc-apps/VideoX-Fun": "2f62475b6843ab68d3fdbd66d046b578a2d08c25",
+    "DreamTechAI/VecShape": "d92b1cb522ff1b5979ffd671cdbc343807f21bc4",
+    "DreamTechAI/Direct3D-V3": "9429fd8d11ceaea421c8d80f233a675115764431"
   }
 }
