@@ -959,3 +959,120 @@ test('worker changes before the move or during quarantine preserve evidence and 
     assert(!existsSync(work))
   }
 })
+
+function transferredAccounting(length, change = () => {}) {
+  const data = chatAccounting()
+  const page = data['worker-list'].first.result
+  const [owner, ...others] = page.workers
+  const original = others.pop()
+  const rows = [original]
+  for (let i = 1; i < length - 1; i++) {
+    const row = structuredClone(original)
+    const identity = { dispatchId: 'ctx_' + i, taskId: 'task_' + i }
+    Object.assign(row, identity)
+    Object.assign(row.projection, identity)
+    rows.push(row)
+  }
+  rows.push(owner)
+  const resource = owner.resource
+  resource.originDispatchId = original.dispatchId
+  resource.priorOwnerDispatchIds = rows.slice(0, -1).map(row => row.dispatchId)
+  const shows = rows.map((row, index) => {
+    const state = row === owner ? 'released' : 'transferred'
+    row.agentTerminalHandle = row === owner ? resource.terminalHandle : null
+    row.projection.resource = { state }
+    if (row !== owner) row.terminalState = row.resource = null
+    const show = {
+      dispatch: { id: row.dispatchId, runId: row.runId, taskId: row.taskId, status: row.dispatchStatus,
+        assigneeHandle: resource.terminalHandle, followUpOf: rows[index - 1]?.dispatchId ?? null,
+        processIncarnation: 'same-process', hostScope: { kind: 'local' } },
+      worker: { dispatchId: row.dispatchId, worktreeId: 'fixture', state: row.workerState,
+        agentTerminalHandle: resource.terminalHandle },
+      observation: { status: 'exited' }, terminalResource: structuredClone(resource),
+      projection: structuredClone(row.projection), handedOnTo: rows[index + 1]?.dispatchId ?? null,
+    }
+    Object.assign(show.projection.resource, { id: resource.id, ownerDispatchId: owner.dispatchId,
+      releaseState: 'released', terminalState: row.terminalState })
+    data['worker-show'][row.dispatchId] = { ok: true, result: show }
+    return show
+  })
+  change({ rows, shows, resource, others })
+  page.workers = [...rows].reverse().concat(others)
+  page.page.total = page.workers.length
+  return data
+}
+
+test('a complete released transfer permits a dry run and closeout across two or more Dispatches', (t) => {
+  for (const length of [2, 4]) {
+    const initial = transferredAccounting(length)
+    const dry = fixture(t, 'idle', ['--dry-run'], { initial })
+    assert.equal(dry.result.status, 0, dry.result.stderr)
+    assert(existsSync(dry.work))
+    assert(!existsSync(dry.backup))
+    const { result, work, backup } = fixture(t, 'idle', [], { initial })
+    assert.equal(result.status, 0, result.stderr)
+    assert(!existsSync(work))
+    assert.equal(readFileSync(backup, 'utf8'), 'original\n')
+  }
+})
+
+test('incomplete or contradictory transfers never authorize removal', (t) => {
+  for (const [reason, change] of Object.entries({
+    missingMember: ({ rows }) => rows.splice(1, 1),
+    missingOwner: ({ rows }) => rows.pop(),
+    skipped: ({ resource }) => { resource.priorOwnerDispatchIds.pop() },
+    duplicate: ({ resource }) => { resource.priorOwnerDispatchIds.push('ctx_worker') },
+    wrongOrigin: ({ resource }) => { resource.originDispatchId = 'ctx_1' },
+    wrongOwner: ({ resource }) => { resource.ownerDispatchId = 'ctx_1' },
+    orphanedOrigin: ({ shows }) => { shows[0].dispatch.followUpOf = 'unknown' },
+    backwards: ({ shows }) => { shows[1].handedOnTo = 'ctx_worker' },
+    skippedHop: ({ shows }) => { shows[0].handedOnTo = 'ctx_follow' },
+    missingLink: ({ shows }) => { shows[1].dispatch.followUpOf = null },
+    staleOwner: ({ shows }) => { shows[2].handedOnTo = 'ctx_elsewhere' },
+    processReuse: ({ shows }) => { shows[1].dispatch.processIncarnation = 'another-process' },
+    changedHost: ({ shows }) => { shows[1].dispatch.hostScope = { kind: 'remote' } },
+    handleReuse: ({ shows }) => { shows[0].dispatch.assigneeHandle = 'elsewhere' },
+    differentTaskProof: ({ shows }) => { shows[0].dispatch.taskId = 'other' },
+    duplicateTask: ({ rows, shows }) => {
+      rows[1].taskId = rows[1].projection.taskId = shows[1].projection.taskId = shows[1].dispatch.taskId = rows[0].taskId
+    },
+    crossRun: ({ rows }) => { rows[1].runId = 'other' },
+    crossTree: ({ rows }) => { rows[1].projection.workspace.id = 'other' },
+    differentWorkspace: ({ shows }) => { shows[1].worker.worktreeId = 'other' },
+    remote: ({ shows }) => { shows[1].projection.host.kind = 'remote' },
+    live: ({ shows }) => { shows[1].observation.status = 'live' },
+    unknown: ({ rows }) => { rows[0].projection.liveness.verdict = 'unverifiable' },
+    missingReleaseProof: ({ rows }) => { delete rows[0].projection.liveness.source },
+    unsettled: ({ rows }) => { rows[1].dispatchStatus = 'dispatched' },
+    retained: ({ rows }) => { rows[1].terminalState = 'retained' },
+    keptOpen: ({ resource }) => { resource.retainedReason = 'user_requested' },
+    archiveMissing: ({ resource }) => { resource.archive.status = 'unavailable' },
+    differentArchive: ({ shows }) => { shows[0].terminalResource.archive.status = 'empty' },
+    conflictingResource: ({ shows }) => { shows[0].projection.resource.id = 'other' },
+    conflictingOwner: ({ shows }) => { shows[1].projection.resource.ownerDispatchId = 'ctx_worker' },
+    conflictingState: ({ shows }) => { shows[1].projection.resource.releaseState = 'retained' },
+    stillAttached: ({ rows }) => { rows[1].agentTerminalHandle = 'terminal2' },
+    extraClaim: ({ others, resource }) => { others[0].resource = { ...resource, worktreeId: 'other' } },
+    extraHandle: ({ others, resource }) => { others[0].agentTerminalHandle = resource.terminalHandle },
+    foreignHistory: ({ others }) => { others[0].resource = { worktreeId: 'other', priorOwnerDispatchIds: ['ctx_1'] } },
+  })) {
+    const initial = transferredAccounting(3, change)
+    const { result, work, backup, removal } = fixture(t, 'idle', [], { initial })
+    assert.equal(result.status, 1, reason)
+    assert.match(result.stderr, /cannot verify Orca worker accounting/u, reason)
+    assert(!existsSync(backup))
+    assert(!existsSync(removal))
+    assert.equal(readFileSync(join(work, 'notes.txt'), 'utf8'), 'original\n')
+  }
+})
+
+test('a new successor discovered in quarantine restores the checkout and preserves the archive', (t) => {
+  const initial = transferredAccounting(2)
+  const quarantine = transferredAccounting(3)
+  const { result, work, backup, removal } = fixture(t, 'idle', [], { initial, quarantine })
+  assert.equal(result.status, 1)
+  assert.match(result.stderr, /Orca worker inventory changed/u)
+  assert(!existsSync(removal))
+  assert.equal(readFileSync(join(work, 'notes.txt'), 'utf8'), 'original\n')
+  assert.equal(readFileSync(backup, 'utf8'), 'original\n')
+})
