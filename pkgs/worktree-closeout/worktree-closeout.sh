@@ -133,7 +133,7 @@ check_workers() {
   local snapshot
   snapshot=$(bounded 60 node "$WORKTREE_CLOSEOUT_WORKERS" <<<"$info") ||
     die "cannot verify Orca worker accounting for $original"
-  [[ -n $snapshot && ( -z $worker_snapshot || $snapshot == "$worker_snapshot" ) ]] ||
+  [[ -n $snapshot && (-z $worker_snapshot || $snapshot == "$worker_snapshot") ]] ||
     die "Orca worker inventory changed for $original"
   worker_snapshot=$snapshot
 }
