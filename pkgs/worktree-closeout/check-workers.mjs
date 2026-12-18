@@ -91,10 +91,9 @@ function releasedResource(row, id) {
 
 // worker-list can omit resource details from its projection. worker-show
 // must corroborate the final owner's resource on every hop of a transfer.
-function projected(projection, row, resource, full) {
+function projected(projection, row, resource, required) {
   const former = row.dispatchId !== resource.ownerDispatchId
   const detail = projection?.resource
-  const required = full && resource.priorOwnerDispatchIds.length > 0
   return projection?.host?.kind === 'local' && projection.workspace?.id === resource.worktreeId &&
     projection.dispatchId === row.dispatchId && projection.taskId === row.taskId && projection.runId === row.runId &&
     projection.outcome === row.workerState && projection.liveness?.verdict === 'exited' &&
@@ -104,9 +103,9 @@ function projected(projection, row, resource, full) {
       (!required && detail[key] === undefined) || detail[key] === resource[key])
 }
 
-function releasedWorker(row, resource, previous, next) {
+function releasedWorker(row, resource, previous, next, reopened) {
   const { dispatchId, taskId, runId, workerState, dispatchStatus, projection } = row
-  const transferred = resource.priorOwnerDispatchIds.length > 0
+  const shared = reopened || resource.priorOwnerDispatchIds.length > 0
   if (!present(taskId) || !((workerState === 'succeeded' && dispatchStatus === 'completed') ||
         (workerState === 'failed' && dispatchStatus === 'failed')) ||
       row.coordinatedFrom != null || row.server != null || !projected(projection, row, resource, false)) {
@@ -125,19 +124,19 @@ function releasedWorker(row, resource, previous, next) {
   const { worker, dispatch, observation, projection: latest } = current
   // Release may already have removed a single owner's pane. Missing alone
   // proves nothing, and every member of a transfer needs an exited observation.
-  const removed = !transferred && ['missing', 'unattached'].includes(observation?.status) &&
+  const removed = !shared && ['missing', 'unattached'].includes(observation?.status) &&
     latest?.liveness?.source === 'resource_release'
-  const sameHandle = handle => (!transferred && handle == null) || handle === resource.terminalHandle
+  const sameHandle = handle => (!shared && handle == null) || handle === resource.terminalHandle
   if (dispatch?.id !== dispatchId || dispatch.runId !== runId || dispatch.taskId !== taskId ||
       !sameHandle(worker?.agentTerminalHandle) || !sameHandle(dispatch.assigneeHandle) ||
       dispatch.status !== dispatchStatus || worker?.dispatchId !== dispatchId || worker.state !== workerState ||
       worker.worktreeId !== resource.worktreeId || current.coordinatedFrom != null || current.server != null ||
-      (transferred ? current.handedOnTo !== next : current.handedOnTo != null) ||
-      !projected(latest, row, resource, true) ||
+      (shared ? current.handedOnTo !== next : current.handedOnTo != null) ||
+      !projected(latest, row, resource, shared) ||
       (observation?.status !== 'exited' && !removed) || !isDeepStrictEqual(current.terminalResource, resource)) {
     throw Error(`${dispatchId} worker-show cannot confirm the same exited worker and released resource`)
   }
-  if (transferred && (!present(dispatch.processIncarnation) ||
+  if (shared && (!present(dispatch.processIncarnation) ||
       (dispatch.followUpOf ?? null) !== (previous?.dispatchId ?? null))) {
     throw Error(`${dispatchId} has a broken terminal handoff`)
   }
@@ -145,38 +144,88 @@ function releasedWorker(row, resource, previous, next) {
       !isDeepStrictEqual(dispatch.hostScope, previous.host))) {
     throw Error(`${dispatchId} does not continue the preceding worker's terminal`)
   }
+  if (reopened && (projection.liveness.source !== 'resource_release' || latest.liveness.source !== 'resource_release' ||
+      !/^structured:\S+$/u.test(dispatch.processIncarnation) || dispatch.hostScope?.kind !== 'local' ||
+      dispatch.hostScope.hostId !== 'local' || (previous && dispatch.assigneePaneKey !== previous.pane))) {
+    throw Error(`${dispatchId} lacks a verified local structured worker identity or release`)
+  }
   return { dispatchId, runId, taskId, workerState, incarnation: dispatch.processIncarnation,
+    followUpOf: dispatch.followUpOf, createdAt: dispatch.createdAt,
     host: dispatch.hostScope, pane: dispatch.assigneePaneKey, runtime: worker.runtimeEpoch }
 }
 
-// Only the last Dispatch has a resource in worker-list. Walk its ordered
-// history, consuming each matching Dispatch exactly once. List order is
-// newest first and need not keep follow-ups together.
+// Orca stores these UTC timestamps at second precision. Reject malformed
+// dates and require a strict gap between release and the next resource.
+function timestamp(value) {
+  if (typeof value === 'string' && /^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d$/u.test(value)) {
+    const iso = value.replace(' ', 'T') + '.000Z'
+    const time = Date.parse(iso)
+    if (Number.isFinite(time) && new Date(time).toISOString() === iso) return time
+  }
+  throw Error('cannot establish structured worker release chronology')
+}
+
+// Only the last Dispatch for each resource carries it in worker-list.
+// A handoff points forward within a resource. A reopen follows the prior
+// released owner, whose handedOnTo must stay null.
+function terminalHistory(group, remaining) {
+  const reopened = group.length > 1
+  const ordered = group.map(resource => {
+    if (reopened && (!/^structworker_[\w-]+$/u.test(resource.terminalHandle) || resource.archive.status !== 'captured')) {
+      throw Error(`${resource.ownerDispatchId} shares an unverified terminal`)
+    }
+    return { resource, releasedAt: reopened ? timestamp(resource.releaseCompletedAt) : null }
+  })
+  if (reopened) ordered.sort((a, b) => a.releasedAt - b.releasedAt)
+  const tasks = new Set()
+  let previous
+  return ordered.map(({ resource, releasedAt }, position) => {
+    const history = [...resource.priorOwnerDispatchIds, resource.ownerDispatchId]
+    const members = []
+    for (const [index, dispatchId] of history.entries()) {
+      const row = remaining.get(dispatchId)
+      if (!row || tasks.has(row.taskId)) throw Error(`${dispatchId} has ambiguous terminal history`)
+      remaining.delete(dispatchId)
+      tasks.add(row.taskId)
+      const member = releasedWorker(row, resource, previous, history[index + 1] ?? null, reopened)
+      if (reopened) {
+        const created = timestamp(member.createdAt)
+        if (created > releasedAt || (position > 0 && created <= ordered[position - 1].releasedAt) ||
+            (index > 0 && created < timestamp(previous.createdAt))) {
+          throw Error(`${dispatchId} has overlapping or out-of-order terminal history`)
+        }
+      }
+      members.push(member)
+      previous = member
+    }
+    return { resource, members }
+  })
+}
+
 function releasedWorkers(matches, rows, id) {
   const remaining = new Map(matches.map(row => [row.dispatchId, row]))
-  const workers = []
   const resources = new Set()
-  const handles = new Set()
+  const handles = new Map()
   for (const owner of matches) {
     if (owner.resource == null) continue
     const resource = releasedResource(owner, id)
-    if (resources.has(resource.id) || handles.has(resource.terminalHandle)) {
+    if (resources.has(resource.id)) {
       throw Error(`${owner.dispatchId} shares an already claimed terminal`)
     }
     resources.add(resource.id)
-    handles.add(resource.terminalHandle)
-    const history = [...resource.priorOwnerDispatchIds, owner.dispatchId]
-    const members = []
-    const tasks = new Set()
-    for (const [index, dispatchId] of history.entries()) {
-      const row = remaining.get(dispatchId)
-      if (!row || tasks.has(row.taskId)) throw Error(`${owner.dispatchId} has ambiguous terminal history`)
-      remaining.delete(dispatchId)
-      tasks.add(row.taskId)
-      members.push(releasedWorker(row, resource, members.at(-1), history[index + 1] ?? null))
-    }
-    workers.push({ resource, members })
+    if (!handles.has(resource.terminalHandle)) handles.set(resource.terminalHandle, [])
+    handles.get(resource.terminalHandle).push(resource)
   }
+  const sessions = new Set()
+  const workers = [...handles.values()].flatMap(group => {
+    const history = terminalHistory(group, remaining)
+    const { incarnation } = history[0].members[0]
+    if (present(incarnation) && incarnation.startsWith('structured:')) {
+      if (sessions.has(incarnation)) throw Error('multiple handles claim the same structured worker')
+      sessions.add(incarnation)
+    }
+    return history
+  })
   if (remaining.size) throw Error('incomplete worker terminal history')
   const members = new Set(matches.map(row => row.dispatchId))
   for (const row of rows) {

@@ -1002,13 +1002,13 @@ function transferredAccounting(length, change = () => {}) {
   return data
 }
 
-function pagedAccounting(limit, change = () => {}) {
-  const data = transferredAccounting(4)
+function pagedAccounting(limit, change = () => {}, data = transferredAccounting(4)) {
   const { scope, workers } = data['worker-list'].first.result
   const rows = Array.from({ length: 104 }, (_, i) => ({
     dispatchId: 'unrelated' + i, runId: scope.run, projection: { workspace: { id: 'other' } },
   }))
-  for (const [i, position] of [0, 26, 75, 103].entries()) rows[position] = workers[i]
+  const history = workers.filter(row => data['worker-show'][row.dispatchId])
+  history.forEach((row, i) => { rows[Math.round(i * 103 / (history.length - 1))] = row })
   const pages = {}
   let cursor = 'first'
   for (let offset = 0; offset < rows.length; offset += limit) {
@@ -1149,6 +1149,140 @@ test('incomplete or contradictory transfers never authorize removal', (t) => {
 test('a new successor discovered in quarantine restores the checkout and preserves the archive', (t) => {
   const initial = transferredAccounting(2)
   const quarantine = transferredAccounting(3)
+  const { result, work, backup, removal } = fixture(t, 'idle', [], { initial, quarantine })
+  assert.equal(result.status, 1)
+  assert.match(result.stderr, /Orca worker inventory changed/u)
+  assert(!existsSync(removal))
+  assert.equal(readFileSync(join(work, 'notes.txt'), 'utf8'), 'original\n')
+  assert.equal(readFileSync(backup, 'utf8'), 'original\n')
+})
+
+function reopenedAccounting(lengths, change = () => {}) {
+  const count = lengths.reduce((sum, length) => sum + length, 0)
+  const data = transferredAccounting(count, ({ rows, shows, resource }) => {
+    const handle = 'structworker_7b7eabbf-1568-47d3-b7c6-b289bad76241'
+    const incarnation = 'structured:ad34646e-2090-43bf-86ed-f862ce62e052'
+    const resources = []
+    let start = 0
+    for (const [index, length] of lengths.entries()) {
+      const end = start + length - 1
+      const owner = rows[end].dispatchId
+      const record = {
+        ...structuredClone(resource), id: 'released' + index, terminalHandle: handle,
+        originDispatchId: rows[start].dispatchId, ownerDispatchId: owner,
+        priorOwnerDispatchIds: rows.slice(start, end).map(row => row.dispatchId),
+        releaseCompletedAt: `2026-12-18 18:${10 + 5 * end}:53`,
+      }
+      resources.push(record)
+      for (let i = start; i <= end; i++) {
+        const row = rows[i]
+        const show = shows[i]
+        row.agentTerminalHandle = i === end ? handle : null
+        row.resource = i === end ? record : null
+        row.terminalState = i === end ? 'released' : null
+        row.projection.resource = { state: i === end ? 'released' : 'transferred' }
+        show.handedOnTo = i === end ? null : rows[i + 1].dispatchId
+        show.worker.agentTerminalHandle = handle
+        show.worker.runtimeEpoch = 'runtime-' + index
+        Object.assign(show.dispatch, {
+          assigneeHandle: handle, assigneePaneKey: 'persistent-pane', processIncarnation: incarnation,
+          hostScope: { kind: 'local', hostId: 'local' }, createdAt: `2026-12-18 18:${10 + 5 * i}:15`,
+        })
+        show.terminalResource = structuredClone(record)
+        show.projection.resource = { ...row.projection.resource, id: record.id,
+          ownerDispatchId: owner, releaseState: 'released', terminalState: row.terminalState }
+      }
+      start = end + 1
+    }
+    change({ rows, shows, resources })
+  })
+  return pagedAccounting(100, undefined, data)
+}
+
+for (const lengths of [[1, 1, 1, 1], [2, 2], [2, 2, 1]]) {
+  test(`released structured chats reopen across paged resources with ${lengths.join('+')} Dispatches`, (t) => {
+    const initial = reopenedAccounting(lengths)
+    const dry = fixture(t, 'idle', ['--dry-run'], { initial })
+    assert.equal(dry.result.status, 0, dry.result.stderr)
+    assert(!existsSync(dry.backup))
+    assert(existsSync(dry.work))
+    const { result, work, backup } = fixture(t, 'idle', [], { initial })
+    assert.equal(result.status, 0, result.stderr)
+    assert(!existsSync(work))
+    assert.equal(readFileSync(backup, 'utf8'), 'original\n')
+  })
+}
+
+test('an apparent structured reopen needs an unbroken history and an unambiguous release gap', (t) => {
+  for (const [reason, change] of Object.entries({
+    missingPredecessor: ({ shows }) => { shows[2].dispatch.followUpOf = null },
+    foreignPredecessor: ({ shows }) => { shows[2].dispatch.followUpOf = 'ctx_foreign' },
+    fork: ({ shows }) => { shows[4].dispatch.followUpOf = shows[1].dispatch.id },
+    cycle: ({ shows }) => { shows[0].dispatch.followUpOf = shows[4].dispatch.id },
+    transferredInstead: ({ shows }) => { shows[1].handedOnTo = shows[2].dispatch.id },
+    absentHandoffEvidence: ({ shows }) => { delete shows[1].handedOnTo },
+    noCreation: ({ shows }) => { delete shows[2].dispatch.createdAt },
+    impossibleDate: ({ shows }) => { shows[0].dispatch.createdAt = '2026-02-30 17:00:00' },
+    overlap: ({ shows }) => { shows[2].dispatch.createdAt = '2026-12-18 18:15:52' },
+    simultaneous: ({ shows, resources }) => { shows[2].dispatch.createdAt = resources[0].releaseCompletedAt },
+    afterRelease: ({ shows }) => { shows[1].dispatch.createdAt = '2026-12-18 18:15:54' },
+    earlierTransfer: ({ shows }) => { shows[1].dispatch.createdAt = '2026-12-18 18:09:00' },
+    noReleaseTime: ({ resources }) => { delete resources[0].releaseCompletedAt },
+    malformedRelease: ({ resources }) => { resources[0].releaseCompletedAt = '2026-12-18' },
+    duplicateResource: ({ resources }) => { resources[1].id = resources[0].id },
+    newProcess: ({ shows }) => {
+      for (const show of shows.slice(2)) show.dispatch.processIncarnation = 'structured:replacement'
+    },
+    samePaneOnly: ({ shows }) => {
+      for (const show of shows) show.dispatch.processIncarnation = 'pty:replacement'
+    },
+    changedPane: ({ shows }) => { shows[2].dispatch.assigneePaneKey = 'replacement' },
+    ordinaryHandle: ({ rows, shows, resources }) => {
+      for (const resource of resources) resource.terminalHandle = 'term_reused'
+      for (const row of rows) if (row.resource) row.agentTerminalHandle = 'term_reused'
+      for (const show of shows) {
+        show.dispatch.assigneeHandle = show.worker.agentTerminalHandle = show.terminalResource.terminalHandle = 'term_reused'
+      }
+    },
+    splitHandle: ({ rows, shows, resources }) => {
+      const other = 'structworker_f701ddc8-7d6e-4f14-8234-a564c566c473'
+      resources[2].terminalHandle = rows[4].agentTerminalHandle = other
+      shows[4].dispatch.assigneeHandle = shows[4].worker.agentTerminalHandle = shows[4].terminalResource.terminalHandle = other
+    },
+    remote: ({ shows }) => { shows[2].dispatch.hostScope.hostId = 'elsewhere' },
+    otherRun: ({ rows }) => { rows[2].runId = 'other' },
+    otherCheckout: ({ rows }) => { rows[2].projection.workspace.id = 'other' },
+    live: ({ shows }) => { shows[1].observation.status = 'live' },
+    unresolved: ({ shows }) => { shows[4].observation.status = 'missing' },
+    unknownExit: ({ shows }) => { delete shows[1].projection.liveness.source },
+    retained: ({ resources }) => { resources[1].retainedReason = 'user_requested' },
+    noArchive: ({ resources }) => { resources[0].archive.status = 'empty' },
+    unconfirmedOwner: ({ shows }) => { delete shows[4].projection.resource.ownerDispatchId },
+  })) {
+    const initial = reopenedAccounting([2, 2, 1], change)
+    const { result, work, backup, removal } = fixture(t, 'idle', [], { initial })
+    assert.equal(result.status, 1, reason)
+    assert.match(result.stderr, /cannot verify Orca worker accounting/u, reason)
+    assert(!existsSync(backup))
+    assert(!existsSync(removal))
+    assert.equal(readFileSync(join(work, 'notes.txt'), 'utf8'), 'original\n')
+  }
+})
+
+test('a second workspace claiming the reopened handle prevents closeout', (t) => {
+  const initial = reopenedAccounting([1, 1, 1, 1])
+  const rows = initial['worker-list'].first.result.workers
+  rows[4].agentTerminalHandle = rows[0].agentTerminalHandle
+  const { result, work, backup } = fixture(t, 'idle', [], { initial })
+  assert.equal(result.status, 1)
+  assert.match(result.stderr, /claims a terminal from another workspace/u)
+  assert(existsSync(work))
+  assert(!existsSync(backup))
+})
+
+test('a further completed reopen in quarantine preserves both the worktree and archive', (t) => {
+  const initial = reopenedAccounting([2, 2])
+  const quarantine = reopenedAccounting([2, 2, 1])
   const { result, work, backup, removal } = fixture(t, 'idle', [], { initial, quarantine })
   assert.equal(result.status, 1)
   assert.match(result.stderr, /Orca worker inventory changed/u)
