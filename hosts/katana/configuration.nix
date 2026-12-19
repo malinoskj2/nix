@@ -4,6 +4,7 @@
     ../common/global.nix
     ../common/optional/fonts.nix
     ../common/optional/hyprland.nix
+    ../common/optional/iets.nix
     ../common/optional/nh.nix
     ../common/optional/pipewire.nix
     ../common/optional/systemd-boot.nix

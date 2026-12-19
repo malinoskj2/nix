@@ -89,5 +89,7 @@ in
       hyprpicker
       xdg-desktop-portal-hyprland
       ;
+    iets = inputs.iets.packages.${final.stdenv.hostPlatform.system}.default;
+    iets-classic = inputs.iets.lib.mkClassic final final.iets final.nixVersions.nix_2_36;
   };
 }

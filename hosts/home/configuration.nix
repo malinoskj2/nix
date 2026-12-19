@@ -29,6 +29,7 @@ in
     ../common/optional/gdrive.nix
     ../common/optional/gvisor.nix
     ../common/optional/hyprland.nix
+    ../common/optional/iets.nix
     ../common/optional/memory-notifications.nix
     ../common/optional/nh.nix
     ../common/optional/pipewire.nix
@@ -47,7 +48,6 @@ in
     ./gpu-undervolt.nix
     ./greeter.nix
     ./host-switch.nix
-    ./iets.nix
     ./scratch-ssd.nix
     ./media-share.nix
     ./nic.nix
@@ -169,9 +169,7 @@ in
     });
 
   nix.settings = {
-    # Up to max-jobs × cores = 12 compilers at once. A heavy C++ unit (OpenUSD, LLVM) peaks at
-    # about 1.5-2G, so 12 of them stay near nix-daemon's 20G MemoryHigh, where 4 × 8 = 32 ran
-    # into it and crawled through swap.
+    # Defaults for ordinary builds. Landing and switching size each build from live headroom.
     max-jobs = 3;
     cores = 4;
   };
@@ -206,8 +204,8 @@ in
   systemd.services.nix-daemon.serviceConfig = {
     # Shares the sandboxes' CPUs, so host rebuilds also leave the desktop's cores free.
     Slice = "agent-nix.slice";
-    MemoryHigh = "20G";
-    MemoryMax = "24G";
+    MemoryHigh = "32G";
+    MemoryMax = "38G";
     # Throttled builds would otherwise spill into the swap the sandboxes and desktop rely on.
     MemorySwapMax = "8G";
   };

@@ -7,6 +7,7 @@ let
     filter
     isAttrs
     isFunction
+    isString
     match
     ;
   inherit (builtins.getFlake flake) outputs;
@@ -34,6 +35,13 @@ let
     packages = onSystem "packages";
     hosts = namesOf "nixosConfigurations";
   };
+  formatter = outputs ? formatter.${system};
+  checkDrv =
+    label: value:
+    let
+      path = value.drvPath or null;
+    in
+    if isString path && path != "" then [ ] else [ "${label}.drvPath must be a non-empty string" ];
   problems =
     map (name: "unknown flake output ${name}, which nix-land cannot check") (
       filter (name: !elem name known) (attrNames outputs)
@@ -61,10 +69,39 @@ let
       map (name: "${kind} has a name nix-land cannot address: ${name}") (
         filter (name: !validName name) targets.${kind}
       )
-    ) (attrNames targets);
+    ) (attrNames targets)
+    ++ filter (message: message != null) [
+      (if elem "nix-land" targets.checks then null else "checks.${system}.nix-land is missing")
+      (if elem "host-home" targets.checks then null else "checks.${system}.host-home is missing")
+      (if elem "home" targets.hosts then null else "nixosConfigurations.home is missing")
+    ]
+    ++
+      concatMap
+        (
+          kind:
+          concatMap (
+            name: checkDrv "${kind}.${system}.${name}" outputs.${kind}.${system}.${name}
+          ) targets.${kind}
+        )
+        [
+          "packages"
+          "devShells"
+        ]
+    ++ (if formatter then checkDrv "formatter.${system}" outputs.formatter.${system} else [ ])
+    ++ concatMap (
+      name:
+      let
+        app = outputs.apps.${system}.${name};
+      in
+      if
+        isAttrs app && (app.type or null) == "app" && isString (app.program or null) && app.program != ""
+      then
+        [ ]
+      else
+        [ "apps.${system}.${name} is not an app with a program" ]
+    ) targets.apps;
 in
 targets
 // {
-  inherit problems;
-  formatter = outputs ? formatter && outputs.formatter ? ${system};
+  inherit problems formatter;
 }

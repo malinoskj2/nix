@@ -2,6 +2,7 @@
 set -euo pipefail
 
 src=$(cd -- "$(dirname -- "$0")" && pwd)
+budget=${1:-$src/../nix-land/build-budget.sh}
 fixture=$(mktemp -d)
 trap 'rm -rf -- "$fixture"' EXIT
 fail() {
@@ -14,7 +15,7 @@ origin="$fixture/origin"
 runtime="$fixture/run"
 legacy="$repo/.tmp/host-switch"
 export TEST_TOPLEVEL="$fixture/store/00000000000000000000000000000000-system" TEST_ACTIVATIONS="$fixture/activations"
-export TEST_BUILDS="$fixture/builds"
+export TEST_BUILDS="$fixture/builds" TEST_CORES="$fixture/cores"
 export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null
 mkdir -p "$runtime/inbox" "$fixture/stubs" "$TEST_TOPLEVEL/bin"
 touch "$runtime/client.lock"
@@ -27,10 +28,34 @@ git -C "$repo" -c user.name=fixture -c user.email=fixture@example.invalid commit
 unpublished=$(git -C "$repo" rev-parse HEAD)
 git -C "$repo" reset -q --hard "$commit"
 
+# Deterministic host memory / cgroup / CPU fixtures for service.sh.
+export HOST_SWITCH_MEMINFO="$fixture/meminfo" HOST_SWITCH_CGROUP_ROOT="$fixture/cgroup" HOST_SWITCH_NPROC=32
+daemon=agent.slice/agent-nix.slice/nix-daemon.service
+cgroup_level() {
+  mkdir -p "$HOST_SWITCH_CGROUP_ROOT/$1"
+  echo "$2" >"$HOST_SWITCH_CGROUP_ROOT/$1/memory.high"
+  echo "$3" >"$HOST_SWITCH_CGROUP_ROOT/$1/memory.max"
+  echo "$4" >"$HOST_SWITCH_CGROUP_ROOT/$1/memory.current"
+  printf 'anon 1\nfile 1\ninactive_file %s\n' "${5:-0}" >"$HOST_SWITCH_CGROUP_ROOT/$1/memory.stat"
+  printf 'low 0\nhigh 0\nmax 0\noom 0\noom_kill 0\noom_group_kill 0\n' >"$HOST_SWITCH_CGROUP_ROOT/$1/memory.events"
+}
+set_memory() {
+  local avail_kib=${1:-50331648}
+  printf 'MemTotal:       67108864 kB\nMemAvailable:   %s kB\n' "$avail_kib" >"$HOST_SWITCH_MEMINFO"
+  rm -rf "$HOST_SWITCH_CGROUP_ROOT"
+  cgroup_level agent.slice max 79456894976 21474836480
+  cgroup_level agent.slice/agent-nix.slice max max 2147483648
+  cgroup_level "$daemon" 34359738368 40802189312 2147483648
+}
+set_memory
+
 sed -e "s|^dir=/run/host-switch$|dir='$runtime'|" -e "s|^repo=/home/jesse/nix$|repo='$repo'|" \
   -e "s|^prepare_marker=.*|prepare_marker='$runtime/prepare-v1'|" \
   "$src/host-switch.sh" >"$fixture/client"
-sed "s|^store=/nix/store$|store='$fixture/store'|" "$src/service.sh" >"$fixture/service"
+{
+  cat "$budget"
+  sed "s|^store=/nix/store$|store='$fixture/store'|" "$src/service.sh"
+} >"$fixture/service"
 grep -Fxq "dir='$runtime'" "$fixture/client" || fail 'client did not get the fixture runtime directory'
 cat >"$fixture/stubs/runuser" <<'STUB'
 #!/usr/bin/env bash
@@ -41,19 +66,43 @@ STUB
 cat >"$fixture/stubs/nix" <<'STUB'
 #!/usr/bin/env bash
 set -eu
-[[ ${*:1:10} == 'build --max-jobs 1 --cores 4 --pure-eval --no-update-lock-file --no-accept-flake-config --print-out-paths --out-link' ]] || exit 99
-[[ ${11} == */.build.*/system ]] || exit 99
+if [[ ${IETS_NIX_FALLBACK:-} == always ]]; then
+  echo 'error: host-switch unexpectedly forced IETS_NIX_FALLBACK=always' >&2
+  exit 98
+fi
 rev=${TEST_BUILD_REV:-$TEST_COMMIT}
-case ${12} in
-  --expr)
-    [[ ${13} == *"builtins.getFlake \"git+file://$TEST_REPO?ref=refs/nix-land/prepare&rev=$rev\";"* &&
-      ${13} == *'flake.checks."x86_64-linux"."host-home";'* &&
-      ${13} == *'assert check.drvPath == toplevel.drvPath;'* ]] || exit 99
+case $1 in
+  eval)
+    [[ ${*:1:4} == 'eval --raw --pure-eval --no-accept-flake-config' ]] || exit 99
+    case $5 in
+      "git+file://$TEST_REPO?ref=refs/nix-land/prepare&rev=$rev#nixosConfigurations.home.config.system.build.toplevel.drvPath")
+        printf '/nix/store/00000000000000000000000000000000-home.drv'
+        ;;
+      "git+file://$TEST_REPO?ref=refs/nix-land/prepare&rev=$rev#checks.x86_64-linux.host-home.drvPath")
+        if [[ -n ${TEST_CHECK_DRV_MISMATCH:-} ]]; then
+          printf '/nix/store/11111111111111111111111111111111-wrong.drv'
+        else
+          printf '/nix/store/00000000000000000000000000000000-home.drv'
+        fi
+        ;;
+      *) exit 99 ;;
+    esac
+    exit 0
     ;;
+  build) ;;
+  *) exit 99 ;;
+esac
+[[ $2 == --max-jobs && $3 == 1 && $4 == --cores && $5 =~ ^[1-9][0-9]*$ ]] || exit 99
+cores=$5
+[[ ${*:6:4} == '--pure-eval --no-accept-flake-config --print-out-paths --out-link' ]] || exit 99
+[[ ${10} == */.build.*/system ]] || exit 99
+case ${11} in
   "git+file://$TEST_REPO?ref=main&rev=$rev#nixosConfigurations.home.config.system.build.toplevel") ;;
+  "git+file://$TEST_REPO?ref=refs/nix-land/prepare&rev=$rev#nixosConfigurations.home.config.system.build.toplevel") ;;
   *) exit 99 ;;
 esac
 echo "$rev" >>"$TEST_BUILDS"
+echo "$cores" >>"$TEST_CORES"
 if [[ ${TEST_BLOCK_BUILD:-} == 1 ]]; then
   trap '' TERM
   touch "$TEST_BUILD_STARTED"
@@ -62,10 +111,25 @@ fi
 if [[ ${TEST_SLOW_BUILD:-} == 1 ]]; then
   sleep 3
 fi
+if [[ -n ${TEST_OOM_ONCE:-} && $cores -gt 4 ]]; then
+  if [[ $TEST_OOM_ONCE == cgroup ]]; then
+    events="$HOST_SWITCH_CGROUP_ROOT/agent.slice/agent-nix.slice/nix-daemon.service/memory.events"
+    awk '$1 == "oom_kill" { print $1, $2 + 1; next } { print }' "$events" >"$events.tmp"
+    mv "$events.tmp" "$events"
+    echo 'error: build failed' >&2
+  else
+    echo "terminate called after throwing an instance of 'std::bad_alloc'" >&2
+  fi
+  exit 1
+fi
+if [[ ${TEST_FAIL_ORDINARY:-} == 1 ]]; then
+  echo 'error: syntax error in configuration.nix' >&2
+  exit 1
+fi
 if [[ -n ${TEST_MOVE_REMOTE:-} ]]; then
   git -C "$TEST_ORIGIN" update-ref refs/heads/main "$TEST_MOVE_REMOTE"
 fi
-ln -s -- "${TEST_LINK_TARGET:-$TEST_TOPLEVEL}" "${11}"
+ln -s -- "${TEST_LINK_TARGET:-$TEST_TOPLEVEL}" "${10}"
 printf '%s\n' "$TEST_TOPLEVEL"
 STUB
 cat >"$fixture/stubs/chown" <<'STUB'
@@ -85,11 +149,13 @@ cat >"$fixture/stubs/timeout" <<'STUB'
 #!/usr/bin/env bash
 # Exercise the real timeout and kill with a smaller budget for builds in the fixture.
 if [[ $1 == -k && $4 == nix ]]; then
-  case $3 in
-    10800) scaled=2 ;;
-    14400) scaled=6 ;;
-    *) exit 99 ;;
-  esac
+  if (($3 <= 10800 && $3 >= 10700)); then
+    scaled=2
+  elif (($3 <= 14400 && $3 >= 14300)); then
+    scaled=6
+  else
+    exit 99
+  fi
   shift 3
   exec "$TEST_TIMEOUT" -k 1 "$scaled" "$@"
 fi
@@ -150,6 +216,7 @@ serve
   fail 'service did not publish the matching result'
 [[ $(cat "$fixture/victim") == untouched && $(cat "$TEST_ACTIVATIONS") == switched ]] ||
   fail 'activation failed or a symlink target was modified'
+[[ $(tail -n 1 "$TEST_CORES") == 28 ]] || fail "expected 28 cores on high RAM, got $(tail -n 1 "$TEST_CORES")"
 
 # A symlink in the actual inbox is discarded, even when it points to valid input.
 printf '%s %s\n' "$old_id" "$commit" >"$fixture/linked-request"
@@ -241,6 +308,16 @@ request() {
   printf '%s\n' "$*" >"$runtime/inbox/request"
   serve
 }
+# Prepare refuses when checks.<system>.host-home does not match toplevel.drvPath.
+builds_before_mismatch=$(wc -l <"$TEST_BUILDS")
+TEST_BUILD_REV="$unpublished" TEST_CHECK_DRV_MISMATCH=1 request "$old_id" "$unpublished" prepare
+[[ $(<"$runtime/status") == "$old_id $unpublished failed 1" && $(wc -l <"$TEST_BUILDS") == "$builds_before_mismatch" ]] ||
+  fail 'prepare did not reject mismatched host-home check drvPath'
+# Restore preparation for activation tests below.
+TEST_BUILD_REV="$unpublished" request "$old_id" "$unpublished" prepare
+prepared=$old_id
+builds_before=$(($(wc -l <"$TEST_BUILDS") - 1))
+
 request "$old_id" "$unpublished" activate "$prepared"
 [[ $(<"$runtime/status") == "$old_id $unpublished refused 6" ]]
 request "$old_id" "$commit" activate "$prepared"
@@ -274,8 +351,54 @@ request "$old_id" "$unpublished" activate "$old_id"
 request "$old_id" "$commit" prepare
 [[ $(<"$runtime/status") == "$old_id $commit refused 8" ]]
 
+# Dynamic core scaling across medium, tight, cgroup-capped and below-floor memory fixtures.
+set_memory 29360128 # 28 GiB available -> 16 GiB usable -> 16 cores
+TEST_BUILD_REV="$unpublished" request "$old_id" "$unpublished" prepare
+[[ $(<"$runtime/status") == "$old_id $unpublished prepared 0" && $(tail -n 1 "$TEST_CORES") == 16 ]] ||
+  fail "expected 16 cores on medium RAM, got $(tail -n 1 "$TEST_CORES")"
+
+set_memory 16777216 # 16 GiB available -> 4 GiB usable -> 4 cores
+TEST_BUILD_REV="$unpublished" request "$old_id" "$unpublished" prepare
+[[ $(<"$runtime/status") == "$old_id $unpublished prepared 0" && $(tail -n 1 "$TEST_CORES") == 4 ]] ||
+  fail "expected 4 cores on tight RAM, got $(tail -n 1 "$TEST_CORES")"
+
+set_memory 50331648
+cgroup_level "$daemon" 34359738368 40802189312 23622320128 # 10 GiB headroom -> 10 cores
+TEST_BUILD_REV="$unpublished" request "$old_id" "$unpublished" prepare
+[[ $(<"$runtime/status") == "$old_id $unpublished prepared 0" && $(tail -n 1 "$TEST_CORES") == 10 ]] ||
+  fail "expected 10 cores on cgroup-capped RAM, got $(tail -n 1 "$TEST_CORES")"
+
+set_memory 8388608 # below 16 GiB floor -> falls back to 4 cores
+TEST_BUILD_REV="$unpublished" request "$old_id" "$unpublished" prepare
+[[ $(<"$runtime/status") == "$old_id $unpublished prepared 0" && $(tail -n 1 "$TEST_CORES") == 4 ]] ||
+  fail "expected 4 cores below memory floor, got $(tail -n 1 "$TEST_CORES")"
+
+# Cgroup OOM fallback: oom_kill increments -> retries once at --max-jobs 1 --cores 4.
+set_memory
+builds_before_oom=$(wc -l <"$TEST_BUILDS")
+TEST_BUILD_REV="$unpublished" TEST_OOM_ONCE=cgroup request "$old_id" "$unpublished" prepare
+[[ $(<"$runtime/status") == "$old_id $unpublished prepared 0" && $(wc -l <"$TEST_BUILDS") == "$((builds_before_oom + 2))" ]] ||
+  fail 'host-switch did not retry once on cgroup oom_kill'
+[[ $(tail -n 2 "$TEST_CORES" | paste -sd, -) == '28,4' ]] ||
+  fail "expected 28 then 4 cores on OOM retry, got $(tail -n 2 "$TEST_CORES" | paste -sd, -)"
+
+# Stderr OOM indicator (std::bad_alloc) -> retries once at --max-jobs 1 --cores 4.
+builds_before_oom=$(wc -l <"$TEST_BUILDS")
+TEST_BUILD_REV="$unpublished" TEST_OOM_ONCE=stderr request "$old_id" "$unpublished" prepare
+[[ $(<"$runtime/status") == "$old_id $unpublished prepared 0" && $(wc -l <"$TEST_BUILDS") == "$((builds_before_oom + 2))" ]] ||
+  fail 'host-switch did not retry once on stderr OOM indicator'
+[[ $(tail -n 2 "$TEST_CORES" | paste -sd, -) == '28,4' ]] ||
+  fail "expected 28 then 4 cores on stderr OOM retry, got $(tail -n 2 "$TEST_CORES" | paste -sd, -)"
+
+# Ordinary non-OOM build failure must NOT retry.
+builds_before_fail=$(wc -l <"$TEST_BUILDS")
+TEST_BUILD_REV="$unpublished" TEST_FAIL_ORDINARY=1 request "$old_id" "$unpublished" prepare
+[[ $(<"$runtime/status") == "$old_id $unpublished failed 1" && $(wc -l <"$TEST_BUILDS") == "$((builds_before_fail + 1))" ]] ||
+  fail 'ordinary build failure falsely retried'
+
 # A standalone build must check again if published main moves during the build.
+activations_before_move=$(wc -l <"$TEST_ACTIVATIONS")
 TEST_BUILD_REV="$unpublished" TEST_MOVE_REMOTE="$commit" request "$old_id" "$unpublished"
-[[ $(<"$runtime/status") == "$old_id $unpublished refused 6" && $(wc -l <"$TEST_ACTIVATIONS") == "$((activations_before + 1))" ]]
+[[ $(<"$runtime/status") == "$old_id $unpublished refused 6" && $(wc -l <"$TEST_ACTIVATIONS") == "$activations_before_move" ]]
 echo 'prepared landing: one home build, zero activation builds'
 echo 'host-switch fixtures passed'

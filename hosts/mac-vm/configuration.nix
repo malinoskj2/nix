@@ -10,6 +10,7 @@
     ../common/optional/fonts.nix
     ../common/optional/gvisor.nix
     ../common/optional/hyprland.nix
+    ../common/optional/iets.nix
     ../common/optional/memory-notifications.nix
     ../common/optional/nh.nix
     ../common/optional/pipewire.nix

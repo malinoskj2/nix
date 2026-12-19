@@ -37,7 +37,7 @@ writeShellApplication {
     };
     NIX_LAND_STRUCTURE = "${./structure.nix}";
   };
-  text = builtins.readFile ./nix-land.sh;
+  text = builtins.readFile ./build-budget.sh + builtins.readFile ./nix-land.sh;
   passthru.tests.landing =
     runCommand "nix-land-tests"
       {
@@ -54,7 +54,8 @@ writeShellApplication {
         ];
       }
       ''
-        bash ${./test.sh} ${./nix-land.sh}
+        cat ${./build-budget.sh} ${./nix-land.sh} > nix-land-combined.sh
+        bash ${./test.sh} "$PWD/nix-land-combined.sh"
         touch "$out"
       '';
   meta = {

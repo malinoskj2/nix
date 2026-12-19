@@ -73,6 +73,8 @@
   gzip,
   htop-vim-navigation,
   hyprland,
+  iets,
+  iets-classic,
   imagemagick,
   inotify-tools,
   iproute2,
@@ -105,7 +107,6 @@
   mpvpaper,
   neovim,
   nil,
-  nix,
   nix-ld,
   nixfmt,
   nmap,
@@ -678,6 +679,8 @@ let
       htop-vim-navigation
       hyprctl
       hyprland'
+      iets
+      iets-classic
       imagemagick
       inotify-tools
       iproute2
@@ -700,7 +703,6 @@ let
       neovim
       nestedHyprland
       nil
-      nix
       nixfmt
       nmap
       nodejs

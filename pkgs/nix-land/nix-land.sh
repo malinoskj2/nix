@@ -4,20 +4,21 @@ usage() {
 Usage: nix-land [--dry-run] [--no-switch] [--no-refresh] <branch|--from-worktree PATH> --expect SHA
 
 Merge the pinned commit SHA of <branch> into main of the nix repository in a
-temporary clone, check it one target at a time and run rust-lints on any Rust the branch changes, push main
+temporary clone, check it and run rust-lints on any Rust the branch changes, push main
 (through the Betterleaks push gate), move the local main, run host-switch and
 then bot-sandbox-refresh. It prunes stale remote-tracking refs, which sandboxes can't. Local main must equal origin/main, and the repository
 must pass git-repo-guard; git runs without the repository's hooks or fsmonitor.
 
-The checks replace `nix flake check`, which evaluated every host and check at once: one
-pure evaluation of the pinned merge lists the flake's outputs and checks their structure.
-Then each package, shell, app and formatter of this system is evaluated, each non-host
-check is built, and home is built last, each in its own Nix command with --max-jobs 1 and
---cores 4, and only while MemAvailable and the room under agent.slice's and
-agent-nix.slice's memory limits are each at least 16 GiB and the room under
-nix-daemon.service's is at least 8 GiB (it waits up to NIX_LAND_MEMORY_WAIT seconds, 1800
-by default, then fails at stage memory). The first failure stops the landing. When the only
-failures are known orca-ade test flakes under load, that check runs once more, once per landing.
+One pure evaluation validates the pinned flake's lock, output structure, and local
+packages, shells, apps and formatter without evaluating any host or check. One build
+runs the non-host checks together, then home builds separately. Builds use up to ~90%
+of CPUs (minimum four cores), scaled to live memory headroom, and retry once with
+--max-jobs 1 --cores 4 on OOM. Steps run only while MemAvailable and the room under
+agent.slice's and agent-nix.slice's memory limits are each at least 16 GiB and the
+room under nix-daemon.service's is at least 8 GiB (it waits up to NIX_LAND_MEMORY_WAIT
+seconds, 1800 by default, then fails at stage memory). The first failure stops the
+landing. When the only failures are known orca-ade test flakes under load, the batch
+runs once more, once per landing.
 
   --dry-run     merge and check only; push, main, switch and refresh are skipped
   --no-switch   stop after pushing and moving main
@@ -33,10 +34,6 @@ FAILED <stage> <reason>. Every failure exits nonzero. The full log goes to
 Environment: NIX_LAND_REPO (default /home/jesse/nix).
 USAGE
 }
-
-# Under iets's classic mode, run the real Nix behind it: the checks gate on what the daemon's Nix
-# evaluates, not on iets's divergences.
-export IETS_NIX_FALLBACK=always
 
 repo=${NIX_LAND_REPO:-/home/jesse/nix}
 dry_run='' switch=1 refresh=1 branch='' source_worktree='' expected_sha=''
@@ -105,10 +102,10 @@ git() {
     -c gc.auto=0 -c maintenance.auto=false "$@"
 }
 
-wt='' check_log='' step_log='' step_out='' prepare_ref=''
+wt='' step_log='' step_out='' prepare_ref=''
 cleanup() {
   local file
-  for file in "$check_log" "$step_log" "$step_out"; do
+  for file in "$step_log" "$step_out"; do
     [[ -n $file ]] && rm -f -- "$file"
   done
   if [[ -n $wt && -d $wt ]]; then
@@ -133,68 +130,18 @@ fail() {
 
 say() { echo "nix-land: $*" >&2; }
 
-# Every evaluation and build runs alone, one target per command and one build job at a time,
-# and only while the machine and every capped cgroup a build runs under have room: home ran out
-# of memory once with several hosts and every check in flight together. Builds run in
-# nix-daemon's cgroup, not this process's, so the limits nix-land can set on a build are its job
-# and core counts. With one job on 4 cores a derivation runs at most 4 compilers, about 8 GiB at
-# the heaviest C++ or Rust units; the core count is pinned here so a change to the daemon's
-# default can't widen it.
-min_available_kib=$((16 * 1024 * 1024))
-derivation_kib=$((8 * 1024 * 1024))
-build_cores=4
+# shellcheck disable=SC2034
 meminfo=${NIX_LAND_MEMINFO:-/proc/meminfo}
+# shellcheck disable=SC2034
 cgroup_root=${NIX_LAND_CGROUP_ROOT:-/sys/fs/cgroup}
-# From nix-daemon.service, which every build shares with other agents' builds, up to agent.slice,
-# which also holds the sandboxes: the daemon needs room for one derivation, each slice above it
-# the 16 GiB floor.
-cgroup_levels=(
-  "agent.slice/agent-nix.slice/nix-daemon.service $derivation_kib"
-  "agent.slice/agent-nix.slice $min_available_kib"
-  "agent.slice $min_available_kib"
-)
-declare -A cgroup_absent_said=()
 memory_wait=${NIX_LAND_MEMORY_WAIT:-1800}
 memory_poll=30
 [[ $memory_wait =~ ^[0-9]+$ ]] || fail usage 'NIX_LAND_MEMORY_WAIT must be a number of seconds'
-# Room under a cgroup's limit: the lower of memory.high and memory.max that is set, less memory.current, plus
-# the inactive page cache it can reclaim. Prints nothing for an uncapped cgroup.
-cgroup_headroom_kib() {
-  local dir=$1 high max limit current inactive
-  high=$(<"$dir/memory.high") || return 1
-  max=$(<"$dir/memory.max") || return 1
-  [[ ($high == max || $high =~ ^[0-9]+$) && ($max == max || $max =~ ^[0-9]+$) ]] || return 1
-  limit=$high
-  [[ $limit == max || ($max != max && $max -lt $limit) ]] && limit=$max
-  [[ $limit == max ]] && return 0
-  current=$(<"$dir/memory.current") || return 1
-  inactive=$(awk '$1 == "inactive_file" && $2 ~ /^[0-9]+$/ { print $2; found = 1; exit } END { exit !found }' "$dir/memory.stat" 2>/dev/null) || return 1
-  [[ $limit =~ ^[0-9]+$ && $current =~ ^[0-9]+$ ]] || return 1
-  echo $(((limit - current + inactive) / 1024))
-}
 memory_gate() {
-  local what=$1 waited=0 available level path need headroom short
+  local what=$1 waited=0
   while :; do
-    available=$(awk '$1 == "MemAvailable:" && $2 ~ /^[0-9]+$/ { print $2; found = 1; exit } END { exit !found }' "$meminfo" 2>/dev/null) ||
-      fail memory "cannot read MemAvailable from $meminfo before $what"
-    short=''
-    ((available >= min_available_kib)) || short="only $((available / 1048576)) GiB available"
-    for level in "${cgroup_levels[@]}"; do
-      path=${level% *} need=${level##* }
-      if [[ ! -d $cgroup_root/$path ]]; then
-        if [[ -z ${cgroup_absent_said[$path]:-} ]]; then
-          say "no cgroup $path; its memory limit is not checked"
-          cgroup_absent_said[$path]=1
-        fi
-        continue
-      fi
-      headroom=$(cgroup_headroom_kib "$cgroup_root/$path" 2>/dev/null) ||
-        fail memory "cannot read the memory of ${path##*/} from $cgroup_root/$path before $what"
-      if [[ -n $headroom ]] && ((headroom < need)); then
-        ((headroom < 0)) && headroom=0
-        short="${short:+$short and }only $((headroom / 1048576)) GiB left under ${path##*/}'s limit, which needs $((need / 1048576))"
-      fi
-    done
+    # shellcheck disable=SC2154
+    read_memory || fail memory "$short before $what"
     [[ -z $short ]] && return 0
     if ((waited >= memory_wait)); then
       fail memory "$short before $what after waiting ${waited}s"
@@ -205,14 +152,36 @@ memory_gate() {
   done
 }
 
-nix_one() {
-  local command=$1
-  shift
-  nix "$command" --max-jobs 1 --cores "$build_cores" "$@"
+# Keep the conservative profile across a subsequent vitest retry of the same step.
+conservative=''
+build_step() {
+  local what=$1 job_limit=$2 before
+  shift 2
+  while :; do
+    memory_gate "$what"
+    build_budget "$job_limit" "${NIX_LAND_NPROC:-}"
+    # shellcheck disable=SC2154
+    if [[ -n $conservative ]]; then jobs=1 cores=4; fi
+    say "$what (--max-jobs $jobs --cores $cores)"
+    echo "nix-land: $what --max-jobs $jobs --cores $cores" >>"$log"
+    before=''
+    if ((jobs > 1 || cores > 4)); then before=$(oom_count); fi
+    if nix build --max-jobs "$jobs" --cores "$cores" "$@" >"$step_out" 2>"$step_log"; then
+      cat "$step_log" >>"$log"
+      return 0
+    fi
+    cat "$step_log" >>"$log"
+    if ((jobs == 1 && cores == 4)) || ! hit_memory_limit "$before" "$step_log"; then
+      return 1
+    fi
+    say "$what hit memory limits; retrying with --max-jobs 1 --cores 4"
+    echo "nix-land: $what hit memory limits; retrying with --max-jobs 1 --cores 4" >>"$log"
+    conservative=1
+  done
 }
 
 # The first error a step wrote, from its own log rather than the landing's whole log.
-first_error() { grep -m1 -E '^error' "$step_log" | cut -c1-200 || true; }
+first_error() { grep -m1 -E '^(error|✘  )' "$step_log" | cut -c1-200 || true; }
 
 guard_out=$(git-repo-guard "$repo" 2>&1) || fail preflight "${guard_out//$'\n'/; }"
 git -C "$repo" rev-parse --git-dir >/dev/null 2>&1 || fail preflight "$repo is not a git repository"
@@ -321,15 +290,15 @@ done
 step_log=$(mktemp "${TMPDIR:-/tmp}/nix-land-step.XXXXXX") || fail preflight 'cannot create a temporary log'
 step_out=$(mktemp "${TMPDIR:-/tmp}/nix-land-out.XXXXXX") || fail preflight 'cannot create a temporary file'
 for manifest in "${manifests[@]}"; do
+  conservative=''
   say "rust-lints on $manifest, in a Nix build"
   [[ -f $(dirname "$manifest")/Cargo.lock ]] || fail rust-lints "$manifest has no Cargo.lock next to it to vendor its crates from"
-  memory_gate "rust-lints on $manifest"
-  if ! report=$(nix_one build --impure --no-link --print-out-paths --print-build-logs -f "$NIX_LAND_LINT" \
-    --argstr src "$wt" --argstr rev "$merged" --argstr manifest "$manifest" 2>"$step_log"); then
-    cat "$step_log" >>"$log"
+  if ! build_step "rust-lints on $manifest" 1 --impure --no-link --print-out-paths --print-build-logs -f "$NIX_LAND_LINT" \
+    --argstr src "$wt" --argstr rev "$merged" --argstr manifest "$manifest"; then
     fail rust-lints "could not run rust-lints for $manifest in a Nix build: $(first_error)"
   fi
-  cat "$step_log" "$report/log" >>"$log"
+  report=$(<"$step_out")
+  cat "$report/log" >>"$log"
   lint_status=$(<"$report/status")
   case $lint_status in
     0) ;;
@@ -340,12 +309,34 @@ done
 ((${#manifests[@]})) || say 'no changed Rust'
 
 # Names of the derivations whose own builder failed, not those that only lost a dependency.
+# Handles both Nix's and iets's build failure formats (status 10 is DependencyFailed).
 failed_builds() {
   LC_ALL=C awk -v q="'" '
-    (i = index($0, "Cannot build " q)) { split(substr($0, i + 14), f, q); drv = f[1]; next }
+    (i = index($0, "Cannot build " q)) {
+      if (match($0, /\(status [0-9]+:/)) {
+        code = substr($0, RSTART + 8, RLENGTH - 9)
+        if (code != "10") {
+          split(substr($0, i + 14), f, q)
+          print f[1]
+        }
+        drv = ""
+        next
+      }
+      split(substr($0, i + 14), f, q)
+      drv = f[1]
+      next
+    }
     drv != "" && /^ *Reason: builder failed/ { print drv }
     { drv = "" }
     index($0, "error: builder for " q) == 1 { split($0, f, q); print f[2] }
+    index($0, "builder for " q) && match($0, /\(status [0-9]+:/) {
+      code = substr($0, RSTART + 8, RLENGTH - 9)
+      if (code != "10") {
+        i = index($0, "builder for " q)
+        split(substr($0, i + 13), f, q)
+        print f[1]
+      }
+    }
   ' "$1" | sed -E 's|^.*/[0-9a-z]{32}-||; s|\.drv$||' | sort -u
 }
 
@@ -355,18 +346,16 @@ known_flake() {
   case $name in
     orca-ade-*)
       # A flake only when every error in vitest's failures sections is a load timeout or teardown.
-      LC_ALL=C awk '/^orca-ade> .*Failed (Tests|Suites) [0-9]/ { failures = 1 }
+      LC_ALL=C awk '/^orca-ade[^ >]*> .*Failed (Tests|Suites) [0-9]/ { failures = 1 }
         !failures { next }
-        /^orca-ade> (Error: (Test|Hook) timed out in|Error: agent session host teardown phase did not finish|AgentSessionJournalError: (journal SQL reader is closed|queued delivery was cancelled))/ { found = 1; next }
-        /^orca-ade> [A-Za-z]*Error[:[]/ || /AssertionError/ { other = 1 }
+        /^orca-ade[^ >]*> (Error: (Test|Hook) timed out in|Error: agent session host teardown phase did not finish|AgentSessionJournalError: (journal SQL reader is closed|queued delivery was cancelled))/ { found = 1; next }
+        /^orca-ade[^ >]*> [A-Za-z]*Error[:[]/ || /AssertionError/ { other = 1 }
         END { exit !(found && !other) }' "$check_log"
       ;;
     *) return 1 ;;
   esac
 }
 
-# Every Nix command below names one target of the merged commit itself, so nothing evaluates
-# all checks or more than one host at once, as nix flake check did.
 [[ $wt =~ ^[A-Za-z0-9/._-]+$ ]] || fail flake-check "the temporary clone's path $wt has characters nix-land won't quote"
 flake="git+file://$wt?rev=$merged"
 # Runs in this shell, not a command substitution, so its failure ends the landing; the output
@@ -376,7 +365,7 @@ step() {
   shift
   memory_gate "$what"
   echo "nix-land: $what" >>"$log"
-  if nix_one "$@" >"$step_out" 2>"$step_log"; then
+  if nix "$@" >"$step_out" 2>"$step_log"; then
     cat "$step_log" >>"$log"
   else
     cat "$step_log" >>"$log"
@@ -389,10 +378,12 @@ system=$(<"$step_out")
 [[ $system =~ ^[a-z0-9_]+-[a-z0-9_]+$ ]] || fail flake-check "unexpected local system $system"
 
 # Pure evaluation cannot import even a store path, so the packaged expression goes in as text,
-# and the listing reads nothing but the pinned flake and its locked inputs.
+# and the listing reads nothing but the pinned flake and its locked inputs. Keeping
+# --no-update-lock-file here verifies flake.lock is complete before any build runs (under iets
+# this single call falls back to real Nix; subsequent builds omit the flag so iets runs them).
 listing=$(<"$NIX_LAND_STRUCTURE") || fail flake-check "cannot read $NIX_LAND_STRUCTURE"
-say "listing the flake's outputs for $system"
-step "listing the flake's outputs" eval --json --pure-eval --no-update-lock-file \
+say "evaluating flake structure and outputs for $system"
+step "evaluating flake structure and outputs" eval --json --pure-eval --no-update-lock-file \
   --expr "($listing"$'\n'") { flake = \"$flake\"; system = \"$system\"; }"
 structure=$(<"$step_out")
 printf '%s\n' "$structure" >>"$log"
@@ -402,9 +393,6 @@ names() { jq -r --arg kind "$1" '.[$kind][]' <<<"$structure"; }
 mapfile -t problems < <(names problems)
 ((${#problems[@]} == 0)) || fail flake-check "flake structure: $(printf '%s; ' "${problems[@]}" | sed 's/; $//')"
 mapfile -t checks < <(names checks)
-mapfile -t packages < <(names packages)
-mapfile -t dev_shells < <(names devShells)
-mapfile -t apps < <(names apps)
 mapfile -t hosts < <(names hosts)
 has_check() { [[ " ${checks[*]} " == *" $1 "* ]]; }
 # A listing that lost its checks would pass everything; nix-land's own check is always there.
@@ -412,73 +400,46 @@ has_check nix-land || fail flake-check "checks.$system.nix-land is missing, so t
 has_check host-home && [[ " ${hosts[*]} " == *" home "* ]] ||
   fail flake-check "nixosConfigurations.home and checks.$system.host-home are required"
 
-# Evaluate each package, shell, app and formatter of this system.
-say "evaluating ${#packages[@]} package(s), ${#dev_shells[@]} shell(s) and ${#apps[@]} app(s), one at a time"
-for name in "${packages[@]}"; do
-  step "evaluating packages.$system.$name" eval --raw --pure-eval --no-update-lock-file "$flake#packages.$system.$name.drvPath"
-done
-for name in "${dev_shells[@]}"; do
-  step "evaluating devShells.$system.$name" eval --raw --pure-eval --no-update-lock-file "$flake#devShells.$system.$name.drvPath"
-done
-for name in "${apps[@]}"; do
-  step "evaluating apps.$system.$name" eval --raw --pure-eval --no-update-lock-file "$flake#apps.$system.$name" \
-    --apply 'app: if app.type == "app" && builtins.isString app.program then "app" else "other"'
-  [[ $(<"$step_out") == app ]] || fail flake-check "apps.$system.$name is not an app with a program"
-done
-if [[ $(jq -r .formatter <<<"$structure") == true ]]; then
-  step "evaluating formatter.$system" eval --raw --pure-eval --no-update-lock-file "$flake#formatter.$system.drvPath"
-fi
 # Only checks named host-NAME for a declared host are host builds. This keeps
 # host-switch and host-check-mapping in the ordinary check sequence.
 declare -A host_check=()
 for host in "${hosts[@]}"; do
   host_check["host-$host"]=1
 done
-ordered=()
+targets=()
 for name in "${checks[@]}"; do
-  [[ -n ${host_check[$name]-} ]] || ordered+=("$name")
+  [[ -n ${host_check[$name]-} ]] || targets+=("$flake#checks.$system.$name")
 done
-check_log=$(mktemp "${TMPDIR:-/tmp}/nix-land-check.XXXXXX") || fail flake-check 'cannot create a temporary log'
-retried='' retried_check=''
-for name in "${ordered[@]}"; do
-  attempt=1
-  while :; do
-    memory_gate "checks.$system.$name"
-    say "building checks.$system.$name, attempt $attempt"
-    echo "nix-land: checks.$system.$name, attempt $attempt" >>"$log"
-    if nix_one build --no-link --print-build-logs --pure-eval --no-update-lock-file "$flake#checks.$system.$name" >"$check_log" 2>&1; then
-      cat "$check_log" >>"$log"
-      break
-    fi
-    cat "$check_log" >>"$log"
-    mapfile -t failed < <(failed_builds "$check_log")
-    if ((${#failed[@]})); then
-      summary="failed builds: $(printf '%s\n' "${failed[@]}" | paste -sd, - | sed 's/,/, /g')"
-    else
-      summary="no build failed; $(grep -m1 -E '^error: .' "$check_log" | cut -c1-200 || true)"
-    fi
-    grep -E '^error: (Cannot build|builder for)|^ *Reason: builder|^[^ ]+>  FAIL |^[^ ]+> Error: (Test|Hook) timed out' "$check_log" |
-      head -n 40 >&2 || true
-    flaky=$((${#failed[@]} > 0))
-    for failed_name in "${failed[@]}"; do
-      known_flake "$failed_name" "$check_log" || flaky=0
-    done
-    # One retry per landing, as when the whole flake check ran once more.
-    if [[ -z $retried ]] && ((flaky)); then
-      say "only known flakes failed (${failed[*]}); retrying checks.$system.$name once"
-      retried=${failed[*]} retried_check=$name attempt=2
-      continue
-    fi
-    if [[ $name == "$retried_check" ]]; then
-      fail flake-check "checks.$system.$name failed on its retry after known flakes in $retried: $summary"
-    fi
-    fail flake-check "checks.$system.$name failed: $summary"
+# flake.lock was already verified for this immutable commit above; omitting --no-update-lock-file
+# lets iets execute these builds natively (and iets refuses incomplete/stale lock files itself).
+build_flags=(--no-link --print-build-logs --pure-eval)
+retried=''
+conservative=''
+batch_jobs=4
+say "building ${#targets[@]} non-host checks"
+while ! build_step "non-host checks" "$batch_jobs" "${build_flags[@]}" "${targets[@]}"; do
+  mapfile -t failed < <(failed_builds "$step_log")
+  if ((${#failed[@]})); then
+    summary="failed builds: $(printf '%s\n' "${failed[@]}" | paste -sd, - | sed 's/,/, /g')"
+  else
+    summary="no build failed; $(first_error)"
+  fi
+  grep -E '^error: (Cannot build|builder for)|^ *Reason: builder|^✘  |^[^ ]+>  FAIL |^[^ ]+> Error: (Test|Hook) timed out' "$step_log" |
+    head -n 40 >&2 || true
+  if [[ -n $retried ]]; then
+    fail flake-check "non-host checks failed on retry after known flakes in $retried: $summary"
+  fi
+  ((${#failed[@]})) || fail flake-check "$summary"
+  for failed_name in "${failed[@]}"; do
+    known_flake "$failed_name" "$step_log" || fail flake-check "$summary"
   done
+  retried=${failed[*]}
+  batch_jobs=1
+  say "only known flakes failed ($retried); retrying non-host checks once"
 done
-if [[ -n $retried ]]; then
-  say "checks.$system.$retried_check passed on its retry, after known flakes in: $retried"
-fi
+[[ -z $retried ]] || say "non-host checks passed on retry after known flakes in $retried"
 
+conservative=''
 prepared=''
 if [[ -z $dry_run && -n $switch ]] && host-switch --supports-prepare >/dev/null 2>&1; then
   # Import just the checked commit into a fixed ref the system service can read.
@@ -498,8 +459,8 @@ if [[ -z $dry_run && -n $switch ]] && host-switch --supports-prepare >/dev/null 
     fail flake-check "host-switch did not return a preparation ID for $merged"
 else
   say "building checks.$system.host-home"
-  step "checks.$system.host-home" build --no-link --print-build-logs --pure-eval --no-update-lock-file \
-    "$flake#checks.$system.host-home"
+  build_step "checks.$system.host-home" 1 "${build_flags[@]}" "$flake#checks.$system.host-home" ||
+    fail flake-check "checks.$system.host-home failed: $(first_error)"
 fi
 
 if [[ -n $dry_run ]]; then

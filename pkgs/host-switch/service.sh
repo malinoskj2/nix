@@ -79,8 +79,10 @@ check_published() {
 }
 
 build_dir=''
+errors=''
 consume=''
 cleanup() {
+  if [[ -n $errors ]]; then rm -f -- "$errors"; fi
   if [[ -n $consume ]]; then
     rm -f -- "$receipt" "$prepared_root"
   fi
@@ -103,29 +105,67 @@ valid_toplevel() {
 
 build() {
   local source="git+file://$repo?ref=$1&rev=$commit"
-  local target=("$source#nixosConfigurations.$host.config.system.build.toplevel")
-  if [[ $mode == prepare ]]; then
-    # Force the existing host-check platform assertion and build the configured
-    # toplevel in the same evaluation.
-    target=(--expr "
-      let
-        flake = builtins.getFlake \"$source\";
-        toplevel = flake.nixosConfigurations.\"$host\".config.system.build.toplevel;
-        check = flake.checks.\"$system\".\"host-$host\";
-      in
-      assert check.drvPath == toplevel.drvPath;
-      toplevel
-    ")
-  fi
+  local target="$source#nixosConfigurations.$host.config.system.build.toplevel"
+  # These paths and the processor count come from the service environment, never the inbox.
+  # shellcheck disable=SC2034
+  local meminfo=${HOST_SWITCH_MEMINFO:-/proc/meminfo}
+  # shellcheck disable=SC2034
+  local cgroup_root=${HOST_SWITCH_CGROUP_ROOT:-/sys/fs/cgroup}
+  local threads=${HOST_SWITCH_NPROC:-$(nproc)}
+  local before rc started=$SECONDS remaining=$build_timeout toplevel_drv check_drv
   echo "host-switch: $id: building $commit"
+  if [[ $mode == prepare ]]; then
+    # Force the existing host-check platform assertion and verify that checks.<system>.host-<host>
+    # evaluates to the same derivation as the configured toplevel. Evaluating direct flake
+    # installables without --no-update-lock-file runs natively under iets (which refuses incomplete
+    # or stale lock files itself, and nix-land verified flake.lock on this commit beforehand).
+    toplevel_drv=$(as_jesse timeout -k 5 "$remaining" nix eval --raw --pure-eval --no-accept-flake-config \
+      "$target.drvPath") || failed "$?"
+    remaining=$((build_timeout - (SECONDS - started)))
+    ((remaining > 0)) || failed 124
+    check_drv=$(as_jesse timeout -k 5 "$remaining" nix eval --raw --pure-eval --no-accept-flake-config \
+      "$source#checks.$system.host-$host.drvPath") || failed "$?"
+    if [[ -z $toplevel_drv || $toplevel_drv != "$check_drv" ]]; then
+      echo "host-switch: $id: checks.$system.host-$host ($check_drv) does not match toplevel ($toplevel_drv)" >&2
+      failed 1
+    fi
+    remaining=$((build_timeout - (SECONDS - started)))
+    ((remaining > 0)) || failed 124
+  fi
   build_dir=$(mktemp -d -- "$dir/.build.XXXXXXXX") || failed "$?"
   chown jesse -- "$build_dir" || failed "$?"
   # Nix holds the output via this transient out-link until the service registers
   # its own GC root or sets the system profile. The service reads Nix's output,
   # never the symlink in the directory writable by the build user.
-  toplevel=$(as_jesse timeout -k 5 "$build_timeout" nix build --max-jobs 1 --cores 4 \
-    --pure-eval --no-update-lock-file --no-accept-flake-config --print-out-paths \
-    --out-link "$build_dir/system" "${target[@]}") || failed "$?"
+  # shellcheck disable=SC2154
+  if read_memory && [[ -z $short ]]; then
+    build_budget 1 "$threads"
+  else
+    echo "host-switch: $id: $short; using four cores" >&2
+    cores=4
+  fi
+  # Only root can replace this file. Never read diagnostics from build_dir.
+  errors=$(mktemp -- "$dir/.errors.XXXXXXXX") || failed "$?"
+  while :; do
+    echo "host-switch: $id: --max-jobs 1 --cores $cores"
+    before=''
+    if ((cores > 4)); then before=$(oom_count); fi
+    if toplevel=$(as_jesse timeout -k 5 "$remaining" nix build --max-jobs 1 --cores "$cores" \
+      --pure-eval --no-accept-flake-config --print-out-paths \
+      --out-link "$build_dir/system" "$target" 2>"$errors"); then
+      cat "$errors" >&2
+      break
+    else
+      rc=$?
+    fi
+    cat "$errors" >&2
+    remaining=$((build_timeout - (SECONDS - started)))
+    if ((cores == 4 || rc == 124 || remaining <= 0)) || ! hit_memory_limit "$before" "$errors"; then
+      failed "$rc"
+    fi
+    echo "host-switch: $id: hit memory limits; retrying with --max-jobs 1 --cores 4" >&2
+    cores=4
+  done
   valid_toplevel || failed 1
 }
 

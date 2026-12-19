@@ -19,7 +19,7 @@ The [update workflow](../.github/workflows/update.yml) runs `nix flake update`
 every week, runs `nix flake check` against the new lock on each system, and
 opens a pull request only when every check passes.
 
-`home` runs up to three Nix builds with 4 cores each, so a dozen C++ compilers stay inside nix-daemon's 20G MemoryHigh.
+`home` defaults to up to three Nix builds with 4 cores each for ordinary builds; `nix-land` and `host-switch` size each build dynamically up to ~90% of CPU from live memory headroom inside nix-daemon's 32G MemoryHigh / 38G MemoryMax, falling back to `--max-jobs 1 --cores 4` on cgroup OOM.
 
 CUDA packages come from `pkgs.pkgsWithCuda`, the release imported with
 `cudaSupport = true`, which `cache.nixos-cuda.org` builds for the release
@@ -212,17 +212,21 @@ Treat a bump as a hardware change and test it on the device.
   generation in Limine until the new one has booted. The scheduler is the kernel's own
   EEVDF; nothing loads a sched_ext scheduler, so `/sys/kernel/sched_ext/state` reads
   `disabled`. The other hosts keep their release default or hardware kernels.
-- **Nix and iets on `home`.** [`hosts/home/iets.nix`](../hosts/home/iets.nix) runs
-  [iets](https://github.com/numtide/iets) in classic mode: `nix`, `nix-build`,
-  `nix-instantiate`, `nix-shell` and `nix-eval-jobs` are iets, which runs the real Nix for
-  anything it doesn't implement, and the daemon and every other command are
-  `iets.classic.nix`, the release's `nixVersions.nix_2_36`. Move that to a newer
-  `nixVersions` attribute only once iets names that release as its reference Nix
-  (`referenceNix` in its `flake.nix`), since its fallback and divergence rules are written
-  against one Nix release. The `iets` input follows `nixpkgs-unstable` and moves with
-  `nix flake update`; iets builds from source, as `cache.numtide.com` isn't a substituter here.
-  `nix-land`, `host-switch` and nix-daemon set `IETS_NIX_FALLBACK=always`, so landing and
-  switching evaluate with the real Nix. After an update, compare
+- **Nix and iets on workstations and sandboxes.**
+  [`hosts/common/optional/iets.nix`](../hosts/common/optional/iets.nix) (imported by `home`,
+  `katana`, and `mac-vm`) and `pkgs/agent-sandbox` run [iets](https://github.com/numtide/iets)
+  in classic mode: `nix`, `nix-build`, `nix-instantiate`, `nix-shell` and `nix-eval-jobs` are
+  iets, which runs the real Nix for anything it doesn't implement, and the daemon (`nix-daemon`
+  invokes real `nix-2.36` directly) and every other command are `iets.classic.nix`, the release's
+  `nixVersions.nix_2_36`. Move that to a newer `nixVersions` attribute only once iets names that
+  release as its reference Nix (`referenceNix` in its `flake.nix`), since its fallback and
+  divergence rules are written against one Nix release. The `iets` input follows
+  `nixpkgs-unstable` and moves with `nix flake update`; iets builds from source, as
+  `cache.numtide.com` isn't a substituter here. `nix-land`, `host-switch` and `nix-daemon` no
+  longer set `IETS_NIX_FALLBACK=always`: `nix-land`'s batched check builds, `host-home` build,
+  `rust-lints` build, and `host-switch`'s prepare/standalone builds all run natively through
+  iets (only `nix config show system` and `nix-land`'s single `structure.nix` eval with
+  `--no-update-lock-file` fall back automatically to real Nix). After an update, compare
   `nixosConfigurations.home.config.system.build.toplevel.drvPath` from iets's `nix eval`
   and from the real Nix (`$(cat <classic>/share/iets/real-nix-bin)/nix`): they must match.
 - **NVIDIA driver on `home`.**

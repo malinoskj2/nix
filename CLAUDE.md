@@ -48,6 +48,7 @@ plus host facts. Shared modules are imported explicitly by relative path from
 - `optional/`: one concern per file: `agent-broker` (broker secrets and
   services, on top of `secret-store`), `agent-github` (the bots' GitHub Apps,
   `docs/agent-github.md`), `docker`, `fail2ban`, `fonts`, `gvisor`, `hyprland`,
+  `iets` (numtide/iets classic mode in front of Nix 2.36),
   `memory-notifications`, `nh`, `openssh-hardening`, `pipewire`, `server-tools`,
   `secret-store` (the host's sops-nix secrets, `docs/secrets.md`),
   `sysctl-hardening`, `systemd-boot`, `workstation`.
@@ -116,8 +117,12 @@ including Orca workers and sandboxed agents, commits on its branch and reports
 instead. Jesse requests agent reviews of this repository only when he explicitly asks for one.
 Automated checks still apply. To land a branch, Tohru runs `nix-land <branch> --expect <sha>` (merge, checks, push,
 `host-switch`, idle bot sandbox restarts; last line `LANDED <sha>` or
-`FAILED <stage> <reason>`). To switch by hand, Tohru commits on `main`, pushes it, builds the
-host, then runs `host-switch`. Each landing builds only `home` and runs the non-host checks.
+`FAILED <stage> <reason>`). Live `nix-land` already runs all checks and builds `home`
+before pushing, so a separate pre-land `--dry-run` is optional. To switch by hand, Tohru commits on `main`, pushes it, builds the
+host, then runs `host-switch`. Each landing validates flake structure and local outputs in one pure
+evaluation, batches non-host checks in one build, and builds `home` separately (never evaluating
+multiple hosts at once), scaling cores dynamically up to ~90% of CPU with automatic fallback to
+`--max-jobs 1 --cores 4` on cgroup OOM.
 Root's `host-switch` service prepares the pinned home build before the push and reuses it at activation.
 Activation requires that commit to be the head of local and GitHub `main` and
 `git-repo-guard ~/nix` to pass, since sandboxes can write parts of

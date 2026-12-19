@@ -1,6 +1,7 @@
 {
   bash,
   coreutils,
+  gawk,
   git,
   gnugrep,
   gnused,
@@ -23,6 +24,7 @@ writeShellApplication {
         nativeBuildInputs = [
           bash
           coreutils
+          gawk
           git
           gnugrep
           gnused
@@ -30,7 +32,7 @@ writeShellApplication {
         ];
       }
       ''
-        bash ${./.}/test.sh
+        bash ${./.}/test.sh ${../nix-land/build-budget.sh}
         touch "$out"
       '';
   meta = {

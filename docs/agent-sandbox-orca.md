@@ -614,13 +614,17 @@ worktree's own `malinoskj2/<x>`, but not `main`, other top-level branches or
 and the committed SHA.
 
 Any sandbox can move any prefixed branch, so `nix-land` requires a pinned
-commit. Check it on the host with `nix-land --dry-run BRANCH --expect SHA`, and
-pass the same full SHA on the actual landing command. Both commands
-stop if the branch no longer points at that SHA, and merge the SHA itself, not
-whatever the branch points at later. A worktree with a detached HEAD lands
-with `--from-worktree PATH --expect SHA` instead. Both run the non-host checks
-and build only `home`. During a normal landing, the switch service keeps the
-pre-push build and activates it after it verifies the published commit.
+commit: land with `nix-land BRANCH --expect SHA`, or use `--dry-run` when you
+explicitly want to check without pushing. Live `nix-land` already runs all
+checks and builds `home` before pushing, so a separate pre-land `--dry-run` is
+not required. It stops if the branch no longer points at that SHA, and merges
+the SHA itself, not whatever the branch points at later. A worktree with a
+detached HEAD lands with `--from-worktree PATH --expect SHA` instead. It
+validates flake structure and local outputs in one pure evaluation, batches
+non-host checks in one build, and builds only `home` separately, scaling cores
+dynamically up to ~90% of CPU with automatic fallback to `--max-jobs 1 --cores 4`
+on cgroup OOM. During a normal landing, the switch service keeps the pre-push
+build and activates it after it verifies the published commit.
 
 From the bot chat that owns an item, run `item-close NUMBER`. The command
 marks the item done and lists linked worker worktrees for explicit closeout.
