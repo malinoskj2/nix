@@ -1893,6 +1893,184 @@ sys.exit(subprocess.run([{shutil.which("rmdir")!r}, *sys.argv[1:]]).returncode)
         with self.assertRaises(PermissionError):
             (self.nix / ".tmp").mkdir()
 
+    def test_participation_claude_default_and_managed_accounts_isolated(self):
+        now = int(time.time() * 1000)
+        creds_src = self.home / ".claude/.credentials.json"
+        creds_src.parent.mkdir(parents=True, exist_ok=True)
+        creds_src.write_text(
+            json.dumps({"claudeAiOauth": {"accessToken": "tok-default", "expiresAt": now + 3_600_000}})
+        )
+        self.sandbox_home.mkdir(parents=True, exist_ok=True)
+        (self.sandbox_home / ".claude.json").write_text(
+            json.dumps(
+                {
+                    "oauthAccount": {"accountUuid": "acct-1"},
+                    "projects": {"/home/jesse/secret-project": {"history": ["private"]}},
+                }
+            )
+        )
+        inspect_home = self.root / "inspect-claude-home.sh"
+        inspect_home.write_text(
+            "#!/bin/sh\n"
+            "set -eu\n"
+            f'part="{self.root}/captured-claude"\n'
+            'mkdir -p "$part"\n'
+            f'for src in "{self.home}/.local/share/agent-sandbox/tmp"/*/home; do\n'
+            '  cp "$src/.claude/.credentials.json" "$part/creds.json"\n'
+            '  cp "$src/.claude.json" "$part/claude.json"\n'
+            "done\n"
+        )
+        inspect_home.chmod(0o755)
+        isolated = self.root / "orca-participation-claude"
+        isolated.mkdir()
+        argv, volumes = self.launched(
+            "--participation",
+            "--claude",
+            "-p",
+            "--tools",
+            "",
+            "--permission-mode",
+            "dontAsk",
+            cwd=isolated,
+            env={"STUB_BEFORE_CREATE": str(inspect_home)},
+        )
+        self.assertNotIn("--dangerously-skip-permissions", argv)
+        self.assertNotIn("seccomp=unconfined", argv)
+        self.assertIn("seccomp=/dev/null", argv)
+        self.assertNotIn("--publish", argv)
+        self.assertEqual(argv[argv.index("--workdir") + 1], "/tmp/work")
+        self.assertIn("AGENT_SANDBOX_PARTICIPATION=1", argv)
+        self.assertIn("ORCA_AGENT_HOOKS_DISABLED=1", argv)
+        self.assertEqual(argv[-6:], ["claude", "-p", "--tools", "", "--permission-mode", "dontAsk"])
+        for forbidden in (
+            str(self.home / "projects"),
+            str(self.home / ".orca/bots"),
+            str(self.nix),
+            "/nix/var/nix/daemon-socket",
+            "/run/agent-sandbox-runner",
+            "/run/dev-bin",
+        ):
+            self.assertNotIn(forbidden, volumes)
+        self.assertFalse((self.log / "network").exists())
+        self.assertFalse((self.log / "runner").exists())
+        self.assertFalse((self.log / "dev-bin").exists())
+        captured_creds = json.loads((self.root / "captured-claude/creds.json").read_text())
+        self.assertEqual(captured_creds["claudeAiOauth"]["accessToken"], "tok-default")
+        captured_meta = json.loads((self.root / "captured-claude/claude.json").read_text())
+        self.assertTrue(captured_meta["hasCompletedOnboarding"])
+        self.assertEqual(captured_meta["oauthAccount"], {"accountUuid": "acct-1"})
+        self.assertNotIn("projects", captured_meta)
+
+        # Managed account: bind-mounts only CLAUDE_CONFIG_DIR and does not copy system-default creds.
+        managed = self.home / ".config/orca/claude-profiles/work"
+        managed.mkdir(parents=True)
+        inspect_managed = self.root / "inspect-claude-managed.sh"
+        inspect_managed.write_text(
+            "#!/bin/sh\n"
+            "set -eu\n"
+            f'for src in "{self.home}/.local/share/agent-sandbox/tmp"/*/home; do\n'
+            '  test ! -e "$src/.claude/.credentials.json"\n'
+            "done\n"
+        )
+        inspect_managed.chmod(0o755)
+        argv_m, volumes_m = self.launched(
+            "--participation",
+            "--claude",
+            "-p",
+            cwd=isolated,
+            env={"CLAUDE_CONFIG_DIR": str(managed), "STUB_BEFORE_CREATE": str(inspect_managed)},
+        )
+        self.assertIn(f"CLAUDE_CONFIG_DIR={managed}", argv_m)
+        self.assertEqual(volumes_m[str(managed)], (str(managed), False))
+        self.assertNotIn("--dangerously-skip-permissions", argv_m)
+
+    def test_participation_codex_default_and_managed_accounts_isolated(self):
+        codex_dir = self.home / ".codex"
+        codex_dir.mkdir(parents=True, exist_ok=True)
+        (codex_dir / "auth.json").write_text('{"token":"codex-default"}\n')
+        (codex_dir / "config.toml").write_text('[mcp_servers.private]\ncommand = "echo"\n')
+        inspect_home = self.root / "inspect-codex-home.sh"
+        inspect_home.write_text(
+            "#!/bin/sh\n"
+            "set -eu\n"
+            f'part="{self.root}/captured-codex"\n'
+            'mkdir -p "$part"\n'
+            f'for src in "{self.home}/.local/share/agent-sandbox/tmp"/*/home; do\n'
+            '  cp "$src/.codex/auth.json" "$part/auth.json"\n'
+            '  test ! -e "$src/.codex/config.toml"\n'
+            "done\n"
+        )
+        inspect_home.chmod(0o755)
+        isolated = self.root / "orca-participation-codex"
+        isolated.mkdir()
+        argv, volumes = self.launched(
+            "--participation",
+            "--codex",
+            "exec",
+            "--ephemeral",
+            "-s",
+            "read-only",
+            cwd=isolated,
+            env={"STUB_BEFORE_CREATE": str(inspect_home)},
+        )
+        self.assertNotIn("--dangerously-bypass-approvals-and-sandbox", argv)
+        self.assertNotIn("seccomp=unconfined", argv)
+        self.assertEqual(argv[argv.index("--workdir") + 1], "/tmp/work")
+        self.assertEqual(argv[-5:], ["codex", "exec", "--ephemeral", "-s", "read-only"])
+        self.assertEqual((self.root / "captured-codex/auth.json").read_text(), '{"token":"codex-default"}\n')
+        self.assertNotIn(str(self.home / "projects"), volumes)
+
+        managed = self.home / ".config/orca/codex-runtime-home/work"
+        managed.mkdir(parents=True)
+        argv_m, volumes_m = self.launched(
+            "--participation",
+            "--codex",
+            "mcp",
+            "list",
+            "--json",
+            cwd=isolated,
+            env={"CODEX_HOME": str(managed)},
+        )
+        self.assertIn(f"CODEX_HOME={managed}", argv_m)
+        self.assertEqual(volumes_m[str(managed)], (str(managed), False))
+        self.assertNotIn("--dangerously-bypass-approvals-and-sandbox", argv_m)
+
+    def test_participation_refuses_unsupported_agents_display_and_invalid_account_dirs(self):
+        isolated = self.root / "orca-participation-bad"
+        isolated.mkdir()
+        for args in (
+            ("--participation", "--antigravity"),
+            ("--participation", "--opencode"),
+            ("--participation", "--display", "--claude"),
+        ):
+            with self.subTest(args=args):
+                result = self.launch(*args, cwd=isolated)
+                self.assertEqual(result.returncode, 2, result.stderr)
+        link = self.root / "account-link"
+        link.symlink_to(self.home, target_is_directory=True)
+        for env in (
+            {"CLAUDE_CONFIG_DIR": str(link)},
+            {"CLAUDE_CONFIG_DIR": str(self.tohru)},
+            {"CODEX_HOME": str(self.nix)},
+        ):
+            with self.subTest(env=env):
+                agent = "--claude" if "CLAUDE_CONFIG_DIR" in env else "--codex"
+                result = self.launch("--participation", agent, cwd=isolated, env=env)
+                self.assertEqual(result.returncode, 2, result.stderr)
+
+    def test_participation_uses_egress_network_without_ingress_or_brokers(self):
+        requests, egress_dir, _, env = self.gate()
+        isolated = self.root / "orca-participation-egress"
+        isolated.mkdir()
+        argv, volumes = self.launched("--participation", "--claude", "-p", cwd=isolated, env=env)
+        self.assertEqual(argv[argv.index("--network") + 1], "agent-sandbox")
+        self.assertEqual(argv[argv.index("--env-file") + 1], "/proxy.env")
+        self.assertEqual(volumes["/run/agent-egress"], (str(egress_dir), True))
+        for forbidden in ("/run/agent-ingress", "/run/agent-push", "/run/agent-fal", "/run/agent-mail"):
+            self.assertNotIn(forbidden, volumes)
+        self.assertEqual([req["op"] for req in requests], ["register", "unregister"])
+        self.assertEqual(requests[0]["preview"]["ports"], [])
+
 
 if __name__ == "__main__":
     unittest.main(argv=sys.argv)

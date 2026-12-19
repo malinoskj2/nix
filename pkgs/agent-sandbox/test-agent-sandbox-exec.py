@@ -342,6 +342,43 @@ class SandboxAliasTest(Harness):
                 self.assertEqual(result.returncode, 2)
                 self.assertIn("inside a Git repository", result.stderr)
 
+    def test_participation_allows_claude_and_codex_outside_git_with_default_and_managed_accounts(self):
+        isolated = self.home / "orca-participation-abc"
+        claude_acct = self.home / "claude-managed"
+        codex_acct = self.home / "codex-managed"
+        for d in (isolated, claude_acct, codex_acct):
+            d.mkdir(parents=True)
+        for agent, extra in (
+            ("claude", {"ORCA_BOT_PARTICIPATION": "1"}),
+            ("claude", {"ORCA_BOT_PARTICIPATION": "1", "CLAUDE_CONFIG_DIR": str(claude_acct)}),
+            ("codex", {"ORCA_BOT_PARTICIPATION": "1"}),
+            ("codex", {"ORCA_BOT_PARTICIPATION": "1", "CODEX_HOME": str(codex_acct)}),
+        ):
+            with self.subTest(agent=agent, managed=len(extra) > 1):
+                alias, cwd, args = self.alias(self.launch(isolated, agent, **extra))
+                self.assertEqual(alias, f"sandbox-{agent}-participation")
+                self.assertEqual(cwd, str(isolated))
+                self.assertEqual(args, ["--participation", f"--{agent}", "--flag"])
+        # Even if a temp dir sits under a Git checkout, participation stays in --participation mode.
+        repo = git_init(self.home / "project")
+        alias, _, args = self.alias(self.launch(repo, "claude", ORCA_BOT_PARTICIPATION="1"))
+        self.assertEqual(alias, "sandbox-claude-participation")
+        self.assertEqual(args, ["--participation", "--claude", "--flag"])
+
+    def test_participation_refuses_antigravity_and_opencode(self):
+        isolated = self.home / "orca-participation-xyz"
+        for agent in ("antigravity", "agy", "opencode"):
+            with self.subTest(agent=agent):
+                result = self.launch(isolated, agent, ORCA_BOT_PARTICIPATION="1")
+                self.assertEqual(result.returncode, 2)
+                self.assertIn("supports only claude and codex", result.stderr)
+        # Without ORCA_BOT_PARTICIPATION=1, default-account claude/codex outside Git still fails closed.
+        for agent in ("claude", "codex"):
+            with self.subTest(non_participation=agent):
+                result = self.launch(isolated, agent)
+                self.assertEqual(result.returncode, 2)
+                self.assertIn("inside a Git repository", result.stderr)
+
     def test_repository_uses_its_name(self):
         repo = git_init(self.bots / "tester/project")
         alias, _, _ = self.alias(self.launch(repo))

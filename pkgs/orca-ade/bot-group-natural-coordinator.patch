@@ -122,10 +122,10 @@ index 0994a6d2..da5b91b7 100644
    reply: GroupMemberReply,
 diff --git a/src/main/bots/bot-group-natural-bids.ts b/src/main/bots/bot-group-natural-bids.ts
 new file mode 100644
-index 00000000..cb40882c
+index 00000000..7b7b54b4
 --- /dev/null
 +++ b/src/main/bots/bot-group-natural-bids.ts
-@@ -0,0 +1,259 @@
+@@ -0,0 +1,268 @@
 +import type { Bot } from '../../shared/bot-types'
 +import type { BotGroup } from '../../shared/bots/bot-group'
 +import { completedGroupReplies } from './bot-group-completed-replies'
@@ -295,6 +295,15 @@ index 00000000..cb40882c
 +      }
 +      bidAbort.signal.addEventListener('abort', () => settle(abortedOrFailed()), { once: true })
 +      timer = setTimeout(() => {
++        console.warn('[bot-groups] natural participation', {
++          roomId: cycle.roomId,
++          botId: bot.id,
++          harness: bot.agent,
++          status: 'timed_out',
++          classification: 'timed_out',
++          reason: 'coordinator_bid_timeout',
++          timeoutMs: env.config.bidTimeoutMs
++        })
 +        bidAbort.abort()
 +        settle(failed)
 +      }, env.config.bidTimeoutMs)
@@ -387,7 +396,7 @@ index 00000000..cb40882c
 +}
 diff --git a/src/main/bots/bot-group-natural-contract.ts b/src/main/bots/bot-group-natural-contract.ts
 new file mode 100644
-index 00000000..153a5b38
+index 00000000..61c040d7
 --- /dev/null
 +++ b/src/main/bots/bot-group-natural-contract.ts
 @@ -0,0 +1,248 @@
@@ -412,7 +421,7 @@ index 00000000..153a5b38
 +export const MAX_NATURAL_MAX_REPLIES = BOT_GROUP_NATURAL_MAX_REPLIES_MAX
 +
 +export const DEFAULT_NATURAL_BID_CONCURRENCY = 4
-+export const DEFAULT_NATURAL_BID_TIMEOUT_MS = 8_000
++export const DEFAULT_NATURAL_BID_TIMEOUT_MS = 14_000
 +export const DEFAULT_NATURAL_TURN_TIMEOUT_MS = 180_000
 +export const DEFAULT_NATURAL_MAX_REEVALUATE_CANDIDATES = 3
 +export const DEFAULT_NATURAL_FAILURE_COOLDOWN_MS = 30_000
@@ -1406,10 +1415,10 @@ index 00000000..e77e6c1d
 +}
 diff --git a/src/main/bots/bot-group-natural-participation.ts b/src/main/bots/bot-group-natural-participation.ts
 new file mode 100644
-index 00000000..bc984ac9
+index 00000000..46827abb
 --- /dev/null
 +++ b/src/main/bots/bot-group-natural-participation.ts
-@@ -0,0 +1,117 @@
+@@ -0,0 +1,140 @@
 +import { botGroupRoom, findBotGroupRoom, type BotGroup } from '../../shared/bots/bot-group'
 +import type { AgentModelCatalogService } from '../native-chat/agent-model-catalog/agent-model-catalog-service-contract'
 +import { getProfileUserDataPath } from '../orca-profiles/profile-storage-paths'
@@ -1418,12 +1427,15 @@ index 00000000..bc984ac9
 +import type { NaturalParticipationDecider } from './bot-group-natural-contract'
 +import {
 +  createBotGroupParticipationDecider,
++  formatParticipationDiagnostic,
 +  type BotGroupParticipationDeps,
-+  type DiscoveredParticipationModel
++  type DecideParticipationInput,
++  type DiscoveredParticipationModel,
++  type ParticipationDecisionOutcome
 +} from './bot-group-participation'
 +
-+/** Under the coordinator's 8 s bid timeout, so a slow harness settles as its own fail-safe pass. */
-+export const NATURAL_PARTICIPATION_TIMEOUT_MS = 7_000
++/** Under the coordinator's 14 s bid timeout, so a slow harness settles with its own timed_out diagnostic. */
++export const NATURAL_PARTICIPATION_TIMEOUT_MS = 12_000
 +
 +export type NaturalParticipationRuntime = Pick<
 +  OrcaRuntimeService,
@@ -1474,17 +1486,34 @@ index 00000000..bc984ac9
 +  }))
 +}
 +
++function logParticipationOutcome(
++  outcome: ParticipationDecisionOutcome,
++  input: DecideParticipationInput
++): void {
++  const diagnostic = formatParticipationDiagnostic(outcome, input)
++  if (outcome.status === 'ok' || outcome.status === 'canceled') {
++    console.info('[bot-groups] natural participation', diagnostic)
++  } else {
++    console.warn('[bot-groups] natural participation', diagnostic)
++  }
++}
++
 +/** Production dependencies: the bot's own harness command and the account its chats launch with,
 + *  and Orca's profile data folder for sandboxed agy stores. The persona is public fields only. */
 +export function naturalParticipationDeps(
 +  runtime: NaturalParticipationRuntime,
-+  memberSession: (botId: string) => string | undefined
++  memberSession: (botId: string) => string | undefined,
++  options?: { readonly onOutcome?: BotGroupParticipationDeps['onOutcome'] }
 +): BotGroupParticipationDeps {
 +  return {
 +    getSettings: () => runtime.requireStore().getSettings(),
 +    getBots: () => runtime.bots.list(),
 +    getAgentEnvResolvers: () => runtime.getCommitMessageAgentEnvironmentResolvers(),
 +    listDiscoveredModels: (bot) => memberModels(runtime, memberSession(bot.id)),
++    onOutcome: (outcome, input) => {
++      logParticipationOutcome(outcome, input)
++      options?.onOutcome?.(outcome, input)
++    },
 +    ...optionalEntry('dataDirectory', optionalPath(getProfileUserDataPath)),
 +    ...optionalEntry(
 +      'botsRoot',
@@ -1494,17 +1523,20 @@ index 00000000..bc984ac9
 +}
 +
 +/** Adapts the coordinator's bid to the participation adapter for one room's members. */
-+export function createNaturalParticipationDecider(groups: {
-+  readonly runtime: NaturalParticipationRuntime
-+  readonly store: RoomLookup
-+}): NaturalParticipationDecider {
++export function createNaturalParticipationDecider(
++  groups: {
++    readonly runtime: NaturalParticipationRuntime
++    readonly store: RoomLookup
++  },
++  options?: { readonly onOutcome?: BotGroupParticipationDeps['onOutcome'] }
++): NaturalParticipationDecider {
 +  return async (input) => {
 +    const { runtime, store: rooms } = groups
 +    const room = roomOf(rooms, input.roomId)
 +    const memberSession = (botId: string) =>
 +      room?.members.find((member) => member.botId === botId)?.sessionId
 +    const adapter = createBotGroupParticipationDecider(
-+      naturalParticipationDeps(runtime, memberSession)
++      naturalParticipationDeps(runtime, memberSession, options)
 +    )
 +    const bots = runtime.bots.list()
 +    const participants = (room?.members ?? []).flatMap(({ botId }) => {
@@ -3016,10 +3048,10 @@ index 00000000..127c4912
 +})
 diff --git a/src/main/bots/nix-bot-group-natural-participation.test.ts b/src/main/bots/nix-bot-group-natural-participation.test.ts
 new file mode 100644
-index 00000000..33d51326
+index 00000000..8617fbf2
 --- /dev/null
 +++ b/src/main/bots/nix-bot-group-natural-participation.test.ts
-@@ -0,0 +1,344 @@
+@@ -0,0 +1,422 @@
 +import type { ChildProcess } from 'node:child_process'
 +import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 +import { tmpdir } from 'node:os'
@@ -3027,7 +3059,12 @@ index 00000000..33d51326
 +import { setTimeout as sleep } from 'node:timers/promises'
 +import { afterEach, describe, expect, it, vi } from 'vitest'
 +import type { Bot } from '../../shared/bot-types'
-+import { NATURAL_PARTICIPATION_TIMEOUT_MS } from './bot-group-natural-participation'
++import { DEFAULT_NATURAL_BID_TIMEOUT_MS } from './bot-group-natural-contract'
++import {
++  NATURAL_PARTICIPATION_TIMEOUT_MS,
++  createNaturalParticipationDecider
++} from './bot-group-natural-participation'
++import { formatParticipationDiagnostic } from './bot-group-participation'
 +import { cleanupHarnesses, createHarness } from './nix-bot-group-natural.test-fixture'
 +import { mockHost } from './nix-bot-group-natural-host.test-fixture'
 +
@@ -3339,7 +3376,7 @@ index 00000000..33d51326
 +    await room.waitForCalls((entries) => entries.filter((entry) => entry.terminated).length >= 2)
 +    await room.harness.groups.natural.whenIdle(room.harness.groupId)
 +    expect(mockHost.deliveries).toHaveLength(0)
-+    expect(NATURAL_PARTICIPATION_TIMEOUT_MS).toBeLessThan(8_000)
++    expect(NATURAL_PARTICIPATION_TIMEOUT_MS).toBeLessThan(DEFAULT_NATURAL_BID_TIMEOUT_MS)
 +  })
 +
 +  it('never runs OpenCode or OpenCode 2 for a bid, so neither volunteers', async () => {
@@ -3362,6 +3399,79 @@ index 00000000..33d51326
 +    expect(delivery!.sessionId).toBe(harness.memberSessions.get(harness.bots[0]!.id))
 +    await harness.groups.natural.whenIdle(harness.groupId)
 +    expect(room.calls()).toEqual([])
++  })
++
++  it('delivers a normal reply for an unmentioned post with system-default accounts and logs secret-free outcome diagnostics', async () => {
++    const room = fakeCliRoom(['claude', 'codex', 'opencode'], {
++      claude: { intent: 'answer', interest: 85, canWait: false },
++      codex: { intent: 'listen', interest: 20, canWait: true }
++    })
++    const { harness } = room
++    const diagnostics: ReturnType<typeof formatParticipationDiagnostic>[] = []
++    const infoSpy = vi.spyOn(console, 'info').mockImplementation(() => undefined)
++    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
++    try {
++      harness.groups.setNaturalParticipationDecider(
++        createNaturalParticipationDecider(
++          {
++            runtime: {
++              ...harness.groups.runtime,
++              getCommitMessageAgentEnvironmentResolvers: () => ({
++                resolveBaseEnvironment: async () => ({
++                  PATH: `${room.bin}:/usr/bin:/bin`,
++                  HOME: join(room.root, 'home')
++                }),
++                prepareForCodexLaunch: async () => null,
++                prepareForClaudeLaunch: async () => ({
++                  configDir: join(room.root, 'home/.claude'),
++                  envPatch: {},
++                  provenance: 'system'
++                })
++              })
++            },
++            store: harness.groups.store
++          },
++          {
++            onOutcome: (outcome, input) => {
++              diagnostics.push(formatParticipationDiagnostic(outcome, input))
++            }
++          }
++        )
++      )
++
++      await harness.sendHuman('We got natural mode going guys?')
++      const [delivery] = await harness.waitForDeliveries(1)
++      expect(delivery!.sessionId).toBe(harness.memberSessions.get('bot-a'))
++      expect(delivery!.bodyText).toContain('We got natural mode going guys?')
++
++      const byBot = new Map(diagnostics.map((entry) => [entry.botId, entry]))
++      expect(byBot.get('bot-a')).toMatchObject({
++        harness: 'claude',
++        status: 'ok',
++        classification: 'answer',
++        intent: 'answer',
++        interest: 85
++      })
++      expect(byBot.get('bot-b')).toMatchObject({
++        harness: 'codex',
++        status: 'ok',
++        classification: 'abstained',
++        intent: 'listen'
++      })
++      expect(byBot.get('bot-c')).toMatchObject({
++        harness: 'opencode',
++        status: 'unsupported',
++        classification: 'unsupported',
++        reason: 'opencode_participation_unsupported'
++      })
++      const serialized = JSON.stringify(diagnostics)
++      expect(serialized).not.toContain('We got natural mode going guys?')
++      expect(infoSpy).toHaveBeenCalled()
++      expect(warnSpy).toHaveBeenCalled()
++    } finally {
++      infoSpy.mockRestore()
++      warnSpy.mockRestore()
++    }
 +  })
 +})
 diff --git a/src/main/bots/nix-bot-group-natural-policy.test.ts b/src/main/bots/nix-bot-group-natural-policy.test.ts
@@ -3804,10 +3914,10 @@ index 00000000..cdb6de16
 +  }
 +}
 diff --git a/src/main/bots/nix-bot-group-participation-harnesses.test.ts b/src/main/bots/nix-bot-group-participation-harnesses.test.ts
-index 0383b007..842f3c91 100644
+index 317c6f10..99f006a8 100644
 --- a/src/main/bots/nix-bot-group-participation-harnesses.test.ts
 +++ b/src/main/bots/nix-bot-group-participation-harnesses.test.ts
-@@ -409,7 +409,12 @@ describe('harness execution isolation and capability checks', () => {
+@@ -443,7 +443,12 @@ describe('harness execution isolation and capability checks', () => {
        const direct = await runParticipationHarness(
          {
            agent,

@@ -687,12 +687,15 @@ Treat a bump as a hardware change and test it on the device.
   OpenCode and OpenCode 2 have no route, on the host or in a sandbox: they
   always pass without starting anything, and the bot settings hide the
   participation model and effort of a bot whose harness has no route.
-  Sandboxed Claude and Codex decisions start the sandbox Command from the empty
-  folder outside Git, which `agent-sandbox-exec` serves from the account-chat
-  sandbox when the account sets `CLAUDE_CONFIG_DIR` or `CODEX_HOME`, and
-  refuses (a `pass`) otherwise. A CLI that drops or renames one of these flags
-  fails the run, which is a `pass`, so after Claude, Codex or agy move, check a
-  decision still runs.
+  Sandboxed Claude and Codex decisions pass `ORCA_BOT_PARTICIPATION=1` from the
+  empty folder outside Git, which `agent-sandbox-exec` routes through
+  `agent-sandbox --participation` for both system-default and managed
+  `CLAUDE_CONFIG_DIR`/`CODEX_HOME` accounts in a minimal, seccomp-restricted
+  ephemeral container without workspace mounts or `--dangerously-*` flags;
+  native host bots match `nixHostBotCommands` via canonical
+  `folderWorkspaceKey(bot.folderWorkspaceId)` and run directly on the host. A
+  CLI that drops or renames one of these flags fails the run, which is a `pass`,
+  so after Claude, Codex or agy move, check a decision still runs.
   Rebase
   [`bot-group-natural-coordinator.patch`](../pkgs/orca-ade/bot-group-natural-coordinator.patch)
   last. In a Natural room a person's post reserves no turns up front: the
@@ -701,8 +704,9 @@ Treat a bump as a hardware change and test it on the device.
   to 100 and `canWait`) through the participation adapter, which
   `bot-group-natural-participation.ts` gives Orca's settings, bots, the
   account environment its chats launch with, the model list cached for the
-  bot's member session and a 7 s limit under the coordinator's 8 s, then lets
-  one bot at a time speak through its ordinary member session and model. Bots
+  bot's member session, secret-free outcome diagnostics (`onOutcome`) and a 12 s
+  limit under the coordinator's 14 s, then lets one bot at a time speak through
+  its ordinary member session and model. Bots
   the post mentions skip the bids and go first, bots a speaker mentions go
   next, then the highest bid, ties going to the bot that spoke least recently
   and then to the lowest bot id. A bot whose harness has no participation route,

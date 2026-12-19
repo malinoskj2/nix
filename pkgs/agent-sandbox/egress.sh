@@ -85,26 +85,30 @@ egress_init() {
     )
   else
     egress_network=$network
-    ingress_dir=$runtime/agent-sandbox-ingress/$sandbox_instance
-    mkdir -p "$ingress_dir"
-    chmod 700 "$runtime/agent-sandbox-ingress" "$ingress_dir"
     egress_args=(
       --network "$network"
       --group-add "$gid"
       --env-file "$AGENT_SANDBOX_EGRESS_ENV"
-      --volume "$ingress_dir:/run/agent-ingress"
     )
+    if [[ -z ${participation:-} ]]; then
+      ingress_dir=$runtime/agent-sandbox-ingress/$sandbox_instance
+      mkdir -p "$ingress_dir"
+      chmod 700 "$runtime/agent-sandbox-ingress" "$ingress_dir"
+      egress_args+=(--volume "$ingress_dir:/run/agent-ingress")
+    fi
   fi
-  local push fal
-  push=$(jq -r '.sandbox.push // empty' "$egress_config")
-  if [[ -n $push && -d $push ]]; then
-    egress_args+=(--volume "$push:/run/agent-push:ro")
+  if [[ -z ${participation:-} ]]; then
+    local push fal
+    push=$(jq -r '.sandbox.push // empty' "$egress_config")
+    if [[ -n $push && -d $push ]]; then
+      egress_args+=(--volume "$push:/run/agent-push:ro")
+    fi
+    fal=$(jq -r '.sandbox.fal // empty' "$egress_config")
+    if [[ -n $fal && -d $fal ]]; then
+      egress_args+=(--volume "$fal:/run/agent-fal:ro")
+    fi
+    bot_socket_mounts
   fi
-  fal=$(jq -r '.sandbox.fal // empty' "$egress_config")
-  if [[ -n $fal && -d $fal ]]; then
-    egress_args+=(--volume "$fal:/run/agent-fal:ro")
-  fi
-  bot_socket_mounts
 }
 
 # Swaps the --publish entries for host-side forwarders into the sandbox's ingress sockets, as
@@ -158,8 +162,12 @@ egress_publish() {
   # The proxy lets the sandbox reach its own network's addresses, as it can directly.
   subnets=$(docker network inspect "$egress_network" --format '{{json .IPAM.Config}}' 2>/dev/null | jq -c '[.[]?.Subnet // empty]' 2>/dev/null) || true
   [[ -n $subnets ]] || subnets='[]'
+  local ports_json='[]'
+  if ((${#previews[@]})); then
+    ports_json=$(printf '%s\n' "${previews[@]}" | jq -sc 'map(tonumber)')
+  fi
   reply=$(egress_control "$(jq -nc --arg name "$sandbox_instance" --argjson pid $$ \
-    --arg address "$preview_address" --argjson ports "$(printf '%s\n' "${previews[@]}" | jq -sc 'map(tonumber)')" \
+    --arg address "$preview_address" --argjson ports "$ports_json" \
     --argjson networks "$subnets" \
     '{op: "register", name: $name, pid: $pid, preview: {address: $address, ports: $ports}, networks: $networks}')") || exit 1
   publish_args=("${kept[@]}" --volume "$(jq -r .dir <<<"$reply"):/run/agent-egress:ro")

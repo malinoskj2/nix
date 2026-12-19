@@ -20,6 +20,16 @@ if [[ ${AGENT_SANDBOX_EGRESS:-} == 1 || ${AGENT_SANDBOX_EGRESS:-} == direct ]]; 
   socat TCP-LISTEN:3128,bind=127.0.0.1,fork,reuseaddr UNIX-CONNECT:/run/agent-egress/proxy.sock \
     >"$log_dir/egress.log" 2>&1 &
 fi
+if [[ ${AGENT_SANDBOX_PARTICIPATION:-} == 1 ]]; then
+  if [[ ${AGENT_SANDBOX_EGRESS:-} == 1 || ${AGENT_SANDBOX_EGRESS:-} == direct ]]; then
+    for _ in {1..50}; do
+      (: <"/dev/tcp/127.0.0.1/3128") 2>/dev/null && break
+      sleep 0.02
+    done
+  fi
+  cd "$workdir" || exit
+  exec "$@"
+fi
 # OpenCode's local-basalt provider expects Basalt on loopback 8742; the host's bridge supplies the key.
 if [[ -d /run/basalt-a3b-bridge ]]; then
   socat TCP-LISTEN:8742,bind=127.0.0.1,fork,reuseaddr UNIX-CONNECT:/run/basalt-a3b-bridge/http.sock \

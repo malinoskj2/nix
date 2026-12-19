@@ -44,7 +44,17 @@ fi
 
 # The checkout and its git files are sandbox-writable: git would read their config, which can
 # move the top elsewhere, and block on a FIFO. safe-git finds the top without reading anything.
-if repo_root=$(safe-git --top-of . 2>/dev/null); then
+if [[ ${ORCA_BOT_PARTICIPATION:-} == 1 ]]; then
+  if [[ $agent != claude && $agent != codex ]]; then
+    echo "agent-sandbox-exec: ORCA_BOT_PARTICIPATION supports only claude and codex" >&2
+    exit 2
+  fi
+  # Natural group chat participation votes run in an empty temp folder outside Git,
+  # for both system-default and managed accounts, in a minimal locked-down container.
+  alias=sandbox-$agent-participation
+  identity=$alias
+  launcher_args+=(--participation)
+elif repo_root=$(safe-git --top-of . 2>/dev/null); then
   identity=$repo_root
   # Linked worktrees use the main repository's name, regardless of their directory. Their own
   # .git names it, so it only labels the container.
@@ -141,18 +151,20 @@ start_hook_bridge() {
   export ORCA_AGENT_HOOK_SOCKET=$proxy_socket
 }
 
-# Orca may pass a settings file even when the hook bridge is disabled.
-sandbox_home=${XDG_DATA_HOME:-$HOME/.local/share}/agent-sandbox/home
-if [[ -n $workspace ]]; then
-  state=$(steam_state_dir "$workspace")
-  prepare_steam_home "$state"
-  sandbox_home=$state/home
-  identity=$workspace
-fi
-"$AGENT_SANDBOX_PREPARE_ORCA_HOOKS" "$HOME" "$sandbox_home"
+if [[ ${ORCA_BOT_PARTICIPATION:-} != 1 ]]; then
+  # Orca may pass a settings file even when the hook bridge is disabled.
+  sandbox_home=${XDG_DATA_HOME:-$HOME/.local/share}/agent-sandbox/home
+  if [[ -n $workspace ]]; then
+    state=$(steam_state_dir "$workspace")
+    prepare_steam_home "$state"
+    sandbox_home=$state/home
+    identity=$workspace
+  fi
+  "$AGENT_SANDBOX_PREPARE_ORCA_HOOKS" "$HOME" "$sandbox_home"
 
-if [[ -n ${ORCA_PANE_KEY:-} && -n ${ORCA_AGENT_HOOK_PORT:-} && -n ${ORCA_AGENT_HOOK_TOKEN:-} ]]; then
-  start_hook_bridge
+  if [[ -n ${ORCA_PANE_KEY:-} && -n ${ORCA_AGENT_HOOK_PORT:-} && -n ${ORCA_AGENT_HOOK_TOKEN:-} ]]; then
+    start_hook_bridge
+  fi
 fi
 
 # Each worktree, bot and chat keeps its own preview ports across restarts.

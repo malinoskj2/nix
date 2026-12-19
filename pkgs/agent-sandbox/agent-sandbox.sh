@@ -28,6 +28,7 @@ if [[ -n $work ]]; then
   steam=
 fi
 steam_workspace_arg=
+participation=
 agent=
 while [[ $# -gt 0 ]]; do
   case $1 in
@@ -41,6 +42,10 @@ while [[ $# -gt 0 ]]; do
     --steam-workspace)
       steam_workspace_arg=${2:?missing Steam workspace path}
       shift 2
+      ;;
+    --participation)
+      participation=1
+      shift
       ;;
     --claude | --codex | --antigravity | --opencode)
       agent=${1#--}
@@ -57,6 +62,17 @@ done
 if [[ -n $work && -n $steam_workspace_arg ]]; then
   echo "agent-sandbox: this host's sandbox has no Steam support" >&2
   exit 2
+fi
+if [[ -n $participation ]]; then
+  if [[ $agent != claude && $agent != codex ]]; then
+    echo "agent-sandbox: --participation supports only claude and codex" >&2
+    exit 2
+  fi
+  if [[ -n $display || -n $steam_workspace_arg ]]; then
+    echo "agent-sandbox: --participation does not support displays or Steam workspaces" >&2
+    exit 2
+  fi
+  steam=
 fi
 
 data=${XDG_DATA_HOME:-$HOME/.local/share}/agent-sandbox
@@ -606,6 +622,139 @@ remove_tmp() {
 trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' HUP TERM
+
+run_participation_sandbox() {
+  local part_home account_variable account_home name
+  local -a account_args=()
+  mkdir -p "$data" "$tmp_root"
+  mkdir -m 700 "$container_tmp" "$container_tmp/work" "$container_tmp/home"
+  part_home=$container_tmp/home
+  printf 'root:x:0:0::/root:/bin/sh\n%s:x:%s:%s::%s:/bin/bash\n' "$user" "$uid" "$gid" "$HOME" >"$container_tmp/passwd"
+  printf 'root:x:0:\n%s:x:%s:%s\n' "$group" "$gid" "$user" >"$container_tmp/group"
+
+  case $agent in
+    codex) account_variable=CODEX_HOME ;;
+    claude) account_variable=CLAUDE_CONFIG_DIR ;;
+  esac
+  if [[ -n ${!account_variable:-} ]]; then
+    account_home=${!account_variable}
+    if [[ $account_home != /* || -L $account_home || ! -d $account_home || $account_home == *:* ]] || protected_mount "$account_home"; then
+      echo "agent-sandbox: invalid $account_variable directory" >&2
+      exit 2
+    fi
+    if [[ $account_home == "$HOME"/* ]]; then
+      prepare_mount_point "$part_home" dir "${account_home#"$HOME"/}"
+    fi
+    account_args+=(--env "$account_variable=$account_home" --volume "$account_home:$account_home")
+  elif [[ $agent == claude ]]; then
+    prepare_mount_point "$sandbox_home" dir .claude
+    if ! timeout --kill-after=5 10 "$AGENT_SANDBOX_SYNC_CREDENTIALS" "$sandbox_home" 8>&-; then
+      echo "agent-sandbox: could not check the sandbox's Claude login" >&2
+      exit 1
+    fi
+    if [[ -L $sandbox_home/.claude || -L $sandbox_home/.claude/.credentials.json ]]; then
+      echo "agent-sandbox: refusing symlink in sandbox Claude credentials" >&2
+      exit 2
+    fi
+    mkdir -m 700 "$part_home/.claude"
+    if [[ -f $sandbox_home/.claude/.credentials.json ]]; then
+      install -m 600 -- "$sandbox_home/.claude/.credentials.json" "$part_home/.claude/.credentials.json"
+    fi
+    if [[ ! -L $sandbox_home/.claude.json && -f $sandbox_home/.claude.json ]] &&
+      jq -e '{hasCompletedOnboarding: true} + (if (.oauthAccount | type) == "object" then {oauthAccount} else {} end)' \
+        "$sandbox_home/.claude.json" >"$part_home/.claude.json" 2>/dev/null; then
+      chmod 600 "$part_home/.claude.json"
+    else
+      printf '{"hasCompletedOnboarding":true}\n' >"$part_home/.claude.json"
+      chmod 600 "$part_home/.claude.json"
+    fi
+  else
+    prepare_mount_point "$sandbox_home" dir .codex
+    copy_if_newer "$HOME/.codex/auth.json" "$sandbox_home/.codex/auth.json" || exit 2
+    if [[ -L $sandbox_home/.codex || -L $sandbox_home/.codex/auth.json ]]; then
+      echo "agent-sandbox: refusing symlink in sandbox Codex credentials" >&2
+      exit 2
+    fi
+    mkdir -m 700 "$part_home/.codex"
+    if [[ -f $sandbox_home/.codex/auth.json ]]; then
+      install -m 600 -- "$sandbox_home/.codex/auth.json" "$part_home/.codex/auth.json"
+    fi
+  fi
+
+  workdir=/tmp/work
+  sandbox_instance=${AGENT_SANDBOX_NAME:-agent-sandbox-participation-$agent-$$}
+  preview_address=127.0.0.1
+  egress_args=()
+  egress_runner_args=()
+  # shellcheck source=/dev/null
+  source "$AGENT_SANDBOX_EGRESS_LIB"
+
+  args=(
+    --rm
+    --init
+    --name "$sandbox_instance"
+    --hostname agent-sandbox
+    --user "$uid:$gid"
+    --cap-drop ALL
+    --security-opt no-new-privileges
+    --security-opt "seccomp=$AGENT_SANDBOX_SECCOMP"
+    --pids-limit 512
+    --cgroup-parent agent-sandbox.slice
+    --oom-score-adj 500
+    --volume "$container_tmp:/tmp"
+    --tmpfs "$runtime:mode=0700,uid=$uid,gid=$gid"
+    --volume /nix/store:/nix/store:ro
+    --volume "$container_tmp/passwd:/etc/passwd:ro"
+    --volume "$container_tmp/group:/etc/group:ro"
+    --volume /etc/localtime:/etc/localtime:ro
+    --volume "$part_home:$HOME"
+    --workdir /tmp/work
+    --env HOME
+    --env USER="$user"
+    --env XDG_RUNTIME_DIR="$runtime"
+    --env AGENT_SANDBOX_INSTANCE="$sandbox_instance"
+    --env AGENT_SANDBOX_IMAGE_TAG="${image_ref#agent-sandbox:}"
+    --env AGENT_SANDBOX_PARTICIPATION=1
+    --env ORCA_AGENT_HOOKS_DISABLED=1
+  )
+  if [[ $agent == claude ]]; then
+    for name in \
+      CLAUDE_CODE_ENTRYPOINT CLAUDE_AGENT_SDK_VERSION \
+      ANTHROPIC_API_KEY ANTHROPIC_AUTH_TOKEN ANTHROPIC_BASE_URL ANTHROPIC_CUSTOM_HEADERS \
+      CLAUDE_CODE_OAUTH_TOKEN AWS_BEARER_TOKEN_BEDROCK; do
+      if [[ -v $name ]]; then
+        args+=(--env "$name=${!name}")
+      fi
+    done
+  fi
+  args+=("${account_args[@]}" --interactive)
+
+  case $agent in
+    claude) set -- claude "$@" ;;
+    codex) set -- codex "$@" ;;
+  esac
+
+  if ! docker image inspect "$image_ref" >/dev/null 2>&1; then
+    "$AGENT_SANDBOX_IMAGE" | docker load >/dev/null
+  fi
+  egress_init
+  args+=("${egress_args[@]}")
+  publish_args=()
+  if [[ -n $egress ]]; then
+    egress_publish
+  fi
+  cid=
+  if ! cid=$(docker create "${args[@]}" "${publish_args[@]}" "$image_ref" "$@"); then
+    echo "agent-sandbox: could not create the sandbox container" >&2
+    exit 1
+  fi
+  docker start --attach --interactive "$cid"
+}
+
+if [[ -n $participation ]]; then
+  run_participation_sandbox "$@"
+  exit
+fi
 
 if [[ -n $steam_workspace ]]; then
   prepare_steam_home "$steam_state"

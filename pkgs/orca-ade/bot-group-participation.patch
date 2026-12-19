@@ -344,10 +344,10 @@ index 00000000..95505248
 +}
 diff --git a/src/main/bots/bot-group-participation-cli-harnesses.ts b/src/main/bots/bot-group-participation-cli-harnesses.ts
 new file mode 100644
-index 00000000..46cb6a2b
+index 00000000..af5f6b12
 --- /dev/null
 +++ b/src/main/bots/bot-group-participation-cli-harnesses.ts
-@@ -0,0 +1,279 @@
+@@ -0,0 +1,285 @@
 +import { writeFile } from 'node:fs/promises'
 +import { join } from 'node:path'
 +import * as z from 'zod'
@@ -541,7 +541,13 @@ index 00000000..46cb6a2b
 +  deadlineAt: number,
 +  deps: Required<Pick<ParticipationHarnessDeps, 'spawnAgent' | 'stopProcess' | 'withCodexLock'>>
 +): Promise<ParticipationHarnessRunOutcome> {
-+  const lockKey = resolveCodexHomeProcessLockKeyForSpawnEnv(input.command.env)
++  const baseLockKey = resolveCodexHomeProcessLockKeyForSpawnEnv(input.command.env)
++  // Sandboxed system-default Codex runs in a per-container ephemeral $HOME/.codex, so it never
++  // contends on the host's ~/.codex lock; managed CODEX_HOME still serializes per account home.
++  const lockKey =
++    input.command.isSandboxed && !input.command.env.CODEX_HOME
++      ? `${baseLockKey}:sandbox-participation:${cwd}`
++      : baseLockKey
 +  return await deps.withCodexLock(lockKey, async () => {
 +    const mcpProbe = await runParticipationSubprocess({
 +      binary: input.command.binary,
@@ -567,7 +573,7 @@ index 00000000..46cb6a2b
 +      return outcomeFromSubprocessFailure(mcpProbe, 'codex_mcp_probe')
 +    }
 +    if (mcpProbe.exitCode !== 0) {
-+      return { status: 'failed', reason: 'codex_mcp_probe_failed' }
++      return outcomeFromSubprocessFailure(mcpProbe, 'codex_mcp_probe')
 +    }
 +
 +    let mcpDisableArg: string
@@ -629,15 +635,16 @@ index 00000000..46cb6a2b
 +}
 diff --git a/src/main/bots/bot-group-participation-command.ts b/src/main/bots/bot-group-participation-command.ts
 new file mode 100644
-index 00000000..109bfc6c
+index 00000000..4a968e32
 --- /dev/null
 +++ b/src/main/bots/bot-group-participation-command.ts
-@@ -0,0 +1,247 @@
+@@ -0,0 +1,251 @@
 +import type { Bot, BotAgent } from '../../shared/bot-types'
 +import { LOCAL_EXECUTION_HOST_ID } from '../../shared/execution-host/execution-host'
 +import type { AgentSessionExecutionLocation } from '../../shared/agent-session/lifecycle/agent-session-record'
 +import type { GlobalSettings } from '../../shared/settings/global-settings-types'
 +import { overlayEnvironmentVariables } from '../../shared/shell/launch/environment-overlay'
++import { folderWorkspaceKey } from '../../shared/workspace/identity/workspace-scope'
 +import {
 +  resolveStructuredAgentCommandAsync,
 +  type StructuredAgentCommand,
@@ -719,7 +726,7 @@ index 00000000..109bfc6c
 +  return {
 +    executionHostId: LOCAL_EXECUTION_HOST_ID,
 +    wslDistro: null,
-+    workspaceId: bot.folderWorkspaceId,
++    workspaceId: folderWorkspaceKey(bot.folderWorkspaceId),
 +    workspaceKind: 'folder'
 +  }
 +}
@@ -837,7 +844,10 @@ index 00000000..109bfc6c
 +  )
 +  const mergedEnv = sealParticipationEnv({
 +    ...overlaid,
-+    ...nixLaunchEnv
++    ...nixLaunchEnv,
++    ...(isSandboxed && (bot.agent === 'claude' || bot.agent === 'codex')
++      ? { ORCA_BOT_PARTICIPATION: '1' }
++      : {})
 +  })
 +
 +  try {
@@ -882,10 +892,10 @@ index 00000000..109bfc6c
 +}
 diff --git a/src/main/bots/bot-group-participation-contract.ts b/src/main/bots/bot-group-participation-contract.ts
 new file mode 100644
-index 00000000..1d60baa9
+index 00000000..c2c19d91
 --- /dev/null
 +++ b/src/main/bots/bot-group-participation-contract.ts
-@@ -0,0 +1,197 @@
+@@ -0,0 +1,260 @@
 +import * as z from 'zod'
 +import type { Bot, BotAgent } from '../../shared/bot-types'
 +import type { BotRole } from '../../shared/bots/bot-role'
@@ -1025,6 +1035,69 @@ index 00000000..1d60baa9
 +  readonly effort?: string
 +  readonly reason?: string
 +  readonly durationMs: number
++}
++
++export type ParticipationOutcomeClassification =
++  | 'answer'
++  | 'abstained'
++  | 'failed'
++  | 'unsupported'
++  | 'invalid_output'
++  | 'timed_out'
++  | 'canceled'
++
++export type ParticipationOutcomeDiagnostic = {
++  readonly roomId: string
++  readonly botId: string
++  readonly harness: BotAgent
++  readonly model?: string
++  readonly effort?: string
++  readonly status: ParticipationOutcomeStatus
++  readonly classification: ParticipationOutcomeClassification
++  readonly intent: ParticipationIntent
++  readonly interest: number
++  readonly canWait: boolean
++  readonly reason?: string
++  readonly durationMs: number
++}
++
++export function classifyParticipationOutcome(
++  outcome: Pick<ParticipationDecisionOutcome, 'status' | 'decision'>
++): ParticipationOutcomeClassification {
++  switch (outcome.status) {
++    case 'ok':
++      return outcome.decision.intent === 'answer' ? 'answer' : 'abstained'
++    case 'failed':
++      return 'failed'
++    case 'unsupported':
++      return 'unsupported'
++    case 'invalid_output':
++      return 'invalid_output'
++    case 'timed_out':
++      return 'timed_out'
++    case 'canceled':
++      return 'canceled'
++  }
++}
++
++export function formatParticipationDiagnostic(
++  outcome: ParticipationDecisionOutcome,
++  input: Pick<DecideParticipationInput, 'roomId'> & { readonly bot: Pick<ParticipationBotInput, 'id'> }
++): ParticipationOutcomeDiagnostic {
++  return {
++    roomId: input.roomId,
++    botId: input.bot.id,
++    harness: outcome.harness,
++    ...(outcome.model ? { model: outcome.model } : {}),
++    ...(outcome.effort ? { effort: outcome.effort } : {}),
++    status: outcome.status,
++    classification: classifyParticipationOutcome(outcome),
++    intent: outcome.decision.intent,
++    interest: outcome.decision.interest,
++    canWait: outcome.decision.canWait,
++    ...(outcome.reason ? { reason: outcome.reason } : {}),
++    durationMs: outcome.durationMs
++  }
 +}
 +
 +export type ParticipationParseResult =
@@ -2384,10 +2457,10 @@ index 00000000..823ea7b1
 +}
 diff --git a/src/main/bots/bot-group-participation.ts b/src/main/bots/bot-group-participation.ts
 new file mode 100644
-index 00000000..1ff304c4
+index 00000000..d2f35ae6
 --- /dev/null
 +++ b/src/main/bots/bot-group-participation.ts
-@@ -0,0 +1,214 @@
+@@ -0,0 +1,218 @@
 +import {
 +  FAIL_SAFE_PARTICIPATION_DECISION,
 +  clampParticipationTimeoutMs,
@@ -2424,6 +2497,8 @@ index 00000000..1ff304c4
 +  PARTICIPATION_MODEL_AUTO,
 +  ParticipationDecisionSchema,
 +  clampParticipationTimeoutMs,
++  classifyParticipationOutcome,
++  formatParticipationDiagnostic,
 +  parseParticipationDecision,
 +  validateParticipationDecisionValue
 +} from './bot-group-participation-contract'
@@ -2436,6 +2511,8 @@ index 00000000..1ff304c4
 +  ParticipationHumanMessage,
 +  ParticipationIntent,
 +  ParticipationMessageAuthor,
++  ParticipationOutcomeClassification,
++  ParticipationOutcomeDiagnostic,
 +  ParticipationOutcomeStatus,
 +  ParticipationParticipantSummary,
 +  ParticipationRecentMessage,
@@ -2938,10 +3015,10 @@ index 00000000..d034a2d0
 +})
 diff --git a/src/main/bots/nix-bot-group-participation-harnesses.test.ts b/src/main/bots/nix-bot-group-participation-harnesses.test.ts
 new file mode 100644
-index 00000000..0383b007
+index 00000000..317c6f10
 --- /dev/null
 +++ b/src/main/bots/nix-bot-group-participation-harnesses.test.ts
-@@ -0,0 +1,474 @@
+@@ -0,0 +1,508 @@
 +import { mkdtemp, rm } from 'node:fs/promises'
 +import { tmpdir } from 'node:os'
 +import { join } from 'node:path'
@@ -3117,8 +3194,42 @@ index 00000000..0383b007
 +      baseDeps(failedProbe)
 +    )
 +    expect(probeOutcome.status).toBe('failed')
++    expect(probeOutcome.reason).toBe('codex_mcp_probe_exit_1')
 +    expect(probeOutcome.decision).toEqual(FAIL_SAFE_PARTICIPATION_DECISION)
 +    expect(failedProbe.calls).toHaveLength(1)
++
++    // Sandboxed system-default Codex isolates its lock key per ephemeral participation dir,
++    // while managed CODEX_HOME keeps the shared account lock key.
++    const lockKeys: string[] = []
++    const defaultSandboxMock = createSpawnMock([
++      { exitCode: 0, stdout: '[]' },
++      { exitCode: 0, stdout: '{"intent":"pass","interest":0,"canWait":true}' }
++    ])
++    const defaultSandboxOutcome = await runParticipationHarness(
++      {
++        agent: 'codex',
++        command: {
++          binary: '/bin/sandbox-codex',
++          prefixArgs: [],
++          env: { PATH: '/usr/bin', HOME: '/home/jesse', ORCA_BOT_PARTICIPATION: '1' },
++          isSandboxed: true
++        },
++        model: 'gpt-6-luna',
++        effort: 'minimal',
++        prompt: 'test',
++        timeoutMs: 5_000
++      },
++      {
++        spawnAgent: defaultSandboxMock.spawnAgent,
++        stopProcess: defaultSandboxMock.stopProcess,
++        withCodexLock: async (key, run) => {
++          lockKeys.push(key)
++          return await run()
++        }
++      }
++    )
++    expect(defaultSandboxOutcome.status).toBe('ok')
++    expect(lockKeys[0]).toContain(':sandbox-participation:')
 +
 +    const rejectedModel = createSpawnMock([
 +      { exitCode: 0, stdout: '[]' },
@@ -3586,25 +3697,51 @@ index 00000000..21ff7028
 +}
 diff --git a/src/main/bots/nix-bot-group-participation.test.ts b/src/main/bots/nix-bot-group-participation.test.ts
 new file mode 100644
-index 00000000..5dad6914
+index 00000000..55510f60
 --- /dev/null
 +++ b/src/main/bots/nix-bot-group-participation.test.ts
-@@ -0,0 +1,379 @@
+@@ -0,0 +1,627 @@
 +import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises'
 +import { tmpdir } from 'node:os'
 +import { join } from 'node:path'
 +import { afterEach, describe, expect, it, vi } from 'vitest'
 +import { BOT_AGENTS } from '../../shared/bot-types'
++
++vi.mock('../../shared/nix-host-bots', () => ({
++  nixHostBotCommands: {
++    'host-tohru': {
++      codex: '/nix/store/fake/bin/codex',
++      claude: '/nix/store/fake/bin/claude'
++    },
++    'host-chad': {
++      claude: '/nix/store/fake/bin/claude'
++    }
++  }
++}))
++
++vi.mock('../../shared/nix-global-settings', () => ({
++  nixGlobalSettings: {
++    agentCmdOverrides: {
++      claude: '~/.orca/nix/bin/orca-sandbox-launch orca-sandbox claude',
++      codex: '~/.orca/nix/bin/orca-sandbox-launch orca-sandbox codex',
++      antigravity: '~/.orca/nix/bin/orca-sandbox-launch orca-sandbox antigravity'
++    }
++  }
++}))
++
 +import {
 +  FAIL_SAFE_PARTICIPATION_DECISION,
 +  PARTICIPATION_HARNESS_CAPABILITIES,
 +  PARTICIPATION_MAX_OUTPUT_BYTES,
++  classifyParticipationOutcome,
 +  createBotGroupParticipationDecider,
 +  decideParticipation,
 +  decideParticipationDetailed,
++  formatParticipationDiagnostic,
 +  parseParticipationDecision,
 +  resolveParticipationModelAndEffort
 +} from './bot-group-participation'
++import { resolveBotHarnessCommand } from './bot-group-participation-command'
 +import {
 +  buildParticipationPromptContext,
 +  renderParticipationPrompt
@@ -3967,6 +4104,228 @@ index 00000000..5dad6914
 +      status: 'invalid_output',
 +      decision: FAIL_SAFE_PARTICIPATION_DECISION
 +    })
++  })
++})
++
++describe('canonical bot folder routing, sandbox participation marker, and secret-free diagnostics', () => {
++  const sandboxOverrides = {
++    claude: '~/.orca/nix/bin/orca-sandbox-launch orca-sandbox claude',
++    codex: '~/.orca/nix/bin/orca-sandbox-launch orca-sandbox codex',
++    antigravity: '~/.orca/nix/bin/orca-sandbox-launch orca-sandbox antigravity'
++  }
++
++  it('routes native host bots by canonical folderWorkspaceKey and marks sandboxed Claude/Codex bids', async () => {
++    if (process.platform !== 'linux') {
++      return
++    }
++    const bots = [
++      { id: 'host-tohru', hostId: 'local' as const, folderWorkspaceId: 'tohru-home' },
++      { id: 'host-chad', hostId: 'local' as const, folderWorkspaceId: 'chad-home' },
++      { id: 'sandbox-elma', hostId: 'local' as const, folderWorkspaceId: 'elma-home' },
++      { id: 'sandbox-lucoa', hostId: 'local' as const, folderWorkspaceId: 'lucoa-home' },
++      { id: 'sandbox-ilulu', hostId: 'local' as const, folderWorkspaceId: 'ilulu-home' }
++    ]
++    const deps = {
++      getSettings: () => ({ agentCmdOverrides: sandboxOverrides }),
++      getBots: () => bots,
++      dataDirectory: '/tmp/orca-data',
++      botsRoot: '/tmp/orca-bots',
++      resolveAccountEnv: async () => ({ PATH: '/usr/bin', HOME: '/home/jesse' }),
++      resolveCommand: async ({
++        agent,
++        settings
++      }: {
++        readonly agent: string
++        readonly settings: { readonly agentCmdOverrides?: Partial<Record<string, string>> }
++      }) => {
++        const override = settings.agentCmdOverrides?.[agent] ?? agent
++        const [command, ...prefixArgs] = override.split(' ')
++        return { command: command!, prefixArgs }
++      }
++    }
++
++    const tohru = await resolveBotHarnessCommand(
++      makeBot({
++        id: 'host-tohru',
++        name: 'Tohru',
++        agent: 'codex',
++        hostId: 'local',
++        folderWorkspaceId: 'tohru-home'
++      }),
++      deps
++    )
++    expect(tohru).toMatchObject({
++      ok: true,
++      command: {
++        binary: '/nix/store/fake/bin/codex',
++        prefixArgs: [],
++        isSandboxed: false
++      }
++    })
++    if (tohru.ok) {
++      expect(tohru.command.env.ORCA_SANDBOX_LAUNCH).toBe('0')
++      expect(tohru.command.env.ORCA_BOT_PARTICIPATION).toBeUndefined()
++    }
++
++    const chad = await resolveBotHarnessCommand(
++      makeBot({
++        id: 'host-chad',
++        name: 'Chad',
++        agent: 'claude',
++        hostId: 'local',
++        folderWorkspaceId: 'chad-home'
++      }),
++      deps
++    )
++    expect(chad).toMatchObject({
++      ok: true,
++      command: {
++        binary: '/nix/store/fake/bin/claude',
++        prefixArgs: [],
++        isSandboxed: false
++      }
++    })
++    if (chad.ok) {
++      expect(chad.command.env.ORCA_SANDBOX_LAUNCH).toBe('0')
++      expect(chad.command.env.ORCA_BOT_PARTICIPATION).toBeUndefined()
++    }
++
++    const elma = await resolveBotHarnessCommand(
++      makeBot({
++        id: 'sandbox-elma',
++        name: 'Elma',
++        agent: 'claude',
++        hostId: 'local',
++        folderWorkspaceId: 'elma-home'
++      }),
++      deps
++    )
++    expect(elma).toMatchObject({
++      ok: true,
++      command: {
++        binary: '~/.orca/nix/bin/orca-sandbox-launch',
++        prefixArgs: ['orca-sandbox', 'claude'],
++        isSandboxed: true
++      }
++    })
++    if (elma.ok) {
++      expect(elma.command.env.ORCA_SANDBOX_LAUNCH).toBe('1')
++      expect(elma.command.env.ORCA_BOT_PARTICIPATION).toBe('1')
++      expect(elma.command.env.CLAUDE_CONFIG_DIR).toBeUndefined()
++    }
++
++    const lucoa = await resolveBotHarnessCommand(
++      makeBot({
++        id: 'sandbox-lucoa',
++        name: 'Lucoa',
++        agent: 'codex',
++        hostId: 'local',
++        folderWorkspaceId: 'lucoa-home'
++      }),
++      deps
++    )
++    expect(lucoa).toMatchObject({
++      ok: true,
++      command: {
++        binary: '~/.orca/nix/bin/orca-sandbox-launch',
++        prefixArgs: ['orca-sandbox', 'codex'],
++        isSandboxed: true
++      }
++    })
++    if (lucoa.ok) {
++      expect(lucoa.command.env.ORCA_SANDBOX_LAUNCH).toBe('1')
++      expect(lucoa.command.env.ORCA_BOT_PARTICIPATION).toBe('1')
++      expect(lucoa.command.env.CODEX_HOME).toBeUndefined()
++    }
++
++    // Sandboxed Antigravity must NOT receive ORCA_BOT_PARTICIPATION and remains held.
++    const ilulu = await resolveBotHarnessCommand(
++      makeBot({
++        id: 'sandbox-ilulu',
++        name: 'Ilulu',
++        agent: 'antigravity',
++        hostId: 'local',
++        folder: 'ilulu',
++        folderWorkspaceId: 'ilulu-home'
++      }),
++      deps
++    )
++    expect(ilulu).toMatchObject({ ok: true, command: { isSandboxed: true } })
++    if (ilulu.ok) {
++      expect(ilulu.command.env.ORCA_BOT_PARTICIPATION).toBeUndefined()
++    }
++  })
++
++  it('distinguishes genuine abstention from failure, unsupported, invalid output, timeout, and cancellation without leaking chat text', () => {
++    const input = makeInput({
++      roomId: 'room-dragon-squad',
++      bot: makeBot({ id: 'bot-kanna', personaSummary: 'SECRET_PERSONA_TOKEN' }),
++      humanMessage: 'TOP_SECRET_HUMAN_TEXT'
++    })
++    const cases = [
++      {
++        status: 'ok' as const,
++        decision: { intent: 'answer' as const, interest: 80, canWait: false },
++        expected: 'answer'
++      },
++      {
++        status: 'ok' as const,
++        decision: { intent: 'listen' as const, interest: 30, canWait: true },
++        expected: 'abstained'
++      },
++      {
++        status: 'ok' as const,
++        decision: { intent: 'pass' as const, interest: 5, canWait: true },
++        expected: 'abstained'
++      },
++      {
++        status: 'failed' as const,
++        decision: FAIL_SAFE_PARTICIPATION_DECISION,
++        reason: 'codex_mcp_probe_exit_2',
++        expected: 'failed'
++      },
++      {
++        status: 'unsupported' as const,
++        decision: FAIL_SAFE_PARTICIPATION_DECISION,
++        reason: 'sandboxed_antigravity_denial_unverified',
++        expected: 'unsupported'
++      },
++      {
++        status: 'invalid_output' as const,
++        decision: FAIL_SAFE_PARTICIPATION_DECISION,
++        reason: 'decision_schema_invalid',
++        expected: 'invalid_output'
++      },
++      {
++        status: 'timed_out' as const,
++        decision: FAIL_SAFE_PARTICIPATION_DECISION,
++        reason: 'timeout_exceeded',
++        expected: 'timed_out'
++      },
++      {
++        status: 'canceled' as const,
++        decision: FAIL_SAFE_PARTICIPATION_DECISION,
++        reason: 'aborted',
++        expected: 'canceled'
++      }
++    ]
++    for (const item of cases) {
++      const outcome = {
++        decision: item.decision,
++        status: item.status,
++        harness: 'claude' as const,
++        model: 'haiku',
++        ...(item.reason ? { reason: item.reason } : {}),
++        durationMs: 42
++      }
++      expect(classifyParticipationOutcome(outcome)).toBe(item.expected)
++      const diag = formatParticipationDiagnostic(outcome, input)
++      expect(diag.classification).toBe(item.expected)
++      expect(diag.status).toBe(item.status)
++      const serialized = JSON.stringify(diag)
++      expect(serialized).not.toContain('TOP_SECRET_HUMAN_TEXT')
++      expect(serialized).not.toContain('SECRET_PERSONA_TOKEN')
++    }
 +  })
 +})
 diff --git a/src/renderer/src/components/settings/bots/BotGeneralSettings.tsx b/src/renderer/src/components/settings/bots/BotGeneralSettings.tsx
