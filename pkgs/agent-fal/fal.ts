@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { hostAllowed } from "./config.ts";
 import type { Allowance, Config } from "./config.ts";
-import { Ledger, utcDay } from "./ledger.ts";
+import { covers, Ledger, RETENTION, utcDay } from "./ledger.ts";
 import type { SubmitRecord } from "./ledger.ts";
 import {
   clip, ENDPOINT, isObject, MAX_UPLOAD, MAX_UPLOAD_TOTAL, MAX_UPLOADS, money, object, Refused, REQUEST_ID, string, UPLOAD_REF, usd,
@@ -263,23 +263,39 @@ export class Fal {
   }
 
   // An active allowance replaces only the daily dollar cap, with a budget for its whole window; its
-  // spend still counts toward everyone's day, so other callers never get more than before.
-  private checkCaps(cost: number, endpoint: string, allowance: Allowance | null): void {
+  // spend still counts toward everyone's day, so other callers never get more than before. Its socket
+  // refuses everything outside the window, and while the allowance is configured, a shared-socket
+  // caller that says it is in the worktree is held to the budget as well as the daily cap.
+  private checkCaps(cost: number, endpoint: string, allowance: Allowance | null, caller: Caller): void {
     const { perRequestUsd, perDayUsd, perDayRequests } = this.config.limits;
     if (cost > perRequestUsd) {
       throw new Refused(`${endpoint} would cost up to ${usd(cost)}, over the ${usd(perRequestUsd)} per-request cap`);
     }
     const spent = this.ledger.spent(utcDay(this.now()));
     if (spent.requests + 1 > perDayRequests) throw new Refused(`today's cap of ${perDayRequests} fal requests is used up (UTC day)`);
-    if (this.allowanceActive(allowance)) {
-      const used = this.ledger.allowanceSpent(allowance);
-      if (money(used.usd + cost) > allowance.budgetUsd) {
-        throw new Refused(`${usd(cost)} more would pass the ${allowance.name} allowance of ${usd(allowance.budgetUsd)} (${usd(used.usd)} used since ${new Date(allowance.since).toISOString()}); ask the user`);
+    if (allowance !== null) {
+      if (!this.allowanceActive(allowance)) {
+        throw new Refused(`the ${allowance.name} fal allowance runs from ${new Date(allowance.since).toISOString()} to ${new Date(allowance.expires).toISOString()}, so its socket refuses every submit now; ask the user`);
       }
+      this.checkBudget(allowance, cost);
       return;
     }
     if (money(spent.usd + cost) > perDayUsd) {
       throw new Refused(`${usd(cost)} more would pass today's ${usd(perDayUsd)} fal cap (${usd(spent.usd)} spent, UTC day)`);
+    }
+    for (const entry of this.config.allowances) {
+      if (covers(entry, caller)) this.checkBudget(entry, cost);
+    }
+  }
+
+  private checkBudget(allowance: Allowance, cost: number): void {
+    // Older submits may have left the ledger, so the budget can no longer be counted.
+    if (this.now() - allowance.since >= RETENTION) {
+      throw new Refused(`the ${allowance.name} fal allowance is too old to count; ask the user to remove it`);
+    }
+    const used = this.ledger.allowanceSpent(allowance);
+    if (money(used.usd + cost) > allowance.budgetUsd) {
+      throw new Refused(`${usd(cost)} more would pass the ${allowance.name} allowance of ${usd(allowance.budgetUsd)} (${usd(used.usd)} used since ${new Date(allowance.since).toISOString()}); ask the user`);
     }
   }
 
@@ -367,7 +383,7 @@ export class Fal {
       }
     };
     guard();
-    this.checkCaps(configured, endpoint, allowance);
+    this.checkCaps(configured, endpoint, allowance, caller);
 
     const urls: string[] = [];
     for (const file of uploads) urls.push(await this.upload(file));
@@ -383,7 +399,7 @@ export class Fal {
 
     const record = await this.ledger.withLock(() => {
       guard();
-      this.checkCaps(cost, endpoint, allowance);
+      this.checkCaps(cost, endpoint, allowance, caller);
       const entry: SubmitRecord = {
         id: randomUUID(), requestId: null, endpoint, inputHash, cost, status: "submitting", ts: this.now(), caller,
         statusUrl: null, responseUrl: null, cancelUrl: null,

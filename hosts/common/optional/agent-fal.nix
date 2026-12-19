@@ -89,7 +89,8 @@ in
         submit through it skips `limits.perDayUsd` and is held to `budgetUsd` for the whole window,
         counting every submit since `since` through that socket or whose caller said it was in the
         worktree. Every other cap still applies, its spend still counts toward everyone's day, and
-        outside the window it gets the ordinary caps. Remove the entry to end it.
+        outside the window its socket refuses everything. A shared-socket caller in the worktree is
+        held to the budget too while the entry exists. Remove the entry to end it.
       '';
       default = { };
       type = lib.types.attrsOf (

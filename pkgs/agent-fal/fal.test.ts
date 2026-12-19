@@ -674,12 +674,46 @@ test("an allowance replaces the daily dollar cap with a budget for its whole win
   assert.deepEqual(object(models["allowance"])["remainingUsd"], 0.2);
   assert.equal(fal.models()["allowance"], undefined);
   assert.equal(ledger.records.filter((record) => record.allowance === "pin").length, 5);
-  // Past its window the allowance socket gets the ordinary caps back.
-  tick(3 * 86400_000);
-  await submit(pin, "pin");
-  await submit(pin, "pin");
-  await refusal(submit(pin, "pin"), /today's \$2\.00 fal cap/);
-  assert.equal(fake.submits().length, 8);
+  assert.equal(fake.submits().length, 6);
+});
+
+test("an exhausted or expired allowance can't fall back to the daily cap", async (t) => {
+  const { fake, fal, submit, tick } = await allowanceSetup(t);
+  for (let i = 0; i < 2; i++) await submit(pin, "pin");
+  tick(86400_000);
+  for (let i = 0; i < 4; i++) await submit(pin, "pin");
+  await refusal(submit(pin, "pin"), /pass the pin allowance/);
+  // A new UTC day with room under the daily cap: the shared socket still holds the worktree to its budget.
+  tick(86400_000);
+  await refusal(submit(pin, null), /pass the pin allowance of \$5\.00 \(\$4\.80 used/);
+  await refusal(submit(pin, "pin"), /pass the pin allowance/);
+  await submit(who, null);
+  // Past the window its socket refuses everything, and the shared socket keeps the budget.
+  tick(86400_000);
+  await refusal(submit(pin, "pin"), /runs from 2026-12-16T00:00:00\.000Z to 2026-12-19T00:00:00\.000Z, so its socket refuses/);
+  await refusal(submit(pin, null), /pass the pin allowance/);
+  const outside = caller({ cwd: "/w/sabrefish-2", root: "/w/sabrefish-2", sandbox: "test", session: "" }, 44);
+  await submit(outside, null);
+  // Once the ledger may have dropped its submits, the worktree gets nothing until the entry is removed.
+  tick(30 * 86400_000);
+  await refusal(submit(pin, null), /too old to count; ask the user to remove it/);
+  await submit(who, null);
+  assert.equal(object(fal.models("pin")["allowance"])["active"], false);
+  assert.equal(fake.submits().length, 9);
+});
+
+test("an allowance's socket refuses before its window", async (t) => {
+  const env = await setup(t, { limits: { perRequestUsd: 1, perDayUsd: 2, perDayRequests: 60 }, allowances: [{ ...PIN, since: "2026-12-17T00:00:00Z" }] });
+  await refusal(env.fal.submit({ endpoint: MESHY, input: {} }, pin, "pin"), /so its socket refuses every submit now/);
+  assert.equal(env.fake.submits().length, 0);
+});
+
+test("the shared socket holds a worktree caller to its allowance only when it is inside", async (t) => {
+  const { submit } = await allowanceSetup(t);
+  const nested = caller({ cwd: "/w/sabrefish/a/b", root: "/elsewhere", sandbox: "test", session: "" }, 45);
+  await submit(nested, null);
+  await submit(pin, null);
+  await refusal(submit(nested, null), /today's \$2\.00 fal cap/);
 });
 
 test("an allowance keeps the per-request and request-count caps", async (t) => {
@@ -699,10 +733,10 @@ test("concurrent and unclear submits count against an allowance", async (t) => {
     await hold.promise;
     return json({ detail: "boom" }, 502);
   });
-  const first = Array.from({ length: 7 }, () => submit(pin, "pin"));
+  const settled = Promise.allSettled(Array.from({ length: 7 }, () => submit(pin, "pin")));
   await new Promise((resolve) => setTimeout(resolve, 50));
   hold.resolve();
-  const results = await Promise.allSettled(first);
+  const results = await settled;
   // $0.80 each: six in flight fill $4.80 of the $5 budget, so the seventh is refused before reaching fal,
   // and the six unclear answers stay counted.
   assert.equal(n, 6);

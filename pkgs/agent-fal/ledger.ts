@@ -23,7 +23,7 @@ export interface SubmitRecord {
   allowance?: string;
 }
 
-const RETENTION = 30 * 86400_000;
+export const RETENTION = 30 * 86400_000;
 const STATUSES = new Set(["submitting", "submitted", "uncertain", "rejected"]);
 
 function isRecord(value: unknown): value is SubmitRecord {
@@ -33,6 +33,11 @@ function isRecord(value: unknown): value is SubmitRecord {
     && typeof value["cost"] === "number" && typeof value["ts"] === "number"
     && typeof value["status"] === "string" && STATUSES.has(value["status"]) && isObject(value["caller"])
     && (value["allowance"] === undefined || typeof value["allowance"] === "string");
+}
+
+export function covers(allowance: Allowance, caller: Caller): boolean {
+  const within = (path: string) => path === allowance.worktree || path.startsWith(`${allowance.worktree}/`);
+  return within(caller.root) || within(caller.cwd);
 }
 
 export function utcDay(ms: number): string {
@@ -114,12 +119,11 @@ export class Ledger {
   // What an allowance has used: its own submits, plus any other submit whose self-reported caller
   // was in its worktree. The self-reported part can only raise the total.
   allowanceSpent(allowance: Allowance): { usd: number; requests: number } {
-    const within = (path: string) => path === allowance.worktree || path.startsWith(`${allowance.worktree}/`);
     let usd = 0;
     let requests = 0;
     for (const record of this.records) {
       if (record.status === "rejected" || record.ts < allowance.since) continue;
-      if (record.allowance !== allowance.name && !within(record.caller.root) && !within(record.caller.cwd)) continue;
+      if (record.allowance !== allowance.name && !covers(allowance, record.caller)) continue;
       usd += record.cost;
       requests++;
     }

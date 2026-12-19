@@ -80,8 +80,11 @@ updated host client from the same worktree or start a fresh sandbox.
   whose self-reported caller was in the worktree, so it includes earlier and in-flight submits
   and doesn't reset at UTC midnight. The per-request and request-count caps still apply, and its
   spend still counts toward everyone's day, so other callers never get more than before. Outside
-  its window the socket gets the ordinary caps, and an allowance the broker doesn't know refuses
-  every submit. `fal models` through it shows what is left. Remove the entry and switch to end
+  its window the socket refuses every submit, as it does for an allowance the broker doesn't
+  know. While the entry is configured, a shared-socket submit whose self-reported caller is in
+  the worktree (a sandbox started before the allowance, a disposable sibling or a host process)
+  must fit both the daily cap and the remaining budget, and is refused outright once `since` is
+  30 days old, when the ledger may have dropped what it spent. `fal models` through it shows what is left. Remove the entry and switch to end
   it; sandboxes started meanwhile keep a dead socket until they restart.
 - **Submits.** Before calling fal, the broker durably records the submit and its cost
   in `/var/lib/agent-broker-fal/ledger.json`. A clear 4xx from fal releases the
