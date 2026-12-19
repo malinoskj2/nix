@@ -93,6 +93,20 @@ const REQUIRED_SHARED_SNIPPETS = [
   "Still run benchmarks or full suites when Jesse explicitly requests them, and preserve mandatory automated landing checks.",
   "No comments unless the why is non-obvious.",
   "CARGO_TARGET_DIR=",
+  "Specialist handoffs are opt-in.",
+  "only when Jesse explicitly asks for that discipline's help",
+  "Ordinary work, including implementation, landing, fixes and coordination, sends no specialist request",
+  "A request for one discipline goes only to that discipline's bot",
+  "every mandatory automated check, landing gate and approval boundary below still applies",
+  "Only Tohru has agent authority to merge nix `main`, switch hosts, and push tohru `main`.",
+] as const;
+
+const FORBIDDEN_SHARED_SNIPPETS = [
+  "requests reviews and tests",
+  "request code review first",
+  "Request design review for visual changes",
+  "Request testing for user-facing behavior",
+  "Research that isn't tied to building something goes to her",
 ] as const;
 
 const CLAUDE_ONLY_MARKER = "Never use Fable for subagents";
@@ -367,6 +381,11 @@ function checkSnippetsAndHarnessMarkers(
     const count = countOccurrences(combined, snippet);
     if (count !== 1) {
       fail(`${setName}: expected shared snippet once, found ${String(count)}: ${snippet}`);
+    }
+  }
+  for (const snippet of FORBIDDEN_SHARED_SNIPPETS) {
+    if (combined.includes(snippet)) {
+      fail(`${setName}: automatic specialist routing left in: ${snippet}`);
     }
   }
 
