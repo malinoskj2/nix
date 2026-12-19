@@ -448,6 +448,22 @@ class Egress(unittest.TestCase):
             request = {"op": "register", "name": "sbx-e", "pid": os.getpid(), "networks": networks}
             self.assertFalse(self.control(request)["ok"], networks)
 
+    def test_zz_a_name_too_long_for_its_socket_is_refused_and_the_gate_keeps_answering(self):
+        fits = 107 - len(os.fsencode(f"{self.gate_root}/sandbox/")) - len("/proxy.sock")
+        self.assertGreater(fits, 8)
+        longest = "x" * fits
+        reply = self.control({"op": "register", "name": longest, "pid": os.getpid()})
+        self.assertTrue(reply["ok"], reply)
+        self.assertTrue(os.path.exists(f"{reply['dir']}/proxy.sock"))
+        self.assertTrue(self.control({"op": "unregister", "name": longest})["ok"])
+        reply = self.control({"op": "register", "name": "y" * (fits + 1), "pid": os.getpid()})
+        self.assertEqual(reply, {"ok": False, "error": "sandbox name too long for the gate's socket path"})
+        with open(f"{self.gate_root}/peers.json") as f:
+            self.assertNotIn("y" * (fits + 1), json.load(f))
+        again = self.control({"op": "register", "name": "sbx-f", "pid": os.getpid()})
+        self.assertTrue(again["ok"], again)
+        self.control({"op": "unregister", "name": "sbx-f"})
+
     def test_zz_a_runner_replaces_its_sandboxs_stack_networks(self):
         def peers():
             with open(f"{self.gate_root}/peers.json") as f:

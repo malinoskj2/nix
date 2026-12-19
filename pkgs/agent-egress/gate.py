@@ -15,6 +15,8 @@ import time
 NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$")
 POOL = ipaddress.ip_network("127.77.0.0/16")
 MAX_LINE = 4096
+# sockaddr_un.sun_path holds 108 bytes, the last a NUL.
+UNIX_PATH_MAX = 107
 
 
 def log(**record):
@@ -222,6 +224,8 @@ class Gate:
         async with self.lock:
             await self.reap()
             if op == "register":
+                if len(os.fsencode(os.path.join(self.directory(name), "proxy.sock"))) > UNIX_PATH_MAX:
+                    raise ValueError("sandbox name too long for the gate's socket path")
                 pid = request.get("pid")
                 if type(pid) is not int or pid <= 1:
                     raise ValueError("register needs the launcher's pid")

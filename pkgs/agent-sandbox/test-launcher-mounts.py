@@ -5,6 +5,7 @@ Docker is a stub that records the `docker create` arguments. The read-only parts
 then made unwritable by permissions, which stand in for the mounts, and Git runs in a worktree.
 """
 
+import hashlib
 import json
 import os
 import re
@@ -2034,6 +2035,39 @@ sys.exit(subprocess.run([{shutil.which("rmdir")!r}, *sys.argv[1:]]).returncode)
         self.assertIn(f"CODEX_HOME={managed}", argv_m)
         self.assertEqual(volumes_m[str(managed)], (str(managed), False))
         self.assertNotIn("--dangerously-bypass-approvals-and-sandbox", argv_m)
+
+    def name_of(self, argv):
+        name = argv[argv.index("--name") + 1]
+        # The egress gate binds /run/agent-broker/egress-gate/sandbox/<name>/proxy.sock.
+        self.assertLessEqual(len(f"/run/agent-broker/egress-gate/sandbox/{name}/proxy.sock"), 107, name)
+        return name
+
+    def test_default_names_fit_the_egress_gate_socket(self):
+        isolated = self.root / "orca-participation-names"
+        isolated.mkdir()
+        for agent in ("claude", "codex", "antigravity"):
+            with self.subTest(agent=agent):
+                argv, _ = self.launched("--participation", f"--{agent}", "--version", cwd=isolated)
+                self.assertRegex(self.name_of(argv), rf"^agent-sandbox-participation-{agent}-\d+$")
+        long = "a-checkout-with-a-name-far-longer-than-the-gate-socket-allows"
+        workdir = self.home / "projects" / long
+        workdir.mkdir(parents=True)
+        argv, _ = self.launched(cwd=workdir)
+        name = self.name_of(argv)
+        digest = hashlib.sha256(long.encode()).hexdigest()[:8]
+        self.assertRegex(name, rf"^agent-sandbox-{long[:20]}[a-z-]*[a-z]-{digest}-\d+$")
+        self.assertLessEqual(len(name), 56)
+
+    def test_a_chosen_name_too_long_for_the_gate_is_refused_before_docker(self):
+        isolated = self.root / "orca-participation-long"
+        isolated.mkdir()
+        name = "agent-sandbox-" + "x" * 43
+        for args in (("--participation", "--antigravity", "--version"), ()):
+            with self.subTest(args=args):
+                result = self.launch(*args, cwd=isolated if args else None, env={"AGENT_SANDBOX_NAME": name})
+                self.assertEqual(result.returncode, 2, result.stderr)
+                self.assertIn("is longer than 56 characters", result.stderr)
+                self.assertFalse((self.log / "create").exists())
 
     def test_participation_antigravity_gets_only_its_login_and_no_permission_bypass(self):
         agy_dir = self.home / ".gemini/antigravity-cli"

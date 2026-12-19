@@ -40,7 +40,9 @@ keeps Docker's default bridge and published ports, as before.
   address.
 - **Gate.** `agent-broker-egress-gate` gives each sandbox its own Unix socket,
   `/run/agent-broker/egress-gate/sandbox/<name>/proxy.sock`, mounted in the
-  sandbox at `/run/agent-egress`. The gate forwards each socket to the proxy
+  sandbox at `/run/agent-egress`. That path must fit a Unix socket's 107
+  bytes, so the launcher keeps sandbox names within 56 characters and the gate
+  refuses a longer one with an error rather than failing to bind it. The gate forwards each socket to the proxy
   from a loopback address of its own, and the proxy names the sandbox by that
   address. A process on the host that binds the same address isn't believed:
   the proxy also checks that the connection belongs to `agent-broker`. The

@@ -623,6 +623,28 @@ trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' HUP TERM
 
+# The egress gate binds /run/agent-broker/egress-gate/sandbox/<instance>/proxy.sock, and a Unix
+# socket path holds at most 107 bytes, so an instance name keeps within 56 characters. A long
+# default keeps its start and a digest of the whole; a name the caller chose must already fit.
+instance_name() {
+  local alias=$1 suffix=-$$ name digest kept
+  if [[ -n ${AGENT_SANDBOX_NAME:-} ]]; then
+    name=$AGENT_SANDBOX_NAME
+  else
+    name=agent-sandbox-$alias$suffix
+    if ((${#name} > 56)); then
+      digest=$(printf '%s' "$alias" | sha256sum)
+      kept=${alias:0:$((33 - ${#suffix}))}
+      name=agent-sandbox-${kept%"${kept##*[!-._]}"}-${digest:0:8}$suffix
+    fi
+  fi
+  if ((${#name} > 56)); then
+    echo "agent-sandbox: sandbox name $name is longer than 56 characters" >&2
+    return 1
+  fi
+  printf '%s\n' "$name"
+}
+
 run_participation_sandbox() {
   local part_home account_variable account_home name
   local -a account_args=()
@@ -699,7 +721,7 @@ run_participation_sandbox() {
   fi
 
   workdir=/tmp/work
-  sandbox_instance=${AGENT_SANDBOX_NAME:-agent-sandbox-participation-$agent-$$}
+  sandbox_instance=$(instance_name "participation-$agent") || exit 2
   preview_address=127.0.0.1
   egress_args=()
   egress_runner_args=()
@@ -913,7 +935,7 @@ if [[ -n $steam ]]; then
   fi
 fi
 
-sandbox_instance=${AGENT_SANDBOX_NAME:-agent-sandbox-$(basename "$workdir")-$$}
+sandbox_instance=$(instance_name "$(basename "$workdir")") || exit 2
 
 # Preview ports are published on every interface, and their URLs use the LAN
 # address, so the links also open on other devices.

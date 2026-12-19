@@ -87,8 +87,16 @@ if [[ ! $alias =~ ^[A-Za-z0-9][A-Za-z0-9_.-]*$ ]]; then
 fi
 
 # Keep the agent-sandbox- prefix so agent-sandbox-kill's container filter
-# still matches harness instances.
-instance=agent-sandbox-$alias-h$$-$RANDOM
+# still matches harness instances. The egress gate binds
+# /run/agent-broker/egress-gate/sandbox/<instance>/proxy.sock, and a Unix socket path holds at
+# most 107 bytes, so a long alias keeps its start and a digest of the whole.
+suffix=-h$$-$RANDOM
+instance=agent-sandbox-$alias$suffix
+if ((${#instance} > 56)); then
+  digest=$(printf '%s' "$alias" | sha256sum)
+  kept=${alias:0:$((33 - ${#suffix}))}
+  instance=agent-sandbox-${kept%"${kept##*[!-._]}"}-${digest:0:8}$suffix
+fi
 echo "agent-sandbox-exec: starting instance $instance" >&2
 
 finish_launch() {

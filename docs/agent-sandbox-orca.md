@@ -115,7 +115,9 @@ unit that the SSH helper still uses for its long-lived container.
 Every invocation creates its own fresh instance of
 that sandbox: a new container from the sandbox image, named
 `agent-sandbox-<suffix>-h<id>`, with the agent as the container's main
-process. Harnesses on one service never share a runtime, the container lives
+process. A name longer than 56 characters keeps the start of its suffix and
+adds an eight-character digest of the whole, so the egress gate's socket path
+for it stays within the 107 bytes a Unix socket allows. Harnesses on one service never share a runtime, the container lives
 exactly as long as its harness, so the last harness to quit takes its whole
 instance down, and a later launch starts from a fresh container. Only state
 mapped from the host carries over between instances: the persistent sandbox

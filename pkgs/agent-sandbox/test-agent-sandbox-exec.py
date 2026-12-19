@@ -370,10 +370,54 @@ class SandboxAliasTest(Harness):
         isolated.mkdir(parents=True)
         for agent in ("antigravity", "agy"):
             with self.subTest(agent=agent):
-                alias, cwd, args = self.alias(self.launch(isolated, agent, ORCA_BOT_PARTICIPATION="1"))
-                self.assertEqual(alias, "sandbox-antigravity-participation")
+                result = self.launch(isolated, agent, ORCA_BOT_PARTICIPATION="1")
+                alias, cwd, args = self.alias(result)
+                self.assertBoundedName(result.stdout.split()[0], "sandbox-antigravity-participation")
                 self.assertEqual(cwd, str(isolated))
                 self.assertEqual(args, ["--participation", "--antigravity", "--flag"])
+
+    def assertBoundedName(self, name, alias):
+        # The egress gate's socket, /run/agent-broker/egress-gate/sandbox/<name>/proxy.sock, must
+        # fit sockaddr_un's 107 bytes.
+        self.assertLessEqual(len(f"/run/agent-broker/egress-gate/sandbox/{name}/proxy.sock"), 107, name)
+        match = re.fullmatch(r"agent-sandbox-(.+)(-h(\d+)-\d+)", name)
+        self.assertIsNotNone(match, name)
+        kept, suffix, pid = match.groups()
+        self.assertGreater(int(pid), 1)
+        whole = f"agent-sandbox-{alias}{suffix}"
+        if len(whole) <= 56:
+            self.assertEqual(name, whole)
+            return
+        digest = hashlib.sha256(alias.encode()).hexdigest()[:8]
+        self.assertLessEqual(len(name), 56, name)
+        self.assertEqual(kept, f"{alias[: 33 - len(suffix)].rstrip('-._')}-{digest}")
+
+    def test_every_participation_name_fits_the_egress_gate_socket(self):
+        isolated = self.home / "orca-participation-any"
+        for agent in ("claude", "codex", "antigravity"):
+            with self.subTest(agent=agent):
+                result = self.launch(isolated, agent, ORCA_BOT_PARTICIPATION="1")
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertBoundedName(result.stdout.split()[0], f"sandbox-{agent}-participation")
+        # The largest pid (pid_max 4194304) and $RANDOM still fit once a long alias is shortened.
+        longest = "agent-sandbox-" + "a" * (33 - len("-h4194304-32767")) + "-12345678-h4194304-32767"
+        self.assertEqual(len(longest), 56)
+
+    def test_long_repository_names_are_shortened_and_stay_distinct(self):
+        names = set()
+        for name in (
+            "a-very-long-repository-name-for-a-worktree-one",
+            "a-very-long-repository-name-for-a-worktree-two",
+        ):
+            with self.subTest(name=name):
+                repo = git_init(self.home / name)
+                result = self.launch(repo)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                instance = result.stdout.split()[0]
+                self.assertBoundedName(instance, f"sandbox-{name}")
+                self.assertIn(f"starting instance {instance}", result.stderr)
+                names.add(instance.rsplit("-h", 1)[0])
+        self.assertEqual(len(names), 2, names)
 
     def test_participation_refuses_opencode(self):
         isolated = self.home / "orca-participation-xyz"
