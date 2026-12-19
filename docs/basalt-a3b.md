@@ -153,7 +153,7 @@ RTX 5090 setup, by Maxrio9 and Nipale-ai.
 The OpenCode entries have the same limits and capabilities as the other two.
 Both aliases join the same llama-swap group, so loading one unloads any other
 engine, aktor or uncensored; only one Basalt model is ever loaded. Key, CORS, loopback binding, the sandbox bridge, staging, the SSD-only
-rule, idle unload and the scheduler bypass are the same as for the other
+rule and idle unload are the same as for the other
 aliases.
 
 ### Host RAM and speed
@@ -227,13 +227,9 @@ The first inference request starts this process chain:
 llama-swap → profile loader → local-models run → engine supervisor → Basalt
 ```
 
-Like OpenCode's other local models, it never asks the GPU scheduler: a load
-starts at once even while another job, a sandbox or a game holds a lease,
-exclusive or not ([GPU reservations](gpu-scheduler.md#opencodes-local-models)).
 The loader asks the host to stage the pack (`local-models stage`, at most 15
 seconds, ignoring failure) before `local-models run`, so a first load can read
-from the SSD copy. The loader and the engine supervisor set an empty `GPU_LEASE_ID`,
-so Basalt's VRAM is counted as use outside every lease.
+from the SSD copy.
 The proxy's 900-second idle timeout terminates the backend process tree.
 The loader is a subreaper: it forwards the stop, kills what remains after five
 seconds and exits only once every descendant is gone.
@@ -296,8 +292,8 @@ not silently reduce context or change KV precision.
 
 `checks.x86_64-linux.basalt-a3b` exercises configuration, real proxy lazy
 startup, conflicting listeners, alias switches, idle unload, reload,
-manual unload, and a loader that stages the pack and starts the engine
-without calling `gpu-run`, with fixture engines. These checks load no model.
+manual unload, and a loader that stages the pack and starts a fixture engine.
+These checks load no model.
 `checks.x86_64-linux.basalt-a3b-ffmpeg` runs the upstream CPU-only decoder
 library check and requires video support to be available.
 `checks.x86_64-linux.basalt-a3b-media` exercises the upstream remote-only
@@ -316,7 +312,7 @@ remain denied. The proof requires the first and only tool call to read the
 exact absolute marker successfully and return its unpredictable contents.
 Any wrong path, failed read, retry, or other tool request fails verification,
 even when OpenCode denied its execution. Raw client logs stay local.
-It records request timings, OpenCode events, and GPU scheduler samples, and
+It records request timings, OpenCode events, and `nvidia-smi` samples, and
 checks unloads through llama-swap's `/running`. The tool removes an old `PASS` before preflight.
 Sampler failures cancel requests and subprocesses. A new `PASS` appears
 only after requests, final unload, and the telemetry sampler have settled

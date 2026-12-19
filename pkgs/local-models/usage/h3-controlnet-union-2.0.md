@@ -67,14 +67,9 @@ Two routes; the ComfyUI one is the simpler to start with.
 
 ```sh
 local-models preflight open-h3-regenerate-2k h3-controlnet-union-2.0 --scan VideoX-Fun
-gpu-run --exclusive --name "h3 controlnet" \
-  --model open-h3-regenerate-2k --model h3-controlnet-union-2.0 -- \
-  local-models run open-h3-regenerate-2k h3-controlnet-union-2.0 -- \
+local-models run open-h3-regenerate-2k h3-controlnet-union-2.0 -- \
   bash -c 'cd ~/work/VideoX-Fun && .venv/bin/python examples/minimax_h3_fun/predict_v2v_control.py'
 ```
-
-Use `--exclusive` until a run has measured the peak; then reserve
-`--vram <peak>`.
 
 ## Pitfalls
 

@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os'
 import { fileURLToPath } from 'node:url'
 import { promisify } from 'node:util'
 
-import { supervise } from '../gpu-scheduler/supervise.ts'
+import { supervise } from '../model-supervisor/supervise.ts'
 import { ALIASES, cachedPack, engineConfig, isAktor, packOf, parseAlias, proxyConfig } from './profile.ts'
 import { serviceKey } from './key.ts'
 import { createBridge } from './bridge.ts'
@@ -20,9 +20,6 @@ function parsePort(value: string | undefined): number {
   return number
 }
 
-// OpenCode's local models bypass the GPU scheduler by the owner's decision: a load never
-// waits for, books or is stopped by a reservation, and the engine runs with an empty
-// GPU_LEASE_ID, so its VRAM counts as outside every lease.
 async function load(alias: string | undefined, port: string | undefined): Promise<number> {
   const selected = parseAlias(alias)
   const number = parsePort(port)
@@ -32,11 +29,10 @@ async function load(alias: string | undefined, port: string | undefined): Promis
   await execute('local-models', ['stage', pack.alias], { timeout: 15000 }).catch((error: unknown) => {
     process.stderr.write(`basalt-a3b: could not ask for model staging: ${error instanceof Error ? error.message : String(error)}\n`)
   })
-  const { code } = await supervise({
+  return supervise({
     command: ['local-models', 'run', pack.alias, '--', process.execPath, cli, 'engine', selected, String(number)],
-    fd: 2, lease: '', killAfter: 5,
+    killAfter: 5,
   })
-  return code
 }
 
 async function engine(alias: string | undefined, port: string | undefined): Promise<number> {
@@ -55,8 +51,7 @@ async function engine(alias: string | undefined, port: string | undefined): Prom
   try {
     const config = join(temporary, 'config.json')
     await writeFile(config, JSON.stringify(engineConfig(root, selected, number)), { mode: 0o600 })
-    const { code } = await supervise({ command: [server, '--config', config], fd: 2, lease: '', killAfter: 2 })
-    return code
+    return await supervise({ command: [server, '--config', config], killAfter: 2 })
   } finally {
     await rm(temporary, { recursive: true, force: true })
   }
@@ -88,10 +83,9 @@ async function main(): Promise<number> {
     const config = join(temporary, 'proxy.json')
     await writeFile(config, JSON.stringify(proxyConfig([process.execPath, cli], key)), { mode: 0o600 })
     process.stderr.write(`basalt-a3b: lazy loopback listener 127.0.0.1:8742; ${ALIASES.join(', ')}\n`)
-    const result = await supervise({
-      command: ['llama-swap', '-config', config, '-listen', '127.0.0.1:8742'], fd: 2, lease: '', killAfter: 5,
+    return await supervise({
+      command: ['llama-swap', '-config', config, '-listen', '127.0.0.1:8742'], killAfter: 5,
     })
-    return result.code
   } finally {
     await rm(temporary, { recursive: true, force: true })
   }

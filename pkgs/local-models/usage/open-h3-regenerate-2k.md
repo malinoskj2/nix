@@ -70,16 +70,14 @@ of links into `$MODEL_LOAD_ROOT/<alias>` inside the leased command:
 
 ```sh
 local-models preflight open-h3-regenerate-2k --scan Sana/models/Open-H3-Regenerate-2K
-gpu-run --exclusive --name "open-h3 refine" --model open-h3-regenerate-2k -- \
-  local-models run open-h3-regenerate-2k -- \
+local-models run open-h3-regenerate-2k -- \
   bash -c 'cd ~/work/Sana/models/Open-H3-Regenerate-2K && \
     .venv/bin/python infer.py --weights ~/work/open-h3-weights --fwd standard \
       --input-video draft.mp4 --prompt "..." --output out.mp4'
 ```
 
 Swap in `open-h3-regenerate-2k-ic` and `IC/infer.py --input draft.mp4
---caption "..."` for the IC variant. Reserve `--vram <peak>` once a run has
-measured it.
+--caption "..."` for the IC variant.
 
 ## Pitfalls
 

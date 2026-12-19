@@ -1,6 +1,6 @@
 {
   basalt,
-  gpu-scheduler,
+  callPackage,
   esbuild,
   lib,
   llama-cpp-cuda,
@@ -14,6 +14,7 @@
   writeShellApplication,
 }:
 let
+  native = callPackage ../model-supervisor { };
   runtimeSource = lib.fileset.toSource {
     root = ../.;
     fileset = lib.fileset.unions [
@@ -21,8 +22,8 @@ let
         file:
         file.hasExt "ts" && !lib.hasSuffix ".test.ts" file.name && !lib.hasSuffix ".fixture.ts" file.name
       ) ./.)
-      ../gpu-scheduler/linux.ts
-      ../gpu-scheduler/supervise.ts
+      ../model-supervisor/linux.ts
+      ../model-supervisor/supervise.ts
     ];
   };
   testSource = lib.fileset.toSource {
@@ -32,7 +33,7 @@ let
   runtime = runCommand "qwen-prompt-runtime" { nativeBuildInputs = [ esbuild ]; } ''
     mkdir -p "$out"
     esbuild ${runtimeSource}/qwen-prompt/main.ts --bundle --platform=node --target=node24 --format=esm --outfile="$out/main.mjs"
-    ln -s ${gpu-scheduler.linux} "$out/linux.node"
+    ln -s ${native} "$out/linux.node"
   '';
   supervisor = command "qwen-supervise" "supervise" [ ] "";
   runtimeInputs = [
@@ -97,11 +98,10 @@ symlinkJoin {
       }
       ''
         cp ${testSource}/*.ts .
-        ln -s ${gpu-scheduler.linux} linux.node
+        ln -s ${native} linux.node
         export QWEN_TEST_BIN=${testCommands}/bin
         export QWEN_TEST_OPENCODE=${lib.getExe unstable.opencode}
         export QWEN_TEST_SCRIPT=${lib.getExe' util-linux "script"}
-        export QWEN_TEST_SCHEDULER_BIN=${gpu-scheduler}/bin
         node --test *.test.ts
         touch "$out"
       '';

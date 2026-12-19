@@ -27,14 +27,15 @@ async function request(path: string, key: string, signal: AbortSignal, body?: ob
 
 async function status(signal: AbortSignal): Promise<string> {
   signal.throwIfAborted()
-  const text = (await execute('gpu-status', ['--json'], { signal, timeout: 15000, maxBuffer: 1024 * 1024 })).stdout
-  const value: unknown = JSON.parse(text)
-  if (typeof value !== 'object' || value === null || !('telemetry_error' in value) || value.telemetry_error !== null ||
-    !('memory' in value) || typeof value.memory !== 'object' || value.memory === null ||
-    !('attribution_available' in value.memory) || value.memory.attribution_available !== true) {
-    throw new Error('GPU status telemetry or attribution unavailable')
-  }
-  return text
+  const { stdout } = await execute('nvidia-smi', [
+    '--query-gpu=index,memory.used,memory.total,utilization.gpu', '--format=csv,noheader,nounits',
+  ], { signal, timeout: 15000 })
+  const devices = stdout.trim().split('\n').map(line => {
+    const [index, usedMiB, totalMiB, utilizationPercent] = line.split(',').map(Number)
+    assert([index, usedMiB, totalMiB, utilizationPercent].every(Number.isFinite), 'Invalid nvidia-smi sample')
+    return { index, usedMiB, totalMiB, utilizationPercent }
+  })
+  return JSON.stringify(devices)
 }
 
 async function unloaded(directory: string, stage: string, key: string, signal: AbortSignal): Promise<void> {

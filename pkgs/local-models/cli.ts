@@ -29,7 +29,7 @@ const usage = `Usage: local-models {sync,import-only,request,status,validate,pru
   run ALIAS... -- CMD    Select and lease model paths under MODEL_LOAD_ROOT, printing read progress
   stage ALIAS...         Ask the host to copy models to the scratch SSD before a load
   stage-service [--idle-days N] [--socket PATH]
-                         Host service: copy models sandboxes and gpu-run ask for, then evict copies idle for N days
+                         Host service: copy models requested by sandboxes, then evict copies idle for N days
   rebalance [--idle-days N]
                          Remove leftovers, evict copies idle for N days and promote well-used models to install
   status [--idle-days N] Readiness, then what each SSD tier holds and why

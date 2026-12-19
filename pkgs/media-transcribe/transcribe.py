@@ -51,8 +51,6 @@ def main(argv=None):
         parser.error(f"Input is not a file: {args.input}")
     if args.output_dir.exists():
         parser.error(f"Output directory already exists: {args.output_dir}")
-    if args.device == "cuda" and not os.environ.get("GPU_LEASE_ID"):
-        parser.error("CUDA transcription requires a GPU reservation: gpu-run --vram 4GiB --name transcription -- ...")
 
     from faster_whisper import WhisperModel
 

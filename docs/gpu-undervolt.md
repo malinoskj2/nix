@@ -196,19 +196,19 @@ and the undervolt isn't doing what it did on Windows.
 
 ## Validating stability
 
-Run each from the agent sandbox under an exclusive reservation, or on the host with
+Run each in the agent sandbox or on the host with
 nothing else on the GPU, and afterwards check `journalctl -k -b | grep -i xid`:
 
-1. Core: `NIXPKGS_ALLOW_UNFREE=1 gpu-run --exclusive --name "superposition undervolt" -- nix run --impure 'nixpkgs#unigine-superposition'`
+1. Core: `NIXPKGS_ALLOW_UNFREE=1 nix run --impure 'nixpkgs#unigine-superposition'`
    on a display (`sandbox-display up` first in a sandbox), 4K Optimized, looped for
    20 minutes, watching the voltage as above.
 2. Compare with stock: `sudo gpu-undervolt reset`, run the same benchmark, then
    `sudo gpu-undervolt reapply`. Expect the score within about
    2%, 70–80 W less power and 4–5 °C less.
-3. Games: play the games that stress the card for an hour each, with `gpu-game` when
-   launched from a sandbox. A driver reset, a crash or artifacts means the next fallback.
+3. Games: play the games that stress the card for an hour each.
+   A driver reset, a crash or artifacts means the next fallback.
 4. Memory:
-   `gpu-run --exclusive --name "memtest_vulkan undervolt" -- nix run 'nixpkgs#memtest_vulkan'`
+   `nix run 'nixpkgs#memtest_vulkan'`
    for 10 minutes, watching `clocks.mem`. Expect 0 errors and P0 at 17001 MHz.
 
 ## After a driver or VBIOS change

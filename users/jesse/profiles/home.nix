@@ -27,7 +27,6 @@ in
     ../features/rust/mold.nix
 
     ../agent-sandbox.nix
-    ../gpu-watch.nix
     ../datagrip
     ../git.nix
     ../opencode.nix
@@ -61,8 +60,6 @@ in
   wallpaper.launcher.enable = true;
 
   orca.nvidiaVideoDecode = true;
-
-  services.gpu-watch.enable = true;
 
   services.local-models = {
     autoSync = false;

@@ -761,12 +761,14 @@ setInterval(() => {}, 1000);
 process.on("SIGTERM", () => process.exit(0));
 `,
   );
+  const failNvenc = join(dir, "fail-nvenc");
   const fakeEncode = write(
     "encode.mjs",
     `import { appendFileSync, existsSync, rmSync } from "node:fs";
 import net from "node:net";
 const i = JSON.parse(process.argv[2]);
-appendFileSync(${JSON.stringify(log("encoders"))}, i.encoder + " " + (process.env.FAKE_LEASE ?? "none") + "\\n");
+appendFileSync(${JSON.stringify(log("encoders"))}, i.encoder + "\\n");
+if (i.encoder.endsWith("_nvenc") && existsSync(${JSON.stringify(failNvenc)})) process.exit(1);
 const url = new URL(i.rtspUrl);
 const s = net.connect(Number(url.port), "127.0.0.1", () => s.write("RECORD\\n"));
 s.on("error", () => process.exit(1));
@@ -778,39 +780,6 @@ setInterval(() => {
 }, 20);
 `,
   );
-  // Runs the encoder as gpu-encode does, and refuses once the test writes the refuse file, as it
-  // does while an exclusive lease that isn't a game holds the GPU. Once the test writes the stop file it
-  // stops the running encoder as the scheduler does, writing its refusal line in two pieces.
-  const refuse = join(dir, "refuse");
-  const stopEncode = join(dir, "stop-encode");
-  const fakeGpuEncode = write(
-    "gpu-encode.mjs",
-    `import { appendFileSync, existsSync, rmSync } from "node:fs";
-import { spawn } from "node:child_process";
-appendFileSync(${JSON.stringify(log("gpu-encode"))}, process.argv.slice(2, process.argv.indexOf("--")).join(" ") + "\\n");
-if (existsSync(${JSON.stringify(refuse)})) {
-  process.stderr.write("gpu-encode: waiting: an exclusive workload holds the GPU\\n");
-  process.stderr.write("gpu-encode: GPU unavailable for encoding (Admission deadline expired); encode on the CPU\\n");
-  process.exit(75);
-}
-const settings = process.argv.slice(process.argv.indexOf("--") + 1);
-const child = spawn(process.execPath, [${JSON.stringify(fakeEncode)}, ...settings], { stdio: "inherit", env: { ...process.env, FAKE_LEASE: "lease" } });
-process.on("SIGTERM", () => child.kill("SIGTERM"));
-child.on("exit", (code) => process.exit(code ?? 1));
-setInterval(() => {
-  if (!existsSync(${JSON.stringify(stopEncode)})) return;
-  rmSync(${JSON.stringify(stopEncode)}, { force: true });
-  child.removeAllListeners("exit");
-  child.kill("SIGKILL");
-  process.stderr.write("gpu-encode: sto");
-  setTimeout(() => {
-    process.stderr.write("pped: model is waiting for the GPU the encoder holds; encode on the CPU\\n");
-    process.exit(75);
-  }, 100);
-}, 20);
-`,
-  );
-
   async function upgrade(path: string, headers: Record<string, string>): Promise<{ socket: net.Socket; status: number; rest: Buffer }> {
     const socket = net.connect(port, "127.0.0.1");
     await once(socket, "connect");
@@ -898,10 +867,9 @@ setInterval(() => {
       candidateIp: "172.22.0.2",
       webrtcPort: 8555,
       idleMs: 400,
-      nvencRetryMs: 1000,
       encoderHealthyMs: 300,
       nvenc: true,
-      tools: { mediamtx: fakeMediamtx, ffmpeg: fakeFfmpeg, bridge: fakeBridge, gpuEncode: fakeGpuEncode, encode: [node, fakeEncode] },
+      tools: { mediamtx: fakeMediamtx, ffmpeg: fakeFfmpeg, bridge: fakeBridge, encode: [node, fakeEncode] },
     };
     const harness = join(dir, "harness.mjs");
     writeFileSync(
@@ -991,7 +959,7 @@ process.exit(0);
     assert.equal(status().active, false);
   });
 
-  test("a viewer brings up the display, media server, bridge and an AV1 NVENC encoder under its own lease", async () => {
+  test("a viewer brings up the display, media server, bridge and an AV1 NVENC encoder", async () => {
     const input = await upgrade(`/input?token=${token}`, origin());
     assert.equal(input.status, 101);
     const inputSeen = messages(input.socket, input.rest);
@@ -1006,8 +974,7 @@ process.exit(0);
     assert.equal(stream.announced, false);
     assert.deepEqual(lines("platform"), ["display up"]);
     assert.deepEqual(lines("started").sort(), ["bridge", "mediamtx"]);
-    assert.deepEqual(lines("encoders"), ["av1_nvenc lease"]);
-    assert.deepEqual(lines("gpu-encode"), ["--timeout 5 --name av1_nvenc"]);
+    assert.deepEqual(lines("encoders"), ["av1_nvenc"]);
     await waitFor(() => inputSeen.some((m) => m.type === "hello"));
     assert.equal(inputSeen.find((m) => m.type === "hello")!.output, "NESTED-1");
 
@@ -1036,7 +1003,7 @@ process.exit(0);
     await waitFor(() => secondSeen.some((m) => m.type === "stream"));
     assert.equal(secondSeen.find((m) => m.type === "stream")!.encoder, "h264_nvenc");
     await waitFor(() => seen.some((m) => m.type === "reconnect"));
-    assert.deepEqual(lines("encoders"), ["av1_nvenc lease", "h264_nvenc lease"]);
+    assert.deepEqual(lines("encoders"), ["av1_nvenc", "h264_nvenc"]);
 
     media.socket.destroy();
     second.socket.destroy();
@@ -1133,39 +1100,18 @@ process.exit(0);
     await waitFor(() => status().active === false && status().children.length === 0);
   });
 
-  test("with NVENC refused it falls back to x264 without a lease and says why", async () => {
-    writeFileSync(refuse, "");
+  test("when both NVENC codecs fail it falls back to x264", async () => {
+    writeFileSync(failNvenc, "");
     const media = await upgrade(`/media?token=${token}`, origin());
     const seen = messages(media.socket, media.rest);
     send(media.socket, { type: "hello", codecs: ["av1", "h264"] });
     await waitFor(() => seen.some((m) => m.type === "stream"), 8000);
     const stream = seen.find((m) => m.type === "stream")!;
     assert.equal(stream.encoder, "libx264");
-    assert.match(String(stream.note), /an exclusive workload holds the GPU/);
-    assert.equal(lines("encoders").at(-1), "libx264 none");
+    assert.match(String(stream.note), /av1_nvenc: did not start; h264_nvenc: did not start/);
+    assert.equal(lines("encoders").at(-1), "libx264");
     media.socket.destroy();
-    rmSync(refuse);
-    await waitFor(() => status().active === false);
-  });
-
-  test("once the refusal is old, the next encoder to start asks for NVENC again", async () => {
-    const input = await upgrade(`/input?token=${token}`, origin());
-    writeFileSync(refuse, "");
-    const first = await upgrade(`/media?token=${token}`, origin());
-    const seen = messages(first.socket, first.rest);
-    send(first.socket, { type: "hello", codecs: ["av1", "h264"] });
-    await waitFor(() => seen.some((m) => m.type === "stream"), 8000);
-    assert.equal(seen.find((m) => m.type === "stream")!.encoder, "libx264");
-    rmSync(refuse);
-    first.socket.destroy();
-    await waitFor(() => status().encoder === null);
-    const second = await upgrade(`/media?token=${token}`, origin());
-    const later = messages(second.socket, second.rest);
-    send(second.socket, { type: "hello", codecs: ["av1", "h264"] });
-    await waitFor(() => later.some((m) => m.type === "stream"), 8000);
-    assert.equal(later.find((m) => m.type === "stream")!.encoder, "av1_nvenc");
-    second.socket.destroy();
-    input.socket.destroy();
+    rmSync(failNvenc);
     await waitFor(() => status().active === false);
   });
 
@@ -1190,7 +1136,7 @@ process.exit(0);
       assert.equal(seen.find((m) => m.type === "stream")!.encoder, "av1_nvenc");
       assert.equal(seen.find((m) => m.type === "stream")!.note, null);
     }
-    assert.deepEqual(lines("encoders").slice(encoders), Array(4).fill("av1_nvenc lease"));
+    assert.deepEqual(lines("encoders").slice(encoders), Array(4).fill("av1_nvenc"));
     media.socket.destroy();
     input.socket.destroy();
     await waitFor(() => status().active === false);
@@ -1214,32 +1160,7 @@ process.exit(0);
       await waitFor(() => seen.some((m) => m.type === "stream"));
       assert.equal(seen.find((m) => m.type === "stream")!.encoder, next);
     }
-    assert.deepEqual(lines("encoders").slice(encoders), expected.map((e) => `${e} lease`));
-    media.socket.destroy();
-    input.socket.destroy();
-    await waitFor(() => status().active === false);
-  });
-
-  test("a healthy encoder the scheduler stops falls back to x264 instead of restarting", async () => {
-    const input = await upgrade(`/input?token=${token}`, origin());
-    const encoders = lines("encoders").length;
-    let media = await upgrade(`/media?token=${token}`, origin());
-    let seen = messages(media.socket, media.rest);
-    send(media.socket, { type: "hello", codecs: ["av1", "h264"] });
-    await waitFor(() => seen.some((m) => m.type === "stream"));
-    assert.equal(seen.find((m) => m.type === "stream")!.encoder, "av1_nvenc");
-    await sleep(500);
-    writeFileSync(stopEncode, "");
-    await waitFor(() => seen.some((m) => m.type === "reconnect"));
-    media.socket.destroy();
-    media = await upgrade(`/media?token=${token}`, origin());
-    seen = messages(media.socket, media.rest);
-    send(media.socket, { type: "hello", codecs: ["av1", "h264"] });
-    await waitFor(() => seen.some((m) => m.type === "stream"));
-    const stream = seen.find((m) => m.type === "stream")!;
-    assert.equal(stream.encoder, "libx264");
-    assert.match(String(stream.note), /model is waiting for the GPU the encoder holds/);
-    assert.deepEqual(lines("encoders").slice(encoders), ["av1_nvenc lease", "libx264 none"]);
+    assert.deepEqual(lines("encoders").slice(encoders), expected);
     media.socket.destroy();
     input.socket.destroy();
     await waitFor(() => status().active === false);

@@ -150,7 +150,7 @@ At aquamarine v0.16.0, `src/backend/Wayland.cpp:125` still binds `xdg_wm_base` v
 - GameMode's latest release is still 1.8.2 (2024-08-19).
 - Master has neither the `IOPRIO_CLASS_NONE` → niceness mapping nor any change to `client_loader.c`.
 - Upstream the ioprio fix (a real bug) and the NULL pending-call check. The SteamAppId gating is local policy.
-- With j2bar gone, `gaming.nix` no longer has `j2bar.gameEngine`, and `gpu-scheduler` is added to GameMode `extraPackages`. Neither affects the patches.
+- With j2bar gone, `gaming.nix` no longer has `j2bar.gameEngine`. This does not affect the patches.
 
 ### htop patches — keep
 - **vim-navigation:** htop `main` has no h/j/k/l mode.

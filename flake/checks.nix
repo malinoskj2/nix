@@ -29,7 +29,6 @@
           hostSystems = nixosHostSystems;
           otherChecks = {
             local-models = self'.packages.local-models;
-            gpu-watch = self'.packages.gpu-watch.tests.watch;
             media-web = self'.packages.media-web.tests.stubs;
             devshell = self'.devShells.default;
             # Secrets stay on each host; the repository is public, so not even ciphertext goes in.
@@ -92,7 +91,6 @@
                   fi
                   touch "$out"
                 '';
-            gpu-scheduler = self'.packages.gpu-scheduler.tests.scheduler;
             basalt-a3b = self'.packages.basalt-a3b.tests.profile;
             basalt-a3b-ffmpeg = self'.packages.basalt-a3b.tests.ffmpeg;
             basalt-a3b-media = self'.packages.basalt-a3b.tests.media;

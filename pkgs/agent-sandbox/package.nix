@@ -67,7 +67,6 @@
   gobject-introspection,
   grim,
   frame-interpolation,
-  gpu-scheduler,
   h1-reports,
   host-switch,
   game-stream,
@@ -778,7 +777,6 @@ let
       blender'
       frame-interpolation
       game-stream
-      gpu-scheduler
       h1-reports
       host-switch
       last30days
@@ -855,7 +853,6 @@ let
       lib.concatStringsSep "\n## " kept + "\n" + builtins.readFile ./work.md;
   instructions = writeText "agent-sandbox-instructions.md" (
     sandboxInstructions
-    + lib.optionalString full ("\n" + builtins.readFile ../../users/jesse/claude/rules/gpu.md)
     + "\n"
     + builtins.readFile ../../users/jesse/claude/rules/host-switch.md
     + "\n"

@@ -14,18 +14,13 @@ Use a local input file, retrieving archived assets first if necessary. Pick a
 new output-directory path under `.tmp/audio-transcribe/`; the command creates
 that directory and refuses to overwrite an existing one.
 
-On the RTX 5090, acquire the shared GPU reservation before loading the model:
+On the RTX 5090, use CUDA directly.
 
 ```sh
-gpu-run --vram 4GiB --name "audio transcription" -- \
-  media-transcribe "$input_file" --device cuda --output-dir "$new_output_dir"
+media-transcribe "$input_file" --device cuda --output-dir "$new_output_dir"
 ```
 
-If `GPU_LEASE_ID` is already set, run `media-transcribe` directly within that
-reservation instead of nesting one. Use a larger reservation for a model whose
-peak needs it. On a host without a supported GPU, use `--device cpu` (int8)
-without a GPU reservation. CUDA execution is built for this setup's Blackwell
-GPU; CPU execution also works on the other hosts.
+On a host without a supported GPU, use `--device cpu` (int8).
 
 The default model is the shared catalog's `whisper-large-v3-turbo` alias
 (`$MODEL_ROOT/by-name/whisper-large-v3-turbo`, faster-whisper large-v3-turbo

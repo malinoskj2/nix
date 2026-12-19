@@ -98,9 +98,4 @@ mkdir -p -- "$output_dir"
 output_dir=$(realpath -- "$output_dir")
 output="$output_dir/$(date +%Y-%m-%d_%H-%M-%S-%N)-${monitor//\//_}.$container"
 
-reserve=()
-if [[ -z ${GPU_LEASE_ID:-} ]]; then
-  reserve=(gpu-run --vram 1GiB --name "Monitor recording ($monitor)" --)
-fi
-
-exec "${reserve[@]}" "$MONITOR_RECORDER_WORKER" "$monitor" "$desktop" "$mic" "$output" "$codec" "$container"
+exec "$MONITOR_RECORDER_WORKER" "$monitor" "$desktop" "$mic" "$output" "$codec" "$container"

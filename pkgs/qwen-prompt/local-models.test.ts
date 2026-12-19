@@ -202,7 +202,7 @@ test('an explicit server keeps the saved arguments and owns its own model select
   assert.match(selected.stderr, /Select the model in OpenCode when connecting with --server/u)
 })
 
-test('a conflicting CLI model stops before OpenCode starts or books GPU time', { timeout }, async t => {
+test('a conflicting CLI model stops before OpenCode starts', { timeout }, async t => {
   const f = fixture(t)
   const pick = { ...local, QWEN_OPENCODE_STARTUP_MODEL: 'local/qwen4-35b-a3b' }
   for (const args of [

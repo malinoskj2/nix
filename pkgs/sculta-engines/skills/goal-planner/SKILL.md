@@ -66,7 +66,6 @@ and in every agent sandbox, registered as the `goal-planner` MCP server for Clau
 and OpenCode. Each connection writes its outputs to its own directory under
 `$XDG_CACHE_HOME/sculta-goal-planner` (or `SCULTA_GOAL_PLANNER_OUTPUT`), which is deleted when
 the connection closes, so copy what you keep into the project, such as its `.tmp/`, as soon as
-a receipt names it. Jolteon renders on the CPU here, so planner renders never
-need a GPU lease.
+a receipt names it.
 
 Upstream's guide: https://github.com/wrong-nebula/sculta/blob/main/examples/goal-planner/README.md

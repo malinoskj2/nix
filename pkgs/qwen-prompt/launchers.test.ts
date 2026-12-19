@@ -148,13 +148,11 @@ for (const { variant, exit } of [
   })
 }
 
-test('the one-shot launcher runs under its own supervisor without a GPU reservation', { timeout }, async t => {
+test('the one-shot launcher runs under its own supervisor', { timeout }, async t => {
   const f = fixture(t)
   const result = await f.run('qwen-prompt', [...oneShot, '--project', '/legacy'], { SCENARIO: 'supervised' }).result
   assert.equal(result.code, 0, result.stderr)
   const argv: string[] = JSON.parse(f.read('supervised.json'))
-  assert(!argv.includes('--vram') && !argv.includes('--exclusive'))
-  assert(!f.maybeRead('gpu-run-called'))
   assert.equal(option(argv, '--kill-after'), '20')
   assert.equal(option(argv, '--timeout'), '1800')
   assert.equal(option(argv, '--prompt-file'), f.path('prompt.txt'))
@@ -356,11 +354,3 @@ for (const scenario of ['unload', 'active']) {
     assert.deepEqual(f.events(), ['start', 'stop'])
   })
 }
-
-test('interactive inside a reservation serves without crediting that lease', { timeout }, async t => {
-  const f = fixture(t)
-  const result = await f.startInteractive('cycle', undefined, { GPU_LEASE_ID: 'outer' }).result
-  assert.equal(result.code, 0, result.stderr)
-  assert.deepEqual(f.events(), ['start', 'stop', 'start', 'stop'])
-  assert(f.settled())
-})

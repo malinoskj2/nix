@@ -18,7 +18,7 @@ export function isEncoder(value: unknown): value is Encoder {
   return value === "av1_nvenc" || value === "h264_nvenc" || value === "libx264";
 }
 
-// Best first. AV1 needs a viewer that decodes it; NVENC needs a GPU lease, without which x264 remains.
+// Best first. AV1 needs a viewer that decodes it; NVENC needs an NVIDIA device.
 export function encoderLadder(viewers: Codec[][], nvenc: boolean): Encoder[] {
   const all = (codec: Codec) => viewers.every((codecs) => codecs.includes(codec));
   const ladder: Encoder[] = [];

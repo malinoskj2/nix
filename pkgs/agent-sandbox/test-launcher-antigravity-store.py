@@ -1,7 +1,6 @@
 #!/usr/bin/env python3
 import importlib.util
 from pathlib import Path
-from socket import AF_UNIX, create_server
 import subprocess
 import unittest
 
@@ -55,10 +54,6 @@ class LauncherAntigravityStore(launcher.LauncherOpenCode):
         self.assertEqual((self.store / "settings.json").read_text(), '{"chat": 1}\n')
 
     def test_steam_workspace_keeps_the_store_and_signs_in_from_its_private_home(self):
-        scheduler = self.root / "run/gpu-scheduler"
-        scheduler.mkdir()
-        telemetry = create_server(str(scheduler / "telemetry.sock"), family=AF_UNIX)
-        self.addCleanup(telemetry.close)
         self.env["AGENT_SANDBOX_STEAM_WORKSPACE_LIB"] = str(launcher.HERE / "steam-workspace.sh")
         config = self.home / ".config/agent-sandbox/steam-worktrees"
         config.parent.mkdir(parents=True, exist_ok=True)

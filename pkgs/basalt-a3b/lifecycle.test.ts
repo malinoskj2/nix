@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { execFile, spawn } from 'node:child_process'
 import { once } from 'node:events'
-import { access, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { createServer } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -101,7 +101,7 @@ test('real proxy starts lazy, swaps modes, unloads on idle, reloads, and rejects
 
 test('entry point refuses engines without a model lease and preflight failures start nothing', async t => {
   const main = fileURLToPath(new URL('./main.ts', import.meta.url))
-  const env = { ...process.env, GPU_LEASE_ID: '', MODEL_LOAD_ROOT: '' }
+  const env = { ...process.env, MODEL_LOAD_ROOT: '' }
   await assert.rejects(execute(process.execPath, [main, 'engine', ALIASES[0], '12345'], { env }), /requires a model lease/u)
   await assert.rejects(execute(process.execPath, [main, 'engine', ALIASES[2], '12345'], { env }), /requires a model lease/u)
   await assert.rejects(execute(process.execPath, [main, 'engine', ALIASES[3], '12345'], { env }), /requires a model lease/u)
@@ -110,34 +110,27 @@ test('entry point refuses engines without a model lease and preflight failures s
   const directory = await mkdtemp(join(tmpdir(), 'a3b-preflight-'))
   t.after(() => rm(directory, { recursive: true, force: true }))
   await writeFile(join(directory, 'local-models'), `#!${process.execPath}\nprocess.exit(1)\n`, { mode: 0o700 })
-  const marker = join(directory, 'started')
-  await writeFile(join(directory, 'gpu-run'), `#!${process.execPath}\nrequire('node:fs').writeFileSync(${JSON.stringify(marker)}, 'bad')\n`, { mode: 0o700 })
   await assert.rejects(execute(process.execPath, [main, 'load', ALIASES[0], '12345'], {
     env: { ...env, PATH: directory },
   }), /local-models preflight/u)
-  await assert.rejects(access(marker), { code: 'ENOENT' })
 })
 
-for (const [alias, pack] of [[ALIASES[1], PACK_ALIAS], [ALIASES[2], AKTOR_PACK_ALIAS], [ALIASES[3], AKTOR_PACK_ALIAS], [ALIASES[4], PACK_ALIAS], [ALIASES[5], AKTOR_PACK_ALIAS]] as const) test(`a ${alias} load stages its pack and starts the engine without a GPU reservation, even inside one`, async t => {
+for (const [alias, pack] of [[ALIASES[1], PACK_ALIAS], [ALIASES[2], AKTOR_PACK_ALIAS], [ALIASES[3], AKTOR_PACK_ALIAS], [ALIASES[4], PACK_ALIAS], [ALIASES[5], AKTOR_PACK_ALIAS]] as const) test(`a ${alias} load stages its pack and starts the engine`, async t => {
   const main = fileURLToPath(new URL('./main.ts', import.meta.url))
   const directory = await mkdtemp(join(tmpdir(), 'a3b-load-'))
   t.after(() => rm(directory, { recursive: true, force: true }))
   const calls = join(directory, 'calls.log')
   await writeFile(join(directory, 'local-models'), `#!${process.execPath}
 const { appendFileSync } = require('node:fs')
-appendFileSync(${JSON.stringify(calls)}, JSON.stringify({ argv: process.argv.slice(2), lease: process.env.GPU_LEASE_ID ?? null }) + '\\n')
+appendFileSync(${JSON.stringify(calls)}, JSON.stringify({ argv: process.argv.slice(2) }) + '\\n')
 `, { mode: 0o700 })
-  const scheduler = join(directory, 'gpu-run-called')
-  await writeFile(join(directory, 'gpu-run'), `#!${process.execPath}\nrequire('node:fs').writeFileSync(${JSON.stringify(scheduler)}, 'bad')\nprocess.exit(1)\n`, { mode: 0o700 })
   const began = performance.now()
   await execute(process.execPath, [main, 'load', alias, '12345'], {
-    env: { ...process.env, GPU_LEASE_ID: 'f'.repeat(32), PATH: directory }, timeout: 10000,
+    env: { ...process.env, PATH: directory }, timeout: 10000,
   })
   assert(performance.now() - began < 10000)
-  await assert.rejects(access(scheduler), { code: 'ENOENT' })
-  const recorded = (await readFile(calls, 'utf8')).trim().split('\n').map(line => JSON.parse(line) as { argv: string[], lease: string | null })
+  const recorded = (await readFile(calls, 'utf8')).trim().split('\n').map(line => JSON.parse(line) as { argv: string[] })
   assert.deepEqual(recorded.map(call => call.argv.slice(0, 2)), [['preflight', pack], ['stage', pack], ['run', pack]])
   assert.deepEqual(recorded[2]?.argv.slice(2, 3), ['--'])
   assert.deepEqual(recorded[2]?.argv.slice(-3), ['engine', alias, '12345'])
-  assert.equal(recorded[2]?.lease, '')
 })

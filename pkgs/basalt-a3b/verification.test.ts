@@ -35,7 +35,7 @@ test('CLI clears an old marker even when the actual model preflight fails', asyn
   await writeFile(join(output, 'PASS'), 'stale')
   await writeFile(join(output, 'local-models'), `#!${process.execPath}\nprocess.exit(1)\n`, { mode: 0o700 })
   await assert.rejects(promisify(execFile)(process.execPath, [fileURLToPath(new URL('./verify.ts', import.meta.url)), output, 'unused-provider.json'], {
-    env: { ...process.env, GPU_LEASE_ID: '', PATH: output },
+    env: { ...process.env, PATH: output },
   }), /local-models preflight/u)
   await assert.rejects(access(join(output, 'PASS')), { code: 'ENOENT' })
 })

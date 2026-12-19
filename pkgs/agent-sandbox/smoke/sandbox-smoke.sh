@@ -2,27 +2,19 @@
 
 # Checks a sandbox the way a reviewer would use it. --full adds the CPU torch wheel, a
 # multi-hundred-megabyte download the first time; --no-gpu skips the browser and display checks.
-# The GPU checks wait at most --gpu-wait seconds (default 600) for a gpu-run grant, then are
-# skipped; with nothing else failing, the exit status is then 75 rather than 0.
-full='' gpu=1 gpu_wait=600
+full='' gpu=1
 usage() {
-  echo 'usage: sandbox-smoke [--full] [--no-gpu] [--gpu-wait SECONDS]' >&2
+  echo 'usage: sandbox-smoke [--full] [--no-gpu]' >&2
   exit 2
 }
 while (($#)); do
   case $1 in
     --full) full=1 ;;
     --no-gpu) gpu='' ;;
-    --gpu-wait)
-      [[ ${2:-} =~ ^[0-9]+$ ]] || usage
-      gpu_wait=$2
-      shift
-      ;;
     *) usage ;;
   esac
   shift
 done
-gpu_skipped=''
 
 work=$(mktemp -d /tmp/sandbox-smoke.XXXXXX)
 log=$work/log
@@ -59,7 +51,7 @@ if [[ -r /run/agent-sandbox-host/image-tag ]]; then
 fi
 
 for tool in flock setsid lua lua5.4 rust-lints pnpm initdb pg_ctl postgres psql redis-server redis-cli \
-  docker docker-compose sandbox-runner uv nix grim sandbox-display gpu-run; do
+  docker docker-compose sandbox-runner uv nix grim sandbox-display; do
   check "command $tool" command -v "$tool"
 done
 check 'docker compose plugin' docker compose version
@@ -122,20 +114,9 @@ display() {
     [[ $(magick identify -format '%wx%h' "$work/screen.png") == 1280x800 ]] &&
     grep -qvx pixman "$XDG_RUNTIME_DIR/renderer"
 }
-# The compositor needs no reservation, and gpu-run waits for every process started under it, so
-# the display's long-lived sway and wayvnc must start outside one.
 if [[ -n $gpu ]]; then
   check 'sandbox-display up with wayvnc, grim captures 1280x800 on the GPU renderer' display
-  nvdec_status=0
-  nvdec-check >"$log" 2>&1 || nvdec_status=$?
-  case $nvdec_status in
-    0) pass 'nvdec-check: ffmpeg and PyAV decode on NVDEC through gpu-decode' ;;
-    75)
-      gpu_skipped=1
-      echo "skip  nvdec-check: GPU not available for decoding (gpu-status shows who holds it)"
-      ;;
-    *) fail 'nvdec-check: ffmpeg and PyAV decode on NVDEC through gpu-decode' ;;
-  esac
+  check "nvdec-check: ffmpeg and PyAV decode on NVDEC" nvdec-check
   browsers() {
     ffmpeg -loglevel error -f lavfi -i testsrc2=size=1920x1080:rate=30 -t 4 \
       -c:v libx264 -threads 2 -pix_fmt yuv420p -movflags +faststart "$work/clip.mp4" &&
@@ -144,40 +125,14 @@ if [[ -n $gpu ]]; then
   mcp() {
     SMOKE_MCP_OUTPUT=$work node "$SANDBOX_SMOKE_MCP" "$SANDBOX_PLAYWRIGHT_MCP"
   }
-  gpu_checks() {
-    check 'browsers: Chromium WebGL on ANGLE Vulkan, WebKit plays 1080p H.264 over HTTP' browsers
-    sed 's/^/      /' "$log"
-    check 'Playwright MCP opens a page and renders WebGL on ANGLE Vulkan' mcp
-    sed 's/^/      /' "$log"
-  }
-  if [[ -n ${GPU_LEASE_ID:-} ]]; then
-    gpu_checks
-  else
-    export -f check pass fail gpu_checks browsers mcp
-    export log work
-    # The checks print their own results; their failure count comes back as the exit status.
-    # shellcheck disable=SC2016 # expanded by the inner shell
-    if gpu-run --vram 2GiB --timeout "$gpu_wait" --name 'sandbox-smoke browsers' -- \
-      bash -c 'failures=0; : >"$work/gpu-granted"; gpu_checks; exit $failures'; then
-      status=0
-    else
-      status=$?
-    fi
-    if [[ ! -e $work/gpu-granted ]]; then
-      gpu_skipped=1
-      echo "skip  GPU checks: GPU busy, no gpu-run grant within ${gpu_wait}s (gpu-status shows who holds it)"
-    else
-      failures=$((failures + status))
-    fi
-  fi
+  check 'browsers: Chromium WebGL on ANGLE Vulkan, WebKit plays 1080p H.264 over HTTP' browsers
+  sed 's/^/      /' "$log"
+  check 'Playwright MCP opens a page and renders WebGL on ANGLE Vulkan' mcp
+  sed 's/^/      /' "$log"
 fi
 
 if [[ $failures -gt 0 ]]; then
   echo "sandbox-smoke: $failures check(s) failed"
   exit 1
-fi
-if [[ -n $gpu_skipped ]]; then
-  echo 'sandbox-smoke: all checks run passed; GPU checks skipped because the GPU is busy'
-  exit 75
 fi
 echo 'sandbox-smoke: all checks passed'

@@ -5,7 +5,7 @@ import { modelServer } from './model-tiers.ts'
 import { guard } from './processes.ts'
 import { runPrompt } from './run.ts'
 import { settings } from './settings.ts'
-import { supervise } from '../gpu-scheduler/supervise.ts'
+import { supervise } from '../model-supervisor/supervise.ts'
 
 const [, , command, ...argv] = process.argv
 
@@ -15,8 +15,7 @@ async function runSupervisor(): Promise<number> {
   if (flag !== '--kill-after' || !Number.isFinite(killAfter) || killAfter < 0 || separator !== '--' || !program) {
     throw new Error('Usage: qwen-supervise --kill-after SECONDS -- COMMAND...')
   }
-  const { code } = await supervise({ command: [program, ...args], fd: 2, lease: '', killAfter })
-  return code
+  return supervise({ command: [program, ...args], killAfter })
 }
 
 async function main(): Promise<number> {

@@ -63,11 +63,6 @@ function alive(pid: number): boolean {
   }
 }
 
-function fakeGPU(): number {
-  marker('gpu-run-called', JSON.stringify(argv))
-  return 1
-}
-
 async function fakeSupervisor(): Promise<number> {
   if (env['SCENARIO'] === 'supervised' || env['SCENARIO'] === 'one-shot') marker('supervised.json', JSON.stringify(argv))
   if (env['SCENARIO'] === 'supervised') {
@@ -78,7 +73,7 @@ async function fakeSupervisor(): Promise<number> {
   event('start')
   const [executable, ...args] = argv.slice(argv.indexOf('--') + 1)
   assert(executable)
-  const child = spawn(executable, args, { env: { ...env, GPU_LEASE_ID: '' }, detached: true, stdio: 'inherit' })
+  const child = spawn(executable, args, { env, detached: true, stdio: 'inherit' })
   const pid = child.pid
   assert(pid)
   const grace = Number(argument('--kill-after'))
@@ -161,7 +156,6 @@ function serverContext(args: string[]): string {
 }
 
 function fakeServer(): void {
-  assert(!env['GPU_LEASE_ID'])
   if (env['STUBBORN']) process.on('SIGTERM', () => log('stubborn', 'ignored'))
   if (env['SCENARIO'] === 'one-shot') {
     marker('server.json', JSON.stringify({ argv }))
@@ -251,7 +245,7 @@ async function fakeInteractive(): Promise<number> {
       return 0
     case 'unload':
       await chat('load')
-      if (!env['SCHEDULER_FIXTURE']) await until(() => events('stop') === 1)
+      if (!env['REAL_SUPERVISOR']) await until(() => events('stop') === 1)
       await until(() => !alive(Number(read('servers').trim())))
       return 0
     case 'active':
@@ -320,7 +314,6 @@ async function fakeOpenCode(): Promise<number> {
 }
 
 switch (command) {
-  case 'gpu-run': process.exitCode = fakeGPU(); break
   case 'qwen-supervise': process.exitCode = await fakeSupervisor(); break
   case 'basalt-convert': process.exitCode = fakeConvert(); break
   case 'opencode': process.exitCode = await fakeOpenCode(); break

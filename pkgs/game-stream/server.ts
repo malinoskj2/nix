@@ -41,7 +41,6 @@ const MAX_LINES_PER_MESSAGE = 64;
 const MAX_SIGNAL_MESSAGE = 64 * 1024;
 const ENCODER_LINGER_MS = 3000;
 const PUBLISH_TIMEOUT_MS = 12_000;
-const NVENC_RETRY_MS = 5 * 60_000;
 const ENCODER_HEALTHY_MS = 10_000;
 const MEDIA_SERVER_START_MS = 10_000;
 const AUDIO_PUBLISH_WAIT_MS = 2000;
@@ -49,7 +48,6 @@ const AUDIO_PUBLISH_WAIT_MS = 2000;
 const WEBCODECS_BACKLOG = 1024 * 1024;
 // Main profile, level 5.1, 8-bit: what NVENC sends up to 4K at 60, and what the page checks it decodes.
 const AV1_CODEC = "av01.0.13M.08";
-const REFUSAL = /^GPU lease refused|gpu-encode: (?:stopped|GPU unavailable)/;
 
 export interface Platform {
   outputs(): Promise<DisplayOutput[]>;
@@ -70,15 +68,12 @@ export interface ServeConfig {
   webrtcPort: number;
   // Everything a viewer started stops this long after the last page leaves.
   idleMs: number;
-  // The next encoder to start asks for NVENC again this long after the scheduler refused it.
-  nvencRetryMs?: number;
   encoderHealthyMs?: number;
   nvenc: boolean;
   tools: {
     mediamtx: string;
     ffmpeg: string;
     bridge: string;
-    gpuEncode: string | null;
     // Runs `game-stream encode <json>`.
     encode: string[];
   };
@@ -316,8 +311,6 @@ export function serve(config: ServeConfig, platform: Platform): Promise<void> {
   let deactivating: Promise<void> | null = null;
   let encoder: EncoderRun | null = null;
   let encoderChange: Promise<void> = Promise.resolve();
-  let nvencRefused: string | null = null;
-  let nvencRefusedAt = 0;
   const failedEncoders = new Map<Encoder, string>();
   let retryEncoder: Encoder | null = null;
   const viewers = new Set<Viewer>();
@@ -339,11 +332,7 @@ export function serve(config: ServeConfig, platform: Platform): Promise<void> {
     renameSync(tmp, p.status);
   };
 
-  const childEnv = (display: string) => {
-    const env: NodeJS.ProcessEnv = { ...process.env, WAYLAND_DISPLAY: display };
-    delete env.GPU_LEASE_ID;
-    return env;
-  };
+  const childEnv = (display: string) => ({ ...process.env, WAYLAND_DISPLAY: display });
 
   const broadcast = (message: object) => {
     const text = JSON.stringify(message);
@@ -532,7 +521,6 @@ export function serve(config: ServeConfig, platform: Platform): Promise<void> {
     rmSync(p.mediaConfig, { force: true });
     failedEncoders.clear();
     retryEncoder = null;
-    nvencRefused = null;
     Object.assign(status, { output: null, display: null, audio: null, fps: null, encoderNote: null, bridgeReady: false });
     writeStatus();
   }
@@ -600,30 +588,13 @@ export function serve(config: ServeConfig, platform: Platform): Promise<void> {
     };
     const settings = JSON.stringify(inputs);
     const [program, ...args] = config.tools.encode;
-    // NVENC runs this package's encoder under the scheduler's encode lease, which a game's lease admits; x264 needs none.
-    const child =
-      choice !== "libx264" && config.tools.gpuEncode
-        ? spawn(config.tools.gpuEncode, ["--timeout", "5", "--name", choice, "--", settings], {
-            env: childEnv(current.output.display),
-            stdio: ["ignore", "ignore", "pipe"],
-          })
-        : spawn(program, [...args, settings], { env: childEnv(current.output.display), stdio: ["ignore", "ignore", "pipe"] });
+    const child = spawn(program, [...args, settings], { env: childEnv(current.output.display), stdio: ["ignore", "ignore", "pipe"] });
     const run: EncoderRun = { encoder: choice, child, stopping: false, retry: retryEncoder === choice, publishedAt: null };
     retryEncoder = null;
     const tail: string[] = [];
-    let waiting: string | null = null;
-    let refusedHere = false;
     prefixed(child.stderr, choice, (line) => {
       tail.push(line);
       if (tail.length > 8) tail.shift();
-      const wait = /gpu-encode: waiting: (.*)$/.exec(line);
-      if (wait) waiting = wait[1];
-      const refused = /gpu-encode: (?:GPU unavailable for encoding \((.*)\)|stopped: (.*?);)/.exec(line);
-      if (refused) {
-        nvencRefused = waiting ?? refused[1] ?? refused[2];
-        nvencRefusedAt = Date.now();
-        refusedHere = true;
-      }
     });
     child.on("error", (err) => tail.push(err.message));
     child.on("close", (code) => {
@@ -633,7 +604,7 @@ export function serve(config: ServeConfig, platform: Platform): Promise<void> {
       // wf-recorder ends cleanly when its output changes size, so a clean exit or a long healthy run gets
       // one restart of the same encoder; a restart that dies before it settles goes down the ladder.
       const healthy = run.publishedAt !== null && Date.now() - run.publishedAt >= (config.encoderHealthyMs ?? ENCODER_HEALTHY_MS);
-      if (!refusedHere && (healthy || (code === 0 && run.publishedAt !== null && !run.retry))) {
+      if (healthy || (code === 0 && run.publishedAt !== null && !run.retry)) {
         console.error(`[game-stream] ${choice} exited (${code}) while streaming; restarting it`);
         retryEncoder = choice;
       } else {
@@ -647,16 +618,10 @@ export function serve(config: ServeConfig, platform: Platform): Promise<void> {
   }
 
   async function startEncoder(current: Pipeline, codecs: Codec[][]) {
-    // A retry never jumps the queue: the scheduler still refuses while a request it let through waits or runs.
-    if (nvencRefused && Date.now() - nvencRefusedAt >= (config.nvencRetryMs ?? NVENC_RETRY_MS)) {
-      nvencRefused = null;
-      for (const [choice, why] of failedEncoders) if (REFUSAL.test(why)) failedEncoders.delete(choice);
-    }
-    const ladder = encoderLadder(codecs, config.nvenc && nvencRefused === null);
+    const ladder = encoderLadder(codecs, config.nvenc);
     const notes: string[] = [];
     for (const choice of ladder) {
       if (pipeline !== current) return;
-      if (choice !== "libx264" && nvencRefused) continue;
       const earlier = failedEncoders.get(choice);
       if (earlier) {
         notes.push(`${choice}: ${earlier}`);
@@ -668,7 +633,7 @@ export function serve(config: ServeConfig, platform: Platform): Promise<void> {
       writeStatus();
       if (await waitPublishing(current, before, PUBLISH_TIMEOUT_MS, run)) {
         run.publishedAt = Date.now();
-        status.encoderNote = notes.length ? notes.join("; ") : nvencRefused && choice === "libx264" ? `NVENC: ${nvencRefused}` : null;
+        status.encoderNote = notes.length ? notes.join("; ") : null;
         if (!config.nvenc && choice === "libx264") status.encoderNote = "no NVENC in this sandbox";
         writeStatus();
         console.error(`[game-stream] encoding with ${choice}`);
@@ -677,7 +642,7 @@ export function serve(config: ServeConfig, platform: Platform): Promise<void> {
       run.stopping = true;
       await stopChild(run.child, 3000);
       if (encoder === run) encoder = null;
-      const why = nvencRefused && choice !== "libx264" ? `GPU lease refused (${nvencRefused})` : "did not start";
+      const why = "did not start";
       failedEncoders.set(choice, why);
       notes.push(`${choice}: ${why}`);
       console.error(`[game-stream] ${choice} ${why}; trying the next encoder`);

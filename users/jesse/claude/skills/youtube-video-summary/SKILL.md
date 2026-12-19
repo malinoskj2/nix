@@ -10,8 +10,8 @@ description: Summarize a supplied YouTube video or Short from locally transcribe
    filepath from yt-dlp and take the title, video ID, and duration from its info
    JSON. A link carrying playlist parameters still refers to one video.
 2. Follow `audio-transcribe` on that file. Reuse the ready
-   `whisper-large-v3-turbo` alias in the shared model catalog and use the shared
-   GPU scheduler for CUDA. If the alias is unavailable, report the dependency
+   `whisper-large-v3-turbo` alias in the shared model catalog.
+   If the alias is unavailable, report the dependency
    and use the host synchronization workflow in `audio-transcribe` before
    retrying. Keep automatic weight downloads disabled (`HF_HUB_OFFLINE=1`)
    for the transcription run.

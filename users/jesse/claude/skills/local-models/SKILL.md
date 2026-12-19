@@ -26,8 +26,7 @@ Before a model job starts, run `local-models preflight` with every alias, Huggin
 ## Running
 
 - On a tiered host or in a sandbox, run GPU jobs with `local-models run ALIAS -- COMMAND` and load from `$MODEL_LOAD_ROOT/ALIAS` inside the command, which uses a leased SSD copy when one is current and otherwise reads from media. Never load from `$MODEL_ROOT/by-name` or `source-by-name` directly in a GPU job: those read from media over the network at about 100 MB/s, and only `local-models run` asks the host to keep the model on an SSD.
-- Pass the same aliases to the reservation with `gpu-run --model ALIAS` (repeatable), for example `gpu-run --vram 40GiB --model hy-pano-2.0 -- local-models run hy-pano-2.0 -- COMMAND`. The host then copies the model to the scratch SSD while the request waits in the queue, and holds it from eviction until the job can load it. Without a lease, `local-models stage ALIAS` asks for the same copy.
-- Hold a GPU reservation (the `gpu` skill) from loading until unloading and GPU cleanup finish. Downloading and inspecting metadata need none.
+- To request an SSD copy ahead of time, use `local-models stage ALIAS`.
 - Put runtime and compilation caches outside the model mounts.
 
 ## SSD caches and load progress

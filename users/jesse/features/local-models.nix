@@ -316,7 +316,7 @@ in
     # Sandboxes mount only this socket's directory, read-only; the service identifies each
     # caller from the connection and limits what it can make the host copy or count.
     systemd.user.sockets.local-models-stage = lib.mkIf (cfg.cacheTiers != null) {
-      Unit.Description = "Model staging requests from gpu-run and sandboxes";
+      Unit.Description = "Model staging requests from sandboxes";
       Socket = {
         ListenStream = "%t/local-models/stage.sock";
         SocketMode = "0600";

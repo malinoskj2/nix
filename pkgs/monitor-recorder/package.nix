@@ -1,7 +1,6 @@
 {
   coreutils,
   ffmpeg,
-  gpu-scheduler,
   hyprland,
   jq,
   lib,
@@ -25,7 +24,6 @@ writeShellApplication {
   runtimeInputs = [
     coreutils
     ffmpeg
-    gpu-scheduler
     hyprland
     jq
     pulseaudio

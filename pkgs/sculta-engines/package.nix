@@ -9,7 +9,6 @@
   makeWrapper,
   python3,
   runCommand,
-  runtimeShell,
   util-linux,
   vulkan-loader,
   writeShellApplication,
@@ -91,9 +90,7 @@ let
     packages = [ "jolteon-cli" ];
     # The Vulkan backend loads libvulkan at runtime and embeds its SPIR-V.
     buildFeatures = [ "gpu" ];
-    # A GPU build otherwise defaults to auto, which takes the GPU outside the scheduler.
     postPatch = ''
-      substituteInPlace crates/jolteon-cli/src/main.rs --replace-fail '{ Self::Auto }' '{ Self::Cpu }'
       substituteInPlace crates/jolteon-cpu/src/blender_bridge.rs --replace-fail \
         'PathBuf::from(".jolteon_cache")' \
         'std::env::var_os("JOLTEON_CACHE_DIR").map_or_else(|| PathBuf::from(".jolteon_cache"), PathBuf::from)'
@@ -103,15 +100,11 @@ let
     # agent's checkout.
     postInstall = ''
       wrapProgram $out/bin/jolteon-mcp --run ${lib.escapeShellArg jolteonCache}
-      mkdir -p $out/libexec
-      mv $out/bin/jolteon $out/libexec/jolteon
-      substitute ${./jolteon-gpu-guard.sh} $out/bin/jolteon \
-        --replace-fail "#!/usr/bin/env bash" "#!${runtimeShell}" --subst-var out
-      chmod +x $out/bin/jolteon
+      wrapProgram $out/bin/jolteon --run ${lib.escapeShellArg jolteonCache}
     '';
     # After fixup's RPATH shrinking, which drops a library nothing links against.
     postFixup = ''
-      patchelf --add-rpath ${lib.getLib vulkan-loader}/lib $out/libexec/jolteon
+      patchelf --add-rpath ${lib.getLib vulkan-loader}/lib $out/bin/.jolteon-wrapped
     '';
     license = lib.licenses.mit;
     description = "Headless CPU and Vulkan 3D renderer for agents";
@@ -230,11 +223,8 @@ let
     bonedry = skill "bonedry" bonedry "SKILL.md" "";
     jolteon = skill "jolteon" jolteon "SKILL.md" ''
 
-      The MCP server and `jolteon` render on the CPU by default. `jolteon --backend gpu` (or
-      `vulkan`, and `eval-worker --backend vulkan`) uses the RTX 5090 through Vulkan ray queries and
-      must run under the shared GPU scheduler, for example
-      `gpu-run --vram 4GiB --name jolteon -- jolteon eval scene.jolt --backend gpu --out out.png`.
-      Without a lease, `--backend auto` falls back to the CPU and `gpu` or `vulkan` refuses to start.
+      The CLI selects the backend automatically. To use the RTX 5090 directly, run
+      `jolteon eval scene.jolt --backend gpu --out out.png`.
       On Vulkan, `realtime` and `fast` work, but `engine="pt"` fails with "invalid Vulkan pass layout"
       at this revision, so path trace on the CPU. A 640x360 render took about 220 MiB of VRAM; 4 GiB
       leaves room for large scenes and high resolutions.

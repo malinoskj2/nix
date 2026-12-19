@@ -57,8 +57,7 @@ restored.close()
 
 ```sh
 local-models preflight memt-1.0-nano --scan memt_chat.py
-gpu-run --exclusive --name "MemT-1.0-Nano" --model memt-1.0-nano -- \
-  local-models run memt-1.0-nano -- python memt_chat.py
+local-models run memt-1.0-nano -- python memt_chat.py
 ```
 
 A successful turn with `enable_memory=True` commits the current and
@@ -77,7 +76,7 @@ your workspace and follow its `inference/README.md`. The server extra
 pins SGLang 0.5.16. Upstream's `inference/start_memt_nano.sh` uses two GPUs
 and keeps snapshots in a workspace state directory by default. For that
 runner, pass `"$MODEL_LOAD_ROOT/memt-1.0-nano"` as the script's model path
-inside the GPU reservation and `local-models run`. Use the native
+inside `local-models run`. Use the native
 `memt_sglang` session client for memory operations. The upstream
 `inference/` code carries a noncommercial license.
 

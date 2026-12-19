@@ -216,10 +216,9 @@ class LauncherMounts(unittest.TestCase):
         self.launched(env={"AGENT_SANDBOX_NAME": name, "DISPLAY_STATE": str(state)})
         self.assertNotEqual((self.log / "instance").read_text(), instance)
 
-    def test_launcher_warns_without_the_scheduler(self):
+    def test_steam_launcher_disables_seccomp(self):
         result = self.launch("--steam", "--codex")
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn("gpu-scheduler-telemetry.socket", result.stderr)
         self.assertIn("seccomp=unconfined", (self.log / "create").read_text().splitlines())
 
     def test_steam_launcher_revalidates_the_approved_directory(self):
@@ -232,10 +231,6 @@ class LauncherMounts(unittest.TestCase):
         self.assertFalse((self.log / "create").exists())
 
     def steam_library(self):
-        scheduler = self.root / "run/gpu-scheduler"
-        scheduler.mkdir()
-        telemetry = create_server(str(scheduler / "telemetry.sock"), family=AF_UNIX)
-        self.addCleanup(telemetry.close)
         steam = self.home / ".local/share/Steam"
         steam_root = self.home / ".steam"
         steam_root.mkdir()
@@ -253,10 +248,10 @@ class LauncherMounts(unittest.TestCase):
             (common.parent / f"appmanifest_{app}.acf").write_text(
                 f'    "installdir" "{name}"\n    "StateFlags" "4"\n    "AutoUpdateBehavior" "0"\n'
             )
-        return scheduler, common, workshop, tools
+        return common, workshop, tools
 
     def test_every_sandbox_runs_steam_from_the_shared_home(self):
-        scheduler, common, workshop, tools = self.steam_library()
+        common, workshop, tools = self.steam_library()
         shared_tools = self.sandbox_home.parent / "steam-workspaces/shared/tools"
         for args, cwd in ((("--codex",), self.worktree), (("--steam", "--opencode"), self.nix)):
             with self.subTest(args=args):
@@ -265,7 +260,6 @@ class LauncherMounts(unittest.TestCase):
                 self.assertIn("seccomp=unconfined", argv)
                 self.assertIn("systempaths=unconfined", argv)
                 self.assertEqual("/dev/net/tun" in argv, Path("/dev/net/tun").is_char_device())
-                self.assertIn(f"type=bind,src={scheduler},dst={scheduler}", argv)
                 self.assertEqual(mounts[str(self.home)][0], str(self.sandbox_home))
                 self.assertEqual(mounts[str(common)], (str(common), False))
                 self.assertEqual(mounts[str(workshop)], (str(workshop), False))
@@ -293,7 +287,7 @@ class LauncherMounts(unittest.TestCase):
         self.assertIn("invalid CODEX_HOME directory", result.stderr)
 
     def test_listed_workspaces_keep_their_private_home_and_tools(self):
-        scheduler, common, workshop, tools = self.steam_library()
+        common, workshop, tools = self.steam_library()
         config = self.home / ".config/agent-sandbox/steam-worktrees"
         config.parent.mkdir(parents=True)
         config.write_text(f"{self.worktree}\n")
@@ -361,10 +355,6 @@ class LauncherMounts(unittest.TestCase):
         self.assertIn("refusing symlink", result.stderr)
 
     def test_steam_launcher_refuses_a_symlinked_game_library(self):
-        scheduler = self.root / "run/gpu-scheduler"
-        scheduler.mkdir()
-        telemetry = create_server(str(scheduler / "telemetry.sock"), family=AF_UNIX)
-        self.addCleanup(telemetry.close)
         steamapps = self.home / ".local/share/Steam/steamapps"
         steamapps.mkdir(parents=True)
         (steamapps / "common").symlink_to(self.nix, target_is_directory=True)
@@ -1194,7 +1184,6 @@ require('node:module').syncBuiltinESMExports()
         self.assertTrue(any(value.startswith("MODEL_ROOT=") for value in argv))
         self.assertIn(str(self.home / ".local/share/unreal-engine"), volumes)
         runner = (self.log / "runner").read_text().splitlines()
-        self.assertIn("--gpu-lease-dir", runner)
         self.assertNotIn("--no-gpu", runner)
 
     def test_home_variant_reaches_basalt_only_through_its_bridge_socket(self):
@@ -1219,7 +1208,6 @@ require('node:module').syncBuiltinESMExports()
         runner = (self.log / "runner").read_text().splitlines()
         self.assertIn("--no-gpu", runner)
         self.assertIn("--no-steam", runner)
-        self.assertNotIn("--gpu-lease-dir", runner)
 
     def test_work_variant_runs_only_claude_and_codex(self):
         work = {"AGENT_SANDBOX_VARIANT": "work"}

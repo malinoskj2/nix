@@ -1,7 +1,6 @@
 #define _GNU_SOURCE
 #include <errno.h>
 #include <fcntl.h>
-#include <poll.h>
 #include <signal.h>
 #include <stdio.h>
 #include <stdint.h>
@@ -12,7 +11,6 @@
 #include <sys/prctl.h>
 #include <sys/syscall.h>
 #include <sys/wait.h>
-#include <time.h>
 #include <unistd.h>
 
 #include <node_api.h>
@@ -63,16 +61,6 @@ static napi_value guard_parent(napi_env env, napi_callback_info info) {
     if (merge_output && dup2(STDOUT_FILENO, STDERR_FILENO) == -1)
         return system_error(env);
     return NULL;
-}
-
-static napi_value realtime_ns(napi_env env, napi_callback_info info) {
-    (void)info;
-    struct timespec time;
-    if (clock_gettime(CLOCK_REALTIME, &time) == -1)
-        return system_error(env);
-    napi_value result;
-    napi_create_bigint_uint64(env, (uint64_t)time.tv_sec * 1000000000 + time.tv_nsec, &result);
-    return result;
 }
 
 static napi_value subreaper(napi_env env, napi_callback_info info) {
@@ -201,27 +189,6 @@ static napi_value signal_child(napi_env env, napi_callback_info info) {
     return result == -1 && errno != ESRCH && errno != ECHILD ? system_error(env) : NULL;
 }
 
-static napi_value peer_closed(napi_env env, napi_callback_info info) {
-    napi_value arg, result;
-    size_t argc = 1;
-    int32_t fd;
-    if (napi_get_cb_info(env, info, &argc, &arg, NULL, NULL) != napi_ok || argc != 1 ||
-        napi_get_value_int32(env, arg, &fd) != napi_ok || fd < 0) {
-        napi_throw_type_error(env, NULL, "Expected a socket descriptor");
-        return NULL;
-    }
-    // A write-half close has no POLLHUP while the reader is still attached.
-    struct pollfd socket = { .fd = fd };
-    int polled;
-    do {
-        polled = poll(&socket, 1, 0);
-    } while (polled == -1 && errno == EINTR);
-    if (polled == -1)
-        return system_error(env);
-    napi_get_boolean(env, (socket.revents & (POLLHUP | POLLERR | POLLNVAL)) != 0, &result);
-    return result;
-}
-
 // Search PATH without libc execvp's implicit shell fallback.
 static void exec_search(char **argv) {
     if (strchr(argv[0], '/')) {
@@ -305,14 +272,12 @@ static napi_value init(napi_env env, napi_value exports) {
     const napi_property_descriptor methods[] = {
         { .utf8name = "lockFile", .method = lock_file },
         { .utf8name = "guardParent", .method = guard_parent },
-        { .utf8name = "realtimeNs", .method = realtime_ns },
         { .utf8name = "subreaper", .method = subreaper },
         { .utf8name = "reap", .method = reap },
         { .utf8name = "childAlive", .method = child_alive },
         { .utf8name = "openPidfd", .method = open_pidfd },
         { .utf8name = "signalGroup", .method = signal_group },
         { .utf8name = "signalChild", .method = signal_child },
-        { .utf8name = "peerClosed", .method = peer_closed },
         { .utf8name = "execPath", .method = exec_path },
     };
     napi_define_properties(env, exports, sizeof(methods) / sizeof(methods[0]), methods);

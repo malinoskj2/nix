@@ -23,18 +23,16 @@ Run from the intended working repository:
 qwen-prompt --model regular --prompt-file /absolute/path/to/prompt.txt
 ```
 
-The runner starts at once without a GPU reservation, even while other jobs hold
-the GPU: OpenCode's local models are exempt from the scheduler. It loads the
-catalog's pinned Qwen 4 35B-A3B (Basalt once its pack is prepared, llama.cpp
-otherwise), runs `opencode run`, and stops the model and harness when it ends.
-No warm server remains. Do not wrap it in `gpu-run`.
+The runner uses the catalog's pinned Qwen 4 35B-A3B. It uses Basalt once its
+pack is prepared and llama.cpp otherwise. It runs `opencode run` and stops
+the model and harness when it ends.
+No warm server remains.
 
 The runner supports OpenCode 2.x, a 256k context, one inference slot, and a
 30-minute harness limit.
 OpenCode uses `--auto` for unattended tool execution while retaining project
 instructions and explicit deny rules. Invocation authorizes the supplied task,
-not overriding denied permissions. Heavy GPU tool commands the model runs still
-follow the GPU rule.
+not overriding denied permissions.
 
 Relay Qwen's final text from the JSON event stream verbatim, identified as
 Qwen output. Do not append your own answer, evaluation or rewrite. Report tool

@@ -104,11 +104,9 @@ offline mode by default.
 `sandbox-steam` sets `DISPLAY` to sway's Xwayland itself, and starts Steam
 without the proxy variables. For each game,
 set its Steam launch options to
-`sandbox-steam-game --name "Game name" -- %command%` before launching it. It
-runs `gpu-game` with `LD_PRELOAD` cleared, since Steam's overlay library fails
+`sandbox-steam-game %command%` before launching it. It
+starts the game with `LD_PRELOAD` cleared, since Steam's overlay library fails
 to load there; it is a static binary, so the preload doesn't reach it either.
-`gpu-game` needs the host's `gpu-scheduler-telemetry.socket`; the launcher
-warns when it isn't running.
 
 ## Sandbox lifetime
 

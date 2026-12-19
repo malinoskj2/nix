@@ -1,9 +1,9 @@
 {
   basalt,
   basalt-aktor,
+  callPackage,
   esbuild,
   ffmpeg,
-  gpu-scheduler,
   lib,
   local-models,
   nodejs-slim_24,
@@ -14,6 +14,7 @@
   writeShellApplication,
 }:
 let
+  native = callPackage ../model-supervisor { };
   engine = basalt;
   source = lib.fileset.toSource {
     root = ../.;
@@ -34,15 +35,15 @@ let
       ./lifecycle.test.ts
       ./fake-engine.fixture.ts
       ./opencode-engine.fixture.ts
-      ../gpu-scheduler/linux.ts
-      ../gpu-scheduler/supervise.ts
+      ../model-supervisor/linux.ts
+      ../model-supervisor/supervise.ts
     ];
   };
   runtime = runCommand "basalt-a3b-runtime" { nativeBuildInputs = [ esbuild ]; } ''
     mkdir -p "$out"
     esbuild ${source}/basalt-a3b/main.ts ${source}/basalt-a3b/verify.ts \
       --bundle --platform=node --target=node24 --format=esm --out-extension:.js=.mjs --outdir="$out"
-    ln -s ${gpu-scheduler.linux} "$out/linux.node"
+    ln -s ${native} "$out/linux.node"
   '';
 in
 writeShellApplication {
@@ -64,11 +65,11 @@ writeShellApplication {
     verify = writeShellApplication {
       name = "basalt-a3b-verify";
       runtimeInputs = [
-        gpu-scheduler
         local-models
         unstable.opencode
       ];
       text = ''
+        export PATH="$PATH:/run/opengl-driver/bin:/usr/bin"
         exec ${lib.getExe nodejs-slim_24} ${runtime}/verify.mjs "$1" ${./opencode.json}
       '';
     };
@@ -85,7 +86,7 @@ writeShellApplication {
         ''
           cp -r ${source}/* .
           chmod -R u+w .
-          ln -s ${gpu-scheduler.linux} gpu-scheduler/linux.node
+          ln -s ${native} model-supervisor/linux.node
           node --test basalt-a3b/*.test.ts
           touch "$out"
         '';
@@ -109,7 +110,7 @@ writeShellApplication {
     touch "$out"
   '';
   meta = {
-    description = "Lazy Basalt A3B uncensored loopback service, outside the GPU scheduler";
+    description = "Lazy Basalt A3B uncensored loopback service";
     platforms = [ "x86_64-linux" ];
     mainProgram = "basalt-a3b";
   };

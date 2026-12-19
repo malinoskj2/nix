@@ -100,11 +100,10 @@ export function fixture(t: TestContext): Fixture {
   const tokens = (name: string) => maybeRead(name).split(/\s+/u).filter(Boolean)
   const pids = () => tokens('servers').map(Number)
   const events = () => tokens('supervisor.log').filter((_, index) => index % 2 === 0)
-  const settled = () => !existsSync(path('gpu-run-called')) && !pids().some(alive) &&
+  const settled = () => !pids().some(alive) &&
     events().filter(event => event === 'start').length === events().filter(event => event === 'stop').length
   const bin = path('bin')
   const env = { ...process.env }
-  delete env['GPU_LEASE_ID']
   delete env['QWEN_SERVER_STOP_SECONDS']
   delete env['QWEN_OPENCODE_IDLE_MINUTES']
   Object.assign(env, {
@@ -123,7 +122,7 @@ export function fixture(t: TestContext): Fixture {
 
   mkdirSync(bin)
   mkdirSync(path('session temp'))
-  for (const name of ['gpu-run', 'qwen-supervise', 'basalt-server', 'basalt-convert', 'llama-server', 'opencode']) {
+  for (const name of ['qwen-supervise', 'basalt-server', 'basalt-convert', 'llama-server', 'opencode']) {
     writeFileSync(join(bin, name), `#!${process.execPath}\nimport ${JSON.stringify(new URL('./fake-command.fixture.ts', import.meta.url).href)}\n`, { mode: 0o700 })
   }
   const models = [...Object.values(modelFixtures.dense), modelFixtures.bonsai]

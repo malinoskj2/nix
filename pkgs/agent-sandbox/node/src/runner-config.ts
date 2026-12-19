@@ -7,7 +7,7 @@ const list = { type: "string", multiple: true } as const;
 
 export const usage = `usage: agent-sandbox-runner --owner NAME --socket PATH --state-dir PATH --image IMAGE
        --root PATH [--root PATH ...] [--deny PATH ...] --passwd PATH --group PATH --ports-lock PATH
-       [--preview-address ADDRESS] [--gpu-lease-dir PATH] [--no-gpu] [--no-steam] [--seccomp-profile PATH]
+       [--preview-address ADDRESS] [--no-gpu] [--no-steam] [--seccomp-profile PATH]
        [--docker PATH] [--compose PATH] [--buildx PATH] [--docker-socket PATH] [--socat PATH]
        [--egress-config PATH] [--egress-env PATH] [--ttl SECONDS]`;
 
@@ -25,7 +25,6 @@ export interface RunnerConfig {
   group: string;
   portsLock: string;
   previewAddress: string;
-  gpuLeaseDir: string | undefined;
   noGpu: boolean;
   noSteam: boolean;
   seccompProfile: string | undefined;
@@ -58,7 +57,6 @@ export function readRunnerConfig(args: string[]): RunnerConfig | { kind: "help" 
       group: str,
       "ports-lock": str,
       "preview-address": { ...str, default: "127.0.0.1" },
-      "gpu-lease-dir": str,
       "no-gpu": flag,
       "no-steam": flag,
       "seccomp-profile": str,
@@ -87,7 +85,6 @@ export function readRunnerConfig(args: string[]): RunnerConfig | { kind: "help" 
     group: required(values.group, "group"),
     portsLock: required(values["ports-lock"], "ports-lock"),
     previewAddress: values["preview-address"],
-    gpuLeaseDir: values["gpu-lease-dir"],
     noGpu: values["no-gpu"],
     noSteam: values["no-steam"],
     seccompProfile: values["seccomp-profile"],

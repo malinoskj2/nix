@@ -1,8 +1,6 @@
 import { spawn, type ChildProcess } from "node:child_process";
 import { audioArgs, captureArgs, isEncoder, MAX_FPS, NAME, publishArgs, type EncodeInputs } from "./config.ts";
 
-// gpu-encode runs this under the game stream's lease, so the settings name no programs: the
-// capture and publisher are always the package's own.
 export function parseEncodeInputs(text: string): EncodeInputs {
   const i = JSON.parse(text) as EncodeInputs;
   if (typeof i !== "object" || i === null) throw new Error("invalid settings");
@@ -16,10 +14,9 @@ export function parseEncodeInputs(text: string): EncodeInputs {
   return i;
 }
 
-// The capture and its publisher run as one workload, inside the GPU lease when NVENC encodes, and
-// stop together. The audio runs beside them but never takes them down: a missing source, a PipeWire
-// restart or a refused publish would otherwise end the video and mark the encoder as failed. It
-// restarts with a growing delay instead, and the page plays the video without sound meanwhile.
+// Capture and publishing stop together. A missing audio source, PipeWire restart or
+// refused audio publish should leave video running. Retry audio with a growing delay
+// while the page plays video without sound.
 export function encode(
   i: EncodeInputs,
   tools: { wfRecorder: string; ffmpeg: string; tcpNoDelay?: string },

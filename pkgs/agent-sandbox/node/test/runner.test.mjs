@@ -265,7 +265,7 @@ async function config(t, behavior = {}, { preload = false } = {}) {
     docker,
     "--docker-socket",
     dockerSocket,
-    ...(behavior.fixtureGpu ? ["--gpu-lease-dir", mocks] : ["--no-gpu"]),
+    ...(behavior.fixtureGpu ? [] : ["--no-gpu"]),
     "--seccomp-profile",
     join(directory, "fixture-seccomp.json"),
   ];
@@ -893,24 +893,21 @@ test("launcher flock and runner share the same lock through startup and runner s
   assert.equal((await probe()).code, 0, "launcher can acquire the lock after runner shutdown");
 });
 
-test("runner passes permitted GPU and lease mount arguments and refuses Steam when disabled", async (t) => {
+test("runner passes permitted GPU arguments and refuses Steam when disabled", async (t) => {
   const fixture = await start(t, { fixtureGpu: true }, ["--no-steam"]);
-  const { path, worktree, events, directory } = fixture;
+  const { path, worktree, events } = fixture;
   assert.match(
     (await request(path, { op: "sandbox.launch", worktree, steam: true })).at(-1).error,
     /no Steam support/,
   );
   assert.ok(!(await events()).some(({ docker }) => docker?.[0] === "create"));
-  const lease = join(directory, "bin");
   const launchGpu = await result(path, { op: "sandbox.launch", worktree, gpu: true });
   let args = (await events()).find(({ docker }) => docker?.[0] === "create").docker;
   assert.equal(args[args.indexOf("--device") + 1], "nvidia.com/gpu=all");
-  assert.ok(args.includes(`type=bind,src=${lease},dst=${lease}`));
   await result(path, { op: "sandbox.rm", id: launchGpu.id });
   await result(path, { op: "sandbox.launch", worktree, gpu: false });
   args = (await events()).filter(({ docker }) => docker?.[0] === "create").at(-1).docker;
   assert.ok(!args.includes("--device"));
-  assert.ok(!args.includes(`type=bind,src=${lease},dst=${lease}`));
 });
 
 test("ordinary nonzero Docker removal keeps the inherited best-effort upshot", async (t) => {

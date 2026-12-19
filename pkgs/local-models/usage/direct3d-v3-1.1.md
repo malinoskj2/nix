@@ -97,9 +97,7 @@ With an existing aligned OBJ, GLB or PLY, `--coarse-mesh` skips VecShape
 and Qwen.
 
 ```sh
-gpu-run --exclusive --model vecshape --model dinov2-large-transformers \
-  --model birefnet --model direct3d-v3-1.1 --model dinov3-vith16plus -- \
-  local-models run vecshape dinov2-large-transformers birefnet \
+local-models run vecshape dinov2-large-transformers birefnet \
     direct3d-v3-1.1 dinov3-vith16plus -- sh -c '
       HF_HUB_OFFLINE=1 python infer.py --no-enhance \
         --vecshape-model "$MODEL_LOAD_ROOT/vecshape" \

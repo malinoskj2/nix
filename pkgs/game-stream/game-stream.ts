@@ -1,5 +1,5 @@
 import { spawn } from "node:child_process";
-import { accessSync, chmodSync, closeSync, constants, mkdirSync, openSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, closeSync, mkdirSync, openSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import http from "node:http";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
@@ -60,20 +60,6 @@ function readJson<T>(file: string): T | null {
   }
 }
 
-function which(program: string): string | null {
-  for (const dir of (process.env.PATH ?? "").split(":")) {
-    if (!dir) continue;
-    const file = join(dir, program);
-    try {
-      accessSync(file, constants.X_OK);
-      return file;
-    } catch {
-      // Not here.
-    }
-  }
-  return null;
-}
-
 type ControlStatus = ServeStatus & { token: string };
 
 function control<T>(dir: string, method: string, path: string, timeoutMs = 5000): Promise<T | null> {
@@ -104,8 +90,6 @@ async function listen(argv: string[]) {
   const options = parseListenArgs(argv);
   if (process.env.GAME_STREAM_PORT && !argv.includes("--port")) options.port = parseListenArgs(["--port", process.env.GAME_STREAM_PORT]).port;
   const dir = ensureStateDir();
-  delete process.env.GPU_LEASE_ID;
-  const gpuEncode = which("gpu-encode");
   await serve(
     {
       port: options.port,
@@ -115,12 +99,11 @@ async function listen(argv: string[]) {
       candidateIp: options.candidateIp ?? containerIp(),
       webrtcPort: options.webrtcPort,
       idleMs: Number(process.env.GAME_STREAM_IDLE_MS) || 30_000,
-      nvenc: options.nvenc && nvencPossible(gpuEncode),
+      nvenc: options.nvenc && nvencPossible(),
       tools: {
         mediamtx: tools.mediamtx,
         ffmpeg: tools.ffmpeg,
         bridge: tools.bridge,
-        gpuEncode,
         encode: [process.execPath, process.argv[1], "encode"],
       },
     },

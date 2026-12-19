@@ -19,12 +19,11 @@ checkpoint below in place of the download commands in either README.
 
 With the runner's environment active, run this from the workspace copy of
 ABot-World. The symlink supplies the checkpoint directory expected by the
-Iris config and is refreshed inside the lease so it uses the staged path.
+Iris config and is refreshed inside `local-models run` so it uses the staged path.
 
 ```sh
 local-models preflight abot-world-iris-5b --scan abot_world/iris --scan web_client
-gpu-run --exclusive --name "ABot-World Iris" --model abot-world-iris-5b -- \
-  local-models run abot-world-iris-5b -- bash -c '
+local-models run abot-world-iris-5b -- bash -c '
     mkdir -p checkpoints
     ln -sfnT -- "$MODEL_LOAD_ROOT/abot-world-iris-5b" checkpoints/ABot-World-0-5-5B-Iris
     exec bash web_client/run.sh

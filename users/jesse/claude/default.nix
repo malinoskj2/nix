@@ -85,7 +85,6 @@ in
       audio-transcribe = ./skills/audio-transcribe;
       fal = ./skills/fal;
       game-stream = ./skills/game-stream;
-      gpu = ./skills/gpu;
       nix-land = ./skills/nix-land;
       qwen-prompt = ./skills/qwen-prompt;
       qwen-uncensored-prompt = ./skills/qwen-uncensored-prompt;
@@ -110,7 +109,6 @@ in
       agent-github = ./rules/agent-github.md;
       agent-mail = ./rules/agent-mail.md;
       fal = ./rules/fal.md;
-      gpu = ./rules/gpu.md;
       host-switch = ./rules/host-switch.md;
       orca-restart = ./rules/orca-restart.md;
     };

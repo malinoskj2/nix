@@ -73,10 +73,10 @@ async function freePort(start: number, taken: Set<number>, last = 65535): Promis
   refuse("no free preview ports");
 }
 
-async function exists(path: string, type?: "directory"): Promise<boolean> {
+async function exists(path: string): Promise<boolean> {
   try {
-    const entry = await stat(path);
-    return type === undefined || entry.isDirectory();
+    await stat(path);
+    return true;
   } catch (error) {
     if (errorCode(error) === "ENOENT" || errorCode(error) === "ENOTDIR") return false;
     throw error;
@@ -386,9 +386,6 @@ export class Sandboxes {
     ];
     if ((!Object.hasOwn(request, "gpu") || requested(request["gpu"])) && !config.noGpu) {
       args.push("--device", "nvidia.com/gpu=all");
-      if (hasText(config.gpuLeaseDir) && (await exists(config.gpuLeaseDir, "directory"))) {
-        args.push("--mount", `type=bind,src=${config.gpuLeaseDir},dst=${config.gpuLeaseDir}`);
-      }
     }
     if (await exists("/run/opengl-driver-32"))
       args.push("--volume", "/run/opengl-driver-32:/run/opengl-driver-32:ro");

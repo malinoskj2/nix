@@ -47,9 +47,7 @@ and nested views. Generated Strata packs are eligible for the scratch SSD
 only.
 
 Use `local-models run ALIAS -- COMMAND` for host and sandbox loads. It chooses the fastest
-available copy and holds a lease until the command exits. Name the same aliases
-on the reservation with `gpu-run --model ALIAS` so the host copies them to an
-SSD while the job is queued ([SSD staging](#ssd-staging-and-load-progress)). Open
+available copy and holds a lease until the command exits. Open
 `$MODEL_LOAD_ROOT/ALIAS` inside the command to use the exact leased copy.
 Keep the command in the foreground for the lifetime of the loader.
 
@@ -85,7 +83,7 @@ model. It can evict eligible copies in usage order even for a model that has
 never run. Size limits, capacity, and eviction protections still apply. If
 install placement fails after scratch placement succeeds, the scratch copy
 remains available and the command exits with an error. The command does not
-start inference, reserve a GPU, download models, or write to media. Use
+start inference, download models, or write to media. Use
 `local-models run` to hold a lease during a load.
 
 Copies are staged with rsync, checked, and renamed after a successful
@@ -110,8 +108,7 @@ from media takes about 25 minutes, every time. Copies on the SSDs make later
 loads read locally. A sandbox can't write the caches, so the host places copies
 for it, and the caches manage themselves without manual steps.
 
-- `local-models stage ALIAS...` and `gpu-run --model ALIAS` ask the host to
-  copy a model while a GPU job waits. `local-models run` in a sandbox asks on
+- `local-models stage ALIAS...` asks the host to copy models in advance. `local-models run` in a sandbox asks on
   every load, which also counts the load in the usage scores.
 - Requests go over a Unix socket, `$XDG_RUNTIME_DIR/local-models/stage.sock`,
   to the socket-activated `local-models-stage` user service. Sandboxes mount
@@ -453,7 +450,7 @@ An entry's `extras` points agents at how to run it:
 family can share a file. It covers what the model does, its base and
 dependencies, the upstream runner and pinned commit, the entry script and
 config, memory needs and offload or quantisation options on one RTX 5090, a
-`gpu-run` and `local-models run` command template, known pitfalls, and links to
+`local-models run` command template, known pitfalls, and links to
 the model card and docs. `sources` names keys of the catalog's top-level
 `runtimeSources`, which pins each repository to a full commit.
 
@@ -522,7 +519,7 @@ outside sandbox mounts.
 | Consumer | Configured path / next step |
 | --- | --- |
 | img2video | Run the workflow under `local-models run img2video -- COMMAND`. It sets `IMG2VIDEO_MODELS` to the selected Qwen, LTX, and LoRA layout. Keep the existing Python environment. |
-| Site cutouts and Tohru part tracking | Under a GPU reservation, run `local-models run sam3.1 -- sam3-python SCRIPT ...`. The launcher sets `SAM` to the leased checkpoint directory. |
+| Site cutouts and Tohru part tracking | Run `local-models run sam3.1 -- sam3-python SCRIPT ...`. The launcher sets `SAM` to the leased checkpoint directory. |
 | H3 | Run the job under `local-models run h3 -- COMMAND` and pass `--models "$MODEL_LOAD_ROOT/h3"` to `scripts/run-h3.py` inside the command. The separate `h3-fl2va` alias supplies the pinned FL2VA NVFP4 checkpoint with shared encoder/VAEs for native ComfyUI first/last-frame conditioning. NVFP4 requires Blackwell. Runners and the ComfyUI environment remain in their projects. |
 | Open-H3 Regenerate 2K | Use `by-name/open-h3-regenerate-2k` for FL2VA refinement and `by-name/open-h3-regenerate-2k-ic` for in-context Ref2VA refinement. Each alias mirrors the directory layout expected by its upstream `infer.py --weights` loader. Read `$MODEL_ROOT/extras/<alias>/USAGE.md`. See [Open-H3 refiner preparation](#open-h3-refiner-preparation). |
 | H3 ControlNet Union 2.0 | Run VideoX-Fun's `predict_v2v_control.py` under `local-models run open-h3-regenerate-2k h3-controlnet-union-2.0`, with `model_name` at the refiner's `base_model` and `transformer_path` at this alias's checkpoint, or native ComfyUI's `ModelPatchLoader`. Read `$MODEL_ROOT/extras/h3-controlnet-union-2.0/USAGE.md`. See [H3 ControlNet Union 2.0](#h3-controlnet-union-20). |
@@ -530,9 +527,9 @@ outside sandbox mounts.
 | Torchvision VGG16 (LPIPS) | `torchvision-vgg16-imagenet1k-v1` holds `vgg16-397923af.pth` (553 MB, SHA-256 `397923af…`), the file `VGG16_Weights.IMAGENET1K_V1` downloads, at `hub/checkpoints/` so torch.hub finds it without a download. Under `local-models run torchvision-vgg16-imagenet1k-v1 -- COMMAND`, link it into a writable cache: `mkdir -p "$TORCH_HOME/hub/checkpoints" && ln -sf "$MODEL_LOAD_ROOT/torchvision-vgg16-imagenet1k-v1/hub/checkpoints/vgg16-397923af.pth" "$TORCH_HOME/hub/checkpoints/"`. Setting `TORCH_HOME="$MODEL_LOAD_ROOT/torchvision-vgg16-imagenet1k-v1"` also works when nothing else in the process downloads through torch.hub. HY-World 2.0's 3DGS trainer (`world_gs_trainer`, a dependency of `hy-world-2.0`) builds torchmetrics' LPIPS VGG even with a zero LPIPS weight; the LPIPS linear layers ship inside torchmetrics and the `lpips` wheel, so only this backbone is catalogued. |
 | Speech research | `WhisperModel("$MODEL_ROOT/by-name/whisper-tiny.en", local_files_only=True)` using an expanded environment path. |
 | Transcription | `media-transcribe` loads `$MODEL_ROOT/by-name/whisper-large-v3-turbo` with `local_files_only=True` by default. It is dropbox-dash's (formerly mobiuslabsgmbh) CTranslate2 conversion, which faster-whisper's `large-v3-turbo` name resolves to. While the alias isn't ready, the command says so and falls back to downloading into `~/.cache/faster-whisper`. |
-| Voice service | Run `voice-compose-local COMPOSE_FILE` with any existing GPU reservation and Compose `up` options. It mounts the leased `voices` view read-only and holds its lease for the attached session. |
+| Voice service | Run `voice-compose-local COMPOSE_FILE` with Compose `up` options. It mounts the leased `voices` view read-only and holds its lease for the attached session. |
 | ComfyUI | Put `comfyui-local` before your usual foreground ComfyUI command. It leases H3, the LTX upscaler, and the voice adapter and supplies a config using the selected paths. |
-| Qwen 4 35B-A3B | `by-name/qwen4-35b-a3b/` contains both Unsloth UD-Q4_K_XL GGUF shards and `mmproj-BF16.gguf`. It is the default for `qwen-prompt` and `qwen-opencode`, and the vision model for HY-World 2.0's WorldNav and trajectory captions: serve it with llama-server and `--mmproj mmproj-BF16.gguf`, since images need the projector. On `home`, plain `opencode` lists the ready model as **Qwen 4 35B** under the **Local** provider, beside Venice. Run `qwen-prompt` once on the host to prepare the 42.3 GiB Basalt pack from the pinned `qwen4-35b-a3b-fp8` checkpoint. Qwen uses the prepared pack with FP16 KV and a 256k context. While the pack is unavailable, or with `--llama`, the dedicated launchers use llama.cpp 1.1.1 with Q4_0 KV and MTP. The second shard holds the n-gram table, which llama.cpp memory-maps and reads on demand without moving it to the GPU. [Pinned Unsloth release](https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF/tree/85a51187d937d87d799be9a10fa30732ee31432c) · [Interactive Qwen in OpenCode](gpu-scheduler.md#interactive-qwen-in-opencode) |
+| Qwen 4 35B-A3B | `by-name/qwen4-35b-a3b/` contains both Unsloth UD-Q4_K_XL GGUF shards and `mmproj-BF16.gguf`. It is the default for `qwen-prompt` and `qwen-opencode`, and the vision model for HY-World 2.0's WorldNav and trajectory captions: serve it with llama-server and `--mmproj mmproj-BF16.gguf`, since images need the projector. On `home`, plain `opencode` lists the ready model as **Qwen 4 35B** under the **Local** provider, beside Venice. Run `qwen-prompt` once on the host to prepare the 42.3 GiB Basalt pack from the pinned `qwen4-35b-a3b-fp8` checkpoint. Qwen uses the prepared pack with FP16 KV and a 256k context. While the pack is unavailable, or with `--llama`, the dedicated launchers use llama.cpp 1.1.1 with Q4_0 KV and MTP. The second shard holds the n-gram table, which llama.cpp memory-maps and reads on demand without moving it to the GPU. [Pinned Unsloth release](https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF/tree/85a51187d937d87d799be9a10fa30732ee31432c) · [Interactive Qwen in OpenCode](#interactive-qwen-in-opencode) |
 | Ternary Bonsai 2.5 27B | `by-name/ternary-bonsai-2.5-27b/Ternary-Bonsai-2.5-27B-Q2_0.gguf`. Launch `qwen-opencode --bonsai` for the 256k text profile (Q8_0 KV cache). The public Apache 2.0 release uses stock llama.cpp b11556 or newer for Q2_0. The separate PTQ1_0 and PQ2_0 packings use Prism ML's fork. [Prism ML release](https://huggingface.co/prism-ml/Ternary-Bonsai-2.5-27B-GGUF) |
 | Qwen 4 35B-A3B Uncensored | `by-name/qwen4-35b-a3b-uncensored/Qwen4-35B-A3B-Uncensored-NVFP4.basalt`, a published Basalt 0.7 pack with its vision tower. `qwen-opencode --uncensored` and `qwen-prompt --model uncensored` serve it privately with Basalt 0.7.2 at 256k (int8 KV, per-layer embeddings streamed from the SSD). The `local-basalt` provider serves the same pack through the shared listener ([Basalt A3B](basalt-a3b.md)). |
 | Qwen-Image 2.1 | `by-name/qwen-image` is Qwen/Qwen-Image-2.1 for generation and editing, loaded with Diffusers `QwenImage21Pipeline`; img2video composes and cuts layers with it. `by-name/qwen-image-2.1-turbo` is the official 8-step distillation, with its own weights and a saved sigma schedule that needs Diffusers with pipeline-configured sigmas. Both are under the Qwen Research License (non-commercial). |
@@ -550,8 +547,7 @@ bases with merges or infer compatibility from a model name. The H3 comparison
 checkpoint and Taomate adapter remain disabled/unresolved pending provenance
 and compatibility verification. They do not replace the selected H3 pipeline.
 
-Sharing files does not share dependencies or loaded GPU memory. Acquire a GPU
-reservation before any model load or inference, and retain it through cleanup.
+Sharing files does not share dependencies or loaded GPU memory.
 SAM/BiRefNet masks do not reconstruct hidden content; they do not replace
 Qwen's generative parallax extraction or establish production alpha matting.
 
@@ -599,6 +595,65 @@ mode. Native ComfyUI 0.35 or newer also loads the branch with
 `ModelPatchLoader`. Runtime compatibility on the 5090 remains unverified;
 `USAGE.md` in its extras has the details. The MiniMax H3
 Community License applies. [Model card](https://huggingface.co/alibaba-pai/MiniMax-H3-Fun-Controlnet-Union-2.0/blob/7d2c95de2e351ed6a0b360af45f62daa04c26f88/README.md) · [VideoX-Fun control example](https://github.com/aigc-apps/VideoX-Fun/blob/2f62475b6843ab68d3fdbd66d046b578a2d08c25/examples/minimax_h3_fun/predict_v2v_control.py)
+
+## Interactive Qwen in OpenCode
+
+`qwen-opencode [--llama | --bonsai | --uncensored] [--idle-minutes N] [opencode args...]`
+opens the OpenCode TUI (`opencode --standalone`) with a pinned model from the
+shared model catalog. The launcher checks readiness before it starts. Sync
+missing files through the host's local model service.
+Arguments after the launcher's leading options go to OpenCode unchanged.
+
+OpenCode talks to [llama-swap](https://github.com/mostlygeek/llama-swap) on a
+loopback port that stays fixed for the session, behind a key of the session's
+own. The model loads on the first request. For Qwen 4, llama-swap starts
+`qwen-supervise --kill-after 20 -- basalt-server ...`.
+It holds requests until the server is healthy.
+A streaming request that waits gets llama-swap's loading
+messages in the reasoning stream, so OpenCode's header timeout never fires.
+Listing models doesn't load anything. After `--idle-minutes` (default 5, or
+`QWEN_OPENCODE_IDLE_MINUTES`, rounded up to whole seconds) without a request,
+llama-swap stops the supervisor, which stops the model server and frees the
+VRAM; OpenCode stays open and the next request loads the model again. Quitting
+OpenCode, a signal or a crash of either process stops the model server:
+llama-swap, the supervisor and OpenCode are started with a parent-death signal.
+A server still running 20 seconds after it was asked to stop is killed, with
+every process it started, before its supervisor exits; llama-swap waits 40
+seconds before killing the supervisor itself. On exit the launcher unloads
+every model and waits for its supervisor to finish before stopping llama-swap,
+whose own shutdown would first spend its 30 seconds on open requests. Nothing but the opening line,
+which names the session's log, reaches OpenCode's terminal: llama-swap's own
+log, its access log and the servers' output go to that log under
+`~/.local/state/qwen-prompt/`, such as
+`qwen-opencode-uncensored-<date>-<time>-<random>.log`, which moves to a single
+`.1` backup at 8 MiB. Each launcher keeps its 10 newest session logs, plus any
+older one a running session still holds.
+
+Qwen 4 uses Basalt with an FP16 KV cache and a 256k context. On the host,
+`qwen-prompt` prepares the pack from the pinned FP8 checkpoint on first use.
+`qwen-opencode` and the plain OpenCode picker use it once prepared. The
+GGUF fallback uses llama.cpp, Q4_0 KV and MTP. Pass `--llama` to either
+dedicated launcher to select it explicitly. Long-prompt tests peaked at
+25,756 MiB on Basalt and 26,256 MiB on llama.cpp.
+
+`qwen-opencode --uncensored` and `qwen-prompt --model uncensored` serve Qwen 4
+35B-A3B Uncensored, the catalog's published Basalt pack, with Basalt 0.7.2, a
+256k context, an int8 KV cache and the per-layer embeddings read from the SSD,
+the settings of the `local-basalt` listener's NVMe alias.
+
+`qwen-opencode --bonsai` opens OpenCode with `local-qwen/ternary-bonsai-2.5-27b`.
+It uses the text-only Q2_0 GGUF with full GPU offload, one slot, Flash
+Attention, its native 256k context and a 16k output limit. Its attention cache
+has the same dimensions as dense Qwen. The Q8_0 cache uses 8.5 GiB. In one RTX
+5090 run with a 261,120-token prompt, GPU usage peaked 18.6 GiB above the
+baseline. The model loads on the first request and unloads when idle.
+
+In Orca's agent picker, OpenCode on `home` runs plain `opencode` in the
+repository's sandbox, with the host's Venice models; run `qwen-opencode` there
+yourself for local Qwen. The sandbox mounts `$MODEL_ROOT`.
+Orca's OpenCode status plugin posts to Orca's loopback port with
+`fetch`, which the container can't reach, so sandboxed OpenCode panes show no
+working or done status.
 
 ## Validation and rollout
 

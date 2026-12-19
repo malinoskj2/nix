@@ -7,8 +7,8 @@ only jesse's own machines get. GDM logs into `home`'s Hyprland and Tohru desktop
 with these differences:
 
 - Tohru's voice is off (`programs.tohru.assistant.voice.enable = false`): the
-  package has no voice service, so nothing opens the microphone, loads a speech
-  model or reserves a GPU. The bar, launcher, panels, lock screen,
+  package has no voice service, so nothing opens the microphone or loads a speech
+  model. The bar, launcher, panels, lock screen,
   notifications and the assistant's text popup run as on `home`.
 - The assistant answers locally through the signed-in Claude CLI, with Orca
   context, instead of through an Orca bot, since the VM's Orca has no Tohru bot.

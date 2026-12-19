@@ -131,12 +131,8 @@ if [[ $orca_data != /* || $orca_data == *:* ]]; then
   exit 2
 fi
 codex_socket_dir=$runtime/agent-sandbox-codex
-gpu_lease_dir=$runtime/gpu-scheduler
 model_stage_dir=$runtime/local-models
 basalt_bridge_dir=$runtime/basalt-a3b-bridge
-if [[ -n $steam && ! -S $gpu_lease_dir/telemetry.sock ]]; then
-  echo 'agent-sandbox: gpu-game needs gpu-scheduler-telemetry.socket, which is not running on the host' >&2
-fi
 gallery_registry=$HOME/.local/state/media-gallery
 dev_bin=${DEV_BIN:-$HOME/.local/dev-bin}
 # On disk: tmpfs is charged to the slice as shmem, which no OOM kill frees.
@@ -707,8 +703,6 @@ orca_relay=$orca_relays/relay.$$
 orca_relay_staged=$orca_staged/relay.$$
 rm -rf -- "$orca_relay" "$orca_relay_staged"
 mkdir -m 700 "$orca_relay" "$orca_relay/data"
-mkdir -p "$gpu_lease_dir"
-chmod 700 "$gpu_lease_dir"
 if [[ -z $work ]]; then
   # The host's basalt-a3b-bridge.socket listens in here; made now so a later start still reaches
   # this sandbox.
@@ -783,7 +777,7 @@ done
 if [[ -n $work ]]; then
   runner_host_args=(--no-steam --no-gpu)
 else
-  runner_host_args=(--no-steam --gpu-lease-dir "$gpu_lease_dir")
+  runner_host_args=(--no-steam)
 fi
 
 # Orca shows the display from wayvnc's socket in display/, the only part the container sees, and
@@ -857,7 +851,6 @@ args=(
 if [[ -z $work ]]; then
   args+=(
     --device nvidia.com/gpu=all
-    --mount "type=bind,src=$gpu_lease_dir,dst=$gpu_lease_dir"
     --mount "type=bind,src=$basalt_bridge_dir,dst=/run/basalt-a3b-bridge,readonly"
     --env MODEL_ROOT="$model_root"
     --env LOCAL_MODELS_READ_ONLY=1

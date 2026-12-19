@@ -43,8 +43,7 @@ arguments in [`pkgs/qwen-prompt/models.ts`](../pkgs/qwen-prompt/models.ts)
 fails only once Qwen 4 loads. After such an update, load it on llama.cpp with
 a one-line prompt, `qwen-prompt --llama --prompt-file <file>`, and check that
 it answers; a failed load leaves llama-server's error in the session log under
-`~/.local/state/qwen-prompt/`. The launcher starts its server without a GPU
-reservation, by the owner's exception, so don't wrap it in `gpu-run`.
+`~/.local/state/qwen-prompt/`.
 
 ## Inputs that move as a unit
 
@@ -809,7 +808,7 @@ Treat a bump as a hardware change and test it on the device.
   qwen-tts-hf release drops `MimiModel` itself, drop the patch. `sox` is packaged from its sdist
   because the 25 Hz tokenizer imports it at load. To move faster-qwen3-tts, take its
   wheel and `requires_dist` from PyPI and adjust the overrides. Then load
-  `voice-tomoko` under `gpu-run` with `generate_custom_voice_streaming` and
+  `voice-tomoko` with `generate_custom_voice_streaming` and
   speaker `kuroki_tomoko`, as Tohru's worker does.
 - **REA.** [`pkgs/rea/`](../pkgs/rea) installs one `rea-agents` release from
   the npm registry tarball, which bundles its dependencies with prebuilt addons
@@ -875,14 +874,9 @@ Treat a bump as a hardware change and test it on the device.
   left alone. Jolteon's Blender bridge caches in
   `JOLTEON_CACHE_DIR` (patched; upstream uses the working directory), which
   the wrappers set under `~/.cache/jolteon`. Jolteon builds with its
-  Vulkan backend and a patch that makes the CPU its default, and
-  `jolteon-gpu-guard.sh` refuses `--backend gpu` or `vulkan` outside a
-  `gpu-run` lease and turns `auto` into `cpu`; follow upstream if it renames
-  `--backend` or adds another way to pick a GPU, and check that
-  `jolteon-mcp` still never opens one. Then, over stdio, list each server's
+  Vulkan backend. Over stdio, list each server's
   tools, evaluate and export a small model in each, run the planner's
-  two-engine poster example, and render once with `--backend gpu` under
-  `gpu-run`.
+  two-engine poster example, and render once with `--backend gpu`.
 - **Firecrawl Local and the web MCP.** [`pkgs/firecrawl-local/`](../pkgs/firecrawl-local)
   builds one `firecrawl-local` crate release. Its wrapper defaults
   `FIRECRAWL_CLOUD` to `off`, since search, blocked pages and Alexandria

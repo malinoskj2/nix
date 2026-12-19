@@ -157,9 +157,9 @@ class GameWrapperTest(unittest.TestCase):
         self.bin = Path(tempfile.mkdtemp())
         self.addCleanup(shutil.rmtree, self.bin)
 
-    def run_wrapper(self, path):
+    def run_wrapper(self, path, *options):
         return subprocess.run(
-            [GAME_WRAPPER, "--name", "Gears of War: E-Day", "--", "game", "two words"],
+            [GAME_WRAPPER, *options, "game", "two words"],
             env={**os.environ, "PATH": path, "LD_PRELOAD": OVERLAY},
             capture_output=True,
             text=True,
@@ -171,22 +171,22 @@ class GameWrapperTest(unittest.TestCase):
         )
         self.assertIn("ld.so", result.stderr)
 
-    def test_runs_gpu_game_without_the_preload(self):
-        gpu_game = self.bin / "gpu-game"
-        gpu_game.write_text(f'#!{shutil.which("bash")}\nprintf "%s\\n" "${{LD_PRELOAD-unset}}" "$0" "$@"\n')
-        gpu_game.chmod(0o755)
+    def test_runs_game_without_the_preload(self):
+        game = self.bin / "game"
+        game.write_text(f'#!{shutil.which("bash")}\nprintf "%s\\n" "${{LD_PRELOAD-unset}}" "$0" "$@"\n')
+        game.chmod(0o755)
         result = self.run_wrapper(f"{self.bin}:{os.environ['PATH']}")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(result.stderr, "")
         self.assertEqual(
             result.stdout.splitlines(),
-            ["unset", str(gpu_game), "--name", "Gears of War: E-Day", "--", "game", "two words"],
+            ["unset", str(game), "two words"],
         )
 
-    def test_reports_missing_gpu_game(self):
-        result = self.run_wrapper(str(self.bin))
+    def test_reports_missing_game(self):
+        result = self.run_wrapper(str(self.bin), "--name", "Gears of War: E-Day", "--")
         self.assertEqual(result.returncode, 127)
-        self.assertEqual(result.stderr, "sandbox-steam-game: gpu-game: No such file or directory\n")
+        self.assertEqual(result.stderr, "sandbox-steam-game: game: No such file or directory\n")
 
 
 if __name__ == "__main__":

@@ -16,7 +16,7 @@ const RUN_HELP = `${RUN_USAGE}\n\n` +
 const CHAT_HELP = `${CHAT_USAGE}\n\n` +
   `Interactive OpenCode on local models, loading on demand and unloading when\n` +
   `idle. llama-swap serves OpenCode. It starts a model's server when a request\n` +
-  `needs it, without a GPU reservation, switches profiles by stopping one before\n` +
+  `needs it, switches profiles by stopping one before\n` +
   `starting the next, and stops the server after the idle time.\n\n` +
   `The default model is Qwen 4 35B-A3B on Basalt, or on llama.cpp until Basalt's\n` +
   `pack is prepared.\n\n` +

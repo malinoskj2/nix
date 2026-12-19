@@ -18,19 +18,10 @@ class TranscribeTests(unittest.TestCase):
                 transcribe.main(["--help"])
         self.assertEqual(error.exception.code, 0)
 
-    def test_cuda_requires_a_reservation_before_loading_the_model(self):
+    def test_cuda_loads_the_model_directly(self):
         with tempfile.TemporaryDirectory() as directory:
-            source = Path(directory) / "audio.wav"
-            source.touch()
-            with (
-                patch.dict(os.environ, {}, clear=True),
-                patch.dict("sys.modules", {"faster_whisper": None}),
-                contextlib.redirect_stderr(io.StringIO()),
-            ):
-                with self.assertRaises(SystemExit) as error:
-                    transcribe.main([str(source), "--device", "cuda", "--output-dir", str(source.parent / "out")])
-            self.assertEqual(error.exception.code, 2)
-            self.assertFalse((source.parent / "out").exists())
+            _, _, _, factory, _ = self.run_with_model(directory, {"HOME": directory}, ["--device", "cuda"])
+            self.assertEqual(factory.call_args.kwargs["device"], "cuda")
 
     def test_existing_outputs_are_preserved_without_loading_the_model(self):
         with tempfile.TemporaryDirectory() as directory:
