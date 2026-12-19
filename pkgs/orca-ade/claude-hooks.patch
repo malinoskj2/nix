@@ -20,7 +20,7 @@ index eedef7d893d..936bf42165b 100644
        const script = launch && /\.(?:js|mjs|ts|tsx|jsx)$/.test(launch.pathToClaudeCodeExecutable)
        args.splice(script ? 1 : 0, 0, ...(launch?.prefixArgs ?? []))
 diff --git a/src/main/claude/hook-service.ts b/src/main/claude/hook-service.ts
-index d7286b9abfe..7336c61b1ca 100644
+index c5ce5a1a05f..4c19d796b9e 100644
 --- a/src/main/claude/hook-service.ts
 +++ b/src/main/claude/hook-service.ts
 @@ -20,6 +20,7 @@ import {
@@ -48,7 +48,7 @@ index d7286b9abfe..7336c61b1ca 100644
  import {
    applyManagedHooks,
    CLAUDE_HOOK_SETTINGS,
-@@ -112,6 +116,18 @@ export class ClaudeHookService {
+@@ -110,6 +114,18 @@ export class ClaudeHookService {
      })
    }
  
@@ -67,7 +67,7 @@ index d7286b9abfe..7336c61b1ca 100644
    // Claude version-gates hook events; compatible CLIs use their own fixed plans.
    private managedHookPlan(options: ClaudeHookInstallOptions): ClaudeManagedHookPlan {
      return this.options.agent === 'claude'
-@@ -134,7 +150,7 @@ export class ClaudeHookService {
+@@ -132,7 +148,7 @@ export class ClaudeHookService {
      if (refused) {
        return refused
      }
@@ -76,7 +76,7 @@ index d7286b9abfe..7336c61b1ca 100644
      const scriptPath = getManagedScriptPath(this.options.settings)
      const config = readHooksJson(configPath)
      if (!config) {
-@@ -193,9 +209,11 @@ export class ClaudeHookService {
+@@ -191,9 +207,11 @@ export class ClaudeHookService {
      if (refused) {
        return refused
      }
@@ -90,7 +90,7 @@ index d7286b9abfe..7336c61b1ca 100644
      if (!config) {
        return this.unparsableSettings(configPath)
      }
-@@ -217,17 +235,10 @@ export class ClaudeHookService {
+@@ -215,17 +233,10 @@ export class ClaudeHookService {
      } else {
        writeManagedScript(scriptPath, payload)
      }
@@ -111,7 +111,7 @@ index d7286b9abfe..7336c61b1ca 100644
        nextConfig = installClaudeManagedStatusLine(nextConfig, this.options.settings)
      } else if (options.configDir === undefined && plan.statusLine === 'retire') {
        nextConfig = retireClaudeManagedStatusLine(nextConfig, this.options.settings)
-@@ -242,11 +253,17 @@ export class ClaudeHookService {
+@@ -240,11 +251,17 @@ export class ClaudeHookService {
      options: ClaudeHookInstallOptions = {}
    ): Promise<AgentHookInstallStatus> {
      // Remote hook installation targets POSIX hosts regardless of the client platform.
@@ -132,7 +132,7 @@ index d7286b9abfe..7336c61b1ca 100644
        if (!config) {
          return {
            agent: this.options.agent,
-@@ -272,7 +289,10 @@ export class ClaudeHookService {
+@@ -270,7 +287,10 @@ export class ClaudeHookService {
        // Remote relays lack the statusline route, and remote account usage cannot be attributed locally.
        await writeHooksJsonRemote(sftp, remoteConfigPath, nextConfig)
        if (this.options.agent === 'claude') {
@@ -144,7 +144,7 @@ index d7286b9abfe..7336c61b1ca 100644
            console.warn('[agent-hooks] Remote Claude agent view migration failed', error)
          })
        }
-@@ -297,6 +317,9 @@ export class ClaudeHookService {
+@@ -295,6 +315,9 @@ export class ClaudeHookService {
  
    remove(): AgentHookInstallStatus {
      removeClaudeHookPlugin(this.options.agent)

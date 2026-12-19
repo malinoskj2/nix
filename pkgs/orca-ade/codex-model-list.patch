@@ -1,5 +1,5 @@
 diff --git a/src/renderer/src/components/native-chat/session/options/catalog/native-chat-session-option-discovery.ts b/src/renderer/src/components/native-chat/session/options/catalog/native-chat-session-option-discovery.ts
-index d3e4f285a37..3f6f42476cb 100644
+index 6430cb81842..0865d6eef33 100644
 --- a/src/renderer/src/components/native-chat/session/options/catalog/native-chat-session-option-discovery.ts
 +++ b/src/renderer/src/components/native-chat/session/options/catalog/native-chat-session-option-discovery.ts
 @@ -1,4 +1,5 @@
@@ -21,7 +21,7 @@ index d3e4f285a37..3f6f42476cb 100644
  }
  
 diff --git a/src/renderer/src/components/native-chat/session/options/catalog/native-chat-session-option-enrichment.test.ts b/src/renderer/src/components/native-chat/session/options/catalog/native-chat-session-option-enrichment.test.ts
-index 54c0badc81c..3a86ddf7b53 100644
+index 8c467008260..1d0666fcc3b 100644
 --- a/src/renderer/src/components/native-chat/session/options/catalog/native-chat-session-option-enrichment.test.ts
 +++ b/src/renderer/src/components/native-chat/session/options/catalog/native-chat-session-option-enrichment.test.ts
 @@ -529,25 +529,41 @@ describe('TUI native chat model catalog enrichment', () => {

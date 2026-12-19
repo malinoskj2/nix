@@ -1,8 +1,8 @@
 diff --git a/src/main/acp/discovery/acp-model-catalog-probe.ts b/src/main/acp/discovery/acp-model-catalog-probe.ts
-index 87dd28f5c54..80275b9a69c 100644
+index 102e9987d95..0d30f646200 100644
 --- a/src/main/acp/discovery/acp-model-catalog-probe.ts
 +++ b/src/main/acp/discovery/acp-model-catalog-probe.ts
-@@ -81,8 +81,10 @@ export function createAcpModelCatalogProbe(
+@@ -84,8 +84,10 @@ export function createAcpModelCatalogProbe(
      if (discovery.kind === 'unavailable') {
        throw new Error(discovery.reason)
      }
@@ -12,9 +12,9 @@ index 87dd28f5c54..80275b9a69c 100644
 +    // chats run as opencode2 through the same command.
 +    const sandboxedOpenCode = accountSpec.agent === 'opencode' || accountSpec.agent === 'opencode2'
 +    const cwd = (sandboxedOpenCode && workspace) || deps.homePath || homedir()
-     const { command, prefixArgs, env, envToDelete, antigravityChatAuth, spec } =
-       await resolveAcpLaunchInvocation(accountSpec, accountHome, {
-         ...deps,
+     const resolved = await resolveAcpListingInvocation(accountSpec, accountHome, deps, {
+       lookup,
+       cwd,
 diff --git a/src/main/acp/discovery/nix-opencode-sandbox-listing-cwd.test.ts b/src/main/acp/discovery/nix-opencode-sandbox-listing-cwd.test.ts
 new file mode 100644
 index 00000000000..5f36578990c
@@ -148,10 +148,10 @@ index 00000000000..6fa8a1b4173
 +  })
 +})
 diff --git a/src/main/opencode/model-launch/opencode-model-startup-plan.ts b/src/main/opencode/model-launch/opencode-model-startup-plan.ts
-index 9fff9601fdb..4987d1925bb 100644
+index 3d08e4de736..3ba5378ad35 100644
 --- a/src/main/opencode/model-launch/opencode-model-startup-plan.ts
 +++ b/src/main/opencode/model-launch/opencode-model-startup-plan.ts
-@@ -42,6 +42,9 @@ type StartupScope = {
+@@ -45,6 +45,9 @@ type StartupScope = {
    signal?: AbortSignal
  }
  
@@ -161,7 +161,7 @@ index 9fff9601fdb..4987d1925bb 100644
  function refuseModel(message = OPENCODE_MODEL_TRANSPORT_REFUSAL): never {
    throw new OrchestrationError('capability_unsupported', message)
  }
-@@ -53,7 +56,10 @@ export async function resolveOpenCodeModelLaunchRoute(
+@@ -56,7 +59,10 @@ export async function resolveOpenCodeModelLaunchRoute(
    const command =
      inputs.cmdOverrides.opencode ||
      getTuiAgentLaunchCommand(TUI_AGENT_CONFIG.opencode, inputs.platform)
@@ -173,7 +173,7 @@ index 9fff9601fdb..4987d1925bb 100644
    const resolveLaunch = async () => {
      const env: Record<string, string> = {}
      for (const [key, value] of Object.entries({ ...process.env, ...inputs.agentEnv })) {
-@@ -119,6 +125,21 @@ export async function prepareOpenCodeModelStartupInputs(
+@@ -124,6 +130,21 @@ export async function prepareOpenCodeModelStartupInputs(
    ) {
      refuseModel()
    }
@@ -193,5 +193,5 @@ index 9fff9601fdb..4987d1925bb 100644
 +    }
 +  }
    const { command, env, legacy } = await resolveOpenCodeModelLaunchRoute(options)
+   // 1.x takes the model as a bare -m flag with no variant route.
    if (legacy) {
-     return { inputs }

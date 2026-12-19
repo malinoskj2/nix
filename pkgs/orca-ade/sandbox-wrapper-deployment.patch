@@ -1,11 +1,11 @@
 diff --git a/src/main/managed-server/install/orcad-remote-launch.ts b/src/main/managed-server/install/orcad-remote-launch.ts
-index 3f8c602f8cf..482cb4504d4 100644
+index f2f0456f491..943d97016ac 100644
 --- a/src/main/managed-server/install/orcad-remote-launch.ts
 +++ b/src/main/managed-server/install/orcad-remote-launch.ts
-@@ -128,6 +128,14 @@ export function orcadLaunchCommand(
-     // Tighten existing artifacts best-effort; umask cannot repair their modes.
-     `{ chmod 700 ${privateDirs.map(quotePosixShell).join(' ')} 2>/dev/null || :; } &&`,
-     `cd ${dir} &&`,
+@@ -118,6 +118,14 @@ export function orcadLaunchCommand(
+     `orcad_sd=${quotePosixShell(spec.remoteInstallDir.replace(/\/+$/, '') || '/')}; orcad_ud=${quotePosixShell(spec.userDataDir.replace(/\/+$/, '') || '/')}; orcad_pid="$orcad_sd/${ORCAD_PID_FILENAME}"; orcad_pick_rt() { ${selectRt}; };`,
+     buildCompactSlotLaunchGuard(host, spec),
+     `orcad_wait_exec() { ${posixWaitForSlotExecCommand('"$1"')} }; { chmod 700 ${privateDirs.join(' ')} 2>/dev/null || :; } && cd ${dir} && orcad_pick_rt &&`,
 +    // Nix ships a portable native Command wrapper with this slot. Home-relative lookup
 +    // works in both the native parser and terminal shells, even with a reset login PATH.
 +    'if [ -f bin/orca-sandbox-launch ]; then',
@@ -14,9 +14,9 @@ index 3f8c602f8cf..482cb4504d4 100644
 +    'chmod 755 "$HOME/.orca/nix/bin/orca-sandbox-launch.new" &&',
 +    'mv -f "$HOME/.orca/nix/bin/orca-sandbox-launch.new" "$HOME/.orca/nix/bin/orca-sandbox-launch";',
 +    'fi &&',
-     `${selectOrcadSlotRuntimeCommand(host, spec.remoteInstallDir, spec.nodePath)} &&`,
      `if [ -x ${standalone} ]; then orcad_launch_entry=; orcad_launch_v8_flags=; else orcad_launch_entry=${entry}; orcad_launch_v8_flags=${quotePosixShell(ORCAD_RUNTIME_V8_FLAGS)}; fi &&`,
-     // Truncate so relaunch cannot activate on the previous process’s readiness.
+     '{ orcad_lock_claim "$orcad_ldir" || orcad_guard_abort M3; } &&',
+     // Atomically stage and replace boot ownership markers before truncating readiness or spawning, restoring original data-root marker on failure.
 diff --git a/src/shared/remote-runtime/orcad-distribution/orcad-artifacts.ts b/src/shared/remote-runtime/orcad-distribution/orcad-artifacts.ts
 index 20c6ab0f09c..107981ce0e1 100644
 --- a/src/shared/remote-runtime/orcad-distribution/orcad-artifacts.ts

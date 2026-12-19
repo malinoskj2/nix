@@ -63,10 +63,10 @@ index 00000000000..4c01ea005d3
 +  }
 +)
 diff --git a/src/main/acp/launch/acp-launch-invocation.ts b/src/main/acp/launch/acp-launch-invocation.ts
-index a8eb587c437..0a949a77895 100644
+index a2d8b532a97..4168b5e93fc 100644
 --- a/src/main/acp/launch/acp-launch-invocation.ts
 +++ b/src/main/acp/launch/acp-launch-invocation.ts
-@@ -31,6 +31,9 @@ export type AcpLaunchInvocationDeps = {
+@@ -121,6 +121,9 @@ export type AcpLaunchInvocationDeps = {
    resolveWorkingDirectory?: () => Promise<string> | string
    /** The chat launching: one whose agent the terminal host kept reattaches without its program. */
    chat?: string
@@ -77,20 +77,20 @@ index a8eb587c437..0a949a77895 100644
    AcpStructuredLaunchPartDeps,
    'resolveCommand' | 'homePath' | 'inheritedEnv' | 'dataDirectory'
 diff --git a/src/main/acp/launch/acp-structured-launch-resolution.ts b/src/main/acp/launch/acp-structured-launch-resolution.ts
-index 9262822ef52..f65348bdc01 100644
+index b5bae5e8f1d..bc85b327215 100644
 --- a/src/main/acp/launch/acp-structured-launch-resolution.ts
 +++ b/src/main/acp/launch/acp-structured-launch-resolution.ts
-@@ -44,6 +44,7 @@ import {
+@@ -38,6 +38,7 @@ import {
  import { withAcpToolFreeFolder } from '../session/acp-tool-free-run'
  export type { AcpToolFreeStore } from '../session/acp-tool-free-run'
  export { acpProcessEnvironment } from './acp-launch-invocation'
 +import { nixSandboxedAcpSpec } from '../../native-chat/nix-sandboxed-acp-launch'
- 
- export type AcpStructuredLaunch = StructuredAgentCommand &
-   AcpVisualsLaunchFields &
-@@ -151,9 +152,12 @@ async function readAcpLaunchInvocation(
-   )
-   const commandSettings = deps.resolveCommandSettings?.()
+ export type {
+   AcpLaunchInvocation,
+   AcpLaunchInvocationDeps,
+@@ -89,9 +90,12 @@ async function readAcpLaunchInvocation(
+       ? () => acpLaunchSettingsKey(baseSpec.agent, deps.resolveCommandSettings!()) === settingsKey
+       : undefined
    const auth = launchAntigravityChatAuth(baseSpec, commandSettings?.antigravityChatAuth)
 -  const spec = baseSpec.dialectForAuth
 +  const authSpec = baseSpec.dialectForAuth
@@ -102,7 +102,7 @@ index 9262822ef52..f65348bdc01 100644
    const scrubbed = spec.scrubEnvironment?.(env, deps.inheritedEnv ?? process.env, auth) ?? []
    const authEnv = auth ? await antigravityChatAuthEnvironment(auth, env) : undefined
    if (auth) {
-@@ -199,6 +203,7 @@ export function acpStructuredLaunchPart(
+@@ -145,6 +149,7 @@ export function acpStructuredLaunchPart(
        resolveCommandSettings: basis.commandSettings,
        refreshEnvironmentAfterMiss: basis.refreshAfterMissingProgram,
        resolveWorkingDirectory: basis.launchDirectory,
@@ -110,6 +110,33 @@ index 9262822ef52..f65348bdc01 100644
        ...(deps.resolveCommand ? { resolveCommand: deps.resolveCommand } : {}),
        ...(deps.homePath ? { homePath: deps.homePath } : {}),
        ...(deps.inheritedEnv ? { inheritedEnv: deps.inheritedEnv } : {}),
+diff --git a/src/main/antigravity/antigravity-acp-launch-spec.ts b/src/main/antigravity/antigravity-acp-launch-spec.ts
+index 5cd962c262f..d87b5eefcc3 100644
+--- a/src/main/antigravity/antigravity-acp-launch-spec.ts
++++ b/src/main/antigravity/antigravity-acp-launch-spec.ts
+@@ -40,6 +40,7 @@ import { ANTIGRAVITY_TRANSCRIPT_IMPORT } from './antigravity-transcript-import'
+ import { forgetReconcileCacheEntry } from './antigravity-transcript-reconcile-cache'
+ import { ANTIGRAVITY_ACCOUNT_TYPE_UNSUPPORTED } from '../../shared/agent-accounts/antigravity/antigravity-launch-messages'
+ import { agentSessionSetupFor } from '../../shared/agent-session/lifecycle/launch/agent-session-setup-commands'
++import { ACP_CHAT_COMMAND_IGNORING_TERMINAL } from '../../shared/agent-launch/catalog/acp-chat-command-display'
+ import { deliverAntigravityInstructions } from '../acp/launch/acp-instructions'
+ import { antigravityOrcaHostSessionMeta } from './antigravity-orca-host-prompt'
+ import { scrubAgyOrcaHomeEnvironment } from './antigravity-agy-orca-home-environment'
+@@ -111,9 +112,12 @@ function scrubAgyHostEnvironment(
+ // method via ACP `authenticate`, which agy persists, so a Google chat clears it before launch.
+ const ANTIGRAVITY_AGY_LAUNCH_SPEC = {
+   agent: 'antigravity',
+-  command: 'agy',
++  command: ACP_CHAT_COMMAND_IGNORING_TERMINAL.antigravity.command,
++  // Host agy, whatever the Command setting says: only a chat marked sandboxed runs its sandbox
++  // Command (nixSandboxedAcpSpec drops this), so probes, sign-in and host bots stay on the host.
++  ignoreAgentCommandSetting: true,
+   args: ({ fullAccess, additionalDirs = [] }) => [
+-    'acp',
++    ...ACP_CHAT_COMMAND_IGNORING_TERMINAL.antigravity.args,
+     ...(fullAccess ? [AGY_SKIP_PERMISSIONS_FLAG] : []),
+     ...additionalDirs.flatMap((dir) => ['--add-dir', dir])
+   ],
 diff --git a/src/main/native-chat/nix-bot-command-settings.ts b/src/main/native-chat/nix-bot-command-settings.ts
 index af315652f1c..4e95d20c3fd 100644
 --- a/src/main/native-chat/nix-bot-command-settings.ts
@@ -580,12 +607,12 @@ index 00000000000..203d7281b4a
 +  expect(generateText).not.toHaveBeenCalled()
 +})
 diff --git a/src/main/runtime/agent-session/naming/structured-chat-naming-runtime.ts b/src/main/runtime/agent-session/naming/structured-chat-naming-runtime.ts
-index 2e23e5893bd..7093bf36902 100644
+index 0fec3427faa..8d170dc494a 100644
 --- a/src/main/runtime/agent-session/naming/structured-chat-naming-runtime.ts
 +++ b/src/main/runtime/agent-session/naming/structured-chat-naming-runtime.ts
-@@ -86,6 +86,13 @@ export function structuredChatNamingDeps(
+@@ -90,6 +90,13 @@ export function structuredChatNamingDeps(
        })
-       const useChatAgent = !recipe.agentId && !recipe.agentArgs?.trim()
+       const useChatAgent = usesChatAgentForNaming(recipe)
        const log = { scope: 'conversation-name', sessionId: record.sessionId }
 +      // Host agy would read the sandboxed chat's prompt, and the generic run uses its worktree.
 +      if (
@@ -594,6 +621,18 @@ index 2e23e5893bd..7093bf36902 100644
 +      ) {
 +        return null
 +      }
-       // These save every CLI run, so a naming run would sit in the user's own history.
-       if (
-         useChatAgent &&
+       if (useChatAgent && !canChatAgentGenerateName(record.provider, current)) {
+         return null
+       }
+diff --git a/src/shared/agent-launch/catalog/acp-chat-command-display.ts b/src/shared/agent-launch/catalog/acp-chat-command-display.ts
+index 0442853ae8c..fe5a867f046 100644
+--- a/src/shared/agent-launch/catalog/acp-chat-command-display.ts
++++ b/src/shared/agent-launch/catalog/acp-chat-command-display.ts
+@@ -8,6 +8,7 @@ export type AcpChatCommandSpec = {
+ // Single source for ACP specs with `ignoreAgentCommandSetting` so Settings cannot drift from launch.
+ export const ACP_CHAT_COMMAND_IGNORING_TERMINAL = {
+   dsh: { command: 'dsh', args: ['--profile', 'acp'] },
++  antigravity: { command: 'agy', args: ['acp'] },
+   kiro: { command: 'kiro-cli', args: ['acp', '--agent-engine', 'v3', '--auth-method', 'cli'] }
+ } as const satisfies Partial<Record<TuiAgent, AcpChatCommandSpec>>
+ 

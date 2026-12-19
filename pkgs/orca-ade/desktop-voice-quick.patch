@@ -1,5 +1,5 @@
 diff --git a/src/cli/bots/bot-handler-groups.ts b/src/cli/bots/bot-handler-groups.ts
-index b74ba2f8ea3..5b44dcb1cf8 100644
+index ae5e866c3d2..6b9d7117ad9 100644
 --- a/src/cli/bots/bot-handler-groups.ts
 +++ b/src/cli/bots/bot-handler-groups.ts
 @@ -10,6 +10,7 @@ export const BOT_HANDLER_GROUPS: HandlerGroup[] = [
@@ -35,7 +35,7 @@ index e27f946993d..a02504df6da 100644
      const result = await callBots(client, 'bots.voice.ready', {
        chat: getOptionalStringFlag(flags, 'chat'),
 diff --git a/src/cli/specs/bot.ts b/src/cli/specs/bot.ts
-index a27006448fb..ec70fa9dd19 100644
+index fafcc3e2153..897c2847615 100644
 --- a/src/cli/specs/bot.ts
 +++ b/src/cli/specs/bot.ts
 @@ -10,6 +10,11 @@ import { SLACK_MARKDOWN, SLACK_MENTION, TEXT_FILE } from './slack'
@@ -780,7 +780,7 @@ index 00000000000..62ae617bec2
 +  }
 +})
 diff --git a/src/main/runtime/rpc/methods/bots.ts b/src/main/runtime/rpc/methods/bots.ts
-index 04ab9c3344f..d93adda1f89 100644
+index 178732f0842..9b58dfe95fd 100644
 --- a/src/main/runtime/rpc/methods/bots.ts
 +++ b/src/main/runtime/rpc/methods/bots.ts
 @@ -1,6 +1,7 @@
@@ -791,14 +791,14 @@ index 04ab9c3344f..d93adda1f89 100644
  import { BOT_DESKTOP_CHAT_METHOD } from './bots-desktop-chat'
  import {
    BotActivityRead,
-@@ -73,6 +74,7 @@ async function newHomeChat(params: BotChatResetParams, context: RpcContext) {
+@@ -70,6 +71,7 @@ async function newHomeChat(params: BotChatResetParams, context: RpcContext) {
  export const BOT_METHODS = [
    ...BOT_VOICE_METHODS,
    BOT_DESKTOP_CHAT_METHOD,
 +  BOT_VOICE_SIDE_METHOD,
+   BOT_LIST_METHOD,
    defineMethod({
-     name: 'bots.list',
-     permission: 'workspace',
+     name: 'bots.roster',
 diff --git a/src/main/runtime/rpc/orchestration/callers/orchestration-session-voice-caller.test.ts b/src/main/runtime/rpc/orchestration/callers/orchestration-session-voice-caller.test.ts
 index 3eca2ddc37d..a96b4993417 100644
 --- a/src/main/runtime/rpc/orchestration/callers/orchestration-session-voice-caller.test.ts
@@ -865,10 +865,10 @@ index 00000000000..7c62cbecf0c
 +  expect(held.map((card) => [card.messageId, card.hold])).toEqual([['note', 'paused']])
 +})
 diff --git a/src/shared/agent-session/view/structured-agent-session-queued-cards.ts b/src/shared/agent-session/view/structured-agent-session-queued-cards.ts
-index f3758b09184..5ee6b1c8bee 100644
+index 3c2ba729ad9..50f66945a96 100644
 --- a/src/shared/agent-session/view/structured-agent-session-queued-cards.ts
 +++ b/src/shared/agent-session/view/structured-agent-session-queued-cards.ts
-@@ -38,6 +38,7 @@ import {
+@@ -37,6 +37,7 @@ import {
    nativeChatImageLabel,
    type NativeChatImageLabelCopy
  } from '../../native-chat/attachments/native-chat-image-label'
@@ -876,20 +876,29 @@ index f3758b09184..5ee6b1c8bee 100644
  
  export type QueuedMessageCardHold =
    /** Plainly queued, also behind an open question: the question already says the agent waits. */
-@@ -236,7 +237,12 @@ export function queuedMessageShowsAsCard(
- 
- function isOrcaNoticeSend(body: AgentSessionQueuedMessage['body']): boolean {
-   return (
--    body.origin === 'bot-created' || body.origin === 'card-answer' || body.origin === 'took-over'
-+    body.origin === 'bot-created' ||
-+    body.origin === 'card-answer' ||
-+    body.origin === 'took-over' ||
-+    // A quick voice context note waits for the turn's end by design; steering it would
-+    // tell the running turn to end with NO_REPLY.
-+    body.memorySource === SIDE_VOICE_SOURCE
+@@ -235,12 +236,21 @@ export function queuedMessageShowsAsCard(
+     message.state === 'returned' ||
+     !!message.paused ||
+     queuedMessageShowsQueuePause(message, queuePaused) ||
+-    !ORCA_SENDS.has(message.body.origin)
++    !isOrcaNoticeSend(message.body)
    )
  }
  
+ const ORCA_SENDS = new Set<unknown>(['bot-created', 'card-answer', 'took-over', 'automation-run'])
+ 
++function isOrcaNoticeSend(body: AgentSessionQueuedMessage['body']): boolean {
++  return (
++    ORCA_SENDS.has(body.origin) ||
++    // A quick voice context note waits for the turn's end by design; steering it would
++    // tell the running turn to end with NO_REPLY.
++    body.memorySource === SIDE_VOICE_SOURCE
++  )
++}
++
+ /** Later sends queue behind commands even with follow-ups off; individually held cards do not block them. */
+ function commandCardWaiting(
+   queuedMessages: readonly AgentSessionQueuedMessage[] | null | undefined
 diff --git a/src/shared/bots/bot-voice-methods.ts b/src/shared/bots/bot-voice-methods.ts
 index 1d8b5912811..6c74d73040b 100644
 --- a/src/shared/bots/bot-voice-methods.ts
@@ -928,10 +937,10 @@ index 00000000000..399513106ac
 +  })
 +])
 diff --git a/src/shared/rpc-contract/rpc-params-catalog.generated.ts b/src/shared/rpc-contract/rpc-params-catalog.generated.ts
-index b25750babe4..9368b23e20f 100644
+index 45e03381faa..48209df8425 100644
 --- a/src/shared/rpc-contract/rpc-params-catalog.generated.ts
 +++ b/src/shared/rpc-contract/rpc-params-catalog.generated.ts
-@@ -174,6 +174,7 @@ import {
+@@ -177,6 +177,7 @@ import {
    AutomationUpdate
  } from './automations/automation-params'
  import { BotVoiceReady, BotVoiceTask } from './bot-voice-params'
@@ -939,7 +948,7 @@ index b25750babe4..9368b23e20f 100644
  import {
    BotAvatarRead,
    BotAvatarUpload,
-@@ -1663,6 +1664,7 @@ export const RPC_PARAMS_BY_METHOD = {
+@@ -1679,6 +1680,7 @@ export const RPC_PARAMS_BY_METHOD = {
    'bots.upNext.unseen': null,
    'bots.update': BotUpdate,
    'bots.voice.ready': BotVoiceReady,

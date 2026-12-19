@@ -604,9 +604,13 @@ Treat a bump as a hardware change and test it on the device.
   display offers **Open game stream** alone. It goes last but one, since it
   edits files earlier patches add. Rebase
   [`antigravity-sandbox-chat.patch`](../pkgs/orca-ade/antigravity-sandbox-chat.patch)
-  after it. Upstream's Antigravity chats ignore the Command setting and start
-  host `agy acp`, so a project's sandbox override would mark a chat sandboxed
-  while it ran on the host. The patch runs a chat whose launch is marked
+  after it. Since 1.4.314 (#71397) upstream honors the Command setting for
+  Antigravity, which would send model listings, version probes and sign-in
+  through the sandbox override too; the patch puts back the spec's
+  `ignoreAgentCommandSetting` (and its `agy acp` Settings entry), so every
+  Antigravity launch starts host `agy acp` unless the patch runs it sandboxed,
+  and upstream's `acp-launch-command.test.ts` override case fails against it by
+  design. The patch runs a chat whose launch is marked
   sandboxed through its sandbox Command, and refuses one it can't run there (an
   API key or Agent Platform account, which use a home under Orca's profile)
   rather than start it on the host, as it does a chat whose record says

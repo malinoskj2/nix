@@ -231,18 +231,18 @@ let
     ln -s ${lib.getExe hostTool} $out/gh
     ln -s ${lib.getExe hostTool} $out/glab
   '';
-  sourceCommit = "5ab18171c12851e0b51cde5a23745be43c55a80e";
+  sourceCommit = "822f479c1040e6e534018c9a62a35640fd69a00a";
   arch = stdenv.hostPlatform.node.arch;
 in
 stdenv.mkDerivation (finalAttrs: {
   pname = "orca-ade";
-  version = "1.4.311";
+  version = "1.4.314";
 
   src = fetchFromGitHub {
     owner = "stablyai";
     repo = "orca";
     tag = "v${finalAttrs.version}";
-    hash = "sha256-GW9B8w9rls0sUHIAAOQ4KSeOY15uRehjnC6uqm129O0=";
+    hash = "sha256-XbB3udEAX8OvzmTNBU7Fp+PVgtSHM2LCPCyp/Nd31w0=";
   };
 
   patches = [
@@ -353,8 +353,8 @@ stdenv.mkDerivation (finalAttrs: {
     substituteInPlace src/main/startup/plugin-startup/lazy-bundled-plugin-bootstrap.ts \
       --replace-fail "import { app } from 'electron'" \
         "import { app } from 'electron'"$'\n'"import { bootstrapNixPluginFolders } from '../../plugins/bootstrap/nix-plugin-folder-migration'" \
-      --replace-fail '          root: bundledPluginRoot,' \
-        $'          bootstrap: (options) => bootstrapNixPluginFolders(options, () => pluginService.refresh()),\n          root: bundledPluginRoot,'
+      --replace-fail '      root: bundledPluginRoot,' \
+        $'      bootstrap: (options) => bootstrapNixPluginFolders(options, () => pluginService.refresh()),\n      root: bundledPluginRoot,'
     substituteInPlace src/main/plugins/installation/plugin-install-staging.ts \
       --replace-fail '  repairCorruptedVersion?: boolean' \
         $'  repairCorruptedVersion?: boolean\n  adoptBundledFolder?: boolean' \
@@ -459,7 +459,7 @@ stdenv.mkDerivation (finalAttrs: {
     inherit pnpm;
     inherit (finalAttrs) env;
     fetcherVersion = 4;
-    hash = "sha256-qy80RAx78qtYkXkkpR1P8Ir0/89u7I7RyiTKb5wQiiU=";
+    hash = "sha256-+Ox3+IR010eAKvVL3jbEaQ0uKS1cKDTV4XgnGzIxwYc=";
   };
 
   # The phone app draws a computer's pages from the bundle the computer serves, and refuses a
@@ -470,7 +470,7 @@ stdenv.mkDerivation (finalAttrs: {
     inherit pnpm;
     sourceRoot = "${finalAttrs.src.name}/mobile";
     fetcherVersion = 4;
-    hash = "sha256-uyfUpkRwsCWvr4AfUxwqtrFxMr2zPvOoBGdkPXTHj24=";
+    hash = "sha256-UP5wE6KqCxy7arK872gXo+hSzbckL/ysbcaKaajo47k=";
   };
 
   cargoRoot = "native/orca-terminal-host";
@@ -717,7 +717,7 @@ stdenv.mkDerivation (finalAttrs: {
       {
         src = fetchurl {
           url = "https://github.com/stablyai/orca/releases/download/v${finalAttrs.version}/orca-ide_${finalAttrs.version}_amd64.deb";
-          hash = "sha256-d+dBrSltJeibgBvpGO6U6+KtHhf6RiqgmTrimYMlu1Q=";
+          hash = "sha256-bA5Bzg2h32RLNv4YqpQs/sLdSlLZTRg0sgyTQA9UDzI=";
         };
         nativeBuildInputs = [
           dpkg

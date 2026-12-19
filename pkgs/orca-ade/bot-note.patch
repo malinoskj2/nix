@@ -1,8 +1,8 @@
 diff --git a/src/cli/skills/bundled-skill-guides.ts b/src/cli/skills/bundled-skill-guides.ts
-index 6fd2f3f328d..f162fa67483 100644
+index 671a879ab4a..52b8c2e38cf 100644
 --- a/src/cli/skills/bundled-skill-guides.ts
 +++ b/src/cli/skills/bundled-skill-guides.ts
-@@ -4817,6 +4817,9 @@ const ORCHESTRATION_MARKDOWN = [
+@@ -5035,6 +5035,9 @@ const ORCHESTRATION_MARKDOWN = [
    "  your answer to its question or handoff (24 hours, or until its item closes),",
    "  a status to it is refused: reply to it instead. A reply can follow an earlier",
    "  acceptance, and each reply wakes the asker.",
@@ -13,10 +13,10 @@ index 6fd2f3f328d..f162fa67483 100644
    "Never:",
    "",
 diff --git a/src/cli/specs/orchestration-send-spec.ts b/src/cli/specs/orchestration-send-spec.ts
-index 58826ae7986..5fa1853f4c8 100644
+index b47000b54e2..46434d9a8b3 100644
 --- a/src/cli/specs/orchestration-send-spec.ts
 +++ b/src/cli/specs/orchestration-send-spec.ts
-@@ -16,7 +16,7 @@ export const ORCHESTRATION_SEND_COMMAND_SPEC: CommandSpec = {
+@@ -19,7 +19,7 @@ export const ORCHESTRATION_SEND_COMMAND_SPEC: CommandSpec = {
      'To answer a worker question, use orchestration reply --id <msg_id> --body <text> with the same Orca CLI executable.',
      'Group addresses (@all, @idle, @codex, ...) reach the live Dispatches of your own Run; a sender in no Run must use run:<id> or dispatch:<id>. @worktree:<id> names one workspace.',
      'Run groups exclude their owning coordinator; send to run:<id> to raise something with yours. Nested coordinators receive group mail in their child Run mailbox; @worktree:<id> includes workspace coordinators. On Windows PowerShell, quote group addresses such as --to "@all" or --to "@worktree:<id>".',

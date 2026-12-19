@@ -1,8 +1,8 @@
 diff --git a/src/renderer/src/assets/main.css b/src/renderer/src/assets/main.css
-index 6abf5631bd2..f3ae088c497 100644
+index 42419950e77..a4ba79c3fd2 100644
 --- a/src/renderer/src/assets/main.css
 +++ b/src/renderer/src/assets/main.css
-@@ -2251,6 +2251,20 @@ body[data-modal-overlay-open]
+@@ -2256,6 +2256,20 @@ body[data-modal-overlay-open]
    backdrop-filter: none !important;
  }
  
@@ -23,7 +23,7 @@ index 6abf5631bd2..f3ae088c497 100644
  /* Why: native windows have a stable content box and need no wake-time viewport reflow. */
  html.native-shell,
  html.native-shell body,
-@@ -2659,6 +2673,25 @@ html.native-shell .app-layout {
+@@ -2676,6 +2690,25 @@ html.native-shell body > .status-bar-change-notice-card {
    background: var(--bg-titlebar, var(--app-canvas));
  }
  
@@ -50,10 +50,10 @@ index 6abf5631bd2..f3ae088c497 100644
    width: calc(80px / var(--ui-zoom-factor, 1));
    flex-shrink: 0;
 diff --git a/src/renderer/src/components/right-sidebar/RightSidebar.tsx b/src/renderer/src/components/right-sidebar/RightSidebar.tsx
-index 34f7caaf9b3..185b00b0488 100644
+index ce60978b9cd..535252b1bc4 100644
 --- a/src/renderer/src/components/right-sidebar/RightSidebar.tsx
 +++ b/src/renderer/src/components/right-sidebar/RightSidebar.tsx
-@@ -208,7 +208,7 @@ function RightSidebarInner(): React.JSX.Element {
+@@ -212,7 +212,7 @@ function RightSidebarInner(): React.JSX.Element {
    const showsPanels = rightSidebarOpen && !creatingWorktree && !pendingBot
    const shownPluginPanel = shownPluginPanelTab(showsPanels, effectiveTab)
    const panelContent = rightSidebarOpen ? (
@@ -62,7 +62,7 @@ index 34f7caaf9b3..185b00b0488 100644
        {pendingBot ? (
          <RightSidebarPendingBotChats bot={pendingBot} />
        ) : creatingWorktree ? (
-@@ -336,14 +336,14 @@ function RightSidebarInner(): React.JSX.Element {
+@@ -341,14 +341,14 @@ function RightSidebarInner(): React.JSX.Element {
        >
          <div
            data-right-sidebar-panel-column=""
@@ -77,9 +77,9 @@ index 34f7caaf9b3..185b00b0488 100644
 -            <div className="flex h-(--app-header-height) min-h-(--app-header-height) items-center justify-between border-b border-sidebar-border px-3 right-sidebar-header-side-inset right-sidebar-header-drag">
 +            <div className="orca-titlebar-glass flex h-(--app-header-height) min-h-(--app-header-height) items-center justify-between border-b border-sidebar-border px-3 right-sidebar-header-side-inset right-sidebar-header-drag">
                <span className="min-w-0 truncate text-[11px] font-semibold uppercase tracking-wider text-foreground">
-                 {orderedItems.find((item) => item.id === effectiveTab)?.title ?? ''}
+                 {tabTitle}
                </span>
-@@ -380,7 +380,7 @@ function RightSidebarInner(): React.JSX.Element {
+@@ -385,7 +385,7 @@ function RightSidebarInner(): React.JSX.Element {
                onContextMenu={contextPlugin.onContextMenu}
                onPointerDown={contextPlugin.onPointerDown}
              >
@@ -111,7 +111,7 @@ index 7b62cb25215..704cedc4169 100644
              <ContextMenuTrigger
                asChild
 diff --git a/src/renderer/src/components/tab-group/TabGroupPanel.tsx b/src/renderer/src/components/tab-group/TabGroupPanel.tsx
-index 4555364fe38..fe68fc33530 100644
+index 4f2d2596db3..e2c8ab3a297 100644
 --- a/src/renderer/src/components/tab-group/TabGroupPanel.tsx
 +++ b/src/renderer/src/components/tab-group/TabGroupPanel.tsx
 @@ -256,7 +256,7 @@ export default function TabGroupPanel({
@@ -124,7 +124,7 @@ index 4555364fe38..fe68fc33530 100644
          />
        )}
 diff --git a/src/renderer/src/components/tab-group/panel/TabGroupHeaderStrip.tsx b/src/renderer/src/components/tab-group/panel/TabGroupHeaderStrip.tsx
-index 0a04696c426..276b34209f7 100644
+index 995f5d881e6..12793a9b418 100644
 --- a/src/renderer/src/components/tab-group/panel/TabGroupHeaderStrip.tsx
 +++ b/src/renderer/src/components/tab-group/panel/TabGroupHeaderStrip.tsx
 @@ -94,7 +94,7 @@ export function TabGroupHeaderStrip({

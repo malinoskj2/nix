@@ -97,7 +97,7 @@ index 00000000000..389ef978c0a
 +  })
 +})
 diff --git a/src/main/bots/paired-bot-rosters.ts b/src/main/bots/paired-bot-rosters.ts
-index fc9b12b3d9d..4f33b0c62ea 100644
+index 8cf0ca5e558..9034a0ad1ce 100644
 --- a/src/main/bots/paired-bot-rosters.ts
 +++ b/src/main/bots/paired-bot-rosters.ts
 @@ -1,6 +1,7 @@
@@ -108,7 +108,7 @@ index fc9b12b3d9d..4f33b0c62ea 100644
  import { lazyZodSchema } from '../../shared/schema/lazy-zod-schema'
  import type { BotRosterEntry, BotRosterServer } from '../../shared/bot-roster'
  import { BOT_AGENTS } from '../../shared/bot-types'
-@@ -13,6 +14,7 @@ const PairedRosterEntry = lazyZodSchema(() =>
+@@ -16,6 +17,7 @@ const PairedRosterEntry = lazyZodSchema(() =>
      name: z.string().min(1),
      agent: z.enum(BOT_AGENTS),
      paused: z.boolean(),
@@ -175,7 +175,7 @@ index 0764e530fde..bda62e1aab6 100644
          windowBadge={
            isMarker && windowMarkerKey ? (
 diff --git a/src/renderer/src/components/bots/BotSearchResultRow.tsx b/src/renderer/src/components/bots/BotSearchResultRow.tsx
-index a80ae82c44a..25dfad05524 100644
+index 51bba83b8bd..b6f55374a33 100644
 --- a/src/renderer/src/components/bots/BotSearchResultRow.tsx
 +++ b/src/renderer/src/components/bots/BotSearchResultRow.tsx
 @@ -37,6 +37,7 @@ import { BotGroupFaces } from './BotGroupFaces'
@@ -208,20 +208,20 @@ index a80ae82c44a..25dfad05524 100644
 +          </BotNameWithRole>
            {markerWindowKey ? (
              <span className="ml-auto flex shrink-0 items-center">
-               <WindowMarkerBadge windowKey={markerWindowKey} variant="icon" />
+               <WindowMarkerBadge windowKey={markerWindowKey} variant="icon" focusable={false} />
 diff --git a/src/renderer/src/components/bots/BotSidebarRow.tsx b/src/renderer/src/components/bots/BotSidebarRow.tsx
-index 68475b5c11f..660d5420300 100644
+index 509d9239c33..402abe6e9ae 100644
 --- a/src/renderer/src/components/bots/BotSidebarRow.tsx
 +++ b/src/renderer/src/components/bots/BotSidebarRow.tsx
-@@ -10,6 +10,7 @@ import type { WorktreeStatus } from '../../../../shared/worktree/row-display/wor
- import { cn } from '@/lib/class-names'
+@@ -12,6 +12,7 @@ import { useAppStoreFields } from '@/store/use-app-store-keys'
+ import { selectDrawsWorktreeCardV2 } from '@/store/appearance/worktree-card-style'
  import StatusIndicator from '@/components/sidebar/workspace-card/surface/StatusIndicator'
  import { getWorktreeStatusLabel } from '@/lib/workspace/activity/worktree-status'
 +import type { BotRole } from '../../../../shared/bots/bot-role'
  import type { ExecutionHostId } from '../../../../shared/execution-host/execution-host'
  import {
    BotAvatarStatusBadge,
-@@ -20,6 +21,7 @@ import { BotBatchContextMenuContent } from './BotBatchContextMenu'
+@@ -22,6 +23,7 @@ import { BotBatchContextMenuContent } from './BotBatchContextMenu'
  import { BotSidebarRowMenuContent } from './BotRowContextMenu'
  import type { BotSidebarRowSelection, BotSidebarSelectionEntry } from './use-bot-sidebar-selection'
  import type { UsageLimitStopBadgeTip } from './BotUsageLimitMark'
@@ -229,7 +229,7 @@ index 68475b5c11f..660d5420300 100644
  
  export type { BotSidebarRowSelection }
  
-@@ -34,6 +36,7 @@ export type BotSidebarRowProps = {
+@@ -36,6 +38,7 @@ export type BotSidebarRowProps = {
    windowBadge?: React.ReactNode
    /** Set when this row is a marker for a bot owned by another window. */
    windowMarkerKey?: string | null
@@ -237,7 +237,7 @@ index 68475b5c11f..660d5420300 100644
    /** Its home's key: the status and unread mark are the home's. */
    workspaceId: string
    hostId: ExecutionHostId
-@@ -112,6 +115,7 @@ export function BotSidebarRow({
+@@ -114,6 +117,7 @@ export function BotSidebarRow({
    nameMark = null,
    windowBadge = null,
    windowMarkerKey = null,
@@ -245,7 +245,7 @@ index 68475b5c11f..660d5420300 100644
    workspaceId,
    hostId,
    status,
-@@ -236,28 +240,30 @@ export function BotSidebarRow({
+@@ -243,28 +247,30 @@ export function BotSidebarRow({
                >
                  <div className="flex min-w-0 flex-1 flex-col justify-center">
                    <div className="flex min-w-0 items-center gap-1.5">
@@ -560,7 +560,7 @@ index 4a752029217..d45249804d4 100644
    return [
      entry.server
 diff --git a/src/shared/bots/bot-record-schemas.ts b/src/shared/bots/bot-record-schemas.ts
-index 63dace9564b..c0f7cfc3a51 100644
+index 859c85f495f..872f652bad1 100644
 --- a/src/shared/bots/bot-record-schemas.ts
 +++ b/src/shared/bots/bot-record-schemas.ts
 @@ -1,3 +1,4 @@
@@ -595,7 +595,7 @@ index 00000000000..70cdfdc709d
 +export const BotRoleSchema = z.enum(BOT_ROLES)
 +export type BotRole = z.infer<typeof BotRoleSchema>
 diff --git a/src/shared/rpc-contract/bots-lifecycle-params.ts b/src/shared/rpc-contract/bots-lifecycle-params.ts
-index e9baa1be468..159dac99eb4 100644
+index 4303e3be9c4..8e64bd81fe1 100644
 --- a/src/shared/rpc-contract/bots-lifecycle-params.ts
 +++ b/src/shared/rpc-contract/bots-lifecycle-params.ts
 @@ -1,3 +1,4 @@
@@ -609,8 +609,8 @@ index e9baa1be468..159dac99eb4 100644
          offerAnswer: BotOfferAnswerUpdateSchema.optional(),
 +        role: BotRoleSchema.nullable().optional(),
          itemsStale: BotItemsStaleSchema.optional(),
-         slackMirror: z.boolean().optional(),
-         telegramMirror: z.boolean().optional()
+         slackMirror: z.boolean().optional()
+       })
 diff --git a/src/shared/rpc-contract/bots-params.ts b/src/shared/rpc-contract/bots-params.ts
 index 65b6953c1b9..2df0d504d3b 100644
 --- a/src/shared/rpc-contract/bots-params.ts

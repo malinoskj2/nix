@@ -1,8 +1,8 @@
 diff --git a/config/main-blocking-helper-baseline.txt b/config/main-blocking-helper-baseline.txt
-index dfc5ec2a480..3ba76752d23 100644
+index 386a23841d9..79245643214 100644
 --- a/config/main-blocking-helper-baseline.txt
 +++ b/config/main-blocking-helper-baseline.txt
-@@ -1134,7 +1134,7 @@
+@@ -1125,7 +1125,7 @@
  1 src/main/runtime/orchestration/legacy-remote/federation-relay-enqueue.ts # its own transaction became savepoint-aware so a worker report and its record commit together; no new statements
  2 src/main/runtime/orchestration/legacy-remote/legacy-remote-db-methods.ts
  3 src/main/runtime/orchestration/legacy-remote/remote-dispatch-attachment-create.ts
@@ -12,7 +12,7 @@ index dfc5ec2a480..3ba76752d23 100644
  2 src/main/runtime/orchestration/workers/lifecycle/context-only-dispatch-release.ts
  1 src/main/runtime/orchestration/workers/turn-stops/worker-presence-report.ts # one savepoint per real worker presence change, around orchestration DB writes that were already synchronous, so the report and its record commit together
 diff --git a/src/main/bots/bot-request-view.ts b/src/main/bots/bot-request-view.ts
-index 0f413006cdc..04b7120a155 100644
+index 990342f1d73..002a410cd42 100644
 --- a/src/main/bots/bot-request-view.ts
 +++ b/src/main/bots/bot-request-view.ts
 @@ -315,6 +315,8 @@ export const BOT_REQUEST_DROP_REASONS = [
@@ -56,10 +56,10 @@ index 0f413006cdc..04b7120a155 100644
      ? `${what}, so do it yourself or tell ${record.fromBotName} that ${bot} couldn't take it.`
      : `${what}, so do it yourself or tell ${askersOf(record)} that ${bot} couldn't take it.`
 diff --git a/src/main/runtime/construction/orca-runtime-agent-questions.ts b/src/main/runtime/construction/orca-runtime-agent-questions.ts
-index a923f6603be..ef80d5cf9ab 100644
+index 6fea755c963..652edb8ae4d 100644
 --- a/src/main/runtime/construction/orca-runtime-agent-questions.ts
 +++ b/src/main/runtime/construction/orca-runtime-agent-questions.ts
-@@ -40,7 +40,8 @@ export abstract class OrcaRuntimeWithAgentQuestions extends OrcaRuntimeSidebarBa
+@@ -48,7 +48,8 @@ export abstract class OrcaRuntimeWithAgentQuestions extends OrcaRuntimeSidebarBa
        terminalOfPty: (ptyId) => this.getOrchestrationMailboxTerminal(ptyId)?.handle ?? null,
        terminalOfPane: (paneKey) => this.getTerminalHandleForPaneKey(paneKey),
        subscribePanes: (listener) => this.agentTransitions.subscribe(listener),

@@ -92,7 +92,7 @@ index b960afdebc0..f897d609bb8 100644
      ? { to: runBound.to, runId: runBound.runId, warning: runBound.warning }
      : { to: `dispatch:${dispatchId}` }
 diff --git a/src/main/runtime/rpc/methods/orchestration/messaging/send-methods.ts b/src/main/runtime/rpc/methods/orchestration/messaging/send-methods.ts
-index 0098ac5c9b4..5ce42f17e9c 100644
+index d73a7d16cb7..27ecf3878be 100644
 --- a/src/main/runtime/rpc/methods/orchestration/messaging/send-methods.ts
 +++ b/src/main/runtime/rpc/methods/orchestration/messaging/send-methods.ts
 @@ -1,6 +1,8 @@
@@ -129,7 +129,7 @@ index 0098ac5c9b4..5ce42f17e9c 100644
          return sendRemoteMessage({
            params,
            runtime,
-@@ -221,7 +236,8 @@ export const ORCHESTRATION_SEND_METHODS = [
+@@ -225,7 +240,8 @@ export const ORCHESTRATION_SEND_METHODS = [
              runtime,
              db,
              resolved.dispatchId,
@@ -139,7 +139,7 @@ index 0098ac5c9b4..5ce42f17e9c 100644
            )
            addressedDispatchId = resolved.dispatchId
            to = deliverable.to
-@@ -284,6 +300,7 @@ export const ORCHESTRATION_SEND_METHODS = [
+@@ -288,6 +304,7 @@ export const ORCHESTRATION_SEND_METHODS = [
            takenByWaiter,
            sentSessionRequest: federatedTarget ? null : sentSessionRequest,
            mutationReceiptKey: context.orchestrationMutation,

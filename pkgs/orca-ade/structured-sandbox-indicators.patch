@@ -121,7 +121,7 @@ index 00000000000..48009a902c3
 +  })
 +})
 diff --git a/src/main/runtime/agent-session/installation/runtime-structured-agent-host.ts b/src/main/runtime/agent-session/installation/runtime-structured-agent-host.ts
-index 8fb56b0a431..edaf6a3f384 100644
+index 726a686e116..1ca70d39b33 100644
 --- a/src/main/runtime/agent-session/installation/runtime-structured-agent-host.ts
 +++ b/src/main/runtime/agent-session/installation/runtime-structured-agent-host.ts
 @@ -7,6 +7,9 @@ import {
@@ -134,7 +134,7 @@ index 8fb56b0a431..edaf6a3f384 100644
  import { ensureStructuredAgentModelCatalogOwner } from '../model-catalog/structured-agent-model-catalog-wiring'
  import type { StructuredAgentModelCatalogDeps } from './structured-agent-runtime-registration-types'
  import { resolveStructuredCodexAccountKind } from '../environment/structured-agent-account-home'
-@@ -88,9 +91,14 @@ export abstract class RuntimeStructuredAgentHost extends OrcaRuntimeWithStartTui
+@@ -86,9 +89,14 @@ export abstract class RuntimeStructuredAgentHost extends OrcaRuntimeWithStartTui
    /** Apply the host-owning desktop's account overlay to configured agent environment. */
    protected structuredAgentLaunchEnv(
      agent: StructuredAgentId,
@@ -152,10 +152,10 @@ index 8fb56b0a431..edaf6a3f384 100644
  
    protected structuredAgentCatalogDependencies(): StructuredAgentModelCatalogDeps &
 diff --git a/src/main/runtime/agent-session/installation/structured-agent-session-host-assembly.ts b/src/main/runtime/agent-session/installation/structured-agent-session-host-assembly.ts
-index 06ef4b909db..58fae90cb15 100644
+index d9d11f71ac0..85c03e33f94 100644
 --- a/src/main/runtime/agent-session/installation/structured-agent-session-host-assembly.ts
 +++ b/src/main/runtime/agent-session/installation/structured-agent-session-host-assembly.ts
-@@ -117,6 +117,7 @@ export async function installOnJournal(
+@@ -120,6 +120,7 @@ export async function installOnJournal(
      ...(deps.canSwitchAntigravityAccount
        ? { canSwitchAntigravityAccount: deps.canSwitchAntigravityAccount }
        : {}),
@@ -970,10 +970,10 @@ index be72765e133..7104b7d3268 100644
          <TabRenameInput
            ref={setRenameInputElement}
 diff --git a/src/shared/agent-session/agent-session-wire.ts b/src/shared/agent-session/agent-session-wire.ts
-index ab1f36c769c..13ca7cf4a22 100644
+index b8ebd6dccb1..3a225696078 100644
 --- a/src/shared/agent-session/agent-session-wire.ts
 +++ b/src/shared/agent-session/agent-session-wire.ts
-@@ -305,6 +305,8 @@ export type AgentSessionStatusSummary = {
+@@ -301,6 +301,8 @@ export type AgentSessionStatusSummary = {
    /** The chat runs on the host program's own login, which the sign-in method saved in Orca
     *  doesn't change (an Antigravity chat on agy's own home). Absent from older hosts. */
    ownLogin?: true
@@ -983,10 +983,10 @@ index ab1f36c769c..13ca7cf4a22 100644
     *  (a floating chat's pinned folder). Absent means resolve the workspace id; older hosts omit it. */
    launchDirectory?: string
 diff --git a/src/shared/agent-session/lifecycle/agent-session-record.ts b/src/shared/agent-session/lifecycle/agent-session-record.ts
-index 3978659f3ac..c3046ca7ad1 100644
+index e9279e5f012..0e7fc11346d 100644
 --- a/src/shared/agent-session/lifecycle/agent-session-record.ts
 +++ b/src/shared/agent-session/lifecycle/agent-session-record.ts
-@@ -139,6 +139,8 @@ export type AgentSessionRecord = AgentSessionProviderSwitchFields & {
+@@ -142,6 +142,8 @@ export type AgentSessionRecord = AgentSessionProviderSwitchFields & {
    /** Optional host-written construction observation; checked independently of record readability. */
    acquiredAccount?: unknown
    /** Initial launch directory in host path syntax. Floating sessions resume here; worktree/folder IDs resolve their durable location. */
@@ -995,7 +995,7 @@ index 3978659f3ac..c3046ca7ad1 100644
    launchDirectory?: string
    /** Provider options the user chose, replayed whenever a new owner starts the session. */
    options?: Record<string, string>
-@@ -334,6 +336,7 @@ export function isPersistedAgentSessionObservationRecord(
+@@ -339,6 +341,7 @@ export function isPersistedAgentSessionObservationRecord(
      (record.conversationCommand === undefined ||
        isAgentSessionConversationCommandRecord(record.conversationCommand)) &&
      hasValidOptionalConversationNamingFields(record) &&

@@ -11,7 +11,7 @@ index a02504df6da..fa6802cc9a4 100644
          text,
          chat: getOptionalStringFlag(flags, 'chat'),
 diff --git a/src/cli/specs/bot.ts b/src/cli/specs/bot.ts
-index ec70fa9dd19..e47d7bed2dd 100644
+index 897c2847615..bbebde5df22 100644
 --- a/src/cli/specs/bot.ts
 +++ b/src/cli/specs/bot.ts
 @@ -36,10 +36,10 @@ export const BOT_COMMAND_SPECS: CommandSpec[] = [
@@ -29,7 +29,7 @@ index ec70fa9dd19..e47d7bed2dd 100644
    },
    {
 diff --git a/src/main/bots/bot-chat-delivery.ts b/src/main/bots/bot-chat-delivery.ts
-index da20efa728e..b869de1d7bd 100644
+index 1d045d1c102..879e1bbc0ff 100644
 --- a/src/main/bots/bot-chat-delivery.ts
 +++ b/src/main/bots/bot-chat-delivery.ts
 @@ -2,6 +2,7 @@ import type { AgentMessageSource } from '../../shared/agent-session/journal/agen
@@ -51,7 +51,7 @@ index da20efa728e..b869de1d7bd 100644
    const sender =
      from === 'bot-created' || from === 'card-answer'
 @@ -63,7 +65,7 @@ export const deliver = async (
-       ...(from ? {} : { personsMessage: true }),
+       ...(from || body.origin || body.memorySource ? {} : { personsMessage: true }),
        operationId,
        expectedRuntimeFence: host.deps.store.requireWritableRecord(sessionId).lease.runtimeFence,
 -      delivery: 'queue',
@@ -60,7 +60,7 @@ index da20efa728e..b869de1d7bd 100644
        ...(run?.beforeDelivery ? { beforeRun: () => assertBotRunWanted(run) } : {}),
        ...botRunAdmission(run, () => assertBotRunWanted(run), sessionId, operationId, body)
 diff --git a/src/main/bots/bot-chat-session.ts b/src/main/bots/bot-chat-session.ts
-index b6f316266cb..224b3ab2a60 100644
+index f103454a649..4272a0b0a71 100644
 --- a/src/main/bots/bot-chat-session.ts
 +++ b/src/main/bots/bot-chat-session.ts
 @@ -26,7 +26,10 @@ import {
@@ -73,7 +73,7 @@ index b6f316266cb..224b3ab2a60 100644
 +  StructuredAgentTurnHost
 +} from '../runtime/orchestration/turn-delivery/send-agent-turn'
  import { mintAgentSessionOperationId } from '../runtime/orchestration/mailbox/structured-pointer/structured-pointer-operation-id'
- import { createStructuredAgentSessionForWorktree } from '../runtime/rpc/methods/structured-sessions/creation/structured-agent-session-create'
+ import { createStructuredAgentSessionForWorktreeLazily } from '../runtime/rpc/methods/structured-sessions/creation/structured-agent-session-create-lazy'
  import { createBackgroundStructuredAgentSession } from '../runtime/rpc/methods/structured-agent-session-create-background'
 @@ -202,10 +205,11 @@ export function botChatSessions(deps: BotChatDependencies) {
      text: string,

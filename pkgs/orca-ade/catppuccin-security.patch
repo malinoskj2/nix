@@ -1,8 +1,8 @@
 diff --git a/src/renderer/src/assets/main.css b/src/renderer/src/assets/main.css
-index 01d11090cb7..6abf5631bd2 100644
+index 393182a5e76..42419950e77 100644
 --- a/src/renderer/src/assets/main.css
 +++ b/src/renderer/src/assets/main.css
-@@ -524,25 +524,25 @@
+@@ -523,25 +523,25 @@
  }
  
  .dark {

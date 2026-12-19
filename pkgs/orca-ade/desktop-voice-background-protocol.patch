@@ -1,16 +1,16 @@
 diff --git a/src/main/bots/bot-preamble.ts b/src/main/bots/bot-preamble.ts
-index 08d209f5e22..24e90901fa9 100644
+index 481e65d47a0..db117f25ab6 100644
 --- a/src/main/bots/bot-preamble.ts
 +++ b/src/main/bots/bot-preamble.ts
-@@ -30,7 +30,7 @@ const BOT_SCRATCH_FOLDER =
- // Which command does which job, ahead of SOUL.md and MEMORY.md so a remembered listing never outranks it.
- // Workflow only: the soul owns style.
- const BOT_TOOLS = [
+@@ -55,7 +55,7 @@ const laterTurnRule = (agent: BotAgent): string =>
+     : ''
+ 
+ const botCoreRules = (agent: BotAgent, sharing: boolean, slackQuestionCards: boolean): string[] => [
 -  `- A task requested by a message starting [tohru-desktop:voice]: promptly publish intent with \`${BOT_ORCA_CLI} bot voice-task --task <stable-id> --sequence 1 --kind ack --text "<short intent>" --json\` before doing slow work. Save its returned request ID. Publish confirmed milestones with the same task ID, increasing --sequence, --request <saved-id>, --kind progress and short --text. Use done only after verifying success, failed for a confirmed failure, or cancelled to retire speech. Never forward tool commentary or raw worker mail. Start long work asynchronously and remain available for owner input; analyze worker results before publishing a completion. Keep the final analyzed answer in shared history. The desktop controls whether updates speak; pending or dispatched is not proof the owner heard them.`,
 +  `- A message starting [tohru-desktop:voice] is an owner turn in the same public Home conversation as desktop text and the GUI. Keep this conversation responsive: submit long local work with \`${BOT_ORCA_CLI} orchestration worker-start --background ... --json\`, then finish the short turn instead of waiting or polling. Its durable accepted Task/Dispatch receipt means recorded, not starting, ready or completed; inspect \`${BOT_ORCA_CLI} orchestration worker-show --dispatch <id> --json\` for current truth. Existing worker-start without --background waits for readiness and can occupy this actor. Background launch produces its own bounded acceptance/readiness/failure speech and analyzed completion, so do not duplicate its ack or final. For other deliberate useful spoken updates use \`${BOT_ORCA_CLI} bot voice-task\` with a stable task ID, actual returned request ID and increasing sequence. Verify results before done; never forward raw commentary, tool text or worker mail. Pending/dispatched is not proof of hearing. Owner input and visibility control audio, not the lifetime of accepted work. Query the bot's shared item/dispatch/worktree/approval records for status; never tell the owner to ask a different internal chat or infer permission from copied excerpts.`,
-   'Which command for which job. What a command prints now is current; an earlier listing, MEMORY.md or what you remember can be out of date, so run it again rather than going by them.',
    // A bot's home is on this computer, so its agent's shell is native Windows here.
    ...(process.platform === 'win32'
+     ? [`- ${windowsSandboxCliEscalationRule(BOT_ORCA_CLI, `\`${BOT_ORCA_CLI} bot reply\``)}`]
 diff --git a/src/main/runtime/orchestration/terminal-authority/structured-sessions/structured-chat-worker-start.test.ts b/src/main/runtime/orchestration/terminal-authority/structured-sessions/structured-chat-worker-start.test.ts
 index 7116a0789bc..1723138c1bb 100644
 --- a/src/main/runtime/orchestration/terminal-authority/structured-sessions/structured-chat-worker-start.test.ts
