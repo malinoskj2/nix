@@ -722,6 +722,18 @@ Treat a bump as a hardware change and test it on the device.
   methods and a new `appendBotGroupTurn` store method. If upstream moves any of
   these, follow it, and check that the All, Mentions and single-bot modes still
   reserve every turn when the post is stored. Rebase
+  [`bot-group-natural-participation-history.patch`](../pkgs/orca-ade/bot-group-natural-participation-history.patch)
+  after it. It keeps per-bot Natural participation history in each local bot's
+  own `PARTICIPATION.md` (separate from `MEMORY.md`), retaining the 50 most
+  recent exchanges per room and archiving older exchanges durably before pruning
+  under `participation/archive/<stable-room-id>/YYYY-MM.md` with symlink,
+  ownership and path-traversal guards. It injects a compact bounded untrusted
+  recent summary for that bot and room on speaker wake and participation
+  decisions (never from archives, other rooms or non-Natural modes), excludes
+  that block from mention scanning and nightly `MEMORY.md` tidy-up, and adds
+  message/operation IDs to room history context so a bot can correlate its log
+  entries to room messages without altering voting policy or enabling
+  unsupported harnesses. Rebase
   [`agent-resume-wrapper.patch`](../pkgs/orca-ade/agent-resume-wrapper.patch),
   which runs the Claude, Codex, Muse and Antigravity resumes Orca starts when it
   reopens through `agentResumeWrapper` as `<wrapper> <agent> <args>`, for local

@@ -284,6 +284,7 @@ stdenv.mkDerivation (finalAttrs: {
     ./bot-group-natural-settings.patch
     ./bot-group-participation.patch
     ./bot-group-natural-coordinator.patch
+    ./bot-group-natural-participation-history.patch
   ];
 
   postPatch = ''
@@ -591,6 +592,8 @@ stdenv.mkDerivation (finalAttrs: {
       src/main/bots/nix-bot-group-natural-coordinator.test.ts \
       src/main/bots/nix-bot-group-natural-lifecycle.test.ts \
       src/main/bots/nix-bot-group-natural-participation.test.ts \
+      src/main/bots/nix-bot-group-participation-history-store.test.ts \
+      src/main/bots/nix-bot-group-natural-participation-history.test.ts \
       ${lib.optionalString (
         hostBotCommands != { }
       ) "src/main/runtime/agent-session/launch/nix-generated-host-bot-launch.test.ts"}
