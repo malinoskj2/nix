@@ -62,6 +62,10 @@ let
       path = ./claude/rules/fal.md;
     }
     {
+      name = "games";
+      path = ./claude/rules/games.md;
+    }
+    {
       name = "host-switch";
       path = ./claude/rules/host-switch.md;
     }

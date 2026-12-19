@@ -1004,6 +1004,24 @@ else
     mount_readonly "$model_root"
   fi
 fi
+# The shared s&box SDK, read-only both where it was built and at a fixed path; its tools give
+# every editor, game and server process a writable overlay of its own. Only a plain directory
+# inside a shared mount qualifies, so a replaced path exposes nothing sandboxes can't already read.
+if [[ -z $work && -s $HOME/.config/agent-sandbox/sbox-root ]]; then
+  sbox_root=$(<"$HOME/.config/agent-sandbox/sbox-root")
+  sbox_shared=
+  for dir in "${shared[@]}"; do
+    if [[ $sbox_root == "$dir"/* ]]; then
+      sbox_shared=1
+    fi
+  done
+  if [[ -n $sbox_shared && $sbox_root != *[:,]* && -d $sbox_root/game ]] && plain_dir "$sbox_root" &&
+    ! protected_path "$sbox_root"; then
+    mounts+=(--volume "$sbox_root:$sbox_root:ro" --volume "$sbox_root:/opt/sbox:ro")
+  else
+    echo "agent-sandbox: not mounting the s&box SDK: $sbox_root is not a plain SDK directory in a shared mount" >&2
+  fi
+fi
 # Entering a store triggers its automount. A store that must be a mount is bound only while
 # a filesystem other than autofs is mounted on it, never the directory beneath.
 store_mounted() {

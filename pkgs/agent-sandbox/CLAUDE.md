@@ -7,6 +7,7 @@ You are running inside a Docker sandbox. You may read anything you can find in t
 - `~/.orca/bots`: Orca bots' homes. Bots other than Tohru and Chad run in their own sandbox, started from their home, and the homes that existed when the sandbox started are read-write. Tohru and Chad run on the host, and their homes, `~/.orca/bots/tohru` and `~/.orca/bots/chad`, are read-only, as is `~/.orca/bots` itself, since host Claude reads instructions from every parent of a bot's home.
 - `~/Downloads`, read-write: the host's Downloads directory, at the same path as on the host
 - `~/.local/share/unreal-engine`, read-write: Epic's Linux Unreal Engine builds
+- `/opt/sbox`, read-only: the shared s&box SDK, also read-only at the path it was built in; the `sbox` skill covers its tools
 - `~/.cache/img2char3d`, read-write: model weights for `~/projects/img2char3d`
 - `~/.local/share/Steam/steamapps/common` and `steamapps/workshop`: the host's installed Steam games and Workshop content, read-write, at the same paths as on the host, apart from the sandboxes' own writable copies of Proton, Steam Linux Runtime and Steamworks Shared.
 - `/mnt/media3/agent-sandbox`, read-write: the sandbox's directory on the media server's NFS share, at the same path as on the host. Use it to archive large files off the host's disk. It is missing when the media server was unreachable at startup. It is a soft mount, so a long copy can fail with I/O errors; copy with `rsync`, compare, and only then delete the source
@@ -206,6 +207,10 @@ Epic recommends 32G for one editor, nearly half the 64G limit all sandboxes shar
 Avoid simultaneous editors and heavy builds; a full source-engine build needs a separately sized
 environment. Preserve the installed engine and reusable shader cache when cleaning
 up a task, and report their size. See `docs/unreal-sandbox.md` in the Nix repo.
+
+## s&box
+
+The shared s&box SDK is mounted read-only at `/opt/sbox`, and `sbox-cli`, `sbox-dev` (editor), `sbox` (game) and `sbox-server` on `PATH` run it, the last three each in a writable overlay of its own. Never run the SDK's executables directly or copy the SDK. The `sbox` skill covers launching the editor offline with MCP and driving it through `sbox-cli`.
 
 ## Disk
 

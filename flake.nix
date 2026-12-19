@@ -197,6 +197,7 @@
           "reddit-answers"
           "repo-land"
           "rust-lints"
+          "sbox-tools"
           "sculta-engines"
           "soulseek-rs"
           "ts-lints"

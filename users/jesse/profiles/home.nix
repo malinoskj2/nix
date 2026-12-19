@@ -24,6 +24,7 @@
     ../datagrip
     ../git.nix
     ../opencode.nix
+    ../sbox.nix
     ../ssh-key-login.nix
     ../hyprland-desktop
     ../target-sweep.nix

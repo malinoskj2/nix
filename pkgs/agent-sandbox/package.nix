@@ -142,6 +142,7 @@
   rust-lints,
   rustc,
   rustfmt,
+  sbox-tools,
   sculta-engines,
   soulseek-rs,
   safe-git,
@@ -791,6 +792,7 @@ let
       reddit-answers
       sandboxSteam
       sandboxSteamGame
+      sbox-tools
       sculta-engines
       soulseek-rs
       source2viewer-cli
@@ -841,6 +843,7 @@ let
   # The work variant drops the sections about what it doesn't have, then says what else differs.
   workDroppedSections = [
     "Unreal Engine"
+    "s&box"
     "Local model storage"
   ];
   sandboxInstructions =

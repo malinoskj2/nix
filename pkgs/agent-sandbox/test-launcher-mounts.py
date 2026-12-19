@@ -646,6 +646,34 @@ class LauncherMounts(unittest.TestCase):
             self.assertNotIn("/run/dev-bin", volumes)
             self.assertFalse(any(value.startswith("DEV_BIN") for value in argv))
 
+    def sbox_root(self, path):
+        config = self.home / ".config/agent-sandbox"
+        config.mkdir(parents=True, exist_ok=True)
+        (config / "sbox-root").write_text(str(path))
+
+    def test_sbox_sdk_is_read_only_at_its_path_and_opt(self):
+        sdk = self.home / "projects/game/.tmp/sbox"
+        (sdk / "game").mkdir(parents=True)
+        self.sbox_root(sdk)
+        _, volumes = self.launched()
+        self.assertEqual(volumes["/opt/sbox"], (str(sdk), True))
+        self.assertEqual(volumes[str(sdk)], (str(sdk), True))
+
+    def test_sbox_sdk_outside_shared_mounts_or_through_a_symlink_is_not_mounted(self):
+        outside = self.root / "secret"
+        (outside / "game").mkdir(parents=True)
+        (self.home / "projects").mkdir(exist_ok=True)
+        linked = self.home / "projects/sbox"
+        linked.symlink_to(outside)
+        for path in (outside, linked, self.home / "projects/missing"):
+            self.sbox_root(path)
+            result = self.launch()
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn("not mounting the s&box SDK", result.stderr)
+            _, volumes = self.volumes()
+            self.assertNotIn("/opt/sbox", volumes)
+            self.assertFalse(any(source == str(outside) for source, _ in volumes.values()))
+
     def test_tohru_and_chad_are_read_only_and_other_bots_writable(self):
         _, volumes = self.launched()
         self.assertEqual(volumes[str(self.tohru)], (str(self.tohru), True))
