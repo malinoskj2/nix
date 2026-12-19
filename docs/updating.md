@@ -663,7 +663,7 @@ Treat a bump as a hardware change and test it on the device.
   in `bot-participation-updates.ts` and `bot-group-reply-settings.ts`.
   Rebase
   [`bot-group-participation.patch`](../pkgs/orca-ade/bot-group-participation.patch)
-  last. It adds the participation adapter (`bot-group-participation*.ts`),
+  after it. It adds the participation adapter (`bot-group-participation*.ts`),
   which asks one bot's own harness, on its own account, for a decision with a
   cheap model: the bot's `participationModel`, else the cheapest its account
   lists. Every run is tool-free and keeps no session: Claude with `--tools ""`,
@@ -692,7 +692,32 @@ Treat a bump as a hardware change and test it on the device.
   sandbox when the account sets `CLAUDE_CONFIG_DIR` or `CODEX_HOME`, and
   refuses (a `pass`) otherwise. A CLI that drops or renames one of these flags
   fails the run, which is a `pass`, so after Claude, Codex or agy move, check a
-  decision still runs. Rebase
+  decision still runs.
+  Rebase
+  [`bot-group-natural-coordinator.patch`](../pkgs/orca-ade/bot-group-natural-coordinator.patch)
+  last. In a Natural room a person's post reserves no turns up front: the
+  coordinator (`bot-group-natural-*.ts`) asks each eligible local member for a
+  short participation decision (`answer`, `listen` or `pass`, an interest from 0
+  to 100 and `canWait`) through the participation adapter, which
+  `bot-group-natural-participation.ts` gives Orca's settings, bots, the
+  account environment its chats launch with, the model list cached for the
+  bot's member session and a 7 s limit under the coordinator's 8 s, then lets
+  one bot at a time speak through its ordinary member session and model. Bots
+  the post mentions skip the bids and go first, bots a speaker mentions go
+  next, then the highest bid, ties going to the bot that spoke least recently
+  and then to the lowest bot id. A bot whose harness has no participation route,
+  such as OpenCode, never volunteers but still answers when mentioned. After
+  each visible reply it asks again only a few waiting candidates. Each post gets
+  at most `naturalMaxReplies` turns and a bounded number of decision calls,
+  counting silent (`NO_REPLY`) and failed turns and bot mentions; a newer post,
+  a stop, a mode change, a removed bot or a failed session ends or skips the
+  current cycle, and its late bids and replies are dropped. Paused, remote and
+  stopped members never bid. The patch hooks upstream's post path
+  (`bot-group-delivery.ts`), turn settlement (`bot-group-latest.ts`), request
+  failures (`bot-turn-ended.ts`), the runtime's update, delete and remove-bot
+  methods and a new `appendBotGroupTurn` store method. If upstream moves any of
+  these, follow it, and check that the All, Mentions and single-bot modes still
+  reserve every turn when the post is stored. Rebase
   [`agent-resume-wrapper.patch`](../pkgs/orca-ade/agent-resume-wrapper.patch),
   which runs the Claude, Codex, Muse and Antigravity resumes Orca starts when it
   reopens through `agentResumeWrapper` as `<wrapper> <agent> <args>`, for local

@@ -1,0 +1,3887 @@
+diff --git a/src/main/bots/bot-group-delivery.ts b/src/main/bots/bot-group-delivery.ts
+index e4a94b7a..24fefaa3 100644
+--- a/src/main/bots/bot-group-delivery.ts
++++ b/src/main/bots/bot-group-delivery.ts
+@@ -20,14 +20,14 @@ import { botRunAdmission, type BotRunFields } from './bot-run-message-body'
+ import { requireGroupBots } from './bot-group-membership'
+ import type { BotGroupRuntime } from './bot-group-runtime'
+ import { settleDeadGroupMailTurns } from './bot-group-dead-mail-turns'
+-import { reserveGroupTurns } from './bot-group-turn-reservation'
+ import { assertTurnActive, recordTurnError } from './bot-group-stopped-turn'
+ import { botGroupTurnBody } from './bot-group-turn-body'
+ import { sendGroupTurnInMode } from './bot-group-follow-up-delivery'
+ import { deliverRemoteAsks } from './bot-group-remote'
+ import { collectRemoteAnswers, presentPageAnswers } from './bot-group-remote-answers'
+-import { remoteAsksFor } from './bot-group-remote-question'
+ import { presentBotGroupPageMessage } from './bot-group-turn-rows'
++import { naturalHumanMessage, reservePostTurns } from './bot-group-natural-send'
++import type { NaturalHumanMessageInput } from './bot-group-natural-state'
+ 
+ export type SendBotGroupMessageOptions = {
+   /** This host's own window sent: local dropped images are copied into the store. */
+@@ -41,6 +41,7 @@ export async function sendBotGroupMessage(
+ ): Promise<BotGroupMessage> {
+   // The remote questions of a post stored by this call; a replayed send dispatches none.
+   let remoteBodies: Map<string, string> | null = null
++  let natural: NaturalHumanMessageInput | null = null
+   const message = await runKeyedSerializedOperation(groups.queues, input.groupId, async () => {
+     const existing = groups.store.message(input.messageId)
+     if (existing) {
+@@ -84,20 +85,13 @@ export async function sendBotGroupMessage(
+       input.text,
+       requestedImages
+     )
+-    const { turns, contexts, history, completed } = await reserveGroupTurns(
++    const { turns, contexts, remote } = await reservePostTurns(
+       groups,
+       group,
+       input.threadId,
+       bots,
+-      audience
+-    )
+-    const remote = remoteAsksFor(
+-      group,
+       audience,
+-      history,
+-      completed,
+-      { id: input.messageId, text: input.text, images },
+-      groups.store.get(group.id).name
++      { id: input.messageId, text: input.text, images }
+     )
+     const stored = groups.store.append(
+       {
+@@ -119,11 +113,15 @@ export async function sendBotGroupMessage(
+       titleThread(groups, input.threadId, stored)
+     }
+     remoteBodies = remote?.bodies ?? null
++    natural = naturalHumanMessage(group, input.threadId, stored, audience)
+     return stored
+   })
+   // Marks its asks in flight before any reader can see the post.
+   void deliverRemoteAsks(groups, message, remoteBodies)
+   groups.changed(message.groupId)
++  if (natural) {
++    groups.natural.onHumanMessage(natural)
++  }
+   for (const turn of message.turns) {
+     void deliverTurn(groups, message, turn)
+   }
+diff --git a/src/main/bots/bot-group-latest.ts b/src/main/bots/bot-group-latest.ts
+index 63548136..2ca65d7a 100644
+--- a/src/main/bots/bot-group-latest.ts
++++ b/src/main/bots/bot-group-latest.ts
+@@ -20,6 +20,7 @@ import {
+   type ReplyOwnerVerified
+ } from './bot-group-write-retry'
+ import { handOffGroupMentions } from './bot-group-mention-handoffs'
++import { settleNaturalTurn } from './bot-group-natural-settle'
+ import { settleContinuedGroupTurns } from './bot-group-continued-turns'
+ import { botGroupRoomTakesOver } from './bot-group-follow-up-delivery'
+ 
+@@ -286,6 +287,10 @@ async function settleReply(
+   if (changed) {
+     groups.changed(groupId)
+   }
++  const settled = { groupId, threadId, message, turn, finished, ended, restoring }
++  if (await settleNaturalTurn(groups, settled)) {
++    return
++  }
+   if (finished) {
+     await handOffGroupMentions(groups, message, turn, finished, isCurrent)
+   }
+diff --git a/src/main/bots/bot-group-mention-handoffs.ts b/src/main/bots/bot-group-mention-handoffs.ts
+index 0994a6d2..da5b91b7 100644
+--- a/src/main/bots/bot-group-mention-handoffs.ts
++++ b/src/main/bots/bot-group-mention-handoffs.ts
+@@ -67,7 +67,7 @@ export async function blankMarkdownCode(reply: string): Promise<string> {
+ }
+ 
+ /** A finished member turn's reply: whole, as mentions read it, and as saved for room history. */
+-type GroupMemberReply = { full: string; text: string }
++export type GroupMemberReply = { full: string; text: string }
+ 
+ /** Wakes each member `reply` names, on a line of its own under the post `message` serves; mail
+  *  turns (peer replies, worker reports) follow mentions too, and a person's Stop ends the chain. */
+@@ -201,7 +201,7 @@ export function noteGroupTurnMailed(
+   })
+ }
+ 
+-function markHandedOff(
++export function markHandedOff(
+   groups: BotGroupRuntime,
+   messageId: string,
+   operationId: string,
+@@ -226,7 +226,7 @@ const EXCERPT_AFTER = 3_000
+  *  saved reply when the mention is in it, else an excerpt around the mention, cut further around
+  *  the mention until it alone fits the room-history budget. That line is kept and older lines go
+  *  first to fit the rest. */
+-function withNamingReply(
++export function withNamingReply(
+   context: string,
+   speaker: BotGroupTurn,
+   reply: GroupMemberReply,
+diff --git a/src/main/bots/bot-group-natural-bids.ts b/src/main/bots/bot-group-natural-bids.ts
+new file mode 100644
+index 00000000..cb40882c
+--- /dev/null
++++ b/src/main/bots/bot-group-natural-bids.ts
+@@ -0,0 +1,259 @@
++import type { Bot } from '../../shared/bot-types'
++import type { BotGroup } from '../../shared/bots/bot-group'
++import { completedGroupReplies } from './bot-group-completed-replies'
++import {
++  buildNaturalRecentMessages,
++  parseNaturalParticipationDecision,
++  PASS_DECISION,
++  type NaturalParticipationInput,
++  type NaturalRecentMessage
++} from './bot-group-natural-contract'
++import {
++  applyBidOutcomeToCandidate,
++  rankAnswerCandidates,
++  runBoundedConcurrency,
++  selectReevaluationCandidates,
++  type NaturalBidRecord
++} from './bot-group-natural-policy'
++import {
++  isActiveCycleMember,
++  isCycleCurrent,
++  type BidOutcome,
++  type NaturalCycleRun,
++  type NaturalCycleState,
++  type NaturalEnv,
++  type NaturalRoomState
++} from './bot-group-natural-state'
++import { collectRemoteAnswers } from './bot-group-remote-answers'
++
++function isLocalActiveBot(bot: Bot | undefined): bot is Bot {
++  return bot !== undefined && !bot.paused && bot.hostId === 'local'
++}
++
++export function eligibleBiddingBots(
++  env: NaturalEnv,
++  room: BotGroup,
++  roomState: NaturalRoomState,
++  rootSequence: number
++): Bot[] {
++  const bots = env.groups.runtime.bots
++  if (!bots.enabled()) {
++    return []
++  }
++  const nowMs = env.config.now()
++  const byId = new Map(bots.list().map((bot) => [bot.id, bot]))
++  const eligible: Bot[] = []
++  for (const member of room.members) {
++    if ((member.stoppedThroughSequence ?? 0) >= rootSequence) {
++      continue
++    }
++    const bot = byId.get(member.botId)
++    if (!isLocalActiveBot(bot)) {
++      continue
++    }
++    if ((roomState.failureCooldownUntil.get(bot.id) ?? 0) > nowMs) {
++      continue
++    }
++    eligible.push(bot)
++  }
++  return eligible
++}
++
++/** Bid winners and bot mentions: not the last speaker, not cooled down, under the per-bot cap. */
++export function canBotTakeNonDirectTurn(
++  run: NaturalCycleRun,
++  room: BotGroup,
++  botId: string
++): boolean {
++  const { cycle, roomState, env } = run
++  if (botId === cycle.lastSpeakerBotId) {
++    return false
++  }
++  const candidate = cycle.candidates.get(botId)
++  if (candidate?.status === 'cooled-down') {
++    return false
++  }
++  if ((candidate?.cycleSpokeCount ?? 0) >= cycle.maxRepliesPerBot) {
++    return false
++  }
++  if ((roomState.failureCooldownUntil.get(botId) ?? 0) > env.config.now()) {
++    return false
++  }
++  if (!isActiveCycleMember(room, cycle, botId)) {
++    return false
++  }
++  return isLocalActiveBot(env.groups.runtime.bots.list().find((entry) => entry.id === botId))
++}
++
++export function pickNextBidWinner(run: NaturalCycleRun, room: BotGroup): string | null {
++  const records: NaturalBidRecord[] = []
++  for (const candidate of run.cycle.candidates.values()) {
++    if (candidate.status !== 'waiting' || candidate.lastDecision.intent !== 'answer') {
++      continue
++    }
++    if (!canBotTakeNonDirectTurn(run, room, candidate.botId)) {
++      continue
++    }
++    records.push({
++      botId: candidate.botId,
++      decision: candidate.lastDecision,
++      lastSpokeOrder: run.roomState.lastSpokeOrder.get(candidate.botId) ?? 0,
++      cycleSpokeCount: candidate.cycleSpokeCount
++    })
++  }
++  return rankAnswerCandidates(records)[0]?.botId ?? null
++}
++
++export async function loadRecentMessages(run: NaturalCycleRun): Promise<NaturalRecentMessage[]> {
++  const { groups, config } = run.env
++  const { groupId, threadId } = run.cycle
++  const page = groups.store.roomMessages(groupId, threadId, 40)
++  const completed = await completedGroupReplies(groups, page, { groupId, threadId })
++  const history = collectRemoteAnswers(groups, page)
++  return buildNaturalRecentMessages(history, completed, config.recentMessagesLimit)
++}
++
++export function collectBids(
++  run: NaturalCycleRun,
++  bots: readonly Bot[],
++  recentMessages: readonly NaturalRecentMessage[]
++): Promise<BidOutcome[]> {
++  const { cycle, env } = run
++  return runBoundedConcurrency(bots, env.config.bidConcurrency, async (bot) => {
++    if (cycle.aborted || cycle.abortController.signal.aborted) {
++      return { kind: 'aborted', botId: bot.id }
++    }
++    cycle.decisionCallsUsed += 1
++    return runSingleBid(env, cycle, bot, recentMessages)
++  })
++}
++
++/** One bounded decision call: aborted with the cycle, failed on timeout, throw or malformed result. */
++async function runSingleBid(
++  env: NaturalEnv,
++  cycle: NaturalCycleState,
++  bot: Bot,
++  recentMessages: readonly NaturalRecentMessage[]
++): Promise<BidOutcome> {
++  if (cycle.abortController.signal.aborted) {
++    return { kind: 'aborted', botId: bot.id }
++  }
++  const bidAbort = new AbortController()
++  const onCycleAbort = (): void => {
++    bidAbort.abort()
++  }
++  cycle.abortController.signal.addEventListener('abort', onCycleAbort, { once: true })
++  const aborted: BidOutcome = { kind: 'aborted', botId: bot.id }
++  const failed: BidOutcome = { kind: 'failed', botId: bot.id }
++  const abortedOrFailed = (): BidOutcome =>
++    cycle.abortController.signal.aborted ? aborted : failed
++  const input: NaturalParticipationInput = {
++    bot,
++    roomId: cycle.roomId,
++    recentMessages,
++    humanMessage: cycle.humanMessageText,
++    signal: bidAbort.signal
++  }
++  const decider = env.decider
++  let timer: ReturnType<typeof setTimeout> | null = null
++  try {
++    return await new Promise<BidOutcome>((resolve) => {
++      let settled = false
++      const settle = (value: BidOutcome): void => {
++        if (!settled) {
++          settled = true
++          resolve(value)
++        }
++      }
++      bidAbort.signal.addEventListener('abort', () => settle(abortedOrFailed()), { once: true })
++      timer = setTimeout(() => {
++        bidAbort.abort()
++        settle(failed)
++      }, env.config.bidTimeoutMs)
++      timer.unref?.()
++      void Promise.resolve()
++        .then(() => decider(input))
++        .then(
++          (raw) => {
++            if (cycle.aborted || bidAbort.signal.aborted) {
++              settle(aborted)
++              return
++            }
++            const parsed = parseNaturalParticipationDecision(raw)
++            settle(parsed ? { kind: 'decision', botId: bot.id, decision: parsed } : failed)
++          },
++          () => settle(abortedOrFailed())
++        )
++    })
++  } finally {
++    if (timer !== null) {
++      clearTimeout(timer)
++    }
++    cycle.abortController.signal.removeEventListener('abort', onCycleAbort)
++  }
++}
++
++export function applyBidOutcomes(
++  cycle: NaturalCycleState,
++  outcomes: readonly BidOutcome[],
++  phase: 'initial' | 'reevaluate'
++): void {
++  for (const outcome of outcomes) {
++    if (outcome.kind === 'aborted') {
++      continue
++    }
++    const previous = cycle.candidates.get(outcome.botId)
++    if (outcome.kind === 'failed') {
++      cycle.candidates.set(outcome.botId, {
++        botId: outcome.botId,
++        status: 'cooled-down',
++        lastDecision: PASS_DECISION,
++        cycleSpokeCount: previous?.cycleSpokeCount ?? 0,
++        consecutiveListenCount: 0
++      })
++      continue
++    }
++    cycle.candidates.set(
++      outcome.botId,
++      applyBidOutcomeToCandidate(previous, outcome.botId, outcome.decision, phase)
++    )
++  }
++}
++
++/** After a fresh visible reply, re-asks only the few relevant waiting candidates, within budget. */
++export async function reevaluateWaitingCandidates(
++  run: NaturalCycleRun,
++  room: BotGroup
++): Promise<void> {
++  const { cycle, roomState, env } = run
++  if (cycle.visibleReplyCount <= cycle.lastReevaluatedReplyCount) {
++    return
++  }
++  cycle.lastReevaluatedReplyCount = cycle.visibleReplyCount
++  const eligible = eligibleBiddingBots(env, room, roomState, cycle.rootSequence)
++  const eligibleById = new Map(eligible.map((bot) => [bot.id, bot]))
++  const remainingDecisionBudget = Math.max(0, cycle.maxDecisionCalls - cycle.decisionCallsUsed)
++  const toReevaluateBots = selectReevaluationCandidates({
++    candidates: cycle.candidates,
++    eligibleBotIds: new Set(eligibleById.keys()),
++    lastSpokeOrder: roomState.lastSpokeOrder,
++    lastSpeakerBotId: cycle.lastSpeakerBotId,
++    maxRepliesPerBot: cycle.maxRepliesPerBot,
++    maxCandidates: Math.min(env.config.maxReevaluateCandidates, remainingDecisionBudget)
++  }).flatMap((id) => {
++    const bot = eligibleById.get(id)
++    return bot ? [bot] : []
++  })
++  if (toReevaluateBots.length === 0) {
++    return
++  }
++  const recentMessages = await loadRecentMessages(run)
++  if (!isCycleCurrent(run)) {
++    return
++  }
++  const outcomes = await collectBids(run, toReevaluateBots, recentMessages)
++  if (!isCycleCurrent(run)) {
++    return
++  }
++  applyBidOutcomes(cycle, outcomes, 'reevaluate')
++}
+diff --git a/src/main/bots/bot-group-natural-contract.ts b/src/main/bots/bot-group-natural-contract.ts
+new file mode 100644
+index 00000000..153a5b38
+--- /dev/null
++++ b/src/main/bots/bot-group-natural-contract.ts
+@@ -0,0 +1,248 @@
++import { isQuietBotResult, stripQuietBotMarker } from '../../shared/bot-quiet-result'
++import type { Bot } from '../../shared/bot-types'
++import {
++  BOT_GROUP_NATURAL_MAX_REPLIES_DEFAULT,
++  BOT_GROUP_NATURAL_MAX_REPLIES_MAX,
++  BOT_GROUP_NATURAL_MAX_REPLIES_MIN,
++  botGroupTurnReplyText,
++  type BotGroupMessage
++} from '../../shared/bots/bot-group'
++import {
++  sliceAtCodeUnitLimit,
++  sliceTailAtCodeUnitLimit
++} from '../../shared/text/surrogate-safe-text-slice'
++
++export const NATURAL_REPLY_MODE_KIND = 'natural' as const
++
++export const DEFAULT_NATURAL_MAX_REPLIES = BOT_GROUP_NATURAL_MAX_REPLIES_DEFAULT
++export const MIN_NATURAL_MAX_REPLIES = BOT_GROUP_NATURAL_MAX_REPLIES_MIN
++export const MAX_NATURAL_MAX_REPLIES = BOT_GROUP_NATURAL_MAX_REPLIES_MAX
++
++export const DEFAULT_NATURAL_BID_CONCURRENCY = 4
++export const DEFAULT_NATURAL_BID_TIMEOUT_MS = 8_000
++export const DEFAULT_NATURAL_TURN_TIMEOUT_MS = 180_000
++export const DEFAULT_NATURAL_MAX_REEVALUATE_CANDIDATES = 3
++export const DEFAULT_NATURAL_FAILURE_COOLDOWN_MS = 30_000
++export const DEFAULT_NATURAL_RECENT_MESSAGES_LIMIT = 12
++export const DEFAULT_NATURAL_MESSAGE_TEXT_MAX_CHARS = 1_500
++export const DEFAULT_NATURAL_TOTAL_CONTEXT_MAX_CHARS = 8_000
++
++export const NATURAL_PARTICIPATION_INTENTS = ['answer', 'listen', 'pass'] as const
++export type NaturalParticipationIntent = (typeof NATURAL_PARTICIPATION_INTENTS)[number]
++
++export type NaturalRecentMessageAuthor =
++  | { readonly kind: 'owner' }
++  | { readonly kind: 'bot'; readonly id: string; readonly name: string }
++
++export type NaturalRecentMessage = {
++  readonly id: string
++  readonly author: NaturalRecentMessageAuthor
++  readonly text: string
++  readonly createdAt: number
++}
++
++export type NaturalParticipationInput = {
++  readonly bot: Bot
++  readonly roomId: string
++  readonly recentMessages: readonly NaturalRecentMessage[]
++  readonly humanMessage: string
++  readonly signal: AbortSignal
++}
++
++export type NaturalParticipationDecision = {
++  readonly intent: NaturalParticipationIntent
++  readonly interest: number
++  readonly canWait: boolean
++}
++
++export type NaturalParticipationDecider = (
++  input: NaturalParticipationInput
++) => Promise<NaturalParticipationDecision>
++
++export type NaturalCoordinatorConfig = {
++  readonly bidConcurrency: number
++  readonly bidTimeoutMs: number
++  readonly turnTimeoutMs: number
++  readonly maxReevaluateCandidates: number
++  readonly failureCooldownMs: number
++  readonly recentMessagesLimit: number
++  readonly now: () => number
++}
++
++export const DEFAULT_NATURAL_COORDINATOR_CONFIG: NaturalCoordinatorConfig = {
++  bidConcurrency: DEFAULT_NATURAL_BID_CONCURRENCY,
++  bidTimeoutMs: DEFAULT_NATURAL_BID_TIMEOUT_MS,
++  turnTimeoutMs: DEFAULT_NATURAL_TURN_TIMEOUT_MS,
++  maxReevaluateCandidates: DEFAULT_NATURAL_MAX_REEVALUATE_CANDIDATES,
++  failureCooldownMs: DEFAULT_NATURAL_FAILURE_COOLDOWN_MS,
++  recentMessagesLimit: DEFAULT_NATURAL_RECENT_MESSAGES_LIMIT,
++  now: () => Date.now()
++}
++
++export const PASS_DECISION: NaturalParticipationDecision = Object.freeze({
++  intent: 'pass',
++  interest: 0,
++  canWait: true
++})
++
++export async function defaultNaturalParticipationDecider(
++  _input: NaturalParticipationInput
++): Promise<NaturalParticipationDecision> {
++  return PASS_DECISION
++}
++
++export function isNaturalReplyMode(group: {
++  readonly replyMode: { readonly kind: string }
++}): boolean {
++  return group.replyMode.kind === NATURAL_REPLY_MODE_KIND
++}
++
++export function readNaturalMaxReplies(group: object): number {
++  if (!('naturalMaxReplies' in group)) {
++    return DEFAULT_NATURAL_MAX_REPLIES
++  }
++  const value = (group as { readonly naturalMaxReplies?: unknown }).naturalMaxReplies
++  if (typeof value !== 'number' || !Number.isInteger(value)) {
++    return DEFAULT_NATURAL_MAX_REPLIES
++  }
++  return Math.min(MAX_NATURAL_MAX_REPLIES, Math.max(MIN_NATURAL_MAX_REPLIES, value))
++}
++
++export function parseNaturalParticipationDecision(
++  raw: unknown
++): NaturalParticipationDecision | null {
++  if (typeof raw !== 'object' || raw === null) {
++    return null
++  }
++  const candidate = raw as {
++    readonly intent?: unknown
++    readonly interest?: unknown
++    readonly canWait?: unknown
++  }
++  if (
++    candidate.intent !== 'answer' &&
++    candidate.intent !== 'listen' &&
++    candidate.intent !== 'pass'
++  ) {
++    return null
++  }
++  if (
++    typeof candidate.interest !== 'number' ||
++    !Number.isInteger(candidate.interest) ||
++    candidate.interest < 0 ||
++    candidate.interest > 100
++  ) {
++    return null
++  }
++  if (typeof candidate.canWait !== 'boolean') {
++    return null
++  }
++  return {
++    intent: candidate.intent,
++    interest: candidate.interest,
++    canWait: candidate.canWait
++  }
++}
++
++export function formatNaturalHumanMessageText(
++  message: Pick<BotGroupMessage, 'text' | 'images'>
++): string {
++  const raw = message.text.trim() || (message.images?.length ? '(Attached images only.)' : '')
++  return sliceAtCodeUnitLimit(raw, DEFAULT_NATURAL_MESSAGE_TEXT_MAX_CHARS)
++}
++
++function visibleReplyText(
++  raw: string | null | undefined,
++  answer: string | undefined
++): string | null {
++  const cleaned = raw && isQuietBotResult(raw) ? null : raw ? stripQuietBotMarker(raw) : raw
++  const combined = botGroupTurnReplyText(cleaned, answer)
++  if (!combined) {
++    return null
++  }
++  const trimmed = combined.trim()
++  return trimmed.length > 0 ? trimmed : null
++}
++
++function collectMessageEntries(
++  message: BotGroupMessage,
++  completed: ReadonlyMap<string, string>,
++  entries: NaturalRecentMessage[]
++): void {
++  if (message.author.kind === 'owner') {
++    const text = formatNaturalHumanMessageText(message)
++    if (text) {
++      entries.push({
++        id: message.id,
++        author: { kind: 'owner' },
++        text,
++        createdAt: message.createdAt
++      })
++    }
++  }
++  for (const turn of message.turns) {
++    if (turn.error || turn.revoked) {
++      continue
++    }
++    const text = visibleReplyText(completed.get(turn.operationId) ?? turn.reply, turn.answer)
++    if (text) {
++      entries.push({
++        id: turn.operationId,
++        author: { kind: 'bot', id: turn.botId, name: turn.botName },
++        text: sliceTailAtCodeUnitLimit(text, DEFAULT_NATURAL_MESSAGE_TEXT_MAX_CHARS),
++        createdAt: message.createdAt
++      })
++    }
++  }
++  for (const ask of message.remoteAsks ?? []) {
++    if (ask.reply?.kind !== 'answer') {
++      continue
++    }
++    const trimmed = ask.reply.text.trim()
++    if (trimmed) {
++      entries.push({
++        id: ask.requestId,
++        author: { kind: 'bot', id: `remote:${ask.environmentId}:${ask.botId}`, name: ask.name },
++        text: sliceTailAtCodeUnitLimit(trimmed, DEFAULT_NATURAL_MESSAGE_TEXT_MAX_CHARS),
++        createdAt: message.createdAt
++      })
++    }
++  }
++}
++
++function trimRecentEntriesToBudget(
++  entries: readonly NaturalRecentMessage[]
++): NaturalRecentMessage[] {
++  let totalChars = 0
++  let start = entries.length
++  while (start > 0) {
++    const next = entries[start - 1]
++    if (!next) {
++      break
++    }
++    const nextChars = next.text.length + 64
++    if (
++      totalChars + nextChars > DEFAULT_NATURAL_TOTAL_CONTEXT_MAX_CHARS &&
++      start < entries.length
++    ) {
++      break
++    }
++    totalChars += nextChars
++    start -= 1
++  }
++  return entries.slice(start)
++}
++
++/** Builds bounded, chronological room history for participation bids. Room text stays plain
++ *  attributed data; quiet (NO_REPLY), failed, and revoked turns are omitted. */
++export function buildNaturalRecentMessages(
++  messages: readonly BotGroupMessage[],
++  completed: ReadonlyMap<string, string>,
++  limit = DEFAULT_NATURAL_RECENT_MESSAGES_LIMIT
++): NaturalRecentMessage[] {
++  const entries: NaturalRecentMessage[] = []
++  for (const message of messages) {
++    collectMessageEntries(message, completed, entries)
++  }
++  return trimRecentEntriesToBudget(entries.slice(-Math.max(1, limit)))
++}
+diff --git a/src/main/bots/bot-group-natural-coordinator.ts b/src/main/bots/bot-group-natural-coordinator.ts
+new file mode 100644
+index 00000000..d6469a74
+--- /dev/null
++++ b/src/main/bots/bot-group-natural-coordinator.ts
+@@ -0,0 +1,284 @@
++import type { BotGroup } from '../../shared/bots/bot-group'
++import {
++  DEFAULT_NATURAL_COORDINATOR_CONFIG,
++  defaultNaturalParticipationDecider,
++  formatNaturalHumanMessageText,
++  isNaturalReplyMode,
++  readNaturalMaxReplies,
++  type NaturalCoordinatorConfig,
++  type NaturalParticipationDecider
++} from './bot-group-natural-contract'
++import {
++  handleSpeakerFailureOrSilence,
++  handleSpeakerSettled,
++  startCycle
++} from './bot-group-natural-cycle'
++import { createNaturalParticipationDecider } from './bot-group-natural-participation'
++import { maxRepliesPerBotForBudget } from './bot-group-natural-policy'
++import {
++  abortRoomCycle,
++  enqueueRoomWork,
++  isRoomKeyOfGroup,
++  newRoomState,
++  readRoomSafely,
++  releaseActiveSpeaker,
++  rememberStartedMessage,
++  removeBotFromCycleQueues,
++  roomKeyOf,
++  type NaturalCycleRun,
++  type NaturalCycleState,
++  type NaturalCycleStats,
++  type NaturalEnv,
++  type NaturalHumanMessageInput,
++  type NaturalRoomState,
++  type NaturalTurnSettledInput
++} from './bot-group-natural-state'
++import type { BotGroupRuntime } from './bot-group-runtime'
++
++export type {
++  NaturalCycleStats,
++  NaturalHumanMessageInput,
++  NaturalTurnSettledInput,
++  NaturalTurnSettleStatus
++} from './bot-group-natural-state'
++
++function newCycle(cycleId: number, input: NaturalHumanMessageInput, room: BotGroup) {
++  const maxReplies = readNaturalMaxReplies(room)
++  const cycle: NaturalCycleState = {
++    cycleId,
++    groupId: input.groupId,
++    threadId: input.threadId,
++    roomId: input.threadId ?? input.groupId,
++    rootMessageId: input.message.id,
++    rootSequence: input.message.sequence,
++    humanMessageText: formatNaturalHumanMessageText(input.message),
++    maxReplies,
++    maxRepliesPerBot: maxRepliesPerBotForBudget(maxReplies),
++    maxDecisionCalls: 0,
++    attemptsUsed: 0,
++    decisionCallsUsed: 0,
++    visibleReplyCount: 0,
++    lastReevaluatedReplyCount: 0,
++    lastSpeakerBotId: null,
++    activeSpeaker: null,
++    speakerTimer: null,
++    aborted: false,
++    abortController: new AbortController(),
++    directMentionQueue: [...new Set(input.directMentionBotIds)],
++    botMentionQueue: [],
++    candidates: new Map(),
++    settledOperationIds: new Set()
++  }
++  return cycle
++}
++
++/** Natural reply mode: per room, one cycle per human message and one bot speaking at a time.
++ *  Room work runs serially; a new human message aborts the previous cycle and its bids. */
++export class BotGroupNaturalCoordinator {
++  private readonly rooms = new Map<string, NaturalRoomState>()
++  private readonly env: NaturalEnv
++  private nextCycleId = 1
++
++  constructor(
++    groups: BotGroupRuntime,
++    options?: {
++      readonly decider?: NaturalParticipationDecider
++      readonly config?: Partial<NaturalCoordinatorConfig>
++    }
++  ) {
++    this.env = {
++      groups,
++      decider: options?.decider ?? defaultNaturalParticipationDecider,
++      config: { ...DEFAULT_NATURAL_COORDINATOR_CONFIG, ...options?.config }
++    }
++  }
++
++  setDecider(decider: NaturalParticipationDecider): void {
++    this.env.decider = decider
++  }
++
++  configure(overrides: Partial<NaturalCoordinatorConfig>): void {
++    this.env.config = { ...this.env.config, ...overrides }
++  }
++
++  /** Wait until currently scheduled coordinator steps for a room settle (for tests/diagnostics). */
++  async whenIdle(groupId: string, threadId?: string): Promise<void> {
++    const room = this.rooms.get(roomKeyOf(groupId, threadId))
++    if (!room) {
++      return
++    }
++    let previous: Promise<void> | null = null
++    while (previous !== room.work) {
++      previous = room.work
++      await previous
++    }
++  }
++
++  stats(groupId: string, threadId?: string): NaturalCycleStats | null {
++    const cycle = this.rooms.get(roomKeyOf(groupId, threadId))?.activeCycle
++    if (!cycle) {
++      return null
++    }
++    return {
++      rootMessageId: cycle.rootMessageId,
++      attemptsUsed: cycle.attemptsUsed,
++      maxReplies: cycle.maxReplies,
++      decisionCallsUsed: cycle.decisionCallsUsed,
++      maxDecisionCalls: cycle.maxDecisionCalls,
++      activeSpeakerBotId: cycle.activeSpeaker?.botId ?? null,
++      aborted: cycle.aborted
++    }
++  }
++
++  hasActiveSpeaker(groupId: string, threadId: string | undefined, operationId: string): boolean {
++    const cycle = this.rooms.get(roomKeyOf(groupId, threadId))?.activeCycle
++    return !!cycle && !cycle.aborted && cycle.activeSpeaker?.operationId === operationId
++  }
++
++  onHumanMessage(input: NaturalHumanMessageInput): void {
++    const key = roomKeyOf(input.groupId, input.threadId)
++    let roomState = this.rooms.get(key)
++    if (!roomState) {
++      roomState = newRoomState()
++      this.rooms.set(key, roomState)
++    }
++    if (roomState.startedMessageIds.has(input.message.id)) {
++      return
++    }
++    rememberStartedMessage(roomState, input.message.id)
++    abortRoomCycle(roomState)
++
++    const room = readRoomSafely(this.env.groups, input.groupId, input.threadId)
++    if (!room || !isNaturalReplyMode(room) || !this.env.groups.runtime.bots.enabled()) {
++      return
++    }
++    const cycle = newCycle(this.nextCycleId++, input, room)
++    roomState.activeCycle = cycle
++    const run = this.runOf(key, roomState, cycle)
++    void enqueueRoomWork(roomState, () => startCycle(run))
++  }
++
++  async onTurnSettled(input: NaturalTurnSettledInput): Promise<void> {
++    const key = roomKeyOf(input.groupId, input.threadId)
++    const roomState = this.rooms.get(key)
++    const cycle = roomState?.activeCycle
++    if (!roomState || !cycle || cycle.aborted) {
++      return
++    }
++    if (!releaseActiveSpeaker(cycle, input.turn.operationId)) {
++      return
++    }
++    const run = this.runOf(key, roomState, cycle)
++    await enqueueRoomWork(roomState, () => handleSpeakerSettled(run, input))
++  }
++
++  onSessionFailure(sessionId: string): void {
++    for (const [key, roomState] of this.rooms) {
++      const cycle = roomState.activeCycle
++      const failed = cycle?.activeSpeaker
++      if (!cycle || cycle.aborted || failed?.sessionId !== sessionId) {
++        continue
++      }
++      this.settleSpeakerAs(key, roomState, cycle, failed.botId, 'failed')
++    }
++  }
++
++  onStop(groupId: string, threadId: string | undefined, botId?: string): void {
++    const key = roomKeyOf(groupId, threadId)
++    const roomState = this.rooms.get(key)
++    if (!roomState) {
++      return
++    }
++    if (!botId) {
++      abortRoomCycle(roomState)
++      return
++    }
++    this.dropBotFromCycle(key, roomState, botId, 'silent')
++  }
++
++  /** Passes a room update through, ending the cycles of a room that left Natural mode. */
++  updated<T extends BotGroup>(update: Promise<T>): Promise<T> {
++    return update.then((group) => {
++      this.onGroupUpdated(group)
++      return group
++    })
++  }
++
++  deleted(groupId: string, deletion: Promise<void>): Promise<void> {
++    return deletion.finally(() => this.onGroupDeleted(groupId))
++  }
++
++  removed(botId: string, removal: Promise<void>): Promise<void> {
++    return removal.finally(() => this.onBotRemoved(botId))
++  }
++
++  onGroupDeleted(groupId: string): void {
++    for (const [key, roomState] of this.rooms) {
++      if (isRoomKeyOfGroup(key, groupId)) {
++        abortRoomCycle(roomState)
++        this.rooms.delete(key)
++      }
++    }
++  }
++
++  onGroupUpdated(group: BotGroup): void {
++    if (isNaturalReplyMode(group)) {
++      return
++    }
++    for (const [key, roomState] of this.rooms) {
++      if (isRoomKeyOfGroup(key, group.id)) {
++        abortRoomCycle(roomState)
++      }
++    }
++  }
++
++  onBotRemoved(botId: string): void {
++    for (const [key, roomState] of this.rooms) {
++      this.dropBotFromCycle(key, roomState, botId, 'failed')
++    }
++  }
++
++  private runOf(key: string, roomState: NaturalRoomState, cycle: NaturalCycleState) {
++    const run: NaturalCycleRun = { env: this.env, key, roomState, cycle }
++    return run
++  }
++
++  private dropBotFromCycle(
++    key: string,
++    roomState: NaturalRoomState,
++    botId: string,
++    kind: 'silent' | 'failed'
++  ): void {
++    const cycle = roomState.activeCycle
++    if (!cycle || cycle.aborted) {
++      return
++    }
++    removeBotFromCycleQueues(cycle, botId)
++    if (cycle.activeSpeaker?.botId === botId) {
++      this.settleSpeakerAs(key, roomState, cycle, botId, kind)
++    }
++  }
++
++  private settleSpeakerAs(
++    key: string,
++    roomState: NaturalRoomState,
++    cycle: NaturalCycleState,
++    botId: string,
++    kind: 'silent' | 'failed'
++  ): void {
++    if (!releaseActiveSpeaker(cycle)) {
++      return
++    }
++    const run = this.runOf(key, roomState, cycle)
++    void enqueueRoomWork(roomState, () => handleSpeakerFailureOrSilence(run, botId, kind))
++  }
++}
++
++/** The runtime's coordinator, deciding through each bot's own harness and account. */
++export function createBotGroupNaturalCoordinator(
++  groups: BotGroupRuntime
++): BotGroupNaturalCoordinator {
++  return new BotGroupNaturalCoordinator(groups, {
++    decider: createNaturalParticipationDecider(groups)
++  })
++}
+diff --git a/src/main/bots/bot-group-natural-cycle.ts b/src/main/bots/bot-group-natural-cycle.ts
+new file mode 100644
+index 00000000..ebff1088
+--- /dev/null
++++ b/src/main/bots/bot-group-natural-cycle.ts
+@@ -0,0 +1,187 @@
++import type { BotGroup } from '../../shared/bots/bot-group'
++import {
++  applyBidOutcomes,
++  canBotTakeNonDirectTurn,
++  collectBids,
++  eligibleBiddingBots,
++  loadRecentMessages,
++  pickNextBidWinner,
++  reevaluateWaitingCandidates
++} from './bot-group-natural-bids'
++import { dispatchBotMentionTurn, dispatchRootTurn } from './bot-group-natural-dispatch'
++import { collectReplyMentions } from './bot-group-natural-mentions'
++import { maxDecisionCallsForCycle } from './bot-group-natural-policy'
++import {
++  coolDownSpeaker,
++  enqueueRoomWork,
++  finishCycle,
++  isActiveCycleMember,
++  isCycleCurrent,
++  liveNaturalRoom,
++  type NaturalCycleRun,
++  type NaturalTurnSettledInput
++} from './bot-group-natural-state'
++
++/** Queues the failure of a speaker that ran past the turn timeout. */
++function speakerTimedOut(run: NaturalCycleRun): (botId: string) => void {
++  return (botId) => {
++    void enqueueRoomWork(run.roomState, () => handleSpeakerFailureOrSilence(run, botId, 'failed'))
++  }
++}
++
++/** Runs the initial bids for a new human message, unless direct mentions take the turn first. */
++export async function startCycle(run: NaturalCycleRun): Promise<void> {
++  if (!isCycleCurrent(run)) {
++    return
++  }
++  const { cycle, roomState, env } = run
++  const room = liveNaturalRoom(run)
++  if (!room) {
++    finishCycle(run)
++    return
++  }
++  if (cycle.directMentionQueue.length > 0) {
++    await advanceCycle(run)
++    return
++  }
++  const eligible = eligibleBiddingBots(env, room, roomState, cycle.rootSequence)
++  if (eligible.length === 0) {
++    finishCycle(run)
++    return
++  }
++  cycle.maxDecisionCalls = maxDecisionCallsForCycle(
++    eligible.length,
++    cycle.maxReplies,
++    env.config.maxReevaluateCandidates
++  )
++  const recentMessages = await loadRecentMessages(run)
++  if (!isCycleCurrent(run)) {
++    return
++  }
++  const outcomes = await collectBids(run, eligible, recentMessages)
++  if (!isCycleCurrent(run)) {
++    return
++  }
++  applyBidOutcomes(cycle, outcomes, 'initial')
++  await advanceCycle(run)
++}
++
++export async function handleSpeakerSettled(
++  run: NaturalCycleRun,
++  input: NaturalTurnSettledInput
++): Promise<void> {
++  if (!isCycleCurrent(run)) {
++    return
++  }
++  run.cycle.lastSpeakerBotId = input.turn.botId
++  if (input.status !== 'replied' || input.reply === null) {
++    await handleSpeakerFailureOrSilence(
++      run,
++      input.turn.botId,
++      input.status === 'failed' ? 'failed' : 'silent'
++    )
++    return
++  }
++  const room = liveNaturalRoom(run)
++  if (!room) {
++    finishCycle(run)
++    return
++  }
++  await collectReplyMentions(run, room, {
++    message: input.message,
++    turn: input.turn,
++    reply: input.reply
++  })
++  if (!isCycleCurrent(run)) {
++    return
++  }
++  run.cycle.visibleReplyCount += 1
++  await advanceCycle(run)
++}
++
++export async function handleSpeakerFailureOrSilence(
++  run: NaturalCycleRun,
++  botId: string,
++  kind: 'silent' | 'failed'
++): Promise<void> {
++  if (!isCycleCurrent(run)) {
++    return
++  }
++  coolDownSpeaker(run, botId, kind === 'failed')
++  await advanceCycle(run)
++}
++
++function finishWhenSpent(run: NaturalCycleRun): boolean {
++  if (run.cycle.attemptsUsed < run.cycle.maxReplies) {
++    return false
++  }
++  finishCycle(run)
++  return true
++}
++
++/** Picks the next single speaker: direct human mentions, then bot mentions, then the best fresh
++ *  bid, until the cycle's reply budget is spent or nobody wants to answer. */
++async function advanceCycle(run: NaturalCycleRun): Promise<void> {
++  if (!isCycleCurrent(run)) {
++    return
++  }
++  const room = liveNaturalRoom(run)
++  if (!room) {
++    finishCycle(run)
++    return
++  }
++  if ((await dispatchNextDirectMention(run, room)) || !isCycleCurrent(run)) {
++    return
++  }
++  if (finishWhenSpent(run)) {
++    return
++  }
++  if ((await dispatchNextBotMention(run, room)) || !isCycleCurrent(run)) {
++    return
++  }
++  if (finishWhenSpent(run)) {
++    return
++  }
++  await reevaluateWaitingCandidates(run, room)
++  if (!isCycleCurrent(run)) {
++    return
++  }
++  const winner = pickNextBidWinner(run, room)
++  if (!winner) {
++    finishCycle(run)
++    return
++  }
++  const dispatched = await dispatchRootTurn(run, winner, speakerTimedOut(run))
++  if (!dispatched && isCycleCurrent(run)) {
++    await advanceCycle(run)
++  }
++}
++
++async function dispatchNextDirectMention(run: NaturalCycleRun, room: BotGroup): Promise<boolean> {
++  const { cycle } = run
++  while (cycle.directMentionQueue.length > 0) {
++    const botId = cycle.directMentionQueue.shift()
++    if (!botId || !isActiveCycleMember(room, cycle, botId)) {
++      continue
++    }
++    if ((await dispatchRootTurn(run, botId, speakerTimedOut(run))) || !isCycleCurrent(run)) {
++      return true
++    }
++  }
++  return false
++}
++
++async function dispatchNextBotMention(run: NaturalCycleRun, room: BotGroup): Promise<boolean> {
++  const { cycle } = run
++  while (cycle.botMentionQueue.length > 0 && cycle.attemptsUsed < cycle.maxReplies) {
++    const target = cycle.botMentionQueue.shift()
++    if (!target || !canBotTakeNonDirectTurn(run, room, target.botId)) {
++      continue
++    }
++    const dispatched = await dispatchBotMentionTurn(run, target, speakerTimedOut(run))
++    if (dispatched || !isCycleCurrent(run)) {
++      return true
++    }
++  }
++  return false
++}
+diff --git a/src/main/bots/bot-group-natural-dispatch.ts b/src/main/bots/bot-group-natural-dispatch.ts
+new file mode 100644
+index 00000000..0ef4e91d
+--- /dev/null
++++ b/src/main/bots/bot-group-natural-dispatch.ts
+@@ -0,0 +1,172 @@
++import type { BotGroup, BotGroupMessage, BotGroupTurn } from '../../shared/bots/bot-group'
++import { runKeyedSerializedOperation } from '../../shared/concurrency/keyed-serialized-operations'
++import { deliverTurn } from './bot-group-delivery'
++import { withNamingReply } from './bot-group-mention-handoffs'
++import { canBotTakeNonDirectTurn } from './bot-group-natural-bids'
++import { PASS_DECISION } from './bot-group-natural-contract'
++import type { NaturalMentionTarget } from './bot-group-natural-policy'
++import {
++  clearCycleSpeakerTimer,
++  coolDownSpeaker,
++  isActiveCycleMember,
++  isCycleCurrent,
++  liveNaturalRoom,
++  releaseActiveSpeaker,
++  type NaturalCycleRun
++} from './bot-group-natural-state'
++import { reserveGroupTurns } from './bot-group-turn-reservation'
++
++/** Called when a dispatched speaker outlives the turn timeout. */
++export type SpeakerTimedOut = (botId: string) => void
++
++type Reserved = { readonly message: BotGroupMessage; readonly turn: BotGroupTurn }
++
++/** Reserves one turn under the group queue, only while the cycle and its Natural room are live. */
++async function reserveSpeaker(
++  run: NaturalCycleRun,
++  botId: string,
++  allowed: (room: BotGroup) => boolean,
++  place: (turn: BotGroupTurn, contexts: Map<string, string>) => Reserved | null
++): Promise<Reserved | null> {
++  const { groups } = run.env
++  return runKeyedSerializedOperation(groups.queues, run.cycle.groupId, async () => {
++    if (!isCycleCurrent(run)) {
++      return null
++    }
++    const room = liveNaturalRoom(run)
++    if (!room || !allowed(room)) {
++      return null
++    }
++    const bots = groups.runtime.bots.list()
++    const { turns, contexts } = await reserveGroupTurns(groups, room, run.cycle.threadId, bots, [
++      botId
++    ])
++    const turn = turns[0]
++    if (!turn || !isCycleCurrent(run)) {
++      return null
++    }
++    return place(turn, contexts)
++  })
++}
++
++export async function dispatchRootTurn(
++  run: NaturalCycleRun,
++  botId: string,
++  onTimedOut: SpeakerTimedOut
++): Promise<boolean> {
++  const { groups } = run.env
++  const reserved = await reserveSpeaker(
++    run,
++    botId,
++    (room) => isActiveCycleMember(room, run.cycle, botId),
++    (turn, contexts) => {
++      const context = contexts.get(turn.operationId)
++      if (context === undefined) {
++        return null
++      }
++      const updated = groups.store.appendTurn(run.cycle.rootMessageId, turn, context)
++      return updated ? { message: updated, turn } : null
++    }
++  )
++  return reserved ? commitAndDeliverSpeaker(run, reserved, onTimedOut) : false
++}
++
++export async function dispatchBotMentionTurn(
++  run: NaturalCycleRun,
++  target: NaturalMentionTarget,
++  onTimedOut: SpeakerTimedOut
++): Promise<boolean> {
++  const { groups, config } = run.env
++  const { cycle } = run
++  const speaker = target.speakerTurn
++  const reserved = await reserveSpeaker(
++    run,
++    target.botId,
++    (room) => canBotTakeNonDirectTurn(run, room, target.botId),
++    (turn, contexts) => {
++      const context = contexts.get(turn.operationId)
++      if (context !== undefined) {
++        contexts.set(
++          turn.operationId,
++          withNamingReply(context, speaker, target.reply, target.mentionStart)
++        )
++      }
++      const message = groups.store.append(
++        {
++          id: `handoff:${speaker.operationId}:${target.botId}`,
++          groupId: cycle.groupId,
++          ...(cycle.threadId ? { threadId: cycle.threadId } : {}),
++          rootRequestId: cycle.rootMessageId,
++          rootSequence: cycle.rootSequence,
++          author: { kind: 'bot', id: speaker.botId, name: speaker.botName },
++          text: `${speaker.botName} asked ${turn.botName}`,
++          createdAt: config.now(),
++          requester: { id: speaker.botId, name: speaker.botName },
++          mentioned: true,
++          turns: [turn]
++        },
++        contexts
++      )
++      return { message, turn }
++    }
++  )
++  return reserved ? commitAndDeliverSpeaker(run, reserved, onTimedOut) : false
++}
++
++function countSpokenTurn(run: NaturalCycleRun, botId: string): void {
++  const { cycle, roomState } = run
++  cycle.attemptsUsed += 1
++  roomState.spokeSeq += 1
++  roomState.lastSpokeOrder.set(botId, roomState.spokeSeq)
++  const existing = cycle.candidates.get(botId)
++  cycle.candidates.set(
++    botId,
++    existing
++      ? { ...existing, cycleSpokeCount: existing.cycleSpokeCount + 1 }
++      : {
++          botId,
++          status: 'passed',
++          lastDecision: PASS_DECISION,
++          cycleSpokeCount: 1,
++          consecutiveListenCount: 0
++        }
++  )
++}
++
++/** Counts the turn against the cycle budget, makes it the one active speaker and delivers it
++ *  through the bot's normal session. A refused delivery settles it as a failure. */
++async function commitAndDeliverSpeaker(
++  run: NaturalCycleRun,
++  { message, turn }: Reserved,
++  onTimedOut: SpeakerTimedOut
++): Promise<boolean> {
++  const { cycle, env } = run
++  if (!isCycleCurrent(run)) {
++    env.groups.store.delivered([turn.operationId])
++    return false
++  }
++  countSpokenTurn(run, turn.botId)
++  clearCycleSpeakerTimer(cycle)
++  cycle.activeSpeaker = {
++    botId: turn.botId,
++    sessionId: turn.sessionId,
++    operationId: turn.operationId,
++    startedAt: env.config.now()
++  }
++  cycle.speakerTimer = setTimeout(() => {
++    if (isCycleCurrent(run) && releaseActiveSpeaker(cycle, turn.operationId)) {
++      onTimedOut(turn.botId)
++    }
++  }, env.config.turnTimeoutMs)
++  cycle.speakerTimer.unref?.()
++
++  env.groups.changed(cycle.groupId)
++  const fingerprint = await deliverTurn(env.groups, message, turn)
++  if (fingerprint !== undefined) {
++    return true
++  }
++  if (isCycleCurrent(run) && releaseActiveSpeaker(cycle, turn.operationId)) {
++    coolDownSpeaker(run, turn.botId, true)
++  }
++  return false
++}
+diff --git a/src/main/bots/bot-group-natural-mentions.ts b/src/main/bots/bot-group-natural-mentions.ts
+new file mode 100644
+index 00000000..e77e6c1d
+--- /dev/null
++++ b/src/main/bots/bot-group-natural-mentions.ts
+@@ -0,0 +1,98 @@
++import type { BotGroup, BotGroupMessage, BotGroupTurn } from '../../shared/bots/bot-group'
++import { botGroupReplyMentions } from '../../shared/bots/bot-group-mentions'
++import { startsBotGroupRequest } from '../../shared/bots/bot-group-schema'
++import {
++  blankMarkdownCode,
++  markHandedOff,
++  type GroupMemberReply
++} from './bot-group-mention-handoffs'
++import type { NaturalCycleRun, NaturalCycleState } from './bot-group-natural-state'
++
++function isActiveMember(
++  room: BotGroup,
++  cycle: NaturalCycleState,
++  botId: string,
++  sessionId?: string
++): boolean {
++  return room.members.some(
++    (member) =>
++      member.botId === botId &&
++      (sessionId === undefined || member.sessionId === sessionId) &&
++      (member.stoppedThroughSequence ?? 0) < cycle.rootSequence
++  )
++}
++
++function queueMentionTarget(
++  cycle: NaturalCycleState,
++  id: string,
++  start: number,
++  turn: BotGroupTurn,
++  reply: GroupMemberReply
++): void {
++  const candidate = cycle.candidates.get(id)
++  if (candidate?.status === 'cooled-down') {
++    return
++  }
++  if ((candidate?.cycleSpokeCount ?? 0) >= cycle.maxRepliesPerBot) {
++    return
++  }
++  if (
++    cycle.directMentionQueue.includes(id) ||
++    cycle.botMentionQueue.some((entry) => entry.botId === id)
++  ) {
++    return
++  }
++  cycle.botMentionQueue.push({ botId: id, speakerTurn: turn, reply, mentionStart: start })
++}
++
++/** Queues the local members a speaker's visible reply names, marking the turn handed off so the
++ *  ordinary mention hand-off never mails them too. */
++export async function collectReplyMentions(
++  run: NaturalCycleRun,
++  room: BotGroup,
++  source: {
++    readonly message: BotGroupMessage
++    readonly turn: BotGroupTurn
++    readonly reply: GroupMemberReply
++  }
++): Promise<void> {
++  const { groups } = run.env
++  const { cycle } = run
++  const { message, turn, reply } = source
++  const stored = groups.store.message(message.id)
++  const speaking = stored?.turns.find((candidate) => candidate.operationId === turn.operationId)
++  const root = groups.store.message(cycle.rootMessageId)
++  if (!speaking || speaking.handedOff || !root || !startsBotGroupRequest(root)) {
++    return
++  }
++
++  const mailed = new Set(speaking.mailed)
++  const requester = stored?.requester
++  if (speaking.answer !== undefined && requester) {
++    mailed.add(requester.id)
++  }
++
++  const bots = groups.runtime.bots.list()
++  const named = isActiveMember(room, cycle, turn.botId, turn.sessionId)
++    ? botGroupReplyMentions(await blankMarkdownCode(reply.full), room, bots, turn.botId).filter(
++        ({ id }) =>
++          isActiveMember(room, cycle, id) &&
++          !mailed.has(id) &&
++          bots.some((bot) => bot.id === id && !bot.paused && bot.hostId === 'local')
++      )
++    : []
++
++  if (cycle.aborted) {
++    return
++  }
++
++  markHandedOff(
++    groups,
++    message.id,
++    turn.operationId,
++    named.map(({ id }) => id)
++  )
++  for (const { id, start } of named) {
++    queueMentionTarget(cycle, id, start, turn, reply)
++  }
++}
+diff --git a/src/main/bots/bot-group-natural-participation.ts b/src/main/bots/bot-group-natural-participation.ts
+new file mode 100644
+index 00000000..bc984ac9
+--- /dev/null
++++ b/src/main/bots/bot-group-natural-participation.ts
+@@ -0,0 +1,117 @@
++import { botGroupRoom, findBotGroupRoom, type BotGroup } from '../../shared/bots/bot-group'
++import type { AgentModelCatalogService } from '../native-chat/agent-model-catalog/agent-model-catalog-service-contract'
++import { getProfileUserDataPath } from '../orca-profiles/profile-storage-paths'
++import type { OrcaRuntimeService } from '../runtime/orca-runtime'
++import { botHomeFolder, botsRootFolder } from './bot-home'
++import type { NaturalParticipationDecider } from './bot-group-natural-contract'
++import {
++  createBotGroupParticipationDecider,
++  type BotGroupParticipationDeps,
++  type DiscoveredParticipationModel
++} from './bot-group-participation'
++
++/** Under the coordinator's 8 s bid timeout, so a slow harness settles as its own fail-safe pass. */
++export const NATURAL_PARTICIPATION_TIMEOUT_MS = 7_000
++
++export type NaturalParticipationRuntime = Pick<
++  OrcaRuntimeService,
++  'requireStore' | 'getCommitMessageAgentEnvironmentResolvers' | 'structuredAgentModelCatalog'
++> & { readonly bots: Pick<OrcaRuntimeService['bots'], 'list'> }
++
++/** Paths a decision needs only for sandboxed agy; outside a profile the route fails closed. */
++function optionalPath(read: () => string): string | undefined {
++  try {
++    return read()
++  } catch {
++    return undefined
++  }
++}
++
++function optionalEntry<K extends string>(
++  key: K,
++  value: string | undefined
++): Partial<Record<K, string>> {
++  return value === undefined ? {} : ({ [key]: value } as Record<K, string>)
++}
++
++type RoomLookup = { readonly list: () => readonly BotGroup[] }
++
++function roomOf(rooms: RoomLookup, roomId: string): BotGroup | null {
++  const found = findBotGroupRoom(rooms.list(), roomId)
++  return found ? botGroupRoom(found.group, found.threadId) : null
++}
++
++/** The cached model list of the account the bot's member chat runs on; never probes. */
++async function memberModels(
++  runtime: NaturalParticipationRuntime,
++  sessionId: string | undefined
++): Promise<readonly DiscoveredParticipationModel[] | undefined> {
++  if (!sessionId) {
++    return undefined
++  }
++  const catalog: AgentModelCatalogService | undefined = await runtime
++    .structuredAgentModelCatalog()
++    .catch(() => undefined)
++  const entry = catalog?.peek(sessionId, true)
++  if (!entry || entry.unavailable || entry.models.length === 0) {
++    return undefined
++  }
++  return entry.models.map((model) => ({
++    id: model.id,
++    effortLevels: model.efforts.map((effort) => effort.value)
++  }))
++}
++
++/** Production dependencies: the bot's own harness command and the account its chats launch with,
++ *  and Orca's profile data folder for sandboxed agy stores. The persona is public fields only. */
++export function naturalParticipationDeps(
++  runtime: NaturalParticipationRuntime,
++  memberSession: (botId: string) => string | undefined
++): BotGroupParticipationDeps {
++  return {
++    getSettings: () => runtime.requireStore().getSettings(),
++    getBots: () => runtime.bots.list(),
++    getAgentEnvResolvers: () => runtime.getCommitMessageAgentEnvironmentResolvers(),
++    listDiscoveredModels: (bot) => memberModels(runtime, memberSession(bot.id)),
++    ...optionalEntry('dataDirectory', optionalPath(getProfileUserDataPath)),
++    ...optionalEntry(
++      'botsRoot',
++      optionalPath(() => botsRootFolder())
++    )
++  }
++}
++
++/** Adapts the coordinator's bid to the participation adapter for one room's members. */
++export function createNaturalParticipationDecider(groups: {
++  readonly runtime: NaturalParticipationRuntime
++  readonly store: RoomLookup
++}): NaturalParticipationDecider {
++  return async (input) => {
++    const { runtime, store: rooms } = groups
++    const room = roomOf(rooms, input.roomId)
++    const memberSession = (botId: string) =>
++      room?.members.find((member) => member.botId === botId)?.sessionId
++    const adapter = createBotGroupParticipationDecider(
++      naturalParticipationDeps(runtime, memberSession)
++    )
++    const bots = runtime.bots.list()
++    const participants = (room?.members ?? []).flatMap(({ botId }) => {
++      const bot = bots.find((entry) => entry.id === botId)
++      return bot ? [{ id: bot.id, name: bot.name, ...(bot.role ? { role: bot.role } : {}) }] : []
++    })
++    return adapter.decideParticipation({
++      bot: input.bot,
++      roomId: input.roomId,
++      ...(room ? { roomName: room.name } : {}),
++      participants,
++      recentMessages: input.recentMessages,
++      humanMessage: input.humanMessage,
++      signal: input.signal,
++      timeoutMs: NATURAL_PARTICIPATION_TIMEOUT_MS,
++      ...optionalEntry(
++        'botHomePath',
++        optionalPath(() => botHomeFolder(input.bot))
++      )
++    })
++  }
++}
+diff --git a/src/main/bots/bot-group-natural-policy.ts b/src/main/bots/bot-group-natural-policy.ts
+new file mode 100644
+index 00000000..e60e3157
+--- /dev/null
++++ b/src/main/bots/bot-group-natural-policy.ts
+@@ -0,0 +1,200 @@
++import type { BotGroupTurn } from '../../shared/bots/bot-group'
++import type { GroupMemberReply } from './bot-group-mention-handoffs'
++import type { NaturalParticipationDecision } from './bot-group-natural-contract'
++
++export type NaturalCandidateStatus = 'waiting' | 'passed' | 'cooled-down'
++
++export type NaturalCandidateState = {
++  readonly botId: string
++  readonly status: NaturalCandidateStatus
++  readonly lastDecision: NaturalParticipationDecision
++  readonly cycleSpokeCount: number
++  readonly consecutiveListenCount: number
++}
++
++export type NaturalBidRecord = {
++  readonly botId: string
++  readonly decision: NaturalParticipationDecision
++  readonly lastSpokeOrder: number
++  readonly cycleSpokeCount: number
++}
++
++export type NaturalMentionTarget = {
++  readonly botId: string
++  readonly speakerTurn: BotGroupTurn
++  readonly reply: GroupMemberReply
++  readonly mentionStart: number
++}
++
++export type ReevaluationSelectionInput = {
++  readonly candidates: ReadonlyMap<string, NaturalCandidateState>
++  readonly eligibleBotIds: ReadonlySet<string>
++  readonly lastSpokeOrder: ReadonlyMap<string, number>
++  readonly lastSpeakerBotId: string | null
++  readonly maxRepliesPerBot: number
++  readonly maxCandidates: number
++}
++
++export function compareStableId(left: string, right: string): number {
++  if (left < right) {
++    return -1
++  }
++  if (left > right) {
++    return 1
++  }
++  return 0
++}
++
++export function maxRepliesPerBotForBudget(maxReplies: number): number {
++  return Math.max(1, Math.ceil(maxReplies / 2))
++}
++
++/** Deterministic total order for answer bids: highest interest, urgent before canWait,
++ *  least recently spoken first (fair recency tie-breaker), then stable botId ascending. */
++export function compareNaturalBids(left: NaturalBidRecord, right: NaturalBidRecord): number {
++  const interestDiff = right.decision.interest - left.decision.interest
++  if (interestDiff !== 0) {
++    return interestDiff
++  }
++  if (left.decision.canWait !== right.decision.canWait) {
++    return left.decision.canWait ? 1 : -1
++  }
++  const recencyDiff = left.lastSpokeOrder - right.lastSpokeOrder
++  if (recencyDiff !== 0) {
++    return recencyDiff
++  }
++  return compareStableId(left.botId, right.botId)
++}
++
++export function rankAnswerCandidates(records: readonly NaturalBidRecord[]): NaturalBidRecord[] {
++  return records
++    .filter((record) => record.decision.intent === 'answer')
++    .toSorted(compareNaturalBids)
++}
++
++export function applyBidOutcomeToCandidate(
++  previous: NaturalCandidateState | undefined,
++  botId: string,
++  decision: NaturalParticipationDecision,
++  phase: 'initial' | 'reevaluate'
++): NaturalCandidateState {
++  const cycleSpokeCount = previous?.cycleSpokeCount ?? 0
++  if (decision.intent === 'pass') {
++    return {
++      botId,
++      status: 'passed',
++      lastDecision: decision,
++      cycleSpokeCount,
++      consecutiveListenCount: 0
++    }
++  }
++  if (decision.intent === 'listen') {
++    const nextListenCount = phase === 'reevaluate' ? (previous?.consecutiveListenCount ?? 0) + 1 : 1
++    // A listener gets one fresh-context reevaluation; staying listen retires it to bound calls.
++    return {
++      botId,
++      status: nextListenCount >= 2 ? 'passed' : 'waiting',
++      lastDecision: decision,
++      cycleSpokeCount,
++      consecutiveListenCount: nextListenCount
++    }
++  }
++  return {
++    botId,
++    status: 'waiting',
++    lastDecision: decision,
++    cycleSpokeCount,
++    consecutiveListenCount: 0
++  }
++}
++
++function compareReevaluationPriority(
++  left: NaturalCandidateState,
++  right: NaturalCandidateState,
++  lastSpokeOrder: ReadonlyMap<string, number>
++): number {
++  if (left.cycleSpokeCount !== right.cycleSpokeCount) {
++    return left.cycleSpokeCount - right.cycleSpokeCount
++  }
++  const leftIsAnswer = left.lastDecision.intent === 'answer' ? 0 : 1
++  const rightIsAnswer = right.lastDecision.intent === 'answer' ? 0 : 1
++  if (leftIsAnswer !== rightIsAnswer) {
++    return leftIsAnswer - rightIsAnswer
++  }
++  const interestDiff = right.lastDecision.interest - left.lastDecision.interest
++  if (interestDiff !== 0) {
++    return interestDiff
++  }
++  const leftOrder = lastSpokeOrder.get(left.botId) ?? 0
++  const rightOrder = lastSpokeOrder.get(right.botId) ?? 0
++  if (leftOrder !== rightOrder) {
++    return leftOrder - rightOrder
++  }
++  return compareStableId(left.botId, right.botId)
++}
++
++/** Picks only relevant waiting candidates for fresh-context reevaluation: excludes passed,
++ *  cooled-down, capped, ineligible, and the bot that just spoke, capped at `maxCandidates`. */
++export function selectReevaluationCandidates(input: ReevaluationSelectionInput): string[] {
++  if (input.maxCandidates <= 0) {
++    return []
++  }
++  const relevant: NaturalCandidateState[] = []
++  for (const candidate of input.candidates.values()) {
++    if (candidate.status !== 'waiting') {
++      continue
++    }
++    if (candidate.botId === input.lastSpeakerBotId) {
++      continue
++    }
++    if (!input.eligibleBotIds.has(candidate.botId)) {
++      continue
++    }
++    if (candidate.cycleSpokeCount >= input.maxRepliesPerBot) {
++      continue
++    }
++    relevant.push(candidate)
++  }
++  relevant.sort((left, right) => compareReevaluationPriority(left, right, input.lastSpokeOrder))
++  return relevant.slice(0, input.maxCandidates).map((candidate) => candidate.botId)
++}
++
++export function maxDecisionCallsForCycle(
++  initialEligibleCount: number,
++  maxReplies: number,
++  maxReevaluateCandidates: number
++): number {
++  return (
++    Math.max(0, initialEligibleCount) +
++    Math.max(0, maxReplies - 1) * Math.max(0, maxReevaluateCandidates)
++  )
++}
++
++export async function runBoundedConcurrency<TItem, TResult>(
++  items: readonly TItem[],
++  concurrency: number,
++  worker: (item: TItem, index: number) => Promise<TResult>
++): Promise<TResult[]> {
++  if (items.length === 0) {
++    return []
++  }
++  const limit = Math.max(1, Math.min(items.length, Math.floor(concurrency)))
++  const results = Array.from<TResult>({ length: items.length })
++  let nextIndex = 0
++  const runWorker = async (): Promise<void> => {
++    while (nextIndex < items.length) {
++      const currentIndex = nextIndex
++      nextIndex += 1
++      const item = items[currentIndex]
++      if (item !== undefined) {
++        results[currentIndex] = await worker(item, currentIndex)
++      }
++    }
++  }
++  const workers: Promise<void>[] = []
++  for (let count = 0; count < limit; count += 1) {
++    workers.push(runWorker())
++  }
++  await Promise.all(workers)
++  return results
++}
+diff --git a/src/main/bots/bot-group-natural-send.ts b/src/main/bots/bot-group-natural-send.ts
+new file mode 100644
+index 00000000..d970e2f8
+--- /dev/null
++++ b/src/main/bots/bot-group-natural-send.ts
+@@ -0,0 +1,68 @@
++import type { Bot } from '../../shared/bot-types'
++import type { BotGroup, BotGroupMessage, BotGroupTurn } from '../../shared/bots/bot-group'
++import { completedGroupReplies } from './bot-group-completed-replies'
++import { isNaturalReplyMode } from './bot-group-natural-contract'
++import type { NaturalHumanMessageInput } from './bot-group-natural-state'
++import { collectRemoteAnswers } from './bot-group-remote-answers'
++import { remoteAsksFor } from './bot-group-remote-question'
++import type { BotGroupRuntime } from './bot-group-runtime'
++import { reserveGroupTurns } from './bot-group-turn-reservation'
++
++type PostTurns = {
++  readonly turns: BotGroupTurn[]
++  readonly contexts: Map<string, string>
++  readonly remote: ReturnType<typeof remoteAsksFor>
++}
++
++/** A human post's turns and remote asks. A Natural room reserves no local turns up front: its
++ *  coordinator picks speakers one at a time; remote members are still asked when addressed. */
++export async function reservePostTurns(
++  groups: BotGroupRuntime,
++  group: BotGroup,
++  threadId: string | undefined,
++  bots: readonly Bot[],
++  audience: readonly string[],
++  post: Pick<BotGroupMessage, 'id' | 'text' | 'images'>
++): Promise<PostTurns> {
++  const roomName = () => groups.store.get(group.id).name
++  if (!isNaturalReplyMode(group)) {
++    const reserved = await reserveGroupTurns(groups, group, threadId, bots, audience)
++    const remote = remoteAsksFor(
++      group,
++      audience,
++      reserved.history,
++      reserved.completed,
++      post,
++      roomName()
++    )
++    return { turns: reserved.turns, contexts: reserved.contexts, remote }
++  }
++  if (!group.remoteMembers?.length || !audience.some((id) => id.startsWith('remote:'))) {
++    return { turns: [], contexts: new Map(), remote: null }
++  }
++  const page = groups.store.roomMessages(group.id, threadId, 40)
++  const completed = await completedGroupReplies(groups, page, { groupId: group.id, threadId })
++  const history = collectRemoteAnswers(groups, page)
++  const remote = remoteAsksFor(group, audience, history, completed, post, roomName())
++  return { turns: [], contexts: new Map(), remote }
++}
++
++/** The coordinator's input for a stored human post in a Natural room; null in any other mode. */
++export function naturalHumanMessage(
++  group: BotGroup,
++  threadId: string | undefined,
++  stored: BotGroupMessage,
++  audience: readonly string[]
++): NaturalHumanMessageInput | null {
++  if (!isNaturalReplyMode(group)) {
++    return null
++  }
++  return {
++    groupId: group.id,
++    threadId,
++    message: stored,
++    directMentionBotIds: audience.filter((id) =>
++      group.members.some((member) => member.botId === id)
++    )
++  }
++}
+diff --git a/src/main/bots/bot-group-natural-settle.ts b/src/main/bots/bot-group-natural-settle.ts
+new file mode 100644
+index 00000000..9df2a3d6
+--- /dev/null
++++ b/src/main/bots/bot-group-natural-settle.ts
+@@ -0,0 +1,54 @@
++import type { BotGroupMessage, BotGroupTurn } from '../../shared/bots/bot-group'
++import { isNaturalReplyMode } from './bot-group-natural-contract'
++import type { NaturalTurnSettleStatus } from './bot-group-natural-state'
++import type { BotGroupRuntime } from './bot-group-runtime'
++
++export type NaturalSettledTurn = {
++  readonly groupId: string
++  readonly threadId: string | undefined
++  readonly message: BotGroupMessage
++  readonly turn: BotGroupTurn
++  readonly finished: { readonly full: string; readonly text: string } | null
++  readonly ended: { readonly completed: boolean; readonly outcome?: string }
++  readonly restoring: boolean
++}
++
++function readRoom(groups: BotGroupRuntime, groupId: string, threadId: string | undefined) {
++  try {
++    return groups.store.room(groupId, threadId)
++  } catch {
++    return null
++  }
++}
++
++/** Reports a settled turn to the Natural coordinator. True when the room is in Natural mode and
++ *  owns the turn, so the ordinary mention hand-off must not also run for it. */
++export async function settleNaturalTurn(
++  groups: BotGroupRuntime,
++  settled: NaturalSettledTurn
++): Promise<boolean> {
++  const { groupId, threadId, message, turn, finished, ended, restoring } = settled
++  const room = readRoom(groups, groupId, threadId)
++  const managed =
++    room !== null &&
++    isNaturalReplyMode(room) &&
++    !turn.mailbox &&
++    message.automationRun === undefined
++  const speaking = groups.natural.hasActiveSpeaker(groupId, threadId, turn.operationId)
++  if (!restoring && (managed || speaking)) {
++    const status: NaturalTurnSettleStatus = finished
++      ? 'replied'
++      : ended.completed && ended.outcome !== 'failure'
++        ? 'silent'
++        : 'failed'
++    await groups.natural.onTurnSettled({
++      groupId,
++      threadId,
++      message,
++      turn,
++      status,
++      reply: finished ? { full: finished.full, text: finished.text } : null
++    })
++  }
++  return managed
++}
+diff --git a/src/main/bots/bot-group-natural-state.ts b/src/main/bots/bot-group-natural-state.ts
+new file mode 100644
+index 00000000..1fda6241
+--- /dev/null
++++ b/src/main/bots/bot-group-natural-state.ts
+@@ -0,0 +1,254 @@
++import { botGroupRoom, findBotGroupRoom } from '../../shared/bots/bot-group'
++import type { BotGroup, BotGroupMessage, BotGroupTurn } from '../../shared/bots/bot-group'
++import type { GroupMemberReply } from './bot-group-mention-handoffs'
++import {
++  isNaturalReplyMode,
++  PASS_DECISION,
++  type NaturalCoordinatorConfig,
++  type NaturalParticipationDecider,
++  type NaturalParticipationDecision
++} from './bot-group-natural-contract'
++import type { NaturalCandidateState, NaturalMentionTarget } from './bot-group-natural-policy'
++import type { BotGroupRuntime } from './bot-group-runtime'
++
++const MAX_REMEMBERED_MESSAGE_IDS = 200
++
++export type NaturalTurnSettleStatus = 'replied' | 'silent' | 'failed'
++
++export type NaturalHumanMessageInput = {
++  readonly groupId: string
++  readonly threadId: string | undefined
++  readonly message: BotGroupMessage
++  readonly directMentionBotIds: readonly string[]
++}
++
++export type NaturalTurnSettledInput = {
++  readonly groupId: string
++  readonly threadId: string | undefined
++  readonly message: BotGroupMessage
++  readonly turn: BotGroupTurn
++  readonly status: NaturalTurnSettleStatus
++  readonly reply: GroupMemberReply | null
++}
++
++export type NaturalCycleStats = {
++  readonly rootMessageId: string
++  readonly attemptsUsed: number
++  readonly maxReplies: number
++  readonly decisionCallsUsed: number
++  readonly maxDecisionCalls: number
++  readonly activeSpeakerBotId: string | null
++  readonly aborted: boolean
++}
++
++type ActiveSpeaker = {
++  readonly botId: string
++  readonly sessionId: string
++  readonly operationId: string
++  readonly startedAt: number
++}
++
++export type NaturalCycleState = {
++  readonly cycleId: number
++  readonly groupId: string
++  readonly threadId: string | undefined
++  readonly roomId: string
++  readonly rootMessageId: string
++  readonly rootSequence: number
++  readonly humanMessageText: string
++  readonly maxReplies: number
++  readonly maxRepliesPerBot: number
++  maxDecisionCalls: number
++  attemptsUsed: number
++  decisionCallsUsed: number
++  visibleReplyCount: number
++  lastReevaluatedReplyCount: number
++  lastSpeakerBotId: string | null
++  activeSpeaker: ActiveSpeaker | null
++  speakerTimer: ReturnType<typeof setTimeout> | null
++  aborted: boolean
++  readonly abortController: AbortController
++  readonly directMentionQueue: string[]
++  readonly botMentionQueue: NaturalMentionTarget[]
++  readonly candidates: Map<string, NaturalCandidateState>
++  readonly settledOperationIds: Set<string>
++}
++
++export type NaturalRoomState = {
++  spokeSeq: number
++  readonly lastSpokeOrder: Map<string, number>
++  readonly failureCooldownUntil: Map<string, number>
++  readonly startedMessageIds: Set<string>
++  activeCycle: NaturalCycleState | null
++  work: Promise<void>
++}
++
++/** Shared by every room; config and decider are read at use, so later changes apply. */
++export type NaturalEnv = {
++  readonly groups: BotGroupRuntime
++  config: NaturalCoordinatorConfig
++  decider: NaturalParticipationDecider
++}
++
++export type NaturalCycleRun = {
++  readonly env: NaturalEnv
++  readonly key: string
++  readonly roomState: NaturalRoomState
++  readonly cycle: NaturalCycleState
++}
++
++export type BidOutcome =
++  | {
++      readonly kind: 'decision'
++      readonly botId: string
++      readonly decision: NaturalParticipationDecision
++    }
++  | { readonly kind: 'aborted'; readonly botId: string }
++  | { readonly kind: 'failed'; readonly botId: string }
++
++export function roomKeyOf(groupId: string, threadId: string | undefined): string {
++  return threadId ? `${groupId}:${threadId}` : groupId
++}
++
++export function isRoomKeyOfGroup(key: string, groupId: string): boolean {
++  return key === groupId || key.startsWith(`${groupId}:`)
++}
++
++export function newRoomState(): NaturalRoomState {
++  return {
++    spokeSeq: 0,
++    lastSpokeOrder: new Map(),
++    failureCooldownUntil: new Map(),
++    startedMessageIds: new Set(),
++    activeCycle: null,
++    work: Promise.resolve()
++  }
++}
++
++export function clearCycleSpeakerTimer(cycle: NaturalCycleState): void {
++  if (cycle.speakerTimer !== null) {
++    clearTimeout(cycle.speakerTimer)
++    cycle.speakerTimer = null
++  }
++}
++
++/** Marks the active speaker settled once; false when it is not `operationId` or already settled. */
++export function releaseActiveSpeaker(cycle: NaturalCycleState, operationId?: string): boolean {
++  const speaker = cycle.activeSpeaker
++  if (!speaker || (operationId !== undefined && speaker.operationId !== operationId)) {
++    return false
++  }
++  if (cycle.settledOperationIds.has(speaker.operationId)) {
++    return false
++  }
++  cycle.settledOperationIds.add(speaker.operationId)
++  clearCycleSpeakerTimer(cycle)
++  cycle.activeSpeaker = null
++  return true
++}
++
++export function rememberStartedMessage(roomState: NaturalRoomState, messageId: string): void {
++  roomState.startedMessageIds.add(messageId)
++  if (roomState.startedMessageIds.size > MAX_REMEMBERED_MESSAGE_IDS) {
++    const oldest = roomState.startedMessageIds.values().next().value
++    if (oldest !== undefined) {
++      roomState.startedMessageIds.delete(oldest)
++    }
++  }
++}
++
++export function abortRoomCycle(roomState: NaturalRoomState): void {
++  const previous = roomState.activeCycle
++  if (!previous) {
++    return
++  }
++  previous.aborted = true
++  clearCycleSpeakerTimer(previous)
++  previous.activeSpeaker = null
++  previous.directMentionQueue.length = 0
++  previous.botMentionQueue.length = 0
++  previous.abortController.abort()
++  roomState.activeCycle = null
++}
++
++export function removeBotFromCycleQueues(cycle: NaturalCycleState, botId: string): void {
++  for (let i = cycle.directMentionQueue.length - 1; i >= 0; i -= 1) {
++    if (cycle.directMentionQueue[i] === botId) {
++      cycle.directMentionQueue.splice(i, 1)
++    }
++  }
++  for (let i = cycle.botMentionQueue.length - 1; i >= 0; i -= 1) {
++    if (cycle.botMentionQueue[i]?.botId === botId) {
++      cycle.botMentionQueue.splice(i, 1)
++    }
++  }
++  const existing = cycle.candidates.get(botId)
++  if (existing) {
++    cycle.candidates.set(botId, { ...existing, status: 'cooled-down' })
++  }
++}
++
++export function enqueueRoomWork(
++  roomState: NaturalRoomState,
++  step: () => Promise<void>
++): Promise<void> {
++  const next = roomState.work.then(step).catch((error: unknown) => {
++    console.warn('[bot-groups] natural coordinator step failed', error)
++  })
++  roomState.work = next
++  return next
++}
++
++export function isCycleCurrent(run: NaturalCycleRun): boolean {
++  return run.roomState.activeCycle === run.cycle && !run.cycle.aborted
++}
++
++export function readRoomSafely(
++  groups: BotGroupRuntime,
++  groupId: string,
++  threadId: string | undefined
++): BotGroup | null {
++  const found = findBotGroupRoom(groups.store.list(), threadId ?? groupId)
++  if (!found || found.group.id !== groupId) {
++    return null
++  }
++  return botGroupRoom(found.group, found.threadId)
++}
++
++/** The cycle's room while it is still in Natural mode and bots are enabled. */
++export function liveNaturalRoom(run: NaturalCycleRun): BotGroup | null {
++  const { groups } = run.env
++  const room = readRoomSafely(groups, run.cycle.groupId, run.cycle.threadId)
++  return room && isNaturalReplyMode(room) && groups.runtime.bots.enabled() ? room : null
++}
++
++export function isActiveCycleMember(room: BotGroup, cycle: NaturalCycleState, botId: string) {
++  return room.members.some(
++    (entry) => entry.botId === botId && (entry.stoppedThroughSequence ?? 0) < cycle.rootSequence
++  )
++}
++
++/** Takes a bot out of this cycle after it spoke silently or failed; failures also cool it down. */
++export function coolDownSpeaker(run: NaturalCycleRun, botId: string, failed: boolean): void {
++  const { cycle, roomState, env } = run
++  cycle.lastSpeakerBotId = botId
++  const existing = cycle.candidates.get(botId)
++  cycle.candidates.set(botId, {
++    botId,
++    status: 'cooled-down',
++    lastDecision: existing?.lastDecision ?? PASS_DECISION,
++    cycleSpokeCount: existing?.cycleSpokeCount ?? 1,
++    consecutiveListenCount: 0
++  })
++  if (failed && env.config.failureCooldownMs > 0) {
++    roomState.failureCooldownUntil.set(botId, env.config.now() + env.config.failureCooldownMs)
++  }
++}
++
++export function finishCycle(run: NaturalCycleRun): void {
++  clearCycleSpeakerTimer(run.cycle)
++  run.cycle.activeSpeaker = null
++  if (run.roomState.activeCycle === run.cycle) {
++    run.roomState.activeCycle = null
++  }
++}
+diff --git a/src/main/bots/bot-group-runtime.ts b/src/main/bots/bot-group-runtime.ts
+index 85d57db5..91a37d59 100644
+--- a/src/main/bots/bot-group-runtime.ts
++++ b/src/main/bots/bot-group-runtime.ts
+@@ -54,6 +54,8 @@ import { noteGroupTurnMailed } from './bot-group-mention-handoffs'
+ import { botGroupRoomChat } from './bot-group-automation-run'
+ import { nameBotGroupMemberChats } from './bot-group-member-chat-names'
+ import type { BotChatLookup } from '../runtime/integrations/automations/runtime-automation-target'
++import { createBotGroupNaturalCoordinator } from './bot-group-natural-coordinator'
++import type { NaturalParticipationDecider } from './bot-group-natural-contract'
+ 
+ export { startBotGroupsSoon } from './bot-group-recovery'
+ 
+@@ -147,6 +149,7 @@ export {
+ /** One host's group rooms: the store plus the per-room queue and in-flight deliveries. */
+ export class BotGroupRuntime {
+   readonly store: BotGroupStore
++  readonly natural = createBotGroupNaturalCoordinator(this)
+   private readonly homeFolderIdSet = new Set<string>()
+   private homeFolderIdSnapshot: readonly string[] = []
+   private ownershipGroupRefsCache:
+@@ -170,6 +173,10 @@ export class BotGroupRuntime {
+     this.store = new BotGroupStore(db)
+   }
+ 
++  setNaturalParticipationDecider(decider: NaturalParticipationDecider): void {
++    this.natural.setDecider(decider)
++  }
++
+   readonly ownsDatabase = () => !this.db.isClosed && this.runtime.getOrchestrationDb() === this.db
+ 
+   /** Readers re-read; open rooms of `groupId` only, when it is given (a change inside one room). */
+@@ -237,9 +244,10 @@ export class BotGroupRuntime {
+   }
+ 
+   create = (input: z.infer<typeof BotGroupCreate>) => createBotGroup(this, input).then(this.named)
+-  update = (input: z.infer<typeof BotGroupUpdate>) => updateBotGroup(this, input).then(this.named)
+-  delete = (groupId: string) => deleteBotGroup(this, groupId)
+-  removeBot = (botId: string) => removeBotFromGroups(this, botId)
++  update = (input: z.infer<typeof BotGroupUpdate>) =>
++    this.natural.updated(updateBotGroup(this, input)).then(this.named)
++  delete = (groupId: string) => this.natural.deleted(groupId, deleteBotGroup(this, groupId))
++  removeBot = (botId: string) => this.natural.removed(botId, removeBotFromGroups(this, botId))
+   send = (input: z.infer<typeof BotGroupSend>, options?: SendBotGroupMessageOptions) =>
+     sendBotGroupMessage(this, input, options)
+   newThread = (groupId: string) =>
+diff --git a/src/main/bots/bot-group-stop.ts b/src/main/bots/bot-group-stop.ts
+index ba92e539..5759b408 100644
+--- a/src/main/bots/bot-group-stop.ts
++++ b/src/main/bots/bot-group-stop.ts
+@@ -16,6 +16,7 @@ export function stopBotGroup(
+   botId?: string,
+   threadId?: string
+ ) {
++  groups.natural.onStop(groupId, threadId, botId)
+   return runKeyedSerializedOperation(groups.queues, groupId, async () => {
+     const group = groups.store.get(groupId)
+     const previous = botGroupRoom(group, threadId)
+diff --git a/src/main/bots/bot-group-store.ts b/src/main/bots/bot-group-store.ts
+index 13173084..1ebfe4c6 100644
+--- a/src/main/bots/bot-group-store.ts
++++ b/src/main/bots/bot-group-store.ts
+@@ -5,7 +5,8 @@ import type {
+   BotGroup,
+   BotGroupLatest,
+   BotGroupMember,
+-  BotGroupMessage
++  BotGroupMessage,
++  BotGroupTurn
+ } from '../../shared/bots/bot-group'
+ import type { OrchestrationDb } from '../runtime/orchestration/db/orchestration-db'
+ import {
+@@ -43,6 +44,7 @@ type BotGroupStoreBackendKeys =
+   | 'getBotGroupRemoteAskMessage'
+   | 'getBotGroupOperationMessage'
+   | 'appendBotGroupMessage'
++  | 'appendBotGroupTurn'
+   | 'retargetBotGroupMessage'
+   | 'bindBotGroupWorker'
+   | 'getBotGroupWorkerOperation'
+@@ -244,6 +246,11 @@ export class BotGroupStore {
+     return stored
+   }
+ 
++  /** Appends one sequentially scheduled turn to an existing post with its pending context. */
++  appendTurn(messageId: string, turn: BotGroupTurn, context: string): BotGroupMessage | null {
++    return this.backend.appendBotGroupTurn(messageId, turn, context)
++  }
++
+   /** A mail line's next attempt: its one turn moves to the new id, linked to the line, and an
+    *  error the dead attempt settled to is dropped. */
+   retarget(messageId: string, operationId: string): void {
+diff --git a/src/main/bots/bot-turn-ended.ts b/src/main/bots/bot-turn-ended.ts
+index 58ec7d75..238b14b4 100644
+--- a/src/main/bots/bot-turn-ended.ts
++++ b/src/main/bots/bot-turn-ended.ts
+@@ -1,5 +1,5 @@
+ import type { OrcaRuntimeService } from '../runtime/orca-runtime'
+-import { botGroupRoomOfSession } from './bot-group-runtime'
++import { botGroupRoomOfSession, runtimeBotGroups } from './bot-group-runtime'
+ import { botGroupRoomMembers, isBotGroupMemberSession } from '../../shared/bots/bot-group'
+ import { folderWorkspaceKey } from '../../shared/workspace/identity/workspace-scope'
+ import { captureFolderWorkspaceReads } from '../persistence/restoring-sessions/folder-workspace-write-options'
+@@ -168,12 +168,16 @@ export function botSessionHooks(runtime: OrcaRuntimeService): BotSessionHooks {
+   return {
+     turnEnded: (sessionId, turnId, ended) => botTurnEnded(runtime, sessionId, turnId, ended),
+     turnReplied: (sessionId, turnId) => botTurnReplied(runtime, sessionId, turnId),
+-    requestFailed: (failure) =>
++    requestFailed: (failure) => {
++      if (isBotGroupMemberSession(failure.sessionId)) {
++        runtimeBotGroups(runtime).natural.onSessionFailure(failure.sessionId)
++      }
+       void import('../runtime/rpc/methods/orchestration/messaging/bot-request-outcome')
+         .then(({ settleBotRequestFailure }) => settleBotRequestFailure(runtime, failure))
+         .catch((error: unknown) =>
+           console.warn('[bots] could not settle a failed bot request', error)
+-        ),
++        )
++    },
+     groupRoomOf: (sessionId) => botGroupRoomOfSession(runtime, sessionId),
+     recentChats: notes.recentChats,
+     unansweredQuestionNote: notes.turnNote,
+diff --git a/src/main/bots/nix-bot-group-natural-coordinator.test.ts b/src/main/bots/nix-bot-group-natural-coordinator.test.ts
+new file mode 100644
+index 00000000..89600bc3
+--- /dev/null
++++ b/src/main/bots/nix-bot-group-natural-coordinator.test.ts
+@@ -0,0 +1,289 @@
++import { setTimeout as sleep } from 'node:timers/promises'
++import { afterEach, describe, expect, it, vi } from 'vitest'
++import type {
++  NaturalParticipationDecider,
++  NaturalParticipationDecision,
++  NaturalParticipationInput
++} from './bot-group-natural-contract'
++import { cleanupHarnesses, createHarness } from './nix-bot-group-natural.test-fixture'
++import { mockHost } from './nix-bot-group-natural-host.test-fixture'
++
++vi.mock('./bot-structured-host', async (load) => {
++  const { structuredHostMock } = await import('./nix-bot-group-natural-host.test-fixture')
++  return structuredHostMock(await load<Record<string, unknown>>())
++})
++
++vi.mock('./bot-group-follow-up-delivery', async (load) => {
++  const { followUpDeliveryMock } = await import('./nix-bot-group-natural-host.test-fixture')
++  return followUpDeliveryMock(await load<Record<string, unknown>>())
++})
++
++afterEach(cleanupHarnesses)
++
++describe('BotGroupNaturalCoordinator end-to-end behavior', () => {
++  it('breaks equal bids fairly using recency then stable ID across consecutive human messages', async () => {
++    const decisionCalls: string[] = []
++    const harness = createHarness({
++      botNames: ['Alice', 'Bob', 'Carol'],
++      naturalMaxReplies: 4,
++      decider: async (input) => {
++        decisionCalls.push(input.bot.id)
++        const hasBotReplyForThisHuman = input.recentMessages.some(
++          (entry) =>
++            entry.author.kind === 'bot' && entry.text.startsWith(`reply:${input.humanMessage}`)
++        )
++        if (hasBotReplyForThisHuman) {
++          return { intent: 'pass', interest: 0, canWait: true }
++        }
++        return { intent: 'answer', interest: 80, canWait: true }
++      }
++    })
++
++    const speakers: string[] = []
++    for (const label of ['q1', 'q2', 'q3', 'q4']) {
++      const before = mockHost.deliveries.length
++      await harness.sendHuman(label)
++      await harness.waitForDeliveries(before + 1)
++      const delivery = mockHost.deliveries[before]!
++      const botId = [...harness.memberSessions.entries()].find(
++        ([, session]) => session === delivery.sessionId
++      )?.[0]
++      expect(botId).toBeDefined()
++      speakers.push(botId!)
++      await harness.settleDelivery(delivery, { replyText: `reply:${label}:${botId}` })
++    }
++
++    expect(speakers).toEqual(['bot-a', 'bot-b', 'bot-c', 'bot-a'])
++    expect(mockHost.deliveries).toHaveLength(4)
++    // Each message: 3 initial bids + 2 waiting reevaluations (both pass) = 5 calls -> 20 total.
++    expect(decisionCalls).toHaveLength(20)
++  })
++
++  it('produces zero speaking turns and zero reevaluations when all bots pass or only listen', async () => {
++    let calls = 0
++    const harness = createHarness({
++      botNames: ['Alice', 'Bob', 'Carol'],
++      decider: async (input) => {
++        calls += 1
++        return input.bot.id === 'bot-b'
++          ? { intent: 'listen', interest: 40, canWait: true }
++          : { intent: 'pass', interest: 0, canWait: true }
++      }
++    })
++
++    await harness.sendHuman('Anyone want to chime in?')
++    await harness.groups.natural.whenIdle(harness.groupId)
++
++    expect(calls).toBe(3)
++    expect(mockHost.deliveries).toHaveLength(0)
++  })
++
++  it('runs concurrent bids bounded by bidConcurrency without exceeding the concurrency cap', async () => {
++    let inFlight = 0
++    let maxInFlight = 0
++    const harness = createHarness({
++      botNames: ['A', 'B', 'C', 'D', 'E'],
++      bidConcurrency: 2,
++      decider: async (input) => {
++        inFlight += 1
++        maxInFlight = Math.max(maxInFlight, inFlight)
++        await sleep(15)
++        inFlight -= 1
++        return input.bot.id === 'bot-c'
++          ? { intent: 'answer', interest: 90, canWait: false }
++          : { intent: 'pass', interest: 0, canWait: true }
++      }
++    })
++
++    await harness.sendHuman('Need quick help')
++    await harness.waitForDeliveries(1)
++    expect(maxInFlight).toBe(2)
++    expect(mockHost.deliveries[0]?.sessionId).toBe(harness.memberSessions.get('bot-c'))
++  })
++
++  it('bypasses bids for direct human mentions, gives them priority, and speaks one at a time', async () => {
++    const bidCalls = vi.fn<NaturalParticipationDecider>(async () => {
++      throw new Error('direct human mentions must bypass bids')
++    })
++    const harness = createHarness({
++      botNames: ['Alice', 'Bob', 'Carol'],
++      naturalMaxReplies: 4,
++      decider: bidCalls
++    })
++
++    await harness.sendHuman('@Carol @Alice please answer in order')
++    await harness.waitForDeliveries(1)
++    await harness.groups.natural.whenIdle(harness.groupId)
++
++    // Strictly one speaker at a time: Carol goes first, Alice has NOT been dispatched yet.
++    expect(bidCalls).not.toHaveBeenCalled()
++    expect(mockHost.deliveries).toHaveLength(1)
++    expect(mockHost.deliveries[0]?.sessionId).toBe(harness.memberSessions.get('bot-c'))
++
++    await harness.settleDelivery(mockHost.deliveries[0]!, { replyText: 'Carol finished first.' })
++    await harness.waitForDeliveries(2)
++
++    expect(mockHost.deliveries).toHaveLength(2)
++    expect(mockHost.deliveries[1]?.sessionId).toBe(harness.memberSessions.get('bot-a'))
++    // Alice receives Carol's fresh reply inside quoted untrusted room history.
++    expect(mockHost.deliveries[1]?.bodyText).toContain('<quoted_room_history>')
++    expect(mockHost.deliveries[1]?.bodyText).toContain('Carol finished first.')
++
++    await harness.settleDelivery(mockHost.deliveries[1]!, { replyText: 'Alice finished second.' })
++    expect(bidCalls).not.toHaveBeenCalled()
++    expect(mockHost.deliveries).toHaveLength(2)
++  })
++
++  it('avoids full-room reevaluation waves, reevaluates only waiting candidates with fresh context, and lets them pass', async () => {
++    const bidsByBot = new Map<string, NaturalParticipationInput[]>()
++    const harness = createHarness({
++      botNames: ['A', 'B', 'C', 'D', 'E', 'F'],
++      naturalMaxReplies: 4,
++      maxReevaluateCandidates: 3,
++      decider: async (input) => {
++        const list = bidsByBot.get(input.bot.id) ?? []
++        list.push(input)
++        bidsByBot.set(input.bot.id, list)
++        const sawAReply = input.recentMessages.some((entry) => entry.text.includes('A answered X'))
++        const sawCReply = input.recentMessages.some((entry) => entry.text.includes('C added Y'))
++
++        if (!sawAReply) {
++          switch (input.bot.id) {
++            case 'bot-a':
++              return { intent: 'answer', interest: 95, canWait: false }
++            case 'bot-b':
++              return { intent: 'answer', interest: 75, canWait: true }
++            case 'bot-c':
++              return { intent: 'listen', interest: 50, canWait: true }
++            default:
++              return { intent: 'pass', interest: 5, canWait: true }
++          }
++        }
++        if (!sawCReply) {
++          // B sees A already covered it and passes; C decides to add a caveat.
++          if (input.bot.id === 'bot-b') {
++            return { intent: 'pass', interest: 0, canWait: true }
++          }
++          if (input.bot.id === 'bot-c') {
++            return { intent: 'answer', interest: 70, canWait: true }
++          }
++        }
++        return { intent: 'pass', interest: 0, canWait: true }
++      }
++    })
++
++    await harness.sendHuman('How should we cache?')
++    await harness.waitForDeliveries(1)
++    expect(mockHost.deliveries[0]?.sessionId).toBe(harness.memberSessions.get('bot-a'))
++
++    await harness.settleDelivery(mockHost.deliveries[0]!, { replyText: 'A answered X.' })
++    await harness.waitForDeliveries(2)
++    expect(mockHost.deliveries[1]?.sessionId).toBe(harness.memberSessions.get('bot-c'))
++    // B and C saw A's fresh reply; D, E, F passed initially and were NEVER reevaluated.
++    expect(bidsByBot.get('bot-d')).toHaveLength(1)
++    expect(bidsByBot.get('bot-e')).toHaveLength(1)
++    expect(bidsByBot.get('bot-f')).toHaveLength(1)
++    expect(
++      bidsByBot.get('bot-b')?.[1]?.recentMessages.some((m) => m.text.includes('A answered X'))
++    ).toBe(true)
++
++    await harness.settleDelivery(mockHost.deliveries[1]!, { replyText: 'C added Y.' })
++    // After C replies: B already passed, D/E/F already passed, only A reevaluates and passes.
++    expect(bidsByBot.get('bot-b')).toHaveLength(2)
++    expect(bidsByBot.get('bot-c')).toHaveLength(2)
++    expect(bidsByBot.get('bot-a')).toHaveLength(2)
++    expect(mockHost.deliveries).toHaveLength(2)
++    const totalCalls = [...bidsByBot.values()].reduce((sum, list) => sum + list.length, 0)
++    // 6 initial + 2 after A (B, C) + 1 after C (A) = 9 calls total (far below 6*3 = 18).
++    expect(totalCalls).toBe(9)
++  })
++
++  it('bounds both decision calls and speaking turns even when every bot always bids answer', async () => {
++    let totalDecisionCalls = 0
++    const harness = createHarness({
++      botNames: ['A', 'B', 'C', 'D', 'E', 'F'],
++      naturalMaxReplies: 4,
++      maxReevaluateCandidates: 2,
++      decider: async (): Promise<NaturalParticipationDecision> => {
++        totalDecisionCalls += 1
++        return { intent: 'answer', interest: 80, canWait: true }
++      }
++    })
++
++    await harness.sendHuman('Open floor')
++    for (let turn = 0; turn < 4; turn += 1) {
++      await harness.waitForDeliveries(turn + 1)
++      await harness.settleDelivery(mockHost.deliveries[turn]!, { replyText: `Reply ${turn + 1}` })
++    }
++
++    expect(mockHost.deliveries).toHaveLength(4)
++    // 6 initial + at most 2 reevaluations after turns 1, 2, 3 = 12 max decision calls (NOT 6 * 4 = 24).
++    expect(totalDecisionCalls).toBe(12)
++  })
++
++  it('supports bounded bot dialogue without human intervention and enforces naturalMaxReplies', async () => {
++    let decisionCalls = 0
++    const harness = createHarness({
++      botNames: ['Alice', 'Bob'],
++      naturalMaxReplies: 4,
++      decider: async () => {
++        decisionCalls += 1
++        return { intent: 'answer', interest: 85, canWait: true }
++      }
++    })
++
++    await harness.sendHuman('Debate SQLite vs Postgres')
++    const sequence: string[] = []
++    for (let turn = 0; turn < 4; turn += 1) {
++      await harness.waitForDeliveries(turn + 1)
++      const delivery = mockHost.deliveries[turn]!
++      sequence.push(delivery.sessionId)
++      await harness.settleDelivery(delivery, { replyText: `Point ${turn + 1}` })
++    }
++
++    expect(sequence).toEqual([
++      harness.memberSessions.get('bot-a'),
++      harness.memberSessions.get('bot-b'),
++      harness.memberSessions.get('bot-a'),
++      harness.memberSessions.get('bot-b')
++    ])
++    // 2 initial bids + 1 reevaluation after each of turns 1, 2, 3 = 5 decision calls total.
++    expect(decisionCalls).toBe(5)
++    expect(mockHost.deliveries).toHaveLength(4)
++  })
++
++  it('enforces a hard per-human budget across NO_REPLY silence, failures, and bot mentions with zero wasted re-bids', async () => {
++    let decisionCalls = 0
++    const harness = createHarness({
++      botNames: ['Alice', 'Bob', 'Carol'],
++      naturalMaxReplies: 3,
++      decider: async (input) => {
++        decisionCalls += 1
++        const score = input.bot.id === 'bot-a' ? 90 : input.bot.id === 'bot-b' ? 80 : 70
++        return { intent: 'answer', interest: score, canWait: true }
++      }
++    })
++
++    await harness.sendHuman('Check deployment')
++    // Attempt 1: Alice replies NO_REPLY (silence) -> spends 1/3, promotes Bob with 0 extra bids!
++    await harness.waitForDeliveries(1)
++    expect(mockHost.deliveries[0]?.sessionId).toBe(harness.memberSessions.get('bot-a'))
++    await harness.settleDelivery(mockHost.deliveries[0]!, { replyText: 'NO_REPLY' })
++
++    // Attempt 2: Bob fails -> spends 2/3, promotes Carol with 0 extra bids!
++    await harness.waitForDeliveries(2)
++    expect(mockHost.deliveries[1]?.sessionId).toBe(harness.memberSessions.get('bot-b'))
++    await harness.settleDelivery(mockHost.deliveries[1]!, { outcome: 'failure', replyText: null })
++
++    // Attempt 3: Carol replies and mentions @Alice @Bob -> spends 3/3 -> hard stop!
++    await harness.waitForDeliveries(3)
++    expect(mockHost.deliveries[2]?.sessionId).toBe(harness.memberSessions.get('bot-c'))
++    await harness.settleDelivery(mockHost.deliveries[2]!, {
++      replyText: 'Looks fine, @Alice @Bob verify!'
++    })
++
++    expect(mockHost.deliveries).toHaveLength(3)
++    // Only the 3 initial bids were ever called!
++    expect(decisionCalls).toBe(3)
++  })
++})
+diff --git a/src/main/bots/nix-bot-group-natural-host.test-fixture.ts b/src/main/bots/nix-bot-group-natural-host.test-fixture.ts
+new file mode 100644
+index 00000000..83effc8d
+--- /dev/null
++++ b/src/main/bots/nix-bot-group-natural-host.test-fixture.ts
+@@ -0,0 +1,159 @@
++import type {
++  AgentJournalItemBody,
++  AgentJournalRenderItem
++} from '../../shared/agent-session/journal/agent-session-journal-types'
++import { journalSubmission } from './bot-journal-submission.test-fixture'
++
++export type RecordedDelivery = {
++  readonly sessionId: string
++  readonly operationId: string
++  readonly bodyText: string
++  readonly callerKey: string
++}
++
++export type MockHostState = {
++  deliveries: RecordedDelivery[]
++  journalByKey: Map<string, ReturnType<typeof makeTurnSnapshot>>
++  cancelledSessions: string[]
++  refuseBotIds: Set<string>
++  failSendForSession: Set<string>
++  onSend?: (delivery: RecordedDelivery) => void
++}
++
++export const mockHost: MockHostState = {
++  deliveries: [],
++  journalByKey: new Map(),
++  cancelledSessions: [],
++  refuseBotIds: new Set(),
++  failSendForSession: new Set(),
++  onSend: undefined
++}
++
++export function resetMockHost(): void {
++  mockHost.deliveries = []
++  mockHost.journalByKey.clear()
++  mockHost.cancelledSessions = []
++  mockHost.refuseBotIds.clear()
++  mockHost.failSendForSession.clear()
++  mockHost.onSend = undefined
++}
++
++/** Stub structured host: records cancels and serves journal snapshots the test settles. */
++export const structuredHostMock = (actual: Record<string, unknown>) => ({
++  ...actual,
++  requireStructuredHost: async () => ({
++    deps: {
++      store: {
++        requireWritableRecord: (sessionId: string) => ({
++          sessionId,
++          provider: 'claude',
++          lease: { runtimeFence: 1 }
++        }),
++        getRecord: (sessionId: string) => ({ sessionId, provider: 'claude' })
++      },
++      adapter: { steeringMode: () => 'queue' },
++      agents: { capabilities: () => ({ steering: 'queue' }) }
++    },
++    journalReads: async (sessionId: string) => ({
++      operationSent: async () => false,
++      runningRequest: async () => null,
++      operationWindow: async (query: { turnIds?: string[]; operationIds?: string[] }) => {
++        const key = `${sessionId}:${query.turnIds?.[0] ?? query.operationIds?.[0] ?? ''}`
++        const found = mockHost.journalByKey.get(key)
++        return { snapshot: found ?? { items: [], submissions: [] } }
++      }
++    }),
++    conversation: async () => ({
++      journal: {
++        queuedMessages: {
++          list: async () => [],
++          returnStopped: async () => undefined
++        }
++      }
++    }),
++    cancel: async (_caller: unknown, request: { envelope: { sessionId: string } }) => {
++      mockHost.cancelledSessions.push(request.envelope.sessionId)
++      return { ok: true }
++    }
++  })
++})
++
++/** Stub delivery: records each admitted turn instead of sending it to a real session. */
++export const followUpDeliveryMock = (actual: Record<string, unknown>) => ({
++  ...actual,
++  sendGroupTurnInMode: async (
++    _groups: unknown,
++    _message: unknown,
++    _run: unknown,
++    send: {
++      sessionId: string
++      callerKey: string
++      turn: {
++        body: { blocks: readonly { type: string; text?: string }[] }
++        operationId: string
++        beforeRun?: () => void
++      }
++    }
++  ) => {
++    send.turn.beforeRun?.()
++    if (mockHost.failSendForSession.has(send.sessionId)) {
++      return {
++        kind: 'refused' as const,
++        refusal: { code: 'test_refused', message: 'Injected refusal' }
++      }
++    }
++    const bodyText = send.turn.body.blocks
++      .flatMap((block) =>
++        block.type === 'text' && typeof block.text === 'string' ? [block.text] : []
++      )
++      .join('\n')
++    const delivery: RecordedDelivery = {
++      sessionId: send.sessionId,
++      operationId: send.turn.operationId,
++      bodyText,
++      callerKey: send.callerKey
++    }
++    mockHost.deliveries.push(delivery)
++    mockHost.onSend?.(delivery)
++    return { kind: 'admitted' as const }
++  }
++})
++
++export function makeTurnSnapshot(
++  operationId: string,
++  outcome: 'success' | 'failure',
++  replyText: string | null
++) {
++  const userItemId = `${operationId}-prompt`
++  const bodies: AgentJournalItemBody[] = [
++    {
++      kind: 'turn',
++      state: 'completed',
++      turnId: operationId,
++      userItemId,
++      completedAt: Date.now(),
++      outcome
++    },
++    { kind: 'message', role: 'user', blocks: [{ type: 'text', text: 'turn prompt' }] }
++  ]
++  if (replyText !== null) {
++    bodies.push({
++      kind: 'message',
++      role: 'assistant',
++      blocks: [{ type: 'text', text: replyText }]
++    })
++  }
++  const items: AgentJournalRenderItem[] = bodies.map((body, sequence) => ({
++    itemId:
++      sequence === 0 ? operationId : sequence === 1 ? userItemId : `${operationId}-${sequence}`,
++    revision: 1,
++    sequence,
++    observedAt: Date.now(),
++    turnScope: { kind: 'turn', turnItemId: operationId },
++    body
++  }))
++  return {
++    items,
++    submissions: [journalSubmission({ clientMessageId: operationId, providerItemId: userItemId })]
++  }
++}
+diff --git a/src/main/bots/nix-bot-group-natural-lifecycle.test.ts b/src/main/bots/nix-bot-group-natural-lifecycle.test.ts
+new file mode 100644
+index 00000000..127c4912
+--- /dev/null
++++ b/src/main/bots/nix-bot-group-natural-lifecycle.test.ts
+@@ -0,0 +1,299 @@
++import { setTimeout as sleep } from 'node:timers/promises'
++import { afterEach, describe, expect, it, vi } from 'vitest'
++import type {
++  NaturalParticipationDecider,
++  NaturalParticipationDecision,
++  NaturalParticipationInput
++} from './bot-group-natural-contract'
++import { mintAgentSessionOperationId } from '../runtime/orchestration/mailbox/structured-pointer/structured-pointer-operation-id'
++import { cleanupHarnesses, createHarness } from './nix-bot-group-natural.test-fixture'
++import { mockHost } from './nix-bot-group-natural-host.test-fixture'
++
++vi.mock('./bot-structured-host', async (load) => {
++  const { structuredHostMock } = await import('./nix-bot-group-natural-host.test-fixture')
++  return structuredHostMock(await load<Record<string, unknown>>())
++})
++
++vi.mock('./bot-group-follow-up-delivery', async (load) => {
++  const { followUpDeliveryMock } = await import('./nix-bot-group-natural-host.test-fixture')
++  return followUpDeliveryMock(await load<Record<string, unknown>>())
++})
++
++afterEach(cleanupHarnesses)
++
++describe('BotGroupNaturalCoordinator interruption, failure and permission boundaries', () => {
++  it('caps bot-to-bot mention ping-pong loops at naturalMaxReplies', async () => {
++    const bidCalls = vi.fn<NaturalParticipationDecider>(async () => ({
++      intent: 'answer',
++      interest: 90,
++      canWait: false
++    }))
++    const harness = createHarness({
++      botNames: ['Alice', 'Bob'],
++      naturalMaxReplies: 3,
++      decider: bidCalls
++    })
++
++    await harness.sendHuman('@Alice start loop')
++    await harness.waitForDeliveries(1)
++    await harness.settleDelivery(mockHost.deliveries[0]!, { replyText: '@Bob over to you' })
++    await harness.waitForDeliveries(2)
++    await harness.settleDelivery(mockHost.deliveries[1]!, { replyText: '@Alice back to you' })
++    await harness.waitForDeliveries(3)
++    await harness.settleDelivery(mockHost.deliveries[2]!, { replyText: '@Bob one more time' })
++
++    expect(mockHost.deliveries).toHaveLength(3)
++    expect(bidCalls).not.toHaveBeenCalled()
++  })
++
++  it('discards stale bids and late replies after a new human message interrupts the room', async () => {
++    const lateBid: { resolve: ((decision: NaturalParticipationDecision) => void) | null } = {
++      resolve: null
++    }
++    let m1BidAborted = false
++    const harness = createHarness({
++      botNames: ['Alice', 'Bob', 'Carol'],
++      naturalMaxReplies: 4,
++      decider: async (input) => {
++        if (input.humanMessage === 'first-slow-bid') {
++          input.signal.addEventListener('abort', () => {
++            m1BidAborted = true
++          })
++          return new Promise<NaturalParticipationDecision>((resolve) => {
++            lateBid.resolve = resolve
++          })
++        }
++        return input.bot.id === 'bot-a'
++          ? { intent: 'answer', interest: 90, canWait: false }
++          : { intent: 'pass', interest: 0, canWait: true }
++      }
++    })
++
++    // Part A: Interruption during pending bids.
++    await harness.sendHuman('first-slow-bid')
++    await sleep(10)
++    await harness.sendHuman('second-message')
++    expect(m1BidAborted).toBe(true)
++    // Late resolution from the interrupted bid must be ignored.
++    lateBid.resolve?.({ intent: 'answer', interest: 100, canWait: false })
++
++    await harness.waitForDeliveries(1)
++    const activeTurn = mockHost.deliveries[0]!
++    expect(activeTurn.sessionId).toBe(harness.memberSessions.get('bot-a'))
++    expect(activeTurn.bodyText).toContain('second-message')
++
++    // Part B: Interruption while Alice is speaking; Bob takes the new turn; Alice settles late with @Carol!
++    await harness.sendHuman('@Bob urgent new topic')
++    await harness.waitForDeliveries(2)
++    const bobTurn = mockHost.deliveries[1]!
++    expect(bobTurn.sessionId).toBe(harness.memberSessions.get('bot-b'))
++
++    // Alice's stale reply settles late and mentions @Carol -> must NOT wake Carol or disrupt Bob!
++    await harness.settleDelivery(activeTurn, { replyText: 'Late reply @Carol please check' })
++    expect(mockHost.deliveries).toHaveLength(2)
++    expect(harness.groups.natural.stats(harness.groupId)?.activeSpeakerBotId).toBe('bot-b')
++
++    await harness.settleDelivery(bobTurn, { replyText: 'Handled urgent topic.' })
++    expect(mockHost.deliveries).toHaveLength(2)
++  })
++
++  it('handles bid timeouts, throwing/malformed deciders, speaker crashes, and watchdogs safely', async () => {
++    let clock = 10_000
++    const harness = createHarness({
++      botNames: ['Hang', 'Crash', 'BadData', 'Healthy'],
++      naturalMaxReplies: 4,
++      bidTimeoutMs: 40,
++      turnTimeoutMs: 60,
++      failureCooldownMs: 30_000,
++      now: () => clock,
++      decider: async (input) => {
++        if (input.bot.id === 'bot-a') {
++          return new Promise<NaturalParticipationDecision>((_resolve, reject) => {
++            input.signal.addEventListener(
++              'abort',
++              () => {
++                reject(new Error('bid aborted'))
++              },
++              { once: true }
++            )
++          })
++        }
++        if (input.bot.id === 'bot-b') {
++          throw new Error('adapter boom')
++        }
++        if (input.bot.id === 'bot-c') {
++          return JSON.parse('{"intent":"answer","interest":999,"canWait":"nope"}')
++        }
++        return { intent: 'answer', interest: 70, canWait: false }
++      }
++    })
++
++    await harness.sendHuman('Resilience test')
++    await harness.waitForDeliveries(1)
++    expect(mockHost.deliveries[0]?.sessionId).toBe(harness.memberSessions.get('bot-d'))
++
++    // Watchdog fires if Healthy hangs; late settlement afterwards is safely ignored as stale.
++    await sleep(90)
++    await harness.groups.natural.whenIdle(harness.groupId)
++    expect(harness.groups.natural.stats(harness.groupId)).toBeNull()
++    await harness.settleDelivery(mockHost.deliveries[0]!, { replyText: 'Too late @Crash' })
++    expect(mockHost.deliveries).toHaveLength(1)
++
++    // Session crash notification unblocks active speaker and promotes next waiting answerer.
++    clock += 60_000
++    harness.groups.setNaturalParticipationDecider(async (input) =>
++      input.bot.id === 'bot-a'
++        ? { intent: 'answer', interest: 90, canWait: false }
++        : input.bot.id === 'bot-d'
++          ? { intent: 'answer', interest: 80, canWait: true }
++          : { intent: 'pass', interest: 0, canWait: true }
++    )
++    await harness.sendHuman('Crash recovery test')
++    await harness.waitForDeliveries(2)
++    expect(mockHost.deliveries[1]?.sessionId).toBe(harness.memberSessions.get('bot-a'))
++    harness.groups.natural.onSessionFailure(mockHost.deliveries[1]!.sessionId)
++    await harness.waitForDeliveries(3)
++    expect(mockHost.deliveries[2]?.sessionId).toBe(harness.memberSessions.get('bot-d'))
++    await harness.settleDelivery(mockHost.deliveries[2]!, { replyText: 'Recovered.' })
++  })
++
++  it('prevents duplicate cycles on replayed messageId and duplicate settlement replays', async () => {
++    let decisionCalls = 0
++    const harness = createHarness({
++      botNames: ['Alice', 'Bob'],
++      decider: async (input) => {
++        decisionCalls += 1
++        return input.bot.id === 'bot-a'
++          ? { intent: 'answer', interest: 85, canWait: false }
++          : { intent: 'pass', interest: 0, canWait: true }
++      }
++    })
++
++    const id = mintAgentSessionOperationId(555)
++    await harness.sendHuman('Idempotent post', { messageId: id })
++    await harness.sendHuman('Idempotent post', { messageId: id })
++    await harness.waitForDeliveries(1)
++    expect(decisionCalls).toBe(2)
++
++    await harness.settleDelivery(mockHost.deliveries[0]!, { replyText: 'Done.' })
++    await harness.settleDelivery(mockHost.deliveries[0]!, { replyText: 'Done.' })
++    expect(mockHost.deliveries).toHaveLength(1)
++    expect(decisionCalls).toBe(2)
++  })
++
++  it('enforces permission boundaries, pauses, stops, mode changes, and thread/account isolation', async () => {
++    const seenInputs: NaturalParticipationInput[] = []
++    const harness = createHarness({
++      botNames: ['Alice', 'Bob', 'Carol'],
++      decider: async (input) => {
++        seenInputs.push(input)
++        return { intent: 'answer', interest: 80, canWait: true }
++      }
++    })
++
++    // Paused bot (Bob) is never polled and never dispatched.
++    harness.setBotPaused('bot-b', true)
++    await harness.sendHuman('Check permissions')
++    await harness.waitForDeliveries(1)
++    expect(seenInputs.map((entry) => entry.bot.id)).toEqual(['bot-a', 'bot-c'])
++    // Account isolation: each decider call only sees its own Bot record and roomId.
++    expect(seenInputs[0]?.bot.id).toBe('bot-a')
++    expect(seenInputs[1]?.bot.id).toBe('bot-c')
++    expect(seenInputs[0]?.roomId).toBe(harness.groupId)
++
++    // Stop cancels active cycle so settling or continuing dispatches nothing more.
++    await harness.groups.stop(harness.groupId)
++    await harness.settleDelivery(mockHost.deliveries[0]!, { replyText: '@Carol follow up' })
++    expect(mockHost.deliveries).toHaveLength(1)
++
++    // Disabling bots prevents any bid or turn.
++    harness.setBotsEnabled(false)
++    await expect(harness.sendHuman('When disabled')).rejects.toThrow()
++
++    // Thread isolation: messages from main room never leak into a separate thread's recentMessages.
++    harness.setBotsEnabled(true)
++    const current = harness.groups.store.get(harness.groupId)
++    harness.putGroup({
++      ...current,
++      revision: current.revision + 1,
++      threads: [
++        {
++          id: 'thread-isolated',
++          createdAt: 2,
++          members: [
++            { botId: 'bot-a', sessionId: 'bot-group-member-thread-a' },
++            { botId: 'bot-c', sessionId: 'bot-group-member-thread-c' }
++          ]
++        }
++      ]
++    })
++    seenInputs.length = 0
++    await harness.sendHuman('Thread only question', { threadId: 'thread-isolated' })
++    await harness.waitForDeliveries(2)
++    expect(seenInputs.every((entry) => entry.roomId === 'thread-isolated')).toBe(true)
++    expect(
++      seenInputs.every((entry) =>
++        entry.recentMessages.every((msg) => !msg.text.includes('Check permissions'))
++      )
++    ).toBe(true)
++
++    // Switching reply mode away from natural mid-cycle stops any further natural turns.
++    const latest = harness.groups.store.get(harness.groupId)
++    const switched = {
++      ...latest,
++      revision: latest.revision + 1,
++      replyMode: { kind: 'mentions' as const }
++    }
++    harness.putGroup(switched)
++    harness.groups.natural.onGroupUpdated(switched)
++    await harness.settleDelivery(mockHost.deliveries[1]!, { replyText: 'After mode switch' })
++    expect(mockHost.deliveries).toHaveLength(2)
++  })
++
++  it('preserves existing all, bot, and mentions reply modes unchanged with zero bid calls', async () => {
++    const bidCalls = vi.fn<NaturalParticipationDecider>(async () => ({
++      intent: 'answer',
++      interest: 100,
++      canWait: false
++    }))
++
++    // Mode: all
++    const allHarness = createHarness({
++      botNames: ['Alice', 'Bob'],
++      replyMode: { kind: 'all' },
++      decider: bidCalls
++    })
++    await allHarness.sendHuman('Hello all')
++    await allHarness.waitForDeliveries(2)
++    expect(mockHost.deliveries).toHaveLength(2)
++    expect(bidCalls).not.toHaveBeenCalled()
++    mockHost.deliveries = []
++
++    // Mode: bot
++    const botHarness = createHarness({
++      botNames: ['Alice', 'Bob'],
++      replyMode: { kind: 'bot', botId: 'bot-b' },
++      decider: bidCalls
++    })
++    await botHarness.sendHuman('Hello default')
++    await botHarness.waitForDeliveries(1)
++    expect(mockHost.deliveries).toHaveLength(1)
++    expect(mockHost.deliveries[0]?.sessionId).toBe(botHarness.memberSessions.get('bot-b'))
++    expect(bidCalls).not.toHaveBeenCalled()
++    mockHost.deliveries = []
++
++    // Mode: mentions
++    const mentionsHarness = createHarness({
++      botNames: ['Alice', 'Bob'],
++      replyMode: { kind: 'mentions' },
++      decider: bidCalls
++    })
++    await mentionsHarness.sendHuman('No mention here')
++    await sleep(20)
++    expect(mockHost.deliveries).toHaveLength(0)
++    await mentionsHarness.sendHuman('@Alice please reply')
++    await mentionsHarness.waitForDeliveries(1)
++    expect(mockHost.deliveries[0]?.sessionId).toBe(mentionsHarness.memberSessions.get('bot-a'))
++    expect(bidCalls).not.toHaveBeenCalled()
++  })
++})
+diff --git a/src/main/bots/nix-bot-group-natural-participation.test.ts b/src/main/bots/nix-bot-group-natural-participation.test.ts
+new file mode 100644
+index 00000000..33d51326
+--- /dev/null
++++ b/src/main/bots/nix-bot-group-natural-participation.test.ts
+@@ -0,0 +1,344 @@
++import type { ChildProcess } from 'node:child_process'
++import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
++import { tmpdir } from 'node:os'
++import { join } from 'node:path'
++import { setTimeout as sleep } from 'node:timers/promises'
++import { afterEach, describe, expect, it, vi } from 'vitest'
++import type { Bot } from '../../shared/bot-types'
++import { NATURAL_PARTICIPATION_TIMEOUT_MS } from './bot-group-natural-participation'
++import { cleanupHarnesses, createHarness } from './nix-bot-group-natural.test-fixture'
++import { mockHost } from './nix-bot-group-natural-host.test-fixture'
++
++vi.mock('./bot-structured-host', async (load) => {
++  const { structuredHostMock } = await import('./nix-bot-group-natural-host.test-fixture')
++  return structuredHostMock(await load<Record<string, unknown>>())
++})
++
++vi.mock('./bot-group-follow-up-delivery', async (load) => {
++  const { followUpDeliveryMock } = await import('./nix-bot-group-natural-host.test-fixture')
++  return followUpDeliveryMock(await load<Record<string, unknown>>())
++})
++
++// The packaged native exec helper isn't built under test: spawn the same binary directly.
++vi.mock('../text-generation/execution/source-control-agent-launch', async (load) => {
++  const { spawn } = await import('node:child_process')
++  return {
++    ...(await load<Record<string, unknown>>()),
++    spawnSourceControlAgent: (input: {
++      binary: string
++      args: string[]
++      cwd: string
++      env: NodeJS.ProcessEnv
++      stdinMode: 'ignore' | 'pipe'
++    }) =>
++      spawn(input.binary, input.args, {
++        cwd: input.cwd,
++        env: input.env,
++        stdio: [input.stdinMode, 'pipe', 'pipe'],
++        detached: true
++      })
++  }
++})
++
++vi.mock('../text-generation/execution/source-control-agent-termination', async (load) => ({
++  ...(await load<Record<string, unknown>>()),
++  killSourceControlAgentProcess: async (child: ChildProcess) => {
++    if (child.exitCode !== null || child.signalCode !== null || !child.pid) {
++      return
++    }
++    const closed = new Promise<void>((resolve) => child.once('close', () => resolve()))
++    process.kill(-child.pid, 'SIGTERM')
++    await closed
++  }
++}))
++
++// One script stands in for claude, codex and agy at the process boundary: it answers the
++// harness's probes, records each run and prints a decision in that CLI's output format. As
++// opencode and opencode2 it records any start at all, since neither may ever be run for a bid.
++const FAKE_CLI = String.raw`
++const fs = require('node:fs')
++const path = require('node:path')
++const dir = __dirname
++const agent = path.basename(process.argv[1])
++const args = process.argv.slice(2)
++const cfg = JSON.parse(fs.readFileSync(path.join(dir, 'behavior.json'), 'utf8'))
++const record = (entry) =>
++  fs.appendFileSync(path.join(dir, 'calls.log'), JSON.stringify({ agent, ...entry }) + '\n')
++const decision = JSON.stringify(
++  cfg.decisions[agent] ?? { intent: 'pass', interest: 0, canWait: true }
++)
++const env = {
++  codexHome: process.env.CODEX_HOME ?? null,
++  claudeConfig: process.env.CLAUDE_CONFIG_DIR ?? null
++}
++if (agent.startsWith('opencode')) {
++  record({ args, spawned: true })
++  process.exit(0)
++}
++if (agent === 'agy' && args.includes('--version')) {
++  process.stdout.write('1.5.28\n')
++  process.exit(0)
++}
++if (agent === 'agy' && args.includes('--help')) {
++  process.stdout.write('Usage of agy:\n  --mode\n  --disable-slash-commands\n  --json-schema\n  --settings\n')
++  process.exit(0)
++}
++if (agent === 'codex' && args.includes('mcp')) {
++  process.stdout.write(JSON.stringify([{ name: 'private-mcp' }]))
++  process.exit(0)
++}
++let stdin = ''
++process.stdin.on('data', (chunk) => { stdin += chunk })
++process.stdin.on('end', () => {
++  record({ args, cwd: process.cwd(), stdin, ...env })
++  if (cfg.hang) {
++    process.on('SIGTERM', () => {
++      record({ terminated: true })
++      process.exit(143)
++    })
++    setInterval(() => {}, 1000)
++    return
++  }
++  const out =
++    agent === 'claude'
++      ? JSON.stringify({ type: 'result', subtype: 'success', structured_output: JSON.parse(decision) })
++      : agent === 'agy'
++        ? JSON.stringify({ event: 'result', result: { status: 'SUCCESS', response: decision } }) + '\n'
++        : decision
++  process.stdout.write(out)
++})
++`
++
++type CallEntry = {
++  readonly agent: 'claude' | 'codex' | 'agy'
++  readonly args?: string[]
++  readonly cwd?: string
++  readonly stdin?: string
++  readonly codexHome?: string | null
++  readonly claudeConfig?: string | null
++  readonly terminated?: boolean
++}
++
++type Decision = { intent: 'answer' | 'listen' | 'pass'; interest: number; canWait: boolean }
++
++const roots: string[] = []
++
++afterEach(() => {
++  cleanupHarnesses()
++  for (const root of roots.splice(0)) {
++    rmSync(root, { recursive: true, force: true })
++  }
++})
++
++const CATALOGS: Record<string, readonly { id: string; efforts: string[] }[]> = {
++  claude: [
++    { id: 'claude-opus-5-5', efforts: ['low', 'medium', 'high'] },
++    { id: 'claude-haiku-5-5', efforts: ['low', 'medium'] }
++  ],
++  codex: [
++    { id: 'gpt-6.2-sol', efforts: ['low', 'medium', 'high'] },
++    { id: 'gpt-6-luna', efforts: ['minimal', 'low'] }
++  ],
++  antigravity: [{ id: 'gemini-4-neon-high' }, { id: 'gemini-3-flash-lite' }].map((model) => ({
++    ...model,
++    efforts: ['low']
++  }))
++}
++
++function fakeCliRoom(agents: readonly Bot['agent'][], decisions: Record<string, Decision>) {
++  const root = mkdtempSync(join(tmpdir(), 'orca-natural-cli-'))
++  roots.push(root)
++  const bin = join(root, 'bin')
++  const accounts = { claude: join(root, 'claude-account'), codex: join(root, 'codex-account') }
++  for (const dir of [bin, accounts.claude, accounts.codex, join(root, 'home')]) {
++    mkdirSync(dir, { recursive: true })
++  }
++  for (const name of ['claude', 'codex', 'agy', 'opencode', 'opencode2']) {
++    writeFileSync(join(bin, name), `#!${process.execPath}\n${FAKE_CLI}`)
++    chmodSync(join(bin, name), 0o755)
++  }
++  const setBehavior = (behavior: { hang?: boolean; decisions: Record<string, Decision> }) =>
++    writeFileSync(join(bin, 'behavior.json'), JSON.stringify(behavior))
++  setBehavior({ decisions })
++  const peeked: string[] = []
++  const sessionAgents = new Map<string, Bot['agent']>()
++  const harness = createHarness({
++    botNames: agents.map((agent) => `${agent}-bot`),
++    agents,
++    decider: 'production',
++    runtimeExtras: {
++      requireStore: () => ({ getSettings: () => ({}) }),
++      getCommitMessageAgentEnvironmentResolvers: () => ({
++        resolveBaseEnvironment: async () => ({
++          PATH: `${bin}:/usr/bin:/bin`,
++          HOME: join(root, 'home')
++        }),
++        prepareForCodexLaunch: async () => accounts.codex,
++        prepareForClaudeLaunch: async () => ({
++          configDir: accounts.claude,
++          envPatch: { CLAUDE_CONFIG_DIR: accounts.claude },
++          provenance: 'test'
++        })
++      }),
++      structuredAgentModelCatalog: async () => ({
++        peek: (sessionId: string) => {
++          peeked.push(sessionId)
++          const agent = sessionAgents.get(sessionId)
++          const models = agent ? (CATALOGS[agent] ?? []) : []
++          return {
++            unavailable: false,
++            models: models.map((model) => ({
++              id: model.id,
++              efforts: model.efforts.map((value) => ({ value }))
++            }))
++          }
++        }
++      })
++    }
++  })
++  for (const bot of harness.bots) {
++    sessionAgents.set(harness.memberSessions.get(bot.id)!, bot.agent)
++  }
++  const calls = (): CallEntry[] => {
++    try {
++      return readFileSync(join(bin, 'calls.log'), 'utf8')
++        .split('\n')
++        .filter(Boolean)
++        .map((line) => JSON.parse(line) as CallEntry)
++    } catch {
++      return []
++    }
++  }
++  const waitForCalls = async (predicate: (entries: CallEntry[]) => boolean) => {
++    const deadline = Date.now() + 10_000
++    while (!predicate(calls()) && Date.now() < deadline) {
++      await sleep(20)
++    }
++    expect(predicate(calls())).toBe(true)
++    return calls()
++  }
++  return { root, bin, accounts, harness, peeked, calls, waitForCalls, setBehavior }
++}
++
++const argAfter = (args: readonly string[] | undefined, flag: string) =>
++  args?.[args.indexOf(flag) + 1]
++
++describe('Natural participation through the production decider and real CLI processes', () => {
++  it('lets an unmentioned volunteer speak in its ordinary session after a cheap, tool-free bid', async () => {
++    const room = fakeCliRoom(['claude', 'codex'], {
++      claude: { intent: 'answer', interest: 80, canWait: false },
++      codex: { intent: 'listen', interest: 30, canWait: true }
++    })
++    const { harness } = room
++
++    await harness.sendHuman('Which approach should we take for the cache?')
++    const [delivery] = await harness.waitForDeliveries(1)
++    expect(delivery!.sessionId).toBe(harness.memberSessions.get('bot-a'))
++
++    const bids = room.calls()
++    const claude = bids.find((entry) => entry.agent === 'claude')!
++    const codex = bids.find((entry) => entry.agent === 'codex')!
++    expect(argAfter(claude.args, '--model')).toBe('claude-haiku-5-5')
++    expect(argAfter(claude.args, '--tools')).toBe('')
++    expect(claude.args).toContain('--strict-mcp-config')
++    expect(claude.args).toContain('--no-session-persistence')
++    expect(argAfter(codex.args, '--model')).toBe('gpt-6-luna')
++    expect(codex.args).toEqual(expect.arrayContaining(['-s', 'read-only', '--ephemeral']))
++    expect(codex.args).toContain('features.shell_tool=false')
++    expect(codex.args).toContain('mcp_servers={"private-mcp"={enabled=false}}')
++    for (const bid of [claude, codex]) {
++      expect(bid.stdin).toContain('Which approach should we take for the cache?')
++      expect(bid.cwd?.startsWith(room.root)).toBe(false)
++    }
++    expect(room.peeked).toEqual(
++      expect.arrayContaining([
++        harness.memberSessions.get('bot-a'),
++        harness.memberSessions.get('bot-b')
++      ])
++    )
++
++    // The turn itself goes to the member's own session: no participation model or flags in it.
++    expect(delivery!.bodyText).not.toContain('claude-haiku-5-5')
++    expect(delivery!.bodyText).toContain('Which approach should we take for the cache?')
++
++    room.setBehavior({ decisions: { codex: { intent: 'pass', interest: 5, canWait: true } } })
++    const before = room.calls().length
++    await harness.settleDelivery(delivery!, { replyText: 'Use a write-through cache keyed by id.' })
++    const after = await room.waitForCalls((entries) =>
++      entries.slice(before).some((entry) => entry.agent === 'codex')
++    )
++    const fresh = after.slice(before).find((entry) => entry.agent === 'codex')!
++    expect(fresh.stdin).toContain('Use a write-through cache keyed by id.')
++    await harness.groups.natural.whenIdle(harness.groupId)
++    expect(mockHost.deliveries).toHaveLength(1)
++  })
++
++  it('keeps each bid on its own harness account without crossing into another', async () => {
++    const room = fakeCliRoom(['claude', 'codex'], {})
++    await room.harness.sendHuman('status?')
++    const entries = await room.waitForCalls(
++      (found) => found.filter((entry) => entry.args).length >= 2
++    )
++    await room.harness.groups.natural.whenIdle(room.harness.groupId)
++    const claude = entries.find((entry) => entry.agent === 'claude')!
++    const codex = entries.find((entry) => entry.agent === 'codex')!
++    expect(claude.claudeConfig).toBe(room.accounts.claude)
++    expect(claude.codexHome).toBeNull()
++    expect(codex.codexHome).toBe(room.accounts.codex)
++    expect(codex.claudeConfig).toBeNull()
++    expect(mockHost.deliveries).toHaveLength(0)
++  })
++
++  it('runs a host Antigravity bid with the verified release and its deny-all policy', async () => {
++    const room = fakeCliRoom(['antigravity'], {
++      agy: { intent: 'answer', interest: 70, canWait: false }
++    })
++    await room.harness.sendHuman('any ideas?')
++    await room.harness.waitForDeliveries(1)
++    const bid = room.calls().find((entry) => entry.agent === 'agy')!
++    expect(argAfter(bid.args, '--model')).toBe('gemini-3-flash-lite')
++    const settings = JSON.parse(argAfter(bid.args, '--settings')!) as {
++      toolPermission: string
++      permissions: { deny: string[] }
++    }
++    expect(settings.toolPermission).toBe('strict')
++    expect(settings.permissions.deny).toEqual(
++      expect.arrayContaining(['command(*)', 'mcp(*)', 'read_file(*)', 'write_file(*)'])
++    )
++    expect(bid.args).not.toContain('--dangerously-skip-permissions')
++  })
++
++  it('kills running bids when the room stops and speaks for no one', async () => {
++    const room = fakeCliRoom(['claude', 'codex'], {})
++    room.setBehavior({ hang: true, decisions: {} })
++    await room.harness.sendHuman('long question')
++    await room.waitForCalls((entries) => entries.filter((entry) => entry.args).length >= 2)
++    await room.harness.groups.stop(room.harness.groupId)
++    await room.waitForCalls((entries) => entries.filter((entry) => entry.terminated).length >= 2)
++    await room.harness.groups.natural.whenIdle(room.harness.groupId)
++    expect(mockHost.deliveries).toHaveLength(0)
++    expect(NATURAL_PARTICIPATION_TIMEOUT_MS).toBeLessThan(8_000)
++  })
++
++  it('never runs OpenCode or OpenCode 2 for a bid, so neither volunteers', async () => {
++    const room = fakeCliRoom(['opencode', 'opencode2'], {
++      opencode: { intent: 'answer', interest: 100, canWait: false },
++      opencode2: { intent: 'answer', interest: 100, canWait: false }
++    })
++    await room.harness.sendHuman('hello?')
++    await room.harness.groups.natural.whenIdle(room.harness.groupId)
++    await sleep(100)
++    expect(room.calls()).toEqual([])
++    expect(mockHost.deliveries).toHaveLength(0)
++  })
++
++  it('still gives a directly mentioned OpenCode bot its turn, without a bid', async () => {
++    const room = fakeCliRoom(['opencode', 'opencode2'], {})
++    const { harness } = room
++    await harness.sendHuman('@opencode-bot can you check the build?')
++    const [delivery] = await harness.waitForDeliveries(1)
++    expect(delivery!.sessionId).toBe(harness.memberSessions.get(harness.bots[0]!.id))
++    await harness.groups.natural.whenIdle(harness.groupId)
++    expect(room.calls()).toEqual([])
++  })
++})
+diff --git a/src/main/bots/nix-bot-group-natural-policy.test.ts b/src/main/bots/nix-bot-group-natural-policy.test.ts
+new file mode 100644
+index 00000000..d932e4db
+--- /dev/null
++++ b/src/main/bots/nix-bot-group-natural-policy.test.ts
+@@ -0,0 +1,223 @@
++import { describe, expect, it } from 'vitest'
++import type { BotGroupMessage } from '../../shared/bots/bot-group'
++import {
++  buildNaturalRecentMessages,
++  DEFAULT_NATURAL_MAX_REPLIES,
++  parseNaturalParticipationDecision,
++  readNaturalMaxReplies
++} from './bot-group-natural-contract'
++import {
++  compareNaturalBids,
++  rankAnswerCandidates,
++  selectReevaluationCandidates,
++  type NaturalBidRecord,
++  type NaturalCandidateState
++} from './bot-group-natural-policy'
++
++describe('natural contract and deterministic policy', () => {
++  it('validates participation decisions strictly and rejects malformed values', () => {
++    expect(
++      parseNaturalParticipationDecision({ intent: 'answer', interest: 85, canWait: false })
++    ).toEqual({
++      intent: 'answer',
++      interest: 85,
++      canWait: false
++    })
++    expect(
++      parseNaturalParticipationDecision({ intent: 'listen', interest: 0, canWait: true })
++    ).toEqual({
++      intent: 'listen',
++      interest: 0,
++      canWait: true
++    })
++    expect(
++      parseNaturalParticipationDecision({ intent: 'pass', interest: 100, canWait: true })
++    ).toEqual({
++      intent: 'pass',
++      interest: 100,
++      canWait: true
++    })
++    expect(
++      parseNaturalParticipationDecision({ intent: 'speak', interest: 50, canWait: false })
++    ).toBeNull()
++    expect(
++      parseNaturalParticipationDecision({ intent: 'answer', interest: 50.5, canWait: false })
++    ).toBeNull()
++    expect(
++      parseNaturalParticipationDecision({ intent: 'answer', interest: -1, canWait: false })
++    ).toBeNull()
++    expect(
++      parseNaturalParticipationDecision({ intent: 'answer', interest: 101, canWait: false })
++    ).toBeNull()
++    expect(
++      parseNaturalParticipationDecision({ intent: 'answer', interest: 50, canWait: 'no' })
++    ).toBeNull()
++    expect(parseNaturalParticipationDecision(null)).toBeNull()
++  })
++
++  it('defaults and clamps naturalMaxReplies safely', () => {
++    expect(readNaturalMaxReplies({})).toBe(DEFAULT_NATURAL_MAX_REPLIES)
++    expect(readNaturalMaxReplies({ naturalMaxReplies: 6 })).toBe(6)
++    expect(readNaturalMaxReplies({ naturalMaxReplies: 0 })).toBe(1)
++    expect(readNaturalMaxReplies({ naturalMaxReplies: 999 })).toBe(32)
++    expect(readNaturalMaxReplies({ naturalMaxReplies: 2.5 })).toBe(DEFAULT_NATURAL_MAX_REPLIES)
++  })
++
++  it('ranks answer bids deterministically by interest, urgency, fair recency, then stable ID', () => {
++    const records: NaturalBidRecord[] = [
++      {
++        botId: 'bot-c',
++        decision: { intent: 'answer', interest: 80, canWait: true },
++        lastSpokeOrder: 0,
++        cycleSpokeCount: 0
++      },
++      {
++        botId: 'bot-a',
++        decision: { intent: 'answer', interest: 80, canWait: true },
++        lastSpokeOrder: 2,
++        cycleSpokeCount: 0
++      },
++      {
++        botId: 'bot-b',
++        decision: { intent: 'answer', interest: 80, canWait: true },
++        lastSpokeOrder: 0,
++        cycleSpokeCount: 0
++      },
++      {
++        botId: 'bot-d',
++        decision: { intent: 'answer', interest: 80, canWait: false },
++        lastSpokeOrder: 5,
++        cycleSpokeCount: 0
++      },
++      {
++        botId: 'bot-e',
++        decision: { intent: 'answer', interest: 95, canWait: true },
++        lastSpokeOrder: 9,
++        cycleSpokeCount: 0
++      },
++      {
++        botId: 'bot-f',
++        decision: { intent: 'listen', interest: 100, canWait: false },
++        lastSpokeOrder: 0,
++        cycleSpokeCount: 0
++      }
++    ]
++    expect(rankAnswerCandidates(records).map((entry) => entry.botId)).toEqual([
++      'bot-e',
++      'bot-d',
++      'bot-b',
++      'bot-c',
++      'bot-a'
++    ])
++    expect(compareNaturalBids(records[1]!, records[2]!)).toBeGreaterThan(0)
++  })
++
++  it('selects only bounded relevant waiting candidates for reevaluation', () => {
++    const candidates = new Map<string, NaturalCandidateState>([
++      [
++        'bot-a',
++        {
++          botId: 'bot-a',
++          status: 'waiting',
++          lastDecision: { intent: 'answer', interest: 90, canWait: false },
++          cycleSpokeCount: 1,
++          consecutiveListenCount: 0
++        }
++      ],
++      [
++        'bot-b',
++        {
++          botId: 'bot-b',
++          status: 'waiting',
++          lastDecision: { intent: 'answer', interest: 70, canWait: true },
++          cycleSpokeCount: 0,
++          consecutiveListenCount: 0
++        }
++      ],
++      [
++        'bot-c',
++        {
++          botId: 'bot-c',
++          status: 'waiting',
++          lastDecision: { intent: 'listen', interest: 50, canWait: true },
++          cycleSpokeCount: 0,
++          consecutiveListenCount: 1
++        }
++      ],
++      [
++        'bot-d',
++        {
++          botId: 'bot-d',
++          status: 'passed',
++          lastDecision: { intent: 'pass', interest: 0, canWait: true },
++          cycleSpokeCount: 0,
++          consecutiveListenCount: 0
++        }
++      ],
++      [
++        'bot-e',
++        {
++          botId: 'bot-e',
++          status: 'cooled-down',
++          lastDecision: { intent: 'answer', interest: 95, canWait: false },
++          cycleSpokeCount: 0,
++          consecutiveListenCount: 0
++        }
++      ]
++    ])
++    const selected = selectReevaluationCandidates({
++      candidates,
++      eligibleBotIds: new Set(['bot-a', 'bot-b', 'bot-c', 'bot-d', 'bot-e']),
++      lastSpokeOrder: new Map([['bot-a', 1]]),
++      lastSpeakerBotId: 'bot-a',
++      maxRepliesPerBot: 2,
++      maxCandidates: 2
++    })
++    expect(selected).toEqual(['bot-b', 'bot-c'])
++  })
++
++  it('omits NO_REPLY, errored, and revoked turns from natural recentMessages', () => {
++    const messages: BotGroupMessage[] = [
++      {
++        id: 'm1',
++        groupId: 'g1',
++        sequence: 1,
++        author: { kind: 'owner' },
++        text: 'Check status',
++        createdAt: 10,
++        turns: [
++          {
++            operationId: 'op-ok',
++            botId: 'bot-a',
++            botName: 'Alice',
++            avatar: null,
++            agent: 'claude',
++            sessionId: 'bot-group-member-a',
++            reply: 'All green.'
++          },
++          {
++            operationId: 'op-quiet',
++            botId: 'bot-b',
++            botName: 'Bob',
++            avatar: null,
++            agent: 'codex',
++            sessionId: 'bot-group-member-b',
++            reply: 'NO_REPLY'
++          },
++          {
++            operationId: 'op-err',
++            botId: 'bot-c',
++            botName: 'Carol',
++            avatar: null,
++            agent: 'claude',
++            sessionId: 'bot-group-member-c',
++            error: 'crashed',
++            reply: 'ignored'
++          }
++        ]
++      }
++    ]
++    const recent = buildNaturalRecentMessages(messages, new Map())
++    expect(recent.map((entry) => entry.text)).toEqual(['Check status', 'All green.'])
++  })
++})
+diff --git a/src/main/bots/nix-bot-group-natural.test-fixture.ts b/src/main/bots/nix-bot-group-natural.test-fixture.ts
+new file mode 100644
+index 00000000..cdb6de16
+--- /dev/null
++++ b/src/main/bots/nix-bot-group-natural.test-fixture.ts
+@@ -0,0 +1,204 @@
++import { mkdtempSync, rmSync } from 'node:fs'
++import { tmpdir } from 'node:os'
++import { join } from 'node:path'
++import { setTimeout as sleep } from 'node:timers/promises'
++import { expect, vi } from 'vitest'
++import type { Bot } from '../../shared/bot-types'
++import type { BotGroup, BotGroupMessage } from '../../shared/bots/bot-group'
++import { OrchestrationDb } from '../runtime/orchestration/db/orchestration-db'
++import type { OrcaRuntimeService } from '../runtime/orca-runtime'
++import { mintAgentSessionOperationId } from '../runtime/orchestration/mailbox/structured-pointer/structured-pointer-operation-id'
++import { noteBotGroupMemberReply } from './bot-group-latest'
++import type { NaturalParticipationDecider } from './bot-group-natural-contract'
++import { runtimeBotGroups, type BotGroupRuntime } from './bot-group-runtime'
++import { makeTestBot } from './bot.test-fixture'
++import {
++  makeTurnSnapshot,
++  mockHost,
++  resetMockHost,
++  type RecordedDelivery
++} from './nix-bot-group-natural-host.test-fixture'
++
++export type NaturalBotGroup = BotGroup
++
++export type TestHarness = {
++  readonly groups: BotGroupRuntime
++  readonly groupId: string
++  readonly bots: Bot[]
++  readonly memberSessions: Map<string, string>
++  setBotsEnabled: (enabled: boolean) => void
++  setBotPaused: (botId: string, paused: boolean) => void
++  putGroup: (group: NaturalBotGroup) => void
++  sendHuman: (
++    text: string,
++    options?: { messageId?: string; threadId?: string }
++  ) => Promise<BotGroupMessage>
++  settleDelivery: (
++    delivery: RecordedDelivery,
++    options?: { outcome?: 'success' | 'failure'; replyText?: string | null }
++  ) => Promise<void>
++  waitForDeliveries: (count: number) => Promise<RecordedDelivery[]>
++  cleanup: () => void
++}
++
++const cleanups: (() => void)[] = []
++
++export function cleanupHarnesses(): void {
++  while (cleanups.length > 0) {
++    cleanups.pop()?.()
++  }
++  resetMockHost()
++}
++
++export function createHarness(options: {
++  readonly botNames: readonly string[]
++  readonly replyMode?: NaturalBotGroup['replyMode']
++  readonly naturalMaxReplies?: number
++  /** 'production' keeps the runtime's own participation decider. */
++  readonly decider?: NaturalParticipationDecider | 'production'
++  readonly agents?: readonly Bot['agent'][]
++  readonly runtimeExtras?: Record<string, unknown>
++  readonly now?: () => number
++  readonly bidConcurrency?: number
++  readonly bidTimeoutMs?: number
++  readonly turnTimeoutMs?: number
++  readonly maxReevaluateCandidates?: number
++  readonly failureCooldownMs?: number
++}): TestHarness {
++  const dir = mkdtempSync(join(tmpdir(), 'orca-natural-coord-'))
++  const db = new OrchestrationDb(join(dir, 'o.db'))
++
++  let botsEnabled = true
++  const bots = options.botNames.map((name, index) =>
++    makeTestBot({
++      id: `bot-${String.fromCharCode(97 + index)}`,
++      name,
++      agent: options.agents?.[index] ?? (index % 2 === 0 ? 'claude' : 'codex'),
++      paused: false
++    })
++  )
++  const memberSessions = new Map(bots.map((bot) => [bot.id, `bot-group-member-${bot.id}`]))
++  const groupId = 'group-natural-1'
++
++  const runtime = {
++    getOrchestrationDb: () => db,
++    bots: {
++      assertEnabled: () => {
++        if (!botsEnabled) {
++          throw new Error('Bots disabled')
++        }
++      },
++      enabled: () => botsEnabled,
++      list: () => bots
++    },
++    notifyBotGroupsChanged: vi.fn(),
++    ensureStructuredAgentSessionHost: vi.fn(async () => undefined),
++    updateFolderWorkspace: vi.fn(async () => undefined),
++    ...options.runtimeExtras
++  }
++
++  const orca = runtime as unknown as OrcaRuntimeService
++  const groups = runtimeBotGroups(orca)
++  if (options.decider !== 'production') {
++    groups.setNaturalParticipationDecider(
++      options.decider ?? (async () => ({ intent: 'pass', interest: 0, canWait: true }))
++    )
++  }
++  groups.natural.configure({
++    ...(options.now ? { now: options.now } : {}),
++    ...(options.bidConcurrency !== undefined ? { bidConcurrency: options.bidConcurrency } : {}),
++    ...(options.bidTimeoutMs !== undefined ? { bidTimeoutMs: options.bidTimeoutMs } : {}),
++    ...(options.turnTimeoutMs !== undefined ? { turnTimeoutMs: options.turnTimeoutMs } : {}),
++    ...(options.maxReevaluateCandidates !== undefined
++      ? { maxReevaluateCandidates: options.maxReevaluateCandidates }
++      : {}),
++    ...(options.failureCooldownMs !== undefined
++      ? { failureCooldownMs: options.failureCooldownMs }
++      : {})
++  })
++
++  const putGroup = (group: NaturalBotGroup): void => {
++    groups.store.put(group)
++  }
++
++  putGroup({
++    id: groupId,
++    name: 'Team Room',
++    hostId: 'local',
++    revision: 1,
++    folder: '/work/team',
++    folderWorkspaceId: 'folder:team',
++    createdAt: 1,
++    members: bots.map((bot) => ({ botId: bot.id, sessionId: memberSessions.get(bot.id)! })),
++    replyMode: options.replyMode ?? { kind: 'natural' },
++    ...(options.naturalMaxReplies !== undefined
++      ? { naturalMaxReplies: options.naturalMaxReplies }
++      : {})
++  })
++
++  let msgCounter = 1
++  const sendHuman = async (
++    text: string,
++    sendOpts?: { messageId?: string; threadId?: string }
++  ): Promise<BotGroupMessage> => {
++    const revision = groups.store.get(groupId).revision
++    const messageId = sendOpts?.messageId ?? mintAgentSessionOperationId(100 + msgCounter++)
++    return groups.send({
++      groupId,
++      ...(sendOpts?.threadId ? { threadId: sendOpts.threadId } : {}),
++      revision,
++      messageId,
++      text
++    })
++  }
++
++  const settleDelivery = async (
++    delivery: RecordedDelivery,
++    settleOpts?: { outcome?: 'success' | 'failure'; replyText?: string | null }
++  ): Promise<void> => {
++    const outcome = settleOpts?.outcome ?? 'success'
++    const replyText =
++      settleOpts && 'replyText' in settleOpts ? (settleOpts.replyText ?? null) : 'Ack.'
++    const key = `${delivery.sessionId}:${delivery.operationId}`
++    mockHost.journalByKey.set(key, makeTurnSnapshot(delivery.operationId, outcome, replyText))
++    await noteBotGroupMemberReply(orca, delivery.sessionId, delivery.operationId)
++    await groups.natural.whenIdle(groupId)
++  }
++
++  const waitForDeliveries = async (count: number): Promise<RecordedDelivery[]> => {
++    const deadline = Date.now() + 2_000
++    while (mockHost.deliveries.length < count && Date.now() < deadline) {
++      await sleep(5)
++    }
++    expect(mockHost.deliveries.length).toBeGreaterThanOrEqual(count)
++    return mockHost.deliveries
++  }
++
++  const cleanup = (): void => {
++    groups.natural.onGroupDeleted(groupId)
++    db.close()
++    rmSync(dir, { recursive: true, force: true })
++  }
++  cleanups.push(cleanup)
++
++  return {
++    groups,
++    groupId,
++    bots,
++    memberSessions,
++    setBotsEnabled: (enabled) => {
++      botsEnabled = enabled
++    },
++    setBotPaused: (botId, paused) => {
++      const target = bots.find((entry) => entry.id === botId)
++      if (target) {
++        target.paused = paused
++      }
++    },
++    putGroup,
++    sendHuman,
++    settleDelivery,
++    waitForDeliveries,
++    cleanup
++  }
++}
+diff --git a/src/main/bots/nix-bot-group-participation-harnesses.test.ts b/src/main/bots/nix-bot-group-participation-harnesses.test.ts
+index 0383b007..842f3c91 100644
+--- a/src/main/bots/nix-bot-group-participation-harnesses.test.ts
++++ b/src/main/bots/nix-bot-group-participation-harnesses.test.ts
+@@ -409,7 +409,12 @@ describe('harness execution isolation and capability checks', () => {
+       const direct = await runParticipationHarness(
+         {
+           agent,
+-          command: { binary: `/bin/${agent}`, prefixArgs: [], env: { PATH: '/usr/bin' } },
++          command: {
++            binary: `/bin/${agent}`,
++            prefixArgs: [],
++            env: { PATH: '/usr/bin' },
++            isSandboxed: false
++          },
+           model: 'local/qwen-7b',
+           prompt: 'test',
+           timeoutMs: 5_000
+diff --git a/src/main/runtime/orchestration/db/bot-groups/bot-group-store-db.ts b/src/main/runtime/orchestration/db/bot-groups/bot-group-store-db.ts
+index c7563923..75f04489 100644
+--- a/src/main/runtime/orchestration/db/bot-groups/bot-group-store-db.ts
++++ b/src/main/runtime/orchestration/db/bot-groups/bot-group-store-db.ts
+@@ -8,6 +8,7 @@ import type { BotGroup, BotGroupLatest } from '../../../../../shared/bots/bot-gr
+ import { withoutClearedRoster } from '../../../../bots/bot-group-store-tables'
+ import type { OrchestrationDbConnection } from '../orchestration-db'
+ import * as botGroupMessageDbMethods from './bot-group-messages-db'
++import { appendBotGroupTurn } from './bot-group-turn-append-db'
+ import { botGroupOwnsFolder, parseRecord, readRecords } from './bot-group-records-db'
+ import { botGroupMailDbMethods } from './bot-group-peer-mail-db'
+ import {
+@@ -247,7 +248,8 @@ const botGroupStoreDbMethods = {
+   putBotGroup,
+   deleteBotGroup,
+   ...botGroupMailDbMethods,
+-  ...botGroupMessageDbMethods
++  ...botGroupMessageDbMethods,
++  appendBotGroupTurn
+ }
+ 
+ export type BotGroupStoreDbMethods = typeof botGroupStoreDbMethods
+diff --git a/src/main/runtime/orchestration/db/bot-groups/bot-group-turn-append-db.ts b/src/main/runtime/orchestration/db/bot-groups/bot-group-turn-append-db.ts
+new file mode 100644
+index 00000000..b78cdbf8
+--- /dev/null
++++ b/src/main/runtime/orchestration/db/bot-groups/bot-group-turn-append-db.ts
+@@ -0,0 +1,36 @@
++import type { BotGroupMessage, BotGroupTurn } from '../../../../../shared/bots/bot-group'
++import type { OrchestrationDbConnection } from '../orchestration-db'
++import {
++  getBotGroupMessage,
++  runBotGroupTransaction,
++  updateBotGroupMessage
++} from './bot-group-messages-db'
++
++/** Adds one turn to a stored post with its pending context, for a speaker picked after posting. */
++export function appendBotGroupTurn(
++  this: OrchestrationDbConnection,
++  messageId: string,
++  turn: BotGroupTurn,
++  context: string
++): BotGroupMessage | null {
++  let updated: BotGroupMessage | null = null
++  runBotGroupTransaction.call(this, () => {
++    const current = getBotGroupMessage.call(this, messageId)
++    if (!current) {
++      return
++    }
++    const next: BotGroupMessage = {
++      ...current,
++      turns: [...current.turns, turn]
++    }
++    updateBotGroupMessage.call(this, next)
++    this.db
++      .prepare('INSERT INTO bot_group_operations(operation_id, message_id) VALUES (?, ?)')
++      .run(turn.operationId, current.id)
++    this.db
++      .prepare('INSERT INTO bot_group_pending(operation_id, group_id, context) VALUES (?, ?, ?)')
++      .run(turn.operationId, current.groupId, context)
++    updated = getBotGroupMessage.call(this, current.id)
++  })
++  return updated
++}

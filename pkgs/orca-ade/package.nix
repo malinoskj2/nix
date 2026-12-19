@@ -283,6 +283,7 @@ stdenv.mkDerivation (finalAttrs: {
     ./codex-model-settings.patch
     ./bot-group-natural-settings.patch
     ./bot-group-participation.patch
+    ./bot-group-natural-coordinator.patch
   ];
 
   postPatch = ''
@@ -586,6 +587,10 @@ stdenv.mkDerivation (finalAttrs: {
       src/main/bots/nix-bot-group-participation.test.ts \
       src/main/bots/nix-bot-group-participation-harnesses.test.ts \
       src/main/bots/nix-bot-group-participation-agy-sandbox.test.ts \
+      src/main/bots/nix-bot-group-natural-policy.test.ts \
+      src/main/bots/nix-bot-group-natural-coordinator.test.ts \
+      src/main/bots/nix-bot-group-natural-lifecycle.test.ts \
+      src/main/bots/nix-bot-group-natural-participation.test.ts \
       ${lib.optionalString (
         hostBotCommands != { }
       ) "src/main/runtime/agent-session/launch/nix-generated-host-bot-launch.test.ts"}
