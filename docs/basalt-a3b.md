@@ -17,8 +17,10 @@ Restart OpenCode after a complete service stop/start, which replaces the key.
 | `local-basalt/qwen4-35b-a3b-aktor` | Qwen 4 aktor NVMe | SSD (`ple-io direct`) |
 | `local-basalt/qwen4-35b-a3b-aktor-ram` | Qwen 4 aktor RAM | RAM (`ple-io ram`) |
 | `local-basalt/qwen4-35b-a3b-aktor-12g` | Qwen 4 aktor NVMe 12G | SSD (`ple-io direct`) |
+| `local-basalt/muse-glimmer-1.5` | Muse Glimmer 1.5 | dense, none |
 
-The 12G aliases are described in [Half-VRAM aliases](#half-vram-aliases).
+The 12G aliases are described in [Half-VRAM aliases](#half-vram-aliases), and
+Muse Glimmer 1.5 in [its own section](#muse-glimmer-15).
 
 The uncensored aliases use the single catalog entry `qwen4-35b-a3b-uncensored`.
 The aktor aliases are a separate option, described in
@@ -51,11 +53,13 @@ measurable for DFlash 2, which this profile uses; it makes the MTP drafter
 faster on prose and long context but still slower than DFlash 2 on code
 (see [Speed](#speed)). The pack is therefore used unmodified.
 
-The A3B service builds Basalt 0.7.2 for Blackwell `sm_120` and `qwen4exp`.
-Its source hash is pinned separately from the regular Qwen engine.
-The launcher supplies FFmpeg's shared libraries for Basalt's video decoder.
-The [upstream 0.7.2 release](https://github.com/jesdga95/basalt/releases/tag/v0.7.2)
-retains version 2 packs and configuration files.
+The A3B service builds Basalt 0.10.0 for Blackwell `sm_120`, with only the
+`qwen4exp` and `museglimmer` architectures, the same build the regular Qwen
+engine uses. The launcher supplies FFmpeg's shared libraries for Basalt's
+video decoder. The
+[upstream 0.10.0 release](https://github.com/jesdga95/basalt/releases/tag/v0.10.0)
+keeps version 2 packs and configuration files. The measurements on this page
+were taken on 0.7.1 and 0.7.2.
 
 Both modes configure DFlash 2, int8 KV, 262,144 context tokens, one request
 at a time (`max-running 1`), dynamic vision, and a 2 GiB resident RAM budget.
@@ -128,7 +132,7 @@ RTX 5090 setup, by Maxrio9 and Nipale-ai.
   `63b439c998e2352d31b1dd4d4dc399c2fe787dc2` (branch `qwen4-nvfp4-rtx5090`,
   the commit their `ENGINE_PIN.json` names for the RTX 5090), built for
   `sm_120` and `qwen4exp` with the same Python packages as our Basalt. It is
-  installed next to Basalt 0.7.2, which the other aliases keep using.
+  installed next to Basalt 0.10.0, which the other aliases use.
 - Pack: the catalog entry `qwen4-35b-a3b-aktor-bq6k` pins their Pack B-Q6K,
   `aktor-lab/Qwen4-35B-A3B-Basalt-NVFP4` at
   `9425d7907248e95455ed4d54334e140411709d3d`, file
@@ -216,6 +220,32 @@ The count comes from a 12 GiB target, with 13 GiB as the ceiling:
 These are estimates; the peak still needs measuring at load and after a
 long prompt. Decode is slower than the full-VRAM aliases, since most routed
 experts miss the GPU, and uses more CPU.
+
+## Muse Glimmer 1.5
+
+`local-basalt/muse-glimmer-1.5` serves Meta's Muse Glimmer 1.5 30B (dense,
+Apache-2.0) with text, image and video input, tools and reasoning effort
+`low` to `xhigh`.
+
+- Pack: the catalog entry `muse-glimmer-1.5-30b` pins jesdga's official
+  `jesdga/Muse-Glimmer-1.5-Basalt` at
+  `cc9927ff66a17699b784c3840ca2537e61a841d3`, file
+  `Muse-Glimmer-1.5-30B-NVFP4.basalt`, 19,307,681,408 bytes, SHA-256
+  `81e22de281e86879333edc91f5a0b1c9e0bbd98c58f9a6da013921260cab385e`. It is
+  Meta's NVFP4 release repacked bit for bit, with the vision tower and Meta's
+  DFlash 2 drafter. It needs Basalt 0.10.0 or later.
+- Flags: `--max-context 1048576`, the model's whole context, with
+  `--kv nvfp4`, Meta's KV recipe (E2M1 cells on the 13 global layers, fp16
+  rings on the 39 window layers, 3.7 KiB a position). Upstream's 0.10.0
+  release notes give that as the setting with which a million positions fit
+  one RTX 5090 beside the drafter and the vision tower; `int8` measures
+  slightly closer to BF16 (KLD 0.0493 against 0.0538) but takes 6.9 KiB a
+  position. `--max-running 1`, `--vision dynamic`, and the drafter at the
+  engine's default `--spec 16`. The VRAM reserve is the model's own 1 GiB;
+  there is no `ple-io`, expert cache or resident budget for a dense model.
+
+It shares the listener, key, bridge, staging, SSD-only rule, idle unload and
+the exclusive group with the Qwen 4 aliases.
 
 ## Process lifetime
 

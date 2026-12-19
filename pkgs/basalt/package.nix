@@ -28,13 +28,13 @@ let
 in
 cudaPackages.backendStdenv.mkDerivation (finalAttrs: {
   pname = "basalt";
-  version = "0.7.2";
+  version = "0.10.0";
 
   src = fetchFromGitHub {
     owner = "jesdga95";
     repo = "basalt";
-    tag = "v0.7.2";
-    hash = "sha256-XL+FJri0ESYZNHGE+plkNxU4AdAB1q+jVQsAbRKDewY=";
+    tag = "v${finalAttrs.version}";
+    hash = "sha256-53agA1fJClUF39AYfy4jUxFDfxe9W0bx58UAOTqqVv8=";
   };
 
   nativeBuildInputs = [
@@ -51,13 +51,23 @@ cudaPackages.backendStdenv.mkDerivation (finalAttrs: {
     libcublas
   ];
 
-  # Only Qwen 4's architecture: every other model's kernels are most of the build time.
+  # Only the architectures we serve, Qwen 4's and Muse Glimmer's: every other model's kernels are most of the build time.
   cmakeFlags = [
-    (lib.cmakeFeature "BASALT_MODELS" "qwen4exp")
+    (lib.cmakeFeature "BASALT_MODELS" "qwen4exp;museglimmer")
     (lib.cmakeFeature "CMAKE_CUDA_ARCHITECTURES" cudaPackages.flags.cmakeCudaArchitecturesString)
     (lib.cmakeBool "BUILD_TESTING" false)
     (lib.cmakeBool "BASALT_NVTX" false)
+    # basalt-server passes the Nix Python; upstream would otherwise fetch uv and sync a .venv.
+    (lib.cmakeBool "BASALT_PYTHON_ENV" false)
   ];
+
+  # Nix supplies the server's Python packages, so the start check asks only that each one uv.lock names is there, as it
+  # does for a distribution's interpreter, not for uv.lock's exact versions.
+  postPatch = ''
+    substituteInPlace serve/doctor.py --replace-fail \
+      'line = package_problem(wanted, installed_version, managed=externally_managed())' \
+      'line = package_problem(wanted, installed_version, managed=True)'
+  '';
 
   # The engine finds serve/, tools/ and data/ in the directory above its binary, and builds into the source tree's bin/.
   installPhase = ''
@@ -77,9 +87,22 @@ cudaPackages.backendStdenv.mkDerivation (finalAttrs: {
     runHook postInstall
   '';
 
+  # The start check reads the packages the server needs from uv.lock.
+  postInstall = ''
+    cp ../pyproject.toml ../uv.lock $out/share/basalt/
+  '';
+
+  # Basalt dlopens cuBLAS by name; its RUNPATH names only the compiler's toolkit folder, which has no cuBLAS here.
+  postFixup = ''
+    for program in $out/share/basalt/bin/*; do
+      patchelf --add-rpath ${lib.getLib cudaPackages.libcublas}/lib "$program"
+    done
+  '';
+
   doInstallCheck = true;
   installCheckPhase = ''
-    $out/bin/basalt --version | grep -Fx v0.7.2
+    $out/bin/basalt --version | grep -Fx v${finalAttrs.version}
+    (cd $out/share/basalt && ${python.interpreter} -c 'from serve.doctor import environment_problems as p; e = p(); print(*e); assert not e')
   '';
 
   passthru = {
@@ -109,7 +132,7 @@ cudaPackages.backendStdenv.mkDerivation (finalAttrs: {
   };
 
   meta = {
-    description = "Basalt: local LLM inference engine for NVIDIA Blackwell GPUs, built for Qwen 4's qwen4exp architecture";
+    description = "Basalt: local LLM inference engine for NVIDIA Blackwell GPUs, built for the qwen4exp (Qwen 4) and museglimmer (Muse Glimmer 1.5) architectures";
     homepage = "https://github.com/jesdga95/basalt";
     license = lib.licenses.mit;
     platforms = [ "x86_64-linux" ];
