@@ -365,15 +365,23 @@ class SandboxAliasTest(Harness):
         self.assertEqual(alias, "sandbox-claude-participation")
         self.assertEqual(args, ["--participation", "--claude", "--flag"])
 
-    def test_participation_refuses_antigravity_and_opencode(self):
-        isolated = self.home / "orca-participation-xyz"
-        for agent in ("antigravity", "agy", "opencode"):
+    def test_participation_allows_antigravity_outside_git(self):
+        isolated = self.home / "orca-participation-agy"
+        isolated.mkdir(parents=True)
+        for agent in ("antigravity", "agy"):
             with self.subTest(agent=agent):
-                result = self.launch(isolated, agent, ORCA_BOT_PARTICIPATION="1")
-                self.assertEqual(result.returncode, 2)
-                self.assertIn("supports only claude and codex", result.stderr)
-        # Without ORCA_BOT_PARTICIPATION=1, default-account claude/codex outside Git still fails closed.
-        for agent in ("claude", "codex"):
+                alias, cwd, args = self.alias(self.launch(isolated, agent, ORCA_BOT_PARTICIPATION="1"))
+                self.assertEqual(alias, "sandbox-antigravity-participation")
+                self.assertEqual(cwd, str(isolated))
+                self.assertEqual(args, ["--participation", "--antigravity", "--flag"])
+
+    def test_participation_refuses_opencode(self):
+        isolated = self.home / "orca-participation-xyz"
+        result = self.launch(isolated, "opencode", ORCA_BOT_PARTICIPATION="1")
+        self.assertEqual(result.returncode, 2)
+        self.assertIn("supports only claude, codex and antigravity", result.stderr)
+        # Without ORCA_BOT_PARTICIPATION=1, default-account agents outside Git still fail closed.
+        for agent in ("claude", "codex", "antigravity"):
             with self.subTest(non_participation=agent):
                 result = self.launch(isolated, agent)
                 self.assertEqual(result.returncode, 2)

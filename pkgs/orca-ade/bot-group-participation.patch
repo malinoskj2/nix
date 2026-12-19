@@ -1,139 +1,93 @@
-diff --git a/src/main/bots/bot-group-participation-agy-sandbox.ts b/src/main/bots/bot-group-participation-agy-sandbox.ts
+diff --git a/src/main/bots/bot-group-participation-agy-output.ts b/src/main/bots/bot-group-participation-agy-output.ts
 new file mode 100644
-index 00000000..bfa46722
+index 00000000..c6520141
 --- /dev/null
-+++ b/src/main/bots/bot-group-participation-agy-sandbox.ts
-@@ -0,0 +1,127 @@
-+import { randomUUID } from 'node:crypto'
-+import { lstat, mkdtemp, realpath, rm } from 'node:fs/promises'
-+import { dirname, join, resolve } from 'node:path'
-+import { savedChatAuthOverridesAgyHost } from '../antigravity/antigravity-chat-route'
-+import { antigravityUserHome } from '../antigravity/antigravity-chat-user-skills'
-+import {
-+  antigravitySessionSlotDir,
-+  resolveAntigravitySessionSlot
-+} from '../antigravity/antigravity-session-store'
-+import { botHomeFolder, botsRootFolder } from './bot-home'
++++ b/src/main/bots/bot-group-participation-agy-output.ts
+@@ -0,0 +1,54 @@
++export type AntigravityInit = { readonly model?: unknown; readonly permission_mode?: unknown }
 +
-+export type AntigravitySandboxRoute = {
-+  readonly dataDirectory: string
-+  readonly botHome: string
-+  readonly botsRoot: string
++type AntigravityEvents = {
++  readonly init: AntigravityInit | null
++  readonly structuredOutput: unknown
 +}
 +
-+export type PreparedAntigravitySandboxRun = {
-+  readonly cwd: string
-+  readonly storeArgs: readonly string[]
-+  readonly env: NodeJS.ProcessEnv
-+  readonly cleanup: () => Promise<void>
++export function isRecord(value: unknown): value is Record<string, unknown> {
++  return typeof value === 'object' && value !== null && !Array.isArray(value)
 +}
 +
-+export type AntigravitySandboxPreparation =
-+  | ({ readonly ok: true } & PreparedAntigravitySandboxRun)
-+  | { readonly ok: false; readonly reason: string }
-+
-+const WORKSPACE_PREFIX = '.orca-participation-'
-+
-+function defaultBotsRoot(): string | undefined {
-+  try {
-+    return botsRootFolder()
-+  } catch {
-+    return undefined
-+  }
-+}
-+
-+export function resolveAntigravitySandboxRoute(input: {
-+  readonly folder?: string
-+  readonly botHomePath?: string
-+  readonly botsRoot?: string
-+  readonly dataDirectory?: string
-+  readonly antigravityChatAuth?: unknown
-+}):
-+  | { readonly ok: true; readonly route: AntigravitySandboxRoute }
-+  | { readonly ok: false; readonly reason: string } {
-+  if (savedChatAuthOverridesAgyHost(input.antigravityChatAuth)) {
-+    return { ok: false, reason: 'sandboxed_antigravity_requires_agy_login' }
-+  }
-+  if (!input.dataDirectory) {
-+    return { ok: false, reason: 'sandboxed_antigravity_data_directory_unavailable' }
-+  }
-+  const botsRoot = input.botsRoot ?? defaultBotsRoot()
-+  const botHome =
-+    input.botHomePath ??
-+    (input.folder && botsRoot ? botHomeFolder({ folder: input.folder }, botsRoot) : undefined)
-+  if (!botsRoot || !botHome) {
-+    return { ok: false, reason: 'sandboxed_antigravity_bot_home_unavailable' }
-+  }
-+  return { ok: true, route: { dataDirectory: input.dataDirectory, botHome, botsRoot } }
-+}
-+
-+async function realDirectory(path: string): Promise<string | null> {
-+  const stats = await lstat(path).catch(() => null)
-+  if (!stats || stats.isSymbolicLink() || !stats.isDirectory()) {
-+    return null
-+  }
-+  return await realpath(path).catch(() => null)
-+}
-+
-+async function removeOwnedDirectory(path: string): Promise<void> {
-+  const stats = await lstat(path).catch(() => null)
-+  if (!stats) {
-+    return
-+  }
-+  await rm(path, { recursive: !stats.isSymbolicLink(), force: true }).catch(() => undefined)
-+}
-+
-+/**
-+ * The sandbox launcher only starts agy from a Git checkout or a bot home, and mounts only an agy
-+ * store under Orca's own agy-sessions folder. A decision therefore runs from a fresh empty folder
-+ * inside the bot's own home, which keeps the bot's sandbox identity, and in a store of its own
-+ * that the launcher seeds with that sandbox's agy login; both are deleted afterwards.
-+ */
-+export async function prepareAntigravitySandboxRun(
-+  route: AntigravitySandboxRoute,
-+  env: NodeJS.ProcessEnv
-+): Promise<AntigravitySandboxPreparation> {
-+  const [botHome, botsRoot] = await Promise.all([
-+    realDirectory(route.botHome),
-+    realDirectory(route.botsRoot)
-+  ])
-+  if (!botHome || !botsRoot || dirname(botHome) !== botsRoot) {
-+    return { ok: false, reason: 'sandboxed_antigravity_bot_home_invalid' }
-+  }
-+  const declaredData = env.ORCA_USER_DATA_PATH
-+  if (declaredData && resolve(declaredData) !== resolve(route.dataDirectory)) {
-+    return { ok: false, reason: 'sandboxed_antigravity_data_directory_mismatch' }
-+  }
-+  const geminiDir = join(antigravityUserHome(env), '.gemini')
-+  const storeId = randomUUID()
-+  const slot = resolveAntigravitySessionSlot(route.dataDirectory, storeId, geminiDir)
-+  if (slot.slotDir !== resolve(antigravitySessionSlotDir(route.dataDirectory, storeId))) {
-+    return { ok: false, reason: 'sandboxed_antigravity_store_outside_orca_data' }
-+  }
-+  let cwd: string
-+  try {
-+    cwd = await mkdtemp(join(botHome, WORKSPACE_PREFIX))
-+  } catch {
-+    return { ok: false, reason: 'sandboxed_antigravity_workspace_failed' }
-+  }
-+  return {
-+    ok: true,
-+    cwd,
-+    storeArgs: ['--gemini-dir', geminiDir, '--app-data-dir', slot.appDataArg],
-+    env: {
-+      ...env,
-+      ORCA_USER_DATA_PATH: route.dataDirectory,
-+      AGENT_SANDBOX_AGY_HOME: slot.slotDir
-+    },
-+    cleanup: async () => {
-+      await removeOwnedDirectory(slot.slotDir)
-+      await removeOwnedDirectory(cwd)
++export function antigravityEvents(stdout: string): AntigravityEvents {
++  let init: AntigravityInit | null = null
++  let structuredOutput: unknown
++  for (const line of stdout.split('\n')) {
++    if (!line.includes('"init"') && !line.includes('"result"')) {
++      continue
++    }
++    let event: unknown
++    try {
++      event = JSON.parse(line)
++    } catch {
++      continue
++    }
++    if (!isRecord(event)) {
++      continue
++    }
++    if (event.event === 'init' && isRecord(event.init) && !init) {
++      init = event.init
++    } else if (event.event === 'result' && isRecord(event.result)) {
++      structuredOutput = event.result.structured_output
 +    }
 +  }
++  return { init, structuredOutput }
++}
++
++/** agy reports the policy and model a run actually used; anything but the strict policy or the
++ *  requested model (a permission bypass or a silent model fallback) discards the answer. */
++export function antigravityRunMismatch(
++  init: AntigravityInit | null,
++  model: string,
++  effort?: string
++): string | null {
++  if (!init) {
++    return 'antigravity_init_missing'
++  }
++  if (init.permission_mode !== 'strict') {
++    return 'antigravity_permission_mode_not_strict'
++  }
++  const accepted = effort ? [model, `${model}-${effort}`] : [model]
++  return typeof init.model === 'string' && accepted.includes(init.model)
++    ? null
++    : 'antigravity_model_mismatch'
++}
+diff --git a/src/main/bots/bot-group-participation-agy-sandbox.ts b/src/main/bots/bot-group-participation-agy-sandbox.ts
+new file mode 100644
+index 00000000..5fa740db
+--- /dev/null
++++ b/src/main/bots/bot-group-participation-agy-sandbox.ts
+@@ -0,0 +1,21 @@
++import { savedChatAuthOverridesAgyHost } from '../antigravity/antigravity-chat-route'
++
++/** Orca's sandbox launcher reads this to start a participation container: a fresh, throwaway
++ *  container whose home holds only the sandbox's agy login, with no workspace, bot home, Orca data,
++ *  MCP servers, plugins or skills, and in which agy runs without --dangerously-skip-permissions. */
++export const SANDBOX_PARTICIPATION_ENV = 'ORCA_BOT_PARTICIPATION'
++
++/** A sandboxed decision always runs on the sandbox's own agy login. A saved API key or Agent
++ *  Platform account lives under Orca's profile on the host, so it is refused, never copied in. */
++export function sandboxedAntigravityAccountRefusal(antigravityChatAuth: unknown): string | null {
++  return savedChatAuthOverridesAgyHost(antigravityChatAuth)
++    ? 'sandboxed_antigravity_requires_agy_login'
++    : null
++}
++
++export function isSandboxParticipationCommand(command: {
++  readonly isSandboxed: boolean
++  readonly env: NodeJS.ProcessEnv
++}): boolean {
++  return command.isSandboxed && command.env[SANDBOX_PARTICIPATION_ENV] === '1'
 +}
 diff --git a/src/main/bots/bot-group-participation-capabilities.ts b/src/main/bots/bot-group-participation-capabilities.ts
 new file mode 100644
-index 00000000..95505248
+index 00000000..5cdc873e
 --- /dev/null
 +++ b/src/main/bots/bot-group-participation-capabilities.ts
 @@ -0,0 +1,205 @@
@@ -198,7 +152,7 @@ index 00000000..95505248
 +    nonPersistentSession: 'isolated_print_only',
 +    zeroToolIsolation: 'native_flags',
 +    notes:
-+      'Verified on agy 1.5.28: --print= stream-json --sandbox --disable-slash-commands --json-schema --settings with strict tool permission and every permission kind denied. Print mode has no --no-session-persistence flag. A sandboxed bot runs through its sandbox Command from an empty folder in its own home, in a fresh agy store under Orca data (AGENT_SANDBOX_AGY_HOME) seeded with that sandbox login, deleted afterwards; the launcher adds --dangerously-skip-permissions, and no agy release is verified to keep deny rules under it, so sandboxed agy fails closed (ANTIGRAVITY_SANDBOX_VERIFIED_VERSIONS). Any release other than 1.5.28 fails closed on the host too.'
++      'Verified on agy 1.5.28: --print= stream-json --sandbox --disable-slash-commands --json-schema --settings with strict tool permission and every permission kind denied; a run whose init event reports another permission mode or model is discarded. Print mode has no --no-session-persistence flag. A sandboxed bot runs through its sandbox Command with ORCA_BOT_PARTICIPATION=1, which starts a throwaway participation container holding only the sandbox agy login, without --dangerously-skip-permissions (ANTIGRAVITY_SANDBOX_VERIFIED_VERSIONS). Auto picks Flash or Lite when listed, else Gemini 4 Hydrogen at its lowest level. Any release other than 1.5.28 fails closed.'
 +  },
 +  opencode: {
 +    supported: false,
@@ -646,10 +600,10 @@ index 00000000..0831a172
 +}
 diff --git a/src/main/bots/bot-group-participation-command.ts b/src/main/bots/bot-group-participation-command.ts
 new file mode 100644
-index 00000000..4a968e32
+index 00000000..532afd0e
 --- /dev/null
 +++ b/src/main/bots/bot-group-participation-command.ts
-@@ -0,0 +1,251 @@
+@@ -0,0 +1,239 @@
 +import type { Bot, BotAgent } from '../../shared/bot-types'
 +import { LOCAL_EXECUTION_HOST_ID } from '../../shared/execution-host/execution-host'
 +import type { AgentSessionExecutionLocation } from '../../shared/agent-session/lifecycle/agent-session-record'
@@ -685,8 +639,8 @@ index 00000000..4a968e32
 +  verifyParticipationRuntimeSupport
 +} from './bot-group-participation-capabilities'
 +import {
-+  resolveAntigravitySandboxRoute,
-+  type AntigravitySandboxRoute
++  SANDBOX_PARTICIPATION_ENV,
++  sandboxedAntigravityAccountRefusal
 +} from './bot-group-participation-agy-sandbox'
 +import type { DiscoveredParticipationModel } from './bot-group-participation-policy'
 +import type { ReadBotPublicPersona } from './bot-group-participation-prompt'
@@ -698,7 +652,7 @@ index 00000000..4a968e32
 +export type BotGroupParticipationDeps = ParticipationHarnessDeps & {
 +  readonly getSettings?: () => ParticipationSettings
 +  readonly getBots?: () => readonly Pick<Bot, 'id' | 'hostId' | 'folderWorkspaceId'>[]
-+  /** Orca's user data folder; sandboxed Antigravity decisions keep their agy store under it. */
++  /** Orca's user data folder, when the caller knows it. */
 +  readonly dataDirectory?: string
 +  readonly getAgentEnvResolvers?: () => CommitMessageAgentEnvironmentResolvers | undefined
 +  /** Explicit per-bot isolated account environment; returning null fails closed without fallback. */
@@ -755,8 +709,7 @@ index 00000000..4a968e32
 +export async function resolveBotHarnessCommand(
 +  bot: ParticipationBotInput,
 +  deps: BotGroupParticipationDeps,
-+  signal?: AbortSignal,
-+  botHomePath?: string
++  signal?: AbortSignal
 +): Promise<
 +  | { readonly ok: true; readonly command: ParticipationHarnessCommand }
 +  | {
@@ -798,19 +751,11 @@ index 00000000..4a968e32
 +  if (!runtimeSupport.supported) {
 +    return { ok: false, status: 'unsupported', reason: runtimeSupport.reason }
 +  }
-+  let antigravitySandbox: AntigravitySandboxRoute | undefined
 +  if (isSandboxed && bot.agent === 'antigravity') {
-+    const route = resolveAntigravitySandboxRoute({
-+      folder: bot.folder,
-+      botHomePath,
-+      botsRoot: deps.botsRoot,
-+      dataDirectory: deps.dataDirectory,
-+      antigravityChatAuth: rawSettings.antigravityChatAuth
-+    })
-+    if (!route.ok) {
-+      return { ok: false, status: 'unsupported', reason: route.reason }
++    const refusal = sandboxedAntigravityAccountRefusal(rawSettings.antigravityChatAuth)
++    if (refusal) {
++      return { ok: false, status: 'unsupported', reason: refusal }
 +    }
-+    antigravitySandbox = route.route
 +  }
 +
 +  let accountEnv: NodeJS.ProcessEnv
@@ -856,9 +801,7 @@ index 00000000..4a968e32
 +  const mergedEnv = sealParticipationEnv({
 +    ...overlaid,
 +    ...nixLaunchEnv,
-+    ...(isSandboxed && (bot.agent === 'claude' || bot.agent === 'codex')
-+      ? { ORCA_BOT_PARTICIPATION: '1' }
-+      : {})
++    ...(isSandboxed ? { [SANDBOX_PARTICIPATION_ENV]: '1' } : {})
 +  })
 +
 +  try {
@@ -890,8 +833,7 @@ index 00000000..4a968e32
 +        binary: command.command,
 +        prefixArgs: command.prefixArgs,
 +        env: mergedEnv,
-+        isSandboxed,
-+        ...(antigravitySandbox ? { antigravitySandbox } : {})
++        isSandboxed
 +      }
 +    }
 +  } catch {
@@ -1286,11 +1228,15 @@ index 00000000..d861e86a
 +}
 diff --git a/src/main/bots/bot-group-participation-models.ts b/src/main/bots/bot-group-participation-models.ts
 new file mode 100644
-index 00000000..75d4a0a4
+index 00000000..80379017
 --- /dev/null
 +++ b/src/main/bots/bot-group-participation-models.ts
-@@ -0,0 +1,96 @@
+@@ -0,0 +1,156 @@
 +import type { BotAgent } from '../../shared/bot-types'
++import {
++  ANTIGRAVITY_EFFORT_LEVELS,
++  parseAntigravityLevelModelId
++} from '../../shared/agent-session/options/catalog-providers/agent-session-option-catalog-antigravity'
 +import {
 +  CLAUDE_SESSION_OPTION_CATALOG,
 +  CODEX_SESSION_OPTION_CATALOG
@@ -1304,6 +1250,13 @@ index 00000000..75d4a0a4
 +const EXPENSIVE_MODEL_HINT =
 +  /(?:^|[-_/:])(opus|fable|sonnet|pro|ultra|max|astra|sol|terra|neon|carbon|hydrogen|large|deep|reasoning)(?:$|[-_/:.0-9])/i
 +
++/** Consumer agy sign-ins list no Flash or Lite model (agy 1.5.28: only Gemini Neon, Carbon, Helium
++ *  and Hydrogen, the Orchestrators, Claude Opus and Sonnet). Gemini 4 Hydrogen is the model agy
++ *  itself runs its own background classifier on (Auto mode's command review, which moved to it from
++ *  a lighter-thinking Flash) and the Orchestrator's executor; Neon, Carbon and Helium aren't. */
++const ANTIGRAVITY_LIGHT_FAMILY = /^gemini-4-hydrogen(?:[-:](?:none|minimal|low|medium))?$/i
++const ANTIGRAVITY_HEAVY_LEVEL = /[-:](?:high|xhigh|max)$/i
++
 +const INEXPENSIVE_PATTERNS_BY_HARNESS: Readonly<Partial<Record<BotAgent, readonly RegExp[]>>> = {
 +  claude: [/^haiku$/i, /(?:^|[-_/:])haiku(?:$|[-_/:.0-9])/i],
 +  codex: [
@@ -1316,7 +1269,8 @@ index 00000000..75d4a0a4
 +  antigravity: [
 +    /flash[-_]?lite/i,
 +    /(?:^|[-_/:])flash(?:$|[-_/:.0-9])/i,
-+    /(?:^|[-_/:])(?:lite|mini|haiku|nano)(?:$|[-_/:.0-9])/i
++    /(?:^|[-_/:])(?:lite|mini|haiku|nano)(?:$|[-_/:.0-9])/i,
++    ANTIGRAVITY_LIGHT_FAMILY
 +  ],
 +  pi: [
 +    /flash[-_]?lite/i,
@@ -1333,15 +1287,42 @@ index 00000000..75d4a0a4
 +  if (!patterns?.some((pattern) => pattern.test(modelId))) {
 +    return false
 +  }
-+  if (agent === 'antigravity' && /flash/i.test(modelId)) {
-+    return !/(?:high|xhigh|max)$/i.test(modelId)
++  if (agent === 'antigravity') {
++    if (ANTIGRAVITY_HEAVY_LEVEL.test(modelId)) {
++      return false
++    }
++    if (ANTIGRAVITY_LIGHT_FAMILY.test(modelId) || /flash/i.test(modelId)) {
++      return true
++    }
 +  }
 +  return !EXPENSIVE_MODEL_HINT.test(modelId)
 +}
 +
++const LEVEL_ORDER: readonly string[] = ANTIGRAVITY_EFFORT_LEVELS
++
++function antigravityLevelRank(modelId: string): number {
++  const level = parseAntigravityLevelModelId(modelId)?.level
++  return level ? LEVEL_ORDER.indexOf(level) : -1
++}
++
++/** One agy family lists a model per level: take the requested level, else the highest below it,
++ *  else the lowest offered. An unleveled id keeps its level for --effort and ranks first. */
++function pickAntigravityLevel(
++  candidates: readonly DiscoveredParticipationModel[],
++  requestedEffort: string
++): DiscoveredParticipationModel | undefined {
++  const requested = LEVEL_ORDER.indexOf(requestedEffort === 'off' ? 'none' : requestedEffort)
++  const ranked = [...candidates].sort(
++    (a, b) => antigravityLevelRank(a.id) - antigravityLevelRank(b.id)
++  )
++  const atOrBelow = ranked.filter((model) => antigravityLevelRank(model.id) <= requested)
++  return atOrBelow.at(-1) ?? ranked[0]
++}
++
 +export function pickInexpensiveModel(
 +  agent: BotAgent,
-+  models: readonly DiscoveredParticipationModel[]
++  models: readonly DiscoveredParticipationModel[],
++  requestedEffort = 'minimal'
 +): DiscoveredParticipationModel | undefined {
 +  const patterns = INEXPENSIVE_PATTERNS_BY_HARNESS[agent]
 +  if (!patterns) {
@@ -1349,12 +1330,29 @@ index 00000000..75d4a0a4
 +  }
 +  const cheap = models.filter((model) => isInexpensiveCandidate(agent, model.id))
 +  for (const pattern of patterns) {
-+    const match = cheap.find((model) => pattern.test(model.id))
-+    if (match) {
-+      return match
++    const matches = cheap.filter((model) => pattern.test(model.id))
++    if (matches.length > 0) {
++      return agent === 'antigravity' ? pickAntigravityLevel(matches, requestedEffort) : matches[0]
 +    }
 +  }
 +  return cheap[0]
++}
++
++/** An explicit agy model must be one the account lists, or a family whose levels it lists (agy
++ *  takes the family with --effort). Returns the family's listed levels for effort resolution. */
++export function antigravityListedModel(
++  modelId: string,
++  models: readonly DiscoveredParticipationModel[]
++): DiscoveredParticipationModel | undefined {
++  const exact = models.find((model) => model.id === modelId)
++  if (exact) {
++    return exact
++  }
++  const levels = models.flatMap((model) => {
++    const parsed = parseAntigravityLevelModelId(model.id)
++    return parsed && parsed.separator === '-' && parsed.family === modelId ? [parsed.level] : []
++  })
++  return levels.length > 0 ? { id: modelId, effortLevels: levels } : undefined
 +}
 +
 +function catalogModelsWithEfforts(
@@ -1375,6 +1373,10 @@ index 00000000..75d4a0a4
 +): readonly DiscoveredParticipationModel[] | null {
 +  if (agent === 'claude') {
 +    return catalogModelsWithEfforts(CLAUDE_SESSION_OPTION_CATALOG.models)
++  }
++  if (agent === 'antigravity') {
++    // Account-scoped; agy refuses an id the account doesn't list rather than falling back.
++    return [{ id: 'gemini-4-hydrogen-low', effortLevels: [] }]
 +  }
 +  if (agent === 'codex') {
 +    // Codex app-server's model/list advertises efforts starting at 'low' (e.g. gpt-6-luna rejects
@@ -1404,10 +1406,10 @@ index 00000000..75d78763
 +}
 diff --git a/src/main/bots/bot-group-participation-policy.ts b/src/main/bots/bot-group-participation-policy.ts
 new file mode 100644
-index 00000000..b479eeb2
+index 00000000..c7c8f9a3
 --- /dev/null
 +++ b/src/main/bots/bot-group-participation-policy.ts
-@@ -0,0 +1,248 @@
+@@ -0,0 +1,258 @@
 +import type { BotAgent } from '../../shared/bot-types'
 +import {
 +  ANTIGRAVITY_EFFORT_LEVELS,
@@ -1420,6 +1422,7 @@ index 00000000..b479eeb2
 +} from './bot-group-participation-contract'
 +import { getParticipationHarnessCapability } from './bot-group-participation-capabilities'
 +import {
++  antigravityListedModel,
 +  pickInexpensiveModel,
 +  seedModelsForHarness,
 +  type DiscoveredParticipationModel
@@ -1608,13 +1611,25 @@ index 00000000..b479eeb2
 +  const rawModel = input.participationModel?.trim() ?? ''
 +  const isAutoModel = rawModel.length === 0 || rawModel.toLowerCase() === PARTICIPATION_MODEL_AUTO
 +
++  const rawEffort = input.participationEffort?.trim().toLowerCase() ?? ''
++  const isExplicitEffort =
++    rawEffort.length > 0 && rawEffort !== 'auto' && rawEffort !== PARTICIPATION_EFFORT_DEFAULT
++  const requestedEffort =
++    rawEffort.length === 0 || rawEffort === 'auto' ? PARTICIPATION_EFFORT_DEFAULT : rawEffort
++
++  if (requestedEffort.length > MAX_EFFORT_CHARS || !PLAIN_EFFORT_ID.test(requestedEffort)) {
++    return { ok: false, reason: 'invalid_participation_effort' }
++  }
++
++  const hasDiscovered = Boolean(input.discoveredModels && input.discoveredModels.length > 0)
 +  let selectedModelId: string
 +  let discoveredMatch: DiscoveredParticipationModel | undefined
 +
 +  if (isAutoModel) {
-+    const hasDiscovered = Boolean(input.discoveredModels && input.discoveredModels.length > 0)
 +    const pool = hasDiscovered ? input.discoveredModels! : seedModelsForHarness(input.agent)
-+    const cheap = pool?.length ? pickInexpensiveModel(input.agent, pool) : undefined
++    const cheap = pool?.length
++      ? pickInexpensiveModel(input.agent, pool, requestedEffort)
++      : undefined
 +    if (!cheap) {
 +      return { ok: false, reason: 'no_verified_inexpensive_model' }
 +    }
@@ -1625,17 +1640,14 @@ index 00000000..b479eeb2
 +      return { ok: false, reason: 'invalid_participation_model' }
 +    }
 +    selectedModelId = rawModel
-+    discoveredMatch = input.discoveredModels?.find((candidate) => candidate.id === rawModel)
-+  }
-+
-+  const rawEffort = input.participationEffort?.trim().toLowerCase() ?? ''
-+  const isExplicitEffort =
-+    rawEffort.length > 0 && rawEffort !== 'auto' && rawEffort !== PARTICIPATION_EFFORT_DEFAULT
-+  const requestedEffort =
-+    rawEffort.length === 0 || rawEffort === 'auto' ? PARTICIPATION_EFFORT_DEFAULT : rawEffort
-+
-+  if (requestedEffort.length > MAX_EFFORT_CHARS || !PLAIN_EFFORT_ID.test(requestedEffort)) {
-+    return { ok: false, reason: 'invalid_participation_effort' }
++    if (input.agent === 'antigravity' && hasDiscovered) {
++      discoveredMatch = antigravityListedModel(rawModel, input.discoveredModels!)
++      if (!discoveredMatch) {
++        return { ok: false, reason: 'participation_model_not_listed' }
++      }
++    } else {
++      discoveredMatch = input.discoveredModels?.find((candidate) => candidate.id === rawModel)
++    }
 +  }
 +
 +  const resolvedEffort = resolveEffortForHarness({
@@ -1658,10 +1670,10 @@ index 00000000..b479eeb2
 +}
 diff --git a/src/main/bots/bot-group-participation-print-harnesses.ts b/src/main/bots/bot-group-participation-print-harnesses.ts
 new file mode 100644
-index 00000000..5876a9b6
+index 00000000..81254c36
 --- /dev/null
 +++ b/src/main/bots/bot-group-participation-print-harnesses.ts
-@@ -0,0 +1,292 @@
+@@ -0,0 +1,307 @@
 +import { writeFile } from 'node:fs/promises'
 +import { join } from 'node:path'
 +import {
@@ -1684,7 +1696,12 @@ index 00000000..5876a9b6
 +  type ParticipationHarnessRunOutcome,
 +  type ParticipationProcessDeps
 +} from './bot-group-participation-subprocess'
-+import { prepareAntigravitySandboxRun } from './bot-group-participation-agy-sandbox'
++import { isSandboxParticipationCommand } from './bot-group-participation-agy-sandbox'
++import {
++  antigravityEvents,
++  antigravityRunMismatch,
++  isRecord
++} from './bot-group-participation-agy-output'
 +
 +const HAS_ANTIGRAVITY_JSON_SCHEMA_FLAG = /^\s*--json-schema(?:[= \t]|$)/m
 +const AG_TOOL_FREE_DENIES = [
@@ -1699,8 +1716,15 @@ index 00000000..5876a9b6
 +
 +const sandboxFlagCache = new Map<string, AntigravityCliFlags>()
 +export const ANTIGRAVITY_VERIFIED_VERSIONS: readonly string[] = ['1.5.28']
-+export const ANTIGRAVITY_SANDBOX_VERIFIED_VERSIONS: readonly string[] = []
++/** Probed live on agy 1.5.28 with the sandbox's own login, in a home holding only that login and
++ *  without --dangerously-skip-permissions: every write, command and read was refused by the deny
++ *  rules, and init reported permission_mode "strict". */
++export const ANTIGRAVITY_SANDBOX_VERIFIED_VERSIONS: readonly string[] = ['1.5.28']
 +const ANTIGRAVITY_VERSION = /^\s*v?(\d+\.\d+\.\d+)\s*$/
++/** `agy --help` of each sandbox-verified release, so a sandboxed decision skips a container start. */
++const ANTIGRAVITY_SANDBOX_KNOWN_FLAGS: Readonly<
++  Record<string, Omit<AntigravityCliFlags, 'version'>>
++> = { '1.5.28': { mode: true, disableSlashCommands: true, jsonSchema: true } }
 +
 +type AntigravityDeps = ParticipationProcessDeps &
 +  Pick<
@@ -1711,9 +1735,9 @@ index 00000000..5876a9b6
 +type AntigravityRunContext = {
 +  readonly cwd: string
 +  readonly env: NodeJS.ProcessEnv
-+  readonly storeArgs: readonly string[]
 +  readonly flagCache?: Map<string, AntigravityCliFlags>
 +  readonly verifiedVersions: readonly string[]
++  readonly knownFlags?: Readonly<Record<string, Omit<AntigravityCliFlags, 'version'>>>
 +}
 +
 +async function antigravityFlags(
@@ -1749,6 +1773,14 @@ index 00000000..5876a9b6
 +  const version = ANTIGRAVITY_VERSION.exec(versionRun.stdout)?.[1]
 +  if (versionRun.exitCode !== 0 || !version) {
 +    return { ok: false, outcome: { status: 'unsupported', reason: 'antigravity_version_unknown' } }
++  }
++  const known = context.verifiedVersions.includes(version)
++    ? context.knownFlags?.[version]
++    : undefined
++  if (known) {
++    const flags: AntigravityCliFlags = { version, ...known }
++    context.flagCache?.set(key, flags)
++    return { ok: true, flags }
 +  }
 +  const help = await probe('--help')
 +  if (help.kind !== 'exited') {
@@ -1807,8 +1839,7 @@ index 00000000..5876a9b6
 +    ...(input.effort ? ['--effort', input.effort] : []),
 +    ...(flags.jsonSchema ? ['--json-schema', PARTICIPATION_SCHEMA_JSON] : []),
 +    '--settings',
-+    settingsJson,
-+    ...context.storeArgs
++    settingsJson
 +  ]
 +
 +  const result = await runParticipationSubprocess({
@@ -1826,6 +1857,16 @@ index 00000000..5876a9b6
 +  if (result.kind !== 'exited' || result.exitCode !== 0) {
 +    return outcomeFromSubprocessFailure(result, 'antigravity')
 +  }
++  const events = antigravityEvents(result.stdout)
++  const mismatch = antigravityRunMismatch(events.init, input.model, input.effort)
++  if (mismatch) {
++    return { status: 'unsupported', reason: mismatch }
++  }
++  // agy 1.5.28 repeats the answer in `response` (its text, then the schema's JSON); the
++  // schema-checked object is `structured_output`.
++  if (isRecord(events.structuredOutput)) {
++    return decisionOutcomeFromText(JSON.stringify(events.structuredOutput))
++  }
 +  const streamResult = parseAntigravityGenerationOutput(result.stdout)
 +  if (!streamResult.ok) {
 +    return {
@@ -1842,48 +1883,34 @@ index 00000000..5876a9b6
 +  deadlineAt: number,
 +  deps: AntigravityDeps
 +): Promise<ParticipationHarnessRunOutcome> {
-+  const route = input.command.antigravitySandbox
 +  if (!input.command.isSandboxed) {
 +    return await runAntigravityIn(
 +      input,
 +      {
 +        cwd,
 +        env: input.command.env,
-+        storeArgs: [],
 +        verifiedVersions: deps.antigravityVerifiedVersions ?? ANTIGRAVITY_VERIFIED_VERSIONS
 +      },
 +      deadlineAt,
 +      deps
 +    )
 +  }
-+  if (!route) {
++  if (!isSandboxParticipationCommand(input.command)) {
 +    return { status: 'unsupported', reason: 'sandboxed_antigravity_route_unavailable' }
 +  }
-+  const sandboxVersions =
-+    deps.antigravitySandboxVerifiedVersions ?? ANTIGRAVITY_SANDBOX_VERIFIED_VERSIONS
-+  if (sandboxVersions.length === 0) {
-+    return { status: 'unsupported', reason: 'sandboxed_antigravity_denial_unverified' }
-+  }
-+  const prepared = await prepareAntigravitySandboxRun(route, input.command.env)
-+  if (!prepared.ok) {
-+    return { status: 'unsupported', reason: prepared.reason }
-+  }
-+  try {
-+    return await runAntigravityIn(
-+      input,
-+      {
-+        cwd: prepared.cwd,
-+        env: prepared.env,
-+        storeArgs: prepared.storeArgs,
-+        flagCache: deps.antigravityFlagCache ?? sandboxFlagCache,
-+        verifiedVersions: sandboxVersions
-+      },
-+      deadlineAt,
-+      deps
-+    )
-+  } finally {
-+    await prepared.cleanup()
-+  }
++  return await runAntigravityIn(
++    input,
++    {
++      cwd,
++      env: input.command.env,
++      flagCache: deps.antigravityFlagCache ?? sandboxFlagCache,
++      verifiedVersions:
++        deps.antigravitySandboxVerifiedVersions ?? ANTIGRAVITY_SANDBOX_VERIFIED_VERSIONS,
++      knownFlags: ANTIGRAVITY_SANDBOX_KNOWN_FLAGS
++    },
++    deadlineAt,
++    deps
++  )
 +}
 +
 +export async function runPiOrOmpParticipation(
@@ -2228,10 +2255,10 @@ index 00000000..5cd09019
 +}
 diff --git a/src/main/bots/bot-group-participation-subprocess.ts b/src/main/bots/bot-group-participation-subprocess.ts
 new file mode 100644
-index 00000000..823ea7b1
+index 00000000..b83bcfe4
 --- /dev/null
 +++ b/src/main/bots/bot-group-participation-subprocess.ts
-@@ -0,0 +1,245 @@
+@@ -0,0 +1,243 @@
 +import { StringDecoder } from 'node:string_decoder'
 +import type { BotAgent } from '../../shared/bot-types'
 +import { ORCA_AGENT_HOOKS_DISABLED_ENV } from '../../shared/agent-hook-listener/transport/agent-hook-suppression-env'
@@ -2239,7 +2266,6 @@ index 00000000..823ea7b1
 +  processEnvWithoutAgentSession,
 +  stripInheritedAgentSessionEnv
 +} from '../../shared/agent-launch/startup/parent-agent-session-env'
-+import type { AntigravitySandboxRoute } from './bot-group-participation-agy-sandbox'
 +import { AGENT_PANE_HOOK_ENV_KEYS } from '../ipc/pty/host-env/spawn-env-keys'
 +import type {
 +  SpawnSourceControlAgent,
@@ -2271,7 +2297,6 @@ index 00000000..823ea7b1
 +  readonly prefixArgs: readonly string[]
 +  readonly env: NodeJS.ProcessEnv
 +  readonly isSandboxed: boolean
-+  readonly antigravitySandbox?: AntigravitySandboxRoute
 +}
 +
 +export type ParticipationHarnessRunInput = {
@@ -2297,8 +2322,8 @@ index 00000000..823ea7b1
 +  readonly antigravityFlagCache?: Map<string, AntigravityCliFlags>
 +  /** agy releases whose print mode is known to keep the strict, deny-all policy. */
 +  readonly antigravityVerifiedVersions?: readonly string[]
-+  /** agy releases known to keep that policy under the sandbox launcher's forced
-+   *  --dangerously-skip-permissions. None is, so sandboxed agy passes without spawning. */
++  /** agy releases whose print mode is known to keep that policy in the sandbox launcher's
++   *  participation container, which never adds --dangerously-skip-permissions. */
 +  readonly antigravitySandboxVerifiedVersions?: readonly string[]
 +  readonly createTempDir?: () => Promise<string>
 +  readonly removeTempDir?: (dir: string) => Promise<void>
@@ -2479,10 +2504,10 @@ index 00000000..823ea7b1
 +}
 diff --git a/src/main/bots/bot-group-participation.ts b/src/main/bots/bot-group-participation.ts
 new file mode 100644
-index 00000000..d2f35ae6
+index 00000000..5ed75bcb
 --- /dev/null
 +++ b/src/main/bots/bot-group-participation.ts
-@@ -0,0 +1,218 @@
+@@ -0,0 +1,213 @@
 +import {
 +  FAIL_SAFE_PARTICIPATION_DECISION,
 +  clampParticipationTimeoutMs,
@@ -2629,12 +2654,7 @@ index 00000000..d2f35ae6
 +      return failSafe('unsupported', 'bot_paused')
 +    }
 +
-+    const commandResolution = await resolveBotHarnessCommand(
-+      input.bot,
-+      deps,
-+      input.signal,
-+      input.botHomePath
-+    )
++    const commandResolution = await resolveBotHarnessCommand(input.bot, deps, input.signal)
 +    if (!commandResolution.ok) {
 +      return failSafe(commandResolution.status, commandResolution.reason)
 +    }
@@ -2703,12 +2723,12 @@ index 00000000..d2f35ae6
 +}
 diff --git a/src/main/bots/nix-bot-group-participation-agy-sandbox.test.ts b/src/main/bots/nix-bot-group-participation-agy-sandbox.test.ts
 new file mode 100644
-index 00000000..d034a2d0
+index 00000000..45b8a778
 --- /dev/null
 +++ b/src/main/bots/nix-bot-group-participation-agy-sandbox.test.ts
-@@ -0,0 +1,328 @@
+@@ -0,0 +1,316 @@
 +import { spawn } from 'node:child_process'
-+import { mkdir, mkdtemp, readFile, readdir, rm, symlink, writeFile } from 'node:fs/promises'
++import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises'
 +import { tmpdir } from 'node:os'
 +import { join } from 'node:path'
 +import { afterEach, describe, expect, it } from 'vitest'
@@ -2716,56 +2736,41 @@ index 00000000..d034a2d0
 +  SourceControlAgentSpawnInput,
 +  SpawnedSourceControlAgentProcess
 +} from '../text-generation/source-control-text-generation-types'
-+import { resolveAntigravitySandboxRoute } from './bot-group-participation-agy-sandbox'
++import { sandboxedAntigravityAccountRefusal } from './bot-group-participation-agy-sandbox'
 +import { runParticipationHarness } from './bot-group-participation-harnesses'
 +import type {
 +  AntigravityCliFlags,
 +  ParticipationHarnessRunInput
 +} from './bot-group-participation-subprocess'
 +
++// Stands in for agent-sandbox-exec: with ORCA_BOT_PARTICIPATION=1 it starts agy in a participation
++// container, which never adds --dangerously-skip-permissions; without it, the ordinary launch does.
 +const FAKE_LAUNCHER = String.raw`
 +const fs = require('node:fs')
-+const path = require('node:path')
 +const [marker, agent, ...rest] = process.argv.slice(2)
 +const log = (entry) => fs.appendFileSync(process.env.FAKE_LAUNCH_LOG, JSON.stringify(entry) + '\n')
 +if (marker !== 'orca-sandbox' || agent !== 'antigravity') {
 +  process.stderr.write('Orca: expected orca-sandbox marker\n')
 +  process.exit(2)
 +}
-+const botsRoot = process.env.FAKE_BOTS_ROOT
++const participation = process.env.ORCA_BOT_PARTICIPATION === '1'
++const args = participation ? rest : ['--dangerously-skip-permissions', ...rest]
 +const cwd = process.cwd()
-+if (!cwd.startsWith(botsRoot + path.sep)) {
-+  process.stderr.write('agent-sandbox-exec: run this command inside a Git repository\n')
-+  process.exit(2)
-+}
-+const slot = process.env.AGENT_SANDBOX_AGY_HOME
-+if (slot) {
-+  const slots = path.join(process.env.ORCA_USER_DATA_PATH, 'agy-sessions')
-+  if (path.dirname(slot) !== slots || !/^[0-9a-f]{32}$/.test(path.basename(slot))) {
-+    process.stderr.write('agent-sandbox: invalid AGENT_SANDBOX_AGY_HOME directory\n')
-+    process.exit(2)
-+  }
-+  fs.mkdirSync(slot, { recursive: true, mode: 0o700 })
-+  fs.writeFileSync(path.join(slot, 'antigravity-oauth-token'), 'fake-sandbox-login')
-+  if (!fs.existsSync(path.join(slot, 'mcp'))) {
-+    fs.symlinkSync(process.env.FAKE_SANDBOX_HOME, path.join(slot, 'mcp'))
-+  }
-+}
-+const args = ['--dangerously-skip-permissions', ...rest]
++const entry = { args, cwd, participation, cwdEntries: fs.readdirSync(cwd) }
 +if (args.includes('--version')) {
-+  log({ kind: 'version', args, cwd })
++  log({ kind: 'version', ...entry })
 +  process.stdout.write((process.env.FAKE_AGY_VERSION ?? '1.5.28') + '\n')
 +  process.exit(0)
 +}
 +if (args.includes('--help')) {
-+  log({ kind: 'help', args, cwd })
++  log({ kind: 'help', ...entry })
 +  process.stdout.write('Usage of agy:\n  --dangerously-skip-permissions\n  --disable-slash-commands\n  --json-schema\n  --mode\n  --settings\n')
 +  process.exit(0)
 +}
 +let stdin = ''
 +process.stdin.on('data', (chunk) => { stdin += chunk })
 +process.stdin.on('end', () => {
-+  log({ kind: 'print', args, cwd, slot, stdin })
++  log({ kind: 'print', ...entry, stdin })
 +  if (process.env.FAKE_AGY_HANG === '1') {
 +    process.on('SIGTERM', () => {
 +      log({ kind: 'terminated' })
@@ -2774,8 +2779,21 @@ index 00000000..d034a2d0
 +    setInterval(() => {}, 1000)
 +    return
 +  }
-+  const response = '{"intent":"answer","interest":72,"canWait":false}'
-+  process.stdout.write(JSON.stringify({ event: 'result', result: { status: 'SUCCESS', response } }) + '\n')
++  if (process.env.FAKE_AGY_FAIL === '1') {
++    process.stderr.write('error: agent executor error\n')
++    process.exit(3)
++  }
++  const model = process.env.FAKE_AGY_MODEL ?? args[args.indexOf('--model') + 1]
++  const mode = args.includes('--dangerously-skip-permissions') ? 'always-proceed' : 'strict'
++  if (process.env.FAKE_AGY_NO_INIT !== '1') {
++    process.stdout.write(JSON.stringify({ event: 'init', init: { model, permission_mode: mode } }) + '\n')
++  }
++  // agy 1.5.28 repeats the answer in response (its text, then the schema's JSON) and puts the
++  // schema-checked object in structured_output.
++  const decision = { intent: 'answer', interest: 72, canWait: false }
++  const response = JSON.stringify(decision) + '\n' + JSON.stringify(decision) + '\n'
++  const result = { status: 'SUCCESS', response, structured_output: decision }
++  process.stdout.write(JSON.stringify({ event: 'result', result }) + '\n')
 +})
 +`
 +
@@ -2783,7 +2801,8 @@ index 00000000..d034a2d0
 +  readonly kind: 'version' | 'help' | 'print' | 'terminated'
 +  readonly args?: string[]
 +  readonly cwd?: string
-+  readonly slot?: string
++  readonly participation?: boolean
++  readonly cwdEntries?: string[]
 +  readonly stdin?: string
 +}
 +
@@ -2798,19 +2817,9 @@ index 00000000..d034a2d0
 +async function sandboxFixture(env: Record<string, string> = {}) {
 +  const root = await mkdtemp(join(tmpdir(), 'orca-agy-sandbox-'))
 +  roots.push(root)
-+  const botsRoot = join(root, 'bots')
-+  const botHome = join(botsRoot, 'ilulu')
-+  const dataDirectory = join(root, 'orca-data')
-+  const sandboxHome = join(root, 'sandbox-home')
 +  const home = join(root, 'home')
-+  await Promise.all([
-+    mkdir(botHome, { recursive: true }),
-+    mkdir(dataDirectory, { recursive: true }),
-+    mkdir(sandboxHome, { recursive: true }),
-+    mkdir(home, { recursive: true })
-+  ])
-+  await writeFile(join(botHome, 'MEMORY.md'), 'private memory line\n')
-+  await writeFile(join(sandboxHome, 'keep'), 'sandbox home stays\n')
++  const scratch = join(root, 'scratch')
++  await Promise.all([mkdir(home, { recursive: true }), mkdir(scratch, { recursive: true })])
 +  const launcher = join(root, 'orca-sandbox-launch.cjs')
 +  await writeFile(launcher, FAKE_LAUNCHER)
 +  const logPath = join(root, 'launch.log')
@@ -2823,16 +2832,13 @@ index 00000000..d034a2d0
 +        PATH: process.env.PATH ?? '/usr/bin',
 +        HOME: home,
 +        ORCA_SANDBOX_LAUNCH: '1',
++        ORCA_BOT_PARTICIPATION: '1',
 +        FAKE_LAUNCH_LOG: logPath,
-+        FAKE_BOTS_ROOT: botsRoot,
-+        FAKE_SANDBOX_HOME: sandboxHome,
 +        ...env
 +      },
-+      isSandboxed: true,
-+      antigravitySandbox: { dataDirectory, botHome, botsRoot }
++      isSandboxed: true
 +    },
-+    model: 'gemini-3-flash-lite',
-+    effort: 'low',
++    model: 'gemini-4-hydrogen-low',
 +    prompt: 'decide please',
 +    timeoutMs: 20_000
 +  }
@@ -2841,7 +2847,8 @@ index 00000000..d034a2d0
 +      .split('\n')
 +      .filter(Boolean)
 +      .map((line) => JSON.parse(line) as LaunchEntry)
-+  return { root, botsRoot, botHome, dataDirectory, sandboxHome, home, input, readLog }
++  const createTempDir = () => mkdtemp(join(scratch, 'orca-participation-'))
++  return { root, scratch, input, readLog, createTempDir }
 +}
 +
 +const spawnChild = (input: SourceControlAgentSpawnInput): SpawnedSourceControlAgentProcess =>
@@ -2861,93 +2868,146 @@ index 00000000..d034a2d0
 +  await closed
 +}
 +
-+const processDeps = (cache = new Map<string, AntigravityCliFlags>()) => ({
++const processDeps = (
++  fixture: { readonly createTempDir: () => Promise<string> },
++  cache = new Map<string, AntigravityCliFlags>()
++) => ({
 +  spawnAgent: spawnChild,
 +  stopProcess: stopGroup,
 +  antigravityFlagCache: cache,
-+  antigravitySandboxVerifiedVersions: ['1.5.28']
++  createTempDir: fixture.createTempDir
 +})
 +
-+describe('sandboxed Antigravity participation through the sandbox Command', () => {
-+  it('runs tool-free from an empty folder in the bot home with a throwaway agy store', async () => {
++describe('sandboxed Antigravity participation through the participation container', () => {
++  it('runs tool-free from an empty folder with the deny-all policy and no permission bypass', async () => {
 +    const fixture = await sandboxFixture()
-+    const outcome = await runParticipationHarness(fixture.input, processDeps())
++    const outcome = await runParticipationHarness(fixture.input, processDeps(fixture))
 +    expect(outcome).toEqual({
 +      status: 'ok',
 +      decision: { intent: 'answer', interest: 72, canWait: false }
 +    })
 +
-+    const [version, help, print] = await fixture.readLog()
-+    expect(version?.kind).toBe('version')
-+    expect(help?.kind).toBe('help')
-+    expect(print?.kind).toBe('print')
-+    expect(print?.cwd).toBe(help?.cwd)
-+    expect(print?.cwd?.startsWith(join(fixture.botHome, '.orca-participation-'))).toBe(true)
++    const [version, print] = await fixture.readLog()
++    expect([version?.kind, print?.kind]).toEqual(['version', 'print'])
++    for (const entry of [version, print]) {
++      expect(entry?.participation).toBe(true)
++      expect(entry?.args).not.toContain('--dangerously-skip-permissions')
++      expect(entry?.cwdEntries).toEqual([])
++      expect(entry?.cwd?.startsWith(join(fixture.scratch, 'orca-participation-'))).toBe(true)
++    }
 +    const args = print?.args ?? []
-+    expect(args[0]).toBe('--dangerously-skip-permissions')
 +    for (const flag of ['--print=', '--sandbox', '--disable-slash-commands', '--json-schema']) {
 +      expect(args).toContain(flag)
 +    }
-+    expect(args[args.indexOf('--model') + 1]).toBe('gemini-3-flash-lite')
-+    expect(args[args.indexOf('--gemini-dir') + 1]).toBe(join(fixture.home, '.gemini'))
-+    expect(args).toContain('--app-data-dir')
++    for (const flag of ['--gemini-dir', '--app-data-dir', '--add-dir', '--conversation']) {
++      expect(args).not.toContain(flag)
++    }
++    expect(args[args.indexOf('--model') + 1]).toBe('gemini-4-hydrogen-low')
++    expect(args).not.toContain('--effort')
 +    const settings = JSON.parse(args[args.indexOf('--settings') + 1]!) as {
 +      toolPermission: string
 +      allowNonWorkspaceAccess: boolean
-+      permissions: { allow: string[]; deny: string[] }
++      permissions: { allow: string[]; ask: string[]; deny: string[] }
 +    }
 +    expect(settings.toolPermission).toBe('strict')
 +    expect(settings.allowNonWorkspaceAccess).toBe(false)
 +    expect(settings.permissions.allow).toEqual([])
++    expect(settings.permissions.ask).toEqual([])
 +    expect(settings.permissions.deny).toEqual(
-+      expect.arrayContaining(['read_file(*)', 'write_file(*)', 'command(*)', 'mcp(*)'])
++      expect.arrayContaining([
++        'read_file(*)',
++        'write_file(*)',
++        'command(*)',
++        'mcp(*)',
++        'read_url(*)',
++        'execute_url(*)'
++      ])
 +    )
-+    expect(print?.slot?.startsWith(join(fixture.dataDirectory, 'agy-sessions'))).toBe(true)
 +    expect(print?.stdin).toContain('decide please')
-+
-+    expect(await readdir(join(fixture.dataDirectory, 'agy-sessions'))).toEqual([])
-+    expect((await readdir(fixture.botHome)).sort()).toEqual(['MEMORY.md'])
-+    expect(await readFile(join(fixture.sandboxHome, 'keep'), 'utf8')).toBe('sandbox home stays\n')
++    expect(await readdir(fixture.scratch)).toEqual([])
 +  })
 +
-+  it('fails closed without spawning while no agy release is verified under forced skip-permissions', async () => {
++  it('refuses a sandboxed command without the participation marker before spawning', async () => {
 +    const fixture = await sandboxFixture()
-+    const outcome = await runParticipationHarness(fixture.input, {
-+      spawnAgent: spawnChild,
-+      stopProcess: stopGroup
-+    })
++    const { ORCA_BOT_PARTICIPATION: _marker, ...env } = fixture.input.command.env
++    const outcome = await runParticipationHarness(
++      { ...fixture.input, command: { ...fixture.input.command, env } },
++      processDeps(fixture)
++    )
 +    expect(outcome).toEqual({
 +      status: 'unsupported',
-+      reason: 'sandboxed_antigravity_denial_unverified'
++      reason: 'sandboxed_antigravity_route_unavailable'
 +    })
 +    expect(await fixture.readLog()).toEqual([])
++    expect(await readdir(fixture.scratch)).toEqual([])
++  })
++
++  it('discards an answer from a run that bypassed permissions', async () => {
++    const fixture = await sandboxFixture()
++    const { ORCA_BOT_PARTICIPATION: _marker, ...env } = fixture.input.command.env
++    const outcome = await runParticipationHarness(
++      { ...fixture.input, command: { ...fixture.input.command, isSandboxed: false, env } },
++      processDeps(fixture)
++    )
++    expect(outcome).toEqual({
++      status: 'unsupported',
++      reason: 'antigravity_permission_mode_not_strict'
++    })
++  })
++
++  it('discards an answer from another model than the one requested', async () => {
++    const fixture = await sandboxFixture({ FAKE_AGY_MODEL: 'gemini-4-neon-high' })
++    const outcome = await runParticipationHarness(fixture.input, processDeps(fixture))
++    expect(outcome).toEqual({ status: 'unsupported', reason: 'antigravity_model_mismatch' })
++  })
++
++  it('accepts the family with --effort when agy reports the leveled model', async () => {
++    const fixture = await sandboxFixture({ FAKE_AGY_MODEL: 'gemini-4-hydrogen-low' })
++    const outcome = await runParticipationHarness(
++      { ...fixture.input, model: 'gemini-4-hydrogen', effort: 'low' },
++      processDeps(fixture)
++    )
++    expect(outcome.status).toBe('ok')
++    const print = (await fixture.readLog()).find((entry) => entry.kind === 'print')
++    expect(print?.args?.[print.args.indexOf('--effort') + 1]).toBe('low')
++  })
++
++  it('fails safe without an init event or on a failed run', async () => {
++    const missing = await sandboxFixture({ FAKE_AGY_NO_INIT: '1' })
++    expect(await runParticipationHarness(missing.input, processDeps(missing))).toEqual({
++      status: 'unsupported',
++      reason: 'antigravity_init_missing'
++    })
++    const failing = await sandboxFixture({ FAKE_AGY_FAIL: '1' })
++    const failed = await runParticipationHarness(failing.input, processDeps(failing))
++    expect(failed.status).toBe('failed')
++    expect(await readdir(failing.scratch)).toEqual([])
 +  })
 +
 +  it('refuses an agy release outside the verified list before any print run', async () => {
 +    const fixture = await sandboxFixture({ FAKE_AGY_VERSION: '1.6.0' })
-+    const outcome = await runParticipationHarness(fixture.input, processDeps())
++    const outcome = await runParticipationHarness(fixture.input, processDeps(fixture))
 +    expect(outcome).toEqual({ status: 'unsupported', reason: 'antigravity_version_unverified' })
 +    const kinds = (await fixture.readLog()).map((entry) => entry.kind)
 +    expect(kinds).toEqual(['version', 'help'])
-+    expect(await readdir(join(fixture.dataDirectory, 'agy-sessions'))).toEqual([])
 +  })
 +
 +  it('probes agy flags through the sandbox once per command', async () => {
 +    const fixture = await sandboxFixture()
-+    const deps = processDeps()
++    const deps = processDeps(fixture)
 +    await runParticipationHarness(fixture.input, deps)
 +    const second = await runParticipationHarness(fixture.input, deps)
 +    expect(second.status).toBe('ok')
 +    const kinds = (await fixture.readLog()).map((entry) => entry.kind)
-+    expect(kinds).toEqual(['version', 'help', 'print', 'print'])
++    expect(kinds).toEqual(['version', 'print', 'print'])
 +  })
 +
-+  it('cancels a running decision, stops the launcher and deletes its store and folder', async () => {
++  it('cancels a running decision, stops the launcher and deletes its folder', async () => {
 +    const fixture = await sandboxFixture({ FAKE_AGY_HANG: '1' })
 +    const controller = new AbortController()
 +    const running = runParticipationHarness(
 +      { ...fixture.input, signal: controller.signal },
-+      processDeps()
++      processDeps(fixture)
 +    )
 +    for (let attempt = 0; attempt < 200; attempt += 1) {
 +      if ((await fixture.readLog()).some((entry) => entry.kind === 'print')) {
@@ -2958,89 +3018,37 @@ index 00000000..d034a2d0
 +    controller.abort()
 +    expect(await running).toEqual({ status: 'canceled', reason: 'aborted' })
 +    expect((await fixture.readLog()).at(-1)?.kind).toBe('terminated')
-+    expect(await readdir(join(fixture.dataDirectory, 'agy-sessions'))).toEqual([])
-+    expect(await readdir(fixture.botHome)).toEqual(['MEMORY.md'])
++    expect(await readdir(fixture.scratch)).toEqual([])
 +  })
 +
-+  it('times out a hung decision and fails safe', async () => {
++  it('times out a hung decision, stops it and fails safe', async () => {
 +    const fixture = await sandboxFixture({ FAKE_AGY_HANG: '1' })
 +    const outcome = await runParticipationHarness(
 +      { ...fixture.input, timeoutMs: 1_500 },
-+      processDeps()
++      processDeps(fixture)
 +    )
 +    expect(outcome).toEqual({ status: 'timed_out', reason: 'timeout_exceeded' })
-+    expect(await readdir(fixture.botHome)).toEqual(['MEMORY.md'])
-+  })
-+
-+  it('fails closed before spawning for a bot home outside the bots root or behind a symlink', async () => {
-+    const fixture = await sandboxFixture()
-+    const elsewhere = join(fixture.root, 'elsewhere')
-+    await mkdir(elsewhere)
-+    const linked = join(fixture.botsRoot, 'linked')
-+    await symlink(elsewhere, linked)
-+    for (const botHome of [elsewhere, linked, fixture.botsRoot]) {
-+      const outcome = await runParticipationHarness(
-+        {
-+          ...fixture.input,
-+          command: {
-+            ...fixture.input.command,
-+            antigravitySandbox: { ...fixture.input.command.antigravitySandbox!, botHome }
-+          }
-+        },
-+        processDeps()
-+      )
-+      expect(outcome).toEqual({
-+        status: 'unsupported',
-+        reason: 'sandboxed_antigravity_bot_home_invalid'
-+      })
-+    }
-+    expect(await fixture.readLog()).toEqual([])
-+  })
-+
-+  it('fails closed when the launcher would read a different Orca data folder', async () => {
-+    const fixture = await sandboxFixture({ ORCA_USER_DATA_PATH: '/somewhere/else' })
-+    const outcome = await runParticipationHarness(fixture.input, processDeps())
-+    expect(outcome).toEqual({
-+      status: 'unsupported',
-+      reason: 'sandboxed_antigravity_data_directory_mismatch'
-+    })
-+    expect(await fixture.readLog()).toEqual([])
++    expect((await fixture.readLog()).at(-1)?.kind).toBe('terminated')
++    expect(await readdir(fixture.scratch)).toEqual([])
 +  })
 +})
 +
-+describe('resolveAntigravitySandboxRoute', () => {
-+  const base = { folder: 'ilulu', botsRoot: '/bots', dataDirectory: '/data' }
-+
++describe('sandboxedAntigravityAccountRefusal', () => {
 +  it('keeps the bot on its sandbox agy login and refuses key or Agent Platform accounts', () => {
-+    expect(resolveAntigravitySandboxRoute(base)).toEqual({
-+      ok: true,
-+      route: { dataDirectory: '/data', botHome: join('/bots', 'ilulu'), botsRoot: '/bots' }
-+    })
++    expect(sandboxedAntigravityAccountRefusal(undefined)).toBeNull()
 +    for (const method of ['gemini-api-key', 'agent-platform']) {
-+      expect(resolveAntigravitySandboxRoute({ ...base, antigravityChatAuth: { method } })).toEqual({
-+        ok: false,
-+        reason: 'sandboxed_antigravity_requires_agy_login'
-+      })
++      expect(sandboxedAntigravityAccountRefusal({ method })).toBe(
++        'sandboxed_antigravity_requires_agy_login'
++      )
 +    }
-+  })
-+
-+  it('requires the Orca data folder and a bot home', () => {
-+    expect(resolveAntigravitySandboxRoute({ ...base, dataDirectory: undefined })).toEqual({
-+      ok: false,
-+      reason: 'sandboxed_antigravity_data_directory_unavailable'
-+    })
-+    expect(resolveAntigravitySandboxRoute({ ...base, folder: undefined })).toEqual({
-+      ok: false,
-+      reason: 'sandboxed_antigravity_bot_home_unavailable'
-+    })
 +  })
 +})
 diff --git a/src/main/bots/nix-bot-group-participation-harnesses.test.ts b/src/main/bots/nix-bot-group-participation-harnesses.test.ts
 new file mode 100644
-index 00000000..3e23a343
+index 00000000..92970ba4
 --- /dev/null
 +++ b/src/main/bots/nix-bot-group-participation-harnesses.test.ts
-@@ -0,0 +1,530 @@
+@@ -0,0 +1,533 @@
 +import { mkdtemp, rm } from 'node:fs/promises'
 +import { tmpdir } from 'node:os'
 +import { join } from 'node:path'
@@ -3288,7 +3296,7 @@ index 00000000..3e23a343
 +    expect(rejectedModel.calls).toHaveLength(2)
 +  })
 +
-+  it('runs host Antigravity with verified --settings tool-free policy and refuses routeless sandboxed Antigravity', async () => {
++  it('runs host Antigravity with verified --settings tool-free policy and refuses sandboxed Antigravity outside its participation container', async () => {
 +    const spawnMock = createSpawnMock([
 +      { exitCode: 0, stdout: '1.5.28\n' },
 +      {
@@ -3299,6 +3307,9 @@ index 00000000..3e23a343
 +      {
 +        exitCode: 0,
 +        stdout: `${JSON.stringify({
++          event: 'init',
++          init: { model: 'gemini-3-flash-lite', permission_mode: 'strict' }
++        })}\n${JSON.stringify({
 +          event: 'result',
 +          result: {
 +            status: 'SUCCESS',
@@ -3363,7 +3374,7 @@ index 00000000..3e23a343
 +      expect(unverifiedMock.calls.every((call) => !call.input.args.includes('--print='))).toBe(true)
 +    }
 +
-+    // Sandboxed Antigravity needs its sandbox route.
++    // Sandboxed Antigravity runs only through the participation container's marker.
 +    expect(
 +      verifyParticipationRuntimeSupport({ agent: 'antigravity', isSandboxed: true }).supported
 +    ).toBe(true)
@@ -3741,10 +3752,10 @@ index 00000000..21ff7028
 +}
 diff --git a/src/main/bots/nix-bot-group-participation.test.ts b/src/main/bots/nix-bot-group-participation.test.ts
 new file mode 100644
-index 00000000..5be265bb
+index 00000000..b462e344
 --- /dev/null
 +++ b/src/main/bots/nix-bot-group-participation.test.ts
-@@ -0,0 +1,635 @@
+@@ -0,0 +1,786 @@
 +import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises'
 +import { tmpdir } from 'node:os'
 +import { join } from 'node:path'
@@ -3905,6 +3916,127 @@ index 00000000..5be265bb
 +        discoveredModels: [{ id: 'gemini-4-neon-high' }]
 +      })
 +    ).toEqual({ ok: false, reason: 'no_verified_inexpensive_model' })
++  })
++
++  // `agy models` for the sandbox's consumer sign-in on agy 1.5.28: no Flash or Lite model at all.
++  const SANDBOX_AGY_MODELS = [
++    'gemini-4-neon-high',
++    'gemini-4-neon-xhigh',
++    'gemini-4-neon-medium',
++    'gemini-4-neon-low',
++    'gemini-4-carbon-medium',
++    'gemini-4-carbon-high',
++    'gemini-4-carbon-low',
++    'gemini-helium-high',
++    'gemini-helium-xhigh',
++    'gemini-helium-medium',
++    'gemini-helium-low',
++    'gemini-4-hydrogen-high',
++    'gemini-4-hydrogen-xhigh',
++    'gemini-4-hydrogen-medium',
++    'gemini-4-hydrogen-low',
++    'gemini-pro-orchestrator-neon',
++    'gemini-pro-orchestrator',
++    'claude-opus-5-5-low',
++    'claude-opus-5-5-medium',
++    'claude-opus-5-5-high',
++    'claude-sonnet-5-5-low',
++    'claude-sonnet-5-5-medium',
++    'claude-sonnet-5-5-high'
++  ].map((id) => ({ id, effortLevels: [] as string[] }))
++
++  it('picks Gemini 4 Hydrogen at its lowest level from the sandbox account and nothing heavier', () => {
++    for (const participationEffort of [undefined, 'auto', 'minimal', 'low']) {
++      expect(
++        resolveParticipationModelAndEffort({
++          agent: 'antigravity',
++          participationEffort,
++          discoveredModels: SANDBOX_AGY_MODELS
++        })
++      ).toEqual({ ok: true, model: 'gemini-4-hydrogen-low', source: 'auto' })
++    }
++    expect(
++      resolveParticipationModelAndEffort({
++        agent: 'antigravity',
++        participationEffort: 'medium',
++        discoveredModels: SANDBOX_AGY_MODELS
++      })
++    ).toEqual({ ok: true, model: 'gemini-4-hydrogen-medium', source: 'auto' })
++    // A requested high effort never auto-escalates the participation model past medium.
++    expect(
++      resolveParticipationModelAndEffort({
++        agent: 'antigravity',
++        participationEffort: 'high',
++        discoveredModels: SANDBOX_AGY_MODELS
++      })
++    ).toEqual({ ok: true, model: 'gemini-4-hydrogen-medium', source: 'auto' })
++    // Without a cached list, the seed is the same verified id; agy refuses it if the account lacks it.
++    expect(resolveParticipationModelAndEffort({ agent: 'antigravity' })).toEqual({
++      ok: true,
++      model: 'gemini-4-hydrogen-low',
++      source: 'auto'
++    })
++    // Flash or Lite still wins where an account lists one.
++    expect(
++      resolveParticipationModelAndEffort({
++        agent: 'antigravity',
++        discoveredModels: [...SANDBOX_AGY_MODELS, { id: 'gemini-3-flash-lite', effortLevels: [] }]
++      })
++    ).toMatchObject({ ok: true, model: 'gemini-3-flash-lite' })
++    // Only heavy levels of the light family, or only heavier families: nothing is picked.
++    for (const ids of [
++      ['gemini-4-hydrogen-high', 'gemini-4-hydrogen-xhigh'],
++      ['gemini-4-neon-low', 'gemini-helium-low', 'gemini-4-carbon-low', 'claude-sonnet-5-5-low']
++    ]) {
++      expect(
++        resolveParticipationModelAndEffort({
++          agent: 'antigravity',
++          discoveredModels: ids.map((id) => ({ id }))
++        })
++      ).toEqual({ ok: false, reason: 'no_verified_inexpensive_model' })
++    }
++  })
++
++  it('honors an Antigravity override the account lists and refuses one it does not', () => {
++    expect(
++      resolveParticipationModelAndEffort({
++        agent: 'antigravity',
++        participationModel: 'gemini-helium-low',
++        discoveredModels: SANDBOX_AGY_MODELS
++      })
++    ).toEqual({ ok: true, model: 'gemini-helium-low', source: 'override' })
++    expect(
++      resolveParticipationModelAndEffort({
++        agent: 'antigravity',
++        participationModel: 'gemini-4-hydrogen',
++        discoveredModels: SANDBOX_AGY_MODELS
++      })
++    ).toEqual({ ok: true, model: 'gemini-4-hydrogen', effort: 'low', source: 'override' })
++    expect(
++      resolveParticipationModelAndEffort({
++        agent: 'antigravity',
++        participationModel: 'gemini-4-hydrogen',
++        participationEffort: 'medium',
++        discoveredModels: SANDBOX_AGY_MODELS
++      })
++    ).toEqual({ ok: true, model: 'gemini-4-hydrogen', effort: 'medium', source: 'override' })
++    expect(
++      resolveParticipationModelAndEffort({
++        agent: 'antigravity',
++        participationModel: 'gemini-4-hydrogen',
++        participationEffort: 'max',
++        discoveredModels: SANDBOX_AGY_MODELS
++      })
++    ).toEqual({ ok: true, model: 'gemini-4-hydrogen', effort: 'xhigh', source: 'override' })
++    for (const participationModel of ['gemini-3-flash-lite', 'gemini-4-hydrogen-minimal']) {
++      expect(
++        resolveParticipationModelAndEffort({
++          agent: 'antigravity',
++          participationModel,
++          discoveredModels: SANDBOX_AGY_MODELS
++        })
++      ).toEqual({ ok: false, reason: 'participation_model_not_listed' })
++    }
 +  })
 +
 +  it('honors per-bot model and effort overrides and adapts minimal effort per harness', () => {
@@ -4166,7 +4298,7 @@ index 00000000..5be265bb
 +    antigravity: '~/.orca/nix/bin/orca-sandbox-launch orca-sandbox antigravity'
 +  }
 +
-+  it('routes native host bots by canonical folderWorkspaceKey and marks sandboxed Claude/Codex bids', async () => {
++  it('routes native host bots by canonical folderWorkspaceKey and marks sandboxed Claude, Codex and Antigravity bids', async () => {
 +    if (process.platform !== 'linux') {
 +      return
 +    }
@@ -4290,7 +4422,7 @@ index 00000000..5be265bb
 +      expect(lucoa.command.env.CODEX_HOME).toBeUndefined()
 +    }
 +
-+    // Sandboxed Antigravity must NOT receive ORCA_BOT_PARTICIPATION and remains held.
++    // Sandboxed Antigravity runs in the participation container too, never the bypassing launch.
 +    const ilulu = await resolveBotHarnessCommand(
 +      makeBot({
 +        id: 'sandbox-ilulu',
@@ -4302,10 +4434,40 @@ index 00000000..5be265bb
 +      }),
 +      deps
 +    )
-+    expect(ilulu).toMatchObject({ ok: true, command: { isSandboxed: true } })
++    expect(ilulu).toMatchObject({
++      ok: true,
++      command: {
++        binary: '~/.orca/nix/bin/orca-sandbox-launch',
++        prefixArgs: ['orca-sandbox', 'antigravity'],
++        isSandboxed: true
++      }
++    })
 +    if (ilulu.ok) {
-+      expect(ilulu.command.env.ORCA_BOT_PARTICIPATION).toBeUndefined()
++      expect(ilulu.command.env.ORCA_BOT_PARTICIPATION).toBe('1')
++      expect(ilulu.command.env.AGENT_SANDBOX_AGY_HOME).toBeUndefined()
 +    }
++    const keyed = await resolveBotHarnessCommand(
++      makeBot({
++        id: 'sandbox-ilulu',
++        name: 'Ilulu',
++        agent: 'antigravity',
++        hostId: 'local',
++        folder: 'ilulu',
++        folderWorkspaceId: 'ilulu-home'
++      }),
++      {
++        ...deps,
++        getSettings: () => ({
++          agentCmdOverrides: sandboxOverrides,
++          antigravityChatAuth: { method: 'gemini-api-key' }
++        })
++      }
++    )
++    expect(keyed).toEqual({
++      ok: false,
++      status: 'unsupported',
++      reason: 'sandboxed_antigravity_requires_agy_login'
++    })
 +  })
 +
 +  it('distinguishes genuine abstention from failure, unsupported, invalid output, timeout, and cancellation without leaking chat text', () => {
@@ -4339,7 +4501,7 @@ index 00000000..5be265bb
 +      {
 +        status: 'unsupported' as const,
 +        decision: FAIL_SAFE_PARTICIPATION_DECISION,
-+        reason: 'sandboxed_antigravity_denial_unverified',
++        reason: 'sandboxed_antigravity_requires_agy_login',
 +        expected: 'unsupported'
 +      },
 +      {

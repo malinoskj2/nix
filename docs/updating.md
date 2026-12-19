@@ -676,22 +676,32 @@ Treat a bump as a hardware change and test it on the device.
   home's `SOUL.md`, memory or other files. Any failure, timeout, malformed answer
   or unsupported route is a `pass`. Antigravity runs only on the agy release
   in `ANTIGRAVITY_VERIFIED_VERSIONS` (1.5.28), probed with `--version` once per
-  command; another release passes. A sandboxed Antigravity bot always passes:
-  the sandbox launcher adds `--dangerously-skip-permissions`, and no agy release
-  is in `ANTIGRAVITY_SANDBOX_VERIFIED_VERSIONS`, the list of releases known to
-  keep deny rules under it, since that can't be checked without a live login.
-  The sandbox route itself (`bot-group-participation-agy-sandbox.ts`) stays and
-  is tested against a fake launcher; add a release to that list only after
-  checking that a decision run under the flag can't read a file, run a command
-  or call MCP. Pi and OMP run on the host only; sandboxed, they always pass.
+  command; another release passes. A run whose stream's `init` event reports
+  another `permission_mode` than `strict`, or another model than the one asked
+  for, is discarded, and the answer is read from the result's
+  `structured_output`, since agy 1.5.28 repeats it in `response`. Auto picks a
+  Flash or Lite model when the account lists one; consumer agy sign-ins list
+  none, so it takes Gemini 4 Hydrogen, the model agy runs its own command
+  review on, at its lowest level (`gemini-4-hydrogen-low`), and never Neon,
+  Carbon, Helium, an Orchestrator, Claude or a `high` or higher level. An
+  explicit `participationModel` for an agy bot must be listed by the bot's
+  cached `agy models`, or be a family it lists levels of. agy refuses a model
+  the account lacks instead of falling back. Pi and OMP run on the host only;
+  sandboxed, they always pass.
   OpenCode and OpenCode 2 have no route, on the host or in a sandbox: they
   always pass without starting anything, and the bot settings hide the
   participation model and effort of a bot whose harness has no route.
-  Sandboxed Claude and Codex decisions pass `ORCA_BOT_PARTICIPATION=1` from the
-  empty folder outside Git, which `agent-sandbox-exec` routes through
-  `agent-sandbox --participation` for both system-default and managed
-  `CLAUDE_CONFIG_DIR`/`CODEX_HOME` accounts in a minimal, seccomp-restricted
-  ephemeral container without workspace mounts or `--dangerously-*` flags;
+  Sandboxed Claude, Codex and Antigravity decisions pass
+  `ORCA_BOT_PARTICIPATION=1` from the empty folder outside Git, which
+  `agent-sandbox-exec` routes through `agent-sandbox --participation` for both
+  system-default and managed `CLAUDE_CONFIG_DIR`/`CODEX_HOME` accounts in a
+  minimal, seccomp-restricted ephemeral container without workspace mounts or
+  `--dangerously-*` flags. For agy its home holds only the sandbox's
+  `antigravity-oauth-token`: no settings, MCP servers, plugins, skills or
+  conversations. `ANTIGRAVITY_SANDBOX_VERIFIED_VERSIONS` lists the releases
+  checked live there, with that login and without the bypass flag, to refuse
+  every file write, command and file read; add a release only after repeating
+  that check;
   native host bots match `nixHostBotCommands` via canonical
   `folderWorkspaceKey(bot.folderWorkspaceId)` and run directly on the host. A
   CLI that drops or renames one of these flags fails the run, which is a `pass`,

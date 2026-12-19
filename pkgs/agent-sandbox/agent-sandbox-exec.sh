@@ -45,8 +45,8 @@ fi
 # The checkout and its git files are sandbox-writable: git would read their config, which can
 # move the top elsewhere, and block on a FIFO. safe-git finds the top without reading anything.
 if [[ ${ORCA_BOT_PARTICIPATION:-} == 1 ]]; then
-  if [[ $agent != claude && $agent != codex ]]; then
-    echo "agent-sandbox-exec: ORCA_BOT_PARTICIPATION supports only claude and codex" >&2
+  if [[ $agent != claude && $agent != codex && $agent != antigravity ]]; then
+    echo "agent-sandbox-exec: ORCA_BOT_PARTICIPATION supports only claude, codex and antigravity" >&2
     exit 2
   fi
   # Natural group chat participation votes run in an empty temp folder outside Git,

@@ -3116,10 +3116,10 @@ index 00000000..127c4912
 +})
 diff --git a/src/main/bots/nix-bot-group-natural-participation.test.ts b/src/main/bots/nix-bot-group-natural-participation.test.ts
 new file mode 100644
-index 00000000..47d73158
+index 00000000..51465d59
 --- /dev/null
 +++ b/src/main/bots/nix-bot-group-natural-participation.test.ts
-@@ -0,0 +1,553 @@
+@@ -0,0 +1,700 @@
 +import type { ChildProcess } from 'node:child_process'
 +import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 +import { tmpdir } from 'node:os'
@@ -3141,6 +3141,14 @@ index 00000000..47d73158
 +import { formatParticipationDiagnostic } from './bot-group-participation'
 +import { cleanupHarnesses, createHarness } from './nix-bot-group-natural.test-fixture'
 +import { mockHost } from './nix-bot-group-natural-host.test-fixture'
++
++// The command Nix declares for a sandboxed agy bot; the room's bin puts a fake launcher on PATH.
++const SANDBOX_AGY = 'orca-sandbox-launch orca-sandbox antigravity'
++vi.mock('../../shared/nix-global-settings', () => ({
++  nixGlobalSettings: {
++    agentCmdOverrides: { antigravity: 'orca-sandbox-launch orca-sandbox antigravity' }
++  }
++}))
 +
 +vi.mock('./bot-structured-host', async (load) => {
 +  const { structuredHostMock } = await import('./nix-bot-group-natural-host.test-fixture')
@@ -3220,6 +3228,16 @@ index 00000000..47d73158
 +  process.stdout.write(JSON.stringify([{ name: 'private-mcp' }]))
 +  process.exit(0)
 +}
++function agyOutput(agyArgs, answer) {
++  const init = {
++    model: agyArgs[agyArgs.indexOf('--model') + 1],
++    permission_mode: agyArgs.includes('--dangerously-skip-permissions') ? 'always-proceed' : 'strict'
++  }
++  return [
++    JSON.stringify({ event: 'init', init }),
++    JSON.stringify({ event: 'result', result: { status: 'SUCCESS', response: answer } })
++  ].join('\n') + '\n'
++}
 +let stdin = ''
 +process.stdin.on('data', (chunk) => { stdin += chunk })
 +process.stdin.on('end', () => {
@@ -3236,20 +3254,58 @@ index 00000000..47d73158
 +    agent === 'claude'
 +      ? JSON.stringify({ type: 'result', subtype: 'success', structured_output: JSON.parse(decision) })
 +      : agent === 'agy'
-+        ? JSON.stringify({ event: 'result', result: { status: 'SUCCESS', response: decision } }) + '\n'
++        ? agyOutput(args, decision)
 +        : decision
 +  process.stdout.write(out)
 +})
 +`
 +
++// Stands in for agent-sandbox-exec and its participation container for agy: it refuses a launch
++// without ORCA_BOT_PARTICIPATION=1 (the ordinary launch would add --dangerously-skip-permissions)
++// and otherwise answers as agy does, reporting its permission mode and model.
++const SANDBOX_LAUNCHER = String.raw`
++const fs = require('node:fs')
++const path = require('node:path')
++const dir = __dirname
++const [marker, harness, ...args] = process.argv.slice(2)
++const cfg = JSON.parse(fs.readFileSync(path.join(dir, 'behavior.json'), 'utf8'))
++const record = (entry) =>
++  fs.appendFileSync(path.join(dir, 'calls.log'), JSON.stringify({ agent: 'sandbox-agy', ...entry }) + '\n')
++const participation = process.env.ORCA_BOT_PARTICIPATION === '1'
++if (marker !== 'orca-sandbox' || harness !== 'antigravity' || !participation) {
++  record({ args, refused: true })
++  process.exit(2)
++}
++if (args.includes('--version')) {
++  process.stdout.write('1.5.28\n')
++  process.exit(0)
++}
++if (args.includes('--help')) {
++  process.stdout.write('Usage of agy:\n  --mode\n  --disable-slash-commands\n  --json-schema\n  --settings\n')
++  process.exit(0)
++}
++let stdin = ''
++process.stdin.on('data', (chunk) => { stdin += chunk })
++process.stdin.on('end', () => {
++  record({ args, cwd: process.cwd(), stdin, participation, cwdEntries: fs.readdirSync(process.cwd()) })
++  const decision = JSON.stringify(cfg.decisions['sandbox-agy'] ?? { intent: 'pass', interest: 0, canWait: true })
++  const init = { model: args[args.indexOf('--model') + 1], permission_mode: 'strict' }
++  process.stdout.write(JSON.stringify({ event: 'init', init }) + '\n')
++  process.stdout.write(JSON.stringify({ event: 'result', result: { status: 'SUCCESS', response: decision } }) + '\n')
++})
++`
++
 +type CallEntry = {
-+  readonly agent: 'claude' | 'codex' | 'agy'
++  readonly agent: 'claude' | 'codex' | 'agy' | 'sandbox-agy'
 +  readonly args?: string[]
 +  readonly cwd?: string
 +  readonly stdin?: string
 +  readonly codexHome?: string | null
 +  readonly claudeConfig?: string | null
 +  readonly terminated?: boolean
++  readonly refused?: boolean
++  readonly participation?: boolean
++  readonly cwdEntries?: string[]
 +}
 +
 +type Decision = { intent: 'answer' | 'listen' | 'pass'; interest: number; canWait: boolean }
@@ -3278,7 +3334,14 @@ index 00000000..47d73158
 +  }))
 +}
 +
-+function fakeCliRoom(agents: readonly Bot['agent'][], decisions: Record<string, Decision>) {
++function fakeCliRoom(
++  agents: readonly Bot['agent'][],
++  decisions: Record<string, Decision>,
++  options: {
++    readonly settings?: Record<string, unknown>
++    readonly catalogs?: Record<string, readonly { id: string; efforts: string[] }[]>
++  } = {}
++) {
 +  const root = mkdtempSync(join(tmpdir(), 'orca-natural-cli-'))
 +  roots.push(root)
 +  const bin = join(root, 'bin')
@@ -3290,6 +3353,8 @@ index 00000000..47d73158
 +    writeFileSync(join(bin, name), `#!${process.execPath}\n${FAKE_CLI}`)
 +    chmodSync(join(bin, name), 0o755)
 +  }
++  writeFileSync(join(bin, 'orca-sandbox-launch'), `#!${process.execPath}\n${SANDBOX_LAUNCHER}`)
++  chmodSync(join(bin, 'orca-sandbox-launch'), 0o755)
 +  const setBehavior = (behavior: { hang?: boolean; decisions: Record<string, Decision> }) =>
 +    writeFileSync(join(bin, 'behavior.json'), JSON.stringify(behavior))
 +  setBehavior({ decisions })
@@ -3300,7 +3365,7 @@ index 00000000..47d73158
 +    agents,
 +    decider: 'production',
 +    runtimeExtras: {
-+      requireStore: () => ({ getSettings: () => ({}) }),
++      requireStore: () => ({ getSettings: () => options.settings ?? {} }),
 +      getCommitMessageAgentEnvironmentResolvers: () => ({
 +        resolveBaseEnvironment: async () => ({
 +          PATH: `${bin}:/usr/bin:/bin`,
@@ -3317,7 +3382,7 @@ index 00000000..47d73158
 +        peek: (sessionId: string) => {
 +          peeked.push(sessionId)
 +          const agent = sessionAgents.get(sessionId)
-+          const models = agent ? (CATALOGS[agent] ?? []) : []
++          const models = agent ? ((options.catalogs ?? CATALOGS)[agent] ?? []) : []
 +          return {
 +            unavailable: false,
 +            models: models.map((model) => ({
@@ -3440,6 +3505,86 @@ index 00000000..47d73158
 +      expect.arrayContaining(['command(*)', 'mcp(*)', 'read_file(*)', 'write_file(*)'])
 +    )
 +    expect(bid.args).not.toContain('--dangerously-skip-permissions')
++  })
++
++  it('lets an unmentioned sandboxed Antigravity bot vote through the participation container, speak in its own session and leave others a fresh bid', async () => {
++    const room = fakeCliRoom(
++      ['claude', 'antigravity'],
++      {
++        claude: { intent: 'listen', interest: 40, canWait: true },
++        'sandbox-agy': { intent: 'answer', interest: 90, canWait: false }
++      },
++      {
++        settings: { agentCmdOverrides: { antigravity: SANDBOX_AGY } },
++        catalogs: {
++          ...CATALOGS,
++          antigravity: [
++            'gemini-4-neon-high',
++            'gemini-4-carbon-low',
++            'gemini-helium-low',
++            'gemini-4-hydrogen-high',
++            'gemini-4-hydrogen-medium',
++            'gemini-4-hydrogen-low',
++            'claude-sonnet-5-5-low'
++          ].map((id) => ({ id, efforts: [] }))
++        }
++      }
++    )
++    const { harness } = room
++    await harness.sendHuman('Has anyone read a good survey on retrieval?')
++    const [delivery] = await harness.waitForDeliveries(1)
++    expect(delivery!.sessionId).toBe(harness.memberSessions.get('bot-b'))
++    expect(delivery!.bodyText).toContain('Has anyone read a good survey on retrieval?')
++    expect(delivery!.bodyText).not.toContain('gemini-4-hydrogen-low')
++
++    const bid = room.calls().find((entry) => entry.agent === 'sandbox-agy')!
++    expect(bid.refused).toBeUndefined()
++    expect(bid.participation).toBe(true)
++    expect(bid.cwdEntries).toEqual([])
++    expect(bid.cwd?.startsWith(room.root)).toBe(false)
++    expect(argAfter(bid.args, '--model')).toBe('gemini-4-hydrogen-low')
++    expect(bid.args).not.toContain('--effort')
++    expect(bid.args).not.toContain('--dangerously-skip-permissions')
++    for (const flag of ['--gemini-dir', '--app-data-dir']) {
++      expect(bid.args).not.toContain(flag)
++    }
++    const settings = JSON.parse(argAfter(bid.args, '--settings')!) as {
++      toolPermission: string
++      permissions: { allow: string[]; deny: string[] }
++    }
++    expect(settings.toolPermission).toBe('strict')
++    expect(settings.permissions.allow).toEqual([])
++    expect(settings.permissions.deny).toEqual(
++      expect.arrayContaining(['command(*)', 'mcp(*)', 'read_file(*)', 'write_file(*)'])
++    )
++    expect(room.calls().some((entry) => entry.agent === 'agy')).toBe(false)
++
++    const before = room.calls().length
++    room.setBehavior({ decisions: { claude: { intent: 'pass', interest: 5, canWait: true } } })
++    await harness.settleDelivery(delivery!, { replyText: 'Try the 2025 RAG survey by Gao et al.' })
++    const after = await room.waitForCalls((entries) =>
++      entries.slice(before).some((entry) => entry.agent === 'claude')
++    )
++    const fresh = after.slice(before).find((entry) => entry.agent === 'claude')!
++    expect(fresh.stdin).toContain('Try the 2025 RAG survey by Gao et al.')
++    await harness.groups.natural.whenIdle(harness.groupId)
++    expect(mockHost.deliveries).toHaveLength(1)
++  })
++
++  it('still gives a directly mentioned sandboxed Antigravity bot its turn without a bid', async () => {
++    const room = fakeCliRoom(
++      ['antigravity'],
++      {},
++      {
++        settings: { agentCmdOverrides: { antigravity: SANDBOX_AGY } }
++      }
++    )
++    const { harness } = room
++    await harness.sendHuman('@antigravity-bot what does the paper say?')
++    const [delivery] = await harness.waitForDeliveries(1)
++    expect(delivery!.sessionId).toBe(harness.memberSessions.get('bot-a'))
++    await harness.groups.natural.whenIdle(harness.groupId)
++    expect(room.calls().filter((entry) => entry.agent === 'sandbox-agy')).toEqual([])
 +  })
 +
 +  it('kills running bids when the room stops and speaks for no one', async () => {
@@ -3565,7 +3710,9 @@ index 00000000..47d73158
 +              exit?: { _tag?: string; cause?: string }
 +            }
 +        )
-+      const participationSpans = spans.filter((span) => span.name === NATURAL_PARTICIPATION_SPAN_NAME)
++      const participationSpans = spans.filter(
++        (span) => span.name === NATURAL_PARTICIPATION_SPAN_NAME
++      )
 +      expect(participationSpans.length).toBeGreaterThanOrEqual(3)
 +      expect(participationSpans).toEqual(
 +        expect.arrayContaining([
@@ -4113,10 +4260,10 @@ index 00000000..cdb6de16
 +  }
 +}
 diff --git a/src/main/bots/nix-bot-group-participation-harnesses.test.ts b/src/main/bots/nix-bot-group-participation-harnesses.test.ts
-index 3e23a343..94968c56 100644
+index 92970ba4..4e510ade 100644
 --- a/src/main/bots/nix-bot-group-participation-harnesses.test.ts
 +++ b/src/main/bots/nix-bot-group-participation-harnesses.test.ts
-@@ -465,7 +465,12 @@ describe('harness execution isolation and capability checks', () => {
+@@ -468,7 +468,12 @@ describe('harness execution isolation and capability checks', () => {
        const direct = await runParticipationHarness(
          {
            agent,

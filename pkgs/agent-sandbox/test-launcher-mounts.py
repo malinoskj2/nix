@@ -2035,12 +2035,79 @@ sys.exit(subprocess.run([{shutil.which("rmdir")!r}, *sys.argv[1:]]).returncode)
         self.assertEqual(volumes_m[str(managed)], (str(managed), False))
         self.assertNotIn("--dangerously-bypass-approvals-and-sandbox", argv_m)
 
+    def test_participation_antigravity_gets_only_its_login_and_no_permission_bypass(self):
+        agy_dir = self.home / ".gemini/antigravity-cli"
+        agy_dir.mkdir(parents=True, exist_ok=True)
+        (agy_dir / "antigravity-oauth-token").write_text('{"token":"agy-default"}\n')
+        (agy_dir / "settings.json").write_text('{"permissions":{"allow":["command(*)"]}}\n')
+        (agy_dir / "mcp").mkdir(exist_ok=True)
+        (self.home / ".gemini/GEMINI.md").write_text("private instructions\n")
+        inspect_home = self.root / "inspect-agy-home.sh"
+        inspect_home.write_text(
+            "#!/bin/sh\n"
+            "set -eu\n"
+            f'part="{self.root}/captured-agy"\n'
+            'mkdir -p "$part"\n'
+            f'for src in "{self.home}/.local/share/agent-sandbox/tmp"/*/home; do\n'
+            '  cp "$src/.gemini/antigravity-cli/antigravity-oauth-token" "$part/token"\n'
+            '  stat -c %a "$src/.gemini/antigravity-cli/antigravity-oauth-token" >"$part/mode"\n'
+            '  ls -A "$src/.gemini/antigravity-cli" >"$part/listing"\n'
+            '  ls -A "$src/.gemini" >"$part/gemini-listing"\n'
+            "done\n"
+        )
+        inspect_home.chmod(0o755)
+        isolated = self.root / "orca-participation-agy"
+        isolated.mkdir()
+        argv, volumes = self.launched(
+            "--participation",
+            "--antigravity",
+            "--print=",
+            "--settings",
+            "{}",
+            cwd=isolated,
+            env={"STUB_BEFORE_CREATE": str(inspect_home), "AGENT_SANDBOX_AGY_HOME": str(agy_dir)},
+        )
+        self.assertNotIn("--dangerously-skip-permissions", argv)
+        self.assertNotIn("seccomp=unconfined", argv)
+        self.assertNotIn("--publish", argv)
+        self.assertEqual(argv[argv.index("--workdir") + 1], "/tmp/work")
+        self.assertIn("AGENT_SANDBOX_PARTICIPATION=1", argv)
+        self.assertIn("ORCA_AGENT_HOOKS_DISABLED=1", argv)
+        self.assertEqual(argv[-4:], ["agy", "--print=", "--settings", "{}"])
+        for forbidden in (
+            str(self.home / "projects"),
+            str(self.home / ".orca/bots"),
+            str(self.nix),
+            str(agy_dir),
+            str(self.home / ".gemini/GEMINI.md"),
+            "/nix/var/nix/daemon-socket",
+            "/run/agent-sandbox-runner",
+            "/run/dev-bin",
+        ):
+            self.assertNotIn(forbidden, volumes)
+        self.assertFalse(any("AGENT_SANDBOX_AGY_HOME" in arg for arg in argv))
+        captured = self.root / "captured-agy"
+        self.assertEqual((captured / "token").read_text(), '{"token":"agy-default"}\n')
+        self.assertEqual((captured / "mode").read_text().strip(), "600")
+        self.assertEqual((captured / "listing").read_text().split(), ["antigravity-oauth-token"])
+        self.assertEqual((captured / "gemini-listing").read_text().split(), ["antigravity-cli"])
+
+    def test_participation_antigravity_refuses_symlinked_login(self):
+        agy_dir = self.sandbox_home / ".gemini/antigravity-cli"
+        agy_dir.mkdir(parents=True, exist_ok=True)
+        (agy_dir / "antigravity-oauth-token").symlink_to(self.home / "elsewhere")
+        isolated = self.root / "orca-participation-agy-link"
+        isolated.mkdir()
+        result = self.launch("--participation", "--antigravity", "--print=", cwd=isolated)
+        self.assertEqual(result.returncode, 2, result.stderr)
+        self.assertIn("symlink", result.stderr)
+
     def test_participation_refuses_unsupported_agents_display_and_invalid_account_dirs(self):
         isolated = self.root / "orca-participation-bad"
         isolated.mkdir()
         for args in (
-            ("--participation", "--antigravity"),
             ("--participation", "--opencode"),
+            ("--participation", "--display", "--antigravity"),
             ("--participation", "--display", "--claude"),
         ):
             with self.subTest(args=args):

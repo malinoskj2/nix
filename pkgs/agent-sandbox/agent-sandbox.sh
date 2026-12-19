@@ -64,8 +64,8 @@ if [[ -n $work && -n $steam_workspace_arg ]]; then
   exit 2
 fi
 if [[ -n $participation ]]; then
-  if [[ $agent != claude && $agent != codex ]]; then
-    echo "agent-sandbox: --participation supports only claude and codex" >&2
+  if [[ $agent != claude && $agent != codex && $agent != antigravity ]]; then
+    echo "agent-sandbox: --participation supports only claude, codex and antigravity" >&2
     exit 2
   fi
   if [[ -n $display || -n $steam_workspace_arg ]]; then
@@ -635,8 +635,25 @@ run_participation_sandbox() {
   case $agent in
     codex) account_variable=CODEX_HOME ;;
     claude) account_variable=CLAUDE_CONFIG_DIR ;;
+    antigravity) account_variable= ;;
   esac
-  if [[ -n ${!account_variable:-} ]]; then
+  if [[ $agent == antigravity ]]; then
+    # Only the sandbox's agy login: no settings, MCP servers, plugins, skills or conversations, and
+    # no --dangerously-skip-permissions, so the decision's own deny-all policy holds.
+    prepare_mount_point "$sandbox_home" dir .gemini/antigravity-cli
+    copy_if_newer "$HOME/.gemini/antigravity-cli/antigravity-oauth-token" \
+      "$sandbox_home/.gemini/antigravity-cli/antigravity-oauth-token" || exit 2
+    if [[ -L $sandbox_home/.gemini || -L $sandbox_home/.gemini/antigravity-cli ||
+      -L $sandbox_home/.gemini/antigravity-cli/antigravity-oauth-token ]]; then
+      echo "agent-sandbox: refusing symlink in sandbox Antigravity credentials" >&2
+      exit 2
+    fi
+    mkdir -m 700 "$part_home/.gemini" "$part_home/.gemini/antigravity-cli"
+    if [[ -f $sandbox_home/.gemini/antigravity-cli/antigravity-oauth-token ]]; then
+      install -m 600 -- "$sandbox_home/.gemini/antigravity-cli/antigravity-oauth-token" \
+        "$part_home/.gemini/antigravity-cli/antigravity-oauth-token"
+    fi
+  elif [[ -n ${!account_variable:-} ]]; then
     account_home=${!account_variable}
     if [[ $account_home != /* || -L $account_home || ! -d $account_home || $account_home == *:* ]] || protected_mount "$account_home"; then
       echo "agent-sandbox: invalid $account_variable directory" >&2
@@ -732,6 +749,7 @@ run_participation_sandbox() {
   case $agent in
     claude) set -- claude "$@" ;;
     codex) set -- codex "$@" ;;
+    antigravity) set -- agy "$@" ;;
   esac
 
   if ! docker image inspect "$image_ref" >/dev/null 2>&1; then
