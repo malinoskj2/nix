@@ -1,4 +1,8 @@
-{ lib, isHome }:
+{
+  lib,
+  isHome,
+  extraRules ? { },
+}:
 let
   homeSkills = [
     "agent-github"
@@ -22,31 +26,122 @@ let
         filter =
           path: _: !(dirOf path == toString ./claude/skills && lib.elem (baseNameOf path) homeSkills);
       };
+
+  stripFrontmatter =
+    text:
+    let
+      lines = lib.splitString "\n" text;
+      hasFrontmatter = lines != [ ] && lib.head lines == "---";
+      rest = lib.tail lines;
+      closingIndex = lib.lists.findFirstIndex (line: line == "---") null rest;
+      afterClosing = lib.drop (closingIndex + 1) rest;
+      firstContent = lib.lists.findFirstIndex (line: line != "") (lib.length afterClosing) afterClosing;
+    in
+    if hasFrontmatter && closingIndex != null then
+      lib.concatStringsSep "\n" (lib.drop firstContent afterClosing)
+    else
+      text;
+
+  baseRules = [
+    {
+      name = "worktrees";
+      path = ./claude/rules/worktrees.md;
+    }
+  ]
+  ++ lib.optionals isHome [
+    {
+      name = "agent-github";
+      path = ./claude/rules/agent-github.md;
+    }
+    {
+      name = "agent-mail";
+      path = ./claude/rules/agent-mail.md;
+    }
+    {
+      name = "fal";
+      path = ./claude/rules/fal.md;
+    }
+    {
+      name = "host-switch";
+      path = ./claude/rules/host-switch.md;
+    }
+    {
+      name = "orca-restart";
+      path = ./claude/rules/orca-restart.md;
+    }
+  ]
+  ++ [
+    {
+      name = "agent-team";
+      path = ./claude/rules/agent-team.md;
+    }
+    {
+      name = "dev-bin";
+      path = ./claude/rules/dev-bin.md;
+    }
+    {
+      name = "documentation";
+      path = ./claude/rules/documentation.md;
+    }
+    {
+      name = "git-push";
+      path = ./claude/rules/git-push.md;
+    }
+    {
+      name = "languages";
+      path = ./claude/rules/languages.md;
+    }
+    {
+      name = "local-models";
+      path = ./claude/rules/local-models.md;
+    }
+    {
+      name = "media";
+      path = ./claude/rules/media.md;
+    }
+    {
+      name = "nix-run";
+      path = ./claude/rules/nix-run.md;
+    }
+    {
+      name = "rust";
+      path = ./claude/rules/rust.md;
+    }
+    {
+      name = "sandbox-display";
+      path = ./claude/rules/sandbox-display.md;
+    }
+    {
+      name = "sandbox-previews";
+      path = ./claude/rules/sandbox-previews.md;
+    }
+    {
+      name = "tool-output";
+      path = ./claude/rules/tool-output.md;
+    }
+  ];
+
+  duplicateRuleNames = lib.intersectLists (map (rule: rule.name) baseRules) (
+    lib.attrNames extraRules
+  );
+  extraRuleList = lib.mapAttrsToList (name: path: { inherit name path; }) extraRules;
+  allRules =
+    assert lib.assertMsg (
+      duplicateRuleNames == [ ]
+    ) "duplicate agent instruction rules: ${lib.concatStringsSep ", " duplicateRuleNames}";
+    baseRules ++ extraRuleList;
+
+  baseContext = builtins.readFile ./agent-instructions.md;
+  rulesContext = lib.concatMapStringsSep "\n" (
+    rule: stripFrontmatter (builtins.readFile rule.path)
+  ) allRules;
 in
 {
-  context = lib.concatMapStringsSep "\n" builtins.readFile (
-    [ ./claude/rules/worktrees.md ]
-    ++ lib.optionals isHome [
-      ./claude/rules/agent-github.md
-      ./claude/rules/agent-mail.md
-      ./claude/rules/fal.md
-      ./claude/rules/host-switch.md
-      ./claude/rules/orca-restart.md
-    ]
-    ++ [
-      ./claude/rules/agent-team.md
-      ./claude/rules/dev-bin.md
-      ./claude/rules/documentation.md
-      ./claude/rules/git-push.md
-      ./claude/rules/languages.md
-      ./claude/rules/local-models.md
-      ./claude/rules/media.md
-      ./claude/rules/nix-run.md
-      ./claude/rules/sandbox-display.md
-      ./claude/rules/sandbox-previews.md
-      ./claude/rules/tool-output.md
-    ]
-  );
+  inherit baseContext;
+
+  context = baseContext + "\n" + rulesContext;
+
+  claudeRules = builtins.listToAttrs (map (rule: lib.nameValuePair rule.name rule.path) allRules);
 
   inherit skills;
 

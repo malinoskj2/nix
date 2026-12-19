@@ -240,7 +240,7 @@ Existing containers must be recreated to receive this mount. If the catalog is
 absent, the host integration has not been deployed. Request missing aliases with
 `systemctl --user start local-models-sync.service` **on the host**. Do not run a
 sandbox downloader or look for a token; the host credential is never mounted.
-Claude's shared rules and Codex's context include the local-models policy.
+The shared global agent instructions include the local-models policy.
 
 OpenCode's `local-basalt` provider works here as on the host: the sandbox's
 `127.0.0.1:8742` reaches the host's Basalt A3B listener through a read-only

@@ -9,6 +9,7 @@ let
   shared = import ../agent-shared.nix {
     inherit lib;
     isHome = (osConfig.networking.hostName or null) == "home";
+    extraRules = config.agentInstructions.extraRules or { };
   };
   home = config.home.homeDirectory;
   json = pkgs.formats.json { };

@@ -1,5 +1,6 @@
 {
   imports = [
+    ../agent-instructions.nix
     ../alacritty.nix
     ../claude
     ../codex

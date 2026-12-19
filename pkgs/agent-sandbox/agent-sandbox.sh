@@ -414,8 +414,24 @@ configure_codex() {
     fi
   )
 
+  local agents=$HOME/.codex/AGENTS.md
+  local agents_source=$agents
+  if [[ -f $AGENT_SANDBOX_INSTRUCTIONS && -s $AGENT_SANDBOX_INSTRUCTIONS ]]; then
+    if [[ -f $agents ]]; then
+      agents_source=$orca_relay/codex-AGENTS.md
+      {
+        cat "$agents"
+        printf '\n'
+        cat "$AGENT_SANDBOX_INSTRUCTIONS"
+      } >"$agents_source"
+    else
+      agents_source=$AGENT_SANDBOX_INSTRUCTIONS
+    fi
+  fi
+  mount_readonly "$agents_source" "$agents"
+
   local name
-  for name in AGENTS.md pstack-models.md rules skills plugins; do
+  for name in pstack-models.md rules skills plugins; do
     mount_readonly "$HOME/.codex/$name"
   done
 }

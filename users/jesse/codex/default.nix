@@ -9,6 +9,7 @@ let
   shared = import ../agent-shared.nix {
     inherit lib;
     isHome = (osConfig.networking.hostName or null) == "home";
+    extraRules = config.agentInstructions.extraRules or { };
   };
   tomlFormat = pkgs.formats.toml { };
   claudeAgents = ../claude/agents;
@@ -134,9 +135,10 @@ in
       // pstackSettings;
     context = shared.context + ''
 
-      # Codex questions
+      # Codex
 
-      - Codex: do not use the asynchronous question tool (`request_user_input_async`) that requires Shift+Enter to view a pending question. Make reasonable assumptions and continue. If clarification is essential, ask directly in chat.
+      - Do not use the asynchronous question tool (`request_user_input_async`) that requires Shift+Enter to view a pending question. Make reasonable assumptions and continue. If clarification is essential, ask directly in chat.
+      - In Codex code-mode cells, bound a value before returning it with `text()`.
     '';
   };
 

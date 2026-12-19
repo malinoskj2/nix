@@ -21,6 +21,9 @@ case "$1" in
         *:*/.config/opencode/opencode.json:ro)
           cp "${arg%%:*}" "$STUB_LOG/opencode.json"
           ;;
+        *:*/.codex/AGENTS.md:ro)
+          cp "${arg%%:*}" "$STUB_LOG/codex-AGENTS.md"
+          ;;
       esac
     done
     echo cid
@@ -266,6 +269,37 @@ class LauncherOpenCode(unittest.TestCase):
         self.assertIn("QWEN_OPENCODE_STARTUP_MODEL=local/qwen4-35b-a3b", argv)
         mount = f"type=bind,src={root}/source-by-name,dst={root}/by-name,readonly,bind-recursive=disabled"
         self.assertEqual(argv[argv.index(mount) - 1], "--mount")
+
+    def test_codex_mounts_combined_host_and_sandbox_instructions_read_only(self):
+        sandbox_instructions = self.root / "sandbox-instructions.md"
+        sandbox_instructions.write_text("# Sandbox\n\nSandbox guidance.\n")
+        self.env["AGENT_SANDBOX_INSTRUCTIONS"] = str(sandbox_instructions)
+
+        host_agents = self.home / ".codex/AGENTS.md"
+        host_agents.parent.mkdir(parents=True)
+        original = "# Global instructions\n\nHost guidance.\n"
+        host_agents.write_text(original)
+
+        _, volumes = self.launched("--codex")
+        source, readonly = volumes[str(host_agents)]
+        self.assertNotEqual(source, str(host_agents))
+        self.assertTrue(readonly)
+        self.assertEqual(host_agents.read_text(), original)
+        self.assertEqual(
+            (self.log / "codex-AGENTS.md").read_text(),
+            "# Global instructions\n\nHost guidance.\n\n# Sandbox\n\nSandbox guidance.\n",
+        )
+
+        host_agents.unlink()
+        _, volumes_without_host = self.launched("--codex")
+        self.assertEqual(
+            volumes_without_host.get(str(host_agents)),
+            (str(sandbox_instructions), True),
+        )
+        self.assertEqual(
+            (self.log / "codex-AGENTS.md").read_text(),
+            "# Sandbox\n\nSandbox guidance.\n",
+        )
 
 
 if __name__ == "__main__":

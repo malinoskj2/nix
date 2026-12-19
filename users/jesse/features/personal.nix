@@ -1,7 +1,6 @@
-{ lib, pkgs, ... }:
+{ pkgs, ... }:
 let
   reMcp = pkgs.callPackage ../../../pkgs/re-toolkit/mcp.nix { };
-  reRule = ../claude/rules/reverse-engineering.md;
 in
 {
   # jesse's own machines (home and katana) only, never the work Mac's VM: the Discord bridge and
@@ -51,7 +50,5 @@ in
   programs.codex.skills.reverse-engineer-anything = pkgs.rea.skill;
   programs.opencode.skills.reverse-engineer-anything = pkgs.rea.skill;
 
-  programs.claude-code.rules.reverse-engineering = reRule;
-  programs.codex.context = lib.mkAfter ("\n" + builtins.readFile reRule);
-  programs.opencode.context = lib.mkAfter ("\n" + builtins.readFile reRule);
+  agentInstructions.extraRules.reverse-engineering = ../claude/rules/reverse-engineering.md;
 }

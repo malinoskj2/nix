@@ -853,13 +853,7 @@ let
       builtins.readFile ./CLAUDE.md
     else
       lib.concatStringsSep "\n## " kept + "\n" + builtins.readFile ./work.md;
-  instructions = writeText "agent-sandbox-instructions.md" (
-    sandboxInstructions
-    + "\n"
-    + builtins.readFile ../../users/jesse/claude/rules/host-switch.md
-    + "\n"
-    + builtins.readFile ../../users/jesse/claude/rules/orca-restart.md
-  );
+  instructions = writeText "agent-sandbox-instructions.md" sandboxInstructions;
 
   caBundle = "${cacert}/etc/ssl/certs/ca-bundle.crt";
 
@@ -1034,7 +1028,7 @@ let
       # The PATH an agent with an Orca hook bridge runs with: the curl shim leads,
       # so hook URLs route through the private relay socket.
       AGENT_SANDBOX_ORCA_PATH = "${orcaCurl}/bin:${env}/bin:/usr/bin";
-      # Claude reads these from the image; agy reads them as its global AGENTS.md.
+      # Claude and OpenCode read these from the image; agy and Codex mount them through the launcher.
       AGENT_SANDBOX_INSTRUCTIONS = "${instructions}";
       AGENT_SANDBOX_MOUNT_POINT = "${./mount-point.mjs}";
       AGENT_SANDBOX_ORCA_RELAY = lib.getExe orcaRelay;
@@ -1152,7 +1146,12 @@ symlinkJoin {
   passthru = {
     inherit variant;
     imageRef = "agent-sandbox:${image.imageTag}";
-    inherit image previewPorts seccompProfile;
+    inherit
+      image
+      instructions
+      previewPorts
+      seccompProfile
+      ;
     smoke = sandboxSmoke;
     launcherTests =
       runCommand "agent-sandbox-launcher-tests"

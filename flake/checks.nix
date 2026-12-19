@@ -269,6 +269,102 @@
                   done
                   touch "$out"
                 '';
+            agent-instructions =
+              let
+                evalProfile =
+                  {
+                    hostName,
+                    personal ? false,
+                    withOpencode ? false,
+                  }:
+                  evalHomeModules {
+                    extraSpecialArgs.osConfig = {
+                      networking.hostName = hostName;
+                      secrets.host.venice-api-key.path = "/dev/null";
+                    };
+                    modules = [
+                      ../users/jesse/agent-instructions.nix
+                      ../users/jesse/claude
+                      ../users/jesse/codex
+                    ]
+                    ++ lib.optionals personal [
+                      ../users/jesse/firefox-autoconfig.nix
+                      ../users/jesse/global/palette.nix
+                      ../users/jesse/features/personal.nix
+                      { options.orca.discordPresence.enable = lib.mkEnableOption ""; }
+                    ]
+                    ++ lib.optional withOpencode ../users/jesse/opencode.nix;
+                  };
+                homeCfg = evalProfile {
+                  hostName = "home";
+                  personal = true;
+                  withOpencode = true;
+                };
+                katanaCfg = evalProfile {
+                  hostName = "katana";
+                  personal = true;
+                  withOpencode = false;
+                };
+                workCfg = evalProfile {
+                  hostName = "mac-vm";
+                  personal = false;
+                  withOpencode = false;
+                };
+                claudeFiles =
+                  cfg:
+                  let
+                    dir = cfg.programs.claude-code.configDir;
+                    prefix = "${dir}/rules/";
+                    ruleFiles = lib.filterAttrs (
+                      name: file: lib.hasPrefix prefix name && lib.hasSuffix ".md" name && file.enable
+                    ) cfg.home.file;
+                  in
+                  {
+                    context = cfg.home.file."${dir}/CLAUDE.md".source;
+                    rules = lib.mapAttrs' (
+                      name: file: lib.nameValuePair (".claude/rules/" + lib.removePrefix prefix name) file.source
+                    ) ruleFiles;
+                  };
+                manifest = pkgs.writeText "agent-instructions-manifest.json" (
+                  builtins.toJSON {
+                    rulesDir = ../users/jesse/claude/rules;
+                    profiles = {
+                      home = {
+                        isHome = true;
+                        personal = true;
+                        claude = claudeFiles homeCfg;
+                        codex = homeCfg.home.file.".codex/AGENTS.md".source;
+                        antigravity = homeCfg.home.file.".gemini/GEMINI.md".source;
+                        opencode = homeCfg.xdg.configFile."opencode/AGENTS.md".source;
+                        sandbox = self'.packages.agent-sandbox.instructions;
+                      };
+                      katana = {
+                        isHome = false;
+                        personal = true;
+                        claude = claudeFiles katanaCfg;
+                        codex = katanaCfg.home.file.".codex/AGENTS.md".source;
+                        antigravity = katanaCfg.home.file.".gemini/GEMINI.md".source;
+                      };
+                      work = {
+                        isHome = false;
+                        personal = false;
+                        claude = claudeFiles workCfg;
+                        codex = workCfg.home.file.".codex/AGENTS.md".source;
+                        sandbox = (self'.packages.agent-sandbox.override { variant = "work"; }).instructions;
+                      };
+                    };
+                  }
+                );
+              in
+              pkgs.runCommand "agent-instructions-check"
+                {
+                  nativeBuildInputs = [ pkgs.nodejs-slim ];
+                  MANIFEST = manifest;
+                }
+                ''
+                  node ${../users/jesse/check-agent-instructions.ts} "$MANIFEST"
+                  touch "$out"
+                '';
             council = self'.packages.council.tests.council;
             qwen-prompt = self'.packages.qwen-prompt.tests.launchers;
             basalt-pack-identity = self'.packages.basalt.tests.packIdentity;

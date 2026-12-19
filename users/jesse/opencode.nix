@@ -9,6 +9,7 @@ let
   shared = import ./agent-shared.nix {
     inherit lib;
     isHome = (osConfig.networking.hostName or null) == "home";
+    extraRules = config.agentInstructions.extraRules or { };
   };
   veniceKey = osConfig.secrets.host.venice-api-key.path;
   web = pkgs.callPackage ../../pkgs/web-mcp/settings.nix { };

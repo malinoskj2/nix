@@ -8,6 +8,10 @@
 let
   cfg = config.programs.claude-code;
   isHome = (osConfig.networking.hostName or null) == "home";
+  shared = import ../agent-shared.nix {
+    inherit lib isHome;
+    extraRules = config.agentInstructions.extraRules or { };
+  };
   settingsFile = "${cfg.configDir}/settings.json";
   settingsSource = config.home.file.${settingsFile}.source;
   merge-settings = pkgs.writeShellApplication {
@@ -43,7 +47,7 @@ in
   programs.claude-code = {
     enable = true;
     package = pkgs.unstable.claude-code;
-    context = ./CLAUDE.md;
+    context = shared.baseContext + "\n" + builtins.readFile ./CLAUDE.md;
     agents = {
       laravel-builder = ./agents/laravel-builder.md;
       laravel-orchestrator = ./agents/laravel-orchestrator.md;
@@ -90,28 +94,7 @@ in
       qwen-uncensored-prompt = ./skills/qwen-uncensored-prompt;
       youtube-video-summary = ./skills/youtube-video-summary;
     };
-    rules = {
-      agent-team = ./rules/agent-team.md;
-      dev-bin = ./rules/dev-bin.md;
-      documentation = ./rules/documentation.md;
-      git-push = ./rules/git-push.md;
-      languages = ./rules/languages.md;
-      local-models = ./rules/local-models.md;
-      media = ./rules/media.md;
-      nix-run = ./rules/nix-run.md;
-      rust = ./rules/rust.md;
-      sandbox-display = ./rules/sandbox-display.md;
-      sandbox-previews = ./rules/sandbox-previews.md;
-      tool-output = ./rules/tool-output.md;
-      worktrees = ./rules/worktrees.md;
-    }
-    // lib.optionalAttrs isHome {
-      agent-github = ./rules/agent-github.md;
-      agent-mail = ./rules/agent-mail.md;
-      fal = ./rules/fal.md;
-      host-switch = ./rules/host-switch.md;
-      orca-restart = ./rules/orca-restart.md;
-    };
+    rules = shared.claudeRules;
 
     settings = {
       model = "claude-opus-5-5[1m]";
