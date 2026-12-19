@@ -282,6 +282,7 @@ stdenv.mkDerivation (finalAttrs: {
     ./codex-model-list.patch
     ./codex-model-settings.patch
     ./bot-group-natural-settings.patch
+    ./bot-group-participation.patch
   ];
 
   postPatch = ''
@@ -582,6 +583,9 @@ stdenv.mkDerivation (finalAttrs: {
       src/shared/native-chat/input/session-options/native-chat-session-option-values-without-model.test.ts \
       src/main/bots/nix-natural-group-settings.test.ts \
       src/renderer/src/components/bots/nix-natural-group-settings.test.tsx \
+      src/main/bots/nix-bot-group-participation.test.ts \
+      src/main/bots/nix-bot-group-participation-harnesses.test.ts \
+      src/main/bots/nix-bot-group-participation-agy-sandbox.test.ts \
       ${lib.optionalString (
         hostBotCommands != { }
       ) "src/main/runtime/agent-session/launch/nix-generated-host-bot-launch.test.ts"}

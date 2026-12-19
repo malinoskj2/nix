@@ -650,7 +650,7 @@ Treat a bump as a hardware change and test it on the device.
   under the thread config of `thread/start` and `thread/resume` (see Codex
   above). If upstream opens Chat threads somewhere else, follow it. Rebase
   [`bot-group-natural-settings.patch`](../pkgs/orca-ade/bot-group-natural-settings.patch)
-  last. It adds Natural, a bot group reply mode (`replyMode.kind`
+  after it. It adds Natural, a bot group reply mode (`replyMode.kind`
   `natural`, with the room's `naturalMaxReplies`, 1 to 32 and 4 when absent),
   to the record and RPC schemas, persistence, the desktop reply picker and
   members dialog and the phone's replies sheet, and gives each bot participation
@@ -660,7 +660,39 @@ Treat a bump as a hardware change and test it on the device.
   files under their line limits, the members dialog's reply controls live in
   `BotGroupReplySettings.tsx`, the Replies label in `bot-group-audience-label.ts`
   (re-exported from `bot-group-mentions.ts`), and the update and create helpers
-  in `bot-participation-updates.ts` and `bot-group-reply-settings.ts`. Rebase
+  in `bot-participation-updates.ts` and `bot-group-reply-settings.ts`.
+  Rebase
+  [`bot-group-participation.patch`](../pkgs/orca-ade/bot-group-participation.patch)
+  last. It adds the participation adapter (`bot-group-participation*.ts`),
+  which asks one bot's own harness, on its own account, for a decision with a
+  cheap model: the bot's `participationModel`, else the cheapest its account
+  lists. Every run is tool-free and keeps no session: Claude with `--tools ""`,
+  `--strict-mcp-config` and `--no-session-persistence`; Codex `exec
+  --ephemeral -s read-only` with the shell, web, apps, plugins, hooks, memories
+  and every MCP server its `mcp list` names turned off; host Antigravity in
+  print mode with a strict, deny-all `--settings`. Each runs from an empty
+  temporary folder with Orca's hooks off, and the prompt carries the room as
+  fenced, untrusted text and only the bot's public name and role, never its
+  home's `SOUL.md`, memory or other files. Any failure, timeout, malformed answer
+  or unsupported route is a `pass`. Antigravity runs only on the agy release
+  in `ANTIGRAVITY_VERIFIED_VERSIONS` (1.5.28), probed with `--version` once per
+  command; another release passes. A sandboxed Antigravity bot always passes:
+  the sandbox launcher adds `--dangerously-skip-permissions`, and no agy release
+  is in `ANTIGRAVITY_SANDBOX_VERIFIED_VERSIONS`, the list of releases known to
+  keep deny rules under it, since that can't be checked without a live login.
+  The sandbox route itself (`bot-group-participation-agy-sandbox.ts`) stays and
+  is tested against a fake launcher; add a release to that list only after
+  checking that a decision run under the flag can't read a file, run a command
+  or call MCP. Pi and OMP run on the host only; sandboxed, they always pass.
+  OpenCode and OpenCode 2 have no route, on the host or in a sandbox: they
+  always pass without starting anything, and the bot settings hide the
+  participation model and effort of a bot whose harness has no route.
+  Sandboxed Claude and Codex decisions start the sandbox Command from the empty
+  folder outside Git, which `agent-sandbox-exec` serves from the account-chat
+  sandbox when the account sets `CLAUDE_CONFIG_DIR` or `CODEX_HOME`, and
+  refuses (a `pass`) otherwise. A CLI that drops or renames one of these flags
+  fails the run, which is a `pass`, so after Claude, Codex or agy move, check a
+  decision still runs. Rebase
   [`agent-resume-wrapper.patch`](../pkgs/orca-ade/agent-resume-wrapper.patch),
   which runs the Claude, Codex, Muse and Antigravity resumes Orca starts when it
   reopens through `agentResumeWrapper` as `<wrapper> <agent> <args>`, for local
