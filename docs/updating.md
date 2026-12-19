@@ -722,8 +722,8 @@ Treat a bump as a hardware change and test it on the device.
   and then to the lowest bot id. A bot whose harness has no participation route,
   such as OpenCode, never volunteers but still answers when mentioned. After
   each visible reply it asks again only a few waiting candidates. Each post gets
-  at most `naturalMaxReplies` turns and a bounded number of decision calls,
-  counting silent (`NO_REPLY`) and failed turns and bot mentions; a newer post,
+  a bounded number of turns and decision calls (see the reply budget patch
+  below); a newer post,
   a stop, a mode change, a removed bot or a failed session ends or skips the
   current cycle, and its late bids and replies are dropped. Paused, remote and
   stopped members never bid. The patch hooks upstream's post path
@@ -744,6 +744,19 @@ Treat a bump as a hardware change and test it on the device.
   message/operation IDs to room history context so a bot can correlate its log
   entries to room messages without altering voting policy or enabling
   unsupported harnesses. Rebase
+  [`bot-group-natural-reply-budget.patch`](../pkgs/orca-ade/bot-group-natural-reply-budget.patch)
+  after it. Only visible replies spend `naturalMaxReplies`; silent
+  (`NO_REPLY`), failed, timed-out and stopped turns spend a separate attempt
+  budget of twice that, and a bot that went silent or failed gets no further
+  turn in that cycle, so one post never wakes models in a loop. A winning bid is
+  spent when its turn starts: the bot can win again only with a fresh decision
+  after someone else speaks, and among bids, bots that haven't spoken in the
+  cycle go before repeat speakers, then interest, urgency, recency and bot id.
+  Mentions keep their precedence. The participation log's `outcomeCode` for an
+  unselected volunteer names the budget that ended the cycle
+  (`reply_budget_exhausted` or `attempt_budget_exhausted`). Its test,
+  `nix-bot-group-natural-reply-budget.test.ts`, replays a six-member room where
+  two bots had already answered and a third still wanted to. Rebase
   [`agent-resume-wrapper.patch`](../pkgs/orca-ade/agent-resume-wrapper.patch),
   which runs the Claude, Codex, Muse and Antigravity resumes Orca starts when it
   reopens through `agentResumeWrapper` as `<wrapper> <agent> <args>`, for local

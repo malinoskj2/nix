@@ -1,0 +1,796 @@
+diff --git a/src/main/bots/bot-group-natural-bids.ts b/src/main/bots/bot-group-natural-bids.ts
+index 96c0e1ef..d35e3e4e 100644
+--- a/src/main/bots/bot-group-natural-bids.ts
++++ b/src/main/bots/bot-group-natural-bids.ts
+@@ -91,7 +91,11 @@ export function canBotTakeNonDirectTurn(
+ export function pickNextBidWinner(run: NaturalCycleRun, room: BotGroup): string | null {
+   const records: NaturalBidRecord[] = []
+   for (const candidate of run.cycle.candidates.values()) {
+-    if (candidate.status !== 'waiting' || candidate.lastDecision.intent !== 'answer') {
++    if (
++      candidate.status !== 'waiting' ||
++      candidate.lastDecision.intent !== 'answer' ||
++      candidate.bidConsumed
++    ) {
+       continue
+     }
+     if (!canBotTakeNonDirectTurn(run, room, candidate.botId)) {
+@@ -271,7 +275,8 @@ export function applyBidOutcomes(
+         status: 'cooled-down',
+         lastDecision: PASS_DECISION,
+         cycleSpokeCount: previous?.cycleSpokeCount ?? 0,
+-        consecutiveListenCount: 0
++        consecutiveListenCount: 0,
++        bidConsumed: true
+       })
+       continue
+     }
+diff --git a/src/main/bots/bot-group-natural-coordinator.ts b/src/main/bots/bot-group-natural-coordinator.ts
+index d3455874..a8a0dd0c 100644
+--- a/src/main/bots/bot-group-natural-coordinator.ts
++++ b/src/main/bots/bot-group-natural-coordinator.ts
+@@ -15,7 +15,7 @@ import {
+ } from './bot-group-natural-cycle'
+ import { recordNaturalTurnSettled } from './bot-group-natural-history'
+ import { createNaturalParticipationDecider } from './bot-group-natural-participation'
+-import { maxRepliesPerBotForBudget } from './bot-group-natural-policy'
++import { maxAttemptsForBudget, maxRepliesPerBotForBudget } from './bot-group-natural-policy'
+ import {
+   BotGroupParticipationHistoryStore,
+   type ParticipationHistoryBotRef,
+@@ -64,12 +64,14 @@ function newCycle(cycleId: number, input: NaturalHumanMessageInput, room: BotGro
+     humanMessageText: formatNaturalHumanMessageText(input.message),
+     maxReplies,
+     maxRepliesPerBot: maxRepliesPerBotForBudget(maxReplies),
++    maxAttempts: maxAttemptsForBudget(maxReplies),
+     maxDecisionCalls: 0,
+     attemptsUsed: 0,
+     decisionCallsUsed: 0,
+     visibleReplyCount: 0,
+     lastReevaluatedReplyCount: 0,
+     rerollCount: 0,
++    budgetStop: null,
+     lastSpeakerBotId: null,
+     lastVisibleSpeaker: null,
+     activeSpeaker: null,
+@@ -181,6 +183,8 @@ export class BotGroupNaturalCoordinator {
+     return {
+       rootMessageId: cycle.rootMessageId,
+       attemptsUsed: cycle.attemptsUsed,
++      maxAttempts: cycle.maxAttempts,
++      visibleReplyCount: cycle.visibleReplyCount,
+       maxReplies: cycle.maxReplies,
+       decisionCallsUsed: cycle.decisionCallsUsed,
+       maxDecisionCalls: cycle.maxDecisionCalls,
+diff --git a/src/main/bots/bot-group-natural-cycle.ts b/src/main/bots/bot-group-natural-cycle.ts
+index ccc1e552..250495c9 100644
+--- a/src/main/bots/bot-group-natural-cycle.ts
++++ b/src/main/bots/bot-group-natural-cycle.ts
+@@ -15,7 +15,7 @@ import {
+   recordNaturalTurnSettled
+ } from './bot-group-natural-history'
+ import { collectReplyMentions } from './bot-group-natural-mentions'
+-import { maxDecisionCallsForCycle } from './bot-group-natural-policy'
++import { maxDecisionCallsForCycle, naturalBudgetStop } from './bot-group-natural-policy'
+ import {
+   coolDownSpeaker,
+   enqueueRoomWork,
+@@ -23,6 +23,7 @@ import {
+   isActiveCycleMember,
+   isCycleCurrent,
+   liveNaturalRoom,
++  retireCandidate,
+   type NaturalCycleRun,
+   type NaturalTurnSettledInput
+ } from './bot-group-natural-state'
+@@ -136,16 +137,20 @@ export async function handleSpeakerFailureOrSilence(
+   await advanceCycle(run)
+ }
+ 
++/** Only visible replies spend `maxReplies`; silent and failed turns spend the separate attempt
++ *  budget, so a bot that stays quiet never takes a reply from one that still wants to answer. */
+ function finishWhenSpent(run: NaturalCycleRun): boolean {
+-  if (run.cycle.attemptsUsed < run.cycle.maxReplies) {
++  const stop = naturalBudgetStop(run.cycle)
++  if (!stop) {
+     return false
+   }
++  run.cycle.budgetStop = stop
+   finishCycle(run)
+   return true
+ }
+ 
+ /** Picks the next single speaker: direct human mentions, then bot mentions, then the best fresh
+- *  bid, until the cycle's reply budget is spent or nobody wants to answer. */
++ *  bid, until a budget is spent or nobody wants to answer. */
+ async function advanceCycle(run: NaturalCycleRun): Promise<void> {
+   if (!isCycleCurrent(run)) {
+     return
+@@ -178,6 +183,7 @@ async function advanceCycle(run: NaturalCycleRun): Promise<void> {
+   }
+   const dispatched = await dispatchRootTurn(run, winner, 'bid', speakerTimedOut(run))
+   if (!dispatched && isCycleCurrent(run)) {
++    retireCandidate(run.cycle, winner)
+     await advanceCycle(run)
+   }
+ }
+@@ -201,7 +207,7 @@ async function dispatchNextDirectMention(run: NaturalCycleRun, room: BotGroup):
+ 
+ async function dispatchNextBotMention(run: NaturalCycleRun, room: BotGroup): Promise<boolean> {
+   const { cycle } = run
+-  while (cycle.botMentionQueue.length > 0 && cycle.attemptsUsed < cycle.maxReplies) {
++  while (cycle.botMentionQueue.length > 0 && !naturalBudgetStop(cycle)) {
+     const target = cycle.botMentionQueue.shift()
+     if (!target || !canBotTakeNonDirectTurn(run, room, target.botId)) {
+       continue
+diff --git a/src/main/bots/bot-group-natural-diagnostics.ts b/src/main/bots/bot-group-natural-diagnostics.ts
+index f317c213..0935d917 100644
+--- a/src/main/bots/bot-group-natural-diagnostics.ts
++++ b/src/main/bots/bot-group-natural-diagnostics.ts
+@@ -20,6 +20,7 @@ export type NaturalCycleDiagnostic = {
+   readonly rootSequence: number
+   readonly decisionCallsUsed: number
+   readonly attemptsUsed: number
++  readonly budgetStop?: string
+   readonly visibleReplyCount: number
+   readonly candidateCount: number
+ }
+diff --git a/src/main/bots/bot-group-natural-dispatch.ts b/src/main/bots/bot-group-natural-dispatch.ts
+index 6ae674e0..441a6e3f 100644
+--- a/src/main/bots/bot-group-natural-dispatch.ts
++++ b/src/main/bots/bot-group-natural-dispatch.ts
+@@ -133,6 +133,8 @@ export async function dispatchBotMentionTurn(
+     : false
+ }
+ 
++/** Counts a started turn as an attempt. Whatever got the bot the turn, its standing answer bid
++ *  is spent: it can win another only through a fresh reevaluation after someone else speaks. */
+ function countSpokenTurn(run: NaturalCycleRun, botId: string): void {
+   const { cycle, roomState } = run
+   cycle.attemptsUsed += 1
+@@ -142,13 +144,14 @@ function countSpokenTurn(run: NaturalCycleRun, botId: string): void {
+   cycle.candidates.set(
+     botId,
+     existing
+-      ? { ...existing, cycleSpokeCount: existing.cycleSpokeCount + 1 }
++      ? { ...existing, cycleSpokeCount: existing.cycleSpokeCount + 1, bidConsumed: true }
+       : {
+           botId,
+           status: 'passed',
+           lastDecision: PASS_DECISION,
+           cycleSpokeCount: 1,
+-          consecutiveListenCount: 0
++          consecutiveListenCount: 0,
++          bidConsumed: true
+         }
+   )
+ }
+diff --git a/src/main/bots/bot-group-natural-history.ts b/src/main/bots/bot-group-natural-history.ts
+index b7a77a13..369e96ce 100644
+--- a/src/main/bots/bot-group-natural-history.ts
++++ b/src/main/bots/bot-group-natural-history.ts
+@@ -346,8 +346,8 @@ export function recordNaturalCycleFinalized(
+       const finalCode =
+         endReason !== 'completed'
+           ? endReason
+-          : cycle.attemptsUsed >= cycle.maxReplies
+-            ? 'reply_budget_exhausted'
++          : cycle.budgetStop
++            ? cycle.budgetStop
+             : cycle.lastSpeakerBotId === botId
+               ? 'last_speaker_guard'
+               : (candidate?.cycleSpokeCount ?? 0) >= cycle.maxRepliesPerBot
+diff --git a/src/main/bots/bot-group-natural-policy.ts b/src/main/bots/bot-group-natural-policy.ts
+index e60e3157..51a8ee5a 100644
+--- a/src/main/bots/bot-group-natural-policy.ts
++++ b/src/main/bots/bot-group-natural-policy.ts
+@@ -10,6 +10,8 @@ export type NaturalCandidateState = {
+   readonly lastDecision: NaturalParticipationDecision
+   readonly cycleSpokeCount: number
+   readonly consecutiveListenCount: number
++  /** Set when this candidate's answer bid won a turn; only a fresh decision can win again. */
++  readonly bidConsumed: boolean
+ }
+ 
+ export type NaturalBidRecord = {
+@@ -49,9 +51,37 @@ export function maxRepliesPerBotForBudget(maxReplies: number): number {
+   return Math.max(1, Math.ceil(maxReplies / 2))
+ }
+ 
+-/** Deterministic total order for answer bids: highest interest, urgent before canWait,
+- *  least recently spoken first (fair recency tie-breaker), then stable botId ascending. */
++/** Turns a cycle may start, visible or not: silent and failed turns don't spend the reply
++ *  budget, so this separately bounds how many full model wakes one post can cause. */
++export function maxAttemptsForBudget(maxReplies: number): number {
++  return Math.max(1, maxReplies) * 2
++}
++
++export type NaturalBudgetStop = 'reply_budget_exhausted' | 'attempt_budget_exhausted'
++
++/** Why the cycle may start no further turn, or null while both budgets remain. */
++export function naturalBudgetStop(budget: {
++  readonly visibleReplyCount: number
++  readonly maxReplies: number
++  readonly attemptsUsed: number
++  readonly maxAttempts: number
++}): NaturalBudgetStop | null {
++  if (budget.visibleReplyCount >= budget.maxReplies) {
++    return 'reply_budget_exhausted'
++  }
++  if (budget.attemptsUsed >= budget.maxAttempts) {
++    return 'attempt_budget_exhausted'
++  }
++  return null
++}
++
++/** Deterministic total order for answer bids: bots that haven't spoken this cycle before repeat
++ *  speakers, then highest interest, urgent before canWait, least recently spoken first (fair
++ *  recency tie-breaker), then stable botId ascending. */
+ export function compareNaturalBids(left: NaturalBidRecord, right: NaturalBidRecord): number {
++  if (left.cycleSpokeCount !== right.cycleSpokeCount) {
++    return left.cycleSpokeCount - right.cycleSpokeCount
++  }
+   const interestDiff = right.decision.interest - left.decision.interest
+   if (interestDiff !== 0) {
+     return interestDiff
+@@ -85,7 +115,8 @@ export function applyBidOutcomeToCandidate(
+       status: 'passed',
+       lastDecision: decision,
+       cycleSpokeCount,
+-      consecutiveListenCount: 0
++      consecutiveListenCount: 0,
++      bidConsumed: false
+     }
+   }
+   if (decision.intent === 'listen') {
+@@ -96,7 +127,8 @@ export function applyBidOutcomeToCandidate(
+       status: nextListenCount >= 2 ? 'passed' : 'waiting',
+       lastDecision: decision,
+       cycleSpokeCount,
+-      consecutiveListenCount: nextListenCount
++      consecutiveListenCount: nextListenCount,
++      bidConsumed: false
+     }
+   }
+   return {
+@@ -104,7 +136,8 @@ export function applyBidOutcomeToCandidate(
+     status: 'waiting',
+     lastDecision: decision,
+     cycleSpokeCount,
+-    consecutiveListenCount: 0
++    consecutiveListenCount: 0,
++    bidConsumed: false
+   }
+ }
+ 
+diff --git a/src/main/bots/bot-group-natural-state.ts b/src/main/bots/bot-group-natural-state.ts
+index f5ef4a8a..4c2ea9ad 100644
+--- a/src/main/bots/bot-group-natural-state.ts
++++ b/src/main/bots/bot-group-natural-state.ts
+@@ -8,7 +8,11 @@ import {
+   type NaturalParticipationDecider,
+   type NaturalParticipationDecision
+ } from './bot-group-natural-contract'
+-import type { NaturalCandidateState, NaturalMentionTarget } from './bot-group-natural-policy'
++import type {
++  NaturalBudgetStop,
++  NaturalCandidateState,
++  NaturalMentionTarget
++} from './bot-group-natural-policy'
+ import { recordNaturalCycleDiagnostic } from './bot-group-natural-diagnostics'
+ import {
+   recordNaturalCycleFinalized,
+@@ -46,6 +50,8 @@ export type NaturalTurnSettledInput = {
+ export type NaturalCycleStats = {
+   readonly rootMessageId: string
+   readonly attemptsUsed: number
++  readonly maxAttempts: number
++  readonly visibleReplyCount: number
+   readonly maxReplies: number
+   readonly decisionCallsUsed: number
+   readonly maxDecisionCalls: number
+@@ -73,12 +79,15 @@ export type NaturalCycleState = {
+   readonly humanMessageText: string
+   readonly maxReplies: number
+   readonly maxRepliesPerBot: number
++  readonly maxAttempts: number
+   maxDecisionCalls: number
+   attemptsUsed: number
+   decisionCallsUsed: number
+   visibleReplyCount: number
+   lastReevaluatedReplyCount: number
+   rerollCount: number
++  /** Set when a spent budget, rather than a lack of volunteers, ended the cycle. */
++  budgetStop: NaturalBudgetStop | null
+   lastSpeakerBotId: string | null
+   lastVisibleSpeaker: { readonly botId: string; readonly operationId: string } | null
+   activeSpeaker: ActiveSpeaker | null
+@@ -229,6 +238,11 @@ export function removeBotFromCycleQueues(cycle: NaturalCycleState, botId: string
+       cycle.botMentionQueue.splice(i, 1)
+     }
+   }
++  retireCandidate(cycle, botId)
++}
++
++/** Takes a bot out of this cycle's bidding without touching its queued mentions. */
++export function retireCandidate(cycle: NaturalCycleState, botId: string): void {
+   const existing = cycle.candidates.get(botId)
+   if (existing) {
+     cycle.candidates.set(botId, { ...existing, status: 'cooled-down' })
+@@ -285,7 +299,8 @@ export function coolDownSpeaker(run: NaturalCycleRun, botId: string, failed: boo
+     status: 'cooled-down',
+     lastDecision: existing?.lastDecision ?? PASS_DECISION,
+     cycleSpokeCount: existing?.cycleSpokeCount ?? 1,
+-    consecutiveListenCount: 0
++    consecutiveListenCount: 0,
++    bidConsumed: true
+   })
+   if (failed && env.config.failureCooldownMs > 0) {
+     roomState.failureCooldownUntil.set(botId, env.config.now() + env.config.failureCooldownMs)
+@@ -306,6 +321,7 @@ export function finishCycle(
+       rootSequence: run.cycle.rootSequence,
+       decisionCallsUsed: run.cycle.decisionCallsUsed,
+       attemptsUsed: run.cycle.attemptsUsed,
++      ...(run.cycle.budgetStop ? { budgetStop: run.cycle.budgetStop } : {}),
+       visibleReplyCount: run.cycle.visibleReplyCount,
+       candidateCount: run.cycle.candidates.size
+     })
+diff --git a/src/main/bots/nix-bot-group-natural-policy.test.ts b/src/main/bots/nix-bot-group-natural-policy.test.ts
+index d932e4db..a5917b05 100644
+--- a/src/main/bots/nix-bot-group-natural-policy.test.ts
++++ b/src/main/bots/nix-bot-group-natural-policy.test.ts
+@@ -121,7 +121,8 @@ describe('natural contract and deterministic policy', () => {
+           status: 'waiting',
+           lastDecision: { intent: 'answer', interest: 90, canWait: false },
+           cycleSpokeCount: 1,
+-          consecutiveListenCount: 0
++          consecutiveListenCount: 0,
++          bidConsumed: false
+         }
+       ],
+       [
+@@ -131,7 +132,8 @@ describe('natural contract and deterministic policy', () => {
+           status: 'waiting',
+           lastDecision: { intent: 'answer', interest: 70, canWait: true },
+           cycleSpokeCount: 0,
+-          consecutiveListenCount: 0
++          consecutiveListenCount: 0,
++          bidConsumed: false
+         }
+       ],
+       [
+@@ -141,7 +143,8 @@ describe('natural contract and deterministic policy', () => {
+           status: 'waiting',
+           lastDecision: { intent: 'listen', interest: 50, canWait: true },
+           cycleSpokeCount: 0,
+-          consecutiveListenCount: 1
++          consecutiveListenCount: 1,
++          bidConsumed: false
+         }
+       ],
+       [
+@@ -151,7 +154,8 @@ describe('natural contract and deterministic policy', () => {
+           status: 'passed',
+           lastDecision: { intent: 'pass', interest: 0, canWait: true },
+           cycleSpokeCount: 0,
+-          consecutiveListenCount: 0
++          consecutiveListenCount: 0,
++          bidConsumed: false
+         }
+       ],
+       [
+@@ -161,7 +165,8 @@ describe('natural contract and deterministic policy', () => {
+           status: 'cooled-down',
+           lastDecision: { intent: 'answer', interest: 95, canWait: false },
+           cycleSpokeCount: 0,
+-          consecutiveListenCount: 0
++          consecutiveListenCount: 0,
++          bidConsumed: false
+         }
+       ]
+     ])
+diff --git a/src/main/bots/nix-bot-group-natural-reply-budget.test.ts b/src/main/bots/nix-bot-group-natural-reply-budget.test.ts
+new file mode 100644
+index 00000000..183cfca7
+--- /dev/null
++++ b/src/main/bots/nix-bot-group-natural-reply-budget.test.ts
+@@ -0,0 +1,399 @@
++import { mkdirSync, mkdtempSync, rmSync, writeFileSync, readFileSync } from 'node:fs'
++import { tmpdir } from 'node:os'
++import { join } from 'node:path'
++import { afterEach, describe, expect, it, vi } from 'vitest'
++import type { Bot } from '../../shared/bot-types'
++import type {
++  NaturalParticipationDecider,
++  NaturalParticipationDecision
++} from './bot-group-natural-contract'
++import {
++  compareNaturalBids,
++  maxAttemptsForBudget,
++  naturalBudgetStop,
++  rankAnswerCandidates,
++  type NaturalBidRecord
++} from './bot-group-natural-policy'
++import { PARTICIPATION_HISTORY_FILE } from './bot-group-participation-history-contract'
++import { parseActiveParticipationDocument } from './bot-group-participation-history-format'
++import {
++  cleanupHarnesses,
++  createHarness,
++  type TestHarness
++} from './nix-bot-group-natural.test-fixture'
++import { mockHost, type RecordedDelivery } from './nix-bot-group-natural-host.test-fixture'
++
++vi.mock('./bot-structured-host', async (load) => {
++  const { structuredHostMock } = await import('./nix-bot-group-natural-host.test-fixture')
++  return structuredHostMock(await load<Record<string, unknown>>())
++})
++
++vi.mock('./bot-group-follow-up-delivery', async (load) => {
++  const { followUpDeliveryMock } = await import('./nix-bot-group-natural-host.test-fixture')
++  return followUpDeliveryMock(await load<Record<string, unknown>>())
++})
++
++const roots: string[] = []
++
++afterEach(() => {
++  cleanupHarnesses()
++  for (const root of roots.splice(0)) {
++    rmSync(root, { recursive: true, force: true })
++  }
++})
++
++const ANSWER = (interest: number, canWait = true): NaturalParticipationDecision => ({
++  intent: 'answer',
++  interest,
++  canWait
++})
++const LISTEN: NaturalParticipationDecision = { intent: 'listen', interest: 40, canWait: true }
++const PASS: NaturalParticipationDecision = { intent: 'pass', interest: 0, canWait: true }
++
++function bidRecord(
++  botId: string,
++  interest: number,
++  cycleSpokeCount: number,
++  lastSpokeOrder = 0,
++  canWait = true
++): NaturalBidRecord {
++  return { botId, decision: ANSWER(interest, canWait), lastSpokeOrder, cycleSpokeCount }
++}
++
++function withHistory(harness: TestHarness): string {
++  const root = mkdtempSync(join(tmpdir(), 'orca-nat-budget-'))
++  roots.push(root)
++  for (const bot of harness.bots) {
++    const folder = bot.name.toLowerCase()
++    ;(bot as { folder: string }).folder = folder
++    mkdirSync(join(root, folder), { recursive: true })
++    writeFileSync(join(root, folder, 'bot.json'), JSON.stringify({ id: bot.id, name: bot.name }))
++  }
++  harness.groups.natural.configure({ botsRoot: root })
++  return root
++}
++
++function exchangeOf(root: string, bot: Bot, roomId: string, rootMessageId: string) {
++  const content = readFileSync(join(root, bot.folder, PARTICIPATION_HISTORY_FILE), 'utf8')
++  const exchanges = parseActiveParticipationDocument(content).get(roomId)?.exchanges ?? []
++  return exchanges.find((entry) => entry.rootMessageId === rootMessageId)
++}
++
++function speakerOf(harness: TestHarness, delivery: RecordedDelivery | undefined): string {
++  const found = [...harness.memberSessions.entries()].find(
++    ([, session]) => session === delivery?.sessionId
++  )
++  return found?.[0] ?? 'unknown'
++}
++
++/** Waits for delivery `index` and returns its speaker. */
++async function nextSpeaker(harness: TestHarness, index: number): Promise<string> {
++  await harness.waitForDeliveries(index + 1)
++  return speakerOf(harness, mockHost.deliveries[index])
++}
++
++async function settle(harness: TestHarness, index: number, replyText: string | null) {
++  await harness.settleDelivery(
++    mockHost.deliveries[index]!,
++    replyText === null ? { outcome: 'failure', replyText: null } : { replyText }
++  )
++}
++
++describe('Natural reply budget and speaker order', () => {
++  it('puts unspoken volunteers before repeat volunteers, then score, recency and stable ID', () => {
++    const records = [
++      bidRecord('bot-a', 95, 1, 1, false),
++      bidRecord('bot-e', 62, 0, 0),
++      bidRecord('bot-b', 80, 1, 2),
++      bidRecord('bot-d', 62, 0, 0),
++      bidRecord('bot-c', 62, 0, 3)
++    ]
++    expect(rankAnswerCandidates(records).map((entry) => entry.botId)).toEqual([
++      'bot-d',
++      'bot-e',
++      'bot-c',
++      'bot-a',
++      'bot-b'
++    ])
++    expect(compareNaturalBids(records[0]!, records[1]!)).toBeGreaterThan(0)
++  })
++
++  it('stops on visible replies first and bounds silent or failed attempts separately', () => {
++    expect(maxAttemptsForBudget(1)).toBe(2)
++    expect(maxAttemptsForBudget(4)).toBe(8)
++    const budget = { maxReplies: 4, maxAttempts: 8 }
++    expect(naturalBudgetStop({ ...budget, visibleReplyCount: 3, attemptsUsed: 7 })).toBeNull()
++    expect(naturalBudgetStop({ ...budget, visibleReplyCount: 4, attemptsUsed: 4 })).toBe(
++      'reply_budget_exhausted'
++    )
++    expect(naturalBudgetStop({ ...budget, visibleReplyCount: 4, attemptsUsed: 8 })).toBe(
++      'reply_budget_exhausted'
++    )
++    expect(naturalBudgetStop({ ...budget, visibleReplyCount: 2, attemptsUsed: 8 })).toBe(
++      'attempt_budget_exhausted'
++    )
++  })
++
++  it('gives the third reply to an unspoken bidder instead of already-spoken bots (cycle 63)', async () => {
++    const calls: string[] = []
++    const harness = createHarness({
++      botNames: ['Ash', 'Brook', 'Elma', 'Lio', 'Mav', 'Pip'],
++      naturalMaxReplies: 4,
++      maxReevaluateCandidates: 3,
++      decider: async ({ bot }) => {
++        calls.push(bot.id)
++        switch (bot.id) {
++          case 'bot-a':
++            return ANSWER(90, false)
++          case 'bot-b':
++            return ANSWER(80)
++          case 'bot-c':
++            return ANSWER(62)
++          case 'bot-d':
++          case 'bot-e':
++            return LISTEN
++          default:
++            return PASS
++        }
++      }
++    })
++    const root = withHistory(harness)
++    const post = await harness.sendHuman('What broke in the deploy?')
++
++    expect(await nextSpeaker(harness, 0)).toBe('bot-a')
++    await settle(harness, 0, 'Ash: the migration timed out.')
++    expect(await nextSpeaker(harness, 1)).toBe('bot-b')
++    await settle(harness, 1, 'Brook: and the retry never ran.')
++    // Ash (90) and Brook (80) both still want to answer, but Elma hasn't spoken yet.
++    expect(await nextSpeaker(harness, 2)).toBe('bot-c')
++    await settle(harness, 2, 'Elma: the lock was held by the old pod.')
++
++    // A repeat volunteer may follow up; its silence doesn't spend the visible budget.
++    expect(await nextSpeaker(harness, 3)).toBe('bot-a')
++    expect(harness.groups.natural.stats(harness.groupId)).toMatchObject({
++      visibleReplyCount: 3,
++      attemptsUsed: 4,
++      maxReplies: 4,
++      maxAttempts: 8
++    })
++    await settle(harness, 3, 'NO_REPLY')
++    expect(await nextSpeaker(harness, 4)).toBe('bot-b')
++    await settle(harness, 4, 'Brook: I will rerun it.')
++    await harness.groups.natural.whenIdle(harness.groupId)
++
++    expect(mockHost.deliveries).toHaveLength(5)
++    expect(harness.groups.natural.stats(harness.groupId)).toBeNull()
++    // 6 initial + 3 after Ash + 3 after Brook + 2 after Elma, within 6 + 3 * 3.
++    expect(calls).toHaveLength(14)
++
++    const [ash, brook, elma, lio, mav, pip] = harness.bots
++    const outcome = (bot: Bot) => exchangeOf(root, bot, harness.groupId, post.id)
++    expect(outcome(elma!)).toMatchObject({ outcome: 'actually_spoke', selectionSource: 'bid' })
++    expect(outcome(ash!)).toMatchObject({ outcome: 'actually_spoke' })
++    expect(outcome(ash!)?.turns.map((turn) => turn.status)).toEqual(['spoke', 'silent'])
++    expect(outcome(brook!)?.turns.map((turn) => turn.status)).toEqual(['spoke', 'spoke'])
++    expect(outcome(lio!)).toMatchObject({ outcome: 'listen' })
++    expect(outcome(mav!)).toMatchObject({ outcome: 'listen' })
++    expect(outcome(pip!)).toMatchObject({ outcome: 'pass' })
++  })
++
++  it('never reuses a winning bid without a fresh decision', async () => {
++    const decider = vi.fn<NaturalParticipationDecider>(async ({ bot }) =>
++      bot.id === 'bot-a' ? ANSWER(90) : ANSWER(80)
++    )
++    const harness = createHarness({
++      botNames: ['Ash', 'Brook'],
++      naturalMaxReplies: 4,
++      maxReevaluateCandidates: 0,
++      decider
++    })
++    await harness.sendHuman('Quick status?')
++    expect(await nextSpeaker(harness, 0)).toBe('bot-a')
++    await settle(harness, 0, 'Green.')
++    expect(await nextSpeaker(harness, 1)).toBe('bot-b')
++    await settle(harness, 1, 'Also green.')
++    await harness.groups.natural.whenIdle(harness.groupId)
++
++    expect(mockHost.deliveries).toHaveLength(2)
++    expect(decider).toHaveBeenCalledTimes(2)
++  })
++
++  it('counts only visible replies at a cap of one, and ends at the attempt bound', async () => {
++    const harness = createHarness({
++      botNames: ['Ash', 'Brook', 'Cato', 'Dove', 'Eve'],
++      naturalMaxReplies: 1,
++      decider: async ({ bot, humanMessage }) =>
++        humanMessage.includes('Another') && (bot.id === 'bot-a' || bot.id === 'bot-b')
++          ? PASS
++          : ANSWER(110 - bot.id.charCodeAt(4))
++    })
++    const root = withHistory(harness)
++
++    const first = await harness.sendHuman('One answer please')
++    expect(await nextSpeaker(harness, 0)).toBe('bot-a')
++    await settle(harness, 0, 'NO_REPLY')
++    expect(await nextSpeaker(harness, 1)).toBe('bot-b')
++    await settle(harness, 1, 'Here it is.')
++    await harness.groups.natural.whenIdle(harness.groupId)
++    expect(mockHost.deliveries).toHaveLength(2)
++    expect(exchangeOf(root, harness.bots[2]!, harness.groupId, first.id)).toMatchObject({
++      outcome: 'offered_not_selected',
++      outcomeCode: 'reply_budget_exhausted'
++    })
++
++    const second = await harness.sendHuman('Another one')
++    expect(await nextSpeaker(harness, 2)).toBe('bot-c')
++    await settle(harness, 2, 'NO_REPLY')
++    expect(await nextSpeaker(harness, 3)).toBe('bot-d')
++    await settle(harness, 3, null)
++    await harness.groups.natural.whenIdle(harness.groupId)
++    // Two attempts at a cap of one: Eve still volunteered, but no third model wake starts.
++    expect(mockHost.deliveries).toHaveLength(4)
++    expect(exchangeOf(root, harness.bots[4]!, harness.groupId, second.id)).toMatchObject({
++      outcome: 'offered_not_selected',
++      outcomeCode: 'attempt_budget_exhausted'
++    })
++    expect(exchangeOf(root, harness.bots[3]!, harness.groupId, second.id)).toMatchObject({
++      outcome: 'timeout_error',
++      outcomeCode: 'turn_failed'
++    })
++  })
++
++  it('does not spend the reply budget on a speaker that times out', async () => {
++    const harness = createHarness({
++      botNames: ['Ash', 'Brook', 'Cato'],
++      naturalMaxReplies: 1,
++      turnTimeoutMs: 150,
++      decider: async ({ bot }) => (bot.id === 'bot-c' ? PASS : ANSWER(bot.id === 'bot-a' ? 90 : 70))
++    })
++    const root = withHistory(harness)
++    const post = await harness.sendHuman('Anyone?')
++    expect(await nextSpeaker(harness, 0)).toBe('bot-a')
++    expect(await nextSpeaker(harness, 1)).toBe('bot-b')
++    await settle(harness, 1, 'Covered.')
++    await settle(harness, 0, 'Late Ash reply @Cato')
++    await harness.groups.natural.whenIdle(harness.groupId)
++
++    expect(mockHost.deliveries).toHaveLength(2)
++    expect(exchangeOf(root, harness.bots[0]!, harness.groupId, post.id)).toMatchObject({
++      outcome: 'timeout_error',
++      outcomeCode: 'speaker_turn_timeout'
++    })
++    expect(exchangeOf(root, harness.bots[1]!, harness.groupId, post.id)).toMatchObject({
++      outcome: 'actually_spoke'
++    })
++  })
++
++  it('lets bot mentions follow up ahead of bids, then serves unspoken bidders', async () => {
++    const harness = createHarness({
++      botNames: ['Ash', 'Brook', 'Cato'],
++      naturalMaxReplies: 4,
++      decider: async ({ bot }) =>
++        bot.id === 'bot-a' ? ANSWER(90) : bot.id === 'bot-b' ? PASS : ANSWER(60)
++    })
++    await harness.sendHuman('Thoughts on the schema?')
++    expect(await nextSpeaker(harness, 0)).toBe('bot-a')
++    await settle(harness, 0, '@Brook what do you think?')
++    expect(await nextSpeaker(harness, 1)).toBe('bot-b')
++    await settle(harness, 1, 'Looks fine, @Ash can you add an index?')
++    expect(await nextSpeaker(harness, 2)).toBe('bot-a')
++    await settle(harness, 2, 'Added.')
++    expect(await nextSpeaker(harness, 3)).toBe('bot-c')
++    await settle(harness, 3, 'Ship it.')
++    await harness.groups.natural.whenIdle(harness.groupId)
++    expect(mockHost.deliveries).toHaveLength(4)
++  })
++
++  it('keeps direct mentions first, even past the reply budget', async () => {
++    const decider = vi.fn<NaturalParticipationDecider>(async () => ANSWER(90))
++    const harness = createHarness({
++      botNames: ['Ash', 'Brook', 'Cato'],
++      naturalMaxReplies: 1,
++      decider
++    })
++    await harness.sendHuman('@Cato @Brook both of you, please')
++    expect(await nextSpeaker(harness, 0)).toBe('bot-c')
++    await settle(harness, 0, 'Cato here.')
++    expect(await nextSpeaker(harness, 1)).toBe('bot-b')
++    await settle(harness, 1, 'Brook here, @Ash too?')
++    await harness.groups.natural.whenIdle(harness.groupId)
++    expect(mockHost.deliveries).toHaveLength(2)
++    expect(decider).not.toHaveBeenCalled()
++  })
++
++  it('stops a room mid-cycle, then gives the next post a fresh budget', async () => {
++    const harness = createHarness({
++      botNames: ['Ash', 'Brook', 'Cato'],
++      naturalMaxReplies: 2,
++      decider: async ({ bot }) => ANSWER(bot.id === 'bot-a' ? 90 : bot.id === 'bot-b' ? 80 : 70)
++    })
++    const root = withHistory(harness)
++    const first = await harness.sendHuman('Long question')
++    expect(await nextSpeaker(harness, 0)).toBe('bot-a')
++    await settle(harness, 0, 'Part one.')
++    expect(await nextSpeaker(harness, 1)).toBe('bot-b')
++    await harness.groups.stop(harness.groupId)
++    await settle(harness, 1, 'Part two @Cato')
++    await harness.groups.natural.whenIdle(harness.groupId)
++    expect(mockHost.deliveries).toHaveLength(2)
++    expect(harness.groups.natural.stats(harness.groupId)).toBeNull()
++    expect(exchangeOf(root, harness.bots[2]!, harness.groupId, first.id)).toMatchObject({
++      outcome: 'offered_not_selected',
++      outcomeCode: 'room_stopped'
++    })
++
++    await harness.sendHuman('Resume please')
++    expect(await nextSpeaker(harness, 2)).toBe('bot-a')
++    expect(harness.groups.natural.stats(harness.groupId)).toMatchObject({
++      visibleReplyCount: 0,
++      attemptsUsed: 1
++    })
++    await settle(harness, 2, 'Resumed.')
++    expect(await nextSpeaker(harness, 3)).toBe('bot-b')
++    await settle(harness, 3, 'Done.')
++    await harness.groups.natural.whenIdle(harness.groupId)
++    expect(mockHost.deliveries).toHaveLength(4)
++  })
++
++  it('drops a stopped speaker without spending a reply, and the next bidder answers', async () => {
++    const harness = createHarness({
++      botNames: ['Ash', 'Brook', 'Cato'],
++      naturalMaxReplies: 1,
++      decider: async ({ bot }) => ANSWER(bot.id === 'bot-a' ? 90 : bot.id === 'bot-b' ? 80 : 70)
++    })
++    await harness.sendHuman('Who has it?')
++    expect(await nextSpeaker(harness, 0)).toBe('bot-a')
++    await harness.groups.stop(harness.groupId, 'bot-a')
++    expect(await nextSpeaker(harness, 1)).toBe('bot-b')
++    await settle(harness, 1, 'Me.')
++    await harness.groups.natural.whenIdle(harness.groupId)
++    expect(mockHost.deliveries).toHaveLength(2)
++  })
++
++  it('discards an interrupted cycle and starts the new post with its own budget', async () => {
++    const harness = createHarness({
++      botNames: ['Ash', 'Brook'],
++      naturalMaxReplies: 1,
++      decider: async ({ bot, humanMessage }) =>
++        humanMessage.includes('second')
++          ? bot.id === 'bot-b'
++            ? ANSWER(90)
++            : PASS
++          : bot.id === 'bot-a'
++            ? ANSWER(90)
++            : ANSWER(50)
++    })
++    await harness.sendHuman('first question')
++    expect(await nextSpeaker(harness, 0)).toBe('bot-a')
++    await harness.sendHuman('second question')
++    expect(await nextSpeaker(harness, 1)).toBe('bot-b')
++    await settle(harness, 0, 'Late first answer.')
++    expect(harness.groups.natural.stats(harness.groupId)).toMatchObject({
++      visibleReplyCount: 0,
++      attemptsUsed: 1
++    })
++    await settle(harness, 1, 'Second answer.')
++    await harness.groups.natural.whenIdle(harness.groupId)
++    expect(mockHost.deliveries).toHaveLength(2)
++  })
++})
