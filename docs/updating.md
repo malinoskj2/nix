@@ -449,16 +449,28 @@ Treat a bump as a hardware change and test it on the device.
   release pipeline builds, so `passthru.orcadTemplate` extracts it from the
   release's amd64 `.deb`; refresh that hash too. Keep `electron_45` and
   `nodejs_24` on the majors the release's `package.json` names in `electron` and
-  `engines.node`. pnpm is built from `pkgs.unstable`'s `generic-rust.nix` at the
-  `packageManager` version, with its source and cargo hashes: `mobile/`'s
-  lockfile records the `addMissingPeerTypes` peers that nixpkgs' older pnpm 12
-  doesn't add, so that pnpm refuses it as outdated. Its `Cargo.lock` still pins
-  `webpki-roots` 1.0.8, so
+  `engines.node`. pnpm is the `packageManager` release, which a nixpkgs pnpm
+  can't stand in for: `mobile/`'s lockfile records the `addMissingPeerTypes`
+  peers that nixpkgs' older pnpm 12 doesn't add, so that pnpm refuses it as
+  outdated. The build fails when either `package.json` names another pnpm. On
+  x86_64-linux it is pnpm's own release binary, `@pnpm/exe.linux-x64` from the
+  npm registry, patched with autoPatchelf; its `hash` is the tarball's npm
+  `integrity`. To move it, change `pnpmVersion`, check that the `pnpm` package
+  at that version (whose sha512 `packageManager` pins) lists the same
+  `@pnpm/exe.linux-x64` version in `optionalDependencies`, copy that package's
+  `dist.integrity` from `https://registry.npmjs.org/@pnpm/exe.linux-x64/<version>`,
+  and run `npm audit signatures` on it to check its registry signature and its
+  provenance from the pnpm/pnpm tag. It verifies TLS against `SSL_CERT_FILE`
+  (cacert in the fetchers), else the system store, else Mozilla roots compiled
+  in. Other systems build it from `pkgs.unstable`'s `generic-rust.nix` with its
+  source and cargo hashes; its `Cargo.lock` still pins `webpki-roots` 1.0.8, so
   [`pnpm-webpki-roots.patch`](../pkgs/orca-ade/pnpm-webpki-roots.patch) moves it
-  to 1.0.10, as nixpkgs does for its pnpm 12; drop the patch once a pnpm release
-  locks 1.0.10 or newer, and the override once `pkgs.unstable.pnpm_12` reaches
-  that version. The Vulkan transcription backend also needs `vulkan-loader`
-  during ELF fixup; discard Koffi's bundled musl variant on these glibc systems.
+  to 1.0.10, as nixpkgs does for its pnpm 12. Only sqlx depends on that crate,
+  for TLS to database servers, which pnpm's SQLite store never opens, so the
+  release binary doesn't need it. Drop the patch once a pnpm release locks
+  1.0.10 or newer, and the source build once `pkgs.unstable.pnpm_12` reaches the
+  `packageManager` version. The Vulkan transcription backend also needs
+  `vulkan-loader` during ELF fixup; discard Koffi's bundled musl variant on these glibc systems.
   The package build runs the sandbox launch, container indicator, theme and
   runtime tests before packaging. Tests the patches add on their own go in
   `nix-` files, so upstream can move or rewrite its own test files freely. Build

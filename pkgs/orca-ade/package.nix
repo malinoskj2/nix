@@ -63,9 +63,48 @@ let
   electron = electron_45;
   # The release's packageManager. mobile/'s lockfile records addMissingPeerTypes peers, which
   # nixpkgs' pnpm 12.9 doesn't add, so it refuses that lockfile as outdated.
-  pnpm =
+  pnpmVersion = "12.18.0";
+  pnpm = if stdenv.hostPlatform.system == "x86_64-linux" then pnpmRelease else pnpmFromSource;
+  # The packageManager's sha512 pins the `pnpm` npm package, whose optionalDependencies pin this
+  # exact @pnpm/exe.linux-x64. The hash is the tarball's npm integrity, which its SLSA provenance
+  # attests was built from the pnpm/pnpm tag. It verifies TLS with SSL_CERT_FILE, else the system
+  # store, else its compiled-in Mozilla roots.
+  pnpmRelease = stdenv.mkDerivation {
+    pname = "pnpm";
+    version = pnpmVersion;
+    src = fetchurl {
+      url = "https://registry.npmjs.org/@pnpm/exe.linux-x64/-/exe.linux-x64-${pnpmVersion}.tgz";
+      hash = "sha512-OJ+X2wcraldCwj75pCIerWARQSRpdfj0eBTs/2ODyhfeW46ylOnjTIE/GKra6Mn6E72/gBmXS8igrUioa+F9fQ==";
+    };
+    nativeBuildInputs = [ autoPatchelfHook ];
+    buildInputs = [ (lib.getLib stdenv.cc.cc) ];
+    dontConfigure = true;
+    dontBuild = true;
+    dontStrip = true;
+    installPhase = ''
+      runHook preInstall
+      install -Dm755 pnpm $out/bin/pnpm
+      install -Dm644 -t $out/share/licenses/pnpm LICENSE THIRD-PARTY-NOTICES.md
+      runHook postInstall
+    '';
+    doInstallCheck = true;
+    installCheckPhase = ''
+      [ "$($out/bin/pnpm --version)" = ${pnpmVersion} ]
+    '';
+    passthru = {
+      majorVersion = lib.versions.major pnpmVersion;
+      nodejs-slim = nodejs_24;
+    };
+    meta = {
+      license = lib.licenses.mit;
+      sourceProvenance = [ lib.sourceTypes.binaryNativeCode ];
+      platforms = [ "x86_64-linux" ];
+      mainProgram = "pnpm";
+    };
+  };
+  pnpmFromSource =
     (unstable.callPackage (unstable.path + "/pkgs/development/tools/pnpm/generic-rust.nix") {
-      version = "12.18.0";
+      version = pnpmVersion;
       srcHash = "sha256-4mN9hcQVZcOU8A7pU4FTRR+m6U1NJHKSs/AY+drZD3w=";
       cargoHash = "sha256-3Wvpz7OzX0vRoACeEPnQkBHfuu5LF14WJG9Q18OHI9E=";
       # 12.18 still locks webpki-roots 1.0.8; nixpkgs moves its pnpm 12 to 1.0.10.
@@ -245,6 +284,15 @@ stdenv.mkDerivation (finalAttrs: {
   ];
 
   postPatch = ''
+    # pm-on-fail=ignore would otherwise hide a pnpm that isn't the release's packageManager.
+    for manifest in package.json mobile/package.json; do
+      wanted=$(node -p "require('./$manifest').packageManager.split('+')[0]")
+      if [ "$wanted" != "pnpm@$(pnpm --version)" ]; then
+        echo "$manifest wants $wanted, but pnpm is $(pnpm --version)" >&2
+        exit 1
+      fi
+    done
+
     substituteInPlace src/main/computer/desktop-script/desktop-script-provider-bridge.ts \
       --replace-fail "linuxPython = 'python3'" "linuxPython = '${computerUsePython}/bin/orca-computer-python'"
 
@@ -459,6 +507,7 @@ stdenv.mkDerivation (finalAttrs: {
   env = {
     ELECTRON_SKIP_BINARY_DOWNLOAD = "1";
     npm_config_manage_package_manager_versions = "false";
+    pnpm_config_pm_on_fail = "ignore";
     pnpm_config_verify_deps_before_run = "false";
     # Upstream's pnpmfile otherwise links node_modules into a global store outside the build.
     ORCA_PNPM_GLOBAL_VIRTUAL_STORE = "0";
