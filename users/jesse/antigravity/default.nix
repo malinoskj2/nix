@@ -45,12 +45,18 @@ in
   config.home.packages = [ pkgs.antigravity-cli ];
 
   config.home.file = {
-    ".gemini/GEMINI.md".text = shared.context;
+    ".gemini/GEMINI.md".text = shared.baseContext;
     ".gemini/config/skills" = {
       source = shared.skills;
       recursive = true;
     };
-  };
+  }
+  // lib.mapAttrs' (
+    name: text:
+    lib.nameValuePair ".gemini/config/rules/${name}.md" {
+      inherit text;
+    }
+  ) shared.antigravityRules;
 
   config.home.activation.antigravitySettings = lib.hm.dag.entryAfter [ "linkGeneration" ] (
     ''

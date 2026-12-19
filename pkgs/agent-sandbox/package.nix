@@ -89,6 +89,7 @@
   liberation_ttf,
   libffi,
   libva-utils,
+  linkFarm,
   lldb,
   lua5_4,
   local-models,
@@ -854,6 +855,43 @@ let
     else
       lib.concatStringsSep "\n## " kept + "\n" + builtins.readFile ./work.md;
   instructions = writeText "agent-sandbox-instructions.md" sandboxInstructions;
+  # Antigravity caps each rule file at 24,000 bytes (on line boundaries). Pack sandbox sections
+  # greedily below 20,000 bytes per file so no section is truncated and growth keeps headroom.
+  antigravitySandboxRules =
+    let
+      maxBytes = 20000;
+      hardCap = 24000;
+      rawSections = lib.splitString "\n## " sandboxInstructions;
+      sections = lib.imap0 (i: s: if i == 0 then s else "## " + s) rawSections;
+      chunks = lib.foldl' (
+        acc: section:
+        let
+          sectionBytes = builtins.stringLength section;
+        in
+        assert lib.assertMsg (sectionBytes <= hardCap)
+          "agent-sandbox section exceeds Antigravity's 24,000-byte per-file limit (${toString sectionBytes} bytes)";
+        if acc == [ ] then
+          [ section ]
+        else
+          let
+            prev = lib.last acc;
+            combined = prev + "\n" + section;
+          in
+          if builtins.stringLength combined <= maxBytes then
+            (lib.init acc) ++ [ combined ]
+          else
+            acc ++ [ section ]
+      ) [ ] sections;
+      pad2 = n: if n < 10 then "0${toString n}" else toString n;
+    in
+    linkFarm "agent-sandbox-antigravity-rules" (
+      lib.imap1 (i: text: {
+        name = "agent-sandbox-${pad2 i}.md";
+        path = writeText "agent-sandbox-${pad2 i}.md" (
+          if lib.hasSuffix "\n" text then text else text + "\n"
+        );
+      }) chunks
+    );
 
   caBundle = "${cacert}/etc/ssl/certs/ca-bundle.crt";
 
@@ -871,7 +909,7 @@ let
     name = "agent-sandbox";
     includeStorePaths = false;
     extraCommands = ''
-      mkdir -p bin usr/bin ${dirOf fhsLoader} etc/nix etc/claude-code etc/opencode etc/sway etc/fonts etc/ssl/certs tmp \
+      mkdir -p bin usr/bin ${dirOf fhsLoader} etc/nix etc/claude-code etc/codex etc/opencode etc/sway etc/fonts etc/ssl/certs tmp \
         etc/pipewire/pipewire.conf.d etc/wireplumber/wireplumber.conf.d
       # WebKit's media buffer writes to the hardcoded /var/tmp, which joins the on-disk /tmp.
       mkdir var
@@ -1028,8 +1066,9 @@ let
       # The PATH an agent with an Orca hook bridge runs with: the curl shim leads,
       # so hook URLs route through the private relay socket.
       AGENT_SANDBOX_ORCA_PATH = "${orcaCurl}/bin:${env}/bin:/usr/bin";
-      # Claude and OpenCode read these from the image; agy and Codex mount them through the launcher.
+      # Claude and OpenCode read these from the image; Codex mounts them, and agy mounts split rule files below its 24 KB per-file cap.
       AGENT_SANDBOX_INSTRUCTIONS = "${instructions}";
+      AGENT_SANDBOX_AGY_RULES = "${antigravitySandboxRules}";
       AGENT_SANDBOX_MOUNT_POINT = "${./mount-point.mjs}";
       AGENT_SANDBOX_ORCA_RELAY = lib.getExe orcaRelay;
       AGENT_SANDBOX_PREVIEW_PORTS_TOOL = lib.getExe previewPorts;
@@ -1147,6 +1186,7 @@ symlinkJoin {
     inherit variant;
     imageRef = "agent-sandbox:${image.imageTag}";
     inherit
+      antigravitySandboxRules
       image
       instructions
       previewPorts

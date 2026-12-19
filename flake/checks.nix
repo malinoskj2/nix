@@ -325,6 +325,18 @@
                       name: file: lib.nameValuePair (".claude/rules/" + lib.removePrefix prefix name) file.source
                     ) ruleFiles;
                   };
+                antigravityFiles =
+                  cfg:
+                  let
+                    prefix = ".gemini/config/rules/";
+                    ruleFiles = lib.filterAttrs (
+                      name: file: lib.hasPrefix prefix name && lib.hasSuffix ".md" name && file.enable
+                    ) cfg.home.file;
+                  in
+                  {
+                    context = cfg.home.file.".gemini/GEMINI.md".source;
+                    rules = lib.mapAttrs (_: file: file.source) ruleFiles;
+                  };
                 manifest = pkgs.writeText "agent-instructions-manifest.json" (
                   builtins.toJSON {
                     rulesDir = ../users/jesse/claude/rules;
@@ -334,16 +346,17 @@
                         personal = true;
                         claude = claudeFiles homeCfg;
                         codex = homeCfg.home.file.".codex/AGENTS.md".source;
-                        antigravity = homeCfg.home.file.".gemini/GEMINI.md".source;
+                        antigravity = antigravityFiles homeCfg;
                         opencode = homeCfg.xdg.configFile."opencode/AGENTS.md".source;
                         sandbox = self'.packages.agent-sandbox.instructions;
+                        sandboxAntigravityDir = self'.packages.agent-sandbox.antigravitySandboxRules;
                       };
                       katana = {
                         isHome = false;
                         personal = true;
                         claude = claudeFiles katanaCfg;
                         codex = katanaCfg.home.file.".codex/AGENTS.md".source;
-                        antigravity = katanaCfg.home.file.".gemini/GEMINI.md".source;
+                        antigravity = antigravityFiles katanaCfg;
                       };
                       work = {
                         isHome = false;

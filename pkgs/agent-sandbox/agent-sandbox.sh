@@ -446,7 +446,136 @@ configure_antigravity() {
 
   mount_readonly "$HOME/.gemini/GEMINI.md"
   mount_readonly "$HOME/.gemini/config/skills"
-  mount_readonly "$AGENT_SANDBOX_INSTRUCTIONS" "$HOME/.gemini/config/AGENTS.md"
+  if [[ -n ${AGENT_SANDBOX_AGY_RULES:-} && -d $AGENT_SANDBOX_AGY_RULES ]]; then
+    if [[ -f $sandbox_home/.gemini/config/AGENTS.md && ! -L $sandbox_home/.gemini/config/AGENTS.md && ! -s $sandbox_home/.gemini/config/AGENTS.md ]]; then
+      rm -f -- "$sandbox_home/.gemini/config/AGENTS.md"
+    fi
+    local gemini_rules=$orca_relay/gemini-rules rule base
+    mkdir -p "$gemini_rules"
+    if [[ -d $HOME/.gemini/config/rules ]]; then
+      for rule in "$HOME/.gemini/config/rules"/*.md; do
+        [[ -f $rule ]] || continue
+        cp -L -- "$rule" "$gemini_rules/$(basename "$rule")"
+      done
+    fi
+    for rule in "$AGENT_SANDBOX_AGY_RULES"/*.md; do
+      [[ -f $rule ]] || continue
+      base=$(basename "$rule")
+      if [[ ! -e $gemini_rules/$base ]]; then
+        cp -L -- "$rule" "$gemini_rules/$base"
+      fi
+    done
+    mount_readonly "$gemini_rules" "$HOME/.gemini/config/rules"
+  else
+    mount_readonly "$HOME/.gemini/config/rules"
+    mount_readonly "$AGENT_SANDBOX_INSTRUCTIONS" "$HOME/.gemini/config/AGENTS.md"
+  fi
+}
+
+files_equal() {
+  [[ -f $1 && -f $2 ]] && [[ $(sha256sum <"$1") == "$(sha256sum <"$2")" ]]
+}
+
+emit_without_frontmatter() {
+  local file=$1 line in_fm=0 found_end=0 skipping_blank=0
+  IFS= read -r line <"$file" || return 0
+  if [[ $line != '---' ]]; then
+    cat "$file"
+    return 0
+  fi
+  while IFS= read -r line || [[ -n $line ]]; do
+    if ((in_fm == 0)); then
+      in_fm=1
+      continue
+    fi
+    if ((found_end == 0)); then
+      if [[ $line == '---' ]]; then
+        found_end=1
+        skipping_blank=1
+      fi
+      continue
+    fi
+    if ((skipping_blank == 1)); then
+      [[ -z $line ]] && continue
+      skipping_blank=0
+    fi
+    printf '%s\n' "$line"
+  done <"$file"
+  if ((found_end == 0)); then
+    cat "$file"
+  fi
+}
+
+configure_alternate_account_instructions() {
+  local account_home=$1 resolved_account default_dir
+  resolved_account=$(realpath -m -- "$account_home")
+  case $agent in
+    codex)
+      default_dir=$(realpath -m -- "$HOME/.codex")
+      [[ $resolved_account == "$default_dir" ]] && return 0
+      local host_agents=$HOME/.codex/AGENTS.md
+      local combined=$orca_relay/codex-alt-instructions.md
+      local sys_config=$orca_relay/codex-system-config.toml
+      local include_host=1
+      if [[ ! -f $host_agents || ! -s $host_agents ]]; then
+        include_host=0
+      elif files_equal "$host_agents" "$account_home/AGENTS.override.md" ||
+        files_equal "$host_agents" "$account_home/AGENTS.md"; then
+        include_host=0
+      fi
+      : >"$combined"
+      if ((include_host == 1)); then
+        cat "$host_agents" >>"$combined"
+      fi
+      if [[ -f $AGENT_SANDBOX_INSTRUCTIONS && -s $AGENT_SANDBOX_INSTRUCTIONS ]]; then
+        if [[ -s $combined ]]; then
+          printf '\n' >>"$combined"
+        fi
+        cat "$AGENT_SANDBOX_INSTRUCTIONS" >>"$combined"
+      fi
+      if [[ -s $combined ]]; then
+        {
+          printf 'developer_instructions = '
+          jq -Rs . <"$combined"
+        } >"$sys_config"
+        mounts+=(--volume "$sys_config:/etc/codex/config.toml:ro")
+      fi
+      ;;
+    claude)
+      default_dir=$(realpath -m -- "$HOME/.claude")
+      [[ $resolved_account == "$default_dir" ]] && return 0
+      local host_claude=$HOME/.claude/CLAUDE.md
+      local managed=$orca_relay/claude-managed-CLAUDE.md
+      : >"$managed"
+      if [[ -f $host_claude && -s $host_claude ]] &&
+        ! files_equal "$host_claude" "$account_home/CLAUDE.md"; then
+        cat "$host_claude" >>"$managed"
+      fi
+      if [[ -d $HOME/.claude/rules ]]; then
+        local rule base
+        for rule in "$HOME/.claude/rules"/*.md; do
+          [[ -f $rule ]] || continue
+          base=$(basename "$rule")
+          if [[ -f $account_home/rules/$base ]]; then
+            continue
+          fi
+          if [[ -s $managed ]]; then
+            printf '\n' >>"$managed"
+          fi
+          emit_without_frontmatter "$rule" >>"$managed"
+        done
+      fi
+      if [[ -f $AGENT_SANDBOX_INSTRUCTIONS && -s $AGENT_SANDBOX_INSTRUCTIONS ]]; then
+        if [[ -s $managed ]]; then
+          printf '\n' >>"$managed"
+        fi
+        cat "$AGENT_SANDBOX_INSTRUCTIONS" >>"$managed"
+      fi
+      if [[ -s $managed ]]; then
+        mounts+=(--volume "$managed:/etc/claude-code/CLAUDE.md:ro")
+      fi
+      ;;
+  esac
 }
 
 configure_opencode() {
@@ -1265,6 +1394,7 @@ if [[ -n $account_variable && -n ${!account_variable:-} ]]; then
   fi
   orca_mount_point "$account_home"
   args+=(--env "$account_variable=$account_home" --volume "$account_home:$account_home")
+  configure_alternate_account_instructions "$account_home"
   if [[ $PWD == "$account_home" || $PWD == "$account_home"/* ]]; then
     args+=(--workdir "$PWD")
   fi

@@ -1,7 +1,7 @@
 import { readdirSync, readFileSync } from "node:fs";
-import { basename } from "node:path";
+import { basename, join } from "node:path";
 
-interface ClaudeFiles {
+interface SplitFiles {
   context: string;
   rules: Record<string, string>;
 }
@@ -9,11 +9,12 @@ interface ClaudeFiles {
 interface ProfileSpec {
   isHome: boolean;
   personal: boolean;
-  claude: ClaudeFiles;
+  claude: SplitFiles;
   codex: string;
-  antigravity?: string;
+  antigravity?: SplitFiles;
   opencode?: string;
   sandbox?: string;
+  sandboxAntigravityDir?: string;
 }
 
 interface Manifest {
@@ -45,6 +46,16 @@ interface EffectiveSetOptions {
   expectClaudeOnly: boolean;
   expectCodexOnly: boolean;
 }
+
+interface HarnessVariantSpec {
+  label: string;
+  files: NamedFile[];
+  options: EffectiveSetOptions;
+  sandboxFiles: NamedFile[] | null;
+}
+
+const ANTIGRAVITY_MAX_FILE_BYTES = 24_000;
+const ANTIGRAVITY_CONSERVATIVE_TOTAL_BYTES = 76_000;
 
 const COMMON_HEADINGS = [
   "Global instructions",
@@ -120,7 +131,7 @@ function expectBoolean(value: unknown, label: string): boolean {
 
 function parseStringRecord(value: unknown, label: string): Record<string, string> {
   if (!isRecord(value)) {
-    throw new Error(`invalid manifest: expected object for ${label}`);
+    throw new TypeError(`invalid manifest: expected object for ${label}`);
   }
   const result: Record<string, string> = {};
   for (const [key, entry] of Object.entries(value)) {
@@ -129,28 +140,42 @@ function parseStringRecord(value: unknown, label: string): Record<string, string
   return result;
 }
 
-function parseProfileSpec(value: unknown, name: string): ProfileSpec {
-  if (!isRecord(value) || !isRecord(value["claude"])) {
-    throw new Error(`invalid manifest: expected profile object for ${name}`);
+function parseSplitFiles(value: unknown, label: string): SplitFiles {
+  if (!isRecord(value)) {
+    throw new TypeError(`invalid manifest: expected split-file object for ${label}`);
   }
-  const claude = value["claude"];
+  return {
+    context: expectString(value["context"], `${label}.context`),
+    rules: parseStringRecord(value["rules"], `${label}.rules`),
+  };
+}
+
+function parseProfileSpec(value: unknown, name: string): ProfileSpec {
+  if (!isRecord(value)) {
+    throw new TypeError(`invalid manifest: expected profile object for ${name}`);
+  }
+  const antigravityRaw = value["antigravity"];
   return {
     isHome: expectBoolean(value["isHome"], `${name}.isHome`),
     personal: expectBoolean(value["personal"], `${name}.personal`),
-    claude: {
-      context: expectString(claude["context"], `${name}.claude.context`),
-      rules: parseStringRecord(claude["rules"], `${name}.claude.rules`),
-    },
+    claude: parseSplitFiles(value["claude"], `${name}.claude`),
     codex: expectString(value["codex"], `${name}.codex`),
-    antigravity: expectOptionalString(value["antigravity"], `${name}.antigravity`),
+    antigravity:
+      antigravityRaw === undefined
+        ? undefined
+        : parseSplitFiles(antigravityRaw, `${name}.antigravity`),
     opencode: expectOptionalString(value["opencode"], `${name}.opencode`),
     sandbox: expectOptionalString(value["sandbox"], `${name}.sandbox`),
+    sandboxAntigravityDir: expectOptionalString(
+      value["sandboxAntigravityDir"],
+      `${name}.sandboxAntigravityDir`,
+    ),
   };
 }
 
 function parseManifest(raw: unknown): Manifest {
   if (!isRecord(raw) || !isRecord(raw["profiles"])) {
-    throw new Error("invalid manifest: expected top-level object with profiles");
+    throw new TypeError("invalid manifest: expected top-level object with profiles");
   }
   const profiles: Record<string, ProfileSpec> = {};
   for (const [name, entry] of Object.entries(raw["profiles"])) {
@@ -384,6 +409,25 @@ function readNamedFile(label: string, path: string): NamedFile {
   return { label, content: readFileSync(path, "utf8") };
 }
 
+function readSplitFiles(contextLabel: string, spec: SplitFiles): {
+  context: NamedFile;
+  rules: NamedFile[];
+} {
+  return {
+    context: readNamedFile(contextLabel, spec.context),
+    rules: Object.entries(spec.rules)
+      .sort(([a], [b]) => a.localeCompare(b))
+      .map(([label, path]) => readNamedFile(label, path)),
+  };
+}
+
+function readDirectoryMarkdown(dir: string, labelPrefix: string): NamedFile[] {
+  return readdirSync(dir)
+    .filter((name) => name.endsWith(".md"))
+    .sort()
+    .map((name) => readNamedFile(`${labelPrefix}/${name}`, join(dir, name)));
+}
+
 function checkClaudeLayout(
   profileName: string,
   claudeContext: NamedFile,
@@ -410,6 +454,49 @@ function checkClaudeLayout(
   }
 }
 
+function checkAntigravityLimits(
+  profileName: string,
+  hostFiles: NamedFile[],
+  sandboxSplitFiles: NamedFile[] | null,
+  monolithicSandbox: NamedFile | null,
+): void {
+  const context = hostFiles[0];
+  if (context !== undefined) {
+    const contextParsed = parseMarkdown(context.content, false);
+    if (contextParsed.h1.length !== 1 || contextParsed.h1[0] !== "Global instructions") {
+      fail(
+        `${profileName}/antigravity: .gemini/GEMINI.md should contain only '# Global instructions', got ${JSON.stringify(contextParsed.h1)}`,
+      );
+    }
+  }
+
+  const allFiles = sandboxSplitFiles === null ? hostFiles : [...hostFiles, ...sandboxSplitFiles];
+  let totalBytes = 0;
+  for (const file of allFiles) {
+    const bytes = Buffer.byteLength(file.content, "utf8");
+    totalBytes += bytes;
+    if (bytes > ANTIGRAVITY_MAX_FILE_BYTES) {
+      fail(
+        `${profileName}/antigravity: ${file.label} is ${String(bytes)} bytes, exceeding Antigravity's ${String(ANTIGRAVITY_MAX_FILE_BYTES)}-byte per-file truncation cap`,
+      );
+    }
+  }
+  if (totalBytes > ANTIGRAVITY_CONSERVATIVE_TOTAL_BYTES) {
+    fail(
+      `${profileName}/antigravity: combined rules are ${String(totalBytes)} bytes, risking Antigravity's 20,000-token defaultRulesBudget`,
+    );
+  }
+
+  if (sandboxSplitFiles !== null && monolithicSandbox !== null) {
+    const rejoined = `${sandboxSplitFiles.map((file) => file.content.trimEnd()).join("\n\n")}\n`;
+    if (rejoined !== monolithicSandbox.content) {
+      fail(
+        `${profileName}/antigravity: split sandbox rules do not reconstruct agent-sandbox-instructions.md verbatim`,
+      );
+    }
+  }
+}
+
 function checkSandboxStandalone(profileName: string, isHome: boolean, sandboxFile: NamedFile): void {
   const sandboxParsed = parseMarkdown(sandboxFile.content, false);
   if (sandboxParsed.h1.length !== 1 || sandboxParsed.h1[0] !== "Sandbox") {
@@ -432,20 +519,13 @@ function checkSandboxStandalone(profileName: string, isHome: boolean, sandboxFil
   }
 }
 
-interface HarnessVariantSpec {
-  label: string;
-  files: NamedFile[];
-  options: EffectiveSetOptions;
-  sandboxFile: NamedFile | null;
-}
-
 function checkHarnessVariant(variant: HarnessVariantSpec): void {
   checkEffectiveSet(variant.label, variant.files, {
     ...variant.options,
     forbiddenHeadings: [...variant.options.forbiddenHeadings, "Sandbox"],
   });
-  if (variant.sandboxFile !== null) {
-    checkEffectiveSet(`${variant.label}+sandbox`, [...variant.files, variant.sandboxFile], {
+  if (variant.sandboxFiles !== null) {
+    checkEffectiveSet(`${variant.label}+sandbox`, [...variant.files, ...variant.sandboxFiles], {
       ...variant.options,
       expectedHeadings: [...variant.options.expectedHeadings, "Sandbox"],
     });
@@ -463,11 +543,8 @@ function checkProfile(profileName: string, spec: ProfileSpec): void {
     ...(spec.personal ? [] : PERSONAL_ONLY_HEADINGS),
   ];
 
-  const claudeContext = readNamedFile(".claude/CLAUDE.md", spec.claude.context);
-  const claudeRules = Object.entries(spec.claude.rules)
-    .sort(([a], [b]) => a.localeCompare(b))
-    .map(([label, path]) => readNamedFile(label, path));
-  checkClaudeLayout(profileName, claudeContext, claudeRules);
+  const claude = readSplitFiles(".claude/CLAUDE.md", spec.claude);
+  checkClaudeLayout(profileName, claude.context, claude.rules);
 
   const sandboxFile =
     spec.sandbox !== undefined
@@ -479,7 +556,7 @@ function checkProfile(profileName: string, spec: ProfileSpec): void {
 
   checkHarnessVariant({
     label: `${profileName}/claude`,
-    files: [claudeContext, ...claudeRules],
+    files: [claude.context, ...claude.rules],
     options: {
       allowFrontmatterInRules: true,
       expectedHeadings: expectedHostHeadings,
@@ -487,7 +564,7 @@ function checkProfile(profileName: string, spec: ProfileSpec): void {
       expectClaudeOnly: true,
       expectCodexOnly: false,
     },
-    sandboxFile,
+    sandboxFiles: sandboxFile === null ? null : [sandboxFile],
   });
 
   checkHarnessVariant({
@@ -500,13 +577,20 @@ function checkProfile(profileName: string, spec: ProfileSpec): void {
       expectClaudeOnly: false,
       expectCodexOnly: true,
     },
-    sandboxFile,
+    sandboxFiles: sandboxFile === null ? null : [sandboxFile],
   });
 
   if (spec.antigravity !== undefined) {
+    const agy = readSplitFiles(".gemini/GEMINI.md", spec.antigravity);
+    const agyHostFiles = [agy.context, ...agy.rules];
+    const agySandboxFiles =
+      spec.sandboxAntigravityDir !== undefined
+        ? readDirectoryMarkdown(spec.sandboxAntigravityDir, ".gemini/config/rules")
+        : null;
+    checkAntigravityLimits(profileName, agyHostFiles, agySandboxFiles, sandboxFile);
     checkHarnessVariant({
       label: `${profileName}/antigravity`,
-      files: [readNamedFile(".gemini/GEMINI.md", spec.antigravity)],
+      files: agyHostFiles,
       options: {
         allowFrontmatterInRules: false,
         expectedHeadings: expectedHostHeadings,
@@ -514,7 +598,7 @@ function checkProfile(profileName: string, spec: ProfileSpec): void {
         expectClaudeOnly: false,
         expectCodexOnly: false,
       },
-      sandboxFile,
+      sandboxFiles: agySandboxFiles,
     });
   }
 
@@ -529,7 +613,7 @@ function checkProfile(profileName: string, spec: ProfileSpec): void {
         expectClaudeOnly: false,
         expectCodexOnly: false,
       },
-      sandboxFile,
+      sandboxFiles: sandboxFile === null ? null : [sandboxFile],
     });
   }
 }

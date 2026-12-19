@@ -5,6 +5,7 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
+import tomllib
 import unittest
 
 HERE = Path(__file__).parent
@@ -23,6 +24,16 @@ case "$1" in
           ;;
         *:*/.codex/AGENTS.md:ro)
           cp "${arg%%:*}" "$STUB_LOG/codex-AGENTS.md"
+          ;;
+        *:/etc/codex/config.toml:ro)
+          cp "${arg%%:*}" "$STUB_LOG/codex-system-config.toml"
+          ;;
+        *:/etc/claude-code/CLAUDE.md:ro)
+          cp "${arg%%:*}" "$STUB_LOG/claude-managed-CLAUDE.md"
+          ;;
+        *:*/.gemini/config/rules:ro)
+          rm -rf "$STUB_LOG/gemini-rules"
+          cp -r "${arg%%:*}" "$STUB_LOG/gemini-rules"
           ;;
       esac
     done
@@ -300,6 +311,111 @@ class LauncherOpenCode(unittest.TestCase):
             (self.log / "codex-AGENTS.md").read_text(),
             "# Sandbox\n\nSandbox guidance.\n",
         )
+
+    def test_antigravity_merges_host_and_split_sandbox_rules_read_only(self):
+        sandbox_rules = self.root / "agy-sandbox-rules"
+        sandbox_rules.mkdir()
+        (sandbox_rules / "agent-sandbox-01.md").write_text("# Sandbox\n\nPart one.\n")
+        (sandbox_rules / "agent-sandbox-02.md").write_text("## Tools\n\nPart two.\n")
+        self.env["AGENT_SANDBOX_AGY_RULES"] = str(sandbox_rules)
+
+        host_gemini = self.home / ".gemini"
+        host_rules = host_gemini / "config/rules"
+        host_rules.mkdir(parents=True)
+        (host_gemini / "GEMINI.md").write_text("# Global instructions\n")
+        (host_rules / "worktrees.md").write_text("# Worktrees\n")
+        (host_rules / "custom-user.md").write_text("# Custom user rule\n")
+
+        stale_placeholder = self.home / ".local/share/agent-sandbox/home/.gemini/config/AGENTS.md"
+        stale_placeholder.parent.mkdir(parents=True)
+        stale_placeholder.write_text("")
+
+        _, volumes = self.launched("--antigravity")
+        self.assertEqual(volumes.get(str(host_gemini / "GEMINI.md")), (str(host_gemini / "GEMINI.md"), True))
+        self.assertNotIn(str(host_gemini / "config/AGENTS.md"), volumes)
+        self.assertFalse(stale_placeholder.exists())
+        rules_source, rules_ro = volumes[str(host_rules)]
+        self.assertNotEqual(rules_source, str(host_rules))
+        self.assertTrue(rules_ro)
+        captured = self.log / "gemini-rules"
+        self.assertEqual(
+            sorted(p.name for p in captured.iterdir()),
+            ["agent-sandbox-01.md", "agent-sandbox-02.md", "custom-user.md", "worktrees.md"],
+        )
+        self.assertEqual((captured / "custom-user.md").read_text(), "# Custom user rule\n")
+        self.assertEqual((captured / "agent-sandbox-02.md").read_text(), "## Tools\n\nPart two.\n")
+        self.assertEqual(sorted(p.name for p in host_rules.iterdir()), ["custom-user.md", "worktrees.md"])
+
+    def test_alternate_codex_home_uses_system_config_without_writing_account_dir(self):
+        sandbox_instructions = self.root / "sandbox-instructions.md"
+        sandbox_instructions.write_text("# Sandbox\n\nSandbox guidance.\n")
+        self.env["AGENT_SANDBOX_INSTRUCTIONS"] = str(sandbox_instructions)
+
+        host_agents = self.home / ".codex/AGENTS.md"
+        host_agents.parent.mkdir(parents=True)
+        host_agents.write_text("# Global instructions\n\nShared rule.\n")
+
+        # Default CODEX_HOME must not mount /etc/codex/config.toml (would duplicate AGENTS.md).
+        self.env["CODEX_HOME"] = str(self.home / ".codex")
+        _, default_volumes = self.launched("--codex")
+        self.assertNotIn("/etc/codex/config.toml", default_volumes)
+
+        # Alternate CODEX_HOME with user files: receives host + sandbox via /etc/codex/config.toml, zero writes to alt dir.
+        alt_home = self.home / ".config/orca/codex-accounts/work"
+        alt_home.mkdir(parents=True)
+        (alt_home / "auth.json").write_text('{"token":"alt"}\n')
+        (alt_home / "AGENTS.md").write_text("# Account override\n")
+        self.env["CODEX_HOME"] = str(alt_home)
+        _, alt_volumes = self.launched("--codex")
+        self.assertIn("/etc/codex/config.toml", alt_volumes)
+        self.assertTrue(alt_volumes["/etc/codex/config.toml"][1])
+        parsed = tomllib.loads((self.log / "codex-system-config.toml").read_text())
+        self.assertEqual(
+            parsed["developer_instructions"],
+            "# Global instructions\n\nShared rule.\n\n# Sandbox\n\nSandbox guidance.\n",
+        )
+        self.assertEqual(sorted(p.name for p in alt_home.iterdir()), ["AGENTS.md", "auth.json"])
+        self.assertEqual((alt_home / "AGENTS.md").read_text(), "# Account override\n")
+
+        # Alternate CODEX_HOME whose AGENTS.md matches host AGENTS.md must not duplicate host instructions.
+        (alt_home / "AGENTS.md").write_text(host_agents.read_text())
+        self.launched("--codex")
+        dedup_parsed = tomllib.loads((self.log / "codex-system-config.toml").read_text())
+        self.assertEqual(dedup_parsed["developer_instructions"], "# Sandbox\n\nSandbox guidance.\n")
+
+    def test_alternate_claude_config_dir_uses_managed_claude_md_without_writing_account_dir(self):
+        sandbox_instructions = self.root / "sandbox-instructions.md"
+        sandbox_instructions.write_text("# Sandbox\n\nSandbox guidance.\n")
+        self.env["AGENT_SANDBOX_INSTRUCTIONS"] = str(sandbox_instructions)
+
+        host_claude = self.home / ".claude"
+        (host_claude / "rules").mkdir(parents=True)
+        (host_claude / "CLAUDE.md").write_text("# Global instructions\n\n## Subagents\n- No Fable.\n")
+        (host_claude / "rules/rust.md").write_text('---\npaths:\n  - "**/*.rs"\n---\n\n# Cargo\n\nShare target dir.\n')
+        (host_claude / "rules/worktrees.md").write_text("# Worktrees\n\nUse Orca.\n")
+
+        # Default CLAUDE_CONFIG_DIR must not over-mount /etc/claude-code/CLAUDE.md.
+        self.env["CLAUDE_CONFIG_DIR"] = str(host_claude)
+        _, default_volumes = self.launched("--claude")
+        self.assertNotIn("/etc/claude-code/CLAUDE.md", default_volumes)
+
+        # Alternate CLAUDE_CONFIG_DIR with its own worktrees.md: keeps user rule, skips duplicate, strips rust frontmatter, zero writes.
+        alt_claude = self.home / ".config/orca/claude-accounts/work"
+        (alt_claude / "rules").mkdir(parents=True)
+        (alt_claude / "rules/worktrees.md").write_text("# Custom worktrees\n")
+        self.env["CLAUDE_CONFIG_DIR"] = str(alt_claude)
+        _, alt_volumes = self.launched("--claude")
+        self.assertIn("/etc/claude-code/CLAUDE.md", alt_volumes)
+        self.assertTrue(alt_volumes["/etc/claude-code/CLAUDE.md"][1])
+        managed = (self.log / "claude-managed-CLAUDE.md").read_text()
+        self.assertIn("# Global instructions", managed)
+        self.assertIn("# Cargo\n\nShare target dir.", managed)
+        self.assertNotIn('paths:\n  - "**/*.rs"', managed)
+        self.assertNotIn("# Worktrees\n\nUse Orca.", managed)
+        self.assertIn("# Sandbox\n\nSandbox guidance.", managed)
+        self.assertEqual(sorted(p.name for p in alt_claude.iterdir()), ["rules"])
+        self.assertEqual(sorted(p.name for p in (alt_claude / "rules").iterdir()), ["worktrees.md"])
+        self.assertEqual((alt_claude / "rules/worktrees.md").read_text(), "# Custom worktrees\n")
 
 
 if __name__ == "__main__":

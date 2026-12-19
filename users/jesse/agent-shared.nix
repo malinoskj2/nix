@@ -143,6 +143,10 @@ in
 
   claudeRules = builtins.listToAttrs (map (rule: lib.nameValuePair rule.name rule.path) allRules);
 
+  antigravityRules = builtins.listToAttrs (
+    map (rule: lib.nameValuePair rule.name (stripFrontmatter (builtins.readFile rule.path))) allRules
+  );
+
   inherit skills;
 
   # One entry per skill, so a feature can add its own next to them.
