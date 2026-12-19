@@ -10950,6 +10950,134 @@
           "sha256": "1fc5d6b326e2c92ca15289cdb06bc2f415898f1259b599624768dbb9db541744"
         }
       ]
+    },
+    "bekko-system-one-v0-400m": {
+      "enabled": true,
+      "kind": "checkpoint",
+      "store": "media",
+      "dependencies": [],
+      "compatibility": "unverified",
+      "loader": "CPU only. onnx_browser/ with the pinned upstream Node runtime over onnxruntime-node (bekko-decide), or inference_v0.BekkoSentenceTransformer on CPU torch for comparison. See usage notes.",
+      "extras": {
+        "usage": "usage/bekko-system-one-v0-400m.md",
+        "sources": [
+          "hotchpotch/bekko-system-one"
+        ]
+      },
+      "files": [
+        {
+          "repository": "hotchpotch/bekko-system-one-v0-400m",
+          "revision": "1960df5602bd93cc8d336fdebd9fb68a30926e13",
+          "path": "0_BekkoInference/backbone_config.json",
+          "target": "0_BekkoInference/backbone_config.json",
+          "size": 2338,
+          "gitSha1": "de702ec801ffb66087d734d708d06a879e131122"
+        },
+        {
+          "repository": "hotchpotch/bekko-system-one-v0-400m",
+          "revision": "1960df5602bd93cc8d336fdebd9fb68a30926e13",
+          "path": "0_BekkoInference/inference_config.json",
+          "target": "0_BekkoInference/inference_config.json",
+          "size": 290,
+          "gitSha1": "54b891571b4d3c37f6538551f1483dcb8c5d262c"
+        },
+        {
+          "repository": "hotchpotch/bekko-system-one-v0-400m",
+          "revision": "1960df5602bd93cc8d336fdebd9fb68a30926e13",
+          "path": "0_BekkoInference/model.safetensors",
+          "target": "0_BekkoInference/model.safetensors",
+          "size": 1579159388,
+          "sha256": "40eb37fd9ff97000cfdce52aa8b42cfb0b515fa8ecb0a5f5c57822207ad00121"
+        },
+        {
+          "repository": "hotchpotch/bekko-system-one-v0-400m",
+          "revision": "1960df5602bd93cc8d336fdebd9fb68a30926e13",
+          "path": "0_BekkoInference/tokenizer/tokenizer.json",
+          "target": "0_BekkoInference/tokenizer/tokenizer.json",
+          "size": 3583327,
+          "gitSha1": "e44b5e2417b326ccef108a7970c237069de4075a"
+        },
+        {
+          "repository": "hotchpotch/bekko-system-one-v0-400m",
+          "revision": "1960df5602bd93cc8d336fdebd9fb68a30926e13",
+          "path": "0_BekkoInference/tokenizer/tokenizer_config.json",
+          "target": "0_BekkoInference/tokenizer/tokenizer_config.json",
+          "size": 487,
+          "gitSha1": "6c5a321020af200f9c510828078fbaae663b01c8"
+        },
+        {
+          "repository": "hotchpotch/bekko-system-one-v0-400m",
+          "revision": "1960df5602bd93cc8d336fdebd9fb68a30926e13",
+          "path": "README.md",
+          "target": "README.md",
+          "size": 33203,
+          "gitSha1": "3e74469f13caf83f438a0bc778a429ca86331ad3"
+        },
+        {
+          "repository": "hotchpotch/bekko-system-one-v0-400m",
+          "revision": "1960df5602bd93cc8d336fdebd9fb68a30926e13",
+          "path": "config_sentence_transformers.json",
+          "target": "config_sentence_transformers.json",
+          "size": 284,
+          "gitSha1": "d373527534ae1d526a51fa8776148222f0bd73fc"
+        },
+        {
+          "repository": "hotchpotch/bekko-system-one-v0-400m",
+          "revision": "1960df5602bd93cc8d336fdebd9fb68a30926e13",
+          "path": "inference_v0.py",
+          "target": "inference_v0.py",
+          "size": 76948,
+          "gitSha1": "63ca2b403bc46ac3b720e51f03ae19a27308f6bc"
+        },
+        {
+          "repository": "hotchpotch/bekko-system-one-v0-400m",
+          "revision": "1960df5602bd93cc8d336fdebd9fb68a30926e13",
+          "path": "modules.json",
+          "target": "modules.json",
+          "size": 117,
+          "gitSha1": "97e77b92bd84fc71c62fd482004242f7ca86032c"
+        },
+        {
+          "repository": "hotchpotch/bekko-system-one-v0-400m",
+          "revision": "1960df5602bd93cc8d336fdebd9fb68a30926e13",
+          "path": "onnx_browser/manifest.json",
+          "target": "onnx_browser/manifest.json",
+          "size": 883,
+          "gitSha1": "a1cc506c9c72ad274b947239d7c50016e0206700"
+        },
+        {
+          "repository": "hotchpotch/bekko-system-one-v0-400m",
+          "revision": "1960df5602bd93cc8d336fdebd9fb68a30926e13",
+          "path": "onnx_browser/model.onnx",
+          "target": "onnx_browser/model.onnx",
+          "size": 1426199724,
+          "sha256": "74c8f175295697c70adca82344537461482a7c8078a3190f9ff4bfb98afa70fd"
+        },
+        {
+          "repository": "hotchpotch/bekko-system-one-v0-400m",
+          "revision": "1960df5602bd93cc8d336fdebd9fb68a30926e13",
+          "path": "onnx_browser/tokenizer.json",
+          "target": "onnx_browser/tokenizer.json",
+          "size": 3583327,
+          "gitSha1": "e44b5e2417b326ccef108a7970c237069de4075a"
+        },
+        {
+          "repository": "hotchpotch/bekko-system-one-v0-400m",
+          "revision": "1960df5602bd93cc8d336fdebd9fb68a30926e13",
+          "path": "onnx_browser/tokenizer_config.json",
+          "target": "onnx_browser/tokenizer_config.json",
+          "size": 124,
+          "gitSha1": "be0cc5b7f4a572f8e47562d22dc641e88bca500b"
+        },
+        {
+          "repository": "hotchpotch/bekko-system-one-v0-400m",
+          "revision": "1960df5602bd93cc8d336fdebd9fb68a30926e13",
+          "path": "requirements.txt",
+          "target": "requirements.txt",
+          "size": 96,
+          "gitSha1": "78c42bab62ab96db1a37fdf7cd77eef4a41075bc"
+        }
+      ]
     }
   },
   "runtimeSources": {
@@ -10969,6 +11097,7 @@
     "LumineResearch/Lumine2": "3a6d6deecbdd5551ef72eac1b79e667fedd8d9ce",
     "aigc-apps/VideoX-Fun": "2f62475b6843ab68d3fdbd66d046b578a2d08c25",
     "DreamTechAI/VecShape": "d92b1cb522ff1b5979ffd671cdbc343807f21bc4",
-    "DreamTechAI/Direct3D-V3": "9429fd8d11ceaea421c8d80f233a675115764431"
+    "DreamTechAI/Direct3D-V3": "9429fd8d11ceaea421c8d80f233a675115764431",
+    "hotchpotch/bekko-system-one": "02806a8f2c6d8e608538f2d84a178bb5c44d7ee2"
   }
 }
