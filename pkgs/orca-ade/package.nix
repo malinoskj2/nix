@@ -281,6 +281,7 @@ stdenv.mkDerivation (finalAttrs: {
     ./antigravity-sandbox-chat.patch
     ./codex-model-list.patch
     ./codex-model-settings.patch
+    ./bot-group-natural-settings.patch
   ];
 
   postPatch = ''
@@ -579,6 +580,8 @@ stdenv.mkDerivation (finalAttrs: {
       src/shared/agent-session/options/catalog-providers/nix-codex-model-catalog.test.ts \
       src/main/codex/structured/threads/nix-codex-model-settings.test.ts \
       src/shared/native-chat/input/session-options/native-chat-session-option-values-without-model.test.ts \
+      src/main/bots/nix-natural-group-settings.test.ts \
+      src/renderer/src/components/bots/nix-natural-group-settings.test.tsx \
       ${lib.optionalString (
         hostBotCommands != { }
       ) "src/main/runtime/agent-session/launch/nix-generated-host-bot-launch.test.ts"}

@@ -1,0 +1,2904 @@
+diff --git a/mobile/src/bots/MobileBotGroupRepliesSheet.tsx b/mobile/src/bots/MobileBotGroupRepliesSheet.tsx
+index ea705b25..cda54fe6 100644
+--- a/mobile/src/bots/MobileBotGroupRepliesSheet.tsx
++++ b/mobile/src/bots/MobileBotGroupRepliesSheet.tsx
+@@ -1,4 +1,4 @@
+-import { AtSign, Users } from 'lucide-react-native'
++import { AtSign, Sparkles, Users } from 'lucide-react-native'
+ import { botFailureMessage } from './bot-failure-message'
+ import { MobileBotAvatar } from './MobileBotAvatar'
+ import { mobileBotAvatarSource } from './host-bot-row-facts'
+@@ -62,6 +62,13 @@ export function MobileBotGroupRepliesSheet({
+             onPress: () => void choose({ kind: 'bot', botId: bot.id }),
+             skipAutoClose: true
+           })),
++        {
++          label: t('bots.groups.natural', 'Natural'),
++          icon: Sparkles,
++          checked: group.replyMode.kind === 'natural',
++          onPress: () => void choose({ kind: 'natural' }),
++          skipAutoClose: true
++        },
+         {
+           label: t('bots.groups.allBots', 'All bots'),
+           icon: Users,
+diff --git a/mobile/src/bots/host-bots-operations.ts b/mobile/src/bots/host-bots-operations.ts
+index 97e156d0..595d7fcb 100644
+--- a/mobile/src/bots/host-bots-operations.ts
++++ b/mobile/src/bots/host-bots-operations.ts
+@@ -26,6 +26,8 @@ export const phoneBotSchema = z.looseObject({
+   agent: z.string(),
+   permissionMode: salvagedOptional('permissionMode', z.enum(AGENT_CHAT_PERMISSION_MODES)),
+   launch: BotSchema.shape.launch,
++  participationModel: BotSchema.shape.participationModel,
++  participationEffort: BotSchema.shape.participationEffort,
+   notifications: BotNotificationsSchema,
+   members: salvagingArray(BotMemberSchema),
+   // Only whether each is set: an automation's events need their connector.
+diff --git a/mobile/src/bots/nix-natural-group-settings.test.tsx b/mobile/src/bots/nix-natural-group-settings.test.tsx
+new file mode 100644
+index 00000000..8ce7afa2
+--- /dev/null
++++ b/mobile/src/bots/nix-natural-group-settings.test.tsx
+@@ -0,0 +1,190 @@
++import { createElement } from 'react'
++import { act, create } from 'react-test-renderer'
++import { describe, expect, it, vi } from 'vitest'
++import {
++  BOT_GROUP_NATURAL_MAX_REPLIES_DEFAULT,
++  botGroupNaturalMaxReplies
++} from '../../../src/shared/bots/bot-group-record-schema'
++import { BotGroupSchema } from '../../../src/shared/bots/bot-group-schema'
++import type { BotGroup } from '../../../src/shared/bots/bot-group'
++import {
++  botParticipationEffort,
++  botParticipationModel
++} from '../../../src/shared/bots/bot-participation'
++import { createFakeRpcClient } from '../mobile-web-shell/test-support/bridge-host-test-fakes'
++import { MobileBotGroupRepliesSheet } from './MobileBotGroupRepliesSheet'
++import { phoneBotSchema, type PhoneBot } from './host-bots-operations'
++
++type SheetAction = { label: string; checked?: boolean; onPress: () => void }
++
++const sheet = vi.hoisted(() => ({ actions: [] as SheetAction[] }))
++
++vi.mock(
++  'lucide-react-native',
++  () => new Proxy({}, { get: (_, name) => String(name), has: () => true })
++)
++vi.mock('../i18n/use-mobile-translation', () => ({
++  useMobileTranslation: () => (_key: string, fallback: string) => fallback
++}))
++vi.mock('./MobileBotAvatar', () => ({ MobileBotAvatar: () => null }))
++vi.mock('../components/sheets/ActionSheetModal', () => ({
++  ActionSheetModal: ({ actions }: { actions: SheetAction[] }) => {
++    sheet.actions = actions
++    return null
++  }
++}))
++
++const BOT = {
++  id: 'b1',
++  name: 'Perf',
++  folder: 'perf',
++  folderWorkspaceId: 'fw-1',
++  avatar: 'mascot:D1',
++  paused: false,
++  agent: 'claude',
++  notifications: { needsPermission: true, taskComplete: true, couldNotFinish: true },
++  members: [],
++  slack: null,
++  linear: null,
++  github: null
++}
++
++const GROUP = {
++  id: 'g1',
++  name: 'Room',
++  hostId: 'local',
++  revision: 3,
++  folder: 'room',
++  folderWorkspaceId: 'fw-room',
++  createdAt: 1,
++  members: [{ botId: 'b1', sessionId: 'session-b1' }],
++  formerSessionIds: [],
++  replyMode: { kind: 'all' }
++}
++
++describe('phone bot Natural participation settings', () => {
++  it('reads a bot without settings as the automatic model and no effort override', () => {
++    const bot = phoneBotSchema.parse(BOT)
++    expect(bot.participationModel).toBeUndefined()
++    expect(bot.participationEffort).toBeUndefined()
++    expect(botParticipationModel(bot)).toBe('auto')
++    expect(botParticipationEffort(bot)).toBeUndefined()
++  })
++
++  it('keeps an edited model and effort', () => {
++    const bot = phoneBotSchema.parse({
++      ...BOT,
++      participationModel: 'claude-haiku-5-5',
++      participationEffort: 'minimal'
++    })
++    expect(botParticipationModel(bot)).toBe('claude-haiku-5-5')
++    expect(botParticipationEffort(bot)).toBe('minimal')
++  })
++
++  it("reads settings it can't use as the defaults, keeping the bot", () => {
++    for (const participationModel of ['--model', ' padded', '', 'a\u0007b']) {
++      const bot = phoneBotSchema.parse({ ...BOT, participationModel, participationEffort: 'turbo' })
++      expect(bot.id).toBe('b1')
++      expect(botParticipationModel(bot)).toBe('auto')
++      expect(botParticipationEffort(bot)).toBeUndefined()
++    }
++  })
++})
++
++describe('phone group Natural reply mode', () => {
++  it('reads a group without a cap with the default reply limit', () => {
++    const group = BotGroupSchema.parse(GROUP)
++    expect(group.replyMode).toEqual({ kind: 'all' })
++    expect(botGroupNaturalMaxReplies(group)).toBe(BOT_GROUP_NATURAL_MAX_REPLIES_DEFAULT)
++    expect(BOT_GROUP_NATURAL_MAX_REPLIES_DEFAULT).toBe(4)
++  })
++
++  it('keeps Natural with an edited reply limit', () => {
++    const group = BotGroupSchema.parse({
++      ...GROUP,
++      replyMode: { kind: 'natural' },
++      naturalMaxReplies: 7
++    })
++    expect(group.replyMode).toEqual({ kind: 'natural' })
++    expect(botGroupNaturalMaxReplies(group)).toBe(7)
++  })
++
++  it('reads a reply limit outside 1 to 32 as the default, keeping Natural', () => {
++    for (const naturalMaxReplies of [0, 33, 2.5, '5']) {
++      const group = BotGroupSchema.parse({
++        ...GROUP,
++        replyMode: { kind: 'natural' },
++        naturalMaxReplies
++      })
++      expect(group.replyMode).toEqual({ kind: 'natural' })
++      expect(group.naturalMaxReplies).toBeUndefined()
++      expect(botGroupNaturalMaxReplies(group)).toBe(BOT_GROUP_NATURAL_MAX_REPLIES_DEFAULT)
++    }
++  })
++})
++
++describe('MobileBotGroupRepliesSheet', () => {
++  const render = (group: BotGroup, bots: PhoneBot[]) => {
++    const client = createFakeRpcClient()
++    const apply = vi.fn()
++    const onClose = vi.fn()
++    const onError = vi.fn()
++    act(() => {
++      create(
++        createElement(MobileBotGroupRepliesSheet, {
++          visible: true,
++          group,
++          threadId: undefined,
++          bots,
++          client,
++          apply,
++          onError,
++          onClose
++        })
++      )
++    })
++    return { client, apply, onClose, onError }
++  }
++
++  it('offers Natural between the members and All bots, checked only in Natural mode', () => {
++    const bots = [phoneBotSchema.parse(BOT)]
++    render(BotGroupSchema.parse(GROUP), bots)
++    expect(sheet.actions.map((action) => action.label)).toEqual([
++      'Perf',
++      'Natural',
++      'All bots',
++      'Only when mentioned'
++    ])
++    expect(sheet.actions.find((action) => action.label === 'Natural')?.checked).toBe(false)
++
++    render(BotGroupSchema.parse({ ...GROUP, replyMode: { kind: 'natural' } }), bots)
++    expect(sheet.actions.filter((action) => action.checked).map((action) => action.label)).toEqual([
++      'Natural'
++    ])
++  })
++
++  it('saves Natural at the group revision and applies the updated group', async () => {
++    const { client, apply, onClose, onError } = render(BotGroupSchema.parse(GROUP), [
++      phoneBotSchema.parse(BOT)
++    ])
++    act(() => sheet.actions.find((action) => action.label === 'Natural')?.onPress())
++    await vi.waitFor(() => expect(client.requests).toHaveLength(1))
++    const [request] = client.requests
++    expect(request?.method).toBe('bots.groups.update')
++    expect(request?.args[1]).toMatchObject({
++      groupId: 'g1',
++      revision: 3,
++      replyMode: { kind: 'natural' }
++    })
++    const updated = { ...GROUP, revision: 4, replyMode: { kind: 'natural' } }
++    await act(async () => {
++      request?.resolve({ id: '1', ok: true, result: { group: updated } })
++    })
++    await vi.waitFor(() => expect(onClose).toHaveBeenCalled())
++    expect(onError).not.toHaveBeenCalled()
++    expect(apply).toHaveBeenCalledWith({
++      kind: 'group',
++      group: expect.objectContaining({ id: 'g1', revision: 4, replyMode: { kind: 'natural' } })
++    })
++  })
++})
+diff --git a/src/main/bots/bot-controller-store.ts b/src/main/bots/bot-controller-store.ts
+index e8081a68..98a79aac 100644
+--- a/src/main/bots/bot-controller-store.ts
++++ b/src/main/bots/bot-controller-store.ts
+@@ -1,4 +1,5 @@
+ import type { Bot, BotAgent } from '../../shared/bot-types'
++import { BOT_PARTICIPATION_MODEL_AUTO } from '../../shared/bots/bot-participation'
+ import { botOnSetup } from '../../shared/bots/bot-agent-setup'
+ import type { BotLaunch } from '../../shared/bots/bot-launch'
+ import {
+@@ -111,6 +112,17 @@ export async function saveBotHomeChange(
+         ...(launch ? { launch } : {})
+       })
+     : base
++  if (agentChanged) {
++    const {
++      participationEffort: _oldEffort,
++      participationModel: oldParticipationModel,
++      ...rest
++    } = updatedBot
++    updatedBot =
++      oldParticipationModel === BOT_PARTICIPATION_MODEL_AUTO
++        ? { ...rest, participationModel: oldParticipationModel }
++        : rest
++  }
+   if (!agentChanged && launchChanged) {
+     const { launch: _old, ...rest } = updatedBot
+     updatedBot = launch ? { ...rest, launch } : rest
+diff --git a/src/main/bots/bot-group-membership.ts b/src/main/bots/bot-group-membership.ts
+index e594d840..4cd50ade 100644
+--- a/src/main/bots/bot-group-membership.ts
++++ b/src/main/bots/bot-group-membership.ts
+@@ -20,6 +20,7 @@ import * as remote from './bot-group-remote'
+ import { closeMemberChat } from './bot-mail-chat'
+ import { publishMembershipRevocation } from './bot-group-membership-revocation'
+ import { removeBotGroupHome } from './bot-home-workspace'
++import { newGroupReplySettings, withNaturalMaxReplies } from './bot-group-reply-settings'
+ 
+ /** The bots behind these ids, refusing duplicates and bots this host cannot run in a room. */
+ export function requireGroupBots(groups: BotGroupRuntime, ids: readonly string[]): Bot[] {
+@@ -58,7 +59,7 @@ export async function createBotGroup(
+       ...home,
+       members,
+       ...(remoteMembers.length > 0 ? { remoteMembers } : {}),
+-      replyMode: { kind: 'bot', botId: bots[0].id },
++      ...newGroupReplySettings(input, bots),
+       createdAt: Date.now()
+     }
+     groups.store.put(group)
+@@ -115,7 +116,7 @@ export async function updateBotGroup(
+         throw new BotFailureError('groupReplierGone')
+       }
+       return await retireMembers(groups, {
+-        ...previous,
++        ...withNaturalMaxReplies(previous, input.naturalMaxReplies),
+         name: input.name ?? previous.name,
+         members: roster(previous.members, joining[0] ?? []),
+         remoteMembers: remoteMembers.length > 0 ? remoteMembers : undefined,
+diff --git a/src/main/bots/bot-group-reply-settings.ts b/src/main/bots/bot-group-reply-settings.ts
+new file mode 100644
+index 00000000..b7237e7c
+--- /dev/null
++++ b/src/main/bots/bot-group-reply-settings.ts
+@@ -0,0 +1,29 @@
++import { BotFailureError } from '../../shared/bots/bot-failure-copy'
++import type { Bot } from '../../shared/bot-types'
++import type { BotGroup, BotGroupReplyMode } from '../../shared/bots/bot-group'
++
++/** A new room's reply settings: the mode asked for, else its first bot, and any Natural reply
++ *  cap. A chosen bot must be a member. */
++export function newGroupReplySettings(
++  input: { readonly replyMode?: BotGroupReplyMode; readonly naturalMaxReplies?: number },
++  bots: readonly Pick<Bot, 'id'>[]
++): Pick<BotGroup, 'replyMode' | 'naturalMaxReplies'> {
++  const replyMode = input.replyMode ?? { kind: 'bot', botId: bots[0].id }
++  if (replyMode.kind === 'bot' && !bots.some((bot) => bot.id === replyMode.botId)) {
++    throw new BotFailureError('groupReplierGone')
++  }
++  const settings: Pick<BotGroup, 'replyMode' | 'naturalMaxReplies'> = { replyMode }
++  return withNaturalMaxReplies(settings, input.naturalMaxReplies)
++}
++
++/** `group` with its Natural reply cap set, kept when `cap` is absent, or cleared when null. */
++export function withNaturalMaxReplies<T extends Pick<BotGroup, 'naturalMaxReplies'>>(
++  group: T,
++  cap: number | null | undefined
++): T {
++  if (cap === undefined) {
++    return group
++  }
++  const { naturalMaxReplies: _previous, ...rest } = group
++  return (cap === null ? rest : { ...rest, naturalMaxReplies: cap }) as T
++}
+diff --git a/src/main/bots/bot-home.ts b/src/main/bots/bot-home.ts
+index 6b22e4a1..6ce1cee0 100644
+--- a/src/main/bots/bot-home.ts
++++ b/src/main/bots/bot-home.ts
+@@ -172,6 +172,8 @@ export function generatedBotHomeFiles(bot: Bot): BotHomeFile[] {
+           ...(bot.avatarRevision ? { avatarRevision: bot.avatarRevision } : {}),
+           members: bot.members,
+           ...(bot.role ? { role: bot.role } : {}),
++          ...(bot.participationModel ? { participationModel: bot.participationModel } : {}),
++          ...(bot.participationEffort ? { participationEffort: bot.participationEffort } : {}),
+           ...(bot.skillProjects?.length ? { skillProjects: bot.skillProjects } : {})
+         },
+         null,
+diff --git a/src/main/bots/bot-new-record.ts b/src/main/bots/bot-new-record.ts
+index 9ad5a0f7..999e1a71 100644
+--- a/src/main/bots/bot-new-record.ts
++++ b/src/main/bots/bot-new-record.ts
+@@ -24,6 +24,8 @@ export function newBotRecord(
+     hostId: LOCAL_EXECUTION_HOST_ID,
+     agent: input.agent ?? 'claude',
+     ...(input.launch ? { launch: input.launch } : {}),
++    ...(input.participationModel ? { participationModel: input.participationModel } : {}),
++    ...(input.participationEffort ? { participationEffort: input.participationEffort } : {}),
+     ...(input.permissionMode ? { permissionMode: input.permissionMode } : {}),
+     avatar: input.avatar === undefined ? randomMascotAvatar(null) : input.avatar,
+     ...(input.avatarColor ? { avatarColor: input.avatarColor } : {}),
+diff --git a/src/main/bots/nix-natural-group-settings.test.ts b/src/main/bots/nix-natural-group-settings.test.ts
+new file mode 100644
+index 00000000..56727589
+--- /dev/null
++++ b/src/main/bots/nix-natural-group-settings.test.ts
+@@ -0,0 +1,559 @@
++import { afterEach, describe, expect, it, vi } from 'vitest'
++import {
++  BOT_GROUP_NATURAL_MAX_REPLIES_DEFAULT,
++  BOT_GROUP_NATURAL_MAX_REPLIES_MAX,
++  BOT_GROUP_NATURAL_MAX_REPLIES_MIN,
++  BotGroupCreate,
++  BotGroupNaturalMaxRepliesSchema,
++  BotGroupReplyMode,
++  BotGroupUpdate,
++  botGroupNaturalMaxReplies,
++  type BotGroup
++} from '../../shared/bots/bot-group'
++import {
++  botGroupAudience,
++  botGroupDraftAudience,
++  botGroupSingleRecipient,
++  formatBotGroupAudience
++} from '../../shared/bots/bot-group-mentions'
++import { BotGroupSchema, LegacyBotGroupSchema } from '../../shared/bots/bot-group-schema'
++import {
++  BOT_PARTICIPATION_MODEL_AUTO,
++  botParticipationEffort,
++  botParticipationEffortChoices,
++  botParticipationModel,
++  botParticipationModelChoices,
++  validateBotParticipationSettings
++} from '../../shared/bots/bot-participation'
++import { partitionPersistedBots, type Bot } from '../../shared/bot-types'
++import { applyBotUpdates, BotCreate, BotUpdate } from '../../shared/rpc-contract/bots-params'
++import { englishTranslate } from '../../shared/i18n/english-translate'
++import { OrchestrationDb } from '../runtime/orchestration/db/orchestration-db'
++import { InvalidArgumentError, type RpcContext } from '../runtime/rpc/core'
++import { BOT_GROUP_METHODS, assertBotGroupOwner } from '../runtime/rpc/methods/bot-groups'
++import { updateBot } from '../runtime/rpc/methods/bots-update'
++import { generatedBotHomeFiles } from './bot-home'
++import { createBotGroup, updateBotGroup } from './bot-group-membership'
++import type { BotGroupRuntime } from './bot-group-runtime'
++import { BotGroupStore } from './bot-group-store'
++import { makeTestBot } from './bot.test-fixture'
++import { botShareListedBots } from './team-share/bot-share-access'
++
++const databases: OrchestrationDb[] = []
++afterEach(() => {
++  for (const database of databases.splice(0)) {
++    database.close()
++  }
++})
++
++function makeGroupRecord(overrides: Partial<BotGroup> = {}): BotGroup {
++  return {
++    id: 'group-1',
++    name: 'Squad',
++    hostId: 'local',
++    revision: 1,
++    folder: 'group-squad',
++    folderWorkspaceId: 'folder-group-1',
++    createdAt: 1000,
++    members: [
++      { botId: 'bot-a', sessionId: 'bot-group-member-a' },
++      { botId: 'bot-b', sessionId: 'bot-group-member-b' }
++    ],
++    replyMode: { kind: 'mentions' },
++    ...overrides
++  }
++}
++
++function makeGroupHarness(initialBots: readonly Bot[]) {
++  const orchestration = new OrchestrationDb(':memory:')
++  databases.push(orchestration)
++  const store = new BotGroupStore(orchestration)
++  let bots = [...initialBots]
++  let changes = 0
++  const groups = {
++    store,
++    queues: new Map<string, Promise<void>>(),
++    changed: () => {
++      changes += 1
++    },
++    trackHomeFolderId: () => {},
++    runtime: {
++      bots: {
++        assertEnabled: () => {},
++        list: () => bots,
++        createGroupHome: async (name: string) => ({
++          folder: `group-${name.toLowerCase().replace(/\s+/g, '-')}`,
++          folderWorkspaceId: `folder-${name.toLowerCase().replace(/\s+/g, '-')}`
++        })
++      }
++    }
++  } as unknown as BotGroupRuntime
++  return {
++    orchestration,
++    store,
++    groups,
++    getChanges: () => changes,
++    setBots: (next: readonly Bot[]) => {
++      bots = [...next]
++    }
++  }
++}
++
++describe('Natural group chat room schema, migration and persistence', () => {
++  it('preserves existing rooms without naturalMaxReplies and defaults cap to 4', () => {
++    const existingBot = BotGroupSchema.parse(
++      makeGroupRecord({ replyMode: { kind: 'bot', botId: 'bot-a' } })
++    )
++    const existingAll = BotGroupSchema.parse(makeGroupRecord({ replyMode: { kind: 'all' } }))
++    const existingMentions = BotGroupSchema.parse(
++      makeGroupRecord({ replyMode: { kind: 'mentions' } })
++    )
++
++    expect(existingBot.replyMode).toEqual({ kind: 'bot', botId: 'bot-a' })
++    expect(existingAll.replyMode).toEqual({ kind: 'all' })
++    expect(existingMentions.replyMode).toEqual({ kind: 'mentions' })
++    expect(existingBot.naturalMaxReplies).toBeUndefined()
++    expect(botGroupNaturalMaxReplies(existingBot)).toBe(BOT_GROUP_NATURAL_MAX_REPLIES_DEFAULT)
++    expect(BOT_GROUP_NATURAL_MAX_REPLIES_DEFAULT).toBe(4)
++
++    const legacy = LegacyBotGroupSchema.parse({
++      id: 'legacy-1',
++      name: 'Legacy Crew',
++      hostId: 'local',
++      revision: 2,
++      createdAt: 500,
++      anchorSessionId: 'session-anchor',
++      members: [{ botId: 'bot-a', sessionId: 'bot-group-member-a' }],
++      replyMode: { kind: 'mentions' }
++    })
++    expect(legacy.replyMode).toEqual({ kind: 'mentions' })
++    expect(botGroupNaturalMaxReplies(legacy)).toBe(4)
++  })
++
++  it('degrades malformed stored naturalMaxReplies cleanly without dropping the room', () => {
++    for (const bad of [0, -3, 1.5, 999, '4', null, {}]) {
++      const parsed = BotGroupSchema.parse({
++        ...makeGroupRecord({ replyMode: { kind: 'natural' } }),
++        naturalMaxReplies: bad
++      })
++      expect(parsed.id).toBe('group-1')
++      expect(parsed.replyMode).toEqual({ kind: 'natural' })
++      expect(parsed.naturalMaxReplies).toBeUndefined()
++      expect(botGroupNaturalMaxReplies(parsed)).toBe(4)
++    }
++  })
++
++  it('validates IPC replyMode and finite naturalMaxReplies strictly', () => {
++    expect(BotGroupReplyMode.safeParse({ kind: 'natural' }).success).toBe(true)
++    expect(BotGroupReplyMode.safeParse({ kind: 'all' }).success).toBe(true)
++    expect(BotGroupReplyMode.safeParse({ kind: 'mentions' }).success).toBe(true)
++    expect(BotGroupReplyMode.safeParse({ kind: 'bot', botId: 'bot-a' }).success).toBe(true)
++    expect(BotGroupReplyMode.safeParse({ kind: 'other' }).success).toBe(false)
++
++    expect(
++      BotGroupNaturalMaxRepliesSchema.safeParse(BOT_GROUP_NATURAL_MAX_REPLIES_MIN).success
++    ).toBe(true)
++    expect(
++      BotGroupNaturalMaxRepliesSchema.safeParse(BOT_GROUP_NATURAL_MAX_REPLIES_MAX).success
++    ).toBe(true)
++    for (const bad of [0, -1, 33, 2.5, Number.NaN, Number.POSITIVE_INFINITY, '4']) {
++      expect(
++        BotGroupUpdate.safeParse({ groupId: 'group-1', revision: 1, naturalMaxReplies: bad })
++          .success
++      ).toBe(false)
++      expect(
++        BotGroupCreate.safeParse({ name: 'Team', botIds: ['bot-a'], naturalMaxReplies: bad })
++          .success
++      ).toBe(false)
++    }
++    expect(
++      BotGroupUpdate.safeParse({
++        groupId: 'group-1',
++        revision: 1,
++        replyMode: { kind: 'natural' },
++        naturalMaxReplies: 6
++      }).success
++    ).toBe(true)
++    expect(
++      BotGroupUpdate.safeParse({
++        groupId: 'group-1',
++        revision: 1,
++        naturalMaxReplies: null
++      }).success
++    ).toBe(true)
++  })
++
++  it('round-trips Natural mode and naturalMaxReplies through SQLite and updateBotGroup', async () => {
++    const botA = makeTestBot({ id: 'bot-a', name: 'Tohru' })
++    const botB = makeTestBot({ id: 'bot-b', name: 'Kanna' })
++    const { store, groups } = makeGroupHarness([botA, botB])
++    store.put(makeGroupRecord({ replyMode: { kind: 'bot', botId: 'bot-a' } }))
++
++    const enabled = await updateBotGroup(groups, {
++      groupId: 'group-1',
++      revision: 1,
++      replyMode: { kind: 'natural' },
++      naturalMaxReplies: 6
++    })
++    expect(enabled.replyMode).toEqual({ kind: 'natural' })
++    expect(enabled.naturalMaxReplies).toBe(6)
++    expect(store.get('group-1').replyMode).toEqual({ kind: 'natural' })
++    expect(store.get('group-1').naturalMaxReplies).toBe(6)
++
++    // Unrelated update (rename) preserves both Natural mode and custom reply cap.
++    const renamed = await updateBotGroup(groups, {
++      groupId: 'group-1',
++      revision: enabled.revision,
++      name: 'Renamed Squad'
++    })
++    expect(renamed.replyMode).toEqual({ kind: 'natural' })
++    expect(renamed.naturalMaxReplies).toBe(6)
++
++    // Switching away and back preserves the room's configured cap.
++    const mentions = await updateBotGroup(groups, {
++      groupId: 'group-1',
++      revision: renamed.revision,
++      replyMode: { kind: 'mentions' }
++    })
++    expect(mentions.replyMode).toEqual({ kind: 'mentions' })
++    expect(mentions.naturalMaxReplies).toBe(6)
++
++    // Clearing cap with null resets to default (4).
++    const reset = await updateBotGroup(groups, {
++      groupId: 'group-1',
++      revision: mentions.revision,
++      replyMode: { kind: 'natural' },
++      naturalMaxReplies: null
++    })
++    expect(reset.replyMode).toEqual({ kind: 'natural' })
++    expect(reset.naturalMaxReplies).toBeUndefined()
++    expect(botGroupNaturalMaxReplies(store.get('group-1'))).toBe(4)
++  })
++
++  it('formats Natural audience cleanly while preserving explicit mentions and existing modes', () => {
++    const bots = [
++      { id: 'bot-a', name: 'Tohru' },
++      { id: 'bot-b', name: 'Kanna' }
++    ]
++    const naturalRoom = makeGroupRecord({ replyMode: { kind: 'natural' } })
++    const allRoom = makeGroupRecord({ replyMode: { kind: 'all' } })
++    const mentionsRoom = makeGroupRecord({ replyMode: { kind: 'mentions' } })
++    const botRoom = makeGroupRecord({ replyMode: { kind: 'bot', botId: 'bot-a' } })
++
++    expect(
++      formatBotGroupAudience(
++        botGroupDraftAudience('Thoughts on this?', naturalRoom, bots),
++        naturalRoom,
++        bots,
++        englishTranslate
++      )
++    ).toBe('Natural')
++    expect(
++      formatBotGroupAudience(
++        botGroupDraftAudience('@Kanna can you review?', naturalRoom, bots),
++        naturalRoom,
++        bots,
++        englishTranslate
++      )
++    ).toBe('Kanna')
++    expect(botGroupSingleRecipient('Thoughts on this?', naturalRoom, bots)).toBeNull()
++    expect(botGroupSingleRecipient('@Kanna can you review?', naturalRoom, bots)).toBe('bot-b')
++    expect(botGroupAudience('@Tohru check this', naturalRoom, bots)).toEqual(['bot-a'])
++
++    // Existing modes remain unchanged.
++    expect(
++      formatBotGroupAudience(
++        botGroupDraftAudience('hi', allRoom, bots),
++        allRoom,
++        bots,
++        englishTranslate
++      )
++    ).toBe('All bots')
++    expect(
++      formatBotGroupAudience(
++        botGroupDraftAudience('hi', mentionsRoom, bots),
++        mentionsRoom,
++        bots,
++        englishTranslate
++      )
++    ).toBe('Only when mentioned')
++    expect(
++      formatBotGroupAudience(
++        botGroupDraftAudience('hi', botRoom, bots),
++        botRoom,
++        bots,
++        englishTranslate
++      )
++    ).toBe('Tohru')
++    expect(botGroupAudience('hi', allRoom, bots)).toEqual(['bot-a', 'bot-b'])
++    expect(botGroupAudience('hi', mentionsRoom, bots)).toEqual([])
++    expect(botGroupAudience('hi', botRoom, bots)).toEqual(['bot-a'])
++  })
++
++  it('preserves owner-only permissions on bots.groups.update', () => {
++    expect(() => assertBotGroupOwner({ caller: { kind: 'desktop' } })).not.toThrow()
++    expect(() =>
++      assertBotGroupOwner({ caller: { kind: 'paired-device', deviceId: 'dev-1' } })
++    ).not.toThrow()
++    expect(() => assertBotGroupOwner({ caller: { kind: 'local-cli' } })).toThrow(/human owner/i)
++
++    const updateMethod = BOT_GROUP_METHODS.find((method) => method.name === 'bots.groups.update')
++    expect(updateMethod?.share).toBe('not-shared')
++  })
++
++  it('rejects createBotGroup when explicit bot replyMode names a non-member', async () => {
++    const botA = makeTestBot({ id: 'bot-a', name: 'Tohru' })
++    const { groups } = makeGroupHarness([botA])
++    await expect(
++      createBotGroup(groups, {
++        name: 'Team',
++        botIds: ['bot-a'],
++        replyMode: { kind: 'bot', botId: 'bot-missing' }
++      })
++    ).rejects.toThrow()
++  })
++})
++
++describe('Per-bot participation settings, migration, independence, and isolation', () => {
++  it('preserves existing bots and speaking launch models on migration and degrades bad data', () => {
++    const legacy = makeTestBot({
++      id: 'b1',
++      name: 'Tohru',
++      agent: 'claude',
++      launch: { model: 'opus', options: { effort: 'high' } }
++    })
++    const configured = {
++      ...makeTestBot({
++        id: 'b2',
++        name: 'Kanna',
++        agent: 'codex',
++        launch: { model: 'gpt-6.2-sol', options: { effort: 'medium' } }
++      }),
++      participationModel: 'auto',
++      participationEffort: 'minimal'
++    }
++    const corrupted = {
++      ...makeTestBot({
++        id: 'b3',
++        name: 'Elma',
++        agent: 'codex',
++        launch: { model: 'gpt-6-luna' }
++      }),
++      participationModel: '--dangerously-skip-permissions',
++      participationEffort: 'turbo'
++    }
++
++    const { bots, unreadable } = partitionPersistedBots([legacy, configured, corrupted], [])
++    expect(unreadable).toEqual([])
++    expect(bots).toHaveLength(3)
++
++    expect(bots[0]?.launch).toEqual({ model: 'opus', options: { effort: 'high' } })
++    expect(bots[0]?.participationModel).toBeUndefined()
++    expect(botParticipationModel(bots[0]!)).toBe(BOT_PARTICIPATION_MODEL_AUTO)
++    expect(botParticipationEffort(bots[0]!)).toBeUndefined()
++
++    expect(bots[1]?.launch).toEqual({ model: 'gpt-6.2-sol', options: { effort: 'medium' } })
++    expect(bots[1]?.participationModel).toBe('auto')
++    expect(bots[1]?.participationEffort).toBe('minimal')
++
++    expect(bots[2]?.launch).toEqual({ model: 'gpt-6-luna' })
++    expect(bots[2]?.participationModel).toBeUndefined()
++    expect(bots[2]?.participationEffort).toBeUndefined()
++  })
++
++  it('rejects malformed participationModel and participationEffort at IPC schema boundary', () => {
++    for (const badModel of ['', '   ', ' haiku', 'haiku ', '--flag', 'model\nline', 'bad\0id']) {
++      expect(
++        BotUpdate.safeParse({ botId: 'b1', updates: { participationModel: badModel } }).success
++      ).toBe(false)
++      expect(BotCreate.safeParse({ name: 'Bot', participationModel: badModel }).success).toBe(false)
++    }
++    for (const badEffort of ['', 'turbo', '--effort', 123]) {
++      expect(
++        BotUpdate.safeParse({ botId: 'b1', updates: { participationEffort: badEffort } }).success
++      ).toBe(false)
++    }
++    expect(
++      BotUpdate.safeParse({
++        botId: 'b1',
++        updates: { participationModel: 'auto', participationEffort: 'minimal' }
++      }).success
++    ).toBe(true)
++    expect(
++      BotUpdate.safeParse({
++        botId: 'b1',
++        updates: { participationModel: null, participationEffort: null }
++      }).success
++    ).toBe(true)
++  })
++
++  it('validates harness-specific participation models and supported efforts', () => {
++    expect(validateBotParticipationSettings('codex', 'auto', 'minimal')).toBeNull()
++    expect(validateBotParticipationSettings('codex', 'gpt-6-luna', 'minimal')).toBeNull()
++    expect(validateBotParticipationSettings('codex', 'gpt-6-luna', 'persistent')).not.toBeNull()
++
++    expect(validateBotParticipationSettings('claude', 'auto', 'low')).toBeNull()
++    expect(validateBotParticipationSettings('claude', 'haiku', undefined)).toBeNull()
++    expect(validateBotParticipationSettings('claude', 'haiku', 'low')).not.toBeNull()
++    expect(validateBotParticipationSettings('claude', 'sonnet', 'minimal')).not.toBeNull()
++
++    expect(validateBotParticipationSettings('antigravity', 'auto', 'minimal')).toBeNull()
++    expect(
++      validateBotParticipationSettings('antigravity', 'gemini-3-flash-minimal', undefined)
++    ).toBeNull()
++    expect(
++      validateBotParticipationSettings('antigravity', 'gemini-3-flash-minimal', 'low')
++    ).not.toBeNull()
++
++    expect(
++      validateBotParticipationSettings('pi', 'anthropic/claude-haiku-4-5', 'minimal')
++    ).toBeNull()
++    expect(validateBotParticipationSettings('pi', 'haiku', undefined)).not.toBeNull()
++
++    expect(validateBotParticipationSettings('gemini', 'gemini-3.8-flash', undefined)).toBeNull()
++    expect(
++      validateBotParticipationSettings('gemini', 'not-a-gemini-model', undefined)
++    ).not.toBeNull()
++    expect(validateBotParticipationSettings('gemini', 'gemini-3.8-flash', 'low')).not.toBeNull()
++
++    expect(botParticipationModelChoices('claude').map((c) => c.id)).toContain('haiku')
++    expect(botParticipationEffortChoices('codex', 'auto').map((c) => c.value)).toContain('minimal')
++    expect(botParticipationEffortChoices('claude', 'haiku')).toEqual([])
++  })
++
++  it('keeps participation settings independent of speaking launch and clears stale settings on incompatible changes', () => {
++    const codexBot = makeTestBot({
++      id: 'b1',
++      agent: 'codex',
++      launch: { model: 'gpt-6.2-sol', options: { effort: 'high' } }
++    })
++
++    const withParticipation = applyBotUpdates(codexBot, {
++      participationModel: 'gpt-6-luna',
++      participationEffort: 'minimal'
++    })
++    expect(withParticipation.launch).toEqual({ model: 'gpt-6.2-sol', options: { effort: 'high' } })
++    expect(withParticipation.participationModel).toBe('gpt-6-luna')
++    expect(withParticipation.participationEffort).toBe('minimal')
++
++    // Changing speaking launch leaves participation settings untouched.
++    const speakingChanged = applyBotUpdates(withParticipation, {
++      launch: { model: 'gpt-6.3-astra', options: { effort: 'medium' } }
++    })
++    expect(speakingChanged.launch).toEqual({
++      model: 'gpt-6.3-astra',
++      options: { effort: 'medium' }
++    })
++    expect(speakingChanged.participationModel).toBe('gpt-6-luna')
++    expect(speakingChanged.participationEffort).toBe('minimal')
++
++    // Switching to another agent clears harness-specific participation model and effort.
++    const switchedAgent = applyBotUpdates(speakingChanged, { agent: 'claude' })
++    expect(switchedAgent.participationModel).toBeUndefined()
++    expect(switchedAgent.participationEffort).toBeUndefined()
++
++    // Switching a Claude bot's participationModel from sonnet (low) to haiku drops incompatible effort.
++    const claudeSonnet = applyBotUpdates(switchedAgent, {
++      participationModel: 'sonnet',
++      participationEffort: 'low'
++    })
++    const claudeHaiku = applyBotUpdates(claudeSonnet, { participationModel: 'haiku' })
++    expect(claudeHaiku.participationModel).toBe('haiku')
++    expect(claudeHaiku.participationEffort).toBeUndefined()
++  })
++
++  it('enforces owner-only and account isolation on bots.update and shared teammate views', async () => {
++    let saved = makeTestBot({
++      id: 'b1',
++      agent: 'codex',
++      launch: { model: 'gpt-6.2-sol', options: { effort: 'high' } }
++    })
++    const updateSpy = vi.fn(
++      async (_botId: string, edit: (current: Bot) => Parameters<typeof applyBotUpdates>[1]) => {
++        saved = applyBotUpdates(saved, edit(saved))
++        return saved
++      }
++    )
++    const makeCtx = (overrides: Partial<RpcContext> = {}): RpcContext =>
++      ({
++        caller: { kind: 'desktop' },
++        runtime: {
++          bots: { update: updateSpy, list: () => [saved] }
++        },
++        ...overrides
++      }) as unknown as RpcContext
++
++    // Owner can set participationModel + participationEffort without altering launch.
++    const ok = await updateBot(
++      {
++        botId: 'b1',
++        updates: { participationModel: 'auto', participationEffort: 'minimal' }
++      },
++      makeCtx()
++    )
++    expect(ok.bot.participationModel).toBe('auto')
++    expect(ok.bot.participationEffort).toBe('minimal')
++    expect(ok.bot.launch).toEqual({ model: 'gpt-6.2-sol', options: { effort: 'high' } })
++
++    // Invalid harness effort is refused before writing.
++    await expect(
++      updateBot(
++        {
++          botId: 'b1',
++          updates: { agent: 'claude', participationModel: 'haiku', participationEffort: 'low' }
++        },
++        makeCtx()
++      )
++    ).rejects.toBeInstanceOf(InvalidArgumentError)
++
++    // Agent CLI callers (local or relayed) cannot change participation settings.
++    await expect(
++      updateBot(
++        { botId: 'b1', updates: { participationModel: 'gpt-6-luna' } },
++        makeCtx({ caller: { kind: 'local-cli' } })
++      )
++    ).rejects.toBeInstanceOf(InvalidArgumentError)
++    await expect(
++      updateBot(
++        { botId: 'b1', updates: { participationEffort: 'low' } },
++        makeCtx({ caller: { kind: 'paired-device', deviceId: 'dev-1', agent: true } })
++      )
++    ).rejects.toBeInstanceOf(InvalidArgumentError)
++
++    // Shared teammate caller cannot change participation settings or read them via botShareListedBots.
++    await expect(
++      updateBot(
++        { botId: 'b1', updates: { participationEffort: 'low' } },
++        makeCtx({
++          callerScope: {
++            kind: 'bot-share',
++            botId: 'b1',
++            accountId: 'teammate-1'
++          }
++        })
++      )
++    ).rejects.toBeInstanceOf(InvalidArgumentError)
++
++    const [teammateView] = botShareListedBots([saved], {
++      botId: 'b1',
++      accountId: 'teammate-1'
++    })
++    expect(teammateView).toBeDefined()
++    expect(teammateView?.participationModel).toBeUndefined()
++    expect(teammateView?.participationEffort).toBeUndefined()
++
++    // bot.json writes participation fields only when set.
++    const homeJson = JSON.parse(
++      generatedBotHomeFiles(saved).find((file) => file.path === 'bot.json')?.text ?? '{}'
++    )
++    expect(homeJson.participationModel).toBe('auto')
++    expect(homeJson.participationEffort).toBe('minimal')
++
++    const plainHomeJson = JSON.parse(
++      generatedBotHomeFiles(makeTestBot({ id: 'plain' })).find((file) => file.path === 'bot.json')
++        ?.text ?? '{}'
++    )
++    expect('participationModel' in plainHomeJson).toBe(false)
++    expect('participationEffort' in plainHomeJson).toBe(false)
++  })
++})
+diff --git a/src/main/runtime/rpc/methods/bots-create.ts b/src/main/runtime/rpc/methods/bots-create.ts
+index 4cd7ef5f..c0b123e4 100644
+--- a/src/main/runtime/rpc/methods/bots-create.ts
++++ b/src/main/runtime/rpc/methods/bots-create.ts
+@@ -1,6 +1,7 @@
+ // `bots.create`: the owner's New bot, in Orca (desktop or phone). A bot only proposes one
+ // (`bots.createOffer`); creating from its card records the new bot against that card.
+ import { BotCreate } from '../../../../shared/rpc-contract/bots-params'
++import { validateBotParticipationSettings } from '../../../../shared/bots/bot-participation'
+ import { botFirstKickoff } from '../../../../shared/bots/bot-import'
+ import { botMadeForWorkspacesKickoff } from '../../../../shared/bots/bot-made-for-workspaces'
+ import { runtimeBotChats } from '../../../bots/bot-chat-session'
+@@ -26,6 +27,16 @@ export const BOT_CREATE_METHOD = defineMethod({
+       context,
+       'A bot can’t create a bot. Propose one with `orca bot create --offer`; your owner creates it from the card.'
+     )
++    if (params.participationModel !== undefined || params.participationEffort !== undefined) {
++      const problem = validateBotParticipationSettings(
++        params.agent ?? 'claude',
++        params.participationModel,
++        params.participationEffort
++      )
++      if (problem) {
++        throw new InvalidArgumentError(problem)
++      }
++    }
+     let bot
+     if (fromShare) {
+       bot = await createBotFromShare(botShareCreateDeps(runtime), { ...params, fromShare })
+diff --git a/src/main/runtime/rpc/methods/bots-update.ts b/src/main/runtime/rpc/methods/bots-update.ts
+index 46ef5f01..ef00185b 100644
+--- a/src/main/runtime/rpc/methods/bots-update.ts
++++ b/src/main/runtime/rpc/methods/bots-update.ts
+@@ -19,6 +19,10 @@ import { botToolRelay } from '../../../bots/tool-relay/bot-tool-relay'
+ import { syncBotLaunchOptions } from '../../../bots/bot-launch-sync'
+ import { normalizeBotProjectUpdate } from '../../../../shared/bots/bot-project-context'
+ import { sameBotAgentSetup } from '../../../../shared/bots/bot-agent-setup'
++import {
++  BOT_PARTICIPATION_MODEL_AUTO,
++  validateBotParticipationSettings
++} from '../../../../shared/bots/bot-participation'
+ import type { Bot } from '../../../../shared/bot-types'
+ import { BOT_TELEGRAM_OFF } from '../../../../shared/connector-bot-telegram-contract'
+ import { telegramConnectorOn } from '../../../telegram/telegram-switch'
+@@ -36,6 +40,13 @@ export async function updateBot(params: BotUpdateParams, context: RpcContext) {
+   if (u.telegramBots !== undefined && !telegramConnectorOn()) {
+     throw new Error(BOT_TELEGRAM_OFF)
+   }
++  if (u.participationModel !== undefined || u.participationEffort !== undefined) {
++    const refusal = 'Only your owner changes participation settings, in Orca.'
++    ownerOnly(context, refusal)
++    if (isTeammate) {
++      throw new InvalidArgumentError(refusal)
++    }
++  }
+   if (
+     u.members !== undefined ||
+     u.addMembers !== undefined ||
+@@ -71,6 +82,32 @@ export async function updateBot(params: BotUpdateParams, context: RpcContext) {
+   const prior: { setup: Pick<Bot, 'agent' | 'launch'> | null } = { setup: null }
+   const bot = await context.runtime.bots.update(params.botId, (current) => {
+     prior.setup = { agent: current.agent, ...(current.launch ? { launch: current.launch } : {}) }
++    if (u.participationModel !== undefined || u.participationEffort !== undefined) {
++      const nextAgent = u.agent ?? current.agent
++      const agentChanged = u.agent !== undefined && u.agent !== current.agent
++      const nextParticipationModel =
++        u.participationModel === null
++          ? undefined
++          : u.participationModel !== undefined
++            ? u.participationModel
++            : agentChanged && current.participationModel !== BOT_PARTICIPATION_MODEL_AUTO
++              ? undefined
++              : current.participationModel
++      const effortToValidate =
++        u.participationEffort === null
++          ? undefined
++          : u.participationEffort !== undefined
++            ? u.participationEffort
++            : undefined
++      const problem = validateBotParticipationSettings(
++        nextAgent,
++        nextParticipationModel,
++        effortToValidate
++      )
++      if (problem) {
++        throw new InvalidArgumentError(problem)
++      }
++    }
+     const normalized = normalizeBotProjectUpdate(current.projectId, params.updates)
+     projectChanged =
+       params.updates.projectId !== undefined && current.projectId !== normalized.projectId
+diff --git a/src/renderer/src/components/bots/BotGroupMembersDialog.tsx b/src/renderer/src/components/bots/BotGroupMembersDialog.tsx
+index 51594866..8116421c 100644
+--- a/src/renderer/src/components/bots/BotGroupMembersDialog.tsx
++++ b/src/renderer/src/components/bots/BotGroupMembersDialog.tsx
+@@ -47,6 +47,7 @@ import {
+   botGroupUnchanged
+ } from '../../../../shared/bots/bot-group-pick'
+ import { useBotGroupDelete } from './use-bot-group-delete'
++import { BotGroupReplySettings, useBotGroupReplySettings } from './BotGroupReplySettings'
+ import { isPairedWebClientWindow } from '@/app-shell/chrome/desktop-window-chrome'
+ 
+ export function BotGroupMembersDialog({
+@@ -89,10 +90,8 @@ export function BotGroupMembersDialog({
+   const [saving, setSaving] = useState(false)
+   const [error, setError] = useState<string | null>(null)
+   const deleteGroup = useBotGroupDelete()
+-  const defaultKey =
+-    group?.replyMode.kind === 'bot'
+-      ? botRefKey({ hostId: group.hostId, id: group.replyMode.botId })
+-      : null
++  const reply = useBotGroupReplySettings(group)
++  const defaultKey = reply.defaultKey
+   const removedDefault = defaultKey !== null && !selected.includes(defaultKey)
+   const defaultName = allBots.find((bot) => botRefKey(bot) === defaultKey)?.name
+   const order = botGroupPickOrder(savedKeys, selected)
+@@ -107,8 +106,8 @@ export function BotGroupMembersDialog({
+     ? group
+       ? t('bots.groups.needsLocalBot', 'This group needs at least one bot on this computer.')
+       : t('bots.groups.pickLocalBot', 'Pick a bot on this computer')
+-    : missingText(botGroupMissing(order.length, name, group !== undefined))
+-  // Editing saves only a real change: a new name, or other members or order.
++    : (reply.invalid ?? missingText(botGroupMissing(order.length, name, group !== undefined)))
++  // Editing saves only a real change: a new name, other members or order, or how the room replies.
+   const unchanged =
+     group !== undefined && botGroupUnchanged({ name: group.name, botIds: savedKeys }, name, order)
+   const shownBots = filterByName(allBots, query, (bot) => bot.name)
+@@ -165,7 +164,7 @@ export function BotGroupMembersDialog({
+     )
+   }
+   const save = async () => {
+-    if (saving || missing || unchanged) {
++    if (saving || missing || (unchanged && !reply.changed)) {
+       return
+     }
+     setSaving(true)
+@@ -182,7 +181,8 @@ export function BotGroupMembersDialog({
+         name: name.trim(),
+         botIds: local.map((bot) => bot.id),
+         // Sent only where a room spans computers, so a same-computer room's call is as before.
+-        ...(spans && remoteBots ? { remoteBots } : {})
++        ...(spans && remoteBots ? { remoteBots } : {}),
++        ...reply.fields(local)
+       }
+       const { group: saved } = await callBotGroupRpc<{ group: BotGroup }>(
+         host,
+@@ -207,7 +207,7 @@ export function BotGroupMembersDialog({
+       <Button
+         size="sm"
+         onClick={() => void save()}
+-        disabled={saving || missing !== null || unchanged}
++        disabled={saving || missing !== null || (unchanged && !reply.changed)}
+       >
+         {saving
+           ? t('bots.groups.saving', 'Saving…')
+@@ -339,6 +339,7 @@ export function BotGroupMembersDialog({
+           </p>
+         ) : null}
+       </div>
++      <BotGroupReplySettings reply={reply} picked={picked} bots={allBots} saving={saving} />
+       {removedDefault ? (
+         <p className="text-xs text-muted-foreground">
+           {t(
+diff --git a/src/renderer/src/components/bots/BotGroupReplyPicker.tsx b/src/renderer/src/components/bots/BotGroupReplyPicker.tsx
+index 76ca0cdb..5d814775 100644
+--- a/src/renderer/src/components/bots/BotGroupReplyPicker.tsx
++++ b/src/renderer/src/components/bots/BotGroupReplyPicker.tsx
+@@ -2,13 +2,21 @@ import { botErrorText } from './bot-presentation'
+ import { callBotGroupRpc } from '@/lib/bot-group-rpc'
+ import { useTranslate } from '@/i18n/use-translate'
+ import { useState } from 'react'
+-import { ChevronDown, Check } from 'lucide-react'
++import { ChevronDown, Check, Minus, Plus } from 'lucide-react'
+ import { Button } from '@/components/ui/button'
++import { Input } from '@/components/ui/input'
+ import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
+ import type { Bot } from '../../../../shared/bot-types'
+-import type { BotGroup, BotGroupReplyMode } from '../../../../shared/bots/bot-group'
++import {
++  BOT_GROUP_NATURAL_MAX_REPLIES_MAX,
++  BOT_GROUP_NATURAL_MAX_REPLIES_MIN,
++  botGroupNaturalMaxReplies,
++  type BotGroup,
++  type BotGroupReplyMode
++} from '../../../../shared/bots/bot-group'
+ import { toast } from 'sonner'
+ import { BotAvatar } from './BotAvatar'
++import { parseNaturalMaxRepliesDraft } from './BotGroupReplySettings'
+ 
+ export function BotGroupReplyPicker({
+   group,
+@@ -23,8 +31,18 @@ export function BotGroupReplyPicker({
+ }): React.JSX.Element {
+   const t = useTranslate()
+   const [open, setOpen] = useState(false)
++  const [saving, setSaving] = useState(false)
+   const mode = group.replyMode
++  const savedCap = botGroupNaturalMaxReplies(group)
++  // A typed cap until it is committed or dropped; otherwise the room's saved cap shows.
++  const [capEdit, setCapEdit] = useState<string | null>(null)
++  const capDraft = capEdit ?? String(savedCap)
++
+   const choose = async (replyMode: BotGroupReplyMode) => {
++    if (saving) {
++      return
++    }
++    setSaving(true)
+     try {
+       const result = await callBotGroupRpc<{ group: BotGroup }>(group, 'bots.groups.update', {
+         groupId: group.id,
+@@ -33,11 +51,48 @@ export function BotGroupReplyPicker({
+       })
+       // The host's bots-changed refreshes the catalog; the room takes the result now so its next send carries the new revision.
+       onChange(result.group)
+-      setOpen(false)
++      // Keep the popover open when switching into Natural so the user can see or adjust Max replies right away.
++      if (replyMode.kind !== 'natural' || mode.kind === 'natural') {
++        setOpen(false)
++      }
+     } catch (error) {
+       toast.error(botErrorText(error))
++    } finally {
++      setSaving(false)
+     }
+   }
++
++  const updateCap = async (nextCap: number) => {
++    if (saving || nextCap === savedCap) {
++      setCapEdit(null)
++      return
++    }
++    setSaving(true)
++    try {
++      const result = await callBotGroupRpc<{ group: BotGroup }>(group, 'bots.groups.update', {
++        groupId: group.id,
++        revision: group.revision,
++        naturalMaxReplies: nextCap
++      })
++      onChange(result.group)
++      setCapEdit(null)
++    } catch (error) {
++      setCapEdit(null)
++      toast.error(botErrorText(error))
++    } finally {
++      setSaving(false)
++    }
++  }
++
++  const commitCapDraft = () => {
++    const parsed = parseNaturalMaxRepliesDraft(capDraft)
++    if (parsed === null) {
++      setCapEdit(null)
++      return
++    }
++    void updateCap(parsed)
++  }
++
+   return (
+     <Popover open={open} onOpenChange={setOpen}>
+       <PopoverTrigger asChild>
+@@ -56,7 +111,7 @@ export function BotGroupReplyPicker({
+           <ChevronDown className="size-3" />
+         </Button>
+       </PopoverTrigger>
+-      <PopoverContent align="start" className="flex w-56 flex-col" wheelScroll>
++      <PopoverContent align="start" className="flex w-60 flex-col" wheelScroll>
+         <div className="px-2 py-1.5 text-xs font-semibold text-muted-foreground">
+           {t('bots.groups.whoAnswers', 'Who answers your messages')}
+         </div>
+@@ -66,6 +121,7 @@ export function BotGroupReplyPicker({
+               key={bot.id}
+               variant="ghost"
+               size="sm"
++              disabled={saving}
+               className="w-full justify-start"
+               onClick={() => void choose({ kind: 'bot', botId: bot.id })}
+             >
+@@ -75,22 +131,82 @@ export function BotGroupReplyPicker({
+             </Button>
+           ))}
+         </div>
+-        {(['all', 'mentions'] as const).map((kind) => (
++        {(['natural', 'all', 'mentions'] as const).map((kind) => (
+           <Button
+             key={kind}
+             variant="ghost"
+             size="sm"
++            disabled={saving}
+             className="w-full justify-start"
+             onClick={() => void choose({ kind })}
+           >
+             <span className="flex-1 text-left">
+-              {kind === 'all'
+-                ? t('bots.groups.allBots', 'All bots')
+-                : t('bots.groups.onlyWhenMentioned', 'Only when mentioned')}
++              {kind === 'natural'
++                ? t('bots.groups.natural', 'Natural')
++                : kind === 'all'
++                  ? t('bots.groups.allBots', 'All bots')
++                  : t('bots.groups.onlyWhenMentioned', 'Only when mentioned')}
+             </span>
+             {mode.kind === kind ? <Check className="size-4" /> : null}
+           </Button>
+         ))}
++        {mode.kind === 'natural' ? (
++          <div className="mt-1 flex items-center justify-between gap-2 border-t border-border px-2 pt-2 pb-1">
++            <label
++              htmlFor={`bot-group-natural-cap-${group.id}`}
++              className="text-xs text-muted-foreground"
++            >
++              {t('bots.groups.naturalMaxReplies', 'Max replies')}
++            </label>
++            <div className="flex items-center gap-1">
++              <Button
++                type="button"
++                variant="ghost"
++                size="icon-xs"
++                aria-label={t('bots.groups.decreaseNaturalMaxReplies', 'Decrease max replies')}
++                disabled={saving || savedCap <= BOT_GROUP_NATURAL_MAX_REPLIES_MIN}
++                onClick={() =>
++                  void updateCap(Math.max(BOT_GROUP_NATURAL_MAX_REPLIES_MIN, savedCap - 1))
++                }
++              >
++                <Minus className="size-3" />
++              </Button>
++              <Input
++                id={`bot-group-natural-cap-${group.id}`}
++                type="number"
++                inputMode="numeric"
++                density="compact"
++                min={BOT_GROUP_NATURAL_MAX_REPLIES_MIN}
++                max={BOT_GROUP_NATURAL_MAX_REPLIES_MAX}
++                step={1}
++                disabled={saving}
++                aria-label={t('bots.groups.naturalMaxReplies', 'Max replies')}
++                className="w-12 text-center tabular-nums"
++                value={capDraft}
++                onChange={(event) => setCapEdit(event.target.value)}
++                onBlur={commitCapDraft}
++                onKeyDown={(event) => {
++                  if (event.key === 'Enter') {
++                    event.preventDefault()
++                    commitCapDraft()
++                  }
++                }}
++              />
++              <Button
++                type="button"
++                variant="ghost"
++                size="icon-xs"
++                aria-label={t('bots.groups.increaseNaturalMaxReplies', 'Increase max replies')}
++                disabled={saving || savedCap >= BOT_GROUP_NATURAL_MAX_REPLIES_MAX}
++                onClick={() =>
++                  void updateCap(Math.min(BOT_GROUP_NATURAL_MAX_REPLIES_MAX, savedCap + 1))
++                }
++              >
++                <Plus className="size-3" />
++              </Button>
++            </div>
++          </div>
++        ) : null}
+       </PopoverContent>
+     </Popover>
+   )
+diff --git a/src/renderer/src/components/bots/BotGroupReplySettings.tsx b/src/renderer/src/components/bots/BotGroupReplySettings.tsx
+new file mode 100644
+index 00000000..f4cc5a8c
+--- /dev/null
++++ b/src/renderer/src/components/bots/BotGroupReplySettings.tsx
+@@ -0,0 +1,196 @@
++import { useState } from 'react'
++import { useTranslate } from '@/i18n/use-translate'
++import { botRefKey } from '@/lib/bot-hosts'
++import { Input } from '@/components/ui/input'
++import { Label } from '@/components/ui/label'
++import {
++  Select,
++  SelectContent,
++  SelectItem,
++  SelectTrigger,
++  SelectValue
++} from '@/components/ui/select'
++import {
++  BOT_GROUP_NATURAL_MAX_REPLIES_MAX,
++  BOT_GROUP_NATURAL_MAX_REPLIES_MIN,
++  botGroupNaturalMaxReplies,
++  type BotGroup,
++  type BotGroupReplyMode
++} from '../../../../shared/bots/bot-group'
++import type { Bot } from '../../../../shared/bot-types'
++
++type ReplyFields = { replyMode?: BotGroupReplyMode; naturalMaxReplies?: number }
++
++export type BotGroupReplySettingsState = {
++  /** The room being edited; reply settings exist only for a saved room. */
++  readonly group: BotGroup | undefined
++  readonly mode: BotGroupReplyMode
++  readonly setMode: (mode: BotGroupReplyMode) => void
++  readonly capDraft: string
++  readonly setCapDraft: (draft: string) => void
++  /** The default answering bot's host-qualified key, for the chosen mode. */
++  readonly defaultKey: string | null
++  /** Why the reply cap can't be saved, or null. */
++  readonly invalid: string | null
++  readonly changed: boolean
++  /** The update call's reply fields: only what changed, and never a bot this computer lacks. */
++  readonly fields: (localBots: readonly Pick<Bot, 'id'>[]) => ReplyFields
++}
++
++/** A room's reply mode and Natural reply cap as the members dialog edits them. */
++export function useBotGroupReplySettings(group: BotGroup | undefined): BotGroupReplySettingsState {
++  const t = useTranslate()
++  const [mode, setMode] = useState<BotGroupReplyMode>(group?.replyMode ?? { kind: 'mentions' })
++  const [capDraft, setCapDraft] = useState(String(group ? botGroupNaturalMaxReplies(group) : 4))
++  const cap = parseNaturalMaxRepliesDraft(capDraft)
++  const modeChanged = group !== undefined && !sameGroupReplyMode(group.replyMode, mode)
++  const capChanged =
++    group !== undefined &&
++    mode.kind === 'natural' &&
++    cap !== null &&
++    cap !== botGroupNaturalMaxReplies(group)
++  return {
++    group,
++    mode,
++    setMode,
++    capDraft,
++    setCapDraft,
++    defaultKey:
++      group && mode.kind === 'bot' ? botRefKey({ hostId: group.hostId, id: mode.botId }) : null,
++    invalid:
++      group && mode.kind === 'natural' && cap === null
++        ? t(
++            'bots.groups.naturalMaxRepliesInvalid',
++            'Max replies must be between {{min}} and {{max}}.',
++            {
++              min: BOT_GROUP_NATURAL_MAX_REPLIES_MIN,
++              max: BOT_GROUP_NATURAL_MAX_REPLIES_MAX
++            }
++          )
++        : null,
++    changed: modeChanged || capChanged,
++    fields: (localBots) => ({
++      ...(modeChanged && (mode.kind !== 'bot' || localBots.some((bot) => bot.id === mode.botId))
++        ? { replyMode: mode }
++        : {}),
++      ...(capChanged && cap !== null ? { naturalMaxReplies: cap } : {})
++    })
++  }
++}
++
++/** Who answers a saved room's messages, and how many replies a Natural post gets. */
++export function BotGroupReplySettings({
++  reply,
++  picked,
++  bots,
++  saving
++}: {
++  reply: BotGroupReplySettingsState
++  picked: readonly Bot[]
++  bots: readonly Bot[]
++  saving: boolean
++}): React.JSX.Element | null {
++  const t = useTranslate()
++  const { group, mode } = reply
++  if (!group) {
++    return null
++  }
++  const localPicked = picked.filter((bot) => bot.hostId === group.hostId)
++  const defaultName = bots.find((bot) => botRefKey(bot) === reply.defaultKey)?.name
++  const whoAnswers = t('bots.groups.whoAnswers', 'Who answers your messages')
++  return (
++    <div className="flex flex-col gap-2">
++      <div className="flex items-center justify-between gap-2">
++        <Label htmlFor="bot-group-reply-mode">{whoAnswers}</Label>
++        <Select
++          disabled={saving}
++          value={encodeGroupReplyMode(mode)}
++          onValueChange={(next) => {
++            const decoded = decodeGroupReplyMode(next)
++            if (decoded) {
++              reply.setMode(decoded)
++            }
++          }}
++        >
++          <SelectTrigger id="bot-group-reply-mode" size="xs" aria-label={whoAnswers}>
++            <SelectValue />
++          </SelectTrigger>
++          <SelectContent>
++            <SelectItem value="natural">{t('bots.groups.natural', 'Natural')}</SelectItem>
++            <SelectItem value="all">{t('bots.groups.allBots', 'All bots')}</SelectItem>
++            <SelectItem value="mentions">
++              {t('bots.groups.onlyWhenMentioned', 'Only when mentioned')}
++            </SelectItem>
++            {localPicked.map((bot) => (
++              <SelectItem key={bot.id} value={`bot:${bot.id}`}>
++                {bot.name}
++              </SelectItem>
++            ))}
++            {mode.kind === 'bot' && !localPicked.some((bot) => bot.id === mode.botId) ? (
++              <SelectItem value={`bot:${mode.botId}`}>
++                {defaultName ?? t('bots.groups.unavailableBot', 'Unavailable bot')}
++              </SelectItem>
++            ) : null}
++          </SelectContent>
++        </Select>
++      </div>
++      {mode.kind === 'natural' ? (
++        <div className="flex items-center justify-between gap-2">
++          <Label htmlFor="bot-group-natural-max-replies">
++            {t('bots.groups.naturalMaxReplies', 'Max replies')}
++          </Label>
++          <Input
++            id="bot-group-natural-max-replies"
++            type="number"
++            inputMode="numeric"
++            density="compact"
++            min={BOT_GROUP_NATURAL_MAX_REPLIES_MIN}
++            max={BOT_GROUP_NATURAL_MAX_REPLIES_MAX}
++            step={1}
++            disabled={saving}
++            className="w-20 text-center tabular-nums"
++            value={reply.capDraft}
++            onChange={(event) => reply.setCapDraft(event.target.value)}
++          />
++        </div>
++      ) : null}
++    </div>
++  )
++}
++
++function sameGroupReplyMode(a: BotGroupReplyMode, b: BotGroupReplyMode): boolean {
++  if (a.kind !== b.kind) {
++    return false
++  }
++  return a.kind !== 'bot' || (b.kind === 'bot' && a.botId === b.botId)
++}
++
++function encodeGroupReplyMode(mode: BotGroupReplyMode): string {
++  return mode.kind === 'bot' ? `bot:${mode.botId}` : mode.kind
++}
++
++function decodeGroupReplyMode(value: string): BotGroupReplyMode | null {
++  if (value === 'natural' || value === 'all' || value === 'mentions') {
++    return { kind: value }
++  }
++  if (value.startsWith('bot:') && value.length > 4) {
++    return { kind: 'bot', botId: value.slice(4) }
++  }
++  return null
++}
++
++export function parseNaturalMaxRepliesDraft(raw: string): number | null {
++  const trimmed = raw.trim()
++  if (!/^\d+$/.test(trimmed)) {
++    return null
++  }
++  const value = Number(trimmed)
++  if (
++    !Number.isSafeInteger(value) ||
++    value < BOT_GROUP_NATURAL_MAX_REPLIES_MIN ||
++    value > BOT_GROUP_NATURAL_MAX_REPLIES_MAX
++  ) {
++    return null
++  }
++  return value
++}
+diff --git a/src/renderer/src/components/bots/nix-natural-group-settings.test.tsx b/src/renderer/src/components/bots/nix-natural-group-settings.test.tsx
+new file mode 100644
+index 00000000..998e825a
+--- /dev/null
++++ b/src/renderer/src/components/bots/nix-natural-group-settings.test.tsx
+@@ -0,0 +1,465 @@
++// @vitest-environment happy-dom
++import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
++import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
++import type { AgentSessionModelCatalogResult } from '../../../../shared/agent-session/agent-session-wire'
++import type { Bot } from '../../../../shared/bot-types'
++import type { BotGroup } from '../../../../shared/bots/bot-group'
++import {
++  publishBotGroups,
++  readBotGroups,
++  subscribeToBotGroupChanges
++} from '../../lib/bot-group-catalog-snapshot'
++import { BotGroupReplyPicker } from './BotGroupReplyPicker'
++import {
++  botGroupDraftAudience,
++  formatBotGroupAudience
++} from '../../../../shared/bots/bot-group-mentions'
++import { BotGroupMembersDialog } from './BotGroupMembersDialog'
++import { BotParticipationSettings } from '../settings/bots/BotParticipationSettings'
++
++const { callBotGroupRpcMock, toastErrorMock, refreshBotGroupsMock, listedBotsRef } = vi.hoisted(
++  () => ({
++    callBotGroupRpcMock: vi.fn(),
++    toastErrorMock: vi.fn(),
++    refreshBotGroupsMock: vi.fn().mockResolvedValue(undefined),
++    listedBotsRef: { current: [] as Bot[] }
++  })
++)
++
++vi.mock('@/lib/bot-group-rpc', () => ({
++  callBotGroupRpc: callBotGroupRpcMock
++}))
++
++vi.mock('@/lib/bot-catalog', () => ({
++  useBots: () => listedBotsRef.current
++}))
++
++vi.mock('@/lib/bot-group-list', () => ({
++  refreshBotGroups: refreshBotGroupsMock
++}))
++
++vi.mock('./use-bot-purposes', () => ({
++  useBotPurposes: () => new Map()
++}))
++
++vi.mock('./use-bot-group-delete', () => ({
++  useBotGroupDelete: () => vi.fn().mockResolvedValue(false)
++}))
++
++vi.mock('@/components/ui/dialog', () => ({
++  Dialog: ({ children }: { children: React.ReactNode }) => <div role="dialog">{children}</div>,
++  DialogContent: ({ children }: { children: React.ReactNode }) => <div>{children}</div>,
++  DialogDescription: ({ children }: { children: React.ReactNode }) => <p>{children}</p>,
++  DialogFooter: ({ children }: { children: React.ReactNode }) => <div>{children}</div>,
++  DialogHeader: ({ children }: { children: React.ReactNode }) => <div>{children}</div>,
++  DialogTitle: ({ children }: { children: React.ReactNode }) => <h2>{children}</h2>
++}))
++
++vi.mock('sonner', () => ({
++  toast: { error: toastErrorMock }
++}))
++
++// Simplify Radix Select in happy-dom into a native select for deterministic interaction tests.
++vi.mock('@/components/ui/select', async () => {
++  const React = await import('react')
++  const SelectContext = React.createContext<{
++    value?: string
++    onValueChange?: (value: string) => void
++    disabled?: boolean
++  }>({})
++  return {
++    Select: ({
++      value,
++      onValueChange,
++      disabled,
++      children
++    }: {
++      value?: string
++      onValueChange?: (value: string) => void
++      disabled?: boolean
++      children: React.ReactNode
++    }) => {
++      const ctx = React.useMemo(
++        () => ({ value, onValueChange, disabled }),
++        [value, onValueChange, disabled]
++      )
++      return (
++        <SelectContext.Provider value={ctx}>
++          <div data-slot="mock-select">{children}</div>
++        </SelectContext.Provider>
++      )
++    },
++    SelectTrigger: ({
++      'aria-label': ariaLabel,
++      id
++    }: {
++      'aria-label'?: string
++      id?: string
++      children?: React.ReactNode
++    }) => <span data-slot="mock-select-trigger" id={id} data-label={ariaLabel} />,
++    SelectValue: () => null,
++    SelectContent: ({ children }: { children: React.ReactNode }) => {
++      const ctx = React.useContext(SelectContext)
++      return (
++        <select
++          data-slot="mock-select-input"
++          value={ctx.value}
++          disabled={ctx.disabled}
++          onChange={(event) => ctx.onValueChange?.(event.target.value)}
++        >
++          {children}
++        </select>
++      )
++    },
++    SelectItem: ({ value, children }: { value: string; children: React.ReactNode }) => (
++      <option value={value}>{children}</option>
++    )
++  }
++})
++
++// Simplify Radix Popover in happy-dom so popover content renders inline when open.
++vi.mock('@/components/ui/popover', async () => {
++  const React = await import('react')
++  const PopoverContext = React.createContext<{
++    open: boolean
++    onOpenChange?: (open: boolean) => void
++  }>({ open: false })
++  return {
++    Popover: ({
++      open,
++      onOpenChange,
++      children
++    }: {
++      open: boolean
++      onOpenChange?: (open: boolean) => void
++      children: React.ReactNode
++    }) => {
++      const ctx = React.useMemo(() => ({ open, onOpenChange }), [open, onOpenChange])
++      return <PopoverContext.Provider value={ctx}>{children}</PopoverContext.Provider>
++    },
++    PopoverTrigger: ({ children }: { children: React.ReactElement }) => {
++      const ctx = React.useContext(PopoverContext)
++      return React.cloneElement(children as React.ReactElement<{ onClick?: () => void }>, {
++        onClick: () => ctx.onOpenChange?.(!ctx.open)
++      })
++    },
++    PopoverContent: ({ children }: { children: React.ReactNode }) => {
++      const ctx = React.useContext(PopoverContext)
++      return ctx.open ? <div role="dialog">{children}</div> : null
++    }
++  }
++})
++
++function makeBot(overrides: Partial<Bot> = {}): Bot {
++  return {
++    id: 'bot-a',
++    name: 'Tohru',
++    hostId: 'local',
++    folder: 'tohru',
++    folderWorkspaceId: 'w-a',
++    agent: 'codex',
++    avatar: null,
++    paused: false,
++    notifications: { needsPermission: true, taskComplete: true, couldNotFinish: true },
++    members: [],
++    slack: null,
++    chatSessionId: null,
++    linear: null,
++    github: null,
++    createdAt: 1,
++    updatedAt: 1,
++    ...overrides
++  }
++}
++
++function makeGroup(overrides: Partial<BotGroup> = {}): BotGroup {
++  return {
++    id: 'group-1',
++    name: 'Squad',
++    hostId: 'local',
++    revision: 3,
++    folder: 'group-squad',
++    folderWorkspaceId: 'w-group',
++    createdAt: 1,
++    members: [
++      { botId: 'bot-a', sessionId: 'bot-group-member-a' },
++      { botId: 'bot-b', sessionId: 'bot-group-member-b' }
++    ],
++    replyMode: { kind: 'mentions' },
++    ...overrides
++  }
++}
++
++beforeEach(() => {
++  callBotGroupRpcMock.mockReset()
++  toastErrorMock.mockReset()
++  refreshBotGroupsMock.mockReset().mockResolvedValue(undefined)
++  listedBotsRef.current = []
++})
++
++afterEach(() => {
++  cleanup()
++})
++
++describe('BotGroupReplyPicker Natural mode and reply cap', () => {
++  const bots = [makeBot({ id: 'bot-a', name: 'Tohru' }), makeBot({ id: 'bot-b', name: 'Kanna' })]
++  const labelFor = (group: BotGroup, draft: string): string =>
++    formatBotGroupAudience(
++      botGroupDraftAudience(draft, group, bots),
++      group,
++      bots,
++      (_key, fallback) => fallback
++    )
++
++  it('lets any existing room switch to Natural alongside existing modes and configure a finite reply cap', async () => {
++    const initial = makeGroup({ replyMode: { kind: 'mentions' } })
++    const naturalGroup: BotGroup = {
++      ...initial,
++      revision: 4,
++      replyMode: { kind: 'natural' }
++    }
++    const cappedGroup: BotGroup = {
++      ...naturalGroup,
++      revision: 5,
++      naturalMaxReplies: 6
++    }
++
++    callBotGroupRpcMock
++      .mockResolvedValueOnce({ group: naturalGroup })
++      .mockResolvedValueOnce({ group: cappedGroup })
++
++    const onChange = vi.fn()
++    const { rerender } = render(
++      <BotGroupReplyPicker
++        group={initial}
++        bots={bots}
++        label={labelFor(initial, '')}
++        onChange={onChange}
++      />
++    )
++
++    const trigger = screen.getByRole('button', { name: 'Replies: Only when mentioned' })
++    fireEvent.click(trigger)
++
++    expect(screen.getByRole('button', { name: 'Natural' })).toBeTruthy()
++    expect(screen.getByRole('button', { name: 'All bots' })).toBeTruthy()
++    expect(screen.getByRole('button', { name: 'Only when mentioned' })).toBeTruthy()
++    expect(screen.getByRole('button', { name: 'Tohru' })).toBeTruthy()
++
++    fireEvent.click(screen.getByRole('button', { name: 'Natural' }))
++    await waitFor(() => {
++      expect(callBotGroupRpcMock).toHaveBeenCalledWith(initial, 'bots.groups.update', {
++        groupId: initial.id,
++        revision: initial.revision,
++        replyMode: { kind: 'natural' }
++      })
++    })
++    expect(onChange).toHaveBeenCalledWith(naturalGroup)
++
++    // Rerender with the updated Natural group: trigger shows Natural and popover shows Max replies (default 4).
++    rerender(
++      <BotGroupReplyPicker
++        group={naturalGroup}
++        bots={bots}
++        label={labelFor(naturalGroup, '')}
++        onChange={onChange}
++      />
++    )
++    expect(screen.getByRole('button', { name: 'Replies: Natural' })).toBeTruthy()
++
++    const capInput = screen.getByLabelText('Max replies') as HTMLInputElement
++    expect(capInput.value).toBe('4')
++
++    // Invalid cap does not issue an RPC and resets on blur.
++    fireEvent.change(capInput, { target: { value: '0' } })
++    fireEvent.blur(capInput)
++    expect(callBotGroupRpcMock).toHaveBeenCalledTimes(1)
++    expect(capInput.value).toBe('4')
++
++    // Valid cap updates via bots.groups.update.
++    fireEvent.change(capInput, { target: { value: '6' } })
++    fireEvent.blur(capInput)
++    await waitFor(() => {
++      expect(callBotGroupRpcMock).toHaveBeenLastCalledWith(naturalGroup, 'bots.groups.update', {
++        groupId: naturalGroup.id,
++        revision: naturalGroup.revision,
++        naturalMaxReplies: 6
++      })
++    })
++    expect(onChange).toHaveBeenCalledWith(cappedGroup)
++  })
++
++  it('shows the mentioned bot name over Natural when a draft explicitly mentions a member', () => {
++    const group = makeGroup({ replyMode: { kind: 'natural' } })
++    render(
++      <BotGroupReplyPicker
++        group={group}
++        bots={bots}
++        label={labelFor(group, '@Kanna look here')}
++        onChange={() => {}}
++      />
++    )
++    expect(screen.getByRole('button', { name: 'Replies: Kanna' })).toBeTruthy()
++  })
++})
++
++describe('BotParticipationSettings UI', () => {
++  it('offers Auto, valid harness models, and Minimal effort for Codex independently of speaking launch', () => {
++    const update = vi.fn().mockResolvedValue(null)
++    const bot = makeBot({
++      agent: 'codex',
++      launch: { model: 'gpt-6.2-sol', options: { effort: 'high' } }
++    })
++
++    const { container } = render(<BotParticipationSettings bot={bot} update={update} />)
++    const selects = container.querySelectorAll<HTMLSelectElement>(
++      'select[data-slot="mock-select-input"]'
++    )
++    expect(selects).toHaveLength(2)
++
++    const [modelSelect, effortSelect] = selects
++    const modelOptions = [...modelSelect.options].map((option) => option.value)
++    expect(modelOptions[0]).toBe('auto')
++    expect(modelOptions).toContain('gpt-6-luna')
++    expect(modelSelect.value).toBe('auto')
++
++    const effortOptions = [...effortSelect.options].map((option) => option.value)
++    expect(effortOptions).toContain('minimal')
++    expect(effortSelect.value).toBe('__default__')
++
++    fireEvent.change(modelSelect, { target: { value: 'gpt-6-luna' } })
++    expect(update).toHaveBeenCalledWith({ participationModel: 'gpt-6-luna' })
++
++    fireEvent.change(effortSelect, { target: { value: 'minimal' } })
++    expect(update).toHaveBeenCalledWith({ participationEffort: 'minimal' })
++  })
++
++  it('hides effort selector for models that do not support effort (Claude Haiku and Antigravity leveled)', () => {
++    const update = vi.fn().mockResolvedValue(null)
++    const haikuBot = makeBot({
++      agent: 'claude',
++      participationModel: 'haiku',
++      launch: { model: 'opus', options: { effort: 'high' } }
++    })
++    const { container, rerender } = render(
++      <BotParticipationSettings bot={haikuBot} update={update} />
++    )
++    expect(container.querySelectorAll('select[data-slot="mock-select-input"]')).toHaveLength(1)
++
++    // Switching from Claude Sonnet (with effort low) to Haiku clears participationEffort without touching launch.
++    const sonnetBot = makeBot({
++      agent: 'claude',
++      participationModel: 'sonnet',
++      participationEffort: 'low'
++    })
++    rerender(<BotParticipationSettings bot={sonnetBot} update={update} />)
++    const selects = container.querySelectorAll<HTMLSelectElement>(
++      'select[data-slot="mock-select-input"]'
++    )
++    expect(selects).toHaveLength(2)
++    fireEvent.change(selects[0], { target: { value: 'haiku' } })
++    expect(update).toHaveBeenCalledWith({
++      participationModel: 'haiku',
++      participationEffort: null
++    })
++
++    // Leveled Antigravity model hides separate effort selector.
++    const discovered: AgentSessionModelCatalogResult = {
++      origin: 'probe',
++      fetchedAt: 1,
++      models: [
++        {
++          id: 'gemini-3-flash-minimal',
++          label: 'Gemini 3 Flash (Minimal)',
++          isDefault: false,
++          efforts: [],
++          levelVariants: true
++        }
++      ]
++    }
++    rerender(
++      <BotParticipationSettings
++        bot={makeBot({ agent: 'antigravity', participationModel: 'gemini-3-flash-minimal' })}
++        update={update}
++        discoveredCatalog={discovered}
++      />
++    )
++    expect(container.querySelectorAll('select[data-slot="mock-select-input"]')).toHaveLength(1)
++  })
++})
++
++describe('BotGroupMembersDialog Natural mode settings', () => {
++  it('enables Natural mode and finite max replies on an existing group without hardcoding room names', async () => {
++    const bots = [makeBot({ id: 'bot-a', name: 'Tohru' }), makeBot({ id: 'bot-b', name: 'Kanna' })]
++    listedBotsRef.current = bots
++    const group = makeGroup({ name: 'Any Existing Squad', replyMode: { kind: 'mentions' } })
++    const saved: BotGroup = {
++      ...group,
++      revision: 4,
++      replyMode: { kind: 'natural' },
++      naturalMaxReplies: 5
++    }
++    callBotGroupRpcMock.mockResolvedValueOnce({ group: saved })
++    const onClose = vi.fn()
++
++    const { container } = render(<BotGroupMembersDialog group={group} onClose={onClose} />)
++    const saveButton = screen.getByRole('button', { name: 'Save' }) as HTMLButtonElement
++    expect(saveButton.disabled).toBe(true)
++
++    const modeSelect = container.querySelector<HTMLSelectElement>(
++      'select[data-slot="mock-select-input"]'
++    )!
++    expect([...modeSelect.options].map((option) => option.value)).toEqual([
++      'natural',
++      'all',
++      'mentions',
++      'bot:bot-a',
++      'bot:bot-b'
++    ])
++
++    fireEvent.change(modeSelect, { target: { value: 'natural' } })
++    expect(saveButton.disabled).toBe(false)
++
++    const capInput = screen.getByLabelText('Max replies') as HTMLInputElement
++    expect(capInput.value).toBe('4')
++
++    // Invalid cap blocks Save.
++    fireEvent.change(capInput, { target: { value: '99' } })
++    expect(saveButton.disabled).toBe(true)
++
++    // Valid cap enables Save and sends both replyMode and naturalMaxReplies.
++    fireEvent.change(capInput, { target: { value: '5' } })
++    expect(saveButton.disabled).toBe(false)
++
++    fireEvent.click(saveButton)
++    await waitFor(() => {
++      expect(callBotGroupRpcMock).toHaveBeenCalledWith(group, 'bots.groups.update', {
++        groupId: group.id,
++        revision: group.revision,
++        name: group.name,
++        botIds: ['bot-a', 'bot-b'],
++        replyMode: { kind: 'natural' },
++        naturalMaxReplies: 5
++      })
++    })
++    expect(onClose).toHaveBeenCalledTimes(1)
++  })
++})
++
++describe('bot-group-catalog-snapshot naturalMaxReplies reactivity', () => {
++  it('notifies subscribers when naturalMaxReplies changes on a group', () => {
++    const listener = vi.fn()
++    const unsubscribe = subscribeToBotGroupChanges(listener)
++    try {
++      const base = makeGroup({ replyMode: { kind: 'natural' }, naturalMaxReplies: 4 })
++      publishBotGroups([base])
++      listener.mockClear()
++
++      publishBotGroups([{ ...base, naturalMaxReplies: 7 }])
++      expect(listener).toHaveBeenCalledTimes(1)
++      expect(readBotGroups()[0]?.naturalMaxReplies).toBe(7)
++    } finally {
++      unsubscribe()
++    }
++  })
++})
+diff --git a/src/renderer/src/components/settings/bots/BotGeneralSettings.tsx b/src/renderer/src/components/settings/bots/BotGeneralSettings.tsx
+index f0136af4..5f6fe2d3 100644
+--- a/src/renderer/src/components/settings/bots/BotGeneralSettings.tsx
++++ b/src/renderer/src/components/settings/bots/BotGeneralSettings.tsx
+@@ -5,7 +5,10 @@ import { toast } from 'sonner'
+ import { PermissionDefaultBadge } from '@/components/agent/launch-settings/AgentPermissionChoiceItems'
+ import { useConfirmBotAgentSwitch } from '@/components/bots/bot-home-chat-confirm'
+ import { useBotAgentMenu } from '@/components/bots/use-bot-agent-choices'
++import { useAgentLaunchPickerInventory } from '@/components/agent/use-agent-launch-picker-inventory'
+ import { BotAgentLaunchPicker, type BotAgentSetup } from '@/components/bots/BotAgentLaunchPicker'
++import { keptSetupCatalog } from '../../../../../shared/agent-launch/picker/agent-launch-kept-setup-catalog'
++import { BotParticipationSettings } from './BotParticipationSettings'
+ import {
+   botDefaultPermissionBadgeLabel,
+   botDefaultPermissionLabel,
+@@ -54,6 +57,9 @@ export function BotAgentSettings({ bot, update }: { bot: Bot; update: Update }):
+   const menu = useBotAgentMenu(bot.hostId, true, bot.agent)
+   const worktreeId = folderWorkspaceKey(bot.folderWorkspaceId)
+   const defaultModelHint = useBotSettingsModel(bot, worktreeId)
++  const observed = useAgentLaunchPickerInventory(worktreeId, menu.model, true, bot.agent)
++  const rawCatalog = observed.find((entry) => entry.agent === bot.agent)?.catalog ?? null
++  const participationCatalog = rawCatalog ? keptSetupCatalog(bot.agent, rawCatalog) : null
+   const confirmAgentSwitch = useConfirmBotAgentSwitch()
+   // The permission has its own subpage; the picker sets the agent and what it runs on.
+   const setAgentSetup = async ({ agent, launch }: BotAgentSetup): Promise<void> => {
+@@ -73,29 +79,36 @@ export function BotAgentSettings({ bot, update }: { bot: Bot; update: Update }):
+     await openBotChat(bot).catch((error: unknown) => toast.error(botErrorMessage(error)))
+   }
+   return (
+-    <SettingsInsetGroup>
+-      <div className="flex flex-col gap-2 px-3 py-2.5">
+-        <div className="min-w-0 text-[13px]">
+-          <div className="font-medium leading-[18px]">{t('settings.bots.agent', 'Agent')}</div>
+-          <p className="text-xs leading-4 text-muted-foreground">
+-            {t(
+-              'settings.bots.agentModelDescription',
+-              'Applies to bot chats and automations. Existing Home Chats update on the next message.'
+-            )}
+-          </p>
++    <>
++      <SettingsInsetGroup>
++        <div className="flex flex-col gap-2 px-3 py-2.5">
++          <div className="min-w-0 text-[13px]">
++            <div className="font-medium leading-[18px]">{t('settings.bots.agent', 'Agent')}</div>
++            <p className="text-xs leading-4 text-muted-foreground">
++              {t(
++                'settings.bots.agentModelDescription',
++                'Applies to bot chats and automations. Existing Home Chats update on the next message.'
++              )}
++            </p>
++          </div>
++          <BotAgentLaunchPicker
++            model={menu.model}
++            choices={menu.choices}
++            value={{ agent: bot.agent, launch: bot.launch, permissionMode: bot.permissionMode }}
++            worktreeId={worktreeId}
++            defaultModelHint={defaultModelHint}
++            withPermission={false}
++            variant="switcher"
++            onChange={(setup) => void setAgentSetup(setup)}
++          />
+         </div>
+-        <BotAgentLaunchPicker
+-          model={menu.model}
+-          choices={menu.choices}
+-          value={{ agent: bot.agent, launch: bot.launch, permissionMode: bot.permissionMode }}
+-          worktreeId={worktreeId}
+-          defaultModelHint={defaultModelHint}
+-          withPermission={false}
+-          variant="switcher"
+-          onChange={(setup) => void setAgentSetup(setup)}
+-        />
+-      </div>
+-    </SettingsInsetGroup>
++      </SettingsInsetGroup>
++      <BotParticipationSettings
++        bot={bot}
++        update={update}
++        discoveredCatalog={participationCatalog}
++      />
++    </>
+   )
+ }
+ 
+diff --git a/src/renderer/src/components/settings/bots/BotParticipationSettings.tsx b/src/renderer/src/components/settings/bots/BotParticipationSettings.tsx
+new file mode 100644
+index 00000000..b493eae4
+--- /dev/null
++++ b/src/renderer/src/components/settings/bots/BotParticipationSettings.tsx
+@@ -0,0 +1,143 @@
++import { Gauge, Sparkles } from 'lucide-react'
++import {
++  Select,
++  SelectContent,
++  SelectItem,
++  SelectTrigger,
++  SelectValue
++} from '@/components/ui/select'
++import { useTranslate } from '@/i18n/use-translate'
++import type { AgentSessionModelCatalogResult } from '../../../../../shared/agent-session/agent-session-wire'
++import {
++  BOT_PARTICIPATION_MODEL_AUTO,
++  botParticipationEffort,
++  botParticipationEffortChoices,
++  botParticipationEffortLabel,
++  botParticipationModel,
++  botParticipationModelChoices,
++  isBotParticipationEffort,
++  type BotParticipationEffort
++} from '../../../../../shared/bots/bot-participation'
++import type { Bot } from '../../../../../shared/bot-types'
++import type { BotUpdateParams } from '../../../../../shared/rpc-contract/bots-params'
++import { SettingsInsetGroup, SettingsInsetRow } from '../../bots/settings-view/BotSettingsRows'
++
++const DEFAULT_EFFORT_VALUE = '__default__'
++
++type Update = (updates: BotUpdateParams['updates']) => Promise<Bot | null>
++
++/** Per-bot Natural group participation model and effort, independent of speaking launch settings. */
++export function BotParticipationSettings({
++  bot,
++  update,
++  discoveredCatalog
++}: {
++  bot: Bot
++  update: Update
++  discoveredCatalog?: AgentSessionModelCatalogResult | null
++}): React.JSX.Element {
++  const t = useTranslate()
++  const modelValue = botParticipationModel(bot)
++  const savedEffort = botParticipationEffort(bot)
++  const modelChoices = botParticipationModelChoices(
++    bot.agent,
++    discoveredCatalog,
++    bot.participationModel
++  )
++  const effortChoices = botParticipationEffortChoices(bot.agent, modelValue, discoveredCatalog)
++  const modelTitle = t('settings.bots.participation.modelTitle', 'Participation model')
++  const effortTitle = t('settings.bots.participation.effortTitle', 'Participation effort')
++  const showSavedEffort =
++    savedEffort !== undefined && !effortChoices.some((choice) => choice.value === savedEffort)
++
++  return (
++    <SettingsInsetGroup
++      title={t('settings.bots.participation.groupTitle', 'Group participation')}
++      foot={t(
++        'settings.bots.participation.description',
++        'Used in Natural group chats to decide whether this bot joins in. Independent of its speaking model and effort.'
++      )}
++    >
++      <SettingsInsetRow
++        icon={<Sparkles />}
++        title={modelTitle}
++        wrapEnd="select"
++        end={
++          <Select
++            value={modelValue}
++            onValueChange={(next) => {
++              if (next === modelValue) {
++                return
++              }
++              const nextEfforts = botParticipationEffortChoices(bot.agent, next, discoveredCatalog)
++              const keepEffort =
++                savedEffort !== undefined &&
++                nextEfforts.some((choice) => choice.value === savedEffort)
++              void update({
++                participationModel: next,
++                ...(savedEffort !== undefined && !keepEffort ? { participationEffort: null } : {})
++              })
++            }}
++          >
++            <SelectTrigger size="xs" aria-label={modelTitle}>
++              <SelectValue />
++            </SelectTrigger>
++            <SelectContent>
++              <SelectItem value={BOT_PARTICIPATION_MODEL_AUTO}>
++                {t('settings.bots.participation.modelAuto', 'Auto')}
++              </SelectItem>
++              {modelChoices.map((choice) => (
++                <SelectItem key={choice.id} value={choice.id}>
++                  {choice.label}
++                </SelectItem>
++              ))}
++            </SelectContent>
++          </Select>
++        }
++      />
++      {effortChoices.length > 0 ? (
++        <SettingsInsetRow
++          icon={<Gauge />}
++          title={effortTitle}
++          wrapEnd="select"
++          end={
++            <Select
++              value={savedEffort ?? DEFAULT_EFFORT_VALUE}
++              onValueChange={(next) => {
++                if (next === DEFAULT_EFFORT_VALUE) {
++                  if (savedEffort !== undefined) {
++                    void update({ participationEffort: null })
++                  }
++                  return
++                }
++                if (isBotParticipationEffort(next) && next !== savedEffort) {
++                  const effort: BotParticipationEffort = next
++                  void update({ participationEffort: effort })
++                }
++              }}
++            >
++              <SelectTrigger size="xs" aria-label={effortTitle}>
++                <SelectValue />
++              </SelectTrigger>
++              <SelectContent>
++                <SelectItem value={DEFAULT_EFFORT_VALUE}>
++                  {t('settings.bots.participation.effortDefault', 'Default')}
++                </SelectItem>
++                {effortChoices.map((choice) => (
++                  <SelectItem key={choice.value} value={choice.value}>
++                    {choice.label}
++                  </SelectItem>
++                ))}
++                {showSavedEffort ? (
++                  <SelectItem value={savedEffort}>
++                    {botParticipationEffortLabel(savedEffort)}
++                  </SelectItem>
++                ) : null}
++              </SelectContent>
++            </Select>
++          }
++        />
++      ) : null}
++    </SettingsInsetGroup>
++  )
++}
+diff --git a/src/renderer/src/lib/bot-group-catalog-snapshot.ts b/src/renderer/src/lib/bot-group-catalog-snapshot.ts
+index 136a20c6..16587a71 100644
+--- a/src/renderer/src/lib/bot-group-catalog-snapshot.ts
++++ b/src/renderer/src/lib/bot-group-catalog-snapshot.ts
+@@ -132,6 +132,7 @@ function sameBotGroup(a: BotGroup, b: BotGroup): boolean {
+       a.latest?.at === b.latest?.at &&
+       a.latest?.text === b.latest?.text &&
+       a.latest?.authorName === b.latest?.authorName &&
++      a.naturalMaxReplies === b.naturalMaxReplies &&
+       sameReplyMode(a.replyMode, b.replyMode) &&
+       sameMembers(a.members, b.members) &&
+       sameRemoteMembers(a.remoteMembers, b.remoteMembers) &&
+diff --git a/src/shared/bot-types.ts b/src/shared/bot-types.ts
+index 31ca3c9a..3068a44f 100644
+--- a/src/shared/bot-types.ts
++++ b/src/shared/bot-types.ts
+@@ -52,6 +52,23 @@ export {
+   type BotLarkLink
+ } from './bots/bot-record-schemas'
+ 
++export {
++  BOT_PARTICIPATION_EFFORTS,
++  BOT_PARTICIPATION_MODEL_AUTO,
++  BotParticipationEffortSchema,
++  BotParticipationModelSchema,
++  botParticipationEffort,
++  botParticipationEffortChoices,
++  botParticipationEffortLabel,
++  botParticipationEffortSupported,
++  botParticipationModel,
++  botParticipationModelChoices,
++  validateBotParticipationSettings,
++  type BotParticipationEffort,
++  type BotParticipationEffortChoice,
++  type BotParticipationModelChoice
++} from './bots/bot-participation'
++
+ export function isBotAgent(agent: string): agent is BotAgent {
+   return BOT_AGENTS.some((entry) => entry === agent)
+ }
+diff --git a/src/shared/bots/bot-group-audience-label.ts b/src/shared/bots/bot-group-audience-label.ts
+new file mode 100644
+index 00000000..28ae5f4c
+--- /dev/null
++++ b/src/shared/bots/bot-group-audience-label.ts
+@@ -0,0 +1,42 @@
++import type { Bot } from '../bot-types'
++import type { botGroupDraftAudience } from './bot-group-mentions'
++import { roomMemberIds, roomNamed } from './bot-group-mentions'
++
++export type BotGroupLabelTranslate = (
++  key: string,
++  fallback: string,
++  values?: { count: number }
++) => string
++
++/** The Replies control's words for a draft's audience, in the caller's language. */
++export function formatBotGroupAudience(
++  audience: ReturnType<typeof botGroupDraftAudience>,
++  group: Parameters<typeof botGroupDraftAudience>[1],
++  bots: readonly Pick<Bot, 'id' | 'name'>[],
++  t: BotGroupLabelTranslate
++): string {
++  if (audience === 'invalid') {
++    return t('bots.groups.correctMention', 'Correct mention')
++  }
++  const { ids } = audience
++  if (!audience.addressed && group.replyMode.kind === 'all') {
++    return t('bots.groups.allBots', 'All bots')
++  }
++  if (!audience.addressed && group.replyMode.kind === 'natural') {
++    return t('bots.groups.natural', 'Natural')
++  }
++  if (ids.length === 0) {
++    return t('bots.groups.onlyWhenMentioned', 'Only when mentioned')
++  }
++  if (ids.length === 1) {
++    // A remote member is named by its key, so it is found among the room's members, not this
++    // computer's bots.
++    return (
++      roomNamed(group, bots).find((bot) => bot.id === ids[0])?.name ??
++      t('bots.groups.unavailableBot', 'Unavailable bot')
++    )
++  }
++  return ids.length === roomMemberIds(group).length
++    ? t('bots.groups.allBotsCount', 'All bots · {{count}}', { count: ids.length })
++    : t('bots.groups.mentionedCount', '{{count}} mentioned', { count: ids.length })
++}
+diff --git a/src/shared/bots/bot-group-command-schemas.ts b/src/shared/bots/bot-group-command-schemas.ts
+index 14bba82e..0f13b28a 100644
+--- a/src/shared/bots/bot-group-command-schemas.ts
++++ b/src/shared/bots/bot-group-command-schemas.ts
+@@ -2,6 +2,7 @@ import * as z from 'zod'
+ import { AGENT_SESSION_MESSAGE_IMAGE_MAX_COUNT } from '../agent-session/agent-session-attachments'
+ import { BotNameSchema } from './bot-record-schemas'
+ import {
++  BotGroupNaturalMaxRepliesSchema,
+   BotGroupRemoteBotsSchema as RemoteBots,
+   BotGroupThreadName as ThreadName,
+   BotGroupReplyMode
+@@ -17,7 +18,9 @@ export const BotGroupCreate = lazyZodSchema(() =>
+   z.object({
+     name: BotNameSchema,
+     botIds: z.array(z.string().min(1)).min(1).max(32),
+-    remoteBots: RemoteBots.optional()
++    remoteBots: RemoteBots.optional(),
++    replyMode: BotGroupReplyMode.optional(),
++    naturalMaxReplies: BotGroupNaturalMaxRepliesSchema.optional()
+   })
+ )
+ 
+@@ -51,7 +54,9 @@ export const BotGroupUpdate = lazyZodSchema(() =>
+     botIds: z.array(z.string().min(1)).min(1).max(32).optional(),
+     /** The whole remote roster when present; absent keeps it. */
+     remoteBots: RemoteBots.optional(),
+-    replyMode: BotGroupReplyMode.optional()
++    replyMode: BotGroupReplyMode.optional(),
++    /** Finite max replies cap for Natural mode; null resets to the default (4). */
++    naturalMaxReplies: BotGroupNaturalMaxRepliesSchema.nullable().optional()
+   })
+ )
+ 
+diff --git a/src/shared/bots/bot-group-mentions.ts b/src/shared/bots/bot-group-mentions.ts
+index 92a44bfd..8fa79313 100644
+--- a/src/shared/bots/bot-group-mentions.ts
++++ b/src/shared/bots/bot-group-mentions.ts
+@@ -134,7 +134,7 @@ export function remoteMemberKey(member: Pick<BotGroupRemoteMember, 'environmentI
+ type RoomRoster = Pick<Room, 'members' | 'remoteMembers'>
+ 
+ /** The room's members as mentions name them: local bots by id, remote ones by their key. */
+-function roomNamed(group: RoomRoster, bots: readonly Named[]): Named[] {
++export function roomNamed(group: RoomRoster, bots: readonly Named[]): Named[] {
+   return [
+     ...bots.filter((bot) => group.members.some((member) => member.botId === bot.id)),
+     ...(group.remoteMembers ?? []).map((member) => ({
+@@ -144,7 +144,7 @@ function roomNamed(group: RoomRoster, bots: readonly Named[]): Named[] {
+   ]
+ }
+ 
+-function roomMemberIds(group: RoomRoster): string[] {
++export function roomMemberIds(group: RoomRoster): string[] {
+   return [
+     ...group.members.map((member) => member.botId),
+     ...(group.remoteMembers ?? []).map(remoteMemberKey)
+@@ -291,41 +291,7 @@ export function botGroupDraftAudience(
+     : { ids: replyModeAudience(group), addressed: false }
+ }
+ 
+-export type BotGroupLabelTranslate = (
+-  key: string,
+-  fallback: string,
+-  values?: { count: number }
+-) => string
+-
+-/** The Replies control's words for a draft's audience, in the caller's language. */
+-export function formatBotGroupAudience(
+-  audience: ReturnType<typeof botGroupDraftAudience>,
+-  group: Room,
+-  bots: readonly Named[],
+-  t: BotGroupLabelTranslate
+-): string {
+-  if (audience === 'invalid') {
+-    return t('bots.groups.correctMention', 'Correct mention')
+-  }
+-  const { ids } = audience
+-  if (!audience.addressed && group.replyMode.kind === 'all') {
+-    return t('bots.groups.allBots', 'All bots')
+-  }
+-  if (ids.length === 0) {
+-    return t('bots.groups.onlyWhenMentioned', 'Only when mentioned')
+-  }
+-  if (ids.length === 1) {
+-    // A remote member is named by its key, so it is found among the room's members, not this
+-    // computer's bots.
+-    return (
+-      roomNamed(group, bots).find((bot) => bot.id === ids[0])?.name ??
+-      t('bots.groups.unavailableBot', 'Unavailable bot')
+-    )
+-  }
+-  return ids.length === roomMemberIds(group).length
+-    ? t('bots.groups.allBotsCount', 'All bots · {{count}}', { count: ids.length })
+-    : t('bots.groups.mentionedCount', '{{count}} mentioned', { count: ids.length })
+-}
++export { formatBotGroupAudience, type BotGroupLabelTranslate } from './bot-group-audience-label'
+ 
+ /** The one bot a draft reaches, whose model and permissions the composer can show. */
+ export function botGroupSingleRecipient(
+diff --git a/src/shared/bots/bot-group-record-schema.ts b/src/shared/bots/bot-group-record-schema.ts
+index 77dfa213..36fdefae 100644
+--- a/src/shared/bots/bot-group-record-schema.ts
++++ b/src/shared/bots/bot-group-record-schema.ts
+@@ -16,11 +16,26 @@ export const StoredBotFailureSchema = lazyZodSchema(() =>
+     .catch(undefined)
+ )
+ 
++export const BOT_GROUP_NATURAL_MAX_REPLIES_DEFAULT = 4
++export const BOT_GROUP_NATURAL_MAX_REPLIES_MIN = 1
++export const BOT_GROUP_NATURAL_MAX_REPLIES_MAX = 32
++
++export const BotGroupNaturalMaxRepliesSchema = lazyZodSchema(() =>
++  z.number().int().min(BOT_GROUP_NATURAL_MAX_REPLIES_MIN).max(BOT_GROUP_NATURAL_MAX_REPLIES_MAX)
++)
++
++export function botGroupNaturalMaxReplies(group: {
++  naturalMaxReplies?: number | undefined
++}): number {
++  return group.naturalMaxReplies ?? BOT_GROUP_NATURAL_MAX_REPLIES_DEFAULT
++}
++
+ export const BotGroupReplyMode = lazyZodSchema(() =>
+   z.discriminatedUnion('kind', [
+     z.object({ kind: z.literal('bot'), botId: z.string().min(1) }),
+     z.object({ kind: z.literal('all') }),
+-    z.object({ kind: z.literal('mentions') })
++    z.object({ kind: z.literal('mentions') }),
++    z.object({ kind: z.literal('natural') })
+   ])
+ )
+ 
+@@ -123,6 +138,8 @@ export const BotGroupSchema = lazyZodSchema(() =>
+     formerSessionIds: FormerSessionIds,
+     threads: z.array(BotGroupThreadSchema).optional(),
+     replyMode: BotGroupReplyMode,
++    /** Max bot replies per human message in Natural mode; absent uses BOT_GROUP_NATURAL_MAX_REPLIES_DEFAULT (4). */
++    naturalMaxReplies: BotGroupNaturalMaxRepliesSchema.optional().catch(undefined),
+     /** Listed beside the record, never in it: its place in the sidebar, set by a drag. */
+     sidebarOrder: z.number().int().nonnegative().optional(),
+     /** Listed beside the record, never in it. Older hosts list neither. */
+diff --git a/src/shared/bots/bot-group-schema.ts b/src/shared/bots/bot-group-schema.ts
+index 300b622a..aa1e04a4 100644
+--- a/src/shared/bots/bot-group-schema.ts
++++ b/src/shared/bots/bot-group-schema.ts
+@@ -12,8 +12,13 @@ import { lazyZodSchema } from '../schema/lazy-zod-schema'
+ import { BotGroupRemoteMemberSchema, StoredBotFailureSchema } from './bot-group-record-schema'
+ 
+ export {
++  BOT_GROUP_NATURAL_MAX_REPLIES_DEFAULT,
++  BOT_GROUP_NATURAL_MAX_REPLIES_MAX,
++  BOT_GROUP_NATURAL_MAX_REPLIES_MIN,
++  botGroupNaturalMaxReplies,
+   cutBotGroupThreadTitle,
+   BotGroupLatestSchema,
++  BotGroupNaturalMaxRepliesSchema,
+   BotGroupPeerScopeSchema,
+   BotGroupRemoteBotsSchema,
+   BotGroupRemoteMemberSchema,
+diff --git a/src/shared/bots/bot-group.ts b/src/shared/bots/bot-group.ts
+index 228c316b..6025d750 100644
+--- a/src/shared/bots/bot-group.ts
++++ b/src/shared/bots/bot-group.ts
+@@ -43,6 +43,11 @@ export {
+ } from './bot-group-turn-end'
+ 
+ export {
++  BOT_GROUP_NATURAL_MAX_REPLIES_DEFAULT,
++  BOT_GROUP_NATURAL_MAX_REPLIES_MAX,
++  BOT_GROUP_NATURAL_MAX_REPLIES_MIN,
++  botGroupNaturalMaxReplies,
++  BotGroupNaturalMaxRepliesSchema,
+   BotGroupReplyMode,
+   botGroupOwnerMessageBlocks,
+   botGroupTurnReplyText,
+diff --git a/src/shared/bots/bot-participation-updates.ts b/src/shared/bots/bot-participation-updates.ts
+new file mode 100644
+index 00000000..6cde19fc
+--- /dev/null
++++ b/src/shared/bots/bot-participation-updates.ts
+@@ -0,0 +1,36 @@
++import type { Bot } from '../bot-types'
++import { BOT_PARTICIPATION_MODEL_AUTO, botParticipationEffortSupported } from './bot-participation'
++
++type ParticipationUpdates = {
++  readonly participationModel?: string | null
++  readonly participationEffort?: Bot['participationEffort'] | null
++}
++
++/** Applies a bot update's participation fields to `next`. A changed agent drops a listed
++ *  participation model and the effort; a new model drops an effort it doesn't support. */
++export function applyBotParticipationUpdates(
++  next: Bot,
++  { participationModel, participationEffort }: ParticipationUpdates,
++  agentChanged: boolean
++): void {
++  if (participationModel === null) {
++    delete next.participationModel
++  } else if (participationModel !== undefined) {
++    next.participationModel = participationModel
++  } else if (agentChanged && next.participationModel !== BOT_PARTICIPATION_MODEL_AUTO) {
++    delete next.participationModel
++  }
++  if (participationEffort === null) {
++    delete next.participationEffort
++  } else if (participationEffort !== undefined) {
++    next.participationEffort = participationEffort
++  } else if (agentChanged) {
++    delete next.participationEffort
++  } else if (
++    participationModel !== undefined &&
++    next.participationEffort !== undefined &&
++    !botParticipationEffortSupported(next.agent, next.participationModel, next.participationEffort)
++  ) {
++    delete next.participationEffort
++  }
++}
+diff --git a/src/shared/bots/bot-participation.ts b/src/shared/bots/bot-participation.ts
+new file mode 100644
+index 00000000..6482309c
+--- /dev/null
++++ b/src/shared/bots/bot-participation.ts
+@@ -0,0 +1,313 @@
++import * as z from 'zod'
++import { lazyZodSchema } from '../schema/lazy-zod-schema'
++import type { AgentSessionModelCatalogResult } from '../agent-session/agent-session-wire'
++import {
++  findCatalogModel,
++  findCatalogOption,
++  getAgentSessionOptionLaunchCatalog
++} from '../agent-session/options/agent-session-option-catalog'
++import {
++  ANTIGRAVITY_EFFORT_LEVELS,
++  isAntigravityLeveledModel
++} from '../agent-session/options/catalog-providers/agent-session-option-catalog-antigravity'
++import {
++  isPiModelOptionId,
++  piModelOptionIdRefusal
++} from '../agent-session/options/catalog-providers/agent-session-option-catalog-pi'
++import { confirmsListedEffortAtSend } from '../agent-session/options/model-catalog/agent-model-catalog-ownership'
++import { orderEffortLevels } from '../agent-session/options/view/effort-level-order'
++import type { BOT_AGENTS } from './bot-agents'
++
++type BotAgent = (typeof BOT_AGENTS)[number]
++
++export const BOT_PARTICIPATION_MODEL_AUTO = 'auto' as const
++
++/** Supported effort values across Orca harnesses for Natural group participation checks. */
++export const BOT_PARTICIPATION_EFFORTS = [
++  'off',
++  'none',
++  'minimal',
++  'low',
++  'medium',
++  'high',
++  'xhigh',
++  'max',
++  'ultra',
++  'persistent'
++] as const
++
++export type BotParticipationEffort = (typeof BOT_PARTICIPATION_EFFORTS)[number]
++
++const PARTICIPATION_EFFORT_SET: ReadonlySet<string> = new Set(BOT_PARTICIPATION_EFFORTS)
++
++const PARTICIPATION_EFFORT_LABELS: Readonly<Record<BotParticipationEffort, string>> = {
++  off: 'Off',
++  none: 'None',
++  minimal: 'Minimal',
++  low: 'Low',
++  medium: 'Medium',
++  high: 'High',
++  xhigh: 'Extra high',
++  max: 'Max',
++  ultra: 'Ultra',
++  persistent: 'Persistent'
++}
++
++/** `'auto'` or a trimmed, control-character-free, non-flag harness model identifier. */
++export const BotParticipationModelSchema = lazyZodSchema(() =>
++  z
++    .string()
++    .min(1)
++    .max(256)
++    .refine(
++      (value) =>
++        value.trim() === value &&
++        !/\p{Cc}/u.test(value) &&
++        !value.startsWith('-'),
++      'Invalid participation model'
++    )
++)
++
++export const BotParticipationEffortSchema = lazyZodSchema(() =>
++  z.enum(BOT_PARTICIPATION_EFFORTS)
++)
++
++export type BotParticipationModelChoice = {
++  id: string
++  label: string
++  description?: string
++}
++
++export type BotParticipationEffortChoice = {
++  value: BotParticipationEffort
++  label: string
++}
++
++export function isBotParticipationEffort(value: string): value is BotParticipationEffort {
++  return PARTICIPATION_EFFORT_SET.has(value)
++}
++
++export function botParticipationEffortLabel(effort: BotParticipationEffort): string {
++  return PARTICIPATION_EFFORT_LABELS[effort]
++}
++
++/** Effective participation model for a bot: `'auto'` when unset (preserves migrated bots). */
++export function botParticipationModel(
++  bot: { participationModel?: string | undefined }
++): string {
++  return bot.participationModel ?? BOT_PARTICIPATION_MODEL_AUTO
++}
++
++/** Effective explicit participation effort override for a bot, if configured. */
++export function botParticipationEffort(
++  bot: { participationEffort?: BotParticipationEffort | undefined }
++): BotParticipationEffort | undefined {
++  return bot.participationEffort
++}
++
++function isClosedStaticModelCatalog(agent: BotAgent): boolean {
++  const catalog = getAgentSessionOptionLaunchCatalog(agent)
++  return Boolean(
++    catalog &&
++      catalog.models.length > 0 &&
++      !catalog.unknownModelOptions &&
++      !catalog.listModels &&
++      !catalog.discoveredModelsAreAuthoritative
++  )
++}
++
++function dedupeEffortChoices(
++  raw: readonly { value: string; label?: string }[]
++): BotParticipationEffortChoice[] {
++  const byValue = new Map<BotParticipationEffort, string>()
++  for (const item of raw) {
++    if (isBotParticipationEffort(item.value) && !byValue.has(item.value)) {
++      byValue.set(item.value, item.label || botParticipationEffortLabel(item.value))
++    }
++  }
++  return orderEffortLevels([...byValue].map(([value, label]) => ({ value, label })))
++}
++
++/** Valid non-Auto model choices for a bot's harness, combining discovered and static catalogs. */
++export function botParticipationModelChoices(
++  agent: BotAgent,
++  discoveredCatalog?: AgentSessionModelCatalogResult | null,
++  savedModel?: string
++): BotParticipationModelChoice[] {
++  const catalog = getAgentSessionOptionLaunchCatalog(agent)
++  const discovered =
++    discoveredCatalog && discoveredCatalog.origin !== 'unknown' && discoveredCatalog.models.length > 0
++      ? discoveredCatalog.models
++      : null
++  const source: readonly BotParticipationModelChoice[] = discovered
++    ? discovered.map((model) => ({
++        id: model.id,
++        label: model.label || model.id,
++        ...(model.description ? { description: model.description } : {})
++      }))
++    : (catalog?.models ?? []).map((model) => ({
++        id: model.id,
++        label: model.label || model.id,
++        ...(model.description ? { description: model.description } : {})
++      }))
++  const seen = new Set<string>([BOT_PARTICIPATION_MODEL_AUTO])
++  const choices: BotParticipationModelChoice[] = []
++  for (const model of source) {
++    if (!seen.has(model.id)) {
++      seen.add(model.id)
++      choices.push(model)
++    }
++  }
++  if (savedModel && savedModel !== BOT_PARTICIPATION_MODEL_AUTO && !seen.has(savedModel)) {
++    choices.push({ id: savedModel, label: savedModel })
++  }
++  return choices
++}
++
++/** Effort choices supported by `(agent, modelId)` for participation checks. */
++export function botParticipationEffortChoices(
++  agent: BotAgent,
++  modelId?: string,
++  discoveredCatalog?: AgentSessionModelCatalogResult | null
++): BotParticipationEffortChoice[] {
++  const explicitModel =
++    modelId && modelId !== BOT_PARTICIPATION_MODEL_AUTO ? modelId : undefined
++
++  // A leveled Antigravity model id embeds its effort level directly.
++  if (explicitModel && isAntigravityLeveledModel(agent, explicitModel)) {
++    return []
++  }
++
++  if (discoveredCatalog && discoveredCatalog.origin !== 'unknown' && explicitModel) {
++    const discovered = discoveredCatalog.models.find((model) => model.id === explicitModel)
++    if (discovered) {
++      if (
++        discovered.levelVariants === true ||
++        (discovered.effortsKnown === false && confirmsListedEffortAtSend(agent))
++      ) {
++        return []
++      }
++      return dedupeEffortChoices(
++        discovered.efforts.map((effort) => ({
++          value: effort.value,
++          label: effort.label
++        }))
++      )
++    }
++  }
++
++  const catalog = getAgentSessionOptionLaunchCatalog(agent)
++  if (!catalog) {
++    return []
++  }
++
++  if (explicitModel) {
++    const staticModel = findCatalogModel(catalog, explicitModel)
++    if (staticModel) {
++      const effortOption = findCatalogOption(staticModel, 'effort')
++      return effortOption?.kind.type === 'select'
++        ? dedupeEffortChoices(effortOption.kind.choices)
++        : []
++    }
++  }
++
++  if (agent === 'antigravity') {
++    if (discoveredCatalog && discoveredCatalog.origin !== 'unknown') {
++      const discoveredEfforts = discoveredCatalog.models.flatMap((model) =>
++        model.levelVariants === true
++          ? []
++          : model.efforts.map((effort) => ({ value: effort.value, label: effort.label }))
++      )
++      if (discoveredEfforts.length > 0) {
++        return dedupeEffortChoices(discoveredEfforts)
++      }
++    }
++    return dedupeEffortChoices(
++      ANTIGRAVITY_EFFORT_LEVELS.map((value) => ({
++        value,
++        label: botParticipationEffortLabel(value)
++      }))
++    )
++  }
++
++  const fallbackEffort = catalog.unknownModelOptions?.find((option) => option.id === 'effort')
++  if (fallbackEffort?.kind.type === 'select') {
++    return dedupeEffortChoices(fallbackEffort.kind.choices)
++  }
++
++  return []
++}
++
++function hasDynamicEffortCatalog(agent: BotAgent): boolean {
++  const catalog = getAgentSessionOptionLaunchCatalog(agent)
++  if (!catalog) {
++    return true
++  }
++  return (
++    catalog.models.length === 0 &&
++    !catalog.unknownModelOptions?.some((option) => option.id === 'effort') &&
++    agent !== 'antigravity'
++  )
++}
++
++/** Whether `effort` is supported for `(agent, modelId)`. */
++export function botParticipationEffortSupported(
++  agent: BotAgent,
++  modelId: string | undefined,
++  effort: BotParticipationEffort,
++  discoveredCatalog?: AgentSessionModelCatalogResult | null
++): boolean {
++  const explicitModel =
++    modelId && modelId !== BOT_PARTICIPATION_MODEL_AUTO ? modelId : undefined
++  if (explicitModel && isAntigravityLeveledModel(agent, explicitModel)) {
++    return false
++  }
++  const choices = botParticipationEffortChoices(agent, modelId, discoveredCatalog)
++  if (choices.length > 0) {
++    return choices.some((choice) => choice.value === effort)
++  }
++  if (!discoveredCatalog && hasDynamicEffortCatalog(agent)) {
++    return isBotParticipationEffort(effort)
++  }
++  return false
++}
++
++/** Validates `(participationModel, participationEffort)` against `agent`'s harness rules. */
++export function validateBotParticipationSettings(
++  agent: BotAgent,
++  model: string | undefined,
++  effort: BotParticipationEffort | undefined
++): string | null {
++  if (model !== undefined) {
++    if (!BotParticipationModelSchema.safeParse(model).success) {
++      return 'Invalid participation model.'
++    }
++    if (model !== BOT_PARTICIPATION_MODEL_AUTO) {
++      if (agent === 'pi' && !isPiModelOptionId(model)) {
++        return piModelOptionIdRefusal(model) ?? 'Invalid Pi participation model.'
++      }
++      if (isClosedStaticModelCatalog(agent)) {
++        const catalog = getAgentSessionOptionLaunchCatalog(agent)
++        if (catalog && !findCatalogModel(catalog, model)) {
++          return `Model ${model} is not supported by ${agent}.`
++        }
++      }
++    }
++  }
++  if (effort !== undefined) {
++    if (!BotParticipationEffortSchema.safeParse(effort).success) {
++      return 'Invalid participation effort.'
++    }
++    if (
++      model &&
++      model !== BOT_PARTICIPATION_MODEL_AUTO &&
++      isAntigravityLeveledModel(agent, model)
++    ) {
++      return `Model ${model} already sets its own effort level.`
++    }
++    if (!botParticipationEffortSupported(agent, model, effort)) {
++      return `Participation effort "${effort}" is not supported for ${agent}${model && model !== BOT_PARTICIPATION_MODEL_AUTO ? ` (${model})` : ''}.`
++    }
++  }
++  return null
++}
+diff --git a/src/shared/bots/bot-record-schemas.ts b/src/shared/bots/bot-record-schemas.ts
+index 872f652b..847090e3 100644
+--- a/src/shared/bots/bot-record-schemas.ts
++++ b/src/shared/bots/bot-record-schemas.ts
+@@ -1,4 +1,5 @@
+ import { BotRoleSchema } from './bot-role'
++import { BotParticipationEffortSchema, BotParticipationModelSchema } from './bot-participation'
+ import * as z from 'zod'
+ import { BotImportedFromSchema } from './bot-import'
+ import { BotSharedFromSchema } from './bot-shared-from'
+@@ -189,6 +190,10 @@ export const BotSchema = lazyZodSchema(() =>
+     /** The owner's model and options for `agent`; absent on older bots and dropped by older hosts. */
+     // A malformed value reads as unset rather than losing the whole bot.
+     launch: BotLaunchSchema.optional().catch(undefined),
++    /** Natural group participation model (`'auto'` or a valid harness model id); independent of `launch`. */
++    participationModel: BotParticipationModelSchema.optional().catch(undefined),
++    /** Natural group participation effort override (e.g. `'minimal'`); independent of `launch`. */
++    participationEffort: BotParticipationEffortSchema.optional().catch(undefined),
+     notifications: BotNotificationsSchema,
+     members: z.array(BotMemberSchema).max(BOT_MAX_MEMBERS),
+     shares: BotSharesSchema.optional().catch(undefined), // Orca accounts and invites; members: Slack/GitHub/Linear-only
+diff --git a/src/shared/rpc-contract/bots-lifecycle-params.ts b/src/shared/rpc-contract/bots-lifecycle-params.ts
+index 8e64bd81..ac0ed97f 100644
+--- a/src/shared/rpc-contract/bots-lifecycle-params.ts
++++ b/src/shared/rpc-contract/bots-lifecycle-params.ts
+@@ -1,4 +1,8 @@
+ import { BotRoleSchema } from '../bots/bot-role'
++import {
++  BotParticipationEffortSchema,
++  BotParticipationModelSchema
++} from '../bots/bot-participation'
+ import { TIDY_UP_EVERY_CHOICES, TidyUpTimeSchema } from '../bots/bot-tidy-up'
+ import * as z from 'zod'
+ import { lazyZodSchema } from '../schema/lazy-zod-schema'
+@@ -55,6 +59,10 @@ export const BotCreate = lazyZodSchema(() =>
+     agent: z.enum(BOT_AGENTS).optional(),
+     /** The model and options picked for `agent`; absent, its chats start on the native chat defaults. */
+     launch: BotLaunchSchema.optional(),
++    /** Natural group participation model (`'auto'` or a valid harness model id); independent of `launch`. */
++    participationModel: BotParticipationModelSchema.optional(),
++    /** Natural group participation effort override; independent of `launch`. */
++    participationEffort: BotParticipationEffortSchema.optional(),
+     /** Absent, its chats follow the native chat permission default. */
+     permissionMode: z.enum(AGENT_CHAT_PERMISSION_MODES).optional(),
+     /** Absent, the bot gets a random mascot. */
+@@ -165,6 +173,10 @@ export const BotUpdate = lazyZodSchema(() =>
+         permissionMode: z.enum(AGENT_CHAT_PERMISSION_MODES).nullable().optional(),
+         /** null clears it; a new agent without one clears it too, since it belongs to the old agent. */
+         launch: BotLaunchSchema.nullable().optional(),
++        /** null clears to auto; independent of speaking `launch`. */
++        participationModel: BotParticipationModelSchema.nullable().optional(),
++        /** null clears the effort override; independent of speaking `launch`. */
++        participationEffort: BotParticipationEffortSchema.nullable().optional(),
+         notifications: BotNotificationsSchema.optional(),
+         members: z.array(BotMemberSchema).max(BOT_MAX_MEMBERS).optional(),
+         /** Takes one person off Who can ask, on the host, so a concurrent edit is kept. */
+diff --git a/src/shared/rpc-contract/bots-params.ts b/src/shared/rpc-contract/bots-params.ts
+index 2df0d504..604a3f2b 100644
+--- a/src/shared/rpc-contract/bots-params.ts
++++ b/src/shared/rpc-contract/bots-params.ts
+@@ -16,6 +16,7 @@ import { botLookAround, patchLookAround } from '../bots/bot-look-around'
+ import { withBotOfferAnswer } from '../bots/bot-offer-answers'
+ import { type BotCancelledWait, withBotCancelledWait } from '../bots/bot-cancelled-waits'
+ import { withUnrecordedBotHomeAgents } from '../bots/bot-home-of'
++import { applyBotParticipationUpdates } from '../bots/bot-participation-updates'
+ import { OptionalBoolean, OptionalString, requiredString } from './rpc-param-primitives'
+ import type { BotCreate, BotDelete, BotUpdate } from './bots-lifecycle-params'
+ 
+@@ -224,6 +225,8 @@ export function applyBotUpdates(bot: Bot, updates: BotHostUpdates): Bot {
+   const {
+     permissionMode,
+     launch,
++    participationModel,
++    participationEffort,
+     projectId,
+     removeMember,
+     removeMembers,
+@@ -334,12 +337,12 @@ export function applyBotUpdates(bot: Bot, updates: BotHostUpdates): Bot {
+   } else if (role !== undefined) {
+     next.role = role
+   }
++  const agentChanged = rest.agent !== undefined && rest.agent !== bot.agent
+   if (launch) {
+     next.launch = launch
+-  } else if (launch === null || (rest.agent !== undefined && rest.agent !== bot.agent)) {
++  } else if (launch === null || agentChanged) {
+     delete next.launch
+   }
+-  return rest.agent !== undefined && rest.agent !== bot.agent
+-    ? withUnrecordedBotHomeAgents(next, bot.agent)
+-    : next
++  applyBotParticipationUpdates(next, { participationModel, participationEffort }, agentChanged)
++  return agentChanged ? withUnrecordedBotHomeAgents(next, bot.agent) : next
+ }

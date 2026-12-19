@@ -646,9 +646,21 @@ Treat a bump as a hardware change and test it on the device.
   models` when Codex moves; if upstream adds a Codex listing of its own, drop
   the patch. Rebase
   [`codex-model-settings.patch`](../pkgs/orca-ade/codex-model-settings.patch)
-  last: `openCodexThread` puts `codexModelSettings` for the launch's model under
-  the thread config of `thread/start` and `thread/resume` (see Codex above). If
-  upstream opens Chat threads somewhere else, follow it. Rebase
+  after it: `openCodexThread` puts `codexModelSettings` for the launch's model
+  under the thread config of `thread/start` and `thread/resume` (see Codex
+  above). If upstream opens Chat threads somewhere else, follow it. Rebase
+  [`bot-group-natural-settings.patch`](../pkgs/orca-ade/bot-group-natural-settings.patch)
+  last. It adds Natural, a bot group reply mode (`replyMode.kind`
+  `natural`, with the room's `naturalMaxReplies`, 1 to 32 and 4 when absent),
+  to the record and RPC schemas, persistence, the desktop reply picker and
+  members dialog and the phone's replies sheet, and gives each bot participation
+  settings (`participationModel`, `auto` or a listed model, and
+  `participationEffort`). Rooms and bots saved without these fields read as
+  before; an upstream build drops them when it next saves one. To keep upstream's
+  files under their line limits, the members dialog's reply controls live in
+  `BotGroupReplySettings.tsx`, the Replies label in `bot-group-audience-label.ts`
+  (re-exported from `bot-group-mentions.ts`), and the update and create helpers
+  in `bot-participation-updates.ts` and `bot-group-reply-settings.ts`. Rebase
   [`agent-resume-wrapper.patch`](../pkgs/orca-ade/agent-resume-wrapper.patch),
   which runs the Claude, Codex, Muse and Antigravity resumes Orca starts when it
   reopens through `agentResumeWrapper` as `<wrapper> <agent> <args>`, for local
