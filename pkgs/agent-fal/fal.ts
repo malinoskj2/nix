@@ -3,7 +3,7 @@ import { mkdtemp, open, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { hostAllowed } from "./config.ts";
-import type { Config } from "./config.ts";
+import type { Allowance, Config } from "./config.ts";
 import { Ledger, utcDay } from "./ledger.ts";
 import type { SubmitRecord } from "./ledger.ts";
 import {
@@ -138,9 +138,31 @@ export class Fal {
     return { status: response.status, body };
   }
 
-  models(): JsonObject {
+  // Fails closed: a name the config doesn't hold refuses every submit through that socket.
+  private allowance(name: string | null): Allowance | null {
+    if (name === null) return null;
+    const found = this.config.allowances.find((entry) => entry.name === name);
+    if (found === undefined) throw new Refused(`the fal allowance ${clip(name, 60)} isn't configured; ask the user`);
+    return found;
+  }
+
+  private allowanceActive(allowance: Allowance | null): allowance is Allowance {
+    const now = this.now();
+    return allowance !== null && now >= allowance.since && now < allowance.expires;
+  }
+
+  models(allowanceName: string | null = null): JsonObject {
     const spent = this.ledger.spent(utcDay(this.now()));
+    const allowance = this.allowance(allowanceName);
+    const used = allowance === null ? null : this.ledger.allowanceSpent(allowance);
     return {
+      ...(allowance === null || used === null ? {} : {
+        allowance: {
+          name: allowance.name, budgetUsd: allowance.budgetUsd, spentUsd: used.usd,
+          remainingUsd: money(Math.max(0, allowance.budgetUsd - used.usd)), active: this.allowanceActive(allowance),
+          since: new Date(allowance.since).toISOString(), expires: new Date(allowance.expires).toISOString(),
+        },
+      }),
       ok: true,
       endpoints: Object.entries(this.config.endpoints).map(([id, endpoint]) => ({ id, ...endpoint })),
       others: "any other endpoint is allowed when fal's pricing estimate can price the request",
@@ -240,13 +262,22 @@ export class Fal {
     }
   }
 
-  private checkCaps(cost: number, endpoint: string): void {
+  // An active allowance replaces only the daily dollar cap, with a budget for its whole window; its
+  // spend still counts toward everyone's day, so other callers never get more than before.
+  private checkCaps(cost: number, endpoint: string, allowance: Allowance | null): void {
     const { perRequestUsd, perDayUsd, perDayRequests } = this.config.limits;
     if (cost > perRequestUsd) {
       throw new Refused(`${endpoint} would cost up to ${usd(cost)}, over the ${usd(perRequestUsd)} per-request cap`);
     }
     const spent = this.ledger.spent(utcDay(this.now()));
     if (spent.requests + 1 > perDayRequests) throw new Refused(`today's cap of ${perDayRequests} fal requests is used up (UTC day)`);
+    if (this.allowanceActive(allowance)) {
+      const used = this.ledger.allowanceSpent(allowance);
+      if (money(used.usd + cost) > allowance.budgetUsd) {
+        throw new Refused(`${usd(cost)} more would pass the ${allowance.name} allowance of ${usd(allowance.budgetUsd)} (${usd(used.usd)} used since ${new Date(allowance.since).toISOString()}); ask the user`);
+      }
+      return;
+    }
     if (money(spent.usd + cost) > perDayUsd) {
       throw new Refused(`${usd(cost)} more would pass today's ${usd(perDayUsd)} fal cap (${usd(spent.usd)} spent, UTC day)`);
     }
@@ -315,7 +346,8 @@ export class Fal {
     return value;
   }
 
-  async submit(request: JsonObject, caller: Caller): Promise<JsonObject> {
+  async submit(request: JsonObject, caller: Caller, allowanceName: string | null = null): Promise<JsonObject> {
+    const allowance = this.allowance(allowanceName);
     const endpoint = string(request["endpoint"]);
     if (!ENDPOINT.test(endpoint)) throw new Refused(`${clip(endpoint, 120) || "that"} isn't a fal endpoint id, such as owner/model/task`);
     const known = Object.hasOwn(this.config.endpoints, endpoint);
@@ -335,7 +367,7 @@ export class Fal {
       }
     };
     guard();
-    this.checkCaps(configured, endpoint);
+    this.checkCaps(configured, endpoint, allowance);
 
     const urls: string[] = [];
     for (const file of uploads) urls.push(await this.upload(file));
@@ -351,16 +383,17 @@ export class Fal {
 
     const record = await this.ledger.withLock(() => {
       guard();
-      this.checkCaps(cost, endpoint);
+      this.checkCaps(cost, endpoint, allowance);
       const entry: SubmitRecord = {
         id: randomUUID(), requestId: null, endpoint, inputHash, cost, status: "submitting", ts: this.now(), caller,
         statusUrl: null, responseUrl: null, cancelUrl: null,
+        ...(allowance === null ? {} : { allowance: allowance.name }),
       };
       this.ledger.records.push(entry);
       this.ledger.save(this.now());
       return entry;
     });
-    this.log({ event: "submit", endpoint, cost, caller, uploads: uploads.length });
+    this.log({ event: "submit", endpoint, cost, caller, uploads: uploads.length, allowance: allowance?.name ?? null });
 
     let response: Response;
     let body: unknown = null;

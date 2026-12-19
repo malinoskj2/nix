@@ -69,6 +69,20 @@ updated host client from the same worktree or start a fresh sandbox.
   estimate for that input (the larger of its list price and total) when it is higher.
   `limits.perRequestUsd` (10), `limits.perDayUsd` (10) and `limits.perDayRequests`
   (60) refuse anything past them. Days are UTC, and every agent shares them.
+- **Allowances.** `agentBroker.fal.allowances.<name>` grants one worktree a temporary
+  budget past `perDayUsd`, which only the owner sets and removes. Each has its own socket in
+  `/run/agent-broker/fal-allowances/<name>/`, outside the shared directory, and the sandbox
+  launcher mounts it at `/run/agent-fal` instead of the shared one only in sandboxes started in
+  that `worktree` or below it, so the socket a submit arrives on is what proves its scope; host
+  processes and disposable siblings keep the shared one. Between `since` and `expires` (UTC, at
+  most 30 days apart) a submit through it skips the daily dollar cap and must fit in
+  `budgetUsd`, which counts every unrejected submit since `since` made through that socket or
+  whose self-reported caller was in the worktree, so it includes earlier and in-flight submits
+  and doesn't reset at UTC midnight. The per-request and request-count caps still apply, and its
+  spend still counts toward everyone's day, so other callers never get more than before. Outside
+  its window the socket gets the ordinary caps, and an allowance the broker doesn't know refuses
+  every submit. `fal models` through it shows what is left. Remove the entry and switch to end
+  it; sandboxes started meanwhile keep a dead socket until they restart.
 - **Submits.** Before calling fal, the broker durably records the submit and its cost
   in `/var/lib/agent-broker-fal/ledger.json`. A clear 4xx from fal releases the
   cost. No answer, a 5xx, a 408 or a response without a request id leaves it

@@ -40,6 +40,21 @@ mail_bot() {
   printf '%s\n' "$name"
 }
 
+# The socket directory of a fal allowance whose worktree holds the workdir, resolving symlinks on both.
+fal_allowance_dir() {
+  local here worktree dir real
+  here=$(cd "$workdir" 2>/dev/null && pwd -P) || return 1
+  while IFS=$'\t' read -r worktree dir; do
+    real=$(cd "$worktree" 2>/dev/null && pwd -P) || continue
+    [[ $real == "$worktree" && -d $dir ]] || continue
+    if [[ $here == "$real" || $here == "$real"/* ]]; then
+      printf '%s\n' "$dir"
+      return 0
+    fi
+  done < <(jq -r '.sandbox.falAllowances // [] | .[] | [.worktree, .dir] | @tsv' "$egress_config")
+  return 1
+}
+
 bot_socket_mounts() {
   local mail vault github bot
   bot=$(mail_bot) || return 0
@@ -105,6 +120,7 @@ egress_init() {
     fi
     fal=$(jq -r '.sandbox.fal // empty' "$egress_config")
     if [[ -n $fal && -d $fal ]]; then
+      fal=$(fal_allowance_dir) || fal=$(jq -r '.sandbox.fal' "$egress_config")
       egress_args+=(--volume "$fal:/run/agent-fal:ro")
     fi
     bot_socket_mounts

@@ -2,6 +2,7 @@ import { closeSync, fsyncSync, openSync, readFileSync, renameSync, writeFileSync
 import { dirname } from "node:path";
 import { isObject, money, Refused } from "./protocol.ts";
 import type { Caller } from "./protocol.ts";
+import type { Allowance } from "./config.ts";
 
 export type SubmitStatus = "submitting" | "submitted" | "uncertain" | "rejected";
 
@@ -19,6 +20,7 @@ export interface SubmitRecord {
   cancelUrl: string | null;
   lastStatus?: string;
   error?: string;
+  allowance?: string;
 }
 
 const RETENTION = 30 * 86400_000;
@@ -29,7 +31,8 @@ function isRecord(value: unknown): value is SubmitRecord {
   return typeof value["id"] === "string" && (value["requestId"] === null || typeof value["requestId"] === "string")
     && typeof value["endpoint"] === "string" && typeof value["inputHash"] === "string"
     && typeof value["cost"] === "number" && typeof value["ts"] === "number"
-    && typeof value["status"] === "string" && STATUSES.has(value["status"]) && isObject(value["caller"]);
+    && typeof value["status"] === "string" && STATUSES.has(value["status"]) && isObject(value["caller"])
+    && (value["allowance"] === undefined || typeof value["allowance"] === "string");
 }
 
 export function utcDay(ms: number): string {
@@ -102,6 +105,21 @@ export class Ledger {
     let requests = 0;
     for (const record of this.records) {
       if (record.status === "rejected" || utcDay(record.ts) !== day) continue;
+      usd += record.cost;
+      requests++;
+    }
+    return { usd: money(usd), requests };
+  }
+
+  // What an allowance has used: its own submits, plus any other submit whose self-reported caller
+  // was in its worktree. The self-reported part can only raise the total.
+  allowanceSpent(allowance: Allowance): { usd: number; requests: number } {
+    const within = (path: string) => path === allowance.worktree || path.startsWith(`${allowance.worktree}/`);
+    let usd = 0;
+    let requests = 0;
+    for (const record of this.records) {
+      if (record.status === "rejected" || record.ts < allowance.since) continue;
+      if (record.allowance !== allowance.name && !within(record.caller.root) && !within(record.caller.cwd)) continue;
       usd += record.cost;
       requests++;
     }

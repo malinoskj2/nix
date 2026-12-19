@@ -88,7 +88,16 @@ in
       enable = true;
       viewers = [ "jesse" ];
     };
-    fal.enable = true;
+    fal = {
+      enable = true;
+      # Temporary, owner-approved for River Boy's sabrefish Pin work: up to $25 in all, past the daily cap.
+      allowances.river-boy-sabrefish = {
+        worktree = "/home/jesse/orca/workspaces/river-boy/sabrefish";
+        budgetUsd = 25;
+        since = "2026-12-19T00:00:00Z";
+        expires = "2026-12-26T00:00:00Z";
+      };
+    };
     github = {
       enable = true;
       evidence.repo = "malinoskj2/agent-evidence";
