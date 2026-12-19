@@ -10209,7 +10209,7 @@
       "store": "media",
       "dependencies": [],
       "compatibility": "unverified",
-      "loader": "Basalt 0.7.2 qwen4exp; local-models run leases this single pack for the RAM and direct-I/O aliases; no conversion or adapter is applied",
+      "loader": "Basalt 0.10.0 qwen4exp; local-models run leases this single pack for the RAM and direct-I/O aliases; no conversion or adapter is applied",
       "files": [
         {
           "repository": "Shockem/Qwen4-35B-A3B-Uncensored-NVFP4-Basalt",
@@ -10247,6 +10247,27 @@
           "target": "qwen4exp-40x256.prof",
           "size": 40980,
           "sha256": "2a49b086aafad652b0087044751eb3c7efb4db2c520fb8ab34b9b58723c5e69a"
+        }
+      ]
+    },
+    "muse-glimmer-1.5-30b": {
+      "enabled": true,
+      "kind": "checkpoint",
+      "store": "media",
+      "dependencies": [],
+      "compatibility": "unverified",
+      "loader": "Basalt 0.10.0 museglimmer; local-models run leases this single pack for the basalt-a3b listener's muse-glimmer-1.5 alias; the pack's DFlash 2 drafter and vision tower are used as shipped, with no conversion or adapter",
+      "notes": [
+        "jesdga's official pack, repacked bit for bit from meta-models/Muse-Glimmer-1.5-30B-NVFP4 at 10be8b0a and its NVFP4-assistant drafter at 29586efd. Needs Basalt 0.10.0 or later."
+      ],
+      "files": [
+        {
+          "repository": "jesdga/Muse-Glimmer-1.5-Basalt",
+          "revision": "cc9927ff66a17699b784c3840ca2537e61a841d3",
+          "path": "Muse-Glimmer-1.5-30B-NVFP4.basalt",
+          "target": "Muse-Glimmer-1.5-30B-NVFP4.basalt",
+          "size": 19307681408,
+          "sha256": "81e22de281e86879333edc91f5a0b1c9e0bbd98c58f9a6da013921260cab385e"
         }
       ]
     },

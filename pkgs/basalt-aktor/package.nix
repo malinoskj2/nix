@@ -1,4 +1,5 @@
 {
+  lib,
   basalt,
   fetchFromGitHub,
 }:
@@ -12,6 +13,14 @@ basalt.overrideAttrs (old: {
     rev = "63b439c998e2352d31b1dd4d4dc399c2fe787dc2";
     hash = "sha256-HYkSNIutHioYhge4u4agNFO2mvsKMcGsYSL6RcRiQeQ=";
   };
+  # The fork predates Muse Glimmer, uv.lock, the start check and dlopened cuBLAS.
+  cmakeFlags = map (
+    flag:
+    if lib.hasPrefix "-DBASALT_MODELS:" flag then lib.cmakeFeature "BASALT_MODELS" "qwen4exp" else flag
+  ) (lib.remove (lib.cmakeBool "BASALT_PYTHON_ENV" false) old.cmakeFlags);
+  postPatch = null;
+  postInstall = null;
+  postFixup = null;
   installCheckPhase = ''
     $out/bin/basalt --version | grep -F 0.6.2
   '';

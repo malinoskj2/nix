@@ -11,7 +11,14 @@ export const AKTOR_PACK_ALIAS = 'qwen4-35b-a3b-aktor-bq6k'
 export const AKTOR_PACK_FILE = 'Qwen4-35B-A3B-NVFP4.basalt'
 export const AKTOR_PACK_SIZE = 46176596756
 export const AKTOR_PROFILE_FILE = 'qwen4exp-40x256.prof'
-export const ALIASES = [PACK_ALIAS, 'qwen4-35b-a3b-uncensored-nvme', AKTOR_ALIAS, AKTOR_RAM_ALIAS, NVME_12G_ALIAS, AKTOR_12G_ALIAS] as const
+export const MUSE_ALIAS = 'muse-glimmer-1.5'
+export const MUSE_PACK_ALIAS = 'muse-glimmer-1.5-30b'
+export const MUSE_PACK_FILE = 'Muse-Glimmer-1.5-30B-NVFP4.basalt'
+export const MUSE_PACK_SIZE = 19307681408
+// The model's whole context. Basalt 0.10.0 fits it on one RTX 5090 beside the drafter and the vision tower only with
+// Meta's 4-bit KV recipe (nvfp4 on the 13 global layers, fp16 window rings).
+export const MUSE_CONTEXT = 1048576
+export const ALIASES = [PACK_ALIAS, 'qwen4-35b-a3b-uncensored-nvme', AKTOR_ALIAS, AKTOR_RAM_ALIAS, NVME_12G_ALIAS, AKTOR_12G_ALIAS, MUSE_ALIAS] as const
 export type Alias = typeof ALIASES[number]
 type AktorAlias = typeof AKTOR_ALIAS | typeof AKTOR_RAM_ALIAS | typeof AKTOR_12G_ALIAS
 
@@ -31,6 +38,7 @@ export const RESERVE_MIB = 2048
 export interface Pack { readonly alias: string; readonly file: string; readonly size: number }
 
 export function packOf(alias: Alias): Pack {
+  if (alias === MUSE_ALIAS) return { alias: MUSE_PACK_ALIAS, file: MUSE_PACK_FILE, size: MUSE_PACK_SIZE }
   return isAktor(alias)
     ? { alias: AKTOR_PACK_ALIAS, file: AKTOR_PACK_FILE, size: AKTOR_PACK_SIZE }
     : { alias: PACK_ALIAS, file: PACK_FILE, size: PACK_SIZE }
@@ -53,6 +61,7 @@ export function parseAlias(value: string | undefined): Alias {
 
 export function engineConfig(root: string, alias: Alias, port: number): object {
   if (isAktor(alias)) return aktorConfig(root, alias, port)
+  if (alias === MUSE_ALIAS) return museConfig(root, port)
   return {
     version: 2,
     models: [{
@@ -80,6 +89,18 @@ function aktorConfig(root: string, alias: AktorAlias, port: number): object {
       'resident-experts': true, 'kv-resident': 0, 'expert-profile': join(root, AKTOR_PACK_ALIAS, AKTOR_PROFILE_FILE),
       spec: 8, exp: 'df2_max_t=8,df2_solo_policy=0',
       ...(alias === AKTOR_12G_ALIAS ? LOW_VRAM : {}),
+    }],
+    server: { host: '127.0.0.1', port, lazy: false, 'image-remote-only': true },
+  }
+}
+
+// The pack's DFlash 2 drafter runs at the engine's default 16-token windows; the model's own VRAM reserve applies.
+function museConfig(root: string, port: number): object {
+  return {
+    version: 2,
+    models: [{
+      model: join(root, MUSE_PACK_ALIAS, MUSE_PACK_FILE), alias: MUSE_ALIAS, gpu: '0',
+      'max-context': MUSE_CONTEXT, 'max-running': 1, kv: 'nvfp4', vision: 'dynamic',
     }],
     server: { host: '127.0.0.1', port, lazy: false, 'image-remote-only': true },
   }

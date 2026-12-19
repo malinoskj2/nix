@@ -9,7 +9,7 @@ import { test } from 'node:test'
 import { setTimeout as delay } from 'node:timers/promises'
 import { fileURLToPath } from 'node:url'
 import { promisify } from 'node:util'
-import { AKTOR_PACK_ALIAS, ALIASES, PACK_ALIAS, proxyConfig } from './profile.ts'
+import { AKTOR_PACK_ALIAS, ALIASES, MUSE_PACK_ALIAS, PACK_ALIAS, proxyConfig } from './profile.ts'
 import { serviceKey } from './key.ts'
 
 const execute = promisify(execFile)
@@ -107,6 +107,7 @@ test('entry point refuses engines without a model lease and preflight failures s
   await assert.rejects(execute(process.execPath, [main, 'engine', ALIASES[3], '12345'], { env }), /requires a model lease/u)
   await assert.rejects(execute(process.execPath, [main, 'engine', ALIASES[4], '12345'], { env }), /requires a model lease/u)
   await assert.rejects(execute(process.execPath, [main, 'engine', ALIASES[5], '12345'], { env }), /requires a model lease/u)
+  await assert.rejects(execute(process.execPath, [main, 'engine', ALIASES[6], '12345'], { env }), /requires a model lease/u)
   const directory = await mkdtemp(join(tmpdir(), 'a3b-preflight-'))
   t.after(() => rm(directory, { recursive: true, force: true }))
   await writeFile(join(directory, 'local-models'), `#!${process.execPath}\nprocess.exit(1)\n`, { mode: 0o700 })
@@ -115,7 +116,7 @@ test('entry point refuses engines without a model lease and preflight failures s
   }), /local-models preflight/u)
 })
 
-for (const [alias, pack] of [[ALIASES[1], PACK_ALIAS], [ALIASES[2], AKTOR_PACK_ALIAS], [ALIASES[3], AKTOR_PACK_ALIAS], [ALIASES[4], PACK_ALIAS], [ALIASES[5], AKTOR_PACK_ALIAS]] as const) test(`a ${alias} load stages its pack and starts the engine`, async t => {
+for (const [alias, pack] of [[ALIASES[1], PACK_ALIAS], [ALIASES[2], AKTOR_PACK_ALIAS], [ALIASES[3], AKTOR_PACK_ALIAS], [ALIASES[4], PACK_ALIAS], [ALIASES[5], AKTOR_PACK_ALIAS], [ALIASES[6], MUSE_PACK_ALIAS]] as const) test(`a ${alias} load stages its pack and starts the engine`, async t => {
   const main = fileURLToPath(new URL('./main.ts', import.meta.url))
   const directory = await mkdtemp(join(tmpdir(), 'a3b-load-'))
   t.after(() => rm(directory, { recursive: true, force: true }))
