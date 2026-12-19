@@ -122,10 +122,10 @@ index 0994a6d2..da5b91b7 100644
    reply: GroupMemberReply,
 diff --git a/src/main/bots/bot-group-natural-bids.ts b/src/main/bots/bot-group-natural-bids.ts
 new file mode 100644
-index 00000000..7b7b54b4
+index 00000000..578bf467
 --- /dev/null
 +++ b/src/main/bots/bot-group-natural-bids.ts
-@@ -0,0 +1,268 @@
+@@ -0,0 +1,269 @@
 +import type { Bot } from '../../shared/bot-types'
 +import type { BotGroup } from '../../shared/bots/bot-group'
 +import { completedGroupReplies } from './bot-group-completed-replies'
@@ -136,6 +136,7 @@ index 00000000..7b7b54b4
 +  type NaturalParticipationInput,
 +  type NaturalRecentMessage
 +} from './bot-group-natural-contract'
++import { recordNaturalBidTimeoutDiagnostic } from './bot-group-natural-diagnostics'
 +import {
 +  applyBidOutcomeToCandidate,
 +  rankAnswerCandidates,
@@ -295,7 +296,7 @@ index 00000000..7b7b54b4
 +      }
 +      bidAbort.signal.addEventListener('abort', () => settle(abortedOrFailed()), { once: true })
 +      timer = setTimeout(() => {
-+        console.warn('[bot-groups] natural participation', {
++        recordNaturalBidTimeoutDiagnostic({
 +          roomId: cycle.roomId,
 +          botId: bot.id,
 +          harness: bot.agent,
@@ -1131,6 +1132,68 @@ index 00000000..ebff1088
 +  }
 +  return false
 +}
+diff --git a/src/main/bots/bot-group-natural-diagnostics.ts b/src/main/bots/bot-group-natural-diagnostics.ts
+new file mode 100644
+index 00000000..f317c213
+--- /dev/null
++++ b/src/main/bots/bot-group-natural-diagnostics.ts
+@@ -0,0 +1,56 @@
++import type { BotAgent } from '../../shared/bot-types'
++import { startSpan } from '../observability/tracer'
++import type { ParticipationOutcomeDiagnostic } from './bot-group-participation'
++
++export const NATURAL_PARTICIPATION_SPAN_NAME = 'botGroups.naturalParticipation'
++export const NATURAL_CYCLE_SPAN_NAME = 'botGroups.naturalCycle'
++
++export type NaturalBidTimeoutDiagnostic = {
++  readonly roomId: string
++  readonly botId: string
++  readonly harness: BotAgent
++  readonly status: 'timed_out'
++  readonly classification: 'timed_out'
++  readonly reason: 'coordinator_bid_timeout'
++  readonly timeoutMs: number
++}
++
++export type NaturalCycleDiagnostic = {
++  readonly roomId: string
++  readonly rootSequence: number
++  readonly decisionCallsUsed: number
++  readonly attemptsUsed: number
++  readonly visibleReplyCount: number
++  readonly candidateCount: number
++}
++
++/** Persists privacy-safe participation diagnostics (no chat or persona text) to Orca's trace NDJSON
++ *  (`logs/main.trace.ndjson`) so they survive Electron main's `/dev/null` stdout/stderr. */
++export function recordNaturalParticipationDiagnostic(
++  diagnostic: ParticipationOutcomeDiagnostic
++): void {
++  const span = startSpan(NATURAL_PARTICIPATION_SPAN_NAME, { attributes: { ...diagnostic } })
++  if (diagnostic.status === 'ok') {
++    span.end()
++  } else if (diagnostic.status === 'canceled') {
++    span.interrupt(diagnostic.reason ?? 'canceled')
++  } else {
++    span.fail(diagnostic.reason ?? diagnostic.status)
++  }
++  if (diagnostic.status === 'ok' || diagnostic.status === 'canceled') {
++    console.info('[bot-groups] natural participation', diagnostic)
++  } else {
++    console.warn('[bot-groups] natural participation', diagnostic)
++  }
++}
++
++export function recordNaturalBidTimeoutDiagnostic(diagnostic: NaturalBidTimeoutDiagnostic): void {
++  startSpan(NATURAL_PARTICIPATION_SPAN_NAME, { attributes: { ...diagnostic } }).fail(
++    diagnostic.reason
++  )
++  console.warn('[bot-groups] natural participation', diagnostic)
++}
++
++export function recordNaturalCycleDiagnostic(diagnostic: NaturalCycleDiagnostic): void {
++  startSpan(NATURAL_CYCLE_SPAN_NAME, { attributes: { ...diagnostic } }).end()
++}
 diff --git a/src/main/bots/bot-group-natural-dispatch.ts b/src/main/bots/bot-group-natural-dispatch.ts
 new file mode 100644
 index 00000000..0ef4e91d
@@ -1415,16 +1478,17 @@ index 00000000..e77e6c1d
 +}
 diff --git a/src/main/bots/bot-group-natural-participation.ts b/src/main/bots/bot-group-natural-participation.ts
 new file mode 100644
-index 00000000..46827abb
+index 00000000..540c186c
 --- /dev/null
 +++ b/src/main/bots/bot-group-natural-participation.ts
-@@ -0,0 +1,140 @@
+@@ -0,0 +1,136 @@
 +import { botGroupRoom, findBotGroupRoom, type BotGroup } from '../../shared/bots/bot-group'
 +import type { AgentModelCatalogService } from '../native-chat/agent-model-catalog/agent-model-catalog-service-contract'
 +import { getProfileUserDataPath } from '../orca-profiles/profile-storage-paths'
 +import type { OrcaRuntimeService } from '../runtime/orca-runtime'
 +import { botHomeFolder, botsRootFolder } from './bot-home'
 +import type { NaturalParticipationDecider } from './bot-group-natural-contract'
++import { recordNaturalParticipationDiagnostic } from './bot-group-natural-diagnostics'
 +import {
 +  createBotGroupParticipationDecider,
 +  formatParticipationDiagnostic,
@@ -1490,12 +1554,7 @@ index 00000000..46827abb
 +  outcome: ParticipationDecisionOutcome,
 +  input: DecideParticipationInput
 +): void {
-+  const diagnostic = formatParticipationDiagnostic(outcome, input)
-+  if (outcome.status === 'ok' || outcome.status === 'canceled') {
-+    console.info('[bot-groups] natural participation', diagnostic)
-+  } else {
-+    console.warn('[bot-groups] natural participation', diagnostic)
-+  }
++  recordNaturalParticipationDiagnostic(formatParticipationDiagnostic(outcome, input))
 +}
 +
 +/** Production dependencies: the bot's own harness command and the account its chats launch with,
@@ -1901,10 +1960,10 @@ index 00000000..9df2a3d6
 +}
 diff --git a/src/main/bots/bot-group-natural-state.ts b/src/main/bots/bot-group-natural-state.ts
 new file mode 100644
-index 00000000..1fda6241
+index 00000000..2702eaa4
 --- /dev/null
 +++ b/src/main/bots/bot-group-natural-state.ts
-@@ -0,0 +1,254 @@
+@@ -0,0 +1,263 @@
 +import { botGroupRoom, findBotGroupRoom } from '../../shared/bots/bot-group'
 +import type { BotGroup, BotGroupMessage, BotGroupTurn } from '../../shared/bots/bot-group'
 +import type { GroupMemberReply } from './bot-group-mention-handoffs'
@@ -1916,6 +1975,7 @@ index 00000000..1fda6241
 +  type NaturalParticipationDecision
 +} from './bot-group-natural-contract'
 +import type { NaturalCandidateState, NaturalMentionTarget } from './bot-group-natural-policy'
++import { recordNaturalCycleDiagnostic } from './bot-group-natural-diagnostics'
 +import type { BotGroupRuntime } from './bot-group-runtime'
 +
 +const MAX_REMEMBERED_MESSAGE_IDS = 200
@@ -2157,6 +2217,14 @@ index 00000000..1fda6241
 +  run.cycle.activeSpeaker = null
 +  if (run.roomState.activeCycle === run.cycle) {
 +    run.roomState.activeCycle = null
++    recordNaturalCycleDiagnostic({
++      roomId: run.cycle.roomId,
++      rootSequence: run.cycle.rootSequence,
++      decisionCallsUsed: run.cycle.decisionCallsUsed,
++      attemptsUsed: run.cycle.attemptsUsed,
++      visibleReplyCount: run.cycle.visibleReplyCount,
++      candidateCount: run.cycle.candidates.size
++    })
 +  }
 +}
 diff --git a/src/main/bots/bot-group-runtime.ts b/src/main/bots/bot-group-runtime.ts
@@ -3048,10 +3116,10 @@ index 00000000..127c4912
 +})
 diff --git a/src/main/bots/nix-bot-group-natural-participation.test.ts b/src/main/bots/nix-bot-group-natural-participation.test.ts
 new file mode 100644
-index 00000000..8617fbf2
+index 00000000..47d73158
 --- /dev/null
 +++ b/src/main/bots/nix-bot-group-natural-participation.test.ts
-@@ -0,0 +1,422 @@
+@@ -0,0 +1,553 @@
 +import type { ChildProcess } from 'node:child_process'
 +import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 +import { tmpdir } from 'node:os'
@@ -3059,7 +3127,13 @@ index 00000000..8617fbf2
 +import { setTimeout as sleep } from 'node:timers/promises'
 +import { afterEach, describe, expect, it, vi } from 'vitest'
 +import type { Bot } from '../../shared/bot-types'
++import { createLocalFileSink } from '../observability/local-file-sink'
++import { setActiveSink } from '../observability/tracer'
 +import { DEFAULT_NATURAL_BID_TIMEOUT_MS } from './bot-group-natural-contract'
++import {
++  NATURAL_CYCLE_SPAN_NAME,
++  NATURAL_PARTICIPATION_SPAN_NAME
++} from './bot-group-natural-diagnostics'
 +import {
 +  NATURAL_PARTICIPATION_TIMEOUT_MS,
 +  createNaturalParticipationDecider
@@ -3196,7 +3270,7 @@ index 00000000..8617fbf2
 +  ],
 +  codex: [
 +    { id: 'gpt-6.2-sol', efforts: ['low', 'medium', 'high'] },
-+    { id: 'gpt-6-luna', efforts: ['minimal', 'low'] }
++    { id: 'gpt-6-luna', efforts: ['low', 'medium'] }
 +  ],
 +  antigravity: [{ id: 'gemini-4-neon-high' }, { id: 'gemini-3-flash-lite' }].map((model) => ({
 +    ...model,
@@ -3304,7 +3378,8 @@ index 00000000..8617fbf2
 +    expect(argAfter(codex.args, '--model')).toBe('gpt-6-luna')
 +    expect(codex.args).toEqual(expect.arrayContaining(['-s', 'read-only', '--ephemeral']))
 +    expect(codex.args).toContain('features.shell_tool=false')
-+    expect(codex.args).toContain('mcp_servers={"private-mcp"={enabled=false}}')
++    expect(codex.args).toContain('mcp_servers.private-mcp.enabled=false')
++    expect(codex.args.some((arg) => arg.startsWith('mcp_servers={'))).toBe(false)
 +    for (const bid of [claude, codex]) {
 +      expect(bid.stdin).toContain('Which approach should we take for the cache?')
 +      expect(bid.cwd?.startsWith(room.root)).toBe(false)
@@ -3401,13 +3476,16 @@ index 00000000..8617fbf2
 +    expect(room.calls()).toEqual([])
 +  })
 +
-+  it('delivers a normal reply for an unmentioned post with system-default accounts and logs secret-free outcome diagnostics', async () => {
++  it('delivers a normal reply for an unmentioned post with system-default accounts and persists secret-free outcome diagnostics to trace ndjson', async () => {
 +    const room = fakeCliRoom(['claude', 'codex', 'opencode'], {
 +      claude: { intent: 'answer', interest: 85, canWait: false },
 +      codex: { intent: 'listen', interest: 20, canWait: true }
 +    })
 +    const { harness } = room
 +    const diagnostics: ReturnType<typeof formatParticipationDiagnostic>[] = []
++    const traceFilePath = join(room.root, 'logs', 'main.trace.ndjson')
++    const sink = createLocalFileSink({ filePath: traceFilePath, batchWindowMs: 10 })
++    setActiveSink(sink)
 +    const infoSpy = vi.spyOn(console, 'info').mockImplementation(() => undefined)
 +    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
 +    try {
@@ -3443,6 +3521,10 @@ index 00000000..8617fbf2
 +      const [delivery] = await harness.waitForDeliveries(1)
 +      expect(delivery!.sessionId).toBe(harness.memberSessions.get('bot-a'))
 +      expect(delivery!.bodyText).toContain('We got natural mode going guys?')
++      room.setBehavior({ decisions: { codex: { intent: 'pass', interest: 5, canWait: true } } })
++      await harness.settleDelivery(delivery!, { replyText: 'Yep, natural mode is live.' })
++      await harness.groups.natural.whenIdle(harness.groupId)
++      await sink.flushAsync()
 +
 +      const byBot = new Map(diagnostics.map((entry) => [entry.botId, entry]))
 +      expect(byBot.get('bot-a')).toMatchObject({
@@ -3456,7 +3538,7 @@ index 00000000..8617fbf2
 +        harness: 'codex',
 +        status: 'ok',
 +        classification: 'abstained',
-+        intent: 'listen'
++        intent: 'pass'
 +      })
 +      expect(byBot.get('bot-c')).toMatchObject({
 +        harness: 'opencode',
@@ -3468,8 +3550,125 @@ index 00000000..8617fbf2
 +      expect(serialized).not.toContain('We got natural mode going guys?')
 +      expect(infoSpy).toHaveBeenCalled()
 +      expect(warnSpy).toHaveBeenCalled()
++
++      const traceText = readFileSync(traceFilePath, 'utf8')
++      expect(traceText).not.toContain('We got natural mode going guys?')
++      expect(traceText).not.toContain('Yep, natural mode is live.')
++      const spans = traceText
++        .split('\n')
++        .filter(Boolean)
++        .map(
++          (line) =>
++            JSON.parse(line) as {
++              name?: string
++              attributes?: Record<string, unknown>
++              exit?: { _tag?: string; cause?: string }
++            }
++        )
++      const participationSpans = spans.filter((span) => span.name === NATURAL_PARTICIPATION_SPAN_NAME)
++      expect(participationSpans.length).toBeGreaterThanOrEqual(3)
++      expect(participationSpans).toEqual(
++        expect.arrayContaining([
++          expect.objectContaining({
++            name: NATURAL_PARTICIPATION_SPAN_NAME,
++            attributes: expect.objectContaining({
++              botId: 'bot-a',
++              harness: 'claude',
++              status: 'ok',
++              classification: 'answer',
++              intent: 'answer',
++              interest: 85
++            }),
++            exit: { _tag: 'Success' }
++          }),
++          expect.objectContaining({
++            name: NATURAL_PARTICIPATION_SPAN_NAME,
++            attributes: expect.objectContaining({
++              botId: 'bot-c',
++              harness: 'opencode',
++              status: 'unsupported',
++              classification: 'unsupported',
++              reason: 'opencode_participation_unsupported'
++            }),
++            exit: { _tag: 'Failure', cause: 'opencode_participation_unsupported' }
++          })
++        ])
++      )
++      expect(spans).toEqual(
++        expect.arrayContaining([
++          expect.objectContaining({
++            name: NATURAL_CYCLE_SPAN_NAME,
++            attributes: expect.objectContaining({
++              roomId: harness.groupId,
++              attemptsUsed: 1,
++              visibleReplyCount: 1
++            }),
++            exit: { _tag: 'Success' }
++          })
++        ])
++      )
 +    } finally {
++      setActiveSink(null)
++      sink.close()
 +      infoSpy.mockRestore()
++      warnSpy.mockRestore()
++    }
++  })
++
++  it('persists coordinator bid timeout diagnostics to trace ndjson without chat text', async () => {
++    const root = mkdtempSync(join(tmpdir(), 'orca-natural-timeout-trace-'))
++    roots.push(root)
++    const traceFilePath = join(root, 'logs', 'main.trace.ndjson')
++    const sink = createLocalFileSink({ filePath: traceFilePath, batchWindowMs: 10 })
++    setActiveSink(sink)
++    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
++    try {
++      const harness = createHarness({
++        botNames: ['slow-bot'],
++        agents: ['codex'],
++        bidTimeoutMs: 50,
++        decider: async ({ signal }) =>
++          await new Promise((_resolve, reject) => {
++            signal.addEventListener('abort', () => reject(new Error('aborted')), { once: true })
++          })
++      })
++      await harness.sendHuman('Secret group prompt that must never enter trace logs')
++      await harness.groups.natural.whenIdle(harness.groupId)
++      await sink.flushAsync()
++
++      const traceText = readFileSync(traceFilePath, 'utf8')
++      expect(traceText).not.toContain('Secret group prompt')
++      const spans = traceText
++        .split('\n')
++        .filter(Boolean)
++        .map(
++          (line) =>
++            JSON.parse(line) as {
++              name?: string
++              attributes?: Record<string, unknown>
++              exit?: { _tag?: string; cause?: string }
++            }
++        )
++      expect(spans).toEqual(
++        expect.arrayContaining([
++          expect.objectContaining({
++            name: NATURAL_PARTICIPATION_SPAN_NAME,
++            attributes: expect.objectContaining({
++              roomId: harness.groupId,
++              botId: 'bot-a',
++              harness: 'codex',
++              status: 'timed_out',
++              classification: 'timed_out',
++              reason: 'coordinator_bid_timeout',
++              timeoutMs: 50
++            }),
++            exit: { _tag: 'Failure', cause: 'coordinator_bid_timeout' }
++          })
++        ])
++      )
++    } finally {
++      setActiveSink(null)
++      sink.close()
 +      warnSpy.mockRestore()
 +    }
 +  })
@@ -3914,10 +4113,10 @@ index 00000000..cdb6de16
 +  }
 +}
 diff --git a/src/main/bots/nix-bot-group-participation-harnesses.test.ts b/src/main/bots/nix-bot-group-participation-harnesses.test.ts
-index 317c6f10..99f006a8 100644
+index 3e23a343..94968c56 100644
 --- a/src/main/bots/nix-bot-group-participation-harnesses.test.ts
 +++ b/src/main/bots/nix-bot-group-participation-harnesses.test.ts
-@@ -443,7 +443,12 @@ describe('harness execution isolation and capability checks', () => {
+@@ -465,7 +465,12 @@ describe('harness execution isolation and capability checks', () => {
        const direct = await runParticipationHarness(
          {
            agent,
