@@ -1,6 +1,28 @@
-{ pkgs, config }:
+{ inputs, pkgs }:
 let
   inherit (pkgs) lib;
+  inherit
+    (
+      (inputs.nixpkgs.lib.nixosSystem {
+        specialArgs = { inherit inputs; };
+        modules = [
+          ./gdrive.nix
+          ./secret-store.nix
+          ../users/jesse
+          {
+            nixpkgs.pkgs = pkgs;
+            boot.isContainer = true;
+            gdrive = {
+              enable = true;
+              user = "jesse";
+            };
+            system.stateVersion = "25.11";
+          }
+        ];
+      })
+    )
+    config
+    ;
   names = [
     "gdrive-client-id"
     "gdrive-client-secret"
@@ -9,6 +31,7 @@ let
   unit = config.systemd.services.gdrive-mount;
   secretPaths = map (name: config.secrets.host.${name}.path) names;
   cases = {
+    assertions = lib.all (a: a.assertion) config.assertions;
     host-secrets = lib.all (
       name:
       let

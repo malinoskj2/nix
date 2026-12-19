@@ -18,6 +18,32 @@
         import ../pkgs { inherit pkgs; }
       );
       unexported = lib.subtractLists (lib.attrNames self'.packages) (lib.attrNames localPackages);
+      evalHomeModules =
+        {
+          modules,
+          extraSpecialArgs ? { },
+        }:
+        let
+          cfg =
+            (inputs.home-manager.lib.homeManagerConfiguration {
+              inherit pkgs extraSpecialArgs;
+              modules = [
+                {
+                  home = {
+                    username = "jesse";
+                    homeDirectory = "/home/jesse";
+                    stateVersion = "25.11";
+                  };
+                }
+              ]
+              ++ modules;
+            }).config;
+          failed = map (a: a.message) (lib.filter (a: !a.assertion) cfg.assertions);
+        in
+        assert lib.assertMsg (
+          failed == [ ]
+        ) "home-manager module assertions failed:\n${lib.concatStringsSep "\n" failed}";
+        cfg;
     in
     {
       checks =
@@ -142,10 +168,7 @@
           // lib.optionalAttrs (system == "x86_64-linux") {
             secrets-eval = import ../hosts/common/optional/secret-store-eval-test.nix { inherit inputs pkgs; };
             soulseek-rs = self'.packages.soulseek-rs.tests.watchdog;
-            gdrive-eval = import ../hosts/common/optional/gdrive-eval-test.nix {
-              inherit pkgs;
-              inherit (self.nixosConfigurations.home) config;
-            };
+            gdrive-eval = import ../hosts/common/optional/gdrive-eval-test.nix { inherit inputs pkgs; };
             memory-notifications =
               pkgs.runCommand "memory-notifications-tests" { nativeBuildInputs = [ pkgs.nodejs-slim ]; }
                 ''
@@ -156,7 +179,10 @@
                 '';
             local-models-activation =
               let
-                home = self.nixosConfigurations.home.config.home-manager.users.jesse;
+                home = evalHomeModules {
+                  extraSpecialArgs.osConfig = import ../hosts/home/scratch-ssd.nix;
+                  modules = [ ../users/jesse/profiles/home/local-models.nix ];
+                };
               in
               pkgs.runCommand "local-models-activation-tests"
                 {
@@ -198,7 +224,17 @@
                 '';
             agent-sandbox-credential-units =
               let
-                home = self.nixosConfigurations.home.config.home-manager.users.jesse;
+                home = evalHomeModules {
+                  modules = [
+                    ../users/jesse/agent-sandbox.nix
+                    {
+                      options.orca = lib.mkOption {
+                        type = lib.types.attrsOf lib.types.anything;
+                        default = { };
+                      };
+                    }
+                  ];
+                };
                 unit = name: home.xdg.configFile."systemd/user/agent-sandbox-credentials.${name}".source;
               in
               pkgs.runCommand "agent-sandbox-credential-units"

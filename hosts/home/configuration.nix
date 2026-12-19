@@ -169,9 +169,11 @@ in
     });
 
   nix.settings = {
-    # Defaults for ordinary builds. Landing and switching size each build from live headroom.
-    max-jobs = 3;
-    cores = 4;
+    # Defaults for ordinary builds: up to 24 concurrent compiler slots, inside agent.slice's
+    # 28 CPUs and nix-daemon's 32G/38G memory caps. Landing and switching size each build
+    # from live headroom.
+    max-jobs = 2;
+    cores = 12;
   };
 
   # Every agent sandbox holds nix-daemon's socket as jesse. A trusted client can turn off the build
