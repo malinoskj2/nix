@@ -2502,7 +2502,7 @@ index 00000000..29e1ec4c
 +  let start = 0
 +  while (start < rendered.length) {
 +    const shown = rendered.slice(start)
-+    const header = `room=${bucket.meta.roomId} recent=${shown.length}/${ordered.length} (active only; archive not loaded)`
++    const header = `room=${bucket.meta.roomId} recent=${shown.length}/${ordered.length} (active only; archive not loaded) active=PARTICIPATION.md archive=participation/archive/${bucket.meta.stableRoomId}/`
 +    const candidate = `${header}\n${shown.join('\n')}`
 +    if (candidate.length <= maxChars) {
 +      return candidate
@@ -2513,7 +2513,7 @@ index 00000000..29e1ec4c
 +  if (!newest) {
 +    return null
 +  }
-+  const header = `room=${bucket.meta.roomId} recent=1/${ordered.length} (active only; archive not loaded)`
++  const header = `room=${bucket.meta.roomId} recent=1/${ordered.length} (active only; archive not loaded) active=PARTICIPATION.md archive=participation/archive/${bucket.meta.stableRoomId}/`
 +  const remaining = Math.max(0, maxChars - header.length - 1)
 +  return remaining > 0
 +    ? `${header}\n${sliceAtCodeUnitLimit(newest, remaining)}`
