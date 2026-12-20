@@ -24,6 +24,8 @@ with the corresponding archive. The archive directories are mode `0700`,
 owned by Jesse, the UID used by the media export's squash mapping. If the
 mirror lacks permission to create the directories, provision them as Jesse
 on media under `/media/below/home/store`.
+Every `home` agent sandbox can read the mirror through its read-only
+`/mnt/media` mount, but can't change it.
 
 ## Replay from media
 

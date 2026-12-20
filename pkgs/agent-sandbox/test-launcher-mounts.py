@@ -106,7 +106,12 @@ class LauncherMounts(unittest.TestCase):
             f'#!/bin/sh\nexec bash -o errexit -o nounset -o pipefail {HERE / "agent-sandbox-sync-credentials.sh"} "$@"\n'
         )
         self.sync_credentials.chmod(0o755)
-        script = LAUNCHER.read_text().replace("runtime=/run/user/$uid", f"runtime={self.root}/run")
+        self.media_library = self.root / "mnt/media"
+        script = (
+            LAUNCHER.read_text()
+            .replace("runtime=/run/user/$uid", f"runtime={self.root}/run")
+            .replace("media_library=/mnt/media\n", f"media_library={self.media_library}\n")
+        )
         self.script = self.root / "agent-sandbox.sh"
         self.script.write_text(script)
         self.env = {
@@ -871,6 +876,31 @@ class LauncherMounts(unittest.TestCase):
         self.assertEqual(self.model_stores(), (True, False))
         self.assertEqual(self.model_stores(FINDMNT_TYPES="autofs"), (True, False))
         self.assertEqual(self.model_stores(FINDMNT_TYPES="autofs\\nnfs4"), (True, True))
+
+    def media_library_mounts(self, env=None):
+        argv, volumes = self.launched(env=env)
+        self.assertNotIn(str(self.media_library), volumes)
+        return [value for value in argv if str(self.media_library) in value]
+
+    def test_media_library_is_bound_read_only_without_submounts_only_while_nfs_is_mounted(self):
+        self.assertEqual(self.media_library_mounts(), [])
+        self.media_library.mkdir(parents=True)
+        (self.media_library / "movies").mkdir()
+        self.assertEqual(self.media_library_mounts(), [])
+        self.assertEqual(self.media_library_mounts({"FINDMNT_TYPES": "autofs"}), [])
+        mount = f"type=bind,src={self.media_library},dst={self.media_library},readonly,bind-recursive=disabled"
+        for types in ("autofs\\nnfs4", "nfs"):
+            argv, _ = self.launched(env={"FINDMNT_TYPES": types})
+            self.assertEqual([value for value in argv if str(self.media_library) in value], [mount])
+            self.assertEqual(argv[argv.index(mount) - 1], "--mount")
+        self.assertEqual(self.media_library_mounts({"FINDMNT_TYPES": "nfs4", "AGENT_SANDBOX_VARIANT": "work"}), [])
+
+    def test_media_library_through_a_symlink_is_not_mounted(self):
+        target = self.root / "elsewhere"
+        target.mkdir()
+        self.media_library.parent.mkdir()
+        self.media_library.symlink_to(target)
+        self.assertEqual(self.media_library_mounts({"FINDMNT_TYPES": "nfs4"}), [])
 
     def tiered_model_stores(self):
         model_root = self.home / ".local/share/models"
