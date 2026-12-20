@@ -16,10 +16,10 @@ or can't run, the push is refused.
   command = /nix/store/…-betterleaks-pre-push/bin/betterleaks-pre-push
 ```
 
-Config hooks run before the repository's own hook, so a repository's
+Config hooks run before the repository's own hook, and a repository's
 `.git/hooks/pre-push`, or one under its `core.hooksPath` (Husky, pre-commit),
-still runs afterwards and gets the same refs on stdin. `core.hooksPath` doesn't
-turn the scan off. The agent sandbox mounts `~/.config/git` read-only and shares
+still runs afterwards, even when the scan refused, and gets the same refs on
+stdin. `core.hooksPath` doesn't turn the scan off. The agent sandbox mounts `~/.config/git` read-only and shares
 `/nix/store`, so the same hook applies there.
 
 For each ref the push updates, the hook
@@ -57,6 +57,23 @@ the original `pre-push` stdin ref list to `git lfs pre-push "$@"`. When invoked
 through `orca-host-git` on the host against a sandbox-writable repository, the
 hook refuses LFS pushes rather than running `git-lfs` against untrusted
 repository config.
+
+Git runs the repository's own `pre-push` hook even after the config hook
+refuses, and git-lfs writes its `git lfs pre-push "$@"` hook there whenever
+its filter or `git lfs install`, `track` or `migrate` runs; git-lfs has no
+setting that stops it. Left alone, that hook would upload a refused push's LFS
+objects, and upload a clean push's twice. So before scanning, the gate replaces
+a `pre-push` hook (in `.git/hooks` or under `core.hooksPath`) that does nothing
+but run git-lfs with its own. That hook exits at once while
+`hook.betterleaks-push-gate` is configured for `pre-push` and not disabled, and
+otherwise runs `git lfs pre-push` as before. git-lfs never overwrites a hook it
+doesn't recognise, so it stays; `git lfs install` and `git lfs update` report
+"Hook already exists: pre-push" in such a repository, which is expected. A
+hook that does anything else, such as Husky's, is left alone, and one that also
+runs `git lfs pre-push` still uploads even when the scan refuses. Its
+`post-checkout`, `post-commit` and `post-merge` hooks, which keep lockable files
+read-only, are untouched. Under `orca-host-git` the gate leaves the
+repository's hooks alone, since that wrapper never runs them.
 
 ## `--no-verify`
 

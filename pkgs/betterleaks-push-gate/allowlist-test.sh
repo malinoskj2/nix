@@ -149,11 +149,12 @@ printf 'ok secret commit refuses push before lfs upload\n'
 )
 printf 'ok multi-ref push preserves stdin for both betterleaks and git-lfs\n'
 
-# Normal repo without core.hooksPath: git-lfs repo hooks (post-commit/post-checkout/post-merge/pre-push)
-# still work alongside hook.betterleaks-push-gate, and secret pushes are still refused.
+# Normal repo without core.hooksPath: git-lfs's repo hooks (post-checkout/post-commit/post-merge) keep
+# working, and its pre-push hook, which git runs even after the gate refuses, is replaced before the scan.
 rm -rf lock-repo lock-remote.git
 git init --bare -q lock-remote.git
 git init -q lock-repo
+lfs_pre_push_runs() { grep -c 'run_command: git-lfs pre-push' "$1" || true; }
 (
   cd lock-repo
   git remote add origin "file://$PWD/../lock-remote.git"
@@ -167,18 +168,90 @@ git init -q lock-repo
   git checkout -q HEAD~1
   git checkout -q main
   [[ ! -w item.lockbin ]]
-  git push -u origin main >../lock-push.log 2>&1
-  grep -q 'betterleaks pre-push: 2 commit(s) clean' ../lock-push.log
-  [[ -n $(find ../lock-remote.git/lfs/objects -type f) ]]
+  grep -q '^git lfs pre-push "$@"$' .git/hooks/pre-push
+
+  printf 'secret lfs payload\n' >leaked.lockbin
   printf '%s\n' "$awskey" >secret.ts
-  git add secret.ts
+  git add leaked.lockbin secret.ts
   git commit -qm "add secret"
-  if git push origin main >../lock-secret.log 2>&1; then
+  if GIT_TRACE=1 git push -u origin main >../lock-secret.log 2>&1; then
     printf 'FAIL secret commit was not refused alongside repo-local git-lfs hooks\n' >&2
     exit 1
   fi
+  if [[ -n $(find ../lock-remote.git -path '*/lfs/objects/*' -type f) ]]; then
+    printf 'FAIL the repo pre-push hook uploaded LFS objects after the gate refused\n' >&2
+    cat ../lock-secret.log >&2
+    exit 1
+  fi
+  [[ $(lfs_pre_push_runs ../lock-secret.log) == 0 ]]
+  grep -q 'Written by betterleaks-push-gate' .git/hooks/pre-push
+  git reset --hard -q HEAD~1
+  rm -f leaked.lockbin
+
+  printf 'more locked content\n' >second.lockbin
+  git add second.lockbin
+  git commit -qm "add second lockable asset"
+  git checkout -q HEAD~1
+  git checkout -q main
+  [[ ! -w second.lockbin ]]
+  git lfs track "*.other" >/dev/null
+  git lfs fsck >/dev/null
+  grep -q 'Written by betterleaks-push-gate' .git/hooks/pre-push
+
+  GIT_TRACE=1 git push -u origin main >../lock-push.log 2>&1
+  grep -q 'betterleaks pre-push: 3 commit(s) clean' ../lock-push.log
+  [[ $(lfs_pre_push_runs ../lock-push.log) == 1 ]]
+  [[ $(find ../lock-remote.git/lfs/objects -type f | wc -l) == 2 ]]
+
+  # Without the gate configured, the replacement hook uploads LFS objects itself.
+  printf 'ungated payload\n' >third.lockbin
+  git add third.lockbin
+  git commit -qm "add third lockable asset"
+  GIT_TRACE=1 git -c hook.betterleaks-push-gate.enabled=false push origin main >../lock-ungated.log 2>&1
+  [[ $(lfs_pre_push_runs ../lock-ungated.log) == 1 ]]
+  [[ $(find ../lock-remote.git/lfs/objects -type f | wc -l) == 3 ]]
 )
-printf 'ok repo-local lfs hooks run alongside config hook and secret push is refused\n'
+printf 'ok repo-local lfs pre-push hook is replaced, uploads only after the scan, and stays replaced\n'
+
+# core.hooksPath: the hook is replaced where git looks for it.
+rm -rf hookspath-repo hookspath-remote.git
+git init --bare -q hookspath-remote.git
+git init -q hookspath-repo
+(
+  cd hookspath-repo
+  git config core.hooksPath githooks
+  git remote add origin "file://$PWD/../hookspath-remote.git"
+  git lfs track "*.bin" >/dev/null
+  printf 'hookspath payload\n' >a.bin
+  git add .gitattributes a.bin
+  git commit -qm "add lfs asset"
+  grep -q '^git lfs pre-push "$@"$' githooks/pre-push
+  printf '%s\n' "$awskey" >secret.ts
+  git add secret.ts
+  git commit -qm "add secret"
+  if git push origin main >../hookspath-secret.log 2>&1; then
+    printf 'FAIL secret commit was not refused with core.hooksPath\n' >&2
+    exit 1
+  fi
+  [[ -z $(find ../hookspath-remote.git -path '*/lfs/objects/*' -type f) ]]
+  grep -q 'Written by betterleaks-push-gate' githooks/pre-push
+)
+printf 'ok lfs pre-push hook under core.hooksPath is replaced before the scan\n'
+
+# A pre-push hook that does more than run git-lfs is left alone.
+rm -rf custom-hook-repo
+git init -q custom-hook-repo
+(
+  cd custom-hook-repo
+  printf '#!/bin/sh\necho custom\ngit lfs pre-push "$@"\n' >.git/hooks/pre-push
+  chmod +x .git/hooks/pre-push
+  cp .git/hooks/pre-push ../custom-hook.orig
+  git commit --allow-empty -qm "initial"
+  oid=$(git rev-parse HEAD)
+  printf 'refs/heads/main %s refs/heads/main %040d\n' "$oid" 0 | "$gate_bin" origin url >../custom-hook.log 2>&1
+  cmp .git/hooks/pre-push ../custom-hook.orig
+)
+printf 'ok a custom pre-push hook is left alone\n'
 
 # Without git-lfs on PATH, non-LFS repos still pass cleanly.
 rm -rf nolfs-repo
