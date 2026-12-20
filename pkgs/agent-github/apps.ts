@@ -13,6 +13,7 @@ export type Op =
   | "check"
   | "evidence"
   | "merge"
+  | "pr-close"
   | "push";
 
 export interface Role {
@@ -23,7 +24,7 @@ export interface Role {
 }
 
 export const ROLES: Readonly<Record<string, Role>> = {
-  tohru: { name: "Tohru", ops: ["issue-ensure", "comment", "issue-close", "pr-open", "merge", "push"], manifest: tohru },
+  tohru: { name: "Tohru", ops: ["issue-ensure", "comment", "issue-close", "pr-open", "merge", "pr-close", "push"], manifest: tohru },
   kanna: { name: "Kanna", check: "kanna/review", ops: ["comment", "review", "check"], manifest: kanna },
   chad: { name: "Chad", check: "chad/security", ops: ["issue-ensure", "comment", "review", "check"], manifest: chad },
   elma: { name: "Elma", check: "elma/test", ops: ["issue-ensure", "comment", "review", "check", "evidence"], manifest: elma },

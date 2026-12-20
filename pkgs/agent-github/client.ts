@@ -30,6 +30,7 @@ Writing (each bot only what its role allows; see docs/agent-github.md):
   ghbot issue close --repo R --number N [--body-file F] [--not-planned]
   ghbot pr open --repo R --head BRANCH [--base BRANCH] --issue N --title T --body-file F [--item ID]
   ghbot pr comment --repo R --number N --body-file F [--item ID]
+  ghbot pr close --repo R --number N [--body-file F]
   ghbot pr review --repo R --number N --sha SHA --event comment|request-changes [--body-file F] [--note PATH:LINE:TEXT]...
   ghbot check --repo R --sha SHA --conclusion success|failure|neutral --summary-file F [--title T]
   ghbot evidence add --repo R --number N [--comment-file F] FILE...
@@ -383,6 +384,12 @@ async function prCommand(rest: string[]): Promise<number> {
       ...(values.base === undefined ? {} : { base: values.base }), ...(values.item === undefined ? {} : { item: values.item }),
     }), ["number", "sha", "url"]);
   }
+  if (sub === "close") {
+    return print(await call({
+      op: "pr-close", repo, number: number(values.number, "--number"),
+      ...(values["body-file"] === undefined ? {} : { body: readText(values["body-file"], "--body-file") }),
+    }), ["number"]);
+  }
   if (sub === "comment") {
     return print(await call({
       op: "comment", repo, number: number(values.number, "--number"), body: readText(values["body-file"], "--body-file"),
@@ -396,7 +403,7 @@ async function prCommand(rest: string[]): Promise<number> {
       notes: notes(values.note ?? []),
     }), ["url"]);
   }
-  throw new Failure("usage: ghbot pr open|comment|review ...");
+  throw new Failure("usage: ghbot pr open|close|comment|review ...");
 }
 
 async function checkCommand(rest: string[]): Promise<number> {

@@ -32,7 +32,7 @@ const EVIDENCE_BYTES_PER_HOUR = 64 * 1024 * 1024;
 // Every op is one or the other, and an op in neither is refused before it runs, so a new write
 // can't reach GitHub without the opt-in gate. Writes run only for a repository whose clone opted
 // in; evidence is gated on the pull request's repository, not on the host's evidence store.
-export const WRITES: ReadonlySet<string> = new Set(["issue-ensure", "comment", "issue-close", "pr-open", "review", "check", "evidence", "merge"]);
+export const WRITES: ReadonlySet<string> = new Set(["issue-ensure", "comment", "issue-close", "pr-open", "review", "check", "evidence", "merge", "pr-close"]);
 export const READS: ReadonlySet<string> = new Set(["whoami", "status", "read-token", "revoke", "read", "inbox", "sync"]);
 
 const FAILING = new Set(["failure", "cancelled", "timed_out", "action_required", "startup_failure", "stale"]);
@@ -133,6 +133,7 @@ export class Operations {
       case "check": return this.check(bot, request);
       case "evidence": return this.evidence(bot, request);
       case "merge": return this.merge(bot, request);
+      case "pr-close": return this.prClose(bot, request);
       default: throw new Refused(`unknown op ${JSON.stringify(op).slice(0, 40)}`);
     }
   }
@@ -526,6 +527,24 @@ export class Operations {
       }
     });
     return this.done(bot, "merge", { repo, number, sha, merged: string(merged["sha"]) });
+  }
+
+  private async prClose(bot: BotConfig, request: JsonObject): Promise<JsonObject> {
+    policy.allowed(bot.bot, "pr-close");
+    const repo = this.repo(bot, request);
+    const number = requireNumber(request, "number");
+    const pull = await this.pull(repo, number);
+    if (pull["merged"] === true) throw new Refused(`#${number} is already merged`);
+    if (string(pull["state"]) !== "open") throw new Refused(`#${number} isn't open`);
+    const text = request["body"] === undefined ? undefined : policy.body(request["body"]);
+    if (text !== undefined) await this.outgoing(repo, [text]);
+    await this.write(bot, repo, { pull_requests: "write" }, async (token) => {
+      if (text !== undefined) {
+        await this.github.call(token, "POST", `/repos/${repo}/issues/${number}/comments`, { body: `${text}${policy.footer(role(bot.bot)?.name ?? bot.bot, undefined)}` });
+      }
+      await this.github.call(token, "PATCH", `/repos/${repo}/pulls/${number}`, { state: "closed" });
+    });
+    return this.done(bot, "pr-close", { repo, number });
   }
 
   // The owner's latest decisive review decides, so every page is read; a list the broker can't finish refuses.

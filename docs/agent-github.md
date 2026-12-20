@@ -98,6 +98,7 @@ minted for the evidence repository alone.
 | `issue ensure` | Tohru, Elma, Lucoa, Chad | Idempotent per Orca item, through a map and a hidden `<!-- orca-item: ID -->` marker. Labels only `agent:*` (never `agent:go`), `review:*`, `security`, `bug`. |
 | `comment` | all | Kanna only on pull requests. |
 | `issue close` | Tohru | Issues only. |
+| `pr close` | Tohru | An open pull request, never one already merged; closes it without merging, with an optional comment first. |
 | `push` | Tohru | The push gateway's rules: no default or protected branch, fast-forward only, Betterleaks over the new commits, contents: write minted for one repository and revoked afterwards. Pushed heads are recorded. |
 | `pr open` | Tohru | Head and base are plain branch names, and the head is a branch of the same repository at a commit the broker pushed (a branch that was already at that commit doesn't count). `Closes #N` is added. |
 | `review` | Kanna, Chad, Elma, Lucoa | APPROVE is refused for every bot. The SHA must be the PR's current head. |

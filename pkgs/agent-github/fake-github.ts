@@ -529,7 +529,13 @@ export class FakeGitHub {
       if (this.writer(context, "contents", "pull_requests") === undefined) return DENY;
       if (string(body["sha"]) !== string(thread.node["headRefOid"])) return json(409, { message: "Head branch was modified" });
       thread.rest["state"] = "closed";
+      thread.node["merged"] = true;
       return json(200, { merged: true, sha: "f".repeat(40) });
+    }
+    if (method === "PATCH" && action === "") {
+      if (this.writer(context, "pull_requests") === undefined) return DENY;
+      thread.rest["state"] = string(body["state"]) || string(thread.rest["state"]);
+      return json(200, this.pullRest(repo, thread));
     }
     return undefined;
   }
@@ -585,6 +591,7 @@ export class FakeGitHub {
     const fork = thread.node["isCrossRepository"] === true;
     return {
       ...thread.rest,
+      merged: thread.node["merged"] === true,
       head: { sha: thread.node["headRefOid"], ref: thread.node["headRefName"], repo: { id: fork ? 999_999 : info?.id, full_name: fork ? "mallory/fork" : repo } },
       base: { ref: "main", repo: { id: info?.id, full_name: repo } },
       ...this.pullPatches.get(`${repo.toLowerCase()}#${int(thread.rest["number"]) ?? 0}`),

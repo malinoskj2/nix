@@ -383,6 +383,35 @@ void test("merging needs the owner's own approval at the exact head", async (t) 
   assert.deepEqual(w.fake.writes.at(-1)?.body, { sha: SHA2, merge_method: "rebase" });
 });
 
+void test("only Tohru merges or closes pull requests, and never one already merged", async (t) => {
+  const w = await world();
+  t.after(w.close);
+  w.fake.addThread(REPO, { number: 12, author: botActor(app(w, "tohru")), pull: true, headSha: SHA2 });
+  approve(w, 12, SHA2);
+  for (const bot of ["kanna", "elma", "lucoa", "chad"]) {
+    assert.match(string((await w.ask(bot, { op: "merge", repo: REPO, number: 12, sha: SHA2 }))["error"]), new RegExp(`${bot} may not merge`));
+    assert.match(string((await w.ask(bot, { op: "pr-close", repo: REPO, number: 12 }))["error"]), new RegExp(`${bot} may not pr-close`));
+  }
+  assert.equal(w.fake.writes.length, 0);
+  assert.equal(w.fake.mints.length, 0);
+
+  await writeFile(join(w.dir, "close.md"), "Superseded by #13.");
+  const closed = await client(w, "tohru", ["pr", "close", "--repo", REPO, "--number", "12", "--body-file", "close.md"]);
+  assert.equal(closed.code, 0, closed.stderr);
+  assert.match(string(w.fake.writes.at(-2)?.body["body"]), /^Superseded by #13\.[\s\S]*Tohru \(Orca agent\)/);
+  assert.deepEqual(w.fake.writes.at(-1), { method: "PATCH", path: `/repos/${REPO}/pulls/12`, body: { state: "closed" }, bot: "tohru" });
+  assert.match(string((await w.ask("tohru", { op: "pr-close", repo: REPO, number: 12 }))["error"]), /isn't open/);
+
+  w.fake.addThread(REPO, { number: 14, author: botActor(app(w, "tohru")), pull: true, headSha: SHA1 });
+  approve(w, 14, SHA1);
+  assert.equal((await w.ask("tohru", { op: "merge", repo: REPO, number: 14, sha: SHA1 }))["ok"], true);
+  const writes = w.fake.writes.length;
+  assert.match(string((await w.ask("tohru", { op: "pr-close", repo: REPO, number: 14 }))["error"]), /already merged/);
+  w.fake.addThread(REPO, { number: 15, author: OWNER });
+  assert.match(string((await w.ask("tohru", { op: "pr-close", repo: REPO, number: 15 }))["error"]), /isn't a pull request/);
+  assert.equal(w.fake.writes.length, writes);
+});
+
 void test("fork pull requests are never merged", async (t) => {
   const w = await world();
   t.after(w.close);
@@ -1211,6 +1240,7 @@ void test("writes need the clone's agent.github opt-in; reads and status don't",
       { op: "issue-close", repo: REPO, number: 1 },
       { op: "pr-open", repo: REPO, head: "feature", base: "main", issue: 1, title: "t", body: "x" },
       { op: "merge", repo: REPO, number: 1, sha: SHA1 },
+      { op: "pr-close", repo: REPO, number: 1 },
     ]) {
       const bot = "tohru";
       const refused = await w.ask(bot, request);
@@ -1265,7 +1295,7 @@ void test("evidence is refused when the pull request's repository opted out, wha
 
 void test("every op is classified, writes are exactly the ops that write, and an unclassified op never runs", async (t) => {
   const { READS, WRITES } = await import("./ops.ts");
-  assert.deepEqual([...WRITES].sort(), ["check", "comment", "evidence", "issue-close", "issue-ensure", "merge", "pr-open", "review"]);
+  assert.deepEqual([...WRITES].sort(), ["check", "comment", "evidence", "issue-close", "issue-ensure", "merge", "pr-close", "pr-open", "review"]);
   const source = await readFile(join(HERE, "ops.ts"), "utf8");
   const handled = [...source.matchAll(/^ {6}case "([\w-]+)":/gm)].map((match) => match[1] ?? "");
   assert.deepEqual(handled.sort(), [...READS, ...WRITES].sort(), "each case in handle() is a read or a write");

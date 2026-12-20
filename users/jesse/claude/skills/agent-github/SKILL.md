@@ -85,6 +85,7 @@ stdin.
 | `ghbot check --repo R --sha <head> --conclusion success\|failure\|neutral --summary-file F` | Kanna (`kanna/review`), Chad (`chad/security`), Elma (`elma/test`), Lucoa (`lucoa/design`) |
 | `ghbot evidence add --repo R --number N [--comment-file F] <files>` | Elma, Lucoa |
 | `ghbot merge --repo R --number N --sha <approved sha>` | Tohru |
+| `ghbot pr close --repo R --number N [--body-file F]` | Tohru |
 
 - `issue ensure` is idempotent per Orca item: it returns the existing issue for that item.
   Write the body for GitHub: a short task statement, no host paths, LAN URLs, names or chat.
@@ -101,3 +102,5 @@ stdin.
 - `merge` needs the owner's own APPROVED review of that exact SHA as their latest decisive
   review, the required checks green and no failing check. It rebases through GitHub's merge
   API. Never ask anyone else to approve.
+- Only Tohru merges or closes pull requests. `pr close` closes an open PR without merging,
+  optionally with a comment, and refuses one already merged.
