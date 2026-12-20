@@ -26,6 +26,11 @@ const HOME = '/home/jesse'
 const ORCA_IDE = '/etc/profiles/per-user/jesse/bin/orca-ide'
 const ORCA_EXE = '/nix/store/abc-orca-ade-1.4.311/libexec/orca-ade/.orca-ide-wrapped'
 const SELF = 'aaaaaaaa-0000-0000-0000-000000000000'
+const GROUP_MEMBER = 'bbbbbbbb-0000-0000-0000-000000000000'
+// Captured from a detached restart's log (Tohru's specs/restart-batch.log).
+const NO_SENDER =
+  "no_active_sender_terminal: Could not determine the calling terminal for this orchestration command. Pass --from with your own terminal's handle — another pane's handle would act on its mailbox — or run the command inside a live Orca terminal with ORCA_TERMINAL_HANDLE set."
+const REQUEST_ID = /^\d{13}-[0-9a-f]{32}$/
 
 interface Call { cmd: string; args: readonly string[]; env?: Record<string, string> }
 
@@ -70,6 +75,16 @@ function statusJson(running: boolean, pid = 4242): string {
 }
 
 const ok = (stdout = ''): RunResult => ({ status: 0, stdout, stderr: '' })
+const fail = (code: string, message: string, data?: Record<string, string>): RunResult => ({
+  status: 1,
+  stdout: JSON.stringify({ ok: false, error: { code, message, ...(data === undefined ? {} : { data }) } }),
+  stderr: `error: ${code}: ${message}\n`,
+})
+
+function flag(args: readonly string[], name: string): string {
+  const index = args.indexOf(name)
+  return index === -1 ? '' : (args[index + 1] ?? '')
+}
 
 function parsed(text: string): Record<string, unknown> {
   const value: unknown = JSON.parse(text)
@@ -142,11 +157,12 @@ function respondOrca(args: readonly string[], w: Recorder, o: WorldOptions): Run
     case 'worktree':
       return ok(w.psQueue.shift() ?? ps(o.agents ?? []))
     case 'bot':
+      if (args[1] === 'send') return ok(JSON.stringify({ ok: true, result: { sessionId: flag(args, '--chat'), clientMessageId: 'msg-1', promptItemId: null } }))
       return ok(JSON.stringify({ ok: true, result: { bots: [{ name: 'Elma', paused: true }, { name: 'Tohru', paused: false }] } }))
     case 'agent':
-      return ok(JSON.stringify({ ok: true, result: { accepted: true } }))
+      return ok(JSON.stringify({ ok: true, result: { status: 'accepted', receipt: { orcaSessionId: flag(args, '--id'), requestId: 'req-1', delivery: 'admitted' } } }))
     case 'orchestration':
-      return ok(JSON.stringify({ ok: true, result: {} }))
+      return { status: 1, stdout: JSON.stringify({ ok: false, error: { code: 'no_active_sender_terminal', message: NO_SENDER.slice(27) } }), stderr: `error: ${NO_SENDER}\n` }
     default:
       throw new Error(`unexpected orca-ide ${args.join(' ')}`)
   }
@@ -482,6 +498,10 @@ void describe('worker', () => {
     assert.match(log, /Orca is running \(pid 5555/)
     assert.match(log, /orca_session_id:c is already working; not waking it/)
     assert.match(log, /Orca restarted\. Woke 4 agent\(s\); skipped 0\./)
+    const [report] = ran(w, ORCA_IDE, 'bot').filter((c) => c.args[1] === 'send')
+    assert.deepEqual(report?.args.slice(0, 5), ['bot', 'send', '--bot', 'Tohru', '--chat'])
+    assert.equal(flag(report?.args ?? [], '--chat'), SELF)
+    assert.equal(ran(w, 'tohru').length, 0)
   })
 
   void test('escalates to SIGKILL when Orca ignores SIGTERM', async () => {
@@ -511,10 +531,12 @@ void describe('worker', () => {
     assert.equal(code, 1)
     assert.equal(record.outcome, 'failed')
     assert.equal(ran(w, ORCA_IDE, 'agent').length, 0)
-    const [note] = ran(w, ORCA_IDE, 'orchestration')
-    assert.ok(note !== undefined)
-    assert.deepEqual(note.args.slice(1, 10), ['send', '--to', 'bot:Tohru', '--chat', 'chat-1', '--type', 'note', '--subject', 'Orca restart failed'])
-    assert.match(note.args[11] ?? '', /Orca restart failed: Orca did not report running within 10s/)
+    assert.equal(ran(w, ORCA_IDE, 'orchestration').length, 0)
+    const reports = ran(w, ORCA_IDE, 'bot').filter((c) => c.args[1] === 'send')
+    assert.equal(reports.length, 1)
+    assert.equal(flag(reports[0]?.args ?? [], '--chat'), 'chat-1')
+    assert.match(flag(reports[0]?.args ?? [], '--text'), /^\[orca-restart\] Orca restart failed: Orca did not report running within 10s/)
+    assert.equal(record.notification?.result, 'delivered')
     const [alert] = ran(w, 'tohru')
     assert.deepEqual(alert?.args.slice(0, 6), ['assistant', 'alert', '--chat', 'chat-1', '--title', 'Orca restart failed'])
     assert.equal(await exists(record.paths.lock), false)
@@ -563,6 +585,150 @@ void describe('worker', () => {
   })
 })
 
+const reportSends = (w: World): Call[] => w.calls.filter((c) => c.cmd === ORCA_IDE && ((c.args[0] === 'bot' && c.args[1] === 'send') || c.args[0] === 'agent'))
+const bareWorkerEnv = (w: World): void => {
+  assert.equal(w.deps.env['ORCA_TERMINAL_HANDLE'], undefined)
+  assert.equal(w.deps.env['ORCA_AGENT_SESSION_ID'], undefined)
+}
+
+void describe('report', () => {
+  void test('a detached run from the Home Chat reports once to that chat and asks it to update the item', async () => {
+    const { w, record, code } = await runWorker({ agents: [{ id: 'a' }] }, ['--item', '#1212'], (worker) => {
+      bareWorkerEnv(worker)
+      worker.psQueue.push(ps([{ id: 'a', state: 'done' }]))
+    })
+    assert.equal(code, 0)
+    assert.equal(record.notify?.chat, SELF)
+    assert.equal(record.notify?.origin, 'caller')
+    assert.match(record.notify?.requestId ?? '', REQUEST_ID)
+    const reports = ran(w, ORCA_IDE, 'bot').filter((c) => c.args[1] === 'send')
+    assert.equal(reports.length, 1)
+    const args = reports[0]?.args ?? []
+    assert.deepEqual([flag(args, '--bot'), flag(args, '--chat'), flag(args, '--request-id')], ['Tohru', SELF, record.notify?.requestId])
+    const text = flag(args, '--text')
+    assert.match(text, /^\[orca-restart\] Orca restarted\. Woke 1 agent\(s\)/)
+    assert.match(text, /update item #1212 with this outcome\. The restart interrupted your turn/)
+    assert.match(text, /automated report of run 20261216T120000Z, not a new request from Jesse\.$/)
+    assert.equal(ran(w, ORCA_IDE, 'orchestration').length, 0)
+    assert.deepEqual(ran(w, ORCA_IDE, 'agent').map((c) => flag(c.args, '--id')), ['orca_session_id:a'])
+    assert.equal(record.notification?.route, 'bot send')
+    assert.equal(record.notification?.result, 'delivered')
+    assert.equal(ran(w, 'tohru').length, 0)
+    assert.match(await readFile(record.paths.log, 'utf8'), /notify: bot send: delivered to Tohru's chat aaaaaaaa-.* \(message msg-1, request \d{13}-/)
+  })
+
+  void test('a group room origin falls back to its member session once', async () => {
+    const { w, record, code } = await runWorker(
+      {
+        env: { ...tohru.env, ORCA_AGENT_SESSION_ID: GROUP_MEMBER },
+        run: (c) => (c.args[0] === 'bot' && c.args[1] === 'send' ? fail('invalid_argument', 'Chat is closed or does not belong to this bot') : undefined),
+      },
+      ['--item', '1212'],
+    )
+    assert.equal(code, 0)
+    const sends = reportSends(w)
+    assert.deepEqual(
+      sends.map((c) => `${c.args[0]} ${c.args[1]} ${flag(c.args, '--chat') || flag(c.args, '--id')}`),
+      [`bot send ${GROUP_MEMBER}`, `agent send orca_session_id:${GROUP_MEMBER}`],
+    )
+    assert.match(flag(sends[1]?.args ?? [], '--text'), /^\[orca-restart\] Orca restarted\..*item #1212/)
+    assert.equal(record.notification?.route, 'agent send')
+    assert.equal(record.notification?.result, 'delivered')
+    assert.equal(ran(w, 'tohru').length, 0)
+  })
+
+  void test('an unconfirmed direct send retries with the same request ID and never switches route', async () => {
+    let attempts = 0
+    const { w, record } = await runWorker({
+      run: (c) => {
+        if (c.args[0] !== 'bot' || c.args[1] !== 'send') return undefined
+        attempts++
+        return attempts === 1 ? fail('runtime_timeout', 'timed out') : attempts === 2 ? { status: 124, stdout: '', stderr: 'killed' } : undefined
+      },
+    })
+    const sends = reportSends(w)
+    assert.equal(sends.length, 3)
+    assert.ok(sends.every((c) => c.args[1] === 'send' && c.args[0] === 'bot'))
+    assert.equal(new Set(sends.map((c) => flag(c.args, '--request-id'))).size, 1)
+    assert.equal(record.notification?.result, 'delivered')
+    assert.equal(ran(w, 'tohru').length, 0)
+  })
+
+  void test('a report that stays unconfirmed is not resent by another route and raises the desktop alert', async () => {
+    const { w, record, code } = await runWorker({ run: (c) => (c.args[0] === 'bot' && c.args[1] === 'send' ? fail('runtime_unavailable', 'Orca is not running') : undefined) })
+    assert.equal(code, 0)
+    assert.equal(reportSends(w).length, 3)
+    assert.equal(ran(w, ORCA_IDE, 'agent').length, 0)
+    assert.equal(record.notification?.result, 'failed')
+    assert.match(record.notification?.detail ?? '', /not resending by another route/)
+    const [alert] = ran(w, 'tohru')
+    assert.deepEqual(alert?.args.slice(0, 6), ['assistant', 'alert', '--chat', SELF, '--title', 'Orca restarted'])
+    assert.match(alert?.args.at(-1) ?? '', /The report to chat aaaaaaaa-0000-0000-0000-000000000000 was not delivered\./)
+  })
+
+  void test('an unconfirmed session send only replays its own request', async () => {
+    let attempts = 0
+    const { w, record } = await runWorker({
+      run: (c) => {
+        if (c.args[0] === 'bot' && c.args[1] === 'send') return fail('invalid_argument', 'Chat is closed or does not belong to this bot')
+        if (c.args[0] !== 'agent') return undefined
+        attempts++
+        return attempts === 1 ? fail('runtime_timeout', 'timed out', { orchestrationRequestId: 'req-9' }) : undefined
+      },
+    })
+    const agentSends = ran(w, ORCA_IDE, 'agent')
+    assert.equal(agentSends.length, 2)
+    assert.equal(flag(agentSends[0]?.args ?? [], '--retry-request'), '')
+    assert.equal(flag(agentSends[1]?.args ?? [], '--retry-request'), 'req-9')
+    assert.equal(record.notification?.result, 'delivered')
+  })
+
+  void test('a refused session send fails once and alerts', async () => {
+    const { w, record } = await runWorker({
+      run: (c) =>
+        c.args[0] === 'bot' && c.args[1] === 'send'
+          ? fail('invalid_argument', 'Chat is closed or does not belong to this bot')
+          : c.args[0] === 'agent'
+            ? ok(JSON.stringify({ ok: true, result: { status: 'refused', code: 'terminal_agent', message: 'Terminal agents are refused' } }))
+            : undefined,
+    })
+    assert.equal(ran(w, ORCA_IDE, 'agent').length, 1)
+    assert.equal(record.notification?.result, 'failed')
+    assert.equal(ran(w, 'tohru').length, 1)
+  })
+
+  void test('--notify-chat for a chat that was working wakes it only with the report', async () => {
+    const { w, record } = await runWorker({ agents: [{ id: 'home-2' }, { id: 'b' }] }, ['--notify-chat', 'orca_session_id:home-2'], (worker) => {
+      worker.psQueue.push(ps([{ id: 'b', state: 'done' }]))
+    })
+    assert.deepEqual(record.resume.map((a) => a.address), ['orca_session_id:b'])
+    assert.equal(record.skipped.find((a) => a.address === 'orca_session_id:home-2')?.reason, 'gets the restart report instead')
+    const sends = reportSends(w).map((c) => `${c.args[0]} ${flag(c.args, '--chat') || flag(c.args, '--id')}`)
+    assert.deepEqual(sends, ['agent orca_session_id:b', 'bot home-2'])
+    assert.doesNotMatch(flag(reportSends(w)[1]?.args ?? [], '--text'), /interrupted your turn/)
+  })
+
+  void test('a paused bot is not woken; the desktop alert carries the outcome', async () => {
+    const { w, record } = await runWorker({}, ['--notify-bot', 'Elma', '--notify-chat', 'elma-home'])
+    assert.equal(reportSends(w).length, 0)
+    assert.match(record.notification?.detail ?? '', /bot Elma is paused/)
+    assert.equal(ran(w, 'tohru').length, 1)
+  })
+
+  void test('the owner at a terminal gets a report only with --notify-chat', async () => {
+    let started = await startRestart({ env: { ORCA_TERMINAL_HANDLE: 'term_1' }, tty: true, cwd: {}, comm: {} })
+    assert.equal(started.record.notify, null)
+    assert.match(await readFile(started.record.paths.log, 'utf8'), /Report: no chat to report to/)
+    started = await startRestart({ env: { ORCA_TERMINAL_HANDLE: 'term_1' }, tty: true, cwd: {}, comm: {} }, ['--notify-chat', 'home-1'])
+    assert.equal(started.record.notify?.origin, 'notify-chat')
+  })
+
+  void test('rejects a malformed --item or --notify-chat', () => {
+    assert.throws(() => parseArgs(['--item', 'abc']), /--item/)
+    assert.throws(() => parseArgs(['--notify-chat', '--json']), /--notify-chat/)
+  })
+})
+
 void describe('stub executables', () => {
   void test('drives stub orca-ide, systemd-run and systemctl through real processes', async () => {
     const bin = await mkdtemp(join(tmpdir(), 'orca-restart-bin-'))
@@ -588,6 +754,43 @@ esac`)
     const calls = await readFile(logFile, 'utf8')
     assert.match(calls, /^systemd-run --user --unit=orca-restart-\S+\.service --collect/m)
     assert.doesNotMatch(calls, /open/)
+  })
+
+  void test('a detached worker with no terminal reports once through stub processes', async () => {
+    const bin = await mkdtemp(join(tmpdir(), 'orca-restart-bin-'))
+    const logFile = join(bin, 'calls.log')
+    const stub = async (name: string, body: string): Promise<void> => {
+      await writeFile(join(bin, name), `#!/bin/sh\nprintf '%s|%s|%s\\n' "${name}" "\${ORCA_TERMINAL_HANDLE:-none}" "$*" >>${logFile}\n${body}\n`)
+      await chmod(join(bin, name), 0o755)
+    }
+    await stub('orca-ide', `case "$1 $2" in
+  status*) echo '${statusJson(true)}' ;;
+  worktree*) echo '${ps([])}' ;;
+  "bot list") echo '{"ok":true,"result":{"bots":[{"name":"Tohru","paused":false}]}}' ;;
+  "bot send") echo '{"ok":true,"result":{"sessionId":"${SELF}","clientMessageId":"m1"}}' ;;
+  "orchestration send") echo "error: ${NO_SENDER}" >&2; exit 1 ;;
+  *) exit 9 ;;
+esac`)
+    await stub('systemd-run', 'exit 0')
+    await stub('systemctl', 'exit 3')
+    await stub('tohru', 'exit 0')
+    const toStub = (cmd: string): string => join(bin, cmd === ORCA_IDE ? 'orca-ide' : cmd)
+    const starter = world({ ...tohru, env: { ...tohru.env, ORCA_TERMINAL_HANDLE: 'term_tohru' } })
+    starter.deps.run = (cmd, args, opts) => spawnRun(toStub(cmd), args, opts)
+    assert.equal(await main(['--confirm-owner-requested', '--item', '1212'], starter.deps), 0, err(starter))
+    const recordPath = (await readFile(logFile, 'utf8')).match(/--plan (\S+)/)?.[1] ?? ''
+    const planned = await loadRecord(recordPath)
+    const w = world({ env: { XDG_STATE_HOME: starter.state, INVOCATION_ID: 'x' }, unit: planned.unit })
+    w.deps.run = (cmd, args, opts) => spawnRun(toStub(cmd), args, { ...opts, env: { PATH: '/usr/bin:/bin', ...opts?.env } })
+    assert.equal(await main(['worker', '--plan', recordPath], w.deps), 0)
+    const calls = (await readFile(logFile, 'utf8')).split('\n').filter((line) => line.startsWith('orca-ide|') && / send /.test(` ${line.split('|')[2] ?? ''} `))
+    assert.equal(calls.length, 1)
+    assert.match(calls[0] ?? '', new RegExp(`^orca-ide\\|none\\|bot send --bot Tohru --chat ${SELF} --text \\[orca-restart\\] Orca restarted\\..*item #1212.* --request-id \\d{13}-[0-9a-f]{32} --json$`))
+    const record = await loadRecord(recordPath)
+    assert.equal(record.notification?.result, 'delivered')
+    assert.equal(await main(['worker', '--plan', recordPath], w.deps), 1)
+    assert.equal((await readFile(logFile, 'utf8')).split('\n').filter((line) => line.includes('|bot send ')).length, 1)
+    assert.doesNotMatch(await readFile(logFile, 'utf8'), /^tohru\|/m)
   })
 
   void test('the real entry point refuses in a sandbox and prints help', () => {
