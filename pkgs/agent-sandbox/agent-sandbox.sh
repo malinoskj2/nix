@@ -1343,6 +1343,16 @@ if [[ -z $work ]] && timeout 15 test -d /mnt/media3 &&
   timeout 15 mkdir -p "$asset_archive"; then
   args+=(--mount "type=bind,src=$asset_archive,dst=$asset_archive")
 fi
+# The media host's library, read-only. Only the NFS mount itself is bound, never the automount
+# point beneath it or anything the host mounts inside it; NFS submounts the container crosses into
+# inherit the bind's read-only flag, and a user namespace can't clear it.
+# Looking inside it mounts an idle automount. The share is a hard mount, so every access is bounded.
+media_library=/mnt/media
+if [[ -z $work ]] && timeout 15 test -d "$media_library/." &&
+  [[ $(timeout 15 realpath -e -- "$media_library") == "$media_library" ]] &&
+  findmnt -rn -M "$media_library" -o FSTYPE | grep -qxE 'nfs4?'; then
+  args+=(--mount "type=bind,src=$media_library,dst=$media_library,readonly,bind-recursive=disabled")
+fi
 media_status=/mnt/media3/.media-inspect
 if timeout 5 test -d "$media_status" && findmnt -rn -T "$media_status" -t nfs,nfs4 >/dev/null; then
   args+=(--mount "type=bind,src=$media_status,dst=/run/media-inspect,readonly")

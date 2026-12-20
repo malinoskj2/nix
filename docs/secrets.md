@@ -576,9 +576,9 @@ secret backup /mnt/media3/backups/secrets
 ```
 
 This copies `secrets-<host>-<time>.yaml` and the matching `.sops.yaml`
-without overwriting earlier copies. Keep backups out of `/mnt/media3/agent`
-and `/mnt/media3/agent-sandbox`, which sandboxes mount, and out of every git
-repository. If the share squashes root, back up to a local directory and copy
+without overwriting earlier copies. Keep backups out of `/mnt/media`, `/mnt/media3/agent`
+and `/mnt/media3/agent-sandbox`, which sandboxes mount (the first read-only),
+and out of every git repository. If the share squashes root, back up to a local directory and copy
 it there as jesse: the copy is ciphertext, so jesse being able to read it is
 fine. The host key isn't backed up: if it's lost, restore with your recovery
 key.

@@ -683,6 +683,61 @@ the snapshot directory read-only when the media share is available. Every
 result includes its capture time. `media-inspect` refuses snapshots older
 than five minutes or more than thirty seconds ahead of the client clock.
 
+## Read the media library
+
+Every agent sandbox the `agent-sandbox` launcher starts on `home` mounts
+`/mnt/media`, the media host's `/media` export, read-only at the same path:
+Orca workers and terminals (`agent-sandbox-exec`, with or without a display),
+bots' sandboxes, Steam workspaces with their private homes, resumed sessions
+and the SSH sandboxes `agent-sandbox@<alias>` runs. Four containers keep
+their narrower mounts on purpose: `--participation` containers, which run a
+tool-free group-chat decision with no workspace mounts; `sandbox-runner`'s
+disposable siblings and Compose stacks, which get none of the shared
+directories; and `agent-sandbox-codex-server`, the image-generation Codex
+app-server, which sees only the sandbox home. The work VM's sandboxes have no
+media share. The launcher looks inside `/mnt/media` first, which mounts an
+idle automount, then binds it only when `/mnt/media` is a plain directory (no
+symlink in the path) whose own mount is NFS. A share that doesn't mount
+within the automount's 10-second timeout, or an autofs point with nothing on
+it, leaves it out and the sandbox starts without it. The bind is `readonly,bind-recursive=disabled`: it carries
+the NFS mount alone, never the autofs point beneath it or anything the host
+mounts inside it, and a submount the container crosses into on the server
+inherits the bind's read-only flag. The container has no capabilities, and a
+user namespace made inside it can't remount an inherited mount writable. A
+symlink inside the share resolves within the container's own mount tree, so it
+can't reach host paths.
+
+Exposure: every sandbox, including a prompt-injected one, can read everything
+under `/media` that jesse's squashed UID can read: the whole media library,
+`/media/models`, and the Below mirror in `/media/below/home/store` (home's
+process, cgroup and sensor history). Keep anything sandboxes shouldn't read,
+such as secrets backups, out of `/media`. Writes stay limited to
+`/mnt/media3/agent-sandbox` and `/mnt/media3/agent`.
+
+The bind holds the NFS mount busy, so `/mnt/media` no longer unmounts after
+ten idle minutes while any sandbox runs. The share is a hard mount, so a
+process reading it while the media host is down waits rather than failing,
+and `docker stop` of such a container can wait on it too. A sandbox started
+while the share was down has no `/mnt/media` until it restarts. Running
+sandboxes keep their mounts until they restart: a switch alone gives them
+nothing.
+
+After a switch, check from a freshly started sandbox:
+
+```sh
+findmnt -rn -M /mnt/media -o TARGET,FSTYPE,OPTIONS   # nfs4 with ro
+ls /mnt/media | head
+touch /mnt/media/.sandbox-write-test                  # Read-only file system
+mkdir /mnt/media/.sandbox-write-test                  # Read-only file system
+for d in /mnt/media/*/; do touch "$d.sandbox-write-test" 2>&1 | head -1; done
+findmnt -rn -R /mnt/media -o TARGET,OPTIONS           # every line has ro
+touch /mnt/media3/agent-sandbox/.write-test && rm /mnt/media3/agent-sandbox/.write-test
+```
+
+Every `touch` and `mkdir` under `/mnt/media` must fail with `Read-only file
+system`, and the last line must succeed. On the host, `docker inspect
+<sandbox> --format '{{json .Mounts}}'` lists `/mnt/media` with `"RW":false`.
+
 ## Prompt cache in child worktrees
 
 Workers in child Orca worktrees are short-lived, so the sandbox's `claude`
