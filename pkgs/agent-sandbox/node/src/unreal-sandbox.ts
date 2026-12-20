@@ -244,9 +244,10 @@ async function mcpCheck(): Promise<void> {
   await checkMcp(url);
 }
 
-const commands = "sync-harnesses,doctor,mcp-check,install,init,prepare,editor,uat";
+const commands = "sync-harnesses,doctor,mcp-check,install,install-fab,init,prepare,editor,uat";
 const argumentHelp = new Map([
   ["install", " ARCHIVE"],
+  ["install-fab", " [--replace] ARCHIVE"],
   ["editor", " PROJECT [ARGS...]"],
   ["uat", " [ARGS...]"],
   ["init", " PROJECT"],
@@ -263,6 +264,8 @@ async function doctor(): Promise<void> {
       else resolve();
     });
   });
+  const { installedFab } = await import("./fab-install.js");
+  process.stdout.write(`Fab: ${await installedFab(engine)}\n`);
   const env = runtimeEnvironment();
   run("nvidia-smi", [], env);
   run("vulkaninfo", ["--summary"], env);
@@ -275,6 +278,15 @@ async function runUtility(command: "sync-harnesses" | "mcp-check" | "doctor", ar
   if (command === "sync-harnesses") return syncHarnesses();
   if (command === "doctor") return doctor();
   return mcpCheck();
+}
+
+async function installFabCommand(args: string[], literal: boolean): Promise<void> {
+  const replace = !literal && args[0] === "--replace";
+  const operands = replace ? args.slice(1) : args;
+  const [archive] = operands;
+  if (archive === undefined || operands.length !== 1) throw new UsageError("expected archive path");
+  const { installFab } = await import("./fab-install.js");
+  await installFab({ archive, root: engineRoot(), replace, run });
 }
 
 async function main([command, ...args]: string[]): Promise<void> {
@@ -307,6 +319,8 @@ async function main([command, ...args]: string[]): Promise<void> {
       });
       return;
     }
+    case "install-fab":
+      return installFabCommand(literal ? args.slice(1) : args, literal);
     case "init":
     case "prepare":
       if (argument === undefined || remaining.length !== 0) throw new UsageError("expected .uproject path");

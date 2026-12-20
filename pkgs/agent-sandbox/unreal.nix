@@ -127,7 +127,13 @@ let
 in
 {
   inherit libraryPath;
-  installer = subcommand "agent-sandbox-install-unreal" "install";
+  installer = symlinkJoin {
+    name = "unreal-sandbox-installers";
+    paths = [
+      (subcommand "agent-sandbox-install-unreal" "install")
+      (subcommand "agent-sandbox-install-fab" "install-fab")
+    ];
+  };
   tools = symlinkJoin {
     name = "unreal-sandbox-tools";
     paths = [

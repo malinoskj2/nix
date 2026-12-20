@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { once } from "node:events";
-import { chmod, mkdir, readFile, readlink, stat, symlink, writeFile } from "node:fs/promises";
+import { chmod, mkdir, readdir, readFile, readlink, stat, symlink, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
@@ -203,6 +203,93 @@ test("install validates a generated ZIP and preserves executable toolchain and c
   const repeat = await launch(implementation, ["install", archive], { env }).done;
   assert.equal(repeat.code, 1);
   assert.match(repeat.stderr, /Installation directory already exists/);
+});
+
+async function fabEngine(root) {
+  const engine = join(root, "engines/5.9.0");
+  await write(join(engine, "Engine/Binaries/Linux/UnrealEditor"), shell + "exit 0\n", { mode: 0o755 });
+  await write(join(engine, "Engine/Binaries/Linux/UnrealEditor.modules"), '{"BuildId":"61469031","Modules":{}}');
+  await write(join(engine, "Engine/Build/Build.version"), '{"MajorVersion":5,"MinorVersion":9,"PatchVersion":0}');
+  await write(join(engine, "Engine/Plugins/ModelContextProtocol.uplugin"), "{}");
+  await write(join(engine, "Engine/Plugins/AllToolsets.uplugin"), "{}");
+  return engine;
+}
+
+async function fabArchive(root, name, { engineVersion = "5.9.0", buildId = "61469031", version = "0.0.23", extra } = {}) {
+  const fixture = join(root, `fixture-${name}`);
+  const plugin = join(fixture, "Engine/Plugins/Fab");
+  const descriptor = {
+    VersionName: version,
+    EngineVersion: engineVersion,
+    EnabledByDefault: true,
+    Modules: [
+      { Name: "Fab", Type: "Editor", PlatformAllowList: ["Linux", "Win64", "Mac"] },
+      { Name: "FabToolset", Type: "Editor", PlatformAllowList: ["Linux", "Win64", "Mac"] },
+    ],
+  };
+  await write(join(plugin, "Fab.uplugin"), JSON.stringify(descriptor));
+  await write(
+    join(plugin, "Binaries/Linux/UnrealEditor.modules"),
+    JSON.stringify({ BuildId: buildId, Modules: { Fab: "libUnrealEditor-Fab.so", FabToolset: "libUnrealEditor-FabToolset.so" } }),
+  );
+  await write(join(plugin, "Binaries/Linux/libUnrealEditor-Fab.so"), "fab", { mode: 0o755 });
+  await write(join(plugin, "Binaries/Linux/libUnrealEditor-FabToolset.so"), "toolset", { mode: 0o755 });
+  if (extra) await write(join(fixture, extra), "extra");
+  const archive = join(root, name);
+  assert.equal((await launch(["zip"], ["-qry", archive, "Engine"], { cwd: fixture }).done).code, 0);
+  return archive;
+}
+
+test("install-fab installs a matching Linux Fab ZIP into the shared engine and upgrades only with --replace", async (t) => {
+  const root = await temporary(t);
+  const engine = await fabEngine(root);
+  const env = { ...process.env, HOME: root, UE_ROOT: engine };
+  const archive = await fabArchive(root, "Linux_Fab_5.9.0_0.0.23.zip");
+  const original = await readFile(archive);
+  const installed = await launch(implementation, ["install-fab", archive], { env }).done;
+  assert.equal(installed.code, 0, installed.stderr);
+  assert.match(installed.stdout, /Installed Fab 0\.0\.23/);
+  const plugin = join(engine, "Engine/Plugins/Fab");
+  assert.equal((await stat(join(plugin, "Binaries/Linux/libUnrealEditor-Fab.so"))).mode & 0o111, 0o111);
+  assert.deepEqual(await readFile(archive), original);
+  assert.deepEqual((await readdir(join(root, "engines"))).sort(), ["5.9.0"]);
+
+  const repeat = await launch(implementation, ["install-fab", archive], { env }).done;
+  assert.equal(repeat.code, 1);
+  assert.match(repeat.stderr, /already installed .*--replace/);
+
+  const upgrade = await fabArchive(root, "Linux_Fab_5.9.0_0.0.24.zip", { version: "0.0.24" });
+  const replaced = await launch(implementation, ["install-fab", "--replace", upgrade], { env }).done;
+  assert.equal(replaced.code, 0, replaced.stderr);
+  assert.equal(JSON.parse(await readFile(join(plugin, "Fab.uplugin"), "utf8")).VersionName, "0.0.24");
+  const [previous] = await readdir(join(root, "engines/fab-previous"));
+  assert.match(previous, /^5\.9\.0-Fab-0\.0\.23-\d+$/);
+  assert.deepEqual((await readdir(join(root, "engines"))).sort(), ["5.9.0", "fab-previous"]);
+});
+
+test("install-fab refuses missing, mismatched and foreign archives and leaves the engine untouched", async (t) => {
+  const root = await temporary(t);
+  const engine = await fabEngine(root);
+  const env = { ...process.env, HOME: root, UE_ROOT: engine };
+  const notZip = join(root, "Linux_Fab_5.9.0_0.0.23-broken.zip");
+  await writeFile(notZip, "not a zip");
+  const cases = [
+    [join(root, "missing.zip"), /Provide the Linux Fab ZIP/],
+    [notZip, /Provide the Linux Fab ZIP/],
+    [await fabArchive(root, "Linux_Fab_5.8.0_0.0.23.zip", { engineVersion: "5.8.0" }), /is for Unreal 5\.8\.0/],
+    [await fabArchive(root, "fab-old.zip", { engineVersion: "5.8.0" }), /for Unreal 5\.8\.0, but the engine is 5\.9/],
+    [await fabArchive(root, "fab-build.zip", { buildId: "1" }), /built for engine build 1/],
+    [await fabArchive(root, "fab-extra.zip", { extra: "Engine/Binaries/Linux/evil" }), /outside Engine\/Plugins\/Fab/],
+  ];
+  for (const [archive, message] of cases) {
+    const result = await launch(implementation, ["install-fab", archive], { env }).done;
+    assert.equal(result.code, 1, archive);
+    assert.match(result.stderr, message);
+  }
+  assert.deepEqual(await readdir(join(engine, "Engine/Plugins")), ["AllToolsets.uplugin", "ModelContextProtocol.uplugin"].sort());
+  assert.deepEqual(await readdir(join(root, "engines")), ["5.9.0"]);
+  const usage = await launch(implementation, ["install-fab"], { env }).done;
+  assert.equal(usage.code, 2);
 });
 
 test("official MCP client exercises the local handshake, list and read-only tool call", async (t) => {

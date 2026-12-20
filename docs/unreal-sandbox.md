@@ -52,6 +52,45 @@ RunUAT BuildCookRun -project=/absolute/path/Game.uproject \
   -platform=Linux -build -cook -stage -pak -package
 ```
 
+## Fab plugin
+
+Epic distributes the Fab plugin for Linux as a separate ZIP per engine version,
+such as `Linux_Fab_5.9.0_0.0.23.zip`, from the Fab plugin page; downloading it
+needs the owner's Epic account, so this flake neither fetches nor redistributes
+it. The ZIP holds only `Engine/Plugins/Fab`, prebuilt for one engine build.
+Install it into the shared engine once, on the host or in any sandbox:
+
+```sh
+agent-sandbox-install-fab ~/Downloads/Linux_Fab_5.9.0_0.0.23.zip
+```
+
+`agent-sandbox-install-fab` is `unreal-sandbox install-fab`. It installs into the
+engine `UE_ROOT` names, else `~/.local/share/unreal-engine/current`. Before it
+writes anything it reads the ZIP and refuses one that holds anything outside
+`Engine/Plugins/Fab` or a symbolic link, whose `Fab.uplugin` names another engine
+major and minor version, or whose Linux `UnrealEditor.modules` has another
+`BuildId` than the engine's: Unreal would stop an unattended editor at a rebuild
+prompt for that plugin. It then extracts into a staging directory beside the
+engine and moves `Fab` into `Engine/Plugins` in one rename, so a refused or
+failed install leaves the engine as it was and Unreal starts without Fab. The
+ZIP is only read. Fab is enabled by default, so projects need no change, and every
+sandbox sees it through the shared engine mount on its next editor start.
+
+To upgrade, download the newer ZIP for the same engine and pass `--replace`; the
+old plugin moves to `~/.local/share/unreal-engine/fab-previous/`, from which it
+can be moved back or deleted. A new engine version is a new engine directory,
+so install its own Fab ZIP after installing the engine. `unreal-sandbox doctor`
+prints the installed Fab version, or fails if the installed plugin doesn't match
+the engine; removing `Engine/Plugins/Fab` always returns the engine to stock.
+
+Sign in from the editor's Fab window with the owner's Epic account; agents never
+handle those credentials. The installer writes only the plugin's files, and
+the editor keeps per-user state in the sandbox home (`~/.config/Epic`, with
+temporary files under `~/.cache/unreal-engine`) and per-project state in the
+project's `Saved/`, so nothing from a sign-in reaches the shared engine or the
+Nix store. Each sandbox home signs in on its own, and the weekly home wipe,
+which keeps only the paths listed in `agent-sandbox-clean`, signs it out again.
+
 ## Agents and verification
 
 Codex configures `unreal-mcp` at `http://127.0.0.1:8000/mcp`. Claude Code's

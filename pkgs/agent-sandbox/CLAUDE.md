@@ -185,6 +185,12 @@ the sandbox to use another extracted build in a shared directory.
 - Live check: `unreal-sandbox doctor`, or `unreal-sandbox mcp-check` for only MCP
 - Build/cook/package: `RunUAT BuildCookRun -project=/absolute/path/Game.uproject -platform=Linux -build -cook -stage -pak -package`
 
+Epic's Fab plugin is optional: the owner downloads the Linux Fab ZIP matching the engine
+(`Linux_Fab_5.9.0_<version>.zip` for 5.9) and installs it into the shared engine once with
+`agent-sandbox-install-fab <zip>` (`unreal-sandbox install-fab`, `--replace` to upgrade), which
+refuses an archive whose engine version or build differs. `unreal-sandbox doctor` reports it. Fab
+signs in with the owner's Epic account inside the editor; never type or ask for those credentials.
+
 Preparation enables `ModelContextProtocol` and `AllToolsets` and persists auto-start
 preferences. The editor wrapper selects Vulkan and the sandbox's Xwayland display,
 starts MCP on `http://127.0.0.1:8000/mcp`, and keeps shader cache and temporary build
