@@ -26,7 +26,7 @@ in
     ownerUserId = lib.mkOption {
       type = lib.types.nullOr lib.types.ints.positive;
       default = null;
-      description = "The owner's numeric GitHub user ID. Only this ID's text is an instruction, and only its approval lets Tohru merge.";
+      description = "The owner's numeric GitHub user ID. Only this ID's text is an instruction.";
     };
     ownerLogin = lib.mkOption {
       type = lib.types.str;
@@ -128,7 +128,7 @@ in
           appId = 15368;
         }
       ];
-      description = "Checks that must have succeeded at the approved commit before Tohru's merge. A bare name counts only for the bot whose check has that name; any other check needs the App it must come from, or merges fail closed.";
+      description = "Checks that must have succeeded at the pull request's head before Tohru's merge. A bare name counts only for the bot whose check has that name; any other check needs the App it must come from, or merges fail closed.";
     };
     protectedBranches = lib.mkOption {
       type = lib.types.listOf lib.types.str;

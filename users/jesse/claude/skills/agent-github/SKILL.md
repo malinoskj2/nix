@@ -21,7 +21,8 @@ repository isn't yours, report it to Tohru (or Jesse); don't work around it.
 Writes run only on a repository whose main clone on the host opted in with
 `git config --local agent.github true`. Anywhere else, every write is refused with
 `GitHub flow not enabled for <repo>`: use the local flow (commit and report; Tohru lands with
-`repo-land` or `nix-land`). Opting in is the owner's decision; never change `agent.github`.
+`repo-land` or `nix-land`). Only Tohru sets or unsets `agent.github`, in the main clone and when Jesse asks; nobody else
+ever changes it.
 
 ## Reading, on demand
 
@@ -84,7 +85,7 @@ stdin.
 | `ghbot pr review --repo R --number N --sha <head> --event comment\|request-changes --body-file F [--note path:line:text]` | Kanna, Chad, Elma, Lucoa |
 | `ghbot check --repo R --sha <head> --conclusion success\|failure\|neutral --summary-file F` | Kanna (`kanna/review`), Chad (`chad/security`), Elma (`elma/test`), Lucoa (`lucoa/design`) |
 | `ghbot evidence add --repo R --number N [--comment-file F] <files>` | Elma, Lucoa |
-| `ghbot merge --repo R --number N --sha <approved sha>` | Tohru |
+| `ghbot merge --repo R --number N --sha <head sha>` | Tohru |
 | `ghbot pr close --repo R --number N [--body-file F]` | Tohru |
 
 - `issue ensure` is idempotent per Orca item: it returns the existing issue for that item.
@@ -99,8 +100,8 @@ stdin.
 - Evidence (png, jpg, gif, webp, mp4, webm, txt, log, json; 16 MiB per call) is written to
   the private evidence repository by the broker, not by your App. It prints Markdown links,
   or posts them with `--comment-file`.
-- `merge` needs the owner's own APPROVED review of that exact SHA as their latest decisive
-  review, the required checks green and no failing check. It rebases through GitHub's merge
-  API. Never ask anyone else to approve.
+- `merge` needs an open, non-draft PR whose head is that exact SHA, the required checks green
+  and no failing check; no approval is needed. Tohru merges on her own judgment once the work
+  is done and its checks pass. It rebases through GitHub's merge API.
 - Only Tohru merges or closes pull requests. `pr close` closes an open PR without merging,
   optionally with a comment, and refuses one already merged.

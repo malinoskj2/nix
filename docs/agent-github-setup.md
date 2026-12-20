@@ -115,14 +115,11 @@ For each repository the bots work on, in **Settings → Rules → Rulesets → N
 ruleset**:
 
 - **Enforcement**: Active. **Target**: the default branch.
-- **Bypass list**: none of the Apps, ever. With no bypass at all, your own pull requests
-  can't merge either, since you can't approve them; if you want to land your own work, add
-  **Repository admin** with **For pull requests only**.
+- **Bypass list**: none of the Apps, ever.
 - **Restrict deletions** and **Block force pushes**.
 - **Require linear history**.
-- **Require a pull request before merging**: 1 required approval, **Dismiss stale pull
-  request approvals when new commits are pushed**, **Require approval of the most recent
-  reviewable push**.
+- **Require a pull request before merging**: 0 required approvals, since Tohru merges without
+  one.
 - **Require status checks to pass**: `kanna/review` with **kanna-bot** as its source;
   `ci` (GitHub Actions) once the repository has that workflow; `elma/test` with
   **elma-bot** for user-facing repositories.

@@ -504,11 +504,10 @@ export class Operations {
     policy.allowed(bot.bot, "merge");
     const repo = this.repo(bot, request);
     const number = requireNumber(request, "number");
-    const sha = requireString(request, "sha", SHA, "sha (the full commit the owner approved)");
-    const owner = this.config.ownerUserId;
-    if (owner === undefined) throw new Refused("agentBroker.github.ownerUserId isn't set, so no approval can be checked");
+    const sha = requireString(request, "sha", SHA, "sha (the PR's full head commit)");
     const pull = await this.pull(repo, number);
     if (string(pull["state"]) !== "open") throw new Refused(`#${number} isn't open`);
+    if (pull["draft"] === true) throw new Refused(`#${number} is a draft`);
     const head = object(pull["head"]);
     if (string(head["sha"]) !== sha) throw new Refused(`#${number}'s head is ${string(head["sha"]).slice(0, 12)}, not ${sha.slice(0, 12)}`);
     const headRepo = int(object(head["repo"])["id"]);
@@ -516,7 +515,6 @@ export class Operations {
     if (headRepo === undefined || baseRepo === undefined || headRepo !== baseRepo) throw new Refused("fork pull requests are never merged by a bot");
 
     const reader = await this.reader(repo);
-    await this.ownerApproved(reader, { repo, number, sha, owner });
     await this.checksGreen(reader, repo, sha);
     const merged = await this.write(bot, repo, { contents: "write", pull_requests: "write" }, async (token) => {
       try {
@@ -545,21 +543,6 @@ export class Operations {
       await this.github.call(token, "PATCH", `/repos/${repo}/pulls/${number}`, { state: "closed" });
     });
     return this.done(bot, "pr-close", { repo, number });
-  }
-
-  // The owner's latest decisive review decides, so every page is read; a list the broker can't finish refuses.
-  private async ownerApproved(reader: string, pull: { repo: string; number: number; sha: string; owner: number }): Promise<void> {
-    const { repo, number, sha, owner } = pull;
-    const reviews = await this.github.pages(reader, `/repos/${repo}/pulls/${number}/reviews?per_page=100`, { maxPages: MAX_PAGES });
-    if (!reviews.complete) throw new Refused(`#${number} has more reviews than the broker reads (${MAX_PAGES * 100}); merge it by hand`);
-    const last = reviews.items.filter((review) => {
-      const user = object(review["user"]);
-      return int(user["id"]) === owner && string(user["type"]) === "User"
-        && ["APPROVED", "CHANGES_REQUESTED", "DISMISSED"].includes(string(review["state"]));
-    }).at(-1);
-    if (last === undefined || string(last["state"]) !== "APPROVED" || string(last["commit_id"]) !== sha) {
-      throw new Refused(`the owner hasn't approved #${number} at ${sha.slice(0, 12)}; their latest review decides, and it must be an approval of that exact commit`);
-    }
   }
 
   // Each check counts by its newest run from the App bound to it, so a look-alike name from another App,

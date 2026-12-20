@@ -346,33 +346,25 @@ void test("ghbot refuses a session with no bot socket", async (t) => {
 
 const CHECK_APPS: Record<string, number> = { "ci": ACTIONS, "kanna/review": 102 };
 
-function approve(w: World, number: number, sha: string, checks: string[] = ["ci", "kanna/review"]): void {
-  w.fake.addReview(REPO, number, { author: OWNER, state: "APPROVED", commit: sha });
+function greenChecks(w: World, sha: string, checks: string[] = ["ci", "kanna/review"]): void {
   for (const name of checks) w.fake.addCheckRun(sha, { name, conclusion: "success", app: { id: CHECK_APPS[name] ?? 0 } });
 }
 
-void test("merging needs the owner's own approval at the exact head", async (t) => {
+void test("Tohru merges an open, non-draft pull request at its exact head once the checks pass, with no owner review", async (t) => {
   const w = await world();
   t.after(w.close);
   w.fake.addThread(REPO, { number: 9, author: botActor(app(w, "tohru")), pull: true, headSha: SHA2 });
   const merge = async () => w.ask("tohru", { op: "merge", repo: REPO, number: 9, sha: SHA2 });
 
-  assert.match(string((await merge())["error"]), /owner hasn't approved/);
-  w.fake.addReview(REPO, 9, { author: OWNER, state: "APPROVED", commit: SHA1 });
-  assert.match(string((await merge())["error"]), /owner hasn't approved/, "approval of an older head");
-  w.fake.addReview(REPO, 9, { author: IMPOSTOR, state: "APPROVED", commit: SHA2 });
-  w.fake.addReview(REPO, 9, { author: KANNA, state: "APPROVED", commit: SHA2 });
-  assert.match(string((await merge())["error"]), /owner hasn't approved/, "approvals by look-alikes and bots");
-  w.fake.addReview(REPO, 9, { author: OWNER, state: "APPROVED", commit: SHA2 });
-  w.fake.addReview(REPO, 9, { author: OWNER, state: "CHANGES_REQUESTED", commit: SHA2 });
-  assert.match(string((await merge())["error"]), /owner hasn't approved/, "later changes requested");
-  w.fake.addReview(REPO, 9, { author: OWNER, state: "COMMENTED", commit: SHA2 });
-  approve(w, 9, SHA2, ["ci"]);
+  greenChecks(w, SHA2, ["ci"]);
   assert.match(string((await merge())["error"]), /required checks aren't green.*kanna\/review/);
   w.fake.addCheckRun(SHA2, { name: "chad/security", conclusion: "failure", app: { id: 105 } });
   w.fake.addCheckRun(SHA2, { name: "kanna/review", conclusion: "success", app: { id: 102 } });
   assert.match(string((await merge())["error"]), /checks failed.*chad\/security/);
   w.fake.checkRuns.set(SHA2, (w.fake.checkRuns.get(SHA2) ?? []).filter((run) => run["name"] !== "chad/security"));
+  w.fake.pullPatches.set(`${REPO.toLowerCase()}#9`, { draft: true });
+  assert.match(string((await merge())["error"]), /is a draft/);
+  w.fake.pullPatches.delete(`${REPO.toLowerCase()}#9`);
   assert.equal(w.fake.writes.length, 0);
   const wrongSha = await w.ask("tohru", { op: "merge", repo: REPO, number: 9, sha: SHA1 });
   assert.match(string(wrongSha["error"]), /head is/);
@@ -387,7 +379,7 @@ void test("only Tohru merges or closes pull requests, and never one already merg
   const w = await world();
   t.after(w.close);
   w.fake.addThread(REPO, { number: 12, author: botActor(app(w, "tohru")), pull: true, headSha: SHA2 });
-  approve(w, 12, SHA2);
+  greenChecks(w, SHA2);
   for (const bot of ["kanna", "elma", "lucoa", "chad"]) {
     assert.match(string((await w.ask(bot, { op: "merge", repo: REPO, number: 12, sha: SHA2 }))["error"]), new RegExp(`${bot} may not merge`));
     assert.match(string((await w.ask(bot, { op: "pr-close", repo: REPO, number: 12 }))["error"]), new RegExp(`${bot} may not pr-close`));
@@ -403,7 +395,7 @@ void test("only Tohru merges or closes pull requests, and never one already merg
   assert.match(string((await w.ask("tohru", { op: "pr-close", repo: REPO, number: 12 }))["error"]), /isn't open/);
 
   w.fake.addThread(REPO, { number: 14, author: botActor(app(w, "tohru")), pull: true, headSha: SHA1 });
-  approve(w, 14, SHA1);
+  greenChecks(w, SHA1);
   assert.equal((await w.ask("tohru", { op: "merge", repo: REPO, number: 14, sha: SHA1 }))["ok"], true);
   const writes = w.fake.writes.length;
   assert.match(string((await w.ask("tohru", { op: "pr-close", repo: REPO, number: 14 }))["error"]), /already merged/);
@@ -416,7 +408,7 @@ void test("fork pull requests are never merged", async (t) => {
   const w = await world();
   t.after(w.close);
   w.fake.addThread(REPO, { number: 10, author: OUTSIDER, pull: true, headSha: SHA1, fork: true });
-  approve(w, 10, SHA1);
+  greenChecks(w, SHA1);
   assert.match(string((await w.ask("tohru", { op: "merge", repo: REPO, number: 10, sha: SHA1 }))["error"]), /fork/);
 });
 
@@ -703,7 +695,6 @@ void test("K1/H1: a required check counts only as a plain success from the App b
   t.after(w.close);
   tohruPull(w, 40);
   const merge = async () => error(await w.ask("tohru", { op: "merge", repo: REPO, number: 40, sha: SHA2 }));
-  w.fake.addReview(REPO, 40, { author: OWNER, state: "APPROVED", commit: SHA2 });
   w.fake.addCheckRun(SHA2, { name: "ci", conclusion: "success", app: { id: ACTIONS } });
   w.fake.addCheckRun(SHA2, { name: "kanna/review", conclusion: "success", app: { id: ACTIONS } });
   w.fake.addCheckRun(SHA2, { name: "kanna/review", conclusion: "success", app: { id: 4444 } });
@@ -722,7 +713,7 @@ void test("K1/H1: a required check with no App ID configured fails closed", asyn
   const w = await world({ requiredChecks: ["ci", "kanna/review"] });
   t.after(w.close);
   tohruPull(w, 41);
-  approve(w, 41, SHA2);
+  greenChecks(w, SHA2);
   assert.match(error(await w.ask("tohru", { op: "merge", repo: REPO, number: 41, sha: SHA2 })), /no App ID is configured for the required checks ci/);
   assert.equal(w.fake.writes.length, 0);
 });
@@ -743,7 +734,7 @@ void test("K3/H1: merge reads every page of check runs and refuses a list it can
   const w = await world();
   t.after(w.close);
   tohruPull(w, 43);
-  approve(w, 43, SHA2);
+  greenChecks(w, SHA2);
   for (let index = 0; index < 150; index++) {
     w.fake.addCheckRun(SHA2, { name: `lint-${index}`, conclusion: index === 120 ? "failure" : "success", app: { id: 4444 } });
   }
@@ -753,25 +744,11 @@ void test("K3/H1: merge reads every page of check runs and refuses a list it can
   assert.equal(w.fake.writes.length, 0);
 });
 
-void test("K3/H2: merge reads every page of reviews and refuses a list it can't finish", async (t) => {
-  const w = await world();
-  t.after(w.close);
-  tohruPull(w, 44);
-  approve(w, 44, SHA2);
-  for (let index = 0; index < 1050; index++) w.fake.addReview(REPO, 44, { author: OUTSIDER, state: "COMMENTED", commit: SHA2 });
-  w.fake.addReview(REPO, 44, { author: OWNER, state: "CHANGES_REQUESTED", commit: SHA2 });
-  assert.match(error(await w.ask("tohru", { op: "merge", repo: REPO, number: 44, sha: SHA2 })), /owner hasn't approved/);
-  for (let index = 0; index < 2000; index++) w.fake.addReview(REPO, 44, { author: OUTSIDER, state: "COMMENTED", commit: SHA2 });
-  w.fake.addReview(REPO, 44, { author: OWNER, state: "APPROVED", commit: SHA2 });
-  assert.match(error(await w.ask("tohru", { op: "merge", repo: REPO, number: 44, sha: SHA2 })), /more reviews than the broker reads/);
-  assert.equal(w.fake.writes.length, 0);
-});
-
 void test("H2: a pull request whose repository IDs are missing counts as a fork", async (t) => {
   const w = await world();
   t.after(w.close);
   tohruPull(w, 45);
-  approve(w, 45, SHA2);
+  greenChecks(w, SHA2);
   w.fake.pullPatches.set(`${REPO.toLowerCase()}#45`, { head: { sha: SHA2, repo: null }, base: { ref: "main", repo: null } });
   assert.match(error(await w.ask("tohru", { op: "merge", repo: REPO, number: 45, sha: SHA2 })), /fork/);
   assert.equal(w.fake.writes.length, 0);

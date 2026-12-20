@@ -24,7 +24,8 @@ every socket and can `secret show` the keys.
 ## Which repositories use the GitHub flow
 
 A repository runs the GitHub flow only when its main clone on the host opts in with
-`git config --local agent.github true`. Every other repository, even one a bot's App covers,
+`git config --local agent.github true`. Tohru sets or unsets it when the owner asks; no other
+bot or worker changes it. Every other repository, even one a bot's App covers,
 stays on the local flow: workers commit and Tohru lands with `repo-land` or `nix-land`.
 `ghbot status --repo owner/name` reports which applies and why.
 
@@ -59,7 +60,8 @@ Orca's worktrees read-write as jesse, so a sandboxed agent can write a clone's `
 there and opt a repository in (only `~/nix`'s is read-only). What that gains is limited to
 the GitHub flow on a repository already in a bot's `repos` and the App's installation, both
 set by the owner, with every write still under the checks below: no approval by a bot, merges
-only at the owner's approved SHA, no default or protected branch, scans and visibility rules.
+only at the PR's exact head with the required checks green, no default or protected branch,
+scans and visibility rules.
 
 
 For each operation the broker signs a 9-minute JWT with the App's key and mints an
@@ -104,10 +106,11 @@ minted for the evidence repository alone.
 | `review` | Kanna, Chad, Elma, Lucoa | APPROVE is refused for every bot. The SHA must be the PR's current head. |
 | `check` | Kanna `kanna/review`, Chad `chad/security`, Elma `elma/test`, Lucoa `lucoa/design` | Name fixed per bot. The SHA must be the head of an open PR in that repository. |
 | `evidence` | Elma, Lucoa | png, jpg, gif, webp, mp4, webm, txt, log, json, checked by their content's magic bytes; 10 files and 12 MiB per call, 64 MiB per bot an hour; text files, which must be UTF-8 or UTF-16 with a byte order mark, and the printable runs in binary ones scanned; the evidence repository must be private, read live. |
-| `merge` | Tohru | PR open, head equal to the given SHA, and not from a fork: a PR whose head or base repository ID is missing counts as one. The owner's latest APPROVED, CHANGES_REQUESTED or DISMISSED review, by `ownerUserId`, must be an approval of that SHA. Each `requiredChecks` entry must have a plain success at the SHA from the App bound to it, and the latest run of every check must be finished and not failed. A review or check list GitHub can't page to the end refuses. Then GitHub's merge API with `sha` and `merge_method=rebase`. |
+| `merge` | Tohru | PR open, not a draft, head equal to the given SHA, and not from a fork: a PR whose head or base repository ID is missing counts as one. No review is needed. Each `requiredChecks` entry must have a plain success at the SHA from the App bound to it, and the latest run of every check must be finished and not failed. A check list GitHub can't page to the end refuses. Then GitHub's merge API with `sha` and `merge_method=rebase`. |
 
-There are no delegated merges: every merge needs the owner's approval at the exact SHA, and a
-ruleset on the default branch makes GitHub enforce the same (see the setup page).
+Tohru merges on her own judgment once the work is done and its checks pass, at the exact head
+SHA. A ruleset on the default branch makes GitHub require a pull request and the same checks
+(see the setup page).
 
 ## Trust filter
 
