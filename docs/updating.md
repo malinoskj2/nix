@@ -834,7 +834,13 @@ Treat a bump as a hardware change and test it on the device.
   ([orca-restart.md](../users/jesse/claude/rules/orca-restart.md)). It quits
   Orca from a transient user unit, leaves the terminal daemon for the new Orca
   to reattach, relaunches with `orca-ide open` and wakes the chat agents the
-  restart interrupted in paced batches. Then, in Orca:
+  restart interrupted in paced batches. The unit has no Orca sender identity,
+  so `orchestration send` refuses it (`no_active_sender_terminal`); it reports
+  the outcome to the calling chat through the owner's `bot send` with a fixed
+  `--request-id`, which needs the receipt's `sessionId` and `clientMessageId`,
+  and through `agent send` for a group room's member session, which `bot send`
+  refuses as not the bot's chat. If Orca changes either command's flags,
+  receipt or refusal codes, follow them in `classifyReply`. Then, in Orca:
   - connect a sandbox workspace over SSH and check that orcad deploys and its
     terminals open;
   - copy text from a terminal and the editor and paste it into another

@@ -1,4 +1,5 @@
 import { spawnSync } from 'node:child_process'
+import { randomBytes } from 'node:crypto'
 import { appendFileSync, mkdirSync, openSync, closeSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 
@@ -24,6 +25,16 @@ person, agents of paused bots, terminal agents (\`agent send\` refuses
 terminals; Orca reattaches their terminal and they wait for input), and agents
 on remote hosts. A chat that is working again before its batch is skipped.
 
+When Orca is back, the unit reports the outcome once to the chat that asked
+for the restart (a Home Chat, another chat or a group room's member session),
+or to --notify-chat, which wakes that chat to verify Orca and update --item.
+The unit has no Orca identity of its own, so it posts through the owner's
+direct chat route (\`orca-ide bot send\` with a fixed request ID, so a retry
+never posts twice), falling back to \`orca-ide agent send\` for a session that
+is not one of the bot's own chats. The report names orca-restart as its
+sender. A failed restart, or a report that could not be delivered, also shows
+a desktop alert (\`tohru assistant alert\`).
+
   --dry-run                    print the snapshot and schedule, change nothing
   --confirm-owner-requested    required for a real restart: Jesse asked for it
   --delay SECONDS              wait before quitting Orca (default 5)
@@ -38,8 +49,11 @@ on remote hosts. A chat that is working again before its batch is skipped.
   --exclude-terminal HANDLE    never wake this pane or terminal (repeatable);
                                the caller's ORCA_TERMINAL_HANDLE always is
   --message TEXT               the text sent to each woken agent
-  --notify-chat ID             send a summary note to this chat of --notify-bot
-  --notify-bot NAME            the bot owning --notify-chat (default Tohru)
+  --notify-chat ID             report the outcome to this chat instead of the
+                               caller's own (ORCA_AGENT_SESSION_ID)
+  --notify-bot NAME            the bot owning that chat (default Tohru)
+  --item N                     the item the restart is for; the report asks
+                               the chat to verify Orca and update it
   --orca-ide PATH              the Orca CLI (default /etc/profiles/per-user/$USER/bin/orca-ide)
   --json                       print the plan as JSON
   -h, --help                   show this help
@@ -120,6 +134,7 @@ export interface Options {
   message: string
   notifyChat: string | null
   notifyBot: string
+  item: string | null
   orcaIde: string | null
   json: boolean
 }
@@ -210,6 +225,7 @@ export function parseArgs(argv: readonly string[]): Options | 'help' {
     message: DEFAULT_MESSAGE,
     notifyChat: null,
     notifyBot: 'Tohru',
+    item: null,
     orcaIde: null,
     json: false,
   }
@@ -268,12 +284,21 @@ export function parseArgs(argv: readonly string[]): Options | 'help' {
         opts.message = text
         break
       }
-      case '--notify-chat':
-        opts.notifyChat = value()
+      case '--notify-chat': {
+        const chat = bareSession(value().trim())
+        if (!/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,199}$/.test(chat)) throw new UsageError(`--notify-chat needs a chat id, not ${JSON.stringify(chat)}`)
+        opts.notifyChat = chat
         break
+      }
       case '--notify-bot':
         opts.notifyBot = value()
         break
+      case '--item': {
+        const item = value().replace(/^#/, '')
+        if (!/^[1-9]\d{0,9}$/.test(item)) throw new UsageError(`--item needs an item number, not ${JSON.stringify(item)}`)
+        opts.item = item
+        break
+      }
       case '--orca-ide':
         opts.orcaIde = value()
         break
@@ -486,6 +511,13 @@ export function batches<T>(items: readonly T[], size: number): T[][] {
   return out
 }
 
+export interface NotifyTarget {
+  chat: string
+  bot: string
+  origin: 'caller' | 'notify-chat'
+  requestId: string
+}
+
 export interface Plan {
   version: 1
   id: string
@@ -494,9 +526,10 @@ export interface Plan {
   createdAt: string
   caller: Caller
   orcaIde: string
-  options: Pick<Options, 'delay' | 'quitTimeout' | 'readyTimeout' | 'settleSeconds' | 'batchSize' | 'paceSeconds' | 'resume' | 'message' | 'notifyChat' | 'notifyBot'>
+  options: Pick<Options, 'delay' | 'quitTimeout' | 'readyTimeout' | 'settleSeconds' | 'batchSize' | 'paceSeconds' | 'resume' | 'message' | 'notifyChat' | 'notifyBot' | 'item'>
   orca: { pid: number | null; startTime: string | null; version: string | null }
   launchEnv: Record<string, string>
+  notify: NotifyTarget | null
   resume: Agent[]
   skipped: Skipped[]
   notWorking: Record<string, number>
@@ -506,9 +539,16 @@ export interface Plan {
 
 export interface Step { at: string; step: string; ok: boolean; detail: string }
 
+export interface Notification {
+  route: 'bot send' | 'agent send' | null
+  result: 'pending' | 'delivered' | 'failed'
+  detail: string
+}
+
 export type RunRecord = Plan & {
   steps: Step[]
   woken: { address: string; result: string }[]
+  notification: Notification | null
   outcome: 'planned' | 'running' | 'succeeded' | 'failed'
 }
 
@@ -658,6 +698,11 @@ export function formatPlan(plan: Plan, mode: 'dry-run' | 'restart'): string {
     .map(([state, count]) => `${count} ${state}`)
     .join(', ')
   if (idle !== '') lines.push(`Not working, left alone: ${idle}.`)
+  lines.push(
+    plan.notify === null
+      ? 'Report: no chat to report to; only a failure shows a desktop alert.'
+      : `Report: to ${plan.notify.bot}'s chat ${plan.notify.chat} (${plan.notify.origin === 'caller' ? 'the caller' : '--notify-chat'})${plan.options.item === null ? '' : `, to verify and update item #${plan.options.item}`}.`,
+  )
   if (plan.schedule.length > 0) {
     lines.push('Schedule, after the new Orca reports running:')
     for (const entry of plan.schedule) lines.push(`  batch ${entry.batch} at +${entry.afterReadySeconds}s: ${entry.sessions.join(', ')}`)
@@ -672,6 +717,19 @@ function schedule(resume: Agent[], options: Plan['options']): Plan['schedule'] {
     afterReadySeconds: options.settleSeconds + index * options.paceSeconds,
     sessions: batch.map((agent) => agent.address ?? agent.paneKey),
   }))
+}
+
+// Orca's direct chat route takes epoch milliseconds and 16 random bytes in hex as its request ID.
+export function notifyTarget(deps: Deps, opts: Options): NotifyTarget | null {
+  const caller = deps.env['ORCA_AGENT_SESSION_ID']
+  const chat = opts.notifyChat ?? (caller === undefined || caller.trim() === '' ? null : bareSession(caller.trim()))
+  if (chat === null) return null
+  return {
+    chat,
+    bot: opts.notifyBot,
+    origin: opts.notifyChat === null ? 'caller' : 'notify-chat',
+    requestId: `${deps.now()}-${randomBytes(16).toString('hex')}`,
+  }
 }
 
 export function buildPlan(deps: Deps, opts: Options, caller: Caller): Plan {
@@ -690,6 +748,13 @@ export function buildPlan(deps: Deps, opts: Options, caller: Caller): Plan {
   const { paused, warning } = pausedBots(deps, orcaIde)
   if (warning !== null) deps.err(`orca-restart: ${warning}\n`)
   const selection = selectAgents(ps, excludedIds(opts, deps.env), paused)
+  const notify = notifyTarget(deps, opts)
+  if (notify !== null) {
+    const address = `${SESSION_PREFIX}${notify.chat}`
+    const reported = selection.resume.filter((agent) => agent.address === address)
+    selection.resume = selection.resume.filter((agent) => agent.address !== address)
+    selection.skipped.push(...reported.map((agent) => ({ ...agent, reason: 'gets the restart report instead' })))
+  }
   const id = runId(deps.now())
   const dir = stateDir(deps)
   const options: Plan['options'] = {
@@ -703,6 +768,7 @@ export function buildPlan(deps: Deps, opts: Options, caller: Caller): Plan {
     message: opts.message,
     notifyChat: opts.notifyChat,
     notifyBot: opts.notifyBot,
+    item: opts.item,
   }
   return {
     version: 1,
@@ -715,6 +781,7 @@ export function buildPlan(deps: Deps, opts: Options, caller: Caller): Plan {
     options,
     orca: { pid: status.running ? status.pid : null, startTime, version: status.version },
     launchEnv: launchEnv(deps, status.running ? status.pid : null),
+    notify,
     ...selection,
     schedule: schedule(selection.resume, options),
     paths: {
@@ -753,7 +820,7 @@ export function start(deps: Deps, opts: Options): number {
   mkdirSync(plan.paths.dir, { recursive: true, mode: 0o700 })
   acquireLock(deps, plan.paths.lock, { id: plan.id, unit: plan.unit })
   try {
-    const record: RunRecord = { ...plan, steps: [], woken: [], outcome: 'planned' }
+    const record: RunRecord = { ...plan, steps: [], woken: [], notification: null, outcome: 'planned' }
     writeRecord(record)
     appendFileSync(plan.paths.log, formatPlan(plan, 'restart'), { mode: 0o600 })
     pointLatest(plan)
@@ -792,6 +859,38 @@ export function start(deps: Deps, opts: Options): number {
     deps.out(`Started ${plan.unit}: Orca quits in ${plan.options.delay}s; ${plan.options.resume ? plan.resume.length : 0} agent(s) to wake. Log: ${plan.paths.latest}\n`)
   }
   return 0
+}
+
+const DELIVERY_ATTEMPTS = 3
+const DELIVERY_BACKOFF_MS = 5000
+const UNKNOWN_OUTCOME = new Set(['runtime_timeout', 'runtime_unavailable', 'operation_unknown'])
+
+export type Reply =
+  | { kind: 'ok'; result: JsonObject }
+  | { kind: 'refused'; code: string; message: string }
+  | { kind: 'unknown'; code: string; message: string; requestId: string | null }
+
+// Only a JSON answer from Orca says what happened; a timeout or an unreadable answer may have been delivered.
+export function classifyReply(result: RunResult): Reply {
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(result.stdout)
+  } catch {
+    const message = result.stderr.trim().split('\n')[0] ?? ''
+    return { kind: 'unknown', code: `exit ${result.status}`, message: message === '' ? 'no JSON answer' : message, requestId: null }
+  }
+  if (!isObject(parsed)) return { kind: 'unknown', code: `exit ${result.status}`, message: 'answer is not a JSON object', requestId: null }
+  if (parsed['ok'] === true) {
+    const value = isObject(parsed['result']) ? parsed['result'] : {}
+    if (value['status'] === 'refused') return { kind: 'refused', code: str(value['code']) ?? 'refused', message: str(value['message']) ?? 'refused' }
+    return { kind: 'ok', result: value }
+  }
+  const error = isObject(parsed['error']) ? parsed['error'] : {}
+  const code = str(error['code']) ?? 'runtime_error'
+  const message = (str(error['message']) ?? 'unknown error').split('\n')[0] ?? ''
+  if (!UNKNOWN_OUTCOME.has(code)) return { kind: 'refused', code, message }
+  const data = isObject(error['data']) ? error['data'] : {}
+  return { kind: 'unknown', code, message, requestId: str(data['orchestrationRequestId']) }
 }
 
 export class Worker {
@@ -964,17 +1063,88 @@ export class Worker {
     return `${head} Woke ${woken} agent(s)${failed > 0 ? `, ${failed} failed` : ''}; skipped ${this.record.skipped.length}. Log: ${this.record.paths.log}`
   }
 
-  private sendNote(chat: string, text: string): boolean {
-    const { options, orcaIde, outcome } = this.record
-    const subject = outcome === 'succeeded' ? 'Orca restarted' : 'Orca restart failed'
-    const sent = this.deps.run(
-      orcaIde,
-      ['orchestration', 'send', '--to', `bot:${options.notifyBot}`, '--chat', chat, '--type', 'note', '--subject', subject, '--body', text, '--json'],
-      { timeoutMs: 60_000 },
-    )
-    if (sent.status === 0) this.info('notify', `note sent to ${options.notifyBot}'s chat ${chat}`)
-    else this.fail('notify', `note failed (exit ${sent.status}): ${sent.stderr.trim()}`)
-    return sent.status === 0
+  report(): string {
+    const { id, options, notify } = this.record
+    const verify =
+      options.item === null
+        ? 'Check that Orca is healthy and update the item this restart was for.'
+        : `Check that Orca is healthy and update item #${options.item} with this outcome.`
+    const resume = notify?.origin === 'caller' ? ' The restart interrupted your turn: check your current state and continue where you left off.' : ''
+    return `[orca-restart] ${this.summary()} ${verify}${resume} This is orca-restart's automated report of run ${id}, not a new request from Jesse.`
+  }
+
+  private orcaCall(args: readonly string[]): { reply: Reply; detail: string } {
+    const result = this.deps.run(this.record.orcaIde, [...args, '--json'], { timeoutMs: 60_000 })
+    const reply = classifyReply(result)
+    return { reply, detail: reply.kind === 'ok' ? 'ok' : `${reply.code}: ${reply.message}` }
+  }
+
+  private settle(notification: Notification): boolean {
+    this.record.notification = notification
+    this.log('notify', notification.result === 'delivered' ? 'ok' : 'error', `${notification.route ?? 'no route'}: ${notification.detail}`)
+    return notification.result === 'delivered'
+  }
+
+  private async sendDirect(target: NotifyTarget, text: string): Promise<Notification | 'refused'> {
+    const args = ['bot', 'send', '--bot', target.bot, '--chat', target.chat, '--text', text, '--request-id', target.requestId]
+    let detail = ''
+    for (let attempt = 1; attempt <= DELIVERY_ATTEMPTS; attempt++) {
+      if (attempt > 1) await this.deps.sleep(DELIVERY_BACKOFF_MS * (attempt - 1))
+      const { reply, detail: said } = this.orcaCall(args)
+      detail = said
+      if (reply.kind === 'ok') {
+        const sessionId = str(reply.result['sessionId'])
+        const message = str(reply.result['clientMessageId'])
+        if (sessionId !== null && message !== null) {
+          return { route: 'bot send', result: 'delivered', detail: `delivered to ${target.bot}'s chat ${sessionId} (message ${message}, request ${target.requestId})` }
+        }
+        detail = 'Orca answered without a chat receipt'
+      } else if (reply.kind === 'refused') {
+        this.info('notify', `bot send refused (${detail}); trying agent send`)
+        return 'refused'
+      }
+      this.info('notify', `bot send attempt ${attempt} unconfirmed (${detail}); retrying with the same request ID`)
+    }
+    return { route: 'bot send', result: 'failed', detail: `unconfirmed after ${DELIVERY_ATTEMPTS} attempts with request ${target.requestId} (${detail}); not resending by another route` }
+  }
+
+  private async sendToSession(target: NotifyTarget, text: string): Promise<Notification> {
+    const base = ['agent', 'send', '--id', `${SESSION_PREFIX}${target.chat}`, '--text', text]
+    let replay: string | null = null
+    let detail = ''
+    for (let attempt = 1; attempt <= DELIVERY_ATTEMPTS; attempt++) {
+      if (attempt > 1) await this.deps.sleep(DELIVERY_BACKOFF_MS * (attempt - 1))
+      const { reply, detail: said } = this.orcaCall(replay === null ? base : [...base, '--retry-request', replay])
+      detail = said
+      if (reply.kind === 'ok') {
+        const receipt = isObject(reply.result['receipt']) ? reply.result['receipt'] : {}
+        const request = str(receipt['requestId'])
+        return { route: 'agent send', result: 'delivered', detail: `delivered to ${SESSION_PREFIX}${target.chat}${request === null ? '' : ` (request ${request})`}` }
+      }
+      if (reply.kind === 'refused') return { route: 'agent send', result: 'failed', detail: `refused: ${detail}` }
+      if (reply.requestId === null && replay === null) {
+        return { route: 'agent send', result: 'failed', detail: `unconfirmed without a request ID to replay (${detail}); not resending` }
+      }
+      replay ??= reply.requestId
+      this.info('notify', `agent send attempt ${attempt} unconfirmed (${detail}); replaying request ${replay ?? ''}`)
+    }
+    return { route: 'agent send', result: 'failed', detail: `unconfirmed after ${DELIVERY_ATTEMPTS} attempts (${detail}); not resending` }
+  }
+
+  async deliver(target: NotifyTarget): Promise<boolean> {
+    if (this.record.notification !== null) {
+      this.info('notify', `report already ${this.record.notification.result}; not sending again`)
+      return this.record.notification.result === 'delivered'
+    }
+    const { paused } = pausedBots(this.deps, this.record.orcaIde)
+    if (paused.has(target.bot.toLowerCase())) {
+      return this.settle({ route: null, result: 'failed', detail: `bot ${target.bot} is paused; its chat ${target.chat} is not woken` })
+    }
+    this.record.notification = { route: null, result: 'pending', detail: `to ${target.bot}'s chat ${target.chat}` }
+    writeRecord(this.record)
+    const text = this.report()
+    const direct = await this.sendDirect(target, text)
+    return this.settle(direct === 'refused' ? await this.sendToSession(target, text) : direct)
   }
 
   private alert(chat: string | null, text: string): void {
@@ -985,11 +1155,18 @@ export class Worker {
     else this.fail('notify', `tohru assistant alert unavailable or failed (exit ${alert.status})`)
   }
 
-  notify(): void {
-    const chat = this.record.options.notifyChat
-    const text = this.summary()
-    const noted = chat !== null && this.sendNote(chat, text)
-    if (this.record.outcome !== 'succeeded' || (chat !== null && !noted)) this.alert(chat, text)
+  async notify(): Promise<void> {
+    const target = this.record.notify
+    let delivered = false
+    try {
+      delivered = target !== null && (await this.deliver(target))
+    } catch (error) {
+      this.fail('notify', `report failed: ${errorMessage(error)}`)
+    }
+    if (this.record.outcome !== 'succeeded' || (target !== null && !delivered)) {
+      const undelivered = target !== null && !delivered ? ` The report to chat ${target.chat} was not delivered.` : ''
+      this.alert(target?.chat ?? null, `${this.summary()}${undelivered}`)
+    }
   }
 
   async run(): Promise<number> {
@@ -1010,7 +1187,7 @@ export class Worker {
       this.fail('done', errorMessage(error))
     }
     try {
-      this.notify()
+      await this.notify()
     } finally {
       releaseLock(this.record.paths.lock, this.record.id)
     }
