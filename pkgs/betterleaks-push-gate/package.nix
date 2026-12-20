@@ -1,8 +1,10 @@
 {
   callPackage,
   coreutils,
+  findutils,
   gh,
   git,
+  git-lfs,
   gnugrep,
   lib,
   symlinkJoin,
@@ -52,7 +54,10 @@ writeShellApplication {
   runtimeInputs = [
     betterleaks
     coreutils
+    findutils
     git
+    git-lfs
+    gnugrep
   ];
   text = lib.replaceString "@config@" "${config}" (builtins.readFile ./pre-push.sh);
 

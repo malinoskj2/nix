@@ -54,6 +54,7 @@
   gcc,
   getent,
   git,
+  git-lfs,
   git-open-branch,
   glib,
   glibc,
@@ -667,6 +668,7 @@ let
       foot
       gawk
       (lib.setPrio ((clang.meta.priority or lib.meta.defaultPriority) + 1) gcc)
+      git-lfs
       git-open-branch
       glib
       glibc.bin

@@ -8,6 +8,7 @@
   programs.git = {
     enable = true;
     package = pkgs.betterleaks-push-gate.git;
+    lfs.enable = true;
     signing = {
       format = "openpgp";
       key = "6E46C98F55BE7FF3";

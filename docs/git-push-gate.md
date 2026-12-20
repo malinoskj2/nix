@@ -50,6 +50,14 @@ still fails. `agent-push`'s scan uses the same file;
 The hook runs Betterleaks by its store path. If that path is missing, git can't
 start the hook and refuses the push.
 
+After a clean scan (or logged bypass), when `git-lfs` is available and the
+repository uses Git LFS (`.gitattributes` or `info/attributes` has `filter=lfs`,
+local LFS objects exist, or `git lfs ls-files` is non-empty), the hook replays
+the original `pre-push` stdin ref list to `git lfs pre-push "$@"`. When invoked
+through `orca-host-git` on the host against a sandbox-writable repository, the
+hook refuses LFS pushes rather than running `git-lfs` against untrusted
+repository config.
+
 ## `--no-verify`
 
 `git push --no-verify` skips every pre-push hook. The `git` on `PATH` is a thin

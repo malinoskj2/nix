@@ -132,7 +132,7 @@ for name in "${!GIT_@}"; do
   unset "$name"
 done
 unset BETTERLEAKS_PUSH_BYPASS
-export GIT_TERMINAL_PROMPT=0 GIT_NO_REPLACE_OBJECTS=1
+export GIT_TERMINAL_PROMPT=0 GIT_NO_REPLACE_OBJECTS=1 GIT_LFS_SKIP_SMUDGE=1
 
 # The caller's stdout and stderr, so a refusal inside a helper whose output goes to the log
 # still ends with its FAILED line where the caller reads it.
