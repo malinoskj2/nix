@@ -20,7 +20,12 @@ from `192.168.1.200:/media`. In steady state the target is a few
 seconds of lag. Initial sync and outage recovery can take longer. The
 mirror expires complete day shards after seven days and uses its records in
 `/var/lib/below-mirror` to identify the files it created. Keep that state
-with the corresponding archive. The archive directories are mode `0700`,
+with the corresponding archive. If a local shard or sensor log is
+replaced, truncated or no longer matches what was archived, the mirror moves
+the archived copy into `retired_<shard>_<inode>/` beside it, logs a warning
+and mirrors the local file again from the start. A retired directory is itself
+a Below store, read the same way as the main one, and expires with its shard.
+The archive directories are mode `0700`,
 owned by Jesse, the UID used by the media export's squash mapping. If the
 mirror lacks permission to create the directories, provision them as Jesse
 on media under `/media/below/home/store`.

@@ -23,10 +23,12 @@ function fixture(t) {
     paths[name] = join(root, name);
     mkdirSync(paths[name], { mode: 0o700 });
   }
+  paths.notices = [];
   paths.pass = (seconds = now) => {
     const fd = openSync(paths.remote, directory);
     try {
-      return mirrorPass(fd, paths.state, paths.local, paths.sensors, seconds, keep);
+      return mirrorPass(fd, paths.state, paths.local, paths.sensors, seconds, keep,
+        (message) => paths.notices.push(message));
     } finally {
       closeSync(fd);
     }
@@ -92,9 +94,88 @@ test('active shard resumes at the checkpoint with complete index entries only', 
   assert.deepEqual(readFileSync(join(remote, index)), readFileSync(join(local, index)));
   assert.equal(JSON.parse(readFileSync(join(state, index))).bytes, 64);
 
-  truncateSync(join(local, data), 5);
-  assert.match(pass().join('\n'), /changed or shrank/);
-  assert.equal(readFileSync(join(remote, data), 'utf8'), 'firstsecond');
+});
+
+test('a shrunk shard retires its archived copy and mirrors the local file afresh', (t) => {
+  const { local, remote, state, pass, notices } = fixture(t);
+  const index = `index_${id}`;
+  const data = `data_${id}`;
+  const other = shardId(now - day);
+  pair(local, other, [Buffer.from('yesterday')]);
+  pair(local, id, [Buffer.from('first'), Buffer.from('second')]);
+  assert.deepEqual(pass(), []);
+  const inode = statSync(join(remote, data)).ino;
+  const archivedIndex = readFileSync(join(remote, index));
+
+  pair(local, id, [Buffer.from('new')]);
+  appendFileSync(join(local, `data_${other}`), 'more');
+  assert.deepEqual(pass(), []);
+  const retired = join(remote, `retired_${id}_${inode}`);
+  assert.match(notices.join('\n'), /changed or shrank/);
+  assert.equal(readFileSync(join(retired, data), 'utf8'), 'firstsecond');
+  assert.deepEqual(readFileSync(join(retired, index)), archivedIndex);
+  assert.equal(statSync(join(retired, data)).nlink, 1);
+  assert.equal(readFileSync(join(remote, data), 'utf8'), 'new');
+  assert.deepEqual(readFileSync(join(remote, index)), readFileSync(join(local, index)));
+  assert.equal(readFileSync(join(remote, `data_${other}`), 'utf8'), 'yesterdaymore');
+  assert.equal(existsSync(join(state, `retired_${id}_${inode}`)), false);
+  assert.deepEqual(pass(), []);
+
+  const expired = Number(id) + day + keep;
+  assert.deepEqual(pass(expired - 1), []);
+  assert.equal(existsSync(retired), true);
+  assert.deepEqual(pass(expired), []);
+  assert.equal(existsSync(retired), false);
+});
+
+test('a shard truncated and regrown past the checkpoint is retired, not spliced', (t) => {
+  const { local, remote, pass, notices } = fixture(t);
+  const data = `data_${id}`;
+  pair(local, id, [Buffer.from('first')]);
+  assert.deepEqual(pass(), []);
+  const inode = statSync(join(remote, data)).ino;
+  truncateSync(join(local, data), 0);
+  appendFileSync(join(local, data), 'replaced!');
+  writeFileSync(join(local, `index_${id}`), indexEntry(0, 9));
+  assert.deepEqual(pass(), []);
+  assert.match(notices.join('\n'), /no longer matches/);
+  assert.equal(readFileSync(join(remote, `retired_${id}_${inode}`, data), 'utf8'), 'first');
+  assert.equal(readFileSync(join(remote, data), 'utf8'), 'replaced!');
+});
+
+test('a retirement interrupted after moving the index finishes on the next pass', (t) => {
+  const { local, remote, state, pass } = fixture(t);
+  const index = `index_${id}`;
+  const data = `data_${id}`;
+  pair(local, id, [Buffer.from('first')]);
+  assert.deepEqual(pass(), []);
+  const inode = statSync(join(remote, data)).ino;
+  const retired = join(remote, `retired_${id}_${inode}`);
+  mkdirSync(retired, { mode: 0o700 });
+  linkSync(join(remote, data), join(retired, data));
+  renameSync(join(remote, index), join(retired, index));
+  unlinkSync(join(state, index));
+
+  pair(local, id, [Buffer.from('new')]);
+  assert.deepEqual(pass(), []);
+  assert.equal(readFileSync(join(retired, data), 'utf8'), 'first');
+  assert.equal(statSync(join(retired, index)).size, 32);
+  assert.equal(readFileSync(join(remote, data), 'utf8'), 'new');
+});
+
+test('a replaced sensor log is retired and mirrored afresh', (t) => {
+  const { local, sensors, remote, pass } = fixture(t);
+  pair(local, id, [Buffer.from('frame')]);
+  appendSample(sensors, now, { first: 1 });
+  appendSample(sensors, now + 1, { second: 2 });
+  assert.deepEqual(pass(), []);
+  const inode = statSync(join(remote, sampleName)).ino;
+  unlinkSync(join(sensors, sampleName));
+  appendSample(sensors, now + 2, { third: 3 });
+  assert.deepEqual(pass(), []);
+  assert.equal(readFileSync(join(remote, `retired_${id}_${inode}`, sampleName), 'utf8'),
+    '{"first":1}\n{"second":2}\n');
+  assert.equal(readFileSync(join(remote, sampleName), 'utf8'), '{"third":3}\n');
 });
 
 test('catch-up commits a bounded data range before the corresponding index prefix', (t) => {
@@ -110,13 +191,15 @@ test('catch-up commits a bounded data range before the corresponding index prefi
   assert.deepEqual(readFileSync(join(remote, `data_${id}`)), Buffer.concat([first, second]));
 });
 
-test('an out-of-range source entry leaves the last backed index prefix replayable', (t) => {
-  const { local, remote, pass } = fixture(t);
+test('an index entry past fully archived data passes through instead of stalling the index', (t) => {
+  const { local, remote, pass, notices } = fixture(t);
   const index = `index_${id}`;
   pair(local, id, [Buffer.from('first')]);
   appendFileSync(join(local, index), indexEntry(5, 10));
-  assert.match(pass().join('\n'), /extends past available data/);
-  assert.equal(statSync(join(remote, index)).size, 32);
+  appendFileSync(join(local, index), indexEntry(5, 0));
+  assert.deepEqual(pass(), []);
+  assert.match(notices.join('\n'), /1 entries point past the end/);
+  assert.deepEqual(readFileSync(join(remote, index)), readFileSync(join(local, index)));
 });
 
 test('recovers interruption between linking a new shard file and checkpointing publication', (t) => {
