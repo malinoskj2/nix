@@ -17,4 +17,6 @@ Run games, game editors and game servers only in an agent sandbox, never on the 
 | local-models | Locally stored model weights for generation or analysis | `local-models` |
 | River Boy's `tools/recording` | Silent NVENC gameplay clips of the sandbox output, verified and exported to MP4 (its `README.md`) | none |
 
+Sandboxes keep shader caches automatically: s&box's compiled shaders, pipeline caches and C# assemblies in `~/.cache/sbox`, and the NVIDIA driver's in `~/.cache/nvidia`, both shared by every sandbox and kept across the weekly wipe. Entries are keyed by content, so an edited shader or include recompiles and nothing else does. Clear one only to rule it out: `rm -rf ~/.cache/sbox` or `~/.cache/nvidia` with no editor or game running.
+
 If game work is missing a key tool that would substantially help (an editor, plugin, MCP server, library, license or access), don't work around it or go without silently: ask Tohru to resolve it, saying what you need and why. Resolve her with the agent-team lookup (`agent_team_bot Tohru manager`) and send an Orca question.

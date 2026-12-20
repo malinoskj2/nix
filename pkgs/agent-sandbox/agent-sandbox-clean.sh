@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 
 # Logins, Steam (its client, logins, Proton prefixes and saves), sccache, the
-# Unreal shader cache and the package managers' download caches survive;
+# Unreal, s&box and NVIDIA shader caches and the package managers' download caches survive;
 # everything else in the shared sandbox home goes, unpacked sources and
 # downloaded executables included.
 keep=(
@@ -19,6 +19,8 @@ keep=(
   .local/share/Steam
   .cache/sccache
   .cache/unreal-engine
+  .cache/sbox
+  .cache/nvidia
   .cargo/registry/cache
   .cargo/git/db
   .npm/_cacache

@@ -1,6 +1,11 @@
 {
   alsa-lib,
   bubblewrap,
+  coreutils,
+  findutils,
+  gawk,
+  rsync,
+  util-linux,
   dbus,
   fontconfig,
   freetype,
@@ -89,6 +94,11 @@ let
       inherit name;
       runtimeInputs = [
         bubblewrap
+        coreutils
+        findutils
+        gawk
+        rsync
+        util-linux
         patchelf
       ];
       runtimeEnv = {

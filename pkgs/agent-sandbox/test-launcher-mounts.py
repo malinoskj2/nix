@@ -995,6 +995,8 @@ exit 1
             ".npm/_cacache/index-v5/entry",
             ".cache/pnpm/v11/metadata/registry/serde.json",
             ".cache/sccache/object",
+            ".cache/sbox/borealisoffline/entry.bin",
+            ".cache/nvidia/GLCache/entry.bin",
         ]
         discarded = [
             ".cargo/registry/src/index/serde/lib.rs",
@@ -1268,6 +1270,7 @@ require('node:module').syncBuiltinESMExports()
         self.assertIn("nvidia.com/gpu=all", argv)
         self.assertTrue(any(value.startswith("MODEL_ROOT=") for value in argv))
         self.assertIn(str(self.home / ".local/share/unreal-engine"), volumes)
+        self.assertIn(f"__GL_SHADER_DISK_CACHE_PATH={self.home}/.cache/nvidia", argv)
         runner = (self.log / "runner").read_text().splitlines()
         self.assertNotIn("--no-gpu", runner)
 

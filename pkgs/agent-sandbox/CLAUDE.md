@@ -16,7 +16,7 @@ You are running inside a Docker sandbox. You may read anything you can find in t
 - `~/.claude/projects`, read-write: auto-memory and session transcripts, shared with the human's sessions outside the sandbox, apart from Tohru's and Chad's, which are read-only, and those for `~` and `~/nix` (including the nix repository's auto-memory, which its worktrees use), which every sandbox keeps separately from the host's
 - `/nix/store`, read-only, shared with the host
 
-The rest of the home directory belongs to the sandbox, not the host. Apart from logins, sccache, the Unreal shader cache and the package download caches, the shared ordinary home is wiped about once a week. A few worktrees enrolled before every sandbox ran Steam keep a persistent private home of their own instead. The NVIDIA GPU is available (`nvidia-smi`).
+The rest of the home directory belongs to the sandbox, not the host. Apart from logins, sccache, the Unreal, s&box and NVIDIA shader caches and the package download caches, the shared ordinary home is wiped about once a week. A few worktrees enrolled before every sandbox ran Steam keep a persistent private home of their own instead. The NVIDIA GPU is available (`nvidia-smi`).
 
 ## Account sign-ups and logins
 
@@ -217,7 +217,7 @@ up a task, and report their size. See `docs/unreal-sandbox.md` in the Nix repo.
 
 ## s&box
 
-The shared s&box SDK is mounted read-only at `/opt/sbox`, and `sbox-cli`, `sbox-dev` (editor), `sbox` (game) and `sbox-server` on `PATH` run it, the last three each in a writable overlay of its own. Never run the SDK's executables directly or copy the SDK. The `sbox` skill covers launching the editor offline with MCP and driving it through `sbox-cli`.
+The shared s&box SDK is mounted read-only at `/opt/sbox`, and `sbox-cli`, `sbox-dev` (editor), `sbox` (game) and `sbox-server` on `PATH` run it, the last three each in a writable overlay of its own. Never run the SDK's executables directly or copy the SDK. The `sbox` skill covers launching the editor offline with MCP and driving it through `sbox-cli`. Their compiled shaders, Vulkan pipeline caches and C# assemblies persist in `~/.cache/sbox`, shared by every sandbox, and the NVIDIA driver's shader cache in `~/.cache/nvidia`.
 
 ## Disk
 

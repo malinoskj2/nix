@@ -1210,6 +1210,12 @@ if [[ -z $work ]]; then
     --env IMG2VIDEO_MODELS="$model_root/by-name/img2video"
     --env SAM="$model_root/by-name/sam3.1"
     --env CUDA_CACHE_MAXSIZE=4294967296
+    # The driver's GL and Vulkan shader cache, in the shared home the weekly clean keeps and
+    # bounded by the driver; it keys entries by driver and GPU and opens a file of its own
+    # for a process that finds another's in use.
+    --env __GL_SHADER_DISK_CACHE=1
+    --env __GL_SHADER_DISK_CACHE_PATH="$HOME/.cache/nvidia"
+    --env __GL_SHADER_DISK_CACHE_SIZE=4294967296
   )
   if [[ $tiered_models == 1 ]]; then
     # Read-only still lets the sandbox connect to the host's stage socket, and nothing else.
