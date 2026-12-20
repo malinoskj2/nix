@@ -76,7 +76,7 @@ index 20017c8c386..c55d4899fba 100644
        'A terminal agent can be read while Orca knows where its transcript is: while it is open, or asleep in a workspace. On Windows, a sleeping agent that ran in WSL can be read once its tab is reopened.'
      ],
 diff --git a/src/cli/specs/bot.ts b/src/cli/specs/bot.ts
-index 79be905e767..8455e1c42b0 100644
+index 9cdcf694415..755eaf59eed 100644
 --- a/src/cli/specs/bot.ts
 +++ b/src/cli/specs/bot.ts
 @@ -10,6 +10,13 @@ import { SLACK_MARKDOWN, SLACK_MENTION, TEXT_FILE } from './slack'
@@ -117,10 +117,10 @@ index 323829580e8..1d045d1c102 100644
    const outcome = await sendAgentTurn({
      kind: 'structured-session',
 diff --git a/src/main/bots/bot-chat-session.ts b/src/main/bots/bot-chat-session.ts
-index 281bb91fa9c..f103454a649 100644
+index d38fc6eceec..5e224495b0b 100644
 --- a/src/main/bots/bot-chat-session.ts
 +++ b/src/main/bots/bot-chat-session.ts
-@@ -201,10 +201,11 @@ export function botChatSessions(deps: BotChatDependencies) {
+@@ -194,10 +194,11 @@ export function botChatSessions(deps: BotChatDependencies) {
      of: BotHomeOf,
      text: string,
      from?: BotChatSender,
@@ -134,7 +134,7 @@ index 281bb91fa9c..f103454a649 100644
      )
  
    /** As `sendToChat`, into another of the bot's chats the caller already checked takes mail. */
-@@ -213,11 +214,12 @@ export function botChatSessions(deps: BotChatDependencies) {
+@@ -206,11 +207,12 @@ export function botChatSessions(deps: BotChatDependencies) {
      sessionId: string,
      text: string,
      run?: BotRunFields,
@@ -150,7 +150,7 @@ index 281bb91fa9c..f103454a649 100644
    }
  
 diff --git a/src/main/bots/bot-structured-session-wiring.ts b/src/main/bots/bot-structured-session-wiring.ts
-index a29166f7600..6e509401145 100644
+index 527c594c57b..975bf42a7ad 100644
 --- a/src/main/bots/bot-structured-session-wiring.ts
 +++ b/src/main/bots/bot-structured-session-wiring.ts
 @@ -10,6 +10,7 @@ import type { StructuredAgentSessionRuntimeDeps } from '../runtime/agent-session
@@ -1197,7 +1197,7 @@ index 9838624fb09..ea1cfc0b834 100644
    if (turnReplied) {
      // Held ends too: a reply is final when its turn ends, even if a later turn supersedes it before its work finishes.
 diff --git a/src/main/runtime/orca-runtime-bot-session-host.ts b/src/main/runtime/orca-runtime-bot-session-host.ts
-index 3a22af77c3b..07dce461e9c 100644
+index 81d1d891a66..adcc56be459 100644
 --- a/src/main/runtime/orca-runtime-bot-session-host.ts
 +++ b/src/main/runtime/orca-runtime-bot-session-host.ts
 @@ -1,5 +1,6 @@
@@ -1207,7 +1207,7 @@ index 3a22af77c3b..07dce461e9c 100644
  import { botGroupSessionMembershipCurrent } from '../bots/bot-group-session-access'
  import type { BotAgent } from '../../shared/bot-types'
  import { createChatOrcaSessionIdResolver } from './orchestration/addressing/session-lineage/canonical-orca-session-id'
-@@ -90,6 +91,7 @@ export abstract class OrcaRuntimeWithBotSessionHost extends OrcaRuntimeWithBots
+@@ -91,6 +92,7 @@ export abstract class OrcaRuntimeWithBotSessionHost extends OrcaRuntimeWithBots
          requestTurnEnded: (sessionId, turnId, ended) =>
            this.botSessions.turnEnded(sessionId, turnId, ended),
          turnReplied: (sessionId, turnId) => this.botSessions.turnReplied(sessionId, turnId),
@@ -1391,7 +1391,7 @@ index f259091c1fd..91fdcd53674 100644
    })
  )
 diff --git a/src/shared/rpc-contract/bots-params.ts b/src/shared/rpc-contract/bots-params.ts
-index 28aadcd52b0..6755c525083 100644
+index ec693c22b36..09293874b02 100644
 --- a/src/shared/rpc-contract/bots-params.ts
 +++ b/src/shared/rpc-contract/bots-params.ts
 @@ -66,6 +66,13 @@ export const BotChatsSeen = lazyZodSchema(() =>
@@ -1409,7 +1409,7 @@ index 28aadcd52b0..6755c525083 100644
  export const BotChatReset = lazyZodSchema(() =>
    z.object({
 diff --git a/src/shared/rpc-contract/rpc-params-catalog.generated.ts b/src/shared/rpc-contract/rpc-params-catalog.generated.ts
-index 9c1d8101e74..ff9692caae9 100644
+index 1673f419473..a51ff516206 100644
 --- a/src/shared/rpc-contract/rpc-params-catalog.generated.ts
 +++ b/src/shared/rpc-contract/rpc-params-catalog.generated.ts
 @@ -1,6 +1,7 @@
@@ -1420,7 +1420,7 @@ index 9c1d8101e74..ff9692caae9 100644
  import { AntigravityChatAuthConfigSchema } from '../agent-accounts/antigravity/antigravity-chat-auth-config'
  import { HostAccountLaunchEnvParams } from '../agent-launch/startup/host-account-launch-env'
  import {
-@@ -1495,6 +1496,7 @@ export const RPC_PARAMS_BY_METHOD = {
+@@ -1497,6 +1498,7 @@ export const RPC_PARAMS_BY_METHOD = {
    'bots.avatar.upload': BotAvatarUpload,
    'bots.chat.open': BotChat,
    'bots.chat.reset': BotChatReset,

@@ -1,8 +1,8 @@
 diff --git a/src/main/bots/bot-group-delivery.ts b/src/main/bots/bot-group-delivery.ts
-index 24fefaa3..30c7dec1 100644
+index b5e835f63d0..126217d3f2e 100644
 --- a/src/main/bots/bot-group-delivery.ts
 +++ b/src/main/bots/bot-group-delivery.ts
-@@ -27,6 +27,7 @@ import { deliverRemoteAsks } from './bot-group-remote'
+@@ -28,6 +28,7 @@ import { deliverRemoteAsks } from './bot-group-remote'
  import { collectRemoteAnswers, presentPageAnswers } from './bot-group-remote-answers'
  import { presentBotGroupPageMessage } from './bot-group-turn-rows'
  import { naturalHumanMessage, reservePostTurns } from './bot-group-natural-send'
@@ -10,7 +10,7 @@ index 24fefaa3..30c7dec1 100644
  import type { NaturalHumanMessageInput } from './bot-group-natural-state'
  
  export type SendBotGroupMessageOptions = {
-@@ -168,12 +169,24 @@ export async function deliverTurn(
+@@ -169,12 +170,24 @@ export async function deliverTurn(
      const original =
        (message.mentioned && message.rootRequestId && groups.store.message(message.rootRequestId)) ||
        message
@@ -29,15 +29,15 @@ index 24fefaa3..30c7dec1 100644
        message,
        original,
        botName: turn.botName,
--      roomName: groups.store.get(message.groupId).name,
-+      roomName: group.name,
+-      roomName: botGroupRoomTitle(groups.store.get(message.groupId), message.threadId),
++      roomName: botGroupRoomTitle(group, message.threadId),
        context,
 +      ...(participationHistory ? { participationHistory } : {}),
        run
      })
      const outcome = await sendGroupTurnInMode(groups, message, run, {
 diff --git a/src/main/bots/bot-group-natural-bids.ts b/src/main/bots/bot-group-natural-bids.ts
-index 578bf467..96c0e1ef 100644
+index 578bf46759a..96c0e1ef075 100644
 --- a/src/main/bots/bot-group-natural-bids.ts
 +++ b/src/main/bots/bot-group-natural-bids.ts
 @@ -9,6 +9,7 @@ import {
@@ -216,7 +216,7 @@ index 578bf467..96c0e1ef 100644
      return
    }
 diff --git a/src/main/bots/bot-group-natural-contract.ts b/src/main/bots/bot-group-natural-contract.ts
-index 61c040d7..4ae1c23b 100644
+index 61c040d7bfb..4ae1c23b5ba 100644
 --- a/src/main/bots/bot-group-natural-contract.ts
 +++ b/src/main/bots/bot-group-natural-contract.ts
 @@ -1,5 +1,7 @@
@@ -249,7 +249,7 @@ index 61c040d7..4ae1c23b 100644
  
  export const DEFAULT_NATURAL_COORDINATOR_CONFIG: NaturalCoordinatorConfig = {
 diff --git a/src/main/bots/bot-group-natural-coordinator.ts b/src/main/bots/bot-group-natural-coordinator.ts
-index d6469a74..d3455874 100644
+index d6469a74b9a..d3455874c09 100644
 --- a/src/main/bots/bot-group-natural-coordinator.ts
 +++ b/src/main/bots/bot-group-natural-coordinator.ts
 @@ -13,8 +13,16 @@ import {
@@ -486,7 +486,7 @@ index d6469a74..d3455874 100644
      void enqueueRoomWork(roomState, () => handleSpeakerFailureOrSilence(run, botId, kind))
    }
 diff --git a/src/main/bots/bot-group-natural-cycle.ts b/src/main/bots/bot-group-natural-cycle.ts
-index ebff1088..ccc1e552 100644
+index ebff1088412..ccc1e552e65 100644
 --- a/src/main/bots/bot-group-natural-cycle.ts
 +++ b/src/main/bots/bot-group-natural-cycle.ts
 @@ -9,6 +9,11 @@ import {
@@ -578,7 +578,7 @@ index ebff1088..ccc1e552 100644
      }
    }
 diff --git a/src/main/bots/bot-group-natural-dispatch.ts b/src/main/bots/bot-group-natural-dispatch.ts
-index 0ef4e91d..6ae674e0 100644
+index 0ef4e91da29..6ae674e08d7 100644
 --- a/src/main/bots/bot-group-natural-dispatch.ts
 +++ b/src/main/bots/bot-group-natural-dispatch.ts
 @@ -4,7 +4,9 @@ import { deliverTurn } from './bot-group-delivery'
@@ -700,7 +700,7 @@ index 0ef4e91d..6ae674e0 100644
    return false
 diff --git a/src/main/bots/bot-group-natural-history.ts b/src/main/bots/bot-group-natural-history.ts
 new file mode 100644
-index 00000000..b7a77a13
+index 00000000000..b7a77a132b9
 --- /dev/null
 +++ b/src/main/bots/bot-group-natural-history.ts
 @@ -0,0 +1,461 @@
@@ -1166,7 +1166,7 @@ index 00000000..b7a77a13
 +  )
 +}
 diff --git a/src/main/bots/bot-group-natural-participation.ts b/src/main/bots/bot-group-natural-participation.ts
-index 540c186c..925deeef 100644
+index 540c186c2b4..925deeefa71 100644
 --- a/src/main/bots/bot-group-natural-participation.ts
 +++ b/src/main/bots/bot-group-natural-participation.ts
 @@ -5,6 +5,10 @@ import type { OrcaRuntimeService } from '../runtime/orca-runtime'
@@ -1254,7 +1254,7 @@ index 540c186c..925deeef 100644
    }
  }
 diff --git a/src/main/bots/bot-group-natural-settle.ts b/src/main/bots/bot-group-natural-settle.ts
-index 9df2a3d6..69d6811e 100644
+index 9df2a3d663d..69d6811e665 100644
 --- a/src/main/bots/bot-group-natural-settle.ts
 +++ b/src/main/bots/bot-group-natural-settle.ts
 @@ -1,5 +1,6 @@
@@ -1315,7 +1315,7 @@ index 9df2a3d6..69d6811e 100644
    }
    return managed
 diff --git a/src/main/bots/bot-group-natural-state.ts b/src/main/bots/bot-group-natural-state.ts
-index 2702eaa4..f5ef4a8a 100644
+index 2702eaa44e0..f5ef4a8a72b 100644
 --- a/src/main/bots/bot-group-natural-state.ts
 +++ b/src/main/bots/bot-group-natural-state.ts
 @@ -10,6 +10,16 @@ import {
@@ -1462,7 +1462,7 @@ index 2702eaa4..f5ef4a8a 100644
        roomId: run.cycle.roomId,
        rootSequence: run.cycle.rootSequence,
 diff --git a/src/main/bots/bot-group-participation-cli-harnesses.ts b/src/main/bots/bot-group-participation-cli-harnesses.ts
-index 0831a172..809d7378 100644
+index 0831a172e3d..809d737888f 100644
 --- a/src/main/bots/bot-group-participation-cli-harnesses.ts
 +++ b/src/main/bots/bot-group-participation-cli-harnesses.ts
 @@ -61,11 +61,23 @@ const ClaudeJsonEnvelopeSchema = lazyZodSchema(() =>
@@ -1537,7 +1537,7 @@ index 0831a172..809d7378 100644
  
  export async function runClaudeParticipation(
 diff --git a/src/main/bots/bot-group-participation-contract.ts b/src/main/bots/bot-group-participation-contract.ts
-index c2c19d91..a2aedde9 100644
+index c2c19d918a1..a2aedde9a84 100644
 --- a/src/main/bots/bot-group-participation-contract.ts
 +++ b/src/main/bots/bot-group-participation-contract.ts
 @@ -119,6 +119,8 @@ export type DecideParticipationInput = {
@@ -1570,7 +1570,7 @@ index c2c19d91..a2aedde9 100644
      roomId: input.roomId,
 diff --git a/src/main/bots/bot-group-participation-history-contract.ts b/src/main/bots/bot-group-participation-history-contract.ts
 new file mode 100644
-index 00000000..aeb799c5
+index 00000000000..aeb799c5b11
 --- /dev/null
 +++ b/src/main/bots/bot-group-participation-history-contract.ts
 @@ -0,0 +1,606 @@
@@ -2182,7 +2182,7 @@ index 00000000..aeb799c5
 +}
 diff --git a/src/main/bots/bot-group-participation-history-format.ts b/src/main/bots/bot-group-participation-history-format.ts
 new file mode 100644
-index 00000000..29e1ec4c
+index 00000000000..305890fb858
 --- /dev/null
 +++ b/src/main/bots/bot-group-participation-history-format.ts
 @@ -0,0 +1,333 @@
@@ -2521,7 +2521,7 @@ index 00000000..29e1ec4c
 +}
 diff --git a/src/main/bots/bot-group-participation-history-store.ts b/src/main/bots/bot-group-participation-history-store.ts
 new file mode 100644
-index 00000000..b7eb4a76
+index 00000000000..b7eb4a761b0
 --- /dev/null
 +++ b/src/main/bots/bot-group-participation-history-store.ts
 @@ -0,0 +1,538 @@
@@ -3064,7 +3064,7 @@ index 00000000..b7eb4a76
 +  }
 +}
 diff --git a/src/main/bots/bot-group-participation-prompt.ts b/src/main/bots/bot-group-participation-prompt.ts
-index 5cd09019..f4f78960 100644
+index 5cd09019236..f4f78960d1a 100644
 --- a/src/main/bots/bot-group-participation-prompt.ts
 +++ b/src/main/bots/bot-group-participation-prompt.ts
 @@ -16,12 +16,14 @@ export const MAX_PARTICIPATION_CONTEXT_CHARS = 6_000
@@ -3197,10 +3197,10 @@ index 5cd09019..f4f78960 100644
      '<untrusted_room_context>',
      `room=${roomMeta}`,
 diff --git a/src/main/bots/bot-group-participation-subprocess.ts b/src/main/bots/bot-group-participation-subprocess.ts
-index 823ea7b1..407b90d6 100644
+index b83bcfe44de..1e5a3bac9f1 100644
 --- a/src/main/bots/bot-group-participation-subprocess.ts
 +++ b/src/main/bots/bot-group-participation-subprocess.ts
-@@ -51,10 +51,11 @@ export type ParticipationHarnessRunInput = {
+@@ -49,10 +49,11 @@ export type ParticipationHarnessRunInput = {
  }
  
  export type ParticipationHarnessRunOutcome =
@@ -3214,7 +3214,7 @@ index 823ea7b1..407b90d6 100644
  
  export type ParticipationHarnessDeps = {
 diff --git a/src/main/bots/bot-group-participation.ts b/src/main/bots/bot-group-participation.ts
-index d2f35ae6..c329af41 100644
+index 5ed75bcbf3e..dad601513bf 100644
 --- a/src/main/bots/bot-group-participation.ts
 +++ b/src/main/bots/bot-group-participation.ts
 @@ -113,7 +113,7 @@ export async function decideParticipationDetailed(
@@ -3244,7 +3244,7 @@ index d2f35ae6..c329af41 100644
    const aborted = (): boolean => input.signal?.aborted === true
  
    try {
-@@ -189,8 +195,12 @@ export async function decideParticipationDetailed(
+@@ -184,8 +190,12 @@ export async function decideParticipationDetailed(
        deps
      )
      return runOutcome.status === 'ok'
@@ -3260,7 +3260,7 @@ index d2f35ae6..c329af41 100644
      return aborted() ? failSafe('canceled', 'aborted') : failSafe('failed', 'unexpected_failure')
    }
 diff --git a/src/main/bots/bot-group-turn-body.ts b/src/main/bots/bot-group-turn-body.ts
-index 29e60536..33d0feaf 100644
+index 29e60536be1..33d0feaf231 100644
 --- a/src/main/bots/bot-group-turn-body.ts
 +++ b/src/main/bots/bot-group-turn-body.ts
 @@ -17,6 +17,8 @@ export type BotGroupTurnBodyInput = {
@@ -3326,7 +3326,7 @@ index 29e60536..33d0feaf 100644
            ],
            [postText.slice(ownWords), true]
 diff --git a/src/main/bots/bot-memory-tidy-up.ts b/src/main/bots/bot-memory-tidy-up.ts
-index ea530ca1..6379d5fb 100644
+index ea530ca116e..6379d5fbe61 100644
 --- a/src/main/bots/bot-memory-tidy-up.ts
 +++ b/src/main/bots/bot-memory-tidy-up.ts
 @@ -262,6 +262,9 @@ export function chatsSpokenInSince<T extends Pick<AgentSessionRecord, 'lastTurn'
@@ -3355,7 +3355,7 @@ index ea530ca1..6379d5fb 100644
        ? [{ by: owner ? ('owner' as const) : ('bot' as const), text }]
 diff --git a/src/main/bots/nix-bot-group-natural-participation-history.test.ts b/src/main/bots/nix-bot-group-natural-participation-history.test.ts
 new file mode 100644
-index 00000000..a6e20dd5
+index 00000000000..a6e20dd533d
 --- /dev/null
 +++ b/src/main/bots/nix-bot-group-natural-participation-history.test.ts
 @@ -0,0 +1,746 @@
@@ -4107,7 +4107,7 @@ index 00000000..a6e20dd5
 +})
 diff --git a/src/main/bots/nix-bot-group-participation-history-store.test.ts b/src/main/bots/nix-bot-group-participation-history-store.test.ts
 new file mode 100644
-index 00000000..1768d572
+index 00000000000..1768d572c90
 --- /dev/null
 +++ b/src/main/bots/nix-bot-group-participation-history-store.test.ts
 @@ -0,0 +1,470 @@
@@ -4582,7 +4582,7 @@ index 00000000..1768d572
 +  })
 +})
 diff --git a/src/shared/bots/bot-group-mentions.ts b/src/shared/bots/bot-group-mentions.ts
-index 8fa79313..38a2880d 100644
+index 8fa79313928..38a2880d9b5 100644
 --- a/src/shared/bots/bot-group-mentions.ts
 +++ b/src/shared/bots/bot-group-mentions.ts
 @@ -28,7 +28,8 @@ const GLUED_END =
@@ -4596,10 +4596,10 @@ index 8fa79313..38a2880d 100644
  const QUOTED_STRINGS = /\u201c[^\u201d]*\u201d|"[^"\n]*"/gu
  // Code and quoted prose is data, never an address; blanked to keep every offset in place.
 diff --git a/src/shared/bots/bot-group.ts b/src/shared/bots/bot-group.ts
-index 6025d750..e830e93d 100644
+index a7c35d595dc..275809c0009 100644
 --- a/src/shared/bots/bot-group.ts
 +++ b/src/shared/bots/bot-group.ts
-@@ -189,6 +189,7 @@ export function botGroupContext(
+@@ -199,6 +199,7 @@ export function botGroupContext(
        ? []
        : [
            {
@@ -4607,7 +4607,7 @@ index 6025d750..e830e93d 100644
              author: message.author,
              text: message.text,
              ...(message.images?.length
-@@ -199,7 +200,14 @@ export function botGroupContext(
+@@ -209,7 +210,14 @@ export function botGroupContext(
      ...message.turns.flatMap((turn) => {
        const text = completed.get(turn.operationId)
        return text && turn.botId !== local?.botId

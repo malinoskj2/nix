@@ -298,7 +298,7 @@ index c31c8975e6f..508f22ee5a2 100644
          : isAwaitingAgent(value)
            ? {
 diff --git a/src/main/bots/bot-preamble.ts b/src/main/bots/bot-preamble.ts
-index db117f25ab6..17218065ec0 100644
+index 892e142e7d2..12b9d4005da 100644
 --- a/src/main/bots/bot-preamble.ts
 +++ b/src/main/bots/bot-preamble.ts
 @@ -55,7 +55,7 @@ const laterTurnRule = (agent: BotAgent): string =>

@@ -1,5 +1,5 @@
 diff --git a/src/main/bots/bot-preamble.ts b/src/main/bots/bot-preamble.ts
-index 481e65d47a0..db117f25ab6 100644
+index 7c08e05d497..892e142e7d2 100644
 --- a/src/main/bots/bot-preamble.ts
 +++ b/src/main/bots/bot-preamble.ts
 @@ -55,7 +55,7 @@ const laterTurnRule = (agent: BotAgent): string =>

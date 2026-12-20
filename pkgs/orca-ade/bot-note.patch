@@ -1,8 +1,8 @@
 diff --git a/src/cli/skills/bundled-skill-guides.ts b/src/cli/skills/bundled-skill-guides.ts
-index 671a879ab4a..52b8c2e38cf 100644
+index 8ebc57a3d91..e3e117ed986 100644
 --- a/src/cli/skills/bundled-skill-guides.ts
 +++ b/src/cli/skills/bundled-skill-guides.ts
-@@ -5035,6 +5035,9 @@ const ORCHESTRATION_MARKDOWN = [
+@@ -5042,6 +5042,9 @@ const ORCHESTRATION_MARKDOWN = [
    "  your answer to its question or handoff (24 hours, or until its item closes),",
    "  a status to it is refused: reply to it instead. A reply can follow an earlier",
    "  acceptance, and each reply wakes the asker.",

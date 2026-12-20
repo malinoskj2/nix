@@ -1,6 +1,6 @@
 diff --git a/src/main/bots/bot-group-participation-agy-output.ts b/src/main/bots/bot-group-participation-agy-output.ts
 new file mode 100644
-index 00000000..c6520141
+index 00000000000..c6520141ffc
 --- /dev/null
 +++ b/src/main/bots/bot-group-participation-agy-output.ts
 @@ -0,0 +1,54 @@
@@ -60,7 +60,7 @@ index 00000000..c6520141
 +}
 diff --git a/src/main/bots/bot-group-participation-agy-sandbox.ts b/src/main/bots/bot-group-participation-agy-sandbox.ts
 new file mode 100644
-index 00000000..5fa740db
+index 00000000000..5fa740dbbf2
 --- /dev/null
 +++ b/src/main/bots/bot-group-participation-agy-sandbox.ts
 @@ -0,0 +1,21 @@
@@ -87,7 +87,7 @@ index 00000000..5fa740db
 +}
 diff --git a/src/main/bots/bot-group-participation-capabilities.ts b/src/main/bots/bot-group-participation-capabilities.ts
 new file mode 100644
-index 00000000..5cdc873e
+index 00000000000..5cdc873e96e
 --- /dev/null
 +++ b/src/main/bots/bot-group-participation-capabilities.ts
 @@ -0,0 +1,205 @@
@@ -298,7 +298,7 @@ index 00000000..5cdc873e
 +}
 diff --git a/src/main/bots/bot-group-participation-cli-harnesses.ts b/src/main/bots/bot-group-participation-cli-harnesses.ts
 new file mode 100644
-index 00000000..0831a172
+index 00000000000..0831a172e3d
 --- /dev/null
 +++ b/src/main/bots/bot-group-participation-cli-harnesses.ts
 @@ -0,0 +1,296 @@
@@ -600,7 +600,7 @@ index 00000000..0831a172
 +}
 diff --git a/src/main/bots/bot-group-participation-command.ts b/src/main/bots/bot-group-participation-command.ts
 new file mode 100644
-index 00000000..532afd0e
+index 00000000000..532afd0ee5d
 --- /dev/null
 +++ b/src/main/bots/bot-group-participation-command.ts
 @@ -0,0 +1,239 @@
@@ -845,7 +845,7 @@ index 00000000..532afd0e
 +}
 diff --git a/src/main/bots/bot-group-participation-contract.ts b/src/main/bots/bot-group-participation-contract.ts
 new file mode 100644
-index 00000000..c2c19d91
+index 00000000000..c2c19d918a1
 --- /dev/null
 +++ b/src/main/bots/bot-group-participation-contract.ts
 @@ -0,0 +1,260 @@
@@ -1111,7 +1111,7 @@ index 00000000..c2c19d91
 +}
 diff --git a/src/main/bots/bot-group-participation-harnesses.ts b/src/main/bots/bot-group-participation-harnesses.ts
 new file mode 100644
-index 00000000..d861e86a
+index 00000000000..d861e86aaf7
 --- /dev/null
 +++ b/src/main/bots/bot-group-participation-harnesses.ts
 @@ -0,0 +1,111 @@
@@ -1228,7 +1228,7 @@ index 00000000..d861e86a
 +}
 diff --git a/src/main/bots/bot-group-participation-models.ts b/src/main/bots/bot-group-participation-models.ts
 new file mode 100644
-index 00000000..80379017
+index 00000000000..80379017d25
 --- /dev/null
 +++ b/src/main/bots/bot-group-participation-models.ts
 @@ -0,0 +1,156 @@
@@ -1390,7 +1390,7 @@ index 00000000..80379017
 +}
 diff --git a/src/main/bots/bot-group-participation-persona.ts b/src/main/bots/bot-group-participation-persona.ts
 new file mode 100644
-index 00000000..75d78763
+index 00000000000..75d78763f26
 --- /dev/null
 +++ b/src/main/bots/bot-group-participation-persona.ts
 @@ -0,0 +1,10 @@
@@ -1406,7 +1406,7 @@ index 00000000..75d78763
 +}
 diff --git a/src/main/bots/bot-group-participation-policy.ts b/src/main/bots/bot-group-participation-policy.ts
 new file mode 100644
-index 00000000..c7c8f9a3
+index 00000000000..c7c8f9a38ed
 --- /dev/null
 +++ b/src/main/bots/bot-group-participation-policy.ts
 @@ -0,0 +1,258 @@
@@ -1670,7 +1670,7 @@ index 00000000..c7c8f9a3
 +}
 diff --git a/src/main/bots/bot-group-participation-print-harnesses.ts b/src/main/bots/bot-group-participation-print-harnesses.ts
 new file mode 100644
-index 00000000..81254c36
+index 00000000000..81254c36bc8
 --- /dev/null
 +++ b/src/main/bots/bot-group-participation-print-harnesses.ts
 @@ -0,0 +1,307 @@
@@ -1983,7 +1983,7 @@ index 00000000..81254c36
 +}
 diff --git a/src/main/bots/bot-group-participation-prompt.ts b/src/main/bots/bot-group-participation-prompt.ts
 new file mode 100644
-index 00000000..5cd09019
+index 00000000000..5cd09019236
 --- /dev/null
 +++ b/src/main/bots/bot-group-participation-prompt.ts
 @@ -0,0 +1,266 @@
@@ -2255,7 +2255,7 @@ index 00000000..5cd09019
 +}
 diff --git a/src/main/bots/bot-group-participation-subprocess.ts b/src/main/bots/bot-group-participation-subprocess.ts
 new file mode 100644
-index 00000000..b83bcfe4
+index 00000000000..b83bcfe44de
 --- /dev/null
 +++ b/src/main/bots/bot-group-participation-subprocess.ts
 @@ -0,0 +1,243 @@
@@ -2504,7 +2504,7 @@ index 00000000..b83bcfe4
 +}
 diff --git a/src/main/bots/bot-group-participation.ts b/src/main/bots/bot-group-participation.ts
 new file mode 100644
-index 00000000..5ed75bcb
+index 00000000000..5ed75bcbf3e
 --- /dev/null
 +++ b/src/main/bots/bot-group-participation.ts
 @@ -0,0 +1,213 @@
@@ -2723,7 +2723,7 @@ index 00000000..5ed75bcb
 +}
 diff --git a/src/main/bots/nix-bot-group-participation-agy-sandbox.test.ts b/src/main/bots/nix-bot-group-participation-agy-sandbox.test.ts
 new file mode 100644
-index 00000000..45b8a778
+index 00000000000..45b8a778992
 --- /dev/null
 +++ b/src/main/bots/nix-bot-group-participation-agy-sandbox.test.ts
 @@ -0,0 +1,316 @@
@@ -3045,7 +3045,7 @@ index 00000000..45b8a778
 +})
 diff --git a/src/main/bots/nix-bot-group-participation-harnesses.test.ts b/src/main/bots/nix-bot-group-participation-harnesses.test.ts
 new file mode 100644
-index 00000000..92970ba4
+index 00000000000..92970ba4fe1
 --- /dev/null
 +++ b/src/main/bots/nix-bot-group-participation-harnesses.test.ts
 @@ -0,0 +1,533 @@
@@ -3584,7 +3584,7 @@ index 00000000..92970ba4
 +})
 diff --git a/src/main/bots/nix-bot-group-participation.test-fixture.ts b/src/main/bots/nix-bot-group-participation.test-fixture.ts
 new file mode 100644
-index 00000000..21ff7028
+index 00000000000..21ff7028983
 --- /dev/null
 +++ b/src/main/bots/nix-bot-group-participation.test-fixture.ts
 @@ -0,0 +1,162 @@
@@ -3752,7 +3752,7 @@ index 00000000..21ff7028
 +}
 diff --git a/src/main/bots/nix-bot-group-participation.test.ts b/src/main/bots/nix-bot-group-participation.test.ts
 new file mode 100644
-index 00000000..b462e344
+index 00000000000..b462e344168
 --- /dev/null
 +++ b/src/main/bots/nix-bot-group-participation.test.ts
 @@ -0,0 +1,786 @@
@@ -4543,7 +4543,7 @@ index 00000000..b462e344
 +  })
 +})
 diff --git a/src/renderer/src/components/settings/bots/BotGeneralSettings.tsx b/src/renderer/src/components/settings/bots/BotGeneralSettings.tsx
-index 5f6fe2d3..ee1cf2b8 100644
+index 5f6fe2d3d7b..ee1cf2b8033 100644
 --- a/src/renderer/src/components/settings/bots/BotGeneralSettings.tsx
 +++ b/src/renderer/src/components/settings/bots/BotGeneralSettings.tsx
 @@ -8,6 +8,7 @@ import { useBotAgentMenu } from '@/components/bots/use-bot-agent-choices'
@@ -4574,7 +4574,7 @@ index 5f6fe2d3..ee1cf2b8 100644
    )
  }
 diff --git a/src/shared/bots/bot-participation.ts b/src/shared/bots/bot-participation.ts
-index 6482309c..1c5fc857 100644
+index 6482309ca01..1c5fc857cff 100644
 --- a/src/shared/bots/bot-participation.ts
 +++ b/src/shared/bots/bot-participation.ts
 @@ -60,17 +60,12 @@ export const BotParticipationModelSchema = lazyZodSchema(() =>

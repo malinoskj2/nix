@@ -1,5 +1,5 @@
 diff --git a/src/renderer/src/assets/main.css b/src/renderer/src/assets/main.css
-index 393182a5e76..42419950e77 100644
+index ba74050dd1b..e16b8549505 100644
 --- a/src/renderer/src/assets/main.css
 +++ b/src/renderer/src/assets/main.css
 @@ -523,25 +523,25 @@

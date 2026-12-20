@@ -18,7 +18,7 @@ index f2f0456f491..943d97016ac 100644
      '{ orcad_lock_claim "$orcad_ldir" || orcad_guard_abort M3; } &&',
      // Atomically stage and replace boot ownership markers before truncating readiness or spawning, restoring original data-root marker on failure.
 diff --git a/src/shared/remote-runtime/orcad-distribution/orcad-artifacts.ts b/src/shared/remote-runtime/orcad-distribution/orcad-artifacts.ts
-index 20c6ab0f09c..107981ce0e1 100644
+index 974f8ce49fb..7da958d46b4 100644
 --- a/src/shared/remote-runtime/orcad-distribution/orcad-artifacts.ts
 +++ b/src/shared/remote-runtime/orcad-distribution/orcad-artifacts.ts
 @@ -22,7 +22,7 @@ export const orcadTargetShipsTerminalHost = (target: string): boolean =>

@@ -1,14 +1,15 @@
 diff --git a/src/main/bots/bot-group-delivery.ts b/src/main/bots/bot-group-delivery.ts
-index e4a94b7a..24fefaa3 100644
+index 8943a8e046f..b5e835f63d0 100644
 --- a/src/main/bots/bot-group-delivery.ts
 +++ b/src/main/bots/bot-group-delivery.ts
-@@ -20,14 +20,14 @@ import { botRunAdmission, type BotRunFields } from './bot-run-message-body'
+@@ -20,15 +20,15 @@ import { botRunAdmission, type BotRunFields } from './bot-run-message-body'
  import { requireGroupBots } from './bot-group-membership'
  import type { BotGroupRuntime } from './bot-group-runtime'
  import { settleDeadGroupMailTurns } from './bot-group-dead-mail-turns'
 -import { reserveGroupTurns } from './bot-group-turn-reservation'
  import { assertTurnActive, recordTurnError } from './bot-group-stopped-turn'
  import { botGroupTurnBody } from './bot-group-turn-body'
+ import { botGroupRoomTitle } from './bot-group-member-chat-names'
  import { sendGroupTurnInMode } from './bot-group-follow-up-delivery'
  import { deliverRemoteAsks } from './bot-group-remote'
  import { collectRemoteAnswers, presentPageAnswers } from './bot-group-remote-answers'
@@ -19,7 +20,7 @@ index e4a94b7a..24fefaa3 100644
  
  export type SendBotGroupMessageOptions = {
    /** This host's own window sent: local dropped images are copied into the store. */
-@@ -41,6 +41,7 @@ export async function sendBotGroupMessage(
+@@ -42,6 +42,7 @@ export async function sendBotGroupMessage(
  ): Promise<BotGroupMessage> {
    // The remote questions of a post stored by this call; a replayed send dispatches none.
    let remoteBodies: Map<string, string> | null = null
@@ -27,7 +28,7 @@ index e4a94b7a..24fefaa3 100644
    const message = await runKeyedSerializedOperation(groups.queues, input.groupId, async () => {
      const existing = groups.store.message(input.messageId)
      if (existing) {
-@@ -84,20 +85,13 @@ export async function sendBotGroupMessage(
+@@ -85,20 +86,13 @@ export async function sendBotGroupMessage(
        input.text,
        requestedImages
      )
@@ -50,7 +51,7 @@ index e4a94b7a..24fefaa3 100644
      )
      const stored = groups.store.append(
        {
-@@ -119,11 +113,15 @@ export async function sendBotGroupMessage(
+@@ -120,11 +114,15 @@ export async function sendBotGroupMessage(
        titleThread(groups, input.threadId, stored)
      }
      remoteBodies = remote?.bodies ?? null
@@ -67,7 +68,7 @@ index e4a94b7a..24fefaa3 100644
      void deliverTurn(groups, message, turn)
    }
 diff --git a/src/main/bots/bot-group-latest.ts b/src/main/bots/bot-group-latest.ts
-index 63548136..2ca65d7a 100644
+index 635481365f1..2ca65d7a8c6 100644
 --- a/src/main/bots/bot-group-latest.ts
 +++ b/src/main/bots/bot-group-latest.ts
 @@ -20,6 +20,7 @@ import {
@@ -90,7 +91,7 @@ index 63548136..2ca65d7a 100644
      await handOffGroupMentions(groups, message, turn, finished, isCurrent)
    }
 diff --git a/src/main/bots/bot-group-mention-handoffs.ts b/src/main/bots/bot-group-mention-handoffs.ts
-index 0994a6d2..da5b91b7 100644
+index 0994a6d2a49..da5b91b7603 100644
 --- a/src/main/bots/bot-group-mention-handoffs.ts
 +++ b/src/main/bots/bot-group-mention-handoffs.ts
 @@ -67,7 +67,7 @@ export async function blankMarkdownCode(reply: string): Promise<string> {
@@ -122,7 +123,7 @@ index 0994a6d2..da5b91b7 100644
    reply: GroupMemberReply,
 diff --git a/src/main/bots/bot-group-natural-bids.ts b/src/main/bots/bot-group-natural-bids.ts
 new file mode 100644
-index 00000000..578bf467
+index 00000000000..578bf46759a
 --- /dev/null
 +++ b/src/main/bots/bot-group-natural-bids.ts
 @@ -0,0 +1,269 @@
@@ -397,7 +398,7 @@ index 00000000..578bf467
 +}
 diff --git a/src/main/bots/bot-group-natural-contract.ts b/src/main/bots/bot-group-natural-contract.ts
 new file mode 100644
-index 00000000..61c040d7
+index 00000000000..61c040d7bfb
 --- /dev/null
 +++ b/src/main/bots/bot-group-natural-contract.ts
 @@ -0,0 +1,248 @@
@@ -651,7 +652,7 @@ index 00000000..61c040d7
 +}
 diff --git a/src/main/bots/bot-group-natural-coordinator.ts b/src/main/bots/bot-group-natural-coordinator.ts
 new file mode 100644
-index 00000000..d6469a74
+index 00000000000..d6469a74b9a
 --- /dev/null
 +++ b/src/main/bots/bot-group-natural-coordinator.ts
 @@ -0,0 +1,284 @@
@@ -941,7 +942,7 @@ index 00000000..d6469a74
 +}
 diff --git a/src/main/bots/bot-group-natural-cycle.ts b/src/main/bots/bot-group-natural-cycle.ts
 new file mode 100644
-index 00000000..ebff1088
+index 00000000000..ebff1088412
 --- /dev/null
 +++ b/src/main/bots/bot-group-natural-cycle.ts
 @@ -0,0 +1,187 @@
@@ -1134,7 +1135,7 @@ index 00000000..ebff1088
 +}
 diff --git a/src/main/bots/bot-group-natural-diagnostics.ts b/src/main/bots/bot-group-natural-diagnostics.ts
 new file mode 100644
-index 00000000..f317c213
+index 00000000000..f317c21312c
 --- /dev/null
 +++ b/src/main/bots/bot-group-natural-diagnostics.ts
 @@ -0,0 +1,56 @@
@@ -1196,7 +1197,7 @@ index 00000000..f317c213
 +}
 diff --git a/src/main/bots/bot-group-natural-dispatch.ts b/src/main/bots/bot-group-natural-dispatch.ts
 new file mode 100644
-index 00000000..0ef4e91d
+index 00000000000..0ef4e91da29
 --- /dev/null
 +++ b/src/main/bots/bot-group-natural-dispatch.ts
 @@ -0,0 +1,172 @@
@@ -1374,7 +1375,7 @@ index 00000000..0ef4e91d
 +}
 diff --git a/src/main/bots/bot-group-natural-mentions.ts b/src/main/bots/bot-group-natural-mentions.ts
 new file mode 100644
-index 00000000..e77e6c1d
+index 00000000000..e77e6c1db9e
 --- /dev/null
 +++ b/src/main/bots/bot-group-natural-mentions.ts
 @@ -0,0 +1,98 @@
@@ -1478,7 +1479,7 @@ index 00000000..e77e6c1d
 +}
 diff --git a/src/main/bots/bot-group-natural-participation.ts b/src/main/bots/bot-group-natural-participation.ts
 new file mode 100644
-index 00000000..540c186c
+index 00000000000..540c186c2b4
 --- /dev/null
 +++ b/src/main/bots/bot-group-natural-participation.ts
 @@ -0,0 +1,136 @@
@@ -1620,7 +1621,7 @@ index 00000000..540c186c
 +}
 diff --git a/src/main/bots/bot-group-natural-policy.ts b/src/main/bots/bot-group-natural-policy.ts
 new file mode 100644
-index 00000000..e60e3157
+index 00000000000..e60e31575a2
 --- /dev/null
 +++ b/src/main/bots/bot-group-natural-policy.ts
 @@ -0,0 +1,200 @@
@@ -1826,7 +1827,7 @@ index 00000000..e60e3157
 +}
 diff --git a/src/main/bots/bot-group-natural-send.ts b/src/main/bots/bot-group-natural-send.ts
 new file mode 100644
-index 00000000..d970e2f8
+index 00000000000..d970e2f8856
 --- /dev/null
 +++ b/src/main/bots/bot-group-natural-send.ts
 @@ -0,0 +1,68 @@
@@ -1900,7 +1901,7 @@ index 00000000..d970e2f8
 +}
 diff --git a/src/main/bots/bot-group-natural-settle.ts b/src/main/bots/bot-group-natural-settle.ts
 new file mode 100644
-index 00000000..9df2a3d6
+index 00000000000..9df2a3d663d
 --- /dev/null
 +++ b/src/main/bots/bot-group-natural-settle.ts
 @@ -0,0 +1,54 @@
@@ -1960,7 +1961,7 @@ index 00000000..9df2a3d6
 +}
 diff --git a/src/main/bots/bot-group-natural-state.ts b/src/main/bots/bot-group-natural-state.ts
 new file mode 100644
-index 00000000..2702eaa4
+index 00000000000..2702eaa44e0
 --- /dev/null
 +++ b/src/main/bots/bot-group-natural-state.ts
 @@ -0,0 +1,263 @@
@@ -2228,10 +2229,10 @@ index 00000000..2702eaa4
 +  }
 +}
 diff --git a/src/main/bots/bot-group-runtime.ts b/src/main/bots/bot-group-runtime.ts
-index 85d57db5..91a37d59 100644
+index 66c9d99f6b4..82c9ef619fe 100644
 --- a/src/main/bots/bot-group-runtime.ts
 +++ b/src/main/bots/bot-group-runtime.ts
-@@ -54,6 +54,8 @@ import { noteGroupTurnMailed } from './bot-group-mention-handoffs'
+@@ -55,6 +55,8 @@ import { noteGroupTurnMailed } from './bot-group-mention-handoffs'
  import { botGroupRoomChat } from './bot-group-automation-run'
  import { nameBotGroupMemberChats } from './bot-group-member-chat-names'
  import type { BotChatLookup } from '../runtime/integrations/automations/runtime-automation-target'
@@ -2240,7 +2241,7 @@ index 85d57db5..91a37d59 100644
  
  export { startBotGroupsSoon } from './bot-group-recovery'
  
-@@ -147,6 +149,7 @@ export {
+@@ -148,6 +150,7 @@ export {
  /** One host's group rooms: the store plus the per-room queue and in-flight deliveries. */
  export class BotGroupRuntime {
    readonly store: BotGroupStore
@@ -2248,7 +2249,7 @@ index 85d57db5..91a37d59 100644
    private readonly homeFolderIdSet = new Set<string>()
    private homeFolderIdSnapshot: readonly string[] = []
    private ownershipGroupRefsCache:
-@@ -170,6 +173,10 @@ export class BotGroupRuntime {
+@@ -171,6 +174,10 @@ export class BotGroupRuntime {
      this.store = new BotGroupStore(db)
    }
  
@@ -2259,10 +2260,10 @@ index 85d57db5..91a37d59 100644
    readonly ownsDatabase = () => !this.db.isClosed && this.runtime.getOrchestrationDb() === this.db
  
    /** Readers re-read; open rooms of `groupId` only, when it is given (a change inside one room). */
-@@ -237,9 +244,10 @@ export class BotGroupRuntime {
+@@ -244,9 +251,10 @@ export class BotGroupRuntime {
+     }
+     return group
    }
- 
-   create = (input: z.infer<typeof BotGroupCreate>) => createBotGroup(this, input).then(this.named)
 -  update = (input: z.infer<typeof BotGroupUpdate>) => updateBotGroup(this, input).then(this.named)
 -  delete = (groupId: string) => deleteBotGroup(this, groupId)
 -  removeBot = (botId: string) => removeBotFromGroups(this, botId)
@@ -2272,9 +2273,9 @@ index 85d57db5..91a37d59 100644
 +  removeBot = (botId: string) => this.natural.removed(botId, removeBotFromGroups(this, botId))
    send = (input: z.infer<typeof BotGroupSend>, options?: SendBotGroupMessageOptions) =>
      sendBotGroupMessage(this, input, options)
-   newThread = (groupId: string) =>
+   newThread = async (groupId: string, options?: BotGroupRoomTabOptions) => {
 diff --git a/src/main/bots/bot-group-stop.ts b/src/main/bots/bot-group-stop.ts
-index ba92e539..5759b408 100644
+index ba92e53936f..5759b408aea 100644
 --- a/src/main/bots/bot-group-stop.ts
 +++ b/src/main/bots/bot-group-stop.ts
 @@ -16,6 +16,7 @@ export function stopBotGroup(
@@ -2286,7 +2287,7 @@ index ba92e539..5759b408 100644
      const group = groups.store.get(groupId)
      const previous = botGroupRoom(group, threadId)
 diff --git a/src/main/bots/bot-group-store.ts b/src/main/bots/bot-group-store.ts
-index 13173084..1ebfe4c6 100644
+index 13173084683..1ebfe4c6d2b 100644
 --- a/src/main/bots/bot-group-store.ts
 +++ b/src/main/bots/bot-group-store.ts
 @@ -5,7 +5,8 @@ import type {
@@ -2320,7 +2321,7 @@ index 13173084..1ebfe4c6 100644
     *  error the dead attempt settled to is dropped. */
    retarget(messageId: string, operationId: string): void {
 diff --git a/src/main/bots/bot-turn-ended.ts b/src/main/bots/bot-turn-ended.ts
-index 58ec7d75..238b14b4 100644
+index 58ec7d75bdc..238b14b400a 100644
 --- a/src/main/bots/bot-turn-ended.ts
 +++ b/src/main/bots/bot-turn-ended.ts
 @@ -1,5 +1,5 @@
@@ -2351,7 +2352,7 @@ index 58ec7d75..238b14b4 100644
      unansweredQuestionNote: notes.turnNote,
 diff --git a/src/main/bots/nix-bot-group-natural-coordinator.test.ts b/src/main/bots/nix-bot-group-natural-coordinator.test.ts
 new file mode 100644
-index 00000000..89600bc3
+index 00000000000..89600bc3abc
 --- /dev/null
 +++ b/src/main/bots/nix-bot-group-natural-coordinator.test.ts
 @@ -0,0 +1,289 @@
@@ -2646,7 +2647,7 @@ index 00000000..89600bc3
 +})
 diff --git a/src/main/bots/nix-bot-group-natural-host.test-fixture.ts b/src/main/bots/nix-bot-group-natural-host.test-fixture.ts
 new file mode 100644
-index 00000000..83effc8d
+index 00000000000..83effc8dbc4
 --- /dev/null
 +++ b/src/main/bots/nix-bot-group-natural-host.test-fixture.ts
 @@ -0,0 +1,159 @@
@@ -2811,7 +2812,7 @@ index 00000000..83effc8d
 +}
 diff --git a/src/main/bots/nix-bot-group-natural-lifecycle.test.ts b/src/main/bots/nix-bot-group-natural-lifecycle.test.ts
 new file mode 100644
-index 00000000..127c4912
+index 00000000000..127c4912de3
 --- /dev/null
 +++ b/src/main/bots/nix-bot-group-natural-lifecycle.test.ts
 @@ -0,0 +1,299 @@
@@ -3116,7 +3117,7 @@ index 00000000..127c4912
 +})
 diff --git a/src/main/bots/nix-bot-group-natural-participation.test.ts b/src/main/bots/nix-bot-group-natural-participation.test.ts
 new file mode 100644
-index 00000000..51465d59
+index 00000000000..51465d59658
 --- /dev/null
 +++ b/src/main/bots/nix-bot-group-natural-participation.test.ts
 @@ -0,0 +1,700 @@
@@ -3822,7 +3823,7 @@ index 00000000..51465d59
 +})
 diff --git a/src/main/bots/nix-bot-group-natural-policy.test.ts b/src/main/bots/nix-bot-group-natural-policy.test.ts
 new file mode 100644
-index 00000000..d932e4db
+index 00000000000..d932e4db927
 --- /dev/null
 +++ b/src/main/bots/nix-bot-group-natural-policy.test.ts
 @@ -0,0 +1,223 @@
@@ -4051,7 +4052,7 @@ index 00000000..d932e4db
 +})
 diff --git a/src/main/bots/nix-bot-group-natural.test-fixture.ts b/src/main/bots/nix-bot-group-natural.test-fixture.ts
 new file mode 100644
-index 00000000..cdb6de16
+index 00000000000..cdb6de16879
 --- /dev/null
 +++ b/src/main/bots/nix-bot-group-natural.test-fixture.ts
 @@ -0,0 +1,204 @@
@@ -4260,7 +4261,7 @@ index 00000000..cdb6de16
 +  }
 +}
 diff --git a/src/main/bots/nix-bot-group-participation-harnesses.test.ts b/src/main/bots/nix-bot-group-participation-harnesses.test.ts
-index 92970ba4..4e510ade 100644
+index 92970ba4fe1..4e510ade088 100644
 --- a/src/main/bots/nix-bot-group-participation-harnesses.test.ts
 +++ b/src/main/bots/nix-bot-group-participation-harnesses.test.ts
 @@ -468,7 +468,12 @@ describe('harness execution isolation and capability checks', () => {
@@ -4278,7 +4279,7 @@ index 92970ba4..4e510ade 100644
            prompt: 'test',
            timeoutMs: 5_000
 diff --git a/src/main/runtime/orchestration/db/bot-groups/bot-group-store-db.ts b/src/main/runtime/orchestration/db/bot-groups/bot-group-store-db.ts
-index c7563923..75f04489 100644
+index c75639236bd..75f0448956d 100644
 --- a/src/main/runtime/orchestration/db/bot-groups/bot-group-store-db.ts
 +++ b/src/main/runtime/orchestration/db/bot-groups/bot-group-store-db.ts
 @@ -8,6 +8,7 @@ import type { BotGroup, BotGroupLatest } from '../../../../../shared/bots/bot-gr
@@ -4301,7 +4302,7 @@ index c7563923..75f04489 100644
  export type BotGroupStoreDbMethods = typeof botGroupStoreDbMethods
 diff --git a/src/main/runtime/orchestration/db/bot-groups/bot-group-turn-append-db.ts b/src/main/runtime/orchestration/db/bot-groups/bot-group-turn-append-db.ts
 new file mode 100644
-index 00000000..b78cdbf8
+index 00000000000..b78cdbf8a2e
 --- /dev/null
 +++ b/src/main/runtime/orchestration/db/bot-groups/bot-group-turn-append-db.ts
 @@ -0,0 +1,36 @@

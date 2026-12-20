@@ -163,11 +163,11 @@ index 71e0c9be2d5..24fc7a45085 100644
            <BotNowLine
              bot={bot}
 diff --git a/src/renderer/src/components/bots/BotRow.tsx b/src/renderer/src/components/bots/BotRow.tsx
-index 0764e530fde..bda62e1aab6 100644
+index 720db48e80a..7d92124c322 100644
 --- a/src/renderer/src/components/bots/BotRow.tsx
 +++ b/src/renderer/src/components/bots/BotRow.tsx
-@@ -126,6 +126,7 @@ export function BotRow({
-       <BotSidebarRow
+@@ -127,6 +127,7 @@ export function BotRow({
+         entryKey={purposeKey}
          avatar={<BotAvatar bot={bot} className="size-8 rounded-md text-sm" />}
          name={bot.name}
 +        role={bot.role}
@@ -175,10 +175,10 @@ index 0764e530fde..bda62e1aab6 100644
          windowBadge={
            isMarker && windowMarkerKey ? (
 diff --git a/src/renderer/src/components/bots/BotSearchResultRow.tsx b/src/renderer/src/components/bots/BotSearchResultRow.tsx
-index 51bba83b8bd..b6f55374a33 100644
+index 31ffb26907f..1d8f1b25371 100644
 --- a/src/renderer/src/components/bots/BotSearchResultRow.tsx
 +++ b/src/renderer/src/components/bots/BotSearchResultRow.tsx
-@@ -37,6 +37,7 @@ import { BotGroupFaces } from './BotGroupFaces'
+@@ -39,6 +39,7 @@ import { BotGroupFaces } from './BotGroupFaces'
  import { BotGroupContextMenuBody, BotRowContextMenuBody } from './BotRowContextMenu'
  import { botSidebarEntryKey } from './bot-sidebar-entry-keys'
  import { BotTeamShareDialogHost } from './team-share/BotTeamShareDialogHost'
@@ -186,31 +186,53 @@ index 51bba83b8bd..b6f55374a33 100644
  
  export type BotSearchEntry =
    | { kind: 'bot'; id: string; bot: Bot; home: FolderWorkspace }
-@@ -193,14 +194,15 @@ export const BotSearchResultRow = memo(function BotSearchResultRow({
+@@ -134,6 +135,7 @@ export const BotSearchResultRow = memo(function BotSearchResultRow({
+   )
+   const markerWindowKey = entry.kind === 'bot' ? menuWindowKey : null
+   const name = entry.kind === 'bot' ? entry.bot.name : entry.group.name
++  const role = entry.kind === 'bot' ? entry.bot.role : undefined
+   const paused = entry.kind === 'bot' && entry.bot.paused
+   const snippet = purpose ? botPurposeSnippet(purpose.text, purpose.ranges) : null
+   const detail = snippet ? <Marked text={snippet.text} ranges={snippet.ranges} /> : purposeLine
+@@ -199,15 +201,27 @@ export const BotSearchResultRow = memo(function BotSearchResultRow({
        <span className="flex min-w-0 flex-1 flex-col">
          {/* Paused reads in words and a muted color, not opacity, so its marks keep full contrast. */}
          <span className="flex min-w-0 items-center gap-1.5">
 -          <span
 -            className={cn(
--              'min-w-0 truncate text-[13px] leading-5',
+-              'min-w-0 text-[13px] leading-5 font-medium',
+-              nameRanges.length > 0 ? 'line-clamp-2 wrap-anywhere' : 'truncate',
 -              paused ? 'text-muted-foreground' : 'text-foreground'
 -            )}
-+          <BotNameWithRole
-+            role={entry.kind === 'bot' ? entry.bot.role : undefined}
-+            roleClassName="text-[11px] leading-5"
-+            className={paused ? 'text-muted-foreground' : 'text-foreground'}
-           >
+-          >
 -            <Marked text={name} ranges={nameRanges} />
 -          </span>
-+            <span className="min-w-0 truncate text-[13px] leading-5">
++          {role ? (
++            <BotNameWithRole
++              role={role}
++              roleClassName="text-[11px] leading-5"
++              className={paused ? 'text-muted-foreground' : 'text-foreground'}
++            >
++              <span className="min-w-0 truncate text-[13px] leading-5 font-medium">
++                <Marked text={name} ranges={nameRanges} />
++              </span>
++            </BotNameWithRole>
++          ) : (
++            <span
++              className={cn(
++                'min-w-0 text-[13px] leading-5 font-medium',
++                nameRanges.length > 0 ? 'line-clamp-2 wrap-anywhere' : 'truncate',
++                paused ? 'text-muted-foreground' : 'text-foreground'
++              )}
++            >
 +              <Marked text={name} ranges={nameRanges} />
 +            </span>
-+          </BotNameWithRole>
++          )}
            {markerWindowKey ? (
              <span className="ml-auto flex shrink-0 items-center">
                <WindowMarkerBadge windowKey={markerWindowKey} variant="icon" focusable={false} />
 diff --git a/src/renderer/src/components/bots/BotSidebarRow.tsx b/src/renderer/src/components/bots/BotSidebarRow.tsx
-index 509d9239c33..402abe6e9ae 100644
+index 6cb227cea2e..d945d1bcea2 100644
 --- a/src/renderer/src/components/bots/BotSidebarRow.tsx
 +++ b/src/renderer/src/components/bots/BotSidebarRow.tsx
 @@ -12,6 +12,7 @@ import { useAppStoreFields } from '@/store/use-app-store-keys'
@@ -229,7 +251,7 @@ index 509d9239c33..402abe6e9ae 100644
  
  export type { BotSidebarRowSelection }
  
-@@ -36,6 +38,7 @@ export type BotSidebarRowProps = {
+@@ -37,6 +39,7 @@ export type BotSidebarRowProps = {
    windowBadge?: React.ReactNode
    /** Set when this row is a marker for a bot owned by another window. */
    windowMarkerKey?: string | null
@@ -237,15 +259,15 @@ index 509d9239c33..402abe6e9ae 100644
    /** Its home's key: the status and unread mark are the home's. */
    workspaceId: string
    hostId: ExecutionHostId
-@@ -114,6 +117,7 @@ export function BotSidebarRow({
-   nameMark = null,
+@@ -116,6 +119,7 @@ export function BotSidebarRow({
    windowBadge = null,
+   entryKey,
    windowMarkerKey = null,
 +  role,
    workspaceId,
    hostId,
    status,
-@@ -243,28 +247,30 @@ export function BotSidebarRow({
+@@ -245,30 +249,36 @@ export function BotSidebarRow({
                >
                  <div className="flex min-w-0 flex-1 flex-col justify-center">
                    <div className="flex min-w-0 items-center gap-1.5">
@@ -255,6 +277,8 @@ index 509d9239c33..402abe6e9ae 100644
 -                      dimReadTitle={!isWindowMarker}
 -                      className="text-[13px] leading-5"
 -                      editingClassName="flex-1"
+-                      editingPresentation="field"
+-                      inputClassName="h-5 focus-visible:ring-inset"
 -                      onEditingChange={(editing) => {
 -                        setRenaming(editing)
 -                        if (editing) {
@@ -271,13 +295,19 @@ index 509d9239c33..402abe6e9ae 100644
 -                        onBeginRenameConsumed?.()
 -                      }}
 -                    />
-+                    <BotNameWithRole role={role} roleClassName="text-[11px] leading-5">
++                    <BotNameWithRole
++                      role={role}
++                      roleClassName="text-[11px] leading-5"
++                      className={renaming ? 'flex-1' : undefined}
++                    >
 +                      <WorktreeTitleInlineRename
 +                        displayName={name}
 +                        showUnreadEmphasis={!isWindowMarker && isUnread}
 +                        dimReadTitle={!isWindowMarker}
 +                        className="text-[13px] leading-5"
 +                        editingClassName="flex-1"
++                        editingPresentation="field"
++                        inputClassName="h-5 focus-visible:ring-inset"
 +                        onEditingChange={(editing) => {
 +                          setRenaming(editing)
 +                          if (editing) {
@@ -295,9 +325,9 @@ index 509d9239c33..402abe6e9ae 100644
 +                        }}
 +                      />
 +                    </BotNameWithRole>
-                     {nameMark}
-                     <WorktreeCardNotificationsMutedBadge worktreeId={workspaceId} />
-                     {windowBadge ? (
+                     {renaming ? null : (
+                       <>
+                         {nameMark}
 diff --git a/src/renderer/src/components/bots/bot-role.tsx b/src/renderer/src/components/bots/bot-role.tsx
 new file mode 100644
 index 00000000000..18a0db5270b
@@ -490,10 +520,10 @@ index 00000000000..a7b579a494b
 +  )
 +}
 diff --git a/src/renderer/src/components/bots/settings-view/BotSettingsRoot.tsx b/src/renderer/src/components/bots/settings-view/BotSettingsRoot.tsx
-index 8ce6a5fe54b..70f63d0e1dc 100644
+index 95b178aaa5f..94573253855 100644
 --- a/src/renderer/src/components/bots/settings-view/BotSettingsRoot.tsx
 +++ b/src/renderer/src/components/bots/settings-view/BotSettingsRoot.tsx
-@@ -57,6 +57,7 @@ import { SettingsControlsOffContext, SettingsInsetGroup, SettingsInsetRow } from
+@@ -58,6 +58,7 @@ import { SettingsControlsOffContext, SettingsInsetGroup, SettingsInsetRow } from
  import { BotItemsSettingsGroup } from './BotItemsSettingsGroup'
  import { BotProjectBindingGroup } from './BotProjectBindingGroup'
  import { appStoreActions } from '@/store/actions'
@@ -501,14 +531,14 @@ index 8ce6a5fe54b..70f63d0e1dc 100644
  
  type Update = (updates: BotUpdateParams['updates']) => Promise<Bot | null>
  
-@@ -334,6 +335,7 @@ export function BotSettingsRoot({
+@@ -337,6 +338,7 @@ export function BotSettingsRoot({
          </div>
        </div>
        <SettingsInsetGroup title={t('settings.bots.agent', 'Agent')}>
 +        <BotRoleSettingsRow bot={bot} update={update} />
          <SettingsInsetRow
            icon={<BotIcon />}
-           title={t('settings.bots.agent', 'Agent')}
+           title={t('bots.settingsView.agent', 'Agent and model')}
 diff --git a/src/shared/bot-roster.ts b/src/shared/bot-roster.ts
 index 4a752029217..d45249804d4 100644
 --- a/src/shared/bot-roster.ts
@@ -595,7 +625,7 @@ index 00000000000..70cdfdc709d
 +export const BotRoleSchema = z.enum(BOT_ROLES)
 +export type BotRole = z.infer<typeof BotRoleSchema>
 diff --git a/src/shared/rpc-contract/bots-lifecycle-params.ts b/src/shared/rpc-contract/bots-lifecycle-params.ts
-index 4303e3be9c4..8e64bd81fe1 100644
+index fa7728e1042..c9abf4dab4a 100644
 --- a/src/shared/rpc-contract/bots-lifecycle-params.ts
 +++ b/src/shared/rpc-contract/bots-lifecycle-params.ts
 @@ -1,3 +1,4 @@
@@ -603,7 +633,7 @@ index 4303e3be9c4..8e64bd81fe1 100644
  import { TIDY_UP_EVERY_CHOICES, TidyUpTimeSchema } from '../bots/bot-tidy-up'
  import * as z from 'zod'
  import { lazyZodSchema } from '../schema/lazy-zod-schema'
-@@ -198,6 +199,7 @@ export const BotUpdate = lazyZodSchema(() =>
+@@ -226,6 +227,7 @@ export const BotUpdate = lazyZodSchema(() =>
          /** One card's answer, merged on the host into what the bot has, so answers on other cards are kept.
           *  Applied inside the host's update queue, so a claim is a compare-and-set. */
          offerAnswer: BotOfferAnswerUpdateSchema.optional(),
@@ -612,7 +642,7 @@ index 4303e3be9c4..8e64bd81fe1 100644
          slackMirror: z.boolean().optional()
        })
 diff --git a/src/shared/rpc-contract/bots-params.ts b/src/shared/rpc-contract/bots-params.ts
-index 65b6953c1b9..2df0d504d3b 100644
+index e17f35ddf93..dd5b125c3a0 100644
 --- a/src/shared/rpc-contract/bots-params.ts
 +++ b/src/shared/rpc-contract/bots-params.ts
 @@ -5,10 +5,10 @@ import {

@@ -1,5 +1,5 @@
 diff --git a/src/main/agent-hooks/first-work/first-work-branch-rename-deps.ts b/src/main/agent-hooks/first-work/first-work-branch-rename-deps.ts
-index 21e38461..ac8e4437 100644
+index 21e38461b2e..ac8e4437104 100644
 --- a/src/main/agent-hooks/first-work/first-work-branch-rename-deps.ts
 +++ b/src/main/agent-hooks/first-work/first-work-branch-rename-deps.ts
 @@ -19,6 +19,10 @@ export type FirstWorkBranchRenameDeps = FirstWorkAttemptDeps &
@@ -14,7 +14,7 @@ index 21e38461..ac8e4437 100644
      canRenameOrcaCreatedBranch: (worktreeId: string) => boolean
      setDisplayName: (worktreeId: string, displayName: string) => void
 diff --git a/src/main/agent-hooks/first-work/first-work-branch-rename.ts b/src/main/agent-hooks/first-work/first-work-branch-rename.ts
-index 13188004..6ff2b5d6 100644
+index 13188004341..6ff2b5d67de 100644
 --- a/src/main/agent-hooks/first-work/first-work-branch-rename.ts
 +++ b/src/main/agent-hooks/first-work/first-work-branch-rename.ts
 @@ -27,6 +27,7 @@ import {
@@ -43,7 +43,7 @@ index 13188004..6ff2b5d6 100644
      return stop('name-chosen', 'worktree is not eligible for auto-rename', true)
    }
 diff --git a/src/main/agent-hooks/first-work/first-work-rename-retry.ts b/src/main/agent-hooks/first-work/first-work-rename-retry.ts
-index 6f310159..92d05ff8 100644
+index 6f310159b47..92d05ff8857 100644
 --- a/src/main/agent-hooks/first-work/first-work-rename-retry.ts
 +++ b/src/main/agent-hooks/first-work/first-work-rename-retry.ts
 @@ -211,12 +211,15 @@ export async function getFirstWorkRetryAvailability(
@@ -78,7 +78,7 @@ index 6f310159..92d05ff8 100644
        return unavailable
      }
 diff --git a/src/main/agent-hooks/first-work/first-work-rename-runtime.ts b/src/main/agent-hooks/first-work/first-work-rename-runtime.ts
-index 3ffb0515..9b2d8a4d 100644
+index 3ffb0515e93..9b2d8a4dbb9 100644
 --- a/src/main/agent-hooks/first-work/first-work-rename-runtime.ts
 +++ b/src/main/agent-hooks/first-work/first-work-rename-runtime.ts
 @@ -104,6 +104,8 @@ export function firstWorkRenameDeps(
@@ -92,7 +92,7 @@ index 3ffb0515..9b2d8a4d 100644
        // A creature-like name alone cannot prove Orca owns the branch.
 diff --git a/src/main/agent-hooks/first-work/first-work-worker-title-rename.ts b/src/main/agent-hooks/first-work/first-work-worker-title-rename.ts
 new file mode 100644
-index 00000000..c31cc821
+index 00000000000..c31cc821368
 --- /dev/null
 +++ b/src/main/agent-hooks/first-work/first-work-worker-title-rename.ts
 @@ -0,0 +1,179 @@
@@ -277,7 +277,7 @@ index 00000000..c31cc821
 +}
 diff --git a/src/main/agent-hooks/first-work/nix-worker-auto-name.test.ts b/src/main/agent-hooks/first-work/nix-worker-auto-name.test.ts
 new file mode 100644
-index 00000000..8a6b9c02
+index 00000000000..8a6b9c02e1d
 --- /dev/null
 +++ b/src/main/agent-hooks/first-work/nix-worker-auto-name.test.ts
 @@ -0,0 +1,234 @@
@@ -517,7 +517,7 @@ index 00000000..8a6b9c02
 +})
 diff --git a/src/main/text-generation/execution/nix-agent-command-home.test.ts b/src/main/text-generation/execution/nix-agent-command-home.test.ts
 new file mode 100644
-index 00000000..f6ca0fad
+index 00000000000..f6ca0fad0c0
 --- /dev/null
 +++ b/src/main/text-generation/execution/nix-agent-command-home.test.ts
 @@ -0,0 +1,33 @@
@@ -555,7 +555,7 @@ index 00000000..f6ca0fad
 +  )
 +})
 diff --git a/src/main/text-generation/execution/source-control-supervised-agent-spawn.ts b/src/main/text-generation/execution/source-control-supervised-agent-spawn.ts
-index 49359ac0..0f453b07 100644
+index 49359ac004c..0f453b07036 100644
 --- a/src/main/text-generation/execution/source-control-supervised-agent-spawn.ts
 +++ b/src/main/text-generation/execution/source-control-supervised-agent-spawn.ts
 @@ -1,3 +1,5 @@

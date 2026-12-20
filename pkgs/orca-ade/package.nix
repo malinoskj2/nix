@@ -231,18 +231,18 @@ let
     ln -s ${lib.getExe hostTool} $out/gh
     ln -s ${lib.getExe hostTool} $out/glab
   '';
-  sourceCommit = "822f479c1040e6e534018c9a62a35640fd69a00a";
+  sourceCommit = "2c4d6387ff75d332e5c5189f6b1e575cd877dfef";
   arch = stdenv.hostPlatform.node.arch;
 in
 stdenv.mkDerivation (finalAttrs: {
   pname = "orca-ade";
-  version = "1.4.314";
+  version = "1.4.316";
 
   src = fetchFromGitHub {
     owner = "stablyai";
     repo = "orca";
     tag = "v${finalAttrs.version}";
-    hash = "sha256-XbB3udEAX8OvzmTNBU7Fp+PVgtSHM2LCPCyp/Nd31w0=";
+    hash = "sha256-yPo7EVS8C3Ef3Gu5yJymAhIB35W8UUGkFpvFYHbsEmE=";
   };
 
   patches = [
@@ -465,7 +465,7 @@ stdenv.mkDerivation (finalAttrs: {
     inherit pnpm;
     inherit (finalAttrs) env;
     fetcherVersion = 4;
-    hash = "sha256-+Ox3+IR010eAKvVL3jbEaQ0uKS1cKDTV4XgnGzIxwYc=";
+    hash = "sha256-ySrQssyRXQ1d4vkJs5BmcBB6yaBUm+sqYWm9laKILI8=";
   };
 
   # The phone app draws a computer's pages from the bundle the computer serves, and refuses a
@@ -737,7 +737,7 @@ stdenv.mkDerivation (finalAttrs: {
       {
         src = fetchurl {
           url = "https://github.com/stablyai/orca/releases/download/v${finalAttrs.version}/orca-ide_${finalAttrs.version}_amd64.deb";
-          hash = "sha256-bA5Bzg2h32RLNv4YqpQs/sLdSlLZTRg0sgyTQA9UDzI=";
+          hash = "sha256-szEPqrRXW3rGFOmIl11t1D96jRCm3eyX5534nsc1dvQ=";
         };
         nativeBuildInputs = [
           dpkg

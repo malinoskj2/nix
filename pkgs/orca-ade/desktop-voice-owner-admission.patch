@@ -48,10 +48,10 @@ index 2f256a26254..09938468d0b 100644
    'spec-file': '--spec-file <path|->  Read the spec from a file or stdin',
    id: '--id <id>             Identifier for a target item or permission',
 diff --git a/src/cli/orchestration/workers/worker-launch-handler.ts b/src/cli/orchestration/workers/worker-launch-handler.ts
-index 4bcf78f5d06..49c027598c3 100644
+index 1821e23f3c4..cc692ec6dfb 100644
 --- a/src/cli/orchestration/workers/worker-launch-handler.ts
 +++ b/src/cli/orchestration/workers/worker-launch-handler.ts
-@@ -39,6 +39,12 @@ export const ORCHESTRATION_WORKER_LAUNCH_HANDLER: Record<string, CommandHandler>
+@@ -40,6 +40,12 @@ export const ORCHESTRATION_WORKER_LAUNCH_HANDLER: Record<string, CommandHandler>
      // it came from.
      const wakeNote = await readWorkerStartWakeNote(client)
      await refuseAgentServerRoute('worker-start', ctx)
@@ -61,18 +61,18 @@ index 4bcf78f5d06..49c027598c3 100644
 +        '--background cannot promise --keep-open before readiness; use worker-keep-open after worker-show reports ready.'
 +      )
 +    }
-     const terminal = getPresentStringFlag(flags, 'terminal')
+     const terminalFlag = getPresentStringFlag(flags, 'terminal')
      const model = getOptionalStringFlag(flags, 'model')
      const effort = getOptionalStringFlag(flags, 'effort')
-@@ -65,6 +71,7 @@ export const ORCHESTRATION_WORKER_LAUNCH_HANDLER: Record<string, CommandHandler>
-     const forQuestion = getOptionalStringFlag(flags, 'for')
+@@ -74,6 +80,7 @@ export const ORCHESTRATION_WORKER_LAUNCH_HANDLER: Record<string, CommandHandler>
+       : terminalFlag
      const params = {
        task,
 +      ...(flags.has('background') ? { background: true } : {}),
        ...(spec ? { spec } : {}),
        ...(taskTitle ? { taskTitle } : {}),
        ...(deps ? { deps } : {}),
-@@ -112,7 +119,10 @@ export const ORCHESTRATION_WORKER_LAUNCH_HANDLER: Record<string, CommandHandler>
+@@ -121,7 +128,10 @@ export const ORCHESTRATION_WORKER_LAUNCH_HANDLER: Record<string, CommandHandler>
            process.stderr.write(`${wakeNote}\n`)
          }
        })
@@ -116,7 +116,7 @@ index 11f3b135694..ffbae05777d 100644
        '--for <message id> links the worker to a question you took and are starting it to answer. The start never fails on it: the receipt says when the question could not be linked, and why.',
        'With --spec and no bound Run, a coordinator gets a new Run bound to it, named after the Task title; the receipt names the Run it created or joined.',
 diff --git a/src/main/bots/bot-structured-session-wiring.ts b/src/main/bots/bot-structured-session-wiring.ts
-index 6e509401145..7fdd8fe3ab5 100644
+index 975bf42a7ad..4e72a381d45 100644
 --- a/src/main/bots/bot-structured-session-wiring.ts
 +++ b/src/main/bots/bot-structured-session-wiring.ts
 @@ -10,7 +10,7 @@ import type { StructuredAgentSessionRuntimeDeps } from '../runtime/agent-session

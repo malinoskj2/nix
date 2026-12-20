@@ -35,7 +35,7 @@ index e27f946993d..a02504df6da 100644
      const result = await callBots(client, 'bots.voice.ready', {
        chat: getOptionalStringFlag(flags, 'chat'),
 diff --git a/src/cli/specs/bot.ts b/src/cli/specs/bot.ts
-index fafcc3e2153..897c2847615 100644
+index 1ed8724819c..88d33129671 100644
 --- a/src/cli/specs/bot.ts
 +++ b/src/cli/specs/bot.ts
 @@ -10,6 +10,11 @@ import { SLACK_MARKDOWN, SLACK_MENTION, TEXT_FILE } from './slack'
@@ -865,7 +865,7 @@ index 00000000000..7c62cbecf0c
 +  expect(held.map((card) => [card.messageId, card.hold])).toEqual([['note', 'paused']])
 +})
 diff --git a/src/shared/agent-session/view/structured-agent-session-queued-cards.ts b/src/shared/agent-session/view/structured-agent-session-queued-cards.ts
-index 3c2ba729ad9..50f66945a96 100644
+index 893a2d97209..b5bc6375578 100644
 --- a/src/shared/agent-session/view/structured-agent-session-queued-cards.ts
 +++ b/src/shared/agent-session/view/structured-agent-session-queued-cards.ts
 @@ -37,6 +37,7 @@ import {
@@ -876,7 +876,7 @@ index 3c2ba729ad9..50f66945a96 100644
  
  export type QueuedMessageCardHold =
    /** Plainly queued, also behind an open question: the question already says the agent waits. */
-@@ -235,12 +236,21 @@ export function queuedMessageShowsAsCard(
+@@ -234,12 +235,21 @@ export function queuedMessageShowsAsCard(
      message.state === 'returned' ||
      !!message.paused ||
      queuedMessageShowsQueuePause(message, queuePaused) ||
@@ -937,7 +937,7 @@ index 00000000000..399513106ac
 +  })
 +])
 diff --git a/src/shared/rpc-contract/rpc-params-catalog.generated.ts b/src/shared/rpc-contract/rpc-params-catalog.generated.ts
-index 45e03381faa..48209df8425 100644
+index e0e49922933..3ce6805f7fb 100644
 --- a/src/shared/rpc-contract/rpc-params-catalog.generated.ts
 +++ b/src/shared/rpc-contract/rpc-params-catalog.generated.ts
 @@ -177,6 +177,7 @@ import {
@@ -948,7 +948,7 @@ index 45e03381faa..48209df8425 100644
  import {
    BotAvatarRead,
    BotAvatarUpload,
-@@ -1679,6 +1680,7 @@ export const RPC_PARAMS_BY_METHOD = {
+@@ -1681,6 +1682,7 @@ export const RPC_PARAMS_BY_METHOD = {
    'bots.upNext.unseen': null,
    'bots.update': BotUpdate,
    'bots.voice.ready': BotVoiceReady,

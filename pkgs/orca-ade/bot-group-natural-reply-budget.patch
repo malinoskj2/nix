@@ -1,5 +1,5 @@
 diff --git a/src/main/bots/bot-group-natural-bids.ts b/src/main/bots/bot-group-natural-bids.ts
-index 96c0e1ef..d35e3e4e 100644
+index 96c0e1ef075..d35e3e4e063 100644
 --- a/src/main/bots/bot-group-natural-bids.ts
 +++ b/src/main/bots/bot-group-natural-bids.ts
 @@ -91,7 +91,11 @@ export function canBotTakeNonDirectTurn(
@@ -26,7 +26,7 @@ index 96c0e1ef..d35e3e4e 100644
        continue
      }
 diff --git a/src/main/bots/bot-group-natural-coordinator.ts b/src/main/bots/bot-group-natural-coordinator.ts
-index d3455874..a8a0dd0c 100644
+index d3455874c09..a8a0dd0ca3a 100644
 --- a/src/main/bots/bot-group-natural-coordinator.ts
 +++ b/src/main/bots/bot-group-natural-coordinator.ts
 @@ -15,7 +15,7 @@ import {
@@ -63,7 +63,7 @@ index d3455874..a8a0dd0c 100644
        decisionCallsUsed: cycle.decisionCallsUsed,
        maxDecisionCalls: cycle.maxDecisionCalls,
 diff --git a/src/main/bots/bot-group-natural-cycle.ts b/src/main/bots/bot-group-natural-cycle.ts
-index ccc1e552..250495c9 100644
+index ccc1e552e65..250495c9096 100644
 --- a/src/main/bots/bot-group-natural-cycle.ts
 +++ b/src/main/bots/bot-group-natural-cycle.ts
 @@ -15,7 +15,7 @@ import {
@@ -124,7 +124,7 @@ index ccc1e552..250495c9 100644
      if (!target || !canBotTakeNonDirectTurn(run, room, target.botId)) {
        continue
 diff --git a/src/main/bots/bot-group-natural-diagnostics.ts b/src/main/bots/bot-group-natural-diagnostics.ts
-index f317c213..0935d917 100644
+index f317c21312c..0935d917090 100644
 --- a/src/main/bots/bot-group-natural-diagnostics.ts
 +++ b/src/main/bots/bot-group-natural-diagnostics.ts
 @@ -20,6 +20,7 @@ export type NaturalCycleDiagnostic = {
@@ -136,7 +136,7 @@ index f317c213..0935d917 100644
    readonly candidateCount: number
  }
 diff --git a/src/main/bots/bot-group-natural-dispatch.ts b/src/main/bots/bot-group-natural-dispatch.ts
-index 6ae674e0..441a6e3f 100644
+index 6ae674e08d7..441a6e3f16c 100644
 --- a/src/main/bots/bot-group-natural-dispatch.ts
 +++ b/src/main/bots/bot-group-natural-dispatch.ts
 @@ -133,6 +133,8 @@ export async function dispatchBotMentionTurn(
@@ -166,7 +166,7 @@ index 6ae674e0..441a6e3f 100644
    )
  }
 diff --git a/src/main/bots/bot-group-natural-history.ts b/src/main/bots/bot-group-natural-history.ts
-index b7a77a13..369e96ce 100644
+index b7a77a132b9..369e96cea96 100644
 --- a/src/main/bots/bot-group-natural-history.ts
 +++ b/src/main/bots/bot-group-natural-history.ts
 @@ -346,8 +346,8 @@ export function recordNaturalCycleFinalized(
@@ -181,7 +181,7 @@ index b7a77a13..369e96ce 100644
                ? 'last_speaker_guard'
                : (candidate?.cycleSpokeCount ?? 0) >= cycle.maxRepliesPerBot
 diff --git a/src/main/bots/bot-group-natural-policy.ts b/src/main/bots/bot-group-natural-policy.ts
-index e60e3157..51a8ee5a 100644
+index e60e31575a2..51a8ee5a376 100644
 --- a/src/main/bots/bot-group-natural-policy.ts
 +++ b/src/main/bots/bot-group-natural-policy.ts
 @@ -10,6 +10,8 @@ export type NaturalCandidateState = {
@@ -264,7 +264,7 @@ index e60e3157..51a8ee5a 100644
  }
  
 diff --git a/src/main/bots/bot-group-natural-state.ts b/src/main/bots/bot-group-natural-state.ts
-index f5ef4a8a..4c2ea9ad 100644
+index f5ef4a8a72b..4c2ea9ad298 100644
 --- a/src/main/bots/bot-group-natural-state.ts
 +++ b/src/main/bots/bot-group-natural-state.ts
 @@ -8,7 +8,11 @@ import {
@@ -336,7 +336,7 @@ index f5ef4a8a..4c2ea9ad 100644
        candidateCount: run.cycle.candidates.size
      })
 diff --git a/src/main/bots/nix-bot-group-natural-policy.test.ts b/src/main/bots/nix-bot-group-natural-policy.test.ts
-index d932e4db..a5917b05 100644
+index d932e4db927..a5917b05e0c 100644
 --- a/src/main/bots/nix-bot-group-natural-policy.test.ts
 +++ b/src/main/bots/nix-bot-group-natural-policy.test.ts
 @@ -121,7 +121,8 @@ describe('natural contract and deterministic policy', () => {
@@ -391,7 +391,7 @@ index d932e4db..a5917b05 100644
      ])
 diff --git a/src/main/bots/nix-bot-group-natural-reply-budget.test.ts b/src/main/bots/nix-bot-group-natural-reply-budget.test.ts
 new file mode 100644
-index 00000000..183cfca7
+index 00000000000..183cfca79cb
 --- /dev/null
 +++ b/src/main/bots/nix-bot-group-natural-reply-budget.test.ts
 @@ -0,0 +1,399 @@

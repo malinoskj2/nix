@@ -1,8 +1,8 @@
 diff --git a/src/renderer/src/assets/main.css b/src/renderer/src/assets/main.css
-index 42419950e77..a4ba79c3fd2 100644
+index e16b8549505..1d8bb341b49 100644
 --- a/src/renderer/src/assets/main.css
 +++ b/src/renderer/src/assets/main.css
-@@ -2256,6 +2256,20 @@ body[data-modal-overlay-open]
+@@ -2285,6 +2285,20 @@ body[data-modal-overlay-open]
    backdrop-filter: none !important;
  }
  
@@ -23,7 +23,7 @@ index 42419950e77..a4ba79c3fd2 100644
  /* Why: native windows have a stable content box and need no wake-time viewport reflow. */
  html.native-shell,
  html.native-shell body,
-@@ -2676,6 +2690,25 @@ html.native-shell body > .status-bar-change-notice-card {
+@@ -2705,6 +2719,25 @@ html.native-shell body > .status-bar-change-notice-card {
    background: var(--bg-titlebar, var(--app-canvas));
  }
  
@@ -111,7 +111,7 @@ index 7b62cb25215..704cedc4169 100644
              <ContextMenuTrigger
                asChild
 diff --git a/src/renderer/src/components/tab-group/TabGroupPanel.tsx b/src/renderer/src/components/tab-group/TabGroupPanel.tsx
-index 4f2d2596db3..e2c8ab3a297 100644
+index cce9a98a329..efa1d079a01 100644
 --- a/src/renderer/src/components/tab-group/TabGroupPanel.tsx
 +++ b/src/renderer/src/components/tab-group/TabGroupPanel.tsx
 @@ -256,7 +256,7 @@ export default function TabGroupPanel({

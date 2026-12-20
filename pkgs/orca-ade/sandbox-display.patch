@@ -1,5 +1,5 @@
 diff --git a/src/main/native-chat/agent-session-wire/acquisition/structured-agent-session-acquisition.ts b/src/main/native-chat/agent-session-wire/acquisition/structured-agent-session-acquisition.ts
-index 958a3476d8d..3c0fa03802d 100644
+index ac4eae2fae1..6e5a1763a42 100644
 --- a/src/main/native-chat/agent-session-wire/acquisition/structured-agent-session-acquisition.ts
 +++ b/src/main/native-chat/agent-session-wire/acquisition/structured-agent-session-acquisition.ts
 @@ -35,6 +35,7 @@ import type { AttachFlowInput } from './structured-agent-session-attach-flow'
