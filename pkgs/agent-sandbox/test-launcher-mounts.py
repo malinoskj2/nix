@@ -895,6 +895,32 @@ class LauncherMounts(unittest.TestCase):
             self.assertEqual(argv[argv.index(mount) - 1], "--mount")
         self.assertEqual(self.media_library_mounts({"FINDMNT_TYPES": "nfs4", "AGENT_SANDBOX_VARIANT": "work"}), [])
 
+    def test_an_idle_media_automount_is_mounted_by_looking_inside_it(self):
+        self.media_library.mkdir(parents=True)
+        triggered = self.log / "automount-triggered"
+        real_test = shutil.which("test")
+        stubs = {
+            # timeout runs test from PATH; only a lookup inside the directory triggers the automount.
+            "test": f"""#!/bin/sh
+if [ "$1 $2" = "-d {self.media_library}/." ]; then touch {triggered}; fi
+exec {real_test} "$@"
+""",
+            "findmnt": f"""#!/bin/sh
+case " $* " in
+  *" -M {self.media_library} "*)
+    if [ -e {triggered} ]; then printf 'autofs\\nnfs4\\n'; else echo autofs; fi
+    exit 0 ;;
+esac
+exit 1
+""",
+        }
+        for name, body in stubs.items():
+            (self.root / "bin" / name).write_text(body)
+            (self.root / "bin" / name).chmod(0o755)
+        mount = f"type=bind,src={self.media_library},dst={self.media_library},readonly,bind-recursive=disabled"
+        self.assertEqual(self.media_library_mounts(), [mount])
+        self.assertTrue(triggered.exists())
+
     def test_media_library_through_a_symlink_is_not_mounted(self):
         target = self.root / "elsewhere"
         target.mkdir()

@@ -685,13 +685,21 @@ than five minutes or more than thirty seconds ahead of the client clock.
 
 ## Read the media library
 
-Every new `home` sandbox, bots' and workers' alike, mounts `/mnt/media`, the
-media host's `/media` export, read-only at the same path. The work VM's
-sandboxes, `--participation` containers and `sandbox-runner`'s disposable
-siblings don't. The launcher binds it only when `/mnt/media` is a plain
-directory (no symlink in the path) whose own mount is NFS; an automount that
-failed, or an autofs point with nothing on it, leaves it out and the sandbox
-starts without it. The bind is `readonly,bind-recursive=disabled`: it carries
+Every agent sandbox the `agent-sandbox` launcher starts on `home` mounts
+`/mnt/media`, the media host's `/media` export, read-only at the same path:
+Orca workers and terminals (`agent-sandbox-exec`, with or without a display),
+bots' sandboxes, Steam workspaces with their private homes, resumed sessions
+and the SSH sandboxes `agent-sandbox@<alias>` runs. Four containers keep
+their narrower mounts on purpose: `--participation` containers, which run a
+tool-free group-chat decision with no workspace mounts; `sandbox-runner`'s
+disposable siblings and Compose stacks, which get none of the shared
+directories; and `agent-sandbox-codex-server`, the image-generation Codex
+app-server, which sees only the sandbox home. The work VM's sandboxes have no
+media share. The launcher looks inside `/mnt/media` first, which mounts an
+idle automount, then binds it only when `/mnt/media` is a plain directory (no
+symlink in the path) whose own mount is NFS. A share that doesn't mount
+within the automount's 10-second timeout, or an autofs point with nothing on
+it, leaves it out and the sandbox starts without it. The bind is `readonly,bind-recursive=disabled`: it carries
 the NFS mount alone, never the autofs point beneath it or anything the host
 mounts inside it, and a submount the container crosses into on the server
 inherits the bind's read-only flag. The container has no capabilities, and a
