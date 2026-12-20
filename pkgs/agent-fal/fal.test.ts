@@ -198,6 +198,32 @@ test("the daily caps hold across submits", async (t) => {
   await refusal(fal.submit({ endpoint: "fal-ai/flux/schnell", input: { prompt: "p9" } }, who), /cap of 5 fal requests/);
 });
 
+test("the shipped caps allow exactly $10 a request, $50 and 60 requests a UTC day", async (t) => {
+  const { fake, fal, ledger, tick } = await setup(t, {
+    endpoints: {
+      "fal-ai/meshy/v6/image-to-3d": { price: 10 },
+      "tripo3d/tripo/v2.5/image-to-3d": { price: 10.01 },
+      "fal-ai/flux/schnell": { price: 0.01 },
+    },
+    limits: { perRequestUsd: 10, perDayUsd: 50, perDayRequests: 60 },
+  });
+  let n = 0;
+  const id = () => `20000000-0000-0000-0000-${String(n++).padStart(12, "0")}`;
+  fake.route("POST", "https://queue.fal.run/fal-ai/meshy/v6/image-to-3d", () => accepted(id(), "fal-ai/meshy"));
+  fake.route("POST", "https://queue.fal.run/fal-ai/flux/schnell", () => accepted(id()));
+  await refusal(fal.submit({ endpoint: "tripo3d/tripo/v2.5/image-to-3d", input: { image_url: "https://e/t.png" } }, who), /\$10\.01, over the \$10\.00 per-request cap/);
+  for (let i = 0; i < 5; i++) await fal.submit({ endpoint: "fal-ai/meshy/v6/image-to-3d", input: { image_url: `https://e/${i}.png` } }, who);
+  assert.equal(ledger.spent("2026-12-16").usd, 50);
+  await refusal(fal.submit({ endpoint: "fal-ai/flux/schnell", input: { prompt: "over" } }, who), /\$0\.01\d* more would pass today's \$50\.00 fal cap \(\$50\.00 spent/);
+  await refusal(fal.submit({ endpoint: "fal-ai/meshy/v6/image-to-3d", input: { image_url: "https://e/5.png" } }, who), /\$10\.0+ more would pass today's \$50\.00 fal cap/);
+  assert.equal(fake.submits().length, 5);
+
+  tick(24 * 60 * 60 * 1000);
+  for (let i = 0; i < 60; i++) await fal.submit({ endpoint: "fal-ai/flux/schnell", input: { prompt: `p${i}` } }, who);
+  await refusal(fal.submit({ endpoint: "fal-ai/flux/schnell", input: { prompt: "p60" } }, who), /cap of 60 fal requests/);
+  assert.equal(ledger.spent("2026-12-17").requests, 60);
+});
+
 test("a submit records the request and follows only fal's queue origin", async (t) => {
   const { fake, fal, ledger, logs } = await setup(t);
   fake.route("POST", "https://queue.fal.run/fal-ai/flux/schnell", (call) => {

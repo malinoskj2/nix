@@ -73,7 +73,7 @@ in
       };
       perDayUsd = lib.mkOption {
         type = lib.types.numbers.positive;
-        default = 10;
+        default = 50;
         description = "Spend across every agent in a UTC day, counting unclear submits.";
       };
       perDayRequests = lib.mkOption {

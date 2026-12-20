@@ -28,7 +28,7 @@ own estimate when it is higher. A request to any other endpoint counts fal's
 estimate for that input; when fal can't price it, the broker refuses it, and the
 endpoint needs a price entry from the owner. Prefer the listed endpoints below.
 The broker refuses a request over the per-request cap (10 USD) or past the day's
-spend or request cap (10 USD and 60 requests per UTC day, across every agent). One expensive request can use up the whole day's budget,
+spend or request cap (50 USD and 60 requests per UTC day, across every agent). A few expensive requests can use up the whole day's budget,
 so pick the cheapest options that do the job.
 Don't try to get around a refusal, for example by splitting work across requests to
 dodge a cap; tell the user what was refused and why. Read the model's input schema

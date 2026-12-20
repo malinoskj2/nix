@@ -67,7 +67,7 @@ updated host client from the same worktree or start a fresh sandbox.
   the latter.
 - **Caps.** A request counts `price` plus its surcharges, times its units, or fal's
   estimate for that input (the larger of its list price and total) when it is higher.
-  `limits.perRequestUsd` (10), `limits.perDayUsd` (10) and `limits.perDayRequests`
+  `limits.perRequestUsd` (10), `limits.perDayUsd` (50) and `limits.perDayRequests`
   (60) refuse anything past them. Days are UTC, and every agent shares them.
 - **Allowances.** `agentBroker.fal.allowances.<name>` grants one worktree a temporary
   budget past `perDayUsd`, which only the owner sets and removes. Each has its own socket in
