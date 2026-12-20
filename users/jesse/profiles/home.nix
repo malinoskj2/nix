@@ -35,6 +35,10 @@
   home.packages = [
     pkgs.colab-cli
     pkgs.monitor-recorder
+
+    # The owner's House in the Rain AWS setup (docs/aws-deploy.md): host only, never in sandboxes.
+    pkgs.awscli2
+    pkgs.pulumi-cli
   ];
 
   # The side monitor stands portrait on the left, so the main monitor starts at its rotated width.

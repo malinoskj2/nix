@@ -359,6 +359,13 @@ Treat a bump as a hardware change and test it on the device.
   is refused, and that `gh`'s refused commands in `gh.sh` still match how
   `gh` pushes (`git/client.go`'s `Push` runs `git` from `PATH`) and which
   commands write through the API.
+- **Pulumi CLI.** [`pkgs/pulumi-cli/`](../pkgs/pulumi-cli) installs the
+  Pulumi release House in the Rain's deploy workflow pins in
+  `.github/actions/pulumi`, from the same tarball and digest
+  (`nix hash convert --to sri <PULUMI_SHA256>`), since the owner's
+  `pulumi stack init` writes state the workflow's CLI then reads
+  ([aws-deploy.md](aws-deploy.md)). Move `version` and `hash` when that
+  workflow does, and check that `pulumi version` prints the new release.
 - **rust-lints.** [`pkgs/rust-lints/`](../pkgs/rust-lints) builds a Dylint
   library against one nightly from the `rust-overlay` input. `nightlyDate`,
   `dylintVersion` and `clippyUtilsVersion` move together: take the newest

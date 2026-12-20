@@ -188,6 +188,7 @@
           "signup-browser"
           "playwright-browsers"
           "pubip"
+          "pulumi-cli"
           "pyghidra-mcp"
           "qwen-prompt"
           "qwen3-tts-python"
