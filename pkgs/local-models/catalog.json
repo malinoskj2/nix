@@ -3445,6 +3445,56 @@
       "gated": true,
       "store": "media"
     },
+    "sam-3d-body-dinov3": {
+      "enabled": true,
+      "kind": "checkpoint",
+      "files": [
+        {
+          "repository": "facebook/sam-3d-body-dinov3",
+          "revision": "11aaa346c7204874a1cbafe3d39a979080b2c55a",
+          "path": "model.ckpt",
+          "target": "model.ckpt",
+          "size": 2109129346,
+          "sha256": "b5a2f9d305dd02626b967aa2e86021fba07065df66ce7a7e00ffb9664f150abf",
+          "imports": []
+        },
+        {
+          "repository": "facebook/sam-3d-body-dinov3",
+          "revision": "11aaa346c7204874a1cbafe3d39a979080b2c55a",
+          "path": "assets/mhr_model.pt",
+          "target": "assets/mhr_model.pt",
+          "size": 696110248,
+          "sha256": "352e271a6c42729c68554ceaea0c955e866970160c31e35506d782dc0f7377bc",
+          "imports": []
+        },
+        {
+          "repository": "facebook/sam-3d-body-dinov3",
+          "revision": "11aaa346c7204874a1cbafe3d39a979080b2c55a",
+          "path": "model_config.yaml",
+          "target": "model_config.yaml",
+          "size": 1488,
+          "gitSha1": "c43c46e52f41c76094a6fdfe12aee0348213a82b",
+          "imports": []
+        },
+        {
+          "repository": "facebook/sam-3d-body-dinov3",
+          "revision": "11aaa346c7204874a1cbafe3d39a979080b2c55a",
+          "path": "LICENSE",
+          "target": "LICENSE",
+          "size": 8204,
+          "gitSha1": "e58d758cc3d92e6d1a57b52f7e4d203d02a67e98",
+          "imports": []
+        }
+      ],
+      "dependencies": [],
+      "compatibility": "unverified",
+      "loader": "Use facebookresearch/sam-3d-body with model.ckpt, model_config.yaml and the bundled assets/mhr_model.pt.",
+      "gated": true,
+      "store": "media",
+      "notes": [
+        "SAM License. Hugging Face access requires approval for this repository."
+      ]
+    },
     "birefnet": {
       "enabled": true,
       "kind": "checkpoint",
