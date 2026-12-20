@@ -103,30 +103,43 @@ in
       ownerUserId = 41254238;
       evidence.repo = "malinoskj2/agent-evidence";
       clones."malinoskj2/social-hub" = "/home/jesse/projects/social-hub";
+      clones."malinoskj2/house-in-the-rain" = "/home/jesse/projects/house-in-the-rain";
       bots = {
         tohru = {
           appId = 6076976;
           installationId = 189486374;
           botUserId = 365321560;
-          repos = [ "malinoskj2/social-hub" ];
+          repos = [
+            "malinoskj2/social-hub"
+            "malinoskj2/house-in-the-rain"
+          ];
         };
         kanna = {
           appId = 6076983;
           installationId = 189486500;
           botUserId = 365321660;
-          repos = [ "malinoskj2/social-hub" ];
+          repos = [
+            "malinoskj2/social-hub"
+            "malinoskj2/house-in-the-rain"
+          ];
         };
         elma = {
           appId = 6076996;
           installationId = 189486713;
           botUserId = 365321909;
-          repos = [ "malinoskj2/social-hub" ];
+          repos = [
+            "malinoskj2/social-hub"
+            "malinoskj2/house-in-the-rain"
+          ];
         };
         lucoa = {
           appId = 6076998;
           installationId = 189486766;
           botUserId = 365321946;
-          repos = [ "malinoskj2/social-hub" ];
+          repos = [
+            "malinoskj2/social-hub"
+            "malinoskj2/house-in-the-rain"
+          ];
         };
       };
     };
