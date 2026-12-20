@@ -493,7 +493,7 @@ export class FakeGitHub {
   private commentRoute(context: RepoContext, number: number, thread: Thread): Answer | undefined {
     if (context.method !== "POST") return undefined;
     const pull = isObject(thread.rest["pull_request"]);
-    const app = this.writer(context, "issues") ?? (pull ? this.writer(context, "pull_requests") : undefined);
+    const app = this.writer(context, pull ? "pull_requests" : "issues");
     return app === undefined ? DENY : json(201, this.addComment(context.repo, number, { author: botActor(app), body: string(context.body["body"]) }));
   }
 

@@ -345,8 +345,10 @@ export class Operations {
     const item = optionalString(request, "item", ITEM);
     const text = policy.body(request["body"]);
     const pull = isObject((await this.thread(repo, number))["pull_request"]);
-    const permissions: Permissions = pull && !granted(bot.bot, "issues", "write") ? { pull_requests: "write" } : { issues: "write" };
+    // GitHub authorises a comment by what it's on: pull_requests for a pull request, issues for an issue.
+    const permissions: Permissions = pull ? { pull_requests: "write" } : { issues: "write" };
     if (!pull && !granted(bot.bot, "issues", "write")) throw new Refused(`${bot.bot} comments only on pull requests`);
+    if (pull && !granted(bot.bot, "pull_requests", "write")) throw new Refused(`${bot.bot} comments only on issues`);
     await this.outgoing(repo, [text]);
     const created = object(await this.write(bot, repo, permissions, async (token) => this.github.call(token, "POST", `/repos/${repo}/issues/${number}/comments`, {
       body: `${text}${policy.footer(role(bot.bot)?.name ?? bot.bot, item)}`,

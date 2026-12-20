@@ -461,6 +461,24 @@ void test("outgoing text is scanned and public repositories get no private detai
   assert.match(string(kanna["error"]), /only on pull requests/);
 });
 
+void test("a comment on a pull request uses pull_requests: write, and on an issue issues: write, even for a bot holding both", async (t) => {
+  const w = await world();
+  t.after(w.close);
+  w.fake.addThread(REPO, { number: 14, author: botActor(app(w, "tohru")), pull: true, headSha: SHA1 });
+  w.fake.addThread(REPO, { number: 15, author: OWNER });
+  for (const bot of ["elma", "tohru"]) {
+    const onPull = await w.ask(bot, { op: "comment", repo: REPO, number: 14, body: "looks good" });
+    assert.equal(onPull["ok"], true, string(onPull["error"]));
+    assert.deepEqual(w.fake.mints.at(-1)?.permissions, { pull_requests: "write" });
+    const onIssue = await w.ask(bot, { op: "comment", repo: REPO, number: 15, body: "noted" });
+    assert.equal(onIssue["ok"], true, string(onIssue["error"]));
+    assert.deepEqual(w.fake.mints.at(-1)?.permissions, { issues: "write" });
+  }
+  const kanna = await w.ask("kanna", { op: "comment", repo: REPO, number: 14, body: "hello" });
+  assert.equal(kanna["ok"], true, string(kanna["error"]));
+  assert.deepEqual(w.fake.mints.at(-1)?.permissions, { pull_requests: "write" });
+});
+
 void test("evidence is written by the broker's writer App, never with the tester's own contents: write; the evidence store is exempt from the opt-in", async (t) => {
   const w = await world();
   t.after(w.close);
