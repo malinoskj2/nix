@@ -757,6 +757,21 @@ Treat a bump as a hardware change and test it on the device.
   (`reply_budget_exhausted` or `attempt_budget_exhausted`). Its test,
   `nix-bot-group-natural-reply-budget.test.ts`, replays a six-member room where
   two bots had already answered and a third still wanted to. Rebase
+  [`worker-auto-name.patch`](../pkgs/orca-ade/worker-auto-name.patch) last.
+  Source Control AI tokenizes `agentCmdOverrides` without shell expansion, so
+  the sandbox override `~/.orca/nix/bin/orca-sandbox-launch` failed to spawn
+  with ENOENT, which Orca shows as "Claude isn't installed" under
+  Couldn't auto-name. The patch expands a leading `~/` in
+  `spawnSupervisedAgent` against the spawn's `HOME`, so branch naming, commit
+  messages and model listings run through the sandbox launcher. It also titles
+  orchestration workers (`orchestrationProvenance`) instead of renaming their
+  branch and folder, which coordinators, linked tasks and landing requests
+  already name: the title is the task's `Link as:` or `item N · status ·`
+  title, else the naming agent's answer, else the task's first line when that
+  agent fails, and it never replaces a manual label or a kept name. Try again
+  repairs a worker's failed name the same way, even on a published branch. If
+  upstream moves `first-work-branch-rename.ts`'s branch read or the retry's
+  availability check, follow it. Rebase
   [`agent-resume-wrapper.patch`](../pkgs/orca-ade/agent-resume-wrapper.patch),
   which runs the Claude, Codex, Muse and Antigravity resumes Orca starts when it
   reopens through `agentResumeWrapper` as `<wrapper> <agent> <args>`, for local
