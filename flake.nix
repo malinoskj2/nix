@@ -193,6 +193,7 @@
           "qwen-prompt"
           "qwen3-tts-python"
           "r2mcp"
+          "rattle"
           "re-toolkit"
           "rea"
           "reddit-answers"
