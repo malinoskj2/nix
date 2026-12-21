@@ -20,6 +20,7 @@ interface ApiCall {
   readonly body: unknown;
   readonly auth: string | undefined;
   readonly contentType: string | undefined;
+  readonly userAgent?: string | undefined;
 }
 
 function git(cwd: string, ...args: string[]): string {
@@ -58,6 +59,7 @@ async function fixture(t: TestContext) {
   t.after(async () => rm(root, { recursive: true, force: true }));
 
   let port = 0;
+  let lfsVerify: "credentials" | "authenticated" | "forbidden" = "credentials";
   const lfsStore = join(root, "lfs-store");
   mkdirSync(lfsStore, { recursive: true });
   const serve = createServer((request, response) => {
@@ -69,7 +71,7 @@ async function fixture(t: TestContext) {
       const raw = Buffer.concat(parts);
       if (path.startsWith("/lfs-store/")) {
         const oid = path.slice("/lfs-store/".length);
-        calls.push({ method, path, auth, body: { bytes: raw.length }, contentType: request.headers["content-type"] });
+        calls.push({ method, path, auth, body: { bytes: raw.length }, contentType: request.headers["content-type"], userAgent: request.headers["user-agent"] });
         if (createHash("sha256").update(raw).digest("hex") !== oid) {
           response.writeHead(422).end();
           return;
@@ -79,15 +81,24 @@ async function fixture(t: TestContext) {
         return;
       }
       const body: unknown = raw.length > 0 ? JSON.parse(raw.toString("utf8")) : null;
-      calls.push({ method, path, auth, body, contentType: request.headers["content-type"] });
+      calls.push({ method, path, auth, body, contentType: request.headers["content-type"], userAgent: request.headers["user-agent"] });
       if (path.startsWith("/lfs-verify/")) {
+        // Like GitHub's verify callback: no credentials in the action, so the client brings its own.
+        const basic = `Basic ${Buffer.from(`x-access-token:${TOKEN}`).toString("base64")}`;
+        const allowed = lfsVerify === "authenticated" ? auth === undefined
+          : lfsVerify === "credentials" && auth === basic && request.headers["user-agent"] !== undefined;
+        if (!allowed) {
+          response.writeHead(403, { "Content-Type": "application/json" });
+          response.end(JSON.stringify({ message: "Forbidden by fixture" }));
+          return;
+        }
         response.writeHead(existsSync(join(lfsStore, path.slice("/lfs-verify/".length))) ? 200 : 404).end();
       } else if (path.endsWith("/info/lfs/objects/batch")) {
         const objects = (body as { objects: { oid: string; size: number }[] }).objects.map(({ oid, size }) => (
           existsSync(join(lfsStore, oid)) ? { oid, size } : {
-            oid, size, actions: {
+            oid, size, ...(lfsVerify === "authenticated" ? { authenticated: true } : {}), actions: {
               upload: { href: `http://127.0.0.1:${port}/lfs-store/${oid}`, header: { Authorization: "RemoteAuth upload" } },
-              verify: { href: `http://127.0.0.1:${port}/lfs-verify/${oid}`, header: { Authorization: "RemoteAuth verify" } },
+              verify: { href: `http://127.0.0.1:${port}/lfs-verify/${oid}`, header: { Accept: "application/vnd.git-lfs+json" } },
             },
           }));
         response.writeHead(200, { "Content-Type": "application/vnd.git-lfs+json" });
@@ -237,7 +248,11 @@ async function fixture(t: TestContext) {
     return { oid, tip };
   }
 
-  return { branch, calls, commitLfs, lfsStore, client, grantWorkflows, commit, configure, keys, localPush, logs, omitDefaultBranch, raw, remote, remoteHead, root, socket, work };
+  function verifyLfs(mode: typeof lfsVerify): void {
+    lfsVerify = mode;
+  }
+
+  return { branch, calls, commitLfs, lfsStore, verifyLfs, client, grantWorkflows, commit, configure, keys, localPush, logs, omitDefaultBranch, raw, remote, remoteHead, root, socket, work };
 }
 
 function fakeToken(): string {
@@ -412,7 +427,10 @@ await test("installed gateway and client", { timeout: 120_000 }, async (t) => {
       const put = f.calls.find((entry) => entry.method === "PUT");
       assert.equal(put?.auth, "RemoteAuth upload");
       assert.deepEqual(put?.body, { bytes: 4096 });
-      assert(f.calls.some((entry) => entry.path === `/lfs-verify/${first.oid}` && entry.auth === "RemoteAuth verify"));
+      assert.equal(put?.userAgent, "agent-push");
+      const verified = f.calls.find((entry) => entry.path === `/lfs-verify/${first.oid}`);
+      assert.equal(verified?.auth, `Basic ${Buffer.from(`x-access-token:${TOKEN}`).toString("base64")}`);
+      assert.equal(verified?.userAgent, "agent-push");
       assert(!f.logs.join("\n").includes(TOKEN));
 
       f.calls.length = 0;
@@ -424,7 +442,25 @@ await test("installed gateway and client", { timeout: 120_000 }, async (t) => {
       assert.equal(update.code, 0, update.stderr);
       assert.equal(f.remoteHead("feature-lfs"), git(f.work, "rev-parse", "HEAD"));
       assert.deepEqual(f.calls.filter((entry) => entry.method === "PUT").map((entry) => entry.path), [`/lfs-store/${second.oid}`]);
+
+      f.calls.length = 0;
+      f.verifyLfs("authenticated");
+      const third = f.commitLfs("art/d.bin", randomBytes(100));
+      const presigned = await f.client();
+      assert.equal(presigned.code, 0, presigned.stderr);
+      assert.equal(f.calls.find((entry) => entry.path === `/lfs-verify/${third.oid}`)?.auth, undefined);
+
+      f.calls.length = 0;
+      f.verifyLfs("forbidden");
+      const before = f.remoteHead("feature-lfs");
+      const fourth = f.commitLfs("art/e.bin", randomBytes(100));
+      const refused = await f.client();
+      assert.equal(refused.code, 1);
+      assert.match(refused.stderr, new RegExp(`verifying LFS object ${fourth.oid} failed with 403: Forbidden by fixture`));
+      assert(!refused.stderr.includes(TOKEN));
+      assert.equal(f.remoteHead("feature-lfs"), before);
     } finally {
+      f.verifyLfs("credentials");
       await writeFile(hook, "#!/bin/sh\n: >hook-ran\n", { mode: 0o700 });
     }
   });
