@@ -478,6 +478,14 @@ export class FakeGitHub {
       });
       return json(201, { ...thread.rest, html_url: `https://github.example/${repo}/issues/${number}` });
     }
+    const removed = /^\/issues\/comments\/(\d+)$/.exec(context.rest);
+    if (method === "DELETE" && removed !== null) {
+      if (this.writer(context, "issues") === undefined) return DENY;
+      const index = this.comments.findIndex((entry) => entry.repo === repo && entry.rest["id"] === Number(removed[1]));
+      if (index === -1) return json(404, { message: "no comment" });
+      this.comments.splice(index, 1);
+      return json(204);
+    }
     const label = /^\/labels(?:\/([^/]+))?$/.exec(context.rest);
     if (label !== null) return this.labelRoute(context, label[1] === undefined ? undefined : decodeURIComponent(label[1]));
     const match = /^\/issues\/(\d+)(\/comments|\/labels(?:\/[^/]+)?)?$/.exec(context.rest);
@@ -538,6 +546,11 @@ export class FakeGitHub {
   }
 
   private commentRoute(context: RepoContext, number: number, thread: Thread): Answer | undefined {
+    if (context.method === "GET") {
+      if (!this.read(context, "issues") && !this.read(context, "pull_requests")) return DENY;
+      const page = this.paged(context, this.comments.filter((entry) => entry.repo === context.repo && entry.number === number).map((entry) => entry.rest));
+      return json(200, page.items, page.headers);
+    }
     if (context.method !== "POST") return undefined;
     const pull = isObject(thread.rest["pull_request"]);
     const app = this.writer(context, pull ? "pull_requests" : "issues");

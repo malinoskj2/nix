@@ -5,8 +5,8 @@ import { checkApp, hasRepo } from "./config.ts";
 import type { BotConfig, Config } from "./config.ts";
 import { flowStatus, requireFlow } from "./flow.ts";
 import { fingerprint, HttpError } from "./github.ts";
-import { digest, eventComment, issueView, parseSnapshot, STATUS_LABELS } from "./item-sync.ts";
-import type { IssueView, Snapshot } from "./item-sync.ts";
+import { digest, issueView, parseSnapshot, STATUS_LABELS } from "./item-sync.ts";
+import type { IssueView } from "./item-sync.ts";
 import type { GitHub } from "./github.ts";
 import type { Inbox } from "./inbox.ts";
 import * as policy from "./policy.ts";
@@ -34,43 +34,17 @@ const EVIDENCE_BYTES_PER_HOUR = 64 * 1024 * 1024;
 // Every op is one or the other, and an op in neither is refused before it runs, so a new write
 // can't reach GitHub without the opt-in gate. Writes run only for a repository whose clone opted
 // in; evidence is gated on the pull request's repository, not on the host's evidence store.
-export const WRITES: ReadonlySet<string> = new Set(["issue-ensure", "issue-link", "issue-sync", "comment", "issue-close", "pr-open", "review", "check", "evidence", "merge", "pr-close"]);
+export const WRITES: ReadonlySet<string> = new Set(["issue-ensure", "issue-link", "issue-sync", "issue-scrub", "comment", "issue-close", "pr-open", "review", "check", "evidence", "merge", "pr-close"]);
 export const READS: ReadonlySet<string> = new Set(["whoami", "status", "read-token", "revoke", "read", "inbox", "sync", "issue-links"]);
 
 const ITEM_NUMBER = /^[1-9]\d{0,9}$/;
-const MAX_SYNC_COMMENTS = 20;
-const MAX_SYNC_COMMENT = 60 * 1024;
+const MAX_SCRUB = 50;
+const OWNER_HEADINGS = ["Owner comment:**", "Owner decision:**"];
+const MIRRORED_HEADINGS = [...OWNER_HEADINGS, "Status:**", "Comment from the agent:**", "Comment from Orca:**", "Asked the owner:**"];
 const LABEL_COLOR = "8a63d2";
 
 function itemMarker(item: string): string {
   return `<!-- orca-item: ${item} -->`;
-}
-
-function clipBytes(text: string): string {
-  if (Buffer.byteLength(text) <= MAX_SYNC_COMMENT) return text;
-  return `${Buffer.from(text).subarray(0, MAX_SYNC_COMMENT).toString("utf8").replace(/\uFFFD$/, "")}\n\n_(cut short)_`;
-}
-
-interface Backlog {
-  readonly comments: { seq: number; body: string }[];
-  readonly cursor: number;
-  readonly complete: boolean;
-}
-
-// The comments for events after `after`, at most MAX_SYNC_COMMENTS a run; `cursor` is the last event
-// they cover, so events that render as nothing aren't read again.
-function pendingComments(snapshot: Snapshot, after: number, footer: string): Backlog {
-  const comments: { seq: number; body: string }[] = [];
-  let cursor = after;
-  for (const event of snapshot.events.filter((entry) => entry.seq > after)) {
-    const rendered = eventComment(event, policy.redact);
-    if (rendered !== undefined) {
-      if (comments.length === MAX_SYNC_COMMENTS) return { comments, cursor, complete: false };
-      comments.push({ seq: event.seq, body: `${clipBytes(rendered)}${footer}` });
-    }
-    cursor = event.seq;
-  }
-  return { comments, cursor, complete: true };
 }
 
 interface IssueChange {
@@ -191,6 +165,7 @@ export class Operations {
       case "issue-link": return this.issueLink(bot, request);
       case "issue-links": return this.issueLinks(bot);
       case "issue-sync": return this.mirrorItem(bot, request);
+      case "issue-scrub": return this.issueScrub(bot, request);
       case "comment": return this.comment(bot, request);
       case "issue-close": return this.issueClose(bot, request);
       case "pr-open": return this.prOpen(bot, request);
@@ -216,8 +191,14 @@ export class Operations {
     return { private: body["private"] === true, defaultBranch: string(body["default_branch"]) || "main" };
   }
 
-  private async outgoing(repo: string, texts: readonly string[]): Promise<void> {
-    if (!(await this.info(repo)).private) policy.publicSafe(texts);
+  private get owner(): policy.Owner {
+    return { names: this.config.ownerNames, ...(this.config.ownerUserId === undefined ? {} : { userId: this.config.ownerUserId }) };
+  }
+
+  // Every text a write sends goes through both checks first, private repository or not: nothing that
+  // identifies the owner or the host, and nothing Betterleaks flags with the push gate's config.
+  private async outgoing(texts: readonly string[]): Promise<void> {
+    policy.publicSafe(texts, this.owner);
     await policy.scan(texts);
   }
 
@@ -370,7 +351,7 @@ export class Operations {
       this.state.save();
       return this.done(bot, "issue-ensure", { repo, number: known.number, created: false, ...(known.url === "" ? {} : { url: known.url }) });
     }
-    await this.outgoing(repo, [title, text]);
+    await this.outgoing([title, text]);
     const created = object(await this.write(bot, repo, { issues: "write" }, async (token) => this.github.call(token, "POST", `/repos/${repo}/issues`, {
       title, body: `${text}${policy.footer(role(bot.bot)?.name ?? bot.bot, item)}\n${itemMarker(item)}`, ...(labels.length > 0 ? { labels } : {}),
     })));
@@ -415,9 +396,9 @@ export class Operations {
     return { ok: true, links: this.state.links().filter((link) => repos.has(link.repo.toLowerCase())) };
   }
 
-  // Brings item N's issue in line with the snapshot the client read from Orca: one write per field that
-  // differs, one comment per event since the last sync, and the map advanced after each comment, so a
-  // rerun or a failure part way never posts a comment twice. The first sync mirrors no history.
+  // Brings item N's issue in line with the snapshot the client read from Orca, one write per field that
+  // differs. The issue shows the item's redacted title, task statement and status, and nothing else:
+  // the item's comments, the owner's answers and status notes are never posted.
   private async mirrorItem(bot: BotConfig, request: JsonObject): Promise<JsonObject> {
     policy.allowed(bot.bot, "issue-sync");
     const repo = this.repo(bot, request);
@@ -427,28 +408,24 @@ export class Operations {
     this.linkItem(repo, item);
     const view = issueView(snapshot);
     const name = role(bot.bot)?.name ?? bot.bot;
-    const title = policy.title(policy.redact(view.title));
-    const body = `${policy.body(policy.redact(view.body))}${policy.footer(name, item)}\n${itemMarker(item)}`;
-    const record = this.state.synced(repo, item);
-    const last = snapshot.events.at(-1)?.seq ?? 0;
-    const backlog = record === undefined ? { comments: [], cursor: last, complete: true } : pendingComments(snapshot, record.cursor, policy.footer(name, item));
+    const title = policy.title(policy.redact(view.title, this.owner));
+    const body = `${policy.body(policy.redact(view.body, this.owner))}${policy.footer(name, item)}\n${itemMarker(item)}`;
     const known = await this.knownIssue(repo, item);
     const reader = await this.reader(repo);
     const live = known === undefined ? undefined : object(await this.github.call(reader, "GET", `/repos/${repo}/issues/${known.number}`));
     const change = issueChange(live, view, title, body);
     const newLabel = change.add !== undefined && !(await this.labelExists(reader, repo, change.add)) ? change.add : undefined;
-    const count = (live === undefined ? 1 : 0) + (Object.keys(change.edit).length > 0 ? 1 : 0) + backlog.comments.length + (newLabel === undefined ? 0 : 1)
+    const count = (live === undefined ? 1 : 0) + (Object.keys(change.edit).length > 0 ? 1 : 0) + (newLabel === undefined ? 0 : 1)
       + (change.add !== undefined && live !== undefined ? 1 : 0) + change.remove.length + (change.close ? 1 : 0);
-    const save = (cursor: number, finished: "finished" | "partial") => {
-      this.state.setSynced(repo, item, { cursor, ...(finished === "finished" ? { digest: digest(snapshot) } : {}) });
+    const save = () => {
+      this.state.setSynced(repo, item, { digest: digest(snapshot) });
       this.state.save();
     };
-    const outcome = backlog.complete ? "finished" : "partial";
     if (count === 0) {
-      save(backlog.cursor, outcome);
-      return this.done(bot, "issue-sync", { repo, number: known?.number ?? 0, created: false, writes: 0, comments: 0, pending: !backlog.complete });
+      save();
+      return this.done(bot, "issue-sync", { repo, number: known?.number ?? 0, created: false, writes: 0 });
     }
-    await this.outgoing(repo, [title, body, ...backlog.comments.map((comment) => comment.body)]);
+    await this.outgoing([title, body]);
     if (count > 1) this.writes.take(bot.bot, count - 1, "GitHub writes");
     const written = await this.write(bot, repo, { issues: "write" }, async (token) => {
       if (newLabel !== undefined) await this.createLabel(token, repo, newLabel);
@@ -459,24 +436,56 @@ export class Operations {
         number = int(created["number"]) ?? 0;
         url = string(created["html_url"]);
         this.state.setIssue(repo, item, number);
-        if (record === undefined) save(last, "partial");
+        this.state.save();
       } else if (Object.keys(change.edit).length > 0) {
         await this.github.call(token, "PATCH", `/repos/${repo}/issues/${number}`, change.edit);
-      }
-      for (const comment of backlog.comments) {
-        await this.github.call(token, "POST", `/repos/${repo}/issues/${number}/comments`, { body: comment.body });
-        save(comment.seq, "partial");
       }
       if (change.add !== undefined && live !== undefined) await this.github.call(token, "POST", `/repos/${repo}/issues/${number}/labels`, { labels: [change.add] });
       for (const old of change.remove) await this.github.call(token, "DELETE", `/repos/${repo}/issues/${number}/labels/${encodeURIComponent(old)}`);
       if (change.close) await this.github.call(token, "PATCH", `/repos/${repo}/issues/${number}`, { state: "closed", state_reason: view.reason });
       return { number, url };
     });
-    save(backlog.cursor, outcome);
+    save();
     return this.done(bot, "issue-sync", {
-      repo, number: written.number, created: known === undefined, writes: count, comments: backlog.comments.length, pending: !backlog.complete,
-      ...(written.url === "" ? {} : { url: written.url }),
+      repo, number: written.number, created: known === undefined, writes: count, ...(written.url === "" ? {} : { url: written.url }),
     });
+  }
+
+  // Deletes the comments an older issue sync mirrored onto the repository's item issues: the owner's
+  // comments and decisions, or with `mirrored` every comment that sync wrote. A comment goes only when
+  // this bot's own App wrote it (by numeric user ID), on an issue mapped to an item, with that sync's
+  // heading and item footer, so no bot can delete anything it didn't post. Without `apply` it only lists.
+  private async issueScrub(bot: BotConfig, request: JsonObject): Promise<JsonObject> {
+    policy.allowed(bot.bot, "issue-scrub");
+    const repo = this.repo(bot, request);
+    const apply = request["apply"] === true;
+    const headings = request["mirrored"] === true ? MIRRORED_HEADINGS : OWNER_HEADINGS;
+    const name = role(bot.bot)?.name ?? bot.bot;
+    const reader = await this.reader(repo);
+    const found: { number: number; id: number; kind: string }[] = [];
+    for (const link of this.state.links().filter((entry) => entry.repo.toLowerCase() === repo.toLowerCase())) {
+      const number = this.state.issue(repo, link.item);
+      if (number === undefined) continue;
+      const footer = policy.footer(name, link.item);
+      const listed = await this.github.pages(reader, `/repos/${repo}/issues/${number}/comments?per_page=100`, { maxPages: MAX_PAGES });
+      for (const comment of listed.items) {
+        const who = this.inbox.classifyRest(comment["user"]);
+        const text = string(comment["body"]);
+        const kind = headings.find((heading) => text.startsWith(`**${heading}`));
+        const id = int(comment["id"]);
+        if (who.level !== "bot" || who.bot !== bot.bot || kind === undefined || !text.endsWith(footer) || id === undefined) continue;
+        found.push({ number, id, kind });
+      }
+    }
+    const batch = found.slice(0, MAX_SCRUB);
+    if (apply && batch.length > 0) {
+      if (batch.length > 1) this.writes.take(bot.bot, batch.length - 1, "GitHub writes");
+      await this.write(bot, repo, { issues: "write" }, async (token) => {
+        for (const comment of batch) await this.github.call(token, "DELETE", `/repos/${repo}/issues/comments/${comment.id}`);
+      });
+    }
+    const result = { repo, applied: apply, comments: batch, remaining: found.length - batch.length };
+    return apply ? this.done(bot, "issue-scrub", result) : { ok: true, ...result };
   }
 
   private async createLabel(token: string, repo: string, name: string): Promise<void> {
@@ -527,7 +536,7 @@ export class Operations {
     const permissions: Permissions = pull ? { pull_requests: "write" } : { issues: "write" };
     if (!pull && !granted(bot.bot, "issues", "write")) throw new Refused(`${bot.bot} comments only on pull requests`);
     if (pull && !granted(bot.bot, "pull_requests", "write")) throw new Refused(`${bot.bot} comments only on issues`);
-    await this.outgoing(repo, [text]);
+    await this.outgoing([text]);
     const created = object(await this.write(bot, repo, permissions, async (token) => this.github.call(token, "POST", `/repos/${repo}/issues/${number}/comments`, {
       body: `${text}${policy.footer(role(bot.bot)?.name ?? bot.bot, item)}`,
     })));
@@ -542,7 +551,7 @@ export class Operations {
     if (isObject(issue["pull_request"])) throw new Refused(`#${number} is a pull request; merging closes it`);
     const reason = request["reason"] === "not_planned" ? "not_planned" : "completed";
     const text = request["body"] === undefined ? undefined : policy.body(request["body"]);
-    if (text !== undefined) await this.outgoing(repo, [text]);
+    if (text !== undefined) await this.outgoing([text]);
     await this.write(bot, repo, { issues: "write" }, async (token) => {
       if (text !== undefined) {
         await this.github.call(token, "POST", `/repos/${repo}/issues/${number}/comments`, { body: `${text}${policy.footer(role(bot.bot)?.name ?? bot.bot, undefined)}` });
@@ -580,7 +589,7 @@ export class Operations {
       throw new Refused(`${head} is at ${sha.slice(0, 12)}, which the broker didn't push; push it with ghbot push first`);
     }
     if (!new RegExp(`\\b(?:Closes|Fixes|Resolves) #${issue}\\b`, "i").test(text)) text = `${text}\n\nCloses #${issue}`;
-    await this.outgoing(repo, [title, text]);
+    await this.outgoing([title, text]);
     const created = object(await this.write(bot, repo, { pull_requests: "write", contents: "read" }, async (token) => this.github.call(token, "POST", `/repos/${repo}/pulls`, {
       title, head, base, body: `${text}${policy.footer(role(bot.bot)?.name ?? bot.bot, item)}`, maintainer_can_modify: false,
     })));
@@ -618,7 +627,7 @@ export class Operations {
     const pull = await this.pull(repo, number);
     if (string(pull["state"]) !== "open") throw new Refused(`#${number} isn't open`);
     if (string(object(pull["head"])["sha"]) !== sha) throw new Refused(`#${number}'s head moved past ${sha.slice(0, 12)}; review the new head`);
-    await this.outgoing(repo, [text, ...comments.map((comment) => comment.body)]);
+    await this.outgoing([text, ...comments.flatMap((comment) => [comment.path, comment.body])]);
     const created = object(await this.write(bot, repo, { pull_requests: "write" }, async (token) => this.github.call(token, "POST", `/repos/${repo}/pulls/${number}/reviews`, {
       commit_id: sha, event, body: text === "" ? text : `${text}${policy.footer(role(bot.bot)?.name ?? bot.bot, undefined)}`,
       ...(comments.length > 0 ? { comments } : {}),
@@ -640,7 +649,7 @@ export class Operations {
     const open = pulls.find((pull) => string(pull["state"]) === "open" && string(object(pull["head"])["sha"]) === sha
       && string(object(object(pull["head"])["repo"])["full_name"]).toLowerCase() === repo.toLowerCase());
     if (open === undefined) throw new Refused(`${sha.slice(0, 12)} isn't the head of an open pull request in ${repo}`);
-    await this.outgoing(repo, [title, summary]);
+    await this.outgoing([title, summary]);
     const created = object(await this.write(bot, repo, { checks: "write" }, async (token) => this.github.call(token, "POST", `/repos/${repo}/check-runs`, {
       name, head_sha: sha, status: "completed", conclusion, output: { title, summary },
     })));
@@ -715,7 +724,7 @@ export class Operations {
     if (pull["merged"] === true) throw new Refused(`#${number} is already merged`);
     if (string(pull["state"]) !== "open") throw new Refused(`#${number} isn't open`);
     const text = request["body"] === undefined ? undefined : policy.body(request["body"]);
-    if (text !== undefined) await this.outgoing(repo, [text]);
+    if (text !== undefined) await this.outgoing([text]);
     await this.write(bot, repo, { pull_requests: "write" }, async (token) => {
       if (text !== undefined) {
         await this.github.call(token, "POST", `/repos/${repo}/issues/${number}/comments`, { body: `${text}${policy.footer(role(bot.bot)?.name ?? bot.bot, undefined)}` });

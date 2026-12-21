@@ -10,6 +10,9 @@ const LABEL = /^(?:agent:[\da-z-]{1,40}|review:[\da-z-]{1,40}|security|bug)$/;
 const SCAN_TIMEOUT = 30_000;
 const PRIVATE_ON_PUBLIC: readonly [RegExp, string][] = [
   [/\/home\/jesse\b/, "a host home path"],
+  [/(?<![\w.:/-])\/(?:home|Users)\/[\w.-]+\//, "a host home path"],
+  [/(?<![\w.+-])(?!git@)[\w.+-]+@[\w-]+(?:\.[\w-]+)*\.[a-z]{2,}\b/i, "an email address"],
+  [/\borca_session_id:[\w-]+|\b(?:task|ctx|dispatch)_[\da-f]{12}\b/i, "an Orca session or task ID"],
   [/\b(?:10|127)\.\d{1,3}\.\d{1,3}\.\d{1,3}\b/, "a private address"],
   [/\b192\.168\.\d{1,3}\.\d{1,3}\b/, "a LAN address"],
   [/\b172\.(?:1[6-9]|2\d|3[01])\.\d{1,3}\.\d{1,3}\b/, "a private address"],
@@ -129,9 +132,25 @@ function hostCandidates(text: string): string[] {
   return [...Array.from(text.matchAll(URL_AUTHORITY), (match) => match[1] ?? ""), ...bare];
 }
 
-export function publicSafe(texts: readonly string[]): void {
+// The owner's names and numeric account ID, as whole words; GitHub already shows the repository owner's login.
+export interface Owner {
+  readonly names: readonly string[];
+  readonly userId?: number;
+}
+
+function ownerPatterns(owner: Owner): RegExp[] {
+  const terms = [...owner.names.filter((name) => name.trim() !== ""), ...(owner.userId === undefined ? [] : [String(owner.userId)])];
+  return terms.map((term) => new RegExp(`(?<![\\p{L}\\p{N}_])${term.trim().replaceAll(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?![\\p{L}\\p{N}_])`, "giu"));
+}
+
+// Every issue and pull request is treated as public, whatever the repository's visibility.
+export function publicSafe(texts: readonly string[], owner: Owner = { names: [] }): void {
+  const personal = ownerPatterns(owner);
   for (const text of texts) {
     const seen = [text, shadow(text)];
+    if (personal.some((pattern) => seen.some((value) => value.search(pattern) !== -1))) {
+      throw new Refused("the text names the owner or their account; GitHub text never identifies them beyond the repository owner's login");
+    }
     for (const [pattern, what] of PRIVATE_ON_PUBLIC) {
       if (seen.some((value) => pattern.test(value))) throw new Refused(`the text contains ${what}, which never goes to a public repository`);
     }
@@ -151,9 +170,9 @@ const ORCA_IDS: readonly RegExp[] = [
 ];
 const URL_TEXT = /\b[a-z][\w+.-]*:\/\/[^\s"'<>()`]+/gi;
 
-// Mirrored item text is written for the owner, not for GitHub: host paths, private and LAN addresses,
-// home hostnames and Orca's chat, dispatch and task IDs are replaced, whatever the repository's visibility.
-export function redact(text: string): string {
+// Item text is written for the owner, not for GitHub: host paths, private and LAN addresses, home
+// hostnames, email addresses, the owner's names and Orca's chat, dispatch and task IDs are replaced.
+export function redact(text: string, owner: Owner = { names: [] }): string {
   let value = strip(text).replaceAll(URL_TEXT, (url) => {
     const authority = /^[^:]+:\/\/([^/?#]+)/.exec(url)?.[1] ?? "";
     return hostClass(authority.replace(/^[^@]*@/, "")) === undefined ? url : REDACTED;
@@ -164,6 +183,7 @@ export function redact(text: string): string {
   for (const candidate of hostCandidates(value)) {
     if (hostClass(candidate) !== undefined) value = value.replaceAll(candidate.replace(/^\[(.*)\]$/, "$1"), REDACTED);
   }
+  for (const pattern of ownerPatterns(owner)) value = value.replaceAll(pattern, "the owner");
   return value;
 }
 
@@ -233,6 +253,7 @@ export function validLabels(value: unknown): string[] {
   return labels;
 }
 
+// Names only the bot and the item: nothing about who asked for the work.
 export function footer(name: string, item: string | undefined): string {
   return `\n\n---\n<sub>${name} (Orca agent)${item === undefined ? "" : ` · Orca item ${item}`}</sub>`;
 }

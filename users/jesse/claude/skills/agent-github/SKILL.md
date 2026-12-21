@@ -70,15 +70,20 @@ waiting for a review, a check or the owner.
 
 ## Writing
 
-Every write is scanned with Betterleaks, stripped of control characters, limited to 64 KB
-and signed with a footer naming you. Public repositories also refuse home paths, LAN and
-private addresses, `*.j34` hosts and local preview URLs. Bodies come from a file, or `-` for
-stdin.
+Every issue and pull request is public, even in a private repository: write nothing about the
+owner (names, emails, account IDs, chat excerpts, "asked by" lines) or the host. The broker
+refuses text with the owner's names or account ID, email addresses, home paths, Orca session
+or task IDs, LAN and private addresses, `*.j34` hosts and local preview URLs, and runs every
+text a write sends through Betterleaks with the push gate's config; a finding refuses the
+write and nothing is posted. Remove the secret or detail and send it again; there is no
+bypass. Every write is also stripped of control characters, limited to 64 KB and signed with a
+footer naming you. Bodies come from a file, or `-` for stdin.
 
 | Command | Who |
 | --- | --- |
 | `ghbot issue sync --repo R --item N` / `ghbot issue sync --all [--check]` | Tohru |
 | `ghbot issue link --repo R --item N` | Tohru |
+| `ghbot issue scrub --repo R [--mirrored] [--apply]` | Tohru |
 | `ghbot issue ensure --repo R --item <orca-item> --title T --body-file F [--label agent:task]` | Tohru, Elma, Lucoa, Chad |
 | `ghbot issue comment --repo R --number N --body-file F` / `ghbot pr comment ...` | all (Kanna on PRs only) |
 | `ghbot issue close --repo R --number N [--body-file F] [--not-planned]` | Tohru |
@@ -94,13 +99,15 @@ stdin.
   create an item for such a repository, Planned included, run
   `ghbot issue sync --repo R --item N` right away; it links the item to R, creates the issue
   and mirrors its status label. After each change you make to that item (status, title,
-  description, done-means, a comment, a question or a close), run `ghbot issue sync --repo R
-  --item N` again. It reads the item from Orca itself, writes only what changed, posts one
-  comment per new status move, decision or comment, and closes or reopens the issue with the
-  item. Use `issue link` only to attach an item without syncing yet. The hourly "GitHub item
+  description, done-means or a close), run `ghbot issue sync --repo R --item N` again. It
+  reads the item from Orca itself, writes only what changed and closes or reopens the issue
+  with the item. It never posts the item's comments, Jesse's comments or answers, questions
+  or status notes; don't post them by hand either. Use `issue link` only to attach an item without syncing yet. The hourly "GitHub item
   sync" automation runs `ghbot issue sync --all` to catch changes Jesse or others made.
-  Mirrored text has host paths, private addresses, `*.j34` hosts and Orca chat, dispatch and
-  task IDs redacted, but still write item text as if GitHub might read it.
+  The title and task statement have host paths, private addresses, emails, Jesse's names,
+  `*.j34` hosts and Orca chat, dispatch and task IDs redacted, but still write item text as if
+  GitHub might read it. `ghbot issue scrub` lists the owner comments an older sync mirrored;
+  delete them with `--apply` only when Jesse asks.
 - `issue ensure` is idempotent per Orca item: it returns the existing issue for that item.
   Write the body for GitHub: a short task statement, no host paths, LAN URLs, names or chat.
   Labels are limited to `agent:*`, `review:*`, `security` and `bug`; `agent:go` is the

@@ -33,6 +33,18 @@ in
       default = "malinoskj2";
       description = "Display only; trust is decided by ownerUserId.";
     };
+    ownerNames = lib.mkOption {
+      type = lib.types.listOf lib.types.str;
+      default = [ ];
+      example = [
+        "Ada"
+        "Lovelace"
+      ];
+      description = ''
+        The owner's names, matched as whole words. The broker refuses a bot's GitHub text that
+        contains one, or ownerUserId, and replaces them in the item issues `issue sync` writes.
+      '';
+    };
     bots = lib.mkOption {
       type = lib.types.attrsOf (
         lib.types.submodule (
@@ -170,6 +182,7 @@ in
       inherit (cfg)
         ownerUserId
         ownerLogin
+        ownerNames
         pollInterval
         protectedBranches
         clones

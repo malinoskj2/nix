@@ -31,6 +31,10 @@ Writing (each bot only what its role allows; see docs/agent-github.md):
   ghbot issue link --repo R --item N   record that Orca item N belongs to R (Tohru)
   ghbot issue sync --repo R --item N   create or update item N's issue from Orca's item (Tohru)
   ghbot issue sync --all [--check]     sync every linked item; --check only exits 0 when one changed
+  ghbot issue scrub --repo R [--mirrored] [--apply]
+                                   list, or with --apply delete, the owner comments and decisions an older
+                                   sync mirrored onto R's item issues; --mirrored also takes its other
+                                   mirrored comments. Only this bot's own comments (Tohru)
   ghbot issue comment --repo R --number N --body-file F [--item ID]
   ghbot issue close --repo R --number N [--body-file F] [--not-planned]
   ghbot pr open --repo R --head BRANCH [--base BRANCH] --issue N --title T --body-file F [--item ID]
@@ -354,8 +358,6 @@ function itemNumber(value: string | undefined): string {
   return match[1];
 }
 
-const ORCA_PAGES = 40;
-
 async function orca(args: readonly string[]): Promise<JsonObject> {
   const configured = process.env["ORCA_CLI_COMMAND"];
   const command = configured === undefined || configured === "" ? "orca" : configured;
@@ -379,18 +381,8 @@ async function orca(args: readonly string[]): Promise<JsonObject> {
   return object(value["result"]);
 }
 
-// Every event of the item, page by page, as `orca bot item show --json` prints them.
 async function readItem(item: string): Promise<Snapshot> {
-  const first = await orca(["bot", "item", "show", item, "--json"]);
-  const events = objects(first["events"]);
-  let cursor = string(first["nextCursor"]);
-  for (let page = 1; cursor !== "" && page < ORCA_PAGES; page++) {
-    const next = await orca(["bot", "item", "show", item, "--after", cursor, "--json"]);
-    events.push(...objects(next["events"]));
-    cursor = string(next["nextCursor"]);
-  }
-  if (cursor !== "") throw new Failure(`item ${item} has more than ${ORCA_PAGES} pages of events`);
-  const snapshot = snapshotOf(object(first["item"]), events);
+  const snapshot = snapshotOf(object((await orca(["bot", "item", "show", item, "--json"]))["item"]));
   if (String(snapshot.number) !== item) throw new Failure(`Orca answered with item ${snapshot.number}, not ${item}`);
   return snapshot;
 }
@@ -403,7 +395,7 @@ async function syncCommand(all: boolean, check: boolean, repo: string, item: str
   if (!all) {
     if (check) throw new Failure("--check goes with --all");
     const reply = await syncOne(repo, itemNumber(item));
-    return print(reply, ["number", "created", "writes", "comments", "pending", "url"]);
+    return print(reply, ["number", "created", "writes", "url"]);
   }
   if (item !== undefined || repo !== "") throw new Failure("--all takes no --repo or --item");
   const links = objects((await call({ op: "issue-links" }))["links"]).map((link) => ({
@@ -444,8 +436,7 @@ async function syncLinks(links: readonly Link[]): Promise<number> {
   for (const link of links) {
     try {
       const reply = await syncOne(link.repo, link.item);
-      const more = reply["pending"] === true ? " (more pending)" : "";
-      process.stdout.write(`${link.repo} item ${link.item}: #${String(reply["number"])} writes ${String(reply["writes"])}${more}\n`);
+      process.stdout.write(`${link.repo} item ${link.item}: #${String(reply["number"])} writes ${String(reply["writes"])}\n`);
     } catch (error) {
       failed++;
       failedLink(link, error);
@@ -454,10 +445,20 @@ async function syncLinks(links: readonly Link[]): Promise<number> {
   return failed > 0 ? 1 : 0;
 }
 
+async function scrubCommand(repo: string, mirrored: boolean, apply: boolean): Promise<number> {
+  const reply = await call({ op: "issue-scrub", repo, mirrored, apply });
+  for (const found of objects(reply["comments"])) {
+    process.stdout.write(`${apply ? "deleted" : "would delete"} #${String(found["number"])} comment ${String(found["id"])} (${string(found["kind"])})\n`);
+  }
+  const remaining = Number(reply["remaining"] ?? 0);
+  process.stdout.write(`${objects(reply["comments"]).length} ${apply ? "deleted" : "found"}${remaining > 0 ? `, ${remaining} more; run it again` : ""}\n`);
+  return 0;
+}
+
 async function issueCommand(rest: string[]): Promise<number> {
   const [sub, ...args] = rest;
   const { values } = options(args, {
-    repo: S, item: S, title: S, "body-file": S, label: M, number: S, "not-planned": B, all: B, check: B,
+    repo: S, item: S, title: S, "body-file": S, label: M, number: S, "not-planned": B, all: B, check: B, mirrored: B, apply: B,
   });
   const repo = values.repo ?? "";
   if (sub === "ensure") {
@@ -483,7 +484,8 @@ async function issueCommand(rest: string[]): Promise<number> {
       ...(values["not-planned"] === true ? { reason: "not_planned" } : {}),
     }), ["number"]);
   }
-  throw new Failure("usage: ghbot issue ensure|link|sync|comment|close ...");
+  if (sub === "scrub") return scrubCommand(repo, values.mirrored === true, values.apply === true);
+  throw new Failure("usage: ghbot issue ensure|link|sync|scrub|comment|close ...");
 }
 
 async function prCommand(rest: string[]): Promise<number> {

@@ -24,6 +24,7 @@ export interface Config {
   readonly gitBase: string;
   readonly ownerUserId?: number;
   readonly ownerLogin: string;
+  readonly ownerNames: readonly string[];
   readonly bots: Readonly<Record<string, BotConfig>>;
   readonly evidence?: { readonly repo: string; readonly writer: string };
   readonly pollInterval: number;
@@ -105,6 +106,7 @@ export function parseConfig(raw: unknown): Config {
     gitBase: string(raw["gitBase"]) || "https://github.com",
     ...(ownerUserId !== undefined && ownerUserId > 0 ? { ownerUserId } : {}),
     ownerLogin: string(raw["ownerLogin"]) || "malinoskj2",
+    ownerNames: strings(raw["ownerNames"]).filter((name) => name.trim().length >= 2),
     bots,
     ...(evidenceRepo === "" ? {} : { evidence: { repo: evidenceRepo, writer } }),
     pollInterval: Math.max(0, pollInterval),

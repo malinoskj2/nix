@@ -29,18 +29,14 @@ interface Data {
   pushed: Record<string, string[]>;
 }
 
-// What `issue sync` last mirrored for an item: every event up to `cursor`, and the digest of the
-// snapshot it finished, which is absent while events are still waiting for a later run.
+// The digest of the item snapshot `issue sync` last finished.
 export interface SyncRecord {
-  cursor: number;
   digest?: string;
 }
 
 function syncOf(value: unknown): SyncRecord | undefined {
-  const raw = object(value);
-  const cursor = int(raw["cursor"]);
-  const digest = string(raw["digest"]);
-  return cursor === undefined ? undefined : { cursor, ...(digest === "" ? {} : { digest }) };
+  const digest = string(object(value)["digest"]);
+  return digest === "" ? undefined : { digest };
 }
 
 function mapValues<T>(value: unknown, parse: (entry: unknown) => T | undefined): Record<string, T> {

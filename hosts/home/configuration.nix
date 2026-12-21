@@ -101,6 +101,10 @@ in
     github = {
       enable = true;
       ownerUserId = 41254238;
+      ownerNames = [
+        "Jesse"
+        "Malinosky"
+      ];
       evidence.repo = "malinoskj2/agent-evidence";
       requiredChecks = [ ];
       clones."malinoskj2/social-hub" = "/home/jesse/projects/social-hub";

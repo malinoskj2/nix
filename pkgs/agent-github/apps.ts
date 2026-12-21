@@ -8,6 +8,7 @@ export type Op =
   | "issue-ensure"
   | "issue-link"
   | "issue-sync"
+  | "issue-scrub"
   | "comment"
   | "issue-close"
   | "pr-open"
@@ -26,7 +27,7 @@ export interface Role {
 }
 
 export const ROLES: Readonly<Record<string, Role>> = {
-  tohru: { name: "Tohru", ops: ["issue-ensure", "issue-link", "issue-sync", "comment", "issue-close", "pr-open", "merge", "pr-close", "push"], manifest: tohru },
+  tohru: { name: "Tohru", ops: ["issue-ensure", "issue-link", "issue-sync", "issue-scrub", "comment", "issue-close", "pr-open", "merge", "pr-close", "push"], manifest: tohru },
   kanna: { name: "Kanna", check: "kanna/review", ops: ["comment", "review", "check"], manifest: kanna },
   chad: { name: "Chad", check: "chad/security", ops: ["issue-ensure", "comment", "review", "check"], manifest: chad },
   elma: { name: "Elma", check: "elma/test", ops: ["issue-ensure", "comment", "review", "check", "evidence"], manifest: elma },

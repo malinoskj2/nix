@@ -103,10 +103,11 @@ minted for the evidence repository alone.
 
 | Operation | Bots | Checks |
 | --- | --- | --- |
-| every write | all | The repository's clone opted in (above). The repository is in the bot's `repos` and installation. At most 120 writes per bot an hour. Text under 64 KB, control, format and bidi characters stripped, Betterleaks scan with a 30-second limit (any finding or a timeout refuses). Public repositories, whose visibility is read live, also refuse home paths, LAN, private, link-local and tailnet addresses in any IPv4 or IPv6 form, `*.j34`, `.lan`, `.local` and `.internal` hosts and `localhost`; these checks and the scan also see the text after NFKC, HTML entity and percent decoding, and hosts in links are judged as a browser's URL parser reads them, so `127.1` and `0177.0.0.1` count as loopback. A footer names the bot and the Orca item. |
+| every write | all | The repository's clone opted in (above). The repository is in the bot's `repos` and installation. At most 120 writes per bot an hour. Text under 64 KB, control, format and bidi characters stripped. Every text the write sends (titles, bodies, comments, review bodies and line notes with their paths, check titles and summaries, item issues, evidence files) is scanned by Betterleaks in the broker, with the push gate's config and allowlist, before anything reaches GitHub; a finding, a failed scan or the 30-second limit refuses the whole write, and there is no bypass. Every issue and pull request counts as public, in a private repository too: the text may not hold the owner's names (`ownerNames`) or numeric account ID, email addresses, home paths, Orca session or task IDs, LAN, private, link-local and tailnet addresses in any IPv4 or IPv6 form, `*.j34`, `.lan`, `.local` and `.internal` hosts or `localhost`. The repository owner's login, which GitHub shows anyway, is fine. These checks and the scan also see the text after NFKC, HTML entity and percent decoding, and hosts in links are judged as a browser's URL parser reads them, so `127.1` and `0177.0.0.1` count as loopback. A footer names the bot and the Orca item, never who asked for the work. |
 | `issue ensure` | Tohru, Elma, Lucoa, Chad | Idempotent per Orca item, through a map and a hidden `<!-- orca-item: ID -->` marker. Labels only `agent:*` (never `agent:go`), `review:*`, `security`, `bug`. |
 | `issue sync` | Tohru | Reads one Orca item on the caller's side and brings its issue in line; see [Items and issues](#items-and-issues). |
 | `issue link` | Tohru | Records which repository an Orca item belongs to. An item belongs to one repository. |
+| `issue scrub` | Tohru | Lists, or with `--apply` deletes, comments an older `issue sync` mirrored onto the repository's item issues; see [Cleaning up mirrored comments](#cleaning-up-mirrored-comments). |
 | `comment` | all | Kanna only on pull requests. |
 | `issue close` | Tohru | Issues only. |
 | `pr close` | Tohru | An open pull request, never one already merged; closes it without merging, with an optional comment first. |
@@ -130,8 +131,8 @@ state, never guessed from its title: `ghbot issue link --repo R --item N` record
 repository is refused.
 
 `ghbot issue sync --repo R --item N` reads the item with
-`"${ORCA_CLI_COMMAND:-orca}" bot item show N --json`, every page of its events, and sends the
-broker its title, description, done-means, status, status moves and comments. The broker then:
+`"${ORCA_CLI_COMMAND:-orca}" bot item show N --json` and sends the broker its title,
+description, done-means and status, nothing else. The broker then:
 
 - finds the issue through its map or the `<!-- orca-item: N -->` marker, or creates it;
 - keeps the title and a short body (the description as the task statement, and done-means)
@@ -139,29 +140,44 @@ broker its title, description, done-means, status, status moves and comments. Th
 - mirrors the status as one label, `agent:planned`, `agent:in-progress`, `agent:waiting` or
   `agent:needs-you`, creating the label when the repository lacks it and removing the others;
   `agent:go` stays the owner's;
-- posts one comment per status move, owner decision (an answer to a Needs you question), owner
-  comment and agent comment since the last sync, oldest first, at most 20 a run; the rest
-  wait for the next run. Mirrored text is quoted, so a line never routes to a bot, and
-  `@mentions` are put in code;
 - closes the issue as completed when the item is done and as not planned when it is canceled,
   dropping the status label, and reopens it when the item reopens.
 
-It writes only what differs, one write per changed field, and never edits or deletes a comment.
-After each comment it records the item's last mirrored event, so a rerun or a failure part way
-never posts one twice. The first sync of an item mirrors no earlier history: create the issue
-with `issue sync` when the item is made, not with `issue ensure`, which records no event cursor.
-Everything goes through the write checks above. Before that, mirrored text is redacted on
-every repository, public or private: host paths (`/home/...`, `~/...`, `/nix/...` and other
-system roots), private, LAN, tailnet and loopback addresses and links to them, `*.j34` and
-other home hostnames, Orca session IDs, UUID chat IDs and `task_`, `ctx_` and similar dispatch
-and task IDs become `[redacted]`. A Needs you question keeps its prompt, but its options are
-left out when any of them needed redacting. A public repository still refuses what redaction
-missed.
+It writes only what differs, one write per changed field, and never posts a comment: the
+item's comments, the owner's comments and answers, questions and status notes are written for
+the owner and stay in Orca. Everything goes through the write checks above. Before that, the
+title and body are redacted on every repository: host paths (`/home/...`, `~/...`, `/nix/...`
+and other system roots), private, LAN, tailnet and loopback addresses and links to them,
+`*.j34` and other home hostnames, email addresses, Orca session IDs, UUID chat IDs and `task_`,
+`ctx_` and similar dispatch and task IDs become `[redacted]`, and the owner's names become "the
+owner". The write checks still refuse what redaction missed.
 
 `ghbot issue sync --all` syncs every linked item of Tohru's repositories and reports each one;
 `--all --check` only reads Orca and compares each item with what was last synced, exiting 0
-when one changed (or couldn't be read) and 1 otherwise. The broker records that digest only
-once an item is fully mirrored.
+when one changed (or couldn't be read) and 1 otherwise. A new comment alone changes nothing.
+
+### Cleaning up mirrored comments
+
+Before this rule, `issue sync` also posted the item's events as comments: `**Owner comment:**`,
+`**Owner decision:**`, `**Status:**`, `**Comment from the agent:**` and `**Asked the owner:**`.
+`ghbot issue scrub --repo R` lists the owner comments and decisions among them on every item
+issue of R the broker has mapped, and `--mirrored` adds the rest. Nothing is deleted until the
+same command runs with `--apply`, which deletes at most 50 a run; rerun it until it reports none.
+A comment is deleted only when Tohru's own App wrote it (matched by numeric user ID, not login),
+it starts with one of those headings and ends with the sync's footer for that item, so neither
+Tohru nor any other bot can delete text it didn't post. For each opted-in repository with
+linked items, from Tohru's bot home:
+
+```sh
+ghbot issue scrub --repo malinoskj2/house-in-the-rain             # list
+ghbot issue scrub --repo malinoskj2/house-in-the-rain --apply     # delete owner comments and decisions
+ghbot issue scrub --repo malinoskj2/house-in-the-rain --mirrored --apply   # and every other mirrored comment
+ghbot issue scrub --repo malinoskj2/social-hub --apply
+```
+
+The repositories with linked items are the values of `links` in the broker's state,
+`/var/lib/agent-broker-github/state.json` on `home`.
+GitHub keeps no public copy of a deleted comment, but anyone subscribed already got it by email.
 
 ### The reconcile automation
 
