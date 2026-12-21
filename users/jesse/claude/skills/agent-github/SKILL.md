@@ -101,7 +101,7 @@ stdin.
   the private evidence repository by the broker, not by your App. It prints Markdown links,
   or posts them with `--comment-file`.
 - `merge` needs an open, non-draft PR whose head is that exact SHA, the required checks green
-  and no failing check; no approval is needed. Tohru merges on her own judgment once the work
+  (`home`'s broker requires none) and no failing or running check; no approval is needed. Tohru merges on her own judgment once the work
   is done and its checks pass. It rebases through GitHub's merge API.
 - Only Tohru merges or closes pull requests. `pr close` closes an open PR without merging,
   optionally with a comment, and refuses one already merged.

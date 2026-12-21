@@ -120,16 +120,18 @@ ruleset**:
 - **Require linear history**.
 - **Require a pull request before merging**: 0 required approvals, since Tohru merges without
   one.
-- **Require status checks to pass**: `kanna/review` with **kanna-bot** as its source;
-  `ci` (GitHub Actions) once the repository has that workflow; `elma/test` with
-  **elma-bot** for user-facing repositories.
+- **Require status checks to pass**: only checks that run on every pull request, such as
+  `ci` (GitHub Actions) once the repository has that workflow. Bot checks (`kanna/review`,
+  `elma/test` and the rest) run only when you ask for that review or test, so requiring one
+  holds every other merge.
 
-Give the broker the same list, binding every check that isn't a bot's own to the App it must
-come from, or Tohru's merges fail closed:
+Give the broker the same list in `agentBroker.github.requiredChecks`, binding every check
+that isn't a bot's own to the App it must come from, or Tohru's merges fail closed. The
+option defaults to `[ "kanna/review" ]`; `home` sets it to `[ ]`, so Tohru's merges there
+wait on no check, though a failing or running one still refuses. To require checks:
 
 ```nix
 agentBroker.github.requiredChecks = [
-  "kanna/review"
   { name = "ci"; appId = 15368; } # GitHub Actions
 ];
 ```
