@@ -1271,6 +1271,7 @@ require('node:module').syncBuiltinESMExports()
         self.assertTrue(any(value.startswith("MODEL_ROOT=") for value in argv))
         self.assertIn(str(self.home / ".local/share/unreal-engine"), volumes)
         self.assertIn(f"__GL_SHADER_DISK_CACHE_PATH={self.home}/.cache/nvidia", argv)
+        self.assertTrue((self.sandbox_home / ".cache/nvidia").is_dir())
         runner = (self.log / "runner").read_text().splitlines()
         self.assertNotIn("--no-gpu", runner)
 

@@ -1201,6 +1201,9 @@ args=(
   --volume "$display_state/display:/run/agent-display"
 )
 if [[ -z $work ]]; then
+  # The driver adds GLCache to a configured cache path but never creates the path itself: without
+  # it, it silently caches nothing.
+  prepare_mount_point "$sandbox_home" dir .cache/nvidia
   args+=(
     --device nvidia.com/gpu=all
     --mount "type=bind,src=$basalt_bridge_dir,dst=/run/basalt-a3b-bridge,readonly"
@@ -1210,8 +1213,8 @@ if [[ -z $work ]]; then
     --env IMG2VIDEO_MODELS="$model_root/by-name/img2video"
     --env SAM="$model_root/by-name/sam3.1"
     --env CUDA_CACHE_MAXSIZE=4294967296
-    # The driver's GL and Vulkan shader cache, in the shared home the weekly clean keeps and
-    # bounded by the driver; it keys entries by driver and GPU and opens a file of its own
+    # The driver's GL and Vulkan shader cache, in the home the weekly clean keeps and bounded
+    # by the driver; it keys entries by driver and GPU and opens a file of its own
     # for a process that finds another's in use.
     --env __GL_SHADER_DISK_CACHE=1
     --env __GL_SHADER_DISK_CACHE_PATH="$HOME/.cache/nvidia"
