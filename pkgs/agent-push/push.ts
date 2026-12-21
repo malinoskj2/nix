@@ -3,6 +3,9 @@ import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { GitHub } from "./github.ts";
+import { pointersIn } from "./lfs.ts";
+import type { LfsObject } from "./lfs.ts";
+import { uploadObjects } from "./lfs-upload.ts";
 import { Refused, SHA, TimedOut } from "./protocol.ts";
 
 const REPO = /^[\w.-]{1,100}\/[\w.-]{1,100}$/;
@@ -40,6 +43,12 @@ interface ProcessResult {
 }
 
 const OUTPUT_TAIL = 16 * 1024;
+const MAX_LISTING = 256 * 1024 * 1024;
+
+export interface Received {
+  readonly directory: string;
+  readonly objects: readonly LfsObject[];
+}
 
 async function command(executable: string, args: readonly string[], cwd: string, env: NodeJS.ProcessEnv): Promise<ProcessResult> {
   return new Promise((resolve, reject) => {
@@ -64,6 +73,30 @@ async function command(executable: string, args: readonly string[], cwd: string,
     child.once("close", (code) => {
       clearTimeout(timeout);
       resolve({ ok: code === 0, stdout, stderr });
+    });
+  });
+}
+
+async function gitOutput(directory: string, args: readonly string[], input: string): Promise<Buffer> {
+  return new Promise((resolve, reject) => {
+    const child = spawn("git", args, { cwd: directory, env: { ...gitEnvironment(directory), LANG: "C.UTF-8" }, stdio: ["pipe", "pipe", "pipe"] });
+    const chunks: Buffer[] = [];
+    let length = 0;
+    let stderr = "";
+    child.stdout.on("data", (chunk: Buffer) => {
+      length += chunk.length;
+      if (length > MAX_LISTING) child.kill("SIGKILL");
+      else chunks.push(chunk);
+    });
+    child.stderr.setEncoding("utf8").on("data", (chunk: string) => { stderr = (stderr + chunk).slice(-OUTPUT_TAIL); });
+    const timeout = setTimeout(() => { child.kill("SIGKILL"); }, COMMAND_TIMEOUT);
+    child.once("error", reject);
+    child.stdin.on("error", () => undefined);
+    child.stdin.end(input);
+    child.once("close", (code) => {
+      clearTimeout(timeout);
+      if (code === 0 && length <= MAX_LISTING) resolve(Buffer.concat(chunks, length));
+      else reject(new Refused(`git ${args[0]} failed: ${stderr.trim().slice(-400)}`));
     });
   });
 }
@@ -165,6 +198,7 @@ export class Push {
   private readonly repos: ReadonlyMap<string, string>;
   private readonly protectedBranches: ReadonlySet<string>;
   private readonly gitBase: string;
+  private readonly lfsBase: string;
   private readonly github: GitHub;
   private readonly log: Log;
 
@@ -172,6 +206,7 @@ export class Push {
     this.repos = new Map(stringList(config["repos"]).map((repo) => [repo.toLowerCase(), repo]));
     this.protectedBranches = new Set(stringList(config["protectedBranches"]));
     this.gitBase = optionalString(config["gitBase"], "https://github.com");
+    this.lfsBase = optionalString(config["lfsBase"], this.gitBase);
     this.github = new GitHub({
       appId: config["appId"],
       installationId: config["installationId"],
@@ -212,9 +247,9 @@ export class Push {
     });
   }
 
-  async push(target: PushTarget, bundle: string): Promise<Pushed> {
+  async push(target: PushTarget, bundle: string, lfs: Received = { directory: "", objects: [] }): Promise<Pushed> {
     const { repo, branch, tip } = target;
-    return this.withRemote(target, async (directory, auth, defaultBranch) => {
+    return this.withRemote(target, async (directory, auth, defaultBranch, token) => {
       const gitDir = join(directory, "repo.git");
       await mkdir(gitDir);
       await git(gitDir, ["init", "--bare", "--quiet", "--template="]);
@@ -238,6 +273,7 @@ export class Push {
       if (current === tip) return { ok: true, message: `${branch} is already at ${shortTip}` };
       const scan = await this.scanRange({ gitDir, branch, tip, current, hasRemoteHeads: heads.size > 0 });
       await this.scan(gitDir, scan);
+      const uploaded = await this.lfs(gitDir, scan, lfs, { repo, branch, token });
       const workflows = await changesWorkflows(gitDir, scan);
       if (workflows) {
         const token = await this.github.token(repo, await this.github.credentials(), { workflows: true });
@@ -249,7 +285,7 @@ export class Push {
       } else {
         await git(gitDir, ["push", "--quiet", "origin", `${tip}:refs/heads/${branch}`], { auth });
       }
-      this.log({ event: "push", repo, branch, tip, scanned: scan, workflows });
+      this.log({ event: "push", repo, branch, tip, scanned: scan, workflows, lfsUploaded: uploaded });
       return { ok: true, pushed: true, message: `pushed ${shortTip} to ${repo} ${branch}` };
     });
   }
@@ -260,7 +296,7 @@ export class Push {
 
   private async withRemote<T>(
     target: Target,
-    use: (directory: string, auth: NodeJS.ProcessEnv, defaultBranch: string) => Promise<T>,
+    use: (directory: string, auth: NodeJS.ProcessEnv, defaultBranch: string, token: string) => Promise<T>,
   ): Promise<T> {
     const { repo, branch } = target;
     const token = await this.github.token(repo, await this.github.credentials());
@@ -269,7 +305,7 @@ export class Push {
       if (branch === defaultBranch) {
         throw new Refused(`${branch} is ${repo}'s default branch; push a feature branch and open a pull request`);
       }
-      return await tempDirectory(async (directory) => use(directory, await askpass(directory, token), defaultBranch));
+      return await tempDirectory(async (directory) => use(directory, await askpass(directory, token), defaultBranch, token));
     } finally {
       await this.github.revoke(token);
     }
@@ -289,6 +325,49 @@ export class Push {
       throw new Refused(`${branch} on GitHub isn't an ancestor of ${tip.slice(0, 12)}; the gateway never force-pushes`);
     }
     return `${current}..${tip}`;
+  }
+
+  // GitHub refuses a push whose LFS pointers name objects it lacks, so the objects go up first,
+  // and only those the pushed commits point at, after their content passes the same scan.
+  private async lfs(gitDir: string, range: string, received: Received, target: { repo: string; branch: string; token: string }): Promise<number> {
+    const pointers = await pointersIn(
+      async () => (await gitOutput(gitDir, ["rev-list", "--objects", "--no-object-names", ...range.split(" ")], "")).toString("utf8"),
+      async (args, input) => gitOutput(gitDir, ["cat-file", ...args], input),
+    );
+    // A client that lacks GitHub's newest commits sends objects older commits point at too.
+    const wanted = new Map(pointers.map((pointer) => [pointer.oid, pointer.size]));
+    const usable = new Set<string>();
+    for (const object of received.objects) {
+      const size = wanted.get(object.oid);
+      if (size === object.size) usable.add(object.oid);
+      else if (size !== undefined) throw new Refused(`LFS object ${object.oid} doesn't match its pointer's size`);
+      else await rm(join(received.directory, object.oid));
+    }
+    if (pointers.length === 0) return 0;
+    if (usable.size > 0) await this.scanObjects(received.directory, range);
+    const uploaded = await uploadObjects({
+      endpoint: `${this.lfsBase}/${target.repo}.git/info/lfs`,
+      token: target.token,
+      ref: `refs/heads/${target.branch}`,
+      objects: pointers,
+      directory: received.directory,
+      available: usable,
+    });
+    this.log({ event: "lfs", repo: target.repo, branch: target.branch, pointers: pointers.length, uploaded });
+    return uploaded;
+  }
+
+  private async scanObjects(directory: string, range: string): Promise<void> {
+    const config = process.env["AGENT_PUSH_BETTERLEAKS_CONFIG"];
+    const result = await command("betterleaks", [
+      "dir", "--no-banner", ...(config === undefined ? [] : ["--config", config]), "--redact", "--verbose", "--ignore-gitleaks-allow",
+      "--log-level", "warn", ".",
+    ], directory, gitEnvironment(directory));
+    if (!result.ok) {
+      const findings = (result.stdout + result.stderr).trim().slice(-4000);
+      this.log({ event: "lfs-scan-refused", scanned: range });
+      throw new Refused(`Betterleaks found possible secrets in Git LFS objects; remove them from these commits and push again:\n${findings}`);
+    }
   }
 
   private async scan(gitDir: string, range: string): Promise<void> {

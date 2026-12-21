@@ -22,8 +22,8 @@ function configuredId(value: unknown): value is string | number {
   return (typeof value === "string" && value.length > 0) || (typeof value === "number" && value !== 0);
 }
 
-const httpAgent = new HttpAgent({ keepAlive: true, proxyEnv: process.env });
-const httpsAgent = new HttpsAgent({ keepAlive: true, proxyEnv: process.env });
+export const httpAgent = new HttpAgent({ keepAlive: true, proxyEnv: process.env });
+export const httpsAgent = new HttpsAgent({ keepAlive: true, proxyEnv: process.env });
 const MAX_API_BODY = 2 * 1024 * 1024;
 
 async function exchange(url: URL, options: RequestOptions, body: Buffer | undefined): Promise<IncomingMessage> {

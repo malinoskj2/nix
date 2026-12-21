@@ -1,9 +1,9 @@
 import assert from "node:assert/strict";
 import { execFile, execFileSync, spawn } from "node:child_process";
-import { generateKeyPairSync, randomBytes, verify } from "node:crypto";
+import { createHash, generateKeyPairSync, randomBytes, verify } from "node:crypto";
 import { once } from "node:events";
-import { mkdirSync, writeFileSync } from "node:fs";
-import { mkdir, mkdtemp, rm, stat, writeFile } from "node:fs/promises";
+import { existsSync, mkdirSync, writeFileSync } from "node:fs";
+import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { createConnection } from "node:net";
 import { tmpdir } from "node:os";
@@ -57,16 +57,42 @@ async function fixture(t: TestContext) {
   const keys = fixtureKey();
   t.after(async () => rm(root, { recursive: true, force: true }));
 
+  let port = 0;
+  const lfsStore = join(root, "lfs-store");
+  mkdirSync(lfsStore, { recursive: true });
   const serve = createServer((request, response) => {
-    request.setEncoding("utf8");
-    const parts: string[] = [];
-    request.on("data", (chunk: string) => { parts.push(chunk); });
+    const parts: Buffer[] = [];
+    request.on("data", (chunk: Buffer) => { parts.push(chunk); });
     request.on("end", () => {
-      const { method, url: path } = request;
+      const { method, url: path = "" } = request;
       const auth = request.headers.authorization;
-      const body: unknown = parts.length > 0 ? JSON.parse(parts.join("")) : null;
+      const raw = Buffer.concat(parts);
+      if (path.startsWith("/lfs-store/")) {
+        const oid = path.slice("/lfs-store/".length);
+        calls.push({ method, path, auth, body: { bytes: raw.length }, contentType: request.headers["content-type"] });
+        if (createHash("sha256").update(raw).digest("hex") !== oid) {
+          response.writeHead(422).end();
+          return;
+        }
+        writeFileSync(join(lfsStore, oid), raw);
+        response.writeHead(200).end();
+        return;
+      }
+      const body: unknown = raw.length > 0 ? JSON.parse(raw.toString("utf8")) : null;
       calls.push({ method, path, auth, body, contentType: request.headers["content-type"] });
-      if (method === "POST") {
+      if (path.startsWith("/lfs-verify/")) {
+        response.writeHead(existsSync(join(lfsStore, path.slice("/lfs-verify/".length))) ? 200 : 404).end();
+      } else if (path.endsWith("/info/lfs/objects/batch")) {
+        const objects = (body as { objects: { oid: string; size: number }[] }).objects.map(({ oid, size }) => (
+          existsSync(join(lfsStore, oid)) ? { oid, size } : {
+            oid, size, actions: {
+              upload: { href: `http://127.0.0.1:${port}/lfs-store/${oid}`, header: { Authorization: "RemoteAuth upload" } },
+              verify: { href: `http://127.0.0.1:${port}/lfs-verify/${oid}`, header: { Authorization: "RemoteAuth verify" } },
+            },
+          }));
+        response.writeHead(200, { "Content-Type": "application/vnd.git-lfs+json" });
+        response.end(JSON.stringify({ transfer: "basic", objects }));
+      } else if (method === "POST") {
         const requested = (body as { permissions: Record<string, string> }).permissions;
         if (requested["workflows"] !== undefined && !workflowsGranted) {
           response.writeHead(422, { "Content-Type": "application/json" });
@@ -87,7 +113,7 @@ async function fixture(t: TestContext) {
   await once(serve, "listening");
   const address = serve.address();
   assert(address !== null && typeof address !== "string");
-  const { port } = address;
+  port = address.port;
   t.after(() => { serve.close(); });
 
   function configure(override: Record<string, unknown> = {}): void {
@@ -99,6 +125,7 @@ async function fixture(t: TestContext) {
       protectedBranches: ["main", "master"],
       api: `http://127.0.0.1:${port}`,
       gitBase: `file://${root}/github`,
+      lfsBase: `http://127.0.0.1:${port}/lfs`,
       ...override,
     }));
   }
@@ -197,7 +224,20 @@ async function fixture(t: TestContext) {
     workflowsGranted = granted;
   }
 
-  return { branch, calls, client, grantWorkflows, commit, configure, keys, localPush, logs, omitDefaultBranch, raw, remote, remoteHead, root, socket, work };
+  // Writes the object where git-lfs keeps it and commits its pointer, without git-lfs.
+  function commitLfs(name: string, content: Buffer | string, options: { readonly store?: boolean } = {}): { oid: string; tip: string } {
+    const data = Buffer.from(content);
+    const oid = createHash("sha256").update(data).digest("hex");
+    if (options.store !== false) {
+      const path = join(work, ".git", "lfs", "objects", oid.slice(0, 2), oid.slice(2, 4), oid);
+      mkdirSync(dirname(path), { recursive: true });
+      writeFileSync(path, data);
+    }
+    const tip = commit(name, `version https://git-lfs.github.com/spec/v1\noid sha256:${oid}\nsize ${data.length}\n`);
+    return { oid, tip };
+  }
+
+  return { branch, calls, commitLfs, lfsStore, client, grantWorkflows, commit, configure, keys, localPush, logs, omitDefaultBranch, raw, remote, remoteHead, root, socket, work };
 }
 
 function fakeToken(): string {
@@ -345,6 +385,99 @@ await test("installed gateway and client", { timeout: 120_000 }, async (t) => {
     assert.equal(f.remoteHead("feature-e"), "");
   });
 
+  await scenario("Git LFS objects are scanned and uploaded before the branch", async () => {
+    const hook = join(f.remote, "hooks", "pre-receive");
+    await writeFile(hook, [
+      "#!/bin/sh",
+      "while read -r old new ref; do",
+      '  for id in $(git rev-list --objects "$new" --not --all | cut -d" " -f1); do',
+      '    oid=$(git cat-file -p "$id" 2>/dev/null | sed -n "s/^oid sha256://p")',
+      `    [ -z "$oid" ] || [ -f '${f.lfsStore}'/"$oid" ] || { echo "missing LFS object $oid" >&2; exit 1; }`,
+      "  done",
+      "done",
+      "",
+    ].join("\n"), { mode: 0o700 });
+    try {
+      f.branch("feature-lfs");
+      const image = randomBytes(4096);
+      const first = f.commitLfs("art/a.bin", image);
+      const result = await f.client();
+      assert.equal(result.code, 0, result.stderr);
+      assert.equal(f.remoteHead("feature-lfs"), first.tip);
+      const batch = f.calls.filter((entry) => entry.path?.endsWith("/objects/batch"));
+      assert.equal(batch.length, 1);
+      assert.equal(batch[0]?.path, "/lfs/owner/repo.git/info/lfs/objects/batch");
+      assert.equal(batch[0]?.auth, `Basic ${Buffer.from(`x-access-token:${TOKEN}`).toString("base64")}`);
+      assert.deepEqual((batch[0]?.body as { objects: unknown }).objects, [{ oid: first.oid, size: 4096 }]);
+      const put = f.calls.find((entry) => entry.method === "PUT");
+      assert.equal(put?.auth, "RemoteAuth upload");
+      assert.deepEqual(put?.body, { bytes: 4096 });
+      assert(f.calls.some((entry) => entry.path === `/lfs-verify/${first.oid}` && entry.auth === "RemoteAuth verify"));
+      assert(!f.logs.join("\n").includes(TOKEN));
+
+      f.calls.length = 0;
+      const second = f.commitLfs("art/b.bin", randomBytes(100));
+      git(f.work, "rm", "--quiet", "--cached", "art/a.bin");
+      const again = f.commitLfs("art/c.bin", image);
+      assert.equal(again.oid, first.oid);
+      const update = await f.client();
+      assert.equal(update.code, 0, update.stderr);
+      assert.equal(f.remoteHead("feature-lfs"), git(f.work, "rev-parse", "HEAD"));
+      assert.deepEqual(f.calls.filter((entry) => entry.method === "PUT").map((entry) => entry.path), [`/lfs-store/${second.oid}`]);
+    } finally {
+      await writeFile(hook, "#!/bin/sh\n: >hook-ran\n", { mode: 0o700 });
+    }
+  });
+
+  await scenario("a secret in a Git LFS object is refused before anything is uploaded", async () => {
+    f.branch("feature-lfs-secret");
+    const fake = fakeToken();
+    f.commitLfs("secret.env", `GITHUB_TOKEN=${fake}\n`);
+    const result = await f.client();
+    assert.equal(result.code, 1);
+    assert.match(result.stderr, /Betterleaks found possible secrets in Git LFS objects/);
+    assert(!result.stderr.includes(fake));
+    assert.equal(f.remoteHead("feature-lfs-secret"), "");
+    assert(!f.calls.some((entry) => entry.path?.includes("lfs")));
+  });
+
+  await scenario("an LFS object neither GitHub nor the checkout has is refused with no uploads", async () => {
+    f.branch("feature-lfs-missing");
+    const present = f.commitLfs("here.bin", randomBytes(64));
+    const absent = f.commitLfs("gone.bin", randomBytes(64), { store: false });
+    const corrupt = f.commitLfs("bad.bin", randomBytes(64));
+    writeFileSync(join(f.work, ".git", "lfs", "objects", corrupt.oid.slice(0, 2), corrupt.oid.slice(2, 4), corrupt.oid), randomBytes(64));
+    const result = await f.client();
+    assert.equal(result.code, 1);
+    assert.match(result.stderr, /lacks 2 LFS object/);
+    assert(result.stderr.includes(absent.oid) && result.stderr.includes(corrupt.oid) && !result.stderr.includes(present.oid));
+    assert.equal(f.remoteHead("feature-lfs-missing"), "");
+    assert(f.calls.some((entry) => entry.path?.endsWith("/objects/batch")));
+    assert(!f.calls.some((entry) => entry.method === "PUT" || entry.path?.startsWith("/lfs-verify/")));
+    assert(!existsSync(join(f.lfsStore, present.oid)));
+  });
+
+  await scenario("the gateway uploads only received LFS objects that match their id and the pushed pointers", async () => {
+    f.branch("feature-lfs-raw");
+    const real = randomBytes(32);
+    const { oid, tip } = f.commitLfs("raw.bin", real);
+    const bundle = join(f.root, "raw.bundle");
+    git(f.work, "bundle", "create", "--quiet", bundle, "refs/heads/feature-lfs-raw", "^trunk");
+    const data = await readFile(bundle);
+    const send = async (objects: { oid: string; size: number }[], payload: Buffer) => f.raw(Buffer.concat([
+      Buffer.from(`${JSON.stringify({ op: "push", repo: "owner/repo", branch: "feature-lfs-raw", tip, size: data.length, lfs: objects })}\n`),
+      data, payload,
+    ]));
+    const tampered = await send([{ oid, size: 32 }], randomBytes(32));
+    assert.deepEqual(tampered, { ok: false, error: `LFS object ${oid} doesn't match its content` });
+    const other = randomBytes(16);
+    const otherOid = createHash("sha256").update(other).digest("hex");
+    const extra = await send([{ oid: otherOid, size: 16 }, { oid, size: 32 }], Buffer.concat([other, real]));
+    assert.equal(extra.ok, true, JSON.stringify(extra));
+    assert.equal(f.remoteHead("feature-lfs-raw"), tip);
+    assert.deepEqual(f.calls.filter((entry) => entry.method === "PUT").map((entry) => entry.path), [`/lfs-store/${oid}`]);
+  });
+
   await scenario("existing branches can be fast-forwarded", async () => {
     f.branch("feature-f");
     f.commit("f.txt", "f\n");
@@ -419,7 +552,7 @@ await test("installed gateway and client", { timeout: 120_000 }, async (t) => {
   });
 
   await scenario("oversized headers are refused", async () => {
-    assert.deepEqual(await f.raw(`${"x".repeat(70_000)}\n`), { ok: false, error: "request too long" });
+    assert.deepEqual(await f.raw(`${"x".repeat(1_100_000)}\n`), { ok: false, error: "request too long" });
   });
 
   await scenario("a truncated bundle is refused", async () => {

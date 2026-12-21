@@ -1,4 +1,4 @@
-import { chmod, mkdtemp, open, readFile, rm, unlink } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, open, readFile, rm, unlink } from "node:fs/promises";
 import { createServer } from "node:net";
 import type { Socket } from "node:net";
 import { tmpdir } from "node:os";
@@ -6,6 +6,7 @@ import { join } from "node:path";
 import { inspect } from "node:util";
 import { parseArguments } from "./cli.ts";
 import { MAX_BUNDLE, MAX_HEADER, jsonObject, Refused, SocketReader, TimedOut } from "./protocol.ts";
+import { lfsManifest, receiveObjects } from "./lfs.ts";
 import { Push } from "./push.ts";
 import { peerPid } from "./unix-socket.ts";
 
@@ -50,6 +51,7 @@ async function dispatch(configPath: string, request: Record<string, unknown>, re
   if (typeof size !== "number" || !Number.isInteger(size) || size <= 0 || size > MAX_BUNDLE) {
     throw new Refused(`the bundle must be between 1 byte and ${MAX_BUNDLE >> 20} MiB`);
   }
+  const objects = lfsManifest(request["lfs"]);
   const target = await push.admit(request);
   const directory = await mkdtemp(join(tmpdir(), "agent-push-"));
   try {
@@ -60,7 +62,10 @@ async function dispatch(configPath: string, request: Record<string, unknown>, re
     } finally {
       await file.close();
     }
-    return await push.push(target, bundle);
+    const lfs = join(directory, "lfs");
+    await mkdir(lfs, { mode: 0o700 });
+    await receiveObjects(reader, objects, lfs);
+    return await push.push(target, bundle, { directory: lfs, objects });
   } finally {
     await rm(directory, { recursive: true, force: true });
   }

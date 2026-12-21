@@ -1,13 +1,17 @@
 import { spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { once } from "node:events";
 import { createReadStream } from "node:fs";
-import { access, mkdtemp, rm, stat } from "node:fs/promises";
+import { constants } from "node:fs";
+import { access, mkdtemp, open, realpath, rm, stat } from "node:fs/promises";
 import { createConnection } from "node:net";
 import type { Socket } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { parseArguments } from "./cli.ts";
+import { MAX_LFS_TOTAL, objectPath, pointersIn } from "./lfs.ts";
+import type { LfsObject } from "./lfs.ts";
 import { MAX_HEADER, jsonObject, Refused, SocketReader } from "./protocol.ts";
 import { socketWriter } from "./unix-socket.ts";
 
@@ -38,6 +42,60 @@ function git(args: readonly string[], options: { readonly allowFailure?: true } 
   return { output: result.stdout.trim(), ok: result.status === 0 };
 }
 
+function gitRaw(args: readonly string[], input: string): Buffer {
+  const result = spawnSync("safe-git", ["--bare", "-C", process.cwd(), ...args], { input, maxBuffer: 256 * 1024 * 1024 });
+  if (result.error) throw result.error;
+  if (result.status !== 0) throw new Refused(`git ${args[0]} failed: ${result.stderr.toString("utf8").trim()}`);
+  return result.stdout;
+}
+
+interface Upload {
+  readonly path: string;
+  readonly size: number;
+}
+
+// Only plain files under the main checkout's .git/lfs/objects whose content matches the pointer
+// are sent; the gateway checks them again and GitHub says which it still needs.
+async function localObject(root: string, object: LfsObject): Promise<boolean> {
+  const path = objectPath(root, object.oid);
+  try {
+    if (await realpath(path) !== path) return false;
+    const file = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+    try {
+      const info = await file.stat();
+      if (!info.isFile() || info.size !== object.size) return false;
+      const hash = createHash("sha256");
+      for await (const chunk of file.createReadStream({ autoClose: false }) as AsyncIterable<Buffer>) hash.update(chunk);
+      return hash.digest("hex") === object.oid;
+    } finally {
+      await file.close();
+    }
+  } catch {
+    return false;
+  }
+}
+
+async function lfsObjects(branch: string, excludes: readonly string[]): Promise<{ objects: LfsObject[]; uploads: Upload[] }> {
+  const pointers = await pointersIn(
+    async () => gitRaw(["rev-list", "--objects", "--no-object-names", `refs/heads/${branch}`, ...excludes], "").toString("utf8"),
+    async (args, input) => gitRaw(["cat-file", ...args], input),
+  );
+  if (pointers.length === 0) return { objects: [], uploads: [] };
+  const main = spawnSync("safe-git", ["--main-of", process.cwd()], { encoding: "utf8" });
+  if (main.error) throw main.error;
+  if (main.status !== 0) throw new Refused(`cannot find the main checkout: ${main.stderr.trim()}`);
+  const root = join(await realpath(join(main.stdout.trim(), ".git")), "lfs", "objects");
+  const present: LfsObject[] = [];
+  let total = 0;
+  for (const pointer of pointers) {
+    if (!await localObject(root, pointer)) continue;
+    total += pointer.size;
+    if (total > MAX_LFS_TOTAL) throw new Refused(`LFS objects over ${MAX_LFS_TOTAL >> 30} GiB in one push; push fewer commits at a time`);
+    present.push(pointer);
+  }
+  return { objects: present, uploads: present.map((object) => ({ path: objectPath(root, object.oid), size: object.size })) };
+}
+
 async function send(socket: Socket, chunk: Uint8Array | string): Promise<void> {
   return new Promise((resolve, reject) => {
     socket.write(chunk, (error) => {
@@ -58,12 +116,13 @@ async function readReply(socket: Socket): Promise<Record<string, unknown>> {
 async function writeRequest(
   writer: Socket,
   request: Record<string, unknown>,
-  bundle: string | undefined,
+  uploads: readonly Upload[],
   signal: AbortSignal,
 ): Promise<void> {
   await send(writer, `${JSON.stringify(request)}\n`);
-  if (bundle !== undefined) {
-    for await (const chunk of createReadStream(bundle, { signal }) as AsyncIterable<Buffer>) {
+  for (const { path, size } of uploads) {
+    if (size === 0) continue;
+    for await (const chunk of createReadStream(path, { signal, end: size - 1 }) as AsyncIterable<Buffer>) {
       await send(writer, chunk);
     }
   }
@@ -82,7 +141,7 @@ async function waitForRefusal(error: unknown, response: Promise<Record<string, u
   }
 }
 
-async function call(request: Record<string, unknown>, bundle?: string): Promise<Record<string, unknown>> {
+async function call(request: Record<string, unknown>, uploads: readonly Upload[] = []): Promise<Record<string, unknown>> {
   try {
     await access(SOCKET);
   } catch (error) {
@@ -96,7 +155,7 @@ async function call(request: Record<string, unknown>, bundle?: string): Promise<
     const transfer = new AbortController();
     try {
       const response = readReply(socket);
-      const upload = writeRequest(writer, request, bundle, transfer.signal)
+      const upload = writeRequest(writer, request, uploads, transfer.signal)
         .catch(async (error: unknown) => waitForRefusal(error, response));
       const [reply] = await Promise.all([response, upload]);
       return reply;
@@ -143,7 +202,11 @@ async function push(repo: string, branch: string, tip: string): Promise<void> {
     const bundle = join(directory, "push.bundle");
     git(["bundle", "create", "--quiet", bundle, `refs/heads/${branch}`, ...excludes]);
     const { size } = await stat(bundle);
-    const reply = await call({ op: "push", repo, branch, tip, size }, bundle);
+    const { objects, uploads } = await lfsObjects(branch, excludes);
+    const reply = await call(
+      { op: "push", repo, branch, tip, size, ...(objects.length === 0 ? {} : { lfs: objects }) },
+      [{ path: bundle, size }, ...uploads],
+    );
     process.stdout.write(`sandbox-push: ${String(reply["message"])}\n`);
   } finally {
     await rm(directory, { recursive: true, force: true });
