@@ -1,13 +1,38 @@
 ---
 name: media-gallery
-description: Present images and videos to the human in a live, mobile-friendly gallery with pinned "Needs review" and "New" sections and a full-screen swipe viewer. Use whenever you show the human three or more images or videos at once, ask them to look at or choose between renders, screenshots, recordings or generated media, or when they ask for a gallery. Also use for follow-up batches in the same task.
+description: Present images and videos to the human with pinned "Needs review" and "New" sections, as an inline page in an Orca chat for image-only batches, or in a live, mobile-friendly served gallery with a full-screen swipe viewer for video or outside Orca. Use whenever you show the human three or more images or videos at once, ask them to look at or choose between renders, screenshots, recordings or generated media, or when they ask for a gallery. Also use for follow-up batches in the same task.
 ---
 
 # Media gallery
 
+In an Orca chat, a batch of only images goes inline in your reply as a page; everything else goes to the served gallery below. See [Choose where to show a batch](#choose-where-to-show-a-batch).
+
 `media-gallery` keeps a gallery in `<repo>/.tmp/gallery/` and publishes it on the host's gallery hub, a long-running user service that serves every gallery, so links keep working after your session or sandbox ends. Each gallery has a stable link, `http://<host LAN address>:8070/g/<repo>-<hash>/`, and the hub's front page lists them all. The page polls every few seconds, so items you add, re-render or re-mark appear without a reload, highlighted. The human looks on their phone or desktop and replies in chat, referring to items by `#id`.
 
 ## Workflow
+
+### Choose where to show a batch
+
+- **Inline page in the chat**: when `ORCA_CHAT_SCRATCH_DIR` is set and writable and every item is a PNG, JPEG, GIF, WebP, AVIF, BMP or SVG still. Follow [Show images inline in an Orca chat](#show-images-inline-in-an-orca-chat). Don't also publish the batch to the served gallery.
+- **Served gallery**: when the batch holds any video or animation the chat page can't play (`.mp4`, `.webm`, `.mov`), when `ORCA_CHAT_SCRATCH_DIR` is unset or unwritable (a terminal, Codex outside Orca's chat, a host shell), or when the human asks for the gallery link or marked-up feedback. Follow [Publish a gallery for chat feedback](#publish-a-gallery-for-chat-feedback). A mixed batch goes there whole rather than split between the two.
+- **Project review**: when the human needs to record a decision, compare revisions or keep links after the worktree is gone, whatever the media.
+
+### Show images inline in an Orca chat
+
+The page follows Orca's `orca-chat-visuals` rules: Orca shows an HTML file from `ORCA_CHAT_SCRATCH_DIR` inside your reply and fills in the images it names. A page that names local images runs no scripts and loads nothing external, so it is plain HTML and CSS: sections, captions and the zoom toggle all work without JavaScript. Start from [`inline-page.html`](inline-page.html) next to this file, which shows every part below.
+
+1. Copy each image into `$ORCA_CHAT_SCRATCH_DIR` under a new name that no earlier page used, such as `<batch>-<n>-<name>.png` (`cp .tmp/hero-a.png "$ORCA_CHAT_SCRATCH_DIR/hero-pass2-1-hero-a.png"`). Orca reads images each time it shows the page, and a shared copy carries only images in that folder, so never point a page at the worktree or overwrite a name an older page shows.
+2. Check the limits before writing the page: at most 32 images, each at most 8 MB, and 16 MB together (`du -cb` on the copies). Over that, split the batch into several pages (up to 8 in one reply), putting every **Needs review** item on the first, or shrink oversized copies (`magick in.png -resize '2560x2560>' -quality 90 out.webp`) and say so in the note. A missing or over-budget image shows as a placeholder.
+3. Write one HTML file per page in `$ORCA_CHAT_SCRATCH_DIR`, with a new name such as `hero-pass2-7c1e.html` (letters, digits, `.`, `_`, `-`), under 512 KB:
+   - Name each image by its bare file name (`<img src="hero-pass2-1-hero-a.png" alt="…">`), and exactly once: every use counts against the 16 MB again. Never link to an image with `<a href>`, embed base64, or add `<script>`, CDN libraries or web fonts.
+   - Put a **Needs review** section first with every item the human must look at or decide on, each with its `ask`; then **New** for work worth seeing without a decision; then earlier or reference items, if any, in a closed `<details>` **Done** section. Leave out an empty section. Within a section, group by what the items are when that helps, with a short heading.
+   - Number items `#1`, `#2`, … and show the number on each card, so the human can answer by `#id`. Follow-up batches in the same task continue the numbering, and a re-render of an item keeps its number.
+   - Give each card its caption, `note` (what changed and what to compare) and, for generated media, a closed `<details>` **Generation** block with model, prompt and seed in selectable text.
+   - Zoom is CSS only: a visually hidden checkbox before each `<figure>`, and the image inside its `<label>`, so clicking an image widens its card to the full row and clicking again restores it.
+   - Use Orca's theme tokens with a fallback on every use (`color: var(--foreground, #171717)`), `var(--radius, 8px)` corners and `var(--border, #e5e5e5)` lines, so the page follows the chat's live theme and still reads in an ordinary browser. Never set Orca's tokens on `:root`; give local colors other names.
+   - No side padding, max-width, centering or outer card on `html`, `body` or the outermost element, and nothing sized to `100vh`. Orca fits the frame to the content up to 4000 px, then scrolls inside it, so keep thumbnails at a fixed height (180 px in the template).
+4. Show it by putting `::orca-visual{file="hero-pass2-7c1e.html" title="Hero shots, pass 2"}` on its own line in your reply, outside any code block, with a sentence saying what you need, such as "#1 and #2 need a pick". Mention the originals' absolute paths once if the human may want them on disk.
+5. When the human replies, map their `#id`s to files from your page.
 
 Use a project review when the human needs to record a decision, compare
 revisions, or keep links after a worktree is removed.
@@ -124,6 +149,8 @@ device** removes it, so later review and feedback pages need no new link.
    there.
 
 ### Publish a gallery for chat feedback
+
+Use this for video, outside an Orca chat, or when the human asks for the gallery; image-only batches in an Orca chat go [inline](#show-images-inline-in-an-orca-chat).
 
 1. Save the media under the repo's `.tmp/` as usual. In the sandbox, keep it in a shared directory (a repository under `~/projects`, `~/orca/workspaces` or `~/nix`), since the hub on the host reads the files from the same paths.
 2. For a new task, start a fresh gallery: `media-gallery init --title "<the task>"`. Skip this for follow-up batches in the same task.

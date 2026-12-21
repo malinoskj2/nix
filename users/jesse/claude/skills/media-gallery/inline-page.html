@@ -1,0 +1,89 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Hero shots, pass 2</title>
+<style>
+.mg { font-family: var(--font-sans, system-ui, sans-serif); color: var(--foreground, #171717); font-size: 13px; line-height: 1.45; }
+.mg h2 { font-size: 15px; font-weight: 600; margin: 18px 0 8px; display: flex; gap: 8px; align-items: baseline; }
+.mg > h2:first-child, .mg > section:first-child > h2 { margin-top: 0; }
+.mg h3 { font-size: 13px; font-weight: 600; margin: 12px 0 6px; color: var(--muted-foreground, #737373); }
+.mg .count { font-weight: 400; color: var(--muted-foreground, #737373); }
+.mg .lede { margin: 0 0 8px; color: var(--muted-foreground, #737373); }
+.mg .grid { position: relative; display: grid; grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); gap: 12px; }
+.mg .zoom { position: absolute; opacity: 0; width: 1px; height: 1px; pointer-events: none; }
+.mg figure { margin: 0; padding: 8px; min-width: 0; display: flex; flex-direction: column; gap: 6px; border: 1px solid var(--border, #e5e5e5); border-radius: var(--radius, 8px); background: var(--card, #fff); color: var(--card-foreground, #171717); }
+.mg .review figure { border-color: var(--primary, #171717); }
+.mg figure label { display: block; overflow: hidden; cursor: zoom-in; border-radius: calc(var(--radius, 8px) - 4px); background: var(--muted, #f5f5f5); }
+.mg figure img { display: block; width: 100%; height: 180px; object-fit: contain; }
+.mg .zoom:checked + figure { grid-column: 1 / -1; }
+.mg .zoom:checked + figure label { cursor: zoom-out; }
+.mg .zoom:checked + figure img { height: auto; max-height: 1600px; }
+.mg .zoom:focus-visible + figure label { outline: 2px solid var(--ring, #a3a3a3); outline-offset: 2px; }
+.mg .head { display: flex; gap: 6px; align-items: baseline; min-width: 0; }
+.mg .id { font: 600 12px var(--font-mono, ui-monospace, monospace); color: var(--muted-foreground, #737373); }
+.mg .cap { font-weight: 600; overflow-wrap: anywhere; }
+.mg .ask { margin: 0; padding: 4px 8px; border-radius: calc(var(--radius, 8px) - 4px); background: var(--accent, #f5f5f5); color: var(--accent-foreground, #171717); }
+.mg .note { margin: 0; color: var(--muted-foreground, #737373); }
+.mg details summary { cursor: pointer; color: var(--muted-foreground, #737373); }
+.mg .gen dl { margin: 4px 0 0; display: grid; grid-template-columns: auto 1fr; gap: 2px 8px; }
+.mg .gen dt { color: var(--muted-foreground, #737373); }
+.mg .gen dd { margin: 0; font: 12px var(--font-mono, ui-monospace, monospace); overflow-wrap: anywhere; user-select: all; }
+.mg .done { margin-top: 18px; }
+.mg .done > summary { font-size: 15px; font-weight: 600; color: var(--foreground, #171717); }
+.mg .done .grid { margin-top: 8px; }
+</style>
+</head>
+<body>
+<div class="mg">
+
+<section class="review">
+<h2>Needs review <span class="count">2</span></h2>
+<p class="lede">Warm grade at 1600x1200. Click an image to widen it.</p>
+<div class="grid">
+  <input type="checkbox" class="zoom" id="z1" aria-label="Zoom #1">
+  <figure>
+    <label for="z1"><img src="hero-pass2-1-hero-a.png" alt="#1 Tight crop"></label>
+    <div class="head"><span class="id">#1</span><span class="cap">Tight crop</span></div>
+    <p class="ask">Which crop?</p>
+    <p class="note">Cropped 10% closer than pass 1.</p>
+  </figure>
+  <input type="checkbox" class="zoom" id="z2" aria-label="Zoom #2">
+  <figure>
+    <label for="z2"><img src="hero-pass2-2-hero-b.png" alt="#2 Wide crop"></label>
+    <div class="head"><span class="id">#2</span><span class="cap">Wide crop</span></div>
+    <p class="ask">Which crop?</p>
+    <details class="gen"><summary>Generation</summary>
+      <dl><dt>model</dt><dd>flux-dev</dd><dt>prompt</dt><dd>hero on a cliff, golden hour</dd><dt>seed</dt><dd>1234</dd></dl>
+    </details>
+  </figure>
+</div>
+</section>
+
+<section>
+<h2>New <span class="count">1</span></h2>
+<h3>Background plates</h3>
+<div class="grid">
+  <input type="checkbox" class="zoom" id="z3" aria-label="Zoom #3">
+  <figure>
+    <label for="z3"><img src="hero-pass2-3-plate.png" alt="#3 Sky plate"></label>
+    <div class="head"><span class="id">#3</span><span class="cap">Sky plate</span></div>
+    <p class="note">Shared by both crops.</p>
+  </figure>
+</div>
+</section>
+
+<details class="done">
+<summary>Done <span class="count">1</span></summary>
+<div class="grid">
+  <input type="checkbox" class="zoom" id="z4" aria-label="Zoom #4">
+  <figure>
+    <label for="z4"><img src="hero-pass2-4-reference.png" alt="#4 Reference"></label>
+    <div class="head"><span class="id">#4</span><span class="cap">Reference</span></div>
+  </figure>
+</div>
+</details>
+
+</div>
+</body>
+</html>
