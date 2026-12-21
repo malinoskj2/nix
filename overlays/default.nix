@@ -45,7 +45,7 @@ in
           # The wrapper puts alsa-lib on LD_LIBRARY_PATH, which every command Claude runs inherits.
           # Unstable's libasound fails to load in release programs once unstable's glibc moves ahead.
           inherit (final) alsa-lib;
-          # TODO: drop the manifest once nixpkgs-unstable reaches 2.1.345.
+          # TODO: drop the manifest once nixpkgs-unstable reaches 2.1.354.
           manifest = final.lib.importJSON ./claude-code/manifest.zst.json;
         };
         # OpenAI's static release build, ahead of nixpkgs-unstable's 0.174.0, for gpt-6.3-astra.
