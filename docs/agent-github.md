@@ -77,15 +77,22 @@ expires on GitHub. Only
 
 ## The Apps
 
-Every App is private, has no webhook, subscribes to no events, and lacks `administration` and
-`workflows`, so no bot can change settings or rulesets or push workflow files.
+Every App is private, has no webhook, subscribes to no events, and lacks `administration`, so
+no bot can change settings or rulesets. Only `tohru-bot` holds `workflows`, so only Tohru can
+push workflow files.
 
 | App | Repository permissions |
 | --- | --- |
-| `tohru-bot` | contents, pull requests, issues: write; checks, statuses, actions: read |
+| `tohru-bot` | contents, pull requests, issues, workflows: write; checks, statuses, actions: read |
 | `kanna-bot` | pull requests, checks: write; contents, issues, actions: read |
 | `elma-bot`, `lucoa-bot` | pull requests, issues, checks: write; contents, actions: read |
 | `chad-bot1` | pull requests, issues, checks: write; contents, actions, Dependabot alerts, secret scanning alerts, code scanning alerts: read |
+
+The owner gave `tohru-bot` workflows: write (2026-12-20) so Tohru can push branches that edit
+`.github/workflows/`. A workflow edit still reaches a deploy only through the owner: deploys are
+started by hand and wait for the owner's approval of the deployment environment. The push
+gateway asks for workflows: write only for a push whose new commits add, change or remove a file
+under `.github/workflows/`, and refuses that push if GitHub doesn't grant it.
 
 The manifests are in [`pkgs/agent-github/manifests/`](../pkgs/agent-github/manifests).
 Elma and Lucoa hold no contents: write. Their evidence goes through the broker, which writes
@@ -101,7 +108,7 @@ minted for the evidence repository alone.
 | `comment` | all | Kanna only on pull requests. |
 | `issue close` | Tohru | Issues only. |
 | `pr close` | Tohru | An open pull request, never one already merged; closes it without merging, with an optional comment first. |
-| `push` | Tohru | The push gateway's rules: no default or protected branch, fast-forward only, Betterleaks over the new commits, contents: write minted for one repository and revoked afterwards. Pushed heads are recorded. |
+| `push` | Tohru | The push gateway's rules: no default or protected branch, fast-forward only, Betterleaks over the new commits, contents: write minted for one repository and revoked afterwards, plus workflows: write only when the new commits touch `.github/workflows/`. Pushed heads are recorded. |
 | `pr open` | Tohru | Head and base are plain branch names, and the head is a branch of the same repository at a commit the broker pushed (a branch that was already at that commit doesn't count). `Closes #N` is added. |
 | `review` | Kanna, Chad, Elma, Lucoa | APPROVE is refused for every bot. The SHA must be the PR's current head. |
 | `check` | Kanna `kanna/review`, Chad `chad/security`, Elma `elma/test`, Lucoa `lucoa/design` | Name fixed per bot. The SHA must be the head of an open PR in that repository. |

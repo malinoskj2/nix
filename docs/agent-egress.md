@@ -339,7 +339,10 @@ The client bundles the commits GitHub doesn't have and sends them to
   if it finds anything, printing redacted findings; `gitleaks:allow` and
   `betterleaks:allow` comments are ignored;
 - mints a token for that one repository with only `contents: write`, hands it
-  to git through `GIT_ASKPASS`, and revokes it after the push.
+  to git through `GIT_ASKPASS`, and revokes it after the push. When the new
+  commits add, change or remove a file under `.github/workflows/`, the push
+  itself gets a second token with `contents: write` and `workflows: write`,
+  and is refused if the App doesn't hold that permission.
 
 Until it is set up, every push is refused with a message saying what is
 missing. Every sandbox shares the gateway's socket, so its journal names the

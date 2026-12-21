@@ -214,13 +214,16 @@ void test("App permissions match the owner's decisions", () => {
   for (const bot of BOTS) {
     const permissions = MANIFESTS[bot].default_permissions as Record<string, string>;
     assert.equal(permissions["administration"], undefined, `${bot} has no administration`);
-    assert.equal(permissions["workflows"], undefined, `${bot} has no workflows`);
+    assert.equal(permissions["workflows"], bot === "tohru" ? "write" : undefined, `only tohru has workflows`);
     assert.equal(MANIFESTS[bot].name, bot === "chad" ? "chad-bot1" : `${bot}-bot`);
     assert.equal(object(MANIFESTS[bot])["public"], false);
     assert.ok(Object.values(readPermissions(bot)).every((level) => level === "read"));
   }
   assert.equal(granted("tohru", "contents", "write"), true);
   for (const bot of ["kanna", "elma", "lucoa", "chad"]) assert.equal(granted(bot, "contents", "write"), false, `${bot} has no contents: write`);
+  assert.equal(granted("tohru", "workflows", "write"), true);
+  for (const bot of ["kanna", "elma", "lucoa", "chad"]) assert.equal(granted(bot, "workflows", "read"), false, `${bot} has no workflows`);
+  assert.equal(readPermissions("tohru")["workflows"], undefined, "read-only tokens never carry workflows");
 });
 
 void test("each bot's socket is its identity", async (t) => {

@@ -2,12 +2,12 @@ import assert from "node:assert/strict";
 import { execFile, execFileSync, spawn } from "node:child_process";
 import { generateKeyPairSync, randomBytes, verify } from "node:crypto";
 import { once } from "node:events";
-import { writeFileSync } from "node:fs";
+import { mkdirSync, writeFileSync } from "node:fs";
 import { mkdir, mkdtemp, rm, stat, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { createConnection } from "node:net";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { createInterface } from "node:readline";
 import { test } from "node:test";
 import type { TestContext } from "node:test";
@@ -48,6 +48,7 @@ async function fixture(t: TestContext) {
   const calls: ApiCall[] = [];
   const logs: string[] = [];
   let defaultBranch: string | undefined = "trunk";
+  let workflowsGranted = true;
   const work = join(root, "work");
   const remote = join(root, "github", "owner", "repo.git");
   const socket = join(root, "push.sock");
@@ -66,8 +67,14 @@ async function fixture(t: TestContext) {
       const body: unknown = parts.length > 0 ? JSON.parse(parts.join("")) : null;
       calls.push({ method, path, auth, body, contentType: request.headers["content-type"] });
       if (method === "POST") {
+        const requested = (body as { permissions: Record<string, string> }).permissions;
+        if (requested["workflows"] !== undefined && !workflowsGranted) {
+          response.writeHead(422, { "Content-Type": "application/json" });
+          response.end(JSON.stringify({ message: "The permissions requested are not granted to this installation." }));
+          return;
+        }
         response.writeHead(201, { "Content-Type": "application/json" });
-        response.end(JSON.stringify({ token: TOKEN }));
+        response.end(JSON.stringify({ token: TOKEN, permissions: requested }));
       } else if (method === "GET") {
         response.writeHead(200, { "Content-Type": "application/json" });
         response.end(JSON.stringify({ default_branch: defaultBranch }));
@@ -97,6 +104,7 @@ async function fixture(t: TestContext) {
   }
 
   function commit(name: string, content: string): string {
+    mkdirSync(dirname(join(work, name)), { recursive: true });
     writeFileSync(join(work, name), content);
     git(work, "add", name);
     git(work, "commit", "--quiet", "-m", `change ${name}`);
@@ -185,7 +193,11 @@ async function fixture(t: TestContext) {
     defaultBranch = undefined;
   }
 
-  return { branch, calls, client, commit, configure, keys, localPush, logs, omitDefaultBranch, raw, remote, remoteHead, root, socket, work };
+  function grantWorkflows(granted: boolean): void {
+    workflowsGranted = granted;
+  }
+
+  return { branch, calls, client, grantWorkflows, commit, configure, keys, localPush, logs, omitDefaultBranch, raw, remote, remoteHead, root, socket, work };
 }
 
 function fakeToken(): string {
@@ -247,6 +259,49 @@ await test("installed gateway and client", { timeout: 120_000 }, async (t) => {
     const alreadyPushed = await f.client();
     assert.equal(alreadyPushed.code, 0, alreadyPushed.stderr);
     assert.match(alreadyPushed.stdout, /is already at/);
+  });
+
+  await scenario("a workflow change pushes with a workflows: write token", async () => {
+    f.branch("feature-wf");
+    f.commit("docs.txt", "docs\n");
+    const tip = f.commit(".github/workflows/ci.yml", "on: push\n");
+    const result = await f.client();
+    assert.equal(result.code, 0, result.stderr);
+    assert.equal(f.remoteHead("feature-wf"), tip);
+    const minted = f.calls.filter((entry) => entry.method === "POST").map((entry) => entry.body);
+    assert.deepEqual(minted, [
+      { repositories: ["repo"], permissions: { contents: "write" } },
+      { repositories: ["repo"], permissions: { contents: "write" } },
+      { repositories: ["repo"], permissions: { contents: "write", workflows: "write" } },
+    ]);
+    assert.equal(f.calls.filter((entry) => entry.method === "DELETE").length, minted.length);
+    assert.match(f.logs.join("\n"), /"workflows":true/);
+
+    f.calls.length = 0;
+    const after = f.commit("other.txt", "other\n");
+    const followUp = await f.client();
+    assert.equal(followUp.code, 0, followUp.stderr);
+    assert.equal(f.remoteHead("feature-wf"), after);
+    assert(f.calls.every((entry) => entry.method !== "POST"
+      || JSON.stringify(entry.body) === JSON.stringify({ repositories: ["repo"], permissions: { contents: "write" } })));
+  });
+
+  await scenario("a workflow deletion without the App permission fails closed", async () => {
+    f.grantWorkflows(false);
+    try {
+      f.branch("feature-wf-delete");
+      git(f.work, "merge", "--quiet", "--ff-only", "feature-wf");
+      git(f.work, "rm", "--quiet", ".github/workflows/ci.yml");
+      git(f.work, "commit", "--quiet", "-m", "drop ci");
+      const result = await f.client();
+      assert.equal(result.code, 1);
+      assert.match(result.stderr, /workflows: write/);
+      assert.match(result.stderr, /Workflows permission/);
+      assert.equal(f.remoteHead("feature-wf-delete"), "");
+      assert.equal(f.calls.filter((entry) => entry.method === "DELETE").length, 2);
+    } finally {
+      f.grantWorkflows(true);
+    }
   });
 
   await scenario("protected and default branches are refused", async () => {

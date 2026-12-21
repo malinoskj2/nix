@@ -143,6 +143,15 @@ function optionalString(value: unknown, fallback: string): string {
   return value;
 }
 
+// GitHub refuses an App's push that adds, changes or removes a workflow file unless its token holds workflows: write.
+async function changesWorkflows(gitDir: string, range: string): Promise<boolean> {
+  const { stdout } = await git(gitDir, [
+    "log", "--format=", "--name-only", "--no-renames", "-m", "--root", ...range.split(" "),
+    "--", ":(literal).github/workflows",
+  ]);
+  return stdout.trim() !== "";
+}
+
 export function validBranch(branch: string): boolean {
   return BRANCH.test(branch)
     && !branch.startsWith("refs/")
@@ -229,8 +238,18 @@ export class Push {
       if (current === tip) return { ok: true, message: `${branch} is already at ${shortTip}` };
       const scan = await this.scanRange({ gitDir, branch, tip, current, hasRemoteHeads: heads.size > 0 });
       await this.scan(gitDir, scan);
-      await git(gitDir, ["push", "--quiet", "origin", `${tip}:refs/heads/${branch}`], { auth });
-      this.log({ event: "push", repo, branch, tip, scanned: scan });
+      const workflows = await changesWorkflows(gitDir, scan);
+      if (workflows) {
+        const token = await this.github.token(repo, await this.github.credentials(), { workflows: true });
+        try {
+          await git(gitDir, ["push", "--quiet", "origin", `${tip}:refs/heads/${branch}`], { auth: await askpass(directory, token) });
+        } finally {
+          await this.github.revoke(token);
+        }
+      } else {
+        await git(gitDir, ["push", "--quiet", "origin", `${tip}:refs/heads/${branch}`], { auth });
+      }
+      this.log({ event: "push", repo, branch, tip, scanned: scan, workflows });
       return { ok: true, pushed: true, message: `pushed ${shortTip} to ${repo} ${branch}` };
     });
   }

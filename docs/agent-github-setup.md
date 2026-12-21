@@ -141,7 +141,8 @@ create and approve pull requests** off.
 For a public repository, also set **Settings → Moderation options → Interaction limits** to
 collaborators only for six months, with a reminder to renew it.
 
-The `ci` workflow file has to come from you: no App can push `.github/workflows/`.
+The first `ci` workflow file has to come from you. Of the Apps, only `tohru-bot` holds
+workflows: write, so Tohru can push later workflow edits on a branch for your review.
 
 ## 6. Turn on the inbox
 

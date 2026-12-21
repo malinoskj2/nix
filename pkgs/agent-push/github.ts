@@ -143,15 +143,34 @@ export class GitHub {
     }
   }
 
-  async token(repo: string, credentials: AppCredentials): Promise<string> {
-    const reply = await this.request(
-      "POST",
-      `/app/installations/${credentials.installationId}/access_tokens`,
-      `Bearer ${await this.jwt(credentials)}`,
-      { repositories: [repo.split("/")[1]], permissions: { contents: "write" } },
-    );
+  async token(repo: string, credentials: AppCredentials, options: { readonly workflows?: boolean } = {}): Promise<string> {
+    const workflows = options.workflows === true;
+    const missing = `this push changes .github/workflows/, which needs the GitHub App's workflows: write; `
+      + "the owner has to grant the App the Workflows permission and accept it on the installation";
+    let reply: Record<string, unknown>;
+    try {
+      reply = await this.request(
+        "POST",
+        `/app/installations/${credentials.installationId}/access_tokens`,
+        `Bearer ${await this.jwt(credentials)}`,
+        {
+          repositories: [repo.split("/")[1]],
+          permissions: workflows ? { contents: "write", workflows: "write" } : { contents: "write" },
+        },
+      );
+    } catch (error) {
+      if (workflows && error instanceof Refused) throw new Refused(`${missing} (${error.message})`, { cause: error });
+      throw error;
+    }
     const token = reply["token"];
     if (typeof token !== "string" || !token) throw new Refused("GitHub gave no installation token");
+    if (workflows) {
+      const granted = reply["permissions"];
+      if (typeof granted !== "object" || granted === null || (granted as Record<string, unknown>)["workflows"] !== "write") {
+        await this.revoke(token);
+        throw new Refused(missing);
+      }
+    }
     return token;
   }
 
