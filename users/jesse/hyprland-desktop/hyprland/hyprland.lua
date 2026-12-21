@@ -33,13 +33,16 @@ end
 
 -- Wine otherwise picks the portrait display at (0, 0) as primary. AION's fullscreen
 -- rendering then gets pillarboxed even when its outer window is on the main display.
+-- Xwayland forgets the primary when its output goes away, and creates the new one some time after
+-- these events, so an immediate xrandr alone can miss it.
 local function set_xwayland_primary()
-  hl.exec_cmd(nix.xrandr .. " --output " .. nix.outputs.main .. " --primary")
+  local xrandr = nix.xrandr .. " --output " .. nix.outputs.main .. " --primary"
+  hl.exec_cmd("for delay in 0 0.5 2.5; do sleep $delay; " .. xrandr .. "; done")
 end
 
-hl.on("hyprland.start", set_xwayland_primary)
-hl.on("config.reloaded", set_xwayland_primary)
-hl.on("monitor.layout_changed", set_xwayland_primary)
+for _, event in ipairs({ "hyprland.start", "config.reloaded", "monitor.added", "monitor.layout_changed" }) do
+  hl.on(event, set_xwayland_primary)
+end
 
 -- The side monitor gets a named workspace of its own, so it never takes a numbered one.
 hl.workspace_rule({
