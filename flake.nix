@@ -64,7 +64,7 @@
       type = "github";
       owner = "nixos";
       repo = "nixpkgs";
-      rev = "a349d4b3ce421fa2a68b233bf13609665ebf0884";
+      rev = "23bf3288d87fd6d46b0f2ef6e7050b770839f5d6";
     };
     nixpkgs-hyprland = {
       type = "github";
