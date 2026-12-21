@@ -1345,3 +1345,89 @@ test('a further completed reopen in quarantine preserves both the worktree and a
   assert.equal(readFileSync(join(work, 'notes.txt'), 'utf8'), 'original\n')
   assert.equal(readFileSync(backup, 'utf8'), 'original\n')
 })
+
+function startFailed(runId) {
+  const identity = { dispatchId: 'ctx_start_failed', taskId: 'task_start_failed', runId }
+  const row = {
+    ...identity, workerState: 'failed', dispatchStatus: 'failed',
+    agentTerminalHandle: null, terminalState: null, resource: null,
+    projection: {
+      ...identity, workspace: null, host: { kind: 'local', id: 'local' }, outcome: 'failed',
+      liveness: { verdict: 'unverifiable', reason: 'missing_status' },
+      resource: { state: 'absent', reason: 'not_materialized' },
+    },
+  }
+  const show = {
+    dispatch: { ...identity, id: identity.dispatchId, status: 'failed', assigneeHandle: null },
+    worker: {
+      dispatchId: identity.dispatchId, state: 'failed', stage: 'start_failed', worktreeId: null,
+      agentTerminalHandle: null, effects: [], residualResources: [],
+    },
+    observation: { status: 'unattached', exactWorker: false }, projection: null, terminalResource: null,
+  }
+  return { row, show }
+}
+
+function startFailedAccounting(bound, change = () => {}) {
+  const data = bound ? workerAccounting() : { 'worker-list': {}, 'worker-show': {} }
+  const scope = bound ? data['worker-list'].first.result.scope : { source: 'all' }
+  const failed = startFailed(bound ? scope.run : 'run_elsewhere')
+  const other = { dispatchId: 'ctx_other', runId: 'run_elsewhere', projection: { workspace: { id: 'other' } } }
+  const rows = bound ? [...data['worker-list'].first.result.workers, failed.row] : [other, failed.row]
+  change(failed)
+  if (bound) {
+    data['worker-list'].first = page(rows, scope, 3, 'second')
+    data['worker-list'].second.result.page.total = 3
+  } else {
+    data['worker-list'].first = page(rows, scope)
+  }
+  data['worker-show'].ctx_start_failed = { ok: true, result: failed.show }
+  return data
+}
+
+test('an unrelated Dispatch that failed before it had a workspace does not block closeout', (t) => {
+  for (const bound of [false, true]) {
+    const initial = startFailedAccounting(bound)
+    const dry = fixture(t, 'idle', ['--dry-run'], { initial })
+    assert.equal(dry.result.status, 0, `${bound}: ${dry.result.stderr}`)
+    assert(existsSync(dry.work))
+    const { result, work, backup } = fixture(t, 'idle', [], { initial })
+    assert.equal(result.status, 0, `${bound}: ${result.stderr}`)
+    assert(!existsSync(work))
+    assert.equal(readFileSync(backup, 'utf8'), 'original\n')
+  }
+})
+
+test('a Dispatch without a workspace still blocks unless worker-show proves it never had one', (t) => {
+  for (const [reason, change] of Object.entries({
+    running: ({ row }) => { row.workerState = 'running'; row.dispatchStatus = 'dispatched' },
+    completed: ({ row }) => { row.workerState = 'succeeded'; row.dispatchStatus = 'completed' },
+    live: ({ row }) => { row.projection.liveness = { verdict: 'live', source: 'agent_status' } },
+    terminal: ({ row }) => { row.agentTerminalHandle = 'terminal9' },
+    terminalState: ({ row }) => { row.terminalState = 'reclaimable' },
+    owned: ({ row }) => { row.projection.resource = { state: 'owned', id: 'resource9' } },
+    remote: ({ row }) => { row.projection.host.kind = 'remote' },
+    federated: ({ row }) => { row.coordinatedFrom = 'elsewhere' },
+    noProjection: ({ row }) => { delete row.projection },
+    showMissing: ({ show }) => { for (const key of Object.keys(show)) delete show[key] },
+    showStatus: ({ show }) => { show.dispatch.status = 'dispatched' },
+    showOtherTask: ({ show }) => { show.dispatch.taskId = 'task_other' },
+    showWorktree: ({ show }) => { show.worker.worktreeId = 'fixture' },
+    showWorktreeEffect: ({ show }) => { show.worker.effects = [{ kind: 'worktree', id: 'repo::/elsewhere' }] },
+    showMalformedEffects: ({ show }) => { show.worker.effects = null },
+    showResidual: ({ show }) => { show.worker.residualResources = [{ kind: 'terminal', id: 'terminal9' }] },
+    showTerminal: ({ show }) => { show.worker.agentTerminalHandle = 'terminal9' },
+    showResource: ({ show }) => { show.terminalResource = { id: 'resource9', worktreeId: 'fixture' } },
+    showLive: ({ show }) => { show.observation.status = 'live' },
+    showProjection: ({ show }) => { show.projection = { dispatchId: 'ctx_start_failed', workspace: { id: 'fixture' } } },
+  })) {
+    for (const bound of [false, true]) {
+      const initial = startFailedAccounting(bound, change)
+      const { result, work, backup } = fixture(t, 'idle', ['--skip-idle-check'], { initial })
+      assert.equal(result.status, 1, `${reason} ${bound}`)
+      assert.match(result.stderr, /cannot verify Orca worker accounting/u, `${reason} ${bound}`)
+      assert.equal(readFileSync(join(work, 'notes.txt'), 'utf8'), 'original\n', reason)
+      assert(!existsSync(backup), reason)
+    }
+  }
+})

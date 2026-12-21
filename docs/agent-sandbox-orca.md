@@ -638,7 +638,10 @@ In a bot chat, Orca links that Run and the original task to the checkout
 instance even when the coordinator has no terminal. Closeout checks every
 worker in that checkout, including follow-ups. Each must have finished,
 exited and been released with a captured or empty terminal archive. If
-automatic release is pending, retry after it completes. Closeout never
+automatic release is pending, retry after it completes. A Dispatch Orca
+lists without a workspace blocks every closeout, unless its start failed
+before Orca created a worktree or terminal for it, which `worker-show`
+must confirm. Closeout never
 clears keep-open or stops a worker. The legacy `--skip-idle-check` option
 is still accepted and all safety checks still run.
 
