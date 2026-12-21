@@ -736,6 +736,25 @@ void test("K1/H1: a required check with no App ID configured fails closed", asyn
   assert.equal(w.fake.writes.length, 0);
 });
 
+void test("with no required checks, merge still refuses failing or running checks, drafts and a moved head", async (t) => {
+  const w = await world({ requiredChecks: [] });
+  t.after(w.close);
+  tohruPull(w, 44);
+  const merge = async (sha = SHA2) => error(await w.ask("tohru", { op: "merge", repo: REPO, number: 44, sha }));
+  w.fake.addCheckRun(SHA2, { name: "ci", conclusion: "failure", app: { id: ACTIONS } });
+  assert.match(await merge(), /checks failed.*ci/);
+  w.fake.addCheckRun(SHA2, { name: "ci", status: "in_progress", conclusion: null, app: { id: ACTIONS } });
+  assert.match(await merge(), /still running.*ci/);
+  w.fake.addCheckRun(SHA2, { name: "ci", conclusion: "success", app: { id: ACTIONS } });
+  w.fake.pullPatches.set(`${REPO.toLowerCase()}#44`, { draft: true });
+  assert.match(await merge(), /is a draft/);
+  w.fake.pullPatches.delete(`${REPO.toLowerCase()}#44`);
+  assert.match(await merge(SHA1), /head is/);
+  assert.equal(w.fake.writes.length, 0);
+  assert.equal(await merge(), "");
+  assert.deepEqual(w.fake.writes.at(-1)?.body, { sha: SHA2, merge_method: "rebase" });
+});
+
 void test("K1/H1: the inbox reports a required check only from its bound App", async (t) => {
   const w = await world();
   t.after(w.close);

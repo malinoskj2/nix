@@ -102,6 +102,7 @@ in
       enable = true;
       ownerUserId = 41254238;
       evidence.repo = "malinoskj2/agent-evidence";
+      requiredChecks = [ ];
       clones."malinoskj2/social-hub" = "/home/jesse/projects/social-hub";
       clones."malinoskj2/house-in-the-rain" = "/home/jesse/projects/house-in-the-rain";
       bots = {
