@@ -675,8 +675,8 @@ Treat a bump as a hardware change and test it on the device.
   cheap model: the bot's `participationModel`, else the cheapest its account
   lists. Every run is tool-free and keeps no session: Claude with `--tools ""`,
   `--strict-mcp-config` and `--no-session-persistence`; Codex `exec
-  --ephemeral -s read-only` with the shell, web, apps, plugins, hooks, memories
-  and every MCP server its `mcp list` names turned off; host Antigravity in
+  --ephemeral -s read-only` with the shell, web, apps, plugins, hooks, subagents, memories,
+  memory import and every MCP server its `mcp list` names turned off; host Antigravity in
   print mode with a strict, deny-all `--settings`. Each runs from an empty
   temporary folder with Orca's hooks off, and the prompt carries the room as
   fenced, untrusted text and only the bot's public name and role, never its

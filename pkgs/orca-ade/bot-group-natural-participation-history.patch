@@ -1465,7 +1465,7 @@ diff --git a/src/main/bots/bot-group-participation-cli-harnesses.ts b/src/main/b
 index 0831a172e3d..809d737888f 100644
 --- a/src/main/bots/bot-group-participation-cli-harnesses.ts
 +++ b/src/main/bots/bot-group-participation-cli-harnesses.ts
-@@ -61,11 +61,23 @@ const ClaudeJsonEnvelopeSchema = lazyZodSchema(() =>
+@@ -70,11 +70,23 @@ const ClaudeJsonEnvelopeSchema = lazyZodSchema(() =>
      type: z.string().optional(),
      subtype: z.string().optional(),
      is_error: z.boolean().optional(),
@@ -1489,7 +1489,7 @@ index 0831a172e3d..809d737888f 100644
  const CodexMcpListSchema = lazyZodSchema(() => z.array(z.looseObject({ name: z.string() })))
  const CODEX_DOTTED_MCP_NAME = /^[A-Za-z0-9_:/@-]+$/
  
-@@ -90,25 +102,39 @@ function parseClaudeStructuredOutput(
+@@ -99,25 +111,39 @@ function parseClaudeStructuredOutput(
    if (!envelope.success) {
      return { status: 'invalid_output', reason: 'claude_invalid_json_envelope' }
    }

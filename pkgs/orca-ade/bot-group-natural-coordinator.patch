@@ -4264,7 +4264,7 @@ diff --git a/src/main/bots/nix-bot-group-participation-harnesses.test.ts b/src/m
 index 92970ba4fe1..4e510ade088 100644
 --- a/src/main/bots/nix-bot-group-participation-harnesses.test.ts
 +++ b/src/main/bots/nix-bot-group-participation-harnesses.test.ts
-@@ -468,7 +468,12 @@ describe('harness execution isolation and capability checks', () => {
+@@ -471,7 +471,12 @@ describe('harness execution isolation and capability checks', () => {
        const direct = await runParticipationHarness(
          {
            agent,
