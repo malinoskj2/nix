@@ -18,9 +18,10 @@ Restart OpenCode after a complete service stop/start, which replaces the key.
 | `local-basalt/qwen4-35b-a3b-aktor-ram` | Qwen 4 aktor RAM | RAM (`ple-io ram`) |
 | `local-basalt/qwen4-35b-a3b-aktor-12g` | Qwen 4 aktor NVMe 12G | SSD (`ple-io direct`) |
 | `local-basalt/muse-glimmer-1.5` | Muse Glimmer 1.5 | dense, none |
+| `local-basalt/muse-glimmer-1.5-uncensored` | Muse Glimmer 1.5 Uncensored | dense, none |
 
 The 12G aliases are described in [Half-VRAM aliases](#half-vram-aliases), and
-Muse Glimmer 1.5 in [its own section](#muse-glimmer-15).
+Muse Glimmer 1.5 and its uncensored pack in [their own section](#muse-glimmer-15).
 
 The uncensored aliases use the single catalog entry `qwen4-35b-a3b-uncensored`.
 The aktor aliases are a separate option, described in
@@ -246,6 +247,22 @@ Apache-2.0) with text, image and video input, tools and reasoning effort
 
 It shares the listener, key, bridge, staging, SSD-only rule, idle unload and
 the exclusive group with the Qwen 4 aliases.
+
+`local-basalt/muse-glimmer-1.5-uncensored` serves an abliterated Muse Glimmer
+1.5 with exactly the flags above, from its own pack:
+
+- Pack: the catalog entry `muse-glimmer-1.5-30b-uncensored` pins
+  `pfrdn/Muse-Glimmer-1.5-30B-NVFP4-Uncensored-Basalt` at
+  `58bcc6426fb90d12c27ce8a0742fb564e8ca09f6`, file
+  `Muse-Glimmer-1.5-30B-NVFP4-Uncensored.basalt`, 19,307,681,277 bytes, SHA-256
+  `4cdbe76038ec152c90b0c27214aa3a79970500ea32f98437c18c88ef2c134efc`. It is a
+  pack of Bzzimmy/Muse-Glimmer-1.5-30B-NVFP4-Uncensored. Against the official
+  pack only the `attn_output` and `ffn_down` weights of all 52 layers and their
+  scales differ, requantized after removing one refusal direction; the
+  tokenizer, chat template, vision tower and DFlash 2 drafter are
+  byte-identical, so it needs the same Basalt 0.10.0 or later.
+- License: Apache-2.0, with Meta's Muse Glimmer usage policy still applying.
+  Its safety refusals are removed.
 
 ## Process lifetime
 

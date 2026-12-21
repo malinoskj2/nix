@@ -197,6 +197,33 @@
               ]
             }
           }
+        },
+        "muse-glimmer-1.5-uncensored": {
+          "name": "Muse Glimmer 1.5 Uncensored",
+          "limit": {
+            "context": 1048576,
+            "output": 32768
+          },
+          "capabilities": {
+            "tools": true,
+            "input": [
+              "text",
+              "image",
+              "video"
+            ],
+            "output": [
+              "text"
+            ],
+            "reasoning": {
+              "supported": true,
+              "effort": [
+                "low",
+                "medium",
+                "high",
+                "xhigh"
+              ]
+            }
+          }
         }
       }
     }
