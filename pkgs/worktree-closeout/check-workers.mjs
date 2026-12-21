@@ -275,6 +275,34 @@ function coordinator(scope, worktree) {
   throw Error('cannot verify this coordinator owns the worker Run')
 }
 
+// A Dispatch whose start failed before Orca created a worktree or terminal
+// belongs to no workspace. worker-show must agree that no worktree was ever
+// recorded or left behind; anything else without a workspace stays unknown.
+function neverMaterialized(row) {
+  const { dispatchId, projection } = row
+  if (row.workerState !== 'failed' || row.dispatchStatus !== 'failed' || !present(row.taskId) ||
+      row.resource != null || row.terminalState != null || row.agentTerminalHandle != null ||
+      row.coordinatedFrom != null || row.server != null ||
+      projection?.dispatchId !== dispatchId || projection.taskId !== row.taskId || projection.runId !== row.runId ||
+      projection.workspace != null || projection.host?.kind !== 'local' || projection.outcome !== 'failed' ||
+      projection.liveness?.verdict === 'live' || projection.resource?.state !== 'absent' ||
+      projection.resource.reason !== 'not_materialized') {
+    return false
+  }
+  const current = inspect('worker-show', '--dispatch', dispatchId)
+  const { worker, dispatch, observation, projection: latest } = current
+  const worktreeEffect = effects => !Array.isArray(effects) ||
+    effects.some(effect => typeof effect?.kind !== 'string' || effect.kind === 'worktree')
+  return dispatch?.id === dispatchId && dispatch.runId === row.runId && dispatch.taskId === row.taskId &&
+    dispatch.status === 'failed' && worker?.dispatchId === dispatchId && worker.state === 'failed' &&
+    worker.worktreeId == null && worker.agentTerminalHandle == null && !worktreeEffect(worker.effects) &&
+    isDeepStrictEqual(worker.residualResources, []) && current.terminalResource == null &&
+    current.coordinatedFrom == null && current.server == null &&
+    ['unattached', 'missing', 'exited'].includes(observation?.status) &&
+    (latest == null || (latest.dispatchId === dispatchId && latest.workspace == null &&
+      latest.resource?.state === 'absent' && latest.liveness?.verdict !== 'live'))
+}
+
 function check(worktree) {
   const { scope, rows } = inventory()
   const lineage = worktree.workspaceLineage ?? worktree.lineage
@@ -283,7 +311,10 @@ function check(worktree) {
   const matches = rows.filter(row => {
     const workspace = row.projection?.workspace?.id
     const resource = row.resource?.worktreeId
-    if (!present(workspace) && !present(resource)) throw Error(`unknown workspace for ${row.dispatchId}`)
+    if (!present(workspace) && !present(resource)) {
+      if (neverMaterialized(row)) return false
+      throw Error(`unknown workspace for ${row.dispatchId}`)
+    }
     return [workspace, resource].some(key => key === worktree.id || key === worktree.path ||
       key?.endsWith('::' + worktree.path))
   })
