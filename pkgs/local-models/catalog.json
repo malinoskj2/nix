@@ -2287,6 +2287,139 @@
         "DINOv3 License. Hugging Face access requires approval. Redistribution requires a copy of the license and prominent attribution as \"Built with DINOv3\"."
       ]
     },
+    "dinov3-vits16": {
+      "enabled": true,
+      "kind": "component",
+      "files": [
+        {
+          "repository": "facebook/dinov3-vits16-pretrain-lvd1689m",
+          "revision": "114c1379950215c8b35dfcd4e90a5c251dde0d32",
+          "path": ".gitattributes",
+          "target": ".gitattributes",
+          "size": 1519,
+          "gitSha1": "a6344aac8c09253b3b630fb776ae94478aa0275b",
+          "imports": []
+        },
+        {
+          "repository": "facebook/dinov3-vits16-pretrain-lvd1689m",
+          "revision": "114c1379950215c8b35dfcd4e90a5c251dde0d32",
+          "path": "LICENSE.md",
+          "target": "LICENSE.md",
+          "size": 7503,
+          "gitSha1": "f531b1e6b5ab2318957bbf8ad1bda9f800a23e17",
+          "imports": []
+        },
+        {
+          "repository": "facebook/dinov3-vits16-pretrain-lvd1689m",
+          "revision": "114c1379950215c8b35dfcd4e90a5c251dde0d32",
+          "path": "README.md",
+          "target": "README.md",
+          "size": 14519,
+          "gitSha1": "e1b5c4aff2cb20b55b90fc6c496d462358d0f620",
+          "imports": []
+        },
+        {
+          "repository": "facebook/dinov3-vits16-pretrain-lvd1689m",
+          "revision": "114c1379950215c8b35dfcd4e90a5c251dde0d32",
+          "path": "config.json",
+          "target": "config.json",
+          "size": 743,
+          "gitSha1": "fdff48569812f3cbadf253762565c4ce9dacddac",
+          "imports": []
+        },
+        {
+          "repository": "facebook/dinov3-vits16-pretrain-lvd1689m",
+          "revision": "114c1379950215c8b35dfcd4e90a5c251dde0d32",
+          "path": "model.safetensors",
+          "target": "model.safetensors",
+          "size": 86406384,
+          "sha256": "4610ad75edef83e75afdebf162d148dc628045ea6cbb83d67d4708c709c4f91d",
+          "imports": []
+        },
+        {
+          "repository": "facebook/dinov3-vits16-pretrain-lvd1689m",
+          "revision": "114c1379950215c8b35dfcd4e90a5c251dde0d32",
+          "path": "preprocessor_config.json",
+          "target": "preprocessor_config.json",
+          "size": 585,
+          "gitSha1": "0126173c1ab7b75bbd9102e37de8a56ffe0a012b",
+          "imports": []
+        }
+      ],
+      "dependencies": [],
+      "compatibility": "unverified",
+      "loader": "Transformers AutoModel and AutoImageProcessor (DINOv3ViTModel) from the alias directory. See usage notes.",
+      "gated": true,
+      "store": "media",
+      "extras": {
+        "usage": "usage/dinov3-vits16.md"
+      },
+      "notes": [
+        "DINOv3 License. Hugging Face access requires approval. Redistribution requires a copy of the license and prominent attribution as \"Built with DINOv3\"."
+      ]
+    },
+    "vjepa2-vitl-fpc64-256": {
+      "enabled": true,
+      "kind": "component",
+      "files": [
+        {
+          "repository": "facebook/vjepa2-vitl-fpc64-256",
+          "revision": "b3c1679b7c34d3255ef3547f27c7b226aefab26f",
+          "path": ".gitattributes",
+          "target": ".gitattributes",
+          "size": 1519,
+          "gitSha1": "a6344aac8c09253b3b630fb776ae94478aa0275b",
+          "imports": []
+        },
+        {
+          "repository": "facebook/vjepa2-vitl-fpc64-256",
+          "revision": "b3c1679b7c34d3255ef3547f27c7b226aefab26f",
+          "path": "README.md",
+          "target": "README.md",
+          "size": 3204,
+          "gitSha1": "299d801adb80d717fa69af169ba8bbe19e9d871c",
+          "imports": []
+        },
+        {
+          "repository": "facebook/vjepa2-vitl-fpc64-256",
+          "revision": "b3c1679b7c34d3255ef3547f27c7b226aefab26f",
+          "path": "config.json",
+          "target": "config.json",
+          "size": 785,
+          "gitSha1": "668b8313f1fba53d2e40c8ef22782b8ca0f461ba",
+          "imports": []
+        },
+        {
+          "repository": "facebook/vjepa2-vitl-fpc64-256",
+          "revision": "b3c1679b7c34d3255ef3547f27c7b226aefab26f",
+          "path": "model.safetensors",
+          "target": "model.safetensors",
+          "size": 1303947864,
+          "sha256": "25466aef85727d16546c6cf8c99f12fcfad9cbca8225d45f23685e2e025b786b",
+          "imports": []
+        },
+        {
+          "repository": "facebook/vjepa2-vitl-fpc64-256",
+          "revision": "b3c1679b7c34d3255ef3547f27c7b226aefab26f",
+          "path": "video_preprocessor_config.json",
+          "target": "video_preprocessor_config.json",
+          "size": 1298,
+          "gitSha1": "c5dd15b27643a7fd207aa6f59373f255036b9a8b",
+          "imports": []
+        }
+      ],
+      "dependencies": [],
+      "compatibility": "unverified",
+      "loader": "Transformers AutoModel and AutoVideoProcessor (VJEPA2Model) from the alias directory. See usage notes.",
+      "gated": false,
+      "store": "media",
+      "extras": {
+        "usage": "usage/vjepa2-vitl-fpc64-256.md"
+      },
+      "notes": [
+        "MIT. Official V-JEPA 2 ViT-L/16 self-supervised video encoder, 64 frames at 256 px. Leaves out the 5.1 GB original/model.pth training checkpoint and the example notebooks."
+      ]
+    },
     "pixal3d": {
       "enabled": true,
       "kind": "pipeline",
