@@ -6,11 +6,11 @@
   versionCheckHook,
 }:
 let
-  version = "0.177.3";
+  version = "0.179.0";
   target = stdenvNoCC.hostPlatform.rust.rustcTargetSpec;
   hashes = {
-    x86_64-linux = "sha256-OFrSO6blyD/s09uo4B8Dsao/htGD4IKKDnr4aZ8NuFA=";
-    aarch64-linux = "sha256-osyAy4T3KSFtDFIwSss1jN5vCJmxUwa7yB6ZXs7lUAI=";
+    x86_64-linux = "sha256-QVvdEVKZm21Uw2mG+48Lb88O1t/R/eq28xNyc88es88=";
+    aarch64-linux = "sha256-LgMSSnO9BeMy/KHYK+zNzcBYkOw2KfupGapARL7H0Xk=";
   };
   muslTarget = builtins.replaceStrings [ "-gnu" ] [ "-musl" ] target;
   src = fetchurl {
