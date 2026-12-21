@@ -9,18 +9,18 @@
 let
   # https://storage.googleapis.com/antigravity-public/antigravity-cli/latest names the version,
   # and <version>/manifest.json its build and each platform's sha512.
-  version = "1.5.28";
-  build = "5300824985960448";
+  version = "1.6.2";
+  build = "5778170989903872";
 
   artifact =
     {
       x86_64-linux = {
         path = "linux-x64/cli_linux_x64.tar.gz";
-        sha512 = "531de3d10db2123d5225be89beb713a805514901e60ccdf68076b0c45628072d9fe865a043b736bcb5c5a14438bfa2f379896c3e5adb05d669025c52c0fe6da1";
+        sha512 = "633c68d5991e3dd0ffd5bb938a52539799c85c708ab16f63ab74d8da6598f1904024befd492a56e88c5eff42df36df1bdb6a2d80b488e6a2a07d6ea1b6990663";
       };
       aarch64-linux = {
         path = "linux-arm/cli_linux_arm64.tar.gz";
-        sha512 = "d002fa522ce8e2b13c894bfd4fd194bdea490b663d9f4e0a4c2969bde956664dea71f6edb469ec01a15f4990f299b2c874d79f03c740cfd71cc42959ed09019a";
+        sha512 = "659f28cc81887313a07db82fde37ed58adf5897635754a6d483b646cda41c46571ea6c387c1d334dfd9ff954e7e291560ce0337553e2b39786972c3ab46a1ce4";
       };
     }
     .${stdenv.hostPlatform.system};
