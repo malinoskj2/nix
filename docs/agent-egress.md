@@ -353,7 +353,10 @@ The client bundles the commits GitHub doesn't have and sends them to
   with the same token) which it lacks, and refuses, uploading nothing, when
   GitHub lacks one the client didn't send (run `git lfs fetch` and push
   again). It only follows upload and verify actions over HTTPS, without
-  redirects.
+  redirects. As git-lfs does, an action without its own `Authorization`, for
+  an object the reply didn't mark `authenticated`, gets the push's token, but
+  only on the batch API's origin (GitHub's verify callback); storage hosts
+  only ever see the headers GitHub gave them.
 
 Until it is set up, every push is refused with a message saying what is
 missing. Every sandbox shares the gateway's socket, so its journal names the
