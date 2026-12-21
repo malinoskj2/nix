@@ -6,7 +6,7 @@
       type = "github";
       owner = "Lyndeno";
       repo = "apple-fonts.nix";
-      rev = "bb48908cfaac574598fdeb92878da5d1d4bbe922";
+      rev = "c6bd9b441f569d6d439c19183af9621bf00d5ac5";
       inputs.nixpkgs.follows = "nixpkgs";
     };
     catppuccin = {
@@ -94,7 +94,7 @@
       type = "github";
       owner = "malinoskj2";
       repo = "tohru";
-      rev = "1bd69e9e5c23605c735531c8c4c253e6c33d1b61";
+      rev = "582201767895f05a1d18cdaee974105155fd6983";
       # Its plugin must build against the same Hyprland as the desktop.
       inputs.hyprland-nixpkgs.follows = "nixpkgs-hyprland";
     };
