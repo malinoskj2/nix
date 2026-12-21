@@ -12091,6 +12091,109 @@
         "Meta DeFormer-M (revision 5e8783ca), 152.5M parameters in FP32, 12-stem music source separation (drums, bass, vocals, piano, ac_guitar, e_guitar, wind, pitched_perc, keys, sitar, sfx, strings) of 44.1 kHz stereo in 4 s windows with overlap-add.",
         "CC-BY-NC 4.0 for weights and code: non-commercial use only, with attribution. The model card carries Meta's access form, but Hub gating was off at this revision; if Meta enables it, sync reports the repository blocked until Jesse accepts the form on the host account."
       ]
+    },
+    "rife-4.25-4.26": {
+      "enabled": true,
+      "kind": "checkpoint",
+      "files": [
+        {
+          "repository": "Comfy-Org/Frame-Interpolation",
+          "revision": "aa7009be4d1471ea0bac91d6fe4d7e4b637cbbfc",
+          "path": "README.md",
+          "target": "README.md",
+          "size": 2169,
+          "gitSha1": "f7328b9f29227815c50248b1c70b7e5a3164b12b",
+          "imports": []
+        },
+        {
+          "repository": "Comfy-Org/Frame-Interpolation",
+          "revision": "aa7009be4d1471ea0bac91d6fe4d7e4b637cbbfc",
+          "path": "frame_interpolation/rife_v4.25.safetensors",
+          "target": "rife_v4.25.safetensors",
+          "size": 22674688,
+          "sha256": "1505884b9bdae956795430d2a70f7e2317b2abd8f130f8cfdb35a5759f909481",
+          "imports": []
+        },
+        {
+          "repository": "Comfy-Org/Frame-Interpolation",
+          "revision": "aa7009be4d1471ea0bac91d6fe4d7e4b637cbbfc",
+          "path": "frame_interpolation/rife_v4.25_heavy.safetensors",
+          "target": "rife_v4.25_heavy.safetensors",
+          "size": 86669816,
+          "sha256": "40aa1838b91531f829caaac026f40d9d2e2f1eb12b65d1d6029a58ae4c703191",
+          "imports": []
+        },
+        {
+          "repository": "Comfy-Org/Frame-Interpolation",
+          "revision": "aa7009be4d1471ea0bac91d6fe4d7e4b637cbbfc",
+          "path": "frame_interpolation/rife_v4.26.safetensors",
+          "target": "rife_v4.26.safetensors",
+          "size": 22674688,
+          "sha256": "151874592c877740e5db11522f4514df569eeafb0a0fcb2696f16e9e8d317c94",
+          "imports": []
+        },
+        {
+          "repository": "Comfy-Org/Frame-Interpolation",
+          "revision": "aa7009be4d1471ea0bac91d6fe4d7e4b637cbbfc",
+          "path": "frame_interpolation/rife_v4.26_heavy.safetensors",
+          "target": "rife_v4.26_heavy.safetensors",
+          "size": 22908216,
+          "sha256": "d2448f68503134b8c7c5430ce6032d6c76681a9a72f0ea8e0a56c7bee813482f",
+          "imports": []
+        }
+      ],
+      "dependencies": [],
+      "compatibility": "unverified",
+      "loader": "ComfyUI v0.49.3's comfy_extras/frame_interpolation_models/ifnet.py (IFNet with detect_rife_config), through the usage notes' script for any output rate or the FrameInterpolationModelLoader node for integer multiples. Practical-RIFE doesn't load these files. See usage notes.",
+      "store": "media",
+      "extras": {
+        "usage": "usage/frame-interpolation.md",
+        "sources": [
+          "Comfy-Org/ComfyUI"
+        ]
+      },
+      "notes": [
+        "RIFE 4.25 and 4.26, each in standard and heavy form, FP32: frame interpolation at any timestep, such as 24 to 48 or 60 fps. Start with rife_v4.25.safetensors, upstream's default.",
+        "MIT (Copyright (c) 2021 hzwer), which Practical-RIFE's README extends to its model files; it doesn't list the heavy files. The Hub card says other (mit-and-apache-2.0)."
+      ]
+    },
+    "film-net-fp16": {
+      "enabled": true,
+      "kind": "checkpoint",
+      "files": [
+        {
+          "repository": "Comfy-Org/Frame-Interpolation",
+          "revision": "aa7009be4d1471ea0bac91d6fe4d7e4b637cbbfc",
+          "path": "README.md",
+          "target": "README.md",
+          "size": 2169,
+          "gitSha1": "f7328b9f29227815c50248b1c70b7e5a3164b12b",
+          "imports": []
+        },
+        {
+          "repository": "Comfy-Org/Frame-Interpolation",
+          "revision": "aa7009be4d1471ea0bac91d6fe4d7e4b637cbbfc",
+          "path": "frame_interpolation/film_net_fp16.safetensors",
+          "target": "film_net_fp16.safetensors",
+          "size": 68882302,
+          "sha256": "f226e51375dc839d4b40e5c3d63da560dd1ea1c962364ec78f5adf2d05db05c0",
+          "imports": []
+        }
+      ],
+      "dependencies": [],
+      "compatibility": "unverified",
+      "loader": "ComfyUI v0.49.3's comfy_extras/frame_interpolation_models/film_net.py (FILMNet), through the usage notes' script or the FrameInterpolationModelLoader node. See usage notes.",
+      "store": "media",
+      "extras": {
+        "usage": "usage/frame-interpolation.md",
+        "sources": [
+          "Comfy-Org/ComfyUI"
+        ]
+      },
+      "notes": [
+        "Google FILM in FP16: frame interpolation for large motion, trained only for the midpoint, so use it for 24 to 48 fps and rife-4.25-4.26 for 60.",
+        "Apache-2.0 for google-research/frame-interpolation, with no separate statement on the weights. The Hub card says other (mit-and-apache-2.0)."
+      ]
     }
   },
   "runtimeSources": {
@@ -12116,6 +12219,7 @@
     "abhinand5/parley-voice-agent": "7f414db921f3ced982a7c18b8ba654683005a7ee",
     "fishaudio/fish-realtime": "062d240559d4446204c5b88ef2ceecc5de17580b",
     "vllm-project/vllm-omni": "8f5d0191c4204a01c4399c1d442937b2c67a054a",
-    "facebookresearch/DeFormer": "479901744958475bca09d0c1e52ae088752fb056"
+    "facebookresearch/DeFormer": "479901744958475bca09d0c1e52ae088752fb056",
+    "Comfy-Org/ComfyUI": "a75193d3fb7218b5bc53d8be6f2542a6cbcc5def"
   }
 }
