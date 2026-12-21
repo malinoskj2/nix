@@ -11261,6 +11261,754 @@
           "gitSha1": "78c42bab62ab96db1a37fdf7cd77eef4a41075bc"
         }
       ]
+    },
+    "fish-realtime1-mini-thinker": {
+      "enabled": true,
+      "kind": "checkpoint",
+      "files": [
+        {
+          "repository": "fishaudio/realtime1-mini-thinker",
+          "revision": "ef956067ef3ec89fc59d9391719b5472854d8a59",
+          "path": ".gitattributes",
+          "target": ".gitattributes",
+          "size": 1570,
+          "gitSha1": "52373fe24473b1aa44333d318f578ae6bf04b49b",
+          "imports": []
+        },
+        {
+          "repository": "fishaudio/realtime1-mini-thinker",
+          "revision": "ef956067ef3ec89fc59d9391719b5472854d8a59",
+          "path": "LICENSE",
+          "target": "LICENSE",
+          "size": 19918,
+          "gitSha1": "65e8159a864ffc2c02e5d00f0146c998da524f0a",
+          "imports": []
+        },
+        {
+          "repository": "fishaudio/realtime1-mini-thinker",
+          "revision": "ef956067ef3ec89fc59d9391719b5472854d8a59",
+          "path": "README.md",
+          "target": "README.md",
+          "size": 12442,
+          "gitSha1": "f6581443d6f221e350c4da7ea89b26245968faf6",
+          "imports": []
+        },
+        {
+          "repository": "fishaudio/realtime1-mini-thinker",
+          "revision": "ef956067ef3ec89fc59d9391719b5472854d8a59",
+          "path": "chat_template.jinja",
+          "target": "chat_template.jinja",
+          "size": 7756,
+          "gitSha1": "a585dec894e63da457d9440ec6aa7caa16d20860",
+          "imports": []
+        },
+        {
+          "repository": "fishaudio/realtime1-mini-thinker",
+          "revision": "ef956067ef3ec89fc59d9391719b5472854d8a59",
+          "path": "config.json",
+          "target": "config.json",
+          "size": 5041,
+          "gitSha1": "5ded60c9178279c80707faf00cfeda109884888e",
+          "imports": []
+        },
+        {
+          "repository": "fishaudio/realtime1-mini-thinker",
+          "revision": "ef956067ef3ec89fc59d9391719b5472854d8a59",
+          "path": "model-00001-of-00015.safetensors",
+          "target": "model-00001-of-00015.safetensors",
+          "size": 4472675824,
+          "sha256": "1b6eb643fcf073f71d898265132aa71eadb8eef9cbc9d0d26d6f7e9ca4eb5429",
+          "imports": []
+        },
+        {
+          "repository": "fishaudio/realtime1-mini-thinker",
+          "revision": "ef956067ef3ec89fc59d9391719b5472854d8a59",
+          "path": "model-00002-of-00015.safetensors",
+          "target": "model-00002-of-00015.safetensors",
+          "size": 5043302808,
+          "sha256": "1931d240cd9aca3c96bf143d52e4db580299429b91451dfdd5c4439d05799450",
+          "imports": []
+        },
+        {
+          "repository": "fishaudio/realtime1-mini-thinker",
+          "revision": "ef956067ef3ec89fc59d9391719b5472854d8a59",
+          "path": "model-00003-of-00015.safetensors",
+          "target": "model-00003-of-00015.safetensors",
+          "size": 5043302808,
+          "sha256": "66c8727f28098a1654c54370f9d2329b018af8dd9ce43a18c253a3c084b7603b",
+          "imports": []
+        },
+        {
+          "repository": "fishaudio/realtime1-mini-thinker",
+          "revision": "ef956067ef3ec89fc59d9391719b5472854d8a59",
+          "path": "model-00004-of-00015.safetensors",
+          "target": "model-00004-of-00015.safetensors",
+          "size": 5043302760,
+          "sha256": "88804646610e3d77e0b0d721abfd8dd2d839a7898e19173072d1bea5c39971d4",
+          "imports": []
+        },
+        {
+          "repository": "fishaudio/realtime1-mini-thinker",
+          "revision": "ef956067ef3ec89fc59d9391719b5472854d8a59",
+          "path": "model-00005-of-00015.safetensors",
+          "target": "model-00005-of-00015.safetensors",
+          "size": 5056213224,
+          "sha256": "21c383b2595d1043653dbddba0e50cb65c986a442fb961323cc7f41fef1729fb",
+          "imports": []
+        },
+        {
+          "repository": "fishaudio/realtime1-mini-thinker",
+          "revision": "ef956067ef3ec89fc59d9391719b5472854d8a59",
+          "path": "model-00006-of-00015.safetensors",
+          "target": "model-00006-of-00015.safetensors",
+          "size": 5043302864,
+          "sha256": "11426b439254dfd2bb3854fb57331cbabee198566921cb1b5d4cfc4dc2bd0e6e",
+          "imports": []
+        },
+        {
+          "repository": "fishaudio/realtime1-mini-thinker",
+          "revision": "ef956067ef3ec89fc59d9391719b5472854d8a59",
+          "path": "model-00007-of-00015.safetensors",
+          "target": "model-00007-of-00015.safetensors",
+          "size": 5043302864,
+          "sha256": "9cfe17400470ff23dc71a27dc00ffc7db4f9f85aa526aea9eafdfcb1d1dac93b",
+          "imports": []
+        },
+        {
+          "repository": "fishaudio/realtime1-mini-thinker",
+          "revision": "ef956067ef3ec89fc59d9391719b5472854d8a59",
+          "path": "model-00008-of-00015.safetensors",
+          "target": "model-00008-of-00015.safetensors",
+          "size": 5043302864,
+          "sha256": "d4745fe4b0b33ba8717b301382f8f3d65f78b67e64ac99d5d19616dda7ac81a9",
+          "imports": []
+        },
+        {
+          "repository": "fishaudio/realtime1-mini-thinker",
+          "revision": "ef956067ef3ec89fc59d9391719b5472854d8a59",
+          "path": "model-00009-of-00015.safetensors",
+          "target": "model-00009-of-00015.safetensors",
+          "size": 5056213224,
+          "sha256": "9eb28b6443c0b45224e22361fdae85c79975b531a7cc472105478a7e56cedbfb",
+          "imports": []
+        },
+        {
+          "repository": "fishaudio/realtime1-mini-thinker",
+          "revision": "ef956067ef3ec89fc59d9391719b5472854d8a59",
+          "path": "model-00010-of-00015.safetensors",
+          "target": "model-00010-of-00015.safetensors",
+          "size": 5043302864,
+          "sha256": "affda7fcc92bc9dc1bc51fc9b3a0af7ca197ae5f99c178fca17c29be7346065b",
+          "imports": []
+        },
+        {
+          "repository": "fishaudio/realtime1-mini-thinker",
+          "revision": "ef956067ef3ec89fc59d9391719b5472854d8a59",
+          "path": "model-00011-of-00015.safetensors",
+          "target": "model-00011-of-00015.safetensors",
+          "size": 5043302864,
+          "sha256": "98ad8eeefbdf8c00cade694039aa200786a4dbc340bb21ca38c79f34015b90d3",
+          "imports": []
+        },
+        {
+          "repository": "fishaudio/realtime1-mini-thinker",
+          "revision": "ef956067ef3ec89fc59d9391719b5472854d8a59",
+          "path": "model-00012-of-00015.safetensors",
+          "target": "model-00012-of-00015.safetensors",
+          "size": 5043302864,
+          "sha256": "5877425cbe563659a5b879867f176015e9fa96d270afd41bb26ba43f8d0b5b54",
+          "imports": []
+        },
+        {
+          "repository": "fishaudio/realtime1-mini-thinker",
+          "revision": "ef956067ef3ec89fc59d9391719b5472854d8a59",
+          "path": "model-00013-of-00015.safetensors",
+          "target": "model-00013-of-00015.safetensors",
+          "size": 5056213224,
+          "sha256": "39a5d169143363fafd5cd324753d5d1d17482ba58b00ccc6c3df7d71aad31a9d",
+          "imports": []
+        },
+        {
+          "repository": "fishaudio/realtime1-mini-thinker",
+          "revision": "ef956067ef3ec89fc59d9391719b5472854d8a59",
+          "path": "model-00014-of-00015.safetensors",
+          "target": "model-00014-of-00015.safetensors",
+          "size": 4978784440,
+          "sha256": "71cd79fe8b6302fbb478507539893c1a1042ffdb6ec3cf7cbcef792a893356ae",
+          "imports": []
+        },
+        {
+          "repository": "fishaudio/realtime1-mini-thinker",
+          "revision": "ef956067ef3ec89fc59d9391719b5472854d8a59",
+          "path": "model-00015-of-00015.safetensors",
+          "target": "model-00015-of-00015.safetensors",
+          "size": 2329287520,
+          "sha256": "f1d5226ebec22e64b430810b3a12bf4a3872ae4b9715a6d1e9f7a3c92634ec28",
+          "imports": []
+        },
+        {
+          "repository": "fishaudio/realtime1-mini-thinker",
+          "revision": "ef956067ef3ec89fc59d9391719b5472854d8a59",
+          "path": "model.safetensors.index.json",
+          "target": "model.safetensors.index.json",
+          "size": 184088,
+          "gitSha1": "97df03572cbf9f70de605f95262e8b0f1c2836c0",
+          "imports": []
+        },
+        {
+          "repository": "fishaudio/realtime1-mini-thinker",
+          "revision": "ef956067ef3ec89fc59d9391719b5472854d8a59",
+          "path": "tokenizer.json",
+          "target": "tokenizer.json",
+          "size": 20787031,
+          "sha256": "56859ab30e3663e812839d283275075d27470571cf2f8692d6a5687f4dd43c58",
+          "imports": []
+        },
+        {
+          "repository": "fishaudio/realtime1-mini-thinker",
+          "revision": "ef956067ef3ec89fc59d9391719b5472854d8a59",
+          "path": "tokenizer_config.json",
+          "target": "tokenizer_config.json",
+          "size": 103090,
+          "gitSha1": "a35023f669cfddee9659ad72856ab7f7f70d1e4f",
+          "imports": []
+        }
+      ],
+      "dependencies": [],
+      "compatibility": "unverified",
+      "loader": "Custom fish_omni architecture (FishOmniModel) with no auto_map: transformers AutoModel cannot load it. Runners are vLLM-Omni's fish_realtime model or a local audio.cpp GGUF conversion; 72 GB of BF16 does not fit one 32 GB card. See usage notes.",
+      "gated": false,
+      "store": "media",
+      "extras": {
+        "usage": "usage/fish-realtime1-mini.md",
+        "sources": [
+          "vllm-project/vllm-omni",
+          "fishaudio/fish-realtime"
+        ]
+      },
+      "notes": [
+        "Official Fish Audio Realtime1-Mini-Thinker (r4 weights, revision ef956067), 35B-A3B speech-in, text and tool-call out, with the causal streaming audio encoder and a 1-layer MTP head. BF16 reference and conversion source.",
+        "Fish Audio Community License 1.1 (FACL): research, non-commercial and commercial use below USD 500,000 annual revenue; no Hosted Service without a separate licence; outputs may not train or distil other speech, turn-detection or audio models. Redistribution needs the LICENSE, the NOTICE attribution and \"Built with Fish Audio\"."
+      ]
+    },
+    "fish-realtime1-mini-thinker-exl3-4.0bpw": {
+      "enabled": true,
+      "kind": "checkpoint",
+      "files": [
+        {
+          "repository": "aktor-lab/Fish-Realtime1-Mini-Thinker-EXL3-4.0bpw",
+          "revision": "319663aaf60af4a8c99428cf5e3d1ed716bda371",
+          "path": ".gitattributes",
+          "target": ".gitattributes",
+          "size": 1696,
+          "gitSha1": "5dfea222fb197d9d7bb54a7a6286fa03114545c4",
+          "imports": []
+        },
+        {
+          "repository": "aktor-lab/Fish-Realtime1-Mini-Thinker-EXL3-4.0bpw",
+          "revision": "319663aaf60af4a8c99428cf5e3d1ed716bda371",
+          "path": "LICENSE",
+          "target": "LICENSE",
+          "size": 19918,
+          "gitSha1": "65e8159a864ffc2c02e5d00f0146c998da524f0a",
+          "imports": []
+        },
+        {
+          "repository": "aktor-lab/Fish-Realtime1-Mini-Thinker-EXL3-4.0bpw",
+          "revision": "319663aaf60af4a8c99428cf5e3d1ed716bda371",
+          "path": "LICENSE-Apache-2.0.txt",
+          "target": "LICENSE-Apache-2.0.txt",
+          "size": 11358,
+          "gitSha1": "d645695673349e3947e8e5ae42332d0ac3164cd7",
+          "imports": []
+        },
+        {
+          "repository": "aktor-lab/Fish-Realtime1-Mini-Thinker-EXL3-4.0bpw",
+          "revision": "319663aaf60af4a8c99428cf5e3d1ed716bda371",
+          "path": "NOTICE",
+          "target": "NOTICE",
+          "size": 2839,
+          "gitSha1": "8145b9dc02d4f11a39223ab0621b68cbfe1de7b8",
+          "imports": []
+        },
+        {
+          "repository": "aktor-lab/Fish-Realtime1-Mini-Thinker-EXL3-4.0bpw",
+          "revision": "319663aaf60af4a8c99428cf5e3d1ed716bda371",
+          "path": "README.md",
+          "target": "README.md",
+          "size": 5751,
+          "gitSha1": "d6299a66509c6fd59cec019298260c061248c9af",
+          "imports": []
+        },
+        {
+          "repository": "aktor-lab/Fish-Realtime1-Mini-Thinker-EXL3-4.0bpw",
+          "revision": "319663aaf60af4a8c99428cf5e3d1ed716bda371",
+          "path": "SHA256SUMS",
+          "target": "SHA256SUMS",
+          "size": 2156,
+          "gitSha1": "34a54ccc0d57399ce4ee66f6b4614ef25a09fa72",
+          "imports": []
+        },
+        {
+          "repository": "aktor-lab/Fish-Realtime1-Mini-Thinker-EXL3-4.0bpw",
+          "revision": "319663aaf60af4a8c99428cf5e3d1ed716bda371",
+          "path": "USAGE.md",
+          "target": "USAGE.md",
+          "size": 3995,
+          "gitSha1": "3ad2a27a0d97afd814a51c8041f7c7c410da05d3",
+          "imports": []
+        },
+        {
+          "repository": "aktor-lab/Fish-Realtime1-Mini-Thinker-EXL3-4.0bpw",
+          "revision": "319663aaf60af4a8c99428cf5e3d1ed716bda371",
+          "path": "chat_template.jinja",
+          "target": "chat_template.jinja",
+          "size": 7756,
+          "gitSha1": "a585dec894e63da457d9440ec6aa7caa16d20860",
+          "imports": []
+        },
+        {
+          "repository": "aktor-lab/Fish-Realtime1-Mini-Thinker-EXL3-4.0bpw",
+          "revision": "319663aaf60af4a8c99428cf5e3d1ed716bda371",
+          "path": "config.json",
+          "target": "config.json",
+          "size": 3150,
+          "gitSha1": "8a3dac1a27c51137aae330d321a57d58f72e6d75",
+          "imports": []
+        },
+        {
+          "repository": "aktor-lab/Fish-Realtime1-Mini-Thinker-EXL3-4.0bpw",
+          "revision": "319663aaf60af4a8c99428cf5e3d1ed716bda371",
+          "path": "fish_config.json",
+          "target": "fish_config.json",
+          "size": 5041,
+          "gitSha1": "5ded60c9178279c80707faf00cfeda109884888e",
+          "imports": []
+        },
+        {
+          "repository": "aktor-lab/Fish-Realtime1-Mini-Thinker-EXL3-4.0bpw",
+          "revision": "319663aaf60af4a8c99428cf5e3d1ed716bda371",
+          "path": "model-00001-of-00011.safetensors",
+          "target": "model-00001-of-00011.safetensors",
+          "size": 1886968369,
+          "sha256": "e1e0cb78cb1b1de8e85fbb91bc0bfbcf6c403d604d2956645c44871be32af463",
+          "imports": []
+        },
+        {
+          "repository": "aktor-lab/Fish-Realtime1-Mini-Thinker-EXL3-4.0bpw",
+          "revision": "319663aaf60af4a8c99428cf5e3d1ed716bda371",
+          "path": "model-00002-of-00011.safetensors",
+          "target": "model-00002-of-00011.safetensors",
+          "size": 2130500216,
+          "sha256": "1d72dc6656ef15678bbf593422e799bff9a49e416d26d86c00f892d03ce677fd",
+          "imports": []
+        },
+        {
+          "repository": "aktor-lab/Fish-Realtime1-Mini-Thinker-EXL3-4.0bpw",
+          "revision": "319663aaf60af4a8c99428cf5e3d1ed716bda371",
+          "path": "model-00003-of-00011.safetensors",
+          "target": "model-00003-of-00011.safetensors",
+          "size": 2127031532,
+          "sha256": "0a6f7277a556810157f532b18fc078f7194a97ae90986ee711917559bae9426d",
+          "imports": []
+        },
+        {
+          "repository": "aktor-lab/Fish-Realtime1-Mini-Thinker-EXL3-4.0bpw",
+          "revision": "319663aaf60af4a8c99428cf5e3d1ed716bda371",
+          "path": "model-00004-of-00011.safetensors",
+          "target": "model-00004-of-00011.safetensors",
+          "size": 2130515794,
+          "sha256": "25bc2a417c72cc78a7bb4e28a6f2681b940b13cf2180e0ce631eb997b910be32",
+          "imports": []
+        },
+        {
+          "repository": "aktor-lab/Fish-Realtime1-Mini-Thinker-EXL3-4.0bpw",
+          "revision": "319663aaf60af4a8c99428cf5e3d1ed716bda371",
+          "path": "model-00005-of-00011.safetensors",
+          "target": "model-00005-of-00011.safetensors",
+          "size": 2130515794,
+          "sha256": "8eb055515ed0dd6cb4bf83a5839699d496a8c13d2ae857104086c56d68902080",
+          "imports": []
+        },
+        {
+          "repository": "aktor-lab/Fish-Realtime1-Mini-Thinker-EXL3-4.0bpw",
+          "revision": "319663aaf60af4a8c99428cf5e3d1ed716bda371",
+          "path": "model-00006-of-00011.safetensors",
+          "target": "model-00006-of-00011.safetensors",
+          "size": 2130515746,
+          "sha256": "81e23c4807eea13c94e47408ade22c8eb8dc674d3f475215775feb6eae341b8b",
+          "imports": []
+        },
+        {
+          "repository": "aktor-lab/Fish-Realtime1-Mini-Thinker-EXL3-4.0bpw",
+          "revision": "319663aaf60af4a8c99428cf5e3d1ed716bda371",
+          "path": "model-00007-of-00011.safetensors",
+          "target": "model-00007-of-00011.safetensors",
+          "size": 2127040850,
+          "sha256": "ac29c5f0280a0580786fa4fe32523b3c3a917ca15c98e90206517463c15278a2",
+          "imports": []
+        },
+        {
+          "repository": "aktor-lab/Fish-Realtime1-Mini-Thinker-EXL3-4.0bpw",
+          "revision": "319663aaf60af4a8c99428cf5e3d1ed716bda371",
+          "path": "model-00008-of-00011.safetensors",
+          "target": "model-00008-of-00011.safetensors",
+          "size": 2130515794,
+          "sha256": "6c83168e551ea5c05d454a7938ea69f9b8347f6ecac8a7839ec371c93c0a09fe",
+          "imports": []
+        },
+        {
+          "repository": "aktor-lab/Fish-Realtime1-Mini-Thinker-EXL3-4.0bpw",
+          "revision": "319663aaf60af4a8c99428cf5e3d1ed716bda371",
+          "path": "model-00009-of-00011.safetensors",
+          "target": "model-00009-of-00011.safetensors",
+          "size": 2139255075,
+          "sha256": "ac5139d5ebd01d7e084ad6f332c303218c7ea6a62dd6631b484bedd79f6d4499",
+          "imports": []
+        },
+        {
+          "repository": "aktor-lab/Fish-Realtime1-Mini-Thinker-EXL3-4.0bpw",
+          "revision": "319663aaf60af4a8c99428cf5e3d1ed716bda371",
+          "path": "model-00010-of-00011.safetensors",
+          "target": "model-00010-of-00011.safetensors",
+          "size": 2145840637,
+          "sha256": "2a2e6396c9f4a3257fe3bf6a991ae75a1a4bd6fd5c3b1a83ef96342684e2c876",
+          "imports": []
+        },
+        {
+          "repository": "aktor-lab/Fish-Realtime1-Mini-Thinker-EXL3-4.0bpw",
+          "revision": "319663aaf60af4a8c99428cf5e3d1ed716bda371",
+          "path": "model-00011-of-00011.safetensors",
+          "target": "model-00011-of-00011.safetensors",
+          "size": 235965896,
+          "sha256": "d725b69e7960a45354035ddc38ea628ba835d0bf34272fedccff1aa747cb623e",
+          "imports": []
+        },
+        {
+          "repository": "aktor-lab/Fish-Realtime1-Mini-Thinker-EXL3-4.0bpw",
+          "revision": "319663aaf60af4a8c99428cf5e3d1ed716bda371",
+          "path": "model.safetensors.index.json",
+          "target": "model.safetensors.index.json",
+          "size": 13523114,
+          "sha256": "a891827e4027cc77a2cf74b6df42dc4bb414f10f2921af8eaceecffc391bdf2e",
+          "imports": []
+        },
+        {
+          "repository": "aktor-lab/Fish-Realtime1-Mini-Thinker-EXL3-4.0bpw",
+          "revision": "319663aaf60af4a8c99428cf5e3d1ed716bda371",
+          "path": "quantization_config.json",
+          "target": "quantization_config.json",
+          "size": 30688617,
+          "sha256": "55886a4d59c8b4c7d195df070f9ad59f421a364a4780daa624eb7e873604ffab",
+          "imports": []
+        },
+        {
+          "repository": "aktor-lab/Fish-Realtime1-Mini-Thinker-EXL3-4.0bpw",
+          "revision": "319663aaf60af4a8c99428cf5e3d1ed716bda371",
+          "path": "run_fish.py",
+          "target": "run_fish.py",
+          "size": 7444,
+          "gitSha1": "173c3d9e4c5927fdc1888db6ff3afa95091b43fd",
+          "imports": []
+        },
+        {
+          "repository": "aktor-lab/Fish-Realtime1-Mini-Thinker-EXL3-4.0bpw",
+          "revision": "319663aaf60af4a8c99428cf5e3d1ed716bda371",
+          "path": "tokenizer.json",
+          "target": "tokenizer.json",
+          "size": 20787031,
+          "sha256": "56859ab30e3663e812839d283275075d27470571cf2f8692d6a5687f4dd43c58",
+          "imports": []
+        },
+        {
+          "repository": "aktor-lab/Fish-Realtime1-Mini-Thinker-EXL3-4.0bpw",
+          "revision": "319663aaf60af4a8c99428cf5e3d1ed716bda371",
+          "path": "tokenizer_config.json",
+          "target": "tokenizer_config.json",
+          "size": 103090,
+          "gitSha1": "a35023f669cfddee9659ad72856ab7f7f70d1e4f",
+          "imports": []
+        }
+      ],
+      "dependencies": [],
+      "compatibility": "unverified",
+      "loader": "MiaAI-Lab ExLlamaV3 fork 63b32f00 with the repository's run_fish.py copied out of the alias (it writes fish_audio_example/ beside itself) and --model \"$MODEL_LOAD_ROOT/fish-realtime1-mini-thinker-exl3-4.0bpw\". The audio path needs vLLM-Omni's fish_realtime audio_encoder.py and audio_frontend.py. See usage notes.",
+      "gated": false,
+      "store": "media",
+      "extras": {
+        "usage": "usage/fish-realtime1-mini.md",
+        "sources": [
+          "MiaAI-Lab/exllamav3",
+          "vllm-project/vllm-omni"
+        ]
+      },
+      "notes": [
+        "Community EXL3 4.0 bpw quantization by aktor-lab of fishaudio/realtime1-mini-thinker at ef956067ef3ec89fc59d9391719b5472854d8a59, the revision fish-realtime1-mini-thinker pins. Language weights EXL3; all 525 audio encoder tensors and the 785 MTP tensors are the original BF16. Its SHA256SUMS matches the Hub LFS digests.",
+        "Fish Audio Community License 1.1 (FACL): research, non-commercial and commercial use below USD 500,000 annual revenue; no Hosted Service without a separate licence; outputs may not train or distil other speech, turn-detection or audio models. Redistribution needs the LICENSE, the NOTICE attribution and \"Built with Fish Audio\"."
+      ]
+    },
+    "fish-realtime1-mini-atd": {
+      "enabled": true,
+      "kind": "checkpoint",
+      "files": [
+        {
+          "repository": "fishaudio/realtime1-mini-atd",
+          "revision": "3fd38d6f911f669452215168e4f97811acee70f7",
+          "path": ".gitattributes",
+          "target": ".gitattributes",
+          "size": 1931,
+          "gitSha1": "2ac152bbf78088be28db481919a5f74cbf76adf1",
+          "imports": []
+        },
+        {
+          "repository": "fishaudio/realtime1-mini-atd",
+          "revision": "3fd38d6f911f669452215168e4f97811acee70f7",
+          "path": "LICENSE",
+          "target": "LICENSE",
+          "size": 19918,
+          "gitSha1": "65e8159a864ffc2c02e5d00f0146c998da524f0a",
+          "imports": []
+        },
+        {
+          "repository": "fishaudio/realtime1-mini-atd",
+          "revision": "3fd38d6f911f669452215168e4f97811acee70f7",
+          "path": "NOTICE",
+          "target": "NOTICE",
+          "size": 3230,
+          "gitSha1": "d26e2f4ef5c20f7900cbd79dc927da8bb40d1f83",
+          "imports": []
+        },
+        {
+          "repository": "fishaudio/realtime1-mini-atd",
+          "revision": "3fd38d6f911f669452215168e4f97811acee70f7",
+          "path": "README.md",
+          "target": "README.md",
+          "size": 8725,
+          "gitSha1": "308eccc3c8ef6cc6eca4313d52e9b26e8854718b",
+          "imports": []
+        },
+        {
+          "repository": "fishaudio/realtime1-mini-atd",
+          "revision": "3fd38d6f911f669452215168e4f97811acee70f7",
+          "path": "SHA256SUMS",
+          "target": "SHA256SUMS",
+          "size": 2048,
+          "gitSha1": "ca81f96e7abf1386edb00f3280c8b63712197230",
+          "imports": []
+        },
+        {
+          "repository": "fishaudio/realtime1-mini-atd",
+          "revision": "3fd38d6f911f669452215168e4f97811acee70f7",
+          "path": "audio_encoder_fish_atd.py",
+          "target": "audio_encoder_fish_atd.py",
+          "size": 18978,
+          "gitSha1": "a3279445475a0b1995e0b163b0e8326b9ac5d513",
+          "imports": []
+        },
+        {
+          "repository": "fishaudio/realtime1-mini-atd",
+          "revision": "3fd38d6f911f669452215168e4f97811acee70f7",
+          "path": "audio_mel.py",
+          "target": "audio_mel.py",
+          "size": 11856,
+          "gitSha1": "47c5eb42d050d40c83d89796a995d244e72d096d",
+          "imports": []
+        },
+        {
+          "repository": "fishaudio/realtime1-mini-atd",
+          "revision": "3fd38d6f911f669452215168e4f97811acee70f7",
+          "path": "config.json",
+          "target": "config.json",
+          "size": 5300,
+          "gitSha1": "a2eee612b4d4ce855ab4e007d85edf692d2fb81d",
+          "imports": []
+        },
+        {
+          "repository": "fishaudio/realtime1-mini-atd",
+          "revision": "3fd38d6f911f669452215168e4f97811acee70f7",
+          "path": "configuration_fish_atd.py",
+          "target": "configuration_fish_atd.py",
+          "size": 10997,
+          "gitSha1": "2afb699693f963563a19b074900448784c0c2f7d",
+          "imports": []
+        },
+        {
+          "repository": "fishaudio/realtime1-mini-atd",
+          "revision": "3fd38d6f911f669452215168e4f97811acee70f7",
+          "path": "decode_chain.py",
+          "target": "decode_chain.py",
+          "size": 11030,
+          "gitSha1": "f8039487b60c0061f70db58fba44dcd5a9632bad",
+          "imports": []
+        },
+        {
+          "repository": "fishaudio/realtime1-mini-atd",
+          "revision": "3fd38d6f911f669452215168e4f97811acee70f7",
+          "path": "examples/reference_chunks_multiturn_reset.jsonl",
+          "target": "examples/reference_chunks_multiturn_reset.jsonl",
+          "size": 92574,
+          "gitSha1": "fbb7592e01f4762c2c33140cf1459143ecbc8608",
+          "imports": []
+        },
+        {
+          "repository": "fishaudio/realtime1-mini-atd",
+          "revision": "3fd38d6f911f669452215168e4f97811acee70f7",
+          "path": "examples/reference_chunks_preroll0.jsonl",
+          "target": "examples/reference_chunks_preroll0.jsonl",
+          "size": 22316,
+          "gitSha1": "bf0df2614891dc43585cd14a619a65f96b54b08f",
+          "imports": []
+        },
+        {
+          "repository": "fishaudio/realtime1-mini-atd",
+          "revision": "3fd38d6f911f669452215168e4f97811acee70f7",
+          "path": "examples/reference_chunks_preroll4.jsonl",
+          "target": "examples/reference_chunks_preroll4.jsonl",
+          "size": 22325,
+          "gitSha1": "2b83d84dd1472f80c311021bd320dd7f9a8ab3aa",
+          "imports": []
+        },
+        {
+          "repository": "fishaudio/realtime1-mini-atd",
+          "revision": "3fd38d6f911f669452215168e4f97811acee70f7",
+          "path": "examples/sample_multiturn.wav",
+          "target": "examples/sample_multiturn.wav",
+          "size": 1104044,
+          "sha256": "2f9ae8d7a530d5d41fd6276015809383a2415c405812fb9e5c23fd8410545914",
+          "imports": []
+        },
+        {
+          "repository": "fishaudio/realtime1-mini-atd",
+          "revision": "3fd38d6f911f669452215168e4f97811acee70f7",
+          "path": "examples/sample_speech.wav",
+          "target": "examples/sample_speech.wav",
+          "size": 274604,
+          "sha256": "226cc47e9cf44e750dcb155f1362b9ed7dced60bb0bb19e44286988adbbb8ebb",
+          "imports": []
+        },
+        {
+          "repository": "fishaudio/realtime1-mini-atd",
+          "revision": "3fd38d6f911f669452215168e4f97811acee70f7",
+          "path": "mel_calibration.json",
+          "target": "mel_calibration.json",
+          "size": 230,
+          "gitSha1": "cc172e5fd8687ecfc418b15a5608d98d11c77638",
+          "imports": []
+        },
+        {
+          "repository": "fishaudio/realtime1-mini-atd",
+          "revision": "3fd38d6f911f669452215168e4f97811acee70f7",
+          "path": "model-00001-of-00002.safetensors",
+          "target": "model-00001-of-00002.safetensors",
+          "size": 5355439768,
+          "sha256": "df1789e5ce032198cb610253147c4fb11b588cb4847e2dc99f7eb8dab81282cb",
+          "imports": []
+        },
+        {
+          "repository": "fishaudio/realtime1-mini-atd",
+          "revision": "3fd38d6f911f669452215168e4f97811acee70f7",
+          "path": "model-00002-of-00002.safetensors",
+          "target": "model-00002-of-00002.safetensors",
+          "size": 4373662288,
+          "sha256": "b154c0d7de87c9cba3b47443f1999dd137e5722abfe7260a1ded81fc7051305e",
+          "imports": []
+        },
+        {
+          "repository": "fishaudio/realtime1-mini-atd",
+          "revision": "3fd38d6f911f669452215168e4f97811acee70f7",
+          "path": "model.safetensors.index.json",
+          "target": "model.safetensors.index.json",
+          "size": 87514,
+          "gitSha1": "3f0d40b69165e58997682f97f34c665e10b9c9cb",
+          "imports": []
+        },
+        {
+          "repository": "fishaudio/realtime1-mini-atd",
+          "revision": "3fd38d6f911f669452215168e4f97811acee70f7",
+          "path": "modeling_fish_atd.py",
+          "target": "modeling_fish_atd.py",
+          "size": 21724,
+          "gitSha1": "0dcc31e9da647211b5719ad1f5e0532664469f9e",
+          "imports": []
+        },
+        {
+          "repository": "fishaudio/realtime1-mini-atd",
+          "revision": "3fd38d6f911f669452215168e4f97811acee70f7",
+          "path": "quickstart.py",
+          "target": "quickstart.py",
+          "size": 14356,
+          "gitSha1": "df05f5a85c7562c26e16f7cb65fb70a5d19b19f0",
+          "imports": []
+        },
+        {
+          "repository": "fishaudio/realtime1-mini-atd",
+          "revision": "3fd38d6f911f669452215168e4f97811acee70f7",
+          "path": "requirements.txt",
+          "target": "requirements.txt",
+          "size": 237,
+          "gitSha1": "99b55cf32f489ea3c0e26b0702afb483e237e6e5",
+          "imports": []
+        },
+        {
+          "repository": "fishaudio/realtime1-mini-atd",
+          "revision": "3fd38d6f911f669452215168e4f97811acee70f7",
+          "path": "streaming_engine.py",
+          "target": "streaming_engine.py",
+          "size": 20842,
+          "gitSha1": "42e5f6a1ec387b75bf11782660af9cf4f60a7d92",
+          "imports": []
+        },
+        {
+          "repository": "fishaudio/realtime1-mini-atd",
+          "revision": "3fd38d6f911f669452215168e4f97811acee70f7",
+          "path": "tokenizer.json",
+          "target": "tokenizer.json",
+          "size": 20863054,
+          "sha256": "a4a05e95d9a9b1ade6d108dc001bf7fd191eea4421cbcdbd8c33bb9bce5fc125",
+          "imports": []
+        },
+        {
+          "repository": "fishaudio/realtime1-mini-atd",
+          "revision": "3fd38d6f911f669452215168e4f97811acee70f7",
+          "path": "tokenizer_config.json",
+          "target": "tokenizer_config.json",
+          "size": 171443,
+          "gitSha1": "20b769f56d5d9fb630a67650eb948d1c56f2a9ba",
+          "imports": []
+        }
+      ],
+      "dependencies": [],
+      "compatibility": "unverified",
+      "loader": "transformers AutoModel with trust_remote_code from the alias directory (fish_atd, FishAtdForConditionalGeneration), driven by the bundled streaming_engine.AtdStreamingEngine and decode_chain; transformers >=5.14,<5.20. See usage notes.",
+      "gated": false,
+      "store": "media",
+      "extras": {
+        "usage": "usage/fish-realtime1-mini.md",
+        "sources": [
+          "fishaudio/fish-realtime",
+          "abhinand5/parley-voice-agent"
+        ]
+      },
+      "notes": [
+        "Official Fish Audio Realtime1-Mini ATD (automatic turn detection), 4.86B BF16, one 8-way turn decision per 320 ms of 16 kHz audio. The weights are unchanged since the initial revision 86d58f08; later commits only edit the README. The bundled examples/ hold two LibriSpeech-derived WAVs (CC BY 4.0) and Fish's reference predictions for streaming tests.",
+        "Fish Audio Community License 1.1 (FACL): research, non-commercial and commercial use below USD 500,000 annual revenue; no Hosted Service without a separate licence; outputs may not train or distil other speech, turn-detection or audio models. Redistribution needs the LICENSE, the NOTICE attribution and \"Built with Fish Audio\". The bundled inference code is Apache-2.0."
+      ]
+    },
+    "fish-realtime1-mini-atd-4bit": {
+      "enabled": true,
+      "kind": "checkpoint",
+      "files": [],
+      "dependencies": [],
+      "compatibility": "unverified",
+      "loader": "None published that loads safely on CUDA; see usage notes for the local INT4 conversion from fish-realtime1-mini-atd.",
+      "unresolved": "No full 4-bit quantization of fishaudio/realtime1-mini-atd runs safely on CUDA: abhinand/Fish-Realtime1-Mini-ATD-INT4-Sparse is a pickle its runner loads with torch.load(weights_only=False) and prunes the vocabulary to 19 input and 8 output rows; Jmica's audio.cpp GGUF is Q8_0 only; the rest are MLX. Convert locally from fish-realtime1-mini-atd instead.",
+      "store": "media",
+      "extras": {
+        "usage": "usage/fish-realtime1-mini.md"
+      },
+      "notes": [
+        "Fish Audio Community License 1.1 (FACL): research, non-commercial and commercial use below USD 500,000 annual revenue; no Hosted Service without a separate licence; outputs may not train or distil other speech, turn-detection or audio models. Redistribution needs the LICENSE, the NOTICE attribution and \"Built with Fish Audio\"."
+      ]
     }
   },
   "runtimeSources": {
@@ -11281,6 +12029,10 @@
     "aigc-apps/VideoX-Fun": "2f62475b6843ab68d3fdbd66d046b578a2d08c25",
     "DreamTechAI/VecShape": "d92b1cb522ff1b5979ffd671cdbc343807f21bc4",
     "DreamTechAI/Direct3D-V3": "9429fd8d11ceaea421c8d80f233a675115764431",
-    "hotchpotch/bekko-system-one": "02806a8f2c6d8e608538f2d84a178bb5c44d7ee2"
+    "hotchpotch/bekko-system-one": "02806a8f2c6d8e608538f2d84a178bb5c44d7ee2",
+    "MiaAI-Lab/exllamav3": "63b32f001d7b2cfed3b3e3aaf25f534ba53cc7ed",
+    "abhinand5/parley-voice-agent": "7f414db921f3ced982a7c18b8ba654683005a7ee",
+    "fishaudio/fish-realtime": "062d240559d4446204c5b88ef2ceecc5de17580b",
+    "vllm-project/vllm-omni": "8f5d0191c4204a01c4399c1d442937b2c67a054a"
   }
 }
