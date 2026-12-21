@@ -59,15 +59,19 @@ uv pip install -r engine/requirements.txt setuptools==78.1.0 packaging \
   flash-linear-attention==0.6.0 transformers==5.25.1 tokenizers==0.23.3 \
   safetensors==0.8.0 numpy==2.5.5
 nix develop /home/jesse/nix#cuda -c sh -c \
-  'cd engine && TORCH_CUDA_ARCH_LIST=12.0 MAX_JOBS=4 CUDA_HOME=$CUDA_PATH python setup.py build_ext --inplace'
+  'cd engine && TORCH_NO_COMPILER_WRAPPER=1 TORCH_CUDA_ARCH_LIST=12.0 MAX_JOBS=4 CUDA_HOME=$CUDA_PATH python setup.py build_ext --inplace'
 ```
+
+`TORCH_NO_COMPILER_WRAPPER=1` keeps torch from putting the sandbox's
+`sccache` in front of the compilers, which fails every object with "cannot
+find binary path".
 
 Then run it under a lease. `--model` must name the leased copy, since the
 script otherwise looks next to itself:
 
 ```sh
 local-models preflight fish-realtime1-mini-thinker-exl3-4.0bpw --scan run_fish.py
-export PYTHONPATH=$work/engine
+export PYTHONPATH=$work/engine TRITON_LIBCUDA_PATH=/run/opengl-driver/lib
 local-models run fish-realtime1-mini-thinker-exl3-4.0bpw -- sh -c \
   'python run_fish.py --model "$MODEL_LOAD_ROOT/fish-realtime1-mini-thinker-exl3-4.0bpw" \
      --text "What is five plus three? Answer with just a number."'
@@ -77,8 +81,22 @@ local-models run fish-realtime1-mini-thinker-exl3-4.0bpw -- sh -c \
 
 Audio input must be mono, 16 kHz, signed 16-bit PCM WAV, 0.1 to 30 s:
 `ffmpeg -i in.m4a -ac 1 -ar 16000 -c:a pcm_s16le question.wav`. Neither alias
-ships a spoken question; record one, or feed the sandbox microphone. The
-publisher found English reliable and synthetic German unreliable. `sha256sum -c
+ships a spoken question; record one, feed the sandbox microphone, or generate
+one with `nix shell 'nixpkgs#espeak-ng' -c espeak-ng -v en-us -w raw.wav "..."`
+and convert it. The publisher found English reliable and synthetic German
+unreliable.
+
+Triton, which flash-linear-attention runs on, finds `libcuda` through
+`/sbin/ldconfig`, which the sandbox lacks: without
+`TRITON_LIBCUDA_PATH=/run/opengl-driver/lib` every run loads the weights and
+then fails with "No such file or directory: '/sbin/ldconfig'".
+
+On the RTX 5090 (2026-12-21, torch 2.14.1 cu130, the engine built with CUDA
+13.4 from the `cuda` shell) the typed arithmetic question and three espeak-ng
+questions answered correctly: "8", "8", "The digits are four, seven, two." and
+"A ripe banana is yellow.". The whole GPU peaked about 19 GiB above its
+5 GiB baseline. A cold run takes 46 s, including Triton's kernel build, and a
+warm one 11 to 20 s. `sha256sum -c
 SHA256SUMS` in the alias checks every file.
 
 ## Thinker, BF16
@@ -122,18 +140,30 @@ Offline check against Fish's saved predictions, with the bundled audio:
 ```sh
 uv venv --python 3.12 .venv && source .venv/bin/activate
 uv pip install torch torchaudio 'transformers>=5.14,<5.20' 'safetensors>=0.8' numpy soundfile scipy
-cp "$MODEL_ROOT/by-name/fish-realtime1-mini-atd/quickstart.py" .
-local-models preflight fish-realtime1-mini-atd --scan quickstart.py
+mkdir atd-code && cp "$MODEL_ROOT/by-name/fish-realtime1-mini-atd/"*.py atd-code/ && cd atd-code
+local-models preflight fish-realtime1-mini-atd --scan .
 local-models run fish-realtime1-mini-atd -- sh -c '
   atd=$MODEL_LOAD_ROOT/fish-realtime1-mini-atd
-  HF_HUB_OFFLINE=1 PYTHONDONTWRITEBYTECODE=1 python quickstart.py --model-dir "$atd" \
+  HF_HUB_OFFLINE=1 PYTHONDONTWRITEBYTECODE=1 python quickstart.py --model-dir "$atd" --device cuda \
     --wav "$atd/examples/sample_speech.wav" --preroll-chunks 4 \
     --verify-fixture "$atd/examples/reference_chunks_preroll4.jsonl" --out predictions.jsonl'
 ```
 
+Copy every `.py` file: `quickstart.py` imports `streaming_engine.py`, which
+imports the audio encoder and decode chain beside it. The scan's two
+unresolved `from_pretrained` loads in `streaming_engine.py` take
+`--model-dir`, which is the leased alias.
+
 `examples/` holds `sample_speech.wav` (8.6 s, 26 chunks) and
-`sample_multiturn.wav`, with reference predictions for preroll 0 and 4 and a
-multi-turn run with context resets.
+`sample_multiturn.wav` (34.5 s, 107 chunks), with reference predictions for
+preroll 0 and 4 and a multi-turn run with assistant replies and context
+resets. That last fixture passes only with its replies and reduced reset
+thresholds: `--wav "$atd/examples/sample_multiturn.wav" --preroll-chunks 4
+--reply 6.4-9.6 --reply 16.0-17.6 --soft-reset-chunks 40 --hard-reset-chunks
+50 --verify-fixture "$atd/examples/reference_chunks_multiturn_reset.jsonl"`.
+On the RTX 5090 (2026-12-21, torch 2.16 cu132, transformers 5.19, SDPA, no
+optional kernels) all three fixtures pass, with 9.27 GiB peak allocated and
+35 to 90 ms per 320 ms chunk.
 
 Streaming over a WebSocket: Fish's `atd_server` in `sources/fish-realtime`
 (`realtime/atd_server/`, `062d2405`) batches many calls on one loaded model.
@@ -143,10 +173,15 @@ above, and give it the leased path; a repository ID would make it download:
 ```sh
 local-models run fish-realtime1-mini-atd -- sh -c '
   cd realtime && HF_HUB_OFFLINE=1 python -m atd_server.server \
-    --model "$MODEL_LOAD_ROOT/fish-realtime1-mini-atd" --host 127.0.0.1 --port 9300 --max-sessions 4 &
+    --model "$MODEL_LOAD_ROOT/fish-realtime1-mini-atd" --host 127.0.0.1 --port 9300 --max-sessions 2 &
   until curl -sf http://127.0.0.1:9300/health >/dev/null; do sleep 2; done
-  python -m atd_server.check "$MODEL_LOAD_ROOT/fish-realtime1-mini-atd/examples/sample_multiturn.wav"; kill %1'
+  python -m atd_server.check "$MODEL_LOAD_ROOT/fish-realtime1-mini-atd/examples/sample_multiturn.wav" \
+    --playing 6.4-9.6 --playing 16.0-17.6; kill %1'
 ```
+
+With two sessions the server added about 10.5 GiB of GPU memory on the RTX
+5090. The multi-turn sample gave turn starts, eager ends, a resumed turn and
+committed turn ends, and no event for speech over the assistant's replies.
 
 The protocol is in `realtime/atd_server/README.md`: PCM16 binary frames in,
 one JSON tick per 320 ms out, `{"type": "playing", "value": true|false}` for
