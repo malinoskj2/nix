@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { readFileSync } from 'node:fs'
-import { AKTOR_12G_ALIAS, AKTOR_ALIAS, AKTOR_RAM_ALIAS, ALIASES, MUSE_ALIAS, NVME_12G_ALIAS, cachedPack, engineConfig, PACK_ALIAS, PACK_FILE, packOf, parseAlias, proxyConfig } from './profile.ts'
+import { AKTOR_12G_ALIAS, AKTOR_ALIAS, AKTOR_RAM_ALIAS, ALIASES, MUSE_ALIAS, MUSE_UNCENSORED_ALIAS, NVME_12G_ALIAS, cachedPack, engineConfig, PACK_ALIAS, PACK_FILE, packOf, parseAlias, proxyConfig } from './profile.ts'
 
 test('only resolved paths inside the configured shared SSD caches can load', () => {
   assert(cachedPack('/ssd/tier-cache/pack/model.basalt', '/other:/ssd/tier-cache'))
@@ -102,6 +102,26 @@ test('Muse Glimmer 1.5 serves the official pack at its whole context with nvfp4 
   assert.equal(model?.name, 'Muse Glimmer 1.5')
   assert.equal(model?.limit.context, 1048576)
   assert(model?.capabilities.input.includes('image'))
+})
+
+test('Muse Glimmer 1.5 Uncensored serves its own pack with the stock alias settings', () => {
+  assert.equal(parseAlias(MUSE_UNCENSORED_ALIAS), MUSE_UNCENSORED_ALIAS)
+  assert.deepEqual(packOf(MUSE_UNCENSORED_ALIAS), {
+    alias: 'muse-glimmer-1.5-30b-uncensored', file: 'Muse-Glimmer-1.5-30B-NVFP4-Uncensored.basalt', size: 19307681277,
+  })
+  assert.deepEqual(engineConfig('/leased', MUSE_UNCENSORED_ALIAS, 1234), {
+    version: 2,
+    models: [{
+      model: '/leased/muse-glimmer-1.5-30b-uncensored/Muse-Glimmer-1.5-30B-NVFP4-Uncensored.basalt',
+      alias: MUSE_UNCENSORED_ALIAS, gpu: '0', 'max-context': 1048576, 'max-running': 1, kv: 'nvfp4', vision: 'dynamic',
+    }],
+    server: { host: '127.0.0.1', port: 1234, lazy: false, 'image-remote-only': true },
+  })
+  const opencode = JSON.parse(readFileSync(new URL('./opencode.json', import.meta.url), 'utf8')) as
+    { providers: { 'local-basalt': { models: Record<string, { name: string }> } } }
+  const models = opencode.providers['local-basalt'].models
+  assert.equal(models[MUSE_UNCENSORED_ALIAS]?.name, 'Muse Glimmer 1.5 Uncensored')
+  assert.deepEqual({ ...models[MUSE_UNCENSORED_ALIAS], name: '' }, { ...models[MUSE_ALIAS], name: '' })
 })
 
 test('unloaded listeners own no engine and every model is mutually exclusive', () => {

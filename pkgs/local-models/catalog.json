@@ -10454,6 +10454,31 @@
         }
       ]
     },
+    "muse-glimmer-1.5-30b-uncensored": {
+      "enabled": true,
+      "kind": "checkpoint",
+      "store": "media",
+      "dependencies": [],
+      "compatibility": "unverified",
+      "loader": "Basalt 0.10.0 museglimmer; local-models run leases this single pack for the basalt-a3b listener's muse-glimmer-1.5-uncensored alias with the stock muse-glimmer-1.5 settings; the pack's DFlash 2 drafter and vision tower are used as shipped, with no conversion or adapter",
+      "notes": [
+        "pfrdn's pack of Bzzimmy/Muse-Glimmer-1.5-30B-NVFP4-Uncensored, an abliterated edit of meta-models/Muse-Glimmer-1.5-30B-NVFP4. Against muse-glimmer-1.5-30b only the attn_output and ffn_down weights and their scales differ, requantized; the tokenizer, chat template, vision tower and DFlash 2 drafter are byte-identical. Needs Basalt 0.10.0 or later.",
+        "Apache-2.0 (the repository's LICENSE), with Meta's Muse Glimmer usage policy (USAGE_POLICY.md) still applying. Safety refusals are removed."
+      ],
+      "files": [
+        {
+          "repository": "pfrdn/Muse-Glimmer-1.5-30B-NVFP4-Uncensored-Basalt",
+          "revision": "58bcc6426fb90d12c27ce8a0742fb564e8ca09f6",
+          "path": "Muse-Glimmer-1.5-30B-NVFP4-Uncensored.basalt",
+          "target": "Muse-Glimmer-1.5-30B-NVFP4-Uncensored.basalt",
+          "size": 19307681277,
+          "sha256": "4cdbe76038ec152c90b0c27214aa3a79970500ea32f98437c18c88ef2c134efc",
+          "imports": [
+            "/home/jesse/orca/workspaces/world-model-research/pfrdn-glimmer-audit/.tmp/pfrdn-audit/download/Muse-Glimmer-1.5-30B-NVFP4-Uncensored.basalt"
+          ]
+        }
+      ]
+    },
     "memt-1.0-nano": {
       "enabled": true,
       "kind": "checkpoint",
