@@ -5,6 +5,8 @@ import { createConnection } from "node:net";
 import { homedir, tmpdir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { parseArgs } from "node:util";
+import { digest, snapshotOf } from "./item-sync.ts";
+import type { Snapshot } from "./item-sync.ts";
 import { BOT, isObject, object, objects, REPO, string, strings } from "./protocol.ts";
 import type { JsonObject } from "./protocol.ts";
 
@@ -26,6 +28,9 @@ Reading (any bot):
 
 Writing (each bot only what its role allows; see docs/agent-github.md):
   ghbot issue ensure --repo R --item ID --title T --body-file F [--label L]...
+  ghbot issue link --repo R --item N   record that Orca item N belongs to R (Tohru)
+  ghbot issue sync --repo R --item N   create or update item N's issue from Orca's item (Tohru)
+  ghbot issue sync --all [--check]     sync every linked item; --check only exits 0 when one changed
   ghbot issue comment --repo R --number N --body-file F [--item ID]
   ghbot issue close --repo R --number N [--body-file F] [--not-planned]
   ghbot pr open --repo R --head BRANCH [--base BRANCH] --issue N --title T --body-file F [--item ID]
@@ -343,10 +348,116 @@ async function readCommand(rest: string[]): Promise<number> {
   return 0;
 }
 
+function itemNumber(value: string | undefined): string {
+  const match = /^#?([1-9]\d{0,9})$/.exec(value ?? "");
+  if (match?.[1] === undefined) throw new Failure("--item must be an Orca item number");
+  return match[1];
+}
+
+const ORCA_PAGES = 40;
+
+async function orca(args: readonly string[]): Promise<JsonObject> {
+  const configured = process.env["ORCA_CLI_COMMAND"];
+  const command = configured === undefined || configured === "" ? "orca" : configured;
+  const child = spawn(command, args, { stdio: ["ignore", "pipe", "pipe"] });
+  let stdout = "";
+  let stderr = "";
+  child.stdout.setEncoding("utf8").on("data", (chunk: string) => { stdout += chunk; });
+  child.stderr.setEncoding("utf8").on("data", (chunk: string) => { stderr = (stderr + chunk).slice(-2000); });
+  const code = await new Promise<number>((resolvePromise, reject) => {
+    child.once("error", (error) => { reject(new Failure(`can't run ${command}: ${error.message}`)); });
+    child.once("close", (exit) => { resolvePromise(exit ?? 1); });
+  });
+  let reply: unknown;
+  try {
+    reply = JSON.parse(stdout);
+  } catch {
+    throw new Failure(`${command} ${args.slice(0, 4).join(" ")} printed no JSON (exit ${code}): ${stderr.trim().slice(0, 300)}`);
+  }
+  const value = object(reply);
+  if (value["ok"] !== true) throw new Failure(`${command} ${args.slice(0, 4).join(" ")}: ${string(object(value["error"])["message"]) || `exit ${code}`}`);
+  return object(value["result"]);
+}
+
+// Every event of the item, page by page, as `orca bot item show --json` prints them.
+async function readItem(item: string): Promise<Snapshot> {
+  const first = await orca(["bot", "item", "show", item, "--json"]);
+  const events = objects(first["events"]);
+  let cursor = string(first["nextCursor"]);
+  for (let page = 1; cursor !== "" && page < ORCA_PAGES; page++) {
+    const next = await orca(["bot", "item", "show", item, "--after", cursor, "--json"]);
+    events.push(...objects(next["events"]));
+    cursor = string(next["nextCursor"]);
+  }
+  if (cursor !== "") throw new Failure(`item ${item} has more than ${ORCA_PAGES} pages of events`);
+  const snapshot = snapshotOf(object(first["item"]), events);
+  if (String(snapshot.number) !== item) throw new Failure(`Orca answered with item ${snapshot.number}, not ${item}`);
+  return snapshot;
+}
+
+async function syncOne(repo: string, item: string): Promise<JsonObject> {
+  return call({ op: "issue-sync", repo, item, snapshot: await readItem(item) });
+}
+
+async function syncCommand(all: boolean, check: boolean, repo: string, item: string | undefined): Promise<number> {
+  if (!all) {
+    if (check) throw new Failure("--check goes with --all");
+    const reply = await syncOne(repo, itemNumber(item));
+    return print(reply, ["number", "created", "writes", "comments", "pending", "url"]);
+  }
+  if (item !== undefined || repo !== "") throw new Failure("--all takes no --repo or --item");
+  const links = objects((await call({ op: "issue-links" }))["links"]).map((link) => ({
+    repo: string(link["repo"]), item: string(link["item"]), digest: string(link["digest"]),
+  }));
+  return check ? checkLinks(links) : syncLinks(links);
+}
+
+interface Link {
+  readonly repo: string;
+  readonly item: string;
+  readonly digest: string;
+}
+
+function failedLink(link: Link, error: unknown): void {
+  process.stderr.write(`ghbot: ${link.repo} item ${link.item}: ${error instanceof Error ? error.message : String(error)}\n`);
+}
+
+// The reconcile automation's precheck: reads Orca only, and exits 0 when an item changed since its last
+// sync or couldn't be read, so the run that follows reports it.
+async function checkLinks(links: readonly Link[]): Promise<number> {
+  let changed = 0;
+  let failed = 0;
+  for (const link of links) {
+    try {
+      if (digest(await readItem(link.item)) !== link.digest) changed++;
+    } catch (error) {
+      failed++;
+      failedLink(link, error);
+    }
+  }
+  process.stdout.write(`${changed} of ${links.length} linked items changed${failed > 0 ? `, ${failed} unreadable` : ""}\n`);
+  return changed > 0 || failed > 0 ? 0 : 1;
+}
+
+async function syncLinks(links: readonly Link[]): Promise<number> {
+  let failed = 0;
+  for (const link of links) {
+    try {
+      const reply = await syncOne(link.repo, link.item);
+      const more = reply["pending"] === true ? " (more pending)" : "";
+      process.stdout.write(`${link.repo} item ${link.item}: #${String(reply["number"])} writes ${String(reply["writes"])}${more}\n`);
+    } catch (error) {
+      failed++;
+      failedLink(link, error);
+    }
+  }
+  return failed > 0 ? 1 : 0;
+}
+
 async function issueCommand(rest: string[]): Promise<number> {
   const [sub, ...args] = rest;
   const { values } = options(args, {
-    repo: S, item: S, title: S, "body-file": S, label: M, number: S, "not-planned": B,
+    repo: S, item: S, title: S, "body-file": S, label: M, number: S, "not-planned": B, all: B, check: B,
   });
   const repo = values.repo ?? "";
   if (sub === "ensure") {
@@ -355,6 +466,10 @@ async function issueCommand(rest: string[]): Promise<number> {
       body: readText(values["body-file"], "--body-file"), labels: values.label ?? [],
     }), ["number", "created", "url"]);
   }
+  if (sub === "link") {
+    return print(await call({ op: "issue-link", repo, item: itemNumber(values.item) }), ["repo", "item", "number"]);
+  }
+  if (sub === "sync") return syncCommand(values.all === true, values.check === true, repo, values.item);
   if (sub === "comment") {
     return print(await call({
       op: "comment", repo, number: number(values.number, "--number"), body: readText(values["body-file"], "--body-file"),
@@ -368,7 +483,7 @@ async function issueCommand(rest: string[]): Promise<number> {
       ...(values["not-planned"] === true ? { reason: "not_planned" } : {}),
     }), ["number"]);
   }
-  throw new Failure("usage: ghbot issue ensure|comment|close ...");
+  throw new Failure("usage: ghbot issue ensure|link|sync|comment|close ...");
 }
 
 async function prCommand(rest: string[]): Promise<number> {

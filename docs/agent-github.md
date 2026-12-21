@@ -98,6 +98,8 @@ minted for the evidence repository alone.
 | --- | --- | --- |
 | every write | all | The repository's clone opted in (above). The repository is in the bot's `repos` and installation. At most 120 writes per bot an hour. Text under 64 KB, control, format and bidi characters stripped, Betterleaks scan with a 30-second limit (any finding or a timeout refuses). Public repositories, whose visibility is read live, also refuse home paths, LAN, private, link-local and tailnet addresses in any IPv4 or IPv6 form, `*.j34`, `.lan`, `.local` and `.internal` hosts and `localhost`; these checks and the scan also see the text after NFKC, HTML entity and percent decoding, and hosts in links are judged as a browser's URL parser reads them, so `127.1` and `0177.0.0.1` count as loopback. A footer names the bot and the Orca item. |
 | `issue ensure` | Tohru, Elma, Lucoa, Chad | Idempotent per Orca item, through a map and a hidden `<!-- orca-item: ID -->` marker. Labels only `agent:*` (never `agent:go`), `review:*`, `security`, `bug`. |
+| `issue sync` | Tohru | Reads one Orca item on the caller's side and brings its issue in line; see [Items and issues](#items-and-issues). |
+| `issue link` | Tohru | Records which repository an Orca item belongs to. An item belongs to one repository. |
 | `comment` | all | Kanna only on pull requests. |
 | `issue close` | Tohru | Issues only. |
 | `pr close` | Tohru | An open pull request, never one already merged; closes it without merging, with an optional comment first. |
@@ -111,6 +113,65 @@ minted for the evidence repository alone.
 Tohru merges on her own judgment once the work is done and its checks pass, at the exact head
 SHA. A ruleset on the default branch makes GitHub require a pull request and the same checks
 (see the setup page).
+
+## Items and issues
+
+On an opted-in repository each Orca item has one GitHub issue, created when the item is and
+kept in line with it. Which repository an item belongs to is an explicit link in the broker's
+state, never guessed from its title: `ghbot issue link --repo R --item N` records it, and
+`issue sync` and `issue ensure` record it too. Linking an item already linked to another
+repository is refused.
+
+`ghbot issue sync --repo R --item N` reads the item with
+`"${ORCA_CLI_COMMAND:-orca}" bot item show N --json`, every page of its events, and sends the
+broker its title, description, done-means, status, status moves and comments. The broker then:
+
+- finds the issue through its map or the `<!-- orca-item: N -->` marker, or creates it;
+- keeps the title and a short body (the description as the task statement, and done-means)
+  current, in one edit when either differs from the live issue;
+- mirrors the status as one label, `agent:planned`, `agent:in-progress`, `agent:waiting` or
+  `agent:needs-you`, creating the label when the repository lacks it and removing the others;
+  `agent:go` stays the owner's;
+- posts one comment per status move, owner decision (an answer to a Needs you question), owner
+  comment and agent comment since the last sync, oldest first, at most 20 a run; the rest
+  wait for the next run. Mirrored text is quoted, so a line never routes to a bot, and
+  `@mentions` are put in code;
+- closes the issue as completed when the item is done and as not planned when it is canceled,
+  dropping the status label, and reopens it when the item reopens.
+
+It writes only what differs, one write per changed field, and never edits or deletes a comment.
+After each comment it records the item's last mirrored event, so a rerun or a failure part way
+never posts one twice. The first sync of an item mirrors no earlier history: create the issue
+with `issue sync` when the item is made, not with `issue ensure`, which records no event cursor.
+Everything goes through the write checks above. Before that, mirrored text is redacted on
+every repository, public or private: host paths (`/home/...`, `~/...`, `/nix/...` and other
+system roots), private, LAN, tailnet and loopback addresses and links to them, `*.j34` and
+other home hostnames, Orca session IDs, UUID chat IDs and `task_`, `ctx_` and similar dispatch
+and task IDs become `[redacted]`. A Needs you question keeps its prompt, but its options are
+left out when any of them needed redacting. A public repository still refuses what redaction
+missed.
+
+`ghbot issue sync --all` syncs every linked item of Tohru's repositories and reports each one;
+`--all --check` only reads Orca and compares each item with what was last synced, exiting 0
+when one changed (or couldn't be read) and 1 otherwise. The broker records that digest only
+once an item is fully mirrored.
+
+### The reconcile automation
+
+Orca automations have no item-change trigger, so Tohru syncs after each change she makes and
+an hourly automation catches the rest: changes Jesse or another bot made, and runs that failed.
+Create it once, on the host:
+
+```sh
+orca automations create --bot Tohru --name "GitHub item sync" \
+  --trigger "FREQ=HOURLY;BYMINUTE=35" \
+  --precheck "cd \$HOME/.orca/bots/tohru && ghbot issue sync --all --check" --precheck-timeout 120 \
+  --runs-in chat \
+  --prompt "Run ghbot issue sync --all from your bot home. Report any item it failed to sync and why; fix a wrong link or an unreadable item, and tell Jesse about anything you can't fix."
+```
+
+The precheck reads only Orca and the broker's state, never GitHub, so an hour with no item
+changes costs no run.
 
 ## Trust filter
 
@@ -155,7 +216,8 @@ and queues events per bot:
 
 A poll moves its cursor and ETags only once everything it listed is verified and queued, so a
 failed poll is repeated in full. Events are deduplicated, queues hold 500 per bot, and `ghbot inbox --ack <id>` removes them.
-State (cursors, ETags, queues, the item-to-issue map, pushed SHAs) is in
+State (cursors, ETags, queues, the item-to-issue map, item links and sync cursors, pushed
+SHAs) is in
 `/var/lib/agent-broker-github/state.json`.
 
 ### The hourly automations

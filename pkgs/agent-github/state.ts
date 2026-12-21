@@ -24,7 +24,23 @@ interface Data {
   queues: Record<string, Event[]>;
   seen: string[];
   issues: Record<string, number>;
+  links: Record<string, string>;
+  synced: Record<string, SyncRecord>;
   pushed: Record<string, string[]>;
+}
+
+// What `issue sync` last mirrored for an item: every event up to `cursor`, and the digest of the
+// snapshot it finished, which is absent while events are still waiting for a later run.
+export interface SyncRecord {
+  cursor: number;
+  digest?: string;
+}
+
+function syncOf(value: unknown): SyncRecord | undefined {
+  const raw = object(value);
+  const cursor = int(raw["cursor"]);
+  const digest = string(raw["digest"]);
+  return cursor === undefined ? undefined : { cursor, ...(digest === "" ? {} : { digest }) };
 }
 
 function mapValues<T>(value: unknown, parse: (entry: unknown) => T | undefined): Record<string, T> {
@@ -68,6 +84,8 @@ function load(path: string): Data {
     queues: mapValues(raw["queues"], (queue) => objects(queue).map(eventOf).filter((event) => event !== undefined)),
     seen: strings(raw["seen"]),
     issues: mapValues(raw["issues"], int),
+    links: mapValues(raw["links"], (repo) => (typeof repo === "string" ? repo : undefined)),
+    synced: mapValues(raw["synced"], syncOf),
     pushed: mapValues(raw["pushed"], strings),
   };
 }
@@ -135,6 +153,30 @@ export class State {
 
   setIssue(repo: string, item: string, number: number): void {
     this.data.issues[`${repo.toLowerCase()}#${item}`] = number;
+  }
+
+  // An item belongs to one repository; the link is what `issue sync --all` walks.
+  linkedRepo(item: string): string | undefined {
+    return this.data.links[item];
+  }
+
+  link(item: string, repo: string): void {
+    this.data.links[item] = repo;
+  }
+
+  links(): { item: string; repo: string; digest?: string }[] {
+    return Object.entries(this.data.links).map(([item, repo]) => {
+      const digest = this.synced(repo, item)?.digest;
+      return { item, repo, ...(digest === undefined ? {} : { digest }) };
+    });
+  }
+
+  synced(repo: string, item: string): SyncRecord | undefined {
+    return this.data.synced[`${repo.toLowerCase()}#${item}`];
+  }
+
+  setSynced(repo: string, item: string, record: SyncRecord): void {
+    this.data.synced[`${repo.toLowerCase()}#${item}`] = record;
   }
 
   pushed(repo: string, sha: string): boolean {

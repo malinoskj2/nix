@@ -142,6 +142,31 @@ export function publicSafe(texts: readonly string[]): void {
   }
 }
 
+const REDACTED = "[redacted]";
+const HOST_PATH = /(?<![\w.:/-])(?:~\/|\/(?:home|nix|run|tmp|var|etc|mnt|opt|root|srv|proc|sys|usr|dev|media|Users)(?=\/|\b))[^\s"'`<>()[\]{}]*/g;
+const ORCA_IDS: readonly RegExp[] = [
+  /\borca_session_id:[\w-]+/gi,
+  /\b(?:task|ctx|dispatch|chat|session|msg|item|run|automation)_[\da-z]{6,}\b/gi,
+  /\b[\da-f]{8}-[\da-f]{4}-[\da-f]{4}-[\da-f]{4}-[\da-f]{12}\b/gi,
+];
+const URL_TEXT = /\b[a-z][\w+.-]*:\/\/[^\s"'<>()`]+/gi;
+
+// Mirrored item text is written for the owner, not for GitHub: host paths, private and LAN addresses,
+// home hostnames and Orca's chat, dispatch and task IDs are replaced, whatever the repository's visibility.
+export function redact(text: string): string {
+  let value = strip(text).replaceAll(URL_TEXT, (url) => {
+    const authority = /^[^:]+:\/\/([^/?#]+)/.exec(url)?.[1] ?? "";
+    return hostClass(authority.replace(/^[^@]*@/, "")) === undefined ? url : REDACTED;
+  });
+  value = value.replaceAll(HOST_PATH, REDACTED);
+  for (const pattern of ORCA_IDS) value = value.replaceAll(pattern, REDACTED);
+  for (const [pattern] of PRIVATE_ON_PUBLIC) value = value.replaceAll(new RegExp(pattern.source, `${pattern.flags.replace("g", "")}g`), REDACTED);
+  for (const candidate of hostCandidates(value)) {
+    if (hostClass(candidate) !== undefined) value = value.replaceAll(candidate.replace(/^\[(.*)\]$/, "$1"), REDACTED);
+  }
+  return value;
+}
+
 const MAGIC: readonly [RegExp, (data: Buffer) => boolean][] = [
   [/\.png$/, (data) => data.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]))],
   [/\.jpe?g$/, (data) => data.subarray(0, 3).equals(Buffer.from([0xff, 0xd8, 0xff]))],
