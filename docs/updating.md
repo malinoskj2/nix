@@ -681,12 +681,12 @@ Treat a bump as a hardware change and test it on the device.
   temporary folder with Orca's hooks off, and the prompt carries the room as
   fenced, untrusted text and only the bot's public name and role, never its
   home's `SOUL.md`, memory or other files. Any failure, timeout, malformed answer
-  or unsupported route is a `pass`. Antigravity runs only on the agy release
-  in `ANTIGRAVITY_VERIFIED_VERSIONS` (1.5.28), probed with `--version` once per
+  or unsupported route is a `pass`. Antigravity runs only on the agy releases
+  in `ANTIGRAVITY_VERIFIED_VERSIONS` (1.5.28 and 1.6.2), probed with `--version` once per
   command; another release passes. A run whose stream's `init` event reports
   another `permission_mode` than `strict`, or another model than the one asked
   for, is discarded, and the answer is read from the result's
-  `structured_output`, since agy 1.5.28 repeats it in `response`. Auto picks a
+  `structured_output`, since those releases repeat it in `response`. Auto picks a
   Flash or Lite model when the account lists one; consumer agy sign-ins list
   none, so it takes Gemini 4 Hydrogen, the model agy runs its own command
   review on, at its lowest level (`gemini-4-hydrogen-low`), and never Neon,
