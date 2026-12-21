@@ -5,6 +5,8 @@ import { checkApp, hasRepo } from "./config.ts";
 import type { BotConfig, Config } from "./config.ts";
 import { flowStatus, requireFlow } from "./flow.ts";
 import { fingerprint, HttpError } from "./github.ts";
+import { digest, eventComment, issueView, parseSnapshot, STATUS_LABELS } from "./item-sync.ts";
+import type { IssueView, Snapshot } from "./item-sync.ts";
 import type { GitHub } from "./github.ts";
 import type { Inbox } from "./inbox.ts";
 import * as policy from "./policy.ts";
@@ -32,8 +34,67 @@ const EVIDENCE_BYTES_PER_HOUR = 64 * 1024 * 1024;
 // Every op is one or the other, and an op in neither is refused before it runs, so a new write
 // can't reach GitHub without the opt-in gate. Writes run only for a repository whose clone opted
 // in; evidence is gated on the pull request's repository, not on the host's evidence store.
-export const WRITES: ReadonlySet<string> = new Set(["issue-ensure", "comment", "issue-close", "pr-open", "review", "check", "evidence", "merge", "pr-close"]);
-export const READS: ReadonlySet<string> = new Set(["whoami", "status", "read-token", "revoke", "read", "inbox", "sync"]);
+export const WRITES: ReadonlySet<string> = new Set(["issue-ensure", "issue-link", "issue-sync", "comment", "issue-close", "pr-open", "review", "check", "evidence", "merge", "pr-close"]);
+export const READS: ReadonlySet<string> = new Set(["whoami", "status", "read-token", "revoke", "read", "inbox", "sync", "issue-links"]);
+
+const ITEM_NUMBER = /^[1-9]\d{0,9}$/;
+const MAX_SYNC_COMMENTS = 20;
+const MAX_SYNC_COMMENT = 60 * 1024;
+const LABEL_COLOR = "8a63d2";
+
+function itemMarker(item: string): string {
+  return `<!-- orca-item: ${item} -->`;
+}
+
+function clipBytes(text: string): string {
+  if (Buffer.byteLength(text) <= MAX_SYNC_COMMENT) return text;
+  return `${Buffer.from(text).subarray(0, MAX_SYNC_COMMENT).toString("utf8").replace(/\uFFFD$/, "")}\n\n_(cut short)_`;
+}
+
+interface Backlog {
+  readonly comments: { seq: number; body: string }[];
+  readonly cursor: number;
+  readonly complete: boolean;
+}
+
+// The comments for events after `after`, at most MAX_SYNC_COMMENTS a run; `cursor` is the last event
+// they cover, so events that render as nothing aren't read again.
+function pendingComments(snapshot: Snapshot, after: number, footer: string): Backlog {
+  const comments: { seq: number; body: string }[] = [];
+  let cursor = after;
+  for (const event of snapshot.events.filter((entry) => entry.seq > after)) {
+    const rendered = eventComment(event, policy.redact);
+    if (rendered !== undefined) {
+      if (comments.length === MAX_SYNC_COMMENTS) return { comments, cursor, complete: false };
+      comments.push({ seq: event.seq, body: `${clipBytes(rendered)}${footer}` });
+    }
+    cursor = event.seq;
+  }
+  return { comments, cursor, complete: true };
+}
+
+interface IssueChange {
+  readonly edit: JsonObject;
+  readonly add: string | undefined;
+  readonly remove: string[];
+  readonly close: boolean;
+}
+
+// What differs between the live issue and the item; with no issue yet, creating it sets title, body and label.
+function issueChange(live: JsonObject | undefined, view: IssueView, title: string, body: string): IssueChange {
+  const labels = new Set(objects(live?.["labels"]).map((label) => string(label["name"])));
+  const state = string(live?.["state"]);
+  const edit: JsonObject = {};
+  if (live !== undefined && string(live["title"]) !== title) edit["title"] = title;
+  if (live !== undefined && string(live["body"]) !== body) edit["body"] = body;
+  if (live !== undefined && view.state === "open" && state !== "open") Object.assign(edit, { state: "open", state_reason: "reopened" });
+  return {
+    edit,
+    add: view.label !== undefined && !labels.has(view.label) ? view.label : undefined,
+    remove: Object.values(STATUS_LABELS).filter((label) => label !== view.label && labels.has(label)),
+    close: view.state === "closed" && (live === undefined || state !== "closed" || string(live["state_reason"]) !== view.reason),
+  };
+}
 
 const FAILING = new Set(["failure", "cancelled", "timed_out", "action_required", "startup_failure", "stale"]);
 
@@ -85,6 +146,7 @@ export class Operations {
   private readonly state: State;
   private readonly log: Log;
   private readonly readTokens = new Map<string, ReadToken>();
+  private readonly labels = new Set<string>();
   private readonly readTokenTtl: number;
   private readonly revokeRetry: number;
   private readonly writes: RateLimit;
@@ -126,6 +188,9 @@ export class Operations {
       case "inbox": return this.inboxOp(bot, request);
       case "sync": return this.sync(bot, request);
       case "issue-ensure": return this.issueEnsure(bot, request);
+      case "issue-link": return this.issueLink(bot, request);
+      case "issue-links": return this.issueLinks(bot);
+      case "issue-sync": return this.mirrorItem(bot, request);
       case "comment": return this.comment(bot, request);
       case "issue-close": return this.issueClose(bot, request);
       case "pr-open": return this.prOpen(bot, request);
@@ -299,24 +364,137 @@ export class Operations {
     const title = policy.title(request["title"]);
     const text = policy.body(request["body"]);
     const labels = policy.validLabels(request["labels"]);
-    const marker = `<!-- orca-item: ${item} -->`;
-    const known = this.state.issue(repo, item);
-    if (known !== undefined) return this.done(bot, "issue-ensure", { repo, number: known, created: false });
-    const found = await this.markedIssue(repo, marker);
-    if (found !== undefined) {
-      const number = int(found["number"]) ?? 0;
-      this.state.setIssue(repo, item, number);
+    if (ITEM_NUMBER.test(item) && this.state.linkedRepo(item) === undefined) this.state.link(item, repo);
+    const known = await this.knownIssue(repo, item);
+    if (known !== undefined) {
       this.state.save();
-      return this.done(bot, "issue-ensure", { repo, number, created: false, url: string(found["html_url"]) });
+      return this.done(bot, "issue-ensure", { repo, number: known.number, created: false, ...(known.url === "" ? {} : { url: known.url }) });
     }
     await this.outgoing(repo, [title, text]);
     const created = object(await this.write(bot, repo, { issues: "write" }, async (token) => this.github.call(token, "POST", `/repos/${repo}/issues`, {
-      title, body: `${text}${policy.footer(role(bot.bot)?.name ?? bot.bot, item)}\n${marker}`, ...(labels.length > 0 ? { labels } : {}),
+      title, body: `${text}${policy.footer(role(bot.bot)?.name ?? bot.bot, item)}\n${itemMarker(item)}`, ...(labels.length > 0 ? { labels } : {}),
     })));
     const number = int(created["number"]) ?? 0;
     this.state.setIssue(repo, item, number);
     this.state.save();
     return this.done(bot, "issue-ensure", { repo, number, created: true, url: string(created["html_url"]) });
+  }
+
+  // The broker's map first, then a marked issue a bot wrote, which rebinds the map after it was lost.
+  private async knownIssue(repo: string, item: string): Promise<{ number: number; url: string } | undefined> {
+    const known = this.state.issue(repo, item);
+    if (known !== undefined) return { number: known, url: "" };
+    const found = await this.markedIssue(repo, itemMarker(item));
+    if (found === undefined) return undefined;
+    const number = int(found["number"]) ?? 0;
+    this.state.setIssue(repo, item, number);
+    this.state.save();
+    return { number, url: string(found["html_url"]) };
+  }
+
+  private linkItem(repo: string, item: string): void {
+    const linked = this.state.linkedRepo(item);
+    if (linked !== undefined && linked.toLowerCase() !== repo.toLowerCase()) {
+      throw new Refused(`Orca item ${item} is already linked to ${linked}; an item follows one repository`);
+    }
+    this.state.link(item, repo);
+  }
+
+  private issueLink(bot: BotConfig, request: JsonObject): JsonObject {
+    policy.allowed(bot.bot, "issue-link");
+    const repo = this.repo(bot, request);
+    const item = requireString(request, "item", ITEM_NUMBER, "item (an Orca item number)");
+    this.linkItem(repo, item);
+    this.state.save();
+    return this.done(bot, "issue-link", { repo, item, ...(this.state.issue(repo, item) === undefined ? {} : { number: this.state.issue(repo, item) }) });
+  }
+
+  private issueLinks(bot: BotConfig): JsonObject {
+    policy.allowed(bot.bot, "issue-sync");
+    const repos = new Set(bot.repos.map((repo) => repo.toLowerCase()));
+    return { ok: true, links: this.state.links().filter((link) => repos.has(link.repo.toLowerCase())) };
+  }
+
+  // Brings item N's issue in line with the snapshot the client read from Orca: one write per field that
+  // differs, one comment per event since the last sync, and the map advanced after each comment, so a
+  // rerun or a failure part way never posts a comment twice. The first sync mirrors no history.
+  private async mirrorItem(bot: BotConfig, request: JsonObject): Promise<JsonObject> {
+    policy.allowed(bot.bot, "issue-sync");
+    const repo = this.repo(bot, request);
+    const item = requireString(request, "item", ITEM_NUMBER, "item (an Orca item number)");
+    const snapshot = parseSnapshot(request["snapshot"]);
+    if (String(snapshot.number) !== item) throw new Refused(`the snapshot is item ${snapshot.number}, not ${item}`);
+    this.linkItem(repo, item);
+    const view = issueView(snapshot);
+    const name = role(bot.bot)?.name ?? bot.bot;
+    const title = policy.title(policy.redact(view.title));
+    const body = `${policy.body(policy.redact(view.body))}${policy.footer(name, item)}\n${itemMarker(item)}`;
+    const record = this.state.synced(repo, item);
+    const last = snapshot.events.at(-1)?.seq ?? 0;
+    const backlog = record === undefined ? { comments: [], cursor: last, complete: true } : pendingComments(snapshot, record.cursor, policy.footer(name, item));
+    const known = await this.knownIssue(repo, item);
+    const reader = await this.reader(repo);
+    const live = known === undefined ? undefined : object(await this.github.call(reader, "GET", `/repos/${repo}/issues/${known.number}`));
+    const change = issueChange(live, view, title, body);
+    const newLabel = change.add !== undefined && !(await this.labelExists(reader, repo, change.add)) ? change.add : undefined;
+    const count = (live === undefined ? 1 : 0) + (Object.keys(change.edit).length > 0 ? 1 : 0) + backlog.comments.length + (newLabel === undefined ? 0 : 1)
+      + (change.add !== undefined && live !== undefined ? 1 : 0) + change.remove.length + (change.close ? 1 : 0);
+    const save = (cursor: number, finished: "finished" | "partial") => {
+      this.state.setSynced(repo, item, { cursor, ...(finished === "finished" ? { digest: digest(snapshot) } : {}) });
+      this.state.save();
+    };
+    const outcome = backlog.complete ? "finished" : "partial";
+    if (count === 0) {
+      save(backlog.cursor, outcome);
+      return this.done(bot, "issue-sync", { repo, number: known?.number ?? 0, created: false, writes: 0, comments: 0, pending: !backlog.complete });
+    }
+    await this.outgoing(repo, [title, body, ...backlog.comments.map((comment) => comment.body)]);
+    if (count > 1) this.writes.take(bot.bot, count - 1, "GitHub writes");
+    const written = await this.write(bot, repo, { issues: "write" }, async (token) => {
+      if (newLabel !== undefined) await this.createLabel(token, repo, newLabel);
+      let number = known?.number;
+      let url = known?.url ?? "";
+      if (number === undefined) {
+        const created = object(await this.github.call(token, "POST", `/repos/${repo}/issues`, { title, body, ...(change.add === undefined ? {} : { labels: [change.add] }) }));
+        number = int(created["number"]) ?? 0;
+        url = string(created["html_url"]);
+        this.state.setIssue(repo, item, number);
+        if (record === undefined) save(last, "partial");
+      } else if (Object.keys(change.edit).length > 0) {
+        await this.github.call(token, "PATCH", `/repos/${repo}/issues/${number}`, change.edit);
+      }
+      for (const comment of backlog.comments) {
+        await this.github.call(token, "POST", `/repos/${repo}/issues/${number}/comments`, { body: comment.body });
+        save(comment.seq, "partial");
+      }
+      if (change.add !== undefined && live !== undefined) await this.github.call(token, "POST", `/repos/${repo}/issues/${number}/labels`, { labels: [change.add] });
+      for (const old of change.remove) await this.github.call(token, "DELETE", `/repos/${repo}/issues/${number}/labels/${encodeURIComponent(old)}`);
+      if (change.close) await this.github.call(token, "PATCH", `/repos/${repo}/issues/${number}`, { state: "closed", state_reason: view.reason });
+      return { number, url };
+    });
+    save(backlog.cursor, outcome);
+    return this.done(bot, "issue-sync", {
+      repo, number: written.number, created: known === undefined, writes: count, comments: backlog.comments.length, pending: !backlog.complete,
+      ...(written.url === "" ? {} : { url: written.url }),
+    });
+  }
+
+  private async createLabel(token: string, repo: string, name: string): Promise<void> {
+    await this.github.call(token, "POST", `/repos/${repo}/labels`, { name, color: LABEL_COLOR, description: "Orca item status, mirrored by Tohru" });
+    this.labels.add(`${repo.toLowerCase()}\0${name}`);
+  }
+
+  private async labelExists(reader: string, repo: string, name: string): Promise<boolean> {
+    const key = `${repo.toLowerCase()}\0${name}`;
+    if (this.labels.has(key)) return true;
+    try {
+      await this.github.call(reader, "GET", `/repos/${repo}/labels/${encodeURIComponent(name)}`);
+    } catch (error) {
+      if (error instanceof HttpError && error.status === 404) return false;
+      throw error;
+    }
+    this.labels.add(key);
+    return true;
   }
 
   // A marker only binds an issue a bot wrote and nobody weaker has edited since; pull requests never count.

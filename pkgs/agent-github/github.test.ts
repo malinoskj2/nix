@@ -26,6 +26,8 @@ import { int, object, objects, Refused, string } from "./protocol.ts";
 import type { JsonObject } from "./protocol.ts";
 import { servePush } from "./push-server.ts";
 import { serve } from "./socket-server.ts";
+import { digest, snapshotOf } from "./item-sync.ts";
+import type { Snapshot } from "./item-sync.ts";
 import { State } from "./state.ts";
 import { actor, addressed, classify, contentOf, isFork, judge, ownerAuthorized } from "./trust.ts";
 import type { Allowlist } from "./trust.ts";
@@ -1312,7 +1314,9 @@ void test("evidence is refused when the pull request's repository opted out, wha
 
 void test("every op is classified, writes are exactly the ops that write, and an unclassified op never runs", async (t) => {
   const { READS, WRITES } = await import("./ops.ts");
-  assert.deepEqual([...WRITES].sort(), ["check", "comment", "evidence", "issue-close", "issue-ensure", "merge", "pr-close", "pr-open", "review"]);
+  assert.deepEqual([...WRITES].sort(), [
+    "check", "comment", "evidence", "issue-close", "issue-ensure", "issue-link", "issue-sync", "merge", "pr-close", "pr-open", "review",
+  ]);
   const source = await readFile(join(HERE, "ops.ts"), "utf8");
   const handled = [...source.matchAll(/^ {6}case "([\w-]+)":/gm)].map((match) => match[1] ?? "");
   assert.deepEqual(handled.sort(), [...READS, ...WRITES].sort(), "each case in handle() is a read or a write");
@@ -1347,4 +1351,253 @@ void test("clones are host config: absolute paths keyed by owner/name", () => {
   assert.throws(() => parseConfig({ ...base, clones: { "Owner/Repo": "/a/../b" } }), /absolute path/);
   assert.throws(() => parseConfig({ ...base, clones: { nope: "/a" } }), /bad repository/);
   assert.deepEqual(parseConfig(base).clones, {});
+});
+
+interface FakeItem {
+  number: number;
+  title: string;
+  description: string | null;
+  doneMeans: string | null;
+  status: string;
+  events: JsonObject[];
+}
+
+function fakeItem(number: number, extra: Partial<FakeItem> = {}): FakeItem {
+  return {
+    number, title: "Add the share sheet", description: "Let people share a post from the feed.", doneMeans: "The share button opens the sheet.",
+    status: "planned", events: [{ id: "e1", kind: "made", actor: { kind: "bot", botId: "b", chatId: "c" }, data: { title: "x", status: "planned" }, at: 1 }],
+    ...extra,
+  };
+}
+
+function itemEvent(item: FakeItem, kind: string, actor: "owner" | "bot", data: JsonObject): void {
+  const last = Number(string(item.events.at(-1)?.["id"]).slice(1));
+  item.events.push({ id: `e${last + 1}`, kind, actor: actor === "owner" ? { kind: "owner" } : { kind: "bot", botId: "b", chatId: "c" }, data, at: last + 1 });
+}
+
+function move(item: FakeItem, to: string, note?: string, actor: "owner" | "bot" = "bot"): void {
+  itemEvent(item, "status", actor, { from: item.status, to, ...(note === undefined ? {} : { note }) });
+  item.status = to;
+}
+
+function snap(item: FakeItem): Snapshot {
+  const { events, ...rest } = item;
+  return snapshotOf(rest, events);
+}
+
+async function sync(w: World, item: FakeItem, repo = REPO, bot = "tohru"): Promise<JsonObject> {
+  return w.ask(bot, { op: "issue-sync", repo, item: String(item.number), snapshot: snap(item) });
+}
+
+function writesSince(w: World, from: number): string[] {
+  return w.fake.writes.slice(from).map((write) => `${write.method} ${write.path.replace(/^\/repos\/[^/]+\/[^/]+/, "").replaceAll(/\/issues\/\d+/g, "/issues/N")}`);
+}
+
+function issueOf(w: World, repo: string, number: unknown): JsonObject {
+  return present(w.fake.thread(repo, int(number) ?? 0), `issue ${String(number)}`).rest;
+}
+
+function labelsOf(w: World, repo: string, number: unknown): string[] {
+  return objects(issueOf(w, repo, number)["labels"]).map((label) => string(label["name"]));
+}
+
+function commentsOn(w: World, repo: string, number: unknown): string[] {
+  return w.fake.comments.filter((entry) => entry.repo === repo && entry.number === int(number)).map((entry) => string(entry.rest["body"]));
+}
+
+void test("issue sync creates the issue with its status label and follows the item, one write per changed field", async (t) => {
+  const w = await world();
+  t.after(w.close);
+  const item = fakeItem(42);
+  const first = await sync(w, item);
+  assert.equal(first["ok"], true, string(first["error"]));
+  assert.equal(first["created"], true);
+  assert.deepEqual(writesSince(w, 0), ["POST /labels", "POST /issues"]);
+  const number = first["number"];
+  const issue = issueOf(w, REPO, number);
+  assert.equal(issue["title"], "Add the share sheet");
+  assert.match(string(issue["body"]), /Let people share a post from the feed\.\n\n\*\*Done means:\*\* The share button opens the sheet\./);
+  assert.match(string(issue["body"]), /<!-- orca-item: 42 -->/);
+  assert.deepEqual(labelsOf(w, REPO, number), ["agent:planned"]);
+  assert.equal(w.fake.mints.filter((mint) => mint.permissions["issues"] === "write").length, 1, "one write token for the whole sync");
+
+  let before = w.fake.writes.length;
+  assert.equal((await sync(w, item))["writes"], 0);
+  assert.equal(w.fake.writes.length, before, "an unchanged item writes nothing");
+
+  item.title = "Add the share sheet to posts";
+  move(item, "in_progress", "Starting on the feed card.");
+  itemEvent(item, "commented", "bot", {
+    text: "Which icon?", ask: { questions: [{ prompt: "Icon style?", options: [{ label: "Outline" }, { label: "Filled" }] }] },
+  });
+  move(item, "needs_you");
+  itemEvent(item, "commented", "owner", { text: "Outline, like the rest.", answers: "e4" });
+  move(item, "in_progress", undefined, "owner");
+  itemEvent(item, "edited", "bot", { fields: { title: {} } });
+  before = w.fake.writes.length;
+  const second = await sync(w, item);
+  assert.equal(second["ok"], true, string(second["error"]));
+  assert.deepEqual(writesSince(w, before), [
+    "POST /labels", "PATCH /issues/N", "POST /issues/N/comments", "POST /issues/N/comments", "POST /issues/N/comments",
+    "POST /issues/N/comments", "POST /issues/N/comments", "POST /issues/N/labels", "DELETE /issues/N/labels/agent%3Aplanned",
+  ]);
+  assert.deepEqual(Object.keys(present(w.fake.writes[before + 1], "patch").body), ["title"], "only the title changed");
+  assert.deepEqual(labelsOf(w, REPO, number), ["agent:in-progress"]);
+  const posted = commentsOn(w, REPO, number);
+  assert.match(posted[0] ?? "", /\*\*Status:\*\* Planned → In progress \(by the agent\)\n\n> Starting on the feed card\./);
+  assert.match(posted[1] ?? "", /Which icon\?[\s\S]*Asked the owner:\*\*\n- Icon style\?\n {2}- Outline\n {2}- Filled/);
+  assert.match(posted[2] ?? "", /In progress → Needs you/);
+  assert.match(posted[3] ?? "", /\*\*Owner decision:\*\*\n\n> Outline, like the rest\./);
+  assert.match(posted[4] ?? "", /Needs you → In progress \(by the owner\)/);
+
+  before = w.fake.writes.length;
+  assert.equal((await sync(w, item))["writes"], 0);
+  assert.equal(w.fake.writes.length, before, "a rerun mirrors nothing twice");
+
+  move(item, "done", "Shipped in the feed.");
+  before = w.fake.writes.length;
+  assert.equal((await sync(w, item))["ok"], true);
+  assert.deepEqual(writesSince(w, before), ["POST /issues/N/comments", "DELETE /issues/N/labels/agent%3Ain-progress", "PATCH /issues/N"]);
+  assert.deepEqual([issueOf(w, REPO, number)["state"], issueOf(w, REPO, number)["state_reason"]], ["closed", "completed"]);
+  assert.deepEqual(labelsOf(w, REPO, number), []);
+
+  move(item, "planned", "One more case.", "owner");
+  before = w.fake.writes.length;
+  assert.equal((await sync(w, item))["ok"], true);
+  assert.deepEqual(writesSince(w, before), ["PATCH /issues/N", "POST /issues/N/comments", "POST /issues/N/labels"]);
+  assert.equal(issueOf(w, REPO, number)["state"], "open");
+  assert.deepEqual(labelsOf(w, REPO, number), ["agent:planned"]);
+
+  move(item, "canceled", "Dropped.");
+  assert.equal((await sync(w, item))["ok"], true);
+  assert.deepEqual([issueOf(w, REPO, number)["state"], issueOf(w, REPO, number)["state_reason"]], ["closed", "not_planned"]);
+  assert.equal(w.fake.threads.size, 1, "one issue throughout");
+  assert.ok(w.fake.writes.every((write) => write.bot === "tohru"));
+
+  assert.match(string((await sync(w, fakeItem(43), REPO, "kanna"))["error"]), /kanna may not issue-sync/);
+  assert.match(string((await sync(w, fakeItem(43), REPO, "chad"))["error"]), /chad may not issue-sync/);
+  assert.match(string((await sync(w, item, PUBLIC))["error"]), /already linked to malinoskj2\/social-hub/);
+  const wrong = await w.ask("tohru", { op: "issue-sync", repo: REPO, item: "41", snapshot: snap(item) });
+  assert.match(string(wrong["error"]), /the snapshot is item 42, not 41/);
+});
+
+void test("comment mirroring is idempotent across restarts and a lost map, and a long backlog spreads over runs", async (t) => {
+  const w = await world();
+  t.after(w.close);
+  const item = fakeItem(7, { status: "in_progress" });
+  const created = await sync(w, item);
+  const number = created["number"];
+  for (let index = 0; index < 23; index++) itemEvent(item, "commented", "bot", { text: `Progress note ${index}.` });
+  const partial = await sync(w, item);
+  assert.deepEqual([partial["comments"], partial["pending"]], [20, true]);
+  assert.equal(w.state.links().find((link) => link.item === "7")?.digest, undefined, "a backlog leaves the item marked changed");
+
+  const reloaded = new State(join(w.dir, "state.json"));
+  const github = new GitHub(w.config.api);
+  const ops = new Operations({ config: w.config, github, inbox: new Inbox(w.config, github, reloaded, () => undefined), state: reloaded, log: () => undefined });
+  const rest = await ops.handle("tohru", { op: "issue-sync", repo: REPO, item: "7", snapshot: snap(item) });
+  assert.deepEqual([rest["comments"], rest["pending"]], [3, false]);
+  assert.equal(await ops.handle("tohru", { op: "issue-sync", repo: REPO, item: "7", snapshot: snap(item) }).then((reply) => reply["writes"]), 0);
+  const bodies = commentsOn(w, REPO, number);
+  assert.equal(bodies.length, 23);
+  assert.equal(new Set(bodies).size, 23, "no comment posted twice");
+  assert.equal(reloaded.links().find((link) => link.item === "7")?.digest, digest(snap(item)));
+
+  const fresh = new State(join(w.dir, "lost.json"));
+  const lostOps = new Operations({ config: w.config, github, inbox: new Inbox(w.config, github, fresh, () => undefined), state: fresh, log: () => undefined });
+  itemEvent(item, "commented", "owner", { text: "Before the map was lost." });
+  const relinked = await lostOps.handle("tohru", { op: "issue-sync", repo: REPO, item: "7", snapshot: snap(item) });
+  assert.deepEqual([relinked["number"], relinked["created"], relinked["comments"]], [number, false, 0], "the marked issue is found again; history isn't replayed");
+  assert.equal(commentsOn(w, REPO, number).length, 23);
+});
+
+void test("mirrored text is redacted on every repository, and options with private details are left out", async (t) => {
+  const w = await world();
+  t.after(w.close);
+  const cases: [string, string][] = [
+    ["see /home/jesse/nix/flake.nix now", "see [redacted] now"],
+    ["in ~/orca/workspaces/x", "in [redacted]"],
+    ["preview http://192.168.1.131:20555/ ok", "preview [redacted] ok"],
+    ["on media.j34 and 10.0.0.4", "on [redacted] and [redacted]"],
+    ["task task_ba06384872cb ctx_cb448b457f99", "task [redacted] [redacted]"],
+    ["chat orca_session_id:cb1fd96c-c5a7-4f4a-85a4-54af14e322cd", "chat [redacted]"],
+    ["chat 2fc8fd29-891e-4f35-89dd-fe8f39be9a6b done", "chat [redacted] done"],
+    ["https://github.com/owner/repo/pull/3 and a/b/c.ts", "https://github.com/owner/repo/pull/3 and a/b/c.ts"],
+  ];
+  for (const [input, output] of cases) assert.equal(policy.redact(input), output, input);
+
+  const item = fakeItem(9, { description: "Logs are in /home/jesse/.local/state/x on media.j34 (task_ba06384872cb).", status: "in_progress" });
+  const first = await sync(w, item, PUBLIC);
+  assert.equal(first["ok"], true, string(first["error"]));
+  const body = string(issueOf(w, PUBLIC, first["number"])["body"]);
+  assert.match(body, /Logs are in \[redacted\] on \[redacted\] \(\[redacted\]\)\./);
+  itemEvent(item, "commented", "bot", {
+    text: "Pick one, see http://10.0.0.4:8080/",
+    ask: { questions: [{ prompt: "Where should it live?", options: [{ label: "Under /home/jesse/projects" }, { label: "Elsewhere" }] }] },
+  });
+  itemEvent(item, "commented", "owner", { text: "/kanna review this\n@someone look" });
+  const second = await sync(w, item, PUBLIC);
+  assert.equal(second["ok"], true, string(second["error"]));
+  const [asked = "", owner = ""] = commentsOn(w, PUBLIC, first["number"]);
+  assert.match(asked, /Pick one, see \[redacted\]/);
+  assert.match(asked, /- Where should it live\?/);
+  assert.doesNotMatch(asked, /Elsewhere|projects/, "the options are left out when one needed redacting");
+  assert.deepEqual(addressed(owner), [], "a mirrored line never routes to a bot");
+  assert.match(owner, /`@someone`/);
+});
+
+void test("ghbot issue link, sync and sync --all read the item from Orca", async (t) => {
+  const w = await world();
+  t.after(w.close);
+  const items = join(w.dir, "items");
+  await mkdir(items);
+  const fakeOrca = join(w.dir, "orca");
+  await writeFile(fakeOrca, `#!/bin/sh\n[ "$1 $2 $3" = "bot item show" ] || exit 9\nif [ "$5" = "--after" ]; then cat "${items}/$4-$6.json"; else cat "${items}/$4.json"; fi\n`);
+  await chmod(fakeOrca, 0o755);
+  const env = { ORCA_CLI_COMMAND: fakeOrca };
+  const publish = async (item: FakeItem, pages = 1) => {
+    const { events, ...rest } = item;
+    const size = Math.ceil(events.length / pages);
+    for (let page = 0; page < pages; page++) {
+      const slice = events.slice(page * size, (page + 1) * size);
+      const next = page + 1 < pages ? { nextCursor: string(slice.at(-1)?.["id"]) } : {};
+      const name = page === 0 ? `${item.number}.json` : `${item.number}-${string(events[page * size - 1]?.["id"])}.json`;
+      await writeFile(join(items, name), JSON.stringify({ id: "x", ok: true, result: { item: { ...rest, status: rest.status === "in_progress" ? "in_progress" : rest.status }, events: slice, ...next } }));
+    }
+  };
+  const one = fakeItem(5);
+  const two = fakeItem(6, { status: "waiting" });
+  await publish(one);
+  await publish(two);
+
+  const linked = await client(w, "tohru", ["issue", "link", "--repo", REPO, "--item", "#6"], env);
+  assert.equal(linked.code, 0, linked.stderr);
+  const synced = await client(w, "tohru", ["issue", "sync", "--repo", REPO, "--item", "5"], env);
+  assert.equal(synced.code, 0, synced.stderr);
+  assert.match(synced.stdout, /number: \d+ {2}created: true/);
+  const check = await client(w, "tohru", ["issue", "sync", "--all", "--check"], env);
+  assert.equal(check.code, 0, check.stderr);
+  assert.match(check.stdout, /1 of 2 linked items changed/);
+  const all = await client(w, "tohru", ["issue", "sync", "--all"], env);
+  assert.equal(all.code, 0, all.stderr);
+  assert.match(all.stdout, /item 6: #\d+ writes 2/);
+  const quiet = await client(w, "tohru", ["issue", "sync", "--all", "--check"], env);
+  assert.equal(quiet.code, 1, "nothing changed, so the automation's precheck skips the run");
+
+  for (let index = 0; index < 4; index++) itemEvent(two, "commented", "owner", { text: `Note ${index}` });
+  move(two, "in_progress");
+  await publish(two, 3);
+  assert.equal((await client(w, "tohru", ["issue", "sync", "--all", "--check"], env)).code, 0);
+  const paged = await client(w, "tohru", ["issue", "sync", "--all"], env);
+  assert.equal(paged.code, 0, paged.stderr);
+  const number = present(w.state.issue(REPO, "6"), "item 6's issue");
+  assert.equal(commentsOn(w, REPO, number).length, 5, "every page of events is read");
+  assert.deepEqual(labelsOf(w, REPO, number), ["agent:in-progress"]);
+
+  const kanna = await client(w, "kanna", ["issue", "sync", "--all"], env);
+  assert.equal(kanna.code, 1);
+  assert.match(kanna.stderr, /kanna may not issue-sync/);
+  const missing = await client(w, "tohru", ["issue", "sync", "--repo", REPO, "--item", "77"], env);
+  assert.equal(missing.code, 1);
+  assert.match(missing.stderr, /printed no JSON/);
 });

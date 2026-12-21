@@ -124,6 +124,7 @@ export class FakeGitHub {
   readonly comments: Entry[] = [];
   readonly reviewComments: Entry[] = [];
   readonly branches = new Map<string, string>();
+  readonly labels = new Map<string, Set<string>>();
   readonly checkRuns = new Map<string, JsonObject[]>();
   readonly conversions = new Map<string, JsonObject>();
   // GET /app's answer per App ID, and the slugs anyone can read at GET /apps/<slug> (public Apps).
@@ -174,6 +175,7 @@ export class FakeGitHub {
       number: options.number, node_id: nodeId, updated_at: this.stamp(), created_at: created, closed_at: null,
       state: (options.state ?? "OPEN").toLowerCase(), title: options.title ?? "title", body: options.body ?? "",
       user: restUser(options.author), html_url: `https://github.example/${repo}/issues/${options.number}`,
+      labels: (options.labels ?? []).map((name) => ({ name })), state_reason: null,
       ...(pull ? { pull_request: {} } : {}),
     };
     const node: JsonObject = {
@@ -471,22 +473,67 @@ export class FakeGitHub {
       const app = this.writer(context, "issues");
       if (app === undefined) return DENY;
       const number = this.id();
-      const thread = this.addThread(repo, { number, author: botActor(app), title: string(context.body["title"]), body: string(context.body["body"]) });
+      const thread = this.addThread(repo, {
+        number, author: botActor(app), title: string(context.body["title"]), body: string(context.body["body"]), labels: strings(context.body["labels"]),
+      });
       return json(201, { ...thread.rest, html_url: `https://github.example/${repo}/issues/${number}` });
     }
-    const match = /^\/issues\/(\d+)(\/comments)?$/.exec(context.rest);
+    const label = /^\/labels(?:\/([^/]+))?$/.exec(context.rest);
+    if (label !== null) return this.labelRoute(context, label[1] === undefined ? undefined : decodeURIComponent(label[1]));
+    const match = /^\/issues\/(\d+)(\/comments|\/labels(?:\/[^/]+)?)?$/.exec(context.rest);
     if (match === null) return undefined;
     const number = Number(match[1]);
     const thread = this.thread(repo, number);
     if (thread === undefined) return json(404, { message: "no issue" });
+    if (match[2]?.startsWith("/labels") === true) return this.issueLabelRoute(context, thread, decodeURIComponent(match[2].slice("/labels/".length)));
     return match[2] === undefined ? this.issueRoute(context, thread) : this.commentRoute(context, number, thread);
+  }
+
+  private labelRoute(context: RepoContext, name: string | undefined): Answer | undefined {
+    const known = this.labels.get(context.repo.toLowerCase()) ?? new Set<string>();
+    this.labels.set(context.repo.toLowerCase(), known);
+    if (context.method === "GET" && name !== undefined) {
+      if (!this.read(context, "issues")) return DENY;
+      return known.has(name) ? json(200, { name }) : json(404, { message: "no label" });
+    }
+    if (context.method === "POST" && name === undefined) {
+      if (this.writer(context, "issues") === undefined) return DENY;
+      known.add(string(context.body["name"]));
+      return json(201, { name: context.body["name"] });
+    }
+    return undefined;
+  }
+
+  // GitHub creates a label it doesn't know when one is added to an issue; the broker creates it first anyway.
+  private issueLabelRoute(context: RepoContext, thread: Thread, name: string): Answer | undefined {
+    const current = objects(thread.rest["labels"]).map((label) => string(label["name"]));
+    if (context.method === "POST" && name === "") {
+      if (this.writer(context, "issues") === undefined) return DENY;
+      const next = [...new Set([...current, ...strings(context.body["labels"])])];
+      thread.rest["labels"] = next.map((label) => ({ name: label }));
+      thread.node["labels"] = { nodes: next.map((label) => ({ name: label })) };
+      return json(200, thread.rest["labels"]);
+    }
+    if (context.method === "DELETE" && name !== "") {
+      if (this.writer(context, "issues") === undefined) return DENY;
+      if (!current.includes(name)) return json(404, { message: "label not on issue" });
+      const next = current.filter((label) => label !== name);
+      thread.rest["labels"] = next.map((label) => ({ name: label }));
+      thread.node["labels"] = { nodes: next.map((label) => ({ name: label })) };
+      return json(200, thread.rest["labels"]);
+    }
+    return undefined;
   }
 
   private issueRoute(context: RepoContext, thread: Thread): Answer | undefined {
     if (context.method === "GET") return this.read(context, "issues") || this.read(context, "pull_requests") ? json(200, thread.rest) : DENY;
     if (context.method !== "PATCH") return undefined;
     if (this.writer(context, "issues") === undefined) return DENY;
-    thread.rest["state"] = string(context.body["state"]) || string(thread.rest["state"]);
+    for (const key of ["state", "title", "body"]) {
+      if (typeof context.body[key] === "string") thread.rest[key] = context.body[key];
+    }
+    if (typeof context.body["state_reason"] === "string") thread.rest["state_reason"] = context.body["state_reason"];
+    if (context.body["state"] === "open") thread.rest["state_reason"] = null;
     return json(200, thread.rest);
   }
 

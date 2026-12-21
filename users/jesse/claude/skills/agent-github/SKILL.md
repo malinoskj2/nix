@@ -77,6 +77,8 @@ stdin.
 
 | Command | Who |
 | --- | --- |
+| `ghbot issue sync --repo R --item N` / `ghbot issue sync --all [--check]` | Tohru |
+| `ghbot issue link --repo R --item N` | Tohru |
 | `ghbot issue ensure --repo R --item <orca-item> --title T --body-file F [--label agent:task]` | Tohru, Elma, Lucoa, Chad |
 | `ghbot issue comment --repo R --number N --body-file F` / `ghbot pr comment ...` | all (Kanna on PRs only) |
 | `ghbot issue close --repo R --number N [--body-file F] [--not-planned]` | Tohru |
@@ -88,6 +90,17 @@ stdin.
 | `ghbot merge --repo R --number N --sha <head sha>` | Tohru |
 | `ghbot pr close --repo R --number N [--body-file F]` | Tohru |
 
+- Tohru: on an opted-in repository, every item gets an issue the moment it exists. When you
+  create an item for such a repository, Planned included, run
+  `ghbot issue sync --repo R --item N` right away; it links the item to R, creates the issue
+  and mirrors its status label. After each change you make to that item (status, title,
+  description, done-means, a comment, a question or a close), run `ghbot issue sync --repo R
+  --item N` again. It reads the item from Orca itself, writes only what changed, posts one
+  comment per new status move, decision or comment, and closes or reopens the issue with the
+  item. Use `issue link` only to attach an item without syncing yet. The hourly "GitHub item
+  sync" automation runs `ghbot issue sync --all` to catch changes Jesse or others made.
+  Mirrored text has host paths, private addresses, `*.j34` hosts and Orca chat, dispatch and
+  task IDs redacted, but still write item text as if GitHub might read it.
 - `issue ensure` is idempotent per Orca item: it returns the existing issue for that item.
   Write the body for GitHub: a short task statement, no host paths, LAN URLs, names or chat.
   Labels are limited to `agent:*`, `review:*`, `security` and `bug`; `agent:go` is the
