@@ -4,6 +4,7 @@ import type { Server, Socket } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { MAX_BUNDLE, MAX_HEADER, jsonObject, Refused as PushRefused, SocketReader, TimedOut } from "../agent-push/protocol.ts";
+import { lfsManifest, receiveObjects } from "../agent-push/lfs.ts";
 import { Push } from "../agent-push/push.ts";
 import type { BotConfig, Config } from "./config.ts";
 import { flowStatus } from "./flow.ts";
@@ -50,6 +51,7 @@ export async function dispatch(request: Record<string, unknown>, { push, reader,
   if (typeof size !== "number" || !Number.isInteger(size) || size <= 0 || size > MAX_BUNDLE) {
     throw new PushRefused(`the bundle must be between 1 byte and ${MAX_BUNDLE >> 20} MiB`);
   }
+  const objects = lfsManifest(request["lfs"]);
   const target = await push.admit(request);
   const directory = await mkdtemp(join(tmpdir(), "agent-github-push-"));
   try {
@@ -60,7 +62,10 @@ export async function dispatch(request: Record<string, unknown>, { push, reader,
     } finally {
       await file.close();
     }
-    const result = await push.push(target, bundle);
+    const lfs = join(directory, "lfs");
+    await mkdir(lfs, { mode: 0o700 });
+    await receiveObjects(reader, objects, lfs);
+    const result = await push.push(target, bundle, { directory: lfs, objects });
     if (result.pushed === true) record(target.repo, target.tip);
     return result;
   } finally {

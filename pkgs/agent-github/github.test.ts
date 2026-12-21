@@ -1074,6 +1074,40 @@ void test("M1: only a push the broker made marks a head as broker-pushed", async
   await rm(join(tmpdir(), "agent-github-m1-clone"), { recursive: true, force: true });
 });
 
+void test("ghbot push hands the broker's Push only LFS objects whose content matches their id", async () => {
+  const { dispatch } = await import("./push-server.ts");
+  const content = Buffer.from("lfs object\n");
+  const oid = createHash("sha256").update(content).digest("hex");
+  const target = { repo: REPO, branch: "feature", tip: SHA1 };
+  const clones = { [REPO.toLowerCase()]: join(tmpdir(), "agent-github-lfs-clone") };
+  await optIn(present(clones[REPO.toLowerCase()], "clone"), "true");
+  const attempt = async (object: Buffer) => {
+    const feeds = [Buffer.from("bundle"), object];
+    const pushed: Buffer[] = [];
+    const reader = {
+      bundle: async (size: number, file: { write: (data: Buffer) => Promise<unknown> }) => {
+        const next = present(feeds.shift(), "a fed part");
+        assert.equal(next.length, size);
+        await file.write(next);
+      },
+    };
+    const push = {
+      prepare: async () => sleep(0).then(() => { throw new Error("unused"); }),
+      admit: async () => sleep(0).then(() => target),
+      push: async (_target: unknown, _bundle: string, lfs?: { directory: string; objects: readonly { oid: string }[] }) => {
+        for (const entry of lfs?.objects ?? []) pushed.push(await readFile(join(lfs?.directory ?? "", entry.oid)));
+        return { ok: true as const, message: "pushed" };
+      },
+    };
+    const request = { op: "push", repo: REPO, size: 6, lfs: [{ oid, size: content.length }] };
+    await dispatch(request, { push, reader: reader as never, record: () => undefined, clones });
+    return pushed;
+  };
+  assert.deepEqual(await attempt(content), [content]);
+  await assert.rejects(attempt(Buffer.from("lfs tamper\n")), /doesn't match its content/);
+  await rm(join(tmpdir(), "agent-github-lfs-clone"), { recursive: true, force: true });
+});
+
 void test("M2: write tokens last one operation and read tokens are revoked by the broker", async (t) => {
   const w = await world({ limits: { readTokenTtl: 300 } });
   t.after(w.close);

@@ -19,6 +19,8 @@ let
     fileset = lib.fileset.unions [
       (lib.fileset.fileFilter (file: file.hasExt "ts" || file.hasExt "json") ./.)
       ../agent-push/github.ts
+      ../agent-push/lfs-upload.ts
+      ../agent-push/lfs.ts
       ../agent-push/package.json
       ../agent-push/protocol.ts
       ../agent-push/push.ts

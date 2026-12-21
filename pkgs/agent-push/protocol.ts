@@ -1,7 +1,7 @@
 import type { Socket } from "node:net";
 import type { FileHandle } from "node:fs/promises";
 
-export const MAX_HEADER = 65536;
+export const MAX_HEADER = 1024 * 1024;
 export const MAX_BUNDLE = 512 * 1024 * 1024;
 export const SHA = /^[0-9a-f]{40}$/;
 
@@ -58,6 +58,7 @@ export class SocketReader {
       if (part.length === 0) throw new Refused("the bundle ended early");
 
       const length = Math.min(part.length, remaining);
+      if (length < part.length) this.pending = part.subarray(length);
       for (let offset = 0; offset < length;) {
         const { bytesWritten } = await file.write(part, offset, length - offset);
         offset += bytesWritten;

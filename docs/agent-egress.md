@@ -342,7 +342,18 @@ The client bundles the commits GitHub doesn't have and sends them to
   to git through `GIT_ASKPASS`, and revokes it after the push. When the new
   commits add, change or remove a file under `.github/workflows/`, the push
   itself gets a second token with `contents: write` and `workflows: write`,
-  and is refused if the App doesn't hold that permission.
+  and is refused if the App doesn't hold that permission;
+- uploads Git LFS objects before the commits, since GitHub refuses a push
+  whose pointers name objects it lacks. git-lfs never runs: the client sends
+  the objects the new commits' pointers name from the main checkout's
+  `.git/lfs/objects`, skipping any whose content doesn't match its pointer,
+  and the gateway takes only objects whose SHA-256 and size match a pointer
+  in those commits. After the commit scan it runs Betterleaks over their
+  content, asks GitHub's LFS batch API (`<git base>/<repo>.git/info/lfs`,
+  with the same token) which it lacks, and refuses, uploading nothing, when
+  GitHub lacks one the client didn't send (run `git lfs fetch` and push
+  again). It only follows upload and verify actions over HTTPS, without
+  redirects.
 
 Until it is set up, every push is refused with a message saying what is
 missing. Every sandbox shares the gateway's socket, so its journal names the
