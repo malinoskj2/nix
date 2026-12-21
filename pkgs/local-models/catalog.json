@@ -12078,7 +12078,7 @@
       ],
       "dependencies": [],
       "compatibility": "unverified",
-      "loader": "deformer.load_model(<alias>/deformer_m.pt, device=\"cuda\") (torch.load weights_only=True; the file carries its own config) wrapped in deformer.Separator, or deformer-separate --ckpt from facebookresearch/DeFormer. See usage notes.",
+      "loader": "deformer.load_model(<alias>/deformer_m.pt, device=\"cuda\") (torch.load weights_only=True; the file carries its own config) in deformer.Separator at batch_size=1, with the usage notes' memory wrapper installed first: stock inference needs over 26 GB per 4 s window and runs out of memory on a 32 GB card. About 9.5 GiB with the wrapper. See usage notes.",
       "gated": true,
       "store": "media",
       "extras": {
