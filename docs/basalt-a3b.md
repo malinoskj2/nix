@@ -235,15 +235,22 @@ Apache-2.0) with text, image and video input, tools and reasoning effort
   `81e22de281e86879333edc91f5a0b1c9e0bbd98c58f9a6da013921260cab385e`. It is
   Meta's NVFP4 release repacked bit for bit, with the vision tower and Meta's
   DFlash 2 drafter. It needs Basalt 0.10.0 or later.
-- Flags: `--max-context 1048576`, the model's whole context, with
-  `--kv nvfp4`, Meta's KV recipe (E2M1 cells on the 13 global layers, fp16
-  rings on the 39 window layers, 3.7 KiB a position). Upstream's 0.10.0
-  release notes give that as the setting with which a million positions fit
-  one RTX 5090 beside the drafter and the vision tower; `int8` measures
-  slightly closer to BF16 (KLD 0.0493 against 0.0538) but takes 6.9 KiB a
-  position. `--max-running 1`, `--vision dynamic`, and the drafter at the
-  engine's default `--spec 16`. The VRAM reserve is the model's own 1 GiB;
-  there is no `ple-io`, expert cache or resident budget for a dense model.
+- Flags: `--max-context 524288`, half the model's 1M, with `--kv int8`
+  (6.9 KiB a position), which measures slightly closer to BF16 than Meta's
+  4-bit `nvfp4` recipe (KLD 0.0493 against 0.0538). `--vision dynamic`, and
+  the drafter at the engine's default `--spec 16`. The VRAM reserve is the
+  model's own 1 GiB; there is no `ple-io`, expert cache or resident budget for
+  a dense model.
+- Requests: `--max-running 4`, so OpenCode's subagents run beside the main
+  chat; a fifth request waits. llama-swap passes up to 10 at once by default
+  and refuses more with a 429. The running chats share the KV pool, which
+  grows on demand into the VRAM left at load (about 1.3 million positions
+  beside a 3.5 GiB desktop). When it runs short, Basalt moves conversations
+  to RAM.
+- Effort: `--reasoning-effort medium` applies only to a request that names no
+  effort, where the chat template would otherwise use `xhigh`. OpenCode sends
+  no effort until a variant is picked, so a default chat runs at `medium`; a
+  request's own `low`, `medium`, `high` or `xhigh` wins.
 
 It shares the listener, key, bridge, staging, SSD-only rule, idle unload and
 the exclusive group with the Qwen 4 aliases.
@@ -263,6 +270,38 @@ the exclusive group with the Qwen 4 aliases.
   byte-identical, so it needs the same Basalt 0.10.0 or later.
 - License: Apache-2.0, with Meta's Muse Glimmer usage policy still applying.
   Its safety refusals are removed.
+
+### Speed and VRAM
+
+Measured on `home`'s RTX 5090 with Basalt 0.10.0 through `basalt-a3b load`
+behind a private llama-swap, at temperature 0 and effort `medium`. "Before" is
+`nvfp4` KV, 1,048,576 context tokens and one request; "after" is the flags
+above. Each cell is the mean decode tok/s of six runs, three in each of two
+passes taken in opposite order, with the drafter's acceptance in brackets:
+
+| Case | Regular before | Regular after | Uncensored before | Uncensored after |
+| --- | ---: | ---: | ---: | ---: |
+| Prose, 600 tokens | 187 (11%) | 203 (14%) | 215 (12%) | 250 (15%) |
+| Code, 900 tokens | 387 (69%) | 369 (58%) | 343 (51%) | 428 (65%) |
+| Agent tool turn, 2.5K prompt | 559 (58%) | 529 (51%) | 591 (60%) | 633 (66%) |
+| 30K-token prompt, 600 tokens | 169 (20%) | 187 (21%) | 176 (21%) | 193 (20%) |
+| Follow-up on a cached 105K prompt, 600 tokens | 100 (20%) | 152 (26%) | 113 (24%) | 143 (24%) |
+
+The same configuration drifted by up to 13% between passes, and each KV
+format and pack writes its own text, which moves the acceptance, so small
+differences mean little. The agent turn is one tool call of about 90 tokens.
+The first read of the 105K prompt ran at 6,000 to 6,600 tok/s before and 6,700
+to 7,300 after. The uncensored pack's acceptance isn't consistently lower than
+the regular one's.
+
+Four different 600-token requests at once decode at 533 tok/s in total on the
+regular pack and 579 on the uncensored one, 134 to 216 tok/s each, against 221
+to 443 alone.
+
+GPU memory in use peaked at 22,738 MiB at load, 24,292 MiB after the 105K chat
+and 23,193 MiB with the four short requests, of which 2,800 to 3,900 MiB was
+there before the load. Several long chats at once take more, about 0.7 GiB per
+100K tokens.
 
 ## Process lifetime
 
