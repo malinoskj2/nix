@@ -207,6 +207,7 @@
           "target-sweep"
           "tiktok-search"
           "tmp-sweep"
+          "venice-e2ee"
           "wallpaper-autopause"
           "wallpaper-randomize"
           "web-mcp"

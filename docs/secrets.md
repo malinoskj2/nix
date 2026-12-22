@@ -347,7 +347,8 @@ secret add venice-api-key      # or rotate, to replace it; prompts without echo
 secret apply
 ```
 
-Then pick a Venice model in OpenCode's `/models`. OpenCode reads the key when
+Then pick a Venice model in OpenCode's `/models`; the `Venice E2EE` provider's
+are [encrypted end to end](venice-e2ee.md). OpenCode reads the key when
 it loads its config, so after adding or rotating it, run `opencode service
 restart` and reopen any running OpenCode.
 

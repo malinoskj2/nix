@@ -129,6 +129,7 @@
             media-inspect = self'.packages.media-inspect.tests.redaction;
             reddit-answers = self'.packages.reddit-answers.tests.cli;
             h1-reports = self'.packages.h1-reports.tests.unit;
+            venice-e2ee = self'.packages.venice-e2ee;
             web-mcp = self'.packages.web-mcp.tests.lifecycle;
             agent-push = self'.packages.agent-push.tests.push;
             agent-fal = self'.packages.agent-fal.tests.fal;
