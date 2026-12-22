@@ -546,6 +546,8 @@ test("browser and bot actions stay scoped to the launch's preview tabs and bot",
   const bot = await policy.admit("bots.chats", { botId: "bot-fixture" });
   assert.equal(bot.params.callerSessionId, session);
   assert.deepEqual(bot.evidence, { agentSessionId: session });
+  const chats = await policy.admit("bots.chats", { excludeWorkers: true });
+  assert.equal(chats.params.excludeWorkers, true);
   const edit = await policy.admit("bots.memory.edit", { fact: "f", text: "t" });
   assert.deepEqual(edit.params, { fact: "f", text: "t", botId: "bot-fixture" });
   for (const [method, params, expected] of [

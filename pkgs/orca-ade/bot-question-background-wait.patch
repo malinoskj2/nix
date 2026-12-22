@@ -1,5 +1,5 @@
 diff --git a/src/main/runtime/construction/orca-runtime-agent-questions.ts b/src/main/runtime/construction/orca-runtime-agent-questions.ts
-index 3806df159c9..a3e1d57e07a 100644
+index 92f62cb2bf7..a9d472905d4 100644
 --- a/src/main/runtime/construction/orca-runtime-agent-questions.ts
 +++ b/src/main/runtime/construction/orca-runtime-agent-questions.ts
 @@ -9,6 +9,7 @@ import {
@@ -19,10 +19,10 @@ index 3806df159c9..a3e1d57e07a 100644
    private stopQuestionReconciler: (() => void) | undefined
  
    constructor(...args: ConstructorParameters<typeof OrcaRuntimeWithAgentTransitions>) {
-@@ -49,9 +52,11 @@ export abstract class OrcaRuntimeWithAgentQuestions extends OrcaRuntimeSidebarBa
-       sessionParty: (sessionId) => mailTakerKey(sessionMailTaker(sessionId)),
+@@ -50,9 +53,11 @@ export abstract class OrcaRuntimeWithAgentQuestions extends OrcaRuntimeSidebarBa
        terminalOfPty: (ptyId) => this.getOrchestrationMailboxTerminal(ptyId)?.handle ?? null,
        terminalOfPane: (paneKey) => this.getTerminalHandleForPaneKey(paneKey),
+       subscribePtys: (listener) => this.terminalIdentity.handleTouches.listenPty(listener),
 -      subscribePanes: (listener) => this.agentTransitions.subscribe(listener)
 +      subscribePanes: (listener) => this.agentTransitions.subscribe(listener),
 +      readPaneRow: (paneKey) => this.agentTransitions.latestRow(paneKey)
@@ -452,7 +452,7 @@ index 8097ba6bef9..114a18d9063 100644
        const runs = ids.flatMap((id) =>
          isOrcaSessionId(id)
 diff --git a/src/main/runtime/orchestration/mailbox/questions/question-reconciler-install.ts b/src/main/runtime/orchestration/mailbox/questions/question-reconciler-install.ts
-index 3bb2028e2a2..833225ca58c 100644
+index 756e4918a0b..7d210b334fb 100644
 --- a/src/main/runtime/orchestration/mailbox/questions/question-reconciler-install.ts
 +++ b/src/main/runtime/orchestration/mailbox/questions/question-reconciler-install.ts
 @@ -12,6 +12,13 @@ import {
@@ -469,9 +469,9 @@ index 3bb2028e2a2..833225ca58c 100644
  
  export type QuestionReconcilerInstall = Omit<
    QuestionReconcilerDeps,
-@@ -27,13 +34,20 @@ export type QuestionReconcilerInstall = Omit<
-   terminalOfPty(ptyId: string): string | null
+@@ -28,13 +35,20 @@ export type QuestionReconcilerInstall = Omit<
    terminalOfPane(paneKey: string): string | null
+   subscribePtys(listener: (ptyId: string | null) => void): () => void
    subscribePanes(listener: (change: AgentPaneChange) => void): () => void
 +  /** A pane's newest status row; with it, a chat's background work holds its questions. */
 +  readPaneRow?(paneKey: string): AgentStatusIpcPayload | null
@@ -491,7 +491,7 @@ index 3bb2028e2a2..833225ca58c 100644
    let readChat: ChatStateReader | null = null
    const readChatNow: ChatStateReader = async (sessionId) => (await readChat?.(sessionId)) ?? null
    const reconciler = new QuestionReconciler(db, {
-@@ -41,6 +55,7 @@ export function installQuestionReconciler(
+@@ -42,6 +56,7 @@ export function installQuestionReconciler(
      notices: (taker, messageIds) => install.notices(taker, messageIds, readChatNow),
      reads: {
        ...install.reads,
@@ -499,7 +499,7 @@ index 3bb2028e2a2..833225ca58c 100644
        // The chat's journal now, never its last event: a take can commit just before its turn shows.
        chatRunning: async (sessionId) => {
          const state = await readChatNow(sessionId)
-@@ -49,6 +64,27 @@ export function installQuestionReconciler(
+@@ -50,6 +65,27 @@ export function installQuestionReconciler(
      },
      terminalParty: (ptyId) => terminalParty(install.terminalOfPty(ptyId))
    })
@@ -527,15 +527,15 @@ index 3bb2028e2a2..833225ca58c 100644
    const followChats = () => {
      readChat = null
      return getStructuredAgentSessionHost()?.subscribeTurnCompletions({
-@@ -67,6 +103,7 @@ export function installQuestionReconciler(
-     reconciler.decideAll()
+@@ -69,6 +105,7 @@ export function installQuestionReconciler(
    })
+   const stopPtys = install.subscribePtys((ptyId) => reconciler.ptyChanged(ptyId))
    const stopPanes = install.subscribePanes((change) => {
 +    backgroundHolds?.observe(change)
      const phase = change.kind === 'moved' ? change.to : change.phase
      if (reconciler.watching()) {
        const party = terminalParty(install.terminalOfPane(change.paneKey))
-@@ -79,9 +116,11 @@ export function installQuestionReconciler(
+@@ -82,10 +119,12 @@ export function installQuestionReconciler(
    )
    return {
      reconciler,
@@ -543,6 +543,7 @@ index 3bb2028e2a2..833225ca58c 100644
      stop: () => {
        stopEdges()
        stopPanes()
+       stopPtys()
 +      backgroundHolds?.dispose()
        stopHost()
        stopChats?.()

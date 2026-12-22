@@ -1,5 +1,5 @@
 diff --git a/src/main/claude/structured/launch/claude-structured-child-env.ts b/src/main/claude/structured/launch/claude-structured-child-env.ts
-index 38d77a6b666..35c36859f50 100644
+index 72a9ec96686..b095e3f2d05 100644
 --- a/src/main/claude/structured/launch/claude-structured-child-env.ts
 +++ b/src/main/claude/structured/launch/claude-structured-child-env.ts
 @@ -15,6 +15,7 @@ import { withCliRuntimeOnPathAsync } from '../../../../shared/shell/command-reso
@@ -9,8 +9,8 @@ index 38d77a6b666..35c36859f50 100644
 +import type { AgentSessionRecord } from '../../../../shared/agent-session/lifecycle/agent-session-record'
  import { stripInheritedAgentSessionEnv } from '../../../../shared/agent-launch/startup/parent-agent-session-env'
  import { overlayEnvironmentVariables } from '../../../../shared/shell/launch/environment-overlay'
- 
-@@ -31,7 +32,9 @@ function cloneDefinedEnv(env: NodeJS.ProcessEnv | Record<string, string>): Recor
+ import {
+@@ -35,7 +36,9 @@ function cloneDefinedEnv(env: NodeJS.ProcessEnv | Record<string, string>): Recor
  export type ClaudeEnvDeps = {
    signal?: AbortSignal
    operation?: StructuredAgentResolutionOperation
@@ -20,16 +20,16 @@ index 38d77a6b666..35c36859f50 100644
      pathEnv?: string | null
      homePath?: string
      signal?: AbortSignal
-@@ -84,6 +87,7 @@ async function readClaudeChildEnvSources(deps: ClaudeEnvDeps): Promise<ClaudeChi
-   const options = {
-     pathEnv: effectiveEnv.PATH ?? effectiveEnv.Path ?? null,
+@@ -93,6 +96,7 @@ async function readClaudeChildEnvSources(deps: ClaudeEnvDeps): Promise<ClaudeChi
+     pathEnv:
+       readWindowsDiscoveryPath(effectiveEnv) ?? effectiveEnv.PATH ?? effectiveEnv.Path ?? null,
      homePath: effectiveEnv.HOME ?? effectiveEnv.USERPROFILE,
 +    ...(deps.location ? { location: deps.location } : {}),
      ...(signal ? { signal } : {})
    }
    const invocation = deps.resolveCommand
 diff --git a/src/main/claude/structured/launch/claude-structured-launch-resolution.ts b/src/main/claude/structured/launch/claude-structured-launch-resolution.ts
-index 88f4407c61c..c2cdbcd3f08 100644
+index 04379cdb1ed..2bfcda798be 100644
 --- a/src/main/claude/structured/launch/claude-structured-launch-resolution.ts
 +++ b/src/main/claude/structured/launch/claude-structured-launch-resolution.ts
 @@ -146,6 +146,7 @@ export function claudeStructuredLaunchPart(
@@ -41,18 +41,18 @@ index 88f4407c61c..c2cdbcd3f08 100644
        resolveInheritedEnv: basis.baseEnvironment,
        refreshEnvironmentAfterMiss: basis.refreshAfterMissingProgram,
 diff --git a/src/main/codex/structured/launch/codex-structured-launch-resolution.ts b/src/main/codex/structured/launch/codex-structured-launch-resolution.ts
-index 0360f6597a4..a64de66cc46 100644
+index 62f72cf7e87..47e04c61e84 100644
 --- a/src/main/codex/structured/launch/codex-structured-launch-resolution.ts
 +++ b/src/main/codex/structured/launch/codex-structured-launch-resolution.ts
-@@ -68,6 +68,7 @@ export type CodexStructuredLaunchPartDeps = {
-     launchDirectory: string
+@@ -72,6 +72,7 @@ export type CodexStructuredLaunchPartDeps = {
+     accountFence?: AgentSessionAccountHome
    ) => Promise<AgentSessionAccountHome | CodexPreparedLaunchAccount | null>
    resolveCommand?: (options?: {
 +    location?: AgentSessionRecord['location']
      pathEnv?: string | null
      homePath?: string
      signal?: AbortSignal
-@@ -82,6 +83,7 @@ export type CodexStructuredInvocationDeps = Pick<
+@@ -86,6 +87,7 @@ export type CodexStructuredInvocationDeps = Pick<
    CodexStructuredLaunchPartDeps,
    'resolveCommand'
  > & {
@@ -60,7 +60,7 @@ index 0360f6597a4..a64de66cc46 100644
    signal?: AbortSignal
    operation?: StructuredAgentResolutionOperation
    /** Fresh spawn environment, never persisted in the session record. */
-@@ -133,6 +135,7 @@ async function readCodexStructuredInvocation(
+@@ -140,6 +142,7 @@ async function readCodexStructuredInvocation(
    const homePath = environment?.HOME ?? environment?.USERPROFILE
    const options = {
      pathEnv,
@@ -68,7 +68,7 @@ index 0360f6597a4..a64de66cc46 100644
      ...(homePath ? { homePath } : {}),
      ...(signal ? { signal } : {})
    }
-@@ -162,6 +165,7 @@ export function codexStructuredLaunchPart(
+@@ -169,6 +172,7 @@ export function codexStructuredLaunchPart(
      const recordHome = requireLegacyAgentSessionAccountHome(record.accountHome)
      const { command, prefixArgs, configuredProgram } = await resolveCodexStructuredInvocation({
        ...(deps.resolveCommand ? { resolveCommand: deps.resolveCommand } : {}),
@@ -100,10 +100,10 @@ index 81b284c27db..7079a53db44 100644
          ? { [params.accountHome.variable]: params.accountHome.path }
          : {})
 diff --git a/src/main/native-chat/agent-session-wire/host/structured-agent-session-host-types.ts b/src/main/native-chat/agent-session-wire/host/structured-agent-session-host-types.ts
-index 70d027f5c66..66733347725 100644
+index 4014477b387..d18d66c4394 100644
 --- a/src/main/native-chat/agent-session-wire/host/structured-agent-session-host-types.ts
 +++ b/src/main/native-chat/agent-session-wire/host/structured-agent-session-host-types.ts
-@@ -209,7 +209,8 @@ export type StructuredAgentSessionHostDeps = {
+@@ -210,7 +210,8 @@ export type StructuredAgentSessionHostDeps = {
      provider: AgentSessionRecord['provider']
    ) => Promise<string[] | undefined> | string[] | undefined
    resolveLaunchEnv?: (
@@ -232,7 +232,7 @@ index 00000000000..b978fb73e9f
 +    : settings
 +}
 diff --git a/src/main/runtime/agent-session/installation/runtime-structured-agent-host.ts b/src/main/runtime/agent-session/installation/runtime-structured-agent-host.ts
-index 1ca70d39b33..bf91c0efcad 100644
+index 42955c4d038..5e3d9b58be6 100644
 --- a/src/main/runtime/agent-session/installation/runtime-structured-agent-host.ts
 +++ b/src/main/runtime/agent-session/installation/runtime-structured-agent-host.ts
 @@ -7,6 +7,8 @@ import {
@@ -261,54 +261,50 @@ index 1ca70d39b33..bf91c0efcad 100644
      return overlayEnvironmentVariables(
        structuredAgentLaunchEnv(agent, settings, this.accounts.hostLaunchEnvFor(agent)),
        nixSandboxLaunchEnvironment(agent, settings),
-@@ -109,18 +118,36 @@ export abstract class RuntimeStructuredAgentHost extends OrcaRuntimeWithStartTui
-         return resolved.worktree.taskFolderRoot ?? resolved.worktree.path
-       },
+@@ -109,14 +118,32 @@ export abstract class RuntimeStructuredAgentHost extends OrcaRuntimeWithStartTui
+       resolveWorkspacePath: (workspaceId) => this.resolveRuntimeWorkspacePath(workspaceId),
+       createWorkspacePathResolver: () => this.createRuntimeWorkspacePathResolver(),
        resolveClaudeCommand: (options) =>
--        resolveStructuredAgentCommandAsync('claude', this.requireStore().getSettings(), options),
+-        resolveStructuredAgentCommandAsync('claude', getSettings(), options),
 +        resolveStructuredAgentCommandAsync(
 +          'claude',
 +          nixBotCommandSettings(
 +            'claude',
 +            options?.location,
 +            this.requireStore().getBots?.() ?? [],
-+            this.requireStore().getSettings()
++            getSettings()
 +          ),
 +          options
 +        ),
        resolveCodexCommand: (options) =>
--        resolveStructuredAgentCommandAsync('codex', this.requireStore().getSettings(), options),
+-        resolveStructuredAgentCommandAsync('codex', getSettings(), options),
 +        resolveStructuredAgentCommandAsync(
 +          'codex',
 +          nixBotCommandSettings(
 +            'codex',
 +            options?.location,
 +            this.requireStore().getBots?.() ?? [],
-+            this.requireStore().getSettings()
++            getSettings()
 +          ),
 +          options
 +        ),
-       resolveLaunchArgs: (agent) =>
-         structuredAgentConfiguredArgs(agent, this.requireStore().getSettings()),
-       resolveShellEnvironmentPolicy: () =>
-         nativeChatShellEnvironmentPolicy(this.requireStore().getSettings()),
-       resolveClaudeAuthPolicy: () =>
-         claudeStructuredAuthPolicyForSettings(this.requireStore().getSettings()),
+       resolveLaunchArgs: (agent) => structuredAgentConfiguredArgs(agent, getSettings()),
+       resolveShellEnvironmentPolicy: () => nativeChatShellEnvironmentPolicy(getSettings()),
+       resolveClaudeAuthPolicy: () => claudeStructuredAuthPolicyForSettings(getSettings()),
 -      resolveAgentLaunchEnv: (agent) =>
+-        isTuiAgent(agent) ? this.structuredAgentLaunchEnv(agent, getSettings()) : {},
 +      resolveAgentLaunchEnv: (agent, location) =>
-         isTuiAgent(agent)
--          ? this.structuredAgentLaunchEnv(agent, this.requireStore().getSettings())
-+          ? this.structuredAgentLaunchEnv(agent, this.requireStore().getSettings(), location)
-           : {},
-       resolveAgentCommandSettings: () => this.requireStore().getSettings(),
-       resolveCodexAccountKind: (home) =>
++        isTuiAgent(agent) ? this.structuredAgentLaunchEnv(agent, getSettings(), location) : {},
+       resolveAgentCommandSettings: () => getSettings(),
+       resolveCodexAccountKind: (home) => resolveStructuredCodexAccountKind(home, getSettings()),
+       bindClaudeRateLimits: (home, accountId) =>
 diff --git a/src/main/runtime/agent-session/installation/structured-agent-session-runtime-contract.ts b/src/main/runtime/agent-session/installation/structured-agent-session-runtime-contract.ts
-index fc26954105c..3c3c331525e 100644
+index 8d29ea7339c..f80a9bcda36 100644
 --- a/src/main/runtime/agent-session/installation/structured-agent-session-runtime-contract.ts
 +++ b/src/main/runtime/agent-session/installation/structured-agent-session-runtime-contract.ts
-@@ -40,11 +40,13 @@ export type StructuredAgentSessionRuntimeDeps = StructuredAgentSessionTransportO
-   claimKeyId: string
+@@ -42,11 +42,13 @@ export type StructuredAgentSessionRuntimeDeps = StructuredAgentSessionTransportO
    resolveWorkspacePath: (workspaceId: string) => Promise<string>
+   createWorkspacePathResolver?: () => (workspaceId: string) => Promise<string | null>
    resolveCodexCommand?: (options?: {
 +    location?: AgentSessionRecord['location']
      pathEnv?: string | null
@@ -320,7 +316,7 @@ index fc26954105c..3c3c331525e 100644
      pathEnv?: string | null
      homePath?: string
      signal?: AbortSignal
-@@ -83,7 +85,10 @@ export type StructuredAgentSessionRuntimeDeps = StructuredAgentSessionTransportO
+@@ -85,7 +87,10 @@ export type StructuredAgentSessionRuntimeDeps = StructuredAgentSessionTransportO
    /** What a chat saved before its agent had modes ran with; fills that chat's mode once. */
    resolveAgentFullAccess?: (agent: string) => boolean
    /** The user's per-agent environment overlay from settings, laid over every agent's base env. */
@@ -605,7 +601,7 @@ index 7975c1a6fe9..284066f78da 100644
    prepareVisuals?: PrepareNativeChatVisuals
    resolveInstructions?: StructuredAgentLaunchSources['resolveInstructions']
 diff --git a/src/main/runtime/agent-session/launch/structured-agent-launch-composition.ts b/src/main/runtime/agent-session/launch/structured-agent-launch-composition.ts
-index 6c15c97044b..b0a97af9e86 100644
+index 97102f18cd2..c82b8627dac 100644
 --- a/src/main/runtime/agent-session/launch/structured-agent-launch-composition.ts
 +++ b/src/main/runtime/agent-session/launch/structured-agent-launch-composition.ts
 @@ -37,7 +37,10 @@ export type StructuredAgentLaunchSources = {
@@ -620,8 +616,8 @@ index 6c15c97044b..b0a97af9e86 100644
    resolveSessionEnv?: (record: AgentSessionRecord) => Promise<Record<string, string>>
    /** Selected managed Codex account home for non-Codex chat spawns; null leaves CODEX_HOME untouched. */
    prepareSelectedCodexHomeForChat?: () => Promise<string | null>
-@@ -178,7 +181,9 @@ async function composedPart<L>(
-   const { identity, permissionMode, spawnToken, start } = input
+@@ -180,7 +183,9 @@ async function composedPart<L>(
+   const { identity, permissionMode, spawnToken, start, accountFence } = input
    const read = spawnToken === undefined
    const record = admittedRecord(definition, sources.store, identity.sessionId)
 -  const launchEnv = once(() => sources.resolveAgentLaunchEnv?.(definition.agent) ?? {})
@@ -631,7 +627,7 @@ index 6c15c97044b..b0a97af9e86 100644
    const launchDirectory = once(() => resolveAgentSessionLaunchDirectory(sources, record))
    // The launch after one refused its daemon front gets its tools at the app's own address.
    const mayFront = !read && !takeProviderRelayFrontRefused(record.sessionId)
-@@ -186,7 +191,10 @@ async function composedPart<L>(
+@@ -188,7 +193,10 @@ async function composedPart<L>(
      !read && pinProviderRelayFront({ chatKey: record.sessionId, spawnToken }, front)
    const readEnvironments = () => ({
      base: once(sources.resolveBaseEnvironment),

@@ -74,7 +74,7 @@ index b978fb73e9f..af315652f1c 100644
 +    : environment
 +}
 diff --git a/src/main/runtime/agent-session/installation/runtime-structured-agent-host.ts b/src/main/runtime/agent-session/installation/runtime-structured-agent-host.ts
-index bf91c0efcad..373607d17ee 100644
+index 5e3d9b58be6..40dc3c2917f 100644
 --- a/src/main/runtime/agent-session/installation/runtime-structured-agent-host.ts
 +++ b/src/main/runtime/agent-session/installation/runtime-structured-agent-host.ts
 @@ -7,9 +7,8 @@ import {
@@ -105,26 +105,30 @@ index bf91c0efcad..373607d17ee 100644
        process.platform
      )
    }
-@@ -149,7 +142,13 @@ export abstract class RuntimeStructuredAgentHost extends OrcaRuntimeWithStartTui
-         isTuiAgent(agent)
-           ? this.structuredAgentLaunchEnv(agent, this.requireStore().getSettings(), location)
-           : {},
--      resolveAgentCommandSettings: () => this.requireStore().getSettings(),
+@@ -144,7 +137,17 @@ export abstract class RuntimeStructuredAgentHost extends OrcaRuntimeWithStartTui
+       resolveClaudeAuthPolicy: () => claudeStructuredAuthPolicyForSettings(getSettings()),
+       resolveAgentLaunchEnv: (agent, location) =>
+         isTuiAgent(agent) ? this.structuredAgentLaunchEnv(agent, getSettings(), location) : {},
+-      resolveAgentCommandSettings: () => getSettings(),
 +      resolveAgentCommandSettings: (agent, location) => {
-+        const store = this.requireStore()
-+        const settings = store.getSettings()
++        const settings = getSettings()
 +        return agent
-+          ? nixBotCommandSettings(agent, location, store.getBots?.() ?? [], settings)
++          ? nixBotCommandSettings(
++              agent,
++              location,
++              this.requireStore().getBots?.() ?? [],
++              settings
++            )
 +          : settings
 +      },
-       resolveCodexAccountKind: (home) =>
-         resolveStructuredCodexAccountKind(home, this.requireStore().getSettings()),
+       resolveCodexAccountKind: (home) => resolveStructuredCodexAccountKind(home, getSettings()),
        bindClaudeRateLimits: (home, accountId) =>
+         this.accounts.usageRateLimits()?.bindClaudeRateLimits(home, accountId),
 diff --git a/src/main/runtime/agent-session/installation/structured-agent-session-runtime-contract.ts b/src/main/runtime/agent-session/installation/structured-agent-session-runtime-contract.ts
-index 3c3c331525e..ed069dc300e 100644
+index f80a9bcda36..69050706d5b 100644
 --- a/src/main/runtime/agent-session/installation/structured-agent-session-runtime-contract.ts
 +++ b/src/main/runtime/agent-session/installation/structured-agent-session-runtime-contract.ts
-@@ -92,7 +92,10 @@ export type StructuredAgentSessionRuntimeDeps = StructuredAgentSessionTransportO
+@@ -94,7 +94,10 @@ export type StructuredAgentSessionRuntimeDeps = StructuredAgentSessionTransportO
    /** Optional per-session env defaults (e.g. Project envVars & granted secrets for a Bot). */
    resolveSessionEnv?: (record: AgentSessionRecord) => Promise<Record<string, string>>
    /** The settings a per-agent Command override is read from, for the same agents. */
@@ -277,7 +281,7 @@ index 284066f78da..095e695fcf6 100644
    resolveInstructions?: StructuredAgentLaunchSources['resolveInstructions']
    refreshAfterMissingProgram?: (askedAt: number) => Promise<void>
 diff --git a/src/main/runtime/agent-session/launch/structured-agent-launch-composition.ts b/src/main/runtime/agent-session/launch/structured-agent-launch-composition.ts
-index b0a97af9e86..3839d6b0022 100644
+index c82b8627dac..16563f9298d 100644
 --- a/src/main/runtime/agent-session/launch/structured-agent-launch-composition.ts
 +++ b/src/main/runtime/agent-session/launch/structured-agent-launch-composition.ts
 @@ -45,7 +45,10 @@ export type StructuredAgentLaunchSources = {
@@ -292,7 +296,7 @@ index b0a97af9e86..3839d6b0022 100644
    prepareVisuals?: PrepareNativeChatVisuals
    /** Standing instructions the agent's own system prompt carries for this session; null adds none. */
    resolveInstructions?: (
-@@ -246,7 +249,9 @@ async function composedPart<L>(
+@@ -249,7 +252,9 @@ async function composedPart<L>(
      ),
      linkedSkillsRefused: (linkedSkills) =>
        sources.reportLinkedSkills?.(record.sessionId, linkedSkills),

@@ -517,7 +517,7 @@ export const methods: ReadonlyMap<string, Method> = new Map<string, Method>([
       }),
     ],
   ),
-  ["bots.chats", bot(["all", "botId"])],
+  ["bots.chats", bot(["all", "botId", "excludeWorkers"])],
   ["bots.chats.search", bot(["botId", "limit", "person", "query"])],
   ["bots.items.list", bot(["all", "botId", "chat", "cursor", "everyone", "here", "limit", "link", "statuses"])],
   ["bots.items.show", bot(["after", "botId", "item", "limit"])],

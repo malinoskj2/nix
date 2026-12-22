@@ -23,10 +23,10 @@ index ea705b25603..cda54fe6502 100644
            label: t('bots.groups.allBots', 'All bots'),
            icon: Users,
 diff --git a/mobile/src/bots/host-bots-operations.ts b/mobile/src/bots/host-bots-operations.ts
-index fd3982d0f25..1cb7254c517 100644
+index c52254d066f..4be9467ea73 100644
 --- a/mobile/src/bots/host-bots-operations.ts
 +++ b/mobile/src/bots/host-bots-operations.ts
-@@ -27,6 +27,8 @@ export const phoneBotSchema = z.looseObject({
+@@ -28,6 +28,8 @@ export const phoneBotSchema = z.looseObject({
    agent: z.string(),
    permissionMode: salvagedOptional('permissionMode', z.enum(AGENT_CHAT_PERMISSION_MODES)),
    launch: BotSchema.shape.launch,
@@ -232,16 +232,17 @@ index 00000000000..8ce7afa22c1
 +  })
 +})
 diff --git a/src/main/bots/bot-controller-store.ts b/src/main/bots/bot-controller-store.ts
-index e8081a68b0b..98a79aac737 100644
+index 4fb360b14d6..0e62993764f 100644
 --- a/src/main/bots/bot-controller-store.ts
 +++ b/src/main/bots/bot-controller-store.ts
-@@ -1,4 +1,5 @@
+@@ -1,5 +1,6 @@
  import type { Bot, BotAgent } from '../../shared/bot-types'
+ import { isBotGroupMemberSession } from '../../shared/bots/bot-group'
 +import { BOT_PARTICIPATION_MODEL_AUTO } from '../../shared/bots/bot-participation'
  import { botOnSetup } from '../../shared/bots/bot-agent-setup'
  import type { BotLaunch } from '../../shared/bots/bot-launch'
  import {
-@@ -111,6 +112,17 @@ export async function saveBotHomeChange(
+@@ -112,6 +113,17 @@ export async function saveBotHomeChange(
          ...(launch ? { launch } : {})
        })
      : base
@@ -260,10 +261,10 @@ index e8081a68b0b..98a79aac737 100644
      const { launch: _old, ...rest } = updatedBot
      updatedBot = launch ? { ...rest, launch } : rest
 diff --git a/src/main/bots/bot-group-membership.ts b/src/main/bots/bot-group-membership.ts
-index e594d840df0..4cd50ade355 100644
+index 26f88577842..e848b4f8eac 100644
 --- a/src/main/bots/bot-group-membership.ts
 +++ b/src/main/bots/bot-group-membership.ts
-@@ -20,6 +20,7 @@ import * as remote from './bot-group-remote'
+@@ -21,6 +21,7 @@ import * as remote from './bot-group-remote'
  import { closeMemberChat } from './bot-mail-chat'
  import { publishMembershipRevocation } from './bot-group-membership-revocation'
  import { removeBotGroupHome } from './bot-home-workspace'
@@ -271,7 +272,7 @@ index e594d840df0..4cd50ade355 100644
  
  /** The bots behind these ids, refusing duplicates and bots this host cannot run in a room. */
  export function requireGroupBots(groups: BotGroupRuntime, ids: readonly string[]): Bot[] {
-@@ -58,7 +59,7 @@ export async function createBotGroup(
+@@ -59,7 +60,7 @@ export async function createBotGroup(
        ...home,
        members,
        ...(remoteMembers.length > 0 ? { remoteMembers } : {}),
@@ -280,7 +281,7 @@ index e594d840df0..4cd50ade355 100644
        createdAt: Date.now()
      }
      groups.store.put(group)
-@@ -115,7 +116,7 @@ export async function updateBotGroup(
+@@ -116,7 +117,7 @@ export async function updateBotGroup(
          throw new BotFailureError('groupReplierGone')
        }
        return await retireMembers(groups, {
@@ -325,10 +326,10 @@ index 00000000000..b7237e7cde1
 +  return (cap === null ? rest : { ...rest, naturalMaxReplies: cap }) as T
 +}
 diff --git a/src/main/bots/bot-home.ts b/src/main/bots/bot-home.ts
-index 6b22e4a1c1c..6ce1cee0074 100644
+index 48d03186ada..4eef505e6fb 100644
 --- a/src/main/bots/bot-home.ts
 +++ b/src/main/bots/bot-home.ts
-@@ -172,6 +172,8 @@ export function generatedBotHomeFiles(bot: Bot): BotHomeFile[] {
+@@ -248,6 +248,8 @@ export function generatedBotHomeFiles(bot: Bot): BotHomeFile[] {
            ...(bot.avatarRevision ? { avatarRevision: bot.avatarRevision } : {}),
            members: bot.members,
            ...(bot.role ? { role: bot.role } : {}),
@@ -945,7 +946,7 @@ index 4cd7ef5f655..c0b123e42fc 100644
      if (fromShare) {
        bot = await createBotFromShare(botShareCreateDeps(runtime), { ...params, fromShare })
 diff --git a/src/main/runtime/rpc/methods/bots-update.ts b/src/main/runtime/rpc/methods/bots-update.ts
-index e62e9a9c64d..c7308bb4fd6 100644
+index 106e7770546..6cacf79b45a 100644
 --- a/src/main/runtime/rpc/methods/bots-update.ts
 +++ b/src/main/runtime/rpc/methods/bots-update.ts
 @@ -21,10 +21,38 @@ import { botUpdateChangeOriginOf } from '../callers/rpc-change-origin'
@@ -1013,7 +1014,7 @@ index e62e9a9c64d..c7308bb4fd6 100644
    const hasSetupMutation =
      u.setupEdit !== undefined || u.agent !== undefined || u.launch !== undefined
    const preparedSetup = hasSetupMutation
-@@ -90,6 +130,7 @@ export async function updateBot(params: BotUpdateParams, context: RpcContext) {
+@@ -96,6 +136,7 @@ export async function updateBot(params: BotUpdateParams, context: RpcContext) {
        ...persistedUpdates,
        ...setupFields
      }
@@ -2000,12 +2001,12 @@ index 00000000000..0f7dca58bc7
 +  })
 +})
 diff --git a/src/renderer/src/components/settings/bots/BotGeneralSettings.tsx b/src/renderer/src/components/settings/bots/BotGeneralSettings.tsx
-index f0136af4cfc..5f6fe2d3d7b 100644
+index acae185d172..eb70bfd295a 100644
 --- a/src/renderer/src/components/settings/bots/BotGeneralSettings.tsx
 +++ b/src/renderer/src/components/settings/bots/BotGeneralSettings.tsx
-@@ -5,7 +5,10 @@ import { toast } from 'sonner'
+@@ -4,7 +4,10 @@ import { Check, Settings } from 'lucide-react'
  import { PermissionDefaultBadge } from '@/components/agent/launch-settings/AgentPermissionChoiceItems'
- import { useConfirmBotAgentSwitch } from '@/components/bots/bot-home-chat-confirm'
+ import { useConfirmBotHomeAgentSwitch } from '@/components/bots/bot-home-agent-switch-confirm'
  import { useBotAgentMenu } from '@/components/bots/use-bot-agent-choices'
 +import { useAgentLaunchPickerInventory } from '@/components/agent/use-agent-launch-picker-inventory'
  import { BotAgentLaunchPicker, type BotAgentSetup } from '@/components/bots/BotAgentLaunchPicker'
@@ -2014,18 +2015,18 @@ index f0136af4cfc..5f6fe2d3d7b 100644
  import {
    botDefaultPermissionBadgeLabel,
    botDefaultPermissionLabel,
-@@ -54,6 +57,9 @@ export function BotAgentSettings({ bot, update }: { bot: Bot; update: Update }):
+@@ -52,6 +55,9 @@ export function BotAgentSettings({ bot, update }: { bot: Bot; update: Update }):
    const menu = useBotAgentMenu(bot.hostId, true, bot.agent)
    const worktreeId = folderWorkspaceKey(bot.folderWorkspaceId)
    const defaultModelHint = useBotSettingsModel(bot, worktreeId)
 +  const observed = useAgentLaunchPickerInventory(worktreeId, menu.model, true, bot.agent)
 +  const rawCatalog = observed.find((entry) => entry.agent === bot.agent)?.catalog ?? null
 +  const participationCatalog = rawCatalog ? keptSetupCatalog(bot.agent, rawCatalog) : null
-   const confirmAgentSwitch = useConfirmBotAgentSwitch()
+   const confirmAgentSwitch = useConfirmBotHomeAgentSwitch()
    // The permission has its own subpage; the picker sets the agent and what it runs on.
    const setAgentSetup = async ({ agent, launch }: BotAgentSetup): Promise<void> => {
-@@ -73,29 +79,36 @@ export function BotAgentSettings({ bot, update }: { bot: Bot; update: Update }):
-     await openBotChat(bot).catch((error: unknown) => toast.error(botErrorMessage(error)))
+@@ -66,29 +72,36 @@ export function BotAgentSettings({ bot, update }: { bot: Bot; update: Update }):
+     }
    }
    return (
 -    <SettingsInsetGroup>
@@ -2245,10 +2246,10 @@ index 136a20c6ee8..16587a711f2 100644
        sameMembers(a.members, b.members) &&
        sameRemoteMembers(a.remoteMembers, b.remoteMembers) &&
 diff --git a/src/shared/bot-types.ts b/src/shared/bot-types.ts
-index 31ca3c9a4c7..3068a44f21f 100644
+index a6ac5899533..ce35ad94878 100644
 --- a/src/shared/bot-types.ts
 +++ b/src/shared/bot-types.ts
-@@ -52,6 +52,23 @@ export {
+@@ -53,6 +53,23 @@ export {
    type BotLarkLink
  } from './bots/bot-record-schemas'
  
@@ -2355,10 +2356,10 @@ index 05dc228a664..e4a5b3a2363 100644
  )
  
 diff --git a/src/shared/bots/bot-group-mentions.ts b/src/shared/bots/bot-group-mentions.ts
-index 92a44bfdd63..8fa79313928 100644
+index b6f1e5e4f09..d7d501f29c4 100644
 --- a/src/shared/bots/bot-group-mentions.ts
 +++ b/src/shared/bots/bot-group-mentions.ts
-@@ -134,7 +134,7 @@ export function remoteMemberKey(member: Pick<BotGroupRemoteMember, 'environmentI
+@@ -136,7 +136,7 @@ export function remoteMemberKey(member: Pick<BotGroupRemoteMember, 'environmentI
  type RoomRoster = Pick<Room, 'members' | 'remoteMembers'>
  
  /** The room's members as mentions name them: local bots by id, remote ones by their key. */
@@ -2367,7 +2368,7 @@ index 92a44bfdd63..8fa79313928 100644
    return [
      ...bots.filter((bot) => group.members.some((member) => member.botId === bot.id)),
      ...(group.remoteMembers ?? []).map((member) => ({
-@@ -144,7 +144,7 @@ function roomNamed(group: RoomRoster, bots: readonly Named[]): Named[] {
+@@ -146,7 +146,7 @@ function roomNamed(group: RoomRoster, bots: readonly Named[]): Named[] {
    ]
  }
  
@@ -2376,7 +2377,7 @@ index 92a44bfdd63..8fa79313928 100644
    return [
      ...group.members.map((member) => member.botId),
      ...(group.remoteMembers ?? []).map(remoteMemberKey)
-@@ -291,41 +291,7 @@ export function botGroupDraftAudience(
+@@ -292,41 +292,7 @@ export function botGroupDraftAudience(
      : { ids: replyModeAudience(group), addressed: false }
  }
  
@@ -2479,7 +2480,7 @@ index 300b622ade1..aa1e04a4ceb 100644
    BotGroupRemoteBotsSchema,
    BotGroupRemoteMemberSchema,
 diff --git a/src/shared/bots/bot-group.ts b/src/shared/bots/bot-group.ts
-index 5720dc68ecb..a7c35d595dc 100644
+index 56b5041aac8..fec4fb482a6 100644
 --- a/src/shared/bots/bot-group.ts
 +++ b/src/shared/bots/bot-group.ts
 @@ -43,6 +43,11 @@ export {
@@ -2856,7 +2857,7 @@ index 00000000000..6482309ca01
 +  return null
 +}
 diff --git a/src/shared/bots/bot-record-schemas.ts b/src/shared/bots/bot-record-schemas.ts
-index 872f652bad1..847090e3bf7 100644
+index 33bdb57ff5b..cae13541cc5 100644
 --- a/src/shared/bots/bot-record-schemas.ts
 +++ b/src/shared/bots/bot-record-schemas.ts
 @@ -1,4 +1,5 @@
@@ -2865,7 +2866,7 @@ index 872f652bad1..847090e3bf7 100644
  import * as z from 'zod'
  import { BotImportedFromSchema } from './bot-import'
  import { BotSharedFromSchema } from './bot-shared-from'
-@@ -189,6 +190,10 @@ export const BotSchema = lazyZodSchema(() =>
+@@ -190,6 +191,10 @@ export const BotSchema = lazyZodSchema(() =>
      /** The owner's model and options for `agent`; absent on older bots and dropped by older hosts. */
      // A malformed value reads as unset rather than losing the whole bot.
      launch: BotLaunchSchema.optional().catch(undefined),
@@ -2912,7 +2913,7 @@ index c9abf4dab4a..fc87a8d3f65 100644
          members: z.array(BotMemberSchema).max(BOT_MAX_MEMBERS).optional(),
          /** Takes one person off Who can ask, on the host, so a concurrent edit is kept. */
 diff --git a/src/shared/rpc-contract/bots-params.ts b/src/shared/rpc-contract/bots-params.ts
-index dd5b125c3a0..a90b2a5e37e 100644
+index 21d2704102b..955611be8d9 100644
 --- a/src/shared/rpc-contract/bots-params.ts
 +++ b/src/shared/rpc-contract/bots-params.ts
 @@ -16,6 +16,7 @@ import { botLookAround, patchLookAround } from '../bots/bot-look-around'
@@ -2923,7 +2924,7 @@ index dd5b125c3a0..a90b2a5e37e 100644
  import { OptionalBoolean, OptionalString, requiredString } from './rpc-param-primitives'
  import type { BotCreate, BotDelete, BotUpdate } from './bots-lifecycle-params'
  
-@@ -224,6 +225,8 @@ export function applyBotUpdates(bot: Bot, updates: BotHostUpdates): Bot {
+@@ -226,6 +227,8 @@ export function applyBotUpdates(bot: Bot, updates: BotHostUpdates): Bot {
    const {
      permissionMode,
      launch,
@@ -2932,7 +2933,7 @@ index dd5b125c3a0..a90b2a5e37e 100644
      projectId,
      removeMember,
      removeMembers,
-@@ -334,12 +337,12 @@ export function applyBotUpdates(bot: Bot, updates: BotHostUpdates): Bot {
+@@ -336,12 +339,12 @@ export function applyBotUpdates(bot: Bot, updates: BotHostUpdates): Bot {
    } else if (role !== undefined) {
      next.role = role
    }
@@ -2949,3 +2950,16 @@ index dd5b125c3a0..a90b2a5e37e 100644
 +  applyBotParticipationUpdates(next, { participationModel, participationEffort }, agentChanged)
 +  return agentChanged ? withUnrecordedBotHomeAgents(next, bot.agent) : next
  }
+diff --git a/src/shared/bots/bot-wake-connection.test.ts b/src/shared/bots/bot-wake-connection.test.ts
+index ddad5072566..08f1341174b 100644
+--- a/src/shared/bots/bot-wake-connection.test.ts
++++ b/src/shared/bots/bot-wake-connection.test.ts
+@@ -28,6 +28,8 @@ const BOT_FIELD_WAKE_CLASSIFICATION: Record<keyof Bot, 'wake' | 'other'> = {
+   permissionMode: 'other',
+   homePermissionFollowed: 'other',
+   launch: 'other',
++  participationModel: 'other',
++  participationEffort: 'other',
+   notifications: 'other',
+   members: 'other',
+   shares: 'other',

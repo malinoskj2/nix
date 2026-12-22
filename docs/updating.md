@@ -845,6 +845,13 @@ Treat a bump as a hardware change and test it on the device.
   only that resource and its hash; its release runtime bytes remain unchanged.
   Test Darwin/Linux dispatch and a simulated local deployment on upgrades;
   actual SSH-host execution still needs an explicit runtime smoke test.
+  Since 1.4.317 a policy upstream publishes can enroll an install in its Bun
+  runtime: the app downloads a stock `orca-runtime` into the profile and runs the
+  CLI, terminal daemon and backend helpers on it, without any of these patches,
+  the host Git guard included. The wrapper sets upstream's kill switch,
+  `ORCA_DISABLE_BUN_AOT_RUNTIME=1`, and `postPatch` removes the CLI launcher's
+  branch; check that both still cover every place that runs that binary (`rg
+  resolveDesktopBunAotRuntimePath src`).
   `telemetryOptedIn` forces only `telemetry.optedIn` when a profile loads, since
   that block also holds the install ID and cohorts. Nothing is sent either way:
   telemetry needs the PostHog key and build identity that only upstream's CI

@@ -1,5 +1,5 @@
 diff --git a/src/main/native-chat/nix-bot-command-settings.ts b/src/main/native-chat/nix-bot-command-settings.ts
-index 4e95d20c..4a2e1910 100644
+index 4e95d20c3fd..4a2e1910754 100644
 --- a/src/main/native-chat/nix-bot-command-settings.ts
 +++ b/src/main/native-chat/nix-bot-command-settings.ts
 @@ -18,7 +18,7 @@ function nixBotHostCommand(
@@ -21,7 +21,7 @@ index 4e95d20c..4a2e1910 100644
      : environment
  }
 diff --git a/src/main/runtime/agent-session/launch/nix-generated-host-bot-launch.test.ts b/src/main/runtime/agent-session/launch/nix-generated-host-bot-launch.test.ts
-index 17c1fef4..20bae791 100644
+index 17c1fef4b12..20bae791947 100644
 --- a/src/main/runtime/agent-session/launch/nix-generated-host-bot-launch.test.ts
 +++ b/src/main/runtime/agent-session/launch/nix-generated-host-bot-launch.test.ts
 @@ -50,7 +50,7 @@ it('generates the host launch entries for exactly Tohru and Chad', () => {

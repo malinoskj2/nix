@@ -48,7 +48,7 @@ index 2f256a26254..09938468d0b 100644
    'spec-file': '--spec-file <path|->  Read the spec from a file or stdin',
    id: '--id <id>             Identifier for a target item or permission',
 diff --git a/src/cli/orchestration/workers/worker-launch-handler.ts b/src/cli/orchestration/workers/worker-launch-handler.ts
-index 1821e23f3c4..cc692ec6dfb 100644
+index 7011929e0b2..0d4bc422a5b 100644
 --- a/src/cli/orchestration/workers/worker-launch-handler.ts
 +++ b/src/cli/orchestration/workers/worker-launch-handler.ts
 @@ -40,6 +40,12 @@ export const ORCHESTRATION_WORKER_LAUNCH_HANDLER: Record<string, CommandHandler>
@@ -85,7 +85,7 @@ index 1821e23f3c4..cc692ec6dfb 100644
      }
      const keepOpenState =
 diff --git a/src/cli/specs/orchestration-worker-specs.ts b/src/cli/specs/orchestration-worker-specs.ts
-index 11f3b135694..ffbae05777d 100644
+index fe0ef6e6009..1a21c6fc12b 100644
 --- a/src/cli/specs/orchestration-worker-specs.ts
 +++ b/src/cli/specs/orchestration-worker-specs.ts
 @@ -6,13 +6,14 @@ export const ORCHESTRATION_WORKER_COMMAND_SPECS: CommandSpec[] = [
@@ -116,7 +116,7 @@ index 11f3b135694..ffbae05777d 100644
        '--for <message id> links the worker to a question you took and are starting it to answer. The start never fails on it: the receipt says when the question could not be linked, and why.',
        'With --spec and no bound Run, a coordinator gets a new Run bound to it, named after the Task title; the receipt names the Run it created or joined.',
 diff --git a/src/main/bots/bot-structured-session-wiring.ts b/src/main/bots/bot-structured-session-wiring.ts
-index 975bf42a7ad..4e72a381d45 100644
+index e6b99c82782..44b753a124e 100644
 --- a/src/main/bots/bot-structured-session-wiring.ts
 +++ b/src/main/bots/bot-structured-session-wiring.ts
 @@ -10,7 +10,7 @@ import type { StructuredAgentSessionRuntimeDeps } from '../runtime/agent-session
@@ -139,8 +139,8 @@ index 975bf42a7ad..4e72a381d45 100644
 +} from '../native-chat/agent-session-wire/structured-agent-session-turn-context'
  import type { BotChatJournal } from './bot-turn-rows'
  import { createBotOwnSkillsTurnSync } from './bot-own-skills-turn-sync'
- import type { BotRecentChatsSection } from './bot-recent-chats'
-@@ -304,7 +307,7 @@ export function botStructuredSessionWiring(
+ import type { BotTurnNotes } from './bot-turn-notes'
+@@ -303,7 +306,7 @@ export function botStructuredSessionWiring(
        ...turnContext,
        mentions,
        handedOver: (sessionId, message) => {

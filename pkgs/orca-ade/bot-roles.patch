@@ -1,8 +1,8 @@
 diff --git a/src/main/bots/bot-home.ts b/src/main/bots/bot-home.ts
-index 372be4d280c..6b22e4a1c1c 100644
+index 76095350919..48d03186ada 100644
 --- a/src/main/bots/bot-home.ts
 +++ b/src/main/bots/bot-home.ts
-@@ -171,6 +171,7 @@ export function generatedBotHomeFiles(bot: Bot): BotHomeFile[] {
+@@ -247,6 +247,7 @@ export function generatedBotHomeFiles(bot: Bot): BotHomeFile[] {
            // the two is still at least every revision a write acknowledged.
            ...(bot.avatarRevision ? { avatarRevision: bot.avatarRevision } : {}),
            members: bot.members,
@@ -140,7 +140,7 @@ index 523adcc82c5..ff01492d0bd 100644
            aria-hidden
            className={cn('size-3 shrink-0 text-muted-foreground', BOT_EDIT_HINT)}
 diff --git a/src/renderer/src/components/bots/BotPanelHeader.tsx b/src/renderer/src/components/bots/BotPanelHeader.tsx
-index 71e0c9be2d5..24fc7a45085 100644
+index 4b3129146a9..9546f1022e4 100644
 --- a/src/renderer/src/components/bots/BotPanelHeader.tsx
 +++ b/src/renderer/src/components/bots/BotPanelHeader.tsx
 @@ -37,6 +37,7 @@ import { formatWaitTime } from './bot-wait-copy'
@@ -151,7 +151,7 @@ index 71e0c9be2d5..24fc7a45085 100644
  import { folderWorkspaceKey } from '../../../../shared/workspace/identity/workspace-scope'
  import { appStoreActions } from '@/store/actions'
  
-@@ -207,7 +208,9 @@ export function BotPanelHeader({
+@@ -210,7 +211,9 @@ export function BotPanelHeader({
          </BotPictureButton>
        </fieldset>
        <div className="min-w-0 flex-1">
@@ -175,7 +175,7 @@ index 720db48e80a..7d92124c322 100644
          windowBadge={
            isMarker && windowMarkerKey ? (
 diff --git a/src/renderer/src/components/bots/BotSearchResultRow.tsx b/src/renderer/src/components/bots/BotSearchResultRow.tsx
-index 31ffb26907f..1d8f1b25371 100644
+index 24a014bc370..153696a5a96 100644
 --- a/src/renderer/src/components/bots/BotSearchResultRow.tsx
 +++ b/src/renderer/src/components/bots/BotSearchResultRow.tsx
 @@ -39,6 +39,7 @@ import { BotGroupFaces } from './BotGroupFaces'
@@ -193,8 +193,8 @@ index 31ffb26907f..1d8f1b25371 100644
 +  const role = entry.kind === 'bot' ? entry.bot.role : undefined
    const paused = entry.kind === 'bot' && entry.bot.paused
    const snippet = purpose ? botPurposeSnippet(purpose.text, purpose.ranges) : null
-   const detail = snippet ? <Marked text={snippet.text} ranges={snippet.ranges} /> : purposeLine
-@@ -199,15 +201,27 @@ export const BotSearchResultRow = memo(function BotSearchResultRow({
+   const detail = snippet ? (
+@@ -203,15 +205,27 @@ export const BotSearchResultRow = memo(function BotSearchResultRow({
        <span className="flex min-w-0 flex-1 flex-col">
          {/* Paused reads in words and a muted color, not opacity, so its marks keep full contrast. */}
          <span className="flex min-w-0 items-center gap-1.5">
@@ -205,7 +205,7 @@ index 31ffb26907f..1d8f1b25371 100644
 -              paused ? 'text-muted-foreground' : 'text-foreground'
 -            )}
 -          >
--            <Marked text={name} ranges={nameRanges} />
+-            <BotSearchMarkedText text={name} ranges={nameRanges} />
 -          </span>
 +          {role ? (
 +            <BotNameWithRole
@@ -214,7 +214,7 @@ index 31ffb26907f..1d8f1b25371 100644
 +              className={paused ? 'text-muted-foreground' : 'text-foreground'}
 +            >
 +              <span className="min-w-0 truncate text-[13px] leading-5 font-medium">
-+                <Marked text={name} ranges={nameRanges} />
++                <BotSearchMarkedText text={name} ranges={nameRanges} />
 +              </span>
 +            </BotNameWithRole>
 +          ) : (
@@ -225,7 +225,7 @@ index 31ffb26907f..1d8f1b25371 100644
 +                paused ? 'text-muted-foreground' : 'text-foreground'
 +              )}
 +            >
-+              <Marked text={name} ranges={nameRanges} />
++              <BotSearchMarkedText text={name} ranges={nameRanges} />
 +            </span>
 +          )}
            {markerWindowKey ? (
@@ -540,10 +540,10 @@ index 95b178aaa5f..94573253855 100644
            icon={<BotIcon />}
            title={t('bots.settingsView.agent', 'Agent and model')}
 diff --git a/src/shared/bot-roster.ts b/src/shared/bot-roster.ts
-index 4a752029217..d45249804d4 100644
+index f07d54bf2d6..23e88a4e46a 100644
 --- a/src/shared/bot-roster.ts
 +++ b/src/shared/bot-roster.ts
-@@ -13,6 +13,7 @@ import {
+@@ -17,6 +17,7 @@ import {
    quotePosixDoubleQuotedUnlessPlain,
    quotePosixShellUnlessPlainNoAt
  } from './shell/launch/shell-argument-quoting'
@@ -551,7 +551,7 @@ index 4a752029217..d45249804d4 100644
  
  /** `--to bot:<name>` or `--to bot:<id>` mails that bot. */
  export const BOT_ADDRESS_PREFIX = 'bot:'
-@@ -24,6 +25,7 @@ export type BotRosterEntry = {
+@@ -28,6 +29,7 @@ export type BotRosterEntry = {
    name: string
    agent: BotAgent
    paused: boolean
@@ -559,7 +559,7 @@ index 4a752029217..d45249804d4 100644
    /** SOUL.md's first paragraph, cut to about 120 characters; null until the bot is set up. */
    specialty: string | null
    /** The places its connectors are linked to; linked is not proof the app is installed there. */
-@@ -94,6 +96,7 @@ export function botRosterFields(
+@@ -98,6 +100,7 @@ export function botRosterFields(
      | 'name'
      | 'agent'
      | 'paused'
@@ -567,7 +567,7 @@ index 4a752029217..d45249804d4 100644
      | 'slack'
      | 'slackApps'
      | 'linear'
-@@ -107,6 +110,7 @@ export function botRosterFields(
+@@ -113,6 +116,7 @@ export function botRosterFields(
      name: bot.name,
      agent: bot.agent,
      paused: bot.paused,
@@ -575,7 +575,7 @@ index 4a752029217..d45249804d4 100644
      linked: botLinkedPlaces(bot)
    }
  }
-@@ -152,7 +156,12 @@ function chatsLine(entry: BotRosterEntry): string | null {
+@@ -169,7 +173,12 @@ function chatsLine(entry: BotRosterEntry): string | null {
  }
  
  export function formatBotRosterEntry(entry: BotRosterEntry): string {
@@ -590,7 +590,7 @@ index 4a752029217..d45249804d4 100644
    return [
      entry.server
 diff --git a/src/shared/bots/bot-record-schemas.ts b/src/shared/bots/bot-record-schemas.ts
-index 859c85f495f..872f652bad1 100644
+index 27ed920c68e..33bdb57ff5b 100644
 --- a/src/shared/bots/bot-record-schemas.ts
 +++ b/src/shared/bots/bot-record-schemas.ts
 @@ -1,3 +1,4 @@
@@ -642,7 +642,7 @@ index fa7728e1042..c9abf4dab4a 100644
          slackMirror: z.boolean().optional()
        })
 diff --git a/src/shared/rpc-contract/bots-params.ts b/src/shared/rpc-contract/bots-params.ts
-index e17f35ddf93..dd5b125c3a0 100644
+index c4f63275148..21d2704102b 100644
 --- a/src/shared/rpc-contract/bots-params.ts
 +++ b/src/shared/rpc-contract/bots-params.ts
 @@ -5,10 +5,10 @@ import {
@@ -659,7 +659,7 @@ index e17f35ddf93..dd5b125c3a0 100644
  } from '../bot-types'
  import { botMembersFullError, planBotMemberAdds } from '../bots/bot-member-capacity'
  import { BotTakeOverSchema } from '../bots/bot-take-over'
-@@ -234,6 +234,7 @@ export function applyBotUpdates(bot: Bot, updates: BotHostUpdates): Bot {
+@@ -236,6 +236,7 @@ export function applyBotUpdates(bot: Bot, updates: BotHostUpdates): Bot {
      cancelledWait,
      lookAtRevision,
      lookAtEpoch,
@@ -667,7 +667,7 @@ index e17f35ddf93..dd5b125c3a0 100644
      ...rest
    } = updates
    const next: Bot = { ...bot, ...rest }
-@@ -328,6 +329,11 @@ export function applyBotUpdates(bot: Bot, updates: BotHostUpdates): Bot {
+@@ -330,6 +331,11 @@ export function applyBotUpdates(bot: Bot, updates: BotHostUpdates): Bot {
    } else if (permissionMode !== undefined) {
      next.permissionMode = permissionMode
    }
@@ -679,3 +679,15 @@ index e17f35ddf93..dd5b125c3a0 100644
    if (launch) {
      next.launch = launch
    } else if (launch === null || (rest.agent !== undefined && rest.agent !== bot.agent)) {
+diff --git a/src/shared/bots/bot-wake-connection.test.ts b/src/shared/bots/bot-wake-connection.test.ts
+index 8ebd9a5450e..ddad5072566 100644
+--- a/src/shared/bots/bot-wake-connection.test.ts
++++ b/src/shared/bots/bot-wake-connection.test.ts
+@@ -13,6 +13,7 @@ import { makeTestBot } from './bot.test-fixture'
+ const BOT_FIELD_WAKE_CLASSIFICATION: Record<keyof Bot, 'wake' | 'other'> = {
+   id: 'other',
+   name: 'other',
++  role: 'other',
+   hostId: 'other',
+   folder: 'other',
+   folderWorkspaceId: 'other',
