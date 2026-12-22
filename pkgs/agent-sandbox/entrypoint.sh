@@ -35,6 +35,17 @@ if [[ -d /run/basalt-a3b-bridge ]]; then
   socat TCP-LISTEN:8742,bind=127.0.0.1,fork,reuseaddr UNIX-CONNECT:/run/basalt-a3b-bridge/http.sock \
     >"$log_dir/basalt-a3b.log" 2>&1 &
 fi
+# OpenCode's venice-e2ee provider. The proxy starts on the first connection and exits when idle.
+if [[ -n ${AGENT_SANDBOX_VENICE_E2EE:-} ]]; then
+  venice_e2ee_env=()
+  for name in HTTPS_PROXY HTTP_PROXY NO_PROXY https_proxy http_proxy no_proxy SSL_CERT_FILE NODE_EXTRA_CA_CERTS; do
+    [[ -v $name ]] && venice_e2ee_env+=("--setenv=$name")
+  done
+  while true; do
+    "$AGENT_SANDBOX_SOCKET_ACTIVATE" --listen="$AGENT_SANDBOX_VENICE_E2EE_ADDRESS" "${venice_e2ee_env[@]}" \
+      "$AGENT_SANDBOX_VENICE_E2EE" || sleep 5
+  done >"$log_dir/venice-e2ee.log" 2>&1 &
+fi
 if [[ -d /run/agent-ingress && -w /run/agent-ingress ]]; then
   for ingress_port in 5900 5901 ${AGENT_PREVIEW_PORTS:-}; do
     rm -f "/run/agent-ingress/$ingress_port.sock"

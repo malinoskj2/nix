@@ -1036,6 +1036,20 @@ Treat a bump as a hardware change and test it on the device.
   Vulkan backend. Over stdio, list each server's
   tools, evaluate and export a small model in each, run the planner's
   two-engine poster example, and render once with `--backend gpu`.
+- **venice-e2ee.** [`pkgs/venice-e2ee/`](../pkgs/venice-e2ee) pins
+  `@phala/dcap-qvl`, which verifies Intel's quotes, in `package-lock.json`, and
+  the enclave it accepts in [`policy.ts`](../pkgs/venice-e2ee/policy.ts). When
+  Venice's provider moves to a new dstack release or VM shape, every request fails
+  with "the enclave booted firmware or an OS image that is not in the policy".
+  Don't copy the new values from the quote: recompute MRTD and RTMR0 to RTMR2 with
+  dstack's `dstack-mr` from the public `dstack-nvidia` release image (64 vCPUs,
+  2 TiB of memory, 8 GPUs and 4 NVSwitches for 0.5.15), and compare the app ID and
+  key provider with NEAR AI's own
+  `https://cloud-api.near.ai/v1/attestation/report`. To move dcap-qvl, change its
+  version, run `npm install --package-lock-only` there and refresh `npmDepsHash`.
+  After either, or when Venice changes the model's chat template or tool parser,
+  run an OpenCode turn that uses a tool; frequent "the enclave deleted a tool
+  call" lines in the proxy's log mean `tools.ts`'s prompt needs work.
 - **Firecrawl Local and the web MCP.** [`pkgs/firecrawl-local/`](../pkgs/firecrawl-local)
   builds one `firecrawl-local` crate release. Its wrapper defaults
   `FIRECRAWL_CLOUD` to `off`, since search, blocked pages and Alexandria

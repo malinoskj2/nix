@@ -12,6 +12,7 @@ let
     extraRules = config.agentInstructions.extraRules or { };
   };
   veniceKey = osConfig.secrets.host.venice-api-key.path;
+  veniceE2ee = import ../../pkgs/venice-e2ee/settings.nix;
   web = pkgs.callPackage ../../pkgs/web-mcp/settings.nix { };
   model = name: context: output: {
     name = "Venice · ${name}";
@@ -27,6 +28,28 @@ in
     '')
   ];
 
+  systemd.user.sockets.venice-e2ee = {
+    Unit.Description = "Venice end-to-end encryption proxy (${veniceE2ee.address})";
+    Socket.ListenStream = veniceE2ee.address;
+    Install.WantedBy = [ "sockets.target" ];
+  };
+
+  # Exits after half an hour without requests; the socket starts it again.
+  systemd.user.services.venice-e2ee = {
+    Unit = {
+      Description = "Venice end-to-end encryption proxy";
+      Requires = [ "venice-e2ee.socket" ];
+      After = [ "venice-e2ee.socket" ];
+    };
+    Service = {
+      ExecStart = lib.getExe pkgs.venice-e2ee;
+      NoNewPrivileges = true;
+      MemoryMax = "1G";
+      TasksMax = 64;
+      UMask = "0077";
+    };
+  };
+
   programs.opencode = {
     enable = true;
     package = pkgs.qwen-prompt.opencode;
@@ -37,6 +60,7 @@ in
     settings = {
       update = "disable";
       mcp.servers = web.opencode;
+      providers.venice-e2ee = veniceE2ee.opencode "{file:${veniceKey}}";
       providers.venice = {
         # A missing file reads as an empty key: OpenCode still starts, and Venice requests fail as unauthenticated.
         settings.apiKey = "{file:${veniceKey}}";

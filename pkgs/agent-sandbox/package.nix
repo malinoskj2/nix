@@ -170,6 +170,7 @@
   usbutils,
   uv,
   util-linux,
+  venice-e2ee,
   vim,
   vulkan-tools,
   wayvnc,
@@ -367,7 +368,12 @@ let
         }
       ];
       # Never the real key: the egress proxy replaces this header for api.venice.ai.
-      providers.venice.settings.apiKey = "agent-egress-placeholder";
+      providers = {
+        venice.settings.apiKey = "agent-egress-placeholder";
+      }
+      // lib.optionalAttrs full {
+        venice-e2ee.settings.apiKey = "agent-egress-placeholder";
+      };
       mcp.servers = {
         signup = {
           type = "local";
@@ -822,6 +828,9 @@ let
       AGENT_SANDBOX_ARTCRAFT_MCP = writeText "artcraft-antigravity-mcp.json" (
         builtins.toJSON { mcpServers = artcraft.stdio; }
       );
+      AGENT_SANDBOX_VENICE_E2EE = lib.getExe venice-e2ee;
+      AGENT_SANDBOX_VENICE_E2EE_ADDRESS = (import ../venice-e2ee/settings.nix).address;
+      AGENT_SANDBOX_SOCKET_ACTIVATE = lib.getExe' systemd "systemd-socket-activate";
       ANTIGRAVITY_MERGE_JSON = lib.getExe (callPackage ../../users/jesse/antigravity/merge-json.nix { });
     };
     text = builtins.readFile ./entrypoint.sh;

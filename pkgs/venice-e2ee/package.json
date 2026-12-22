@@ -1,0 +1,9 @@
+{
+  "name": "venice-e2ee",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "@phala/dcap-qvl": "0.7.5"
+  }
+}

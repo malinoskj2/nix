@@ -73,6 +73,10 @@ in
         "arxiv.org:443"
         "export.arxiv.org:443"
         "models.opencode.ai"
+        # Attestation of Venice's encrypted models: Intel's TDX certificates and NVIDIA's GPU verdicts.
+        "api.trustedservices.intel.com:443"
+        "certificates.trustedservices.intel.com:443"
+        "nras.attestation.nvidia.com:443"
       ];
       allowPrivate = [ "192.168.1.200:18765" ]; # Media host HTTP
       # The media-gallery hub, and services the host runs in the LAN preview range, such as test fixtures.
