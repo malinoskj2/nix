@@ -732,6 +732,8 @@ let
       pulseaudio
       (python3.withPackages (ps: [
         ps.av
+        # PyAV's to_ndarray needs it, but PyAV doesn't declare it.
+        ps.numpy
         ps.pygobject3
         ps.tomli-w
       ]))
