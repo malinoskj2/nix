@@ -19,9 +19,9 @@ export const MUSE_UNCENSORED_ALIAS = 'muse-glimmer-1.5-uncensored'
 export const MUSE_UNCENSORED_PACK_ALIAS = 'muse-glimmer-1.5-30b-uncensored'
 export const MUSE_UNCENSORED_PACK_FILE = 'Muse-Glimmer-1.5-30B-NVFP4-Uncensored.basalt'
 export const MUSE_UNCENSORED_PACK_SIZE = 19307681277
-// The model's whole context. Basalt 0.10.0 fits it on one RTX 5090 beside the drafter and the vision tower only with
-// Meta's 4-bit KV recipe (nvfp4 on the 13 global layers, fp16 window rings).
-export const MUSE_CONTEXT = 1048576
+// Half the model's 1M context: int8 KV takes 6.9 KiB a position, and the engine refuses to start unless the VRAM left
+// beside the weights holds one conversation of this length (3.5 GiB). The running requests share that VRAM.
+export const MUSE_CONTEXT = 524288
 export const ALIASES = [PACK_ALIAS, 'qwen4-35b-a3b-uncensored-nvme', AKTOR_ALIAS, AKTOR_RAM_ALIAS, NVME_12G_ALIAS, AKTOR_12G_ALIAS, MUSE_ALIAS, MUSE_UNCENSORED_ALIAS] as const
 export type Alias = typeof ALIASES[number]
 type AktorAlias = typeof AKTOR_ALIAS | typeof AKTOR_RAM_ALIAS | typeof AKTOR_12G_ALIAS
@@ -109,7 +109,9 @@ function museConfig(root: string, alias: MuseAlias, port: number): object {
     version: 2,
     models: [{
       model: join(root, pack.alias, pack.file), alias, gpu: '0',
-      'max-context': MUSE_CONTEXT, 'max-running': 1, kv: 'nvfp4', vision: 'dynamic',
+      'max-context': MUSE_CONTEXT, 'max-running': 4, kv: 'int8', vision: 'dynamic',
+      // Only for requests that name no effort; the chat template would otherwise pick xhigh.
+      'reasoning-effort': 'medium',
     }],
     server: { host: '127.0.0.1', port, lazy: false, 'image-remote-only': true },
   }

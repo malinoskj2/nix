@@ -85,14 +85,14 @@ test('each 12G alias is its NVMe alias with an exact 2,048-slot expert cache and
   }
 })
 
-test('Muse Glimmer 1.5 serves the official pack at its whole context with nvfp4 KV, one request and images', () => {
+test('Muse Glimmer 1.5 serves the official pack at 524,288 tokens with int8 KV, four requests, medium default effort and images', () => {
   assert.equal(parseAlias(MUSE_ALIAS), MUSE_ALIAS)
   assert.deepEqual(packOf(MUSE_ALIAS), { alias: 'muse-glimmer-1.5-30b', file: 'Muse-Glimmer-1.5-30B-NVFP4.basalt', size: 19307681408 })
   assert.deepEqual(engineConfig('/leased', MUSE_ALIAS, 1234), {
     version: 2,
     models: [{
       model: '/leased/muse-glimmer-1.5-30b/Muse-Glimmer-1.5-30B-NVFP4.basalt', alias: MUSE_ALIAS, gpu: '0',
-      'max-context': 1048576, 'max-running': 1, kv: 'nvfp4', vision: 'dynamic',
+      'max-context': 524288, 'max-running': 4, kv: 'int8', vision: 'dynamic', 'reasoning-effort': 'medium',
     }],
     server: { host: '127.0.0.1', port: 1234, lazy: false, 'image-remote-only': true },
   })
@@ -100,7 +100,7 @@ test('Muse Glimmer 1.5 serves the official pack at its whole context with nvfp4 
     { providers: { 'local-basalt': { models: Record<string, { name: string; limit: { context: number }; capabilities: { input: string[] } }> } } }
   const model = opencode.providers['local-basalt'].models[MUSE_ALIAS]
   assert.equal(model?.name, 'Muse Glimmer 1.5')
-  assert.equal(model?.limit.context, 1048576)
+  assert.equal(model?.limit.context, 524288)
   assert(model?.capabilities.input.includes('image'))
 })
 
@@ -113,7 +113,7 @@ test('Muse Glimmer 1.5 Uncensored serves its own pack with the stock alias setti
     version: 2,
     models: [{
       model: '/leased/muse-glimmer-1.5-30b-uncensored/Muse-Glimmer-1.5-30B-NVFP4-Uncensored.basalt',
-      alias: MUSE_UNCENSORED_ALIAS, gpu: '0', 'max-context': 1048576, 'max-running': 1, kv: 'nvfp4', vision: 'dynamic',
+      alias: MUSE_UNCENSORED_ALIAS, gpu: '0', 'max-context': 524288, 'max-running': 4, kv: 'int8', vision: 'dynamic', 'reasoning-effort': 'medium',
     }],
     server: { host: '127.0.0.1', port: 1234, lazy: false, 'image-remote-only': true },
   })
