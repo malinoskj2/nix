@@ -287,6 +287,7 @@ stdenv.mkDerivation (finalAttrs: {
     ./bot-group-natural-participation-history.patch
     ./bot-group-natural-reply-budget.patch
     ./worker-auto-name.patch
+    ./tohru-host-opencode2.patch
   ];
 
   postPatch = ''

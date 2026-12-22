@@ -337,7 +337,8 @@ Treat a bump as a hardware change and test it on the device.
   2's TUI refuses) into the config a private server reads, so build
   `checks.<system>.qwen-prompt`. Orca files OpenCode 2's sessions under its
   `opencode2` agent: `home` installs `opencode2` as another name for the same
-  wrapper and routes `agentCmdOverrides.opencode2` to the sandbox's `opencode`.
+  wrapper and routes `agentCmdOverrides.opencode2` to the sandbox's `opencode`,
+  while Tohru's `hostBotCommands` names both agents so her chats run on the host.
   Then, in a sandbox, start `opencode --model <provider/model> --prompt ...`,
   check the session's model, and resume it with `opencode --session <id>`.
 - **Antigravity CLI.** [`pkgs/antigravity-cli/`](../pkgs/antigravity-cli)
