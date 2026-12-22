@@ -1,8 +1,8 @@
 diff --git a/config/main-blocking-helper-baseline.txt b/config/main-blocking-helper-baseline.txt
-index 8823758accb..20fb7ea74d4 100644
+index 2ef07288b34..61fe2340480 100644
 --- a/config/main-blocking-helper-baseline.txt
 +++ b/config/main-blocking-helper-baseline.txt
-@@ -1115,7 +1115,7 @@
+@@ -1119,7 +1119,7 @@
  1 src/main/runtime/orchestration/legacy-remote/federation-relay-enqueue.ts # its own transaction became savepoint-aware so a worker report and its record commit together; no new statements
  2 src/main/runtime/orchestration/legacy-remote/legacy-remote-db-methods.ts
  3 src/main/runtime/orchestration/legacy-remote/remote-dispatch-attachment-create.ts
@@ -56,12 +56,12 @@ index 990342f1d73..002a410cd42 100644
      ? `${what}, so do it yourself or tell ${record.fromBotName} that ${bot} couldn't take it.`
      : `${what}, so do it yourself or tell ${askersOf(record)} that ${bot} couldn't take it.`
 diff --git a/src/main/runtime/construction/orca-runtime-agent-questions.ts b/src/main/runtime/construction/orca-runtime-agent-questions.ts
-index a3e1d57e07a..3775a8918d6 100644
+index a9d472905d4..3ea8815f07d 100644
 --- a/src/main/runtime/construction/orca-runtime-agent-questions.ts
 +++ b/src/main/runtime/construction/orca-runtime-agent-questions.ts
-@@ -53,7 +53,8 @@ export abstract class OrcaRuntimeWithAgentQuestions extends OrcaRuntimeSidebarBa
-       terminalOfPty: (ptyId) => this.getOrchestrationMailboxTerminal(ptyId)?.handle ?? null,
+@@ -54,7 +54,8 @@ export abstract class OrcaRuntimeWithAgentQuestions extends OrcaRuntimeSidebarBa
        terminalOfPane: (paneKey) => this.getTerminalHandleForPaneKey(paneKey),
+       subscribePtys: (listener) => this.terminalIdentity.handleTouches.listenPty(listener),
        subscribePanes: (listener) => this.agentTransitions.subscribe(listener),
 -      readPaneRow: (paneKey) => this.agentTransitions.latestRow(paneKey)
 +      readPaneRow: (paneKey) => this.agentTransitions.latestRow(paneKey),
@@ -70,10 +70,10 @@ index a3e1d57e07a..3775a8918d6 100644
      this.questionReconciler = installed.reconciler
      this.questionBackgroundHolds = installed.backgroundHolds
 diff --git a/src/main/runtime/orchestration/db/messages/message-orca-provenance.ts b/src/main/runtime/orchestration/db/messages/message-orca-provenance.ts
-index 031e9efc03a..bd8a8929c3e 100644
+index f85e6166fde..e19e5c2dcd3 100644
 --- a/src/main/runtime/orchestration/db/messages/message-orca-provenance.ts
 +++ b/src/main/runtime/orchestration/db/messages/message-orca-provenance.ts
-@@ -1,10 +1,13 @@
+@@ -2,10 +2,13 @@ import { BOT_SIDE_CHAT_NOTICE_SENDER } from '../../../../../shared/orchestration
  import type { WorkerSettings } from '../../../../../shared/orchestration/workers/worker-settings'
  import { OrchestrationError } from '../../orchestration-error'
  import { BOT_ITEM_MAIL_SENDER } from '../../../../../shared/bots/bot-item-mail-sender'
@@ -81,14 +81,14 @@ index 031e9efc03a..bd8a8929c3e 100644
 +
 +export { QUESTION_NUDGE_SENDER }
  
- export const BOT_SIDE_CHAT_NOTICE_SENDER = 'orca:side-chat'
+ export { BOT_SIDE_CHAT_NOTICE_SENDER }
  
 -export type OrcaAuthoredMail = 'item-mail' | 'bot-request' | 'side-chat-notice'
 +export type OrcaAuthoredMail = 'item-mail' | 'bot-request' | 'side-chat-notice' | 'question-nudge'
  
  /** The sender and payload of mail some caller wrote: it may not pose as Orca's own item mail or
   *  carry a bot request's field, which make a receiver admit the payload's image paths. */
-@@ -18,7 +21,10 @@ export function callerMailProvenance(msg: {
+@@ -19,7 +22,10 @@ export function callerMailProvenance(msg: {
    if (
      orcaAuthored !== 'item-mail' &&
      orcaAuthored !== 'side-chat-notice' &&
@@ -714,7 +714,7 @@ index dc4f4bd4fe3..8be97c0e682 100644
        }
        const still = db.db
 diff --git a/src/main/runtime/orchestration/mailbox/questions/question-reconciler-install.ts b/src/main/runtime/orchestration/mailbox/questions/question-reconciler-install.ts
-index 833225ca58c..8588d97ce18 100644
+index 7d210b334fb..8b931e34d22 100644
 --- a/src/main/runtime/orchestration/mailbox/questions/question-reconciler-install.ts
 +++ b/src/main/runtime/orchestration/mailbox/questions/question-reconciler-install.ts
 @@ -14,6 +14,7 @@ import {
@@ -734,7 +734,7 @@ index 833225ca58c..8588d97ce18 100644
  > & {
    reads: Omit<QuestionPartyReads, 'chatRunning'>
    /** As the reconciler's, with the chat status reader for the notice's wording. */
-@@ -36,6 +37,8 @@ export type QuestionReconcilerInstall = Omit<
+@@ -37,6 +38,8 @@ export type QuestionReconcilerInstall = Omit<
    subscribePanes(listener: (change: AgentPaneChange) => void): () => void
    /** A pane's newest status row; with it, a chat's background work holds its questions. */
    readPaneRow?(paneKey: string): AgentStatusIpcPayload | null
@@ -743,7 +743,7 @@ index 833225ca58c..8588d97ce18 100644
  }
  
  export function installQuestionReconciler(
-@@ -62,7 +65,12 @@ export function installQuestionReconciler(
+@@ -63,7 +66,12 @@ export function installQuestionReconciler(
          return state ? chatTurnRunning(state) : null
        }
      },
@@ -758,7 +758,7 @@ index 833225ca58c..8588d97ce18 100644
    const readPaneRow = install.readPaneRow
    backgroundHolds = readPaneRow
 diff --git a/src/main/runtime/orchestration/mailbox/questions/question-reconciler.ts b/src/main/runtime/orchestration/mailbox/questions/question-reconciler.ts
-index 571e86aef6f..ebf2f9a9e0b 100644
+index 4c73c98df29..a80a12e6b45 100644
 --- a/src/main/runtime/orchestration/mailbox/questions/question-reconciler.ts
 +++ b/src/main/runtime/orchestration/mailbox/questions/question-reconciler.ts
 @@ -20,6 +20,7 @@ import {
@@ -778,8 +778,8 @@ index 571e86aef6f..ebf2f9a9e0b 100644
 +  nudge?(taker: string): Promise<QuestionNudger | null>
  }
  
- export class QuestionReconciler {
-@@ -205,9 +209,11 @@ export class QuestionReconciler {
+ type TerminalTaker = { ptyId: string; paneKeys: readonly string[]; awaitingTurn: Set<string> }
+@@ -263,9 +267,11 @@ export class QuestionReconciler {
      const changes = new Set<string>()
      this.changing.add(changes)
      let write: QuestionNoticeWriter
@@ -791,10 +791,10 @@ index 571e86aef6f..ebf2f9a9e0b 100644
        facts = await readQuestionPartyFacts(this.db, this.deps.reads, parties)
      } finally {
        this.changing.delete(changes)
-@@ -227,14 +233,19 @@ export class QuestionReconciler {
-     if (changedWhileRead('party')) {
-       this.request(taker)
-     } else if (!changedWhileRead('running')) {
+@@ -290,14 +296,19 @@ export class QuestionReconciler {
+       if (facts.running(taker) || !turnCanStart) {
+         this.terminalTakers.get(taker)?.awaitingTurn.clear()
+       }
 -      this.record(taker, parties, facts, this.tell(taker, facts, write))
 +      this.record(taker, parties, facts, this.tell(taker, facts, write, nudge))
        return
@@ -813,7 +813,7 @@ index 571e86aef6f..ebf2f9a9e0b 100644
      let unverified = false
      reconcileQuestions(
        this.db,
-@@ -244,7 +255,8 @@ export class QuestionReconciler {
+@@ -310,7 +321,8 @@ export class QuestionReconciler {
          unverified ||= result === 'unverified'
          return result
        },

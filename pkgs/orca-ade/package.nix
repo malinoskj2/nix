@@ -231,18 +231,18 @@ let
     ln -s ${lib.getExe hostTool} $out/gh
     ln -s ${lib.getExe hostTool} $out/glab
   '';
-  sourceCommit = "2c4d6387ff75d332e5c5189f6b1e575cd877dfef";
+  sourceCommit = "1039097d43420466f3316995617c5ae525066317";
   arch = stdenv.hostPlatform.node.arch;
 in
 stdenv.mkDerivation (finalAttrs: {
   pname = "orca-ade";
-  version = "1.4.316";
+  version = "1.4.319";
 
   src = fetchFromGitHub {
     owner = "stablyai";
     repo = "orca";
     tag = "v${finalAttrs.version}";
-    hash = "sha256-yPo7EVS8C3Ef3Gu5yJymAhIB35W8UUGkFpvFYHbsEmE=";
+    hash = "sha256-jGOcsArEDNdisku/iU8Ga8xngBbEhkdpGSu+LxoLFlE=";
   };
 
   patches = [
@@ -442,6 +442,10 @@ stdenv.mkDerivation (finalAttrs: {
     # Packaged Electron writes no compile cache in the build sandbox; startup skips a missing one.
     substituteInPlace config/electron-builder.config.cjs \
       --replace-fail "await generateNodeCompileCache({" "void ({"
+    # Upstream's remote rollout can swap the CLI and helpers for a stock Bun binary downloaded into
+    # the profile, which has none of these patches. The wrapper turns it off for the app.
+    substituteInPlace resources/linux/bin/orca-ide \
+      --replace-fail "[ \"\''${ORCA_DISABLE_BUN_AOT_RUNTIME:-}\" != \"1\" ]" "false"
     # The paired browser client isn't built; the phone's mobile web bundle is.
     substituteInPlace config/electron-builder.config.cjs \
       --replace-fail "    assertPackagedWebClient(resourcesDir)" ""
@@ -647,6 +651,7 @@ stdenv.mkDerivation (finalAttrs: {
 
     wrapProgram $out/libexec/orca-ade/orca-ide \
       --set ORCA_DESKTOP_ASSISTANT_COMMAND ${lib.escapeShellArg desktopAssistantCommand} \
+      --set ORCA_DISABLE_BUN_AOT_RUNTIME 1 \
       --prefix XDG_DATA_DIRS : ${glib.getSchemaDataDirPath gsettings-desktop-schemas}:${glib.getSchemaDataDirPath gtk3} \
       --set CHROME_DEVEL_SANDBOX ${electron}/libexec/electron/chrome-sandbox \
       --set ORCA_HOST_GIT_PATH ${hostGitPath} \
@@ -738,7 +743,7 @@ stdenv.mkDerivation (finalAttrs: {
       {
         src = fetchurl {
           url = "https://github.com/stablyai/orca/releases/download/v${finalAttrs.version}/orca-ide_${finalAttrs.version}_amd64.deb";
-          hash = "sha256-szEPqrRXW3rGFOmIl11t1D96jRCm3eyX5534nsc1dvQ=";
+          hash = "sha256-C1XNO7D58IRGR/RTxx9Nu7BcgPuAjF6LR5hmheTqWlE=";
         };
         nativeBuildInputs = [
           dpkg

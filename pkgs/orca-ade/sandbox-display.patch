@@ -1156,10 +1156,10 @@ index 00000000000..a52ec61b768
 +  })
 +}
 diff --git a/src/main/startup/main-process-ipc-bootstrap.ts b/src/main/startup/main-process-ipc-bootstrap.ts
-index 43991661bf2..2e62f339807 100644
+index aa074454a19..124223a7514 100644
 --- a/src/main/startup/main-process-ipc-bootstrap.ts
 +++ b/src/main/startup/main-process-ipc-bootstrap.ts
-@@ -10,6 +10,7 @@ import {
+@@ -11,6 +11,7 @@ import {
    openAppViewInMainWindow,
    quitAfterRendererStoppedAllSessions
  } from './main-window/main-window-actions'
@@ -1167,10 +1167,10 @@ index 43991661bf2..2e62f339807 100644
  import {
    onStructuredAgentSessionsHeldChanged,
    structuredAgentSessionsHeld
-@@ -17,6 +18,7 @@ import {
- import { subscribeAgentSessionUploadRemoval } from '../native-chat/agent-session-attachments/agent-session-attachment-store-registry'
+@@ -19,6 +20,7 @@ import { subscribeAgentSessionUploadRemoval } from '../native-chat/agent-session
  
  export function registerMainProcessIpcHandlers(): void {
+   registerDesktopCoreOwnerIpcHandlers()
 +  registerNixSandboxDisplayIpc()
    ipcMain.handle('app:awaitFirstWindowStartupServices', async () => {
      await Promise.all([

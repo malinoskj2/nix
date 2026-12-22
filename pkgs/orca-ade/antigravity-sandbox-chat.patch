@@ -63,7 +63,7 @@ index 00000000000..4c01ea005d3
 +  }
 +)
 diff --git a/src/main/acp/launch/acp-launch-invocation.ts b/src/main/acp/launch/acp-launch-invocation.ts
-index a2d8b532a97..4168b5e93fc 100644
+index df89028a92c..34bfca9f9b8 100644
 --- a/src/main/acp/launch/acp-launch-invocation.ts
 +++ b/src/main/acp/launch/acp-launch-invocation.ts
 @@ -121,6 +121,9 @@ export type AcpLaunchInvocationDeps = {
@@ -77,18 +77,18 @@ index a2d8b532a97..4168b5e93fc 100644
    AcpStructuredLaunchPartDeps,
    'resolveCommand' | 'homePath' | 'inheritedEnv' | 'dataDirectory'
 diff --git a/src/main/acp/launch/acp-structured-launch-resolution.ts b/src/main/acp/launch/acp-structured-launch-resolution.ts
-index b5bae5e8f1d..bc85b327215 100644
+index fba5638656f..99db4c394cf 100644
 --- a/src/main/acp/launch/acp-structured-launch-resolution.ts
 +++ b/src/main/acp/launch/acp-structured-launch-resolution.ts
 @@ -38,6 +38,7 @@ import {
+ } from './acp-visuals-instructions'
  import { withAcpToolFreeFolder } from '../session/acp-tool-free-run'
  export type { AcpToolFreeStore } from '../session/acp-tool-free-run'
- export { acpProcessEnvironment } from './acp-launch-invocation'
 +import { nixSandboxedAcpSpec } from '../../native-chat/nix-sandboxed-acp-launch'
- export type {
-   AcpLaunchInvocation,
-   AcpLaunchInvocationDeps,
-@@ -89,9 +90,12 @@ async function readAcpLaunchInvocation(
+ export {
+   acpProcessEnvironment,
+   type AcpLaunchInvocation,
+@@ -90,9 +91,12 @@ async function readAcpLaunchInvocation(
        ? () => acpLaunchSettingsKey(baseSpec.agent, deps.resolveCommandSettings!()) === settingsKey
        : undefined
    const auth = launchAntigravityChatAuth(baseSpec, commandSettings?.antigravityChatAuth)
@@ -102,7 +102,7 @@ index b5bae5e8f1d..bc85b327215 100644
    const scrubbed = spec.scrubEnvironment?.(env, deps.inheritedEnv ?? process.env, auth) ?? []
    const authEnv = auth ? await antigravityChatAuthEnvironment(auth, env) : undefined
    if (auth) {
-@@ -145,6 +149,7 @@ export function acpStructuredLaunchPart(
+@@ -149,6 +153,7 @@ export function acpStructuredLaunchPart(
        resolveCommandSettings: basis.commandSettings,
        refreshEnvironmentAfterMiss: basis.refreshAfterMissingProgram,
        resolveWorkingDirectory: basis.launchDirectory,

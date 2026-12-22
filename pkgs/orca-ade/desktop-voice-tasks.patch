@@ -1,5 +1,5 @@
 diff --git a/src/cli/bots/bot-handler-groups.ts b/src/cli/bots/bot-handler-groups.ts
-index aa4e7119f45..ae5e866c3d2 100644
+index d11e1caaa8a..4029333e329 100644
 --- a/src/cli/bots/bot-handler-groups.ts
 +++ b/src/cli/bots/bot-handler-groups.ts
 @@ -9,6 +9,8 @@ export const BOT_HANDLER_GROUPS: HandlerGroup[] = [
@@ -12,7 +12,7 @@ index aa4e7119f45..ae5e866c3d2 100644
        'bot memory forget'
      ],
 diff --git a/src/cli/bots/bot.ts b/src/cli/bots/bot.ts
-index 31f4c9fa86d..e27f946993d 100644
+index e82edbfbe4b..54c1ba75543 100644
 --- a/src/cli/bots/bot.ts
 +++ b/src/cli/bots/bot.ts
 @@ -86,17 +86,45 @@ export async function findBot(
@@ -116,7 +116,7 @@ index 802bac15f58..1d3784f109c 100644
    ...CONNECTOR_POST_METHOD_NAMES
  ])
 diff --git a/src/cli/specs/bot.ts b/src/cli/specs/bot.ts
-index 755eaf59eed..1ed8724819c 100644
+index af4460ed541..4e0b27aa0e7 100644
 --- a/src/cli/specs/bot.ts
 +++ b/src/cli/specs/bot.ts
 @@ -10,12 +10,32 @@ import { SLACK_MARKDOWN, SLACK_MENTION, TEXT_FILE } from './slack'
@@ -155,13 +155,13 @@ index 755eaf59eed..1ed8724819c 100644
    {
      path: ['bot', 'create'],
 diff --git a/src/main/bots/bot-preamble.ts b/src/main/bots/bot-preamble.ts
-index ef78cac4926..7c08e05d497 100644
+index a3a87a8100a..22ac71cc432 100644
 --- a/src/main/bots/bot-preamble.ts
 +++ b/src/main/bots/bot-preamble.ts
-@@ -55,6 +55,7 @@ const laterTurnRule = (agent: BotAgent): string =>
-     : ''
- 
- const botCoreRules = (agent: BotAgent, sharing: boolean, slackQuestionCards: boolean): string[] => [
+@@ -94,6 +94,7 @@ const botCoreRules = (
+   slackQuestionCards: boolean,
+   hasWakeConnection: boolean
+ ): string[] => [
 +  `- A task requested by a message starting [tohru-desktop:voice]: promptly publish intent with \`${BOT_ORCA_CLI} bot voice-task --task <stable-id> --sequence 1 --kind ack --text "<short intent>" --json\` before doing slow work. Save its returned request ID. Publish confirmed milestones with the same task ID, increasing --sequence, --request <saved-id>, --kind progress and short --text. Use done only after verifying success, failed for a confirmed failure, or cancelled to retire speech. Never forward tool commentary or raw worker mail. Start long work asynchronously and remain available for owner input; analyze worker results before publishing a completion. Keep the final analyzed answer in shared history. The desktop controls whether updates speak; pending or dispatched is not proof the owner heard them.`,
    // A bot's home is on this computer, so its agent's shell is native Windows here.
    ...(process.platform === 'win32'
@@ -918,7 +918,7 @@ index 00000000000..714506392d5
 +  })
 +]
 diff --git a/src/main/runtime/rpc/methods/bots.ts b/src/main/runtime/rpc/methods/bots.ts
-index 94a68a32553..178732f0842 100644
+index 6ba4f6bda1c..ba143e95ea8 100644
 --- a/src/main/runtime/rpc/methods/bots.ts
 +++ b/src/main/runtime/rpc/methods/bots.ts
 @@ -1,12 +1,12 @@
@@ -1094,7 +1094,7 @@ index 00000000000..7a0bb299dde
 +export type DesktopVoiceTask = Omit<z.infer<typeof BotVoiceTask>, 'callerSessionId' | 'request'>
 +export type DesktopVoiceOrigin = z.infer<typeof BotVoiceReady>
 diff --git a/src/shared/rpc-contract/rpc-params-catalog.generated.ts b/src/shared/rpc-contract/rpc-params-catalog.generated.ts
-index a51ff516206..e0e49922933 100644
+index 531c2b2ec20..d41478ddd73 100644
 --- a/src/shared/rpc-contract/rpc-params-catalog.generated.ts
 +++ b/src/shared/rpc-contract/rpc-params-catalog.generated.ts
 @@ -1,7 +1,6 @@
@@ -1121,7 +1121,7 @@ index a51ff516206..e0e49922933 100644
    BotChatTreeRead,
    BotChats,
    BotChatsOwn,
-@@ -1679,6 +1680,8 @@ export const RPC_PARAMS_BY_METHOD = {
+@@ -1682,6 +1683,8 @@ export const RPC_PARAMS_BY_METHOD = {
    'bots.upNext.seen': BotUpNextSeen,
    'bots.upNext.unseen': null,
    'bots.update': BotUpdate,
