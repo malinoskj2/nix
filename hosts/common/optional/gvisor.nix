@@ -8,6 +8,11 @@
     # gVisor's own network stack can't reach, so services couldn't resolve each other. With host
     # networking the sandbox makes its sockets in that netns (never the host's: the runner only
     # allows networks that give the container its own), and every other syscall stays in gVisor.
-    runtimeArgs = [ "--network=host" ];
+    runtimeArgs = [
+      "--network=host"
+      # Keeps file access in the gofer process: DirectFS lets the sentry open host files itself, and
+      # gVisor hasn't confirmed a fix for a reported escape through it.
+      "--directfs=false"
+    ];
   };
 }
