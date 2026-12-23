@@ -117,9 +117,6 @@
                   fi
                   touch "$out"
                 '';
-            basalt-a3b = self'.packages.basalt-a3b.tests.profile;
-            basalt-a3b-ffmpeg = self'.packages.basalt-a3b.tests.ffmpeg;
-            basalt-a3b-media = self'.packages.basalt-a3b.tests.media;
             gpu-undervolt = pkgs.callPackage ../hosts/home/gpu-undervolt/package.nix {
               expected = pkgs.writeText "gpu-undervolt-test-expected.json" "{}";
             };
@@ -167,6 +164,9 @@
             zsh-claude-command = self'.packages.zsh-claude-command.tests.widget;
           }
           // lib.optionalAttrs (system == "x86_64-linux") {
+            basalt-a3b = self'.packages.basalt-a3b.tests.profile;
+            basalt-a3b-ffmpeg = self'.packages.basalt-a3b.tests.ffmpeg;
+            basalt-a3b-media = self'.packages.basalt-a3b.tests.media;
             secrets-eval = import ../hosts/common/optional/secret-store-eval-test.nix { inherit inputs pkgs; };
             soulseek-rs = self'.packages.soulseek-rs.tests.watchdog;
             gdrive-eval = import ../hosts/common/optional/gdrive-eval-test.nix { inherit inputs pkgs; };
