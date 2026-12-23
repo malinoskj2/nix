@@ -417,6 +417,12 @@ let
 
   codexModelConfig = import ./codex-model-config.nix { inherit lib; };
 
+  # Also read by the accounts and participation runs whose config.toml Nix doesn't write.
+  codexSystemConfig = writeText "codex-config.toml" ''
+    [features]
+    statsig_gates = false
+  '';
+
   codex' = writeShellApplication {
     name = "codex";
     # The container provides isolation. Set this before app-server startup checks, too.
@@ -434,6 +440,7 @@ let
     ''
     + codexModelConfig.shellFunction
     + builtins.readFile ./codex-model.sh
+    + builtins.readFile ./codex-tui-log.sh
     + builtins.readFile ./codex.sh;
   };
 
@@ -950,6 +957,8 @@ let
       ln -s ${./wireplumber.conf} etc/wireplumber/wireplumber.conf.d/50-agent-sandbox.conf
       ln -s ${instructions} etc/claude-code/CLAUDE.md
       ln -s ${claudeManagedSettings} etc/claude-code/managed-settings.json
+      # A copy, since the launcher mounts its own file here for alternate accounts.
+      cp ${codexSystemConfig} etc/codex/config.toml
     ''
     + lib.optionalString full ''
       ln -s ${opencodeSystemConfig} etc/opencode/opencode.json
@@ -1386,6 +1395,7 @@ symlinkJoin {
         ''
           cp ${./codex.sh} codex.sh
           cp ${./codex-model.sh} codex-model.sh
+          cp ${./codex-tui-log.sh} codex-tui-log.sh
           cp ${./test-codex.py} test-codex.py
           python3 -B test-codex.py -v
           touch $out

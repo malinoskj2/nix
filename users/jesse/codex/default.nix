@@ -91,6 +91,7 @@ let
     ''
     + codexModelConfig.shellFunction
     + builtins.readFile ../../../pkgs/agent-sandbox/codex-model.sh
+    + builtins.readFile ../../../pkgs/agent-sandbox/codex-tui-log.sh
     + ''
       exec "$CODEX" "$@"
     '';
@@ -128,6 +129,9 @@ in
     settings =
       modelSettings
       // {
+        # On by default since 0.180, it sends the install ID, OS and locale to OpenAI for rollout
+        # flags. A -c override would stop every TUI at a prompt about its app-server daemon.
+        features.statsig_gates = false;
         tui.alternate_screen = "never";
         sandbox_mode = "danger-full-access";
         approval_policy = "never";

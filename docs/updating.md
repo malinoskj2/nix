@@ -308,6 +308,17 @@ Treat a bump as a hardware change and test it on the device.
   `CODEX_HOME` outside `/tmp`. Drop the override for nixpkgs' source build
   once `nixpkgs-unstable` catches up.
 
+  `codex features list` against the previous release shows which defaults changed.
+  0.180 turned on `statsig_gates`, which sends the install ID, Codex version, OS
+  and locale to OpenAI for rollout flags. It is off in the host's `config.toml`
+  and in the sandbox's `/etc/codex/config.toml`, never as a `-c` override: the TUI
+  compares those with its app-server daemon and stops at a prompt when they
+  differ. 0.180 also logs each turn's diff under `$CODEX_HOME/log/tui`, with no
+  setting to turn it off, so both wrappers
+  ([`codex-tui-log.sh`](../pkgs/agent-sandbox/codex-tui-log.sh)) put a file where
+  it wants that directory. After an update, start the TUI through the wrapper and
+  check that `log/tui` is still an empty file.
+
   Codex has no per-model settings: `model_context_window` and
   `model_auto_compact_token_limit` apply to whatever model a session runs, and
   `model_catalog_json` replaces the account's whole model list. So

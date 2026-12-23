@@ -35,7 +35,7 @@ export interface MemberResult {
 function command(member: Member, request: MemberRequest, answer: string): [string, ...string[]] {
   switch (member) {
     case "codex": return [
-      "codex", "exec", "--model", "gpt-6.2-sol", "-c", 'model_reasoning_effort="medium"',
+      "codex", "exec", "--model", "gpt-6.2-sol", "--effort", "medium",
       "--sandbox", "read-only", "--ephemeral", "--skip-git-repo-check", "--color", "never", "-o", answer, "-",
     ];
     case "claude": return [

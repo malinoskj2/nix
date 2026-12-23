@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Check the sandbox codex wrapper's --cloud flag and per-model overrides against a fake codex."""
+"""Check the codex wrappers' --cloud flag, per-model overrides and TUI log against a fake codex."""
 
 import os
 from pathlib import Path
@@ -9,6 +9,7 @@ import unittest
 
 WRAPPER = Path(__file__).parent / "codex.sh"
 MODEL_WRAPPER = Path(__file__).parent / "codex-model.sh"
+TUI_LOG_WRAPPER = Path(__file__).parent / "codex-tui-log.sh"
 OVERRIDES = ["-c", "model_context_window=872000", "-c", "model_auto_compact_token_limit=400000"]
 MODEL_FUNCTION = """
 codex_model_overrides() {
@@ -243,6 +244,42 @@ class ModelOverrides(unittest.TestCase):
 
     def test_after_double_dash_is_untouched(self):
         self.assertEqual(self.run_wrapper("exec", "--", "-m", "gpt-6.3-astra"), ["exec", "--", "-m", "gpt-6.3-astra"])
+
+
+class TuiLog(unittest.TestCase):
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.home = Path(temporary.name) / "codex"
+
+    def run_wrapper(self):
+        subprocess.run(
+            ["bash", "-euo", "pipefail", str(TUI_LOG_WRAPPER)],
+            env={**os.environ, "CODEX_HOME": str(self.home)},
+            check=True,
+        )
+
+    def test_file_replaces_the_log_directory(self):
+        self.home.mkdir()
+        self.run_wrapper()
+        self.run_wrapper()
+        self.assertTrue((self.home / "log/tui").is_file())
+
+    def test_existing_directory_is_kept(self):
+        (self.home / "log/tui").mkdir(parents=True)
+        self.run_wrapper()
+        self.assertTrue((self.home / "log/tui").is_dir())
+
+    def test_missing_home_is_left_alone(self):
+        self.run_wrapper()
+        self.assertFalse(self.home.exists())
+
+    def test_unwritable_home_is_ignored(self):
+        if os.geteuid() == 0:
+            self.skipTest("root writes anywhere")
+        self.home.mkdir(mode=0o500)
+        self.run_wrapper()
+        self.assertFalse((self.home / "log").exists())
 
 
 if __name__ == "__main__":

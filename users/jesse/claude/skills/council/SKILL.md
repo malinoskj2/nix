@@ -24,7 +24,7 @@ council --prompt-file .tmp/council-request.md \
 
 Members run read-only and non-interactively, never with Fable:
 
-- Codex: `codex exec --model gpt-6.2-sol -c model_reasoning_effort="medium" --sandbox read-only`.
+- Codex: `codex exec --model gpt-6.2-sol --effort medium --sandbox read-only`.
 - Claude: `claude -p --model claude-opus-5-5 --effort medium --permission-mode plan --tools Read,Grep,Glob`.
 - Gemini: `agy --agent council-member-7c41e9 --model gemini-4-neon-high -p=<prompt>`, through the Antigravity CLI and its saved login.
   council writes `~/.gemini/config/agents/council-member-7c41e9.md`, whose only tool is `read_file` (view, list and

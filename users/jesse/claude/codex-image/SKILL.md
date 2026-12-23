@@ -34,7 +34,7 @@ codex \
   "${no_mcp[@]}" \
   exec \
   -m gpt-6.2-sol \
-  -c model_reasoning_effort=medium \
+  --effort medium \
   -s read-only \
   --skip-git-repo-check \
   -C "$out" \

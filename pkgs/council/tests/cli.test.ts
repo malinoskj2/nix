@@ -48,7 +48,7 @@ await test("all members receive the pinned read-only command and literal prompt"
 
   const codexArgs = await capturedArgs(f.root, "codex");
   assert.equal(flagValue(codexArgs, "--model"), "gpt-6.2-sol");
-  assert.ok(codexArgs.includes('model_reasoning_effort="medium"'));
+  assert.equal(flagValue(codexArgs, "--effort"), "medium");
   assert.equal(flagValue(codexArgs, "--sandbox"), "read-only");
 
   const claudeArgs = await capturedArgs(f.root, "claude");
