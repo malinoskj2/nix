@@ -61,12 +61,4 @@ jobs:
         with:
           use-flakehub: false
 
-      # Optional persistent cache. Skipped unless the CACHIX_NAME variable is set;
-      # pushes only when the CACHIX_AUTH_TOKEN secret is also available.
-      - if: vars.CACHIX_NAME != ''
-        uses: cachix/cachix-action@38b082610b782e7e93e209c35fd730d399dee866 # v17
-        with:
-          name: ${{ vars.CACHIX_NAME }}
-          authToken: ${{ secrets.CACHIX_AUTH_TOKEN }}
-
       - run: nix flake check --print-build-logs --keep-going
