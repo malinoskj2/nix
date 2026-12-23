@@ -714,12 +714,51 @@ free_port() {
   return 1
 }
 
+# A process as its PID and start time, which a reused PID doesn't share. Fails once it has exited.
+process_identity() {
+  local stat fields
+  { stat=$(<"/proc/$1/stat"); } 2>/dev/null || return 1
+  read -ra fields <<<"${stat##*) }"
+  [[ ${fields[0]} != [ZX] ]] && printf '%s:%s\n' "$1" "${fields[19]}"
+}
+
+# dockerd's live-restore keeps containers running while it restarts, but drops the attached client,
+# so removal waits for it to answer again.
+remove_container() {
+  local error deadline=$((SECONDS + 30))
+  until error=$(docker rm --force "$1" 2>&1 >/dev/null) || [[ $error == *"No such container"* ]]; do
+    if ((SECONDS >= deadline)); then
+      echo "agent-sandbox: could not remove container $1: $error" >&2
+      return 1
+    fi
+    sleep 0.25
+  done
+}
+
+# A launcher killed before its cleanup leaves its agent running, and that agent keeps its
+# conversation locked: Codex refuses to resume a thread another process has open.
+remove_abandoned_containers() {
+  local id launcher
+  while read -r id launcher; do
+    if [[ $launcher =~ ^([0-9]+):[0-9]+$ ]] &&
+      [[ $(process_identity "${BASH_REMATCH[1]}") != "$launcher" ]]; then
+      echo "agent-sandbox: removing container $id, whose launcher has exited" >&2
+      remove_container "$id" || true
+    fi
+  done < <(docker ps --all --no-trunc --filter label=agent-sandbox.launcher \
+    --format '{{.ID}} {{.Label "agent-sandbox.launcher"}}')
+}
+
 cleanup() {
   trap - EXIT
   # The desktop owns the launcher, not the container's PID namespace. Stop the
   # container explicitly on cancellation or Orca exit, even if stdin is held open.
   if [[ -n ${cid:-} ]]; then
-    docker rm --force "$cid" >/dev/null 2>&1 || true
+    # Orca reads this process's exit as the agent's, so a second signal must not cut this short.
+    trap '' HUP INT TERM
+    remove_container "$cid" || true
+    trap 'exit 130' INT
+    trap 'exit 143' HUP TERM
   fi
   if [[ -n ${steam_network:-} ]]; then
     docker network rm "$steam_network" >/dev/null 2>&1 || true
@@ -934,7 +973,8 @@ run_participation_sandbox() {
     egress_publish
   fi
   cid=
-  if ! cid=$(docker create "${args[@]}" "${publish_args[@]}" "$image_ref" "$@"); then
+  remove_abandoned_containers
+  if ! cid=$(docker create --label "agent-sandbox.launcher=$(process_identity $$)" "${args[@]}" "${publish_args[@]}" "$image_ref" "$@"); then
     echo "agent-sandbox: could not create the sandbox container" >&2
     exit 1
   fi
@@ -1549,6 +1589,8 @@ if [[ -n $preview_base ]]; then
   done
 fi
 
+remove_abandoned_containers
+
 # Serialize port selection with container creation across concurrent
 # launches. A created container binds its ports only when it starts, so the
 # probe also skips every port an existing container publishes.
@@ -1680,7 +1722,7 @@ for _ in {1..5}; do
   if [[ -n $egress ]] && ! egress_publish "${publish_args[@]}"; then
     continue
   fi
-  if cid=$(docker create "${args[@]}" "${cache_args[@]}" "${publish_args[@]}" "$image_ref" "$@"); then
+  if cid=$(docker create --label "agent-sandbox.launcher=$(process_identity $$)" "${args[@]}" "${cache_args[@]}" "${publish_args[@]}" "$image_ref" "$@"); then
     break
   fi
   if ((${#cache_args[@]})); then

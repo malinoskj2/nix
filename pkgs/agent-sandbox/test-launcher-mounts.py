@@ -46,7 +46,18 @@ case "$1" in
       stat -c '%a %n' "$DISPLAY_STATE" "$DISPLAY_STATE/display" >"$STUB_LOG/display-modes"
       cp "$DISPLAY_STATE/launcher.pid" "$DISPLAY_STATE/instance" "$DISPLAY_STATE/preview-origins" "$STUB_LOG/"
     fi
+    if [ -n "${DOCKER_START_BLOCKS:-}" ]; then exec sleep 60; fi
     exit "${DOCKER_START_STATUS:-0}" ;;
+  ps)
+    case "$*" in *label=agent-sandbox.launcher*) cat "$STUB_LOG/containers" 2>/dev/null ;; esac ;;
+  rm)
+    printf '%s\n' "$3" >>"$STUB_LOG/rm-attempts"
+    if [ -s "$STUB_LOG/dockerd-down" ]; then
+      sed -i 1d "$STUB_LOG/dockerd-down"
+      echo "Cannot connect to the Docker daemon" >&2
+      exit 1
+    fi
+    printf 'rm %s\n' "$3" >>"$STUB_LOG/removed" ;;
 esac
 exit 0
 """,
@@ -2308,6 +2319,71 @@ sys.exit(subprocess.run([{shutil.which("rmdir")!r}, *sys.argv[1:]]).returncode)
             self.assertNotIn(forbidden, volumes)
         self.assertEqual([req["op"] for req in requests], ["register", "unregister"])
         self.assertEqual(requests[0]["preview"]["ports"], [])
+
+    def process_identity(self, pid):
+        return f"{pid}:{Path(f'/proc/{pid}/stat').read_text().rpartition(')')[2].split()[19]}"
+
+    def test_a_container_outlives_neither_its_launcher_nor_a_dockerd_restart(self):
+        isolated = self.root / "orca-participation-restart"
+        isolated.mkdir()
+        for args, cwd in (((), None), (("--participation", "--codex", "exec"), isolated)):
+            with self.subTest(args=args):
+                (self.log / "removed").unlink(missing_ok=True)
+                (self.log / "dockerd-down").write_text("down\n" * 3)
+                result = self.launch(*args, cwd=cwd, env={"DOCKER_START_STATUS": "1"})
+                self.assertEqual(result.returncode, 1, result.stderr)
+                self.assertEqual((self.log / "dockerd-down").read_text(), "")
+                self.assertEqual((self.log / "removed").read_text(), "rm cid\n")
+
+    def test_a_second_signal_does_not_cut_container_removal_short(self):
+        (self.log / "dockerd-down").write_text("down\n" * 8)
+        process = subprocess.Popen(
+            ["bash", "-o", "errexit", "-o", "nounset", "-o", "pipefail", str(self.script)],
+            cwd=self.worktree,
+            env={**self.env, "DOCKER_START_BLOCKS": "1"},
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            start_new_session=True,
+        )
+        self.addCleanup(process.wait)
+
+        def wait_for(name):
+            deadline = time.monotonic() + 30
+            while not (self.log / name).exists():
+                self.assertLess(time.monotonic(), deadline, name)
+                time.sleep(0.02)
+
+        wait_for("start")
+        os.killpg(process.pid, signal.SIGTERM)
+        wait_for("rm-attempts")
+        os.killpg(process.pid, signal.SIGTERM)
+        process.wait(timeout=30)
+        self.assertEqual((self.log / "removed").read_text(), "rm cid\n")
+
+    def test_a_launch_removes_only_containers_whose_launcher_has_exited(self):
+        dead = subprocess.Popen(["sleep", "60"])
+        gone = self.process_identity(dead.pid)
+        dead.kill()
+        dead.wait()
+        live = self.process_identity(os.getpid())
+        pid, start = live.split(":")
+        (self.log / "containers").write_text(
+            f"killed-launcher {gone}\nlive-owner {live}\nreused-pid {pid}:{int(start) + 1}\nmalformed x\n"
+        )
+        isolated = self.root / "orca-participation-abandoned"
+        isolated.mkdir()
+        for args, cwd in (((), None), (("--participation", "--codex", "exec"), isolated)):
+            with self.subTest(args=args):
+                (self.log / "removed").unlink(missing_ok=True)
+                (self.log / "docker").unlink(missing_ok=True)
+                argv, _ = self.launched(*args, cwd=cwd)
+                self.assertEqual(
+                    (self.log / "removed").read_text().split("\n"),
+                    ["rm killed-launcher", "rm reused-pid", "rm cid", ""],
+                )
+                calls = (self.log / "docker").read_text().split()
+                self.assertEqual(calls[: calls.index("create")].count("rm"), 2)
+                self.assertRegex(argv[argv.index("--label") + 1], r"^agent-sandbox\.launcher=[0-9]+:[0-9]+$")
 
 
 if __name__ == "__main__":

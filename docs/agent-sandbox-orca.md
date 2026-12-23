@@ -819,7 +819,13 @@ account directory, the launcher gives them a fresh `sandbox-codex-chat` or
 and model listings, which Orca starts with `OPENCODE_CLIENT=acp`, get a
 `sandbox-opencode-chat` instance in a folder outside Git, such as the home
 folder project. The launcher never falls back to running the agent on the
-host. Closing or cancelling the provider process removes its container.
+host. Closing or cancelling the provider process removes its container. Docker
+keeps containers running when dockerd restarts, but detaches their launchers, so
+a launcher waits up to 30 seconds for dockerd before giving up on the removal.
+Each container's `agent-sandbox.launcher` label names its launcher process, and
+every launch first removes containers whose launcher has exited: a Codex left
+running would keep its conversation locked, and the chat's next turn would fail
+with "Another Codex window, terminal or chat has this conversation open".
 Container badges remain a terminal integration; Chat does not receive terminal
 escape sequences.
 
