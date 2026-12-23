@@ -127,7 +127,14 @@ can't hook functions, so `look.lua` only configures them on x86_64. Update with
 exact `rev`. Only
 [`tohru-assistant.nix`](../users/jesse/hyprland-desktop/tohru-assistant.nix), which the
 `home` profile imports, uses it, so `mac-vm`, `media`, `pi` and the hosted checks' builds
-never fetch it. Its service waits until `assistant.host` in Tohru's settings is `app`.
+never fetch it. On `home`, the bar and the app share two managed settings.
+`assistant.host = "app"` hands the microphone, alerts and chat to the app, and
+`assistant.orca_transport = "stock"` uses Orca's `agent` commands. Keep these together.
+The bar's built-in assistant needs the old Orca patches. When switching from that build,
+restart Orca after switching `home` and use Orca's own window until it is back.
+Use the app's `desktop/src/assistant/soul-stock.md` for the bot's Desktop & Voice
+Interface section when making that change.
+
 Move it with `tohru` when either changes the settings or the claim protocol they share: a
 bar from before `assistant.host` never starts its assistant beside the app. The app brings
 its own `nixpkgs`, `crane` and `tohru` revisions, of which it uses only the patched Pleamar
