@@ -229,6 +229,15 @@ host then share one file and its locks, so neither holds a stale copy.
 
 See `journalctl --user -u claude-login-renew -u agent-sandbox-credentials`.
 
+## Codex's and Antigravity's logins
+
+The launcher copies the host's `~/.codex/auth.json` and
+`~/.gemini/antigravity-cli/antigravity-oauth-token` into the sandbox home when
+the host's are newer, refresh tokens included, so any process in a sandbox can
+read them. The Antigravity token reaches beyond the AI service: its scopes are
+`openid email profile`, `aicode`, `cclog`, `experimentsandconfigs` and
+`cloud-platform`, which covers every Google Cloud resource the account can use.
+
 ## Orca runtime access
 
 The sandbox image uses the desktop `orca-ide` CLI, but a sandbox never sees
