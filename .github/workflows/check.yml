@@ -61,9 +61,10 @@ jobs:
         with:
           use-flakehub: false
 
+      # nix-annotate.ts runs nix and turns its failures into annotations, which need no login to read.
       - name: Evaluate every host, check and package
-        run: nix flake check --no-build
+        run: node .github/nix-annotate.ts flake check --no-build
 
       # The host closures are too large to build here.
       - name: Build the hosted checks
-        run: nix build .#hosted-checks --no-link --print-build-logs --keep-going
+        run: node .github/nix-annotate.ts build .#hosted-checks --no-link --print-build-logs --keep-going

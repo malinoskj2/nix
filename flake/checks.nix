@@ -132,6 +132,18 @@
                   fi
                   touch "$out"
                 '';
+            nix-annotate =
+              pkgs.runCommand "nix-annotate-tests"
+                {
+                  nativeBuildInputs = [ pkgs.nodejs-slim ];
+                  TEST_SHELL = pkgs.runtimeShell;
+                }
+                ''
+                  cp ${../.github/nix-annotate.ts} nix-annotate.ts
+                  cp ${../.github/nix-annotate.test.ts} nix-annotate.test.ts
+                  node --test nix-annotate.test.ts
+                  touch "$out"
+                '';
             gpu-undervolt = pkgs.callPackage ../hosts/home/gpu-undervolt/package.nix {
               expected = pkgs.writeText "gpu-undervolt-test-expected.json" "{}";
             };
