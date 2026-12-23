@@ -1,7 +1,6 @@
 # ❄️ nix
 
 [![Check](https://github.com/malinoskj2/nix/actions/workflows/check.yml/badge.svg)](https://github.com/malinoskj2/nix/actions/workflows/check.yml)
-[![Update](https://github.com/malinoskj2/nix/actions/workflows/update.yml/badge.svg)](https://github.com/malinoskj2/nix/actions/workflows/update.yml)
 [![NixOS 26.11](https://img.shields.io/badge/NixOS-26.11-5277C3?logo=nixos&logoColor=white)](https://nixos.org)
 [![Hyprland](https://img.shields.io/badge/Hyprland-Lua-58E1FF?logo=hyprland&logoColor=white)](https://hyprland.org)
 [![Catppuccin](https://img.shields.io/badge/theme-Catppuccin-F5C2E7)](https://catppuccin.com)
@@ -18,7 +17,7 @@ imported as-is. Borrow whatever's useful.
 - 🎨 **One Catppuccin palette** in [`palette.nix`](users/jesse/global/palette.nix),
   shared by every themed app
 - 🤖 **Every host evaluated in CI**, with the lighter checks built on native
-  x86_64-linux and aarch64-linux runners and weekly update pull requests
+  x86_64-linux and aarch64-linux runners
 - ⚡ **V-Cache-first EEVDF scheduling** for the 9950X3D in [`scheduler.nix`](hosts/home/scheduler.nix)
 
 ## 🚀 Usage

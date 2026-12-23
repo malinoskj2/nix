@@ -9,19 +9,25 @@ This file is the reference for every update rule, and `CLAUDE.md` imports it.
 
 ## Routine update
 
+Nothing updates `flake.lock` on a schedule. Update it by hand on a branch,
+check it, commit it, then land it on `home`:
+
 ```sh
 nix flake update
 nix flake check        # builds every host for this machine's system
-nh os switch --ask     # shows the package diff and asks before activating
+git commit -m "flake.lock: update" flake.lock
+nix-land <branch> --expect <sha>   # the commit's full SHA
 ```
 
-The [update workflow](../.github/workflows/update.yml) runs `nix flake update`
-every week. On each system it evaluates every host against the new lock and
-builds `nix build .#hosted-checks`, and it opens a pull request only when both
-pass. Pushes to `main` get the same checks. GitHub's runners never build a host,
-since the closures are too large for them: `nix-land` builds `home` when the
-update is landed, and `mac-vm`, `media` and `pi` need building before a switch.
-`hosted-checks` is every flake check except the hosts and those `notHosted` in
+`nix-land` merges the branch, runs the checks, builds `home`, pushes `main` and
+switches `home`. It doesn't build the other hosts, so build `mac-vm`, `media`
+and `pi` before switching them, with `nh os switch --ask` to see the package
+diff first.
+
+The [Check workflow](../.github/workflows/check.yml) runs on pushes to `main`
+and on pull requests. On each system it evaluates every host and builds
+`nix build .#hosted-checks`: every flake check except the hosts, whose closures
+are too large for GitHub's runners, and those `notHosted` in
 [`flake/checks.nix`](../flake/checks.nix) names with a reason.
 
 `home` defaults to up to two Nix builds with 12 cores each for ordinary builds; `nix-land` and `host-switch` size each build dynamically up to ~90% of CPU from live memory headroom inside nix-daemon's 32G MemoryHigh / 38G MemoryMax, falling back to `--max-jobs 1 --cores 4` on cgroup OOM.
