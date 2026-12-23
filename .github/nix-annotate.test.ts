@@ -40,7 +40,7 @@ test("success prints no annotation", () => {
 });
 
 test("each failed derivation is named with its log, its dependents are not", () => {
-  const log = Array.from({ length: 50 }, (_, i) => `line ${i} 100%`).join("\n");
+  const log = Array.from({ length: 90 }, (_, i) => `line ${i} 100%`).join("\n");
   const result = run(
     `one> error: from a build\n${failed("one")}${failed("two")}${failed("top", "2 dependencies failed.")}`,
     1,
@@ -48,7 +48,7 @@ test("each failed derivation is named with its log, its dependents are not", () 
   );
   assert.equal(result.status, 1);
   assert.equal(result.annotations.length, 2);
-  assert.match(result.annotations[0] ?? "", /^::error title=one::.*line 30 100%25%0A.*line 49/);
+  assert.match(result.annotations[0] ?? "", /^::error title=one::.*line 30 100%25%0A.*line 89/);
   assert.doesNotMatch(result.annotations[0] ?? "", /line 29 |repeated/);
   assert.match(result.annotations[1] ?? "", /^::error title=two::/);
   assert.match(result.stderr, /from a build/);
@@ -84,9 +84,10 @@ test("long messages keep their end, without tokens or colors", () => {
   const { annotations } = run(
     failed("one"),
     1,
-    `${"x".repeat(9000)}\n\u001b[31mghs_abc123\u001b[0m\naccess-tokens = github.com=abc\nend\n`,
+    `${"y".repeat(9000)}\n${`${"x".repeat(200)}\n`.repeat(30)}\u001b[31mghs_abc123\u001b[0m\naccess-tokens = github.com=abc\nend\n`,
   );
   const message = (annotations[0] ?? "").replace("::error title=one::", "").replaceAll("%0A", "\n");
   assert.equal(message.length, 4000);
+  assert.doesNotMatch(message, /y/);
   assert.ok(message.endsWith("\n***\naccess-tokens = ***\nend"));
 });

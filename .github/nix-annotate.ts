@@ -4,7 +4,8 @@ import { createInterface } from "node:readline";
 // The runner drops a step's error annotations after the tenth and cuts each at 4096 characters.
 const MAX_ANNOTATIONS = 10;
 const MAX_MESSAGE = 4000;
-const LOG_LINES = 20;
+const LOG_LINES = 60;
+const MAX_LINE = 300;
 
 type Failure = { drv: string | undefined; lines: string[] };
 
@@ -26,7 +27,11 @@ const annotate = (title: string, text: string): void => {
   console.log(`::error title=${property}::${escapeData(clean(text).trimEnd().slice(-MAX_MESSAGE))}`);
 };
 
-const tail = (lines: string[]): string => lines.slice(-LOG_LINES).join("\n");
+const tail = (lines: string[]): string =>
+  lines
+    .slice(-LOG_LINES)
+    .map((line) => (line.length > MAX_LINE ? `${line.slice(0, MAX_LINE)}…` : line))
+    .join("\n");
 
 const reason = (lines: string[]): string => {
   const details = lines.findIndex((line) => /^\s+(Output paths|Last \d+ log lines):/.test(line));
