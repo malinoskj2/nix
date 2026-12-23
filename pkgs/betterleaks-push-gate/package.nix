@@ -1,4 +1,5 @@
 {
+  betterleaks,
   callPackage,
   coreutils,
   findutils,
@@ -8,12 +9,10 @@
   gnugrep,
   lib,
   symlinkJoin,
-  unstable,
   writeShellApplication,
 }:
 
 let
-  inherit (unstable) betterleaks;
   config = ./betterleaks.toml;
 
   wrap =

@@ -356,8 +356,7 @@ Treat a bump as a hardware change and test it on the device.
   session in a sandbox shows working and done in Orca's sidebar and resumes
   in a sandbox after Orca restarts.
 - **Betterleaks.** [`pkgs/betterleaks-push-gate/`](../pkgs/betterleaks-push-gate)
-  takes `betterleaks` from `pkgs.unstable`, since the release's build is far
-  behind and new rules matter. The global pre-push scan
+  takes the release's `betterleaks`. The global pre-push scan
   ([git-push-gate.md](git-push-gate.md)) is a config-based hook, which needs
   Git 2.54 or newer; an older git ignores it silently. After a git, gh or
   Betterleaks update, check the hook still refuses a commit with a fake token

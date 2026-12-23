@@ -1,4 +1,5 @@
 {
+  betterleaks,
   betterleaks-push-gate,
   esbuild,
   gh,
@@ -9,12 +10,9 @@
   safe-git,
   stdenv,
   symlinkJoin,
-  unstable,
   writeShellApplication,
 }:
 let
-  inherit (unstable) betterleaks;
-
   sources = lib.fileset.toSource {
     root = ./.;
     fileset = lib.fileset.fileFilter (
