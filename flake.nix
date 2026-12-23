@@ -130,7 +130,6 @@
           pi = "aarch64-linux";
         };
         exportedPackages = [
-          "24-freeze"
           "colab-cli"
           "council"
           "agent-sandbox"

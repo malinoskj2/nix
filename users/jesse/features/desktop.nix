@@ -164,7 +164,6 @@ in
 
   config = {
     home.packages = with pkgs; [
-      pkgs."24-freeze"
       chromium
       ffmpeg
       glib
