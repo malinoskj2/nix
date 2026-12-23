@@ -35,7 +35,6 @@
   home.packages = [
     pkgs.colab-cli
     pkgs.monitor-recorder
-    pkgs.rattle
 
     # The owner's House in the Rain AWS setup (docs/aws-deploy.md): host only, never in sandboxes.
     pkgs.awscli2

@@ -996,20 +996,6 @@ Treat a bump as a hardware change and test it on the device.
   copy the tarball's digest from the release's `.sha256` asset, refresh the
   skill's hash and rebase the patch, then build `checks.x86_64-linux.soulseek-rs`
   and run a real `soulseek-rs daemon` until the watchdog stops it.
-- **Rattle.** [`pkgs/rattle/`](../pkgs/rattle) bootstraps Anthropic's Rattle
-  research preview (github.com/anthropics/rattle, Apache-2.0) from source at one
-  commit; upstream publishes no binaries or tags. It runs `rattle/bootstrap.sh`'s
-  steps in two derivations: `stage1` (Cargo builds AnTT on the nightly
-  `antt/rust-toolchain.toml` names, from `rust-overlay`, then AnTT builds the first
-  compiler, the multi-hour part), and the self-hosting stages 2 to 5, which must
-  end with byte-identical stages 4 and 5. It then compiles `library/std` and its
-  crates into `lib/rattle/library`, which `rattle-build` links an unproved
-  one-crate program against. Proved builds still need upstream's Bazel workspace.
-  The builders cap their jobs (`jobs`), since AnTT sizes itself from the host's
-  memory, not the nix-daemon's limit. To move it, change `rev`, `version` and the
-  source hash, refresh the Cargo vendor hash, and move the nightly with
-  `antt/rust-toolchain.toml`. Compare `bootstrap.sh` with the derivations'
-  stages, then build `checks.x86_64-linux.rattle-hello`.
 - **Eisvogel.** [`pkgs/markdown-to-pdf/`](../pkgs/markdown-to-pdf) typesets
   with the Eisvogel LaTeX template at `v3.4.0`. Eisvogel 3.5.0 moved from the
   `sourcesanspro` TeX Live package to `sourcesans`, which nixpkgs doesn't

@@ -168,7 +168,6 @@
           }
           // lib.optionalAttrs (system == "x86_64-linux") {
             secrets-eval = import ../hosts/common/optional/secret-store-eval-test.nix { inherit inputs pkgs; };
-            rattle-hello = self'.packages.rattle.tests.hello;
             soulseek-rs = self'.packages.soulseek-rs.tests.watchdog;
             gdrive-eval = import ../hosts/common/optional/gdrive-eval-test.nix { inherit inputs pkgs; };
             memory-notifications =

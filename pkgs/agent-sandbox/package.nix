@@ -133,7 +133,6 @@
   pulseaudio,
   signup-browser,
   python3,
-  rattle,
   redis,
   re-toolkit,
   replaceVars,
@@ -799,7 +798,6 @@ let
       media-transcribe
       qwen-prompt.opencode
       qwen-prompt
-      rattle
       re-toolkit
       reddit-answers
       sandboxSteam
