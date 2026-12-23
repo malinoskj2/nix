@@ -241,6 +241,12 @@ Treat a bump as a hardware change and test it on the device.
   The `cuda` dev shell in [`flake/devshell.nix`](../flake/devshell.nix) takes the
   `cudaPackages` matching the CUDA version `nvidia-smi` reports for the driver;
   move it with the driver, then compile and run a small kernel in it.
+- **Docker's runc.** Docker bundles its own runc, separate from `pkgs.runc`. The `pins`
+  overlay in [`overlays/default.nix`](../overlays/default.nix) builds `docker_29`, which
+  every Docker host runs, with runc 1.5.4 for CVE-2026-151720 (`tmpcopyup`, which Docker
+  doesn't use) and CVE-2026-135844 (a huge `/etc/passwd` in an image), since nixpkgs still
+  gives it 1.5.3. Evaluation fails once nixpkgs changes `runcRev` for `docker_29`: drop the
+  override if the new version is 1.5.4 or newer on 1.5, or 1.6.1 or newer.
 - **nvidia-vaapi-driver on `home`.** [`hosts/home/nvidia.nix`](../hosts/home/nvidia.nix)
   builds 0.0.19, newer than the release's, for Chromium's decode on the direct
   backend and AV1 streams that change resolution. Drop the override once the
