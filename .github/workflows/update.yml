@@ -10,6 +10,7 @@ permissions: {}
 jobs:
   lock:
     runs-on: ubuntu-24.04
+    timeout-minutes: 15
     permissions:
       contents: read
     outputs:
@@ -53,6 +54,7 @@ jobs:
   pull-request:
     needs: check
     runs-on: ubuntu-24.04
+    timeout-minutes: 10
     permissions:
       contents: write
       pull-requests: write
@@ -73,7 +75,8 @@ jobs:
         run: |
           {
             echo 'body<<EOF'
-            echo "Every host built against this lock in [the update run]($RUN_URL)."
+            echo "**No host was built.** [The update run]($RUN_URL) only evaluated \`home\`, \`mac-vm\`, \`media\` and \`pi\` against this lock, and built the lighter checks."
+            echo "\`nix-land\` builds \`home\` when this update is landed. Build \`mac-vm\`, \`media\` and \`pi\` before switching them."
             echo "Inputs pinned to a rev are unchanged; bump those by hand as [docs/updating.md]($DOCS_URL) describes."
             echo
             echo '```'
@@ -84,7 +87,7 @@ jobs:
 
       # Optional. With a GitHub App configured, the pull request is opened as the
       # App, so its pull_request checks run. Without one, GITHUB_TOKEN opens it
-      # and the body links the run that built it instead.
+      # and the body links the run that checked it instead.
       - id: app-token
         if: vars.UPDATE_APP_CLIENT_ID != ''
         uses: actions/create-github-app-token@bcd2ba49218906704ab6c1aa796996da409d3eb1 # v3.2.0

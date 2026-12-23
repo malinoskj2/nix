@@ -44,8 +44,23 @@
           failed == [ ]
         ) "home-manager module assertions failed:\n${lib.concatStringsSep "\n" failed}";
         cfg;
+      # GitHub's runners build every check except the hosts and those named here with the reason.
+      notHosted = lib.optionalAttrs (system == "x86_64-linux") {
+        agent-sandbox-credential-units = "its closure holds the whole sandbox image, too large for a runner";
+        orca-host-git = "it runs bubblewrap, and Ubuntu's AppArmor policy can refuse unprivileged user namespaces";
+      };
+      unknownNotHosted = lib.subtractLists (lib.attrNames self'.checks) (lib.attrNames notHosted);
+      hostCheckNames = map (name: "host-${name}") (lib.attrNames self.nixosConfigurations);
     in
     {
+      # `nix build .#hosted-checks`. Outside `checks`, so `nix flake check` and nix-land keep the full set.
+      legacyPackages.hosted-checks =
+        assert lib.assertMsg (unknownNotHosted == [ ])
+          "notHosted in flake/checks.nix names missing checks: ${lib.concatStringsSep ", " unknownNotHosted}";
+        pkgs.linkFarm "hosted-checks" (
+          removeAttrs self'.checks (hostCheckNames ++ lib.attrNames notHosted)
+        );
+
       checks =
         assert lib.assertMsg (unexported == [ ])
           "pkgs/ packages missing from exportedPackages in flake.nix: ${lib.concatStringsSep ", " unexported}";
@@ -117,9 +132,6 @@
                   fi
                   touch "$out"
                 '';
-            basalt-a3b = self'.packages.basalt-a3b.tests.profile;
-            basalt-a3b-ffmpeg = self'.packages.basalt-a3b.tests.ffmpeg;
-            basalt-a3b-media = self'.packages.basalt-a3b.tests.media;
             gpu-undervolt = pkgs.callPackage ../hosts/home/gpu-undervolt/package.nix {
               expected = pkgs.writeText "gpu-undervolt-test-expected.json" "{}";
             };
@@ -167,6 +179,9 @@
             zsh-claude-command = self'.packages.zsh-claude-command.tests.widget;
           }
           // lib.optionalAttrs (system == "x86_64-linux") {
+            basalt-a3b = self'.packages.basalt-a3b.tests.profile;
+            basalt-a3b-ffmpeg = self'.packages.basalt-a3b.tests.ffmpeg;
+            basalt-a3b-media = self'.packages.basalt-a3b.tests.media;
             secrets-eval = import ../hosts/common/optional/secret-store-eval-test.nix { inherit inputs pkgs; };
             soulseek-rs = self'.packages.soulseek-rs.tests.watchdog;
             gdrive-eval = import ../hosts/common/optional/gdrive-eval-test.nix { inherit inputs pkgs; };

@@ -17,8 +17,8 @@ imported as-is. Borrow whatever's useful.
   and its compositor effects
 - 🎨 **One Catppuccin palette** in [`palette.nix`](users/jesse/global/palette.nix),
   shared by every themed app
-- 🤖 **Every host built in CI** on native x86_64-linux and aarch64-linux runners,
-  with weekly auto-updates
+- 🤖 **Every host evaluated in CI**, with the lighter checks built on native
+  x86_64-linux and aarch64-linux runners and weekly update pull requests
 - ⚡ **V-Cache-first EEVDF scheduling** for the 9950X3D in [`scheduler.nix`](hosts/home/scheduler.nix)
 
 ## 🚀 Usage
