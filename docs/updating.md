@@ -19,7 +19,7 @@ The [update workflow](../.github/workflows/update.yml) runs `nix flake update`
 every week, runs `nix flake check` against the new lock on each system, and
 opens a pull request only when every check passes.
 
-`home` defaults to up to three Nix builds with 4 cores each for ordinary builds; `nix-land` and `host-switch` size each build dynamically up to ~90% of CPU from live memory headroom inside nix-daemon's 32G MemoryHigh / 38G MemoryMax, falling back to `--max-jobs 1 --cores 4` on cgroup OOM.
+`home` defaults to up to two Nix builds with 12 cores each for ordinary builds; `nix-land` and `host-switch` size each build dynamically up to ~90% of CPU from live memory headroom inside nix-daemon's 32G MemoryHigh / 38G MemoryMax, falling back to `--max-jobs 1 --cores 4` on cgroup OOM.
 
 CUDA packages come from `pkgs.pkgsWithCuda`, the release imported with
 `cudaSupport = true`, which `cache.nixos-cuda.org` builds for the release
