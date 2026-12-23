@@ -919,6 +919,7 @@ test("relay process synthesizes private metadata and carries authorized NDJSON w
     { method: "orchestration.send", orchestrationPeerRun: {} },
     { method: "orchestration.send", orchestrationCompatibilityEvidence: { agentSessionId: "foreign" } },
     { method: "orchestration.send", orchestrationCompatibilityEvidence: { executionHost: "remote" } },
+    { method: "browser.tabList", orchestrationCompatibilityEvidence: { terminalHandle: "foreign" } },
   ]) {
     const count = wire.length;
     send(request);
@@ -926,7 +927,11 @@ test("relay process synthesizes private metadata and carries authorized NDJSON w
     assert.equal(wire.length, count);
   }
 
-  send({ method: "browser.tabCreate", params: { url: preview } });
+  send({
+    method: "browser.tabCreate",
+    params: { url: preview },
+    orchestrationCompatibilityEvidence: { agentSessionId: session, terminalHandle: terminal },
+  });
   assert.equal((await next()).result.browserPageId, "mine");
   send({ method: "browser.tabList" });
   send({ method: "status.get" });
