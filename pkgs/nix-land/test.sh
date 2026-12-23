@@ -150,7 +150,7 @@ plenty_of_memory() {
 plenty_of_memory
 default_structure() {
   cat >structure.json <<'JSON'
-{"problems":[],"checks":["host-check-mapping","host-home","host-katana","host-media","host-switch","nix-land","unit"],"packages":["a","b"],"devShells":["default"],"apps":["run"],"hosts":["home","katana","mac-vm","media","pi"],"formatter":true}
+{"problems":[],"checks":["host-check-mapping","host-home","host-media","host-switch","nix-land","unit"],"packages":["a","b"],"devShells":["default"],"apps":["run"],"hosts":["home","mac-vm","media","pi"],"formatter":true}
 JSON
 }
 default_structure
@@ -483,7 +483,7 @@ out=$(land --dry-run work --expect "$(work_sha)")
 merged=${out#CHECKED }
 flake="git\+file://[^ #]*\?rev=$merged"
 wt_root=$root/tmp/CLONE
-if grep -E '^flake |nixosConfigurations\.[a-z-]+.*nixosConfigurations\.|checks\.[^ ]+\.host-(home|katana|mac-vm|media|pi)([^A-Za-z0-9_-]|$).*checks\.[^ ]+\.host-(home|katana|mac-vm|media|pi)' nix-calls; then
+if grep -E '^flake |nixosConfigurations\.[a-z-]+.*nixosConfigurations\.|checks\.[^ ]+\.host-(home|mac-vm|media|pi)([^A-Za-z0-9_-]|$).*checks\.[^ ]+\.host-(home|mac-vm|media|pi)' nix-calls; then
   echo 'a Nix command checked the whole flake or more than one host' >&2
   exit 1
 fi

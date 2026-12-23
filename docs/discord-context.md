@@ -1,8 +1,8 @@
 # Discord context
 
 The `home` Home Manager profile enables a Node.js MCP service for host Claude
-Code and Codex at `http://127.0.0.1:7781/mcp`. Katana and the shared agent
-sandbox package do not enable it. Container loopback does not reach this host
+Code and Codex at `http://127.0.0.1:7781/mcp`. The shared agent
+sandbox package does not enable it. Container loopback does not reach this host
 endpoint; sandbox access would require a separate connection configuration.
 
 The service uses a personal Discord token. This is unsupported personal-account

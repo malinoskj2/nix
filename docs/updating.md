@@ -213,8 +213,8 @@ Treat a bump as a hardware change and test it on the device.
   EEVDF; nothing loads a sched_ext scheduler, so `/sys/kernel/sched_ext/state` reads
   `disabled`. The other hosts keep their release default or hardware kernels.
 - **Nix and iets on workstations and sandboxes.**
-  [`hosts/common/optional/iets.nix`](../hosts/common/optional/iets.nix) (imported by `home`,
-  `katana`, and `mac-vm`) and `pkgs/agent-sandbox` run [iets](https://github.com/numtide/iets)
+  [`hosts/common/optional/iets.nix`](../hosts/common/optional/iets.nix) (imported by `home`
+  and `mac-vm`) and `pkgs/agent-sandbox` run [iets](https://github.com/numtide/iets)
   in classic mode: `nix`, `nix-build`, `nix-instantiate`, `nix-shell` and `nix-eval-jobs` are
   iets, which runs the real Nix for anything it doesn't implement, and the daemon (`nix-daemon`
   invokes real `nix-2.36` directly) and every other command are `iets.classic.nix`, the release's

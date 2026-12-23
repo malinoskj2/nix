@@ -62,7 +62,7 @@ index 17c1fef4b12..20bae791947 100644
 @@ -155,29 +161,29 @@ it.each([
      onTestFinished(() => rm(home, { recursive: true, force: true }))
      const sandbox = join(home, '.orca/nix/bin/orca-sandbox-launch')
-     // Katana embeds the bot commands without the global sandbox override.
+     // A host can embed the bot commands without the global sandbox override.
 -    const sandboxConfigured = settings.agentCmdOverrides?.opencode !== undefined
 +    const sandboxConfigured = settings.agentCmdOverrides?.[agent] !== undefined
      if (sandboxConfigured) {

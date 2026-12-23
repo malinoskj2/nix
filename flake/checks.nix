@@ -302,11 +302,6 @@
                   personal = true;
                   withOpencode = true;
                 };
-                katanaCfg = evalProfile {
-                  hostName = "katana";
-                  personal = true;
-                  withOpencode = false;
-                };
                 workCfg = evalProfile {
                   hostName = "mac-vm";
                   personal = false;
@@ -352,13 +347,6 @@
                         opencode = homeCfg.xdg.configFile."opencode/AGENTS.md".source;
                         sandbox = self'.packages.agent-sandbox.instructions;
                         sandboxAntigravityDir = self'.packages.agent-sandbox.antigravitySandboxRules;
-                      };
-                      katana = {
-                        isHome = false;
-                        personal = true;
-                        claude = claudeFiles katanaCfg;
-                        codex = katanaCfg.home.file.".codex/AGENTS.md".source;
-                        antigravity = antigravityFiles katanaCfg;
                       };
                       work = {
                         isHome = false;

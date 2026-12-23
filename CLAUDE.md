@@ -2,10 +2,9 @@
 
 ## Repository overview
 
-This flake builds five NixOS hosts:
+This flake builds four NixOS hosts:
 
 - `home`: primary desktop, with Hyprland, NVIDIA and Home Manager.
-- `katana`: ThinkPad, with Hyprland and Home Manager.
 - `mac-vm`: aarch64 VMware Fusion guest on the work Mac, with Home Manager, the
   work agent sandbox and `home`'s Hyprland and Tohru desktop without Tohru's voice.
 - `pi`: aarch64 server with its own `pi` user and no Home Manager.
@@ -62,12 +61,12 @@ the `media` user they run as and the open ports.
 
 ### Home Manager
 
-The Home Manager hosts (`home`, `katana`, `mac-vm`) each have a profile at
+The Home Manager hosts (`home` and `mac-vm`) each have a profile at
 `users/jesse/profiles/<name>.nix`. It declares that host's `home.stateVersion`
 and imports `users/jesse/global/` (palette, session and the core program
 modules) plus opt-in `users/jesse/features/`: `admin`, `cli`, `desktop`, `dev`,
-`native`, `personal` and `rust`. `personal` holds what only jesse's own machines
-(`home` and `katana`) get, never the work VM: the Discord bridge and sentiment
+`native`, `personal` and `rust`. `personal` holds what only jesse's own machine
+(`home`) gets, never the work VM: the Discord bridge and sentiment
 shield, Zed, Antigravity, Unreal MCP, 3D, research, reverse-engineering and
 home-LAN tools. Only the `home` profile adds `features/rust/mold.nix` (mold
 linker). Single programs are flat modules at `users/jesse/<program>.nix` or

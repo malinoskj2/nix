@@ -125,7 +125,6 @@
         # Each host's system, declared so listing a system's checks never evaluates a host.
         nixosHosts = {
           home = "x86_64-linux";
-          katana = "x86_64-linux";
           mac-vm = "aarch64-linux";
           media = "x86_64-linux";
           pi = "aarch64-linux";

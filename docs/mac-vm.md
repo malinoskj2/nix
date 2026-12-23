@@ -3,7 +3,7 @@
 `mac-vm` is an aarch64 NixOS guest in VMware Fusion on the work Mac. It has
 work tools only: its profile leaves out
 [`features/personal.nix`](../users/jesse/features/personal.nix), which holds what
-only jesse's own machines get. GDM logs into `home`'s Hyprland and Tohru desktop,
+only jesse's own machine, `home`, gets. GDM logs into `home`'s Hyprland and Tohru desktop,
 with these differences:
 
 - Tohru's voice is off (`programs.tohru.assistant.voice.enable = false`): the

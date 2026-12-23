@@ -1,6 +1,6 @@
 # Secret scan on push
 
-Every `git push` from the Home Manager hosts (`home`, `katana`, `mac-vm`) and
+Every `git push` from the Home Manager hosts (`home`, `mac-vm`) and
 from the agent sandbox runs [Betterleaks](https://github.com/betterleaks/betterleaks),
 the successor to gitleaks, over the commits being pushed. If it finds a secret,
 or can't run, the push is refused.
