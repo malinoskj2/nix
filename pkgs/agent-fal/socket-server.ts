@@ -87,11 +87,11 @@ function describe(error: unknown): string {
   return parts.join(" <- ");
 }
 
-async function dispatch(fal: Fal, request: JsonObject, pid: number | null, allowance: string | null): Promise<JsonObject | ResultReply> {
+async function dispatch(fal: Fal, request: JsonObject, pid: number | null): Promise<JsonObject | ResultReply> {
   switch (request["op"]) {
-    case "models": return fal.models(allowance);
+    case "models": return fal.models();
     case "list": return fal.list(request["limit"]);
-    case "submit": return fal.submit(request, caller(request["caller"], pid), allowance);
+    case "submit": return fal.submit(request, caller(request["caller"], pid));
     case "status": return fal.status(request);
     case "manifest": return fal.manifest(request);
     case "output":
@@ -101,11 +101,7 @@ async function dispatch(fal: Fal, request: JsonObject, pid: number | null, allow
   }
 }
 
-// `allowance` names the allowance whose socket this listener serves: which socket a connection
-// arrives on is the only proof of it, since only that allowance's sandboxes have it mounted.
-export function createListener(
-  fal: Fal, log: Log, peerPid: (socket: Socket) => number | null, deadline = READ_DEADLINE, allowance: string | null = null,
-): Server {
+export function createListener(fal: Fal, log: Log, peerPid: (socket: Socket) => number | null, deadline = READ_DEADLINE): Server {
   let active = 0;
   let staging = 0;
   return createServer({ allowHalfOpen: true }, (socket) => {
@@ -132,14 +128,14 @@ export function createListener(
         slots = needed;
         staging += slots;
       }
-      const reply = await dispatch(fal, parsed, pid, allowance);
+      const reply = await dispatch(fal, parsed, pid);
       if ("cleanup" in reply) await sendResult(socket, reply as ResultReply);
       else respond(reply);
     }).catch((error: unknown) => {
       const internal = !(error instanceof Refused);
       const reason = internal ? `internal error: ${fal.redact(describe(error))}` : (error as Refused).message;
       log({
-        event: "refused", op: clip(request["op"], 20), pid, allowance, error: clip(reason, 600),
+        event: "refused", op: clip(request["op"], 20), pid, error: clip(reason, 600),
         ...(internal && error instanceof Error && error.stack ? { stack: fal.redact(error.stack).slice(0, 4000) } : {}),
       });
       if (!socket.destroyed) respond({ ok: false, error: reason });

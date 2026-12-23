@@ -198,6 +198,36 @@ test("the daily caps hold across submits", async (t) => {
   await refusal(fal.submit({ endpoint: "fal-ai/flux/schnell", input: { prompt: "p9" } }, who), /cap of 5 fal requests/);
 });
 
+test("concurrent and unclear submits count against the daily cap", async (t) => {
+  const { fake, fal, ledger } = await setup(t);
+  const hold = Promise.withResolvers<void>();
+  let n = 0;
+  fake.route("POST", "https://queue.fal.run/fal-ai/meshy/v6/image-to-3d", async () => {
+    n++;
+    await hold.promise;
+    return json({ detail: "boom" }, 502);
+  });
+  const settled = Promise.allSettled(Array.from({ length: 3 }, (_, i) => (
+    fal.submit({ endpoint: "fal-ai/meshy/v6/image-to-3d", input: { image_url: `https://e/${i}.png` } }, who))));
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  hold.resolve();
+  const results = await settled;
+  assert.equal(n, 2);
+  assert.equal(results.filter((result) => result.status === "rejected" && /today's \$2\.00 fal cap/.test(String(result.reason))).length, 1);
+  assert.equal(ledger.spent("2026-12-16").usd, 1.6);
+});
+
+test("a ledger with records from a removed allowance still loads and counts them", async (t) => {
+  const { dir } = await setup(t);
+  const path = join(dir, "old.json");
+  const record = {
+    id: "a", requestId: null, endpoint: "fal-ai/flux/schnell", inputHash: "h", cost: 1.5, status: "submitted",
+    ts: Date.parse("2026-12-16T01:00:00Z"), caller: who, statusUrl: null, responseUrl: null, cancelUrl: null, allowance: "pin",
+  };
+  await writeFile(path, JSON.stringify({ records: [record] }));
+  assert.deepEqual(new Ledger(path).spent("2026-12-16"), { usd: 1.5, requests: 1 });
+});
+
 test("the shipped caps allow exactly $10 a request, $50 and 60 requests a UTC day", async (t) => {
   const { fake, fal, ledger, tick } = await setup(t, {
     endpoints: {
@@ -662,158 +692,4 @@ test("the built broker uploads, submits and downloads over https under --jitless
   assert.ok(seen.includes(`POST /tripo3d/tripo/v2.5/image-to-3d ${auth}`), seen.join("\n"));
   assert.ok(seen.includes("PUT /upload/1 -") && seen.includes("GET /files/real.glb -"), seen.join("\n"));
   assert.ok(!journal.includes("test-key-secret"));
-});
-
-const PIN = {
-  name: "pin", worktree: "/w/sabrefish/", budgetUsd: 5, since: "2026-12-16T00:00:00Z", expires: "2026-12-19T00:00:00Z",
-};
-const pin = caller({ cwd: "/w/sabrefish/src", root: "/w/sabrefish", sandbox: "test", session: "" }, 43);
-const MESHY = "fal-ai/meshy/v6/image-to-3d";
-
-async function allowanceSetup(t: TestContext) {
-  const env = await setup(t, { limits: { perRequestUsd: 1, perDayUsd: 2, perDayRequests: 60 }, allowances: [PIN] });
-  let n = 0;
-  env.fake.route("POST", `https://queue.fal.run/${MESHY}`, () => accepted(`30000000-0000-0000-0000-${String(n++).padStart(12, "0")}`, "fal-ai/meshy"));
-  let i = 0;
-  const submit = (who: typeof pin, allowance: string | null) => env.fal.submit({ endpoint: MESHY, input: { image_url: `https://e/${i++}.png` } }, who, allowance);
-  return { ...env, submit };
-}
-
-test("an allowance replaces the daily dollar cap with a budget for its whole window", async (t) => {
-  const { fake, fal, ledger, submit, tick } = await allowanceSetup(t);
-  // Spent through the shared socket before the allowance: counted because its caller was in the worktree.
-  await submit(pin, null);
-  await submit(pin, "pin");
-  await submit(pin, "pin");
-  assert.equal(ledger.spent("2026-12-16").usd, 2.4);
-  // Everyone else keeps today's cap, which counts the allowance's spend.
-  await refusal(submit(who, null), /today's \$2\.00 fal cap/);
-  await refusal(submit(pin, null), /today's \$2\.00 fal cap/);
-  // UTC rollover gives the allowance nothing new.
-  tick(86400_000);
-  await submit(pin, "pin");
-  await submit(pin, "pin");
-  await submit(pin, "pin");
-  await refusal(submit(pin, "pin"), /\$0\.80 more would pass the pin allowance of \$5\.00 \(\$4\.80 used since 2026-12-16T00:00:00\.000Z\)/);
-  await refusal(submit(who, null), /today's \$2\.00 fal cap/);
-  const models = fal.models("pin");
-  assert.deepEqual(object(models["allowance"])["remainingUsd"], 0.2);
-  assert.equal(fal.models()["allowance"], undefined);
-  assert.equal(ledger.records.filter((record) => record.allowance === "pin").length, 5);
-  assert.equal(fake.submits().length, 6);
-});
-
-test("an exhausted or expired allowance can't fall back to the daily cap", async (t) => {
-  const { fake, fal, submit, tick } = await allowanceSetup(t);
-  for (let i = 0; i < 2; i++) await submit(pin, "pin");
-  tick(86400_000);
-  for (let i = 0; i < 4; i++) await submit(pin, "pin");
-  await refusal(submit(pin, "pin"), /pass the pin allowance/);
-  // A new UTC day with room under the daily cap: the shared socket still holds the worktree to its budget.
-  tick(86400_000);
-  await refusal(submit(pin, null), /pass the pin allowance of \$5\.00 \(\$4\.80 used/);
-  await refusal(submit(pin, "pin"), /pass the pin allowance/);
-  await submit(who, null);
-  // Past the window its socket refuses everything, and the shared socket keeps the budget.
-  tick(86400_000);
-  await refusal(submit(pin, "pin"), /runs from 2026-12-16T00:00:00\.000Z to 2026-12-19T00:00:00\.000Z, so its socket refuses/);
-  await refusal(submit(pin, null), /pass the pin allowance/);
-  const outside = caller({ cwd: "/w/sabrefish-2", root: "/w/sabrefish-2", sandbox: "test", session: "" }, 44);
-  await submit(outside, null);
-  // Once the ledger may have dropped its submits, the worktree gets nothing until the entry is removed.
-  tick(30 * 86400_000);
-  await refusal(submit(pin, null), /too old to count; ask the user to remove it/);
-  await submit(who, null);
-  assert.equal(object(fal.models("pin")["allowance"])["active"], false);
-  assert.equal(fake.submits().length, 9);
-});
-
-test("an allowance's socket refuses before its window", async (t) => {
-  const env = await setup(t, { limits: { perRequestUsd: 1, perDayUsd: 2, perDayRequests: 60 }, allowances: [{ ...PIN, since: "2026-12-17T00:00:00Z" }] });
-  await refusal(env.fal.submit({ endpoint: MESHY, input: {} }, pin, "pin"), /so its socket refuses every submit now/);
-  assert.equal(env.fake.submits().length, 0);
-});
-
-test("the shared socket holds a worktree caller to its allowance only when it is inside", async (t) => {
-  const { submit } = await allowanceSetup(t);
-  const nested = caller({ cwd: "/w/sabrefish/a/b", root: "/elsewhere", sandbox: "test", session: "" }, 45);
-  await submit(nested, null);
-  await submit(pin, null);
-  await refusal(submit(nested, null), /today's \$2\.00 fal cap/);
-});
-
-test("an allowance keeps the per-request and request-count caps", async (t) => {
-  const env = await setup(t, { limits: { perRequestUsd: 0.5, perDayUsd: 2, perDayRequests: 1 }, allowances: [PIN] });
-  env.fake.route("POST", "https://queue.fal.run/fal-ai/flux/schnell", () => accepted());
-  await refusal(env.fal.submit({ endpoint: MESHY, input: {} }, pin, "pin"), /over the \$0\.50 per-request cap/);
-  await env.fal.submit({ endpoint: "fal-ai/flux/schnell", input: {} }, pin, "pin");
-  await refusal(env.fal.submit({ endpoint: "fal-ai/flux/schnell", input: { prompt: "b" } }, pin, "pin"), /cap of 1 fal requests/);
-});
-
-test("concurrent and unclear submits count against an allowance", async (t) => {
-  const { fake, fal, submit } = await allowanceSetup(t);
-  const hold = Promise.withResolvers<void>();
-  let n = 0;
-  fake.route("POST", `https://queue.fal.run/${MESHY}`, async () => {
-    n++;
-    await hold.promise;
-    return json({ detail: "boom" }, 502);
-  });
-  const settled = Promise.allSettled(Array.from({ length: 7 }, () => submit(pin, "pin")));
-  await new Promise((resolve) => setTimeout(resolve, 50));
-  hold.resolve();
-  const results = await settled;
-  // $0.80 each: six in flight fill $4.80 of the $5 budget, so the seventh is refused before reaching fal,
-  // and the six unclear answers stay counted.
-  assert.equal(n, 6);
-  assert.ok(results.every((result) => result.status === "rejected"));
-  assert.equal(results.filter((result) => result.status === "rejected" && /pass the pin allowance/.test(String(result.reason))).length, 1);
-  await refusal(submit(pin, "pin"), /pass the pin allowance/);
-  assert.equal(object(fal.models("pin")["allowance"])["spentUsd"], 4.8);
-});
-
-test("an unknown allowance refuses every submit", async (t) => {
-  const { fake, fal, submit } = await allowanceSetup(t);
-  await refusal(submit(pin, "other"), /allowance other isn't configured/);
-  assert.throws(() => fal.models("other"), Refused);
-  assert.equal(fake.submits().length, 0);
-});
-
-test("allowance config is checked", () => {
-  const bad = (entry: JsonObject) => assert.throws(() => parseConfig({ keyFile: "k", endpoints: {}, limits: { perRequestUsd: 1, perDayUsd: 1, perDayRequests: 1 }, allowances: [{ ...PIN, ...entry }] }), TypeError);
-  bad({ name: "Pin!" });
-  bad({ worktree: "relative" });
-  bad({ worktree: "/w/../etc" });
-  bad({ budgetUsd: 0 });
-  bad({ expires: PIN.since });
-  bad({ expires: "2027-02-01T00:00:00Z" });
-  bad({ since: "yesterday" });
-  assert.throws(() => parseConfig({ keyFile: "k", endpoints: {}, limits: { perRequestUsd: 1, perDayUsd: 1, perDayRequests: 1 }, allowances: [PIN, PIN] }), TypeError);
-});
-
-async function ask(socket: string, request: JsonObject): Promise<JsonObject> {
-  const { createConnection } = await import("node:net");
-  return new Promise((resolve, reject) => {
-    const connection = createConnection(socket, () => connection.end(`${JSON.stringify(request)}\n`));
-    let text = "";
-    connection.on("data", (chunk) => { text += chunk.toString(); });
-    connection.on("end", () => { resolve(object(JSON.parse(text))); });
-    connection.on("error", reject);
-  });
-}
-
-test("only the allowance's own socket gets the allowance", async (t) => {
-  const { dir, fal } = await allowanceSetup(t);
-  const shared = createListener(fal, () => undefined, () => null);
-  const scoped = createListener(fal, () => undefined, () => null, undefined, "pin");
-  await mkdir(join(dir, "pin"));
-  await listen(shared, join(dir, "fal.sock"));
-  await listen(scoped, join(dir, "pin", "fal.sock"));
-  t.after(() => { shared.close(); scoped.close(); });
-  const input = { endpoint: MESHY, caller: { cwd: "/w/sabrefish", root: "/w/sabrefish" } };
-  for (let i = 0; i < 2; i++) assert.equal((await ask(join(dir, "pin", "fal.sock"), { op: "submit", ...input, input: { i } }))["ok"], true);
-  const refused = await ask(join(dir, "fal.sock"), { op: "submit", ...input, input: { i: 9 } });
-  assert.match(String(refused["error"]), /today's \$2\.00 fal cap/);
-  assert.equal(object((await ask(join(dir, "pin", "fal.sock"), { op: "models" }))["allowance"])["spentUsd"], 1.6);
-  assert.equal((await ask(join(dir, "fal.sock"), { op: "models", allowance: "pin" }))["allowance"], undefined);
 });

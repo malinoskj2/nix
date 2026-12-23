@@ -8,7 +8,6 @@ let
   broker = config.agentBroker;
   cfg = broker.fal;
   hostName = lib.types.strMatching "[a-z0-9.-]+";
-  allowanceDir = "/run/agent-broker/fal-allowances";
 in
 {
   options.agentBroker.fal = {
@@ -81,54 +80,6 @@ in
         default = 60;
       };
     };
-    allowances = lib.mkOption {
-      description = ''
-        Temporary extra budgets the owner grants one worktree's sandboxes. Each gets its own
-        socket under `allowanceDirs`, which the sandbox launcher mounts in place of the shared one
-        only for a sandbox started in `worktree` or below it. While `since` <= now < `expires`, a
-        submit through it skips `limits.perDayUsd` and is held to `budgetUsd` for the whole window,
-        counting every submit since `since` through that socket or whose caller said it was in the
-        worktree. Every other cap still applies, its spend still counts toward everyone's day, and
-        outside the window its socket refuses everything. A shared-socket caller in the worktree is
-        held to the budget too while the entry exists. Remove the entry to end it.
-      '';
-      default = { };
-      type = lib.types.attrsOf (
-        lib.types.submodule {
-          options = {
-            worktree = lib.mkOption {
-              type = lib.types.strMatching "/[^ ]*[^/]";
-              description = "Absolute path of the worktree whose sandboxes get the allowance.";
-            };
-            budgetUsd = lib.mkOption { type = lib.types.numbers.positive; };
-            since = lib.mkOption {
-              type = lib.types.strMatching "[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z";
-              description = "UTC time from which spend counts against the budget.";
-            };
-            expires = lib.mkOption {
-              type = lib.types.strMatching "[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z";
-              description = "UTC time the allowance ends, at most 30 days after `since`.";
-            };
-          };
-        }
-      );
-    };
-    allowanceDirs = lib.mkOption {
-      type = lib.types.listOf (
-        lib.types.submodule {
-          options = {
-            worktree = lib.mkOption { type = lib.types.str; };
-            dir = lib.mkOption { type = lib.types.str; };
-          };
-        }
-      );
-      readOnly = true;
-      default = lib.mapAttrsToList (name: a: {
-        inherit (a) worktree;
-        dir = "${allowanceDir}/${name}";
-      }) cfg.allowances;
-      description = "Each allowance's socket directory, for the sandbox launcher.";
-    };
     outputHosts = lib.mkOption {
       type = lib.types.listOf hostName;
       default = [
@@ -157,11 +108,7 @@ in
         ) (lib.attrValues cfg.endpoints);
         message = "agentBroker.fal.endpoints prices look wrong: they are USD per unit";
       }
-    ]
-    ++ lib.mapAttrsToList (name: a: {
-      assertion = builtins.match "[a-z0-9][a-z0-9-]{0,47}" name != null && a.budgetUsd <= 100;
-      message = "agentBroker.fal.allowances.${name}: names are lowercase and budgets are USD (at most 100)";
-    }) cfg.allowances;
+    ];
 
     agentBroker.secrets.fal-api-key-agent = { };
 
@@ -172,15 +119,6 @@ in
         outputHosts
         uploadHosts
         ;
-      allowances = lib.mapAttrsToList (name: a: {
-        inherit name;
-        inherit (a)
-          worktree
-          budgetUsd
-          since
-          expires
-          ;
-      }) cfg.allowances;
       keyFile = broker.secrets.fal-api-key-agent.path;
     };
 
@@ -192,23 +130,14 @@ in
       description = "Agent fal.ai broker";
       secrets = [ "fal-api-key-agent" ];
       path = [ pkgs.agent-fal ];
-      script = "exec agent-fal-broker --config /etc/agent-broker/fal.json --allowance-dir ${allowanceDir}";
+      script = "exec agent-fal-broker --config /etc/agent-broker/fal.json";
       serviceConfig = {
-        ReadWritePaths = [ allowanceDir ];
         Restart = "always";
         RestartSec = 2;
         StateDirectory = "agent-broker-fal";
         StateDirectoryMode = "0700";
       };
     };
-
-    # Kept out of the shared socket directory, which every sandbox mounts.
-    systemd.tmpfiles.rules = [
-      "d ${allowanceDir} 2750 agent-broker ${broker.socketGroup} -"
-    ]
-    ++ map (name: "d ${allowanceDir}/${name} 2750 agent-broker ${broker.socketGroup} -") (
-      lib.attrNames cfg.allowances
-    );
 
     environment.systemPackages = [ pkgs.agent-fal.client ];
   };

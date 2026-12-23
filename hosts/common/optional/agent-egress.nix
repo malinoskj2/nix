@@ -34,7 +34,6 @@ let
       group = broker.socketGroup;
       buildNetwork = if cfg.buildNetwork then "default" else "none";
       fal = if broker.fal.enable then broker.services.fal.socketDir else null;
-      falAllowances = if broker.fal.enable then broker.fal.allowanceDirs else [ ];
       mail = if broker.mail.enable then "${broker.services.mail.socketDir}/agent" else null;
       vault = if broker.vault.enable then "${broker.services.vault.socketDir}/agent" else null;
       github = if broker.github.enable then "${broker.services.github.socketDir}/agent" else null;

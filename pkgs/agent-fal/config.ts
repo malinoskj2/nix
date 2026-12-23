@@ -31,33 +31,6 @@ function surcharge(value: unknown, id: string): Surcharge {
 export const OUTPUT_SLOTS = 4;
 const RESULT_BYTES = 512 * 1024 * 1024;
 
-// A temporary extra budget, reached only through its own socket, which the sandbox launcher mounts
-// only into sandboxes started in `worktree`.
-export interface Allowance {
-  name: string;
-  worktree: string;
-  budgetUsd: number;
-  since: number;
-  expires: number;
-}
-
-export const ALLOWANCE_NAME = /^[a-z0-9][a-z0-9-]{0,47}$/;
-const MAX_ALLOWANCE_DAYS = 30;
-
-function allowance(value: unknown): Allowance {
-  const { name, worktree, budgetUsd, since, expires } = object(value);
-  if (typeof name !== "string" || !ALLOWANCE_NAME.test(name)) throw new TypeError("bad fal allowance name");
-  if (typeof worktree !== "string" || !worktree.startsWith("/") || worktree.includes("\0") || /(^|\/)\.\.?(\/|$)/.test(worktree)) {
-    throw new TypeError(`fal allowance ${name} needs an absolute worktree path`);
-  }
-  const start = typeof since === "string" ? Date.parse(since) : Number.NaN;
-  const end = typeof expires === "string" ? Date.parse(expires) : Number.NaN;
-  if (!Number.isFinite(start) || !Number.isFinite(end) || end <= start || end - start > MAX_ALLOWANCE_DAYS * 86400_000) {
-    throw new TypeError(`fal allowance ${name} needs since before expires, at most ${MAX_ALLOWANCE_DAYS} days apart`);
-  }
-  return { name, worktree: worktree.replace(/\/+$/, ""), budgetUsd: positive(budgetUsd, `budgetUsd for ${name}`), since: start, expires: end };
-}
-
 export interface Config {
   keyFile: string;
   queueUrl: string;
@@ -70,7 +43,6 @@ export interface Config {
   maxDownloadBytes: number;
   maxOutputBytes: number;
   maxFiles: number;
-  allowances: Allowance[];
 }
 
 function positive(value: unknown, name: string): number {
@@ -127,16 +99,7 @@ export function parseConfig(raw: unknown): Config {
     maxDownloadBytes: positive(raw["maxDownloadBytes"] ?? RESULT_BYTES, "maxDownloadBytes"),
     maxOutputBytes: positive(raw["maxDownloadBytes"] ?? RESULT_BYTES * OUTPUT_SLOTS, "maxDownloadBytes"),
     maxFiles: positive(raw["maxFiles"] ?? 16, "maxFiles"),
-    allowances: parseAllowances(raw["allowances"]),
   };
-}
-
-function parseAllowances(value: unknown): Allowance[] {
-  if (value === undefined) return [];
-  if (!Array.isArray(value)) throw new TypeError("fal allowances must be a list");
-  const list = value.map(allowance);
-  if (new Set(list.map((entry) => entry.name)).size !== list.length) throw new TypeError("fal allowance names must be unique");
-  return list;
 }
 
 export function readConfig(path: string): Config {
