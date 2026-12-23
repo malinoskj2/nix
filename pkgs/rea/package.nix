@@ -4,20 +4,19 @@
   binwalk,
   chromium,
   fetchurl,
+  ghidra,
   ilspycmd,
   lib,
   makeBinaryWrapper,
   nodejs_24,
+  openjdk25,
   python3,
   stdenv,
-  unstable,
   util-linux,
   wabt,
   wireshark-cli,
 }:
 let
-  # REA's Ghidra bridge needs Ghidra 12.2 or newer, which the release doesn't have yet.
-  inherit (unstable) ghidra openjdk25;
   pwntoolsPython = python3.withPackages (ps: [ ps.pwntools ]);
   prlimit = lib.getExe' util-linux "prlimit";
 

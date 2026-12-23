@@ -1016,8 +1016,7 @@ Treat a bump as a hardware change and test it on the device.
   `frida` and its five dependencies from the versions and hashes in the
   tarball's `npm-shrinkwrap.json`, and Frida's prebuilt N-API addon from its
   GitHub release for the same version. REA's Ghidra bridge needs Ghidra 12.2 or
-  newer and JDK 25, so it takes `ghidra` and `openjdk25` from `pkgs.unstable`
-  until the release has them; drop that then. The wrapper turns off the update
+  newer and JDK 25, both from the release. The wrapper turns off the update
   notice (`NO_UPDATE_NOTIFIER`) and points REA's optional providers (tshark,
   binwalk, ILSpy, apktool, WABT, pwntools, Chromium, `prlimit`) at Nix paths.
   REA never runs `rea setup` here: [`pkgs/re-toolkit/mcp.nix`](../pkgs/re-toolkit/mcp.nix)
@@ -1039,8 +1038,8 @@ Treat a bump as a hardware change and test it on the device.
 - **pyghidra-mcp.** [`pkgs/pyghidra-mcp/`](../pkgs/pyghidra-mcp) is the
   `ghidra` MCP server for Claude Code, Codex and OpenCode on the host and in
   the agent sandbox, run over stdio by its `ghidra-mcp` launcher. It shares
-  REA's Ghidra 12.2, but JPype loads the JVM into the release's Python, so it
-  takes the release's `openjdk25`: unstable's needs a newer glibc. Ghidra 12.2
+  REA's Ghidra 12.2. JPype loads the JVM into the release's Python, so its
+  `openjdk25` must come from the release too. Ghidra 12.2
   refuses project paths with a dot-prefixed element, so the launcher keeps
   projects in `~/ghidra-mcp`, or `/var/tmp` when the home path has one. It packages `ghidrecomp` inline. To move either,
   change `version` and refresh its hash, then rebase
