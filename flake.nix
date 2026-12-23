@@ -158,7 +158,6 @@
           "git-open-branch"
           "git-repo-guard"
           "safe-git"
-          "google-chrome"
           "goose"
           "h1-reports"
           "host-switch"
