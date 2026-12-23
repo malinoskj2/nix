@@ -82,13 +82,22 @@ in
     rust-bin = inputs.rust-overlay.lib.mkRustBin { } final;
   };
 
-  pins = final: _prev: {
+  pins = final: prev: {
     inherit (importNixpkgs inputs.nixpkgs-firefox final) firefox;
     inherit (importNixpkgs inputs.nixpkgs-hyprland final)
       hyprland
       hyprpicker
       xdg-desktop-portal-hyprland
       ;
+    # Docker bundles its own runc. 1.5.3 has CVE-2026-151720 and CVE-2026-135844.
+    docker_29 =
+      assert final.lib.assertMsg (
+        prev.docker_29.docker-runc.src.tag == "v1.5.3"
+      ) "nixpkgs moved Docker's runc: drop the docker_29 pin if it is v1.5.4 or newer";
+      prev.docker_29.override {
+        runcRev = "v1.5.4";
+        runcHash = "sha256-dXoIE0kH9ZMIvYkoU7nHVTD0+z8tTGG1Vwl8A16ct0A=";
+      };
     iets = inputs.iets.packages.${final.stdenv.hostPlatform.system}.default;
     iets-classic = inputs.iets.lib.mkClassic final final.iets final.nixVersions.nix_2_36;
   };
