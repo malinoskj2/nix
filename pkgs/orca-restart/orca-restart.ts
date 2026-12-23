@@ -25,8 +25,10 @@ terminals; Orca reattaches their terminal and they wait for input), and agents
 on remote hosts. A chat that is working again before its batch is skipped.
 
 When Orca is back, the unit reports the outcome once to the chat that asked
-for the restart (a Home Chat, another chat or a group room's member session),
-or to --notify-chat, which wakes that chat to verify Orca and update --item.
+for the restart, or to --notify-chat, which wakes that chat to verify Orca and
+update --item. Orca takes no \`agent send\` for a bot's session in a group room,
+so a restart asked for there needs --notify-chat with another of the bot's
+chats.
 The unit has no Orca identity of its own, so it posts with \`orca-ide agent
 send\`, as the owner, and retries only by replaying the same request, so the
 report never arrives twice. The report names orca-restart as its sender. A failed restart, or a report that could not be delivered, also shows
@@ -194,6 +196,7 @@ const LAUNCH_ENV_KEYS = [
   'QT_QPA_PLATFORM',
   'QT_QPA_PLATFORMTHEME',
 ]
+const GROUP_SESSION_PREFIX = 'bot-group-'
 const SESSION_PREFIX = 'orca_session_id:'
 const STRUCTURED_PANE = 'structured-agent-session'
 const POLL_MS = 500
@@ -719,6 +722,9 @@ export function notifyTarget(deps: Deps, opts: Options): NotifyTarget | null {
   const caller = deps.env['ORCA_AGENT_SESSION_ID']
   const chat = opts.notifyChat ?? (caller === undefined || caller.trim() === '' ? null : bareSession(caller.trim()))
   if (chat === null) return null
+  if (chat.startsWith(GROUP_SESSION_PREFIX)) {
+    throw new Refusal(`Orca can't deliver the report to a group room (${chat}); pass --notify-chat with the Home Chat's ID from \`orca-ide bot chats\``)
+  }
   return {
     chat,
     bot: opts.notifyBot,

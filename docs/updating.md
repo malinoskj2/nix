@@ -1015,9 +1015,10 @@ Treat a bump as a hardware change and test it on the device.
   to reattach, relaunches with `orca-ide open` and wakes the chat agents the
   restart interrupted in paced batches. The unit has no Orca sender identity,
   so `orchestration send` refuses it (`no_active_sender_terminal`); it reports
-  the outcome to the calling chat, a group room's member session included, with
-  `agent send`, and retries only with `--retry-request`. If Orca changes that
-  command's flags, receipt or refusal codes, follow them in `classifyReply`.
+  the outcome to the calling chat with `agent send`, and retries only with
+  `--retry-request`. Orca refuses that for a bot's session in a group room, so a
+  restart run from one needs `--notify-chat`. If Orca changes that command's
+  flags, receipt or refusal codes, follow them in `classifyReply`.
   Then, in Orca:
   - connect a sandbox workspace over SSH and check that orcad deploys and its
     terminals open;

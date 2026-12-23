@@ -26,7 +26,7 @@ const HOME = '/home/jesse'
 const ORCA_IDE = '/etc/profiles/per-user/jesse/bin/orca-ide'
 const ORCA_EXE = '/nix/store/abc-orca-ade-1.4.311/libexec/orca-ade/.orca-ide-wrapped'
 const SELF = 'aaaaaaaa-0000-0000-0000-000000000000'
-const GROUP_MEMBER = 'bbbbbbbb-0000-0000-0000-000000000000'
+const GROUP_MEMBER = 'bot-group-member-bbbbbbbb-0000-0000-0000-000000000000'
 // Captured from a detached restart's log (Tohru's specs/restart-batch.log).
 const NO_SENDER =
   "no_active_sender_terminal: Could not determine the calling terminal for this orchestration command. Pass --from with your own terminal's handle — another pane's handle would act on its mailbox — or run the command inside a live Orca terminal with ORCA_TERMINAL_HANDLE set."
@@ -609,14 +609,15 @@ void describe('report', () => {
     assert.match(await readFile(record.paths.log, 'utf8'), /notify: agent send: delivered to orca_session_id:aaaaaaaa-.* \(request req-1\)/)
   })
 
-  void test('a group room origin reports to its member session once', async () => {
-    const { w, record, code } = await runWorker({ env: { ...tohru.env, ORCA_AGENT_SESSION_ID: GROUP_MEMBER } }, ['--item', '1212'])
-    assert.equal(code, 0)
-    const sends = reportSends(w)
-    assert.deepEqual(sends.map((c) => `${c.args[0]} ${flag(c.args, '--id')}`), [`agent orca_session_id:${GROUP_MEMBER}`])
-    assert.match(flag(sends[0]?.args ?? [], '--text'), /^\[orca-restart\] Orca restarted\..*item #1212/)
+  void test('a restart from a group room is refused before Orca quits unless --notify-chat names a chat', async () => {
+    const env = { ...tohru.env, ORCA_AGENT_SESSION_ID: GROUP_MEMBER }
+    const refused = world({ ...tohru, env })
+    assert.equal(await main(['--confirm-owner-requested', '--item', '1212'], refused.deps), 1)
+    assert.match(err(refused), /can't deliver the report to a group room .*--notify-chat/)
+    assert.equal(ran(refused, 'systemd-run').length, 0)
+    const { w, record } = await runWorker({ env }, ['--item', '1212', '--notify-chat', 'home-1'])
+    assert.deepEqual(reportSends(w).map((c) => flag(c.args, '--id')), ['orca_session_id:home-1'])
     assert.equal(record.notification?.result, 'delivered')
-    assert.equal(ran(w, 'tohru').length, 0)
   })
 
   void test('an unconfirmed report only replays its own request', async () => {
