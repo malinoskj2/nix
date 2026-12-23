@@ -1,16 +1,13 @@
 #!/usr/bin/env bash
 
 launcher_args=()
-# Every sandbox runs Steam; --steam stays accepted for older commands.
-while [[ ${1:-} == --display || ${1:-} == --steam ]]; do
-  if [[ $1 == --display ]]; then
-    launcher_args+=("$1")
-  fi
+while [[ ${1:-} == --display ]]; do
+  launcher_args+=("$1")
   shift
 done
 
 if [[ $# -lt 1 ]]; then
-  echo 'usage: agent-sandbox-exec [--display] [--steam] <claude|codex|antigravity|opencode> [agent arguments...]' >&2
+  echo 'usage: agent-sandbox-exec [--display] <claude|codex|antigravity|opencode> [agent arguments...]' >&2
   exit 2
 fi
 

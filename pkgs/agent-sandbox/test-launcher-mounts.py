@@ -234,7 +234,7 @@ class LauncherMounts(unittest.TestCase):
         self.assertNotEqual((self.log / "instance").read_text(), instance)
 
     def test_steam_launcher_disables_seccomp(self):
-        result = self.launch("--steam", "--codex")
+        result = self.launch("--codex")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("seccomp=unconfined", (self.log / "create").read_text().splitlines())
 
@@ -270,10 +270,9 @@ class LauncherMounts(unittest.TestCase):
     def test_every_sandbox_runs_steam_from_the_shared_home(self):
         common, workshop, tools = self.steam_library()
         shared_tools = self.sandbox_home.parent / "steam-workspaces/shared/tools"
-        for args, cwd in ((("--codex",), self.worktree), (("--steam", "--opencode"), self.nix)):
+        for args, cwd in ((("--codex",), self.worktree), (("--opencode"), self.nix)):
             with self.subTest(args=args):
                 argv, mounts = self.launched(*args, cwd=cwd)
-                self.assertIn("AGENT_SANDBOX_STEAM=1", argv)
                 self.assertIn("seccomp=unconfined", argv)
                 self.assertIn("systempaths=unconfined", argv)
                 self.assertEqual("/dev/net/tun" in argv, Path("/dev/net/tun").is_char_device())
@@ -378,14 +377,14 @@ class LauncherMounts(unittest.TestCase):
         workshop = self.root / "elsewhere"
         workshop.mkdir()
         (steamapps / "workshop").symlink_to(workshop, target_is_directory=True)
-        result = self.launch("--steam", "--codex")
+        result = self.launch("--codex")
         self.assertNotEqual(result.returncode, 0, result.stderr)
         self.assertIn("refusing symlink", result.stderr)
         self.assertFalse((self.log / "create").exists())
 
         (steamapps / "common").unlink()
         (steamapps / "common").mkdir()
-        argv, mounts = self.launched("--steam", "--codex")
+        argv, mounts = self.launched("--codex")
         self.assertEqual(mounts[str(steamapps / "common")], (str(steamapps / "common"), False))
         self.assertNotIn(str(steamapps / "workshop"), mounts)
         self.assertFalse(any(str(workshop) in value for value in argv))
@@ -1311,9 +1310,8 @@ require('node:module').syncBuiltinESMExports()
             result = self.launch(*args, env=work)
             self.assertEqual(result.returncode, 2, args)
             self.assertFalse((self.log / "create").exists(), args)
-        argv, _ = self.launched("--steam", "--codex", env=work)
+        argv, _ = self.launched("--codex", env=work)
         self.assertIn("seccomp=/dev/null", argv)
-        self.assertIn("AGENT_SANDBOX_STEAM=", argv)
         self.assertNotIn("--network", argv)
 
     def test_preview_ports_stay_with_the_identity(self):

@@ -186,16 +186,11 @@ class SandboxAliasTest(Harness):
                 self.assertTrue(default.stdout.endswith(f" --{flag} --flag\n"), default.stdout)
                 self.assertNotIn("--steam", default.stdout)
 
-    def test_steam_flag_and_variable_change_nothing(self):
+    def test_display_flag_reaches_the_launcher(self):
         repo = git_init(self.home / "project")
-        for args, extra in ((("--steam", "--display"), {}), ((), {"AGENT_SANDBOX_STEAM": "1"})):
-            with self.subTest(args=args):
-                launch = self.run_script(EXEC, repo, *args, "codex", "--flag", **extra)
-                self.assertEqual(launch.returncode, 0, launch.stderr)
-                self.assertNotIn("--steam", launch.stdout)
-                self.assertTrue(
-                    launch.stdout.endswith(f"{' --display' if args else ''} --codex --flag\n"), launch.stdout
-                )
+        launch = self.run_script(EXEC, repo, "--display", "codex", "--flag")
+        self.assertEqual(launch.returncode, 0, launch.stderr)
+        self.assertTrue(launch.stdout.endswith(" --display --codex --flag\n"), launch.stdout)
 
     def test_bot_homes_keep_the_shared_home(self):
         bot = self.bot("elma")

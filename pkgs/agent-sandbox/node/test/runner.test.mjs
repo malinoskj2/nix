@@ -436,7 +436,6 @@ test("runner sandbox launch retries port collisions, passes bounded mounts and u
   assert.ok(steam.id.startsWith("agent-sandbox-run-"));
   const args = (await fixture.events()).filter(({ docker }) => docker?.[0] === "create").at(-1).docker;
   assert.ok(args.includes("seccomp=unconfined") && args.includes("systempaths=unconfined"));
-  assert.ok(args.includes("AGENT_SANDBOX_STEAM=1"));
 });
 
 test("sandbox launch stops after three port failures", async (t) => {

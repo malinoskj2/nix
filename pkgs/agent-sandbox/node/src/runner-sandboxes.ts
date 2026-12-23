@@ -198,7 +198,7 @@ export class Sandboxes {
     if (requested(request["steam"]) && config.noSteam) refuse("disposable sandboxes have no Steam support");
     if (requested(request["steam"]) && this.egress !== undefined) {
       refuse(
-        "a sandbox behind the egress proxy can't start a Steam sandbox, which would have no proxy; ask the human to start one with sandbox --steam",
+        "a sandbox behind the egress proxy can't start a Steam sandbox, which would have no proxy; ask the human to start one",
       );
     }
     const image = await this.images.allowed(request["image"]);
@@ -378,8 +378,6 @@ export class Sandboxes {
       `AGENT_SANDBOX_INSTANCE=${name}`,
       "--env",
       `AGENT_SANDBOX_DISPLAY=${requested(request["display"]) ? "1" : ""}`,
-      "--env",
-      `AGENT_SANDBOX_STEAM=${requested(request["steam"]) ? "1" : ""}`,
       "--env",
       "AGENT_PREVIEW_PORTS=8080 8081 8082 8083 8084",
       "--interactive",

@@ -136,7 +136,6 @@ class LauncherOpenCode(unittest.TestCase):
 
     def test_opencode_runs_steam(self):
         argv, volumes = self.launched("--opencode")
-        self.assertIn("AGENT_SANDBOX_STEAM=1", argv)
         self.assertIn("seccomp=unconfined", argv)
         self.assertEqual(volumes[str(self.home)][0], str(self.home / ".local/share/agent-sandbox/home"))
 

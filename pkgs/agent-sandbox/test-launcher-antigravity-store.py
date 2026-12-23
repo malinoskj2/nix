@@ -61,7 +61,6 @@ class LauncherAntigravityStore(launcher.LauncherOpenCode):
         argv, volumes = self.launched("--steam-workspace", str(self.home), "--antigravity")
         private_home = Path(volumes[str(self.home)][0])
         self.assertTrue(private_home.is_relative_to(self.home / ".local/share/agent-sandbox/steam-workspaces"))
-        self.assertIn("AGENT_SANDBOX_STEAM=1", argv)
         self.assertIn("seccomp=unconfined", argv)
         self.assertEqual(volumes.get(str(self.store)), (str(self.store), False))
         self.assertEqual((private_home / ".gemini/antigravity-cli/antigravity-oauth-token").read_text(), "token\n")

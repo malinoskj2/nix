@@ -50,8 +50,7 @@ needs one.
 
 Every sandbox the launcher starts on `home` runs Steam: Orca workers, chats,
 bot homes and `sandbox <agent>` alike, for Claude, Codex, Antigravity and
-OpenCode. `--steam` and `AGENT_SANDBOX_STEAM=1` are still accepted and change
-nothing. The work VM's sandboxes and `sandbox-runner`'s disposable siblings
+OpenCode. The work VM's sandboxes and `sandbox-runner`'s disposable siblings
 don't run Steam.
 
 Steam mode permits unprivileged user namespaces by disabling Docker seccomp and

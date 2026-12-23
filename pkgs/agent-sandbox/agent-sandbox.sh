@@ -20,8 +20,8 @@ fi
 
 # --display brings up the headless displays at startup; without it, agents start them with
 # sandbox-display. Every sandbox but the work variant's runs Steam, so seccomp and /proc are loosened
-# for Steam's and Proton's bubblewrap; --steam is accepted and changes nothing. Without an agent flag,
-# the arguments are the container's command, Claude by default.
+# for Steam's and Proton's bubblewrap. Without an agent flag, the arguments are the container's
+# command, Claude by default.
 display=
 steam=1
 if [[ -n $work ]]; then
@@ -34,9 +34,6 @@ while [[ $# -gt 0 ]]; do
   case $1 in
     --display)
       display=1
-      shift
-      ;;
-    --steam)
       shift
       ;;
     --steam-workspace)
@@ -1239,7 +1236,6 @@ args=(
   --volume "$runner_dir:/run/agent-sandbox-runner:ro"
   --env AGENT_SANDBOX_RENDERERS
   --env AGENT_SANDBOX_DISPLAY="$display"
-  --env AGENT_SANDBOX_STEAM="$steam"
   --env XDG_RUNTIME_DIR="$runtime"
   --env DBUS_SESSION_BUS_ADDRESS="unix:path=$runtime/bus"
   --env SWAYSOCK="$runtime/sway.sock"
