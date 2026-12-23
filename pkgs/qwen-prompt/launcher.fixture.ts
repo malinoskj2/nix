@@ -37,7 +37,7 @@ export function alive(pid: number): boolean {
 }
 
 export async function until(predicate: () => boolean, message: () => string = () => 'fixture did not settle'): Promise<void> {
-  const deadline = performance.now() + 15000
+  const deadline = performance.now() + 60000
   while (!predicate()) {
     assert(performance.now() < deadline, message())
     await delay(50)

@@ -170,8 +170,8 @@ test('the supervised launcher verifies the OpenCode version before starting a ba
 })
 
 for (const [filename, inputTimeout, expectedTimeout] of [
-  ['-draft 1', '1', '1'],
-  ['prompt.txt', '١', '1'],
+  ['-draft 1', '60', '60'],
+  ['prompt.txt', '٦٠', '60'],
   ['--draft 2', ' +१_𝟵 ', '19'],
   ['-١', '１２', '12'],
 ] as const) {

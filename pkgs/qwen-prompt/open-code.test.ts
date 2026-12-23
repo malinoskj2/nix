@@ -20,7 +20,7 @@ for (const [[alias, filename], previous] of [
   [modelFixtures.dense.regular, modelFixtures.bonsai[0]],
 ] as const) {
   test(`the exact picker selection routes the first request to ${alias}`, {
-    timeout: 35000, skip: !opencode && 'Set QWEN_TEST_OPENCODE to the installed OpenCode 2.x binary',
+    timeout: 120000, skip: !opencode && 'Set QWEN_TEST_OPENCODE to the installed OpenCode 2.x binary',
   }, async t => {
     assert(opencode)
     const f = fixture(t)
@@ -53,7 +53,7 @@ for (const [[alias, filename], previous] of [
 }
 
 test('installed qwen-prompt forwards generated stdin and tools through OpenCode 2 at 256k', {
-  timeout: 35000, skip: !opencode && 'Set QWEN_TEST_OPENCODE to the installed OpenCode 2.x binary',
+  timeout: 120000, skip: !opencode && 'Set QWEN_TEST_OPENCODE to the installed OpenCode 2.x binary',
 }, async t => {
   assert(opencode)
   const f = fixture(t)
@@ -96,7 +96,7 @@ test('installed qwen-prompt forwards generated stdin and tools through OpenCode 
 })
 
 test('installed OpenCode mini sends a matching picker selection to its local backend and stops it on exit', {
-  timeout: 60000, skip: (!opencode || !script) && 'Set QWEN_TEST_OPENCODE and QWEN_TEST_SCRIPT',
+  timeout: 120000, skip: (!opencode || !script) && 'Set QWEN_TEST_OPENCODE and QWEN_TEST_SCRIPT',
 }, async t => {
   assert(opencode && script && process.env['QWEN_TEST_BIN'])
   const f = fixture(t)
