@@ -119,18 +119,10 @@ let
           "${config.home.homeDirectory}/.cache/huggingface/hub"
           "${config.xdg.dataHome}/agent-sandbox/home/.cache/huggingface/hub"
         ];
-        entries =
-          lib.mapAttrs (
-            alias: entry:
-            entry
-            // {
-              enabled = if lib.hasPrefix "historical-" alias then cfg.historical else entry.enabled;
-            }
-          ) source.entries
-          // {
-            realesrgan-x4plus = packaged "realesrgan-x4plus";
-            realesrgan-x4plus-anime = packaged "realesrgan-x4plus-anime";
-          };
+        entries = source.entries // {
+          realesrgan-x4plus = packaged "realesrgan-x4plus";
+          realesrgan-x4plus-anime = packaged "realesrgan-x4plus-anime";
+        };
       }
     )
   );
@@ -142,7 +134,6 @@ let
 in
 {
   options.services.local-models = {
-    historical = lib.mkEnableOption "historical TikTok model downloads";
     autoSync = lib.mkOption {
       type = lib.types.bool;
       default = true;
