@@ -173,6 +173,16 @@ test('a terminal selection overrides the configured primary agent and preserves 
   assert.deepEqual(f.events(), [])
 })
 
+test('a picker model is still verified when OpenCode takes more than 5 seconds to start', { timeout }, async t => {
+  const f = fixture(t)
+  const model = `local/${modelFixtures.dense.regular[0]}`
+  const result = await f.run('opencode-local', [], {
+    ...local, QWEN_OPENCODE_STARTUP_MODEL: model, OPENCODE_START_DELAY: '6000',
+  }).result
+  assert.equal(result.code, 5, result.stderr)
+  assert(captured(f).content?.includes(JSON.stringify({ custom: { model } })))
+})
+
 for (const ready of [false, true]) {
   test(`a missing picker model is refused when ${ready ? 'other local models are ready' : 'only cloud is ready'}`, { timeout }, async t => {
     const f = fixture(t)

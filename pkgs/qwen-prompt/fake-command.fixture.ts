@@ -285,6 +285,7 @@ async function fakeOpenCode(): Promise<number> {
         data,
       }))
     })
+    await delay(Number(env['OPENCODE_START_DELAY'] ?? 0))
     server.listen(0, '127.0.0.1')
     await once(server, 'listening')
     const address = server.address()

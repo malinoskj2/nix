@@ -79,7 +79,8 @@ export async function verifyOpenCodeStartupModel(binary: string, env: NodeJS.Pro
   })
   let output = ''
   work.child.stdout?.on('data', (chunk: Buffer) => { output = `${output}${chunk.toString()}`.slice(-4096) })
-  const signal = AbortSignal.timeout(5000)
+  // A cold OpenCode takes about a second to list its models, but six or more on a busy machine.
+  const signal = AbortSignal.timeout(30000)
   let catalogChecked = false
   try {
     while (!work.exited() && !signal.aborted) {
