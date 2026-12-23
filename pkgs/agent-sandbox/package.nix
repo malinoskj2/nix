@@ -1147,6 +1147,10 @@ let
     text = builtins.readFile ./agent-sandbox-sync-credentials.sh;
   };
 
+  renewClaudeLogin = writeShellScriptBin "claude-login-renew" ''
+    exec ${lib.getExe nodejs} -- ${nodeTools}/lib/agent-sandbox/dist/claude-login-renew.js "$@"
+  '';
+
   killAll = writeShellApplication {
     name = "agent-sandbox-kill";
     runtimeInputs = [
@@ -1268,6 +1272,31 @@ symlinkJoin {
           python3 -B test-preview-ports.py -v
           touch $out
         '';
+    claudeLoginTests =
+      runCommand "agent-sandbox-claude-login-tests"
+        {
+          nativeBuildInputs = [
+            bashInteractive
+            coreutils
+            jq
+            nodejs
+            openssl
+          ];
+          CLAUDE = lib.getExe claude-code;
+          RENEW = "${nodeTools}/lib/agent-sandbox/dist/claude-login-renew.js";
+          SYNC = "${./agent-sandbox-sync-credentials.sh}";
+          AGENT_SANDBOX_CLAUDE_CREDENTIALS_LIB = "${./claude-credentials.sh}";
+          __darwinAllowLocalNetworking = true;
+        }
+        ''
+          openssl req -x509 -newkey rsa:2048 -nodes -days 2 -subj /CN=test \
+            -addext 'subjectAltName=DNS:*.anthropic.com,DNS:*.claude.com,DNS:claude.ai' \
+            -keyout test.key -out test.crt 2>/dev/null
+          export TEST_CA=$PWD/test.crt TEST_CERT=$PWD/test.crt TEST_KEY=$PWD/test.key
+          cp ${./test-claude-login.mjs} test-claude-login.mjs
+          node --test test-claude-login.mjs
+          touch $out
+        '';
     unrealTools = unreal.tools;
     nodeTests = nodeTools;
     displayTests =
@@ -1377,6 +1406,7 @@ symlinkJoin {
     killAll
     sshProxy
     syncCredentials
+    renewClaudeLogin
   ]
   ++ lib.optional full unreal.installer;
   meta = {

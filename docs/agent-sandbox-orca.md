@@ -198,6 +198,37 @@ Agent-generated screenshots, recordings and other development captures go in the
 current repository or worktree root's globally Git-ignored `.tmp/` directory.
 Repository mounts already share these files at the same absolute host paths.
 
+## Claude's login
+
+Only the host renews Claude's login. A refresh token works once, so a sandbox
+holding a copy could renew it first and leave the host with a used one, at which
+point Claude Code signs the host out.
+
+- `claude-login-renew.timer` checks `~/.claude/.credentials.json` every five
+  minutes and renews it with two hours left, even when no Claude is open. It
+  starts Claude Code against a local stand-in for the API that refuses the
+  current token. Claude Code then renews by itself, under its own locks, and no
+  prompt reaches Anthropic.
+- `agent-sandbox-credentials` copies the access token, never a refresh token,
+  into the shared sandbox home, each worktree's private home and each running
+  participation home. It runs whenever the host's login changes and every five
+  minutes, and removes refresh tokens it finds there. Running chats use the new
+  token from their next request.
+- A sandbox whose token expired keeps its file and works again once the host's
+  next token arrives. Sign in on the host: a `/login` inside a sandbox is
+  replaced by the host's login while that is valid.
+- MCP servers that Claude signed in to on the host aren't copied. Sign in to
+  them inside the sandbox.
+- One critical desktop notification appears when Claude is signed out, or when
+  renewing has failed at least three times with under an hour left. The next one
+  comes only after a successful check.
+
+A Claude account that Orca selects through `CLAUDE_CONFIG_DIR` isn't covered.
+Its directory is mounted writable, refresh token included. The sandbox and the
+host then share one file and its locks, so neither holds a stale copy.
+
+See `journalctl --user -u claude-login-renew -u agent-sandbox-credentials`.
+
 ## Orca runtime access
 
 The sandbox image uses the desktop `orca-ide` CLI, but a sandbox never sees

@@ -6,7 +6,7 @@ source "$AGENT_SANDBOX_CLAUDE_CREDENTIALS_LIB"
 data=${XDG_DATA_HOME:-$HOME/.local/share}/agent-sandbox
 homes=("$@")
 if [[ ${#homes[@]} == 0 ]]; then
-  homes=("$data/home" "$data"/steam-workspaces/*/home)
+  homes=("$data/home" "$data"/steam-workspaces/*/home "$data"/tmp/*/home)
 fi
 # Each sandbox syncs in a child that releases its locks on a signal, so stop it and wait for it
 # rather than leaving it behind.

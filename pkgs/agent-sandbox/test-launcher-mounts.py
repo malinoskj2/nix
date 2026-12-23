@@ -1362,9 +1362,47 @@ require('node:module').syncBuiltinESMExports()
         now = int(time.time() * 1000)
         self.assertEqual(self.credentials_case(now + 8 * 3_600_000, 0, host_newer=False), "access-host")
 
-    def test_claude_login_keeps_a_sandbox_login_that_expires_later(self):
+    def test_claude_login_replaces_a_sandbox_login_that_expires_later(self):
         now = int(time.time() * 1000)
-        self.assertEqual(self.credentials_case(now + 3_600_000, now + 8 * 3_600_000, host_newer=True), "access-sandbox")
+        self.assertEqual(self.credentials_case(now + 3_600_000, now + 8 * 3_600_000, host_newer=False), "access-host")
+
+    def test_claude_login_takes_refresh_tokens_from_sandboxes(self):
+        now = int(time.time() * 1000)
+        for host_expiry in (now + 3_600_000, now - 3_600_000, 0, None):
+            with self.subTest(host_expiry=host_expiry):
+                host = self.home / ".claude/.credentials.json"
+                if host_expiry is None:
+                    host.unlink()
+                else:
+                    self.write_credentials(host, "host", host_expiry, time.time())
+                sandbox = self.sandbox_home / ".claude/.credentials.json"
+                self.write_credentials(sandbox, "sandbox", now + 7_200_000, time.time())
+                result = self.run_sync()
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertNotIn("refresh", sandbox.read_text().lower())
+                self.assertEqual(
+                    self.token(sandbox), "access-host" if host_expiry == now + 3_600_000 else "access-sandbox"
+                )
+
+    def test_claude_login_sync_keeps_a_sandboxes_own_mcp_logins(self):
+        now = int(time.time() * 1000)
+        host = self.home / ".claude/.credentials.json"
+        host.parent.mkdir(parents=True, exist_ok=True)
+        login = {"accessToken": "access-host", "refreshToken": "refresh-host", "expiresAt": now + 3_600_000}
+        copied = {"accessToken": "mcp-access", "refreshToken": "mcp-refresh-host"}
+        own = {"accessToken": "own-access", "refreshToken": "own-refresh"}
+        host.write_text(json.dumps({"claudeAiOauth": login, "mcpOAuth": {"copied": copied, "private": copied}}))
+        sandbox = self.sandbox_home / ".claude/.credentials.json"
+        sandbox.parent.mkdir(parents=True, exist_ok=True)
+        sandbox.write_text(json.dumps({"mcpOAuth": {"copied": copied, "own": own}}))
+        result = self.run_sync()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        given = json.loads(sandbox.read_text())
+        self.assertEqual(given["claudeAiOauth"], {"accessToken": "access-host", "expiresAt": now + 3_600_000})
+        self.assertEqual(given["mcpOAuth"], {"copied": {"accessToken": "mcp-access"}, "own": own})
+        written = sandbox.stat()
+        self.assertEqual(self.run_sync().returncode, 0)
+        self.assertEqual(sandbox.stat().st_ino, written.st_ino)
 
     def test_claude_login_never_copies_an_expired_host_login(self):
         now = int(time.time() * 1000)
@@ -1413,10 +1451,12 @@ require('node:module').syncBuiltinESMExports()
         self.write_credentials(self.home / ".claude/.credentials.json", "host", now + 8 * 3_600_000, time.time() - 3600)
         shared = data / "home/.claude/.credentials.json"
         steam = data / "steam-workspaces/abc/home/.claude/.credentials.json"
-        kept = data / "steam-workspaces/def/home/.claude/.credentials.json"
+        later = data / "steam-workspaces/def/home/.claude/.credentials.json"
+        chat = data / "tmp/123/home/.claude/.credentials.json"
         self.write_credentials(shared, "shared", 0, time.time())
         self.write_credentials(steam, "steam", 0, time.time())
-        self.write_credentials(kept, "kept", now + 9 * 3_600_000, time.time())
+        self.write_credentials(later, "later", now + 9 * 3_600_000, time.time())
+        self.write_credentials(chat, "chat", now + 3_600_000, time.time())
         (data / "steam-workspaces/empty/home").mkdir(parents=True)
         result = subprocess.run(
             [
@@ -1436,9 +1476,9 @@ require('node:module').syncBuiltinESMExports()
         )
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertNotIn("access-", result.stdout + result.stderr)
-        for path, token in ((shared, "access-host"), (steam, "access-host"), (kept, "access-kept")):
+        for path in (shared, steam, later, chat):
             with self.subTest(path=path):
-                self.assertEqual(json.loads(path.read_text())["claudeAiOauth"]["accessToken"], token)
+                self.assertEqual(json.loads(path.read_text())["claudeAiOauth"]["accessToken"], "access-host")
         self.assertFalse((data / "steam-workspaces/empty/home/.claude").exists())
 
     def sync_env(self, stubs):
@@ -1539,7 +1579,7 @@ sys.exit(result.returncode)
         for when, late in (("before", expired), ("before", partial), ("after", expired)):
             with self.subTest(when=when, late=late[-20:]):
                 host, sandbox = self.sync_case()
-                original = host.read_text()
+                original = json.loads(host.read_text())["claudeAiOauth"]
                 rewrite = f"open({str(host)!r}, 'w').write({late!r})"
                 stub = self.dd_stub(str(host), **{when: rewrite})
                 result = self.run_sync({"dd": stub})
@@ -1547,7 +1587,8 @@ sys.exit(result.returncode)
                 if when == "before":
                     self.assertEqual(self.token(sandbox), "access-sandbox")
                 else:
-                    self.assertEqual(sandbox.read_text(), original)
+                    given = json.loads(sandbox.read_text())["claudeAiOauth"]
+                    self.assertEqual(given, {name: original[name] for name in ("accessToken", "expiresAt")})
 
     def test_claude_login_sync_keeps_its_locks_fresh_and_yields_them_after_a_takeover(self):
         _, sandbox = self.sync_case()
@@ -1987,7 +2028,15 @@ sys.exit(subprocess.run([{shutil.which("rmdir")!r}, *sys.argv[1:]]).returncode)
         creds_src = self.home / ".claude/.credentials.json"
         creds_src.parent.mkdir(parents=True, exist_ok=True)
         creds_src.write_text(
-            json.dumps({"claudeAiOauth": {"accessToken": "tok-default", "expiresAt": now + 3_600_000}})
+            json.dumps(
+                {
+                    "claudeAiOauth": {
+                        "accessToken": "tok-default",
+                        "refreshToken": "tok-refresh",
+                        "expiresAt": now + 3_600_000,
+                    }
+                }
+            )
         )
         self.sandbox_home.mkdir(parents=True, exist_ok=True)
         (self.sandbox_home / ".claude.json").write_text(
@@ -2044,7 +2093,7 @@ sys.exit(subprocess.run([{shutil.which("rmdir")!r}, *sys.argv[1:]]).returncode)
         self.assertFalse((self.log / "runner").exists())
         self.assertFalse((self.log / "dev-bin").exists())
         captured_creds = json.loads((self.root / "captured-claude/creds.json").read_text())
-        self.assertEqual(captured_creds["claudeAiOauth"]["accessToken"], "tok-default")
+        self.assertEqual(captured_creds["claudeAiOauth"], {"accessToken": "tok-default", "expiresAt": now + 3_600_000})
         captured_meta = json.loads((self.root / "captured-claude/claude.json").read_text())
         self.assertTrue(captured_meta["hasCompletedOnboarding"])
         self.assertEqual(captured_meta["oauthAccount"], {"accountUuid": "acct-1"})

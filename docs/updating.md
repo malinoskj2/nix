@@ -271,6 +271,11 @@ Treat a bump as a hardware change and test it on the device.
   `manifest` from
   `https://downloads.claude.ai/claude-code-releases/<version>/manifest.zst.json`,
   and drop it once `nixpkgs-unstable` catches up.
+  After a Claude Code update, build
+  `checks.<system>.agent-sandbox-claude-login`. It runs the real binary against
+  a fake Anthropic and checks what [the login renewal](agent-sandbox-orca.md#claudes-login)
+  relies on: Claude Code renews when the API refuses its token, spends a refresh
+  token once across processes, and rereads its credentials file while running.
 - **Codex.** The `unstable` overlay replaces `pkgs.unstable.codex` with
   OpenAI's static musl release build ([`overlays/codex/`](../overlays/codex)):
   the release's `codex-package-<musl target>.tar.gz`, unpacked as `$out` itself

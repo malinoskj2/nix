@@ -844,6 +844,11 @@ run_participation_sandbox() {
     if [[ -f $sandbox_home/.claude/.credentials.json ]]; then
       install -m 600 -- "$sandbox_home/.claude/.credentials.json" "$part_home/.claude/.credentials.json"
     fi
+    # The sync above skips a home whose lock is busy, which may still hold a refresh token.
+    if ! timeout --kill-after=5 10 "$AGENT_SANDBOX_SYNC_CREDENTIALS" "$part_home" 8>&-; then
+      echo "agent-sandbox: could not check the sandbox's Claude login" >&2
+      exit 1
+    fi
     if [[ ! -L $sandbox_home/.claude.json && -f $sandbox_home/.claude.json ]] &&
       jq -e '{hasCompletedOnboarding: true} + (if (.oauthAccount | type) == "object" then {oauthAccount} else {} end)' \
         "$sandbox_home/.claude.json" >"$part_home/.claude.json" 2>/dev/null; then

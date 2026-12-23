@@ -1,20 +1,31 @@
 # shellcheck shell=bash
 
-# Prints a Claude login's access-token expiry and the refresh token's (the access token's when it
-# has none), in epoch milliseconds, or "0 0" when the file is missing or unreadable. Only these
-# numbers leave jq, never a token.
-claude_credentials_times() {
-  local exp='' deadline=''
-  read -r exp deadline < <(jq -r '
-    def num(f): try (f | numbers | floor) catch empty;
-    [
-      (num(.claudeAiOauth.expiresAt) // 0),
-      (num(.claudeAiOauth.refreshTokenExpiresAt) // num(.claudeAiOauth.expiresAt) // 0)
-    ] | @tsv
-  ' -- "$1" 2>/dev/null) || true
-  [[ $exp =~ ^-?[0-9]{1,15}$ ]] || exp=0
-  [[ $deadline =~ ^-?[0-9]{1,15}$ ]] || deadline=0
-  printf '%s %s\n' "$exp" "$deadline"
+# Prints the credentials a sandbox should hold, or nothing when it already holds them: the host's
+# login while its access token is valid, else the sandbox's own, always without a refresh token.
+# A refresh token works once, so a sandbox that renewed a copy of the host's would sign the host out.
+# The sandbox's own MCP logins stay, apart from refresh tokens an older sync copied from the host.
+claude_sandbox_credentials() {
+  jq -cn --rawfile host "$1" --rawfile sandbox "$2" '
+    def object: if type == "object" then . else {} end;
+    def parse: (try fromjson catch {}) | object;
+    def access_only: with_entries(select(.key | test("refresh"; "i") | not));
+    def usable:
+      (.accessToken | type) == "string" and .accessToken != "" and
+      (.expiresAt | type) == "number" and .expiresAt > now * 1000;
+    ($host | parse) as $h | ($sandbox | parse) as $s |
+    ($h.claudeAiOauth | object) as $login |
+    ($h.mcpOAuth | object) as $host_mcp |
+    (if $login | usable then $login else $s.claudeAiOauth | object end | access_only) as $given |
+    $s |
+    if $given == {} then del(.claudeAiOauth) else .claudeAiOauth = $given end |
+    if (.mcpOAuth | type) == "object" then
+      .mcpOAuth |= with_entries(
+        ($host_mcp[.key] | object | .refreshToken) as $copied |
+        if $copied != null and (.value | object | .refreshToken) == $copied then del(.value.refreshToken) else . end
+      )
+    else . end |
+    select(. != $s)
+  ' 2>/dev/null
 }
 
 # Claude Code's OAuth refresh locks are proper-lockfile directories: a holder touches its lock
@@ -89,9 +100,9 @@ copy_small_file() {
   ((size <= 65536))
 }
 
-# Gives a sandbox home the host's Claude login when the host's is usable and the sandbox's is
-# missing, unusable (a failed refresh writes expiresAt 0) or expires sooner. A newer file alone
-# proves nothing: a sandbox whose refresh failed rewrites its own copy after the host signs in.
+# Gives a sandbox home the host's Claude access token, whatever login it holds, and takes any
+# refresh token away from it. The host renews the login (claude-login-renew.ts); a sandbox whose
+# token expired keeps it until the host's next one arrives, and running chats read the file again.
 #
 # Only one snapshot of the host file is checked and installed, so a host refresh mid-sync can't
 # slip in a half-written or expired file. Holding the sandbox Claude's refresh locks, kept fresh
@@ -105,7 +116,6 @@ copy_small_file() {
 # releases its locks when it exits or is sent HUP, INT or TERM.
 sync_claude_credentials() {
   local src=$1 home=$2 staging=$3
-  [[ -e $src ]] || exit 0
   {
     refuse() {
       echo "agent-sandbox: refusing $1" >&2
@@ -139,7 +149,7 @@ sync_claude_credentials() {
         rm -f -- "$file"
       fi
     done
-    snapshot='' seen='' locks=() inodes=() heartbeat=''
+    snapshot='' seen='' given='' locks=() inodes=() heartbeat=''
     nonce=$(printf '%09d' $(((RANDOM << 15 | RANDOM) % 1000000000)))
     # shellcheck disable=SC2329
     release() {
@@ -153,19 +163,17 @@ sync_claude_credentials() {
           remove_claude_lock "${locks[i]}" "${inodes[i]}" || true
         fi
       done
-      rm -f -- ${snapshot:+"$snapshot"} ${seen:+"$seen"}
+      rm -f -- ${snapshot:+"$snapshot"} ${seen:+"$seen"} ${given:+"$given"}
     }
     trap release EXIT
     trap 'exit 1' HUP INT TERM
     snapshot=$(mktemp -p "$staging" credentials.XXXXXXXX) || exit 1
     seen=$(mktemp -p "$staging" sandbox.XXXXXXXX) || exit 1
-    if ! copy_small_file "$src" "$snapshot"; then
+    given=$(mktemp -p "$staging" credentials.XXXXXXXX) || exit 1
+    if [[ -e $src ]] && ! copy_small_file "$src" "$snapshot"; then
       echo "agent-sandbox: skipping the host's Claude login: not a regular file of at most 64 KiB" >&2
       exit 0
     fi
-    now=$(($(date +%s) * 1000))
-    read -r src_exp src_deadline < <(claude_credentials_times "$snapshot")
-    ((src_exp > 0 && src_deadline > now)) || exit 0
     # A signal while a lock is taken waits until it is recorded for release.
     for lock in .oauth_refresh.lock "$root/.claude.lock"; do
       stop=''
@@ -213,16 +221,14 @@ sync_claude_credentials() {
       if ! copy_small_file .credentials.json "$seen"; then
         refuse "$home/.claude/.credentials.json: not a regular file of at most 64 KiB"
       fi
-      read -r dst_exp dst_deadline < <(claude_credentials_times "$seen")
-      if ((dst_exp > 0 && dst_deadline > now && dst_exp >= src_exp)); then
-        exit 0
-      fi
     fi
+    claude_sandbox_credentials "$snapshot" "$seen" >"$given" || exit 1
+    [[ -s $given ]] || exit 0
     [[ $(claude_credentials_fingerprint) == "$before" ]] || exit 0
     for i in "${!locks[@]}"; do
       holds_claude_lock "${locks[i]}" "${inodes[i]}" "$nonce" 50 || exit 0
     done
-    mv --no-copy -fT -- "$snapshot" .credentials.json || exit 1
+    mv --no-copy -fT -- "$given" .credentials.json || exit 1
     exit 0
   }
 }

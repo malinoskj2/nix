@@ -76,11 +76,37 @@ in
       Install.WantedBy = [ "timers.target" ];
     };
 
-    # Running sandboxes pick up a host sign-in or refresh, and the timer repairs a sandbox
-    # whose own refresh failed after the host's last change. It reads files sandboxes write,
-    # so it runs bounded.
+    # The host alone renews Claude's login, before the sandboxes' copies of its access token expire
+    # and whether or not a Claude is open here.
+    systemd.user.services.claude-login-renew = {
+      Unit.Description = "Renew Claude Code's login before it expires";
+      Service = {
+        Type = "oneshot";
+        ExecStart = lib.escapeShellArgs [
+          (lib.getExe' package "claude-login-renew")
+          "--claude"
+          (lib.getExe config.programs.claude-code.package)
+          "--notify-send"
+          (lib.getExe pkgs.libnotify)
+          "--credentials"
+          "${config.home.homeDirectory}/.claude/.credentials.json"
+          "--state"
+          "${config.xdg.stateHome}/claude-login-renew"
+        ];
+        TimeoutStartSec = "90s";
+      };
+    };
+
+    systemd.user.timers.claude-login-renew = {
+      Unit.Description = "Check Claude Code's login";
+      Timer.OnCalendar = "*:0/5";
+      Install.WantedBy = [ "timers.target" ];
+    };
+
+    # Running sandboxes pick up each new access token, and the timer takes back a login a sandbox
+    # wrote itself. It reads files sandboxes write, so it runs bounded.
     systemd.user.services.agent-sandbox-credentials = {
-      Unit.Description = "Give the agent sandboxes the host's Claude login";
+      Unit.Description = "Give the agent sandboxes the host's Claude access token";
       Service = {
         Type = "oneshot";
         ExecStart = lib.getExe' package "agent-sandbox-sync-credentials";
