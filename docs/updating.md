@@ -931,6 +931,11 @@ Treat a bump as a hardware change and test it on the device.
   resolveDesktopBunAotRuntimePath src`). As of 1.4.320 that policy
   (`config/bun-aot-policy/`) enrolls every Linux install, so these two switches
   are all that keeps the patches in effect.
+  The sandbox relay admits only the RPC methods listed in
+  [`relay-methods.ts`](../pkgs/agent-sandbox/node/src/relay-methods.ts), so a new
+  Orca command is refused in sandboxes until someone adds it. Since 1.4.321
+  `orca bot chats close` can close any bot's idle side chats (`--bot`): the relay
+  refuses it, and its test keeps it so, while host bots can run it.
   `telemetryOptedIn` forces only `telemetry.optedIn` when a profile loads, since
   that block also holds the install ID and cohorts. Nothing is sent either way:
   telemetry needs the PostHog key and build identity that only upstream's CI
