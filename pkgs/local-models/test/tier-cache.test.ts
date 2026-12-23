@@ -153,7 +153,7 @@ syncBuiltinESMExports()
       { ...options, ...(onStderr === undefined ? {} : { onStderr }), ...(signal === undefined ? {} : { signal }) })
 }
 
-async function stageService(t: TestContext, command: Awaited<ReturnType<typeof tierCommand>>, socket: string) {
+async function stageService(f: Awaited<ReturnType<typeof fixture>>, command: Awaited<ReturnType<typeof tierCommand>>, socket: string) {
   const controller = new AbortController()
   let log = ''
   const running = command(['stage-service', '--socket', socket], {}, output => { log = output }, controller.signal).catch(() => undefined)
@@ -161,7 +161,7 @@ async function stageService(t: TestContext, command: Awaited<ReturnType<typeof t
     controller.abort()
     await running
   }
-  t.after(stop)
+  f.stopFirst(stop)
   await until(() => log.includes('listening'))
   assert.equal((await stat(socket)).mode & 0o777, 0o600)
   return { log: () => log, stop }
@@ -740,7 +740,7 @@ void test('sandbox loads ask the host stage service to copy and count the model,
   let serviceLog = ''
   const service = command(['stage-service', '--socket', f.sibling('stage.sock')], {}, output => { serviceLog = output },
     controller.signal).catch(() => undefined)
-  t.after(async () => {
+  f.stopFirst(async () => {
     controller.abort()
     await service
   })
@@ -778,7 +778,7 @@ void test('copies staged for queued jobs stay while held, and a real load evicts
   let serviceLog = ''
   const service = command(['stage-service', '--socket', f.sibling('stage.sock')], {}, output => { serviceLog = output },
     controller.signal).catch(() => undefined)
-  t.after(async () => {
+  f.stopFirst(async () => {
     controller.abort()
     await service
   })
@@ -829,7 +829,7 @@ void test('a composed view is copied whole and charged its full size, including 
   assert.equal(await publish({ mixed: sample('mixed', { dependencies: ['alpha'], views: { a: 'alpha' } }) }), true)
   const scratch = join(stores.scratch, 'tier-cache')
   const command = await tierCommand(f, stores.media)
-  const service = await stageService(t, command, f.sibling('stage.sock'))
+  const service = await stageService(f, command, f.sibling('stage.sock'))
   const limitsPath = join(f.sibling('state'), 'stage-limits.json')
   const charged = async () => {
     const limits = z.object({ copies: z.record(z.string(), z.array(z.object({ bytes: z.number() }))) })
@@ -858,7 +858,7 @@ void test('a queued job\'s hold keeps its cached model through the hourly rebala
   for (const alias of ['alpha', 'beta']) usage[alias] = { score: 1, lastLoad: await age(await load(alias), 40) }
   await writeFile(usagePath, JSON.stringify(usage))
   const command = await tierCommand(f, stores.media)
-  const service = await stageService(t, command, f.sibling('stage.sock'))
+  const service = await stageService(f, command, f.sibling('stage.sock'))
   const queued = await command(['stage', 'alpha'])
   assert.equal(queued.code, 0, queued.err)
   // The service exits when idle; the hold must outlive it.
@@ -879,7 +879,7 @@ void test('a hold accepted while a copy runs keeps its model from being that cop
   usage['alpha'] = { score: 0.1, lastLoad: Date.now() - 40 * 86_400_000 }
   await writeFile(usagePath, JSON.stringify(usage))
   const command = await tierCommand(f, stores.media)
-  const service = await stageService(t, command, f.sibling('stage.sock'))
+  const service = await stageService(f, command, f.sibling('stage.sock'))
   const gate = f.sibling('rsync-gate')
   let progress = ''
   const caching = command(['cache', 'gamma', '--tier', 'scratch'], { RSYNC_GATE: gate }, output => { progress = output })

@@ -96,6 +96,7 @@ export async function fixture(
 ): Promise<{
   root: string
   sibling: (name: string) => string
+  stopFirst: (stop: () => Promise<void>) => void
   endpoint: URL
   logs: string[]
   requests: Request[]
@@ -103,7 +104,13 @@ export async function fixture(
   settings: SyncSettings
 }> {
   const sandbox = await mkdtemp(join(tmpdir(), 'local-models-test-'))
-  t.after(async () => rm(sandbox, { recursive: true, force: true }))
+  // node:test runs a test's hooks in the order they were added and skips the rest once one fails, so
+  // one hook stops what still writes to the directory before removing it.
+  const stops: (() => Promise<void>)[] = []
+  t.after(async () => {
+    for (const stop of stops.reverse()) await stop()
+    await rm(sandbox, { recursive: true, force: true })
+  })
   const root = join(sandbox, 'root')
   await mkdir(root)
   const files = new Map<string, Uint8Array>([['model.bin', model]])
@@ -121,7 +128,7 @@ export async function fixture(
   await new Promise<void>((accept) => {
     server.listen(0, '127.0.0.1', accept)
   })
-  t.after(async () => {
+  stops.push(async () => {
     server.closeAllConnections()
     return new Promise<void>((accept, reject) => {
       server.close((error) => (error ? reject(error) : accept()))
@@ -145,6 +152,9 @@ export async function fixture(
     logs,
     requests,
     sibling: (name) => join(sandbox, name),
+    stopFirst: (stop) => {
+      stops.push(stop)
+    },
     settings: { root, hub: { endpoint, token: undefined, offline: false }, watch, log },
   }
 }
@@ -219,7 +229,10 @@ export async function cli(
       err += chunk
       options.onStderr?.(err)
     })
-    child.once('error', reject)
+    child.once('error', (error) => {
+      // An abort reports its error at once; the process still has to exit.
+      if (options.signal?.aborted !== true) reject(error)
+    })
     child.once('close', (code) => {
       accept({ code, out, err })
     })
