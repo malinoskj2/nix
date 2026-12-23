@@ -105,7 +105,8 @@ interface Built {
 async function buildInput(values: { input?: string; file?: string[]; set?: string[] }, where: Roots): Promise<Built> {
   let input: JsonObject = {};
   if (values.input !== undefined) {
-    const text = values.input === "-" ? readFileSync(0, "utf8") : await readFile(await allowedFile(values.input, where), "utf8");
+    // Node 24.21+ overflows its buffer when readFileSync decodes a slowly written pipe itself (nodejs/node#66341).
+    const text = values.input === "-" ? readFileSync(0).toString("utf8") : await readFile(await allowedFile(values.input, where), "utf8");
     const parsed: unknown = JSON.parse(text);
     if (!isObject(parsed)) throw new Refused("--input must hold a JSON object");
     input = parsed;

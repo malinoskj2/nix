@@ -336,7 +336,8 @@ function check(worktree) {
 }
 
 try {
-  console.log(JSON.stringify(check(JSON.parse(readFileSync(0, 'utf8')))))
+  // Node 24.21+ overflows its buffer when readFileSync decodes a slowly written pipe itself (nodejs/node#66341).
+  console.log(JSON.stringify(check(JSON.parse(readFileSync(0).toString('utf8')))))
 } catch (error) {
   console.error('worktree-closeout:', error.message)
   process.exitCode = 1

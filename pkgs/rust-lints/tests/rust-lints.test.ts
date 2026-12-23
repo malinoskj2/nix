@@ -1,10 +1,12 @@
 import assert from 'node:assert/strict'
-import { spawnSync } from 'node:child_process'
+import { spawn, spawnSync } from 'node:child_process'
+import { once } from 'node:events'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { test } from 'node:test'
+import { setTimeout as delay } from 'node:timers/promises'
 import { parseArguments } from '../src/arguments.ts'
 import { collect } from '../src/diagnostics.ts'
 import { mergeClippyConfig, mergeLevels } from '../src/policy.ts'
@@ -201,6 +203,25 @@ void test('the Clippy group generator normalizes, sorts and emits only loaded gr
   })
   assert.equal(result.status, 0, result.stderr)
   assert.equal(result.stdout, '{\n "cargo_group": [\n  "c_lint"\n ],\n "restriction": [\n  "a_lint",\n  "z_lint"\n ]\n}')
+})
+
+void test('the Clippy group generator reads a long list that arrives in small pieces', async () => {
+  const generator = fileURLToPath(new URL('../src/clippy-groups.ts', import.meta.url))
+  const child = spawn(process.execPath, [generator], { stdio: ['pipe', 'pipe', 'inherit'] })
+  let output = ''
+  child.stdout.setEncoding('utf8').on('data', (text: string) => { output += text })
+  const closed = once(child, 'close')
+  const lints = Array.from({ length: 12000 }, (_, index) => `lint_${String(index).padStart(5, '0')}`)
+  const input = `Lint groups loaded by this crate:\n    clippy::all    ${lints.map(name => `clippy::${name}`).join(', ')}\n`
+  child.stdin.on('error', () => undefined)
+  await delay(500)
+  for (let start = 0; start < 100000; start += 4000) {
+    child.stdin.write(input.slice(start, start + 4000))
+    await delay(10)
+  }
+  child.stdin.end(input.slice(100000))
+  assert.deepEqual(await closed, [0, null])
+  assert.deepEqual(JSON.parse(output), { all: lints })
 })
 
 const runner = fileURLToPath(new URL('../src/rust-lints.ts', import.meta.url))

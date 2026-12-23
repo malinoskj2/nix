@@ -2,7 +2,8 @@ import { readFileSync } from 'node:fs'
 import { compareNames } from './policy.ts'
 
 const groups = new Map<string, string[]>()
-const lines = readFileSync(0, 'utf8').split(/\r\n?|\n/)
+// Node 24.21+ overflows its buffer when readFileSync decodes a slowly written pipe itself (nodejs/node#66341).
+const lines = readFileSync(0).toString('utf8').split(/\r\n?|\n/)
 const start = lines.findIndex(line => line.startsWith('Lint groups loaded by this crate:'))
 if (start !== -1) {
   for (const line of lines.slice(start + 1)) {

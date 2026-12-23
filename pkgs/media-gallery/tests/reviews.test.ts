@@ -132,7 +132,7 @@ if (args[1] === 'check') {
   const expectedLedger = fs.existsSync(root + '/new-ledger') ? 'b' : 'a';
   const payload = JSON.parse(args[args.indexOf('--payload') + 1]);
   if (payload.galleryReceiptLedger !== expectedLedger.repeat(64)) process.exit(6);
-  const body = fs.readFileSync(0, 'utf8');
+  const body = fs.readFileSync(0).toString('utf8');
   const subject = args[args.indexOf('--subject') + 1];
   const type = args[args.indexOf('--type') + 1];
   const log = root + '/attempts.jsonl';
