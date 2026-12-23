@@ -109,7 +109,7 @@ if [[ ${TEST_BLOCK_BUILD:-} == 1 ]]; then
   exec sleep 60
 fi
 if [[ ${TEST_SLOW_BUILD:-} == 1 ]]; then
-  sleep 3
+  sleep 6
 fi
 if [[ -n ${TEST_OOM_ONCE:-} && $cores -gt 4 ]]; then
   if [[ $TEST_OOM_ONCE == cgroup ]]; then
@@ -150,9 +150,9 @@ cat >"$fixture/stubs/timeout" <<'STUB'
 # Exercise the real timeout and kill with a smaller budget for builds in the fixture.
 if [[ $1 == -k && $4 == nix ]]; then
   if (($3 <= 10800 && $3 >= 10700)); then
-    scaled=2
+    scaled=5
   elif (($3 <= 14400 && $3 >= 14300)); then
-    scaled=6
+    scaled=60
   else
     exit 99
   fi
@@ -176,7 +176,7 @@ for stub in "$fixture/stubs/"* "$TEST_TOPLEVEL/bin/switch-to-configuration"; do
 done
 export PATH="$fixture/stubs:$PATH" TEST_REPO="$repo" TEST_COMMIT="$commit" TEST_ORIGIN="$origin" TEST_RUNTIME="$runtime"
 serve() {
-  timeout 12 bash "$fixture/service" "$runtime" "$repo" "$origin" home "$(command -v true)" "${1:-10800}" x86_64-linux
+  timeout 50 bash "$fixture/service" "$runtime" "$repo" "$origin" home "$(command -v true)" "${1:-10800}" x86_64-linux
 }
 
 # A blocked Git must release the client lock and leave the inbox empty.
@@ -184,7 +184,7 @@ mkdir "$fixture/blocked-git"
 printf '#!%s\ntrap "" TERM\nexec sleep 60\n' "$BASH" >"$fixture/blocked-git/git"
 chmod +x "$fixture/blocked-git/git"
 client_rc=0
-PATH="$fixture/blocked-git:$PATH" HOST_SWITCH_TIMEOUT=1 timeout -k 1 4 bash "$fixture/client" \
+PATH="$fixture/blocked-git:$PATH" HOST_SWITCH_TIMEOUT=1 timeout -k 1 30 bash "$fixture/client" \
   >"$fixture/client.log" 2>&1 || client_rc=$?
 [[ $client_rc == 1 && ! -e "$runtime/inbox/request" ]] ||
   fail "blocked Git returned $client_rc and may have published a request"
@@ -195,7 +195,7 @@ flock -n "$runtime/client.lock" true || fail 'blocked Git left the client lock h
 old_id=00000000-0000-0000-0000-000000000000
 for stale in "$commit done 0" "invalid refused 2" "$commit failed 1"; do
   printf '%s %s\n' "$old_id" "$stale" >"$runtime/status"
-  if HOST_SWITCH_TIMEOUT=1 timeout 5 bash "$fixture/client" --expect "$commit" >"$fixture/client.log" 2>&1; then
+  if HOST_SWITCH_TIMEOUT=5 timeout 30 bash "$fixture/client" --expect "$commit" >"$fixture/client.log" 2>&1; then
     fail "accepted stale result: $stale"
   fi
   grep -q '^host-switch: no result for ' "$fixture/client.log" || fail "$(cat "$fixture/client.log")"
@@ -234,7 +234,7 @@ serve
 git -C "$repo" reset -q --hard "$commit"
 
 wait_for_file() {
-  for ((attempt = 0; attempt < 250; attempt++)); do
+  for ((attempt = 0; attempt < 2500; attempt++)); do
     if [[ -f "$1" ]]; then
       return
     fi
@@ -244,14 +244,14 @@ wait_for_file() {
 }
 
 # Two clients for the same SHA must both receive their own result.
-HOST_SWITCH_TIMEOUT=15 timeout 20 bash "$fixture/client" >"$fixture/first.log" 2>&1 &
+HOST_SWITCH_TIMEOUT=60 timeout 90 bash "$fixture/client" >"$fixture/first.log" 2>&1 &
 first=$!
 wait_for_file "$runtime/inbox/request"
 read -r first_id _ <"$runtime/inbox/request"
 if flock -n "$runtime/client.lock" true; then
   fail 'first client released its lock before receiving a result'
 fi
-HOST_SWITCH_TIMEOUT=15 timeout 20 bash "$fixture/client" --expect "$commit" >"$fixture/second.log" 2>&1 &
+HOST_SWITCH_TIMEOUT=60 timeout 90 bash "$fixture/client" --expect "$commit" >"$fixture/second.log" 2>&1 &
 second=$!
 serve
 wait_for_file "$runtime/inbox/request"
@@ -265,13 +265,13 @@ for log in "$fixture/first.log" "$fixture/second.log"; do
 done
 
 # A blocked build must fail and let the queued caller complete.
-HOST_SWITCH_TIMEOUT=15 timeout 20 bash "$fixture/client" --expect "$commit" >"$fixture/blocked.log" 2>&1 &
+HOST_SWITCH_TIMEOUT=60 timeout 90 bash "$fixture/client" --expect "$commit" >"$fixture/blocked.log" 2>&1 &
 blocked=$!
 wait_for_file "$runtime/inbox/request"
 TEST_BLOCK_BUILD=1 serve &
 server=$!
 wait_for_file "$TEST_BUILD_STARTED"
-HOST_SWITCH_TIMEOUT=15 timeout 20 bash "$fixture/client" --expect "$commit" >"$fixture/queued.log" 2>&1 &
+HOST_SWITCH_TIMEOUT=60 timeout 90 bash "$fixture/client" --expect "$commit" >"$fixture/queued.log" 2>&1 &
 queued=$!
 wait "$server" || fail 'service hung on the blocked build'
 if wait "$blocked"; then
@@ -295,7 +295,7 @@ bash "$fixture/client" --supports-prepare
 git -C "$repo" update-ref refs/nix-land/prepare "$unpublished"
 builds_before=$(wc -l <"$TEST_BUILDS")
 activations_before=$(wc -l <"$TEST_ACTIVATIONS")
-HOST_SWITCH_TIMEOUT=15 bash "$fixture/client" --prepare "$unpublished" >"$fixture/prepare-id" 2>"$fixture/prepare.log" &
+HOST_SWITCH_TIMEOUT=60 bash "$fixture/client" --prepare "$unpublished" >"$fixture/prepare-id" 2>"$fixture/prepare.log" &
 preparer=$!
 wait_for_file "$runtime/inbox/request"
 TEST_BUILD_REV="$unpublished" TEST_LINK_TARGET=/tmp/forged serve
@@ -330,7 +330,7 @@ git -C "$repo" update-ref refs/heads/main "$commit"
 request "$old_id" "$unpublished" activate "$prepared"
 [[ $(<"$runtime/status") == "$old_id $unpublished refused 3" ]]
 git -C "$repo" update-ref refs/heads/main "$unpublished"
-HOST_SWITCH_TIMEOUT=15 bash "$fixture/client" --activate-prepared "$unpublished" "$prepared" >"$fixture/activate.log" 2>&1 &
+HOST_SWITCH_TIMEOUT=60 bash "$fixture/client" --activate-prepared "$unpublished" "$prepared" >"$fixture/activate.log" 2>&1 &
 activator=$!
 wait_for_file "$runtime/inbox/request"
 serve

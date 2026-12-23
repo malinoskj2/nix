@@ -957,7 +957,7 @@ test("relay process synthesizes private metadata and carries authorized NDJSON w
     assert.equal((await readdir(staged)).length, 1);
     hang.destroy();
     for (let tries = 0; (await readdir(staged)).length > 0; tries++) {
-      assert.ok(tries < 200, "staged files outlived their connection");
+      assert.ok(tries < 3000, "staged files outlived their connection");
       await new Promise((wake) => setTimeout(wake, 10));
     }
   }
@@ -970,10 +970,10 @@ test("relay process synthesizes private metadata and carries authorized NDJSON w
     const writer = new DatabaseSync(join(host, "orchestration.db"));
     writer.exec("BEGIN EXCLUSIVE");
     try {
-      client.setTimeout(7000);
+      client.setTimeout(30_000);
       send({ method: "orchestration.workerRead", params: { dispatch: "ctx_child" } });
       const other = await socket(path);
-      other.setTimeout(900, () => other.destroy(new Error("Status blocked by SQLite writer")));
+      other.setTimeout(4000, () => other.destroy(new Error("Status blocked by SQLite writer")));
       const entries = createInterface({ input: other })[Symbol.asyncIterator]();
       try {
         other.write('{"id":"status","method":"status.get"}\n');

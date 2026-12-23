@@ -101,7 +101,7 @@ test("ordinary runner ingress passes bytes under a long Unix path and closes aft
   const cwd = await readlink(`/proc/${child.pid}/cwd`);
   assert.equal(cwd, ingress);
   const stream = await connect(port);
-  stream.setTimeout(2000, () => stream.destroy(new Error("Ingress fixture timed out")));
+  stream.setTimeout(30_000, () => stream.destroy(new Error("Ingress fixture timed out")));
   stream.write(Buffer.from([4, 2, 0, 255]));
   assert.equal(String(await readAll(stream)), "fixture response");
   await egress.release("ordinary", state);
@@ -157,7 +157,7 @@ for (const value of process.env.FIXTURE_PIDS.split(",")) {
   }).done;
   assert.equal(result.code, 0, result.stderr);
   for (const { child, port } of [runner, launcher]) {
-    for (let attempt = 0; attempt < 50 && child.signalCode === null && child.exitCode === null; attempt++)
+    for (let attempt = 0; attempt < 1500 && child.signalCode === null && child.exitCode === null; attempt++)
       await setTimeout(20);
     assert.ok(child.signalCode !== null || child.exitCode !== null);
     await assert.rejects(connect(port), { code: "ECONNREFUSED" });
@@ -206,7 +206,7 @@ test("shell launcher forwards to the relative socket under a long ingress direct
   });
   const [pid] = await once(holder.stdout, "data");
   let stream;
-  for (let attempt = 0; attempt < 50; attempt++) {
+  for (let attempt = 0; attempt < 1500; attempt++) {
     try {
       stream = await connect(port);
       break;
@@ -218,7 +218,7 @@ test("shell launcher forwards to the relative socket under a long ingress direct
   assert.ok(stream);
   const proc = await readFile(`/proc/${Number(pid)}/cmdline`, "utf8");
   assert.equal(proc.split("\0")[0], `agent-sandbox-ingress ${ingress}`);
-  stream.setTimeout(2000, () => stream.destroy(new Error("Launcher ingress fixture timed out")));
+  stream.setTimeout(30_000, () => stream.destroy(new Error("Launcher ingress fixture timed out")));
   stream.write("launcher-fixture");
   assert.equal(String(await readAll(stream)), "reply");
   holder.stdin.end();

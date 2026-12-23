@@ -12,7 +12,9 @@ fs.open = async (...args) => {
   const path = args[0];
   if (typeof path !== "string" || !basename(path).startsWith(".council-member-7c41e9.")) return handle;
   try {
-    await fs.writeFile(join(barrier, "paused"), path);
+    const paused = join(barrier, "paused");
+    await fs.writeFile(`${paused}.part`, path);
+    await fs.rename(`${paused}.part`, paused);
     await waitForFile(join(barrier, "release"));
     return handle;
   } catch (error) {

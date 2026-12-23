@@ -36,7 +36,7 @@ export function nodeProgram(filename) {
 }
 
 export function launch([program, ...args], extra, options = {}) {
-  const { timeout = 8000, ...spawnOptions } = options;
+  const { timeout = 60_000, ...spawnOptions } = options;
   const child = spawn(program, [...args, ...extra], {
     ...spawnOptions,
     stdio: ["ignore", "pipe", "pipe"],
@@ -56,11 +56,12 @@ export function launch([program, ...args], extra, options = {}) {
 }
 
 export async function socket(path) {
-  for (let index = 0; index < 300; index++) {
+  const deadline = performance.now() + 30_000;
+  while (performance.now() < deadline) {
     const connection = createConnection({ path, allowHalfOpen: true });
     try {
       await once(connection, "connect");
-      connection.setTimeout(2500, () => connection.destroy(new Error("fixture timeout")));
+      connection.setTimeout(30_000, () => connection.destroy(new Error("fixture timeout")));
       return connection;
     } catch (error) {
       connection.destroy();

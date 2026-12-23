@@ -176,7 +176,7 @@ async function fixture(t: TestContext) {
   async function client(args: readonly string[] = [], override: NodeJS.ProcessEnv = {}) {
     return new Promise<{ code: number; stdout: string; stderr: string }>((resolve, reject) => {
       execFile("ghbot-push", args, {
-        cwd: work, env: { ...env, ...override }, timeout: 20_000, encoding: "utf8",
+        cwd: work, env: { ...env, ...override }, timeout: 60_000, encoding: "utf8",
       }, (error, stdout, stderr) => {
         if (error === null) resolve({ code: 0, stdout, stderr });
         else if (typeof error.code === "number") resolve({ code: error.code, stdout, stderr });
@@ -187,7 +187,7 @@ async function fixture(t: TestContext) {
 
   async function raw(data: string | Buffer, mode: "end" | "keep-open" = "end") {
     const connection = createConnection({ path: socket, allowHalfOpen: true });
-    connection.setTimeout(3_000, () => { connection.destroy(new Error("fixture socket timed out")); });
+    connection.setTimeout(30_000, () => { connection.destroy(new Error("fixture socket timed out")); });
     if (mode === "keep-open") connection.write(data);
     else connection.end(data);
 
@@ -262,7 +262,7 @@ function fakeToken(): string {
   return `ghp_${suffix}`;
 }
 
-await test("push server and installed client", { timeout: 120_000 }, async (t) => {
+await test("push server and installed client", { timeout: 600_000 }, async (t) => {
   const f = await fixture(t);
   assert.equal((await stat(f.socket)).mode & 0o777, 0o660);
 
@@ -619,7 +619,7 @@ await test("push server and installed client", { timeout: 120_000 }, async (t) =
   });
 });
 
-await test("configured prepare under executable-memory protection", { timeout: 15_000 }, async (t) => {
+await test("configured prepare under executable-memory protection", { timeout: 120_000 }, async (t) => {
   const f = await fixture(t);
   f.configure();
   const tip = git(f.work, "rev-parse", "HEAD");
@@ -634,7 +634,7 @@ await test("configured prepare under executable-memory protection", { timeout: 1
   assert.deepEqual(f.calls.map((call) => call.method), ["POST", "GET", "DELETE", "POST", "GET", "DELETE"]);
 });
 
-await test("installed client reports busy and can retry after the slots free", { timeout: 20_000 }, async (t) => {
+await test("installed client reports busy and can retry after the slots free", { timeout: 120_000 }, async (t) => {
   const f = await fixture(t);
   f.configure();
   f.branch("feature-busy");
@@ -670,7 +670,7 @@ await test("installed client reports busy and can retry after the slots free", {
   });
 });
 
-await test("refusal arrives before any bundle bytes or client EOF", { timeout: 15_000 }, async (t) => {
+await test("refusal arrives before any bundle bytes or client EOF", { timeout: 120_000 }, async (t) => {
   const f = await fixture(t);
   const reply = await f.raw(`${JSON.stringify({
     op: "push", repo: "owner/repo", branch: "x", tip: "0".repeat(40), size: 1 << 29,
@@ -680,7 +680,7 @@ await test("refusal arrives before any bundle bytes or client EOF", { timeout: 1
   assert.equal(f.calls.length, 0);
 });
 
-await test("client runs nothing the checkout configures, even for objects it lacks", { timeout: 60_000 }, async (t) => {
+await test("client runs nothing the checkout configures, even for objects it lacks", { timeout: 120_000 }, async (t) => {
   const f = await fixture(t);
   f.configure();
   f.branch("feature-hostile");

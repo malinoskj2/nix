@@ -129,7 +129,8 @@ function alive(pid: number): boolean {
 async function daemonPid(f: Fixture): Promise<number> {
   for (let i = 0; i < 100; i++) {
     const file = join(f.state, "pid");
-    if (existsSync(file)) return Number(readFileSync(file, "utf8"));
+    const pid = existsSync(file) ? Number(readFileSync(file, "utf8")) : 0;
+    if (pid > 0) return pid;
     await sleep(50);
   }
   throw new Error("the mock daemon never started");

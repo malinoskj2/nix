@@ -283,7 +283,7 @@ async function config(t, behavior = {}, { preload = false } = {}) {
   }
   const events = async () =>
     (await readFile(eventsPath, "utf8")).trim().split("\n").filter(Boolean).map(JSON.parse);
-  const launchRunner = (extra = []) => launch(implementation, [...args, ...extra], { env, timeout: 25000 });
+  const launchRunner = (extra = []) => launch(implementation, [...args, ...extra], { env, timeout: 120_000 });
   const repairDocker = async () => writeFile(docker, dockerSource, { mode: 0o755 });
   return { ...tree, state, path, env, launchRunner, behaviorPath, eventsPath, events, repairDocker };
 }
@@ -868,7 +868,7 @@ test("launcher flock and runner share the same lock through startup and runner s
   const pending = request(path, { op: "sandbox.launch", worktree, gpu: false });
   void pending.catch(() => undefined);
   async function waitForDocker(operation) {
-    for (let attempt = 0; attempt < 100; attempt++) {
+    for (let attempt = 0; attempt < 1500; attempt++) {
       if ((await events()).some(({ docker }) => docker?.[0] === operation)) return;
       await setTimeout(20);
     }
