@@ -777,6 +777,36 @@ Treat a bump as a hardware change and test it on the device.
   (`reply_budget_exhausted` or `attempt_budget_exhausted`). Its test,
   `nix-bot-group-natural-reply-budget.test.ts`, replays a six-member room where
   two bots had already answered and a third still wanted to. Rebase
+  [`bot-group-natural-voluntary-bids.patch`](../pkgs/orca-ade/bot-group-natural-voluntary-bids.patch)
+  after it. A voluntary bid needs a minimum interest that rises with the visible
+  replies the post already has: 50, 60, 70, 80, 90 and 90, inclusive, for the
+  first to the sixth, and 90 after that. Silent and failed turns don't raise it.
+  A post that plainly asks to hear from each member (`asksEveryMember`, English
+  patterns; greetings, "you guys" and "what do you all think" don't count) uses a
+  flat 40, and members may still pass. The decision also carries `contribution`,
+  one public sentence on what the bot would add, and `duplicate`, the model's own
+  judgement against the post's visible answers so far, which the same call gets
+  bounded, as `<untrusted_current_answers>`. Empty, generic, echoed and repeated
+  contributions are refused at any score; the text checks refuse only near-verbatim
+  repeats, so paraphrases depend on `duplicate`. A bid counts only at the reply
+  count it was made at: after each visible reply the coordinator asks waiting bots
+  again, a few at a time and within the same decision budget, until one passes.
+  Mentions skip all of this. The room's reply cap still applies, and its default
+  stays 4. The patch also ignores a member chat's cached model list when that chat
+  runs on another harness than the bot, as it does after the bot's harness is
+  changed: a Codex list has no Haiku, which read as
+  `no_verified_inexpensive_model`. Neither log holds contribution or chat text:
+  `PARTICIPATION.md` records each decision's `threshold`, `roundtable` and
+  rejection `reason` (`low_score`, `empty_contribution`, `echoed_contribution` or
+  `duplicate_contribution`) and each visible turn's `replyNumber`, and
+  `logs/main.trace.ndjson` gets a `botGroups.naturalBid` span per decision and one
+  `botGroups.naturalCycle` span per post. To list the ordinary posts that reached
+  a fifth or sixth voluntary reply, leaving out roundtables and any post with a
+  mention-driven reply:
+  `jq -c 'select(.name == "botGroups.naturalCycle") | .attributes | select((.roundtable | not) and .bidReplyCount >= 5 and .bidReplyCount == .visibleReplyCount) | {rootMessageId, bidReplyCount, endReason}' main.trace.ndjson*`
+  (the trace rotates, so also read the older files).
+  An Orca build without this patch drops history exchanges that hold the new fields
+  when it next rewrites `PARTICIPATION.md`. Rebase
   [`worker-auto-name.patch`](../pkgs/orca-ade/worker-auto-name.patch) last.
   Source Control AI tokenizes `agentCmdOverrides` without shell expansion, so
   the sandbox override `~/.orca/nix/bin/orca-sandbox-launch` failed to spawn
