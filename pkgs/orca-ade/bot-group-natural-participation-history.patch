@@ -1,5 +1,5 @@
 diff --git a/src/main/bots/bot-group-delivery.ts b/src/main/bots/bot-group-delivery.ts
-index b5e835f63d0..126217d3f2e 100644
+index b4d2d663a46..8fbfbc3c2ab 100644
 --- a/src/main/bots/bot-group-delivery.ts
 +++ b/src/main/bots/bot-group-delivery.ts
 @@ -28,6 +28,7 @@ import { deliverRemoteAsks } from './bot-group-remote'
@@ -10,13 +10,19 @@ index b5e835f63d0..126217d3f2e 100644
  import type { NaturalHumanMessageInput } from './bot-group-natural-state'
  
  export type SendBotGroupMessageOptions = {
-@@ -169,12 +170,24 @@ export async function deliverTurn(
+@@ -166,14 +167,32 @@ export async function deliverTurn(
      const original =
        (message.mentioned && message.rootRequestId && groups.store.message(message.rootRequestId)) ||
        message
 +    const group = groups.store.get(message.groupId)
 +    let participationHistory: string | undefined
-+    if (!run && message.automationRun === undefined && !turn.mailbox && isNaturalReplyMode(group)) {
++    if (
++      !run &&
++      !message.command &&
++      message.automationRun === undefined &&
++      !turn.mailbox &&
++      isNaturalReplyMode(group)
++    ) {
 +      const bot = groups.runtime.bots.list().find((entry) => entry.id === turn.botId)
 +      if (bot) {
 +        participationHistory =
@@ -25,19 +31,21 @@ index b5e835f63d0..126217d3f2e 100644
 +            .catch(() => null)) ?? undefined
 +      }
 +    }
-     const body = botGroupTurnBody({
-       message,
-       original,
-       botName: turn.botName,
--      roomName: botGroupRoomTitle(groups.store.get(message.groupId), message.threadId),
-+      roomName: botGroupRoomTitle(group, message.threadId),
-       context,
-+      ...(participationHistory ? { participationHistory } : {}),
-       run
-     })
+     const body = message.command
+       ? structuredAgentSessionCompactBody(message.command.instructions)
+       : botGroupTurnBody({
+           message,
+           original,
+           botName: turn.botName,
+-          roomName: botGroupRoomTitle(groups.store.get(message.groupId), message.threadId),
++          roomName: botGroupRoomTitle(group, message.threadId),
+           context,
++          ...(participationHistory ? { participationHistory } : {}),
+           run
+         })
      const outcome = await sendGroupTurnInMode(groups, message, run, {
 diff --git a/src/main/bots/bot-group-natural-bids.ts b/src/main/bots/bot-group-natural-bids.ts
-index 578bf46759a..96c0e1ef075 100644
+index af4874c7cfd..7413fab4e1b 100644
 --- a/src/main/bots/bot-group-natural-bids.ts
 +++ b/src/main/bots/bot-group-natural-bids.ts
 @@ -9,6 +9,7 @@ import {
@@ -1462,7 +1470,7 @@ index 2702eaa44e0..f5ef4a8a72b 100644
        roomId: run.cycle.roomId,
        rootSequence: run.cycle.rootSequence,
 diff --git a/src/main/bots/bot-group-participation-cli-harnesses.ts b/src/main/bots/bot-group-participation-cli-harnesses.ts
-index 0831a172e3d..809d737888f 100644
+index cb3dc250a8c..8e4a688c1a2 100644
 --- a/src/main/bots/bot-group-participation-cli-harnesses.ts
 +++ b/src/main/bots/bot-group-participation-cli-harnesses.ts
 @@ -70,11 +70,23 @@ const ClaudeJsonEnvelopeSchema = lazyZodSchema(() =>
@@ -4582,10 +4590,10 @@ index 00000000000..1768d572c90
 +  })
 +})
 diff --git a/src/shared/bots/bot-group-mentions.ts b/src/shared/bots/bot-group-mentions.ts
-index 8fa79313928..38a2880d9b5 100644
+index a3b1a184598..3362ee516b3 100644
 --- a/src/shared/bots/bot-group-mentions.ts
 +++ b/src/shared/bots/bot-group-mentions.ts
-@@ -28,7 +28,8 @@ const GLUED_END =
+@@ -30,7 +30,8 @@ const GLUED_END =
    /^[\p{sc=Han}\p{sc=Hiragana}\p{sc=Katakana}\p{sc=Hangul}\uFF0C\u3001\u3002\uFF1A\uFF1B\uFF01\uFF1F\uFF09]/u
  // A reply's `@Name` ends wherever no word character follows, or at glued CJK as in messages.
  const REPLY_MENTION_END = /^(?![\p{L}\p{N}_])/u
@@ -4596,10 +4604,10 @@ index 8fa79313928..38a2880d9b5 100644
  const QUOTED_STRINGS = /\u201c[^\u201d]*\u201d|"[^"\n]*"/gu
  // Code and quoted prose is data, never an address; blanked to keep every offset in place.
 diff --git a/src/shared/bots/bot-group.ts b/src/shared/bots/bot-group.ts
-index a7c35d595dc..275809c0009 100644
+index 8631a506a71..c7867b2e114 100644
 --- a/src/shared/bots/bot-group.ts
 +++ b/src/shared/bots/bot-group.ts
-@@ -199,6 +199,7 @@ export function botGroupContext(
+@@ -203,6 +203,7 @@ export function botGroupContext(
        ? []
        : [
            {
@@ -4607,7 +4615,7 @@ index a7c35d595dc..275809c0009 100644
              author: message.author,
              text: message.text,
              ...(message.images?.length
-@@ -209,7 +210,14 @@ export function botGroupContext(
+@@ -213,7 +214,14 @@ export function botGroupContext(
      ...message.turns.flatMap((turn) => {
        const text = completed.get(turn.operationId)
        return text && turn.botId !== local?.botId

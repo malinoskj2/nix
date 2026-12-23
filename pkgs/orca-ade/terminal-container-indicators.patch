@@ -1,5 +1,5 @@
 diff --git a/src/main/daemon/protocol/daemon-stream-events.ts b/src/main/daemon/protocol/daemon-stream-events.ts
-index b133a6d6dc7..91cfc3b0425 100644
+index 171b3ece08c..28e14023f50 100644
 --- a/src/main/daemon/protocol/daemon-stream-events.ts
 +++ b/src/main/daemon/protocol/daemon-stream-events.ts
 @@ -55,6 +55,7 @@ export type DataGapEvent = {
@@ -377,7 +377,7 @@ index 00000000000..1f29fabcfed
 +  return <ContainerBadge names={names} className={className} />
 +}
 diff --git a/src/renderer/src/components/dashboard/DashboardAgentRow.tsx b/src/renderer/src/components/dashboard/DashboardAgentRow.tsx
-index 50e1225b3e6..8db6063d08c 100644
+index d9e44639424..62f98452088 100644
 --- a/src/renderer/src/components/dashboard/DashboardAgentRow.tsx
 +++ b/src/renderer/src/components/dashboard/DashboardAgentRow.tsx
 @@ -1,3 +1,4 @@
@@ -385,7 +385,7 @@ index 50e1225b3e6..8db6063d08c 100644
  import React, { useState, useCallback } from 'react'
  import { cn } from '@/lib/class-names'
  import {
-@@ -353,6 +354,7 @@ const DashboardAgentRow = React.memo(function DashboardAgentRow({
+@@ -354,6 +355,7 @@ const DashboardAgentRow = React.memo(function DashboardAgentRow({
              <AgentTypeIcon agentType={agent.agentType} size={14} />
            </span>
          )}
@@ -394,7 +394,7 @@ index 50e1225b3e6..8db6063d08c 100644
            // Why: title and chip split only what the fixed controls leave, so neither can push out the Send button.
            <span className="flex min-w-0 flex-1 items-center gap-1.5">
 diff --git a/src/renderer/src/components/sidebar/workspace-card/activity/worktree-card-compact-agent-row.tsx b/src/renderer/src/components/sidebar/workspace-card/activity/worktree-card-compact-agent-row.tsx
-index f1dcbd132ec..5930bbe7947 100644
+index c079907d499..8fc487593d9 100644
 --- a/src/renderer/src/components/sidebar/workspace-card/activity/worktree-card-compact-agent-row.tsx
 +++ b/src/renderer/src/components/sidebar/workspace-card/activity/worktree-card-compact-agent-row.tsx
 @@ -1,3 +1,4 @@
@@ -402,7 +402,7 @@ index f1dcbd132ec..5930bbe7947 100644
  import React, { useCallback, useState } from 'react'
  import { DashboardAgentChildDisclosure } from '@/components/dashboard/rows/DashboardAgentChildDisclosure'
  import { AGENT_ROW_TITLE_BESIDE_MODEL_CHIP } from '@/components/dashboard/rows/agent-row-title-floor'
-@@ -286,6 +287,7 @@ export const CompactAgentRow = React.memo(function CompactAgentRow({
+@@ -288,6 +289,7 @@ export const CompactAgentRow = React.memo(function CompactAgentRow({
              progress={presentation.progress}
              unread={isUnvisited}
            />
@@ -431,7 +431,7 @@ index f0bf6620ee3..93fd9568907 100644
 +  )
  }
 diff --git a/src/renderer/src/components/tab-bar/terminal-tabs/TerminalTabLeadingIcon.tsx b/src/renderer/src/components/tab-bar/terminal-tabs/TerminalTabLeadingIcon.tsx
-index 429394485a8..39831ac0e66 100644
+index 84429a18216..7f6ca2c7a3d 100644
 --- a/src/renderer/src/components/tab-bar/terminal-tabs/TerminalTabLeadingIcon.tsx
 +++ b/src/renderer/src/components/tab-bar/terminal-tabs/TerminalTabLeadingIcon.tsx
 @@ -1,3 +1,5 @@
@@ -503,7 +503,7 @@ index c13db1c2db5..4984808955c 100644
            }
          })
 diff --git a/src/renderer/src/components/terminal-pane/titles/TerminalPaneHeaderOverlay.tsx b/src/renderer/src/components/terminal-pane/titles/TerminalPaneHeaderOverlay.tsx
-index 8f2c9a0d1bb..650c660a61e 100644
+index 6f99d6376a7..49c0278db12 100644
 --- a/src/renderer/src/components/terminal-pane/titles/TerminalPaneHeaderOverlay.tsx
 +++ b/src/renderer/src/components/terminal-pane/titles/TerminalPaneHeaderOverlay.tsx
 @@ -1,3 +1,4 @@
@@ -511,12 +511,12 @@ index 8f2c9a0d1bb..650c660a61e 100644
  import { TerminalPaneRecentImages } from './TerminalRecentImages'
  import { useAppStoreKey } from '@/store/use-app-store-keys'
  import type { PaneTitleOverlayRect } from './pane-title-overlay-rects'
-@@ -238,6 +239,7 @@ export default function TerminalPaneHeaderOverlay({
+@@ -236,6 +237,7 @@ export default function TerminalPaneHeaderOverlay({
                    {title}
                  </button>
                ) : null}
 +              <PaneContainerBadge paneKey={makePaneKey(tabId, pane.leafId)} />
-               {paneCount > 1 && !isChromeless && (
+               {canDrag && !isChromeless && (
                  <div
                    className="pane-title-drag-handle"
 diff --git a/src/renderer/src/lib/terminal-container-state.test.ts b/src/renderer/src/lib/terminal-container-state.test.ts

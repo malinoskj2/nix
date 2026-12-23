@@ -1,8 +1,8 @@
 diff --git a/src/main/bots/bot-home.ts b/src/main/bots/bot-home.ts
-index 76095350919..48d03186ada 100644
+index 46c6e9a01a3..c38891c6625 100644
 --- a/src/main/bots/bot-home.ts
 +++ b/src/main/bots/bot-home.ts
-@@ -247,6 +247,7 @@ export function generatedBotHomeFiles(bot: Bot): BotHomeFile[] {
+@@ -249,6 +249,7 @@ export function generatedBotHomeFiles(bot: Bot): BotHomeFile[] {
            // the two is still at least every revision a write acknowledged.
            ...(bot.avatarRevision ? { avatarRevision: bot.avatarRevision } : {}),
            members: bot.members,
@@ -163,10 +163,10 @@ index 4b3129146a9..9546f1022e4 100644
            <BotNowLine
              bot={bot}
 diff --git a/src/renderer/src/components/bots/BotRow.tsx b/src/renderer/src/components/bots/BotRow.tsx
-index 720db48e80a..7d92124c322 100644
+index cf66faf1abe..356225681c8 100644
 --- a/src/renderer/src/components/bots/BotRow.tsx
 +++ b/src/renderer/src/components/bots/BotRow.tsx
-@@ -127,6 +127,7 @@ export function BotRow({
+@@ -130,6 +130,7 @@ export function BotRow({
          entryKey={purposeKey}
          avatar={<BotAvatar bot={bot} className="size-8 rounded-md text-sm" />}
          name={bot.name}
@@ -232,26 +232,26 @@ index 24a014bc370..153696a5a96 100644
              <span className="ml-auto flex shrink-0 items-center">
                <WindowMarkerBadge windowKey={markerWindowKey} variant="icon" focusable={false} />
 diff --git a/src/renderer/src/components/bots/BotSidebarRow.tsx b/src/renderer/src/components/bots/BotSidebarRow.tsx
-index 6cb227cea2e..d945d1bcea2 100644
+index 4d8ca43e735..4f0ca6b9c36 100644
 --- a/src/renderer/src/components/bots/BotSidebarRow.tsx
 +++ b/src/renderer/src/components/bots/BotSidebarRow.tsx
-@@ -12,6 +12,7 @@ import { useAppStoreFields } from '@/store/use-app-store-keys'
+@@ -10,6 +10,7 @@ import type { WorktreeStatus } from '../../../../shared/worktree/row-display/wor
+ import { cn } from '@/lib/class-names'
+ import { useAppStoreFields } from '@/store/use-app-store-keys'
  import { selectDrawsWorktreeCardV2 } from '@/store/appearance/worktree-card-style'
- import StatusIndicator from '@/components/sidebar/workspace-card/surface/StatusIndicator'
- import { getWorktreeStatusLabel } from '@/lib/workspace/activity/worktree-status'
 +import type { BotRole } from '../../../../shared/bots/bot-role'
  import type { ExecutionHostId } from '../../../../shared/execution-host/execution-host'
  import {
    BotAvatarStatusBadge,
-@@ -22,6 +23,7 @@ import { BotBatchContextMenuContent } from './BotBatchContextMenu'
- import { BotSidebarRowMenuContent } from './BotRowContextMenu'
+@@ -21,6 +22,7 @@ import { BotSidebarRowMenuContent } from './BotRowContextMenu'
+ import { BOT_ROW_END_CLASS_NAME, BotRowText, type BotRowFold, type BotRowMark } from './BotRowText'
  import type { BotSidebarRowSelection, BotSidebarSelectionEntry } from './use-bot-sidebar-selection'
  import type { UsageLimitStopBadgeTip } from './BotUsageLimitMark'
 +import { BotNameWithRole } from './bot-role'
  
  export type { BotSidebarRowSelection }
  
-@@ -37,6 +39,7 @@ export type BotSidebarRowProps = {
+@@ -36,6 +38,7 @@ export type BotSidebarRowProps = {
    windowBadge?: React.ReactNode
    /** Set when this row is a marker for a bot owned by another window. */
    windowMarkerKey?: string | null
@@ -267,67 +267,67 @@ index 6cb227cea2e..d945d1bcea2 100644
    workspaceId,
    hostId,
    status,
-@@ -245,30 +249,36 @@ export function BotSidebarRow({
-               >
-                 <div className="flex min-w-0 flex-1 flex-col justify-center">
-                   <div className="flex min-w-0 items-center gap-1.5">
--                    <WorktreeTitleInlineRename
--                      displayName={name}
--                      showUnreadEmphasis={!isWindowMarker && isUnread}
--                      dimReadTitle={!isWindowMarker}
--                      className="text-[13px] leading-5"
--                      editingClassName="flex-1"
--                      editingPresentation="field"
--                      inputClassName="h-5 focus-visible:ring-inset"
--                      onEditingChange={(editing) => {
--                        setRenaming(editing)
--                        if (editing) {
--                          setHoverOpen(false)
--                        }
--                      }}
--                      onRename={onRename}
--                      disabled={actionsDisabled}
--                      // The hover card already shows the full name.
--                      titleWrapper={(title) => title}
--                      beginEditing={renameRequested || beginRename}
--                      onBeginEditingConsumed={() => {
--                        setRenameRequested(false)
--                        onBeginRenameConsumed?.()
--                      }}
--                    />
-+                    <BotNameWithRole
-+                      role={role}
-+                      roleClassName="text-[11px] leading-5"
-+                      className={renaming ? 'flex-1' : undefined}
-+                    >
-+                      <WorktreeTitleInlineRename
-+                        displayName={name}
-+                        showUnreadEmphasis={!isWindowMarker && isUnread}
-+                        dimReadTitle={!isWindowMarker}
-+                        className="text-[13px] leading-5"
-+                        editingClassName="flex-1"
-+                        editingPresentation="field"
-+                        inputClassName="h-5 focus-visible:ring-inset"
-+                        onEditingChange={(editing) => {
-+                          setRenaming(editing)
-+                          if (editing) {
-+                            setHoverOpen(false)
-+                          }
-+                        }}
-+                        onRename={onRename}
-+                        disabled={actionsDisabled}
-+                        // The hover card already shows the full name.
-+                        titleWrapper={(title) => title}
-+                        beginEditing={renameRequested || beginRename}
-+                        onBeginEditingConsumed={() => {
-+                          setRenameRequested(false)
-+                          onBeginRenameConsumed?.()
-+                        }}
-+                      />
-+                    </BotNameWithRole>
-                     {renaming ? null : (
-                       <>
-                         {nameMark}
+@@ -263,30 +267,36 @@ export function BotSidebarRow({
+                         fold
+                       })}
+                 >
+-                  <WorktreeTitleInlineRename
+-                    displayName={name}
+-                    showUnreadEmphasis={!isWindowMarker && isUnread}
+-                    dimReadTitle={!isWindowMarker}
+-                    className="text-[13px] leading-5"
+-                    editingClassName="flex-1"
+-                    editingPresentation="field"
+-                    inputClassName="h-5 focus-visible:ring-inset"
+-                    onEditingChange={(editing) => {
+-                      setRenaming(editing)
+-                      if (editing) {
+-                        setHoverOpen(false)
+-                      }
+-                    }}
+-                    onRename={onRename}
+-                    disabled={actionsDisabled}
+-                    // The hover card already shows the full name.
+-                    titleWrapper={(title) => title}
+-                    beginEditing={renameRequested || beginRename}
+-                    onBeginEditingConsumed={() => {
+-                      setRenameRequested(false)
+-                      onBeginRenameConsumed?.()
+-                    }}
+-                  />
++                  <BotNameWithRole
++                    role={role}
++                    roleClassName="text-[11px] leading-5"
++                    className={renaming ? 'flex-1' : undefined}
++                  >
++                    <WorktreeTitleInlineRename
++                      displayName={name}
++                      showUnreadEmphasis={!isWindowMarker && isUnread}
++                      dimReadTitle={!isWindowMarker}
++                      className="text-[13px] leading-5"
++                      editingClassName="flex-1"
++                      editingPresentation="field"
++                      inputClassName="h-5 focus-visible:ring-inset"
++                      onEditingChange={(editing) => {
++                        setRenaming(editing)
++                        if (editing) {
++                          setHoverOpen(false)
++                        }
++                      }}
++                      onRename={onRename}
++                      disabled={actionsDisabled}
++                      // The hover card already shows the full name.
++                      titleWrapper={(title) => title}
++                      beginEditing={renameRequested || beginRename}
++                      onBeginEditingConsumed={() => {
++                        setRenameRequested(false)
++                        onBeginRenameConsumed?.()
++                      }}
++                    />
++                  </BotNameWithRole>
+                   {renaming ? null : (
+                     <WorktreeCardNotificationsMutedBadge worktreeId={workspaceId} />
+                   )}
 diff --git a/src/renderer/src/components/bots/bot-role.tsx b/src/renderer/src/components/bots/bot-role.tsx
 new file mode 100644
 index 00000000000..18a0db5270b
@@ -590,7 +590,7 @@ index f07d54bf2d6..23e88a4e46a 100644
    return [
      entry.server
 diff --git a/src/shared/bots/bot-record-schemas.ts b/src/shared/bots/bot-record-schemas.ts
-index 27ed920c68e..33bdb57ff5b 100644
+index e896c8c901a..8d254a90c3b 100644
 --- a/src/shared/bots/bot-record-schemas.ts
 +++ b/src/shared/bots/bot-record-schemas.ts
 @@ -1,3 +1,4 @@
@@ -624,6 +624,18 @@ index 00000000000..70cdfdc709d
 +] as const
 +export const BotRoleSchema = z.enum(BOT_ROLES)
 +export type BotRole = z.infer<typeof BotRoleSchema>
+diff --git a/src/shared/bots/bot-wake-connection.test.ts b/src/shared/bots/bot-wake-connection.test.ts
+index b48a77dd3d2..38d74bc4233 100644
+--- a/src/shared/bots/bot-wake-connection.test.ts
++++ b/src/shared/bots/bot-wake-connection.test.ts
+@@ -13,6 +13,7 @@ import { makeTestBot } from './bot.test-fixture'
+ const BOT_FIELD_WAKE_CLASSIFICATION: Record<keyof Bot, 'wake' | 'other'> = {
+   id: 'other',
+   name: 'other',
++  role: 'other',
+   hostId: 'other',
+   folder: 'other',
+   folderWorkspaceId: 'other',
 diff --git a/src/shared/rpc-contract/bots-lifecycle-params.ts b/src/shared/rpc-contract/bots-lifecycle-params.ts
 index fa7728e1042..c9abf4dab4a 100644
 --- a/src/shared/rpc-contract/bots-lifecycle-params.ts
@@ -642,7 +654,7 @@ index fa7728e1042..c9abf4dab4a 100644
          slackMirror: z.boolean().optional()
        })
 diff --git a/src/shared/rpc-contract/bots-params.ts b/src/shared/rpc-contract/bots-params.ts
-index c4f63275148..21d2704102b 100644
+index cc5ca27b92e..25537223c62 100644
 --- a/src/shared/rpc-contract/bots-params.ts
 +++ b/src/shared/rpc-contract/bots-params.ts
 @@ -5,10 +5,10 @@ import {
@@ -659,7 +671,7 @@ index c4f63275148..21d2704102b 100644
  } from '../bot-types'
  import { botMembersFullError, planBotMemberAdds } from '../bots/bot-member-capacity'
  import { BotTakeOverSchema } from '../bots/bot-take-over'
-@@ -236,6 +236,7 @@ export function applyBotUpdates(bot: Bot, updates: BotHostUpdates): Bot {
+@@ -237,6 +237,7 @@ export function applyBotUpdates(bot: Bot, updates: BotHostUpdates): Bot {
      cancelledWait,
      lookAtRevision,
      lookAtEpoch,
@@ -667,7 +679,7 @@ index c4f63275148..21d2704102b 100644
      ...rest
    } = updates
    const next: Bot = { ...bot, ...rest }
-@@ -330,6 +331,11 @@ export function applyBotUpdates(bot: Bot, updates: BotHostUpdates): Bot {
+@@ -331,6 +332,11 @@ export function applyBotUpdates(bot: Bot, updates: BotHostUpdates): Bot {
    } else if (permissionMode !== undefined) {
      next.permissionMode = permissionMode
    }
@@ -679,15 +691,3 @@ index c4f63275148..21d2704102b 100644
    if (launch) {
      next.launch = launch
    } else if (launch === null || (rest.agent !== undefined && rest.agent !== bot.agent)) {
-diff --git a/src/shared/bots/bot-wake-connection.test.ts b/src/shared/bots/bot-wake-connection.test.ts
-index 8ebd9a5450e..ddad5072566 100644
---- a/src/shared/bots/bot-wake-connection.test.ts
-+++ b/src/shared/bots/bot-wake-connection.test.ts
-@@ -13,6 +13,7 @@ import { makeTestBot } from './bot.test-fixture'
- const BOT_FIELD_WAKE_CLASSIFICATION: Record<keyof Bot, 'wake' | 'other'> = {
-   id: 'other',
-   name: 'other',
-+  role: 'other',
-   hostId: 'other',
-   folder: 'other',
-   folderWorkspaceId: 'other',

@@ -727,7 +727,7 @@ index 00000000000..65572fa583d
 +})
 diff --git a/src/main/native-chat/agent-session-journal/journal-domain-lifecycle.test-fixture.ts b/src/main/native-chat/agent-session-journal/journal-domain-lifecycle.test-fixture.ts
 new file mode 100644
-index 00000000000..8a9ec6629b3
+index 00000000000..c2b75d190d4
 --- /dev/null
 +++ b/src/main/native-chat/agent-session-journal/journal-domain-lifecycle.test-fixture.ts
 @@ -0,0 +1,76 @@
@@ -740,7 +740,7 @@ index 00000000000..8a9ec6629b3
 +import type { JournalWriterHostFacts } from './journal-writer-host-facts'
 +import { codexProviderHandle } from '../../../shared/agent-session/lifecycle/provider-handles/agent-session-provider-handle-encoding'
 +import { migrateJournalDomainSchema } from './journal-domain-schema'
-+import { JOURNAL_ENDED_TURN_COUNTS_SCHEMA } from './database/journal-ended-turn-counts'
++import { installJournalEndedTurnCounts } from './database/journal-ended-turn-counts'
 +import { JournalSqlCommand } from './journal-sql-command'
 +import { JournalSqlBatch } from './journal-sql-batch'
 +
@@ -768,7 +768,7 @@ index 00000000000..8a9ec6629b3
 +  let db = new Database(filename)
 +  migrateJournalDomainSchema(db)
 +  // As the journal SQL worker opens it.
-+  db.exec(JOURNAL_ENDED_TURN_COUNTS_SCHEMA)
++  installJournalEndedTurnCounts(db)
 +  db.prepare(
 +    `INSERT INTO journal_chat_state(session_id,workspace_id,epoch,highest_fence) VALUES(?,'workspace','epoch',1)`
 +  ).run(sessionId)

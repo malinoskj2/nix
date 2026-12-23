@@ -519,8 +519,12 @@ Treat a bump as a hardware change and test it on the device.
   share that file. Over SSH it writes the same file on the remote, which the
   agent sandbox's `claude` wrapper loads; the remote's orcad comes unpatched
   from the template, so it doesn't add the flag itself. Upstream Claude launches
-  move often, so check every one still gets the flag, not just the build. Also
-  rebase
+  move often, so check every one still gets the flag, not just the build. Since
+  1.4.320 a new profile installs no agent hooks until someone chooses in the
+  app, and each agent has its own switch; the patch follows both, and keeps the
+  flag on terminals opened while that choice is pending. Upstream's tests that
+  expect `ORCA_CLAUDE_HOOK_PLUGIN_DIR` (`claude-sideload-gate`,
+  `plugin-agent-hook-consent`) fail against it by design. Also rebase
   [`pending-below-main.patch`](../pkgs/orca-ade/pending-below-main.patch), which
   puts a workspace being created below its project's main worktree instead of
   above it, and
@@ -531,10 +535,10 @@ Treat a bump as a hardware change and test it on the device.
   the bot's settings and shown in smaller, dim italics after its name on the
   Bots sidebar's cards and search results, the bot panel's header and the
   settings card. A role that doesn't fit whole is hidden, never truncated, and
-  moves to the name's tooltip. Unfolded bot rows also drop the fold strip's
-  width at rest at every width, as upstream does only below 15rem; the role's
-  fit counts the strip's hover width (`foldStripReserve` in `BotRow.tsx`), so
-  check a role neither appears nor hides on hover when Orca changes that strip.
+  moves to the name's tooltip. Since 1.4.320 a sidebar row's name sits in
+  upstream's `BotRowText`, whose hover controls fade over the row's end without
+  taking width, so check a role neither appears nor hides on hover when Orca
+  changes that row.
   The patch also moves `applyBotMemberUpdates` into `bot-member-capacity.ts` to
   keep `bots-params.ts` under upstream's line limit. It is saved as `role` on
   the bot in Orca's profile and in the home's `bot.json`; a missing or unknown
@@ -739,7 +743,10 @@ Treat a bump as a hardware change and test it on the device.
   failures (`bot-turn-ended.ts`), the runtime's update, delete and remove-bot
   methods and a new `appendBotGroupTurn` store method. If upstream moves any of
   these, follow it, and check that the All, Mentions and single-bot modes still
-  reserve every turn when the post is stored. Rebase
+  reserve every turn when the post is stored. A `/compact` post is a command,
+  not a conversation: it reserves a turn for exactly the bots it names in every
+  mode, starts no Natural cycle and stays out of the bids' history. A turn whose
+  cut-off answer Orca continues settles only once the answer ends. Rebase
   [`bot-group-natural-participation-history.patch`](../pkgs/orca-ade/bot-group-natural-participation-history.patch)
   after it. It keeps per-bot Natural participation history in each local bot's
   own `PARTICIPATION.md` (separate from `MEMORY.md`), retaining the 50 most
@@ -851,7 +858,9 @@ Treat a bump as a hardware change and test it on the device.
   the host Git guard included. The wrapper sets upstream's kill switch,
   `ORCA_DISABLE_BUN_AOT_RUNTIME=1`, and `postPatch` removes the CLI launcher's
   branch; check that both still cover every place that runs that binary (`rg
-  resolveDesktopBunAotRuntimePath src`).
+  resolveDesktopBunAotRuntimePath src`). As of 1.4.320 that policy
+  (`config/bun-aot-policy/`) enrolls every Linux install, so these two switches
+  are all that keeps the patches in effect.
   `telemetryOptedIn` forces only `telemetry.optedIn` when a profile loads, since
   that block also holds the install ID and cohorts. Nothing is sent either way:
   telemetry needs the PostHog key and build identity that only upstream's CI

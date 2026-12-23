@@ -85,7 +85,7 @@ index 7011929e0b2..0d4bc422a5b 100644
      }
      const keepOpenState =
 diff --git a/src/cli/specs/orchestration-worker-specs.ts b/src/cli/specs/orchestration-worker-specs.ts
-index fe0ef6e6009..1a21c6fc12b 100644
+index c7918ba70bd..288ea4df000 100644
 --- a/src/cli/specs/orchestration-worker-specs.ts
 +++ b/src/cli/specs/orchestration-worker-specs.ts
 @@ -6,13 +6,14 @@ export const ORCHESTRATION_WORKER_COMMAND_SPECS: CommandSpec[] = [
@@ -116,11 +116,11 @@ index fe0ef6e6009..1a21c6fc12b 100644
        '--for <message id> links the worker to a question you took and are starting it to answer. The start never fails on it: the receipt says when the question could not be linked, and why.',
        'With --spec and no bound Run, a coordinator gets a new Run bound to it, named after the Task title; the receipt names the Run it created or joined.',
 diff --git a/src/main/bots/bot-structured-session-wiring.ts b/src/main/bots/bot-structured-session-wiring.ts
-index e6b99c82782..44b753a124e 100644
+index 3030fe36844..faabfa1de59 100644
 --- a/src/main/bots/bot-structured-session-wiring.ts
 +++ b/src/main/bots/bot-structured-session-wiring.ts
-@@ -10,7 +10,7 @@ import type { StructuredAgentSessionRuntimeDeps } from '../runtime/agent-session
- import { botHomeFolder, localBotHomeFilesystem } from './bot-home'
+@@ -11,7 +11,7 @@ import { botHomeFolder, localBotHomeFilesystem } from './bot-home'
+ import { createBotContextClearedHook } from './bot-home-clear'
  import type { botEffectiveLaunchOptions } from './bot-start-options'
  import type { NewChatPermissionSettings } from '../../shared/agent-launch/permissions/agent-chat-permission-mode'
 -import { desktopVoiceOwnerTurn } from './desktop-voice-continuations'
@@ -128,7 +128,7 @@ index e6b99c82782..44b753a124e 100644
  import type { BotChatRow } from '../../shared/bots/bot-chat-row'
  import { createBotLookupIndex } from '../../shared/bots/bot-lookup-index'
  import type { BotLookAroundStore } from './bot-look-around-store'
-@@ -24,7 +24,10 @@ import {
+@@ -25,7 +25,10 @@ import {
  } from '../mcp-servers/session-mcp-launch'
  import { sessionHostMcpDelivered } from '../mcp-servers/session-host-mcp-delivery'
  import { createBotTurnContext } from './bot-turn-context'
@@ -140,7 +140,7 @@ index e6b99c82782..44b753a124e 100644
  import type { BotChatJournal } from './bot-turn-rows'
  import { createBotOwnSkillsTurnSync } from './bot-own-skills-turn-sync'
  import type { BotTurnNotes } from './bot-turn-notes'
-@@ -303,7 +306,7 @@ export function botStructuredSessionWiring(
+@@ -306,7 +309,7 @@ export function botStructuredSessionWiring(
        ...turnContext,
        mentions,
        handedOver: (sessionId, message) => {
@@ -728,7 +728,7 @@ index d9cd9b4277e..2be847f080d 100644
        return { kind: operation.kind, list: readJournalDomainLatestTaskList(scope) }
      case 'run-mentions':
 diff --git a/src/main/native-chat/agent-session-journal/journal-domain-send-and-prompt-reads.ts b/src/main/native-chat/agent-session-journal/journal-domain-send-and-prompt-reads.ts
-index 658062220f8..8e3c0adbb59 100644
+index 22e366eb40a..dbba60d8ca1 100644
 --- a/src/main/native-chat/agent-session-journal/journal-domain-send-and-prompt-reads.ts
 +++ b/src/main/native-chat/agent-session-journal/journal-domain-send-and-prompt-reads.ts
 @@ -19,12 +19,14 @@ import { JOURNAL_ENDED_TURN_COUNTS } from './database/journal-ended-turn-counts'
@@ -1858,7 +1858,7 @@ index 1141e00bb7a..660c0be555a 100644
      resolvedWorktreeId: resolvedWorktreeId ?? null,
      name: params.name ?? null,
 diff --git a/src/main/runtime/rpc/methods/orchestration/worker/start/local-worker-start.ts b/src/main/runtime/rpc/methods/orchestration/worker/start/local-worker-start.ts
-index 6ec076e5979..df63d6fa59b 100644
+index 6ec076e5979..88b9c797a8a 100644
 --- a/src/main/runtime/rpc/methods/orchestration/worker/start/local-worker-start.ts
 +++ b/src/main/runtime/rpc/methods/orchestration/worker/start/local-worker-start.ts
 @@ -1,5 +1,9 @@
@@ -1972,7 +1972,7 @@ index 6ec076e5979..df63d6fa59b 100644
        bindTerminal()
        if (workerChat) {
          rebindReusedStructuredWorker(handle, db)
-@@ -268,8 +314,49 @@ export async function startLocalWorker(args: LocalWorkerStartRequest): Promise<u
+@@ -268,8 +314,53 @@ export async function startLocalWorker(args: LocalWorkerStartRequest): Promise<u
        fail: failStart
      })
    } catch (error) {
@@ -1988,7 +1988,11 @@ index 6ec076e5979..df63d6fa59b 100644
 +    ) {
 +      if (placed?.structuredSession) {
 +        const sessionId = placed.structuredSession.identity.sessionId
-+        const close = await closeStructuredAgentSessionChild(sessionId, { runtime, surface: null })
++        const close = await closeStructuredAgentSessionChild(sessionId, {
++          evictedBy: 'worker-start-failed',
++          runtime,
++          surface: null
++        })
 +        if (close.stopped) {
 +          releaseStructuredWorkerSession(sessionId, runtime)
 +        } else if (interrupted === 'stopping') {

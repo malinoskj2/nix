@@ -1,8 +1,8 @@
 diff --git a/src/main/native-chat/agent-session-wire/acquisition/structured-agent-session-acquisition.ts b/src/main/native-chat/agent-session-wire/acquisition/structured-agent-session-acquisition.ts
-index ac4eae2fae1..6e5a1763a42 100644
+index c4f41b9c108..59df71de856 100644
 --- a/src/main/native-chat/agent-session-wire/acquisition/structured-agent-session-acquisition.ts
 +++ b/src/main/native-chat/agent-session-wire/acquisition/structured-agent-session-acquisition.ts
-@@ -35,6 +35,7 @@ import type { AttachFlowInput } from './structured-agent-session-attach-flow'
+@@ -39,6 +39,7 @@ import type { AttachFlowInput } from './structured-agent-session-attach-flow'
  import '../startup/structured-agent-session-startup-attempt'
  import { mintStructuredAgentSessionStartupAttempt } from '../startup/structured-agent-session-startup-attempt-mint'
  import { noteAgentProcessChat } from '../../../memory/agent-process-registry'
@@ -10,14 +10,14 @@ index ac4eae2fae1..6e5a1763a42 100644
  import { LOCAL_EXECUTION_HOST_ID } from '../../../../shared/execution-host/execution-host'
  
  /** Runtime labels identify the holder, not process identity. */
-@@ -133,6 +134,7 @@ export async function acquireOwner(
+@@ -148,6 +149,7 @@ export async function acquireOwner(
        record.location.wslDistro === null
      ) {
        noteAgentProcessChat(acquired.process.pid, record.sessionId)
 +      noteSandboxDisplayChat(acquired.process.pid, record.sessionId)
      }
-     const proved = await input.store.proveOwner({
-       sessionId: record.sessionId,
+     if (target && record.provider === 'codex') {
+       const proof = acquired.launchAccount
 diff --git a/src/main/nix-sandbox-display/nix-sandbox-display-chats.ts b/src/main/nix-sandbox-display/nix-sandbox-display-chats.ts
 new file mode 100644
 index 00000000000..17e0e7e3374

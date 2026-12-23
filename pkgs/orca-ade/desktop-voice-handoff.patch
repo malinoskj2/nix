@@ -1,5 +1,5 @@
 diff --git a/src/cli/specs/bot.ts b/src/cli/specs/bot.ts
-index 2db9a6016ef..cac2372eaa4 100644
+index f5a2300d0a1..dcebd9aa081 100644
 --- a/src/cli/specs/bot.ts
 +++ b/src/cli/specs/bot.ts
 @@ -36,7 +36,7 @@ export const BOT_COMMAND_SPECS: CommandSpec[] = [
@@ -12,7 +12,7 @@ index 2db9a6016ef..cac2372eaa4 100644
      notes: [
        'Owner only. Continues the Home Chat by default; replies stay in the shared chat history. Reuse --request-id only when retrying the same send. --delivery now selects native steering, as the composer Steer action does, preserving approval and provider safety gates.'
 diff --git a/src/main/bots/bot-preamble.ts b/src/main/bots/bot-preamble.ts
-index 0e41286c2ca..44d96c93cf5 100644
+index f7ea1ec61d3..31865cafdc3 100644
 --- a/src/main/bots/bot-preamble.ts
 +++ b/src/main/bots/bot-preamble.ts
 @@ -94,7 +94,7 @@ const botCoreRules = (
@@ -621,7 +621,7 @@ index 5bc1744978d..eb6c59da1b4 100644
        handedOver: desktopVoiceOwnerMessage,
 diff --git a/src/main/runtime/orchestration/terminal-authority/structured-sessions/structured-chat-voice-handoff-recovery.test.ts b/src/main/runtime/orchestration/terminal-authority/structured-sessions/structured-chat-voice-handoff-recovery.test.ts
 new file mode 100644
-index 00000000000..9bedf705fc5
+index 00000000000..af2e6b08ebd
 --- /dev/null
 +++ b/src/main/runtime/orchestration/terminal-authority/structured-sessions/structured-chat-voice-handoff-recovery.test.ts
 @@ -0,0 +1,304 @@
@@ -752,7 +752,7 @@ index 00000000000..9bedf705fc5
 +  const original = await start(id, 'initial question')
 +  expect(await first).toMatchObject({ ok: true, result: { sessionId: id } })
 +  await finish(id, original.chat, original.turnId, 'Initial answer.')
-+  expect(await closeStructuredAgentSessionChild(id)).toMatchObject({ stopped: true })
++  expect(await closeStructuredAgentSessionChild(id, { evictedBy: 'tab-close' })).toMatchObject({ stopped: true })
 +  expect(await readBotChats(runtime, bot, null)).not.toContainEqual(expect.objectContaining({ id }))
 +  const next = send('after close')
 +  const reopened = await start(id, 'after close')
@@ -770,7 +770,7 @@ index 00000000000..9bedf705fc5
 +  const original = await start(id, 'initial question')
 +  expect(await first).toMatchObject({ ok: true, result: { sessionId: id } })
 +  await finish(id, original.chat, original.turnId, 'Initial answer.')
-+  expect(await closeStructuredAgentSessionChild(id)).toMatchObject({ stopped: true })
++  expect(await closeStructuredAgentSessionChild(id, { evictedBy: 'tab-close' })).toMatchObject({ stopped: true })
 +  publish.mockClear()
 +  const one = send('first after close')
 +  const two = send('second after close')
@@ -793,7 +793,7 @@ index 00000000000..9bedf705fc5
 +it('refuses a closed record at the Voice ID when it belongs to a different workspace', async () => {
 +  const { id, send, publish, create } = await fixture()
 +  await openChat(id, 'not-the-bot-home')
-+  expect(await closeStructuredAgentSessionChild(id)).toMatchObject({ stopped: true })
++  expect(await closeStructuredAgentSessionChild(id, { evictedBy: 'tab-close' })).toMatchObject({ stopped: true })
 +  expect(await send('Do not reuse a foreign chat')).toMatchObject({ ok: false })
 +  expect(publish).not.toHaveBeenCalled()
 +  expect(create).not.toHaveBeenCalled()
@@ -1196,7 +1196,7 @@ index 4db263ab185..e8a7f4a4614 100644
        const hex = operationId.slice(14)
        sessionId = `${hex.slice(0, 8)}-${hex.slice(8, 12)}-4${hex.slice(13, 16)}-8${hex.slice(17, 20)}-${hex.slice(20)}`
 diff --git a/src/shared/rpc-contract/bots-params.ts b/src/shared/rpc-contract/bots-params.ts
-index 5acb80f636d..c4f63275148 100644
+index fbeb3a933ee..cc5ca27b92e 100644
 --- a/src/shared/rpc-contract/bots-params.ts
 +++ b/src/shared/rpc-contract/bots-params.ts
 @@ -70,7 +70,7 @@ export const BotChatSend = z.object({

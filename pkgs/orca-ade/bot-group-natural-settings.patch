@@ -23,7 +23,7 @@ index ea705b25603..cda54fe6502 100644
            label: t('bots.groups.allBots', 'All bots'),
            icon: Users,
 diff --git a/mobile/src/bots/host-bots-operations.ts b/mobile/src/bots/host-bots-operations.ts
-index c52254d066f..4be9467ea73 100644
+index 59de5361b41..5a133f3b0e1 100644
 --- a/mobile/src/bots/host-bots-operations.ts
 +++ b/mobile/src/bots/host-bots-operations.ts
 @@ -28,6 +28,8 @@ export const phoneBotSchema = z.looseObject({
@@ -326,10 +326,10 @@ index 00000000000..b7237e7cde1
 +  return (cap === null ? rest : { ...rest, naturalMaxReplies: cap }) as T
 +}
 diff --git a/src/main/bots/bot-home.ts b/src/main/bots/bot-home.ts
-index 48d03186ada..4eef505e6fb 100644
+index c38891c6625..683bc7397d0 100644
 --- a/src/main/bots/bot-home.ts
 +++ b/src/main/bots/bot-home.ts
-@@ -248,6 +248,8 @@ export function generatedBotHomeFiles(bot: Bot): BotHomeFile[] {
+@@ -250,6 +250,8 @@ export function generatedBotHomeFiles(bot: Bot): BotHomeFile[] {
            ...(bot.avatarRevision ? { avatarRevision: bot.avatarRevision } : {}),
            members: bot.members,
            ...(bot.role ? { role: bot.role } : {}),
@@ -353,10 +353,10 @@ index 9ad5a0f7dcc..999e1a71af6 100644
      ...(input.avatarColor ? { avatarColor: input.avatarColor } : {}),
 diff --git a/src/main/bots/nix-natural-group-settings.test.ts b/src/main/bots/nix-natural-group-settings.test.ts
 new file mode 100644
-index 00000000000..56727589428
+index 00000000000..63d58f4f6b0
 --- /dev/null
 +++ b/src/main/bots/nix-natural-group-settings.test.ts
-@@ -0,0 +1,559 @@
+@@ -0,0 +1,560 @@
 +import { afterEach, describe, expect, it, vi } from 'vitest'
 +import {
 +  BOT_GROUP_NATURAL_MAX_REPLIES_DEFAULT,
@@ -753,7 +753,8 @@ index 00000000000..56727589428
 +
 +    expect(validateBotParticipationSettings('claude', 'auto', 'low')).toBeNull()
 +    expect(validateBotParticipationSettings('claude', 'haiku', undefined)).toBeNull()
-+    expect(validateBotParticipationSettings('claude', 'haiku', 'low')).not.toBeNull()
++    expect(validateBotParticipationSettings('claude', 'haiku', 'low')).toBeNull()
++    expect(validateBotParticipationSettings('claude', 'haiku', 'minimal')).not.toBeNull()
 +    expect(validateBotParticipationSettings('claude', 'sonnet', 'minimal')).not.toBeNull()
 +
 +    expect(validateBotParticipationSettings('antigravity', 'auto', 'minimal')).toBeNull()
@@ -777,7 +778,7 @@ index 00000000000..56727589428
 +
 +    expect(botParticipationModelChoices('claude').map((c) => c.id)).toContain('haiku')
 +    expect(botParticipationEffortChoices('codex', 'auto').map((c) => c.value)).toContain('minimal')
-+    expect(botParticipationEffortChoices('claude', 'haiku')).toEqual([])
++    expect(botParticipationEffortChoices('claude', 'haiku').map((c) => c.value)).toContain('low')
 +  })
 +
 +  it('keeps participation settings independent of speaking launch and clears stale settings on incompatible changes', () => {
@@ -811,14 +812,14 @@ index 00000000000..56727589428
 +    expect(switchedAgent.participationModel).toBeUndefined()
 +    expect(switchedAgent.participationEffort).toBeUndefined()
 +
-+    // Switching a Claude bot's participationModel from sonnet (low) to haiku drops incompatible effort.
++    // Switching a Claude bot's participationModel from sonnet (low) to haiku keeps an effort both take.
 +    const claudeSonnet = applyBotUpdates(switchedAgent, {
 +      participationModel: 'sonnet',
 +      participationEffort: 'low'
 +    })
 +    const claudeHaiku = applyBotUpdates(claudeSonnet, { participationModel: 'haiku' })
 +    expect(claudeHaiku.participationModel).toBe('haiku')
-+    expect(claudeHaiku.participationEffort).toBeUndefined()
++    expect(claudeHaiku.participationEffort).toBe('low')
 +  })
 +
 +  it('enforces owner-only and account isolation on bots.update and shared teammate views', async () => {
@@ -859,7 +860,7 @@ index 00000000000..56727589428
 +      updateBot(
 +        {
 +          botId: 'b1',
-+          updates: { agent: 'claude', participationModel: 'haiku', participationEffort: 'low' }
++          updates: { agent: 'claude', participationModel: 'haiku', participationEffort: 'minimal' }
 +        },
 +        makeCtx()
 +      )
@@ -1472,10 +1473,10 @@ index 00000000000..f4cc5a8c23f
 +}
 diff --git a/src/renderer/src/components/bots/nix-natural-group-settings.test.tsx b/src/renderer/src/components/bots/nix-natural-group-settings.test.tsx
 new file mode 100644
-index 00000000000..0f7dca58bc7
+index 00000000000..448fc2f4e3e
 --- /dev/null
 +++ b/src/renderer/src/components/bots/nix-natural-group-settings.test.tsx
-@@ -0,0 +1,524 @@
+@@ -0,0 +1,521 @@
 +// @vitest-environment happy-dom
 +import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 +import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -1871,7 +1872,7 @@ index 00000000000..0f7dca58bc7
 +    expect(update).toHaveBeenCalledWith({ participationEffort: 'minimal' })
 +  })
 +
-+  it('hides effort selector for models that do not support effort (Claude Haiku and Antigravity leveled)', () => {
++  it('offers Haiku its own efforts and hides the selector for leveled Antigravity models', () => {
 +    const update = vi.fn().mockResolvedValue(null)
 +    const haikuBot = makeBot({
 +      agent: 'claude',
@@ -1881,9 +1882,9 @@ index 00000000000..0f7dca58bc7
 +    const { container, rerender } = render(
 +      <BotParticipationSettings bot={haikuBot} update={update} />
 +    )
-+    expect(container.querySelectorAll('select[data-slot="mock-select-input"]')).toHaveLength(1)
++    expect(container.querySelectorAll('select[data-slot="mock-select-input"]')).toHaveLength(2)
 +
-+    // Switching from Claude Sonnet (with effort low) to Haiku clears participationEffort without touching launch.
++    // Switching from Claude Sonnet (with effort low) to Haiku keeps an effort both take, without touching launch.
 +    const sonnetBot = makeBot({
 +      agent: 'claude',
 +      participationModel: 'sonnet',
@@ -1895,10 +1896,7 @@ index 00000000000..0f7dca58bc7
 +    )
 +    expect(selects).toHaveLength(2)
 +    fireEvent.change(selects[0], { target: { value: 'haiku' } })
-+    expect(update).toHaveBeenCalledWith({
-+      participationModel: 'haiku',
-+      participationEffort: null
-+    })
++    expect(update).toHaveBeenCalledWith({ participationModel: 'haiku' })
 +
 +    // Leveled Antigravity model hides separate effort selector.
 +    const discovered: AgentSessionModelCatalogResult = {
@@ -2356,10 +2354,10 @@ index 05dc228a664..e4a5b3a2363 100644
  )
  
 diff --git a/src/shared/bots/bot-group-mentions.ts b/src/shared/bots/bot-group-mentions.ts
-index b6f1e5e4f09..d7d501f29c4 100644
+index 56923b61b34..a3b1a184598 100644
 --- a/src/shared/bots/bot-group-mentions.ts
 +++ b/src/shared/bots/bot-group-mentions.ts
-@@ -136,7 +136,7 @@ export function remoteMemberKey(member: Pick<BotGroupRemoteMember, 'environmentI
+@@ -138,7 +138,7 @@ export function remoteMemberKey(member: Pick<BotGroupRemoteMember, 'environmentI
  type RoomRoster = Pick<Room, 'members' | 'remoteMembers'>
  
  /** The room's members as mentions name them: local bots by id, remote ones by their key. */
@@ -2368,7 +2366,7 @@ index b6f1e5e4f09..d7d501f29c4 100644
    return [
      ...bots.filter((bot) => group.members.some((member) => member.botId === bot.id)),
      ...(group.remoteMembers ?? []).map((member) => ({
-@@ -146,7 +146,7 @@ function roomNamed(group: RoomRoster, bots: readonly Named[]): Named[] {
+@@ -148,7 +148,7 @@ function roomNamed(group: RoomRoster, bots: readonly Named[]): Named[] {
    ]
  }
  
@@ -2377,7 +2375,7 @@ index b6f1e5e4f09..d7d501f29c4 100644
    return [
      ...group.members.map((member) => member.botId),
      ...(group.remoteMembers ?? []).map(remoteMemberKey)
-@@ -292,41 +292,7 @@ export function botGroupDraftAudience(
+@@ -298,41 +298,7 @@ export function botGroupDraftAudience(
      : { ids: replyModeAudience(group), addressed: false }
  }
  
@@ -2462,10 +2460,10 @@ index 77dfa213346..36fdefaef58 100644
      sidebarOrder: z.number().int().nonnegative().optional(),
      /** Listed beside the record, never in it. Older hosts list neither. */
 diff --git a/src/shared/bots/bot-group-schema.ts b/src/shared/bots/bot-group-schema.ts
-index 300b622ade1..aa1e04a4ceb 100644
+index b9193e884f3..461bc10fb24 100644
 --- a/src/shared/bots/bot-group-schema.ts
 +++ b/src/shared/bots/bot-group-schema.ts
-@@ -12,8 +12,13 @@ import { lazyZodSchema } from '../schema/lazy-zod-schema'
+@@ -13,8 +13,13 @@ import { lazyZodSchema } from '../schema/lazy-zod-schema'
  import { BotGroupRemoteMemberSchema, StoredBotFailureSchema } from './bot-group-record-schema'
  
  export {
@@ -2480,10 +2478,10 @@ index 300b622ade1..aa1e04a4ceb 100644
    BotGroupRemoteBotsSchema,
    BotGroupRemoteMemberSchema,
 diff --git a/src/shared/bots/bot-group.ts b/src/shared/bots/bot-group.ts
-index 56b5041aac8..fec4fb482a6 100644
+index 02857eeaef4..8631a506a71 100644
 --- a/src/shared/bots/bot-group.ts
 +++ b/src/shared/bots/bot-group.ts
-@@ -43,6 +43,11 @@ export {
+@@ -45,6 +45,11 @@ export {
  } from './bot-group-turn-end'
  
  export {
@@ -2857,7 +2855,7 @@ index 00000000000..6482309ca01
 +  return null
 +}
 diff --git a/src/shared/bots/bot-record-schemas.ts b/src/shared/bots/bot-record-schemas.ts
-index 33bdb57ff5b..cae13541cc5 100644
+index 8d254a90c3b..d7206042f0d 100644
 --- a/src/shared/bots/bot-record-schemas.ts
 +++ b/src/shared/bots/bot-record-schemas.ts
 @@ -1,4 +1,5 @@
@@ -2877,6 +2875,19 @@ index 33bdb57ff5b..cae13541cc5 100644
      notifications: BotNotificationsSchema,
      members: z.array(BotMemberSchema).max(BOT_MAX_MEMBERS),
      shares: BotSharesSchema.optional().catch(undefined), // Orca accounts and invites; members: Slack/GitHub/Linear-only
+diff --git a/src/shared/bots/bot-wake-connection.test.ts b/src/shared/bots/bot-wake-connection.test.ts
+index 38d74bc4233..da7bb57453b 100644
+--- a/src/shared/bots/bot-wake-connection.test.ts
++++ b/src/shared/bots/bot-wake-connection.test.ts
+@@ -28,6 +28,8 @@ const BOT_FIELD_WAKE_CLASSIFICATION: Record<keyof Bot, 'wake' | 'other'> = {
+   permissionMode: 'other',
+   homePermissionFollowed: 'other',
+   launch: 'other',
++  participationModel: 'other',
++  participationEffort: 'other',
+   notifications: 'other',
+   members: 'other',
+   shares: 'other',
 diff --git a/src/shared/rpc-contract/bots-lifecycle-params.ts b/src/shared/rpc-contract/bots-lifecycle-params.ts
 index c9abf4dab4a..fc87a8d3f65 100644
 --- a/src/shared/rpc-contract/bots-lifecycle-params.ts
@@ -2913,7 +2924,7 @@ index c9abf4dab4a..fc87a8d3f65 100644
          members: z.array(BotMemberSchema).max(BOT_MAX_MEMBERS).optional(),
          /** Takes one person off Who can ask, on the host, so a concurrent edit is kept. */
 diff --git a/src/shared/rpc-contract/bots-params.ts b/src/shared/rpc-contract/bots-params.ts
-index 21d2704102b..955611be8d9 100644
+index 25537223c62..62893ec37db 100644
 --- a/src/shared/rpc-contract/bots-params.ts
 +++ b/src/shared/rpc-contract/bots-params.ts
 @@ -16,6 +16,7 @@ import { botLookAround, patchLookAround } from '../bots/bot-look-around'
@@ -2924,7 +2935,7 @@ index 21d2704102b..955611be8d9 100644
  import { OptionalBoolean, OptionalString, requiredString } from './rpc-param-primitives'
  import type { BotCreate, BotDelete, BotUpdate } from './bots-lifecycle-params'
  
-@@ -226,6 +227,8 @@ export function applyBotUpdates(bot: Bot, updates: BotHostUpdates): Bot {
+@@ -227,6 +228,8 @@ export function applyBotUpdates(bot: Bot, updates: BotHostUpdates): Bot {
    const {
      permissionMode,
      launch,
@@ -2933,7 +2944,7 @@ index 21d2704102b..955611be8d9 100644
      projectId,
      removeMember,
      removeMembers,
-@@ -336,12 +339,12 @@ export function applyBotUpdates(bot: Bot, updates: BotHostUpdates): Bot {
+@@ -337,12 +340,12 @@ export function applyBotUpdates(bot: Bot, updates: BotHostUpdates): Bot {
    } else if (role !== undefined) {
      next.role = role
    }
@@ -2950,16 +2961,3 @@ index 21d2704102b..955611be8d9 100644
 +  applyBotParticipationUpdates(next, { participationModel, participationEffort }, agentChanged)
 +  return agentChanged ? withUnrecordedBotHomeAgents(next, bot.agent) : next
  }
-diff --git a/src/shared/bots/bot-wake-connection.test.ts b/src/shared/bots/bot-wake-connection.test.ts
-index ddad5072566..08f1341174b 100644
---- a/src/shared/bots/bot-wake-connection.test.ts
-+++ b/src/shared/bots/bot-wake-connection.test.ts
-@@ -28,6 +28,8 @@ const BOT_FIELD_WAKE_CLASSIFICATION: Record<keyof Bot, 'wake' | 'other'> = {
-   permissionMode: 'other',
-   homePermissionFollowed: 'other',
-   launch: 'other',
-+  participationModel: 'other',
-+  participationEffort: 'other',
-   notifications: 'other',
-   members: 'other',
-   shares: 'other',

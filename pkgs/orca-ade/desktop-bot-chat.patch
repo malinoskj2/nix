@@ -76,7 +76,7 @@ index 20017c8c386..c55d4899fba 100644
        'A terminal agent can be read while Orca knows where its transcript is: while it is open, or asleep in a workspace. On Windows, a sleeping agent that ran in WSL can be read once its tab is reopened.'
      ],
 diff --git a/src/cli/specs/bot.ts b/src/cli/specs/bot.ts
-index e6da298dc99..af4460ed541 100644
+index 9249962f493..d56cf2dce43 100644
 --- a/src/cli/specs/bot.ts
 +++ b/src/cli/specs/bot.ts
 @@ -10,6 +10,13 @@ import { SLACK_MARKDOWN, SLACK_MENTION, TEXT_FILE } from './slack'
@@ -150,18 +150,18 @@ index d38fc6eceec..5e224495b0b 100644
    }
  
 diff --git a/src/main/bots/bot-structured-session-wiring.ts b/src/main/bots/bot-structured-session-wiring.ts
-index 6d616088a5b..e6b99c82782 100644
+index 9bb3d4aa77e..3030fe36844 100644
 --- a/src/main/bots/bot-structured-session-wiring.ts
 +++ b/src/main/bots/bot-structured-session-wiring.ts
-@@ -10,6 +10,7 @@ import type { StructuredAgentSessionRuntimeDeps } from '../runtime/agent-session
- import { botHomeFolder, localBotHomeFilesystem } from './bot-home'
+@@ -11,6 +11,7 @@ import { botHomeFolder, localBotHomeFilesystem } from './bot-home'
+ import { createBotContextClearedHook } from './bot-home-clear'
  import type { botEffectiveLaunchOptions } from './bot-start-options'
  import type { NewChatPermissionSettings } from '../../shared/agent-launch/permissions/agent-chat-permission-mode'
 +import { desktopVoiceOwnerTurn } from './desktop-voice-continuations'
  import type { BotChatRow } from '../../shared/bots/bot-chat-row'
  import { createBotLookupIndex } from '../../shared/bots/bot-lookup-index'
  import type { BotLookAroundStore } from './bot-look-around-store'
-@@ -23,7 +24,7 @@ import {
+@@ -24,7 +25,7 @@ import {
  } from '../mcp-servers/session-mcp-launch'
  import { sessionHostMcpDelivered } from '../mcp-servers/session-host-mcp-delivery'
  import { createBotTurnContext } from './bot-turn-context'
@@ -170,7 +170,7 @@ index 6d616088a5b..e6b99c82782 100644
  import type { BotChatJournal } from './bot-turn-rows'
  import { createBotOwnSkillsTurnSync } from './bot-own-skills-turn-sync'
  import type { BotTurnNotes } from './bot-turn-notes'
-@@ -78,6 +79,7 @@ export function botStructuredSessionWiring(
+@@ -79,6 +80,7 @@ export function botStructuredSessionWiring(
      requestTurnEnded?: (sessionId: string, turnId: string, ended?: TurnEndedVerdict) => void
      /** A turn's reply is final, before work it started finishes: a group member's goes to its room. */
      turnReplied: (sessionId: string, turnId: string) => void
@@ -178,7 +178,7 @@ index 6d616088a5b..e6b99c82782 100644
      /** The bots the host holds when this is installed; none when it has no store yet. */
      botsAtInstall?: readonly Bot[]
      /** What the bot's other chats did lately, as a turn of this chat may hear of it. */
-@@ -301,9 +303,11 @@ export function botStructuredSessionWiring(
+@@ -304,9 +306,11 @@ export function botStructuredSessionWiring(
        ...turnContext,
        mentions,
        handedOver: (sessionId, message) => {
@@ -1197,7 +1197,7 @@ index 9838624fb09..ea1cfc0b834 100644
    if (turnReplied) {
      // Held ends too: a reply is final when its turn ends, even if a later turn supersedes it before its work finishes.
 diff --git a/src/main/runtime/orca-runtime-bot-session-host.ts b/src/main/runtime/orca-runtime-bot-session-host.ts
-index 8da541de45a..104f0e5b27b 100644
+index 51f8d386afd..cbf9cb694db 100644
 --- a/src/main/runtime/orca-runtime-bot-session-host.ts
 +++ b/src/main/runtime/orca-runtime-bot-session-host.ts
 @@ -1,5 +1,6 @@
@@ -1391,7 +1391,7 @@ index f259091c1fd..91fdcd53674 100644
    })
  )
 diff --git a/src/shared/rpc-contract/bots-params.ts b/src/shared/rpc-contract/bots-params.ts
-index fea97ba71ac..996eb595b16 100644
+index 6182671e69d..3223d4469f7 100644
 --- a/src/shared/rpc-contract/bots-params.ts
 +++ b/src/shared/rpc-contract/bots-params.ts
 @@ -66,6 +66,13 @@ export const BotChatsSeen = lazyZodSchema(() =>
@@ -1409,7 +1409,7 @@ index fea97ba71ac..996eb595b16 100644
  export const BotChatReset = lazyZodSchema(() =>
    z.object({
 diff --git a/src/shared/rpc-contract/rpc-params-catalog.generated.ts b/src/shared/rpc-contract/rpc-params-catalog.generated.ts
-index b540027f6ab..531c2b2ec20 100644
+index e5c8a0be0b8..afc84f18536 100644
 --- a/src/shared/rpc-contract/rpc-params-catalog.generated.ts
 +++ b/src/shared/rpc-contract/rpc-params-catalog.generated.ts
 @@ -1,6 +1,7 @@
@@ -1420,7 +1420,7 @@ index b540027f6ab..531c2b2ec20 100644
  import { AntigravityChatAuthConfigSchema } from '../agent-accounts/antigravity/antigravity-chat-auth-config'
  import { HostAccountLaunchEnvParams } from '../agent-launch/startup/host-account-launch-env'
  import {
-@@ -1500,6 +1501,7 @@ export const RPC_PARAMS_BY_METHOD = {
+@@ -1507,6 +1508,7 @@ export const RPC_PARAMS_BY_METHOD = {
    'bots.avatar.upload': BotAvatarUpload,
    'bots.chat.open': BotChat,
    'bots.chat.reset': BotChatReset,
