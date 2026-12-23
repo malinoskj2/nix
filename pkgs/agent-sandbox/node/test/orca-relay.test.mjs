@@ -179,6 +179,7 @@ test("relay admission rejects disabled methods, possible host side effects and i
     "browser.tabCurrent",
     "browser.profileCreate",
     "bots.chats",
+    "bots.chats.close",
     "bots.create",
     "google.gmail.search",
     "connector.reply",
@@ -583,6 +584,8 @@ test("browser and bot actions stay scoped to the launch's preview tabs and bot",
   }
   for (const [method, params] of [
     ["bots.chats", { callerSessionId: rootSession }],
+    ["bots.chats.close", { chatIds: [session] }],
+    ["bots.chats.close", { bot: "Docs", chatIds: [rootSession] }],
     ["bots.memory.edit", { botId: "bot-other" }],
     ["bots.items.set", { files: ["host-fixture"] }],
     ["bots.items.comment", { files: ["host-fixture"] }],
