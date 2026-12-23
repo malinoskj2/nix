@@ -16,8 +16,13 @@ nh os switch --ask     # shows the package diff and asks before activating
 ```
 
 The [update workflow](../.github/workflows/update.yml) runs `nix flake update`
-every week, runs `nix flake check` against the new lock on each system, and
-opens a pull request only when every check passes.
+every week. On each system it evaluates every host against the new lock and
+builds `nix build .#hosted-checks`, and it opens a pull request only when both
+pass. Pushes to `main` get the same checks. GitHub's runners never build a host,
+since the closures are too large for them: `nix-land` builds `home` when the
+update is landed, and `mac-vm`, `media` and `pi` need building before a switch.
+`hosted-checks` is every flake check except the hosts and those `notHosted` in
+[`flake/checks.nix`](../flake/checks.nix) names with a reason.
 
 `home` defaults to up to two Nix builds with 12 cores each for ordinary builds; `nix-land` and `host-switch` size each build dynamically up to ~90% of CPU from live memory headroom inside nix-daemon's 32G MemoryHigh / 38G MemoryMax, falling back to `--max-jobs 1 --cores 4` on cgroup OOM.
 

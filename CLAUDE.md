@@ -27,6 +27,9 @@ the exported package list, and imports the single-concern modules in `flake/`:
   check also takes), `devshell`,
   and the Unreal sandbox test on x86_64. Host closures build the packages they use.
   Evaluation fails if a package in `pkgs/` is missing from `flake.nix`'s `exportedPackages`.
+  GitHub builds only `hosted-checks`: every check but the hosts and those in `notHosted`. A new
+  check that pulls in the sandbox image or needs more than a hosted runner has goes in
+  `notHosted`, with the reason.
 - `formatting.nix`: treefmt-nix.
 - `devshell.nix`: treefmt, nh, nixd, nvd and the formatters.
 
