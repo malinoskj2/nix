@@ -153,8 +153,11 @@ in
 
   inherit skills;
 
-  # One entry per skill, so a feature can add its own next to them.
+  # One entry per skill, so a feature can add its own next to them. The names come from the
+  # source tree, since reading the filtered copy fails under `nix flake check --no-build`.
   skillSet = lib.mapAttrs (name: _: skills + "/${name}") (
-    lib.filterAttrs (_: type: type == "directory") (builtins.readDir skills)
+    lib.filterAttrs (name: type: type == "directory" && (isHome || !lib.elem name homeSkills)) (
+      builtins.readDir ./claude/skills
+    )
   );
 }

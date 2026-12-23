@@ -190,7 +190,9 @@ in
 
   # The port builds its themes.json during evaluation, which needs a builder for the host's
   # platform, so x86_64 couldn't evaluate mac-vm. This is that file's mocha/mauve theme.
-  catppuccin.sources.firefox = ./catppuccin-firefox;
+  # The port reads it as "${source}/themes.json", and interpolating a bare path reads a store copy
+  # that `nix flake check --no-build` never makes.
+  catppuccin.sources.firefox = toString ./catppuccin-firefox;
 
   catppuccin.firefox = {
     enable = true;
