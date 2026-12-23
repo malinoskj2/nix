@@ -1,0 +1,1241 @@
+diff --git a/src/main/bots/bot-group-natural-availability-read.ts b/src/main/bots/bot-group-natural-availability-read.ts
+new file mode 100644
+index 00000000..7b8eb2b5
+--- /dev/null
++++ b/src/main/bots/bot-group-natural-availability-read.ts
+@@ -0,0 +1,125 @@
++import type { AgentSessionJournal } from '../native-chat/agent-session-journal/journal-store'
++import type { StructuredAgentSessionHost } from '../native-chat/agent-session-wire/host/structured-agent-session-host'
++import type { StructuredAgentSessionRequestFailure } from '../native-chat/agent-session-wire/observations/structured-agent-session-request-failures'
++import { orchestrationMailNotice } from '../../shared/agent-session/journal/agent-session-message-source'
++import { readChatRequestFailure } from '../runtime/orchestration/workers/turn-stops/chat-request-error-read'
++import { requireStructuredHost } from './bot-chat-session'
++import type { NaturalMemberSessions, NaturalUnavailable } from './bot-group-natural-availability'
++import type { BotGroupRuntime } from './bot-group-runtime'
++
++const READ_TIMEOUT_MS = 3_000
++/** Nothing announces a sign-in, or a reset the provider didn't date, so each is tried again. */
++const SIGNED_OUT_RETRY_MS = 10 * 60_000
++const UNDATED_LIMIT_RETRY_MS = 15 * 60_000
++
++type LimitHost = Pick<StructuredAgentSessionHost, 'readUsageLimitContinue'>
++
++async function readUsageLimit(
++  host: LimitHost,
++  journal: AgentSessionJournal,
++  sessionId: string,
++  now: number
++): Promise<NaturalUnavailable | null> {
++  const [pauses, cut, planned] = await Promise.all([
++    journal.queuedMessages.pauses(),
++    journal.reads.usageLimitCut(),
++    host.readUsageLimitContinue(sessionId).catch(() => undefined)
++  ])
++  const held = pauses.some((pause) => pause.room === 'waits' && pause.usageLimit)
++  const limit = cut?.switchOnly ? null : cut
++  const resetsAt = planned?.continueAt ?? planned?.resetsAt ?? limit?.resetsAt
++  if (resetsAt !== undefined && resetsAt > now && (held || limit)) {
++    return { kind: 'usage_limit', resetsAt, held }
++  }
++  const undated =
++    limit !== null &&
++    resetsAt === undefined &&
++    (limit.turnEndedAt ?? 0) + UNDATED_LIMIT_RETRY_MS > now
++  return held || undated ? { kind: 'usage_limit', held } : null
++}
++
++/** A held card is skipped, not waited for, and mail runs between turns: neither blocks a post. */
++async function hasWaitingCard(journal: AgentSessionJournal): Promise<boolean> {
++  return (await journal.queuedMessages.list()).some(
++    (card) =>
++      card.state === 'waiting' &&
++      card.holdReason === null &&
++      !orchestrationMailNotice(card.body.from)
++  )
++}
++
++/** Reads members' sessions through the structured host. An unreadable one counts as available:
++ *  the turn itself then shows whether it starts. */
++export function createNaturalMemberSessions(
++  groups: BotGroupRuntime,
++  now: () => number = Date.now
++): NaturalMemberSessions {
++  const signedOutUntil = new Map<string, number>()
++  const failures = new Map<string, StructuredAgentSessionRequestFailure>()
++
++  const journalOf = async (sessionId: string) => {
++    const host = await requireStructuredHost(groups.runtime, { refuseDuringShutdown: true })
++    const { journal } = await host.conversation(sessionId)
++    return { host, journal }
++  }
++
++  const read = async (sessionId: string): Promise<NaturalUnavailable | null> => {
++    const { host, journal } = await journalOf(sessionId)
++    const limit = await readUsageLimit(host, journal, sessionId, now())
++    if (limit) {
++      return limit
++    }
++    if ((signedOutUntil.get(sessionId) ?? 0) > now()) {
++      return { kind: 'signed_out' }
++    }
++    return (await hasWaitingCard(journal)) ? { kind: 'queue_blocked' } : null
++  }
++
++  return {
++    unavailable: (sessionId) => {
++      let timer: ReturnType<typeof setTimeout> | undefined
++      const late = new Promise<null>((resolve) => {
++        timer = setTimeout(() => resolve(null), READ_TIMEOUT_MS)
++        timer.unref?.()
++      })
++      return Promise.race([read(sessionId).catch(() => null), late]).finally(() =>
++        clearTimeout(timer)
++      )
++    },
++    isQueued: async (sessionId, operationId) => {
++      const { journal } = await journalOf(sessionId)
++      return (await journal.queuedMessages.get(operationId))?.state === 'waiting'
++    },
++    withdraw: async (sessionId, operationId) => {
++      const { journal } = await journalOf(sessionId)
++      return (await journal.queuedMessages.withdraw([operationId])).length > 0
++    },
++    noteFailure: (failure) => {
++      const { sessionId } = failure
++      failures.set(sessionId, failure)
++      void readChatRequestFailure(failure)
++        .then(({ error }) => {
++          if (failures.get(sessionId) !== failure) {
++            return
++          }
++          if (error?.kind === 'notSignedIn') {
++            signedOutUntil.set(sessionId, now() + SIGNED_OUT_RETRY_MS)
++          } else {
++            signedOutUntil.delete(sessionId)
++          }
++        })
++        .catch((error: unknown) =>
++          console.warn('[bot-groups] could not read why a member failed', error)
++        )
++        .finally(() => {
++          if (failures.get(sessionId) === failure) {
++            failures.delete(sessionId)
++          }
++        })
++    },
++    noteReply: (sessionId) => {
++      failures.delete(sessionId)
++      signedOutUntil.delete(sessionId)
++    }
++  }
++}
+diff --git a/src/main/bots/bot-group-natural-availability.ts b/src/main/bots/bot-group-natural-availability.ts
+new file mode 100644
+index 00000000..42f9a44a
+--- /dev/null
++++ b/src/main/bots/bot-group-natural-availability.ts
+@@ -0,0 +1,53 @@
++import { formatUsageLimitResetClock } from '../../shared/agent-session/failures/agent-session-usage-limit'
++import type { StructuredAgentSessionRequestFailure } from '../native-chat/agent-session-wire/observations/structured-agent-session-request-failures'
++
++/** Why a member's room session can't start a turn now. */
++export type NaturalUnavailable =
++  | {
++      readonly kind: 'usage_limit'
++      readonly resetsAt?: number
++      /** Orca holds the session's whole queue until the reset, so a new turn is sure to wait. */
++      readonly held: boolean
++    }
++  | { readonly kind: 'signed_out' }
++  | { readonly kind: 'queue_blocked' }
++
++export type NaturalMemberSessions = {
++  /** Null when nothing known keeps the session from starting a turn, or it can't be read. */
++  readonly unavailable: (sessionId: string) => Promise<NaturalUnavailable | null>
++  /** Whether the turn was accepted only as a card that still waits in the session's queue. */
++  readonly isQueued: (sessionId: string, operationId: string) => Promise<boolean>
++  /** Takes a waiting card back; false when the turn started first, and then it runs on. */
++  readonly withdraw: (sessionId: string, operationId: string) => Promise<boolean>
++  readonly noteFailure: (failure: StructuredAgentSessionRequestFailure) => void
++  readonly noteReply: (sessionId: string) => void
++}
++
++export const ALWAYS_AVAILABLE_SESSIONS: NaturalMemberSessions = {
++  unavailable: async () => null,
++  isQueued: async () => false,
++  withdraw: async () => false,
++  noteFailure: () => {},
++  noteReply: () => {}
++}
++
++/** Whether a turn a person asked for by name should be refused rather than tried. A sign-in or an
++ *  unknown reset may have cleared since it was seen, and a busy member still gets to the post. */
++export function refusesDirectMention(unavailable: NaturalUnavailable): boolean {
++  return (
++    unavailable.kind === 'usage_limit' && unavailable.held && unavailable.resetsAt !== undefined
++  )
++}
++
++export function naturalUnavailableNotice(unavailable: NaturalUnavailable, now: number): string {
++  switch (unavailable.kind) {
++    case 'usage_limit':
++      return unavailable.resetsAt === undefined
++        ? 'Unavailable: out of usage.'
++        : `Unavailable: out of usage until ${formatUsageLimitResetClock(unavailable.resetsAt, now)}.`
++    case 'signed_out':
++      return 'Unavailable: signed out.'
++    case 'queue_blocked':
++      return 'Unavailable: still busy with an earlier message.'
++  }
++}
+diff --git a/src/main/bots/bot-group-natural-contract.ts b/src/main/bots/bot-group-natural-contract.ts
+index d967e0f4..108d577c 100644
+--- a/src/main/bots/bot-group-natural-contract.ts
++++ b/src/main/bots/bot-group-natural-contract.ts
+@@ -23,6 +23,8 @@ export const MAX_NATURAL_MAX_REPLIES = BOT_GROUP_NATURAL_MAX_REPLIES_MAX
+ export const DEFAULT_NATURAL_BID_CONCURRENCY = 4
+ export const DEFAULT_NATURAL_BID_TIMEOUT_MS = 14_000
+ export const DEFAULT_NATURAL_TURN_TIMEOUT_MS = 180_000
++/** How long a turn accepted only as a queued card may wait to start before the floor moves on. */
++export const DEFAULT_NATURAL_QUEUED_TURN_GRACE_MS = 10_000
+ export const DEFAULT_NATURAL_MAX_REEVALUATE_CANDIDATES = 3
+ export const DEFAULT_NATURAL_FAILURE_COOLDOWN_MS = 30_000
+ export const DEFAULT_NATURAL_RECENT_MESSAGES_LIMIT = 12
+@@ -80,6 +82,7 @@ export type NaturalCoordinatorConfig = {
+   readonly bidConcurrency: number
+   readonly bidTimeoutMs: number
+   readonly turnTimeoutMs: number
++  readonly queuedTurnGraceMs: number
+   readonly maxReevaluateCandidates: number
+   readonly failureCooldownMs: number
+   readonly recentMessagesLimit: number
+@@ -92,6 +95,7 @@ export const DEFAULT_NATURAL_COORDINATOR_CONFIG: NaturalCoordinatorConfig = {
+   bidConcurrency: DEFAULT_NATURAL_BID_CONCURRENCY,
+   bidTimeoutMs: DEFAULT_NATURAL_BID_TIMEOUT_MS,
+   turnTimeoutMs: DEFAULT_NATURAL_TURN_TIMEOUT_MS,
++  queuedTurnGraceMs: DEFAULT_NATURAL_QUEUED_TURN_GRACE_MS,
+   maxReevaluateCandidates: DEFAULT_NATURAL_MAX_REEVALUATE_CANDIDATES,
+   failureCooldownMs: DEFAULT_NATURAL_FAILURE_COOLDOWN_MS,
+   recentMessagesLimit: DEFAULT_NATURAL_RECENT_MESSAGES_LIMIT,
+diff --git a/src/main/bots/bot-group-natural-coordinator.ts b/src/main/bots/bot-group-natural-coordinator.ts
+index 5a88ea7b..1bfd1cea 100644
+--- a/src/main/bots/bot-group-natural-coordinator.ts
++++ b/src/main/bots/bot-group-natural-coordinator.ts
+@@ -8,6 +8,12 @@ import {
+   type NaturalCoordinatorConfig,
+   type NaturalParticipationDecider
+ } from './bot-group-natural-contract'
++import type { StructuredAgentSessionRequestFailure } from '../native-chat/agent-session-wire/observations/structured-agent-session-request-failures'
++import {
++  ALWAYS_AVAILABLE_SESSIONS,
++  type NaturalMemberSessions
++} from './bot-group-natural-availability'
++import { createNaturalMemberSessions } from './bot-group-natural-availability-read'
+ import {
+   handleSpeakerFailureOrSilence,
+   handleSpeakerSettled,
+@@ -111,6 +117,7 @@ export class BotGroupNaturalCoordinator {
+     options?: {
+       readonly decider?: NaturalParticipationDecider
+       readonly config?: Partial<NaturalCoordinatorConfig>
++      readonly sessions?: NaturalMemberSessions
+     }
+   ) {
+     const config: NaturalCoordinatorConfig = {
+@@ -121,6 +128,7 @@ export class BotGroupNaturalCoordinator {
+       groups,
+       decider: options?.decider ?? defaultNaturalParticipationDecider,
+       config,
++      sessions: options?.sessions ?? ALWAYS_AVAILABLE_SESSIONS,
+       historyStore:
+         config.historyStore ??
+         new BotGroupParticipationHistoryStore({
+@@ -136,6 +144,10 @@ export class BotGroupNaturalCoordinator {
+     this.env.decider = decider
+   }
+ 
++  setMemberSessions(sessions: NaturalMemberSessions): void {
++    this.env.sessions = sessions
++  }
++
+   configure(overrides: Partial<NaturalCoordinatorConfig>): void {
+     this.env.config = { ...this.env.config, ...overrides }
+     if (overrides.historyStore) {
+@@ -227,6 +239,9 @@ export class BotGroupNaturalCoordinator {
+   }
+ 
+   async onTurnSettled(input: NaturalTurnSettledInput): Promise<void> {
++    if (input.status === 'replied') {
++      this.env.sessions.noteReply(input.turn.sessionId)
++    }
+     const key = roomKeyOf(input.groupId, input.threadId)
+     const roomState = this.rooms.get(key)
+     const cycle = roomState?.activeCycle
+@@ -240,7 +255,10 @@ export class BotGroupNaturalCoordinator {
+     await enqueueRoomWork(roomState, () => handleSpeakerSettled(run, input))
+   }
+ 
+-  onSessionFailure(sessionId: string): void {
++  onSessionFailure(sessionId: string, failure?: StructuredAgentSessionRequestFailure): void {
++    if (failure) {
++      this.env.sessions.noteFailure(failure)
++    }
+     for (const [key, roomState] of this.rooms) {
+       const cycle = roomState.activeCycle
+       const failed = cycle?.activeSpeaker
+@@ -359,6 +377,7 @@ export function createBotGroupNaturalCoordinator(
+   groups: BotGroupRuntime
+ ): BotGroupNaturalCoordinator {
+   return new BotGroupNaturalCoordinator(groups, {
+-    decider: createNaturalParticipationDecider(groups)
++    decider: createNaturalParticipationDecider(groups),
++    sessions: createNaturalMemberSessions(groups)
+   })
+ }
+diff --git a/src/main/bots/bot-group-natural-cycle.ts b/src/main/bots/bot-group-natural-cycle.ts
+index 01739b0f..9ab6a746 100644
+--- a/src/main/bots/bot-group-natural-cycle.ts
++++ b/src/main/bots/bot-group-natural-cycle.ts
+@@ -8,7 +8,17 @@ import {
+   pickNextBidWinner,
+   reevaluateStaleCandidates
+ } from './bot-group-natural-bids'
+-import { dispatchBotMentionTurn, dispatchRootTurn } from './bot-group-natural-dispatch'
++import { refusesDirectMention } from './bot-group-natural-availability'
++import {
++  dispatchBotMentionTurn,
++  dispatchRootTurn,
++  type SpeakerOutcomes
++} from './bot-group-natural-dispatch'
++import {
++  keepAvailableBots,
++  sitOutSpeaker,
++  skipUnavailableSpeaker
++} from './bot-group-natural-pass-over'
+ import {
+   recordNaturalBidOutcomes,
+   recordNaturalCycleStart,
+@@ -28,10 +38,19 @@ import {
+   type NaturalTurnSettledInput
+ } from './bot-group-natural-state'
+ 
+-/** Queues the failure of a speaker that ran past the turn timeout. */
+-function speakerTimedOut(run: NaturalCycleRun): (botId: string) => void {
+-  return (botId) => {
+-    void enqueueRoomWork(run.roomState, () => handleSpeakerFailureOrSilence(run, botId, 'failed'))
++function speakerOutcomes(run: NaturalCycleRun): SpeakerOutcomes {
++  return {
++    timedOut: (botId) => {
++      void enqueueRoomWork(run.roomState, () => handleSpeakerFailureOrSilence(run, botId, 'failed'))
++    },
++    passedOver: (botId) => {
++      void enqueueRoomWork(run.roomState, async () => {
++        if (isCycleCurrent(run)) {
++          sitOutSpeaker(run, botId)
++          await advanceCycle(run)
++        }
++      })
++    }
+   }
+ }
+ 
+@@ -51,7 +70,13 @@ export async function startCycle(run: NaturalCycleRun): Promise<void> {
+     await advanceCycle(run)
+     return
+   }
+-  const eligible = eligibleBiddingBots(env, room, roomState, cycle.rootSequence)
++  const eligible = await keepAvailableBots(
++    run,
++    eligibleBiddingBots(env, room, roomState, cycle.rootSequence)
++  )
++  if (!isCycleCurrent(run)) {
++    return
++  }
+   if (eligible.length === 0) {
+     finishCycle(run)
+     return
+@@ -187,7 +212,9 @@ async function advanceCycle(run: NaturalCycleRun): Promise<void> {
+     finishCycle(run)
+     return
+   }
+-  const dispatched = await dispatchRootTurn(run, winner, 'bid', speakerTimedOut(run))
++  const dispatched =
++    !(await skipUnavailableSpeaker(run, winner)) &&
++    (await dispatchRootTurn(run, winner, 'bid', speakerOutcomes(run)))
+   if (!dispatched && isCycleCurrent(run)) {
+     retireCandidate(run.cycle, winner)
+     await advanceCycle(run)
+@@ -201,8 +228,11 @@ async function dispatchNextDirectMention(run: NaturalCycleRun, room: BotGroup):
+     if (!botId || !isActiveCycleMember(room, cycle, botId)) {
+       continue
+     }
++    if (await skipUnavailableSpeaker(run, botId, refusesDirectMention)) {
++      continue
++    }
+     if (
+-      (await dispatchRootTurn(run, botId, 'direct_mention', speakerTimedOut(run))) ||
++      (await dispatchRootTurn(run, botId, 'direct_mention', speakerOutcomes(run))) ||
+       !isCycleCurrent(run)
+     ) {
+       return true
+@@ -218,7 +248,10 @@ async function dispatchNextBotMention(run: NaturalCycleRun, room: BotGroup): Pro
+     if (!target || !canBotTakeNonDirectTurn(run, room, target.botId)) {
+       continue
+     }
+-    const dispatched = await dispatchBotMentionTurn(run, target, speakerTimedOut(run))
++    if (await skipUnavailableSpeaker(run, target.botId)) {
++      continue
++    }
++    const dispatched = await dispatchBotMentionTurn(run, target, speakerOutcomes(run))
+     if (dispatched || !isCycleCurrent(run)) {
+       return true
+     }
+diff --git a/src/main/bots/bot-group-natural-dispatch.ts b/src/main/bots/bot-group-natural-dispatch.ts
+index 441a6e3f..5792b3fc 100644
+--- a/src/main/bots/bot-group-natural-dispatch.ts
++++ b/src/main/bots/bot-group-natural-dispatch.ts
+@@ -4,6 +4,7 @@ import { deliverTurn } from './bot-group-delivery'
+ import { withNamingReply } from './bot-group-mention-handoffs'
+ import { canBotTakeNonDirectTurn } from './bot-group-natural-bids'
+ import { PASS_DECISION } from './bot-group-natural-contract'
++import { watchQueuedTurn } from './bot-group-natural-pass-over'
+ import { recordNaturalTurnDispatched, recordNaturalTurnSettled } from './bot-group-natural-history'
+ import type { NaturalMentionTarget } from './bot-group-natural-policy'
+ import type { ParticipationSelectionSource } from './bot-group-participation-history-contract'
+@@ -18,8 +19,12 @@ import {
+ } from './bot-group-natural-state'
+ import { reserveGroupTurns } from './bot-group-turn-reservation'
+ 
+-/** Called when a dispatched speaker outlives the turn timeout. */
+-export type SpeakerTimedOut = (botId: string) => void
++export type SpeakerOutcomes = {
++  /** It outlived the turn timeout. */
++  readonly timedOut: (botId: string) => void
++  /** Its turn never started and the floor is free again. */
++  readonly passedOver: (botId: string) => void
++}
+ 
+ type Reserved = { readonly message: BotGroupMessage; readonly turn: BotGroupTurn }
+ 
+@@ -61,7 +66,7 @@ export async function dispatchRootTurn(
+   run: NaturalCycleRun,
+   botId: string,
+   via: 'direct_mention' | 'bid',
+-  onTimedOut: SpeakerTimedOut
++  outcomes: SpeakerOutcomes
+ ): Promise<boolean> {
+   const { groups } = run.env
+   const reserved = await reserveSpeaker(
+@@ -77,13 +82,13 @@ export async function dispatchRootTurn(
+       return updated ? { message: updated, turn } : null
+     }
+   )
+-  return reserved ? commitAndDeliverSpeaker(run, reserved, { via }, onTimedOut) : false
++  return reserved ? commitAndDeliverSpeaker(run, reserved, { via }, outcomes) : false
+ }
+ 
+ export async function dispatchBotMentionTurn(
+   run: NaturalCycleRun,
+   target: NaturalMentionTarget,
+-  onTimedOut: SpeakerTimedOut
++  outcomes: SpeakerOutcomes
+ ): Promise<boolean> {
+   const { groups, config } = run.env
+   const { cycle } = run
+@@ -128,7 +133,7 @@ export async function dispatchBotMentionTurn(
+           mentionedByBotId: speaker.botId,
+           mentionedByOperationId: speaker.operationId
+         },
+-        onTimedOut
++        outcomes
+       )
+     : false
+ }
+@@ -162,7 +167,7 @@ async function commitAndDeliverSpeaker(
+   run: NaturalCycleRun,
+   { message, turn }: Reserved,
+   selection: DispatchSelection,
+-  onTimedOut: SpeakerTimedOut
++  outcomes: SpeakerOutcomes
+ ): Promise<boolean> {
+   const { cycle, env } = run
+   if (!isCycleCurrent(run)) {
+@@ -200,7 +205,7 @@ async function commitAndDeliverSpeaker(
+         status: 'timeout',
+         reason: 'speaker_turn_timeout'
+       })
+-      onTimedOut(turn.botId)
++      outcomes.timedOut(turn.botId)
+     }
+   }, env.config.turnTimeoutMs)
+   cycle.speakerTimer.unref?.()
+@@ -208,6 +213,7 @@ async function commitAndDeliverSpeaker(
+   env.groups.changed(cycle.groupId)
+   const fingerprint = await deliverTurn(env.groups, message, turn)
+   if (fingerprint !== undefined) {
++    watchQueuedTurn(run, { message, turn, via: selection.via }, outcomes.passedOver)
+     return true
+   }
+   if (isCycleCurrent(run) && releaseActiveSpeaker(cycle, turn.operationId)) {
+diff --git a/src/main/bots/bot-group-natural-history.ts b/src/main/bots/bot-group-natural-history.ts
+index 40055037..cc291bfd 100644
+--- a/src/main/bots/bot-group-natural-history.ts
++++ b/src/main/bots/bot-group-natural-history.ts
+@@ -30,7 +30,7 @@ export type NaturalCycleEndReason =
+   | 'mode_changed'
+   | 'group_deleted'
+ 
+-function roomInputOf(cycle: NaturalCycleState): ParticipationHistoryRoomInput {
++export function roomInputOf(cycle: NaturalCycleState): ParticipationHistoryRoomInput {
+   return {
+     roomId: cycle.roomId,
+     groupId: cycle.groupId,
+@@ -39,7 +39,7 @@ function roomInputOf(cycle: NaturalCycleState): ParticipationHistoryRoomInput {
+   }
+ }
+ 
+-function findLocalBot(env: NaturalEnv, botId: string): Bot | undefined {
++export function findLocalBot(env: NaturalEnv, botId: string): Bot | undefined {
+   const bot = env.groups.runtime.bots.list().find((entry) => entry.id === botId)
+   return bot && bot.hostId === 'local' ? bot : undefined
+ }
+diff --git a/src/main/bots/bot-group-natural-pass-over.ts b/src/main/bots/bot-group-natural-pass-over.ts
+new file mode 100644
+index 00000000..223b2421
+--- /dev/null
++++ b/src/main/bots/bot-group-natural-pass-over.ts
+@@ -0,0 +1,215 @@
++import type { Bot } from '../../shared/bot-types'
++import type { BotGroupMessage, BotGroupTurn } from '../../shared/bots/bot-group'
++import { runKeyedSerializedOperation } from '../../shared/concurrency/keyed-serialized-operations'
++import { isHostShuttingDown } from '../startup/quit/host-shutdown-state'
++import {
++  naturalUnavailableNotice,
++  refusesDirectMention,
++  type NaturalUnavailable
++} from './bot-group-natural-availability'
++import { findLocalBot, recordNaturalTurnSettled, roomInputOf } from './bot-group-natural-history'
++import {
++  coolDownSpeaker,
++  isActiveCycleMember,
++  isCycleCurrent,
++  liveNaturalRoom,
++  releaseActiveSpeaker,
++  type NaturalCycleRun,
++  type NaturalEnv
++} from './bot-group-natural-state'
++import {
++  formatIsoTimestamp,
++  type ParticipationSelectionSource
++} from './bot-group-participation-history-contract'
++import { reserveGroupTurns } from './bot-group-turn-reservation'
++
++type DispatchedTurn = {
++  readonly message: BotGroupMessage
++  readonly turn: BotGroupTurn
++  readonly via: ParticipationSelectionSource
++}
++
++/** Cools a member down that never got to speak: whoever spoke before it is still the last speaker. */
++export function sitOutSpeaker(run: NaturalCycleRun, botId: string): void {
++  const { lastSpeakerBotId } = run.cycle
++  coolDownSpeaker(run, botId, true)
++  run.cycle.lastSpeakerBotId = lastSpeakerBotId
++}
++
++function recordSkipped(run: NaturalCycleRun, botId: string, reason: string): void {
++  const { cycle, env } = run
++  const bot = findLocalBot(env, botId)
++  if (!bot) {
++    return
++  }
++  cycle.historyPendingBidBotIds.delete(botId)
++  cycle.historyRecordedBotIds.add(botId)
++  void env.historyStore.enqueueRecordExchange(bot, roomInputOf(cycle), {
++    roomId: cycle.roomId,
++    groupId: cycle.groupId,
++    ...(cycle.threadId ? { threadId: cycle.threadId } : {}),
++    rootMessageId: cycle.rootMessageId,
++    rootSequence: cycle.rootSequence,
++    startedAt: formatIsoTimestamp(cycle.rootCreatedAt),
++    updatedAt: formatIsoTimestamp(env.config.now()),
++    notConsultedReason: reason
++  })
++}
++
++/** Says under the post that the member is unavailable. A person who named it is always told;
++ *  otherwise only when the member's newest row in the room doesn't say so already. */
++async function postUnavailable(
++  run: NaturalCycleRun,
++  botId: string,
++  unavailable: NaturalUnavailable,
++  repeat: boolean
++): Promise<void> {
++  const { env, cycle } = run
++  const { groups } = env
++  await runKeyedSerializedOperation(groups.queues, cycle.groupId, async () => {
++    const room = isCycleCurrent(run) ? liveNaturalRoom(run) : null
++    if (!room || !isActiveCycleMember(room, cycle, botId)) {
++      return
++    }
++    const error = naturalUnavailableNotice(unavailable, env.config.now())
++    const newest = groups.store
++      .roomMessages(cycle.groupId, cycle.threadId, 40)
++      .flatMap((message) => message.turns)
++      .findLast((turn) => turn.botId === botId)
++    if (!repeat && newest?.error === error) {
++      return
++    }
++    const { turns, contexts } = await reserveGroupTurns(
++      groups,
++      room,
++      cycle.threadId,
++      groups.runtime.bots.list(),
++      [botId]
++    )
++    const turn = turns[0]
++    if (!turn || !isCycleCurrent(run)) {
++      return
++    }
++    groups.store.transaction(() => {
++      const context = contexts.get(turn.operationId) ?? ''
++      groups.store.appendTurn(cycle.rootMessageId, { ...turn, error }, context)
++      groups.store.delivered([turn.operationId])
++    })
++    groups.changed(cycle.groupId)
++  })
++}
++
++/** The bots whose sessions can start a turn now; the room is told about each of the others. */
++export async function keepAvailableBots(
++  run: NaturalCycleRun,
++  bots: readonly Bot[]
++): Promise<Bot[]> {
++  const { env } = run
++  const found = await Promise.all(
++    bots.map(async (bot) => {
++      const member = liveNaturalRoom(run)?.members.find((entry) => entry.botId === bot.id)
++      return { bot, unavailable: member ? await env.sessions.unavailable(member.sessionId) : null }
++    })
++  )
++  const available: Bot[] = []
++  for (const { bot, unavailable } of found) {
++    if (!unavailable) {
++      available.push(bot)
++    } else if (isCycleCurrent(run)) {
++      recordSkipped(run, bot.id, unavailable.kind)
++      await postUnavailable(run, bot.id, unavailable, false)
++    }
++  }
++  return available
++}
++
++/** True when the member can't take the floor now; it is then out of this cycle, and the room knows.
++ *  With `refuses` a person named it, so only what that accepts keeps it from trying. */
++export async function skipUnavailableSpeaker(
++  run: NaturalCycleRun,
++  botId: string,
++  refuses?: (unavailable: NaturalUnavailable) => boolean
++): Promise<boolean> {
++  const member = liveNaturalRoom(run)?.members.find((entry) => entry.botId === botId)
++  const unavailable = member ? await run.env.sessions.unavailable(member.sessionId) : null
++  if (!unavailable || (refuses && !refuses(unavailable)) || !isCycleCurrent(run)) {
++    return false
++  }
++  sitOutSpeaker(run, botId)
++  recordSkipped(run, botId, unavailable.kind)
++  await postUnavailable(run, botId, unavailable, refuses !== undefined)
++  return true
++}
++
++function isClosed(env: NaturalEnv): boolean {
++  return isHostShuttingDown() || env.groups.db.isClosed
++}
++
++/** After the grace, moves the floor on from a turn that still waits in its member's queue. The
++ *  watch outlives the cycle, so a turn a newer post left behind doesn't answer late either. */
++export function watchQueuedTurn(
++  run: NaturalCycleRun,
++  dispatched: DispatchedTurn,
++  passedOver: (botId: string) => void
++): void {
++  const timer = setTimeout(() => {
++    void passOverQueuedTurn(run, dispatched, passedOver).catch((error: unknown) => {
++      if (!isClosed(run.env)) {
++        console.warn('[bot-groups] could not pass over a queued turn', error)
++      }
++    })
++  }, run.env.config.queuedTurnGraceMs)
++  timer.unref?.()
++}
++
++async function passOverQueuedTurn(
++  run: NaturalCycleRun,
++  { message, turn, via }: DispatchedTurn,
++  passedOver: (botId: string) => void
++): Promise<void> {
++  const { env, cycle } = run
++  const { groups, sessions } = env
++  if (
++    isClosed(env) ||
++    cycle.settledOperationIds.has(turn.operationId) ||
++    !(await sessions.isQueued(turn.sessionId, turn.operationId))
++  ) {
++    return
++  }
++  const unavailable = (await sessions.unavailable(turn.sessionId)) ?? { kind: 'queue_blocked' }
++  // A person who named a member that is only busy still gets its answer, without holding the room.
++  const answersLater = via === 'direct_mention' && !refusesDirectMention(unavailable)
++  if (!answersLater) {
++    if (isClosed(env) || !(await sessions.withdraw(turn.sessionId, turn.operationId))) {
++      return
++    }
++    await runKeyedSerializedOperation(groups.queues, message.groupId, async () => {
++      const current = groups.store.message(message.id)
++      if (!current) {
++        return
++      }
++      const error = naturalUnavailableNotice(unavailable, env.config.now())
++      groups.store.update({
++        ...current,
++        turns: current.turns.map((item) =>
++          item.operationId === turn.operationId ? { ...item, error, failure: undefined } : item
++        )
++      })
++      groups.changed(message.groupId)
++    })
++  }
++  if (!isCycleCurrent(run) || !releaseActiveSpeaker(cycle, turn.operationId)) {
++    return
++  }
++  cycle.attemptsUsed -= 1
++  recordNaturalTurnSettled(env, cycle, {
++    botId: turn.botId,
++    operationId: turn.operationId,
++    messageId: message.id,
++    via,
++    harness: turn.agent,
++    status: 'failed',
++    reason: unavailable.kind
++  })
++  passedOver(turn.botId)
++}
+diff --git a/src/main/bots/bot-group-natural-state.ts b/src/main/bots/bot-group-natural-state.ts
+index 3764a173..4ad100b6 100644
+--- a/src/main/bots/bot-group-natural-state.ts
++++ b/src/main/bots/bot-group-natural-state.ts
+@@ -19,6 +19,7 @@ import {
+   recordNaturalCycleFinalized,
+   type NaturalCycleEndReason
+ } from './bot-group-natural-history'
++import type { NaturalMemberSessions } from './bot-group-natural-availability'
+ import type { ParticipationDecisionOutcome } from './bot-group-participation-contract'
+ import type {
+   ParticipationSelectionSource,
+@@ -135,6 +136,7 @@ export type NaturalEnv = {
+   config: NaturalCoordinatorConfig
+   decider: NaturalParticipationDecider
+   historyStore: BotGroupParticipationHistoryStore
++  sessions: NaturalMemberSessions
+ }
+ 
+ export type NaturalCycleRun = {
+diff --git a/src/main/bots/bot-turn-ended.ts b/src/main/bots/bot-turn-ended.ts
+index 912be86a..11506a24 100644
+--- a/src/main/bots/bot-turn-ended.ts
++++ b/src/main/bots/bot-turn-ended.ts
+@@ -169,7 +169,7 @@ export function botSessionHooks(runtime: OrcaRuntimeService): BotSessionHooks {
+     turnReplied: (sessionId, turnId) => botTurnReplied(runtime, sessionId, turnId),
+     requestFailed: (failure) => {
+       if (isBotGroupMemberSession(failure.sessionId)) {
+-        runtimeBotGroups(runtime).natural.onSessionFailure(failure.sessionId)
++        runtimeBotGroups(runtime).natural.onSessionFailure(failure.sessionId, failure)
+       }
+       void import('../runtime/rpc/methods/orchestration/messaging/bot-request-outcome')
+         .then(({ settleBotRequestFailure }) => settleBotRequestFailure(runtime, failure))
+diff --git a/src/main/bots/nix-bot-group-natural-availability-read.test.ts b/src/main/bots/nix-bot-group-natural-availability-read.test.ts
+new file mode 100644
+index 00000000..68def2ea
+--- /dev/null
++++ b/src/main/bots/nix-bot-group-natural-availability-read.test.ts
+@@ -0,0 +1,151 @@
++import { afterEach, describe, expect, it, vi } from 'vitest'
++import {
++  createQueuedMessageTestRig,
++  type QueuedMessageTestRig
++} from '../native-chat/agent-session-wire/host/testing/structured-agent-session-queued-message-rig.test-fixture'
++import { eventually } from '../native-chat/agent-session-wire/host/testing/structured-agent-session-queued-message-rig-provider.test-fixture'
++import {
++  appendFailedTurn,
++  appendUsageLimitedTurn
++} from '../native-chat/agent-session-wire/host/testing/structured-agent-session-usage-limited-turn.test-fixture'
++import { HOST_TEST_NOW as NOW } from '../native-chat/agent-session-wire/host/testing/structured-agent-session-host-test-data.test-fixture'
++import type { StructuredAgentSessionHost } from '../native-chat/agent-session-wire/host/structured-agent-session-host'
++import type { StructuredAgentSessionRequestFailure } from '../native-chat/agent-session-wire/observations/structured-agent-session-request-failures'
++import {
++  agentSessionFailureFact,
++  type AgentSessionFailureKind
++} from '../../shared/agent-session/failures/agent-session-failure'
++import { agentJournalItemKey } from '../../shared/agent-session/journal/agent-session-journal-item-key'
++import { createNaturalMemberSessions } from './bot-group-natural-availability-read'
++import type { BotGroupRuntime } from './bot-group-runtime'
++
++const holder: { host?: StructuredAgentSessionHost } = vi.hoisted(() => ({}))
++vi.mock('./bot-structured-host', async (load) => ({
++  ...(await load<Record<string, unknown>>()),
++  requireStructuredHost: async () => {
++    if (!holder.host) {
++      throw new Error('no host')
++    }
++    return holder.host
++  }
++}))
++
++const SEAT = 'bot-group-member-seat'
++const RESET = NOW + 6 * 60 * 60_000
++let rig: QueuedMessageTestRig | undefined
++let clock = NOW
++
++afterEach(async () => {
++  await rig?.dispose()
++  rig = undefined
++  holder.host = undefined
++})
++
++async function seat() {
++  clock = NOW
++  const current = await createQueuedMessageTestRig({
++    sessionId: SEAT,
++    agent: 'claude',
++    now: () => clock
++  })
++  rig = current
++  holder.host = current.host
++  await eventually(() => {
++    const phase = current.host.collaboratorsForTests().sessions.get(SEAT)?.child?.phase
++    if (phase === 'starting') {
++      current.proveOpen()
++    }
++    expect(phase).toBe('ready')
++  })
++  const sessions = createNaturalMemberSessions({ runtime: {} } as BotGroupRuntime, () => clock)
++  const post = async (text: string) => {
++    const { id, result } = current.send(text, 'queue-if-active', { personsMessage: true })
++    expect(await result).toMatchObject({ ok: true })
++    return id
++  }
++  return { current, sessions, post }
++}
++
++describe('what a room seat can take now', () => {
++  it('is available when idle, and starts a post without a card', async () => {
++    const { sessions, post } = await seat()
++    expect(await sessions.unavailable(SEAT)).toBeNull()
++    expect(await sessions.isQueued(SEAT, await post('hello'))).toBe(false)
++  })
++
++  it('is out of usage until its reset, and gives back the card a post left there', async () => {
++    const { current, sessions, post } = await seat()
++    await appendUsageLimitedTurn(current.journal(), { fence: 1, resetsAt: RESET })
++    const limited = { kind: 'usage_limit', resetsAt: RESET, held: true }
++    expect(await sessions.unavailable(SEAT)).toEqual(limited)
++
++    const earlier = await post('earlier')
++    const passedOver = await post('What should we build next?')
++    expect(await sessions.unavailable(SEAT)).toEqual(limited)
++    expect(await sessions.isQueued(SEAT, passedOver)).toBe(true)
++
++    expect(await sessions.withdraw(SEAT, passedOver)).toBe(true)
++    expect(await sessions.isQueued(SEAT, passedOver)).toBe(false)
++    expect(await sessions.withdraw(SEAT, passedOver)).toBe(false)
++    const queue = current.journal().queuedMessages
++    expect(await queue.get(passedOver)).toMatchObject({ state: 'withdrawn' })
++    expect(await queue.get(earlier)).toMatchObject({ state: 'waiting' })
++  })
++
++  it('tries a limit that gave no reset again after a while', async () => {
++    const { current, sessions } = await seat()
++    await appendUsageLimitedTurn(current.journal(), { fence: 1, resetsAt: null })
++    expect(await sessions.unavailable(SEAT)).toEqual({ kind: 'usage_limit', held: false })
++    clock = NOW + 16 * 60_000
++    expect(await sessions.unavailable(SEAT)).toBeNull()
++  })
++
++  it('is blocked while an earlier card waits behind its running turn', async () => {
++    const { current, sessions, post } = await seat()
++    await current.workingSend({ sessionId: SEAT })
++    expect(await sessions.unavailable(SEAT)).toBeNull()
++    const waiting = await post('behind')
++    expect(await sessions.unavailable(SEAT)).toEqual({ kind: 'queue_blocked' })
++    expect(await sessions.withdraw(SEAT, waiting)).toBe(true)
++    expect(await sessions.unavailable(SEAT)).toBeNull()
++  })
++
++  it('is signed out after a turn failed so, until another failure or a reply', async () => {
++    const { current, sessions } = await seat()
++    const fail = async (name: string, kind: AgentSessionFailureKind) => {
++      await appendFailedTurn(current.journal(), { fence: 1, name }, agentSessionFailureFact(kind))
++      sessions.noteFailure({
++        sessionId: SEAT,
++        agent: 'claude',
++        kind: 'turn',
++        id: agentJournalItemKey({ provider: 'orca', clientMessageId: name }),
++        outcome: 'failure',
++        read: async () => {
++          const page = await current.host.history({ sessionId: SEAT, direction: 'tail' })
++          return page.ok ? { ...page.page, sessionId: SEAT } : null
++        }
++      } as StructuredAgentSessionRequestFailure)
++    }
++    const becomes = (expected: unknown) =>
++      eventually(async () => expect(await sessions.unavailable(SEAT)).toEqual(expected))
++
++    await fail('first', 'notSignedIn')
++    await becomes({ kind: 'signed_out' })
++    await fail('second', 'providerRejected')
++    await becomes(null)
++    await fail('third', 'notSignedIn')
++    await becomes({ kind: 'signed_out' })
++    sessions.noteReply(SEAT)
++    expect(await sessions.unavailable(SEAT)).toBeNull()
++
++    await fail('fourth', 'notSignedIn')
++    await becomes({ kind: 'signed_out' })
++    clock = NOW + 11 * 60_000
++    expect(await sessions.unavailable(SEAT)).toBeNull()
++  })
++
++  it('counts as available when it cannot be read', async () => {
++    const sessions = createNaturalMemberSessions({ runtime: {} } as BotGroupRuntime)
++    expect(await sessions.unavailable(SEAT)).toBeNull()
++  })
++})
+diff --git a/src/main/bots/nix-bot-group-natural-unavailable.test.ts b/src/main/bots/nix-bot-group-natural-unavailable.test.ts
+new file mode 100644
+index 00000000..38a061d6
+--- /dev/null
++++ b/src/main/bots/nix-bot-group-natural-unavailable.test.ts
+@@ -0,0 +1,283 @@
++import { setTimeout as sleep } from 'node:timers/promises'
++import { afterEach, describe, expect, it, vi } from 'vitest'
++import { sendBotGroupAutomationRun } from './bot-group-automation-run'
++import type { NaturalMemberSessions, NaturalUnavailable } from './bot-group-natural-availability'
++import {
++  cleanupHarnesses,
++  createHarness,
++  type TestHarness
++} from './nix-bot-group-natural.test-fixture'
++import { mockHost } from './nix-bot-group-natural-host.test-fixture'
++
++vi.mock('./bot-structured-host', async (load) => {
++  const { structuredHostMock } = await import('./nix-bot-group-natural-host.test-fixture')
++  return structuredHostMock(await load<Record<string, unknown>>())
++})
++
++vi.mock('./bot-group-follow-up-delivery', async (load) => {
++  const { followUpDeliveryMock } = await import('./nix-bot-group-natural-host.test-fixture')
++  return followUpDeliveryMock(await load<Record<string, unknown>>())
++})
++
++afterEach(cleanupHarnesses)
++
++const GRACE_MS = 40
++const NOW = new Date(2026, 11, 23, 14, 13).getTime()
++const RESET = new Date(2026, 11, 23, 20, 27).getTime()
++const LIMIT: NaturalUnavailable = { kind: 'usage_limit', resetsAt: RESET, held: true }
++const LIMIT_NOTICE = /^Unavailable: out of usage until 8:27\sPM\.$/
++const BUSY_NOTICE = 'Unavailable: still busy with an earlier message.'
++
++/** Members' sessions as a test sets them: why each is unavailable and which only queue turns. */
++function fakeSessions() {
++  const unavailable = new Map<string, NaturalUnavailable>()
++  const queues = new Set<string>()
++  const started = new Set<string>()
++  const withdrawn: string[] = []
++  const waits = (sessionId: string, operationId: string) =>
++    queues.has(sessionId) && !started.has(operationId) && !withdrawn.includes(operationId)
++  const sessions: NaturalMemberSessions = {
++    unavailable: async (sessionId) => unavailable.get(sessionId) ?? null,
++    isQueued: async (sessionId, operationId) => waits(sessionId, operationId),
++    withdraw: async (sessionId, operationId) => {
++      if (!waits(sessionId, operationId)) {
++        return false
++      }
++      withdrawn.push(operationId)
++      return true
++    },
++    noteFailure: () => {},
++    noteReply: () => {}
++  }
++  return { sessions, unavailable, queues, started, withdrawn }
++}
++
++function setup(scores: Record<string, number>, options: { turnTimeoutMs?: number } = {}) {
++  const fake = fakeSessions()
++  const asked: string[] = []
++  const names = ['Ilulu', 'Kanna', 'Elma', 'Lucoa'].slice(0, Object.keys(scores).length)
++  const harness = createHarness({
++    botNames: names,
++    sessions: fake.sessions,
++    queuedTurnGraceMs: GRACE_MS,
++    now: () => NOW,
++    ...options,
++    decider: async ({ bot }) => {
++      asked.push(bot.name)
++      return { intent: 'answer', interest: scores[bot.name] ?? 0, canWait: true }
++    }
++  })
++  const session = (name: string) =>
++    harness.memberSessions.get(harness.bots.find((bot) => bot.name === name)!.id)!
++  return { ...fake, harness, asked, session }
++}
++
++function speakers(harness: TestHarness): string[] {
++  return mockHost.deliveries.map(
++    ({ sessionId }) =>
++      harness.bots.find((bot) => harness.memberSessions.get(bot.id) === sessionId)!.name
++  )
++}
++
++function rows(harness: TestHarness, messageId: string) {
++  return harness.groups.store
++    .message(messageId)!
++    .turns.map((turn) => ({ bot: turn.botName, error: turn.error }))
++}
++
++const afterGrace = async (harness: TestHarness) => {
++  await sleep(GRACE_MS * 3)
++  await harness.groups.natural.whenIdle(harness.groupId)
++}
++
++describe('Natural members that cannot start a turn', () => {
++  it.each<[string, NaturalUnavailable, RegExp | string]>([
++    ['out of quota', LIMIT, LIMIT_NOTICE],
++    [
++      'out of quota with no reset',
++      { kind: 'usage_limit', held: false },
++      'Unavailable: out of usage.'
++    ],
++    ['signed out', { kind: 'signed_out' }, 'Unavailable: signed out.'],
++    ['stuck behind an earlier card', { kind: 'queue_blocked' }, BUSY_NOTICE]
++  ])('never asks or picks a member that is %s, and says so', async (_name, why, notice) => {
++    const { harness, unavailable, session, asked } = setup({ Ilulu: 75, Kanna: 70 })
++    unavailable.set(session('Ilulu'), why)
++
++    const post = await harness.sendHuman('What should we build next?')
++    await harness.waitForDeliveries(1)
++
++    expect(asked).toEqual(['Kanna'])
++    expect(speakers(harness)).toEqual(['Kanna'])
++    const [ilulu, kanna] = rows(harness, post.id)
++    expect(ilulu!.bot).toBe('Ilulu')
++    expect(ilulu!.error).toMatch(notice)
++    expect(kanna).toEqual({ bot: 'Kanna', error: undefined })
++    expect(harness.groups.store.pending()).toEqual([])
++  })
++
++  it('says it once until something changes', async () => {
++    const { harness, unavailable, session } = setup({ Ilulu: 75, Kanna: 70 })
++    unavailable.set(session('Ilulu'), LIMIT)
++    const noticed = (id: string) => rows(harness, id).filter(({ error }) => error).length
++
++    const first = await harness.sendHuman('First?')
++    await harness.settleDelivery((await harness.waitForDeliveries(1))[0]!)
++    const second = await harness.sendHuman('Second?')
++    await harness.settleDelivery((await harness.waitForDeliveries(2))[1]!)
++    expect([noticed(first.id), noticed(second.id)]).toEqual([1, 0])
++
++    unavailable.set(session('Ilulu'), { kind: 'signed_out' })
++    const third = await harness.sendHuman('Third?')
++    await harness.waitForDeliveries(3)
++    expect(rows(harness, third.id)[0]!.error).toBe('Unavailable: signed out.')
++  })
++
++  it('checks a bid winner again before giving it the floor', async () => {
++    const { harness, unavailable, session } = setup({ Ilulu: 60, Kanna: 75 })
++    const post = await harness.sendHuman('What should we build next?')
++    await harness.waitForDeliveries(1)
++    unavailable.set(session('Ilulu'), LIMIT)
++
++    await harness.settleDelivery(mockHost.deliveries[0]!, { replyText: 'Kanna answers.' })
++    await harness.groups.natural.whenIdle(harness.groupId)
++
++    expect(speakers(harness)).toEqual(['Kanna'])
++    expect(rows(harness, post.id)[1]!.error).toMatch(LIMIT_NOTICE)
++  })
++})
++
++describe('Natural turns accepted only as a queued card', () => {
++  it('gives the floor to the next accepted bid after the grace and withdraws the card', async () => {
++    const { harness, queues, unavailable, withdrawn, session, asked } = setup({
++      Ilulu: 75,
++      Kanna: 70,
++      Elma: 60
++    })
++    queues.add(session('Ilulu'))
++    const post = await harness.sendHuman('What should we build next?')
++    await harness.waitForDeliveries(1)
++    unavailable.set(session('Ilulu'), LIMIT)
++    await harness.waitForDeliveries(2)
++
++    expect(speakers(harness)).toEqual(['Ilulu', 'Kanna'])
++    expect(asked).toHaveLength(3)
++    expect(withdrawn).toEqual([mockHost.deliveries[0]!.operationId])
++    expect(rows(harness, post.id)[0]!.error).toMatch(LIMIT_NOTICE)
++    expect(harness.groups.natural.stats(harness.groupId)).toMatchObject({ attemptsUsed: 1 })
++
++    await harness.settleDelivery(mockHost.deliveries[1]!, { replyText: 'Kanna answers.' })
++    const third = await harness.sendHuman('And now?')
++    await harness.waitForDeliveries(3)
++    expect(speakers(harness)[2]).not.toBe('Ilulu')
++    expect(rows(harness, third.id).some(({ bot }) => bot === 'Ilulu')).toBe(false)
++  })
++
++  it('keeps the whole time limit for a turn that started', async () => {
++    const { harness, queues, started, withdrawn, session } = setup(
++      { Ilulu: 75, Kanna: 70 },
++      { turnTimeoutMs: GRACE_MS * 8 }
++    )
++    queues.add(session('Ilulu'))
++    await harness.sendHuman('What should we build next?')
++    const [first] = await harness.waitForDeliveries(1)
++    started.add(first!.operationId)
++
++    await afterGrace(harness)
++    expect(speakers(harness)).toEqual(['Ilulu'])
++    expect(withdrawn).toEqual([])
++
++    await harness.waitForDeliveries(2)
++    expect(speakers(harness)).toEqual(['Ilulu', 'Kanna'])
++  })
++
++  it('withdraws a queued turn whose post a newer one replaced', async () => {
++    const { harness, queues, withdrawn, session } = setup({ Ilulu: 75, Kanna: 70 })
++    queues.add(session('Ilulu'))
++    const post = await harness.sendHuman('First?')
++    await harness.waitForDeliveries(1)
++    queues.delete(session('Ilulu'))
++    await harness.sendHuman('Never mind, this one?')
++    queues.add(session('Ilulu'))
++    await afterGrace(harness)
++
++    expect(withdrawn).toContain(mockHost.deliveries[0]!.operationId)
++    expect(rows(harness, post.id)[0]!.error).toBe(BUSY_NOTICE)
++  })
++})
++
++describe('mentions and automations', () => {
++  it('tells a person at once that the member they named is out of quota, every time', async () => {
++    const { harness, unavailable, session } = setup({ Ilulu: 75, Kanna: 70 })
++    unavailable.set(session('Ilulu'), LIMIT)
++
++    for (const text of ['@Ilulu what do you think?', '@Ilulu are you there?']) {
++      const post = await harness.sendHuman(text)
++      await harness.groups.natural.whenIdle(harness.groupId)
++      expect(rows(harness, post.id)).toEqual([
++        { bot: 'Ilulu', error: expect.stringMatching(LIMIT_NOTICE) }
++      ])
++    }
++    expect(mockHost.deliveries).toEqual([])
++  })
++
++  it('still answers the other members a post names', async () => {
++    const { harness, unavailable, session } = setup({ Ilulu: 75, Kanna: 70 })
++    unavailable.set(session('Ilulu'), LIMIT)
++    await harness.sendHuman('@Ilulu @Kanna what do you think?')
++    await harness.waitForDeliveries(1)
++    expect(speakers(harness)).toEqual(['Kanna'])
++  })
++
++  it('withdraws a mentioned turn that turns out to wait for quota', async () => {
++    const { harness, queues, unavailable, withdrawn, session } = setup({ Ilulu: 75, Kanna: 70 })
++    queues.add(session('Ilulu'))
++    const post = await harness.sendHuman('@Ilulu @Kanna what do you think?')
++    await harness.waitForDeliveries(1)
++    unavailable.set(session('Ilulu'), LIMIT)
++    await harness.waitForDeliveries(2)
++
++    expect(speakers(harness)).toEqual(['Ilulu', 'Kanna'])
++    expect(withdrawn).toHaveLength(1)
++    expect(rows(harness, post.id)[0]!.error).toMatch(LIMIT_NOTICE)
++  })
++
++  it('leaves a mentioned but busy member its question and frees the floor', async () => {
++    const { harness, queues, withdrawn, session } = setup({ Ilulu: 75, Kanna: 70 })
++    queues.add(session('Ilulu'))
++    const post = await harness.sendHuman('@Ilulu @Kanna what do you think?')
++    await harness.waitForDeliveries(2)
++
++    expect(speakers(harness)).toEqual(['Ilulu', 'Kanna'])
++    expect(withdrawn).toEqual([])
++    expect(rows(harness, post.id)[0]!.error).toBeUndefined()
++
++    await harness.settleDelivery(mockHost.deliveries[0]!, { replyText: 'Late but here.' })
++    expect(harness.groups.store.message(post.id)!.turns[0]!.reply).toBe('Late but here.')
++  })
++
++  it('skips an unavailable member another bot mentions', async () => {
++    const { harness, unavailable, session } = setup({ Ilulu: 10, Kanna: 75, Elma: 70 })
++    await harness.sendHuman('What should we build next?')
++    await harness.waitForDeliveries(1)
++    unavailable.set(session('Ilulu'), LIMIT)
++    await harness.settleDelivery(mockHost.deliveries[0]!, { replyText: '@Ilulu knows this.' })
++    await harness.waitForDeliveries(2)
++
++    expect(speakers(harness)).toEqual(['Kanna', 'Elma'])
++  })
++
++  it("never withdraws an automation's queued turn, nor lets it hold the floor", async () => {
++    const { harness, queues, unavailable, withdrawn, session } = setup({ Ilulu: 75, Kanna: 70 })
++    queues.add(session('Ilulu'))
++    unavailable.set(session('Ilulu'), LIMIT)
++    const ilulu = harness.bots.find((bot) => bot.name === 'Ilulu')!
++    await sendBotGroupAutomationRun(harness.groups, ilulu, session('Ilulu'), 'Morning summary')
++    await harness.sendHuman('What should we build next?')
++    await harness.waitForDeliveries(2)
++    await afterGrace(harness)
++
++    expect(speakers(harness)).toEqual(['Ilulu', 'Kanna'])
++    expect(withdrawn).toEqual([])
++  })
++})
+diff --git a/src/main/bots/nix-bot-group-natural.test-fixture.ts b/src/main/bots/nix-bot-group-natural.test-fixture.ts
+index 80fc2b29..38f55579 100644
+--- a/src/main/bots/nix-bot-group-natural.test-fixture.ts
++++ b/src/main/bots/nix-bot-group-natural.test-fixture.ts
+@@ -9,6 +9,7 @@ import { OrchestrationDb } from '../runtime/orchestration/db/orchestration-db'
+ import type { OrcaRuntimeService } from '../runtime/orca-runtime'
+ import { mintAgentSessionOperationId } from '../runtime/orchestration/mailbox/structured-pointer/structured-pointer-operation-id'
+ import { noteBotGroupMemberReply } from './bot-group-latest'
++import type { NaturalMemberSessions } from './bot-group-natural-availability'
+ import type { NaturalParticipationDecider } from './bot-group-natural-contract'
+ import { runtimeBotGroups, type BotGroupRuntime } from './bot-group-runtime'
+ import { makeTestBot } from './bot.test-fixture'
+@@ -62,6 +63,9 @@ export function createHarness(options: {
+   readonly bidConcurrency?: number
+   readonly bidTimeoutMs?: number
+   readonly turnTimeoutMs?: number
++  readonly queuedTurnGraceMs?: number
++  /** Defaults to the runtime's own reader, which the mock host leaves nothing to read. */
++  readonly sessions?: NaturalMemberSessions
+   readonly maxReevaluateCandidates?: number
+   readonly failureCooldownMs?: number
+ }): TestHarness {
+@@ -110,11 +114,17 @@ export function createHarness(options: {
+         : decision
+     })
+   }
++  if (options.sessions) {
++    groups.natural.setMemberSessions(options.sessions)
++  }
+   groups.natural.configure({
+     ...(options.now ? { now: options.now } : {}),
+     ...(options.bidConcurrency !== undefined ? { bidConcurrency: options.bidConcurrency } : {}),
+     ...(options.bidTimeoutMs !== undefined ? { bidTimeoutMs: options.bidTimeoutMs } : {}),
+     ...(options.turnTimeoutMs !== undefined ? { turnTimeoutMs: options.turnTimeoutMs } : {}),
++    ...(options.queuedTurnGraceMs !== undefined
++      ? { queuedTurnGraceMs: options.queuedTurnGraceMs }
++      : {}),
+     ...(options.maxReevaluateCandidates !== undefined
+       ? { maxReevaluateCandidates: options.maxReevaluateCandidates }
+       : {}),
