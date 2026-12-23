@@ -167,11 +167,26 @@ class SandboxDisplayTests(unittest.TestCase):
         self.assertIn("nested Hyprland: up", result.stdout)
         self.assertEqual(self.lock_holders(), [])
 
-    def kill(self, name):
+    def running(self, name):
+        pids = []
         for pid in self.daemons():
-            if name.encode() in Path(f"/proc/{pid}/cmdline").read_bytes():
-                os.kill(pid, signal.SIGKILL)
-        time.sleep(0.3)
+            try:
+                if name.encode() in Path(f"/proc/{pid}/cmdline").read_bytes():
+                    pids.append(pid)
+            except OSError:
+                pass
+        return pids
+
+    def kill(self, name):
+        deadline = time.monotonic() + 30
+        while pids := self.running(name):
+            self.assertLess(time.monotonic(), deadline, pids)
+            for pid in pids:
+                try:
+                    os.kill(pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+            time.sleep(0.05)
 
     def vnc_greeting(self):
         with socket.create_connection(("127.0.0.1", int(self.env["SANDBOX_DISPLAY_VNC_PORT"]))) as client:
@@ -218,10 +233,7 @@ class SandboxDisplayTests(unittest.TestCase):
         result = self.display("up")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("wayvnc: up", result.stdout)
-        for pid in self.daemons():
-            if b"wayvnc" in Path(f"/proc/{pid}/cmdline").read_bytes():
-                os.kill(pid, signal.SIGKILL)
-        time.sleep(0.3)
+        self.kill("wayvnc")
         self.assertIn("wayvnc: down", self.display("status").stdout)
         result = self.display("up")
         self.assertEqual(result.returncode, 0, result.stderr)
