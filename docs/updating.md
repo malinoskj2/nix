@@ -850,35 +850,29 @@ Treat a bump as a hardware change and test it on the device.
   [`agent-sandbox.nix`](../users/jesse/agent-sandbox.nix)), which resumes in a
   sandbox the sessions a sandbox started; other hosts leave it unset. Upstream
   may add another automatic resume path besides the pane cold restore. The build
-  stages jondmarien/orca-discord-presence and Etherll/orca-usage-insights
-  outside the official launch bundles, under `share/orca-ade/plugins`. They keep
-  their pinned commits and declared `chron0.discord-presence` /
-  `etherll.usage-insights` identities. In 1.4.268 local-folder installs preserve
+  stages jondmarien/orca-discord-presence outside the official launch bundles,
+  under `share/orca-ade/plugins`. It keeps its pinned commit and declared
+  `chron0.discord-presence` identity. In 1.4.268 local-folder installs preserve
   declared publishers; Git installs derive the publisher from the owner, which
   would change Discord's identity. Keep checking this compatibility on upgrades.
-  The Home Manager `orca-declarative-setup` timer installs these folders through
-  the native CLI after a runtime becomes available, including exact returned
-  consent fingerprints for only these pinned plugins. It skips an already
-  installed source, disabled plugins and development overrides. On startup, [the
-  folder migration](../pkgs/orca-ade/nix-plugin-folder-migration.ts) adopts the
-  exact installed bytes of the two former Nix bundles before upstream retirement
-  can delete them. Each profile retains its storage, approval fingerprint and
-  disabled choices. Profiles with the entire plugin system disabled migrate when
-  it is turned on. Keep this migration available while old profiles may still
-  open. A generation change migrates to its new immutable store folder. Each
-  plugin has an inert `nix-installation.json` naming that folder: native
-  same-byte installs otherwise retain their previous provenance, causing the
-  timer to repeatedly reinstall a changed source path. Native updates from a
-  local folder keep that pinned source rather than following a catalog. Builds
-  and activation do not contact Orca or start its UI. Inspect failures with
-  `journalctl --user -u orca-declarative-setup` and retry with `systemctl --user
-  start orca-declarative-setup` when the runtime is running. To move a plugin,
+  The Home Manager `orca-declarative-setup` timer installs the folder through
+  the native CLI after a runtime becomes available, including the exact returned
+  consent fingerprint for only this pinned plugin and the theme. It skips an
+  already installed source, disabled plugins and development overrides. It also
+  uninstalls the plugins in `retiredPlugins`
+  ([`features/desktop.nix`](../users/jesse/features/desktop.nix)) that Nix
+  installed into a profile, with their data: installs are copies, so dropping a
+  plugin from the package alone would leave it running. Each plugin has an inert
+  `nix-installation.json` naming its store folder: native same-byte installs
+  otherwise retain their previous provenance, causing the timer to repeatedly
+  reinstall a changed source path. Native updates from a local folder keep that
+  pinned source rather than following a catalog. Builds and activation do not
+  contact Orca or start its UI. Inspect failures with `journalctl --user -u
+  orca-declarative-setup` and retry with `systemctl --user start
+  orca-declarative-setup` when the runtime is running. To move the plugin,
   change `rev`, refresh its hash and review the new source's fetches, spawns and
   writes. Existing `discordPresenceSettings` merging, URL/token fallbacks and
-  the generic "Working in Orca ADE" detail remain unchanged.
-  `usageInsightsSettings` becomes the manifest's setting defaults, and an
-  unknown key fails the build. `home` adds the sandbox's Codex home there, since
-  sandboxed Claude already shares `~/.claude/projects`. The `postPatch` also
+  the generic "Working in Orca ADE" detail remain unchanged. The `postPatch` also
   edits upstream source in place: it drops the AppImage's glibc floor check and
   its downloaded Node runtime, skips the Docker build of the Wayland clipboard
   helper, which `buildPhase` compiles instead, builds the provider exec helper
@@ -964,9 +958,7 @@ Treat a bump as a hardware change and test it on the device.
   - check that Settings → Plugins lists Discord Rich Presence as Bundled and
     enabled without a consent prompt, and that Discord Presence: Show Status
     reports `connected=true` against arRPC with `detail=generic`;
-  - check that Settings → Plugins lists Usage Insights as Bundled and enabled
-    without a consent prompt, and that on `home` its panel lists the sandbox
-    Codex folder as a source;
+  - check that Settings → Plugins no longer lists Usage Insights;
   - check that Getting started shows Enable Orca CLI as done. It only looks
     for the `orca-cli`, `orca-computer-use` and `orchestration` skills, which
     [`features/desktop.nix`](../users/jesse/features/desktop.nix) installs

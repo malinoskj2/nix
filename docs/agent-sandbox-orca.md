@@ -441,8 +441,7 @@ transcript paths to their host locations. Orca reads the first record of agy's
 transcript to tell the root conversation it resumes from a subagent's, so
 without that translation a sandboxed agy session would have no resume ID. The Nix-built Orca also recognizes
 `~/.local/share/agent-sandbox/home/.codex` as a local account home for history,
-resume and **Continue in chat**. Usage Insights' `extraCodexFolders` setting is
-separate and does not register an account home with Orca.
+resume and **Continue in chat**.
 
 After rebuilding, restart Orca to load the recognized account home. Existing
 terminal sessions with host-translated transcript paths can then continue in

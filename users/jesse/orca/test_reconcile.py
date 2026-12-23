@@ -3,7 +3,7 @@
 import unittest
 from unittest.mock import patch
 
-from reconcile import OrcaError, reconcile_bases, reconcile_plugins
+from reconcile import OrcaError, reconcile_bases, reconcile_plugins, uninstall_retired
 
 
 class PluginMigration(unittest.TestCase):
@@ -30,7 +30,7 @@ class PluginMigration(unittest.TestCase):
     def test_disabled_and_development_overrides_are_untouched(self):
         plugins = [
             {"pluginKey": "chron0.discord-presence", "status": "disabled"},
-            {"pluginKey": "etherll.usage-insights", "isDev": True},
+            {"pluginKey": "local.catppuccin-mocha", "isDev": True},
         ]
         with patch("reconcile.call", return_value={"plugins": plugins}) as cli:
             reconcile_plugins("orca", {p["pluginKey"]: "/new/store/path" for p in plugins})
@@ -43,13 +43,37 @@ class PluginMigration(unittest.TestCase):
         }
         with patch("reconcile.call", side_effect=[{"plugins": []}, OrcaError(request)]) as cli:
             with self.assertRaises(OrcaError):
-                reconcile_plugins("orca", {"etherll.usage-insights": "/store/usage"})
+                reconcile_plugins("orca", {"chron0.discord-presence": "/store/discord"})
             self.assertEqual(cli.call_count, 2)
 
     def test_runtime_failure_propagates_for_timer_retry(self):
         with patch("reconcile.call", side_effect=OrcaError({"code": "runtime_unavailable"})):
             with self.assertRaises(OrcaError):
-                reconcile_plugins("orca", {"etherll.usage-insights": "/store/usage"})
+                reconcile_plugins("orca", {"chron0.discord-presence": "/store/discord"})
+
+    def test_uninstalls_only_retired_copies_that_nix_installed(self):
+        key = "etherll.usage-insights"
+
+        def plugin(reference, plugin_key=key, kind="local-path", **extra):
+            return {"pluginKey": plugin_key, "source": {"kind": kind, "reference": reference}, **extra}
+
+        for installed, uninstalled in [
+            (plugin(f"/nix/store/x-orca-ade/share/orca-ade/plugins/{key}"), True),
+            (plugin(f"/nix/store/x-orca-ade/share/orca-ade/plugins/{key}", status="disabled"), True),
+            (plugin(f"/home/jesse/.config/orca/plugins/{key}/0123abcd"), True),
+            (plugin("https://github.com/Etherll/orca-usage-insights", kind="git"), False),
+            (plugin("/home/jesse/projects/orca-usage-insights"), False),
+            (plugin(f"/src/plugins/{key}", isDev=True), False),
+            (plugin("/nix/store/x/plugins/chron0.discord-presence", "chron0.discord-presence"), False),
+        ]:
+            with (
+                self.subTest(installed=installed),
+                patch("reconcile.call", side_effect=[{"plugins": [installed]}, {}]) as cli,
+            ):
+                uninstall_retired("orca", [key])
+                self.assertEqual(cli.call_count, 2 if uninstalled else 1)
+                if uninstalled:
+                    self.assertEqual(cli.call_args.args, ("orca", "plugin", "uninstall", key))
 
 
 class BaseMigration(unittest.TestCase):

@@ -83,12 +83,10 @@ let
         };
     };
     telemetryOptedIn = false;
-    approvedPlugins = lib.optional config.orca.discordPresence.enable "chron0.discord-presence" ++ [
-      "etherll.usage-insights"
-    ];
+    approvedPlugins = lib.optional config.orca.discordPresence.enable "chron0.discord-presence";
     # Generic keeps workspace, branch and machine names out of the activity.
     discordPresenceSettings.detailLevel = "generic";
-    inherit (config.orca) agentResumeWrapper codexAccountHomes usageInsightsSettings;
+    inherit (config.orca) agentResumeWrapper codexAccountHomes;
     codexModelSettings =
       (import ../../../pkgs/agent-sandbox/codex-model-config.nix { inherit lib; }).settings;
   };
@@ -97,11 +95,9 @@ let
       cli = "${orca-ade}/bin/orca-ide";
       plugins = lib.genAttrs (
         lib.optional config.orca.discordPresence.enable "chron0.discord-presence"
-        ++ [
-          "etherll.usage-insights"
-          "local.catppuccin-mocha"
-        ]
+        ++ [ "local.catppuccin-mocha" ]
       ) (key: "${orca-ade}/share/orca-ade/plugins/${key}");
+      retiredPlugins = [ "etherll.usage-insights" ];
       baseRefs = config.orca.localBaseRefs;
     }
   );
@@ -138,12 +134,6 @@ in
     type = lib.types.nullOr lib.types.str;
     default = null;
     description = "Command that Orca's automatic Claude, Codex and Antigravity resumes in local workspaces run through.";
-  };
-
-  options.orca.usageInsightsSettings = lib.mkOption {
-    type = lib.types.attrsOf (lib.types.listOf lib.types.str);
-    default = { };
-    description = "Default lines for the Nix-installed Usage Insights plugin's multiline settings, by setting key.";
   };
 
   options.orca.localBaseRefs = lib.mkOption {

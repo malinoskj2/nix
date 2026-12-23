@@ -32,8 +32,6 @@
   globalSettings ? { },
   approvedPlugins ? [ ],
   discordPresenceSettings ? { },
-  # Setting key to its lines, e.g. { extraCodexFolders = [ "~/backup/.codex" ]; }.
-  usageInsightsSettings ? { },
   # Command that automatic Claude, Codex and Muse resumes in local workspaces run through, as
   # `<command> <agent> ...`.
   agentResumeWrapper ? null,
@@ -163,13 +161,6 @@ let
     repo = "orca-discord-presence";
     rev = "f0ac386a8f013ef89927dd42b9ad4ab6c8c05324";
     hash = "sha256-06QILPJFKilluXh8EaBXDtVRUyHirikBJLe7JRjZuZM=";
-  };
-  usage-insights = fetchFromGitHub {
-    owner = "Etherll";
-    repo = "orca-usage-insights";
-    # v1.2.1
-    rev = "eae3fa08f21323c5679a7dbbeced2a1777a272a1";
-    hash = "sha256-U2ptKTryfYbkP8Kbsnm1rEpXA0axxhO9zath37Mt4CU=";
   };
   hostGitHooks = writeShellApplication {
     name = "pre-push";
@@ -357,46 +348,20 @@ stdenv.mkDerivation (finalAttrs: {
     export const nixApprovedPlugins: readonly string[] = ${builtins.toJSON approvedPlugins}
     EOF
 
-    # Adopt the two old Nix bundles as local folders before native startup can retire them.
-    cp ${./nix-plugin-folder-migration.ts} src/main/plugins/bootstrap/nix-plugin-folder-migration.ts
-    substituteInPlace src/main/startup/plugin-startup/lazy-bundled-plugin-bootstrap.ts \
-      --replace-fail "import { app } from 'electron'" \
-        "import { app } from 'electron'"$'\n'"import { bootstrapNixPluginFolders } from '../../plugins/bootstrap/nix-plugin-folder-migration'" \
-      --replace-fail '      root: bundledPluginRoot,' \
-        $'      bootstrap: (options) => bootstrapNixPluginFolders(options, () => pluginService.refresh()),\n      root: bundledPluginRoot,'
-    substituteInPlace src/main/plugins/installation/plugin-install-staging.ts \
-      --replace-fail '  repairCorruptedVersion?: boolean' \
-        $'  repairCorruptedVersion?: boolean\n  adoptBundledFolder?: boolean' \
-      --replace-fail 'await publishPluginInstall({ pluginsDir: input.pluginsDir, pluginDir, entry })' \
-        'await publishPluginInstall({ pluginsDir: input.pluginsDir, pluginDir, entry, adoptBundledFolder: input.adoptBundledFolder })'
-    substituteInPlace src/main/plugins/installation/plugin-install-publication.ts \
-      --replace-fail '  entry: PluginLockEntry' $'  entry: PluginLockEntry\n  adoptBundledFolder?: boolean' \
-      --replace-fail '  const publishedEntry = existingProvenance ?? legacyCurrentEntry ?? input.entry' \
-        $'  const previousEntry = existingProvenance ?? legacyCurrentEntry\n  if (input.adoptBundledFolder && (\n    previousEntry?.source.kind !== "bundled" ||\n    previousEntry.source.bundleId !== input.entry.pluginKey ||\n    input.entry.source.kind !== "local-path" ||\n    input.entry.source.path !== join(input.pluginDir, input.entry.contentHash)\n  )) {\n    throw new Error("Bundle adoption requires the exact installed folder")\n  }\n  const publishedEntry = input.adoptBundledFolder ? input.entry : previousEntry ?? input.entry' \
-      --replace-fail '  if (!existingProvenance) {' '  if (!existingProvenance || input.adoptBundledFolder) {'
-
     # Native local-folder installs retain declared publisher identities and plugin data.
     launch=nix-plugins
-    mkdir -p $launch/chron0.discord-presence $launch/etherll.usage-insights
+    mkdir -p $launch/chron0.discord-presence
     cp -r ${discord-presence}/{orca-plugin.json,README.md,dist,panel,assets} $launch/chron0.discord-presence
-    cp -r ${usage-insights}/{orca-plugin.json,README.md,LICENSE,images,panel,src} $launch/etherll.usage-insights
-    chmod -R u+w $launch/chron0.discord-presence $launch/etherll.usage-insights
+    chmod -R u+w $launch/chron0.discord-presence
     # Keep the installed identity and settings when upstream changes its publisher. Saved
     # settings still win over manifest defaults.
-    python3 - ${lib.escapeShellArg (builtins.toJSON usageInsightsSettings)} <<'PYTHON'
+    python3 - <<'PYTHON'
     import json
-    import sys
     from pathlib import Path
-    launch = Path("nix-plugins")
-    for key in ("chron0.discord-presence", "etherll.usage-insights"):
-        path = launch / key / "orca-plugin.json"
-        manifest = json.loads(path.read_text())
-        manifest["publisher"] = key.split(".")[0]
-        if key == "etherll.usage-insights":
-            settings = {s["key"]: s for s in manifest["contributes"]["settings"]}
-            for name, lines in json.loads(sys.argv[1]).items():
-                settings[name]["default"] = "\n".join(lines)
-        path.write_text(json.dumps(manifest, indent=2) + "\n")
+    path = Path("nix-plugins/chron0.discord-presence/orca-plugin.json")
+    manifest = json.loads(path.read_text())
+    manifest["publisher"] = "chron0"
+    path.write_text(json.dumps(manifest, indent=2) + "\n")
     PYTHON
     # Saved settings still win over these defaults.
     substituteInPlace $launch/chron0.discord-presence/dist/main.js \
@@ -409,7 +374,7 @@ stdenv.mkDerivation (finalAttrs: {
     chmod -R u+w $launch/local.catppuccin-mocha
     # Native same-byte reinstalls preserve prior provenance. Bind the immutable content to
     # this store source so later generations publish a new source.
-    for key in chron0.discord-presence etherll.usage-insights local.catppuccin-mocha; do
+    for key in chron0.discord-presence local.catppuccin-mocha; do
       printf '{"source":"%s"}\n' "$out/share/orca-ade/plugins/$key" > "$launch/$key/nix-installation.json"
     done
 

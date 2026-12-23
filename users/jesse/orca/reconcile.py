@@ -58,6 +58,20 @@ def reconcile_plugins(cli, desired):
             )
 
 
+def uninstall_retired(cli, retired):
+    for plugin in call(cli, "plugin", "list")["plugins"]:
+        key = plugin["pluginKey"]
+        source = plugin.get("source", {})
+        # Only copies Nix put there: a store folder, or the one an old bundle was adopted into.
+        if (
+            key in retired
+            and not plugin.get("isDev")
+            and source.get("kind") == "local-path"
+            and f"/plugins/{key}" in source.get("reference", "")
+        ):
+            call(cli, "plugin", "uninstall", key)
+
+
 def reconcile_bases(cli, desired, initialized):
     for repo in call(cli, "repo", "list")["repos"]:
         path = repo["path"]
@@ -90,6 +104,7 @@ def main():
     initialized = set(json.loads(state.read_text())) if state.exists() else set()
     # No startup, UI launch or host discovery: a stopped runtime simply retries on the next timer.
     reconcile_plugins(config["cli"], config["plugins"])
+    uninstall_retired(config["cli"], config["retiredPlugins"])
     reconcile_bases(config["cli"], config["baseRefs"], initialized)
     state.parent.mkdir(parents=True, exist_ok=True)
     temporary = state.with_suffix(".new")
