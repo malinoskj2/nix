@@ -807,6 +807,26 @@ Treat a bump as a hardware change and test it on the device.
   (the trace rotates, so also read the older files).
   An Orca build without this patch drops history exchanges that hold the new fields
   when it next rewrites `PARTICIPATION.md`. Rebase
+  [`bot-group-natural-unavailable.patch`](../pkgs/orca-ade/bot-group-natural-unavailable.patch)
+  after it. A member whose room session can't start a turn now neither bids nor
+  gets the floor: its last turn hit a usage limit that hasn't reset (a limit
+  without a reset time counts for 15 minutes), its last turn failed signed out in
+  the past 10 minutes, or an earlier message still waits in its queue. This is
+  read from the session's journal (`bot-group-natural-availability-read.ts`),
+  whose queue pause `room: 'waits'` says Orca holds every new post until the
+  reset; a session that can't be read within 3 s counts as available. A turn
+  taken only as a queued card has 10 s to start (`queuedTurnGraceMs`); then the
+  coordinator withdraws the card, gives the attempt back and passes the floor to
+  the next accepted bid. A turn that started keeps the full three minutes. The
+  member's row under the post says why, such as `Unavailable: out of usage until
+  8:27 PM.`, and isn't repeated while its newest row in the room already says so.
+  A person who mentions a member out of usage until a known time is told so at
+  once, every time; a mentioned member that is only busy keeps the question and
+  answers later without holding the floor. Automations' turns never hold the
+  floor and stay queued. If upstream changes `queuedMessages.pauses()`,
+  `usageLimitCut` or how a card is withdrawn, follow it: a failed read turns the
+  check off silently, which `nix-bot-group-natural-availability-read.test.ts`
+  catches by running it on a real journal. Rebase
   [`worker-auto-name.patch`](../pkgs/orca-ade/worker-auto-name.patch) last.
   Source Control AI tokenizes `agentCmdOverrides` without shell expansion, so
   the sandbox override `~/.orca/nix/bin/orca-sandbox-launch` failed to spawn
