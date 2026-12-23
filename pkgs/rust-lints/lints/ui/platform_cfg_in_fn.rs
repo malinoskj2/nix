@@ -24,7 +24,7 @@ fn scattered() -> Paths {
 
 fn arms(value: u8) -> u8 {
     match value {
-        #[cfg(target_arch = "x86_64")]
+        #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
         0 => 1,
         _ => 2,
     }
