@@ -84,9 +84,6 @@ hl.bind(MAIN_MOD .. " + F", hl.dsp.exec_cmd(BROWSER))
 hl.bind(MAIN_MOD .. " + C", hl.dsp.exec_cmd(CHROME))
 hl.bind(MAIN_MOD .. " + SHIFT + C", hl.dsp.exec_cmd(CHROME_WEBGPU))
 hl.bind(MAIN_MOD .. " + D", hl.dsp.exec_cmd(DB_CLIENT))
-if nix.editor then
-  hl.bind(MAIN_MOD .. " + E", hl.dsp.exec_cmd(nix.editor))
-end
 
 hl.bind(MAIN_MOD .. " + Q", actions.close_and_quit({ [FILE_CHOOSER_APP] = true }))
 hl.bind(MAIN_MOD .. " + V", actions.toggle_floating)

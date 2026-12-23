@@ -4,7 +4,7 @@ let
 in
 {
   # jesse's own machine (home) only, never the work Mac's VM: the Discord bridge and
-  # sentiment shield, Zed, Antigravity and Unreal MCP, 3D, research, reverse-engineering,
+  # sentiment shield, Antigravity and Unreal MCP, 3D, research, reverse-engineering,
   # Soulseek and home-LAN tools.
   imports = [
     ../antigravity
@@ -12,7 +12,6 @@ in
     ../discord-sentiment-shield
     ../sculta-engines.nix
     ../soulseek-rs.nix
-    ../zed.nix
     ./unreal-mcp.nix
   ];
 

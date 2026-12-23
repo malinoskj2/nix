@@ -145,7 +145,6 @@ let
     "${home}/.local/share/uv"
     "${home}/.local/share/NuGet"
     "${home}/.local/share/vite-plus"
-    "${home}/.local/share/zed"
     "${home}/.local/state/nix"
     "${home}/.local/state/home-manager"
   ];

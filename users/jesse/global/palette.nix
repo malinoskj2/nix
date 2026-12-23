@@ -16,9 +16,6 @@ let
   # 55 -> "8c"
   alphaHex =
     percent: lib.toLower (lib.fixedWidthString 2 "0" (lib.toHexString ((percent * 255 + 50) / 100)));
-
-  # "rrggbb" 55 -> "#rrggbb8c"
-  withAlpha = hex: percent: "#${hex}${alphaHex percent}";
 in
 {
   options.palette = lib.mkOption {
@@ -41,7 +38,6 @@ in
         alphaHex
         opacity
         rgb
-        withAlpha
         ;
     };
   };

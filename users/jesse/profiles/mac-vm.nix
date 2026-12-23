@@ -25,9 +25,6 @@
     side.output = "Virtual-2";
   };
 
-  # Zed comes with features/personal.nix, which the work VM leaves out.
-  desktop.editor = null;
-
   # Fusion has no video decoding and no Vulkan driver, so a still image replaces the videos.
   wallpaper.still = ../hyprland-desktop/wallpapers/mojave-evening.jpg;
 
