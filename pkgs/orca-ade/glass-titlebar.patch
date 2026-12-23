@@ -1,8 +1,8 @@
 diff --git a/src/renderer/src/assets/main.css b/src/renderer/src/assets/main.css
-index e16b8549505..1d8bb341b49 100644
+index 0043125d376..15d460476f9 100644
 --- a/src/renderer/src/assets/main.css
 +++ b/src/renderer/src/assets/main.css
-@@ -2285,6 +2285,20 @@ body[data-modal-overlay-open]
+@@ -2358,6 +2358,20 @@ body[data-modal-overlay-open]
    backdrop-filter: none !important;
  }
  
@@ -23,7 +23,7 @@ index e16b8549505..1d8bb341b49 100644
  /* Why: native windows have a stable content box and need no wake-time viewport reflow. */
  html.native-shell,
  html.native-shell body,
-@@ -2705,6 +2719,25 @@ html.native-shell body > .status-bar-change-notice-card {
+@@ -2778,6 +2792,25 @@ html.native-shell body > .status-bar-change-notice-card {
    background: var(--bg-titlebar, var(--app-canvas));
  }
  

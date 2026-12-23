@@ -1,8 +1,8 @@
 diff --git a/src/cli/bots/bot-handler-groups.ts b/src/cli/bots/bot-handler-groups.ts
-index ae5e866c3d2..6b9d7117ad9 100644
+index 719770bdf47..e86711ba113 100644
 --- a/src/cli/bots/bot-handler-groups.ts
 +++ b/src/cli/bots/bot-handler-groups.ts
-@@ -10,6 +10,7 @@ export const BOT_HANDLER_GROUPS: HandlerGroup[] = [
+@@ -11,6 +11,7 @@ export const BOT_HANDLER_GROUPS: HandlerGroup[] = [
        'bot chats open',
        'bot send',
        'bot voice-ready',
@@ -11,10 +11,10 @@ index ae5e866c3d2..6b9d7117ad9 100644
        'bot new-chat',
        'bot memory forget'
 diff --git a/src/cli/bots/bot.ts b/src/cli/bots/bot.ts
-index e27f946993d..a02504df6da 100644
+index 39e366a2f57..cb72e9097c6 100644
 --- a/src/cli/bots/bot.ts
 +++ b/src/cli/bots/bot.ts
-@@ -86,6 +86,19 @@ export async function findBot(
+@@ -95,6 +95,19 @@ export async function findBot(
  }
  
  export const BOT_HANDLERS: Record<string, CommandHandler> = {
@@ -35,10 +35,10 @@ index e27f946993d..a02504df6da 100644
      const result = await callBots(client, 'bots.voice.ready', {
        chat: getOptionalStringFlag(flags, 'chat'),
 diff --git a/src/cli/specs/bot.ts b/src/cli/specs/bot.ts
-index 1ed8724819c..88d33129671 100644
+index b5e50bbedb7..42177bb3a32 100644
 --- a/src/cli/specs/bot.ts
 +++ b/src/cli/specs/bot.ts
-@@ -10,6 +10,11 @@ import { SLACK_MARKDOWN, SLACK_MENTION, TEXT_FILE } from './slack'
+@@ -11,6 +11,11 @@ import { BOT_CHATS_CLOSE_COMMAND_SPEC } from './bot-chats-close'
  const BOT_NOTES = ['A bot lives on the computer that runs the command, in ~/.orca/bots/<name>.']
  
  export const BOT_COMMAND_SPECS: CommandSpec[] = [
@@ -780,7 +780,7 @@ index 00000000000..62ae617bec2
 +  }
 +})
 diff --git a/src/main/runtime/rpc/methods/bots.ts b/src/main/runtime/rpc/methods/bots.ts
-index 178732f0842..9b58dfe95fd 100644
+index ba143e95ea8..24be2124a39 100644
 --- a/src/main/runtime/rpc/methods/bots.ts
 +++ b/src/main/runtime/rpc/methods/bots.ts
 @@ -1,6 +1,7 @@
@@ -937,10 +937,10 @@ index 00000000000..399513106ac
 +  })
 +])
 diff --git a/src/shared/rpc-contract/rpc-params-catalog.generated.ts b/src/shared/rpc-contract/rpc-params-catalog.generated.ts
-index e0e49922933..3ce6805f7fb 100644
+index 0562ee577db..01df32f6f55 100644
 --- a/src/shared/rpc-contract/rpc-params-catalog.generated.ts
 +++ b/src/shared/rpc-contract/rpc-params-catalog.generated.ts
-@@ -177,6 +177,7 @@ import {
+@@ -180,6 +180,7 @@ import {
    AutomationUpdate
  } from './automations/automation-params'
  import { BotVoiceReady, BotVoiceTask } from './bot-voice-params'
@@ -948,7 +948,7 @@ index e0e49922933..3ce6805f7fb 100644
  import {
    BotAvatarRead,
    BotAvatarUpload,
-@@ -1681,6 +1682,7 @@ export const RPC_PARAMS_BY_METHOD = {
+@@ -1694,6 +1695,7 @@ export const RPC_PARAMS_BY_METHOD = {
    'bots.upNext.unseen': null,
    'bots.update': BotUpdate,
    'bots.voice.ready': BotVoiceReady,

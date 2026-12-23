@@ -1,8 +1,8 @@
 diff --git a/src/cli/bots/bot.ts b/src/cli/bots/bot.ts
-index a02504df6da..fa6802cc9a4 100644
+index cb72e9097c6..864b754768e 100644
 --- a/src/cli/bots/bot.ts
 +++ b/src/cli/bots/bot.ts
-@@ -132,6 +132,7 @@ export const BOT_HANDLERS: Record<string, CommandHandler> = {
+@@ -141,6 +141,7 @@ export const BOT_HANDLERS: Record<string, CommandHandler> = {
        client,
        'bots.chat.send',
        {
@@ -11,10 +11,10 @@ index a02504df6da..fa6802cc9a4 100644
          text,
          chat: getOptionalStringFlag(flags, 'chat'),
 diff --git a/src/cli/specs/bot.ts b/src/cli/specs/bot.ts
-index 88d33129671..762552d86eb 100644
+index 42177bb3a32..748ce477b7b 100644
 --- a/src/cli/specs/bot.ts
 +++ b/src/cli/specs/bot.ts
-@@ -36,10 +36,10 @@ export const BOT_COMMAND_SPECS: CommandSpec[] = [
+@@ -37,10 +37,10 @@ export const BOT_COMMAND_SPECS: CommandSpec[] = [
      path: ['bot', 'send'],
      summary: 'Send your own message directly into a bot chat',
      usage:
@@ -274,7 +274,7 @@ index ab92aa5c090..8e24d790671 100644
 +  expect(send).toHaveBeenCalledWith(bot.id, 'owner', '[tohru-desktop:voice]\nHello', undefined, undefined, operationId, 'queue')
  })
 diff --git a/src/shared/rpc-contract/bots-params.ts b/src/shared/rpc-contract/bots-params.ts
-index 09293874b02..2ee36b05021 100644
+index da06064a4c9..12352722337 100644
 --- a/src/shared/rpc-contract/bots-params.ts
 +++ b/src/shared/rpc-contract/bots-params.ts
 @@ -67,6 +67,7 @@ export const BotChatsSeen = lazyZodSchema(() =>

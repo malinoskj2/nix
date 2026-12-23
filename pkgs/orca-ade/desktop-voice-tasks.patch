@@ -1,9 +1,9 @@
 diff --git a/src/cli/bots/bot-handler-groups.ts b/src/cli/bots/bot-handler-groups.ts
-index d11e1caaa8a..4029333e329 100644
+index 20a1fcf38ee..719770bdf47 100644
 --- a/src/cli/bots/bot-handler-groups.ts
 +++ b/src/cli/bots/bot-handler-groups.ts
-@@ -9,6 +9,8 @@ export const BOT_HANDLER_GROUPS: HandlerGroup[] = [
-       'bot asks',
+@@ -10,6 +10,8 @@ export const BOT_HANDLER_GROUPS: HandlerGroup[] = [
+       'bot chats close',
        'bot chats open',
        'bot send',
 +      'bot voice-ready',
@@ -12,10 +12,10 @@ index d11e1caaa8a..4029333e329 100644
        'bot memory forget'
      ],
 diff --git a/src/cli/bots/bot.ts b/src/cli/bots/bot.ts
-index e82edbfbe4b..54c1ba75543 100644
+index 6e84a58bdb2..39e366a2f57 100644
 --- a/src/cli/bots/bot.ts
 +++ b/src/cli/bots/bot.ts
-@@ -86,17 +86,45 @@ export async function findBot(
+@@ -95,17 +95,45 @@ export async function findBot(
  }
  
  export const BOT_HANDLERS: Record<string, CommandHandler> = {
@@ -99,7 +99,7 @@ index 8d4f89687fb..39d1edc4972 100644
 +  )
 +})
 diff --git a/src/cli/orchestration/identity/orchestration-compatibility-envelope.ts b/src/cli/orchestration/identity/orchestration-compatibility-envelope.ts
-index ae96cb38064..489b791db4e 100644
+index 99b0a43e9ee..ea10fb2690d 100644
 --- a/src/cli/orchestration/identity/orchestration-compatibility-envelope.ts
 +++ b/src/cli/orchestration/identity/orchestration-compatibility-envelope.ts
 @@ -1,3 +1,4 @@
@@ -116,10 +116,10 @@ index ae96cb38064..489b791db4e 100644
    ...CONNECTOR_POST_METHOD_NAMES
  ])
 diff --git a/src/cli/specs/bot.ts b/src/cli/specs/bot.ts
-index d56cf2dce43..9aadaa51833 100644
+index 762d096c7bd..b5e50bbedb7 100644
 --- a/src/cli/specs/bot.ts
 +++ b/src/cli/specs/bot.ts
-@@ -10,12 +10,32 @@ import { SLACK_MARKDOWN, SLACK_MENTION, TEXT_FILE } from './slack'
+@@ -11,12 +11,32 @@ import { BOT_CHATS_CLOSE_COMMAND_SPEC } from './bot-chats-close'
  const BOT_NOTES = ['A bot lives on the computer that runs the command, in ~/.orca/bots/<name>.']
  
  export const BOT_COMMAND_SPECS: CommandSpec[] = [
@@ -1094,7 +1094,7 @@ index 00000000000..7a0bb299dde
 +export type DesktopVoiceTask = Omit<z.infer<typeof BotVoiceTask>, 'callerSessionId' | 'request'>
 +export type DesktopVoiceOrigin = z.infer<typeof BotVoiceReady>
 diff --git a/src/shared/rpc-contract/rpc-params-catalog.generated.ts b/src/shared/rpc-contract/rpc-params-catalog.generated.ts
-index afc84f18536..29813166aeb 100644
+index 86a81feb5f1..0562ee577db 100644
 --- a/src/shared/rpc-contract/rpc-params-catalog.generated.ts
 +++ b/src/shared/rpc-contract/rpc-params-catalog.generated.ts
 @@ -1,7 +1,6 @@
@@ -1120,8 +1120,8 @@ index afc84f18536..29813166aeb 100644
 +  BotChatSend,
    BotChatTreeRead,
    BotChats,
-   BotChatsOwn,
-@@ -1690,6 +1691,8 @@ export const RPC_PARAMS_BY_METHOD = {
+   BotChatsClose,
+@@ -1692,6 +1693,8 @@ export const RPC_PARAMS_BY_METHOD = {
    'bots.upNext.seen': BotUpNextSeen,
    'bots.upNext.unseen': null,
    'bots.update': BotUpdate,

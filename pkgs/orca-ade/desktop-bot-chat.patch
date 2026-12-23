@@ -11,22 +11,22 @@ index f852e927d6d..44b40155987 100644
      })
      printResult(result, json, formatAgentRead)
 diff --git a/src/cli/bots/bot-handler-groups.ts b/src/cli/bots/bot-handler-groups.ts
-index 836c852ef5b..d11e1caaa8a 100644
+index ad08c9f1abb..20a1fcf38ee 100644
 --- a/src/cli/bots/bot-handler-groups.ts
 +++ b/src/cli/bots/bot-handler-groups.ts
-@@ -8,6 +8,7 @@ export const BOT_HANDLER_GROUPS: HandlerGroup[] = [
-       'bot chats',
+@@ -9,6 +9,7 @@ export const BOT_HANDLER_GROUPS: HandlerGroup[] = [
        'bot asks',
+       'bot chats close',
        'bot chats open',
 +      'bot send',
        'bot new-chat',
        'bot memory forget'
      ],
 diff --git a/src/cli/bots/bot.ts b/src/cli/bots/bot.ts
-index ccb03c49cfd..e82edbfbe4b 100644
+index 08a1d34a129..6e84a58bdb2 100644
 --- a/src/cli/bots/bot.ts
 +++ b/src/cli/bots/bot.ts
-@@ -17,6 +17,7 @@ import { formatBotChats, type BotChatsResult } from './bot-chats-format'
+@@ -26,6 +26,7 @@ import {
  import { formatBotAsks, type BotAsksResult } from './bot-asks-format'
  import { readInjectedBotToken } from '../../shared/agent-session/lifecycle/launch/agent-session-caller-env'
  import { orcaCloudNeedsSignIn } from '../../shared/bots/host-orca-sign-in'
@@ -34,7 +34,7 @@ index ccb03c49cfd..e82edbfbe4b 100644
  
  export function formatBot(bot: Bot): string {
    return `${bot.name} (${bot.agent}${bot.paused ? ', paused' : ''})  id: ${bot.id}`
-@@ -85,6 +86,19 @@ export async function findBot(
+@@ -94,6 +95,19 @@ export async function findBot(
  }
  
  export const BOT_HANDLERS: Record<string, CommandHandler> = {
@@ -76,10 +76,10 @@ index 20017c8c386..c55d4899fba 100644
        'A terminal agent can be read while Orca knows where its transcript is: while it is open, or asleep in a workspace. On Windows, a sleeping agent that ran in WSL can be read once its tab is reopened.'
      ],
 diff --git a/src/cli/specs/bot.ts b/src/cli/specs/bot.ts
-index 9249962f493..d56cf2dce43 100644
+index a786f590b6c..762d096c7bd 100644
 --- a/src/cli/specs/bot.ts
 +++ b/src/cli/specs/bot.ts
-@@ -10,6 +10,13 @@ import { SLACK_MARKDOWN, SLACK_MENTION, TEXT_FILE } from './slack'
+@@ -11,6 +11,13 @@ import { BOT_CHATS_CLOSE_COMMAND_SPEC } from './bot-chats-close'
  const BOT_NOTES = ['A bot lives on the computer that runs the command, in ~/.orca/bots/<name>.']
  
  export const BOT_COMMAND_SPECS: CommandSpec[] = [
@@ -1391,7 +1391,7 @@ index f259091c1fd..91fdcd53674 100644
    })
  )
 diff --git a/src/shared/rpc-contract/bots-params.ts b/src/shared/rpc-contract/bots-params.ts
-index 6182671e69d..3223d4469f7 100644
+index d1934526828..da06064a4c9 100644
 --- a/src/shared/rpc-contract/bots-params.ts
 +++ b/src/shared/rpc-contract/bots-params.ts
 @@ -66,6 +66,13 @@ export const BotChatsSeen = lazyZodSchema(() =>
@@ -1409,7 +1409,7 @@ index 6182671e69d..3223d4469f7 100644
  export const BotChatReset = lazyZodSchema(() =>
    z.object({
 diff --git a/src/shared/rpc-contract/rpc-params-catalog.generated.ts b/src/shared/rpc-contract/rpc-params-catalog.generated.ts
-index e5c8a0be0b8..afc84f18536 100644
+index aa0054fca74..86a81feb5f1 100644
 --- a/src/shared/rpc-contract/rpc-params-catalog.generated.ts
 +++ b/src/shared/rpc-contract/rpc-params-catalog.generated.ts
 @@ -1,6 +1,7 @@
@@ -1420,7 +1420,7 @@ index e5c8a0be0b8..afc84f18536 100644
  import { AntigravityChatAuthConfigSchema } from '../agent-accounts/antigravity/antigravity-chat-auth-config'
  import { HostAccountLaunchEnvParams } from '../agent-launch/startup/host-account-launch-env'
  import {
-@@ -1507,6 +1508,7 @@ export const RPC_PARAMS_BY_METHOD = {
+@@ -1508,6 +1509,7 @@ export const RPC_PARAMS_BY_METHOD = {
    'bots.avatar.upload': BotAvatarUpload,
    'bots.chat.open': BotChat,
    'bots.chat.reset': BotChatReset,

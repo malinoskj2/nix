@@ -1,8 +1,8 @@
 diff --git a/config/main-blocking-helper-baseline.txt b/config/main-blocking-helper-baseline.txt
-index 2ef07288b34..61fe2340480 100644
+index 209f6eee023..343f86a007d 100644
 --- a/config/main-blocking-helper-baseline.txt
 +++ b/config/main-blocking-helper-baseline.txt
-@@ -1119,7 +1119,7 @@
+@@ -1115,7 +1115,7 @@
  1 src/main/runtime/orchestration/legacy-remote/federation-relay-enqueue.ts # its own transaction became savepoint-aware so a worker report and its record commit together; no new statements
  2 src/main/runtime/orchestration/legacy-remote/legacy-remote-db-methods.ts
  3 src/main/runtime/orchestration/legacy-remote/remote-dispatch-attachment-create.ts

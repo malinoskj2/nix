@@ -1,8 +1,8 @@
 diff --git a/src/cli/specs/bot.ts b/src/cli/specs/bot.ts
-index f5a2300d0a1..dcebd9aa081 100644
+index 748ce477b7b..237fccee078 100644
 --- a/src/cli/specs/bot.ts
 +++ b/src/cli/specs/bot.ts
-@@ -36,7 +36,7 @@ export const BOT_COMMAND_SPECS: CommandSpec[] = [
+@@ -37,7 +37,7 @@ export const BOT_COMMAND_SPECS: CommandSpec[] = [
      path: ['bot', 'send'],
      summary: 'Send your own message directly into a bot chat',
      usage:
@@ -1196,7 +1196,7 @@ index 4db263ab185..e8a7f4a4614 100644
        const hex = operationId.slice(14)
        sessionId = `${hex.slice(0, 8)}-${hex.slice(8, 12)}-4${hex.slice(13, 16)}-8${hex.slice(17, 20)}-${hex.slice(20)}`
 diff --git a/src/shared/rpc-contract/bots-params.ts b/src/shared/rpc-contract/bots-params.ts
-index fbeb3a933ee..cc5ca27b92e 100644
+index 12352722337..f8ef3d96e7b 100644
 --- a/src/shared/rpc-contract/bots-params.ts
 +++ b/src/shared/rpc-contract/bots-params.ts
 @@ -70,7 +70,7 @@ export const BotChatSend = z.object({

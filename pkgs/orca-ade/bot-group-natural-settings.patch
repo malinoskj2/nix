@@ -2924,7 +2924,7 @@ index c9abf4dab4a..fc87a8d3f65 100644
          members: z.array(BotMemberSchema).max(BOT_MAX_MEMBERS).optional(),
          /** Takes one person off Who can ask, on the host, so a concurrent edit is kept. */
 diff --git a/src/shared/rpc-contract/bots-params.ts b/src/shared/rpc-contract/bots-params.ts
-index 25537223c62..62893ec37db 100644
+index 9024661a0d8..84bbf9bf8af 100644
 --- a/src/shared/rpc-contract/bots-params.ts
 +++ b/src/shared/rpc-contract/bots-params.ts
 @@ -16,6 +16,7 @@ import { botLookAround, patchLookAround } from '../bots/bot-look-around'
@@ -2935,7 +2935,7 @@ index 25537223c62..62893ec37db 100644
  import { OptionalBoolean, OptionalString, requiredString } from './rpc-param-primitives'
  import type { BotCreate, BotDelete, BotUpdate } from './bots-lifecycle-params'
  
-@@ -227,6 +228,8 @@ export function applyBotUpdates(bot: Bot, updates: BotHostUpdates): Bot {
+@@ -237,6 +238,8 @@ export function applyBotUpdates(bot: Bot, updates: BotHostUpdates): Bot {
    const {
      permissionMode,
      launch,
@@ -2944,7 +2944,7 @@ index 25537223c62..62893ec37db 100644
      projectId,
      removeMember,
      removeMembers,
-@@ -337,12 +340,12 @@ export function applyBotUpdates(bot: Bot, updates: BotHostUpdates): Bot {
+@@ -347,12 +350,12 @@ export function applyBotUpdates(bot: Bot, updates: BotHostUpdates): Bot {
    } else if (role !== undefined) {
      next.role = role
    }

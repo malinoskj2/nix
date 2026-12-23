@@ -87,7 +87,7 @@ index 00000000000..5fa740dbbf2
 +}
 diff --git a/src/main/bots/bot-group-participation-capabilities.ts b/src/main/bots/bot-group-participation-capabilities.ts
 new file mode 100644
-index 00000000000..5cdc873e96e
+index 00000000000..153bd222e85
 --- /dev/null
 +++ b/src/main/bots/bot-group-participation-capabilities.ts
 @@ -0,0 +1,205 @@
@@ -298,7 +298,7 @@ index 00000000000..5cdc873e96e
 +}
 diff --git a/src/main/bots/bot-group-participation-cli-harnesses.ts b/src/main/bots/bot-group-participation-cli-harnesses.ts
 new file mode 100644
-index 00000000000..0831a172e3d
+index 00000000000..cb3dc250a8c
 --- /dev/null
 +++ b/src/main/bots/bot-group-participation-cli-harnesses.ts
 @@ -0,0 +1,305 @@
@@ -1679,7 +1679,7 @@ index 00000000000..c7c8f9a38ed
 +}
 diff --git a/src/main/bots/bot-group-participation-print-harnesses.ts b/src/main/bots/bot-group-participation-print-harnesses.ts
 new file mode 100644
-index 00000000000..81254c36bc8
+index 00000000000..55c9dbfeeb4
 --- /dev/null
 +++ b/src/main/bots/bot-group-participation-print-harnesses.ts
 @@ -0,0 +1,310 @@
@@ -2735,7 +2735,7 @@ index 00000000000..5ed75bcbf3e
 +}
 diff --git a/src/main/bots/nix-bot-group-participation-agy-sandbox.test.ts b/src/main/bots/nix-bot-group-participation-agy-sandbox.test.ts
 new file mode 100644
-index 00000000000..45b8a778992
+index 00000000000..26a028076be
 --- /dev/null
 +++ b/src/main/bots/nix-bot-group-participation-agy-sandbox.test.ts
 @@ -0,0 +1,324 @@
@@ -3065,7 +3065,7 @@ index 00000000000..45b8a778992
 +})
 diff --git a/src/main/bots/nix-bot-group-participation-harnesses.test.ts b/src/main/bots/nix-bot-group-participation-harnesses.test.ts
 new file mode 100644
-index 00000000000..92970ba4fe1
+index 00000000000..2669a7d6b88
 --- /dev/null
 +++ b/src/main/bots/nix-bot-group-participation-harnesses.test.ts
 @@ -0,0 +1,536 @@
@@ -4566,10 +4566,10 @@ index 00000000000..b462e344168
 +  })
 +})
 diff --git a/src/renderer/src/components/settings/bots/BotGeneralSettings.tsx b/src/renderer/src/components/settings/bots/BotGeneralSettings.tsx
-index 5f6fe2d3d7b..ee1cf2b8033 100644
+index eb70bfd295a..9fd73a66ee5 100644
 --- a/src/renderer/src/components/settings/bots/BotGeneralSettings.tsx
 +++ b/src/renderer/src/components/settings/bots/BotGeneralSettings.tsx
-@@ -8,6 +8,7 @@ import { useBotAgentMenu } from '@/components/bots/use-bot-agent-choices'
+@@ -7,6 +7,7 @@ import { useBotAgentMenu } from '@/components/bots/use-bot-agent-choices'
  import { useAgentLaunchPickerInventory } from '@/components/agent/use-agent-launch-picker-inventory'
  import { BotAgentLaunchPicker, type BotAgentSetup } from '@/components/bots/BotAgentLaunchPicker'
  import { keptSetupCatalog } from '../../../../../shared/agent-launch/picker/agent-launch-kept-setup-catalog'
@@ -4577,7 +4577,7 @@ index 5f6fe2d3d7b..ee1cf2b8033 100644
  import { BotParticipationSettings } from './BotParticipationSettings'
  import {
    botDefaultPermissionBadgeLabel,
-@@ -103,11 +104,13 @@ export function BotAgentSettings({ bot, update }: { bot: Bot; update: Update }):
+@@ -96,11 +97,13 @@ export function BotAgentSettings({ bot, update }: { bot: Bot; update: Update }):
            />
          </div>
        </SettingsInsetGroup>

@@ -222,18 +222,18 @@ let
     ln -s ${lib.getExe hostTool} $out/gh
     ln -s ${lib.getExe hostTool} $out/glab
   '';
-  sourceCommit = "c8fecc7869c364120d9b0c0b45bdf128e4a5a538";
+  sourceCommit = "c1a350d99a4b432f682ab13b661423512e06d585";
   arch = stdenv.hostPlatform.node.arch;
 in
 stdenv.mkDerivation (finalAttrs: {
   pname = "orca-ade";
-  version = "1.4.320";
+  version = "1.4.321";
 
   src = fetchFromGitHub {
     owner = "stablyai";
     repo = "orca";
     tag = "v${finalAttrs.version}";
-    hash = "sha256-r7AlJEuioUuPbpp8aDnwfv6MOURr1nj2BKJC7wUWdZo=";
+    hash = "sha256-exQ7JV3OPr1mav1MA24I3KfdhgBnfNXfnhwTfFksIcY=";
   };
 
   patches = [
@@ -713,7 +713,7 @@ stdenv.mkDerivation (finalAttrs: {
       {
         src = fetchurl {
           url = "https://github.com/stablyai/orca/releases/download/v${finalAttrs.version}/orca-ide_${finalAttrs.version}_amd64.deb";
-          hash = "sha256-PMKyd7Dt+QQuJoaALy3pYv981jS24QNvAfEkLTqpKGY=";
+          hash = "sha256-tZMZTb+CWo1aBcYzrg2M45WZUHvEF7bcXHsC4kUt1Gg=";
         };
         nativeBuildInputs = [
           dpkg

@@ -21,10 +21,10 @@ index 6430cb81842..0865d6eef33 100644
  }
  
 diff --git a/src/renderer/src/components/native-chat/session/options/catalog/native-chat-session-option-enrichment.test.ts b/src/renderer/src/components/native-chat/session/options/catalog/native-chat-session-option-enrichment.test.ts
-index 8c467008260..1d0666fcc3b 100644
+index 8827d1bb3a6..d6e553c0112 100644
 --- a/src/renderer/src/components/native-chat/session/options/catalog/native-chat-session-option-enrichment.test.ts
 +++ b/src/renderer/src/components/native-chat/session/options/catalog/native-chat-session-option-enrichment.test.ts
-@@ -529,25 +529,41 @@ describe('TUI native chat model catalog enrichment', () => {
+@@ -539,25 +539,41 @@ describe('TUI native chat model catalog enrichment', () => {
        agentCmdOverrides: { codex: '/custom/codex' }
      })
  
@@ -105,7 +105,7 @@ index 47a0e5124a5..105cc4ce174 100644
      return disc.isDefault ? { ...merged, isDefault: true } : merged
    })
 diff --git a/src/shared/agent-session/options/catalog-providers/agent-session-option-catalog-claude-codex.ts b/src/shared/agent-session/options/catalog-providers/agent-session-option-catalog-claude-codex.ts
-index dfd6cebfa45..e70a349e37c 100644
+index 900b1816295..fb98dfaeba3 100644
 --- a/src/shared/agent-session/options/catalog-providers/agent-session-option-catalog-claude-codex.ts
 +++ b/src/shared/agent-session/options/catalog-providers/agent-session-option-catalog-claude-codex.ts
 @@ -5,6 +5,7 @@ import type {
@@ -116,7 +116,7 @@ index dfd6cebfa45..e70a349e37c 100644
  import {
    CLAUDE_MODEL_LIST_ARGS,
    CLAUDE_MODEL_LIST_STDIN,
-@@ -164,48 +165,6 @@ export const CLAUDE_SESSION_OPTION_CATALOG: AgentSessionOptionCatalog = {
+@@ -168,48 +169,6 @@ export const CLAUDE_SESSION_OPTION_CATALOG: AgentSessionOptionCatalog = {
    }
  }
  
@@ -165,7 +165,7 @@ index dfd6cebfa45..e70a349e37c 100644
  const CODEX_SERVICE_TIER: CatalogOption = {
    id: 'serviceTier',
    label: 'Speed',
-@@ -221,28 +180,28 @@ const CODEX_SERVICE_TIER: CatalogOption = {
+@@ -225,28 +184,28 @@ const CODEX_SERVICE_TIER: CatalogOption = {
  export const CODEX_SESSION_OPTION_CATALOG: AgentSessionOptionCatalog = {
    supportsWorkerLaunchPreferences: true,
    hostListingNamesConfiguredModel: true,
@@ -207,7 +207,7 @@ index dfd6cebfa45..e70a349e37c 100644
      }
    ],
    modelApply: {
-@@ -262,7 +221,12 @@ export const CODEX_SESSION_OPTION_CATALOG: AgentSessionOptionCatalog = {
+@@ -266,7 +225,12 @@ export const CODEX_SESSION_OPTION_CATALOG: AgentSessionOptionCatalog = {
      midSession: { kind: 'agent-picker', command: '/model', delivery: 'type' }
    },
    // New models may support efforts up to persistent; unsupported efforts fall back to the model default instead of failing.

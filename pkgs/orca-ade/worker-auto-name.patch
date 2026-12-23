@@ -43,10 +43,10 @@ index 13188004341..6ff2b5d67de 100644
      return stop('name-chosen', 'worktree is not eligible for auto-rename', true)
    }
 diff --git a/src/main/agent-hooks/first-work/first-work-rename-retry.ts b/src/main/agent-hooks/first-work/first-work-rename-retry.ts
-index 6f310159b47..92d05ff8857 100644
+index 790b2f729e7..cbc8f7ab85d 100644
 --- a/src/main/agent-hooks/first-work/first-work-rename-retry.ts
 +++ b/src/main/agent-hooks/first-work/first-work-rename-retry.ts
-@@ -211,12 +211,15 @@ export async function getFirstWorkRetryAvailability(
+@@ -216,12 +216,15 @@ export async function getFirstWorkRetryAvailability(
    }
    const repo = deps.getRepo(getRepoIdFromWorktreeId(worktreeId))
    const worktreePath = splitWorktreeIdForFilesystem(worktreeId)?.worktreePath
@@ -63,7 +63,7 @@ index 6f310159b47..92d05ff8857 100644
    ) {
      return unavailable
    }
-@@ -226,6 +229,13 @@ export async function getFirstWorkRetryAvailability(
+@@ -239,6 +242,13 @@ export async function getFirstWorkRetryAvailability(
    try {
      const branch = (await getGitCurrentBranchNameStrict(exec)) ?? ''
      const leaf = branch.slice(branch.lastIndexOf('/') + 1)
@@ -555,7 +555,7 @@ index 00000000000..f6ca0fad0c0
 +  )
 +})
 diff --git a/src/main/text-generation/execution/source-control-supervised-agent-spawn.ts b/src/main/text-generation/execution/source-control-supervised-agent-spawn.ts
-index 49359ac004c..0f453b07036 100644
+index 7524de6af59..104999800c3 100644
 --- a/src/main/text-generation/execution/source-control-supervised-agent-spawn.ts
 +++ b/src/main/text-generation/execution/source-control-supervised-agent-spawn.ts
 @@ -1,3 +1,5 @@
@@ -564,7 +564,7 @@ index 49359ac004c..0f453b07036 100644
  import {
    pathEnvRelativeTo,
    withCliRuntimeOnPath,
-@@ -33,8 +35,9 @@ export function spawnSupervisedAgent(
+@@ -34,8 +36,9 @@ export function spawnSupervisedAgent(
    // On a WSL-host orcad, a missing CLI must fail rather than run a Windows shim found via PATH.
    const env = guestNativeSpawnEnv(spawnEnv)
    const cwd = input.useCwdForNative ? input.cwd : undefined

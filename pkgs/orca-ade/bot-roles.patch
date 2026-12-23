@@ -163,10 +163,10 @@ index 4b3129146a9..9546f1022e4 100644
            <BotNowLine
              bot={bot}
 diff --git a/src/renderer/src/components/bots/BotRow.tsx b/src/renderer/src/components/bots/BotRow.tsx
-index cf66faf1abe..356225681c8 100644
+index 41b4b8e2d72..d6b7e3243d0 100644
 --- a/src/renderer/src/components/bots/BotRow.tsx
 +++ b/src/renderer/src/components/bots/BotRow.tsx
-@@ -130,6 +130,7 @@ export function BotRow({
+@@ -129,6 +129,7 @@ export function BotRow({
          entryKey={purposeKey}
          avatar={<BotAvatar bot={bot} className="size-8 rounded-md text-sm" />}
          name={bot.name}
@@ -232,7 +232,7 @@ index 24a014bc370..153696a5a96 100644
              <span className="ml-auto flex shrink-0 items-center">
                <WindowMarkerBadge windowKey={markerWindowKey} variant="icon" focusable={false} />
 diff --git a/src/renderer/src/components/bots/BotSidebarRow.tsx b/src/renderer/src/components/bots/BotSidebarRow.tsx
-index 4d8ca43e735..4f0ca6b9c36 100644
+index d57ee8f541c..5d8ca4812bd 100644
 --- a/src/renderer/src/components/bots/BotSidebarRow.tsx
 +++ b/src/renderer/src/components/bots/BotSidebarRow.tsx
 @@ -10,6 +10,7 @@ import type { WorktreeStatus } from '../../../../shared/worktree/row-display/wor
@@ -654,7 +654,7 @@ index fa7728e1042..c9abf4dab4a 100644
          slackMirror: z.boolean().optional()
        })
 diff --git a/src/shared/rpc-contract/bots-params.ts b/src/shared/rpc-contract/bots-params.ts
-index cc5ca27b92e..25537223c62 100644
+index f8ef3d96e7b..9024661a0d8 100644
 --- a/src/shared/rpc-contract/bots-params.ts
 +++ b/src/shared/rpc-contract/bots-params.ts
 @@ -5,10 +5,10 @@ import {
@@ -671,7 +671,7 @@ index cc5ca27b92e..25537223c62 100644
  } from '../bot-types'
  import { botMembersFullError, planBotMemberAdds } from '../bots/bot-member-capacity'
  import { BotTakeOverSchema } from '../bots/bot-take-over'
-@@ -237,6 +237,7 @@ export function applyBotUpdates(bot: Bot, updates: BotHostUpdates): Bot {
+@@ -247,6 +247,7 @@ export function applyBotUpdates(bot: Bot, updates: BotHostUpdates): Bot {
      cancelledWait,
      lookAtRevision,
      lookAtEpoch,
@@ -679,7 +679,7 @@ index cc5ca27b92e..25537223c62 100644
      ...rest
    } = updates
    const next: Bot = { ...bot, ...rest }
-@@ -331,6 +332,11 @@ export function applyBotUpdates(bot: Bot, updates: BotHostUpdates): Bot {
+@@ -341,6 +342,11 @@ export function applyBotUpdates(bot: Bot, updates: BotHostUpdates): Bot {
    } else if (permissionMode !== undefined) {
      next.permissionMode = permissionMode
    }
