@@ -443,11 +443,24 @@ function pinReason(names: string[]): string | null {
   return names.includes(KEEP_MARKER) ? `pinned by ${KEEP_MARKER}` : null;
 }
 
+// Reading a file updates its access time, which would make its directory look used at the next scan.
+// Only a file's owner may avoid that.
+function openUntouched(file: string): number {
+  const { O_RDONLY, O_NOFOLLOW, O_NONBLOCK, O_NOATIME } = fs.constants;
+  // A FIFO swapped in after the caller's check would block a plain open.
+  const flags = O_RDONLY | O_NOFOLLOW | O_NONBLOCK;
+  try {
+    return fs.openSync(file, flags | O_NOATIME);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "EPERM") throw error;
+    return fs.openSync(file, flags);
+  }
+}
+
 function isValidCacheTag(dir: string): boolean {
   const tag = path.join(dir, "CACHEDIR.TAG");
   if (!lstatOrNull(tag)?.isFile()) return false;
-  // A FIFO swapped in after the check would block a plain open.
-  const fd = fs.openSync(tag, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK);
+  const fd = openUntouched(tag);
   try {
     if (!fs.fstatSync(fd).isFile()) return false;
     const buf = Buffer.alloc(CACHEDIR_SIGNATURE.length);
