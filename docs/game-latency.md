@@ -66,9 +66,7 @@ the parent of `agent-sandbox.slice`, which holds the sandbox containers, and
 `systemctl set-property` and widens it again when the last game exits; a polkit
 rule lets jesse start and stop only that unit. Containers set no Docker cpuset,
 so a change to the slice reaches running sandboxes. Nix builds requested from
-the host or from containers run in the host daemon, so they follow the same
-set. CoreCycler's stress scopes live under `user@1000.service`, outside
-`agent.slice`, so their per-core pinning is unaffected.
+the host or from containers run in the host daemon, so they follow the same set.
 
 After activation, check the slice's `EffectiveCPUs` with and without a game
 running, and each container's `cpuset.cpus.effective`. Containers started

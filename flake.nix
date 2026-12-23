@@ -133,7 +133,6 @@
         exportedPackages = [
           "24-freeze"
           "colab-cli"
-          "corecycler"
           "council"
           "agent-sandbox"
           "arxiv-mcp-server"

@@ -41,8 +41,6 @@ in
     ./backup.nix
     ./below.nix
     ./boot.nix
-    ./corecycler.nix
-    ./crash-core.nix
     ./firewall.nix
     ./gaming.nix
     ./gpu-undervolt.nix
