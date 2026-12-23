@@ -1,6 +1,6 @@
 import { granted, readPermissions, role } from "./apps.ts";
 import type { Permissions } from "./apps.ts";
-import { validBranch } from "../agent-push/push.ts";
+import { validBranch } from "./push/push.ts";
 import { checkApp, hasRepo } from "./config.ts";
 import type { BotConfig, Config } from "./config.ts";
 import { flowStatus, requireFlow } from "./flow.ts";

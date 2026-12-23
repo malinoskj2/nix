@@ -5,8 +5,8 @@ the network. Each one runs on an internal Docker network, and the only way out
 is an HTTP proxy that `agent-broker` runs on the host. The proxy logs every
 connection, applies an allowlist, and adds [broker secrets](secrets.md) to
 requests for the hosts they are bound to, so a sandbox can use a credential
-without ever holding it. Pushes to GitHub go through a separate push gateway
-that holds a GitHub App key.
+without ever holding it. Sandboxes don't push to GitHub; only Tohru does, through
+the [GitHub broker](agent-github.md#pushing).
 
 `home` enables it, but every sandbox the launcher starts there runs Steam, which
 keeps a direct route out ([Steam sandboxes](#steam-sandboxes)); the internal
@@ -305,7 +305,7 @@ Every sandbox the launcher starts on `home` runs Steam, whose client honours
 proxy settings only partly, so each gets a Docker bridge of its own with direct
 egress, inter-container traffic off, and Docker's published ports instead of
 ingress forwarders. It still registers with the gate, so it gets its proxy
-socket and certificates, the same proxy variables, the push gateway and a bot's
+socket and certificates, the same proxy variables, the fal broker and a bot's
 mail, vault and GitHub sockets, with `AGENT_SANDBOX_EGRESS=direct`. Tools that
 honour the variables keep going through the proxy, which logs them, adds bound
 credentials and lets them reach other sandboxes' preview URLs, the gallery hub
@@ -317,87 +317,6 @@ sandbox's direct connections to the host's preview ports are dropped by
 proxy. It isn't on the internal network, so it reaches disposable siblings by
 their preview URLs rather than their addresses. Each bridge takes a `/24` from
 the `172.16.0.0/12` pool `home` gives Docker.
-
-## Push gateway
-
-`agent-broker-push` pushes a sandbox's branch to GitHub with a short-lived
-GitHub App token. In a sandbox:
-
-```sh
-sandbox-push              # the current branch, to origin's GitHub repository
-sandbox-push feature-x --repo owner/name
-```
-
-The client bundles the commits GitHub doesn't have and sends them to
-`/run/agent-push/push.sock`. The gateway:
-
-- refuses repositories not in `agentBroker.push.repos`, the repository's
-  default branch, `agentBroker.push.protectedBranches` (`main` and `master`),
-  and always `main` of malinoskj2/nix;
-- refuses anything that isn't a fast-forward; it never force-pushes;
-- runs a Betterleaks scan over the new commits, merges included, and refuses
-  if it finds anything, printing redacted findings; `gitleaks:allow` and
-  `betterleaks:allow` comments are ignored;
-- mints a token for that one repository with only `contents: write`, hands it
-  to git through `GIT_ASKPASS`, and revokes it after the push. When the new
-  commits add, change or remove a file under `.github/workflows/`, the push
-  itself gets a second token with `contents: write` and `workflows: write`,
-  and is refused if the App doesn't hold that permission;
-- uploads Git LFS objects before the commits, since GitHub refuses a push
-  whose pointers name objects it lacks. git-lfs never runs: the client sends
-  the objects the new commits' pointers name from the main checkout's
-  `.git/lfs/objects`, skipping any whose content doesn't match its pointer,
-  and the gateway takes only objects whose SHA-256 and size match a pointer
-  in those commits. After the commit scan it runs Betterleaks over their
-  content, asks GitHub's LFS batch API (`<git base>/<repo>.git/info/lfs`,
-  with the same token) which it lacks, and refuses, uploading nothing, when
-  GitHub lacks one the client didn't send (run `git lfs fetch` and push
-  again). It only follows upload and verify actions over HTTPS, without
-  redirects. As git-lfs does, an action without its own `Authorization`, for
-  an object the reply didn't mark `authenticated`, gets the push's token, but
-  only on the batch API's origin (GitHub's verify callback); storage hosts
-  only ever see the headers GitHub gave them.
-
-Until it is set up, every push is refused with a message saying what is
-missing. Every sandbox shares the gateway's socket, so its journal names the
-pushing process's host pid rather than a sandbox.
-
-### Setting it up
-
-1. On GitHub, create a GitHub App under your account (Settings → Developer
-   settings → GitHub Apps → New GitHub App). Turn off webhooks. Under
-   repository permissions, set **Contents** to *Read and write*; leave
-   everything else at *No access*.
-2. Install it on your account, choosing only the repositories sandboxes may
-   push to. Note the installation ID from the installation's URL
-   (`…/settings/installations/<id>`) and the App ID from the App's page.
-3. Generate a private key on the App's page and add it on the host:
-
-   ```sh
-   secret add github-app-key --file ~/Downloads/<app>.private-key.pem
-   shred -u ~/Downloads/<app>.private-key.pem
-   ```
-
-4. In `hosts/home/configuration.nix`:
-
-   ```nix
-   agentBroker.push = {
-     appId = 123456;
-     installationId = 7890123;
-     repos = [ "malinoskj2/nix" ];
-   };
-   ```
-
-5. Switch, then run `secret apply`. Declaring `appId` declares the
-   `github-app-key` broker secret, which is why the key is added first.
-6. Check from a sandbox: `sandbox-push` on a test branch, then delete the
-   branch on GitHub.
-7. On each repository, add a ruleset that protects the default branch and
-   doesn't list the App as a bypass actor, so GitHub refuses the App's pushes
-   there even if the gateway were wrong.
-
-To rotate the key, generate a new one on the App's page, `secret rotate
-github-app-key --file <new key>`, `secret apply`, then delete the old key on GitHub.
 
 ## Turning it off
 

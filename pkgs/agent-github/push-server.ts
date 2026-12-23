@@ -3,9 +3,9 @@ import { createServer } from "node:net";
 import type { Server, Socket } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { MAX_BUNDLE, MAX_HEADER, jsonObject, Refused as PushRefused, SocketReader, TimedOut } from "../agent-push/protocol.ts";
-import { lfsManifest, receiveObjects } from "../agent-push/lfs.ts";
-import { Push } from "../agent-push/push.ts";
+import { MAX_BUNDLE, MAX_HEADER, jsonObject, Refused as PushRefused, SocketReader, TimedOut } from "./push/protocol.ts";
+import { lfsManifest, receiveObjects } from "./push/lfs.ts";
+import { Push } from "./push/push.ts";
 import type { BotConfig, Config } from "./config.ts";
 import { flowStatus } from "./flow.ts";
 import { REPO } from "./protocol.ts";
@@ -25,6 +25,7 @@ function pushConfig(config: Config, bot: BotConfig): Record<string, unknown> {
     protectedBranches: config.protectedBranches,
     api: config.api,
     gitBase: config.gitBase,
+    lfsBase: config.lfsBase,
   };
 }
 
@@ -73,7 +74,7 @@ export async function dispatch(request: Record<string, unknown>, { push, reader,
   }
 }
 
-// Speaks sandbox-push's protocol, pushing as this bot's App; heads it pushes become trusted PR heads.
+// Speaks ghbot-push's protocol, pushing as this bot's App; heads it pushes become trusted PR heads.
 export async function servePush({ root, config, bot, log, record }: {
   root: string;
   config: Config;

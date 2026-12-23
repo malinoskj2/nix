@@ -13,6 +13,7 @@ import { test } from "node:test";
 import type { TestContext } from "node:test";
 
 const TOKEN = "fixture-installation-token";
+const TEST_SERVER = process.env["AGENT_GITHUB_TEST_PUSH_SERVER"] ?? "";
 
 interface ApiCall {
   readonly method: string | undefined;
@@ -52,9 +53,10 @@ async function fixture(t: TestContext) {
   let workflowsGranted = true;
   const work = join(root, "work");
   const remote = join(root, "github", "owner", "repo.git");
-  const socket = join(root, "push.sock");
-  const config = join(root, "push.json");
+  const socket = join(root, "agent", "tohru", "push.sock");
+  const config = join(root, "github.json");
   const keyFile = join(root, "app.pem");
+  const clone = join(root, "clone");
   const keys = fixtureKey();
   t.after(async () => rm(root, { recursive: true, force: true }));
 
@@ -128,16 +130,15 @@ async function fixture(t: TestContext) {
   t.after(() => { serve.close(); });
 
   function configure(override: Record<string, unknown> = {}): void {
+    const { appId = 1, installationId = 2, keyFile: key = keyFile, ...rest } = override;
     writeFileSync(config, JSON.stringify({
-      appId: 1,
-      installationId: 2,
-      keyFile,
-      repos: ["owner/repo", "malinoskj2/nix"],
+      bots: { tohru: { appId, installationId, keyFile: key, repos: ["owner/repo", "malinoskj2/nix"] } },
+      clones: Object.fromEntries(["owner/repo", "owner/other", "malinoskj2/nix"].map((repo) => [repo, clone])),
       protectedBranches: ["main", "master"],
       api: `http://127.0.0.1:${port}`,
       gitBase: `file://${root}/github`,
       lfsBase: `http://127.0.0.1:${port}/lfs`,
-      ...override,
+      ...rest,
     }));
   }
 
@@ -167,7 +168,6 @@ async function fixture(t: TestContext) {
     TMPDIR: root,
     GIT_CONFIG_GLOBAL: "/dev/null",
     GIT_CONFIG_NOSYSTEM: "1",
-    AGENT_BROKER_SOCKET_DIR: root,
     AGENT_PUSH_SOCKET: socket,
     HTTP_PROXY: "http://127.0.0.1:1",
     NO_PROXY: "127.0.0.1",
@@ -175,12 +175,12 @@ async function fixture(t: TestContext) {
 
   async function client(args: readonly string[] = [], override: NodeJS.ProcessEnv = {}) {
     return new Promise<{ code: number; stdout: string; stderr: string }>((resolve, reject) => {
-      execFile("sandbox-push", args, {
+      execFile("ghbot-push", args, {
         cwd: work, env: { ...env, ...override }, timeout: 20_000, encoding: "utf8",
       }, (error, stdout, stderr) => {
         if (error === null) resolve({ code: 0, stdout, stderr });
         else if (typeof error.code === "number") resolve({ code: error.code, stdout, stderr });
-        else reject(new Error("sandbox-push fixture did not exit normally", { cause: error }));
+        else reject(new Error("ghbot-push fixture did not exit normally", { cause: error }));
       });
     });
   }
@@ -211,15 +211,17 @@ async function fixture(t: TestContext) {
     commit("README", "hello\n");
     localPush();
     git(work, "remote", "add", "origin", "https://github.com/owner/repo.git");
+    git(root, "init", "--quiet", clone);
+    git(clone, "config", "--local", "agent.github", "true");
     configure({ appId: null });
 
-    const gateway = spawn("mdwe-exec", ["agent-push", "--config", config], { env, stdio: ["ignore", "pipe", "pipe"] });
-    const stopped = once(gateway, "exit");
-    const lines = createInterface({ input: gateway.stdout });
+    const server = spawn("mdwe-exec", [process.execPath, "--jitless", TEST_SERVER, root, config], { env, stdio: ["ignore", "pipe", "pipe"] });
+    const stopped = once(server, "exit");
+    const lines = createInterface({ input: server.stdout });
     lines.on("line", (line) => { logs.push(line); });
-    gateway.stderr.setEncoding("utf8").on("data", (chunk: string) => { logs.push(chunk); });
+    server.stderr.setEncoding("utf8").on("data", (chunk: string) => { logs.push(chunk); });
     t.after(async () => {
-      gateway.kill();
+      server.kill();
       await stopped;
       lines.close();
     });
@@ -260,7 +262,7 @@ function fakeToken(): string {
   return `ghp_${suffix}`;
 }
 
-await test("installed gateway and client", { timeout: 120_000 }, async (t) => {
+await test("push server and installed client", { timeout: 120_000 }, async (t) => {
   const f = await fixture(t);
   assert.equal((await stat(f.socket)).mode & 0o777, 0o660);
 
@@ -273,7 +275,7 @@ await test("installed gateway and client", { timeout: 120_000 }, async (t) => {
     });
   }
 
-  await scenario("unconfigured gateway fails closed with setup instructions", async () => {
+  await scenario("an unconfigured App fails closed with setup instructions", async () => {
     f.configure({ appId: null });
     f.branch("feature-a");
     const result = await f.client();
@@ -375,7 +377,7 @@ await test("installed gateway and client", { timeout: 120_000 }, async (t) => {
   await scenario("unlisted repositories are refused", async () => {
     f.branch("feature-c");
     f.commit("c.txt", "c\n");
-    assert.match((await f.client(["--repo", "owner/other"])).stderr, /agentBroker.push.repos/);
+    assert.match((await f.client(["--repo", "owner/other"])).stderr, /isn't in this bot's agentBroker\.github\.bots repos/);
   });
 
   await scenario("force pushes are refused", async () => {
@@ -493,7 +495,7 @@ await test("installed gateway and client", { timeout: 120_000 }, async (t) => {
     assert(!existsSync(join(f.lfsStore, present.oid)));
   });
 
-  await scenario("the gateway uploads only received LFS objects that match their id and the pushed pointers", async () => {
+  await scenario("the broker uploads only received LFS objects that match their id and the pushed pointers", async () => {
     f.branch("feature-lfs-raw");
     const real = randomBytes(32);
     const { oid, tip } = f.commitLfs("raw.bin", real);
@@ -582,13 +584,13 @@ await test("installed gateway and client", { timeout: 120_000 }, async (t) => {
   await scenario("malformed requests are refused", async () => {
     for (const bad of ["[]", "null"]) assert.equal((await f.raw(`${bad}\n`)).ok, false, bad);
     for (const size of ["true", "1.0", "1e0"]) {
-      const invalid = await f.raw(`{"op":"push","size":${size}}\n`);
+      const invalid = await f.raw(`{"op":"push","repo":"owner/repo","size":${size}}\n`);
       assert.deepEqual(invalid, { ok: false, error: "the bundle must be between 1 byte and 512 MiB" });
     }
   });
 
   await scenario("oversized headers are refused", async () => {
-    assert.deepEqual(await f.raw(`${"x".repeat(1_100_000)}\n`), { ok: false, error: "request too long" });
+    assert.deepEqual(await f.raw(`${"x".repeat(1024 * 1024 + 1)}\n`), { ok: false, error: "request too long" });
   });
 
   await scenario("a truncated bundle is refused", async () => {
@@ -597,23 +599,23 @@ await test("installed gateway and client", { timeout: 120_000 }, async (t) => {
     assert.equal(f.calls.length, 0);
   });
 
-  await scenario("missing gateway is explained", async () => {
+  await scenario("a missing socket is explained", async () => {
     const result = await f.client([], { AGENT_PUSH_SOCKET: join(f.root, "absent.sock") });
     assert.equal(result.code, 1);
-    assert.match(result.stderr, /no push gateway/);
+    assert.match(result.stderr, /no push socket/);
   });
 
   await scenario("CLI accepts help, abbreviated options, and positional branches", async () => {
     const help = await f.client(["-h"], { NODE_OPTIONS: "--require=/nonexistent-fixture-module" });
     assert.equal(help.code, 0);
-    assert.match(help.stdout, /^usage: sandbox-push/);
+    assert.match(help.stdout, /^usage: ghbot-push/);
     const ambiguous = await f.client(["--r", "origin"]);
     assert.equal(ambiguous.code, 2);
     assert.match(ambiguous.stderr, /ambiguous option/);
     const repo = await f.client(["--rep=owner/other", "--", "trunk"]);
     assert.equal(repo.code, 1);
-    assert.match(repo.stderr, /agentBroker.push.repos/);
-    assert(f.logs.some((line) => line.includes(`"pid":${process.pid},`) && line.includes('"event":"refused"')));
+    assert.match(repo.stderr, /isn't in this bot's agentBroker\.github\.bots repos/);
+    assert(f.logs.some((line) => line.includes('"bot":"tohru"') && line.includes('"event":"refused"')));
   });
 });
 
@@ -640,15 +642,15 @@ await test("installed client reports busy and can retry after the slots free", {
   const tip = git(f.work, "rev-parse", "HEAD");
   const blockers = [];
   try {
-    for (let i = 0; i < 4; i++) {
+    for (let i = 0; i < 2; i++) {
       const connection = createConnection(f.socket);
       blockers.push(connection);
       await once(connection, "connect");
       connection.write("{");
     }
-    for (let i = 0; i < 12; i++) {
+    for (let i = 0; i < 6; i++) {
       assert.deepEqual(await f.client(), {
-        code: 1, stdout: "", stderr: "sandbox-push: the push gateway is busy; try again shortly\n",
+        code: 1, stdout: "", stderr: "ghbot-push: the GitHub broker's push is busy; try again shortly\n",
       });
     }
     assert.equal(f.calls.length, 0);
@@ -664,7 +666,7 @@ await test("installed client reports busy and can retry after the slots free", {
 
   const retry = await f.client();
   assert.deepEqual(retry, {
-    code: 0, stdout: `sandbox-push: feature-busy is already at ${tip.slice(0, 12)} on owner/repo\n`, stderr: "",
+    code: 0, stdout: `ghbot-push: feature-busy is already at ${tip.slice(0, 12)} on owner/repo\n`, stderr: "",
   });
 });
 
@@ -687,7 +689,7 @@ await test("client runs nothing the checkout configures, even for objects it lac
   const unknown = git(f.remote, "commit-tree", "-p", "trunk", "-m", "only on the remote", tree);
   git(f.remote, "update-ref", "refs/heads/elsewhere", unknown);
   const marker = join(f.root, "planted-ran");
-  const plant = process.env["SAFE_GIT_PLANT"] ?? new URL("../safe-git/plant.sh", import.meta.url).pathname;
+  const plant = process.env["SAFE_GIT_PLANT"] ?? new URL("../../safe-git/plant.sh", import.meta.url).pathname;
   execFileSync("bash", ["-c", 'source "$1"; plant_hostile "$2" "" "$3"', "_", plant, f.work, marker]);
 
   const result = await f.client();

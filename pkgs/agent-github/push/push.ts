@@ -165,14 +165,14 @@ async function remoteHeads(
 function stringList(value: unknown): string[] {
   if (value === undefined) return [];
   if (!Array.isArray(value) || !value.every((entry: unknown) => typeof entry === "string")) {
-    throw new Refused("bad request: expected a list of strings in the gateway configuration");
+    throw new Refused("bad request: expected a list of strings in the broker configuration");
   }
   return value;
 }
 
 function optionalString(value: unknown, fallback: string): string {
   if (value === undefined) return fallback;
-  if (typeof value !== "string") throw new Refused("bad request: invalid gateway configuration");
+  if (typeof value !== "string") throw new Refused("bad request: invalid broker configuration");
   return value;
 }
 
@@ -224,7 +224,7 @@ export class Push {
       throw new Refused("branch must be a plain branch name");
     }
     const canonical = this.repos.get(repo.toLowerCase());
-    if (canonical === undefined) throw new Refused(`${repo} isn't in agentBroker.push.repos`);
+    if (canonical === undefined) throw new Refused(`${repo} isn't in this bot's agentBroker.github.bots repos`);
     if ((canonical.toLowerCase() === "malinoskj2/nix" && branch === "main") || this.protectedBranches.has(branch)) {
       throw new Refused(`pushing to ${branch} of ${canonical} is refused; push a feature branch and open a pull request`);
     }
@@ -322,7 +322,7 @@ export class Push {
     if (current === undefined) return hasRemoteHeads ? `${tip} --not --remotes=origin` : tip;
     const ancestry = await git(gitDir, ["merge-base", "--is-ancestor", current, tip], { allowFailure: true });
     if (!ancestry.ok) {
-      throw new Refused(`${branch} on GitHub isn't an ancestor of ${tip.slice(0, 12)}; the gateway never force-pushes`);
+      throw new Refused(`${branch} on GitHub isn't an ancestor of ${tip.slice(0, 12)}; the broker never force-pushes`);
     }
     return `${current}..${tip}`;
   }
@@ -358,7 +358,7 @@ export class Push {
   }
 
   private async scanObjects(directory: string, range: string): Promise<void> {
-    const config = process.env["AGENT_PUSH_BETTERLEAKS_CONFIG"];
+    const config = process.env["AGENT_GITHUB_BETTERLEAKS_CONFIG"];
     const result = await command("betterleaks", [
       "dir", "--no-banner", ...(config === undefined ? [] : ["--config", config]), "--redact", "--verbose", "--ignore-gitleaks-allow",
       "--log-level", "warn", ".",
@@ -372,7 +372,7 @@ export class Push {
 
   private async scan(gitDir: string, range: string): Promise<void> {
     // Compare each merge to its parents and ignore contributor-controlled allow comments.
-    const config = process.env["AGENT_PUSH_BETTERLEAKS_CONFIG"];
+    const config = process.env["AGENT_GITHUB_BETTERLEAKS_CONFIG"];
     const result = await command("betterleaks", [
       "git", "--no-banner", ...(config === undefined ? [] : ["--config", config]), "--redact", "--verbose", "--ignore-gitleaks-allow",
       "--log-level", "warn", `--log-opts=-m ${range}`, ".",

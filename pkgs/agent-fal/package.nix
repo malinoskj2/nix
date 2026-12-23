@@ -30,7 +30,7 @@ let
         esbuild ${sources}/{broker,client}.ts --bundle --platform=node --format=esm --target=node24 \
           --out-extension:.js=.mjs --outdir="$out"
         cc -shared -fPIC -I ${lib.getDev nodejs-slim}/include/node \
-          ${../agent-push/unix-socket.c} -o "$out/unix-socket.node"
+          ${../agent-github/push/unix-socket.c} -o "$out/unix-socket.node"
       '';
 
   server = writeShellApplication {

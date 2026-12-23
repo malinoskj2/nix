@@ -321,7 +321,7 @@ async function push(args: string[]): Promise<number> {
   const { values } = options(args, { repo: S, branch: S, from: S });
   if (values.repo === undefined || !REPO.test(values.repo)) throw new Failure("--repo owner/name is required");
   const env = { ...process.env, AGENT_PUSH_SOCKET: socketPath("push.sock") };
-  const child = spawn(process.env["GHBOT_SANDBOX_PUSH"] ?? "sandbox-push", ["--repo", values.repo, ...(values.branch === undefined ? [] : [values.branch])], {
+  const child = spawn("ghbot-push", ["--repo", values.repo, ...(values.branch === undefined ? [] : [values.branch])], {
     stdio: "inherit", env, cwd: values.from ?? process.cwd(),
   });
   return new Promise((resolvePromise, reject) => {

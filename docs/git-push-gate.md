@@ -44,7 +44,7 @@ The scan uses the package's own
 not `--unsafe-auto-load-config`): the default rules plus one allowlist for
 `generic-password` matches that are a `Buffer` type annotation on a `password`
 parameter or a `password` assigned from the `#newPassword` method call, in `pkgs/secret/secret-unlock*.mts`. Any other match, in those files or elsewhere,
-still fails. `agent-push`'s scan uses the same file;
+still fails. The GitHub broker's scan uses the same file;
 `betterleaks-allowlist` checks the cases.
 
 The hook runs Betterleaks by its store path. If that path is missing, git can't

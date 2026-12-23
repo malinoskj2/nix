@@ -554,8 +554,6 @@ class LauncherMounts(unittest.TestCase):
                     connection.sendall(json.dumps({"ok": True, "dir": str(egress_dir)}).encode() + b"\n")
 
         threading.Thread(target=serve, daemon=True).start()
-        push = self.root / "push"
-        push.mkdir()
         (self.root / "fal").mkdir()
         config = self.root / "egress.json"
         config.write_text(
@@ -566,7 +564,6 @@ class LauncherMounts(unittest.TestCase):
                         "network": "agent-sandbox",
                         "bridge": "br-asb",
                         "group": "agent-egress",
-                        "push": str(push),
                         "fal": str(self.root / "fal"),
                     }
                 }
@@ -577,10 +574,10 @@ class LauncherMounts(unittest.TestCase):
             "AGENT_SANDBOX_EGRESS_ENV": "/proxy.env",
             "AGENT_SANDBOX_EGRESS_DIRECT_ENV": "/direct.env",
         }
-        return requests, egress_dir, push, env
+        return requests, egress_dir, env
 
     def test_steam_sandbox_keeps_its_bridge_and_registers_with_the_egress_gate(self):
-        requests, egress_dir, push, env = self.gate()
+        requests, egress_dir, env = self.gate()
         argv, volumes = self.launched("--codex", env=env)
         self.assertEqual(argv[argv.index("--network") + 1], "steam-test-network")
         self.assertEqual(argv.count("--network"), 1)
@@ -588,7 +585,6 @@ class LauncherMounts(unittest.TestCase):
         self.assertEqual(argv[argv.index("--group-add") + 1], "4242")
         self.assertNotIn("/run/agent-ingress", volumes)
         self.assertEqual(volumes["/run/agent-egress"], (str(egress_dir), True))
-        self.assertEqual(volumes["/run/agent-push"], (str(push), True))
         self.assertEqual(volumes["/run/agent-fal"], (str(self.root / "fal"), True))
         published = [value for flag, value in zip(argv, argv[1:]) if flag == "--publish"]
         self.assertEqual(len(published), 7)
@@ -602,7 +598,7 @@ class LauncherMounts(unittest.TestCase):
         self.assertEqual(runner[runner.index("--egress-env") + 1], "/proxy.env")
 
     def test_work_sandbox_stays_on_the_internal_network(self):
-        requests, _, _, env = self.gate()
+        requests, _, env = self.gate()
         argv, volumes = self.launched("--codex", env={**env, "AGENT_SANDBOX_VARIANT": "work"})
         self.assertEqual(argv[argv.index("--network") + 1], "agent-sandbox")
         self.assertEqual(argv[argv.index("--env-file") + 1], "/proxy.env")
@@ -2308,14 +2304,14 @@ sys.exit(subprocess.run([{shutil.which("rmdir")!r}, *sys.argv[1:]]).returncode)
                 self.assertEqual(result.returncode, 2, result.stderr)
 
     def test_participation_uses_egress_network_without_ingress_or_brokers(self):
-        requests, egress_dir, _, env = self.gate()
+        requests, egress_dir, env = self.gate()
         isolated = self.root / "orca-participation-egress"
         isolated.mkdir()
         argv, volumes = self.launched("--participation", "--claude", "-p", cwd=isolated, env=env)
         self.assertEqual(argv[argv.index("--network") + 1], "agent-sandbox")
         self.assertEqual(argv[argv.index("--env-file") + 1], "/proxy.env")
         self.assertEqual(volumes["/run/agent-egress"], (str(egress_dir), True))
-        for forbidden in ("/run/agent-ingress", "/run/agent-push", "/run/agent-fal", "/run/agent-mail"):
+        for forbidden in ("/run/agent-ingress", "/run/agent-fal", "/run/agent-mail"):
             self.assertNotIn(forbidden, volumes)
         self.assertEqual([req["op"] for req in requests], ["register", "unregister"])
         self.assertEqual(requests[0]["preview"]["ports"], [])

@@ -72,12 +72,12 @@ export class GitHub {
     const { appId, installationId, keyFile } = this.config;
     if (!configuredId(appId) || !configuredId(installationId)) {
       throw new Refused(
-        "the push gateway isn't set up yet: the owner has to create the GitHub App and set "
-        + "agentBroker.push.appId and installationId (see docs/agent-egress.md)",
+        "pushing isn't set up yet: the owner has to create this bot's GitHub App and set its appId and "
+        + "installationId in agentBroker.github.bots (see docs/agent-github-setup.md)",
       );
     }
 
-    const missingKey = "the push gateway has no GitHub App key yet: the owner has to add github-app-key with `secret add`";
+    const missingKey = "the broker has no key for this bot's GitHub App yet: the owner has to add github-app-<bot>-key with `secret add`";
     if (typeof keyFile !== "string" || !keyFile) throw new Refused(missingKey);
     try {
       await access(keyFile);

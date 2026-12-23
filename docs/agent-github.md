@@ -90,8 +90,8 @@ push workflow files.
 
 The owner gave `tohru-bot` workflows: write (2026-12-20) so Tohru can push branches that edit
 `.github/workflows/`. A workflow edit still reaches a deploy only through the owner: deploys are
-started by hand and wait for the owner's approval of the deployment environment. The push
-gateway asks for workflows: write only for a push whose new commits add, change or remove a file
+started by hand and wait for the owner's approval of the deployment environment. The
+broker asks for workflows: write only for a push whose new commits add, change or remove a file
 under `.github/workflows/`, and refuses that push if GitHub doesn't grant it.
 
 The manifests are in [`pkgs/agent-github/manifests/`](../pkgs/agent-github/manifests).
@@ -111,7 +111,7 @@ minted for the evidence repository alone.
 | `comment` | all | Kanna only on pull requests. |
 | `issue close` | Tohru | Issues only. |
 | `pr close` | Tohru | An open pull request, never one already merged; closes it without merging, with an optional comment first. |
-| `push` | Tohru | The push gateway's rules: no default or protected branch, fast-forward only, Betterleaks over the new commits, contents: write minted for one repository and revoked afterwards, plus workflows: write only when the new commits touch `.github/workflows/`, and the Git LFS objects their pointers name, scanned and uploaded first. Pushed heads are recorded. |
+| `push` | Tohru | No default or protected branch, fast-forward only, a Betterleaks scan of the new commits and their Git LFS objects; see [Pushing](#pushing). Pushed heads are recorded. |
 | `pr open` | Tohru | Head and base are plain branch names, and the head is a branch of the same repository at a commit the broker pushed (a branch that was already at that commit doesn't count). `Closes #N` is added. |
 | `review` | Kanna, Chad, Elma, Lucoa | APPROVE is refused for every bot. The SHA must be the PR's current head. |
 | `check` | Kanna `kanna/review`, Chad `chad/security`, Elma `elma/test`, Lucoa `lucoa/design` | Name fixed per bot. The SHA must be the head of an open PR in that repository. |
@@ -121,6 +121,33 @@ minted for the evidence repository alone.
 Tohru merges on her own judgment once the work is done and its checks pass, at the exact head
 SHA. A ruleset on the default branch makes GitHub require a pull request and the same checks
 (see the setup page).
+
+## Pushing
+
+`ghbot push --repo owner/name --branch feature-x --from <worktree>` bundles the commits GitHub
+doesn't have and sends them to the broker over Tohru's `push.sock`. The client reads only objects
+and refs from the checkout, and runs nothing it configures. The broker:
+
+- refuses repositories not in the bot's `repos`, the repository's default branch,
+  `agentBroker.github.protectedBranches`, and always `main` of malinoskj2/nix;
+- refuses anything that isn't a fast-forward; it never force-pushes;
+- runs a Betterleaks scan over the new commits, merges included, and refuses if it finds
+  anything, printing redacted findings; `gitleaks:allow` and `betterleaks:allow` comments are
+  ignored;
+- mints a token for that one repository with only `contents: write`, hands it to git through
+  `GIT_ASKPASS`, and revokes it after the push. A push that touches `.github/workflows/` gets a
+  second token that adds `workflows: write`;
+- uploads Git LFS objects before the commits, since GitHub refuses a push whose pointers name
+  objects it lacks. git-lfs never runs: the client sends the objects the new commits' pointers
+  name from the main checkout's `.git/lfs/objects`, skipping any whose content doesn't match its
+  pointer, and the broker takes only objects whose SHA-256 and size match a pointer in those
+  commits. After the commit scan it runs Betterleaks over their content, asks GitHub's LFS batch
+  API which it lacks, and refuses, uploading nothing, when GitHub lacks one the client didn't
+  send (run `git lfs fetch` and push again). It only follows upload and verify actions over
+  HTTPS, without redirects. As git-lfs does, an action without its own `Authorization`, for an
+  object the reply didn't mark `authenticated`, gets the push's token, but only on the batch
+  API's origin (GitHub's verify callback); storage hosts only ever see the headers GitHub gave
+  them.
 
 ## Items and issues
 

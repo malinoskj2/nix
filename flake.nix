@@ -138,7 +138,6 @@
           "agent-github"
           "agent-mail"
           "agent-vault"
-          "agent-push"
           "agent-fal"
           "secret"
           "ai-usage"

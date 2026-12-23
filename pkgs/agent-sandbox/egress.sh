@@ -113,11 +113,7 @@ egress_init() {
     fi
   fi
   if [[ -z ${participation:-} ]]; then
-    local push fal
-    push=$(jq -r '.sandbox.push // empty' "$egress_config")
-    if [[ -n $push && -d $push ]]; then
-      egress_args+=(--volume "$push:/run/agent-push:ro")
-    fi
+    local fal
     fal=$(jq -r '.sandbox.fal // empty' "$egress_config")
     if [[ -n $fal && -d $fal ]]; then
       fal=$(fal_allowance_dir) || fal=$(jq -r '.sandbox.fal' "$egress_config")

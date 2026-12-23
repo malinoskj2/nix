@@ -12,8 +12,9 @@ secret has exactly one kind of consumer:
   jesse `0400`.
 - **Broker**: only `agent-broker` can read it, a system user that neither
   jesse nor any agent runs as. Services running as `agent-broker` use it on
-  the agents' behalf: an egress proxy that adds it to requests, or a push
-  gateway ([agent-egress.md](agent-egress.md)). This is the only way agents
+  the agents' behalf: an egress proxy that adds it to requests
+  ([agent-egress.md](agent-egress.md)), or the GitHub broker
+  ([agent-github.md](agent-github.md)). This is the only way agents
   ever get to use a secret; it is never mounted or readable in a sandbox.
 
 App environment variables, `secret import`'s `<app>-<profile>-<var>`

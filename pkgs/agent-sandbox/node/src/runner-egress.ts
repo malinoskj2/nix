@@ -180,13 +180,6 @@ export class Egress {
     ];
     const env = this.engine.config.egressEnv;
     if (hasText(env)) args.push("--env-file", env);
-    const push = this.config["push"];
-    if (typeof push === "string") {
-      const info = await stat(push).catch((error: unknown) => {
-        if (errorCode(error) !== "ENOENT") throw error;
-      });
-      if (info?.isDirectory()) args.push("--volume", `${push}:/run/agent-push:ro`);
-    }
     const fal = this.config["fal"];
     if (typeof fal === "string") {
       const info = await stat(fal).catch((error: unknown) => {

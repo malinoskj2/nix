@@ -588,8 +588,6 @@ for (const shutdown of ["accepted", "refused"]) {
     const egressConfig = join(fixture.directory, "egress.json");
     const egressEnv = join(fixture.directory, "egress.env");
     const forwarder = join(fixture.directory, "socat");
-    const push = join(fixture.directory, "push");
-    await mkdir(push);
     await writeFile(egressEnv, "FIXTURE_EGRESS=1\n");
     await writeFile(
       egressConfig,
@@ -599,7 +597,6 @@ for (const shutdown of ["accepted", "refused"]) {
           network: "internal-fixture",
           group: "fixture",
           buildNetwork: "none",
-          push,
         },
       }),
     );
@@ -677,7 +674,6 @@ for (const shutdown of ["accepted", "refused"]) {
     assert.equal(created[created.indexOf("--env-file") + 1], egressEnv);
     assert.ok(created.includes(`${join(fixture.state, sandbox.id, "ingress")}:/run/agent-ingress`));
     assert.ok(created.includes(socketDirectory + ":/run/agent-egress:ro"));
-    assert.ok(created.includes(push + ":/run/agent-push:ro"));
     const forwards = (await readFile(join(fixture.directory, "docker-state/forwards"), "utf8"))
       .trim()
       .split("\n");

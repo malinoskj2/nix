@@ -22,6 +22,7 @@ export interface RequiredCheck {
 export interface Config {
   readonly api: string;
   readonly gitBase: string;
+  readonly lfsBase: string;
   readonly ownerUserId?: number;
   readonly ownerLogin: string;
   readonly ownerNames: readonly string[];
@@ -99,11 +100,13 @@ export function parseConfig(raw: unknown): Config {
   if (evidenceRepo !== "" && (!REPO.test(evidenceRepo) || !Object.hasOwn(bots, writer))) {
     throw new Error("evidence needs owner/name and a configured writer bot");
   }
+  const gitBase = string(raw["gitBase"]) || "https://github.com";
   const pollInterval = int(raw["pollInterval"]) ?? 3600;
   const ownerUserId = int(raw["ownerUserId"]);
   return {
     api: string(raw["api"]) || "https://api.github.com",
-    gitBase: string(raw["gitBase"]) || "https://github.com",
+    gitBase,
+    lfsBase: string(raw["lfsBase"]) || gitBase,
     ...(ownerUserId !== undefined && ownerUserId > 0 ? { ownerUserId } : {}),
     ownerLogin: string(raw["ownerLogin"]) || "malinoskj2",
     ownerNames: strings(raw["ownerNames"]).filter((name) => name.trim().length >= 2),

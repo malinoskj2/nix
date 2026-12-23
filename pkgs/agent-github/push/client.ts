@@ -15,11 +15,11 @@ import type { LfsObject } from "./lfs.ts";
 import { MAX_HEADER, jsonObject, Refused, SocketReader } from "./protocol.ts";
 import { socketWriter } from "./unix-socket.ts";
 
-const SOCKET = process.env["AGENT_PUSH_SOCKET"] ?? "/run/agent-push/push.sock";
+const SOCKET = process.env["AGENT_PUSH_SOCKET"] ?? "/run/agent-github/push.sock";
 const GITHUB = /^(?:https:\/\/github\.com\/|git@github\.com:|ssh:\/\/git@github\.com\/)([^/]+\/[^/]+?)(?:\.git)?\/?$/;
-const HELP = `usage: sandbox-push [-h] [--remote REMOTE] [--repo REPO] [branch]
+const HELP = `usage: ghbot-push [-h] [--remote REMOTE] [--repo REPO] [branch]
 
-Push the current branch to GitHub through the host's push gateway
+Push the current branch to GitHub through the host's GitHub broker
 
 positional arguments:
   branch           local branch to push (default: the current one)
@@ -55,7 +55,7 @@ interface Upload {
 }
 
 // Only plain files under the main checkout's .git/lfs/objects whose content matches the pointer
-// are sent; the gateway checks them again and GitHub says which it still needs.
+// are sent; the broker checks them again and GitHub says which it still needs.
 async function localObject(root: string, object: LfsObject): Promise<boolean> {
   const path = objectPath(root, object.oid);
   try {
@@ -108,7 +108,7 @@ async function send(socket: Socket, chunk: Uint8Array | string): Promise<void> {
 async function readReply(socket: Socket): Promise<Record<string, unknown>> {
   const reply = jsonObject(await new SocketReader(socket).header(MAX_HEADER) || "{}");
   if (reply["ok"] !== true) {
-    throw new Refused(typeof reply["error"] === "string" ? reply["error"] : "the gateway closed the connection");
+    throw new Refused(typeof reply["error"] === "string" ? reply["error"] : "the broker closed the connection");
   }
   return reply;
 }
@@ -129,7 +129,7 @@ async function writeRequest(
 }
 
 async function waitForRefusal(error: unknown, response: Promise<Record<string, unknown>>): Promise<never> {
-  if (!(error instanceof Error)) throw new Error("could not send the gateway request", { cause: error });
+  if (!(error instanceof Error)) throw new Error("could not send the push request", { cause: error });
   if (!("code" in error) || (error.code !== "EPIPE" && error.code !== "ECONNRESET")) throw error;
 
   const timer = new AbortController();
@@ -145,7 +145,7 @@ async function call(request: Record<string, unknown>, uploads: readonly Upload[]
   try {
     await access(SOCKET);
   } catch (error) {
-    throw new Refused(`no push gateway at ${SOCKET}; this sandbox started without agentBroker.push`, { cause: error });
+    throw new Refused(`no push socket at ${SOCKET}; only Tohru pushes branches`, { cause: error });
   }
 
   const socket = createConnection({ path: SOCKET, allowHalfOpen: true });
@@ -184,11 +184,11 @@ async function push(repo: string, branch: string, tip: string): Promise<void> {
   const prepare = await call({ op: "prepare", repo, branch });
   const heads = prepare["heads"];
   if (typeof heads !== "object" || heads === null || Array.isArray(heads)) {
-    throw new Refused("the gateway returned invalid heads");
+    throw new Refused("the broker returned invalid heads");
   }
   const entries = Object.entries<unknown>({ ...heads });
   if (entries.some(([name, sha]) => name === branch && sha === tip)) {
-    process.stdout.write(`sandbox-push: ${branch} is already at ${tip.slice(0, 12)} on ${repo}\n`);
+    process.stdout.write(`ghbot-push: ${branch} is already at ${tip.slice(0, 12)} on ${repo}\n`);
     return;
   }
 
@@ -207,7 +207,7 @@ async function push(repo: string, branch: string, tip: string): Promise<void> {
       { op: "push", repo, branch, tip, size, ...(objects.length === 0 ? {} : { lfs: objects }) },
       [{ path: bundle, size }, ...uploads],
     );
-    process.stdout.write(`sandbox-push: ${String(reply["message"])}\n`);
+    process.stdout.write(`ghbot-push: ${String(reply["message"])}\n`);
   } finally {
     await rm(directory, { recursive: true, force: true });
   }
@@ -215,7 +215,7 @@ async function push(repo: string, branch: string, tip: string): Promise<void> {
 
 async function main(): Promise<void> {
   const args = parseArguments({
-    program: "sandbox-push",
+    program: "ghbot-push",
     help: HELP,
     options: ["--help", "--remote", "--repo"],
     acceptsBranch: true,
@@ -233,6 +233,6 @@ async function main(): Promise<void> {
 try {
   await main();
 } catch (error) {
-  process.stderr.write(`sandbox-push: ${error instanceof Error ? error.message : String(error)}\n`);
+  process.stderr.write(`ghbot-push: ${error instanceof Error ? error.message : String(error)}\n`);
   process.exitCode = 1;
 }

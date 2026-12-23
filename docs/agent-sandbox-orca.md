@@ -59,7 +59,7 @@ system path masking. Each launch gets a dedicated Docker bridge with direct
 network access and host-loopback VNC ports. It can connect to internet and LAN
 destinations reachable from the bridge over TCP or UDP, subject to host firewall
 rules, and those connections bypass the agent proxy's filtering and audit. The
-proxy, push gateway and bots' broker sockets are still there for the tools that
+proxy, the fal broker and bots' broker sockets are still there for the tools that
 use them ([Agent sandbox egress](agent-egress.md#steam-sandboxes)). The
 container drops all capabilities, uses `no-new-privileges`, and keeps its own
 PID and mount namespaces.

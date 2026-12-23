@@ -125,13 +125,13 @@
             };
             agent-egress = self'.packages.agent-egress.tests.egress;
             agent-github = self'.packages.agent-github.tests.github;
+            agent-github-push = self'.packages.agent-github.tests.push;
             agent-mail = self'.packages.agent-mail.tests.mail;
             media-inspect = self'.packages.media-inspect.tests.redaction;
             reddit-answers = self'.packages.reddit-answers.tests.cli;
             h1-reports = self'.packages.h1-reports.tests.unit;
             venice-e2ee = self'.packages.venice-e2ee;
             web-mcp = self'.packages.web-mcp.tests.lifecycle;
-            agent-push = self'.packages.agent-push.tests.push;
             agent-fal = self'.packages.agent-fal.tests.fal;
             dev-bin = self'.packages.dev-bin.tests.install;
             target-sweep = self'.packages.target-sweep.tests.sweep;
