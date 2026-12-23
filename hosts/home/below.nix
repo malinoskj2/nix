@@ -33,9 +33,7 @@ in
     enable = true;
     dirs.store = "/var/log/below/store";
     collect = {
-      diskStats = true;
       ioStats = true;
-      exitStats = true;
     };
     compression.enable = true;
     retention = {

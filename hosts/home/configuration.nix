@@ -194,7 +194,6 @@ in
   # The swapfile keeps the kernel's automatic priority (-2), so it only takes what zram can't.
   zramSwap = {
     enable = true;
-    algorithm = "zstd";
     memoryPercent = 25;
     priority = 100;
   };
@@ -326,7 +325,6 @@ in
   services.printing = {
     enable = true;
     drivers = [ pkgs.hplipWithPlugin ];
-    browsed.enable = true;
     browsedConf = ''
       BrowseRemoteProtocols dnssd
       CreateIPPPrinterQueues All
@@ -339,7 +337,6 @@ in
   # With no printer connected, ipp-usb stays idle and watches for USB hotplug.
   systemd.services.ipp-usb.wantedBy = [ "multi-user.target" ];
   services.avahi = {
-    enable = true;
     nssmdns4 = true;
     openFirewall = false;
   };

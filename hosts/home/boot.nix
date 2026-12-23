@@ -4,7 +4,6 @@
     efi.canTouchEfiVariables = true;
     limine = {
       enable = true;
-      efiSupport = true;
       maxGenerations = 10;
       style.wallpapers = [
         pkgs.nixos-artwork.wallpapers.simple-dark-gray-bootloader.gnomeFilePath

@@ -8,10 +8,7 @@
 }:
 
 let
-  papirus = catppuccin-papirus-folders.override {
-    flavor = "mocha";
-    accent = "blue";
-  };
+  papirus = catppuccin-papirus-folders;
   source = "${papirus}/share/icons/Papirus-Dark";
   # Renamed so it can't shadow the Papirus-Dark that other apps load.
   parent = "${name}-Papirus-Dark";

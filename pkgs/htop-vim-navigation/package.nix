@@ -2,7 +2,6 @@
 
 let
   supportedVersions = [
-    "3.5.1"
     "3.5.3"
   ];
 in
