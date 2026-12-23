@@ -44,7 +44,6 @@
   hostBotCommands ? { },
   # Forces "Share anonymous usage data" in existing profiles; null keeps the profile's choice.
   telemetryOptedIn ? null,
-  desktopAssistantCommand ? "tohru",
   # Repositories whose Git directories sandboxes can only partly write, such as ~/nix.
   sandboxRepos ? [ ],
   # Decode video through nvidia-vaapi-driver's direct backend, which the host must install.
@@ -250,16 +249,8 @@ stdenv.mkDerivation (finalAttrs: {
     ./terminal-container-indicators.patch
     ./structured-sandbox-indicators.patch
     ./pending-below-main.patch
-    ./desktop-bot-chat.patch
-    ./desktop-voice-tasks.patch
+    ./assistant-read-ids.patch
     ./host-bot-native-chat.patch
-    ./desktop-voice-owner-admission.patch
-    ./desktop-voice-background-protocol.patch
-    ./desktop-voice-current-interest.patch
-    ./desktop-voice-completion-observability.patch
-    ./desktop-voice-quick.patch
-    ./desktop-bot-auto-steer.patch
-    ./desktop-voice-handoff.patch
     ./bot-roles.patch
     ./host-git-guard.patch
     ./release-test-fixtures.patch
@@ -502,30 +493,19 @@ stdenv.mkDerivation (finalAttrs: {
     pnpm exec vitest run --config config/vitest.config.ts \
       src/main/native-chat/nix-native-migration.test.ts \
       src/main/runtime/rpc/methods/orchestration/messaging/nix-bot-note.test.ts \
-      src/main/runtime/rpc/methods/nix-desktop-bot.test.ts \
-      src/main/bots/desktop-bot-auto-steer.test.ts \
-      src/main/runtime/orchestration/terminal-authority/structured-sessions/structured-chat-voice-handoff.test.ts \
-      src/main/runtime/orchestration/terminal-authority/structured-sessions/structured-chat-voice-handoff-recovery.test.ts \
       src/main/bots/nix-bot-role.test.ts \
       src/renderer/src/components/bots/nix-bot-role.test.tsx \
-      src/main/bots/desktop-voice-side.test.ts \
-      src/main/runtime/rpc/methods/bots-voice-side.test.ts \
       src/main/bots/bot-chat-session.test.ts \
-      src/main/bots/nix-bot-chat-operation-id.test.ts \
-      src/main/bots/desktop-voice-continuations.test.ts \
-      src/main/bots/desktop-voice-task-queue.test.ts \
-      src/main/runtime/orchestration/terminal-authority/structured-sessions/structured-chat-worker-start.test.ts \
       src/main/runtime/orchestration/terminal-authority/structured-sessions/structured-chat-worker-start-unknown.test.ts \
       src/main/runtime/orchestration/terminal-authority/structured-sessions/structured-chat-worker-reuse.test.ts \
       src/main/runtime/rpc/methods/orchestration/worker/start/readiness/worker-start-background-readiness.test.ts \
       src/cli/arguments/args.test.ts \
       src/cli/runtime/launch.test.ts \
       src/cli/runtime/nix-gui-launcher.test.ts \
-      src/cli/orchestration/agent-view.test.ts \
       src/main/runtime/rpc/orchestration/mutations/orchestration-timeout-retry-receipt.test.ts \
-      src/main/runtime/rpc/orchestration/callers/orchestration-session-voice-caller.test.ts \
-      src/main/native-chat/agent-session-wire/structured-agent-session-turn-scope.test.ts \
       src/main/native-chat/agent-session-wire/publication/history/agent-read-journal-page.test.ts \
+      src/cli/agents/agent-send-compatibility.test.ts \
+      src/main/runtime/agent-conversations/agent-conversation-send-wait.test.ts \
       src/shared/agent-launch/startup/tui-agent-launch-command-override.test.ts \
       src/main/managed-server/install/orcad-remote-launch-file-modes.test.ts \
       src/main/native-chat/nix-sandbox-launch-environment.test.ts \
@@ -550,7 +530,6 @@ stdenv.mkDerivation (finalAttrs: {
       src/renderer/src/components/NixSandboxDisplay.test.tsx \
       src/renderer/src/lib/nix-sandbox-display-open.test.ts \
       src/shared/agent-session/view/structured-agent-session-queued-cards.test.ts \
-      src/shared/agent-session/view/nix-queued-cards-side-voice.test.ts \
       src/main/runtime/orchestration/mailbox/questions/nix-question-background-holds.test.ts \
       src/main/runtime/orchestration/mailbox/questions/nix-question-nudge.test.ts \
       src/main/runtime/orchestration/mailbox/questions/question-terminal-facts.test.ts \
@@ -622,7 +601,6 @@ stdenv.mkDerivation (finalAttrs: {
     cp -r nix-plugins $out/share/orca-ade/plugins
 
     wrapProgram $out/libexec/orca-ade/orca-ide \
-      --set ORCA_DESKTOP_ASSISTANT_COMMAND ${lib.escapeShellArg desktopAssistantCommand} \
       --set ORCA_DISABLE_BUN_AOT_RUNTIME 1 \
       --prefix XDG_DATA_DIRS : ${glib.getSchemaDataDirPath gsettings-desktop-schemas}:${glib.getSchemaDataDirPath gtk3} \
       --set CHROME_DEVEL_SANDBOX ${electron}/libexec/electron/chrome-sandbox \

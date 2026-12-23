@@ -1,5 +1,4 @@
 import { spawnSync } from 'node:child_process'
-import { randomBytes } from 'node:crypto'
 import { appendFileSync, mkdirSync, openSync, closeSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 
@@ -28,11 +27,9 @@ on remote hosts. A chat that is working again before its batch is skipped.
 When Orca is back, the unit reports the outcome once to the chat that asked
 for the restart (a Home Chat, another chat or a group room's member session),
 or to --notify-chat, which wakes that chat to verify Orca and update --item.
-The unit has no Orca identity of its own, so it posts through the owner's
-direct chat route (\`orca-ide bot send\` with a fixed request ID, so a retry
-never posts twice), falling back to \`orca-ide agent send\` for a session that
-is not one of the bot's own chats. The report names orca-restart as its
-sender. A failed restart, or a report that could not be delivered, also shows
+The unit has no Orca identity of its own, so it posts with \`orca-ide agent
+send\`, as the owner, and retries only by replaying the same request, so the
+report never arrives twice. The report names orca-restart as its sender. A failed restart, or a report that could not be delivered, also shows
 a desktop alert (\`tohru assistant alert\`).
 
   --dry-run                    print the snapshot and schedule, change nothing
@@ -515,7 +512,6 @@ export interface NotifyTarget {
   chat: string
   bot: string
   origin: 'caller' | 'notify-chat'
-  requestId: string
 }
 
 export interface Plan {
@@ -540,7 +536,7 @@ export interface Plan {
 export interface Step { at: string; step: string; ok: boolean; detail: string }
 
 export interface Notification {
-  route: 'bot send' | 'agent send' | null
+  route: 'agent send' | null
   result: 'pending' | 'delivered' | 'failed'
   detail: string
 }
@@ -719,7 +715,6 @@ function schedule(resume: Agent[], options: Plan['options']): Plan['schedule'] {
   }))
 }
 
-// Orca's direct chat route takes epoch milliseconds and 16 random bytes in hex as its request ID.
 export function notifyTarget(deps: Deps, opts: Options): NotifyTarget | null {
   const caller = deps.env['ORCA_AGENT_SESSION_ID']
   const chat = opts.notifyChat ?? (caller === undefined || caller.trim() === '' ? null : bareSession(caller.trim()))
@@ -728,7 +723,6 @@ export function notifyTarget(deps: Deps, opts: Options): NotifyTarget | null {
     chat,
     bot: opts.notifyBot,
     origin: opts.notifyChat === null ? 'caller' : 'notify-chat',
-    requestId: `${deps.now()}-${randomBytes(16).toString('hex')}`,
   }
 }
 
@@ -1085,29 +1079,6 @@ export class Worker {
     return notification.result === 'delivered'
   }
 
-  private async sendDirect(target: NotifyTarget, text: string): Promise<Notification | 'refused'> {
-    const args = ['bot', 'send', '--bot', target.bot, '--chat', target.chat, '--text', text, '--request-id', target.requestId]
-    let detail = ''
-    for (let attempt = 1; attempt <= DELIVERY_ATTEMPTS; attempt++) {
-      if (attempt > 1) await this.deps.sleep(DELIVERY_BACKOFF_MS * (attempt - 1))
-      const { reply, detail: said } = this.orcaCall(args)
-      detail = said
-      if (reply.kind === 'ok') {
-        const sessionId = str(reply.result['sessionId'])
-        const message = str(reply.result['clientMessageId'])
-        if (sessionId !== null && message !== null) {
-          return { route: 'bot send', result: 'delivered', detail: `delivered to ${target.bot}'s chat ${sessionId} (message ${message}, request ${target.requestId})` }
-        }
-        detail = 'Orca answered without a chat receipt'
-      } else if (reply.kind === 'refused') {
-        this.info('notify', `bot send refused (${detail}); trying agent send`)
-        return 'refused'
-      }
-      this.info('notify', `bot send attempt ${attempt} unconfirmed (${detail}); retrying with the same request ID`)
-    }
-    return { route: 'bot send', result: 'failed', detail: `unconfirmed after ${DELIVERY_ATTEMPTS} attempts with request ${target.requestId} (${detail}); not resending by another route` }
-  }
-
   private async sendToSession(target: NotifyTarget, text: string): Promise<Notification> {
     const base = ['agent', 'send', '--id', `${SESSION_PREFIX}${target.chat}`, '--text', text]
     let replay: string | null = null
@@ -1142,9 +1113,7 @@ export class Worker {
     }
     this.record.notification = { route: null, result: 'pending', detail: `to ${target.bot}'s chat ${target.chat}` }
     writeRecord(this.record)
-    const text = this.report()
-    const direct = await this.sendDirect(target, text)
-    return this.settle(direct === 'refused' ? await this.sendToSession(target, text) : direct)
+    return this.settle(await this.sendToSession(target, this.report()))
   }
 
   private alert(chat: string | null, text: string): void {

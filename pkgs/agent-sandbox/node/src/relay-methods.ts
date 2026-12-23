@@ -455,7 +455,6 @@ export const methods: ReadonlyMap<string, Method> = new Map<string, Method>([
         "timeoutMs",
         "origin",
         "devMode",
-        "background",
         "forQuestion",
         "retryRequest",
       ],

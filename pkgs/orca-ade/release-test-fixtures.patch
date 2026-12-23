@@ -1002,18 +1002,556 @@ index 00000000000..555d3aa7789
 +  return session.journal
 +}
 +export const queuedRows = (sessionId: string) => journalOf(sessionId).queuedMessages.list()
+diff --git a/src/main/runtime/orchestration/terminal-authority/structured-sessions/structured-chat-coordinator-fake-codex-fixture.ts b/src/main/runtime/orchestration/terminal-authority/structured-sessions/structured-chat-coordinator-fake-codex-fixture.ts
+new file mode 100644
+index 00000000000..11111111111
+--- /dev/null
++++ b/src/main/runtime/orchestration/terminal-authority/structured-sessions/structured-chat-coordinator-fake-codex-fixture.ts
+@@ -0,0 +1,201 @@
++import { join } from 'node:path'
++import type {
++  CodexAppServerConnection,
++  CodexAppServerConnectionHandlers
++} from '../../../../codex/app-server/codex-app-server-connection-types'
++import type { openCodexAppServerConnection } from '../../../../codex/app-server/codex-app-server-connection'
++import { computeAgentSessionPayloadFingerprint } from '../../../../../shared/agent-session/lifecycle/operations/agent-session-mutation-envelope'
++import { attachFingerprintFields } from '../../../../native-chat/agent-session-wire/acquisition/structured-agent-session-attach'
++import { isRecord } from '../../../rpc/orchestration/callers/session.test-fixture'
++
++const WORKSPACE = 'workspace-1'
++
++export type FakeConnection = Omit<CodexAppServerConnection, 'closed'> & {
++  closed: boolean
++  handlers: CodexAppServerConnectionHandlers
++  threadId: string | null
++  /** Every JSON-RPC method the adapter called, in order. */
++  methods: string[]
++  turns: { clientUserMessageId: string; text: string; providerTurnId: string }[]
++  /** Messages steered into a running turn, as Codex takes them. */
++  steers: { expectedTurnId: string; clientUserMessageId: string; text: string }[]
++}
++
++/** How the fake provider misbehaves; reset before each test. */
++export const providerFaults: {
++  dieBeforeEveryEcho: boolean
++  refuseTurnStarts: number
++  /** Refuses every start with this error while set. */
++  refuseStart: (() => Error) | null
++  /** How long a start takes before it answers. */
++  startDelayMs: number
++  /** Kills the app-server while it takes a turn: its exit and the failed call, in either order. */
++  crashOnTurnStart: 'off' | 'exit-then-throw' | 'throw-then-exit'
++  starts: number
++  turnStarts: number
++} = {
++  dieBeforeEveryEcho: false,
++  refuseTurnStarts: 0,
++  refuseStart: null,
++  startDelayMs: 0,
++  crashOnTurnStart: 'off',
++  starts: 0,
++  turnStarts: 0
++}
++
++export function fakeCodex() {
++  const connections: FakeConnection[] = []
++  let turnCounter = 0
++  // oxlint-disable-next-line typescript/consistent-type-assertions -- SAFETY: a fake answering the JSON-RPC calls the adapter makes, as the shipped integration test does.
++  const openConnection = (async (_launch, handlers = {}) => {
++    providerFaults.starts += 1
++    if (providerFaults.startDelayMs) {
++      await new Promise((resolve) => setTimeout(resolve, providerFaults.startDelayMs))
++    }
++    if (providerFaults.refuseStart) {
++      throw providerFaults.refuseStart()
++    }
++    const connection: FakeConnection = {
++      handlers,
++      threadId: null,
++      methods: [],
++      turns: [],
++      steers: [],
++      pid: 4321,
++      closed: false,
++      request: async (method, params) => {
++        connection.methods.push(method)
++        const input = isRecord(params) ? params : {}
++        if (method === 'thread/start') {
++          connection.threadId = `thread-${connections.length}`
++          return { thread: { id: connection.threadId } }
++        }
++        if (method === 'thread/resume') {
++          connection.threadId = String(input.threadId)
++          return { thread: { id: connection.threadId } }
++        }
++        if (method === 'turn/start') {
++          providerFaults.turnStarts += 1
++          if (providerFaults.crashOnTurnStart === 'exit-then-throw') {
++            connection.handlers.onExit?.(new Error('app-server crashed'))
++            throw new Error('connection closed')
++          }
++          if (providerFaults.crashOnTurnStart === 'throw-then-exit') {
++            setTimeout(() => connection.handlers.onExit?.(new Error('app-server crashed')), 0)
++            throw new Error('connection closed')
++          }
++          if (providerFaults.refuseTurnStarts > 0) {
++            providerFaults.refuseTurnStarts -= 1
++            throw new Error('turn/start refused')
++          }
++          turnCounter += 1
++          connection.turns.push({
++            clientUserMessageId: String(input.clientUserMessageId),
++            text: JSON.stringify(input.input),
++            providerTurnId: `turn-${turnCounter}`
++          })
++          if (providerFaults.dieBeforeEveryEcho) {
++            setTimeout(() => connection.handlers.onExit?.(new Error('provider died')), 0)
++          }
++          return { turn: { id: `turn-${turnCounter}` } }
++        }
++        if (method === 'model/list') {
++          return {
++            data: [
++              {
++                model: 'gpt-live',
++                displayName: 'GPT Live',
++                hidden: false,
++                supportedReasoningEfforts: [{ reasoningEffort: 'medium', description: 'Balanced' }],
++                defaultReasoningEffort: 'medium',
++                isDefault: true
++              }
++            ],
++            nextCursor: null
++          }
++        }
++        if (method === 'turn/steer') {
++          connection.steers.push({
++            expectedTurnId: String(input.expectedTurnId),
++            clientUserMessageId: String(input.clientUserMessageId),
++            text: JSON.stringify(input.input)
++          })
++          return { turnId: input.expectedTurnId }
++        }
++        return {}
++      },
++      notify: () => {},
++      respond: () => true,
++      respondWithError: () => {},
++      close: async () => {
++        connection.closed = true
++        return true
++      }
++    }
++    connections.push(connection)
++    return connection
++  }) as typeof openCodexAppServerConnection
++  return { connections, openConnection }
++}
++
++let operations = 0
++export function operationId(): string {
++  operations += 1
++  return `${Date.now()}-${operations.toString(16).padStart(32, '0')}`
++}
++
++/** `folder` attaches it in a folder workspace instead of the git worktree. */
++export function attachParams(sessionId: string, fixtureRoot: string, folder?: string) {
++  const params = {
++    location: {
++      executionHostId: 'local' as const,
++      wslDistro: null,
++      workspaceId: folder ? `folder:${folder}` : WORKSPACE,
++      workspaceKind: folder ? ('folder' as const) : ('git-worktree' as const)
++    },
++    provider: 'codex' as const,
++    agent: 'codex' as const,
++    accountHome: { variable: 'CODEX_HOME' as const, path: join(fixtureRoot, 'codex-home') },
++    runtimeKind: 'native' as const
++  }
++  const envelope = {
++    sessionId,
++    clientOperationId: operationId(),
++    expectedRuntimeFence: null,
++    payloadFingerprint: ''
++  }
++  return {
++    ...params,
++    envelope: {
++      ...envelope,
++      payloadFingerprint: computeAgentSessionPayloadFingerprint({
++        method: 'agentSession.attach',
++        sessionId,
++        fields: attachFingerprintFields({ ...params, envelope })
++      })
++    }
++  }
++}
++
++export function resetProviderFaults(): void {
++  operations = 0
++  providerFaults.dieBeforeEveryEcho = false
++  providerFaults.refuseTurnStarts = 0
++  providerFaults.refuseStart = null
++  providerFaults.startDelayMs = 0
++  providerFaults.crashOnTurnStart = 'off'
++  providerFaults.starts = 0
++  providerFaults.turnStarts = 0
++}
++
++/** A chat got the whole orchestration message: its subject and its reply command. */
++export function isWholeMail(text: string): boolean {
++  return text.includes('\nSubject: ') && /\[[^\]\n]*: orca(-dev)? orchestration /.test(text)
++}
++
++export function turnText(turn: { text: string }): string {
++  const input: unknown = JSON.parse(turn.text)
++  return Array.isArray(input)
++    ? input.map((item: unknown) => (isRecord(item) ? String(item.text) : '')).join('')
++    : ''
++}
 diff --git a/src/main/runtime/orchestration/terminal-authority/structured-sessions/structured-chat-coordinator-mail-rig.test-fixture.ts b/src/main/runtime/orchestration/terminal-authority/structured-sessions/structured-chat-coordinator-mail-rig.test-fixture.ts
-index eb6c59da1b4..097a231056a 100644
---- a/src/main/runtime/orchestration/terminal-authority/structured-sessions/structured-chat-coordinator-mail-rig.test-fixture.ts
+new file mode 100644
+index 00000000000..11111111111
+--- /dev/null
 +++ b/src/main/runtime/orchestration/terminal-authority/structured-sessions/structured-chat-coordinator-mail-rig.test-fixture.ts
-@@ -276,6 +276,7 @@ beforeEach(async () => {
-     stateDirectory: root,
-     hostId: 'local',
-     claimKeyId: 'key-1',
+@@ -0,0 +1,337 @@
++import { createStructuredChatNamingHandler } from '../../../../native-chat/structured-chat-naming'
++import { readTestHostJournal } from '../../../../native-chat/agent-session-journal/journal-observation.test-support'
++// End-to-end coordinator-mail rig: real session/orchestration state and RPC, fake Codex child. Import registers lifecycle hooks.
++
++import { mkdtemp, rm } from 'node:fs/promises'
++import { tmpdir } from 'node:os'
++import { join } from 'node:path'
++import { afterEach, beforeEach, expect, vi } from 'vitest'
++import type { AgentJournalRenderItem } from '../../../../../shared/agent-session/journal/agent-session-journal-types'
++import { computeAgentSessionPayloadFingerprint } from '../../../../../shared/agent-session/lifecycle/operations/agent-session-mutation-envelope'
++import '../../../../../shared/remote-runtime/protocol/protocol-version'
++import { ORCHESTRATION_CONTRACT_VERSION } from '../../../../../shared/orchestration/orchestration-runtime-capabilities'
++import type { StructuredAgentSessionHost } from '../../../../native-chat/agent-session-wire/host/structured-agent-session-host'
++import { activeProviderContext } from '../../../../../shared/agent-session/conversation-context/agent-session-provider-context'
++import { OrcaRuntimeService } from '../../../orca-runtime'
++import {
++  createStore,
++  closeTestStores,
++  makeRepo,
++  testState
++} from '../../../../persistence/persistence-test-harness'
++import { OrchestrationDb } from '../../db/orchestration-db'
++
++import { RpcDispatcher } from '../../../rpc/dispatcher'
++import { ORCHESTRATION_METHODS } from '../../../rpc/methods/orchestration/orchestration'
++import { idOf, resultOf } from '../../../rpc/orchestration/callers/session.test-fixture'
++import { stopStructuredAgentSessionRuntime } from '../../../agent-session/installation/structured-agent-session-runtime'
++import { ensureTestStructuredAgentSessionHost as ensureStructuredAgentSessionHost } from '../../../agent-session/records/agent-session-record-store-test-harness'
++import { createCoordinatorMailObservationClock } from './structured-chat-coordinator-observation-clock.test-fixture'
++import {
++  attachParams,
++  fakeCodex,
++  operationId,
++  resetProviderFaults,
++  type FakeConnection
++} from './structured-chat-coordinator-fake-codex-fixture'
++import { createStructuredAgentSessionLogger } from '../../../../native-chat/agent-session-wire/host/structured-agent-session-logger'
++import { scriptedCodexTransport } from '../../../agent-session/testing/scripted-codex-transport.test-fixture'
++
++export const COORDINATOR = '4a1f6c2e-8b3d-4e7a-9c15-0d2b6e8f1a37'
++export const PEER_CHAT = '7e3b9d15-2c4a-4f86-a0b1-5c9e2d7f3b64'
++export const WORKER_PANE = 'tab_worker:bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb'
++export const WORKER_2_PANE = 'tab_worker2:cccccccc-cccc-4ccc-8ccc-cccccccccccc'
++
++export let codex: ReturnType<typeof fakeCodex>
++export let root: string
++let profile: ReturnType<typeof createStore>
++export let runtime: OrcaRuntimeService
++export let db: OrchestrationDb
++export let host: StructuredAgentSessionHost
++export let dispatcher: RpcDispatcher
++
++export let requests = 0
++export const observationClock = createCoordinatorMailObservationClock(() => host, COORDINATOR)
++
++export function request(
++  method: string,
++  params: Record<string, unknown>,
++  options: { sessionId?: string } = {}
++): Parameters<RpcDispatcher['dispatch']>[0] {
++  requests += 1
++  return {
++    id: `rpc-${requests}`,
++    authToken: 'test',
++    method,
++    params,
++    orchestrationContractVersion: ORCHESTRATION_CONTRACT_VERSION,
++    orchestrationRequestId: `req-${requests}`,
++    ...(options.sessionId
++      ? { orchestrationCompatibilityEvidence: { agentSessionId: options.sessionId } }
++      : {})
++  }
++}
++
++export async function call(
++  method: string,
++  params: Record<string, unknown>,
++  options?: { sessionId?: string }
++): Promise<Record<string, unknown>> {
++  const response = await dispatcher.dispatch(request(method, params, options))
++  if (!response.ok) {
++    throw new Error(`${method} failed: ${JSON.stringify(response)}`)
++  }
++  return resultOf(response)
++}
++
++export async function openChat(sessionId: string, folder?: string): Promise<FakeConnection> {
++  const attached = await host.attach(
++    { callerKey: 'test-surface' },
++    attachParams(sessionId, root, folder)
++  )
++  expect(attached, JSON.stringify(attached)).toMatchObject({ ok: true })
++  await host.setSessionTabVisibility(sessionId, true)
++  threadBySession.set(sessionId, codex.connections.at(-1)!.threadId!)
++  return connectionFor(sessionId)
++}
++
++export const threadBySession = new Map<string, string>()
++
++export function connectionFor(sessionId: string): FakeConnection {
++  // A cleared context starts on its first message; its record then names its new thread.
++  const record = host.deps.store.getRecord(sessionId)
++  const head = record ? activeProviderContext(record).head : null
++  const thread = head?.handle.nativeId ?? threadBySession.get(sessionId)
++  const connection = codex.connections.findLast((candidate) => candidate.threadId === thread)
++  if (!connection) {
++    throw new Error(`no app-server for ${sessionId}`)
++  }
++  return connection
++}
++
++export async function settleTurn(sessionId: string, turnIndex: number): Promise<void> {
++  const connection = connectionFor(sessionId)
++  const turn = connection.turns[turnIndex]!
++  const turnId = turn.providerTurnId
++  const notify = (method: string, params: unknown) =>
++    connection.handlers.onNotification?.(method, params)
++  notify('turn/started', { turn: { id: turnId } })
++  notify('item/completed', {
++    item: {
++      type: 'userMessage',
++      id: `echo-${turn.clientUserMessageId}`,
++      clientId: turn.clientUserMessageId,
++      content: [{ type: 'text', text: 'pointer' }]
++    }
++  })
++  notify('turn/completed', { turn: { id: turnId, status: 'completed', error: null } })
++  await host.flushStreamedEvents(sessionId)
++}
++
++export function sendUserMessage(sessionId: string, text: string) {
++  const body = {
++    kind: 'message' as const,
++    role: 'user' as const,
++    blocks: [{ type: 'text' as const, text }]
++  }
++  return host.send(
++    { callerKey: 'test-surface' },
++    {
++      envelope: {
++        sessionId,
++        clientOperationId: operationId(),
++        expectedRuntimeFence: host.deps.store.getRecord(sessionId)!.lease.runtimeFence,
++        payloadFingerprint: computeAgentSessionPayloadFingerprint({
++          method: 'agentSession.send',
++          sessionId,
++          fields: { body }
++        })
++      },
++      body
++    }
++  )
++}
++
++export async function userTexts(sessionId: string): Promise<string[]> {
++  return (await readTestHostJournal(host, sessionId)).items.flatMap(
++    (item: AgentJournalRenderItem) =>
++      item.body?.kind === 'message' && item.body.role === 'user'
++        ? item.body.blocks.map((block) => (block.type === 'text' ? block.text : ''))
++        : []
++  )
++}
++
++/** Finish a supervised worker and return its dispatch id. */
++export async function finishWorker(
++  taskId: string,
++  worker: { handle: string; paneKey: string } = { handle: 'term_worker', paneKey: WORKER_PANE }
++): Promise<string> {
++  const started = db.createStartingWorkerDispatch({
++    creator: { kind: 'system' },
++    maxDepth: Number.MAX_SAFE_INTEGER,
++    taskId,
++    startOptions: {}
++  })
++  db.prepareStartingWorkerAuthority({
++    dispatchId: started.dispatch.id,
++    handle: worker.handle,
++    paneKey: worker.paneKey,
++    processIncarnation: `runtime_test:${worker.handle}:1`,
++    worktreeId: 'repo::worker',
++    effects: [],
++    setupState: 'not_applicable'
++  })
++  db.markWorkerDispatchReady(started.dispatch.id)
++  await call('orchestration.send', {
++    from: worker.handle,
++    subject: 'Done',
++    type: 'worker_done',
++    payload: JSON.stringify({ taskId, dispatchId: started.dispatch.id, outcome: 'succeeded' })
++  })
++  return started.dispatch.id
++}
++
++export async function coordinatorRunAndTask(): Promise<{ runId: string; taskId: string }> {
++  const created = await call(
++    'orchestration.runCreate',
++    { objective: 'ship' },
++    {
++      sessionId: COORDINATOR
++    }
++  )
++  const runId = idOf(created.run)
++  const task = await call(
++    'orchestration.taskCreate',
++    { spec: 'build it' },
++    {
++      sessionId: COORDINATOR
++    }
++  )
++  return { runId, taskId: idOf(task.task) }
++}
++
++/** Clear context without replacing the conversation. */
++export async function clearChat(sessionId: string): Promise<string> {
++  const command = 'clear' as const
++  const cleared = await host.conversationCommand(
++    { callerKey: 'test-surface' },
++    {
++      command,
++      envelope: {
++        sessionId,
++        clientOperationId: operationId(),
++        expectedRuntimeFence: host.deps.store.getRecord(sessionId)!.lease.runtimeFence,
++        payloadFingerprint: computeAgentSessionPayloadFingerprint({
++          method: 'agentSession.conversationCommand',
++          sessionId,
++          fields: { command }
++        })
++      }
++    }
++  )
++  expect(cleared, JSON.stringify(cleared)).toMatchObject({ ok: true })
++  if (!cleared.ok) {
++    throw new Error(`clear failed: ${JSON.stringify(cleared)}`)
++  }
++  expect(cleared.value.replacementSessionId).toBeUndefined()
++  expect(host.deps.store.getVisibleSessionTabIndex().sessionIds).toContain(sessionId)
++  threadBySession.delete(sessionId)
++  return sessionId
++}
++
++export async function startClearedContext(sessionId: string): Promise<void> {
++  expect(await sendUserMessage(sessionId, 'hello')).toMatchObject({ ok: true })
++  await vi.waitFor(() => expect(connectionFor(sessionId).turns).toHaveLength(1), WAIT)
++  await settleTurn(sessionId, 0)
++}
++
++beforeEach(async () => {
++  observationClock.install()
++  resetProviderFaults()
++  root = await mkdtemp(join(tmpdir(), 'orca-structured-coordinator-mail-'))
++  testState.dir = root
++  profile = createStore()
++  profile.addRepo(makeRepo({ id: 'workspace-1', path: root, executionHostId: 'local' }))
++  codex = fakeCodex()
++  db = new OrchestrationDb(':memory:')
++  runtime = startRuntime()
++  const logger = createStructuredAgentSessionLogger()
++  host = await ensureStructuredAgentSessionHost({
++    logger,
++    stateDirectory: root,
++    hostId: 'local',
++    claimKeyId: 'key-1',
 +    teammateHomeBots: () => [],
-     resolveWorkspacePath: async () => root,
-     resolveCodexCommand: () => ({ command: '/usr/local/bin/codex', prefixArgs: [] }),
-     resolveLaunchArgs: () => [],
++    resolveWorkspacePath: async () => root,
++    resolveCodexCommand: () => ({ command: '/usr/local/bin/codex', prefixArgs: [] }),
++    resolveLaunchArgs: () => [],
++    resolveClaudeAuthPolicy: () => ({ account: 'managed' }),
++    resolveEnvironment: async () => ({ PATH: '/usr/bin' }),
++    ...scriptedCodexTransport(codex.openConnection),
++    conversationNaming: createStructuredChatNamingHandler({
++      getStore: () => host?.deps.store ?? null,
++      getSettings: () => ({ nativeChatAutoName: false }),
++      readFirstPrompt: async () => '',
++      readJournalFirstPrompt: async () => '',
++      workerTaskTitle: () => null,
++      generate: async () => null,
++      onNamed: () => {},
++      logger
++    }),
++    turnContext: { plan: async () => null },
++    onRequestFailure: (failure) => runtime.onStructuredRequestFailureForErrorMail(failure),
++    onSessionStatusChanged: (summary) => {
++      runtime.onStructuredSessionStatusForMail(summary)
++    },
++    onSessionTabHidden: (sessionId) => runtime.onStructuredSessionTabHidden(sessionId),
++    queuedAgentMessageOwed: (sessionId, from) => runtime.structuredChatMailOwed(sessionId, from)
++  })
++  dispatcher = new RpcDispatcher({ runtime, methods: ORCHESTRATION_METHODS })
++})
++
++/** Restart reuses the same database with a fresh runtime. */
++export function startRuntime(): OrcaRuntimeService {
++  const started = new OrcaRuntimeService(profile)
++  started.setOrchestrationDb(db)
++  vi.spyOn(started, 'ensureStructuredAgentSessionHost').mockResolvedValue()
++  vi.spyOn(started, 'getTerminalPaneKey').mockImplementation((handle) =>
++    handle === 'term_worker' ? WORKER_PANE : handle === 'term_worker_2' ? WORKER_2_PANE : null
++  )
++  // Match the process incarnation recorded by finishWorker so reports can settle dispatches.
++  vi.spyOn(started, 'getTerminalProcessIncarnation').mockImplementation((handle) =>
++    handle === 'term_worker' || handle === 'term_worker_2' ? `runtime_test:${handle}:1` : null
++  )
++  return started
++}
++
++afterEach(async () => {
++  let firstFailure: unknown
++  const cleanup = async (action: () => unknown) => {
++    try {
++      await action()
++    } catch (error) {
++      firstFailure ??= error
++    }
++  }
++  await cleanup(() => runtime.stopLegacyWorkerTerminalRecovery())
++  await cleanup(() => stopStructuredAgentSessionRuntime())
++  await cleanup(() => db.close())
++  await cleanup(() => observationClock.drainClosedDatabaseRepair())
++  await cleanup(() => closeTestStores())
++  await cleanup(() => vi.restoreAllMocks())
++  await cleanup(() => rm(root, { recursive: true, force: true }))
++  await cleanup(() => observationClock.restore())
++  if (firstFailure !== undefined) {
++    throw firstFailure
++  }
++})
++
++// Asynchronous pointer edges need slack under parallel load.
++export const WAIT = { timeout: 120_000, interval: 10 }
++
++export { isWholeMail, turnText } from './structured-chat-coordinator-fake-codex-fixture'
++
++export function restartRuntime(): void {
++  runtime = startRuntime()
++  dispatcher = new RpcDispatcher({ runtime, methods: ORCHESTRATION_METHODS })
++}
 diff --git a/src/main/runtime/orchestration/terminal-authority/structured-sessions/structured-chat-coordinator-observation-clock.test-fixture.ts b/src/main/runtime/orchestration/terminal-authority/structured-sessions/structured-chat-coordinator-observation-clock.test-fixture.ts
 new file mode 100644
 index 00000000000..0300d523ccb
@@ -1610,20 +2148,13 @@ index 00000000000..6b6212a2876
 +})
 diff --git a/src/main/runtime/orchestration/terminal-authority/structured-sessions/structured-chat-worker-start-unknown.test.ts b/src/main/runtime/orchestration/terminal-authority/structured-sessions/structured-chat-worker-start-unknown.test.ts
 new file mode 100644
-index 00000000000..22242c8b3b3
+index 00000000000..11111111111
 --- /dev/null
 +++ b/src/main/runtime/orchestration/terminal-authority/structured-sessions/structured-chat-worker-start-unknown.test.ts
-@@ -0,0 +1,206 @@
-+import { writeFile, readFile } from 'node:fs/promises'
-+import { join } from 'node:path'
+@@ -0,0 +1,82 @@
 +import { readTestHostJournal } from '../../../../native-chat/agent-session-journal/journal-observation.test-support'
 +import { EVERY_AGENT_CHAT } from '../../../../../shared/native-chat/every-agent-chat.test-fixture'
 +import { expect, it, vi } from 'vitest'
-+import { desktopVoiceOrigin } from '../../../../bots/desktop-voice-continuations'
-+import { RpcDispatcher } from '../../../rpc/dispatcher'
-+import { LOCAL_CLI_RPC_CALLER } from '../../../rpc/callers/rpc-caller-identity'
-+import { BOT_VOICE_METHODS } from '../../../rpc/methods/bots-voice'
-+import * as placement from '../../../rpc/methods/orchestration/worker/start/placement/worker-start-agent-placement'
 +import * as sessionCreate from '../../../rpc/methods/structured-sessions/creation/structured-agent-session-create'
 +import { attachParams, providerFaults } from './structured-chat-coordinator-fake-codex-fixture'
 +import {
@@ -1635,12 +2166,7 @@ index 00000000000..22242c8b3b3
 +  host,
 +  openChat,
 +  root,
-+  runtime,
-+  registerVoiceBot,
-+  request,
-+  sendUserMessage,
-+  settleTurn,
-+  WAIT
++  runtime
 +} from './structured-chat-coordinator-mail-rig.test-fixture'
 +
 +function enableScriptedWorkerCreation() {
@@ -1708,168 +2234,6 @@ index 00000000000..22242c8b3b3
 +  expect(worker.turns).toHaveLength(1)
 +  expect(providerFaults.turnStarts).toBe(1)
 +})
-+
-+it.each([
-+  {
-+    exitCode: 0,
-+    state: 'ready',
-+    speech: 'The background worker is ready and has received the task.'
-+  },
-+  {
-+    exitCode: 1,
-+    state: 'failed',
-+    speech: 'The background worker could not start. The task record has the details.'
-+  }
-+])(
-+  'reports a background worker that becomes $state after the initial readiness wait',
-+  async ({ exitCode, state, speech }) => {
-+    const home = await openChat(COORDINATOR)
-+    registerVoiceBot()
-+    const { taskId } = await coordinatorRunAndTask()
-+    enableScriptedWorkerCreation()
-+
-+    const setup = Promise.withResolvers<{ exitCode: number }>()
-+    vi.spyOn(runtime, 'waitForSetupTerminalCompletion').mockReturnValue(setup.promise)
-+    const place = placement.placeWorkerAgent
-+    vi.spyOn(placement, 'placeWorkerAgent').mockImplementation(async (args) => {
-+      const worker = await place(args)
-+      const setupEffect = args.effects.findIndex((effect) => effect.kind === 'setup')
-+      expect(setupEffect).toBeGreaterThanOrEqual(0)
-+      args.effects[setupEffect] = {
-+        kind: 'setup',
-+        action: 'run',
-+        state: 'running',
-+        terminalId: 'term_setup'
-+      }
-+      return {
-+        ...worker,
-+        setupReceipt: {
-+          requested: 'run',
-+          effective: 'run',
-+          source: 'repo',
-+          hookFound: true,
-+          startupPolicy: 'wait-for-setup',
-+          state: 'running'
-+        }
-+      }
-+    })
-+
-+    const command = join(root, 'late-desktop-assistant')
-+    const output = join(root, 'late-desktop-ipc.jsonl')
-+    await writeFile(
-+      command,
-+      `#!${process.execPath}
-+require('node:fs').appendFileSync(${JSON.stringify(output)}, JSON.stringify(process.argv.slice(2)) + '\\n')
-+`,
-+      { mode: 0o700 }
-+    )
-+    vi.stubEnv('ORCA_DESKTOP_ASSISTANT_COMMAND', command)
-+    try {
-+      expect(
-+        await sendUserMessage(COORDINATOR, '[tohru-desktop:voice]\nStart that work')
-+      ).toMatchObject({
-+        ok: true
-+      })
-+      await vi.waitFor(() => expect(home.turns).toHaveLength(1), WAIT)
-+      const origin = await desktopVoiceOrigin(runtime, COORDINATOR)
-+      if (!origin) throw new Error('owner voice origin missing')
-+      const voice = new RpcDispatcher({ runtime, methods: BOT_VOICE_METHODS })
-+      expect(
-+        await voice.dispatch(request('bots.voice.ready', origin), { caller: LOCAL_CLI_RPC_CALLER })
-+      ).toMatchObject({ ok: true, result: { registered: true } })
-+
-+      const accepted = await call(
-+        'orchestration.workerStart',
-+        { task: taskId, agent: 'codex', worktree: 'current', background: true, timeoutMs: 750 },
-+        { sessionId: COORDINATOR }
-+      )
-+      expect(accepted.state).toBe('accepted')
-+      const dispatchId = String(accepted.dispatchId)
-+      await vi.waitFor(
-+        () =>
-+          expect(db.getWorkerDispatch(dispatchId)).toMatchObject({
-+            state: 'starting',
-+            stage: 'awaiting_agent'
-+          }),
-+        WAIT
-+      )
-+      expect(await readFile(output, 'utf8')).toContain('accepted that work')
-+
-+      setup.resolve({ exitCode })
-+      if (state === 'ready') {
-+        await vi.waitFor(() => expect(codex.connections.at(-1)).not.toBe(home), WAIT)
-+        const worker = codex.connections.at(-1)!
-+        await vi.waitFor(() => expect(worker.turns).toHaveLength(1), WAIT)
-+        const sessionId = db.getDispatchContextById(dispatchId)?.assignee_orca_session_id
-+        if (!sessionId) throw new Error('worker session missing')
-+        await settleTurn(sessionId, 0)
-+      }
-+      await vi.waitFor(() => expect(db.getWorkerDispatch(dispatchId)?.state).toBe(state), WAIT)
-+      await vi.waitFor(async () => {
-+        const events = (await readFile(output, 'utf8'))
-+          .trim()
-+          .split('\n')
-+          .map((line) => JSON.parse(line))
-+        expect(events).toHaveLength(2)
-+        expect(events[1]).toContain(speech)
-+        expect(events[1]).toContain('dispatch:' + dispatchId)
-+      }, WAIT)
-+    } finally {
-+      setup.resolve({ exitCode })
-+      vi.unstubAllEnvs()
-+    }
-+  }
-+)
-diff --git a/src/main/runtime/orchestration/terminal-authority/structured-sessions/structured-chat-worker-start.test.ts b/src/main/runtime/orchestration/terminal-authority/structured-sessions/structured-chat-worker-start.test.ts
-index e81f511d579..89010f0367c 100644
---- a/src/main/runtime/orchestration/terminal-authority/structured-sessions/structured-chat-worker-start.test.ts
-+++ b/src/main/runtime/orchestration/terminal-authority/structured-sessions/structured-chat-worker-start.test.ts
-@@ -22,6 +22,7 @@ import {
-   coordinatorRunAndTask,
-   db,
-   dispatcher,
-+  finishWorker,
-   host,
-   openChat,
-   request,
-@@ -440,6 +441,37 @@ describe('worker-start --background durable admission', () => {
-     }
-   })
- 
-+  it.each([true, false])('includes the question-link verdict at admission (linked=%s)', async (linked) => {
-+    await openChat(COORDINATOR)
-+    const worker = await openChat(PEER_CHAT)
-+    const { runId, taskId } = await coordinatorRunAndTask()
-+    let question = 'msg_missing'
-+    if (linked) {
-+      const askingTask = db.createTask({ runId, spec: 'ask a question' })
-+      const dispatchId = await finishWorker(askingTask.id)
-+      question = db.createQuestion({
-+        runId,
-+        dispatchId,
-+        askerHandle: 'term_worker',
-+        question: 'Which changes should I review?'
-+      }).message.id
-+    }
-+    const accepted = await startWorker({ task: taskId, background: true, forQuestion: question })
-+    const dispatchId = String(accepted.dispatchId)
-+    await vi.waitFor(() => expect(worker.turns).toHaveLength(1), WAIT)
-+    await settleTurn(PEER_CHAT, 0)
-+    await vi.waitFor(() => expect(db.getWorkerDispatch(dispatchId)?.state).toBe('ready'), WAIT)
-+    expect(accepted).toMatchObject({
-+      state: 'accepted',
-+      forQuestion: {
-+        question,
-+        linked,
-+        ...(linked ? {} : { why: 'msg_missing is not a question this Orca holds' })
-+      }
-+    })
-+    expect(db.getDispatchContextById(String(accepted.dispatchId))?.for_message_id).toBe(linked ? question : null)
-+  })
-+
-   it('returns accepted before native worker readiness and replays one durable dispatch', async () => {
-     const home = await openChat(COORDINATOR)
-     const worker = await openChat(PEER_CHAT)
 diff --git a/src/main/runtime/rpc/methods/structured-sessions/structured-codex-session-rpc-test-harness.ts b/src/main/runtime/rpc/methods/structured-sessions/structured-codex-session-rpc-test-harness.ts
 index e9c6a72860a..6cf89cd464a 100644
 --- a/src/main/runtime/rpc/methods/structured-sessions/structured-codex-session-rpc-test-harness.ts

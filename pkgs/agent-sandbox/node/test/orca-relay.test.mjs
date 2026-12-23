@@ -327,7 +327,6 @@ test("a dispatched worker runs the orchestration skill's worker commands on its 
     spec: "helper",
     from: terminal,
     worktree: "current",
-    background: true,
     forQuestion: "msg_1",
     retryRequest: "req_1",
   });
@@ -339,6 +338,7 @@ test("a dispatched worker runs the orchestration skill's worker commands on its 
     ["orchestration.send", { ...done, from: "sibling" }],
     ["orchestration.workerStart", { spec: "x", on: "paired" }],
     ["orchestration.workerStart", { spec: "x", terminal }],
+    ["orchestration.workerStart", { spec: "x", from: terminal, background: true }],
   ])
     await assert.rejects(policy.admit(method, params), Denied, method);
 });

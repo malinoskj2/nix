@@ -439,7 +439,7 @@ index 00000000000..a1b2b92565b
 +    workspaceKind: 'folder'
 +  }
 +  const resolveCommand = vi.fn(
-+    (options?: { location?: AgentSessionRecord['location'] }) =>
++    (options?: { location?: AgentSessionRecord['location']; pathEnv?: string | null; homePath?: string }) =>
 +      resolveStructuredAgentCommand(
 +        'claude',
 +        nixBotCommandSettings('claude', options?.location, bots, {

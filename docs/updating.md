@@ -922,6 +922,12 @@ Treat a bump as a hardware change and test it on the device.
   repairs a worker's failed name the same way, even on a published branch. If
   upstream moves `first-work-branch-rename.ts`'s branch read or the retry's
   availability check, follow it. Rebase
+  [`assistant-read-ids.patch`](../pkgs/orca-ade/assistant-read-ids.patch), the
+  one patch the `tohru-assistant` app needs, copied from its
+  `integrations/orca/`: `agent read --ids` says who wrote each entry, which
+  request an answer belongs to and the owner's newest request
+  (`newestOwnerRequest`), and `agent send --text-file` keeps a message out of
+  the process list. Change it there first, then copy it here. Rebase
   [`agent-resume-wrapper.patch`](../pkgs/orca-ade/agent-resume-wrapper.patch),
   which runs the Claude, Codex, Muse and Antigravity resumes Orca starts when it
   reopens through `agentResumeWrapper` as `<wrapper> <agent> <args>`, for local
@@ -1009,11 +1015,10 @@ Treat a bump as a hardware change and test it on the device.
   to reattach, relaunches with `orca-ide open` and wakes the chat agents the
   restart interrupted in paced batches. The unit has no Orca sender identity,
   so `orchestration send` refuses it (`no_active_sender_terminal`); it reports
-  the outcome to the calling chat through the owner's `bot send` with a fixed
-  `--request-id`, which needs the receipt's `sessionId` and `clientMessageId`,
-  and through `agent send` for a group room's member session, which `bot send`
-  refuses as not the bot's chat. If Orca changes either command's flags,
-  receipt or refusal codes, follow them in `classifyReply`. Then, in Orca:
+  the outcome to the calling chat, a group room's member session included, with
+  `agent send`, and retries only with `--retry-request`. If Orca changes that
+  command's flags, receipt or refusal codes, follow them in `classifyReply`.
+  Then, in Orca:
   - connect a sandbox workspace over SSH and check that orcad deploys and its
     terminals open;
   - copy text from a terminal and the editor and paste it into another
