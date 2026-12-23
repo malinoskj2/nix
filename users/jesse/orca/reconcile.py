@@ -3,6 +3,7 @@
 import json
 import os
 from pathlib import Path
+import stat
 import subprocess
 import sys
 
@@ -58,6 +59,30 @@ def reconcile_plugins(cli, desired):
             )
 
 
+def plugins_folder():
+    config = os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config"
+    return Path(os.environ.get("ORCA_USER_DATA_PATH") or Path(config) / "orca") / "plugins"
+
+
+def make_removable(key):
+    """Let Orca delete its copies of a plugin, whose folders kept the Nix store's read-only mode."""
+    if Path(key).name != key or key in ("", ".."):
+        raise ValueError(f"not a plugin key: {key}")
+    try:
+        root = os.open(plugins_folder(), os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        try:
+            # fwalk hands over descriptors it checked aren't symlinks, so a swapped path can't redirect fchmod.
+            for _, _, _, folder in os.fwalk(key, dir_fd=root, follow_symlinks=False):
+                mode = stat.S_IMODE(os.fstat(folder).st_mode)
+                if mode & stat.S_IRWXU != stat.S_IRWXU:
+                    os.fchmod(folder, mode | stat.S_IRWXU)
+        finally:
+            os.close(root)
+    except OSError as error:
+        # Uninstalling still runs: Orca reports what it can't remove.
+        print(f"Orca plugin {key}: folders left as they are: {error}", file=sys.stderr)
+
+
 def uninstall_retired(cli, retired):
     for plugin in call(cli, "plugin", "list")["plugins"]:
         key = plugin["pluginKey"]
@@ -69,6 +94,7 @@ def uninstall_retired(cli, retired):
             and source.get("kind") == "local-path"
             and f"/plugins/{key}" in source.get("reference", "")
         ):
+            make_removable(key)
             call(cli, "plugin", "uninstall", key)
 
 

@@ -1,12 +1,34 @@
 """Regression coverage for native migration boundaries, without contacting Orca."""
 
+import os
+from pathlib import Path
+import shutil
+import stat
+import tempfile
 import unittest
 from unittest.mock import patch
 
-from reconcile import OrcaError, reconcile_bases, reconcile_plugins, uninstall_retired
+from reconcile import OrcaError, make_removable, reconcile_bases, reconcile_plugins, uninstall_retired
 
 
 class PluginMigration(unittest.TestCase):
+    def setUp(self):
+        self.profile = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.enterContext(patch.dict(os.environ, {"ORCA_USER_DATA_PATH": str(self.profile)}))
+
+    def store_copy(self, folder):
+        """A plugin copy with the store's read-only modes."""
+        (folder / "dist").mkdir(parents=True)
+        (folder / "dist/main.js").write_text("")
+        for path in (folder / "dist/main.js", folder / "dist", folder):
+            path.chmod(0o444 if path.is_file() else 0o555)
+            self.addCleanup(lambda path=path: path.exists() and path.chmod(0o755))
+        return folder
+
+    def assert_read_only(self, *folders):
+        for folder in folders:
+            self.assertEqual(stat.S_IMODE(folder.stat().st_mode), 0o555, folder)
+
     def test_identity_consent_and_idempotence(self):
         desired = {"chron0.discord-presence": "/nix/store/pinned/discord"}
         request = {
@@ -74,6 +96,46 @@ class PluginMigration(unittest.TestCase):
                 self.assertEqual(cli.call_count, 2 if uninstalled else 1)
                 if uninstalled:
                     self.assertEqual(cli.call_args.args, ("orca", "plugin", "uninstall", key))
+
+    def test_uninstalls_a_retired_copy_with_the_stores_read_only_folders(self):
+        key = "etherll.usage-insights"
+        plugins = self.profile / "plugins"
+        retired = [self.store_copy(plugins / key / version) for version in ("0123abcd", "4567cdef")]
+        other = self.store_copy(plugins / "chron0.discord-presence/0123abcd")
+        outside = self.store_copy(self.profile / "outside")
+        (plugins / key / "link").symlink_to(outside)
+        with self.assertRaises(PermissionError):
+            shutil.rmtree(retired[0])
+
+        def orca(_cli, _plugin, command, *_args):
+            if command == "list":
+                source = {"kind": "local-path", "reference": f"/nix/store/x/share/orca-ade/plugins/{key}"}
+                return {"plugins": [{"pluginKey": key, "source": source}]}
+            return shutil.rmtree(plugins / key)
+
+        with patch("reconcile.call", side_effect=orca):
+            uninstall_retired("orca", [key])
+        self.assertFalse((plugins / key).exists())
+        self.assert_read_only(other, other / "dist", outside, outside / "dist")
+
+    def test_never_changes_folders_through_a_symlink_or_outside_the_plugins_folder(self):
+        outside = self.store_copy(self.profile / "outside")
+        plugins = self.profile / "plugins"
+        plugins.mkdir()
+        (plugins / "linked.plugin").symlink_to(outside)
+        with patch("sys.stderr"):
+            make_removable("linked.plugin")
+            make_removable("missing.plugin")
+        for key in ("..", ".", "", "../outside", str(outside)):
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                make_removable(key)
+        self.assert_read_only(outside, outside / "dist")
+
+        plugins.rename(self.profile / "elsewhere")
+        plugins.symlink_to(self.profile)
+        with patch("sys.stderr"):
+            make_removable("outside")
+        self.assert_read_only(outside, outside / "dist")
 
 
 class BaseMigration(unittest.TestCase):
