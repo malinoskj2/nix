@@ -3,7 +3,9 @@
   "private": true,
   "type": "module",
   "devDependencies": {
+    "@octokit/graphql-schema": "16.0.0",
     "@types/node": "24.10.11",
+    "graphql": "16.15.0",
     "typescript": "6.0.3"
   }
 }

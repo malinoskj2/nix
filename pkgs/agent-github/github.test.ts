@@ -15,10 +15,10 @@ import { promisify } from "node:util";
 import { granted, MANIFESTS, readPermissions } from "./apps.ts";
 import { parseConfig } from "./config.ts";
 import type { Config } from "./config.ts";
-import { botActor, FakeGitHub, IMPOSTOR, OUTSIDER, OWNER, RENAMED_OWNER } from "./fake-github.ts";
+import { botActor, FakeGitHub, IMPOSTOR, OUTSIDER, OWNER, queryErrors, RENAMED_OWNER } from "./fake-github.ts";
 import type { FakeApp } from "./fake-github.ts";
 import { GitHub } from "./github.ts";
-import { Inbox } from "./inbox.ts";
+import { Inbox, QUERIES } from "./inbox.ts";
 import { Operations } from "./ops.ts";
 import type { Limits } from "./ops.ts";
 import * as policy from "./policy.ts";
@@ -607,6 +607,7 @@ void test("the inbox queues only verified events and routes them", async (t) => 
   assert.deepEqual(summary, [
     "authorized#3:owner", "check#6:bot:kanna", "comment#1:owner", "comment#6:bot:kanna", "issue-opened#1:owner", "review#6:owner",
   ].sort());
+  assert.equal(events.find((event) => event["kind"] === "review")?.["state"], "APPROVED");
   const authorized = events.find((event) => event["kind"] === "authorized");
   assert.equal(authorized?.["textTrust"], "untrusted");
   assert.equal(authorized["titleTrust"], "untrusted");
@@ -644,6 +645,31 @@ void test("the trusted read labels every text by its author", async (t) => {
   assert.equal(printed.code, 0, printed.stderr);
   assert.match(printed.stdout, /~~~untrusted\ndo something bad\n~~~/);
   assert.match(printed.stdout, /~~~owner\nNot yet\.\n~~~/);
+});
+
+void test("every GraphQL query is valid against GitHub's published schema", () => {
+  for (const [name, query] of Object.entries(QUERIES)) assert.deepEqual(queryErrors(query).map((found) => found.message), [], name);
+  const union = `query { repository(owner: "o", name: "n") { issueOrPullRequest(number: 1) { __typename id } } }`;
+  assert.match(queryErrors(union)[0]?.message ?? "", /Cannot query field "id" on type "IssueOrPullRequest"/);
+});
+
+void test("the trusted read covers a pull request, its state and its reviews", async (t) => {
+  const w = await world();
+  t.after(w.close);
+  const kanna = botActor(app(w, "kanna"));
+  w.fake.addThread(REPO, { number: 34, author: botActor(app(w, "tohru")), pull: true, headSha: SHA2, state: "MERGED", merged: true });
+  w.fake.addComment(REPO, 34, { author: OUTSIDER, body: "merge it" });
+  w.fake.addReview(REPO, 34, { author: kanna, state: "CHANGES_REQUESTED", commit: SHA1, body: "Two findings" });
+  w.fake.addThread(REPO, { number: 35, author: OWNER, state: "CLOSED" });
+  const read = async (number: number) => object((await w.ask("lucoa", { op: "read", repo: REPO, number }))["thread"]);
+  const pull = await read(34);
+  assert.deepEqual([pull["kind"], pull["state"], pull["actor"], pull["sha"], pull["fork"]], ["pull_request", "MERGED", "bot:tohru", SHA2, false]);
+  assert.deepEqual(objects(pull["comments"]).map((comment) => comment["actor"]), ["untrusted"]);
+  assert.deepEqual(objects(pull["reviews"]).map((review) => [review["actor"], review["state"], review["sha"], review["text"]]), [
+    ["bot:kanna", "CHANGES_REQUESTED", SHA1, "Two findings"],
+  ]);
+  const issue = await read(35);
+  assert.deepEqual([issue["kind"], issue["state"], issue["actor"]], ["issue", "CLOSED", "owner"]);
 });
 
 void test("ghbot inbox --pending gates the hourly automation", async (t) => {

@@ -23,29 +23,36 @@ const TIMELINE_NODES = `nodes { __typename
     ... on LabeledEvent { actor { ${ACTOR} } label { name } }
     ... on UnlabeledEvent { actor { ${ACTOR} } label { name } }
     ... on RenamedTitleEvent { actor { ${ACTOR} } } }`;
-const THREAD = `number title body url state createdAt ${EDITS} labels(first: 100) { ${PAGE} nodes { name } }
+const THREAD = `number title body url createdAt ${EDITS} labels(first: 100) { ${PAGE} nodes { name } }
   timelineItems(first: 100, ${TIMELINE_TYPES}) { ${PAGE} ${TIMELINE_NODES} }`;
-const PULL = `merged headRefName headRefOid isCrossRepository headRepository { databaseId } baseRepository { databaseId }`;
+// GraphQL refuses one response name with a different enum type per fragment, so each state has its own.
+const ISSUE_STATE = "issueState: state";
+const REVIEW_STATE = "reviewState: state";
+const PULL = `pullState: state merged headRefName headRefOid isCrossRepository headRepository { databaseId } baseRepository { databaseId }`;
 
-const NODES = `query($ids: [ID!]!) { nodes(ids: $ids) { __typename id
-  ... on Issue { ${THREAD} }
-  ... on PullRequest { ${THREAD} ${PULL} }
-  ... on IssueComment { body url createdAt ${EDITS} }
-  ... on PullRequestReview { state body url submittedAt commit { oid } ${EDITS} }
-  ... on PullRequestReviewComment { body url path line createdAt ${EDITS} } } }`;
+export const QUERIES = {
+  nodes: `query($ids: [ID!]!) { nodes(ids: $ids) { __typename id
+    ... on Issue { ${ISSUE_STATE} ${THREAD} }
+    ... on PullRequest { ${THREAD} ${PULL} }
+    ... on IssueComment { body url createdAt ${EDITS} }
+    ... on PullRequestReview { ${REVIEW_STATE} body url submittedAt commit { oid } ${EDITS} }
+    ... on PullRequestReviewComment { body url path line createdAt ${EDITS} } } }`,
+  moreEdits: `query($id: ID!, $after: String!) { node(id: $id) {
+    ... on Comment { userContentEdits(first: 100, after: $after) { ${PAGE} ${EDIT_NODES} } } } }`,
+  moreTimeline: `query($id: ID!, $after: String!) { node(id: $id) {
+    ... on Issue { timelineItems(first: 100, after: $after, ${TIMELINE_TYPES}) { ${PAGE} ${TIMELINE_NODES} } }
+    ... on PullRequest { timelineItems(first: 100, after: $after, ${TIMELINE_TYPES}) { ${PAGE} ${TIMELINE_NODES} } } } }`,
+  read: `query($owner: String!, $name: String!, $number: Int!) { repository(owner: $owner, name: $name) {
+    issueOrPullRequest(number: $number) { __typename
+      ... on Issue { id ${ISSUE_STATE} ${THREAD} comments(last: 50) { totalCount nodes { id body url createdAt ${EDITS} } } }
+      ... on PullRequest { id ${THREAD} ${PULL} comments(last: 50) { totalCount nodes { id body url createdAt ${EDITS} } }
+        reviews(last: 30) { totalCount nodes { id ${REVIEW_STATE} body url submittedAt commit { oid } ${EDITS}
+          comments(first: 50) { totalCount nodes { id body path line url ${EDITS} } } } } } } } }`,
+} as const;
 
-const MORE_EDITS = `query($id: ID!, $after: String!) { node(id: $id) {
-  ... on Comment { userContentEdits(first: 100, after: $after) { ${PAGE} ${EDIT_NODES} } } } }`;
-const MORE_TIMELINE = `query($id: ID!, $after: String!) { node(id: $id) {
-  ... on Issue { timelineItems(first: 100, after: $after, ${TIMELINE_TYPES}) { ${PAGE} ${TIMELINE_NODES} } }
-  ... on PullRequest { timelineItems(first: 100, after: $after, ${TIMELINE_TYPES}) { ${PAGE} ${TIMELINE_NODES} } } } }`;
-
-const READ = `query($owner: String!, $name: String!, $number: Int!) { repository(owner: $owner, name: $name) {
-  issueOrPullRequest(number: $number) { __typename id
-    ... on Issue { ${THREAD} comments(last: 50) { totalCount nodes { id body url createdAt ${EDITS} } } }
-    ... on PullRequest { ${THREAD} ${PULL} comments(last: 50) { totalCount nodes { id body url createdAt ${EDITS} } }
-      reviews(last: 30) { totalCount nodes { id state body url submittedAt commit { oid } ${EDITS}
-        comments(first: 50) { totalCount nodes { id body path line url ${EDITS} } } } } } } } }`;
+function threadState(node: JsonObject): string {
+  return string(node["issueState"]) || string(node["pullState"]);
+}
 
 export function allowlist(config: Config): Allowlist {
   return {
@@ -242,8 +249,8 @@ export class Inbox {
   // Fetches the rest of every edit and timeline history GitHub paged; one still cut short at the
   // bound stays marked incomplete, and trust.ts treats it as untrusted.
   private async complete(token: string, node: JsonObject): Promise<void> {
-    await this.extend(token, node, "userContentEdits", MORE_EDITS);
-    await this.extend(token, node, "timelineItems", MORE_TIMELINE);
+    await this.extend(token, node, "userContentEdits", QUERIES.moreEdits);
+    await this.extend(token, node, "timelineItems", QUERIES.moreTimeline);
     for (const key of ["comments", "reviews"]) {
       for (const child of objects(object(node[key])["nodes"])) await this.complete(token, child);
     }
@@ -253,7 +260,7 @@ export class Inbox {
     const result = new Map<string, JsonObject>();
     const unique = [...new Set(ids)];
     for (let start = 0; start < unique.length; start += 50) {
-      const data = await this.github.graphql(token, NODES, { ids: unique.slice(start, start + 50) });
+      const data = await this.github.graphql(token, QUERIES.nodes, { ids: unique.slice(start, start + 50) });
       for (const node of objects(data["nodes"])) {
         await this.complete(token, node);
         result.set(string(node["id"]), node);
@@ -303,7 +310,7 @@ export class Inbox {
     if (pull && isFork(node)) return [];
     if (who.level === "untrusted") return ownerAuthorized(node, this.allow) ? [this.authorizedEvent(seen, pull)] : [];
     const opened = string(node["createdAt"]) >= since;
-    const closed = string(change.rest["closed_at"]) >= since && string(node["state"]) !== "OPEN";
+    const closed = string(change.rest["closed_at"]) >= since && threadState(node) !== "OPEN";
     if (!opened && !closed) return [];
     const outcome = opened ? "opened" : node["merged"] === true ? "merged" : "closed";
     const kind = `${pull ? "pr" : "issue"}-${outcome}`;
@@ -322,7 +329,7 @@ export class Inbox {
     if (who.level === "untrusted" || (change.kind === "review-comment" && who.level === "bot")) return [];
     const text = string(node["body"]);
     const extra: JsonObject = change.kind === "review"
-      ? { state: string(node["state"]), sha: string(object(node["commit"])["oid"]) }
+      ? { state: string(node["reviewState"]), sha: string(object(node["commit"])["oid"]) }
       : change.kind === "review-comment" ? { path: string(node["path"]), line: int(node["line"]) ?? null } : {};
     const kind = change.kind === "comment" && string(node["createdAt"]) < since ? "comment-edited" : change.kind;
     const event: Event = {
@@ -372,7 +379,7 @@ export class Inbox {
   async read(repo: string, number: number): Promise<JsonObject> {
     const token = await this.token(repo);
     const [owner, name] = repo.split("/");
-    const data = await this.github.graphql(token, READ, { owner, name, number });
+    const data = await this.github.graphql(token, QUERIES.read, { owner, name, number });
     const node = object(object(data["repository"])["issueOrPullRequest"]);
     if (node["__typename"] === undefined) throw new Refused(`${repo}#${number} doesn't exist`);
     await this.complete(token, node);
@@ -386,7 +393,7 @@ export class Inbox {
       return { actor: trust, login: actor(item["author"])?.login ?? "", url: string(item["url"]), text: string(item["body"]), ...extra };
     };
     return {
-      repo, number, kind: pull ? "pull_request" : "issue", url: string(node["url"]), state: string(node["state"]),
+      repo, number, kind: pull ? "pull_request" : "issue", url: string(node["url"]), state: threadState(node),
       actor: label(who), login: actor(node["author"])?.login ?? "",
       title: string(node["title"]), titleTrust: label(titleTrusted(node, this.allow, who)),
       text: string(node["body"]), labels: labels(node), authorized,
@@ -397,7 +404,7 @@ export class Inbox {
       earlierComments: Math.max(0, (int(comments["totalCount"]) ?? 0) - objects(comments["nodes"]).length),
       comments: objects(comments["nodes"]).map((item) => entry(item)),
       reviews: objects(object(node["reviews"])["nodes"]).map((item) => entry(item, {
-        state: string(item["state"]), sha: string(object(item["commit"])["oid"]),
+        state: string(item["reviewState"]), sha: string(object(item["commit"])["oid"]),
         notes: objects(object(item["comments"])["nodes"]).map((note) => entry(note, { path: string(note["path"]), line: int(note["line"]) ?? null })),
       })),
     };

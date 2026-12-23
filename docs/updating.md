@@ -972,6 +972,13 @@ Treat a bump as a hardware change and test it on the device.
     moves a provider's skill folder (`skill-install-providers.ts`) or changes
     how it classifies a copy (`bundled-skill-classification.ts`,
     `bundled-skill-plan.ts`), follow it.
+- **GitHub's GraphQL schema.** `checks.<system>.agent-github` validates and runs
+  the broker's GraphQL queries against `@octokit/graphql-schema`, GitHub's
+  published schema, with graphql-js, both at the versions in
+  [`pkgs/agent-github/package-lock.json`](../pkgs/agent-github/package-lock.json).
+  Only the tests download them. To move them, run `npm install --save-dev
+  --save-exact` there with the new versions and remove the local `node_modules`;
+  graphql-js must stay on a major the schema package's `dependencies` allow.
 - **soulseek-rs.** [`pkgs/soulseek-rs/`](../pkgs/soulseek-rs) installs one
   release's static musl binary for x86_64 as `soulseek-rs-unwrapped`, behind a
   Node wrapper that seeds `config.toml` with `shared_dirs = []`, reads the

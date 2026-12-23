@@ -1,7 +1,10 @@
 import { createHash, randomBytes, verify } from "node:crypto";
 import type { KeyObject } from "node:crypto";
+import { readFileSync } from "node:fs";
 import { createServer } from "node:http";
 import type { IncomingMessage, Server, ServerResponse } from "node:http";
+import { buildSchema, defaultFieldResolver, executeSync, parse, validate } from "graphql";
+import type { GraphQLError, GraphQLFieldResolver } from "graphql";
 import { role } from "./apps.ts";
 import { int, isObject, object, objects, string, strings } from "./protocol.ts";
 import type { JsonObject } from "./protocol.ts";
@@ -70,13 +73,13 @@ interface RepoContext extends Context {
 }
 
 interface ConnectionArgs {
-  readonly first?: number;
-  readonly last?: number;
-  readonly after?: string;
+  readonly first?: number | null;
+  readonly last?: number | null;
+  readonly after?: string | null;
 }
 
 const LEVEL: Record<string, number> = { read: 1, write: 2 };
-const CONNECTIONS = new Set(["userContentEdits", "timelineItems", "labels", "comments", "reviews"]);
+const SCHEMA = buildSchema(readFileSync(new URL("schema.graphql", import.meta.resolve("@octokit/graphql-schema")), "utf8"));
 
 function json(status: number, body: unknown = {}, headers: Record<string, string> = {}): Answer {
   return { status, body, headers };
@@ -88,28 +91,27 @@ function stringRecord(value: unknown): Record<string, string> {
   return Object.fromEntries(Object.entries(object(value)).filter((entry): entry is [string, string] => typeof entry[1] === "string"));
 }
 
-function connectionArgs(query: string, field: string, variables: JsonObject): ConnectionArgs {
-  const args = new RegExp(`${field}\\(([^)]*)\\)`).exec(query)?.[1] ?? "";
-  const first = /first:\s*(\d+)/.exec(args)?.[1];
-  const last = /last:\s*(\d+)/.exec(args)?.[1];
-  const after = /after:\s*\$(\w+)/.exec(args)?.[1];
-  return {
-    ...(first === undefined ? {} : { first: Number(first) }),
-    ...(last === undefined ? {} : { last: Number(last) }),
-    ...(after === undefined ? {} : { after: string(variables[after]) }),
-  };
-}
-
 function connection(items: readonly JsonObject[], args: ConnectionArgs): JsonObject {
-  let start = args.after === undefined || args.after === "" ? 0 : Number(args.after.replace(/^c:/, "")) + 1;
+  let start = (args.after ?? "") === "" ? 0 : Number((args.after ?? "").replace(/^c:/, "")) + 1;
   let end = items.length;
-  if (args.first !== undefined) end = Math.min(end, start + args.first);
-  if (args.last !== undefined) start = Math.max(start, end - args.last);
+  if (typeof args.first === "number") end = Math.min(end, start + args.first);
+  if (typeof args.last === "number") start = Math.max(start, end - args.last);
   return {
     totalCount: items.length,
     pageInfo: { hasNextPage: end < items.length, hasPreviousPage: start > 0, endCursor: end > start ? `c:${end - 1}` : null },
     nodes: items.slice(start, end),
   };
+}
+
+const resolveField: GraphQLFieldResolver<unknown, unknown, ConnectionArgs> = (source, args, context, info) => {
+  const field = object(source)[info.fieldName];
+  return info.fieldName !== "nodes" && isObject(field) && Array.isArray(field["nodes"])
+    ? connection(objects(field["nodes"]), args)
+    : defaultFieldResolver(source, args, context, info);
+};
+
+export function queryErrors(query: string): readonly GraphQLError[] {
+  return validate(SCHEMA, parse(query));
 }
 
 export class FakeGitHub {
@@ -302,16 +304,6 @@ export class FakeGitHub {
     return [...this.comments, ...this.reviewComments].find((entry) => entry.node["id"] === id)?.node;
   }
 
-  private render(value: JsonObject, query: string, variables: JsonObject): JsonObject {
-    const out: JsonObject = {};
-    for (const [key, field] of Object.entries(value)) {
-      out[key] = CONNECTIONS.has(key) && isObject(field) && Array.isArray(field["nodes"])
-        ? connection(objects(field["nodes"]).map((node) => this.render(node, query, variables)), connectionArgs(query, key, variables))
-        : field;
-    }
-    return out;
-  }
-
   private paged(context: Context, items: readonly unknown[]): { items: unknown[]; headers: Record<string, string> } {
     const perPage = Math.min(100, Number(context.url.searchParams.get("per_page") ?? "30"));
     const page = Number(context.url.searchParams.get("page") ?? "1");
@@ -412,18 +404,28 @@ export class FakeGitHub {
     }
     const query = string(context.body["query"]);
     const variables = object(context.body["variables"]);
-    const render = (node: JsonObject | undefined) => node === undefined ? null : this.render(node, query, variables);
-    if (Array.isArray(variables["ids"])) return json(200, { data: { nodes: strings(variables["ids"]).map((id) => render(this.nodeById(id))) } });
-    if (typeof variables["id"] === "string") return json(200, { data: { node: render(this.nodeById(variables["id"])) } });
-    const repo = `${string(variables["owner"])}/${string(variables["name"])}`;
-    const number = int(variables["number"]) ?? 0;
+    const errors = queryErrors(query);
+    if (errors.length > 0) return json(200, { errors });
+    return json(200, executeSync({
+      schema: SCHEMA, document: parse(query), variableValues: variables, fieldResolver: resolveField,
+      rootValue: {
+        nodes: ({ ids }: { ids: string[] }) => ids.map((id) => this.nodeById(id)),
+        node: ({ id }: { id: string }) => this.nodeById(id),
+        repository: ({ owner, name }: { owner: string; name: string }) => ({
+          issueOrPullRequest: ({ number }: { number: number }) => this.threadNode(`${owner}/${name}`, number),
+        }),
+      },
+    }));
+  }
+
+  private threadNode(repo: string, number: number): JsonObject | undefined {
     const thread = this.thread(repo, number);
-    if (thread === undefined) return json(200, { data: { repository: { issueOrPullRequest: null } } });
+    if (thread === undefined) return undefined;
     const comments = this.comments.filter((entry) => entry.repo === repo && entry.number === number).map((entry) => entry.node);
-    return json(200, { data: { repository: { issueOrPullRequest: render({
+    return {
       ...thread.node, comments: { nodes: comments },
       reviews: { nodes: thread.reviewNodes.map((review) => ({ ...review, comments: { nodes: [] } })) },
-    }) } } });
+    };
   }
 
   private repoRoutes(context: Context): Answer | undefined {

@@ -2,6 +2,7 @@
   betterleaks,
   betterleaks-push-gate,
   esbuild,
+  fetchurl,
   gh,
   git,
   lib,
@@ -41,6 +42,30 @@ let
         cc -shared -fPIC -I ${lib.getDev nodejs-slim}/include/node \
           unix-socket.c -o "$out/unix-socket.node"
       '';
+
+  # graphql-js and GitHub's published schema, which only the tests load, at the lockfile's versions.
+  graphqlModules =
+    let
+      locked = (lib.importJSON ./package-lock.json).packages;
+      unpack =
+        path:
+        let
+          tarball = fetchurl {
+            url = locked.${path}.resolved;
+            hash = locked.${path}.integrity;
+          };
+        in
+        ''
+          mkdir -p "$out/${path}"
+          tar -xzf ${tarball} --strip-components=1 -C "$out/${path}"
+        '';
+    in
+    runCommand "agent-github-graphql-modules" { } (
+      lib.concatMapStrings unpack [
+        "node_modules/graphql"
+        "node_modules/@octokit/graphql-schema"
+      ]
+    );
 
   unsetNode = "unset NODE_OPTIONS NODE_PATH NODE_COMPILE_CACHE NODE_V8_COVERAGE NODE_CHANNEL_FD NODE_CHANNEL_SERIALIZATION_MODE NODE_REDIRECT_WARNINGS";
 
@@ -109,6 +134,7 @@ symlinkJoin {
           cp -r ${sources} src
           chmod -R u+w src
           cd src
+          ln -s ${graphqlModules}/node_modules node_modules
           export HOME=$TMPDIR
           export AGENT_GITHUB_TEST_CLIENT=${lib.getExe client}
           export AGENT_GITHUB_TEST_SETUP=${lib.getExe setup}
