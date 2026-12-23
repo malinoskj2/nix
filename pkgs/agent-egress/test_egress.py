@@ -279,23 +279,30 @@ class Egress(unittest.TestCase):
         body, _, codes = result.stdout.rpartition("\n")
         return body, codes
 
-    def records(self):
-        self.log.flush()
-        with open(self.log.name) as f:
-            return [json.loads(line) for line in f if line.startswith("{")]
+    def records(self, count=1, **fields):
+        # The proxy logs a request it forwarded only after the client has the whole reply.
+        deadline = time.monotonic() + 30
+        while True:
+            with open(self.log.name) as f:
+                lines = [line for line in f if line.startswith("{") and line.endswith("\n")]
+            found = [r for r in map(json.loads, lines) if fields.items() <= r.items()]
+            if len(found) >= count:
+                return found
+            self.assertLess(time.monotonic(), deadline, f"no log record matches {fields}")
+            time.sleep(0.05)
 
     def test_1_allowed_and_logged_with_identity(self):
         body, codes = self.curl(f"https://127.0.0.1:{self.up_port}/a")
         self.assertTrue(codes.startswith("200"), codes)
         self.assertFalse(json.loads(body)["injected"])
-        rec = [r for r in self.records() if r.get("method") == "CONNECT" and r["port"] == self.up_port]
+        rec = self.records(method="CONNECT", port=self.up_port)
         self.assertEqual(rec[-1]["sandbox"], "sbx-a")
         self.assertEqual(rec[-1]["decision"], "allow")
 
     def test_2_log_mode_flags_unlisted(self):
         port = free_port()
         self.curl(f"https://127.0.0.1:{port}/x")
-        rec = [r for r in self.records() if r.get("port") == port and r.get("method") == "CONNECT"]
+        rec = self.records(method="CONNECT", port=port)
         self.assertEqual(rec[-1]["decision"], "would-deny")
 
     def test_3_injects_for_bound_host_only(self):
@@ -304,7 +311,7 @@ class Egress(unittest.TestCase):
         self.assertTrue(json.loads(body)["injected"])
         body, _ = self.curl(f"https://127.0.0.1:{self.up_port}/api", "-H", "Authorization: Bearer placeholder")
         self.assertFalse(json.loads(body)["has_secret"])
-        rec = [r for r in self.records() if r.get("path") == "/api"]
+        rec = self.records(path="/api")
         self.assertEqual(rec[-1]["injected"], "fake")
         self.assertEqual(rec[-1]["sandbox"], "sbx-a")
 
@@ -315,7 +322,7 @@ class Egress(unittest.TestCase):
     def test_5_unregistered_client_denied(self):
         _, codes = self.curl(f"https://127.0.0.1:{self.up_port}/a", proxy=f"http://127.0.0.1:{self.proxy_port}")
         self.assertIn("403", codes)
-        rec = [r for r in self.records() if r.get("method") == "CONNECT"]
+        rec = self.records(method="CONNECT")
         self.assertEqual(rec[-1]["decision"], "deny-identity")
 
     def test_6_server_first_tcp(self):
@@ -382,7 +389,7 @@ class Egress(unittest.TestCase):
             f"GET https://127.0.0.1:{self.up_port}/steal HTTP/1.1\r\nHost: 127.0.0.2:{self.up_port}\r\n\r\n".encode()
         )
         self.assertIn(b" 403 ", reply.split(b"\r\n")[0])
-        rec = [r for r in self.records() if r.get("path") == "/steal"]
+        rec = self.records(path="/steal")
         self.assertEqual(rec[-1]["decision"], "deny-absolute-https")
         self.assertEqual(rec[-1]["host"], "127.0.0.1")
 
@@ -392,21 +399,21 @@ class Egress(unittest.TestCase):
             f"GET http://127.0.0.3:{port}/exfil HTTP/1.1\r\nHost: 127.0.0.1:{self.up_port}\r\n\r\n".encode()
         )
         self.assertIn(b" 421 ", reply.split(b"\r\n")[0])
-        rec = [r for r in self.records() if r.get("path") == "/exfil"]
+        rec = self.records(path="/exfil")
         self.assertEqual(
             (rec[-1]["host"], rec[-1]["port"], rec[-1]["decision"]), ("127.0.0.3", port, "deny-misdirected")
         )
         body, codes = self.curl(f"https://localhost:{self.up_port}/cross", "-H", f"Host: 127.0.0.2:{self.up_port}")
         self.assertTrue(codes.startswith("421"), codes)
         self.assertNotIn("injected", body)
-        rec = [r for r in self.records() if r.get("path") == "/cross"]
+        rec = self.records(path="/cross")
         self.assertEqual((rec[-1]["host"], rec[-1]["injected"]), ("localhost", None))
 
     def test_12_inspected_hostname_is_pinned_and_verified(self):
         body, codes = self.curl(f"https://localhost:{self.up_port}/pinned")
         self.assertTrue(codes.startswith("200"), codes)
         self.assertFalse(json.loads(body)["injected"])
-        rec = [r for r in self.records() if r.get("path") == "/pinned"]
+        rec = self.records(path="/pinned")
         self.assertEqual((rec[-1]["host"], rec[-1]["status"]), ("localhost", 200))
 
     def test_13_sni_must_match_the_connect_target(self):
@@ -416,7 +423,7 @@ class Egress(unittest.TestCase):
                     s.sendall(b"GET / HTTP/1.1\r\nHost: x\r\n\r\n")
                     if not s.recv(100):
                         raise OSError("closed")
-        rec = [r for r in self.records() if r.get("decision") == "deny-sni"]
+        rec = self.records(count=2, decision="deny-sni")
         self.assertEqual(
             {(r["host"], r["sni"]) for r in rec[-2:]},
             {("127.0.0.2", "localhost"), ("localhost", "uninspected.example")},
