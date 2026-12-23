@@ -1,7 +1,6 @@
 {
   fetchurl,
   ffmpeg-headless,
-  git,
   glibc,
   lib,
   mailcap,
@@ -38,7 +37,6 @@ let
   ];
   runtimePath = lib.makeBinPath [
     ffmpeg-headless
-    git
     glibc.bin
     util-linux
   ];
