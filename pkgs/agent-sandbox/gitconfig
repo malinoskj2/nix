@@ -1,0 +1,4 @@
+# Sandboxes have no GitHub login, so Nix fetches this private flake input from the shared project
+# instead. flake.lock's hash still decides what it accepts.
+[url "file:///home/jesse/projects/tohru-assistant"]
+	insteadOf = ssh://git@github.com/malinoskj2/tohru-assistant

@@ -27,6 +27,7 @@
     ../sbox.nix
     ../ssh-key-login.nix
     ../hyprland-desktop
+    ../hyprland-desktop/tohru-assistant.nix
     ../target-sweep.nix
     ../tmp-sweep.nix
     ../youtube-context

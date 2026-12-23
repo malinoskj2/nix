@@ -49,6 +49,8 @@ in
         pkgs.gawk
         pkgs.git
         pkgs.gnugrep
+        # Nix fetches the private tohru-assistant input over SSH.
+        config.programs.ssh.package
         pkgs.util-linux
       ];
       # Activation would otherwise stop this unit while it is the one activating.

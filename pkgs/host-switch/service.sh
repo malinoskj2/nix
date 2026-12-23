@@ -16,6 +16,12 @@ receipt=$dir/prepared
 uuid='[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}'
 
 as_jesse() { runuser -u jesse -- env HOME=/home/jesse GIT_TERMINAL_PROMPT=0 GIT_NO_REPLACE_OBJECTS=1 "$@"; }
+# Fetching a private flake input needs the key in Jesse's session agent.
+nix_as_jesse() {
+  local uid
+  uid=$(id -u jesse) || return
+  as_jesse env SSH_AUTH_SOCK="/run/user/$uid/ssh-agent" GIT_SSH_COMMAND='ssh -o BatchMode=yes' "$@"
+}
 git_as_jesse() { as_jesse timeout -k 5 60 git -c core.hooksPath=/dev/null -c core.fsmonitor=false "$@"; }
 
 # Claim the request with a rename before reading it. Run every operation on
@@ -119,11 +125,11 @@ build() {
     # evaluates to the same derivation as the configured toplevel. Evaluating direct flake
     # installables without --no-update-lock-file runs natively under iets (which refuses incomplete
     # or stale lock files itself, and nix-land verified flake.lock on this commit beforehand).
-    toplevel_drv=$(as_jesse timeout -k 5 "$remaining" nix eval --raw --pure-eval --no-accept-flake-config \
+    toplevel_drv=$(nix_as_jesse timeout -k 5 "$remaining" nix eval --raw --pure-eval --no-accept-flake-config \
       "$target.drvPath") || failed "$?"
     remaining=$((build_timeout - (SECONDS - started)))
     ((remaining > 0)) || failed 124
-    check_drv=$(as_jesse timeout -k 5 "$remaining" nix eval --raw --pure-eval --no-accept-flake-config \
+    check_drv=$(nix_as_jesse timeout -k 5 "$remaining" nix eval --raw --pure-eval --no-accept-flake-config \
       "$source#checks.$system.host-$host.drvPath") || failed "$?"
     if [[ -z $toplevel_drv || $toplevel_drv != "$check_drv" ]]; then
       echo "host-switch: $id: checks.$system.host-$host ($check_drv) does not match toplevel ($toplevel_drv)" >&2
@@ -150,7 +156,7 @@ build() {
     echo "host-switch: $id: --max-jobs 1 --cores $cores"
     before=''
     if ((cores > 4)); then before=$(oom_count); fi
-    if toplevel=$(as_jesse timeout -k 5 "$remaining" nix build --max-jobs 1 --cores "$cores" \
+    if toplevel=$(nix_as_jesse timeout -k 5 "$remaining" nix build --max-jobs 1 --cores "$cores" \
       --pure-eval --no-accept-flake-config --print-out-paths \
       --out-link "$build_dir/system" "$target" 2>"$errors"); then
       cat "$errors" >&2

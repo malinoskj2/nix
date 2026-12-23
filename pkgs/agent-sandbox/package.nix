@@ -962,6 +962,7 @@ let
     ''
     + lib.optionalString full ''
       ln -s ${opencodeSystemConfig} etc/opencode/opencode.json
+      ln -s ${./gitconfig} etc/gitconfig
       # REA's firmware and process tools take ps only from fixed system paths, never PATH.
       ln -s ${procps}/bin/ps bin/ps
     ''

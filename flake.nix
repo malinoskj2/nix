@@ -94,9 +94,15 @@
       type = "github";
       owner = "malinoskj2";
       repo = "tohru";
-      rev = "811d5a2852d5d70b67b9348cc4a18eef9e0e22ae";
+      rev = "e7c0fe834847e878cc22e103f50b869f0cdd2ae5";
       # Its plugin must build against the same Hyprland as the desktop.
       inputs.hyprland-nixpkgs.follows = "nixpkgs-hyprland";
+    };
+    tohru-assistant = {
+      type = "git";
+      url = "ssh://git@github.com/malinoskj2/tohru-assistant";
+      rev = "830ba82ee699245bef1490ed6f7a8543c27d244f";
+      shallow = true;
     };
     treefmt-nix = {
       type = "github";

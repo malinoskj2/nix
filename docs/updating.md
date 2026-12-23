@@ -28,7 +28,8 @@ The [Check workflow](../.github/workflows/check.yml) runs on pushes to `main`
 and on pull requests. On each system it evaluates every host and builds
 `nix build .#hosted-checks`: every flake check except the hosts, whose closures
 are too large for GitHub's runners, and those `notHosted` in
-[`flake/checks.nix`](../flake/checks.nix) names with a reason.
+[`flake/checks.nix`](../flake/checks.nix) names with a reason. It can't read the private
+[`tohru-assistant`](#tohru) input, so it evaluates `home` with a stub of its options.
 
 `home` defaults to up to two Nix builds with 12 cores each for ordinary builds; `nix-land` and `host-switch` size each build dynamically up to ~90% of CPU from live memory headroom inside nix-daemon's 32G MemoryHigh / 38G MemoryMax, falling back to `--max-jobs 1 --cores 4` on cgroup OOM.
 
@@ -121,6 +122,44 @@ the voice service (`programs.tohru.assistant.voice.enable = false`), and the
 plugin leaves out its focus dips and chooser sheet off x86_64, where Hyprland
 can't hook functions, so `look.lua` only configures them on x86_64. Update with
 `nix flake update tohru`, then build `home`, and `mac-vm` on aarch64.
+
+`tohru-assistant` is the assistant as its own app, in a private repository, pinned to an
+exact `rev`. Only
+[`tohru-assistant.nix`](../users/jesse/hyprland-desktop/tohru-assistant.nix), which the
+`home` profile imports, uses it, so `mac-vm`, `media`, `pi` and the hosted checks' builds
+never fetch it. Its service waits until `assistant.host` in Tohru's settings is `app`.
+Move it with `tohru` when either changes the settings or the claim protocol they share: a
+bar from before `assistant.host` never starts its assistant beside the app. The app brings
+its own `nixpkgs`, `crane` and `tohru` revisions, of which it uses only the patched Pleamar
+runtime, so moving `tohru` alone leaves the app's runtime as it is. To move it, change
+`rev` and run `nix flake lock`.
+
+To evaluate or build, Nix fetches it over SSH, only when the locked source isn't in the store:
+
+- On `home`, with the key in Jesse's session agent. `host-switch` builds as Jesse from a
+  system service, so it is given that agent's socket.
+- In an agent sandbox, which has no GitHub login, from `~/projects/tohru-assistant`, through
+  the URL rewrite in [`gitconfig`](../pkgs/agent-sandbox/gitconfig). The commit must exist
+  there. `flake.lock`'s hash still decides what Nix accepts.
+- On GitHub, never. The checks override it with
+  [`tohru-assistant-stub`](../.github/tohru-assistant-stub/flake.nix), so they need no
+  secret, work for forks and Dependabot, and can't publish the app's code. An option of the
+  app's module that `home` starts to set goes in the stub too.
+
+Elsewhere, `nix flake check` needs the same override.
+
+A plain `nix flake update` fetches it too, even when its source is in the store, unless the
+pinned commit is in your Nix Git cache. Its entry in `flake.lock` never changes, since `rev`
+pins it and its own lock pins its inputs. Without access to it the whole update fails and
+`flake.lock` stays as it was; name the other inputs instead:
+
+```sh
+nix flake update $(jq -r '.nodes.root.inputs | keys[] | select(. != "tohru-assistant")' flake.lock)
+```
+
+This repository is public, so `flake.nix` and `flake.lock` show the private
+repository's name, the pinned commit, its date and source hash, and its own inputs.
+`shallow = true` keeps the commit count out.
 
 Effect settings live in `hyprland/look.lua`. The plugin registers its animation
 leaves only once it is loaded, which at startup is after the configuration has

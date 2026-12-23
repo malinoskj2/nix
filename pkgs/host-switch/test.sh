@@ -63,9 +63,18 @@ cat >"$fixture/stubs/runuser" <<'STUB'
 shift 3
 exec "$@"
 STUB
+cat >"$fixture/stubs/id" <<'STUB'
+#!/usr/bin/env bash
+[[ $* == '-u jesse' ]] || exit 99
+echo 1234
+STUB
 cat >"$fixture/stubs/nix" <<'STUB'
 #!/usr/bin/env bash
 set -eu
+[[ ${SSH_AUTH_SOCK:-} == /run/user/1234/ssh-agent && ${GIT_SSH_COMMAND:-} == 'ssh -o BatchMode=yes' ]] || {
+  echo 'error: nix cannot fetch a private input over SSH' >&2
+  exit 97
+}
 if [[ ${IETS_NIX_FALLBACK:-} == always ]]; then
   echo 'error: host-switch unexpectedly forced IETS_NIX_FALLBACK=always' >&2
   exit 98

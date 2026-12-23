@@ -51,8 +51,12 @@ jobs:
           use-flakehub: false
 
       # nix-annotate.ts runs nix and turns its failures into annotations, which need no login to read.
+      # The private tohru-assistant is replaced by a stub of its options, so no run needs a
+      # credential for it and none of its code can reach the logs, caches or artifacts here.
       - name: Evaluate every host, check and package
-        run: node .github/nix-annotate.ts flake check --no-build
+        run: >-
+          node .github/nix-annotate.ts flake check --no-build
+          --override-input tohru-assistant "path:$PWD/.github/tohru-assistant-stub"
 
       # The host closures are too large to build here.
       - name: Build the hosted checks
