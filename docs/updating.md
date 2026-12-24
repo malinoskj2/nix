@@ -867,9 +867,9 @@ Treat a bump as a hardware change and test it on the device.
   `duplicate_contribution`) and each visible turn's `replyNumber`, and
   `logs/main.trace.ndjson` gets a `botGroups.naturalBid` span per decision and one
   `botGroups.naturalCycle` span per post. To list the ordinary posts that reached
-  a fifth or sixth voluntary reply, leaving out roundtables and any post with a
-  mention-driven reply:
-  `jq -c 'select(.name == "botGroups.naturalCycle") | .attributes | select((.roundtable | not) and .bidReplyCount >= 5 and .bidReplyCount == .visibleReplyCount) | {rootMessageId, bidReplyCount, endReason}' main.trace.ndjson*`
+  a fifth or sixth voluntary reply, leaving out roundtables, posts that asked for a
+  number of replies and any post with a mention-driven reply:
+  `jq -c 'select(.name == "botGroups.naturalCycle") | .attributes | select((.roundtable | not) and (.requestedReplies | not) and .bidReplyCount >= 5 and .bidReplyCount == .visibleReplyCount) | {rootMessageId, bidReplyCount, endReason}' main.trace.ndjson*`
   (the trace rotates, so also read the older files).
   An Orca build without this patch drops history exchanges that hold the new fields
   when it next rewrites `PARTICIPATION.md`. Rebase
@@ -893,6 +893,20 @@ Treat a bump as a hardware change and test it on the device.
   `usageLimitCut` or how a card is withdrawn, follow it: a failed read turns the
   check off silently, which `nix-bot-group-natural-availability-read.test.ts`
   catches by running it on a real journal. Rebase
+  [`bot-group-natural-reply-request.patch`](../pkgs/orca-ade/bot-group-natural-reply-request.patch)
+  after it. A post that mentions nobody and plainly asks for a number of replies ("2
+  replies please", "can two of you say something"; English patterns in
+  `bot-group-natural-reply-request.ts`) sets the number of voluntary replies: each comes
+  from a different member, scores only rank who is willing, and bidding stops at the
+  count, or at Max replies or the attempt and decision budgets if those come first. The
+  bid prompt and the chosen member's turn both say how many replies were asked for. When
+  the post only wants a check-in (a roll call, a test, "say hi"), a short line that repeats
+  another's still counts, and members that chose `listen` fill seats no volunteer takes. A
+  `pass` is never overridden, and a counted question keeps the duplicate checks. The
+  `botGroups.naturalCycle` span has `requestedReplies` and `checkIn`, and a cycle that
+  reached its count has the `budgetStop` code `requested_replies_met`.
+  Counts already reported ("we had two replies"), quoted, or of anything else are ignored,
+  so extend the test's list of phrases with any pattern. Rebase
   [`worker-auto-name.patch`](../pkgs/orca-ade/worker-auto-name.patch) last.
   Source Control AI tokenizes `agentCmdOverrides` without shell expansion, so
   the sandbox override `~/.orca/nix/bin/orca-sandbox-launch` failed to spawn

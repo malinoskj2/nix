@@ -279,6 +279,7 @@ stdenv.mkDerivation (finalAttrs: {
     ./bot-group-natural-reply-budget.patch
     ./bot-group-natural-voluntary-bids.patch
     ./bot-group-natural-unavailable.patch
+    ./bot-group-natural-reply-request.patch
     ./worker-auto-name.patch
     ./tohru-host-opencode2.patch
   ];
@@ -572,6 +573,7 @@ stdenv.mkDerivation (finalAttrs: {
       src/main/bots/nix-bot-group-natural-voluntary.test.ts \
       src/main/bots/nix-bot-group-natural-unavailable.test.ts \
       src/main/bots/nix-bot-group-natural-availability-read.test.ts \
+      src/main/bots/nix-bot-group-natural-reply-request.test.ts \
       src/main/agent-hooks/first-work/nix-worker-auto-name.test.ts \
       src/main/text-generation/execution/nix-agent-command-home.test.ts \
       ${lib.optionalString (
