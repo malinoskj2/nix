@@ -146,6 +146,7 @@ fi
 codex_socket_dir=$runtime/agent-sandbox-codex
 model_stage_dir=$runtime/local-models
 basalt_bridge_dir=$runtime/basalt-a3b-bridge
+dory_bridge_dir=$runtime/dory2
 gallery_registry=$HOME/.local/state/media-gallery
 dev_bin=${DEV_BIN:-$HOME/.local/dev-bin}
 # On disk: tmpfs is charged to the slice as shmem, which no OOM kill frees.
@@ -1246,6 +1247,9 @@ args=(
   --volume "$display_state/display:/run/agent-display"
 )
 if [[ -z $work ]]; then
+  if [[ -d $dory_bridge_dir ]]; then
+    args+=(--mount "type=bind,src=$dory_bridge_dir,dst=/run/dory2,readonly")
+  fi
   # The driver adds GLCache to a configured cache path but never creates the path itself: without
   # it, it silently caches nothing.
   prepare_mount_point "$sandbox_home" dir .cache/nvidia

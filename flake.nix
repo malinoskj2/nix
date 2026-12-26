@@ -157,6 +157,7 @@
           "betterleaks-push-gate"
           "bot-sandbox-refresh"
           "discord-context"
+          "dory2"
           "drive-writes"
           "firecrawl-local"
           "frame-interpolation"

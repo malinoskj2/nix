@@ -349,6 +349,99 @@
         }
       ]
     },
+    "dory2-4b-nvfp4": {
+      "enabled": true,
+      "kind": "checkpoint",
+      "store": "media",
+      "dependencies": [],
+      "compatibility": "unverified",
+      "loader": "Dory-enabled vLLM on NVIDIA Blackwell. Use the leased Transformers checkpoint with packed NVFP4 and MXFP8 Marlin kernels.",
+      "extras": {
+        "usage": "usage/dory2-4b-nvfp4.md"
+      },
+      "files": [
+        {
+          "repository": "nvidia/NVIDIA-Nemotron-Labs-Dory2.0-4B-NVFP4",
+          "revision": "f022d0a377748caa0442ee6b008d2b7f1113a7d2",
+          "path": "chat_template.jinja",
+          "target": "chat_template.jinja",
+          "size": 10152,
+          "gitSha1": "7afbeb759a6786de17cde07485f9c2db387fd94d"
+        },
+        {
+          "repository": "nvidia/NVIDIA-Nemotron-Labs-Dory2.0-4B-NVFP4",
+          "revision": "f022d0a377748caa0442ee6b008d2b7f1113a7d2",
+          "path": "config.json",
+          "target": "config.json",
+          "size": 2112,
+          "gitSha1": "114f045dee320fecbf84c5730105e23fc291d061"
+        },
+        {
+          "repository": "nvidia/NVIDIA-Nemotron-Labs-Dory2.0-4B-NVFP4",
+          "revision": "f022d0a377748caa0442ee6b008d2b7f1113a7d2",
+          "path": "generation_config.json",
+          "target": "generation_config.json",
+          "size": 145,
+          "gitSha1": "10b407fb0580d71fb13339ae6a7de9c90425c9e2"
+        },
+        {
+          "repository": "nvidia/NVIDIA-Nemotron-Labs-Dory2.0-4B-NVFP4",
+          "revision": "f022d0a377748caa0442ee6b008d2b7f1113a7d2",
+          "path": "model-00001-of-00002.safetensors",
+          "target": "model-00001-of-00002.safetensors",
+          "size": 2482317492,
+          "sha256": "39875ec0cc6e97bec5ed1a2834010f3366e7f97a02b4a072be1de9a9e7450376"
+        },
+        {
+          "repository": "nvidia/NVIDIA-Nemotron-Labs-Dory2.0-4B-NVFP4",
+          "revision": "f022d0a377748caa0442ee6b008d2b7f1113a7d2",
+          "path": "model-00002-of-00002.safetensors",
+          "target": "model-00002-of-00002.safetensors",
+          "size": 1017344340,
+          "sha256": "5a949eb7344ac73695a9db08d4d4e03df40419d15aed66b643b9ad689ae2d1e6"
+        },
+        {
+          "repository": "nvidia/NVIDIA-Nemotron-Labs-Dory2.0-4B-NVFP4",
+          "revision": "f022d0a377748caa0442ee6b008d2b7f1113a7d2",
+          "path": "model.safetensors.index.json",
+          "target": "model.safetensors.index.json",
+          "size": 121996,
+          "gitSha1": "a6872db193de01b887a45df7d2356246119fe29a"
+        },
+        {
+          "repository": "nvidia/NVIDIA-Nemotron-Labs-Dory2.0-4B-NVFP4",
+          "revision": "f022d0a377748caa0442ee6b008d2b7f1113a7d2",
+          "path": "quantization_allocation.json",
+          "target": "quantization_allocation.json",
+          "size": 44921,
+          "gitSha1": "395cd35398b63ca7b6e7e61e3d54e6bf3d06adb2"
+        },
+        {
+          "repository": "nvidia/NVIDIA-Nemotron-Labs-Dory2.0-4B-NVFP4",
+          "revision": "f022d0a377748caa0442ee6b008d2b7f1113a7d2",
+          "path": "special_tokens_map.json",
+          "target": "special_tokens_map.json",
+          "size": 563,
+          "gitSha1": "0451f37912edb7f8a4bf04d77eef13f6130f0515"
+        },
+        {
+          "repository": "nvidia/NVIDIA-Nemotron-Labs-Dory2.0-4B-NVFP4",
+          "revision": "f022d0a377748caa0442ee6b008d2b7f1113a7d2",
+          "path": "tokenizer.json",
+          "target": "tokenizer.json",
+          "size": 17077484,
+          "sha256": "623c34567aebb18582765289fbe23d901c62704d6518d71866e0e58db892b5b7"
+        },
+        {
+          "repository": "nvidia/NVIDIA-Nemotron-Labs-Dory2.0-4B-NVFP4",
+          "revision": "f022d0a377748caa0442ee6b008d2b7f1113a7d2",
+          "path": "tokenizer_config.json",
+          "target": "tokenizer_config.json",
+          "size": 177209,
+          "gitSha1": "c96e5ad00986bfa0b666d4bc425666f1c51d6d1b"
+        }
+      ]
+    },
     "hy-pano-2.0": {
       "enabled": true,
       "kind": "checkpoint",
