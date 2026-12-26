@@ -143,6 +143,10 @@ in
 
       - Do not use the asynchronous question tool (`request_user_input_async`) that requires Shift+Enter to view a pending question. Make reasonable assumptions and continue. If clarification is essential, ask directly in chat.
       - In Codex code-mode cells, bound a value before returning it with `text()`.
+      - Until Codex fixes stray SIGTERM on Linux, use `tty: true` for commands that may run longer than about a minute.
+        For a job that must outlive the call, use `setsid -f` with stdin from `/dev/null` and stdout and stderr redirected to a log.
+        Have the job write its own completion file and clean up after itself.
+        An unexpected exit 143 may be this bug. Check whether the job is still running before restarting it.
     '';
   };
 

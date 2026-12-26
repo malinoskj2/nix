@@ -110,7 +110,13 @@ const FORBIDDEN_SHARED_SNIPPETS = [
 ] as const;
 
 const CLAUDE_ONLY_MARKER = "Never use Fable for subagents";
-const CODEX_ONLY_MARKERS = ["request_user_input_async", "Codex code-mode"] as const;
+const CODEX_ONLY_MARKERS = [
+  "request_user_input_async",
+  "Codex code-mode",
+  "tty: true",
+  "setsid -f",
+  "unexpected exit 143",
+] as const;
 
 const failures: string[] = [];
 
