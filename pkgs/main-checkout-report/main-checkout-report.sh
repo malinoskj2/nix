@@ -3,7 +3,7 @@ usage() {
   cat <<'USAGE'
 Usage: main-checkout-report
 
-List every Orca git project's main checkout (orca repo list) that has
+List every visible Orca git project's main checkout (orca repo list) that has
 uncommitted or untracked changes or isn't on its default branch, with what
 last touched it: the newest reflog entry, the newest changed file, and the
 latest Orca agent seen in that checkout. Changes nothing. Prints nothing and
@@ -28,7 +28,7 @@ orca=${ORCA_CLI_COMMAND:-orca-ide}
 
 repos=$("$orca" repo list --json 2>/dev/null | jq -er '
   .result.repos | select(type == "array") |
-  map(select(.kind == "git") | [.id, .displayName, .path, (.worktreeBaseRef // "")] | @tsv) |
+  map(select(.kind == "git" and .hiddenAt == null) | [.id, .displayName, .path, (.worktreeBaseRef // "")] | @tsv) |
   join("\n")') || {
   echo 'main-checkout-report: orca repo list failed' >&2
   exit 2

@@ -114,15 +114,24 @@ workers() {
   done
   local all
   all=$(printf '%s\n' "${rows[@]}" | jq -sc 'map(select(. != null)) | unique_by(.dispatchId)')
-  jq -r '.[] | .projection as $p
-    | ($p.workspace.id // "" | split("::") | last) as $where
-    | if $p.outcome == "in_progress" and $p.liveness.verdict != "live" then
-        "\(.dispatchId) \(.taskId) in \($where): stopped (\($p.liveness.verdict)) without worker_done"
+  local workspace label problem
+  jq --raw-output0 '.[] | .projection as $p
+    | ($p.workspace.id // "" | sub("^[^:]+::"; "")) as $where
+    | (if $p.outcome == "in_progress" and $p.liveness.verdict != "live" then
+        "stopped (\($p.liveness.verdict)) without worker_done"
       elif $p.outcome == "failed" and (($p.attention.categories // []) | index("interruption")) then
-        "\(.dispatchId) \(.taskId) in \($where): interrupted without worker_done, terminal \(.terminalState)"
+        "interrupted without worker_done, terminal \(.terminalState)"
       elif $p.outcome == "in_progress" and ($p.stage.activity // "") != "working" then
-        "\(.dispatchId) \(.taskId) in \($where): live but \($p.stage.activity // "idle") without worker_done"
-      else empty end' <<<"$all"
+        "live but \($p.stage.activity // "idle") without worker_done"
+      else empty end) as $problem
+    | (if $p.host.kind == "local" and $p.liveness.verdict == "exited" then $where else "" end),
+      "\(.dispatchId) \(.taskId) in \($where)", $problem' <<<"$all" |
+    while IFS= read -r -d '' workspace && IFS= read -r -d '' label && IFS= read -r -d '' problem; do
+      if [[ $workspace == /* && -x ${workspace%/*} && ! -e $workspace && ! -L $workspace ]]; then
+        problem='workspace gone, safe to release'
+      fi
+      printf '%s: %s\n' "$label" "$problem"
+    done
   # Long-running live workers: their task's age, read from its Run.
   local run task created
   while read -r run task where; do

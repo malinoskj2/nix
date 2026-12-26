@@ -15,7 +15,7 @@ function stamp(daysAgo) {
 
 // Runs nix-health with stubbed Orca, systemctl and main-checkout-report, and returns
 // its target-sweep section and disk line.
-function health(files) {
+function health(files, workers = []) {
   const root = mkdtempSync(join(tmpdir(), 'nix-health-test-'))
   try {
     const bin = join(root, 'bin')
@@ -25,7 +25,7 @@ function health(files) {
     for (const [name, text] of Object.entries(files)) writeFileSync(join(state, name), text)
     const stubs = {
       orca: `case "$1 $2" in
-  'orchestration worker-list') echo '{"ok":true,"result":{"workers":[]}}' ;;
+  'orchestration worker-list') printf '%s\\n' "$WORKER_LIST" ;;
   'worktree ps') echo '{"ok":true,"result":{"worktrees":[]}}' ;;
   *) echo '{"ok":true,"result":{}}' ;;
 esac`,
@@ -43,6 +43,7 @@ esac`,
         HOME: join(root, 'home'),
         XDG_STATE_HOME: join(root, 'state'),
         ORCA_CLI_COMMAND: join(bin, 'orca'),
+        WORKER_LIST: JSON.stringify({ ok: true, result: { workers } }),
         MODEL_ROOT: root,
         NIX_HEALTH_MODEL_STORES: root,
         NIX_HEALTH_MIN_FREE_GIB: '0',
@@ -56,6 +57,34 @@ esac`,
     rmSync(root, { recursive: true, force: true })
   }
 }
+
+test('only a stopped local worker with a missing workspace is safe to release', () => {
+  const parent = mkdtempSync(join(tmpdir(), 'worker-'))
+  try {
+    const missing = join(parent, 'gone workspace')
+    const worker = (dispatchId, path, verdict = 'exited', kind = 'local') => ({
+      dispatchId, taskId: 'task',
+      projection: {
+        workspace: { id: `repo::${path}` }, host: { kind },
+        outcome: 'in_progress', liveness: { verdict },
+      },
+    })
+    const { stdout, stderr } = health({}, [
+      worker('gone', missing),
+      worker('present', parent),
+      worker('remote', missing, 'exited', 'remote'),
+      worker('unknown', missing, 'unverifiable'),
+      worker('live', missing, 'live'),
+    ])
+    assert.equal(stderr, '')
+    assert.ok(stdout.includes(`gone task in ${missing}: workspace gone, safe to release\n`), stdout)
+    assert.equal(stdout.match(/safe to release/gu)?.length, 1)
+    assert.match(stdout, /present task .*: stopped \(exited\) without worker_done/u)
+    assert.match(stdout, /live task .*: live but idle without worker_done/u)
+  } finally {
+    rmSync(parent, { recursive: true, force: true })
+  }
+})
 
 test('reports a failed run with its reason and the last success', () => {
   const failed = `${stamp(3)} failed cannot read Orca after 300 s; nothing removed\n`
