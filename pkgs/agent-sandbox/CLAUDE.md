@@ -81,7 +81,7 @@ Media galleries don't use these ports: `media-gallery serve` publishes them on t
 
 `codex --cloud` (or `sandbox codex --cloud` on the host) opens the session on Codex Cloud, as upstream's flag does, and also enables `tui_multi_backend`, so the TUI's Cloud backend (Ctrl-X B, then Ctrl-X E) lists ChatGPT Work cloud environments; that feature is off otherwise. For that backend without opening the session on Codex Cloud, run `codex --enable tui_multi_backend`.
 
-`colab` is Google's Colab CLI, for remote Colab GPU and TPU runtimes; `colab skill` prints its agent guide. It isn't signed in: signing in is the human's, so if a command asks you to sign in, stop and ask them.
+`colab` is Google's Colab CLI, for remote Colab GPU and TPU runtimes; `colab skill` prints its agent guide. On `home`, sandboxes use the host's Colab sign-in automatically. If prompted, stop and ask the human to sign in or unlock the keyring on the host. Never print or copy the credential. Always stop VMs you start with `colab stop` when finished so they don't keep spending credits.
 
 `tiktok-search` collects TikTok video links and metadata through Chromium, with
 local date and popularity filters. It runs only when invoked; use the

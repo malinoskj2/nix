@@ -4,6 +4,35 @@
 source "$AGENT_SANDBOX_CLAUDE_CREDENTIALS_LIB"
 
 data=${XDG_DATA_HOME:-$HOME/.local/share}/agent-sandbox
+private_credentials_dir() {
+  mkdir -m 700 -- "$1" 2>/dev/null || true
+  if [[ -L $1 || ! -d $1 || $(stat -c %u -- "$1") != "$(id -u)" ]]; then
+    echo "agent-sandbox: refusing staging directory $1" >&2
+    return 1
+  fi
+  chmod 700 -- "$1"
+}
+
+sync_colab_credentials() (
+  mkdir -p -- "$data"
+  private_credentials_dir "$data/credential-staging"
+  private_credentials_dir "$data/colab"
+  given=$(mktemp -p "$data/credential-staging" credentials.XXXXXXXX)
+  trap 'rm -f -- "$given"' EXIT
+  if timeout -k 1 5 "$AGENT_SANDBOX_COLAB_TOKEN" "$given" 2>/dev/null; then
+    mv --no-copy -fT -- "$given" "$data/colab/token.json"
+  elif [[ $? == 3 ]]; then
+    # Only a successful search of the unlocked collection can establish logout.
+    rm -f -- "$data/colab/token.json"
+  else
+    echo "agent-sandbox: Colab login unavailable or keyring locked, skipping sync" >&2
+  fi
+)
+
+if [[ -n ${AGENT_SANDBOX_COLAB_TOKEN:-} ]]; then
+  sync_colab_credentials
+fi
+
 homes=("$@")
 if [[ ${#homes[@]} == 0 ]]; then
   homes=("$data/home" "$data"/steam-workspaces/*/home "$data"/tmp/*/home)

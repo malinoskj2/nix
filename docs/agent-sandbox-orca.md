@@ -237,6 +237,27 @@ read them. The Antigravity token reaches beyond the AI service: its scopes are
 `openid email profile`, `aicode`, `cclog`, `experimentsandconfigs` and
 `cloud-platform`, which covers every Google Cloud resource the account can use.
 
+## Colab's login
+
+On `home`, sign in with `colab` on the desktop. At sandbox launch and every
+five minutes, `agent-sandbox-credentials` reads the `google-colab-cli` item
+for `oauth_token` from the unlocked default keyring. To sync immediately,
+run `systemctl --user start agent-sandbox-credentials.service` on the host.
+If the keyring is locked or unavailable, the previous copy stays in place.
+Logging out on the host removes the copy at the next successful sync.
+
+Any process in a regular agent sandbox can read the OAuth credential,
+including its refresh token, at `/run/agent-colab/token.json`. Its permissions
+can extend to Google Cloud and Drive. The directory is read-only. The CLI
+caches refreshed access tokens in the sandbox's private runtime directory.
+It uses a temporary key for `colab ssh` when the sandbox has no default SSH
+key. Stop runtimes you started with `colab stop` to avoid ongoing charges.
+
+With enforced egress, allow HTTPS to `oauth2.googleapis.com`,
+`colab.research.google.com`, `colab.pa.googleapis.com` and
+`colaboratory.googleapis.com`, plus the assigned runtime hosts under
+`googleusercontent.com`. The CLI uses the same HTTPS proxy for WebSockets.
+
 ## Orca runtime access
 
 The sandbox image uses the desktop `orca-ide` CLI, but a sandbox never sees

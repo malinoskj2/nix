@@ -352,7 +352,7 @@ seed_claude_project() (
 configure_claude() {
   # Its service does the same for running sandboxes.
   if ! timeout --kill-after=5 30 "$AGENT_SANDBOX_SYNC_CREDENTIALS" "$sandbox_home" 8>&-; then
-    echo "agent-sandbox: could not check the sandbox's Claude login" >&2
+    echo "agent-sandbox: could not sync the sandbox's logins" >&2
     exit 1
   fi
   # Writable so /effort can save; Home Manager re-merges it on each switch.
@@ -1130,6 +1130,8 @@ mount_readonly "$HOME/.agents/skills"
 configure_claude
 configure_codex
 if [[ -z $work ]]; then
+  # Bind the directory so a running sandbox sees atomic replacements and logout.
+  mount_readonly "$data/colab" /run/agent-colab
   configure_antigravity
   configure_opencode
   prepare_mount_point "$HOME" dir .local/share/Steam/steamapps/common

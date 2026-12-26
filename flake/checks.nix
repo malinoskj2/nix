@@ -119,12 +119,14 @@
                     -e '/run/agent-broker-' \
                     -e '/var/lib/(secrets|sops-nix)' \
                     -e '/mnt/gdrive' \
+                    -e 'oo7-pam\.sock|\.local/share/keyrings' \
+                    -e '(src=|--volume "?|-v "?|mount_readonly "?)(/run/user/[^/: "]+|\$(runtime|XDG_RUNTIME_DIR))(/bus)?[:,"[:space:]]' \
                     -e 'basalt-a3b/key' \
                     -e '\$runtime/basalt-a3b(/|[:,"[:space:]]|$)' \
                     -e '/var/cache/gdrive' \
                     -e '(src=|--volume "?|-v "?|mount_readonly "?)/(run|var|var/lib)?[:,"[:space:]]' \
                     ${../pkgs/agent-sandbox}; then
-                    echo "the sandbox must never mount decrypted secrets, the encrypted file, the host key, Basalt's key or Google Drive" >&2
+                    echo "the sandbox must never mount the host bus, keyrings, decrypted secrets, the encrypted file, the host key, Basalt's key or Google Drive" >&2
                     exit 1
                   else
                     status=$?
@@ -403,6 +405,7 @@
             agent-sandbox-launcher-opencode = self'.packages.agent-sandbox.launcherOpencodeTests;
             agent-sandbox-launcher = self'.packages.agent-sandbox.launcherTests;
             agent-sandbox-claude-login = self'.packages.agent-sandbox.claudeLoginTests;
+            agent-sandbox-colab-login = self'.packages.agent-sandbox.colabLoginTests;
             agent-sandbox-preview-ports = self'.packages.agent-sandbox.previewPortsTests;
             git-repo-guard = self'.packages.git-repo-guard.tests.guard;
             safe-git = self'.packages.safe-git.tests.safe-git;

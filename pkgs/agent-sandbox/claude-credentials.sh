@@ -136,11 +136,7 @@ sync_claude_credentials() {
     if [[ -L .credentials.json ]]; then
       refuse "symlink $home/.claude/.credentials.json"
     fi
-    mkdir -m 700 -- "$staging" 2>/dev/null || true
-    if [[ -L $staging || ! -d $staging || $(stat -c %u -- "$staging") != "$(id -u)" ]]; then
-      refuse "staging directory $staging"
-    fi
-    chmod 700 -- "$staging" || exit 1
+    private_credentials_dir "$staging" || exit 1
     # A run killed outright leaves its staging files behind.
     for file in "$staging"/credentials.* "$staging"/sandbox.*; do
       [[ -f $file && ! -L $file ]] || continue

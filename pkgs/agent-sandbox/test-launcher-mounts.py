@@ -211,6 +211,42 @@ class LauncherMounts(unittest.TestCase):
         for needle in ("host-wayland", "host-clipboard", "/tmp/screenshot", "tohru-screens"):
             self.assertNotIn(needle, joined)
 
+    def test_colab_mount_follows_host_login_and_keeps_it_on_keyring_failure(self):
+        reader = self.root / "reader"
+        reader.write_text('#!/bin/sh\necho refresh-fixture >"$1"\n')
+        reader.chmod(0o755)
+        self.env["AGENT_SANDBOX_COLAB_TOKEN"] = str(reader)
+        _, volumes = self.launched("--codex")
+        data = self.sandbox_home.parent
+        token = data / "colab/token.json"
+        self.assertEqual(volumes["/run/agent-colab"], (str(token.parent), True))
+        self.assertEqual(list(token.parent.iterdir()), [token])
+        self.assertEqual(stat.S_IMODE(token.parent.stat().st_mode), 0o700)
+        self.assertEqual(stat.S_IMODE(token.stat().st_mode), 0o600)
+        with token.open() as previous:
+            reader.write_text('#!/bin/sh\necho refresh-replacement >"$1"\n')
+            self.assertEqual(self.run_sync().returncode, 0)
+            self.assertEqual(previous.read(), "refresh-fixture\n")
+        reader.write_text('#!/bin/sh\necho refresh-partial >"$1"\necho refresh-secret >&2\nexit 1\n')
+        result = self.run_sync()
+        self.assertEqual(result.returncode, 0)
+        self.assertIn("keyring locked", result.stderr)
+        self.assertEqual(token.read_text(), "refresh-replacement\n")
+        self.assertEqual(list((data / "credential-staging").iterdir()), [])
+        reader.write_text("#!/bin/sh\nexit 3\n")
+        self.assertEqual(self.run_sync().returncode, 0)
+        self.assertFalse(token.exists())
+        _, volumes = self.launched(env={"AGENT_SANDBOX_VARIANT": "work"})
+        self.assertNotIn("/run/agent-colab", volumes)
+
+    def test_colab_sync_refuses_a_symlinked_export(self):
+        self.env["AGENT_SANDBOX_COLAB_TOKEN"] = "true"
+        data = self.sandbox_home.parent
+        data.mkdir(parents=True, exist_ok=True)
+        (data / "colab").symlink_to(self.home)
+        self.assertNotEqual(self.run_sync().returncode, 0)
+        self.assertFalse((self.home / "token.json").exists())
+
     def test_display_directory_holds_only_the_socket_side_in_the_container(self):
         name = "agent-sandbox-display-test"
         state = self.root / "run/agent-sandbox-display" / name
