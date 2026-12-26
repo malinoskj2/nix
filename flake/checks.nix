@@ -197,6 +197,7 @@
             basalt-a3b = self'.packages.basalt-a3b.tests.profile;
             basalt-a3b-ffmpeg = self'.packages.basalt-a3b.tests.ffmpeg;
             basalt-a3b-media = self'.packages.basalt-a3b.tests.media;
+            dory2 = self'.packages.dory2.tests.bridge;
             secrets-eval = import ../hosts/common/optional/secret-store-eval-test.nix { inherit inputs pkgs; };
             soulseek-rs = self'.packages.soulseek-rs.tests.watchdog;
             gdrive-eval = import ../hosts/common/optional/gdrive-eval-test.nix { inherit inputs pkgs; };

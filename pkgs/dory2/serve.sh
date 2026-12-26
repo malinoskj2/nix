@@ -15,12 +15,12 @@ export HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1 VLLM_NO_USAGE_STATS=1
 export VLLM_USE_FLASHINFER_SAMPLER=0
 export PYTORCH_CUDA_ALLOC_CONF=${PYTORCH_CUDA_ALLOC_CONF:-expandable_segments:True,per_process_memory_fraction:0.40}
 hf_overrides='{"n_recurrent_loops":2,"recurrent_kv_cache_mode":"last_loop"}'
-sampling='{"temperature":0.2,"top_p":0.95}'
+sampling='{"temperature":1.0,"top_p":0.95}'
 exec "$runtime/bin/vllm" serve "$MODEL_LOAD_ROOT/dory2-4b-nvfp4" \
   --host 127.0.0.1 --port "${DORY2_ENGINE_PORT:-18744}" \
   --served-model-name dory2-4b-nvfp4 \
-  --dtype bfloat16 --max-model-len "${DORY2_CONTEXT:-65536}" \
-  --gpu-memory-utilization 0.29 --kv-cache-memory-bytes "${DORY2_KV_BYTES:-3221225472}" --max-num-seqs 2 \
+  --dtype bfloat16 --max-model-len "${DORY2_CONTEXT:-131072}" \
+  --gpu-memory-utilization 0.34 --kv-cache-memory-bytes "${DORY2_KV_BYTES:-4294967296}" --max-num-seqs 2 \
   --hf-overrides "${DORY2_HF_OVERRIDES:-$hf_overrides}" \
   --generation-config vllm \
   --override-generation-config "${DORY2_SAMPLING:-$sampling}" \

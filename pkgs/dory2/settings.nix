@@ -11,7 +11,7 @@ rec {
     models.dory2-4b-nvfp4 = {
       name = "NVIDIA Dory 2.0 4B NVFP4";
       limit = {
-        context = 65536;
+        context = 131072;
         output = 16384;
       };
       capabilities = {

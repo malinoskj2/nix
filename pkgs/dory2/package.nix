@@ -12,6 +12,7 @@
   openssl,
   patchelf,
   python314,
+  runCommand,
   stdenv,
   unstable,
   util-linux,
@@ -122,6 +123,19 @@ writeShellApplication {
     exec ${lib.getExe nodejs-slim_24} ${./bridge.ts} ${toString settings.port} ${toString swapPort} \
       ${lib.getExe unstable.llama-swap} ${swapConfig}
   '';
-  passthru = { inherit bootstrap serve swapConfig; };
+  passthru = {
+    inherit bootstrap serve swapConfig;
+    tests.bridge =
+      runCommand "dory2-bridge-tests"
+        {
+          nativeBuildInputs = [ nodejs-slim_24 ];
+        }
+        ''
+          cp ${./bridge.ts} bridge.ts
+          cp ${./bridge.test.ts} bridge.test.ts
+          node --test bridge.test.ts
+          touch "$out"
+        '';
+  };
   meta.platforms = [ "x86_64-linux" ];
 }
