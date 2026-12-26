@@ -12,12 +12,21 @@ rec {
       name = "NVIDIA Dory 2.0 4B NVFP4";
       limit = {
         context = 65536;
-        output = 4096;
+        output = 16384;
       };
       capabilities = {
         input = [ "text" ];
         output = [ "text" ];
         tools = true;
+        reasoning = {
+          supported = true;
+          effort = [
+            "none"
+            "low"
+            "medium"
+            "high"
+          ];
+        };
       };
     };
   };
