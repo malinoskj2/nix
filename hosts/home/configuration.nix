@@ -216,6 +216,8 @@ in
     # from live headroom.
     max-jobs = 2;
     cores = 12;
+    min-free = 200 * 1024 * 1024 * 1024;
+    max-free = 256 * 1024 * 1024 * 1024;
   };
 
   # Every agent sandbox holds nix-daemon's socket as jesse. A trusted client can turn off the build

@@ -68,6 +68,10 @@ run_report
 check 'an unreadable project list exits 2' test "$status" = 2
 report
 check 'an empty project list exits cleanly' test "$status" = 0
+echo '{"result":{"repos":[{"kind":"git","id":"old","displayName":"old","path":"/missing","hiddenAt":1}]}}' >"$tmp/repos"
+run_report
+check "hidden projects are skipped" test "$status" = 0
+check "hidden projects produce no output" test -z "$out"
 report modes
 check 'mode-only changes with filemode false exit cleanly' test "$status" = 0
 check 'a clean report is silent' test -z "$out"
