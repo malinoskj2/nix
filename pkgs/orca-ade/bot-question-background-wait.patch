@@ -1,5 +1,5 @@
 diff --git a/src/main/runtime/construction/orca-runtime-agent-questions.ts b/src/main/runtime/construction/orca-runtime-agent-questions.ts
-index 92f62cb2bf7..a9d472905d4 100644
+index b23921134e5..8a2668becf5 100644
 --- a/src/main/runtime/construction/orca-runtime-agent-questions.ts
 +++ b/src/main/runtime/construction/orca-runtime-agent-questions.ts
 @@ -9,6 +9,7 @@ import {
@@ -10,7 +10,7 @@ index 92f62cb2bf7..a9d472905d4 100644
  import {
    liveLineageSession,
    type QuestionPartyReads
-@@ -25,6 +26,8 @@ const OrcaRuntimeSidebarBase: typeof OrcaRuntimeWithAgentTransitions = ORCA_SIDE
+@@ -29,6 +30,8 @@ const OrcaRuntimeSidebarBase: typeof OrcaRuntimeWithAgentTransitions = ORCA_SIDE
  export abstract class OrcaRuntimeWithAgentQuestions extends OrcaRuntimeSidebarBase {
    /** Decides when an agent question's asker is told its taker stopped without answering. */
    questionReconciler: QuestionReconciler | null = null
@@ -19,8 +19,8 @@ index 92f62cb2bf7..a9d472905d4 100644
    private stopQuestionReconciler: (() => void) | undefined
  
    constructor(...args: ConstructorParameters<typeof OrcaRuntimeWithAgentTransitions>) {
-@@ -50,9 +53,11 @@ export abstract class OrcaRuntimeWithAgentQuestions extends OrcaRuntimeSidebarBa
-       terminalOfPty: (ptyId) => this.getOrchestrationMailboxTerminal(ptyId)?.handle ?? null,
+@@ -90,9 +93,11 @@ export abstract class OrcaRuntimeWithAgentQuestions extends OrcaRuntimeSidebarBa
+       terminalOfPty: (ptyId) => this.mailboxTerminals.forPty(ptyId)?.handle ?? null,
        terminalOfPane: (paneKey) => this.getTerminalHandleForPaneKey(paneKey),
        subscribePtys: (listener) => this.terminalIdentity.handleTouches.listenPty(listener),
 -      subscribePanes: (listener) => this.agentTransitions.subscribe(listener)
@@ -34,10 +34,10 @@ index 92f62cb2bf7..a9d472905d4 100644
  
 diff --git a/src/main/runtime/orchestration/mailbox/questions/nix-question-background-holds.test.ts b/src/main/runtime/orchestration/mailbox/questions/nix-question-background-holds.test.ts
 new file mode 100644
-index 00000000000..b0b76675c9e
+index 00000000000..569e2eeebe2
 --- /dev/null
 +++ b/src/main/runtime/orchestration/mailbox/questions/nix-question-background-holds.test.ts
-@@ -0,0 +1,256 @@
+@@ -0,0 +1,257 @@
 +import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 +import { OrchestrationDb } from '../../db/orchestration-db'
 +import '../../db/contract-constants'
@@ -208,7 +208,8 @@ index 00000000000..b0b76675c9e
 +    chatReceiving: () => null,
 +    chatHandingOver: () => false,
 +    terminal: () => null,
-+    terminalHandingOver: () => false
++    terminalHandingOver: () => false,
++    botDeleted: () => false
 +  }
 +
 +  beforeEach(() => {
@@ -427,10 +428,10 @@ index 00000000000..ef1b5759b6f
 +  }
 +}
 diff --git a/src/main/runtime/orchestration/mailbox/questions/question-party-facts.ts b/src/main/runtime/orchestration/mailbox/questions/question-party-facts.ts
-index 8097ba6bef9..114a18d9063 100644
+index 57e47d26933..b1be5543607 100644
 --- a/src/main/runtime/orchestration/mailbox/questions/question-party-facts.ts
 +++ b/src/main/runtime/orchestration/mailbox/questions/question-party-facts.ts
-@@ -16,6 +16,8 @@ export type QuestionPartyReads = {
+@@ -17,6 +17,8 @@ export type QuestionPartyReads = {
    liveSession(root: string): string
    /** Its lead turn runs now; null when the chat isn't loaded here. */
    chatRunning(sessionId: string): Promise<boolean | null>
@@ -439,7 +440,7 @@ index 8097ba6bef9..114a18d9063 100644
    /** The chat a structured delivery pass would send this mailbox's mail to now, if it can take it. */
    chatReceiving(mailbox: string): string | null
    chatHandingOver(mailbox: string): boolean
-@@ -54,7 +56,10 @@ export async function readQuestionPartyFacts(
+@@ -57,7 +59,10 @@ export async function readQuestionPartyFacts(
      if (party.startsWith('session:')) {
        const root = party.slice('session:'.length)
        const live = reads.liveSession(root)
@@ -449,8 +450,8 @@ index 8097ba6bef9..114a18d9063 100644
 +        (await reads.chatRunning(live)) === true || reads.chatInBackground?.(live) === true
 +      )
        const ids = [...new Set([root, live])]
-       const runs = ids.flatMap((id) =>
-         isOrcaSessionId(id)
+       // Mail can name a structured worker by its own handle, which reaches the same chat.
+       const worker = resolveStructuredWorkerIdentityForRoot(root, db)
 diff --git a/src/main/runtime/orchestration/mailbox/questions/question-reconciler-install.ts b/src/main/runtime/orchestration/mailbox/questions/question-reconciler-install.ts
 index 756e4918a0b..7d210b334fb 100644
 --- a/src/main/runtime/orchestration/mailbox/questions/question-reconciler-install.ts
@@ -549,7 +550,7 @@ index 756e4918a0b..7d210b334fb 100644
        stopChats?.()
      }
 diff --git a/src/main/runtime/rpc/methods/bots-request-outcome.ts b/src/main/runtime/rpc/methods/bots-request-outcome.ts
-index c4184e87a95..ae4033fb8bb 100644
+index 081ea376fef..b3a0afe3abb 100644
 --- a/src/main/runtime/rpc/methods/bots-request-outcome.ts
 +++ b/src/main/runtime/rpc/methods/bots-request-outcome.ts
 @@ -5,6 +5,7 @@ import { parseOrcaSessionAddress } from '../../../../shared/agent-session/identi

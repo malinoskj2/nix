@@ -1,5 +1,5 @@
 diff --git a/src/main/codex/structured/threads/codex-structured-thread-open.ts b/src/main/codex/structured/threads/codex-structured-thread-open.ts
-index bb3db8a9591..f244f52b1ed 100644
+index 08af58fde92..3425203ca06 100644
 --- a/src/main/codex/structured/threads/codex-structured-thread-open.ts
 +++ b/src/main/codex/structured/threads/codex-structured-thread-open.ts
 @@ -16,6 +16,7 @@ import {
@@ -10,7 +10,7 @@ index bb3db8a9591..f244f52b1ed 100644
  import {
    readCodexSandboxPolicy,
    type CodexSandboxPolicy
-@@ -109,7 +110,14 @@ export async function openCodexThread(
+@@ -122,7 +123,14 @@ export async function openCodexThread(
    signal?: AbortSignal
  ): Promise<CodexOpenedThread> {
    const resumeThreadId = launch.resumeThreadId

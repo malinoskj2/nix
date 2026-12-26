@@ -1,16 +1,16 @@
 diff --git a/src/main/native-chat/agent-session-wire/acquisition/structured-agent-session-acquisition.ts b/src/main/native-chat/agent-session-wire/acquisition/structured-agent-session-acquisition.ts
-index c4f41b9c108..59df71de856 100644
+index 5538f6ba16c..0c2759cb880 100644
 --- a/src/main/native-chat/agent-session-wire/acquisition/structured-agent-session-acquisition.ts
 +++ b/src/main/native-chat/agent-session-wire/acquisition/structured-agent-session-acquisition.ts
-@@ -39,6 +39,7 @@ import type { AttachFlowInput } from './structured-agent-session-attach-flow'
- import '../startup/structured-agent-session-startup-attempt'
+@@ -38,6 +38,7 @@ import { journalIdentityFor } from './structured-agent-session-attach'
+ import type { AttachFlowInput } from './structured-agent-session-attach-flow'
  import { mintStructuredAgentSessionStartupAttempt } from '../startup/structured-agent-session-startup-attempt-mint'
  import { noteAgentProcessChat } from '../../../memory/agent-process-registry'
 +import { noteSandboxDisplayChat } from '../../../nix-sandbox-display/nix-sandbox-display-chats'
  import { LOCAL_EXECUTION_HOST_ID } from '../../../../shared/execution-host/execution-host'
  
  /** Runtime labels identify the holder, not process identity. */
-@@ -148,6 +149,7 @@ export async function acquireOwner(
+@@ -147,6 +148,7 @@ export async function acquireOwner(
        record.location.wslDistro === null
      ) {
        noteAgentProcessChat(acquired.process.pid, record.sessionId)
@@ -1156,7 +1156,7 @@ index 00000000000..a52ec61b768
 +  })
 +}
 diff --git a/src/main/startup/main-process-ipc-bootstrap.ts b/src/main/startup/main-process-ipc-bootstrap.ts
-index aa074454a19..124223a7514 100644
+index e455aa0868a..02528c10ecb 100644
 --- a/src/main/startup/main-process-ipc-bootstrap.ts
 +++ b/src/main/startup/main-process-ipc-bootstrap.ts
 @@ -11,6 +11,7 @@ import {
@@ -1176,7 +1176,7 @@ index aa074454a19..124223a7514 100644
      await Promise.all([
        state.firstWindowStartupServicesReady,
 diff --git a/src/preload/api-types.ts b/src/preload/api-types.ts
-index 6d94a5b1b16..c102f5a25fc 100644
+index c0956d19d2f..3cd33775a11 100644
 --- a/src/preload/api-types.ts
 +++ b/src/preload/api-types.ts
 @@ -88,6 +88,7 @@ import type { StartupDraftUiApi } from './api/window-ui/ui-startup-draft-api'
@@ -1187,7 +1187,7 @@ index 6d94a5b1b16..c102f5a25fc 100644
  import type { UpdaterApi } from './api/updater/updater-api'
  import type { WorkspaceCleanupApi, WorkspaceSpaceApi } from './api/workspaces/workspace-cleanup-api'
  import type {
-@@ -159,6 +160,8 @@ export type PreloadApi = {
+@@ -160,6 +161,8 @@ export type PreloadApi = {
    computerUsePermissions: ComputerUsePermissionsApi
    shell: ShellApi
    botChanges: BotChangesApi
@@ -1234,7 +1234,7 @@ index 00000000000..96dcce9c66b
 +  streamUrl: (name) => ipcRenderer.invoke(NIX_SANDBOX_DISPLAY_CHANNELS.streamUrl, name)
 +} satisfies NonNullable<PreloadApi['nixSandboxDisplay']>
 diff --git a/src/preload/index.ts b/src/preload/index.ts
-index debd8772b86..8c8b55bf9a9 100644
+index 8f2f1876c4d..b6ace045514 100644
 --- a/src/preload/index.ts
 +++ b/src/preload/index.ts
 @@ -57,6 +57,7 @@ import { developerPermissionsApi } from './api/desktop-permissions/developer-per
@@ -1245,7 +1245,7 @@ index debd8772b86..8c8b55bf9a9 100644
  import { googleSetupApi } from './api/google-setup-bridge'
  import { oauthLoopbackApi } from './api/oauth-loopback-bridge'
  import { slackHandOffApi } from './api/slack-hand-off-bridge'
-@@ -179,6 +180,7 @@ const api = {
+@@ -185,6 +186,7 @@ const api = {
    computerUsePermissions: computerUsePermissionsApi,
    shell: shellApi,
    botChanges: botChangesApi,
@@ -1755,7 +1755,7 @@ index 1f29fabcfed..b6a668c6acd 100644
      useShallow((state) => ptyIds.map((id) => (id ? (state.reports[id]?.name ?? null) : null)))
    )
 diff --git a/src/renderer/src/components/sidebar/workspace-actions/context-menu/WorktreeContextMenuPopup.tsx b/src/renderer/src/components/sidebar/workspace-actions/context-menu/WorktreeContextMenuPopup.tsx
-index 00af7b7d3f1..d3de856a8a0 100644
+index 9b1ad206e0a..fe8487500a3 100644
 --- a/src/renderer/src/components/sidebar/workspace-actions/context-menu/WorktreeContextMenuPopup.tsx
 +++ b/src/renderer/src/components/sidebar/workspace-actions/context-menu/WorktreeContextMenuPopup.tsx
 @@ -33,6 +33,7 @@ import {
@@ -1766,16 +1766,16 @@ index 00af7b7d3f1..d3de856a8a0 100644
  import {
    shouldShowWorktreeContextMenuDeleteShortcut,
    useWorktreeContextMenuDeleteShortcut
-@@ -185,6 +186,7 @@ export function WorktreeContextMenuPopup({
-           {!isMultiContext && (
-             <WorktreeNotificationMuteMenuItem worktreeId={worktree.id} disabled={isDeleting} />
-           )}
-+          {!isMultiContext && <WorktreeSandboxDisplayMenuItems worktreeId={worktree.id} />}
-           {!openedFromAgentRow && (
-             <>
-               <WorktreeContextMenuDeleteItems model={model} />
+@@ -193,6 +194,7 @@ export function WorktreeContextMenuPopup({
+               {!isMultiContext && (
+                 <WorktreeNotificationMuteMenuItem worktreeId={worktree.id} disabled={isDeleting} />
+               )}
++              {!isMultiContext && <WorktreeSandboxDisplayMenuItems worktreeId={worktree.id} />}
+               {!openedFromAgentRow && (
+                 <>
+                   <WorktreeContextMenuDeleteItems model={model} />
 diff --git a/src/renderer/src/components/tab-bar/terminal-tabs/SortableTabContextMenu.tsx b/src/renderer/src/components/tab-bar/terminal-tabs/SortableTabContextMenu.tsx
-index 33bcba97aaf..0dd2bf196b9 100644
+index eae003d32e4..76fa97c1b5c 100644
 --- a/src/renderer/src/components/tab-bar/terminal-tabs/SortableTabContextMenu.tsx
 +++ b/src/renderer/src/components/tab-bar/terminal-tabs/SortableTabContextMenu.tsx
 @@ -16,6 +16,7 @@ import { CopyTabIdMenuItem } from '../pane-actions/CopyTabIdMenuItem'

@@ -221,18 +221,18 @@ let
     ln -s ${lib.getExe hostTool} $out/gh
     ln -s ${lib.getExe hostTool} $out/glab
   '';
-  sourceCommit = "c1a350d99a4b432f682ab13b661423512e06d585";
+  sourceCommit = "d0ea8932dcc60124d16507afa9c7b3b31a541d27";
   arch = stdenv.hostPlatform.node.arch;
 in
 stdenv.mkDerivation (finalAttrs: {
   pname = "orca-ade";
-  version = "1.4.321";
+  version = "1.4.323";
 
   src = fetchFromGitHub {
     owner = "stablyai";
     repo = "orca";
     tag = "v${finalAttrs.version}";
-    hash = "sha256-exQ7JV3OPr1mav1MA24I3KfdhgBnfNXfnhwTfFksIcY=";
+    hash = "sha256-IwCqsyX2EAXpVjQjWRWd6rSr1pzyzGOZTA+C9+DVo3w=";
   };
 
   patches = [
@@ -410,6 +410,15 @@ stdenv.mkDerivation (finalAttrs: {
     substituteInPlace src/main/ssh/system-transport/file-transfer/system-ssh-file-transfer.ts \
       --replace-fail 'tar -xzf - -C ''${quotePosixShell(remoteDir)}`' \
         'tar -xzf - -C ''${quotePosixShell(remoteDir)} && chmod -R u+w ''${quotePosixShell(remoteDir)}`'
+  ''
+  + lib.optionalString (lib.versionOlder cargo.version "1.101") ''
+    # The ConPTY filter uses slice::split_once, but only Windows and its unit tests use it.
+    substituteInPlace native/orca-terminal-host/src/main.rs \
+      --replace-fail 'mod startup_vt_filter;' $'#[cfg(any(windows, test))]\nmod startup_vt_filter;'
+    for manifest in native/{orca-terminal-host,orca-sidecar}/Cargo.toml; do
+      substituteInPlace "$manifest" --replace-fail 'trim-paths = "object"' ""
+    done
+    export RUSTFLAGS="''${RUSTFLAGS-} --remap-path-prefix=$NIX_BUILD_TOP=."
   '';
 
   pnpmDeps = fetchPnpmDeps {
@@ -417,7 +426,7 @@ stdenv.mkDerivation (finalAttrs: {
     inherit pnpm;
     inherit (finalAttrs) env;
     fetcherVersion = 4;
-    hash = "sha256-mrSkB8DaFAi5bpj4/pJyAPDxAeNcRVscQW7l2KxPI0E=";
+    hash = "sha256-OTwumytYntXJw7gtEBRI+dxYo64ptjzs/fRyEJidqkc=";
   };
 
   # The phone app draws a computer's pages from the bundle the computer serves, and refuses a
@@ -428,7 +437,7 @@ stdenv.mkDerivation (finalAttrs: {
     inherit pnpm;
     sourceRoot = "${finalAttrs.src.name}/mobile";
     fetcherVersion = 4;
-    hash = "sha256-qMZ6i6EMeUDr3Cz6QibEbEgALj5IXtQJWyKnubkHtf0=";
+    hash = "sha256-0zlWdie+dtG9cB/j0qTKc+nev77qMahNUrUaHFHpyCU=";
   };
 
   cargoRoot = "native/orca-terminal-host";
@@ -481,6 +490,7 @@ stdenv.mkDerivation (finalAttrs: {
   buildPhase = ''
     runHook preBuild
     pnpm exec tsc -p config/tsconfig.build.cli.json --outDir out --composite false --incremental false
+    node -e 'require("./config/scripts/cli-build/relative-shared-imports.mjs").relativizeSharedImports("out")'
     node config/scripts/cli-build/verify-cli-bin.mjs --fix-executable --fix-package-json
     pnpm run build:electron-vite
     pnpm run verify:built-skills-cli
@@ -578,6 +588,7 @@ stdenv.mkDerivation (finalAttrs: {
         src/main/native-chat/nix-native-migration.test.ts \
         src/main/runtime/rpc/methods/orchestration/messaging/nix-bot-note.test.ts \
         src/main/bots/nix-bot-role.test.ts \
+        src/shared/bots/bot-wake-connection.test.ts \
         src/renderer/src/components/bots/nix-bot-role.test.tsx \
         src/main/bots/bot-chat-session.test.ts \
         src/main/runtime/orchestration/terminal-authority/structured-sessions/structured-chat-worker-start-unknown.test.ts \
@@ -619,6 +630,7 @@ stdenv.mkDerivation (finalAttrs: {
         src/main/runtime/orchestration/mailbox/questions/question-terminal-facts.test.ts \
         src/renderer/src/components/native-chat/nix-bot-request-card-reread.test.tsx \
         src/shared/agent-session/options/catalog-providers/nix-codex-model-catalog.test.ts \
+        src/renderer/src/components/native-chat/session/options/catalog/native-chat-session-option-enrichment.test.ts \
         src/main/codex/structured/threads/nix-codex-model-settings.test.ts \
         src/shared/native-chat/input/session-options/native-chat-session-option-values-without-model.test.ts \
         src/main/bots/nix-natural-group-settings.test.ts \
@@ -704,7 +716,7 @@ stdenv.mkDerivation (finalAttrs: {
       {
         src = fetchurl {
           url = "https://github.com/stablyai/orca/releases/download/v${finalAttrs.version}/orca-ide_${finalAttrs.version}_amd64.deb";
-          hash = "sha256-tZMZTb+CWo1aBcYzrg2M45WZUHvEF7bcXHsC4kUt1Gg=";
+          hash = "sha256-6bnbND9VJd910k/CMmt+P3a30f8hfo51FCW2gbT2SWg=";
         };
         nativeBuildInputs = [
           dpkg

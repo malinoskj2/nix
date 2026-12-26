@@ -87,10 +87,10 @@ index 00000000000..5fa740dbbf2
 +}
 diff --git a/src/main/bots/bot-group-participation-capabilities.ts b/src/main/bots/bot-group-participation-capabilities.ts
 new file mode 100644
-index 00000000000..153bd222e85
+index 00000000000..fb62166de82
 --- /dev/null
 +++ b/src/main/bots/bot-group-participation-capabilities.ts
-@@ -0,0 +1,205 @@
+@@ -0,0 +1,210 @@
 +import type { BotAgent } from '../../shared/bot-types'
 +
 +export type ParticipationHarnessSupport =
@@ -263,6 +263,11 @@ index 00000000000..153bd222e85
 +    supported: false,
 +    harness: 'codebuddy',
 +    reason: 'codebuddy_cli_persists_user_session_history'
++  },
++  muse: {
++    supported: false,
++    harness: 'muse',
++    reason: 'muse_participation_unsupported'
 +  },
 +  dsh: {
 +    supported: false,
@@ -1679,7 +1684,7 @@ index 00000000000..c7c8f9a38ed
 +}
 diff --git a/src/main/bots/bot-group-participation-print-harnesses.ts b/src/main/bots/bot-group-participation-print-harnesses.ts
 new file mode 100644
-index 00000000000..55c9dbfeeb4
+index 00000000000..07570297608
 --- /dev/null
 +++ b/src/main/bots/bot-group-participation-print-harnesses.ts
 @@ -0,0 +1,311 @@
@@ -2268,7 +2273,7 @@ index 00000000000..5cd09019236
 +}
 diff --git a/src/main/bots/bot-group-participation-subprocess.ts b/src/main/bots/bot-group-participation-subprocess.ts
 new file mode 100644
-index 00000000000..b83bcfe44de
+index 00000000000..1e2f6bb3a54
 --- /dev/null
 +++ b/src/main/bots/bot-group-participation-subprocess.ts
 @@ -0,0 +1,243 @@
@@ -2279,7 +2284,7 @@ index 00000000000..b83bcfe44de
 +  processEnvWithoutAgentSession,
 +  stripInheritedAgentSessionEnv
 +} from '../../shared/agent-launch/startup/parent-agent-session-env'
-+import { AGENT_PANE_HOOK_ENV_KEYS } from '../ipc/pty/host-env/spawn-env-keys'
++import { AGENT_PANE_HOOK_ENV_KEYS } from '../pty/host-env/spawn-env-keys'
 +import type {
 +  SpawnSourceControlAgent,
 +  SpawnedSourceControlAgentProcess
@@ -2736,7 +2741,7 @@ index 00000000000..5ed75bcbf3e
 +}
 diff --git a/src/main/bots/nix-bot-group-participation-agy-sandbox.test.ts b/src/main/bots/nix-bot-group-participation-agy-sandbox.test.ts
 new file mode 100644
-index 00000000000..26a028076be
+index 00000000000..8998e071250
 --- /dev/null
 +++ b/src/main/bots/nix-bot-group-participation-agy-sandbox.test.ts
 @@ -0,0 +1,324 @@
@@ -3066,10 +3071,10 @@ index 00000000000..26a028076be
 +})
 diff --git a/src/main/bots/nix-bot-group-participation-harnesses.test.ts b/src/main/bots/nix-bot-group-participation-harnesses.test.ts
 new file mode 100644
-index 00000000000..2669a7d6b88
+index 00000000000..065c4e811ef
 --- /dev/null
 +++ b/src/main/bots/nix-bot-group-participation-harnesses.test.ts
-@@ -0,0 +1,536 @@
+@@ -0,0 +1,537 @@
 +import { mkdtemp, rm } from 'node:fs/promises'
 +import { tmpdir } from 'node:os'
 +import { join } from 'node:path'
@@ -3578,6 +3583,7 @@ index 00000000000..2669a7d6b88
 +      'copilot',
 +      'gemini',
 +      'hermes',
++      'muse',
 +      'dsh'
 +    ]
 +    for (const agent of unsupported) {

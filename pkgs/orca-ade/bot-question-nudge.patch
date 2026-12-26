@@ -1,8 +1,8 @@
 diff --git a/config/main-blocking-helper-baseline.txt b/config/main-blocking-helper-baseline.txt
-index 209f6eee023..343f86a007d 100644
+index 227ba515ee0..8d598995f9a 100644
 --- a/config/main-blocking-helper-baseline.txt
 +++ b/config/main-blocking-helper-baseline.txt
-@@ -1115,7 +1115,7 @@
+@@ -1097,7 +1097,7 @@
  1 src/main/runtime/orchestration/legacy-remote/federation-relay-enqueue.ts # its own transaction became savepoint-aware so a worker report and its record commit together; no new statements
  2 src/main/runtime/orchestration/legacy-remote/legacy-remote-db-methods.ts
  3 src/main/runtime/orchestration/legacy-remote/remote-dispatch-attachment-create.ts
@@ -11,11 +11,11 @@ index 209f6eee023..343f86a007d 100644
  1 src/main/runtime/orchestration/mailbox/senders/sender-dispatch-launch.ts # single-row WITHOUT ROWID revision read replacing PRAGMA data_version to skip unrelated external commits
  2 src/main/runtime/orchestration/workers/lifecycle/context-only-dispatch-release.ts
  1 src/main/runtime/orchestration/workers/turn-stops/worker-presence-report.ts # one savepoint per real worker presence change, around orchestration DB writes that were already synchronous, so the report and its record commit together
-diff --git a/src/main/bots/bot-request-view.ts b/src/main/bots/bot-request-view.ts
-index 990342f1d73..002a410cd42 100644
---- a/src/main/bots/bot-request-view.ts
-+++ b/src/main/bots/bot-request-view.ts
-@@ -315,6 +315,8 @@ export const BOT_REQUEST_DROP_REASONS = [
+diff --git a/src/main/bots/requests/bot-request-view.ts b/src/main/bots/requests/bot-request-view.ts
+index d4ea4d8912b..5315727118a 100644
+--- a/src/main/bots/requests/bot-request-view.ts
++++ b/src/main/bots/requests/bot-request-view.ts
+@@ -307,6 +307,8 @@ export const BOT_REQUEST_DROP_REASONS = [
  ] as const
  export type BotRequestNoticeWhy =
    | 'ended'
@@ -24,7 +24,7 @@ index 990342f1d73..002a410cd42 100644
    | 'failed'
    | 'failed-continues'
    | (typeof BOT_REQUEST_DROP_REASONS)[number]
-@@ -343,17 +345,19 @@ export function botRequestUnansweredText(
+@@ -335,17 +337,19 @@ export function botRequestUnansweredText(
    const what =
      why === 'ended'
        ? `${bot} ended its turn without answering your ${record.purpose}`
@@ -56,10 +56,10 @@ index 990342f1d73..002a410cd42 100644
      ? `${what}, so do it yourself or tell ${record.fromBotName} that ${bot} couldn't take it.`
      : `${what}, so do it yourself or tell ${askersOf(record)} that ${bot} couldn't take it.`
 diff --git a/src/main/runtime/construction/orca-runtime-agent-questions.ts b/src/main/runtime/construction/orca-runtime-agent-questions.ts
-index a9d472905d4..3ea8815f07d 100644
+index 8a2668becf5..549ad3d7f04 100644
 --- a/src/main/runtime/construction/orca-runtime-agent-questions.ts
 +++ b/src/main/runtime/construction/orca-runtime-agent-questions.ts
-@@ -54,7 +54,8 @@ export abstract class OrcaRuntimeWithAgentQuestions extends OrcaRuntimeSidebarBa
+@@ -94,7 +94,8 @@ export abstract class OrcaRuntimeWithAgentQuestions extends OrcaRuntimeSidebarBa
        terminalOfPane: (paneKey) => this.getTerminalHandleForPaneKey(paneKey),
        subscribePtys: (listener) => this.terminalIdentity.handleTouches.listenPty(listener),
        subscribePanes: (listener) => this.agentTransitions.subscribe(listener),
@@ -124,18 +124,18 @@ index 1b81ccd33ad..ea7d1e98f08 100644
        : parsed
    const recipient = `dispatch:${params.dispatchId}`
 diff --git a/src/main/runtime/orchestration/mailbox/formatting/message-formatting.ts b/src/main/runtime/orchestration/mailbox/formatting/message-formatting.ts
-index 9983e1acc0c..dd75fbbf54b 100644
+index 0314928c915..01612164499 100644
 --- a/src/main/runtime/orchestration/mailbox/formatting/message-formatting.ts
 +++ b/src/main/runtime/orchestration/mailbox/formatting/message-formatting.ts
-@@ -11,6 +11,7 @@ import { ORCHESTRATION_LEGACY_RUN_ID } from '../../../../../shared/orchestration
- import type { OrchestrationCliCommand } from '../../workers/launch/orchestration-cli-command'
+@@ -12,6 +12,7 @@ import type { OrchestrationCliCommand } from '../../workers/launch/orchestration
  import type { OrchestrationMailContent } from '../../../../../shared/agent-session/journal/agent-session-message-source'
  import { offersReplyHint } from '../../../../../shared/orchestration/mailbox/background-wake-sender'
+ import { isTerminalHandle } from '../../../../../shared/terminal/terminal-handle-prefix'
 +import { questionNudgeTarget } from '../../../../../shared/orchestration/mailbox/nix-question-nudge-sender'
  import {
    formatReportFollowUpLine,
    type ReportFollowUpAction
-@@ -177,8 +178,10 @@ export function formatMessageBannerWithContent(
+@@ -182,8 +183,10 @@ export function formatMessageBannerWithContent(
        msg.to_handle.startsWith('run:') || msg.to_handle.startsWith('dispatch:')
          ? ''
          : ` --from ${msg.to_handle}`
@@ -149,17 +149,17 @@ index 9983e1acc0c..dd75fbbf54b 100644
    if (authority === 'current' && options.reportItem) {
 diff --git a/src/main/runtime/orchestration/mailbox/questions/nix-question-nudge.test.ts b/src/main/runtime/orchestration/mailbox/questions/nix-question-nudge.test.ts
 new file mode 100644
-index 00000000000..d30a753d251
+index 00000000000..e001d9ac13a
 --- /dev/null
 +++ b/src/main/runtime/orchestration/mailbox/questions/nix-question-nudge.test.ts
-@@ -0,0 +1,348 @@
+@@ -0,0 +1,350 @@
 +import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 +import { OrchestrationDb } from '../../db/orchestration-db'
 +import '../../db/contract-constants'
 +import '../../db/messages/mailbox-routing-page'
 +import '../../db/dispatch-row-writer'
 +import { QUESTION_NUDGE_SENDER } from '../../db/messages/message-orca-provenance'
-+import { botRequestUnansweredText, type BotRequestRecord } from '../../../../bots/bot-request-view'
++import { botRequestUnansweredText, type BotRequestRecord } from '../../../../bots/requests/bot-request-view'
 +import { reconcileQuestions } from './question-reconcile'
 +import { readQuestionPartyFacts, type QuestionPartyReads } from './question-party-facts'
 +import {
@@ -205,7 +205,8 @@ index 00000000000..d30a753d251
 +    chatReceiving: (mailbox) => (receiving && mailbox === CHAT ? SESSION : null),
 +    chatHandingOver: () => false,
 +    terminal: () => null,
-+    terminalHandingOver: () => false
++    terminalHandingOver: () => false,
++    botDeleted: () => false
 +  }
 +
 +  beforeEach(() => {
@@ -444,7 +445,8 @@ index 00000000000..d30a753d251
 +        chatReceiving: (mailbox) => (mailbox === CHAT ? SESSION : null),
 +        chatHandingOver: () => false,
 +        terminal: () => null,
-+        terminalHandingOver: () => false
++        terminalHandingOver: () => false,
++        botDeleted: () => false
 +      },
 +      notices: async () => (notice) => {
 +        told.push(notice.messageId)
@@ -503,7 +505,7 @@ index 00000000000..d30a753d251
 +})
 diff --git a/src/main/runtime/orchestration/mailbox/questions/nix-question-nudge.ts b/src/main/runtime/orchestration/mailbox/questions/nix-question-nudge.ts
 new file mode 100644
-index 00000000000..699f8493815
+index 00000000000..359bc723a2a
 --- /dev/null
 +++ b/src/main/runtime/orchestration/mailbox/questions/nix-question-nudge.ts
 @@ -0,0 +1,154 @@
@@ -513,7 +515,7 @@ index 00000000000..699f8493815
 +import type { OrchestrationDb } from '../../db/orchestration-db'
 +import { QUESTION_NUDGE_SENDER } from '../../db/messages/message-orca-provenance'
 +import { ORCA_SESSION_ADDRESS_PREFIX } from '../../../../../shared/agent-session/identity/orca-session-address-prefix'
-+import { botRequestView, type BotRequestRecord } from '../../../../bots/bot-request-view'
++import { botRequestView, type BotRequestRecord } from '../../../../bots/requests/bot-request-view'
 +import type { QuestionKind } from './question-reconcile'
 +import type { ChatStateReader } from '../../../../native-chat/agent-session-wire/observations/chat-turn-running'
 +
@@ -662,7 +664,7 @@ index 00000000000..699f8493815
 +      : null
 +}
 diff --git a/src/main/runtime/orchestration/mailbox/questions/question-reconcile.ts b/src/main/runtime/orchestration/mailbox/questions/question-reconcile.ts
-index dc4f4bd4fe3..8be97c0e682 100644
+index e53f735adde..fe0e3eb2aca 100644
 --- a/src/main/runtime/orchestration/mailbox/questions/question-reconcile.ts
 +++ b/src/main/runtime/orchestration/mailbox/questions/question-reconcile.ts
 @@ -11,6 +11,7 @@ import { runLifecycleWriteTransaction } from '../../db/lifecycle-write-transacti
@@ -673,7 +675,7 @@ index dc4f4bd4fe3..8be97c0e682 100644
  
  /** What a decision reads about a party (a taker key, or a linked worker's), read fresh by the caller. */
  export type QuestionPartyFacts = {
-@@ -260,23 +261,33 @@ export function reconcileQuestions(
+@@ -297,23 +298,33 @@ export function reconcileQuestions(
    db: OrchestrationDb,
    facts: QuestionPartyFacts,
    write: QuestionNoticeWriter,
@@ -758,10 +760,10 @@ index 7d210b334fb..8b931e34d22 100644
    const readPaneRow = install.readPaneRow
    backgroundHolds = readPaneRow
 diff --git a/src/main/runtime/orchestration/mailbox/questions/question-reconciler.ts b/src/main/runtime/orchestration/mailbox/questions/question-reconciler.ts
-index 4c73c98df29..a80a12e6b45 100644
+index 17e8a8a6f7e..87ee86aaf7e 100644
 --- a/src/main/runtime/orchestration/mailbox/questions/question-reconciler.ts
 +++ b/src/main/runtime/orchestration/mailbox/questions/question-reconciler.ts
-@@ -20,6 +20,7 @@ import {
+@@ -22,6 +22,7 @@ import {
    readQuestionPartyFacts,
    type QuestionPartyReads
  } from './question-party-facts'
@@ -769,7 +771,7 @@ index 4c73c98df29..a80a12e6b45 100644
  
  export type QuestionReconcilerDeps = {
    reads: QuestionPartyReads
-@@ -28,6 +29,9 @@ export type QuestionReconcilerDeps = {
+@@ -30,6 +31,9 @@ export type QuestionReconcilerDeps = {
    /** The taker key of a chat or terminal agent, from a live session id or a pty. */
    sessionParty(sessionId: string): string
    terminalParty(ptyId: string): string | null
@@ -779,7 +781,7 @@ index 4c73c98df29..a80a12e6b45 100644
  }
  
  type TerminalTaker = { ptyId: string; paneKeys: readonly string[]; awaitingTurn: Set<string> }
-@@ -263,9 +267,11 @@ export class QuestionReconciler {
+@@ -268,9 +272,11 @@ export class QuestionReconciler {
      const changes = new Set<string>()
      this.changing.add(changes)
      let write: QuestionNoticeWriter
@@ -791,7 +793,7 @@ index 4c73c98df29..a80a12e6b45 100644
        facts = await readQuestionPartyFacts(this.db, this.deps.reads, parties)
      } finally {
        this.changing.delete(changes)
-@@ -290,14 +296,19 @@ export class QuestionReconciler {
+@@ -295,14 +301,19 @@ export class QuestionReconciler {
        if (facts.running(taker) || !turnCanStart) {
          this.terminalTakers.get(taker)?.awaitingTurn.clear()
        }
@@ -813,7 +815,7 @@ index 4c73c98df29..a80a12e6b45 100644
      let unverified = false
      reconcileQuestions(
        this.db,
-@@ -310,7 +321,8 @@ export class QuestionReconciler {
+@@ -315,7 +326,8 @@ export class QuestionReconciler {
          unverified ||= result === 'unverified'
          return result
        },
@@ -824,12 +826,12 @@ index 4c73c98df29..a80a12e6b45 100644
      if (unverified) {
        this.unverified.add(taker)
 diff --git a/src/main/runtime/rpc/methods/orchestration/messaging/bot-question-notices.ts b/src/main/runtime/rpc/methods/orchestration/messaging/bot-question-notices.ts
-index f0d8a3a2d1c..ecf58e388e7 100644
+index 768907f6636..a845b14fd57 100644
 --- a/src/main/runtime/rpc/methods/orchestration/messaging/bot-question-notices.ts
 +++ b/src/main/runtime/rpc/methods/orchestration/messaging/bot-question-notices.ts
 @@ -13,6 +13,7 @@ import {
    type BotRequestNoticeWhy
- } from '../../../../../bots/bot-request-view'
+ } from '../../../../../bots/requests/bot-request-view'
  import { ensureSenderRecords, tellSender, tellSenderHeld } from './bot-request-sender-notice'
 +import { questionNudgeRead } from '../../../../orchestration/mailbox/questions/nix-question-nudge'
  
@@ -847,7 +849,7 @@ index f0d8a3a2d1c..ecf58e388e7 100644
        : 'unverified'
    }
 diff --git a/src/shared/agent-session/view/messages/folded-mail-card.ts b/src/shared/agent-session/view/messages/folded-mail-card.ts
-index d138da688a0..7f3eeb8bb2d 100644
+index 170d5fcae12..d87f0422ecd 100644
 --- a/src/shared/agent-session/view/messages/folded-mail-card.ts
 +++ b/src/shared/agent-session/view/messages/folded-mail-card.ts
 @@ -8,6 +8,7 @@ import { parseOrcaSessionAddress } from '../../identity/orca-session-address'
@@ -856,9 +858,9 @@ index d138da688a0..7f3eeb8bb2d 100644
  import { BACKGROUND_WAKE_SENDER } from '../../../orchestration/mailbox/background-wake-sender'
 +import { QUESTION_NUDGE_SENDER } from '../../../orchestration/mailbox/nix-question-nudge-sender'
  import { collapseRepeatedReplyPrefixes } from '../../../orchestration/mailbox/reply-subject'
+ import { createMailSenderLookup, mailSenderKey } from './mail-message-sender'
  import { agentMessageSavedKind } from './agent-message-presentation'
- import { mailPayloadDisplayText } from './mail-payload-display-text'
-@@ -16,7 +17,11 @@ export const FOLDED_MAIL_ICON_LIMIT = 5
+@@ -17,7 +18,11 @@ export const FOLDED_MAIL_ICON_LIMIT = 5
  
  const SUBJECT_PREFIX = 'Subject: '
  const BANNER_TYPE_RE = /\(([a-z_]+)\) ────$/

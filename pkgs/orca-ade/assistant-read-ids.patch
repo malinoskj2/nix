@@ -1,5 +1,5 @@
 diff --git a/src/cli/agents/agent-conversations.ts b/src/cli/agents/agent-conversations.ts
-index f852e927..44b40155 100644
+index bbaa6e7f66e..617d4e031a2 100644
 --- a/src/cli/agents/agent-conversations.ts
 +++ b/src/cli/agents/agent-conversations.ts
 @@ -71,6 +71,7 @@ export const AGENT_CONVERSATION_HANDLERS: Record<string, CommandHandler> = {
@@ -11,7 +11,7 @@ index f852e927..44b40155 100644
      })
      printResult(result, json, formatAgentRead)
 diff --git a/src/cli/agents/agent-send-compatibility.test.ts b/src/cli/agents/agent-send-compatibility.test.ts
-index 37ca8493..889fe426 100644
+index 1c0efcb059a..49fbd2b42e2 100644
 --- a/src/cli/agents/agent-send-compatibility.test.ts
 +++ b/src/cli/agents/agent-send-compatibility.test.ts
 @@ -1,3 +1,6 @@
@@ -19,9 +19,9 @@ index 37ca8493..889fe426 100644
 +import { tmpdir } from 'node:os'
 +import { join } from 'node:path'
  import { expect, it, vi } from 'vitest'
- import { ORCHESTRATION_REPLAY_ONLY_CONTRACT_VERSION } from '../../shared/orchestration/orchestration-runtime-capabilities'
+ import { ORCHESTRATION_REPLAY_ONLY_CONTRACT_VERSION } from '#shared/orchestration/orchestration-runtime-capabilities'
  import { buildRuntimeRequestEnvelope } from '../runtime/connection/runtime-request-envelope'
-@@ -144,3 +147,26 @@ it('never echoes --pairing-code secrets in follow-up output, while preserving --
+@@ -79,3 +82,26 @@ it('never echoes --pairing-code secrets in follow-up output, while preserving --
    expect(lines.join('\n')).toContain('--environment "local"')
    vi.restoreAllMocks()
  })
@@ -49,7 +49,7 @@ index 37ca8493..889fe426 100644
 +  }
 +})
 diff --git a/src/cli/agents/agent-send-wait.ts b/src/cli/agents/agent-send-wait.ts
-index 325dda13..bdcf9904 100644
+index 1026ac8eae0..bcc84679986 100644
 --- a/src/cli/agents/agent-send-wait.ts
 +++ b/src/cli/agents/agent-send-wait.ts
 @@ -1,5 +1,7 @@
@@ -61,7 +61,7 @@ index 325dda13..bdcf9904 100644
  import { printResult } from '../output/command-result-output'
  import { RuntimeClientError } from '../runtime/connection/types'
  import type { RuntimeClient } from '../runtime/client'
-@@ -16,11 +18,11 @@ import { ORCA_SESSION_ADDRESS_PREFIX } from '../../shared/agent-session/identity
+@@ -16,11 +18,11 @@ import { ORCA_SESSION_ADDRESS_PREFIX } from '#shared/agent-session/identity/orca
  
  /** `orca agent send` and `orca agent wait`: one message into a chat, then the end of its turn. */
  export const AGENT_SEND_WAIT_HANDLERS: Record<string, CommandHandler> = {
@@ -106,13 +106,13 @@ index 325dda13..bdcf9904 100644
  const SEND_OUTCOME_UNKNOWN_CODES = new Set([
    'runtime_timeout',
 diff --git a/src/cli/specs/agent-conversations.ts b/src/cli/specs/agent-conversations.ts
-index 20017c8c..da25e286 100644
+index 56370a589a5..25ef0f178f7 100644
 --- a/src/cli/specs/agent-conversations.ts
 +++ b/src/cli/specs/agent-conversations.ts
-@@ -32,12 +32,14 @@ export const AGENT_CONVERSATION_COMMAND_SPECS: CommandSpec[] = [
-   {
+@@ -38,12 +38,14 @@ export const AGENT_CONVERSATION_COMMAND_SPECS: CommandSpec[] = [
      path: ['agent', 'read'],
      summary: 'Read what an agent said, by its Orca session ID',
+     rootHelp: { section: 'Agents' },
 -    usage: 'orca agent read <id> [--limit <n>] [--json]',
 -    allowedFlags: [...GLOBAL_FLAGS, 'id', 'limit'],
 +    usage: 'orca agent read <id> [--limit <n>] [--ids] [--json]',
@@ -126,10 +126,10 @@ index 20017c8c..da25e286 100644
        'The output can start with a state for the latest turn this history records: `working` means it shows an unfinished turn, so its reply may not be there yet. A terminal agent that exited mid-turn may keep reading `working`; check `orca agent show`. No state means unknown, never done. `orca agent list` and `show` report the last state known to Orca, which may differ.',
        'A terminal agent can be read while Orca knows where its transcript is: while it is open, or asleep in a workspace. On Windows, a sleeping agent that ran in WSL can be read once its tab is reopened.'
      ],
-@@ -49,8 +51,8 @@ export const AGENT_CONVERSATION_COMMAND_SPECS: CommandSpec[] = [
-   {
+@@ -56,8 +58,8 @@ export const AGENT_CONVERSATION_COMMAND_SPECS: CommandSpec[] = [
      path: ['agent', 'send'],
      summary: 'Send a message to a chat agent, by its Orca session ID',
+     rootHelp: { section: 'Agents' },
 -    usage: 'orca agent send <id> <text> [--now] [--retry-request <id>] [--json]',
 -    allowedFlags: [...GLOBAL_FLAGS, 'id', 'text', 'now', 'retry-request'],
 +    usage: 'orca agent send <id> (<text> | --text-file <path>) [--now] [--retry-request <id>] [--json]',
@@ -138,7 +138,7 @@ index 20017c8c..da25e286 100644
      positionalArgs: ['id', 'text'],
      notes: [
 diff --git a/src/main/native-chat/agent-session-wire/host/structured-agent-session-conversation-reads.ts b/src/main/native-chat/agent-session-wire/host/structured-agent-session-conversation-reads.ts
-index bbfb067b..ed7581e1 100644
+index b79289ee418..cd627cdb884 100644
 --- a/src/main/native-chat/agent-session-wire/host/structured-agent-session-conversation-reads.ts
 +++ b/src/main/native-chat/agent-session-wire/host/structured-agent-session-conversation-reads.ts
 @@ -109,7 +109,7 @@ export function createStructuredAgentSessionConversationReads(context: () => Rea
@@ -161,7 +161,7 @@ index bbfb067b..ed7581e1 100644
        )
 diff --git a/src/main/native-chat/agent-session-wire/publication/history/agent-read-journal-page.test.ts b/src/main/native-chat/agent-session-wire/publication/history/agent-read-journal-page.test.ts
 new file mode 100644
-index 00000000..65f21486
+index 00000000000..6104784a5f8
 --- /dev/null
 +++ b/src/main/native-chat/agent-session-wire/publication/history/agent-read-journal-page.test.ts
 @@ -0,0 +1,351 @@
@@ -170,16 +170,16 @@ index 00000000..65f21486
 +import {
 +  messageFixture,
 +  target
-+} from '../../../agent-session-journal/journal-sql-message.test-fixture'
-+import { readJournalDomainHistoryFrame } from '../../../agent-session-journal/journal-domain-history-page'
-+import type { SqlAgentSessionJournal } from '../../../agent-session-journal/journal-sql-store'
++} from '../../../agent-session-journal/writing/journal-sql-message.test-fixture'
++import { readJournalDomainHistoryFrame } from '../../../agent-session-journal/history/journal-domain-history-page'
++import type { SqlAgentSessionJournal } from '../../../agent-session-journal/store/journal-sql-store'
 +import type { AgentJournalRenderItem } from '../../../../../shared/agent-session/journal/agent-session-journal-types'
 +import { CLIENT_HISTORY_READER } from './agent-session-item-wire-form'
 +import { readAgentJournalPage } from './agent-read-journal-page'
 +import { journalSqlReads } from '../../../agent-session-journal/journal-sql-reads'
 +import { readJournalSqlPoint } from '../../../agent-session-journal/journal-sql-point-read'
 +import type { JournalSubmissionInput } from '../../../agent-session-journal/journal-store-contracts'
-+import type { JournalWriterOperation } from '../../../agent-session-journal/journal-writer-command'
++import type { JournalWriterOperation } from '../../../agent-session-journal/writing/journal-writer-command'
 +import { lifecycleFacts } from '../../../agent-session-journal/journal-domain-lifecycle.test-fixture'
 +import { agentSessionSendBodyFingerprint } from '../../../../../shared/agent-session/requests/structured-agent-session-send-mutation'
 +
@@ -517,7 +517,7 @@ index 00000000..65f21486
 +  ])
 +})
 diff --git a/src/main/native-chat/agent-session-wire/publication/history/agent-read-journal-page.ts b/src/main/native-chat/agent-session-wire/publication/history/agent-read-journal-page.ts
-index 9006d92c..ab39423b 100644
+index f2e196bba13..b943e71e1d0 100644
 --- a/src/main/native-chat/agent-session-wire/publication/history/agent-read-journal-page.ts
 +++ b/src/main/native-chat/agent-session-wire/publication/history/agent-read-journal-page.ts
 @@ -2,10 +2,17 @@ import type { AgentReadEntry } from '../../../../../shared/agent-conversations/a
@@ -537,7 +537,7 @@ index 9006d92c..ab39423b 100644
 +import { journalSubmissionIsPersonal } from '../../../agent-session-journal/submissions/journal-submission-fold'
  import type { AgentStatusState } from '../../../../../shared/agent-status/contracts/agent-status-types'
  import { readAgentJournalTurnOutcome } from '../../../../../shared/agent-session/lifecycle/records/agent-session-turn-record'
- import type { SqlAgentSessionJournal } from '../../../agent-session-journal/journal-sql-store'
+ import type { SqlAgentSessionJournal } from '../../../agent-session-journal/store/journal-sql-store'
 @@ -22,13 +29,17 @@ export type AgentReadJournalPage = {
    entries: AgentReadEntry[]
    limited: boolean
@@ -793,7 +793,7 @@ index 9006d92c..ab39423b 100644
      return shown
    }
 diff --git a/src/main/runtime/agent-conversations/agent-conversation-read.ts b/src/main/runtime/agent-conversations/agent-conversation-read.ts
-index 4df475fa..244068d4 100644
+index 4df475fa3c7..244068d48a7 100644
 --- a/src/main/runtime/agent-conversations/agent-conversation-read.ts
 +++ b/src/main/runtime/agent-conversations/agent-conversation-read.ts
 @@ -29,7 +29,7 @@ import {
@@ -843,20 +843,20 @@ index 4df475fa..244068d4 100644
  }
  
 diff --git a/src/main/runtime/agent-conversations/agent-conversation-send-wait.test.ts b/src/main/runtime/agent-conversations/agent-conversation-send-wait.test.ts
-index 1a27eb62..66c366d8 100644
+index 5d75a369eb5..1a1a0ad8629 100644
 --- a/src/main/runtime/agent-conversations/agent-conversation-send-wait.test.ts
 +++ b/src/main/runtime/agent-conversations/agent-conversation-send-wait.test.ts
-@@ -9,6 +9,7 @@ import { agentJournalSubmissionKey } from '../../../shared/agent-session/journal
- import { testOrcaSessionId } from '../../../shared/agent-session/identity/orca-session-address-test-fixture'
+@@ -5,6 +5,7 @@ import { afterEach, expect, it, vi } from 'vitest'
+ import { ORCHESTRATION_REPLAY_ONLY_CONTRACT_VERSION } from '../../../shared/orchestration/orchestration-runtime-capabilities'
  import { structuredAgentSessionMessageSendMutation } from '../../../shared/agent-session/requests/structured-agent-session-send-mutation'
  import type {
 +  AgentReadResult,
    AgentSendReceipt,
    AgentSendResult,
    AgentWaitResult
-@@ -907,3 +908,28 @@ it('returns within the deadline under reader contention and propagates abort int
-     reason: 'unread'
-   })
+@@ -490,3 +491,28 @@ it('epoch fencing refuses an unadmitted retry after rewind, but replays an admit
+     journal.submissions.filter((entry) => entry.clientMessageId === checkpointB.chat.operationId)
+   ).toHaveLength(1)
  })
 +
 +it('a send’s operation ID is the owner request a read with IDs returns, sent at once or queued', async () => {
@@ -884,10 +884,10 @@ index 1a27eb62..66c366d8 100644
 +  expect(page.newestOwnerRequest).toBe(`orca:${queued}`)
 +})
 diff --git a/src/shared/agent-conversations/agent-conversation-contracts.ts b/src/shared/agent-conversations/agent-conversation-contracts.ts
-index 87a6d159..bfed8686 100644
+index 3a519da3d6a..8db10c19006 100644
 --- a/src/shared/agent-conversations/agent-conversation-contracts.ts
 +++ b/src/shared/agent-conversations/agent-conversation-contracts.ts
-@@ -39,7 +39,16 @@ export type AgentShowResult = {
+@@ -46,7 +46,16 @@ export type AgentShowResult = {
  export type AgentReadTool = { name: string; state?: string }
  
  /** Every entry may say `shortened`: its text was cut to fit one reply; the app keeps it whole. */
@@ -905,7 +905,7 @@ index 87a6d159..bfed8686 100644
  
  type AgentReadEntryBody =
    /** `tools`: the tool calls a transcript message made, folded into its one entry. */
-@@ -62,6 +71,9 @@ export type AgentReadResult = {
+@@ -69,6 +78,9 @@ export type AgentReadResult = {
    entries: AgentReadEntry[]
    /** Conversation content was omitted or an entry was shortened. */
    limited: boolean
@@ -916,7 +916,7 @@ index 87a6d159..bfed8686 100644
  
  export const AGENT_READ_DEFAULT_LIMIT = 20
 diff --git a/src/shared/rpc-contract/agent-conversation-params.ts b/src/shared/rpc-contract/agent-conversation-params.ts
-index f259091c..91fdcd53 100644
+index f259091c1fd..91fdcd53674 100644
 --- a/src/shared/rpc-contract/agent-conversation-params.ts
 +++ b/src/shared/rpc-contract/agent-conversation-params.ts
 @@ -25,6 +25,7 @@ export const AgentShowParams = lazyZodSchema(() =>

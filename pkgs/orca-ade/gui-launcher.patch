@@ -1,8 +1,8 @@
 diff --git a/src/cli/runtime/launch.ts b/src/cli/runtime/launch.ts
-index a584aa5ed2b..01377838b35 100644
+index ca0aa31e55d..146e807edf3 100644
 --- a/src/cli/runtime/launch.ts
 +++ b/src/cli/runtime/launch.ts
-@@ -66,6 +66,7 @@ import {
+@@ -67,6 +67,7 @@ import {
    shouldRedactSupervisedStdout,
    type ServeSpawnChild
  } from './serve/startup/serve-pairing-redaction'
@@ -10,7 +10,7 @@ index a584aa5ed2b..01377838b35 100644
  
  const STARTUP_ABORT_MS = 30_000
  
-@@ -104,12 +105,15 @@ export function launchOrcaApp(): void {
+@@ -112,12 +113,15 @@ export function launchOrcaApp(): void {
        }
      }
  
@@ -23,11 +23,11 @@ index a584aa5ed2b..01377838b35 100644
        appLaunchEnv(),
        userDataPath
      )
--    spawnDetached(process.execPath, pinned.args, { env: pinned.env })
-+    spawnDetached(executable, pinned.args, { env: pinned.env })
-     return
-   }
- 
+-    spawnDetached(process.execPath, pinned.args, {
++    spawnDetached(executable, pinned.args, {
+       cwd: resolveAppChildCwd(userDataPath),
+       env: pinned.env
+     })
 diff --git a/src/cli/runtime/nix-gui-launcher.test.ts b/src/cli/runtime/nix-gui-launcher.test.ts
 new file mode 100644
 index 00000000000..2491c975fa1

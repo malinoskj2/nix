@@ -74,10 +74,10 @@ index b978fb73e9f..af315652f1c 100644
 +    : environment
 +}
 diff --git a/src/main/runtime/agent-session/installation/runtime-structured-agent-host.ts b/src/main/runtime/agent-session/installation/runtime-structured-agent-host.ts
-index 4087e8871b0..f6c9e4a6d1e 100644
+index e4eeeff299a..60a60c166dd 100644
 --- a/src/main/runtime/agent-session/installation/runtime-structured-agent-host.ts
 +++ b/src/main/runtime/agent-session/installation/runtime-structured-agent-host.ts
-@@ -7,9 +7,8 @@ import {
+@@ -8,9 +8,8 @@ import {
    startLocalAgentSessionRecordStoreOpen,
    type AgentSessionRecordStoreStartupOpen
  } from '../records/local-agent-session-record-store-startup-open'
@@ -88,7 +88,7 @@ index 4087e8871b0..f6c9e4a6d1e 100644
  import { overlayEnvironmentVariables } from '../../../../shared/shell/launch/environment-overlay'
  import type { GlobalSettings } from '../../../../shared/settings/global-settings-types'
  import { ensureStructuredAgentModelCatalogOwner } from '../model-catalog/structured-agent-model-catalog-wiring'
-@@ -95,15 +94,9 @@ export abstract class RuntimeStructuredAgentHost extends OrcaRuntimeWithStartTui
+@@ -92,15 +91,9 @@ export abstract class RuntimeStructuredAgentHost extends RuntimeAgentLaunchServi
        Partial<Pick<GlobalSettings, 'agentCmdOverrides'>>,
      location?: AgentSessionExecutionLocation
    ) {
@@ -105,7 +105,7 @@ index 4087e8871b0..f6c9e4a6d1e 100644
        process.platform
      )
    }
-@@ -144,7 +137,17 @@ export abstract class RuntimeStructuredAgentHost extends OrcaRuntimeWithStartTui
+@@ -144,7 +137,17 @@ export abstract class RuntimeStructuredAgentHost extends RuntimeAgentLaunchServi
        resolveClaudeAuthPolicy: () => claudeStructuredAuthPolicyForSettings(getSettings()),
        resolveAgentLaunchEnv: (agent, location) =>
          isTuiAgent(agent) ? this.structuredAgentLaunchEnv(agent, getSettings(), location) : {},
@@ -125,12 +125,12 @@ index 4087e8871b0..f6c9e4a6d1e 100644
        bindClaudeRateLimits: (home, accountId) =>
          this.accounts.usageRateLimits()?.bindClaudeRateLimits(home, accountId),
 diff --git a/src/main/runtime/agent-session/installation/structured-agent-session-runtime-contract.ts b/src/main/runtime/agent-session/installation/structured-agent-session-runtime-contract.ts
-index cdb4c14eaf3..32e115f03d9 100644
+index f839a2543bf..d0eb0a0c2fd 100644
 --- a/src/main/runtime/agent-session/installation/structured-agent-session-runtime-contract.ts
 +++ b/src/main/runtime/agent-session/installation/structured-agent-session-runtime-contract.ts
-@@ -96,7 +96,10 @@ export type StructuredAgentSessionRuntimeDeps = StructuredAgentSessionTransportO
+@@ -105,7 +105,10 @@ export type StructuredAgentSessionRuntimeDeps = StructuredAgentSessionTransportO
    /** Optional per-session env defaults (e.g. Project envVars & granted secrets for a Bot). */
-   resolveSessionEnv?: (record: AgentSessionRecord) => Promise<Record<string, string>>
+   resolveSessionEnv?: SessionEnvResolver
    /** The settings a per-agent Command override is read from, for the same agents. */
 -  resolveAgentCommandSettings?: () => StructuredAgentCommandSettings
 +  resolveAgentCommandSettings?: (
@@ -141,7 +141,7 @@ index cdb4c14eaf3..32e115f03d9 100644
    resolveSessionInstructions?: (
      record: AgentSessionRecord,
 diff --git a/src/main/runtime/agent-session/launch/nix-generated-host-bot-launch.test.ts b/src/main/runtime/agent-session/launch/nix-generated-host-bot-launch.test.ts
-index c9f47b2970c..e054f01f64f 100644
+index c9f47b2970c..a564ee86d86 100644
 --- a/src/main/runtime/agent-session/launch/nix-generated-host-bot-launch.test.ts
 +++ b/src/main/runtime/agent-session/launch/nix-generated-host-bot-launch.test.ts
 @@ -1,15 +1,20 @@
@@ -281,10 +281,10 @@ index 284066f78da..095e695fcf6 100644
    resolveInstructions?: StructuredAgentLaunchSources['resolveInstructions']
    refreshAfterMissingProgram?: (askedAt: number) => Promise<void>
 diff --git a/src/main/runtime/agent-session/launch/structured-agent-launch-composition.ts b/src/main/runtime/agent-session/launch/structured-agent-launch-composition.ts
-index 1253f56c4bf..ca7888dc451 100644
+index cbc9b785196..0d4b070a4de 100644
 --- a/src/main/runtime/agent-session/launch/structured-agent-launch-composition.ts
 +++ b/src/main/runtime/agent-session/launch/structured-agent-launch-composition.ts
-@@ -40,7 +40,10 @@ export type StructuredAgentLaunchSources = {
+@@ -41,7 +41,10 @@ export type StructuredAgentLaunchSources = {
    /** Selected managed Codex account home for non-Codex chat spawns; null leaves CODEX_HOME untouched. */
    prepareSelectedCodexHomeForChat?: () => Promise<string | null>
    logger?: Pick<StructuredAgentSessionLogger, 'warn'>
@@ -296,7 +296,7 @@ index 1253f56c4bf..ca7888dc451 100644
    prepareVisuals?: visuals.PrepareNativeChatVisuals
    /** Standing instructions the agent's own system prompt carries for this session; null adds none. */
    resolveInstructions?: (
-@@ -239,7 +242,9 @@ async function composedPart<L>(
+@@ -242,7 +245,9 @@ async function composedPart<L>(
      ),
      linkedSkillsRefused: (linkedSkills) =>
        sources.reportLinkedSkills?.(record.sessionId, linkedSkills),

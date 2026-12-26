@@ -23,7 +23,7 @@ index 5917698ca70..aa07f58f682 100644
            onCommandFinished: (exitCode) =>
              this.emitFact(sessionId, { kind: 'command-finished', exitCode }),
 diff --git a/src/main/providers/pty/events.ts b/src/main/providers/pty/events.ts
-index 10f36554c50..64527325c2e 100644
+index 681e86ab283..b72a2c55471 100644
 --- a/src/main/providers/pty/events.ts
 +++ b/src/main/providers/pty/events.ts
 @@ -12,6 +12,7 @@ export type PtyDataEvent = {
@@ -99,41 +99,17 @@ index 00000000000..3090be92589
 +  })
 +
 +})
-diff --git a/src/main/runtime/terminal/output/terminal-title-tracker.ts b/src/main/runtime/terminal/output/terminal-title-tracker.ts
-index 02d2d5fd85a..f3c771d4c9a 100644
---- a/src/main/runtime/terminal/output/terminal-title-tracker.ts
-+++ b/src/main/runtime/terminal/output/terminal-title-tracker.ts
-@@ -70,6 +70,9 @@ export abstract class OrcaRuntimeWithGetUnpersistedTrackedTitleForPty extends Or
-     }
-     const tracker = createTerminalTitleTracker(
-       {
-+        onContainerReport: (name) => {
-+          this.recordTerminalSideEffectFact(ptyId, { kind: 'container', name })
-+        },
-         onTitle: (normalizedTitle, rawTitle, meta) => {
-           const live = this.ptyTitleTrackersByPtyId.get(ptyId)
-           const gateKey = this.makeDecorativeTitleGateKey(rawTitle, normalizedTitle)
-diff --git a/src/main/runtime/terminal/output/terminal-transient-facts.ts b/src/main/runtime/terminal/output/terminal-transient-facts.ts
-index 94bc2d21699..22b87fa421a 100644
---- a/src/main/runtime/terminal/output/terminal-transient-facts.ts
-+++ b/src/main/runtime/terminal/output/terminal-transient-facts.ts
-@@ -110,6 +110,15 @@ export abstract class OrcaRuntimeWithEmitDaemonPtyTransientFact extends OrcaRunt
-    *  between chunks, so recordTerminalSideEffectFact emits it immediately. */
-   emitDaemonPtyTransientFact(ptyId: string, fact: PtyTransientFact): void {
-     switch (fact.kind) {
-+      case 'container': {
-+        const tracker = this.ptyTitleTrackersByPtyId.get(ptyId)?.tracker
-+        if (tracker) {
-+          tracker.reportContainerName(fact.name)
-+        } else {
-+          this.recordTerminalSideEffectFact(ptyId, fact)
-+        }
-+        return
-+      }
-       case 'bell':
-         this.recordTerminalSideEffectFact(ptyId, { kind: 'bell' })
-         return
-@@ -260,7 +269,8 @@ export abstract class OrcaRuntimeWithEmitDaemonPtyTransientFact extends OrcaRunt
+diff --git a/src/main/runtime/terminal/output/terminal-side-effects.ts b/src/main/runtime/terminal/output/terminal-side-effects.ts
+index 439c6d00a9f..608bc37abaf 100644
+--- a/src/main/runtime/terminal/output/terminal-side-effects.ts
++++ b/src/main/runtime/terminal/output/terminal-side-effects.ts
+@@ -128,4 +128,4 @@ export class TerminalSideEffects {
+-  /** Title-only replay batch for renderer (re)attach — the no-attention-replay
++  /** Title and container replay batch for renderer (re)attach — the no-attention-replay
+    *  rule: snapshots restore title state, never historical bells/completions. */
+   titleSnapshot(ptyId: string): TerminalSideEffectBatch | null {
+     const tracker = this.host.trackers().get(ptyId)?.tracker
+@@ -138,7 +138,8 @@ export class TerminalSideEffects {
        recordTitle && (normalizedTitle === null || !isCursorNativeAgentTitle(recordTitle))
          ? recordTitle
          : null
@@ -143,8 +119,8 @@ index 94bc2d21699..22b87fa421a 100644
        return null
      }
      return {
-@@ -268,11 +278,18 @@ export abstract class OrcaRuntimeWithEmitDaemonPtyTransientFact extends OrcaRunt
-       seq: this.ptyOutputSequenceById.get(ptyId) ?? 0,
+@@ -146,11 +147,18 @@ export class TerminalSideEffects {
+       seq: this.host.getOutputSequence(ptyId),
        replay: true,
        facts: [
 -        {
@@ -165,8 +141,42 @@ index 94bc2d21699..22b87fa421a 100644
 +            ]
 +          : [])
        ],
-       ...this.resolveTerminalSideEffectAttribution(ptyId)
+       ...this.host.paneOf(ptyId)
      }
+diff --git a/src/main/runtime/terminal/output/terminal-title-tracker.ts b/src/main/runtime/terminal/output/terminal-title-tracker.ts
+index 4e319d39672..41f30b2f7c0 100644
+--- a/src/main/runtime/terminal/output/terminal-title-tracker.ts
++++ b/src/main/runtime/terminal/output/terminal-title-tracker.ts
+@@ -122,6 +122,9 @@ export abstract class OrcaRuntimeWithGetUnpersistedTrackedTitleForPty extends Or
+     }
+     const tracker = createTerminalTitleTracker(
+       {
++        onContainerReport: (name) => {
++          this.terminalSideEffects.record(ptyId, { kind: 'container', name })
++        },
+         onTitle: (normalizedTitle, rawTitle, meta) => {
+           const live = this.ptyTitleTrackersByPtyId.get(ptyId)
+           const gateKey = this.makeDecorativeTitleGateKey(rawTitle, normalizedTitle)
+diff --git a/src/main/runtime/terminal/output/terminal-transient-facts.ts b/src/main/runtime/terminal/output/terminal-transient-facts.ts
+index 6e76307517f..1002933f216 100644
+--- a/src/main/runtime/terminal/output/terminal-transient-facts.ts
++++ b/src/main/runtime/terminal/output/terminal-transient-facts.ts
+@@ -113,6 +113,15 @@ export abstract class OrcaRuntimeWithEmitDaemonPtyTransientFact extends OrcaRunt
+    *  between chunks, so terminalSideEffects emits it immediately. */
+   emitDaemonPtyTransientFact(ptyId: string, fact: PtyTransientFact): void {
+     switch (fact.kind) {
++      case 'container': {
++        const tracker = this.ptyTitleTrackersByPtyId.get(ptyId)?.tracker
++        if (tracker) {
++          tracker.reportContainerName(fact.name)
++        } else {
++          this.terminalSideEffects.record(ptyId, fact)
++        }
++        return
++      }
+       case 'bell':
+         this.terminalSideEffects.record(ptyId, { kind: 'bell' })
+         return
 diff --git a/src/renderer/src/components/TerminalContainerBadge.fixture.tsx b/src/renderer/src/components/TerminalContainerBadge.fixture.tsx
 new file mode 100644
 index 00000000000..5d3e7c84788
@@ -377,7 +387,7 @@ index 00000000000..1f29fabcfed
 +  return <ContainerBadge names={names} className={className} />
 +}
 diff --git a/src/renderer/src/components/dashboard/DashboardAgentRow.tsx b/src/renderer/src/components/dashboard/DashboardAgentRow.tsx
-index d9e44639424..62f98452088 100644
+index 5cb4633f1a2..c701714fc0e 100644
 --- a/src/renderer/src/components/dashboard/DashboardAgentRow.tsx
 +++ b/src/renderer/src/components/dashboard/DashboardAgentRow.tsx
 @@ -1,3 +1,4 @@
@@ -394,7 +404,7 @@ index d9e44639424..62f98452088 100644
            // Why: title and chip split only what the fixed controls leave, so neither can push out the Send button.
            <span className="flex min-w-0 flex-1 items-center gap-1.5">
 diff --git a/src/renderer/src/components/sidebar/workspace-card/activity/worktree-card-compact-agent-row.tsx b/src/renderer/src/components/sidebar/workspace-card/activity/worktree-card-compact-agent-row.tsx
-index c079907d499..8fc487593d9 100644
+index f3751e4e219..3d4142f3e3d 100644
 --- a/src/renderer/src/components/sidebar/workspace-card/activity/worktree-card-compact-agent-row.tsx
 +++ b/src/renderer/src/components/sidebar/workspace-card/activity/worktree-card-compact-agent-row.tsx
 @@ -1,3 +1,4 @@
@@ -402,7 +412,7 @@ index c079907d499..8fc487593d9 100644
  import React, { useCallback, useState } from 'react'
  import { DashboardAgentChildDisclosure } from '@/components/dashboard/rows/DashboardAgentChildDisclosure'
  import { AGENT_ROW_TITLE_BESIDE_MODEL_CHIP } from '@/components/dashboard/rows/agent-row-title-floor'
-@@ -288,6 +289,7 @@ export const CompactAgentRow = React.memo(function CompactAgentRow({
+@@ -305,6 +306,7 @@ export const CompactAgentRow = React.memo(function CompactAgentRow({
              progress={presentation.progress}
              unread={isUnvisited}
            />
@@ -431,7 +441,7 @@ index f0bf6620ee3..93fd9568907 100644
 +  )
  }
 diff --git a/src/renderer/src/components/tab-bar/terminal-tabs/TerminalTabLeadingIcon.tsx b/src/renderer/src/components/tab-bar/terminal-tabs/TerminalTabLeadingIcon.tsx
-index 84429a18216..7f6ca2c7a3d 100644
+index 148753c68d0..bfe4fd46cea 100644
 --- a/src/renderer/src/components/tab-bar/terminal-tabs/TerminalTabLeadingIcon.tsx
 +++ b/src/renderer/src/components/tab-bar/terminal-tabs/TerminalTabLeadingIcon.tsx
 @@ -1,3 +1,5 @@
@@ -440,7 +450,7 @@ index 84429a18216..7f6ca2c7a3d 100644
  import { AgentStateDot } from '@/components/agent/status/AgentStateDot'
  import { AgentIcon } from '@/components/agent/icons/AgentIcon'
  import { cn } from '@/lib/class-names'
-@@ -46,7 +48,17 @@ function TerminalTabAgentIdentityIcon({
+@@ -45,7 +47,17 @@ function TerminalTabAgentIdentityIcon({
    )
  }
  
@@ -503,7 +513,7 @@ index c13db1c2db5..4984808955c 100644
            }
          })
 diff --git a/src/renderer/src/components/terminal-pane/titles/TerminalPaneHeaderOverlay.tsx b/src/renderer/src/components/terminal-pane/titles/TerminalPaneHeaderOverlay.tsx
-index 6f99d6376a7..49c0278db12 100644
+index cba276c4c48..09a9d20d0e7 100644
 --- a/src/renderer/src/components/terminal-pane/titles/TerminalPaneHeaderOverlay.tsx
 +++ b/src/renderer/src/components/terminal-pane/titles/TerminalPaneHeaderOverlay.tsx
 @@ -1,3 +1,4 @@
