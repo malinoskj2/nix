@@ -13,6 +13,7 @@
     ../features/cli.nix
     ../features/desktop.nix
     ../features/discord-context.nix
+    ../features/dory2.nix
     ../features/dev.nix
     ../features/native.nix
     ../features/personal.nix

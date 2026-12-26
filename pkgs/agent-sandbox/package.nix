@@ -204,6 +204,7 @@ let
   full = variant == "home";
   arxiv = callPackage ../arxiv-mcp-server/settings.nix { };
   artcraft = callPackage ./artcraft.nix { };
+  dory = import ../dory2/settings.nix;
   inherit (stdenv.hostPlatform) isx86_64;
   dynamicLinker = baseNameOf stdenv.cc.bintools.dynamicLinker;
   # Where an FHS distribution keeps the loader prebuilt binaries name.
@@ -371,6 +372,7 @@ let
       }
       // lib.optionalAttrs full {
         venice-e2ee.settings.apiKey = "agent-egress-placeholder";
+        inherit (dory.opencode.providers) local-dory;
       };
       mcp.servers = {
         signup = {
@@ -822,6 +824,7 @@ let
       local-models
       media-transcribe
       qwen-prompt.opencode
+      (writeShellScriptBin "opencode2" ''exec ${lib.getExe qwen-prompt.opencode} "$@"'')
       qwen-prompt
       re-toolkit
       reddit-answers

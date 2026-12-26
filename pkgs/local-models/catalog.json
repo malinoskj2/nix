@@ -175,7 +175,7 @@
       "store": "media",
       "dependencies": [],
       "compatibility": "unverified",
-      "loader": "Dory-enabled vLLM on NVIDIA Blackwell. Use the leased Transformers checkpoint with native NVFP4 and MXFP8 mixed weight kernels.",
+      "loader": "Dory-enabled vLLM on NVIDIA Blackwell. Use the leased Transformers checkpoint with packed NVFP4 and MXFP8 Marlin kernels.",
       "extras": {
         "usage": "usage/dory2-4b-nvfp4.md"
       },

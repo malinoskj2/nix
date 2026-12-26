@@ -35,6 +35,10 @@ if [[ -d /run/basalt-a3b-bridge ]]; then
   socat TCP-LISTEN:8742,bind=127.0.0.1,fork,reuseaddr UNIX-CONNECT:/run/basalt-a3b-bridge/http.sock \
     >"$log_dir/basalt-a3b.log" 2>&1 &
 fi
+if [[ -d /run/dory2 ]]; then
+  socat TCP-LISTEN:8744,bind=127.0.0.1,fork,reuseaddr UNIX-CONNECT:/run/dory2/http.sock \
+    >"$log_dir/dory2.log" 2>&1 &
+fi
 # OpenCode's venice-e2ee provider. The proxy starts on the first connection and exits when idle.
 if [[ -n ${AGENT_SANDBOX_VENICE_E2EE:-} ]]; then
   venice_e2ee_env=()

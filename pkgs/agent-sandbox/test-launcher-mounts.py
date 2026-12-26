@@ -1326,9 +1326,18 @@ require('node:module').syncBuiltinESMExports()
         self.assertNotIn(str(self.root / "run/basalt-a3b,"), joined)
         self.assertNotIn("8742", joined)
 
+    def test_home_variant_mounts_only_the_dory_bridge_directory_when_available(self):
+        bridge = self.root / "run/dory2"
+        bridge.mkdir(mode=0o700)
+        argv, _ = self.launched()
+        self.assertIn(f"type=bind,src={bridge},dst=/run/dory2,readonly", argv)
+        self.assertNotIn("8744", "\n".join(argv))
+
     def test_work_variant_leaves_out_the_gpu_steam_and_models(self):
+        (self.root / "run/dory2").mkdir(mode=0o700)
         argv, volumes = self.launched(env={"AGENT_SANDBOX_VARIANT": "work"})
         self.assertFalse(any("basalt-a3b" in value for value in argv))
+        self.assertFalse(any("/run/dory2" in value for value in argv))
         self.assertNotIn("nvidia.com/gpu=all", argv)
         self.assertFalse(any(value.startswith(("MODEL_ROOT=", "HF_HUB_CACHE=", "CUDA_")) for value in argv))
         for path in (".local/share/unreal-engine", ".cache/img2char3d", ".local/share/Steam/steamapps/common"):
