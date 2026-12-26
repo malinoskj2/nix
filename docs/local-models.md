@@ -334,7 +334,8 @@ applying cleanup with `local-models retire-ssd --apply`. The cleanup
 checks tier leases, open files, and archive paths and sizes. Exclusive
 legacy snapshot blobs are replaced with links to their archived files
 so existing snapshot paths keep working. Shared payloads, including the
-GMFSS RIFE checkpoint, stay available on the SSD.
+GMFSS RIFE checkpoint, stay available on the SSD. The preview reports
+verified retention separately from deferrals that need investigation.
 
 See [systemd.path](https://www.freedesktop.org/software/systemd/man/latest/systemd.path.html)
 for its post-exit check and
