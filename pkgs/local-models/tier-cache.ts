@@ -6,10 +6,12 @@ import type { FileHandle } from 'node:fs/promises'
 import { basename, dirname, join, relative } from 'node:path'
 import { z } from 'zod'
 
-import { aliasName, generatedPackAlias, isPackaged, validate, viewIdentity } from './catalog.ts'
+import { aliasName, wantedAliases, generatedPackAlias, isPackaged, validate, viewIdentity } from './catalog.ts'
 import type { Catalog, Entry, TierConfig } from './catalog.ts'
 import { heldUntil, unlessHeld } from './holds.ts'
 import { cachePathsInUse } from './prune.ts'
+import { retireLegacySnapshots, ssdRetirements } from './ssd-retirement.ts'
+import type { RetirementLog, RetirementMode } from './ssd-retirement.ts'
 import { reportStaging, stagingMarker } from './staging.ts'
 import type { StagingMarker } from './staging.ts'
 import { atomicJson, children, hasCode, link, lockFile, mountIdentity, PinnedDirectory, pinMount, readJson, statIfPresent, tryLockExisting, withLock, within } from './storage.ts'
@@ -942,7 +944,10 @@ async function copyIdleSince(copy: Copy, current: View | undefined, usage: Reado
 }
 
 // Takes both leases and re-checks for open or mapped files before removing a copy; false leaves it in place.
-async function evictCopy(tier: Tier, directory: PinnedDirectory, copy: Copy, context: Context): Promise<boolean> {
+async function evictCopy(tier: Tier, directory: PinnedDirectory, copy: Copy, context: Context, options: {
+  readonly authorize?: () => Promise<boolean>
+  readonly preview?: boolean
+} = {}): Promise<boolean> {
   const leases: FileHandle[] = []
   try {
     if ((await cachePathsInUse([evictionPath(directory, copy)])).size > 0) return false
@@ -952,15 +957,17 @@ async function evictCopy(tier: Tier, directory: PinnedDirectory, copy: Copy, con
     const copyLease = await tryLockExisting(join(directory.path, copyName(copy), copyMarker), 'try-exclusive')
     if (copyLease === undefined) return false
     leases.push(copyLease)
+    if (options.authorize !== undefined && !(await options.authorize())) return false
     // A loader may have opened or mapped the copy between the first check and the leases.
     if ((await cachePathsInUse([evictionPath(directory, copy)])).size > 0) return false
     await verifyTier(tier)
     const trash = join(directory.path, `.discard-${randomUUID()}`)
     const removed = await unlessHeld(context.root, [copy.alias], async () => {
-      await rename(join(directory.path, basename(copy.path)), trash)
+      if (!options.preview) await rename(join(directory.path, basename(copy.path)), trash)
       return true
     })
     if (removed === undefined) return false
+    if (options.preview) return true
     await unpublishCopy(tier, copy, context).catch((error: unknown) => { cacheDiagnostic(tier.name, error) })
     await rm(trash, { recursive: true }).catch((error: unknown) => { cacheDiagnostic(tier.name, error) })
     return true
@@ -1008,6 +1015,129 @@ export async function evictIdle(root: string, catalog: Catalog, idleDays: number
     }
     return evicted
   }))
+}
+
+async function hasArchivedCopy(root: string, media: string, copy: Copy): Promise<boolean> {
+  if (copy.generated || copy.inventory === undefined) return false
+  const view = join(root, 'views', copy.alias, copy.key)
+  const files = Object.entries(copy.inventory)
+  if (files.length === 0 || files.reduce((bytes, [, size]) => bytes + size, 0) !== copy.bytes) return false
+  const current = await inventory(modelPath(copy))
+  if (Object.keys(current).length !== files.length) return false
+  for (const [file, size] of files) {
+    if (!within(join(view, file), view) || current[file] !== size) return false
+    const path = await realpath(join(view, file)).catch(() => undefined)
+    if (path === undefined || !within(path, media)) return false
+    const info = await statIfPresent(path)
+    if (!info?.isFile() || info.size !== BigInt(size)) return false
+  }
+  return true
+}
+
+export async function retireSSD(root: string, catalog: Catalog, mode: RetirementMode, log: RetirementLog,
+  identifyMount = mountIdentity): Promise<boolean> {
+  const entries = validate(catalog)
+  if ([...wantedAliases(entries)].some(alias => ssdRetirements.has(alias))) {
+    log('retire-ssd: deploy the catalog with the retired aliases disabled first')
+    return false
+  }
+  const store = catalog.defaultStore
+  const media = store === undefined ? undefined : catalog.stores?.[store]
+  const mountSpec = store === undefined ? undefined : catalog.storeMounts?.[store]
+  const mediaIdentity = media === undefined ? undefined : await identifyMount(media, mountSpec)
+  if (media === undefined || mediaIdentity === undefined) {
+    throw new Error('The canonical media archive is unavailable')
+  }
+  return withLock(join(root, '.state', 'sync.lock'), async () =>
+    withLock(tierLock(root), async fd => withLookup({ root, catalog, identifyMount }, async lookup => {
+      if (mode === 'apply' && (lookup.install === undefined || lookup.scratch === undefined)) {
+        log('retire-ssd: both SSD tiers must be available before applying cleanup')
+        return false
+      }
+      const now = Date.now()
+      const held = new Set((await heldUntil(root, now)).keys())
+      const context: Context = {
+        ...lookup, fd, views: viewOrder(root, entries), usage: new Map(), now, held, requested: new Set(), manual: true,
+      }
+      const retired = 'dory-1.0-4b'
+      let selectorsBlocked = false
+      let complete = true
+      for (const name of ['install', 'scratch'] as const) {
+        const tier = lookup[name]
+        if (tier === undefined) {
+          log(`retire-ssd: ${name} tier unavailable`)
+          complete = false
+          continue
+        }
+        log(`retire-ssd: inspecting ${tier.storePath}`)
+        await verifyTier(tier)
+        const directory = tier.cacheDir
+        if (directory !== undefined) {
+          for (const copy of tier.copies.values()) {
+            if (!ssdRetirements.has(copy.alias)) continue
+            const removed = evictable(tier, copy, context, new Set()) &&
+              await evictCopy(tier, directory, copy, context, {
+                authorize: async () => await hasArchivedCopy(root, media, copy) &&
+                  await identifyMount(media, mountSpec) === mediaIdentity,
+                preview: mode === 'preview',
+              })
+            if (!removed) {
+              log(`retire-ssd: deferred ${copy.path} (held, leased, pinned, or archive unavailable)`)
+              if (copy.alias === retired) selectorsBlocked = true
+              complete = false
+              continue
+            }
+            if (mode === 'preview') tier.copies.delete(copyName(copy))
+            log(`retire-ssd: ${mode === 'apply' ? 'removed' : 'would remove'} ${copy.path} (${human(copy.bytes)})`)
+          }
+        }
+        for (const [alias, repository] of ssdRetirements) {
+          if (held.has(alias)) {
+            log(`retire-ssd: deferred ${alias} legacy snapshots (queued job)`)
+            complete = false
+            continue
+          }
+          const lease = await lockFile(loadLock(root, alias), 'try-exclusive')
+          if (lease === undefined) {
+            log(`retire-ssd: deferred ${alias} legacy snapshots (active lease)`)
+            complete = false
+            continue
+          }
+          try {
+            const done = await unlessHeld(root, [alias], () => retireLegacySnapshots({
+              store: tier.pinnedStore, media, repository, catalog, mode, log,
+              verifyArchive: async () => await identifyMount(media, mountSpec) === mediaIdentity,
+            }))
+            if (done !== true) complete = false
+          } finally {
+            await lease.close()
+          }
+        }
+      }
+      if (selectorsBlocked) return false
+      const lease = await lockFile(loadLock(root, retired), 'try-exclusive')
+      if (lease === undefined) {
+        log(`retire-ssd: deferred ${retired} selectors (active lease)`)
+        return false
+      }
+      try {
+        const cleared = await unlessHeld(root, [retired], async () => {
+          for (const dir of ['by-name', 'source-by-name']) {
+            const selector = join(root, dir, retired)
+            const target = await symlinkTarget(selector)
+            if (target === undefined || !within(target, join(root, 'views', retired))) continue
+            if (mode === 'apply') await rm(selector)
+            log(`retire-ssd: ${mode === 'apply' ? 'removed' : 'would remove'} selector ${selector}`)
+          }
+          return true
+        })
+        if (!cleared) log(`retire-ssd: deferred ${retired} selectors (queued job)`)
+        return complete && cleared === true
+      } finally {
+        await lease.close()
+      }
+    })),
+  )
 }
 
 function stateDiagnostic(error: unknown): void {

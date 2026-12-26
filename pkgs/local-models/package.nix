@@ -31,6 +31,7 @@ buildNpmPackage {
       ./reference.ts
       ./scan.ts
       ./sources.ts
+      ./ssd-retirement.ts
       ./stage-commands.ts
       ./stage-service.ts
       ./staging.ts

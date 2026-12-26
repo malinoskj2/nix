@@ -15,6 +15,48 @@ let
   scratchCacheStore = lib.optional (cfg.cacheTiers != null) stores.${cfg.cacheTiers.scratch.store};
   creatableStores = lib.filter (path: !lib.elem path (mountedPaths ++ scratchCacheStore)) extraStores;
   executable = lib.getExe pkgs.local-models;
+  kleinPython = pkgs.pkgsWithCuda.python3.withPackages (ps: [
+    ps.accelerate
+    ps.diffusers
+    ps.torch
+    ps.transformers
+  ]);
+  kleinGenerate = pkgs.writeText "flux-klein.py" ''
+    import argparse
+    import os
+    from pathlib import Path
+
+    parser = argparse.ArgumentParser(description="Generate an image with FLUX.2 Klein 4B")
+    parser.add_argument("prompt")
+    parser.add_argument("output", type=Path)
+    parser.add_argument("--seed", type=int)
+    args = parser.parse_args()
+
+    import torch
+    from diffusers import Flux2KleinPipeline
+
+    model = Path(os.environ["MODEL_LOAD_ROOT"]) / "flux.2-klein-4b"
+    pipeline = Flux2KleinPipeline.from_pretrained(
+        model, torch_dtype=torch.bfloat16, local_files_only=True
+    ).to("cuda")
+    generator = torch.Generator("cuda").manual_seed(args.seed) if args.seed is not None else None
+    image = pipeline(
+        prompt=args.prompt, height=1024, width=1024, guidance_scale=1.0,
+        num_inference_steps=4, generator=generator
+    ).images[0]
+    image.save(args.output)
+  '';
+  fluxKlein = pkgs.writeShellApplication {
+    name = "flux-klein";
+    text = ''
+      if [[ ${"$"}# == 0 || ${"$"}1 == --help || ${"$"}1 == -h ]]; then
+        exec ${kleinPython}/bin/python ${kleinGenerate} "$@"
+      fi
+      export HF_HUB_OFFLINE=1
+      exec ${executable} run --root ${lib.escapeShellArg root} flux.2-klein-4b -- \
+        ${kleinPython}/bin/python ${kleinGenerate} "$@"
+    '';
+  };
   comfyConfig = ''
     shared_models:
       base_path: @model-root@
@@ -221,6 +263,7 @@ in
     ]
     ++ lib.optionals (cfg.cacheTiers != null) [
       comfyLaunch
+      fluxKlein
       voiceComposeLaunch
     ];
     home.sessionVariables = {

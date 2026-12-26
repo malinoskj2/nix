@@ -15,12 +15,12 @@ import { scanPython } from './scan.ts'
 import { atomicJson, errorName, hasCode, readJson, statIfPresent, withLock } from './storage.ts'
 import { Sync } from './sync.ts'
 import { idleDaysSchema, rebalanceCommand, serveStage, stageCommand, tierStatus } from './stage-commands.ts'
-import { cacheModel, cacheTierName, probeModels, sandboxModels, sandboxStores } from './tier-cache.ts'
+import { cacheModel, cacheTierName, probeModels, retireSSD, sandboxModels, sandboxStores } from './tier-cache.ts'
 import type { SandboxStoreIdentities } from './tier-cache.ts'
 import { stalledExit, Watch } from './transfer.ts'
 import { writeExtras } from './sources.ts'
 
-const usage = `Usage: local-models {sync,import-only,request,status,validate,prune,split,run,probe,publish-pack,cache,preflight,stage,stage-service,rebalance}
+const usage = `Usage: local-models {sync,import-only,request,status,validate,prune,split,run,probe,publish-pack,cache,preflight,stage,stage-service,rebalance,retire-ssd}
   --root DIRECTORY       Model root (defaults to MODEL_ROOT)
   --catalog FILE         Override the deployed catalog
   --retained FILE        Override the retained entries
@@ -35,6 +35,7 @@ const usage = `Usage: local-models {sync,import-only,request,status,validate,pru
   status [--idle-days N] Readiness, then what each SSD tier holds and why
   cache ALIAS --tier scratch|install
                          Copy a ready model into the requested host cache and print its path
+  retire-ssd [--apply]   Preview the model retirement SSD cleanup, or apply it on the host
   split SOURCE OUTPUT [--usage-dir DIR --root ROOT]
                          Generate consumer and retained catalogs, and the extras tree of usage notes
                          and runner source links
@@ -44,7 +45,7 @@ const usage = `Usage: local-models {sync,import-only,request,status,validate,pru
 
 const commandSchema = z.enum([
   'sync', 'import-only', 'request', 'status', 'validate', 'prune', 'split', 'run', 'probe', 'publish-pack', 'cache',
-  'sandbox-stores', 'preflight', 'stage', 'stage-service', 'rebalance',
+  'sandbox-stores', 'preflight', 'stage', 'stage-service', 'rebalance', 'retire-ssd',
 ])
 const readinessSchema = z.object({
   catalogFingerprint: z.string().optional(),
@@ -344,6 +345,7 @@ async function preflight(options: {
 
 function checkCommandOptions(command: z.infer<typeof commandSchema>, options: {
   readonly 'dry-run'?: boolean
+  readonly apply?: boolean
   readonly tier?: string
   readonly scan?: string[]
   readonly json?: boolean
@@ -354,6 +356,7 @@ function checkCommandOptions(command: z.infer<typeof commandSchema>, options: {
 }): void {
   if (options['dry-run'] && command !== 'prune' && command !== 'publish-pack')
     throw new Error('--dry-run is supported by prune and publish-pack')
+  if (options.apply && command !== 'retire-ssd') throw new Error('--apply is supported by retire-ssd')
   if (options.tier !== undefined && command !== 'cache') throw new Error('--tier is supported by cache')
   if ((options.scan !== undefined || options.json !== undefined || options['source-catalog'] !== undefined) &&
       command !== 'preflight') throw new Error('--scan, --json and --source-catalog are supported by preflight')
@@ -375,6 +378,7 @@ async function main(): Promise<number> {
       catalog: { type: 'string' },
       retained: { type: 'string' },
       'dry-run': { type: 'boolean' },
+      apply: { type: 'boolean' },
       generated: { type: 'string' },
       tier: { type: 'string' },
       scan: { type: 'string', multiple: true },
@@ -425,6 +429,14 @@ async function main(): Promise<number> {
       extraArguments: separator !== -1 || values.generated !== undefined || values.retained !== undefined,
     })
   }
+  if (command === 'retire-ssd') {
+    if (operands.length || separator !== -1 || values.retained !== undefined || values.generated !== undefined)
+      throw new Error('retire-ssd takes no positional arguments')
+    if (values.apply && (env['LOCAL_MODELS_READ_ONLY'] === '1' || values.catalog !== undefined))
+      throw new Error('retire-ssd --apply requires the deployed host catalog')
+    const catalog = catalogSchema.parse(await readJson(catalogPath))
+    return await retireSSD(root, catalog, values.apply ? 'apply' : 'preview', print) ? 0 : 1
+  }
   if (command === 'probe' || command === 'publish-pack' || command === 'run') {
     return registryCommand({
       action: command, operands, root, catalogPath, dryRun: values['dry-run'] ?? false,
@@ -456,7 +468,7 @@ async function main(): Promise<number> {
 try {
   process.exitCode = await main()
 } catch (error) {
-  const detail = ['run', 'probe', 'publish-pack', 'cache', 'sandbox-stores', 'preflight', 'stage', 'stage-service', 'rebalance'].some(command => process.argv.includes(command))
+  const detail = ['run', 'probe', 'publish-pack', 'cache', 'sandbox-stores', 'preflight', 'stage', 'stage-service', 'rebalance', 'retire-ssd'].some(command => process.argv.includes(command))
     && error instanceof Error ? error.message : errorName(error)
   log(`local-models: ${detail}`)
   process.exitCode = 2
