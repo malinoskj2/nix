@@ -1,3 +1,5 @@
+#!/usr/bin/env bash
+
 if [[ -z ${MODEL_LOAD_ROOT:-} ]]; then
   echo "dory2: start under local-models run dory2-4b-nvfp4" >&2
   exit 1
