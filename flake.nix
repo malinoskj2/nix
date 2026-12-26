@@ -147,6 +147,7 @@
           "agent-fal"
           "secret"
           "ai-usage"
+          "amd-co"
           "antigravity-cli"
           "dev-bin"
           "discord-sentiment-shield"

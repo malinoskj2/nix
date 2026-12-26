@@ -21,9 +21,14 @@
   '';
 
   hardware.cpu.amd.ryzen-smu.enable = true;
+  systemd.tmpfiles.rules = [
+    "z /sys/kernel/ryzen_smu_drv/smu_args 0600 root root -"
+    "z /sys/kernel/ryzen_smu_drv/rsmu_cmd 0600 root root -"
+  ];
 
   environment.systemPackages = [
     pkgs.sbctl
+    pkgs.amd-co
     pkgs.ryzen-monitor-ng
   ];
 }
