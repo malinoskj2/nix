@@ -182,9 +182,9 @@ case $mode in
     rm -f -- "$receipt" "$prepared_root" || failed "$?"
     consume=1
     build "$prepare_ref"
-    # The service owns the only retained slot. Publish a receipt only once
-    # the daemon has registered the private GC root for the built output.
-    nix-store --realise "$toplevel" --add-root "$prepared_root" >/dev/null || failed "$?"
+    # Nix 2.36 can crash scanning runtime roots during local auto-GC.
+    # The build already holds this output and uses the normal GC settings.
+    nix-store --option min-free 0 --realise "$toplevel" --add-root "$prepared_root" >/dev/null || failed "$?"
     printf '%s %s\n' "$id" "$commit" >"$receipt" || failed "$?"
     consume=''
     status prepared 0
@@ -210,7 +210,7 @@ if [[ $mode == activate ]]; then
   consume=1
 fi
 echo "host-switch: $id: activating $commit"
-if nix-env -p /nix/var/nix/profiles/system --set "$toplevel" &&
+if nix-env --option min-free 0 -p /nix/var/nix/profiles/system --set "$toplevel" &&
   "$toplevel/bin/switch-to-configuration" switch; then
   status 'done' 0
 else
