@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
-import { mkdir, open, readFile, readdir, readlink, rename, rm, stat, symlink, utimes, writeFile } from 'node:fs/promises'
+import { lstat, mkdir, open, readFile, readdir, readlink, rename, rm, stat, symlink, utimes, writeFile } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import { test } from 'node:test'
 import type { TestContext } from 'node:test'
@@ -152,6 +152,84 @@ test('SSD retirement verifies legacy Fortuna files and preserves shared RIFE', a
   assert.deepEqual(await readFile(join(stores.install, repo, 'fusionnet.pkl')), Buffer.alloc(model.length - 1))
   assert.deepEqual(await readFile(join(stores.install, repo, 'rife.pkl')), model)
   assert.deepEqual(await readFile(join(stores.media, repo, 'feat.pkl')), model)
+})
+
+test('retire-ssd reclaims linked SSD payload blocks and keeps archives, shared blobs and readers', async t => {
+  const { f, stores } = await tiers(t)
+  const deployed = catalogSchema.parse(JSON.parse(await readFile(join(f.root, 'catalog.json'), 'utf8')))
+  const alias = 'gmfss-fortuna'
+  const repo = 'huggingface/models--x0unmaze--gmfss'
+  const union = join(repo, 'snapshots', revision, 'union')
+  const mount = async (path: string) => path === stores.media ? 'media' : undefined
+  const bytes = Buffer.alloc(64 * 1024, 19)
+  const blob = join(stores.scratch, repo, 'blobs', '1'.repeat(64))
+  const imported = join(stores.scratch, 'files', '2'.repeat(64), 'imported')
+  const shared = join(stores.scratch, 'files', '3'.repeat(64), 'imported')
+  const outside = f.sibling('outside')
+  for (const path of [blob, imported, shared, outside]) await write(path, bytes)
+  await mkdir(join(stores.scratch, union), { recursive: true })
+  for (const [name, target] of [
+    ['feat.pkl', '../../../blobs/' + '1'.repeat(64)], ['flownet.pkl', imported],
+    ['metric.pkl', shared], ['rife.pkl', shared], ['fusionnet.pkl', outside],
+  ] as const) {
+    await symlink(target, join(stores.scratch, union, name))
+    await write(join(stores.media, union, '.payload-' + name, 'data'), bytes)
+    await symlink('.payload-' + name + '/data', join(stores.media, union, name))
+  }
+  const before = (await lstat(blob)).blocks + (await lstat(imported)).blocks
+  assert(before > 0)
+  const log = (message: string) => f.logs.push(message)
+  const lease = await lockFile(join(f.root, '.state', 'tier-leases', alias), 'shared')
+  assert(lease)
+  assert.equal(await retireSSD(f.root, deployed, 'apply', log, mount), false)
+  assert.match(f.logs.join('\n'), /active lease/u)
+  await lease.close()
+  const reader = await open(imported, 'r')
+  assert.equal(await retireSSD(f.root, deployed, 'preview', log, mount), false)
+  assert.match(f.logs.join('\n'), /would reclaim .*blobs/u)
+  assert.match(f.logs.join('\n'), /payload is open or mapped/u)
+  assert((await lstat(blob)).isFile())
+  await reader.close()
+  assert.equal(await retireSSD(f.root, deployed, 'apply', log, mount), false)
+  assert((await lstat(blob)).isSymbolicLink())
+  assert((await lstat(imported)).isSymbolicLink())
+  assert((await lstat(blob)).blocks + (await lstat(imported)).blocks < before)
+  assert((await lstat(shared)).isFile())
+  assert.deepEqual(await readFile(outside), bytes)
+  assert.deepEqual(await readFile(join(stores.scratch, union, 'feat.pkl')), bytes)
+  assert.deepEqual(await readFile(join(stores.media, union, 'flownet.pkl')), bytes)
+  f.logs.length = 0
+  assert.equal(await retireSSD(f.root, deployed, 'apply', log, mount), false)
+  assert.doesNotMatch(f.logs.join('\n'), /reclaimed/u)
+  assert.match(f.logs.join('\n'), /payload is shared/u)
+  assert.match(f.logs.join('\n'), /unmanaged payload/u)
+})
+
+test('retire-ssd preserves a payload replaced during the final mount check', async t => {
+  const { f, stores } = await tiers(t)
+  const deployed = catalogSchema.parse(JSON.parse(await readFile(join(f.root, 'catalog.json'), 'utf8')))
+  const target = join('huggingface', 'models--x0unmaze--gmfss', 'snapshots', revision, 'union', 'feat.pkl')
+  const blob = join(stores.scratch, 'files', '4'.repeat(64), 'imported')
+  await write(blob, model)
+  await write(join(stores.media, target), model)
+  const snapshot = join(stores.scratch, target)
+  await mkdir(dirname(snapshot), { recursive: true })
+  await symlink(blob, snapshot)
+  let checks = 0
+  const replacement = Buffer.alloc(model.length, 1)
+  const mount = async (path: string) => {
+    if (path !== stores.media) return undefined
+    if (++checks === 3) {
+      await write(blob + '.replacement', replacement)
+      await rename(blob + '.replacement', blob)
+    }
+    return 'media'
+  }
+  assert.equal(await retireSSD(f.root, deployed, 'apply', message => f.logs.push(message), mount), false)
+  assert.match(f.logs.join('\n'), /payload changed/u)
+  assert((await lstat(blob)).isFile())
+  assert.deepEqual(await readFile(blob), replacement)
+  assert.deepEqual(await readFile(join(stores.media, target)), model)
 })
 
 test('retire-ssd uses the opened media mount even when stacked mount rows are out of order', async t => {

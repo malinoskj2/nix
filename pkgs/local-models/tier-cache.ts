@@ -10,7 +10,7 @@ import { aliasName, wantedAliases, generatedPackAlias, isPackaged, validate, vie
 import type { Catalog, Entry, TierConfig } from './catalog.ts'
 import { heldUntil, unlessHeld } from './holds.ts'
 import { cachePathsInUse } from './prune.ts'
-import { retireLegacySnapshots, ssdRetirements } from './ssd-retirement.ts'
+import { legacyReferences, retireLegacySnapshots, ssdRetirements } from './ssd-retirement.ts'
 import type { RetirementLog, RetirementMode } from './ssd-retirement.ts'
 import { reportStaging, stagingMarker } from './staging.ts'
 import type { StagingMarker } from './staging.ts'
@@ -1060,6 +1060,13 @@ export async function retireSSD(root: string, catalog: Catalog, mode: Retirement
         ...lookup, fd, views: viewOrder(root, entries), usage: new Map(), now, held, requested: new Set(), manual: true,
       }
       const retired = 'dory-1.0-4b'
+      const references = legacyReferences([
+        join(root, 'views'), join(root, 'by-name'), sourceAliases(root), join(root, 'huggingface'),
+        ...(catalog.importCaches ?? []),
+        ...[lookup.install, lookup.scratch].flatMap(tier =>
+          tier === undefined ? [] : [join(tier.storePath, 'huggingface'), join(tier.storePath, 'files')],
+        ),
+      ])
       let selectorsBlocked = false
       let complete = true
       for (const name of ['install', 'scratch'] as const) {
@@ -1105,8 +1112,11 @@ export async function retireSSD(root: string, catalog: Catalog, mode: Retirement
           }
           try {
             const done = await unlessHeld(root, [alias], () => retireLegacySnapshots({
-              store: tier.pinnedStore, media, repository, catalog, mode, log,
-              verifyArchive: async () => await identifyMount(media, mountSpec) === mediaIdentity,
+              store: tier.pinnedStore, media, repository, catalog, mode, log, references,
+              verifyArchive: async () => {
+                await verifyTier(tier)
+                return await identifyMount(media, mountSpec) === mediaIdentity
+              },
             }))
             if (done !== true) complete = false
           } finally {

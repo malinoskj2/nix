@@ -330,9 +330,10 @@ archive files from the configured scratch SSD. Use `--apply` to copy
 them with rsync and publish them at the pinned snapshot paths. Existing
 archive files are preserved. Rerun `local-models retire-ssd` before
 applying cleanup with `local-models retire-ssd --apply`. The cleanup
-checks tier leases, open files, and archive paths and sizes. Linked
-legacy files are reported for inspection. The shared GMFSS RIFE
-checkpoint stays available.
+checks tier leases, open files, and archive paths and sizes. Exclusive
+legacy snapshot blobs are replaced with links to their archived files
+so existing snapshot paths keep working. Shared payloads, including the
+GMFSS RIFE checkpoint, stay available on the SSD.
 
 See [systemd.path](https://www.freedesktop.org/software/systemd/man/latest/systemd.path.html)
 for its post-exit check and
