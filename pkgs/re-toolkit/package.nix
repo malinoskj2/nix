@@ -38,6 +38,7 @@
   wireshark-cli,
   yara,
   yara-x,
+  zword,
 }:
 buildEnv {
   name = "re-toolkit";
@@ -82,6 +83,7 @@ buildEnv {
     wireshark-cli
     yara
     yara-x
+    zword
   ];
   pathsToLink = [
     "/bin"

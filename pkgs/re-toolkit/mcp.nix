@@ -1,9 +1,12 @@
 {
+  coreutils,
   lib,
   mcp-lazy,
   pyghidra-mcp,
   r2mcp,
   rea,
+  writeShellApplication,
+  zword,
   # Codex starts MCP servers with a filtered environment, so variables the agent sandbox's image
   # sets for REA, such as REA_BROWSER_NO_SANDBOX, are passed on by name.
   codexEnvVars ? [ ],
@@ -28,6 +31,16 @@ let
     }
   );
   radare2 = lib.getExe r2mcp;
+  zwordServer = lib.getExe (writeShellApplication {
+    name = "zword-mcp";
+    runtimeInputs = [ coreutils ];
+    text = ''
+      umask 077
+      mkdir -p -- "$HOME/zword/samples"
+      exec ${lib.getExe' zword "zword-mcp"} \
+        --store "$HOME/zword/store" --import-root "$HOME/zword/samples" --tools compact
+    '';
+  });
 
   # Claude Code and Codex defer MCP tool definitions behind tool search, so they get REA's full
   # catalog of about 290 tools and 460 KB.
@@ -37,10 +50,13 @@ let
   reaHotCold = reaServer "hot-cold";
 in
 {
+  antigravity.zword.command = zwordServer;
+
   claude = {
     rea.command = reaFull;
     ghidra.command = ghidra;
     radare2.command = radare2;
+    zword.command = zwordServer;
   };
 
   # REA asks for its 330-second cold Ghidra start plus 120 seconds of headroom per call.
@@ -66,6 +82,7 @@ in
       tool_timeout_sec = 300;
     };
     radare2.command = radare2;
+    zword.command = zwordServer;
   };
 
   opencode = {
@@ -88,6 +105,10 @@ in
     radare2 = {
       type = "local";
       command = [ radare2 ];
+    };
+    zword = {
+      type = "local";
+      command = [ zwordServer ];
     };
   };
 }

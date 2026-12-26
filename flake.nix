@@ -213,6 +213,7 @@
           "web-mcp"
           "worktree-closeout"
           "zsh-claude-command"
+          "zword"
         ];
       in
       {

@@ -1144,6 +1144,14 @@ Treat a bump as a hardware change and test it on the device.
 - **r2mcp.** [`pkgs/r2mcp/`](../pkgs/r2mcp) builds one radareorg/radare2-mcp
   tag against nixpkgs' radare2. Move it with radare2's major version, then
   check `tools/list` and an `open_file` and `list_functions` call over stdio.
+- **Zword.** [`pkgs/zword/`](../pkgs/zword) installs `zword` and `zword-mcp`
+  from the same x86-64 Linux [release archive](https://github.com/sai2fast/zword/releases).
+  Check the release notes for store compatibility before updating the version
+  and archive hash from `SHA256SUMS`. Nix registers the server for Codex, Claude
+  Code, Antigravity and OpenCode 2, so skip `zword-mcp setup`. Check both
+  versions and `tools/list` over stdio with `--tools compact`. The server
+  imports from `~/zword/samples` and saves results in `~/zword/store` within
+  each environment.
 - **Sculta and its sister engines.** [`pkgs/sculta-engines/`](../pkgs/sculta-engines)
   builds Sculta, Hullyeah, BoneDry, Jolteon and RootCause from source, each at
   one wrong-nebula commit, plus Sculta's Python goal planner

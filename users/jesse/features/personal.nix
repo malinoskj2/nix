@@ -40,6 +40,7 @@ in
     smartmontools
   ];
 
+  programs.antigravity.mcpServers = reMcp.antigravity;
   programs.claude-code.mcpServers = reMcp.claude;
   programs.codex.settings.mcp_servers = reMcp.codex;
   programs.opencode.settings.mcp.servers = reMcp.opencode;

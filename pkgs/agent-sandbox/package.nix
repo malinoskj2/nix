@@ -850,8 +850,8 @@ let
   entrypoint = writeShellApplication {
     name = "agent-sandbox-entrypoint";
     runtimeEnv = lib.optionalAttrs full {
-      AGENT_SANDBOX_ARTCRAFT_MCP = writeText "artcraft-antigravity-mcp.json" (
-        builtins.toJSON { mcpServers = artcraft.stdio; }
+      AGENT_SANDBOX_ANTIGRAVITY_MCP = writeText "antigravity-mcp.json" (
+        builtins.toJSON { mcpServers = artcraft.stdio // reMcp.antigravity; }
       );
       AGENT_SANDBOX_VENICE_E2EE = lib.getExe venice-e2ee;
       AGENT_SANDBOX_VENICE_E2EE_ADDRESS = (import ../venice-e2ee/settings.nix).address;

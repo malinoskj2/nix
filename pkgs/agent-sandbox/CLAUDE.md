@@ -139,7 +139,9 @@ Ordinary sandboxes, bots' included, run as the same user and share the home's do
 
 ## Reverse engineering
 
-The desktop's reverse-engineering toolkit is installed: Ghidra 12.2, REA (`rea`), radare2 and rizin, gdb (every target, with `gef`), LLDB, strace, ltrace, uftrace, Frida's tools, binwalk, ImHex, PE-bear, `pev`, Detect It Easy (`diec`), ILSpy (`ilspycmd`), UPX, YARA and YARA-X, checksec, ROPgadget, innoextract, cabextract, osslsigncode, protontricks, tcpdump, tshark, ngrep, mitmproxy and pasta. Claude Code, Codex and OpenCode have three MCP servers: `rea` (with the `reverse-engineer-anything` skill), `ghidra` (pyghidra-mcp) and `radare2` (r2mcp). REA's and Ghidra's servers start on their first tool call, so the first call takes a few seconds longer; Ghidra analysis of a large binary takes minutes.
+The desktop's reverse-engineering toolkit is installed: Ghidra 12.2, REA (`rea`), radare2 and rizin, gdb (every target, with `gef`), LLDB, strace, ltrace, uftrace, Frida's tools, binwalk, ImHex, PE-bear, `pev`, Detect It Easy (`diec`), ILSpy (`ilspycmd`), UPX, YARA and YARA-X, checksec, ROPgadget, innoextract, cabextract, osslsigncode, protontricks, tcpdump, tshark, ngrep, mitmproxy and pasta. Claude Code, Codex and OpenCode have the MCP servers `rea` (with the `reverse-engineer-anything` skill), `ghidra` (pyghidra-mcp) and `radare2` (r2mcp). REA's and Ghidra's servers start on their first tool call, so the first call takes a few seconds longer; Ghidra analysis of a large binary takes minutes.
+
+On `home`, the sandbox includes the `zword` CLI and its MCP server for Claude Code, Codex, Antigravity and OpenCode 2. Copy samples into `~/zword/samples` in the sandbox and pass paths relative to that directory. Run `zword catalog --store ~/zword/store` to list the server's results.
 
 The container has no capabilities, and the host's Yama `ptrace_scope` is 1:
 
