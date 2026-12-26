@@ -167,6 +167,8 @@ in
     user = "jesse";
   };
 
+  services.oo7.enable = true;
+
   networking = {
     hostName = "home";
 
