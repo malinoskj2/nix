@@ -270,23 +270,27 @@ export async function mountIdentity(path: string, expected?: ExpectedMount): Pro
   // Access a child so a systemd automount resolves before reading mountinfo.
   const info = await statIfPresent(`${path}/.`)
   if (!info?.isDirectory() || await realpath(path) !== path) return undefined
-  const mounts = await readFile('/proc/self/mountinfo', 'utf8')
-  const matching = mounts.split('\n').findLast(line => {
-    const [target, fs] = line.split(' - ')
-    const mount = target?.split(' ')[4]
-    return fs !== undefined && !fs.startsWith('autofs ') && mount !== undefined && unescapeMount(mount) === path
-  })
-  const fs = matching?.split(' - ')[1]?.split(' ')
-  const type = fs?.[0]
-  const source = fs?.[1]
-  if (matching === undefined || type === undefined || source === undefined) return undefined
-  if (expected !== undefined) {
-    if (!expected.types.includes(type)) return undefined
-    const actual = unescapeMount(source)
-    if (actual !== expected.source &&
-      (!expected.source.startsWith('/dev/') || await realpath(expected.source) !== await realpath(actual))) return undefined
+  const handle = await open(path, constants.O_DIRECTORY | constants.O_NOFOLLOW | constants.O_RDONLY)
+  try {
+    const id = await mountOf(handle)
+    const mounts = await readFile('/proc/self/mountinfo', 'utf8')
+    const matching = mounts.split('\n').find(line => {
+      const fields = line.split(' - ')[0]?.split(' ')
+      return fields?.[0] === id && fields[4] !== undefined && unescapeMount(fields[4]) === path
+    })
+    const [type, source] = matching?.split(' - ')[1]?.split(' ') ?? []
+    if (type === undefined || type === 'autofs' || source === undefined) return undefined
+    if (expected !== undefined) {
+      if (matching?.split(' ')[3] !== '/' || !expected.types.includes(type)) return undefined
+      const actual = unescapeMount(source)
+      if (actual !== expected.source && (!actual.startsWith('/dev/') || !expected.source.startsWith('/dev/') ||
+        await realpath(expected.source) !== await realpath(actual))) return undefined
+    }
+    const opened = await handle.stat({ bigint: true })
+    return `${opened.dev}:${opened.ino}:${id}`
+  } finally {
+    await handle.close()
   }
-  return `${info.dev}:${info.ino}:${matching.split(' ')[0]}`
 }
 
 async function mountOf(handle: FileHandle): Promise<string> {

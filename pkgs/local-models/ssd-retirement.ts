@@ -73,9 +73,14 @@ export async function retireLegacySnapshots(options: {
         const info = await statIfPresent(source, { follow: false })
         const backup = await realpath(join(archive, relative)).catch(() => undefined)
         const backupInfo = backup === undefined ? undefined : await statIfPresent(backup)
-        if (!info?.isFile() || info.nlink !== 1n || backup === undefined || !within(backup, archive) ||
-          !backupInfo?.isFile() || backupInfo.size !== info.size || (await cachePathsInUse([source])).size) {
-          log(`retire-ssd: deferred ${label} (shared, linked, in use, or archive unavailable)`)
+        const reason = !info?.isFile() ? 'source is not a regular file'
+          : info.nlink !== 1n ? 'source has shared hard links'
+          : backup === undefined ? 'archive file missing'
+          : !within(backup, archive) ? 'archive resolves outside the repository snapshots'
+          : !backupInfo?.isFile() || backupInfo.size !== info.size ? 'archive size or file type differs'
+          : (await cachePathsInUse([source])).size ? 'source is open or mapped' : undefined
+        if (reason !== undefined || info === undefined) {
+          log(`retire-ssd: deferred ${label} (${reason})`)
           complete = false
           continue
         }

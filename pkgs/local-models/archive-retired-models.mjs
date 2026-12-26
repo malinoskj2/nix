@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process'
-import { closeSync, linkSync, lstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, readlinkSync, realpathSync, rmdirSync, statSync, symlinkSync, unlinkSync } from 'node:fs'
+import { closeSync, constants, linkSync, lstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, readlinkSync, realpathSync, rmdirSync, statSync, symlinkSync, unlinkSync } from 'node:fs'
 import { dirname, isAbsolute, join, relative, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
@@ -41,15 +41,23 @@ function inside(path, base) {
 }
 
 function mountIdentity(path, spec) {
-  const result = JSON.parse(execFileSync('findmnt', ['--json', '--mountpoint', path, '--output', 'SOURCE,FSTYPE,ID'], { encoding: 'utf8' }))
-  const [mount] = result.filesystems
-  const actual = mount.source
-  const sourceMatches = actual === spec.source ||
-    (actual.startsWith('/dev/') && spec.source.startsWith('/dev/') && realpathSync(actual) === realpathSync(spec.source))
-  if (!sourceMatches || !spec.types.includes(mount.fstype) || realpathSync(path) !== path) {
-    throw new Error(`Unexpected mount at ${path}`)
+  statSync(`${path}/.`)
+  const handle = openSync(path, constants.O_DIRECTORY | constants.O_NOFOLLOW | constants.O_RDONLY)
+  try {
+    const id = /^mnt_id:\s*(\d+)$/mu.exec(readFileSync(`/proc/self/fdinfo/${handle}`, 'utf8'))?.[1]
+    const result = JSON.parse(execFileSync('findmnt', ['--json', '--mountpoint', path, '--output', 'SOURCE,FSTYPE,ID,FSROOT'], { encoding: 'utf8' }))
+    const mount = id === undefined ? undefined : result.filesystems.find(row => String(row.id) === id)
+    const actual = mount?.source
+    const sourceMatches = actual === spec.source ||
+      (actual?.startsWith('/dev/') && spec.source.startsWith('/dev/') && realpathSync(actual) === realpathSync(spec.source))
+    if (!sourceMatches || mount?.fsroot !== '/' || mount.fstype === 'autofs' ||
+      !spec.types.includes(mount.fstype) || realpathSync(path) !== path) {
+      throw new Error(`Unexpected mount at ${path}`)
+    }
+    return id
+  } finally {
+    closeSync(handle)
   }
-  return mount.id
 }
 
 const scratchTier = catalog.cacheTiers?.scratch

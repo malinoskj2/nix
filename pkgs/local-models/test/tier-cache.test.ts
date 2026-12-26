@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { spawnSync } from 'node:child_process'
 import { mkdir, open, readFile, readdir, readlink, rename, rm, stat, symlink, utimes, writeFile } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import { test } from 'node:test'
@@ -153,6 +154,57 @@ test('SSD retirement verifies legacy Fortuna files and preserves shared RIFE', a
   assert.deepEqual(await readFile(join(stores.media, repo, 'feat.pkl')), model)
 })
 
+test('retire-ssd uses the opened media mount even when stacked mount rows are out of order', async t => {
+  const { f, stores } = await tiers(t)
+  const command = await tierCommand(f, stores.media)
+  const accepted = await command(['retire-ssd'], { STACKED_MEDIA: 'correct' })
+  assert.equal(accepted.code, 0, accepted.err)
+  const rejected = await command(['retire-ssd', '--apply'], { STACKED_MEDIA: 'wrong' })
+  assert.notEqual(rejected.code, 0)
+  assert.match(rejected.err, /canonical media archive is unavailable/u)
+})
+
+test('archive preview selects the effective filesystem from the findmnt automount stack', async t => {
+  const { f, stores, scratchMount } = await tiers(t, { mountScratch: true })
+  const script = f.sibling('archive.mjs')
+  const source = await readFile(new URL('../archive-retired-models.mjs', import.meta.url), 'utf8')
+  await writeFile(script, source.replace("'/mnt/scratch/models'", JSON.stringify(stores.scratch))
+    .replace("'/mnt/media-models'", JSON.stringify(stores.media)))
+  const preload = f.sibling('archive-mount.cjs')
+  await writeFile(preload, `
+const fs = require('node:fs')
+const child = require('node:child_process')
+child.execFileSync = (program, args) => {
+  if (program === 'git') return JSON.stringify({ entries: Object.fromEntries(
+    ['wan2.1-flf2v', 'qwen3.8-27b', 'qwen3.8-27b-uncensored'].map(alias => [alias, { files: [] }])
+  ) })
+  const mount = args[args.indexOf('--mountpoint') + 1]
+  const fd = fs.openSync(mount, 'r')
+  try {
+    const id = Number(fs.readFileSync('/proc/self/fdinfo/' + fd, 'utf8').match(/mnt_id:\\s*(\\d+)/)[1])
+    const expected = { source: 'fixture:/models', fstype: 'nfs4', fsroot: '/' }
+    const filesystems = mount === ${JSON.stringify(scratchMount)} ? [
+      { source: 'fixture-scratch-uuid', fstype: 'ext4', fsroot: '/', id },
+    ] : [
+      { source: 'systemd-1', fstype: 'autofs', id: -1 },
+      { ...expected, id, source: process.env.WRONG_MEDIA === '1' ? 'fixture:/wrong' : expected.source },
+      { ...expected, id: -2 },
+    ]
+    return JSON.stringify({ filesystems })
+  } finally { fs.closeSync(fd) }
+}
+require('node:module').syncBuiltinESMExports()
+`)
+  const run = (wrong: string) => spawnSync(process.execPath, ['--require', preload, script, '--preview'], {
+    encoding: 'utf8', env: { ...process.env, MODEL_ROOT: f.root, WRONG_MEDIA: wrong },
+  })
+  const accepted = run('0')
+  assert.equal(accepted.status, 0, accepted.stderr)
+  const rejected = run('1')
+  assert.notEqual(rejected.status, 0)
+  assert.match(rejected.stderr, /Unexpected mount/u)
+})
+
 async function tierCommand(f: Awaited<ReturnType<typeof fixture>>, media: string, config: {
   readonly scratchMount?: string | undefined
   readonly sandboxMounts?: readonly string[]
@@ -179,7 +231,11 @@ fs.readFile = async (path, ...options) => {
   if (path !== '/proc/self/mountinfo') return contents
   const media = ${JSON.stringify(media)}
   const scratch = ${JSON.stringify(config.scratchMount)}
-  const mediaRow = await mountRow(media, 'nfs4', 'fixture:/models')
+  const stack = process.env.STACKED_MEDIA
+  const effective = await mountRow(media, 'nfs4', stack === 'wrong' ? 'fixture:/wrong' : 'fixture:/models')
+  const autofs = '2000000001 1 0:2 / ' + media + ' rw - autofs systemd-1 rw\\n'
+  const hidden = '2000000002 1 0:3 / ' + media + ' rw - nfs4 fixture:/models rw\\n'
+  const mediaRow = stack === undefined ? effective : autofs + effective + hidden
   const scratchSource = process.env.SCRATCH_DEVICE ?? 'fixture-scratch-uuid'
   const scratchRow = scratch === undefined || scratchSource === 'missing'
     ? '' : await mountRow(scratch, 'ext4', scratchSource)
