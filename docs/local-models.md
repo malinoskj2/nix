@@ -324,11 +324,15 @@ Strata packs separately before a maintenance window.
 On home, `local-models retire-ssd` previews the Dory 1.0, Wan 2.1 FLF2V,
 Qwen3.8 27B, VFIMamba, EMA-VFI, and GMFSS SSD retirement. Once the updated
 catalog is deployed, stop any direct consumers of the retired files and
-run `local-models retire-ssd --apply`. Rerun the preview to check for
-deferred paths. The command checks tier leases and open files, and
-compares legacy snapshot files with their archived bytes before removing
-them. Linked legacy files are reported for inspection. The media archive
-and the shared GMFSS RIFE checkpoint stay available.
+run `node pkgs/local-models/archive-retired-models.mjs --preview` from
+the Nix checkout on home. The helper plans missing Wan FLF and Qwen
+archive files from the configured scratch SSD. Use `--apply` to copy
+them with rsync and publish them at the pinned snapshot paths. Existing
+archive files are preserved. Rerun `local-models retire-ssd` before
+applying cleanup with `local-models retire-ssd --apply`. The cleanup
+checks tier leases, open files, and archive paths and sizes. Linked
+legacy files are reported for inspection. The shared GMFSS RIFE
+checkpoint stays available.
 
 See [systemd.path](https://www.freedesktop.org/software/systemd/man/latest/systemd.path.html)
 for its post-exit check and

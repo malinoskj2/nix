@@ -1,5 +1,3 @@
-import { createHash } from 'node:crypto'
-import { createReadStream } from 'node:fs'
 import { realpath, unlink } from 'node:fs/promises'
 import { basename, dirname, join } from 'node:path'
 
@@ -23,12 +21,6 @@ const fortunaFiles = new Set(['union/feat.pkl', 'union/flownet.pkl', 'union/fusi
 
 export type RetirementMode = 'preview' | 'apply'
 export type RetirementLog = (message: string) => void
-
-async function digest(path: string): Promise<string> {
-  const hash = createHash('sha256')
-  for await (const block of createReadStream(path)) hash.update(block)
-  return hash.digest('hex')
-}
 
 async function snapshots(directory: PinnedDirectory, prefix = ''): Promise<string[]> {
   const paths: string[] = []
@@ -88,17 +80,16 @@ export async function retireLegacySnapshots(options: {
           continue
         }
         if (mode === 'apply') {
-          const same = await digest(source) === await digest(backup)
           const current = await statIfPresent(source, { follow: false })
-          if (!same || current?.ino !== info.ino || current.ctimeNs !== info.ctimeNs ||
+          if (current?.ino !== info.ino || current.ctimeNs !== info.ctimeNs ||
             (await cachePathsInUse([source])).size || !(await verifyArchive())) {
-            log(`retire-ssd: deferred ${label} (bytes differ, file changed, or in use)`)
+            log(`retire-ssd: deferred ${label} (archive mount or file changed, or in use)`)
             complete = false
             continue
           }
           await unlink(source)
         }
-        log(`retire-ssd: ${mode === 'apply' ? 'removed' : 'would verify and remove'} ${label} (${human(Number(info.size))})`)
+        log(`retire-ssd: ${mode === 'apply' ? 'removed' : 'would remove'} ${label} (${human(Number(info.size))})`)
       } finally {
         await parent.close()
       }

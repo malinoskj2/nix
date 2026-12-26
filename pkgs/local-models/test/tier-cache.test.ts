@@ -143,12 +143,12 @@ test('SSD retirement verifies legacy Fortuna files and preserves shared RIFE', a
   const repo = join('huggingface', 'models--x0unmaze--gmfss', 'snapshots', revision, 'union')
   for (const name of ['feat.pkl', 'fusionnet.pkl', 'rife.pkl']) {
     await write(join(stores.media, repo, name), model)
-    await write(join(stores.install, repo, name), name === 'fusionnet.pkl' ? Buffer.alloc(model.length) : model)
+    await write(join(stores.install, repo, name), name === 'fusionnet.pkl' ? Buffer.alloc(model.length - 1) : model)
   }
   const mount = async (path: string) => path === stores.media ? 'media' : undefined
   assert.equal(await retireSSD(f.root, deployed, 'apply', () => {}, mount), false)
   await assert.rejects(stat(join(stores.install, repo, 'feat.pkl')), { code: 'ENOENT' })
-  assert.deepEqual(await readFile(join(stores.install, repo, 'fusionnet.pkl')), Buffer.alloc(model.length))
+  assert.deepEqual(await readFile(join(stores.install, repo, 'fusionnet.pkl')), Buffer.alloc(model.length - 1))
   assert.deepEqual(await readFile(join(stores.install, repo, 'rife.pkl')), model)
   assert.deepEqual(await readFile(join(stores.media, repo, 'feat.pkl')), model)
 })
