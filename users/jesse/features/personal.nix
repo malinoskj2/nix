@@ -25,6 +25,7 @@ in
 
   home.packages = with pkgs; [
     blender
+    drive-writes
     h1-reports
     ktx-tools
     last30days

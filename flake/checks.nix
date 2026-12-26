@@ -160,6 +160,7 @@
             web-mcp = self'.packages.web-mcp.tests.lifecycle;
             agent-fal = self'.packages.agent-fal.tests.fal;
             dev-bin = self'.packages.dev-bin.tests.install;
+            drive-writes = self'.packages.drive-writes.tests.drives;
             target-sweep = self'.packages.target-sweep.tests.sweep;
             nix-health = self'.packages.nix-health.tests.sweep;
             game-stream = self'.packages.game-stream.tests.unit;
