@@ -1312,10 +1312,10 @@ index c8897e14f26..cb53d073c7f 100644
      expect(await nextSpeaker(harness, 0)).toBe('bot-a')
 diff --git a/src/main/bots/nix-bot-group-natural-voluntary.test.ts b/src/main/bots/nix-bot-group-natural-voluntary.test.ts
 new file mode 100644
-index 00000000000..f6b8a764292
+index 00000000000..b855bac61fe
 --- /dev/null
 +++ b/src/main/bots/nix-bot-group-natural-voluntary.test.ts
-@@ -0,0 +1,503 @@
+@@ -0,0 +1,504 @@
 +import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 +import { tmpdir } from 'node:os'
 +import { join } from 'node:path'
@@ -1659,6 +1659,7 @@ index 00000000000..f6b8a764292
 +    expect(sixth.decisions.at(-1)).not.toHaveProperty('roundtable')
 +
 +    setActiveSink(null)
++    await sink.flushAsync()
 +    sink.close()
 +    const trace = readFileSync(traceFilePath, 'utf8')
 +    const spans = trace
