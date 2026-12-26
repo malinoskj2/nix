@@ -149,8 +149,12 @@ agent_service() {
   local comm=$1 args=$2 bin="(${store}[^/ ]+/bin/)?"
   case $comm in
     socat)
-      [[ $args =~ ^${bin}socat\ (TCP-LISTEN:3128,bind=127\.0\.0\.1,fork,reuseaddr\ UNIX-CONNECT:/run/agent-egress/proxy\.sock|TCP-LISTEN:8742,bind=127\.0\.0\.1,fork,reuseaddr\ UNIX-CONNECT:/run/basalt-a3b-bridge/http\.sock|UNIX-LISTEN:/run/agent-ingress/([0-9]+)\.sock,fork,mode=600\ TCP:127\.0\.0\.1:([0-9]+)|TCP-LISTEN:[0-9]+,bind=127\.0\.0\.1,fork,reuseaddr\ TCP:127\.0\.0\.1:808[0-4])$ ]] &&
-        [[ -z ${BASH_REMATCH[3]} || ${BASH_REMATCH[3]} == "${BASH_REMATCH[4]}" ]] && echo socat
+      if [[ $args =~ ^${bin}socat\ TCP-LISTEN:8744,bind=127\.0\.0\.1,fork,reuseaddr\ UNIX-CONNECT:/run/dory2/http\.sock$ ]]; then
+        echo dory_proxy
+      elif [[ $args =~ ^${bin}socat\ (TCP-LISTEN:3128,bind=127\.0\.0\.1,fork,reuseaddr\ UNIX-CONNECT:/run/agent-egress/proxy\.sock|TCP-LISTEN:8742,bind=127\.0\.0\.1,fork,reuseaddr\ UNIX-CONNECT:/run/basalt-a3b-bridge/http\.sock|UNIX-LISTEN:/run/agent-ingress/([0-9]+)\.sock,fork,mode=600\ TCP:127\.0\.0\.1:([0-9]+)|TCP-LISTEN:[0-9]+,bind=127\.0\.0\.1,fork,reuseaddr\ TCP:127\.0\.0\.1:808[0-4])$ ]] &&
+        [[ -z ${BASH_REMATCH[3]} || ${BASH_REMATCH[3]} == "${BASH_REMATCH[4]}" ]]; then
+        echo socat
+      fi
       ;;
     pipewire | pipewire-pulse) [[ $args =~ ^${bin}$comm$ ]] && echo audio ;;
     wireplumber) [[ $args =~ ^${bin}wireplumber\ --profile\ sandbox$ ]] && echo audio ;;

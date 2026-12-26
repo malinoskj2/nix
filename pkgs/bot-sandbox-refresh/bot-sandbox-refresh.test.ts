@@ -85,12 +85,14 @@ const lazyMcp = (server: string, command: string) =>
   `--manifest /nix/store/ra0jr47irlrbnpmjwglkvlp8s1p2bijy-${server}-lazy/share/mcp-lazy/${server}.json -- ${command}`;
 const reaCommand = "/nix/store/s473m1qi0qyxw6q1bi5dx27676v01q3w-rea-7.1.0/bin/rea mcp";
 const reaServer = `${node} /nix/store/s473m1qi0qyxw6q1bi5dx27676v01q3w-rea-7.1.0/lib/node_modules/rea-agents/scripts/rea.mjs mcp`;
+const doryProxy = "socat TCP-LISTEN:8744,bind=127.0.0.1,fork,reuseaddr UNIX-CONNECT:/run/dory2/http.sock";
 const idleSandbox = [
   "100 50 docker-init /sbin/docker-init -- agent-sandbox-entrypoint claude",
   "101 100 .claude-wrapped claude --plugin-dir x",
   "102 101 socat socat TCP-LISTEN:3128,bind=127.0.0.1,fork,reuseaddr UNIX-CONNECT:/run/agent-egress/proxy.sock",
   "109 102 socat socat TCP-LISTEN:3128,bind=127.0.0.1,fork,reuseaddr UNIX-CONNECT:/run/agent-egress/proxy.sock",
   "113 101 socat socat TCP-LISTEN:8742,bind=127.0.0.1,fork,reuseaddr UNIX-CONNECT:/run/basalt-a3b-bridge/http.sock",
+  `118 101 socat ${doryProxy}`,
   "110 101 socat socat UNIX-LISTEN:/run/agent-ingress/8080.sock,fork,mode=600 TCP:127.0.0.1:8080",
   "111 101 socat socat TCP-LISTEN:20475,bind=127.0.0.1,fork,reuseaddr TCP:127.0.0.1:8080",
   "103 101 pipewire pipewire",
@@ -214,6 +216,13 @@ for (const [what, extra, reason] of [
   ["an sccache server that is compiling", ["60 100 sccache /nix/store/3f9dx2fh65r95i8cwrr1qqsjnqbbgf9w-sccache-0.15.0/bin/sccache", "61 60 rustc rustc --crate-name x"], /keeping elma's notice \(a detached process \(sccache\)\)/],
   ["a detached sccache with another invocation", ["60 100 sccache /tmp/sccache --serve"], /keeping elma's notice \(a detached process \(sccache\)\)/],
   ["a user-started socat to the Basalt bridge on another port", ["195 101 socat socat TCP-LISTEN:9742,fork UNIX-CONNECT:/run/basalt-a3b-bridge/http.sock"], /keeping elma's notice \(a background job or server \(socat\)\)/],
+  ["a Dory proxy on another port", [`195 101 socat ${doryProxy.replace(":8744", ":9744")}`], /keeping elma's notice \(a background job or server \(socat\)\)/],
+  ["a proxy on Dory's port with another socket", [`195 101 socat ${doryProxy.replace("/run/dory2/http.sock", "/tmp/user.sock")}`], /keeping elma's notice \(a background job or server \(socat\)\)/],
+  ["a Dory proxy with unexpected arguments", [`195 101 socat ${doryProxy} -d`], /keeping elma's notice \(a background job or server \(socat\)\)/],
+  ["a detached Dory proxy", [`195 100 socat ${doryProxy}`], /keeping elma's notice \(a detached process \(socat\)\)/],
+  ["a user job running the Dory proxy", ["195 101 zsh zsh -c user-job", `196 195 socat ${doryProxy}`], /keeping elma's notice \(a background job or server \(zsh\)\)/],
+  ["a Dory proxy fork serving a connection", [`195 118 socat ${doryProxy}`], /keeping elma's notice \(a background job or server \(socat\)\)/],
+  ["a user process under the Dory proxy", ["195 118 node node server.js"], /keeping elma's notice \(a background job or server \(node\)\)/],
   ["an r2mcp with another invocation", ["195 101 r2mcp /tmp/r2mcp --listen 9000"], /keeping elma's notice \(a background job or server \(r2mcp\)\)/],
   ["a process under a started lazy MCP server", ["195 116 java java -jar ghidra.jar"], /keeping elma's notice \(a background job or server \(java\)\)/],
   ["an unknown server under mcp-lazy", ["195 117 MainThread node /tmp/server.js"], /keeping elma's notice \(a background job or server \(MainThread\)\)/],
