@@ -321,6 +321,15 @@ leaves existing install and scratch cache directories in place. The preview
 covers canonical storage and views. Inventory SSD copies and generated
 Strata packs separately before a maintenance window.
 
+On home, `local-models retire-ssd` previews the Dory 1.0, Wan 2.1 FLF2V,
+Qwen3.8 27B, VFIMamba, EMA-VFI, and GMFSS SSD retirement. Once the updated
+catalog is deployed, stop any direct consumers of the retired files and
+run `local-models retire-ssd --apply`. Rerun the preview to check for
+deferred paths. The command checks tier leases and open files, and
+compares legacy snapshot files with their archived bytes before removing
+them. Linked legacy files are reported for inspection. The media archive
+and the shared GMFSS RIFE checkpoint stay available.
+
 See [systemd.path](https://www.freedesktop.org/software/systemd/man/latest/systemd.path.html)
 for its post-exit check and
 [Hub downloads](https://huggingface.co/docs/huggingface_hub/en/guides/download)
@@ -490,6 +499,12 @@ To add notes, write the file under `usage/`, add the runner to
 the entry.
 
 ## Consumer integration
+
+For standalone image generation on home, run
+`local-models preflight flux.2-klein-4b`, then
+`flux-klein "A lighthouse in coastal fog" lighthouse.png --seed 42`.
+The command leases the pinned Black Forest Labs Diffusers snapshot.
+Open WorldGen keeps its FLUX.1 Dev and Fill bases for its scene adapters.
 
 Agent sandboxes mount the model root, the install store, the scratch tier
 cache, and reachable media stores read-only at their host paths, and the

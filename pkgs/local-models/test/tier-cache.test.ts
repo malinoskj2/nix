@@ -5,12 +5,12 @@ import { test } from 'node:test'
 import type { TestContext } from 'node:test'
 import { z } from 'zod'
 
-import { catalogSchema } from '../catalog.ts'
+import { catalogSchema, viewIdentity } from '../catalog.ts'
 import type { Entry } from '../catalog.ts'
 import { lockFile, tryLockExisting } from '../storage.ts'
-import { evictIdle, leaseCachedModels, sandboxModels, selectModels, tidyTiers, tierLock, tierReport } from '../tier-cache.ts'
+import { evictIdle, leaseCachedModels, retireSSD, sandboxModels, selectModels, tidyTiers, tierLock, tierReport } from '../tier-cache.ts'
 import { usageSchema } from '../tier-policy.ts'
-import { blob, catalog, cli, deploy, entry, file, fixture, model, reconcile, until, write } from './fixtures.ts'
+import { blob, catalog, cli, deploy, entry, file, fixture, model, reconcile, revision, until, write } from './fixtures.ts'
 
 async function directoryIdentity(path: string): Promise<string> {
   const { dev, ino } = await stat(path, { bigint: true })
@@ -98,6 +98,60 @@ async function tiers(t: TestContext, options: { scratch?: number; install?: numb
     unmountAfter: (checks: number): void => { checksUntilOffline = checks },
   }
 }
+
+test('SSD retirement previews and removes only archived copies after the lease closes', async t => {
+  const { f, stores } = await tiers(t)
+  const deployed = catalogSchema.parse(JSON.parse(await readFile(join(f.root, 'catalog.json'), 'utf8')))
+  const alias = 'dory-1.0-4b'
+  const retained = file('model.safetensors', model, { repository: 'nvidia/NVIDIA-Nemotron-Labs-Dory1.0-4B-BF16' })
+  const key = viewIdentity(entry([retained]), {})
+  const filename = retained.path
+  const view = join(f.root, 'views', alias, key)
+  const archive = join(stores.media, 'huggingface', 'models--nvidia--NVIDIA-Nemotron-Labs-Dory1.0-4B-BF16',
+    'snapshots', revision, filename)
+  await write(archive, model)
+  await mkdir(view, { recursive: true })
+  await symlink(archive, join(view, filename))
+  await symlink(view, join(f.root, 'source-by-name', alias))
+  const scratch = join(stores.scratch, 'tier-cache', `${alias}-${key}`)
+  const marker = join(scratch, 'manifest.json')
+  await write(join(scratch, 'model', filename), model)
+  await write(marker, JSON.stringify({ alias, key, bytes: model.length, pinned: false, inventory: { [filename]: model.length } }))
+  await symlink(join(scratch, 'model'), join(f.root, 'by-name', alias))
+  const lease = await tryLockExisting(marker, 'try-shared')
+  assert(lease)
+  const log = (message: string) => f.logs.push(message)
+  const mount = async (path: string) => path === stores.media ? 'media' : undefined
+  try {
+    assert.equal(await retireSSD(f.root, deployed, 'apply', log, mount), false)
+    assert.equal(await readFile(join(scratch, 'model', filename), 'utf8'), model.toString())
+  } finally {
+    await lease.close()
+  }
+  assert.equal(await retireSSD(f.root, deployed, 'preview', log, mount), true)
+  assert.match(f.logs.join('\n'), /would remove .*tier-cache\/dory-1\.0-4b-/u)
+  assert.equal(await readFile(join(scratch, 'model', filename), 'utf8'), model.toString())
+  assert.equal(await retireSSD(f.root, deployed, 'apply', log, mount), true)
+  await assert.rejects(stat(scratch), { code: 'ENOENT' })
+  await assert.rejects(readlink(join(f.root, 'by-name', alias)), { code: 'ENOENT' })
+  assert.deepEqual(await readFile(archive), model)
+})
+
+test('SSD retirement verifies legacy Fortuna files and preserves shared RIFE', async t => {
+  const { f, stores } = await tiers(t)
+  const deployed = catalogSchema.parse(JSON.parse(await readFile(join(f.root, 'catalog.json'), 'utf8')))
+  const repo = join('huggingface', 'models--x0unmaze--gmfss', 'snapshots', revision, 'union')
+  for (const name of ['feat.pkl', 'fusionnet.pkl', 'rife.pkl']) {
+    await write(join(stores.media, repo, name), model)
+    await write(join(stores.install, repo, name), name === 'fusionnet.pkl' ? Buffer.alloc(model.length) : model)
+  }
+  const mount = async (path: string) => path === stores.media ? 'media' : undefined
+  assert.equal(await retireSSD(f.root, deployed, 'apply', () => {}, mount), false)
+  await assert.rejects(stat(join(stores.install, repo, 'feat.pkl')), { code: 'ENOENT' })
+  assert.deepEqual(await readFile(join(stores.install, repo, 'fusionnet.pkl')), Buffer.alloc(model.length))
+  assert.deepEqual(await readFile(join(stores.install, repo, 'rife.pkl')), model)
+  assert.deepEqual(await readFile(join(stores.media, repo, 'feat.pkl')), model)
+})
 
 async function tierCommand(f: Awaited<ReturnType<typeof fixture>>, media: string, config: {
   readonly scratchMount?: string | undefined
