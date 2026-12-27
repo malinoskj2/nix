@@ -5,7 +5,7 @@ import { once } from "node:events";
 import { chmod, cp, mkdir, mkdtemp, readFile, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { get as httpGet } from "node:http";
 import { stripTypeScriptTypes } from "node:module";
-import { createConnection } from "node:net";
+import { createConnection, createServer } from "node:net";
 import type { Server } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -651,6 +651,7 @@ void test("snapshot uses one live query per bot and repository and refuses incom
     assert.equal(objects(reply["threads"])[0]?.["sha"], SHA2);
   }
   assert.equal(queries(), 3);
+  assert.deepEqual([...w.fake.tokens.values()].map(({ app }) => app.bot).sort(), ["kanna", "tohru"]);
   assert.equal((await w.ask("kanna", { ...request, repo: EVIDENCE }))["ok"], false);
   for (const numbers of [[], [1, -1], [1, "2"], Array.from({ length: 51 }, () => 2), [2 ** 31]]) {
     assert.equal((await w.ask("kanna", { ...request, numbers }))["ok"], false);
@@ -1721,6 +1722,23 @@ fi
   assert.match(recovered.stdout, /3 of 4 linked items changed, 1 unreadable/);
   assert.equal(await readFile(calls, "utf8"), "1\n1\n2\n3\n4\n");
   assert.equal(w.fake.writes.length, 0);
+
+  const socketPath = join(w.dir, "lost.sock");
+  let received = 0;
+  const lost = createServer((socket) => {
+    socket.once("data", () => {
+      received++;
+      socket.end();
+    });
+  });
+  w.servers.push(lost);
+  lost.listen(socketPath);
+  await once(lost, "listening");
+  const uncertain = await client(w, "tohru", ["issue", "sync", "--repo", REPO, "--item", "1"],
+    { ...env, AGENT_GITHUB_SOCKET: socketPath });
+  assert.equal(uncertain.code, 1);
+  assert.match(uncertain.stderr, /without a reply/);
+  assert.equal(received, 1);
 });
 
 void test("ghbot issue link, sync and sync --all read the item from Orca", async (t) => {
