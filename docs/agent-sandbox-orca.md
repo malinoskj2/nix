@@ -801,6 +801,33 @@ Every `touch` and `mkdir` under `/mnt/media` must fail with `Read-only file
 system`, and the last line must succeed. On the host, `docker inspect
 <sandbox> --format '{{json .Mounts}}'` lists `/mnt/media` with `"RW":false`.
 
+## Export an H.264 video
+
+```sh
+sandbox-video input.mkv output.mp4
+sandbox-video --software input.mkv software.mp4
+```
+
+Use this sandbox command for high-quality H.264 exports when the encoder and
+file size are flexible. It accepts local MP4, MOV, MKV and WebM files with a
+single progressive, even-sized 8-bit 4:2:0 SDR picture stream, limited range
+and BT.709 or unspecified color tags. Audio tracks must be compatible with
+MP4. It keeps the dimensions and frame timestamps, copies the audio and
+publishes to a new path only after checking the output streams.
+
+On NVIDIA, supported inputs decode with NVDEC. Frames stay on the GPU
+through NVENC encoding at P5, high quality, variable bitrate and CQ 16.
+For unsupported hardware decoders the command uses software. A recognized
+hardware failure gets one software retry in a separate file. The software
+path uses libx264 medium at CRF 18. The two encoders can produce different
+sizes and image quality. Use `--software` to avoid GPU use entirely.
+
+Use FFmpeg directly for a specific encoder, CRF, rate limit, color conversion,
+HDR, 10-bit master or frame filter. For container changes alone, use stream
+copy where compatible. A single thumbnail can cost more memory and time
+to set up on the GPU than to decode on the CPU. Rendering or interpolating
+frames is a separate operation from encoding them.
+
 ## Measure a job wake
 
 When sampling completion latency, save the JSON from a blocking
@@ -854,8 +881,8 @@ partial output for inspection, which is ineligible for retrieval.
 
 Declare every source, tool dependency, version and parameter. Use a pinned
 40- or 64-digit hexadecimal model revision for a model-backed producer, and
-a fixed nonnegative integer or decimal digit string for the seed. Follow the normal model preflight
-and scheduling rules. Skip reuse when mutable services, unpinned dependencies
+a fixed nonnegative integer or decimal digit string for the seed. Follow the
+normal model preflight. Skip reuse when mutable services, unpinned dependencies
 or implicit inputs can affect the result. Use relative paths without symlinks,
 `.` or `..` components. The request limit is 64 KiB, with 1–64 sources and up
 to 64 tool files.

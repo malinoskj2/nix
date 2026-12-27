@@ -8,7 +8,7 @@ For an existing Orca terminal, use `terminal wait --terminal HANDLE --for exit` 
 
 For several branches and heads in one repo use one `worktree list --repo REPO --limit 500 --json` through the session's Orca CLI. Check `result.truncated`, match by exact ID and use individual reads for missing fields or rows. Refresh after writes and before acting on any snapshot.
 
-For a trusted deterministic generator that reads `AGENT_MEDIA_REQUEST` and emits one artifact on stdout, `agent-job media LOG SPEC GENERATOR` records a local receipt. `agent-job retrieve ID SPEC GENERATOR` returns the existing file only while the worktree, request, declared dependencies, generator and output are unchanged. Use new paths for fresh work. Keep model preflight, GPU scheduling and quality checks.
+For a trusted deterministic generator that reads `AGENT_MEDIA_REQUEST` and emits one artifact on stdout, `agent-job media LOG SPEC GENERATOR` records a local receipt. `agent-job retrieve ID SPEC GENERATOR` returns the existing file only while the worktree, request, declared dependencies, generator and output are unchanged. Use new paths for fresh work. Keep model preflight and quality checks.
 
 For repeated Node checks in a trusted checkout, use `NODE_COMPILE_CACHE="$XDG_RUNTIME_DIR/node-compile$PWD" node scripts/check-content.mjs` or the project's equivalent from its root. Omit this for coverage. Keep mutable outputs per worktree. For routine edits start with the affected test file or Cargo package, including consumers of changed dependencies. Keep all required gates.
 
@@ -31,6 +31,8 @@ an existing host `~/.config/last30days/.env` is mounted read-only for API keys.
 `media-transcribe` runs local speech recognition only when invoked,
 then exits and releases its model. It has no background service. Follow the
 `audio-transcribe` skill for output paths.
+
+For plain high-quality H.264 exports of local progressive 8-bit SDR 4:2:0 clips, use `sandbox-video INPUT OUTPUT.mp4` when the coordinator chooses hardware. It keeps frames on the GPU between NVDEC and NVENC, with one software fallback for hardware errors. `--software` uses libx264 directly. Use FFmpeg directly for specific encoder, bitrate, quality, filter or format requirements. Use stream copy for a remux. Raw frames, still images and audio-only work need no video decoder.
 
 The sandbox includes the host's Rust toolchain, Clang and LLDB, Nix tooling, media and texture tools (FFmpeg/ffprobe, ImageMagick, MediaInfo, KTX, mpv), document converters, archive utilities, and network and graphics diagnostics. Use commands on `PATH`; there is no need to search `/nix/store` for these executables. FFmpeg decodes on the GPU's NVDEC (`-hwaccel cuda` and the `*_cuvid` decoders), and `python3` has PyAV built against it; `nvdec-check` decodes a test clip with both and reports success or the failing step. `mpvpaper` and `swaybg` are available for testing wallpapers on the sandbox display. GCC remains the default C compiler; invoke `clang` explicitly when needed.
 
