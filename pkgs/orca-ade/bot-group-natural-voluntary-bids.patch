@@ -1067,7 +1067,7 @@ index f4f78960d1a..27ff55ca9db 100644
    ].join('\n')
  }
 diff --git a/src/main/bots/nix-bot-group-natural-lifecycle.test.ts b/src/main/bots/nix-bot-group-natural-lifecycle.test.ts
-index 127c4912de3..8c8478fdf15 100644
+index 66ea7f8e641..2ed27edc533 100644
 --- a/src/main/bots/nix-bot-group-natural-lifecycle.test.ts
 +++ b/src/main/bots/nix-bot-group-natural-lifecycle.test.ts
 @@ -143,9 +143,9 @@ describe('BotGroupNaturalCoordinator interruption, failure and permission bounda
@@ -1083,7 +1083,7 @@ index 127c4912de3..8c8478fdf15 100644
      )
      await harness.sendHuman('Crash recovery test')
 diff --git a/src/main/bots/nix-bot-group-natural-participation-history.test.ts b/src/main/bots/nix-bot-group-natural-participation-history.test.ts
-index a6e20dd533d..d6c34009a8d 100644
+index fff3047d4b2..5d59d8900ca 100644
 --- a/src/main/bots/nix-bot-group-natural-participation-history.test.ts
 +++ b/src/main/bots/nix-bot-group-natural-participation-history.test.ts
 @@ -164,7 +164,12 @@ describe('Natural participation history end-to-end', () => {
@@ -1156,7 +1156,7 @@ index a6e20dd533d..d6c34009a8d 100644
      )
      const natMsg4 = await boot2.groups.send({
 diff --git a/src/main/bots/nix-bot-group-natural-participation.test.ts b/src/main/bots/nix-bot-group-natural-participation.test.ts
-index 51465d59658..69fe0329b83 100644
+index 58c920bdf79..25f41a7a420 100644
 --- a/src/main/bots/nix-bot-group-natural-participation.test.ts
 +++ b/src/main/bots/nix-bot-group-natural-participation.test.ts
 @@ -83,9 +83,11 @@ const args = process.argv.slice(2)
@@ -1249,7 +1249,7 @@ index 51465d59658..69fe0329b83 100644
      const root = mkdtempSync(join(tmpdir(), 'orca-natural-timeout-trace-'))
      roots.push(root)
 diff --git a/src/main/bots/nix-bot-group-natural-reply-budget.test.ts b/src/main/bots/nix-bot-group-natural-reply-budget.test.ts
-index 183cfca79cb..465723bdb2c 100644
+index c8897e14f26..cb53d073c7f 100644
 --- a/src/main/bots/nix-bot-group-natural-reply-budget.test.ts
 +++ b/src/main/bots/nix-bot-group-natural-reply-budget.test.ts
 @@ -148,7 +148,7 @@ describe('Natural reply budget and speaker order', () => {
@@ -1312,10 +1312,10 @@ index 183cfca79cb..465723bdb2c 100644
      expect(await nextSpeaker(harness, 0)).toBe('bot-a')
 diff --git a/src/main/bots/nix-bot-group-natural-voluntary.test.ts b/src/main/bots/nix-bot-group-natural-voluntary.test.ts
 new file mode 100644
-index 00000000000..bb9d0a8e57c
+index 00000000000..b855bac61fe
 --- /dev/null
 +++ b/src/main/bots/nix-bot-group-natural-voluntary.test.ts
-@@ -0,0 +1,503 @@
+@@ -0,0 +1,504 @@
 +import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 +import { tmpdir } from 'node:os'
 +import { join } from 'node:path'
@@ -1356,7 +1356,7 @@ index 00000000000..bb9d0a8e57c
 +import { mockHost } from './nix-bot-group-natural-host.test-fixture'
 +import { makeTestBot } from './bot.test-fixture'
 +
-+vi.mock('./bot-structured-host', async (load) => {
++vi.mock('./hosts/bot-structured-host', async (load) => {
 +  const { structuredHostMock } = await import('./nix-bot-group-natural-host.test-fixture')
 +  return structuredHostMock(await load<Record<string, unknown>>())
 +})
@@ -1659,6 +1659,7 @@ index 00000000000..bb9d0a8e57c
 +    expect(sixth.decisions.at(-1)).not.toHaveProperty('roundtable')
 +
 +    setActiveSink(null)
++    await sink.flushAsync()
 +    sink.close()
 +    const trace = readFileSync(traceFilePath, 'utf8')
 +    const spans = trace

@@ -1,15 +1,16 @@
 diff --git a/src/main/bots/bot-group-delivery.ts b/src/main/bots/bot-group-delivery.ts
-index a4be3f5ed6c..b4d2d663a46 100644
+index 212aa31d016..82cb5d717b6 100644
 --- a/src/main/bots/bot-group-delivery.ts
 +++ b/src/main/bots/bot-group-delivery.ts
-@@ -20,15 +20,15 @@ import { botRunAdmission, type BotRunFields } from './bot-run-message-body'
+@@ -20,7 +20,6 @@ import { botRunAdmission, type BotRunFields } from './bot-run-message-body'
  import { requireGroupBots } from './bot-group-membership'
  import type { BotGroupRuntime } from './bot-group-runtime'
  import { settleDeadGroupMailTurns } from './bot-group-dead-mail-turns'
 -import { reserveGroupTurns } from './bot-group-turn-reservation'
  import { assertTurnActive, recordTurnError } from './bot-group-stopped-turn'
  import { botGroupTurnBody } from './bot-group-turn-body'
- import { botGroupRoomTitle } from './bot-group-member-chat-names'
+ import { botSessionCliCommand } from './bot-session-cli-command'
+@@ -28,8 +27,9 @@ import { botGroupRoomTitle } from './bot-group-member-chat-names'
  import { sendGroupTurnInMode } from './bot-group-follow-up-delivery'
  import { deliverRemoteAsks } from './bot-group-remote'
  import { collectRemoteAnswers, presentPageAnswers } from './bot-group-remote-answers'
@@ -20,7 +21,7 @@ index a4be3f5ed6c..b4d2d663a46 100644
  
  export type SendBotGroupMessageOptions = {
    /** This host's own window sent: local dropped images are copied into the store. */
-@@ -42,6 +42,7 @@ export async function sendBotGroupMessage(
+@@ -43,6 +43,7 @@ export async function sendBotGroupMessage(
  ): Promise<BotGroupMessage> {
    // The remote questions of a post stored by this call; a replayed send dispatches none.
    let remoteBodies: Map<string, string> | null = null
@@ -28,7 +29,7 @@ index a4be3f5ed6c..b4d2d663a46 100644
    const message = await runKeyedSerializedOperation(groups.queues, input.groupId, async () => {
      const existing = groups.store.message(input.messageId)
      if (existing) {
-@@ -81,20 +82,13 @@ export async function sendBotGroupMessage(
+@@ -82,20 +83,13 @@ export async function sendBotGroupMessage(
        input.text,
        requestedImages
      )
@@ -51,7 +52,7 @@ index a4be3f5ed6c..b4d2d663a46 100644
      )
      const stored = groups.store.append(
        {
-@@ -117,11 +111,15 @@ export async function sendBotGroupMessage(
+@@ -118,11 +112,15 @@ export async function sendBotGroupMessage(
        titleThread(groups, input.threadId, stored)
      }
      remoteBodies = remote?.bodies ?? null
@@ -68,7 +69,7 @@ index a4be3f5ed6c..b4d2d663a46 100644
      void deliverTurn(groups, message, turn)
    }
 diff --git a/src/main/bots/bot-group-latest.ts b/src/main/bots/bot-group-latest.ts
-index 570d5da9579..4f8cc85b639 100644
+index 3a01ad7827a..da6d1fdf0b5 100644
 --- a/src/main/bots/bot-group-latest.ts
 +++ b/src/main/bots/bot-group-latest.ts
 @@ -21,6 +21,7 @@ import {
@@ -79,7 +80,7 @@ index 570d5da9579..4f8cc85b639 100644
  import { settleContinuedGroupTurns } from './bot-group-continued-turns'
  import { botGroupRoomTakesOver } from './bot-group-follow-up-delivery'
  
-@@ -289,6 +290,13 @@ async function settleReply(
+@@ -307,6 +308,13 @@ async function settleReply(
    if (changed) {
      groups.changed(groupId)
    }
@@ -2322,7 +2323,7 @@ index 5e4a15f09af..511a1a2d587 100644
     *  error the dead attempt settled to is dropped. */
    retarget(messageId: string, operationId: string): void {
 diff --git a/src/main/bots/bot-turn-ended.ts b/src/main/bots/bot-turn-ended.ts
-index d9470cff5a2..912be86a42a 100644
+index 523076e4c07..7fb18a695f6 100644
 --- a/src/main/bots/bot-turn-ended.ts
 +++ b/src/main/bots/bot-turn-ended.ts
 @@ -1,5 +1,5 @@
@@ -2332,10 +2333,10 @@ index d9470cff5a2..912be86a42a 100644
  import { botGroupRoomMembers, isBotGroupMemberSession } from '../../shared/bots/bot-group'
  import { folderWorkspaceKey } from '../../shared/workspace/identity/workspace-scope'
  import { captureFolderWorkspaceReads } from '../persistence/restoring-sessions/folder-workspace-write-options'
-@@ -167,12 +167,16 @@ export function botSessionHooks(runtime: OrcaRuntimeService): BotSessionHooks {
+@@ -172,12 +172,16 @@ export function botSessionHooks(runtime: OrcaRuntimeService): BotSessionHooks {
    return {
      turnEnded: (sessionId, turnId, ended) => botTurnEnded(runtime, sessionId, turnId, ended),
-     turnReplied: (sessionId, turnId) => botTurnReplied(runtime, sessionId, turnId),
+     turnReplied: (sessionId, turnId, placed) => botTurnReplied(runtime, sessionId, turnId, placed),
 -    requestFailed: (failure) =>
 +    requestFailed: (failure) => {
 +      if (isBotGroupMemberSession(failure.sessionId)) {
@@ -2353,7 +2354,7 @@ index d9470cff5a2..912be86a42a 100644
      unansweredQuestionNote: notes.turnNote,
 diff --git a/src/main/bots/nix-bot-group-natural-coordinator.test.ts b/src/main/bots/nix-bot-group-natural-coordinator.test.ts
 new file mode 100644
-index 00000000000..89958e05e04
+index 00000000000..dfe1210a474
 --- /dev/null
 +++ b/src/main/bots/nix-bot-group-natural-coordinator.test.ts
 @@ -0,0 +1,306 @@
@@ -2367,7 +2368,7 @@ index 00000000000..89958e05e04
 +import { cleanupHarnesses, createHarness } from './nix-bot-group-natural.test-fixture'
 +import { mockHost } from './nix-bot-group-natural-host.test-fixture'
 +
-+vi.mock('./bot-structured-host', async (load) => {
++vi.mock('./hosts/bot-structured-host', async (load) => {
 +  const { structuredHostMock } = await import('./nix-bot-group-natural-host.test-fixture')
 +  return structuredHostMock(await load<Record<string, unknown>>())
 +})
@@ -2830,7 +2831,7 @@ index 00000000000..83effc8dbc4
 +}
 diff --git a/src/main/bots/nix-bot-group-natural-lifecycle.test.ts b/src/main/bots/nix-bot-group-natural-lifecycle.test.ts
 new file mode 100644
-index 00000000000..127c4912de3
+index 00000000000..66ea7f8e641
 --- /dev/null
 +++ b/src/main/bots/nix-bot-group-natural-lifecycle.test.ts
 @@ -0,0 +1,299 @@
@@ -2845,7 +2846,7 @@ index 00000000000..127c4912de3
 +import { cleanupHarnesses, createHarness } from './nix-bot-group-natural.test-fixture'
 +import { mockHost } from './nix-bot-group-natural-host.test-fixture'
 +
-+vi.mock('./bot-structured-host', async (load) => {
++vi.mock('./hosts/bot-structured-host', async (load) => {
 +  const { structuredHostMock } = await import('./nix-bot-group-natural-host.test-fixture')
 +  return structuredHostMock(await load<Record<string, unknown>>())
 +})
@@ -3135,7 +3136,7 @@ index 00000000000..127c4912de3
 +})
 diff --git a/src/main/bots/nix-bot-group-natural-participation.test.ts b/src/main/bots/nix-bot-group-natural-participation.test.ts
 new file mode 100644
-index 00000000000..51465d59658
+index 00000000000..58c920bdf79
 --- /dev/null
 +++ b/src/main/bots/nix-bot-group-natural-participation.test.ts
 @@ -0,0 +1,700 @@
@@ -3169,7 +3170,7 @@ index 00000000000..51465d59658
 +  }
 +}))
 +
-+vi.mock('./bot-structured-host', async (load) => {
++vi.mock('./hosts/bot-structured-host', async (load) => {
 +  const { structuredHostMock } = await import('./nix-bot-group-natural-host.test-fixture')
 +  return structuredHostMock(await load<Record<string, unknown>>())
 +})
@@ -4297,7 +4298,7 @@ index 2669a7d6b88..3f6b30c9206 100644
            prompt: 'test',
            timeoutMs: 5_000
 diff --git a/src/main/runtime/orchestration/db/bot-groups/bot-group-store-db.ts b/src/main/runtime/orchestration/db/bot-groups/bot-group-store-db.ts
-index 686f38a5b92..d7c0d552cea 100644
+index c50d9a8e9aa..19c5aaaf309 100644
 --- a/src/main/runtime/orchestration/db/bot-groups/bot-group-store-db.ts
 +++ b/src/main/runtime/orchestration/db/bot-groups/bot-group-store-db.ts
 @@ -8,6 +8,7 @@ import type { BotGroup, BotGroupLatest } from '../../../../../shared/bots/bot-gr
@@ -4308,7 +4309,7 @@ index 686f38a5b92..d7c0d552cea 100644
  import { botGroupOwnsFolder, parseRecord, readRecords } from './bot-group-records-db'
  import { botGroupMailDbMethods } from './bot-group-peer-mail-db'
  import {
-@@ -251,7 +252,8 @@ const botGroupStoreDbMethods = {
+@@ -258,7 +259,8 @@ const botGroupStoreDbMethods = {
    putBotGroup,
    deleteBotGroup,
    ...botGroupMailDbMethods,

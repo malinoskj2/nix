@@ -45,8 +45,14 @@ let
     $CC -O2 -Wall -Wextra -Werror -shared -fPIC ${./tcp-nodelay.c} -o $out/lib/tcp-nodelay.so
   '';
 
+  source = lib.fileset.toSource {
+    root = ./.;
+    fileset = lib.fileset.fileFilter (
+      file: file.hasExt "ts" && !lib.hasSuffix ".test.ts" file.name
+    ) ./.;
+  };
   script = runCommand "game-stream-script" { nativeBuildInputs = [ esbuild ]; } ''
-    cd ${./.}
+    cd ${source}
     esbuild game-stream.ts --bundle --platform=node --target=node24 --format=esm --outfile="$out/game-stream.mjs"
   '';
 in
@@ -75,7 +81,9 @@ writeShellApplication {
           ];
         }
         ''
-          cp ${./.}/*.ts ${./.}/player.html .
+          cp ${source}/*.ts .
+          cp ${./game-stream.test.ts} game-stream.test.ts
+          cp ${./player.html} player.html
           node --test game-stream.test.ts
           touch "$out"
         '';

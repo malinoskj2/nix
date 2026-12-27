@@ -2,13 +2,19 @@ import { randomUUID } from 'node:crypto'
 import { readlink, realpath, rename, symlink, unlink } from 'node:fs/promises'
 import { basename, dirname, join, relative, resolve } from 'node:path'
 
+import { destination } from './cache.ts'
 import { digestOf, isPackaged, isStandalone, repoFolder } from './catalog.ts'
-import type { Catalog } from './catalog.ts'
+import type { Catalog, RemoteFile } from './catalog.ts'
 import { cachePathsInUse } from './prune.ts'
-import { children, PinnedDirectory, statIfPresent, within } from './storage.ts'
+import { children, statIfPresent, within } from './storage.ts'
+import type { PinnedDirectory } from './storage.ts'
 import { human } from './transfer.ts'
 
 export const ssdRetirements = new Map<string, string>([
+  ['vecshape', 'models--wushuang98--VecShape'],
+  ['direct3d-v3-1.1', 'models--wushuang98--Direct3D-V3-1.1'],
+  ['hunyuan3d-2', 'models--tencent--Hunyuan3D-2'],
+  ['hunyuan3d-2mv', 'models--tencent--Hunyuan3D-2mv'],
   ['dory-1.0-4b', 'models--nvidia--NVIDIA-Nemotron-Labs-Dory1.0-4B-BF16'],
   ['wan2.1-flf2v', 'models--Wan-AI--Wan2.1-FLF2V-14B-720P-diffusers'],
   ['qwen3.8-27b', 'models--bartowski--Qwen3.8-27B-GGUF'],
@@ -26,23 +32,27 @@ const importedBlob = /^files\/([a-f0-9]{40}|[a-f0-9]{64})\/imported$/u
 export type RetirementMode = 'preview' | 'apply'
 export type RetirementLog = (message: string) => void
 
-export function legacyReferences(areas: readonly string[]): () => Promise<ReadonlyMap<string, number>> {
-  const counts = new Map<string, number>()
+type LegacyReferences = () => Promise<ReadonlyMap<string, ReadonlySet<string>>>
+
+export function legacyReferences(areas: readonly string[]): LegacyReferences {
+  const references = new Map<string, Set<string>>()
   async function scan(path: string): Promise<void> {
     const info = await statIfPresent(path, { follow: false })
     if (info?.isSymbolicLink()) {
       const target = resolve(dirname(path), await readlink(path))
-      counts.set(target, (counts.get(target) ?? 0) + 1)
+      const paths = references.get(target) ?? new Set<string>()
+      paths.add(path)
+      references.set(target, paths)
     } else if (info?.isDirectory()) {
       for (const child of await children(path)) {
         if (child.isDirectory() || child.isSymbolicLink()) await scan(join(path, child.name))
       }
     }
   }
-  let pending: Promise<ReadonlyMap<string, number>> | undefined
+  let pending: ReturnType<LegacyReferences> | undefined
   return () => pending ??= (async () => {
     for (const area of areas) await scan(area)
-    return counts
+    return references
   })()
 }
 
@@ -73,7 +83,7 @@ export async function retireLegacySnapshots(options: {
   readonly mode: RetirementMode
   readonly log: RetirementLog
   readonly verifyArchive: () => Promise<boolean>
-  readonly references: () => Promise<ReadonlyMap<string, number>>
+  readonly references: LegacyReferences
 }): Promise<boolean> {
   const { store, media, repository, catalog, mode, log, verifyArchive, references } = options
   const snapshotsPath = join('huggingface', repository, 'snapshots')
@@ -84,9 +94,16 @@ export async function retireLegacySnapshots(options: {
   )))
   const directory = await store.directory(snapshotsPath, 'read')
   const storePath = await realpath(store.path)
-  const activeDigests = new Set(Object.values(catalog.entries).flatMap(entry =>
-    entry.files.filter(file => !isPackaged(file)).map(digestOf),
-  ))
+  const activeDigests = new Map<string, { alias: string; file: RemoteFile }[]>()
+  for (const [alias, entry] of Object.entries(catalog.entries)) {
+    for (const file of entry.files) {
+      if (isPackaged(file)) continue
+      const digest = digestOf(file)
+      const matches = activeDigests.get(digest) ?? []
+      matches.push({ alias, file })
+      activeDigests.set(digest, matches)
+    }
+  }
   try {
     let complete = true
     for (const relative of await snapshots(directory)) {
@@ -106,7 +123,7 @@ export async function retireLegacySnapshots(options: {
         if (info?.isSymbolicLink()) {
           const reason = await retireLinked({
             store, storePath, source, label, archivePath, archiveRepo: dirname(archive), backup, backupInfo, repository,
-            activeDigests, references, mode, verifyArchive, log,
+            activeDigests, media, references, mode, verifyArchive, log,
           })
           if (reason !== undefined) {
             log(`retire-ssd: deferred ${label} (${reason})`)
@@ -156,13 +173,14 @@ async function retireLinked(options: {
   readonly backup: string | undefined
   readonly backupInfo: Awaited<ReturnType<typeof statIfPresent>>
   readonly repository: string
-  readonly activeDigests: ReadonlySet<string>
-  readonly references: () => Promise<ReadonlyMap<string, number>>
+  readonly activeDigests: ReadonlyMap<string, readonly { alias: string; file: RemoteFile }[]>
+  readonly media: string
+  readonly references: LegacyReferences
   readonly mode: RetirementMode
   readonly verifyArchive: () => Promise<boolean>
   readonly log: RetirementLog
 }): Promise<string | undefined> {
-  const { store, storePath, source, label, archivePath, archiveRepo, backup, backupInfo, repository, activeDigests, references, mode, verifyArchive, log } = options
+  const { store, storePath, source, label, archivePath, archiveRepo, backup, backupInfo, repository, activeDigests, media, references, mode, verifyArchive, log } = options
   const target = await readlink(source)
   const payload = resolve(dirname(label), target)
   const repo = join('huggingface', repository)
@@ -180,9 +198,32 @@ async function retireLinked(options: {
     const info = await statIfPresent(path, { follow: false })
     if (info?.isSymbolicLink() && await readlink(path) === archivePath) return undefined
     if (!info?.isFile() || info.size !== backupInfo.size) return 'payload and archive size or file type differ'
-    if (info.nlink !== 1n || activeDigests.has(digest) || (await references()).get(payload) !== 1) return 'payload is shared'
     if ((await cachePathsInUse([path])).size) return 'payload is open or mapped'
     if (!(await verifyArchive())) return 'archive mount changed'
+    if (info.nlink !== 1n) return 'payload has unresolved hard links'
+    const links = (await references()).get(payload)
+    if (!links?.has(label)) return 'snapshot reference could not be verified'
+    if (links.size > 1) {
+      const consumer = [...links].find(link => link !== label)
+      log(`retire-ssd: kept ${label} (SSD payload also referenced by ${consumer})`)
+      return undefined
+    }
+    const matches = activeDigests.get(digest)
+    if (matches !== undefined) {
+      for (const { alias, file } of matches) {
+        const canonical = destination(file, media)
+        const area = isStandalone(file) ? join(media, 'files', digest) : join(media, 'huggingface', repoFolder(file))
+        const resolved = await realpath(canonical).catch(() => undefined)
+        const archived = resolved === undefined ? undefined : await statIfPresent(resolved)
+        if (resolved === undefined || !within(resolved, area) || !archived?.isFile() ||
+          archived.size !== BigInt(file.size) || info.size !== archived.size) {
+          return `catalog digest match for ${alias} could not be verified at ${canonical}`
+        }
+      }
+      const consumers = [...new Set(matches.map(({ alias }) => alias))].sort().join(', ')
+      log(`retire-ssd: kept ${label} (catalog digest matches verified files for ${consumers})`)
+      return undefined
+    }
     if (mode === 'apply') {
       const replacement = join(parent.path, `.retire-${randomUUID()}`)
       await symlink(archivePath, replacement)

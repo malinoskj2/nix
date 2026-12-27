@@ -1,6 +1,6 @@
 ---
 name: council
-description: Put one review or design question to three models at once (Codex gpt-6.2-sol, Claude Opus 5.5 and Gemini 4 Neon), read-only and in parallel, and collect their findings verbatim. Use for high-stakes or ambiguous reviews and design questions, not trivial changes.
+description: Put one review or design question to three models at once (Codex gpt-6.3-astra, Claude Opus 5.5 and Gemini 4 Neon), read-only and in parallel, and collect their findings verbatim. Use for high-stakes or ambiguous reviews and design questions, not trivial changes.
 ---
 
 # council
@@ -24,7 +24,7 @@ council --prompt-file .tmp/council-request.md \
 
 Members run read-only and non-interactively, never with Fable:
 
-- Codex: `codex exec --model gpt-6.2-sol --effort medium --sandbox read-only`.
+- Codex: `codex exec --model gpt-6.3-astra --effort medium --sandbox read-only`.
 - Claude: `claude -p --model claude-opus-5-5 --effort medium --permission-mode plan --tools Read,Grep,Glob`.
 - Gemini: `agy --agent council-member-7c41e9 --model gemini-4-neon-high -p=<prompt>`, through the Antigravity CLI and its saved login.
   council writes `~/.gemini/config/agents/council-member-7c41e9.md`, whose only tool is `read_file` (view, list and

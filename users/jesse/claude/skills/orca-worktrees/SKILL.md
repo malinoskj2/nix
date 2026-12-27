@@ -15,8 +15,8 @@ description: Place, launch and close out Orca worktrees and the worker agents in
 
 - Use the `orchestration` skill when workers report back, and `orca-cli` for a handoff with nothing expected back. Load the session CLI's version-matched guide and its child-worktree placement reference first, and let Orca create and launch the workspaces.
 - Use the coordinating agent's harness unless I name another.
-- Child cards: code-writing tasks use Claude `--model 'claude-opus-5-6[1m]' --effort medium` or Codex `--model gpt-6.2-sol --effort medium`. Managerial work that writes no code (landing, merging, pin bumps, status checks, triage, running existing commands, research, lookups) uses Claude `--model claude-sonnet-5-5` or Codex `--model gpt-6-luna`. The coordinator decides per task and states the model in the spec. Apply these to every child, including children of a new top-level card, over inherited or installed defaults and over skill advice to omit `--model`. A model or effort the task names wins.
-- A new independent top-level card inherits the spawning session's active model and effort when it uses the same harness, passed explicitly; read the spawning session's selection rather than assuming the global config. Otherwise use that harness's configured defaults.
+- Pass an explicit child model and state it in the spec, even when defaults are inherited. Use Codex `--model gpt-6.3-astra` with `--effort medium`, `high` or `xhigh` according to difficulty for coding and non-coding work alike. For Claude use `--model 'claude-opus-5-6[1m]' --effort medium` for code and `--model claude-sonnet-5-5` otherwise. A model or effort the task names wins.
+- For independent top-level Codex cards use the same Astra effort range and pass both flags explicitly. For other harnesses inherit the active model and effort when the harness matches, otherwise use its configured defaults. Explicit task choices take precedence.
 - Check every worker has an Orca-managed agent session attached to its card, so I can follow it. If Orca can't launch a worker, report it; never substitute an internal subagent silently.
 
 ## Placement

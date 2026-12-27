@@ -14,6 +14,29 @@
   writeShellApplication,
 }:
 let
+  runtimeFiles = lib.fileset.fileFilter (
+    file:
+    file.hasExt "ts"
+    && !lib.hasSuffix ".test.ts" file.name
+    && !lib.elem file.name [
+      "fake-github.ts"
+      "test-server.ts"
+    ]
+  ) ./.;
+  runtimeSource =
+    files:
+    lib.fileset.toSource {
+      root = ./.;
+      fileset = lib.fileset.unions [
+        ./package.json
+        ./tsconfig.json
+        files
+      ];
+    };
+  programsSource = runtimeSource (lib.fileset.union ./manifests runtimeFiles);
+  pushSource = runtimeSource (
+    lib.fileset.union ./push/unix-socket.c (lib.fileset.intersection ./push runtimeFiles)
+  );
   sources = lib.fileset.toSource {
     root = ./.;
     fileset = lib.fileset.fileFilter (
@@ -24,7 +47,7 @@ let
   bundle = "esbuild --bundle --platform=node --format=esm --target=node24 --out-extension:.js=.mjs";
 
   programs = runCommand "agent-github-programs" { nativeBuildInputs = [ esbuild ]; } ''
-    cd ${sources}
+    cd ${programsSource}
     ${bundle} broker.ts client.ts setup.ts --outdir="$out"
   '';
 
@@ -37,7 +60,7 @@ let
         ];
       }
       ''
-        cd ${sources}/push
+        cd ${pushSource}/push
         ${bundle} client.ts --outdir="$out"
         cc -shared -fPIC -I ${lib.getDev nodejs-slim}/include/node \
           unix-socket.c -o "$out/unix-socket.node"

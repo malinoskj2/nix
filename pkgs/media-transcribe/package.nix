@@ -11,6 +11,7 @@ let
     (if stdenv.hostPlatform.isx86_64 then pkgsWithCuda.python3 else python3).withPackages
       (ps: [
         ps.faster-whisper
+        python3.pkgs.sherpa-onnx
       ]);
 in
 (writeShellScriptBin "media-transcribe" ''
@@ -26,7 +27,7 @@ in
       '';
     };
     meta = (old.meta or { }) // {
-      description = "On-demand local audio transcription with faster-whisper";
+      description = "On-demand local audio transcription with Whisper and Parakeet";
       mainProgram = "media-transcribe";
       platforms = lib.platforms.linux;
     };

@@ -26,7 +26,7 @@ let
     hash = "sha512-Zz+aZWSj8LE6zoxD+xrjh4VfkIG8Ya6LvYkZqtUQGJPZjYl53ypCaUwWqo7eI0x66KBGeRo+mlBEkMSeSZ38Nw==";
   };
 in
-stdenvNoCC.mkDerivation {
+stdenvNoCC.mkDerivation (finalAttrs: {
   pname = "agent-vault";
   version = "1";
   outputs = [
@@ -36,10 +36,9 @@ stdenvNoCC.mkDerivation {
   ];
   src = lib.fileset.toSource {
     root = ./.;
-    fileset = lib.fileset.unions [
-      (lib.fileset.fileFilter (file: file.hasExt "mts") ./.)
-      ./tsconfig.json
-    ];
+    fileset = lib.fileset.fileFilter (
+      file: file.hasExt "mts" && !lib.hasSuffix ".test.mts" file.name
+    ) ./.;
   };
   nativeBuildInputs = [
     esbuild
@@ -51,17 +50,22 @@ stdenvNoCC.mkDerivation {
       --format=esm --outdir=build --out-extension:.js=.mjs --external:playwright-core
     runHook postBuild
   '';
-  doCheck = true;
-  checkPhase = ''
-    runHook preCheck
-    mkdir -p node_modules/@types/node node_modules/undici-types
-    tar -xzf ${nodeTypes} -C node_modules/@types/node --strip-components=1
-    tar -xzf ${undiciTypes} -C node_modules/undici-types --strip-components=1
-    ln -s ${playwright-driver} node_modules/playwright-core
-    ${typescript}/bin/tsc -p tsconfig.json
-    ${lib.getExe nodejs-slim_24} --test browser-sessions.test.mts totp-code.test.mts
-    runHook postCheck
-  '';
+  passthru.tests.unit = finalAttrs.finalPackage.overrideAttrs {
+    doCheck = true;
+    checkPhase = ''
+      runHook preCheck
+      cp ${./browser-sessions.test.mts} browser-sessions.test.mts
+      cp ${./totp-code.test.mts} totp-code.test.mts
+      cp ${./tsconfig.json} tsconfig.json
+      mkdir -p node_modules/@types/node node_modules/undici-types
+      tar -xzf ${nodeTypes} -C node_modules/@types/node --strip-components=1
+      tar -xzf ${undiciTypes} -C node_modules/undici-types --strip-components=1
+      ln -s ${playwright-driver} node_modules/playwright-core
+      ${typescript}/bin/tsc -p tsconfig.json
+      ${lib.getExe nodejs-slim_24} --test browser-sessions.test.mts totp-code.test.mts
+      runHook postCheck
+    '';
+  };
   installPhase = ''
     runHook preInstall
     mkdir -p "$out/libexec" "$broker/libexec" "$browser/libexec"
@@ -95,4 +99,4 @@ stdenvNoCC.mkDerivation {
     runHook postInstall
   '';
   meta.mainProgram = "agent-vault";
-}
+})

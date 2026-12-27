@@ -14,19 +14,29 @@ check it, commit it, then land it on `home`:
 
 ```sh
 nix flake update
-nix flake check        # builds every host for this machine's system
 git commit -m "flake.lock: update" flake.lock
 nix-land <branch> --expect <sha>   # the commit's full SHA
 ```
 
-`nix-land` merges the branch, runs the checks, builds `home`, pushes `main` and
-switches `home`. It doesn't build the other hosts, so build `mac-vm`, `media`
-and `pi` before switching them, with `nh os switch --ask` to see the package
-diff first.
+After merging in a temporary clone, `nix-land` validates the flake and builds
+only `no-committed-secrets`, `betterleaks-allowlist`, `rust-lints-library`
+and `ts-lints`. Both lint targets are build-only. It builds `home` separately,
+pushes `main` and switches to the prepared system. Build `mac-vm`, `media` and
+`pi` before switching them. Use `nh os switch --ask` to see the package diff.
+
+Workers skip full suites for landing. Run individual tests on demand when
+they cover your change, for example `nix build '.#nix-land.tests.landing'`,
+`nix build '.#ts-lints.tests.unit'` or `nix build '.#orca-ade.tests.vitest'`.
+
+The out-links in `~/.local/state/nix-land` keep the last check batch and
+direct home build alive across garbage collections. Each new build replaces
+the corresponding links. Prepared systems stay rooted through activation,
+then the system profile retains them. Each home generation also keeps its
+direct flake inputs and the build inputs of the Rust flakes.
 
 The [Check workflow](../.github/workflows/check.yml) runs on pushes to `main`
 and on pull requests. On each system it evaluates every host and builds
-`nix build .#hosted-checks`: every flake check except the hosts, whose closures
+`nix build '.#hosted-checks'` for every flake check except the hosts, whose closures
 are too large for GitHub's runners, and those `notHosted` in
 [`flake/checks.nix`](../flake/checks.nix) names with a reason. It can't read the private
 [`tohru-assistant`](#tohru) input, so it evaluates `home` with a stub of its options.
@@ -280,8 +290,8 @@ Treat a bump as a hardware change and test it on the device.
   divergence rules are written against one Nix release. The `iets` input follows
   `nixpkgs-unstable` and moves with `nix flake update`; iets builds from source, as
   `cache.numtide.com` isn't a substituter here. `nix-land`, `host-switch` and `nix-daemon` no
-  longer set `IETS_NIX_FALLBACK=always`: `nix-land`'s batched check builds, `host-home` build,
-  `rust-lints` build, and `host-switch`'s prepare/standalone builds all run natively through
+  longer set `IETS_NIX_FALLBACK=always`: `nix-land`'s batched check builds, `host-home` build
+  and `host-switch`'s prepare/standalone builds all run natively through
   iets (only `nix config show system` and `nix-land`'s single `structure.nix` eval with
   `--no-update-lock-file` fall back automatically to real Nix). After an update, compare
   `nixosConfigurations.home.config.system.build.toplevel.drvPath` from iets's `nix eval`
@@ -455,15 +465,15 @@ Treat a bump as a hardware change and test it on the device.
   the crate and vendor hashes. `dylint_driver`'s build script reads
   `clippy_utils/src/sym.rs` from a Clippy checkout; the package fakes one from
   the pinned crate, so rustc API changes surface as compile errors in
-  `lints/src`. Build `checks.<system>.rust-lints-library` (UI tests) and
-  `rust-lints-fixture` (the runner on a stable project, offline), then run
+  `lints/src`. Build `checks.<system>.rust-lints-library` for the library,
+  `rust-lints-ui` for UI tests or `rust-lints-fixture` (the runner on a stable project, offline), then run
   `rust-lints` on a real workspace.
 - **ts-lints.** [`pkgs/ts-lints/`](../pkgs/ts-lints) pins exact npm versions
   in `package.json`. Keep `typescript` on the newest 6.0 release until
   typescript-eslint's peer range and vue-tsc accept TypeScript 7, which has no
   JavaScript API. Bump the rest together, run `npm install` there, refresh
-  `npmDepsHash`, and remove the local `node_modules`. The build runs the rule
-  tests and the runner on its fixtures. `typescript-eslint`'s `strict*` presets
+  `npmDepsHash`, and remove the local `node_modules`. `nix build '.#ts-lints.tests.unit'` runs
+  the rule and runner tests. `typescript-eslint`'s `strict*` presets
   and `eslint-plugin-vue`'s `recommended-error` can gain rules in a minor
   release, so run `ts-lints` on a real Vue project afterwards and compare the
   rule counts.
@@ -1170,8 +1180,9 @@ Treat a bump as a hardware change and test it on the device.
   one wrong-nebula commit, plus Sculta's Python goal planner
   (`sculta-goal-planner`, `examples/goal-planner`), which finds the engines'
   MCP binaries on its PATH. To move an engine, change its `rev`, `version` and
-  source hash, then its `cargoHash`; each build runs upstream's tests (BoneDry's
-  by crate, since its whole workspace doesn't build under `cargo test`). Each
+  source hash, then its `cargoHash`. Run upstream tests for one engine with
+  `nix build '.#sculta-engines.tests.<engine>'`. BoneDry runs by crate because
+  the whole workspace fails under `cargo test`. Each
   skill is the repository's `SKILL.md` (RootCause's is
   `plugin/skills/rootcause/SKILL.md`) with a local section inserted after the
   frontmatter, its old `forma` planner links pointed at the goal-planner skill

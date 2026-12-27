@@ -7,15 +7,20 @@
   writeShellApplication,
 }:
 let
-  sources = builtins.path {
-    name = "agent-mail-typescript";
-    path = ./.;
-    filter =
-      path: type: type == "regular" && (lib.hasSuffix ".ts" path || baseNameOf path == "package.json");
-  };
+  sources =
+    withTests:
+    builtins.path {
+      name = "agent-mail-typescript";
+      path = ./.;
+      filter =
+        path: type:
+        type == "regular"
+        && (lib.hasSuffix ".ts" path || baseNameOf path == "package.json")
+        && (withTests || !(lib.hasSuffix ".test.ts" path || baseNameOf path == "fake-jmap.ts"));
+    };
 
   programs = runCommand "agent-mail-programs" { nativeBuildInputs = [ esbuild ]; } ''
-    esbuild ${sources}/{broker,client}.ts --bundle --platform=node --format=esm --target=node24 --out-extension:.js=.mjs --outdir="$out"
+    esbuild ${sources false}/{broker,client}.ts --bundle --platform=node --format=esm --target=node24 --out-extension:.js=.mjs --outdir="$out"
   '';
 
   server = writeShellApplication {
@@ -45,7 +50,7 @@ symlinkJoin {
     tests.mail = runCommand "agent-mail-tests" { nativeBuildInputs = [ nodejs-slim ]; } ''
       export MAIL_TEST_CLIENT=${lib.getExe client}
       export MAIL_TEST_BROKER=${lib.getExe server}
-      node --test ${sources}/mail.test.ts
+      node --test ${sources true}/mail.test.ts
       touch "$out"
     '';
   };

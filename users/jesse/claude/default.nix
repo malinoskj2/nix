@@ -56,6 +56,7 @@ in
       rust-reviewer = ./agents/rust-reviewer.md;
     };
     skills = {
+      agent-team = ./skills/agent-team;
       codex-image = ./codex-image;
       council = ./skills/council;
       game-latency = ./skills/game-latency;
@@ -72,6 +73,7 @@ in
       rust-build-jesse = ./skills/rust-build-jesse;
       rust-design-jesse = ./skills/rust-design-jesse;
       rust-review-jesse = ./skills/rust-review-jesse;
+      sandbox-tools = ./skills/sandbox-tools;
       sandbox-wayland-display = ./skills/sandbox-wayland-display;
       tiktok-search = ./skills/tiktok-search;
       true-random = ./skills/true-random;
@@ -92,6 +94,7 @@ in
       nix-land = ./skills/nix-land;
       qwen-prompt = ./skills/qwen-prompt;
       qwen-uncensored-prompt = ./skills/qwen-uncensored-prompt;
+      sandbox-games = ./skills/sandbox-games;
       youtube-video-summary = ./skills/youtube-video-summary;
     };
     rules = shared.claudeRules;

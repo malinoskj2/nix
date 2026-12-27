@@ -8203,6 +8203,55 @@
       "loader": "faster_whisper.WhisperModel(local_path, local_files_only=True)",
       "store": "media"
     },
+    "parakeet-tdt-0.6b-v3": {
+      "enabled": true,
+      "kind": "checkpoint",
+      "files": [
+        {
+          "repository": "csukuangfj/sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8",
+          "revision": "1b9656b62082e659d631466eedad15e7fa75b2e0",
+          "path": "encoder.int8.onnx",
+          "target": "encoder.int8.onnx",
+          "size": 653312901,
+          "sha256": "75746d7d8c3c386eb12e4a853f97bc821c577f2635aba078777ed3466c5dfd2f",
+          "imports": []
+        },
+        {
+          "repository": "csukuangfj/sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8",
+          "revision": "1b9656b62082e659d631466eedad15e7fa75b2e0",
+          "path": "decoder.int8.onnx",
+          "target": "decoder.int8.onnx",
+          "size": 11845274,
+          "sha256": "0222a86147299d4dee90edf95b6d13827edb42ad8b7c9cf0b2582f030937c0b5",
+          "imports": []
+        },
+        {
+          "repository": "csukuangfj/sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8",
+          "revision": "1b9656b62082e659d631466eedad15e7fa75b2e0",
+          "path": "joiner.int8.onnx",
+          "target": "joiner.int8.onnx",
+          "size": 6355277,
+          "sha256": "cbd02f3696e9944970111fb439d9c3fd365a80374565f13f2b9c7007d253fc98",
+          "imports": []
+        },
+        {
+          "repository": "csukuangfj/sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8",
+          "revision": "1b9656b62082e659d631466eedad15e7fa75b2e0",
+          "path": "tokens.txt",
+          "target": "tokens.txt",
+          "size": 93939,
+          "gitSha1": "fc43e1c723e262df60b70e1919614417162d1fe2",
+          "imports": []
+        }
+      ],
+      "dependencies": [],
+      "compatibility": "unverified",
+      "loader": "media-transcribe --model parakeet-tdt-0.6b-v3 --device cpu (sherpa-onnx NeMo transducer, INT8)",
+      "store": "media",
+      "notes": [
+        "NVIDIA Parakeet TDT 0.6B v3 (CC BY 4.0), exported and quantized by the sherpa-onnx project."
+      ]
+    },
     "whisper-large-v3-turbo": {
       "enabled": true,
       "kind": "checkpoint",
@@ -11177,7 +11226,7 @@
       ]
     },
     "vecshape": {
-      "enabled": true,
+      "enabled": false,
       "kind": "pipeline",
       "store": "media",
       "dependencies": [
@@ -11256,7 +11305,7 @@
       ]
     },
     "direct3d-v3-1.1": {
-      "enabled": true,
+      "enabled": false,
       "kind": "pipeline",
       "store": "media",
       "dependencies": [

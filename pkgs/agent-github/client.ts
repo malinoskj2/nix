@@ -4,6 +4,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { createConnection } from "node:net";
 import { homedir, tmpdir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
 import { parseArgs } from "node:util";
 import { digest, snapshotOf } from "./item-sync.ts";
 import type { Snapshot } from "./item-sync.ts";
@@ -11,6 +12,8 @@ import { BOT, isObject, object, objects, REPO, string, strings } from "./protoco
 import type { JsonObject } from "./protocol.ts";
 
 class Failure extends Error {}
+class MissingLauncher extends Failure {}
+class RuntimeUnavailable extends Failure {}
 
 const HELP = `usage: ghbot <command> [options]
 
@@ -19,6 +22,7 @@ Act on GitHub as this bot's own GitHub App, through the host's GitHub broker.
 Reading (any bot):
   ghbot whoami
   ghbot status --repo R             whether R's clone opted in to the GitHub flow (git config agent.github)
+  ghbot snapshot --repo R --number N [--number N]...   issue and PR states and PR heads in JSON
   ghbot gh <issue view|list | pr view|list|diff|checks | run view|list|watch | api GET> -R owner/name ...
                                    stock gh with a read-only token for that one repository
   ghbot read --repo R --number N [--json]
@@ -367,7 +371,10 @@ async function orca(args: readonly string[]): Promise<JsonObject> {
   child.stdout.setEncoding("utf8").on("data", (chunk: string) => { stdout += chunk; });
   child.stderr.setEncoding("utf8").on("data", (chunk: string) => { stderr = (stderr + chunk).slice(-2000); });
   const code = await new Promise<number>((resolvePromise, reject) => {
-    child.once("error", (error) => { reject(new Failure(`can't run ${command}: ${error.message}`)); });
+    child.once("error", (error: NodeJS.ErrnoException) => {
+      const Type = ["ENOENT", "ENOTDIR", "EACCES"].includes(error.code ?? "") ? MissingLauncher : Failure;
+      reject(new Type(`can't run ${command}: ${error.message}`, { cause: error }));
+    });
     child.once("close", (exit) => { resolvePromise(exit ?? 1); });
   });
   let reply: unknown;
@@ -377,12 +384,23 @@ async function orca(args: readonly string[]): Promise<JsonObject> {
     throw new Failure(`${command} ${args.slice(0, 4).join(" ")} printed no JSON (exit ${code}): ${stderr.trim().slice(0, 300)}`);
   }
   const value = object(reply);
-  if (value["ok"] !== true) throw new Failure(`${command} ${args.slice(0, 4).join(" ")}: ${string(object(value["error"])["message"]) || `exit ${code}`}`);
+  if (value["ok"] !== true) {
+    const error = object(value["error"]);
+    const Type = error["code"] === "runtime_unavailable" ? RuntimeUnavailable : Failure;
+    throw new Type(`${command} ${args.slice(0, 4).join(" ")}: ${string(error["message"]) || `exit ${code}`}`);
+  }
   return object(value["result"]);
 }
 
 async function readItem(item: string): Promise<Snapshot> {
-  const snapshot = snapshotOf(object((await orca(["bot", "item", "show", item, "--json"]))["item"]));
+  const args = ["bot", "item", "show", item, "--json"];
+  const result = await orca(args).catch(async (error: unknown) => {
+    if (!(error instanceof RuntimeUnavailable)) throw error;
+    process.stderr.write(`ghbot: ${error.message}, retrying the read once\n`);
+    await delay(2000);
+    return orca(args);
+  });
+  const snapshot = snapshotOf(object(result["item"]));
   if (String(snapshot.number) !== item) throw new Failure(`Orca answered with item ${snapshot.number}, not ${item}`);
   return snapshot;
 }
@@ -401,7 +419,7 @@ async function syncCommand(all: boolean, check: boolean, repo: string, item: str
   const links = objects((await call({ op: "issue-links" }))["links"]).map((link) => ({
     repo: string(link["repo"]), item: string(link["item"]), digest: string(link["digest"]),
   }));
-  return check ? checkLinks(links) : syncLinks(links);
+  return syncLinks(links, check ? "check" : "sync");
 }
 
 interface Link {
@@ -410,38 +428,37 @@ interface Link {
   readonly digest: string;
 }
 
-function failedLink(link: Link, error: unknown): void {
+function failedLink(link: Link, error: unknown, remaining: number): number {
   process.stderr.write(`ghbot: ${link.repo} item ${link.item}: ${error instanceof Error ? error.message : String(error)}\n`);
+  if (!(error instanceof MissingLauncher) && !(error instanceof RuntimeUnavailable)) return 0;
+  if (remaining > 0) process.stderr.write(`ghbot: Orca unavailable, skipping ${remaining} remaining items\n`);
+  return remaining;
 }
 
-// The reconcile automation's precheck: reads Orca only, and exits 0 when an item changed since its last
-// sync or couldn't be read, so the run that follows reports it.
-async function checkLinks(links: readonly Link[]): Promise<number> {
-  let changed = 0;
-  let failed = 0;
-  for (const link of links) {
-    try {
-      if (digest(await readItem(link.item)) !== link.digest) changed++;
-    } catch (error) {
-      failed++;
-      failedLink(link, error);
-    }
-  }
-  process.stdout.write(`${changed} of ${links.length} linked items changed${failed > 0 ? `, ${failed} unreadable` : ""}\n`);
+function checkResult(changed: number, failed: number, total: number): number {
+  // Unreadable items must trigger reconciliation so the worker reports them.
+  process.stdout.write(`${changed} of ${total} linked items changed${failed > 0 ? `, ${failed} unreadable` : ""}\n`);
   return changed > 0 || failed > 0 ? 0 : 1;
 }
 
-async function syncLinks(links: readonly Link[]): Promise<number> {
+async function syncLinks(links: readonly Link[], mode: "check" | "sync"): Promise<number> {
+  let changed = 0;
   let failed = 0;
-  for (const link of links) {
+  for (const [index, link] of links.entries()) {
     try {
+      if (mode === "check") {
+        if (digest(await readItem(link.item)) !== link.digest) changed++;
+        continue;
+      }
       const reply = await syncOne(link.repo, link.item);
       process.stdout.write(`${link.repo} item ${link.item}: #${String(reply["number"])} writes ${String(reply["writes"])}\n`);
     } catch (error) {
-      failed++;
-      failedLink(link, error);
+      const skipped = failedLink(link, error, links.length - index - 1);
+      failed += 1 + skipped;
+      if (skipped > 0) break;
     }
   }
+  if (mode === "check") return checkResult(changed, failed, links.length);
   return failed > 0 ? 1 : 0;
 }
 
@@ -550,6 +567,14 @@ async function main(argv: string[]): Promise<number> {
       return reply["enabled"] === true ? 0 : 1;
     }
     case "gh": return gh(rest);
+    case "snapshot": {
+      const { values } = options(rest, { repo: S, number: M });
+      const numbers = (values.number ?? []).map((value) => number(value, "--number"));
+      if (numbers.length === 0) throw new Failure("snapshot needs at least one --number");
+      const reply = await call({ op: "snapshot", repo: values.repo ?? "", numbers });
+      process.stdout.write(`${JSON.stringify(reply["threads"], null, 2)}\n`);
+      return 0;
+    }
     case "inbox": return inbox(rest);
     case "read": return readCommand(rest);
     case "issue": return issueCommand(rest);

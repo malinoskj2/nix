@@ -1,0 +1,439 @@
+diff --git a/src/main/bots/bot-group-natural-bids.ts b/src/main/bots/bot-group-natural-bids.ts
+index c66b26f2384..31299327356 100644
+--- a/src/main/bots/bot-group-natural-bids.ts
++++ b/src/main/bots/bot-group-natural-bids.ts
+@@ -18,7 +18,7 @@ import {
+   selectReevaluationCandidates,
+   type NaturalBidRecord
+ } from './bot-group-natural-policy'
+-import { screenVoluntaryBid } from './bot-group-natural-voluntary'
++import { MAX_THRESHOLD_OFFSET, screenVoluntaryBid } from './bot-group-natural-voluntary'
+ import type { ParticipationDecisionOutcome } from './bot-group-participation-contract'
+ import {
+   isActiveCycleMember,
+@@ -148,6 +148,10 @@ export function collectBids(
+   options?: { readonly round?: 'initial' | 'reroll'; readonly rerollIndex?: number }
+ ): Promise<BidOutcome[]> {
+   const { cycle, env } = run
++  cycle.thresholdOffset ??=
++    cycle.roundtable || cycle.requestedReplies !== null
++      ? 0
++      : env.config.randomInt(-MAX_THRESHOLD_OFFSET, MAX_THRESHOLD_OFFSET + 1)
+   return runBoundedConcurrency(bots, env.config.bidConcurrency, async (bot) => {
+     if (cycle.aborted || cycle.abortController.signal.aborted) {
+       return { kind: 'aborted', botId: bot.id, at: env.config.now() }
+@@ -282,6 +286,7 @@ async function runSingleBid(
+                 humanMessage: cycle.humanMessageText,
+                 priorAnswers: cycle.visibleAnswers,
+                 visibleReplyCount: cycle.visibleReplyCount,
++                thresholdOffset: cycle.thresholdOffset,
+                 roundtable: cycle.roundtable,
+                 requested: cycle.requestedReplies !== null,
+                 checkIn: cycle.checkIn
+diff --git a/src/main/bots/bot-group-natural-contract.ts b/src/main/bots/bot-group-natural-contract.ts
+index aa62b36e9e6..5056c96de84 100644
+--- a/src/main/bots/bot-group-natural-contract.ts
++++ b/src/main/bots/bot-group-natural-contract.ts
+@@ -1,3 +1,4 @@
++import { randomInt } from 'node:crypto'
+ import { isQuietBotResult, stripQuietBotMarker } from '../../shared/bot-quiet-result'
+ import type { Bot } from '../../shared/bot-types'
+ import type { ParticipationDecisionOutcome } from './bot-group-participation-contract'
+@@ -92,6 +93,7 @@ export type NaturalCoordinatorConfig = {
+   readonly maxReevaluateCandidates: number
+   readonly failureCooldownMs: number
+   readonly recentMessagesLimit: number
++  readonly randomInt: (min: number, maxExclusive: number) => number
+   readonly now: () => number
+   readonly botsRoot?: string
+   readonly historyStore?: BotGroupParticipationHistoryStore
+@@ -105,6 +107,7 @@ export const DEFAULT_NATURAL_COORDINATOR_CONFIG: NaturalCoordinatorConfig = {
+   maxReevaluateCandidates: DEFAULT_NATURAL_MAX_REEVALUATE_CANDIDATES,
+   failureCooldownMs: DEFAULT_NATURAL_FAILURE_COOLDOWN_MS,
+   recentMessagesLimit: DEFAULT_NATURAL_RECENT_MESSAGES_LIMIT,
++  randomInt,
+   now: () => Date.now()
+ }
+
+diff --git a/src/main/bots/bot-group-natural-diagnostics.ts b/src/main/bots/bot-group-natural-diagnostics.ts
+index 4c791b14b17..e9d0176b29c 100644
+--- a/src/main/bots/bot-group-natural-diagnostics.ts
++++ b/src/main/bots/bot-group-natural-diagnostics.ts
+@@ -25,6 +25,8 @@ export type NaturalBidDiagnostic = {
+   readonly round: 'initial' | 'reroll'
+   readonly intent: string
+   readonly score: number
++  readonly baseThreshold: number
++  readonly thresholdOffset: number
+   readonly threshold: number
+   readonly roundtable: boolean
+   /** Visible replies the post already had when the bot decided. */
+diff --git a/src/main/bots/bot-group-natural-history.ts b/src/main/bots/bot-group-natural-history.ts
+index cc291bfd5c6..c87c87e05d2 100644
+--- a/src/main/bots/bot-group-natural-history.ts
++++ b/src/main/bots/bot-group-natural-history.ts
+@@ -181,6 +181,8 @@ function decisionRecordFromBidOutcome(
+     intent: outcome.decision.intent,
+     score: outcome.decision.interest,
+     canWait: outcome.decision.canWait,
++    baseThreshold: outcome.screen.baseThreshold,
++    thresholdOffset: outcome.screen.thresholdOffset,
+     threshold: outcome.screen.threshold,
+     ...(outcome.screen.roundtable ? { roundtable: true } : {}),
+     ...(reason ? { reason } : {})
+@@ -216,6 +218,8 @@ export function recordNaturalBidOutcomes(
+         round: attempt.round,
+         intent: outcome.decision.intent,
+         score: outcome.decision.interest,
++        baseThreshold: outcome.screen.baseThreshold,
++        thresholdOffset: outcome.screen.thresholdOffset,
+         threshold: outcome.screen.threshold,
+         roundtable: outcome.screen.roundtable,
+         visibleReplyCount: cycle.visibleReplyCount,
+diff --git a/src/main/bots/bot-group-natural-state.ts b/src/main/bots/bot-group-natural-state.ts
+index 71616ec0c51..daff382f9e4 100644
+--- a/src/main/bots/bot-group-natural-state.ts
++++ b/src/main/bots/bot-group-natural-state.ts
+@@ -97,6 +97,7 @@ export type NaturalCycleState = NaturalPostRequest & {
+   readonly visibleRepliesVia: Record<ParticipationSelectionSource, number>
+   /** `visibleReplyCount` when each bot last decided; a bid counts only while the two match. */
+   readonly bidReplyCounts: Map<string, number>
++  thresholdOffset?: number
+   rerollCount: number
+   /** Set when a spent budget, rather than a lack of volunteers, ended the cycle. */
+   budgetStop: NaturalCycleStop | null
+diff --git a/src/main/bots/bot-group-natural-voluntary.ts b/src/main/bots/bot-group-natural-voluntary.ts
+index ae2ad4fa000..fe438b1da3a 100644
+--- a/src/main/bots/bot-group-natural-voluntary.ts
++++ b/src/main/bots/bot-group-natural-voluntary.ts
+@@ -3,6 +3,7 @@ import type { NaturalParticipationDecision } from './bot-group-natural-contract'
+ /** Lowest interest, inclusive, a voluntary bid needs for the first to the sixth visible reply. */
+ const VOLUNTARY_REPLY_THRESHOLDS = [50, 60, 70, 80, 90, 90] as const
+ const LAST_VOLUNTARY_THRESHOLD = 90
++export const MAX_THRESHOLD_OFFSET = 15
+ /** The flat bar once a person explicitly asks to hear from each member; still nobody's duty. */
+ const ROUNDTABLE_THRESHOLD = 40
+ /** A requested number of replies bounds itself: scores only rank who is willing. */
+@@ -21,6 +22,8 @@ export function isVoluntaryRejection(reason: string | undefined): reason is Volu
+ }
+
+ export type VoluntaryScreen = {
++  readonly baseThreshold: number
++  readonly thresholdOffset: number
+   readonly threshold: number
+   readonly roundtable: boolean
+   /** The decision to act on: a rejected answer becomes a listen (low score) or a pass. */
+@@ -171,6 +174,7 @@ export function screenVoluntaryBid(input: {
+   readonly humanMessage: string
+   readonly priorAnswers: readonly { readonly text: string }[]
+   readonly visibleReplyCount: number
++  readonly thresholdOffset?: number
+   readonly roundtable: boolean
+   /** The post asked for a number of replies. */
+   readonly requested?: boolean
+@@ -178,21 +182,23 @@ export function screenVoluntaryBid(input: {
+   readonly checkIn?: boolean
+ }): VoluntaryScreen {
+   const { decision, roundtable } = input
+-  const threshold = voluntaryThreshold(input.visibleReplyCount, roundtable, input.requested)
++  const baseThreshold = voluntaryThreshold(input.visibleReplyCount, roundtable, input.requested)
++  const thresholdOffset = input.thresholdOffset ?? 0
++  const threshold = Math.max(0, Math.min(100, baseThreshold + thresholdOffset))
++  const bar = { baseThreshold, thresholdOffset, threshold, roundtable }
+   if (decision.intent !== 'answer') {
+-    return { threshold, roundtable, decision }
++    return { ...bar, decision }
+   }
+   const rejection = contributionRejection(input)
+   if (rejection) {
+-    return { threshold, roundtable, rejection, decision: { ...decision, intent: 'pass' } }
++    return { ...bar, rejection, decision: { ...decision, intent: 'pass' } }
+   }
+   if (decision.interest < threshold) {
+     return {
+-      threshold,
+-      roundtable,
++      ...bar,
+       rejection: 'low_score',
+       decision: { ...decision, intent: 'listen' }
+     }
+   }
+-  return { threshold, roundtable, decision }
++  return { ...bar, decision }
+ }
+diff --git a/src/main/bots/bot-group-participation-history-contract.ts b/src/main/bots/bot-group-participation-history-contract.ts
+index 0c9dbfb0192..200c105c7c8 100644
+--- a/src/main/bots/bot-group-participation-history-contract.ts
++++ b/src/main/bots/bot-group-participation-history-contract.ts
+@@ -3,7 +3,7 @@ import * as z from 'zod'
+ import { BOT_AGENTS, type BotAgent } from '../../shared/bot-types'
+ import { lazyZodSchema } from '../../shared/schema/lazy-zod-schema'
+ import { sliceAtCodeUnitLimit } from '../../shared/text/surrogate-safe-text-slice'
+-import { isVoluntaryRejection } from './bot-group-natural-voluntary'
++import { isVoluntaryRejection, MAX_THRESHOLD_OFFSET } from './bot-group-natural-voluntary'
+ import { PARTICIPATION_INTENTS, type ParticipationIntent } from './bot-group-participation-contract'
+
+ export const PARTICIPATION_HISTORY_FILE = 'PARTICIPATION.md'
+@@ -89,6 +89,8 @@ export interface ParticipationDecisionAttemptRecord {
+   readonly intent?: ParticipationIntent
+   readonly score?: number
+   readonly canWait?: boolean
++  readonly baseThreshold?: number
++  readonly thresholdOffset?: number
+   /** Lowest score that could win this round, inclusive. */
+   readonly threshold?: number
+   /** The post asked to hear from each member, which lowers the threshold. */
+@@ -162,6 +164,13 @@ export const ParticipationDecisionAttemptSchema = lazyZodSchema(() =>
+       intent: z.enum(PARTICIPATION_INTENTS).optional(),
+       score: z.number().int().min(0).max(100).optional(),
+       canWait: z.boolean().optional(),
++      baseThreshold: z.number().int().min(0).max(100).optional(),
++      thresholdOffset: z
++        .number()
++        .int()
++        .min(-MAX_THRESHOLD_OFFSET)
++        .max(MAX_THRESHOLD_OFFSET)
++        .optional(),
+       threshold: z.number().int().min(0).max(100).optional(),
+       roundtable: z.literal(true).optional(),
+       reason: z.string().min(1).max(MAX_CODE_CHARS).optional()
+@@ -291,6 +300,16 @@ export function sanitizeHistoryCode(raw: string | undefined): string | undefined
+   return sanitizeInlineValue(raw, MAX_CODE_CHARS)
+ }
+
++function decisionThresholds(attempt: ParticipationDecisionAttemptRecord) {
++  const { baseThreshold, thresholdOffset, threshold } = attempt
++  if (attempt.status !== 'ok' || threshold === undefined) {
++    return {}
++  }
++  return baseThreshold === undefined || thresholdOffset === undefined
++    ? { threshold }
++    : { baseThreshold, thresholdOffset, threshold }
++}
++
+ export function sanitizeDecisionAttempt(
+   attempt: ParticipationDecisionAttemptRecord
+ ): ParticipationDecisionAttemptRecord {
+@@ -324,7 +343,7 @@ export function sanitizeDecisionAttempt(
+       ? { score: attempt.score }
+       : {}),
+     ...(isOk && typeof attempt.canWait === 'boolean' ? { canWait: attempt.canWait } : {}),
+-    ...(isOk && attempt.threshold !== undefined ? { threshold: attempt.threshold } : {}),
++    ...decisionThresholds(attempt),
+     ...(isOk && attempt.roundtable ? { roundtable: true } : {}),
+     ...(reason ? { reason } : {})
+   }
+diff --git a/src/main/bots/nix-bot-group-natural-participation-history.test.ts b/src/main/bots/nix-bot-group-natural-participation-history.test.ts
+index 5d59d8900ca..c648d2d9ba9 100644
+--- a/src/main/bots/nix-bot-group-natural-participation-history.test.ts
++++ b/src/main/bots/nix-bot-group-natural-participation-history.test.ts
+@@ -494,6 +494,7 @@ describe('Natural participation history end-to-end', () => {
+       writeFileSync(join(home, 'bot.json'), JSON.stringify({ id: bot.id, name: bot.name }))
+     }
+
++    const randomInt = vi.fn(() => 7)
+     const makeRuntime = (db: OrchestrationDb) => {
+       const runtime = {
+         getOrchestrationDb: () => db,
+@@ -504,7 +505,7 @@ describe('Natural participation history end-to-end', () => {
+       }
+       const orca = runtime as unknown as OrcaRuntimeService
+       const groups = runtimeBotGroups(orca)
+-      groups.natural.configure({ botsRoot })
++      groups.natural.configure({ botsRoot, randomInt })
+       return { orca, groups }
+     }
+
+@@ -625,6 +626,12 @@ describe('Natural participation history end-to-end', () => {
+
+     const threadAfterRestore = readBotExchanges(botsRoot, bots[0]!, 'thread-1').exchanges
+     expect(threadAfterRestore).toHaveLength(1)
++    expect(randomInt).toHaveBeenCalledTimes(2)
++    expect(threadAfterRestore[0]?.decisions[0]).toMatchObject({
++      baseThreshold: 50,
++      thresholdOffset: 7,
++      threshold: 57
++    })
+     expect(threadAfterRestore[0]).toMatchObject({
+       rootMessageId: threadMsg1.id,
+       outcome: 'actually_spoke'
+diff --git a/src/main/bots/nix-bot-group-natural-reply-request.test.ts b/src/main/bots/nix-bot-group-natural-reply-request.test.ts
+index a9210b74021..a4b79855f51 100644
+--- a/src/main/bots/nix-bot-group-natural-reply-request.test.ts
++++ b/src/main/bots/nix-bot-group-natural-reply-request.test.ts
+@@ -194,9 +194,12 @@ describe('reading a request for a number of replies', () => {
+ describe('Natural cycles for a requested number of replies', () => {
+   it('gives the live test two via-bid replies on one root with no mention', async () => {
+     const { harness, calls, root } = squad(LIVE_CHOICES)
++    const randomInt = vi.fn(() => 15)
++    harness.groups.natural.configure({ randomInt })
+     const post = await harness.sendHuman(LIVE)
+
+     expect(await run(harness)).toEqual(['Tohru', 'Lucoa'])
++    expect(randomInt).not.toHaveBeenCalled()
+
+     const turns = turnsOf(root, harness, post.id)
+     expect(
+@@ -285,8 +288,11 @@ describe('Natural cycles for a requested number of replies', () => {
+
+     mockHost.deliveries.length = 0
+     const mentioned = squad({ ...LIVE_CHOICES, Tohru: ['pass', 0] })
++    const randomInt = vi.fn(() => 15)
++    mentioned.harness.groups.natural.configure({ randomInt })
+     await mentioned.harness.sendHuman('@Chad give me two replies please')
+     expect(await run(mentioned.harness)).toEqual(['Chad'])
++    expect(randomInt).not.toHaveBeenCalled()
+     expect(mockHost.deliveries[0]!.bodyText).not.toContain('you were picked')
+   })
+ })
+diff --git a/src/main/bots/nix-bot-group-natural-unavailable.test.ts b/src/main/bots/nix-bot-group-natural-unavailable.test.ts
+index d1cd8ab72c3..8d8917dc058 100644
+--- a/src/main/bots/nix-bot-group-natural-unavailable.test.ts
++++ b/src/main/bots/nix-bot-group-natural-unavailable.test.ts
+@@ -91,6 +91,19 @@ const afterGrace = async (harness: TestHarness) => {
+ }
+
+ describe('Natural members that cannot start a turn', () => {
++  it('does not roll when no member can bid', async () => {
++    const { harness, unavailable, session, asked } = setup({ Ilulu: 75, Kanna: 70 })
++    unavailable.set(session('Ilulu'), LIMIT)
++    unavailable.set(session('Kanna'), LIMIT)
++    const randomInt = vi.fn(() => 0)
++    harness.groups.natural.configure({ randomInt })
++
++    await harness.sendHuman('What should we build next?')
++    await harness.groups.natural.whenIdle(harness.groupId)
++    expect(asked).toEqual([])
++    expect(randomInt).not.toHaveBeenCalled()
++  })
++
+   it.each<[string, NaturalUnavailable, RegExp | string]>([
+     ['out of quota', LIMIT, LIMIT_NOTICE],
+     [
+diff --git a/src/main/bots/nix-bot-group-natural-voluntary.test.ts b/src/main/bots/nix-bot-group-natural-voluntary.test.ts
+index b855bac61fe..a8a2bd2babe 100644
+--- a/src/main/bots/nix-bot-group-natural-voluntary.test.ts
++++ b/src/main/bots/nix-bot-group-natural-voluntary.test.ts
+@@ -310,6 +310,40 @@ describe('Natural decision contract', () => {
+ })
+
+ describe('Natural cycles with voluntary checks', () => {
++  it('shares one roll across bidders and rerolls, drawing again only for a new post', async () => {
++    const randomInt = vi.fn(() => -15).mockReturnValueOnce(15)
++    const { harness, root } = room(async ({ bot }) => answer(60, pointOf(bot.id)), {
++      names: SIX.slice(0, 4),
++      cap: 6
++    })
++    harness.groups.natural.configure({ randomInt, bidConcurrency: 2 })
++    const text = 'What broke in the deploy?'
++    const first = await harness.sendHuman(text)
++    await harness.sendHuman(text, { messageId: first.id })
++    expect(await runCycle(harness, pointOf)).toEqual([])
++    expect(randomInt.mock.calls).toEqual([[-15, 16]])
++    for (const bot of harness.bots) {
++      expect(exchangeOf(root, harness, bot.id, first.id).decisions[0]).toMatchObject({
++        baseThreshold: 50,
++        thresholdOffset: 15,
++        threshold: 65,
++        reason: 'low_score'
++      })
++    }
++
++    const second = await harness.sendHuman(text)
++    expect(await runCycle(harness, pointOf)).toHaveLength(3)
++    expect(randomInt).toHaveBeenCalledTimes(2)
++    const decisions = harness.bots.flatMap(
++      (bot) => exchangeOf(root, harness, bot.id, second.id).decisions
++    )
++    expect(new Set(decisions.map((bid) => bid.baseThreshold))).toEqual(new Set([50, 60, 70, 80]))
++    for (const bid of decisions) {
++      expect(bid.thresholdOffset).toBe(-15)
++      expect(bid.threshold).toBe(Number(bid.baseThreshold) - 15)
++    }
++  })
++
+   it('lets six distinct speakers answer one ordinary post, one turn each, and logs no text', async () => {
+     const traces = mkdtempSync(join(tmpdir(), 'orca-nat-voluntary-trace-'))
+     roots.push(traces)
+@@ -320,10 +354,11 @@ describe('Natural cycles with voluntary checks', () => {
+     const { harness, root } = room(
+       async (input) => {
+         inputs.push(input)
+-        return answer(90, pointOf(input.bot.id))
++        return answer(100, pointOf(input.bot.id))
+       },
+       { cap: 6 }
+     )
++    harness.groups.natural.configure({ randomInt: () => 15 })
+     const post = await harness.sendHuman('What broke in the deploy?')
+     const speakers = await runCycle(harness, (botId) => `Reply: ${pointOf(botId)}`)
+
+@@ -337,7 +372,13 @@ describe('Natural cycles with voluntary checks', () => {
+     expect(sixth.turns).toEqual([
+       expect.objectContaining({ via: 'bid', status: 'spoke', replyNumber: 6 })
+     ])
+-    expect(sixth.decisions.at(-1)).toMatchObject({ threshold: 90, score: 90, intent: 'answer' })
++    expect(sixth.decisions.at(-1)).toMatchObject({
++      baseThreshold: 90,
++      thresholdOffset: 15,
++      threshold: 100,
++      score: 100,
++      intent: 'answer'
++    })
+     expect(sixth.decisions.at(-1)).not.toHaveProperty('roundtable')
+
+     setActiveSink(null)
+@@ -361,10 +402,11 @@ describe('Natural cycles with voluntary checks', () => {
+     expect(
+       spans.find(
+         ({ name, attributes }) =>
+-          name === NATURAL_BID_SPAN_NAME && attributes.accepted && attributes.threshold === 90
++          name === NATURAL_BID_SPAN_NAME && attributes.accepted && attributes.threshold === 100
+       )?.attributes
+-    ).toMatchObject({ score: 90, rootMessageId: post.id })
++    ).toMatchObject({ baseThreshold: 90, thresholdOffset: 15, score: 100, rootMessageId: post.id })
+     const logged = trace + harness.bots.map((bot) => historyText(root, bot)).join('\n')
++    expect(logged).not.toContain('What broke in the deploy?')
+     for (const point of Object.values(POINTS)) {
+       expect(logged).not.toContain(point)
+     }
+@@ -372,8 +414,11 @@ describe('Natural cycles with voluntary checks', () => {
+
+   it('stops an ordinary post when nobody clears the rising bar', async () => {
+     const { harness, root } = room(async ({ bot }) => answer(75, pointOf(bot.id)), { cap: 6 })
++    const randomInt = vi.fn(() => 0)
++    harness.groups.natural.configure({ randomInt })
+     const post = await harness.sendHuman('What broke in the deploy?')
+     const speakers = await runCycle(harness, pointOf)
++    expect(randomInt).toHaveBeenCalledTimes(1)
+     expect(speakers).toHaveLength(3)
+     const quiet = harness.bots.find((bot) => !speakers.includes(bot.id))!
+     const exchange = exchangeOf(root, harness, quiet.id, post.id)
+@@ -394,10 +439,15 @@ describe('Natural cycles with voluntary checks', () => {
+         return bot.id === declining ? PASS : answer(45, pointOf(bot.id))
+       }
+     const all = room(decide(), { cap: 6 })
++    const randomInt = vi.fn(() => 15)
++    all.harness.groups.natural.configure({ randomInt })
+     const post = await all.harness.sendHuman('I want to hear from each of you: how was the week?')
+     expect(new Set(await runCycle(all.harness, pointOf)).size).toBe(6)
++    expect(randomInt).not.toHaveBeenCalled()
+     expect(exchangeOf(all.root, all.harness, 'bot-f', post.id).decisions[0]).toMatchObject({
+       roundtable: true,
++      baseThreshold: 40,
++      thresholdOffset: 0,
+       threshold: 40
+     })
+     cleanupHarnesses()
+diff --git a/src/main/bots/nix-bot-group-natural.test-fixture.ts b/src/main/bots/nix-bot-group-natural.test-fixture.ts
+index 38f5557933c..7fcf3c670a5 100644
+--- a/src/main/bots/nix-bot-group-natural.test-fixture.ts
++++ b/src/main/bots/nix-bot-group-natural.test-fixture.ts
+@@ -118,6 +118,7 @@ export function createHarness(options: {
+     groups.natural.setMemberSessions(options.sessions)
+   }
+   groups.natural.configure({
++    randomInt: () => 0,
+     ...(options.now ? { now: options.now } : {}),
+     ...(options.bidConcurrency !== undefined ? { bidConcurrency: options.bidConcurrency } : {}),
+     ...(options.bidTimeoutMs !== undefined ? { bidTimeoutMs: options.bidTimeoutMs } : {}),

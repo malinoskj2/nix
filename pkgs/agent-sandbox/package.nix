@@ -451,6 +451,19 @@ let
   orcaCli = writeShellScriptBin "orca-ide" ''
     exec ${lib.getExe orca-ade} "$@"
   '';
+  jobTools = lib.fileset.toSource {
+    root = ./.;
+    fileset = lib.fileset.unions [
+      ./agent-job.mjs
+      ./job-media.mjs
+    ];
+  };
+  agentJob = writeShellScriptBin "agent-job" ''
+    exec ${lib.getExe nodejs} ${jobTools}/agent-job.mjs "$@"
+  '';
+  agentTimings = writeShellScriptBin "agent-timings" ''
+    exec ${lib.getExe nodejs} ${./agent-timings.mjs} "$@"
+  '';
 
   orcaCurl = writeShellApplication {
     name = "curl";
@@ -536,6 +549,13 @@ let
   nvdecCheck = writeShellApplication {
     name = "nvdec-check";
     text = builtins.readFile ./nvdec-check.sh;
+  };
+  sandboxVideo = writeShellApplication {
+    name = "sandbox-video";
+    runtimeInputs = [ ffmpeg ];
+    text = ''
+      exec ${lib.getExe nodejs} ${./sandbox-video.mjs} "$@"
+    '';
   };
 
   sandboxSmoke = writeShellApplication {
@@ -665,6 +685,8 @@ let
     # Match the host's development and inspection tools so agents can use PATH
     # instead of searching the shared store. Prefer Clang for cc and c++.
     paths = [
+      agentJob
+      agentTimings
       at-spi2-core
       bacon
       bashInteractive
@@ -779,6 +801,7 @@ let
       rustfmt
       sandboxDisplay
       nvdecCheck
+      sandboxVideo
       sandboxSmoke
       sccache
       socat
@@ -883,6 +906,7 @@ let
 
   # The work variant drops the sections about what it doesn't have, then says what else differs.
   workDroppedSections = [
+    "Bot credentials"
     "Unreal Engine"
     "s&box"
     "Local model storage"
@@ -1298,6 +1322,12 @@ symlinkJoin {
           cp ${./egress.sh} egress.sh
           cp ${./agent-sandbox-preview-ports.sh} agent-sandbox-preview-ports.sh
           cp ${./test-launcher-mounts.py} test-launcher-mounts.py
+          ln -s ${jobTools}/agent-job.mjs agent-job.mjs
+          cp ${./agent-timings.mjs} agent-timings.mjs
+          cp ${./test-agent-job.mjs} test-agent-job.mjs
+          node --test test-agent-job.mjs
+          PATH="${lib.makeBinPath [ ffmpeg ]}:$PATH" SANDBOX_VIDEO_TEST_CLI=${./sandbox-video.mjs} \
+            node --test ${./test-sandbox-video.mjs}
           python3 -B test-launcher-mounts.py -v
           cp ${./test-mail-mount.py} test-mail-mount.py
           python3 -B test-mail-mount.py -v
@@ -1352,7 +1382,7 @@ symlinkJoin {
           touch $out
         '';
     unrealTools = unreal.tools;
-    nodeTests = nodeTools;
+    nodeTests = nodeTools.tests.unit;
     displayTests =
       runCommand "sandbox-display-tests"
         {

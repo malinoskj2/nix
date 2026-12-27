@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { mkdir, mkdtemp, readFile, rm, symlink, utimes, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, rename, rm, symlink, utimes, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
@@ -83,6 +83,23 @@ void test('model files follow alias links once and fincore measures their reside
   const resident = await fincore([join(data, 'weights.bin'), join(directory, 'missing')])
   assert.equal(resident.has(join(directory, 'missing')), false)
   assert.equal(typeof resident.get(join(data, 'weights.bin')), 'number')
+})
+
+void test('a copy published between scans wakes readers for that exact revision', async t => {
+  const directory = await scratch(t)
+  const tiers = new Map([['scratch', directory], ['missing', join(directory, 'absent')]])
+  const options = { log: () => undefined, intervalMs: 30_000, stallMs: 60_000, appearMs: 4000, pollMs: 4000 }
+  const incoming = join(directory, '.incoming')
+  await mkdir(incoming)
+  await writeFile(join(incoming, 'manifest.json'), JSON.stringify({ alias: 'alpha', key }))
+  const waiting = awaitStage(tiers, 'alpha', key, options)
+  await delay(50)
+  const start = Date.now()
+  await rename(incoming, join(directory, `alpha-${key}`))
+  assert.equal(await waiting, 'staged')
+  assert(Date.now() - start < 2000)
+  assert.equal(await awaitStage(tiers, 'alpha', key, options), 'staged')
+  assert.equal(await awaitStage(tiers, 'alpha', 'a'.repeat(64), { ...options, appearMs: 0 }), 'none')
 })
 
 void test('waiting on a stage ends when it is published, stalls, or never appears', async t => {

@@ -35,7 +35,7 @@ const EVIDENCE_BYTES_PER_HOUR = 64 * 1024 * 1024;
 // can't reach GitHub without the opt-in gate. Writes run only for a repository whose clone opted
 // in; evidence is gated on the pull request's repository, not on the host's evidence store.
 export const WRITES: ReadonlySet<string> = new Set(["issue-ensure", "issue-link", "issue-sync", "issue-scrub", "comment", "issue-close", "pr-open", "review", "check", "evidence", "merge", "pr-close"]);
-export const READS: ReadonlySet<string> = new Set(["whoami", "status", "read-token", "revoke", "read", "inbox", "sync", "issue-links"]);
+export const READS: ReadonlySet<string> = new Set(["whoami", "status", "snapshot", "read-token", "revoke", "read", "inbox", "sync", "issue-links"]);
 
 const ITEM_NUMBER = /^[1-9]\d{0,9}$/;
 const MAX_SCRUB = 50;
@@ -159,6 +159,7 @@ export class Operations {
       case "read-token": return this.readToken(bot, request);
       case "revoke": return this.revoke(bot, request);
       case "read": return this.read(bot, request);
+      case "snapshot": return this.snapshot(bot, request);
       case "inbox": return this.inboxOp(bot, request);
       case "sync": return this.sync(bot, request);
       case "issue-ensure": return this.issueEnsure(bot, request);
@@ -316,6 +317,37 @@ export class Operations {
   private async read(bot: BotConfig, request: JsonObject): Promise<JsonObject> {
     const repo = this.repo(bot, request);
     return { ok: true, thread: await this.inbox.read(repo, requireNumber(request, "number")) };
+  }
+
+  private async snapshot(bot: BotConfig, request: JsonObject): Promise<JsonObject> {
+    const repo = this.repo(bot, request);
+    const raw = array(request["numbers"]);
+    if (raw.length < 1 || raw.length > 50) throw new Refused("snapshot needs 1 to 50 numbers");
+    const numbers = [...new Set(raw.map((value) => requireNumber({ number: value }, "number")))];
+    if (numbers.some((number) => number > 2_147_483_647)) throw new Refused("number exceeds GraphQL Int");
+    const fields = numbers.map((number) => `t${number}: issueOrPullRequest(number: ${number}) {
+      __typename
+      ... on Issue { number issueState: state }
+      ... on PullRequest { number pullState: state headRefOid }
+    }`);
+    const query = `query($owner: String!, $name: String!) {
+      repository(owner: $owner, name: $name) { ${fields.join("\n")} }
+    }`;
+    const [owner, name] = repo.split("/");
+    const token = await this.github.cachedReadToken(bot, repo, readPermissions(bot.bot));
+    const data = await this.github.graphql(token, query, { owner, name });
+    const repository = object(data["repository"]);
+    const threads = numbers.map((number) => {
+      const node = object(repository[`t${number}`]);
+      if (node["number"] !== number) throw new Refused(`missing or mismatched ${repo}#${number}`);
+      if (node["__typename"] === "Issue") {
+        return { repo, number, kind: "issue", state: requireString(node, "issueState", /^(?:OPEN|CLOSED)$/) };
+      }
+      if (node["__typename"] !== "PullRequest") throw new Refused("unexpected thread type");
+      const state = requireString(node, "pullState", /^(?:OPEN|CLOSED|MERGED)$/);
+      return { repo, number, kind: "pull_request", state, sha: requireString(node, "headRefOid", SHA) };
+    });
+    return { ok: true, threads };
   }
 
   private inboxOp(bot: BotConfig, request: JsonObject): JsonObject {

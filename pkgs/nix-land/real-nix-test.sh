@@ -12,7 +12,7 @@ trap 'chmod -R u+w "$root"; rm -rf "$root"' EXIT
 cd "$root"
 cat "$budget" "$script_in" >"$root/nix-land-combined.sh"
 script=$root/nix-land-combined.sh
-export HOME=$root/home GIT_CONFIG_NOSYSTEM=1 TMPDIR=$root/tmp NIX_LAND_STRUCTURE=$structure NIX_LAND_LINT=/nonexistent
+export HOME=$root/home GIT_CONFIG_NOSYSTEM=1 TMPDIR=$root/tmp NIX_LAND_STRUCTURE=$structure
 mkdir -p "$HOME" "$TMPDIR"
 git config --global user.name test
 git config --global user.email test@example.com
@@ -38,7 +38,11 @@ write_flake() {
       overlays.x = final: prev: { };
       nixosConfigurations = { home = host "x86_64-linux"; pi = host "aarch64-linux"; } // $extra_hosts;
       checks.x86_64-linux = probes // {
-        nix-land = drv "nix-land-ok" "echo > \$out";
+        no-committed-secrets = drv "secrets" "echo > \$out";
+        betterleaks-allowlist = drv "allowlist" "echo > \$out";
+        rust-lints-library = drv "rust" "echo > \$out";
+        ts-lints = drv "ts" "echo > \$out";
+        optional-test = throw "evaluated a test";
         host-home = self.nixosConfigurations.home.config.system.build.toplevel;
       } // $extra_checks;
     };
@@ -59,14 +63,14 @@ export NIX_LAND_PURITY_PROBE=set
 # nix-land's listing, as it runs it: pure, and blind to both probes.
 listing=$(nix eval --json --pure-eval --no-update-lock-file \
   --expr "($(<"$structure")"$'\n'") { flake = \"$flake\"; system = \"x86_64-linux\"; }")
-[[ $(jq -c '[.problems, .checks]' <<<"$listing") == '[[],["host-home","nix-land"]]' ]] || {
+[[ $(jq -c '[.problems, .checks]' <<<"$listing") == '[[],["betterleaks-allowlist","host-home","no-committed-secrets","optional-test","rust-lints-library","ts-lints"]]' ]] || {
   echo "the pure listing saw outside the flake or found problems: $listing" >&2
   exit 1
 }
 # The probes work: the impure form that nix-land used to run lists them.
 impure=$(nix eval --json --no-update-lock-file -f "$structure" \
   --apply "f: f { flake = \"$flake\"; system = \"x86_64-linux\"; }")
-[[ $(jq -c .checks <<<"$impure") == '["host-home","impure-current-system","impure-env","nix-land"]' ]] || {
+[[ $(jq -c .checks <<<"$impure") == '["betterleaks-allowlist","host-home","impure-current-system","impure-env","no-committed-secrets","optional-test","rust-lints-library","ts-lints"]' ]] || {
   echo "the impure probe did not fire: $impure" >&2
   exit 1
 }
@@ -83,7 +87,7 @@ write_flake '{ broken = throw "host evaluated"; }' '{ broken = throw "check eval
 git -C nix commit --quiet -am lazy
 lazy=$(nix eval --json --pure-eval --no-update-lock-file \
   --expr "($(<"$structure")"$'\n'") { flake = \"git+file://$root/nix?rev=$(git -C nix rev-parse HEAD)\"; system = \"x86_64-linux\"; }")
-[[ $(jq -c '[.problems, .checks, .hosts]' <<<"$lazy") == '[[],["broken","host-home","nix-land"],["broken","home","pi"]]' ]] || {
+[[ $(jq -c '[.problems, .checks, .hosts]' <<<"$lazy") == '[[],["broken","betterleaks-allowlist","host-home","no-committed-secrets","optional-test","rust-lints-library","ts-lints"],["broken","home","pi"]]' ]] || {
   echo "the lazy listing failed: $lazy" >&2
   exit 1
 }
@@ -126,4 +130,7 @@ if grep -q 'impure-current-system\|impure-env' stderr; then
   exit 1
 fi
 grep -q 'building checks.x86_64-linux.host-home' stderr
+for link in checks checks-1 checks-2 checks-3 home; do
+  [[ -L $HOME/.local/state/nix-land/$link && -e $HOME/.local/state/nix-land/$link ]]
+done
 echo 'real-nix-test: ok'

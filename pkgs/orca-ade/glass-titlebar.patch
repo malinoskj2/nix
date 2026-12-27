@@ -1,8 +1,8 @@
 diff --git a/src/renderer/src/assets/main.css b/src/renderer/src/assets/main.css
-index 0043125d376..15d460476f9 100644
+index 24bfce7ce03..f3167fe68a7 100644
 --- a/src/renderer/src/assets/main.css
 +++ b/src/renderer/src/assets/main.css
-@@ -2358,6 +2358,20 @@ body[data-modal-overlay-open]
+@@ -2390,6 +2390,20 @@ body[data-modal-overlay-open]
    backdrop-filter: none !important;
  }
  
@@ -23,7 +23,7 @@ index 0043125d376..15d460476f9 100644
  /* Why: native windows have a stable content box and need no wake-time viewport reflow. */
  html.native-shell,
  html.native-shell body,
-@@ -2778,6 +2792,25 @@ html.native-shell body > .status-bar-change-notice-card {
+@@ -2810,6 +2824,25 @@ html.native-shell body > .status-bar-change-notice-card {
    background: var(--bg-titlebar, var(--app-canvas));
  }
  
@@ -50,10 +50,10 @@ index 0043125d376..15d460476f9 100644
    width: calc(80px / var(--ui-zoom-factor, 1));
    flex-shrink: 0;
 diff --git a/src/renderer/src/components/right-sidebar/RightSidebar.tsx b/src/renderer/src/components/right-sidebar/RightSidebar.tsx
-index ce60978b9cd..535252b1bc4 100644
+index c3655f9bd13..9973d8bd149 100644
 --- a/src/renderer/src/components/right-sidebar/RightSidebar.tsx
 +++ b/src/renderer/src/components/right-sidebar/RightSidebar.tsx
-@@ -212,7 +212,7 @@ function RightSidebarInner(): React.JSX.Element {
+@@ -202,7 +202,7 @@ function RightSidebarInner(): React.JSX.Element {
    const showsPanels = rightSidebarOpen && !creatingWorktree && !pendingBot
    const shownPluginPanel = shownPluginPanelTab(showsPanels, effectiveTab)
    const panelContent = rightSidebarOpen ? (
@@ -62,7 +62,7 @@ index ce60978b9cd..535252b1bc4 100644
        {pendingBot ? (
          <RightSidebarPendingBotChats bot={pendingBot} />
        ) : creatingWorktree ? (
-@@ -341,14 +341,14 @@ function RightSidebarInner(): React.JSX.Element {
+@@ -331,13 +331,13 @@ function RightSidebarInner(): React.JSX.Element {
        >
          <div
            data-right-sidebar-panel-column=""
@@ -73,13 +73,12 @@ index ce60978b9cd..535252b1bc4 100644
            {activityBarPosition === 'top' ? (
              <RightSidebarTopActivityBar {...topActivityBarProps} />
            ) : (
-             /* The 40px activity bar absorbs part of the 138px window-control overlay; inset the header by the remaining 98px. */
--            <div className="flex h-(--app-header-height) min-h-(--app-header-height) items-center justify-between border-b border-sidebar-border px-3 right-sidebar-header-side-inset right-sidebar-header-drag">
-+            <div className="orca-titlebar-glass flex h-(--app-header-height) min-h-(--app-header-height) items-center justify-between border-b border-sidebar-border px-3 right-sidebar-header-side-inset right-sidebar-header-drag">
+-            <div className="flex h-(--app-header-height) min-h-(--app-header-height) items-center border-b border-sidebar-border pl-3 right-sidebar-header-side-inset right-sidebar-header-drag">
++            <div className="orca-titlebar-glass flex h-(--app-header-height) min-h-(--app-header-height) items-center border-b border-sidebar-border pl-3 right-sidebar-header-side-inset right-sidebar-header-drag">
                <span className="min-w-0 truncate text-[11px] font-semibold uppercase tracking-wider text-foreground">
                  {tabTitle}
                </span>
-@@ -385,7 +385,7 @@ function RightSidebarInner(): React.JSX.Element {
+@@ -376,7 +376,7 @@ function RightSidebarInner(): React.JSX.Element {
                onContextMenu={contextPlugin.onContextMenu}
                onPointerDown={contextPlugin.onPointerDown}
              >

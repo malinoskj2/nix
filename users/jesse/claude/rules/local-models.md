@@ -1,5 +1,3 @@
 # Local models
 
-- With `MODEL_ROOT` set, pick models from `$MODEL_ROOT/catalog.json` and `readiness.json`, load pinned aliases, and never download weights, copy them into projects or write to the model mounts.
-- Run `local-models preflight` before every model job and read every `USAGE.md` it names (`$MODEL_ROOT/extras/<alias>/`), ask Tohru in one request for whatever isn't ready, and run GPU jobs as `local-models run ALIAS -- cmd`, loading from `$MODEL_LOAD_ROOT/ALIAS`. Never load from `$MODEL_ROOT/by-name` or `source-by-name` directly in a GPU job, and never touch the SSD cache directories by hand.
-- The `local-models` skill covers preflight, staging, load progress, adapters, sync and gated-model tokens.
+With `MODEL_ROOT` use `local-models`, pinned catalog aliases and readiness. Never download weights, copy them into projects or modify mounts or SSD caches. Before every job run `local-models preflight` and read all named `USAGE.md` files. Ask Tohru once for missing items. GPU jobs use `local-models run ALIAS -- cmd` and load only from `$MODEL_LOAD_ROOT/ALIAS`.

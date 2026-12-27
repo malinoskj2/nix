@@ -1,10 +1,10 @@
 diff --git a/src/main/bots/bot-group-natural-availability-read.ts b/src/main/bots/bot-group-natural-availability-read.ts
 new file mode 100644
-index 00000000..7b8eb2b5
+index 00000000000..f6f294704ca
 --- /dev/null
 +++ b/src/main/bots/bot-group-natural-availability-read.ts
 @@ -0,0 +1,125 @@
-+import type { AgentSessionJournal } from '../native-chat/agent-session-journal/journal-store'
++import type { AgentSessionJournal } from '../native-chat/agent-session-journal/store/journal-store'
 +import type { StructuredAgentSessionHost } from '../native-chat/agent-session-wire/host/structured-agent-session-host'
 +import type { StructuredAgentSessionRequestFailure } from '../native-chat/agent-session-wire/observations/structured-agent-session-request-failures'
 +import { orchestrationMailNotice } from '../../shared/agent-session/journal/agent-session-message-source'
@@ -131,7 +131,7 @@ index 00000000..7b8eb2b5
 +}
 diff --git a/src/main/bots/bot-group-natural-availability.ts b/src/main/bots/bot-group-natural-availability.ts
 new file mode 100644
-index 00000000..42f9a44a
+index 00000000000..42f9a44a3b8
 --- /dev/null
 +++ b/src/main/bots/bot-group-natural-availability.ts
 @@ -0,0 +1,53 @@
@@ -189,7 +189,7 @@ index 00000000..42f9a44a
 +  }
 +}
 diff --git a/src/main/bots/bot-group-natural-contract.ts b/src/main/bots/bot-group-natural-contract.ts
-index d967e0f4..108d577c 100644
+index d967e0f490b..108d577cbf8 100644
 --- a/src/main/bots/bot-group-natural-contract.ts
 +++ b/src/main/bots/bot-group-natural-contract.ts
 @@ -23,6 +23,8 @@ export const MAX_NATURAL_MAX_REPLIES = BOT_GROUP_NATURAL_MAX_REPLIES_MAX
@@ -218,7 +218,7 @@ index d967e0f4..108d577c 100644
    failureCooldownMs: DEFAULT_NATURAL_FAILURE_COOLDOWN_MS,
    recentMessagesLimit: DEFAULT_NATURAL_RECENT_MESSAGES_LIMIT,
 diff --git a/src/main/bots/bot-group-natural-coordinator.ts b/src/main/bots/bot-group-natural-coordinator.ts
-index 5a88ea7b..1bfd1cea 100644
+index 5a88ea7b1d0..1bfd1cea453 100644
 --- a/src/main/bots/bot-group-natural-coordinator.ts
 +++ b/src/main/bots/bot-group-natural-coordinator.ts
 @@ -8,6 +8,12 @@ import {
@@ -293,7 +293,7 @@ index 5a88ea7b..1bfd1cea 100644
    })
  }
 diff --git a/src/main/bots/bot-group-natural-cycle.ts b/src/main/bots/bot-group-natural-cycle.ts
-index 01739b0f..9ab6a746 100644
+index 01739b0f057..9ab6a7468f7 100644
 --- a/src/main/bots/bot-group-natural-cycle.ts
 +++ b/src/main/bots/bot-group-natural-cycle.ts
 @@ -8,7 +8,17 @@ import {
@@ -391,7 +391,7 @@ index 01739b0f..9ab6a746 100644
        return true
      }
 diff --git a/src/main/bots/bot-group-natural-dispatch.ts b/src/main/bots/bot-group-natural-dispatch.ts
-index 441a6e3f..5792b3fc 100644
+index 441a6e3f16c..5792b3fcb0e 100644
 --- a/src/main/bots/bot-group-natural-dispatch.ts
 +++ b/src/main/bots/bot-group-natural-dispatch.ts
 @@ -4,6 +4,7 @@ import { deliverTurn } from './bot-group-delivery'
@@ -478,7 +478,7 @@ index 441a6e3f..5792b3fc 100644
    }
    if (isCycleCurrent(run) && releaseActiveSpeaker(cycle, turn.operationId)) {
 diff --git a/src/main/bots/bot-group-natural-history.ts b/src/main/bots/bot-group-natural-history.ts
-index 40055037..cc291bfd 100644
+index 400550376df..cc291bfd5c6 100644
 --- a/src/main/bots/bot-group-natural-history.ts
 +++ b/src/main/bots/bot-group-natural-history.ts
 @@ -30,7 +30,7 @@ export type NaturalCycleEndReason =
@@ -501,7 +501,7 @@ index 40055037..cc291bfd 100644
  }
 diff --git a/src/main/bots/bot-group-natural-pass-over.ts b/src/main/bots/bot-group-natural-pass-over.ts
 new file mode 100644
-index 00000000..223b2421
+index 00000000000..223b2421a76
 --- /dev/null
 +++ b/src/main/bots/bot-group-natural-pass-over.ts
 @@ -0,0 +1,215 @@
@@ -721,7 +721,7 @@ index 00000000..223b2421
 +  passedOver(turn.botId)
 +}
 diff --git a/src/main/bots/bot-group-natural-state.ts b/src/main/bots/bot-group-natural-state.ts
-index 3764a173..4ad100b6 100644
+index 3764a173d46..4ad100b60c4 100644
 --- a/src/main/bots/bot-group-natural-state.ts
 +++ b/src/main/bots/bot-group-natural-state.ts
 @@ -19,6 +19,7 @@ import {
@@ -741,11 +741,11 @@ index 3764a173..4ad100b6 100644
  
  export type NaturalCycleRun = {
 diff --git a/src/main/bots/bot-turn-ended.ts b/src/main/bots/bot-turn-ended.ts
-index 912be86a..11506a24 100644
+index 7fb18a695f6..962c2f2109f 100644
 --- a/src/main/bots/bot-turn-ended.ts
 +++ b/src/main/bots/bot-turn-ended.ts
-@@ -169,7 +169,7 @@ export function botSessionHooks(runtime: OrcaRuntimeService): BotSessionHooks {
-     turnReplied: (sessionId, turnId) => botTurnReplied(runtime, sessionId, turnId),
+@@ -174,7 +174,7 @@ export function botSessionHooks(runtime: OrcaRuntimeService): BotSessionHooks {
+     turnReplied: (sessionId, turnId, placed) => botTurnReplied(runtime, sessionId, turnId, placed),
      requestFailed: (failure) => {
        if (isBotGroupMemberSession(failure.sessionId)) {
 -        runtimeBotGroups(runtime).natural.onSessionFailure(failure.sessionId)
@@ -755,7 +755,7 @@ index 912be86a..11506a24 100644
          .then(({ settleBotRequestFailure }) => settleBotRequestFailure(runtime, failure))
 diff --git a/src/main/bots/nix-bot-group-natural-availability-read.test.ts b/src/main/bots/nix-bot-group-natural-availability-read.test.ts
 new file mode 100644
-index 00000000..68def2ea
+index 00000000000..017a9593def
 --- /dev/null
 +++ b/src/main/bots/nix-bot-group-natural-availability-read.test.ts
 @@ -0,0 +1,151 @@
@@ -781,7 +781,7 @@ index 00000000..68def2ea
 +import type { BotGroupRuntime } from './bot-group-runtime'
 +
 +const holder: { host?: StructuredAgentSessionHost } = vi.hoisted(() => ({}))
-+vi.mock('./bot-structured-host', async (load) => ({
++vi.mock('./hosts/bot-structured-host', async (load) => ({
 +  ...(await load<Record<string, unknown>>()),
 +  requireStructuredHost: async () => {
 +    if (!holder.host) {
@@ -912,7 +912,7 @@ index 00000000..68def2ea
 +})
 diff --git a/src/main/bots/nix-bot-group-natural-unavailable.test.ts b/src/main/bots/nix-bot-group-natural-unavailable.test.ts
 new file mode 100644
-index 00000000..38a061d6
+index 00000000000..d1cd8ab72c3
 --- /dev/null
 +++ b/src/main/bots/nix-bot-group-natural-unavailable.test.ts
 @@ -0,0 +1,283 @@
@@ -927,7 +927,7 @@ index 00000000..38a061d6
 +} from './nix-bot-group-natural.test-fixture'
 +import { mockHost } from './nix-bot-group-natural-host.test-fixture'
 +
-+vi.mock('./bot-structured-host', async (load) => {
++vi.mock('./hosts/bot-structured-host', async (load) => {
 +  const { structuredHostMock } = await import('./nix-bot-group-natural-host.test-fixture')
 +  return structuredHostMock(await load<Record<string, unknown>>())
 +})
@@ -1200,7 +1200,7 @@ index 00000000..38a061d6
 +  })
 +})
 diff --git a/src/main/bots/nix-bot-group-natural.test-fixture.ts b/src/main/bots/nix-bot-group-natural.test-fixture.ts
-index 80fc2b29..38f55579 100644
+index 80fc2b29ac9..38f5557933c 100644
 --- a/src/main/bots/nix-bot-group-natural.test-fixture.ts
 +++ b/src/main/bots/nix-bot-group-natural.test-fixture.ts
 @@ -9,6 +9,7 @@ import { OrchestrationDb } from '../runtime/orchestration/db/orchestration-db'

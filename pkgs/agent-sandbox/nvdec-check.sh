@@ -31,8 +31,10 @@ from av.codec.hwaccel import HWAccel
 
 with av.open(sys.argv[1], hwaccel=HWAccel(device_type="cuda", allow_software_fallback=False)) as container:
     stream = container.streams.video[0]
-    frames = [frame.to_ndarray(format="rgb24") for frame in container.decode(stream)]
+    count = 0
+    for count, frame in enumerate(container.decode(stream), 1):
+        assert frame.to_ndarray(format="rgb24").shape == (720, 1280, 3)
     assert stream.codec_context.is_hwaccel, "decoded in software"
-    assert len(frames) == 30 and frames[0].shape == (720, 1280, 3), f"{len(frames)} frames"
+    assert count == 30, f"{count} frames"
 PY
 echo "nvdec-check: OK (ffmpeg -hwaccel cuda, h264_cuvid, PyAV)"

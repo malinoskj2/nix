@@ -9,8 +9,14 @@
   writeShellApplication,
 }:
 let
+  source = lib.fileset.toSource {
+    root = ./.;
+    fileset = lib.fileset.fileFilter (
+      file: file.hasExt "ts" && !lib.hasSuffix ".test.ts" file.name
+    ) ./.;
+  };
   script = runCommand "dev-bin-script" { nativeBuildInputs = [ esbuild ]; } ''
-    cd ${./.}
+    cd ${source}
     esbuild dev-bin.ts --bundle --platform=node --target=node24 --format=esm --outfile="$out/dev-bin.mjs"
   '';
 in
@@ -33,7 +39,8 @@ writeShellApplication {
         ];
       }
       ''
-        cp ${./.}/*.ts .
+        cp ${source}/*.ts .
+        cp ${./dev-bin.test.ts} dev-bin.test.ts
         HOME=$TMPDIR node --test dev-bin.test.ts
         touch "$out"
       '';

@@ -1,10 +1,10 @@
 diff --git a/src/main/managed-server/install/orcad-remote-launch.ts b/src/main/managed-server/install/orcad-remote-launch.ts
-index d276e8163d1..db9695651cb 100644
+index 5f2f5e9b0e0..ead7f0ad91b 100644
 --- a/src/main/managed-server/install/orcad-remote-launch.ts
 +++ b/src/main/managed-server/install/orcad-remote-launch.ts
-@@ -118,6 +118,14 @@ export function orcadLaunchCommand(
+@@ -121,6 +121,14 @@ export function orcadLaunchCommand(
      `orcad_sd=${quotePosixShell(spec.remoteInstallDir.replace(/\/+$/, '') || '/')}; orcad_ud=${quotePosixShell(spec.userDataDir.replace(/\/+$/, '') || '/')}; orcad_pid="$orcad_sd/${ORCAD_PID_FILENAME}"; orcad_pick_rt() { ${selectRt}; }; orcad_launch_fail() { printf '%s\\n' "$1" >&2; exit 1; };`,
-     buildCompactSlotLaunchGuard(host, spec),
+     buildCompactSlotLaunchGuard(host, spec, probe),
      `orcad_wait_exec() { ${posixWaitForSlotExecCommand('"$1"')} }; { chmod 700 ${privateDirs.join(' ')} 2>/dev/null || :; } && cd ${dir} && orcad_pick_rt &&`,
 +    // Nix ships a portable native Command wrapper with this slot. Home-relative lookup
 +    // works in both the native parser and terminal shells, even with a reset login PATH.
@@ -16,21 +16,21 @@ index d276e8163d1..db9695651cb 100644
 +    'fi &&',
      `if [ -x ${standalone} ]; then orcad_launch_entry=; orcad_launch_v8_flags=; else orcad_launch_entry=${entry}; orcad_launch_v8_flags=${quotePosixShell(ORCAD_RUNTIME_V8_FLAGS)}; fi &&`,
      '{ orcad_lock_claim "$orcad_ldir" || orcad_guard_abort M3; } &&',
-     // Atomically stage and replace boot ownership markers before truncating readiness or spawning, restoring original data-root marker on failure.
+     ...(probe === 'ssh' ? [] : [settleLeftoversCommand(probe === 'wsl-set-aside')]),
 diff --git a/src/shared/remote-runtime/orcad-distribution/orcad-artifacts.ts b/src/shared/remote-runtime/orcad-distribution/orcad-artifacts.ts
-index 8e122df85b4..319fe2b040c 100644
+index c9c2c9773c9..a19b56838aa 100644
 --- a/src/shared/remote-runtime/orcad-distribution/orcad-artifacts.ts
 +++ b/src/shared/remote-runtime/orcad-distribution/orcad-artifacts.ts
-@@ -22,7 +22,7 @@ export const orcadTargetShipsTerminalHost = (target: string): boolean =>
+@@ -27,7 +27,7 @@ export const orcadTargetShipsWorktreeCowClone = (target: string): boolean =>
  
  /** Files every install path must mark executable; SFTP and plain copies drop the mode. */
  export const isOrcadExecutableArtifact = (filename: string): boolean =>
--  /(?:^|\/)(?:orcad|rg|spawn-helper|orca-provider-exec|orca-process-query|journal-file-lock|orca-terminal-host|orca-sidecar)$/.test(
-+  /(?:^|\/)(?:orcad|rg|spawn-helper|orca-provider-exec|orca-process-query|journal-file-lock|orca-terminal-host|orca-sidecar|orca-sandbox-launch)$/.test(
+-  /(?:^|\/)(?:orcad|rg|spawn-helper|orca-provider-exec|orca-process-query|journal-file-lock|orca-terminal-host|orca-sidecar|orca-worktree-cow-clone)$/.test(
++  /(?:^|\/)(?:orcad|rg|spawn-helper|orca-provider-exec|orca-process-query|journal-file-lock|orca-terminal-host|orca-sidecar|orca-worktree-cow-clone|orca-sandbox-launch)$/.test(
      filename
    )
  
-@@ -247,6 +247,7 @@ export type OrcadArtifact = {
+@@ -249,6 +249,7 @@ export type OrcadArtifact = {
  }
  
  export const ORCAD_ARTIFACTS: readonly OrcadArtifact[] = [

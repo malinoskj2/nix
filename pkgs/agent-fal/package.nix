@@ -9,12 +9,17 @@
   writeShellApplication,
 }:
 let
-  sources = builtins.path {
-    name = "agent-fal-typescript";
-    path = ./.;
-    filter =
-      path: type: type == "regular" && (lib.hasSuffix ".ts" path || baseNameOf path == "package.json");
-  };
+  sources =
+    withTests:
+    builtins.path {
+      name = "agent-fal-typescript";
+      path = ./.;
+      filter =
+        path: type:
+        type == "regular"
+        && (lib.hasSuffix ".ts" path || baseNameOf path == "package.json")
+        && (withTests || !(lib.hasSuffix ".test.ts" path || baseNameOf path == "catalog-diff.ts"));
+    };
 
   unsetNode = "unset NODE_OPTIONS NODE_PATH NODE_COMPILE_CACHE NODE_V8_COVERAGE NODE_CHANNEL_FD NODE_CHANNEL_SERIALIZATION_MODE NODE_REDIRECT_WARNINGS";
 
@@ -27,7 +32,7 @@ let
         ];
       }
       ''
-        esbuild ${sources}/{broker,client}.ts --bundle --platform=node --format=esm --target=node24 \
+        esbuild ${sources false}/{broker,client}.ts --bundle --platform=node --format=esm --target=node24 \
           --out-extension:.js=.mjs --outdir="$out"
         cc -shared -fPIC -I ${lib.getDev nodejs-slim}/include/node \
           ${../agent-github/push/unix-socket.c} -o "$out/unix-socket.node"
@@ -66,8 +71,8 @@ symlinkJoin {
           ];
         }
         ''
-              export FAL_TEST_CLIENT=${lib.getExe client} FAL_TEST_BROKER=${programs}/broker.mjs
-          cp ${sources}/*.ts .
+          export FAL_TEST_CLIENT=${lib.getExe client} FAL_TEST_BROKER=${programs}/broker.mjs
+          cp ${sources true}/*.ts .
           HOME=$TMPDIR node --test fal.test.ts
           touch "$out"
         '';

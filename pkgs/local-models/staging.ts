@@ -1,7 +1,8 @@
+import { watch } from 'node:fs'
+import type { FSWatcher } from 'node:fs'
 import { lstat, readdir, stat } from 'node:fs/promises'
 import { createConnection } from 'node:net'
 import { join } from 'node:path'
-import { setTimeout as delay } from 'node:timers/promises'
 import { z } from 'zod'
 
 import { aliasName } from './catalog.ts'
@@ -149,28 +150,69 @@ export interface WaitOptions {
 export async function awaitStage(
   tiers: ReadonlyMap<string, string>, alias: string, key: string, options: WaitOptions,
 ): Promise<'staged' | 'none' | 'stalled'> {
-  const { log, intervalMs, stallMs, appearMs, pollMs = 1000 } = options
+  const watchers: FSWatcher[] = []
+  let wake = Promise.withResolvers<undefined>()
+  const pause = async (ms: number): Promise<void> => {
+    const timer = setTimeout(wake.resolve, ms, undefined)
+    await wake.promise
+    clearTimeout(timer)
+    wake = Promise.withResolvers<undefined>()
+  }
+  try {
+    for (const directory of tiers.values()) {
+      try {
+        const watcher = watch(directory, (_, name) => {
+          if (name === `${alias}-${key}`) wake.resolve(undefined)
+        })
+        watcher.on('error', () => watcher.close())
+        watchers.push(watcher)
+      } catch {
+        // A missing tier or unavailable inotify still gets the timed checks.
+        continue
+      }
+    }
+    return await waitForStage(tiers, alias, key, { ...options, pause })
+  } finally {
+    for (const watcher of watchers) watcher.close()
+  }
+}
+
+async function waitForStage(
+  tiers: ReadonlyMap<string, string>, alias: string, key: string, options: WaitOptions & { pause: (ms: number) => Promise<void> },
+): Promise<'staged' | 'none' | 'stalled'> {
+  const { appearMs, pollMs = 1000 } = options
   let stage = await findStage(tiers, alias, key)
   const appearBy = Date.now() + appearMs
-  while (stage === undefined && Date.now() < appearBy) {
-    await delay(Math.min(pollMs, Math.max(0, appearBy - Date.now())))
+  while (stage === undefined) {
+    // A fast publication can move the whole stage between two directory scans.
+    if (await hasCopy(tiers, alias, key)) return 'staged'
+    if (Date.now() >= appearBy) return 'none'
+    await options.pause(Math.min(pollMs, Math.max(0, appearBy - Date.now())))
     stage = await findStage(tiers, alias, key)
   }
-  if (stage === undefined) return 'none'
   const started = Date.now()
   const { modified } = await treeUsage(stage.path)
-  const initial = await stagedBytes(stage)
   // An interrupted copy leaves its stage behind for inspection; don't wait on one that stopped long ago.
-  if (started - modified >= stallMs) {
-    log(`local-models: an unfinished copy of ${alias} at ${stage.path} stopped ${duration(started - modified)} ago; loading without it`)
+  if (started - modified >= options.stallMs) {
+    if (await hasCopy(tiers, alias, key)) return 'staged'
+    options.log(`local-models: an unfinished copy of ${alias} at ${stage.path} stopped ${duration(started - modified)} ago; loading without it`)
     return 'stalled'
   }
+  return monitorStage(stage, started, options)
+}
+
+async function monitorStage(
+  stage: Stage, started: number, options: WaitOptions & { pause: (ms: number) => Promise<void> },
+): Promise<'staged' | 'stalled'> {
+  const { log, intervalMs, stallMs, pollMs = 1000 } = options
+  const { alias } = stage.marker
+  const initial = await stagedBytes(stage)
   let last = initial
   let changed = started
   let reported = started
   log(`local-models: waiting for ${alias} to finish copying to the ${stage.tier} SSD: ${human(initial)} of ${human(stage.marker.bytes)}`)
   for (;;) {
-    await delay(pollMs)
+    await options.pause(pollMs)
     if (!(await stat(join(stage.path, stagingMarker)).catch(() => undefined))) {
       log(`local-models: copying ${alias} ended after ${duration(Date.now() - started)}`)
       return 'staged'

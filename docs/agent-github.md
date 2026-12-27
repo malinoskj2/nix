@@ -250,6 +250,12 @@ Bots read GitHub on demand when the work calls for it: `ghbot read` returns an i
 with each text fenced and labelled `owner`, `bot:<name>` or `untrusted`, and `ghbot gh`
 covers diffs, files and CI. `ghbot inbox --sync` polls the bot's repositories right away.
 
+Use `ghbot snapshot --repo owner/name --number 12 --number 18` to check several issue
+or PR states together. It returns JSON with one row per distinct number in request order
+and the head SHA for each PR. Each invocation reads GitHub once under the calling App
+for up to 50 numbers. A missing thread fails the whole snapshot. Refresh the individual
+thread with `ghbot read` before acting. Authorization and merge checks run separately.
+
 The inbox is the backstop. The broker polls every repository each `pollInterval` (an hour by
 default) with conditional requests, so a quiet repository costs only 304s, which don't count
 against the rate limit. It lists issues, issue comments and review comments updated since its

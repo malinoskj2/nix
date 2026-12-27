@@ -53,7 +53,7 @@
       hostCheckNames = map (name: "host-${name}") (lib.attrNames self.nixosConfigurations);
     in
     {
-      # `nix build .#hosted-checks`. Outside `checks`, so `nix flake check` and nix-land keep the full set.
+      # Keep CI independent of nix-land's fixed list, including suites split from package builds.
       legacyPackages.hosted-checks =
         assert lib.assertMsg (unknownNotHosted == [ ])
           "notHosted in flake/checks.nix names missing checks: ${lib.concatStringsSep ", " unknownNotHosted}";
@@ -69,7 +69,7 @@
           hosts = self.nixosConfigurations;
           hostSystems = nixosHostSystems;
           otherChecks = {
-            local-models = self'.packages.local-models;
+            local-models = self'.packages.local-models.tests.unit;
             media-web = self'.packages.media-web.tests.stubs;
             devshell = self'.devShells.default;
             # Secrets stay on each host; the repository is public, so not even ciphertext goes in.
@@ -77,8 +77,7 @@
               name = "no-committed-secrets";
               nativeBuildInputs = [ pkgs.ripgrep ];
               script = ''
-                mapfile -t list <<<"$files"
-                if rg --files-with-matches --text \
+                if rg --files-with-matches --text --crlf \
                   -e 'ENC\[AES256_GCM,' \
                   -e '^age-encryption\.org/v1$' \
                   -e '-{5}BEGIN AGE ENCRYPTED FILE-{5}' \
@@ -99,7 +98,6 @@
               include = lib.hasSuffix ".nix";
               nativeBuildInputs = [ pkgs.ripgrep ];
               script = ''
-                mapfile -t list <<<"$files"
                 if rg --pcre2 --multiline --line-number \
                   -e '(?s)runtimeEnv(\.[\w-]+\s*=\s*\.{1,2}/|\s*=\s*\{(?:(?!\n\s*\};).)*?=\s*\.{1,2}/)' \
                   -- "''${list[@]}"; then
@@ -146,9 +144,10 @@
                   node --test nix-annotate.test.ts
                   touch "$out"
                 '';
-            gpu-undervolt = pkgs.callPackage ../hosts/home/gpu-undervolt/package.nix {
-              expected = pkgs.writeText "gpu-undervolt-test-expected.json" "{}";
-            };
+            gpu-undervolt =
+              (pkgs.callPackage ../hosts/home/gpu-undervolt/package.nix {
+                expected = pkgs.writeText "gpu-undervolt-test-expected.json" "{}";
+              }).tests.unit;
             agent-egress = self'.packages.agent-egress.tests.egress;
             agent-github = self'.packages.agent-github.tests.github;
             agent-github-push = self'.packages.agent-github.tests.push;
@@ -156,7 +155,7 @@
             media-inspect = self'.packages.media-inspect.tests.redaction;
             reddit-answers = self'.packages.reddit-answers.tests.cli;
             h1-reports = self'.packages.h1-reports.tests.unit;
-            venice-e2ee = self'.packages.venice-e2ee;
+            venice-e2ee = self'.packages.venice-e2ee.tests.unit;
             web-mcp = self'.packages.web-mcp.tests.lifecycle;
             agent-fal = self'.packages.agent-fal.tests.fal;
             dev-bin = self'.packages.dev-bin.tests.install;
@@ -182,8 +181,11 @@
                   touch "$out"
                 '';
             rust-lints-library = self'.packages.rust-lints.lintLibrary;
+            rust-lints-ui = self'.packages.rust-lints.tests.library;
+            rust-lints-unit = self'.packages.rust-lints.tests.unit;
             rust-lints-fixture = self'.packages.rust-lints.tests.fixture;
             ts-lints = self'.packages.ts-lints;
+            ts-lints-unit = self'.packages.ts-lints.tests.unit;
             secrets-unlock = self'.packages.secret.tests.unlock;
             secrets-agents = self'.packages.secret.tests.agents;
             worktree-closeout = self'.packages.worktree-closeout.tests.closeout;

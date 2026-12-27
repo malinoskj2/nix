@@ -1,6 +1,7 @@
 {
   bash,
   coreutils,
+  findutils,
   gawk,
   jq,
   lib,
@@ -15,6 +16,7 @@ writeShellApplication {
   name = "nix-health";
   runtimeInputs = [
     coreutils
+    findutils
     gawk
     jq
     main-checkout-report
@@ -26,6 +28,7 @@ writeShellApplication {
       {
         nativeBuildInputs = [
           coreutils
+          findutils
           gawk
           jq
           nodejs-slim
@@ -36,7 +39,7 @@ writeShellApplication {
         touch "$out"
       '';
   meta = {
-    description = "Report failed units, low disk, stuck Orca workers, stale workspaces and dirty main checkouts";
+    description = "Report unmanaged user persistence, failed units, low disk, stuck Orca workers, stale workspaces and dirty main checkouts";
     platforms = lib.platforms.linux;
   };
 }

@@ -4,7 +4,7 @@
   makeBinaryWrapper,
   nodejs_24,
 }:
-buildNpmPackage {
+buildNpmPackage (finalAttrs: {
   pname = "venice-e2ee";
   version = "1.0.0";
   nodejs = nodejs_24;
@@ -12,7 +12,7 @@ buildNpmPackage {
   src = lib.fileset.toSource {
     root = ./.;
     fileset = lib.fileset.unions [
-      (lib.fileset.fileFilter (file: file.hasExt "ts") ./.)
+      (lib.fileset.fileFilter (file: file.hasExt "ts" && !lib.hasSuffix ".test.ts" file.name) ./.)
       ./package.json
       ./package-lock.json
     ];
@@ -22,19 +22,21 @@ buildNpmPackage {
   nativeBuildInputs = [ makeBinaryWrapper ];
   dontNpmBuild = true;
 
-  doCheck = true;
-  checkPhase = ''
-    runHook preCheck
-    node --test venice-e2ee.test.ts
-    runHook postCheck
-  '';
+  passthru.tests.unit = finalAttrs.finalPackage.overrideAttrs {
+    doCheck = true;
+    checkPhase = ''
+      runHook preCheck
+      cp ${./venice-e2ee.test.ts} venice-e2ee.test.ts
+      node --test venice-e2ee.test.ts
+      runHook postCheck
+    '';
+  };
 
   # Node refuses to strip types under node_modules, where the default install puts the package.
   installPhase = ''
     runHook preInstall
-    rm venice-e2ee.test.ts
     mkdir -p "$out/lib/venice-e2ee"
-    cp -r ./*.ts package.json node_modules "$out/lib/venice-e2ee"
+    cp -r ${finalAttrs.src}/*.ts package.json node_modules "$out/lib/venice-e2ee"
     makeWrapper ${lib.getExe nodejs_24} "$out/bin/venice-e2ee" \
       --set NODE_USE_ENV_PROXY 1 \
       --add-flags "$out/lib/venice-e2ee/main.ts"
@@ -45,4 +47,4 @@ buildNpmPackage {
     description = "Loopback proxy that verifies Venice's enclaves and encrypts chats to them end to end";
     mainProgram = "venice-e2ee";
   };
-}
+})

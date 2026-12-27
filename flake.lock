@@ -565,16 +565,16 @@
         "tohru": "tohru_2"
       },
       "locked": {
-        "lastModified": 1798015686,
-        "narHash": "sha256-4kvi/nJnywCT1M3EBbkolaAdyVJLs7PL16JXzwCxHmY=",
+        "lastModified": 1798336135,
+        "narHash": "sha256-gGlwA+suudAz9bv8M3UfQbqdMi/YX4hjyR6l2bWAw6o=",
         "ref": "HEAD",
-        "rev": "830ba82ee699245bef1490ed6f7a8543c27d244f",
+        "rev": "2599a3c31fc82d32792c7ef8341558711b74532f",
         "shallow": true,
         "type": "git",
         "url": "ssh://git@github.com/malinoskj2/tohru-assistant"
       },
       "original": {
-        "rev": "830ba82ee699245bef1490ed6f7a8543c27d244f",
+        "rev": "2599a3c31fc82d32792c7ef8341558711b74532f",
         "shallow": true,
         "type": "git",
         "url": "ssh://git@github.com/malinoskj2/tohru-assistant"

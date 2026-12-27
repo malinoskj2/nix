@@ -1,5 +1,5 @@
 diff --git a/src/main/acp/discovery/acp-at-rest-commands.ts b/src/main/acp/discovery/acp-at-rest-commands.ts
-index 18b4f88c79c..cfcf388e88f 100644
+index 06ab5913167..215a6d1ebaf 100644
 --- a/src/main/acp/discovery/acp-at-rest-commands.ts
 +++ b/src/main/acp/discovery/acp-at-rest-commands.ts
 @@ -66,8 +66,10 @@ export class AcpAtRestCommandCatalog extends AtRestCommandCatalog {
@@ -63,10 +63,10 @@ index 00000000000..4c01ea005d3
 +  }
 +)
 diff --git a/src/main/acp/launch/acp-launch-invocation.ts b/src/main/acp/launch/acp-launch-invocation.ts
-index df89028a92c..34bfca9f9b8 100644
+index 59134f5ddb0..4e33182acff 100644
 --- a/src/main/acp/launch/acp-launch-invocation.ts
 +++ b/src/main/acp/launch/acp-launch-invocation.ts
-@@ -121,6 +121,9 @@ export type AcpLaunchInvocationDeps = {
+@@ -122,6 +122,9 @@ export type AcpLaunchInvocationDeps = {
    resolveWorkingDirectory?: () => Promise<string> | string
    /** The chat launching: one whose agent the terminal host kept reattaches without its program. */
    chat?: string
@@ -111,7 +111,7 @@ index fba5638656f..99db4c394cf 100644
        ...(deps.homePath ? { homePath: deps.homePath } : {}),
        ...(deps.inheritedEnv ? { inheritedEnv: deps.inheritedEnv } : {}),
 diff --git a/src/main/antigravity/antigravity-acp-launch-spec.ts b/src/main/antigravity/antigravity-acp-launch-spec.ts
-index 5cd962c262f..d87b5eefcc3 100644
+index b101a7cd77f..90f52ff947e 100644
 --- a/src/main/antigravity/antigravity-acp-launch-spec.ts
 +++ b/src/main/antigravity/antigravity-acp-launch-spec.ts
 @@ -40,6 +40,7 @@ import { ANTIGRAVITY_TRANSCRIPT_IMPORT } from './antigravity-transcript-import'
@@ -122,7 +122,7 @@ index 5cd962c262f..d87b5eefcc3 100644
  import { deliverAntigravityInstructions } from '../acp/launch/acp-instructions'
  import { antigravityOrcaHostSessionMeta } from './antigravity-orca-host-prompt'
  import { scrubAgyOrcaHomeEnvironment } from './antigravity-agy-orca-home-environment'
-@@ -111,9 +112,12 @@ function scrubAgyHostEnvironment(
+@@ -112,9 +113,12 @@ function scrubAgyHostEnvironment(
  // method via ACP `authenticate`, which agy persists, so a Google chat clears it before launch.
  const ANTIGRAVITY_AGY_LAUNCH_SPEC = {
    agent: 'antigravity',
@@ -434,7 +434,7 @@ index 00000000000..db18a08d1e0
 +  }
 +}
 diff --git a/src/main/runtime/agent-session/launch/nix-generated-host-bot-launch.test.ts b/src/main/runtime/agent-session/launch/nix-generated-host-bot-launch.test.ts
-index e054f01f64f..17c1fef4b12 100644
+index a564ee86d86..ba0a2894dd2 100644
 --- a/src/main/runtime/agent-session/launch/nix-generated-host-bot-launch.test.ts
 +++ b/src/main/runtime/agent-session/launch/nix-generated-host-bot-launch.test.ts
 @@ -3,12 +3,18 @@ import { tmpdir } from 'node:os'
@@ -607,10 +607,10 @@ index 00000000000..203d7281b4a
 +  expect(generateText).not.toHaveBeenCalled()
 +})
 diff --git a/src/main/runtime/agent-session/naming/structured-chat-naming-runtime.ts b/src/main/runtime/agent-session/naming/structured-chat-naming-runtime.ts
-index 0fec3427faa..8d170dc494a 100644
+index c2c6b1d811c..48db0e22d77 100644
 --- a/src/main/runtime/agent-session/naming/structured-chat-naming-runtime.ts
 +++ b/src/main/runtime/agent-session/naming/structured-chat-naming-runtime.ts
-@@ -90,6 +90,13 @@ export function structuredChatNamingDeps(
+@@ -118,6 +118,13 @@ export function structuredChatNamingDeps(
        })
        const useChatAgent = usesChatAgentForNaming(recipe)
        const log = { scope: 'conversation-name', sessionId: record.sessionId }

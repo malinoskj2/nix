@@ -1,5 +1,5 @@
 diff --git a/src/renderer/src/components/terminal-pane/pty-connection/startup/cold-restore-resume-startup.ts b/src/renderer/src/components/terminal-pane/pty-connection/startup/cold-restore-resume-startup.ts
-index 54c8a77b5fa..4bb05a20564 100644
+index 940c3543a51..65db1f751fa 100644
 --- a/src/renderer/src/components/terminal-pane/pty-connection/startup/cold-restore-resume-startup.ts
 +++ b/src/renderer/src/components/terminal-pane/pty-connection/startup/cold-restore-resume-startup.ts
 @@ -1,10 +1,13 @@
@@ -17,22 +17,31 @@ index 54c8a77b5fa..4bb05a20564 100644
  import { parseWorkspaceKey } from '../../../../../../shared/workspace/identity/workspace-scope'
  import { useAppStore } from '@/store/index'
  import { createNonSecureContextUuid as createBrowserUuid } from '../../../../../../shared/identifiers/non-secure-context-uuid'
-@@ -118,8 +121,12 @@ export function bindBuildColdRestoreAgentResumeStartup(session: ConnectPanePtySe
+@@ -136,13 +139,17 @@ export function bindBuildColdRestoreAgentResumeStartup(
      const startupPlan = buildAgentResumeStartupPlan({
        agent,
        providerSession,
 -      cmdOverrides: state.settings?.agentCmdOverrides ?? {},
--      ...resolveResumeLaunchRecipe(launchConfig, agent, providerSession),
+-      ...resolveResumeLaunchRecipe(
+-        launchConfig,
 +      ...withAgentResumeWrapper(
-+        agent,
+         agent,
+-        providerSession,
+-        // Why null: this client's proxy and CA paths are wrong on a paired server.
+-        session.runtimeEnvironmentId ? null : state.settings
 +        !connectionId && parseExecutionHostId(session.executionHostId)?.kind === 'local',
 +        state.settings?.agentCmdOverrides ?? {},
-+        resolveResumeLaunchRecipe(launchConfig, agent, providerSession)
-+      ),
++        resolveResumeLaunchRecipe(
++          launchConfig,
++          agent,
++          providerSession,
++          // Why null: this client's proxy and CA paths are wrong on a paired server.
++          session.runtimeEnvironmentId ? null : state.settings
++        )
+       ),
        platform: resumeTarget.platform,
        agentHostPlatform: resumeTarget.agentHostPlatform,
-       shell: resumeTarget.shell,
-@@ -164,6 +171,42 @@ export function bindBuildColdRestoreAgentResumeStartup(session: ConnectPanePtySe
+@@ -188,6 +195,42 @@ export function bindBuildColdRestoreAgentResumeStartup(
    }
  }
  
@@ -74,4 +83,4 @@ index 54c8a77b5fa..4bb05a20564 100644
 +
  /** Keeps the reattach fallback's actual fresh-agent outcome with the pane's start. */
  export function reopenPaneAfterMissingReattach(
-   session: ConnectPanePtySession,
+   session: Pick<ConnectPanePtySession, 'startFreshColdRestoreAgentResume'>,

@@ -101,7 +101,7 @@
     tohru-assistant = {
       type = "git";
       url = "ssh://git@github.com/malinoskj2/tohru-assistant";
-      rev = "830ba82ee699245bef1490ed6f7a8543c27d244f";
+      rev = "2599a3c31fc82d32792c7ef8341558711b74532f";
       shallow = true;
     };
     treefmt-nix = {

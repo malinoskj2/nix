@@ -72,27 +72,27 @@ index dfbaadf8936..afb99064f78 100644
      this.db
        .prepare(
 diff --git a/src/main/runtime/rpc/methods/orchestration/messaging/send-dispatch-target.ts b/src/main/runtime/rpc/methods/orchestration/messaging/send-dispatch-target.ts
-index b960afdebc0..f897d609bb8 100644
+index 9a8add19975..46af61426b1 100644
 --- a/src/main/runtime/rpc/methods/orchestration/messaging/send-dispatch-target.ts
 +++ b/src/main/runtime/rpc/methods/orchestration/messaging/send-dispatch-target.ts
-@@ -58,10 +58,13 @@ export function resolveDeliverableLocalDispatch(
-   runtime: OrcaRuntimeService,
+@@ -63,10 +63,13 @@ export function resolveDeliverableLocalDispatch(
    db: OrchestrationDb,
    dispatchId: string,
+   sender: OrchestrationPartyIdentity,
 -  explicitRunId?: string
 +  explicitRunId?: string,
 +  followsRun = true
- ): { to: string; runId?: string; warning?: SendRecipientWarning } {
+ ): { to: string; runId?: string; warnings: SendRecipientWarning[] } {
    assertDispatchMailboxDeliverable(runtime, db, dispatchId)
 -  const runBound = resolveRunBoundDispatchRecipient(runtime, db, dispatchId, explicitRunId)
 +  const runBound = followsRun
 +    ? resolveRunBoundDispatchRecipient(runtime, db, dispatchId, explicitRunId)
 +    : undefined
+   const warnings = pendingAskWarnings(db, dispatchId, sender)
    return runBound
-     ? { to: runBound.to, runId: runBound.runId, warning: runBound.warning }
-     : { to: `dispatch:${dispatchId}` }
+     ? { to: runBound.to, runId: runBound.runId, warnings: [runBound.warning, ...warnings] }
 diff --git a/src/main/runtime/rpc/methods/orchestration/messaging/send-methods.ts b/src/main/runtime/rpc/methods/orchestration/messaging/send-methods.ts
-index 294f77a45d3..10a17dcf177 100644
+index 4c0e7bd48d9..870788055a7 100644
 --- a/src/main/runtime/rpc/methods/orchestration/messaging/send-methods.ts
 +++ b/src/main/runtime/rpc/methods/orchestration/messaging/send-methods.ts
 @@ -1,5 +1,7 @@
@@ -103,7 +103,7 @@ index 294f77a45d3..10a17dcf177 100644
  import { isGroupAddress } from '../../../../orchestration/addressing/groups/group-addressing'
  import {
    dispatchReportMailbox,
-@@ -88,8 +90,21 @@ export const ORCHESTRATION_SEND_METHODS = [
+@@ -87,8 +89,21 @@ export const ORCHESTRATION_SEND_METHODS = [
          })
        }
        const processIncarnation = () => reporter.processIncarnation() ?? undefined
@@ -126,17 +126,17 @@ index 294f77a45d3..10a17dcf177 100644
          return sendRemoteMessage({
            params,
            runtime,
-@@ -221,7 +236,8 @@ export const ORCHESTRATION_SEND_METHODS = [
-             runtime,
+@@ -220,7 +235,8 @@ export const ORCHESTRATION_SEND_METHODS = [
              db,
              resolved.dispatchId,
+             sender,
 -            params.run
 +            params.run,
 +            !galleryNotice
            )
            addressedDispatchId = resolved.dispatchId
            to = deliverable.to
-@@ -287,6 +303,7 @@ export const ORCHESTRATION_SEND_METHODS = [
+@@ -284,6 +300,7 @@ export const ORCHESTRATION_SEND_METHODS = [
            takenByWaiter,
            sentSessionRequest: federatedTarget ? null : sentSessionRequest,
            mutationReceiptKey: context.orchestrationMutation,
@@ -275,7 +275,7 @@ index 5a86adc73ba..b7a1d4c5c71 100644
          const recovery = getPendingWorkerStartRecovery(method, begun.row.receipt)
          throw new OrchestrationError(
 diff --git a/src/main/runtime/rpc/orchestration/mutations/orchestration-timeout-retry-receipt.test.ts b/src/main/runtime/rpc/orchestration/mutations/orchestration-timeout-retry-receipt.test.ts
-index db0ccdfb12f..acc31d241f9 100644
+index f0323531235..14c9453e959 100644
 --- a/src/main/runtime/rpc/orchestration/mutations/orchestration-timeout-retry-receipt.test.ts
 +++ b/src/main/runtime/rpc/orchestration/mutations/orchestration-timeout-retry-receipt.test.ts
 @@ -1,4 +1,7 @@
@@ -286,7 +286,7 @@ index db0ccdfb12f..acc31d241f9 100644
  
  import {
    ORCHESTRATION_CONTRACT_VERSION,
-@@ -12,7 +15,7 @@ import { LEGACY_CONTRACT_VERSION } from '../../../orchestration/db/contract-cons
+@@ -9,7 +12,7 @@ import type { OrchestrationDb } from '../../../orchestration/db/orchestration-db
  import '../../../orchestration/db/messages/mailbox-routing-page'
  import '../../../orchestration/db/dispatch-row-writer'
  import '../../../orchestration/db/attempt-outcome-projection'
@@ -295,7 +295,7 @@ index db0ccdfb12f..acc31d241f9 100644
  
  import type { RpcRequest, RpcResponse } from '../../core'
  
-@@ -71,8 +74,8 @@ describe('worker_done retry after a possibly delivered timeout', () => {
+@@ -66,8 +69,8 @@ describe('worker_done retry after a possibly delivered timeout', () => {
      harness.cleanup()
    })
  
@@ -306,7 +306,7 @@ index db0ccdfb12f..acc31d241f9 100644
      if (!activeRunId) {
        throw new Error('expected a bound coordinator run')
      }
-@@ -132,6 +135,129 @@ describe('worker_done retry after a possibly delivered timeout', () => {
+@@ -129,6 +132,129 @@ describe('worker_done retry after a possibly delivered timeout', () => {
      }
    }
  
@@ -413,7 +413,7 @@ index db0ccdfb12f..acc31d241f9 100644
 +          .toMatchObject({ ok: false, error: { code: 'gallery_notice_ledger_mismatch' } })
 +        expect(await restarted.dispatcher.dispatch({ ...notice, params: { ...params, onClient: 'paired' } }))
 +          .toMatchObject({ ok: false, error: { code: 'gallery_notice_dispatch_scope' } })
-+        expect(restarted.db.getInbox(10)).toHaveLength(0)
++        expect(readInboxReply(restarted.db, { limit: 10 }).messages).toHaveLength(0)
 +
 +        const messageId = sentMessageId(await restarted.dispatcher.dispatch(notice))
 +        expect(restarted.db.getMutationReceipt(caller, notice.orchestrationRequestId)?.state)
@@ -421,7 +421,7 @@ index db0ccdfb12f..acc31d241f9 100644
 +        clock.mockReturnValue(now + 120 * 60_000)
 +        const replay = reopenWorker()
 +        expect(sentMessageId(await replay.dispatcher.dispatch(notice))).toBe(messageId)
-+        expect(replay.db.getInbox(10)).toMatchObject([
++        expect(readInboxReply(replay.db, { limit: 10 }).messages).toMatchObject([
 +          { id: messageId, to_handle: params.to, body: params.body }
 +        ])
 +      } finally {
@@ -437,10 +437,10 @@ index db0ccdfb12f..acc31d241f9 100644
      const { db, taskId, dispatchId, workerDone, dispatcher, workerMessages } = setupWorker()
  
 diff --git a/src/main/runtime/rpc/responses/rpc-response.ts b/src/main/runtime/rpc/responses/rpc-response.ts
-index 549fa3926d3..1bd53606385 100644
+index a2628f5c16a..44ddedad33a 100644
 --- a/src/main/runtime/rpc/responses/rpc-response.ts
 +++ b/src/main/runtime/rpc/responses/rpc-response.ts
-@@ -144,6 +144,9 @@ const STRUCTURED_RUNTIME_PASSTHROUGH_CODES: ReadonlySet<string> = new Set([
+@@ -147,6 +147,9 @@ const STRUCTURED_RUNTIME_PASSTHROUGH_CODES: ReadonlySet<string> = new Set([
    'worker_cannot_take_over_run',
    'request_mismatch',
    'mutation_ledger_full',

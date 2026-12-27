@@ -5,7 +5,7 @@ import { once } from "node:events";
 import { chmod, cp, mkdir, mkdtemp, readFile, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { get as httpGet } from "node:http";
 import { stripTypeScriptTypes } from "node:module";
-import { createConnection } from "node:net";
+import { createConnection, createServer } from "node:net";
 import type { Server } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -628,6 +628,38 @@ void test("the inbox queues only verified events and routes them", async (t) => 
   assert.deepEqual(acked["events"], []);
   const saved = object(JSON.parse(await readFile(join(w.dir, "state.json"), "utf8")));
   assert.deepEqual(object(saved["queues"])["tohru"], []);
+});
+
+void test("snapshot uses one live query per bot and repository and refuses incomplete results", async (t) => {
+  const w = await world();
+  t.after(w.close);
+  w.fake.addThread(REPO, { number: 1, author: OWNER, state: "CLOSED" });
+  const pull = w.fake.addThread(REPO, { number: 2, author: OUTSIDER, pull: true, headSha: SHA1, fork: true });
+  const args = ["snapshot", "--repo", REPO, "--number", "2", "--number", "1", "--number", "2"];
+  const queries = () => w.fake.requests.filter((request) => request.path === "/graphql").length;
+  const result = await client(w, "kanna", args);
+  assert.equal(result.code, 0, result.stderr);
+  assert.deepEqual(JSON.parse(result.stdout), [
+    { repo: REPO, number: 2, kind: "pull_request", state: "OPEN", sha: SHA1 },
+    { repo: REPO, number: 1, kind: "issue", state: "CLOSED" },
+  ]);
+  assert.equal(queries(), 1);
+  const request = { op: "snapshot", repo: REPO, numbers: [2, 1] };
+  pull.node["headRefOid"] = SHA2;
+  for (const bot of ["kanna", "tohru"]) {
+    const reply = await w.ask(bot, request);
+    assert.equal(objects(reply["threads"])[0]?.["sha"], SHA2);
+  }
+  assert.equal(queries(), 3);
+  assert.deepEqual([...w.fake.tokens.values()].map(({ app }) => app.bot).sort(), ["kanna", "tohru"]);
+  assert.equal((await w.ask("kanna", { ...request, repo: EVIDENCE }))["ok"], false);
+  for (const numbers of [[], [1, -1], [1, "2"], Array.from({ length: 51 }, () => 2), [2 ** 31]]) {
+    assert.equal((await w.ask("kanna", { ...request, numbers }))["ok"], false);
+  }
+  assert.equal(queries(), 3);
+  const missing = await w.ask("kanna", { ...request, numbers: [1, 3] });
+  assert.equal(missing["ok"], false);
+  assert.equal(missing["threads"], undefined);
 });
 
 void test("the trusted read labels every text by its author", async (t) => {
@@ -1654,6 +1686,59 @@ void test("issue scrub deletes only this bot's mirrored owner comments on item i
   const mirrored = await w.ask("tohru", { op: "issue-scrub", repo: REPO, mirrored: true, apply: true });
   assert.deepEqual(objects(mirrored["comments"]).map((entry) => entry["id"]), [status["id"]]);
   assert.deepEqual(ids().sort(), kept.map((entry) => entry["id"]).sort(), "only Tohru's own mirrored comments are ever deleted");
+});
+
+void test("reconciliation stops on a missing launcher and retries only a transient Orca read", async (t) => {
+  const w = await world();
+  t.after(w.close);
+  for (const id of [1, 2, 3, 4]) w.state.link(String(id), REPO);
+  const fakeOrca = join(w.dir, "orca");
+  const env = { ORCA_CLI_COMMAND: fakeOrca };
+  const args = ["issue", "sync", "--all"];
+  const missing = await client(w, "tohru", args, env);
+  assert.equal(missing.code, 1);
+  assert.match(missing.stderr, /ENOENT/);
+  assert.match(missing.stderr, /skipping 3 remaining/);
+  const check = await client(w, "tohru", [...args, "--check"], env);
+  assert.equal(check.code, 0);
+  assert.match(check.stdout, /4 unreadable/);
+  const calls = join(w.dir, "calls");
+  await writeFile(fakeOrca, `#!/bin/sh
+echo "$4" >> "${calls}"
+if [ ! -f tried ]; then
+  touch tried
+  echo '{"ok":false,"error":{"code":"runtime_unavailable","message":"offline"}}'
+elif [ "$4" = 2 ]; then
+  echo '{"ok":false,"error":{"code":"not_found","message":"gone"}}'
+else
+  printf '{"ok":true,"result":{"item":{"number":%s,"status":"planned"}}}\\n' "$4"
+fi
+`);
+  await chmod(fakeOrca, 0o755);
+  const recovered = await client(w, "tohru", [...args, "--check"], env);
+  assert.equal(recovered.code, 0);
+  assert.match(recovered.stderr, /offline, retrying/);
+  assert.match(recovered.stderr, /gone/);
+  assert.match(recovered.stdout, /3 of 4 linked items changed, 1 unreadable/);
+  assert.equal(await readFile(calls, "utf8"), "1\n1\n2\n3\n4\n");
+  assert.equal(w.fake.writes.length, 0);
+
+  const socketPath = join(w.dir, "lost.sock");
+  let received = 0;
+  const lost = createServer((socket) => {
+    socket.once("data", () => {
+      received++;
+      socket.end();
+    });
+  });
+  w.servers.push(lost);
+  lost.listen(socketPath);
+  await once(lost, "listening");
+  const uncertain = await client(w, "tohru", ["issue", "sync", "--repo", REPO, "--item", "1"],
+    { ...env, AGENT_GITHUB_SOCKET: socketPath });
+  assert.equal(uncertain.code, 1);
+  assert.match(uncertain.stderr, /without a reply/);
+  assert.equal(received, 1);
 });
 
 void test("ghbot issue link, sync and sync --all read the item from Orca", async (t) => {

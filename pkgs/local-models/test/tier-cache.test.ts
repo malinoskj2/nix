@@ -138,6 +138,31 @@ test('SSD retirement previews and removes only archived copies after the lease c
   assert.deepEqual(await readFile(archive), model)
 })
 
+test('SSD retirement waits for the last VecShape consumer and limits geometry cleanup to retired repositories', async t => {
+  const { f, stores } = await tiers(t)
+  const deployed = catalogSchema.parse(JSON.parse(await readFile(join(f.root, 'catalog.json'), 'utf8')))
+  const mount = async (path: string) => path === stores.media ? 'media' : undefined
+  const messages: string[] = []
+  const log = (message: string) => messages.push(message)
+  const active = catalog({
+    vecshape: sample('shape', { enabled: false }),
+    consumer: entry([], { dependencies: ['vecshape'] }),
+  })
+  assert.equal(await retireSSD(f.root, active, 'preview', log, mount), false)
+  assert.match(messages.join('\n'), /deploy the catalog/u)
+
+  const retired = ['wushuang98--VecShape', 'wushuang98--Direct3D-V3-1.1', 'tencent--Hunyuan3D-2', 'tencent--Hunyuan3D-2mv']
+  for (const repo of [...retired, 'microsoft--TRELLIS.2-4B']) {
+    const path = join('huggingface', `models--${repo}`, 'snapshots', revision, 'weights.bin')
+    await write(join(stores.install, path), model)
+    await write(join(stores.media, path), model)
+  }
+  assert.equal(await retireSSD(f.root, deployed, 'preview', log, mount), true)
+  const removals = messages.filter(message => message.includes('would remove'))
+  assert.equal(removals.length, retired.length)
+  for (const repo of retired) assert(removals.some(message => message.includes(`models--${repo}/`)))
+})
+
 test('SSD retirement verifies legacy Fortuna files and preserves shared RIFE', async t => {
   const { f, stores } = await tiers(t)
   const deployed = catalogSchema.parse(JSON.parse(await readFile(join(f.root, 'catalog.json'), 'utf8')))
@@ -201,8 +226,51 @@ test('retire-ssd reclaims linked SSD payload blocks and keeps archives, shared b
   f.logs.length = 0
   assert.equal(await retireSSD(f.root, deployed, 'apply', log, mount), false)
   assert.doesNotMatch(f.logs.join('\n'), /reclaimed/u)
-  assert.match(f.logs.join('\n'), /payload is shared/u)
+  assert.match(f.logs.join('\n'), /kept .*SSD payload also referenced by .*rife\.pkl/u)
   assert.match(f.logs.join('\n'), /unmanaged payload/u)
+})
+
+test('retire-ssd treats a verified independent catalog match as intentional retention', async t => {
+  const { f, stores } = await tiers(t)
+  const deployed = catalogSchema.parse(JSON.parse(await readFile(join(f.root, 'catalog.json'), 'utf8')))
+  const bytes = Buffer.from('protected payload')
+  const dependency = file('model.safetensors', bytes, { repository: 'fixture/active' })
+  deployed.entries['protected-model'] = entry([dependency])
+  const digest = dependency.sha256
+  assert(digest)
+  const retired = join('huggingface', 'models--x0unmaze--gmfss', 'snapshots', revision, 'union')
+  const active = join(stores.media, 'huggingface', 'models--fixture--active', 'snapshots', revision, dependency.path)
+  const protectedBlob = join(stores.scratch, 'huggingface', 'models--x0unmaze--gmfss', 'blobs', digest)
+  const exclusiveBlob = join(stores.scratch, 'files', 'f'.repeat(64), 'imported')
+  for (const [name, payload] of [['feat.pkl', protectedBlob], ['flownet.pkl', exclusiveBlob]] as const) {
+    await write(payload, bytes)
+    await write(join(stores.media, retired, name), bytes)
+    const snapshot = join(stores.scratch, retired, name)
+    await mkdir(dirname(snapshot), { recursive: true })
+    await symlink(payload, snapshot)
+  }
+  const mount = async (path: string) => path === stores.media ? 'media' : undefined
+  const log = (message: string) => f.logs.push(message)
+  assert.equal(await retireSSD(f.root, deployed, 'preview', log, mount), false)
+  assert.match(f.logs.join('\n'), /catalog digest match for protected-model could not be verified/u)
+  await write(active, bytes)
+  f.logs.length = 0
+  assert.equal(await retireSSD(f.root, deployed, 'preview', log, mount), true)
+  assert.match(f.logs.join('\n'), /kept .*catalog digest matches verified files for protected-model/u)
+  assert.match(f.logs.join('\n'), /would reclaim/u)
+  assert.equal(await retireSSD(f.root, deployed, 'apply', log, mount), true)
+  assert((await lstat(protectedBlob)).isFile())
+  assert((await lstat(exclusiveBlob)).isSymbolicLink())
+  const reader = await open(protectedBlob, 'r')
+  try {
+    assert.equal(await retireSSD(f.root, deployed, 'preview', log, mount), false)
+    assert.match(f.logs.join('\n'), /payload is open or mapped/u)
+  } finally {
+    await reader.close()
+  }
+  f.logs.length = 0
+  assert.equal(await retireSSD(f.root, deployed, 'preview', log, mount), true)
+  assert.doesNotMatch(f.logs.join('\n'), /would reclaim|deferred/u)
 })
 
 test('retire-ssd preserves a payload replaced during the final mount check', async t => {

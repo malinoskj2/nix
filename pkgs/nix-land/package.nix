@@ -8,16 +8,13 @@
   gnused,
   host-switch,
   jq,
-  path,
-  replaceVars,
   runCommand,
-  rust-lints,
   util-linux,
   writeShellApplication,
 }:
 
 # git and nix come from the host's PATH, so the push goes through its git wrapper and
-# Betterleaks hook, and nix matches the daemon. rust-lints only runs inside lint.nix's build.
+# Betterleaks hook, and nix matches the daemon.
 writeShellApplication {
   name = "nix-land";
   runtimeInputs = [
@@ -31,10 +28,6 @@ writeShellApplication {
     util-linux
   ];
   runtimeEnv = {
-    NIX_LAND_LINT = replaceVars ./lint.nix {
-      nixpkgs = path;
-      rustLints = rust-lints;
-    };
     NIX_LAND_STRUCTURE = "${./structure.nix}";
   };
   text = builtins.readFile ./build-budget.sh + builtins.readFile ./nix-land.sh;

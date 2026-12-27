@@ -801,6 +801,101 @@ Every `touch` and `mkdir` under `/mnt/media` must fail with `Read-only file
 system`, and the last line must succeed. On the host, `docker inspect
 <sandbox> --format '{{json .Mounts}}'` lists `/mnt/media` with `"RW":false`.
 
+## Export an H.264 video
+
+```sh
+sandbox-video input.mkv output.mp4
+sandbox-video --software input.mkv software.mp4
+```
+
+Use this sandbox command for high-quality H.264 exports when the encoder and
+file size are flexible. It accepts local MP4, MOV, MKV and WebM files with a
+single progressive, even-sized 8-bit 4:2:0 SDR picture stream, limited range
+and BT.709 or unspecified color tags. Audio tracks must be compatible with
+MP4. It keeps the dimensions and frame timestamps, copies the audio and
+publishes to a new path only after checking the output streams.
+
+On NVIDIA, supported inputs decode with NVDEC. Frames stay on the GPU
+through NVENC encoding at P5, high quality, variable bitrate and CQ 16.
+For unsupported hardware decoders the command uses software. A recognized
+hardware failure gets one software retry in a separate file. The software
+path uses libx264 medium at CRF 18. The two encoders can produce different
+sizes and image quality. Use `--software` to avoid GPU use entirely.
+
+Use FFmpeg directly for a specific encoder, CRF, rate limit, color conversion,
+HDR, 10-bit master or frame filter. For container changes alone, use stream
+copy where compatible. A single thumbnail can cost more memory and time
+to set up on the GPU than to decode on the CPU. Rendering or interpolating
+frames is a separate operation from encoding them.
+
+## Measure a job wake
+
+When sampling completion latency, save the JSON from a blocking
+`agent-job wait ID` and let that tool call return to the agent. In the next
+agent action, run `agent-job resumed ID READER` using the job and reader
+IDs from the wait. Append that JSON to the same local timing file. Running
+both commands in one script would measure the script's response time.
+
+`agent-timings FILE` reports `reader.wake` for readers waiting at exit. It
+separates exit to observation, observation to next action and exit to next
+action. Late lookups, status polls, cancellation requests and unpaired
+markers are excluded from next-action percentiles. `--events` gives the
+opaque interval IDs. A Codex execution with no explicit parent may have a
+`windowParent` if only one wrapper was open at its start and enclosed its
+whole duration in the same turn and project. These are timing candidates.
+Only an explicit ID establishes parentage.
+
+## Retrieve a completed media job
+
+Use this for a trusted, deterministic producer of a single local file. From the
+worktree root, give it an executable path and a JSON request. For example, a
+CPU renderer that uses no model can take the following request.
+
+```json
+{
+  "version": 1,
+  "sources": ["assets/scene.json"],
+  "tools": ["tools/renderer.lock"],
+  "toolVersion": "renderer-3.2",
+  "modelRevision": null,
+  "seed": 42,
+  "quality": "full",
+  "parameters": { "width": 1280, "height": 720 },
+  "fresh": false,
+  "output": ".tmp/render.mkv"
+}
+```
+
+```sh
+mkdir -p .tmp
+id=$(agent-job media .tmp/render.log request.json tools/render) || exit
+agent-job wait "$id"
+agent-job retrieve "$id" request.json tools/render
+```
+
+The producer gets the absolute request path in `AGENT_MEDIA_REQUEST`. It takes
+no arguments, writes just the finished media bytes to stdout and sends progress
+to stderr. It must run in the foreground and exit successfully only after doing
+its quality checks. The log and output must be new. Failed jobs can leave a
+partial output for inspection, which is ineligible for retrieval.
+
+Declare every source, tool dependency, version and parameter. Use a pinned
+40- or 64-digit hexadecimal model revision for a model-backed producer, and
+a fixed nonnegative integer or decimal digit string for the seed. Follow the
+normal model preflight. Skip reuse when mutable services, unpinned dependencies
+or implicit inputs can affect the result. Use relative paths without symlinks,
+`.` or `..` components. The request limit is 64 KiB, with 1–64 sources and up
+to 64 tool files.
+
+Retrieval prints the path to the original file. It checks the successful job
+and local file identities including device, inode, birth time, change time,
+modification time and size. It does not read the media payload or run the
+producer. The private receipt lasts for this sandbox. Treat it as a local
+convenience within a trusted checkout. It cannot attest a file supplied by
+another party. A miss exits 1. Set `fresh` to true to make a new job ineligible,
+or pass `--fresh` to retrieval to force a miss. For a new render use a new
+request, log and output path.
+
 ## Prompt cache in child worktrees
 
 Workers in child Orca worktrees are short-lived, so the sandbox's `claude`
@@ -894,8 +989,8 @@ display is read-write: the pointer and keyboard reach the sandbox. Below it,
 in a browser tab. Every sandbox serves that page on preview port 8084 from
 startup and starts the display, capture and encoder only when the page is
 opened with its key, so the menu offers **Open game stream** alone for a
-sandbox whose display isn't serving yet, without the monitor icon; agents
-announce each game they launch with `game-stream start`.
+sandbox whose display isn't serving yet, without the monitor icon. Agents run
+`game-stream start` only when you explicitly request a stream.
 
 Terminals are matched by their container report. A Native Chat is matched by
 its provider process: the launcher's ancestors include the process Orca

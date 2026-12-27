@@ -123,7 +123,16 @@ let
   lintLibrary = nightlyPlatform.buildRustPackage {
     pname = "jesse-lints";
     version = "0.1.0";
-    src = ./lints;
+    src = lib.fileset.toSource {
+      root = ./lints;
+      fileset = lib.fileset.unions [
+        ./lints/.cargo
+        ./lints/Cargo.lock
+        ./lints/Cargo.toml
+        ./lints/rust-toolchain.toml
+        ./lints/src
+      ];
+    };
     cargoLock.lockFile = ./lints/Cargo.lock;
     nativeBuildInputs = [
       dylint-link
@@ -132,19 +141,13 @@ let
     buildInputs = libgit2Inputs;
     env = {
       RUSTUP_TOOLCHAIN = toolchainName;
-      DYLINT_DRIVER_PATH = driver;
       "CARGO_TARGET_${
         lib.toUpper (builtins.replaceStrings [ "-" ] [ "_" ] stdenv.hostPlatform.rust.rustcTarget)
       }_LINKER" =
         "dylint-link";
     };
     preBuild = vendoredDylint;
-    # dylint_testing rebuilds the library and expects it in target/debug, without a target triple.
-    checkPhase = ''
-      runHook preCheck
-      env -u CARGO_BUILD_TARGET cargo test --offline -j $NIX_BUILD_CORES
-      runHook postCheck
-    '';
+    doCheck = false;
     installPhase = ''
       runHook preInstall
       library=$(find target -name libjesse_lints.so -path '*/release/*' | head -n 1)
@@ -166,19 +169,13 @@ buildNpmPackage (finalAttrs: {
       ./package.json
       ./rust-lints-rustc-wrapper.sh
       ./src
-      ./tests/rust-lints.test.ts
       ./tsconfig.json
     ];
   };
   nodejs = nodejs_24;
   npmDepsHash = "sha256-1774XB28c8Al/tZWg1LvMW6YUXUryA5r6VxH77xSSCg=";
   nativeBuildInputs = [ makeWrapper ];
-  doCheck = true;
-  checkPhase = ''
-    runHook preCheck
-    npm test
-    runHook postCheck
-  '';
+
   installPhase = ''
     runHook preInstall
     share=$out/share/rust-lints
@@ -205,6 +202,29 @@ buildNpmPackage (finalAttrs: {
     runHook postInstall
   '';
   passthru = {
+    tests.unit = finalAttrs.finalPackage.overrideAttrs {
+      doCheck = true;
+      checkPhase = ''
+        runHook preCheck
+        mkdir tests
+        cp ${./tests/rust-lints.test.ts} tests/rust-lints.test.ts
+        npm test
+        runHook postCheck
+      '';
+    };
+    tests.library = lintLibrary.overrideAttrs (old: {
+      src = ./lints;
+      doCheck = true;
+      env = old.env // {
+        DYLINT_DRIVER_PATH = driver;
+      };
+      # dylint_testing expects target/debug without a target triple.
+      checkPhase = ''
+        runHook preCheck
+        env -u CARGO_BUILD_TARGET cargo test --offline -j $NIX_BUILD_CORES
+        runHook postCheck
+      '';
+    });
     tests.fixture =
       runCommand "rust-lints-fixture"
         {

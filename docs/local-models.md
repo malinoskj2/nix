@@ -321,8 +321,9 @@ leaves existing install and scratch cache directories in place. The preview
 covers canonical storage and views. Inventory SSD copies and generated
 Strata packs separately before a maintenance window.
 
-On home, `local-models retire-ssd` previews the Dory 1.0, Wan 2.1 FLF2V,
-Qwen3.8 27B, VFIMamba, EMA-VFI, and GMFSS SSD retirement. Once the updated
+On home, `local-models retire-ssd` previews SSD cleanup for VecShape,
+Direct3D-V3 1.1, Hunyuan3D-2 and 2mv, Dory 1.0, Wan 2.1 FLF2V, both
+Qwen3.8 27B GGUFs, VFIMamba, EMA-VFI, and GMFSS. Once the updated
 catalog is deployed, stop any direct consumers of the retired files and
 run `node pkgs/local-models/archive-retired-models.mjs --preview` from
 the Nix checkout on home. The helper plans missing Wan FLF and Qwen
@@ -333,7 +334,8 @@ applying cleanup with `local-models retire-ssd --apply`. The cleanup
 checks tier leases, open files, and archive paths and sizes. Exclusive
 legacy snapshot blobs are replaced with links to their archived files
 so existing snapshot paths keep working. Shared payloads, including the
-GMFSS RIFE checkpoint, stay available on the SSD.
+GMFSS RIFE checkpoint, stay available on the SSD. The preview reports
+verified retention separately from deferrals that need investigation.
 
 See [systemd.path](https://www.freedesktop.org/software/systemd/man/latest/systemd.path.html)
 for its post-exit check and
@@ -544,7 +546,7 @@ outside sandbox mounts.
 | Lyra 2.0 | Run the job under `local-models run lyra-2.0 umt5-xxl-tokenizer da3nested-giant-large-1.1 -- COMMAND`. Inside the command, link the runtime's `checkpoints/` to `$MODEL_LOAD_ROOT/lyra-2.0/checkpoints` and pass `--checkpoint_dir checkpoints/model`. Set `LYRA_TOKENIZER` to `$MODEL_LOAD_ROOT/umt5-xxl-tokenizer` and `LYRA_DA3_BASE` to `$MODEL_LOAD_ROOT/da3nested-giant-large-1.1`. Install MoGe or VIPE as required by the chosen pipeline. NVIDIA licenses Lyra 2.0 for internal scientific research and development. [Upstream inference guide](https://github.com/nv-tlabs/lyra/blob/9fffc9adc37004091ecf26ef03abfb3abdf4d59a/Lyra-2/README.md) · [Model license](https://huggingface.co/nvidia/Lyra-2.0/blob/c178c3fcf12b63cf98f6749999e6ecb63901669f/README.md#licenseterms-of-use) |
 | Torchvision VGG16 (LPIPS) | `torchvision-vgg16-imagenet1k-v1` holds `vgg16-397923af.pth` (553 MB, SHA-256 `397923af…`), the file `VGG16_Weights.IMAGENET1K_V1` downloads, at `hub/checkpoints/` so torch.hub finds it without a download. Under `local-models run torchvision-vgg16-imagenet1k-v1 -- COMMAND`, link it into a writable cache: `mkdir -p "$TORCH_HOME/hub/checkpoints" && ln -sf "$MODEL_LOAD_ROOT/torchvision-vgg16-imagenet1k-v1/hub/checkpoints/vgg16-397923af.pth" "$TORCH_HOME/hub/checkpoints/"`. Setting `TORCH_HOME="$MODEL_LOAD_ROOT/torchvision-vgg16-imagenet1k-v1"` also works when nothing else in the process downloads through torch.hub. HY-World 2.0's 3DGS trainer (`world_gs_trainer`, a dependency of `hy-world-2.0`) builds torchmetrics' LPIPS VGG even with a zero LPIPS weight; the LPIPS linear layers ship inside torchmetrics and the `lpips` wheel, so only this backbone is catalogued. |
 | Speech research | `WhisperModel("$MODEL_ROOT/by-name/whisper-tiny.en", local_files_only=True)` using an expanded environment path. |
-| Transcription | `media-transcribe` loads `$MODEL_ROOT/by-name/whisper-large-v3-turbo` with `local_files_only=True` by default. It is dropbox-dash's (formerly mobiuslabsgmbh) CTranslate2 conversion, which faster-whisper's `large-v3-turbo` name resolves to. While the alias isn't ready, the command says so and falls back to downloading into `~/.cache/faster-whisper`. |
+| Transcription | `media-transcribe` defaults to the managed CTranslate2 alias `whisper-large-v3-turbo`. Specify `--model whisper-large-v3-turbo` to require the managed copy, or `--model parakeet-tdt-0.6b-v3 --device cpu` to select NVIDIA Parakeet TDT 0.6B v3 (INT8 ONNX). Run under `local-models run` with the selected aliases to lease their SSD copies. Parakeet uses managed Whisper for language detection and for languages outside its supported set. |
 | Voice service | Run `voice-compose-local COMPOSE_FILE` with Compose `up` options. It mounts the leased `voices` view read-only and holds its lease for the attached session. |
 | ComfyUI | Put `comfyui-local` before your usual foreground ComfyUI command. It leases H3, the LTX upscaler, and the voice adapter and supplies a config using the selected paths. |
 | Qwen 4 35B-A3B | `by-name/qwen4-35b-a3b/` contains both Unsloth UD-Q4_K_XL GGUF shards and `mmproj-BF16.gguf`. It is the default for `qwen-prompt` and `qwen-opencode`, and the vision model for HY-World 2.0's WorldNav and trajectory captions: serve it with llama-server and `--mmproj mmproj-BF16.gguf`, since images need the projector. On `home`, plain `opencode` lists the ready model as **Qwen 4 35B** under the **Local** provider, beside Venice. Run `qwen-prompt` once on the host to prepare the 42.3 GiB Basalt pack from the pinned `qwen4-35b-a3b-fp8` checkpoint. Qwen uses the prepared pack with FP16 KV and a 256k context. While the pack is unavailable, or with `--llama`, the dedicated launchers use llama.cpp 1.1.1 with Q4_0 KV and MTP. The second shard holds the n-gram table, which llama.cpp memory-maps and reads on demand without moving it to the GPU. [Pinned Unsloth release](https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF/tree/85a51187d937d87d799be9a10fa30732ee31432c) · [Interactive Qwen in OpenCode](#interactive-qwen-in-opencode) |

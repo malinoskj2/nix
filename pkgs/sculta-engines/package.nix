@@ -240,6 +240,7 @@ buildEnv {
   paths = lib.attrValues engines ++ [ goalPlanner ];
   passthru = {
     inherit engines goalPlanner skills;
+    tests = lib.mapAttrs (_: package: package.overrideAttrs { doCheck = true; }) engines;
   };
   meta = {
     description = "Sculta and its sister engines, with their MCP servers and goal planner";

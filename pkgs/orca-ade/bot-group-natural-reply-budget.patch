@@ -1,5 +1,5 @@
 diff --git a/src/main/bots/bot-group-natural-bids.ts b/src/main/bots/bot-group-natural-bids.ts
-index 96c0e1ef075..d35e3e4e063 100644
+index 7413fab4e1b..91c14bb118b 100644
 --- a/src/main/bots/bot-group-natural-bids.ts
 +++ b/src/main/bots/bot-group-natural-bids.ts
 @@ -91,7 +91,11 @@ export function canBotTakeNonDirectTurn(
@@ -391,7 +391,7 @@ index d932e4db927..a5917b05e0c 100644
      ])
 diff --git a/src/main/bots/nix-bot-group-natural-reply-budget.test.ts b/src/main/bots/nix-bot-group-natural-reply-budget.test.ts
 new file mode 100644
-index 00000000000..183cfca79cb
+index 00000000000..c8897e14f26
 --- /dev/null
 +++ b/src/main/bots/nix-bot-group-natural-reply-budget.test.ts
 @@ -0,0 +1,399 @@
@@ -420,7 +420,7 @@ index 00000000000..183cfca79cb
 +} from './nix-bot-group-natural.test-fixture'
 +import { mockHost, type RecordedDelivery } from './nix-bot-group-natural-host.test-fixture'
 +
-+vi.mock('./bot-structured-host', async (load) => {
++vi.mock('./hosts/bot-structured-host', async (load) => {
 +  const { structuredHostMock } = await import('./nix-bot-group-natural-host.test-fixture')
 +  return structuredHostMock(await load<Record<string, unknown>>())
 +})

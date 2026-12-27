@@ -7,7 +7,7 @@
 let
   inherit (lib.importJSON ./package.json) version;
 in
-buildNpmPackage {
+buildNpmPackage (finalAttrs: {
   pname = "discord-sentiment-shield";
   inherit version;
   src = lib.fileset.toSource {
@@ -18,7 +18,6 @@ buildNpmPackage {
       ./scripts
       ./src
       ./static
-      ./test
       ./tsconfig.json
       ./vendor
     ];
@@ -26,12 +25,7 @@ buildNpmPackage {
   nodejs = nodejs_24;
   npmDepsHash = "sha256-fwU3wXGSeeRySNKLD8mr5D2Ev8DJ/m9HXLoI6RcqtEc=";
   nativeBuildInputs = [ zip ];
-  doCheck = true;
-  checkPhase = ''
-    runHook preCheck
-    npm test
-    runHook postCheck
-  '';
+
   installPhase = ''
     runHook preInstall
     mkdir -p $out/share/discord-sentiment-shield
@@ -40,6 +34,15 @@ buildNpmPackage {
     runHook postInstall
   '';
   passthru = {
+    tests.unit = finalAttrs.finalPackage.overrideAttrs {
+      doCheck = true;
+      checkPhase = ''
+        runHook preCheck
+        cp -r ${./test} test
+        npm test
+        runHook postCheck
+      '';
+    };
     addonId = (lib.importJSON ./static/manifest.json).browser_specific_settings.gecko.id;
     extensionDir = "share/discord-sentiment-shield/extension";
   };
@@ -48,4 +51,4 @@ buildNpmPackage {
     license = lib.licenses.mit;
     platforms = lib.platforms.all;
   };
-}
+})

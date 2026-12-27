@@ -16,32 +16,33 @@
 let
   native = callPackage ../model-supervisor { };
   engine = basalt;
-  source = lib.fileset.toSource {
-    root = ../.;
-    fileset = lib.fileset.unions [
-      ./main.ts
-      ./bridge.ts
-      ./bridge.test.ts
-      ./profile.ts
-      ./key.ts
-      ./key.test.ts
-      ./verification.ts
-      ./verification.test.ts
-      ./verify.ts
-      ./profile.test.ts
-      ./opencode.test.ts
-      ./opencode-proof.ts
-      ./opencode.json
-      ./lifecycle.test.ts
-      ./fake-engine.fixture.ts
-      ./opencode-engine.fixture.ts
-      ../model-supervisor/linux.ts
-      ../model-supervisor/supervise.ts
-    ];
-  };
+  source =
+    withTests:
+    lib.fileset.toSource {
+      root = ../.;
+      fileset = lib.fileset.unions (
+        [
+          ./main.ts
+          ./bridge.ts
+          ./profile.ts
+          ./key.ts
+          ./verification.ts
+          ./verify.ts
+          ./opencode-proof.ts
+          ../model-supervisor/linux.ts
+          ../model-supervisor/supervise.ts
+        ]
+        ++ lib.optionals withTests [
+          ./opencode.json
+          (lib.fileset.fileFilter (
+            file: lib.hasSuffix ".test.ts" file.name || lib.hasSuffix ".fixture.ts" file.name
+          ) ./.)
+        ]
+      );
+    };
   runtime = runCommand "basalt-a3b-runtime" { nativeBuildInputs = [ esbuild ]; } ''
     mkdir -p "$out"
-    esbuild ${source}/basalt-a3b/main.ts ${source}/basalt-a3b/verify.ts \
+    esbuild ${source false}/basalt-a3b/main.ts ${source false}/basalt-a3b/verify.ts \
       --bundle --platform=node --target=node24 --format=esm --out-extension:.js=.mjs --outdir="$out"
     ln -s ${native} "$out/linux.node"
   '';
@@ -84,7 +85,7 @@ writeShellApplication {
           ];
         }
         ''
-          cp -r ${source}/* .
+          cp -r ${source true}/* .
           chmod -R u+w .
           ln -s ${native} model-supervisor/linux.node
           node --test basalt-a3b/*.test.ts

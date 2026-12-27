@@ -15,25 +15,33 @@
   xrandr,
 }:
 
-stdenvNoCC.mkDerivation {
+stdenvNoCC.mkDerivation (finalAttrs: {
   pname = "game-latency-check";
   version = "1.0";
-  src = ./.;
+  src = lib.fileset.toSource {
+    root = ./.;
+    fileset = ./game-latency-check.sh;
+  };
   nativeBuildInputs = [ makeWrapper ];
-  nativeCheckInputs = [
-    coreutils
-    gawk
-    gnugrep
-    jq
-    shellcheck
-  ];
-  doCheck = true;
-  checkPhase = ''
-    runHook preCheck
-    shellcheck game-latency-check.sh tests/test-diagnostics.sh
-    bash tests/test-diagnostics.sh
-    runHook postCheck
-  '';
+  passthru.tests.unit = finalAttrs.finalPackage.overrideAttrs {
+    nativeCheckInputs = [
+      coreutils
+      gawk
+      gnugrep
+      jq
+      shellcheck
+    ];
+    doCheck = true;
+    checkPhase = ''
+      runHook preCheck
+      cp -r ${./tests} tests
+      cp ${./presentation.jq} presentation.jq
+      cp ${./.shellcheckrc} .shellcheckrc
+      shellcheck game-latency-check.sh tests/test-diagnostics.sh
+      bash tests/test-diagnostics.sh
+      runHook postCheck
+    '';
+  };
   installPhase = ''
     runHook preInstall
     install -Dm755 game-latency-check.sh "$out/bin/game-latency-check"
@@ -61,4 +69,4 @@ stdenvNoCC.mkDerivation {
     mainProgram = "game-latency-check";
     platforms = lib.platforms.linux;
   };
-}
+})

@@ -1,11 +1,11 @@
 ---
 name: audio-transcribe
-description: Transcribe a local audio or video file to text, timestamped JSON and subtitles using faster-whisper. Load the model only for the requested transcription and exit when complete; use video-download first for an online video URL.
+description: Transcribe a local audio or video file to text, timestamped JSON and subtitles. Load the model only for the requested transcription and exit when complete; use video-download first for an online video URL.
 ---
 
 # Audio transcription
 
-Use the Nix-installed `media-transcribe` command. It runs faster-whisper as a
+Use the Nix-installed `media-transcribe` command. It runs as a
 foreground batch job, not a service. The model is loaded only by this command
 and released when its process exits. Do not start a daemon, preload or warm a
 model at login, or leave a transcription worker running after the task.
@@ -14,10 +14,13 @@ Use a local input file, retrieving archived assets first if necessary. Pick a
 new output-directory path under `.tmp/audio-transcribe/`; the command creates
 that directory and refuses to overwrite an existing one.
 
-On the RTX 5090, use CUDA directly.
+For the default Whisper workflow on the RTX 5090, preflight the shared model
+and run it on CUDA through the managed model launcher.
 
 ```sh
-media-transcribe "$input_file" --device cuda --output-dir "$new_output_dir"
+local-models preflight whisper-large-v3-turbo
+HF_HUB_OFFLINE=1 local-models run whisper-large-v3-turbo -- media-transcribe \
+  "$input_file" --model whisper-large-v3-turbo --device cuda --output-dir "$new_output_dir"
 ```
 
 On a host without a supported GPU, use `--device cpu` (int8).
@@ -35,6 +38,23 @@ CTranslate2 model directory, which skips the catalog. Cached weights are files,
 not a resident model. Use `--language en` or another code
 when known, otherwise allow automatic detection. No transcription API key is
 needed and audio stays local.
+
+To evaluate Parakeet on CPU, select the managed NVIDIA Parakeet TDT 0.6B v3
+INT8 alias explicitly. Supply `--language en` when the source is English,
+or the appropriate source language code when known.
+
+```sh
+local-models preflight parakeet-tdt-0.6b-v3 whisper-large-v3-turbo
+HF_HUB_OFFLINE=1 local-models run parakeet-tdt-0.6b-v3 whisper-large-v3-turbo -- \
+  media-transcribe "$input_file" --model parakeet-tdt-0.6b-v3 --device cpu \
+  --language en --output-dir "$new_output_dir"
+```
+
+With Parakeet selected, omitted language uses the managed Whisper model for
+detection. Explicit or detected languages outside Parakeet's supported set
+use managed Whisper end to end. Preflight only Parakeet when the known source
+language is supported and stage only that alias for those CPU runs. Request
+host synchronization if a required alias is missing.
 
 The command writes `transcript.txt`, `transcript.json` and `transcript.srt`.
 Use those timestamps when quoting audio. Note uncertain wording rather than

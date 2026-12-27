@@ -168,6 +168,24 @@ in
   };
 
   services.oo7.enable = true;
+  systemd.user.services.oo7-daemon = {
+    # PAM hands the login secret to the unit only once. Preserve an unlocked owner across switches.
+    restartIfChanged = false;
+    serviceConfig.ExecCondition = pkgs.writeShellScript "oo7-name-free" ''
+      owned=$(${config.systemd.package}/bin/busctl --user call org.freedesktop.DBus \
+        /org/freedesktop/DBus org.freedesktop.DBus NameHasOwner s org.freedesktop.secrets) || exit 255
+      [[ $owned == "b false" ]]
+    '';
+  };
+  # If a session-started owner exits, the next Secret Service request starts the same unit.
+  services.dbus.packages = [
+    (pkgs.writeTextDir "share/dbus-1/services/org.freedesktop.secrets.service" ''
+      [D-BUS Service]
+      Name=org.freedesktop.secrets
+      SystemdService=oo7-daemon.service
+      Exec=${pkgs.coreutils}/bin/false
+    '')
+  ];
 
   networking = {
     hostName = "home";
@@ -209,6 +227,17 @@ in
     pkgs.dbus-broker.overrideAttrs (old: {
       patches = (old.patches or [ ]) ++ [ ./dbus-broker-sighup-enospc.patch ];
     });
+
+  # The Rust flakes also use their own Crane and nixpkgs during evaluation.
+  # Rooting every nested input would fetch unused font archives and CI tools.
+  system.extraDependencies = lib.unique (
+    map (input: input.outPath) (
+      lib.attrValues (removeAttrs inputs [ "self" ])
+      ++ lib.attrValues inputs.iets.inputs
+      ++ lib.attrValues inputs.tohru.inputs
+      ++ lib.attrValues inputs.tohru-assistant.inputs
+    )
+  );
 
   nix.settings = {
     # Defaults for ordinary builds: up to 24 concurrent compiler slots, inside agent.slice's

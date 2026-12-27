@@ -1,8 +1,8 @@
 diff --git a/src/cli/skills/bundled-skill-guides.ts b/src/cli/skills/bundled-skill-guides.ts
-index d7d140920dd..025917a6feb 100644
+index 7f77a16e501..78f77e1de3a 100644
 --- a/src/cli/skills/bundled-skill-guides.ts
 +++ b/src/cli/skills/bundled-skill-guides.ts
-@@ -5043,6 +5043,9 @@ const ORCHESTRATION_MARKDOWN = [
+@@ -5066,6 +5066,9 @@ const ORCHESTRATION_MARKDOWN = [
    "  your answer to its question or handoff (24 hours, or until its item closes),",
    "  a status to it is refused: reply to it instead. A reply can follow an earlier",
    "  acceptance, and each reply wakes the asker.",
@@ -13,10 +13,10 @@ index d7d140920dd..025917a6feb 100644
    "Never:",
    "",
 diff --git a/src/cli/specs/orchestration-send-spec.ts b/src/cli/specs/orchestration-send-spec.ts
-index b47000b54e2..46434d9a8b3 100644
+index 3e86e94fd36..1acef700282 100644
 --- a/src/cli/specs/orchestration-send-spec.ts
 +++ b/src/cli/specs/orchestration-send-spec.ts
-@@ -19,7 +19,7 @@ export const ORCHESTRATION_SEND_COMMAND_SPEC: CommandSpec = {
+@@ -24,7 +24,7 @@ export const ORCHESTRATION_SEND_COMMAND_SPEC: CommandSpec = {
      'To answer a worker question, use orchestration reply --id <msg_id> --body <text> with the same Orca CLI executable.',
      'Group addresses (@all, @idle, @codex, ...) reach the live Dispatches of your own Run; a sender in no Run must use run:<id> or dispatch:<id>. @worktree:<id> names one workspace.',
      'Run groups exclude their owning coordinator; send to run:<id> to raise something with yours. Nested coordinators receive group mail in their child Run mailbox; @worktree:<id> includes workspace coordinators. On Windows PowerShell, quote group addresses such as --to "@all" or --to "@worktree:<id>".',
@@ -26,7 +26,7 @@ index b47000b54e2..46434d9a8b3 100644
      "Mail about one of a bot's items goes to the chat that owns it: --item <n> with --to bot:<name> (yours too) lands it there, or in the Home Chat once that chat is gone. --file <path> (repeat it) sends files with it (not with a bot's --type status, which refuses --file), copied to that bot's computer. With --to dispatch:<id> of a worker that has finished, --item <n> starts its follow-up for that item, as worker-start --item does, so its report names the item.",
      "worker_done is an exact-Dispatch signal and cannot target groups; omit --to to use the Dispatch's Run mailbox. worker_done requires --outcome succeeded or --outcome failed. failed means only that the worker could not finish (e.g. no access to the repo); finished work is succeeded even when results are bad (e.g. tests found bugs), with the problems listed in the body.",
 diff --git a/src/main/runtime/rpc/methods/orchestration/messaging/bot-chat-address.ts b/src/main/runtime/rpc/methods/orchestration/messaging/bot-chat-address.ts
-index 22b6b809ea6..05fe5bbce46 100644
+index c3abce47679..fec790e29bf 100644
 --- a/src/main/runtime/rpc/methods/orchestration/messaging/bot-chat-address.ts
 +++ b/src/main/runtime/rpc/methods/orchestration/messaging/bot-chat-address.ts
 @@ -44,7 +44,7 @@ export function assertNewChatAddress(to: string, type: string | undefined): void
@@ -66,7 +66,7 @@ index a72d13e45e5..8bbfe9f6cad 100644
  
  export type SendBotRequestArgs = ActingMail & {
 diff --git a/src/main/runtime/rpc/methods/orchestration/messaging/bot-status-note.ts b/src/main/runtime/rpc/methods/orchestration/messaging/bot-status-note.ts
-index baa21409dfd..c259670b9d3 100644
+index 4c6fe088845..d4422bde330 100644
 --- a/src/main/runtime/rpc/methods/orchestration/messaging/bot-status-note.ts
 +++ b/src/main/runtime/rpc/methods/orchestration/messaging/bot-status-note.ts
 @@ -39,14 +39,14 @@ const CANDIDATES_SHOWN = 6
