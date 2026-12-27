@@ -275,32 +275,51 @@ function coordinator(scope, worktree) {
   throw Error('cannot verify this coordinator owns the worker Run')
 }
 
-// A Dispatch whose start failed before Orca created a worktree or terminal
-// belongs to no workspace. worker-show must agree that no worktree was ever
-// recorded or left behind; anything else without a workspace stays unknown.
+// Orca records a checkout left behind during creation in residualResources.
+// worktree_creating (a restart cut) lacks that guarantee.
 function neverMaterialized(row) {
-  const { dispatchId, projection } = row
-  if (row.workerState !== 'failed' || row.dispatchStatus !== 'failed' || !present(row.taskId) ||
-      row.resource != null || row.terminalState != null || row.agentTerminalHandle != null ||
-      row.coordinatedFrom != null || row.server != null ||
-      projection?.dispatchId !== dispatchId || projection.taskId !== row.taskId || projection.runId !== row.runId ||
-      projection.workspace != null || projection.host?.kind !== 'local' || projection.outcome !== 'failed' ||
-      projection.liveness?.verdict === 'live' || projection.resource?.state !== 'absent' ||
-      projection.resource.reason !== 'not_materialized') {
+  const { dispatchId, dispatchStatus, taskId, runId } = row
+  const legacy = row.projection?.liveness?.reason === 'missing_status'
+  const liveness = { verdict: 'unverifiable', reason: legacy ? 'missing_status' : 'never_attached' }
+  const attention = legacy
+    ? { categories: ['failure', 'unverifiable'], requiresAction: true }
+    : { categories: ['failure'], requiresAction: false }
+  function absent(projection) {
+    return projection?.dispatchId === dispatchId && projection.taskId === taskId && projection.runId === runId &&
+      projection.workspace === null && projection.host?.kind === 'local' && projection.host.id === 'local' &&
+      projection.outcome === 'failed' && projection.stage?.detail === 'worktree_create' &&
+      projection.stage.worker === 'failed' && projection.stage.dispatch === dispatchStatus &&
+      projection.stage.activity === 'unknown' && projection.provider == null &&
+      isDeepStrictEqual(projection.liveness, liveness) && isDeepStrictEqual(projection.attention, attention) &&
+      isDeepStrictEqual(projection.resource, { state: 'absent', reason: 'not_materialized' })
+  }
+
+  if (!present(taskId) || !present(runId) || row.workerState !== 'failed' ||
+      !['failed', 'circuit_broken'].includes(dispatchStatus) || row.resource !== null ||
+      row.terminalState !== null || row.agentTerminalHandle !== null || row.coordinatedFrom != null ||
+      row.server != null || !absent(row.projection)) return false
+
+  const current = inspect('worker-show', '--dispatch', dispatchId)
+  const { worker, dispatch, observation } = current
+  const start = worker?.startOptions
+  // Older hosts cannot attest never_attached. A failed base refresh precedes checkout
+  // creation. Require the same specific error in both durable records as well as custody.
+  if (legacy && (worker?.lastError !== dispatch?.lastFailure ||
+      !/^Could not refresh base ref "([a-zA-Z0-9._-]+)\/[a-zA-Z0-9._/-]+" from "\1"\. Check your network and try again\.$/u.test(worker?.lastError))) {
     return false
   }
-  const current = inspect('worker-show', '--dispatch', dispatchId)
-  const { worker, dispatch, observation, projection: latest } = current
-  const worktreeEffect = effects => !Array.isArray(effects) ||
-    effects.some(effect => typeof effect?.kind !== 'string' || effect.kind === 'worktree')
-  return dispatch?.id === dispatchId && dispatch.runId === row.runId && dispatch.taskId === row.taskId &&
-    dispatch.status === 'failed' && worker?.dispatchId === dispatchId && worker.state === 'failed' &&
-    worker.worktreeId == null && worker.agentTerminalHandle == null && !worktreeEffect(worker.effects) &&
-    isDeepStrictEqual(worker.residualResources, []) && current.terminalResource == null &&
-    current.coordinatedFrom == null && current.server == null &&
-    ['unattached', 'missing', 'exited'].includes(observation?.status) &&
-    (latest == null || (latest.dispatchId === dispatchId && latest.workspace == null &&
-      latest.resource?.state === 'absent' && latest.liveness?.verdict !== 'live'))
+  return dispatch?.id === dispatchId && dispatch.runId === runId && dispatch.taskId === taskId &&
+    dispatch.status === dispatchStatus && dispatch.assigneeHandle === null && dispatch.assigneePaneKey == null &&
+    dispatch.processIncarnation == null && dispatch.followUpOf == null &&
+    (dispatch.hostScope == null || isDeepStrictEqual(dispatch.hostScope, { kind: 'local', hostId: 'local' })) &&
+    worker?.dispatchId === dispatchId && worker.state === 'failed' && worker.stage === 'worktree_create' &&
+    ['new-child', 'new-top-level'].includes(start?.worktree) && start.resolvedWorktreeId == null &&
+    start.terminal == null && worker.worktreeId === null && worker.agentTerminalHandle === null &&
+    isDeepStrictEqual(worker.effects, []) && isDeepStrictEqual(worker.residualResources, []) &&
+    current.terminalResource === null && current.terminal == null && current.handedOnTo == null &&
+    current.coordinatedFrom == null && current.server == null && observation?.status === 'unattached' &&
+    observation.exactWorker === false && observation.addressable !== true && observation.agentWait == null &&
+    absent(current.projection)
 }
 
 const [, , item, dispatch] = process.argv

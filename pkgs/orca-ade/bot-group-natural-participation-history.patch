@@ -1,13 +1,13 @@
-diff --git a/src/main/bots/bot-group-delivery.ts b/src/main/bots/bot-group-delivery.ts
+diff --git a/src/main/bots/groups/bot-group-delivery.ts b/src/main/bots/groups/bot-group-delivery.ts
 index 82cb5d717b6..71bdf683a1c 100644
---- a/src/main/bots/bot-group-delivery.ts
-+++ b/src/main/bots/bot-group-delivery.ts
+--- a/src/main/bots/groups/bot-group-delivery.ts
++++ b/src/main/bots/groups/bot-group-delivery.ts
 @@ -29,6 +29,7 @@ import { deliverRemoteAsks } from './bot-group-remote'
  import { collectRemoteAnswers, presentPageAnswers } from './bot-group-remote-answers'
  import { presentBotGroupPageMessage } from './bot-group-turn-rows'
- import { naturalHumanMessage, reservePostTurns } from './bot-group-natural-send'
-+import { isNaturalReplyMode } from './bot-group-natural-contract'
- import type { NaturalHumanMessageInput } from './bot-group-natural-state'
+ import { naturalHumanMessage, reservePostTurns } from '../bot-group-natural-send'
++import { isNaturalReplyMode } from '../bot-group-natural-contract'
+ import type { NaturalHumanMessageInput } from '../bot-group-natural-state'
  
  export type SendBotGroupMessageOptions = {
 @@ -167,14 +168,32 @@ export async function deliverTurn(
@@ -590,7 +590,7 @@ index 0ef4e91da29..6ae674e08d7 100644
 --- a/src/main/bots/bot-group-natural-dispatch.ts
 +++ b/src/main/bots/bot-group-natural-dispatch.ts
 @@ -4,7 +4,9 @@ import { deliverTurn } from './bot-group-delivery'
- import { withNamingReply } from './bot-group-mention-handoffs'
+ import { withNamingReply } from './groups/bot-group-mention-handoffs'
  import { canBotTakeNonDirectTurn } from './bot-group-natural-bids'
  import { PASS_DECISION } from './bot-group-natural-contract'
 +import { recordNaturalTurnDispatched, recordNaturalTurnSettled } from './bot-group-natural-history'
@@ -713,7 +713,7 @@ index 00000000000..b7a77a132b9
 +++ b/src/main/bots/bot-group-natural-history.ts
 @@ -0,0 +1,461 @@
 +import type { Bot, BotAgent } from '../../shared/bot-types'
-+import type { BotGroup, BotGroupMessage, BotGroupTurn } from '../../shared/bots/bot-group'
++import type { BotGroup, BotGroupMessage, BotGroupTurn } from '../../shared/bots/groups/bot-group'
 +import type { ParticipationDecisionOutcome } from './bot-group-participation-contract'
 +import {
 +  formatIsoTimestamp,
@@ -734,7 +734,7 @@ index 00000000000..b7a77a132b9
 +  NaturalRoomState,
 +  NaturalTurnSettleStatus
 +} from './bot-group-natural-state'
-+import type { BotGroupRuntime } from './bot-group-runtime'
++import type { BotGroupRuntime } from './groups/bot-group-runtime'
 +
 +export type NaturalCycleEndReason =
 +  | 'completed'
@@ -1178,7 +1178,7 @@ index 540c186c2b4..925deeefa71 100644
 --- a/src/main/bots/bot-group-natural-participation.ts
 +++ b/src/main/bots/bot-group-natural-participation.ts
 @@ -5,6 +5,10 @@ import type { OrcaRuntimeService } from '../runtime/orca-runtime'
- import { botHomeFolder, botsRootFolder } from './bot-home'
+ import { botHomeFolder, botsRootFolder } from './workspaces/bot-home'
  import type { NaturalParticipationDecider } from './bot-group-natural-contract'
  import { recordNaturalParticipationDiagnostic } from './bot-group-natural-diagnostics'
 +import {
@@ -1266,11 +1266,11 @@ index 9df2a3d663d..69d6811e665 100644
 --- a/src/main/bots/bot-group-natural-settle.ts
 +++ b/src/main/bots/bot-group-natural-settle.ts
 @@ -1,5 +1,6 @@
- import type { BotGroupMessage, BotGroupTurn } from '../../shared/bots/bot-group'
+ import type { BotGroupMessage, BotGroupTurn } from '../../shared/bots/groups/bot-group'
  import { isNaturalReplyMode } from './bot-group-natural-contract'
 +import { recordRestoredNaturalTurnSettlement } from './bot-group-natural-history'
  import type { NaturalTurnSettleStatus } from './bot-group-natural-state'
- import type { BotGroupRuntime } from './bot-group-runtime'
+ import type { BotGroupRuntime } from './groups/bot-group-runtime'
  
 @@ -9,7 +10,11 @@ export type NaturalSettledTurn = {
    readonly message: BotGroupMessage
@@ -1340,7 +1340,7 @@ index 2702eaa44e0..f5ef4a8a72b 100644
 +  BotGroupParticipationHistoryStore,
 +  ParticipationHistoryBotRef
 +} from './bot-group-participation-history-store'
- import type { BotGroupRuntime } from './bot-group-runtime'
+ import type { BotGroupRuntime } from './groups/bot-group-runtime'
  
  const MAX_REMEMBERED_MESSAGE_IDS = 200
 @@ -30,6 +40,7 @@ export type NaturalTurnSettledInput = {
@@ -2543,7 +2543,7 @@ index 00000000000..b7eb4a761b0
 +import { isDefinitiveAbsence } from '../../shared/errors/definitive-filesystem-absence'
 +import { lazyZodSchema } from '../../shared/schema/lazy-zod-schema'
 +import { syncDirectory } from '../filesystem/durable-file-write'
-+import { botsRootFolder } from './bot-home'
++import { botsRootFolder } from './workspaces/bot-home'
 +import {
 +  PARTICIPATION_ACTIVE_LIMIT_PER_ROOM,
 +  PARTICIPATION_ARCHIVE_DIR,
@@ -3267,10 +3267,10 @@ index 5ed75bcbf3e..dad601513bf 100644
    } catch {
      return aborted() ? failSafe('canceled', 'aborted') : failSafe('failed', 'unexpected_failure')
    }
-diff --git a/src/main/bots/bot-group-turn-body.ts b/src/main/bots/bot-group-turn-body.ts
+diff --git a/src/main/bots/groups/bot-group-turn-body.ts b/src/main/bots/groups/bot-group-turn-body.ts
 index d0ee7bf814c..eae1e2d0de7 100644
---- a/src/main/bots/bot-group-turn-body.ts
-+++ b/src/main/bots/bot-group-turn-body.ts
+--- a/src/main/bots/groups/bot-group-turn-body.ts
++++ b/src/main/bots/groups/bot-group-turn-body.ts
 @@ -17,6 +17,8 @@ export type BotGroupTurnBodyInput = {
    roomName: string
    /** The room history since the member's last reply. */
@@ -3333,10 +3333,10 @@ index d0ee7bf814c..eae1e2d0de7 100644
              false
            ],
            [postText.slice(ownWords), true]
-diff --git a/src/main/bots/bot-memory-tidy-up.ts b/src/main/bots/bot-memory-tidy-up.ts
+diff --git a/src/main/bots/soul-memory/bot-memory-tidy-up.ts b/src/main/bots/soul-memory/bot-memory-tidy-up.ts
 index 7a1f662bffa..9a482bb2324 100644
---- a/src/main/bots/bot-memory-tidy-up.ts
-+++ b/src/main/bots/bot-memory-tidy-up.ts
+--- a/src/main/bots/soul-memory/bot-memory-tidy-up.ts
++++ b/src/main/bots/soul-memory/bot-memory-tidy-up.ts
 @@ -262,6 +262,9 @@ export function chatsSpokenInSince<T extends Pick<AgentSessionRecord, 'lastTurn'
      .toSorted((a, b) => spokenAt(b) - spokenAt(a))
  }
@@ -3386,12 +3386,12 @@ index 00000000000..fff3047d4b2
 +import { OrchestrationDb } from '../runtime/orchestration/db/orchestration-db'
 +import type { OrcaRuntimeService } from '../runtime/orca-runtime'
 +import { mintAgentSessionOperationId } from '../runtime/orchestration/mailbox/structured-pointer/structured-pointer-operation-id'
-+import { noteBotGroupMemberReply } from './bot-group-latest'
++import { noteBotGroupMemberReply } from './groups/bot-group-latest'
 +import { settleNaturalTurn } from './bot-group-natural-settle'
 +import { PARTICIPATION_HISTORY_FILE } from './bot-group-participation-history-contract'
 +import { parseActiveParticipationDocument } from './bot-group-participation-history-format'
-+import { runtimeBotGroups } from './bot-group-runtime'
-+import { makeTestBot } from './bot.test-fixture'
++import { runtimeBotGroups } from './groups/bot-group-runtime'
++import { makeTestBot } from './core/bot.test-fixture'
 +import { cleanupHarnesses, createHarness } from './nix-bot-group-natural.test-fixture'
 +import {
 +  makeTurnSnapshot,
@@ -3404,7 +3404,7 @@ index 00000000000..fff3047d4b2
 +  return structuredHostMock(await load<Record<string, unknown>>())
 +})
 +
-+vi.mock('./bot-group-follow-up-delivery', async (load) => {
++vi.mock('./groups/bot-group-follow-up-delivery', async (load) => {
 +  const { followUpDeliveryMock } = await import('./nix-bot-group-natural-host.test-fixture')
 +  return followUpDeliveryMock(await load<Record<string, unknown>>())
 +})
@@ -4127,10 +4127,10 @@ index 00000000000..1768d572c90
 +  AgentJournalItemBody,
 +  AgentJournalRenderItem
 +} from '../../shared/agent-session/journal/agent-session-journal-types'
-+import type { BotGroupMessage } from '../../shared/bots/bot-group'
-+import { botGroupReplyMentions } from '../../shared/bots/bot-group-mentions'
-+import { ownerChatLines } from './bot-memory-tidy-up'
-+import { botGroupTurnBody } from './bot-group-turn-body'
++import type { BotGroupMessage } from '../../shared/bots/groups/bot-group'
++import { botGroupReplyMentions } from '../../shared/bots/groups/bot-group-mentions'
++import { ownerChatLines } from './soul-memory/bot-memory-tidy-up'
++import { botGroupTurnBody } from './groups/bot-group-turn-body'
 +import {
 +  PARTICIPATION_ACTIVE_LIMIT_PER_ROOM,
 +  PARTICIPATION_ARCHIVE_DIR,
@@ -4589,10 +4589,10 @@ index 00000000000..1768d572c90
 +    expect(mentions).toEqual([])
 +  })
 +})
-diff --git a/src/shared/bots/bot-group-mentions.ts b/src/shared/bots/bot-group-mentions.ts
+diff --git a/src/shared/bots/groups/bot-group-mentions.ts b/src/shared/bots/groups/bot-group-mentions.ts
 index 8b89093b016..d8755b08144 100644
---- a/src/shared/bots/bot-group-mentions.ts
-+++ b/src/shared/bots/bot-group-mentions.ts
+--- a/src/shared/bots/groups/bot-group-mentions.ts
++++ b/src/shared/bots/groups/bot-group-mentions.ts
 @@ -33,7 +33,8 @@ const GLUED_END =
    /^[\p{sc=Han}\p{sc=Hiragana}\p{sc=Katakana}\p{sc=Hangul}\uFF0C\u3001\u3002\uFF1A\uFF1B\uFF01\uFF1F\uFF09]/u
  // A reply's `@Name` ends wherever no word character follows, or at glued CJK as in messages.
@@ -4603,10 +4603,10 @@ index 8b89093b016..d8755b08144 100644
  // A parsed reply's code and block quotes come blanked already; its quoted strings stay data.
  const QUOTED_STRINGS = /\u201c[^\u201d]*\u201d|"[^"\n]*"/gu
  // Code and quoted prose is data, never an address; blanked to keep every offset in place.
-diff --git a/src/shared/bots/bot-group.ts b/src/shared/bots/bot-group.ts
+diff --git a/src/shared/bots/groups/bot-group.ts b/src/shared/bots/groups/bot-group.ts
 index 8631a506a71..c7867b2e114 100644
---- a/src/shared/bots/bot-group.ts
-+++ b/src/shared/bots/bot-group.ts
+--- a/src/shared/bots/groups/bot-group.ts
++++ b/src/shared/bots/groups/bot-group.ts
 @@ -203,6 +203,7 @@ export function botGroupContext(
        ? []
        : [

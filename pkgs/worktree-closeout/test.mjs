@@ -16,6 +16,7 @@ const workers = resolve(process.argv[6] ?? fileURLToPath(new URL('./check-worker
 const archive = resolve(process.argv[7] ?? fileURLToPath(new URL('./archive.mjs', import.meta.url)))
 const itemClose = resolve(process.argv[8] ?? fileURLToPath(new URL('../item-close/item-close.sh', import.meta.url)))
 const retry = resolve(process.argv[9] ?? fileURLToPath(new URL('../item-close/retry.sh', import.meta.url)))
+const lazy = resolve(process.argv[10] ?? fileURLToPath(new URL('../mcp-lazy/mcp-lazy.mjs', import.meta.url)))
 const bash = process.env.TEST_BASH ?? execFileSync('bash', ['-c', 'command -v bash'], { encoding: 'utf8' }).trim()
 const git = execFileSync(bash, ['-c', 'command -v git'], { encoding: 'utf8' }).trim()
 const compareBytes = execFileSync(bash, ['-c', 'command -v cmp'], { encoding: 'utf8' }).trim()
@@ -30,7 +31,8 @@ const mode = process.env.MODE
 const otherUid = uid === 0 ? 1000 : 0
 const uids = mode.startsWith('unreadable-setuid') ? [uid, otherUid, otherUid, otherUid] : [uid, uid, uid, uid]
 const race = mode.startsWith('unreadable-race-') && mode.slice('unreadable-race-'.length)
-const pids = race ? ['999999997'] : ['999999997', '999999998']
+const zword = mode.startsWith('unreadable-zword')
+const pids = zword ? Array.from({ length: 9 }, (_, i) => String(990000001 + i)) : race ? ['999999997'] : ['999999997', '999999998']
 const directories = pids.map(pid => '/proc/' + pid)
 let attempts = 0
 function missing(path) {
@@ -42,7 +44,7 @@ fs.statSync = (path, ...args) => {
   return { ino: race === 'reuse' && attempts ? 2n : 1n }
 }
 fs.readdirSync = (path, ...args) => {
-  if (path === '/proc') return pids
+  if (path === '/proc') return mode === 'unreadable-none' || mode === 'ignored-dist' ? [] : pids
   if (directories.some(directory => path === directory + '/fd')) {
     if (mode === 'unreadable-passt-fd-eacces') {
       throw Object.assign(new Error('permission denied for ' + path), { code: 'EACCES' })
@@ -56,20 +58,21 @@ fs.readFileSync = (path, ...args) => {
   for (const directory of directories) {
     if (path === directory + '/status') {
       if ((race === 'unknown' && attempts) || (race === 'exit' && attempts > 1)) missing(path)
-      const namespacePids = mode === 'unreadable-sandbox' ? directory.slice(6) + '\\t1' : directory.slice(6)
+      const namespacePids = mode === 'unreadable-sandbox' || (zword && directory.endsWith('9')) ? directory.slice(6) + '\\t1' : directory.slice(6)
       const isPasst = mode.startsWith('unreadable-passt')
-      const name = isPasst ? 'passt.avx2' : 'private process'
+      const name = zword ? 'zword-mcp' : isPasst ? 'passt.avx2' : 'private process'
       const seccomp = isPasst && mode !== 'unreadable-passt-no-seccomp' ? 'NoNewPrivs:\\t1\\nSeccomp:\\t2\\n' : ''
       const state = attempts > 1 && (race === 'zombie' || race === 'threads') ? 'Z (zombie)' : 'S (sleeping)'
       return 'Name:\\t' + name + '\\nState:\\t' + state + '\\nUid:\\t' +
         uids.join('\\t') + '\\nNSpid:\\t' + namespacePids + '\\nThreads:\\t' + (race === 'threads' ? 2 : 1) + '\\n' + seccomp
     }
     if (path === directory + '/stat') {
-      const start = mode.startsWith('unreadable-new') || mode === 'unreadable-sandbox' || mode.startsWith('unreadable-passt') ? 120 : 10
+      const start = mode === 'unreadable-zword' || mode.startsWith('unreadable-new') || mode === 'unreadable-sandbox' || mode.startsWith('unreadable-passt') ? 120 : 10
       return directory.slice(6) + ' (private ) process) S ' + Array(18).fill('0').join(' ') + ' ' +
         start * Number(process.env.CLOCK_TICKS) + ' 0\\n'
     }
     if (path === directory + '/mountinfo') {
+      if (zword) return '25 1 0:20 / / rw - ext4 /dev/sda1 rw\\n26 1 0:20 /work /home/jesse/orca/workspaces rw - ext4 /dev/sda1 rw\\n'
       if (mode === 'unreadable-passt-host-mount') {
         return '25 1 0:20 / / rw,relatime - ext4 /dev/sda1 rw\\n'
       }
@@ -434,7 +437,7 @@ esac
 `)
   const fd = mode === 'retained-fd' ? openSync(join(work, 'notes.txt'), 'r+') : undefined
   if (fd !== undefined) t.after(() => closeSync(fd))
-  const mockEnv = mode.startsWith('unreadable-') ? {
+  const mockEnv = mode.startsWith('unreadable-') || mode === 'ignored-dist' ? {
     NODE_OPTIONS: `--import=data:text/javascript;base64,${mockProc}`,
     CLOCK_TICKS: execFileSync('getconf', ['CLK_TCK'], { encoding: 'utf8' }).trim(),
   } : {}
@@ -483,6 +486,34 @@ test('an unsuccessful Git repair still prints its diagnostics', (t) => {
   assert.match(result.stderr, /fatal: repair fixture failure/u)
   assert.match(result.stderr, /Git registration needs repair/u)
   assert.equal(readFileSync(join(work, 'notes.txt'), 'utf8'), 'modified\n')
+})
+
+test('an idle Zword client can discover tools without launching a server', t => {
+  const dir = mkdtempSync(join(tmpdir(), 'zword-client-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const manifest = join(dir, 'manifest.json')
+  const tools = [{ name: 'catalog' }]
+  writeFileSync(manifest, JSON.stringify({
+    initialize: { protocolVersion: '2025-06-18', capabilities: { tools: {} } },
+    results: { 'tools/list': { tools } },
+  }))
+  const input = ['initialize', 'tools/list', 'ping'].map((method, id) =>
+    JSON.stringify({ jsonrpc: '2.0', id, method, params: {} })).join('\n') + '\n'
+  const result = spawnSync(process.execPath, [lazy, '--manifest', manifest, '--', join(dir, 'absent-server')], {
+    input, encoding: 'utf8', timeout: 5000,
+  })
+  assert.equal(result.status, 0, result.stderr)
+  assert.deepEqual(JSON.parse(result.stdout.split('\n')[1]).result.tools, tools)
+})
+
+test('eight unreadable host zword children and a ninth in a workspace-mounted container block closeout', t => {
+  for (const mode of ['unreadable-zword', 'unreadable-zword-older']) {
+    const { result, work, moved, backup } = fixture(t, mode, ['--dry-run'])
+    assert.equal(result.status, 1)
+    assert.equal(result.stderr.match(/cannot inspect PID \d+ \(zword-mcp\)/gu)?.length, 9, result.stderr)
+    assert.match(result.stderr, /nested PID namespace/u)
+    assert(existsSync(work) && !moved && !existsSync(backup))
+  }
 })
 
 test('unreadable setuid helpers are counted once even if the checkout predates boot', (t) => {
@@ -1452,24 +1483,39 @@ test('a further completed reopen in quarantine preserves both the worktree and a
   assert.equal(readFileSync(backup, 'utf8'), 'original\n')
 })
 
+const failedList = {
+  dispatchId: 'ctx_eb4993b522bd', taskId: 'task_cf02dd257599', state: 'failed',
+  liveness: 'unverifiable', host: 'local', attention: ['failure', 'unverifiable'],
+}
+const failedShow = {
+  dispatchId: 'ctx_eb4993b522bd', taskId: 'task_cf02dd257599', runId: 'run_2b6f4f836b41',
+  state: 'failed', stage: 'worktree_create', liveness: 'unverifiable',
+  attention: ['failure', 'unverifiable'], waitingOnHuman: 'unknown',
+  lastError: 'never started: Could not refresh base ref "origin/main" from "origin". Check your network and try again.',
+}
+
 function startFailed(runId) {
-  const identity = { dispatchId: 'ctx_start_failed', taskId: 'task_start_failed', runId }
+  const identity = { dispatchId: failedList.dispatchId, taskId: failedList.taskId, runId }
   const row = {
     ...identity, workerState: 'failed', dispatchStatus: 'failed',
     agentTerminalHandle: null, terminalState: null, resource: null,
     projection: {
       ...identity, workspace: null, host: { kind: 'local', id: 'local' }, outcome: 'failed',
-      liveness: { verdict: 'unverifiable', reason: 'missing_status' },
+      stage: { worker: 'failed', dispatch: 'failed', detail: 'worktree_create', activity: 'unknown' },
+      liveness: { verdict: 'unverifiable', reason: 'never_attached' },
+      attention: { categories: ['failure'], requiresAction: false },
       resource: { state: 'absent', reason: 'not_materialized' },
     },
   }
   const show = {
     dispatch: { ...identity, id: identity.dispatchId, status: 'failed', assigneeHandle: null },
     worker: {
-      dispatchId: identity.dispatchId, state: 'failed', stage: 'start_failed', worktreeId: null,
+      dispatchId: identity.dispatchId, state: 'failed', stage: 'worktree_create', worktreeId: null,
+      lastError: failedShow.lastError.slice('never started: '.length),
+      startOptions: { worktree: 'new-child', resolvedWorktreeId: null, terminal: null },
       agentTerminalHandle: null, effects: [], residualResources: [],
     },
-    observation: { status: 'unattached', exactWorker: false }, projection: null, terminalResource: null,
+    observation: { status: 'unattached', exactWorker: false }, projection: structuredClone(row.projection), terminalResource: null,
   }
   return { row, show }
 }
@@ -1477,31 +1523,64 @@ function startFailed(runId) {
 function startFailedAccounting(bound, change = () => {}) {
   const data = bound ? workerAccounting() : { 'worker-list': {}, 'worker-show': {} }
   const scope = bound ? data['worker-list'].first.result.scope : { source: 'all' }
-  const failed = startFailed(bound ? scope.run : 'run_elsewhere')
+  const failed = startFailed(bound ? scope.run : failedShow.runId)
   const other = { dispatchId: 'ctx_other', runId: 'run_elsewhere', projection: { workspace: { id: 'other' } } }
-  const rows = bound ? [...data['worker-list'].first.result.workers, failed.row] : [other, failed.row]
   change(failed)
+  const rows = bound ? [...data['worker-list'].first.result.workers, failed.row] : [other, failed.row]
   if (bound) {
     data['worker-list'].first = page(rows, scope, 3, 'second')
     data['worker-list'].second.result.page.total = 3
   } else {
     data['worker-list'].first = page(rows, scope)
   }
-  data['worker-show'].ctx_start_failed = { ok: true, result: failed.show }
+  data['worker-show'][failedList.dispatchId] = { ok: true, result: failed.show }
   return data
 }
 
-test('an unrelated Dispatch that failed before it had a workspace does not block closeout', (t) => {
+function legacyRefreshFailure({ row, show }) {
+  show.dispatch.lastFailure = show.worker.lastError
+  for (const [projection, captured] of [[row.projection, failedList], [show.projection, failedShow]]) {
+    projection.liveness = { verdict: captured.liveness, reason: 'missing_status' }
+    projection.attention = { categories: [...captured.attention], requiresAction: true }
+  }
+}
+
+test('Dec 15 origin/main compact rows alone cannot establish custody, full records can', t => {
+  for (const change of [
+    failed => { failed.row = failedList; failed.show = failedShow },
+    failed => { legacyRefreshFailure(failed); failed.show = failedShow },
+    failed => { legacyRefreshFailure(failed); failed.show.worker.lastError = 'unrelated failure' },
+    failed => { legacyRefreshFailure(failed); failed.show.dispatch.lastFailure = failed.show.worker.lastError = 'setup failed' },
+    failed => { legacyRefreshFailure(failed); failed.show.worker.residualResources = [{ kind: 'worktree', id: 'fixture' }] },
+    failed => { legacyRefreshFailure(failed); failed.row.projection.attention.categories.push('approval') },
+    legacyRefreshFailure,
+  ]) {
+    const initial = startFailedAccounting(false, change)
+    const { result, work, backup } = fixture(t, 'unreadable-none', ['--dry-run'], { initial })
+    assert.equal(result.status, change === legacyRefreshFailure ? 0 : 1, result.stderr)
+    assert(existsSync(work) && !existsSync(backup))
+  }
+})
+
+test('Dec 15 origin/main refresh failure before worktree creation leaves unrelated checkouts eligible', (t) => {
   for (const bound of [false, true]) {
     const initial = startFailedAccounting(bound)
-    const dry = fixture(t, 'idle', ['--dry-run'], { initial })
+    const dry = fixture(t, 'unreadable-none', ['--dry-run'], { initial })
     assert.equal(dry.result.status, 0, `${bound}: ${dry.result.stderr}`)
     assert(existsSync(dry.work))
-    const { result, work, backup } = fixture(t, 'idle', [], { initial })
-    assert.equal(result.status, 0, `${bound}: ${result.stderr}`)
-    assert(!existsSync(work))
-    assert.equal(readFileSync(backup, 'utf8'), 'original\n')
+    assert(!existsSync(dry.backup))
   }
+})
+
+test('a failed creation can trip the circuit breaker without acquiring a checkout', t => {
+  const initial = startFailedAccounting(true, ({ row, show }) => {
+    row.dispatchStatus = show.dispatch.status = 'circuit_broken'
+    row.projection.stage.dispatch = show.projection.stage.dispatch = 'circuit_broken'
+    show.worker.startOptions.worktree = 'new-top-level'
+  })
+  const { result, work } = fixture(t, 'unreadable-none', ['--dry-run'], { initial })
+  assert.equal(result.status, 0, result.stderr)
+  assert(existsSync(work))
 })
 
 test('a Dispatch without a workspace still blocks unless worker-show proves it never had one', (t) => {
@@ -1525,11 +1604,24 @@ test('a Dispatch without a workspace still blocks unless worker-show proves it n
     showTerminal: ({ show }) => { show.worker.agentTerminalHandle = 'terminal9' },
     showResource: ({ show }) => { show.terminalResource = { id: 'resource9', worktreeId: 'fixture' } },
     showLive: ({ show }) => { show.observation.status = 'live' },
-    showProjection: ({ show }) => { show.projection = { dispatchId: 'ctx_start_failed', workspace: { id: 'fixture' } } },
+    handoff: ({ show }) => { show.handedOnTo = 'ctx_another' },
+    incarnation: ({ show }) => { show.dispatch.processIncarnation = 'structured:session' },
+    assigned: ({ show }) => { show.dispatch.assigneeHandle = 'term_live' },
+    resolved: ({ show }) => { show.worker.startOptions.resolvedWorktreeId = 'fixture' },
+    reused: ({ show }) => { show.worker.startOptions.worktree = 'current' },
+    restart: ({ show }) => { show.worker.stage = 'worktree_creating' },
+    laterFailure: ({ show }) => { show.worker.stage = 'terminal_create' },
+    unknown: ({ row }) => { row.projection.liveness.reason = 'missing_status' },
+    missingProof: ({ show }) => { show.projection = null },
+    approval: ({ show }) => { show.projection.attention.requiresAction = true },
+    terminalEffect: ({ show }) => { show.worker.effects = [{ kind: 'terminal', id: 'term9' }] },
+    otherRun: ({ show }) => { show.projection.runId = 'elsewhere' },
+    remoteScope: ({ show }) => { show.dispatch.hostScope = { kind: 'remote' } },
+    showProjection: ({ show }) => { show.projection = { dispatchId: 'ctx_eb4993b522bd', workspace: { id: 'fixture' } } },
   })) {
     for (const bound of [false, true]) {
       const initial = startFailedAccounting(bound, change)
-      const { result, work, backup } = fixture(t, 'idle', ['--skip-idle-check'], { initial })
+      const { result, work, backup } = fixture(t, 'unreadable-none', ['--dry-run'], { initial })
       assert.equal(result.status, 1, `${reason} ${bound}`)
       assert.match(result.stderr, /cannot verify Orca worker accounting/u, `${reason} ${bound}`)
       assert.equal(readFileSync(join(work, 'notes.txt'), 'utf8'), 'original\n', reason)

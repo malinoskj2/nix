@@ -430,6 +430,15 @@ Treat a bump as a hardware change and test it on the device.
   while Tohru's `hostBotCommands` names both agents so her chats run on the host.
   Then, in a sandbox, start `opencode --model <provider/model> --prompt ...`,
   check the session's model, and resume it with `opencode --session <id>`.
+  For dispatched workers use `--agent opencode` in an existing workspace.
+  The Nix worker default is `local-basalt/qwen4-35b-a3b-aktor-12g`.
+  [Worker handoff](../pkgs/orca-ade/worker-handoff.patch) rejects the
+  `opencode2` worker alias, checks the saved model before submission and
+  checks the live ACP selection again at dispatch. Compare the effective
+  launch, session model and first assistant provider/model when verifying
+  a deployment. A requested model alone cannot establish which provider ran.
+  Local ACP question cards cancel for workers so they can ask the
+  coordinator through Orca. Approval cards still require their normal decision.
 - **Antigravity CLI.** [`pkgs/antigravity-cli/`](../pkgs/antigravity-cli)
   builds the `agy` release it names on `pkgs.unstable`'s derivation, with its
   self-updater off. To move it, read the version from

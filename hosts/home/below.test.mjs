@@ -8,7 +8,7 @@ import { join } from 'node:path';
 import test from 'node:test';
 import { day, directory, shardId } from './below/files.mjs';
 import { isExpectedMount, mirrorPass, withArchive } from './below/mirror.mjs';
-import { appendSample, gpus, temperatures } from './below/sensors.mjs';
+import { appendSample, expireSensors, gpus, temperatures } from './below/sensors.mjs';
 
 const now = 1_800_000_000;
 const keep = 7 * day;
@@ -308,4 +308,43 @@ test('hwmon reads CPU and DIMM sensors and GPU query maps data and failures inde
     { uuid: 'GPU-id', watts: 155.12, celsius: 53, vramUsedMiB: 1024, vramTotalMiB: 24576, utilizationPct: 38 },
   ]);
   assert.deepEqual(gpus(join(root, 'missing-nvidia-smi')), { error: 'ENOENT' });
+});
+
+test('local UTC rollover keeps yesterday and cannot expire seven-day mirror receipts', (t) => {
+  const { local, sensors, state, remote, pass } = fixture(t);
+  const start = Number(id);
+  const midnight = start + 2 * day;
+  const yesterday = shardId(midnight - day);
+  const today = shardId(midnight);
+  pair(local, id, [Buffer.from('first')]);
+  pair(local, yesterday, [Buffer.from('second')]);
+  appendSample(sensors, start, { first: true });
+  appendSample(sensors, start + day - 1, { last: true });
+  appendSample(sensors, start + day, { next: true });
+  expireSensors(sensors, midnight - 1, day);
+  assert.deepEqual(readdirSync(sensors).sort(), [sampleName, `sensors_${yesterday}.jsonl`]);
+  assert.deepEqual(pass(midnight - 1), []);
+
+  const saved = [sampleName, `index_${id}`, `data_${id}`].map((name) => ({
+    name, bytes: readFileSync(join(remote, name)), receipt: readFileSync(join(state, name)),
+  }));
+  appendSample(sensors, midnight, { today: true });
+  expireSensors(sensors, midnight, day);
+  assert.deepEqual(readdirSync(sensors).sort(), [`sensors_${yesterday}.jsonl`, `sensors_${today}.jsonl`]);
+  unlinkSync(join(local, `index_${id}`));
+  unlinkSync(join(local, `data_${id}`));
+  const archiveExpiry = start + day + keep;
+  for (const at of [midnight, archiveExpiry - 1]) {
+    assert.deepEqual(pass(at), []);
+    for (const { name, bytes, receipt } of saved) {
+      assert.deepEqual(readFileSync(join(remote, name)), bytes);
+      assert.deepEqual(readFileSync(join(state, name)), receipt);
+    }
+  }
+  assert.deepEqual(pass(archiveExpiry), []);
+  for (const { name } of saved) {
+    assert(!existsSync(join(remote, name)));
+    assert(!existsSync(join(state, name)));
+  }
+  assert(existsSync(join(remote, `index_${yesterday}`)));
 });

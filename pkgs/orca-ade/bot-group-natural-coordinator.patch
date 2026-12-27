@@ -1,7 +1,7 @@
-diff --git a/src/main/bots/bot-group-delivery.ts b/src/main/bots/bot-group-delivery.ts
+diff --git a/src/main/bots/groups/bot-group-delivery.ts b/src/main/bots/groups/bot-group-delivery.ts
 index 212aa31d016..82cb5d717b6 100644
---- a/src/main/bots/bot-group-delivery.ts
-+++ b/src/main/bots/bot-group-delivery.ts
+--- a/src/main/bots/groups/bot-group-delivery.ts
++++ b/src/main/bots/groups/bot-group-delivery.ts
 @@ -20,7 +20,6 @@ import { botRunAdmission, type BotRunFields } from './bot-run-message-body'
  import { requireGroupBots } from './bot-group-membership'
  import type { BotGroupRuntime } from './bot-group-runtime'
@@ -9,15 +9,15 @@ index 212aa31d016..82cb5d717b6 100644
 -import { reserveGroupTurns } from './bot-group-turn-reservation'
  import { assertTurnActive, recordTurnError } from './bot-group-stopped-turn'
  import { botGroupTurnBody } from './bot-group-turn-body'
- import { botSessionCliCommand } from './bot-session-cli-command'
+ import { botSessionCliCommand } from '../chats/bot-session-cli-command'
 @@ -28,8 +27,9 @@ import { botGroupRoomTitle } from './bot-group-member-chat-names'
  import { sendGroupTurnInMode } from './bot-group-follow-up-delivery'
  import { deliverRemoteAsks } from './bot-group-remote'
  import { collectRemoteAnswers, presentPageAnswers } from './bot-group-remote-answers'
 -import { remoteAsksFor } from './bot-group-remote-question'
  import { presentBotGroupPageMessage } from './bot-group-turn-rows'
-+import { naturalHumanMessage, reservePostTurns } from './bot-group-natural-send'
-+import type { NaturalHumanMessageInput } from './bot-group-natural-state'
++import { naturalHumanMessage, reservePostTurns } from '../bot-group-natural-send'
++import type { NaturalHumanMessageInput } from '../bot-group-natural-state'
  
  export type SendBotGroupMessageOptions = {
    /** This host's own window sent: local dropped images are copied into the store. */
@@ -68,19 +68,18 @@ index 212aa31d016..82cb5d717b6 100644
    for (const turn of message.turns) {
      void deliverTurn(groups, message, turn)
    }
-diff --git a/src/main/bots/bot-group-latest.ts b/src/main/bots/bot-group-latest.ts
-index 3a01ad7827a..da6d1fdf0b5 100644
---- a/src/main/bots/bot-group-latest.ts
-+++ b/src/main/bots/bot-group-latest.ts
-@@ -21,6 +21,7 @@ import {
+diff --git a/src/main/bots/groups/bot-group-latest.ts b/src/main/bots/groups/bot-group-latest.ts
+--- a/src/main/bots/groups/bot-group-latest.ts
++++ b/src/main/bots/groups/bot-group-latest.ts
+@@ -23,6 +23,7 @@
    type ReplyOwnerVerified
  } from './bot-group-write-retry'
  import { handOffGroupMentions } from './bot-group-mention-handoffs'
-+import { settleNaturalTurn } from './bot-group-natural-settle'
++import { settleNaturalTurn } from '../bot-group-natural-settle'
  import { settleContinuedGroupTurns } from './bot-group-continued-turns'
  import { botGroupRoomTakesOver } from './bot-group-follow-up-delivery'
- 
-@@ -307,6 +308,13 @@ async function settleReply(
+ import { postWokenGroupReply } from './bot-group-woken-reply'
+@@ -312,6 +313,13 @@
    if (changed) {
      groups.changed(groupId)
    }
@@ -94,12 +93,11 @@ index 3a01ad7827a..da6d1fdf0b5 100644
    if (finished) {
      await handOffGroupMentions(groups, message, turn, finished, isCurrent)
    }
-diff --git a/src/main/bots/bot-group-mention-handoffs.ts b/src/main/bots/bot-group-mention-handoffs.ts
-index f0547d3fd56..89a954ad8bb 100644
---- a/src/main/bots/bot-group-mention-handoffs.ts
-+++ b/src/main/bots/bot-group-mention-handoffs.ts
-@@ -14,7 +14,7 @@ import { reserveGroupTurns } from './bot-group-turn-reservation'
- import type { BotGroupRuntime } from './bot-group-runtime'
+diff --git a/src/main/bots/groups/bot-group-mention-handoffs.ts b/src/main/bots/groups/bot-group-mention-handoffs.ts
+--- a/src/main/bots/groups/bot-group-mention-handoffs.ts
++++ b/src/main/bots/groups/bot-group-mention-handoffs.ts
+@@ -15,7 +15,7 @@
+ import type { GroupTurnOperation } from './bot-group-turn-operation'
  
  /** A finished member turn's reply: whole, as mentions read it, and as saved for room history. */
 -type GroupMemberReply = { full: string; text: string }
@@ -107,8 +105,8 @@ index f0547d3fd56..89a954ad8bb 100644
  
  /** Wakes each member `reply` names, on a line of its own under the post `message` serves; mail
   *  turns (peer replies, worker reports) follow mentions too, and a person's Stop ends the chain. */
-@@ -148,7 +148,7 @@ export function noteGroupTurnMailed(
-   })
+@@ -168,7 +168,7 @@
+   return wokenOperationId ? turn?.wokenMailed?.[wokenOperationId] : undefined
  }
  
 -function markHandedOff(
@@ -116,7 +114,7 @@ index f0547d3fd56..89a954ad8bb 100644
    groups: BotGroupRuntime,
    messageId: string,
    operationId: string,
-@@ -173,7 +173,7 @@ const EXCERPT_AFTER = 3_000
+@@ -193,7 +193,7 @@
   *  saved reply when the mention is in it, else an excerpt around the mention, cut further around
   *  the mention until it alone fits the room-history budget. That line is kept and older lines go
   *  first to fit the rest. */
@@ -132,8 +130,8 @@ index 00000000000..af4874c7cfd
 +++ b/src/main/bots/bot-group-natural-bids.ts
 @@ -0,0 +1,269 @@
 +import type { Bot } from '../../shared/bot-types'
-+import type { BotGroup } from '../../shared/bots/bot-group'
-+import { completedGroupReplies } from './bot-group-completed-replies'
++import type { BotGroup } from '../../shared/bots/groups/bot-group'
++import { completedGroupReplies } from './groups/bot-group-completed-replies'
 +import {
 +  buildNaturalRecentMessages,
 +  parseNaturalParticipationDecision,
@@ -158,7 +156,7 @@ index 00000000000..af4874c7cfd
 +  type NaturalEnv,
 +  type NaturalRoomState
 +} from './bot-group-natural-state'
-+import { collectRemoteAnswers } from './bot-group-remote-answers'
++import { collectRemoteAnswers } from './groups/bot-group-remote-answers'
 +
 +function isLocalActiveBot(bot: Bot | undefined): bot is Bot {
 +  return bot !== undefined && !bot.paused && bot.hostId === 'local'
@@ -414,7 +412,7 @@ index 00000000000..61c040d7bfb
 +  BOT_GROUP_NATURAL_MAX_REPLIES_MIN,
 +  botGroupTurnReplyText,
 +  type BotGroupMessage
-+} from '../../shared/bots/bot-group'
++} from '../../shared/bots/groups/bot-group'
 +import {
 +  sliceAtCodeUnitLimit,
 +  sliceTailAtCodeUnitLimit
@@ -660,7 +658,7 @@ index 00000000000..d6469a74b9a
 --- /dev/null
 +++ b/src/main/bots/bot-group-natural-coordinator.ts
 @@ -0,0 +1,284 @@
-+import type { BotGroup } from '../../shared/bots/bot-group'
++import type { BotGroup } from '../../shared/bots/groups/bot-group'
 +import {
 +  DEFAULT_NATURAL_COORDINATOR_CONFIG,
 +  defaultNaturalParticipationDecider,
@@ -695,7 +693,7 @@ index 00000000000..d6469a74b9a
 +  type NaturalRoomState,
 +  type NaturalTurnSettledInput
 +} from './bot-group-natural-state'
-+import type { BotGroupRuntime } from './bot-group-runtime'
++import type { BotGroupRuntime } from './groups/bot-group-runtime'
 +
 +export type {
 +  NaturalCycleStats,
@@ -950,7 +948,7 @@ index 00000000000..ebff1088412
 --- /dev/null
 +++ b/src/main/bots/bot-group-natural-cycle.ts
 @@ -0,0 +1,187 @@
-+import type { BotGroup } from '../../shared/bots/bot-group'
++import type { BotGroup } from '../../shared/bots/groups/bot-group'
 +import {
 +  applyBidOutcomes,
 +  canBotTakeNonDirectTurn,
@@ -1205,10 +1203,10 @@ index 00000000000..0ef4e91da29
 --- /dev/null
 +++ b/src/main/bots/bot-group-natural-dispatch.ts
 @@ -0,0 +1,172 @@
-+import type { BotGroup, BotGroupMessage, BotGroupTurn } from '../../shared/bots/bot-group'
++import type { BotGroup, BotGroupMessage, BotGroupTurn } from '../../shared/bots/groups/bot-group'
 +import { runKeyedSerializedOperation } from '../../shared/concurrency/keyed-serialized-operations'
-+import { deliverTurn } from './bot-group-delivery'
-+import { withNamingReply } from './bot-group-mention-handoffs'
++import { deliverTurn } from './groups/bot-group-delivery'
++import { withNamingReply } from './groups/bot-group-mention-handoffs'
 +import { canBotTakeNonDirectTurn } from './bot-group-natural-bids'
 +import { PASS_DECISION } from './bot-group-natural-contract'
 +import type { NaturalMentionTarget } from './bot-group-natural-policy'
@@ -1221,7 +1219,7 @@ index 00000000000..0ef4e91da29
 +  releaseActiveSpeaker,
 +  type NaturalCycleRun
 +} from './bot-group-natural-state'
-+import { reserveGroupTurns } from './bot-group-turn-reservation'
++import { reserveGroupTurns } from './groups/bot-group-turn-reservation'
 +
 +/** Called when a dispatched speaker outlives the turn timeout. */
 +export type SpeakerTimedOut = (botId: string) => void
@@ -1383,11 +1381,11 @@ index 00000000000..11e88c3ea43
 --- /dev/null
 +++ b/src/main/bots/bot-group-natural-mentions.ts
 @@ -0,0 +1,95 @@
-+import type { BotGroup, BotGroupMessage, BotGroupTurn } from '../../shared/bots/bot-group'
-+import { botGroupReplyMentions } from '../../shared/bots/bot-group-mentions'
-+import { startsBotGroupRequest } from '../../shared/bots/bot-group-schema'
++import type { BotGroup, BotGroupMessage, BotGroupTurn } from '../../shared/bots/groups/bot-group'
++import { botGroupReplyMentions } from '../../shared/bots/groups/bot-group-mentions'
++import { startsBotGroupRequest } from '../../shared/bots/groups/bot-group-schema'
 +import { blankMarkdown } from '../../shared/markdown/blank-markdown'
-+import { markHandedOff, type GroupMemberReply } from './bot-group-mention-handoffs'
++import { markHandedOff, type GroupMemberReply } from './groups/bot-group-mention-handoffs'
 +import type { NaturalCycleRun, NaturalCycleState } from './bot-group-natural-state'
 +
 +function isActiveMember(
@@ -1484,11 +1482,11 @@ index 00000000000..540c186c2b4
 --- /dev/null
 +++ b/src/main/bots/bot-group-natural-participation.ts
 @@ -0,0 +1,136 @@
-+import { botGroupRoom, findBotGroupRoom, type BotGroup } from '../../shared/bots/bot-group'
++import { botGroupRoom, findBotGroupRoom, type BotGroup } from '../../shared/bots/groups/bot-group'
 +import type { AgentModelCatalogService } from '../native-chat/agent-model-catalog/agent-model-catalog-service-contract'
 +import { getProfileUserDataPath } from '../orca-profiles/profile-storage-paths'
 +import type { OrcaRuntimeService } from '../runtime/orca-runtime'
-+import { botHomeFolder, botsRootFolder } from './bot-home'
++import { botHomeFolder, botsRootFolder } from './workspaces/bot-home'
 +import type { NaturalParticipationDecider } from './bot-group-natural-contract'
 +import { recordNaturalParticipationDiagnostic } from './bot-group-natural-diagnostics'
 +import {
@@ -1626,8 +1624,8 @@ index 00000000000..e60e31575a2
 --- /dev/null
 +++ b/src/main/bots/bot-group-natural-policy.ts
 @@ -0,0 +1,200 @@
-+import type { BotGroupTurn } from '../../shared/bots/bot-group'
-+import type { GroupMemberReply } from './bot-group-mention-handoffs'
++import type { BotGroupTurn } from '../../shared/bots/groups/bot-group'
++import type { GroupMemberReply } from './groups/bot-group-mention-handoffs'
 +import type { NaturalParticipationDecision } from './bot-group-natural-contract'
 +
 +export type NaturalCandidateStatus = 'waiting' | 'passed' | 'cooled-down'
@@ -1833,14 +1831,14 @@ index 00000000000..6d577f34d42
 +++ b/src/main/bots/bot-group-natural-send.ts
 @@ -0,0 +1,69 @@
 +import type { Bot } from '../../shared/bot-types'
-+import type { BotGroup, BotGroupMessage, BotGroupTurn } from '../../shared/bots/bot-group'
-+import { completedGroupReplies } from './bot-group-completed-replies'
++import type { BotGroup, BotGroupMessage, BotGroupTurn } from '../../shared/bots/groups/bot-group'
++import { completedGroupReplies } from './groups/bot-group-completed-replies'
 +import { isNaturalReplyMode } from './bot-group-natural-contract'
 +import type { NaturalHumanMessageInput } from './bot-group-natural-state'
-+import { collectRemoteAnswers } from './bot-group-remote-answers'
-+import { remoteAsksFor } from './bot-group-remote-question'
-+import type { BotGroupRuntime } from './bot-group-runtime'
-+import { reserveGroupTurns } from './bot-group-turn-reservation'
++import { collectRemoteAnswers } from './groups/bot-group-remote-answers'
++import { remoteAsksFor } from './groups/bot-group-remote-question'
++import type { BotGroupRuntime } from './groups/bot-group-runtime'
++import { reserveGroupTurns } from './groups/bot-group-turn-reservation'
 +
 +type PostTurns = {
 +  readonly turns: BotGroupTurn[]
@@ -1907,10 +1905,10 @@ index 00000000000..9df2a3d663d
 --- /dev/null
 +++ b/src/main/bots/bot-group-natural-settle.ts
 @@ -0,0 +1,54 @@
-+import type { BotGroupMessage, BotGroupTurn } from '../../shared/bots/bot-group'
++import type { BotGroupMessage, BotGroupTurn } from '../../shared/bots/groups/bot-group'
 +import { isNaturalReplyMode } from './bot-group-natural-contract'
 +import type { NaturalTurnSettleStatus } from './bot-group-natural-state'
-+import type { BotGroupRuntime } from './bot-group-runtime'
++import type { BotGroupRuntime } from './groups/bot-group-runtime'
 +
 +export type NaturalSettledTurn = {
 +  readonly groupId: string
@@ -1967,9 +1965,9 @@ index 00000000000..2702eaa44e0
 --- /dev/null
 +++ b/src/main/bots/bot-group-natural-state.ts
 @@ -0,0 +1,263 @@
-+import { botGroupRoom, findBotGroupRoom } from '../../shared/bots/bot-group'
-+import type { BotGroup, BotGroupMessage, BotGroupTurn } from '../../shared/bots/bot-group'
-+import type { GroupMemberReply } from './bot-group-mention-handoffs'
++import { botGroupRoom, findBotGroupRoom } from '../../shared/bots/groups/bot-group'
++import type { BotGroup, BotGroupMessage, BotGroupTurn } from '../../shared/bots/groups/bot-group'
++import type { GroupMemberReply } from './groups/bot-group-mention-handoffs'
 +import {
 +  isNaturalReplyMode,
 +  PASS_DECISION,
@@ -1979,7 +1977,7 @@ index 00000000000..2702eaa44e0
 +} from './bot-group-natural-contract'
 +import type { NaturalCandidateState, NaturalMentionTarget } from './bot-group-natural-policy'
 +import { recordNaturalCycleDiagnostic } from './bot-group-natural-diagnostics'
-+import type { BotGroupRuntime } from './bot-group-runtime'
++import type { BotGroupRuntime } from './groups/bot-group-runtime'
 +
 +const MAX_REMEMBERED_MESSAGE_IDS = 200
 +
@@ -2230,16 +2228,16 @@ index 00000000000..2702eaa44e0
 +    })
 +  }
 +}
-diff --git a/src/main/bots/bot-group-runtime.ts b/src/main/bots/bot-group-runtime.ts
+diff --git a/src/main/bots/groups/bot-group-runtime.ts b/src/main/bots/groups/bot-group-runtime.ts
 index 55ae27780b8..4990d675c29 100644
---- a/src/main/bots/bot-group-runtime.ts
-+++ b/src/main/bots/bot-group-runtime.ts
+--- a/src/main/bots/groups/bot-group-runtime.ts
++++ b/src/main/bots/groups/bot-group-runtime.ts
 @@ -59,6 +59,8 @@ import { noteGroupTurnMailed } from './bot-group-mention-handoffs'
  import { botGroupRoomChat } from './bot-group-automation-run'
  import { nameBotGroupMemberChats } from './bot-group-member-chat-names'
- import type { BotChatLookup } from '../runtime/integrations/automations/runtime-automation-target'
-+import { createBotGroupNaturalCoordinator } from './bot-group-natural-coordinator'
-+import type { NaturalParticipationDecider } from './bot-group-natural-contract'
+ import type { BotChatLookup } from '../../runtime/integrations/automations/runtime-automation-target'
++import { createBotGroupNaturalCoordinator } from '../bot-group-natural-coordinator'
++import type { NaturalParticipationDecider } from '../bot-group-natural-contract'
  
  export { startBotGroupsSoon } from './bot-group-recovery'
  
@@ -2276,10 +2274,10 @@ index 55ae27780b8..4990d675c29 100644
    send = (input: z.infer<typeof BotGroupSend>, options?: SendBotGroupMessageOptions) =>
      sendBotGroupMessage(this, input, options)
    newThread = async (groupId: string, options?: BotGroupRoomTabOptions) => {
-diff --git a/src/main/bots/bot-group-stop.ts b/src/main/bots/bot-group-stop.ts
+diff --git a/src/main/bots/groups/bot-group-stop.ts b/src/main/bots/groups/bot-group-stop.ts
 index c303d38c5e7..3c7d90f9185 100644
---- a/src/main/bots/bot-group-stop.ts
-+++ b/src/main/bots/bot-group-stop.ts
+--- a/src/main/bots/groups/bot-group-stop.ts
++++ b/src/main/bots/groups/bot-group-stop.ts
 @@ -16,6 +16,7 @@ export function stopBotGroup(
    botId?: string,
    threadId?: string
@@ -2288,70 +2286,51 @@ index c303d38c5e7..3c7d90f9185 100644
    return runKeyedSerializedOperation(groups.queues, groupId, async () => {
      const group = groups.store.get(groupId)
      const previous = botGroupRoom(group, threadId)
-diff --git a/src/main/bots/bot-group-store.ts b/src/main/bots/bot-group-store.ts
-index 5e4a15f09af..511a1a2d587 100644
---- a/src/main/bots/bot-group-store.ts
-+++ b/src/main/bots/bot-group-store.ts
-@@ -5,7 +5,8 @@ import type {
+diff --git a/src/main/bots/groups/bot-group-store.ts b/src/main/bots/groups/bot-group-store.ts
+--- a/src/main/bots/groups/bot-group-store.ts
++++ b/src/main/bots/groups/bot-group-store.ts
+@@ -5,7 +5,8 @@
    BotGroup,
    BotGroupLatest,
    BotGroupMember,
 -  BotGroupMessage
 +  BotGroupMessage,
 +  BotGroupTurn
- } from '../../shared/bots/bot-group'
- import type { OrchestrationDb } from '../runtime/orchestration/db/orchestration-db'
+ } from '../../../shared/bots/groups/bot-group'
+ import type { OrchestrationDb } from '../../runtime/orchestration/db/orchestration-db'
  import {
-@@ -43,6 +44,7 @@ type BotGroupStoreBackendKeys =
-   | 'getBotGroupRemoteAskMessage'
-   | 'getBotGroupOperationMessage'
-   | 'appendBotGroupMessage'
-+  | 'appendBotGroupTurn'
-   | 'retargetBotGroupMessage'
-   | 'bindBotGroupWorker'
-   | 'getBotGroupWorkerOperation'
-@@ -244,6 +246,11 @@ export class BotGroupStore {
+@@ -194,6 +195,11 @@
      return stored
    }
  
 +  /** Appends one sequentially scheduled turn to an existing post with its pending context. */
 +  appendTurn(messageId: string, turn: BotGroupTurn, context: string): BotGroupMessage | null {
-+    return this.backend.appendBotGroupTurn(messageId, turn, context)
++    return this.backend.messages.appendBotGroupTurn(messageId, turn, context)
 +  }
 +
    /** A mail line's next attempt: its one turn moves to the new id, linked to the line, and an
     *  error the dead attempt settled to is dropped. */
    retarget(messageId: string, operationId: string): void {
-diff --git a/src/main/bots/bot-turn-ended.ts b/src/main/bots/bot-turn-ended.ts
-index 523076e4c07..7fb18a695f6 100644
---- a/src/main/bots/bot-turn-ended.ts
-+++ b/src/main/bots/bot-turn-ended.ts
+diff --git a/src/main/bots/turns/bot-turn-ended.ts b/src/main/bots/turns/bot-turn-ended.ts
+--- a/src/main/bots/turns/bot-turn-ended.ts
++++ b/src/main/bots/turns/bot-turn-ended.ts
 @@ -1,5 +1,5 @@
- import type { OrcaRuntimeService } from '../runtime/orca-runtime'
--import { botGroupRoomOfSession } from './bot-group-runtime'
-+import { botGroupRoomOfSession, runtimeBotGroups } from './bot-group-runtime'
- import { botGroupRoomMembers, isBotGroupMemberSession } from '../../shared/bots/bot-group'
- import { folderWorkspaceKey } from '../../shared/workspace/identity/workspace-scope'
- import { captureFolderWorkspaceReads } from '../persistence/restoring-sessions/folder-workspace-write-options'
-@@ -172,12 +172,16 @@ export function botSessionHooks(runtime: OrcaRuntimeService): BotSessionHooks {
-   return {
+ import type { OrcaRuntimeService } from '../../runtime/orca-runtime'
+-import { botGroupRoomOfSession } from '../groups/bot-group-runtime'
++import { botGroupRoomOfSession, runtimeBotGroups } from '../groups/bot-group-runtime'
+ import { botGroupRoomMembers, isBotGroupMemberSession } from '../../../shared/bots/groups/bot-group'
+ import { folderWorkspaceKey } from '../../../shared/workspace/identity/workspace-scope'
+ import { captureFolderWorkspaceReads } from '../../persistence/restoring-sessions/folder-workspace-write-options'
+@@ -175,6 +175,9 @@
      turnEnded: (sessionId, turnId, ended) => botTurnEnded(runtime, sessionId, turnId, ended),
      turnReplied: (sessionId, turnId, placed) => botTurnReplied(runtime, sessionId, turnId, placed),
--    requestFailed: (failure) =>
-+    requestFailed: (failure) => {
+     requestFailed: (failure) => {
 +      if (isBotGroupMemberSession(failure.sessionId)) {
-+        runtimeBotGroups(runtime).natural.onSessionFailure(failure.sessionId)
++        runtimeBotGroups(runtime).natural.onSessionFailure(failure.sessionId, failure)
 +      }
-       void import('../runtime/rpc/methods/orchestration/messaging/bot-request-outcome')
-         .then(({ settleBotRequestFailure }) => settleBotRequestFailure(runtime, failure))
-         .catch((error: unknown) =>
-           console.warn('[bots] could not settle a failed bot request', error)
--        ),
-+        )
-+    },
-     groupRoomOf: (sessionId) => botGroupRoomOfSession(runtime, sessionId),
-     recentChats: notes.recentChats,
-     unansweredQuestionNote: notes.turnNote,
+       const groups =
+         isBotGroupMemberSession(failure.sessionId) && failure.kind === 'refused-send'
+           ? loadedBotGroups(runtime, failure.sessionId)
 diff --git a/src/main/bots/nix-bot-group-natural-coordinator.test.ts b/src/main/bots/nix-bot-group-natural-coordinator.test.ts
 new file mode 100644
 index 00000000000..dfe1210a474
@@ -2373,7 +2352,7 @@ index 00000000000..dfe1210a474
 +  return structuredHostMock(await load<Record<string, unknown>>())
 +})
 +
-+vi.mock('./bot-group-follow-up-delivery', async (load) => {
++vi.mock('./groups/bot-group-follow-up-delivery', async (load) => {
 +  const { followUpDeliveryMock } = await import('./nix-bot-group-natural-host.test-fixture')
 +  return followUpDeliveryMock(await load<Record<string, unknown>>())
 +})
@@ -2674,7 +2653,7 @@ index 00000000000..83effc8dbc4
 +  AgentJournalItemBody,
 +  AgentJournalRenderItem
 +} from '../../shared/agent-session/journal/agent-session-journal-types'
-+import { journalSubmission } from './bot-journal-submission.test-fixture'
++import { journalSubmission } from './chats/bot-journal-submission.test-fixture'
 +
 +export type RecordedDelivery = {
 +  readonly sessionId: string
@@ -2851,7 +2830,7 @@ index 00000000000..66ea7f8e641
 +  return structuredHostMock(await load<Record<string, unknown>>())
 +})
 +
-+vi.mock('./bot-group-follow-up-delivery', async (load) => {
++vi.mock('./groups/bot-group-follow-up-delivery', async (load) => {
 +  const { followUpDeliveryMock } = await import('./nix-bot-group-natural-host.test-fixture')
 +  return followUpDeliveryMock(await load<Record<string, unknown>>())
 +})
@@ -3175,7 +3154,7 @@ index 00000000000..58c920bdf79
 +  return structuredHostMock(await load<Record<string, unknown>>())
 +})
 +
-+vi.mock('./bot-group-follow-up-delivery', async (load) => {
++vi.mock('./groups/bot-group-follow-up-delivery', async (load) => {
 +  const { followUpDeliveryMock } = await import('./nix-bot-group-natural-host.test-fixture')
 +  return followUpDeliveryMock(await load<Record<string, unknown>>())
 +})
@@ -3847,7 +3826,7 @@ index 00000000000..d932e4db927
 +++ b/src/main/bots/nix-bot-group-natural-policy.test.ts
 @@ -0,0 +1,223 @@
 +import { describe, expect, it } from 'vitest'
-+import type { BotGroupMessage } from '../../shared/bots/bot-group'
++import type { BotGroupMessage } from '../../shared/bots/groups/bot-group'
 +import {
 +  buildNaturalRecentMessages,
 +  DEFAULT_NATURAL_MAX_REPLIES,
@@ -4081,14 +4060,14 @@ index 00000000000..cdb6de16879
 +import { setTimeout as sleep } from 'node:timers/promises'
 +import { expect, vi } from 'vitest'
 +import type { Bot } from '../../shared/bot-types'
-+import type { BotGroup, BotGroupMessage } from '../../shared/bots/bot-group'
++import type { BotGroup, BotGroupMessage } from '../../shared/bots/groups/bot-group'
 +import { OrchestrationDb } from '../runtime/orchestration/db/orchestration-db'
 +import type { OrcaRuntimeService } from '../runtime/orca-runtime'
 +import { mintAgentSessionOperationId } from '../runtime/orchestration/mailbox/structured-pointer/structured-pointer-operation-id'
-+import { noteBotGroupMemberReply } from './bot-group-latest'
++import { noteBotGroupMemberReply } from './groups/bot-group-latest'
 +import type { NaturalParticipationDecider } from './bot-group-natural-contract'
-+import { runtimeBotGroups, type BotGroupRuntime } from './bot-group-runtime'
-+import { makeTestBot } from './bot.test-fixture'
++import { runtimeBotGroups, type BotGroupRuntime } from './groups/bot-group-runtime'
++import { makeTestBot } from './core/bot.test-fixture'
 +import {
 +  makeTurnSnapshot,
 +  mockHost,
@@ -4297,67 +4276,39 @@ index 2669a7d6b88..3f6b30c9206 100644
            model: 'local/qwen-7b',
            prompt: 'test',
            timeoutMs: 5_000
-diff --git a/src/main/runtime/orchestration/db/bot-groups/bot-group-store-db.ts b/src/main/runtime/orchestration/db/bot-groups/bot-group-store-db.ts
-index c50d9a8e9aa..19c5aaaf309 100644
---- a/src/main/runtime/orchestration/db/bot-groups/bot-group-store-db.ts
-+++ b/src/main/runtime/orchestration/db/bot-groups/bot-group-store-db.ts
-@@ -8,6 +8,7 @@ import type { BotGroup, BotGroupLatest } from '../../../../../shared/bots/bot-gr
- import { withoutClearedRoster } from '../../../../bots/bot-group-store-tables'
- import type { OrchestrationDbConnection } from '../orchestration-db'
- import * as botGroupMessageDbMethods from './bot-group-messages-db'
-+import { appendBotGroupTurn } from './bot-group-turn-append-db'
- import { botGroupOwnsFolder, parseRecord, readRecords } from './bot-group-records-db'
- import { botGroupMailDbMethods } from './bot-group-peer-mail-db'
- import {
-@@ -258,7 +259,8 @@ const botGroupStoreDbMethods = {
-   putBotGroup,
-   deleteBotGroup,
-   ...botGroupMailDbMethods,
--  ...botGroupMessageDbMethods
-+  ...botGroupMessageDbMethods,
-+  appendBotGroupTurn
- }
+diff --git a/src/main/runtime/orchestration/db/bot-groups/bot-group-messages-db.ts b/src/main/runtime/orchestration/db/bot-groups/bot-group-messages-db.ts
+--- a/src/main/runtime/orchestration/db/bot-groups/bot-group-messages-db.ts
++++ b/src/main/runtime/orchestration/db/bot-groups/bot-group-messages-db.ts
+@@ -130,6 +130,32 @@
+     return stored
+   }
  
- export type BotGroupStoreDbMethods = typeof botGroupStoreDbMethods
-diff --git a/src/main/runtime/orchestration/db/bot-groups/bot-group-turn-append-db.ts b/src/main/runtime/orchestration/db/bot-groups/bot-group-turn-append-db.ts
-new file mode 100644
-index 00000000000..b78cdbf8a2e
---- /dev/null
-+++ b/src/main/runtime/orchestration/db/bot-groups/bot-group-turn-append-db.ts
-@@ -0,0 +1,36 @@
-+import type { BotGroupMessage, BotGroupTurn } from '../../../../../shared/bots/bot-group'
-+import type { OrchestrationDbConnection } from '../orchestration-db'
-+import {
-+  getBotGroupMessage,
-+  runBotGroupTransaction,
-+  updateBotGroupMessage
-+} from './bot-group-messages-db'
++  /** Adds one turn to a stored post with its pending context, for a speaker picked after posting. */
++  appendBotGroupTurn(
++    messageId: string,
++    turn: BotGroupTurn,
++    context: string
++  ): BotGroupMessage | null {
++    let updated: BotGroupMessage | null = null
++    runBotGroupTransaction(this.db, () => {
++      const current = this.getBotGroupMessage(messageId)
++      if (!current) {
++        return
++      }
++      const next: BotGroupMessage = {
++        ...current,
++        turns: [...current.turns, turn]
++      }
++      this.updateBotGroupMessage(next)
++      this.linkOperation(turn.operationId, current.id)
++      this.db
++        .prepare('INSERT INTO bot_group_pending(operation_id, group_id, context) VALUES (?, ?, ?)')
++        .run(turn.operationId, current.groupId, context)
++      updated = this.getBotGroupMessage(current.id)
++    })
++    return updated
++  }
 +
-+/** Adds one turn to a stored post with its pending context, for a speaker picked after posting. */
-+export function appendBotGroupTurn(
-+  this: OrchestrationDbConnection,
-+  messageId: string,
-+  turn: BotGroupTurn,
-+  context: string
-+): BotGroupMessage | null {
-+  let updated: BotGroupMessage | null = null
-+  runBotGroupTransaction.call(this, () => {
-+    const current = getBotGroupMessage.call(this, messageId)
-+    if (!current) {
-+      return
-+    }
-+    const next: BotGroupMessage = {
-+      ...current,
-+      turns: [...current.turns, turn]
-+    }
-+    updateBotGroupMessage.call(this, next)
-+    this.db
-+      .prepare('INSERT INTO bot_group_operations(operation_id, message_id) VALUES (?, ?)')
-+      .run(turn.operationId, current.id)
-+    this.db
-+      .prepare('INSERT INTO bot_group_pending(operation_id, group_id, context) VALUES (?, ?, ?)')
-+      .run(turn.operationId, current.groupId, context)
-+    updated = getBotGroupMessage.call(this, current.id)
-+  })
-+  return updated
-+}
+   updateBotGroupMessage({ sequence: _sequence, ...message }: BotGroupMessage): void {
+     const turns = message.turns.map(({ workerDispatchIds: _workers, ...turn }) => turn)
+     this.db

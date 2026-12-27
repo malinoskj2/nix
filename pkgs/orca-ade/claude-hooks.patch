@@ -20,10 +20,9 @@ index 7419b766598..9ad43e0ccb5 100644
        const script = launch && /\.(?:js|mjs|ts|tsx|jsx)$/.test(launch.pathToClaudeCodeExecutable)
        args.splice(script ? 1 : 0, 0, ...(launch?.prefixArgs ?? []))
 diff --git a/src/main/claude/hook-service.ts b/src/main/claude/hook-service.ts
-index ab5d4b3e81c..768de11748c 100644
 --- a/src/main/claude/hook-service.ts
 +++ b/src/main/claude/hook-service.ts
-@@ -24,6 +24,7 @@ import {
+@@ -24,6 +24,7 @@
  import { writeManagedScriptRemote } from '../agent-hooks/installation/scripts/managed-script-write-remote'
  import { refreshManagedScriptIfPresent } from '../agent-hooks/installation/scripts/managed-hook-script-refresh'
  import { getManagedScript } from './hooks/hook-script'
@@ -31,7 +30,7 @@ index ab5d4b3e81c..768de11748c 100644
  import {
    removeClaudeAgentViewRemote,
    refreshClaudeAgentView,
-@@ -38,10 +39,13 @@ import {
+@@ -38,10 +39,13 @@
  } from './hooks/windows-hook-files'
  
  import { getManagedStatusLineScript } from './hooks/statusline-script'
@@ -48,7 +47,7 @@ index ab5d4b3e81c..768de11748c 100644
  import {
    applyManagedHooks,
    CLAUDE_HOOK_SETTINGS,
-@@ -112,6 +116,18 @@ export class ClaudeHookService {
+@@ -114,6 +118,18 @@
      })
    }
  
@@ -67,7 +66,7 @@ index ab5d4b3e81c..768de11748c 100644
    // Claude version-gates hook events; compatible CLIs use their own fixed plans.
    private managedHookPlan(options: ClaudeHookInstallOptions): ClaudeManagedHookPlan {
      return this.options.agent === 'claude'
-@@ -133,7 +149,7 @@ export class ClaudeHookService {
+@@ -135,7 +151,7 @@
      if (refused) {
        return refused
      }
@@ -76,23 +75,26 @@ index ab5d4b3e81c..768de11748c 100644
      const scriptPath = getManagedScriptPath(this.options.settings)
      const { config, unparsable } = readHooksJsonWithRaw(configPath)
      if (!config) {
-@@ -192,9 +208,13 @@ export class ClaudeHookService {
+@@ -194,14 +210,16 @@
      if (refused) {
        return refused
      }
 -    const configPath = getConfigPath(this.options.settings, options.configDir)
 +    const configPath = this.getInstallConfigPath(options.configDir)
      const scriptPath = getManagedScriptPath(this.options.settings)
+     const posixOnly = await isPosixOnlyHook(this.options.agent, configPath, scriptPath)
+     // A disable that removed the hooks during the await must not be undone by this write.
+     if (options.shouldContinue?.() === false) {
+       return this.getStatus(options)
+     }
 -    const { config, unparsable } = readHooksJsonWithRaw(configPath)
-+    // Why: the session settings file starts empty rather than inheriting ~/.claude/settings.json,
-+    // so Orca's hooks never merge into (or trip over) a user-maintained file.
 +    const { config, unparsable } = this.usesSessionSettings
 +      ? { config: {}, unparsable: false }
 +      : readHooksJsonWithRaw(configPath)
      if (!config) {
        return this.unparsableSettings(configPath, unparsable)
      }
-@@ -216,11 +236,10 @@ export class ClaudeHookService {
+@@ -223,11 +241,10 @@
      } else {
        writeManagedScript(scriptPath, payload)
      }
@@ -107,7 +109,7 @@ index ab5d4b3e81c..768de11748c 100644
        nextConfig = installClaudeManagedStatusLine(nextConfig, this.options.settings)
      } else if (options.configDir === undefined && plan.statusLine === 'retire') {
        nextConfig = retireClaudeManagedStatusLine(nextConfig, this.options.settings)
-@@ -235,11 +254,17 @@ export class ClaudeHookService {
+@@ -242,12 +259,18 @@
      options: ClaudeHookInstallOptions = {}
    ): Promise<AgentHookInstallStatus> {
      // Remote hook installation targets POSIX hosts regardless of the client platform.
@@ -123,12 +125,13 @@ index ab5d4b3e81c..768de11748c 100644
 -    const remoteScriptPath = `${remoteHome.replace(/\/$/, '')}/.orca/agent-hooks/${remoteScriptFileName}`
 +    const remoteScriptPath = `${remoteHooksDir}/${remoteScriptFileName}`
      try {
+       const posixOnly = await isPosixOnlyRemoteHook(this.options.agent, sftp, remoteConfigPath)
 -      const config = await readHooksJsonRemote(sftp, remoteConfigPath)
 +      const config = usesSessionSettings ? {} : await readHooksJsonRemote(sftp, remoteConfigPath)
        if (!config) {
          return {
            agent: this.options.agent,
-@@ -265,7 +290,10 @@ export class ClaudeHookService {
+@@ -273,7 +296,10 @@
        // Remote relays lack the statusline route, and remote account usage cannot be attributed locally.
        await writeHooksJsonRemote(sftp, remoteConfigPath, nextConfig)
        if (this.options.agent === 'claude') {
@@ -140,7 +143,7 @@ index ab5d4b3e81c..768de11748c 100644
            console.warn('[agent-hooks] Remote Claude agent view migration failed', error)
          })
        }
-@@ -290,6 +318,9 @@ export class ClaudeHookService {
+@@ -292,6 +318,9 @@
  
    remove(): AgentHookInstallStatus {
      removeClaudeHookPlugin(this.options.agent)
@@ -247,20 +250,20 @@ index 00000000000..f830ee53f19
 +  return shimDir
 +}
 \ No newline at end of file
-diff --git a/src/main/ipc/pty/host-env/assembly.ts b/src/main/ipc/pty/host-env/assembly.ts
+diff --git a/src/main/pty/host-env/assembly.ts b/src/main/pty/host-env/assembly.ts
 index 5b54beafc65..9e8195d83e4 100644
---- a/src/main/ipc/pty/host-env/assembly.ts
-+++ b/src/main/ipc/pty/host-env/assembly.ts
+--- a/src/main/pty/host-env/assembly.ts
++++ b/src/main/pty/host-env/assembly.ts
 @@ -1,3 +1,5 @@
 +import { delimiter } from 'node:path'
-+import { ensureClaudeSessionShimDir } from '../../../claude/session-settings'
++import { ensureClaudeSessionShimDir } from '../../claude/session-settings'
  import * as claude from './claude-agent-view'
- import { resolveSetupAgentSequenceLaunchCommand } from '../../../../shared/agent-launch/startup/setup-agent-sequencing'
+ import { resolveSetupAgentSequenceLaunchCommand } from '../../../shared/agent-launch/startup/setup-agent-sequencing'
  import {
 @@ -41,6 +43,7 @@ import { CLAUDE_HOOK_PLUGIN_DIR_ENV } from '../../../../shared/agent-hook-listen
- import { applyManagedDataAccountEnvironment } from '../../../managed-data-accounts/launch-environment'
+ import { applyManagedDataAccountEnvironment } from '../../managed-data-accounts/launch-environment'
  import { applyOpenCodeStatusPluginEnv, captureOpenCodeSourceConfig } from './opencode-config'
- import { applyRemoteViewerClipboardEnv } from '../../../pty/host-env/remote-viewer-clipboard-env'
+ import { applyRemoteViewerClipboardEnv } from './remote-viewer-clipboard-env'
 +import { readInheritedPath } from './path'
  
  /** Mutate host-local PTY environment only for local execution; SSH cannot use these loopback endpoints or filesystem paths. */

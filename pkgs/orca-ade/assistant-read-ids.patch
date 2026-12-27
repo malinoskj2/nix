@@ -11,7 +11,6 @@ index bbaa6e7f66e..617d4e031a2 100644
      })
      printResult(result, json, formatAgentRead)
 diff --git a/src/cli/agents/agent-send-compatibility.test.ts b/src/cli/agents/agent-send-compatibility.test.ts
-index 1c0efcb059a..49fbd2b42e2 100644
 --- a/src/cli/agents/agent-send-compatibility.test.ts
 +++ b/src/cli/agents/agent-send-compatibility.test.ts
 @@ -1,3 +1,6 @@
@@ -20,10 +19,10 @@ index 1c0efcb059a..49fbd2b42e2 100644
 +import { join } from 'node:path'
  import { expect, it, vi } from 'vitest'
  import { ORCHESTRATION_REPLAY_ONLY_CONTRACT_VERSION } from '#shared/orchestration/orchestration-runtime-capabilities'
- import { buildRuntimeRequestEnvelope } from '../runtime/connection/runtime-request-envelope'
-@@ -79,3 +82,26 @@ it('never echoes --pairing-code secrets in follow-up output, while preserving --
-   expect(lines.join('\n')).toContain('--environment "local"')
-   vi.restoreAllMocks()
+ import { attachMutationRecovery } from '../runtime/connection/client-error-recovery'
+@@ -107,3 +110,26 @@
+   expect(await outcome(true)).toBe('replay advice')
+   expect(await outcome(false, true)).toBe('replay advice')
  })
 +
 +it('sends a message kept in a file, and refuses a second source of text', async () => {
@@ -49,7 +48,6 @@ index 1c0efcb059a..49fbd2b42e2 100644
 +  }
 +})
 diff --git a/src/cli/agents/agent-send-wait.ts b/src/cli/agents/agent-send-wait.ts
-index 1026ac8eae0..bcc84679986 100644
 --- a/src/cli/agents/agent-send-wait.ts
 +++ b/src/cli/agents/agent-send-wait.ts
 @@ -1,5 +1,7 @@
@@ -59,9 +57,9 @@ index 1026ac8eae0..bcc84679986 100644
 -import { getRequiredStringFlag } from '../arguments/flags'
 +import { getOptionalStringFlag, getRequiredStringFlag } from '../arguments/flags'
  import { printResult } from '../output/command-result-output'
+ import { isReplyLost, isRequestUnsent } from '../runtime/connection/client-error-recovery'
  import { RuntimeClientError } from '../runtime/connection/types'
- import type { RuntimeClient } from '../runtime/client'
-@@ -16,11 +18,11 @@ import { ORCA_SESSION_ADDRESS_PREFIX } from '#shared/agent-session/identity/orca
+@@ -17,11 +19,11 @@
  
  /** `orca agent send` and `orca agent wait`: one message into a chat, then the end of its turn. */
  export const AGENT_SEND_WAIT_HANDLERS: Record<string, CommandHandler> = {
@@ -75,7 +73,7 @@ index 1026ac8eae0..bcc84679986 100644
        ...(flags.get('now') === true ? { now: true } : {})
      }
      const response = await client
-@@ -67,6 +69,29 @@ export const AGENT_SEND_WAIT_HANDLERS: Record<string, CommandHandler> = {
+@@ -68,6 +70,29 @@
    }
  }
  
@@ -103,8 +101,8 @@ index 1026ac8eae0..bcc84679986 100644
 +}
 +
  // The send may have been admitted before these; any other failure is the host's own answer.
- const SEND_OUTCOME_UNKNOWN_CODES = new Set([
-   'runtime_timeout',
+ const SEND_OUTCOME_UNKNOWN_CODES = new Set(['runtime_unavailable', 'operation_unknown'])
+ 
 diff --git a/src/cli/specs/agent-conversations.ts b/src/cli/specs/agent-conversations.ts
 index 56370a589a5..25ef0f178f7 100644
 --- a/src/cli/specs/agent-conversations.ts
@@ -565,18 +563,9 @@ index 00000000000..57929b9cd6e
 +  ])
 +})
 diff --git a/src/main/native-chat/agent-session-wire/publication/history/agent-read-journal-page.ts b/src/main/native-chat/agent-session-wire/publication/history/agent-read-journal-page.ts
-index f2e196bba13..ca5efc9b369 100644
 --- a/src/main/native-chat/agent-session-wire/publication/history/agent-read-journal-page.ts
 +++ b/src/main/native-chat/agent-session-wire/publication/history/agent-read-journal-page.ts
-@@ -2,10 +2,19 @@ import type { AgentReadEntry } from '../../../../../shared/agent-conversations/a
- import { agentChatEntryOf } from '../../../../../shared/agent-conversations/agent-chat-entries'
- import {
-   AGENT_SESSION_HISTORY_MAX_LIMIT,
-+  type AgentSessionHistoryPage,
-   type AgentSessionLatestTurn
- } from '../../../../../shared/agent-session/agent-session-wire'
- import { isAgentSessionContextClear } from '../../../../../shared/agent-session/conversation-context/agent-session-context-clear'
- import type { AgentJournalRenderItem } from '../../../../../shared/agent-session/journal/agent-session-journal-types'
+@@ -1,7 +1,16 @@
 +import {
 +  agentJournalSubmissionKey,
 +  parseAgentJournalItemKey
@@ -585,10 +574,15 @@ index f2e196bba13..ca5efc9b369 100644
 +import type { AgentJournalCursor } from '../../../../../shared/agent-session/journal/agent-session-journal-identity'
 +import { sameJournalCursor } from '../../../agent-session-journal/replay/journal-cursor'
 +import { journalSubmissionIsPersonal } from '../../../agent-session-journal/submissions/journal-submission-fold'
- import type { AgentStatusState } from '../../../../../shared/agent-status/contracts/agent-status-types'
- import { readAgentJournalTurnOutcome } from '../../../../../shared/agent-session/lifecycle/records/agent-session-turn-record'
- import type { SqlAgentSessionJournal } from '../../../agent-session-journal/store/journal-sql-store'
-@@ -22,13 +31,22 @@ export type AgentReadJournalPage = {
+ import type { AgentReadEntry } from '../../../../../shared/agent-conversations/agent-conversation-contracts'
+ import { agentChatEntryOf } from '../../../../../shared/agent-conversations/agent-chat-entries'
+ import {
+   AGENT_SESSION_HISTORY_MAX_LIMIT,
++  type AgentSessionHistoryPage,
+   type AgentSessionLatestTurn
+ } from '../../../../../shared/agent-session/agent-session-wire'
+ import { isAgentSessionContextClear } from '../../../../../shared/agent-session/conversation-context/agent-session-context-clear'
+@@ -26,13 +35,22 @@
    entries: AgentReadEntry[]
    limited: boolean
    state?: AgentStatusState
@@ -612,12 +606,12 @@ index f2e196bba13..ca5efc9b369 100644
    waiting: (itemId: string) => boolean,
    readLive: LiveTextRead
  ): Promise<AgentReadJournalPage> {
-@@ -55,7 +73,68 @@ export async function readAgentJournalPage(
+@@ -59,7 +77,68 @@
            null
          )
        : page.items
--  const shown = pageEntries(items, page.hasOlder, request.limit, waiting)
-+  const shown = pageEntries(items, page.hasOlder, request.limit, waiting, request.includeIds === true)
+-  const shown = pageEntries(items, page.submissions, page.hasOlder, request.limit, waiting)
++  const shown = pageEntries(items, page.submissions, page.hasOlder, request.limit, waiting, request.includeIds === true)
 +  let newestOwnerRequest: string | null = null
 +  if (request.includeIds) {
 +    const owners = await ownerRequests(journal, page.items)
@@ -682,7 +676,7 @@ index f2e196bba13..ca5efc9b369 100644
    const state = journalTurnState(
      page.latestTurn,
      frame.acceptedUnopened === true,
-@@ -66,7 +145,144 @@ export async function readAgentJournalPage(
+@@ -70,7 +149,144 @@
          item.body.resolution.state === 'pending'
      )
    )
@@ -828,26 +822,26 @@ index f2e196bba13..ca5efc9b369 100644
  }
  
  type ShownEntries = { entries: AgentReadEntry[]; limited: boolean; newest?: AgentJournalRenderItem }
-@@ -75,7 +291,8 @@ function pageEntries(
-   items: readonly AgentJournalRenderItem[],
+@@ -80,7 +296,8 @@
+   submissions: readonly AgentJournalCardSubmission[],
    hasOlder: boolean,
    limit: number,
 -  waiting: (itemId: string) => boolean
 +  waiting: (itemId: string) => boolean,
 +  includeIds: boolean
  ): ShownEntries {
+   const returned = agentJournalCardReturnedItemIds(submissions)
    const page = new PageBudget(limit)
-   const newestFirst: AgentReadEntry[] = []
-@@ -87,7 +304,7 @@ function pageEntries(
-     ...(newest ? { newest } : {})
-   })
-   for (const item of items.toReversed()) {
+@@ -96,7 +313,7 @@
+     if (returned.has(item.itemId)) {
+       continue
+     }
 -    const entry = entryOf(item, waiting)
 +    const entry = entryOf(item, waiting, includeIds)
      if (entry) {
        if (!page.admit(entry)) {
          return shown(true)
-@@ -134,7 +351,8 @@ function journalTurnState(
+@@ -143,7 +360,8 @@
   *  too-large marker, said by Orca rather than the agent. */
  function entryOf(
    item: AgentJournalRenderItem,
@@ -857,7 +851,7 @@ index f2e196bba13..ca5efc9b369 100644
  ): AgentReadEntry | null {
    const entry: AgentReadEntry | null =
      item.body.kind === 'status' && item.body.presentation === 'history-item-too-large'
-@@ -143,7 +361,11 @@ function entryOf(
+@@ -152,7 +370,11 @@
    if (!entry) {
      return null
    }
@@ -921,20 +915,11 @@ index 4df475fa3c7..244068d48a7 100644
  }
  
 diff --git a/src/main/runtime/agent-conversations/agent-conversation-send-wait.test.ts b/src/main/runtime/agent-conversations/agent-conversation-send-wait.test.ts
-index 5d75a369eb5..1a1a0ad8629 100644
 --- a/src/main/runtime/agent-conversations/agent-conversation-send-wait.test.ts
 +++ b/src/main/runtime/agent-conversations/agent-conversation-send-wait.test.ts
-@@ -5,6 +5,7 @@ import { afterEach, expect, it, vi } from 'vitest'
- import { ORCHESTRATION_REPLAY_ONLY_CONTRACT_VERSION } from '../../../shared/orchestration/orchestration-runtime-capabilities'
- import { structuredAgentSessionMessageSendMutation } from '../../../shared/agent-session/requests/structured-agent-session-send-mutation'
- import type {
-+  AgentReadResult,
-   AgentSendReceipt,
-   AgentSendResult,
-   AgentWaitResult
-@@ -490,3 +491,28 @@ it('epoch fencing refuses an unadmitted retry after rewind, but replays an admit
-     journal.submissions.filter((entry) => entry.clientMessageId === checkpointB.chat.operationId)
-   ).toHaveLength(1)
+@@ -701,3 +701,28 @@
+     state: 'done'
+   })
  })
 +
 +it('a send’s operation ID is the owner request a read with IDs returns, sent at once or queued', async () => {

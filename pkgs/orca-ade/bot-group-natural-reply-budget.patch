@@ -425,7 +425,7 @@ index 00000000000..c8897e14f26
 +  return structuredHostMock(await load<Record<string, unknown>>())
 +})
 +
-+vi.mock('./bot-group-follow-up-delivery', async (load) => {
++vi.mock('./groups/bot-group-follow-up-delivery', async (load) => {
 +  const { followUpDeliveryMock } = await import('./nix-bot-group-natural-host.test-fixture')
 +  return followUpDeliveryMock(await load<Record<string, unknown>>())
 +})

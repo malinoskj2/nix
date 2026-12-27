@@ -221,18 +221,18 @@ let
     ln -s ${lib.getExe hostTool} $out/gh
     ln -s ${lib.getExe hostTool} $out/glab
   '';
-  sourceCommit = "d0ea8932dcc60124d16507afa9c7b3b31a541d27";
+  sourceCommit = "d785a30f152398afcc3be6f59f7c3c41b3a38d4c";
   arch = stdenv.hostPlatform.node.arch;
 in
 stdenv.mkDerivation (finalAttrs: {
   pname = "orca-ade";
-  version = "1.4.323";
+  version = "1.4.324";
 
   src = fetchFromGitHub {
     owner = "stablyai";
     repo = "orca";
     tag = "v${finalAttrs.version}";
-    hash = "sha256-IwCqsyX2EAXpVjQjWRWd6rSr1pzyzGOZTA+C9+DVo3w=";
+    hash = "sha256-x0qtAYBlMTa4dF0PO0uSOf5FXogrzwun28onP6OWAzk=";
   };
 
   patches = [
@@ -275,6 +275,7 @@ stdenv.mkDerivation (finalAttrs: {
     ./worker-auto-name.patch
     ./worker-readiness-timing.patch
     ./tohru-host-opencode2.patch
+    ./worker-handoff.patch
   ];
 
   postPatch = ''
@@ -428,7 +429,7 @@ stdenv.mkDerivation (finalAttrs: {
     inherit pnpm;
     inherit (finalAttrs) env;
     fetcherVersion = 4;
-    hash = "sha256-OTwumytYntXJw7gtEBRI+dxYo64ptjzs/fRyEJidqkc=";
+    hash = "sha256-aczNhLp5TBwZ8xmj4qfeJeHIFcywXSquabgr31nO0qg=";
   };
 
   # The phone app draws a computer's pages from the bundle the computer serves, and refuses a
@@ -588,6 +589,7 @@ stdenv.mkDerivation (finalAttrs: {
       runHook preBuild
       pnpm exec vitest run --config config/vitest.config.ts \
         src/main/native-chat/nix-native-migration.test.ts \
+        src/main/acp/nix-worker-handoff.test.ts \
         src/main/runtime/rpc/methods/orchestration/messaging/nix-bot-note.test.ts \
         src/main/bots/nix-bot-role.test.ts \
         src/shared/bots/bot-wake-connection.test.ts \
@@ -718,7 +720,7 @@ stdenv.mkDerivation (finalAttrs: {
       {
         src = fetchurl {
           url = "https://github.com/stablyai/orca/releases/download/v${finalAttrs.version}/orca-ide_${finalAttrs.version}_amd64.deb";
-          hash = "sha256-6bnbND9VJd910k/CMmt+P3a30f8hfo51FCW2gbT2SWg=";
+          hash = "sha256-/lDjoDgcHZcB4CD8+LJYFdMW6Z8GvwnYa8davZxUAV8=";
         };
         nativeBuildInputs = [
           dpkg

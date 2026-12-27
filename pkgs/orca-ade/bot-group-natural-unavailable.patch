@@ -9,9 +9,9 @@ index 00000000000..f6f294704ca
 +import type { StructuredAgentSessionRequestFailure } from '../native-chat/agent-session-wire/observations/structured-agent-session-request-failures'
 +import { orchestrationMailNotice } from '../../shared/agent-session/journal/agent-session-message-source'
 +import { readChatRequestFailure } from '../runtime/orchestration/workers/turn-stops/chat-request-error-read'
-+import { requireStructuredHost } from './bot-chat-session'
++import { requireStructuredHost } from './chats/bot-chat-session'
 +import type { NaturalMemberSessions, NaturalUnavailable } from './bot-group-natural-availability'
-+import type { BotGroupRuntime } from './bot-group-runtime'
++import type { BotGroupRuntime } from './groups/bot-group-runtime'
 +
 +const READ_TIMEOUT_MS = 3_000
 +/** Nothing announces a sign-in, or a reset the provider didn't date, so each is tried again. */
@@ -395,7 +395,7 @@ index 441a6e3f16c..5792b3fcb0e 100644
 --- a/src/main/bots/bot-group-natural-dispatch.ts
 +++ b/src/main/bots/bot-group-natural-dispatch.ts
 @@ -4,6 +4,7 @@ import { deliverTurn } from './bot-group-delivery'
- import { withNamingReply } from './bot-group-mention-handoffs'
+ import { withNamingReply } from './groups/bot-group-mention-handoffs'
  import { canBotTakeNonDirectTurn } from './bot-group-natural-bids'
  import { PASS_DECISION } from './bot-group-natural-contract'
 +import { watchQueuedTurn } from './bot-group-natural-pass-over'
@@ -404,7 +404,7 @@ index 441a6e3f16c..5792b3fcb0e 100644
  import type { ParticipationSelectionSource } from './bot-group-participation-history-contract'
 @@ -18,8 +19,12 @@ import {
  } from './bot-group-natural-state'
- import { reserveGroupTurns } from './bot-group-turn-reservation'
+ import { reserveGroupTurns } from './groups/bot-group-turn-reservation'
  
 -/** Called when a dispatched speaker outlives the turn timeout. */
 -export type SpeakerTimedOut = (botId: string) => void
@@ -506,9 +506,9 @@ index 00000000000..223b2421a76
 +++ b/src/main/bots/bot-group-natural-pass-over.ts
 @@ -0,0 +1,215 @@
 +import type { Bot } from '../../shared/bot-types'
-+import type { BotGroupMessage, BotGroupTurn } from '../../shared/bots/bot-group'
++import type { BotGroupMessage, BotGroupTurn } from '../../shared/bots/groups/bot-group'
 +import { runKeyedSerializedOperation } from '../../shared/concurrency/keyed-serialized-operations'
-+import { isHostShuttingDown } from '../startup/quit/host-shutdown-state'
++import { isHostShuttingDown } from '../host/host-shutdown-state'
 +import {
 +  naturalUnavailableNotice,
 +  refusesDirectMention,
@@ -528,7 +528,7 @@ index 00000000000..223b2421a76
 +  formatIsoTimestamp,
 +  type ParticipationSelectionSource
 +} from './bot-group-participation-history-contract'
-+import { reserveGroupTurns } from './bot-group-turn-reservation'
++import { reserveGroupTurns } from './groups/bot-group-turn-reservation'
 +
 +type DispatchedTurn = {
 +  readonly message: BotGroupMessage
@@ -740,19 +740,6 @@ index 3764a173d46..4ad100b60c4 100644
  }
  
  export type NaturalCycleRun = {
-diff --git a/src/main/bots/bot-turn-ended.ts b/src/main/bots/bot-turn-ended.ts
-index 7fb18a695f6..962c2f2109f 100644
---- a/src/main/bots/bot-turn-ended.ts
-+++ b/src/main/bots/bot-turn-ended.ts
-@@ -174,7 +174,7 @@ export function botSessionHooks(runtime: OrcaRuntimeService): BotSessionHooks {
-     turnReplied: (sessionId, turnId, placed) => botTurnReplied(runtime, sessionId, turnId, placed),
-     requestFailed: (failure) => {
-       if (isBotGroupMemberSession(failure.sessionId)) {
--        runtimeBotGroups(runtime).natural.onSessionFailure(failure.sessionId)
-+        runtimeBotGroups(runtime).natural.onSessionFailure(failure.sessionId, failure)
-       }
-       void import('../runtime/rpc/methods/orchestration/messaging/bot-request-outcome')
-         .then(({ settleBotRequestFailure }) => settleBotRequestFailure(runtime, failure))
 diff --git a/src/main/bots/nix-bot-group-natural-availability-read.test.ts b/src/main/bots/nix-bot-group-natural-availability-read.test.ts
 new file mode 100644
 index 00000000000..017a9593def
@@ -778,7 +765,7 @@ index 00000000000..017a9593def
 +} from '../../shared/agent-session/failures/agent-session-failure'
 +import { agentJournalItemKey } from '../../shared/agent-session/journal/agent-session-journal-item-key'
 +import { createNaturalMemberSessions } from './bot-group-natural-availability-read'
-+import type { BotGroupRuntime } from './bot-group-runtime'
++import type { BotGroupRuntime } from './groups/bot-group-runtime'
 +
 +const holder: { host?: StructuredAgentSessionHost } = vi.hoisted(() => ({}))
 +vi.mock('./hosts/bot-structured-host', async (load) => ({
@@ -918,7 +905,7 @@ index 00000000000..d1cd8ab72c3
 @@ -0,0 +1,283 @@
 +import { setTimeout as sleep } from 'node:timers/promises'
 +import { afterEach, describe, expect, it, vi } from 'vitest'
-+import { sendBotGroupAutomationRun } from './bot-group-automation-run'
++import { sendBotGroupAutomationRun } from './groups/bot-group-automation-run'
 +import type { NaturalMemberSessions, NaturalUnavailable } from './bot-group-natural-availability'
 +import {
 +  cleanupHarnesses,
@@ -932,7 +919,7 @@ index 00000000000..d1cd8ab72c3
 +  return structuredHostMock(await load<Record<string, unknown>>())
 +})
 +
-+vi.mock('./bot-group-follow-up-delivery', async (load) => {
++vi.mock('./groups/bot-group-follow-up-delivery', async (load) => {
 +  const { followUpDeliveryMock } = await import('./nix-bot-group-natural-host.test-fixture')
 +  return followUpDeliveryMock(await load<Record<string, unknown>>())
 +})
@@ -1206,11 +1193,11 @@ index 80fc2b29ac9..38f5557933c 100644
 @@ -9,6 +9,7 @@ import { OrchestrationDb } from '../runtime/orchestration/db/orchestration-db'
  import type { OrcaRuntimeService } from '../runtime/orca-runtime'
  import { mintAgentSessionOperationId } from '../runtime/orchestration/mailbox/structured-pointer/structured-pointer-operation-id'
- import { noteBotGroupMemberReply } from './bot-group-latest'
+ import { noteBotGroupMemberReply } from './groups/bot-group-latest'
 +import type { NaturalMemberSessions } from './bot-group-natural-availability'
  import type { NaturalParticipationDecider } from './bot-group-natural-contract'
- import { runtimeBotGroups, type BotGroupRuntime } from './bot-group-runtime'
- import { makeTestBot } from './bot.test-fixture'
+ import { runtimeBotGroups, type BotGroupRuntime } from './groups/bot-group-runtime'
+ import { makeTestBot } from './core/bot.test-fixture'
 @@ -62,6 +63,9 @@ export function createHarness(options: {
    readonly bidConcurrency?: number
    readonly bidTimeoutMs?: number

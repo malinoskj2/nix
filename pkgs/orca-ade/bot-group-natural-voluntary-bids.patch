@@ -364,7 +364,7 @@ index 369e96cea96..400550376df 100644
    NaturalTurnSettleStatus
  } from './bot-group-natural-state'
 +import { recordNaturalBidDiagnostic } from './bot-group-natural-diagnostics'
- import type { BotGroupRuntime } from './bot-group-runtime'
+ import type { BotGroupRuntime } from './groups/bot-group-runtime'
  
  export type NaturalCycleEndReason =
 @@ -169,13 +170,20 @@ function decisionRecordFromBidOutcome(
@@ -448,7 +448,7 @@ index 925deeefa71..e5d6a458351 100644
 --- a/src/main/bots/bot-group-natural-participation.ts
 +++ b/src/main/bots/bot-group-natural-participation.ts
 @@ -1,4 +1,5 @@
- import { botGroupRoom, findBotGroupRoom, type BotGroup } from '../../shared/bots/bot-group'
+ import { botGroupRoom, findBotGroupRoom, type BotGroup } from '../../shared/bots/groups/bot-group'
 +import type { Bot } from '../../shared/bot-types'
  import type { AgentModelCatalogService } from '../native-chat/agent-model-catalog/agent-model-catalog-service-contract'
  import { getProfileUserDataPath } from '../orca-profiles/profile-storage-paths'
@@ -521,7 +521,7 @@ index 4c2ea9ad298..3764a173d46 100644
    BotGroupParticipationHistoryStore,
    ParticipationHistoryBotRef
  } from './bot-group-participation-history-store'
- import type { BotGroupRuntime } from './bot-group-runtime'
+ import type { BotGroupRuntime } from './groups/bot-group-runtime'
 +import type { VoluntaryScreen } from './bot-group-natural-voluntary'
  
  const MAX_REMEMBERED_MESSAGE_IDS = 200
@@ -767,7 +767,7 @@ index a2aedde9a84..91515edf93d 100644
 +++ b/src/main/bots/bot-group-participation-contract.ts
 @@ -3,6 +3,7 @@ import type { Bot, BotAgent } from '../../shared/bot-types'
  import type { BotRole } from '../../shared/bots/bot-role'
- import type { BotGroupMessage } from '../../shared/bots/bot-group-schema'
+ import type { BotGroupMessage } from '../../shared/bots/groups/bot-group-schema'
  import { lazyZodSchema } from '../../shared/schema/lazy-zod-schema'
 +import { sliceAtCodeUnitLimit } from '../../shared/text/surrogate-safe-text-slice'
  
@@ -960,7 +960,7 @@ index f4f78960d1a..27ff55ca9db 100644
 --- a/src/main/bots/bot-group-participation-prompt.ts
 +++ b/src/main/bots/bot-group-participation-prompt.ts
 @@ -1,5 +1,8 @@
- import { botGroupTurnReplyText } from '../../shared/bots/bot-group-schema'
+ import { botGroupTurnReplyText } from '../../shared/bots/groups/bot-group-schema'
 -import { sliceAtCodeUnitLimit } from '../../shared/text/surrogate-safe-text-slice'
 +import {
 +  sliceAtCodeUnitLimit,
@@ -1354,14 +1354,14 @@ index 00000000000..b855bac61fe
 +  type TestHarness
 +} from './nix-bot-group-natural.test-fixture'
 +import { mockHost } from './nix-bot-group-natural-host.test-fixture'
-+import { makeTestBot } from './bot.test-fixture'
++import { makeTestBot } from './core/bot.test-fixture'
 +
 +vi.mock('./hosts/bot-structured-host', async (load) => {
 +  const { structuredHostMock } = await import('./nix-bot-group-natural-host.test-fixture')
 +  return structuredHostMock(await load<Record<string, unknown>>())
 +})
 +
-+vi.mock('./bot-group-follow-up-delivery', async (load) => {
++vi.mock('./groups/bot-group-follow-up-delivery', async (load) => {
 +  const { followUpDeliveryMock } = await import('./nix-bot-group-natural-host.test-fixture')
 +  return followUpDeliveryMock(await load<Record<string, unknown>>())
 +})

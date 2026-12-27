@@ -1075,7 +1075,7 @@ index 00000000000..22812ab91c8
 +  afterEach(() => db.close())
 +
 +  function takenQuestion(): string {
-+    const admitted = db.admitBotRequest({
++    const admitted = db.botRequests.admitBotRequest({
 +      rootKey: 'a',
 +      fromBotId: 'ranger',
 +      toBotId: 'docs',
@@ -1085,7 +1085,7 @@ index 00000000000..22812ab91c8
 +      message: { from: 'orca_session_id:asker', to: HANDLE, subject: 'q', type: 'question' }
 +    })
 +    const id = admitted.kind === 'sent' ? admitted.message.id : ''
-+    db.markAsRead([id], { kind: 'terminal', handle: HANDLE })
++    db.inbox.markAsRead([id], { kind: 'terminal', handle: HANDLE })
 +    return id
 +  }
 +
@@ -1095,7 +1095,7 @@ index 00000000000..22812ab91c8
 +      db,
 +      facts,
 +      (notice) => {
-+        db.recordBotRequestOutcome(notice.messageId, 'unanswered')
++        db.botRequestOutcomes.recordBotRequestOutcome(notice.messageId, 'unanswered')
 +        return 'told'
 +      },
 +      TAKER
@@ -1104,13 +1104,13 @@ index 00000000000..22812ab91c8
 +
 +  it('holds the question while mail waits to be typed into the agent', async () => {
 +    takenQuestion()
-+    db.insertMessage({ from: 'term_worker', to: HANDLE, subject: 'status', body: 'b' })
++    db.messages.insertMessage({ from: 'term_worker', to: HANDLE, subject: 'status', body: 'b' })
 +    expect(await told()).toEqual([])
 +  })
 +
 +  it('tells the asker when the agent exited to its shell, since that mail is never typed', async () => {
 +    const id = takenQuestion()
-+    db.insertMessage({ from: 'term_worker', to: HANDLE, subject: 'status', body: 'b' })
++    db.messages.insertMessage({ from: 'term_worker', to: HANDLE, subject: 'status', body: 'b' })
 +    takesInput = false
 +    expect(await told()).toEqual([id])
 +  })
@@ -1522,13 +1522,13 @@ index 00000000000..1f5c593b94f
 +  taskId: string,
 +  worker: { handle: string; paneKey: string } = { handle: 'term_worker', paneKey: WORKER_PANE }
 +): Promise<string> {
-+  const started = db.createStartingWorkerDispatch({
++  const started = db.workerStarts.createStartingWorkerDispatch({
 +    creator: { kind: 'system' },
 +    maxDepth: Number.MAX_SAFE_INTEGER,
 +    taskId,
 +    startOptions: {}
 +  })
-+  db.prepareStartingWorkerAuthority({
++  db.workerAuthority.prepareStartingWorkerAuthority({
 +    dispatchId: started.dispatch.id,
 +    handle: worker.handle,
 +    paneKey: worker.paneKey,
@@ -1537,7 +1537,7 @@ index 00000000000..1f5c593b94f
 +    effects: [],
 +    setupState: 'not_applicable'
 +  })
-+  db.markWorkerDispatchReady(started.dispatch.id)
++  db.workerDispatches.markWorkerDispatchReady(started.dispatch.id)
 +  await call('orchestration.send', {
 +    from: worker.handle,
 +    subject: 'Done',
@@ -1932,7 +1932,7 @@ index 00000000000..0cf10712c4b
 +) {
 +  // Each release of the worker's binding frees its handle.
 +  const forget = vi.spyOn(structuredWorkerIdentities, 'forget')
-+  const started = db.createStartingWorkerDispatch({
++  const started = db.workerStarts.createStartingWorkerDispatch({
 +    creator: {
 +      kind: 'session',
 +      orcaSessionId: testOrcaSessionId(COORDINATOR),
@@ -1949,7 +1949,7 @@ index 00000000000..0cf10712c4b
 +    dispatchId: started.dispatch.id,
 +    person: 'owner'
 +  })
-+  db.prepareStartingWorkerAuthority({
++  db.workerAuthority.prepareStartingWorkerAuthority({
 +    dispatchId: started.dispatch.id,
 +    handle: identity.handle,
 +    paneKey: identity.paneKey,
@@ -1960,7 +1960,7 @@ index 00000000000..0cf10712c4b
 +    setupState: 'not_applicable',
 +    terminalOwnership: 'created'
 +  })
-+  db.markWorkerDispatchReady(started.dispatch.id)
++  db.workerDispatches.markWorkerDispatchReady(started.dispatch.id)
 +  if (settle === 'abandon') {
 +    await call(
 +      'orchestration.workerAbandon',
@@ -1992,7 +1992,7 @@ index 00000000000..0cf10712c4b
 +    const { taskId } = await coordinatorRunAndTask()
 +    const { identity, firstDispatchId } = await finishedStructuredWorker(taskId)
 +    const worker = connectionFor(identity.sessionId)
-+    expect(db.keepWorkerTerminalOpen(identity.paneKey)).toBe(1)
++    expect(db.terminalListing.keepWorkerTerminalOpen(identity.paneKey)).toBe(1)
 +
 +    const followUp = await followUpTask()
 +    const started = call(
@@ -2005,7 +2005,7 @@ index 00000000000..0cf10712c4b
 +    const dispatchId = String((await started).dispatchId)
 +    expect(await reportDone(identity.sessionId, followUp, dispatchId)).toMatchObject({ ok: true })
 +
-+    expect(db.getWorkerTerminalResourceByOwner(dispatchId)).toMatchObject({
++    expect(db.workerTerminals.getWorkerTerminalResourceByOwner(dispatchId)).toMatchObject({
 +      prior_owner_dispatch_ids: JSON.stringify([firstDispatchId]),
 +      release_state: 'retained',
 +      retained_reason: 'user_kept',
@@ -2036,10 +2036,10 @@ index 00000000000..0cf10712c4b
 +        )
 +      }
 +    })
-+    db.keepWorkerTerminalOpen(identity.paneKey)
++    db.terminalListing.keepWorkerTerminalOpen(identity.paneKey)
 +    expect(await dispatch()).toMatchObject({ ok: false, error: { code: 'invalid_argument' } })
 +    expect(worker.turns).toHaveLength(0)
-+    expect(db.getWorkerTerminalResourceByOwner(firstDispatchId)).toBeDefined()
++    expect(db.workerTerminals.getWorkerTerminalResourceByOwner(firstDispatchId)).toBeDefined()
 +  })
 +})
 +
@@ -2073,7 +2073,7 @@ index 00000000000..0cf10712c4b
 +    await openChat(COORDINATOR)
 +    const { taskId } = await coordinatorRunAndTask()
 +    const { identity, firstDispatchId } = await finishedStructuredWorker(taskId)
-+    expect(db.keepWorkerTerminalOpen(identity.paneKey)).toBe(1)
++    expect(db.terminalListing.keepWorkerTerminalOpen(identity.paneKey)).toBe(1)
 +    const worker = connectionFor(identity.sessionId)
 +    structuredWorkerIdentities.clear()
 +
@@ -2085,7 +2085,7 @@ index 00000000000..0cf10712c4b
 +      const receipt = await pending
 +      const dispatchId = String(receipt.dispatchId)
 +      expect(receipt).toMatchObject({ delivery: 'follow_up', followUpOf: previous })
-+      expect(JSON.parse(db.getWorkerDispatch(dispatchId)!.start_options)).toMatchObject({
++      expect(JSON.parse(db.workerDispatches.getWorkerDispatch(dispatchId)!.start_options)).toMatchObject({
 +        agent: null
 +      })
 +      const projected = await readSessionWorkers(runtime, COORDINATOR)
@@ -2117,7 +2117,7 @@ index 00000000000..0cf10712c4b
 +      expect(
 +        (await readSessionWorkers(runtime, COORDINATOR)).every((row) => row.state === 'completed')
 +      ).toBe(true)
-+      expect(db.getWorkerTerminalResourceByOwner(dispatchId)).toMatchObject({
++      expect(db.workerTerminals.getWorkerTerminalResourceByOwner(dispatchId)).toMatchObject({
 +        retained_reason: 'user_kept',
 +        auto_release_at: null
 +      })
@@ -2158,7 +2158,7 @@ index 00000000000..0cf10712c4b
 +    expect(steered).toMatchObject({
 +      message: { to_handle: `dispatch:${String(followUp.dispatchId)}` }
 +    })
-+    expect(db.getDispatchContextById(String(followUp.dispatchId))).toMatchObject({
++    expect(db.dispatches.getDispatchContextById(String(followUp.dispatchId))).toMatchObject({
 +      follow_up_of_dispatch_id: firstDispatchId,
 +      assignee_orca_session_id: identity.sessionId
 +    })
@@ -2217,7 +2217,7 @@ index 00000000000..0cf10712c4b
 +        expect.objectContaining({ followUp: { of: firstDispatchId, reopened: true } })
 +      ])
 +    }, WAIT)
-+    expect(db.getWorkerTerminalResourceByOwner(String((await followUp).dispatchId))).toMatchObject({
++    expect(db.workerTerminals.getWorkerTerminalResourceByOwner(String((await followUp).dispatchId))).toMatchObject({
 +      terminal_handle: identity.handle,
 +      ownership_state: 'owned'
 +    })
@@ -2276,10 +2276,10 @@ index 00000000000..0cf10712c4b
 +      await settleTurn(identity.sessionId, 2)
 +
 +      const followUp = getFollowUpDispatch(db, firstDispatchId)!
-+      const unread = db.getUnreadMessages(`dispatch:${followUp.id}`)
++      const unread = db.inbox.getUnreadMessages(`dispatch:${followUp.id}`)
 +      expect(unread).toEqual([expect.objectContaining({ subject: 'Follow-up', body: 'and the docs' })])
 +      expect(pointer).toContain(unread[0]!.id)
-+      expect(db.getUnreadMessages(`dispatch:${firstDispatchId}`)).toEqual([])
++      expect(db.inbox.getUnreadMessages(`dispatch:${firstDispatchId}`)).toEqual([])
 +    } finally {
 +      reply.resolve()
 +    }
@@ -2361,9 +2361,9 @@ index 00000000000..685dc559caa
 +  expect(JSON.stringify(receipt.nextCommands)).toContain('worker-show')
 +  expect(JSON.stringify(receipt.nextCommands)).toContain('worker-abandon')
 +  const dispatchId = String(receipt.dispatchId)
-+  expect(db.getWorkerDispatch(dispatchId)?.state).toBe('start_unknown')
++  expect(db.workerDispatches.getWorkerDispatch(dispatchId)?.state).toBe('start_unknown')
 +  const worker = codex.connections.at(-1)!
-+  const sessionId = db.getDispatchContextById(dispatchId)?.assignee_orca_session_id
++  const sessionId = db.dispatches.getDispatchContextById(dispatchId)?.assignee_orca_session_id
 +  if (!sessionId) {
 +    throw new Error('minted worker session missing')
 +  }

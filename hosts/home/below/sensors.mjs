@@ -75,6 +75,16 @@ export function appendSample(store, now, sample) {
   });
 }
 
+export function expireSensors(store, now, retention) {
+  for (const name of readdirSync(store)) {
+    const id = /^sensors_(\d{11})\.jsonl$/.exec(name)?.[1];
+    if (!id || !expired(id, now, retention)) continue;
+    const path = `${store}/${name}`;
+    const stat = ifMissing(() => lstatSync(path), null);
+    if (stat?.isFile() && stat.nlink === 1 && stat.uid === process.getuid()) unlinkSync(path);
+  }
+}
+
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   const [, , store, nvidiaSmi, retention] = process.argv;
   const timestamp = Date.now();
@@ -82,11 +92,5 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   appendSample(store, now, {
     timestamp: new Date(timestamp).toISOString(), temperatures: temperatures(), gpus: gpus(nvidiaSmi),
   });
-  for (const name of readdirSync(store)) {
-    const id = /^sensors_(\d{11})\.jsonl$/.exec(name)?.[1];
-    if (!id || !expired(id, now, Number(retention))) continue;
-    const path = `${store}/${name}`;
-    const stat = ifMissing(() => lstatSync(path), null);
-    if (stat?.isFile() && stat.nlink === 1 && stat.uid === process.getuid()) unlinkSync(path);
-  }
+  expireSensors(store, now, Number(retention));
 }

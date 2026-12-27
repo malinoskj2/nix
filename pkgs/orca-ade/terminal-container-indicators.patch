@@ -100,82 +100,43 @@ index 00000000000..3090be92589
 +
 +})
 diff --git a/src/main/runtime/terminal/output/terminal-side-effects.ts b/src/main/runtime/terminal/output/terminal-side-effects.ts
-index 439c6d00a9f..608bc37abaf 100644
 --- a/src/main/runtime/terminal/output/terminal-side-effects.ts
 +++ b/src/main/runtime/terminal/output/terminal-side-effects.ts
-@@ -128,4 +128,4 @@ export class TerminalSideEffects {
--  /** Title-only replay batch for renderer (re)attach — the no-attention-replay
-+  /** Title and container replay batch for renderer (re)attach — the no-attention-replay
-    *  rule: snapshots restore title state, never historical bells/completions. */
-   titleSnapshot(ptyId: string): TerminalSideEffectBatch | null {
-     const tracker = this.host.trackers().get(ptyId)?.tracker
-@@ -138,7 +138,8 @@ export class TerminalSideEffects {
-       recordTitle && (normalizedTitle === null || !isCursorNativeAgentTitle(recordTitle))
+@@ -154,6 +154,8 @@
          ? recordTitle
          : null
--    if (normalizedTitle === null && !rawTitle) {
+     const facts: TerminalSideEffectFact[] = []
 +    const containerName = tracker?.getContainerName()
-+    if (normalizedTitle === null && !rawTitle && !tracker) {
-       return null
-     }
-     return {
-@@ -146,11 +147,18 @@ export class TerminalSideEffects {
-       seq: this.host.getOutputSequence(ptyId),
-       replay: true,
-       facts: [
--        {
--          kind: 'title',
--          normalizedTitle: normalizedTitle ?? normalizeTerminalTitle(rawTitle!),
--          rawTitle: rawTitle ?? normalizedTitle!
--        }
-+        ...(containerName !== undefined
-+          ? [{ kind: 'container' as const, name: containerName }]
-+          : []),
-+        ...(normalizedTitle !== null || rawTitle
-+          ? [
-+              {
-+                kind: 'title' as const,
-+                normalizedTitle: normalizedTitle ?? normalizeTerminalTitle(rawTitle!),
-+                rawTitle: rawTitle ?? normalizedTitle!
-+              }
-+            ]
-+          : [])
-       ],
-       ...this.host.paneOf(ptyId)
-     }
-diff --git a/src/main/runtime/terminal/output/terminal-title-tracker.ts b/src/main/runtime/terminal/output/terminal-title-tracker.ts
-index 4e319d39672..41f30b2f7c0 100644
---- a/src/main/runtime/terminal/output/terminal-title-tracker.ts
-+++ b/src/main/runtime/terminal/output/terminal-title-tracker.ts
-@@ -122,6 +122,9 @@ export abstract class OrcaRuntimeWithGetUnpersistedTrackedTitleForPty extends Or
-     }
-     const tracker = createTerminalTitleTracker(
++    if (containerName !== undefined) facts.push({ kind: 'container', name: containerName })
+     if (normalizedTitle !== null || rawTitle) {
+       facts.push({
+         kind: 'title',
+diff --git a/src/main/runtime/terminal/output/terminal-title-trackers.ts b/src/main/runtime/terminal/output/terminal-title-trackers.ts
+--- a/src/main/runtime/terminal/output/terminal-title-trackers.ts
++++ b/src/main/runtime/terminal/output/terminal-title-trackers.ts
+@@ -83,6 +83,7 @@
+     const record = (fact: TerminalSideEffectFact) => this.recordFact(ptyId, fact)
+     return createTerminalTitleTracker(
        {
-+        onContainerReport: (name) => {
-+          this.terminalSideEffects.record(ptyId, { kind: 'container', name })
-+        },
-         onTitle: (normalizedTitle, rawTitle, meta) => {
-           const live = this.ptyTitleTrackersByPtyId.get(ptyId)
-           const gateKey = this.makeDecorativeTitleGateKey(rawTitle, normalizedTitle)
-diff --git a/src/main/runtime/terminal/output/terminal-transient-facts.ts b/src/main/runtime/terminal/output/terminal-transient-facts.ts
-index 6e76307517f..1002933f216 100644
---- a/src/main/runtime/terminal/output/terminal-transient-facts.ts
-+++ b/src/main/runtime/terminal/output/terminal-transient-facts.ts
-@@ -113,6 +113,15 @@ export abstract class OrcaRuntimeWithEmitDaemonPtyTransientFact extends OrcaRunt
-    *  between chunks, so terminalSideEffects emits it immediately. */
++        onContainerReport: (name) => record({ kind: 'container', name }),
+         onTitle: (normalized, raw, meta) => this.observeTitle(ptyId, normalized, raw, meta),
+         onAgentBecameWorking: () => {
+           mail.orchestrationMailboxPointerDelivery.holds.agentTurnChanged(ptyId)
+diff --git a/src/main/runtime/terminal/output/pty-output-ingestion-part.ts b/src/main/runtime/terminal/output/pty-output-ingestion-part.ts
+--- a/src/main/runtime/terminal/output/pty-output-ingestion-part.ts
++++ b/src/main/runtime/terminal/output/pty-output-ingestion-part.ts
+@@ -98,6 +98,12 @@
    emitDaemonPtyTransientFact(ptyId: string, fact: PtyTransientFact): void {
+     const { terminalSideEffects } = this.deps.output
      switch (fact.kind) {
 +      case 'container': {
-+        const tracker = this.ptyTitleTrackersByPtyId.get(ptyId)?.tracker
-+        if (tracker) {
-+          tracker.reportContainerName(fact.name)
-+        } else {
-+          this.terminalSideEffects.record(ptyId, fact)
-+        }
++        const tracker = this.deps.output.titleTrackers.get(ptyId)?.tracker
++        if (tracker) tracker.reportContainerName(fact.name)
++        else terminalSideEffects.record(ptyId, fact)
 +        return
 +      }
-       case 'bell':
-         this.terminalSideEffects.record(ptyId, { kind: 'bell' })
+       case 'command-finished':
+         this.shellCommandMarks.noteFinished(ptyId, fact.exitCode)
          return
 diff --git a/src/renderer/src/components/TerminalContainerBadge.fixture.tsx b/src/renderer/src/components/TerminalContainerBadge.fixture.tsx
 new file mode 100644
@@ -470,7 +431,6 @@ index 148753c68d0..bfe4fd46cea 100644
    activityStatus,
    shell,
 diff --git a/src/renderer/src/components/terminal-pane/pty-transport/output/terminal-side-effect-facts-handler.ts b/src/renderer/src/components/terminal-pane/pty-transport/output/terminal-side-effect-facts-handler.ts
-index c13db1c2db5..4984808955c 100644
 --- a/src/renderer/src/components/terminal-pane/pty-transport/output/terminal-side-effect-facts-handler.ts
 +++ b/src/renderer/src/components/terminal-pane/pty-transport/output/terminal-side-effect-facts-handler.ts
 @@ -1,3 +1,4 @@
@@ -478,7 +438,7 @@ index c13db1c2db5..4984808955c 100644
  /** One fact consumer per local-main/SSH PTY, mounted or parked. Never-consumed PTYs drop attention facts; recently unregistered consumers alone open a bounded handoff buffer. */
  import type { AgentIdleEdgeMeta } from '../../../../../../shared/terminal/output/terminal-output-side-effects'
  import type { GlobalSettings } from '../../../../../../shared/settings/global-settings-types'
-@@ -238,6 +239,7 @@ export function dispatchTerminalSideEffectBatches(
+@@ -251,6 +252,7 @@
    batches: readonly TerminalSideEffectBatch[]
  ): void {
    applyBatches(batches, (batch) => {
@@ -486,7 +446,7 @@ index c13db1c2db5..4984808955c 100644
      const entry = consumersByPtyId.get(batch.ptyId)
      if (!entry) {
        bufferSideEffectHandoffBatch(batch)
-@@ -270,7 +272,16 @@ function ensureSideEffectChannelSubscription(): void {
+@@ -279,7 +281,16 @@
    if (typeof onSideEffect !== 'function') {
      return
    }
@@ -503,8 +463,8 @@ index c13db1c2db5..4984808955c 100644
 +  }
  }
  
- export type TerminalSideEffectFactConsumerOptions = {
-@@ -305,6 +316,7 @@ export function registerTerminalSideEffectFactConsumer(
+ type TerminalSideEffectFactConsumerOptions = {
+@@ -315,6 +326,7 @@
          .then((batch) => {
            // Slow replay applies only while this registration remains current.
            if (batch && consumersByPtyId.get(options.ptyId) === entry) {

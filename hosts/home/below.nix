@@ -7,7 +7,8 @@
 let
   cfg = config.services.below;
   interval = 1;
-  retention = 7 * 24 * 60 * 60;
+  localRetention = 86400;
+  archiveRetention = 7 * 86400;
   node = lib.getExe pkgs.nodejs-slim;
   helpers = builtins.path {
     name = "below-monitoring";
@@ -37,7 +38,7 @@ in
     };
     compression.enable = true;
     retention = {
-      time = retention;
+      time = localRetention;
       size = 32 * 1024 * 1024 * 1024;
     };
   };
@@ -82,7 +83,7 @@ in
       StateDirectory = "below-sensors";
       StateDirectoryMode = "0700";
       TimeoutStartSec = "4s";
-      ExecStart = "${node} ${helpers}/sensors.mjs ${sensors} ${config.hardware.nvidia.package.bin}/bin/nvidia-smi ${toString retention}";
+      ExecStart = "${node} ${helpers}/sensors.mjs ${sensors} ${config.hardware.nvidia.package.bin}/bin/nvidia-smi ${toString localRetention}";
     };
   };
   systemd.timers.below-sensors = {
@@ -107,7 +108,7 @@ in
         "-${sensors}"
       ];
       TimeoutStartSec = "45s";
-      ExecStart = "${node} ${helpers}/mirror.mjs ${localStore} ${sensors} /var/lib/below-mirror ${toString retention}";
+      ExecStart = "${node} ${helpers}/mirror.mjs ${localStore} ${sensors} /var/lib/below-mirror ${toString archiveRetention}";
     };
   };
   systemd.timers.below-mirror = {

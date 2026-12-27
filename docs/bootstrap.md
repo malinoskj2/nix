@@ -81,6 +81,19 @@ The switch is the `nixos-rebuild switch` above on a fresh install, or
 `nh os switch` once the flake is applied. Until that switch installs sbctl, run
 sbctl through `nix-shell -p sbctl`.
 
+### Steam library on the scratch SSD
+
+On `home`, `steam-scratch-library.service` creates `/mnt/scratch/SteamLibrary`
+only on the configured writable ext4 SSD. Check `findmnt -M /mnt/scratch` and
+`journalctl -b -u steam-scratch-library` before registering it. An absent
+drive, a symlink, or an existing directory Jesse cannot use requires attention.
+
+In Jesse's desktop Steam client, open **Settings → Storage**. If the path is
+absent, use **Add Drive** and choose `/mnt/scratch/SteamLibrary` as the folder.
+Keep the current default. Steam owns its library list and saves the selection.
+After Steam next reopens, check that both locations appear and the new one is
+selectable in the install dialog. Cancel before installing anything.
+
 ### `home`: SSH into agent sandboxes
 
 `~/.ssh/config` is hand-written, and Home Manager puts the `sandbox-*` host

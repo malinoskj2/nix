@@ -64,7 +64,7 @@ index 00000000000..5fa740dbbf2
 --- /dev/null
 +++ b/src/main/bots/bot-group-participation-agy-sandbox.ts
 @@ -0,0 +1,21 @@
-+import { savedChatAuthOverridesAgyHost } from '../antigravity/antigravity-chat-route'
++import { savedChatAuthOverridesAgyHost } from '../antigravity/chat/antigravity-chat-route'
 +
 +/** Orca's sandbox launcher reads this to start a participation container: a fresh, throwaway
 + *  container whose home holds only the sandbox's agy login, with no workspace, bot home, Orca data,
@@ -866,7 +866,7 @@ index 00000000000..c2c19d918a1
 +import * as z from 'zod'
 +import type { Bot, BotAgent } from '../../shared/bot-types'
 +import type { BotRole } from '../../shared/bots/bot-role'
-+import type { BotGroupMessage } from '../../shared/bots/bot-group-schema'
++import type { BotGroupMessage } from '../../shared/bots/groups/bot-group-schema'
 +import { lazyZodSchema } from '../../shared/schema/lazy-zod-schema'
 +
 +export const PARTICIPATION_INTENTS = ['answer', 'listen', 'pass'] as const
@@ -2005,7 +2005,7 @@ index 00000000000..5cd09019236
 --- /dev/null
 +++ b/src/main/bots/bot-group-participation-prompt.ts
 @@ -0,0 +1,266 @@
-+import { botGroupTurnReplyText } from '../../shared/bots/bot-group-schema'
++import { botGroupTurnReplyText } from '../../shared/bots/groups/bot-group-schema'
 +import { sliceAtCodeUnitLimit } from '../../shared/text/surrogate-safe-text-slice'
 +import type {
 +  DecideParticipationInput,
@@ -3080,7 +3080,7 @@ index 00000000000..065c4e811ef
 +import { join } from 'node:path'
 +import { describe, expect, it } from 'vitest'
 +import type { BotAgent } from '../../shared/bot-types'
-+import { BOT_AGENTS } from '../../shared/bots/bot-agents'
++import { BOT_AGENTS } from '../../shared/bots/core/bot-agents'
 +import { botParticipationAvailable } from '../../shared/bots/bot-participation'
 +import { ORCA_AGENT_HOOKS_DISABLED_ENV } from '../../shared/agent-hook-listener/transport/agent-hook-suppression-env'
 +import {
@@ -4572,37 +4572,6 @@ index 00000000000..b462e344168
 +    }
 +  })
 +})
-diff --git a/src/renderer/src/components/settings/bots/BotGeneralSettings.tsx b/src/renderer/src/components/settings/bots/BotGeneralSettings.tsx
-index eb70bfd295a..9fd73a66ee5 100644
---- a/src/renderer/src/components/settings/bots/BotGeneralSettings.tsx
-+++ b/src/renderer/src/components/settings/bots/BotGeneralSettings.tsx
-@@ -7,6 +7,7 @@ import { useBotAgentMenu } from '@/components/bots/use-bot-agent-choices'
- import { useAgentLaunchPickerInventory } from '@/components/agent/use-agent-launch-picker-inventory'
- import { BotAgentLaunchPicker, type BotAgentSetup } from '@/components/bots/BotAgentLaunchPicker'
- import { keptSetupCatalog } from '../../../../../shared/agent-launch/picker/agent-launch-kept-setup-catalog'
-+import { botParticipationAvailable } from '../../../../../shared/bots/bot-participation'
- import { BotParticipationSettings } from './BotParticipationSettings'
- import {
-   botDefaultPermissionBadgeLabel,
-@@ -96,11 +97,13 @@ export function BotAgentSettings({ bot, update }: { bot: Bot; update: Update }):
-           />
-         </div>
-       </SettingsInsetGroup>
--      <BotParticipationSettings
--        bot={bot}
--        update={update}
--        discoveredCatalog={participationCatalog}
--      />
-+      {botParticipationAvailable(bot.agent) ? (
-+        <BotParticipationSettings
-+          bot={bot}
-+          update={update}
-+          discoveredCatalog={participationCatalog}
-+        />
-+      ) : null}
-     </>
-   )
- }
 diff --git a/src/shared/bots/bot-participation.ts b/src/shared/bots/bot-participation.ts
 index 6482309ca01..1c5fc857cff 100644
 --- a/src/shared/bots/bot-participation.ts

@@ -15,6 +15,8 @@ description: Place, launch and close out Orca worktrees and the worker agents in
 
 - Use the `orchestration` skill when workers report back, and `orca-cli` for a handoff with nothing expected back. Load the session CLI's version-matched guide and its child-worktree placement reference first, and let Orca create and launch the workspaces.
 - Use the coordinating agent's harness unless I name another.
+- For OpenCode workers, create the workspace first and use `--agent opencode --model local-basalt/qwen4-35b-a3b-aktor-12g` there unless I name another provider/model. The `opencode2` chat alias can lose a worker's model on older Orca releases. Check the effective session model and the provider on the first assistant message when available. A missing or different selection is a blocker. Never retry without a model.
+- In a dispatched worker, ask through `orchestration ask` and end the turn. A cancelled local question or failed delivery grants no permission. Escalate delivery failures to the coordinator.
 - Pass an explicit child model and state it in the spec, even when defaults are inherited. Use Codex `--model gpt-6.3-astra` with `--effort medium`, `high` or `xhigh` according to difficulty for coding and non-coding work alike. For Claude use `--model 'claude-opus-5-6[1m]' --effort medium` for code and `--model claude-sonnet-5-5` otherwise. A model or effort the task names wins.
 - For independent top-level Codex cards use the same Astra effort range and pass both flags explicitly. For other harnesses inherit the active model and effort when the harness matches, otherwise use its configured defaults. Explicit task choices take precedence.
 - Check every worker has an Orca-managed agent session attached to its card, so I can follow it. If Orca can't launch a worker, report it; never substitute an internal subagent silently.
@@ -28,6 +30,8 @@ description: Place, launch and close out Orca worktrees and the worker agents in
 - Card placement and Git ancestry are separate. Independent cards use the project's default base unless I ask for a base or stacked work. Workers on the current feature use the feature's branch as their base when they need its commits. Infer all this without routine confirmation; ask only when the project or parent can't be resolved.
 
 ## Closeout
+
+Unreadable Zword servers can hold a checkout on the host or in a container. Let the owning sessions finish normally and repeat the preview from the original Run once the servers have exited. A parent's working directory or a PID namespace never clears a blocker.
 
 - The original coordinator owns cleanup of one-offs created by that Run. Work from outside the target. Leave main checkouts, long-lived cards, parent cards, keep-open requests and worktrees needed by active or paused work alone. Wait for any shared approvals and finish every dependency first. Workers leave dependencies installed.
 - After a successful live `repo-land` or `nix-land`, use the exact full SHA passed to `--expect` and the full SHA from the final `LANDED` line. For a completed bot item run `item-close NUMBER --landed DISPATCH repo-land EXPECT_SHA LANDED_SHA` in the original coordinator chat, substituting `nix-land` for Nix. Name the completed linked Dispatch for just that checkout. Repeat per eligible landing. Never infer success from `CHECKED`, a push, a branch tip, or a failed switch. Keep the local branch.

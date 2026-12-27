@@ -1,0 +1,570 @@
+diff --git a/src/shared/orchestration/workers/nix-worker-handoff.ts b/src/shared/orchestration/workers/nix-worker-handoff.ts
+new file mode 100644
+--- /dev/null
++++ b/src/shared/orchestration/workers/nix-worker-handoff.ts
+@@ -0,0 +1,20 @@
++export const localOpenCodeModel = 'local-basalt/qwen4-35b-a3b-aktor-12g'
++
++export function openCodeWorkerModel(agent: string | undefined, model?: string): string | undefined {
++  if (agent === 'opencode2') {
++    throw new Error('Use --agent opencode --model provider/model in an existing workspace. The opencode2 alias cannot pin a worker model.')
++  }
++  if (agent !== 'opencode') return model
++  const selected = model ?? localOpenCodeModel
++  if (!/^[^/\s#]+\/[^\s#]+(?:#[^\s#]+)?$/.test(selected)) {
++    throw new Error('OpenCode workers need a provider-qualified --model.')
++  }
++  return selected
++}
++
++export function workerModelMatches(
++  expected: string | undefined,
++  observed: string | undefined
++): boolean {
++  return Boolean(expected && observed && expected === observed)
++}
+diff --git a/src/main/runtime/rpc/methods/orchestration/worker/start/launch/worker-opencode-model-preflight.ts b/src/main/runtime/rpc/methods/orchestration/worker/start/launch/worker-opencode-model-preflight.ts
+--- a/src/main/runtime/rpc/methods/orchestration/worker/start/launch/worker-opencode-model-preflight.ts
++++ b/src/main/runtime/rpc/methods/orchestration/worker/start/launch/worker-opencode-model-preflight.ts
+@@ -1,8 +1,8 @@
++import { openCodeWorkerModel } from '../../../../../../../../shared/orchestration/workers/nix-worker-handoff'
+ import {
+   prepareFederationConfiguredWorkerStart,
+   resolveWorkerConfiguredAgentParams
+ } from './worker-configured-agent-preflight'
+-import { formatDroppedInheritedLaunchWarning } from './worker-launch-preferences'
+ import {
+   prepareLocalWorkerStart,
+   type prepareFederationAttachmentWorkerStart
+@@ -44,51 +44,37 @@
+   resolveTarget: () => Promise<{ repo?: string; worktree?: string }>
+ }) {
+   const { createsWorktree, existingWorktree, targetLabel, runtime, resolveTarget } = args
+-  const launchParams = await refuseUnmatchedWorkerSelector(targetLabel, () =>
++  const resolved = await refuseUnmatchedWorkerSelector(targetLabel, () =>
+     resolveWorkerConfiguredAgentParams(runtime.parts.workers, args.params, resolveTarget)
+   )
+-  let openCodeModelLaunchSupported = false
+-  let probeDropWarning: string | undefined
+-  if (
+-    args.reopensTerminal &&
+-    launchParams.agent === 'opencode' &&
+-    (launchParams.model || launchParams.effort)
+-  ) {
+-    // A follow-up's model and effort are always inherited, so they drop rather than refuse.
+-    probeDropWarning = formatDroppedInheritedLaunchWarning(
+-      launchParams,
+-      OPENCODE_RESUME_PREFERENCES_REFUSAL
+-    )
+-  } else if (!createsWorktree && launchParams.agent === 'opencode' && launchParams.model) {
++  let launchParams = resolved
++  if (resolved.agent === 'opencode' || resolved.agent === 'opencode2') {
++    if (args.reopensTerminal) {
++      throw new OrchestrationError('capability_unsupported', OPENCODE_RESUME_PREFERENCES_REFUSAL)
++    }
+     try {
+-      openCodeModelLaunchSupported = await refuseUnmatchedWorkerSelector(targetLabel, () =>
+-        probeWorkerOpenCodeModelLaunchSupport(runtime.parts.workers, launchParams, {
+-          worktree: existingWorktree
+-        })
+-      )
++      const model = openCodeWorkerModel(resolved.agent, resolved.model)
++      launchParams = { ...resolved, model, inheritedLaunchPreferences: false }
+     } catch (error) {
+-      if (
+-        launchParams.inheritedLaunchPreferences &&
+-        error instanceof OrchestrationError &&
+-        error.code === 'capability_unsupported'
+-      ) {
+-        probeDropWarning = formatDroppedInheritedLaunchWarning(launchParams, error.message)
+-      } else {
+-        throw error
+-      }
++      throw new OrchestrationError('invalid_argument', String(error))
+     }
+   }
++  const openCodeModelLaunchSupported =
++    !createsWorktree &&
++    launchParams.agent === 'opencode' &&
++    (await refuseUnmatchedWorkerSelector(targetLabel, () =>
++      probeWorkerOpenCodeModelLaunchSupport(runtime.parts.workers, launchParams, {
++        worktree: existingWorktree
++      })
++    ))
+   const prepared = await prepareLocalWorkerStart({
+-    params: probeDropWarning
+-      ? { ...launchParams, model: undefined, effort: undefined, inheritedLaunchPreferences: false }
+-      : launchParams,
++    params: launchParams,
+     createsWorktree,
+     runtime,
+     openCodeModelLaunchSupported,
+     listedEfforts: await readAntigravityListedEfforts(runtime, launchParams, resolveTarget)
+   })
+-  const warning = probeDropWarning ?? prepared.launch.warning
+-  return { ...prepared, ...(warning ? { warning } : {}) }
++  return { ...prepared, warning: prepared.launch.warning }
+ }
+ 
+ export async function prepareFederationWorkerLaunchOnHost(
+diff --git a/src/main/runtime/rpc/methods/orchestration/worker/start/launch/worker-launch-preferences.ts b/src/main/runtime/rpc/methods/orchestration/worker/start/launch/worker-launch-preferences.ts
+--- a/src/main/runtime/rpc/methods/orchestration/worker/start/launch/worker-launch-preferences.ts
++++ b/src/main/runtime/rpc/methods/orchestration/worker/start/launch/worker-launch-preferences.ts
+@@ -129,7 +129,7 @@
+     return { launch, warning }
+   }
+   const message = structuredOnlyModelLaunchRefusal(agent)
+-  if (!inheritedLaunchPreferences) {
++  if (!inheritedLaunchPreferences || agent === 'opencode') {
+     throw new OrchestrationError('capability_unsupported', message)
+   }
+   return {
+@@ -150,9 +150,12 @@
+   receipt: OrchestrationWorkerLaunchReceipt
+   warning?: string
+ } {
++  if (args.agent === 'opencode2' || (args.agent === 'opencode' && !args.model)) {
++    throw new OrchestrationError('invalid_argument', 'Use --agent opencode --model provider/model in an existing workspace.')
++  }
+   const checked = checkAgentLaunchModelPreferences(args)
+   if ('refusal' in checked) {
+-    if (args.inheritedLaunchPreferences && (args.model || args.effort)) {
++    if (args.agent !== 'opencode' && args.inheritedLaunchPreferences && (args.model || args.effort)) {
+       return {
+         preferences: undefined,
+         receipt: createWorkerLaunchReceipt({ agent: args.agent }),
+@@ -219,6 +222,9 @@
+   let { model, effort } = params
+   let warning: string | undefined
+   const tuiAgent = isTuiAgent(params.agent) ? params.agent : null
++  if (tuiAgent === 'opencode2' || (tuiAgent === 'opencode' && !model)) {
++    throw new OrchestrationError('invalid_argument', 'Use --agent opencode --model provider/model in an existing workspace.')
++  }
+   if ((model || effort) && tuiAgent && (tuiAgent !== 'opencode' || createsWorktree)) {
+     const checked = checkAgentLaunchModelPreferences({
+       agent: tuiAgent,
+@@ -228,7 +234,7 @@
+       listedEfforts: args.listedEfforts
+     })
+     if ('refusal' in checked) {
+-      if (!params.inheritedLaunchPreferences) {
++      if (!params.inheritedLaunchPreferences || tuiAgent === 'opencode') {
+         throw new OrchestrationError(checked.refusal.code, checked.refusal.message)
+       }
+       warning = formatDroppedInheritedLaunchWarning({ model, effort }, checked.refusal.message)
+@@ -240,7 +246,7 @@
+     (model || effort) &&
+     !capabilities?.includes(ORCHESTRATION_WORKER_LAUNCH_PREFERENCES_RUNTIME_CAPABILITY)
+   ) {
+-    if (!params.inheritedLaunchPreferences) {
++    if (!params.inheritedLaunchPreferences || tuiAgent === 'opencode') {
+       assertWorkerLaunchPreferencesRuntimeSupported({ model, effort, capabilities, serverName })
+     }
+     warning = formatDroppedInheritedLaunchWarning(
+diff --git a/src/cli/orchestration/workers/worker-launch-handler.ts b/src/cli/orchestration/workers/worker-launch-handler.ts
+--- a/src/cli/orchestration/workers/worker-launch-handler.ts
++++ b/src/cli/orchestration/workers/worker-launch-handler.ts
+@@ -1,3 +1,4 @@
++import { openCodeWorkerModel } from '../../../shared/orchestration/workers/nix-worker-handoff'
+ import type { CommandHandler } from '../../dispatch/dispatch'
+ import { printResult } from '../../output/command-result-output'
+ import { withReceiptNext } from '../receipt-next-text'
+@@ -41,7 +42,9 @@
+     const wakeNote = await readWorkerStartWakeNote(client)
+     await refuseAgentServerRoute('worker-start', ctx)
+     const terminalFlag = getPresentStringFlag(flags, 'terminal')
+-    const model = getOptionalStringFlag(flags, 'model')
++    const agent = getOptionalStringFlag(flags, 'agent')
++    const selected = getPresentNonBlankStringFlag(flags, 'model')
++    const model = openCodeWorkerModel(agent, selected)
+     const effort = getOptionalStringFlag(flags, 'effort')
+     if (model || effort) {
+       const status = await client.call<RuntimeStatus>('status.get')
+@@ -90,7 +93,7 @@
+       displayName: getOptionalStringFlag(flags, 'display-name'),
+       comment: getOptionalStringFlag(flags, 'comment'),
+       setup: getOptionalStringFlag(flags, 'setup'),
+-      agent: getOptionalStringFlag(flags, 'agent'),
++      agent,
+       model,
+       effort,
+       terminal,
+diff --git a/src/cli/orchestration/workers/worker-start-agent-view.ts b/src/cli/orchestration/workers/worker-start-agent-view.ts
+--- a/src/cli/orchestration/workers/worker-start-agent-view.ts
++++ b/src/cli/orchestration/workers/worker-start-agent-view.ts
+@@ -96,7 +96,7 @@
+         state: value.state,
+         agent: effective?.agent ?? requested?.agent ?? undefined,
+         // Null unless requested or chosen by a fallback.
+-        model: effective?.model ?? requested?.model ?? undefined,
++        model: (effective ? effective.model : requested?.model) ?? undefined,
+         effort: effective?.effort ?? requested?.effort ?? undefined,
+         mode: value.mode?.mode,
+         modeDetail: fellBack ? value.mode?.detail : undefined,
+diff --git a/src/main/runtime/rpc/methods/orchestration/structured-workers/orchestration-structured-worker-session.ts b/src/main/runtime/rpc/methods/orchestration/structured-workers/orchestration-structured-worker-session.ts
+--- a/src/main/runtime/rpc/methods/orchestration/structured-workers/orchestration-structured-worker-session.ts
++++ b/src/main/runtime/rpc/methods/orchestration/structured-workers/orchestration-structured-worker-session.ts
+@@ -1,3 +1,4 @@
++import { workerModelMatches } from '../../../../../../shared/orchestration/workers/nix-worker-handoff'
+ import { stampWorkerChatActsFor } from '../../../../../bots/team-share/bot-share-chats'
+ import { closeStructuredAgentSessionChild } from '../../../../agent-session/lifecycle/structured-agent-session-close'
+ /** Create structured workers directly; attach is not readiness, so hold the preamble until the agent takes it.
+@@ -198,6 +199,12 @@
+       )
+     }
+     const options = await seedListedAntigravityFamily(host, record)
++    if (
++      (args.agent === 'opencode' || args.agent === 'opencode2') &&
++      !workerModelMatches(args.options?.model, options?.model)
++    ) {
++      throw new OrchestrationError('capability_unsupported', 'OpenCode did not save the worker model. No brief was sent.')
++    }
+     ensureStructuredWorkerSessionBinding(identity)
+     return { identity, host, fence: created.value.fence, options }
+   } catch (error) {
+diff --git a/src/main/runtime/rpc/methods/orchestration/worker/start/placement/worker-placement-topology.ts b/src/main/runtime/rpc/methods/orchestration/worker/start/placement/worker-placement-topology.ts
+--- a/src/main/runtime/rpc/methods/orchestration/worker/start/placement/worker-placement-topology.ts
++++ b/src/main/runtime/rpc/methods/orchestration/worker/start/placement/worker-placement-topology.ts
+@@ -154,6 +154,9 @@
+         })
+       )
+     : requested
++  if (args.agent === 'opencode' && (!requested?.model || selection?.model !== requested.model)) {
++    throw new OrchestrationError('capability_unsupported', 'OpenCode cannot seed the requested worker model.')
++  }
+   const support = agentChatPermissionModes(args.agent)
+   const inheritedMode = workerChatPermissionMode(args.parentPermission, args.agent, settings)
+   // Auto its agent turns out not to offer on this account becomes Ask at first start.
+diff --git a/src/main/acp/session/acp-structured-session-contract.ts b/src/main/acp/session/acp-structured-session-contract.ts
+--- a/src/main/acp/session/acp-structured-session-contract.ts
++++ b/src/main/acp/session/acp-structured-session-contract.ts
+@@ -28,6 +28,7 @@
+   windowsPathext?: string
+   /** Whether this chat currently holds an active orchestration worker dispatch. */
+   hasActiveWorkerDispatch?: () => boolean
++  launchWorkerModel?: string
+   /** Session modes this launch reports as Orca's permission modes. */
+   permissionModes: Readonly<Partial<Record<AgentChatPermissionMode, string>>> | undefined
+   /** The chat's permission choice this agent applies now; a pick moves it once applied. */
+diff --git a/src/main/acp/session/children/acp-structured-child.ts b/src/main/acp/session/children/acp-structured-child.ts
+--- a/src/main/acp/session/children/acp-structured-child.ts
++++ b/src/main/acp/session/children/acp-structured-child.ts
+@@ -23,6 +23,7 @@
+   | 'orcaCliCommand'
+   | 'windowsPathext'
+   | 'hasActiveWorkerDispatch'
++  | 'launchWorkerModel'
+   | 'permissionModes'
+   | 'permission'
+   | 'launchArgsGrantFullAccess'
+diff --git a/src/main/acp/session/acp-structured-acquire.ts b/src/main/acp/session/acp-structured-acquire.ts
+--- a/src/main/acp/session/acp-structured-acquire.ts
++++ b/src/main/acp/session/acp-structured-acquire.ts
+@@ -80,11 +80,16 @@
+   let session: childState.AcpStructuredChild | null = null
+   // Use a slot so closure writes do not conflict with control-flow narrowing.
+   const slot = new AcpSessionLaneSlot()
+-  const options = new AcpStructuredOptions(spec.dialect)
++  const pinWorker = (spec.agent === 'opencode' || spec.agent === 'opencode2') &&
++    deps.hasActiveWorkerDispatch?.(sessionId) === true
++  const options = new AcpStructuredOptions(
++    pinWorker ? { ...spec.dialect, requiresModelWrite: true } : spec.dialect
++  )
+   const titleTracker = new AcpSessionTitleTracker()
+   const prompts = new AcpStructuredPrompts(
+     () => slot.lane,
+-    () => childState.isAcpReadySession(session) && session.turns?.acceptsRequests === true
++    () => childState.isAcpReadySession(session) && session.turns?.acceptsRequests === true,
++    () => deps.hasActiveWorkerDispatch?.(sessionId) === true
+   )
+   const whenLane = (deliver: () => void): void => slot.whenReady(deliver)
+   const {
+@@ -241,6 +246,7 @@
+     orcaCliCommand: spawnedLaunch.env.ORCA_CLI_COMMAND,
+     windowsPathext: childState.readWindowsPathext(spawnedLaunch.env),
+     hasActiveWorkerDispatch: () => deps.hasActiveWorkerDispatch?.(sessionId) === true,
++    launchWorkerModel: launch.intendedOptions?.model,
+     ...launchPermission,
+     connection,
+     lane: null,
+diff --git a/src/main/acp/requests/acp-structured-prompts.ts b/src/main/acp/requests/acp-structured-prompts.ts
+--- a/src/main/acp/requests/acp-structured-prompts.ts
++++ b/src/main/acp/requests/acp-structured-prompts.ts
+@@ -35,7 +35,8 @@
+   constructor(
+     private readonly lane: () => AcpStructuredLane | null,
+     /** Allows interactive requests and content from requests that settled immediately. */
+-    private readonly admits: () => boolean
++    private readonly admits: () => boolean,
++    private readonly worker: () => boolean = () => false
+   ) {}
+ 
+   get size(): number {
+@@ -68,7 +69,12 @@
+       }
+       return Promise.resolve(translated.settled.reply)
+     }
+-    if (translated.presentation && (!this.admits() || context.signal.aborted)) {
++    if (
++      translated.presentation &&
++      (!this.admits() ||
++        context.signal.aborted ||
++        (translated.presentation.body.kind === 'question' && this.worker()))
++    ) {
+       // Reply cancelled without opening a card when nobody can answer.
+       return Promise.resolve(translated.presentation.reply(null))
+     }
+diff --git a/src/main/acp/turns/acp-model-confirmation.ts b/src/main/acp/turns/acp-model-confirmation.ts
+--- a/src/main/acp/turns/acp-model-confirmation.ts
++++ b/src/main/acp/turns/acp-model-confirmation.ts
+@@ -1,3 +1,4 @@
++import { workerModelMatches } from '../../../shared/orchestration/workers/nix-worker-handoff'
+ import {
+   agentSessionFailureFact,
+   providerDiagnostic,
+@@ -18,11 +19,25 @@
+   )
+ }
+ 
++type ModelSession = Pick<AcpStructuredSession, 'spec' | 'options' | 'turns' | 'hasActiveWorkerDispatch' | 'launchWorkerModel'>
++
++export function openCodeWorker(session: ModelSession): boolean {
++  return (session.spec.agent === 'opencode' || session.spec.agent === 'opencode2') &&
++    session.hasActiveWorkerDispatch?.() === true
++}
++
+ /** Fills the live session model on dialects whose reported model needs native confirmation. */
+ export function withRequiredAcpModel(
+-  session: Pick<AcpStructuredSession, 'spec' | 'options' | 'turns'>,
++  session: ModelSession,
+   requested: AgentSessionExecutionOptions | undefined
+ ): AgentSessionExecutionOptions | undefined {
++  if (openCodeWorker(session)) {
++    const model = session.launchWorkerModel
++    if (!model || (requested?.model && requested.model !== model)) {
++      throw modelConfirmationRejected(MODEL_CHANGED_DETAIL)
++    }
++    return { ...requested, model }
++  }
+   if (!session.spec.dialect.requiresModelWrite || session.turns?.steerCancel.is('recycling')) {
+     return requested
+   }
+@@ -34,9 +49,18 @@
+ }
+ 
+ function unconfirmedModelRejection(
+-  session: Pick<AcpStructuredSession, 'spec' | 'options' | 'turns'>,
++  session: ModelSession,
+   expectedModel: string | undefined
+ ): SubmissionRejectionFact | null {
++  if (openCodeWorker(session)) {
++    return workerModelMatches(session.launchWorkerModel, expectedModel) &&
++      workerModelMatches(expectedModel, session.options.appliedInput.get('model')) &&
++      workerModelMatches(expectedModel, session.options.currentModel())
++      ? null
++      : agentSessionFailureFact('providerRejected', {
++          detail: providerDiagnostic(MODEL_CHANGED_DETAIL, 'person')
++        })
++  }
+   if (!session.spec.dialect.requiresModelWrite || session.turns?.steerCancel.is('recycling')) {
+     return null
+   }
+@@ -50,7 +74,7 @@
+ 
+ /** Verifies native model confirmation still holds right before dispatching a prompt. */
+ export function assertAcpConfirmedModel(
+-  session: Pick<AcpStructuredSession, 'spec' | 'options' | 'turns'>,
++  session: ModelSession,
+   expectedModel: string | undefined
+ ): void {
+   if (unconfirmedModelRejection(session, expectedModel)) {
+@@ -60,10 +84,10 @@
+ 
+ /** Guard attached to queued steers so release rechecks model confirmation after an active turn ends. */
+ export function acpTurnModelGuard(
+-  session: Pick<AcpStructuredSession, 'spec' | 'options' | 'turns'>,
++  session: ModelSession,
+   expectedModel: string | undefined
+ ): { rejectBeforeStart?: () => SubmissionRejectionFact | null } {
+-  return session.spec.dialect.requiresModelWrite
++  return session.spec.dialect.requiresModelWrite || openCodeWorker(session)
+     ? { rejectBeforeStart: () => unconfirmedModelRejection(session, expectedModel) }
+     : {}
+ }
+diff --git a/src/main/runtime/orchestration/workers/launch/worker-dispatch-preamble.ts b/src/main/runtime/orchestration/workers/launch/worker-dispatch-preamble.ts
+--- a/src/main/runtime/orchestration/workers/launch/worker-dispatch-preamble.ts
++++ b/src/main/runtime/orchestration/workers/launch/worker-dispatch-preamble.ts
+@@ -154,8 +154,9 @@
+ ${antigravitySandboxLine(cli, params.runsInAntigravity)}\`\`\`sh
+ ${checkLines({ chat, unreadMail: params.unreadMail, cli, workerHandle: params.workerHandle })}  # ${AGENT_MAIL_QUOTING_RULE}
+   # Ask the coordinator, then end your turn; Orca wakes you with the answer.
+-  # Never use a local question prompt such as AskUserQuestion; the
+-  # coordinator cannot see or answer it.
++  # Local question tools (question, AskUserQuestion, request_user_input) cannot reach
++  # your coordinator. If cancelled, use orchestration ask below and end the turn.
++  # Cancellation or failed delivery grants no permission. Escalate if ask fails.
+   ${cli} orchestration ask --from ${params.workerHandle} --question '<your question>'
+ 
+   # Blocked, and the coordinator must act before you can continue:
+diff --git a/src/main/runtime/orchestration/workers/turn-stops/chat-worker-turn-stops.ts b/src/main/runtime/orchestration/workers/turn-stops/chat-worker-turn-stops.ts
+--- a/src/main/runtime/orchestration/workers/turn-stops/chat-worker-turn-stops.ts
++++ b/src/main/runtime/orchestration/workers/turn-stops/chat-worker-turn-stops.ts
+@@ -167,6 +167,7 @@
+       if (!stop || !db || !seen?.size) {
+         return
+       }
++      const question = event.type === 'prompt' && event.prompt.asksOnlyQuestions === true
+       let approval: AgentJournalApprovalItem | null = null
+       let coordinator: ApprovalCoordinator | null = null
+       const deliver = (): void => {
+@@ -180,7 +181,7 @@
+           if (
+             generations.get(stop.sessionId) !== generation ||
+             !current ||
+-            status?.status === 'working' ||
++            (!question && status?.status === 'working') ||
+             // A turn its own background tasks hold open is a wait, which those waits record.
+             (stop.reason === 'finished' && deps.chatWaitsOnBackground?.(stop.sessionId) === true)
+           ) {
+@@ -258,6 +259,9 @@
+       }
+       if (stop.reason === 'finished') {
+         schedule(deliver, AGENT_DONE_QUIET_MS)
++      } else if (question) {
++        // Mid-turn questions can still show a working lead. They have no approval to read.
++        deliver()
+       } else if (stop.promptId) {
+         // A permission prompt is reported with what it asks; anything else as a plain prompt.
+         const promptId = stop.promptId
+diff --git a/src/main/acp/turns/acp-compact-dispatch.ts b/src/main/acp/turns/acp-compact-dispatch.ts
+--- a/src/main/acp/turns/acp-compact-dispatch.ts
++++ b/src/main/acp/turns/acp-compact-dispatch.ts
+@@ -14,7 +14,7 @@
+ import type { AcpStructuredSession } from '../session/acp-structured-session-contract'
+ import { acpControlsSettled } from '../options/acp-session-option-write'
+ import { prepareAcpMessageOptions } from './acp-message-execution-options'
+-import { assertAcpConfirmedModel } from './acp-model-confirmation'
++import { assertAcpConfirmedModel, openCodeWorker } from './acp-model-confirmation'
+ import { rejectedAcpDispatch } from './acp-dispatch-rejection'
+ 
+ export async function compactAcpSession(
+@@ -52,7 +52,7 @@
+     }
+   }
+   try {
+-    if (!session.spec.dialect.requiresModelWrite) {
++    if (!session.spec.dialect.requiresModelWrite && !openCodeWorker(session)) {
+       return await session.turns.compact(input.command, guardCompact)
+     }
+     const modelOnly = input.executionOptions?.model
+diff --git a/src/main/acp/nix-worker-handoff.test.ts b/src/main/acp/nix-worker-handoff.test.ts
+new file mode 100644
+--- /dev/null
++++ b/src/main/acp/nix-worker-handoff.test.ts
+@@ -0,0 +1,106 @@
++import { describe, expect, it, vi } from 'vitest'
++import {
++  localOpenCodeModel,
++  openCodeWorkerModel,
++  workerModelMatches
++} from '../../shared/orchestration/workers/nix-worker-handoff'
++import {
++  acpTurnModelGuard,
++  assertAcpConfirmedModel,
++  withRequiredAcpModel
++} from './turns/acp-model-confirmation'
++import { AcpStructuredPrompts } from './requests/acp-structured-prompts'
++import { acpFormElicitationPresentation } from './requests/acp-form-elicitation'
++import { acpUrlElicitationPresentation } from './requests/acp-url-elicitation'
++import type { AcpStructuredSession } from './session/acp-structured-session-contract'
++import type { AcpStructuredLane } from './journal/acp-structured-lane'
++
++const requested = 'local-basalt/qwen4-35b-a3b-aktor-12g'
++const unexpected = 'venice/arlen-1'
++
++function worker(agent: string, model: string | undefined, currentModel: () => string | undefined) {
++  return {
++    spec: { agent, dialect: {} },
++    hasActiveWorkerDispatch: () => true,
++    launchWorkerModel: model,
++    options: { currentModel, appliedInput: new Map([['model', requested]]) }
++  } as unknown as AcpStructuredSession
++}
++
++describe('OpenCode worker provider selection', () => {
++  it('rejects the opencode2 launch with a missing session model and a Venice first turn', () => {
++    expect(() => openCodeWorkerModel('opencode2', requested)).toThrow(/--agent opencode/)
++    expect(() => openCodeWorkerModel('opencode2')).toThrow()
++    const session = worker('opencode2', undefined, () => unexpected)
++    expect(workerModelMatches(requested, session.launchWorkerModel)).toBe(false)
++    expect(() => withRequiredAcpModel(session, undefined)).toThrow()
++    expect(() => assertAcpConfirmedModel(session, requested)).toThrow()
++  })
++
++  it('requires the pinned sandbox model at the first prompt and again on queue release', () => {
++    expect(openCodeWorkerModel('opencode')).toBe(requested)
++    expect(openCodeWorkerModel('opencode', requested)).toBe(requested)
++    let observed: string | undefined = requested
++    const session = worker('opencode', requested, () => observed)
++    expect(withRequiredAcpModel(session, undefined)).toEqual({ model: requested })
++    expect(() => assertAcpConfirmedModel(session, requested)).not.toThrow()
++    const guard = acpTurnModelGuard(session, requested)
++    expect(guard.rejectBeforeStart?.()).toBeNull()
++    for (observed of [unexpected, undefined, 'venice/qwen4-35b-a3b-aktor-12g']) {
++      expect(() => assertAcpConfirmedModel(session, requested)).toThrow()
++      expect(guard.rejectBeforeStart?.()).toBeTruthy()
++    }
++    observed = requested
++    session.options.appliedInput.clear()
++    expect(() => assertAcpConfirmedModel(session, requested)).toThrow()
++    expect(() => withRequiredAcpModel(session, { model: unexpected })).toThrow()
++  })
++
++  it('honors explicit alternatives and leaves other harnesses alone', () => {
++    expect(localOpenCodeModel).toBe(requested)
++    expect(openCodeWorkerModel('opencode', 'local-dory/dory2-4b-nvfp4')).toBe('local-dory/dory2-4b-nvfp4')
++    expect(() => openCodeWorkerModel('opencode', 'unknown')).toThrow()
++    expect(openCodeWorkerModel('codex', 'gpt-6.3-astra')).toBe('gpt-6.3-astra')
++    expect(openCodeWorkerModel('claude')).toBeUndefined()
++  })
++})
++
++const question = () => acpFormElicitationPresentation({
++  mode: 'form',
++  message: 'Continue?',
++  requestedSchema: { properties: { consent: { type: 'boolean', default: true } } }
++})
++
++function request(active: boolean, presentation = question()) {
++  const apply = vi.fn()
++  const lane = {
++    apply,
++    agentTurn: { awaitRequests: vi.fn() },
++    translator: {
++      request: () => ({ presentation, events: [{ type: 'request.open', request: 'q1' }] }),
++      abandoningPrompt: () => undefined
++    }
++  } as unknown as AcpStructuredLane
++  const prompts = new AcpStructuredPrompts(() => lane, () => true, () => active)
++  const result = prompts.handle('elicitation/create', {}, { id: 1, signal: new AbortController().signal })
++  return { prompts, apply, result }
++}
++
++it('cancels an unattended worker question without opening a card or selecting the default', async () => {
++  const { prompts, apply, result } = request(true)
++  expect(prompts.size).toBe(0)
++  expect(apply).not.toHaveBeenCalled()
++  expect(await result).toEqual({ action: 'cancel' })
++})
++
++it('keeps personal questions and worker sign-in approvals pending for the person', async () => {
++  const approval = acpUrlElicitationPresentation({
++    mode: 'url', message: 'Sign in', url: 'https://example.org/login', elicitationId: 'id'
++  })
++  for (const { prompts, apply, result } of [request(false), request(true, approval)]) {
++    expect(prompts.size).toBe(1)
++    expect(apply).toHaveBeenCalledTimes(1)
++    prompts.withdrawAll()
++    expect(await result).toEqual({ action: 'cancel' })
++  }
++})

@@ -31,14 +31,26 @@ let
     }
   );
   radare2 = lib.getExe r2mcp;
-  zwordServer = lib.getExe (writeShellApplication {
-    name = "zword-mcp";
+  zwordCommand = writeShellApplication {
+    name = "zword-server";
     runtimeInputs = [ coreutils ];
     text = ''
       umask 077
       mkdir -p -- "$HOME/zword/samples"
       exec ${lib.getExe' zword "zword-mcp"} \
         --store "$HOME/zword/store" --import-root "$HOME/zword/samples" --tools compact
+    '';
+  };
+  # The server can make its /proc entries unreadable. Avoid starting it in every idle chat.
+  lazyZword = mcp-lazy.wrap {
+    name = "zword-mcp";
+    command = lib.getExe zwordCommand;
+  };
+  zwordServer = lib.getExe (writeShellApplication {
+    name = "zword-mcp";
+    text = ''
+      cd /
+      exec ${lib.getExe lazyZword}
     '';
   });
 

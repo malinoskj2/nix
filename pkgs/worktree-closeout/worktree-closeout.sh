@@ -36,8 +36,9 @@ process clearly predates the worktree or is an isolated passt/pasta network
 helper with no checkout file options. --skip-idle-check is accepted for
 compatibility and no longer bypasses the safety checks.
 --allow-uninspectable skips unreadable entries for the caller's UID even
-when a process may still hold checkout files. Readable references still
-block removal.
+when a process may still hold checkout files. Unreadable same-user
+zword-mcp servers block even with this option and regardless of age.
+Readable references still block removal.
 A refusal before Git removal triggers a restoration attempt.
 SIGKILL can leave the checkout in quarantine, and a partial Git removal can
 leave only the preserved backups and any files Git had yet to delete.

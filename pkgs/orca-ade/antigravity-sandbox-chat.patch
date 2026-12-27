@@ -24,7 +24,7 @@ index 00000000000..4c01ea005d3
 +import { join } from 'node:path'
 +import { afterEach, expect, it, vi } from 'vitest'
 +import { agentSessionRecordFixture } from '../../native-chat/testing/agent-session-record-test-fixture'
-+import { ANTIGRAVITY_LAUNCH_SPEC } from '../../antigravity/antigravity-acp-launch-spec'
++import { ANTIGRAVITY_LAUNCH_SPEC } from '../../antigravity/acp/antigravity-acp-launch-spec'
 +import { AcpAtRestCommandCatalog } from './acp-at-rest-commands'
 +
 +const roots: string[] = []
@@ -77,10 +77,9 @@ index 59134f5ddb0..4e33182acff 100644
    AcpStructuredLaunchPartDeps,
    'resolveCommand' | 'homePath' | 'inheritedEnv' | 'dataDirectory'
 diff --git a/src/main/acp/launch/acp-structured-launch-resolution.ts b/src/main/acp/launch/acp-structured-launch-resolution.ts
-index fba5638656f..99db4c394cf 100644
 --- a/src/main/acp/launch/acp-structured-launch-resolution.ts
 +++ b/src/main/acp/launch/acp-structured-launch-resolution.ts
-@@ -38,6 +38,7 @@ import {
+@@ -38,6 +38,7 @@
  } from './acp-visuals-instructions'
  import { withAcpToolFreeFolder } from '../session/acp-tool-free-run'
  export type { AcpToolFreeStore } from '../session/acp-tool-free-run'
@@ -88,7 +87,7 @@ index fba5638656f..99db4c394cf 100644
  export {
    acpProcessEnvironment,
    type AcpLaunchInvocation,
-@@ -90,9 +91,12 @@ async function readAcpLaunchInvocation(
+@@ -91,9 +92,12 @@
        ? () => acpLaunchSettingsKey(baseSpec.agent, deps.resolveCommandSettings!()) === settingsKey
        : undefined
    const auth = launchAntigravityChatAuth(baseSpec, commandSettings?.antigravityChatAuth)
@@ -99,10 +98,10 @@ index fba5638656f..99db4c394cf 100644
 +  const spec = deps.sandboxChat
 +    ? nixSandboxedAcpSpec(authSpec, env, commandSettings, accountHome, deps.sandboxChat, deps)
 +    : authSpec
-   const scrubbed = spec.scrubEnvironment?.(env, deps.inheritedEnv ?? process.env, auth) ?? []
+   const scrubbed =
+     spec.scrubEnvironment?.(env, deps.inheritedEnv ?? process.env, auth, launchEnv) ?? []
    const authEnv = auth ? await antigravityChatAuthEnvironment(auth, env) : undefined
-   if (auth) {
-@@ -149,6 +153,7 @@ export function acpStructuredLaunchPart(
+@@ -152,6 +156,7 @@
        resolveCommandSettings: basis.commandSettings,
        refreshEnvironmentAfterMiss: basis.refreshAfterMissingProgram,
        resolveWorkingDirectory: basis.launchDirectory,
@@ -110,18 +109,18 @@ index fba5638656f..99db4c394cf 100644
        ...(deps.resolveCommand ? { resolveCommand: deps.resolveCommand } : {}),
        ...(deps.homePath ? { homePath: deps.homePath } : {}),
        ...(deps.inheritedEnv ? { inheritedEnv: deps.inheritedEnv } : {}),
-diff --git a/src/main/antigravity/antigravity-acp-launch-spec.ts b/src/main/antigravity/antigravity-acp-launch-spec.ts
+diff --git a/src/main/antigravity/acp/antigravity-acp-launch-spec.ts b/src/main/antigravity/acp/antigravity-acp-launch-spec.ts
 index b101a7cd77f..90f52ff947e 100644
---- a/src/main/antigravity/antigravity-acp-launch-spec.ts
-+++ b/src/main/antigravity/antigravity-acp-launch-spec.ts
+--- a/src/main/antigravity/acp/antigravity-acp-launch-spec.ts
++++ b/src/main/antigravity/acp/antigravity-acp-launch-spec.ts
 @@ -40,6 +40,7 @@ import { ANTIGRAVITY_TRANSCRIPT_IMPORT } from './antigravity-transcript-import'
- import { forgetReconcileCacheEntry } from './antigravity-transcript-reconcile-cache'
- import { ANTIGRAVITY_ACCOUNT_TYPE_UNSUPPORTED } from '../../shared/agent-accounts/antigravity/antigravity-launch-messages'
- import { agentSessionSetupFor } from '../../shared/agent-session/lifecycle/launch/agent-session-setup-commands'
-+import { ACP_CHAT_COMMAND_IGNORING_TERMINAL } from '../../shared/agent-launch/catalog/acp-chat-command-display'
- import { deliverAntigravityInstructions } from '../acp/launch/acp-instructions'
+ import { forgetReconcileCacheEntry } from '../transcripts/antigravity-transcript-reconcile-cache'
+ import { ANTIGRAVITY_ACCOUNT_TYPE_UNSUPPORTED } from '../../../shared/agent-accounts/antigravity/antigravity-launch-messages'
+ import { agentSessionSetupFor } from '../../../shared/agent-session/lifecycle/launch/agent-session-setup-commands'
++import { ACP_CHAT_COMMAND_IGNORING_TERMINAL } from '../../../shared/agent-launch/catalog/acp-chat-command-display'
+ import { deliverAntigravityInstructions } from '../../acp/launch/acp-instructions'
  import { antigravityOrcaHostSessionMeta } from './antigravity-orca-host-prompt'
- import { scrubAgyOrcaHomeEnvironment } from './antigravity-agy-orca-home-environment'
+ import { scrubAgyOrcaHomeEnvironment } from '../orca-home/antigravity-agy-orca-home-environment'
 @@ -112,9 +113,12 @@ function scrubAgyHostEnvironment(
  // method via ACP `authenticate`, which agy persists, so a Google chat clears it before launch.
  const ANTIGRAVITY_AGY_LAUNCH_SPEC = {
@@ -175,14 +174,14 @@ index 00000000000..f30e311555e
 +}))
 +vi.mock('../../shared/nix-global-settings', () => ({ nixGlobalSettings: settings }))
 +
-+const { ANTIGRAVITY_LAUNCH_SPEC } = await import('../antigravity/antigravity-acp-launch-spec')
-+const { antigravityAgyOrcaAccountHome } = await import('../antigravity/antigravity-agy-orca-home')
-+const { antigravityHostAccountHome } = await import('../antigravity/antigravity-host-acp')
++const { ANTIGRAVITY_LAUNCH_SPEC } = await import('../antigravity/acp/antigravity-acp-launch-spec')
++const { antigravityAgyOrcaAccountHome } = await import('../antigravity/orca-home/antigravity-agy-orca-home')
++const { antigravityHostAccountHome } = await import('../antigravity/acp/antigravity-host-acp')
 +const { resolveAcpLaunchInvocation } =
 +  await import('../acp/launch/acp-structured-launch-resolution')
 +const { nixBotCommandSettings, nixBotLaunchEnvironment } =
 +  await import('./nix-bot-command-settings')
-+const { resolveAntigravityBrainDir } = await import('../antigravity/antigravity-brain-paths')
++const { resolveAntigravityBrainDir } = await import('../antigravity/transcripts/antigravity-brain-paths')
 +const { nativeChatScratchFolderName } =
 +  await import('./conversation-files/native-chat-scratch-folder')
 +
@@ -356,13 +355,13 @@ index 00000000000..db18a08d1e0
 +  AcpLaunchInvocationDeps,
 +  AcpLaunchSettings
 +} from '../acp/launch/acp-launch-invocation'
-+import { savedChatAuthOverridesAgyHost } from '../antigravity/antigravity-chat-route'
-+import { isAntigravityHostAccountHome } from '../antigravity/antigravity-host-acp'
-+import { antigravityUserHome } from '../antigravity/antigravity-chat-user-skills'
++import { savedChatAuthOverridesAgyHost } from '../antigravity/chat/antigravity-chat-route'
++import { isAntigravityHostAccountHome } from '../antigravity/acp/antigravity-host-acp'
++import { antigravityUserHome } from '../antigravity/chat/antigravity-chat-user-skills'
 +import {
 +  antigravitySessionSlotDir,
 +  resolveAntigravitySessionSlot
-+} from '../antigravity/antigravity-session-store'
++} from '../antigravity/sessions/antigravity-session-store'
 +import { AgentSessionPreSpawnError } from './agent-session-wire/providers/structured-agent-session-adapter-errors'
 +import { nixSandboxLaunchEnvironment } from './nix-sandbox-launch-environment'
 +
@@ -440,9 +439,9 @@ index a564ee86d86..ba0a2894dd2 100644
 @@ -3,12 +3,18 @@ import { tmpdir } from 'node:os'
  import { join } from 'node:path'
  import { expect, it, onTestFinished, vi } from 'vitest'
- import { acpLaunchSpecFor } from '../../../acp/launch/acp-launch-registry'
+ import { acpLaunchSpecFor } from '../../../agent-acp/acp-launch-registry'
 +import { resolveAcpLaunchInvocation } from '../../../acp/launch/acp-structured-launch-resolution'
-+import { antigravityHostAccountHome } from '../../../antigravity/antigravity-host-acp'
++import { antigravityHostAccountHome } from '../../../antigravity/acp/antigravity-host-acp'
 +import { nativeChatScratchFolderName } from '../../../native-chat/conversation-files/native-chat-scratch-folder'
  import { nixHostBotCommands } from '../../../../shared/nix-host-bots'
  import { nixGlobalSettings } from '../../../../shared/nix-global-settings'

@@ -1,8 +1,7 @@
 diff --git a/src/shared/sidebar-list/sections/group-sections.ts b/src/shared/sidebar-list/sections/group-sections.ts
-index 8012a3a824c..e8c0b58d3ff 100644
 --- a/src/shared/sidebar-list/sections/group-sections.ts
 +++ b/src/shared/sidebar-list/sections/group-sections.ts
-@@ -97,6 +97,26 @@ function getProjectHeaderHostScope(
+@@ -86,6 +86,26 @@
    }
  }
  
@@ -29,7 +28,7 @@ index 8012a3a824c..e8c0b58d3ff 100644
  export function appendOrderedGroups(
    ctx: SectionAppendContext,
    groupsToAppend: OrderedGroupEntry[],
-@@ -174,6 +194,7 @@ export function appendOrderedGroups(
+@@ -167,6 +187,7 @@
  
      result.push(header)
      if (!isCollapsed) {
@@ -37,8 +36,8 @@ index 8012a3a824c..e8c0b58d3ff 100644
        if (groupBy === 'repo' && hasNoticesOrPending) {
          const repoIds =
            group.repoIds.size > 0
-@@ -205,10 +226,9 @@ export function appendOrderedGroups(
-             )
+@@ -196,10 +217,9 @@
+             result.push(buildNewExternalWorktreesInboxRow(candidate, noticeContext(candidate.repo)))
            }
          }
 -        // Place in-progress creates atop their own repo so the workspace appears where it will land.
@@ -49,7 +48,7 @@ index 8012a3a824c..e8c0b58d3ff 100644
            }
          }
        }
-@@ -216,6 +236,7 @@ export function appendOrderedGroups(
+@@ -207,6 +227,7 @@
          groupBy === 'repo'
            ? getMixedHostContextLabels(group, repoMap, projectIndex, hostLabelById)
            : undefined
@@ -57,7 +56,7 @@ index 8012a3a824c..e8c0b58d3ff 100644
        appendWorktreeRows(result, repoOf, occurrencePlan, {
          collapsedGroups,
          groupDepth: projectGroupDepth,
-@@ -224,6 +245,9 @@ export function appendOrderedGroups(
+@@ -215,6 +236,9 @@
          hostContextLabelByWorktreeIdentity: mixedWorktreeHostContextLabels,
          folderPairByIdentity: ctx.folderPairByIdentity
        })

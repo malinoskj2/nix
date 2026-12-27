@@ -26,7 +26,7 @@ index 00000000000..5f36578990c
 +import { join } from 'node:path'
 +import { afterEach, describe, expect, it } from 'vitest'
 +import { COPILOT_LAUNCH_SPEC } from '../../copilot/copilot-acp-launch-spec'
-+import { ACP_LAUNCH_SPECS } from '../launch/acp-launch-registry'
++import { ACP_LAUNCH_SPECS } from '../../agent-acp/acp-launch-registry'
 +import { createAcpModelCatalogProbe } from './acp-model-catalog-probe'
 +
 +const roots: string[] = []

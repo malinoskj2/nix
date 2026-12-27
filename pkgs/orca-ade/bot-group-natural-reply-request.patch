@@ -1,13 +1,13 @@
-diff --git a/src/main/bots/bot-group-delivery.ts b/src/main/bots/bot-group-delivery.ts
+diff --git a/src/main/bots/groups/bot-group-delivery.ts b/src/main/bots/groups/bot-group-delivery.ts
 index 71bdf683a1c..1dac5a8d79a 100644
---- a/src/main/bots/bot-group-delivery.ts
-+++ b/src/main/bots/bot-group-delivery.ts
+--- a/src/main/bots/groups/bot-group-delivery.ts
++++ b/src/main/bots/groups/bot-group-delivery.ts
 @@ -21,8 +21,8 @@ import { requireGroupBots } from './bot-group-membership'
  import type { BotGroupRuntime } from './bot-group-runtime'
  import { settleDeadGroupMailTurns } from './bot-group-dead-mail-turns'
  import { assertTurnActive, recordTurnError } from './bot-group-stopped-turn'
 -import { botGroupTurnBody } from './bot-group-turn-body'
- import { botSessionCliCommand } from './bot-session-cli-command'
+ import { botSessionCliCommand } from '../chats/bot-session-cli-command'
 +import { botGroupTurnBody, replyRequestNote } from './bot-group-turn-body'
  import { botGroupRoomTitle } from './bot-group-member-chat-names'
  import { sendGroupTurnInMode } from './bot-group-follow-up-delivery'
@@ -558,25 +558,25 @@ index 27ff55ca9db..74abdaea5f1 100644
      '',
      'Respond with ONLY one JSON object containing exactly the keys "intent", "interest", "canWait", "contribution", and "duplicate".',
      'Format: {"intent":"answer","interest":60,"canWait":true,"contribution":"...","duplicate":false} or {"intent":"pass","interest":10,"canWait":true,"contribution":"","duplicate":false}',
-diff --git a/src/main/bots/bot-group-turn-body.ts b/src/main/bots/bot-group-turn-body.ts
+diff --git a/src/main/bots/groups/bot-group-turn-body.ts b/src/main/bots/groups/bot-group-turn-body.ts
 index eae1e2d0de7..409bf2280fe 100644
---- a/src/main/bots/bot-group-turn-body.ts
-+++ b/src/main/bots/bot-group-turn-body.ts
+--- a/src/main/bots/groups/bot-group-turn-body.ts
++++ b/src/main/bots/groups/bot-group-turn-body.ts
 @@ -1,8 +1,13 @@
  // What a member's room turn sends: the room since its last reply, the post it serves, and where
  // that post's words came from, so memory never reads an event's or an item's text as the owner's.
--import type { BotGroupMessage } from '../../shared/bots/bot-group'
-+import type { Bot } from '../../shared/bot-types'
-+import type { BotGroup, BotGroupMessage } from '../../shared/bots/bot-group'
-+import { botGroupAudience } from '../../shared/bots/bot-group-mentions'
-+import { isBotGroupPersonPost } from '../../shared/bots/bot-group-turn-takeovers'
- import { cleanBotMemoryLabel } from '../../shared/bots/bot-memory-source'
- import { botMessageBody, type BotRunFields } from './bot-run-message-body'
-+import { isNaturalReplyMode } from './bot-group-natural-contract'
-+import { replyRequestTurnNote } from './bot-group-natural-reply-request'
+-import type { BotGroupMessage } from '../../../shared/bots/groups/bot-group'
++import type { Bot } from '../../../shared/bot-types'
++import type { BotGroup, BotGroupMessage } from '../../../shared/bots/groups/bot-group'
++import { botGroupAudience } from '../../../shared/bots/groups/bot-group-mentions'
++import { isBotGroupPersonPost } from '../../../shared/bots/groups/bot-group-turn-takeovers'
+ import { cleanBotMemoryLabel } from '../../../shared/bots/turns/bot-memory-source'
+ import { botMessageBody, type BotRunFields } from '../runs/bot-run-message-body'
++import { isNaturalReplyMode } from '../bot-group-natural-contract'
++import { replyRequestTurnNote } from '../bot-group-natural-reply-request'
  import { botGroupPostLabel } from './bot-group-post-label'
- import { BOT_ORCA_CLI } from './bot-orca-cli-command'
- import { joinQuotedParts } from '../../shared/quoted-text-fence'
+ import { BOT_ORCA_CLI } from '../turns/bot-orca-cli-command'
+ import { joinQuotedParts } from '../../../shared/quoted-text-fence'
 @@ -19,6 +24,8 @@ export type BotGroupTurnBodyInput = {
    context: string
    /** Bounded untrusted recent Natural participation history for this bot and room. */
@@ -652,14 +652,14 @@ index 00000000000..a9210b74021
 +  type TestHarness
 +} from './nix-bot-group-natural.test-fixture'
 +import { mockHost } from './nix-bot-group-natural-host.test-fixture'
-+import { makeTestBot } from './bot.test-fixture'
++import { makeTestBot } from './core/bot.test-fixture'
 +
 +vi.mock('./hosts/bot-structured-host', async (load) => {
 +  const { structuredHostMock } = await import('./nix-bot-group-natural-host.test-fixture')
 +  return structuredHostMock(await load<Record<string, unknown>>())
 +})
 +
-+vi.mock('./bot-group-follow-up-delivery', async (load) => {
++vi.mock('./groups/bot-group-follow-up-delivery', async (load) => {
 +  const { followUpDeliveryMock } = await import('./nix-bot-group-natural-host.test-fixture')
 +  return followUpDeliveryMock(await load<Record<string, unknown>>())
 +})

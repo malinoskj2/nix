@@ -38,7 +38,8 @@ function processStatus(directory) {
   const exited = /^State:\t[ZX]\b/mu.test(status) && /^Threads:\t1$/mu.test(status)
   const noNewPrivs = /^NoNewPrivs:\t1$/mu.test(status)
   const seccomp = /^Seccomp:\t2$/mu.test(status)
-  return { name, owned, exited, noNewPrivs, seccomp }
+  const nested = /^NSpid:\s+\d+\s+\d+/mu.test(status)
+  return { name, owned, exited, noNewPrivs, seccomp, nested }
 }
 
 function commandName(directory, fallback) {
@@ -262,6 +263,11 @@ for (const pid of readdirSync('/proc')) {
       if (!status.owned) {
         skipped.set(pid, pid)
         return true
+      }
+      // A long-lived server can open samples after launch, including through a shared mount.
+      if (status.name === 'zword-mcp') {
+        const scope = status.nested ? 'nested PID namespace' : 'local PID namespace'
+        throw new Error(`${error.message} (${scope}). Retry after the owning session finishes and the server exits.`)
       }
       if (!allowUninspectable) {
         if (error.code !== 'EACCES' && error.code !== 'EPERM') return false

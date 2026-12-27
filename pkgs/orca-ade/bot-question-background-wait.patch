@@ -1,35 +1,31 @@
-diff --git a/src/main/runtime/construction/orca-runtime-agent-questions.ts b/src/main/runtime/construction/orca-runtime-agent-questions.ts
-index b23921134e5..8a2668becf5 100644
---- a/src/main/runtime/construction/orca-runtime-agent-questions.ts
-+++ b/src/main/runtime/construction/orca-runtime-agent-questions.ts
-@@ -9,6 +9,7 @@ import {
-   type QuestionReconcilerInstall
- } from '../orchestration/mailbox/questions/question-reconciler-install'
- import type { QuestionReconciler } from '../orchestration/mailbox/questions/question-reconciler'
-+import type { QuestionBackgroundHolds } from '../orchestration/mailbox/questions/nix-question-background-holds'
+diff --git a/src/main/runtime/agent-session/bots/agent-question-checks.ts b/src/main/runtime/agent-session/bots/agent-question-checks.ts
+--- a/src/main/runtime/agent-session/bots/agent-question-checks.ts
++++ b/src/main/runtime/agent-session/bots/agent-question-checks.ts
+@@ -1,3 +1,4 @@
++import type { QuestionBackgroundHolds } from '../../orchestration/mailbox/questions/nix-question-background-holds'
+ import type { OrchestrationDb } from '../../orchestration/db/orchestration-db'
+ import { mailTakerKey, sessionMailTaker } from '../../orchestration/db/messages/mail-taker'
  import {
-   liveLineageSession,
-   type QuestionPartyReads
-@@ -29,6 +30,8 @@ const OrcaRuntimeSidebarBase: typeof OrcaRuntimeWithAgentTransitions = ORCA_SIDE
- export abstract class OrcaRuntimeWithAgentQuestions extends OrcaRuntimeSidebarBase {
-   /** Decides when an agent question's asker is told its taker stopped without answering. */
-   questionReconciler: QuestionReconciler | null = null
-+  /** Chats whose background work holds the questions they took. */
-+  questionBackgroundHolds: QuestionBackgroundHolds | null = null
-   private stopQuestionReconciler: (() => void) | undefined
+@@ -15,6 +16,7 @@
  
-   constructor(...args: ConstructorParameters<typeof OrcaRuntimeWithAgentTransitions>) {
-@@ -90,9 +93,11 @@ export abstract class OrcaRuntimeWithAgentQuestions extends OrcaRuntimeSidebarBa
-       terminalOfPty: (ptyId) => this.mailboxTerminals.forPty(ptyId)?.handle ?? null,
-       terminalOfPane: (paneKey) => this.getTerminalHandleForPaneKey(paneKey),
-       subscribePtys: (listener) => this.terminalIdentity.handleTouches.listenPty(listener),
--      subscribePanes: (listener) => this.agentTransitions.subscribe(listener)
-+      subscribePanes: (listener) => this.agentTransitions.subscribe(listener),
-+      readPaneRow: (paneKey) => this.agentTransitions.latestRow(paneKey)
+ /** Decides when an agent question's asker is told its taker stopped without answering. */
+ export class AgentQuestionChecks {
++  backgroundHolds: QuestionBackgroundHolds | null = null
+   private reconciler: QuestionReconciler | null = null
+   private stop: (() => void) | undefined
+   private readonly holds = new QuestionTakerHolds()
+@@ -43,9 +45,12 @@
+       terminalOfPty: (ptyId) => mail().mailboxTerminals.forPty(ptyId)?.handle ?? null,
+       terminalOfPane: (paneKey) => records.getTerminalHandleForPaneKey(paneKey),
+       subscribePtys: (listener) => records.terminalIdentity.handleTouches.listenPty(listener),
+-      subscribePanes: (listener) => agents.agentTransitions.subscribe(listener)
++      subscribePanes: (listener) => agents.agentTransitions.subscribe(listener),
++      readPaneRow: (paneKey) => agents.agentTransitions.latestRow(paneKey),
++      mailArrived: (mailbox) => mail().notifyMessageArrived(mailbox, 'status')
      })
-     this.questionReconciler = installed.reconciler
-+    this.questionBackgroundHolds = installed.backgroundHolds
-     this.stopQuestionReconciler = installed.stop
+     this.reconciler = installed.reconciler
++    this.backgroundHolds = installed.backgroundHolds
+     this.stop = installed.stop
    }
  
 diff --git a/src/main/runtime/orchestration/mailbox/questions/nix-question-background-holds.test.ts b/src/main/runtime/orchestration/mailbox/questions/nix-question-background-holds.test.ts
@@ -234,7 +230,7 @@ index 00000000000..569e2eeebe2
 +  afterEach(() => db.close())
 +
 +  function takenQuestion(): string {
-+    const admitted = db.admitBotRequest({
++    const admitted = db.botRequests.admitBotRequest({
 +      rootKey: 'a',
 +      fromBotId: 'tohru',
 +      toBotId: 'elma',
@@ -249,7 +245,7 @@ index 00000000000..569e2eeebe2
 +      }
 +    })
 +    const id = admitted.kind === 'sent' ? admitted.message.id : ''
-+    db.markAsRead([id], { kind: 'session', sessionId: SESSION })
++    db.inbox.markAsRead([id], { kind: 'session', sessionId: SESSION })
 +    return id
 +  }
 +
@@ -259,7 +255,7 @@ index 00000000000..569e2eeebe2
 +      db,
 +      facts,
 +      (notice) => {
-+        db.recordBotRequestOutcome(notice.messageId, 'unanswered')
++        db.botRequestOutcomes.recordBotRequestOutcome(notice.messageId, 'unanswered')
 +        return 'told'
 +      },
 +      TAKER
@@ -270,7 +266,7 @@ index 00000000000..569e2eeebe2
 +    current = sweeping()
 +    const id = takenQuestion()
 +    expect(await told()).toEqual([])
-+    expect(db.getBotRequestOutcome(id)).toBeNull()
++    expect(db.botRequestOutcomes.getBotRequestOutcome(id)).toBeNull()
 +  })
 +
 +  it('tells the asker once that work ended and its wake grace passed with no answer', async () => {
@@ -283,7 +279,7 @@ index 00000000000..569e2eeebe2
 +    graces[0]!()
 +    expect(released).toEqual([SESSION])
 +    expect(await told()).toEqual([id])
-+    expect(db.getBotRequestOutcome(id)).toBe('unanswered')
++    expect(db.botRequestOutcomes.getBotRequestOutcome(id)).toBe('unanswered')
 +  })
 +
 +  it('tells the asker when the journal ended the turn before the row caught up', async () => {
@@ -549,20 +545,19 @@ index 756e4918a0b..7d210b334fb 100644
        stopHost()
        stopChats?.()
      }
-diff --git a/src/main/runtime/rpc/methods/bots-request-outcome.ts b/src/main/runtime/rpc/methods/bots-request-outcome.ts
-index 081ea376fef..b3a0afe3abb 100644
---- a/src/main/runtime/rpc/methods/bots-request-outcome.ts
-+++ b/src/main/runtime/rpc/methods/bots-request-outcome.ts
-@@ -5,6 +5,7 @@ import { parseOrcaSessionAddress } from '../../../../shared/agent-session/identi
- import { defineMethod, InvalidArgumentError } from '../core'
- import { isBotAnswerTo } from './orchestration/messaging/bot-request-outcome'
- import { readClientAskOutcome } from './orchestration/messaging/client-ask-card'
-+import { liveLineageSession } from '../../orchestration/mailbox/questions/question-party-facts'
+diff --git a/src/main/runtime/rpc/methods/bots/requests/request-outcome.ts b/src/main/runtime/rpc/methods/bots/requests/request-outcome.ts
+--- a/src/main/runtime/rpc/methods/bots/requests/request-outcome.ts
++++ b/src/main/runtime/rpc/methods/bots/requests/request-outcome.ts
+@@ -5,6 +5,7 @@
+ import { defineMethod, InvalidArgumentError } from '../../../core'
+ import { isBotAnswerTo } from '../../orchestration/messaging/bot-request-outcome'
+ import { readClientAskOutcome } from '../../orchestration/messaging/client-ask-card'
++import { liveLineageSession } from '../../../../orchestration/mailbox/questions/question-party-facts'
  
  export const BOT_REQUEST_OUTCOME_METHOD = defineMethod({
    name: 'bots.request.outcome',
-@@ -34,6 +35,11 @@ export const BOT_REQUEST_OUTCOME_METHOD = defineMethod({
-     const replies = db.getThreadMessagesFor(request.thread_id ?? request.id, request.from_handle)
+@@ -38,6 +39,11 @@
+     )
      // The newest answer: an acceptance first, then the result, which the card shows once it lands.
      const answer = replies.findLast((reply) => isBotAnswerTo(reply.payload, messageId))
 +    const chatId = parseOrcaSessionAddress(request.to_handle)
@@ -573,7 +568,7 @@ index 081ea376fef..b3a0afe3abb 100644
      return {
        outcome,
        answer: answer?.body ?? null,
-@@ -41,8 +47,9 @@ export const BOT_REQUEST_OUTCOME_METHOD = defineMethod({
+@@ -45,8 +51,9 @@
        // project chat keeps it as the rows its agent was woken by, so a late answer lands at the bottom.
        mailIds: botRequest.from_bot_id ? replies.map((reply) => reply.id) : [],
        // A request is mailed to the chat it runs in: the bot's Chat, a named one, or one made for it.
@@ -680,7 +675,7 @@ index 00000000000..15a20d6f317
 +import type {
 +  BotRequestCard,
 +  BotRequestCardReading
-+} from '../../../../shared/bots/bot-request-card'
++} from '../../../../shared/bots/requests/bot-request-card'
 +import { NativeChatBotRequestCard } from './NativeChatBotRequestCard'
 +
 +const host = vi.hoisted(() => {
@@ -770,10 +765,10 @@ index 00000000000..15a20d6f317
 +  await flush(20_000)
 +  expect(host.calls).toBe(settledCalls)
 +})
-diff --git a/src/shared/bots/bot-request-card.ts b/src/shared/bots/bot-request-card.ts
+diff --git a/src/shared/bots/requests/bot-request-card.ts b/src/shared/bots/requests/bot-request-card.ts
 index f6c7829465a..da8e5032268 100644
---- a/src/shared/bots/bot-request-card.ts
-+++ b/src/shared/bots/bot-request-card.ts
+--- a/src/shared/bots/requests/bot-request-card.ts
++++ b/src/shared/bots/requests/bot-request-card.ts
 @@ -58,6 +58,9 @@ export type BotRequestCardReading = {
    botName?: string
    /** Receiving host confirmed the request was admitted into its bot mailbox; absent from older hosts. */
@@ -784,3 +779,36 @@ index f6c7829465a..da8e5032268 100644
  }
  
  /** The line a client that can't draw the card shows instead. */
+diff --git a/src/main/runtime/agent-session/runtime-bots-contract.ts b/src/main/runtime/agent-session/runtime-bots-contract.ts
+--- a/src/main/runtime/agent-session/runtime-bots-contract.ts
++++ b/src/main/runtime/agent-session/runtime-bots-contract.ts
+@@ -110,6 +110,7 @@
+   mail: Late<
+     AgentMail,
+     | 'mailboxTerminals'
++    | 'notifyMessageArrived'
+     | 'orchestrationMailboxPointerDelivery'
+     | 'orchestrationStructuredMailboxPointerDelivery'
+     | 'resolveStructuredMailboxTarget'
+@@ -157,6 +158,7 @@
+   'onConversationUnlinked',
+   'pairedBotRosters',
+   'phoneAccess',
++  'questionBackgroundHolds',
+   'questionReconciler',
+   'readBotWorkspacePlace',
+   'redriveVerifiedGroupMail',
+diff --git a/src/main/runtime/agent-session/runtime-bots-part.ts b/src/main/runtime/agent-session/runtime-bots-part.ts
+--- a/src/main/runtime/agent-session/runtime-bots-part.ts
++++ b/src/main/runtime/agent-session/runtime-bots-part.ts
+@@ -280,6 +280,10 @@
+ 
+   // Questions between agents
+ 
++  get questionBackgroundHolds() {
++    return this.questions.backgroundHolds
++  }
++
+   get questionReconciler(): QuestionReconciler | null {
+     return this.questions.current()
+   }

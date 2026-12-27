@@ -199,7 +199,7 @@ index 00000000000..b978fb73e9f
 +++ b/src/main/native-chat/nix-bot-command-settings.ts
 @@ -0,0 +1,33 @@
 +import type { Bot } from '../../shared/bot-types'
-+import { botOfHomeWorkspace } from '../../shared/bots/bot-homes'
++import { botOfHomeWorkspace } from '../../shared/bots/workspaces/bot-homes'
 +import type { AgentSessionExecutionLocation } from '../../shared/agent-session/lifecycle/agent-session-record'
 +import { isNativeLocalLocation } from '../../shared/execution-host/execution-host'
 +import type { GlobalSettings } from '../../shared/settings/global-settings-types'
@@ -231,73 +231,6 @@ index 00000000000..b978fb73e9f
 +    ? { ...settings, agentCmdOverrides: { ...settings.agentCmdOverrides, [agent]: command } }
 +    : settings
 +}
-diff --git a/src/main/runtime/agent-session/installation/runtime-structured-agent-host.ts b/src/main/runtime/agent-session/installation/runtime-structured-agent-host.ts
-index f8e5ef75139..e4eeeff299a 100644
---- a/src/main/runtime/agent-session/installation/runtime-structured-agent-host.ts
-+++ b/src/main/runtime/agent-session/installation/runtime-structured-agent-host.ts
-@@ -8,6 +8,8 @@ import {
-   startLocalAgentSessionRecordStoreOpen,
-   type AgentSessionRecordStoreStartupOpen
- } from '../records/local-agent-session-record-store-startup-open'
-+import { nixBotCommandSettings } from '../../../native-chat/nix-bot-command-settings'
-+import type { AgentSessionExecutionLocation } from '../../../../shared/agent-session/lifecycle/agent-session-record'
- import { nixSandboxLaunchEnvironment } from '../../../native-chat/nix-sandbox-launch-environment'
- import { overlayEnvironmentVariables } from '../../../../shared/shell/launch/environment-overlay'
- import type { GlobalSettings } from '../../../../shared/settings/global-settings-types'
-@@ -87,8 +89,15 @@ export abstract class RuntimeStructuredAgentHost extends RuntimeAgentLaunchServi
-   protected structuredAgentLaunchEnv(
-     agent: StructuredAgentId,
-     settings: Partial<StructuredAgentLaunchEnvSettings> &
--      Partial<Pick<GlobalSettings, 'agentCmdOverrides'>>
-+      Partial<Pick<GlobalSettings, 'agentCmdOverrides'>>,
-+    location?: AgentSessionExecutionLocation
-   ) {
-+    settings = nixBotCommandSettings(
-+      agent,
-+      location,
-+      this.requireStore().getBots?.() ?? [],
-+      settings
-+    )
-     return overlayEnvironmentVariables(
-       structuredAgentLaunchEnv(agent, settings, this.accounts.hostLaunchEnvFor(agent)),
-       nixSandboxLaunchEnvironment(agent, settings),
-@@ -109,14 +118,32 @@ export abstract class RuntimeStructuredAgentHost extends RuntimeAgentLaunchServi
-         this.resolveRuntimeWorkspacePath(workspaceId),
-       createWorkspacePathResolver: () => this.createRuntimeWorkspacePathResolver(),
-       resolveClaudeCommand: (options) =>
--        resolveStructuredAgentCommandAsync('claude', getSettings(), options),
-+        resolveStructuredAgentCommandAsync(
-+          'claude',
-+          nixBotCommandSettings(
-+            'claude',
-+            options?.location,
-+            this.requireStore().getBots?.() ?? [],
-+            getSettings()
-+          ),
-+          options
-+        ),
-       resolveCodexCommand: (options) =>
--        resolveStructuredAgentCommandAsync('codex', getSettings(), options),
-+        resolveStructuredAgentCommandAsync(
-+          'codex',
-+          nixBotCommandSettings(
-+            'codex',
-+            options?.location,
-+            this.requireStore().getBots?.() ?? [],
-+            getSettings()
-+          ),
-+          options
-+        ),
-       resolveLaunchArgs: (agent) => structuredAgentConfiguredArgs(agent, getSettings()),
-       resolveShellEnvironmentPolicy: () => nativeChatShellEnvironmentPolicy(getSettings()),
-       resolveClaudeAuthPolicy: () => claudeStructuredAuthPolicyForSettings(getSettings()),
--      resolveAgentLaunchEnv: (agent) =>
--        isTuiAgent(agent) ? this.structuredAgentLaunchEnv(agent, getSettings()) : {},
-+      resolveAgentLaunchEnv: (agent, location) =>
-+        isTuiAgent(agent) ? this.structuredAgentLaunchEnv(agent, getSettings(), location) : {},
-       resolveAgentCommandSettings: () => getSettings(),
-       resolveCodexAccountKind: (home) => resolveStructuredCodexAccountKind(home, getSettings()),
-       bindClaudeRateLimits: (home, accountId) =>
 diff --git a/src/main/runtime/agent-session/installation/structured-agent-session-runtime-contract.ts b/src/main/runtime/agent-session/installation/structured-agent-session-runtime-contract.ts
 index dcceaa7014a..f839a2543bf 100644
 --- a/src/main/runtime/agent-session/installation/structured-agent-session-runtime-contract.ts

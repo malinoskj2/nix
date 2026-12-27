@@ -1,10 +1,11 @@
 # Crash monitoring on home
 
 Below records every second in `/var/log/below/store`. It uses zstd
-compression and targets seven days in UTC day shards, with a 32 GiB size limit
+compression and targets 24 hours (86400 seconds) in UTC day shards, with a 32 GiB size limit
 enforced at rollover. At one-second resolution the size limit may shorten history.
-The active shard and the oldest partial day can extend the size and age past
-those limits until a rollover. Disk, cgroup I/O, eBPF
+The recorder and sensor sampler expire only whole UTC days. At the first
+successful write after midnight they can drop the day before yesterday.
+This normally leaves 24 to just under 48 hours of local samples. Disk, cgroup I/O, eBPF
 exit stats, ethtool and traffic-control stats are enabled. The recorder checks
 for Btrfs, KSM and resctrl at startup. An unsupported exitstats probe is
 reported by Below while periodic recording continues.
@@ -18,7 +19,9 @@ The mirror wakes two seconds after each completed pass. It sends new bytes
 to `/mnt/media/below/home/store` after verifying the existing NFSv4 mount
 from `192.168.1.200:/media`. In steady state the target is a few
 seconds of lag. Initial sync and outage recovery can take longer. The
-mirror expires complete day shards after seven days and uses its records in
+mirror expires complete UTC days on its own seven-day schedule. Local expiry
+never removes archived files. An outage longer than the local window can leave
+gaps in the archive if samples expire before upload. The mirror uses its records in
 `/var/lib/below-mirror` to identify the files it created. Keep that state
 with the corresponding archive. If a local shard or sensor log is
 replaced, truncated or no longer matches what was archived, the mirror moves

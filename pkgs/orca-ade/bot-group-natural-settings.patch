@@ -47,9 +47,9 @@ index 00000000000..7fb7d48a010
 +import {
 +  BOT_GROUP_NATURAL_MAX_REPLIES_DEFAULT,
 +  botGroupNaturalMaxReplies
-+} from '../../../src/shared/bots/bot-group-record-schema'
-+import { BotGroupSchema } from '../../../src/shared/bots/bot-group-schema'
-+import type { BotGroup } from '../../../src/shared/bots/bot-group'
++} from '../../../src/shared/bots/groups/bot-group-record-schema'
++import { BotGroupSchema } from '../../../src/shared/bots/groups/bot-group-schema'
++import type { BotGroup } from '../../../src/shared/bots/groups/bot-group'
 +import {
 +  botParticipationEffort,
 +  botParticipationModel
@@ -231,18 +231,18 @@ index 00000000000..7fb7d48a010
 +    })
 +  })
 +})
-diff --git a/src/main/bots/bot-controller-store.ts b/src/main/bots/bot-controller-store.ts
-index 23e9dcce93d..a1e1337ced1 100644
---- a/src/main/bots/bot-controller-store.ts
-+++ b/src/main/bots/bot-controller-store.ts
-@@ -1,5 +1,6 @@
- import type { Bot, BotAgent } from '../../shared/bot-types'
- import { isBotGroupMemberSession } from '../../shared/bots/bot-group'
-+import { BOT_PARTICIPATION_MODEL_AUTO } from '../../shared/bots/bot-participation'
- import { botOnSetup } from '../../shared/bots/bot-agent-setup'
- import type { BotLaunch } from '../../shared/bots/bot-launch'
+diff --git a/src/main/bots/core/bot-controller-store.ts b/src/main/bots/core/bot-controller-store.ts
+--- a/src/main/bots/core/bot-controller-store.ts
++++ b/src/main/bots/core/bot-controller-store.ts
+@@ -1,6 +1,7 @@
+ import type { StorePartsPick } from '../../persistence/loading-store/store-parts'
+ import type { Bot, BotAgent } from '../../../shared/bot-types'
+ import { isBotGroupMemberSession } from '../../../shared/bots/groups/bot-group'
++import { BOT_PARTICIPATION_MODEL_AUTO } from '../../../shared/bots/bot-participation'
+ import { botOnSetup } from '../../../shared/bots/settings/bot-agent-setup'
+ import type { BotLaunch } from '../../../shared/bots/chats/bot-launch'
  import {
-@@ -110,6 +111,17 @@ export async function saveBotHomeChange(
+@@ -103,6 +104,17 @@
          ...(launch ? { launch } : {})
        })
      : base
@@ -260,15 +260,15 @@ index 23e9dcce93d..a1e1337ced1 100644
    if (!agentChanged && launchChanged) {
      const { launch: _old, ...rest } = updatedBot
      updatedBot = launch ? { ...rest, launch } : rest
-diff --git a/src/main/bots/bot-group-membership.ts b/src/main/bots/bot-group-membership.ts
+diff --git a/src/main/bots/groups/bot-group-membership.ts b/src/main/bots/groups/bot-group-membership.ts
 index 6d2a8a5f362..c063cf49e50 100644
---- a/src/main/bots/bot-group-membership.ts
-+++ b/src/main/bots/bot-group-membership.ts
+--- a/src/main/bots/groups/bot-group-membership.ts
++++ b/src/main/bots/groups/bot-group-membership.ts
 @@ -23,6 +23,7 @@ import * as remote from './bot-group-remote'
  import { closeSessions, startMembers } from './bot-group-member-sessions'
  import { publishMembershipRevocation } from './bot-group-membership-revocation'
- import { removeBotGroupHome } from './bot-home-workspace'
-+import { newGroupReplySettings, withNaturalMaxReplies } from './bot-group-reply-settings'
+ import { removeBotGroupHome } from '../workspaces/bot-home-workspace'
++import { newGroupReplySettings, withNaturalMaxReplies } from '../bot-group-reply-settings'
  
  /** The bots behind these ids, refusing duplicates and bots this host cannot run in a room. */
  export function requireGroupBots(groups: BotGroupRuntime, ids: readonly string[]): Bot[] {
@@ -296,9 +296,9 @@ index 00000000000..b7237e7cde1
 --- /dev/null
 +++ b/src/main/bots/bot-group-reply-settings.ts
 @@ -0,0 +1,29 @@
-+import { BotFailureError } from '../../shared/bots/bot-failure-copy'
++import { BotFailureError } from '../../shared/bots/core/bot-failure-copy'
 +import type { Bot } from '../../shared/bot-types'
-+import type { BotGroup, BotGroupReplyMode } from '../../shared/bots/bot-group'
++import type { BotGroup, BotGroupReplyMode } from '../../shared/bots/groups/bot-group'
 +
 +/** A new room's reply settings: the mode asked for, else its first bot, and any Natural reply
 + *  cap. A chosen bot must be a member. */
@@ -325,10 +325,10 @@ index 00000000000..b7237e7cde1
 +  const { naturalMaxReplies: _previous, ...rest } = group
 +  return (cap === null ? rest : { ...rest, naturalMaxReplies: cap }) as T
 +}
-diff --git a/src/main/bots/bot-home.ts b/src/main/bots/bot-home.ts
+diff --git a/src/main/bots/workspaces/bot-home.ts b/src/main/bots/workspaces/bot-home.ts
 index c38891c6625..683bc7397d0 100644
---- a/src/main/bots/bot-home.ts
-+++ b/src/main/bots/bot-home.ts
+--- a/src/main/bots/workspaces/bot-home.ts
++++ b/src/main/bots/workspaces/bot-home.ts
 @@ -250,6 +250,8 @@ export function generatedBotHomeFiles(bot: Bot): BotHomeFile[] {
            ...(bot.avatarRevision ? { avatarRevision: bot.avatarRevision } : {}),
            members: bot.members,
@@ -338,10 +338,10 @@ index c38891c6625..683bc7397d0 100644
            ...(bot.skillProjects?.length ? { skillProjects: bot.skillProjects } : {})
          },
          null,
-diff --git a/src/main/bots/bot-new-record.ts b/src/main/bots/bot-new-record.ts
+diff --git a/src/main/bots/create/bot-new-record.ts b/src/main/bots/create/bot-new-record.ts
 index 9ad5a0f7dcc..999e1a71af6 100644
---- a/src/main/bots/bot-new-record.ts
-+++ b/src/main/bots/bot-new-record.ts
+--- a/src/main/bots/create/bot-new-record.ts
++++ b/src/main/bots/create/bot-new-record.ts
 @@ -24,6 +24,8 @@ export function newBotRecord(
      hostId: LOCAL_EXECUTION_HOST_ID,
      agent: input.agent ?? 'claude',
@@ -368,14 +368,14 @@ index 00000000000..63d58f4f6b0
 +  BotGroupUpdate,
 +  botGroupNaturalMaxReplies,
 +  type BotGroup
-+} from '../../shared/bots/bot-group'
++} from '../../shared/bots/groups/bot-group'
 +import {
 +  botGroupAudience,
 +  botGroupDraftAudience,
 +  botGroupSingleRecipient,
 +  formatBotGroupAudience
-+} from '../../shared/bots/bot-group-mentions'
-+import { BotGroupSchema, LegacyBotGroupSchema } from '../../shared/bots/bot-group-schema'
++} from '../../shared/bots/groups/bot-group-mentions'
++import { BotGroupSchema, LegacyBotGroupSchema } from '../../shared/bots/groups/bot-group-schema'
 +import {
 +  BOT_PARTICIPATION_MODEL_AUTO,
 +  botParticipationEffort,
@@ -389,13 +389,13 @@ index 00000000000..63d58f4f6b0
 +import { englishTranslate } from '../../shared/i18n/english-translate'
 +import { OrchestrationDb } from '../runtime/orchestration/db/orchestration-db'
 +import { InvalidArgumentError, type RpcContext } from '../runtime/rpc/core'
-+import { BOT_GROUP_METHODS, assertBotGroupOwner } from '../runtime/rpc/methods/bot-groups'
++import { BOT_GROUP_METHODS, assertBotGroupOwner } from '../runtime/rpc/methods/bots/groups/bot-groups'
 +import { updateBot } from '../runtime/rpc/methods/bots-update'
-+import { generatedBotHomeFiles } from './bot-home'
-+import { createBotGroup, updateBotGroup } from './bot-group-membership'
-+import type { BotGroupRuntime } from './bot-group-runtime'
-+import { BotGroupStore } from './bot-group-store'
-+import { makeTestBot } from './bot.test-fixture'
++import { generatedBotHomeFiles } from './workspaces/bot-home'
++import { createBotGroup, updateBotGroup } from './groups/bot-group-membership'
++import type { BotGroupRuntime } from './groups/bot-group-runtime'
++import { BotGroupStore } from './groups/bot-group-store'
++import { makeTestBot } from './core/bot.test-fixture'
 +import { botShareListedBots } from './team-share/bot-share-access'
 +
 +const databases: OrchestrationDb[] = []
@@ -917,43 +917,38 @@ index 00000000000..63d58f4f6b0
 +    expect('participationEffort' in plainHomeJson).toBe(false)
 +  })
 +})
-diff --git a/src/main/runtime/rpc/methods/bots-create.ts b/src/main/runtime/rpc/methods/bots-create.ts
-index 4cd7ef5f655..c0b123e42fc 100644
---- a/src/main/runtime/rpc/methods/bots-create.ts
-+++ b/src/main/runtime/rpc/methods/bots-create.ts
-@@ -1,6 +1,7 @@
+diff --git a/src/main/runtime/rpc/methods/bots/roster/bots-create.ts b/src/main/runtime/rpc/methods/bots/roster/bots-create.ts
+--- a/src/main/runtime/rpc/methods/bots/roster/bots-create.ts
++++ b/src/main/runtime/rpc/methods/bots/roster/bots-create.ts
+@@ -1,3 +1,4 @@
++import { validateBotParticipationSettings } from '../../../../../../shared/bots/bot-participation'
  // `bots.create`: the owner's New bot, in Orca (desktop or phone). A bot only proposes one
  // (`bots.createOffer`); creating from its card records the new bot against that card.
- import { BotCreate } from '../../../../shared/rpc-contract/bots-params'
-+import { validateBotParticipationSettings } from '../../../../shared/bots/bot-participation'
- import { botFirstKickoff } from '../../../../shared/bots/bot-import'
- import { botMadeForWorkspacesKickoff } from '../../../../shared/bots/bot-made-for-workspaces'
- import { runtimeBotChats } from '../../../bots/bot-chat-session'
-@@ -26,6 +27,16 @@ export const BOT_CREATE_METHOD = defineMethod({
-       context,
-       'A bot can’t create a bot. Propose one with `orca bot create --offer`; your owner creates it from the card.'
-     )
-+    if (params.participationModel !== undefined || params.participationEffort !== undefined) {
-+      const problem = validateBotParticipationSettings(
-+        params.agent ?? 'claude',
-+        params.participationModel,
-+        params.participationEffort
-+      )
-+      if (problem) {
-+        throw new InvalidArgumentError(problem)
-+      }
+ import type { Bot } from '../../../../../../shared/bot-types'
+@@ -45,6 +46,16 @@
+     context,
+     'A bot can’t create a bot. Propose one with `orca bot create --offer`; your owner creates it from the card.'
+   )
++  if (params.participationModel !== undefined || params.participationEffort !== undefined) {
++    const problem = validateBotParticipationSettings(
++      params.agent ?? 'claude',
++      params.participationModel,
++      params.participationEffort
++    )
++    if (problem) {
++      throw new InvalidArgumentError(problem)
 +    }
-     let bot
-     if (fromShare) {
-       bot = await createBotFromShare(botShareCreateDeps(runtime), { ...params, fromShare })
++  }
+   let bot: Bot
+   if (fromShare) {
+     bot = await createBotFromShare(botShareCreateDeps(runtime), { ...params, fromShare })
 diff --git a/src/main/runtime/rpc/methods/bots-update.ts b/src/main/runtime/rpc/methods/bots-update.ts
-index 098dffd47e4..f23c2a89754 100644
 --- a/src/main/runtime/rpc/methods/bots-update.ts
 +++ b/src/main/runtime/rpc/methods/bots-update.ts
-@@ -21,10 +21,38 @@ import { botUpdateChangeOriginOf } from '../callers/rpc-change-origin'
- import { syncBotLaunchOptions } from '../../../bots/bot-launch-sync'
- import { normalizeBotProjectUpdate } from '../../../../shared/bots/bot-project-context'
- import { sameBotAgentSetup } from '../../../../shared/bots/bot-agent-setup'
+@@ -23,10 +23,38 @@
+ import { syncBotLaunchOptions } from '../../../bots/chats/bot-launch-sync'
+ import { normalizeBotProjectUpdate } from '../../../../shared/bots/workspaces/bot-project-context'
+ import { sameBotAgentSetup } from '../../../../shared/bots/settings/bot-agent-setup'
 +import {
 +  BOT_PARTICIPATION_MODEL_AUTO,
 +  validateBotParticipationSettings
@@ -989,7 +984,7 @@ index 098dffd47e4..f23c2a89754 100644
  export async function updateBot(params: BotUpdateParams, context: RpcContext) {
    const u = params.updates
    const isTeammate = Boolean(botShareScopeOf(context))
-@@ -38,6 +66,13 @@ export async function updateBot(params: BotUpdateParams, context: RpcContext) {
+@@ -40,6 +68,13 @@
    if (u.telegramBots !== undefined && !telegramConnectorOn()) {
      throw new Error(BOT_TELEGRAM_OFF)
    }
@@ -1003,7 +998,7 @@ index 098dffd47e4..f23c2a89754 100644
    if (
      u.members !== undefined ||
      u.addMembers !== undefined ||
-@@ -69,6 +104,11 @@ export async function updateBot(params: BotUpdateParams, context: RpcContext) {
+@@ -71,6 +106,11 @@
        'Only the owner can change connector bindings through bots.update.'
      )
    }
@@ -1014,8 +1009,8 @@ index 098dffd47e4..f23c2a89754 100644
 +  }
    const hasSetupMutation =
      u.setupEdit !== undefined || u.agent !== undefined || u.launch !== undefined
-   const preparedSetup = hasSetupMutation
-@@ -96,6 +136,7 @@ export async function updateBot(params: BotUpdateParams, context: RpcContext) {
+   const sw = createBotUpdateSwitchTracker(
+@@ -109,6 +149,7 @@
        ...persistedUpdates,
        ...setupFields
      }
@@ -1023,15 +1018,15 @@ index 098dffd47e4..f23c2a89754 100644
      const normalized = normalizeBotProjectUpdate(current.projectId, nextUpdates)
      projectChanged =
        nextUpdates.projectId !== undefined && current.projectId !== normalized.projectId
-diff --git a/src/renderer/src/components/bots/BotGroupMembersDialog.tsx b/src/renderer/src/components/bots/BotGroupMembersDialog.tsx
+diff --git a/src/renderer/src/components/bots/groups/BotGroupMembersDialog.tsx b/src/renderer/src/components/bots/groups/BotGroupMembersDialog.tsx
 index fdd75d8d4f0..05689629614 100644
---- a/src/renderer/src/components/bots/BotGroupMembersDialog.tsx
-+++ b/src/renderer/src/components/bots/BotGroupMembersDialog.tsx
+--- a/src/renderer/src/components/bots/groups/BotGroupMembersDialog.tsx
++++ b/src/renderer/src/components/bots/groups/BotGroupMembersDialog.tsx
 @@ -55,6 +55,7 @@ import {
    botGroupUnchanged
- } from '../../../../shared/bots/bot-group-pick'
+ } from '../../../../../shared/bots/groups/bot-group-pick'
  import { useBotGroupDelete } from './use-bot-group-delete'
-+import { BotGroupReplySettings, useBotGroupReplySettings } from './BotGroupReplySettings'
++import { BotGroupReplySettings, useBotGroupReplySettings } from '../BotGroupReplySettings'
  import { isPairedWebClientWindow } from '@/app-shell/chrome/desktop-window-chrome'
  
  export function BotGroupMembersDialog({
@@ -1095,10 +1090,10 @@ index fdd75d8d4f0..05689629614 100644
        {removedDefault ? (
          <p className="text-xs text-muted-foreground">
            {t(
-diff --git a/src/renderer/src/components/bots/BotGroupReplyPicker.tsx b/src/renderer/src/components/bots/BotGroupReplyPicker.tsx
+diff --git a/src/renderer/src/components/bots/groups/BotGroupReplyPicker.tsx b/src/renderer/src/components/bots/groups/BotGroupReplyPicker.tsx
 index 16277e65061..84b831dd589 100644
---- a/src/renderer/src/components/bots/BotGroupReplyPicker.tsx
-+++ b/src/renderer/src/components/bots/BotGroupReplyPicker.tsx
+--- a/src/renderer/src/components/bots/groups/BotGroupReplyPicker.tsx
++++ b/src/renderer/src/components/bots/groups/BotGroupReplyPicker.tsx
 @@ -2,8 +2,9 @@ import { botErrorText } from './bot-presentation'
  import { callBotGroupRpc } from '@/lib/bot-group-rpc'
  import { useTranslate } from '@/i18n/use-translate'
@@ -1113,18 +1108,18 @@ index 16277e65061..84b831dd589 100644
 @@ -15,9 +16,16 @@ import {
    DropdownMenuTrigger
  } from '@/components/ui/dropdown-menu'
- import type { Bot } from '../../../../shared/bot-types'
--import type { BotGroup, BotGroupReplyMode } from '../../../../shared/bots/bot-group'
+ import type { Bot } from '../../../../../shared/bot-types'
+-import type { BotGroup, BotGroupReplyMode } from '../../../../../shared/bots/groups/bot-group'
 +import {
 +  BOT_GROUP_NATURAL_MAX_REPLIES_MAX,
 +  BOT_GROUP_NATURAL_MAX_REPLIES_MIN,
 +  botGroupNaturalMaxReplies,
 +  type BotGroup,
 +  type BotGroupReplyMode
-+} from '../../../../shared/bots/bot-group'
++} from '../../../../../shared/bots/groups/bot-group'
  import { toast } from 'sonner'
- import { BotAvatar } from './avatars/BotAvatar'
-+import { parseNaturalMaxRepliesDraft } from './BotGroupReplySettings'
+ import { BotAvatar } from '../avatars/BotAvatar'
++import { parseNaturalMaxRepliesDraft } from '../BotGroupReplySettings'
  
  function replyModeValue(mode: BotGroupReplyMode): string {
    return mode.kind === 'bot' ? `bot:${mode.botId}` : mode.kind
@@ -1293,7 +1288,7 @@ index 00000000000..f4cc5a8c23f
 +  botGroupNaturalMaxReplies,
 +  type BotGroup,
 +  type BotGroupReplyMode
-+} from '../../../../shared/bots/bot-group'
++} from '../../../../shared/bots/groups/bot-group'
 +import type { Bot } from '../../../../shared/bot-types'
 +
 +type ReplyFields = { replyMode?: BotGroupReplyMode; naturalMaxReplies?: number }
@@ -1482,18 +1477,18 @@ index 00000000000..15b858a6221
 +import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 +import type { AgentSessionModelCatalogResult } from '../../../../shared/agent-session/agent-session-wire'
 +import type { Bot } from '../../../../shared/bot-types'
-+import type { BotGroup } from '../../../../shared/bots/bot-group'
++import type { BotGroup } from '../../../../shared/bots/groups/bot-group'
 +import {
 +  publishBotGroups,
 +  readBotGroups,
 +  subscribeToBotGroupChanges
 +} from '../../lib/bot-group-catalog-snapshot'
-+import { BotGroupReplyPicker } from './BotGroupReplyPicker'
++import { BotGroupReplyPicker } from './groups/BotGroupReplyPicker'
 +import {
 +  botGroupDraftAudience,
 +  formatBotGroupAudience
-+} from '../../../../shared/bots/bot-group-mentions'
-+import { BotGroupMembersDialog } from './BotGroupMembersDialog'
++} from '../../../../shared/bots/groups/bot-group-mentions'
++import { BotGroupMembersDialog } from './groups/BotGroupMembersDialog'
 +import { BotParticipationSettings } from '../settings/bots/BotParticipationSettings'
 +
 +const { callBotGroupRpcMock, toastErrorMock, refreshBotGroupsMock, listedBotsRef } = vi.hoisted(
@@ -1521,7 +1516,7 @@ index 00000000000..15b858a6221
 +  useBotPurposes: () => new Map()
 +}))
 +
-+vi.mock('./use-bot-group-delete', () => ({
++vi.mock('./groups/use-bot-group-delete', () => ({
 +  useBotGroupDelete: () => vi.fn().mockResolvedValue(false)
 +}))
 +
@@ -1999,21 +1994,17 @@ index 00000000000..15b858a6221
 +  })
 +})
 diff --git a/src/renderer/src/components/settings/bots/BotGeneralSettings.tsx b/src/renderer/src/components/settings/bots/BotGeneralSettings.tsx
-index acae185d172..eb70bfd295a 100644
 --- a/src/renderer/src/components/settings/bots/BotGeneralSettings.tsx
 +++ b/src/renderer/src/components/settings/bots/BotGeneralSettings.tsx
-@@ -4,7 +4,10 @@ import { Check, Settings } from 'lucide-react'
- import { PermissionDefaultBadge } from '@/components/agent/launch-settings/AgentPermissionChoiceItems'
- import { useConfirmBotHomeAgentSwitch } from '@/components/bots/bot-home-agent-switch-confirm'
- import { useBotAgentMenu } from '@/components/bots/use-bot-agent-choices'
+@@ -1,3 +1,7 @@
 +import { useAgentLaunchPickerInventory } from '@/components/agent/use-agent-launch-picker-inventory'
- import { BotAgentLaunchPicker, type BotAgentSetup } from '@/components/bots/BotAgentLaunchPicker'
 +import { keptSetupCatalog } from '../../../../../shared/agent-launch/picker/agent-launch-kept-setup-catalog'
++import { botParticipationAvailable } from '../../../../../shared/bots/bot-participation'
 +import { BotParticipationSettings } from './BotParticipationSettings'
- import {
-   botDefaultPermissionBadgeLabel,
-   botDefaultPermissionLabel,
-@@ -52,6 +55,9 @@ export function BotAgentSettings({ bot, update }: { bot: Bot; update: Update }):
+ // A bot's general settings, one subpage each: its agent and model, and its permissions.
+ import { useContext } from 'react'
+ import { Check, Settings } from 'lucide-react'
+@@ -55,6 +59,9 @@
    const menu = useBotAgentMenu(bot.hostId, true, bot.agent)
    const worktreeId = folderWorkspaceKey(bot.folderWorkspaceId)
    const defaultModelHint = useBotSettingsModel(bot, worktreeId)
@@ -2022,8 +2013,8 @@ index acae185d172..eb70bfd295a 100644
 +  const participationCatalog = rawCatalog ? keptSetupCatalog(bot.agent, rawCatalog) : null
    const confirmAgentSwitch = useConfirmBotHomeAgentSwitch()
    // The permission has its own subpage; the picker sets the agent and what it runs on.
-   const setAgentSetup = async ({ agent, launch }: BotAgentSetup): Promise<void> => {
-@@ -66,29 +72,36 @@ export function BotAgentSettings({ bot, update }: { bot: Bot; update: Update }):
+   const setAgentSetup = async (
+@@ -72,30 +79,35 @@
      }
    }
    return (
@@ -2034,7 +2025,7 @@ index acae185d172..eb70bfd295a 100644
 -          <p className="text-xs leading-4 text-muted-foreground">
 -            {t(
 -              'settings.bots.agentModelDescription',
--              'Applies to bot chats and automations. Existing Home Chats update on the next message.'
+-              'Applies to bot chats and automations. Existing Home Chats and groups update on the next message.'
 -            )}
 -          </p>
 +    <>
@@ -2045,7 +2036,7 @@ index acae185d172..eb70bfd295a 100644
 +            <p className="text-xs leading-4 text-muted-foreground">
 +              {t(
 +                'settings.bots.agentModelDescription',
-+                'Applies to bot chats and automations. Existing Home Chats update on the next message.'
++                'Applies to bot chats and automations. Existing Home Chats and groups update on the next message.'
 +              )}
 +            </p>
 +          </div>
@@ -2057,7 +2048,8 @@ index acae185d172..eb70bfd295a 100644
 +            defaultModelHint={defaultModelHint}
 +            withPermission={false}
 +            variant="switcher"
-+            onChange={(setup) => void setAgentSetup(setup)}
++            browseOnTab
++            onChange={(setup, _permissionPicked, modelLabel) => void setAgentSetup(setup, modelLabel)}
 +          />
          </div>
 -        <BotAgentLaunchPicker
@@ -2068,16 +2060,15 @@ index acae185d172..eb70bfd295a 100644
 -          defaultModelHint={defaultModelHint}
 -          withPermission={false}
 -          variant="switcher"
--          onChange={(setup) => void setAgentSetup(setup)}
+-          browseOnTab
+-          onChange={(setup, _permissionPicked, modelLabel) => void setAgentSetup(setup, modelLabel)}
 -        />
 -      </div>
 -    </SettingsInsetGroup>
 +      </SettingsInsetGroup>
-+      <BotParticipationSettings
-+        bot={bot}
-+        update={update}
-+        discoveredCatalog={participationCatalog}
-+      />
++      {botParticipationAvailable(bot.agent) ? (
++        <BotParticipationSettings bot={bot} update={update} discoveredCatalog={participationCatalog} />
++      ) : null}
 +    </>
    )
  }
@@ -2249,7 +2240,7 @@ index a6ac5899533..ce35ad94878 100644
 +++ b/src/shared/bot-types.ts
 @@ -53,6 +53,23 @@ export {
    type BotLarkLink
- } from './bots/bot-record-schemas'
+ } from './bots/core/bot-record-schemas'
  
 +export {
 +  BOT_PARTICIPATION_EFFORTS,
@@ -2278,8 +2269,8 @@ index 00000000000..28ae5f4c0de
 +++ b/src/shared/bots/bot-group-audience-label.ts
 @@ -0,0 +1,42 @@
 +import type { Bot } from '../bot-types'
-+import type { botGroupDraftAudience } from './bot-group-mentions'
-+import { roomMemberIds, roomNamed } from './bot-group-mentions'
++import type { botGroupDraftAudience } from './groups/bot-group-mentions'
++import { roomMemberIds, roomNamed } from './groups/bot-group-mentions'
 +
 +export type BotGroupLabelTranslate = (
 +  key: string,
@@ -2319,30 +2310,27 @@ index 00000000000..28ae5f4c0de
 +    ? t('bots.groups.allBotsCount', 'All bots · {{count}}', { count: ids.length })
 +    : t('bots.groups.mentionedCount', '{{count}} mentioned', { count: ids.length })
 +}
-diff --git a/src/shared/bots/bot-group-command-schemas.ts b/src/shared/bots/bot-group-command-schemas.ts
-index 05dc228a664..e4a5b3a2363 100644
---- a/src/shared/bots/bot-group-command-schemas.ts
-+++ b/src/shared/bots/bot-group-command-schemas.ts
-@@ -2,6 +2,7 @@ import * as z from 'zod'
- import { AGENT_SESSION_MESSAGE_IMAGE_MAX_COUNT } from '../agent-session/agent-session-attachments'
- import { BotNameSchema } from './bot-record-schemas'
+diff --git a/src/shared/bots/groups/bot-group-command-schemas.ts b/src/shared/bots/groups/bot-group-command-schemas.ts
+--- a/src/shared/bots/groups/bot-group-command-schemas.ts
++++ b/src/shared/bots/groups/bot-group-command-schemas.ts
+@@ -2,6 +2,7 @@
+ import { AGENT_SESSION_MESSAGE_IMAGE_MAX_COUNT } from '../../agent-session/agent-session-attachments'
+ import { BotNameSchema } from '../core/bot-record-schemas'
  import {
 +  BotGroupNaturalMaxRepliesSchema,
    BotGroupRemoteBotsSchema as RemoteBots,
    BotGroupThreadName as ThreadName,
    BotGroupReplyMode
-@@ -18,7 +19,9 @@ export const BotGroupCreate = lazyZodSchema(() =>
-     name: BotNameSchema,
+@@ -19,6 +20,8 @@
      botIds: z.array(z.string().min(1)).min(1).max(32),
      remoteBots: RemoteBots.optional(),
--    openTab: z.boolean().optional()
-+    openTab: z.boolean().optional(),
+     openTab: z.boolean().optional(),
 +    replyMode: BotGroupReplyMode.optional(),
-+    naturalMaxReplies: BotGroupNaturalMaxRepliesSchema.optional()
++    naturalMaxReplies: BotGroupNaturalMaxRepliesSchema.optional(),
+     // Same shape as `ClientWriteId`; importing it puts the RPC primitives in the journal reader worker.
+     clientWriteId: z.string().min(1).max(128).optional()
    })
- )
- 
-@@ -52,7 +55,9 @@ export const BotGroupUpdate = lazyZodSchema(() =>
+@@ -54,7 +57,9 @@
      botIds: z.array(z.string().min(1)).min(1).max(32).optional(),
      /** The whole remote roster when present; absent keeps it. */
      remoteBots: RemoteBots.optional(),
@@ -2353,10 +2341,10 @@ index 05dc228a664..e4a5b3a2363 100644
    })
  )
  
-diff --git a/src/shared/bots/bot-group-mentions.ts b/src/shared/bots/bot-group-mentions.ts
+diff --git a/src/shared/bots/groups/bot-group-mentions.ts b/src/shared/bots/groups/bot-group-mentions.ts
 index 67c54126842..8b89093b016 100644
---- a/src/shared/bots/bot-group-mentions.ts
-+++ b/src/shared/bots/bot-group-mentions.ts
+--- a/src/shared/bots/groups/bot-group-mentions.ts
++++ b/src/shared/bots/groups/bot-group-mentions.ts
 @@ -164,7 +164,7 @@ export function remoteMemberKey(member: Pick<BotGroupRemoteMember, 'environmentI
  type RoomRoster = Pick<Room, 'members' | 'remoteMembers'>
  
@@ -2414,14 +2402,14 @@ index 67c54126842..8b89093b016 100644
 -    ? t('bots.groups.allBotsCount', 'All bots · {{count}}', { count: ids.length })
 -    : t('bots.groups.mentionedCount', '{{count}} mentioned', { count: ids.length })
 -}
-+export { formatBotGroupAudience, type BotGroupLabelTranslate } from './bot-group-audience-label'
++export { formatBotGroupAudience, type BotGroupLabelTranslate } from '../bot-group-audience-label'
  
  /** The one bot a draft reaches, whose model and permissions the composer can show. */
  export function botGroupSingleRecipient(
-diff --git a/src/shared/bots/bot-group-record-schema.ts b/src/shared/bots/bot-group-record-schema.ts
+diff --git a/src/shared/bots/groups/bot-group-record-schema.ts b/src/shared/bots/groups/bot-group-record-schema.ts
 index 77dfa213346..36fdefaef58 100644
---- a/src/shared/bots/bot-group-record-schema.ts
-+++ b/src/shared/bots/bot-group-record-schema.ts
+--- a/src/shared/bots/groups/bot-group-record-schema.ts
++++ b/src/shared/bots/groups/bot-group-record-schema.ts
 @@ -16,11 +16,26 @@ export const StoredBotFailureSchema = lazyZodSchema(() =>
      .catch(undefined)
  )
@@ -2459,11 +2447,10 @@ index 77dfa213346..36fdefaef58 100644
      /** Listed beside the record, never in it: its place in the sidebar, set by a drag. */
      sidebarOrder: z.number().int().nonnegative().optional(),
      /** Listed beside the record, never in it. Older hosts list neither. */
-diff --git a/src/shared/bots/bot-group-schema.ts b/src/shared/bots/bot-group-schema.ts
-index 5e0ccaa5093..c16c0b2864e 100644
---- a/src/shared/bots/bot-group-schema.ts
-+++ b/src/shared/bots/bot-group-schema.ts
-@@ -13,8 +13,13 @@ import { lazyZodSchema } from '../schema/lazy-zod-schema'
+diff --git a/src/shared/bots/groups/bot-group-schema.ts b/src/shared/bots/groups/bot-group-schema.ts
+--- a/src/shared/bots/groups/bot-group-schema.ts
++++ b/src/shared/bots/groups/bot-group-schema.ts
+@@ -13,8 +13,13 @@
  import { BotGroupRemoteMemberSchema, StoredBotFailureSchema } from './bot-group-record-schema'
  
  export {
@@ -2476,11 +2463,11 @@ index 5e0ccaa5093..c16c0b2864e 100644
 +  BotGroupNaturalMaxRepliesSchema,
    BotGroupPeerScopeSchema,
    BotGroupRemoteBotsSchema,
-   BotGroupRemoteMemberSchema,
-diff --git a/src/shared/bots/bot-group.ts b/src/shared/bots/bot-group.ts
+   BotGroupReplyMode,
+diff --git a/src/shared/bots/groups/bot-group.ts b/src/shared/bots/groups/bot-group.ts
 index 02857eeaef4..8631a506a71 100644
---- a/src/shared/bots/bot-group.ts
-+++ b/src/shared/bots/bot-group.ts
+--- a/src/shared/bots/groups/bot-group.ts
++++ b/src/shared/bots/groups/bot-group.ts
 @@ -45,6 +45,11 @@ export {
  } from './bot-group-turn-end'
  
@@ -2559,7 +2546,7 @@ index 00000000000..6482309ca01
 +} from '../agent-session/options/catalog-providers/agent-session-option-catalog-pi'
 +import { confirmsListedEffortAtSend } from '../agent-session/options/model-catalog/agent-model-catalog-ownership'
 +import { orderEffortLevels } from '../agent-session/options/view/effort-level-order'
-+import type { BOT_AGENTS } from './bot-agents'
++import type { BOT_AGENTS } from './core/bot-agents'
 +
 +type BotAgent = (typeof BOT_AGENTS)[number]
 +
@@ -2854,16 +2841,16 @@ index 00000000000..6482309ca01
 +  }
 +  return null
 +}
-diff --git a/src/shared/bots/bot-record-schemas.ts b/src/shared/bots/bot-record-schemas.ts
+diff --git a/src/shared/bots/core/bot-record-schemas.ts b/src/shared/bots/core/bot-record-schemas.ts
 index 2cafad766c3..b63311ba6a9 100644
---- a/src/shared/bots/bot-record-schemas.ts
-+++ b/src/shared/bots/bot-record-schemas.ts
+--- a/src/shared/bots/core/bot-record-schemas.ts
++++ b/src/shared/bots/core/bot-record-schemas.ts
 @@ -1,4 +1,5 @@
- import { BotRoleSchema } from './bot-role'
-+import { BotParticipationEffortSchema, BotParticipationModelSchema } from './bot-participation'
+ import { BotRoleSchema } from '../bot-role'
++import { BotParticipationEffortSchema, BotParticipationModelSchema } from '../bot-participation'
  import * as z from 'zod'
- import { BotImportedFromSchema } from './bot-import'
- import { BotSharedFromSchema } from './bot-shared-from'
+ import { BotImportedFromSchema } from '../create/bot-import'
+ import { BotSharedFromSchema } from '../sharing/bot-shared-from'
 @@ -190,6 +191,10 @@ export const BotSchema = lazyZodSchema(() =>
      /** The owner's model and options for `agent`; absent on older bots and dropped by older hosts. */
      // A malformed value reads as unset rather than losing the whole bot.
@@ -2898,7 +2885,7 @@ index c9abf4dab4a..fc87a8d3f65 100644
 +  BotParticipationEffortSchema,
 +  BotParticipationModelSchema
 +} from '../bots/bot-participation'
- import { TIDY_UP_EVERY_CHOICES, TidyUpTimeSchema } from '../bots/bot-tidy-up'
+ import { TIDY_UP_EVERY_CHOICES, TidyUpTimeSchema } from '../bots/soul-memory/bot-tidy-up'
  import * as z from 'zod'
  import { lazyZodSchema } from '../schema/lazy-zod-schema'
 @@ -55,6 +59,10 @@ export const BotCreate = lazyZodSchema(() =>
@@ -2923,41 +2910,3 @@ index c9abf4dab4a..fc87a8d3f65 100644
          notifications: BotNotificationsSchema.optional(),
          members: z.array(BotMemberSchema).max(BOT_MAX_MEMBERS).optional(),
          /** Takes one person off Who can ask, on the host, so a concurrent edit is kept. */
-diff --git a/src/shared/rpc-contract/bots-params.ts b/src/shared/rpc-contract/bots-params.ts
-index 8b9655d0281..7fc09c1839b 100644
---- a/src/shared/rpc-contract/bots-params.ts
-+++ b/src/shared/rpc-contract/bots-params.ts
-@@ -16,6 +16,7 @@ import { botLookAround, patchLookAround } from '../bots/bot-look-around'
- import { withBotOfferAnswer } from '../bots/bot-offer-answers'
- import { type BotCancelledWait, withBotCancelledWait } from '../bots/bot-cancelled-waits'
- import { withUnrecordedBotHomeAgents } from '../bots/bot-home-of'
-+import { applyBotParticipationUpdates } from '../bots/bot-participation-updates'
- import { OptionalBoolean, OptionalString, requiredString } from './rpc-param-primitives'
- import type { BotCreate, BotDelete, BotUpdate } from './bots-lifecycle-params'
- 
-@@ -230,6 +231,8 @@ export function applyBotUpdates(bot: Bot, updates: BotHostUpdates): Bot {
-   const {
-     permissionMode,
-     launch,
-+    participationModel,
-+    participationEffort,
-     projectId,
-     removeMember,
-     removeMembers,
-@@ -340,12 +343,12 @@ export function applyBotUpdates(bot: Bot, updates: BotHostUpdates): Bot {
-   } else if (role !== undefined) {
-     next.role = role
-   }
-+  const agentChanged = rest.agent !== undefined && rest.agent !== bot.agent
-   if (launch) {
-     next.launch = launch
--  } else if (launch === null || (rest.agent !== undefined && rest.agent !== bot.agent)) {
-+  } else if (launch === null || agentChanged) {
-     delete next.launch
-   }
--  return rest.agent !== undefined && rest.agent !== bot.agent
--    ? withUnrecordedBotHomeAgents(next, bot.agent)
--    : next
-+  applyBotParticipationUpdates(next, { participationModel, participationEffort }, agentChanged)
-+  return agentChanged ? withUnrecordedBotHomeAgents(next, bot.agent) : next
- }

@@ -53,15 +53,14 @@ index c3abce47679..fec790e29bf 100644
    return mail.images === input.images ? { to } : { to, body: itemMailFilesBody(mail) }
  }
 diff --git a/src/main/runtime/rpc/methods/orchestration/messaging/bot-request-send-args.ts b/src/main/runtime/rpc/methods/orchestration/messaging/bot-request-send-args.ts
-index a72d13e45e5..8bbfe9f6cad 100644
 --- a/src/main/runtime/rpc/methods/orchestration/messaging/bot-request-send-args.ts
 +++ b/src/main/runtime/rpc/methods/orchestration/messaging/bot-request-send-args.ts
-@@ -7,7 +7,7 @@ import type { SendParams } from './send-params'
+@@ -7,7 +7,7 @@
  
  export type SendParamsInput = Pick<
    z.infer<typeof SendParams>,
--  'subject' | 'body' | 'type' | 'priority' | 'threadId' | 'item'
-+  'subject' | 'body' | 'type' | 'priority' | 'threadId' | 'item' | 'note'
+-  'subject' | 'body' | 'type' | 'priority' | 'threadId' | 'item' | 'payload'
++  'subject' | 'body' | 'type' | 'priority' | 'threadId' | 'item' | 'payload' | 'note'
  >
  
  export type SendBotRequestArgs = ActingMail & {
@@ -213,7 +212,7 @@ index 00000000000..b026e122beb
 +++ b/src/main/runtime/rpc/methods/orchestration/messaging/nix-bot-note.test.ts
 @@ -0,0 +1,177 @@
 +import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-+import { BotItemsStore } from '../../../../../bots/bot-items-store'
++import { BotItemsStore } from '../../../../../bots/items/bot-items-store'
 +import { createOrchestrationRpcHarness } from '../rpc-test-harness'
 +import type * as RecipientRouting from './recipient-routing'
 +import { tellSender, tellSenderNotStarted } from './bot-request-sender-notice'
@@ -227,19 +226,19 @@ index 00000000000..b026e122beb
 +} from './bot-recipient.test-fixture'
 +
 +vi.mock(
-+  '../../../../../bots/bot-session-tabs',
++  '../../../../../bots/chats/bot-session-tabs',
 +  async () => (await import('./bot-recipient.test-fixture')).botSessionTabsMock
 +)
 +vi.mock(
-+  '../../../../../bots/bot-chat-session',
++  '../../../../../bots/chats/bot-chat-session',
 +  async () => (await import('./bot-recipient.test-fixture')).botChatSessionMock
 +)
 +vi.mock(
-+  '../../../../../bots/bot-chat-mail-hold',
++  '../../../../../bots/chats/bot-chat-mail-hold',
 +  async () => (await import('./bot-recipient.test-fixture')).botChatMailHoldMock
 +)
 +vi.mock(
-+  '../../../../../bots/bot-chat-status-line',
++  '../../../../../bots/chats/bot-chat-status-line',
 +  async () => (await import('./bot-recipient.test-fixture')).botChatStatusLineMock
 +)
 +vi.mock('./recipient-routing', async (original) =>
@@ -295,7 +294,7 @@ index 00000000000..b026e122beb
 +      { id: receipt.message.id, type: 'status', to_handle: DOCS_ADDRESS }
 +    ])
 +    expect(wakesOf(DOCS_ADDRESS)).toBe(1)
-+    expect(mail.db.getBotRequest(receipt.message.id)?.purpose).toBe('status')
++    expect(mail.db.botRequests.getBotRequest(receipt.message.id)?.purpose).toBe('status')
 +  })
 +
 +  it('is delivered even when the sending chat has open items', async () => {
@@ -319,7 +318,7 @@ index 00000000000..b026e122beb
 +
 +  it("is skipped by Orca's unanswered and not-started notices to its sender", async () => {
 +    const receipt = await mail.sent(RANGER_THREAD, { to: 'bot:Docs', type: 'note', body: 'FYI' })
-+    const request = mail.db.getMessageById(receipt.message.id)!
++    const request = mail.db.inbox.getMessageById(receipt.message.id)!
 +    vi.mocked(mail.runtime.notifyMessageArrived).mockClear()
 +
 +    expect(tellSender(mail.runtime, mail.db, request, 'dropped', 'ended')).toBe(true)

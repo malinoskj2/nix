@@ -730,9 +730,13 @@ instance even when the coordinator has no terminal. Closeout checks every
 worker in that checkout, including follow-ups. Each must have finished,
 exited and been released with a captured or empty terminal archive. If
 automatic release is pending on a manual closeout, retry after it completes.
-A Dispatch Orca lists without a workspace blocks every closeout unless its start failed
-before Orca created a worktree or terminal for it, which `worker-show`
-must confirm. Closeout never
+A Dispatch without a workspace blocks cleanup unless the local list and
+`worker-show` agree on a failed `worktree_create` with no assigned or residual
+resources, no creation effects and no outstanding requests. Orca reports
+`never_attached` for this case. On older versions that report `missing_status`,
+both durable records must also show the same failure to refresh the remote
+base before checkout creation. Compact rows, interrupted `worktree_creating`
+stages and error text alone cannot prove non-creation. Closeout never
 clears keep-open or stops a worker. The legacy `--skip-idle-check` option
 is still accepted and all safety checks still run.
 
@@ -756,7 +760,12 @@ reports how many of those processes it skipped. For the caller's UID,
 permission errors block closeout unless the process clearly started before
 the checkout's `.git` file was created. Closeout lists the same-UID processes
 it skipped. `--allow-uninspectable` also skips unreadable entries for newer
-processes even if they still hold files in the checkout. Readable references
+processes even if they still hold files in the checkout. Never use this override
+for managed closeout. Unreadable same-user `zword-mcp` processes always block,
+including older servers and those in nested PID namespaces. Their parent
+directory says nothing about their files or mappings. New sessions start
+the server only on demand. Wait for existing sessions to finish normally and
+repeat the original preview after the servers exit. Readable references
 always block removal, except that a sandbox's own helpers (socat port
 bridges, docker-init, D-Bus, PipeWire, sway, swaybg, wayvnc and Xwayland) whose
 only reference is their working directory are listed as skipped: a sandbox
