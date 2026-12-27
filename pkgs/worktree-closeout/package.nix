@@ -8,13 +8,16 @@
   gnugrep,
   gnused,
   jq,
+  lib,
   nodejs-slim,
   orca-json,
   rsync,
   runCommand,
   safe-git,
+  stdenv,
   util-linux,
   writeShellApplication,
+  zword,
 }:
 
 writeShellApplication {
@@ -53,10 +56,12 @@ writeShellApplication {
           nodejs-slim
           rsync
           util-linux
-        ];
+        ]
+        ++ lib.optional (stdenv.hostPlatform.system == "x86_64-linux") zword;
       }
       ''
         ulimit -v 4194304
+        node ${../mcp-lazy/test.mjs} ${../mcp-lazy/mcp-lazy.mjs}
         TEST_BASH=${bash}/bin/bash node ${./test.mjs} ${./worktree-closeout.sh} ${./scan-proc.mjs} ${../safe-git/safe-git.sh} ${safe-git.plant} ${./check-workers.mjs} ${./archive.mjs} ${../item-close/item-close.sh} ${../item-close/retry.sh} ${../mcp-lazy/mcp-lazy.mjs}
         touch "$out"
       '';

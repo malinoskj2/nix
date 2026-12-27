@@ -1,4 +1,5 @@
 import { spawn } from "node:child_process";
+import { once } from "node:events";
 import { readFileSync, writeFileSync } from "node:fs";
 import { createInterface } from "node:readline";
 
@@ -34,11 +35,16 @@ function stopServer(child, signal) {
   setTimeout(() => signalGroup(child, "SIGKILL"), killGraceMs).unref();
 }
 
-function startServer(onMessage) {
+function nativeIdleExit(initialize) {
+  const seconds = initialize?._meta?.["zword/launch"]?.idle_shutdown_secs;
+  return Number.isInteger(seconds) && seconds > 0;
+}
+
+function startServer(onMessage, restartable = false) {
   const child = spawn(command, args, { stdio: ["pipe", "pipe", "inherit"], detached: true });
   child.on("error", (error) => {
     process.stderr.write(`mcp-lazy: cannot start ${command}: ${error.message}\n`);
-    process.exit(1);
+    if (!restartable) process.exit(1);
   });
   createInterface({ input: child.stdout, crlfDelay: Infinity }).on("line", (line) => {
     if (line.trim() === "") return;
@@ -97,55 +103,92 @@ if (mode === "--capture") {
     if (initialize.capabilities?.[capability]) await collect(method, key);
   }
   writeFileSync(file, JSON.stringify(manifest));
+  if (nativeIdleExit(initialize)) {
+    child.stdin.end();
+    const [code] = await once(child, "close");
+    process.exit(code ?? 1);
+  }
   signalGroup(child, "SIGKILL");
   process.exit(0);
 }
 
 const manifest = JSON.parse(readFileSync(file, "utf8"));
+const restartable = nativeIdleExit(manifest.initialize);
 const newest = manifest.initialize.protocolVersion;
 let clientInitialize;
 let server;
 let ready = false;
 let inputClosed = false;
 const queued = [];
+const inFlight = new Map();
 
 const respond = (id, result) => send(process.stdout, { jsonrpc: "2.0", id, result });
+const reject = (id, code, message) => send(process.stdout, { jsonrpc: "2.0", id, error: { code, message } });
 
-function forward(line) {
-  if (ready) server.stdin.write(`${line}\n`);
-  else queued.push(line);
+function forward(line, id) {
+  if (!ready || !server.stdin.writable || server.exitCode !== null || server.signalCode !== null) {
+    // Late notifications and client replies belong to the retiring server.
+    if (!restartable || !ready || id !== undefined) queued.push({ line, id });
+    return;
+  }
+  if (restartable && id !== undefined) inFlight.set(id, { cancelled: false });
+  server.stdin.write(`${line}\n`);
+}
+
+// "close" follows the last stdout data. A missing answer is ambiguous even
+// on a clean exit, so only requests that never left our queue may be sent.
+function serverClosed() {
+  for (const [id, request] of inFlight) {
+    if (!request.cancelled) reject(id, -32000, "Server exited before replying. Outcome unknown.");
+  }
+  inFlight.clear();
+  if (!ready) {
+    for (const { id } of queued.splice(0)) {
+      if (id !== undefined) reject(id, -32000, "Server did not initialize.");
+    }
+  }
+  ready = false;
+  server = undefined;
+  if (queued.length > 0) start();
 }
 
 function start() {
   if (server !== undefined) return;
   const initId = "mcp-lazy-initialize";
   server = startServer((line) => {
-    if (!ready) {
+    if (!ready || restartable) {
       let message;
       try {
         message = JSON.parse(line);
       } catch {
         return;
       }
-      if (message.id === initId) {
+      if (!message || typeof message !== "object") return;
+      if (!ready && message.id === initId && !message.method) {
         if (message.error) {
           process.stderr.write(`mcp-lazy: server refused initialize: ${JSON.stringify(message.error)}\n`);
-          stopServer(server, "SIGTERM");
+          if (restartable) server.stdin.end();
+          else stopServer(server, "SIGTERM");
           return;
         }
         send(server.stdin, { jsonrpc: "2.0", method: "notifications/initialized" });
         ready = true;
-        for (const pendingLine of queued.splice(0)) server.stdin.write(`${pendingLine}\n`);
-        if (inputClosed) closeServerInput();
+        for (const pending of queued.splice(0)) forward(pending.line, pending.id);
+        if (inputClosed && !restartable) closeServerInput();
         return;
       }
+      if (!message.method && ("result" in message || "error" in message)) inFlight.delete(message.id);
     }
     process.stdout.write(`${line}\n`);
-  });
-  server.on("exit", (code, signal) => {
-    signalGroup(server, "SIGKILL");
-    process.exit(code ?? (signal ? 1 : 0));
-  });
+  }, restartable);
+  if (restartable) {
+    server.on("close", serverClosed);
+  } else {
+    server.on("exit", (code, signal) => {
+      signalGroup(server, "SIGKILL");
+      process.exit(code ?? (signal ? 1 : 0));
+    });
+  }
   send(server.stdin, { jsonrpc: "2.0", id: initId, method: "initialize", params: clientInitialize });
 }
 
@@ -157,7 +200,7 @@ function closeServerInput() {
 const input = createInterface({ input: process.stdin, crlfDelay: Infinity });
 input.on("line", (line) => {
   if (line.trim() === "") return;
-  if (server !== undefined) {
+  if (server !== undefined && !restartable) {
     forward(line);
     return;
   }
@@ -165,11 +208,16 @@ input.on("line", (line) => {
   try {
     message = JSON.parse(line);
   } catch {
+    if (restartable) return reject(null, -32700, "Parse error");
     start();
     forward(line);
     return;
   }
-  const { id, method, params } = message;
+  const { id, method, params } = message ?? {};
+  if (restartable && !method && id !== undefined && ("result" in message || "error" in message)) {
+    if (ready) forward(line);
+    return;
+  }
   if (method === "initialize") {
     const requested = params?.protocolVersion;
     const protocolVersion = typeof requested === "string" && requested <= newest ? requested : newest;
@@ -178,21 +226,42 @@ input.on("line", (line) => {
   } else if (method === "ping") {
     respond(id, {});
   } else if (id === undefined) {
-    // Notifications before the server runs concern nothing it holds.
-  } else if (Object.hasOwn(manifest.results, method) && params?.cursor === undefined) {
+    if (restartable && method === "notifications/cancelled") {
+      const target = params?.requestId;
+      const active = inFlight.get(target);
+      if (!active) {
+        const index = queued.findIndex((pending) => pending.id !== undefined && pending.id === target);
+        if (index !== -1) queued.splice(index, 1);
+        return;
+      }
+      active.cancelled = true;
+    }
+    if (server && method !== "notifications/initialized") forward(line);
+  } else if (Object.hasOwn(manifest.results, method) && (restartable || params?.cursor === undefined)) {
     respond(id, manifest.results[method]);
+  } else if (restartable && method !== "tools/call" && method !== "resources/read") {
+    reject(id, -32601, "Method not found");
+  } else if (restartable && !clientInitialize) {
+    reject(id, -32600, "Initialize before calling the server.");
+  } else if (restartable && (inFlight.has(id) || queued.some((pending) => pending.id === id))) {
+    reject(null, -32600, "Duplicate request ID.");
   } else {
     start();
-    forward(line);
+    forward(line, id);
   }
 });
 input.on("close", () => {
+  // Zword cancels background jobs on EOF. Leave its pipe open until its
+  // own idle check clears calls, worker jobs and attached local clients.
+  if (restartable) return;
   if (server === undefined) process.exit(0);
   inputClosed = true;
   if (ready) closeServerInput();
 });
+if (restartable) process.stdout.on("error", () => process.stdin.destroy());
 for (const signal of ["SIGINT", "SIGTERM"]) {
   process.on(signal, () => {
+    if (restartable) return process.stdin.destroy();
     if (server === undefined) process.exit(0);
     stopServer(server, signal);
   });

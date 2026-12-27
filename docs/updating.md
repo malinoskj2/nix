@@ -1153,11 +1153,11 @@ Treat a bump as a hardware change and test it on the device.
   `balanced-match` entries, Frida's version, and the bundled addon directories.
   Run `rea doctor --json` (every `ghidra-*` check passes) and, over MCP,
   `open_binary` and `procedure_pseudo_code` on a small binary.
-- **mcp-lazy.** [`pkgs/mcp-lazy/`](../pkgs/mcp-lazy) fronts REA's and
-  pyghidra-mcp's stdio servers, which every agent session starts: it answers
+- **mcp-lazy.** [`pkgs/mcp-lazy/`](../pkgs/mcp-lazy) fronts the REA,
+  pyghidra-mcp and Zword stdio servers. It answers
   `initialize`, `ping` and the tool, prompt and resource listings from a
   capture its `wrap` takes while building, and starts the real server on the
-  first other request. A new release of either server is captured on the next
+  first operation. A new release of each server is captured on the next
   build, with the environment `wrap` also sets at runtime.
 - **pyghidra-mcp.** [`pkgs/pyghidra-mcp/`](../pkgs/pyghidra-mcp) is the
   `ghidra` MCP server for Claude Code, Codex and OpenCode on the host and in
@@ -1183,7 +1183,12 @@ Treat a bump as a hardware change and test it on the device.
   Code, Antigravity and OpenCode 2, so skip `zword-mcp setup`. Check both
   versions and `tools/list` over stdio with `--tools compact`. The server
   imports from `~/zword/samples` and saves results in `~/zword/store` within
-  each environment.
+  each environment. Verify that the captured `initialize` response reports
+  `_meta["zword/launch"].idle_shutdown_secs` as 15. Zword checks for active
+  calls, background jobs and attached clients before exiting. Confirm that
+  discovery alone starts no server, then import a sample and list it again
+  over the same connection after the idle exit. The proxy never resends a
+  call whose outcome is unknown.
 - **Sculta and its sister engines.** [`pkgs/sculta-engines/`](../pkgs/sculta-engines)
   builds Sculta, Hullyeah, BoneDry, Jolteon and RootCause from source, each at
   one wrong-nebula commit, plus Sculta's Python goal planner

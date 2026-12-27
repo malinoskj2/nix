@@ -31,7 +31,7 @@ description: Place, launch and close out Orca worktrees and the worker agents in
 
 ## Closeout
 
-Unreadable Zword servers can hold a checkout on the host or in a container. Let the owning sessions finish normally and repeat the preview from the original Run once the servers have exited. A parent's working directory or a PID namespace never clears a blocker.
+Unreadable Zword servers can hold a checkout on the host or in a container. Let Zword exit after 15 idle seconds with no calls, jobs or attached clients. Older launchers may need the owning session to end normally. Retry the preview from the original Run after the servers exit. A parent's working directory or a PID namespace never clears a blocker.
 
 - The original coordinator owns cleanup of one-offs created by that Run. Work from outside the target. Leave main checkouts, long-lived cards, parent cards, keep-open requests and worktrees needed by active or paused work alone. Wait for any shared approvals and finish every dependency first. Workers leave dependencies installed.
 - After a successful live `repo-land` or `nix-land`, use the exact full SHA passed to `--expect` and the full SHA from the final `LANDED` line. For a completed bot item run `item-close NUMBER --landed DISPATCH repo-land EXPECT_SHA LANDED_SHA` in the original coordinator chat, substituting `nix-land` for Nix. Name the completed linked Dispatch for just that checkout. Repeat per eligible landing. Never infer success from `CHECKED`, a push, a branch tip, or a failed switch. Keep the local branch.

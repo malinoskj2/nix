@@ -1,11 +1,13 @@
 import assert from 'node:assert/strict'
 import { execFileSync, spawn, spawnSync } from 'node:child_process'
 import { once } from 'node:events'
-import { chmodSync, closeSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync,
+import { chmodSync, closeSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync,
   rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
+import { createInterface } from 'node:readline'
 import { test } from 'node:test'
+import { setTimeout as delay } from 'node:timers/promises'
 import { fileURLToPath } from 'node:url'
 
 const script = resolve(process.argv[2] ?? fileURLToPath(new URL('./worktree-closeout.sh', import.meta.url)))
@@ -44,6 +46,10 @@ fs.statSync = (path, ...args) => {
   return { ino: race === 'reuse' && attempts ? 2n : 1n }
 }
 fs.readdirSync = (path, ...args) => {
+  if (path === '/proc' && mode === 'unreadable-session') {
+    const { pids } = JSON.parse(process.env.ACCOUNTING)
+    return readdirSync(path, ...args).filter(pid => pids.includes(pid))
+  }
   if (path === '/proc') return mode === 'unreadable-none' || mode === 'ignored-dist' ? [] : pids
   if (directories.some(directory => path === directory + '/fd')) {
     if (mode === 'unreadable-passt-fd-eacces') {
@@ -506,9 +512,100 @@ test('an idle Zword client can discover tools without launching a server', t => 
   assert.deepEqual(JSON.parse(result.stdout.split('\n')[1]).result.tools, tools)
 })
 
+test('a Zword client releases an unrelated checkout between calls and reopens the same store', {
+  skip: process.platform !== 'linux' || process.arch !== 'x64',
+  timeout: 20000,
+}, async t => {
+  const home = mkdtempSync(join(tmpdir(), 'zword-'))
+  const samples = join(home, 'samples')
+  mkdirSync(samples)
+  writeFileSync(join(samples, 'sample'), 'fixture bytes\n')
+  const env = { PATH: process.env.PATH, HOME: home, XDG_RUNTIME_DIR: home, ZWORD_STATE_DIR: join(home, 'state') }
+  const manifest = join(home, 'manifest.json')
+  const command = ['zword-mcp', '--store', join(home, 'store'), '--import-root', samples,
+    '--tools', 'compact', '--idle-shutdown-secs', '2']
+  execFileSync(process.execPath, [lazy, '--capture', manifest, '--', ...command], { env, cwd: '/' })
+  const proxy = spawn(process.execPath, [lazy, '--manifest', manifest, '--', ...command], { env, cwd: '/' })
+  const closed = once(proxy, 'close')
+  let log = ''
+  proxy.stderr.on('data', data => { log += data })
+  t.after(async () => {
+    proxy.stdin.end()
+    await closed
+    rmSync(home, { recursive: true, force: true })
+  })
+  const replies = createInterface({ input: proxy.stdout })[Symbol.asyncIterator]()
+  const request = async (id, method, params = {}) => {
+    proxy.stdin.write(JSON.stringify({ jsonrpc: '2.0', id, method, params }) + '\n')
+    for (;;) {
+      const { value, done } = await replies.next()
+      assert(!done, log)
+      const message = JSON.parse(value)
+      if (message.method) continue
+      assert.equal(message.id, id)
+      assert(!message.error && !message.result.isError, JSON.stringify(message.error ?? message.result.content))
+      return message.result
+    }
+  }
+  function children(pid) {
+    return readdirSync(`/proc/${pid}/task`).flatMap(tid => {
+      try {
+        return readFileSync(`/proc/${pid}/task/${tid}/children`, 'utf8').trim().split(/\s+/).filter(Boolean)
+      } catch (error) {
+        if (error.code !== 'ENOENT') throw error
+        return []
+      }
+    })
+  }
+  const init = await request(0, 'initialize', {
+    protocolVersion: '2025-11-25', capabilities: {}, clientInfo: { name: 'fixture', version: '1' },
+  })
+  assert.equal(init._meta['zword/launch'].idle_shutdown_secs, 2)
+  proxy.stdin.write('{"jsonrpc":"2.0","method":"notifications/initialized"}\n')
+  await request(1, 'tools/list')
+  assert.deepEqual(children(proxy.pid), [])
+  const accounting = { initial: workerAccounting(), pids: [String(proxy.pid)] }
+  const dry = fixture(t, 'unreadable-session', ['--dry-run'], accounting)
+  assert.equal(dry.result.status, 0, dry.result.stdout + dry.result.stderr)
+
+  const imported = await request(2, 'tools/call', { name: 'import_artifact', arguments: { path: 'sample' } })
+  const { binary_id: binaryId } = JSON.parse(imported.content[0].text)
+  assert(binaryId)
+  const [server] = children(proxy.pid)
+  assert(server)
+  const pids = [server, ...children(server)]
+  assert(pids.length > 1, log)
+  accounting.pids.push(...pids)
+  const blocked = dry.run(accounting)
+  assert.equal(blocked.status, 1, blocked.stdout + blocked.stderr)
+  assert.match(blocked.stderr, /cannot inspect PID \d+ \(zword-mcp\)/u)
+  const deadline = Date.now() + 6000
+  while (pids.some(pid => existsSync('/proc/' + pid)) && Date.now() < deadline) {
+    await request(3, 'ping')
+    await request(4, 'tools/list')
+    await delay(100)
+  }
+  assert(!pids.some(pid => existsSync('/proc/' + pid)), log)
+  assert.deepEqual(children(proxy.pid), [])
+  const released = dry.run(accounting)
+  assert.equal(released.status, 0, released.stdout + released.stderr)
+  assert(existsSync(dry.work) && !existsSync(dry.backup) && !existsSync(dry.removal))
+  const resumed = await request('again', 'tools/call', { name: 'list_store', arguments: {} })
+  assert.equal(JSON.parse(resumed.content[0].text).binaries[0].binary_id, binaryId)
+  const [replacement] = children(proxy.pid)
+  assert(replacement && replacement !== server)
+  proxy.stdin.end()
+  assert.deepEqual(await closed, [0, null], log)
+  assert.equal(log.match(/idle for 2 s with nothing running/g)?.length, 2, log)
+})
+
 test('eight unreadable host zword children and a ninth in a workspace-mounted container block closeout', t => {
-  for (const mode of ['unreadable-zword', 'unreadable-zword-older']) {
-    const { result, work, moved, backup } = fixture(t, mode, ['--dry-run'])
+  for (const [mode, options] of [
+    ['unreadable-zword', []],
+    ['unreadable-zword-older', []],
+    ['unreadable-zword', ['--allow-uninspectable']],
+  ]) {
+    const { result, work, moved, backup } = fixture(t, mode, ['--dry-run', ...options])
     assert.equal(result.status, 1)
     assert.equal(result.stderr.match(/cannot inspect PID \d+ \(zword-mcp\)/gu)?.length, 9, result.stderr)
     assert.match(result.stderr, /nested PID namespace/u)

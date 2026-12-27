@@ -763,9 +763,12 @@ it skipped. `--allow-uninspectable` also skips unreadable entries for newer
 processes even if they still hold files in the checkout. Never use this override
 for managed closeout. Unreadable same-user `zword-mcp` processes always block,
 including older servers and those in nested PID namespaces. Their parent
-directory says nothing about their files or mappings. New sessions start
-the server only on demand. Wait for existing sessions to finish normally and
-repeat the original preview after the servers exit. Readable references
+directory says nothing about their files or mappings. New host and sandbox
+sessions start Zword on demand. After 15 seconds of inactivity Zword can
+exit once calls, background jobs and attached local clients have cleared.
+The next request reopens the same store. Older launchers can keep a server
+until the owning session ends. Let those sessions finish normally and retry
+the original preview once the servers exit. Readable references
 always block removal, except that a sandbox's own helpers (socat port
 bridges, docker-init, D-Bus, PipeWire, sway, swaybg, wayvnc and Xwayland) whose
 only reference is their working directory are listed as skipped: a sandbox
