@@ -6,7 +6,7 @@ from pathlib import Path
 import tempfile
 from types import SimpleNamespace
 import unittest
-from unittest.mock import Mock, patch
+from unittest.mock import MagicMock, Mock, patch
 
 import transcribe
 
@@ -117,6 +117,89 @@ class TranscribeTests(unittest.TestCase):
             self.assertEqual(factory.call_args.args, ("small",))
             self.assertIn("download_root", factory.call_args.kwargs)
             self.assertEqual(stderr, "")
+
+    def test_explicit_managed_whisper_uses_the_leased_model(self):
+        with tempfile.TemporaryDirectory() as directory:
+            alias = Path(directory) / transcribe.CATALOG_ALIAS
+            alias.mkdir()
+            (alias / "model.bin").touch()
+            *_, factory, stderr = self.run_with_model(
+                directory, {"MODEL_LOAD_ROOT": directory}, ["--model", transcribe.CATALOG_ALIAS]
+            )
+            self.assertEqual(factory.call_args.args, (str(alias),))
+            self.assertTrue(factory.call_args.kwargs["local_files_only"])
+            self.assertEqual(stderr, "")
+
+    def test_unsupported_parakeet_language_uses_managed_whisper(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root, alias = self.catalog(directory, "ready")
+            source, output, model, factory, stderr = self.run_with_model(
+                directory, {"MODEL_ROOT": str(root)}, ["--model", transcribe.PARAKEET_ALIAS, "--language", "ja"]
+            )
+            self.assertEqual(factory.call_args.args, (str(alias),))
+            self.assertTrue(factory.call_args.kwargs["local_files_only"])
+            model.transcribe.assert_called_once_with(str(source), language="ja", vad_filter=True)
+            self.assertIn("does not support ja", stderr)
+            self.assertEqual(json.loads((output / "transcript.json").read_text())["model"], str(alias))
+
+    def test_parakeet_turns_chunk_relative_token_times_into_srt_cues(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            alias = root / transcribe.PARAKEET_ALIAS
+            alias.mkdir()
+            for filename in transcribe.PARAKEET_FILES:
+                (alias / filename).touch()
+            source = root / "audio.wav"
+            source.touch()
+            output = root / "out"
+            sample_rate = transcribe.SAMPLE_RATE
+            audio = range(80 * sample_rate)
+            decoded_audio = MagicMock(size=len(audio))
+            decoded_audio.__getitem__.side_effect = audio.__getitem__
+            chunks = [
+                {"start": 2 * sample_rate, "end": 4 * sample_rate},
+                {"start": 68 * sample_rate, "end": 70 * sample_rate},
+            ]
+            recognizer = Mock()
+            streams = [
+                Mock(result=SimpleNamespace(text="First.", timestamps=[0.16, 1.12], durations=[0.08, 0.16])),
+                Mock(result=SimpleNamespace(text="Last.", timestamps=[0.24, 1.52], durations=[0.08, 0.64])),
+            ]
+            recognizer.create_stream.side_effect = streams
+            factory = Mock(return_value=recognizer)
+            with (
+                patch.dict(os.environ, {"MODEL_LOAD_ROOT": directory}, clear=True),
+                patch.dict(
+                    "sys.modules",
+                    {
+                        "faster_whisper.audio": SimpleNamespace(decode_audio=Mock(return_value=decoded_audio)),
+                        "faster_whisper.vad": SimpleNamespace(
+                            VadOptions=Mock(), get_speech_timestamps=Mock(return_value=chunks)
+                        ),
+                        "sherpa_onnx": SimpleNamespace(OfflineRecognizer=SimpleNamespace(from_transducer=factory)),
+                    },
+                ),
+                contextlib.redirect_stdout(io.StringIO()),
+            ):
+                transcribe.main(
+                    [
+                        str(source),
+                        "--output-dir",
+                        str(output),
+                        "--model",
+                        transcribe.PARAKEET_ALIAS,
+                        "--language",
+                        "en",
+                    ]
+                )
+            self.assertEqual(
+                factory.call_args.args, tuple(str(alias / filename) for filename in transcribe.PARAKEET_FILES)
+            )
+            self.assertEqual(factory.call_args.kwargs["provider"], "cpu")
+            streams[1].accept_waveform.assert_called_once_with(sample_rate, audio[68 * sample_rate : 70 * sample_rate])
+            srt = (output / "transcript.srt").read_text()
+            self.assertIn("00:00:02,160 --> 00:00:03,280", srt)
+            self.assertIn("00:01:08,240 --> 00:01:10,000", srt)
 
 
 if __name__ == "__main__":
