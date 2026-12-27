@@ -32,7 +32,7 @@ The out-links in `~/.local/state/nix-land` keep the last check batch and
 direct home build alive across garbage collections. Each new build replaces
 the corresponding links. Prepared systems stay rooted through activation,
 then the system profile retains them. Each home generation also keeps its
-direct flake inputs.
+direct flake inputs and the build inputs of the Rust flakes.
 
 The [Check workflow](../.github/workflows/check.yml) runs on pushes to `main`
 and on pull requests. On each system it evaluates every host and builds

@@ -228,9 +228,15 @@ in
       patches = (old.patches or [ ]) ++ [ ./dbus-broker-sighup-enospc.patch ];
     });
 
-  # Evaluation inputs are otherwise unreachable from the installed system during auto-GC.
-  system.extraDependencies = map (input: input.outPath) (
-    lib.attrValues (removeAttrs inputs [ "self" ])
+  # The Rust flakes also use their own Crane and nixpkgs during evaluation.
+  # Rooting every nested input would fetch unused font archives and CI tools.
+  system.extraDependencies = lib.unique (
+    map (input: input.outPath) (
+      lib.attrValues (removeAttrs inputs [ "self" ])
+      ++ lib.attrValues inputs.iets.inputs
+      ++ lib.attrValues inputs.tohru.inputs
+      ++ lib.attrValues inputs.tohru-assistant.inputs
+    )
   );
 
   nix.settings = {
