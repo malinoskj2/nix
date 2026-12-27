@@ -1,0 +1,72 @@
+diff --git a/src/main/runtime/rpc/methods/orchestration/worker/start/local-worker-start.ts b/src/main/runtime/rpc/methods/orchestration/worker/start/local-worker-start.ts
+--- a/src/main/runtime/rpc/methods/orchestration/worker/start/local-worker-start.ts
++++ b/src/main/runtime/rpc/methods/orchestration/worker/start/local-worker-start.ts
+@@ -41,2 +41,3 @@
+ export async function startLocalWorker(args: LocalWorkerStartRequest): Promise<unknown> {
++  const requestedAt = Date.now()
+   const { runtime, db, coordinator, callerSession, orchestrationMutation, followUp } = args
+@@ -107,2 +108,3 @@
+     params,
++    requestedAt,
+     requestedWorktree,
+@@ -173,2 +175,8 @@
+     terminalHandle = placed.terminalHandle
++    const agentTerminal = effects.find(
++      (effect) => effect.kind === 'terminal' && effect.role === 'agent' && effect.id === terminalHandle
++    )
++    if (agentTerminal) {
++      agentTerminal.readyAt = Date.now()
++    }
+     const { structuredSession, setupReceipt, worktree } = placed
+diff --git a/src/main/runtime/rpc/methods/orchestration/worker/start/local-worker-start-dispatch.ts b/src/main/runtime/rpc/methods/orchestration/worker/start/local-worker-start-dispatch.ts
+--- a/src/main/runtime/rpc/methods/orchestration/worker/start/local-worker-start-dispatch.ts
++++ b/src/main/runtime/rpc/methods/orchestration/worker/start/local-worker-start-dispatch.ts
+@@ -33,2 +33,3 @@
+     params,
++    requestedAt,
+     requestedWorktree,
+@@ -42,2 +43,3 @@
+     params: WorkerStartInput
++    requestedAt: number
+     requestedWorktree: string
+@@ -88,2 +90,3 @@
+   const startOptions = {
++    requestedAt,
+     worktree: requestedWorktree,
+diff --git a/src/main/runtime/rpc/methods/orchestration/worker/start/placement/worker-placement-topology.ts b/src/main/runtime/rpc/methods/orchestration/worker/start/placement/worker-placement-topology.ts
+--- a/src/main/runtime/rpc/methods/orchestration/worker/start/placement/worker-placement-topology.ts
++++ b/src/main/runtime/rpc/methods/orchestration/worker/start/placement/worker-placement-topology.ts
+@@ -33,2 +33,5 @@
+   createdAt?: number
++  readyAt?: number
++  acceptedAt?: number
++  queued?: boolean
+   /** JSON WorkerTerminalHostScope where a created worktree lives, so remote/SSH workspaces never match local ones. */
+diff --git a/src/main/runtime/rpc/methods/orchestration/worker/start/readiness/worker-start-readiness-settlement.ts b/src/main/runtime/rpc/methods/orchestration/worker/start/readiness/worker-start-readiness-settlement.ts
+--- a/src/main/runtime/rpc/methods/orchestration/worker/start/readiness/worker-start-readiness-settlement.ts
++++ b/src/main/runtime/rpc/methods/orchestration/worker/start/readiness/worker-start-readiness-settlement.ts
+@@ -98,2 +98,3 @@
+       })
++  const deliveredAt = Date.now()
+   const warning = joinWorkerStartWarnings(
+@@ -102,3 +103,3 @@
+   )
+-  effects.push({
++  const input: WorkerEffect = {
+     kind: 'dispatch_input',
+@@ -106,4 +107,6 @@
+     id: terminalHandle,
++    ...(!args.startupPromptCarried && { readyAt: deliveryStartedAt }),
+     state: 'accepted'
+-  })
++  }
++  effects.push(input)
+
+@@ -126,2 +129,7 @@
+     }))
++  if (turnStart.queued) {
++    input.queued = true
++  } else if (turnStart.verdict === 'observed' || turnStart.verdict === 'permission') {
++    input.acceptedAt = delivery.structuredTurnStart ? deliveredAt : Date.now()
++  }
+   const deliveredPrompt = turnStart.prompt ?? promptDelivery

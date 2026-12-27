@@ -6,6 +6,8 @@ Within a job, `agent-job phase setup` marks the start of setup. Other phases are
 
 For an existing Orca terminal, use `terminal wait --terminal HANDLE --for exit` with a timeout. For an existing Codex process, wait once with a long yield on its original handle. An unknown outcome needs a status check before any retry. For workers use Orca's automatic wake.
 
+For tool latency use `codex.elapsed` or `claude.elapsed` for native request to result. A command's `reportedMs` can omit startup. To sample an idle redispatch, run `agent-timings --first-tool DISPATCH` in its first tool call and include that JSON alongside compact `worker-show --full` JSON. `orca.readiness.idle` reports accepted in-place follow-ups. Active job waits are under `reader.wake`.
+
 For several branches and heads in one repo use one `worktree list --repo REPO --limit 500 --json` through the session's Orca CLI. Check `result.truncated`, match by exact ID and use individual reads for missing fields or rows. Refresh after writes and before acting on any snapshot.
 
 For a trusted deterministic generator that reads `AGENT_MEDIA_REQUEST` and emits one artifact on stdout, `agent-job media LOG SPEC GENERATOR` records a local receipt. `agent-job retrieve ID SPEC GENERATOR` returns the existing file only while the worktree, request, declared dependencies, generator and output are unchanged. Use new paths for fresh work. Keep model preflight and quality checks.

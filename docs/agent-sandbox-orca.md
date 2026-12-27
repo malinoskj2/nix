@@ -845,6 +845,41 @@ opaque interval IDs. A Codex execution with no explicit parent may have a
 whole duration in the same turn and project. These are timing candidates.
 Only an explicit ID establishes parentage.
 
+## Measure tool and worker latency
+
+Use `codex.elapsed` or `claude.elapsed` for end-to-end tool latency. These
+measure the native request and result with the same call ID in one session.
+Each pair contributes once. Missing and reversed pairs have separate counts.
+The total sums calls, including overlap. Use `occupiedMs` for their union.
+
+A Codex command inside a wrapper has its own `execution` row. Its
+`reportedMs` can omit startup. Only a matching `item_started` and
+`item_completed` give it an `elapsed` value. The older `execution.matched`,
+`measured` and `error` compare fields of the command completion itself.
+They cannot establish accuracy against an independent clock.
+
+For a worker sample, run `agent-timings --first-tool DISPATCH` in the
+worker's first tool call and save its JSON. The marker records when the
+command runs, including tool startup. Combine it with the same dispatch's
+compact `worker-show --full --json` through stdin. This example keeps the
+worker record out of the timing file.
+
+```sh
+orca-ide orchestration worker-show --dispatch "$dispatch" --full --json |
+  jq -c . | agent-timings .tmp/first-tool.json -
+```
+
+`orca.readiness.idle` covers accepted, in-place follow-ups to settled
+dispatches. Initial starts, queued inputs, other follow-ups and unknown
+routes stay separate from each other and from `reader.wake`. Local start
+timing begins at the worker start handler, after any follow-up routing.
+Terminal readiness means Orca placed the agent surface. Input readiness
+marks the start of brief delivery after the readiness gate. Acceptance
+requires an observed turn or permission prompt. A launch carrying its
+own brief has no separate input gate timestamp. Older receipts, remote
+starts and deferred acknowledgements can lack these times. The report
+leaves those gaps open, including a missing first-tool marker.
+
 ## Retrieve a completed media job
 
 Use this for a trusted, deterministic producer of a single local file. From the

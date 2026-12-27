@@ -273,6 +273,7 @@ stdenv.mkDerivation (finalAttrs: {
     ./bot-group-natural-reply-request.patch
     ./bot-group-natural-thresholds.patch
     ./worker-auto-name.patch
+    ./worker-readiness-timing.patch
     ./tohru-host-opencode2.patch
   ];
 

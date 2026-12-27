@@ -221,6 +221,90 @@ test("wrapper candidates require one complete enclosing window in the same turn 
   assert.equal(rows.find(row => row.kind === "orca").accepted, 9);
 });
 
+test("native wrapper elapsed time stays separate from reported command duration and missing starts", async t => {
+  const { dir } = setup(t);
+  const path = join(dir, "trace");
+  const response = (call_id, type, timestamp) => ({ type: "response_item", timestamp, payload: { type, call_id } });
+  const command = (id, type, start, end) => ({
+    type: "event_msg", payload: { type, started_at_ms: start, completed_at_ms: end,
+      item: { id, type: "CommandExecution", duration: { secs: 0, nanos: 20_000_000 } } },
+  });
+  const records = [
+    response("one", "custom_tool_call", 0), response("one", "custom_tool_call_output", 160),
+    response("two", "function_call_output", 200), response("three", "function_call", 300),
+    response("reversed", "function_call", 400), response("reversed", "function_call_output", 399),
+    command("a", "item_completed", 130, 150),
+    command("b", "item_completed", 235, 255), command("b", "item_started", 210),
+    command("c", "item_started", 300),
+  ];
+  writeFileSync(path, records.map(value => JSON.stringify(value)).join("\n"));
+  const collect = async (...args) => (await promisify(execFile)(process.execPath,
+    [join(import.meta.dirname, "agent-timings.mjs"), ...args, path])).stdout;
+  const summary = JSON.parse(await collect());
+  assert.deepEqual(summary.codex.elapsed, { count: 1, missing: 2, reversed: 1, totalMs: 160, p95Ms: 160 });
+  assert.deepEqual(summary.execution.elapsed, { count: 1, missing: 2, reversed: 0, totalMs: 45, p95Ms: 45 });
+  const rows = (await collect("--events")).trim().split("\n").map(line => JSON.parse(line));
+  assert.equal(rows[0].elapsed, 160);
+  const unpaired = rows.find(row => row.start === 130);
+  assert.equal(unpaired.reportedMs, 20);
+  assert.equal(unpaired.elapsed, undefined);
+  assert.equal(unpaired.parent, undefined);
+});
+
+test("idle readiness uses agent effects and exact first-tool markers, separate from active wait delivery", async t => {
+  const { dir } = setup(t);
+  const path = join(dir, "trace");
+  const collect = async (...args) => (await promisify(execFile)(process.execPath,
+    [join(import.meta.dirname, "agent-timings.mjs"), ...args])).stdout;
+  const id = "private-dispatch";
+  const marker = JSON.parse(await collect("--first-tool", id));
+  assert.doesNotMatch(JSON.stringify(marker), /private/);
+  const at = marker.at;
+  const worker = (dispatchId, followUpOf, effects) => ({ result: {
+    dispatch: { id: dispatchId, followUpOf, createdAt: at - 8000 },
+    worker: { dispatchId, agentTerminalHandle: "private", startOptions: { requestedAt: at - 8100, terminal: "private" }, effects },
+  } });
+  const terminal = { kind: "terminal", role: "agent", action: "reused", id: "private", readyAt: at - 8050 };
+  const input = { kind: "dispatch_input", state: "accepted", readyAt: at - 8030, acceptedAt: at - 8000 };
+  const reopened = worker("reopened", "old", [terminal, input]);
+  reopened.result.worker.startOptions.terminal = null;
+  const records = [
+    reopened, marker, marker, worker(id, "old", [
+      { kind: "terminal", role: "setup", readyAt: at - 8099 },
+      { kind: "terminal", role: "agent", id: "other", readyAt: at - 8098 },
+      { kind: "dispatch_input", state: "turn_unobserved", readyAt: at - 8097 },
+      terminal, input,
+    ]),
+    worker("busy", "old", [terminal, { kind: "dispatch_input", state: "accepted", queued: true }]),
+    worker("fresh", null, [terminal, { ...input, readyAt: at - 8070 }]),
+    worker("incomplete", "old"),
+    { result: { dispatch: { id: "legacy", createdAt: at }, worker: { updatedAt: at } } },
+    { result: { dispatch: { id: "undated" } } },
+    { id: "job", state: "succeeded", requested: at - 40, finished: at - 10,
+      reader: "reader", action: "wait", waitRequested: at - 20, observed: at - 8 },
+  ];
+  writeFileSync(path, records.map(value => JSON.stringify(value)).join("\n"));
+  const { orca, reader, gaps } = JSON.parse(await collect(path));
+  assert.equal(orca.count, 7);
+  assert.equal(orca.missing.request, 2);
+  assert.equal(orca.missing.firstTool, 6);
+  assert.equal(orca.missing.accepted, 4);
+  assert.equal(gaps.undated, 1);
+  assert.equal(reader.wake.deliveryP95Ms, 2);
+  assert.equal(reader.wake.resumed, 0);
+  const { idle, initial, queued, otherFollowUp } = orca.readiness;
+  assert.equal(idle.count, 1);
+  assert.equal(idle.requestToTerminal.p95Ms, 50);
+  assert.equal(idle.terminalToInput.p95Ms, 20);
+  assert.equal(idle.inputToAcceptance.p95Ms, 30);
+  assert.equal(idle.acceptanceToFirstTool.p95Ms, 8000);
+  assert.equal(idle.requestToFirstTool.p95Ms, 8100);
+  assert.equal(initial.terminalToInput.reversed, 1);
+  assert.equal(queued.inputToAcceptance.p95Ms, null);
+  assert.equal(otherFollowUp.requestToTerminal.missing, 1);
+  assert.doesNotMatch(await collect("--events", path), /private/);
+});
+
 test("offline timings join opaque IDs across archives, count gaps and union overlaps without content", async (t) => {
   const { dir } = setup(t);
   const path = join(dir, "private");
