@@ -30,12 +30,16 @@ Read GitHub when the work calls for it. This is the main path.
 
 ```sh
 ghbot read --repo owner/name --number 12        # issue or PR, every text fenced and labelled
+ghbot snapshot --repo owner/name --number 12 --number 18
 ghbot gh pr diff 12 -R owner/name               # stock gh, read-only token, one repository
 ghbot gh pr view 12 -R owner/name --json files,headRefOid
 ghbot gh pr checks 12 -R owner/name
 ghbot gh run view 345 -R owner/name --log-failed
 ghbot gh api repos/owner/name/pulls/12/comments # GET only
 ```
+
+For multiple states or PR heads in one repo, use one fresh `ghbot snapshot` with up to
+50 numbers. Re-read the thread and verify the current head and gates before acting.
 
 `ghbot gh` runs only `issue view|list`, `pr view|list|diff|checks`, `run view|list|watch` and
 GET `api` calls on `repos/OWNER/NAME/...`, and always needs `-R` (or the `api` path). Its

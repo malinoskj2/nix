@@ -630,6 +630,37 @@ void test("the inbox queues only verified events and routes them", async (t) => 
   assert.deepEqual(object(saved["queues"])["tohru"], []);
 });
 
+void test("snapshot uses one live query per bot and repository and refuses incomplete results", async (t) => {
+  const w = await world();
+  t.after(w.close);
+  w.fake.addThread(REPO, { number: 1, author: OWNER, state: "CLOSED" });
+  const pull = w.fake.addThread(REPO, { number: 2, author: OUTSIDER, pull: true, headSha: SHA1, fork: true });
+  const args = ["snapshot", "--repo", REPO, "--number", "2", "--number", "1", "--number", "2"];
+  const queries = () => w.fake.requests.filter((request) => request.path === "/graphql").length;
+  const result = await client(w, "kanna", args);
+  assert.equal(result.code, 0, result.stderr);
+  assert.deepEqual(JSON.parse(result.stdout), [
+    { repo: REPO, number: 2, kind: "pull_request", state: "OPEN", sha: SHA1 },
+    { repo: REPO, number: 1, kind: "issue", state: "CLOSED" },
+  ]);
+  assert.equal(queries(), 1);
+  const request = { op: "snapshot", repo: REPO, numbers: [2, 1] };
+  pull.node["headRefOid"] = SHA2;
+  for (const bot of ["kanna", "tohru"]) {
+    const reply = await w.ask(bot, request);
+    assert.equal(objects(reply["threads"])[0]?.["sha"], SHA2);
+  }
+  assert.equal(queries(), 3);
+  assert.equal((await w.ask("kanna", { ...request, repo: EVIDENCE }))["ok"], false);
+  for (const numbers of [[], [1, -1], [1, "2"], Array.from({ length: 51 }, () => 2), [2 ** 31]]) {
+    assert.equal((await w.ask("kanna", { ...request, numbers }))["ok"], false);
+  }
+  assert.equal(queries(), 3);
+  const missing = await w.ask("kanna", { ...request, numbers: [1, 3] });
+  assert.equal(missing["ok"], false);
+  assert.equal(missing["threads"], undefined);
+});
+
 void test("the trusted read labels every text by its author", async (t) => {
   const w = await world();
   t.after(w.close);

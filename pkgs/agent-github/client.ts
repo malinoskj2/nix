@@ -19,6 +19,7 @@ Act on GitHub as this bot's own GitHub App, through the host's GitHub broker.
 Reading (any bot):
   ghbot whoami
   ghbot status --repo R             whether R's clone opted in to the GitHub flow (git config agent.github)
+  ghbot snapshot --repo R --number N [--number N]...   issue and PR states and PR heads in JSON
   ghbot gh <issue view|list | pr view|list|diff|checks | run view|list|watch | api GET> -R owner/name ...
                                    stock gh with a read-only token for that one repository
   ghbot read --repo R --number N [--json]
@@ -550,6 +551,14 @@ async function main(argv: string[]): Promise<number> {
       return reply["enabled"] === true ? 0 : 1;
     }
     case "gh": return gh(rest);
+    case "snapshot": {
+      const { values } = options(rest, { repo: S, number: M });
+      const numbers = (values.number ?? []).map((value) => number(value, "--number"));
+      if (numbers.length === 0) throw new Failure("snapshot needs at least one --number");
+      const reply = await call({ op: "snapshot", repo: values.repo ?? "", numbers });
+      process.stdout.write(`${JSON.stringify(reply["threads"], null, 2)}\n`);
+      return 0;
+    }
     case "inbox": return inbox(rest);
     case "read": return readCommand(rest);
     case "issue": return issueCommand(rest);
