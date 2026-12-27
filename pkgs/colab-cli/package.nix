@@ -89,9 +89,9 @@ python3Packages.buildPythonApplication (finalAttrs: {
   ]);
 
   doCheck = false;
-  passthru.tests.unit = finalAttrs.finalPackage.overridePythonAttrs {
-    doCheck = true;
-    nativeCheckInputs = with python3Packages; [
+  passthru.tests.unit = finalAttrs.finalPackage.overrideAttrs {
+    doInstallCheck = true;
+    nativeInstallCheckInputs = with python3Packages; [
       pytest-mock
       pytestCheckHook
     ];
