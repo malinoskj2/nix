@@ -52,7 +52,7 @@ function inspect(spec, program) {
   }
   const text = value => typeof value === "string" && value.trim().length > 0;
   if (!recipe || recipe.version !== 1 || !text(recipe.quality) || !text(recipe.toolVersion)
-      || !(Number.isSafeInteger(recipe.seed) || (text(recipe.seed) && /^-?\d+$/.test(recipe.seed)))
+      || !((Number.isSafeInteger(recipe.seed) && recipe.seed >= 0) || (text(recipe.seed) && /^\d{1,40}$/.test(recipe.seed)))
       || !(recipe.modelRevision === null || (text(recipe.modelRevision) && /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(recipe.modelRevision)))
       || !recipe.parameters || typeof recipe.parameters !== "object" || Array.isArray(recipe.parameters)
       || !Array.isArray(recipe.sources) || !recipe.sources.length || recipe.sources.length > 64

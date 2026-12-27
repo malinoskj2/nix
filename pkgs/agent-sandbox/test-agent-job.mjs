@@ -75,6 +75,15 @@ test("media receipt invalidates on any input, generator, recipe or output change
   }
 });
 
+test("media cannot reuse negative seed sentinels or unspecified tool versions", async t => {
+  for (const options of [{ seed: -1 }, { seed: "-1" }, { toolVersion: "" }, { quality: "  " }]) {
+    const { file, launch, run } = mediaFixture(t, options);
+    const id = await launch();
+    await assert.rejects(run("wait", id), { code: 125 });
+    assert.throws(() => readFileSync(file("out.ppm")), { code: "ENOENT" });
+  }
+});
+
 test("media receipt excludes partial outputs, unstable sources, unpinned recipes and fresh variations", async t => {
   for (const [script, options, code] of [
     ["process.exit(9)", {}, 9],

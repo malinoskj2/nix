@@ -854,7 +854,7 @@ partial output for inspection, which is ineligible for retrieval.
 
 Declare every source, tool dependency, version and parameter. Use a pinned
 40- or 64-digit hexadecimal model revision for a model-backed producer, and
-an integer or decimal string for the seed. Follow the normal model preflight
+a fixed nonnegative integer or decimal digit string for the seed. Follow the normal model preflight
 and scheduling rules. Skip reuse when mutable services, unpinned dependencies
 or implicit inputs can affect the result. Use relative paths without symlinks,
 `.` or `..` components. The request limit is 64 KiB, with 1–64 sources and up
