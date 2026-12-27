@@ -1,6 +1,6 @@
 ---
 name: game-stream
-description: Stream a game (or any window) running on the agent sandbox's display to the owner's browser over WebRTC, with sound and pointer-locked mouse and keyboard input, through a preview port. Use whenever you launch a game in the sandbox, and when the owner wants to watch or play anything you run there; every agent sandbox runs Steam.
+description: Stream a game or window with sound and input from the sandbox display only when the owner explicitly asks to watch or play.
 ---
 
 # Game stream
@@ -12,7 +12,7 @@ game-stream stop
 ```
 
 - Every sandbox serves the stream page on preview port 8084 from the moment it starts, so leave 8084 to it. Idle it runs nothing else. Opening the page with its key starts what the stream needs (the display if it is down, MediaMTX, the capture and encoder, the input bridge); they stop about 30 seconds after the last page closes, and the output's mode goes back to what the first viewer found.
-- Every game you launch in the sandbox gets a stream: run `game-stream start` right after the game and give the owner its Owner URL, even if they didn't ask. `start` marks a game as running, so the page stops saying none is, records the output and audio to stream from the next opening (by default sway's focused output, `HEADLESS-1`, and the default sink's monitor; `--output NESTED-1` streams the nested Hyprland) and prints the URLs. It restarts the listener if it isn't running.
+- Only on an explicit owner request, run `game-stream start` and share the Owner URL privately with the owner. `start` marks a game as running, so the page stops saying none is, records the output and audio to stream from the next opening (by default sway's focused output, `HEADLESS-1`, and the default sink's monitor; `--output NESTED-1` streams the nested Hyprland) and prints the URLs. It restarts the listener if it isn't running.
 - The **Owner URL** is `$AGENT_PREVIEW_URL_8084/#<key>`; give the whole URL, key included. **Open game stream** on your tab in Orca opens the same page, with or without a running display. Use the **Local URL** (`http://127.0.0.1:8084/#<key>`) for your own Playwright checks.
 - The key lasts until `game-stream stop` or a sandbox restart. Whoever holds it can start the stream and, while their page holds the pointer lock, send input, so treat it as a secret. Run `stop` as soon as the owner is done, the game exits or your task ends: it ends any stream, closes every page and changes the key, so the URL you gave out stops working; the page itself stays up for the next game, and Orca's menu follows the new key.
 - The owner clicks the video or presses F8 to lock the mouse and play; Esc or F8 releases it, and held keys and buttons are released on unlock, tab switch or disconnect. Input is ignored while unlocked unless they turn on Unlocked Input for menus. The newest page takes input over from an older one. The page can switch sway's output resolution; the stream reconnects at the new size.

@@ -883,6 +883,7 @@ let
 
   # The work variant drops the sections about what it doesn't have, then says what else differs.
   workDroppedSections = [
+    "Bot credentials"
     "Unreal Engine"
     "s&box"
     "Local model storage"

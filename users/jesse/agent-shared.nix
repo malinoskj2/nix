@@ -11,6 +11,7 @@ let
     "audio-transcribe"
     "fal"
     "game-stream"
+    "sandbox-games"
     "nix-land"
     "qwen-prompt"
     "qwen-uncensored-prompt"
