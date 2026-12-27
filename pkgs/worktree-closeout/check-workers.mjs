@@ -303,11 +303,49 @@ function neverMaterialized(row) {
       latest.resource?.state === 'absent' && latest.liveness?.verdict !== 'live'))
 }
 
+const [, , item, dispatch] = process.argv
+
+function checkLanding(worktree, matches, scope) {
+  const link = worktree.workspaceLineage
+  if (link?.origin !== 'orchestration' || link.capture?.source !== 'orchestration-context' ||
+      link.capture.confidence !== 'explicit' || link.orchestrationRunId !== scope.run ||
+      !present(link.taskId) || !present(worktree.instanceId) ||
+      link.childWorkspaceKey !== 'worktree:' + worktree.id || link.childInstanceId !== worktree.instanceId ||
+      matches.filter(row => row.taskId === link.taskId).length !== 1 ||
+      !matches.some(row => row.dispatchId === dispatch && row.workerState === 'succeeded' &&
+        row.dispatchStatus === 'completed')) {
+    throw Error('cannot tie the landed Dispatch to this original Run, task and checkout instance')
+  }
+  const reply = JSON.parse(execFileSync('orca-json', [
+    'bot', 'item', 'show', item, '--environment', 'local',
+  ], { encoding: 'utf8', maxBuffer: 8 * 1024 * 1024, stdio: ['ignore', 'pipe', 'inherit'] }))
+  const record = reply.result?.item
+  if (reply.ok !== true || record?.status !== 'done' || !Array.isArray(record.links) ||
+      !record.links.some(l => l.kind === 'dispatch' && l.neverStarted !== true &&
+        (l.latest ?? l.ref) === dispatch && l.state === 'completed') ||
+      record.links.some(l => l.kind === 'dispatch' && l.neverStarted !== true &&
+        !['completed', 'failed', 'stopped'].includes(l.state))) {
+    throw Error('item must be done with the completed Dispatch linked and no pending workers')
+  }
+  for (const row of matches) {
+    const r = row.resource
+    if (['reclaimable', 'release_pending'].includes(row.terminalState) &&
+        r?.autoReleaseAt != null && r.retainedReason == null && r.releaseError == null &&
+        r.worktreeId === worktree.id && r.ownerDispatchId === row.dispatchId &&
+        row.dispatchStatus === 'completed' && row.workerState === 'succeeded') {
+      throw new PendingRelease(row.dispatchId + ' awaits automatic release')
+    }
+  }
+}
+
+class PendingRelease extends Error {}
+
 function check(worktree) {
   const { scope, rows } = inventory()
   const lineage = worktree.workspaceLineage ?? worktree.lineage
-  const run = worktree.orchestrationRunId ?? lineage?.orchestrationRunId
-  const task = worktree.taskId ?? lineage?.taskId
+  const provenance = worktree.orchestrationProvenance
+  const run = worktree.orchestrationRunId ?? lineage?.orchestrationRunId ?? provenance?.orchestrationRunId
+  const task = worktree.taskId ?? lineage?.taskId ?? provenance?.taskId
   const matches = rows.filter(row => {
     const workspace = row.projection?.workspace?.id
     const resource = row.resource?.worktreeId
@@ -318,10 +356,11 @@ function check(worktree) {
     return [workspace, resource].some(key => key === worktree.id || key === worktree.path ||
       key?.endsWith('::' + worktree.path))
   })
-  if ((run || task || lineage?.origin === 'orchestration') &&
+  if ((item || run || task || lineage?.origin === 'orchestration') &&
       (!present(run) || !present(task) ||
        (lineage?.taskId != null && lineage.taskId !== task) ||
        (lineage?.orchestrationRunId != null && lineage.orchestrationRunId !== run) ||
+       (provenance != null && (provenance.taskId !== task || provenance.orchestrationRunId !== run)) ||
        !matches.some(row => row.runId === run && row.taskId === task))) {
     throw Error('worker inventory does not include the worktree’s original task and Run')
   }
@@ -330,6 +369,7 @@ function check(worktree) {
   }
   if (matches.length) {
     const owner = coordinator(scope, worktree)
+    if (item) checkLanding(worktree, matches, scope)
     return { scope, coordinator: owner, workers: releasedWorkers(matches, rows, worktree.id) }
   }
   return { scope, workers: [] }
@@ -340,5 +380,5 @@ try {
   console.log(JSON.stringify(check(JSON.parse(readFileSync(0).toString('utf8')))))
 } catch (error) {
   console.error('worktree-closeout:', error.message)
-  process.exitCode = 1
+  process.exitCode = error instanceof PendingRelease ? 75 : 1
 }

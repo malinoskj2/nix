@@ -688,24 +688,67 @@ dynamically up to ~90% of CPU with automatic fallback to `--max-jobs 1 --cores 4
 on cgroup OOM. During a normal landing, the switch service keeps the pre-push
 build and activates it after it verifies the published commit.
 
-From the bot chat that owns an item, run `item-close NUMBER`. The command
-marks the item done and lists linked worker worktrees for explicit closeout.
-Check that the worktree is idle before running
-`worktree-closeout 'id:<worktree-id>'` from outside that worktree.
-For a supervised worker, run closeout from the coordinator's original Run.
+After a live landing, the original coordinator closes the finished item from
+the bot chat and Run that dispatched the worker. Wait for shared approvals
+and any active or paused work that still needs the checkout. For each
+eligible one-off, run one of these commands from outside the checkout.
+
+```sh
+item-close NUMBER --landed DISPATCH repo-land EXPECT_SHA LANDED_SHA
+item-close NUMBER --landed DISPATCH nix-land EXPECT_SHA LANDED_SHA
+```
+
+Use the latest completed linked Dispatch, the full SHA passed to `--expect`
+and the full SHA returned by `LANDED`. A failed or preview landing never
+qualifies. The command marks the item done before invoking
+`worktree-closeout`. Plain `item-close NUMBER` still lists candidates for
+manual inspection. Preview a closed item's landing with `item-close --dry-run
+NUMBER --landed DISPATCH TOOL EXPECT_SHA LANDED_SHA`.
+
+The checkout must still have the reviewed HEAD. Nix requires the landed
+revision on local `main` and the reviewed commit in its history. For
+`repo-land`, closeout checks `refs/repo-land/landed` even when local
+`main` lags. If the reviewed commit is absent from the landed revision's
+history, the exact ordered series ending there must match the reviewed
+commits in author, message, paths, modes and blob IDs. A changed base blob
+or merge in either series blocks this proof. Local branches remain intact.
+
+Each live request prints a private record directory under
+`$XDG_STATE_HOME/item-close` (default `~/.local/state/item-close`). Record
+blockers on the item. For a scheduled release the coordinator starts a
+bounded background retry with the same checkout identity and landing
+arguments. It rechecks the closed item and all guards each time. Inspect
+`log`, `retry.log` and the final `status` there. Missing status means the
+outcome is unconfirmed. If the Run disappears, release stalls or any other
+guard refuses, leave the checkout for investigation and daily cleanup.
+Neither retry nor fallback grants permission to override a refusal.
+
+For other merged one-offs, preview `worktree-closeout --dry-run
+'id:<worktree-id>'` before closeout. Use the coordinator's original Run.
 In a bot chat, Orca links that Run and the original task to the checkout
 instance even when the coordinator has no terminal. Closeout checks every
 worker in that checkout, including follow-ups. Each must have finished,
 exited and been released with a captured or empty terminal archive. If
-automatic release is pending, retry after it completes. A Dispatch Orca
-lists without a workspace blocks every closeout, unless its start failed
+automatic release is pending on a manual closeout, retry after it completes.
+A Dispatch Orca lists without a workspace blocks every closeout unless its start failed
 before Orca created a worktree or terminal for it, which `worker-show`
 must confirm. Closeout never
 clears keep-open or stops a worker. The legacy `--skip-idle-check` option
 is still accepted and all safety checks still run.
 
-Closeout copies the untracked files and `.tmp/`, then moves the worktree
-to a sibling quarantine directory while it verifies the backup. It checks
+Closeout uses `rsync -a --partial` without checksums to copy untracked files
+and `.tmp/` into the main checkout's `.tmp/<worktree-name>/` without
+overwriting. It omits recognized compiler
+outputs, caches and installed dependencies with supporting metadata. A
+directory named `build`, `target` or `dist` alone proves nothing. Keep
+reports, gallery manifests, originals and references together. Pin files
+that need their original location with `.tmp-sweep-keep` before landing.
+Pins, nested checkouts, unexpected ignored files and archive conflicts
+block automatic closeout. A read-only main checkout can also block the
+backup. Preserve any published links before retiring their source paths.
+
+Closeout then moves the worktree to a sibling quarantine directory,
+verifies backed-up files byte for byte and compares symlink targets. It checks
 for processes that still hold a working directory, file descriptor, or
 mapping in the checkout. Closeout skips unreadable entries for processes
 whose effective and filesystem UIDs differ from the caller's UID. It

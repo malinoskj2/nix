@@ -17,3 +17,4 @@ Only Tohru (session started by Orca in `/home/jesse/.orca/bots/tohru` with `ORCA
 - For a sandboxed worker's detached commit, use `nix-land --from-worktree <path> --expect <sha>` with the full commit SHA.
 - Report the commit you switched and its result, and name any other agents' commits on `main` Jesse hasn't seen.
 - After the switch, check that Orca, its agents, the sandboxes and the running services came back as they were, and report anything that didn't.
+- After `LANDED`, give the original coordinator both full SHAs. When Tohru owns the original Run and the item is finished, follow `orca-worktrees` and run `item-close NUMBER --landed DISPATCH nix-land EXPECT_SHA LANDED_SHA` there. Never delegate removal to the worker or run it from a different chat.

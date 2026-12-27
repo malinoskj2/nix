@@ -78,6 +78,7 @@
   imagemagick,
   inotify-tools,
   iproute2,
+  item-close,
   jq,
   killall,
   ktx-tools,
@@ -744,6 +745,7 @@ let
       imagemagick
       inotify-tools
       iproute2
+      item-close
       jq
       killall
       ktx-tools

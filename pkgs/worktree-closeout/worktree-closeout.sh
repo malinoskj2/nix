@@ -5,13 +5,20 @@ Usage: worktree-closeout [--into <ref>] [--delete-branch] [--dry-run]
                          [--skip-idle-check] [--allow-uninspectable]
                          [--discard-ignored] <worktree>
 
+       worktree-closeout [--dry-run] --landed ITEM DISPATCH repo-land|nix-land
+                         EXPECT_SHA LANDED_SHA identity:...
+
+item-close supplies --landed only after a successful landing and item closure.
+It requires the original coordinator and checkout, and exits 75 when Orca
+has scheduled automatic release. Never combine it with override flags.
+
 Close out a finished Orca worktree. <worktree> is an Orca selector (path:, name:,
 branch:, id:...) or a path. Its HEAD must be merged into <ref>, by default its
 parent worktree's HEAD or the main checkout's branch, and it must have no
-tracked changes. Its .tmp/ and untracked files are copied, never overwriting,
+tracked changes. Its .tmp/ and untracked files are copied with rsync -a --partial, without checksums or overwriting,
 into the main checkout's .tmp/<worktree-name>/ (untracked files under
-untracked/), except build outputs (directories with a valid CACHEDIR.TAG such
-as Cargo targets, virtualenvs, node_modules, bytecode-only __pycache__), which
+untracked/), except build outputs (recognized compiler artifacts,
+installed dependencies with manifests and lockfiles, Python bytecode), which
 are deleted. Ignored files outside .tmp/ and directories the caller can't
 read, enter or write anywhere in the checkout block closeout before anything
 is copied or removed; --dry-run lists them and exits 1. Move ignored files
@@ -20,7 +27,7 @@ worktree; make directories writable with chmod -R u+rwX. Live Orca agents and
 attached terminals block closeout. Supervised workers must have settled,
 exited and been released by Orca. Retry after automatic release. Closeout
 never clears keep-open or stops processes. The worktree is moved aside and
-its copies are verified before Git removes the quarantined checkout, forced
+its copies are compared byte for byte before Git removes the quarantined checkout, forced
 only when untracked files would block removal. Processes are checked during
 --dry-run, before moving the checkout and again in quarantine.
 The process scan skips and counts unreadable processes with other
@@ -54,8 +61,18 @@ bounded() {
 }
 
 into='' delete_branch='' dry_run='' allow_uninspectable='' discard_ignored='' selector=''
+workflow='' expected='' worker_args=()
 while (($#)); do
   case $1 in
+    --landed)
+      [[ $# == 7 && -z $into$delete_branch$allow_uninspectable$discard_ignored$selector &&
+        $2 =~ ^[1-9][0-9]*$ && $3 =~ ^ctx_[A-Za-z0-9_-]+$ && $4 =~ ^(nix|repo)-land$ &&
+        $5 =~ ^([0-9a-f]{40}|[0-9a-f]{64})$ && $6 =~ ^([0-9a-f]{40}|[0-9a-f]{64})$ &&
+        $7 == identity:?* ]] || die "invalid landing request"
+      worker_args=("$2" "$3")
+      workflow=$4 expected=$5 into=$6 selector=$7
+      shift 7
+      ;;
     --into)
       (($# >= 2)) || die "--into needs a ref"
       into=$2
@@ -112,6 +129,15 @@ parent_id=$(jq -r '.parentWorktreeId // empty' <<<"$info")
 identity=$(jq -r '.address.worktree // empty' <<<"$info")
 
 [[ $(jq -r .isMainWorktree <<<"$info") != true ]] || die "$path is a main checkout"
+[[ $name != */* && $name != . && $name != .. && -n $name ]] || die "unsafe archive name"
+if [[ -n $workflow ]]; then
+  [[ $selector == "$identity" ]] || die "Orca checkout identity changed"
+  jq -e --arg head "$expected" '
+    .isMainWorktree == false and .isPinned == false and .isArchived == false and
+    .head == $head and .childWorktreeIds == [] and .linkedItems == [] and
+    (.workspaceStatus | IN("in-progress", "done", "completed"))
+  ' <<<"$info" >/dev/null || die "protected, shared or changed Orca worktree"
+fi
 [[ -d $path ]] || die "$path is missing"
 # Sandboxes write worktrees and their main checkouts, so git never runs here with their config.
 repo_id=$(jq -r '.repoId // empty' <<<"$info")
@@ -128,12 +154,17 @@ check_index() {
 [[ $main != "$(realpath -e -- "$path")" ]] || die "$path is a main checkout"
 case $PWD/ in "$path"/*) die "run this from outside $path; removing it stops its sessions" ;; esac
 original=$path
+exec {lock}<"$admin"
+flock -n "$lock" || die "another closeout is in progress for $path"
 
 worker_snapshot=''
 check_workers() {
-  local snapshot
-  snapshot=$(bounded 60 node "$WORKTREE_CLOSEOUT_WORKERS" <<<"$info") ||
+  local snapshot status
+  snapshot=$(bounded 60 node "$WORKTREE_CLOSEOUT_WORKERS" "${worker_args[@]}" <<<"$info") || {
+    status=$?
+    if [[ $status == 75 && -n $workflow && -z $worker_snapshot ]]; then exit 75; fi
     die "cannot verify Orca worker accounting for $original"
+  }
   [[ -n $snapshot && (-z $worker_snapshot || $snapshot == "$worker_snapshot") ]] ||
     die "Orca worker inventory changed for $original"
   worker_snapshot=$snapshot
@@ -147,7 +178,8 @@ check_idle() {
   current=$(show "$identity") || die "lost the Orca identity for $original"
   jq -e --argjson before "$info" '
     def identity: {id, path, repoId, hostId, instanceId, isMainWorktree, worktree: .address.worktree,
-                   orchestrationRunId, taskId, lineage, workspaceLineage};
+                   orchestrationRunId, taskId, lineage, workspaceLineage, orchestrationProvenance,
+                   isPinned, isArchived, childWorktreeIds, linkedItems, workspaceStatus, head, branch};
     identity == ($before | identity)
   ' <<<"$current" >/dev/null || die "Orca identity changed for $original"
   orca-json terminal list --limit 1 --worktree "$identity" --environment local |
@@ -196,44 +228,6 @@ check_idle() {
 }
 check_idle
 
-# Rebased or cherry-picked merges leave equivalent patches rather than the same commits.
-merged_into() {
-  local ref=$1 status patches merges
-  if safe-git --main "$main" -C "$path" merge-base --is-ancestor HEAD "$ref"; then
-    return 0
-  else
-    status=$?
-  fi
-  [[ $status == 1 ]] || die "can't compare history in $path with $ref"
-  patches=$(safe-git --main "$main" -C "$path" cherry "$ref" HEAD) || die "can't compare patches in $path with $ref"
-  merges=$(safe-git --main "$main" -C "$path" rev-list --merges -n 1 "$ref..HEAD") || die "can't compare merges in $path with $ref"
-  [[ -z $merges && $patches != '+ '* && $patches != *$'\n+ '* ]]
-}
-
-if [[ -z $into && -n $parent_id ]]; then
-  if parent_path=$(show "id:$parent_id" | jq -er '.path' 2>/dev/null) &&
-    safe-git --main "$main" --main-of "$parent_path" >/dev/null 2>&1 &&
-    parent_head=$(safe-git --main "$main" -C "$parent_path" rev-parse -q --verify 'HEAD^{commit}') &&
-    merged_into "$parent_head"; then
-    into=$parent_head
-  fi
-fi
-if [[ -z $into ]]; then
-  into=$(safe-git --main "$main" -C "$main" symbolic-ref -q HEAD) || die "main checkout $main has a detached HEAD; pass --into"
-fi
-safe-git --main "$main" -C "$path" rev-parse -q --verify "$into^{commit}" >/dev/null || die "no such ref $into"
-head=$(safe-git --main "$main" -C "$path" rev-parse --verify HEAD) || die "can't read HEAD in $path"
-if ! merged_into "$into"; then
-  die "$path has commits that aren't in $into:"$'\n'"$(safe-git --main "$main" -C "$path" log --oneline -n 20 "$into..HEAD")"
-fi
-check_tracked() {
-  local dirty
-  dirty=$(safe-git --main "$main" -C "$path" status --porcelain --untracked-files=no --ignore-submodules=all) || die "can't check tracked files in $path"
-  [[ -z $dirty ]] || die "$path has uncommitted changes:"$'\n'"$dirty"
-  [[ $(safe-git --main "$main" -C "$path" rev-parse --verify HEAD) == "$head" ]] || die "HEAD changed in $path; run closeout again"
-}
-check_tracked
-
 scratch=$(mktemp -d)
 quarantine=''
 cleanup() {
@@ -271,77 +265,107 @@ trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
 
+git_history() {
+  safe-git --main "$main" --bare -C "$path" "$@"
+}
+head=$(git_history rev-parse --verify HEAD) || die "can't read HEAD in $path"
+
+# A patch ID ignores whitespace and cannot establish order or multiplicity.
+# Compare the exact linear suffix, including old/new blob IDs for binary changes.
+series() {
+  git_history log --no-renames --raw --no-abbrev -z --format='%x00%an%x00%ae%x00%B%x00' "$1"
+}
+merged_into() {
+  local ref=$1 status fork count base merges
+  if git_history merge-base --is-ancestor "$head" "$ref"; then
+    return 0
+  else
+    status=$?
+  fi
+  [[ $status == 1 ]] || die "can't compare history in $path with $ref"
+  [[ $workflow != nix-land ]] || return 1
+  fork=$(git_history merge-base --all "$ref" "$head") || return 1
+  [[ -n $fork && $fork != *$'\n'* ]] || return 1
+  count=$(git_history rev-list --count "$fork..$head") || return 1
+  [[ $count =~ ^[1-9][0-9]*$ ]] || return 1
+  base=$(git_history rev-parse --verify --quiet "$ref~$count") || return 1
+  git_history merge-base --is-ancestor "$fork" "$base" || return 1
+  merges=$(git_history rev-list --merges -n 1 "$fork..$head") && [[ -z $merges ]] || return 1
+  merges=$(git_history rev-list --merges -n 1 "$base..$ref") && [[ -z $merges ]] || return 1
+  series "$fork..$head" >"$scratch/reviewed" || return 1
+  series "$base..$ref" >"$scratch/landed" || return 1
+  [[ -s $scratch/reviewed ]] && cmp -s -- "$scratch/reviewed" "$scratch/landed"
+}
+
+check_landing() {
+  [[ -n $workflow ]] || return 0
+  [[ $head == "$expected" ]] || die "HEAD differs from the reviewed revision $expected"
+  local ref tip
+  ref=refs/heads/main
+  [[ $workflow != repo-land ]] || ref=refs/repo-land/landed
+  tip=$(git_history show-ref --verify --hash "$ref") || die "no verified landing ref $ref"
+  [[ $(git_history rev-parse --verify "$into^{commit}") == "$into" ]] || die "invalid landed commit $into"
+  git_history merge-base --is-ancestor "$into" "$tip" || die "$into is not published in $ref"
+}
+check_landing
+
+if [[ -z $into && -n $parent_id ]]; then
+  if parent_path=$(show "id:$parent_id" | jq -er '.path' 2>/dev/null) &&
+    safe-git --main "$main" --main-of "$parent_path" >/dev/null 2>&1 &&
+    parent_head=$(safe-git --main "$main" -C "$parent_path" rev-parse -q --verify 'HEAD^{commit}') &&
+    merged_into "$parent_head"; then
+    into=$parent_head
+  fi
+fi
+if [[ -z $into ]]; then
+  into=$(safe-git --main "$main" -C "$main" symbolic-ref -q HEAD) || die "main checkout $main has a detached HEAD; pass --into"
+fi
+safe-git --main "$main" -C "$path" rev-parse -q --verify "$into^{commit}" >/dev/null || die "no such ref $into"
+if ! merged_into "$into"; then
+  die "$path has commits that aren't in $into:"$'\n'"$(safe-git --main "$main" -C "$path" log --oneline -n 20 "$into..HEAD")"
+fi
+check_tracked() {
+  local dirty flag
+  for flag in locked rebase-apply rebase-merge MERGE_HEAD CHERRY_PICK_HEAD REVERT_HEAD sequencer index.lock; do
+    [[ ! -e $admin/$flag && ! -L $admin/$flag ]] || die "locked or unfinished work in $path ($flag)"
+  done
+  safe-git --main "$main" -C "$path" ls-files -v -z | grep -zv '^H ' >/dev/null && die "hidden or unresolved index entries in $path"
+  [[ ${PIPESTATUS[*]} == "0 1" ]] || die "cannot verify index flags in $path"
+  dirty=$(safe-git --main "$main" -C "$path" status --porcelain --untracked-files=no --ignore-submodules=all) || die "can't check tracked files in $path"
+  [[ -z $dirty ]] || die "$path has uncommitted changes:"$'\n'"$dirty"
+  [[ $(safe-git --main "$main" -C "$path" rev-parse --verify HEAD) == "$head" ]] || die "HEAD changed in $path; run closeout again"
+}
+check_tracked
+
 inventory() {
   local stage=$1
+  [[ ! -L $path/.tmp ]] || die "refusing a symlink at $path/.tmp"
   safe-git --main "$main" -C "$path" ls-files -z --others --exclude-standard | sort -z >"$scratch/$stage.untracked" ||
     die "can't list untracked files in $path"
-  if [[ -d $path/.tmp || -L $path/.tmp ]]; then
+  if [[ -d $path/.tmp ]]; then
     (cd -- "$path" && find .tmp -type d \( ! -readable -o ! -executable \) -prune -o \( -type f -o -type l \) -print0) | sort -z >"$scratch/$stage.tmp" ||
       die "can't list files in $path/.tmp"
   else
     : >"$scratch/$stage.tmp"
   fi
-  safe-git --main "$main" -C "$path" ls-files -z --ignored --others --exclude-standard --directory --no-empty-directory |
+  safe-git --main "$main" -C "$path" ls-files -z --ignored --others --exclude-standard |
     sort -z >"$scratch/$stage.ignored" || die "can't list ignored files in $path"
+  safe-git --main "$main" -C "$path" ls-files -z >"$scratch/$stage.tracked" || die "can't list tracked files in $path"
+  (cd -- "$path" && find . -mindepth 1 ! -path ./.git \( -name .git -o -name .tmp-sweep-keep -o ! \( -type d -o -type f -o -type l \) \) -print0 -quit) >"$scratch/$stage.protected" ||
+    die "can't check for pins or nested checkouts in $path"
+  if IFS= read -r -d '' file <"$scratch/$stage.protected"; then
+    die "pin, nested checkout or special file: $file"
+  fi
   # Git removal can't empty a directory it can't read, enter or write.
   (cd -- "$path" && find . -type d \( ! -readable -o ! -executable \) -prune -print0 -o -type d ! -writable -print0) |
     sort -z >"$scratch/$stage.readonly" || die "can't scan $path for read-only directories"
+  bounded 300 node "$WORKTREE_CLOSEOUT_ARCHIVE" "$path" "$main" "$scratch/$stage" >"$scratch/$stage.outputs" ||
+    die "cannot verify reproducible files in $path"
 }
 inventory before
-mapfile -d '' untracked <"$scratch/before.untracked"
+mapfile -d '' untracked <"$scratch/before.copy-untracked"
 dest=$main/.tmp/$name
-
-# Build outputs are deleted with the worktree, never copied: directories with a
-# valid CACHEDIR.TAG (Cargo targets), virtualenvs (pyvenv.cfg beside bin/python),
-# node_modules beside a package.json, and __pycache__ holding only bytecode.
-build_output() {
-  local dir=$1 non_bytecode
-  case ${dir##*/} in
-    node_modules) [[ -f ${dir%/*}/package.json ]] ;;
-    __pycache__)
-      non_bytecode=$(find "$dir" -type f ! -name '*.pyc' -print -quit) || die "can't inspect $dir"
-      [[ -z $non_bytecode ]]
-      ;;
-    *)
-      if [[ -f $dir/CACHEDIR.TAG ]]; then
-        [[ $(bounded 10 head -c 43 -- "$dir/CACHEDIR.TAG") == 'Signature: 8a477f597d28d172789f06886806bc55' ]]
-      else
-        [[ -f $dir/pyvenv.cfg && -x $dir/bin/python ]] && bounded 10 grep -q '^home *=' -- "$dir/pyvenv.cfg"
-      fi
-      ;;
-  esac
-}
-build_dirs=()
-find "$path" -name .git -prune -o -type d \( ! -readable -o ! -executable \) -prune -o \( -name node_modules -o -name __pycache__ \) -type d -prune -print0 -o \
-  -type f \( -name CACHEDIR.TAG -o -name pyvenv.cfg \) -printf '%h\0' | sort -zu >"$scratch/build-dirs" ||
-  die "can't scan for build outputs in $path"
-while IFS= read -r -d '' dir; do
-  build_output "$dir" || continue
-  tracked=$(safe-git --main "$main" -C "$path" --literal-pathspecs ls-files -- "${dir#"$path"/}") || die "can't check tracked files in $dir"
-  [[ -n $tracked ]] || build_dirs+=("$dir")
-done <"$scratch/build-dirs"
-in_build_dir() {
-  local dir
-  for dir in "${build_dirs[@]}"; do
-    [[ $1 == "$dir"/* ]] && return 0
-  done
-  return 1
-}
-
-# .tmp/ is preserved whole, and build outputs are regenerable and deleted anyway.
-is_build_dir() {
-  local dir
-  for dir in "${build_dirs[@]}"; do
-    [[ $1 == "$dir" ]] && return 0
-  done
-  return 1
-}
-ignored=()
-while IFS= read -r -d '' file; do
-  file=${file%/}
-  [[ $file == .tmp || $file == .tmp/* ]] && continue
-  is_build_dir "$path/$file" || in_build_dir "$path/$file" || ignored+=("$file")
-done <"$scratch/before.ignored"
+mapfile -d '' ignored <"$scratch/before.blocked"
 mapfile -d '' readonly_dirs <"$scratch/before.readonly"
 blockers=()
 if [[ -z $discard_ignored ]]; then
@@ -362,17 +386,13 @@ refuse_blockers() {
 
 sources=() targets=()
 for file in "${untracked[@]}"; do
-  if ! in_build_dir "$path/$file"; then
-    sources+=("$file")
-    targets+=("$dest/untracked/$file")
-  fi
+  sources+=("$file")
+  targets+=("$dest/untracked/$file")
 done
 while IFS= read -r -d '' file; do
-  if ! in_build_dir "$path/$file"; then
-    sources+=("$file")
-    targets+=("$dest/${file#.tmp/}")
-  fi
-done <"$scratch/before.tmp"
+  sources+=(".tmp/$file")
+  targets+=("$dest/$file")
+done <"$scratch/before.copy-tmp"
 
 # The backup can already exist from an earlier attempt.
 matches_copy() {
@@ -382,11 +402,8 @@ matches_copy() {
     target_value=$(readlink -- "$target" && printf '.') || return 1
   else
     [[ -f $src && -f $target && ! -L $target ]] || return 1
-    source_value=$(stat -c '%s' -- "$src") || return 1
-    target_value=$(stat -c '%s' -- "$target") || return 1
-    [[ $source_value == "$target_value" ]] || return 1
-    source_value=$(bounded 3600 sha256sum -- "$src" | cut -d' ' -f1) || return 1
-    target_value=$(bounded 3600 sha256sum -- "$target" | cut -d' ' -f1) || return 1
+    bounded 3600 cmp -s -- "$src" "$target"
+    return
   fi
   [[ $source_value == "$target_value" ]]
 }
@@ -398,15 +415,25 @@ check_processes() {
     die "process scan blocked removal of $original"
 }
 
+archive_parent() {
+  local parent=${1%/*}
+  [[ $(realpath -m -- "$parent") == "$parent" ]] || die "unsafe archive path $parent"
+}
+
+for i in "${!sources[@]}"; do
+  archive_parent "${targets[i]}"
+  if [[ -e ${targets[i]} || -L ${targets[i]} ]]; then
+    matches_copy "$path/${sources[i]}" "${targets[i]}" || die "$path/${sources[i]} no longer matches ${targets[i]}"
+  fi
+done
+
 if [[ -n $dry_run ]]; then
   echo "worktree: $path ($id)"
   echo "merged into: $into"
   for i in "${!sources[@]}"; do
     echo "would copy: $path/${sources[i]} -> ${targets[i]}"
   done
-  for dir in "${build_dirs[@]}"; do
-    echo "would delete build output: $dir ($(du -sh -- "$dir" | cut -f1))"
-  done
+  sed 's/^/would delete: /' "$scratch/before.outputs"
   if [[ -n $discard_ignored ]]; then
     for file in "${ignored[@]}"; do
       echo "would delete ignored: $path/$file"
@@ -421,11 +448,15 @@ if [[ -n $dry_run ]]; then
 fi
 ((${#blockers[@]} == 0)) || refuse_blockers
 
-for i in "${!sources[@]}"; do
-  mkdir -p "$(dirname -- "${targets[i]}")"
-  bounded 3600 cp -aT --reflink=auto --update=none -- "$path/${sources[i]}" "${targets[i]}" ||
-    die "can't copy $path/${sources[i]}"
-done
+archive_files() {
+  local source=$1 target=$2 list=$3
+  [[ -s $list ]] || return 0
+  mkdir -p -- "$target"
+  bounded 3600 rsync -a --partial --ignore-existing --no-implied-dirs --from0 --files-from="$list" -- "$source/" "$target/" ||
+    die "cannot back up $source to $target"
+}
+archive_files "$path" "$dest/untracked" "$scratch/before.copy-untracked"
+archive_files "$path/.tmp" "$dest" "$scratch/before.copy-tmp"
 
 # Even a restored move can cost Orca the original workspace lineage.
 check_processes
@@ -439,12 +470,14 @@ check_processes
 # Recheck its Dispatches before the final file inventory and verification.
 check_workers
 check_tracked
+check_landing
 inventory after
-for list in untracked tmp ignored readonly; do
+for list in untracked tmp ignored readonly tracked discard; do
   cmp -s -- "$scratch/before.$list" "$scratch/after.$list" ||
     die "file inventory changed in $original; nothing was removed"
 done
 for i in "${!sources[@]}"; do
+  archive_parent "${targets[i]}"
   matches_copy "$path/${sources[i]}" "${targets[i]}" ||
     die "$original/${sources[i]} no longer matches ${targets[i]}; nothing was removed"
 done
@@ -461,6 +494,7 @@ fi
 # run status inside the checkout.
 check_processes
 check_index
+check_landing
 safe-git --main "$main" --timeout 3600 -C "$main" worktree remove --force -- "$path" ||
   die "Git removal failed and may have partially removed the checkout. The backups in $dest remain."
 [[ ! -e $path && ! -L $path ]] || die "Git reported removal but $path still exists"

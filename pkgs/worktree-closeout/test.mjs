@@ -13,9 +13,12 @@ const procScan = resolve(process.argv[3] ?? fileURLToPath(new URL('./scan-proc.m
 const safeGit = resolve(process.argv[4] ?? fileURLToPath(new URL('../safe-git/safe-git.sh', import.meta.url)))
 const plant = resolve(process.argv[5] ?? fileURLToPath(new URL('../safe-git/plant.sh', import.meta.url)))
 const workers = resolve(process.argv[6] ?? fileURLToPath(new URL('./check-workers.mjs', import.meta.url)))
+const archive = resolve(process.argv[7] ?? fileURLToPath(new URL('./archive.mjs', import.meta.url)))
+const itemClose = resolve(process.argv[8] ?? fileURLToPath(new URL('../item-close/item-close.sh', import.meta.url)))
+const retry = resolve(process.argv[9] ?? fileURLToPath(new URL('../item-close/retry.sh', import.meta.url)))
 const bash = process.env.TEST_BASH ?? execFileSync('bash', ['-c', 'command -v bash'], { encoding: 'utf8' }).trim()
 const git = execFileSync(bash, ['-c', 'command -v git'], { encoding: 'utf8' }).trim()
-const sha256sum = execFileSync(bash, ['-c', 'command -v sha256sum'], { encoding: 'utf8' }).trim()
+const compareBytes = execFileSync(bash, ['-c', 'command -v cmp'], { encoding: 'utf8' }).trim()
 const stat = execFileSync(bash, ['-c', 'command -v stat'], { encoding: 'utf8' }).trim()
 
 const mockProc = Buffer.from(`
@@ -90,7 +93,7 @@ fs.readlinkSync = (path, ...args) => {
   if (directories.some(directory => path === directory + '/cwd')) {
     if (race) {
       if (race === 'quarantine') return process.argv[2] === process.argv[3] ? '/' : process.argv[2]
-      if (race === 'exit' && !fs.existsSync(process.env.FIXTURE + '/hashed')) return '/'
+      if (race === 'exit' && !fs.existsSync(process.env.FIXTURE + '/compared')) return '/'
       attempts++
       if (attempts > 1 && race === 'reference') return process.argv[2]
       if (attempts > 1 && (race === 'clear' || race === 'reuse')) return '/'
@@ -147,6 +150,10 @@ function fixture(t, mode, options = [], accounting = { initial: { 'worker-list':
     writeFileSync(join(work, 'package.json'), '{}\n')
     mkdirSync(join(work, 'node_modules', 'dep'), { recursive: true })
     writeFileSync(join(work, 'node_modules', 'dep', 'index.js'), 'dep\n')
+    const lock = JSON.stringify({ packages: { 'node_modules/dep': { version: '1.0.0', integrity: 'fixture' } } })
+    writeFileSync(join(work, 'package-lock.json'), lock)
+    writeFileSync(join(work, 'node_modules', '.package-lock.json'), lock)
+    writeFileSync(join(work, 'node_modules', 'dep', 'package.json'), '{"version":"1.0.0"}')
   }
   if (mode === 'readonly-tmp') {
     mkdirSync(join(work, '.tmp', 'locked'), { recursive: true })
@@ -156,6 +163,72 @@ function fixture(t, mode, options = [], accounting = { initial: { 'worker-list':
 
   function executable(name, body) {
     writeFileSync(join(bin, name), `#!${bash}\nset -eu\n${body}`, { mode: 0o755 })
+  }
+  const landing = mode.startsWith('landing-')
+  let request
+  if (landing) {
+    executable('worktree-closeout', `exec ${bash} -euo pipefail ${script} "$@"`)
+    executable('agent-job', `
+[[ "$1" == start && "$3" == -- && -f "$FIXTURE/done" ]]
+shift 3
+printf '%s\\0' "$@" > "$FIXTURE/job"
+`)
+    executable('sleep', 'true')
+    const commit = (repo, message) => gitRun('-C', repo, '-c', 'user.name=Fixture', '-c',
+      'user.email=fixture@example.invalid', 'commit', '-qm', message)
+    const rev = repo => gitRun('-C', repo, 'rev-parse', 'HEAD').toString().trim()
+    const rebase = ['landing-rebase', 'landing-changed', 'landing-unpublished'].includes(mode)
+    const tracked = mode === 'landing-archive' ? '.tmp/referenced/lib.o\n' : 'two spaces\n'
+    writeFileSync(join(work, 'reviewed'), tracked)
+    gitRun('-C', work, 'add', 'reviewed')
+    commit(work, 'reviewed')
+    const expected = rev(work)
+    if (rebase) {
+      gitRun('-C', main, 'switch', '--detach')
+      writeFileSync(join(main, 'parallel'), 'parallel')
+      gitRun('-C', main, 'add', 'parallel')
+      commit(main, 'other change')
+      writeFileSync(join(main, 'reviewed'), mode === 'landing-changed' ? 'two  spaces\n' : tracked)
+      gitRun('-C', main, 'add', 'reviewed')
+      commit(main, 'reviewed')
+      if (mode !== 'landing-unpublished') gitRun('-C', main, 'update-ref', 'refs/repo-land/landed', rev(main))
+    } else {
+      gitRun('-C', main, 'merge', '--ff-only', expected)
+    }
+    const landed = rev(main)
+    if (mode === 'landing-conflict') {
+      mkdirSync(join(main, '.tmp/fixture/untracked'), { recursive: true })
+      writeFileSync(join(main, '.tmp/fixture/untracked/notes.txt'), 'previous\n')
+    }
+    Object.assign(accounting.initial.tree, {
+      head: expected, isPinned: false, isArchived: false, isMainWorktree: false, linkedItems: [],
+      workspaceStatus: 'in-progress', childWorktreeIds: [], ...accounting.protection,
+    })
+    if (mode === 'landing-hidden') gitRun('-C', work, 'update-index', '--assume-unchanged', 'reviewed')
+    if (mode === 'landing-dirty' || mode === 'landing-hidden') writeFileSync(join(work, 'reviewed'), 'unsaved')
+    if (mode === 'landing-archive' || mode === 'landing-pin') {
+      const tag = 'Signature: 8a477f597d28d172789f06886806bc55\n'
+      const files = {
+        'target/CACHEDIR.TAG': tag, 'target/debug/deps/lib-abcd.rlib': 'compiled',
+        'target/report.md': 'evidence', 'target/original.png': 'original', 'target/unknown': 'unknown',
+        'referenced/CACHEDIR.TAG': tag, 'referenced/lib.o': 'source names this',
+        'gallery/CACHEDIR.TAG': tag, 'gallery/lib.o': 'gallery', 'gallery/gallery.json': '{"path":"../inputs/original.o"}',
+        'inputs/CACHEDIR.TAG': tag, 'inputs/original.o': 'named by gallery',
+        'tree/.ruff_cache/CACHEDIR.TAG': tag, 'tree/.ruff_cache/0.17.4/4696418181969898808': 'ruff',
+        'build/CMakeCache.txt': '# This is the CMakeCache file.', 'build/CMakeFiles/a.o': 'compiled',
+        'build/a.o': 'unproven', 'other/CACHEDIR.TAG': 'invalid', 'other/a.o': 'keep',
+        '__pycache__/restart-guard.cpython-313.pyc': 'bytecode', '__pycache__/notes.txt': 'notes',
+      }
+      if (mode === 'landing-pin') files['target/.tmp-sweep-keep'] = ''
+      for (const [file, data] of Object.entries(files)) {
+        const path = join(work, '.tmp', file)
+        mkdirSync(join(path, '..'), { recursive: true })
+        writeFileSync(path, data)
+      }
+    }
+    if (options.includes('--dry-run')) writeFileSync(join(dir, 'done'), '')
+    request = ['-euo', 'pipefail', itemClose, ...options, '42', '--landed', 'ctx_follow',
+      rebase ? 'repo-land' : 'nix-land', expected, landed]
   }
   executable('real-safe-git', `SAFE_GIT_REAL=${git} exec ${bash} -euo pipefail ${safeGit} "$@"\n`)
   if (mode === 'hostile') {
@@ -183,7 +256,12 @@ function fixture(t, mode, options = [], accounting = { initial: { 'worker-list':
 if [[ " $* " == *" worktree move "* ]]; then touch "$FIXTURE/moved"; fi
 if [[ " $* " == *" worktree remove "* ]]; then
   printf '%s\\n' "$*" > "$FIXTURE/removal-request"
-  [[ ! -e "$FIXTURE/work" ]]
+  [[ ! -e "$FIXTURE/work" && "${'$'}{!#}" == "$FIXTURE"/work.closeout.*/checkout ]]
+  exec mv -T -- "${'$'}{!#}" "$FIXTURE/retained"
+fi
+if [[ " $* " == *" branch -d "* ]]; then
+  printf '%s\\n' "$*" > "$FIXTURE/branch-request"
+  exit 0
 fi
 if [[ "$MODE" == repair-error && " $* " == *" worktree repair "* ]]; then
   printf '%s\\n' 'repair: gitdir incorrect: fixture/gitdir' 'fatal: repair fixture failure' >&2
@@ -217,13 +295,13 @@ fi
 `)
   }
   if (mode.startsWith('interrupt-')) {
-    const cp = execFileSync(bash, ['-c', 'command -v cp'], { encoding: 'utf8' }).trim()
-    executable('cp', `
-if [[ "$MODE" == interrupt-cp && "$1" == -aT ]]; then
+    const rsync = execFileSync(bash, ['-c', 'command -v rsync'], { encoding: 'utf8' }).trim()
+    executable('rsync', `
+if [[ "$MODE" == interrupt-rsync && "$1" == -a && "$2" == --partial ]]; then
   printf '%s\\n' "$$" > "$FIXTURE/blocked"
   exec sleep 60
 fi
-exec ${cp} "$@"
+exec ${rsync} "$@"
 `)
     executable('sleepy-git', `
 if [[ " $* " == *" worktree move "* ]]; then
@@ -233,12 +311,13 @@ fi
 exec ${git} "$@"
 `)
   }
-  executable('sha256sum', `
-if [[ "$MODE" == retained-fd && -e "$FIXTURE/hashed" ]]; then
+  executable('cmp', `
+if [[ "$3" != "$FIXTURE"/work.closeout.*/checkout/* ]]; then exec "$REAL_CMP" "$@"; fi
+if [[ "$MODE" == retained-fd && -e "$FIXTURE/compared" ]]; then
   printf 'modified\\n' >&3
 fi
-if [[ "$MODE" == late-cwd && ! -e "$FIXTURE/hashed" ]]; then
-  path=$(realpath -- "${'$'}{!#}")
+if [[ "$MODE" == late-cwd && ! -e "$FIXTURE/compared" ]]; then
+  path=$(realpath -- "$3")
   (
     cd -- "${'$'}{path%/*}"
     printf '%s\\n' "$BASHPID" > "$FIXTURE/writer"
@@ -250,18 +329,36 @@ if [[ "$MODE" == late-cwd && ! -e "$FIXTURE/hashed" ]]; then
   done
   [[ -s "$FIXTURE/writer" ]]
 fi
-touch "$FIXTURE/hashed"
-exec "$REAL_SHA256SUM" "$@"
+touch "$FIXTURE/compared"
+exec "$REAL_CMP" "$@"
 `)
   executable('orca-json', `
 case "$1 $2" in
+  'bot item')
+    [[ $4 == 42 ]]
+    if [[ $3 == done ]]; then
+      echo closed >> "$FIXTURE/done"
+      echo '{"ok":true}'
+    else
+      [[ $3 == show ]]
+      state=open
+      if [[ -f "$FIXTURE/done" ]]; then state=done; fi
+      jq -n --arg state "$state" --argjson data "$ACCOUNTING" '
+        {ok:true,result:{item:{status:($data.status // $state),links:[
+          {kind:"dispatch",ref:"ctx_worker",latest:"ctx_follow",state:($data.link // "completed")}
+        ]}}}'
+    fi ;;
   'worktree show')
+    if [[ $MODE == landing-* && ! -d "$FIXTURE/work" ]]; then
+      jq -n --arg selector "$4" '{ok:false,error:{code:"selector_not_found", data:{selector:$selector}}}'
+      exit 1
+    fi
     identity=identity:fixture
     if [[ "$MODE" == replaced-tree && -e "$FIXTURE/main/.tmp/fixture/untracked/notes.txt" ]]; then
       identity=identity:replacement
     fi
     jq -n --arg path "$FIXTURE/work" --arg identity "$identity" --arg mode "$MODE" --argjson data "$ACCOUNTING" '
-      {result:{worktree:{id:"fixture",repoId:"repo",path:$path,displayName:"fixture",hostId:"local",address:{worktree:$identity}}}}
+      {ok:true,result:{worktree:{id:"fixture",repoId:"repo",path:$path,displayName:"fixture",hostId:"local",address:{worktree:$identity}}}}
       | .result.worktree += ($data.initial.tree // {})
       | if $mode == "missing-worker" then .result.worktree.workspaceLineage =
           {origin:"orchestration", orchestrationRunId:"run_owner", taskId:"task_worker"}
@@ -308,6 +405,10 @@ case "$1 $2" in
     jq -n --arg mode "$MODE" '{ok:true,result:{truncated:false,hostScope:{hostIds:["local"],omittedHostIds:[]},terminals:(if $mode == "terminal" then [{}] else [] end)}}' ;;
   'orchestration worker-list'|'orchestration run-current'|'orchestration worker-show')
     [[ "$*" == *' --full --environment local' ]]
+    if [[ $MODE == landing-* && $2 == worker-show && -f "$FIXTURE/removal-request" && ! -d "$FIXTURE/work" ]]; then
+      jq -n --arg id "repo::$FIXTURE/work" --arg dispatch "$4" '{ok:true,result:{worker:{worktreeId:$id,dispatchId:$dispatch}}}'
+      exit 0
+    fi
     if [[ "$2" == worker-list && "$MODE" == incompatible ]]; then exit 2; fi
     stage=initial
     if [[ ! -d "$FIXTURE/work" ]]; then stage=quarantine
@@ -346,20 +447,20 @@ esac
   printf '\\003'
   for ((i = 0; i < 300; i++)); do [[ ! -s "$FIXTURE/status" ]] || break; sleep .05; done
 } | script -qec "$1" /dev/null`, '_', interactive] : ['-euo', 'pipefail', script, ...options, work]
-  const run = (accounting) => spawnSync(bash, args, {
+  const run = (accounting, command = request ?? args) => spawnSync(bash, command, {
     cwd: dir, encoding: 'utf8', timeout: 20_000,
     stdio: fd === undefined ? 'pipe' : ['pipe', 'pipe', 'pipe', fd],
     env: { ...process.env, ...mockEnv, PATH: `${bin}:${process.env.PATH}`, FIXTURE: dir,
-      REAL_STAT: stat, MODE: mode, WORKTREE_CLOSEOUT_WORKERS: workers,
+      XDG_STATE_HOME: dir, ITEM_CLOSE_RETRY: retry, REAL_STAT: stat, MODE: mode, WORKTREE_CLOSEOUT_WORKERS: workers, WORKTREE_CLOSEOUT_ARCHIVE: archive,
       ORCA_AGENT_SESSION_ID: 'coordinator', ORCA_TERMINAL_HANDLE: '', ACCOUNTING: JSON.stringify(accounting),
-      REAL_SHA256SUM: sha256sum, WORKTREE_CLOSEOUT_PROC_SCAN: procScan },
+      REAL_CMP: compareBytes, WORKTREE_CLOSEOUT_PROC_SCAN: procScan },
   })
   const result = run(accounting)
   const writerPid = existsSync(writer) ? Number(readFileSync(writer, 'utf8')) : undefined
   if (writerPid !== undefined) t.after(() => process.kill(writerPid))
-  return { result, run, main, work, backup: join(main, '.tmp/fixture/untracked/notes.txt'),
+  return { result, run, main, work, dir, backup: join(main, '.tmp/fixture/untracked/notes.txt'),
     removal: join(dir, 'removal-request'), orcaRemoval: join(dir, 'orca-removal-request'),
-    moved: existsSync(join(dir, 'moved')), hashed: existsSync(join(dir, 'hashed')), writerPid,
+    moved: existsSync(join(dir, 'moved')), compared: existsSync(join(dir, 'compared')), writerPid,
     blockedPid: existsSync(join(dir, 'blocked')) ? Number(readFileSync(join(dir, 'blocked'), 'utf8')) : undefined,
     interactiveStatus: existsSync(join(dir, 'status')) ? Number(readFileSync(join(dir, 'status'), 'utf8')) : undefined }
 }
@@ -436,16 +537,16 @@ test('process churn blocks live, unknown and reused PIDs before moving the check
   }
 })
 
-test('process scans block a preview and catch references acquired on the move before hashing', (t) => {
+test('process scans block a preview and catch references acquired on the move before comparison', (t) => {
   const dry = fixture(t, 'unreadable-race-live', ['--dry-run'])
   assert.equal(dry.result.status, 1)
   assert.match(dry.result.stderr, /cannot inspect PID 999999997/u)
   assert(!existsSync(dry.backup))
 
-  const { result, moved, hashed, work, removal } = fixture(t, 'unreadable-race-quarantine')
+  const { result, moved, compared, work, removal } = fixture(t, 'unreadable-race-quarantine')
   assert.equal(result.status, 1)
   assert.match(result.stderr, /holds cwd/u)
-  assert(moved && !hashed && !existsSync(removal))
+  assert(moved && !compared && !existsSync(removal))
   assert.equal(readFileSync(join(work, 'notes.txt'), 'utf8'), 'original\n')
 })
 
@@ -539,10 +640,11 @@ test('a local workspace with no attached agents is closed from quarantine using 
   assert(!existsSync(orcaRemoval))
   assert.equal(readFileSync(backup, 'utf8'), 'original\n')
   assert.match(readFileSync(removal, 'utf8'), /worktree remove --force -- .*\.closeout\..*\/checkout/u)
-  assert.equal(spawnSync(git, ['-C', main, 'show-ref', '--verify', '--quiet', 'refs/heads/fixture']).status, 1)
+  assert.match(readFileSync(join(main, '..', 'branch-request'), 'utf8'), /branch -d -- fixture/u)
+  assert.equal(readFileSync(join(main, '..', 'retained', 'notes.txt'), 'utf8'), 'original\n')
 })
 
-test('a clean worktree is still removed with --force', (t) => {
+test('a clean worktree still requests removal with --force', (t) => {
   const { result, work, removal } = fixture(t, 'clean')
   assert.equal(result.status, 0, result.stderr)
   assert(!existsSync(work))
@@ -552,14 +654,14 @@ test('a clean worktree is still removed with --force', (t) => {
 test('ignored files outside .tmp are listed by --dry-run and refused before anything is copied', (t) => {
   const dry = fixture(t, 'ignored-dist', ['--dry-run'])
   assert.equal(dry.result.status, 1, dry.result.stderr)
-  assert.match(dry.result.stdout, /^would refuse: ignored outside \.tmp\/: .*\/work\/dist$/mu)
+  assert.match(dry.result.stdout, /^would refuse: ignored outside \.tmp\/: .*\/work\/dist\/app.js$/mu)
   assert.match(dry.result.stdout, /^would copy: .*\/work\/\.tmp\/kept\.txt -> /mu)
   assert.doesNotMatch(dry.result.stdout, /\.tmp\/: .*\.tmp/u)
   assert(!existsSync(dry.backup))
 
   const { result, main, work, backup, removal } = fixture(t, 'ignored-dist')
   assert.equal(result.status, 1)
-  assert.match(result.stderr, /ignored outside \.tmp\/: .*\/work\/dist$/mu)
+  assert.match(result.stderr, /ignored outside \.tmp\/: .*\/work\/dist\/app.js$/mu)
   assert.match(result.stderr, /nothing was copied or removed.*--discard-ignored/u)
   assert.equal(readFileSync(join(work, 'dist', 'app.js'), 'utf8'), 'built\n')
   assert.equal(readFileSync(join(work, 'notes.txt'), 'utf8'), 'original\n')
@@ -635,18 +737,18 @@ test('finished agent rows do not stop closeout', (t) => {
   }
 })
 
-test('a retained writable descriptor blocks closeout before hashing', (t) => {
-  const { result, work, backup, removal, hashed } = fixture(t, 'retained-fd', ['--skip-idle-check'])
+test('a retained writable descriptor blocks closeout before comparison', (t) => {
+  const { result, work, backup, removal, compared } = fixture(t, 'retained-fd', ['--skip-idle-check'])
   assert.equal(existsSync(removal), false, 'Git was asked to remove a checkout that still had an open descriptor')
   assert.equal(result.status, 1)
   assert.match(result.stderr, new RegExp(`PID ${process.pid} \\(.*\\) holds fd `))
-  assert.equal(hashed, false)
+  assert.equal(compared, false)
   assert.equal(readFileSync(join(work, 'notes.txt'), 'utf8'), 'original\n')
   assert.equal(readFileSync(backup, 'utf8'), 'original\n')
   execFileSync(git, ['-C', work, 'status', '--porcelain'])
 })
 
-test('a process entering the quarantined checkout during hashing blocks the final removal', (t) => {
+test('a process entering the quarantined checkout during comparison blocks the final removal', (t) => {
   const { result, work, removal, writerPid } = fixture(t, 'late-cwd')
   assert(writerPid)
   assert.equal(existsSync(removal), false, 'Git was asked to remove a checkout still serving as a process cwd')
@@ -702,11 +804,14 @@ test('a sandbox helper holding only its cwd in the checkout is skipped, and stil
     return child
   }
   const quiet = await start('printf "ready\\n"; read -r reply')
-  let result = spawnSync(process.execPath, [procScan, work, join(dir, 'original')], { encoding: 'utf8' })
+  const birth = execFileSync(stat, ['-c', '%W', work]).toString().trim()
+  const ticks = execFileSync('getconf', ['CLK_TCK']).toString().trim()
+  const scan = () => spawnSync(process.execPath, [procScan, work, join(dir, 'original'), birth, ticks], { encoding: 'utf8' })
+  let result = scan()
   assert.equal(result.status, 0, result.stderr)
   assert.match(result.stdout, new RegExp(`${quiet.pid} \\("socat", sandbox helper`))
   const writer = await start('exec 9>notes.txt; printf "ready\\n"; read -r reply')
-  result = spawnSync(process.execPath, [procScan, work, join(dir, 'original')], { encoding: 'utf8' })
+  result = scan()
   assert.equal(result.status, 1)
   assert.match(result.stderr, new RegExp(`PID ${writer.pid} \\(socat\\) holds fd 9 `))
   assert.doesNotMatch(result.stderr, new RegExp(`PID ${quiet.pid} `))
@@ -718,8 +823,9 @@ test('a worktree and main checkout that configure programs run none of them', (t
   assert(!existsSync(work))
   assert.equal(readFileSync(backup, 'utf8'), 'original\n')
   assert.equal(existsSync(join(main, '..', 'marker')), false, 'a planted program ran')
+  assert.match(readFileSync(join(main, '..', 'branch-request'), 'utf8'), /branch -d -- fixture/u)
   assert.equal(spawnSync(git, ['-C', main, '-c', 'core.fsmonitor=false', 'show-ref', '--verify', '--quiet', 'refs/heads/fixture'],
-    { env: { ...process.env, GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null' } }).status, 1)
+    { env: { ...process.env, GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null' } }).status, 0)
 })
 
 test('a worktree pointing at a git directory of its own is refused before git runs', (t) => {
@@ -770,8 +876,8 @@ test('a FIFO swapped in for the index before the move is refused without hanging
   assert(existsSync(join(work, 'notes.txt')))
 })
 
-test('Ctrl-C on an interactive closeout stops the running git or cp', (t) => {
-  for (const mode of ['interrupt-git', 'interrupt-cp']) {
+test('Ctrl-C on an interactive closeout stops the running git or rsync', (t) => {
+  for (const mode of ['interrupt-git', 'interrupt-rsync']) {
     const { result, work, blockedPid, interactiveStatus } = fixture(t, mode, ['--skip-idle-check'])
     assert.equal(result.error, undefined, `${mode}: the test runner hung`)
     assert.notEqual(blockedPid, undefined, `${mode}: nothing blocked: ${result.stdout}${result.stderr}`)
@@ -913,7 +1019,7 @@ test('a bot chat losing its bound Run in quarantine keeps the checkout and backu
   assert.equal(readFileSync(backup, 'utf8'), 'original\n')
 })
 
-test('only confirmed release allows a settled worker checkout to be archived and removed', (t) => {
+test('only confirmed release allows a settled worker checkout to reach removal', (t) => {
   for (const failed of [false, true]) {
     const initial = workerAccounting(({ row, show }) => {
       if (failed) {
@@ -1429,5 +1535,92 @@ test('a Dispatch without a workspace still blocks unless worker-show proves it n
       assert.equal(readFileSync(join(work, 'notes.txt'), 'utf8'), 'original\n', reason)
       assert(!existsSync(backup), reason)
     }
+  }
+})
+
+test('landing keeps the local branch, verifies the exact rebased suffix and refuses whitespace changes', t => {
+  for (const mode of ['landing-direct', 'landing-rebase', 'landing-changed', 'landing-unpublished', 'landing-dirty', 'landing-hidden']) {
+    const data = { initial: chatAccounting() }
+    const { result, run, work, backup, main, dir } = fixture(t, mode, [], data)
+    const safe = ['landing-direct', 'landing-rebase'].includes(mode)
+    assert.equal(result.status, safe ? 0 : 1, mode + result.stdout + result.stderr)
+    assert.equal(existsSync(work), !safe)
+    assert.equal(existsSync(backup), safe)
+    assert.equal(existsSync(join(dir, 'job')), false)
+    assert.equal(execFileSync(git, ['-C', main, 'rev-parse', 'fixture']).toString().trim(), data.initial.tree.head)
+    const repeated = run(data)
+    assert.equal(repeated.status, safe ? 0 : 1)
+    if (safe) assert.match(repeated.stdout, /Already absent/u)
+    assert.equal(existsSync(work), !safe)
+    assert.equal(readFileSync(join(dir, 'done'), 'utf8'), 'closed\n')
+    assert.equal(readFileSync(safe ? backup : join(work, 'notes.txt'), 'utf8'), 'original\n')
+  }
+})
+
+test('landing refuses a same-size archive conflict on every attempt without moving or overwriting', t => {
+  const data = { initial: chatAccounting() }
+  const { result, run, work, backup, dir } = fixture(t, 'landing-conflict', [], data)
+  for (const attempt of [result, run(data)]) {
+    assert.equal(attempt.status, 1)
+    assert.match(attempt.stdout, /no longer matches/u)
+  }
+  assert(!existsSync(join(dir, 'moved')))
+  assert.equal(readFileSync(backup, 'utf8'), 'previous\n')
+  assert.equal(readFileSync(join(work, 'notes.txt'), 'utf8'), 'original\n')
+})
+
+test('landing preserves mixed evidence and excludes only recognized files, with the same preview', t => {
+  for (const dry of [true, false]) {
+    const { result, main, work, dir } = fixture(t, 'landing-archive', dry ? ['--dry-run'] : [], { initial: chatAccounting() })
+    assert.equal(result.status, 0, result.stdout + result.stderr)
+    assert.equal(existsSync(work), dry)
+    assert.equal(existsSync(join(dir, 'item-close')), !dry)
+    const kept = ['target/report.md', 'target/original.png', 'target/unknown', 'referenced/lib.o',
+      'gallery/lib.o', 'gallery/gallery.json', 'inputs/original.o', 'build/a.o', 'other/a.o', '__pycache__/notes.txt']
+    for (const file of kept.concat(['target/debug/deps/lib-abcd.rlib', 'build/CMakeFiles/a.o',
+      '__pycache__/restart-guard.cpython-313.pyc', 'tree/.ruff_cache/0.17.4/4696418181969898808'])) {
+      const saved = dry ? result.stdout.includes('/.tmp/' + file + ' -> ') : existsSync(join(main, '.tmp/fixture', file))
+      assert.equal(saved, kept.includes(file), file)
+    }
+  }
+})
+
+test('landing closes the item before waiting and retries in the same Run only after confirmed release', t => {
+  for (const changed of ['released', 'reopened', 'missing', 'retained', 'expired']) {
+    const initial = chatAccounting(({ follow }) => {
+      follow.terminalState = 'reclaimable'
+      follow.resource.autoReleaseAt = 123456
+    })
+    const { result, dir, run, work, backup } = fixture(t, 'landing-wait', [], { initial })
+    assert.equal(result.status, 0, result.stdout + result.stderr)
+    assert.match(result.stdout, /Retry scheduled/u)
+    assert(existsSync(work) && !existsSync(backup))
+    const [command, ...args] = readFileSync(join(dir, 'job'), 'utf8').split('\0').slice(0, -1)
+    assert.equal(command, 'bash')
+    const released = chatAccounting(({ rows, original }) => {
+      if (changed === 'missing') rows.pop()
+      if (changed === 'retained') original.resource.retainedReason = 'user_requested'
+    })
+    released.tree = initial.tree
+    const next = run({ initial: changed === 'expired' ? initial : released, status: changed === 'reopened' ? 'open' : 'done' }, args)
+    assert.equal(next.status, changed === 'released' ? 0 : changed === 'expired' ? 75 : 1, changed + next.stderr)
+    assert.equal(existsSync(work), changed !== 'released')
+    assert.equal(existsSync(backup), changed === 'released')
+    assert.equal(readFileSync(join(args[1], 'status'), 'utf8'), next.status + '\n')
+  }
+})
+
+test('landing blocks pins, dependencies, unknown accounting and cross-chat river-native-sdk-audit and comfort-options inventories', t => {
+  for (const protection of [{ isPinned: true }, { childWorktreeIds: ['child'] }, { workspaceStatus: 'paused' },
+    { linkedItems: [{ status: 'waiting' }] }, { pin: true }, { river: true }, { comfort: true }, { active: true }]) {
+    const initial = chatAccounting(({ lineage }) => {
+      if (protection.comfort) Object.assign(lineage, { taskId: 'task_7e4f27873e07', orchestrationRunId: 'run_05c001994921' })
+      if (protection.river) Object.assign(lineage, { taskId: 'task_5be5b2dab0ec', orchestrationRunId: 'run_4313442bd880' })
+    })
+    const { result, work, dir, backup } = fixture(t, protection.pin ? 'landing-pin' : 'landing-protected', [],
+      { initial, protection, link: protection.active ? 'paused' : 'completed' })
+    assert.equal(result.status, 1, result.stdout + result.stderr)
+    if (protection.river || protection.comfort) assert.match(result.stdout, /original task and Run/u)
+    assert(existsSync(work) && !existsSync(backup) && !existsSync(join(dir, 'job')))
   }
 })

@@ -58,6 +58,7 @@ esac`)
     SCAN: tool('worktree-closeout/scan-proc.mjs'),
     WORKTREE_CLOSEOUT_PROC_SCAN: join(import.meta.dirname, 'proc.mjs'),
     WORKTREE_CLOSEOUT_WORKERS: tool('worktree-closeout/check-workers.mjs'),
+    WORKTREE_CLOSEOUT_ARCHIVE: tool('worktree-closeout/archive.mjs'),
   })
   shim('safe-git', `case " $* " in
 *" worktree move "*) echo quarantine >> "$FIXTURE/events" ;;
