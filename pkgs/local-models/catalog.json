@@ -8304,7 +8304,7 @@
       ],
       "dependencies": [],
       "compatibility": "unverified",
-      "loader": "faster_whisper.WhisperModel(local_path, local_files_only=True); media-transcribe's default",
+      "loader": "media-transcribe --model whisper-large-v3-turbo (language detection, multilingual fallback and CUDA)",
       "store": "media"
     },
     "skintokens": {

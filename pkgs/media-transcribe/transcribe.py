@@ -51,13 +51,13 @@ def require_catalog_model(parser, alias, files):
     return path
 
 
-def whisper_model(args, parser, catalog_only=False):
+def whisper_model(args, parser):
     from faster_whisper import WhisperModel
 
     cache = Path(os.environ.get("XDG_CACHE_HOME", Path.home() / ".cache")) / "faster-whisper"
     options = {"download_root": str(cache)}
     name = args.model
-    if catalog_only or name == CATALOG_ALIAS:
+    if name in (CATALOG_ALIAS, PARAKEET_ALIAS):
         name = str(require_catalog_model(parser, CATALOG_ALIAS, ("model.bin",)))
         options = {"local_files_only": True}
     elif name is None:
@@ -67,9 +67,10 @@ def whisper_model(args, parser, catalog_only=False):
             options = {"local_files_only": True}
         else:
             name = HUB_MODEL
+            options["local_files_only"] = True
             print(
-                f"media-transcribe: catalog model unavailable: {reason}; falling back to {HUB_MODEL} in {cache}, "
-                "which may download it. On the host, run `systemctl --user start local-models-sync.service` "
+                f"media-transcribe: catalog model unavailable: {reason}; looking for cached {HUB_MODEL} in {cache}. "
+                "On the host, run `systemctl --user start local-models-sync.service` "
                 "and check `local-models status`.",
                 file=sys.stderr,
             )
@@ -80,6 +81,34 @@ def whisper_model(args, parser, catalog_only=False):
         **options,
     )
     return name, model
+
+
+def parakeet_cues(result, offset, duration):
+    times = result.timestamps
+    start, end = 0, duration
+    if times:
+        start = max(0, times[0])
+        if result.durations and result.durations[-1] > 0:
+            end = min(times[-1] + result.durations[-1], duration)
+        if end <= start:
+            start, end = 0, duration
+
+    tokens = result.tokens
+    if len(tokens) != len(times) or "".join(tokens).strip() != result.text.strip():
+        yield SimpleNamespace(start=offset + start, end=offset + end, text=result.text)
+        return
+
+    first = 0
+    for index in range(1, len(tokens)):
+        if not tokens[index].startswith(" ") or not start < times[index] < end:
+            continue
+        elapsed = times[index] - start
+        previous = tokens[index - 1]
+        clause = elapsed >= 2 and previous.endswith((",", ";", ":"))
+        if elapsed >= 6 or clause or previous.endswith((".", "!", "?")):
+            yield SimpleNamespace(start=offset + start, end=offset + times[index], text="".join(tokens[first:index]))
+            first, start = index, times[index]
+    yield SimpleNamespace(start=offset + start, end=offset + end, text="".join(tokens[first:]))
 
 
 def parakeet_segments(path, audio, chunks):
@@ -101,38 +130,21 @@ def parakeet_segments(path, audio, chunks):
         result = stream.result
         if not result.text.strip():
             continue
-        duration = (end - start) / SAMPLE_RATE
-        first, last = 0, duration
-        if result.timestamps:
-            first = min(max(result.timestamps[0], 0), duration)
-            if result.durations and result.durations[-1] > 0:
-                last = min(result.timestamps[-1] + result.durations[-1], duration)
-            if last <= first:
-                first, last = 0, duration
-        yield SimpleNamespace(start=start / SAMPLE_RATE + first, end=start / SAMPLE_RATE + last, text=result.text)
+        yield from parakeet_cues(result, start / SAMPLE_RATE, (end - start) / SAMPLE_RATE)
 
 
-def transcribe_parakeet(args, parser):
-    language = args.language
-    probability = 1.0
-    if language is not None and language not in PARAKEET_LANGUAGES:
-        name, model = whisper_model(args, parser, catalog_only=True)
-        print(f"media-transcribe: Parakeet does not support {language}; using Whisper.", file=sys.stderr)
-        segments, info = model.transcribe(str(args.input), language=language, vad_filter=True)
-        return name, segments, info
-    if args.device != "cpu":
-        parser.error(f"{PARAKEET_ALIAS} currently supports --device cpu")
-
-    path = require_catalog_model(parser, PARAKEET_ALIAS, PARAKEET_FILES)
+def transcribe_parakeet(args, parser, path):
     from faster_whisper.audio import decode_audio
     from faster_whisper.vad import VadOptions, get_speech_timestamps
 
+    language = args.language
+    probability = 1.0
     audio = decode_audio(str(args.input), sampling_rate=SAMPLE_RATE)
     chunks = get_speech_timestamps(audio, VadOptions(max_speech_duration_s=15)) if audio.size else []
     if language is None and chunks:
         from numpy import concatenate
 
-        name, model = whisper_model(args, parser, catalog_only=True)
+        name, model = whisper_model(args, parser)
         samples = []
         remaining = 30 * SAMPLE_RATE
         for chunk in chunks:
@@ -156,6 +168,24 @@ def transcribe_parakeet(args, parser):
     return PARAKEET_ALIAS, segments, SimpleNamespace(language=language, language_probability=probability)
 
 
+def parakeet_path(args, parser):
+    if args.model not in (None, PARAKEET_ALIAS):
+        return None
+    if args.language is not None and args.language not in PARAKEET_LANGUAGES:
+        print(f"media-transcribe: Parakeet does not support {args.language}; using Whisper.", file=sys.stderr)
+        return None
+    if args.device != "cpu":
+        if args.model == PARAKEET_ALIAS:
+            parser.error(f"{PARAKEET_ALIAS} currently supports --device cpu")
+        return None
+    if args.model == PARAKEET_ALIAS:
+        return require_catalog_model(parser, PARAKEET_ALIAS, PARAKEET_FILES)
+    path, reason = catalog_model(PARAKEET_ALIAS, PARAKEET_FILES)
+    if path is None:
+        print(f"media-transcribe: {PARAKEET_ALIAS} unavailable: {reason}; using Whisper.", file=sys.stderr)
+    return path
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(
         prog="media-transcribe", description="Transcribe one local audio/video file, then exit and unload the model."
@@ -164,10 +194,12 @@ def main(argv=None):
     parser.add_argument("--output-dir", type=Path, required=True, help="New directory for text, JSON and SRT outputs")
     parser.add_argument(
         "--model",
-        help=f"{PARAKEET_ALIAS} (CPU), a Whisper model name, or a local CTranslate2 directory; "
-        f"default: {CATALOG_ALIAS}, falling back to cached {HUB_MODEL}",
+        help=f"Default: {PARAKEET_ALIAS} on CPU for supported languages. {CATALOG_ALIAS} handles detection, "
+        "other languages, CUDA and missing Parakeet weights. Also accepts a Whisper name or CTranslate2 directory.",
     )
-    parser.add_argument("--language", help="Language code; omitted means detect automatically")
+    parser.add_argument(
+        "--language", help=f"Omit to detect with Whisper. Parakeet codes: {' '.join(sorted(PARAKEET_LANGUAGES))}"
+    )
     parser.add_argument("--device", choices=["cpu", "cuda"], default="cpu")
     args = parser.parse_args(argv)
 
@@ -176,8 +208,9 @@ def main(argv=None):
     if args.output_dir.exists():
         parser.error(f"Output directory already exists: {args.output_dir}")
 
-    if args.model == PARAKEET_ALIAS:
-        name, segments, info = transcribe_parakeet(args, parser)
+    path = parakeet_path(args, parser)
+    if path is not None:
+        name, segments, info = transcribe_parakeet(args, parser, path)
     else:
         name, model = whisper_model(args, parser)
         segments, info = model.transcribe(str(args.input), language=args.language, vad_filter=True)
