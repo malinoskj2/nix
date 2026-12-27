@@ -148,6 +148,8 @@ STUB
 cat >"$fixture/stubs/nix-store" <<'STUB'
 #!/usr/bin/env bash
 set -eu
+[[ $# == 7 && $1 == --option && $2 == min-free && $3 == 0 ]]
+shift 3
 [[ $1 == --realise && $2 == "$TEST_TOPLEVEL" && $3 == --add-root && $4 == "$TEST_RUNTIME/prepared-system" ]]
 [[ -z ${TEST_FAIL_PIN:-} ]] || exit 97
 ln -s -- "$2" "$4"
@@ -172,6 +174,8 @@ exec "$TEST_TIMEOUT" "$@"
 STUB
 cat >"$fixture/stubs/nix-env" <<'STUB'
 #!/usr/bin/env bash
+[[ $# == 7 && $1 == --option && $2 == min-free && $3 == 0 ]] || exit 99
+shift 3
 [[ $* == "-p /nix/var/nix/profiles/system --set $TEST_TOPLEVEL" ]]
 STUB
 cat >"$TEST_TOPLEVEL/bin/switch-to-configuration" <<'STUB'
