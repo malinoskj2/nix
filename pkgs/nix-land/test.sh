@@ -14,9 +14,6 @@ git config --global hook.betterleaks-push-gate.command true
 git config --global url."$root/origin.git".insteadOf git@example.com:nix.git
 printf '#!/bin/sh\nexit 0\n' >stubs/bot-sandbox-refresh
 
-# Every nix call is recorded in nix-calls. Any call other than the lint build that is not
-# explicitly --pure-eval fails. Check builds record their targets in check-runs and fail when a
-# matching batch/check fixture exists; OOM fixtures can also bump memory.events before failing.
 cat >nix-stub.bash <<'STUB'
 set -u
 if [[ ${IETS_NIX_FALLBACK:-} == always ]]; then
@@ -32,7 +29,7 @@ targets=()
 for arg in "$@"; do
   case $arg in *'#'*) targets+=("${arg#*#}") ;; esac
 done
-if [[ $command == eval || ($command == build && " $* " != *" -f $NIX_LAND_LINT "*) ]]; then
+if [[ $command == eval || $command == build ]]; then
   if [[ " $* " != *' --pure-eval '* || " $* " == *' --impure '* || " $* " == *' -f '* || " $* " == *' --file '* ]]; then
     echo "error: impure nix $command: $*" >&2
     exit 1
@@ -97,21 +94,7 @@ case $command in
       fi
       exit 0
     fi
-    echo "$command $*" >>"$root/lint-builds"
-    n=$(wc -l <"$root/lint-builds")
-    bump_oom "$root/oom-bump/lint.$n"
-    if [[ -f $root/checks/lint.$n ]]; then
-      cat "$root/checks/lint.$n" >&2
-      exit 1
-    fi
-    if [[ $LINT_STATUS == error ]]; then
-      echo 'error: build failed' >&2
-      exit 1
-    fi
-    mkdir -p "$root/report"
-    echo "$LINT_STATUS" >"$root/report/status"
-    : >"$root/report/log"
-    echo "$root/report"
+    exit 99
     ;;
   *)
     echo "unexpected nix $command" >&2
@@ -120,7 +103,7 @@ case $command in
 esac
 STUB
 printf '#!/bin/sh\nexec bash %s/nix-stub.bash "$@"\n' "$root" >stubs/nix
-export NIX_LAND_TEST_ROOT=$root NIX_LAND_LINT=$root/lint.nix NIX_LAND_STRUCTURE=$root/structure.nix LINT_STATUS=0
+export NIX_LAND_TEST_ROOT=$root NIX_LAND_STRUCTURE=$root/structure.nix
 echo '{ flake, system }: "structure-marker" # last line' >structure.nix
 export NIX_LAND_MEMINFO=$root/meminfo NIX_LAND_CGROUP_ROOT=$root/cgroup NIX_LAND_MEMORY_WAIT=0 NIX_LAND_NPROC=32
 
@@ -150,7 +133,7 @@ plenty_of_memory() {
 plenty_of_memory
 default_structure() {
   cat >structure.json <<'JSON'
-{"problems":[],"checks":["host-check-mapping","host-home","host-media","host-switch","nix-land","unit"],"packages":["a","b"],"devShells":["default"],"apps":["run"],"hosts":["home","mac-vm","media","pi"],"formatter":true}
+{"problems":[],"checks":["betterleaks-allowlist","host-check-mapping","host-home","host-media","host-switch","no-committed-secrets","rust-lints-library","ts-lints","unit"],"packages":["a","b"],"devShells":["default"],"apps":["run"],"hosts":["home","mac-vm","media","pi"],"formatter":true}
 JSON
 }
 default_structure
@@ -179,7 +162,7 @@ chmod +x stubs/*
 export PATH=$root/stubs:$PATH
 
 setup() {
-  rm -rf origin.git nix switched nix-calls check-runs batch-runs checks oom-bump structure-error cgroup supports-prepare prepared fail-prepare lint-builds
+  rm -rf origin.git nix switched nix-calls check-runs batch-runs checks oom-bump structure-error cgroup supports-prepare prepared fail-prepare
   mkdir checks oom-bump
   default_structure
   plenty_of_memory
@@ -284,55 +267,15 @@ chmod +x nix/.git/hooks/post-merge
 expect_failure preflight
 [[ ! -e pwned ]]
 
-rust_branch() {
-  setup
-  git -C nix switch --quiet work
-  mkdir -p nix/crates/app/src
-  printf '[package]\nname = "app"\nversion = "0.1.0"\n' >nix/crates/app/Cargo.toml
-  echo 'pub fn f() {}' >nix/crates/app/src/lib.rs
-  if [[ $1 == locked ]]; then
-    : >nix/crates/app/Cargo.lock
-  fi
-  git -C nix add -A
-  git -C nix commit --quiet -m rust
-  git -C nix switch --quiet main
-  rm -f lint-builds
-}
-
-rust_branch locked
-out=$(land work --expect "$(work_sha)")
-[[ $out == LANDED* ]] || {
-  echo "clean Rust did not land: $out" >&2
-  cat stderr >&2
-  exit 1
-}
-grep -q -- '--max-jobs 1 --cores 28 .*--argstr manifest crates/app/Cargo.toml' lint-builds
-
-# rust-lints retries once at --max-jobs 1 --cores 4 on OOM.
-rust_branch locked
-echo oom_kill >oom-bump/lint.1
-echo 'error: build failed' >checks/lint.1
-out=$(land --no-switch work --expect "$(work_sha)")
-[[ $out == LANDED* ]]
-[[ $(wc -l <lint-builds) == 2 ]]
-grep -q -- '--max-jobs 1 --cores 28' lint-builds
-grep -q -- '--max-jobs 1 --cores 4' lint-builds
-
-rust_branch locked
-LINT_STATUS=1 expect_failure rust-lints
-grep -q 'lint findings in crates/app/Cargo.toml' stderr
-
-rust_branch locked
-LINT_STATUS=2 expect_failure rust-lints
-
-rust_branch locked
-LINT_STATUS=error expect_failure rust-lints
-grep -q 'could not run rust-lints' stderr
-[[ $(wc -l <lint-builds) == 1 ]]
-
-rust_branch unlocked
-expect_failure rust-lints
-[[ ! -e lint-builds ]]
+setup
+git -C nix switch --quiet work
+mkdir -p nix/src
+touch nix/Cargo.toml nix/src/lib.rs
+git -C nix add -A
+git -C nix commit --quiet -m rust
+git -C nix switch --quiet main
+out=$(land --dry-run work --expect "$(work_sha)")
+[[ $out == CHECKED* && $(grep -c '^build ' nix-calls) == 2 ]]
 
 setup
 git -C nix switch --quiet --detach
@@ -378,98 +321,30 @@ failed_check() {
   local name=$1 reason=$2
   printf "error: Cannot build '/nix/store/00000000000000000000000000000000-%s.drv'.\n       Reason: %s\n" "$name" "$reason"
 }
-orca_timeout() {
-  echo 'orca-ade>   error: AgentSessionJournalError: journal SQL reader is closed'
-  echo 'orca-ade> ⎯⎯⎯⎯⎯⎯⎯ Failed Tests 1 ⎯⎯⎯⎯⎯⎯⎯'
-  echo 'orca-ade>  FAIL   node  src/a.test.ts > waits'
-  echo 'orca-ade> Error: Hook timed out in 60000ms.'
-  failed_check orca-ade-1.4.302 'builder failed with exit code 1.'
-  failed_check orca-ide '1 dependency failed.'
-}
-orca_timeout_iets() {
-  echo "✘  orca-ade-1.4.302.drv failed after 12s (status 3: Cannot build '/nix/store/00000000000000000000000000000000-orca-ade-1.4.302.drv'.)"
-  echo "✘  orca-ide.drv failed after 12s (status 10: Cannot build '/nix/store/00000000000000000000000000000000-orca-ide.drv'.)"
-  echo 'orca-ade-1.4.302.drv> ⎯⎯⎯⎯⎯⎯⎯ Failed Tests 1 ⎯⎯⎯⎯⎯⎯⎯'
-  echo 'orca-ade-1.4.302.drv>  FAIL   node  src/a.test.ts > waits'
-  echo 'orca-ade-1.4.302.drv> Error: Hook timed out in 60000ms.'
-}
-
-# Batched non-host checks retry once on known orca-ade flake (real Nix format), using --max-jobs 1 on retry.
-setup
-orca_timeout >checks/batch.1
-out=$(land --no-switch work --expect "$(work_sha)")
-[[ $out == LANDED* ]] || {
-  echo "a retried orca-ade timeout did not land: $out" >&2
-  cat stderr >&2
-  exit 1
-}
-[[ $(wc -l <batch-runs) == 2 ]]
-grep -q 'non-host checks passed on retry after known flakes in orca-ade-1.4.302' stderr
-grep -q '^build --max-jobs 4 --cores 7 ' nix-calls
-grep -q '^build --max-jobs 1 --cores 28 .*checks\.x86_64-linux\.unit' nix-calls
-
-# Same known-flake retry with iets's build failure format (ignoring status 10 dependency failure).
-setup
-orca_timeout_iets >checks/batch.1
-out=$(land --no-switch work --expect "$(work_sha)")
-[[ $out == LANDED* ]] || {
-  echo "a retried iets orca-ade timeout did not land: $out" >&2
-  cat stderr >&2
-  exit 1
-}
-[[ $(wc -l <batch-runs) == 2 ]]
-grep -q 'non-host checks passed on retry after known flakes in orca-ade-1.4.302' stderr
-
-# Second known-flake failure stops the landing without building host-home.
-setup
-orca_timeout >checks/batch.1
-cp checks/batch.1 checks/batch.2
-expect_failure flake-check
-[[ $(wc -l <batch-runs) == 2 ]]
-grep -q 'non-host checks failed on retry after known flakes in orca-ade-1.4.302: failed builds: orca-ade-1.4.302' stderr
-grep -qx host-home check-runs && exit 1
-[[ $(git -C origin.git rev-parse main) == $(git -C nix rev-parse main) ]]
-
-# Mixed flake + ordinary failure does not retry.
 setup
 {
-  orca_timeout
-  failed_check hello-2.12 'builder failed with exit code 2.'
+  failed_check ts-lints-1 'builder failed with exit code 1.'
+  failed_check dependency '1 dependency failed.'
 } >checks/batch.1
 expect_failure flake-check
-[[ $(wc -l <batch-runs) == 1 ]]
-grep -q 'failed builds: hello-2.12, orca-ade-1.4.302' stderr
-
-# AssertionError inside orca-ade does not retry.
-setup
-{
-  echo 'orca-ade> ⎯⎯⎯⎯⎯⎯⎯ Failed Tests 1 ⎯⎯⎯⎯⎯⎯⎯'
-  echo 'orca-ade> AssertionError: expected 1 to be 2'
-  echo 'orca-ade>   error: AgentSessionJournalError: journal SQL reader is closed'
-  failed_check orca-ade-1.4.302 'builder failed with exit code 1.'
-} >checks/batch.1
-expect_failure flake-check
+grep -q 'failed builds: ts-lints-1$' stderr
 [[ $(wc -l <batch-runs) == 1 ]]
 
 setup
-{
-  echo 'orca-ade> ⎯⎯⎯⎯⎯⎯⎯ Failed Tests 2 ⎯⎯⎯⎯⎯⎯⎯'
-  echo 'orca-ade>  FAIL   node  src/a.test.ts > waits'
-  echo 'orca-ade> Error: Test timed out in 30000ms.'
-  echo 'orca-ade>  FAIL   node  src/b.test.ts > counts'
-  echo 'orca-ade> AssertionError: expected 1 to be 2'
-  failed_check orca-ade-1.4.302 'builder failed with exit code 1.'
-} >checks/batch.1
+cat >checks/batch.1 <<'EOF'
+✘  allowlist.drv failed after 12s (status 3: Cannot build '/nix/store/00000000000000000000000000000000-allowlist.drv'.)
+✘  parent.drv failed after 12s (status 10: Cannot build '/nix/store/00000000000000000000000000000000-parent.drv'.)
+EOF
 expect_failure flake-check
+grep -q 'failed builds: allowlist$' stderr
 [[ $(wc -l <batch-runs) == 1 ]]
-grep -q 'failed builds: orca-ade-1.4.302' stderr
 
 # Eval error in batch build does not retry.
 setup
-echo "error: flake does not provide attribute 'checks.x86_64-linux.unit'" >checks/batch.1
+echo "error: flake does not provide attribute 'checks.x86_64-linux.ts-lints'" >checks/batch.1
 expect_failure flake-check
 [[ $(wc -l <batch-runs) == 1 ]]
-grep -q "no build failed; error: flake does not provide attribute 'checks.x86_64-linux.unit'" stderr
+grep -q "no build failed; error: flake does not provide attribute 'checks.x86_64-linux.ts-lints'" stderr
 
 # Batched structure/output eval (1 call), batched non-host checks (1 build), then host-home separately.
 # Nothing runs nix flake check, per-package evals, or evaluates two hosts at once.
@@ -488,11 +363,11 @@ if grep -E '^flake |nixosConfigurations\.[a-z-]+.*nixosConfigurations\.|checks\.
   exit 1
 fi
 sed -E "s|$flake|FLAKE|g; s|--expr .*|--expr LISTING|; s| +$||" nix-calls >calls
-diff -u - calls <<'EOF'
+diff -u - calls <<EOF
 config show system
 eval --json --pure-eval --no-update-lock-file --expr LISTING
-build --max-jobs 4 --cores 7 --no-link --print-build-logs --pure-eval FLAKE#checks.x86_64-linux.host-check-mapping FLAKE#checks.x86_64-linux.host-switch FLAKE#checks.x86_64-linux.nix-land FLAKE#checks.x86_64-linux.unit
-build --max-jobs 1 --cores 28 --no-link --print-build-logs --pure-eval FLAKE#checks.x86_64-linux.host-home
+build --max-jobs 4 --cores 7 --print-build-logs --pure-eval --out-link $HOME/.local/state/nix-land/checks FLAKE#checks.x86_64-linux.no-committed-secrets FLAKE#checks.x86_64-linux.betterleaks-allowlist FLAKE#checks.x86_64-linux.rust-lints-library FLAKE#checks.x86_64-linux.ts-lints
+build --max-jobs 1 --cores 28 --print-build-logs --pure-eval --out-link $HOME/.local/state/nix-land/home FLAKE#checks.x86_64-linux.host-home
 EOF
 # The listing is the packaged expression's text applied to the pinned flake, not a file Nix reads,
 # with a newline before the arguments, so a comment on the expression's last line can't swallow them.
@@ -505,7 +380,7 @@ setup
 plenty_of_memory 29360128
 out=$(land --dry-run work --expect "$(work_sha)")
 [[ $out == CHECKED* ]]
-grep -q '^build --max-jobs 4 --cores 4 .*checks\.x86_64-linux\.unit' nix-calls
+grep -q '^build --max-jobs 4 --cores 4 .*checks\.x86_64-linux\.ts-lints' nix-calls
 grep -q '^build --max-jobs 1 --cores 16 .*checks\.x86_64-linux\.host-home' nix-calls
 
 # Tight RAM: MemAvailable = 16 GiB -> usable = 4 GiB -> batch 1x4, home 1x4.
@@ -513,7 +388,7 @@ setup
 plenty_of_memory 16777216
 out=$(land --dry-run work --expect "$(work_sha)")
 [[ $out == CHECKED* ]]
-grep -q '^build --max-jobs 1 --cores 4 .*checks\.x86_64-linux\.unit' nix-calls
+grep -q '^build --max-jobs 1 --cores 4 .*checks\.x86_64-linux\.ts-lints' nix-calls
 grep -q '^build --max-jobs 1 --cores 4 .*checks\.x86_64-linux\.host-home' nix-calls
 
 # Cgroup-capped: MemAvailable = 48 GiB, nix-daemon has 10 GiB headroom -> usable = 10 GiB -> batch 2x5, home 1x10.
@@ -521,14 +396,14 @@ setup
 cgroup_level $daemon 34359738368 40802189312 23622320128
 out=$(land --dry-run work --expect "$(work_sha)")
 [[ $out == CHECKED* ]]
-grep -q '^build --max-jobs 2 --cores 5 .*checks\.x86_64-linux\.unit' nix-calls
+grep -q '^build --max-jobs 2 --cores 5 .*checks\.x86_64-linux\.ts-lints' nix-calls
 grep -q '^build --max-jobs 1 --cores 10 .*checks\.x86_64-linux\.host-home' nix-calls
 
 # Small CPU count: NIX_LAND_NPROC=4 clamps ceiling to 4 -> batch 1x4, home 1x4.
 setup
 out=$(NIX_LAND_NPROC=4 land --dry-run work --expect "$(work_sha)")
 [[ $out == CHECKED* ]]
-grep -q '^build --max-jobs 1 --cores 4 .*checks\.x86_64-linux\.unit' nix-calls
+grep -q '^build --max-jobs 1 --cores 4 .*checks\.x86_64-linux\.ts-lints' nix-calls
 grep -q '^build --max-jobs 1 --cores 4 .*checks\.x86_64-linux\.host-home' nix-calls
 
 # Cgroup OOM fallback: memory.events oom_kill increments -> retries once with --max-jobs 1 --cores 4.
@@ -539,8 +414,8 @@ out=$(land --dry-run work --expect "$(work_sha)")
 [[ $out == CHECKED* ]]
 [[ $(wc -l <batch-runs) == 2 ]]
 grep -q 'non-host checks hit memory limits; retrying with --max-jobs 1 --cores 4' stderr
-grep -q '^build --max-jobs 4 --cores 7 .*checks\.x86_64-linux\.unit' nix-calls
-grep -q '^build --max-jobs 1 --cores 4 .*checks\.x86_64-linux\.unit' nix-calls
+grep -q '^build --max-jobs 4 --cores 7 .*checks\.x86_64-linux\.ts-lints' nix-calls
+grep -q '^build --max-jobs 1 --cores 4 .*checks\.x86_64-linux\.ts-lints' nix-calls
 # host-home recalculates fresh headroom after batch finishes.
 grep -q '^build --max-jobs 1 --cores 28 .*checks\.x86_64-linux\.host-home' nix-calls
 
@@ -566,7 +441,7 @@ for indicator in \
     exit 1
   }
   [[ $(wc -l <batch-runs) == 2 ]]
-  grep -q '^build --max-jobs 1 --cores 4 .*checks\.x86_64-linux\.unit' nix-calls
+  grep -q '^build --max-jobs 1 --cores 4 .*checks\.x86_64-linux\.ts-lints' nix-calls
 done
 
 # OOM fallback on conservative retry does not loop forever.
@@ -592,16 +467,6 @@ if grep -q 'hit memory limits' stderr; then
   exit 1
 fi
 
-# Composition: OOM fallback followed by known_flake stays conservative (--max-jobs 1 --cores 4) and bounded.
-setup
-echo oom_kill >oom-bump/batch.1
-failed_check heavy-1.0 'builder failed due to signal 9 (Killed).' >checks/batch.1
-orca_timeout >checks/batch.2
-out=$(land --dry-run work --expect "$(work_sha)")
-[[ $out == CHECKED* ]]
-[[ $(wc -l <batch-runs) == 3 ]]
-[[ $(grep -c '^build --max-jobs 1 --cores 4 .*checks\.x86_64-linux\.unit' nix-calls) == 2 ]]
-
 # host-home OOM fallback also retries once at --max-jobs 1 --cores 4.
 setup
 echo oom_kill >oom-bump/host-home.1
@@ -612,40 +477,24 @@ out=$(land --dry-run work --expect "$(work_sha)")
 grep -q '^build --max-jobs 1 --cores 28 .*checks\.x86_64-linux\.host-home' nix-calls
 grep -q '^build --max-jobs 1 --cores 4 .*checks\.x86_64-linux\.host-home' nix-calls
 
-# Exclude host-NAME only when NAME is a declared host. Build home last.
 setup
 touch supports-prepare
-echo '{"problems":[],"checks":["host-home","host-pi","host-switch","host-x","nix-land"],"packages":[],"devShells":[],"apps":[],"hosts":["pi","home"],"formatter":false}' >structure.json
+if [[ -n $captured_structure ]]; then
+  cp -- "$captured_structure" structure.json
+else
+  sed -i 's/"unit"/"nix-land","future-test"/' structure.json
+fi
 out=$(land --dry-run work --expect "$(work_sha)")
-[[ $out == CHECKED* ]] || {
-  echo "the dry run failed: $out" >&2
-  cat stderr >&2
-  exit 1
-}
+[[ $out == CHECKED* ]]
 diff -u - check-runs <<'EOF'
-host-switch
-host-x
-nix-land
+no-committed-secrets
+betterleaks-allowlist
+rust-lints-library
+ts-lints
 host-home
 EOF
 [[ $(wc -l <batch-runs) == 1 ]]
 [[ ! -e prepared && ! -e switched ]]
-
-if [[ -n $captured_structure ]]; then
-  setup
-  cp -- "$captured_structure" structure.json
-  jq -r '
-    [.hosts[] | "host-" + .] as $hosts |
-    (.checks - $hosts)[], "host-home"
-  ' structure.json >expected-checks
-  [[ $(wc -l <expected-checks) == 59 ]]
-  out=$(land --dry-run work --expect "$(work_sha)")
-  [[ $out == CHECKED* ]]
-  diff -u expected-checks check-runs
-  [[ $(wc -l <batch-runs) == 1 ]]
-  if grep -q '#nixosConfigurations\.' nix-calls; then exit 1; fi
-  echo 'captured inventory: 58 non-host checks in one batch, one home build, no separate host evaluations'
-fi
 
 setup
 mv structure.nix structure.nix.saved
@@ -677,10 +526,13 @@ echo '{"problems":["apps.x86_64-linux.bad is not an app with a program"],"checks
 structure_failure
 grep -q 'apps.x86_64-linux.bad is not an app with a program' stderr
 
-setup
-echo '{"problems":[],"checks":["unit"],"packages":[],"devShells":[],"apps":[],"hosts":[],"formatter":false}' >structure.json
-structure_failure
-grep -q 'checks.x86_64-linux.nix-land is missing' stderr
+for missing in no-committed-secrets betterleaks-allowlist rust-lints-library ts-lints; do
+  setup
+  jq --arg missing "$missing" '.checks -= [$missing]' structure.json >without
+  mv without structure.json
+  structure_failure
+  grep -qF "checks.x86_64-linux.$missing is missing" stderr
+done
 
 setup
 echo '{"problems":[],"checks":["nix-land"],"packages":[],"apps":[],"hosts":[],"formatter":false}' >structure.json

@@ -9,7 +9,7 @@
   rsync,
   util-linux,
 }:
-buildNpmPackage {
+buildNpmPackage (finalAttrs: {
   pname = "local-models";
   version = "0.1.0";
   src = lib.fileset.toSource {
@@ -41,7 +41,6 @@ buildNpmPackage {
       ./tier-cache.ts
       ./tier-policy.ts
       ./transfer.ts
-      ./test
       ./package.json
       ./package-lock.json
       ./tsconfig.json
@@ -58,19 +57,21 @@ buildNpmPackage {
     rsync
     util-linux
   ];
-  # Tests import peer.ts from the source tree and the CLI from dist, so both get the binding.
   postBuild = ''
     $CC -shared -fPIC -O2 -Wall -Wextra -Werror \
       -I${lib.getDev nodejs_24}/include/node peer.c -o dist/peer.node
-    cp dist/peer.node peer.node
   '';
-  doCheck = true;
-  checkPhase = ''
-    runHook preCheck
-    npm run typecheck
-    npm test
-    runHook postCheck
-  '';
+  passthru.tests.unit = finalAttrs.finalPackage.overrideAttrs {
+    doCheck = true;
+    checkPhase = ''
+      runHook preCheck
+      cp -r ${./test} test
+      cp dist/peer.node peer.node
+      npm run typecheck
+      npm test
+      runHook postCheck
+    '';
+  };
   postInstall = ''
     wrapProgram "$out/bin/local-models" --prefix PATH : "${
       lib.makeBinPath [
@@ -87,4 +88,4 @@ buildNpmPackage {
     mainProgram = "local-models";
     platforms = lib.platforms.linux;
   };
-}
+})

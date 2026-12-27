@@ -14,19 +14,26 @@ let
     util-linux
   ];
 in
-stdenvNoCC.mkDerivation {
+stdenvNoCC.mkDerivation (finalAttrs: {
   pname = "amd-co";
   version = "1.0";
-  src = ./.;
+  src = lib.fileset.toSource {
+    root = ./.;
+    fileset = ./amd-co.sh;
+  };
   nativeBuildInputs = [ makeWrapper ];
-  nativeCheckInputs = runtimeInputs ++ [ shellcheck ];
-  doCheck = true;
-  checkPhase = ''
-    runHook preCheck
-    shellcheck *.sh
-    bash test.sh
-    runHook postCheck
-  '';
+  passthru.tests.unit = finalAttrs.finalPackage.overrideAttrs {
+    nativeCheckInputs = runtimeInputs ++ [ shellcheck ];
+    doCheck = true;
+    checkPhase = ''
+      runHook preCheck
+      cp ${./test.sh} test.sh
+      cp ${./mock.sh} mock.sh
+      shellcheck *.sh
+      bash test.sh
+      runHook postCheck
+    '';
+  };
   installPhase = ''
     runHook preInstall
     install -Dm755 amd-co.sh "$out/bin/amd-co"
@@ -39,4 +46,4 @@ stdenvNoCC.mkDerivation {
     mainProgram = "amd-co";
     platforms = [ "x86_64-linux" ];
   };
-}
+})

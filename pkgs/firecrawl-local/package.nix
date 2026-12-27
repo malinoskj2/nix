@@ -30,8 +30,12 @@ rustPlatform.buildRustPackage (finalAttrs: {
     zstd
   ];
 
-  # reqwest's rustls verifier refuses to build a client without system CA certificates.
-  nativeCheckInputs = [ cacert ];
+  doCheck = false;
+  passthru.tests.unit = finalAttrs.finalPackage.overrideAttrs {
+    doCheck = true;
+    # reqwest's rustls verifier refuses to build a client without system CA certificates.
+    nativeCheckInputs = [ cacert ];
+  };
 
   # Search, blocked pages and Alexandria go to Firecrawl Cloud with an install ID unless the cloud
   # is off. JavaScript pages render in nixpkgs' Chromium behind Firecrawl's network guard.

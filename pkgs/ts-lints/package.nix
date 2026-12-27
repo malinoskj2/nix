@@ -4,7 +4,7 @@
   makeWrapper,
   nodejs_24,
 }:
-buildNpmPackage {
+buildNpmPackage (finalAttrs: {
   pname = "ts-lints";
   version = "1";
   src = lib.fileset.toSource {
@@ -15,7 +15,6 @@ buildNpmPackage {
       ./package-lock.json
       ./package.json
       ./plugin
-      ./tests
       ./tsconfig.strict.json
     ];
   };
@@ -23,12 +22,15 @@ buildNpmPackage {
   npmDepsHash = "sha256-ItSLy/MCSkSmwvgWNPukfH6qDQ3PG4HmNc//mqJTTz0=";
   dontNpmBuild = true;
   nativeBuildInputs = [ makeWrapper ];
-  doCheck = true;
-  checkPhase = ''
-    runHook preCheck
-    npm test
-    runHook postCheck
-  '';
+  passthru.tests.unit = finalAttrs.finalPackage.overrideAttrs {
+    doCheck = true;
+    checkPhase = ''
+      runHook preCheck
+      cp -r ${./tests} tests
+      npm test
+      runHook postCheck
+    '';
+  };
   postInstall = ''
     wrapProgram $out/bin/ts-lints --set-default NODE_OPTIONS --max-old-space-size=8192
   '';
@@ -37,4 +39,4 @@ buildNpmPackage {
     mainProgram = "ts-lints";
     platforms = lib.platforms.linux;
   };
-}
+})

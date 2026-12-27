@@ -106,8 +106,9 @@ until told.
 
 Format and lint with `nix fmt` (treefmt: deadnix, statix and nixfmt for Nix,
 shellcheck and shfmt for shell, ruff for Python, StyLua for Lua and Luau).
-`nix flake check` also builds every host whose system matches (including its
-installed packages), the devshell, and the Unreal sandbox test on x86_64.
+Workers skip the full suite and `nix flake check` for landing. Optionally run only
+an individual test that directly covers the change, for example
+`nix build '.#packages.x86_64-linux.nix-land.tests.landing'`.
 Prefer evaluating or building the affected host before applying it. Only
 Tohru switches hosts (`users/jesse/claude/rules/host-switch.md`). Hosts are applied with `nh os switch`, and `media` only from
 another host, with `--target-host` (`docs/bootstrap.md`). No host needs
@@ -119,10 +120,11 @@ including Orca workers and sandboxed agents, commits on its branch and reports
 instead. Jesse requests agent reviews of this repository only when he explicitly asks for one.
 Automated checks still apply. To land a branch, Tohru runs `nix-land <branch> --expect <sha>` (merge, checks, push,
 `host-switch`, idle bot sandbox restarts; last line `LANDED <sha>` or
-`FAILED <stage> <reason>`). Live `nix-land` already runs all checks and builds `home`
+`FAILED <stage> <reason>`). Live `nix-land` runs only `no-committed-secrets`, `betterleaks-allowlist`,
+`rust-lints-library` and `ts-lints`, then builds `home`
 before pushing, so a separate pre-land `--dry-run` is optional. To switch by hand, Tohru commits on `main`, pushes it, builds the
 host, then runs `host-switch`. Each landing validates flake structure and local outputs in one pure
-evaluation, batches non-host checks in one build, and builds `home` separately (never evaluating
+evaluation, batches the four checks in one build, and builds `home` separately (never evaluating
 multiple hosts at once), scaling cores dynamically up to ~90% of CPU with automatic fallback to
 `--max-jobs 1 --cores 4` on cgroup OOM.
 Root's `host-switch` service prepares the pinned home build before the push and reuses it at activation.
@@ -156,8 +158,8 @@ That file is the single source for update rules (coupled and commit-pinned
 inputs, manual pins, stateVersion). Edit it rather than
 restating rules here. On top of it, for agents:
 
-- Build the affected host (`nix flake check`, or
-  `nix build .#nixosConfigurations.<host>.config.system.build.toplevel`) before
+- Build the affected host
+  (`nix build '.#nixosConfigurations.<host>.config.system.build.toplevel'`) before
   proposing an apply. Only Tohru runs `nh os switch`, `nixos-rebuild switch`,
   `home-manager switch` or `host-switch`.
 - `git add` new files before evaluating; flakes only see tracked files.

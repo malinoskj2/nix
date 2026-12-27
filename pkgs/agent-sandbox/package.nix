@@ -1352,7 +1352,7 @@ symlinkJoin {
           touch $out
         '';
     unrealTools = unreal.tools;
-    nodeTests = nodeTools;
+    nodeTests = nodeTools.tests.unit;
     displayTests =
       runCommand "sandbox-display-tests"
         {

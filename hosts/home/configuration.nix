@@ -210,6 +210,11 @@ in
       patches = (old.patches or [ ]) ++ [ ./dbus-broker-sighup-enospc.patch ];
     });
 
+  # Evaluation inputs are otherwise unreachable from the installed system during auto-GC.
+  system.extraDependencies = map (input: input.outPath) (
+    lib.attrValues (removeAttrs inputs [ "self" ])
+  );
+
   nix.settings = {
     # Defaults for ordinary builds: up to 24 concurrent compiler slots, inside agent.slice's
     # 28 CPUs and nix-daemon's 32G/38G memory caps. Landing and switching size each build

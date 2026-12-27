@@ -47,7 +47,7 @@ let
     pythonImportsCheck = [ "jupyter_kernel_client" ];
   };
 in
-python3Packages.buildPythonApplication rec {
+python3Packages.buildPythonApplication (finalAttrs: {
   pname = "colab-cli";
   version = "0.8.1";
   pyproject = true;
@@ -55,11 +55,11 @@ python3Packages.buildPythonApplication rec {
   src = fetchFromGitHub {
     owner = "googlecolab";
     repo = "google-colab-cli";
-    tag = "v${version}";
+    tag = "v${finalAttrs.version}";
     hash = "sha256-ANGYG4zZcP8ILxQlDUQiPvBZ4v8DbEzv5whrKvzR/SM=";
   };
 
-  env.SETUPTOOLS_SCM_PRETEND_VERSION = version;
+  env.SETUPTOOLS_SCM_PRETEND_VERSION = finalAttrs.version;
 
   build-system = with python3Packages; [
     hatch-vcs
@@ -88,17 +88,21 @@ python3Packages.buildPythonApplication rec {
     websocket-client
   ]);
 
-  nativeCheckInputs = with python3Packages; [
-    pytest-mock
-    pytestCheckHook
-  ];
+  doCheck = false;
+  passthru.tests.unit = finalAttrs.finalPackage.overridePythonAttrs {
+    doCheck = true;
+    nativeCheckInputs = with python3Packages; [
+      pytest-mock
+      pytestCheckHook
+    ];
 
-  # These test the repository's release tooling in tools/, which needs git repositories.
-  disabledTestPaths = [ "tests/test_notices_tool.py" ];
+    # These test the repository's release tooling in tools/, which needs git repositories.
+    disabledTestPaths = [ "tests/test_notices_tool.py" ];
 
-  preCheck = ''
-    export HOME=$(mktemp -d)
-  '';
+    preCheck = ''
+      export HOME=$(mktemp -d)
+    '';
+  };
 
   pythonImportsCheck = [ "colab_cli" ];
 
@@ -108,4 +112,4 @@ python3Packages.buildPythonApplication rec {
     license = lib.licenses.asl20;
     mainProgram = "colab";
   };
-}
+})

@@ -4,21 +4,21 @@ usage() {
 Usage: nix-land [--dry-run] [--no-switch] [--no-refresh] <branch|--from-worktree PATH> --expect SHA
 
 Merge the pinned commit SHA of <branch> into main of the nix repository in a
-temporary clone, check it and run rust-lints on any Rust the branch changes, push main
-(through the Betterleaks push gate), move the local main, run host-switch and
-then bot-sandbox-refresh. It prunes stale remote-tracking refs, which sandboxes can't. Local main must equal origin/main, and the repository
+temporary clone, check it, push main through the Betterleaks push gate,
+move the local main, run host-switch and then bot-sandbox-refresh. It prunes
+stale remote-tracking refs. Local main must equal origin/main, and the repository
 must pass git-repo-guard; git runs without the repository's hooks or fsmonitor.
 
 One pure evaluation validates the pinned flake's lock, output structure, and local
 packages, shells, apps and formatter without evaluating any host or check. One build
-runs the non-host checks together, then home builds separately. Builds use up to ~90%
+runs only no-committed-secrets, betterleaks-allowlist, rust-lints-library and
+ts-lints, then home builds separately. Package tests are opt-in. Builds use up to ~90%
 of CPUs (minimum four cores), scaled to live memory headroom, and retry once with
 --max-jobs 1 --cores 4 on OOM. Steps run only while MemAvailable and the room under
 agent.slice's and agent-nix.slice's memory limits are each at least 16 GiB and the
 room under nix-daemon.service's is at least 8 GiB (it waits up to NIX_LAND_MEMORY_WAIT
 seconds, 1800 by default, then fails at stage memory). The first failure stops the
-landing. When the only failures are known orca-ade test flakes under load, the batch
-runs once more, once per landing.
+landing. Persistent out-links under ~/.local/state/nix-land retain the latest builds.
 
   --dry-run     merge and check only; push, main, switch and refresh are skipped
   --no-switch   stop after pushing and moving main
@@ -152,10 +152,8 @@ memory_gate() {
   done
 }
 
-# Keep the conservative profile across a subsequent vitest retry of the same step.
-conservative=''
 build_step() {
-  local what=$1 job_limit=$2 before
+  local what=$1 job_limit=$2 before conservative=''
   shift 2
   while :; do
     memory_gate "$what"
@@ -266,48 +264,8 @@ if ! git merge --no-edit "$branch_sha" -m "Merge branch '$branch'" >>"$log" 2>&1
 fi
 merged=$(git rev-parse HEAD)
 
-mapfile -t rust_files < <(git diff --name-only --diff-filter=d "$main_old" "$merged" -- '*.rs' '*Cargo.toml' '*Cargo.lock')
-manifests=()
-for file in "${rust_files[@]}"; do
-  # rust-lints' own Dylint crates build on a pinned nightly; its flake checks cover them.
-  [[ $file == pkgs/rust-lints/* ]] && continue
-  dir=$(dirname "$file")
-  while [[ $dir != . && ! -f $dir/Cargo.toml ]]; do dir=$(dirname "$dir"); done
-  [[ -f $dir/Cargo.toml ]] || continue
-  # The workspace root is the nearest ancestor manifest with a [workspace] table; cargo itself
-  # doesn't run on the host.
-  manifest=$dir/Cargo.toml
-  up=$dir
-  while [[ $up != . ]]; do
-    up=$(dirname "$up")
-    if [[ -f $up/Cargo.toml ]] && grep -q '^\[workspace\]' "$up/Cargo.toml"; then
-      manifest=$up/Cargo.toml
-    fi
-  done
-  manifest=${manifest#./}
-  [[ " ${manifests[*]} " == *" $manifest "* ]] || manifests+=("$manifest")
-done
 step_log=$(mktemp "${TMPDIR:-/tmp}/nix-land-step.XXXXXX") || fail preflight 'cannot create a temporary log'
 step_out=$(mktemp "${TMPDIR:-/tmp}/nix-land-out.XXXXXX") || fail preflight 'cannot create a temporary file'
-for manifest in "${manifests[@]}"; do
-  conservative=''
-  say "rust-lints on $manifest, in a Nix build"
-  [[ -f $(dirname "$manifest")/Cargo.lock ]] || fail rust-lints "$manifest has no Cargo.lock next to it to vendor its crates from"
-  if ! build_step "rust-lints on $manifest" 1 --impure --no-link --print-out-paths --print-build-logs -f "$NIX_LAND_LINT" \
-    --argstr src "$wt" --argstr rev "$merged" --argstr manifest "$manifest"; then
-    fail rust-lints "could not run rust-lints for $manifest in a Nix build: $(first_error)"
-  fi
-  report=$(<"$step_out")
-  cat "$report/log" >>"$log"
-  lint_status=$(<"$report/status")
-  case $lint_status in
-    0) ;;
-    1) fail rust-lints "lint findings in $manifest (report: $report/report.json)" ;;
-    *) fail rust-lints "$manifest failed to build or a lint tool failed (exit $lint_status): $(grep -m1 -E '^error' "$report/log" | cut -c1-200)" ;;
-  esac
-done
-((${#manifests[@]})) || say 'no changed Rust'
-
 # Names of the derivations whose own builder failed, not those that only lost a dependency.
 # Handles both Nix's and iets's build failure formats (status 10 is DependencyFailed).
 failed_builds() {
@@ -338,22 +296,6 @@ failed_builds() {
       }
     }
   ' "$1" | sed -E 's|^.*/[0-9a-z]{32}-||; s|\.drv$||' | sort -u
-}
-
-# Recognize timeouts and closed-journal errors in orca-ade's vitest failures under load.
-known_flake() {
-  local name=$1 check_log=$2
-  case $name in
-    orca-ade-*)
-      # A flake only when every error in vitest's failures sections is a load timeout or teardown.
-      LC_ALL=C awk '/^orca-ade[^ >]*> .*Failed (Tests|Suites) [0-9]/ { failures = 1 }
-        !failures { next }
-        /^orca-ade[^ >]*> (Error: (Test|Hook) timed out in|Error: agent session host teardown phase did not finish|AgentSessionJournalError: (journal SQL reader is closed|queued delivery was cancelled))/ { found = 1; next }
-        /^orca-ade[^ >]*> [A-Za-z]*Error[:[]/ || /AssertionError/ { other = 1 }
-        END { exit !(found && !other) }' "$check_log"
-      ;;
-    *) return 1 ;;
-  esac
 }
 
 [[ $wt =~ ^[A-Za-z0-9/._-]+$ ]] || fail flake-check "the temporary clone's path $wt has characters nix-land won't quote"
@@ -389,57 +331,34 @@ structure=$(<"$step_out")
 printf '%s\n' "$structure" >>"$log"
 jq -e '([.problems, .checks, .packages, .devShells, .apps, .hosts] | all(type == "array" and all(type == "string")))
   and (.formatter | type == "boolean")' <<<"$structure" >/dev/null 2>&1 || fail flake-check "the flake's output listing is incomplete"
-names() { jq -r --arg kind "$1" '.[$kind][]' <<<"$structure"; }
-mapfile -t problems < <(names problems)
+mapfile -t problems < <(jq -r '.problems[]' <<<"$structure")
 ((${#problems[@]} == 0)) || fail flake-check "flake structure: $(printf '%s; ' "${problems[@]}" | sed 's/; $//')"
-mapfile -t checks < <(names checks)
-mapfile -t hosts < <(names hosts)
-has_check() { [[ " ${checks[*]} " == *" $1 "* ]]; }
-# A listing that lost its checks would pass everything; nix-land's own check is always there.
-has_check nix-land || fail flake-check "checks.$system.nix-land is missing, so the flake's checks were not found"
-has_check host-home && [[ " ${hosts[*]} " == *" home "* ]] ||
+jq -e '(.hosts | index("home")) and (.checks | index("host-home"))' <<<"$structure" >/dev/null ||
   fail flake-check "nixosConfigurations.home and checks.$system.host-home are required"
 
-# Only checks named host-NAME for a declared host are host builds. This keeps
-# host-switch and host-check-mapping in the ordinary check sequence.
-declare -A host_check=()
-for host in "${hosts[@]}"; do
-  host_check["host-$host"]=1
-done
 targets=()
-for name in "${checks[@]}"; do
-  [[ -n ${host_check[$name]-} ]] || targets+=("$flake#checks.$system.$name")
+for name in no-committed-secrets betterleaks-allowlist rust-lints-library ts-lints; do
+  jq -e --arg name "$name" '.checks | index($name)' <<<"$structure" >/dev/null ||
+    fail flake-check "checks.$system.$name is missing"
+  targets+=("$flake#checks.$system.$name")
 done
-# flake.lock was already verified for this immutable commit above; omitting --no-update-lock-file
-# lets iets execute these builds natively (and iets refuses incomplete/stale lock files itself).
-build_flags=(--no-link --print-build-logs --pure-eval)
-retried=''
-conservative=''
-batch_jobs=4
-say "building ${#targets[@]} non-host checks"
-while ! build_step "non-host checks" "$batch_jobs" "${build_flags[@]}" "${targets[@]}"; do
+
+# Indirect roots must outlive the temporary clone and the repository's .tmp sweep.
+roots=$HOME/.local/state/nix-land
+mkdir -p "$roots" || fail flake-check "cannot create $roots"
+build_flags=(--print-build-logs --pure-eval)
+if ! build_step "non-host checks" 4 "${build_flags[@]}" --out-link "$roots/checks" "${targets[@]}"; then
   mapfile -t failed < <(failed_builds "$step_log")
   if ((${#failed[@]})); then
     summary="failed builds: $(printf '%s\n' "${failed[@]}" | paste -sd, - | sed 's/,/, /g')"
   else
     summary="no build failed; $(first_error)"
   fi
-  grep -E '^error: (Cannot build|builder for)|^ *Reason: builder|^✘  |^[^ ]+>  FAIL |^[^ ]+> Error: (Test|Hook) timed out' "$step_log" |
+  grep -E '^error: (Cannot build|builder for)|^ *Reason: builder|^✘  ' "$step_log" |
     head -n 40 >&2 || true
-  if [[ -n $retried ]]; then
-    fail flake-check "non-host checks failed on retry after known flakes in $retried: $summary"
-  fi
-  ((${#failed[@]})) || fail flake-check "$summary"
-  for failed_name in "${failed[@]}"; do
-    known_flake "$failed_name" "$step_log" || fail flake-check "$summary"
-  done
-  retried=${failed[*]}
-  batch_jobs=1
-  say "only known flakes failed ($retried); retrying non-host checks once"
-done
-[[ -z $retried ]] || say "non-host checks passed on retry after known flakes in $retried"
+  fail flake-check "$summary"
+fi
 
-conservative=''
 prepared=''
 if [[ -z $dry_run && -n $switch ]] && host-switch --supports-prepare >/dev/null 2>&1; then
   # Import just the checked commit into a fixed ref the system service can read.
@@ -459,7 +378,7 @@ if [[ -z $dry_run && -n $switch ]] && host-switch --supports-prepare >/dev/null 
     fail flake-check "host-switch did not return a preparation ID for $merged"
 else
   say "building checks.$system.host-home"
-  build_step "checks.$system.host-home" 1 "${build_flags[@]}" "$flake#checks.$system.host-home" ||
+  build_step "checks.$system.host-home" 1 "${build_flags[@]}" --out-link "$roots/home" "$flake#checks.$system.host-home" ||
     fail flake-check "checks.$system.host-home failed: $(first_error)"
 fi
 

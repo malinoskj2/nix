@@ -43,26 +43,49 @@ let
   mimeTypes = "${mailcap}/etc/mime.types";
   serverVersion = "media-gallery Python/3.13.17";
 in
-stdenvNoCC.mkDerivation {
+stdenvNoCC.mkDerivation (finalAttrs: {
   pname = "media-gallery";
   version = "1";
-  src = ./.;
+  src = lib.fileset.toSource {
+    root = ./.;
+    fileset = lib.fileset.unions [
+      ./package.json
+      (lib.fileset.difference (lib.fileset.fileFilter (
+        file:
+        builtins.any file.hasExt [
+          "ts"
+          "js"
+          "html"
+          "css"
+        ]
+      ) ./.) ./tests)
+    ];
+  };
   nativeBuildInputs = [ makeWrapper ];
-  nativeCheckInputs = [
-    nodejs_24
-    openssl
-  ];
   dontBuild = true;
-  doCheck = true;
-  doInstallCheck = true;
-  checkPhase = ''
-    runHook preCheck
-    export PATH="${runtimePath}:$PATH"
-    export MEDIA_GALLERY_MIME_TYPES=${mimeTypes}
-    export MEDIA_GALLERY_SERVER_VERSION=${lib.escapeShellArg serverVersion}
-    node --test tests/*.test.ts
-    runHook postCheck
-  '';
+  passthru.tests.unit = finalAttrs.finalPackage.overrideAttrs {
+    nativeCheckInputs = [
+      nodejs_24
+      openssl
+    ];
+    doCheck = true;
+    doInstallCheck = true;
+    checkPhase = ''
+      runHook preCheck
+      cp -r ${./tests} tests
+      export PATH="${runtimePath}:$PATH"
+      export MEDIA_GALLERY_MIME_TYPES=${mimeTypes}
+      export MEDIA_GALLERY_SERVER_VERSION=${lib.escapeShellArg serverVersion}
+      node --test tests/*.test.ts
+      runHook postCheck
+    '';
+    installCheckPhase = ''
+      runHook preInstallCheck
+      export PATH="${runtimePath}:$PATH"
+      MEDIA_GALLERY_TEST_BINARY=$out/bin/media-gallery node --test tests/packaged.ts tests/reviews.test.ts
+      runHook postInstallCheck
+    '';
+  };
   installPhase = ''
     runHook preInstall
     mkdir -p fonts $out/lib/media-gallery/fonts
@@ -80,14 +103,9 @@ stdenvNoCC.mkDerivation {
       --prefix PATH : ${runtimePath}
     runHook postInstall
   '';
-  installCheckPhase = ''
-    runHook preInstallCheck
-    export PATH="${runtimePath}:$PATH"
-    MEDIA_GALLERY_TEST_BINARY=$out/bin/media-gallery node --test tests/packaged.ts tests/reviews.test.ts
-    runHook postInstallCheck
-  '';
+
   meta = {
     description = "Live, mobile-friendly gallery for reviewing images and videos an agent produced";
     mainProgram = "media-gallery";
   };
-}
+})

@@ -71,7 +71,6 @@ let
       )
     ) (attrNames targets)
     ++ filter (message: message != null) [
-      (if elem "nix-land" targets.checks then null else "checks.${system}.nix-land is missing")
       (if elem "host-home" targets.checks then null else "checks.${system}.host-home is missing")
       (if elem "home" targets.hosts then null else "nixosConfigurations.home is missing")
     ]

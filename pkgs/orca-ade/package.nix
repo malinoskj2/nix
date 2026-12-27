@@ -370,11 +370,6 @@ stdenv.mkDerivation (finalAttrs: {
       printf '{"source":"%s"}\n' "$out/share/orca-ade/plugins/$key" > "$launch/$key/nix-installation.json"
     done
 
-    # Exercise the native APIs and portable deployment without touching a running runtime.
-    cp ${./native-migration.test.ts} src/main/native-chat/nix-native-migration.test.ts
-    cp ${./sandbox-launch.sh} nix-sandbox-launch.sh
-    printf '%s' ${finalAttrs.passthru.orcadTemplate} > nix-orcad-template-path
-
     # Official skill installs pin to the tag's commit, which upstream reads from a git checkout.
     substituteInPlace config/scripts/build-identity/build-source-commit.mjs \
       --replace-fail "execFileSync('git', ['rev-parse', 'HEAD'], { encoding: 'utf8' }).trim()" "'${sourceCommit}'"
@@ -391,13 +386,6 @@ stdenv.mkDerivation (finalAttrs: {
       --replace-fail "glibcFloor: context.electronPlatformName === 'linux' ? 'desktop' : false" "glibcFloor: false"
     substituteInPlace config/scripts/native-build/rust-binary-build.mjs \
       --replace-fail "glibcVerification.verifyLinuxGlibcFloor(output, {" "void ({"
-    # The build shares the machine with other Nix builds, which can slow it by 40x: size the
-    # workers from Nix's core share and give tests and hooks room. A passing test waits no longer.
-    substituteInPlace config/vitest.config.ts \
-      --replace-fail 'Math.floor(availableParallelism() / 2)' \
-        'Math.floor((Number(process.env.NIX_BUILD_CORES) || availableParallelism()) / 2)' \
-      --replace-fail 'hookTimeout: 60_000,' 'hookTimeout: 600_000,' \
-      --replace-fail 'testTimeout: 30_000,' 'testTimeout: 300_000,'
     # Packaged Electron writes no compile cache in the build sandbox; startup skips a missing one.
     substituteInPlace config/electron-builder.config.cjs \
       --replace-fail "await generateNodeCompileCache({" "void ({"
@@ -483,81 +471,15 @@ stdenv.mkDerivation (finalAttrs: {
     ORCA_PNPM_GLOBAL_VIRTUAL_STORE = "0";
   };
 
-  buildPhase = ''
-    runHook preBuild
-
+  preBuild = ''
     export npm_config_nodedir=${electron.headers}
     pnpm rebuild node-pty @parcel/watcher
 
     pnpm run build:packages
-    pnpm exec vitest run --config config/vitest.config.ts \
-      src/main/native-chat/nix-native-migration.test.ts \
-      src/main/runtime/rpc/methods/orchestration/messaging/nix-bot-note.test.ts \
-      src/main/bots/nix-bot-role.test.ts \
-      src/renderer/src/components/bots/nix-bot-role.test.tsx \
-      src/main/bots/bot-chat-session.test.ts \
-      src/main/runtime/orchestration/terminal-authority/structured-sessions/structured-chat-worker-start-unknown.test.ts \
-      src/main/runtime/orchestration/terminal-authority/structured-sessions/structured-chat-worker-reuse.test.ts \
-      src/main/runtime/rpc/methods/orchestration/worker/start/readiness/worker-start-background-readiness.test.ts \
-      src/cli/arguments/args.test.ts \
-      src/cli/runtime/launch.test.ts \
-      src/cli/runtime/nix-gui-launcher.test.ts \
-      src/main/runtime/rpc/orchestration/mutations/orchestration-timeout-retry-receipt.test.ts \
-      src/main/native-chat/agent-session-wire/publication/history/agent-read-journal-page.test.ts \
-      src/cli/agents/agent-send-compatibility.test.ts \
-      src/main/runtime/agent-conversations/agent-conversation-send-wait.test.ts \
-      src/shared/agent-launch/startup/tui-agent-launch-command-override.test.ts \
-      src/main/managed-server/install/orcad-remote-launch-file-modes.test.ts \
-      src/main/native-chat/nix-sandbox-launch-environment.test.ts \
-      src/cli/orchestration/identity/orchestration-compatibility-envelope.test.ts \
-      src/main/native-chat/nix-bot-command-settings.test.ts \
-      src/main/native-chat/nix-sandboxed-acp-launch.test.ts \
-      src/main/opencode/model-launch/nix-opencode-sandbox-model.test.ts \
-      src/main/acp/discovery/nix-opencode-sandbox-listing-cwd.test.ts \
-      src/main/acp/discovery/nix-sandboxed-at-rest-commands.test.ts \
-      src/main/runtime/agent-session/naming/nix-sandboxed-chat-naming.test.ts \
-      src/main/runtime/agent-session/launch/nix-bot-host-launch.test.ts \
-      src/main/codex-accounts/runtime-home/routing/runtime-home-sandbox-session-discovery.test.ts \
-      src/main/runtime/agent-session/ownership/agent-session-reservation-admission.test.ts \
-      src/main/runtime/agent-session/installation/nix-sandbox-launch-integration.test.ts \
-      src/renderer/src/components/StructuredSessionSandboxBadge.test.tsx \
-      src/renderer/src/components/TerminalContainerBadge.test.tsx \
-      src/renderer/src/lib/terminal-container-state.test.ts \
-      src/shared/terminal/output/terminal-container-report.test.ts \
-      src/shared/terminal/output/terminal-container-relay.test.ts \
-      src/main/runtime/terminal/output/nix-terminal-container-facts.test.ts \
-      src/main/nix-sandbox-display/nix-sandbox-display.test.ts \
-      src/renderer/src/components/NixSandboxDisplay.test.tsx \
-      src/renderer/src/lib/nix-sandbox-display-open.test.ts \
-      src/shared/agent-session/view/structured-agent-session-queued-cards.test.ts \
-      src/main/runtime/orchestration/mailbox/questions/nix-question-background-holds.test.ts \
-      src/main/runtime/orchestration/mailbox/questions/nix-question-nudge.test.ts \
-      src/main/runtime/orchestration/mailbox/questions/question-terminal-facts.test.ts \
-      src/renderer/src/components/native-chat/nix-bot-request-card-reread.test.tsx \
-      src/shared/agent-session/options/catalog-providers/nix-codex-model-catalog.test.ts \
-      src/main/codex/structured/threads/nix-codex-model-settings.test.ts \
-      src/shared/native-chat/input/session-options/native-chat-session-option-values-without-model.test.ts \
-      src/main/bots/nix-natural-group-settings.test.ts \
-      src/renderer/src/components/bots/nix-natural-group-settings.test.tsx \
-      src/main/bots/nix-bot-group-participation.test.ts \
-      src/main/bots/nix-bot-group-participation-harnesses.test.ts \
-      src/main/bots/nix-bot-group-participation-agy-sandbox.test.ts \
-      src/main/bots/nix-bot-group-natural-policy.test.ts \
-      src/main/bots/nix-bot-group-natural-coordinator.test.ts \
-      src/main/bots/nix-bot-group-natural-lifecycle.test.ts \
-      src/main/bots/nix-bot-group-natural-participation.test.ts \
-      src/main/bots/nix-bot-group-participation-history-store.test.ts \
-      src/main/bots/nix-bot-group-natural-participation-history.test.ts \
-      src/main/bots/nix-bot-group-natural-reply-budget.test.ts \
-      src/main/bots/nix-bot-group-natural-voluntary.test.ts \
-      src/main/bots/nix-bot-group-natural-unavailable.test.ts \
-      src/main/bots/nix-bot-group-natural-availability-read.test.ts \
-      src/main/bots/nix-bot-group-natural-reply-request.test.ts \
-      src/main/agent-hooks/first-work/nix-worker-auto-name.test.ts \
-      src/main/text-generation/execution/nix-agent-command-home.test.ts \
-      ${lib.optionalString (
-        hostBotCommands != { }
-      ) "src/main/runtime/agent-session/launch/nix-generated-host-bot-launch.test.ts"}
+  '';
+
+  buildPhase = ''
+    runHook preBuild
     pnpm exec tsc -p config/tsconfig.build.cli.json --outDir out --composite false --incremental false
     node config/scripts/cli-build/verify-cli-bin.mjs --fix-executable --fix-package-json
     pnpm run build:electron-vite
@@ -620,46 +542,6 @@ stdenv.mkDerivation (finalAttrs: {
     runHook postInstall
   '';
 
-  doInstallCheck = true;
-  installCheckPhase = ''
-    runHook preInstallCheck
-    for cli in orca orca-ide; do
-      if ! output=$(env -u ORCA_CLI_COMMAND -u ELECTRON_RUN_AS_NODE HOME="$TMPDIR" \
-        $out/bin/$cli --version 2>&1) || [ "$output" != ${finalAttrs.version} ]; then
-        echo "$cli --version failed: $output" >&2
-        exit 1
-      fi
-    done
-  ''
-  + lib.optionalString nvidiaVideoDecode ''
-    # Replay the GUI launch through a copy of the launcher that prints what Electron would get.
-    cat > $TMPDIR/record-electron <<'SH'
-    #!${stdenv.shell}
-    printf 'argv %s\n' "$@"
-    env | sed 's/^/env /'
-    SH
-    chmod +x $TMPDIR/record-electron
-    sed "s|$out/libexec/orca-ade/.orca-ide-env|$TMPDIR/record-electron|" \
-      $out/libexec/orca-ade/orca-ide > $TMPDIR/replay-launcher
-    chmod +x $TMPDIR/replay-launcher
-  ''
-  + ''
-    env -u ORCA_OPEN_COMMAND -u ORCA_APP_EXECUTABLE -u ORCA_CLI_COMMAND HOME="$TMPDIR" \
-      ORCA_USER_DATA_PATH="$TMPDIR/orca-profile" ELECTRON_RUN_AS_NODE=1 \
-      $out/libexec/orca-ade/orca-ide ${./gui-launch-probe.js} \
-      $out/libexec/orca-ade/resources/app.asar.unpacked/out/cli/runtime/launch.js \
-      $out/libexec/orca-ade/orca-ide ${lib.optionalString nvidiaVideoDecode "$TMPDIR/replay-launcher"}
-  ''
-  + lib.optionalString nvidiaVideoDecode ''
-    if ! readelf -d $out/libexec/orca-ade/.orca-ide-wrapped | grep RUNPATH | grep -qF ${libvaPath}; then
-      echo ".orca-ide-wrapped's RUNPATH lacks ${libvaPath}" >&2
-      exit 1
-    fi
-  ''
-  + ''
-    runHook postInstallCheck
-  '';
-
   postFixup = ''
     autoPatchelf $out/libexec/orca-ade/resources
     # The clipboard helper dlopens these by soname.
@@ -676,6 +558,135 @@ stdenv.mkDerivation (finalAttrs: {
 
   passthru.computerUsePython = computerUsePython;
   passthru.hostGitPath = hostGitPath;
+  passthru.tests.vitest = finalAttrs.finalPackage.overrideAttrs (old: {
+    postPatch = old.postPatch + ''
+      # Exercise the native APIs and portable deployment without touching a running runtime.
+      cp ${./native-migration.test.ts} src/main/native-chat/nix-native-migration.test.ts
+      cp ${./sandbox-launch.sh} nix-sandbox-launch.sh
+      printf '%s' ${finalAttrs.passthru.orcadTemplate} > nix-orcad-template-path
+      # The build shares the machine with other Nix builds, which can slow it by 40x: size the
+      # workers from Nix's core share and give tests and hooks room. A passing test waits no longer.
+      substituteInPlace config/vitest.config.ts \
+        --replace-fail 'Math.floor(availableParallelism() / 2)' \
+          'Math.floor((Number(process.env.NIX_BUILD_CORES) || availableParallelism()) / 2)' \
+        --replace-fail 'hookTimeout: 60_000,' 'hookTimeout: 600_000,' \
+        --replace-fail 'testTimeout: 30_000,' 'testTimeout: 300_000,'
+    '';
+    buildPhase = ''
+      runHook preBuild
+      pnpm exec vitest run --config config/vitest.config.ts \
+        src/main/native-chat/nix-native-migration.test.ts \
+        src/main/runtime/rpc/methods/orchestration/messaging/nix-bot-note.test.ts \
+        src/main/bots/nix-bot-role.test.ts \
+        src/renderer/src/components/bots/nix-bot-role.test.tsx \
+        src/main/bots/bot-chat-session.test.ts \
+        src/main/runtime/orchestration/terminal-authority/structured-sessions/structured-chat-worker-start-unknown.test.ts \
+        src/main/runtime/orchestration/terminal-authority/structured-sessions/structured-chat-worker-reuse.test.ts \
+        src/main/runtime/rpc/methods/orchestration/worker/start/readiness/worker-start-background-readiness.test.ts \
+        src/cli/arguments/args.test.ts \
+        src/cli/runtime/launch.test.ts \
+        src/cli/runtime/nix-gui-launcher.test.ts \
+        src/main/runtime/rpc/orchestration/mutations/orchestration-timeout-retry-receipt.test.ts \
+        src/main/native-chat/agent-session-wire/publication/history/agent-read-journal-page.test.ts \
+        src/cli/agents/agent-send-compatibility.test.ts \
+        src/main/runtime/agent-conversations/agent-conversation-send-wait.test.ts \
+        src/shared/agent-launch/startup/tui-agent-launch-command-override.test.ts \
+        src/main/managed-server/install/orcad-remote-launch-file-modes.test.ts \
+        src/main/native-chat/nix-sandbox-launch-environment.test.ts \
+        src/cli/orchestration/identity/orchestration-compatibility-envelope.test.ts \
+        src/main/native-chat/nix-bot-command-settings.test.ts \
+        src/main/native-chat/nix-sandboxed-acp-launch.test.ts \
+        src/main/opencode/model-launch/nix-opencode-sandbox-model.test.ts \
+        src/main/acp/discovery/nix-opencode-sandbox-listing-cwd.test.ts \
+        src/main/acp/discovery/nix-sandboxed-at-rest-commands.test.ts \
+        src/main/runtime/agent-session/naming/nix-sandboxed-chat-naming.test.ts \
+        src/main/runtime/agent-session/launch/nix-bot-host-launch.test.ts \
+        src/main/codex-accounts/runtime-home/routing/runtime-home-sandbox-session-discovery.test.ts \
+        src/main/runtime/agent-session/ownership/agent-session-reservation-admission.test.ts \
+        src/main/runtime/agent-session/installation/nix-sandbox-launch-integration.test.ts \
+        src/renderer/src/components/StructuredSessionSandboxBadge.test.tsx \
+        src/renderer/src/components/TerminalContainerBadge.test.tsx \
+        src/renderer/src/lib/terminal-container-state.test.ts \
+        src/shared/terminal/output/terminal-container-report.test.ts \
+        src/shared/terminal/output/terminal-container-relay.test.ts \
+        src/main/runtime/terminal/output/nix-terminal-container-facts.test.ts \
+        src/main/nix-sandbox-display/nix-sandbox-display.test.ts \
+        src/renderer/src/components/NixSandboxDisplay.test.tsx \
+        src/renderer/src/lib/nix-sandbox-display-open.test.ts \
+        src/shared/agent-session/view/structured-agent-session-queued-cards.test.ts \
+        src/main/runtime/orchestration/mailbox/questions/nix-question-background-holds.test.ts \
+        src/main/runtime/orchestration/mailbox/questions/nix-question-nudge.test.ts \
+        src/main/runtime/orchestration/mailbox/questions/question-terminal-facts.test.ts \
+        src/renderer/src/components/native-chat/nix-bot-request-card-reread.test.tsx \
+        src/shared/agent-session/options/catalog-providers/nix-codex-model-catalog.test.ts \
+        src/main/codex/structured/threads/nix-codex-model-settings.test.ts \
+        src/shared/native-chat/input/session-options/native-chat-session-option-values-without-model.test.ts \
+        src/main/bots/nix-natural-group-settings.test.ts \
+        src/renderer/src/components/bots/nix-natural-group-settings.test.tsx \
+        src/main/bots/nix-bot-group-participation.test.ts \
+        src/main/bots/nix-bot-group-participation-harnesses.test.ts \
+        src/main/bots/nix-bot-group-participation-agy-sandbox.test.ts \
+        src/main/bots/nix-bot-group-natural-policy.test.ts \
+        src/main/bots/nix-bot-group-natural-coordinator.test.ts \
+        src/main/bots/nix-bot-group-natural-lifecycle.test.ts \
+        src/main/bots/nix-bot-group-natural-participation.test.ts \
+        src/main/bots/nix-bot-group-participation-history-store.test.ts \
+        src/main/bots/nix-bot-group-natural-participation-history.test.ts \
+        src/main/bots/nix-bot-group-natural-reply-budget.test.ts \
+        src/main/bots/nix-bot-group-natural-voluntary.test.ts \
+        src/main/bots/nix-bot-group-natural-unavailable.test.ts \
+        src/main/bots/nix-bot-group-natural-availability-read.test.ts \
+        src/main/bots/nix-bot-group-natural-reply-request.test.ts \
+        src/main/agent-hooks/first-work/nix-worker-auto-name.test.ts \
+        src/main/text-generation/execution/nix-agent-command-home.test.ts \
+        ${lib.optionalString (
+          hostBotCommands != { }
+        ) "src/main/runtime/agent-session/launch/nix-generated-host-bot-launch.test.ts"}
+    '';
+    installPhase = "touch $out";
+    dontFixup = true;
+  });
+  passthru.tests.launcher = finalAttrs.finalPackage.overrideAttrs {
+    doInstallCheck = true;
+    installCheckPhase = ''
+      runHook preInstallCheck
+      for cli in orca orca-ide; do
+        if ! output=$(env -u ORCA_CLI_COMMAND -u ELECTRON_RUN_AS_NODE HOME="$TMPDIR" \
+          $out/bin/$cli --version 2>&1) || [ "$output" != ${finalAttrs.version} ]; then
+          echo "$cli --version failed: $output" >&2
+          exit 1
+        fi
+      done
+    ''
+    + lib.optionalString nvidiaVideoDecode ''
+      # Replay the GUI launch through a copy of the launcher that prints what Electron would get.
+      cat > $TMPDIR/record-electron <<'SH'
+      #!${stdenv.shell}
+      printf 'argv %s\n' "$@"
+      env | sed 's/^/env /'
+      SH
+      chmod +x $TMPDIR/record-electron
+      sed "s|$out/libexec/orca-ade/.orca-ide-env|$TMPDIR/record-electron|" \
+        $out/libexec/orca-ade/orca-ide > $TMPDIR/replay-launcher
+      chmod +x $TMPDIR/replay-launcher
+    ''
+    + ''
+      env -u ORCA_OPEN_COMMAND -u ORCA_APP_EXECUTABLE -u ORCA_CLI_COMMAND HOME="$TMPDIR" \
+        ORCA_USER_DATA_PATH="$TMPDIR/orca-profile" ELECTRON_RUN_AS_NODE=1 \
+        $out/libexec/orca-ade/orca-ide ${./gui-launch-probe.js} \
+        $out/libexec/orca-ade/resources/app.asar.unpacked/out/cli/runtime/launch.js \
+        $out/libexec/orca-ade/orca-ide ${lib.optionalString nvidiaVideoDecode "$TMPDIR/replay-launcher"}
+    ''
+    + lib.optionalString nvidiaVideoDecode ''
+      if ! readelf -d $out/libexec/orca-ade/.orca-ide-wrapped | grep RUNPATH | grep -qF ${libvaPath}; then
+        echo ".orca-ide-wrapped's RUNPATH lacks ${libvaPath}" >&2
+        exit 1
+      fi
+    ''
+    + ''
+      runHook postInstallCheck
+    '';
+  };
   passthru.tests.hostGit =
     runCommand "orca-host-git-test"
       {

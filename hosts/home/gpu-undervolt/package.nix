@@ -5,7 +5,7 @@
   makeWrapper,
   nodejs_24,
 }:
-buildNpmPackage {
+buildNpmPackage (finalAttrs: {
   pname = "gpu-undervolt";
   version = "1.0.0";
   src = lib.fileset.toSource {
@@ -22,7 +22,6 @@ buildNpmPackage {
       ./package.json
       ./package-lock.json
       ./tsconfig.json
-      ./test
     ];
   };
   nodejs = nodejs_24;
@@ -30,13 +29,16 @@ buildNpmPackage {
   dontNpmBuild = true;
   nativeBuildInputs = [ makeWrapper ];
 
-  doCheck = true;
-  checkPhase = ''
-    runHook preCheck
-    npm run typecheck
-    npm test
-    runHook postCheck
-  '';
+  passthru.tests.unit = finalAttrs.finalPackage.overrideAttrs {
+    doCheck = true;
+    checkPhase = ''
+      runHook preCheck
+      cp -r ${./test} test
+      npm run typecheck
+      npm test
+      runHook postCheck
+    '';
+  };
 
   installPhase = ''
     runHook preInstall
@@ -55,4 +57,4 @@ buildNpmPackage {
     mainProgram = "gpu-undervolt";
     platforms = lib.platforms.linux;
   };
-}
+})

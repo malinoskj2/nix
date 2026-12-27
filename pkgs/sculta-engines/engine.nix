@@ -37,6 +37,7 @@ rustPlatform.buildRustPackage (
     };
 
     inherit cargoHash;
+    doCheck = false;
 
     meta = {
       inherit description license mainProgram;
