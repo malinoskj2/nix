@@ -11177,7 +11177,7 @@
       ]
     },
     "vecshape": {
-      "enabled": true,
+      "enabled": false,
       "kind": "pipeline",
       "store": "media",
       "dependencies": [
@@ -11256,7 +11256,7 @@
       ]
     },
     "direct3d-v3-1.1": {
-      "enabled": true,
+      "enabled": false,
       "kind": "pipeline",
       "store": "media",
       "dependencies": [

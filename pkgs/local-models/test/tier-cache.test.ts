@@ -138,6 +138,31 @@ test('SSD retirement previews and removes only archived copies after the lease c
   assert.deepEqual(await readFile(archive), model)
 })
 
+test('SSD retirement waits for the last VecShape consumer and limits geometry cleanup to retired repositories', async t => {
+  const { f, stores } = await tiers(t)
+  const deployed = catalogSchema.parse(JSON.parse(await readFile(join(f.root, 'catalog.json'), 'utf8')))
+  const mount = async (path: string) => path === stores.media ? 'media' : undefined
+  const messages: string[] = []
+  const log = (message: string) => messages.push(message)
+  const active = catalog({
+    vecshape: sample('shape', { enabled: false }),
+    consumer: entry([], { dependencies: ['vecshape'] }),
+  })
+  assert.equal(await retireSSD(f.root, active, 'preview', log, mount), false)
+  assert.match(messages.join('\n'), /deploy the catalog/u)
+
+  const retired = ['wushuang98--VecShape', 'wushuang98--Direct3D-V3-1.1', 'tencent--Hunyuan3D-2', 'tencent--Hunyuan3D-2mv']
+  for (const repo of [...retired, 'microsoft--TRELLIS.2-4B']) {
+    const path = join('huggingface', `models--${repo}`, 'snapshots', revision, 'weights.bin')
+    await write(join(stores.install, path), model)
+    await write(join(stores.media, path), model)
+  }
+  assert.equal(await retireSSD(f.root, deployed, 'preview', log, mount), true)
+  const removals = messages.filter(message => message.includes('would remove'))
+  assert.equal(removals.length, retired.length)
+  for (const repo of retired) assert(removals.some(message => message.includes(`models--${repo}/`)))
+})
+
 test('SSD retirement verifies legacy Fortuna files and preserves shared RIFE', async t => {
   const { f, stores } = await tiers(t)
   const deployed = catalogSchema.parse(JSON.parse(await readFile(join(f.root, 'catalog.json'), 'utf8')))

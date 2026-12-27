@@ -321,8 +321,9 @@ leaves existing install and scratch cache directories in place. The preview
 covers canonical storage and views. Inventory SSD copies and generated
 Strata packs separately before a maintenance window.
 
-On home, `local-models retire-ssd` previews the Dory 1.0, Wan 2.1 FLF2V,
-Qwen3.8 27B, VFIMamba, EMA-VFI, and GMFSS SSD retirement. Once the updated
+On home, `local-models retire-ssd` previews SSD cleanup for VecShape,
+Direct3D-V3 1.1, Hunyuan3D-2 and 2mv, Dory 1.0, Wan 2.1 FLF2V, both
+Qwen3.8 27B GGUFs, VFIMamba, EMA-VFI, and GMFSS. Once the updated
 catalog is deployed, stop any direct consumers of the retired files and
 run `node pkgs/local-models/archive-retired-models.mjs --preview` from
 the Nix checkout on home. The helper plans missing Wan FLF and Qwen
