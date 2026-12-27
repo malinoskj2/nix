@@ -1,10 +1,10 @@
 # shellcheck shell=bash
 usage() {
   cat <<'USAGE'
-Usage: nix-health [--precheck]
+Usage: nix-health [--precheck | --persistence]
 
-Check home's health: failed system and user units, free disk on /, /home,
-/mnt/scratch and the model stores, Orca workers stuck or stopped without
+Check home's health: failed system and user units, user persistence, free disk
+on /, /home, /mnt/scratch and the model stores, Orca workers stuck or stopped without
 worker_done, Orca workspaces with no activity for 3 days, and dirty or
 off-branch main checkouts (main-checkout-report), and a target-sweep whose last
 run failed or that hasn't run for 8 days. Prints only problems,
@@ -14,6 +14,8 @@ when not.
 
   --precheck  for an Orca automation precheck: print nothing, exit 0 when there
               is something to report (or the check itself failed), 1 when healthy
+  --persistence  only report unmanaged user units, autostart entries and
+                 unexpected executables and ELF files in ~/.local/share/nix
 
 Environment: NIX_HEALTH_MIN_FREE_GIB (default 50), NIX_HEALTH_MAX_USE_PCT
 (default 90), NIX_HEALTH_STALE_DAYS (default 3), NIX_HEALTH_STUCK_HOURS
@@ -23,7 +25,7 @@ USAGE
 }
 
 case ${1:-} in
-  '') ;;
+  '' | --persistence) ;;
   --precheck)
     # A crashed check is something to report too, never a silent skip.
     status=0
@@ -75,6 +77,30 @@ units() {
       continue
     fi
     awk -v s="$scope" 'NF {print s ": " $1}' <<<"$out"
+  done
+}
+
+persistence() {
+  local dir path target magic nix_data=$HOME/.local/share/nix
+  local LC_ALL=C
+  for dir in "$HOME/.config/systemd/user" "$HOME/.local/share/systemd/user" "$HOME/.config/autostart" "$nix_data"; do
+    [[ -e $dir || -L $dir ]] || continue
+    find -P "$dir" \( -type f -o -type l \) -print0 2>/dev/null |
+      while IFS= read -r -d '' path; do
+        if target=$(realpath -e -- "$path" 2>/dev/null) && [[ $target == /nix/store/* ]]; then
+          continue
+        fi
+        if [[ $dir == "$nix_data" && ! -x $path && ${path##*/} != nix-update && ${path##*/} != ligolo* ]]; then
+          [[ -f $path && ! -L $path ]] || continue
+          # Only inspect ELF magic. A raced symlink or FIFO must not redirect or stall the scan.
+          if ! magic=$(dd if="$path" iflag=nofollow,nonblock bs=4 count=1 2>/dev/null | od -An -tx1); then
+            printf 'cannot read %q\n' "$path"
+            continue
+          fi
+          [[ $magic == ' 7f 45 4c 46' ]] || continue
+        fi
+        printf '%q\n' "$path"
+      done || printf 'cannot scan %q\n' "$dir"
   done
 }
 
@@ -215,14 +241,17 @@ checkouts() {
   esac
 }
 
-section 'Failed units' "$(units)"
-section 'Low disk' "$(disks)"
-section 'Orca workers' "$(workers)"
-section "No activity for $stale_days days" "$(stale)"
-section 'Main checkouts' "$(checkouts)"
-section 'Target sweep' "$(sweep)"
+section 'Unmanaged user persistence' "$(persistence)"
+if [[ ${1:-} != --persistence ]]; then
+  section 'Failed units' "$(units)"
+  section 'Low disk' "$(disks)"
+  section 'Orca workers' "$(workers)"
+  section "No activity for $stale_days days" "$(stale)"
+  section 'Main checkouts' "$(checkouts)"
+  section 'Target sweep' "$(sweep)"
 
-printf '## Disk\n%s\n\n' "$(disk_numbers)"
+  printf '## Disk\n%s\n\n' "$(disk_numbers)"
+fi
 if ((problems)); then
   echo "UNHEALTHY $problems"
   exit 1

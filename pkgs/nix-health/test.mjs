@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { execFileSync, spawnSync } from 'node:child_process'
-import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { chmodSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { test } from 'node:test'
@@ -13,14 +13,15 @@ function stamp(daysAgo) {
   return execFileSync('date', ['-d', `${daysAgo} days ago`, '+%F %T'], { encoding: 'utf8' }).trim()
 }
 
-// Runs nix-health with stubbed Orca, systemctl and main-checkout-report, and returns
-// its target-sweep section and disk line.
-function health(files, workers = []) {
+function health(files, workers = [], { setup, args = [] } = {}) {
   const root = mkdtempSync(join(tmpdir(), 'nix-health-test-'))
   try {
     const bin = join(root, 'bin')
+    const home = join(root, 'home')
     const state = join(root, 'state', 'target-sweep')
     mkdirSync(bin, { recursive: true })
+    mkdirSync(home)
+    setup?.(home, bin)
     mkdirSync(state, { recursive: true })
     for (const [name, text] of Object.entries(files)) writeFileSync(join(state, name), text)
     const stubs = {
@@ -36,11 +37,11 @@ esac`,
       writeFileSync(join(bin, name), `#!${bash}\n${body}\n`)
       chmodSync(join(bin, name), 0o755)
     }
-    const result = spawnSync(bash, ['-o', 'errexit', '-o', 'nounset', '-o', 'pipefail', script], {
+    const result = spawnSync(bash, ['-o', 'errexit', '-o', 'nounset', '-o', 'pipefail', script, ...args], {
       encoding: 'utf8',
       env: {
         PATH: `${bin}:${process.env.PATH}`,
-        HOME: join(root, 'home'),
+        HOME: home,
         XDG_STATE_HOME: join(root, 'state'),
         ORCA_CLI_COMMAND: join(bin, 'orca'),
         WORKER_LIST: JSON.stringify({ ok: true, result: { workers } }),
@@ -52,11 +53,75 @@ esac`,
     })
     const section = /^## Target sweep\n([\s\S]*?)\n\n/mu.exec(result.stdout)?.[1]
     const line = /^last target-sweep: .*$/mu.exec(result.stdout)?.[0]
-    return { section, line, stdout: result.stdout, stderr: result.stderr }
+    return { section, line, stdout: result.stdout, stderr: result.stderr, status: result.status }
   } finally {
     rmSync(root, { recursive: true, force: true })
   }
 }
+
+test('the full check reports unmanaged units, drop-ins, autostarts and executables without following directory links', () => {
+  const { status, stdout, stderr } = health({}, [], {
+    setup(home) {
+      const units = join(home, '.config/systemd/user')
+      const data = join(home, '.local/share/systemd/user')
+      const nix = join(home, '.local/share/nix')
+      for (const dir of [join(units, 'default.target.wants'), join(data, 'job.service.d'), nix]) {
+        mkdirSync(dir, { recursive: true })
+      }
+      writeFileSync(join(units, 'nix-update.service'), '')
+      symlinkSync('../nix-update.service', join(units, 'default.target.wants/nix-update.service'))
+      symlinkSync('/nix/store/missing-target', join(units, 'dangling.timer'))
+      writeFileSync(join(data, 'job.service.d/override.conf'), '')
+      symlinkSync(home, join(home, '.config/autostart'))
+      writeFileSync(join(nix, 'nix-update'), '', { mode: 0o644 })
+      writeFileSync(join(nix, 'dormant'), '\x7fELF', { mode: 0o600 })
+      writeFileSync(join(nix, 'renamed\nHEALTHY'), 'exit 1', { mode: 0o755 })
+      symlinkSync('renamed\nHEALTHY', join(nix, 'run'))
+    },
+  })
+  assert.equal(stderr, '')
+  assert.equal(status, 1)
+  const section = /^## Unmanaged user persistence\n([\s\S]*?)\n\n/mu.exec(stdout)?.[1]
+  assert.ok(section, stdout)
+  const expected = [
+    '/user/nix-update.service', '/default.target.wants/nix-update.service', '/dangling.timer',
+    '/job.service.d/override.conf', '/.config/autostart', '/nix/nix-update', '/nix/dormant',
+    '/nix/renamed\\nHEALTHY', '/nix/run',
+  ]
+  assert.equal(section.split('\n').length, expected.length, section)
+  for (const path of expected) assert.ok(section.includes(path), section)
+})
+
+test('the standalone scan accepts store chains, profiles, ordinary Nix data and missing roots', () => {
+  const { status, stdout, stderr } = health({}, [], {
+    args: ['--persistence'],
+    setup(home) {
+      const autostart = join(home, '.config/autostart')
+      const nix = join(home, '.local/share/nix')
+      mkdirSync(autostart, { recursive: true })
+      mkdirSync(join(nix, 'profiles'), { recursive: true })
+      symlinkSync(bash, join(home, 'managed'))
+      symlinkSync('../../managed', join(autostart, 'app.desktop'))
+      symlinkSync(bash, join(nix, 'profiles/profile'))
+      writeFileSync(join(nix, 'trusted-settings.json'), '{}')
+    },
+  })
+  assert.equal(stderr, '')
+  assert.equal(stdout, 'HEALTHY\n')
+  assert.equal(status, 0)
+})
+
+test('a scan failure cannot report a healthy home', () => {
+  const { status, stdout } = health({}, [], {
+    args: ['--persistence'],
+    setup(home, bin) {
+      mkdirSync(join(home, '.config/autostart'), { recursive: true })
+      writeFileSync(join(bin, 'find'), `#!${bash}\nexit 1\n`, { mode: 0o755 })
+    },
+  })
+  assert.equal(status, 1)
+  assert.match(stdout, /cannot scan .*\.config\/autostart\n\nUNHEALTHY 1\n$/u)
+})
 
 test('only a stopped local worker with a missing workspace is safe to release', () => {
   const parent = mkdtempSync(join(tmpdir(), 'worker-'))
