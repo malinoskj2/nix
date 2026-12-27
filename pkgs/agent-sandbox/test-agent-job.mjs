@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFile, spawn } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync, unlinkSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -84,4 +84,50 @@ test("lost socket falls back to the durable event without resubmitting", async (
   const path = join(dir, "agent-job-" + id);
   unlinkSync(join(path, "events"));
   assert.equal(JSON.parse(await run("wait", id)).state, "succeeded");
+});
+
+test("offline timings join opaque IDs across archives, count gaps and union overlaps without content", async (t) => {
+  const { dir } = setup(t);
+  const path = join(dir, "private");
+  const id = "private";
+  const at = Date.parse("2026-12-20");
+  const row = (type, time, data) => ({ type, sessionId: id, timestamp: at + time, ...data });
+  const input = [
+    row("session_meta", 0, { payload: { id, cwd: "/projects-archive/private", prompt: id } }),
+    row("response_item", 0, { payload: { call_id: id, type: "function_call", name: "write_stdin", arguments: id } }),
+    row("response_item", 50, { payload: { call_id: id, type: "function_call_output", output: id } }),
+    row("event_msg", 45, { payload: { type: "item_completed", started_at_ms: at + 15, completed_at_ms: at + 45,
+      item: { type: "CommandExecution", id, call_id: id, process_id: id, status: "failed", duration: { secs: 0, nanos: 30_000_000 } } } }),
+    row("assistant", 25, { cwd: "/orca/workspaces/private/lane", message: { content: [{ type: "tool_use", id, input: id }] } }),
+    row("user", 75, { message: { content: [{ type: "tool_result", tool_use_id: id, content: id }] } }),
+    row("call-started", 80, { toolUseId: "gap" }),
+    row("call-started", -1, { toolUseId: "out-of-range" }),
+    { result: { dispatch: { id, createdAt: at }, worker: { effects: [{ kind: "worktree", createdAt: at + 10 }] } } },
+    { id, state: "cancelled", requested: at, finished: at + 10, phasesMs: { wait: 5, command: id },
+      reader: id, action: "status", waitRequested: at + 10, observed: at + 15 },
+  ];
+  writeFileSync(path, input.map(value => JSON.stringify(value)).join("\n") + "\n{invalid");
+  const collect = async (...args) => (await promisify(execFile)(process.execPath,
+    [join(import.meta.dirname, "agent-timings.mjs"), ...args, "--week", "2026-12-20", path, path])).stdout;
+  const summary = JSON.parse(await collect());
+  assert.equal(summary.occupiedMs, 75);
+  assert.equal(summary.claude.count, 2);
+  assert.equal(summary.claude.linked, 1);
+  assert.equal(summary.execution.error, 0);
+  assert.equal(summary.execution.matched, 1);
+  assert.equal(summary.orca.missing.terminal, 1);
+  assert.equal(summary.orca.missing.checkout, 0);
+  assert.equal(summary.gaps.malformed, 2);
+  const events = await collect("--events");
+  assert.doesNotMatch(events, /private|prompt|arguments|output|command|content/);
+  const rows = events.trim().split("\n").map(line => JSON.parse(line));
+  const find = kind => rows.find(row => row.kind === kind);
+  assert.equal(find("codex").project, find("claude").project);
+  assert.equal(find("codex").id, find("execution").parent);
+  assert.match(find("execution").process, /^[a-f0-9]{24}$/);
+  assert.equal(find("codex").poll, true);
+  assert.equal(find("job").cancelled, true);
+  assert.equal(find("job").wait, 5);
+  assert.equal(find("reader").parent, find("job").id);
+  assert.equal(summary.reader.polls, 1);
 });

@@ -1,10 +1,14 @@
 ## Waiting for jobs and reading status
 
-For a detached foreground command, run `agent-job start .tmp/unique.log -- command args...` with a new log path. Keep the returned job ID. Use one blocking `agent-job wait ID` for completion, with a long tool timeout. It returns the exit code and timing JSON. If disconnected, wait on the same ID again. A result is one event per ID, even when read twice. `agent-job status ID` reads the latest state. `agent-job cancel ID` sends SIGTERM to the direct child and waits for exit. A service can signal readiness with `agent-job ready` for `agent-job wait-ready ID`. Scripts can mark phases with `agent-job phase setup|reuse|compute|wait|retrieve` (choose one). State lasts for this sandbox. Keep intentional rate limits and pacing.
+For a detached foreground command, run `agent-job start .tmp/unique.log -- command args...` with a new log path. Keep the returned job ID. Use one blocking `agent-job wait ID` for completion, with a long tool timeout. It returns the exit code and timing JSON. If disconnected, wait on the same ID again. A result is one event per ID, even when read twice. `agent-job status ID` reads the latest state. `agent-job cancel ID` sends SIGTERM to the direct child and waits for exit. A service can signal readiness with `agent-job ready` for `agent-job wait-ready ID`. State lasts for this sandbox. Keep intentional rate limits and pacing.
+
+Within a job, `agent-job phase setup` marks the start of setup. Other phases are `reuse`, `compute`, `wait` and `retrieve`. For timing audits, `agent-timings --week YYYY-MM-DD FILE...` reads selected Codex and Claude JSONL, job timing JSON or compact `worker-show --full` JSON. It reports durations in milliseconds, overlap and gaps for seven UTC days. Use `--events` before `--week` for individual timings with opaque IDs. It skips lines above 2 MiB and accepts up to 250,000 intervals per invocation. Keep job logs separate.
 
 For an existing Orca terminal, use `terminal wait --terminal HANDLE --for exit` with a timeout. For an existing Codex process, wait once with a long yield on its original handle. An unknown outcome needs a status check before any retry. For workers use Orca's automatic wake.
 
 For several branches and heads in one repo use one `worktree list --repo REPO --limit 500 --json` through the session's Orca CLI. Check `result.truncated`, match by exact ID and use individual reads for missing fields or rows. Refresh after writes and before acting on any snapshot.
+
+For repeated Node checks in a trusted checkout, use `NODE_COMPILE_CACHE="$XDG_RUNTIME_DIR/node-compile$PWD" node scripts/check-content.mjs` or the project's equivalent from its root. Omit this for coverage. Keep mutable outputs per worktree. For routine edits start with the affected test file or Cargo package, including consumers of changed dependencies. Keep all required gates.
 
 ## Tools
 

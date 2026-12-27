@@ -454,6 +454,9 @@ let
   agentJob = writeShellScriptBin "agent-job" ''
     exec ${lib.getExe nodejs} ${./agent-job.mjs} "$@"
   '';
+  agentTimings = writeShellScriptBin "agent-timings" ''
+    exec ${lib.getExe nodejs} ${./agent-timings.mjs} "$@"
+  '';
 
   orcaCurl = writeShellApplication {
     name = "curl";
@@ -669,6 +672,7 @@ let
     # instead of searching the shared store. Prefer Clang for cc and c++.
     paths = [
       agentJob
+      agentTimings
       at-spi2-core
       bacon
       bashInteractive
@@ -1304,6 +1308,7 @@ symlinkJoin {
           cp ${./agent-sandbox-preview-ports.sh} agent-sandbox-preview-ports.sh
           cp ${./test-launcher-mounts.py} test-launcher-mounts.py
           cp ${./agent-job.mjs} agent-job.mjs
+          cp ${./agent-timings.mjs} agent-timings.mjs
           cp ${./test-agent-job.mjs} test-agent-job.mjs
           node --test test-agent-job.mjs
           python3 -B test-launcher-mounts.py -v

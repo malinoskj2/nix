@@ -45,7 +45,9 @@ function start([log, separator, command, ...args]) {
   try {
     mkdirSync(dir, { mode: 0o700 });
     const parent = process.env.AGENT_JOB_ID;
-    const repo = process.cwd().match(/\/(?:orca\/workspaces|projects(?:-archive)?)\/([^/]+)/)?.[1] ?? process.cwd();
+    const cwd = process.cwd();
+    const repo = cwd.match(/\/(?:orca\/workspaces|projects(?:-archive)?)\/([^/]+)/)?.[1]
+      ?? (/^\/home\/[^/]+\/nix(?:\/|$)/.test(cwd) ? "nix" : cwd);
     const project = createHash("sha256").update(repo).digest("hex").slice(0, 24);
     store({ id, project, ...(idPattern.test(parent) && { parent }), requested, state: "starting" });
     const owner = fork(import.meta.filename, ["supervise", id, command, ...args], {
@@ -225,7 +227,7 @@ async function main([action, ...args]) {
     }
   }
   const observed = now();
-  console.log(JSON.stringify({ ...job, observed, waitRequested: requested }));
+  console.log(JSON.stringify({ ...job, observed, action, reader: randomUUID(), waitRequested: requested }));
   if (job.finished && action !== "status") process.exitCode = job.code ?? 125;
 }
 
