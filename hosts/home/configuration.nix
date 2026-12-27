@@ -168,6 +168,24 @@ in
   };
 
   services.oo7.enable = true;
+  systemd.user.services.oo7-daemon = {
+    # PAM hands the login secret to the unit only once. Preserve an unlocked owner across switches.
+    restartIfChanged = false;
+    serviceConfig.ExecCondition = pkgs.writeShellScript "oo7-name-free" ''
+      owned=$(${config.systemd.package}/bin/busctl --user call org.freedesktop.DBus \
+        /org/freedesktop/DBus org.freedesktop.DBus NameHasOwner s org.freedesktop.secrets) || exit 255
+      [[ $owned == "b false" ]]
+    '';
+  };
+  # If a session-started owner exits, the next Secret Service request starts the same unit.
+  services.dbus.packages = [
+    (pkgs.writeTextDir "share/dbus-1/services/org.freedesktop.secrets.service" ''
+      [D-BUS Service]
+      Name=org.freedesktop.secrets
+      SystemdService=oo7-daemon.service
+      Exec=${pkgs.coreutils}/bin/false
+    '')
+  ];
 
   networking = {
     hostName = "home";
