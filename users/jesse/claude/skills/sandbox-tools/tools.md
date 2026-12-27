@@ -8,6 +8,8 @@ For an existing Orca terminal, use `terminal wait --terminal HANDLE --for exit` 
 
 For several branches and heads in one repo use one `worktree list --repo REPO --limit 500 --json` through the session's Orca CLI. Check `result.truncated`, match by exact ID and use individual reads for missing fields or rows. Refresh after writes and before acting on any snapshot.
 
+For a trusted deterministic generator that reads `AGENT_MEDIA_REQUEST` and emits one artifact on stdout, `agent-job media LOG SPEC GENERATOR` records a local receipt. `agent-job retrieve ID SPEC GENERATOR` returns the existing file only while the worktree, request, declared dependencies, generator and output are unchanged. Use new paths for fresh work. Keep model preflight, GPU scheduling and quality checks.
+
 For repeated Node checks in a trusted checkout, use `NODE_COMPILE_CACHE="$XDG_RUNTIME_DIR/node-compile$PWD" node scripts/check-content.mjs` or the project's equivalent from its root. Omit this for coverage. Keep mutable outputs per worktree. For routine edits start with the affected test file or Cargo package, including consumers of changed dependencies. Keep all required gates.
 
 ## Tools

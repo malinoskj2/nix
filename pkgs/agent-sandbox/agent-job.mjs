@@ -4,8 +4,14 @@ import { closeSync, mkdirSync, openSync, readFileSync, renameSync, watch, writeF
 import { createConnection, createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { beginMedia, retrieveMedia } from "./job-media.mjs";
 
 const usage = `agent-job start LOG -- COMMAND [ARG...]
+agent-job media LOG SPEC GENERATOR
+agent-job retrieve ID SPEC GENERATOR [--fresh]
+Media jobs pass the local JSON request as AGENT_MEDIA_REQUEST to a trusted
+worktree-relative generator. Its stdout is a new output file, stderr the log.
+Retrieve prints the original path on a verified match, exits 1 for a miss.
 agent-job wait ID | wait-ready ID | status ID | cancel ID
 From inside the job: agent-job ready | phase setup|reuse|compute|wait|retrieve
 Start creates a new log, detaches and prints the job ID. Wait returns the exit
@@ -36,7 +42,7 @@ function store(state) {
   renameSync(next, join(dir, "state"));
 }
 
-function start([log, separator, command, ...args]) {
+function start([log, separator, command, ...args], media = false) {
   if (!log || separator !== "--" || !command) throw new Error(usage);
   const id = randomUUID();
   const dir = directory(id);
@@ -49,7 +55,7 @@ function start([log, separator, command, ...args]) {
     const repo = cwd.match(/\/(?:orca\/workspaces|projects(?:-archive)?)\/([^/]+)/)?.[1]
       ?? (/^\/home\/[^/]+\/nix(?:\/|$)/.test(cwd) ? "nix" : cwd);
     const project = createHash("sha256").update(repo).digest("hex").slice(0, 24);
-    store({ id, project, ...(idPattern.test(parent) && { parent }), requested, state: "starting" });
+    store({ id, project, ...(idPattern.test(parent) && { parent }), ...(media && { media }), requested, state: "starting" });
     const owner = fork(import.meta.filename, ["supervise", id, command, ...args], {
       detached: true, stdio: ["ignore", fd, fd, "ipc"],
     });
@@ -139,17 +145,34 @@ function supervise([id, command, ...args]) {
     job.state = "running";
     publish();
     transition("unclassified");
-    child = spawn(command, args, {
-      stdio: "inherit",
-      env: { ...process.env, AGENT_JOB_ID: id },
-    });
+    let media;
     const finish = (outcome) => {
       if (job.finished) return;
       transition();
       Object.assign(job, outcome, { finished: now(), phasesMs: totals });
+      if (media) {
+        try {
+          job.reusable = media.complete(directory(id), outcome.state === "succeeded");
+        } catch {
+          job.reusable = false;
+          console.error("agent-job: unable to verify media, preserving output without reuse");
+        }
+      }
       publish();
       server.close();
     };
+    try {
+      if (job.media) media = beginMedia(args[0], command);
+      child = spawn(media?.command ?? command, media ? [] : args, {
+        stdio: media ? ["ignore", media.fd, "inherit"] : "inherit",
+        env: { ...process.env, AGENT_JOB_ID: id, ...(media && { AGENT_MEDIA_REQUEST: media.request }) },
+      });
+    } catch (error) {
+      console.error("agent-job: unable to prepare job", error.code ?? error.name);
+      finish({ state: "failed", error: error.code ?? "invalid request" });
+      if (process.connected) process.send(id, () => {});
+      return;
+    }
     child.once("error", (error) => {
       if (child.pid === undefined) finish({ state: "failed", error: error.code });
     });
@@ -200,6 +223,27 @@ async function recover(id, action) {
 async function main([action, ...args]) {
   if (action === "--help") return console.log(usage);
   if (action === "start") return start(args);
+  if (action === "media") {
+    const [log, spec, program] = args;
+    if (args.length !== 3 || !spec) throw new Error(usage);
+    return start([log, "--", program, spec], true);
+  }
+  if (action === "retrieve") {
+    const [id, spec, program, flag] = args;
+    if (args.length !== 3 && !(args.length === 4 && flag === "--fresh")) throw new Error(usage);
+    const job = read(id);
+    if (!flag && job.media && job.state === "succeeded" && job.reusable) {
+      try {
+        const path = retrieveMedia(directory(id), spec, program);
+        if (path) return console.log(path);
+      } catch {
+        // A missing or changed dependency invalidates the receipt, never the original.
+      }
+    }
+    console.error("agent-job: no verified media match");
+    process.exitCode = 1;
+    return;
+  }
   if (action === "supervise") return supervise(args);
   if (action === "ready" || action === "phase") {
     if (action === "ready" ? args.length : args.length !== 1 || !phases.has(args[0])) throw new Error(usage);

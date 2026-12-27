@@ -451,8 +451,15 @@ let
   orcaCli = writeShellScriptBin "orca-ide" ''
     exec ${lib.getExe orca-ade} "$@"
   '';
+  jobTools = lib.fileset.toSource {
+    root = ./.;
+    fileset = lib.fileset.unions [
+      ./agent-job.mjs
+      ./job-media.mjs
+    ];
+  };
   agentJob = writeShellScriptBin "agent-job" ''
-    exec ${lib.getExe nodejs} ${./agent-job.mjs} "$@"
+    exec ${lib.getExe nodejs} ${jobTools}/agent-job.mjs "$@"
   '';
   agentTimings = writeShellScriptBin "agent-timings" ''
     exec ${lib.getExe nodejs} ${./agent-timings.mjs} "$@"
@@ -1307,7 +1314,7 @@ symlinkJoin {
           cp ${./egress.sh} egress.sh
           cp ${./agent-sandbox-preview-ports.sh} agent-sandbox-preview-ports.sh
           cp ${./test-launcher-mounts.py} test-launcher-mounts.py
-          cp ${./agent-job.mjs} agent-job.mjs
+          ln -s ${jobTools}/agent-job.mjs agent-job.mjs
           cp ${./agent-timings.mjs} agent-timings.mjs
           cp ${./test-agent-job.mjs} test-agent-job.mjs
           node --test test-agent-job.mjs

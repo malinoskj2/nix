@@ -801,6 +801,57 @@ Every `touch` and `mkdir` under `/mnt/media` must fail with `Read-only file
 system`, and the last line must succeed. On the host, `docker inspect
 <sandbox> --format '{{json .Mounts}}'` lists `/mnt/media` with `"RW":false`.
 
+## Retrieve a completed media job
+
+Use this for a trusted, deterministic producer of a single local file. From the
+worktree root, give it an executable path and a JSON request. For example, a
+CPU renderer that uses no model can take the following request.
+
+```json
+{
+  "version": 1,
+  "sources": ["assets/scene.json"],
+  "tools": ["tools/renderer.lock"],
+  "toolVersion": "renderer-3.2",
+  "modelRevision": null,
+  "seed": 42,
+  "quality": "full",
+  "parameters": { "width": 1280, "height": 720 },
+  "fresh": false,
+  "output": ".tmp/render.mkv"
+}
+```
+
+```sh
+mkdir -p .tmp
+id=$(agent-job media .tmp/render.log request.json tools/render) || exit
+agent-job wait "$id"
+agent-job retrieve "$id" request.json tools/render
+```
+
+The producer gets the absolute request path in `AGENT_MEDIA_REQUEST`. It takes
+no arguments, writes just the finished media bytes to stdout and sends progress
+to stderr. It must run in the foreground and exit successfully only after doing
+its quality checks. The log and output must be new. Failed jobs can leave a
+partial output for inspection, which is ineligible for retrieval.
+
+Declare every source, tool dependency, version and parameter. Use a pinned
+40- or 64-digit hexadecimal model revision for a model-backed producer, and
+an integer or decimal string for the seed. Follow the normal model preflight
+and scheduling rules. Skip reuse when mutable services, unpinned dependencies
+or implicit inputs can affect the result. Use relative paths without symlinks,
+`.` or `..` components. The request limit is 64 KiB, with 1–64 sources and up
+to 64 tool files.
+
+Retrieval prints the path to the original file. It checks the successful job
+and local file identities including device, inode, birth time, change time,
+modification time and size. It does not read the media payload or run the
+producer. The private receipt lasts for this sandbox. Treat it as a local
+convenience within a trusted checkout. It cannot attest a file supplied by
+another party. A miss exits 1. Set `fresh` to true to make a new job ineligible,
+or pass `--fresh` to retrieval to force a miss. For a new render use a new
+request, log and output path.
+
 ## Prompt cache in child worktrees
 
 Workers in child Orca worktrees are short-lived, so the sandbox's `claude`
