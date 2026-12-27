@@ -271,6 +271,7 @@ stdenv.mkDerivation (finalAttrs: {
     ./bot-group-natural-voluntary-bids.patch
     ./bot-group-natural-unavailable.patch
     ./bot-group-natural-reply-request.patch
+    ./bot-group-natural-thresholds.patch
     ./worker-auto-name.patch
     ./tohru-host-opencode2.patch
   ];
