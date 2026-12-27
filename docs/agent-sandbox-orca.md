@@ -801,6 +801,23 @@ Every `touch` and `mkdir` under `/mnt/media` must fail with `Read-only file
 system`, and the last line must succeed. On the host, `docker inspect
 <sandbox> --format '{{json .Mounts}}'` lists `/mnt/media` with `"RW":false`.
 
+## Measure a job wake
+
+When sampling completion latency, save the JSON from a blocking
+`agent-job wait ID` and let that tool call return to the agent. In the next
+agent action, run `agent-job resumed ID READER` using the job and reader
+IDs from the wait. Append that JSON to the same local timing file. Running
+both commands in one script would measure the script's response time.
+
+`agent-timings FILE` reports `reader.wake` for readers waiting at exit. It
+separates exit to observation, observation to next action and exit to next
+action. Late lookups, status polls, cancellation requests and unpaired
+markers are excluded from next-action percentiles. `--events` gives the
+opaque interval IDs. A Codex execution with no explicit parent may have a
+`windowParent` if only one wrapper was open at its start and enclosed its
+whole duration in the same turn and project. These are timing candidates.
+Only an explicit ID establishes parentage.
+
 ## Retrieve a completed media job
 
 Use this for a trusted, deterministic producer of a single local file. From the

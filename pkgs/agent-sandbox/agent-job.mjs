@@ -13,6 +13,7 @@ Media jobs pass the local JSON request as AGENT_MEDIA_REQUEST to a trusted
 worktree-relative generator. Its stdout is a new output file, stderr the log.
 Retrieve prints the original path on a verified match, exits 1 for a miss.
 agent-job wait ID | wait-ready ID | status ID | cancel ID
+agent-job resumed ID READER    mark the next agent action after a completed wait
 From inside the job: agent-job ready | phase setup|reuse|compute|wait|retrieve
 Start creates a new log, detaches and prints the job ID. Wait returns the exit
 code or 125 for a signal or unknown outcome. Cancel requests SIGTERM and waits
@@ -245,6 +246,12 @@ async function main([action, ...args]) {
     return;
   }
   if (action === "supervise") return supervise(args);
+  if (action === "resumed") {
+    const [id, reader] = args;
+    if (args.length !== 2 || !idPattern.test(reader) || !read(id).finished) throw new Error(usage);
+    console.log(JSON.stringify({ event: "job_resumed", id, reader, at: Math.round(performance.timeOrigin) }));
+    return;
+  }
   if (action === "ready" || action === "phase") {
     if (action === "ready" ? args.length : args.length !== 1 || !phases.has(args[0])) throw new Error(usage);
     return notify(process.env.AGENT_JOB_ID, action === "ready" ? action : "phase " + args[0]);

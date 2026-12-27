@@ -80,6 +80,7 @@ function worker({ dispatch, worker }) {
   const stamp = kind => date(worker.effects.find(effect => effect?.kind === kind)?.createdAt);
   record("orca", "worker", dispatch.id, {
     request: date(dispatch.createdAt), dispatched: date(dispatch.dispatchedAt),
+    accepted: date(dispatch.acceptedAt),
     checkout: stamp("worktree"), terminal: stamp("terminal"), input: stamp("dispatch_input"),
     result: date(dispatch.completedAt),
     parent: token(dispatch.creatorDispatchId) ? key("orca", "worker", dispatch.creatorDispatchId) : undefined,
@@ -102,6 +103,7 @@ function job(r) {
   if (parent && token(r.reader)) {
     record("reader", parent, r.reader, {
       parent, project: times.project, request: ms(r.waitRequested), result: ms(r.observed),
+      exit: times.result,
       poll: r.action === "status", cancel: r.action === "cancel" ? ms(r.waitRequested) : undefined,
     });
   }
@@ -116,6 +118,11 @@ async function ingest(file) {
       worker(r.result);
       continue;
     }
+    if (r.event === "job_resumed" && token(r.id) && token(r.reader)) {
+      const parent = key("job", "sandbox", r.id);
+      record("reader", parent, r.reader, { parent, nextAction: ms(r.at) });
+      continue;
+    }
     if (r.requested && r.state) {
       job(r);
       continue;
@@ -127,7 +134,11 @@ async function ingest(file) {
       repo = project(p?.cwd);
     } else if (r.type === "response_item" && p) {
       if (["function_call", "custom_tool_call"].includes(p.type)) {
-        record("codex", session, p.call_id, { request: at, project: repo, poll: p.name === "write_stdin" });
+        const turn = p.internal_chat_message_metadata_passthrough?.turn_id;
+        record("codex", session, p.call_id, {
+          request: at, project: repo, poll: p.name === "write_stdin",
+          turn: token(turn) ? key("turn", session, turn) : undefined,
+        });
       } else if (["function_call_output", "custom_tool_call_output"].includes(p.type)) {
         record("codex", session, p.call_id, { result: at, project: repo });
       }
@@ -139,6 +150,7 @@ async function ingest(file) {
         ? ms(Math.round(duration.secs * 1000 + duration.nanos / 1e6)) : undefined;
       record("execution", session, item.id, {
         project: repo, start: ms(p.started_at_ms), result: ms(p.completed_at_ms), elapsed,
+        turn: token(p.turn_id) ? key("turn", session, p.turn_id) : undefined,
         failed: item.status === "failed", cancelled: item.status === "cancelled",
         parent: token(parent) ? key("codex", session, parent) : undefined,
         process: token(item.process_id) ? key("process", session, item.process_id) : undefined,
@@ -156,6 +168,47 @@ async function ingest(file) {
       }
     }
   }
+}
+
+// Containment supplies a candidate only. A detached child can outlive its actual wrapper.
+function findWindows(rows) {
+  const events = [];
+  for (const row of rows) {
+    if (!row.turn) continue;
+    if (row.kind === "codex" && row.request !== undefined) {
+      events.push({ row, at: row.request, order: 0 });
+      if (row.result >= row.request) events.push({ row, at: row.result, order: 2 });
+    }
+    if (row.kind === "execution" && !row.parent && row.result >= row.start) {
+      events.push({ row, at: row.start, order: 1 });
+    }
+  }
+  const active = new Map();
+  for (const { row, order } of events.sort((a, b) => a.at - b.at || a.order - b.order)) {
+    const open = active.get(row.turn) ?? new Set();
+    if (order === 0) active.set(row.turn, open.add(row));
+    else if (order === 2) open.delete(row);
+    else if (open.size === 1) {
+      const [wrapper] = open;
+      if (wrapper.result >= row.result && wrapper.project && wrapper.project === row.project)
+        row.windowParent = wrapper.id;
+    }
+  }
+}
+
+function resumeStats(rows) {
+  const delivered = [], resumed = [], afterDelivery = [];
+  for (const row of rows) {
+    if (row.poll || row.cancel !== undefined || !(row.request <= row.exit && row.exit <= row.result)) continue;
+    delivered.push(row.result - row.exit);
+    if (row.nextAction >= row.result) {
+      resumed.push(row.nextAction - row.exit);
+      afterDelivery.push(row.nextAction - row.result);
+    }
+  }
+  const p95 = values => values.sort((a, b) => a - b)[Math.ceil(0.95 * values.length) - 1] ?? null;
+  return { waitingAtExit: delivered.length, resumed: resumed.length, deliveryP95Ms: p95(delivered),
+    exitToActionP95Ms: p95(resumed), deliveryToActionP95Ms: p95(afterDelivery) };
 }
 
 function summarize(rows) {
@@ -179,7 +232,7 @@ function summarize(rows) {
   }
   const missing = {};
   const fields = ["project", "request", "start", "result", "parent"];
-  if (rows[0]?.kind === "orca") fields.push("checkout", "terminal", "input");
+  if (rows[0]?.kind === "orca") fields.push("accepted", "checkout", "terminal", "input");
   if (rows[0]?.kind === "execution") fields.push("process");
   for (const field of fields) {
     missing[field] = rows.filter(row => row[field] === undefined).length;
@@ -187,7 +240,10 @@ function summarize(rows) {
   const polls = rows.filter(row => row.poll).length;
   const failures = rows.filter(row => row.failed).length;
   const cancellations = rows.filter(row => row.cancelled || row.cancel !== undefined).length;
-  return { count: rows.length, linked: spans.length, totalMs, occupiedMs, matched, measured, error, polls, failures, cancellations, missing };
+  const summary = { count: rows.length, linked: spans.length, totalMs, occupiedMs, matched, measured, error, polls, failures, cancellations, missing };
+  if (rows[0]?.kind === "reader") summary.wake = resumeStats(rows);
+  if (rows[0]?.kind === "execution") summary.windowCandidates = rows.filter(row => row.windowParent).length;
+  return summary;
 }
 
 const args = process.argv.slice(2);
@@ -210,8 +266,9 @@ if (!args.length || args[0] === "--help") {
 } else {
   try {
     for (const file of args) await ingest(file);
+    findWindows(intervals.values());
     const rows = [...intervals.values()].filter(row => {
-      const at = row.request ?? row.start ?? row.result ?? 0;
+      const at = row.request ?? row.start ?? row.result ?? row.nextAction ?? 0;
       return at >= since && at < until;
     });
     if (events) {

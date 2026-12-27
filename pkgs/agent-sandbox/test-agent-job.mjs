@@ -159,6 +159,59 @@ test("lost socket falls back to the durable event without resubmitting", async (
   assert.equal(JSON.parse(await run("wait", id)).state, "succeeded");
 });
 
+test("next action markers match the waiting reader and exclude late arrivals, polls and duplicate samples", async t => {
+  const { dir, run, start } = setup(t);
+  const id = await start("setTimeout(() => {}, 300)");
+  const wait = JSON.parse(await run("wait", id));
+  const mark = JSON.parse(await run("resumed", id, wait.reader));
+  const path = join(dir, "metrics");
+  const action = { ...mark, at: wait.observed + 400 };
+  const records = [
+    action, wait, action, wait,
+    { ...wait, reader: "late", waitRequested: wait.finished + 1, observed: wait.finished + 2 },
+    { ...mark, reader: "late", at: wait.finished + 9000 },
+    { ...wait, reader: "status", action: "status" },
+    { ...mark, reader: "other" },
+  ];
+  writeFileSync(path, records.map(value => JSON.stringify(value)).join("\n"));
+  const { stdout } = await promisify(execFile)(process.execPath, [join(import.meta.dirname, "agent-timings.mjs"), path]);
+  assert.ok(mark.at >= wait.observed);
+  assert.deepEqual(JSON.parse(stdout).reader.wake, {
+    waitingAtExit: 1, resumed: 1, deliveryP95Ms: wait.observed - wait.finished,
+    exitToActionP95Ms: action.at - wait.finished, deliveryToActionP95Ms: 400,
+  });
+});
+
+test("wrapper candidates require one complete enclosing window in the same turn and never replace explicit IDs", async t => {
+  const { dir } = setup(t);
+  const path = join(dir, "trace");
+  const start = (id, time) => ({
+    type: "response_item", timestamp: time, payload: { type: "custom_tool_call", call_id: id,
+      internal_chat_message_metadata_passthrough: { turn_id: "secret-turn" } },
+  });
+  const end = (id, time) => ({ type: "response_item", timestamp: time, payload: { type: "custom_tool_call_output", call_id: id } });
+  const event = (id, time, finish, turn = "secret-turn", call_id) => ({
+    type: "event_msg", payload: { type: "item_completed", turn_id: turn, started_at_ms: time, completed_at_ms: finish,
+      item: { id, type: "CommandExecution", call_id } },
+  });
+  const records = [
+    { type: "session_meta", payload: { id: "secret-session", cwd: "/projects/secret" } },
+    start("a", 0), start("b", 20), end("b", 40), end("a", 50),
+    event("unique", 1, 10), event("ambiguous", 21, 32), event("other-turn", 1, 3, "other"),
+    event("explicit", 5, 7, "secret-turn", "a"), event("overrun", 41, 51),
+    { result: { dispatch: { id: "worker", acceptedAt: 9 }, worker: { effects: [] } } },
+  ];
+  writeFileSync(path, records.map(value => JSON.stringify(value)).join("\n"));
+  const { stdout } = await promisify(execFile)(process.execPath, [join(import.meta.dirname, "agent-timings.mjs"), "--events", path]);
+  assert.doesNotMatch(stdout, /secret/);
+  const rows = stdout.trim().split("\n").map(line => JSON.parse(line));
+  assert.equal(rows.filter(row => row.windowParent).length, 1);
+  assert.equal(rows.find(row => row.windowParent).windowParent, rows[0].id);
+  assert.equal(rows.filter(row => row.parent).length, 1);
+  assert.equal(rows.find(row => row.parent).parent, rows[0].id);
+  assert.equal(rows.find(row => row.kind === "orca").accepted, 9);
+});
+
 test("offline timings join opaque IDs across archives, count gaps and union overlaps without content", async (t) => {
   const { dir } = setup(t);
   const path = join(dir, "private");
