@@ -1687,6 +1687,42 @@ void test("issue scrub deletes only this bot's mirrored owner comments on item i
   assert.deepEqual(ids().sort(), kept.map((entry) => entry["id"]).sort(), "only Tohru's own mirrored comments are ever deleted");
 });
 
+void test("reconciliation stops on a missing launcher and retries only a transient Orca read", async (t) => {
+  const w = await world();
+  t.after(w.close);
+  for (const id of [1, 2, 3, 4]) w.state.link(String(id), REPO);
+  const fakeOrca = join(w.dir, "orca");
+  const env = { ORCA_CLI_COMMAND: fakeOrca };
+  const args = ["issue", "sync", "--all"];
+  const missing = await client(w, "tohru", args, env);
+  assert.equal(missing.code, 1);
+  assert.match(missing.stderr, /ENOENT/);
+  assert.match(missing.stderr, /skipping 3 remaining/);
+  const check = await client(w, "tohru", [...args, "--check"], env);
+  assert.equal(check.code, 0);
+  assert.match(check.stdout, /4 unreadable/);
+  const calls = join(w.dir, "calls");
+  await writeFile(fakeOrca, `#!/bin/sh
+echo "$4" >> "${calls}"
+if [ ! -f tried ]; then
+  touch tried
+  echo '{"ok":false,"error":{"code":"runtime_unavailable","message":"offline"}}'
+elif [ "$4" = 2 ]; then
+  echo '{"ok":false,"error":{"code":"not_found","message":"gone"}}'
+else
+  printf '{"ok":true,"result":{"item":{"number":%s,"status":"planned"}}}\\n' "$4"
+fi
+`);
+  await chmod(fakeOrca, 0o755);
+  const recovered = await client(w, "tohru", [...args, "--check"], env);
+  assert.equal(recovered.code, 0);
+  assert.match(recovered.stderr, /offline, retrying/);
+  assert.match(recovered.stderr, /gone/);
+  assert.match(recovered.stdout, /3 of 4 linked items changed, 1 unreadable/);
+  assert.equal(await readFile(calls, "utf8"), "1\n1\n2\n3\n4\n");
+  assert.equal(w.fake.writes.length, 0);
+});
+
 void test("ghbot issue link, sync and sync --all read the item from Orca", async (t) => {
   const w = await world();
   t.after(w.close);
