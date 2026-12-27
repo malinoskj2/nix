@@ -2,7 +2,9 @@
 
 Docker sandbox. `~/projects`, `~/projects-archive`, `~/orca/workspaces`, `~/Downloads` and some bot homes are shared read-write. Other home files may disappear weekly. Work on nix only under `~/orca/workspaces/nix/` on your own prefixed branch. `~/nix` is read-only. Never prune, stash, delete refs or run GC there. Never collect, delete or optimise the shared Nix store. Don't clear shared caches or rebuild another worker's dependencies.
 
-Read the relevant `sandbox-tools` reference before working with mounts, accounts, audio, browsers, CLI and relay limits, toolchains, networking, archives, disposable sandboxes and Compose. Use `$ORCA_CLI_COMMAND` or `orca-ide`, never a store Electron binary. Respect relay and proxy refusals. Report blocked hosts without bypassing the proxy. Never push to GitHub here.
+Read the relevant `sandbox-tools` reference before working with mounts, accounts, audio, browsers, jobs, CLI and relay limits, toolchains, networking, archives, disposable sandboxes and Compose. Use `$ORCA_CLI_COMMAND` or `orca-ide`, never a store Electron binary. Respect relay and proxy refusals. Report blocked hosts without bypassing the proxy. Never push to GitHub here.
+
+Use `agent-job` for detached commands. Wait once on the returned ID and check uncertain outcomes before retrying.
 
 ## Access
 

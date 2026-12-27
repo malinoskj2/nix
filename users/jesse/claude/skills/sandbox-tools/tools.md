@@ -1,3 +1,11 @@
+## Waiting for jobs and reading status
+
+For a detached foreground command, run `agent-job start .tmp/unique.log -- command args...` with a new log path. Keep the returned job ID. Use one blocking `agent-job wait ID` for completion, with a long tool timeout. It returns the exit code and timing JSON. If disconnected, wait on the same ID again. A result is one event per ID, even when read twice. `agent-job status ID` reads the latest state. `agent-job cancel ID` sends SIGTERM to the direct child and waits for exit. A service can signal readiness with `agent-job ready` for `agent-job wait-ready ID`. Scripts can mark phases with `agent-job phase setup|reuse|compute|wait|retrieve` (choose one). State lasts for this sandbox. Keep intentional rate limits and pacing.
+
+For an existing Orca terminal, use `terminal wait --terminal HANDLE --for exit` with a timeout. For an existing Codex process, wait once with a long yield on its original handle. An unknown outcome needs a status check before any retry. For workers use Orca's automatic wake.
+
+For several branches and heads in one repo use one `worktree list --repo REPO --limit 500 --json` through the session's Orca CLI. Check `result.truncated`, match by exact ID and use individual reads for missing fields or rows. Refresh after writes and before acting on any snapshot.
+
 ## Tools
 
 `codex --cloud` (or `sandbox codex --cloud` on the host) opens the session on Codex Cloud, as upstream's flag does, and also enables `tui_multi_backend`, so the TUI's Cloud backend (Ctrl-X B, then Ctrl-X E) lists ChatGPT Work cloud environments; that feature is off otherwise. For that backend without opening the session on Codex Cloud, run `codex --enable tui_multi_backend`.
