@@ -39,6 +39,11 @@
   codexAccountHomes ? [ ],
   # Codex thread config for Chat threads opened on a model, keyed by model ID.
   codexModelSettings ? { },
+  # Text every turn in a bot group room carries.
+  groupChatGuidance ? null,
+  # Bot groups, by ID or exact name, whose Claude members give a post's first visible reply on
+  # another `{ model, effort }`. Every other turn keeps the member's own.
+  claudeFirstReplies ? { },
   # Native chats in these exact bots' registered homes run these host commands,
   # keyed by bot ID then agent. Project worktrees and terminal agents keep their normal launch policy.
   hostBotCommands ? { },
@@ -276,6 +281,7 @@ stdenv.mkDerivation (finalAttrs: {
     ./worker-readiness-timing.patch
     ./tohru-host-opencode2.patch
     ./worker-handoff.patch
+    ./bot-group-chat-guidance.patch
   ];
 
   postPatch = ''
@@ -306,6 +312,10 @@ stdenv.mkDerivation (finalAttrs: {
     EOF
     cat > src/shared/nix-codex-model-settings.ts <<'EOF'
     export const nixCodexModelSettings: Readonly<Record<string, Readonly<Record<string, unknown>>>> = ${builtins.toJSON codexModelSettings}
+    EOF
+    cat > src/shared/nix-group-chat.ts <<'EOF'
+    export const nixGroupChatGuidance: string | null = ${builtins.toJSON groupChatGuidance}
+    export const nixClaudeFirstReplies: Readonly<Record<string, Readonly<{ model: string; effort: string }>>> = ${builtins.toJSON claudeFirstReplies}
     EOF
     # `orca open` starts a cold GUI through the same launcher as the desktop entry.
     cat > src/cli/runtime/nix-gui-launcher.ts <<'EOF'
@@ -653,6 +663,10 @@ stdenv.mkDerivation (finalAttrs: {
         src/main/bots/nix-bot-group-natural-unavailable.test.ts \
         src/main/bots/nix-bot-group-natural-availability-read.test.ts \
         src/main/bots/nix-bot-group-natural-reply-request.test.ts \
+        src/main/bots/nix-bot-group-first-reply.test.ts \
+        src/main/bots/nix-bot-group-first-reply-session.test.ts \
+        src/main/bots/groups/nix-bot-group-first-reply-worker.test.ts \
+        src/main/bots/groups/nix-bot-group-guidance.test.ts \
         src/main/agent-hooks/first-work/nix-worker-auto-name.test.ts \
         src/main/text-generation/execution/nix-agent-command-home.test.ts \
         ${lib.optionalString (

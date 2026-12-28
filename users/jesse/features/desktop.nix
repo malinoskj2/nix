@@ -7,8 +7,16 @@
 let
   # Both Orca's native parser and terminal shells expand this on the execution host.
   sandboxAgentCommand = agent: "~/.orca/nix/bin/orca-sandbox-launch orca-sandbox ${agent}";
+  inherit
+    (import ../agent-shared.nix {
+      inherit lib;
+      isHome = false;
+    })
+    stripFrontmatter
+    ;
   orca-ade = pkgs.orca-ade.override {
-    inherit (config.orca) nvidiaVideoDecode;
+    inherit (config.orca) nvidiaVideoDecode claudeFirstReplies;
+    groupChatGuidance = stripFrontmatter (builtins.readFile ../claude/skills/group-chat/SKILL.md);
     hostBotCommands = lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux (
       lib.genAttrs (import ../../../pkgs/agent-sandbox/host-bots.nix) (
         botId:
@@ -140,6 +148,19 @@ in
   };
 
   options.orca.nvidiaVideoDecode = lib.mkEnableOption "Orca's VA-API video decode on nvidia-vaapi-driver";
+
+  options.orca.claudeFirstReplies = lib.mkOption {
+    type = lib.types.attrsOf (
+      lib.types.submodule {
+        options = {
+          model = lib.mkOption { type = lib.types.str; };
+          effort = lib.mkOption { type = lib.types.str; };
+        };
+      }
+    );
+    default = { };
+    description = "Natural bot groups, by ID or exact name, whose Claude members give a post's first visible reply on another model and effort.";
+  };
 
   options.orca.codexAccountHomes = lib.mkOption {
     type = lib.types.listOf lib.types.str;

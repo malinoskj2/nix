@@ -152,7 +152,7 @@ in
     map (rule: lib.nameValuePair rule.name (stripFrontmatter (builtins.readFile rule.path))) allRules
   );
 
-  inherit skills;
+  inherit skills stripFrontmatter;
 
   # One entry per skill, so a feature can add its own next to them. The names come from the
   # source tree, since reading the filtered copy fails under `nix flake check --no-build`.

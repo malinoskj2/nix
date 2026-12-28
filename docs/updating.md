@@ -933,7 +933,29 @@ Treat a bump as a hardware change and test it on the device.
   reached its count has the `budgetStop` code `requested_replies_met`.
   Counts already reported ("we had two replies"), quoted, or of anything else are ignored,
   so extend the test's list of phrases with any pattern. Rebase
-  [`worker-auto-name.patch`](../pkgs/orca-ade/worker-auto-name.patch) last.
+  [`bot-group-chat-guidance.patch`](../pkgs/orca-ade/bot-group-chat-guidance.patch)
+  after every other bot group patch. It puts the body of the
+  [`group-chat`](../users/jesse/claude/skills/group-chat/SKILL.md) skill in every
+  group-room turn, between the room header and the quoted history, and never in a
+  bot's own chats. It is marked as quoted, and Tidy-up strips it, so memory never
+  reads it as the owner's words. For the rooms in `orca.claudeFirstReplies`
+  ([`features/personal.nix`](../users/jesse/features/personal.nix): Dragon Squad, on
+  `sonnet` at `low`), named by ID or by a name only one group has, a Natural cycle
+  also sends the turns before a post's first visible reply with that model and effort
+  as options of that one message. The member chat's saved choices stay, so its next
+  turn returns to them in the same conversation. It routes only Claude members whose
+  chat has both a model and an effort saved: Claude keeps the last ones it ran, and
+  `recordAgentSessionRanOptions` saves what ran as an unset choice, so an unset one
+  would stick on the light model. The account's list must offer the model and effort,
+  and a failed routed reply turns routing off in that room for an hour. The
+  `botGroups.naturalCycle` span's `firstReplyRoute` says `routed` or why not. If
+  upstream changes per-message `options` (`captureStructuredExecutionOptions`) or how
+  Claude applies them (`applyClaudeMessageOptions`), follow it; the chosen options are
+  saved on the turn as `replyOptions`, so a replay sends the same request. After a
+  Claude Code update, check that a member's turn after a routed one runs on its own
+  model again. Rebase
+  [`worker-auto-name.patch`](../pkgs/orca-ade/worker-auto-name.patch) after
+  `bot-group-natural-reply-request.patch`.
   Source Control AI tokenizes `agentCmdOverrides` without shell expansion, so
   the sandbox override `~/.orca/nix/bin/orca-sandbox-launch` failed to spawn
   with ENOENT, which Orca shows as "Claude isn't installed" under
