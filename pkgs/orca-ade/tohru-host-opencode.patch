@@ -283,7 +283,37 @@ diff --git a/src/main/runtime/session-tabs/chat/agent-model-catalog-deps.ts b/sr
  import { isTuiAgent } from '#shared/agent-launch/catalog/tui-agent-config'
  import { nativeChatShellEnvironmentPolicy } from '#shared/native-chat/settings/native-chat-shell-environment'
  import { claudeStructuredAuthPolicyForSettings } from '../../../claude-accounts/runtime-auth/claude-structured-auth-policy'
-@@ -37,9 +38,14 @@
+@@ -22,6 +23,13 @@
+   }: Pick<StructuredChatHost, 'structuredAccountHomes' | 'structuredAgentLaunchEnv'>
+ ): AgentModelCatalogDeps {
+   const getSettings = () => host.requireStore().getSettings()
++  const resolveAgentCommandSettings: NonNullable<AgentModelCatalogDeps['resolveAgentCommandSettings']> =
++    (agent, location) => {
++      const settings = getSettings()
++      return agent
++        ? nixBotCommandSettings(agent, location, host.requireStore().getBots?.() ?? [], settings)
++        : settings
++    }
+   const { prepareCodexCatalogProbeHome } = host.inputs
+   return {
+     stateDirectory: getProfileUserDataPath(),
+@@ -31,15 +39,23 @@
+       catalog.resolveRuntimeWorkspacePath(workspaceId),
+     createWorkspacePathResolver: () => catalog.createRuntimeWorkspacePathResolver(),
+     resolveClaudeCommand: (options) =>
+-      resolveStructuredAgentCommandAsync('claude', getSettings(), options),
++      resolveStructuredAgentCommandAsync(
++        'claude',
++        resolveAgentCommandSettings('claude', options?.location),
++        options
++      ),
+     resolveCodexCommand: (options) =>
+-      resolveStructuredAgentCommandAsync('codex', getSettings(), options),
++      resolveStructuredAgentCommandAsync(
++        'codex',
++        resolveAgentCommandSettings('codex', options?.location),
++        options
++      ),
      resolveLaunchArgs: (agent) => structuredAgentConfiguredArgs(agent, getSettings()),
      resolveShellEnvironmentPolicy: () => nativeChatShellEnvironmentPolicy(getSettings()),
      resolveClaudeAuthPolicy: () => claudeStructuredAuthPolicyForSettings(getSettings()),
@@ -292,12 +322,7 @@ diff --git a/src/main/runtime/session-tabs/chat/agent-model-catalog-deps.ts b/sr
 -    resolveAgentCommandSettings: () => getSettings(),
 +    resolveAgentLaunchEnv: (agent, location) =>
 +      isTuiAgent(agent) ? structuredAgentLaunchEnv(agent, getSettings(), location) : {},
-+    resolveAgentCommandSettings: (agent, location) => {
-+      const settings = getSettings()
-+      return agent
-+        ? nixBotCommandSettings(agent, location, host.requireStore().getBots?.() ?? [], settings)
-+        : settings
-+    },
++    resolveAgentCommandSettings,
      resolveCodexAccountKind: (home) => resolveStructuredCodexAccountKind(home, getSettings()),
      bindClaudeRateLimits: (home, accountId) =>
        host.accounts.usageRateLimits()?.bindClaudeRateLimits(home, accountId),

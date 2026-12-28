@@ -266,11 +266,11 @@ new file mode 100644
 index 00000000000..1b259231fb6
 --- /dev/null
 +++ b/src/main/runtime/agent-session/launch/nix-bot-host-launch.test.ts
-@@ -0,0 +1,123 @@
+@@ -0,0 +1,119 @@
 +import { expect, it, vi } from 'vitest'
 +import { nixBotCommandSettings } from '../../../native-chat/nix-bot-command-settings'
 +import { nixSandboxLaunchEnvironment } from '../../../native-chat/nix-sandbox-launch-environment'
-+import { resolveStructuredAgentCommand } from '../../../native-chat/agent-launch/structured-agent-command-resolution'
++import { agentModelCatalogDeps } from '../../session-tabs/chat/agent-model-catalog-deps'
 +import { agentSessionRecordFixture } from '../../../../shared/agent-session/lifecycle/records/agent-session-record.test-fixture'
 +import type { AgentSessionRecord } from '../../../../shared/agent-session/lifecycle/agent-session-record'
 +import { identityFor } from '../../../codex/structured/session-lifecycle/codex-structured-session-adapter-fixture'
@@ -285,7 +285,7 @@ index 00000000000..1b259231fb6
 +  const sandbox = `${process.execPath} orca-sandbox codex`
 +  return {
 +    sandbox,
-+    settings: { agentCmdOverrides: { codex: sandbox } },
++    settings: { agentCmdOverrides: { codex: sandbox, claude: process.execPath + ' orca-sandbox claude' } },
 +    bots: [{ id: 'tohru', hostId: 'local', folderWorkspaceId: 'home' }] as const
 +  }
 +})
@@ -293,6 +293,22 @@ index 00000000000..1b259231fb6
 +  nixHostBotCommands: { tohru: { codex: process.execPath, claude: process.execPath } }
 +}))
 +vi.mock('../../../../shared/nix-global-settings', () => ({ nixGlobalSettings: settings }))
++
++vi.mock('../../../orca-profiles/profile-storage-paths', () => ({
++  getProfileUserDataPath: () => '/tmp/orca-test-profile'
++}))
++
++function chatCommands() {
++  return agentModelCatalogDeps(
++    {
++      host: {
++        inputs: {},
++        requireStore: () => ({ getSettings: () => settings, getBots: () => bots })
++      }
++    } as unknown as Parameters<typeof agentModelCatalogDeps>[0],
++    {} as Parameters<typeof agentModelCatalogDeps>[1]
++  )
++}
 +
 +it.each(['folder:home', 'tohru-created-project'])(
 +  'uses target location for actual command and provenance: %s',
@@ -312,18 +328,7 @@ index 00000000000..1b259231fb6
 +    }
 +    const resolveLaunchEnv = (agent: string, location?: AgentSessionRecord['location']) =>
 +      nixSandboxLaunchEnvironment(agent, nixBotCommandSettings(agent, location, bots, settings))
-+    const resolveCommand = vi.fn(
-+      (options?: {
-+        pathEnv?: string | null
-+        homePath?: string
-+        location?: AgentSessionRecord['location']
-+      }) =>
-+        resolveStructuredAgentCommand(
-+          'codex',
-+          nixBotCommandSettings('codex', options?.location, bots, settings),
-+          options
-+        )
-+    )
++    const resolveCommand = vi.fn(chatCommands().resolveCodexCommand!)
 +    const resolve = createCodexStructuredLaunchResolver({
 +      store: { getRecord: () => record, pinLaunchDirectory: vi.fn() },
 +      resolveCommand,
@@ -371,16 +376,7 @@ index 00000000000..1b259231fb6
 +    workspaceId: 'folder:home',
 +    workspaceKind: 'folder'
 +  }
-+  const resolveCommand = vi.fn(
-+    (options?: { location?: AgentSessionRecord['location']; pathEnv?: string | null; homePath?: string }) =>
-+      resolveStructuredAgentCommand(
-+        'claude',
-+        nixBotCommandSettings('claude', options?.location, bots, {
-+          agentCmdOverrides: { claude: `${process.execPath} orca-sandbox claude` }
-+        }),
-+        options
-+      )
-+  )
++  const resolveCommand = vi.fn(chatCommands().resolveClaudeCommand!)
 +  const sources = await resolveClaudeChildEnvSources({
 +    location,
 +    resolveCommand,
