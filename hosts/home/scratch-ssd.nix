@@ -5,12 +5,22 @@ in
 {
   fileSystems."/mnt/scratch" = {
     inherit device;
-    fsType = "ext4";
+    fsType = "xfs";
     options = [
       "noatime"
       "nofail"
       "x-systemd.device-timeout=5s"
     ];
+  };
+
+  # switch-to-configuration restarts a mount whose fstab type or device changed, which would
+  # unmount the drive under running work and stop the bind mounts that depend on it.
+  systemd.units."mnt-scratch.mount" = {
+    overrideStrategy = "asDropin";
+    text = ''
+      [Unit]
+      RefuseManualStop=yes
+    '';
   };
 
   systemd.services.steam-scratch-library = {

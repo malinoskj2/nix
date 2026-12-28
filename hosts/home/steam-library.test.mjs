@@ -21,7 +21,7 @@ function fixture(t) {
   stub('chown', 'echo "$*" >> "$log"');
   stub('mountpoint', 'if [[ $3 == "$nested" ]]; then exit 0; fi\nexit 32');
   stub('setpriv', '[[ $1 == --reuid=jesse && $2 == --regid=users && $3 == --init-groups && $4 == -- && -z $denied ]]\nshift 4\nexec "$@"');
-  const run = (record = `${device} ext4 / rw,noatime`, { nested = '', denied = '' } = {}) => spawnSync('bash',
+  const run = (record = `${device} xfs / rw,noatime`, { nested = '', denied = '' } = {}) => spawnSync('bash',
     [fileURLToPath(new URL('./steam-library.sh', import.meta.url))], {
       env: { ...process.env, PATH: `${base}:${process.env.PATH}`, mount, device, record, log, nested, denied },
       encoding: 'utf8',
@@ -45,8 +45,8 @@ test('creates once on the selected SSD and preserves existing games and settings
 
 test('missing, wrong, nested, read-only and noexec mounts leave no fallback directory', (t) => {
   const { device, library, log, run } = fixture(t);
-  for (const record of ['', 'other ext4 / rw', `${device} ext4 /sub rw`, `${device} btrfs / rw`,
-    `${device} ext4 / ro`, `${device} ext4 / rw,noexec`, `${device} ext4 / rw\nother ext4 / rw`]) {
+  for (const record of ['', 'other xfs / rw', `${device} xfs /sub rw`, `${device} btrfs / rw`, `${device} ext4 / rw`,
+    `${device} xfs / ro`, `${device} xfs / rw,noexec`, `${device} xfs / rw\nother xfs / rw`]) {
     assert.notEqual(run(record).status, 0, record);
     assert(!existsSync(library) && !existsSync(log));
   }

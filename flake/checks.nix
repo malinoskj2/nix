@@ -214,7 +214,7 @@
             local-models-activation =
               let
                 home = evalHomeModules {
-                  extraSpecialArgs.osConfig = import ../hosts/home/scratch-ssd.nix;
+                  extraSpecialArgs.osConfig = import ../hosts/home/scratch-ssd.nix { inherit pkgs; };
                   modules = [ ../users/jesse/profiles/home/local-models.nix ];
                 };
               in
