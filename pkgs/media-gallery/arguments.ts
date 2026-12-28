@@ -5,11 +5,11 @@ import type { Status } from './manifest.ts';
 
 const commands = ['init', 'batch', 'add', 'mark', 'edit', 'remove', 'section', 'list', 'serve', 'url', 'stop', 'hub',
   'review-submit', 'review-result', 'review-access', '_run', 'review-ticket', 'review-notify', 'link', 'feedback-result',
-  'feedback-notify'] as const;
+  'feedback-notify', 'audit', '_orca'] as const;
 type Command = typeof commands[number];
 type Scope = 'main' | Command;
 type Option = 'caption' | 'note' | 'ask' | 'section' | Status | 'dir' | 'title' | 'section-note' | 'all' | 'local' | 'port' | 'bind' | 'url' | 'discover'
-  | 'generation' | 'model' | 'prompt' | 'seed' | 'gallery';
+  | 'generation' | 'model' | 'prompt' | 'seed' | 'gallery' | 'archive';
 
 interface OptionSpec {
   name: Option;
@@ -65,7 +65,8 @@ const specs: Record<Scope, Spec> = {
   url: { summary: "print the gallery's URL" },
   stop: { summary: 'unpublish the gallery and stop any local server' },
   hub: { options: [value('port'), value('bind'), value('url', 'public base URL (default: http://<LAN address>:<port>)'),
-    value('discover', 'register galleries found under these roots')], summary: 'serve every registered gallery (the long-running host service)' },
+    value('discover', 'serve only galleries under these roots, and register the ones found there'),
+    value('archive', 'where projects keep archived files, as <day>/<original path>')], summary: 'serve every registered gallery (the long-running host service)' },
   'review-submit': { positional: { name: 'file', min: 0, max: 1, text: 'JSON submission (default: stdin)' },
     summary: 'publish a durable review round and print its receipt' },
   'review-result': { positional: { name: 'receipt', min: 1, max: 1 }, summary: 'read the decision for a review round' },
@@ -76,6 +77,9 @@ const specs: Record<Scope, Spec> = {
   link: { summary: "link the gallery to this dispatch's publisher ticket so the human can send feedback to you" },
   'feedback-result': { positional: { name: 'feedback', min: 1, max: 1 }, summary: 'read feedback sent from a linked gallery' },
   'feedback-notify': { summary: 'resume gallery feedback notifications in the linked Orca dispatch' },
+  audit: { options: [value('discover', "the hub's roots"), value('archive', "the hub's archive")],
+    summary: 'list registered galleries and items that point outside the given roots, without changing or serving anything' },
+  _orca: {},
   _run: { options: [{ ...value('port'), required: true }] },
 };
 
@@ -134,7 +138,7 @@ function page(scope: Scope): HelpPage {
   };
 }
 
-interface Parsed {
+export interface Parsed {
   command: Command;
   directory: string | undefined;
   values: Partial<Record<Option, string>>;

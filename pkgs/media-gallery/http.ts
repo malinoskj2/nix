@@ -1,5 +1,4 @@
-import { constants } from 'node:fs';
-import { open, readFile, realpath } from 'node:fs/promises';
+import { open, readFile } from 'node:fs/promises';
 import type { FileHandle } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import type { IncomingMessage, RequestListener, Server, ServerResponse } from 'node:http';
@@ -7,16 +6,17 @@ import { createServer as createTlsServer } from 'node:https';
 import type { Server as TlsServer, ServerOptions } from 'node:https';
 import { basename, join } from 'node:path';
 import { pipeline } from 'node:stream/promises';
+import type { OpenedFile } from './approval.ts';
 import { config } from './config.ts';
 import { feedbackLink } from './feedback.ts';
 import { errorHtml, installRequestRejection, unsupportedBody, unsupportedMessage } from './http-rejection.ts';
 import { json } from './json.ts';
-import { hasCode, isFile, registered, registeredGalleries, sha1 } from './manifest.ts';
-import type { Gallery } from './manifest.ts';
+import { hasCode, registered, registeredGalleries, sha1 } from './manifest.ts';
+import type { Gallery, Kind } from './manifest.ts';
 import { contentType, Thumbnails } from './media.ts';
-import { isPrivateReviewPath } from './review-access.ts';
 import { ReviewRoutes } from './review-http.ts';
 import { reviewIndex } from './reviews.ts';
+import { openMedia } from './served-media.ts';
 
 export function parseRange(header: string | undefined, size: number): [number, number] | undefined {
   if (header === undefined) return undefined;
@@ -68,7 +68,7 @@ const html = 'text/html; charset=utf-8';
 interface FileOptions {
   type?: string;
   attachment?: boolean;
-  visibility?: 'legacy' | 'review';
+  untrusted?: boolean;
 }
 
 export class Response {
@@ -121,17 +121,16 @@ export class Response {
   }
 
   async file(path: string, options: FileOptions = {}): Promise<void> {
-    const handle = await open(path, constants.O_RDONLY | constants.O_NONBLOCK);
+    const handle = await open(path);
     try {
-      const file = await handle.stat();
-      if (!file.isFile() || (options.visibility === 'legacy' && isPrivateReviewPath(await realpath(`/proc/self/fd/${handle.fd}`)))) {
-        this.error(404, 'not found');
-        return;
-      }
-      await this.#sendFile({ handle, path, size: file.size, options });
+      await this.#sendFile({ handle, path, size: (await handle.stat()).size, options });
     } finally {
       await handle.close();
     }
+  }
+
+  async media({ handle, path, stat }: OpenedFile, options: Omit<FileOptions, 'untrusted'> = {}): Promise<void> {
+    await this.#sendFile({ handle, path, size: Number(stat.size), options: { ...options, untrusted: true } });
   }
 
   async #sendFile({ handle, path, size, options }: { handle: FileHandle; path: string; size: number; options: FileOptions }): Promise<void> {
@@ -150,7 +149,7 @@ export class Response {
       'Accept-Ranges': 'bytes',
       'Cache-Control': 'private, max-age=86400',
     };
-    if (options.visibility !== undefined) {
+    if (options.untrusted === true) {
       headers['Content-Security-Policy'] = "sandbox; default-src 'none'";
       headers['X-Content-Type-Options'] = 'nosniff';
     }
@@ -183,25 +182,34 @@ interface Request {
   readonly reviewOrigin?: string | undefined;
 }
 
+async function sendThumbnail(gallery: Gallery, source: { media: OpenedFile; kind: Kind }, response: Response, thumbs: Thumbnails): Promise<void> {
+  const path = await thumbs.get(gallery.thumbs, source.media, source.kind);
+  const thumb = path === undefined ? undefined : await openMedia(path);
+  if (thumb === undefined) {
+    response.error(404, 'no thumbnail');
+    return;
+  }
+  try {
+    await response.media(thumb, { type: 'image/jpeg' });
+  } finally {
+    await thumb.handle.close();
+  }
+}
+
 async function sendItem(gallery: Gallery, target: { id: string; kind: 'media' | 'thumb' }, request: Request, thumbs: Thumbnails): Promise<void> {
   const { response, query } = request;
   const item = gallery.read().items.find(entry => entry.id === target.id);
-  if (!item || !isFile(item.path)) {
+  const media = item && await openMedia(item.path, gallery.folder);
+  if (!media) {
     response.error(404, 'not found');
     return;
   }
-  const path = await realpath(item.path);
-  if (isPrivateReviewPath(path)) {
-    response.error(404, 'not found');
-    return;
+  try {
+    if (target.kind === 'thumb') await sendThumbnail(gallery, { media, kind: item.kind }, response, thumbs);
+    else await response.media(media, { attachment: query.getAll('dl').some(value => value.length > 0) });
+  } finally {
+    await media.handle.close();
   }
-  if (target.kind === 'media') {
-    await response.file(path, { attachment: query.getAll('dl').some(value => value.length > 0), visibility: 'legacy' });
-    return;
-  }
-  const thumb = await thumbs.get(gallery, { ...item, path });
-  if (thumb !== undefined) await response.file(thumb, { type: 'image/jpeg', visibility: 'legacy' });
-  else response.error(404, 'no thumbnail');
 }
 
 async function galleryPage(name: string | undefined, response: Response): Promise<boolean> {

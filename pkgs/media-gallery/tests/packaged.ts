@@ -12,13 +12,14 @@ void test('the installed wrapper admits and serves mailcap image and video types
   delete f.env['MEDIA_GALLERY_FONTS'];
   f.env['MEDIA_GALLERY_MIME_TYPES'] = join(f.root, 'absent-mime.types');
   const types = [
-    ['animation.apng', 'image/vnd.mozilla.apng'], ['photo.jxl', 'image/jxl'],
-    ['photo.jp2', 'image/jp2'], ['video.3gp', 'video/3gpp'], ['photo.avci', 'image/avci'], ['video.m4v', 'video/mp4'],
+    ['animation.apng', 'image/vnd.mozilla.apng', '\x89PNG\r\n\x1a\n'], ['photo.jxl', 'image/jxl', '\xff\x0a'],
+    ['photo.jp2', 'image/jp2', '\0\0\0\x0cjP  \r\n\x87\n'], ['video.3gp', 'video/3gpp', '\0\0\0\x18ftyp3gp4'],
+    ['photo.avci', 'image/avci', '\0\0\0\x18ftypavci'], ['video.m4v', 'video/mp4', '\0\0\0\x18ftypM4V '],
   ] as const;
   const paths = [];
-  for (const [name] of types) {
+  for (const [name, , signature] of types) {
     const path = join(f.root, name);
-    await writeFile(path, name);
+    await writeFile(path, signature + name, 'latin1');
     paths.push(path);
   }
   const port = await reservePort();
@@ -29,12 +30,12 @@ void test('the installed wrapper admits and serves mailcap image and video types
     assert.equal(added.code, 0, added.stderr);
     const start = await cli(f, ['serve', '--local', '--port', String(port)], { binary });
     assert.equal(start.code, 0, start.stderr);
-    for (const [index, [name, type]] of types.entries()) {
+    for (const [index, [name, type, signature]] of types.entries()) {
       const media = await get(base, `/media/${index + 1}`);
       assert.equal(media.status, 200);
       assert.equal(media.headers['server'], 'media-gallery Python/3.13.17');
       assert.equal(media.headers['content-type'], type);
-      assert.equal(media.body.toString(), name);
+      assert.equal(media.body.toString('latin1'), signature + name);
     }
     assert.match((await get(base, '/')).body.toString(), /<title>/u);
     const font = await get(base, '/fonts/newsreader-latin-opsz-normal.woff2');

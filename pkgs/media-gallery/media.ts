@@ -1,18 +1,31 @@
-import { execFile, execFileSync } from 'node:child_process';
+import { execFile, execFileSync, spawn } from 'node:child_process';
 import { readFileSync } from 'node:fs';
-import { mkdir, rename, rm, stat } from 'node:fs/promises';
-import { basename, extname, join } from 'node:path';
+import { mkdir, open, readdir, rename, rm, stat } from 'node:fs/promises';
+import { basename, dirname, extname, join } from 'node:path';
+import type { OpenedFile } from './approval.ts';
 import { config, GalleryError } from './config.ts';
 import { expandUser, isFile, isRecord, isSystemError, resolvedPath, sha1 } from './manifest.ts';
-import type { Gallery, Item, Kind, MediaInfo } from './manifest.ts';
+import type { Kind, MediaInfo } from './manifest.ts';
 
-async function runThumbnail(args: string[], signal: AbortSignal): Promise<void> {
-  return new Promise((done, fail) => {
-    execFile('ffmpeg', args, { signal, timeout: 60_000, killSignal: 'SIGKILL' }, error => {
-      if (error) fail(new Error('ffmpeg thumbnail generation failed', { cause: error }));
-      else done();
+// ffmpeg gets the checked file as its descriptor 3 and may open nothing else, so neither a changed path nor a
+// reference inside the file can lead it to another one.
+async function runThumbnail({ handle }: OpenedFile, { seek, target }: { seek: string[]; target: string }, signal: AbortSignal): Promise<void> {
+  const source = await open(`/proc/self/fd/${handle.fd}`);
+  try {
+    await new Promise<void>((done, fail) => {
+      const child = spawn('ffmpeg', [
+        '-nostdin', '-v', 'error', '-y', '-threads', '2', ...seek, '-protocol_whitelist', 'fd', '-fd', '3', '-i', 'fd:',
+        '-frames:v', '1', '-vf', "scale='min(640,iw)':-2", '-q:v', '5', target,
+      ], { signal, timeout: 60_000, killSignal: 'SIGKILL', stdio: ['ignore', 'ignore', 'ignore', source.fd] });
+      child.once('error', error => { fail(new Error('ffmpeg thumbnail generation failed', { cause: error })); });
+      child.once('close', code => {
+        if (code === 0) done();
+        else fail(new Error('ffmpeg thumbnail generation failed'));
+      });
     });
-  });
+  } finally {
+    await source.close();
+  }
 }
 
 const explicitTypes = new Map([
@@ -158,13 +171,12 @@ export class Thumbnails {
     this.#shutdown.abort();
   }
 
-  async get(gallery: Gallery, item: Item): Promise<string | undefined> {
-    const file = await stat(item.path, { bigint: true });
-    const key = sha1(`${item.path}\0${file.mtimeNs}\0${file.size}`);
-    const target = join(gallery.thumbs, `${key}.jpg`);
+  async get(directory: string, file: OpenedFile, kind: Kind): Promise<string | undefined> {
+    const key = sha1(`${file.path}\0${file.stat.mtimeNs}\0${file.stat.size}`);
+    const target = join(directory, `${key}.jpg`);
     const pending = this.#pending.get(target);
     if (pending) return pending;
-    const job = this.#generate(gallery, item, target, key);
+    const job = this.#generate(file, kind, target);
     this.#pending.set(target, job);
     try {
       return await job;
@@ -173,24 +185,21 @@ export class Thumbnails {
     }
   }
 
-  async #generate(gallery: Gallery, item: Item, target: string, key: string): Promise<string | undefined> {
+  async #generate(file: OpenedFile, kind: Kind, target: string): Promise<string | undefined> {
     if (await fileSize(target) !== undefined) return target;
     if (this.#active < 3) this.#active += 1;
     else await new Promise<void>(ready => { this.#waiting.push(ready); });
 
-    const part = join(gallery.thumbs, `${key}.${process.pid}.part.jpg`);
+    const part = `${target.slice(0, -'.jpg'.length)}.${process.pid}.part.jpg`;
     const { signal } = this.#shutdown;
     try {
       if (await fileSize(target) !== undefined) return target;
-      await mkdir(gallery.thumbs, { recursive: true });
-      const seeks = item.kind === 'video' ? [['-ss', '1'], []] : [[]];
+      await mkdir(dirname(target), { recursive: true });
+      const seeks = kind === 'video' ? [['-ss', '1'], []] : [[]];
       for (const seek of seeks) {
         if (signal.aborted) return undefined;
         try {
-          await runThumbnail([
-            '-nostdin', '-v', 'error', '-y', '-threads', '2', ...seek, '-i', item.path, '-frames:v', '1',
-            '-vf', "scale='min(640,iw)':-2", '-q:v', '5', part,
-          ], signal);
+          await runThumbnail(file, { seek, target: part }, signal);
         } catch {
           continue;
         }
@@ -205,6 +214,28 @@ export class Thumbnails {
       if (ready) ready();
       else this.#active -= 1;
       await rm(part, { force: true });
+    }
+  }
+}
+
+const thumbnailAge = 30 * 24 * 60 * 60_000;
+
+// The hub's thumbnails outlive the galleries they came from, so nothing else removes them.
+export async function pruneThumbnails(directory: string, now = Date.now()): Promise<void> {
+  let names: string[];
+  try {
+    names = await readdir(directory);
+  } catch (error) {
+    if (isSystemError(error)) return;
+    throw error;
+  }
+  for (const name of names) {
+    if (!/^[0-9a-f]{40}(?:\.\d+\.part)?\.jpg$/u.test(name)) continue;
+    const path = join(directory, name);
+    try {
+      if (now - (await stat(path)).mtimeMs > thumbnailAge) await rm(path, { force: true });
+    } catch (error) {
+      if (!isSystemError(error)) throw error;
     }
   }
 }

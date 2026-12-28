@@ -1,11 +1,13 @@
 import { execFileSync, spawnSync } from 'node:child_process';
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import {
   closeSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, readlinkSync, realpathSync,
   renameSync, rmSync, statSync, writeFileSync,
 } from 'node:fs';
 import { homedir } from 'node:os';
 import { basename, dirname, isAbsolute, join, resolve } from 'node:path';
+import { approvedFolder, checkedStat, readChecked } from './approval.ts';
+import type { ApprovedFolder } from './approval.ts';
 import { config } from './config.ts';
 import { storedGeneration } from './generation.ts';
 import type { StoredGeneration } from './generation.ts';
@@ -83,6 +85,14 @@ export function isStatus(value: unknown): value is Status {
 
 export function readJson(path: string): unknown {
   return parseJson(readFileSync(path, 'utf8'));
+}
+
+// Sandboxes can write beside these files, so a fixed temporary name could be a symlink they planted.
+export function replaceFile(path: string, content: string): void {
+  mkdirSync(dirname(path), { recursive: true });
+  const temp = join(dirname(path), `.${basename(path)}.${randomUUID()}.tmp`);
+  writeFileSync(temp, content, { flag: 'wx' });
+  renameSync(temp, path);
 }
 
 export function hasCode(error: unknown, code: string): boolean {
@@ -219,13 +229,16 @@ export class Gallery {
   readonly serverFile: string;
   readonly lockFile: string;
   readonly thumbs: string;
+  // Set on the hub, whose galleries come from sandboxes. Without it the gallery is the caller's own.
+  readonly folder: ApprovedFolder | undefined;
 
-  constructor(root: string) {
+  constructor(root: string, folder?: ApprovedFolder) {
     this.root = resolvedPath(root);
+    this.folder = folder;
     this.manifest = join(this.root, 'gallery.json');
     this.serverFile = join(this.root, 'server.json');
     this.lockFile = join(this.root, '.lock');
-    this.thumbs = join(this.root, '.thumbs');
+    this.thumbs = folder ? config.thumbs : join(this.root, '.thumbs');
   }
 
   get slug(): string {
@@ -243,20 +256,35 @@ export class Gallery {
     } catch (error) {
       if (!hasCode(error, 'ENOENT')) throw error;
     }
-    mkdirSync(dirname(entry), { recursive: true });
-    const temp = join(dirname(entry), `.${basename(entry)}.${process.pid}.tmp`);
-    writeFileSync(temp, content);
-    renameSync(temp, entry);
+    replaceFile(entry, content);
   }
 
   unregister(): void {
     rmSync(registryEntry(this.slug), { force: true });
   }
 
+  // The size and mtime of an item's file, or undefined when it is missing or the gallery may not show it.
+  itemStat(item: Item): { mtimeNs: bigint; size: bigint } | undefined {
+    if (this.folder) return checkedStat(item.path, this.folder);
+    try {
+      return statSync(item.path, { bigint: true });
+    } catch (error) {
+      if (isSystemError(error)) return undefined;
+      throw error;
+    }
+  }
+
+  #manifestJson(): unknown {
+    if (!this.folder) return readJson(this.manifest);
+    const text = readChecked(this.manifest, this.folder);
+    if (text === undefined) throw new Error(`unreadable gallery manifest: ${this.manifest}`);
+    return parseJson(text);
+  }
+
   read(): Manifest {
     let data: unknown;
     try {
-      data = readJson(this.manifest);
+      data = this.#manifestJson();
     } catch (error) {
       if (hasCode(error, 'ENOENT')) return emptyManifest(`${basename(repoRoot(dirname(this.root)))} gallery`);
       throw error;
@@ -289,7 +317,7 @@ export class Gallery {
   view(): GalleryView {
     const data = this.read();
     const { title, batches, created, updated, sections, items } = data;
-    const view = { title, batches, created, updated, sections, items: items.map(viewItem) };
+    const view = { title, batches, created, updated, sections, items: items.map(item => viewItem(item, this.itemStat(item))) };
     copyNumbers(data, view);
     return view;
   }
@@ -305,18 +333,14 @@ export function revision(mtimeNs: bigint, size: bigint): string {
   return `${Number(mtimeNs)}-${size}`;
 }
 
-function viewItem(item: Item): ItemView {
+function viewItem(item: Item, stat: { mtimeNs: bigint; size: bigint } | undefined): ItemView {
   const { id, kind, section, status, caption, note, ask, added, batch, history, width, height, duration, generation } = item;
   const name = basename(item.path);
   const entry = { id, kind, section: section ?? null, status, caption: caption ?? null, note: note ?? null,
     ask: ask ?? null, added: added ?? null, batch, history, width, height, duration, ...storedGeneration(generation, `item ${id}`) };
-  let view: ItemView;
-  try {
-    const stat = statSync(item.path, { bigint: true });
-    view = { ...entry, added: added ?? Number(stat.mtimeNs / 1000n) / 1e6, name, size: Number(stat.size), v: stat.mtimeNs, missing: false };
-  } catch {
-    view = { ...entry, name, size: null, v: 0, missing: true };
-  }
+  const view: ItemView = stat
+    ? { ...entry, added: added ?? Number(stat.mtimeNs / 1000n) / 1e6, name, size: Number(stat.size), v: stat.mtimeNs, missing: false }
+    : { ...entry, name, size: null, v: 0, missing: true };
   copyNumbers(item, view);
   if (added === undefined && view.added !== null) setFloat(view, 'added');
   return view;
@@ -338,10 +362,14 @@ export function registerIfPossible(gallery: Gallery): void {
 export function registered(slug: string): Gallery | undefined {
   if (!/^[\w.-]+$/u.test(slug)) return undefined;
   try {
-    const entry = readJson(registryEntry(slug));
+    const text = readChecked(registryEntry(slug));
+    const entry = text === undefined ? undefined : parseJson(text);
     if (!isRecord(entry) || typeof entry['dir'] !== 'string') return undefined;
-    const gallery = new Gallery(entry['dir']);
-    if (gallery.slug === slug && isFile(gallery.manifest)) return gallery;
+    const root = resolvedPath(entry['dir']);
+    const folder = approvedFolder(root);
+    if (!folder) return undefined;
+    const gallery = new Gallery(root, folder);
+    if (gallery.slug === slug && checkedStat(gallery.manifest, folder)) return gallery;
   } catch (error) {
     if (!isSystemError(error) && !(error instanceof SyntaxError)) throw error;
   }

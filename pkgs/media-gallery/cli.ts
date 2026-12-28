@@ -1,22 +1,27 @@
 import { join } from 'node:path';
 import { parseArguments, UsageError } from './arguments.ts';
+import type { Parsed } from './arguments.ts';
 import { add, batch, edit, generationOption, init, list, mark, remove, section } from './commands.ts';
+import { audit } from './audit.ts';
 import { config, GalleryError } from './config.ts';
 import { Gallery, repoRoot } from './manifest.ts';
+import { answerLookup } from './orca-lookup.ts';
 import { hintUrl, printUrl, runHub, runLocal, serve, stop } from './publishing.ts';
 import {
   feedbackNotifyCommand, linkCommand, notifyCommand, printFeedbackResult, printPublisherTicket, printReviewAccess, printReviewResult, submitCommand,
 } from './review-cli.ts';
 
-async function main(): Promise<void> {
-  const parsed = parseArguments(process.argv.slice(2));
-  if (parsed.kind === 'help') {
-    process.stdout.write(parsed.text);
+async function run({ command, directory, values, flags, positionals, port, status, discover }: Parsed): Promise<void> {
+  if (command === 'hub') {
+    await runHub({ bind: values.bind ?? '0.0.0.0', port: port ?? 8070, url: values.url, roots: discover, archive: values.archive });
     return;
   }
-  const { command, directory, values, flags, positionals, port, status, discover } = parsed.args;
-  if (command === 'hub') {
-    await runHub({ bind: values.bind ?? '0.0.0.0', port: port ?? 8070, url: values.url, roots: discover });
+  if (command === 'audit') {
+    audit(discover, values.archive);
+    return;
+  }
+  if (command === '_orca') {
+    await answerLookup();
     return;
   }
   if (command === 'review-submit') {
@@ -99,7 +104,9 @@ async function main(): Promise<void> {
 }
 
 try {
-  await main();
+  const parsed = parseArguments(process.argv.slice(2));
+  if (parsed.kind === 'help') process.stdout.write(parsed.text);
+  else await run(parsed.args);
 } catch (error) {
   if (error instanceof UsageError) {
     process.stderr.write(`${error.message}\n`);

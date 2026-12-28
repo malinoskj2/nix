@@ -21,7 +21,10 @@ function columns(): number {
 export const config = {
   registry: nonEmpty(process.env['MEDIA_GALLERY_REGISTRY']) ?? join(homeState, 'media-gallery'),
   reviewState,
+  // The hub's own, since it can't write to the galleries it serves.
+  thumbs: nonEmpty(process.env['MEDIA_GALLERY_THUMBS']) ?? join(homedir(), '.cache/media-gallery'),
   reviewOrca: nonEmpty(process.env['MEDIA_GALLERY_REVIEW_ORCA']) ?? 'orca-ide',
+  reviewSocket: nonEmpty(process.env['MEDIA_GALLERY_REVIEW_SOCKET']),
   workerOrca: nonEmpty(process.env['ORCA_CLI_COMMAND']),
   reviewTicket: nonEmpty(process.env['MEDIA_GALLERY_REVIEW_TICKET']),
   reviewOrigin: nonEmpty(process.env['MEDIA_GALLERY_REVIEW_ORIGIN']),

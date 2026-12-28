@@ -16,7 +16,7 @@ async function cacheName(path: string): Promise<string> {
 
 void test('real image and 0.125-second video produce JPEGs and use legacy cache keys', async t => {
   const f = await fixture(t);
-  const image = join(f.root, 'sample.ppm');
+  const image = join(f.root, 'project/sample.ppm');
   await writeFile(image, ppm);
   await runTool('ffmpeg', ['-v', 'error', '-y', '-f', 'lavfi', '-i', 'color=red:s=16x16:r=8:d=0.125',
     '-c:v', 'mpeg4', '-threads', '1', f.mp4]);
@@ -32,7 +32,7 @@ void test('real image and 0.125-second video produce JPEGs and use legacy cache 
     assert.equal(reply.status, 200);
     assert.equal(reply.headers['content-type'], 'image/jpeg');
     assert.deepEqual(reply.body.subarray(0, 3), jpeg);
-    assert.deepEqual(reply.body, await readFile(join(gallery.thumbs, await cacheName(path))));
+    assert.deepEqual(reply.body, await readFile(join(f.root, 'thumbs', await cacheName(path))));
     assert.deepEqual((await get(base, prefix + id)).body, reply.body);
   }
   const before = await cacheName(image);
@@ -40,14 +40,14 @@ void test('real image and 0.125-second video produce JPEGs and use legacy cache 
   const after = await cacheName(image);
   assert.notEqual(after, before);
   assert.equal((await get(base, `${prefix}1`)).status, 200);
-  assert.ok((await readdir(gallery.thumbs)).includes(after));
+  assert.ok((await readdir(join(f.root, 'thumbs'))).includes(after));
 });
 
 void test('thumbnail generation caps blocked work at three, coalesces duplicates and leaves the API responsive', async t => {
   const f = await fixture(t);
   const paths = [];
   for (let index = 1; index <= 5; index += 1) {
-    const path = join(f.root, `sample-${index}.ppm`);
+    const path = join(f.root, `project/sample-${index}.ppm`);
     await writeFile(path, ppm);
     paths.push(path);
   }
