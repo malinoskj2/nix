@@ -283,6 +283,7 @@ stdenv.mkDerivation (finalAttrs: {
     ./worker-handoff.patch
     ./bot-group-chat-guidance.patch
     ./bot-group-natural-reply-target.patch
+    ./bot-group-natural-recipient.patch
   ];
 
   postPatch = ''
@@ -659,6 +660,7 @@ stdenv.mkDerivation (finalAttrs: {
         src/main/bots/nix-bot-group-natural-participation.test.ts \
         src/main/bots/nix-bot-group-participation-history-store.test.ts \
         src/main/bots/nix-bot-group-natural-participation-history.test.ts \
+        src/main/bots/nix-bot-group-natural-recipient.test.ts \
         src/main/bots/nix-bot-group-natural-reply-budget.test.ts \
         src/main/bots/nix-bot-group-natural-voluntary.test.ts \
         src/main/bots/nix-bot-group-natural-unavailable.test.ts \

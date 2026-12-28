@@ -971,7 +971,17 @@ Treat a bump as a hardware change and test it on the device.
   member, or asks for a number of replies still opens to bids. When the target can't take its
   turn, or its turn fails, the post opens to bids once. A target that stays silent or is stopped
   has answered for itself, so nobody else is asked. The `botGroups.naturalCycle` span has
-  `replyTarget` (`named` or `quoted`) and `replyTargetFellBack`. Rebase
+  `replyTarget` (`named` or `quoted`) and `replyTargetFellBack`.
+  Rebase
+  [`bot-group-natural-recipient.patch`](../pkgs/orca-ade/bot-group-natural-recipient.patch)
+  after `bot-group-chat-guidance.patch`. A bid also says who the post is for, in the same
+  call: `recipient` (a member's name, `open` or `ambiguous`) and `confidence` (0 to 100). A bid without
+  them, or with a malformed one, still counts on the rest. The coordinator only uses
+  `recipient` to order bids of equal interest: the bot that says the post is for itself first,
+  one that says it is for another member last, and among several that each claim it, the one
+  that spoke last. The `botGroups.naturalBid` span has `recipient`
+  (a bot ID, `open` or `ambiguous`) and `recipientConfidence`; `PARTICIPATION.md` has neither,
+  so dropping the patch loses no history. Rebase
   [`worker-auto-name.patch`](../pkgs/orca-ade/worker-auto-name.patch) after
   `bot-group-natural-reply-request.patch`.
   Source Control AI tokenizes `agentCmdOverrides` without shell expansion, so

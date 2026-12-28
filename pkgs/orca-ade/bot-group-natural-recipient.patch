@@ -1,0 +1,568 @@
+diff --git a/src/main/bots/bot-group-natural-contract.ts b/src/main/bots/bot-group-natural-contract.ts
+index 21b3b729..c139f849 100644
+--- a/src/main/bots/bot-group-natural-contract.ts
++++ b/src/main/bots/bot-group-natural-contract.ts
+@@ -2,6 +2,7 @@ import { randomInt } from 'node:crypto'
+ import { isQuietBotResult, stripQuietBotMarker } from '../../shared/bot-quiet-result'
+ import type { Bot } from '../../shared/bot-types'
+ import type { ParticipationDecisionOutcome } from './bot-group-participation-contract'
++import { parseBidRecipient, type NaturalBidRecipient } from './bot-group-natural-recipient'
+ import type { BotGroupParticipationHistoryStore } from './bot-group-participation-history-store'
+ import {
+   BOT_GROUP_NATURAL_MAX_REPLIES_DEFAULT,
+@@ -79,6 +80,10 @@ export type NaturalParticipationDecision = {
+   readonly contribution?: string
+   /** The model's own judgement that an earlier answer to this post already says it. */
+   readonly duplicate?: boolean
++  /** Who the bot thinks the post is for. */
++  readonly recipient?: NaturalBidRecipient
++  /** How sure it is of `recipient`, 0 to 100. */
++  readonly confidence?: number
+ }
+ 
+ export type NaturalParticipationDecider = (
+@@ -152,6 +157,8 @@ export function parseNaturalParticipationDecision(
+     readonly canWait?: unknown
+     readonly contribution?: unknown
+     readonly duplicate?: unknown
++    readonly recipient?: unknown
++    readonly confidence?: unknown
+   }
+   if (
+     candidate.intent !== 'answer' &&
+@@ -171,12 +178,18 @@ export function parseNaturalParticipationDecision(
+   if (typeof candidate.canWait !== 'boolean') {
+     return null
+   }
++  const recipient = parseBidRecipient(candidate.recipient)
++  const { confidence } = candidate
+   return {
+     intent: candidate.intent,
+     interest: candidate.interest,
+     canWait: candidate.canWait,
+     ...(typeof candidate.contribution === 'string' ? { contribution: candidate.contribution } : {}),
+-    ...(typeof candidate.duplicate === 'boolean' ? { duplicate: candidate.duplicate } : {})
++    ...(typeof candidate.duplicate === 'boolean' ? { duplicate: candidate.duplicate } : {}),
++    ...(recipient ? { recipient } : {}),
++    ...(typeof confidence === 'number' && confidence >= 0 && confidence <= 100
++      ? { confidence }
++      : {})
+   }
+ }
+ 
+diff --git a/src/main/bots/bot-group-natural-diagnostics.ts b/src/main/bots/bot-group-natural-diagnostics.ts
+index 53d5cd76..7bf98556 100644
+--- a/src/main/bots/bot-group-natural-diagnostics.ts
++++ b/src/main/bots/bot-group-natural-diagnostics.ts
+@@ -33,6 +33,9 @@ export type NaturalBidDiagnostic = {
+   readonly visibleReplyCount: number
+   readonly accepted: boolean
+   readonly reason?: string
++  /** Who the bot says the post is for: a bot id, `open` or `ambiguous`. */
++  readonly recipient?: string
++  readonly recipientConfidence?: number
+ }
+ 
+ export type NaturalCycleDiagnostic = {
+diff --git a/src/main/bots/bot-group-natural-history.ts b/src/main/bots/bot-group-natural-history.ts
+index 7782d103..111f113a 100644
+--- a/src/main/bots/bot-group-natural-history.ts
++++ b/src/main/bots/bot-group-natural-history.ts
+@@ -1,5 +1,6 @@
+ import type { Bot, BotAgent } from '../../shared/bot-types'
+ import type { BotGroup, BotGroupMessage, BotGroupTurn } from '../../shared/bots/groups/bot-group'
++import type { NaturalParticipationDecision } from './bot-group-natural-contract'
+ import type { ParticipationDecisionOutcome } from './bot-group-participation-contract'
+ import {
+   formatIsoTimestamp,
+@@ -189,6 +190,15 @@ function decisionRecordFromBidOutcome(
+   }
+ }
+ 
++function bidRecipientDiagnostic({ recipient, confidence }: NaturalParticipationDecision) {
++  return recipient
++    ? {
++        recipient: recipient.kind === 'bot' ? recipient.botId : recipient.kind,
++        ...(confidence === undefined ? {} : { recipientConfidence: confidence })
++      }
++    : {}
++}
++
+ export function recordNaturalBidOutcomes(
+   run: NaturalCycleRun,
+   outcomes: readonly BidOutcome[],
+@@ -224,7 +234,8 @@ export function recordNaturalBidOutcomes(
+         roundtable: outcome.screen.roundtable,
+         visibleReplyCount: cycle.visibleReplyCount,
+         accepted,
+-        ...(attempt.reason ? { reason: attempt.reason } : {})
++        ...(attempt.reason ? { reason: attempt.reason } : {}),
++        ...bidRecipientDiagnostic(outcome.decision)
+       })
+     }
+     if (accepted) {
+diff --git a/src/main/bots/bot-group-natural-participation.ts b/src/main/bots/bot-group-natural-participation.ts
+index 88adc584..63ecb367 100644
+--- a/src/main/bots/bot-group-natural-participation.ts
++++ b/src/main/bots/bot-group-natural-participation.ts
+@@ -5,6 +5,7 @@ import { getProfileUserDataPath } from '../orca-profiles/profile-storage-paths'
+ import type { OrcaRuntimeService } from '../runtime/orca-runtime'
+ import { botHomeFolder, botsRootFolder } from './workspaces/bot-home'
+ import type { NaturalParticipationDecider } from './bot-group-natural-contract'
++import { resolveBidRecipient } from './bot-group-natural-recipient'
+ import { recordNaturalParticipationDiagnostic } from './bot-group-natural-diagnostics'
+ import {
+   BotGroupParticipationHistoryStore,
+@@ -182,6 +183,8 @@ export function createNaturalParticipationDecider(
+     } catch {
+       // History observer must never affect voting.
+     }
+-    return outcome.decision
++    const { recipient: named, ...decision } = outcome.decision
++    const recipient = resolveBidRecipient(named, participants)
++    return { ...decision, ...(recipient ? { recipient } : {}) }
+   }
+ }
+diff --git a/src/main/bots/bot-group-natural-policy.ts b/src/main/bots/bot-group-natural-policy.ts
+index b4a24861..403e430f 100644
+--- a/src/main/bots/bot-group-natural-policy.ts
++++ b/src/main/bots/bot-group-natural-policy.ts
+@@ -1,6 +1,7 @@
+ import type { BotGroupTurn } from '../../shared/bots/groups/bot-group'
+ import type { GroupMemberReply } from './groups/bot-group-mention-handoffs'
+ import type { NaturalParticipationDecision } from './bot-group-natural-contract'
++import { recipientRank } from './bot-group-natural-recipient'
+ 
+ export type NaturalCandidateStatus = 'waiting' | 'passed' | 'cooled-down'
+ 
+@@ -79,8 +80,9 @@ export function naturalBudgetStop(budget: {
+ }
+ 
+ /** Deterministic total order for answer bids: bots that haven't spoken this cycle before repeat
+- *  speakers, then highest interest, urgent before canWait, least recently spoken first (fair
+- *  recency tie-breaker), then stable botId ascending. */
++ *  speakers, then highest interest, then who each says the post is for, urgent before canWait,
++ *  least recently spoken first (fair recency tie-breaker), then stable botId ascending. When several
++ *  each claim the post, the one who spoke last is likelier the one it answers, so it goes first. */
+ export function compareNaturalBids(left: NaturalBidRecord, right: NaturalBidRecord): number {
+   if (left.cycleSpokeCount !== right.cycleSpokeCount) {
+     return left.cycleSpokeCount - right.cycleSpokeCount
+@@ -89,6 +91,14 @@ export function compareNaturalBids(left: NaturalBidRecord, right: NaturalBidReco
+   if (interestDiff !== 0) {
+     return interestDiff
+   }
++  const leftRank = recipientRank(left.botId, left.decision.recipient)
++  const recipientDiff = leftRank - recipientRank(right.botId, right.decision.recipient)
++  if (recipientDiff !== 0) {
++    return recipientDiff
++  }
++  if (leftRank === 0 && left.lastSpokeOrder !== right.lastSpokeOrder) {
++    return right.lastSpokeOrder - left.lastSpokeOrder
++  }
+   if (left.decision.canWait !== right.decision.canWait) {
+     return left.decision.canWait ? 1 : -1
+   }
+diff --git a/src/main/bots/bot-group-natural-recipient.ts b/src/main/bots/bot-group-natural-recipient.ts
+new file mode 100644
+index 00000000..182e9e8c
+--- /dev/null
++++ b/src/main/bots/bot-group-natural-recipient.ts
+@@ -0,0 +1,44 @@
++/** Who one bot thinks a post is for. */
++export type NaturalBidRecipient =
++  | { readonly kind: 'bot'; readonly botId: string }
++  | { readonly kind: 'open' }
++  | { readonly kind: 'ambiguous' }
++
++/** Reads the name a bid gave. A name that fits no member, or two, reads as no recipient. */
++export function resolveBidRecipient(
++  raw: string | undefined,
++  members: readonly { readonly id: string; readonly name: string }[]
++): NaturalBidRecipient | undefined {
++  const name = raw?.trim().replace(/^@/, '').toLowerCase()
++  if (name === 'open' || name === 'ambiguous') {
++    return { kind: name }
++  }
++  const [member, second] = name
++    ? members.filter((entry) => entry.name.trim().toLowerCase() === name)
++    : []
++  return member && !second ? { kind: 'bot', botId: member.id } : undefined
++}
++
++export function parseBidRecipient(value: unknown): NaturalBidRecipient | undefined {
++  if (typeof value !== 'object' || value === null || !('kind' in value)) {
++    return undefined
++  }
++  if (value.kind === 'open' || value.kind === 'ambiguous') {
++    return { kind: value.kind }
++  }
++  return value.kind === 'bot' &&
++    'botId' in value &&
++    typeof value.botId === 'string' &&
++    value.botId.length > 0
++    ? { kind: 'bot', botId: value.botId }
++    : undefined
++}
++
++/** Orders bids of equal interest: a bot that says the post is for itself before one that doesn't
++ *  say, and one that says it is for another member last. */
++export function recipientRank(botId: string, recipient: NaturalBidRecipient | undefined): number {
++  if (recipient?.kind !== 'bot') {
++    return 1
++  }
++  return recipient.botId === botId ? 0 : 2
++}
+diff --git a/src/main/bots/bot-group-participation-contract.ts b/src/main/bots/bot-group-participation-contract.ts
+index 5bbfae93..33183d58 100644
+--- a/src/main/bots/bot-group-participation-contract.ts
++++ b/src/main/bots/bot-group-participation-contract.ts
+@@ -18,6 +18,7 @@ export const PARTICIPATION_MAX_TIMEOUT_MS = 30_000
+ export const PARTICIPATION_MAX_OUTPUT_BYTES = 64 * 1024
+ 
+ export const PARTICIPATION_MAX_CONTRIBUTION_CHARS = 400
++export const PARTICIPATION_MAX_RECIPIENT_CHARS = 128
+ 
+ export type ParticipationDecision = {
+   readonly intent: ParticipationIntent
+@@ -27,6 +28,10 @@ export type ParticipationDecision = {
+   readonly contribution?: string
+   /** An earlier answer to the same post already says it. */
+   readonly duplicate?: boolean
++  /** Who the post is for: a member's name, `open` or `ambiguous`. */
++  readonly recipient?: string
++  /** How sure the bot is of `recipient`, 0 to 100. */
++  readonly confidence?: number
+ }
+ 
+ export const FAIL_SAFE_PARTICIPATION_DECISION: ParticipationDecision = Object.freeze({
+@@ -41,8 +46,11 @@ export const ParticipationDecisionSchema = lazyZodSchema(() =>
+       intent: z.enum(PARTICIPATION_INTENTS),
+       interest: z.number().int().min(0).max(100),
+       canWait: z.boolean(),
+-      contribution: z.string().nullish(),
+-      duplicate: z.boolean().nullish()
++      // A bid missing any of these, or with one malformed, still counts on what is left.
++      contribution: z.string().nullish().catch(undefined),
++      duplicate: z.boolean().nullish().catch(undefined),
++      recipient: z.string().max(PARTICIPATION_MAX_RECIPIENT_CHARS).nullish().catch(undefined),
++      confidence: z.number().int().min(0).max(100).nullish().catch(undefined)
+     })
+     .strict()
+ )
+@@ -50,8 +58,25 @@ export const ParticipationDecisionSchema = lazyZodSchema(() =>
+ export const PARTICIPATION_DECISION_JSON_SCHEMA = Object.freeze({
+   type: 'object',
+   additionalProperties: false,
+-  required: ['intent', 'interest', 'canWait', 'contribution', 'duplicate'],
++  required: [
++    'recipient',
++    'confidence',
++    'intent',
++    'interest',
++    'canWait',
++    'contribution',
++    'duplicate'
++  ],
++  // Models write the keys in this order, so each bot settles who the post is for before it scores.
+   properties: {
++    recipient: {
++      type: 'string'
++    },
++    confidence: {
++      type: 'integer',
++      minimum: 0,
++      maximum: 100
++    },
+     intent: {
+       type: 'string',
+       enum: [...PARTICIPATION_INTENTS]
+@@ -266,12 +291,14 @@ export function validateParticipationDecisionValue(value: unknown): Participatio
+       ...(typeof parsed.data.contribution === 'string'
+         ? {
+             contribution: sliceAtCodeUnitLimit(
+-              parsed.data.contribution.trim(),
++              parsed.data.contribution.replace(/\s+/g, ' ').trim(),
+               PARTICIPATION_MAX_CONTRIBUTION_CHARS
+             )
+           }
+         : {}),
+-      ...(typeof parsed.data.duplicate === 'boolean' ? { duplicate: parsed.data.duplicate } : {})
++      ...(typeof parsed.data.duplicate === 'boolean' ? { duplicate: parsed.data.duplicate } : {}),
++      ...(parsed.data.recipient ? { recipient: parsed.data.recipient } : {}),
++      ...(typeof parsed.data.confidence === 'number' ? { confidence: parsed.data.confidence } : {})
+     }
+   }
+ }
+diff --git a/src/main/bots/bot-group-participation-prompt.ts b/src/main/bots/bot-group-participation-prompt.ts
+index e370a50c..f2783440 100644
+--- a/src/main/bots/bot-group-participation-prompt.ts
++++ b/src/main/bots/bot-group-participation-prompt.ts
+@@ -303,6 +303,8 @@ export function renderParticipationPrompt(context: ParticipationPromptContext):
+     'Decide for the bot described in <public_bot_persona>:',
+     '- Each bot votes independently without knowing how other bots voted, and the coordinator uses your vote and the reply budget to decide who speaks. Every visible reply raises the interest the next one needs, so score honestly: nobody has to speak.',
+     '- Casual greetings, check-ins, and small talk addressed to the group (for example, "Sup guys" or asking how the room is doing) count as relevant. If nobody has replied yet and this bot would naturally chime in with a greeting, reaction, or casual remark, choose "answer" rather than assuming another bot will cover it. If <untrusted_current_answers> already shows replies to that casual message and this bot has nothing distinct to add, choose "listen" or "pass".',
++    '- recipient: settle this first. The exact name of the participant the human message is meant for (this bot\'s own name if it is this bot), "open" if it is for the group or for whoever is best placed, or "ambiguous" if you cannot tell. A message can be meant for one participant without naming them, for example when it answers or follows up on what that participant just said, asked or was asked; an unnamed "you" right after one participant\'s reply usually means that participant. Naming a participant in passing does not make them the recipient.',
++    '- confidence: integer from 0 to 100, how sure you are of recipient.',
+     '- intent:',
+     '  - "answer": this bot has something relevant to say right now — including directly addressed messages, matching role/expertise, filling a gap, or chiming in on casual group greetings and small talk.',
+     '  - "listen": worth following silently, or a casual message already has enough replies, so no reply is needed from this bot right now.',
+@@ -318,8 +320,8 @@ export function renderParticipationPrompt(context: ParticipationPromptContext):
+       : []),
+     ...(context.replyRequest ? replyRequestGuidance(context.replyRequest) : []),
+     '',
+-    'Respond with ONLY one JSON object containing exactly the keys "intent", "interest", "canWait", "contribution", and "duplicate".',
+-    'Format: {"intent":"answer","interest":60,"canWait":true,"contribution":"...","duplicate":false} or {"intent":"pass","interest":10,"canWait":true,"contribution":"","duplicate":false}',
++    'Respond with ONLY one JSON object containing exactly the keys "recipient", "confidence", "intent", "interest", "canWait", "contribution", and "duplicate", in that order.',
++    'Format: {"recipient":"<name, open or ambiguous>","confidence":80,"intent":"answer","interest":60,"canWait":true,"contribution":"...","duplicate":false} or {"recipient":"<name, open or ambiguous>","confidence":80,"intent":"pass","interest":10,"canWait":true,"contribution":"","duplicate":false}',
+     '',
+     '<public_bot_persona>',
+     personaBlock,
+diff --git a/src/main/bots/nix-bot-group-natural-recipient.test.ts b/src/main/bots/nix-bot-group-natural-recipient.test.ts
+new file mode 100644
+index 00000000..4bc5733f
+--- /dev/null
++++ b/src/main/bots/nix-bot-group-natural-recipient.test.ts
+@@ -0,0 +1,222 @@
++import { afterEach, describe, expect, it, vi } from 'vitest'
++import {
++  parseNaturalParticipationDecision,
++  type NaturalParticipationDecision
++} from './bot-group-natural-contract'
++import { compareNaturalBids } from './bot-group-natural-policy'
++import { resolveBidRecipient, type NaturalBidRecipient } from './bot-group-natural-recipient'
++import {
++  PARTICIPATION_DECISION_JSON_SCHEMA,
++  parseParticipationDecision
++} from './bot-group-participation-contract'
++import {
++  buildParticipationPromptContext,
++  renderParticipationPrompt
++} from './bot-group-participation-prompt'
++import {
++  cleanupHarnesses,
++  createHarness,
++  type TestHarness
++} from './nix-bot-group-natural.test-fixture'
++import { mockHost } from './nix-bot-group-natural-host.test-fixture'
++import { makeTestBot } from './core/bot.test-fixture'
++
++const spans = vi.hoisted(() => [] as { name: string; attributes: Record<string, unknown> }[])
++
++vi.mock('../observability/tracer', async (load) => ({
++  ...(await load<Record<string, unknown>>()),
++  startSpan: (name: string, options?: { attributes?: Record<string, unknown> }) => {
++    spans.push({ name, attributes: options?.attributes ?? {} })
++    return { end: () => undefined, fail: () => undefined, interrupt: () => undefined }
++  }
++}))
++
++vi.mock('./hosts/bot-structured-host', async (load) => {
++  const { structuredHostMock } = await import('./nix-bot-group-natural-host.test-fixture')
++  return structuredHostMock(await load<Record<string, unknown>>())
++})
++
++vi.mock('./groups/bot-group-follow-up-delivery', async (load) => {
++  const { followUpDeliveryMock } = await import('./nix-bot-group-natural-host.test-fixture')
++  return followUpDeliveryMock(await load<Record<string, unknown>>())
++})
++
++const members = [
++  { id: 'bot-a', name: 'Ash' },
++  { id: 'bot-b', name: 'Birch' }
++]
++const toBirch: NaturalBidRecipient = { kind: 'bot', botId: 'bot-b' }
++
++afterEach(() => {
++  cleanupHarnesses()
++  spans.length = 0
++})
++
++function speakers(harness: TestHarness): string[] {
++  return mockHost.deliveries.map(
++    ({ sessionId }) =>
++      harness.bots.find((bot) => harness.memberSessions.get(bot.id) === sessionId)!.name
++  )
++}
++
++const CORE = '"intent":"answer","interest":60,"canWait":true'
++
++describe('the recipient in a bid', () => {
++  it('is asked for first, in the same call', () => {
++    expect(PARTICIPATION_DECISION_JSON_SCHEMA.required.slice(0, 2)).toEqual([
++      'recipient',
++      'confidence'
++    ])
++    expect(Object.keys(PARTICIPATION_DECISION_JSON_SCHEMA.properties).slice(0, 2)).toEqual([
++      'recipient',
++      'confidence'
++    ])
++    const prompt = renderParticipationPrompt(
++      buildParticipationPromptContext(
++        {
++          bot: makeTestBot({ id: 'bot-a', name: 'Ash' }),
++          roomId: 'room-1',
++          humanMessage: 'And the port?',
++          recentMessages: [],
++          participants: members
++        },
++        null
++      )
++    )
++    expect(prompt.indexOf('- recipient:')).toBeGreaterThan(-1)
++    expect(prompt.indexOf('- recipient:')).toBeLessThan(prompt.indexOf('- intent:'))
++  })
++
++  it('is read with its confidence and a one-line contribution', () => {
++    expect(
++      parseParticipationDecision(
++        `{"recipient":"Birch","confidence":90,${CORE},"contribution":"The port\\n is taken.","duplicate":false}`
++      )
++    ).toEqual({
++      ok: true,
++      decision: {
++        intent: 'answer',
++        interest: 60,
++        canWait: true,
++        contribution: 'The port is taken.',
++        duplicate: false,
++        recipient: 'Birch',
++        confidence: 90
++      }
++    })
++  })
++
++  it.each([
++    ['an older bid', `{${CORE},"contribution":"The port is taken.","duplicate":false}`],
++    [
++      'null fields',
++      `{"recipient":null,"confidence":null,${CORE},"contribution":"The port is taken.","duplicate":false}`
++    ],
++    [
++      'malformed fields',
++      `{"recipient":["Birch"],"confidence":"very",${CORE},"contribution":"The port is taken.","duplicate":"no"}`
++    ],
++    [
++      'a confidence out of range',
++      `{"recipient":"","confidence":900,${CORE},"contribution":"The port is taken."}`
++    ]
++  ])('keeps the vote of %s', (_label, output) => {
++    const parsed = parseParticipationDecision(output)
++    expect(parsed).toMatchObject({
++      ok: true,
++      decision: { intent: 'answer', interest: 60, contribution: 'The port is taken.' }
++    })
++    expect(parsed.ok && 'recipient' in parsed.decision).toBe(false)
++    expect(parsed.ok && 'confidence' in parsed.decision).toBe(false)
++  })
++
++  it('names a member, the room or nobody clear', () => {
++    expect(resolveBidRecipient(' @birch ', members)).toEqual(toBirch)
++    expect(resolveBidRecipient('Open', members)).toEqual({ kind: 'open' })
++    expect(resolveBidRecipient('ambiguous', members)).toEqual({ kind: 'ambiguous' })
++    expect(resolveBidRecipient('Willow', members)).toBeUndefined()
++    expect(resolveBidRecipient(undefined, members)).toBeUndefined()
++    expect(resolveBidRecipient('Ash', [...members, { id: 'x', name: 'ash' }])).toBeUndefined()
++  })
++
++  it('drops a malformed recipient from a decision, not the decision', () => {
++    const base = { intent: 'answer', interest: 60, canWait: true }
++    expect(
++      parseNaturalParticipationDecision({ ...base, recipient: toBirch, confidence: 80 })
++    ).toEqual({ ...base, recipient: toBirch, confidence: 80 })
++    expect(
++      parseNaturalParticipationDecision({ ...base, recipient: { kind: 'bot' }, confidence: -1 })
++    ).toEqual(base)
++  })
++})
++
++describe('bids that name a recipient', () => {
++  const bid = (botId: string, interest: number, recipient?: NaturalBidRecipient) => ({
++    botId,
++    decision: {
++      intent: 'answer' as const,
++      interest,
++      canWait: false,
++      ...(recipient ? { recipient } : {})
++    },
++    lastSpokeOrder: botId === 'bot-b' ? 9 : 0,
++    cycleSpokeCount: 0
++  })
++
++  it('break a tie of equal interest and never outweigh interest', () => {
++    const winner = (...bids: ReturnType<typeof bid>[]) =>
++      bids.toSorted(compareNaturalBids)[0]?.botId
++    expect(winner(bid('bot-a', 95), bid('bot-b', 95))).toBe('bot-a')
++    expect(winner(bid('bot-a', 95, toBirch), bid('bot-b', 95, toBirch))).toBe('bot-b')
++    expect(winner(bid('bot-a', 95, { kind: 'open' }), bid('bot-b', 95, toBirch))).toBe('bot-b')
++    expect(winner(bid('bot-a', 96, toBirch), bid('bot-b', 95, toBirch))).toBe('bot-a')
++    const toAsh: NaturalBidRecipient = { kind: 'bot', botId: 'bot-a' }
++    expect(winner(bid('bot-a', 95, toAsh), bid('bot-b', 95, toBirch))).toBe('bot-b')
++    expect(winner(bid('bot-a', 96, toAsh), bid('bot-b', 95, toBirch))).toBe('bot-a')
++  })
++
++  it.each([
++    ['both say it is for that member', () => toBirch],
++    ['each claims it', (botId: string): NaturalBidRecipient => ({ kind: 'bot', botId })]
++  ])('give a tied follow-up to the member who was just mentioned when %s', async (_, claim) => {
++    const decide = (name: string, botId: string): NaturalParticipationDecision => ({
++      intent: 'answer',
++      interest: 95,
++      canWait: false,
++      contribution: `${name} takes the audit.`,
++      recipient: claim(botId),
++      confidence: 90
++    })
++    const harness = createHarness({
++      botNames: ['Ash', 'Birch'],
++      decider: async ({ bot }) => decide(bot.name, bot.id)
++    })
++    await harness.sendHuman('@Birch you in here?')
++    await harness.groups.natural.whenIdle(harness.groupId)
++    await harness.settleDelivery(mockHost.deliveries[0]!, { replyText: 'Yes.' })
++    await harness.sendHuman('Can you get a task for yourself to check the port')
++    await harness.groups.natural.whenIdle(harness.groupId)
++    expect(speakers(harness)).toEqual(['Birch', 'Birch'])
++  })
++
++  it('reach the trace as a bot id, without any text', async () => {
++    const harness = createHarness({
++      botNames: ['Ash', 'Birch'],
++      decider: async ({ bot }) => ({
++        intent: 'answer',
++        interest: bot.name === 'Ash' ? 60 : 70,
++        canWait: true,
++        contribution: 'secret words',
++        ...(bot.name === 'Ash' ? { recipient: toBirch, confidence: 75 } : {})
++      })
++    })
++    await harness.sendHuman('And the port?')
++    await harness.groups.natural.whenIdle(harness.groupId)
++    const bids = spans.filter(({ name }) => name === 'botGroups.naturalBid')
++    expect(bids.map(({ attributes }) => attributes)).toEqual([
++      expect.objectContaining({ botId: 'bot-a', recipient: 'bot-b', recipientConfidence: 75 }),
++      expect.not.objectContaining({ recipient: expect.anything() })
++    ])
++    expect(JSON.stringify(spans)).not.toContain('secret words')
++  })
++})
+diff --git a/src/main/bots/nix-bot-group-natural-voluntary.test.ts b/src/main/bots/nix-bot-group-natural-voluntary.test.ts
+index 79a29855..9945fcfd 100644
+--- a/src/main/bots/nix-bot-group-natural-voluntary.test.ts
++++ b/src/main/bots/nix-bot-group-natural-voluntary.test.ts
+@@ -257,13 +257,9 @@ describe('Natural contribution checks', () => {
+ 
+ describe('Natural decision contract', () => {
+   it('asks for a contribution and reads a decision without one as missing, not malformed', () => {
+-    expect(PARTICIPATION_DECISION_JSON_SCHEMA.required).toEqual([
+-      'intent',
+-      'interest',
+-      'canWait',
+-      'contribution',
+-      'duplicate'
+-    ])
++    expect(PARTICIPATION_DECISION_JSON_SCHEMA.required).toEqual(
++      expect.arrayContaining(['intent', 'interest', 'canWait', 'contribution', 'duplicate'])
++    )
+     expect(
+       parseParticipationDecision('{"intent":"answer","interest":60,"canWait":true}')
+     ).toMatchObject({ ok: true, decision: { intent: 'answer', interest: 60, canWait: true } })
