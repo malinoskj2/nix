@@ -4,6 +4,7 @@ import { readFile, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { after, test } from 'node:test';
+import { ApprovedRoots, approveRoots } from '../approval.ts';
 import { ReviewError } from '../review-error.ts';
 import { cli, entries, fixture, object } from './fixture.ts';
 
@@ -18,6 +19,7 @@ void test('a gallery link needs a host grant for its root and stays listening on
   const feedback = await import('../feedback.ts');
   const gallery = new Gallery(f.dir);
   registerIfPossible(gallery);
+  approveRoots(new ApprovedRoots([f.root]));
   const publisher = (dispatch: string, repo = 'dragon') =>
     ({ key: { repo, change: 'art' }, recipient: { dispatch, origin: 'https://127.0.0.1:1' } });
   const owner = publisher('ctx_owner');
@@ -62,6 +64,7 @@ void test('a retry is idempotent only on the same link, and identical content is
   const feedback = await import('../feedback.ts');
   const gallery = new Gallery(f.dir);
   registerIfPossible(gallery);
+  approveRoots(new ApprovedRoots([f.root]));
   const owner = { key: { repo: 'dragon', change: 'art' }, recipient: { dispatch: 'ctx_owner', origin: 'https://127.0.0.1:1' } };
   feedback.grantGallery(gallery, owner);
   const linkNow = () => {
@@ -105,6 +108,7 @@ void test('feedback names unknown and repeated items apart, caps its text as its
   const feedback = await import('../feedback.ts');
   const gallery = new Gallery(f.dir);
   registerIfPossible(gallery);
+  approveRoots(new ApprovedRoots([f.root]));
   const owner = { key: { repo: 'dragon', change: 'art' }, recipient: { dispatch: 'ctx_owner', origin: 'https://127.0.0.1:1' } };
   feedback.grantGallery(gallery, owner);
   feedback.linkGallery(owner, { slug: gallery.slug });

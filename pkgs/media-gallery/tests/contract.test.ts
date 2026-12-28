@@ -7,7 +7,7 @@ import { dirname, join } from 'node:path';
 import { test } from 'node:test';
 import { setTimeout } from 'node:timers/promises';
 import { Gallery, sha1 } from '../manifest.ts';
-import { cli, entries, fixture, get, object, rawResponses, readObject, reservePort, runTool, spawnCli, startHub } from './fixture.ts';
+import { cli, entries, fixture, get, mediaBytes, object, rawResponses, readObject, reservePort, runTool, spawnCli, startHub } from './fixture.ts';
 import type { Fixture } from './fixture.ts';
 
 const data = join(import.meta.dirname, 'data');
@@ -28,9 +28,9 @@ void test('help and error usage follow terminal width with stable CLI diagnostic
     await run(f, ['add'], '', { code: 2, stderr: String(expected['error']) });
   }
   f.env['COLUMNS'] = '80';
-  const rootUsage = 'usage: media-gallery [-h] [--dir DIR]\n                     {init,batch,add,mark,edit,remove,section,list,serve,url,stop,hub,review-submit,review-result,review-access,_run,review-ticket,review-notify,link,feedback-result,feedback-notify} ...\n';
+  const rootUsage = 'usage: media-gallery [-h] [--dir DIR]\n                     {init,batch,add,mark,edit,remove,section,list,serve,url,stop,hub,review-submit,review-result,review-access,_run,review-ticket,review-notify,link,feedback-result,feedback-notify,audit,_orca} ...\n';
   await run(f, ['not-a-command'], '', { code: 2,
-    stderr: `${rootUsage}media-gallery: error: argument command: invalid choice: 'not-a-command' (choose from 'init', 'batch', 'add', 'mark', 'edit', 'remove', 'section', 'list', 'serve', 'url', 'stop', 'hub', 'review-submit', 'review-result', 'review-access', '_run', 'review-ticket', 'review-notify', 'link', 'feedback-result', 'feedback-notify')\n` });
+    stderr: `${rootUsage}media-gallery: error: argument command: invalid choice: 'not-a-command' (choose from 'init', 'batch', 'add', 'mark', 'edit', 'remove', 'section', 'list', 'serve', 'url', 'stop', 'hub', 'review-submit', 'review-result', 'review-access', '_run', 'review-ticket', 'review-notify', 'link', 'feedback-result', 'feedback-notify', 'audit', '_orca')\n` });
   await run(f, ['list', '--bad'], '', { code: 2, stderr: `${rootUsage}media-gallery: error: unrecognized arguments: --bad\n` });
   await run(f, ['list', '--', '--foo'], '', { code: 2, stderr: `${rootUsage}media-gallery: error: unrecognized arguments: -- --foo\n` });
   await run(f, ['mark', '--done'], '', { code: 2, stderr: `${rootUsage}media-gallery: error: mark needs item ids or --all\n` });
@@ -95,11 +95,11 @@ void test('CLI editing preserves ordered section names, history and registry and
   const f = await fixture(t);
   await run(f, ['init', '--title', 'Contract'], `gallery reset: ${f.manifest}\n`);
   await run(f, ['add', f.png, '--review'], `#1 a.png [Media] (review)\n${notServed}`);
-  const stdin = '{"title":"Next","sections":{"10":"ten","2":"two"},"items":[{"path":"a.png","section":"10","ask":"Which?"},{"path":"b.mp4"}]}';
+  const stdin = '{"title":"Next","sections":{"10":"ten","2":"two"},"items":[{"path":"project/a.png","section":"10","ask":"Which?"},{"path":"project/b.mp4"}]}';
   await run(f, ['batch', '-'], `batch 2: Next\nearlier review and new items marked done: #1\nnew    #1 a.png [10]\nnew    #2 b.mp4 [Media]\n${notServed}`, { stdin });
   const before = await readFile(f.manifest);
-  await run(f, ['batch'], '', { code: 1, stdin: '{"items":[{"path":"a.png"},{"path":"./a.png"}]}',
-    stderr: 'media-gallery: item 2: ./a.png is listed twice\n' });
+  await run(f, ['batch'], '', { code: 1, stdin: '{"items":[{"path":"project/a.png"},{"path":"./project/a.png"}]}',
+    stderr: 'media-gallery: item 2: ./project/a.png is listed twice\n' });
   assert.deepEqual(await readFile(f.manifest), before);
   const manifest = object(before);
   assert.deepEqual(entries(manifest['sections']).map(section => section['name']), ['Media', '10', '2']);
@@ -112,7 +112,7 @@ void test('CLI editing preserves ordered section names, history and registry and
   const hub = await startHub(t, f);
   const file = await readFile(join(f.registry, 'hub.json'), 'utf8');
   const info = object(file);
-  assert.equal(file, `{"url": "${String(info['url'])}", "port": ${new URL(hub).port}}\n`);
+  assert.equal(file, `{"url": "${String(info['url'])}", "port": ${new URL(hub).port}, "roots": ["${f.root}"]}\n`);
   const url = `${String(info['url'])}/g/${new Gallery(f.dir).slug}/`;
   await run(f, ['url'], `${url}\n`);
   await run(f, ['serve'], `${url}\n`);
@@ -130,14 +130,15 @@ async function installLegacy(f: Fixture, fixtureName: string, media: string): Pr
 
 void test('legacy timestamp and metadata bytes, ETag, media HEAD and download remain compatible', async t => {
   const f = await fixture(t);
-  const media = join(f.root, "Café 🎬'!.mp4");
-  await writeFile(media, Buffer.from([0, 1, 2, 3]));
+  const media = join(f.root, "project/Café 🎬'!.mp4");
+  const content = mediaBytes('mp4', Buffer.alloc(16));
+  await writeFile(media, content);
   await runTool('touch', ['-m', '-d', '@1700000000.123456789', media]);
   await installLegacy(f, 'legacy-v1.json', media);
   const base = await startHub(t, f, [f.root]);
   const route = `/g/${new Gallery(f.dir).slug}`;
   const prefix = `${route}/`;
-  const expected = '{"title": "Caf\\u00e9 \\ud83c\\udfac", "batches": [{"id": 1, "title": "Original", "created": 1.0}], "created": 1.0, "updated": 2.0, "sections": [{"name": "10", "note": "ten"}, {"name": "2", "note": "two"}], "items": [{"id": "1", "kind": "video", "section": "10", "status": "review", "caption": "Caf\\u00e9", "note": "Compare", "ask": "Which?", "added": 1.0, "batch": 1, "history": [], "duration": 1.0, "name": "Caf\\u00e9 \\ud83c\\udfac\'!.mp4", "size": 4, "v": 1700000000123456789, "missing": false}]}';
+  const expected = '{"title": "Caf\\u00e9 \\ud83c\\udfac", "batches": [{"id": 1, "title": "Original", "created": 1.0}], "created": 1.0, "updated": 2.0, "sections": [{"name": "10", "note": "ten"}, {"name": "2", "note": "two"}], "items": [{"id": "1", "kind": "video", "section": "10", "status": "review", "caption": "Caf\\u00e9", "note": "Compare", "ask": "Which?", "added": 1.0, "batch": 1, "history": [], "duration": 1.0, "name": "Caf\\u00e9 \\ud83c\\udfac\'!.mp4", "size": 16, "v": 1700000000123456789, "missing": false}]}';
   assert.equal((await get(base, route)).headers.location, prefix);
   assert.match((await get(base, '/')).body.toString(), /Café 🎬/u);
   assert.match((await get(base, prefix)).body.toString(), /<title>/u);
@@ -151,15 +152,15 @@ void test('legacy timestamp and metadata bytes, ETag, media HEAD and download re
   assert.equal(fresh.body.length, 0);
   const item = `${prefix}media/1`;
   const complete = await get(base, item);
-  assert.deepEqual(complete.body, Buffer.from([0, 1, 2, 3]));
+  assert.deepEqual(complete.body, content);
   assert.equal(complete.headers['cache-control'], 'private, max-age=86400');
   const head = await get(base, item, { Range: 'bytes=1-2' }, 'HEAD');
   assert.equal(head.status, 206);
-  assert.equal(head.headers['content-range'], 'bytes 1-2/4');
+  assert.equal(head.headers['content-range'], 'bytes 1-2/16');
   assert.equal(head.body.length, 0);
-  const impossible = await get(base, item, { Range: 'bytes=9-' });
+  const impossible = await get(base, item, { Range: 'bytes=16-' });
   assert.equal(impossible.status, 416);
-  assert.equal(impossible.headers['content-range'], 'bytes */4');
+  assert.equal(impossible.headers['content-range'], 'bytes */16');
   assert.equal((await get(base, `${item}?dl=`)).headers['content-disposition'], undefined);
   assert.equal((await get(base, `${item}?dl=1`)).headers['content-disposition'],
     "attachment; filename*=UTF-8''Caf%C3%A9%20%F0%9F%8E%AC%27%21.mp4");

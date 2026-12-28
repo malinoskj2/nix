@@ -1,38 +1,15 @@
-import { execFile } from 'node:child_process';
-import { config, GalleryError } from './config.ts';
+import { GalleryError } from './config.ts';
 import { isRecord } from './manifest.ts';
 import { feedbackNotices } from './feedback.ts';
 import { candidateNoticeId, claimNotice, dispatchId, grantWorkerNotice, receiptLedger, recordNotice, workerNoticeState } from './notices.ts';
 import type { Notice, NoticeOutcome, NoticeRef } from './notices.ts';
+import { decoded, hostOrca } from './orca-lookup.ts';
+import type { OrcaReply } from './orca-lookup.ts';
 import { ReviewError } from './review-error.ts';
 import { reviewNotices } from './reviews.ts';
 
-export async function callOrca(executable: string, args: string[], body?: string): Promise<{ stdout: string; stderr: string; ok: boolean }> {
-  return new Promise(resolve => {
-    const child = execFile(executable, ['orchestration', ...args], {
-      timeout: 15_000, maxBuffer: 128 * 1024, killSignal: 'SIGKILL',
-    }, (error, stdout, stderr) => { resolve({ stdout, stderr, ok: error === null }); });
-    child.stdin?.on('error', () => undefined);
-    child.stdin?.end(body);
-  });
-}
-
-export function decoded(data: string): Record<string, unknown> | undefined {
-  try {
-    const value: unknown = JSON.parse(data);
-    return isRecord(value) ? value : undefined;
-  } catch (error) {
-    if (!(error instanceof SyntaxError)) throw error;
-    return undefined;
-  }
-}
-
-async function hostOrca(args: string[]) {
-  return callOrca(config.reviewOrca, [...args, '--environment', 'local']);
-}
-
 export async function dispatchState(dispatch: string): Promise<'active' | 'inactive' | 'unknown'> {
-  const reply = await hostOrca(['worker-show', '--dispatch', dispatch, '--json', '--full']);
+  const reply = await hostOrca({ command: 'worker-show', id: dispatch });
   const result = decoded(reply.stdout)?.['result'];
   const worker = isRecord(result) ? result['dispatch'] : undefined;
   if (!reply.ok || !isRecord(worker) || worker['id'] !== dispatch || typeof worker['status'] !== 'string') {
@@ -57,8 +34,7 @@ export async function requirePublishingDispatch(dispatch: string): Promise<void>
 type Receipt = { ledger?: string | undefined } & ({ state: 'accepted'; message: string; subject: unknown; body: unknown; type: unknown } | { state: 'rejected'; code: string }
   | { state: 'pending' | 'absent' | 'unconfirmed' });
 
-export async function lookupNotice(executable: string, id: string, dispatch: string, environment: string[] = []): Promise<Receipt> {
-  const reply = await callOrca(executable, ['request-show', '--request', id, '--json', '--full', ...environment]);
+export function noticeReceipt(reply: OrcaReply, id: string, dispatch: string): Receipt {
   const result = decoded(reply.stdout)?.['result'];
   if (!reply.ok || !isRecord(result) || result['requestId'] !== id) return { state: 'unconfirmed' };
   const stamp = result['galleryReceiptLedger'];
@@ -83,7 +59,7 @@ function errorCode(value: unknown, fallback: string): string {
 }
 
 async function hostReceipt(id: string, dispatch: string) {
-  return lookupNotice(config.reviewOrca, id, dispatch, ['--environment', 'local']);
+  return noticeReceipt(await hostOrca({ command: 'request-show', id }), id, dispatch);
 }
 
 function receiptOutcome(notice: Notice, receipt: Receipt): NoticeOutcome {

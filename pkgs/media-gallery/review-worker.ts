@@ -1,8 +1,9 @@
 import { setTimeout as delay } from 'node:timers/promises';
 import { config } from './config.ts';
 import { isRecord } from './manifest.ts';
-import { callOrca, decoded, lookupNotice } from './review-delivery.ts';
 import { dispatchId, receiptLedger, scopedRequestId } from './notices.ts';
+import { callOrca, decoded } from './orca-lookup.ts';
+import { noticeReceipt } from './review-delivery.ts';
 import { ReviewError } from './review-error.ts';
 import { enableWorkerProxy } from './review-upload.ts';
 
@@ -56,7 +57,8 @@ function claimed(value: Record<string, unknown>): WorkerClaim {
 }
 
 async function send(notice: WorkerNotice, claim: WorkerClaim): Promise<void> {
-  const receipt = await lookupNotice(notice.cli, claim.requestId, notice.dispatch);
+  const shown = await callOrca(notice.cli, ['request-show', '--request', claim.requestId, '--json', '--full']);
+  const receipt = noticeReceipt(shown, claim.requestId, notice.dispatch);
   if (receipt.ledger !== claim.ledger || (receipt.state !== 'absent' && receipt.state !== 'pending')) return;
   await callOrca(notice.cli, [
     'send', '--to', `dispatch:${notice.dispatch}`, '--type', 'question', '--subject', claim.subject,

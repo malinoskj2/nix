@@ -1,4 +1,6 @@
 {
+  bubblewrap,
+  coreutils,
   fetchurl,
   ffmpeg-headless,
   glibc,
@@ -9,6 +11,7 @@
   openssl,
   stdenvNoCC,
   util-linux,
+  writeShellApplication,
 }:
 let
   fontsource =
@@ -40,6 +43,15 @@ let
     glibc.bin
     util-linux
   ];
+  # Runs media-gallery from PATH, which the package's wrapper points at itself.
+  hubJail = writeShellApplication {
+    name = "media-gallery-hub";
+    runtimeInputs = [
+      bubblewrap
+      coreutils
+    ];
+    text = builtins.readFile ./hub-jail.sh;
+  };
   mimeTypes = "${mailcap}/etc/mime.types";
   serverVersion = "media-gallery Python/3.13.17";
 in
@@ -82,7 +94,7 @@ stdenvNoCC.mkDerivation (finalAttrs: {
     installCheckPhase = ''
       runHook preInstallCheck
       export PATH="${runtimePath}:$PATH"
-      MEDIA_GALLERY_TEST_BINARY=$out/bin/media-gallery node --test tests/packaged.ts tests/reviews.test.ts
+      MEDIA_GALLERY_TEST_BINARY=$out/bin/media-gallery node --test tests/packaged.ts tests/jail.ts tests/reviews.test.ts
       runHook postInstallCheck
     '';
   };
@@ -101,6 +113,7 @@ stdenvNoCC.mkDerivation (finalAttrs: {
       --set MEDIA_GALLERY_MIME_TYPES ${mimeTypes} \
       --set MEDIA_GALLERY_SERVER_VERSION ${lib.escapeShellArg serverVersion} \
       --prefix PATH : ${runtimePath}
+    makeWrapper ${lib.getExe hubJail} $out/bin/media-gallery-hub --prefix PATH : $out/bin
     runHook postInstall
   '';
 

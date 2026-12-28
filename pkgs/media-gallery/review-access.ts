@@ -1,6 +1,7 @@
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import { linkSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { dirname, isAbsolute, join, relative, sep } from 'node:path';
+import { dirname, join } from 'node:path';
+import { isInside } from './approval.ts';
 import { config } from './config.ts';
 import { hasCode, isRecord, resolvedPath } from './manifest.ts';
 import { recipientRecord, reviewKey } from './reviews.ts';
@@ -10,8 +11,7 @@ const keyPattern = /^[\w-]{43}$/u;
 const reviewerFile = join(config.reviewState, 'reviewer-key-https');
 
 export function isPrivateReviewPath(realPath: string): boolean {
-  const fromState = relative(resolvedPath(config.reviewState), realPath);
-  return fromState !== '..' && !fromState.startsWith(`..${sep}`) && !isAbsolute(fromState);
+  return isInside(resolvedPath(config.reviewState), realPath);
 }
 
 function readKey(): string | undefined {

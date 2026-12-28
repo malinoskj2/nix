@@ -152,7 +152,7 @@ device** removes it, so later review and feedback pages need no new link.
 
 Use this for video, outside an Orca chat, or when the human asks for the gallery; image-only batches in an Orca chat go [inline](#show-images-inline-in-an-orca-chat).
 
-1. Save the media under the repo's `.tmp/` as usual. In the sandbox, keep it in a shared directory (a repository under `~/projects`, `~/orca/workspaces` or `~/nix`), since the hub on the host reads the files from the same paths.
+1. Save the media under the repo's `.tmp/` as usual. Keep the gallery and its media in the same repository under `~/projects`, `~/orca/workspaces` or `~/nix`, or in the same bot home under `~/.orca/bots`: the hub shows nothing from elsewhere (see [What the hub serves](#what-the-hub-serves)).
 2. For a new task, start a fresh gallery: `media-gallery init --title "<the task>"`. Skip this for follow-up batches in the same task.
 3. Publish each batch you show the human with one `batch` command and a JSON spec on stdin. Every item is checked before anything changes, so a missing file or unknown key fails the whole batch.
 
@@ -241,6 +241,33 @@ unchanged, including embedded metadata such as a ComfyUI workflow in PNG text
 chunks or EXIF; strip it (`magick in.png -strip out.png`, `exiftool -all=`)
 before publishing anything that may carry private data.
 
+## What the hub serves
+
+The hub serves only the images and videos a gallery lists, and only when:
+
+- The gallery's folder is inside one of the hub's roots: `~/projects`,
+  `~/orca/workspaces`, `~/nix` or `~/.orca/bots`. `serve` refuses any other
+  folder; `serve --local` still serves it from your session.
+- The file, with symlinks followed, is inside the project that holds the
+  gallery's `.tmp/`. A gallery that isn't under a `.tmp/` shows only files in its
+  own folder. `add`, `batch`, `list` and `serve` name the items the hub can't show.
+  A project's files moved to `/mnt/media/home-overflow/<day>/<original path>`,
+  with symlinks left behind, still show.
+- The file's name and its first bytes are both those of an image or video. An
+  SVG has to start with its `<svg>` element, apart from an XML declaration,
+  comments and a doctype. X bitmaps, `.svgz` and other rare formats aren't served.
+
+Everything else answers 404, and the page shows an item outside its project as
+missing. The hub keeps thumbnails in `~/.cache/media-gallery` on the host, for
+30 days, and writes nothing to the galleries' folders.
+
+On the host, this lists registered galleries and items that point outside those
+folders. It prints paths, never file contents, and changes nothing:
+
+```sh
+media-gallery audit --discover ~/projects ~/orca/workspaces ~/nix ~/.orca/bots --archive /mnt/media/home-overflow
+```
+
 ## Other commands
 
 - `media-gallery list`: every item with its id, status, batch and section.
@@ -251,7 +278,7 @@ before publishing anything that may carry private data.
 
 ## Notes
 
-- The server only serves files listed in the gallery, and the page is reachable from the LAN without a login, so don't add anything private.
+- The page is reachable from the LAN without a login, so don't add anything private.
 - If the hub isn't running, `serve` warns and falls back to a server of its own on a preview port (`$AGENT_PREVIEW_URL_*` in the sandbox), whose link dies with your session. Tell the human the link is temporary and that `systemctl --user start media-gallery` on the host restores the hub. `serve --local` forces that fallback.
 - Browsers can't play every format. Prefer H.264 `.mp4` (`-pix_fmt yuv420p`) or `.webm` for video, and PNG, JPEG or WebP for images.
 - Every item has a download button in the grid and the viewer.

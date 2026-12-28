@@ -22,18 +22,30 @@ export interface Fixture {
   env: NodeJS.ProcessEnv;
 }
 
+const signatures = {
+  png: Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+  mp4: Buffer.from('\0\0\0\x18ftypmp42', 'latin1'),
+};
+
+// Bytes the hub takes for that format, though no decoder would.
+export function mediaBytes(format: keyof typeof signatures, content: Buffer): Buffer {
+  const signature = signatures[format];
+  return Buffer.concat([signature, content.subarray(signature.length)]);
+}
+
 export async function fixture(test: TestContext): Promise<Fixture> {
   const root = await mkdtemp(join(tmpdir(), 'media-gallery-'));
   test.after(async () => rm(root, { recursive: true, force: true }));
   const dir = join(root, 'project/.tmp/gallery');
   const registry = join(root, 'registry');
-  const png = join(root, 'a.png');
-  const mp4 = join(root, 'b.mp4');
+  const png = join(root, 'project/a.png');
+  const mp4 = join(root, 'project/b.mp4');
   const env = {
     ...process.env,
     COLUMNS: '80',
     MEDIA_GALLERY_DIR: dir,
     MEDIA_GALLERY_REGISTRY: registry,
+    MEDIA_GALLERY_THUMBS: join(root, 'thumbs'),
     MEDIA_GALLERY_REVIEW_STATE: join(root, 'review-state'),
     ORCA_CLI_COMMAND: undefined,
     ORCA_AGENT_SESSION_ID: undefined,
@@ -43,8 +55,8 @@ export async function fixture(test: TestContext): Promise<Fixture> {
   };
   await mkdir(join(root, 'project'));
   const bytes = Array.from({ length: 1024 }, (_, i) => i % 256);
-  await writeFile(png, Buffer.from(bytes));
-  await writeFile(mp4, Buffer.concat(Array.from({ length: 10 }, () => Buffer.from(bytes))));
+  await writeFile(png, mediaBytes('png', Buffer.from(bytes)));
+  await writeFile(mp4, mediaBytes('mp4', Buffer.concat(Array.from({ length: 10 }, () => Buffer.from(bytes)))));
   return { root, dir, registry, png, mp4, manifest: join(dir, 'gallery.json'), env };
 }
 
@@ -143,11 +155,11 @@ export function spawnCli(fixture: Fixture, args: string[]): ChildProcess {
   return spawn(binary ?? process.execPath, binary === undefined ? [cliScript, ...args] : args, { env: fixture.env, cwd: fixture.root, stdio: ['ignore', 'pipe', 'pipe'] });
 }
 
-export async function startHub(test: TestContext, fixture: Fixture, roots: string[] = []): Promise<string> {
+export async function startHub(test: TestContext, fixture: Fixture, roots = [fixture.root]): Promise<string> {
   return (await launchHub(test, fixture, roots)).base;
 }
 
-export async function launchHub(test: TestContext, fixture: Fixture, roots: string[] = []): Promise<{ base: string; stop: () => Promise<void>; logs: () => string }> {
+export async function launchHub(test: TestContext, fixture: Fixture, roots = [fixture.root]): Promise<{ base: string; stop: () => Promise<void>; logs: () => string }> {
   const child = spawnCli(fixture, ['hub', '--bind', '127.0.0.1', '--port', '0', '--discover', ...roots]);
   async function stop(): Promise<void> {
     if (child.exitCode !== null || child.signalCode !== null) return;

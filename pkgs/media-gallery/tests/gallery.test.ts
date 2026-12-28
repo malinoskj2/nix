@@ -188,10 +188,10 @@ void test('the API hides paths and honors If-None-Match', async t => {
 
 void test('a media range returns the specified bytes', async t => {
   const { base } = await local(t);
-  const reply = await get(base, '/media/1', { Range: 'bytes=4-7' });
+  const reply = await get(base, '/media/1', { Range: 'bytes=8-11' });
   assert.equal(reply.status, 206);
-  assert.equal(reply.headers['content-range'], 'bytes 4-7/1024');
-  assert.deepEqual(reply.body, Buffer.from([4, 5, 6, 7]));
+  assert.equal(reply.headers['content-range'], 'bytes 8-11/1024');
+  assert.deepEqual(reply.body, Buffer.from([8, 9, 10, 11]));
 });
 
 void test('explicit downloads set Content-Disposition', async t => {
@@ -272,6 +272,6 @@ void test('hub discovery registers existing galleries below roots', async t => {
   const discoveryRoot = join(f.root, 'discover');
   await mkdir(discoveryRoot);
   await symlink(join(f.root, 'project'), join(discoveryRoot, '.linked-project'));
-  const base = await startHub(t, f, [discoveryRoot]);
+  const base = await startHub(t, f, [discoveryRoot, join(f.root, 'project')]);
   assert.equal((await get(base, `/g/${slug}/api/gallery`)).status, 200);
 });

@@ -2,7 +2,7 @@ import { spawn } from 'node:child_process';
 import type { ChildProcess } from 'node:child_process';
 import { createSocket } from 'node:dgram';
 import { lookup } from 'node:dns/promises';
-import { mkdirSync, readdirSync, renameSync, utimesSync, writeFileSync } from 'node:fs';
+import { readdirSync, utimesSync } from 'node:fs';
 import { access, open, readdir, readFile, readlink, rename, rm, stat, writeFile } from 'node:fs/promises';
 import type { FileHandle } from 'node:fs/promises';
 import type { Server } from 'node:http';
@@ -10,18 +10,23 @@ import { createConnection, createServer } from 'node:net';
 import type { Server as TcpServer } from 'node:net';
 import { basename, join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
+import { approvedFolder, ApprovedRoots, approveRoots } from './approval.ts';
 import { config, GalleryError } from './config.ts';
 import { galleryServer, reviewServer } from './http.ts';
 import { json } from './json.ts';
-import { expandUser, hasCode, isFile, isRecord, isSystemError, readJson, registerIfPossible, resolvedPath, Gallery } from './manifest.ts';
+import { expandUser, hasCode, isFile, isRecord, isSystemError, readJson, registerIfPossible, replaceFile, resolvedPath, Gallery } from './manifest.ts';
+import { pruneThumbnails } from './media.ts';
 import { startDelivery } from './review-delivery.ts';
 import { reviewEndpoint } from './review-endpoint.ts';
 
 interface HubInfo {
   url: string;
+  // The folders the hub serves galleries from; hubs from before it had any leave this out.
+  roots?: string[];
 }
 
-interface LocalEndpoint extends HubInfo {
+interface LocalEndpoint {
+  url: string;
   port: number;
 }
 
@@ -149,11 +154,13 @@ export async function hub(): Promise<HubInfo | undefined> {
     const info = readJson(path);
     if (!isRecord(info) || typeof info['url'] !== 'string') return undefined;
     const { url } = info;
+    const roots = Array.isArray(info['roots']) ? info['roots'].filter(root => typeof root === 'string') : undefined;
+    const found: HubInfo = { url, ...(roots && { roots }) };
     // Sandboxes trust the heartbeat because their egress proxy blocks probes to the hub.
-    if (Date.now() - (await stat(path)).mtimeMs < hubFresh * 1000) return { url };
+    if (Date.now() - (await stat(path)).mtimeMs < hubFresh * 1000) return found;
     const target = new URL(url.startsWith('//') ? `http:${url}` : url.replace(/^[a-z][a-z\d+.-]*:/iu, 'http:'));
     const hostname = target.hostname.replaceAll(/^\[|\]$/gu, '');
-    if (await connect(hostname, Number(target.port) || 80)) return { url };
+    if (await connect(hostname, Number(target.port) || 80)) return found;
   } catch (error) {
     if (!isSystemError(error) && !(error instanceof SyntaxError)) throw error;
   }
@@ -164,9 +171,23 @@ function hubUrl(gallery: Gallery, info: HubInfo): string {
   return `${info.url.replace(/\/+$/u, '')}/g/${gallery.slug}/`;
 }
 
+function isServedBy(info: HubInfo, gallery: Gallery): boolean {
+  return info.roots === undefined || new ApprovedRoots(info.roots).folderFor(gallery.root) !== undefined;
+}
+
+function warnUnserved(info: HubInfo, gallery: Gallery): void {
+  const folder = new ApprovedRoots(info.roots ?? []).folderFor(gallery.root);
+  if (!folder) return;
+  const outside = gallery.read().items.filter(item => !folder.contains(item.path)).map(item => `#${item.id}`);
+  if (outside.length === 0) return;
+  process.stderr.write(`media-gallery: the hub can't show ${outside.join(', ')}: this gallery may only show files under ${folder.root}\n`);
+}
+
 async function galleryUrl(gallery: Gallery): Promise<string | undefined> {
   const info = await hub();
-  return info ? hubUrl(gallery, info) : (await runningServer(gallery))?.url;
+  if (!info || !isServedBy(info, gallery)) return (await runningServer(gallery))?.url;
+  warnUnserved(info, gallery);
+  return hubUrl(gallery, info);
 }
 
 export async function hintUrl(gallery: Gallery): Promise<void> {
@@ -210,7 +231,12 @@ export async function serve(gallery: Gallery, options: { local: boolean; port: n
   }
   const published = options.local ? undefined : await hub();
   if (published) {
+    if (!isServedBy(published, gallery)) {
+      throw new GalleryError(`the hub only serves galleries under ${published.roots?.join(', ')}; `
+        + 'keep this one in a repository there, or use serve --local');
+    }
     gallery.register();
+    warnUnserved(published, gallery);
     process.stdout.write(`${hubUrl(gallery, published)}\n`);
     return;
   }
@@ -332,29 +358,36 @@ function unpublish(gallery: Gallery): void {
   process.stdout.write(`unpublished ${gallery.slug}\n`);
 }
 
-export function discover(roots: string[]): void {
-  for (const root of roots) discoverBelow(resolvedPath(expandUser(root)), 2);
+export function galleryFolders(roots: readonly string[]): string[] {
+  return roots.flatMap(root => [...foldersBelow(root, 2)]);
 }
 
-function discoverBelow(root: string, depth: number): void {
+function* foldersBelow(root: string, depth: number): Generator<string> {
   const directory = join(root, '.tmp', 'gallery');
-  if (isFile(join(directory, 'gallery.json'))) registerIfPossible(new Gallery(directory));
+  if (isFile(join(directory, 'gallery.json'))) yield directory;
   if (depth === 0) return;
 
   try {
     for (const entry of readdirSync(root, { withFileTypes: true })) {
-      if (entry.isDirectory() || entry.isSymbolicLink()) discoverBelow(join(root, entry.name), depth - 1);
+      if (entry.isDirectory() || entry.isSymbolicLink()) yield* foldersBelow(join(root, entry.name), depth - 1);
     }
   } catch (error) {
     if (!isSystemError(error)) throw error;
   }
 }
 
-export function publishHub(url: string, port: number): void {
+function discover(roots: readonly string[]): void {
+  for (const directory of galleryFolders(roots)) {
+    const gallery = new Gallery(directory);
+    if (approvedFolder(gallery.root)) registerIfPossible(gallery);
+  }
+}
+
+function publishHub(url: string, port: number, roots: readonly string[]): void {
   const path = join(config.registry, 'hub.json');
   try {
     const current = readJson(path);
-    if (isRecord(current) && current['url'] === url) {
+    if (isRecord(current) && current['url'] === url && json(current['roots']) === json(roots)) {
       const now = new Date();
       utimesSync(path, now, now);
       return;
@@ -362,10 +395,7 @@ export function publishHub(url: string, port: number): void {
   } catch {
     // A missing or invalid heartbeat gets replaced below.
   }
-  mkdirSync(config.registry, { recursive: true });
-  const temp = join(config.registry, `.hub.json.${process.pid}.tmp`);
-  writeFileSync(temp, `${json({ url, port })}\n`);
-  renameSync(temp, path);
+  replaceFile(path, `${json({ url, port, roots })}\n`);
   process.stdout.write(`media-gallery hub on ${url}\n`);
 }
 
@@ -382,6 +412,7 @@ interface HubOptions {
   port: number;
   url: string | undefined;
   roots: string[];
+  archive: string | undefined;
 }
 
 async function startReviewListener(bind: string, stopping: AbortSignal): Promise<string | undefined> {
@@ -408,17 +439,25 @@ async function startReviewListener(bind: string, stopping: AbortSignal): Promise
 }
 
 export async function runHub(options: HubOptions): Promise<void> {
-  discover(options.roots);
+  const roots = options.roots.map(root => resolvedPath(expandUser(root)));
+  approveRoots(new ApprovedRoots(roots, options.archive === undefined ? undefined : resolvedPath(expandUser(options.archive))));
+  discover(roots);
   const review: { origin: string | undefined } = { origin: undefined };
   const server = galleryServer(undefined, () => review.origin);
   const port = await listen(server, options.bind, options.port);
   let timer: NodeJS.Timeout | undefined;
   const stopping = new AbortController();
+  const prune = (): void => {
+    pruneThumbnails(config.thumbs).catch((error: unknown) => { process.stderr.write(`media-gallery: ${String(error)}\n`); });
+  };
+  prune();
+  const pruning = setInterval(prune, 24 * 60 * 60_000);
   const stopDelivery = startDelivery();
   shutdown(server, () => {
     stopping.abort();
     stopDelivery();
     clearTimeout(timer);
+    clearInterval(pruning);
   });
   review.origin = await startReviewListener(options.bind, stopping.signal);
   if (stopping.signal.aborted) return;
@@ -426,7 +465,7 @@ export async function runHub(options: HubOptions): Promise<void> {
     try {
       const address = options.bind === '' || options.bind === '0.0.0.0' ? await lanAddress() : options.bind;
       const url = options.url === undefined || options.url === '' ? `http://${address}:${port}` : options.url;
-      if (!stopping.signal.aborted) publishHub(url, port);
+      if (!stopping.signal.aborted) publishHub(url, port, roots);
     } catch (error) {
       process.stderr.write(`media-gallery: ${String(error)}\n`);
     }

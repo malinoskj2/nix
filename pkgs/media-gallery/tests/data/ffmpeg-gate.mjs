@@ -17,5 +17,5 @@ for (;;) {
   }
   await setTimeout(20);
 }
-const result = spawnSync(ffmpeg, process.argv.slice(2), { stdio: 'inherit' });
+const result = spawnSync(ffmpeg, process.argv.slice(2), { stdio: ['inherit', 'inherit', 'inherit', 3] });
 process.exitCode = result.status ?? 1;

@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { mkdirSync, readdirSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { basename, join } from 'node:path';
 import { isShapes, marksText, parseShapes, shapeLimit, ShapeError } from './annotations.ts';
 import type { Shape } from './annotations.ts';
@@ -215,13 +215,9 @@ function feedbackItems(gallery: Gallery, value: unknown): FeedbackItem[] {
     if (seen.has(entry['id'])) throw new ReviewError(`#${entry['id']} is listed twice; send each item once.`);
     if (!item) throw new ReviewError(`#${entry['id']} is not in this gallery.`);
     seen.add(item.id);
-    let rev: string;
-    try {
-      const stat = statSync(item.path, { bigint: true });
-      rev = revision(stat.mtimeNs, stat.size);
-    } catch {
-      throw new ReviewError(`#${item.id}'s file is missing.`, 409);
-    }
+    const stat = gallery.itemStat(item);
+    if (!stat) throw new ReviewError(`#${item.id}'s file is missing.`, 409);
+    const rev = revision(stat.mtimeNs, stat.size);
     if (entry['rev'] !== rev) {
       throw new ReviewError(`#${item.id} was re-rendered after you marked it. Reload the gallery and check your marks.`, 409);
     }

@@ -179,7 +179,7 @@ async function media(res: Response, parts: string[]): Promise<void> {
   const found = parts.length === 4 && id !== undefined && file !== undefined
     ? reviewAsset(reviewKey(repo, change), id, file) : undefined;
   if (!found) res.error(404, 'Media not found.');
-  else await res.file(found.path, { visibility: 'review' });
+  else await res.file(found.path, { untrusted: true });
 }
 
 export class ReviewRoutes {
