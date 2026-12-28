@@ -75,15 +75,15 @@ set -eu
   echo 'error: nix cannot fetch a private input over SSH' >&2
   exit 97
 }
-if [[ ${IETS_NIX_FALLBACK:-} == always ]]; then
-  echo 'error: host-switch unexpectedly forced IETS_NIX_FALLBACK=always' >&2
+if [[ ${IETS_NIX_FALLBACK:-} != always ]]; then
+  echo 'error: host-switch let iets read the repository, which checks no object hashes' >&2
   exit 98
 fi
 rev=${TEST_BUILD_REV:-$TEST_COMMIT}
 case $1 in
   eval)
-    [[ ${*:1:4} == 'eval --raw --pure-eval --no-accept-flake-config' ]] || exit 99
-    case $5 in
+    [[ ${*:1:5} == 'eval --raw --pure-eval --no-accept-flake-config --no-update-lock-file' ]] || exit 99
+    case $6 in
       "git+file://$TEST_REPO?ref=refs/nix-land/prepare&rev=$rev#nixosConfigurations.home.config.system.build.toplevel.drvPath")
         printf '/nix/store/00000000000000000000000000000000-home.drv'
         ;;
@@ -103,9 +103,9 @@ case $1 in
 esac
 [[ $2 == --max-jobs && $3 == 1 && $4 == --cores && $5 =~ ^[1-9][0-9]*$ ]] || exit 99
 cores=$5
-[[ ${*:6:4} == '--pure-eval --no-accept-flake-config --print-out-paths --out-link' ]] || exit 99
-[[ ${10} == */.build.*/system ]] || exit 99
-case ${11} in
+[[ ${*:6:5} == '--pure-eval --no-accept-flake-config --no-update-lock-file --print-out-paths --out-link' ]] || exit 99
+[[ ${11} == */.build.*/system ]] || exit 99
+case ${12} in
   "git+file://$TEST_REPO?ref=main&rev=$rev#nixosConfigurations.home.config.system.build.toplevel") ;;
   "git+file://$TEST_REPO?ref=refs/nix-land/prepare&rev=$rev#nixosConfigurations.home.config.system.build.toplevel") ;;
   *) exit 99 ;;
@@ -138,7 +138,7 @@ fi
 if [[ -n ${TEST_MOVE_REMOTE:-} ]]; then
   git -C "$TEST_ORIGIN" update-ref refs/heads/main "$TEST_MOVE_REMOTE"
 fi
-ln -s -- "${TEST_LINK_TARGET:-$TEST_TOPLEVEL}" "${10}"
+ln -s -- "${TEST_LINK_TARGET:-$TEST_TOPLEVEL}" "${11}"
 printf '%s\n' "$TEST_TOPLEVEL"
 STUB
 cat >"$fixture/stubs/chown" <<'STUB'
