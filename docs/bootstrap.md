@@ -84,9 +84,14 @@ sbctl through `nix-shell -p sbctl`.
 ### Steam library on the scratch SSD
 
 On `home`, `steam-scratch-library.service` creates `/mnt/scratch/SteamLibrary`
-only on the configured writable ext4 SSD. Check `findmnt -M /mnt/scratch` and
+only on the configured writable XFS SSD. Check `findmnt -M /mnt/scratch` and
 `journalctl -b -u steam-scratch-library` before registering it. An absent
 drive, a symlink, or an existing directory Jesse cannot use requires attention.
+
+`mnt-scratch.mount` refuses manual stops and restarts, so a switch that changes
+the drive's type or device leaves it mounted, reports `Failed to restart
+mnt-scratch.mount` and exits 4 once. The change applies at the next boot. A live
+rollback to a generation without that refusal can still unmount the drive.
 
 In Jesse's desktop Steam client, open **Settings → Storage**. If the path is
 absent, use **Add Drive** and choose `/mnt/scratch/SteamLibrary` as the folder.

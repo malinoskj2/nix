@@ -6,7 +6,7 @@ cd -- "$mount"
 source_device=$(readlink -e -- "$device")
 record=$(findmnt -rn -M "$mount" -o SOURCE,FSTYPE,FSROOT,OPTIONS)
 read -r mounted filesystem root options <<<"$record"
-if [[ $record == *$'\n'* || $mounted != "$source_device" || $filesystem != ext4 || $root != / ||
+if [[ $record == *$'\n'* || $mounted != "$source_device" || $filesystem != xfs || $root != / ||
   ,$options, != *,rw,* || ,$options, == *,noexec,* || ,$options, == *,ro,* ]]; then
   echo "Steam library requires the writable, executable scratch SSD on $mount" >&2
   exit 1

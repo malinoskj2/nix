@@ -220,7 +220,7 @@ root of its 14 TB drive and exports it over NFS to `home` only, like
 is hard, so ongoing I/O can block until the server returns.
 
 The host requires the expected NFS export at the exact media mount point and
-the ext4 device with UUID `c9a382d4-e7d4-4d91-b4e5-2bf9cb464110` at `/mnt/scratch`. Writers open the
+the XFS device with UUID `c9a382d4-e7d4-4d91-b4e5-2bf9cb464110` at `/mnt/scratch`. Writers open the
 verified directory and use that handle throughout staging and publication.
 If scratch is missing or another device is mounted there, scratch placement
 fails. Existing install copies and direct media loads remain available when

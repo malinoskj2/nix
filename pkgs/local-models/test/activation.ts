@@ -68,7 +68,7 @@ try {
     })
     assert.deepEqual(object(object(tiers['scratch'])['mountSpec']), {
       source: '/dev/disk/by-uuid/c9a382d4-e7d4-4d91-b4e5-2bf9cb464110',
-      types: ['ext4'],
+      types: ['xfs'],
     })
     assert.equal(object(tiers['scratch'])['mount'], '/mnt/scratch')
     assert.equal(object(deployed['stores'])['scratch'], '/mnt/scratch/models')
