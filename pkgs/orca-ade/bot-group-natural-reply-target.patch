@@ -1,0 +1,506 @@
+diff --git a/src/main/bots/bot-group-natural-cycle.ts b/src/main/bots/bot-group-natural-cycle.ts
+index ed8bc61d..4370445f 100644
+--- a/src/main/bots/bot-group-natural-cycle.ts
++++ b/src/main/bots/bot-group-natural-cycle.ts
+@@ -1,4 +1,5 @@
+ import type { BotGroup } from '../../shared/bots/groups/bot-group'
++import { roomNamed } from '../../shared/bots/groups/bot-group-mentions'
+ import {
+   applyBidOutcomes,
+   canBotTakeNonDirectTurn,
+@@ -28,6 +29,7 @@ import {
+ } from './bot-group-natural-history'
+ import { collectReplyMentions } from './bot-group-natural-mentions'
+ import { maxDecisionCallsForCycle, naturalBudgetStop } from './bot-group-natural-policy'
++import { findReplyTarget } from './bot-group-natural-reply-target'
+ import {
+   coolDownSpeaker,
+   enqueueRoomWork,
+@@ -56,22 +58,54 @@ function speakerOutcomes(run: NaturalCycleRun): SpeakerOutcomes {
+   }
+ }
+ 
+-/** Runs the initial bids for a new human message, unless direct mentions take the turn first. */
++/** Queues the members a post without an @ is plainly for. One that can't take a turn opens the post
++ *  to bids at once. */
++async function takeReplyTarget(run: NaturalCycleRun, room: BotGroup): Promise<void> {
++  const { cycle, roomState, env } = run
++  if (cycle.directMentionQueue.length > 0 || cycle.roundtable || cycle.requestedReplies !== null) {
++    return
++  }
++  const bots = env.groups.runtime.bots.list()
++  const target = findReplyTarget(
++    cycle.humanMessageText,
++    roomNamed(room, bots),
++    cycle.humanMessageText.trimStart().startsWith('>') ? await loadRecentMessages(run) : []
++  )
++  if (!target || target.botIds.some((id) => !room.members.some(({ botId }) => botId === id))) {
++    return
++  }
++  const eligible = eligibleBiddingBots(env, room, roomState, cycle.rootSequence)
++  const ready = target.botIds.filter((id) => eligible.some((bot) => bot.id === id))
++  cycle.replyTarget = { ...target, fellBack: ready.length === 0 }
++  cycle.directMentionQueue.push(...ready)
++}
++
++/** Runs the initial bids for a new human message, unless direct mentions or a clear reply target
++ *  take the turn first. */
+ export async function startCycle(run: NaturalCycleRun): Promise<void> {
+   if (!isCycleCurrent(run)) {
+     return
+   }
+-  const { cycle, roomState, env } = run
++  const { cycle } = run
+   const room = liveNaturalRoom(run)
+   if (!room) {
+     finishCycle(run)
+     return
+   }
++  await takeReplyTarget(run, room)
++  if (!isCycleCurrent(run)) {
++    return
++  }
+   recordNaturalCycleStart(run, room)
+   if (cycle.directMentionQueue.length > 0) {
+     await advanceCycle(run)
+     return
+   }
++  await openBidding(run, room)
++}
++
++async function openBidding(run: NaturalCycleRun, room: BotGroup): Promise<void> {
++  const { cycle, roomState, env } = run
+   const eligible = await keepAvailableBots(
+     run,
+     eligibleBiddingBots(env, room, roomState, cycle.rootSequence)
+@@ -169,6 +203,9 @@ export async function handleSpeakerFailureOrSilence(
+     return
+   }
+   coolDownSpeaker(run, botId, kind === 'failed')
++  if (kind === 'silent' && run.cycle.replyTarget) {
++    run.cycle.replyTarget.declined = true
++  }
+   await advanceCycle(run)
+ }
+ 
+@@ -202,6 +239,17 @@ async function advanceCycle(run: NaturalCycleRun): Promise<void> {
+   if ((await dispatchNextOwnSession(run)) || !isCycleCurrent(run)) {
+     return
+   }
++  const { replyTarget } = run.cycle
++  if (
++    replyTarget &&
++    !replyTarget.fellBack &&
++    !replyTarget.declined &&
++    run.cycle.visibleReplyCount === 0
++  ) {
++    replyTarget.fellBack = true
++    await openBidding(run, room)
++    return
++  }
+   if (finishWhenSpent(run)) {
+     return
+   }
+@@ -244,7 +292,10 @@ async function dispatchNextDirectMention(run: NaturalCycleRun, room: BotGroup):
+     if (!botId || !isActiveCycleMember(room, cycle, botId)) {
+       continue
+     }
+-    if (await skipUnavailableSpeaker(run, botId, refusesDirectMention)) {
++    // Nobody promised a member the post doesn't @mention an answer later, so a busy one passes too.
++    if (
++      await skipUnavailableSpeaker(run, botId, cycle.replyTarget ? undefined : refusesDirectMention)
++    ) {
+       continue
+     }
+     if (
+diff --git a/src/main/bots/bot-group-natural-diagnostics.ts b/src/main/bots/bot-group-natural-diagnostics.ts
+index 01e9df1f..53d5cd76 100644
+--- a/src/main/bots/bot-group-natural-diagnostics.ts
++++ b/src/main/bots/bot-group-natural-diagnostics.ts
+@@ -43,6 +43,9 @@ export type NaturalCycleDiagnostic = {
+   readonly roundtable: boolean
+   readonly requestedReplies?: number
+   readonly checkIn?: true
++  /** The post was plainly for one or more members without an @. */
++  readonly replyTarget?: string
++  readonly replyTargetFellBack?: true
+   readonly decisionCallsUsed: number
+   readonly attemptsUsed: number
+   readonly budgetStop?: string
+@@ -96,6 +99,8 @@ export function recordNaturalCycleDiagnostic(cycle: NaturalCycleState, endReason
+     roundtable: cycle.roundtable,
+     ...(cycle.requestedReplies === null ? {} : { requestedReplies: cycle.requestedReplies }),
+     ...(cycle.checkIn ? { checkIn: true } : {}),
++    ...(cycle.replyTarget ? { replyTarget: cycle.replyTarget.kind } : {}),
++    ...(cycle.replyTarget?.fellBack ? { replyTargetFellBack: true } : {}),
+     decisionCallsUsed: cycle.decisionCallsUsed,
+     attemptsUsed: cycle.attemptsUsed,
+     ...(cycle.budgetStop ? { budgetStop: cycle.budgetStop } : {}),
+diff --git a/src/main/bots/bot-group-natural-history.ts b/src/main/bots/bot-group-natural-history.ts
+index 89797ffc..7782d103 100644
+--- a/src/main/bots/bot-group-natural-history.ts
++++ b/src/main/bots/bot-group-natural-history.ts
+@@ -89,7 +89,7 @@ export function recordNaturalCycleStart(run: NaturalCycleRun, room: BotGroup): v
+       notConsultedReason = 'member_stopped'
+     } else if (bot.paused) {
+       notConsultedReason = 'bot_paused'
+-    } else if (hasDirectMentions) {
++    } else if (hasDirectMentions && !cycle.replyTarget) {
+       notConsultedReason = 'direct_mention_only'
+     } else if ((roomState.failureCooldownUntil.get(bot.id) ?? 0) > nowMs) {
+       notConsultedReason = 'failure_cooldown'
+@@ -427,7 +427,12 @@ export function recordNaturalCycleFinalized(
+         rootSequence: cycle.rootSequence,
+         startedAt,
+         updatedAt: nowIso,
+-        notConsultedReason: endReason === 'completed' ? 'not_consulted' : endReason
++        notConsultedReason:
++          endReason !== 'completed'
++            ? endReason
++            : cycle.replyTarget && !cycle.replyTarget.fellBack
++              ? 'reply_target_only'
++              : 'not_consulted'
+       })
+     }
+   }
+diff --git a/src/main/bots/bot-group-natural-pass-over.ts b/src/main/bots/bot-group-natural-pass-over.ts
+index 7289bcba..68fd7317 100644
+--- a/src/main/bots/bot-group-natural-pass-over.ts
++++ b/src/main/bots/bot-group-natural-pass-over.ts
+@@ -178,7 +178,8 @@ async function passOverQueuedTurn(
+   }
+   const unavailable = (await sessions.unavailable(turn.sessionId)) ?? { kind: 'queue_blocked' }
+   // A person who named a member that is only busy still gets its answer, without holding the room.
+-  const answersLater = via === 'direct_mention' && !refusesDirectMention(unavailable)
++  const answersLater =
++    via === 'direct_mention' && !cycle.replyTarget && !refusesDirectMention(unavailable)
+   if (!answersLater) {
+     if (isClosed(env) || !(await sessions.withdraw(turn.sessionId, turn.operationId))) {
+       return
+diff --git a/src/main/bots/bot-group-natural-reply-target.ts b/src/main/bots/bot-group-natural-reply-target.ts
+new file mode 100644
+index 00000000..1aa1d84c
+--- /dev/null
++++ b/src/main/bots/bot-group-natural-reply-target.ts
+@@ -0,0 +1,112 @@
++import { plainRequestText } from './bot-group-natural-voluntary'
++import type { NaturalRecentMessage } from './bot-group-natural-contract'
++
++export type NaturalReplyTargetKind = 'named' | 'quoted'
++
++/** Who a post is plainly for although it @mentions nobody. */
++export type NaturalReplyTarget = {
++  readonly kind: NaturalReplyTargetKind
++  readonly botIds: readonly string[]
++  /** A target took its turn and chose to stay silent, or was stopped: nobody else is asked. */
++  declined: boolean
++  /** No target could answer, so the post opened to bids, which happens once. */
++  fellBack: boolean
++}
++
++type Named = { readonly id: string; readonly name: string }
++
++const LEAD_IN =
++  /^(?:(?:hey|hi|hello|yo|ok|okay|yeah|yep|yes|no|and|so|but|now|also|well|alright)\b[,!.]? +)*(?:(?:what|how) about you,? +)?/
++const LIST_SEPARATOR = /^(?:, *(?:and +)?| +(?:and|&) +)/
++/** What follows a name that is spoken to, rather than about ("Chad is", "Chad would be"). */
++const SPOKEN_TO =
++  /^(?: *[,!?](?:\s|$)| *\n| *$| +(?:you\b|please\b|pls\b|let'?s\b|(?:can|could|would|will|do|did|are|were|have|should) (?:you|u)\b|(?:what|how|why|where|when|who)(?:'?s| (?:do|does|did|is|are|was|were|would|should|can|could|about|if))\b))/
++const OPEN_TO_OTHERS =
++  /\b(?:you (?:guys|all)|y'?all|guys|everyone|everybody|anyone|anybody|someone|somebody|all of you|any of you|(?:the )?(?:rest of you|others|team|squad|group|bots))\b/
++
++const MIN_QUOTE_CHARS = 16
++
++function nameAt(text: string, members: readonly Named[]): readonly Named[] {
++  let length = 0
++  let found: Named[] = []
++  for (const member of members) {
++    const name = member.name.toLowerCase()
++    if (
++      name.length < length ||
++      !text.startsWith(name) ||
++      /^[\p{L}\p{N}_]/u.test(text.slice(name.length))
++    ) {
++      continue
++    }
++    found = name.length > length ? [member] : [...found, member]
++    length = name.length
++  }
++  return found
++}
++
++/** The members a post opens by speaking to by name. Null when it also invites others, only talks
++ *  about them, or a name fits two members. */
++export function namedReplyTargets(post: string, members: readonly Named[]): string[] | null {
++  const text = plainRequestText(post)
++  if (OPEN_TO_OTHERS.test(text)) {
++    return null
++  }
++  let rest = text.slice(LEAD_IN.exec(text)?.[0].length ?? 0)
++  const ids: string[] = []
++  for (;;) {
++    const named = nameAt(rest, members)
++    const [member] = named
++    if (!member || named.length > 1) {
++      return null
++    }
++    ids.push(member.id)
++    rest = rest.slice(member.name.length)
++    const separator = LIST_SEPARATOR.exec(rest)?.[0]
++    if (separator === undefined || nameAt(rest.slice(separator.length), members).length === 0) {
++      break
++    }
++    rest = rest.slice(separator.length)
++  }
++  return SPOKEN_TO.test(rest) ? [...new Set(ids)] : null
++}
++
++const comparable = (text: string) =>
++  text
++    .toLowerCase()
++    .replace(/[^\p{L}\p{N}]+/gu, ' ')
++    .trim()
++
++/** The one bot whose recent words a post opens by quoting. */
++export function quotedReplyTarget(
++  post: string,
++  recent: readonly NaturalRecentMessage[]
++): string | null {
++  const opening = /^\s*(?:>[^\n]*(?:\n|$))+/.exec(post)?.[0]
++  if (!opening || OPEN_TO_OTHERS.test(plainRequestText(post))) {
++    return null
++  }
++  const quote = comparable(opening.replace(/^\s*>/gm, ' '))
++  if (quote.length < MIN_QUOTE_CHARS) {
++    return null
++  }
++  const speakers = new Set(
++    recent
++      .filter(({ text }) => comparable(text).includes(quote))
++      .map(({ author }) => (author.kind === 'bot' ? author.id : null))
++  )
++  const [speaker] = speakers
++  return speakers.size === 1 && speaker ? speaker : null
++}
++
++export function findReplyTarget(
++  post: string,
++  members: readonly Named[],
++  recent: readonly NaturalRecentMessage[]
++): NaturalReplyTarget | null {
++  const named = namedReplyTargets(post, members)
++  const quoted = named ? null : quotedReplyTarget(post, recent)
++  const botIds = named ?? (quoted ? [quoted] : [])
++  return botIds.length > 0
++    ? { kind: named ? 'named' : 'quoted', botIds, declined: false, fellBack: false }
++    : null
++}
+diff --git a/src/main/bots/bot-group-natural-state.ts b/src/main/bots/bot-group-natural-state.ts
+index d7c413ab..67b04a0c 100644
+--- a/src/main/bots/bot-group-natural-state.ts
++++ b/src/main/bots/bot-group-natural-state.ts
+@@ -15,6 +15,7 @@ import type {
+   NaturalMentionTarget
+ } from './bot-group-natural-policy'
+ import type { NaturalPostRequest } from './bot-group-natural-reply-request'
++import type { NaturalReplyTarget } from './bot-group-natural-reply-target'
+ import { recordNaturalCycleDiagnostic } from './bot-group-natural-diagnostics'
+ import {
+   recordNaturalCycleFinalized,
+@@ -127,6 +128,7 @@ export type NaturalCycleState = NaturalPostRequest & {
+   /** Visible replies that only continued the speaker's own first reply. */
+   continuedReplyCount: number
+   readonly botMentionQueue: NaturalMentionTarget[]
++  replyTarget?: NaturalReplyTarget
+   readonly candidates: Map<string, NaturalCandidateState>
+   readonly settledOperationIds: Set<string>
+   readonly historyBotRefs: Map<string, ParticipationHistoryBotRef>
+diff --git a/src/main/bots/nix-bot-group-natural-reply-target.test.ts b/src/main/bots/nix-bot-group-natural-reply-target.test.ts
+new file mode 100644
+index 00000000..f5819ea3
+--- /dev/null
++++ b/src/main/bots/nix-bot-group-natural-reply-target.test.ts
+@@ -0,0 +1,183 @@
++import { afterEach, describe, expect, it, vi } from 'vitest'
++import type { NaturalMemberSessions } from './bot-group-natural-availability'
++import { ALWAYS_AVAILABLE_SESSIONS } from './bot-group-natural-availability'
++import { namedReplyTargets, quotedReplyTarget } from './bot-group-natural-reply-target'
++import {
++  cleanupHarnesses,
++  createHarness,
++  type TestHarness
++} from './nix-bot-group-natural.test-fixture'
++import { mockHost } from './nix-bot-group-natural-host.test-fixture'
++
++vi.mock('./hosts/bot-structured-host', async (load) => {
++  const { structuredHostMock } = await import('./nix-bot-group-natural-host.test-fixture')
++  return structuredHostMock(await load<Record<string, unknown>>())
++})
++
++vi.mock('./groups/bot-group-follow-up-delivery', async (load) => {
++  const { followUpDeliveryMock } = await import('./nix-bot-group-natural-host.test-fixture')
++  return followUpDeliveryMock(await load<Record<string, unknown>>())
++})
++
++const NAMES = ['Ash', 'Birch', 'Cedar', 'Cedar Two'] as const
++const members = NAMES.map((name) => ({ id: name, name }))
++
++afterEach(cleanupHarnesses)
++
++function room(sessions?: NaturalMemberSessions) {
++  const asked: string[] = []
++  const harness = createHarness({
++    botNames: NAMES,
++    ...(sessions ? { sessions } : {}),
++    decider: async ({ bot }) => {
++      asked.push(bot.name)
++      return { intent: 'answer', interest: bot.name === 'Ash' ? 95 : 55, canWait: false }
++    }
++  })
++  return { harness, asked }
++}
++
++function speakers(harness: TestHarness): string[] {
++  return mockHost.deliveries.map(
++    ({ sessionId }) =>
++      harness.bots.find((bot) => harness.memberSessions.get(bot.id) === sessionId)!.name
++  )
++}
++
++const without = (sessionId: string): NaturalMemberSessions => ({
++  ...ALWAYS_AVAILABLE_SESSIONS,
++  unavailable: async (id) => (id === sessionId ? { kind: 'queue_blocked' } : null)
++})
++
++describe('who a post without an @ is plainly for', () => {
++  it.each<[string, string[]]>([
++    ['Birch, can you check the port?', ['Birch']],
++    ['birch you around?', ['Birch']],
++    ['hey Birch how do you restart it', ['Birch']],
++    ['What about you Birch are you here', ['Birch']],
++    ['Ash and Birch what do you think of the release', ['Ash', 'Birch']],
++    ['Birch you can take this and ask Cedar for the file', ['Birch']],
++    ['Cedar Two, status please', ['Cedar Two']]
++  ])('%s', (text, ids) => {
++    expect(namedReplyTargets(text, members)).toEqual(ids)
++  })
++
++  it.each([
++    'Birch is down again',
++    'Birch would be good at this',
++    "Birch's port is wrong",
++    'Ash, Birch and Cedar are on the new build',
++    'I think Birch should do it',
++    'Can you get a task for yourself to check the port',
++    'Birch what do you guys think',
++    'Birch, does anyone else have a view?',
++    'Birchwood, can you check',
++    '`Birch, can you` is what I typed',
++    'What about the port'
++  ])('leaves open: %s', (text) => {
++    expect(namedReplyTargets(text, members)).toBeNull()
++  })
++
++  it('leaves a name two members share open', () => {
++    expect(namedReplyTargets('Ash, hi', [...members, { id: 'other', name: 'ash' }])).toBeNull()
++  })
++
++  it('finds the one bot whose words the post opens by quoting', () => {
++    const said = (id: string, text: string) => ({
++      id,
++      author: { kind: 'bot' as const, id, name: id },
++      text,
++      createdAt: 1
++    })
++    const recent = [
++      said('Ash', 'The port is **8080**, and it is taken.'),
++      said('Birch', 'I would restart the listener first.')
++    ]
++    expect(quotedReplyTarget('> restart the listener first\n\nwhy?', recent)).toBe('Birch')
++    expect(quotedReplyTarget('> The port is 8080, and\n> it is taken\n\nsince when', recent)).toBe(
++      'Ash'
++    )
++    expect(quotedReplyTarget('> the port\nwhy?', recent)).toBeNull()
++    expect(quotedReplyTarget('> something nobody here said\n\nwhy?', recent)).toBeNull()
++    expect(quotedReplyTarget('> restart the listener first\n\nyou guys agree?', recent)).toBeNull()
++    expect(
++      quotedReplyTarget('> restart the listener first\n\nwhy?', [
++        ...recent,
++        said('Cedar', 'Birch said "restart the listener first".')
++      ])
++    ).toBeNull()
++  })
++})
++
++describe('taking a clear reply target without bids', () => {
++  it('gives the named member the turn and asks nobody to bid', async () => {
++    const { harness, asked } = room()
++    await harness.sendHuman('Birch, can you check the port?')
++    await harness.groups.natural.whenIdle(harness.groupId)
++    expect(speakers(harness)).toEqual(['Birch'])
++    await harness.settleDelivery(mockHost.deliveries[0]!, { replyText: 'It is taken.' })
++    expect(speakers(harness)).toEqual(['Birch'])
++    expect(asked).toEqual([])
++    expect(harness.groups.natural.stats(harness.groupId)).toBeNull()
++  })
++
++  it('still sends an explicit mention straight to that member', async () => {
++    const { harness, asked } = room()
++    await harness.sendHuman('@Cedar can you check the port? Birch, ignore this')
++    await harness.groups.natural.whenIdle(harness.groupId)
++    expect(speakers(harness)).toEqual(['Cedar'])
++    expect(asked).toEqual([])
++  })
++
++  it('lets a mentioned member that is only busy answer later, without opening bids', async () => {
++    const { harness, asked } = room(without('bot-group-member-bot-b'))
++    await harness.sendHuman('@Birch can you check the port?')
++    await harness.groups.natural.whenIdle(harness.groupId)
++    expect(speakers(harness)).toEqual(['Birch'])
++    expect(asked).toEqual([])
++  })
++
++  it('opens the post to bids once when the target is unavailable', async () => {
++    const { harness, asked } = room(without('bot-group-member-bot-b'))
++    await harness.sendHuman('Birch, can you check the port?')
++    await harness.groups.natural.whenIdle(harness.groupId)
++    expect(asked.toSorted()).toEqual(['Ash', 'Cedar', 'Cedar Two'])
++    expect(speakers(harness)).toEqual(['Ash'])
++    await harness.settleDelivery(mockHost.deliveries[0]!, { outcome: 'failure' })
++    expect(asked.filter((name) => name === 'Ash')).toHaveLength(1)
++  })
++
++  it('opens the post to bids when the target is paused', async () => {
++    const { harness, asked } = room()
++    harness.setBotPaused('bot-b', true)
++    await harness.sendHuman('Birch, can you check the port?')
++    await harness.groups.natural.whenIdle(harness.groupId)
++    expect(asked).not.toContain('Birch')
++    expect(speakers(harness)).toEqual(['Ash'])
++  })
++
++  it('opens the post to bids once when the target fails', async () => {
++    const { harness, asked } = room()
++    await harness.sendHuman('Birch, can you check the port?')
++    await harness.groups.natural.whenIdle(harness.groupId)
++    await harness.settleDelivery(mockHost.deliveries[0]!, { outcome: 'failure' })
++    expect(asked.toSorted()).toEqual(['Ash', 'Cedar', 'Cedar Two'])
++    expect(speakers(harness)).toEqual(['Birch', 'Ash'])
++  })
++
++  it('asks nobody else when the target chooses to stay silent', async () => {
++    const { harness, asked } = room()
++    await harness.sendHuman('Birch, can you check the port?')
++    await harness.groups.natural.whenIdle(harness.groupId)
++    await harness.settleDelivery(mockHost.deliveries[0]!, { replyText: 'NO_REPLY' })
++    expect(asked).toEqual([])
++    expect(speakers(harness)).toEqual(['Birch'])
++  })
++
++  it('keeps an open invitation open even when it starts with a name', async () => {
++    const { harness, asked } = room()
++    await harness.sendHuman('Birch, 2 replies please')
++    await harness.groups.natural.whenIdle(harness.groupId)
++    expect(asked).toHaveLength(NAMES.length)
++  })
++})

@@ -961,7 +961,17 @@ Treat a bump as a hardware change and test it on the device.
   `member.sessionId`. The bot's default harness and launch edits must keep skipping
   these sessions (`createBotDefaultTargetResolver`, `syncGroupSeats`), or a Codex bot's
   would switch to Codex on its next turn. An upstream build drops `firstReplySessionId`
-  when it next saves the group, leaving those chats idle in the bots' homes. Rebase
+  when it next saves the group, leaving those chats idle in the bots' homes.
+  Rebase
+  [`bot-group-natural-reply-target.patch`](../pkgs/orca-ade/bot-group-natural-reply-target.patch)
+  after `bot-group-chat-guidance.patch`. A post that @mentions nobody but opens by speaking to
+  a member by name, or by quoting one bot's recent words, goes straight to that member without
+  bids, as an @mention does. The name rule is narrow (English patterns in
+  `bot-group-natural-reply-target.ts`): a post that also invites others, only talks about the
+  member, or asks for a number of replies still opens to bids. When the target can't take its
+  turn, or its turn fails, the post opens to bids once. A target that stays silent or is stopped
+  has answered for itself, so nobody else is asked. The `botGroups.naturalCycle` span has
+  `replyTarget` (`named` or `quoted`) and `replyTargetFellBack`. Rebase
   [`worker-auto-name.patch`](../pkgs/orca-ade/worker-auto-name.patch) after
   `bot-group-natural-reply-request.patch`.
   Source Control AI tokenizes `agentCmdOverrides` without shell expansion, so
