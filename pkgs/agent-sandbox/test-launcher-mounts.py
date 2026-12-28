@@ -443,6 +443,24 @@ class LauncherMounts(unittest.TestCase):
         ]
         self.assertEqual(writable, sorted(map(str, expected)))
 
+    def test_nothing_reaches_the_repository_host_switch_builds_from(self):
+        state = Path("/var/lib/host-switch")
+        for args, env in (((), None), (("--codex",), None), (("--codex",), {"AGENT_SANDBOX_VARIANT": "work"})):
+            argv, _ = self.launched(*args, env=env)
+            sources = [value.split(":")[0] for flag, value in zip(argv, argv[1:]) if flag == "--volume"]
+            sources += [
+                field.removeprefix("src=")
+                for flag, value in zip(argv, argv[1:])
+                if flag == "--mount"
+                for field in value.split(",")
+                if field.startswith("src=")
+            ]
+            self.assertIn(str(self.nix), sources)
+            for source in (*sources, *self.runner_flags("--root")):
+                with self.subTest(source=source, args=args):
+                    path = Path(source).resolve()
+                    self.assertFalse(state.is_relative_to(path) or path.is_relative_to(state))
+
     def test_branch_prefixes_keep_a_read_only_anchor(self):
         _, volumes = self.launched()
         heads = self.nix / ".git/refs/heads"

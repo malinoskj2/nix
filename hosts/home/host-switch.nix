@@ -8,6 +8,9 @@ let
   cfg = config.services.hostSwitch;
   repo = "/home/jesse/nix";
   dir = "/run/host-switch";
+  stateDir = "/var/lib/host-switch";
+  # No sandbox mounts anything under /var/lib, so only the host can write this copy.
+  sourceRepo = "${stateDir}/nix.git";
   # Pushing here takes the host's credentials and passes the Betterleaks gate, so its main came
   # from the owner or Tohru, whatever a sandbox managed to write into the local repository.
   origin = "https://github.com/malinoskj2/nix.git";
@@ -26,12 +29,14 @@ in
   config = {
     environment.systemPackages = [ pkgs.host-switch ];
     environment.etc."host-switch/client-timeout".text = "${toString (cfg.buildTimeout + 15 * 60)}\n";
-    environment.etc."host-switch/prepared-build-v1".text = "1\n";
+    environment.etc."host-switch/expected-derivation-v1".text = "1\n";
 
     systemd.tmpfiles.rules = [
       "d ${dir} 0755 root root -"
       "d ${dir}/inbox 0700 jesse users -"
       "f ${dir}/client.lock 0644 root root -"
+      "d ${stateDir} 0755 root root -"
+      "d ${sourceRepo} 0700 jesse users -"
     ];
 
     systemd.paths.host-switch = {
@@ -69,6 +74,7 @@ in
             (lib.getExe pkgs.git-repo-guard)
             (toString cfg.buildTimeout)
             pkgs.stdenv.hostPlatform.system
+            sourceRepo
           ]
         }";
         StandardOutput = "journal";
