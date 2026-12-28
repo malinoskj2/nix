@@ -159,7 +159,7 @@ in
       }
     );
     default = { };
-    description = "Natural bot groups, by ID or exact name, whose Claude members give a post's first visible reply on another model and effort.";
+    description = "Natural bot groups, by ID, whose members give a post's first visible reply from a separate Claude session on this model and effort, whatever harness each bot uses.";
   };
 
   options.orca.codexAccountHomes = lib.mkOption {

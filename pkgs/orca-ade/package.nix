@@ -41,8 +41,8 @@
   codexModelSettings ? { },
   # Text every turn in a bot group room carries.
   groupChatGuidance ? null,
-  # Bot groups, by ID or exact name, whose Claude members give a post's first visible reply on
-  # another `{ model, effort }`. Every other turn keeps the member's own.
+  # Bot groups, by ID, whose members give a post's first visible reply from a separate Claude
+  # session on this `{ model, effort }`. Every other turn stays in the member's own session.
   claudeFirstReplies ? { },
   # Native chats in these exact bots' registered homes run these host commands,
   # keyed by bot ID then agent. Project worktrees and terminal agents keep their normal launch policy.

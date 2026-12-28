@@ -17,7 +17,8 @@ in
 
   orca.discordPresence.enable = true;
 
-  orca.claudeFirstReplies."Dragon Squad" = {
+  # Dragon Squad
+  orca.claudeFirstReplies."ec7cb800-ea48-430a-b2c8-106d1451cea7" = {
     model = "sonnet";
     effort = "low";
   };

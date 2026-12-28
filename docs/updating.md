@@ -938,22 +938,30 @@ Treat a bump as a hardware change and test it on the device.
   [`group-chat`](../users/jesse/claude/skills/group-chat/SKILL.md) skill in every
   group-room turn, between the room header and the quoted history, and never in a
   bot's own chats. It is marked as quoted, and Tidy-up strips it, so memory never
-  reads it as the owner's words. For the rooms in `orca.claudeFirstReplies`
-  ([`features/personal.nix`](../users/jesse/features/personal.nix): Dragon Squad, on
-  `sonnet` at `low`), named by ID or by a name only one group has, a Natural cycle
-  also sends the turns before a post's first visible reply with that model and effort
-  as options of that one message. The member chat's saved choices stay, so its next
-  turn returns to them in the same conversation. It routes only Claude members whose
-  chat has both a model and an effort saved: Claude keeps the last ones it ran, and
-  `recordAgentSessionRanOptions` saves what ran as an unset choice, so an unset one
-  would stick on the light model. The account's list must offer the model and effort,
-  and a failed routed reply turns routing off in that room for an hour. The
-  `botGroups.naturalCycle` span's `firstReplyRoute` says `routed` or why not. If
-  upstream changes per-message `options` (`captureStructuredExecutionOptions`) or how
-  Claude applies them (`applyClaudeMessageOptions`), follow it; the chosen options are
-  saved on the turn as `replyOptions`, so a replay sends the same request. After a
-  Claude Code update, check that a member's turn after a routed one runs on its own
-  model again. Rebase
+  reads it as the owner's words. For the rooms in `orca.claudeFirstReplies`, keyed by
+  group ID ([`features/personal.nix`](../users/jesse/features/personal.nix): Dragon
+  Squad, on `sonnet` at `low`), a Natural cycle also gives the turns before a post's
+  first visible reply to a second session of the chosen member: a Claude chat in the
+  same bot's home, so it has that bot's instructions, soul, memory and permissions
+  whatever harness the bot uses. It is started at rest on the member's first such turn,
+  one per room and thread, and saved on the member as `firstReplySessionId`, its ID
+  starting `bot-group-member-first-`. The member's own session, its model, conversation
+  and background work are never touched. Each of the two is told what the other said, on
+  history lines marked `yours`. A first reply that needs real work ends with the bot's
+  own @name, which gives that bot the next turn in its own session, even with the
+  reply budget spent, so its worker is started from there and reports back there. A
+  worker the light session starts anyway reports to it, in the same room or thread.
+  When the account's list lacks the model and effort, or the session can't start, is out
+  of usage or busy, the bot's own session answers, with a warning in the log. A failed
+  light reply passes to the next bidder on the light model, or for a bot a person named,
+  to its own session; two failures in a row turn routing off in that room for an hour.
+  The `botGroups.naturalCycle` span's `firstReplyRoute` says `routed` or why not.
+  Code that looks up a member by session goes through `botGroupSeats`,
+  `botGroupMemberHolds` or `botGroupRoomMembers`: check new upstream reads of
+  `member.sessionId`. The bot's default harness and launch edits must keep skipping
+  these sessions (`createBotDefaultTargetResolver`, `syncGroupSeats`), or a Codex bot's
+  would switch to Codex on its next turn. An upstream build drops `firstReplySessionId`
+  when it next saves the group, leaving those chats idle in the bots' homes. Rebase
   [`worker-auto-name.patch`](../pkgs/orca-ade/worker-auto-name.patch) after
   `bot-group-natural-reply-request.patch`.
   Source Control AI tokenizes `agentCmdOverrides` without shell expansion, so
