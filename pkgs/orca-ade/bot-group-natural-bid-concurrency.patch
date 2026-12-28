@@ -1,0 +1,43 @@
+diff --git a/src/main/bots/bot-group-natural-contract.ts b/src/main/bots/bot-group-natural-contract.ts
+index c139f849..a698769d 100644
+--- a/src/main/bots/bot-group-natural-contract.ts
++++ b/src/main/bots/bot-group-natural-contract.ts
+@@ -22,7 +22,7 @@ export const DEFAULT_NATURAL_MAX_REPLIES = BOT_GROUP_NATURAL_MAX_REPLIES_DEFAULT
+ export const MIN_NATURAL_MAX_REPLIES = BOT_GROUP_NATURAL_MAX_REPLIES_MIN
+ export const MAX_NATURAL_MAX_REPLIES = BOT_GROUP_NATURAL_MAX_REPLIES_MAX
+ 
+-export const DEFAULT_NATURAL_BID_CONCURRENCY = 4
++export const DEFAULT_NATURAL_BID_CONCURRENCY = 6
+ export const DEFAULT_NATURAL_BID_TIMEOUT_MS = 14_000
+ export const DEFAULT_NATURAL_TURN_TIMEOUT_MS = 180_000
+ /** How long a turn accepted only as a queued card may wait to start before the floor moves on. */
+diff --git a/src/main/bots/nix-bot-group-natural-coordinator.test.ts b/src/main/bots/nix-bot-group-natural-coordinator.test.ts
+index 2bcb9b81..103ea923 100644
+--- a/src/main/bots/nix-bot-group-natural-coordinator.test.ts
++++ b/src/main/bots/nix-bot-group-natural-coordinator.test.ts
+@@ -118,6 +118,25 @@ describe('BotGroupNaturalCoordinator end-to-end behavior', () => {
+     expect(mockHost.deliveries[0]?.sessionId).toBe(harness.memberSessions.get('bot-c'))
+   })
+ 
++  it('asks a room of six all at once by default', async () => {
++    let inFlight = 0
++    let maxInFlight = 0
++    const harness = createHarness({
++      botNames: ['A', 'B', 'C', 'D', 'E', 'F', 'G'],
++      decider: async () => {
++        inFlight += 1
++        maxInFlight = Math.max(maxInFlight, inFlight)
++        await sleep(15)
++        inFlight -= 1
++        return { intent: 'pass', interest: 0, canWait: true }
++      }
++    })
++
++    await harness.sendHuman('Need quick help')
++    await harness.groups.natural.whenIdle(harness.groupId)
++    expect(maxInFlight).toBe(6)
++  })
++
+   it('bypasses bids for direct human mentions, gives them priority, and speaks one at a time', async () => {
+     const bidCalls = vi.fn<NaturalParticipationDecider>(async () => {
+       throw new Error('direct human mentions must bypass bids')

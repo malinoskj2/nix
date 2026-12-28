@@ -987,7 +987,12 @@ Treat a bump as a hardware change and test it on the device.
   after `bot-group-chat-guidance.patch`. After a visible reply the coordinator asks again only
   the members whose last bid was accepted. One that chose to listen, or missed the bar, isn't
   asked as the bar rises, unless the post asks to hear from each member or for a number of
-  replies. Rebase
+  replies.
+  Rebase
+  [`bot-group-natural-bid-concurrency.patch`](../pkgs/orca-ade/bot-group-natural-bid-concurrency.patch)
+  after `bot-group-chat-guidance.patch`. It asks six members for bids at once instead of four, so
+  nobody in a room of six waits for a slot. Drop it if the participation log starts showing
+  timeouts or refused bids. Rebase
   [`worker-auto-name.patch`](../pkgs/orca-ade/worker-auto-name.patch) after
   `bot-group-natural-reply-request.patch`.
   Source Control AI tokenizes `agentCmdOverrides` without shell expansion, so

@@ -285,6 +285,7 @@ stdenv.mkDerivation (finalAttrs: {
     ./bot-group-natural-reply-target.patch
     ./bot-group-natural-recipient.patch
     ./bot-group-natural-rerun-filter.patch
+    ./bot-group-natural-bid-concurrency.patch
   ];
 
   postPatch = ''
