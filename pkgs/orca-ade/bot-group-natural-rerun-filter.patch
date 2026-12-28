@@ -1,0 +1,306 @@
+diff --git a/src/main/bots/bot-group-natural-bids.ts b/src/main/bots/bot-group-natural-bids.ts
+index 1cd6bb5b..d696626b 100644
+--- a/src/main/bots/bot-group-natural-bids.ts
++++ b/src/main/bots/bot-group-natural-bids.ts
+@@ -16,7 +16,8 @@ import {
+   rankAnswerCandidates,
+   runBoundedConcurrency,
+   selectReevaluationCandidates,
+-  type NaturalBidRecord
++  type NaturalBidRecord,
++  type NaturalCandidateState
+ } from './bot-group-natural-policy'
+ import { MAX_THRESHOLD_OFFSET, screenVoluntaryBid } from './bot-group-natural-voluntary'
+ import type { ParticipationDecisionOutcome } from './bot-group-participation-contract'
+@@ -334,8 +335,18 @@ export function applyBidOutcomes(
+   }
+ }
+ 
+-/** Re-asks the next few waiting candidates whose bids predate the latest visible reply, within
+- *  budget. False when none was asked. */
++/** Whether a stale bid could still get its bot a turn. A bot that chose to listen or missed the bar
++ *  isn't asked again as the bar rises, unless the post invites more members than have answered. */
++function mayStillWin(cycle: NaturalCycleState, candidate: NaturalCandidateState): boolean {
++  return (
++    candidate.lastDecision.intent === 'answer' ||
++    cycle.roundtable ||
++    cycle.requestedReplies !== null
++  )
++}
++
++/** Re-asks the next few waiting candidates whose bids predate the latest visible reply and could
++ *  still win a turn, within budget. False when none was asked. */
+ export async function reevaluateStaleCandidates(
+   run: NaturalCycleRun,
+   room: BotGroup
+@@ -345,7 +356,11 @@ export async function reevaluateStaleCandidates(
+   const eligibleById = new Map(eligible.map((bot) => [bot.id, bot]))
+   const remainingDecisionBudget = Math.max(0, cycle.maxDecisionCalls - cycle.decisionCallsUsed)
+   const toReevaluateBots = selectReevaluationCandidates({
+-    candidates: new Map([...cycle.candidates].filter(([botId]) => isStaleBid(cycle, botId))),
++    candidates: new Map(
++      [...cycle.candidates].filter(
++        ([botId, candidate]) => isStaleBid(cycle, botId) && mayStillWin(cycle, candidate)
++      )
++    ),
+     eligibleBotIds: new Set(eligibleById.keys()),
+     lastSpokeOrder: roomState.lastSpokeOrder,
+     lastSpeakerBotId: cycle.lastSpeakerBotId,
+diff --git a/src/main/bots/nix-bot-group-natural-coordinator.test.ts b/src/main/bots/nix-bot-group-natural-coordinator.test.ts
+index 67ae56a0..2bcb9b81 100644
+--- a/src/main/bots/nix-bot-group-natural-coordinator.test.ts
++++ b/src/main/bots/nix-bot-group-natural-coordinator.test.ts
+@@ -171,7 +171,7 @@ describe('BotGroupNaturalCoordinator end-to-end behavior', () => {
+             case 'bot-b':
+               return { intent: 'answer', interest: 75, canWait: true }
+             case 'bot-c':
+-              return { intent: 'listen', interest: 50, canWait: true }
++              return { intent: 'answer', interest: 70, canWait: true }
+             default:
+               return { intent: 'pass', interest: 5, canWait: true }
+           }
+diff --git a/src/main/bots/nix-bot-group-natural-participation-history.test.ts b/src/main/bots/nix-bot-group-natural-participation-history.test.ts
+index b11bea15..c9b1cdc1 100644
+--- a/src/main/bots/nix-bot-group-natural-participation-history.test.ts
++++ b/src/main/bots/nix-bot-group-natural-participation-history.test.ts
+@@ -147,7 +147,7 @@ function readBotExchanges(botsRoot: string, bot: Bot, roomId: string) {
+ }
+ 
+ describe('Natural participation history end-to-end', () => {
+-  it('records actual production CLI outcomes including model, Claude uuid attempt ID, unsupported harness, listen, pass, not_consulted, and never copies message text or secrets', async () => {
++  it('records actual production CLI outcomes including model, Claude uuid attempt ID, unsupported harness, answer, pass, not_consulted, and never copies message text or secrets', async () => {
+     const root = mkdtempSync(join(tmpdir(), 'orca-nat-hist-cli-'))
+     roots.push(root)
+     const bin = join(root, 'bin')
+@@ -172,7 +172,12 @@ describe('Natural participation history end-to-end', () => {
+             }
+           },
+           codex: {
+-            decision: { intent: 'listen', interest: 35, canWait: true }
++            decision: {
++              intent: 'answer',
++              interest: 65,
++              canWait: true,
++              contribution: 'A second angle worth adding.'
++            }
+           }
+         }
+       })
+@@ -279,7 +284,7 @@ describe('Natural participation history end-to-end', () => {
+     expect(aliceHistory.content).not.toContain('CONTRIBUTION_CANARY_DO_NOT_COPY')
+     expect(aliceHistory.content).not.toContain('sk-ant-secret')
+ 
+-    // Bob: initial listen + reroll#1 pass with afterOperationId referencing Alice's reply!
++    // Bob: initial answer + reroll#1 pass with afterOperationId referencing Alice's reply!
+     const bobHistory = readBotExchanges(botsRoot, bob!, harness.groupId)
+     expect(bobHistory.exchanges).toHaveLength(1)
+     expect(bobHistory.exchanges[0]!.outcome).toBe('pass')
+@@ -290,8 +295,8 @@ describe('Natural participation history end-to-end', () => {
+       model: 'gpt-6-luna',
+       effort: 'low',
+       status: 'ok',
+-      intent: 'listen',
+-      score: 35,
++      intent: 'answer',
++      score: 65,
+       canWait: true
+     })
+     expect(bobHistory.exchanges[0]!.decisions[0]!.attemptId).toBeUndefined()
+@@ -318,7 +323,7 @@ describe('Natural participation history end-to-end', () => {
+     expect(codexCalls).toHaveLength(2)
+     expect(codexCalls[1]!.stdin).toContain('<untrusted_participation_history>')
+     expect(codexCalls[1]!.stdin).toContain(`msg=${posted.id}`)
+-    expect(codexCalls[1]!.stdin).toContain('listen score=35')
++    expect(codexCalls[1]!.stdin).toContain('answer score=65')
+     expect(codexCalls[1]!.stdin).not.toContain('claude-attempt-uuid-99')
+ 
+     // Carol (opencode): unsupported, never spawned, no invented model/score/intent.
+diff --git a/src/main/bots/nix-bot-group-natural-participation.test.ts b/src/main/bots/nix-bot-group-natural-participation.test.ts
+index 91c9a6f9..a4e92c0d 100644
+--- a/src/main/bots/nix-bot-group-natural-participation.test.ts
++++ b/src/main/bots/nix-bot-group-natural-participation.test.ts
+@@ -315,7 +315,7 @@ describe('Natural participation through the production decider and real CLI proc
+   it('lets an unmentioned volunteer speak in its ordinary session after a cheap, tool-free bid', async () => {
+     const room = fakeCliRoom(['claude', 'codex'], {
+       claude: { intent: 'answer', interest: 80, canWait: false },
+-      codex: { intent: 'listen', interest: 30, canWait: true }
++      codex: { intent: 'answer', interest: 60, canWait: true }
+     })
+     const { harness } = room
+ 
+@@ -401,7 +401,7 @@ describe('Natural participation through the production decider and real CLI proc
+     const room = fakeCliRoom(
+       ['claude', 'antigravity'],
+       {
+-        claude: { intent: 'listen', interest: 40, canWait: true },
++        claude: { intent: 'answer', interest: 60, canWait: true },
+         'sandbox-agy': { intent: 'answer', interest: 90, canWait: false }
+       },
+       {
+@@ -514,7 +514,7 @@ describe('Natural participation through the production decider and real CLI proc
+   it('delivers a normal reply for an unmentioned post with system-default accounts and persists secret-free outcome diagnostics to trace ndjson', async () => {
+     const room = fakeCliRoom(['claude', 'codex', 'opencode'], {
+       claude: { intent: 'answer', interest: 85, canWait: false },
+-      codex: { intent: 'listen', interest: 20, canWait: true }
++      codex: { intent: 'answer', interest: 60, canWait: true }
+     })
+     const { harness } = room
+     const diagnostics: ReturnType<typeof formatParticipationDiagnostic>[] = []
+diff --git a/src/main/bots/nix-bot-group-natural-reply-budget.test.ts b/src/main/bots/nix-bot-group-natural-reply-budget.test.ts
+index 967566da..a4367c85 100644
+--- a/src/main/bots/nix-bot-group-natural-reply-budget.test.ts
++++ b/src/main/bots/nix-bot-group-natural-reply-budget.test.ts
+@@ -183,8 +183,8 @@ describe('Natural reply budget and speaker order', () => {
+ 
+     expect(mockHost.deliveries).toHaveLength(5)
+     expect(harness.groups.natural.stats(harness.groupId)).toBeNull()
+-    // 6 initial + 3 after Ash + 3 after Brook + 2 after Elma, within 6 + 3 * 3.
+-    expect(calls).toHaveLength(14)
++    // 6 initial + 2 after each of Ash, Brook and Elma: nobody re-asks the listeners.
++    expect(calls).toHaveLength(12)
+ 
+     const [ash, brook, elma, lio, mav, pip] = harness.bots
+     const outcome = (bot: Bot) => exchangeOf(root, bot, harness.groupId, post.id)
+diff --git a/src/main/bots/nix-bot-group-natural-rerun-filter.test.ts b/src/main/bots/nix-bot-group-natural-rerun-filter.test.ts
+new file mode 100644
+index 00000000..b3d3c99b
+--- /dev/null
++++ b/src/main/bots/nix-bot-group-natural-rerun-filter.test.ts
+@@ -0,0 +1,137 @@
++import { afterEach, describe, expect, it, vi } from 'vitest'
++import type {
++  NaturalParticipationDecision,
++  NaturalParticipationInput
++} from './bot-group-natural-contract'
++import {
++  cleanupHarnesses,
++  createHarness,
++  type TestHarness
++} from './nix-bot-group-natural.test-fixture'
++import { mockHost } from './nix-bot-group-natural-host.test-fixture'
++
++vi.mock('./hosts/bot-structured-host', async (load) => {
++  const { structuredHostMock } = await import('./nix-bot-group-natural-host.test-fixture')
++  return structuredHostMock(await load<Record<string, unknown>>())
++})
++
++vi.mock('./groups/bot-group-follow-up-delivery', async (load) => {
++  const { followUpDeliveryMock } = await import('./nix-bot-group-natural-host.test-fixture')
++  return followUpDeliveryMock(await load<Record<string, unknown>>())
++})
++
++afterEach(cleanupHarnesses)
++
++type Choice = readonly [NaturalParticipationDecision['intent'], number]
++
++/** Each bot's successive decisions; the last one repeats. */
++function room(choices: Record<string, readonly Choice[]>, thresholdOffset = 0) {
++  const asked: string[] = []
++  const harness = createHarness({
++    botNames: Object.keys(choices),
++    naturalMaxReplies: 4,
++    decider: async ({ bot }: NaturalParticipationInput) => {
++      const turns = choices[bot.name]!
++      const [intent, interest] =
++        turns[Math.min(asked.filter((name) => name === bot.name).length, turns.length - 1)]!
++      asked.push(bot.name)
++      return { intent, interest, canWait: true, contribution: `${bot.name} adds a point.` }
++    }
++  })
++  harness.groups.natural.configure({ randomInt: () => thresholdOffset })
++  return { harness, asked }
++}
++
++function speakers(harness: TestHarness): string[] {
++  return mockHost.deliveries.map((delivery) => {
++    const id = [...harness.memberSessions].find(
++      ([, session]) => session === delivery.sessionId
++    )?.[0]
++    return harness.bots.find((bot) => bot.id === id)!.name
++  })
++}
++
++async function reply(harness: TestHarness, index: number): Promise<void> {
++  await harness.waitForDeliveries(index + 1)
++  await harness.settleDelivery(mockHost.deliveries[index]!, { replyText: `Reply ${index + 1}.` })
++}
++
++describe('Who is asked again after a visible reply', () => {
++  it('asks only the members whose bid was accepted', async () => {
++    const { harness, asked } = room({
++      Ash: [
++        ['answer', 90],
++        ['pass', 0]
++      ],
++      Brook: [['answer', 75]],
++      Cedar: [['listen', 60]],
++      Dale: [['answer', 45]],
++      Elm: [['pass', 5]]
++    })
++    await harness.sendHuman('How should we cache this?')
++    await reply(harness, 0)
++    await harness.waitForDeliveries(2)
++
++    expect(speakers(harness)).toEqual(['Ash', 'Brook'])
++    expect(asked.slice(5)).toEqual(['Brook'])
++  })
++
++  it('judges the first bid against the bar this post rolled', async () => {
++    const { harness, asked } = room(
++      {
++        Ash: [
++          ['answer', 90],
++          ['pass', 0]
++        ],
++        Brook: [
++          ['answer', 45],
++          ['answer', 80]
++        ]
++      },
++      -10
++    )
++    await harness.sendHuman('How should we cache this?')
++    await reply(harness, 0)
++    await harness.waitForDeliveries(2)
++
++    expect(asked).toEqual(['Ash', 'Brook', 'Brook'])
++    expect(speakers(harness)).toEqual(['Ash', 'Brook'])
++  })
++
++  it.each(['What do each of you think?', 'Pick a cache, 2 replies please.'])(
++    'still asks listeners when the post invites more members: %s',
++    async (post) => {
++      const { harness, asked } = room({
++        Ash: [
++          ['answer', 90],
++          ['pass', 0]
++        ],
++        Brook: [
++          ['listen', 30],
++          ['answer', 80]
++        ],
++        Cedar: [['pass', 0]]
++      })
++      await harness.sendHuman(post)
++      await reply(harness, 0)
++      await harness.waitForDeliveries(2)
++
++      expect(asked.slice(3)).toEqual(['Brook'])
++      expect(speakers(harness)).toEqual(['Ash', 'Brook'])
++    }
++  )
++
++  it('stops at the reply cap however many accepted bids remain', async () => {
++    const { harness } = room(
++      Object.fromEntries(
++        ['Ash', 'Brook', 'Cedar', 'Dale', 'Elm', 'Fern'].map((name) => [name, [['answer', 100]]])
++      )
++    )
++    await harness.sendHuman('How should we cache this?')
++    for (const index of [0, 1, 2, 3]) {
++      await reply(harness, index)
++    }
++    await harness.groups.natural.whenIdle(harness.groupId)
++    expect(mockHost.deliveries).toHaveLength(4)
++  })
++})

@@ -981,7 +981,13 @@ Treat a bump as a hardware change and test it on the device.
   one that says it is for another member last, and among several that each claim it, the one
   that spoke last. The `botGroups.naturalBid` span has `recipient`
   (a bot ID, `open` or `ambiguous`) and `recipientConfidence`; `PARTICIPATION.md` has neither,
-  so dropping the patch loses no history. Rebase
+  so dropping the patch loses no history.
+  Rebase
+  [`bot-group-natural-rerun-filter.patch`](../pkgs/orca-ade/bot-group-natural-rerun-filter.patch)
+  after `bot-group-chat-guidance.patch`. After a visible reply the coordinator asks again only
+  the members whose last bid was accepted. One that chose to listen, or missed the bar, isn't
+  asked as the bar rises, unless the post asks to hear from each member or for a number of
+  replies. Rebase
   [`worker-auto-name.patch`](../pkgs/orca-ade/worker-auto-name.patch) after
   `bot-group-natural-reply-request.patch`.
   Source Control AI tokenizes `agentCmdOverrides` without shell expansion, so

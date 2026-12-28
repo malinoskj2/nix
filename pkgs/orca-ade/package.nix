@@ -284,6 +284,7 @@ stdenv.mkDerivation (finalAttrs: {
     ./bot-group-chat-guidance.patch
     ./bot-group-natural-reply-target.patch
     ./bot-group-natural-recipient.patch
+    ./bot-group-natural-rerun-filter.patch
   ];
 
   postPatch = ''
@@ -664,6 +665,7 @@ stdenv.mkDerivation (finalAttrs: {
         src/main/bots/nix-bot-group-natural-reply-budget.test.ts \
         src/main/bots/nix-bot-group-natural-voluntary.test.ts \
         src/main/bots/nix-bot-group-natural-unavailable.test.ts \
+        src/main/bots/nix-bot-group-natural-rerun-filter.test.ts \
         src/main/bots/nix-bot-group-natural-availability-read.test.ts \
         src/main/bots/nix-bot-group-natural-reply-request.test.ts \
         src/main/bots/nix-bot-group-natural-reply-target.test.ts \
