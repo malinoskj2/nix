@@ -128,6 +128,9 @@ evaluation, batches the four checks in one build, and builds `home` separately (
 multiple hosts at once), scaling cores dynamically up to ~90% of CPU with automatic fallback to
 `--max-jobs 1 --cores 4` on cgroup OOM.
 Root's `host-switch` service prepares the pinned home build before the push and reuses it at activation.
+It builds from its own copy of the commit in `/var/lib/host-switch/nix.git`, which no sandbox may ever
+mount, and only the derivation that `nix-land` or `host-switch` evaluated in a clone of its own
+(`docs/host-switch.md`).
 Activation requires that commit to be the head of local and GitHub `main` and
 `git-repo-guard ~/nix` to pass, since sandboxes can write parts of
 `~/nix/.git` but not push. `nix-land` likewise requires local `main` to equal `origin/main`,

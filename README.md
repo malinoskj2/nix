@@ -36,7 +36,7 @@ nix run github:malinoskj2/nix#pubip
 ```
 
 🖥️ New machine: [`docs/bootstrap.md`](docs/bootstrap.md). 🔄 Updating pinned inputs:
-[`docs/updating.md`](docs/updating.md).
+[`docs/updating.md`](docs/updating.md). 🔁 How `home` switches: [`docs/host-switch.md`](docs/host-switch.md).
 
 Unreal Engine and agent MCP setup: [`docs/unreal-sandbox.md`](docs/unreal-sandbox.md).
 

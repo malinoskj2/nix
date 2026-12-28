@@ -9,15 +9,18 @@ host=$4
 repo_guard=$5
 build_timeout=$6
 system=$7
+source_repo=$8
 store=/nix/store
 prepare_ref=refs/nix-land/prepare
+source_ref=refs/heads/source
 prepared_root=$dir/prepared-system
 receipt=$dir/prepared
 uuid='[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}'
+drv="$store/[0-9abcdfghijklmnpqrsvwxyz]{32}-[A-Za-z0-9+._?=-]+\\.drv"
 
 as_jesse() { runuser -u jesse -- env HOME=/home/jesse GIT_TERMINAL_PROMPT=0 GIT_NO_REPLACE_OBJECTS=1 "$@"; }
 # Fetching a private flake input needs the key in Jesse's session agent. Real Nix checks the hash
-# of every Git object it reads. iets doesn't, and sandboxes can replace objects in the repository.
+# of every Git object it reads, and iets doesn't.
 nix_as_jesse() {
   local uid
   uid=$(id -u jesse) || return
@@ -25,6 +28,12 @@ nix_as_jesse() {
     IETS_NIX_FALLBACK=always "$@"
 }
 git_as_jesse() { as_jesse timeout -k 5 60 git -c core.hooksPath=/dev/null -c core.fsmonitor=false "$@"; }
+# Housekeeping stays in the foreground: systemd kills whatever outlives this script.
+git_in_source() {
+  as_jesse timeout -k 5 300 git -c core.hooksPath=/dev/null -c core.fsmonitor=false \
+    -c transfer.fsckObjects=true -c gc.autoDetach=false -c maintenance.autoDetach=false \
+    --git-dir="$source_repo" "$@"
+}
 
 # Claim the request with a rename before reading it. Run every operation on
 # inbox paths as Jesse, including the bounded read if someone swaps in a FIFO.
@@ -34,7 +43,7 @@ if ! request=$(as_jesse timeout -k 1 5 bash -euc '
   trap '\''rm -rf -- "$claimed"'\'' EXIT
   mv -T -- "$1/request" "$claimed/request"
   [[ -f "$claimed/request" && ! -L "$claimed/request" ]]
-  head -c 128 -- "$claimed/request"
+  head -c 512 -- "$claimed/request"
 ' bash "$dir/inbox"); then
   echo 'host-switch: cannot read a regular request file' >&2
   exit 0
@@ -61,11 +70,12 @@ refuse() {
   exit 0
 }
 
-[[ $request =~ ^$uuid\ ([0-9a-f]{40})(\ (prepare|activate\ ($uuid)))?$ ]] ||
+[[ $request =~ ^$uuid\ ([0-9a-f]{40})\ ((switch|prepare)\ ($drv)|activate\ ($uuid))$ ]] ||
   refuse 2 'malformed request'
 commit=${BASH_REMATCH[2]}
-mode=${BASH_REMATCH[4]%% *}
-preparation=${BASH_REMATCH[5]}
+mode=${BASH_REMATCH[4]:-activate}
+expected_drv=${BASH_REMATCH[5]}
+preparation=${BASH_REMATCH[6]}
 as_jesse timeout -k 5 60 "$repo_guard" "$repo" ||
   refuse 4 "could not verify $repo's Git config and hooks"
 
@@ -84,6 +94,38 @@ check_published() {
     refuse 5 "cannot read main from $origin"
   published=${published%%[[:space:]]*}
   [[ "$published" == "$commit" ]] || refuse 6 "$commit is not main on $origin ($published); push it first"
+}
+
+# An empty directory is one tmpfiles just created. Anything else must already be a whole repository
+# of its own.
+check_source_repo() {
+  local borrowed
+  [[ -d $source_repo && ! -L $source_repo ]] || refuse 9 "the host-only repository $source_repo is missing"
+  if [[ -z $(ls -A -- "$source_repo") ]]; then
+    git_in_source init --quiet --bare --template= --initial-branch="${source_ref#refs/heads/}" \
+      --object-format=sha1 --ref-format=files ||
+      refuse 9 "cannot initialize the host-only repository $source_repo"
+  fi
+  for borrowed in commondir objects/info/alternates; do
+    if [[ -e $source_repo/$borrowed || -L $source_repo/$borrowed ]]; then
+      refuse 9 "the host-only repository $source_repo borrows from another one through $borrowed"
+    fi
+  done
+  if [[ -L $source_repo/objects || $(git_in_source rev-parse --is-bare-repository) != true ]] ||
+    ! git_in_source fsck --full --no-dangling --no-progress; then
+    refuse 9 "the host-only repository $source_repo is broken"
+  fi
+}
+
+# Sandboxes can replace objects in $repo at any time, so nothing is evaluated from it. The fetch
+# names each object it receives by hashing it, and fails unless they add up to the commit.
+fetch_source() {
+  check_source_repo
+  if ! git_in_source fetch --quiet --no-tags --no-write-fetch-head --no-recurse-submodules \
+    "$repo" "+$commit:$source_ref" ||
+    [[ $(git_in_source rev-parse --verify "$source_ref^{commit}") != "$commit" ]]; then
+    refuse 10 "cannot copy $commit from $repo with every object's hash intact"
+  fi
 }
 
 build_dir=''
@@ -112,34 +154,35 @@ valid_toplevel() {
 }
 
 build() {
-  local source="git+file://$repo?ref=$1&rev=$commit"
-  local target="$source#nixosConfigurations.$host.config.system.build.toplevel"
+  local source="git+file://$source_repo?ref=$source_ref&rev=$commit"
   # These paths and the processor count come from the service environment, never the inbox.
   # shellcheck disable=SC2034
   local meminfo=${HOST_SWITCH_MEMINFO:-/proc/meminfo}
   # shellcheck disable=SC2034
   local cgroup_root=${HOST_SWITCH_CGROUP_ROOT:-/sys/fs/cgroup}
   local threads=${HOST_SWITCH_NPROC:-$(nproc)}
-  local before rc started=$SECONDS remaining=$build_timeout toplevel_drv check_drv
+  local before rc started=$SECONDS remaining=$build_timeout drvs toplevel_drv check_drv
   echo "host-switch: $id: building $commit"
-  if [[ $mode == prepare ]]; then
-    # Force the existing host-check platform assertion and verify that checks.<system>.host-<host>
-    # evaluates to the same derivation as the configured toplevel.
-    toplevel_drv=$(nix_as_jesse timeout -k 5 "$remaining" nix eval --raw --pure-eval --no-accept-flake-config \
-      --no-update-lock-file "$target.drvPath") || failed "$?"
-    remaining=$((build_timeout - (SECONDS - started)))
-    ((remaining > 0)) || failed 124
-    check_drv=$(nix_as_jesse timeout -k 5 "$remaining" nix eval --raw --pure-eval --no-accept-flake-config \
-      --no-update-lock-file "$source#checks.$system.host-$host.drvPath") || failed "$?"
-    if [[ -z $toplevel_drv || $toplevel_drv != "$check_drv" ]]; then
-      echo "host-switch: $id: checks.$system.host-$host ($check_drv) does not match toplevel ($toplevel_drv)" >&2
-      failed 1
-    fi
-    remaining=$((build_timeout - (SECONDS - started)))
-    ((remaining > 0)) || failed 124
-  fi
   build_dir=$(mktemp -d -- "$dir/.build.XXXXXXXX") || failed "$?"
   chown jesse -- "$build_dir" || failed "$?"
+  # One evaluation gives the derivation to compare and to build. getFlake refuses an incomplete
+  # lock file, and --expr skips Nix's evaluation cache. Reading host-<host> forces the platform
+  # assertion of the host checks.
+  drvs=$(nix_as_jesse timeout -k 5 "$remaining" nix eval --raw --pure-eval --expr "
+    let flake = builtins.getFlake \"$source\"; in
+    flake.nixosConfigurations.$host.config.system.build.toplevel.drvPath + \" \" +
+    flake.checks.$system.host-$host.drvPath") || failed "$?"
+  read -r toplevel_drv check_drv <<<"$drvs"
+  if [[ -z $toplevel_drv || $toplevel_drv != "$check_drv" ]]; then
+    echo "host-switch: $id: checks.$system.host-$host ($check_drv) does not match toplevel ($toplevel_drv)" >&2
+    failed 1
+  fi
+  [[ $toplevel_drv == "$expected_drv" ]] ||
+    refuse 11 "$commit evaluates to $toplevel_drv, not the expected $expected_drv"
+  # Without a root, automatic garbage collection could delete the derivation before a retry.
+  nix_as_jesse timeout -k 5 60 nix build --out-link "$build_dir/derivation" "$toplevel_drv" || failed "$?"
+  remaining=$((build_timeout - (SECONDS - started)))
+  ((remaining > 0)) || failed 124
   # Nix holds the output via this transient out-link until the service registers
   # its own GC root or sets the system profile. The service reads Nix's output,
   # never the symlink in the directory writable by the build user.
@@ -157,8 +200,7 @@ build() {
     before=''
     if ((cores > 4)); then before=$(oom_count); fi
     if toplevel=$(nix_as_jesse timeout -k 5 "$remaining" nix build --max-jobs 1 --cores "$cores" \
-      --pure-eval --no-accept-flake-config --no-update-lock-file --print-out-paths \
-      --out-link "$build_dir/system" "$target" 2>"$errors"); then
+      --print-out-paths --out-link "$build_dir/system" "$toplevel_drv^out" 2>"$errors"); then
       cat "$errors" >&2
       break
     else
@@ -181,7 +223,8 @@ case $mode in
       refuse 8 "$prepare_ref does not point at $commit"
     rm -f -- "$receipt" "$prepared_root" || failed "$?"
     consume=1
-    build "$prepare_ref"
+    fetch_source
+    build
     # Nix 2.36 can crash scanning runtime roots during local auto-GC.
     # The build already holds this output and uses the normal GC settings.
     nix-store --option min-free 0 --realise "$toplevel" --add-root "$prepared_root" >/dev/null || failed "$?"
@@ -197,10 +240,11 @@ case $mode in
       refuse 7 "GC root for $commit is missing"
     valid_toplevel || refuse 7 "prepared system for $commit is unavailable"
     ;;
-  '')
+  switch)
     check_main
     check_published
-    build main
+    fetch_source
+    build
     ;;
 esac
 

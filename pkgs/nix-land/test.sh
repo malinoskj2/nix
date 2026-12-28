@@ -63,6 +63,12 @@ case $command in
         exit 1
       fi
       cat "$root/structure.json"
+    elif [[ ${targets[*]} == nixosConfigurations.home.config.system.build.toplevel.drvPath ]]; then
+      clone=${*: -1}
+      clone=${clone#git+file://}
+      [[ $clone == "$TMPDIR"/nix-land.*'?rev='* ]] || exit 99
+      rev=${clone#*'?rev='}
+      if [[ -f $root/bad-drv ]]; then cat "$root/bad-drv"; else git -C "${clone%%'?'*}" rev-parse "${rev%%#*}" | sed -E 's|^(.{32}).*|/nix/store/\1-home.drv|'; fi
     else
       echo "error: unexpected per-attribute nix eval: $*" >&2
       exit 99
@@ -144,6 +150,7 @@ case \$1 in
   --prepare)
     git -C "$root/nix" rev-parse --verify refs/nix-land/prepare >"$root/prepared"
     test "\$(cat "$root/prepared")" = "\$2" || exit 99
+    test "\$3" = "/nix/store/\$(echo "\$2" | cut -c1-32)-home.drv" || exit 99
     test "\$(git -C "$root/origin.git" rev-parse main)" != "\$2" || exit 99
     if test -f "$root/fail-prepare"; then
       echo 'fixture preparation failed' >&2
@@ -151,7 +158,7 @@ case \$1 in
     fi
     echo 00000000-0000-0000-0000-000000000001
     ;;
-  --expect|--activate-prepared)
+  --activate-prepared)
     echo "\$@" >"$root/switched"
     echo "host-switch: switched to \$2"
     ;;
@@ -162,8 +169,9 @@ chmod +x stubs/*
 export PATH=$root/stubs:$PATH
 
 setup() {
-  rm -rf origin.git nix switched nix-calls check-runs batch-runs checks oom-bump structure-error cgroup supports-prepare prepared fail-prepare
+  rm -rf origin.git nix switched nix-calls check-runs batch-runs checks oom-bump structure-error cgroup prepared fail-prepare bad-drv
   mkdir checks oom-bump
+  touch supports-prepare
   default_structure
   plenty_of_memory
   git init --quiet --bare origin.git
@@ -223,31 +231,39 @@ if git -C nix rev-parse --verify --quiet refs/remotes/origin/gone; then
   echo 'the landing did not prune origin/gone' >&2
   exit 1
 fi
-[[ $(<switched) == "--expect $merged" ]]
+[[ $(<prepared) == "$merged" && $(<switched) == "--activate-prepared $merged 00000000-0000-0000-0000-000000000001" ]]
 git -C nix merge-base --is-ancestor "$reviewed" "$merged"
-[[ $(grep -cx host-home check-runs) == 1 ]]
+if grep -qx host-home check-runs || git -C nix rev-parse --verify --quiet refs/nix-land/prepare; then exit 1; fi
 if git -C nix worktree list --porcelain | grep -v "^worktree $root/nix$" | grep -q '^worktree '; then
   echo 'the landing left a worktree behind' >&2
   exit 1
 fi
 
+# A service that can't check the derivation stops the landing before it touches anything.
 setup
-touch supports-prepare
-out=$(land work --expect "$(work_sha)")
-merged=$(git -C nix rev-parse main)
-[[ $out == "LANDED $merged" && $(<prepared) == "$merged" ]]
-[[ $(<switched) == "--activate-prepared $merged 00000000-0000-0000-0000-000000000001" ]]
-if grep -qx host-home check-runs || git -C nix rev-parse --verify --quiet refs/nix-land/prepare; then exit 1; fi
+rm supports-prepare
+expect_failure preflight
+grep -q 'installed host-switch service is missing or older' stderr
+[[ ! -e nix-calls && ! -e switched && $(git -C origin.git rev-parse main) == $(git -C nix rev-parse main) ]]
+out=$(land --dry-run work --expect "$(work_sha)")
+[[ $out == CHECKED* ]]
+out=$(land --no-switch work --expect "$(work_sha)")
+[[ $out == LANDED* && ! -e switched ]]
 
 setup
-touch supports-prepare fail-prepare
+echo '/nix/store/short-home.drv' >bad-drv
+expect_failure flake-check
+grep -q 'unexpected home derivation' stderr
+[[ ! -e prepared && ! -e switched && $(git -C origin.git rev-parse main) == $(git -C nix rev-parse main) ]]
+
+setup
+touch fail-prepare
 expect_failure flake-check
 grep -q 'fixture preparation failed' stderr
 [[ ! -e switched && $(git -C origin.git rev-parse main) == $(git -C nix rev-parse main) ]]
 if grep -qx host-home check-runs || git -C nix rev-parse --verify --quiet refs/nix-land/prepare; then exit 1; fi
 
 setup
-touch supports-prepare
 out=$(land --no-switch work --expect "$(work_sha)")
 [[ $out == LANDED* && ! -e prepared && ! -e switched && $(grep -cx host-home check-runs) == 1 ]]
 
@@ -478,7 +494,6 @@ grep -q '^build --max-jobs 1 --cores 28 .*checks\.x86_64-linux\.host-home' nix-c
 grep -q '^build --max-jobs 1 --cores 4 .*checks\.x86_64-linux\.host-home' nix-calls
 
 setup
-touch supports-prepare
 if [[ -n $captured_structure ]]; then
   cp -- "$captured_structure" structure.json
 else

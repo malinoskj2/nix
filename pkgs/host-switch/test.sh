@@ -14,14 +14,20 @@ repo="$fixture/repo"
 origin="$fixture/origin"
 runtime="$fixture/run"
 legacy="$repo/.tmp/host-switch"
-export TEST_TOPLEVEL="$fixture/store/00000000000000000000000000000000-system" TEST_ACTIVATIONS="$fixture/activations"
+host_only="$fixture/state/nix.git"
+export TEST_STORE="$fixture/store"
+export TEST_TOPLEVEL="$TEST_STORE/00000000000000000000000000000000-system" TEST_ACTIVATIONS="$fixture/activations"
+home_drv="$TEST_STORE/00000000000000000000000000000000-home-reviewed.drv"
 export TEST_BUILDS="$fixture/builds" TEST_CORES="$fixture/cores"
 export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null
-mkdir -p "$runtime/inbox" "$fixture/stubs" "$TEST_TOPLEVEL/bin"
-touch "$runtime/client.lock"
+mkdir -p "$runtime/inbox" "$fixture/stubs" "$TEST_TOPLEVEL/bin" "$host_only" "$fixture/tmp"
+touch "$runtime/client.lock" "$TEST_ACTIVATIONS" "$TEST_BUILDS"
 chmod 0644 "$runtime/client.lock"
 git init -q --initial-branch=main "$repo"
-git -C "$repo" -c user.name=fixture -c user.email=fixture@example.invalid commit -q --allow-empty -m initial
+echo .tmp/ >"$repo/.gitignore"
+echo reviewed >"$repo/system"
+git -C "$repo" add .gitignore system
+git -C "$repo" -c user.name=fixture -c user.email=fixture@example.invalid commit -q -m initial
 commit=$(git -C "$repo" rev-parse HEAD)
 git clone -q --bare "$repo" "$origin"
 git -C "$repo" -c user.name=fixture -c user.email=fixture@example.invalid commit -q --allow-empty -m unpublished
@@ -50,13 +56,16 @@ set_memory() {
 set_memory
 
 sed -e "s|^dir=/run/host-switch$|dir='$runtime'|" -e "s|^repo=/home/jesse/nix$|repo='$repo'|" \
-  -e "s|^prepare_marker=.*|prepare_marker='$runtime/prepare-v1'|" \
+  -e "s|^marker=.*|marker='$runtime/marker'|" -e "s|^store=/nix/store$|store='$TEST_STORE'|" \
+  -e 's|^  sleep 2$|  sleep .2|' \
   "$src/host-switch.sh" >"$fixture/client"
 {
   cat "$budget"
-  sed "s|^store=/nix/store$|store='$fixture/store'|" "$src/service.sh"
+  sed "s|^store=/nix/store$|store='$TEST_STORE'|" "$src/service.sh"
 } >"$fixture/service"
-grep -Fxq "dir='$runtime'" "$fixture/client" || fail 'client did not get the fixture runtime directory'
+for line in "dir='$runtime'" "repo='$repo'" "marker='$runtime/marker'" "store='$TEST_STORE'"; do
+  grep -Fxq "$line" "$fixture/client" || fail "client did not get $line"
+done
 cat >"$fixture/stubs/runuser" <<'STUB'
 #!/usr/bin/env bash
 [[ $1 == -u && $2 == jesse && $3 == -- ]] || exit 99
@@ -71,45 +80,57 @@ STUB
 cat >"$fixture/stubs/nix" <<'STUB'
 #!/usr/bin/env bash
 set -eu
+# A derivation is named for what its repository holds, read as iets reads it: without checking a hash.
+derivation() {
+  printf '%s/00000000000000000000000000000000-home-%s.drv' "$TEST_STORE" \
+    "$(git --git-dir="$1" cat-file blob "$2:system")"
+}
+if [[ ${*:1:3} == 'eval --raw --pure-eval' && $# == 4 ]]; then
+  [[ $4 =~ ^git\+file://("$TMPDIR"/host-switch\.[A-Za-z0-9]+)\?ref=refs/heads/source\&rev=([0-9a-f]{40})"#nixosConfigurations.home.config.system.build.toplevel.drvPath"$ ]] || exit 99
+  echo "${BASH_REMATCH[2]}" >>"$TEST_CLIENT_EVALS"
+  derivation "${BASH_REMATCH[1]}/.git" "${BASH_REMATCH[2]}"
+  exit 0
+fi
 [[ ${SSH_AUTH_SOCK:-} == /run/user/1234/ssh-agent && ${GIT_SSH_COMMAND:-} == 'ssh -o BatchMode=yes' ]] || {
   echo 'error: nix cannot fetch a private input over SSH' >&2
   exit 97
 }
 if [[ ${IETS_NIX_FALLBACK:-} != always ]]; then
-  echo 'error: host-switch let iets read the repository, which checks no object hashes' >&2
+  echo 'error: host-switch let iets read a repository, which checks no object hashes' >&2
   exit 98
 fi
 rev=${TEST_BUILD_REV:-$TEST_COMMIT}
 case $1 in
   eval)
-    [[ ${*:1:5} == 'eval --raw --pure-eval --no-accept-flake-config --no-update-lock-file' ]] || exit 99
-    case $6 in
-      "git+file://$TEST_REPO?ref=refs/nix-land/prepare&rev=$rev#nixosConfigurations.home.config.system.build.toplevel.drvPath")
-        printf '/nix/store/00000000000000000000000000000000-home.drv'
-        ;;
-      "git+file://$TEST_REPO?ref=refs/nix-land/prepare&rev=$rev#checks.x86_64-linux.host-home.drvPath")
-        if [[ -n ${TEST_CHECK_DRV_MISMATCH:-} ]]; then
-          printf '/nix/store/11111111111111111111111111111111-wrong.drv'
-        else
-          printf '/nix/store/00000000000000000000000000000000-home.drv'
-        fi
-        ;;
-      *) exit 99 ;;
-    esac
+    [[ ${*:1:4} == 'eval --raw --pure-eval --expr' && $# == 5 ]] || exit 99
+    source='builtins\.getFlake "git\+file://([^?"]+)\?ref=refs/heads/source&rev=([0-9a-f]{40})"'
+    [[ $5 =~ $source ]] || exit 99
+    [[ ${BASH_REMATCH[1]} == "$TEST_HOST_ONLY" && ${BASH_REMATCH[2]} == "$rev" ]] || {
+      echo "error: evaluated ${BASH_REMATCH[1]} at ${BASH_REMATCH[2]}" >&2
+      exit 96
+    }
+    [[ $5 == *'flake.nixosConfigurations.home.config.system.build.toplevel.drvPath + " " +'*'flake.checks.x86_64-linux.host-home.drvPath' ]] || exit 99
+    drv=$(derivation "$TEST_HOST_ONLY" "$rev")
+    if [[ -n ${TEST_CHECK_DRV_MISMATCH:-} ]]; then
+      printf '%s %s/11111111111111111111111111111111-wrong.drv' "$drv" "$TEST_STORE"
+    else
+      printf '%s %s' "$drv" "$drv"
+    fi
     exit 0
     ;;
   build) ;;
   *) exit 99 ;;
 esac
-[[ $2 == --max-jobs && $3 == 1 && $4 == --cores && $5 =~ ^[1-9][0-9]*$ ]] || exit 99
+drv=$(derivation "$TEST_HOST_ONLY" "$rev")
+if [[ $2 == --out-link ]]; then
+  [[ $# == 4 && $3 == */.build.*/derivation && $4 == "$drv" ]] || exit 99
+  ln -s -- "$4" "$3"
+  exit 0
+fi
+[[ $# == 9 && $2 == --max-jobs && $3 == 1 && $4 == --cores && $5 =~ ^[1-9][0-9]*$ ]] || exit 99
 cores=$5
-[[ ${*:6:5} == '--pure-eval --no-accept-flake-config --no-update-lock-file --print-out-paths --out-link' ]] || exit 99
-[[ ${11} == */.build.*/system ]] || exit 99
-case ${12} in
-  "git+file://$TEST_REPO?ref=main&rev=$rev#nixosConfigurations.home.config.system.build.toplevel") ;;
-  "git+file://$TEST_REPO?ref=refs/nix-land/prepare&rev=$rev#nixosConfigurations.home.config.system.build.toplevel") ;;
-  *) exit 99 ;;
-esac
+[[ ${*:6:2} == '--print-out-paths --out-link' && $8 == */.build.*/system && $9 == "$drv^out" ]] || exit 99
+[[ -L ${8%/*}/derivation ]] || exit 99
 echo "$rev" >>"$TEST_BUILDS"
 echo "$cores" >>"$TEST_CORES"
 if [[ ${TEST_BLOCK_BUILD:-} == 1 ]]; then
@@ -138,7 +159,7 @@ fi
 if [[ -n ${TEST_MOVE_REMOTE:-} ]]; then
   git -C "$TEST_ORIGIN" update-ref refs/heads/main "$TEST_MOVE_REMOTE"
 fi
-ln -s -- "${TEST_LINK_TARGET:-$TEST_TOPLEVEL}" "${11}"
+ln -s -- "${TEST_LINK_TARGET:-$TEST_TOPLEVEL}" "$8"
 printf '%s\n' "$TEST_TOPLEVEL"
 STUB
 cat >"$fixture/stubs/chown" <<'STUB'
@@ -159,11 +180,13 @@ TEST_TIMEOUT=$(command -v timeout)
 cat >"$fixture/stubs/timeout" <<'STUB'
 #!/usr/bin/env bash
 # Exercise the real timeout and kill with a smaller budget for builds in the fixture.
-if [[ $1 == -k && $4 == nix ]]; then
+if [[ $1 == -k && $2 == 5 && $4 == nix ]]; then
   if (($3 <= 10800 && $3 >= 10700)); then
     scaled=5
   elif (($3 <= 14400 && $3 >= 14300)); then
     scaled=60
+  elif (($3 == 60)); then
+    scaled=5
   else
     exit 99
   fi
@@ -188,9 +211,24 @@ for stub in "$fixture/stubs/"* "$TEST_TOPLEVEL/bin/switch-to-configuration"; do
   chmod +x "$stub"
 done
 export PATH="$fixture/stubs:$PATH" TEST_REPO="$repo" TEST_COMMIT="$commit" TEST_ORIGIN="$origin" TEST_RUNTIME="$runtime"
+export TEST_HOST_ONLY="$host_only" TEST_CLIENT_EVALS="$fixture/client-evals" TMPDIR="$fixture/tmp"
 serve() {
-  timeout 50 bash "$fixture/service" "$runtime" "$repo" "$origin" home "$(command -v true)" "${1:-10800}" x86_64-linux
+  timeout 50 bash "$fixture/service" "$runtime" "$repo" "$origin" home "$(command -v true)" "${1:-10800}" x86_64-linux "$host_only"
 }
+request() {
+  printf '%s\n' "$*" >"$runtime/inbox/request"
+  serve
+}
+
+# A service from before expected derivations were checked gets no request at all.
+if bash "$fixture/client" --supports-prepare; then fail 'an older service advertised preparation'; fi
+if HOST_SWITCH_TIMEOUT=5 bash "$fixture/client" --expect "$commit" >"$fixture/client.log" 2>&1; then
+  fail 'the client switched without a derivation check'
+fi
+grep -q 'cannot check an expected derivation' "$fixture/client.log" || fail "$(cat "$fixture/client.log")"
+[[ ! -e "$runtime/inbox/request" ]] || fail 'the client sent a request an older service would misread'
+touch "$runtime/marker"
+bash "$fixture/client" --supports-prepare
 
 # A blocked Git must release the client lock and leave the inbox empty.
 mkdir "$fixture/blocked-git"
@@ -222,8 +260,11 @@ ln -s "$fixture/victim" "$legacy/$commit.log"
 ln -s "$fixture/victim" "$legacy/status"
 rm "$runtime/status"
 ln -s "$fixture/victim" "$runtime/status"
-read -r id sha <"$runtime/inbox/request"
+read -r id sha asked wanted <"$runtime/inbox/request"
 [[ "$id" != "$old_id" && "$sha" == "$commit" ]] || fail 'request had no fresh ID'
+[[ $asked == switch && $wanted == "$home_drv" && $(tail -n 1 "$TEST_CLIENT_EVALS") == "$commit" ]] ||
+  fail 'a direct switch did not name the derivation its own clone evaluates to'
+[[ -z $(ls -A "$TMPDIR") ]] || fail 'the client left its clone behind'
 serve
 [[ ! -L "$runtime/status" && $(cat "$runtime/status") == "$id $commit done 0" ]] ||
   fail 'service did not publish the matching result'
@@ -232,7 +273,7 @@ serve
 [[ $(tail -n 1 "$TEST_CORES") == 28 ]] || fail "expected 28 cores on high RAM, got $(tail -n 1 "$TEST_CORES")"
 
 # A symlink in the actual inbox is discarded, even when it points to valid input.
-printf '%s %s\n' "$old_id" "$commit" >"$fixture/linked-request"
+printf '%s %s switch %s\n' "$old_id" "$commit" "$home_drv" >"$fixture/linked-request"
 ln -s "$fixture/linked-request" "$runtime/inbox/request"
 serve
 [[ ! -L "$runtime/inbox/request" && $(cat "$runtime/status") == "$id $commit done 0" ]] ||
@@ -240,8 +281,7 @@ serve
 
 # A valid ID and local head are insufficient if the commit is unpublished.
 git -C "$repo" reset -q --hard "$unpublished"
-printf '%s %s\n' "$old_id" "$unpublished" >"$runtime/inbox/request"
-serve
+request "$old_id" "$unpublished" switch "$home_drv"
 [[ $(cat "$runtime/status") == "$old_id $unpublished refused 6" && $(cat "$TEST_ACTIVATIONS") == switched ]] ||
   fail 'service did not enforce published main'
 git -C "$repo" reset -q --hard "$commit"
@@ -297,18 +337,15 @@ wait "$queued" || fail "$(cat "$fixture/queued.log")"
 grep -Fxq "host-switch: switched to $commit" "$fixture/queued.log" || fail "$(cat "$fixture/queued.log")"
 
 # The configured timeout lets a build finish when the default would expire.
-printf '%s %s\n' "$old_id" "$commit" >"$runtime/inbox/request"
+printf '%s %s switch %s\n' "$old_id" "$commit" "$home_drv" >"$runtime/inbox/request"
 TEST_SLOW_BUILD=1 serve 14400
 [[ $(cat "$runtime/status") == "$old_id $commit done 0" ]] ||
   fail 'the longer configured build timed out'
 
-if bash "$fixture/client" --supports-prepare; then fail 'legacy service advertised preparation'; fi
-touch "$runtime/prepare-v1"
-bash "$fixture/client" --supports-prepare
 git -C "$repo" update-ref refs/nix-land/prepare "$unpublished"
 builds_before=$(wc -l <"$TEST_BUILDS")
 activations_before=$(wc -l <"$TEST_ACTIVATIONS")
-HOST_SWITCH_TIMEOUT=60 bash "$fixture/client" --prepare "$unpublished" >"$fixture/prepare-id" 2>"$fixture/prepare.log" &
+HOST_SWITCH_TIMEOUT=60 bash "$fixture/client" --prepare "$unpublished" "$home_drv" >"$fixture/prepare-id" 2>"$fixture/prepare.log" &
 preparer=$!
 wait_for_file "$runtime/inbox/request"
 TEST_BUILD_REV="$unpublished" TEST_LINK_TARGET=/tmp/forged serve
@@ -317,17 +354,13 @@ prepared=$(<"$fixture/prepare-id")
 [[ $(<"$runtime/prepared") == "$prepared $unpublished" && $(readlink "$runtime/prepared-system") == "$TEST_TOPLEVEL" ]]
 [[ $(wc -l <"$TEST_BUILDS") == "$((builds_before + 1))" && $(wc -l <"$TEST_ACTIVATIONS") == "$activations_before" ]]
 
-request() {
-  printf '%s\n' "$*" >"$runtime/inbox/request"
-  serve
-}
 # Prepare refuses when checks.<system>.host-home does not match toplevel.drvPath.
 builds_before_mismatch=$(wc -l <"$TEST_BUILDS")
-TEST_BUILD_REV="$unpublished" TEST_CHECK_DRV_MISMATCH=1 request "$old_id" "$unpublished" prepare
+TEST_BUILD_REV="$unpublished" TEST_CHECK_DRV_MISMATCH=1 request "$old_id" "$unpublished" prepare "$home_drv"
 [[ $(<"$runtime/status") == "$old_id $unpublished failed 1" && $(wc -l <"$TEST_BUILDS") == "$builds_before_mismatch" ]] ||
   fail 'prepare did not reject mismatched host-home check drvPath'
 # Restore preparation for activation tests below.
-TEST_BUILD_REV="$unpublished" request "$old_id" "$unpublished" prepare
+TEST_BUILD_REV="$unpublished" request "$old_id" "$unpublished" prepare "$home_drv"
 prepared=$old_id
 builds_before=$(($(wc -l <"$TEST_BUILDS") - 1))
 
@@ -355,41 +388,41 @@ request "$old_id" "$unpublished" activate "$prepared"
 
 # A failed GC registration leaves no receipt. A missing root also fails
 # without evaluating or activating a replacement.
-TEST_BUILD_REV="$unpublished" TEST_FAIL_PIN=1 request "$old_id" "$unpublished" prepare
+TEST_BUILD_REV="$unpublished" TEST_FAIL_PIN=1 request "$old_id" "$unpublished" prepare "$home_drv"
 [[ $(<"$runtime/status") == "$old_id $unpublished failed 97" && ! -e $runtime/prepared ]]
-TEST_BUILD_REV="$unpublished" request "$old_id" "$unpublished" prepare
+TEST_BUILD_REV="$unpublished" request "$old_id" "$unpublished" prepare "$home_drv"
 rm "$runtime/prepared-system"
 request "$old_id" "$unpublished" activate "$old_id"
 [[ $(<"$runtime/status") == "$old_id $unpublished refused 7" ]]
-request "$old_id" "$commit" prepare
+request "$old_id" "$commit" prepare "$home_drv"
 [[ $(<"$runtime/status") == "$old_id $commit refused 8" ]]
 
 # Dynamic core scaling across medium, tight, cgroup-capped and below-floor memory fixtures.
 set_memory 29360128 # 28 GiB available -> 16 GiB usable -> 16 cores
-TEST_BUILD_REV="$unpublished" request "$old_id" "$unpublished" prepare
+TEST_BUILD_REV="$unpublished" request "$old_id" "$unpublished" prepare "$home_drv"
 [[ $(<"$runtime/status") == "$old_id $unpublished prepared 0" && $(tail -n 1 "$TEST_CORES") == 16 ]] ||
   fail "expected 16 cores on medium RAM, got $(tail -n 1 "$TEST_CORES")"
 
 set_memory 16777216 # 16 GiB available -> 4 GiB usable -> 4 cores
-TEST_BUILD_REV="$unpublished" request "$old_id" "$unpublished" prepare
+TEST_BUILD_REV="$unpublished" request "$old_id" "$unpublished" prepare "$home_drv"
 [[ $(<"$runtime/status") == "$old_id $unpublished prepared 0" && $(tail -n 1 "$TEST_CORES") == 4 ]] ||
   fail "expected 4 cores on tight RAM, got $(tail -n 1 "$TEST_CORES")"
 
 set_memory 50331648
 cgroup_level "$daemon" 34359738368 40802189312 23622320128 # 10 GiB headroom -> 10 cores
-TEST_BUILD_REV="$unpublished" request "$old_id" "$unpublished" prepare
+TEST_BUILD_REV="$unpublished" request "$old_id" "$unpublished" prepare "$home_drv"
 [[ $(<"$runtime/status") == "$old_id $unpublished prepared 0" && $(tail -n 1 "$TEST_CORES") == 10 ]] ||
   fail "expected 10 cores on cgroup-capped RAM, got $(tail -n 1 "$TEST_CORES")"
 
 set_memory 8388608 # below 16 GiB floor -> falls back to 4 cores
-TEST_BUILD_REV="$unpublished" request "$old_id" "$unpublished" prepare
+TEST_BUILD_REV="$unpublished" request "$old_id" "$unpublished" prepare "$home_drv"
 [[ $(<"$runtime/status") == "$old_id $unpublished prepared 0" && $(tail -n 1 "$TEST_CORES") == 4 ]] ||
   fail "expected 4 cores below memory floor, got $(tail -n 1 "$TEST_CORES")"
 
 # Cgroup OOM fallback: oom_kill increments -> retries once at --max-jobs 1 --cores 4.
 set_memory
 builds_before_oom=$(wc -l <"$TEST_BUILDS")
-TEST_BUILD_REV="$unpublished" TEST_OOM_ONCE=cgroup request "$old_id" "$unpublished" prepare
+TEST_BUILD_REV="$unpublished" TEST_OOM_ONCE=cgroup request "$old_id" "$unpublished" prepare "$home_drv"
 [[ $(<"$runtime/status") == "$old_id $unpublished prepared 0" && $(wc -l <"$TEST_BUILDS") == "$((builds_before_oom + 2))" ]] ||
   fail 'host-switch did not retry once on cgroup oom_kill'
 [[ $(tail -n 2 "$TEST_CORES" | paste -sd, -) == '28,4' ]] ||
@@ -397,7 +430,7 @@ TEST_BUILD_REV="$unpublished" TEST_OOM_ONCE=cgroup request "$old_id" "$unpublish
 
 # Stderr OOM indicator (std::bad_alloc) -> retries once at --max-jobs 1 --cores 4.
 builds_before_oom=$(wc -l <"$TEST_BUILDS")
-TEST_BUILD_REV="$unpublished" TEST_OOM_ONCE=stderr request "$old_id" "$unpublished" prepare
+TEST_BUILD_REV="$unpublished" TEST_OOM_ONCE=stderr request "$old_id" "$unpublished" prepare "$home_drv"
 [[ $(<"$runtime/status") == "$old_id $unpublished prepared 0" && $(wc -l <"$TEST_BUILDS") == "$((builds_before_oom + 2))" ]] ||
   fail 'host-switch did not retry once on stderr OOM indicator'
 [[ $(tail -n 2 "$TEST_CORES" | paste -sd, -) == '28,4' ]] ||
@@ -405,13 +438,141 @@ TEST_BUILD_REV="$unpublished" TEST_OOM_ONCE=stderr request "$old_id" "$unpublish
 
 # Ordinary non-OOM build failure must NOT retry.
 builds_before_fail=$(wc -l <"$TEST_BUILDS")
-TEST_BUILD_REV="$unpublished" TEST_FAIL_ORDINARY=1 request "$old_id" "$unpublished" prepare
+TEST_BUILD_REV="$unpublished" TEST_FAIL_ORDINARY=1 request "$old_id" "$unpublished" prepare "$home_drv"
 [[ $(<"$runtime/status") == "$old_id $unpublished failed 1" && $(wc -l <"$TEST_BUILDS") == "$((builds_before_fail + 1))" ]] ||
   fail 'ordinary build failure falsely retried'
 
 # A standalone build must check again if published main moves during the build.
 activations_before_move=$(wc -l <"$TEST_ACTIVATIONS")
-TEST_BUILD_REV="$unpublished" TEST_MOVE_REMOTE="$commit" request "$old_id" "$unpublished"
+TEST_BUILD_REV="$unpublished" TEST_MOVE_REMOTE="$commit" request "$old_id" "$unpublished" switch "$home_drv"
 [[ $(<"$runtime/status") == "$old_id $unpublished refused 6" && $(wc -l <"$TEST_ACTIVATIONS") == "$activations_before_move" ]]
+git -C "$repo" push --quiet "$origin" main
+
+# The remaining cases must refuse with CODE, on both paths, before any build or activation.
+stays_refused() {
+  local code=$1 sha=$2 wanted=$3 what=$4 path builds activations
+  builds=$(wc -l <"$TEST_BUILDS") activations=$(wc -l <"$TEST_ACTIVATIONS")
+  for path in prepare switch; do
+    TEST_BUILD_REV="$sha" request "$old_id" "$sha" "$path" "$wanted" >"$fixture/refused.log" 2>&1
+    [[ $(<"$runtime/status") == "$old_id $sha refused $code" ]] ||
+      fail "$what: $path gave $(<"$runtime/status"): $(cat "$fixture/refused.log")"
+    [[ $(wc -l <"$TEST_BUILDS") == "$builds" && $(wc -l <"$TEST_ACTIVATIONS") == "$activations" && ! -e $runtime/prepared ]] ||
+      fail "$what: $path built or activated something"
+  done
+}
+serves() {
+  local sha=$1 what=$2 activations
+  activations=$(wc -l <"$TEST_ACTIVATIONS")
+  TEST_BUILD_REV="$sha" request "$old_id" "$sha" prepare "$home_drv"
+  [[ $(<"$runtime/status") == "$old_id $sha prepared 0" ]] || fail "$what: prepare gave $(<"$runtime/status")"
+  TEST_BUILD_REV="$sha" request "$old_id" "$sha" switch "$home_drv"
+  [[ $(<"$runtime/status") == "$old_id $sha done 0" && $(wc -l <"$TEST_ACTIVATIONS") == "$((activations + 1))" ]] ||
+    fail "$what: switch gave $(<"$runtime/status")"
+}
+# Publish a new commit whose objects the host-only repository has never seen.
+publish() {
+  echo reviewed >"$repo/system"
+  echo "$1" >"$repo/note"
+  git -C "$repo" add system note
+  git -C "$repo" -c user.name=fixture -c user.email=fixture@example.invalid commit -q -m "$1"
+  published=$(git -C "$repo" rev-parse HEAD)
+  git -C "$repo" push --quiet "$origin" main
+  git -C "$repo" update-ref refs/nix-land/prepare "$published"
+}
+objects="$repo/.git/objects"
+loose() { printf '%s/%s/%s' "$objects" "${1:0:2}" "${1:2}"; }
+# Put other content under a blob's ID, as a sandbox can: Git still calls the checkout clean.
+tamper() {
+  local blob=$1 other
+  other=$(echo "$2" | git -C "$repo" hash-object -w --stdin)
+  chmod u+w "$(loose "$blob")"
+  cp "$(loose "$other")" "$(loose "$blob")"
+  [[ $(git -C "$repo" cat-file blob "$blob") == "$2" && -z $(git -C "$repo" status --porcelain) ]] ||
+    fail 'the fixture did not tamper with the object'
+}
+
+# An older client's requests name no derivation.
+request "$old_id" "$unpublished"
+[[ $(<"$runtime/status") == "$old_id invalid refused 2" ]] || fail 'a switch without a derivation was accepted'
+request "$old_id" "$unpublished" prepare
+[[ $(<"$runtime/status") == "$old_id invalid refused 2" ]] || fail 'a preparation without a derivation was accepted'
+
+# A derivation other than the expected one is neither built nor activated, whichever client asked.
+publish mismatch
+stays_refused 11 "$published" "$TEST_STORE/22222222222222222222222222222222-home-reviewed.drv" 'another derivation'
+grep -q "evaluates to $home_drv, not the expected $TEST_STORE/2222" "$fixture/refused.log" ||
+  fail 'the refusal did not name both derivations'
+serves "$published" 'the expected derivation'
+
+# Objects replaced after the copy no longer matter, and a loose or packed one replaced before it
+# stops the fetch.
+blob=$(git -C "$repo" rev-parse "$published:system")
+cp "$(loose "$blob")" "$fixture/kept"
+tamper "$blob" tampered
+serves "$published" 'an object replaced after the copy'
+cp "$fixture/kept" "$(loose "$blob")"
+
+publish loose
+note=$(git -C "$repo" rev-parse "$published:note")
+cp -f "$(loose "$note")" "$fixture/kept"
+tamper "$note" tampered
+stays_refused 10 "$published" "$home_drv" 'a tampered loose object'
+cp "$fixture/kept" "$(loose "$note")"
+serves "$published" 'the restored loose object'
+
+publish packed
+note=$(git -C "$repo" rev-parse "$published:note")
+tamper "$note" tampered
+pack=$(git -C "$repo" rev-list --objects "$published" --not "$published^" | cut -d' ' -f1 |
+  git -C "$repo" pack-objects -q "$objects/pack/pack")
+git -C "$repo" prune-packed
+[[ ! -e $(loose "$note") && $(git -C "$repo" cat-file blob "$note") == tampered ]] ||
+  fail 'the fixture did not tamper with a pack'
+git -C "$repo" verify-pack "$objects/pack/pack-$pack.idx" 2>/dev/null && fail 'the tampered pack verifies'
+stays_refused 10 "$published" "$home_drv" 'a tampered pack'
+rm -f "$objects/pack/pack-$pack".*
+git -C "$repo" fetch --quiet "$origin" main
+serves "$published" 'the restored pack'
+
+# A missing or broken host-only repository stops everything, and is never replaced by the shared one.
+mv "$host_only" "$fixture/saved.git"
+stays_refused 9 "$published" "$home_drv" 'a missing host-only repository'
+[[ ! -e $host_only ]] || fail 'the service created the missing repository'
+ln -s "$repo/.git" "$host_only"
+stays_refused 9 "$published" "$home_drv" 'a link to the shared repository'
+rm "$host_only"
+restore() {
+  rm -rf "$host_only"
+  cp -r "$fixture/saved.git" "$host_only"
+}
+restore
+echo "$objects" >"$host_only/objects/info/alternates"
+stays_refused 9 "$published" "$home_drv" 'a host-only repository borrowing the shared objects'
+restore
+rm -rf "$host_only/objects"
+ln -s "$objects" "$host_only/objects"
+stays_refused 9 "$published" "$home_drv" 'a host-only repository with the shared objects'
+restore
+rm "$host_only/HEAD"
+stays_refused 9 "$published" "$home_drv" 'a host-only repository without HEAD'
+restore
+git --git-dir="$host_only" repack -adq
+packs=("$host_only"/objects/pack/pack-*.pack)
+chmod u+w "${packs[0]}"
+printf '\377' | dd of="${packs[0]}" bs=1 seek=40 conv=notrunc status=none
+stays_refused 9 "$published" "$home_drv" 'a corrupt host-only repository'
+HOST_SWITCH_TIMEOUT=30 bash "$fixture/client" --prepare "$published" "$home_drv" >"$fixture/client.log" 2>&1 &
+preparer=$!
+wait_for_file "$runtime/inbox/request"
+TEST_BUILD_REV="$published" serve >/dev/null 2>&1
+if wait "$preparer"; then fail 'the client accepted a broken host-only repository'; fi
+grep -q 'the host-only repository /var/lib/host-switch/nix.git is missing or broken' "$fixture/client.log" ||
+  fail "$(cat "$fixture/client.log")"
+
+# The empty directory tmpfiles creates is filled by the next request.
+rm -rf "$host_only"
+mkdir "$host_only"
+serves "$published" 'an empty host-only repository'
+[[ $(git --git-dir="$host_only" rev-parse refs/heads/source) == "$published" ]] || fail 'the fetched commit has no ref'
 echo 'prepared landing: one home build, zero activation builds'
 echo 'host-switch fixtures passed'

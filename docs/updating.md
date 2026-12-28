@@ -289,16 +289,19 @@ Treat a bump as a hardware change and test it on the device.
   release as its reference Nix (`referenceNix` in its `flake.nix`), since its fallback and
   divergence rules are written against one Nix release. The `iets` input follows
   `nixpkgs-unstable` and moves with `nix flake update`; iets builds from source, as
-  `cache.numtide.com` isn't a substituter here. `host-switch` sets
-  `IETS_NIX_FALLBACK=always`, so real Nix evaluates and builds everything it activates: iets
+  `cache.numtide.com` isn't a substituter here. [`host-switch`](host-switch.md)
+  sets `IETS_NIX_FALLBACK=always`, so real Nix evaluates and builds everything it activates: iets
   0.4.1 reads blobs through `git cat-file --batch` without checking their hashes, while real Nix
-  refuses an object whose content doesn't match its ID. `nix-land` and `nix-daemon` don't set it:
+  refuses an object whose content doesn't match its ID. Once iets checks them too,
+  `bash pkgs/host-switch/real-nix-test.sh` says so, and that setting is no longer needed for
+  safety. `nix-land` and `nix-daemon` don't set it:
   `nix-land`'s batched check builds and `host-home` build run natively through iets, in a
   temporary clone whose fetch checked every hash (only `nix config show system` and its single
   `structure.nix` eval with `--no-update-lock-file` fall back automatically to real Nix). After
   an update, compare `nixosConfigurations.home.config.system.build.toplevel.drvPath` from
   iets's `nix eval` and from the real Nix (`$(cat <classic>/share/iets/real-nix-bin)/nix`): they
-  must match.
+  must match, or `host-switch` refuses every landing, since `nix-land` evaluates with one and the
+  service with the other.
 - **NVIDIA driver on `home`.**
   [`hosts/home/nvidia.nix`](../hosts/home/nvidia.nix) builds the R620
   production driver, newer than the release's default. The version and every

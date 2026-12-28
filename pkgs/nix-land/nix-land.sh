@@ -8,6 +8,8 @@ temporary clone, check it, push main through the Betterleaks push gate,
 move the local main, run host-switch and then bot-sandbox-refresh. It prunes
 stale remote-tracking refs. Local main must equal origin/main, and the repository
 must pass git-repo-guard; git runs without the repository's hooks or fsmonitor.
+host-switch is given the home derivation evaluated in the clone, and refuses to
+build or activate any other.
 
 One pure evaluation validates the pinned flake's lock, output structure, and local
 packages, shells, apps and formatter without evaluating any host or check. One build
@@ -183,6 +185,9 @@ first_error() { grep -m1 -E '^(error|✘  )' "$step_log" | cut -c1-200 || true; 
 
 guard_out=$(git-repo-guard "$repo" 2>&1) || fail preflight "${guard_out//$'\n'/; }"
 git -C "$repo" rev-parse --git-dir >/dev/null 2>&1 || fail preflight "$repo is not a git repository"
+if [[ -z $dry_run && -n $switch ]] && ! host-switch --supports-prepare >/dev/null 2>&1; then
+  fail preflight 'the installed host-switch service is missing or older than this nix-land; use the nix-land in /run/current-system/sw/bin, or --no-switch'
+fi
 log_dir=$repo/.tmp/nix-land
 mkdir -p "$log_dir" || fail preflight "cannot create $log_dir"
 
@@ -359,16 +364,22 @@ if ! build_step "non-host checks" 4 "${build_flags[@]}" --out-link "$roots/check
   fail flake-check "$summary"
 fi
 
-prepared=''
-if [[ -z $dry_run && -n $switch ]] && host-switch --supports-prepare >/dev/null 2>&1; then
-  # Import just the checked commit into a fixed ref the system service can read.
-  # The service pins the revision itself and returns a request ID, never a store path.
+if [[ -z $dry_run && -n $switch ]]; then
+  say "evaluating home's derivation"
+  step "evaluating home's derivation" eval --raw --pure-eval \
+    "$flake#nixosConfigurations.home.config.system.build.toplevel.drvPath"
+  home_drv=$(<"$step_out")
+  [[ $home_drv =~ ^/nix/store/[0-9a-z]{32}-[A-Za-z0-9+._?=-]+\.drv$ ]] ||
+    fail flake-check "unexpected home derivation $home_drv"
+  # Import just the checked commit into a fixed ref the system service can read. The service copies
+  # it into its own repository, pins the revision itself, refuses any derivation but this one and
+  # returns a request ID, never a store path.
   prepare_ref=refs/nix-land/prepare
   git -C "$repo" fetch --quiet --no-tags --no-write-fetch-head "$wt" "+$merged:$prepare_ref" >>"$log" 2>&1 ||
     fail flake-check "cannot import $merged for the home build"
   memory_gate "building home"
   say "preparing home at $merged"
-  if ! host-switch --prepare "$merged" >"$step_out" 2>"$step_log"; then
+  if ! host-switch --prepare "$merged" "$home_drv" >"$step_out" 2>"$step_log"; then
     cat "$step_out" "$step_log" >>"$log"
     fail flake-check "home preparation failed for $merged: $(tail -n 1 "$step_log")"
   fi
@@ -436,13 +447,7 @@ fi
 [[ $(git -C "$repo" rev-parse refs/heads/main) == "$merged" ]] ||
   fail switch "main moved past $merged before the switch; nothing was switched"
 say 'host-switch'
-switch_args=(--expect "$merged")
-if [[ -n $prepared ]]; then
-  switch_args=(--activate-prepared "$merged" "$prepared")
-else
-  memory_gate "building home with the installed host-switch"
-fi
-switch_out=$(host-switch "${switch_args[@]}" 2>&1) || {
+switch_out=$(host-switch --activate-prepared "$merged" "$prepared" 2>&1) || {
   printf '%s\n' "$switch_out" >>"$log"
   fail switch "host-switch failed for $merged: ${switch_out##*$'\n'}"
 }
