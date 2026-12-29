@@ -1012,6 +1012,10 @@ Treat a bump as a hardware change and test it on the device.
   `answersOpenerOperationId`: without it a turn there is the run's own, and delivery refuses it once
   the run has ended. Every automation that posts in a Natural room does this, reports included. The
   `botGroups.naturalCycle` span has `opener`. Rebase
+  [`bot-group-natural-opener-bar.patch`](../pkgs/orca-ade/bot-group-natural-opener-bar.patch)
+  after `bot-group-natural-openers.patch`. The first voluntary reply to an opener needs an interest of
+  40 and the second 50, before the random offset, instead of 50 and 60, so an opener usually gets an
+  answer. Later replies use the bars of a person's post. Rebase
   [`worker-auto-name.patch`](../pkgs/orca-ade/worker-auto-name.patch) after
   `bot-group-natural-reply-request.patch`.
   Source Control AI tokenizes `agentCmdOverrides` without shell expansion, so

@@ -287,6 +287,7 @@ stdenv.mkDerivation (finalAttrs: {
     ./bot-group-natural-rerun-filter.patch
     ./bot-group-natural-bid-concurrency.patch
     ./bot-group-natural-openers.patch
+    ./bot-group-natural-opener-bar.patch
   ];
 
   postPatch = ''

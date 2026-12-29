@@ -1,0 +1,123 @@
+diff --git a/src/main/bots/bot-group-natural-bids.ts b/src/main/bots/bot-group-natural-bids.ts
+index ce760919..7e79a471 100644
+--- a/src/main/bots/bot-group-natural-bids.ts
++++ b/src/main/bots/bot-group-natural-bids.ts
+@@ -294,7 +294,8 @@ async function runSingleBid(
+                 thresholdOffset: cycle.thresholdOffset,
+                 roundtable: cycle.roundtable,
+                 requested: cycle.requestedReplies !== null,
+-                checkIn: cycle.checkIn
++                checkIn: cycle.checkIn,
++                opener: cycle.opener !== undefined
+               }),
+               at: env.config.now(),
+               ...(capturedOutcome ? { detailed: capturedOutcome } : {})
+diff --git a/src/main/bots/bot-group-natural-voluntary.ts b/src/main/bots/bot-group-natural-voluntary.ts
+index fe438b1d..f293e36e 100644
+--- a/src/main/bots/bot-group-natural-voluntary.ts
++++ b/src/main/bots/bot-group-natural-voluntary.ts
+@@ -3,6 +3,8 @@ import type { NaturalParticipationDecision } from './bot-group-natural-contract'
+ /** Lowest interest, inclusive, a voluntary bid needs for the first to the sixth visible reply. */
+ const VOLUNTARY_REPLY_THRESHOLDS = [50, 60, 70, 80, 90, 90] as const
+ const LAST_VOLUNTARY_THRESHOLD = 90
++/** The bars for the first replies to a member's own opener, which should usually get an answer. */
++const OPENER_REPLY_THRESHOLDS = [40, 50] as const
+ export const MAX_THRESHOLD_OFFSET = 15
+ /** The flat bar once a person explicitly asks to hear from each member; still nobody's duty. */
+ const ROUNDTABLE_THRESHOLD = 40
+@@ -34,14 +36,17 @@ export type VoluntaryScreen = {
+ export function voluntaryThreshold(
+   visibleReplyCount: number,
+   roundtable: boolean,
+-  requested = false
++  requested = false,
++  opener = false
+ ): number {
+   if (requested) {
+     return REQUESTED_THRESHOLD
+   }
+   return roundtable
+     ? ROUNDTABLE_THRESHOLD
+-    : (VOLUNTARY_REPLY_THRESHOLDS[visibleReplyCount] ?? LAST_VOLUNTARY_THRESHOLD)
++    : ((opener ? OPENER_REPLY_THRESHOLDS[visibleReplyCount] : undefined) ??
++        VOLUNTARY_REPLY_THRESHOLDS[visibleReplyCount] ??
++        LAST_VOLUNTARY_THRESHOLD)
+ }
+ 
+ const EVERY_MEMBER =
+@@ -180,9 +185,16 @@ export function screenVoluntaryBid(input: {
+   readonly requested?: boolean
+   /** Each member's own short line is an answer, even when another said the same. */
+   readonly checkIn?: boolean
++  /** The post is a member's own opener, not a person's. */
++  readonly opener?: boolean
+ }): VoluntaryScreen {
+   const { decision, roundtable } = input
+-  const baseThreshold = voluntaryThreshold(input.visibleReplyCount, roundtable, input.requested)
++  const baseThreshold = voluntaryThreshold(
++    input.visibleReplyCount,
++    roundtable,
++    input.requested,
++    input.opener
++  )
+   const thresholdOffset = input.thresholdOffset ?? 0
+   const threshold = Math.max(0, Math.min(100, baseThreshold + thresholdOffset))
+   const bar = { baseThreshold, thresholdOffset, threshold, roundtable }
+diff --git a/src/main/bots/nix-bot-group-natural-opener.test.ts b/src/main/bots/nix-bot-group-natural-opener.test.ts
+index 52ebf71a..941f903e 100644
+--- a/src/main/bots/nix-bot-group-natural-opener.test.ts
++++ b/src/main/bots/nix-bot-group-natural-opener.test.ts
+@@ -10,6 +10,11 @@ import {
+   buildParticipationPromptContext,
+   renderParticipationPrompt
+ } from './bot-group-participation-prompt'
++import {
++  MAX_THRESHOLD_OFFSET,
++  screenVoluntaryBid,
++  voluntaryThreshold
++} from './bot-group-natural-voluntary'
+ import {
+   cleanupHarnesses,
+   createHarness,
+@@ -157,6 +162,41 @@ describe('an automation’s visible reply in a Natural room', () => {
+     expect(stats(harness)).toBeNull()
+   })
+ 
++  it('sets a lower bar for its first two replies than a person’s post does', async () => {
++    const opened = room({ Ash: [], Brook: [45], Cedar: [45, 55], Dusk: [45, 45, 65] })
++    await open(opened.harness)
++    await settle(opened.harness, 1, 'Do the arms get opinions?')
++    await settle(opened.harness, 2, 'They vote.')
++    await opened.harness.groups.natural.whenIdle(opened.harness.groupId)
++    expect(speakers(opened.harness)).toEqual(['Ash', 'Brook', 'Cedar'])
++
++    cleanupHarnesses()
++    const posted = room({ Ash: [45], Brook: [45] })
++    await posted.harness.sendHuman(OPENER)
++    await posted.harness.groups.natural.whenIdle(posted.harness.groupId)
++    expect(speakers(posted.harness)).toEqual([])
++  })
++
++  it('accepts a bid of 55 on an opener wherever the bar moves, but no listen or pass', () => {
++    const bid = {
++      decision: { intent: 'answer', interest: 55, canWait: true, contribution: 'Eight arms.' },
++      humanMessage: OPENER,
++      priorAnswers: [],
++      visibleReplyCount: 0,
++      thresholdOffset: MAX_THRESHOLD_OFFSET,
++      roundtable: false,
++      opener: true
++    } as const
++    expect(screenVoluntaryBid(bid)).toMatchObject({ threshold: 55, decision: { intent: 'answer' } })
++    expect(screenVoluntaryBid({ ...bid, opener: false }).rejection).toBe('low_score')
++    for (const intent of ['listen', 'pass'] as const) {
++      const quiet = screenVoluntaryBid({ ...bid, decision: { ...bid.decision, intent } })
++      expect(quiet.decision.intent).toBe(intent)
++    }
++    const later = [1, 2, 3].map((count) => voluntaryThreshold(count, false, false, true))
++    expect(later).toEqual([50, 70, 80])
++  })
++
+   it('shows bidders and speakers what the bot said, not the automation’s instructions', async () => {
+     const { harness, asked } = room({ Ash: [], Brook: [90] })
+     await open(harness)
