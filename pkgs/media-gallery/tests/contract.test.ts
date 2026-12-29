@@ -18,6 +18,26 @@ async function run(f: Fixture, args: string[], stdout: string, options: { code?:
   assert.deepEqual(result, { code: options.code ?? 0, stdout, stderr: options.stderr ?? '' });
 }
 
+void test('batch waits for a slow pipe and limits the size probe to files', async t => {
+  const f = await fixture(t);
+  const probe = join(f.root, 'ffprobe');
+  await writeFile(probe, `#!${process.execPath}
+    require('node:fs').writeFileSync('probe-args', process.argv.slice(2).join(' '));
+    console.log('{"streams":[{"width":42}]}');
+  `, { mode: 0o755 });
+  f.env['PATH'] = `${f.root}:${process.env['PATH'] ?? ''}`;
+  const child = spawn(process.execPath, [join(import.meta.dirname, '../cli.ts'), 'batch', '-'], {
+    env: f.env, cwd: f.root, timeout: 5000,
+  });
+  const closed = once(child, 'close');
+  child.stdin.write('{"items":[');
+  await setTimeout(300);
+  child.stdin.end('{"path":"project/a.png"}]}');
+  assert.deepEqual(await closed, [0, null]);
+  assert.match(await readFile(join(f.root, 'probe-args'), 'utf8'), / -protocol_whitelist file .* -show_entries stream=width,height/u);
+  assert.match(await readFile(f.manifest, 'utf8'), /"width":\s*42/u);
+});
+
 void test('help and error usage follow terminal width with stable CLI diagnostics', async t => {
   const f = await fixture(t);
   for (const [columns, golden] of Object.entries(await readObject(join(data, 'help.json')))) {

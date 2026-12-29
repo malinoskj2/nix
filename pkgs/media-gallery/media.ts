@@ -94,7 +94,8 @@ const explicitVideos = new Set(['.mp4', '.m4v', '.mov', '.webm', '.mkv', '.ogv',
 function probe(path: string): MediaInfo {
   try {
     const output = execFileSync('ffprobe', [
-      '-v', 'error', '-select_streams', 'v:0', '-show_entries', 'stream=width,height:format=duration', '-of', 'json', path,
+      '-v', 'error', '-protocol_whitelist', 'file', '-select_streams', 'v:0',
+      '-show_entries', 'stream=width,height:format=duration', '-of', 'json', path,
     ], { encoding: 'utf8', timeout: 20_000, stdio: ['ignore', 'pipe', 'pipe'] });
     return probeInfo(JSON.parse(output));
   } catch (error) {

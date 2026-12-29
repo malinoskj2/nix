@@ -1,6 +1,8 @@
 import { existsSync, readdirSync, readFileSync, rmSync } from 'node:fs';
+import { readFile } from 'node:fs/promises';
 import { basename, isAbsolute, join } from 'node:path';
 import { stdout } from 'node:process';
+import { text } from 'node:stream/consumers';
 import { GalleryError } from './config.ts';
 import { mergeGeneration, parseGeneration, storedGeneration } from './generation.ts';
 import type { Generation } from './generation.ts';
@@ -132,7 +134,12 @@ function pythonTruthy(value: unknown): boolean {
   return Boolean(value);
 }
 
-export function parseSpec(text: string, options: SpecOptions = { ids: 'refuse' }): { title: string; keep: boolean; sections: [string, string][]; entries: BatchEntry[] } {
+export async function readSpec(file: string | undefined, options: SpecOptions): Promise<ReturnType<typeof parseSpec>> {
+  const fromStdin = file === undefined || file === '' || file === '-';
+  return parseSpec(fromStdin ? await text(process.stdin) : await readFile(file, 'utf8'), options);
+}
+
+function parseSpec(text: string, options: SpecOptions): { title: string; keep: boolean; sections: [string, string][]; entries: BatchEntry[] } {
   let spec: unknown;
   try {
     spec = parseJson(text);
@@ -167,9 +174,8 @@ export function parseSpec(text: string, options: SpecOptions = { ids: 'refuse' }
   return { title, keep: pythonTruthy(spec['keep']), sections, entries };
 }
 
-export function batch(gallery: Gallery, file: string | undefined): void {
-  const input = file === undefined || file === '' || file === '-' ? 0 : file;
-  const { title, keep, sections, entries } = parseSpec(readFileSync(input, 'utf8'));
+export async function batch(gallery: Gallery, file: string | undefined): Promise<void> {
+  const { title, keep, sections, entries } = await readSpec(file, { ids: 'refuse' });
   gallery.edit(data => {
     const retired: string[] = [];
     if (!keep) {

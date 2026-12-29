@@ -67,7 +67,7 @@ async function run({ command, directory, values, flags, positionals, port, statu
       await hintUrl(gallery);
       break;
     case 'batch':
-      batch(gallery, positionals[0]);
+      await batch(gallery, positionals[0]);
       await hintUrl(gallery);
       break;
     case 'mark':

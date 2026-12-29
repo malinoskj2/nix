@@ -1,10 +1,9 @@
 import { randomBytes } from 'node:crypto';
 import { constants, readFileSync } from 'node:fs';
-import { access, copyFile, open, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
+import { access, copyFile, open, readdir, rm, stat, writeFile } from 'node:fs/promises';
 import { basename, extname, join } from 'node:path';
-import { text } from 'node:stream/consumers';
 import { altText, captionLines, generationText, headline, nearbySteps, slideRuns } from './carousel.js';
-import { parseSpec } from './commands.ts';
+import { readSpec } from './commands.ts';
 import type { BatchEntry } from './commands.ts';
 import { config, GalleryError } from './config.ts';
 import type { Generation } from './generation.ts';
@@ -250,8 +249,7 @@ async function discard(folder: string, prefix: string): Promise<void> {
 }
 
 export async function inline(file: string | undefined, first: number): Promise<void> {
-  const fromStdin = file === undefined || file === '' || file === '-';
-  const spec = parseSpec(fromStdin ? await text(process.stdin) : await readFile(file, 'utf8'), { ids: 'allow' });
+  const spec = await readSpec(file, { ids: 'allow' });
   const slides = numbered(spec.entries, first);
   const folder = await chatFolder();
   const title = spec.title.trim() || 'Gallery';
