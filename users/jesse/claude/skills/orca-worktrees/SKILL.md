@@ -14,11 +14,11 @@ description: Place, launch and close out Orca worktrees and the worker agents in
 ## Launching workers
 
 - Use the `orchestration` skill when workers report back, and `orca-cli` for a handoff with nothing expected back. Load the session CLI's version-matched guide and its child-worktree placement reference first, and let Orca create and launch the workspaces.
-- Use the coordinating agent's harness unless I name another.
+- Use Claude workers whatever harness the coordinating agent runs on, unless I or the task name another.
 - For OpenCode workers, create the workspace first and use `--agent opencode --model local-basalt/qwen4-35b-a3b-aktor-12g` there unless I name another provider/model. The `opencode2` chat alias can lose a worker's model on older Orca releases. Check the effective session model and the provider on the first assistant message when available. A missing or different selection is a blocker. Never retry without a model.
 - In a dispatched worker, ask through `orchestration ask` and end the turn. A cancelled local question or failed delivery grants no permission. Escalate delivery failures to the coordinator.
-- Pass an explicit child model and state it in the spec, even when defaults are inherited. Use Codex `--model gpt-6.3-astra` with `--effort medium`, `high` or `xhigh` according to difficulty for coding and non-coding work alike. For Claude use `--model 'claude-opus-5-6[1m]' --effort medium` for code and `--model claude-sonnet-5-5` otherwise. A model or effort the task names wins.
-- For independent top-level Codex cards use the same Astra effort range and pass both flags explicitly. For other harnesses inherit the active model and effort when the harness matches, otherwise use its configured defaults. Explicit task choices take precedence.
+- Pass an explicit child model and state it in the spec, even when defaults are inherited. Use `--agent claude --model claude-opus-5-6` with `--effort medium`, `high` or `xhigh` according to difficulty for coding and non-coding work alike. When a task asks for Codex, use `--model gpt-6.3-astra` with the same effort range. A model or effort the task names wins.
+- Independent top-level cards use the same defaults, with both flags passed explicitly. For other harnesses a task names, inherit the active model and effort when the harness matches, otherwise use its configured defaults.
 - Check every worker has an Orca-managed agent session attached to its card, so I can follow it. If Orca can't launch a worker, report it; never substitute an internal subagent silently.
 
 ## Placement
