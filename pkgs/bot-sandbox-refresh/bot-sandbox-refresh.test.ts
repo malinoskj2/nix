@@ -122,6 +122,9 @@ const idleSandbox = [
   `210 101 MainThread ${node} -- /nix/store/sy3dzc9kyyla9iswhrsycb34mf57x6jp-agent-sandbox-node-0.1.0/lib/agent-sandbox/dist/mcp-lazy-http.js ` +
     "--name unreal-mcp --url http://127.0.0.1:8000/mcp",
   "120 100 dbus-daemon dbus-daemon --session",
+  `211 101 mcp-lazy ${lazyMcp("nixos-mcp", "/nix/store/w2k7d9jv1c5s0xzq8hbn4rmf6gla3pyi-mcp-nixos-3.0.2/bin/mcp-nixos")}`,
+  "212 211 .mcp-nixos-wrap /nix/store/kp6p38x6zb21n7gdlnp9nsm2aagq7sg2-python3-3.13.17/bin/python3.13 " +
+    "/nix/store/w2k7d9jv1c5s0xzq8hbn4rmf6gla3pyi-mcp-nixos-3.0.2/bin/.mcp-nixos-wrapped",
   "130 100 sway sway",
   "131 130 .swaybg-wrapped swaybg -o HEADLESS-1",
   "132 100 wayvnc wayvnc 0.0.0.0 5900",

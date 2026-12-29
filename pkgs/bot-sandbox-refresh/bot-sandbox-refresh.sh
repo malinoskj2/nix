@@ -160,6 +160,7 @@ agent_service() {
     wireplumber) [[ $args =~ ^${bin}wireplumber\ --profile\ sandbox$ ]] && echo audio ;;
     codex-code-mode) [[ $args =~ ^(${store}codex-[^/\ ]+|${codex_daemon_release})/bin/codex-code-mode-host(\ --(listen|otel-trace-listen|otel-trace-exporter)\ [^\ ]+)*$ ]] && echo mcp ;;
     .arxiv-mcp-serv) [[ $args =~ ^${store}python3-[^/\ ]+/bin/python3\.[0-9]+\ ${store}arxiv-mcp-server-[^/\ ]+/bin/\.arxiv-mcp-server-wrapped( |$) ]] && echo mcp ;;
+    .mcp-nixos-wrap) [[ $args =~ ^${store}python3-[^/\ ]+/bin/python3\.[0-9]+\ ${store}mcp-nixos-[^/\ ]+/bin/\.mcp-nixos-wrapped$ ]] && echo mcp ;;
     *craft-cli) [[ $args =~ ^${store}([a-z]+craft)-[^/\ ]+/bin/([a-z]+craft)-cli\ mcp( |$) && ${BASH_REMATCH[1]} == "${BASH_REMATCH[2]}" ]] && echo mcp ;;
     r2mcp) [[ $args =~ ^${store}r2mcp-[^/\ ]+/bin/r2mcp$ ]] && echo mcp ;;
     mcp-lazy) [[ $args =~ ^${store}mcp-lazy-[^/\ ]+/bin/mcp-lazy\ --manifest\ ${store}[a-z0-9-]+-lazy/share/mcp-lazy/[a-z0-9-]+\.json\ --\ ${store}[^\ ]+(\ [^\ ]+)*$ ]] && echo lazy ;;

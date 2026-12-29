@@ -1373,6 +1373,18 @@ Treat a bump as a hardware change and test it on the device.
   binary, decompiling a function and running `gen_callgraph` over stdio, with
   nothing but JSON-RPC on stdout. LaurieWired's GhidraMCP needs the exact
   Ghidra version it was built for, which nixpkgs may not have.
+- **mcp-nixos.** [`pkgs/mcp-nixos/settings.nix`](../pkgs/mcp-nixos/settings.nix)
+  registers the release's `mcp-nixos` as the `nixos` MCP server on `home` and in
+  its agent sandbox, so it moves with nixpkgs. It looks packages and options up
+  online, and its `store` action reads files under `/nix/store`. Its
+  `flake-inputs` action would run `nix flake archive`, which copies a flake's
+  inputs to the store, where every sandbox can read them. A `path:` input can
+  name a private file, so the server runs without `nix` on its `PATH` and that
+  action reports that Nix is missing. `checks.<system>.nixos-mcp` tests this.
+  After an update, look up one package and one option through it, compare the
+  addresses in its `mcp_nixos/config.py` with
+  [the hosts it needs](agent-egress.md#hosts-the-nixos-mcp-server-uses), and
+  search its source for new uses of `subprocess`.
 - **r2mcp.** [`pkgs/r2mcp/`](../pkgs/r2mcp) builds one radareorg/radare2-mcp
   tag against nixpkgs' radare2. Move it with radare2's major version, then
   check `tools/list` and an `open_file` and `list_functions` call over stdio.

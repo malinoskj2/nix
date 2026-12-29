@@ -174,6 +174,23 @@ Hosts with a bound credential are always allowed.
    its policy on the next connection, so a switch doesn't drop open
    connections.
 
+### Hosts the `nixos` MCP server uses
+
+None of these are in the list yet, so in `enforce` mode the server would find
+nothing until they are added. Looking up NixOS packages and options needs only
+the first.
+
+| Host | For |
+| --- | --- |
+| `search.nixos.org` | NixOS packages and options, flakes |
+| `nix-community.github.io` | Home Manager and Nixvim options |
+| `nix-darwin.github.io` | nix-darwin options |
+| `nvf.notashelf.dev` | NVF options |
+| `search.devbox.sh`, `cache.nixos.org` | package history and binary cache checks |
+| `api.flakehub.com` | FlakeHub |
+| `wiki.nixos.org`, `nix.dev`, `noogle.dev` | the wiki, guides and library functions |
+| `api.github.com` | the latest commit of each channel |
+
 ### Allowing a host without a switch
 
 ```sh

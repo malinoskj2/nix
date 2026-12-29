@@ -214,6 +214,7 @@ let
   nodeTools = callPackage ./node/package.nix { };
   unreal = callPackage ./unreal.nix { inherit nodeTools; };
   unrealMcp = import ./unreal-mcp.nix;
+  nixosMcp = callPackage ../mcp-nixos/settings.nix { };
   webMcp = callPackage ../web-mcp/settings.nix { };
   reMcp = callPackage ../re-toolkit/mcp.nix { codexEnvVars = [ "REA_BROWSER_NO_SANDBOX" ]; };
   scultaMcp = callPackage ../sculta-engines/mcp.nix { };
@@ -328,6 +329,7 @@ let
           // lib.optionalAttrs full (
             arxiv.stdio
             // artcraft.stdio
+            // nixosMcp.stdio
             // reMcp.claude
             // scultaMcp.claude
             // {
@@ -409,6 +411,7 @@ let
       // lib.optionalAttrs full (
         lib.mergeAttrsList [
           arxiv.opencode
+          nixosMcp.opencode
           reMcp.opencode
           scultaMcp.opencode
         ]
@@ -435,6 +438,7 @@ let
           lib.mergeAttrsList [
             arxiv.codex
             artcraft.stdio
+            nixosMcp.codex
             reMcp.codex
             scultaMcp.codex
           ]
@@ -906,6 +910,7 @@ let
         builtins.toJSON {
           mcpServers = lib.mergeAttrsList [
             artcraft.stdio
+            nixosMcp.stdio
             reMcp.antigravity
           ];
         }

@@ -12,6 +12,7 @@ in
     ../discord-sentiment-shield
     ../sculta-engines.nix
     ../soulseek-rs.nix
+    ./nixos-mcp.nix
     ./unreal-mcp.nix
   ];
 
