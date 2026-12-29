@@ -25,23 +25,40 @@ in
       # The release's OpenCode is 1.x; every consumer runs 2.
       inherit (final.unstable) opencode;
       unstable = unstablePkgs // {
-        opencode = unstablePkgs.opencode.overrideAttrs (
-          old:
+        opencode =
           let
+            inherit (final) lib;
+            inherit (importNixpkgs inputs.nixpkgs-opencode final) opencode ripgrep;
             wrapperLibraryPath = "wrapArgs+=(--prefix LD_LIBRARY_PATH : ";
+            wrapperLine =
+              lib.findFirst (lib.hasPrefix wrapperLibraryPath)
+                (throw "OpenCode's wrapper no longer sets LD_LIBRARY_PATH as expected")
+                (lib.splitString "\n" opencode.installPhase);
+            rpath = lib.removeSuffix ")" (lib.removePrefix wrapperLibraryPath wrapperLine);
           in
-          final.lib.optionalAttrs final.stdenv.hostPlatform.isLinux {
-            # The wrapper's LD_LIBRARY_PATH reaches every command OpenCode runs, and its glibc is
-            # newer than release programs load. The executable's DT_RPATH carries those libraries
-            # instead; unlike RUNPATH, it also serves the dlopen calls of the libraries Bun extracts.
-            installPhase =
-              assert final.lib.hasInfix wrapperLibraryPath old.installPhase;
-              builtins.replaceStrings [ wrapperLibraryPath ] [ "opencodeRpath=(" ] old.installPhase;
-            postFixup = (old.postFixup or "") + ''
-              patchelf --force-rpath --set-rpath "$opencodeRpath" "$out/bin/.opencode-wrapped"
-            '';
-          }
-        );
+          if !final.stdenv.hostPlatform.isLinux then
+            opencode
+          else
+            # Rewrap the cached CLI. LD_LIBRARY_PATH leaks unstable glibc into child processes,
+            # while DT_RPATH also covers dlopen calls from the libraries Bun extracts.
+            final.runCommand opencode.name
+              {
+                inherit (opencode)
+                  pname
+                  version
+                  meta
+                  passthru
+                  ;
+                nativeBuildInputs = [ final.makeBinaryWrapper ];
+              }
+              ''
+                install -Dm755 ${opencode}/bin/.opencode-wrapped "$out/bin/opencode"
+                patchelf --force-rpath --set-rpath ${lib.escapeShellArg rpath} "$out/bin/opencode"
+                wrapProgram "$out/bin/opencode" \
+                  --set OPENCODE_DISABLE_AUTOUPDATE true \
+                  --suffix PATH : ${lib.makeBinPath [ ripgrep ]}
+                cp -r ${opencode}/share "$out/"
+              '';
         claude-code = unstablePkgs.claude-code.override {
           # The wrapper puts alsa-lib on LD_LIBRARY_PATH, which every command Claude runs inherits.
           # Unstable's libasound fails to load in release programs once unstable's glibc moves ahead.

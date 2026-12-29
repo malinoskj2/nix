@@ -448,14 +448,14 @@ Treat a bump as a hardware change and test it on the device.
   token usage` line: Astra shows `auto_compact_scope_limit=Some(400000)` and
   `full_context_window_limit=Some(828400)`, Sol its catalog defaults. Drop all three
   once Codex can scope settings to a model.
-- **OpenCode.** The `unstable` overlay points `pkgs.opencode` at
-  `nixpkgs-unstable`'s OpenCode 2, so the release's 1.x is never installed. To
-  run a release unstable doesn't have yet, override its `version`, source hash
-  and `node_modules` `outputHash`, and drop the override once
-  `nixpkgs-unstable` catches up. Upstream's wrapper puts the libraries
+- **OpenCode.** The `unstable` overlay takes both `pkgs.opencode` and
+  `pkgs.unstable.opencode` from `nixpkgs-opencode` for the
+  [media redirect fix](https://github.com/anomalyco/opencode/pull/70088).
+  When `nixpkgs-unstable` reaches 2.6.7 or newer, drop the separate input and
+  rewrap its cached CLI from `unstablePkgs`. Upstream's wrapper puts the libraries
   OpenCode dlopens (libstdc++, Wayland, ALSA, PulseAudio, libxcb) on
   `LD_LIBRARY_PATH`, which every shell, tool and MCP server it starts would
-  inherit, and their `nixpkgs-unstable` glibc breaks release programs such as
+  inherit, and their newer glibc breaks release programs such as
   Chromium. The overlay drops that from the wrapper and writes the same path
   into the executable's `DT_RPATH`, so it fails to build when upstream changes
   that wrapper line; follow it there. After an update, check that `echo
