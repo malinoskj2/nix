@@ -397,7 +397,13 @@ let
         };
       }
       // webMcp.opencode
-      // lib.optionalAttrs full (arxiv.opencode // reMcp.opencode // scultaMcp.opencode)
+      // lib.optionalAttrs full (
+        lib.mergeAttrsList [
+          arxiv.opencode
+          reMcp.opencode
+          scultaMcp.opencode
+        ]
+      )
       // artcraft.toOpenCode artcraft.stdio;
     }
   );
@@ -406,15 +412,24 @@ let
   # changes never reach it. MCP servers go in as -c overrides, which apply on every launch.
   codexMcpOverrides = lib.optionals full (
     lib.concatLists (
-      lib.mapAttrsToList (
-        server: settings:
-        lib.concatLists (
-          lib.mapAttrsToList (name: value: [
-            "-c"
-            "mcp_servers.${server}.${name}=${builtins.toJSON value}"
-          ]) settings
+      lib.mapAttrsToList
+        (
+          server: settings:
+          lib.concatLists (
+            lib.mapAttrsToList (name: value: [
+              "-c"
+              "mcp_servers.${server}.${name}=${builtins.toJSON value}"
+            ]) settings
+          )
         )
-      ) (arxiv.codex // artcraft.stdio // reMcp.codex // scultaMcp.codex)
+        (
+          lib.mergeAttrsList [
+            arxiv.codex
+            artcraft.stdio
+            reMcp.codex
+            scultaMcp.codex
+          ]
+        )
     )
   );
 
@@ -879,7 +894,12 @@ let
     name = "agent-sandbox-entrypoint";
     runtimeEnv = lib.optionalAttrs full {
       AGENT_SANDBOX_ANTIGRAVITY_MCP = writeText "antigravity-mcp.json" (
-        builtins.toJSON { mcpServers = artcraft.stdio // reMcp.antigravity; }
+        builtins.toJSON {
+          mcpServers = lib.mergeAttrsList [
+            artcraft.stdio
+            reMcp.antigravity
+          ];
+        }
       );
       AGENT_SANDBOX_VENICE_E2EE = lib.getExe venice-e2ee;
       AGENT_SANDBOX_VENICE_E2EE_ADDRESS = (import ../venice-e2ee/settings.nix).address;
