@@ -1,24 +1,31 @@
 # Crash monitoring on home
 
-Below records every second in `/var/log/below/store`. It uses zstd
+Below records every 30 seconds in `/var/log/below/store`. It uses zstd
 compression and targets 24 hours (86400 seconds) in UTC day shards, with a 32 GiB size limit
-enforced at rollover. At one-second resolution the size limit may shorten history.
+enforced at rollover. At this interval a day of samples stays far below the limit.
 The recorder and sensor sampler expire only whole UTC days. At the first
 successful write after midnight they can drop the day before yesterday.
 This normally leaves 24 to just under 48 hours of local samples. Disk, cgroup I/O, eBPF
 exit stats, ethtool and traffic-control stats are enabled. The recorder checks
 for Btrfs, KSM and resctrl at startup. An unsupported exitstats probe is
-reported by Below while periodic recording continues.
+reported by Below while periodic recording continues. After a failure the
+recorder waits 30 seconds before it restarts.
 
-The separate `below-sensors` timer runs every second and captures CPU and DIMM
+The separate `below-sensors` timer runs every 30 to 35 seconds and captures CPU and DIMM
 temperatures from hwmon, plus NVIDIA GPU power, temperature, VRAM usage and utilization. Each
 line in `sensors_*.jsonl` is one sample with a UTC timestamp. Unavailable
 NVIDIA fields are `null`, and query errors appear in the `gpus` field.
+`systemctl start below-sensors.service` takes an extra sample at once, and the
+next timed one follows at least 30 seconds later. The two recorders aren't
+synchronized, so a sensor line and the nearest Below sample can be up to about
+20 seconds apart. A spike shorter than the interval can fall between samples.
 
-The mirror wakes two seconds after each completed pass. It sends new bytes
+The mirror wakes 30 to 35 seconds after each completed pass. It sends new bytes
 to `/mnt/media/below/home/store` after verifying the existing NFSv4 mount
-from `192.168.1.200:/media`. In steady state the target is a few
-seconds of lag. Initial sync and outage recovery can take longer. The
+from `192.168.1.200:/media`. In steady state a sample reaches media within
+about 40 seconds, so after a crash the archive can lack the last one or two
+samples, and its newest one can be over a minute old. Each pass copies at most
+16 MiB per file, so initial sync and outage recovery can take longer. The
 mirror expires complete UTC days on its own seven-day schedule. Local expiry
 never removes archived files. An outage longer than the local window can leave
 gaps in the archive if samples expire before upload. The mirror uses its records in
@@ -38,7 +45,8 @@ Every `home` agent sandbox can read the mirror through its read-only
 ## Replay from media
 
 Prepare a temporary client config and start Below a little before the
-incident. The sensor lines carry ISO UTC timestamps for correlation.
+incident. Replay steps through samples 30 seconds apart. The sensor lines
+carry ISO UTC timestamps for correlation.
 
 ```sh
 replay_dir=$(mktemp -d)
@@ -60,15 +68,18 @@ After activation on home, inspect the timers, collector probes and mount.
 Compare the most recent archived timestamp with the local store by running
 the same dump command with the default Below configuration. Check that the
 sensor files contain temperatures from `k10temp` and `spd5118` and values
-from the NVIDIA query.
+from the NVIDIA query. Below's own timestamps should be about 30 seconds
+apart, and the sensor lines 30 to 35 seconds apart.
 
 ```sh
 systemctl list-timers below-mirror.timer below-sensors.timer
+systemctl show below.service -p ExecStart --value | grep -o -- '--interval-s [0-9]*'
 journalctl -b -u below.service -u below-mirror.service -u below-sensors.service
+tail -n 5 /var/lib/below-sensors/sensors_*.jsonl | grep -o '"timestamp":"[^"]*"'
 findmnt -rn -M /mnt/media -o TARGET,FSTYPE,SOURCE
 ```
 
-During a planned media outage, check twice, at least 15 seconds apart, that
+During a planned media outage, check twice, at least 60 seconds apart, that
 the local index and sensor shards are growing. The mirror can wait on the
 hard NFS mount. After connectivity returns, replay from media across the
 outage window and verify that the timestamps catch up.
@@ -76,7 +87,7 @@ outage window and verify that the timestamps catch up.
 ```sh
 systemctl is-active below.service
 stat -c '%n %s bytes' /var/log/below/store/index_* /var/lib/below-sensors/sensors_*.jsonl
-below dump system -b '2m' -e now -f timestamp -O json
+below dump system -b '5m' -e now -f timestamp -O json
 ```
 
 The repository fixture suite checks rejection of a local fallback,

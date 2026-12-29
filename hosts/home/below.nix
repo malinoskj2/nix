@@ -6,7 +6,7 @@
 }:
 let
   cfg = config.services.below;
-  interval = 1;
+  interval = 30;
   localRetention = 86400;
   archiveRetention = 7 * 86400;
   node = lib.getExe pkgs.nodejs-slim;
@@ -49,7 +49,7 @@ in
     serviceConfig = {
       RuntimeDirectory = "below-record";
       Restart = "on-failure";
-      RestartSec = "5s";
+      RestartSec = "${toString interval}s";
       ExecStart = lib.mkForce [
         ""
         (lib.concatStringsSep " " (
@@ -74,15 +74,12 @@ in
 
   systemd.services.below-sensors = {
     description = "Sample GPU, CPU and DIMM telemetry for Below";
-    # Allow one start per second plus headroom for a manual sample or restart.
-    startLimitIntervalSec = 10;
-    startLimitBurst = 15;
     serviceConfig = unprivileged // {
       Type = "oneshot";
       ProtectSystem = "strict";
       StateDirectory = "below-sensors";
       StateDirectoryMode = "0700";
-      TimeoutStartSec = "4s";
+      TimeoutStartSec = "10s";
       ExecStart = "${node} ${helpers}/sensors.mjs ${sensors} ${config.hardware.nvidia.package.bin}/bin/nvidia-smi ${toString localRetention}";
     };
   };
@@ -91,7 +88,7 @@ in
     timerConfig = {
       OnBootSec = "10s";
       OnUnitActiveSec = "${toString interval}s";
-      AccuracySec = "50ms";
+      AccuracySec = "5s";
     };
   };
 
@@ -115,8 +112,8 @@ in
     wantedBy = [ "timers.target" ];
     timerConfig = {
       OnBootSec = "20s";
-      OnUnitInactiveSec = "2s";
-      AccuracySec = "50ms";
+      OnUnitInactiveSec = "${toString interval}s";
+      AccuracySec = "5s";
     };
   };
 }
