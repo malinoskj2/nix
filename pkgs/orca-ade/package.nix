@@ -286,6 +286,7 @@ stdenv.mkDerivation (finalAttrs: {
     ./bot-group-natural-recipient.patch
     ./bot-group-natural-rerun-filter.patch
     ./bot-group-natural-bid-concurrency.patch
+    ./bot-group-natural-openers.patch
   ];
 
   postPatch = ''
@@ -670,6 +671,7 @@ stdenv.mkDerivation (finalAttrs: {
         src/main/bots/nix-bot-group-natural-availability-read.test.ts \
         src/main/bots/nix-bot-group-natural-reply-request.test.ts \
         src/main/bots/nix-bot-group-natural-reply-target.test.ts \
+        src/main/bots/nix-bot-group-natural-opener.test.ts \
         src/main/bots/nix-bot-group-first-reply.test.ts \
         src/main/bots/nix-bot-group-first-reply-session.test.ts \
         src/main/bots/groups/nix-bot-group-first-reply-worker.test.ts \

@@ -1,0 +1,951 @@
+diff --git a/src/main/bots/bot-group-first-reply.ts b/src/main/bots/bot-group-first-reply.ts
+index 9d61bfe3..4eeef2af 100644
+--- a/src/main/bots/bot-group-first-reply.ts
++++ b/src/main/bots/bot-group-first-reply.ts
+@@ -65,7 +65,8 @@ export async function firstReplySessionFor(
+   botId: string
+ ): Promise<string | undefined> {
+   const { cycle, env } = run
+-  const choice = cycle.visibleReplyCount === 0 ? firstReplyModelOf(room) : null
++  // Nobody waits on an automation's opener, so its first answer needs no faster model.
++  const choice = cycle.visibleReplyCount === 0 && !cycle.opener ? firstReplyModelOf(room) : null
+   const member = room.members.find((entry) => entry.botId === botId)
+   const bot = env.groups.runtime.bots.list().find((entry) => entry.id === botId)
+   if (!choice || !member || !bot) {
+diff --git a/src/main/bots/bot-group-natural-bids.ts b/src/main/bots/bot-group-natural-bids.ts
+index d696626b..ce760919 100644
+--- a/src/main/bots/bot-group-natural-bids.ts
++++ b/src/main/bots/bot-group-natural-bids.ts
+@@ -135,11 +135,14 @@ export function pickNextBidWinner(run: NaturalCycleRun, room: BotGroup): string
+ 
+ export async function loadRecentMessages(run: NaturalCycleRun): Promise<NaturalRecentMessage[]> {
+   const { groups, config } = run.env
+-  const { groupId, threadId } = run.cycle
++  const { groupId, threadId, opener } = run.cycle
+   const page = groups.store.roomMessages(groupId, threadId, 40)
+   const completed = await completedGroupReplies(groups, page, { groupId, threadId })
+   const history = collectRemoteAnswers(groups, page).filter((message) => !message.command)
+-  return buildNaturalRecentMessages(history, completed, config.recentMessagesLimit)
++  const posts = opener
++    ? history.map((post) => (post.automationRun ? { ...post, text: '', images: undefined } : post))
++    : history
++  return buildNaturalRecentMessages(posts, completed, config.recentMessagesLimit)
+ }
+ 
+ export function collectBids(
+@@ -208,8 +211,9 @@ async function runSingleBid(
+     recentMessages,
+     humanMessage: cycle.humanMessageText,
+     signal: bidAbort.signal,
+-    rootMessageId: cycle.rootMessageId,
++    rootMessageId: cycle.opener?.turn.operationId ?? cycle.rootMessageId,
+     rootCreatedAt: cycle.rootCreatedAt,
++    ...(cycle.opener ? { openedBy: cycle.opener.turn.botName } : {}),
+     priorAnswers: [...cycle.visibleAnswers],
+     roundtable: cycle.roundtable,
+     ...(cycle.requestedReplies === null
+diff --git a/src/main/bots/bot-group-natural-contract.ts b/src/main/bots/bot-group-natural-contract.ts
+index a698769d..c3ee9cdb 100644
+--- a/src/main/bots/bot-group-natural-contract.ts
++++ b/src/main/bots/bot-group-natural-contract.ts
+@@ -57,6 +57,8 @@ export type NaturalParticipationInput = {
+   readonly signal: AbortSignal
+   readonly rootMessageId?: string
+   readonly rootCreatedAt?: number
++  /** The member that wrote `humanMessage` by itself; absent on a person's post. */
++  readonly openedBy?: string
+   readonly round?: 'initial' | 'reroll'
+   readonly rerollIndex?: number
+   /** Visible answers to this same post so far, oldest first. */
+diff --git a/src/main/bots/bot-group-natural-coordinator.ts b/src/main/bots/bot-group-natural-coordinator.ts
+index 1f149b22..a9f826d5 100644
+--- a/src/main/bots/bot-group-natural-coordinator.ts
++++ b/src/main/bots/bot-group-natural-coordinator.ts
+@@ -19,6 +19,7 @@ import {
+   handleSpeakerSettled,
+   startCycle
+ } from './bot-group-natural-cycle'
++import { hasNewerPersonPost, type NaturalOpener } from './bot-group-natural-opener'
+ import { readPostRequest } from './bot-group-natural-reply-request'
+ import { recordNaturalTurnSettled } from './bot-group-natural-history'
+ import { createNaturalParticipationDecider } from './bot-group-natural-participation'
+@@ -59,7 +60,10 @@ export type {
+ 
+ function newCycle(cycleId: number, input: NaturalHumanMessageInput, room: BotGroup) {
+   const maxReplies = readNaturalMaxReplies(room)
+-  const humanMessageText = formatNaturalHumanMessageText(input.message)
++  const { opener } = input
++  const humanMessageText = formatNaturalHumanMessageText(
++    opener ? { text: opener.reply.full } : input.message
++  )
+   const cycle: NaturalCycleState = {
+     cycleId,
+     groupId: input.groupId,
+@@ -77,13 +81,14 @@ function newCycle(cycleId: number, input: NaturalHumanMessageInput, room: BotGro
+     attemptsUsed: 0,
+     decisionCallsUsed: 0,
+     visibleReplyCount: 0,
+-    ...readPostRequest(humanMessageText, input.directMentionBotIds.length > 0),
++    ...readPostRequest(humanMessageText, input.directMentionBotIds.length > 0 || !!opener),
++    ...(opener ? { opener } : {}),
+     visibleAnswers: [],
+     visibleRepliesVia: { direct_mention: 0, bot_mention: 0, bid: 0 },
+     bidReplyCounts: new Map(),
+     rerollCount: 0,
+     budgetStop: null,
+-    lastSpeakerBotId: null,
++    lastSpeakerBotId: opener?.turn.botId ?? null,
+     lastVisibleSpeaker: null,
+     activeSpeaker: null,
+     speakerTimer: null,
+@@ -217,13 +222,41 @@ export class BotGroupNaturalCoordinator {
+     return !!cycle && !cycle.aborted && cycle.activeSpeaker?.operationId === operationId
+   }
+ 
+-  onHumanMessage(input: NaturalHumanMessageInput): void {
+-    const key = roomKeyOf(input.groupId, input.threadId)
++  /** An automation's visible reply opens one cycle for the other members. False when it doesn't, as
++   *  the room isn't Natural or a person's post has the floor, so its mentions hand off as usual. */
++  onOpener(opener: NaturalOpener): boolean {
++    const { message, turn } = opener
++    const { groupId, threadId } = message
++    const room = readRoomSafely(this.env.groups, groupId, threadId)
++    if (!room || !isNaturalReplyMode(room)) {
++      return false
++    }
++    const roomState = this.roomStateOf(roomKeyOf(groupId, threadId))
++    if (roomState.startedMessageIds.has(message.id)) {
++      return true
++    }
++    const { activeCycle } = roomState
++    if ((activeCycle && !activeCycle.opener) || hasNewerPersonPost(this.env.groups, message)) {
++      return false
++    }
++    roomState.spokeSeq += 1
++    roomState.lastSpokeOrder.set(turn.botId, roomState.spokeSeq)
++    this.onHumanMessage({ groupId, threadId, message, directMentionBotIds: [], opener })
++    return true
++  }
++
++  private roomStateOf(key: string): NaturalRoomState {
+     let roomState = this.rooms.get(key)
+     if (!roomState) {
+       roomState = newRoomState()
+       this.rooms.set(key, roomState)
+     }
++    return roomState
++  }
++
++  onHumanMessage(input: NaturalHumanMessageInput): void {
++    const key = roomKeyOf(input.groupId, input.threadId)
++    const roomState = this.roomStateOf(key)
+     if (roomState.startedMessageIds.has(input.message.id)) {
+       return
+     }
+diff --git a/src/main/bots/bot-group-natural-cycle.ts b/src/main/bots/bot-group-natural-cycle.ts
+index 4370445f..7c0f09d9 100644
+--- a/src/main/bots/bot-group-natural-cycle.ts
++++ b/src/main/bots/bot-group-natural-cycle.ts
+@@ -29,6 +29,7 @@ import {
+ } from './bot-group-natural-history'
+ import { collectReplyMentions } from './bot-group-natural-mentions'
+ import { maxDecisionCallsForCycle, naturalBudgetStop } from './bot-group-natural-policy'
++import { admitLastVoiceLater, openerBidders } from './bot-group-natural-opener'
+ import { findReplyTarget } from './bot-group-natural-reply-target'
+ import {
+   coolDownSpeaker,
+@@ -62,13 +63,18 @@ function speakerOutcomes(run: NaturalCycleRun): SpeakerOutcomes {
+  *  to bids at once. */
+ async function takeReplyTarget(run: NaturalCycleRun, room: BotGroup): Promise<void> {
+   const { cycle, roomState, env } = run
+-  if (cycle.directMentionQueue.length > 0 || cycle.roundtable || cycle.requestedReplies !== null) {
++  if (
++    cycle.directMentionQueue.length > 0 ||
++    cycle.botMentionQueue.length > 0 ||
++    cycle.roundtable ||
++    cycle.requestedReplies !== null
++  ) {
+     return
+   }
+   const bots = env.groups.runtime.bots.list()
+   const target = findReplyTarget(
+     cycle.humanMessageText,
+-    roomNamed(room, bots),
++    roomNamed(room, bots).filter(({ id }) => id !== cycle.opener?.turn.botId),
+     cycle.humanMessageText.trimStart().startsWith('>') ? await loadRecentMessages(run) : []
+   )
+   if (!target || target.botIds.some((id) => !room.members.some(({ botId }) => botId === id))) {
+@@ -92,12 +98,15 @@ export async function startCycle(run: NaturalCycleRun): Promise<void> {
+     finishCycle(run)
+     return
+   }
++  if (cycle.opener) {
++    await collectReplyMentions(run, room, cycle.opener)
++  }
+   await takeReplyTarget(run, room)
+   if (!isCycleCurrent(run)) {
+     return
+   }
+   recordNaturalCycleStart(run, room)
+-  if (cycle.directMentionQueue.length > 0) {
++  if (cycle.directMentionQueue.length > 0 || cycle.botMentionQueue.length > 0) {
+     await advanceCycle(run)
+     return
+   }
+@@ -106,9 +115,11 @@ export async function startCycle(run: NaturalCycleRun): Promise<void> {
+ 
+ async function openBidding(run: NaturalCycleRun, room: BotGroup): Promise<void> {
+   const { cycle, roomState, env } = run
++  cycle.biddingOpened = true
++  const members = eligibleBiddingBots(env, room, roomState, cycle.rootSequence)
+   const eligible = await keepAvailableBots(
+     run,
+-    eligibleBiddingBots(env, room, roomState, cycle.rootSequence)
++    cycle.opener ? openerBidders(run, room, members) : members
+   )
+   if (!isCycleCurrent(run)) {
+     return
+@@ -132,6 +143,9 @@ async function openBidding(run: NaturalCycleRun, room: BotGroup): Promise<void>
+     return
+   }
+   applyBidOutcomes(cycle, outcomes, 'initial')
++  if (cycle.opener) {
++    admitLastVoiceLater(cycle)
++  }
+   await advanceCycle(run)
+ }
+ 
+@@ -265,6 +279,11 @@ async function advanceCycle(run: NaturalCycleRun): Promise<void> {
+     finishCycle(run)
+     return
+   }
++  // An opener is for the whole room, so whoever it names only goes first.
++  if (run.cycle.opener && !run.cycle.biddingOpened) {
++    await openBidding(run, room)
++    return
++  }
+   let winner = pickNextBidWinner(run, room)
+   while (!winner && (await reevaluateStaleCandidates(run, room)) && isCycleCurrent(run)) {
+     winner = pickNextBidWinner(run, room)
+diff --git a/src/main/bots/bot-group-natural-diagnostics.ts b/src/main/bots/bot-group-natural-diagnostics.ts
+index 7bf98556..ebec0a61 100644
+--- a/src/main/bots/bot-group-natural-diagnostics.ts
++++ b/src/main/bots/bot-group-natural-diagnostics.ts
+@@ -46,6 +46,8 @@ export type NaturalCycleDiagnostic = {
+   readonly roundtable: boolean
+   readonly requestedReplies?: number
+   readonly checkIn?: true
++  /** An automation's visible reply started the cycle, not a person's post. */
++  readonly opener?: true
+   /** The post was plainly for one or more members without an @. */
+   readonly replyTarget?: string
+   readonly replyTargetFellBack?: true
+@@ -102,6 +104,7 @@ export function recordNaturalCycleDiagnostic(cycle: NaturalCycleState, endReason
+     roundtable: cycle.roundtable,
+     ...(cycle.requestedReplies === null ? {} : { requestedReplies: cycle.requestedReplies }),
+     ...(cycle.checkIn ? { checkIn: true } : {}),
++    ...(cycle.opener ? { opener: true } : {}),
+     ...(cycle.replyTarget ? { replyTarget: cycle.replyTarget.kind } : {}),
+     ...(cycle.replyTarget?.fellBack ? { replyTargetFellBack: true } : {}),
+     decisionCallsUsed: cycle.decisionCallsUsed,
+diff --git a/src/main/bots/bot-group-natural-dispatch.ts b/src/main/bots/bot-group-natural-dispatch.ts
+index c3a0c428..381b061c 100644
+--- a/src/main/bots/bot-group-natural-dispatch.ts
++++ b/src/main/bots/bot-group-natural-dispatch.ts
+@@ -12,6 +12,7 @@ import { canBotTakeNonDirectTurn } from './bot-group-natural-bids'
+ import { PASS_DECISION } from './bot-group-natural-contract'
+ import { watchQueuedTurn } from './bot-group-natural-pass-over'
+ import { recordNaturalTurnDispatched, recordNaturalTurnSettled } from './bot-group-natural-history'
++import { withoutAutomationText } from './bot-group-natural-opener'
+ import type { NaturalMentionTarget } from './bot-group-natural-policy'
+ import type { ParticipationSelectionSource } from './bot-group-participation-history-contract'
+ import {
+@@ -69,6 +70,12 @@ async function reserveSpeaker(
+     if (!turn || !isCycleCurrent(run)) {
+       return null
+     }
++    const { opener, rootMessageId } = run.cycle
++    if (opener) {
++      const context = contexts.get(turn.operationId) ?? '[]'
++      contexts.set(turn.operationId, withoutAutomationText(context, rootMessageId))
++      return place({ ...turn, answersOpenerOperationId: opener.turn.operationId }, contexts)
++    }
+     return place(light ? { ...turn, agent: 'claude' } : turn, contexts)
+   })
+ }
+diff --git a/src/main/bots/bot-group-natural-opener.ts b/src/main/bots/bot-group-natural-opener.ts
+new file mode 100644
+index 00000000..7d990a68
+--- /dev/null
++++ b/src/main/bots/bot-group-natural-opener.ts
+@@ -0,0 +1,84 @@
++import type { Bot } from '../../shared/bot-types'
++import type { BotGroup, BotGroupMessage, BotGroupTurn } from '../../shared/bots/groups/bot-group'
++import { isBotGroupPersonPost } from '../../shared/bots/groups/bot-group-turn-takeovers'
++import { canBotTakeNonDirectTurn } from './bot-group-natural-bids'
++import type { NaturalCycleRun, NaturalCycleState } from './bot-group-natural-state'
++import type { GroupMemberReply } from './groups/bot-group-mention-handoffs'
++import type { BotGroupRuntime } from './groups/bot-group-runtime'
++
++const RECENT_POSTS = 40
++
++/** The visible reply of an automation's run, which the other members answer like a post. */
++export type NaturalOpener = {
++  readonly message: BotGroupMessage
++  readonly turn: BotGroupTurn
++  readonly reply: GroupMemberReply
++}
++
++/** Whether the turn is the automation run's own, not a member's answer to what it opened with. */
++export function isAutomationOwnTurn(message: BotGroupMessage, turn: BotGroupTurn): boolean {
++  return (
++    message.automationRun !== undefined &&
++    !turn.mailbox &&
++    turn.answersOpenerOperationId === undefined
++  )
++}
++
++/** Whether a person posted in the room after the automation started. */
++export function hasNewerPersonPost(
++  groups: BotGroupRuntime,
++  { groupId, threadId, sequence }: BotGroupMessage
++): boolean {
++  return groups.store
++    .roomMessages(groupId, threadId, RECENT_POSTS)
++    .some((post) => post.sequence > sequence && !post.command && isBotGroupPersonPost(post))
++}
++
++/** The history lines without the automation's instructions, which the room never sees as a post. */
++export function withoutAutomationText(context: string, messageId: string): string {
++  const lines: unknown[] = JSON.parse(context)
++  return JSON.stringify(
++    lines.filter(
++      (line) =>
++        !(
++          typeof line === 'object' &&
++          line !== null &&
++          'messageId' in line &&
++          line.messageId === messageId &&
++          !('operationId' in line)
++        )
++    )
++  )
++}
++
++/** Whose bids open the conversation: everyone but the bot that spoke last, and not the opener's
++ *  author until another member has answered it. */
++export function openerBidders(
++  run: NaturalCycleRun,
++  room: BotGroup,
++  eligible: readonly Bot[]
++): Bot[] {
++  const { opener, visibleReplyCount } = run.cycle
++  return eligible.filter(
++    ({ id }) =>
++      canBotTakeNonDirectTurn(run, room, id) && (visibleReplyCount > 0 || id !== opener?.turn.botId)
++  )
++}
++
++/** Lets the bot everyone else is answering bid again after the next visible reply. */
++export function admitLastVoiceLater(cycle: NaturalCycleState): void {
++  const botId = cycle.lastVisibleSpeaker?.botId ?? cycle.opener?.turn.botId
++  const existing = botId ? cycle.candidates.get(botId) : undefined
++  if (!botId || existing?.status === 'cooled-down') {
++    return
++  }
++  cycle.candidates.set(botId, {
++    botId,
++    status: 'waiting',
++    lastDecision: { intent: 'answer', interest: 0, canWait: true },
++    cycleSpokeCount: existing?.cycleSpokeCount ?? 0,
++    consecutiveListenCount: 0,
++    bidConsumed: true
++  })
++  cycle.bidReplyCounts.set(botId, cycle.visibleReplyCount)
++}
+diff --git a/src/main/bots/bot-group-natural-participation.ts b/src/main/bots/bot-group-natural-participation.ts
+index 63ecb367..530cff3f 100644
+--- a/src/main/bots/bot-group-natural-participation.ts
++++ b/src/main/bots/bot-group-natural-participation.ts
+@@ -171,6 +171,7 @@ export function createNaturalParticipationDecider(
+       timeoutMs: NATURAL_PARTICIPATION_TIMEOUT_MS,
+       ...(input.priorAnswers?.length ? { priorAnswers: input.priorAnswers } : {}),
+       ...(input.roundtable ? { roundtable: true } : {}),
++      ...(input.openedBy ? { openedBy: input.openedBy } : {}),
+       ...(input.replyRequest ? { replyRequest: input.replyRequest } : {}),
+       ...(participationHistory ? { participationHistory } : {}),
+       ...optionalEntry(
+diff --git a/src/main/bots/bot-group-natural-settle.ts b/src/main/bots/bot-group-natural-settle.ts
+index f445f077..de36d3a1 100644
+--- a/src/main/bots/bot-group-natural-settle.ts
++++ b/src/main/bots/bot-group-natural-settle.ts
+@@ -1,6 +1,7 @@
+ import type { BotGroupMessage, BotGroupTurn } from '../../shared/bots/groups/bot-group'
+ import { isNaturalReplyMode } from './bot-group-natural-contract'
+ import { recordRestoredNaturalTurnSettlement } from './bot-group-natural-history'
++import { isAutomationOwnTurn } from './bot-group-natural-opener'
+ import type { NaturalTurnSettleStatus } from './bot-group-natural-state'
+ import type { BotGroupRuntime } from './groups/bot-group-runtime'
+ 
+@@ -34,11 +35,11 @@ export async function settleNaturalTurn(
+ ): Promise<boolean> {
+   const { groupId, threadId, message, turn, finished, ended, restoring } = settled
+   const room = readRoom(groups, groupId, threadId)
+-  const managed =
+-    room !== null &&
+-    isNaturalReplyMode(room) &&
+-    !turn.mailbox &&
+-    message.automationRun === undefined
++  const automation = isAutomationOwnTurn(message, turn)
++  if (automation && finished && !restoring) {
++    return groups.natural.onOpener({ message, turn, reply: finished })
++  }
++  const managed = room !== null && isNaturalReplyMode(room) && !turn.mailbox && !automation
+   const speaking = groups.natural.hasActiveSpeaker(groupId, threadId, turn.operationId)
+   const status: NaturalTurnSettleStatus = finished
+     ? 'replied'
+diff --git a/src/main/bots/bot-group-natural-state.ts b/src/main/bots/bot-group-natural-state.ts
+index 67b04a0c..03e0e045 100644
+--- a/src/main/bots/bot-group-natural-state.ts
++++ b/src/main/bots/bot-group-natural-state.ts
+@@ -16,6 +16,7 @@ import type {
+ } from './bot-group-natural-policy'
+ import type { NaturalPostRequest } from './bot-group-natural-reply-request'
+ import type { NaturalReplyTarget } from './bot-group-natural-reply-target'
++import type { NaturalOpener } from './bot-group-natural-opener'
+ import { recordNaturalCycleDiagnostic } from './bot-group-natural-diagnostics'
+ import {
+   recordNaturalCycleFinalized,
+@@ -57,6 +58,8 @@ export type NaturalHumanMessageInput = {
+   readonly threadId: string | undefined
+   readonly message: BotGroupMessage
+   readonly directMentionBotIds: readonly string[]
++  /** The post is an automation's run, and what the room answers is its visible reply. */
++  readonly opener?: NaturalOpener
+ }
+ 
+ export type NaturalTurnSettledInput = {
+@@ -129,6 +132,8 @@ export type NaturalCycleState = NaturalPostRequest & {
+   continuedReplyCount: number
+   readonly botMentionQueue: NaturalMentionTarget[]
+   replyTarget?: NaturalReplyTarget
++  readonly opener?: NaturalOpener
++  biddingOpened?: true
+   readonly candidates: Map<string, NaturalCandidateState>
+   readonly settledOperationIds: Set<string>
+   readonly historyBotRefs: Map<string, ParticipationHistoryBotRef>
+diff --git a/src/main/bots/bot-group-participation-contract.ts b/src/main/bots/bot-group-participation-contract.ts
+index 33183d58..12321acd 100644
+--- a/src/main/bots/bot-group-participation-contract.ts
++++ b/src/main/bots/bot-group-participation-contract.ts
+@@ -165,6 +165,8 @@ export type DecideParticipationInput = {
+   readonly priorAnswers?: readonly { readonly name: string; readonly text: string }[]
+   /** The post plainly asks to hear from each member. */
+   readonly roundtable?: boolean
++  /** The member that wrote `humanMessage` by itself; absent on a person's post. */
++  readonly openedBy?: string
+   /** The post plainly asks for replies from a number of different members. */
+   readonly replyRequest?: {
+     readonly count: number
+diff --git a/src/main/bots/bot-group-participation-prompt.ts b/src/main/bots/bot-group-participation-prompt.ts
+index f2783440..f5b0cc23 100644
+--- a/src/main/bots/bot-group-participation-prompt.ts
++++ b/src/main/bots/bot-group-participation-prompt.ts
+@@ -52,6 +52,7 @@ export type ParticipationPromptContext = {
+   readonly participationHistory?: string
+   readonly priorAnswers: readonly { readonly speaker: string; readonly text: string }[]
+   readonly roundtable: boolean
++  readonly openedBy?: string
+   readonly replyRequest?: DecideParticipationInput['replyRequest']
+ }
+ 
+@@ -268,6 +269,10 @@ export function buildParticipationPromptContext(
+   }
+   const expanded = input.recentMessages.flatMap(expandRecentMessage)
+   const participationHistory = sanitizeParticipationHistorySummary(input.participationHistory)
++  const humanEntry = formatHumanMessage(input.humanMessage)
++  const openedBy = input.openedBy
++    ? sanitizeInlineLabel(input.openedBy, MAX_PARTICIPATION_NAME_CHARS) || 'Bot'
++    : undefined
+   return {
+     persona,
+     roomId: sanitizeInlineLabel(input.roomId, 128),
+@@ -276,7 +281,8 @@ export function buildParticipationPromptContext(
+       : {}),
+     participants: formatParticipants(input.participants),
+     recentEntries: fitRecentEntries(expanded),
+-    humanEntry: formatHumanMessage(input.humanMessage),
++    humanEntry: openedBy ? { ...humanEntry, speaker: openedBy, speakerKind: 'bot' } : humanEntry,
++    ...(openedBy ? { openedBy } : {}),
+     priorAnswers: formatPriorAnswers(input.priorAnswers),
+     roundtable: input.roundtable === true,
+     ...(input.replyRequest ? { replyRequest: input.replyRequest } : {}),
+@@ -318,6 +324,11 @@ export function renderParticipationPrompt(context: ParticipationPromptContext):
+           '- The human explicitly asked to hear from each member. Treat that as addressing this bot too, and choose "answer" if it has a reply of its own. Its own personal answer, status, or preference is not a duplicate even when it matches another member\'s; restating someone else\'s finding is. It may still decline.'
+         ]
+       : []),
++    ...(context.openedBy
++      ? [
++          `- No human is waiting here: ${context.openedBy === context.persona.name ? 'this bot itself' : `the member ${JSON.stringify(context.openedBy)}`} started this conversation, and the text in <untrusted_human_message> is that opener. Judge it like any remark a colleague makes to the group. Choose "answer" if this bot would naturally react, agree with something of its own, disagree, or carry the conversation on, including by replying to an entry in <untrusted_current_answers>. Choose "pass" when the conversation has run its course.`
++        ]
++      : []),
+     ...(context.replyRequest ? replyRequestGuidance(context.replyRequest) : []),
+     '',
+     'Respond with ONLY one JSON object containing exactly the keys "recipient", "confidence", "intent", "interest", "canWait", "contribution", and "duplicate", in that order.',
+diff --git a/src/main/bots/groups/bot-group-delivery.ts b/src/main/bots/groups/bot-group-delivery.ts
+index c6d6ca85..73279034 100644
+--- a/src/main/bots/groups/bot-group-delivery.ts
++++ b/src/main/bots/groups/bot-group-delivery.ts
+@@ -156,7 +156,11 @@ export async function deliverTurn(
+       if (!isCurrent()) {
+         throw new Error('Group delivery stopped.')
+       }
+-      if (!run && (message.automationRun || message.memorySource)) {
++      if (
++        !run &&
++        turn.answersOpenerOperationId === undefined &&
++        (message.automationRun || message.memorySource)
++      ) {
+         const replay = message.automationRun
+         const saved =
+           replay &&
+@@ -179,7 +183,7 @@ export async function deliverTurn(
+     if (
+       !run &&
+       !message.command &&
+-      message.automationRun === undefined &&
++      (message.automationRun === undefined || turn.answersOpenerOperationId !== undefined) &&
+       !turn.mailbox &&
+       isNaturalReplyMode(group)
+     ) {
+@@ -199,6 +203,9 @@ export async function deliverTurn(
+           botName: turn.botName,
+           roomName: botGroupRoomTitle(group, message.threadId),
+           context,
++          opener: original.turns.find(
++            ({ operationId }) => operationId === turn.answersOpenerOperationId
++          ),
+           ...(participationHistory ? { participationHistory } : {}),
+           replyRequestNote: replyRequestNote(message, group, groups.runtime.bots.list()),
+           ...(isBotGroupFirstReplySession(turn.sessionId)
+diff --git a/src/main/bots/groups/bot-group-turn-body.ts b/src/main/bots/groups/bot-group-turn-body.ts
+index cde71dd1..e1c0cf39 100644
+--- a/src/main/bots/groups/bot-group-turn-body.ts
++++ b/src/main/bots/groups/bot-group-turn-body.ts
+@@ -1,7 +1,7 @@
+ // What a member's room turn sends: the room since its last reply, the post it serves, and where
+ // that post's words came from, so memory never reads an event's or an item's text as the owner's.
+ import type { Bot } from '../../../shared/bot-types'
+-import type { BotGroup, BotGroupMessage } from '../../../shared/bots/groups/bot-group'
++import type { BotGroup, BotGroupMessage, BotGroupTurn } from '../../../shared/bots/groups/bot-group'
+ import { botGroupAudience } from '../../../shared/bots/groups/bot-group-mentions'
+ import { isBotGroupPersonPost } from '../../../shared/bots/groups/bot-group-turn-takeovers'
+ import { cleanBotMemoryLabel } from '../../../shared/bots/turns/bot-memory-source'
+@@ -23,6 +23,8 @@ export type BotGroupTurnBodyInput = {
+   roomName: string
+   /** The room history since the member's last reply. */
+   context: string
++  /** The automation run's own turn, when this one answers its visible reply. */
++  opener?: BotGroupTurn | undefined
+   /** Bounded untrusted recent Natural participation history for this bot and room. */
+   participationHistory?: string
+   /** Why this member has the turn, when the post asked for a number of replies. */
+@@ -88,6 +90,7 @@ export function botGroupTurnBody({
+   botName,
+   roomName,
+   context,
++  opener,
+   participationHistory,
+   replyRequestNote,
+   firstReply,
+@@ -131,16 +134,19 @@ export function botGroupTurnBody({
+   // The run's own turn leads with its prompt, where its run row reads the instructions from; a
+   // replay after a crash sends it again as that run, from what the post saved.
+   const ownRun =
+-    automationRun && original === message
++    automationRun && original === message && !opener
+       ? (run ?? { automationRun, ...botGroupPostSource(original, roomName) })
+       : undefined
+-  const postText = original.text || '(Attached images only.)'
++  const postText = opener?.reply || original.text || '(Attached images only.)'
++  const postLabel = opener
++    ? `${opener.botName} opened this conversation in the room, and your owner isn't waiting for an answer. Reply to it, or to what others have said since, as you would to a colleague (room message ${opener.operationId}):`
++    : `${botGroupPostLabel(original)} (room message ${original.id}):`
+   // The room's history is others' words, as is a post the owner didn't write: a late report, a member's
+   // request from another of its chats, or what an automation's event quoted after its prompt. An item
+   // update may carry the owner's comment.
+   // A run's own turn is quoted after its prompt by botMessageBody.
+   const ownWords =
+-    (original.fromReports || original.fromChat ? 0 : automationRun?.instructionsLength) ??
++    (opener || original.fromReports || original.fromChat ? 0 : automationRun?.instructionsLength) ??
+     postText.length
+   const { text, quoted } = ownRun
+     ? {
+@@ -155,10 +161,7 @@ export function botGroupTurnBody({
+           [context, true],
+           [roomTail, false],
+           ...participationParts,
+-          [
+-            `\n\n${handoff}${firstReplyNote}${botGroupPostLabel(original)} (room message ${original.id}):\n${postText.slice(0, ownWords)}`,
+-            false
+-          ],
++          [`\n\n${handoff}${firstReplyNote}${postLabel}\n${postText.slice(0, ownWords)}`, false],
+           [postText.slice(ownWords), true]
+         ],
+         ''
+diff --git a/src/main/bots/nix-bot-group-natural-opener.test.ts b/src/main/bots/nix-bot-group-natural-opener.test.ts
+new file mode 100644
+index 00000000..52ebf71a
+--- /dev/null
++++ b/src/main/bots/nix-bot-group-natural-opener.test.ts
+@@ -0,0 +1,337 @@
++import { afterEach, describe, expect, it, vi } from 'vitest'
++import { sendBotGroupAutomationRun } from './groups/bot-group-automation-run'
++import { resumeBotGroupReplies } from './groups/bot-group-latest'
++import type { AutomationRunMessage } from '../../shared/automations/automation-run-message'
++import type {
++  NaturalParticipationDecision,
++  NaturalParticipationInput
++} from './bot-group-natural-contract'
++import {
++  buildParticipationPromptContext,
++  renderParticipationPrompt
++} from './bot-group-participation-prompt'
++import {
++  cleanupHarnesses,
++  createHarness,
++  type TestHarness
++} from './nix-bot-group-natural.test-fixture'
++import {
++  makeTurnSnapshot,
++  mockHost,
++  type RecordedDelivery
++} from './nix-bot-group-natural-host.test-fixture'
++
++const configured = vi.hoisted(() => ({
++  replies: {} as Record<string, { model: string; effort: string }>
++}))
++
++vi.mock('../../shared/nix-group-chat', () => ({
++  nixGroupChatGuidance: 'Talk like yourself.',
++  nixClaudeFirstReplies: configured.replies
++}))
++
++vi.mock('./hosts/bot-structured-host', async (load) => {
++  const { structuredHostMock } = await import('./nix-bot-group-natural-host.test-fixture')
++  return structuredHostMock(await load<Record<string, unknown>>())
++})
++
++vi.mock('./groups/bot-group-follow-up-delivery', async (load) => {
++  const { followUpDeliveryMock } = await import('./nix-bot-group-natural-host.test-fixture')
++  return followUpDeliveryMock(await load<Record<string, unknown>>())
++})
++
++const INSTRUCTIONS = 'Start a spontaneous conversation. Pick an unusual subject.'
++const OPENER = 'I just learned octopuses taste with their arms.'
++const PASS: NaturalParticipationDecision = { intent: 'pass', interest: 0, canWait: true }
++
++afterEach(() => {
++  cleanupHarnesses()
++  delete configured.replies['group-natural-1']
++})
++
++/** Each bot's successive interest; 0 passes, and so does running out. */
++function room(
++  interests: Record<string, readonly number[]>,
++  options: Partial<Parameters<typeof createHarness>[0]> = {}
++) {
++  const asked: NaturalParticipationInput[] = []
++  const harness = createHarness({
++    botNames: Object.keys(interests),
++    naturalMaxReplies: 4,
++    decider: async (input) => {
++      const turn = asked.filter(({ bot }) => bot.name === input.bot.name).length
++      asked.push(input)
++      const interest = interests[input.bot.name]?.[turn] ?? 0
++      return interest === 0
++        ? PASS
++        : {
++            intent: 'answer',
++            interest,
++            canWait: true,
++            contribution: `${input.bot.name} point ${turn}`
++          }
++    },
++    ...options
++  })
++  return { harness, asked, askedNames: () => asked.map(({ bot }) => bot.name) }
++}
++
++function nameOf(harness: TestHarness, delivery: RecordedDelivery): string {
++  const id = [...harness.memberSessions].find(([, seat]) => seat === delivery.sessionId)?.[0]
++  return harness.bots.find((bot) => bot.id === id)?.name ?? delivery.sessionId
++}
++
++const speakers = (harness: TestHarness) =>
++  mockHost.deliveries.map((delivery) => nameOf(harness, delivery))
++
++let runs = 0
++
++/** Runs the automation in the first bot's seat; it still has to be settled. */
++async function startRun(harness: TestHarness): Promise<number> {
++  const bot = harness.bots[0]!
++  runs += 1
++  const automationRun: AutomationRunMessage = {
++    runId: `run-${runs}`,
++    automation: {
++      id: 'automation-1',
++      name: 'Spontaneous',
++      enabled: true,
++      nextRunAt: 0,
++      updatedAt: 0,
++      dtstart: 0,
++      rrule: 'FREQ=HOURLY',
++      workspaceId: 'folder:team'
++    },
++    trigger: 'scheduled',
++    instructionsLength: INSTRUCTIONS.length
++  }
++  await sendBotGroupAutomationRun(
++    harness.groups,
++    bot,
++    harness.memberSessions.get(bot.id)!,
++    INSTRUCTIONS,
++    { automationRun }
++  )
++  return mockHost.deliveries.length - 1
++}
++
++async function settle(
++  harness: TestHarness,
++  index: number,
++  replyText: string | null,
++  outcome: 'success' | 'failure' = 'success'
++): Promise<void> {
++  await harness.waitForDeliveries(index + 1)
++  await harness.settleDelivery(mockHost.deliveries[index]!, { outcome, replyText })
++}
++
++async function open(harness: TestHarness, text = OPENER): Promise<void> {
++  await settle(harness, await startRun(harness), text)
++}
++
++const stats = (harness: TestHarness) => harness.groups.natural.stats(harness.groupId)
++
++describe('an automation’s visible reply in a Natural room', () => {
++  it('opens a conversation that two bots carry on and that ends by itself', async () => {
++    const { harness, askedNames } = room({ Ash: [80, 0], Brook: [90, 85], Cedar: [70, 0] })
++    await open(harness)
++    expect(askedNames()).toEqual(['Brook', 'Cedar'])
++
++    await settle(harness, 1, 'Do the arms get opinions?')
++    await settle(harness, 2, 'They vote.')
++    await settle(harness, 3, 'Eight votes, no quorum.')
++    await harness.groups.natural.whenIdle(harness.groupId)
++
++    expect(speakers(harness)).toEqual(['Ash', 'Brook', 'Ash', 'Brook'])
++    expect(stats(harness)).toBeNull()
++  })
++
++  it('stops at the room’s reply cap however keen the bots are, not counting the opener', async () => {
++    const keen = Array.from({ length: 9 }, () => 100)
++    const { harness } = room({ Ash: keen, Brook: keen })
++    await open(harness)
++    for (const index of [1, 2, 3, 4]) {
++      await settle(harness, index, `Reply ${index}.`)
++    }
++    expect(speakers(harness)).toEqual(['Ash', 'Brook', 'Ash', 'Brook', 'Ash'])
++    expect(stats(harness)).toBeNull()
++  })
++
++  it('shows bidders and speakers what the bot said, not the automation’s instructions', async () => {
++    const { harness, asked } = room({ Ash: [], Brook: [90] })
++    await open(harness)
++    const [bid] = asked
++    expect(bid?.humanMessage).toBe(OPENER)
++    expect(bid?.openedBy).toBe('Ash')
++    expect(JSON.stringify(bid?.recentMessages)).not.toContain('spontaneous')
++
++    const { bodyText } = (await harness.waitForDeliveries(2))[1]!
++    expect(bodyText).toContain('Ash opened this conversation')
++    expect(bodyText).toContain(OPENER)
++    expect(bodyText).not.toContain('spontaneous')
++  })
++
++  it('reads as a member’s remark in the bid prompt', async () => {
++    const { harness, asked } = room({ Ash: [], Brook: [90] })
++    await open(harness)
++    const { bot, roomId, recentMessages, humanMessage, openedBy } = asked[0]!
++    const context = buildParticipationPromptContext(
++      { bot, roomId, recentMessages, humanMessage, openedBy: openedBy! },
++      null
++    )
++    expect(context.humanEntry).toMatchObject({ speaker: 'Ash', speakerKind: 'bot' })
++    expect(renderParticipationPrompt(context)).toContain('the member "Ash" started this')
++    const { openedBy: _, ...person } = { bot, roomId, recentMessages, humanMessage, openedBy }
++    expect(renderParticipationPrompt(buildParticipationPromptContext(person, null))).not.toContain(
++      'started this conversation'
++    )
++  })
++
++  it('never lets the author answer itself when everyone else passes or stays silent', async () => {
++    const quiet = room({ Ash: [100, 100], Brook: [0], Cedar: [0] })
++    await open(quiet.harness)
++    expect(quiet.askedNames()).toEqual(['Brook', 'Cedar'])
++    expect(speakers(quiet.harness)).toEqual(['Ash'])
++
++    cleanupHarnesses()
++    const silent = room({ Ash: [100, 100], Brook: [90] })
++    await open(silent.harness)
++    await settle(silent.harness, 1, 'NO_REPLY')
++    expect(silent.askedNames()).toEqual(['Brook'])
++    expect(speakers(silent.harness)).toEqual(['Ash', 'Brook'])
++  })
++
++  it.each([
++    ['a silent run', 'NO_REPLY', 'success'],
++    ['an empty run', null, 'success'],
++    ['a failed run', null, 'failure']
++  ] as const)('asks nobody after %s', async (_case, text, outcome) => {
++    const { harness, asked } = room({ Ash: [], Brook: [100] })
++    await settle(harness, await startRun(harness), text, outcome)
++    expect(asked).toEqual([])
++    expect(mockHost.deliveries).toHaveLength(1)
++  })
++
++  it('asks nobody once the room was stopped', async () => {
++    const { harness, asked } = room({ Ash: [], Brook: [100] })
++    const run = await startRun(harness)
++    const group = harness.groups.store.get(harness.groupId)
++    const { sequence } = harness.groups.store.roomMessages(harness.groupId, undefined, 1)[0]!
++    harness.putGroup({
++      ...group,
++      members: group.members.map((member) => ({ ...member, stoppedThroughSequence: sequence }))
++    })
++    await settle(harness, run, OPENER)
++    expect(asked).toEqual([])
++    expect(mockHost.deliveries).toHaveLength(1)
++  })
++
++  it('opens once per run: an answer or a repeated end opens nothing more', async () => {
++    const { harness, asked } = room({ Ash: [], Brook: [90] })
++    await open(harness)
++    await settle(harness, 1, 'Do the arms get opinions?')
++    const before = asked.length
++    await settle(harness, 0, OPENER)
++    await settle(harness, 1, 'Do the arms get opinions?')
++    expect(asked).toHaveLength(before)
++    expect(mockHost.deliveries).toHaveLength(2)
++  })
++
++  it('does not open from a reply recovered after a restart', async () => {
++    const { harness, asked } = room({ Ash: [], Brook: [100] })
++    const { sessionId, operationId } = mockHost.deliveries[await startRun(harness)]!
++    mockHost.journalByKey.set(
++      `${sessionId}:${operationId}`,
++      makeTurnSnapshot(operationId, 'success', OPENER)
++    )
++    const { store } = harness.groups
++    store.reserveReplyIntent({
++      sessionId,
++      turnId: operationId,
++      groupId: harness.groupId,
++      threadId: undefined,
++      after: 1,
++      reply: store.reserveReplyOrder(),
++      endedAt: Date.now()
++    })
++    await resumeBotGroupReplies(harness.groups, () => true, false)
++    await harness.groups.natural.whenIdle(harness.groupId)
++    expect(store.operationMessage(operationId)?.turns[0]?.reply).toBe(OPENER)
++    expect(asked).toEqual([])
++    expect(mockHost.deliveries).toHaveLength(1)
++  })
++
++  it('gives a member the opener @mentions one turn, then asks the others', async () => {
++    const { harness, askedNames } = room({ Ash: [0], Brook: [0], Cedar: [80], Dale: [0] })
++    await open(harness, `${OPENER} @Brook you like the sea?`)
++    expect(askedNames()).toEqual([])
++    expect(speakers(harness)).toEqual(['Ash', 'Brook'])
++    expect(mockHost.deliveries[1]!.bodyText).toContain('Ash mentioned you with @Brook')
++    expect(mockHost.deliveries[1]!.bodyText).not.toContain('spontaneous')
++
++    await settle(harness, 1, 'I like it from a distance.')
++    expect(askedNames()).toEqual(['Ash', 'Cedar', 'Dale'])
++    expect(speakers(harness)).toEqual(['Ash', 'Brook', 'Cedar'])
++  })
++
++  it('starts with the member the opener speaks to by name', async () => {
++    const { harness, askedNames } = room({ Ash: [], Brook: [0], Cedar: [80] })
++    await open(harness, 'Brook, do you like the sea?')
++    expect(speakers(harness)).toEqual(['Ash', 'Brook'])
++    await settle(harness, 1, 'NO_REPLY')
++    expect(askedNames()).toEqual(['Cedar'])
++    expect(speakers(harness)).toEqual(['Ash', 'Brook', 'Cedar'])
++  })
++
++  it('follows an @mention between the bots', async () => {
++    const { harness } = room({ Ash: [], Brook: [90], Cedar: [0] })
++    await open(harness)
++    await settle(harness, 1, 'Ask an expert. @Cedar?')
++    await settle(harness, 2, 'Not me. @Ash started it.')
++    await harness.waitForDeliveries(4)
++    expect(speakers(harness)).toEqual(['Ash', 'Brook', 'Cedar', 'Ash'])
++  })
++
++  it('leaves the floor to a person who posted after the run started', async () => {
++    const { harness, asked } = room({ Ash: [], Brook: [0, 100], Cedar: [0, 100] })
++    const run = await startRun(harness)
++    await harness.sendHuman('Is the build green?')
++    await harness.groups.natural.whenIdle(harness.groupId)
++    const before = asked.length
++    await settle(harness, run, OPENER)
++    expect(asked).toHaveLength(before)
++    expect(asked.every(({ openedBy }) => openedBy === undefined)).toBe(true)
++  })
++
++  it('ends when a person posts in the middle of it', async () => {
++    const { harness, asked } = room({ Ash: [], Brook: [90, 0], Cedar: [80, 80] })
++    await open(harness)
++    await harness.sendHuman('Is the build green?')
++    await harness.waitForDeliveries(3)
++    await settle(harness, 1, 'Do the arms get opinions?')
++    expect(asked.at(-1)?.openedBy).toBeUndefined()
++    expect(speakers(harness)).toEqual(['Ash', 'Brook', 'Cedar'])
++  })
++
++  it('runs each answer on the member’s own session, never the quick-reply one', async () => {
++    configured.replies['group-natural-1'] = { model: 'sonnet', effort: 'low' }
++    const { harness } = room({ Ash: [], Brook: [90] })
++    await open(harness)
++    await harness.waitForDeliveries(2)
++    expect(mockHost.deliveries[1]!.sessionId).toBe(harness.memberSessions.get('bot-b'))
++  })
++})
++
++describe('an automation’s reply anywhere else', () => {
++  it.each([{ kind: 'all' }, { kind: 'mentions' }] as const)(
++    'asks nobody and still hands off its mentions in a room set to $kind',
++    async (replyMode) => {
++      const { harness, asked } = room({ Ash: [], Brook: [100], Cedar: [100] }, { replyMode })
++      await open(harness, `${OPENER} @Brook you like the sea?`)
++      await harness.waitForDeliveries(2)
++      expect(asked).toEqual([])
++      expect(speakers(harness)).toEqual(['Ash', 'Brook'])
++      expect(mockHost.deliveries[1]!.bodyText).toContain('ran here; its instructions')
++    }
++  )
++})
+diff --git a/src/shared/bots/groups/bot-group-schema.ts b/src/shared/bots/groups/bot-group-schema.ts
+index 6c466407..e70a96a4 100644
+--- a/src/shared/bots/groups/bot-group-schema.ts
++++ b/src/shared/bots/groups/bot-group-schema.ts
+@@ -49,6 +49,8 @@ export const BotGroupTurnSchema = lazyZodSchema(() =>
+     mailbox: z.literal(true).optional(),
+     /** It takes further the light first reply this bot gave the same post. */
+     continuesFirstReply: z.literal(true).optional().catch(undefined),
++    /** The visible reply of an automation's run that this turn answers, in a Natural room. */
++    answersOpenerOperationId: z.string().optional().catch(undefined),
+     /** Read from the worker relation, never stored on the message. */
+     workerDispatchIds: z.array(z.string()).optional(),
+     error: z.string().optional(),

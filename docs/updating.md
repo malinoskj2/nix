@@ -998,7 +998,20 @@ Treat a bump as a hardware change and test it on the device.
   [`bot-group-natural-bid-concurrency.patch`](../pkgs/orca-ade/bot-group-natural-bid-concurrency.patch)
   after `bot-group-chat-guidance.patch`. It asks six members for bids at once instead of four, so
   nobody in a room of six waits for a slot. Drop it if the participation log starts showing
-  timeouts or refused bids. Rebase
+  timeouts or refused bids.
+  Rebase
+  [`bot-group-natural-openers.patch`](../pkgs/orca-ade/bot-group-natural-openers.patch)
+  after `bot-group-natural-bid-concurrency.patch`. When an automation runs in a Natural room and its
+  turn ends with a visible reply, that reply opens one cycle for the other members, with the same
+  thresholds, reply cap and budgets as a person's post. Bidders and speakers see the reply as that
+  bot's words, never the automation's instructions. Its author doesn't bid until another member has
+  answered. A member the reply names or @mentions goes first, and then the rest bid. Answers run on
+  the members' own sessions, not the first-reply ones, as nobody is waiting. A run that ends silent,
+  failed or stopped opens nothing, nor does one recovered after a restart, and a person's newer post
+  keeps the floor. Answers sit on the automation's post, so each stored turn has
+  `answersOpenerOperationId`: without it a turn there is the run's own, and delivery refuses it once
+  the run has ended. Every automation that posts in a Natural room does this, reports included. The
+  `botGroups.naturalCycle` span has `opener`. Rebase
   [`worker-auto-name.patch`](../pkgs/orca-ade/worker-auto-name.patch) after
   `bot-group-natural-reply-request.patch`.
   Source Control AI tokenizes `agentCmdOverrides` without shell expansion, so
