@@ -9,6 +9,7 @@
   writeShellApplication,
   writeShellScriptBin,
   writeText,
+  trustedBoostProjects ? [ ],
   # Docker puts this file in every container and nothing puts it on a host, where a project's PHP
   # must never run.
   containerMarker ? "/.dockerenv",
@@ -55,7 +56,11 @@ let
   );
 
   launcher =
-    { marker, fallbackPhp }:
+    {
+      marker,
+      fallbackPhp,
+      projects,
+    }:
     writeShellApplication {
       name = "laravel-boost-mcp";
       text = ''
@@ -64,6 +69,7 @@ let
         FALSE=${lib.getExe' coreutils "false"}
         CONTAINER_MARKER=${marker}
         FALLBACK_PHP=${lib.getExe fallbackPhp}
+        TRUSTED_PROJECTS=(${projects})
       ''
       + builtins.readFile ./laravel-boost-mcp.sh;
       passthru.tests.launcher =
@@ -73,10 +79,12 @@ let
             CONTAINER = lib.getExe (launcher {
               marker = "${./package.nix}";
               fallbackPhp = fakePhp;
+              projects = ''"$TMPDIR/approved"'';
             });
             HOST = lib.getExe (launcher {
               marker = "/absent";
               fallbackPhp = fakePhp;
+              projects = ''"$TMPDIR/approved"'';
             });
             FAKE_PHP = fakePhp;
           }
@@ -85,7 +93,7 @@ let
             touch $out
           '';
       meta = {
-        description = "Runs a Laravel project's own Boost MCP server in the agent sandbox, and offers no tools anywhere else";
+        description = "Runs Boost in explicitly trusted Laravel projects in the agent sandbox";
         platforms = lib.platforms.linux;
       };
     };
@@ -97,4 +105,5 @@ in
 launcher {
   marker = containerMarker;
   fallbackPhp = php;
+  projects = lib.escapeShellArgs trustedBoostProjects;
 }

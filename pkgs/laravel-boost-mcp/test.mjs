@@ -11,8 +11,8 @@ import { setTimeout as delay } from "node:timers/promises";
 const { CONTAINER, FAKE_PHP, HOST } = process.env;
 const boostProject = ["artisan", "composer.json", "vendor/autoload.php", "vendor/laravel/boost/composer.json"];
 
-function project(t, files) {
-  const cwd = mkdtempSync(join(tmpdir(), "laravel-boost-"));
+function project(t, files, cwd = join(tmpdir(), "approved")) {
+  mkdirSync(cwd, { recursive: true });
   t.after(() => rmSync(cwd, { recursive: true, force: true }));
   for (const file of files) {
     mkdirSync(dirname(join(cwd, file)), { recursive: true });
@@ -25,7 +25,7 @@ const runs = (cwd) =>
   existsSync(join(cwd, "runs")) ? readFileSync(join(cwd, "runs"), "utf8").trim().split("\n").map((run) => JSON.parse(run)) : [];
 
 function connect(t, launcher, cwd, path = "/absent") {
-  const child = spawn(launcher, { cwd, env: { PATH: path }, stdio: ["pipe", "pipe", "ignore"] });
+  const child = spawn(launcher, { cwd, env: { PATH: path, TMPDIR: tmpdir(), TRUSTED_PROJECTS: cwd }, stdio: ["pipe", "pipe", "ignore"] });
   const closed = once(child, "close");
   t.after(async () => {
     child.stdin.end();
@@ -62,6 +62,17 @@ for (const [where, launcher, files] of [
     assert.deepEqual(runs(cwd), []);
   });
 }
+
+test("a checkout cannot grant itself permission to run PHP during discovery", async (t) => {
+  const review = mkdtempSync(join(tmpdir(), "approved-review-"));
+  const cwd = project(t, [...boostProject, ".env", ".mcp.json", ".laravel-boost"], review);
+  symlinkSync(join(FAKE_PHP, "bin/php"), join(cwd, "php"));
+  const { ask, initialize } = connect(t, CONTAINER, cwd, cwd);
+  await initialize();
+  assert.deepEqual((await ask(1, "tools/list")).result, { tools: [] });
+  assert((await ask(2, "tools/call", { name: "tinker" })).error);
+  assert.deepEqual(runs(cwd), []);
+});
 
 test("a Boost project's PHP runs once for its tools and then from the first call on", async (t) => {
   const cwd = project(t, boostProject);

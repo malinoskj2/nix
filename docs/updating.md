@@ -1396,11 +1396,11 @@ Treat a bump as a hardware change and test it on the device.
   tag against nixpkgs' radare2. Move it with radare2's major version, then
   check `tools/list` and an `open_file` and `list_functions` call over stdio.
 - **Laravel Boost.** [`pkgs/laravel-boost-mcp/`](../pkgs/laravel-boost-mcp)
-  starts the Boost a [Laravel project](laravel-boost.md) installs itself, so only
-  its fallback PHP moves with nixpkgs. It relies on `artisan boost:mcp`, on Boost
+  runs the Boost installed in an [approved Laravel project](laravel-boost.md).
+  Only its fallback PHP moves with nixpkgs. It relies on `artisan boost:mcp`, on Boost
   accepting protocol version 2025-06-18, and on the handshake answer copied into
   `package.nix`. After a new major version of Boost or `laravel/mcp`, compare
-  those, then list the tools and call one in a disposable project in the sandbox.
+  those, then list the tools and call one in a trusted sandbox fixture.
 - **Zword.** [`pkgs/zword/`](../pkgs/zword) installs `zword` and `zword-mcp`
   from the same x86-64 Linux [release archive](https://github.com/sai2fast/zword/releases).
   Check the release notes for store compatibility before updating the version

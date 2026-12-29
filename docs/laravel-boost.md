@@ -4,7 +4,7 @@
 project installs for itself. It gives agents the project's database schema, logs,
 Tinker and documentation for the versions it uses. In `home`'s agent sandbox,
 Claude Code, Codex, OpenCode and Antigravity all have a `laravel-boost` server
-that runs it when the session's folder has one.
+that offers no tools until you opt in for the session's folder.
 
 Boost runs the project's code, so it only works in the sandbox. Agents on the
 host don't have the server. If someone starts its launcher there anyway, it
@@ -20,9 +20,16 @@ nix shell 'nixpkgs#php' 'nixpkgs#phpPackages.composer'
 composer require laravel/boost --dev
 ```
 
-Commit `composer.json` and `composer.lock`, then start a new session in the
-project's folder. A new worktree has no `vendor/`, so run `composer install`
-there and start another session before expecting Boost's tools.
+Commit `composer.json` and `composer.lock`. To allow automatic discovery, add the
+project's exact physical directory to `trustedBoostProjects` in
+[`package.nix`](../pkgs/laravel-boost-mcp/package.nix), for example
+`trustedBoostProjects ? [ "/home/jesse/projects/example" ]`. The default list is
+empty. After deploying the updated sandbox, start a new session in that folder.
+
+Approval covers **any code checked out at that path**, including the project's
+PHP and dependencies. Keep review checkouts in separate, unlisted directories.
+Subdirectories and other worktrees need their own approval and `composer install`.
+Project files and environment variables cannot grant approval.
 
 `php artisan boost:install --guidelines --skills` also adds Boost's guidelines
 and skills to the project, if you want them. Leave out `--mcp`: it writes a
