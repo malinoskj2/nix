@@ -222,7 +222,8 @@ Firefox that registers a window actor on discord.com, which runs arRPC's bridge
 mod from one pinned arRPC commit in the page. With arRPC running, open
 discord.com and check that `journalctl --user -u arRPC` logs `web connected`
 once, without a Local Network Access prompt, and that an RPC client's activity
-shows on your profile. Firefox changes to AutoConfig, `registerWindowActor`
+shows on your profile. Process scanning is off (`ARRPC_NO_PROCESS_SCANNING`),
+so only programs that use Discord's RPC show there. Firefox changes to AutoConfig, `registerWindowActor`
 (including `safeForUntrustedWebProcess`) or the `LocalNetworkAccess` policy
 fail silently. To move the bridge mod, change the commit in its URL and refresh
 its hash, then rebase

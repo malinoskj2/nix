@@ -43,6 +43,10 @@ in
     });
   };
 
+  # The scan matches every process against Discord's whole game list every 5 seconds, which spikes
+  # the CPU. arRPC only checks that the variable is non-empty, so "0" would turn it off too.
+  systemd.user.services.arRPC.Service.Environment = [ "ARRPC_NO_PROCESS_SCANNING=1" ];
+
   # Discord in Firefox has no IPC socket of its own; arRPC stands in for it, and this AutoConfig
   # feeds arRPC's activity into the discord.com tab the way its bridge mod does from the console.
   # Release Firefox only loads signed extensions, so AutoConfig is the declarative route.
