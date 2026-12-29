@@ -855,3 +855,110 @@ guarded -C "$nix" update-ref --no-deref refs/heads/main "$(git -C "$nix" rev-par
 guarded -C "$nix" worktree remove --force -- "$nixwt"
 [[ ! -e $nixwt ]]
 unset ORCA_HOST_GIT_SANDBOX_REPOS
+
+# New worktrees of a listed repository share the main checkout's blocks where the filesystem can,
+# and hold exactly what Git would have written either way.
+art=$HOME/projects/art
+arts=$HOME/orca/workspaces/art
+git init --quiet "$art"
+git -C "$art" config filter.up.clean 'tr A-Z a-z'
+git -C "$art" config filter.up.smudge 'tr a-z A-Z'
+mkdir -p "$art/sub dir/deep" "$arts"
+random() { head -c 200000 /dev/urandom >"$art/$1"; }
+for file in old.bin same.bin 'sub dir/deep/a b.bin' dirty.bin staged.bin missing.bin fifo.bin link.bin dir.bin; do
+  random "$file"
+done
+printf 'one\ntwo\n' | tee "$art/crlf.txt" "$art/norm.txt" "$art/up.txt" >/dev/null
+printf '#!/bin/sh\n' >"$art/run.sh"
+chmod +x "$art/run.sh"
+ln -s same.bin "$art/alias"
+printf 'ignored\n' >"$art/.gitignore"
+git -C "$art" add .
+git -C "$art" commit --quiet -m old
+git -C "$art" branch old
+random old.bin
+printf 'crlf.txt eol=crlf\nnorm.txt text\nup.txt filter=up\n' >"$art/.gitattributes"
+git -C "$art" add .
+git -C "$art" commit --quiet -m new
+git -C "$art" worktree add --quiet --detach "$arts/plain-new" main
+git -C "$art" worktree add --quiet --detach "$arts/plain-old" old
+
+random dirty.bin
+random staged.bin
+git -C "$art" add staged.bin
+rm "$art"/{missing,fifo,link,dir}.bin
+mkfifo "$art/fifo.bin"
+ln -s "$HOME/secret" "$art/link.bin"
+mkdir "$art/dir.bin"
+echo local | tee "$art/dir.bin/untracked" "$art/untracked" "$art/ignored" >/dev/null
+printf 'one\r\ntwo\r\n' >"$art/norm.txt"
+before=$(sha256sum "$art/.git/index" "$art/same.bin" "$art/dirty.bin")
+
+reflinks=0
+cp --reflink=always "$art/same.bin" "$root/probe" 2>/dev/null && reflinks=1
+echo "test-host-git: reflinks here: $reflinks"
+shared() { filefrag -v "$1" | grep -q shared; }
+written() { ((! reflinks)) || ! shared "$1"; }
+seeded() {
+  local dir=$arts/$1 plain=$arts/$2
+  diff -r --no-dereference --exclude=.git "$plain" "$dir"
+  [[ -x $dir/run.sh && ! -x $dir/same.bin && ! -e $art/.git/worktrees/$1/locked ]]
+  [[ ! -e $art/.git/worktrees/$1/index.lock ]]
+  [[ $(git -C "$dir" rev-parse HEAD) == "$(git -C "$plain" rev-parse HEAD)" ]]
+  [[ -z $(git -C "$dir" status --porcelain --ignored) ]]
+  [[ $(git -C "$dir" ls-files -s) == "$(git -C "$plain" ls-files -s)" ]]
+}
+shares() {
+  ((reflinks)) || return 0
+  shared "$arts/$1/same.bin" && shared "$arts/$1/sub dir/deep/a b.bin" && ! shared "$arts/$1/dirty.bin"
+}
+export ORCA_HOST_GIT_REFLINK_REPOS=$HOME/projects/other:$art
+guarded -C "$art" -c checkout.workers=4 worktree add --quiet --no-track -b new-1 "$arts/new-1" main
+seeded new-1 plain-new
+shares new-1
+guarded -C "$art" worktree add --quiet -b old-1 "$arts/old-1" old
+seeded old-1 plain-old
+shares old-1
+written "$arts/old-1/old.bin"
+# Orca prepares worktrees in two steps.
+guarded -C "$art" worktree add --quiet --detach --no-checkout "$arts/prepared" main
+guarded -C "$arts/prepared" -c checkout.workers=4 reset --quiet --hard "$(git -C "$art" rev-parse main)"
+seeded prepared plain-new
+shares prepared
+[[ $(sha256sum "$art/.git/index" "$art/same.bin" "$art/dirty.bin") == "$before" ]]
+
+# Edits on either side stay there.
+printf edit | dd of="$arts/new-1/same.bin" bs=1 seek=5000 conv=notrunc status=none
+cmp -s "$arts/new-1/same.bin" "$art/same.bin" && exit 1
+printf edit | dd of="$art/sub dir/deep/a b.bin" bs=1 seek=5000 conv=notrunc status=none
+cmp "$arts/new-1/sub dir/deep/a b.bin" "$arts/plain-new/sub dir/deep/a b.bin"
+[[ $(git -C "$arts/new-1" status --porcelain) == ' M same.bin' ]]
+# A reset of a filled work tree is only a reset.
+guarded -C "$arts/new-1" reset --quiet --hard
+seeded new-1 plain-new
+
+# Off for one repository, and for a repository that isn't listed.
+git -C "$art" config orca.reflink false
+guarded -C "$art" worktree add --quiet -b off "$arts/off" main
+git -C "$art" config --unset orca.reflink
+ORCA_HOST_GIT_REFLINK_REPOS='' guarded -C "$art" worktree add --quiet -b unlisted "$arts/unlisted" main
+for name in off unlisted; do
+  seeded "$name" plain-new
+  written "$arts/$name/same.bin"
+done
+# A sparse checkout gets only its own files.
+guarded -C "$art" worktree add --quiet --no-checkout -b sparse "$arts/sparse" main
+git -C "$arts/sparse" sparse-checkout set --no-cone /run.sh /same.bin
+rm -f "$art/.git/worktrees/sparse/index"
+guarded -C "$arts/sparse" reset --quiet --hard
+[[ $(ls "$arts/sparse") == $'run.sh\nsame.bin' && -z $(git -C "$arts/sparse" status --porcelain) ]]
+((! reflinks)) || shared "$arts/sparse/same.bin"
+
+echo local >"$arts/prepared/untracked"
+if guarded -C "$art" worktree remove "$arts/prepared" 2>/dev/null; then exit 1; fi
+[[ -e $arts/prepared/untracked ]]
+guarded -C "$art" worktree remove "$arts/new-1"
+[[ ! -e $arts/new-1 && -e $art/same.bin ]]
+[[ $(sha256sum "$art/.git/index" "$art/same.bin" "$art/dirty.bin") == "$before" ]]
+unset ORCA_HOST_GIT_REFLINK_REPOS
+check reflink

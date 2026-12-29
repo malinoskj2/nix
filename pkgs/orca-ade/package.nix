@@ -7,6 +7,8 @@
   runCommand,
   bubblewrap,
   coreutils,
+  e2fsprogs,
+  findutils,
   socat,
   util-linux,
   writeShellApplication,
@@ -51,6 +53,8 @@
   telemetryOptedIn ? null,
   # Repositories whose Git directories sandboxes can only partly write, such as ~/nix.
   sandboxRepos ? [ ],
+  # Main checkouts, on a filesystem with reflinks, whose files new worktrees share until changed.
+  reflinkRepos ? [ ],
   # Decode video through nvidia-vaapi-driver's direct backend, which the host must install.
   nvidiaVideoDecode ? false,
 }:
@@ -202,6 +206,8 @@ let
             "@refguard@"
             "@socat@"
             "@ssh@"
+            "@coreutils@"
+            "@xargs@"
           ]
           [
             (lib.getExe unstable.git)
@@ -213,6 +219,8 @@ let
             (lib.getExe hostGitRefGuard)
             (lib.getExe socat)
             (lib.getExe hostGitSsh)
+            "${coreutils}/bin"
+            "${findutils}/bin/xargs"
           ]
           (builtins.readFile ./host-git.sh);
     };
@@ -559,6 +567,7 @@ stdenv.mkDerivation (finalAttrs: {
       --set CHROME_DEVEL_SANDBOX ${electron}/libexec/electron/chrome-sandbox \
       --set ORCA_HOST_GIT_PATH ${hostGitPath} \
       --set ORCA_HOST_GIT_SANDBOX_REPOS ${lib.escapeShellArg (lib.concatStringsSep ":" sandboxRepos)} \
+      --set ORCA_HOST_GIT_REFLINK_REPOS ${lib.escapeShellArg (lib.concatStringsSep ":" reflinkRepos)} \
       --set ORCA_NOVNC_DIR ${novnc}/share/webapps/novnc
     ${lib.optionalString nvidiaVideoDecode ''
       mv $out/libexec/orca-ade/orca-ide $out/libexec/orca-ade/.orca-ide-env
@@ -735,7 +744,10 @@ stdenv.mkDerivation (finalAttrs: {
   passthru.tests.hostGit =
     runCommand "orca-host-git-test"
       {
-        nativeBuildInputs = [ git ];
+        nativeBuildInputs = [
+          e2fsprogs
+          git
+        ];
       }
       ''
         bash ${./test-host-git.sh} ${hostGitPath} ${lib.getExe unstable.git} ${lib.getExe bubblewrap}

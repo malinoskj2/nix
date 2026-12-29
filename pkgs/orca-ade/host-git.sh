@@ -19,6 +19,8 @@ refguard=@refguard@
 socat=@socat@
 sshhelper=@ssh@
 pre_push_dir=@prepush@
+coreutils=@coreutils@
+xargs=@xargs@
 
 fail() {
   echo "fatal: orca-host-git: $*" >&2
@@ -196,6 +198,8 @@ work_root() {
 # The jail mounts the directory each path named when it was checked, through an open descriptor,
 # so a path swapped for a symlink afterwards changes nothing.
 binds=()
+readonly_paths=()
+jail_program=()
 guarded_path() {
   local p
   for p in "${protected[@]}"; do
@@ -205,13 +209,13 @@ guarded_path() {
 }
 
 expose() {
-  local path=$1 fd
+  local path=$1 bind=${2:---bind-fd} fd
   guarded_path "$path" && fail "won't expose $path"
   cd -P -- "$path" 2>/dev/null || fail "no such directory: $path"
   exec {fd}<.
   cd / || exit 128
   [[ $(readlink "/proc/self/fd/$fd") == "$path" ]] || fail "$path moved while it was checked"
-  binds+=(--bind-fd "$fd" "$path")
+  binds+=("$bind" "$fd" "$path")
 }
 
 # The repository a command would use, with its paths checked as the jail's mounts are. Paths come
@@ -354,6 +358,10 @@ jail() {
   elif ! guarded_path "$cwd"; then
     paths+=("$cwd")
   fi
+  # Mounted first, so a writable path inside one stays writable.
+  for path in "${readonly_paths[@]}"; do
+    expose "$path" --ro-bind-fd
+  done
   for path in "${paths[@]}" "${extra[@]}"; do
     expose "$path"
   done
@@ -379,7 +387,7 @@ jail() {
   # Writes outside the repository fail instead of landing on a tmpfs that vanishes. Only the
   # temporary directories, where textconv and diff drivers get their files, stay writable. A
   # remount reaches every mount below it, so the repository is mounted after.
-  for path in "${paths[@]}" "${extra[@]}"; do
+  for path in "${readonly_paths[@]}" "${paths[@]}" "${extra[@]}"; do
     args+=(--dir "$path")
   done
   for path in "${hidden[@]}"; do
@@ -391,10 +399,67 @@ jail() {
     [[ -v $name ]] && args+=(--setenv "$name" "${!name}")
   done
   args+=(--setenv GIT_ALLOW_PROTOCOL file)
+  ((${#jail_program[@]})) && exec "${args[@]}" "${jail_program[@]}"
   local start=("$real")
   [[ -n $common ]] && sandbox_repo
   exec "${args[@]}" "${start[@]}" --no-pager "${globals[@]}" "${overrides[@]}" "$@"
 }
+
+# Git can only fill a work tree by writing every file. For the repositories listed, an empty linked
+# work tree first gets copy-on-write clones of the main checkout's files that its index says are the
+# same blob. Git then hashes each clone and the checkout that follows writes whatever is missing or
+# differs, so a dirty source, an unsupported filesystem or a failure here only costs the sharing.
+# It hashes them without attributes, which would let a file that only normalizes to the blob pass.
+seed() {
+  local repo list source
+  [[ -n ${ORCA_HOST_GIT_REFLINK_REPOS:-} && -z ${GIT_INDEX_FILE:-} ]] || return 0
+  resolve || return 0
+  [[ -n $top && $cwd == "$top" && $gitdir == "$common/worktrees/"* && ! -e $gitdir/index ]] || return 0
+  sandbox_repo_of "$common" && return 0
+  source=${common%/.git}
+  IFS=: read -ra list <<<"$ORCA_HOST_GIT_REFLINK_REPOS"
+  for repo in "${list[@]}"; do
+    [[ -n $repo && $source == "$(physical "$repo")" ]] || continue
+    (
+      readonly_paths=("$source")
+      jail_program=("$BASH" -c "$seed_clones" orca-host-git "$source" "$common/index" "$real" "$coreutils" "$xargs")
+      jail
+    ) || true
+    return 0
+  done
+}
+
+# shellcheck disable=SC2016
+seed_clones='
+source=$1 source_index=$2 real=$3 coreutils=$4 xargs=$5
+top=$PWD
+export LC_ALL=C
+printf -v tab "\t"
+git() { "$real" --no-pager -c core.fsmonitor=false -c core.hooksPath=/dev/null "$@"; }
+[[ $(git config --type=bool --get orca.reflink) == false ]] && exit
+[[ $(git config --get core.autocrlf) == true || $(git config --get core.eol) == crlf ]] && exit
+shopt -s dotglob nullglob
+entries=(*)
+[[ ${entries[*]} == .git ]] || exit
+git read-tree HEAD || exit
+files=()
+while IFS= read -r -d "" line; do
+  [[ $line == 100* ]] && files+=("${line#*"$tab"}")
+done < <("$coreutils/comm" -z -12 <(git ls-files -s -z | "$coreutils/sort" -z) \
+  <(GIT_INDEX_FILE=$source_index git ls-files -s -z | "$coreutils/sort" -z))
+((${#files[@]})) || exit
+declare -A converted=()
+while IFS= read -r -d "" path && IFS= read -r -d "" _ && IFS= read -r -d "" value; do
+  [[ $value == unspecified || $value == unset ]] || converted[$path]=1
+done < <(printf "%s\0" "${files[@]}" |
+  git check-attr --cached -z --stdin filter ident working-tree-encoding eol)
+for path in "${files[@]}"; do
+  [[ -v converted[$path] || ! -f $source/$path || -L $source/$path ]] || printf "%s\0" "$path"
+done | (cd -P -- "$source" && exec "$xargs" -0 -r "$coreutils/cp" --reflink=always --no-dereference \
+  --parents --target-directory="$top" --) 2>/dev/null
+git --attr-source="$(git hash-object -t tree /dev/null)" -c core.attributesFile=/dev/null \
+  update-index -q --refresh >/dev/null
+'
 
 # Repository config can't add or change a pre-push hook: the trusted ones run from a fixed hooks
 # directory, which runs every hook that system and global config name for pre-push.
@@ -547,6 +612,7 @@ checkout_in() {
   cwd=$1
   cd -- "$cwd" || exit
   if host_run rev-parse --verify --quiet HEAD >/dev/null; then
+    seed
     jail checkout --quiet --force HEAD
   fi
 }
@@ -758,6 +824,11 @@ case $sub in
   diff | log | show) jail "$1" --no-ext-diff "${@:2}" ;;
   pull) pull "$@" ;;
   clone) clone "$@" ;;
+  # Orca fills the work trees it prepares ahead of time this way.
+  reset)
+    [[ " ${*:2} " == *' --hard '* ]] && seed
+    jail "$@"
+    ;;
   init) init "$@" ;;
   # Both prune worktrees, and Orca runs neither.
   gc | maintenance) skip "$1" ;;

@@ -37,6 +37,7 @@ let
     sandboxRepos = lib.optional (
       config.orca.agentResumeWrapper != null
     ) "${config.home.homeDirectory}/nix";
+    reflinkRepos = [ "${config.home.homeDirectory}/projects/river-boy" ];
     globalSettings = {
       theme = "dark";
       pluginAppThemeDark = "plugin:local.catppuccin-mocha/mocha";
