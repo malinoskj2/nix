@@ -94,7 +94,7 @@ const REQUIRED_SHARED_SNIPPETS = [
   "Still run benchmarks or full suites when Jesse explicitly requests them, and preserve mandatory automated landing checks.",
   "No comments unless the why is non-obvious.",
   "CARGO_TARGET_DIR=",
-  "Default to `--agent claude --model claude-opus-5-6`, medium to xhigh effort by difficulty.",
+  "For all new coding and non-coding workers, default to `--agent codex --model gpt-6.3-astra`. The coordinator must pass `--effort medium`, `--effort high` or `--effort xhigh` based on task difficulty.",
   "Read `agent-team` before routing",
   "Specialist handoffs are opt-in.",
   "only when Jesse explicitly asks for that discipline's help",
