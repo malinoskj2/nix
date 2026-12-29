@@ -1350,6 +1350,8 @@ Treat a bump as a hardware change and test it on the device.
   first operation. The server then stays up until the session ends, except
   Zword, which exits when idle by itself. A new release of each server is
   captured on the next build, with the environment `wrap` also sets at runtime.
+  A manifest without `results`, as Laravel Boost's, has it ask the server for the
+  lists in the session instead, with one short run.
   `wrap` fails the build when a server doesn't start there or lists no tools.
   A server whose launcher can't run in the build, such as the craft apps' on the
   host, names the command behind it in `capture`. Once a server runs, mcp-lazy
@@ -1388,6 +1390,12 @@ Treat a bump as a hardware change and test it on the device.
 - **r2mcp.** [`pkgs/r2mcp/`](../pkgs/r2mcp) builds one radareorg/radare2-mcp
   tag against nixpkgs' radare2. Move it with radare2's major version, then
   check `tools/list` and an `open_file` and `list_functions` call over stdio.
+- **Laravel Boost.** [`pkgs/laravel-boost-mcp/`](../pkgs/laravel-boost-mcp)
+  starts the Boost a [Laravel project](laravel-boost.md) installs itself, so only
+  its fallback PHP moves with nixpkgs. It relies on `artisan boost:mcp`, on Boost
+  accepting protocol version 2025-06-18, and on the handshake answer copied into
+  `package.nix`. After a new major version of Boost or `laravel/mcp`, compare
+  those, then list the tools and call one in a disposable project in the sandbox.
 - **Zword.** [`pkgs/zword/`](../pkgs/zword) installs `zword` and `zword-mcp`
   from the same x86-64 Linux [release archive](https://github.com/sai2fast/zword/releases).
   Check the release notes for store compatibility before updating the version

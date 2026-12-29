@@ -216,6 +216,7 @@ let
   unrealMcp = import ./unreal-mcp.nix;
   nixosMcp = callPackage ../mcp-nixos/settings.nix { };
   webMcp = callPackage ../web-mcp/settings.nix { };
+  boostMcp = callPackage ../laravel-boost-mcp/settings.nix { };
   reMcp = callPackage ../re-toolkit/mcp.nix { codexEnvVars = [ "REA_BROWSER_NO_SANDBOX" ]; };
   scultaMcp = callPackage ../sculta-engines/mcp.nix { };
   # CUDA builds enable Cycles' CUDA and OptiX devices.
@@ -332,6 +333,7 @@ let
             // nixosMcp.stdio
             // reMcp.claude
             // scultaMcp.claude
+            // boostMcp.stdio
             // {
               # Quiet and lazy: the editor's server is usually not running.
               unreal-mcp = {
@@ -414,6 +416,7 @@ let
           nixosMcp.opencode
           reMcp.opencode
           scultaMcp.opencode
+          boostMcp.opencode
         ]
       )
       // artcraft.toOpenCode artcraft.stdio;
@@ -441,6 +444,7 @@ let
             nixosMcp.codex
             reMcp.codex
             scultaMcp.codex
+            boostMcp.codex
           ]
         )
     )
@@ -912,6 +916,7 @@ let
             artcraft.stdio
             nixosMcp.stdio
             reMcp.antigravity
+            boostMcp.stdio
           ];
         }
       );

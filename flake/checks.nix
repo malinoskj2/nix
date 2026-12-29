@@ -190,6 +190,7 @@
             secrets-agents = self'.packages.secret.tests.agents;
             worktree-closeout = self'.packages.worktree-closeout.tests.closeout;
             mcp-lazy = self'.packages.mcp-lazy.tests.protocol;
+            laravel-boost-mcp = self'.packages.laravel-boost-mcp.tests.launcher;
             tmp-sweep = self'.packages.tmp-sweep.tests.sweep;
             main-checkout-report = self'.packages.main-checkout-report.tests.report;
             nixos-mcp = pkgs.callPackage ../pkgs/mcp-nixos/test.nix { };

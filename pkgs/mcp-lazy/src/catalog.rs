@@ -100,13 +100,21 @@ impl Span {
     }
 }
 
-/// A capture on disk. Some catalogs are over a megabyte and every agent has one of these per
-/// server, so an idle stand-in remembers where each answer is instead of its text.
+/// Some catalogs are over a megabyte and every agent has one of them per server, so an idle
+/// stand-in leaves the build's capture on disk and only remembers where each answer is.
+#[derive(Debug)]
+enum Text {
+    OnDisk(File),
+    InMemory(String),
+}
+
+/// What a server answers to the handshake and the list requests. A manifest without results
+/// belongs to a server whose lists depend on the project, so they are known once it has run.
 #[derive(Debug)]
 pub(crate) struct Catalog {
-    file: File,
+    text: Text,
     initialize: Span,
-    listings: Vec<(Listing, Span)>,
+    listings: Option<Vec<(Listing, Span)>>,
 }
 
 impl Catalog {
@@ -116,37 +124,28 @@ impl Catalog {
         let mut text = String::new();
         file.read_to_string(&mut text)
             .with_context(|| format!("cannot read {}", path.display()))?;
-        ensure!(
-            !text.trim_end().contains('\n'),
-            "{} is not a single line, so its parts are no JSON-RPC lines",
-            path.display()
-        );
-
-        let manifest: BTreeMap<String, &RawValue> = serde_json::from_str(&text)
-            .with_context(|| format!("{} is not a manifest", path.display()))?;
-        let initialize = manifest
-            .get("initialize")
-            .context("the manifest has no initialize answer")?;
-        let results = manifest
-            .get("results")
-            .context("the manifest has no results")?;
-        let results: BTreeMap<String, &RawValue> =
-            serde_json::from_str(results.get()).context("the manifest's results are no object")?;
-
-        let initialize = Span::of(initialize, &text);
-        let listings = Listing::ALL
-            .into_iter()
-            .filter_map(|listing| {
-                let result = results.get(listing.method())?;
-                Some((listing, Span::of(result, &text)))
-            })
-            .collect();
+        let (initialize, listings) =
+            index(&text).with_context(|| format!("{} is no manifest", path.display()))?;
 
         Ok(Self {
-            file,
+            text: Text::OnDisk(file),
             initialize,
             listings,
         })
+    }
+
+    pub(crate) fn from_manifest(manifest: String) -> Result<Self> {
+        let (initialize, listings) = index(&manifest)?;
+
+        Ok(Self {
+            text: Text::InMemory(manifest),
+            initialize,
+            listings,
+        })
+    }
+
+    pub(crate) fn is_listed(&self) -> bool {
+        self.listings.is_some()
     }
 
     pub(crate) fn initialize(&self) -> Result<Fields> {
@@ -184,21 +183,59 @@ impl Catalog {
     fn span(&self, listing: Listing) -> Option<Span> {
         self.listings
             .iter()
+            .flatten()
             .find(|(listed, _)| *listed == listing)
             .map(|(_, span)| *span)
     }
 
     fn copy(&self, span: Span, out: &mut (impl Write + ?Sized)) -> io::Result<()> {
+        let file = match &self.text {
+            Text::OnDisk(file) => file,
+            Text::InMemory(text) => {
+                return out.write_all(&text.as_bytes()[span.start..span.end]);
+            }
+        };
+
         let mut chunk = [0; 8192];
         let mut at = span.start;
         while at < span.end {
             let size = chunk.len().min(span.end - at);
             let part = &mut chunk[..size];
-            self.file.read_exact_at(part, at as u64)?;
+            file.read_exact_at(part, at as u64)?;
             out.write_all(part)?;
             at += size;
         }
 
         Ok(())
     }
+}
+
+type Index = (Span, Option<Vec<(Listing, Span)>>);
+
+fn index(text: &str) -> Result<Index> {
+    ensure!(
+        !text.trim_end().contains('\n'),
+        "it is not a single line, so its parts are no JSON-RPC lines"
+    );
+
+    let manifest: BTreeMap<String, &RawValue> = serde_json::from_str(text)?;
+    let initialize = manifest
+        .get("initialize")
+        .context("it has no initialize answer")?;
+    let initialize = Span::of(initialize, text);
+    let Some(results) = manifest.get("results") else {
+        return Ok((initialize, None));
+    };
+
+    let results: BTreeMap<String, &RawValue> =
+        serde_json::from_str(results.get()).context("its results are no object")?;
+    let listings = Listing::ALL
+        .into_iter()
+        .filter_map(|listing| {
+            let result = results.get(listing.method())?;
+            Some((listing, Span::of(result, text)))
+        })
+        .collect();
+
+    Ok((initialize, Some(listings)))
 }

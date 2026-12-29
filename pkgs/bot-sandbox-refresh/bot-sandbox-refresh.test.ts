@@ -89,6 +89,7 @@ const nodeLazyMcp = (server: string, command: string) =>
 const reaCommand = "/nix/store/s473m1qi0qyxw6q1bi5dx27676v01q3w-rea-7.1.0/bin/rea mcp";
 const reaServer = `${node} /nix/store/s473m1qi0qyxw6q1bi5dx27676v01q3w-rea-7.1.0/lib/node_modules/rea-agents/scripts/rea.mjs mcp`;
 const scultaServer = "/nix/store/c226zlnjwgd41hmjljkpfa5rfiz6jpar-sculta-0.4.6-unstable-2026-12-12/bin/sculta-mcp";
+const boostServer = "/nix/store/m3x9d0jv7c5s1kzq8hbn4rwf6gla2pyi-php-with-extensions-8.5.2/bin/php artisan boost:mcp";
 const doryProxy = "socat TCP-LISTEN:8744,bind=127.0.0.1,fork,reuseaddr UNIX-CONNECT:/run/dory2/http.sock";
 const idleSandbox = [
   "100 50 docker-init /sbin/docker-init -- agent-sandbox-entrypoint claude",
@@ -126,6 +127,9 @@ const idleSandbox = [
   "212 211 .mcp-nixos-wrap /nix/store/kp6p38x6zb21n7gdlnp9nsm2aagq7sg2-python3-3.13.17/bin/python3.13 " +
     "/nix/store/w2k7d9jv1c5s0xzq8hbn4rmf6gla3pyi-mcp-nixos-3.0.2/bin/.mcp-nixos-wrapped",
   "130 100 sway sway",
+  "213 101 mcp-lazy /nix/store/z4c1hvd7m0q6x9s2jnkb5r8wfpla3yig-mcp-lazy-1.0.0/bin/mcp-lazy --manifest " +
+    `/nix/store/d8f1kq6zbn3m0s7xv2jw9cr5hgla4pyi-laravel-boost-lazy/share/mcp-lazy/laravel-boost.json -- ${boostServer}`,
+  `214 213 .php-wrapped ${boostServer}`,
   "131 130 .swaybg-wrapped swaybg -o HEADLESS-1",
   "132 100 wayvnc wayvnc 0.0.0.0 5900",
   "133 100 novnc bash novnc --listen 6080",
@@ -247,6 +251,7 @@ for (const [what, extra, reason] of [
   ["an unknown server under the mcp-lazy binary", ["195 200 python3 python3 /tmp/server.py"], /keeping elma's notice \(a background job or server \(python3\)\)/],
   ["the mcp-lazy binary wrapping a script outside the store", [`195 101 mcp-lazy ${lazyMcp("x", "/tmp/server.sh")}`], /keeping elma's notice \(a background job or server \(mcp-lazy\)\)/],
   ["an mcp-lazy outside the store", ["195 101 mcp-lazy /tmp/mcp-lazy --manifest /tmp/x.json -- /tmp/server.sh"], /keeping elma's notice \(a background job or server \(mcp-lazy\)\)/],
+  ["a Boost tool's own PHP", ["195 214 .php-wrapped /nix/store/m3x9d0jv7c5s1kzq8hbn4rwf6gla2pyi-php-with-extensions-8.5.2/bin/php artisan boost:execute-tool"], /keeping elma's notice \(a background job or server \(\.php-wrapped\)\)/],
   ["a started Sculta, which may hold a model", [`207 206 sculta-mcp ${scultaServer}`], /keeping elma's notice \(a background job or server \(sculta-mcp\)\)/],
   ["a started RootCause, which may hold a world", ["209 208 .rootcause-wrap /nix/store/29mrrs8w07fmp1pvc8y4jzssx2qs4l7c-rootcause-0.1.0-unstable-2026-12-10/bin/rootcause mcp"], /keeping elma's notice \(a background job or server \(\.rootcause-wrap\)\)/],
   ["a started sign-up browser", [`195 200 MainThread node /nix/store/gmk5gqbmn6vrzl7sccbp8yn8rbn51y3v-lock-proxy.mjs /home/x/.lock`], /keeping elma's notice \(a background job or server \(MainThread\)\)/],

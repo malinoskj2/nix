@@ -10,7 +10,7 @@ use rustix::process::Signal;
 use serde_json::json;
 use serde_json::value::RawValue;
 
-use crate::catalog::{Listing, exits_when_idle};
+use crate::catalog::{Catalog, Listing, exits_when_idle};
 use crate::message::{self, Fields};
 use crate::outbox::unbounded;
 use crate::server::{Event, Leftovers, Server, ServerCommand, exit_code};
@@ -18,23 +18,32 @@ use crate::server::{Event, Leftovers, Server, ServerCommand, exit_code};
 /// Asked with a version no server supports, a server answers with its newest.
 const PROBE_VERSION: &str = "9999-12-31";
 
-const PATIENCE: Duration = Duration::from_secs(300);
+const BUILD_PATIENCE: Duration = Duration::from_secs(300);
+const SESSION_PATIENCE: Duration = Duration::from_secs(60);
 
 type Answer = Result<Box<RawValue>, Box<RawValue>>;
 type Results = BTreeMap<&'static str, BTreeMap<&'static str, Vec<Box<RawValue>>>>;
 
 /// Runs the server once and writes what it answers to the handshake and the list requests.
 pub fn capture(manifest: &Path, command: &ServerCommand) -> Result<ExitCode> {
-    let mut probe = Probe::start(command)?;
-    let captured = probe
-        .collect()
-        .inspect_err(|_| probe.server.signal(Signal::KILL))?;
-    let results = serde_json::to_string(&captured.results)?;
-    let text = format!(
-        r#"{{"initialize":{},"results":{results}}}"#,
-        captured.initialize.get()
+    let mut params = Fields::new();
+    params.insert("protocolVersion".to_owned(), json!(PROBE_VERSION));
+    params.insert("capabilities".to_owned(), json!({}));
+    params.insert(
+        "clientInfo".to_owned(),
+        json!({ "name": "mcp-lazy", "version": "1" }),
     );
-    fs::write(manifest, text).with_context(|| format!("cannot write {}", manifest.display()))?;
+
+    let mut probe = Probe::start(command, BUILD_PATIENCE)?;
+    let captured = probe
+        .collect(&params)
+        .and_then(|captured| {
+            ensure!(captured.has_tools(), "the server offers no tools");
+            Ok(captured)
+        })
+        .inspect_err(|_| probe.server.signal(Signal::KILL))?;
+    fs::write(manifest, captured.manifest()?)
+        .with_context(|| format!("cannot write {}", manifest.display()))?;
 
     if exits_when_idle(&message::fields(Some(&captured.initialize))) {
         probe.server.close_input();
@@ -45,9 +54,35 @@ pub fn capture(manifest: &Path, command: &ServerCommand) -> Result<ExitCode> {
     Ok(ExitCode::SUCCESS)
 }
 
+/// Runs the server just long enough to learn what it offers in this session's folder.
+pub(crate) fn discover(command: &ServerCommand, params: &Fields) -> Result<Catalog> {
+    let mut probe = Probe::start(command, SESSION_PATIENCE)?;
+    let captured = probe.collect(params);
+    probe.server.signal(Signal::KILL);
+
+    Catalog::from_manifest(captured?.manifest()?)
+}
+
 struct Captured {
     initialize: Box<RawValue>,
     results: Results,
+}
+
+impl Captured {
+    fn has_tools(&self) -> bool {
+        self.results
+            .get(Listing::Tools.method())
+            .and_then(|result| result.get(Listing::Tools.items()))
+            .is_some_and(|tools| !tools.is_empty())
+    }
+
+    fn manifest(&self) -> Result<String> {
+        let results = serde_json::to_string(&self.results)?;
+        Ok(format!(
+            r#"{{"initialize":{},"results":{results}}}"#,
+            self.initialize.get()
+        ))
+    }
 }
 
 struct Probe {
@@ -58,26 +93,19 @@ struct Probe {
 }
 
 impl Probe {
-    fn start(command: &ServerCommand) -> Result<Self> {
+    fn start(command: &ServerCommand, patience: Duration) -> Result<Self> {
         let (sender, events) = unbounded();
         Ok(Self {
             server: Server::start(command, &sender, Leftovers::Kill)?,
             events,
-            deadline: Instant::now() + PATIENCE,
+            deadline: Instant::now() + patience,
             requests: 0,
         })
     }
 
-    fn collect(&mut self) -> Result<Captured> {
-        let mut params = Fields::new();
-        params.insert("protocolVersion".to_owned(), json!(PROBE_VERSION));
-        params.insert("capabilities".to_owned(), json!({}));
-        params.insert(
-            "clientInfo".to_owned(),
-            json!({ "name": "mcp-lazy", "version": "1" }),
-        );
+    fn collect(&mut self, params: &Fields) -> Result<Captured> {
         let initialize = self
-            .request("initialize", &params)?
+            .request("initialize", params)?
             .map_err(|error| anyhow!("server refused initialize: {}", error.get()))?;
         self.server
             .send(message::notification("notifications/initialized"));
@@ -92,13 +120,6 @@ impl Probe {
                 results.insert(listing.method(), BTreeMap::from([(listing.items(), items)]));
             }
         }
-        let tools = results
-            .get(Listing::Tools.method())
-            .and_then(|result| result.get(Listing::Tools.items()));
-        ensure!(
-            tools.is_some_and(|tools| !tools.is_empty()),
-            "the server offers no tools"
-        );
 
         Ok(Captured {
             initialize,

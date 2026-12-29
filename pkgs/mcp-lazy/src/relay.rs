@@ -7,9 +7,10 @@ use std::time::{Duration, Instant};
 use rustix::process::Signal;
 use serde_json::Value;
 
+use crate::capture::discover;
 use crate::catalog::{Catalog, Listing};
 use crate::client::{Client, Front, Verdict};
-use crate::message::{self, Fields, INITIALIZE_ID, Message, Outcome};
+use crate::message::{self, Fault, Fields, INITIALIZE_ID, Message, Outcome};
 use crate::report;
 use crate::serve::{START_GRACE, STOP_GRACE, Session};
 use crate::server::{Event, Leftovers, Server, ServerCommand, exit_code};
@@ -94,13 +95,28 @@ impl Relay {
 
     fn take_client_line(&mut self, line: Vec<u8>) {
         match &mut self.state {
-            State::Idle => {
-                if self.front.settle(&line) == Verdict::NeedsServer {
-                    self.start(line);
-                }
-            }
+            State::Idle => match self.front.settle(&line) {
+                Verdict::Settled => {}
+                Verdict::NeedsLists => self.discover(line),
+                Verdict::NeedsServer => self.start(line),
+            },
             State::Starting { queue, .. } => queue.push(line),
             State::Ready { server, .. } => server.send(line),
+        }
+    }
+
+    /// Every harness asks for the lists as it starts, so this run ends with the answer and only a
+    /// call starts the server that stays.
+    fn discover(&mut self, line: Vec<u8>) {
+        match discover(&self.command, &self.front.initialize_params()) {
+            Ok(catalog) => {
+                self.front.catalog = catalog;
+                self.front.settle(&line);
+            }
+            Err(error) => {
+                report(format_args!("{error:#}"));
+                self.refuse(&[line], message::NOT_LISTED);
+            }
         }
     }
 
@@ -115,7 +131,7 @@ impl Relay {
             }
             Err(error) => {
                 report(format_args!("{error:#}"));
-                self.refuse(&[line]);
+                self.refuse(&[line], message::NOT_STARTED);
             }
         }
     }
@@ -214,7 +230,7 @@ impl Relay {
         };
 
         report(format_args!("server ended before initializing: {status}"));
-        self.refuse(&queue);
+        self.refuse(&queue, message::NOT_STARTED);
         if self.closing {
             ControlFlow::Break(exit_code(status))
         } else {
@@ -222,10 +238,10 @@ impl Relay {
         }
     }
 
-    fn refuse(&mut self, lines: &[Vec<u8>]) {
+    fn refuse(&mut self, lines: &[Vec<u8>], fault: Fault) {
         for line in lines {
             if let Message::Request { id, .. } = Message::parse(line) {
-                self.front.client.reject(&id, message::NOT_STARTED);
+                self.front.client.reject(&id, fault);
             }
         }
     }

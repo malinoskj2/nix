@@ -184,6 +184,7 @@ agent_service() {
 lazy_server() {
   local comm=$1 args=$2 role
   case $comm in
+    .php-wrapped) [[ $args =~ ^${store}php-with-extensions-[^/\ ]+/bin/php\ artisan\ boost:mcp$ ]] && echo mcp ;;
     *)
       if [[ $comm =~ ^(node|MainThread)$ && $args =~ ^${store}nodejs-[^/\ ]+/bin/node\ ${store}rea-[^/\ ]+/lib/node_modules/rea-agents/scripts/rea\.mjs\ mcp$ ]]; then
         echo mcp

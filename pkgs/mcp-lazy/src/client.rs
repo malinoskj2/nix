@@ -100,6 +100,7 @@ pub(crate) enum Lists {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Verdict {
     Settled,
+    NeedsLists,
     NeedsServer,
 }
 
@@ -124,8 +125,15 @@ impl Front {
 
     /// The handshake for a server that starts now, in the client's name.
     pub(crate) fn initialize_request(&self) -> Vec<u8> {
-        let params = self.params.clone().unwrap_or_default();
-        message::request(message::INITIALIZE_ID, "initialize", &params)
+        message::request(
+            message::INITIALIZE_ID,
+            "initialize",
+            &self.initialize_params(),
+        )
+    }
+
+    pub(crate) fn initialize_params(&self) -> Fields {
+        self.params.clone().unwrap_or_default()
     }
 
     /// Settles a line that arrives while no server runs, if it can.
@@ -151,8 +159,11 @@ impl Front {
             "server/discover" => self.client.reject(id, message::UNKNOWN_METHOD),
             _ => match Listing::from_method(method) {
                 Some(listing) if self.catalog.has(listing) => self.list(id, listing),
-                Some(_) => self.client.reject(id, message::UNKNOWN_METHOD),
-                None if self.params.is_none() => self.client.reject(id, message::UNINITIALIZED),
+                Some(_) if self.catalog.is_listed() => {
+                    self.client.reject(id, message::UNKNOWN_METHOD);
+                }
+                _ if self.params.is_none() => self.client.reject(id, message::UNINITIALIZED),
+                Some(_) => return Verdict::NeedsLists,
                 None => return Verdict::NeedsServer,
             },
         }

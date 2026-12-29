@@ -29,6 +29,8 @@ pub(crate) const DUPLICATE_ID: Fault = Fault::new(-32600, "Duplicate request ID.
 pub(crate) const UNKNOWN_METHOD: Fault = Fault::new(-32601, "Method not found");
 pub(crate) const UNREADABLE_CATALOG: Fault = Fault::new(-32603, "Cannot read the catalog.");
 pub(crate) const NOT_STARTED: Fault = Fault::new(-32000, "Server did not initialize.");
+pub(crate) const NOT_LISTED: Fault =
+    Fault::new(-32000, "Server did not say what it offers. Its log has the reason.");
 pub(crate) const OUTCOME_UNKNOWN: Fault =
     Fault::new(-32000, "Server exited before replying. Outcome unknown.");
 

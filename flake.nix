@@ -171,6 +171,7 @@
           "host-switch"
           "htop-vim-navigation"
           "item-close"
+          "laravel-boost-mcp"
           "last30days"
           "local-models"
           "main-checkout-report"

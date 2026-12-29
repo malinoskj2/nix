@@ -359,6 +359,33 @@ test("a server that cannot start yet is tried again by the next call", async t =
   assert((await ask(3, "tools/call", { name: "a" })).result.pid > 0);
 });
 
+test("lists that no build could capture come from a short run of the server", async t => {
+  const cwd = workdir(t);
+  const manifest = join(cwd, "manifest.json");
+  writeFileSync(manifest, JSON.stringify({
+    initialize: { protocolVersion: "2025-06-18", capabilities: { tools: {}, resources: {} }, instructions: "fixed" },
+  }));
+  const needs = join(cwd, "installed");
+  const tools = [{ name: "a" }, { name: "b" }];
+  const { proxy, ask, initialize } = connect(t, cwd, manifest, { tools, needs });
+  assert.equal((await ask(1, "tools/list")).error.code, -32600);
+  assert.equal((await initialize()).result.instructions, "fixed");
+  assert.equal(children(proxy.pid), "");
+  assert.match((await ask(2, "tools/list")).error.message, /did not say what it offers/);
+
+  writeFileSync(needs, "");
+  assert.deepEqual((await ask(3, "tools/list")).result, { tools });
+  await delay(100);
+  assert.equal(children(proxy.pid), "");
+  assert.deepEqual((await ask(4, "resources/list")).result, { resources: [] });
+  assert.equal((await ask(5, "prompts/list")).error.code, -32601);
+  assert.equal(children(proxy.pid), "");
+
+  const { pid } = (await ask(6, "tools/call", { name: "a" })).result;
+  await delay(300);
+  assert.equal((await ask(7, "tools/call", { name: "a" })).result.pid, pid);
+});
+
 test("signals and a closed stdin leave nothing running", async t => {
   const cwd = workdir(t);
   const settings = { tools: [{ name: "a" }], stubborn: true };

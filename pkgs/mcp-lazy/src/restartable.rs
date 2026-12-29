@@ -152,9 +152,12 @@ impl Restartable {
     fn take_client_line(&mut self, line: Vec<u8>) {
         match Message::parse(&line) {
             Message::Request { id, method, params } => {
-                let verdict = self.front.answer(&id, &method, message::fields(params));
-                if verdict == Verdict::NeedsServer {
-                    self.call(id, &method, line);
+                match self.front.answer(&id, &method, message::fields(params)) {
+                    Verdict::Settled => {}
+                    Verdict::NeedsLists => {
+                        self.front.client.reject(&id, message::UNREADABLE_CATALOG);
+                    }
+                    Verdict::NeedsServer => self.call(id, &method, line),
                 }
             }
             Message::Notification { method, params } => {

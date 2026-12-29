@@ -40,4 +40,6 @@ nix run github:malinoskj2/nix#pubip
 
 Unreal Engine and agent MCP setup: [`docs/unreal-sandbox.md`](docs/unreal-sandbox.md).
 
+Laravel Boost for agents: [`docs/laravel-boost.md`](docs/laravel-boost.md).
+
 Host and agent-broker secrets: [`docs/secrets.md`](docs/secrets.md).
