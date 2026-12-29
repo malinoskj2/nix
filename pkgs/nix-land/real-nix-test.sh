@@ -87,7 +87,7 @@ write_flake '{ broken = throw "host evaluated"; }' '{ broken = throw "check eval
 git -C nix commit --quiet -am lazy
 lazy=$(nix eval --json --pure-eval --no-update-lock-file \
   --expr "($(<"$structure")"$'\n'") { flake = \"git+file://$root/nix?rev=$(git -C nix rev-parse HEAD)\"; system = \"x86_64-linux\"; }")
-[[ $(jq -c '[.problems, .checks, .hosts]' <<<"$lazy") == '[[],["broken","betterleaks-allowlist","host-home","no-committed-secrets","optional-test","rust-lints-library","ts-lints"],["broken","home","pi"]]' ]] || {
+[[ $(jq -c '[.problems, .checks, .hosts]' <<<"$lazy") == '[[],["betterleaks-allowlist","broken","host-home","no-committed-secrets","optional-test","rust-lints-library","ts-lints"],["broken","home","pi"]]' ]] || {
   echo "the lazy listing failed: $lazy" >&2
   exit 1
 }
