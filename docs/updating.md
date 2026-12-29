@@ -382,8 +382,8 @@ Treat a bump as a hardware change and test it on the device.
   the release's `codex-package-<musl target>.tar.gz`, unpacked as `$out` itself
   and left byte for byte as released (no fixup), since Codex finds
   `codex-package.json`, `codex-path/` and `codex-resources/` next to the `bin/`
-  its `/proc/self/exe` is in, and checks the voice runtime against the hashes in
-  its `runtime.json`. Every wrapper must `exec` the store's `bin/codex`, never a
+  its `/proc/self/exe` is in, and the voice runtime's `manifest.json` records the
+  files' hashes. Every wrapper must `exec` the store's `bin/codex`, never a
   copy. The app-server daemon (`daemon_auto_start`) refuses to start from a CLI
   without that package; it copies it to
   `$CODEX_HOME/packages/app-server-daemon/releases/` and runs from there, with a
@@ -393,10 +393,21 @@ Treat a bump as a hardware change and test it on the device.
   if a release changes them. To move it, change `version` and copy each
   package's `sha256` from the GitHub release (`nix hash convert --to sri`).
   Every Codex change rebuilds Orca, which records the host bots' `codex` path.
-  Check `codex --version`, that `codex debug models` lists the new models, and
-  that `codex app-server daemon start` and `stop` work with a scratch
-  `CODEX_HOME` outside `/tmp`. Drop the override for nixpkgs' source build
-  once `nixpkgs-unstable` catches up.
+  Check that `codex debug models` lists the new models, and run
+  `nix build '.#nixosConfigurations.home.pkgs.unstable.codex.tests.daemon'`, which
+  checks the version, the staged files' hashes, the daemon's start, restart and
+  stop, and a client reconnecting, all with a scratch `CODEX_HOME`.
+
+  The override stays because the shared `nixpkgs-unstable` pin has Codex 0.174.0,
+  which lacks GPT-6.3 Astra. nixpkgs' own build has the daemon's package layout,
+  and reached 0.180.0 in nixos-unstable at `08188e72`. Drop the override once a
+  shared pin update brings a Codex at least as new as this one that passes
+  [`daemon-test.nix`](../overlays/codex/daemon-test.nix) with
+  `releaseHashes = false`. nixpkgs turns `daemon_auto_start` off by default, so
+  set that feature in the host's and the sandbox's Codex config in the same
+  change. Its binaries also load libraries from the store, and the daemon's copy
+  in `$CODEX_HOME` doesn't protect those from garbage collection; this static
+  build needs none.
 
   `codex features list` against the previous release shows which defaults changed.
   0.180 turned on `statsig_gates`, which sends the install ID, Codex version, OS

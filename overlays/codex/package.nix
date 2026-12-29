@@ -1,6 +1,7 @@
 {
   lib,
   stdenvNoCC,
+  callPackage,
   fetchurl,
   installShellFiles,
   versionCheckHook,
@@ -18,13 +19,13 @@ let
     hash = hashes.${stdenvNoCC.hostPlatform.system};
   };
 in
-stdenvNoCC.mkDerivation {
+stdenvNoCC.mkDerivation (finalAttrs: {
   pname = "codex";
   inherit version src;
 
   dontUnpack = true;
-  # Codex checks the voice runtime's files against the sha256 sums in its
-  # runtime.json, so the package has to stay byte for byte as released.
+  # The voice runtime's manifest.json and runtime.json record the released files'
+  # sha256 sums, so the package has to stay byte for byte as released.
   dontFixup = true;
 
   nativeBuildInputs = [ installShellFiles ];
@@ -47,6 +48,8 @@ stdenvNoCC.mkDerivation {
   doInstallCheck = true;
   nativeInstallCheckInputs = [ versionCheckHook ];
 
+  passthru.tests.daemon = callPackage ./daemon-test.nix { codex = finalAttrs.finalPackage; };
+
   meta = {
     description = "Lightweight coding agent that runs in your terminal (OpenAI's prebuilt release)";
     homepage = "https://github.com/openai/codex";
@@ -56,4 +59,4 @@ stdenvNoCC.mkDerivation {
     mainProgram = "codex";
     platforms = builtins.attrNames hashes;
   };
-}
+})
