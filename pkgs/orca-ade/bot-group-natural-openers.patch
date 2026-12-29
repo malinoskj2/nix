@@ -154,7 +154,7 @@ index 4370445f..7c0f09d9 100644
  import { findReplyTarget } from './bot-group-natural-reply-target'
  import {
    coolDownSpeaker,
-@@ -62,13 +63,18 @@ function speakerOutcomes(run: NaturalCycleRun): SpeakerOutcomes {
+@@ -62,13 +63,22 @@ function speakerOutcomes(run: NaturalCycleRun): SpeakerOutcomes {
   *  to bids at once. */
  async function takeReplyTarget(run: NaturalCycleRun, room: BotGroup): Promise<void> {
    const { cycle, roomState, env } = run
@@ -172,10 +172,15 @@ index 4370445f..7c0f09d9 100644
      cycle.humanMessageText,
 -    roomNamed(room, bots),
 +    roomNamed(room, bots).filter(({ id }) => id !== cycle.opener?.turn.botId),
-     cycle.humanMessageText.trimStart().startsWith('>') ? await loadRecentMessages(run) : []
+-    cycle.humanMessageText.trimStart().startsWith('>') ? await loadRecentMessages(run) : []
++    cycle.humanMessageText.trimStart().startsWith('>')
++      ? (await loadRecentMessages(run)).filter(
++          ({ id }) => id !== (cycle.opener?.turn.operationId ?? cycle.rootMessageId)
++        )
++      : []
    )
    if (!target || target.botIds.some((id) => !room.members.some(({ botId }) => botId === id))) {
-@@ -92,12 +98,15 @@ export async function startCycle(run: NaturalCycleRun): Promise<void> {
+@@ -92,12 +102,15 @@ export async function startCycle(run: NaturalCycleRun): Promise<void> {
      finishCycle(run)
      return
    }
@@ -192,7 +197,7 @@ index 4370445f..7c0f09d9 100644
      await advanceCycle(run)
      return
    }
-@@ -106,9 +115,11 @@ export async function startCycle(run: NaturalCycleRun): Promise<void> {
+@@ -106,9 +119,11 @@ export async function startCycle(run: NaturalCycleRun): Promise<void> {
  
  async function openBidding(run: NaturalCycleRun, room: BotGroup): Promise<void> {
    const { cycle, roomState, env } = run
@@ -205,7 +210,7 @@ index 4370445f..7c0f09d9 100644
    )
    if (!isCycleCurrent(run)) {
      return
-@@ -132,6 +143,9 @@ async function openBidding(run: NaturalCycleRun, room: BotGroup): Promise<void>
+@@ -132,6 +147,9 @@ async function openBidding(run: NaturalCycleRun, room: BotGroup): Promise<void>
      return
    }
    applyBidOutcomes(cycle, outcomes, 'initial')
@@ -215,7 +220,7 @@ index 4370445f..7c0f09d9 100644
    await advanceCycle(run)
  }
  
-@@ -265,6 +279,11 @@ async function advanceCycle(run: NaturalCycleRun): Promise<void> {
+@@ -265,6 +283,11 @@ async function advanceCycle(run: NaturalCycleRun): Promise<void> {
      finishCycle(run)
      return
    }

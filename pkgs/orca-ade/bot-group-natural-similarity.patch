@@ -3,7 +3,7 @@ new file mode 100644
 index 00000000..686b1eef
 --- /dev/null
 +++ b/src/main/bots/bot-group-natural-similarity.ts
-@@ -0,0 +1,179 @@
+@@ -0,0 +1,201 @@
 +/** Words that carry no point of their own: grammar, framing and what any suggestion says. */
 +const LIGHT_WORDS = new Set(
 +  (
@@ -37,7 +37,7 @@ index 00000000..686b1eef
 +const ALIKE_SHARE = 0.6
 +const MIN_RELATED_STEMS = 2
 +/** Words far apart in a long reply don't add up to one point. */
-+const PASSAGE_SENTENCES = [1, 2, 3]
++const MAX_PASSAGE_SENTENCES = 3
 +const MAX_SENTENCES = 400
 +
 +type Passage = {
@@ -85,66 +85,87 @@ index 00000000..686b1eef
 +  return { words, stems: new Set(words.flatMap((word) => stemIn(word) ?? [])) }
 +}
 +
-+function passagesOf(text: string): Passage[] {
++function* passagesOf(text: string): Generator<Passage> {
 +  const sentences = text
-+    .split(/(?<=[.!?])\s+|\n+/)
-+    .slice(0, MAX_SENTENCES)
++    .split(/(?<=[.!?])\s+|\n+/, MAX_SENTENCES)
 +    .map(wordsOf)
 +    .filter((words) => words.length > 0)
-+  return sentences.flatMap((_, start) =>
-+    PASSAGE_SENTENCES.filter((count) => start + count <= sentences.length).map((count) =>
-+      passageOf(sentences.slice(start, start + count).flat())
-+    )
-+  )
++    .map(passageOf)
++  for (const [start, sentence] of sentences.entries()) {
++    yield sentence
++    const words = [...sentence.words]
++    const stems = new Set(sentence.stems)
++    for (let offset = 1; offset < MAX_PASSAGE_SENTENCES; offset++) {
++      const next = sentences[start + offset]
++      if (!next) break
++      for (const word of next.words) words.push(word)
++      for (const stem of next.stems) stems.add(stem)
++      yield { words, stems }
++    }
++  }
 +}
 +
 +function sharedStems(left: Passage, right: Passage): number {
-+  return [...left.stems].filter((stem) => right.stems.has(stem)).length
++  const [small, large] = left.stems.size <= right.stems.size ? [left, right] : [right, left]
++  let count = 0
++  for (const stem of small.stems) {
++    if (large.stems.has(stem)) count++
++  }
++  return count
 +}
 +
 +const has = (passage: Passage, set: ReadonlySet<string>) =>
 +  passage.words.some((word) => set.has(word))
 +
-+function sidesOf(words: readonly string[], at: number) {
-+  const stems = (side: readonly string[]) => side.flatMap((word) => stemIn(word) ?? [])
-+  return { before: stems(words.slice(0, at)), after: stems(words.slice(at + 1)) }
-+}
-+
-+const holds = (side: readonly string[], stem: string | undefined) =>
-+  stem === undefined || side.includes(stem)
-+
-+/** Whether each "than", "before" or "over" in `statement` has the same words on the same sides. */
-+function keepsDirections(statement: Passage, passage: Passage): boolean {
-+  return statement.words.every((word, at) => {
-+    if (!DIRECTIONS.has(word)) {
-+      return true
++/** A direction must fall after the first occurrence of the left stem and before the last
++ *  occurrence of the right. Index those bounds once, even for a post full of comparisons. */
++function keepsDirection(statement: Passage, passage: Passage, direction: string): boolean {
++  const first = new Map<string, number>()
++  const preceding = new Map<string, number>()
++  let last = -1
++  for (const [index, word] of passage.words.entries()) {
++    if (word === direction) last = index
++    const stem = stemIn(word)
++    if (stem !== null) {
++      if (!first.has(stem)) first.set(stem, index)
++      preceding.set(stem, last)
 +    }
-+    const { before, after } = sidesOf(statement.words, at)
-+    return passage.words.some((other, index) => {
-+      const sides = other === word ? sidesOf(passage.words, index) : null
-+      return sides !== null && holds(sides.before, before.at(-1)) && holds(sides.after, after[0])
-+    })
-+  })
++  }
++
++  let left = -1
++  let pending = false
++  for (const word of statement.words) {
++    if (word === direction) pending = true
++    const stem = stemIn(word)
++    if (stem === null) continue
++    if (pending && (preceding.get(stem) ?? -1) <= left) return false
++    pending = false
++    left = first.get(stem) ?? Infinity
++  }
++  return !pending || last > left
 +}
 +
 +/** Whether a disagreement, a denial or an exception sets the two apart. */
 +function takesAnotherSide(statement: Passage, passage: Passage): boolean {
 +  return (
 +    has(statement, NEGATIONS) !== has(passage, NEGATIONS) ||
-+    statement.words.some((word) => CONTRASTS.has(word) && !passage.words.includes(word)) ||
-+    !keepsDirections(statement, passage)
++    [...CONTRASTS].some((word) => statement.words.includes(word) && !passage.words.includes(word)) ||
++    [...DIRECTIONS].some(
++      (word) => statement.words.includes(word) && !keepsDirection(statement, passage, word)
++    )
 +  )
 +}
 +
 +/** Share, 0 to 1, of a statement's own words that one passage of `source` has. */
 +export function wordCoverage(source: string, statement: string): number {
 +  const said = passageOf(wordsOf(statement))
-+  return said.stems.size === 0
-+    ? 0
-+    : Math.max(
-+        0,
-+        ...passagesOf(source).map((passage) => sharedStems(said, passage) / said.stems.size)
-+      )
++  if (said.stems.size === 0) return 0
++  let best = 0
++  for (const passage of passagesOf(source)) {
++    best = Math.max(best, sharedStems(said, passage))
++    if (best === said.stems.size) return 1
++  }
++  return best / said.stems.size
 +}
 +
 +/** Whether one passage of `source` already makes the point of `statement`, in any order and
@@ -152,13 +173,13 @@ index 00000000..686b1eef
 + *  like that, and only a model can tell them apart. */
 +export function alreadySaid(source: string, statement: string): boolean {
 +  const said = passageOf(wordsOf(statement))
-+  return (
-+    said.stems.size >= MIN_STATEMENT_STEMS &&
-+    passagesOf(source).some(
-+      (passage) =>
-+        sharedStems(said, passage) === said.stems.size && !takesAnotherSide(said, passage)
-+    )
-+  )
++  if (said.stems.size < MIN_STATEMENT_STEMS) return false
++  for (const passage of passagesOf(source)) {
++    if (sharedStems(said, passage) === said.stems.size && !takesAnotherSide(said, passage)) {
++      return true
++    }
++  }
++  return false
 +}
 +
 +/** Whether two short proposals look like the same point. A guess, so only good for choosing which
@@ -177,18 +198,19 @@ index 00000000..686b1eef
 +/** Whether some passage of `text` is about what `statement` is about. */
 +export function isRelated(text: string, statement: string): boolean {
 +  const said = passageOf(wordsOf(statement))
-+  return passagesOf(text).some((passage) => {
++  for (const passage of passagesOf(text)) {
 +    const shared = sharedStems(said, passage)
 +    const smaller = Math.min(said.stems.size, passage.stems.size)
-+    return shared >= MIN_RELATED_STEMS || (shared === 1 && smaller <= 2)
-+  })
++    if (shared >= MIN_RELATED_STEMS || (shared === 1 && smaller <= 2)) return true
++  }
++  return false
 +}
 diff --git a/src/main/bots/nix-bot-group-natural-similarity.test.ts b/src/main/bots/nix-bot-group-natural-similarity.test.ts
 new file mode 100644
 index 00000000..b976babc
 --- /dev/null
 +++ b/src/main/bots/nix-bot-group-natural-similarity.test.ts
-@@ -0,0 +1,75 @@
+@@ -0,0 +1,84 @@
 +import { describe, expect, it } from 'vitest'
 +import { alreadySaid, isRelated, looksAlike, wordCoverage } from './bot-group-natural-similarity'
 +
@@ -220,6 +242,15 @@ index 00000000..b976babc
 +    ['it is empty', '']
 +  ])('leaves it to the bidder when %s', (_label, point) => {
 +    expect(alreadySaid(REPLY, point)).toBe(false)
++  })
++
++  it('checks repeated directions in one long sentence without swapping the sides', () => {
++    const post = 'Redis is faster than Postgres for session lookups '.repeat(3000)
++    const reversed = 'Postgres is faster than Redis for session lookups.'
++    expect(alreadySaid(post, post)).toBe(true)
++    expect(alreadySaid('Postgres ' + 'faster than '.repeat(8000) + 'Redis session lookups', reversed)).toBe(true)
++    expect(alreadySaid('Redis ' + 'faster than '.repeat(8000) + 'Postgres session lookups', reversed)).toBe(false)
++    expect(isRelated(post, reversed)).toBe(true)
 +  })
 +
 +  it('has nothing to compare in an empty reply', () => {

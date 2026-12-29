@@ -320,7 +320,7 @@ new file mode 100644
 index 00000000..f5819ea3
 --- /dev/null
 +++ b/src/main/bots/nix-bot-group-natural-reply-target.test.ts
-@@ -0,0 +1,183 @@
+@@ -0,0 +1,194 @@
 +import { afterEach, describe, expect, it, vi } from 'vitest'
 +import type { NaturalMemberSessions } from './bot-group-natural-availability'
 +import { ALWAYS_AVAILABLE_SESSIONS } from './bot-group-natural-availability'
@@ -433,6 +433,17 @@ index 00000000..f5819ea3
 +})
 +
 +describe('taking a clear reply target without bids', () => {
++  it('routes a quote in a saved post to the bot that said it', async () => {
++    const { harness, asked } = room()
++    await harness.sendHuman('Birch, can you check the port?')
++    await harness.groups.natural.whenIdle(harness.groupId)
++    await harness.settleDelivery(mockHost.deliveries[0]!, { replyText: 'Restart the listener first.' })
++    await harness.sendHuman('> Restart the listener first.\n\nWhy?')
++    await harness.groups.natural.whenIdle(harness.groupId)
++    expect(speakers(harness)).toEqual(['Birch', 'Birch'])
++    expect(asked).toEqual([])
++  })
++
 +  it('gives the named member the turn and asks nobody to bid', async () => {
 +    const { harness, asked } = room()
 +    await harness.sendHuman('Birch, can you check the port?')
