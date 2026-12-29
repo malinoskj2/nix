@@ -99,6 +99,7 @@
   makeWrapper,
   man-db,
   markdown-to-pdf,
+  mcp-lazy,
   media-gallery,
   media-transcribe,
   qwen-prompt,
@@ -295,7 +296,25 @@ let
     text = builtins.readFile ./playwright/playwright-mcp.sh;
   };
 
+  lazyPlaywrightMcp = lib.getExe (
+    mcp-lazy.wrap {
+      name = "playwright-mcp";
+      command = lib.getExe playwrightMcp;
+      args = [
+        "--output-dir"
+        "/tmp/playwright-mcp"
+      ];
+    }
+  );
+
   signupMcp = signup-browser.override { chrome = signupChrome; };
+
+  lazySignupMcp = lib.getExe (
+    mcp-lazy.wrap {
+      name = "signup-mcp";
+      command = lib.getExe signupMcp;
+    }
+  );
 
   claudePlugin =
     let
@@ -303,14 +322,8 @@ let
       mcp = writeText "mcp.json" (
         builtins.toJSON {
           mcpServers = {
-            signup.command = lib.getExe signupMcp;
-            playwright = {
-              command = lib.getExe playwrightMcp;
-              args = [
-                "--output-dir"
-                "/tmp/playwright-mcp"
-              ];
-            };
+            signup.command = lazySignupMcp;
+            playwright.command = lazyPlaywrightMcp;
           }
           // lib.optionalAttrs full (
             arxiv.stdio
@@ -378,15 +391,11 @@ let
       mcp.servers = {
         signup = {
           type = "local";
-          command = [ (lib.getExe signupMcp) ];
+          command = [ lazySignupMcp ];
         };
         playwright = {
           type = "local";
-          command = [
-            (lib.getExe playwrightMcp)
-            "--output-dir"
-            "/tmp/playwright-mcp"
-          ];
+          command = [ lazyPlaywrightMcp ];
         };
         unreal-mcp = {
           type = "remote";

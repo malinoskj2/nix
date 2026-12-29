@@ -30,7 +30,12 @@ let
       command = lib.getExe pyghidra-mcp;
     }
   );
-  radare2 = lib.getExe r2mcp;
+  radare2 = lib.getExe (
+    mcp-lazy.wrap {
+      name = "radare2-mcp";
+      command = lib.getExe r2mcp;
+    }
+  );
   zwordCommand = writeShellApplication {
     name = "zword-server";
     runtimeInputs = [ coreutils ];

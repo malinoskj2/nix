@@ -88,9 +88,10 @@ let
         "''${runtimeMounts[@]}" --bind-fd "$workspaceFd" "$workspace" --remount-ro / --chdir "$workspace" \
         -- ${lib.escapeShellArgs ([ server.command ] ++ server.args)}
     '';
-  servers =
+  servers = lib.mapAttrs artcraft.lazy (
     lib.mapAttrs (workspaceServer false) artcraft.rootedStdio
-    // lib.mapAttrs (workspaceServer true) artcraft.unrootedStdio;
+    // lib.mapAttrs (workspaceServer true) artcraft.unrootedStdio
+  );
 in
 {
   home.packages = artcraft.packages;

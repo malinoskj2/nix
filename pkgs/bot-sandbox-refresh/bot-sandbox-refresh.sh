@@ -162,9 +162,13 @@ agent_service() {
     .arxiv-mcp-serv) [[ $args =~ ^${store}python3-[^/\ ]+/bin/python3\.[0-9]+\ ${store}arxiv-mcp-server-[^/\ ]+/bin/\.arxiv-mcp-server-wrapped( |$) ]] && echo mcp ;;
     *craft-cli) [[ $args =~ ^${store}([a-z]+craft)-[^/\ ]+/bin/([a-z]+craft)-cli\ mcp( |$) && ${BASH_REMATCH[1]} == "${BASH_REMATCH[2]}" ]] && echo mcp ;;
     r2mcp) [[ $args =~ ^${store}r2mcp-[^/\ ]+/bin/r2mcp$ ]] && echo mcp ;;
+    mcp-lazy) [[ $args =~ ^${store}mcp-lazy-[^/\ ]+/bin/mcp-lazy\ --manifest\ ${store}[a-z0-9-]+-lazy/share/mcp-lazy/[a-z0-9-]+\.json\ --\ ${store}[^\ ]+(\ [^\ ]+)*$ ]] && echo lazy ;;
     node | MainThread)
       if [[ $args =~ ^${store}nodejs-[^/\ ]+/bin/node\ ${store}playwright-mcp-[^/\ ]+/ ]]; then
         echo browser
+      elif [[ $args =~ ^${store}nodejs-[^/\ ]+/bin/node\ --\ ${store}agent-sandbox-node-[^/\ ]+/lib/agent-sandbox/dist/mcp-lazy-http\.js\  ]]; then
+        echo mcp
+      # Sandboxes from before mcp-lazy was a binary.
       elif [[ $args =~ ^${store}nodejs-[^/\ ]+/bin/node\ ${store}mcp-lazy/lib/mcp-lazy\.mjs\ --manifest\ ${store}[a-z0-9-]+-lazy/share/mcp-lazy/[a-z0-9-]+\.json\ --\ ${store}[^\ ]+(\ [^\ ]+)*$ ]]; then
         echo lazy
       fi
@@ -173,8 +177,22 @@ agent_service() {
   return 0
 }
 
-is_lazy_server() {
-  [[ $1 =~ ^(node|MainThread)$ && $2 =~ ^${store}nodejs-[^/\ ]+/bin/node\ ${store}rea-[^/\ ]+/lib/node_modules/rea-agents/scripts/rea\.mjs\ mcp$ ]]
+# Prints the role of a server that mcp-lazy started on first use, or nothing for one that
+# holds more than the next session starts again, such as a sign-up browser, a 3D engine's open
+# models or a goal plan.
+lazy_server() {
+  local comm=$1 args=$2 role
+  case $comm in
+    *)
+      if [[ $comm =~ ^(node|MainThread)$ && $args =~ ^${store}nodejs-[^/\ ]+/bin/node\ ${store}rea-[^/\ ]+/lib/node_modules/rea-agents/scripts/rea\.mjs\ mcp$ ]]; then
+        echo mcp
+        return
+      fi
+      role=$(agent_service "$comm" "$args")
+      [[ $role == @(mcp|browser) ]] && echo "$role"
+      ;;
+  esac
+  return 0
 }
 
 # The sccache server a build leaves behind (SCCACHE_START_SERVER re-runs the binary with
@@ -185,7 +203,7 @@ is_idle_sccache() {
 
 # Chromium's processes under the Playwright MCP server.
 is_browser() {
-  [[ $1 =~ ^(\.?chromium(-wrapp)?|chrome|chrome_crashpad|headless_shell|\.headless_shell)$ ]]
+  [[ $1 =~ ^(\.?chromium(-wrapp)?|chrome|\.chrome-wrapped|chrome_crashpad|headless_shell|\.headless_shell)$ ]]
 }
 
 is_display_service() {
@@ -303,8 +321,8 @@ container_work() {
         ;;
       socat) [[ $comm == socat && $args == "${cmdline[${parent[$pid]}]}" ]] && role[$pid]=socat ;;
       browser) is_browser "$comm" && role[$pid]=browser ;;
-      # The server mcp-lazy started on first use; whatever that server runs in turn is work.
-      lazy) is_lazy_server "$comm" "$args" && role[$pid]=mcp ;;
+      # Whatever a started server runs in turn is work, except Playwright's browser.
+      lazy) role[$pid]=$(lazy_server "$comm" "$args") ;;
     esac
     if [[ -z ${role[$pid]:-} ]]; then
       echo "a background job or server ($comm)"

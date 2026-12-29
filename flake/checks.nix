@@ -189,6 +189,7 @@
             secrets-unlock = self'.packages.secret.tests.unlock;
             secrets-agents = self'.packages.secret.tests.agents;
             worktree-closeout = self'.packages.worktree-closeout.tests.closeout;
+            mcp-lazy = self'.packages.mcp-lazy.tests.protocol;
             tmp-sweep = self'.packages.tmp-sweep.tests.sweep;
             main-checkout-report = self'.packages.main-checkout-report.tests.report;
             orca-patch-report = self'.packages.orca-patch-report.tests.report;

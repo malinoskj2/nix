@@ -81,10 +81,14 @@ const playwrightMcp =
   "/nix/store/i5xkpkvsj3s2j4wdhzilsy20mi8kqgic-playwright-mcp-0.0.69/lib/node_modules/cli.js";
 const node = "/nix/store/709kghqbswlhrfshjmrh9sn566gjbwdd-nodejs-24.22.1/bin/node";
 const lazyMcp = (server: string, command: string) =>
+  `/nix/store/z4c1hvd7m0q6x9s2jnkb5r8wfpla3yig-mcp-lazy-1.0.0/bin/mcp-lazy ` +
+  `--manifest /nix/store/ra0jr47irlrbnpmjwglkvlp8s1p2bijy-${server}-lazy/share/mcp-lazy/${server}.json -- ${command}`;
+const nodeLazyMcp = (server: string, command: string) =>
   `${node} /nix/store/yxjn755qcybdgzc11d300jsm4bpmg61i-mcp-lazy/lib/mcp-lazy.mjs ` +
   `--manifest /nix/store/ra0jr47irlrbnpmjwglkvlp8s1p2bijy-${server}-lazy/share/mcp-lazy/${server}.json -- ${command}`;
 const reaCommand = "/nix/store/s473m1qi0qyxw6q1bi5dx27676v01q3w-rea-7.1.0/bin/rea mcp";
 const reaServer = `${node} /nix/store/s473m1qi0qyxw6q1bi5dx27676v01q3w-rea-7.1.0/lib/node_modules/rea-agents/scripts/rea.mjs mcp`;
+const scultaServer = "/nix/store/c226zlnjwgd41hmjljkpfa5rfiz6jpar-sculta-0.4.6-unstable-2026-12-12/bin/sculta-mcp";
 const doryProxy = "socat TCP-LISTEN:8744,bind=127.0.0.1,fork,reuseaddr UNIX-CONNECT:/run/dory2/http.sock";
 const idleSandbox = [
   "100 50 docker-init /sbin/docker-init -- agent-sandbox-entrypoint claude",
@@ -104,9 +108,19 @@ const idleSandbox = [
   "108 101 .arxiv-mcp-serv /nix/store/kp6p38x6zb21n7gdlnp9nsm2aagq7sg2-python3-3.13.17/bin/python3.13 " +
     "/nix/store/acsapylnkpwpy3ydkjqrcd609g0y13zv-arxiv-mcp-server-0.8.2/bin/.arxiv-mcp-server-wrapped --storage-path x",
   "114 101 r2mcp /nix/store/q6iji3qhjp90jhq9lrfasjrfk7zw05sa-r2mcp-1.9.0/bin/r2mcp",
-  `115 101 MainThread ${lazyMcp("rea-mcp", reaCommand)}`,
+  `115 101 MainThread ${nodeLazyMcp("rea-mcp", reaCommand)}`,
   `116 115 MainThread ${reaServer}`,
-  `117 101 MainThread ${lazyMcp("ghidra-mcp", "/nix/store/cb9w47fl0sh7qhfd1dfiix5md90hgj0i-pyghidra-mcp-0.3.0/bin/ghidra-mcp")}`,
+  `117 101 MainThread ${nodeLazyMcp("ghidra-mcp", "/nix/store/cb9w47fl0sh7qhfd1dfiix5md90hgj0i-pyghidra-mcp-0.3.0/bin/ghidra-mcp")}`,
+  `200 101 mcp-lazy ${lazyMcp("ghidra-mcp", "/nix/store/cb9w47fl0sh7qhfd1dfiix5md90hgj0i-pyghidra-mcp-0.3.0/bin/ghidra-mcp")}`,
+  `201 101 mcp-lazy ${lazyMcp("rea-mcp", reaCommand)}`,
+  `202 201 MainThread ${reaServer}`,
+  `203 101 mcp-lazy ${lazyMcp("playwright-mcp", "/nix/store/1c1lhqz2zfa2dvkz2f0f3aqkqs5d2v6m-agent-sandbox-playwright-mcp/bin/agent-sandbox-playwright-mcp")}`,
+  `204 203 MainThread ${playwrightMcp}`,
+  "205 204 .chrome-wrapped /nix/store/cpvylaab8pqfyrfs4b18h44swfxshsns-playwright-browsers/chromium-1248/chrome-linux64/chrome --headless",
+  `206 101 mcp-lazy ${lazyMcp("sculta-mcp", scultaServer)}`,
+  `208 101 mcp-lazy ${lazyMcp("rootcause-mcp", "/nix/store/29mrrs8w07fmp1pvc8y4jzssx2qs4l7c-rootcause-0.1.0-unstable-2026-12-10/bin/rootcause mcp")}`,
+  `210 101 MainThread ${node} -- /nix/store/sy3dzc9kyyla9iswhrsycb34mf57x6jp-agent-sandbox-node-0.1.0/lib/agent-sandbox/dist/mcp-lazy-http.js ` +
+    "--name unreal-mcp --url http://127.0.0.1:8000/mcp",
   "120 100 dbus-daemon dbus-daemon --session",
   "130 100 sway sway",
   "131 130 .swaybg-wrapped swaybg -o HEADLESS-1",
@@ -226,7 +240,13 @@ for (const [what, extra, reason] of [
   ["an r2mcp with another invocation", ["195 101 r2mcp /tmp/r2mcp --listen 9000"], /keeping elma's notice \(a background job or server \(r2mcp\)\)/],
   ["a process under a started lazy MCP server", ["195 116 java java -jar ghidra.jar"], /keeping elma's notice \(a background job or server \(java\)\)/],
   ["an unknown server under mcp-lazy", ["195 117 MainThread node /tmp/server.js"], /keeping elma's notice \(a background job or server \(MainThread\)\)/],
-  ["mcp-lazy wrapping a script outside the store", [`195 101 MainThread ${lazyMcp("x", "/tmp/server.sh")}`], /keeping elma's notice \(a background job or server \(MainThread\)\)/],
+  ["mcp-lazy wrapping a script outside the store", [`195 101 MainThread ${nodeLazyMcp("x", "/tmp/server.sh")}`], /keeping elma's notice \(a background job or server \(MainThread\)\)/],
+  ["an unknown server under the mcp-lazy binary", ["195 200 python3 python3 /tmp/server.py"], /keeping elma's notice \(a background job or server \(python3\)\)/],
+  ["the mcp-lazy binary wrapping a script outside the store", [`195 101 mcp-lazy ${lazyMcp("x", "/tmp/server.sh")}`], /keeping elma's notice \(a background job or server \(mcp-lazy\)\)/],
+  ["an mcp-lazy outside the store", ["195 101 mcp-lazy /tmp/mcp-lazy --manifest /tmp/x.json -- /tmp/server.sh"], /keeping elma's notice \(a background job or server \(mcp-lazy\)\)/],
+  ["a started Sculta, which may hold a model", [`207 206 sculta-mcp ${scultaServer}`], /keeping elma's notice \(a background job or server \(sculta-mcp\)\)/],
+  ["a started RootCause, which may hold a world", ["209 208 .rootcause-wrap /nix/store/29mrrs8w07fmp1pvc8y4jzssx2qs4l7c-rootcause-0.1.0-unstable-2026-12-10/bin/rootcause mcp"], /keeping elma's notice \(a background job or server \(\.rootcause-wrap\)\)/],
+  ["a started sign-up browser", [`195 200 MainThread node /nix/store/gmk5gqbmn6vrzl7sccbp8yn8rbn51y3v-lock-proxy.mjs /home/x/.lock`], /keeping elma's notice \(a background job or server \(MainThread\)\)/],
   ["an unknown node under an MCP-like name", ["190 101 MainThread node /tmp/server.js"], /keeping elma's notice \(a background job or server \(MainThread\)\)/],
 ] as const) {
   test(`${what} still gets the notice`, async (t) => {

@@ -5,15 +5,26 @@
   ...
 }:
 let
-  playwrightArgs = [
-    "--headless"
-    "--output-dir"
-    "${config.xdg.cacheHome}/playwright-mcp"
-  ];
+  playwrightMcp = lib.getExe (
+    pkgs.mcp-lazy.wrap {
+      name = "playwright-mcp";
+      command = lib.getExe pkgs.playwright-mcp;
+      args = [
+        "--headless"
+        "--output-dir"
+        "${config.xdg.cacheHome}/playwright-mcp"
+      ];
+    }
+  );
   # Secret-free sign-ins (SSO, magic links, human takeover) run in headed real
   # Chrome through Patchright, not the headless Playwright Chromium below.
   # Accounts with a bot-held password or TOTP go through agent-vault.
-  signupMcp = pkgs.signup-browser;
+  signupMcp = lib.getExe (
+    pkgs.mcp-lazy.wrap {
+      name = "signup-mcp";
+      command = lib.getExe pkgs.signup-browser;
+    }
+  );
 in
 {
   imports = [ ../dev-bin.nix ];
@@ -37,18 +48,17 @@ in
   };
 
   programs.claude-code.mcpServers.playwright = {
-    command = lib.getExe pkgs.playwright-mcp;
-    args = playwrightArgs;
+    command = playwrightMcp;
   };
   programs.claude-code.mcpServers.signup = {
-    command = lib.getExe signupMcp;
+    command = signupMcp;
   };
   programs.opencode.settings.mcp.servers.signup = {
     type = "local";
-    command = [ (lib.getExe signupMcp) ];
+    command = [ signupMcp ];
   };
   programs.opencode.settings.mcp.servers.playwright = {
     type = "local";
-    command = [ (lib.getExe pkgs.playwright-mcp) ] ++ playwrightArgs;
+    command = [ playwrightMcp ];
   };
 }

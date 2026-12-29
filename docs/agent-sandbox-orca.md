@@ -178,9 +178,12 @@ to a bot waiting on the sender's answer, is logged with Orca's error and
 skipped. MCP servers count as the sandbox's own even when they hold state, such
 as the binaries r2mcp or a started REA has open, the craft apps' documents or
 the Playwright server's browser: an idle bot's session starts them again, and a
-notice for each would wake every idle bot that used one. A new service the entrypoint starts, or a
-new MCP server every session runs, has to be added to the refresher's list of
-the sandbox's own processes, or every idle bot gets a notice. The message lists the
+notice for each would wake every idle bot that used one. A sign-up browser, a
+goal plan, a Ghidra server or a 3D engine (Sculta, Hullyeah, BoneDry, Jolteon or
+RootCause) that a session has started still causes the note.
+A new service the entrypoint starts, or a new MCP server, has to be added to the
+refresher's list of the sandbox's own processes, or an idle bot that runs it gets
+a notice. The message lists the
 usual preview URLs if the refresher can confirm all five ports are free.
 Otherwise, it points to `AGENT_PREVIEW_URL_*` in the new session.
 

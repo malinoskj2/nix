@@ -1,7 +1,11 @@
-{ lib, sculta-engines }:
+{
+  lib,
+  mcp-lazy,
+  sculta-engines,
+}:
 let
   inherit (sculta-engines) engines goalPlanner;
-  stdio = {
+  servers = {
     sculta.command = lib.getExe' engines.sculta "sculta-mcp";
     hullyeah.command = lib.getExe' engines.hullyeah "hullyeah-mcp";
     bonedry = {
@@ -15,6 +19,11 @@ let
     };
     goal-planner.command = lib.getExe goalPlanner;
   };
+  # Codex's config.toml merges these settings, so an empty list replaces arguments saved there.
+  stdio = lib.mapAttrs (name: server: {
+    command = lib.getExe (mcp-lazy.wrap (server // { name = "${name}-mcp"; }));
+    args = [ ];
+  }) servers;
   # CPU path tracing, world generation and multi-engine plans outlast Codex's 60-second default.
   timeoutSec = 600;
 in
@@ -25,7 +34,7 @@ in
 
   opencode = lib.mapAttrs (_: server: {
     type = "local";
-    command = [ server.command ] ++ server.args or [ ];
+    command = [ server.command ];
     timeout.execution = timeoutSec * 1000;
   }) stdio;
 }

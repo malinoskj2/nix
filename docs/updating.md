@@ -1342,12 +1342,23 @@ Treat a bump as a hardware change and test it on the device.
   `balanced-match` entries, Frida's version, and the bundled addon directories.
   Run `rea doctor --json` (every `ghidra-*` check passes) and, over MCP,
   `open_binary` and `procedure_pseudo_code` on a small binary.
-- **mcp-lazy.** [`pkgs/mcp-lazy/`](../pkgs/mcp-lazy) fronts the REA,
-  pyghidra-mcp and Zword stdio servers. It answers
+- **mcp-lazy.** [`pkgs/mcp-lazy/`](../pkgs/mcp-lazy) is a small Rust program that
+  fronts every stdio MCP server Nix configures for Claude Code, Codex, OpenCode
+  and Antigravity, on the host and in the agent sandbox. It answers
   `initialize`, `ping` and the tool, prompt and resource listings from a
   capture its `wrap` takes while building, and starts the real server on the
-  first operation. A new release of each server is captured on the next
-  build, with the environment `wrap` also sets at runtime.
+  first operation. The server then stays up until the session ends, except
+  Zword, which exits when idle by itself. A new release of each server is
+  captured on the next build, with the environment `wrap` also sets at runtime.
+  `wrap` fails the build when a server doesn't start there or lists no tools.
+  A server whose launcher can't run in the build, such as the craft apps' on the
+  host, names the command behind it in `capture`. Once a server runs, mcp-lazy
+  compares its lists with the capture and sends `list_changed` when they differ.
+  To update its crates, change `Cargo.toml` and `Cargo.lock`, then build
+  `'.#mcp-lazy.tests.protocol'` and `'.#worktree-closeout.tests.closeout'`,
+  which also runs it. [`bot-sandbox-refresh`](../pkgs/bot-sandbox-refresh)
+  recognizes mcp-lazy and the servers behind it by their command lines, so
+  follow a renamed server there.
 - **pyghidra-mcp.** [`pkgs/pyghidra-mcp/`](../pkgs/pyghidra-mcp) is the
   `ghidra` MCP server for Claude Code, Codex and OpenCode on the host and in
   the agent sandbox, run over stdio by its `ghidra-mcp` launcher. It shares
@@ -1377,7 +1388,7 @@ Treat a bump as a hardware change and test it on the device.
   calls, background jobs and attached clients before exiting. Confirm that
   discovery alone starts no server, then import a sample and list it again
   over the same connection after the idle exit. The proxy never resends a
-  call whose outcome is unknown.
+  call whose outcome is unknown, and resends one that Zword never read once.
 - **Sculta and its sister engines.** [`pkgs/sculta-engines/`](../pkgs/sculta-engines)
   builds Sculta, Hullyeah, BoneDry, Jolteon and RootCause from source, each at
   one wrong-nebula commit, plus Sculta's Python goal planner

@@ -1,6 +1,15 @@
-{ arxiv-mcp-server, lib }:
+{
+  arxiv-mcp-server,
+  lib,
+  mcp-lazy,
+}:
 let
-  command = lib.getExe arxiv-mcp-server;
+  command = lib.getExe (
+    mcp-lazy.wrap {
+      name = "arxiv-mcp";
+      command = lib.getExe arxiv-mcp-server;
+    }
+  );
 in
 {
   stdio.arxiv = { inherit command; };

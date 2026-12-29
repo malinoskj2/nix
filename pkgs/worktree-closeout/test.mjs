@@ -18,7 +18,7 @@ const workers = resolve(process.argv[6] ?? fileURLToPath(new URL('./check-worker
 const archive = resolve(process.argv[7] ?? fileURLToPath(new URL('./archive.mjs', import.meta.url)))
 const itemClose = resolve(process.argv[8] ?? fileURLToPath(new URL('../item-close/item-close.sh', import.meta.url)))
 const retry = resolve(process.argv[9] ?? fileURLToPath(new URL('../item-close/retry.sh', import.meta.url)))
-const lazy = resolve(process.argv[10] ?? fileURLToPath(new URL('../mcp-lazy/mcp-lazy.mjs', import.meta.url)))
+const lazy = process.argv[10] ?? 'mcp-lazy'
 const bash = process.env.TEST_BASH ?? execFileSync('bash', ['-c', 'command -v bash'], { encoding: 'utf8' }).trim()
 const git = execFileSync(bash, ['-c', 'command -v git'], { encoding: 'utf8' }).trim()
 const compareBytes = execFileSync(bash, ['-c', 'command -v cmp'], { encoding: 'utf8' }).trim()
@@ -505,7 +505,7 @@ test('an idle Zword client can discover tools without launching a server', t => 
   }))
   const input = ['initialize', 'tools/list', 'ping'].map((method, id) =>
     JSON.stringify({ jsonrpc: '2.0', id, method, params: {} })).join('\n') + '\n'
-  const result = spawnSync(process.execPath, [lazy, '--manifest', manifest, '--', join(dir, 'absent-server')], {
+  const result = spawnSync(lazy, ['--manifest', manifest, '--', join(dir, 'absent-server')], {
     input, encoding: 'utf8', timeout: 5000,
   })
   assert.equal(result.status, 0, result.stderr)
@@ -524,8 +524,8 @@ test('a Zword client releases an unrelated checkout between calls and reopens th
   const manifest = join(home, 'manifest.json')
   const command = ['zword-mcp', '--store', join(home, 'store'), '--import-root', samples,
     '--tools', 'compact', '--idle-shutdown-secs', '2']
-  execFileSync(process.execPath, [lazy, '--capture', manifest, '--', ...command], { env, cwd: '/' })
-  const proxy = spawn(process.execPath, [lazy, '--manifest', manifest, '--', ...command], { env, cwd: '/' })
+  execFileSync(lazy, ['--capture', manifest, '--', ...command], { env, cwd: '/' })
+  const proxy = spawn(lazy, ['--manifest', manifest, '--', ...command], { env, cwd: '/' })
   const closed = once(proxy, 'close')
   let log = ''
   proxy.stderr.on('data', data => { log += data })
