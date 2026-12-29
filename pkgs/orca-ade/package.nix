@@ -46,6 +46,9 @@
   # Bot groups, by ID, whose members give a post's first visible reply from a separate Claude
   # session on this `{ model, effort }`. Every other turn stays in the member's own session.
   claudeFirstReplies ? { },
+  # Bot groups, by ID, whose Natural mode uses any of `firstRefusal`, `overlap`, `deferral` and
+  # `transcriptLinks`. Each is off unless set to true.
+  naturalBehaviors ? { },
   # Native chats in these exact bots' registered homes run these host commands,
   # keyed by bot ID then agent. Project worktrees and terminal agents keep their normal launch policy.
   hostBotCommands ? { },
@@ -299,6 +302,11 @@ stdenv.mkDerivation (finalAttrs: {
     ./bot-group-natural-opener-bar.patch
     ./bot-group-natural-bid-notice.patch
     ./bot-group-natural-waiting-mentions.patch
+    ./bot-group-natural-first-refusal.patch
+    ./bot-group-natural-similarity.patch
+    ./bot-group-natural-overlap.patch
+    ./bot-group-natural-deferral.patch
+    ./bot-group-natural-transcript-links.patch
   ];
 
   postPatch = ''
@@ -333,6 +341,10 @@ stdenv.mkDerivation (finalAttrs: {
     cat > src/shared/nix-group-chat.ts <<'EOF'
     export const nixGroupChatGuidance: string | null = ${builtins.toJSON groupChatGuidance}
     export const nixClaudeFirstReplies: Readonly<Record<string, Readonly<{ model: string; effort: string }>>> = ${builtins.toJSON claudeFirstReplies}
+    EOF
+    cat > src/shared/nix-natural-behaviors.ts <<'EOF'
+    type NaturalBehavior = 'firstRefusal' | 'overlap' | 'deferral' | 'transcriptLinks'
+    export const nixNaturalBehaviors: Readonly<Partial<Record<string, Readonly<Partial<Record<NaturalBehavior, boolean>>>>>> = ${builtins.toJSON naturalBehaviors}
     EOF
     # `orca open` starts a cold GUI through the same launcher as the desktop entry.
     cat > src/cli/runtime/nix-gui-launcher.ts <<'EOF'
@@ -688,6 +700,11 @@ stdenv.mkDerivation (finalAttrs: {
         src/main/bots/nix-bot-group-natural-bid-notice.test.ts \
         src/renderer/src/components/bots/nix-natural-bid-notice.test.tsx \
         src/main/bots/nix-bot-group-natural-waiting-mention.test.ts \
+        src/main/bots/nix-bot-group-natural-first-refusal.test.ts \
+        src/main/bots/nix-bot-group-natural-similarity.test.ts \
+        src/main/bots/nix-bot-group-natural-overlap.test.ts \
+        src/main/bots/nix-bot-group-natural-deferral.test.ts \
+        src/main/bots/nix-bot-group-natural-transcript-links.test.ts \
         src/main/bots/nix-bot-group-first-reply.test.ts \
         src/main/bots/nix-bot-group-first-reply-session.test.ts \
         src/main/bots/groups/nix-bot-group-first-reply-worker.test.ts \

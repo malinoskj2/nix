@@ -15,7 +15,7 @@ let
     stripFrontmatter
     ;
   orca-ade = pkgs.orca-ade.override {
-    inherit (config.orca) nvidiaVideoDecode claudeFirstReplies;
+    inherit (config.orca) nvidiaVideoDecode claudeFirstReplies naturalBehaviors;
     groupChatGuidance = stripFrontmatter (builtins.readFile ../claude/skills/group-chat/SKILL.md);
     hostBotCommands = lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux (
       lib.genAttrs (import ../../../pkgs/agent-sandbox/host-bots.nix) (
@@ -161,6 +161,21 @@ in
     );
     default = { };
     description = "Natural bot groups, by ID, whose members give a post's first visible reply from a separate Claude session on this model and effort, whatever harness each bot uses.";
+  };
+
+  options.orca.naturalBehaviors = lib.mkOption {
+    type = lib.types.attrsOf (
+      lib.types.submodule {
+        options = {
+          firstRefusal = lib.mkEnableOption "giving the member the initial bids agree an untagged post is for the first turn";
+          overlap = lib.mkEnableOption "dropping pending bids that repeat a visible answer";
+          deferral = lib.mkEnableOption "reminding bidders of a useful point that didn't get a turn";
+          transcriptLinks = lib.mkEnableOption "showing bidders whom each message answered and @mentioned";
+        };
+      }
+    );
+    default = { };
+    description = "Natural bot groups, by ID, that try out these additions to the bidding.";
   };
 
   options.orca.codexAccountHomes = lib.mkOption {

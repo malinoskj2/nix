@@ -1069,6 +1069,43 @@ Treat a bump as a hardware change and test it on the device.
   member still pass the floor on after the grace, and a person's own @mention still waits without a
   limit. The wait is kept in memory, so after a restart the card stays queued without a limit. A late
   answer's own @mentions wake nobody. Rebase
+  [`bot-group-natural-first-refusal.patch`](../pkgs/orca-ade/bot-group-natural-first-refusal.patch)
+  after `bot-group-natural-waiting-mentions.patch`. This patch and the four after it are on trial. Each
+  room listed in `orca.naturalBehaviors`, by group ID, turns on `firstRefusal`, `overlap`, `deferral`
+  or `transcriptLinks` for itself, and every other room bids as before. To stop one, set it to false,
+  rebuild and restart Orca. They write no new fields to saved rooms or `PARTICIPATION.md`, so dropping
+  a patch loses nothing. With `firstRefusal`, the member an untagged post is for gets the first turn,
+  if its own bid was accepted. The first bids decide who that is: at least two other members, and two
+  thirds of those with an opinion, must name it with a confidence of 50 or more. A bot's own claim
+  counts only in a room of two. When it passes, can't speak or its turn comes to nothing, the standing
+  bids decide, and it isn't offered again for that post. Reply targets, openers, roundtables and
+  requested counts skip this. It makes no extra call. The `botGroups.naturalCycle` span has
+  `inferredRecipient`, `inferredRecipientWitnesses`, `inferredRecipientOpinions`, `firstRefusal`
+  (`answered`, `unanswered`, `declined` or `unavailable`) and `firstRefusalChangedSpeaker`. Rebase
+  [`bot-group-natural-similarity.patch`](../pkgs/orca-ade/bot-group-natural-similarity.patch)
+  after `bot-group-natural-first-refusal.patch`. It does nothing by itself: it is the word comparison
+  the overlap and deferral patches use, so drop those first. A point counts as already made
+  only when one to three sentences in a row have all its words, in any order and inflection, and no
+  negation, contrast or reversed comparison sets the two apart. A paraphrase still depends on the
+  bidder's own `duplicate`. Rebase
+  [`bot-group-natural-overlap.patch`](../pkgs/orca-ade/bot-group-natural-overlap.patch)
+  after `bot-group-natural-similarity.patch`. With `overlap`, a pending bid whose point a visible reply
+  already makes is dropped without asking its bot again. Of pending bids that look alike, only the
+  strongest is asked again, and the others wait until it is settled. Roundtables and requested counts
+  skip this. The cycle span has `overlapDroppedCount` and `overlapHeldCount`. Rebase
+  [`bot-group-natural-deferral.patch`](../pkgs/orca-ade/bot-group-natural-deferral.patch)
+  after `bot-group-natural-similarity.patch`. With `deferral`, Orca keeps in memory the point of a bid
+  that got no turn, or that only missed the bar. The bot sees it again in its bid on a person's later
+  post about the same thing. Also, when a visible reply comes back to the point of a bot that missed
+  the bar, that bot is asked once more, at most one per post and within the usual budgets. That is the
+  only extra call any of these patches makes. A point is forgotten after 15 minutes, more than two
+  later posts or two reminders, once someone makes it, once its bot gets a turn or lets it go, and on
+  Stop. Nothing is posted or scheduled for it. The cycle span has `heldPointCount`,
+  `heldPointTurnCount`, `heldPointExpiredCount`, `heldPointAnsweredCount` and `heldPointReturned`, and
+  the `botGroups.naturalBid` span has `heldPoint`. Rebase
+  [`bot-group-natural-transcript-links.patch`](../pkgs/orca-ade/bot-group-natural-transcript-links.patch)
+  after `bot-group-natural-waiting-mentions.patch`. With `transcriptLinks`, the recent messages a
+  bidder reads also say whose message each one answered and whom it @mentioned. Rebase
   [`worker-auto-name.patch`](../pkgs/orca-ade/worker-auto-name.patch) after
   `bot-group-natural-reply-request.patch`.
   Source Control AI tokenizes `agentCmdOverrides` without shell expansion, so

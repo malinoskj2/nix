@@ -1,0 +1,486 @@
+diff --git a/src/main/bots/bot-group-natural-cycle.ts b/src/main/bots/bot-group-natural-cycle.ts
+index ed4d9934..849d2b67 100644
+--- a/src/main/bots/bot-group-natural-cycle.ts
++++ b/src/main/bots/bot-group-natural-cycle.ts
+@@ -11,6 +11,7 @@ import {
+ } from './bot-group-natural-bids'
+ import { refusesDirectMention } from './bot-group-natural-availability'
+ import { announceBidding } from './bot-group-natural-bid-notice'
++import { noteFirstRefusalReply, takeFirstRefusal } from './bot-group-natural-first-refusal'
+ import {
+   dispatchBotMentionTurn,
+   dispatchOwnSessionTurn,
+@@ -180,6 +181,7 @@ export async function handleSpeakerSettled(
+   }
+   const { cycle } = run
+   cycle.visibleReplyCount += 1
++  noteFirstRefusalReply(cycle, input.turn.botId)
+   if (input.turn.continuesFirstReply) {
+     cycle.continuedReplyCount += 1
+   }
+@@ -290,7 +292,7 @@ async function advanceCycle(run: NaturalCycleRun): Promise<void> {
+     await openBidding(run, room)
+     return
+   }
+-  let winner = pickNextBidWinner(run, room)
++  let winner = takeFirstRefusal(run, room) ?? pickNextBidWinner(run, room)
+   while (!winner && (await reevaluateStaleCandidates(run, room)) && isCycleCurrent(run)) {
+     winner = pickNextBidWinner(run, room)
+   }
+diff --git a/src/main/bots/bot-group-natural-diagnostics.ts b/src/main/bots/bot-group-natural-diagnostics.ts
+index ebec0a61..f0634d7f 100644
+--- a/src/main/bots/bot-group-natural-diagnostics.ts
++++ b/src/main/bots/bot-group-natural-diagnostics.ts
+@@ -51,6 +51,13 @@ export type NaturalCycleDiagnostic = {
+   /** The post was plainly for one or more members without an @. */
+   readonly replyTarget?: string
+   readonly replyTargetFellBack?: true
++  /** The member the others agreed an untagged post was for, and what came of asking it first. */
++  readonly inferredRecipient?: string
++  readonly inferredRecipientWitnesses?: number
++  readonly inferredRecipientOpinions?: number
++  readonly firstRefusal?: 'answered' | 'unanswered' | 'declined' | 'unavailable'
++  /** Without first refusal, another bid would have won the first turn. */
++  readonly firstRefusalChangedSpeaker?: true
+   readonly decisionCallsUsed: number
+   readonly attemptsUsed: number
+   readonly budgetStop?: string
+@@ -107,6 +114,15 @@ export function recordNaturalCycleDiagnostic(cycle: NaturalCycleState, endReason
+     ...(cycle.opener ? { opener: true } : {}),
+     ...(cycle.replyTarget ? { replyTarget: cycle.replyTarget.kind } : {}),
+     ...(cycle.replyTarget?.fellBack ? { replyTargetFellBack: true } : {}),
++    ...(cycle.firstRefusal
++      ? {
++          inferredRecipient: cycle.firstRefusal.botId,
++          inferredRecipientWitnesses: cycle.firstRefusal.witnesses,
++          inferredRecipientOpinions: cycle.firstRefusal.opinions,
++          firstRefusal: cycle.firstRefusal.outcome,
++          ...(cycle.firstRefusal.changedSpeaker ? { firstRefusalChangedSpeaker: true } : {})
++        }
++      : {}),
+     decisionCallsUsed: cycle.decisionCallsUsed,
+     attemptsUsed: cycle.attemptsUsed,
+     ...(cycle.budgetStop ? { budgetStop: cycle.budgetStop } : {}),
+diff --git a/src/main/bots/bot-group-natural-first-refusal.ts b/src/main/bots/bot-group-natural-first-refusal.ts
+new file mode 100644
+index 00000000..8102a2d6
+--- /dev/null
++++ b/src/main/bots/bot-group-natural-first-refusal.ts
+@@ -0,0 +1,65 @@
++import type { BotGroup } from '../../shared/bots/groups/bot-group'
++import { nixNaturalBehaviors } from '../../shared/nix-natural-behaviors'
++import { canBotTakeNonDirectTurn, isStaleBid, pickNextBidWinner } from './bot-group-natural-bids'
++import { agreedRecipient, type AgreedRecipient } from './bot-group-natural-recipient-agreement'
++import type { NaturalCycleRun, NaturalCycleState } from './bot-group-natural-state'
++
++export type NaturalFirstRefusal = AgreedRecipient & {
++  /** `unanswered` once the member has the turn, until it replies. */
++  readonly outcome: 'answered' | 'unanswered' | 'declined' | 'unavailable'
++  readonly changedSpeaker: boolean
++}
++
++/** The member the initial bids agree an untagged post is for, if it wants the first turn. Offered
++ *  once per post: afterwards, or when it can't or won't answer, the standing bids decide. */
++export function takeFirstRefusal(run: NaturalCycleRun, room: BotGroup): string | null {
++  const { cycle } = run
++  if (
++    nixNaturalBehaviors[cycle.groupId]?.firstRefusal !== true ||
++    cycle.firstRefusal ||
++    cycle.attemptsUsed > 0 ||
++    cycle.replyTarget ||
++    cycle.opener ||
++    cycle.roundtable ||
++    cycle.requestedReplies !== null
++  ) {
++    return null
++  }
++  const agreed = agreedRecipient(
++    [...cycle.candidates.values()].map(({ botId, lastDecision }) => ({
++      botId,
++      decision: lastDecision
++    }))
++  )
++  if (!agreed) {
++    return null
++  }
++  const { botId } = agreed
++  const candidate = cycle.candidates.get(botId)
++  if (!candidate || !canBotTakeNonDirectTurn(run, room, botId)) {
++    cycle.firstRefusal = { ...agreed, outcome: 'unavailable', changedSpeaker: false }
++    return null
++  }
++  if (
++    candidate.status !== 'waiting' ||
++    candidate.lastDecision.intent !== 'answer' ||
++    candidate.bidConsumed ||
++    isStaleBid(cycle, botId)
++  ) {
++    cycle.firstRefusal = { ...agreed, outcome: 'declined', changedSpeaker: false }
++    return null
++  }
++  cycle.firstRefusal = {
++    ...agreed,
++    outcome: 'unanswered',
++    changedSpeaker: pickNextBidWinner(run, room) !== botId
++  }
++  return botId
++}
++
++export function noteFirstRefusalReply(cycle: NaturalCycleState, botId: string): void {
++  const { firstRefusal } = cycle
++  if (firstRefusal?.outcome === 'unanswered' && firstRefusal.botId === botId) {
++    cycle.firstRefusal = { ...firstRefusal, outcome: 'answered' }
++  }
++}
+diff --git a/src/main/bots/bot-group-natural-recipient-agreement.ts b/src/main/bots/bot-group-natural-recipient-agreement.ts
+new file mode 100644
+index 00000000..fefa9a3b
+--- /dev/null
++++ b/src/main/bots/bot-group-natural-recipient-agreement.ts
+@@ -0,0 +1,44 @@
++import type { NaturalParticipationDecision } from './bot-group-natural-contract'
++
++const MIN_WITNESSES = 2
++/** A vote less sure than this says nothing about who the post is for. */
++const MIN_CONFIDENCE = 50
++
++export type RecipientVote = {
++  readonly botId: string
++  readonly decision: Pick<NaturalParticipationDecision, 'recipient' | 'confidence'>
++}
++
++export type AgreedRecipient = {
++  readonly botId: string
++  /** Bidders that said the post is for this member, out of `opinions`. */
++  readonly witnesses: number
++  readonly opinions: number
++}
++
++/** The member at least two thirds of the others say a post is for. A bot's own claim to it proves
++ *  little, since rivals claim the same post equally sure, so it only counts in a room of two. */
++export function agreedRecipient(votes: readonly RecipientVote[]): AgreedRecipient | null {
++  const stated = votes.flatMap(({ botId, decision: { recipient, confidence } }) =>
++    recipient && (confidence ?? 100) >= MIN_CONFIDENCE
++      ? [{ botId, names: recipient.kind === 'bot' ? recipient.botId : null }]
++      : []
++  )
++  for (const named of new Set(stated.map(({ names }) => names))) {
++    if (named === null) {
++      continue
++    }
++    const own = stated.find(({ botId }) => botId === named)
++    if (own && own.names !== null && own.names !== named) {
++      continue
++    }
++    const others = stated.filter(({ botId, names }) => botId !== named && names !== botId)
++    const witnesses = others.filter(({ names }) => names === named).length
++    const enough =
++      witnesses >= MIN_WITNESSES || (votes.length === 2 && witnesses === 1 && own?.names === named)
++    if (enough && witnesses * 3 >= others.length * 2) {
++      return { botId: named, witnesses, opinions: others.length }
++    }
++  }
++  return null
++}
+diff --git a/src/main/bots/bot-group-natural-state.ts b/src/main/bots/bot-group-natural-state.ts
+index 16fc83db..7131329c 100644
+--- a/src/main/bots/bot-group-natural-state.ts
++++ b/src/main/bots/bot-group-natural-state.ts
+@@ -17,6 +17,7 @@ import type {
+ } from './bot-group-natural-policy'
+ import type { NaturalPostRequest } from './bot-group-natural-reply-request'
+ import type { NaturalReplyTarget } from './bot-group-natural-reply-target'
++import type { NaturalFirstRefusal } from './bot-group-natural-first-refusal'
+ import type { NaturalOpener } from './bot-group-natural-opener'
+ import { recordNaturalCycleDiagnostic } from './bot-group-natural-diagnostics'
+ import {
+@@ -135,6 +136,7 @@ export type NaturalCycleState = NaturalPostRequest & {
+   continuedReplyCount: number
+   readonly botMentionQueue: NaturalMentionTarget[]
+   replyTarget?: NaturalReplyTarget
++  firstRefusal?: NaturalFirstRefusal
+   readonly opener?: NaturalOpener
+   biddingOpened?: true
+   readonly candidates: Map<string, NaturalCandidateState>
+diff --git a/src/main/bots/nix-bot-group-natural-first-refusal.test.ts b/src/main/bots/nix-bot-group-natural-first-refusal.test.ts
+new file mode 100644
+index 00000000..ddfa18d2
+--- /dev/null
++++ b/src/main/bots/nix-bot-group-natural-first-refusal.test.ts
+@@ -0,0 +1,276 @@
++import { afterEach, describe, expect, it, vi } from 'vitest'
++import type {
++  NaturalParticipationDecision,
++  NaturalParticipationInput
++} from './bot-group-natural-contract'
++import type { NaturalBidRecipient } from './bot-group-natural-recipient'
++import { agreedRecipient } from './bot-group-natural-recipient-agreement'
++import {
++  cleanupHarnesses,
++  createHarness,
++  type TestHarness
++} from './nix-bot-group-natural.test-fixture'
++import { mockHost } from './nix-bot-group-natural-host.test-fixture'
++
++const spans = vi.hoisted(() => [] as { name: string; attributes: Record<string, unknown> }[])
++const behaviors = vi.hoisted(
++  () => ({ 'group-natural-1': {} }) as Record<string, { firstRefusal?: boolean }>
++)
++
++vi.mock('../../shared/nix-natural-behaviors', () => ({ nixNaturalBehaviors: behaviors }))
++
++vi.mock('../observability/tracer', async (load) => ({
++  ...(await load<Record<string, unknown>>()),
++  startSpan: (name: string, options?: { attributes?: Record<string, unknown> }) => {
++    spans.push({ name, attributes: options?.attributes ?? {} })
++    return { end: () => undefined, fail: () => undefined, interrupt: () => undefined }
++  }
++}))
++
++vi.mock('./hosts/bot-structured-host', async (load) => {
++  const { structuredHostMock } = await import('./nix-bot-group-natural-host.test-fixture')
++  return structuredHostMock(await load<Record<string, unknown>>())
++})
++
++vi.mock('./groups/bot-group-follow-up-delivery', async (load) => {
++  const { followUpDeliveryMock } = await import('./nix-bot-group-natural-host.test-fixture')
++  return followUpDeliveryMock(await load<Record<string, unknown>>())
++})
++
++afterEach(() => {
++  cleanupHarnesses()
++  spans.length = 0
++  behaviors['group-natural-1'] = {}
++})
++
++const NAMES = ['Ash', 'Birch', 'Cedar', 'Dale', 'Elm']
++const idOf = (name: string): string => `bot-${String.fromCharCode(97 + NAMES.indexOf(name))}`
++const toward = (name: string): NaturalBidRecipient =>
++  name === 'open' || name === 'ambiguous' ? { kind: name } : { kind: 'bot', botId: idOf(name) }
++
++/** `[intent, interest, recipient, confidence]`; no recipient is an older or malformed bid. */
++type Vote = readonly [NaturalParticipationDecision['intent'], number, string?, number?]
++
++function decisionOf(name: string, [intent, interest, recipient, confidence]: Vote) {
++  return {
++    intent,
++    interest,
++    canWait: false,
++    contribution: intent === 'answer' ? `${name} has a point.` : '',
++    ...(recipient === undefined ? {} : { recipient: toward(recipient) }),
++    ...(confidence === undefined ? {} : { confidence })
++  } satisfies NaturalParticipationDecision
++}
++
++const agreedOn = (votes: Record<string, Vote>): string | null => {
++  const agreed = agreedRecipient(
++    Object.entries(votes).map(([name, vote]) => ({
++      botId: idOf(name),
++      decision: decisionOf(name, vote)
++    }))
++  )
++  return agreed ? NAMES.find((name) => idOf(name) === agreed.botId)! : null
++}
++
++describe('the recipient the other bidders agree on', () => {
++  it('is found between two members that each claim the post', () => {
++    expect(
++      agreedOn({
++        Ash: ['answer', 95, 'Ash', 98],
++        Birch: ['answer', 90, 'Birch', 90],
++        Cedar: ['pass', 5, 'Birch', 95],
++        Dale: ['pass', 5, 'Birch', 95],
++        Elm: ['pass', 10, 'open', 95]
++      })
++    ).toBe('Birch')
++  })
++
++  it.each<[string, Record<string, Vote>]>([
++    [
++      'nobody but the claimants named one',
++      {
++        Ash: ['answer', 95, 'Ash', 99],
++        Birch: ['answer', 95, 'Birch', 99],
++        Cedar: ['pass', 5, 'open', 95],
++        Dale: ['pass', 5, 'open', 95]
++      }
++    ],
++    [
++      'the others split',
++      {
++        Ash: ['answer', 95, 'Ash', 99],
++        Birch: ['pass', 5, 'Ash', 95],
++        Cedar: ['pass', 5, 'Ash', 95],
++        Dale: ['pass', 5, 'open', 95],
++        Elm: ['pass', 5, 'ambiguous', 95]
++      }
++    ],
++    [
++      'only one other said so',
++      {
++        Ash: ['answer', 95, 'Ash', 99],
++        Birch: ['pass', 5, 'Ash', 95],
++        Cedar: ['pass', 5]
++      }
++    ],
++    [
++      'the witnesses were unsure',
++      {
++        Ash: ['answer', 95, 'Ash', 99],
++        Birch: ['pass', 5, 'Ash', 40],
++        Cedar: ['pass', 5, 'Ash', 45]
++      }
++    ],
++    [
++      'the member itself names another',
++      {
++        Ash: ['answer', 95, 'Elm', 90],
++        Birch: ['pass', 5, 'Ash', 95],
++        Cedar: ['pass', 5, 'Ash', 95]
++      }
++    ],
++    ['no bid names anyone', { Ash: ['answer', 95], Birch: ['pass', 5], Cedar: ['pass', 5] }]
++  ])('is nobody when %s', (_label, votes) => {
++    expect(agreedOn(votes)).toBeNull()
++  })
++
++  it('takes the word of the only other member once the first claims the post too', () => {
++    expect(agreedOn({ Ash: ['answer', 80, 'Ash'], Birch: ['pass', 5, 'Ash'] })).toBe('Ash')
++    expect(agreedOn({ Ash: ['answer', 80, 'open'], Birch: ['pass', 5, 'Ash'] })).toBeNull()
++  })
++})
++
++function room(votes: Record<string, Vote>, options: { on?: boolean } = {}) {
++  const asked: string[] = []
++  behaviors['group-natural-1'] = { firstRefusal: options.on ?? true }
++  const harness = createHarness({
++    botNames: NAMES.filter((name) => name in votes),
++    naturalMaxReplies: 4,
++    decider: async ({ bot, round }: NaturalParticipationInput) => {
++      asked.push(bot.name)
++      return round === 'reroll'
++        ? { intent: 'pass', interest: 0, canWait: true }
++        : decisionOf(bot.name, votes[bot.name]!)
++    }
++  })
++  return { harness, asked }
++}
++
++function speakers(harness: TestHarness): string[] {
++  return mockHost.deliveries.map(
++    ({ sessionId }) =>
++      harness.bots.find((bot) => harness.memberSessions.get(bot.id) === sessionId)!.name
++  )
++}
++
++const cycleSpan = () => spans.findLast(({ name }) => name === 'botGroups.naturalCycle')?.attributes
++
++/** Ash wants the post more, but the others say it answers Birch. */
++const FOLLOW_UP: Record<string, Vote> = {
++  Ash: ['answer', 95, 'Ash', 98],
++  Birch: ['answer', 85, 'Birch', 92],
++  Cedar: ['pass', 5, 'Birch', 95],
++  Dale: ['pass', 5, 'Birch', 90]
++}
++
++describe('First refusal in a room', () => {
++  it('gives the first turn to the member a follow-up is for, with no extra bid', async () => {
++    const { harness, asked } = room(FOLLOW_UP)
++    await harness.sendHuman('Can you put the first two on the list?')
++    await harness.waitForDeliveries(1)
++    expect(speakers(harness)).toEqual(['Birch'])
++    expect(asked.toSorted()).toEqual(['Ash', 'Birch', 'Cedar', 'Dale'])
++
++    await harness.settleDelivery(mockHost.deliveries[0]!, { replyText: 'Both are on the list.' })
++    expect(cycleSpan()).toMatchObject({
++      inferredRecipient: 'bot-b',
++      inferredRecipientWitnesses: 2,
++      inferredRecipientOpinions: 2,
++      firstRefusal: 'answered',
++      firstRefusalChangedSpeaker: true
++    })
++  })
++
++  it('stays with the highest bid where the room has it off', async () => {
++    const { harness } = room(FOLLOW_UP, { on: false })
++    await harness.sendHuman('Can you put the first two on the list?')
++    await harness.waitForDeliveries(1)
++    expect(speakers(harness)).toEqual(['Ash'])
++    await harness.settleDelivery(mockHost.deliveries[0]!)
++    expect(cycleSpan()).not.toHaveProperty('inferredRecipient')
++  })
++
++  it.each([
++    ['open', 'open'],
++    ['ambiguous', 'ambiguous']
++  ])('leaves an %s post to the highest bid', async (_label, recipient) => {
++    const { harness } = room({
++      Ash: ['answer', 90, recipient, 90],
++      Birch: ['answer', 80, 'Birch', 90],
++      Cedar: ['pass', 5, recipient, 95],
++      Dale: ['pass', 5, 'Birch', 95]
++    })
++    await harness.sendHuman('Any ideas for the banner?')
++    await harness.waitForDeliveries(1)
++    expect(speakers(harness)).toEqual(['Ash'])
++  })
++
++  it.each<[string, Vote]>([
++    ['passes', ['pass', 10, 'Birch', 80]],
++    ['misses the bar', ['answer', 30, 'Birch', 80]]
++  ])('opens the post once when that member %s', async (_label, vote) => {
++    const { harness, asked } = room({ ...FOLLOW_UP, Birch: vote })
++    await harness.sendHuman('Can you put the first two on the list?')
++    await harness.waitForDeliveries(1)
++    expect(speakers(harness)).toEqual(['Ash'])
++    expect(asked).toHaveLength(4)
++    await harness.settleDelivery(mockHost.deliveries[0]!)
++    expect(cycleSpan()).toMatchObject({ inferredRecipient: 'bot-b', firstRefusal: 'declined' })
++  })
++
++  it('opens the post once when that member cannot bid', async () => {
++    const { harness } = room(FOLLOW_UP)
++    harness.setBotPaused(idOf('Birch'), true)
++    await harness.sendHuman('Can you put the first two on the list?')
++    await harness.waitForDeliveries(1)
++    expect(speakers(harness)).toEqual(['Ash'])
++    await harness.settleDelivery(mockHost.deliveries[0]!)
++    expect(cycleSpan()).toMatchObject({ firstRefusal: 'unavailable' })
++  })
++
++  it.each<[string, { outcome?: 'failure'; replyText: null }]>([
++    ['fails', { outcome: 'failure', replyText: null }],
++    ['stays silent', { replyText: null }]
++  ])('gives the turn to the best standing bid when that member %s', async (_label, settled) => {
++    const { harness, asked } = room(FOLLOW_UP)
++    await harness.sendHuman('Can you put the first two on the list?')
++    await harness.waitForDeliveries(1)
++    await harness.settleDelivery(mockHost.deliveries[0]!, settled)
++    await harness.waitForDeliveries(2)
++    expect(speakers(harness)).toEqual(['Birch', 'Ash'])
++    expect(asked).toHaveLength(4)
++    await harness.settleDelivery(mockHost.deliveries[1]!)
++    expect(cycleSpan()).toMatchObject({ firstRefusal: 'unanswered', visibleReplyCount: 1 })
++  })
++
++  it.each(['@Ash can you take this?', 'Ash, can you take this?'])(
++    'never overrides a member the post names: %s',
++    async (post) => {
++      const { harness, asked } = room(FOLLOW_UP)
++      await harness.sendHuman(post)
++      await harness.waitForDeliveries(1)
++      expect(speakers(harness)).toEqual(['Ash'])
++      expect(asked).toEqual([])
++    }
++  )
++
++  it.each(['What do each of you think?', 'Pick a color, 2 replies please.'])(
++    'leaves a post for several members alone: %s',
++    async (post) => {
++      const { harness } = room(FOLLOW_UP)
++      await harness.sendHuman(post)
++      await harness.waitForDeliveries(1)
++      expect(speakers(harness)).toEqual(['Ash'])
++    }
++  )
++})

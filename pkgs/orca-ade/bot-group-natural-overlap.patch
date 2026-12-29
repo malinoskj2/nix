@@ -1,0 +1,422 @@
+diff --git a/src/main/bots/bot-group-natural-bids.ts b/src/main/bots/bot-group-natural-bids.ts
+index f57077d3..1e70d888 100644
+--- a/src/main/bots/bot-group-natural-bids.ts
++++ b/src/main/bots/bot-group-natural-bids.ts
+@@ -11,6 +11,7 @@ import {
+ import { tallyBids } from './bot-group-natural-bid-notice'
+ import { recordNaturalBidTimeoutDiagnostic } from './bot-group-natural-diagnostics'
+ import { recordNaturalBidOutcomes } from './bot-group-natural-history'
++import { screenAgainstAnswers, withoutRepeatedBids } from './bot-group-natural-overlap'
+ import {
+   applyBidOutcomeToCandidate,
+   compareNaturalBids,
+@@ -163,7 +164,7 @@ export function collectBids(
+     }
+     cycle.decisionCallsUsed += 1
+     cycle.bidReplyCounts.set(bot.id, cycle.visibleReplyCount)
+-    return runSingleBid(env, cycle, bot, recentMessages, options)
++    return screenAgainstAnswers(cycle, await runSingleBid(env, cycle, bot, recentMessages, options))
+   })
+ }
+ 
+@@ -359,7 +360,10 @@ export async function reevaluateStaleCandidates(
+   room: BotGroup
+ ): Promise<boolean> {
+   const { cycle, roomState, env } = run
+-  const eligible = eligibleBiddingBots(env, room, roomState, cycle.rootSequence)
++  const eligible = withoutRepeatedBids(
++    cycle,
++    eligibleBiddingBots(env, room, roomState, cycle.rootSequence)
++  )
+   const eligibleById = new Map(eligible.map((bot) => [bot.id, bot]))
+   const remainingDecisionBudget = Math.max(0, cycle.maxDecisionCalls - cycle.decisionCallsUsed)
+   const toReevaluateBots = selectReevaluationCandidates({
+diff --git a/src/main/bots/bot-group-natural-diagnostics.ts b/src/main/bots/bot-group-natural-diagnostics.ts
+index f0634d7f..038a4e61 100644
+--- a/src/main/bots/bot-group-natural-diagnostics.ts
++++ b/src/main/bots/bot-group-natural-diagnostics.ts
+@@ -62,6 +62,9 @@ export type NaturalCycleDiagnostic = {
+   readonly attemptsUsed: number
+   readonly budgetStop?: string
+   readonly firstReplyRoute?: string
++  /** Pending bids dropped or put behind a better one because their point was already made. */
++  readonly overlapDroppedCount?: number
++  readonly overlapHeldCount?: number
+   readonly maxReplies: number
+   /** Always the sum of the three counts below. */
+   readonly visibleReplyCount: number
+@@ -127,6 +130,12 @@ export function recordNaturalCycleDiagnostic(cycle: NaturalCycleState, endReason
+     attemptsUsed: cycle.attemptsUsed,
+     ...(cycle.budgetStop ? { budgetStop: cycle.budgetStop } : {}),
+     ...(cycle.firstReplyRoute ? { firstReplyRoute: cycle.firstReplyRoute } : {}),
++    ...(cycle.overlap
++      ? {
++          overlapDroppedCount: cycle.overlap.dropped.size,
++          overlapHeldCount: cycle.overlap.held.size
++        }
++      : {}),
+     maxReplies: cycle.maxReplies,
+     visibleReplyCount: cycle.visibleReplyCount,
+     bidReplyCount: cycle.visibleRepliesVia.bid,
+diff --git a/src/main/bots/bot-group-natural-history.ts b/src/main/bots/bot-group-natural-history.ts
+index 111f113a..c4049a90 100644
+--- a/src/main/bots/bot-group-natural-history.ts
++++ b/src/main/bots/bot-group-natural-history.ts
+@@ -398,7 +398,9 @@ export function recordNaturalCycleFinalized(
+                 : candidate?.status === 'cooled-down'
+                   ? 'cooled_down'
+                   : cycle.bidReplyCounts.get(botId) !== cycle.visibleReplyCount
+-                    ? 'decision_budget_exhausted'
++                    ? cycle.overlap?.dropped.has(botId)
++                      ? 'duplicate_contribution'
++                      : 'decision_budget_exhausted'
+                     : 'outbid'
+       void env.historyStore.enqueueRecordExchange(botRef, roomInput, {
+         roomId: cycle.roomId,
+diff --git a/src/main/bots/bot-group-natural-overlap.ts b/src/main/bots/bot-group-natural-overlap.ts
+new file mode 100644
+index 00000000..9567e79c
+--- /dev/null
++++ b/src/main/bots/bot-group-natural-overlap.ts
+@@ -0,0 +1,106 @@
++import type { Bot } from '../../shared/bot-types'
++import { nixNaturalBehaviors } from '../../shared/nix-natural-behaviors'
++import { alreadySaid, looksAlike } from './bot-group-natural-similarity'
++import type { BidOutcome, NaturalCycleState } from './bot-group-natural-state'
++
++/** Pending bids an earlier answer or a better bid already covers, by bot id. */
++export type NaturalOverlap = {
++  /** Taken out of the bidding without another decision call. */
++  readonly dropped: Set<string>
++  /** Asked only once the better bid that makes much the same point is settled. */
++  readonly held: Set<string>
++}
++
++type PendingBid = { readonly botId: string; readonly contribution: string }
++
++/** Which pending bids, given strongest first, repeat an answer (`dropped`) or look like a stronger
++ *  bid that isn't settled yet (`held`). */
++export function repeatedBids(
++  answers: readonly string[],
++  pending: readonly PendingBid[]
++): { readonly dropped: string[]; readonly held: string[] } {
++  const dropped: string[] = []
++  const held: string[] = []
++  const asked: string[] = []
++  for (const { botId, contribution } of pending) {
++    if (answers.some((text) => alreadySaid(text, contribution))) {
++      dropped.push(botId)
++    } else if (asked.some((stronger) => looksAlike(stronger, contribution))) {
++      held.push(botId)
++    } else {
++      asked.push(contribution)
++    }
++  }
++  return { dropped, held }
++}
++
++/** A roundtable or a counted request wants more voices, so only the usual checks apply there. */
++function comparesBids(cycle: NaturalCycleState): boolean {
++  return (
++    nixNaturalBehaviors[cycle.groupId]?.overlap === true &&
++    !cycle.roundtable &&
++    cycle.requestedReplies === null
++  )
++}
++
++/** Turns down a new bid that only repeats a visible answer the bidder didn't call a duplicate. */
++export function screenAgainstAnswers(cycle: NaturalCycleState, outcome: BidOutcome): BidOutcome {
++  if (
++    outcome.kind !== 'decision' ||
++    outcome.screen.decision.intent !== 'answer' ||
++    !comparesBids(cycle)
++  ) {
++    return outcome
++  }
++  const contribution = outcome.decision.contribution ?? ''
++  if (!cycle.visibleAnswers.some(({ text }) => alreadySaid(text, contribution))) {
++    return outcome
++  }
++  return {
++    ...outcome,
++    screen: {
++      ...outcome.screen,
++      rejection: 'duplicate_contribution',
++      decision: { ...outcome.screen.decision, intent: 'pass' }
++    }
++  }
++}
++
++/** The bots worth asking again after a visible reply. A pending bid the reply already covers is
++ *  dropped, and of bids that look alike only the strongest is asked, so the few calls go to points
++ *  nobody made yet. A held bid gets its turn if the stronger one comes to nothing. */
++export function withoutRepeatedBids(cycle: NaturalCycleState, eligible: readonly Bot[]): Bot[] {
++  if (!comparesBids(cycle)) {
++    return [...eligible]
++  }
++  const pending = eligible
++    .flatMap(({ id }) => {
++      const candidate = cycle.candidates.get(id)
++      const contribution = candidate?.lastDecision.contribution
++      return candidate?.status === 'waiting' &&
++        !candidate.bidConsumed &&
++        candidate.lastDecision.intent === 'answer' &&
++        contribution &&
++        cycle.bidReplyCounts.get(id) !== cycle.visibleReplyCount
++        ? [{ botId: id, contribution, interest: candidate.lastDecision.interest }]
++        : []
++    })
++    .toSorted((left, right) => right.interest - left.interest)
++  const repeated = repeatedBids(
++    cycle.visibleAnswers.map(({ text }) => text),
++    pending
++  )
++  cycle.overlap ??= { dropped: new Set(), held: new Set() }
++  for (const botId of repeated.dropped) {
++    const candidate = cycle.candidates.get(botId)
++    if (candidate) {
++      cycle.candidates.set(botId, { ...candidate, status: 'passed' })
++    }
++    cycle.overlap.dropped.add(botId)
++  }
++  for (const botId of repeated.held) {
++    cycle.overlap.held.add(botId)
++  }
++  const skipped = new Set([...repeated.dropped, ...repeated.held])
++  return eligible.filter(({ id }) => !skipped.has(id))
++}
+diff --git a/src/main/bots/bot-group-natural-state.ts b/src/main/bots/bot-group-natural-state.ts
+index 7131329c..a704c711 100644
+--- a/src/main/bots/bot-group-natural-state.ts
++++ b/src/main/bots/bot-group-natural-state.ts
+@@ -25,6 +25,7 @@ import {
+   type NaturalCycleEndReason
+ } from './bot-group-natural-history'
+ import type { NaturalMemberSessions } from './bot-group-natural-availability'
++import type { NaturalOverlap } from './bot-group-natural-overlap'
+ import { concludeBidding, type NaturalBidTally } from './bot-group-natural-bid-notice'
+ import type { ParticipationDecisionOutcome } from './bot-group-participation-contract'
+ import type {
+@@ -121,6 +122,7 @@ export type NaturalCycleState = NaturalPostRequest & {
+   readonly bidReplyCounts: Map<string, number>
+   thresholdOffset?: number
+   rerollCount: number
++  overlap?: NaturalOverlap
+   /** Set when a spent budget, rather than a lack of volunteers, ended the cycle. */
+   budgetStop: NaturalCycleStop | null
+   firstReplyRoute?: FirstReplyRoute
+diff --git a/src/main/bots/nix-bot-group-natural-overlap.test.ts b/src/main/bots/nix-bot-group-natural-overlap.test.ts
+new file mode 100644
+index 00000000..69513bff
+--- /dev/null
++++ b/src/main/bots/nix-bot-group-natural-overlap.test.ts
+@@ -0,0 +1,209 @@
++import { afterEach, describe, expect, it, vi } from 'vitest'
++import type {
++  NaturalParticipationDecision,
++  NaturalParticipationInput
++} from './bot-group-natural-contract'
++import {
++  cleanupHarnesses,
++  createHarness,
++  type TestHarness
++} from './nix-bot-group-natural.test-fixture'
++import { mockHost } from './nix-bot-group-natural-host.test-fixture'
++
++const spans = vi.hoisted(() => [] as { name: string; attributes: Record<string, unknown> }[])
++const behaviors = vi.hoisted(
++  () => ({ 'group-natural-1': {} }) as Record<string, { overlap?: boolean }>
++)
++
++vi.mock('../../shared/nix-natural-behaviors', () => ({ nixNaturalBehaviors: behaviors }))
++
++vi.mock('../observability/tracer', async (load) => ({
++  ...(await load<Record<string, unknown>>()),
++  startSpan: (name: string, options?: { attributes?: Record<string, unknown> }) => {
++    spans.push({ name, attributes: options?.attributes ?? {} })
++    return { end: () => undefined, fail: () => undefined, interrupt: () => undefined }
++  }
++}))
++
++vi.mock('./hosts/bot-structured-host', async (load) => {
++  const { structuredHostMock } = await import('./nix-bot-group-natural-host.test-fixture')
++  return structuredHostMock(await load<Record<string, unknown>>())
++})
++
++vi.mock('./groups/bot-group-follow-up-delivery', async (load) => {
++  const { followUpDeliveryMock } = await import('./nix-bot-group-natural-host.test-fixture')
++  return followUpDeliveryMock(await load<Record<string, unknown>>())
++})
++
++afterEach(() => {
++  cleanupHarnesses()
++  spans.length = 0
++  behaviors['group-natural-1'] = {}
++})
++
++type Bid = readonly [NaturalParticipationDecision['intent'], number, string?]
++
++const PASS: Bid = ['pass', 0]
++const TILES = 'Cache the rendered map tiles on disk.'
++const BANNER = 'Shrink the banner image for phones.'
++const REPLY = 'The slow part is drawing. I would be caching the rendered map tiles on the disk.'
++
++/** Each bot's successive bids; the last one repeats. */
++function room(
++  bids: Record<string, readonly Bid[]>,
++  options: { on?: boolean; maxReevaluateCandidates?: number } = {}
++) {
++  const asked: string[] = []
++  behaviors['group-natural-1'] = { overlap: options.on ?? true }
++  const harness = createHarness({
++    botNames: Object.keys(bids),
++    naturalMaxReplies: 4,
++    ...(options.maxReevaluateCandidates
++      ? { maxReevaluateCandidates: options.maxReevaluateCandidates }
++      : {}),
++    decider: async ({ bot }: NaturalParticipationInput) => {
++      const turns = bids[bot.name]!
++      const turn = Math.min(asked.filter((name) => name === bot.name).length, turns.length - 1)
++      const [intent, interest, contribution] = turns[turn]!
++      asked.push(bot.name)
++      return {
++        intent,
++        interest,
++        canWait: true,
++        duplicate: false,
++        contribution: contribution ?? (intent === 'answer' ? `${bot.name} adds a point.` : '')
++      }
++    }
++  })
++  return { harness, asked }
++}
++
++function speakers(harness: TestHarness): string[] {
++  return mockHost.deliveries.map(
++    ({ sessionId }) =>
++      harness.bots.find((bot) => harness.memberSessions.get(bot.id) === sessionId)!.name
++  )
++}
++
++async function reply(harness: TestHarness, index: number, replyText: string | null): Promise<void> {
++  await harness.waitForDeliveries(index + 1)
++  await harness.settleDelivery(mockHost.deliveries[index]!, { replyText })
++}
++
++const cycleSpan = () => spans.findLast(({ name }) => name === 'botGroups.naturalCycle')?.attributes
++
++describe('A pending bid an answer already covers', () => {
++  const bids: Record<string, readonly Bid[]> = {
++    Ash: [['answer', 95, 'Drawing the map is the slow part.'], PASS],
++    Brook: [['answer', 85, TILES]],
++    Cedar: [
++      ['answer', 75, BANNER],
++      ['answer', 90, BANNER]
++    ]
++  }
++
++  it('is dropped without another call, and the distinct point is still heard', async () => {
++    const { harness, asked } = room(bids)
++    await harness.sendHuman('Why is the map page slow?')
++    await reply(harness, 0, REPLY)
++    await harness.waitForDeliveries(2)
++    expect(speakers(harness)).toEqual(['Ash', 'Cedar'])
++    expect(asked.slice(3)).toEqual(['Cedar'])
++
++    await reply(harness, 1, 'The banner could shrink on phones.')
++    expect(cycleSpan()).toMatchObject({ overlapDroppedCount: 1, visibleReplyCount: 2 })
++    expect(JSON.stringify(spans)).not.toContain('map tiles')
++  })
++
++  it('is asked again where the room has it off', async () => {
++    const { harness, asked } = room(bids, { on: false })
++    await harness.sendHuman('Why is the map page slow?')
++    await reply(harness, 0, REPLY)
++    await harness.waitForDeliveries(2)
++    expect(asked.slice(3).toSorted()).toEqual(['Brook', 'Cedar'])
++  })
++
++  it.each([
++    'Do not cache the rendered map tiles on disk.',
++    'Cache the rendered map tiles in memory.',
++    'Cache the rendered map tiles on disk, except for the admin page.'
++  ])('is asked again when it differs: %s', async (point) => {
++    const { harness, asked } = room({
++      Ash: bids.Ash!,
++      Brook: [['answer', 90, point]],
++      Cedar: [PASS]
++    })
++    await harness.sendHuman('Why is the map page slow?')
++    await reply(harness, 0, REPLY)
++    await harness.waitForDeliveries(2)
++    expect(speakers(harness)).toEqual(['Ash', 'Brook'])
++    expect(asked.slice(3)).toEqual(['Brook'])
++  })
++})
++
++describe('A new bid that repeats an answer', () => {
++  it('is turned down even when the bidder says it is no duplicate', async () => {
++    const { harness, asked } = room({
++      Ash: [['answer', 95, 'Drawing the map is the slow part.'], PASS],
++      Brook: [
++        ['answer', 85, BANNER],
++        ['answer', 99, 'We could cache rendered map tiles on disk.']
++      ]
++    })
++    await harness.sendHuman('Why is the map page slow?')
++    await reply(harness, 0, REPLY)
++    await harness.groups.natural.whenIdle(harness.groupId)
++    expect(asked).toEqual(['Ash', 'Brook', 'Brook'])
++    expect(speakers(harness)).toEqual(['Ash'])
++    const lastBid = spans.findLast(({ name }) => name === 'botGroups.naturalBid')
++    expect(lastBid?.attributes).toMatchObject({
++      botId: 'bot-b',
++      accepted: false,
++      reason: 'duplicate_contribution'
++    })
++  })
++})
++
++describe('Pending bids that look alike', () => {
++  const bids: Record<string, readonly Bid[]> = {
++    Ash: [['answer', 99, 'The report is from Friday.'], PASS],
++    Brook: [['answer', 85, TILES], PASS],
++    Cedar: [
++      ['answer', 80, 'Keep a disk cache of rendered map tiles for a week.'],
++      ['answer', 95, 'Keep a disk cache of rendered map tiles for a week.']
++    ],
++    Dale: [['answer', 75, BANNER], PASS]
++  }
++
++  it('wait behind the stronger one, and are asked once it passes', async () => {
++    const { harness, asked } = room(bids, { maxReevaluateCandidates: 2 })
++    await harness.sendHuman('Why is the map page slow?')
++    await reply(harness, 0, 'The report is from Friday.')
++    await harness.waitForDeliveries(2)
++    expect(asked.slice(4, 6).toSorted()).toEqual(['Brook', 'Dale'])
++    expect(asked.slice(6)).toEqual(['Cedar'])
++    expect(speakers(harness)).toEqual(['Ash', 'Cedar'])
++    await reply(harness, 1, 'A week of tiles fits on the disk.')
++    expect(cycleSpan()).toMatchObject({ overlapHeldCount: 1 })
++  })
++
++  it('leave the weaker one standing when the stronger one stays silent', async () => {
++    const { harness, asked } = room({
++      Ash: [['answer', 95, TILES]],
++      Brook: [['answer', 80, TILES]]
++    })
++    await harness.sendHuman('Why is the map page slow?')
++    await reply(harness, 0, null)
++    await harness.waitForDeliveries(2)
++    expect(speakers(harness)).toEqual(['Ash', 'Brook'])
++    expect(asked).toHaveLength(2)
++  })
++
++  it('are all asked at a roundtable', async () => {
++    const { harness, asked } = room(bids)
++    await harness.sendHuman('What do each of you think?')
++    await reply(harness, 0, REPLY)
++    await harness.waitForDeliveries(2)
++    expect(asked.slice(4).toSorted()).toEqual(['Brook', 'Cedar', 'Dale'])
++  })
++})
